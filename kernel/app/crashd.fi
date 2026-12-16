@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.io
+import std.rt
+import kvfile
+import std.time
+import crashd.crashconf
+import crashd.crashqueue
+import crashd.crashpack
+import crashd.crashsend
+import crashd.crashtext
+
+const START_DELAY_MS: u64 = 30000
+const SCAN_MS: u64 = 60000
+const RETRY_MAX_MS: u64 = 3600000
+const PER_PASS: u64 = 8
+const REPORT_MAX: usize = 262144
+
+fn report_path(out: *mut rt.Buf, name: str) {
+    rt.buf_clear(out)
+    rt.buf_push_bytes(out, crashqueue.CRASH_DIR.p as u64, crashqueue.CRASH_DIR.n)
+    rt.buf_push(out, 47 as u8)
+    rt.buf_push_bytes(out, name.p as u64, name.n)
+    rt.buf_push(out, 0 as u8)
+}
+
+fn send_one(name: str, url: *mut rt.Buf) -> bool {
+    var path: rt.Buf = rt.buf_new()
+    var rep: rt.Buf = rt.buf_new()
+    var payload: rt.Buf = rt.buf_new()
+    report_path(&path, name)
+    var ok: bool = rt.read_file(path.ptr, &rep) && rep.len <= REPORT_MAX
+    if ok {
+        crashpack.build(&payload, name, &rep)
+        ok = crashsend.upload(&payload, url) && crashqueue.mark_sent(name.p as u64, name.n)
+    }
+    rt.buf_free(&payload)
+    rt.buf_free(&rep)
+    rt.buf_free(&path)
+    return ok
+}
+
+fn say(word: str, name: str) {
+    io.print("crashd: ")
+    io.print(word)
+    io.print(" ")
+    io.print(name)
+    io.print("\n")
+}
+
+fn send_all(list: *mut rt.Buf, url: *mut rt.Buf) -> u64 {
+    var failed: u64 = 0
+    var i: usize = 0
+    while i < (*list).len {
+        let e: usize = kvfile.line_end((*list).ptr, (*list).len, i)
+        let name: str = str { p: ((*list).ptr + i as u64) as *mut u8, n: e - i }
+        if send_one(name, url) {
+            say("sent", name)
+        } else {
+            say("failed", name)
+            failed = failed + 1
+        }
+        i = e + 1
+    }
+    return failed
+}
+
+fn pass(say_disabled: bool) -> u64 {
+    var conf: rt.Buf = rt.buf_new()
+    crashconf.load(&conf)
+    if !crashconf.enabled(&conf) {
+        if say_disabled {
+            io.print("crashd: disabled\n")
+        }
+        rt.buf_free(&conf)
+        return 0
+    }
+    var url: rt.Buf = rt.buf_new()
+    var list: rt.Buf = rt.buf_new()
+    crashconf.url_cstr(&conf, &url)
+    let n: u64 = crashqueue.pending(&list, PER_PASS)
+    var failed: u64 = 0
+    if n > 0 {
+        failed = send_all(&list, &url)
+    }
+    rt.buf_free(&list)
+    rt.buf_free(&url)
+    rt.buf_free(&conf)
+    return failed
+}
+
+fn serve() {
+    time.sleep_ms(START_DELAY_MS)
+    var wait: u64 = SCAN_MS
+    while true {
+        if pass(false) == 0 {
+            wait = SCAN_MS
+        } else if wait < RETRY_MAX_MS {
+            wait = wait * 2
+        }
+        time.sleep_ms(wait)
+    }
+}
+
+fn main(start: u64) -> i32 {
+    let argc: usize = rt.arg_count(start)
+    if argc > 1 && kvfile.starts_with(rt.arg_ptr(start, 1), rt.c_length(rt.arg_ptr(start, 1)), "--once") {
+        let failed: u64 = pass(true)
+        io.print("crashd: pass done, failed ")
+        var b: rt.Buf = rt.buf_new()
+        rt.buf_push_dec_u64(&b, failed)
+        rt.buf_push(&b, 10 as u8)
+        rt.write_everything(1, b.ptr, b.len)
+        return failed as i32
+    }
+    serve()
+    return 0
+}

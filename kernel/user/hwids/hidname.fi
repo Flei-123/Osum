@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drvpkg
+import libc.text
+import hwids.hidfile
+import hwids.hidscan
+
+export { vendor, product, subsystem, class_name, KIND_PCI, KIND_USB, KIND_ACPI }
+
+const KIND_PCI: u64 = 1
+const KIND_USB: u64 = 2
+const KIND_ACPI: u64 = 3
+const ID_LEN: u64 = 4
+const SUB_KEY_LEN: u64 = 9
+const NAME_CAP: u64 = 120
+const CLASS_PREFIX: u64 = 2
+
+static mut VENDOR_BUF: [u8; 120] = [0 as u8; 120]
+static mut PRODUCT_BUF: [u8; 120] = [0 as u8; 120]
+static mut SUB_BUF: [u8; 120] = [0 as u8; 120]
+static mut CLASS_BUF: [u8; 120] = [0 as u8; 120]
+static mut KEY_BUF: [u8; 12] = [0 as u8; 12]
+
+fn db_of(kind: u64) -> u64 {
+    if kind == KIND_USB {
+        return hidfile.DB_USB
+    }
+    return hidfile.DB_PCI
+}
+
+fn vendor_line(kind: u64, id: u64) -> u64 {
+    return hidscan.find_top(db_of(kind), 0, id, ID_LEN)
+}
+
+fn device_line(kind: u64, id: u64) -> u64 {
+    let v: u64 = vendor_line(kind, id)
+    if v == hidscan.NONE {
+        return hidscan.NONE
+    }
+    return hidscan.find_child(db_of(kind), v, 1, id + ID_LEN + 1, ID_LEN)
+}
+
+fn vendor(kind: u64, id: u64) -> u64 {
+    let v: u64 = vendor_line(kind, id)
+    if v == hidscan.NONE {
+        return 0
+    }
+    return hidscan.copy_name(db_of(kind), v, ID_LEN, (&VENDOR_BUF[0 as usize]) as u64, NAME_CAP)
+}
+
+fn product(kind: u64, id: u64) -> u64 {
+    let d: u64 = device_line(kind, id)
+    if d == hidscan.NONE {
+        return 0
+    }
+    return hidscan.copy_name(db_of(kind), d, 1 + ID_LEN, (&PRODUCT_BUF[0 as usize]) as u64, NAME_CAP)
+}
+
+fn sub_key(sub: u64) -> u64 {
+    var k: u64 = 0
+    while k < SUB_KEY_LEN {
+        var c: u64 = drvpkg.byte_at(sub + k)
+        if c == 58 {
+            c = 32
+        }
+        *(((&KEY_BUF[0 as usize]) as u64 + k) as *mut u8) = c as u8
+        k = k + 1
+    }
+    return (&KEY_BUF[0 as usize]) as u64
+}
+
+fn subsystem(id: u64, sub: u64) -> u64 {
+    if text.length(sub) < SUB_KEY_LEN {
+        return 0
+    }
+    let d: u64 = device_line(KIND_PCI, id)
+    if d == hidscan.NONE {
+        return 0
+    }
+    let s: u64 = hidscan.find_child(hidfile.DB_PCI, d, 2, sub_key(sub), SUB_KEY_LEN)
+    if s == hidscan.NONE {
+        return 0
+    }
+    return hidscan.copy_name(hidfile.DB_PCI, s, 2 + SUB_KEY_LEN, (&SUB_BUF[0 as usize]) as u64, NAME_CAP)
+}
+
+fn class_name(kind: u64, cls: u64) -> u64 {
+    let db: u64 = db_of(kind)
+    let top: u64 = hidscan.find_top(db, CLASS_PREFIX, cls, 2)
+    if top == hidscan.NONE {
+        return 0
+    }
+    if kind == KIND_PCI && text.length(cls) >= 4 {
+        let sub: u64 = hidscan.find_child(db, top, 1, cls + 2, 2)
+        if sub != hidscan.NONE {
+            return hidscan.copy_name(db, sub, 3, (&CLASS_BUF[0 as usize]) as u64, NAME_CAP)
+        }
+    }
+    return hidscan.copy_name(db, top, CLASS_PREFIX + 2, (&CLASS_BUF[0 as usize]) as u64, NAME_CAP)
+}

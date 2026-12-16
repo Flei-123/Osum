@@ -2,6 +2,8 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksgfx
 
 const WIN_BYTES: u64 = 512
 
@@ -49,6 +51,13 @@ const F_NOBLUR: u64 = 128
 
 const F_PEEK: u64 = 256
 
+// Frameless window (client-side decoration) that still wants the server's resize edges: GTK draws no edge handles
+// when it has no shadow margin.
+const F_GRIPS: u64 = 512
+
+// The window wants real touch events (E_TOUCH_*) instead of mouse emulation for fingers that land on it.
+const F_TOUCH: u64 = 1024
+
 const E_KEY: u64 = 1
 
 const E_DOWN: u64 = 2
@@ -68,6 +77,23 @@ const E_AXPRESS: u64 = 8
 const E_WHEEL: u64 = 9
 
 const E_HWHEEL: u64 = 10
+
+// Sub-pixel touchpad scroll (1/16 px signed 16-bit delta; + = down / right) and gesture end.
+const E_SCROLL_Y: u64 = 11
+
+const E_SCROLL_X: u64 = 12
+
+const E_SCROLL_END: u64 = 13
+
+// Real touch (kernel/ui/wm/wmtouch.fi), only for windows with F_TOUCH: a, b = window x, y; c = finger slot. Never merged with each
+// other except consecutive moves of one slot.
+const E_TOUCH_DOWN: u64 = 14
+
+const E_TOUCH_MOVE: u64 = 15
+
+const E_TOUCH_UP: u64 = 16
+
+const E_TOUCH_CANCEL: u64 = 17
 
 const S_READY: u64 = 0x000
 
@@ -128,8 +154,6 @@ const S_LASTUS: u64 = 0x0D8
 const S_KEYS: u64 = 0x0E0
 
 const S_EVDROP: u64 = 0x0E8
-
-const S_CURSAVE: u64 = 0x0F0
 
 const S_DESK: u64 = 0x0F8
 
@@ -207,8 +231,6 @@ const S_FORMN: u64 = 0x2A0
 
 const S_SHADOWPX: u64 = 0x2A8
 
-const S_AAPX: u64 = 0x2B0
-
 const S_FORM: u64 = 0x300
 
 const S_SHBUILD: u64 = 0x2B8
@@ -226,8 +248,6 @@ const S_CAPHITS: u64 = 0x2E0
 const S_UISC: u64 = 0x2E8
 
 const S_EVKOAL: u64 = 0x2F0
-
-const S_EVTERM: u64 = 0x2F8
 
 const S_CAPDOWN: u64 = 0x3B0
 
@@ -269,10 +289,6 @@ const S_TEAR: u64 = 0x1140
 
 const S_LX: u64 = 0x1148
 
-const S_LY0: u64 = 0x1150
-
-const S_LY1: u64 = 0x1158
-
 const S_R0: u64 = 0x1160
 
 const S_R1: u64 = 0x1168
@@ -281,8 +297,6 @@ const S_KEIN: u64 = 0x1170
 
 const S_LPAAR: u64 = 0x1178
 
-const S_LFEST: u64 = 0x1188
-
 const S_RY0: u64 = 0x11A8
 
 const S_RY1: u64 = 0x11B0
@@ -290,12 +304,6 @@ const S_RY1: u64 = 0x11B0
 const S_RFR: u64 = 0x11B8
 
 const S_VERWORF: u64 = 0x11C0
-
-const S_VT0: u64 = 0x1190
-
-const S_VSTEP: u64 = 0x1198
-
-const S_VWIN: u64 = 0x11A0
 
 const S_ANIMS: u64 = 0x1110
 
@@ -363,10 +371,6 @@ const S_BC_SUM: u64 = 0x14A8
 
 const S_PXSUM: u64 = 0x11C8
 
-const S_TOUT: u64 = 0x11D0
-
-const S_TPUT: u64 = 0x11D8
-
 const S_SZEDGE: u64 = 0x11E0
 
 const S_SZAX: u64 = 0x11E8
@@ -412,6 +416,9 @@ const S_RSAVED: u64 = 0x1668
 const S_STRIPWIN: u64 = 0x1670
 
 const S_STRIPT: u64 = 0x1678
+
+// Window (+1) whose second title-bar press is waiting for its release: maximise then, unless the pointer was dragged.
+const S_STRIPDBL: u64 = 0x1680
 
 const S_RGN: u64 = 0x1700
 
@@ -525,6 +532,11 @@ const FM_GLASS_KEY: u64 = 17
 
 const FM_TERM_PAD: u64 = 22
 
+// Taskbar "clear" mode (0/1). Not stored in the S_FORM array: slot 23 would overlap the S_ANSI colours.
+const FM_TB_CLEAR: u64 = 23
+
+const S_TBCLEAR: u64 = 0x15F8
+
 const CAP_MIN: u64 = 0
 
 const CAP_MAX: u64 = 1
@@ -615,13 +627,7 @@ const W_FG: u64 = 0x90
 
 const W_BG: u64 = 0x98
 
-const W_CELLW: u64 = 0xA0
-
-const W_CELLH: u64 = 0xA8
-
 const W_KEYS: u64 = 0xB8
-
-const W_TTY: u64 = 0xB0
 
 const W_TITLE: u64 = 0xC0
 
@@ -640,8 +646,6 @@ const W_SAVXY: u64 = 0x108
 const W_SAVWH: u64 = 0x110
 
 const W_APP: u64 = 0x118
-
-const W_TPAD: u64 = 0x128
 
 const W_PAINTS: u64 = 0x130
 
@@ -719,8 +723,6 @@ const S_SH_DET: u64 = 0x1E40
 
 const S_TAB_N: u64 = 0x1E48
 
-const S_TM_SH: u64 = 0x1E50
-
 const S_CHRF: u64 = 0x1E58
 
 const S_CHRI: u64 = 0x1E60
@@ -733,15 +735,15 @@ fn deco_off(i: u64) -> u64 {
 }
 
 fn gs(state: u64, off: u64) -> u64 {
-    return kstate.get(state + kstate.WM_OFF, off)
+    return kstate.get(state + ksgfx.WM_OFF, off)
 }
 
 fn ss(state: u64, off: u64, v: u64) {
-    kstate.set(state + kstate.WM_OFF, off, v)
+    kstate.set(state + ksgfx.WM_OFF, off, v)
 }
 
 fn wat(i: u64) -> u64 {
-    return kstate.DSK_OFF + W_OFF + i * WIN_BYTES
+    return ksfs.DSK_OFF + W_OFF + i * WIN_BYTES
 }
 
 fn wg(state: u64, i: u64, off: u64) -> u64 {

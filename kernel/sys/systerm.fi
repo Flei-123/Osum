@@ -3,8 +3,13 @@
 import sys.fdscope
 import serial
 import gfx.gfx
-import drv.con.sercon
+import drv.con.uart.sercon
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksio
+import lib.kstate.ksproc
+import lib.modes.words_sched
+import lib.modes.words_wm
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -21,7 +26,7 @@ import sys.sysuser
 import sys.fowner
 
 export {
-    conout, console_read, do_ioctl, do_openpty, do_termnew, open_ptmx, open_pts, pty_master_gone, tty_of, tty_read
+    conout, console_read, do_ioctl, do_openpty, open_ptmx, open_pts, pty_master_gone, tty_of, tty_read
 }
 
 //     er: treffetaskmgr: start bww=7=i5=3 n2ame= [bTerhmin=al5] ...
@@ -51,11 +56,6 @@ fn pty_out(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
 }
 
 fn conout(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
-    // The terminal window of this tty was closed: swallow the output
-    // instead of drawing into whatever window took over the slot.
-    if term_gone(state, t) {
-        return len
-    }
     let z: u64 = serial.line_at()
     let bounce: u64 = sysuser.blockb(state)
     if !sysuser.copy_in(state, me, bounce, buf, len) {
@@ -85,15 +85,15 @@ fn tty_of(state: u64, me: u64) -> u64 {
 }
 
 fn script_feed(state: u64, t: u64) -> u64 {
-    var pos: u64 = kstate.get(state, kstate.CONSOLE_POS)
-    let end: u64 = kstate.get(state, kstate.CONSOLE_LEN)
+    var pos: u64 = kstate.get(state, ksio.CONSOLE_POS)
+    let end: u64 = kstate.get(state, ksio.CONSOLE_LEN)
     var n: u64 = 0
     var going: bool = true
     while going {
         if pos >= end {
             going = false
         } else {
-            let c: u64 = kstate.get8(state + kstate.CONSOLE_OFF + pos)
+            let c: u64 = kstate.get8(state + ksio.CONSOLE_OFF + pos)
             pos = pos + 1
             n = n + 1
             tty.push(state, t, c)
@@ -102,7 +102,7 @@ fn script_feed(state: u64, t: u64) -> u64 {
             }
         }
     }
-    kstate.set(state, kstate.CONSOLE_POS, pos)
+    kstate.set(state, ksio.CONSOLE_POS, pos)
     return n
 }
 
@@ -156,10 +156,6 @@ fn tty_read(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
     if !tty.valid(state, t) {
         return sysuser.neg(errno.E_NOTTY)
     }
-    // Window closed = end of input; the shell leaves with "bye".
-    if term_gone(state, t) {
-        return 0
-    }
     if !foreground_ok(state, me, t) {
         return sysuser.neg(errno.E_INTR)
     }
@@ -200,12 +196,11 @@ fn tty_read(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
     if pty_master_gone(state, t) {
         return 0
     }
-    if t == tty.console() && kstate.mode_on(state, kstate.M_NOKBD) {
+    if t == tty.console() && kstate.mode_on(state, words_sched.M_NOKBD) {
         return 0
     }
     let endlos: bool = (sercon.active(state) && t == tty.console())
-        || (kstate.mode_on(state, kstate.M_WMDAUER) && t == tty.console())
-        || term_win_of(t) != 0
+        || (kstate.mode_on(state, words_wm.M_WMDAUER) && t == tty.console())
         || tty.kind_of(state, t) == tty.K_PTY_SLAVE
     var idle: u64 = 0
     while idle < KEY_IDLE {
@@ -216,7 +211,7 @@ fn tty_read(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
         if tty.waiting(state, t) != 0 {
             return tty_drain(state, me, t, buf, len)
         }
-        if term_gone(state, t) || pty_master_gone(state, t) {
+        if pty_master_gone(state, t) {
             return 0
         }
         sched.sleep_ticks(state, 1)
@@ -336,41 +331,10 @@ fn do_ioctl(state: u64, me: u64, fd: u64, req_raw: u64, arg: u64) -> u64 {
     return 0
 }
 
-// ==================================================================
-// EXTRA TERMINAL WINDOWS (Dell 9020, 27.09.2026)
-// ==================================================================
-//
-// Until now there was exactly one terminal: the kernel's console
-// window. `/bin/term` calls SYS_OSUM_TERMNEW, which takes a free tty
-// slot (console-like line discipline, window sink), opens a new
-// terminal window bound to it and makes it the CALLER's controlling
-// terminal. Its fds 0/1/2 are console descriptors that resolve through
-// `tty_of`, so nothing else has to change: `term` then execs /bin/sh
-// and every child inherits the tty (T_TTY is copied on fork/spawn).
-//
-// Closing the window: reads return 0 (the shell ends with "bye"),
-// writes are swallowed, and the slot goes back once no task uses it.
-static mut TERM_WIN: [u64; 24] = [0 as u64; 24] // window + 1 per tty slot (tty.MAX_TTY)
-
-fn term_win_of(t: u64) -> u64 {
-    if t >= tty.MAX_TTY {
-        return 0
-    }
-    return TERM_WIN[t as usize]
-}
-
-fn term_gone(state: u64, t: u64) -> bool {
-    let w: u64 = term_win_of(t)
-    if w == 0 {
-        return false
-    }
-    return !gfx.term_alive(state, w - 1, t)
-}
-
 // Does a task still have tty slot `t` as its controlling terminal?
 fn tty_task_uses(state: u64, t: u64) -> bool {
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
             && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_ZOMBIE
             && taskslot.tget(state, i, taskconst.T_TTY) == t + 1 {
@@ -434,48 +398,6 @@ fn pty_reap(state: u64) {
 }
 
 // Give back the slots of closed windows nobody uses any more.
-fn term_reap(state: u64) {
-    var t: u64 = 1
-    while t < tty.MAX_TTY {
-        if term_gone(state, t) {
-            if !tty_task_uses(state, t) {
-                TERM_WIN[t as usize] = 0
-                tty.release(state, t)
-            }
-        }
-        t = t + 1
-    }
-    pty_reap(state)
-}
-
-fn do_termnew(state: u64, me: u64) -> u64 {
-    // r5xx: no window server (headless boot) is told apart from "no free tty slot": /bin/term falls back to the console only
-    // in the first case, and says so in the second (before, both ended in a silent second shell on the console).
-    if !gfx.wm_ready(state) {
-        return sysuser.neg(errno.E_NOSYS)
-    }
-    term_reap(state)
-    var t: u64 = tty.alloc_log(state)
-    if t >= tty.MAX_TTY {
-        // second pass: a pty freed only after two sightings
-        term_reap(state)
-        t = tty.alloc_log(state)
-    }
-    if t >= tty.MAX_TTY {
-        return sysuser.neg(errno.E_NFILE)
-    }
-    tty.set_sink(state, t, tty.SINK_WINDOW)
-    let w: u64 = gfx.term_new(state, t)
-    if w == 0xFFFFFFFF {
-        tty.release(state, t)
-        return sysuser.neg(errno.E_NOMEM)
-    }
-    tty.set_window(state, t, w)
-    TERM_WIN[t as usize] = w + 1
-    taskslot.tset(state, me, taskconst.T_TTY, t + 1)
-    return w
-}
-
 // ROUND FOOT-1 (PTY ABI): open("/dev/ptmx") -- the Linux way to a pty. One call makes a NEW pair and returns the MASTER; the slave
 // is opened later by name (/dev/pts/N, N from TIOCGPTN). The pair is the same one `openpty` makes, so the reaper frees it the same way.
 fn open_ptmx(state: u64, me: u64, flags: u64) -> u64 {
@@ -499,7 +421,7 @@ fn open_ptmx(state: u64, me: u64, flags: u64) -> u64 {
         return sysuser.neg(errno.E_MFILE)
     }
     file.fd_set(state, me, fdm, ofm)
-    kstate.add(state, kstate.OPENS, 1)
+    kstate.add(state, ksfs.OPENS, 1)
     return fdm
 }
 
@@ -518,7 +440,7 @@ fn open_pts(state: u64, me: u64, slot: u64, flags: u64) -> u64 {
         return sysuser.neg(errno.E_MFILE)
     }
     file.fd_set(state, me, fd, of)
-    kstate.add(state, kstate.OPENS, 1)
+    kstate.add(state, ksfs.OPENS, 1)
     return fd
 }
 
@@ -560,7 +482,7 @@ fn do_openpty(state: u64, me: u64, out: u64) -> u64 {
         return sysuser.neg(errno.E_MFILE)
     }
     file.fd_set(state, me, fds, ofs)
-    kstate.add(state, kstate.OPENS, 2)
+    kstate.add(state, ksfs.OPENS, 2)
     if !sysuser.put32(state, me, out, fdm) {
         return sysuser.neg(errno.E_FAULT)
     }

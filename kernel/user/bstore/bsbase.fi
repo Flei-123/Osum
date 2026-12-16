@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bsbase.fi -- shared constants, state and path helpers of the backup store.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import bsec
+
+const RD_CTX: u64 = 528
+
+const SYS_CHMOD: u64 = 90
+
+const CHUNK: u64 = 4096
+const MAX_CHUNKS: u64 = 16384
+const IX_SLOTS: u64 = 32768
+const HASHES_PER_LINE: u64 = 256
+const MAX_DEPTH: u64 = 8
+const PATH_MAX: u64 = 256
+const LINE_MAX: u64 = 65536
+const ENTRY_LINE_MAX: u64 = 1024
+
+// ------------------------------------------------------------ the index
+
+static mut ix_hash: [u8; 524288] = [0 as u8; 524288] // MAX_CHUNKS * 32
+static mut ix_off: [u64; 16384] = [0 as u64; 16384]
+static mut ix_len: [u64; 16384] = [0 as u64; 16384]
+static mut ix_tab: [u64; 32768] = [0 as u64; 32768] // IX_SLOTS, entry index + 1
+static mut ix_n: u64 = 0
+static mut ix_base: u64 = 0 // how many were already in the store
+static mut pack_end: u64 = 0
+
+// ------------------------------------------------------- the walk state
+
+static mut dbuf: [u8; 4096] = [0 as u8; 4096] // MAX_DEPTH * 512
+static mut dfd: [u64; 8] = [0 as u64; 8]
+static mut dlen: [u64; 8] = [0 as u64; 8]
+static mut dat: [u64; 8] = [0 as u64; 8]
+static mut dcut: [u64; 8] = [0 as u64; 8]
+
+static mut relp: [u8; 256] = [0 as u8; 256] // the path inside the tree
+static mut full: [u8; 256] = [0 as u8; 256] // source root + relp
+static mut spath: [u8; 256] = [0 as u8; 256] // a path in the store
+// CHUNK **plus the seal's tag**. `bsec.seal` encrypts in place and
+// appends 16 octets, so a buffer of exactly CHUNK would be overrun by
+// every full block -- silently, into whatever static follows it.
+static mut chunk: [u8; 4112] = [0 as u8; 4112]
+static mut line: [u8; 65536] = [0 as u8; 65536]
+static mut rdctx: [u8; 528] = [0 as u8; 528]
+static mut rdctx2: [u8; 528] = [0 as u8; 528]
+
+// counters of the run, printed at the end
+static mut n_files: u64 = 0
+static mut n_dirs: u64 = 0
+static mut n_chunks: u64 = 0
+static mut n_new: u64 = 0
+static mut b_read: u64 = 0
+static mut b_written: u64 = 0
+static mut n_found: u64 = 0 // for `get`: did the wanted path turn up?
+static mut n_orphan: u64 = 0 // orphaned store entries carried along
+static mut b_orphan: u64 = 0 // octets written BECAUSE of them
+static mut opath: [u8; 256] = [0 as u8; 256] // "/store/<hash>"
+static mut v_checked: u64 = 0 // what `verify` found
+static mut v_bad: u64 = 0
+static mut v_missing: u64 = 0
+static mut cancelled: bool = false
+static mut pour_fd: u64 = 0
+static mut pour_open: bool = false
+static mut pour_kset: u64 = 0
+static mut pour_mode: u64 = 0
+static mut pour_chmod: bool = false
+static mut pour_dest: [u8; 256] = [0 as u8; 256]
+static mut verify_kset: u64 = 0
+static mut saw_end: bool = false
+
+// ------------------------------------------------- the three classes
+//
+// Which key set the octets of a class travel under, and what is left
+// behind. See `kernel/user/bsec.fi` for why there are three classes and
+// two independent secrets; this file only obeys.
+static mut set_plain: u64 = 2 // bsec.SET_NONE until a store password opens it
+static mut want_secrets: bool = false
+static mut n_never: u64 = 0 // class (c): left out, always
+static mut n_left: u64 = 0 // class (b): left out because no master password
+static mut n_sec: u64 = 0 // class (b): carried, sealed under the master key
+static mut v_unchecked: u64 = 0 // blocks `verify` could not open
+static mut snap_v2: bool = false // does the snapshot being read carry a class
+static mut need_master: bool = false // a snapshot wanted the master key
+static mut hdr_store: bool = false // the store header names a store salt
+static mut hdr_master: bool = false
+static mut hdr_dirty: bool = false
+static mut st_salt: [u8; 16] = [0 as u8; 16]
+static mut ms_salt: [u8; 16] = [0 as u8; 16]
+static mut hchk: [u8; 32] = [0 as u8; 32]
+static mut st_chk: [u8; 32] = [0 as u8; 32]
+static mut ms_chk: [u8; 32] = [0 as u8; 32]
+static mut hline: [u8; 256] = [0 as u8; 256]
+static mut hctx: [u8; 528] = [0 as u8; 528]
+
+// Which key set a class of data travels under.
+fn set_for(cls: u64) -> u64 {
+    if cls == bsec.CLASS_SECRET {
+        return bsec.SET_MASTER
+    }
+    return set_plain
+}
+
+fn say_kv(label: u64, v: u64) {
+    ulib.say(label)
+    ulib.sayn(v)
+    ulib.nl()
+}
+
+// ------------------------------------------------------------- the entry
+
+// ---------------------------------------------------------- small helpers
+
+fn unhex(c: u64) -> u64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return 16
+}
+
+// `<store>/<name>` into `spath`.
+
+// `<store>/<name>` into `spath`.
+fn store_path(store: u64, name: u64) -> u64 {
+    var sl: [u8; 2] = "/\0"
+    ulib.strncpy((&spath[0]) as u64, store, PATH_MAX)
+    ulib.strcat((&spath[0]) as u64, (&sl[0]) as u64)
+    ulib.strcat((&spath[0]) as u64, name)
+    return (&spath[0]) as u64
+}
+
+fn open_pack_append(store: u64) -> u64 {
+    var n: [u8; 5] = "PACK\0"
+    let p: u64 = store_path(store, (&n[0]) as u64)
+    // O_WRONLY | O_CREAT | O_APPEND -- 1 | 64 | 1024
+    return io.open(p, 1 | 64 | 1024)
+}
+
+fn open_pack_read(store: u64) -> u64 {
+    var n: [u8; 5] = "PACK\0"
+    return io.open(store_path(store, (&n[0]) as u64), 0)
+}
+
+fn snap_name(store: u64, name: u64) -> u64 {
+    var pre: [u8; 3] = "S-\0"
+    var buf: [u8; 64] = [0 as u8; 64]
+    ulib.strcpy((&buf[0]) as u64, (&pre[0]) as u64)
+    ulib.strcat((&buf[0]) as u64, name)
+    return store_path(store, (&buf[0]) as u64)
+}
+
+// ------------------------------------------------------- the index in RAM
+
+// ------------------------------------------------------- the index in RAM
+
+// Is there a backup store at this path already? The question the file
+// manager asks before it decides between "make a backup here" (ask
+// first) and "add another snapshot" (just do it).
+//
+// The test is the INDEX, not the directory: an empty directory is not a
+// store, and a directory with a PACK but no INDEX is a run that died
+// before it wrote one -- in both cases the honest answer is "no store
+// yet", and starting one is safe because PACK is only ever appended to.
+fn is_store(path: u64) -> bool {
+    var n: [u8; 6] = "INDEX\0"
+    if !ulib.is_dir(path) {
+        return false
+    }
+    let fd: u64 = io.open(store_path(path, (&n[0]) as u64), 0)
+    if errno.failed(fd) {
+        return false
+    }
+    io.close(fd)
+    return true
+}

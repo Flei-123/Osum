@@ -37,6 +37,7 @@ mutant jump "        (*p).sta = (*p).sta - 1" "        (*p).sta = target"
 mutant keepkeys "    drop_keys(p)" "    (*p).n = (*p).n"
 mutant nochanctx "    emit(p, OP_ADD_CHANCTX, 0)" "    (*p).n = (*p).n"
 mutant openauth "        if (*p).rsn && !(*p).ptk { return false }" "        (*p).n = (*p).n"
+mutant leaveorder $'    sta_down(p, STA_NOTEXIST)\n    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }' $'    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }\n    sta_down(p, STA_NOTEXIST)'
 . compat/linuxkpi/flags.sh
 . compat/linuxkpi/wifibuild.sh
 SHIM=compat/linuxkpi/shim
@@ -61,27 +62,77 @@ if build_wifi_rt "$SHIM" "$T/rt" > "$T/rt.build" 2>&1; then
 else
     bad "shim runtime build"; head -10 "$T/rt.build"
 fi
+if build_heap "$SHIM" "$T/heap" > "$T/heap.build" 2>&1; then
+    "$T/heap" > "$T/heap.out"; rc=$?
+    grep '^FAIL' "$T/heap.out" | head -10
+    [ "$rc" = 0 ] && ok "shim heap (page runs, rx ring footprint, firmware-sized blocks, exhaustion, double free): $(grep '^checks=' "$T/heap.out") $(grep '^failures=' "$T/heap.out")" || bad "shim heap run"
+else
+    bad "shim heap build"; head -10 "$T/heap.build"
+fi
+heapmutant() {
+    local name=$1 file=$2 from=$3 to=$4 m="$T/hm-$1"
+    rm -rf "$m"; cp -r "$SHIM" "$m"
+    python3 -I -c 'import sys; s=open(sys.argv[1]).read(); assert sys.argv[2] in s; open(sys.argv[1],"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' \
+        "$m/$file" "$from" "$to" || { bad "heap mutant $name: pattern missing"; return; }
+    if build_heap "$m" "$T/hm-$name.bin" > "$T/hm-$name.build" 2>&1 && ! "$T/hm-$name.bin" > "$T/hm-$name.out" 2>&1; then
+        ok "heap mutant $name rejected ($(grep -c '^FAIL' "$T/hm-$name.out") checks red)"
+    else
+        bad "heap mutant $name not rejected"
+    fi
+}
+heapmutant padframe src/heap_pages.c "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES;" "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES + 1;"
+heapmutant fewarenas src/heap_pages.c "#define PAGE_ARENA_MAX 48" "#define PAGE_ARENA_MAX 4"
+heapmutant nozero src/heap_pages.c "return memset(ptr, 0, count * FRAME_BYTES);" "return ptr;"
+heapmutant leakrelease src/heap_pages.c "k_frames_free(page_arenas[i].base, page_arenas[i].frames);
+	page_arena_count = 0;" "page_arena_count = 0;"
+RT_MUTANT_SECONDS=120
 rtmutant() {
     local name=$1 file=$2 from=$3 to=$4 m="$T/rm-$1"
     rm -rf "$m"; cp -r "$SHIM" "$m"
     python3 -I -c 'import sys; s=open(sys.argv[1]).read(); assert sys.argv[2] in s; open(sys.argv[1],"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' \
         "$m/$file" "$from" "$to" || { bad "runtime mutant $name: pattern missing"; return; }
-    if build_wifi_rt "$m" "$T/rtm-$name" > "$T/rtm-$name.build" 2>&1 && ! "$T/rtm-$name" > "$T/rtm-$name.out" 2>&1; then
+    # A mutated shim may spin forever instead of failing a check (pageref does); the time limit counts that as rejected.
+    if build_wifi_rt "$m" "$T/rtm-$name" > "$T/rtm-$name.build" 2>&1 && ! timeout "$RT_MUTANT_SECONDS" "$T/rtm-$name" > "$T/rtm-$name.out" 2>&1; then
         ok "runtime mutant $name rejected ($(grep -c '^FAIL' "$T/rtm-$name.out") checks red)"
     else
         bad "runtime mutant $name not rejected"
     fi
 }
-rtmutant delayearly src/wifi_sched.c "if (time_after(timer->expires, now))" "if (0)"
+rtmutant nestedtime src/time.c "if (!ticks)" "if (!ticks || advancing)"
+rtmutant nestedwork src/sched.c "	if (work_hold)
+		return;
+	flush_workqueue(NULL);" "	flush_workqueue(NULL);"
+rtmutant itemhold src/sched.c "	lkpi_work_hold();
+	work->func(work);
+	lkpi_work_release();" "	work->func(work);"
+rtmutant virtualwait src/time.c "while (last - start < ns && stalled" "while (0 && last - start < ns && stalled"
+rtmutant delayearly src/sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
 rtmutant skbdirty src/wifi_skb.c "skb->in_use = 1;" "skb->in_use = 1; skb->shinfo.nr_frags = 1;"
-rtmutant dmaerr src/wifi_mem.c "return addr == DMA_MAPPING_ERROR;" "return 0;"
-rtmutant noclock src/wifi_time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
-rtmutant pageref src/wifi_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
-rtmutant sgskip src/wifi_sg.c "if ((size_t)skip >= room) {" "if (0) {"
-rtmutant fwleak src/wifi_dev.c "k_frames_free(base, frames);
+rtmutant dmaerr src/dma_mem.c "return addr == DMA_MAPPING_ERROR;" "return 0;"
+rtmutant pollahead src/time.c "lkpi_time_advance_ns(0, true);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);"
+rtmutant sleepnopoll src/time.c "		service_enabled_irq();
+		lkpi_time_sleep_ns(slice);" "		lkpi_time_sleep_ns(slice);"
+rtmutant sleepunarmed src/irq.c "if (!slot.used || (active_only && !slot.active))" "if (!slot.used)"
+rtmutant sleepstuckactive src/irq.c "			slots[i].active = active;" "			slots[i].active = true;"
+rtmutant sleepdefaultactive src/irq.c "slots[i].active = false;
+		slots[i].used = true;" "slots[i].active = true;
+		slots[i].used = true;"
+rtmutant cancelnoop src/sched.c "	unlink(&work->entry);
+	return was_pending;" "	return was_pending;"
+rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout" "timeout"
+rtmutant timeoutzero src/sched.c "	while (left > 0)
+		left = lkpi_wait_slice(NULL, left);" "	(void)left;"
+rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
+rtmutant attrleak src/dma_mem.c "	(void)attrs;
+	dma_free_coherent(dev, size, cpu_addr, handle);" "	(void)attrs;"
+rtmutant resourcecut src/dma_mem.c "return (dma_addr_t)phys_addr;" "return (dma_addr_t)(u32)phys_addr;"
+rtmutant bootstate src/task.c "enum system_states system_state = SYSTEM_RUNNING;" "enum system_states system_state = SYSTEM_BOOTING;"
+rtmutant pageref src/dma_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
+rtmutant sgskip src/sg.c "if ((size_t)skip >= room) {" "if (0) {"
+rtmutant fwleak src/firmware.c "k_frames_free(base, frames);
 		return -ENOENT;" "return -ENOENT;"
-rtmutant devresall src/wifi_dev.c "if (dev && res->dev != dev) {" "if (0) {"
+rtmutant devresall src/device.c "if (dev && res->dev != dev) {" "if (0) {"
 python3 -I tools/lkpi80211/synccheck.py "$SHIM/include/osum/macplan_ops.h" lib/wlan/macplan.fi > "$T/sync.out" 2>&1 && ok "macplan op numbers in the shim header equal lib/wlan/macplan.fi" || { bad "op numbers differ"; head -5 "$T/sync.out"; }
 wmutant() {
     local name=$1 file=$2 from=$3 to=$4 m="$T/wm-$1"
@@ -94,17 +145,70 @@ wmutant() {
         bad "shim mutant $name not rejected"
     fi
 }
+wmutant ophold wifi_dispatch.c "	lkpi_work_hold();
+	rc = dispatch_op(w, op, arg);
+	lkpi_work_release();" "	rc = dispatch_op(w, op, arg);"
 wmutant stepskip wifi_dispatch.c "if (arg != old + 1 && arg + 1 != old)" "if (0)"
 wmutant keymap wifi_dispatch.c "arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_DEL_PAIRWISE;" "arg == MACPLAN_KEY_SET_PAIRWISE;"
 wmutant qosmap wifi_dispatch.c "changed = BSS_CHANGED_QOS;" "changed = BSS_CHANGED_BSSID;"
 wmutant assocflag wifi_dispatch.c "cfg.assoc = w->state.sta_state >= IEEE80211_STA_ASSOC;" "cfg.assoc = 1;"
-wmutant acdrop wifi_dispatch.c "0, arg, &params);" "0, 0, &params);"
+wmutant acdrop wifi_dispatch.c "0, ac, &params);" "0, 0, &params);"
+wmutant noedca wifi_dispatch.c "rc = conf_tx_default(w, ac);" "rc = 0;"
+wmutant mgmttxq wifi_txq.c "return ieee80211_hw_check(&w->hw, STA_MMPDU_TXQ) ? MGMT_TID : -1;" "return MGMT_TID;"
+wmutant noseq wifi_txq.c "	w->tx_seq += SEQ_CTRL_STEP;" "	(void)w;"
+wmutant noassignflag wifi_txq.c "IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_CTL_ASSIGN_SEQ;" "(void)skb;"
+wmutant seqqos wifi_txq.c "ieee80211_is_ctl(hdr->frame_control) ||
+	    ieee80211_is_data_qos(hdr->frame_control))" "ieee80211_is_ctl(hdr->frame_control))"
 wmutant skbleak wifi_skb.c "	live--;
 	for (i = 0;" "	for (i = 0;"
 wmutant doublefree wifi_skb.c "if (!skb->in_use || skb->magic != SKB_MAGIC_LIVE) {" "if (0) {"
 wmutant scanguard wifi_upcall.c "if (!w->state.scanning)
 		return;" "if (0)
 		return;"
+wmutant beaconlate wifi_dispatch.c "	w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
+	if (w->ops->assign_vif_chanctx)" "	if (w->ops->assign_vif_chanctx)"
 wmutant chanorder wifi_dispatch.c "if (!w->state.assigned || w->state.sta_state != IEEE80211_STA_NOTEXIST)" "if (!w->state.assigned)"
+wmutant norates wifi_dispatch.c "rates |= BIT(i);" "rates |= 0;"
+wmutant nonss wifi_dispatch.c "link->rx_nss = AP_STA_RX_NSS;" "link->rx_nss = 0;"
+wmutant nocaps wifi_dispatch.c "	if (old == IEEE80211_STA_AUTH && arg == IEEE80211_STA_ASSOC)
+		lkpi_apcaps_apply(w);" "	(void)old;"
+wmutant stalecaps wifi_dispatch.c "	memset(&link->ht_cap, 0, sizeof(link->ht_cap));
+	memset(&link->vht_cap, 0, sizeof(link->vht_cap));
+" ""
+wmutant anybssid wifi_apcaps.c "	    !same_addr(mgmt->bssid, w->bssid))" "	    0)"
+wmutant norxmask wifi_apcaps.c "ht->mcs.rx_mask[i] &= own->mcs.rx_mask[i];" "(void)own;"
+wmutant widebw wifi_apcaps.c "link->bandwidth = IEEE80211_STA_RX_BW_20;" "link->bandwidth = IEEE80211_STA_RX_BW_80;"
+wmutant mandatoryonly wifi_apcaps.c "	if (rates)
+		link->supp_rates[w->join_band] = rates;" "	(void)rates;"
+wmutant vhtzero wifi_apcaps.c "	if (!vht->vht_supported)
+		return 0;
+" ""
+wmutant apnss wifi_apcaps.c "	if (nss)
+		link->rx_nss = nss;" "	(void)nss;"
+wmutant smpsdrop wifi_apcaps.c "link->smps_mode = smps_of(ht->cap);" "link->smps_mode = smps_of(0xffff);"
+wmutant novht wifi_apcaps.c "	if (caps->has_vht && sband->vht_cap.vht_supported)
+		fill_vht(link, &caps->vht);" "	(void)fill_vht;"
+wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
+wmutant nofilter wifi_dispatch.c "if (!w->ops->configure_filter)" "if (1)"
+wmutant nomulticast wifi_dispatch.c "multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);" "multicast = 0;"
+wmutant staleplan wifi_restart.c "w->plan_stale = 1;" "w->plan_stale = 0;"
+wmutant noretry wifi_restart.c "++w->restart_failures < RESTART_ATTEMPTS" "0"
+wmutant keepstation wifi_restart.c "lkpi_wifi_op(w, MACPLAN_OP_STA_STATE, old - 1);" "(void)old;"
+wmutant nokeybytes wifi_dispatch.c "memcpy(key->key, stage->key, stage->len);" "(void)stage;"
+wmutant nokeyidx wifi_dispatch.c "key->keyidx = stage->keyidx;" "key->keyidx = 1;"
+wmutant nostareset wifi_dispatch.c "memset(w->sta.priv, 0, sizeof(w->sta.priv));" "(void)w;"
+wmutant notxqreset wifi_dispatch.c "lkpi_txq_reset(w);" "(void)w;"
+wmutant noprepare wifi_dispatch.c "scan_prepare_hook(&w->hw, &w->scan.request);" "(void)scan_prepare_hook;"
+wmutant prepareguard wifi_dispatch.c "if (scan_prepare_hook && !w->state.chanctx)" "if (scan_prepare_hook)"
+wmutant only24ghz wifi_dispatch.c "NL80211_BAND_2GHZ, NL80211_BAND_5GHZ };" "NL80211_BAND_2GHZ };"
+wmutant nofcsstrip wifi_upcall.c "skb_trim(skb, skb->len - LKPI_WIFI_FCS_LEN);" "(void)skb;"
+wmutant crcpass wifi_upcall.c "(IEEE80211_SKB_RXCB(skb)->flag & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_FAILED_PLCP_CRC)) != 0" "0"
+wmutant anytransmitter wifi_diag.c "same_addr(frame + ADDR2_OFFSET, target_bssid)" "1"
+wmutant norearm wifi_diag.c "		sample_used[class] = 0;" "		(void)class;"
+wmutant alwaysrearm wifi_diag.c "if (have_target && same_addr(target_bssid, bssid))
+		return;" "if (0)
+		return;"
+wmutant ackalways wifi_upcall.c "(IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_STAT_ACK) != 0" "1"
+wmutant norxstrip wifi_upcall.c "out[1] &= ~(u8)(IEEE80211_FCTL_PROTECTED >> 8);" "(void)out;"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

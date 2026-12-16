@@ -2,13 +2,17 @@
 profile kernel
 
 import lib.kstate
+import lib.modes.words_drvstore
+import lib.modes.words_iwl
 import lib.procw
 import bus.pci
 import serial
 import bus.drvclass
+import bus.lpssid
+import wlan.iwl_probe
 
-export { class_of, mark_ok, mark_fail, render, boot_report, rows, found_of, state_of, claimed, acpi_row, row_name, pci_row, find, find_either,
-    D_NVME, D_AHCI, D_AHCI_RAID, D_IDE, D_EHCI, D_OHCI, D_AC97, D_XHCI, D_E1000, D_R8169, D_HDA, D_VIRTIO_NET, D_VMSVGA, D_VIRTIO_BLK, D_USB_NET, D_IWL, D_USB_BT, D_INTEL_GPU,
+export { class_of, mark_ok, mark_fail, claim_pci, render, boot_report, rows, found_of, state_of, claimed, compat_owns, acpi_row, row_name, pci_row, find, find_either,
+    D_NVME, D_AHCI, D_AHCI_RAID, D_IDE, D_EHCI, D_OHCI, D_AC97, D_XHCI, D_E1000, D_R8169, D_HDA, D_VIRTIO_NET, D_VMSVGA, D_VIRTIO_BLK, D_USB_NET, D_IWL, D_USB_BT, D_INTEL_GPU, D_PCNET,
     S_ABSENT, S_SEEN, S_BOUND, S_FAILED }
 
 const MAXR: u64 = 40
@@ -25,6 +29,9 @@ const F_BOUND: u64 = 7
 const F_CLASS: u64 = 8
 const FIELDS: u64 = 9
 const BUS_PCI: u64 = 1
+
+// PCI class 0x0C, subclass 0x80: the lpss-i2c row; Intel SPI flash and PMT share it (see bus.lpssid).
+const CLS_SERIAL_OTHER: u64 = 0xC80
 const BUS_ACPI: u64 = 2
 const BUS_USB: u64 = 3
 const ANY_CLS: u64 = 0xFFFF
@@ -73,6 +80,7 @@ const D_USB_BT: u64 = 25
 const D_AC97: u64 = 26
 const D_AHCI_RAID: u64 = 27
 const D_INTEL_GPU: u64 = 28
+const D_PCNET: u64 = 29
 const NROWS: u64 = 28
 
 fn ld8(p: u64) -> u64 {
@@ -148,6 +156,7 @@ fn builtin() {
     var n26: [u8; 5] = "ac97\0"
     var n27: [u8; 10] = "ahci-raid\0"
     var n28: [u8; 10] = "intel-gpu\0"
+    var n29: [u8; 6] = "pcnet\0"
     reg((&n0[0]) as u64, 1, 0x0, 0x0, 0x108, 0x2, 0x0)
     reg((&n1[0]) as u64, 1, 0x0, 0x0, 0x106, 0x1, 0x0)
     reg((&n2[0]) as u64, 1, 0x0, 0x0, 0x101, 0x1FF, 0x0)
@@ -177,6 +186,7 @@ fn builtin() {
     reg((&n26[0]) as u64, 1, 0x0, 0x0, 0x401, 0x1FF, 0x0)
     reg((&n27[0]) as u64, 1, 0x8086, 0x0, 0x104, 0x1FF, 0x0)
     reg((&n28[0]) as u64, 1, 0x8086, 0x0, 0x300, 0x1FF, 0x0)
+    reg((&n29[0]) as u64, 1, 0x1022, 0x2000, 0x200, 0x1FF, 0x0)
     set_class(D_NVME, drvclass.CLS_BLOCK)
     set_class(D_AHCI, drvclass.CLS_BLOCK)
     set_class(D_IDE, drvclass.CLS_BLOCK)
@@ -184,6 +194,7 @@ fn builtin() {
     set_class(D_USB_MSC, drvclass.CLS_BLOCK)
     set_class(D_E1000, drvclass.CLS_NET_ETH)
     set_class(D_R8169, drvclass.CLS_NET_ETH)
+    set_class(D_PCNET, drvclass.CLS_NET_ETH)
     set_class(D_VIRTIO_NET, drvclass.CLS_NET_ETH)
     set_class(D_USB_NET, drvclass.CLS_NET_ETH)
     set_class(D_IWL, drvclass.CLS_NET_WLAN)
@@ -197,6 +208,39 @@ fn builtin() {
     set_class(D_VMSVGA, drvclass.CLS_DISPLAY)
     set_class(D_VIRTIO_GPU, drvclass.CLS_DISPLAY)
     set_class(D_INTEL_GPU, drvclass.CLS_DISPLAY)
+}
+
+fn name_is(row: u64, name: u64) -> bool {
+    var k: u64 = 0
+    while k < NAME_W {
+        let a: u64 = names[(row * NAME_W + k) as usize] as u64
+        if a != ld8(name + k) {
+            return false
+        }
+        if a == 0 {
+            return true
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn claim_pci(name: u64, vend: u64, dev: u64, cls: u64) -> u64 {
+    ensure()
+    var r: u64 = 0
+    while r < nrows {
+        if name_is(r, name) {
+            tab[(r * FIELDS + F_VEND) as usize] = vend
+            tab[(r * FIELDS + F_DEV) as usize] = dev
+            return r
+        }
+        r = r + 1
+    }
+    let row: u64 = reg(name, BUS_PCI, vend, dev, ANY_CLS, ANY_PROG, 0)
+    if row != NO_COUNT {
+        set_class(row, cls)
+    }
+    return row
 }
 
 fn ensure() {
@@ -254,6 +298,9 @@ fn pci_match(state: u64, row: u64, idx: u64) -> bool {
         if have != cls {
             return false
         }
+    }
+    if cls == CLS_SERIAL_OTHER && ven == lpssid.INTEL && !lpssid.is_i2c(pci.get(state, idx, pci.E_DEVICE)) {
+        return false
     }
     if prog != ANY_PROG && pci.get(state, idx, pci.E_PROGIF) != prog {
         return false
@@ -329,14 +376,25 @@ fn row_name(row: u64) -> u64 {
     return (&names[(row * NAME_W) as usize]) as u64
 }
 
-fn row_released(state: u64, row: u64) -> bool {
-    return row == D_IWL && kstate.mode_on(state, kstate.M_IWLCOMPAT)
+fn compat_owns(state: u64, idx: u64) -> bool {
+    if kstate.mode_on(state, words_iwl.M_IWLNATIVE) {
+        return false
+    }
+    let fam: u64 = iwl_probe.family_of(pci.get(state, idx, pci.E_VENDOR), pci.get(state, idx, pci.E_DEVICE))
+    return fam == iwl_probe.FAM_QU
+}
+
+fn row_released(state: u64, row: u64, idx: u64) -> bool {
+    if row != D_IWL {
+        return false
+    }
+    return kstate.mode_on(state, words_iwl.M_IWLCOMPAT) || compat_owns(state, idx)
 }
 
 fn claimed(state: u64, idx: u64) -> bool {
     var r: u64 = 0
     while r < nrows {
-        if tab[(r * FIELDS + F_BUS) as usize] == BUS_PCI && !row_released(state, r) && pci_match(state, r, idx) {
+        if tab[(r * FIELDS + F_BUS) as usize] == BUS_PCI && !row_released(state, r, idx) && pci_match(state, r, idx) {
             return true
         }
         r = r + 1
@@ -575,7 +633,7 @@ fn find(state: u64, row: u64, nth: u64) -> u64 {
     if row >= nrows || tab[(row * FIELDS + F_BUS) as usize] != BUS_PCI {
         return pci.MAX_DEV
     }
-    if kstate.mode_on(state, kstate.M_NOMATCH) {
+    if kstate.mode_on(state, words_drvstore.M_NOMATCH) {
         return pci.MAX_DEV
     }
     var seen: u64 = 0

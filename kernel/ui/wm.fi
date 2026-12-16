@@ -3,6 +3,8 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksgfx
+import lib.modes.words_wm
 import lib.brand
 import gfx.font
 import gfx.fb
@@ -14,6 +16,7 @@ import utf8
 import appicon
 import corner
 import drv.hid.ps2m
+import drv.hid.tpcfg
 import drv.hid.kbd
 import drv.hid.ptrcfg
 import bus.slots
@@ -25,12 +28,13 @@ import ui.wm.wmlayout
 import ui.wm.wmgeom
 import ui.wm.wmbase
 import ui.wm.wmkeys
-import ui.wm.wmtermio
+import ui.wm.wmtouch
 import ui.wm.wmsay
 import ui.wm.wmcpath
 import ui.wm.wmpageobj
 import ui.wm.wmsymbol
 import ui.wm.wmlatency
+import ui.wm.wmgrab
 import ui.wm.wminput
 import ui.wm.wmframe
 import ui.wm.wmcompose
@@ -46,16 +50,12 @@ import ui.wm.wmcaption
 import ui.wm.wmtitle
 import ui.wm.wmswitchctl
 import ui.wm.wmanimctl
-import ui.wm.wmtabctl
 import ui.wm.wmcore
 import ui.wm.wmpeek
-import ui.wm.wmtermwin
 import ui.wm.wmshared
 import ui.wm.wmevent
 import ui.wm.wmpresent
-import ui.wm.wmterm
 import ui.wm.wmswitch
-import ui.wm.wmtabs
 import ui.wm.wmtrust
 import ui.wm.wmanim
 import ui.wm.wmcursor
@@ -67,14 +67,15 @@ import ui.wm.wmdraw
 import ui.wm.wmmag
 import ui.wm.wmoverlay
 import ui.wm.wmshadow
+import ui.wm.wmtitledemo
 import ui.wm.wmhooks
 import ui.wmplug
 import ui.ax
 import ui.frameprof
 import ui.pixelguard
-import gfx.cursor
-import drv.gpu.vgpu
-import drv.gpu.vmsvga
+import cursor
+import drv.gpu.vgpu.vgpu
+import drv.gpu.vmsvga.vmsvga
 import drv.gpu.beam
 import lib.vektor
 import drv.snd.audio
@@ -93,7 +94,6 @@ export {
     create_ex, attach_buf, win_shm, damage_rect, blit_clip, blit_row_addr, blit_clear_alpha, tab_object, chrome_object, symbol_object, symbol_begin, symbol_commit, symbol_clear, SYMBOL_BYTES, shared_ok,
     frames_total, input_hot,
     cp_attach, cp_detach, cp_present, cp_wait, cp_page_object, cp_log, cp_stat, CP_NOT, CP_BUSY, destroy, set_focus, raise_win,
-    cross_point,
     move_win, resize_win, win_w, win_h, win_buf,
     win_kind, win_id,
     win_layer, set_layer, win_hidden, set_hidden, win_deco, set_deco,
@@ -104,39 +104,33 @@ export {
     work_h, maximize, is_max,
     hd_multi, hd_present, hd_scale, win_scale_pct, client_scale_pct, hd_count, hd_x, hd_y, hd_w, hd_h, win_head, head_work, hw_x, hw_y, hw_w, hw_h,
     display_mode, set_display_mode, set_head_position, set_head_scale, hot_toggle_head,
-    set_deco_colour, deco_writes,
+    set_deco_colour,
     set_app, win_app, APP_LEN, retitle,
     set_form,
     set_shadow_old,
     blurs,
     peek_set, peek_clear,
     win_opac, set_opac, backlum, BL_MEAN, BL_HI, BL_LO, BL_RUNS, BL_HITS,
-    set_blur_cache,
     tb_alpha_ist,
     anims,
-    minimize_anim, open_anim,
+    minimize_anim, open_anim, grab_request,
     set_min_rect,
-    dnd_live_pub, dnd_nraise_pub, dnd_ncancel_pub,
-    win_x_pub, win_y_pub,
     frame_no,
-    set_before_t0, set_before_step, set_before_win,
     fill, text, flush_win, frame_scale_sync,
     ev_push, ev_pop, ev_waiting,
-    term_write, term_cols, term_rows,
-    blits, pixels, last_us,
+        blits, pixels,
     frame_us_sum, frame_us_n,
-    set_keys,
+    set_keys, set_grips, set_touch,
     set_noblur,
     downs, moves_seen, hits_seen, win_keys,
     set_fonts, font_ui, font_mono, px_ui, px_mono,
     tile_on, tile_take, tile_release,
     tile_action, hotkeys_seen,
-    tt_is_bg,
     tile_focus_state, tile_nodes_all, tile_leaves_all,
-    MAX_WIN, K_TERM,
+    MAX_WIN,
     damage, damage_all, focus, inx, iny, ready, valid, win_owner, win_x, win_y,
-    evpush, evpop, keyin, evdrops, evkoal, evterm,
-    win_paints, win_px, win_flags, top_layer_win,
+    evpush, evpop, keyin, evdrops, evkoal,
+    win_paints, win_flags,
     E_KEY, E_DOWN, E_UP, E_CLOSE, E_AXPRESS, hw_demo,
     say_mag,
     L_DESK, L_NORMAL, L_TOAST, L_FLOAT, L_MAX,
@@ -151,7 +145,6 @@ const E_KEY: u64 = wmlayout.E_KEY
 const E_UP: u64 = wmlayout.E_UP
 const F_HIDDEN: u64 = wmlayout.F_HIDDEN
 const F_NODECO: u64 = wmlayout.F_NODECO
-const K_TERM: u64 = wmlayout.K_TERM
 const L_DESK: u64 = wmlayout.L_DESK
 const L_FLOAT: u64 = wmlayout.L_FLOAT
 const L_MAX: u64 = wmlayout.L_MAX
@@ -159,6 +152,10 @@ const L_NORMAL: u64 = wmlayout.L_NORMAL
 const L_TOAST: u64 = wmlayout.L_TOAST
 const MAX_WIN: u64 = wmbase.MAX_WIN
 
+
+fn grab_request(state: u64, i: u64, kind: u64) -> bool {
+    return wmgrab.request(state, i, kind)
+}
 
 fn minimize_anim(state: u64, i: u64) -> bool {
     return wmanimctl.minimize_anim(state, i)
@@ -425,10 +422,6 @@ fn flush_win(state: u64, i: u64) {
 }
 
 
-fn term_write(state: u64, i: u64, p: u64, n: u64) -> u64 {
-    return wmtermio.term_write(state, i, p, n)
-}
-
 
 fn damage(state: u64, x0: i64, y0: i64, x1: i64, y1: i64) {
     wmbase.damage(state, x0, y0, x1, y1)
@@ -489,9 +482,6 @@ fn blit_clear_alpha(p: u64, pixels: u64) {
 fn set_form(state: u64, i: u64, v: u64) -> bool {
     if !wmdraw.set_form(state, i, v) {
         return false
-    }
-    if i == wmlayout.FM_TERM_PAD {
-        wmcore.term_repad(state)
     }
     return true
 }
@@ -577,18 +567,6 @@ fn trust_icon_done(no: u64, n: u64) {
     wmtrust.trust_icon_done(no, n)
 }
 
-fn tt_is_bg(state: u64, i: u64) -> bool {
-    return wmtabs.tt_is_bg(state, i)
-}
-
-
-fn term_cols(state: u64, i: u64) -> u64 {
-    return wmterm.term_cols(state, i)
-}
-
-fn term_rows(state: u64, i: u64) -> u64 {
-    return wmterm.term_rows(state, i)
-}
 
 fn frame_no(state: u64) -> u64 {
     return wmpresent.frame_no(state)
@@ -614,8 +592,8 @@ fn shared_ok(state: u64) -> bool {
 const APP_LEN: u64 = wmcore.APP_LEN
 
 fn create_ex(state: u64, owner: u64, x: i64, y: i64, w: u64, h: u64,
-    kind: u64, title: u64, sbase: u64, sbytes: u64, sidx: u64) -> u64 {
-    return wmcore.create_ex(state, owner, x, y, w, h, kind, title, sbase, sbytes, sidx)
+    kind: u64, title: u64, sbase: u64, sbytes: u64, sidx: u64, focus: bool) -> u64 {
+    return wmcore.create_ex(state, owner, x, y, w, h, kind, title, sbase, sbytes, sidx, focus)
 }
 
 fn destroy(state: u64, i: u64) -> bool {
@@ -684,23 +662,6 @@ fn set_deco_colour(state: u64, i: u64, v: u64) -> bool {
     if i == wmlayout.DK_DESK {
         wmlayout.ss(state, wmlayout.S_DESK, wmbase.deco(state, wmlayout.DK_DESK))
     }
-    if i == wmlayout.DK_TERM_FG || i == wmlayout.DK_TERM_BG {
-        var k: u64 = 0
-        while k < wmbase.MAX_WIN {
-            if wmlayout.wg(state, k, wmlayout.W_USED) != 0 && wmlayout.wg(state, k, wmlayout.W_KIND) == wmlayout.K_TERM {
-                if i == wmlayout.DK_TERM_FG {
-                    wmlayout.wsv(state, k, wmlayout.W_FG, wmbase.deco(state, wmlayout.DK_TERM_FG))
-                } else {
-                    wmlayout.wsv(state, k, wmlayout.W_BG, wmbase.deco(state, wmlayout.DK_TERM_BG))
-                    wmdraw.fill(state, k, 0, 0, wmlayout.wg(state, k, wmlayout.W_W),
-                        wmlayout.wg(state, k, wmlayout.W_H), wmbase.deco(state, wmlayout.DK_TERM_BG))
-                    wmterm.term_redraw(state, k)
-                    wmdamage.damage_win(state, k)
-                }
-            }
-            k = k + 1
-        }
-    }
     return true
 }
 
@@ -710,10 +671,6 @@ fn set_shadow_old(state: u64, on: bool) {
     } else {
         wmlayout.ss(state, wmlayout.S_SHOLD, 0)
     }
-}
-
-fn deco_writes(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_DECON)
 }
 
 fn frames_total(state: u64) -> u64 {
@@ -744,22 +701,11 @@ fn evkoal(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_EVKOAL)
 }
 
-fn evterm(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_EVTERM)
-}
-
 fn win_paints(state: u64, i: u64) -> u64 {
     if !wmbase.valid(state, i) {
         return 0
     }
     return wmlayout.wg(state, i, wmlayout.W_PAINTS)
-}
-
-fn win_px(state: u64, i: u64) -> u64 {
-    if !wmbase.valid(state, i) {
-        return 0
-    }
-    return wmlayout.wg(state, i, wmlayout.W_PX)
 }
 
 fn win_flags(state: u64, i: u64) -> u64 {
@@ -769,30 +715,12 @@ fn win_flags(state: u64, i: u64) -> u64 {
     return wmlayout.wg(state, i, wmlayout.W_FLAGS)
 }
 
-fn top_layer_win(state: u64) -> u64 {
-    var z: u64 = wmlayout.gs(state, wmlayout.S_COUNT)
-    while z > 0 {
-        z = z - 1
-        let i: u64 = wmbase.at_z(state, z)
-        if i < wmbase.MAX_WIN && wmlayout.wg(state, i, wmlayout.W_USED) != 0 {
-            if wmlayout.wg(state, i, wmlayout.W_LAYER) == wmlayout.L_TOP {
-                return i
-            }
-        }
-    }
-    return wmbase.MAX_WIN
-}
-
 fn blits(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_BLITS)
 }
 
 fn pixels(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_PIXELS)
-}
-
-fn last_us(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_LASTUS)
 }
 
 fn font_ui(state: u64) -> u64 {
@@ -941,7 +869,6 @@ fn hook_create(state: u64, i: u64) {
 }
 
 fn hook_destroy(state: u64, i: u64) {
-    wmtabctl.tt_forget(state, i)
     tiling.tile_release(state, i)
 }
 
@@ -1009,7 +936,7 @@ fn init(state: u64, w: u64, h: u64, nodirty: bool, nofocus: bool) -> bool {
     wmlayout.ss(state, wmlayout.S_CLOCK, 0)
     wmlayout.ss(state, wmlayout.S_RLOCK, 0)
     wmlayout.ss(state, wmlayout.S_RBAD, 0)
-    region.region_clear(state + kstate.WM_OFF + wmlayout.S_RGN)
+    region.region_clear(state + ksgfx.WM_OFF + wmlayout.S_RGN)
     wmlayout.ss(state, wmlayout.S_NODIRTY, 0)
     if nodirty {
         wmlayout.ss(state, wmlayout.S_NODIRTY, 1)
@@ -1038,8 +965,8 @@ fn init(state: u64, w: u64, h: u64, nodirty: bool, nofocus: bool) -> bool {
     wmlayout.ss(state, wmlayout.S_READY, 1)
     tile.init(state, 0, 0, w, h)
     wmplug.init(state)
-    if !kstate.mode_on(state, kstate.M_WMPLUG)
-        || kstate.mode_on(state, kstate.M_PLUGAUS) {
+    if !kstate.mode_on(state, words_wm.M_WMPLUG)
+        || kstate.mode_on(state, words_wm.M_PLUGAUS) {
         wmplug.set_ready(state, false)
     }
     wmglass.glastest_say(state)
@@ -1062,15 +989,6 @@ fn init(state: u64, w: u64, h: u64, nodirty: bool, nofocus: bool) -> bool {
     return true
 }
 
-fn rgn_add(state: u64, a: i64, b: i64, c: i64, d: i64) {
-    if !wmbase.rgn_lock(state) {
-        wmlayout.ss(state, wmlayout.S_RBAD, 1)
-        return
-    }
-    region.region_add(state + kstate.WM_OFF + wmlayout.S_RGN, a, b, c, d)
-    wmbase.rgn_unlock(state)
-}
-
 fn dirty_x0(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_DX0)
 }
@@ -1085,20 +1003,6 @@ fn dirty_x1(state: u64) -> u64 {
 
 fn dirty_y1(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_DY1)
-}
-
-fn cross_point(state: u64, i: u64) -> u64 {
-    if !wmbase.valid(state, i) {
-        return 0
-    }
-    let bx: i64 = wmchrome.cap_x0(state, i) + (wmlayout.CAP_CLOSE * wmgeom.cap_w(state, i)) as i64
-        + (wmgeom.cap_w(state, i) / 2) as i64
-    let by: i64 = wmbase.win_y(state, i) + wmgeom.border(state, i) as i64
-        + ((wmgeom.title_h(state, i) - 1 - wmgeom.border(state, i)) / 2) as i64
-    if bx < 0 || by < 0 {
-        return 0
-    }
-    return ((bx as u64) << 32) | (by as u64)
 }
 
 static mut hw_out: [u64; 2] = [0 as u64; 2]
@@ -1201,6 +1105,45 @@ fn hw_demo(state: u64) {
     hw_say_sw(state, (&g_s3[0]) as u64, m3, wmbase.focus(state), wa, wb)
     let m4: bool = wmswitchctl.swipe_do(state, 3, 3)
     hw_say_sw(state, (&g_s4[0]) as u64, m4, wmbase.focus(state), wa, wb)
+    hw_demo_scroll(state, wa, wb)
+    wmtitledemo.run(state)
+}
+
+fn hw_demo_scroll(state: u64, wa: u64, wb: u64) {
+    var s_nat: [u8; 15] = "hw: tpcfg nat=\0"
+    var g_sy: [u8; 12] = "scroll y-a \0"
+    var g_sx: [u8; 12] = "scroll x-a \0"
+    var g_se: [u8; 12] = "scroll end \0"
+    var g_iy: [u8; 12] = "indep tp-b \0"
+    var g_iw: [u8; 12] = "indep ms-b \0"
+    serial.puts((&s_nat[0]) as u64)
+    serial.dec(tpcfg.get(state, tpcfg.T_NATURAL))
+    serial.nl()
+    hw_drain(state, wa)
+    hw_drain(state, wb)
+    wminput.wh_seen = ps2m.wheel(state)
+    wminput.scr_x_seen = tpcfg.scroll_x(state)
+    wminput.scr_y_seen = tpcfg.scroll_y(state)
+    wminput.scr_end_seen = tpcfg.scroll_end_seq(state)
+    tpcfg.scroll_add(state, 0, 0 - 24)
+    tpcfg.scroll_add(state, 0, 0 - 16)
+    wminput.scroll_out(state, 150, 150)
+    hw_say_ev(state, wa, (&g_sy[0]) as u64)
+    tpcfg.scroll_add(state, 12, 0)
+    wminput.scroll_out(state, 150, 150)
+    hw_say_ev(state, wa, (&g_sx[0]) as u64)
+    tpcfg.scroll_end(state)
+    wminput.scroll_out(state, 370, 150)
+    hw_say_ev(state, wa, (&g_se[0]) as u64)
+    // Prove mouse.natural=1 flips ps2m.wheel without affecting touchpad scroll.
+    ptrcfg.set(state, 100, 0, 1)
+    tpcfg.scroll_add(state, 0, 20)
+    wminput.scroll_out(state, 500, 150)
+    hw_say_ev(state, wb, (&g_iy[0]) as u64)
+    ps2m.usb_packet(state, 8, 0, 0, 1, true)
+    wminput.wheel_out(state, 500, 150)
+    hw_say_ev(state, wb, (&g_iw[0]) as u64)
+    ptrcfg.set(state, 100, 0, 0)
 }
 
 fn set_noblur(state: u64, i: u64, on: bool) {
@@ -1212,6 +1155,31 @@ fn set_noblur(state: u64, i: u64, on: bool) {
         wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags | wmlayout.F_NOBLUR)
     } else {
         wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags & ~wmlayout.F_NOBLUR)
+    }
+}
+
+fn set_touch(state: u64, i: u64, an: bool) {
+    if !wmbase.valid(state, i) {
+        return
+    }
+    let flags: u64 = wmlayout.wg(state, i, wmlayout.W_FLAGS)
+    if an {
+        wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags | wmlayout.F_TOUCH)
+    } else {
+        wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags & ~wmlayout.F_TOUCH)
+        wmtouch.cancel_window(state, i)
+    }
+}
+
+fn set_grips(state: u64, i: u64, an: bool) {
+    if !wmbase.valid(state, i) {
+        return
+    }
+    let flags: u64 = wmlayout.wg(state, i, wmlayout.W_FLAGS)
+    if an {
+        wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags | wmlayout.F_GRIPS)
+    } else {
+        wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags & ~wmlayout.F_GRIPS)
     }
 }
 
@@ -1229,27 +1197,11 @@ fn set_keys(state: u64, i: u64, an: bool) {
     }
 }
 
-fn pl_on(state: u64) -> bool {
-    return wmlayout.gs(state, wmlayout.S_PL_ON) != 0
-}
-
 
 const CUR_W: u64 = 12
 
 fn anims(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_ANIMS)
-}
-
-fn set_before_t0(state: u64, v: u64) {
-    wmlayout.ss(state, wmlayout.S_VT0, v)
-}
-
-fn set_before_step(state: u64, v: u64) {
-    wmlayout.ss(state, wmlayout.S_VSTEP, v)
-}
-
-fn set_before_win(state: u64, v: u64) {
-    wmlayout.ss(state, wmlayout.S_VWIN, v)
 }
 
 fn win_keys(state: u64, i: u64) -> u64 {
@@ -1269,22 +1221,6 @@ fn moves_seen(state: u64) -> u64 {
 
 fn hits_seen(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_HITS)
-}
-
-fn win_x_pub(state: u64, i: u64) -> i64 {
-    return wmbase.win_x(state, i)
-}
-
-fn win_y_pub(state: u64, i: u64) -> i64 {
-    return wmbase.win_y(state, i)
-}
-
-fn set_blur_cache(state: u64, on: bool) {
-    if on {
-        wmlayout.ss(state, wmlayout.S_BC_AUS, 0)
-    } else {
-        wmlayout.ss(state, wmlayout.S_BC_AUS, 1)
-    }
 }
 
 fn blurs(state: u64) -> u64 {
@@ -1314,18 +1250,6 @@ fn ev_pop(state: u64, i: u64, out: u64) -> bool {
     return true
 }
 
-fn dnd_live_pub() -> u64 {
-    return wmgate.dh_live
-}
-
-fn dnd_nraise_pub() -> u64 {
-    return wmkeys.dh_nraise
-}
-
-fn dnd_ncancel_pub() -> u64 {
-    return wmkeys.dh_ncancel
-}
-
 fn say_mag(state: u64) {
     var s_a: [u8; 12] = "ax: mag px=\0"
     var s_b: [u8; 5] = " sx=\0"
@@ -1353,5 +1277,3 @@ fn say_mag(state: u64) {
     serial.hex(wmbase.deco(state, wmlayout.DK_TITLE_ON))
     serial.nl()
 }
-const CV_DRAWN: u64 = 12
-const CV_DRAWS: u64 = 15

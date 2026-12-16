@@ -5,7 +5,7 @@
 #   bash tools/iwlfh/run.sh        (heavy: kernel build + 10 QEMU boots)
 #
 # MEASURES (QEMU, no Intel WLAN device; kernel word `iwlfhtest` fakes an 8265 identity and runs the REAL
-# lib/wlan/iwl_fh8000.fi against a fake CSR window in RAM, kernel/drv/net/testbed/iwl_fake.fi):
+# lib/wlan/iwl_fh8000.fi against a fake CSR window in RAM, kernel/drv/net/wlan/testbed/iwl_fake.fi):
 #   * the candidate file /lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode is read through the VFS
 #   * the five summary lines (RC, STAT, LOADSTAT, CHICK, VIOL/LOST/NONZERO/DIGEST) equal the independent Python
 #     reference (tools/iwlfh/ref.py -> tools/wlan/fh8000_ref.py): chunk plan, extended range, load status, SRAM bytes
@@ -128,7 +128,7 @@ has "$I2" 'iwl: cq ctl-big rc=-71' "control: command larger than the slot refuse
 has "$I2" 'iwl: cq ctl-fakenorx rc=-70' "control: firmware never answers -> bounded timeout (-70)"
 has "$I2" 'iwl: cq ctl-norx rc=-72' "control: RX ring not programmed -> -72"
 has "$I2" 'iwl: cq ctl-notx rc=-73' "control: scheduler/queue not enabled -> -73"
-has "$I2" 'iwl: cq SUMMARY cmds=318 pkts=325 drops=1 viol=0 last=152' "model: 318 commands (14 boot + 304 selftest), 325 RX packets, 1 intended drop, no protocol violation"
+has "$I2" 'iwl: cq SUMMARY cmds=320 pkts=327 drops=1 viol=0 last=152' "model: 320 commands (16 boot + 304 selftest), 327 RX packets, 1 intended drop, no protocol violation"
 echo "-- I3: lost end-of-TFD interrupt in the INIT phase: bounded failure, RT never loaded"
 run i3 two "iwlfhtest iwlfhlost"
 I3="$T/i3.klar"
@@ -209,7 +209,7 @@ has "$L1" 'phase=ready' "/proc/wlan: phase=ready after RT"
 has "$L1" 'err_text=ok' "/proc/wlan: err_text=ok"
 has "$L1" 'nvm=ok bytes=200 secs=3' "/proc/wlan: NVM read (3 sections incl. MAC override, 200 octets)"
 has "$L1" 'calib=4 bytes=24 replayed=4' "/proc/wlan: 4 calibration results collected and replayed"
-has "$L1" 'last_cmd=0x6a last_notif=0x04' "/proc/wlan: last command PHY_CFG, last notification INIT_COMPLETE"
+has "$L1" 'last_cmd=0x9b last_notif=0x04' "/proc/wlan: last command BT_CONFIG, last notification INIT_COMPLETE"
 has "$L1" 'alive=yes init_alive=yes rt_alive=yes' "/proc/wlan: both ALIVEs seen"
 hasnot "$L1" '# regtrace' "regtrace: trace off -> /proc/wlan_trace is empty (no buffer, no header)"
 runc ltr "iwlfhtest wltrace"
@@ -227,7 +227,7 @@ has "$LB" 'iwl: boot2 FAKEFW nvm=6 phydb=14 initc=1' "bigcal: all 14 sections re
 has "$LB" 'iwl: boot2 FAKEPD b=10288 bad=0' "bigcal: replayed payload (10288 octets) identical to what the fake sent, content pattern intact"
 has "$LB" 'calib=14 bytes=10288 replayed=14' "bigcal: /proc/wlan calib=14 bytes=10288 replayed=14"
 has "$LB" 'calibpkt: seen=15 bytes=10360 max=2604 drops=0 skipped=1 skip_type=3 len=12' "bigcal: /proc/wlan calibpkt counters (15 packets, one unused type skipped, largest 2604 octets, no notification dropped)"
-has "$LB" 'last_cmd=0x6a last_notif=0x04' "bigcal: last notification INIT_COMPLETE"
+has "$LB" 'last_cmd=0x9b last_notif=0x04' "bigcal: last command BT_CONFIG, last notification INIT_COMPLETE"
 has "$LB" 'phase=ready' "bigcal: phase=ready"
 hasnot "$LB" 'calibpkt_bad' "bigcal: no bad calibration packet"
 runc lc "iwlfhtest iwlfhbigcal iwloldnotif"
@@ -242,7 +242,7 @@ runc ld "iwlfhtest iwlfhbigcal iwloldtype"
 LD="$T/ld.klar"
 has "$LD" 'iwl: boot2 init nvm rc=-71' "counter-proof iwloldtype: old numbering rejects the type-5 TXP group of the HP firmware -> rc=-71"
 has "$LD" 'err_text=calibration type bad' "counter-proof iwloldtype: err_text=calibration type bad (as on the HP)"
-has "$LD" 'calibpkt_bad: rc=-71 plen=2060 type=5 len=2056 hex=0500080807000000' "counter-proof iwloldtype: bad-packet line equals the HP dump (plen 2060, type 5, len 2056)"
+has "$LD" 'calibpkt_bad: rc=-71 plen=56 type=5 len=52 hex=0500340000009d9e' "counter-proof iwloldtype: bad-packet line names the first type-5 TXP group (plen 56, type 5, len 52)"
 hasnot "$LD" 'phase=ready' "counter-proof iwloldtype: never ready"
 runc l2 "iwlfhtest iwlfhnonvm"
 L2="$T/l2.klar"

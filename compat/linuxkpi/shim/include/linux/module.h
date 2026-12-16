@@ -2,6 +2,7 @@
 #define LKPI_LINUX_MODULE_H
 
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 
 struct module;
 #define THIS_MODULE ((struct module *)0)
@@ -12,6 +13,10 @@ static inline void module_put(struct module *m) { (void)m; }
 #define LKPI_NOOP_DECL _Static_assert(1, "module metadata")
 #define module_param(name, type, perm) LKPI_NOOP_DECL
 #define module_param_named(name, var, type, perm) LKPI_NOOP_DECL
+#define module_param_unsafe(name, type, perm) LKPI_NOOP_DECL
+#define module_param_named_unsafe(name, var, type, perm) LKPI_NOOP_DECL
+#define module_param_string(name, string, len, perm) LKPI_NOOP_DECL
+#define module_param_array(name, type, nump, perm) LKPI_NOOP_DECL
 #define MODULE_PARM_DESC(name, desc) LKPI_NOOP_DECL
 #define MODULE_DEVICE_TABLE(bus, table) LKPI_NOOP_DECL
 #define MODULE_AUTHOR(text) LKPI_NOOP_DECL
@@ -30,4 +35,14 @@ static inline void module_put(struct module *m) { (void)m; }
 #define module_exit(fn) extern void lkpi_driver_exit(void) __attribute__((alias(#fn)))
 #endif
 
+struct kernel_param;
+struct kernel_param_ops {
+	unsigned int flags;
+	int (*set)(const char *val, const struct kernel_param *kp);
+	int (*get)(char *buffer, const struct kernel_param *kp);
+	void (*free)(void *arg);
+};
+#define module_param_cb(name, ops, arg, perm) LKPI_NOOP_DECL
+#define module_param_cb_unsafe(name, ops, arg, perm) LKPI_NOOP_DECL
+#include <linux/sysctl.h>
 #endif

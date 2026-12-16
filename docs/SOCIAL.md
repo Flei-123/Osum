@@ -6,7 +6,7 @@ it stands on OrientOS, how it is wired and **what a provider has to do**.
 `docs/ACTION-BUS.md` § 8 is the agreement this builds on: **the local API
 v1 of the social layer is a set of actions on orient-bus.**
 
-**The rule (Justin, 29.09.2026): the social layer belongs to no account.**
+**The rule (the Boss, 29.09.2026): the social layer belongs to no account.**
 Fleitec is ONE provider. The service, the actions, the bar and every test
 of the core speak only the interface below; an account of any kind
 (Fleitec, Xoffi, Matrix, XMPP, the LAN, a second Fleitec account) is one

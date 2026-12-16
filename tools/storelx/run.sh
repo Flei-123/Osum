@@ -86,10 +86,10 @@ printf 'dryfirst jarvis\n' > "$TMPD/policy"
 for n in 0 1; do
     printf 'quelle=https://10.0.2.2:%s\nname=ota.test\nabstand=3600\nauto=nein\nfrist=15\n' "$((P0+n))" > "$TMPD/ota.conf.$n"
 done
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/home/justin:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/home/tester:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$TMPD/group"
 cat > "$TMPD/s.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 600000 &
 sleep -m 300
 stored serve 600000 &
@@ -144,7 +144,7 @@ echo ==FERTIG==
 EOS
 BASE=(build "$TMPD/g.img" $BLOCKS --v3 --inodes=512 --karten=64 /lib/
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
-    /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/ /users/ /var/ /var/log/ /run/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /home/@755:0:0 /home/justin/@700:1000:1000)
+    /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/ /users/ /var/ /var/log/ /run/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /home/@755:0:0 /home/tester/@700:1000:1000)
 for p in $PROGS fetch; do BASE+=("/bin/$p=$TMPD/bin/$p.elf"); done
 BASE+=("/bin/wayd=$TMPD/bin/xfxstub.elf" "/bin/setsess=$TMPD/setsess"
     "/etc/passwd=$TMPD/passwd" "/etc/group=$TMPD/group"

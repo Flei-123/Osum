@@ -1,6 +1,6 @@
 # The lock screen: what it is and what it seals (r382)
 
-Question (Justin, 06.10.2026): is the lock screen a window of its own or an
+Question (the Boss, 06.10.2026): is the lock screen a window of its own or an
 overlay over the other windows? Can one get past it with Alt+Tab, a click,
 window shortcuts? Are the windows behind it hidden (picture, a11y tree,
 bridge)? Are there tests? Build what is missing.
@@ -86,7 +86,7 @@ worked, op 2, while it reads the window table all the time.
 ## The look (r383) and its measurements
 
 Lock screen and sign-in screen use the Windows 11 layout on the blurred sea
-wallpaper (`kernel/user/signin.fi`, `backdrop.fi`; the wallpaper is Justin's own
+wallpaper (`kernel/user/signin.fi`, `backdrop.fi`; the wallpaper is the Boss's own
 photo, default `/etc/wallpaper`). Round avatar, name, one line of status, the
 password field with the eye and the accent-filled arrow, the user bottom left,
 language / network / power bottom right.

@@ -93,10 +93,10 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1; then
         && ok "QEMU virtio-gpu-pci has max_outputs (two scanouts are testable)" \
         || bad "QEMU virtio-gpu-pci has no max_outputs"
 fi
-grep -q 'G_NUM_SCANOUTS' kernel/drv/gpu/vgpu.fi \
+grep -q 'G_NUM_SCANOUTS' kernel/drv/gpu/vgpu/vgpu{,base,cmd,cursor,life}.fi \
     && ok "vgpu.fi reads num_scanouts from the device config" \
     || bad "vgpu.fi no longer reads num_scanouts"
-grep -q 'fn set_scanout' kernel/drv/gpu/vgpu.fi \
+grep -q 'fn set_scanout' kernel/drv/gpu/vgpu/vgpu{,base,cmd,cursor,life}.fi \
     && ok "vgpu.fi has SET_SCANOUT (one scanout; per-output is the open step)" \
     || bad "vgpu.fi lost set_scanout"
 

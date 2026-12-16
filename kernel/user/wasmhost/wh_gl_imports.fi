@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// WASM import trampolines for the 41 env.firn_gl_* WebGL2 calls (lib/plat/webgl.fi).
+// Every memory pointer from the WASM guest is bounds-checked against linear memory
+// before being handed to wh_gl.
+
+import std.rt
+import wasm.wbasis
+import wasm.wrt
+import wh_gl
+import wh_gl_draw
+import wh_sig
+
+export { bind_gl_import }
+
+fn a(args: u64, i: u64) -> u64 { return wbasis.l64(args + i * 8) }
+fn au32(args: u64, i: u64) -> u32 { return (wbasis.l64(args + i * 8) & 0xFFFFFFFF) as u32 }
+fn ai32(args: u64, i: u64) -> i32 { return (wbasis.l64(args + i * 8) & 0xFFFFFFFF) as u32 as i32 }
+fn af64(args: u64, i: u64) -> f64 { return *((args + i * 8) as *mut f64) }
+
+// Layout of the first 2 words of Host (kept synchronized with wh_imports.Host):
+// offset 0: *mut wrt.Memory, offset 8: *mut wh_gl.GlState
+fn h_mem(d: u64) -> *mut wrt.Memory { return wbasis.l64(d + 0) as *mut wrt.Memory }
+fn h_gl(d: u64) -> *mut wh_gl.GlState { return wbasis.l64(d + 8) as *mut wh_gl.GlState }
+
+fn mem_slice(d: u64, off: u64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    let m: *mut wrt.Memory = h_mem(d)
+    if (m as u64) == 0 { return 0 }
+    if off > (*m).size || len > (*m).size - off { return 0 }
+    return (*m).basis + off
+}
+
+fn gl_i_init(d: u64, args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_init(h_gl(d), au32(args, 0)) as u64); return 0 }
+fn gl_i_size(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_size(h_gl(d), au32(args, 0), au32(args, 1)); return 0 }
+fn gl_i_program(d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_program(h_gl(d)) as u64); return 0 }
+fn gl_i_use_program(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_use_program(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_uniform_location(d: u64, args: u64, erg: u64) -> u64 {
+    let np: u64 = a(args, 1) & 0xFFFFFFFF
+    let nn: u64 = a(args, 2) & 0xFFFFFFFF
+    let p: u64 = mem_slice(d, np, nn)
+    if p == 0 { wbasis.s64(erg, 0); return 0 }
+    wbasis.s64(erg, wh_gl.gl_uniform_location(h_gl(d), au32(args, 0), p, nn as usize) as u64)
+    return 0
+}
+fn gl_i_uniform1i(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_uniform1i(h_gl(d), au32(args, 0), ai32(args, 1)); return 0 }
+fn gl_i_uniform1f(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_uniform1f(h_gl(d), au32(args, 0), af64(args, 1)); return 0 }
+fn gl_i_uniform2f(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_uniform2f(h_gl(d), au32(args, 0), af64(args, 1), af64(args, 2)); return 0 }
+fn gl_i_uniform4f(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_uniform4f(h_gl(d), au32(args, 0), af64(args, 1), af64(args, 2), af64(args, 3), af64(args, 4)); return 0 }
+fn gl_i_create_buffer(d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_create_buffer(h_gl(d)) as u64); return 0 }
+fn gl_i_bind_buffer(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_bind_buffer(h_gl(d), au32(args, 0), au32(args, 1)); return 0 }
+fn gl_i_buffer_data(d: u64, args: u64, _erg: u64) -> u64 {
+    let p_off: u64 = a(args, 1) & 0xFFFFFFFF
+    let n: u64 = a(args, 2) & 0xFFFFFFFF
+    var src: u64 = 0
+    if p_off != 0 && n > 0 { src = mem_slice(d, p_off, n) }
+    wh_gl.gl_buffer_data(h_gl(d), au32(args, 0), src, n as usize, au32(args, 3))
+    return 0
+}
+fn gl_i_buffer_sub_data(d: u64, args: u64, _erg: u64) -> u64 {
+    let p_off: u64 = a(args, 2) & 0xFFFFFFFF
+    let n: u64 = a(args, 3) & 0xFFFFFFFF
+    let src: u64 = mem_slice(d, p_off, n)
+    if src != 0 { wh_gl.gl_buffer_sub_data(h_gl(d), au32(args, 0), (a(args, 1) & 0xFFFFFFFF) as usize, src, n as usize) }
+    return 0
+}
+fn gl_i_create_vao(d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_create_vertex_array(h_gl(d)) as u64); return 0 }
+fn gl_i_bind_vao(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_bind_vertex_array(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_enable_attrib(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_enable_vertex_attrib_array(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_attrib_ptr(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_vertex_attrib_pointer(h_gl(d), au32(args, 0), ai32(args, 1), au32(args, 2), au32(args, 3), ai32(args, 4), au32(args, 5)); return 0 }
+fn gl_i_attrib_div(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_vertex_attrib_divisor(h_gl(d), au32(args, 0), au32(args, 1)); return 0 }
+fn gl_i_create_tex(d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_create_texture(h_gl(d)) as u64); return 0 }
+fn gl_i_bind_tex(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_bind_texture(h_gl(d), au32(args, 0), au32(args, 1)); return 0 }
+fn gl_i_active_tex(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_active_texture(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_tex_image(d: u64, args: u64, _erg: u64) -> u64 {
+    let po: u64 = a(args, 7) & 0xFFFFFFFF
+    let n: u64 = a(args, 8) & 0xFFFFFFFF
+    var src: u64 = 0
+    if po != 0 && n > 0 { src = mem_slice(d, po, n) }
+    wh_gl.gl_tex_image_2d(h_gl(d), au32(args, 0), ai32(args, 1), au32(args, 2), ai32(args, 3), ai32(args, 4), au32(args, 5), au32(args, 6), src, n as usize)
+    return 0
+}
+fn gl_i_tex_sub(d: u64, args: u64, _erg: u64) -> u64 {
+    let po: u64 = a(args, 8) & 0xFFFFFFFF
+    let n: u64 = a(args, 9) & 0xFFFFFFFF
+    let src: u64 = mem_slice(d, po, n)
+    if src != 0 {
+        wh_gl.gl_tex_sub_image_2d(h_gl(d), au32(args, 0), ai32(args, 1), ai32(args, 2), ai32(args, 3), ai32(args, 4), ai32(args, 5), au32(args, 6), au32(args, 7), src, n as usize, ai32(args, 10))
+    }
+    return 0
+}
+fn gl_i_tex_param(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_tex_parameteri(h_gl(d), au32(args, 0), au32(args, 1), ai32(args, 2)); return 0 }
+fn gl_i_create_fb(d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_create_framebuffer(h_gl(d)) as u64); return 0 }
+fn gl_i_bind_fb(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_bind_framebuffer(h_gl(d), au32(args, 0), au32(args, 1)); return 0 }
+fn gl_i_fb_tex(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_framebuffer_texture_2d(h_gl(d), au32(args, 0), au32(args, 1), au32(args, 2), au32(args, 3), ai32(args, 4)); return 0 }
+fn gl_i_fb_status(d: u64, args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_check_framebuffer_status(h_gl(d), au32(args, 0)) as u64); return 0 }
+fn gl_i_blit(d: u64, args: u64, _erg: u64) -> u64 { wh_gl_draw.gl_blit_framebuffer(h_gl(d), ai32(args, 0), ai32(args, 1), ai32(args, 2), ai32(args, 3), ai32(args, 4), ai32(args, 5), ai32(args, 6), ai32(args, 7), au32(args, 8), au32(args, 9)); return 0 }
+fn gl_i_copy_tex(d: u64, args: u64, _erg: u64) -> u64 { wh_gl_draw.gl_copy_tex_sub_image_2d(h_gl(d), au32(args, 0), ai32(args, 1), ai32(args, 2), ai32(args, 3), ai32(args, 4), ai32(args, 5), ai32(args, 6), ai32(args, 7)); return 0 }
+fn gl_i_viewport(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_viewport(h_gl(d), ai32(args, 0), ai32(args, 1), ai32(args, 2), ai32(args, 3)); return 0 }
+fn gl_i_scissor(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_scissor(h_gl(d), ai32(args, 0), ai32(args, 1), ai32(args, 2), ai32(args, 3)); return 0 }
+fn gl_i_enable(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_enable(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_disable(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_disable(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_blend(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_blend_func_separate(h_gl(d), au32(args, 0), au32(args, 1), au32(args, 2), au32(args, 3)); return 0 }
+fn gl_i_clear_color(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_clear_color(h_gl(d), af64(args, 0), af64(args, 1), af64(args, 2), af64(args, 3)); return 0 }
+fn gl_i_clear(d: u64, args: u64, _erg: u64) -> u64 { wh_gl_draw.gl_clear(h_gl(d), au32(args, 0)); return 0 }
+fn gl_i_draw(d: u64, args: u64, _erg: u64) -> u64 { wh_gl_draw.gl_draw_arrays(h_gl(d), au32(args, 0), ai32(args, 1), ai32(args, 2)); return 0 }
+fn gl_i_draw_inst(d: u64, args: u64, _erg: u64) -> u64 { wh_gl_draw.gl_draw_arrays_instanced(h_gl(d), au32(args, 0), ai32(args, 1), ai32(args, 2), ai32(args, 3)); return 0 }
+fn gl_i_read_px(d: u64, args: u64, _erg: u64) -> u64 {
+    let w: i32 = ai32(args, 2)
+    let h: i32 = ai32(args, 3)
+    if w <= 0 as i32 || h <= 0 as i32 { return 0 }
+    let bytes: u64 = (w as u64) * (h as u64) * 4
+    let dst: u64 = mem_slice(d, a(args, 4) & 0xFFFFFFFF, bytes)
+    if dst != 0 { wh_gl_draw.gl_read_pixels(h_gl(d), ai32(args, 0), ai32(args, 1), w, h, dst) }
+    return 0
+}
+fn gl_i_delete(d: u64, args: u64, _erg: u64) -> u64 { wh_gl.gl_delete(h_gl(d), au32(args, 0), au32(args, 1)); return 0 }
+fn gl_i_err(d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, wh_gl.gl_get_error(h_gl(d)) as u64); return 0 }
+fn gl_i_finish(d: u64, _args: u64, _erg: u64) -> u64 { wh_gl.gl_finish(h_gl(d)); return 0 }
+
+fn bind_gl_import(lz: *mut wrt.Runtime, d: u64, fp: u64, fn_len: u64) -> u64 {
+    if wh_sig.name_is(fp, fn_len, "firn_gl_init") { return wrt.host_func(lz, wh_sig.mk_sig("i", "i"), gl_i_init, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_size") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_size, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_program") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiii", "i"), gl_i_program, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_use_program") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_use_program, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_uniform_location") { return wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), gl_i_uniform_location, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_uniform1i") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_uniform1i, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_uniform1f") { return wrt.host_func(lz, wh_sig.mk_sig("id", ""), gl_i_uniform1f, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_uniform2f") { return wrt.host_func(lz, wh_sig.mk_sig("idd", ""), gl_i_uniform2f, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_uniform4f") { return wrt.host_func(lz, wh_sig.mk_sig("idddd", ""), gl_i_uniform4f, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_create_buffer") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), gl_i_create_buffer, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_bind_buffer") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_bind_buffer, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_buffer_data") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), gl_i_buffer_data, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_buffer_sub_data") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), gl_i_buffer_sub_data, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_create_vertex_array") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), gl_i_create_vao, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_bind_vertex_array") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_bind_vao, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_enable_vertex_attrib_array") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_enable_attrib, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_vertex_attrib_pointer") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiii", ""), gl_i_attrib_ptr, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_vertex_attrib_divisor") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_attrib_div, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_create_texture") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), gl_i_create_tex, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_bind_texture") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_bind_tex, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_active_texture") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_active_tex, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_tex_image_2d") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiiiii", ""), gl_i_tex_image, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_tex_sub_image_2d") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiiiiiii", ""), gl_i_tex_sub, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_tex_parameteri") { return wrt.host_func(lz, wh_sig.mk_sig("iii", ""), gl_i_tex_param, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_create_framebuffer") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), gl_i_create_fb, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_bind_framebuffer") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_bind_fb, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_framebuffer_texture_2d") { return wrt.host_func(lz, wh_sig.mk_sig("iiiii", ""), gl_i_fb_tex, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_check_framebuffer_status") { return wrt.host_func(lz, wh_sig.mk_sig("i", "i"), gl_i_fb_status, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_blit_framebuffer") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiiiiii", ""), gl_i_blit, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_copy_tex_sub_image_2d") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiiii", ""), gl_i_copy_tex, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_viewport") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), gl_i_viewport, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_scissor") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), gl_i_scissor, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_enable") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_enable, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_disable") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_disable, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_blend_func_separate") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), gl_i_blend, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_clear_color") { return wrt.host_func(lz, wh_sig.mk_sig("dddd", ""), gl_i_clear_color, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_clear") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), gl_i_clear, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_draw_arrays") { return wrt.host_func(lz, wh_sig.mk_sig("iii", ""), gl_i_draw, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_draw_arrays_instanced") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), gl_i_draw_inst, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_read_pixels") { return wrt.host_func(lz, wh_sig.mk_sig("iiiii", ""), gl_i_read_px, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_delete") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), gl_i_delete, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_get_error") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), gl_i_err, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_gl_finish") { return wrt.host_func(lz, wh_sig.mk_sig("", ""), gl_i_finish, d) as u64 }
+    return 0
+}

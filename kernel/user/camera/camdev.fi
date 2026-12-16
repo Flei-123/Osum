@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The camera session of the Camera app: which /dev/video nodes exist, one open stream, and the newest frame as
+// opaque XRGB. Only this module talks V4L2; the scene reads `state()` and `frame()`.
+profile app
+
+import ulib
+import libc.kcall
+import fuiapp.hosthead
+import camcli.v4l2cli
+import camera.camconv
+import camera.camres
+
+export {
+    scan, open_camera, close_camera, poll_frame, select_size, state, camera_count, camera_index, frame, frame_width,
+    frame_height, frame_seq, frame_bytes, fourcc, last_errno,
+    ST_CLOSED, ST_LIVE, ST_NONE, ST_BUSY, ST_FAIL
+}
+
+const ST_CLOSED: u64 = 0
+const ST_LIVE: u64 = 1
+const ST_NONE: u64 = 2
+const ST_BUSY: u64 = 3
+const ST_FAIL: u64 = 4
+
+const MAX_CAMERAS: u64 = 4
+// 8 MiB hold a 1920x1080 XRGB frame (8294400 bytes), the largest size a UVC camera of this driver streams.
+const FRAME_CAP: u64 = 8388608
+const NO_WAIT_MS: u64 = 0
+const BUF_USED_AT: u64 = 8
+const BUF_INDEX_AT: u64 = 0
+const E_NODEV: u64 = 19
+
+static mut s_state: u64 = 0
+static mut s_fd: u64 = 0
+static mut s_index: u64 = 0
+static mut s_count: u64 = 0
+static mut s_fourcc: u64 = 0
+static mut s_w: u64 = 0
+static mut s_h: u64 = 0
+static mut s_seq: u64 = 0
+static mut s_px: u64 = 0
+static mut s_errno: u64 = 0
+
+fn state() -> u64 {
+    return s_state
+}
+
+// errno of the last failed open (0 when the last open worked); the trace line shows it.
+fn last_errno() -> u64 {
+    return s_errno
+}
+
+fn camera_count() -> u64 {
+    return s_count
+}
+
+fn camera_index() -> u64 {
+    return s_index
+}
+
+fn frame() -> u64 {
+    return s_px
+}
+
+fn frame_width() -> u64 {
+    return s_w
+}
+
+fn frame_height() -> u64 {
+    return s_h
+}
+
+// Number of frames shown since the stream started; the scene redraws when it grows.
+fn frame_seq() -> u64 {
+    return s_seq
+}
+
+fn frame_bytes() -> u64 {
+    return s_w * s_h * 4
+}
+
+fn fourcc() -> u64 {
+    return s_fourcc
+}
+
+// Counts the camera nodes; a node another process holds open (EBUSY) still counts. Call it with no stream open of
+// our own: our descriptor would make our own node look busy.
+fn scan() -> u64 {
+    s_count = 0
+    var i: u64 = 0
+    while i < MAX_CAMERAS {
+        let r: u64 = v4l2cli.open_video_n(i, v4l2cli.O_RDWR)
+        if v4l2cli.failed(r) && i == 0 {
+            s_errno = v4l2cli.errno_of(r)
+        }
+        if !v4l2cli.failed(r) {
+            let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, r)
+            s_count = s_count + 1
+        } else if v4l2cli.errno_of(r) == v4l2cli.E_BUSY {
+            s_count = s_count + 1
+        }
+        i = i + 1
+    }
+    return s_count
+}
+
+fn frame_buffer() -> u64 {
+    if s_px == 0 {
+        let p: u64 = hosthead.map_surface(FRAME_CAP)
+        if !ulib.bad(p) {
+            s_px = p
+        }
+    }
+    return s_px
+}
+
+// Format: the driver default, or `fourcc` at w x h when w != 0.
+fn negotiate(fd: u64, want_fourcc: u64, w: u64, h: u64) -> bool {
+    let size: u64 = v4l2cli.negotiate_format(fd, want_fourcc, w, h)
+    if v4l2cli.failed(size) {
+        return false
+    }
+    s_fourcc = v4l2cli.negotiated_fourcc()
+    s_w = v4l2cli.negotiated_width()
+    s_h = v4l2cli.negotiated_height()
+    return s_fourcc == v4l2cli.PIX_YUYV || s_fourcc == v4l2cli.PIX_MJPEG
+}
+
+fn begin_stream(fd: u64, w: u64, h: u64) -> bool {
+    var want: u64 = 0
+    if w != 0 {
+        want = s_fourcc
+    }
+    if !negotiate(fd, want, w, h) {
+        return false
+    }
+    if v4l2cli.failed(v4l2cli.start_stream(fd)) {
+        return false
+    }
+    camres.collect(fd, s_fourcc, s_w, s_h)
+    s_seq = 0
+    return true
+}
+
+fn release() {
+    if s_fd != 0 {
+        v4l2cli.stop_stream(s_fd)
+        let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, s_fd)
+        s_fd = 0
+    }
+}
+
+fn close_camera() {
+    release()
+    s_state = ST_CLOSED
+}
+
+// Opens /dev/video<index> and starts streaming at the driver's default format. Returns the new state.
+fn open_camera(index: u64) -> u64 {
+    release()
+    s_index = index
+    if frame_buffer() == 0 {
+        s_state = ST_FAIL
+        return s_state
+    }
+    let r: u64 = v4l2cli.open_video_n(index, v4l2cli.O_RDWR)
+    if v4l2cli.failed(r) {
+        s_errno = v4l2cli.errno_of(r)
+        s_state = ST_NONE
+        if v4l2cli.errno_of(r) == v4l2cli.E_BUSY {
+            s_state = ST_BUSY
+        }
+        return s_state
+    }
+    s_fd = r
+    s_state = ST_LIVE
+    if !begin_stream(r, 0, 0) {
+        release()
+        s_state = ST_FAIL
+    }
+    return s_state
+}
+
+// Switches to size `i` of camres; when the camera refuses, the default format comes back.
+fn select_size(i: u64) -> bool {
+    if s_state != ST_LIVE || i >= camres.count() {
+        return false
+    }
+    let w: u64 = camres.width_at(i)
+    let h: u64 = camres.height_at(i)
+    let fd: u64 = s_fd
+    v4l2cli.stop_stream(fd)
+    if begin_stream(fd, w, h) {
+        return true
+    }
+    v4l2cli.stop_stream(fd)
+    if !begin_stream(fd, 0, 0) {
+        release()
+        s_state = ST_FAIL
+    }
+    return false
+}
+
+// A device that vanished mid stream (unplug) ends the session as "no camera".
+fn on_dequeue_error(r: u64) {
+    release()
+    s_state = ST_FAIL
+    if v4l2cli.errno_of(r) == E_NODEV {
+        s_state = ST_NONE
+    }
+}
+
+// Takes the newest finished frame, converts it into the frame buffer and gives the buffer back to the driver.
+// Returns true when `frame()` holds a new picture.
+fn poll_frame() -> bool {
+    if s_state != ST_LIVE {
+        return false
+    }
+    let ready: u64 = v4l2cli.wait_readable(s_fd, NO_WAIT_MS)
+    if v4l2cli.failed(ready) || ready == 0 {
+        return false
+    }
+    let a: u64 = v4l2cli.buf_arg(0)
+    let d: u64 = v4l2cli.ctl(s_fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, a)
+    if v4l2cli.failed(d) {
+        on_dequeue_error(d)
+        return false
+    }
+    let index: u64 = v4l2cli.rd32(a, BUF_INDEX_AT)
+    let used: u64 = v4l2cli.rd32(a, BUF_USED_AT)
+    let ok: bool = camconv.convert(v4l2cli.map_at(index), used, s_fourcc, s_w, s_h, s_px, FRAME_CAP)
+    let _q: u64 = v4l2cli.ctl(s_fd, v4l2cli.NR_QBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(index))
+    if !ok {
+        return false
+    }
+    s_w = camconv.out_width()
+    s_h = camconv.out_height()
+    s_seq = s_seq + 1
+    return true
+}

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/batticon/run.sh -- the tray battery as a Windows 11 style horizontal battery picture: proportional fill, green fill + bolt while
-# charging, plug while on mains and full, red fill at 20 % or less. Scale 1 and 2, pixel checks per state, counter-proof on the old tree.
-#   bash tools/batticon/run.sh [<keep-dir>]      BATTICON_OLD=<ref> (default 86ac307ca^), BATTICON_NOCP=1 skips the counter-proof
+# tools/batticon/run.sh -- the tray battery as fUi's ds_symbol glyph: level glyph on battery, bolt while charging, plug while on mains
+# and full, leaf + red at 20 % or less. Scale 1 and 2, pixel checks per state, counter-proof on the old tree (own SVG battery picture).
+#   bash tools/batticon/run.sh [<keep-dir>]      BATTICON_OLD=<ref> (default 91367c787), BATTICON_NOCP=1 skips the counter-proof
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
@@ -18,7 +18,7 @@ for line in "${CASES[@]}"; do
 done
 OLDPID=""
 if [ -z "${BATTICON_NOCP:-}" ]; then
-    REF=${BATTICON_OLD:-86ac307ca^}
+    REF=${BATTICON_OLD:-91367c787}
     OLDWT="$D/oldwt"
     git worktree add --detach "$OLDWT" "$REF" >/dev/null 2>&1
     mkdir -p "$OLDWT/tools/trayraster"; cp tools/trayraster/shot.sh tools/trayraster/script.txt "$OLDWT/tools/trayraster/"
@@ -34,7 +34,7 @@ for line in "${CASES[@]}"; do
     [ -n "$KEEP" ] && { mkdir -p "$KEEP/$1"; cp "$D"/$1/* "$KEEP/$1/" 2>/dev/null; }
 done
 if [ -z "${BATTICON_NOCP:-}" ]; then
-    echo "== counter-proof: $REF must go red on the charging picture"
+    echo "== counter-proof: $REF must go red on the charging symbol"
     python3 -I tools/batticon/check.py "$D/old" charging 87 1 > "$D/old.res" 2>&1
     grep FAIL "$D/old.res" | sed 's/^/  (old) /'
     fo=$(( $(grep -c '^  FAIL' "$D/old.res") + $(grep -c Traceback "$D/old.res") ))

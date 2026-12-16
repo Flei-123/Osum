@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import lib.kstate
+import lib.kstate.ksproc
+import fs.fs
+import ldr.elf
+
+static mut P_SYS_PENDING: [u8; 19] = "/system/SYSPENDING\0"
+static mut P_BIN_OTA: [u8; 9] = "/bin/ota\0"
+
+// A pending system update means this boot may be a kernel trial. The guard is started by the
+// kernel itself, not by the desktop: a trial kernel whose desktop (and with it `ota boot`) never
+// comes up must still restart so the loader counts the attempt and falls back to the old slot.
+// Must run after the first program was spawned: it reuses the shared argument buffer.
+fn spawn_trial_guard(state: u64) {
+    var a_guard: [u8; 15] = "ota\0trialguard\0"
+    var s_guard: [u8; 30] = "osum: system trial guard slot\0"
+    if fs.path(state, (&P_SYS_PENDING[0]) as u64) == 0 {
+        return
+    }
+    if fs.path(state, (&P_BIN_OTA[0]) as u64) == 0 {
+        return
+    }
+    let abuf: u64 = state + ksproc.EARG_OFF
+    var k: u64 = 0
+    while k < 15 {
+        kstate.set8(abuf + k, a_guard[k as usize])
+        k = k + 1
+    }
+    let t: u64 = elf.spawn(state, (&P_BIN_OTA[0]) as u64, abuf, 2, 2)
+    serial.puts((&s_guard[0]) as u64)
+    serial.put(61 as u8)
+    serial.dec(t)
+    serial.nl()
+}

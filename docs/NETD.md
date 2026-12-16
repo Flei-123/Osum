@@ -39,3 +39,10 @@ as a supervised service whenever a NIC is present (`nic`), unless the boot word
 ## Modules
 
 `lib/netd/{kernelnet,confile,state,netphase,netstatus,child,resolv,netedit}.fi`, `lib/netconf/addr.fi` (link-local test shared with the kernel), `kernel/user/netdwlan.fi`, program `kernel/user/netd.fi`, boot word group `kernel/lib/modes/words_net.fi`.
+
+## Wi-Fi profiles: `/etc/wlan.profiles`
+
+`/etc/wlan.conf` stays the single active network (`ssid`/`psk`, the kernel contract). Saved networks live in `/etc/wlan.profiles` (mode 0600, handed to the user at login): one tab separated line per profile `P<TAB>auto<TAB>ssid<TAB>psk`, at most 16, plus an optional `H<TAB>1` line (hold, written by Disconnect). Parser/table: `lib/wlanprof/profiles.fi` (gate `tools/wlanprof`), file access and activation: `kernel/user/wlanprofstore.fi`. The active network of an old install is adopted as profile on the first load.
+
+- Control center (`qsnet`): connect new network (`connect_new`), connect a saved one (`activate`), per profile auto-connect flag, Forget, Disconnect (clears wlan.conf and sets hold).
+- netd (`netdwlan.auto_pick`, every 10 s while there is no real address): if the active network is not in the scan and hold is off, it activates the strongest visible profile with the auto flag. Any later connect clears hold.

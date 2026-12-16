@@ -35,16 +35,16 @@ grep -q 'AESNI_OFF' tools/kernel/memmap.py \
     && ok "AESNI steht in tools/kernel/memmap.py" \
     || bad "AESNI missing in tools/kernel/memmap.py"
 
-grep -q 'const AESNI_OFF: u64 = 0x120000' kernel/lib/kstate.fi \
+grep -q 'const AESNI_OFF: u64 = 0x120000' kernel/lib/kstate/*.fi \
     && ok "the kdata range is at 0x120000 as assigned" \
     || bad "AESNI_OFF is not at 0x120000"
-grep -q 'const AESNI_MAX: u64 = 0x1000' kernel/lib/kstate.fi \
+grep -q 'const AESNI_MAX: u64 = 0x1000' kernel/lib/kstate/*.fi \
     && ok "and is ONE page in size as assigned" \
     || bad "AESNI_MAX is not 0x1000"
-grep -q 'const M_NOAESNI: u64 = 1010' kernel/lib/kstate.fi \
+grep -q 'const M_NOAESNI: u64 = 1010' kernel/lib/modes/modeadhoc.fi \
     && ok "the mode indices start at 1010 as assigned" \
     || bad "M_NOAESNI is not at 1010"
-hoch=$(grep -oE 'const M_[A-Z]+: u64 = 101[0-9]' kernel/lib/kstate.fi \
+hoch=$(grep -oE 'const M_[A-Z]+: u64 = 101[0-9]' kernel/lib/modes/modeadhoc.fi \
     | grep -oE '101[0-9]' | sort -n | tail -1)
 [[ -n $hoch && $hoch -le 1019 ]] \
     && ok "no mode index of this round above 1019 (highest: $hoch)" \

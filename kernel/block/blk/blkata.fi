@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import drv.blk.ahci
+import arch.arch
+import diag.devwait
+import lib.kstate.ksfs
+import lib.kstate
+import block.mscbind
+import drv.blk.nvme
+import serial
+import block.wlock
+import block.blk.blkshare
+
+const DEV_USB0: u64 = 4
+
+const DEV_USB1: u64 = 6
+
+const DEV_USB3: u64 = 8
+
+const MAX_USB: u64 = 4
+
+fn is_usb(dev: u64) -> bool {
+    return dev == DEV_USB0 || (dev >= DEV_USB1 && dev <= DEV_USB3)
+}
+
+fn usb_slot(dev: u64) -> u64 {
+    if dev == DEV_USB0 {
+        return 0
+    }
+    if dev >= DEV_USB1 && dev <= DEV_USB3 {
+        return dev - DEV_USB1 + 1
+    }
+    return MAX_USB
+}
+
+fn usb_dev(slot: u64) -> u64 {
+    if slot == 0 {
+        return DEV_USB0
+    }
+    if slot < MAX_USB {
+        return DEV_USB1 + slot - 1
+    }
+    return DEV_USB0
+}
+
+// ------------------------------------------------------------- the RAM
+
+fn ram_init(state: u64, base: u64, blocks_n: u64) {
+    kstate.set(state, ksfs.DISK, base)
+    kstate.set(state, ksfs.DISK_BLOCKS, blocks_n)
+    kstate.set(state, ksfs.DISK_DEV, blkshare.DEV_RAM)
+    wlock.set_root(blkshare.DEV_RAM)
+    kstate.set(state, ksfs.DISK_FIRST, 0)
+}
+
+// From here on the same file system writes to a real disk. Nothing else
+// changes -- that is what the interface is for.
+fn use_ata(state: u64, blocks_n: u64) {
+    kstate.set(state, ksfs.DISK, 0)
+    kstate.set(state, ksfs.DISK_BLOCKS, blocks_n)
+    kstate.set(state, ksfs.DISK_DEV, blkshare.DEV_ATA)
+    wlock.set_root(blkshare.DEV_ATA)
+    kstate.set(state, ksfs.DISK_FIRST, 0)
+}
+
+// ================================================== RUNDE INSTALL
+fn use_at(state: u64, dev: u64, first_n: u64, blocks_n: u64) {
+    kstate.set(state, ksfs.DISK, 0)
+    kstate.set(state, ksfs.DISK_BLOCKS, blocks_n)
+    kstate.set(state, ksfs.DISK_DEV, dev)
+    wlock.set_root(dev)
+    kstate.set(state, ksfs.DISK_FIRST, first_n)
+}
+
+fn first(state: u64) -> u64 {
+    return kstate.get(state, ksfs.DISK_FIRST)
+}
+
+// Round K2. The third device, and the interface does not widen by a
+// single argument for it.
+fn use_nvme(state: u64, blocks_n: u64) {
+    kstate.set(state, ksfs.DISK, 0)
+    kstate.set(state, ksfs.DISK_BLOCKS, blocks_n)
+    kstate.set(state, ksfs.DISK_DEV, blkshare.DEV_NVME)
+    wlock.set_root(blkshare.DEV_NVME)
+    kstate.set(state, ksfs.DISK_FIRST, 0)
+}
+
+fn use_ahci(state: u64, blocks_n: u64) {
+    kstate.set(state, ksfs.DISK, 0)
+    kstate.set(state, ksfs.DISK_BLOCKS, blocks_n)
+    kstate.set(state, ksfs.DISK_DEV, blkshare.DEV_AHCI)
+    wlock.set_root(blkshare.DEV_AHCI)
+    kstate.set(state, ksfs.DISK_FIRST, 0)
+}
+
+fn blocks(state: u64) -> u64 {
+    return kstate.get(state, ksfs.DISK_BLOCKS)
+}
+
+// Bring the AHCI disk up on demand (/dev/sda). Booted from a USB stick
+// with `modfs`, nobody initialises the SATA controller -- rootsel only
+// probes it when the root lives there. The installer needs it as a
+// TARGET (Dell 9020: SATA in AHCI mode, nothing at the legacy 0x1F0
+// ports, so /dev/hda is empty). Tried once; a controller that failed
+// is not hammered with timeouts on every lookup.
+fn ahci_ready(state: u64) -> bool {
+    return ahci.blocks(state) != 0
+}
+
+static mut AHCI_TRIED: bool = false
+
+fn ahci_up(state: u64) -> bool {
+    if ahci.blocks(state) != 0 {
+        return true
+    }
+    if AHCI_TRIED {
+        return false
+    }
+    AHCI_TRIED = true
+    if !ahci.present(state) {
+        return false
+    }
+    return ahci.init(state)
+}
+
+// r343: the NVMe drive on demand, the same way (`nvme: skipped` otherwise
+// without the `nvme` word on the command line). Tried once.
+static mut NVME_TRIED: bool = false
+
+fn nvme_up(state: u64) -> bool {
+    if nvme.ready(state) && nvme.blocks(state) != 0 {
+        return true
+    }
+    if NVME_TRIED {
+        return false
+    }
+    NVME_TRIED = true
+    if !nvme.present(state) {
+        return false
+    }
+    return nvme.init(state, true, true)
+}
+
+fn copy(from: u64, to: u64) {
+    arch.copy_words(to, from, blkshare.BLOCK_SIZE / 8)
+}
+
+const ST_ERR: u64 = 0x01
+
+const ST_IDLE_LIMIT: u64 = 512
+
+// ROUND OSUM-ARM2: through the boundary. ATA lives in the I/O port space
+// and there is no such space on AArch64 -- `arch.dev_in16` there is a `brk
+// #1`, which is the honest answer. A driver for a disk this machine does not
+// have should stop loudly at the instruction, not write into an address that
+// happens to be 0x1F0.
+fn in16(port: u16) -> u64 {
+    return arch.dev_in16(port) as u64
+}
+
+fn out16(port: u16, value: u64) {
+    arch.dev_out16(port, value as u16)
+}
+
+fn insw(port: u16, dst: u64, words: u64) {
+    if words == 0 {
+        return
+    }
+    asm("cld\nrep insw", in("dx") port, in("rdi") dst, in("rcx") words,
+        clobber("rdi"), clobber("rcx"), clobber("memory"))
+}
+
+// Write counterpart of insw: a whole sector as ONE instruction (one VM exit
+// instead of 256).
+fn outsw(port: u16, src: u64, words: u64) {
+    if words == 0 {
+        return
+    }
+    asm("cld\nrep outsw", in("dx") port, in("rsi") src, in("rcx") words,
+        clobber("rsi"), clobber("rcx"), clobber("memory"))
+}
+
+// Wait until the drive is no longer busy and has data. Bounded: a device
+// that never answers must not hang the kernel.
+fn ata_wait(want_drq: bool) -> bool {
+    var spin: u64 = 0
+    var idle_streak: u64 = 0
+    devwait.touch()
+    while spin < 4000000 {
+        if (spin & 1023) == 1023 {
+            devwait.touch()
+        }
+        let st: u64 = serial.in8(blkshare.ATA_CMD) as u64
+        // FLOATING BUS: nothing answers at 0x1F0 (Dell 9020 with SATA in
+        // AHCI mode). 0xFF has BSY set, so this loop waited all four
+        // million turns -- per sector, twice, with the file system lock
+        // held; the installer probing /dev/hda froze the machine
+        // (measured, QEMU q35, 27.09.2026). No real drive reports 0xFF.
+        if st == 0xFF {
+            return false
+        }
+        if (st & blkshare.ST_BSY) == 0 {
+            if (st & ST_ERR) != 0 {
+                return false
+            }
+            if !want_drq {
+                return true
+            }
+            if (st & blkshare.ST_DRQ) != 0 {
+                return true
+            }
+            idle_streak = idle_streak + 1
+            if idle_streak >= ST_IDLE_LIMIT {
+                return false
+            }
+        } else {
+            idle_streak = 0
+        }
+        spin = spin + 1
+    }
+    return false
+}
+
+fn ata_select_on(lba: u64, slave: bool) {
+    ata_select_n(lba, slave, 1)
+}
+
+fn ata_select_n(lba: u64, slave: bool, n: u64) {
+    var top: u64 = 0xE0
+    if slave {
+        top = 0xF0
+    }
+    serial.out8(blkshare.ATA_DRIVE, (top | ((lba >> 24) & 0x0F)) as u8)
+    serial.out8(blkshare.ATA_COUNT, (n & 0xFF) as u8)
+    serial.out8(blkshare.ATA_LBA0, (lba & 0xFF) as u8)
+    serial.out8(blkshare.ATA_LBA1, ((lba >> 8) & 0xFF) as u8)
+    serial.out8(blkshare.ATA_LBA2, ((lba >> 16) & 0xFF) as u8)
+}
+
+// Is there a drive at all? A bus without one reads 0xFF as status.
+fn present(state: u64) -> bool {
+    serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+    serial.io_wait()
+    let st: u64 = serial.in8(blkshare.ATA_CMD) as u64
+    if st == 0xFF || st == 0 {
+        return false
+    }
+    return true
+}
+
+fn ata_recover(slave: bool) {
+    serial.out8(blkshare.ATA_CTRL, 0x04 as u8) // SRST
+    // r1320 (W-CLICKFREEZE): the SRST hold time is 5 us (ATA/ATAPI-7), the old 1000 x `out 0x80` were ~1 ms on real hardware but
+    // 1000 VM exits (50-100 us each under VirtualBox/NEM = 50-100 ms per recovery) in a guest. 64 writes stay > 60 us everywhere.
+    var i: u64 = 0
+    while i < 64 {
+        serial.io_wait()
+        i = i + 1
+    }
+    serial.out8(blkshare.ATA_CTRL, 0x00 as u8)
+    i = 0
+    while i < 1000000 && (serial.in8(blkshare.ATA_CMD) as u64 & blkshare.ST_BSY) != 0 {
+        if serial.in8(blkshare.ATA_CMD) as u64 == 0xFF {
+            i = 1000000
+        }
+        i = i + 1
+    }
+    var top: u64 = 0xE0
+    if slave {
+        top = 0xF0
+    }
+    serial.out8(blkshare.ATA_DRIVE, top as u8)
+    serial.io_wait()
+}
+
+static mut ata_error_count: u64 = 0
+
+static mut ata_gesagt: u64 = 0
+
+static mut ata_lba: u64 = 0
+
+static mut ata_st: u64 = 0
+
+fn ata_error() -> u64 {
+    return ata_error_count
+}
+
+fn ata_last_lba() -> u64 {
+    return ata_lba
+}
+
+fn ata_last_status() -> u64 {
+    return ata_st
+}
+
+fn ata_report(lba: u64, is_write: bool) {
+    let st: u64 = serial.in8(blkshare.ATA_CMD) as u64
+    ata_error_count = ata_error_count + 1
+    ata_lba = lba
+    ata_st = st
+    if ata_gesagt >= 8 {
+        return
+    }
+    ata_gesagt = ata_gesagt + 1
+    var s_r: [u8; 18] = "ata: read fail b=\0"
+    var s_w: [u8; 19] = "ata: write fail b=\0"
+    var s_s: [u8; 7] = "  st=\0\0"
+    var s_n: [u8; 5] = "  n=\0"
+    if is_write {
+        serial.puts((&s_w[0]) as u64)
+    } else {
+        serial.puts((&s_r[0]) as u64)
+    }
+    serial.dec(lba)
+    serial.puts((&s_s[0]) as u64)
+    serial.hex(st)
+    serial.puts((&s_n[0]) as u64)
+    serial.dec(ata_error_count)
+    serial.nl()
+}
+
+fn ata_dev(slave: bool) -> u64 {
+    if slave {
+        return wlock.D_ATA1
+    }
+    return wlock.D_ATA
+}
+
+fn ata1_present(state: u64) -> bool {
+    serial.out8(blkshare.ATA_DRIVE, 0xF0 as u8)
+    serial.io_wait()
+    serial.io_wait()
+    let st: u64 = serial.in8(blkshare.ATA_CMD) as u64
+    serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+    serial.io_wait()
+    if st == 0xFF || st == 0 {
+        return false
+    }
+    return true
+}
+
+fn removable(dev: u64) -> bool {
+    return is_usb(dev)
+}
+
+fn present_on(state: u64, dev: u64) -> bool {
+    if dev == blkshare.DEV_ATA1 {
+        return ata1_present(state)
+    }
+    if dev == blkshare.DEV_ATA {
+        return present(state)
+    }
+    if is_usb(dev) {
+        return mscbind.ready_at(state, usb_slot(dev))
+    }
+    if dev == blkshare.DEV_AHCI {
+        return ahci.blocks(state) != 0
+    }
+    if dev == blkshare.DEV_NVME {
+        return nvme.ready(state) && nvme.blocks(state) != 0
+    }
+    return true
+}

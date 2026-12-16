@@ -18,8 +18,8 @@ PROGS="sh cat echo sleep su $TOOLS"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; echo "DBGTOOLS: $pass passed, $fail failed"; exit 1; }
 ./tools/build-kernel.sh "$D/k0.img" --stufe 0 --testbed > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; echo "DBGTOOLS: $pass passed, $fail failed"; exit 1; }
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\n' > "$D/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$D/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\n' > "$D/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$D/group"
 cat > "$D/s.sh" <<'EOS'
 echo ==LSPCI==
 lspci
@@ -66,23 +66,23 @@ echo ==PRPH==
 prphread 00:06.0 a01e30 1
 prphread 00:06.0
 echo ==USER-LSPCI==
-su justin /bin/lspci 00:06.0
+su tester /bin/lspci 00:06.0
 echo ==USER-CFG==
-su justin /bin/pcicfg 00:06.0 0 4
+su tester /bin/pcicfg 00:06.0 0 4
 echo ==USER-CFGW==
-su justin /bin/pcicfg --write 00:06.0 4 2 0
+su tester /bin/pcicfg --write 00:06.0 4 2 0
 pcicfg 00:06.0 4 2
 echo ==USER-REG==
-su justin /bin/regdump 00:06.0 0 0 1
+su tester /bin/regdump 00:06.0 0 0 1
 echo ==USER-REGW==
-su justin /bin/regdump --write 00:06.0 0 4 11111111
+su tester /bin/regdump --write 00:06.0 0 4 11111111
 regdump 00:06.0 0 4 1
 echo ==USER-PRPH==
-su justin /bin/prphread 00:06.0 a01e30
+su tester /bin/prphread 00:06.0 a01e30
 echo ==USER-RELOAD==
-su justin /bin/wlanctl reload
+su tester /bin/wlanctl reload
 echo ==USER-STATUS==
-su justin /bin/wlanctl status
+su tester /bin/wlanctl status
 echo ==END==
 EOS
 cat > "$D/w.sh" <<'EOS'

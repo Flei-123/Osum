@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// HD-audio codec quirk table: rows keyed by codec id and the codec's subsystem id (verb 0xF20, the
+// key Linux patch_realtek.c uses in SND_PCI_QUIRK). Pure data and planning, no hardware access:
+// the driver (kernel/drv/snd/hda/hda.fi) executes the plan this module builds.
+
+export {
+    OP_VERB, OP_COEF, OP_HP_DEPOP, NID_AFG, NID_COEF, ANY, PLAN_MAX,
+    row_count, row_match, SUBSYS_SURFACE_L4, subsys_ok, plan_build, plan_len, plan_rows,
+    plan_kind, plan_nid, plan_a, plan_b, plan_c
+}
+
+const OP_VERB: u64 = 1
+const OP_COEF: u64 = 2
+const OP_HP_DEPOP: u64 = 3
+
+// nid 0 in an OP_VERB means the audio function group (its nid differs per codec).
+const NID_AFG: u64 = 0
+const NID_COEF: u64 = 0x20
+const ANY: u64 = 0
+
+const ROW_WORDS: u64 = 4
+const OP_WORDS: u64 = 5
+const ROWS: u64 = 3
+const PLAN_MAX: u64 = 16
+
+const ID_ALC274: u64 = 0x10ec0274
+const ID_QEMU: u64 = 0x1af40000
+// Subsystem id of the Surface Laptop 4 ALC274 (verb 0xF20 reads 0x10ec123e, an Intel reference-design id).
+const SUBSYS_SURFACE_L4: u64 = 0x10ec123e
+const COEF_UAJ_VREF: u64 = 0x6b
+const UAJ_VREF_BY_VERB: u64 = 0x0018
+const V_SET_PSTATE: u64 = 0x705
+const COEF_HP_JD: u64 = 0x4a
+const HP_JD_RESET: u64 = 0x8000
+
+// Row: codec id (vendor<<16 | device, device 0 = any), subsystem id (0 = any), first op, op count.
+// Rows apply in table order; a subsystem-specific row must come after the generic row of its codec.
+// Linux alc269_probe, ALC274: UAJ mic Vref control by verb + HP depop (alc294_init) at boot.
+// QEMU row: harmless D0 on the AFG, only so the gate can watch the engine run in the emulator.
+// Surface Laptop 4 row: Linux has no SND_PCI_QUIRK for 10ec:123e (it runs the generic ALC274 setup). The
+// sibling Intel reference ids (10ec:1230/124c/1252/1254/12cc/12f6) use ALC295_FIXUP_CHROME_BOOK, whose init
+// step restarts the headphone jack detector (COEF 0x4a bit 15, alc_combo_jack_hp_jd_restart); a detector
+// that is not restarted after a link reset can latch a stale plug state. Borrowed, not verified on the unit.
+static mut rows: [u64; 12] = [ID_ALC274, ANY, 0, 2, ID_QEMU, ANY, 2, 1, ID_ALC274, SUBSYS_SURFACE_L4, 3, 2]
+
+// Op: kind, nid, a, b, c.  OP_COEF: a = index, b = mask, c = bits.  OP_VERB: a = verb, b = payload.
+static mut ops: [u64; 25] = [
+    OP_COEF, NID_COEF, COEF_UAJ_VREF, UAJ_VREF_BY_VERB, UAJ_VREF_BY_VERB,
+    OP_HP_DEPOP, 0, 0, 0, 0,
+    OP_VERB, NID_AFG, V_SET_PSTATE, 0, 0,
+    OP_COEF, NID_COEF, COEF_HP_JD, HP_JD_RESET, HP_JD_RESET,
+    OP_COEF, NID_COEF, COEF_HP_JD, HP_JD_RESET, 0
+]
+
+static mut plan: [u64; 80] = [0; 80]
+static mut plan_n: u64 = 0
+static mut plan_mask: u64 = 0
+
+fn row_count() -> u64 {
+    return ROWS
+}
+
+fn subsys_ok(want: u64, have: u64) -> bool {
+    return want == ANY || want == have
+}
+
+fn row_match(r: u64, codec_id: u64, subsys: u64) -> bool {
+    if r >= ROWS {
+        return false
+    }
+    let id: u64 = rows[(r * ROW_WORDS) as usize]
+    let sub: u64 = rows[(r * ROW_WORDS + 1) as usize]
+    if (id >> 16) != (codec_id >> 16) {
+        return false
+    }
+    if (id & 0xFFFF) != ANY && (id & 0xFFFF) != (codec_id & 0xFFFF) {
+        return false
+    }
+    return subsys_ok(sub, subsys)
+}
+
+fn plan_append(src: u64, hp_pin: u64) {
+    if plan_n >= PLAN_MAX {
+        return
+    }
+    let kind: u64 = ops[(src * OP_WORDS) as usize]
+    var nid: u64 = ops[(src * OP_WORDS + 1) as usize]
+    if kind == OP_HP_DEPOP {
+        // The depop sequence works on the headphone pin; without one there is nothing to do.
+        if hp_pin == 0 {
+            return
+        }
+        nid = hp_pin
+    }
+    var w: u64 = 0
+    while w < OP_WORDS {
+        plan[(plan_n * OP_WORDS + w) as usize] = ops[(src * OP_WORDS + w) as usize]
+        w = w + 1
+    }
+    plan[(plan_n * OP_WORDS + 1) as usize] = nid
+    plan_n = plan_n + 1
+}
+
+// Builds the op list for a codec; returns its length. hp_pin = nid of the headphone pin (0 = none).
+fn plan_build(codec_id: u64, subsys: u64, hp_pin: u64) -> u64 {
+    plan_n = 0
+    plan_mask = 0
+    var r: u64 = 0
+    while r < ROWS {
+        if row_match(r, codec_id, subsys) {
+            plan_mask = plan_mask | (1 << r)
+            var k: u64 = 0
+            while k < rows[(r * ROW_WORDS + 3) as usize] {
+                plan_append(rows[(r * ROW_WORDS + 2) as usize] + k, hp_pin)
+                k = k + 1
+            }
+        }
+        r = r + 1
+    }
+    return plan_n
+}
+
+fn plan_len() -> u64 {
+    return plan_n
+}
+
+// Bit r set = table row r matched.
+fn plan_rows() -> u64 {
+    return plan_mask
+}
+
+fn plan_kind(i: u64) -> u64 {
+    return plan[(i * OP_WORDS) as usize]
+}
+
+fn plan_nid(i: u64) -> u64 {
+    return plan[(i * OP_WORDS + 1) as usize]
+}
+
+fn plan_a(i: u64) -> u64 {
+    return plan[(i * OP_WORDS + 2) as usize]
+}
+
+fn plan_b(i: u64) -> u64 {
+    return plan[(i * OP_WORDS + 3) as usize]
+}
+
+fn plan_c(i: u64) -> u64 {
+    return plan[(i * OP_WORDS + 4) as usize]
+}

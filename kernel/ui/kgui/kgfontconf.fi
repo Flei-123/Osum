@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fs.fs
+import lib.kstate
+import lib.kstate.ksfs
+
+const CONF_MAX: u64 = 400
+const PATH_MAX: u64 = 96
+const PREFIX_LEN: u64 = 11
+const NEWLINE: u8 = 10 as u8
+const NOT_FOUND: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut CONF_PATH: [u8; 16] = "/etc/fonts.conf\0"
+static mut PREFIX: [u8; 12] = "/lib/fonts/\0"
+static mut KEY_SANS: [u8; 6] = "sans=\0"
+static mut KEY_BOLD: [u8; 6] = "bold=\0"
+static mut KEY_MONO: [u8; 6] = "mono=\0"
+static mut conf_buf: [u8; 401] = [0 as u8; 401]
+static mut value_buf: [u8; 97] = [0 as u8; 97]
+static mut conf_len: u64 = 0
+
+fn read_conf(state: u64) {
+    conf_len = 0
+    conf_buf[0 as usize] = 0 as u8
+    if kstate.get(state, ksfs.FS_READY) == 0 {
+        return
+    }
+    let ino: u64 = fs.path(state, (&CONF_PATH[0 as usize]) as u64)
+    if ino == 0 {
+        return
+    }
+    var n: u64 = fs.inode_size(state, ino)
+    if n > CONF_MAX {
+        n = CONF_MAX
+    }
+    let got: u64 = fs.read_at(state, ino, 0, (&conf_buf[0 as usize]) as u64, n)
+    conf_len = got
+    conf_buf[got as usize] = 0 as u8
+}
+
+fn key_at(key: u64) -> u64 {
+    var i: u64 = 0
+    while i + 5 <= conf_len {
+        var j: u64 = 0
+        while j < 5 && conf_buf[(i + j) as usize] == *((key + j) as *mut u8) {
+            j = j + 1
+        }
+        if j == 5 && (i == 0 || conf_buf[(i - 1) as usize] == NEWLINE) {
+            return i + 5
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn valid(len: u64) -> bool {
+    if len <= PREFIX_LEN {
+        return false
+    }
+    var i: u64 = 0
+    while i < PREFIX_LEN {
+        if value_buf[i as usize] != PREFIX[i as usize] {
+            return false
+        }
+        i = i + 1
+    }
+    i = 0
+    while i + 1 < len {
+        if value_buf[i as usize] == 46 as u8 && value_buf[(i + 1) as usize] == 46 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn path_of(key: u64) -> u64 {
+    let at: u64 = key_at(key)
+    if at == NOT_FOUND {
+        return 0
+    }
+    var n: u64 = 0
+    while at + n < conf_len && n < PATH_MAX && conf_buf[(at + n) as usize] != NEWLINE {
+        value_buf[n as usize] = conf_buf[(at + n) as usize]
+        n = n + 1
+    }
+    value_buf[n as usize] = 0 as u8
+    if !valid(n) {
+        return 0
+    }
+    return (&value_buf[0 as usize]) as u64
+}
+
+fn sans_path(state: u64) -> u64 {
+    read_conf(state)
+    return path_of((&KEY_SANS[0 as usize]) as u64)
+}
+
+fn mono_path(state: u64) -> u64 {
+    read_conf(state)
+    return path_of((&KEY_MONO[0 as usize]) as u64)
+}
+
+fn bold_path(state: u64) -> u64 {
+    read_conf(state)
+    return path_of((&KEY_BOLD[0 as usize]) as u64)
+}

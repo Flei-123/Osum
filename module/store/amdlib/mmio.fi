@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Bounds-checked 32-bit access to the iGPU register BAR (BAR5). Offsets are dword indexes, as in the
+// Linux SOC15 headers; the byte offset is index * 4 (RREG32 in amdgpu does the same).
+// An access outside the mapped window reads as all-ones and writes nothing, so a wrong register
+// constant can never reach past the BAR.
+profile kernel
+
+export { attach, mapped, rd, wr, ALL_ONES }
+
+const ALL_ONES: u64 = 0xFFFFFFFF
+const LOW32: u64 = 0xFFFFFFFF
+const DWORD_BYTES: u64 = 4
+// 2^24 dwords = 64 MiB: keeps index * 4 from wrapping.
+const MAX_INDEX: u64 = 0x1000000
+
+static mut window: u64 = 0
+static mut window_bytes: u64 = 0
+
+fn attach(virt: u64, bytes: u64) {
+    window = virt
+    window_bytes = bytes
+}
+
+fn mapped() -> bool {
+    return window != 0
+}
+
+fn inside(index: u64) -> bool {
+    if window == 0 || index >= MAX_INDEX {
+        return false
+    }
+    return (index *% DWORD_BYTES) +% DWORD_BYTES <= window_bytes
+}
+
+fn rd(index: u64) -> u64 {
+    if !inside(index) {
+        return ALL_ONES
+    }
+    return __mmio_read32((window +% (index *% DWORD_BYTES)) as *mut u32) as u64
+}
+
+fn wr(index: u64, value: u64) {
+    if inside(index) {
+        __mmio_write32((window +% (index *% DWORD_BYTES)) as *mut u32, (value & LOW32) as u32)
+    }
+}

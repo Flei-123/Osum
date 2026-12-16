@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fuiapp.host.hbase
+import fuiapp.hosthead
+import fuiapp.host.window.hwcore
+import libc.memcopy
+import uikit.uidraw
+import fuiapp.host.window.hwdirty
+
+const LE_FELDER: u64 = 4
+
+const LW_RING: u64 = 64
+
+static mut lw_q: [u64; 256] = [0 as u64; 256]
+
+static mut lw_head: u64 = 0
+
+static mut lw_tail: u64 = 0
+
+const GR_HIST: u64 = 1
+
+const GR_MAX: u64 = 4
+
+fn canvas_new(i: u64) {
+    if i >= hbase.nwd {
+        return
+    }
+    hwdirty.dirty_wd(i)
+}
+
+fn canvas_new_part(i: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    if i >= hbase.nwd {
+        return
+    }
+    var ax: u64 = hwcore.g(i, hbase.D_X) + x1
+    var ay: u64 = hwcore.g(i, hbase.D_Y) + y1
+    if ax > hwcore.g(i, hbase.D_X) + hwcore.g(i, hbase.D_W) {
+        ax = hwcore.g(i, hbase.D_X) + hwcore.g(i, hbase.D_W)
+    }
+    if ay > hwcore.g(i, hbase.D_Y) + hwcore.g(i, hbase.D_H) {
+        ay = hwcore.g(i, hbase.D_Y) + hwcore.g(i, hbase.D_H)
+    }
+    hwdirty.dirty(hwcore.g(i, hbase.D_WIN), hwcore.g(i, hbase.D_X) + x0, hwcore.g(i, hbase.D_Y) + y0, ax, ay)
+}
+
+fn lw_push(i: u64, art: u64, a: u64, b: u64) {
+    if art == hbase.LE_MOVE && lw_head != lw_tail {
+        let last: u64 = ((lw_head + LW_RING - 1) % LW_RING) * LE_FELDER
+        if lw_q[(last + 1) as usize] == hbase.LE_MOVE
+            && lw_q[(last) as usize] == i {
+            lw_q[(last + 2) as usize] = a
+            lw_q[(last + 3) as usize] = b
+            return
+        }
+    }
+    let following: u64 = (lw_head + 1) % LW_RING
+    if following == lw_tail {
+        lw_tail = (lw_tail + 1) % LW_RING
+    }
+    let at: u64 = lw_head * LE_FELDER
+    lw_q[(at) as usize] = i
+    lw_q[(at + 1) as usize] = art
+    lw_q[(at + 2) as usize] = a
+    lw_q[(at + 3) as usize] = b
+    lw_head = following
+}
+
+fn canvas_pending_for(wd: u64) -> u64 {
+    var n: u64 = 0
+    var k: u64 = lw_tail
+    while k != lw_head {
+        if lw_q[(k * LE_FELDER) as usize] == wd {
+            n = n + 1
+        }
+        k = (k + 1) % LW_RING
+    }
+    return n
+}
+
+fn canvas_event_for(wd: u64, aus: u64) -> bool {
+    var k: u64 = lw_tail
+    while k != lw_head {
+        let at: u64 = k * LE_FELDER
+        if lw_q[(at) as usize] == wd {
+            __mmio_write64((aus) as *mut u64, lw_q[(at) as usize])
+            __mmio_write64((aus + 8) as *mut u64, lw_q[(at + 1) as usize])
+            __mmio_write64((aus + 16) as *mut u64, lw_q[(at + 2) as usize])
+            __mmio_write64((aus + 24) as *mut u64, lw_q[(at + 3) as usize])
+
+            var j: u64 = k
+            while j != lw_tail {
+                let prev: u64 = (j + LW_RING - 1) % LW_RING
+                var f: u64 = 0
+                while f < LE_FELDER {
+                    lw_q[(j * LE_FELDER + f) as usize] = lw_q[(prev * LE_FELDER + f) as usize]
+                    f = f + 1
+                }
+                j = prev
+            }
+            lw_tail = (lw_tail + 1) % LW_RING
+            return true
+        }
+        k = (k + 1) % LW_RING
+    }
+    return false
+}
+
+fn paint_canvas(i: u64) {
+    let px: u64 = hwcore.g(i, hbase.D_TEXT)
+    if px == 0 {
+        return
+    }
+    let bw: u64 = hwcore.g(i, hbase.D_A)
+    let bh: u64 = hwcore.g(i, hbase.D_B)
+    let line: u64 = hwcore.g(i, hbase.D_C)
+    var ww: u64 = hwcore.g(i, hbase.D_W)
+    if ww > bw {
+        ww = bw
+    }
+    if ww > line {
+        ww = line
+    }
+    var hh: u64 = hwcore.g(i, hbase.D_H)
+    if hh > bh {
+        hh = bh
+    }
+    var x0: u64 = hwcore.g(i, hbase.D_X)
+    var x1: u64 = hwcore.g(i, hbase.D_X) + ww
+    var y0: u64 = hwcore.g(i, hbase.D_Y)
+    var y1: u64 = hwcore.g(i, hbase.D_Y) + hh
+    if x0 < uidraw.clip_x0() {
+        x0 = uidraw.clip_x0()
+    }
+    if x1 > uidraw.clip_x1() {
+        x1 = uidraw.clip_x1()
+    }
+    if y0 < uidraw.clip_y0() {
+        y0 = uidraw.clip_y0()
+    }
+    if y1 > uidraw.clip_y1() {
+        y1 = uidraw.clip_y1()
+    }
+    let band: u64 = hosthead.band_y()
+    let rows: u64 = hosthead.surf_rows()
+    let sw: u64 = hosthead.surf_w()
+    if x1 > sw {
+        x1 = sw
+    }
+    if x1 <= x0 {
+        return
+    }
+    if y0 < band {
+        y0 = band
+    }
+    if y1 > band + rows {
+        y1 = band + rows
+    }
+    let n: u64 = (x1 - x0) * 4
+    var y: u64 = y0
+    while y < y1 {
+        let source: u64 = px + ((y - hwcore.g(i, hbase.D_Y)) * line + (x0 - hwcore.g(i, hbase.D_X))) * 4
+        let target: u64 = hosthead.surface() + ((y - band) * sw + x0) * 4
+        memcopy.copy(target, source, n)
+        y = y + 1
+    }
+}
+
+fn gspec(i: u64, f: u64) -> u64 {
+    let p: u64 = hwcore.g(i, hbase.D_A)
+    if p == 0 {
+        return 0
+    }
+    return __mmio_read64((p + f * 8) as *mut u64)
+}
+
+fn graph_x(i: u64, k: u64) -> u64 {
+    let hist: u64 = gspec(i, GR_HIST)
+    if hist == 0 {
+        return hwcore.g(i, hbase.D_X)
+    }
+    return hwcore.g(i, hbase.D_X) + 1 + k * hwcore.sub(hwcore.g(i, hbase.D_W), 2) / hist
+}
+
+fn graph_y(i: u64, v: u64) -> u64 {
+    var m: u64 = gspec(i, GR_MAX)
+    if m == 0 {
+        m = 1
+    }
+    var w: u64 = v
+    if w > m {
+        w = m
+    }
+    let innen: u64 = hwcore.sub(hwcore.g(i, hbase.D_H), 3)
+    return hwcore.g(i, hbase.D_Y) + 1 + innen - w * innen / m
+}
+
+fn graph_value(p: u64, k: u64) -> u64 {
+    if p == 0 {
+        return 0
+    }
+    return __mmio_read64((p + k * 8) as *mut u64)
+}

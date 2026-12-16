@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One popup menu row, decoded: prefix marks (uikit.menuicons), label and shortcut hint.
+// State of the LAST `parse` call; fspop reads it through the accessors.
+
+import libc.text
+import uikit.menuicons
+
+export { parse, is_separator, icon, is_heading, is_default, has_submenu, has_app_icon, shortcut, LABEL_MAX }
+
+const LABEL_MAX: u64 = 64
+const SHORTCUT_MAX: u64 = 24
+
+static mut label_buf: [u8; 64] = [0 as u8; 64]
+static mut shortcut_buf: [u8; 24] = [0 as u8; 24]
+static mut sep_mark: u64 = 0
+static mut icon_id: u64 = 0
+static mut heading_mark: u64 = 0
+static mut default_mark: u64 = 0
+static mut submenu_mark: u64 = 0
+static mut appicon_mark: u64 = 0
+
+// Items are NUL-separated rows; `i` is the 0-based row. Returns the label (NUL ended, shortcut cut off).
+fn parse(items: u64, i: u64) -> u64 {
+    var p: u64 = items
+    var k: u64 = 0
+    while k < i {
+        p = p + text.length(p) + 1
+        k = k + 1
+    }
+    sep_mark = 0
+    icon_id = 0
+    heading_mark = 0
+    default_mark = 0
+    submenu_mark = 0
+    appicon_mark = 0
+    p = read_marks(p)
+    copy_label(p)
+    return (&label_buf[0 as usize]) as u64
+}
+
+fn read_marks(start: u64) -> u64 {
+    var p: u64 = start
+    var more: bool = true
+    while more {
+        let c: u64 = __mmio_read8(p as *mut u8) as u64
+        if c == menuicons.MARK_SEPARATOR {
+            sep_mark = 1
+            p = p + 1
+        } else if c == menuicons.MARK_ICON {
+            icon_id = (__mmio_read8((p + 1) as *mut u8) as u64) - menuicons.ICON_ID_BASE
+            p = p + 2
+        } else if c == menuicons.MARK_HEADING {
+            heading_mark = 1
+            p = p + 1
+        } else if c == menuicons.MARK_DEFAULT {
+            default_mark = 1
+            p = p + 1
+        } else if c == menuicons.MARK_SUBMENU {
+            submenu_mark = 1
+            p = p + 1
+        } else if c == menuicons.MARK_APPICON {
+            appicon_mark = 1
+            p = p + 1
+        } else {
+            more = false
+        }
+    }
+    return p
+}
+
+// The buffers stay NUL ended even when the source is longer (cut, never overrun).
+fn copy_label(src: u64) {
+    var n: u64 = 0
+    var c: u64 = __mmio_read8(src as *mut u8) as u64
+    while c != 0 && c != menuicons.SHORTCUT_TAB && n < LABEL_MAX - 1 {
+        label_buf[(n) as usize] = c as u8
+        n = n + 1
+        c = __mmio_read8((src + n) as *mut u8) as u64
+    }
+    label_buf[(n) as usize] = 0 as u8
+    shortcut_buf[0 as usize] = 0 as u8
+    if c != menuicons.SHORTCUT_TAB {
+        return
+    }
+    var m: u64 = 0
+    var d: u64 = __mmio_read8((src + n + 1) as *mut u8) as u64
+    while d != 0 && m < SHORTCUT_MAX - 1 {
+        shortcut_buf[(m) as usize] = d as u8
+        m = m + 1
+        d = __mmio_read8((src + n + 1 + m) as *mut u8) as u64
+    }
+    shortcut_buf[(m) as usize] = 0 as u8
+}
+
+fn is_separator() -> bool {
+    return sep_mark != 0
+}
+
+fn icon() -> u64 {
+    return icon_id
+}
+
+fn is_heading() -> bool {
+    return heading_mark != 0
+}
+
+fn is_default() -> bool {
+    return default_mark != 0
+}
+
+fn has_app_icon() -> bool {
+    return appicon_mark != 0
+}
+
+fn has_submenu() -> bool {
+    return submenu_mark != 0
+}
+
+// 0 when the row has no shortcut hint.
+fn shortcut() -> u64 {
+    if shortcut_buf[0 as usize] == 0 as u8 {
+        return 0
+    }
+    return (&shortcut_buf[0 as usize]) as u64
+}

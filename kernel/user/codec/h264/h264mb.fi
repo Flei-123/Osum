@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264tab
+import libc.octets
+import libc.regio
+import codec.h264.h264base
+import codec.h264.h264core
+import codec.h264.h264nb
+import codec.h264.h264pred
+import codec.h264.h264recon
+import codec.h264.h264syn
+
+const PF_RECON: u64 = 2     // Transformation + Intra-Vorhersage
+
+fn recon_mb(mbx: u64, mby: u64, i16: bool, cbp: u64, qp: i64) {
+    let pt0: u64 = h264core.rdtsc()
+    recon_mb_inner(mbx, mby, i16, cbp, qp)
+    h264core.prof_add(PF_RECON, pt0)
+}
+
+fn recon_mb_inner(mbx: u64, mby: u64, i16: bool, cbp: u64, qp: i64) {
+    let m: u64 = h264pred.mb_at(mbx, mby)
+    let py: u64 = h264core.h264_plane_y(h264base.cur_slot)
+    let availA: bool = mbx > 0 && h264nb.nb_ok(mbx - 1, mby)
+    let availB: bool = mby > 0 && h264nb.nb_ok(mbx, mby - 1)
+    let availC: bool = mby > 0 && mbx + 1 < h264base.s_mbw && h264nb.nb_ok(mbx + 1, mby - 1)
+    let availD: bool = mbx > 0 && mby > 0 && h264nb.nb_ok(mbx - 1, mby - 1)
+    if h264base.mb_intra[(m) as usize] == (1 as u8) {
+        if i16 {
+            var i: u64 = 0
+            while i < 16 { h264base.dc16[(i) as usize] = h264base.mdcL[(i) as usize]; i = i + 1 }
+            h264pred.hadamard4()
+            let mm: u64 = (qp % 6) as u64
+            let sh: u64 = (qp / 6) as u64
+            let w: i64 = (h264tab.VMAT[((mm * 3)) as usize] as i64) * 16
+            var k: u64 = 0
+            while k < 16 {
+                if qp >= 36 {
+                    h264base.dc16[(k) as usize] = (h264base.dc16[(k) as usize] * w) << (sh - 6)
+                } else {
+                    h264base.dc16[(k) as usize] =
+                        (h264base.dc16[(k) as usize] * w + (1 << (5 - sh))) >> (6 - sh)
+                }
+                k = k + 1
+            }
+            var t: u64 = 0
+            while t < 16 {
+                h264base.l16[(t) as usize] = 0
+                h264base.u16a[(t) as usize] = 0
+                t = t + 1
+            }
+            if availA {
+                var a: u64 = 0
+                while a < 16 {
+                    h264base.l16[(a) as usize] = octets.ld8(py, (mby * 16 + a) * h264base.s_w + mbx * 16 - 1) as i64
+                    a = a + 1
+                }
+            }
+            if availB {
+                var b: u64 = 0
+                while b < 16 {
+                    h264base.u16a[(b) as usize] = octets.ld8(py, (mby * 16 - 1) * h264base.s_w + mbx * 16 + b) as i64
+                    b = b + 1
+                }
+            }
+            h264base.lu16 = 0
+            if availD { h264base.lu16 = octets.ld8(py, (mby * 16 - 1) * h264base.s_w + mbx * 16 - 1) as i64 }
+            h264pred.pred_full(h264base.mb_i16[(m) as usize], 16, availA, availB)
+            var by2: u64 = 0
+            while by2 < 4 {
+                var bx2: u64 = 0
+                while bx2 < 4 {
+                    h264syn.scale_into((&h264base.mcoef[(((by2 * 4 + bx2) * 16)) as usize]) as u64, qp)
+                    h264base.blk16[(0) as usize] = h264base.dc16[((by2 * 4 + bx2)) as usize]
+                    h264syn.idct4()
+                    var y: u64 = 0
+                    while y < 4 {
+                        var x: u64 = 0
+                        while x < 4 {
+                            let p: i64 =
+                                h264base.pred16buf[(((by2 * 4 + y) * 16 + bx2 * 4 + x)) as usize] as i64
+                            let r: i64 = (h264base.blk16[((y * 4 + x)) as usize] + 32) >> 6
+                            regio.write8_at(py, (mby * 16 + by2 * 4 + y) * h264base.s_w
+                                    + mbx * 16 + bx2 * 4 + x, h264pred.klemm(p + r))
+                            x = x + 1
+                        }
+                        y = y + 1
+                    }
+                    bx2 = bx2 + 1
+                }
+                by2 = by2 + 1
+            }
+        } else {
+            var i: u64 = 0
+            while i < 16 {
+                let bx: u64 = h264syn.blk_x(i)
+                let by: u64 = h264syn.blk_y(i)
+                let ppx: u64 = mbx * 16 + bx * 4
+                let ppy: u64 = mby * 16 + by * 4
+                var aL: bool = true
+                var aU: bool = true
+                if bx == 0 { aL = availA }
+                if by == 0 { aU = availB }
+                let aUR: bool = h264recon.ur_avail(bx, by, availB, availC)
+                h264recon.load_nb4(py, h264base.s_w, ppx, ppy, aL, aU, aUR)
+                h264pred.pred4x4(h264base.b_i4[((m * 16 + by * 4 + bx)) as usize], aL, aU)
+                h264syn.scale_into((&h264base.mcoef[(((by * 4 + bx) * 16)) as usize]) as u64, qp)
+                h264syn.idct4()
+                var y: u64 = 0
+                while y < 4 {
+                    var x: u64 = 0
+                    while x < 4 {
+                        let p: i64 = h264base.pred4buf[((y * 4 + x)) as usize] as i64
+                        let r: i64 = (h264base.blk16[((y * 4 + x)) as usize] + 32) >> 6
+                        regio.write8_at(py, (ppy + y) * h264base.s_w + ppx + x, h264pred.klemm(p + r))
+                        x = x + 1
+                    }
+                    y = y + 1
+                }
+                i = i + 1
+            }
+        }
+    } else {
+        var by3: u64 = 0
+        while by3 < 4 {
+            var bx3: u64 = 0
+            while bx3 < 4 {
+                let q: u64 = (by3 >> 1) * 2 + (bx3 >> 1)
+                var empty: bool = true
+                if (cbp & (1 << q)) != 0 {
+                    var t2: u64 = 0
+                    while t2 < 16 && empty {
+                        if h264base.mcoef[((((by3 * 4 + bx3) * 16) + t2)) as usize] != 0 {
+                            empty = false
+                        }
+                        t2 = t2 + 1
+                    }
+                }
+                if !empty {
+                    h264syn.scale_into((&h264base.mcoef[(((by3 * 4 + bx3) * 16)) as usize]) as u64, qp)
+                    h264syn.idct4()
+                    var y: u64 = 0
+                    while y < 4 {
+                        var x: u64 = 0
+                        while x < 4 {
+                            let at: u64 = (mby * 16 + by3 * 4 + y) * h264base.s_w
+                                        + mbx * 16 + bx3 * 4 + x
+                            let alt: i64 = octets.ld8(py, at) as i64
+                            let r: i64 = (h264base.blk16[((y * 4 + x)) as usize] + 32) >> 6
+                            regio.write8_at(py, at, h264pred.klemm(alt + r))
+                            x = x + 1
+                        }
+                        y = y + 1
+                    }
+                }
+                bx3 = bx3 + 1
+            }
+            by3 = by3 + 1
+        }
+    }
+    h264recon.recon_chroma(mbx, mby, cbp, qp, availA, availB, availD)
+}

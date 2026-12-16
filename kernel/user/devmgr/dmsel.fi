@@ -4,52 +4,49 @@ profile app
 import ulib
 import libc.text
 import hwprof.hwp_devs
+import hwids.hidname
 import devmgr.dmstr
 import devmgr.dmdev
 import devmgr.dmcell
 import devmgr.dmclass
+import devmgr.dmstatus
 
 export {
-    select_row, reselect, selected, has_selection, compose, name_ptr, ids_ptr, driver_ptr, status_ptr, error_ptr, NONE
+    select_row, reselect, selected, has_selection, compose, line_ptr, LINE_COUNT, NONE,
+    can_bind, can_release, can_store,
+    L_NAME, L_VENDOR, L_CLASS, L_LOCATION, L_IDS, L_DRIVER, L_STATUS, L_PROBLEM, L_RESOURCES
 }
 
 const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const LINE_COUNT: u64 = 9
+const LINE_CAP: u64 = 160
+const VALUE_CAP: u64 = 120
+const L_NAME: u64 = 0
+const L_VENDOR: u64 = 1
+const L_CLASS: u64 = 2
+const L_LOCATION: u64 = 3
+const L_IDS: u64 = 4
+const L_DRIVER: u64 = 5
+const L_STATUS: u64 = 6
+const L_PROBLEM: u64 = 7
+const L_RESOURCES: u64 = 8
 
 static mut sel_dev: u64 = 0xFFFFFFFFFFFFFFFF
 static mut KEEP_ID: [u8; 24] = [0 as u8; 24]
 static mut KEEP_BDF: [u8; 12] = [0 as u8; 12]
-static mut L_NAME: [u8; 160] = [0 as u8; 160]
-static mut L_IDS: [u8; 160] = [0 as u8; 160]
-static mut L_DRV: [u8; 160] = [0 as u8; 160]
-static mut L_STATUS: [u8; 160] = [0 as u8; 160]
-static mut L_ERROR: [u8; 160] = [0 as u8; 160]
+static mut LINES: [u8; 1440] = [0 as u8; 1440]
+static mut LOCBUF: [u8; 80] = [0 as u8; 80]
 static mut SEP: [u8; 3] = ": \0"
 static mut SPACE: [u8; 2] = " \0"
-static mut SLASH: [u8; 3] = " (\0"
+static mut OPEN: [u8; 3] = " (\0"
 static mut CLOSE: [u8; 2] = ")\0"
 static mut SUB: [u8; 6] = " sub \0"
 static mut CLS: [u8; 8] = " class \0"
-static mut AT: [u8; 5] = " at \0"
 static mut EMPTY: [u8; 1] = "\0"
+static mut DASH: [u8; 2] = "-\0"
 
-fn name_ptr() -> u64 {
-    return (&L_NAME[0 as usize]) as u64
-}
-
-fn ids_ptr() -> u64 {
-    return (&L_IDS[0 as usize]) as u64
-}
-
-fn driver_ptr() -> u64 {
-    return (&L_DRV[0 as usize]) as u64
-}
-
-fn status_ptr() -> u64 {
-    return (&L_STATUS[0 as usize]) as u64
-}
-
-fn error_ptr() -> u64 {
-    return (&L_ERROR[0 as usize]) as u64
+fn line_ptr(n: u64) -> u64 {
+    return (&LINES[0 as usize]) as u64 + n * LINE_CAP
 }
 
 fn selected() -> u64 {
@@ -60,15 +57,70 @@ fn has_selection() -> bool {
     return sel_dev != NONE
 }
 
-fn field(dst: u64, label: u64, value: u64) {
+fn can_bind() -> bool {
+    return sel_dev != NONE && hwp_devs.src_of(sel_dev) == hwp_devs.SRC_NONE
+}
+
+fn can_release() -> bool {
+    return sel_dev != NONE && hwp_devs.src_of(sel_dev) == hwp_devs.SRC_STORE
+}
+
+fn can_store() -> bool {
+    if sel_dev == NONE || hwp_devs.src_of(sel_dev) != hwp_devs.SRC_NONE {
+        return false
+    }
+    return dmclass.needs_driver(sel_dev) || dmclass.class_of(sel_dev) == dmclass.CL_UNKNOWN
+}
+
+fn field(n: u64, label: u64, value: u64) {
+    let dst: u64 = line_ptr(n)
     let _a: u64 = ulib.strcpy(dst, label)
     let _b: u64 = ulib.strcat(dst, (&SEP[0 as usize]) as u64)
-    let _c: u64 = ulib.strncpy(dst + text.length(dst), value, 120)
+    let _c: u64 = ulib.strncpy(dst + text.length(dst), value, VALUE_CAP)
+}
+
+fn vendor_text(dev: u64) -> u64 {
+    let kind: u64 = hwp_devs.kind_of(dev)
+    if kind != hwp_devs.KIND_ACPI {
+        let v: u64 = hidname.vendor(kind, hwp_devs.id_of(dev))
+        if v != 0 {
+            return v
+        }
+    }
+    return dmstr.t(dmstr.T_VENDOR_UNKNOWN)
+}
+
+fn class_text(dev: u64) -> u64 {
+    let kind: u64 = hwp_devs.kind_of(dev)
+    if kind != hwp_devs.KIND_ACPI {
+        let c: u64 = hidname.class_name(kind, hwp_devs.class_of(dev))
+        if c != 0 {
+            return c
+        }
+    }
+    return dmstr.class_text(dmclass.class_of(dev))
+}
+
+fn location_text(dev: u64) -> u64 {
+    let kind: u64 = hwp_devs.kind_of(dev)
+    let dst: u64 = (&LOCBUF[0 as usize]) as u64
+    var word: u64 = dmstr.t(dmstr.T_LOC_ACPI)
+    var place: u64 = hwp_devs.id_of(dev)
+    if kind == hwp_devs.KIND_PCI {
+        word = dmstr.t(dmstr.T_LOC_PCI)
+        place = hwp_devs.bdf_of(dev)
+    } else if kind == hwp_devs.KIND_USB {
+        word = dmstr.t(dmstr.T_LOC_USB)
+    }
+    let _a: u64 = ulib.strcpy(dst, word)
+    let _b: u64 = ulib.strcat(dst, (&SPACE[0 as usize]) as u64)
+    let _c: u64 = ulib.strcat(dst, place)
+    return dst
 }
 
 fn build_ids(dev: u64) {
-    let dst: u64 = ids_ptr()
-    field(dst, dmstr.t(dmstr.T_D_IDS), hwp_devs.id_of(dev))
+    let dst: u64 = line_ptr(L_IDS)
+    field(L_IDS, dmstr.t(dmstr.T_D_IDS), hwp_devs.id_of(dev))
     if text.length(hwp_devs.sub_of(dev)) != 0 {
         let _s: u64 = ulib.strcat(dst, (&SUB[0 as usize]) as u64)
         let _t: u64 = ulib.strcat(dst, hwp_devs.sub_of(dev))
@@ -76,10 +128,6 @@ fn build_ids(dev: u64) {
     if text.length(hwp_devs.class_of(dev)) != 0 {
         let _c: u64 = ulib.strcat(dst, (&CLS[0 as usize]) as u64)
         let _d: u64 = ulib.strcat(dst, hwp_devs.class_of(dev))
-    }
-    if text.length(hwp_devs.bdf_of(dev)) != 0 {
-        let _e: u64 = ulib.strcat(dst, (&AT[0 as usize]) as u64)
-        let _f: u64 = ulib.strcat(dst, hwp_devs.bdf_of(dev))
     }
 }
 
@@ -95,42 +143,55 @@ fn source_word(dev: u64) -> u64 {
 }
 
 fn build_driver(dev: u64) {
-    let dst: u64 = driver_ptr()
-    var shown: u64 = (&EMPTY[0 as usize]) as u64
+    let dst: u64 = line_ptr(L_DRIVER)
+    var shown: u64 = (&DASH[0 as usize]) as u64
     if hwp_devs.src_of(dev) != hwp_devs.SRC_NONE {
         shown = hwp_devs.drv_of(dev)
     }
-    field(dst, dmstr.t(dmstr.T_D_DRIVER), shown)
-    let _a: u64 = ulib.strcat(dst, (&SLASH[0 as usize]) as u64)
+    field(L_DRIVER, dmstr.t(dmstr.T_D_DRIVER), shown)
+    let _a: u64 = ulib.strcat(dst, (&OPEN[0 as usize]) as u64)
     let _b: u64 = ulib.strcat(dst, source_word(dev))
     let _c: u64 = ulib.strcat(dst, (&CLOSE[0 as usize]) as u64)
 }
 
-fn error_word(dev: u64) -> u64 {
-    let s: u64 = dmcell.status_of(dev)
-    if s == dmcell.STATUS_FAILED {
+fn problem_word(dev: u64) -> u64 {
+    let s: u64 = dmstatus.status_of(dev)
+    if s == dmstatus.STATUS_FAILED {
         return dmstr.t(dmstr.T_E_FAILED)
     }
-    if s == dmcell.STATUS_NODRIVER {
+    if s == dmstatus.STATUS_UNKNOWN {
+        return dmstr.t(dmstr.T_E_UNKNOWN)
+    }
+    if s == dmstatus.STATUS_NODRIVER {
         return dmstr.t(dmstr.T_E_NODRIVER)
     }
     return dmstr.t(dmstr.T_E_NONE)
 }
 
+fn compose_empty() {
+    field(L_NAME, dmstr.t(dmstr.T_D_NAME), dmstr.t(dmstr.T_HINT))
+    var n: u64 = L_VENDOR
+    while n < LINE_COUNT {
+        let dst: u64 = line_ptr(n)
+        *(dst as *mut u8) = 0 as u8
+        n = n + 1
+    }
+}
+
 fn compose() {
     if sel_dev == NONE {
-        field(name_ptr(), dmstr.t(dmstr.T_D_NAME), dmstr.t(dmstr.T_HINT))
-        field(ids_ptr(), dmstr.t(dmstr.T_D_IDS), (&EMPTY[0 as usize]) as u64)
-        field(driver_ptr(), dmstr.t(dmstr.T_D_DRIVER), (&EMPTY[0 as usize]) as u64)
-        field(status_ptr(), dmstr.t(dmstr.T_D_STATUS), (&EMPTY[0 as usize]) as u64)
-        field(error_ptr(), dmstr.t(dmstr.T_D_ERROR), (&EMPTY[0 as usize]) as u64)
+        compose_empty()
         return
     }
-    field(name_ptr(), dmstr.t(dmstr.T_D_NAME), dmcell.name_of(sel_dev))
+    field(L_NAME, dmstr.t(dmstr.T_D_NAME), dmcell.name_of(sel_dev))
+    field(L_VENDOR, dmstr.t(dmstr.T_D_VENDOR), vendor_text(sel_dev))
+    field(L_CLASS, dmstr.t(dmstr.T_D_CLASS), class_text(sel_dev))
+    field(L_LOCATION, dmstr.t(dmstr.T_D_LOCATION), location_text(sel_dev))
     build_ids(sel_dev)
     build_driver(sel_dev)
-    field(status_ptr(), dmstr.t(dmstr.T_D_STATUS), dmcell.status_word(sel_dev))
-    field(error_ptr(), dmstr.t(dmstr.T_D_ERROR), error_word(sel_dev))
+    field(L_STATUS, dmstr.t(dmstr.T_D_STATUS), dmcell.status_word(sel_dev))
+    field(L_PROBLEM, dmstr.t(dmstr.T_D_ERROR), problem_word(sel_dev))
+    field(L_RESOURCES, dmstr.t(dmstr.T_D_RES), dmstr.t(dmstr.T_RES_NONE))
 }
 
 fn remember(dev: u64) {

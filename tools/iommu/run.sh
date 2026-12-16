@@ -4,6 +4,7 @@
 # A: edu isolated -> granted DMA works, ungranted device read/write faults and is blocked.
 # B: counter-proof, edu left in pass-through -> same accesses succeed, no fault, write lands.
 # C: no boot word -> translation stays off, DMA counters still visible in /proc/dmar.
+# D: firmware left translation on (word dmarsim): dmarctl turns it off, then the driver takes over.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="${FIRNLIB:-$(pwd)/lib}"
@@ -46,6 +47,7 @@ runvm() {
 runvm iso "iommu iommutest"
 runvm open "iommu iommutestopen"
 runvm off ""
+runvm sim "dmarsim iommu iommutest"
 # A: isolation works
 has "$D/iso.klar" "iommu: on unit=0" "iso: translation switched on"
 hasre "$D/iso.klar" "iommu: on unit=0 base=0xfed90000 levels=3 pass=[0-9]+ isolated=1" "iso: one domain, rest pass-through"
@@ -72,6 +74,11 @@ hasnot "$D/off.klar" "iommu: on" "off: not switched on without the word"
 has "$D/off.klar" "translation=off" "off: unit register shows translation off"
 has "$D/off.klar" "iommu: off" "off: /proc/dmar says off"
 hasre "$D/off.klar" "dma: allocs=[0-9]+ frees=[0-9]+ maps=[0-9]+" "off: dma counters in /proc/dmar"
-for n in iso open off; do hasnot "$D/$n.klar" "EXCEPTION" "$n: no kernel exception"; done
+# D: firmware-enabled translation is released first, then re-enabled by the driver
+has "$D/sim.klar" "translation was on, turned off by us" "sim: dmarctl released the firmware translation"
+has "$D/sim.klar" "iommu: on unit=0" "sim: driver enabled translation afterwards"
+has "$D/sim.klar" "iommu: selftest roundtrip ok" "sim: granted DMA works after the hand-over"
+hasre "$D/sim.klar" "iommu: selftest ungranted wr faults=[1-9]" "sim: ungranted write still faults"
+for n in iso open off sim; do hasnot "$D/$n.klar" "EXCEPTION" "$n: no kernel exception"; done
 echo "IOMMU: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

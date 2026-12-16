@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/acpi/amltrace.fi -- which named objects one traced AML evaluation read.
+//
+// WHY: the _STA of a firmware touchpad decides on firmware-written variables (NVS fields, EC bytes,
+// flags that _REG sets). When it answers "absent" on a real laptop, this short list names the
+// variables it looked at and what they held, so the cause is readable from `/proc/inputdevs`
+// without a disassembly of the tables. One evaluation at a time: the interpreter holds
+// `aml.acquire` while it runs, so plain statics are enough.
+
+profile kernel
+
+export {
+    begin, stop, note_read, note_call, count, node_at, value_at, is_call, lost, armed,
+    MAX_ENTRIES, NOT_INT
+}
+
+const MAX_ENTRIES: u64 = 6
+
+// Value recorded for a read object that is not an integer (buffer, package, reference).
+const NOT_INT: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut ent_node: [u64; 6] = [0 as u64; 6]
+static mut ent_val: [u64; 6] = [0 as u64; 6]
+static mut ent_call: [u64; 6] = [0 as u64; 6]
+static mut used: u64 = 0
+static mut dropped: u64 = 0
+static mut root: u64 = 0xFFFFFFFF
+static mut on: bool = false
+
+// `top` is the method under test; its own call is not listed.
+fn begin(top: u64) {
+    used = 0
+    dropped = 0
+    root = top
+    on = true
+}
+
+fn stop() {
+    on = false
+}
+
+fn armed() -> bool {
+    return on
+}
+
+fn count() -> u64 {
+    return used
+}
+
+fn lost() -> u64 {
+    return dropped
+}
+
+fn node_at(i: u64) -> u64 {
+    if i >= used {
+        return 0
+    }
+    return ent_node[i as usize]
+}
+
+fn value_at(i: u64) -> u64 {
+    if i >= used {
+        return 0
+    }
+    return ent_val[i as usize]
+}
+
+fn is_call(i: u64) -> bool {
+    return i < used && ent_call[i as usize] != 0
+}
+
+// One line per variable and per method: a loop that reads the same name ten times costs one slot.
+fn seen(node: u64, call: u64) -> bool {
+    var i: u64 = 0
+    while i < used {
+        if ent_node[i as usize] == node && ent_call[i as usize] == call {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn add(node: u64, val: u64, call: u64) {
+    if seen(node, call) {
+        return
+    }
+    if used >= MAX_ENTRIES {
+        dropped = dropped + 1
+        return
+    }
+    ent_node[used as usize] = node
+    ent_val[used as usize] = val
+    ent_call[used as usize] = call
+    used = used + 1
+}
+
+fn note_read(node: u64, val: u64) {
+    if on {
+        add(node, val, 0)
+    }
+}
+
+fn note_call(node: u64) {
+    if on && node != root {
+        add(node, 0, 1)
+    }
+}

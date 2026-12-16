@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import serial
+import acpi.acpi
+import arch.x86_64.apic
+import hwinv.dmarparse
+import libc.regio
+import mm.mmframe
+import lib.modes.words_dma
+
+export { boot, release, released, simulate_preboot, translation_units }
+
+const MAX_UNITS: u64 = 8
+const R_GCMD: u64 = 0x18
+const R_GSTS: u64 = 0x1C
+const R_RTADDR: u64 = 0x20
+const GCMD_TE: u64 = 0x80000000
+const GCMD_SRTP: u64 = 0x40000000
+const GSTS_TES: u64 = 0x80000000
+const GSTS_RTPS: u64 = 0x40000000
+// Status bits that stay set until software clears them: QIE, IRE, CFI. They are written back
+// unchanged so that turning translation off never drops interrupt remapping.
+const GCMD_STICKY: u64 = 0x06800000
+const POLLS: u64 = 400000
+const PAGE_BYTES: u64 = 4096
+
+static mut released_units: u64 = 0
+
+fn table(state: u64) -> u64 {
+    var w_sig: [u8; 5] = "DMAR\0"
+    let t: u64 = acpi.table(state, (&w_sig[0]) as u64)
+    if !dmarparse.ok(t) {
+        return 0
+    }
+    return t
+}
+
+fn unit_regs(state: u64, t: u64, i: u64) -> u64 {
+    let base: u64 = dmarparse.drhd_base(t, i)
+    if base == 0 || (base & 0xFFF) != 0 {
+        return 0
+    }
+    return apic.map_device(state, base)
+}
+
+fn wait_status(v: u64, bit: u64, want: bool) -> bool {
+    var n: u64 = 0
+    while n < POLLS {
+        if ((regio.read32(v + R_GSTS) & bit) != 0) == want {
+            return true
+        }
+        n = n + 1
+    }
+    return false
+}
+
+fn log_unit(i: u64, text: u64) {
+    var s_unit: [u8; 12] = "dmar: unit \0"
+    serial.puts((&s_unit[0]) as u64)
+    serial.dec(i)
+    serial.put(32 as u8)
+    serial.puts(text)
+    serial.nl()
+}
+
+fn release_unit(v: u64, i: u64) -> bool {
+    var s_off: [u8; 38] = "translation was on, turned off by us\0\0"
+    var s_stuck: [u8; 30] = "translation did not turn off\0\0"
+    let gsts: u64 = regio.read32(v + R_GSTS)
+    if (gsts & GSTS_TES) == 0 {
+        return false
+    }
+    regio.write32(v + R_GCMD, gsts & GCMD_STICKY)
+    if wait_status(v, GSTS_TES, false) {
+        log_unit(i, (&s_off[0]) as u64)
+        return true
+    }
+    log_unit(i, (&s_stuck[0]) as u64)
+    return false
+}
+
+// Firmware with pre-boot DMA protection (Surface) can hand over with translation on and no
+// mappings for the xHCI, which blocks every command and event ring access.
+fn release(state: u64) -> u64 {
+    let t: u64 = table(state)
+    if t == 0 {
+        return 0
+    }
+    var freed: u64 = 0
+    var i: u64 = 0
+    while i < dmarparse.drhd_count(t) && i < MAX_UNITS {
+        let v: u64 = unit_regs(state, t, i)
+        if v != 0 && release_unit(v, i) {
+            freed = freed + 1
+        }
+        i = i + 1
+    }
+    return freed
+}
+
+fn translation_units(state: u64) -> u64 {
+    let t: u64 = table(state)
+    if t == 0 {
+        return 0
+    }
+    var on: u64 = 0
+    var i: u64 = 0
+    while i < dmarparse.drhd_count(t) && i < MAX_UNITS {
+        let v: u64 = unit_regs(state, t, i)
+        if v != 0 && (regio.read32(v + R_GSTS) & GSTS_TES) != 0 {
+            on = on + 1
+        }
+        i = i + 1
+    }
+    return on
+}
+
+// Test only: reproduces the firmware hand-over with an empty root table (every DMA is blocked).
+fn simulate_unit(state: u64, v: u64, i: u64) {
+    var s_on: [u8; 31] = "translation forced on (test)\0\0\0"
+    let root: u64 = mmframe.frame_alloc(state)
+    if root == 0 {
+        return
+    }
+    regio.zero64(root, PAGE_BYTES)
+    regio.write64(v + R_RTADDR, root)
+    regio.write32(v + R_GCMD, (regio.read32(v + R_GSTS) & GCMD_STICKY) | GCMD_SRTP)
+    if !wait_status(v, GSTS_RTPS, true) {
+        return
+    }
+    regio.write32(v + R_GCMD, (regio.read32(v + R_GSTS) & GCMD_STICKY) | GCMD_TE)
+    if wait_status(v, GSTS_TES, true) {
+        log_unit(i, (&s_on[0]) as u64)
+    }
+}
+
+fn simulate_preboot(state: u64) {
+    let t: u64 = table(state)
+    if t == 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < dmarparse.drhd_count(t) && i < MAX_UNITS {
+        let v: u64 = unit_regs(state, t, i)
+        if v != 0 {
+            simulate_unit(state, v, i)
+        }
+        i = i + 1
+    }
+}
+
+fn boot(state: u64) {
+    if kstate.mode_on(state, words_dma.M_DMARSIM) {
+        simulate_preboot(state)
+    }
+    if kstate.mode_on(state, words_dma.M_DMARKEEP) {
+        return
+    }
+    released_units = release(state)
+}
+
+fn released() -> u64 {
+    return released_units
+}

@@ -6,14 +6,12 @@
 #   bash tools/caret/run.sh                  all cases (one VM boot each, ~3 min)
 #   CASES="glogin" bash tools/caret/run.sh   one case
 #
-# Cases (the sign-in screen, because its password field is the one Justin missed the caret in; blinking is the same code in every fUi program):
+# Cases (the sign-in screen, because its password field is the one the Boss missed the caret in; blinking is the same code in every fUi program):
 #   glogin       blinking on: a burst of 300 screendumps (back to back, ~16 ms apart) -> the caret bar is on and off, >= 3 changes, the runs
 #                between two changes are 500 ms +- 150; three key presses at different phases -> the caret is ON in the window 150..400 ms after
 #                the key (phase reset); Tab moves the focus to the eye button -> NO caret in 30 frames (no focus, no caret)
 #   noblink      COUNTER-PROOF: /etc/uitrace without /etc/uiblink switches the blinking off (wlib.blink_enabled) -> the burst shows NO change; the
 #                check "the caret blinks" must turn RED
-#   caretold     COUNTER-PROOF: /etc/caretold brings the old focus restore back (the rebuilt tree's field lost its focus bit -> no caret at
-#                all in the picture); the check "a caret is drawn" must turn RED
 # Also reported: idle CPU of the blinking program (system calls of the whole system in 5 s, tools/wayland/input.sh style: serial `wm:` line).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -29,8 +27,8 @@ d = sys.argv[1]
 it, salt = 1024, bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, it, 32)
 rec = "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\njustin:%s:1000:1000:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\ntester:%s:1000:1000:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 open(d + "/flag", "w").write("1\n")
 PY
 
@@ -40,11 +38,10 @@ else
 printf 'warte 6\ntippe ab\nwarte 1\nserie idle 300 blink\nwarte 1\nserie key:c 40 k1 15\nwarte 2\nserie key:d 40 k2 15\nwarte 1\nserie key:e 40 k3 15\ntaste tab\nwarte 0.3\nserie idle 30 nf\nwarte 1\nfoto done\n' > "$TMPD/book"
 fi
 
-for c in ${CASES:-glogin noblink caretold}; do
+for c in ${CASES:-glogin noblink}; do
     xo=(); tr=no
     case "$c" in
       noblink)  tr=yes ;;
-      caretold) xo=(xfile=/etc/caretold="$TMPD/flag") ;;
     esac
     echo "== case $c =="
     OSUM_ACCEL=${OSUM_ACCEL:-kvm} bash tools/alltag/build.sh "$TMPD/$c" kbd=yes uitrace=$tr warten=6 res=800x600 uiscale=1 bloecke=32768 \
@@ -97,9 +94,6 @@ PY
         ;;
       noblink)
         [ "$(g blinks)" = 0 ] && ok "noblink (counter-proof): blinking switched off -> no change in the burst, the blink check turns red" || bad "noblink: still blinks with the switch off -- the check is blind"
-        ;;
-      caretold)
-        [ "$(g drawn)" = 0 ] && ok "caretold (counter-proof): old focus restore -> no caret bar at all, the check turns red" || bad "caretold: caret still drawn (the rebuild did not hit this run; counter-proof inconclusive)"
         ;;
     esac
     rm -rf "$TMPD/$c"

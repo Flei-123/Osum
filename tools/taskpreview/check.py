@@ -127,7 +127,8 @@ fades = [num(ln, "ms") for ln in lines(r"taskview: fade ms=")]
 check(bool(fades) and 80 <= max(fades) <= 250, "fade-out lasted %s ms" % fades[:3])
 jump = lines(r"taskbar: jumplist n=")
 rows = num(jump[0], "n") if jump else -1
-check(rows == 6, "jump list rows: launch, unpin, minimise, end task, close, manifest row = %d" % rows)
+# The fixed rows (launch, unpin, minimise, end task, close, manifest row) come last; Recent / Tasks sections sit above them.
+check(rows >= 6, "jump list rows: launch, unpin, minimise, end task, close, manifest row, plus sections = %d" % rows)
 check(len(lines(r"taskbar: kontext w=1$")) >= 1, "the Minimise row of the jump list ran")
 check(len(lines(r"taskbar: kontext w=4096$")) >= 1, "the manifest row (/etc/ctxmenu.conf) is in the jump list and ran")
 check(len(lines(r"taskbar: context empty x=.* n=2$")) >= 1, "empty bar menu has two rows")

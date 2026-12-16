@@ -80,7 +80,7 @@ else
 fi
 
 KB=$(grep -oE 'KDATA_SIZE, 0x[0-9A-Fa-f]+' kernel/arch/x86_64/boot.s | grep -oE '0x[0-9A-Fa-f]+')
-KS=$(grep -oE 'KDATA_SIZE: u64 = 0x[0-9A-Fa-f]+' kernel/lib/kstate.fi | grep -oE '0x[0-9A-Fa-f]+$')
+KS=$(grep -oE 'KDATA_SIZE: u64 = 0x[0-9A-Fa-f]+' kernel/lib/kstate/*.fi | grep -oE '0x[0-9A-Fa-f]+$')
 [ "$KB" = "$KS" ] && ok "kdata is the same number in boot.s and kstate.fi ($KB)" \
     || bad "kdata: boot.s says $KB, kstate.fi says $KS"
 

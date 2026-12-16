@@ -5,6 +5,7 @@ profile kernel
 import lib.kstate
 import drv.hid.hidrep
 import touchev.inmode
+import drv.hid.hidtdiag
 
 export { MAX_REPORTS, plan, rid_at, build }
 
@@ -24,11 +25,17 @@ fn wanted(page: u64, usage: u64) -> bool {
     return usage == US_MODE || usage == US_SURFACE || usage == US_BUTTONS
 }
 
-fn value_of(usage: u64) -> u64 {
-    if usage == US_MODE {
-        return inmode.MODE_PTP
+// WHY: a touch screen that is told "PTP" (3) is outside its 0..2 Device Mode range and stays in its
+// single-contact default, so it only ever moves the pointer.
+fn value_of(state: u64, dev: u64, usage: u64) -> u64 {
+    if usage != US_MODE {
+        return inmode.SWITCH_ON
     }
-    return inmode.SWITCH_ON
+    let kind: u64 = hidrep.kind(state, dev)
+    if (kind & hidrep.K_PAD) == 0 && (kind & hidrep.K_TOUCH) != 0 {
+        return inmode.MODE_TOUCHSCREEN
+    }
+    return inmode.MODE_PTP
 }
 
 fn known(rid: u64) -> bool {
@@ -99,7 +106,11 @@ fn build(state: u64, dev: u64, i: u64, out: u64) -> u64 {
             var c: u64 = 0
             while c < cnt {
                 if wanted(hidrep.f_page(state, dev, f), first + c) {
-                    inmode.put_bits(out, off + c * sz, sz, value_of(first + c))
+                    let v: u64 = value_of(state, dev, first + c)
+                    inmode.put_bits(out, off + c * sz, sz, v)
+                    if first + c == US_MODE {
+                        hidtdiag.note_mode(dev, rid, v)
+                    }
                 }
                 c = c + 1
             }

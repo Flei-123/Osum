@@ -1,0 +1,42 @@
+#ifndef LKPI_COMMON_H
+#define LKPI_COMMON_H
+
+/* Shared base runtime (IRQ slots, DMA/pages, PCI function access, heap) used by both the Wi-Fi module set and the DRM
+ * modules. Only shim headers here: the DRM ladders compile these units without the mac80211 or DRM headers. */
+#include <linux/kernel.h>
+
+struct device;
+struct page;
+
+void lkpi_mmio_note_mapping(u64 virt);
+void *lkpi_alloc_aligned(size_t size, size_t align);
+struct page *lkpi_virt_to_page(const void *addr);
+size_t lkpi_heap_used(void);
+void *lkpi_devres_alloc(struct device *dev, size_t size, void (*release)(void *payload));
+void lkpi_irq_poll(void);
+bool lkpi_irq_poll_active(void);
+
+/* Polled-IRQ counters (irq.c); the Wi-Fi diag line prints them. */
+struct lkpi_irq_stats {
+	u32 polls;
+	u32 handler;
+	u32 thread;
+};
+
+extern struct lkpi_irq_stats lkpi_irq_stats;
+
+/* Jiffies clock, timers and work items (time.c, sched.c). Work items only start at the top level, never inside a
+ * driver op (lkpi_work_hold) or inside another item. */
+#define LKPI_NS_PER_JIFFY (NSEC_PER_SEC / HZ)
+void lkpi_timers_run(unsigned long now);
+void lkpi_work_run(void);
+void lkpi_work_hold(void);
+void lkpi_work_release(void);
+void lkpi_time_advance_ns(u64 ns, bool sleeping);
+void lkpi_time_sleep_ns(u64 ns);
+void lkpi_time_tick(void);
+u64 lkpi_time_ns(void);
+void lkpi_softirq_set(void (*run)(void));
+void lkpi_softirq_run(void);
+
+#endif

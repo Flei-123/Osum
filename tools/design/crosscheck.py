@@ -75,6 +75,6 @@ if __name__ == '__main__':
     print()
     if error:
         print("FINDING: the X is covered MULTIPLE times at the crossing.")
-        print("        That is exactly what Justin sees as a fat extra bar.")
+        print("        That is exactly what Tester sees as a fat extra bar.")
         sys.exit(1)
     print("FINDING: no Mehrfachbedeckung.")

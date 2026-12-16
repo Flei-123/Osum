@@ -38,7 +38,7 @@ foreign module.
   tools/english/firnlex.py          code/string/comment splitter
   tools/english/rename_final.tsv    the table: old -> new, scope, declaring files
 
-## THE GUARD (07.10.2026, standing rule of Justin)
+## THE GUARD (07.10.2026, standing rule of the Boss)
 
 Code is English: identifiers, file names, program names, comments, log / error texts, test names, commit
 messages. German lives in the catalogs (`locale/`) only. New code is English from the first line.

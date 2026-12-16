@@ -1,60 +1,30 @@
-import re
+import os
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bootloader"))
+import menucfg  # noqa: E402
 
 RAM_SUFFIX = " (RAM root)"
 
 
-def split_entries(text):
-    head = []
-    entries = []
-    for line in text.split("\n"):
-        if line.startswith("/"):
-            entries.append([line])
-        elif entries:
-            entries[-1].append(line)
-        else:
-            head.append(line)
-    return head, entries
+def drop_modfs(words):
+    return [w for w in words if w != "modfs"]
 
 
-def partition_root_entry(block):
-    out = []
-    for line in block:
-        if line.strip().startswith("module_path:"):
-            continue
-        if line.strip().startswith("cmdline:"):
-            line = re.sub(r"(cmdline:\s*)modfs\s+", r"\1", line)
-            line = re.sub(r"\s+modfs(\s|$)", r"\1", line)
-        out.append(line)
-    return out
+def partition_root_entry(entry):
+    return menucfg.map_cmdline(entry, drop_modfs)
 
 
-def ram_root_entry(block):
-    copy = list(block)
-    copy[0] = copy[0].rstrip() + RAM_SUFFIX
-    while copy and copy[-1].strip() == "":
-        copy.pop()
-    return copy
+def ram_root_entry(entry):
+    return menucfg.retitle(entry, menucfg.title(entry) + RAM_SUFFIX)
 
 
-def transform(text):
-    head, entries = split_entries(text)
+def transform(head, entries):
     if not entries:
-        return text
+        return head, entries
     first = entries[0]
-    ram = ram_root_entry(first)
-    entries[0] = partition_root_entry(first)
-    lines = list(head)
-    for block in entries:
-        lines.extend(block)
-    while lines and lines[-1].strip() == "":
-        lines.pop()
-    lines.append("")
-    lines.extend(ram)
-    return "\n".join(lines) + "\n"
+    return head, [partition_root_entry(first)] + entries[1:] + [ram_root_entry(first)]
 
 
 if __name__ == "__main__":
-    path = sys.argv[1]
-    text = open(path).read()
-    open(path, "w").write(transform(text))
+    menucfg.save(sys.argv[1], *transform(*menucfg.load(sys.argv[1])))

@@ -1,6 +1,6 @@
 # RUNDE ZWISCHENSPEICHER — der Rahmenpuffer war write-back abgebildet
 
-Justins Rechner hat **keine eingebaute Grafik**. Der Rahmenpuffer ist ein
+the Boss's Rechner hat **keine eingebaute Grafik**. Der Rahmenpuffer ist ein
 PCIe-Fenster der RTX 3060, kein Systemspeicher. Und er war bis zu dieser
 Runde **write-back** abgebildet.
 
@@ -19,7 +19,7 @@ Runde **write-back** abgebildet.
 
 **Alle vier bestaetigt.**
 
-## Warum das Justins Foto genau erklaert
+## Warum das the Boss's Foto genau erklaert
 
 Ein Schreibzugriff in einen WB-abgebildeten MMIO-Bereich landet in der
 Zwischenspeicherhierarchie der CPU und geht erst dann ueber PCIe zur
@@ -27,7 +27,7 @@ Karte, wenn die Zeile **verdraengt** wird. Niemand erzwingt das.
 
 * Das **erste Vollbild** ist 3440·1440·4 = **19,8 MB** — groesser als
   jeder L3. Es verdraengt sich selbst und wird sichtbar. Genau das sieht
-  Justin: blauer Grund, Mauszeiger.
+  the Boss: blauer Grund, Mauszeiger.
 * Jede **spaetere Aenderung** ist klein (Taskleiste, Messtafel, ein
   Terminalfenster, der Zeiger). Sie passt bequem in den
   Zwischenspeicher, wird nie verdraengt — und erscheint **nie**.
@@ -118,7 +118,7 @@ nicht beabsichtigt.
 
 ## Und die zwei Befunde davor
 
-**PREEMPT — Justin hat recht, ich hatte unrecht.** Meine Erklaerung
+**PREEMPT — the Boss hat recht, ich hatte unrecht.** Meine Erklaerung
 „`nosched` schaltet die Verdraengung ab" war falsch. `nosched` setzt nur
 `M_NOSCHED`, ausgewertet in `kmain.scheduler()` — dem Selbsttest mit den
 drei `K_WORKER`n. `sched.init` steht in `kmain.fi:387`, im Hauptpfad,
@@ -136,6 +136,6 @@ Praesenztest ueber das Notizregister (`probe`, 0xA5 hin und zurueck).
 Dazu der Schalter `noserial`.
 
 In QEMU gemessen: `LSR 60 SCR A5 VERW 0 AUS 0` — dort sitzt ein
-Baustein, wie erwartet. **Auf Justins Brett ist das offen**, und genau
+Baustein, wie erwartet. **Auf the Boss's Brett ist das offen**, und genau
 dafuer steht die Zeile jetzt auf dem Schirm: `LSR 00` waere der Beweis,
 `LSR 60` die Widerlegung.

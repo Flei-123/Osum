@@ -4,8 +4,8 @@ import os, re, sys
 
 out = sys.argv[1]
 counter = len(sys.argv) > 2 and sys.argv[2] == "badscan"
+fit_only = len(sys.argv) > 2 and sys.argv[2] == "fit"
 ok = fail = 0
-W, H = 1280, 800
 EXPECT = ["a", "aS", "aSD", "aSD1", "aSD1!", "aSD1!z", "aSD1!zy", "aSD1!zy@", "aSD1!zy", "aSD1!zay"]
 
 
@@ -32,6 +32,10 @@ def load_ppm(path):
     return f[0], f[1], d[at + 1:]
 
 
+# The screen size is that of the pictures (the scale runs boot at 1920x1080, the rest at 1280x800).
+W, H = load_ppm(os.path.join(out, "00-open.ppm"))[:2] if os.path.exists(os.path.join(out, "00-open.ppm")) else (1280, 800)
+
+
 def crop(name, r):
     wa, ha, da = load_ppm(os.path.join(out, name + ".ppm"))
     x, y, w, h = r[4], r[5], r[2], r[3]
@@ -47,6 +51,26 @@ if "osk: ready" not in ser or "osktest: ready" not in ser:
     say(False, "both programs reported ready (no window?)")
     print("RESULT ok=%d fail=%d" % (ok, fail))
     sys.exit(1)
+
+
+
+def keys_fit_window():
+    win = re.findall(r"osk: window w=(\d+) h=(\d+) x=(\d+) y=(\d+)", ser)
+    keys = [tuple(int(v) for v in k) for k in re.findall(r"osk: rect name=\w+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", ser)]
+    if not win or not keys:
+        say(False, "the keyboard reported its window size and key rectangles")
+        return
+    ww, wh, wx, wy = (int(v) for v in win[0])
+    right = max(x + w for x, y, w, h in keys)
+    bottom = max(y + h for x, y, w, h in keys)
+    say(right <= ww and bottom <= wh, "every key lies inside the keyboard window (keys reach %dx%d, window %dx%d)" % (right, bottom, ww, wh))
+    say(wx + ww <= W and wy + wh <= H, "the keyboard window lies inside the screen (window %d,%d %dx%d, screen %dx%d)" % (wx, wy, ww, wh, W, H))
+
+
+keys_fit_window()
+if fit_only:
+    print("RESULT ok=%d fail=%d" % (ok, fail))
+    sys.exit(1 if fail else 0)
 
 texts = re.findall(r"osktest: text=([^\n]*)", ser)
 if counter:

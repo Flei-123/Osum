@@ -1,0 +1,12 @@
+# tools/linuxapps
+
+Gates that run Linux apps (Firefox, htop, ffmpeg ...) in the Osum guest under QEMU. Entry point: `gate.sh <workdir> <outdir>`
+(stages F3..F9, expected results in `expected-red.txt`); each stage has a `*.sh` driver and a `*check*.py` verdict.
+
+- F9 caption buttons (`csdbar.sh`, verdict `csdcheck.py`): Firefox draws its own title strip with minimize/maximize/close.
+  The pointer scripts `csdsteps.sh` (drag, edge resize, maximize and minimize by button), `csdsteps2.sh` (double click maximizes
+  and restores) and `csdsteps3.sh` (close button) share `csdpointer.sh` and are chosen with `CSD_STEPS=`.
+  - Counter-probe: `CSD_LEGACY=1` starts Firefox with `GTK_CSD=0` + system title bar (the old launcher) -> no caption buttons.
+  - Scales: `CSD_KARGS=uiscale=2` (200 %), `CSD_KARGS=edid=$(python3 -I tools/fracscale/edid.py 293 165)` with
+    `CSD_SCREEN_W=1920 CSD_SCREEN_H=1080` (150 %).
+  - The launcher on the device is `kernel/user/xfxrun.fi` + `assets/xfx/user.js`; `csdcheck.py` also checks that neither forces a system title bar.

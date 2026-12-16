@@ -151,10 +151,10 @@ warteauf 'jarvismini: up float=1' || 120
 warte 4
 klick $S_IN
 warte 1
-tippe /login justin wrong
+tippe /login tester wrong
 taste ret
 warte 30
-tippe /login justin geheim
+tippe /login tester geheim
 taste ret
 warteauf 'jmlink: online' || 120
 warte 3
@@ -260,8 +260,8 @@ except Exception as e:
 rd_ = clean(rd(f"{d}/D/serial.txt"))
 fk = rd(f"{d}/D.fake")
 res("D: the Mini started in link mode and jmlink answered (status line)", "jmlink: " in rd_, "")
-res("D: wrong password: the server saw ONE bad login", fk.count("login bad user=justin") == 1, "")
-res("D: right password: the server saw the login", "login ok user=justin" in fk, "")
+res("D: wrong password: the server saw ONE bad login", fk.count("login bad user=tester") == 1, "")
+res("D: right password: the server saw the login", "login ok user=tester" in fk, "")
 res("D: the WebSocket opened only after the good login", "ws open" in fk and fk.index("ws open") > fk.index("login ok"), "")
 res("D: no WebSocket before the good login (bad login does not connect)", fk.count("ws open") >= 1 and fk.find("ws open") > fk.find("login bad"), "")
 res("D: the server got the chat line", "msg hello fake images=0 files=0" in fk, "")

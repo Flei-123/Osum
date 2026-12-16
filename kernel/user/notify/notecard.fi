@@ -34,7 +34,7 @@ const RULE_USB_OUT: u64 = 2
 const RULE_CRASH: u64 = 3
 const RULE_COUNT: u64 = 4
 
-const SLOTS: u64 = 10
+const SLOTS: u64 = 18 // toast slot 0 + 16 list cards + 1 spare
 const TOAST_SLOT: u64 = 0
 const TEXT_BYTES: u64 = 96
 const APP_BYTES: u64 = 32
@@ -62,16 +62,16 @@ const LEGACY_PAD: u64 = 10
 static mut ready: bool = false
 static mut old_layout: bool = false
 
-static mut slot_kind: [u64; 10] = [0 as u64; 10]
-static mut slot_pct: [u64; 10] = [0 as u64; 10]
-static mut slot_buttons: [u64; 10] = [0 as u64; 10]
-static mut slot_prio: [u64; 10] = [0 as u64; 10]
-static mut slot_text: [u8; 960] = [0 as u8; 960]
-static mut slot_app: [u8; 320] = [0 as u8; 320]
-static mut slot_title: [u8; 400] = [0 as u8; 400]
-static mut slot_label1: [u8; 240] = [0 as u8; 240]
-static mut slot_label2: [u8; 240] = [0 as u8; 240]
-static mut slot_time: [u8; 80] = [0 as u8; 80]
+static mut slot_kind: [u64; 18] = [0 as u64; 18]
+static mut slot_pct: [u64; 18] = [0 as u64; 18]
+static mut slot_buttons: [u64; 18] = [0 as u64; 18]
+static mut slot_prio: [u64; 18] = [0 as u64; 18]
+static mut slot_text: [u8; 1728] = [0 as u8; 1728]
+static mut slot_app: [u8; 576] = [0 as u8; 576]
+static mut slot_title: [u8; 720] = [0 as u8; 720]
+static mut slot_label1: [u8; 432] = [0 as u8; 432]
+static mut slot_label2: [u8; 432] = [0 as u8; 432]
+static mut slot_time: [u8; 144] = [0 as u8; 144]
 
 static mut stamp_seq: [u64; 16] = [0 as u64; 16]
 static mut stamp_min: [u64; 16] = [0 as u64; 16]
@@ -357,14 +357,6 @@ fn is_dismissed(seq: u64) -> bool {
     return false
 }
 
-fn plate(x: u64, y: u64, w: u64, h: u64, slot: u64) {
-    if slot == TOAST_SLOT {
-        uisurface.paint_window(uisurface.K_TOAST, x, y, w, h)
-        return
-    }
-    uisurface.paint(uisurface.K_CARD, x, y, w, h)
-}
-
 fn band_base(y: u64, h: u64, px: u64) -> u64 {
     return y + (h + uitext.ascent_of(uitext.F_UI, px)) / 2
 }
@@ -405,7 +397,8 @@ fn draw_head(x: u64, y: u64, w: u64, slot: u64) {
     draw_text(app_x, top, uiscale.sp(HEAD_H), w, app_ptr(slot), caption_px(), false, uitheme.T_DIM)
     let tp: u64 = time_ptr(slot)
     let tw: u64 = uitext.text_w(uitext.F_UI, caption_px(), tp, text.length(tp))
-    let time_x: u64 = x + w - uiscale.sp(PAD + DISMISS_W + GAP) - tw
+    // the pane lays the card out at a placeholder width on its first frame; a narrow card must not wrap below zero
+    let time_x: u64 = fuiscene.sat_sub(x + w, uiscale.sp(PAD + DISMISS_W + GAP) + tw)
     draw_text(time_x, top, uiscale.sp(HEAD_H), tw + s, tp, caption_px(), false, uitheme.T_DIM)
     draw_centered(x + w - uiscale.sp(PAD + DISMISS_W), top, uiscale.sp(DISMISS_W), uiscale.sp(HEAD_H),
         (&dismiss_glyph[0 as usize]) as u64, caption_px(), false, uitheme.T_DIM)
@@ -413,7 +406,7 @@ fn draw_head(x: u64, y: u64, w: u64, slot: u64) {
 
 fn draw_body(x: u64, y: u64, w: u64, slot: u64) {
     let left: u64 = x + uiscale.sp(PAD)
-    let inner: u64 = w - 2 * uiscale.sp(PAD)
+    let inner: u64 = fuiscene.sat_sub(w, 2 * uiscale.sp(PAD))
     let title_y: u64 = y + uiscale.sp(PAD + HEAD_H + GAP)
     draw_text(left, title_y, uiscale.sp(TITLE_H), inner, title_ptr(slot), uiscale.px_ui(), true, uitheme.T_FG)
     draw_text(left, title_y + uiscale.sp(TITLE_H), uiscale.sp(TEXT_H), inner, text_ptr(slot), uiscale.px_ui(), false,
@@ -424,7 +417,7 @@ fn draw_progress(x: u64, y: u64, w: u64, slot: u64) {
     if slot_kind[slot as usize] != KIND_PROGRESS {
         return
     }
-    let track: u64 = w - 2 * uiscale.sp(PAD)
+    let track: u64 = fuiscene.sat_sub(w, 2 * uiscale.sp(PAD))
     let top: u64 = y + uiscale.sp(PAD + HEAD_H + GAP + TITLE_H + TEXT_H + GAP) + uiscale.sp(PROGRESS_H - BAR_H) / 2
     uisurface.paint_color(uisurface.K_CHIP, x + uiscale.sp(PAD), top, track, uiscale.sp(BAR_H), uitheme.theme(uitheme.T_LINE))
     var pct: u64 = slot_pct[slot as usize]
@@ -457,13 +450,17 @@ fn draw_buttons(x: u64, y: u64, slot: u64) {
 }
 
 fn draw_legacy(x: u64, y: u64, w: u64, h: u64, slot: u64) {
-    draw_text(x + uiscale.sp(LEGACY_PAD), y, h, w - 2 * uiscale.sp(LEGACY_PAD), text_ptr(slot), uiscale.px_ui(), false,
+    draw_text(x + uiscale.sp(LEGACY_PAD), y, h, fuiscene.sat_sub(w, 2 * uiscale.sp(LEGACY_PAD)), text_ptr(slot), uiscale.px_ui(), false,
         uitheme.T_FG)
 }
 
 fn draw_card(x: u64, y: u64, w: u64, h: u64, slot: u64) {
     tables()
-    plate(x, y, w, h, slot)
+    if slot == TOAST_SLOT {
+        uisurface.paint_window(uisurface.K_TOAST, x, y, w, h)
+    } else {
+        uisurface.paint(uisurface.K_CARD, x, y, w, h)
+    }
     if old_layout && slot == TOAST_SLOT {
         draw_legacy(x, y, w, h, slot)
         return

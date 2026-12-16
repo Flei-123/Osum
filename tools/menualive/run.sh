@@ -4,7 +4,7 @@
 #
 #   bash tools/menualive/run.sh
 #
-# Justin's Dell, 13:30: the start menu opens ("Programm suchen:"), but nothing
+# the Boss's Dell, 13:30: the start menu opens ("Programm suchen:"), but nothing
 # can be clicked, nothing typed, the highlight sticks, and the taskbar says
 # "CPU 100 %". Reproduced with the Dell's own image in a VM (4 cores, xHCI
 # keyboard and mouse, 1920x1080):
@@ -30,6 +30,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 TMPD=$(mktemp -d)
+: > "$TMPD/flag"
 trap 'rm -rf "$TMPD"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -39,7 +40,8 @@ export DESIGNBUILD="$TMPD/build"
 run() { # run <name> <extra kernel words>
     local name=$1; shift
     bash tools/design/eh6.sh "$TMPD/$name" res=1920x1080 accel=kvm \
-        drehbuch=tools/menualive/script.txt extra="$*" > "$TMPD/$name.log" 2>&1
+        moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/menualive/script.txt extra="$*" > "$TMPD/$name.log" 2>&1
+    python3 tools/lib/termlegacy.py "$TMPD/$name/serial.txt"
     grep -a "FEHLGESCHLAGEN\|NICHT DA\|killstarter:" "$TMPD/$name.log" | head -3
 }
 

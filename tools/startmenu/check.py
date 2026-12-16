@@ -124,15 +124,15 @@ def main(out):
         if nb:
             check(abs(lum(px(im2, gx + nb[0] + 6, gy + nb[1] + 6)) - c0) < 4,
                   "and the neighbour tile has none")
-    check(re.search(r"launcher: suche \[set\] treffer=[1-9]", t) is not None,
+    check(re.search(r"launcher: search \[set\] treffer=[1-9]", t) is not None,
           "typing 'set' filters (report `launcher: search [set]`)")
     s4 = img(out, "04-suche")
     check(sum(1 for yy in range(gy + 70, gy + 110) for xx in range(gx + 30, gx + 200)
               if lum(px(s4, xx, yy)) < 90) > 30, "the picture shows the result header")
     homes = re.findall(r"launcher: w11 home=(\d)", t)
     check(len(homes) >= 2 and homes[1] == "1", "reopened: the home view again (%s)" % homes[:3])
-    check(len(re.findall(r"launcher: suche \[\] treffer=\d+", t)) >= 2,
-          "All apps shows the whole list (a `suche []` report after the click)")
+    check(len(re.findall(r"launcher: search \[\] treffer=\d+", t)) >= 2,
+          "All apps shows the whole list (a `search []` report after the click)")
     a5 = img(out, "05-wieder")
     a7 = img(out, "07-zurueck")
     same = tot = 0

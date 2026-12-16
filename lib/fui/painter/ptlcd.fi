@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fui.bidi
+import paint.canvas
+import font.cbdt
+import fui.fontback
+import fui.gpu
+import font.metrics
+import font.raster
+import std.rt
+import fui.textcurve
+import font.ttf
+import fui.painter.ptbase
+import fui.painter.ptclip
+import fui.painter.ptglyph
+import fui.painter.ptstate
+
+// ============================================================ COLOUR EMOJI (r256)
+//
+// A fallback face with CBDT/CBLC bitmaps (Noto Color Emoji) has no outlines:
+// the passes above draw nothing for its glyphs. After them, `emoji_overlay`
+// paints the bitmap of each such character, scaled to the run size
+// (lib/font/cbdt.fi), into the canvas. The destination pixels are copied to a
+// scratch buffer, blended there and written back INSIDE THE CLIP only, so a
+// scrolled list cuts an emoji like it cuts a letter.
+// Limits: CPU path only (not the GPU atlas, not the bidi path), no shadow or
+// outline or gradient on the bitmap, no ZWJ sequence joining (the parts stand
+// side by side), PNG decoded per paint (no bitmap cache yet).
+const EM_SIDE: usize = 256
+
+static mut G_EM_BUF: u64 = 0
+
+fn emoji_glyph(z: *mut ptbase.Painter, fm: u64, cp: u32, size: f64, pen: f64,
+    base_y: f64) {
+    if G_EM_BUF == 0 {
+        G_EM_BUF = rt.heap_alloc(EM_SIDE * EM_SIDE * 4)
+        if G_EM_BUF == 0 {
+            return
+        }
+    }
+    let f: *mut ttf.Font = metrics.fontset_font(fm)
+    let k: usize = cbdt.cbdt_pick(f, size)
+    if k == cbdt.CB_NONE {
+        return
+    }
+    let gid: u32 = ttf.font_glyph_for(f, cp)
+    if gid == 0 as u32 {
+        return
+    }
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let cw: i64 = canvas.canvas_width(cv) as i64
+    let ch: i64 = canvas.canvas_height(cv) as i64
+    let left: i64 = ptstate.floor_px(pen) as i64 - 4
+    let top: i64 = ptstate.floor_px(base_y - size * 1.3) as i64 - 2
+    let rw: i64 = (size * 1.6) as i64 + 8
+    let rh: i64 = (size * 1.6) as i64 + 4
+    if rw > EM_SIDE as i64 || rh > EM_SIDE as i64 {
+        return
+    }
+    // the part of the region that may be written: canvas AND clip
+    var ix0: i64 = left
+    var iy0: i64 = top
+    var ix1: i64 = left + rw
+    var iy1: i64 = top + rh
+    let c0: i64 = canvas.clip_x0(cv) as i64
+    let c1: i64 = canvas.clip_x1(cv) as i64
+    let c2: i64 = canvas.clip_y0(cv) as i64
+    let c3: i64 = canvas.clip_y1(cv) as i64
+    if ix0 < c0 { ix0 = c0 }
+    if iy0 < c2 { iy0 = c2 }
+    if ix1 > c1 { ix1 = c1 }
+    if iy1 > c3 { iy1 = c3 }
+    if ix0 < 0 { ix0 = 0 }
+    if iy0 < 0 { iy0 = 0 }
+    if ix1 > cw { ix1 = cw }
+    if iy1 > ch { iy1 = ch }
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return
+    }
+    let dst: u64 = canvas.canvas_pixels(cv) as u64
+    // copy the destination into the scratch buffer (rows outside stay 0)
+    var y: i64 = 0
+    while y < rh {
+        var x: i64 = 0
+        while x < rw {
+            var v: u32 = 0 as u32
+            let gx: i64 = left + x
+            let gy: i64 = top + y
+            if gx >= 0 && gy >= 0 && gx < cw && gy < ch {
+                v = rt.ld32(dst, (gy * cw + gx) as usize)
+            }
+            rt.st32(G_EM_BUF, (y * rw + x) as usize, v)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    if !cbdt.cbdt_paint(f, k, gid, size, pen - (left as f64),
+        base_y - (top as f64), G_EM_BUF, rw as i32, rh as i32) {
+        return
+    }
+    y = iy0
+    while y < iy1 {
+        var x: i64 = ix0
+        while x < ix1 {
+            rt.st32(dst, (y * cw + x) as usize,
+                rt.ld32(G_EM_BUF, ((y - top) * rw + (x - left)) as usize))
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn emoji_overlay(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64, p: u64,
+    nn: usize, base_y: f64) {
+    if (*z).emoji_any == 0 {
+        return
+    }
+    if gpu.gpu_of(ptstate.painter_canvas(z)) as u64 != 0 {
+        return
+    }
+    var pen: f64 = sx
+    var i: usize = 0
+    while i < nn {
+        var adv: usize = 1
+        let cp: u32 = ptstate.utf8_at(p, nn, i, &adv)
+        let nx: u32 = ptglyph.next_cp(p, nn, i, adv)
+        if cp >= 0x80 as u32 {
+            let fm: u64 = ptstate.fb_pick(z, r, cp)
+            if fm != (*z).fm && cbdt.cbdt_ok(metrics.fontset_font(fm)) {
+                emoji_glyph(z, fm, cp, (*r).size, pen, base_y)
+            }
+        }
+        pen = pen + ptglyph.advance_of(z, r, cp, nx)
+        i = i + adv
+    }
+}
+
+fn painter_lcd() -> bool { return ptbase.G_LCD }
+
+fn painter_lcd_flip() -> bool { return ptbase.G_LCD_FLIP }
+
+// 0..1 coverage of subpixel `j` (row start `row`, `n3` cells), 0 outside.
+fn lcd_c(rowp: u64, n3: i64, j: i64) -> f64 {
+    if j < 0 || j >= n3 {
+        return 0.0
+    }
+    var v: f64 = *((rowp + (j * 8) as u64) as *mut f64)
+    if v < 0.0 { v = 0.0 }
+    if v > 1.0 { v = 1.0 }
+    return v
+}
+
+// One segment of the run: characters [i0, i1) starting at `pen0`, `segw` pixels
+// wide (it fits the raster budget three times over).
+fn lcd_seg(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, nn: usize, i0: usize,
+    i1: usize, pen0: f64, segw: f64, base_y: f64, col: u32) {
+    let sz: f64 = (*r).size
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let cw: i64 = canvas.canvas_width(cv) as i64
+    let ch: i64 = canvas.canvas_height(cv) as i64
+    let x0: i64 = ptstate.floor_px(pen0) as i64 - 3
+    let y0: i64 = ptstate.floor_px(base_y - sz * 1.25) as i64 - 1
+    let wpx: usize = (segw + 8.0) as usize
+    let hpx: usize = (sz * 1.75 + 4.0) as usize
+    if !raster.raster_begin(&(*z).ra, (x0 * 3) as f64, y0 as f64, wpx * 3, hpx) {
+        return
+    }
+    var pen: f64 = pen0
+    var i: usize = i0
+    while i < i1 {
+        var adv: usize = 1
+        let cp: u32 = ptstate.utf8_at(p, nn, i, &adv)
+        let nx: u32 = ptglyph.next_cp(p, nn, i, adv)
+        let fm: u64 = ptstate.fb_pick(z, r, cp)
+        let f: *mut ttf.Font = metrics.fontset_font(fm)
+        let sc: f64 = sz / metrics.fm_upem(fm)
+        let gid: u32 = ttf.font_glyph_for(f, cp)
+        let okg: bool = ttf.outline_at(f, gid, &(*z).ra, pen * 3.0, base_y, sc,
+            3.0, 0.0, 0.0, 1.0, 0.0, 0.0, (*z).scratch, ptbase.SCRATCH, 0)
+        pen = pen + ptglyph.advance_of(z, r, cp, nx)
+        i = i + adv
+    }
+    raster.raster_finish(&(*z).ra)
+    let mc: u32 = ptclip.mit_alpha(col)
+    textcurve.tc_apply(&(*z).ra, textcurve.tc_bucket(mc))
+    let n3: i64 = (wpx * 3) as i64
+    let dst: u64 = canvas.canvas_pixels(cv) as u64
+    let sa: f64 = (canvas.color_a(mc) as f64) / 255.0
+    let sr: f64 = canvas.color_r(mc) as f64
+    let sg: f64 = canvas.color_g(mc) as f64
+    let sb: f64 = canvas.color_b(mc) as f64
+    var yy: usize = 0
+    while yy < hpx {
+        let gy: i64 = y0 + yy as i64
+        if gy >= 0 && gy < ch {
+            let rowp: u64 = raster.raster_cov_row(&(*z).ra, yy)
+            var xp: i64 = 0
+            while xp < wpx as i64 {
+                let gx: i64 = x0 + xp
+                if gx >= 0 && gx < cw {
+                    let j: i64 = xp * 3
+                    // quick skip: nothing within reach of the 5-tap filter
+                    let m: f64 = lcd_c(rowp, n3, j - 2) + lcd_c(rowp, n3, j - 1) +
+                    lcd_c(rowp, n3, j) + lcd_c(rowp, n3, j + 1) +
+                    lcd_c(rowp, n3, j + 2) + lcd_c(rowp, n3, j + 3) +
+                    lcd_c(rowp, n3, j + 4)
+                    if m > 0.0 {
+                        var cf: f64 = 1.0
+                        cf = canvas.clip_factor(cv, gx as usize, gy as usize)
+                        var ch3: usize = 0
+                        let q: u64 = dst + ((gy * cw + gx) * 4) as u64
+                        while ch3 < 3 {
+                            var sub: i64 = ch3 as i64
+                            if ptbase.G_LCD_FLIP { sub = 2 - sub }
+                            let jj: i64 = j + sub
+                            let c: f64 = (8.0 * (lcd_c(rowp, n3, jj - 2) +
+                                    lcd_c(rowp, n3, jj + 2)) +
+                                77.0 * (lcd_c(rowp, n3, jj - 1) +
+                                    lcd_c(rowp, n3, jj + 1)) +
+                                86.0 * lcd_c(rowp, n3, jj)) / 256.0
+                            let a: f64 = c * sa * cf
+                            if a > 0.0 {
+                                var src: f64 = sr
+                                if ch3 == 1 { src = sg }
+                                if ch3 == 2 { src = sb }
+                                let d8: u8 = *((q + ch3 as u64) as *mut u8)
+                                let d: f64 = d8 as f64
+                                var v: f64 = d + (src - d) * a + 0.5
+                                if v > 255.0 { v = 255.0 }
+                                if v < 0.0 { v = 0.0 }
+                                *((q + ch3 as u64) as *mut u8) = v as u8
+                            }
+                            ch3 = ch3 + 1
+                        }
+                    }
+                }
+                xp = xp + 1
+            }
+        }
+        yy = yy + 1
+    }
+}
+
+fn lcd_run_paint(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64, base_y: f64,
+    br: f64, col: u32, p: u64, nn: usize) -> bool {
+    let sz: f64 = (*r).size
+    if sz < 1.0 || sz > 96.0 {
+        return false
+    }
+    let maxw: f64 = ((*z).w / 3) as f64 - 10.0
+    let hpx: usize = (sz * 1.75 + 4.0) as usize
+    if maxw < sz * 2.0 || hpx > (*z).h {
+        return false
+    }
+    var i: usize = 0
+    var pen: f64 = sx
+    while i < nn {
+        let i0: usize = i
+        let pen0: f64 = pen
+        var j: usize = i
+        var pw: f64 = pen
+        while j < nn {
+            var adv: usize = 1
+            let cp: u32 = ptstate.utf8_at(p, nn, j, &adv)
+            let nx: u32 = ptglyph.next_cp(p, nn, j, adv)
+            let step: f64 = ptglyph.advance_of(z, r, cp, nx)
+            if pw + step - pen0 > maxw && j > i0 {
+                break
+            }
+            pw = pw + step
+            j = j + adv
+        }
+        lcd_seg(z, r, p, nn, i0, j, pen0, pw - pen0, base_y, col)
+        i = j
+        pen = pw
+    }
+    return true
+}
+
+#[no_gc]
+fn font_ascent(z: *mut ptbase.Painter, size: f64) -> f64 {
+    return fontback.fbk_ascent(&(*z).back, (*z).fm, size)
+}
+
+
+#[no_gc]
+fn font_descent(z: *mut ptbase.Painter, size: f64) -> f64 {
+    return fontback.fbk_descent(&(*z).back, (*z).fm, size)
+}
+
+// How wide does the text get? The number every layout rests on.
+
+#[no_gc]
+fn text_baseline_mid(z: *mut ptbase.Painter, y: f64, h: f64, size: f64) -> f64 {
+    let a: f64 = fontback.fbk_ascent(&(*z).back, (*z).fm, size)
+    let d: f64 = fontback.fbk_descent(&(*z).back, (*z).fm, size)
+    let b: f64 = y + (h + a - d) / 2.0
+    let t: f64 = ((b + 0.5) as i64) as f64
+    return t
+}
+
+// THE CARET. A vertical stroke on whole pixels -- it must NOT go
+// through the rasteriser, otherwise at half positions it is two pale
+// columns instead of one sharp one.
+fn caret_bar(z: *mut ptbase.Painter, x: f64, y: f64, h: f64, st: f64,
+    col: u32) {
+    let ix: f64 = ((x + 0.5) as i64) as f64
+    var s: f64 = st
+    if s < 1.0 {
+        s = 1.0
+    }
+    ptclip.surface(z, ix, y, s, h, col)
+}
+
+#[no_gc]
+fn bo_cp(z: *mut ptbase.Painter) -> usize { return 0 }
+
+#[no_gc]
+fn bo_boff(z: *mut ptbase.Painter) -> usize { return (*z).bcap * 4 }
+
+#[no_gc]
+fn bo_cls0(z: *mut ptbase.Painter) -> usize { return (*z).bcap * 8 + 8 }
+
+#[no_gc]
+fn bo_cls(z: *mut ptbase.Painter) -> usize { return bo_cls0(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_lev(z: *mut ptbase.Painter) -> usize { return bo_cls(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_pl(z: *mut ptbase.Painter) -> usize { return bo_lev(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_del(z: *mut ptbase.Painter) -> usize { return bo_pl(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_form(z: *mut ptbase.Painter) -> usize { return bo_del(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_ll(z: *mut ptbase.Painter) -> usize { return bo_form(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_gid(z: *mut ptbase.Painter) -> usize { return bo_ll(z) + (*z).bcap }
+
+#[no_gc]
+fn bo_ord(z: *mut ptbase.Painter) -> usize { return bo_gid(z) + (*z).bcap * 4 }
+
+#[no_gc]
+fn bo_vis(z: *mut ptbase.Painter) -> usize { return bo_ord(z) + (*z).bcap * 4 }
+
+#[no_gc]
+fn bo_used(z: *mut ptbase.Painter) -> usize { return bo_vis(z) + (*z).bcap * 4 }
+
+#[no_gc]
+fn bo_adv(z: *mut ptbase.Painter) -> usize { return bo_used(z) + 64 }
+
+#[no_gc]
+fn bo_x(z: *mut ptbase.Painter) -> usize { return bo_adv(z) + (*z).bcap * 8 }
+
+#[no_gc]
+fn bo_work(z: *mut ptbase.Painter) -> usize { return bo_x(z) + (*z).bcap * 8 }
+
+#[no_gc]
+fn bidi_bytes(z: *mut ptbase.Painter) -> usize { return bo_work(z) + bidi.bidi_work_bytes((*z).bcap) }
+

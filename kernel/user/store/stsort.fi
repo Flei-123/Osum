@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import store.stbase
+import store.stcat
+import store.stcatlabel
+import store.stview
+
+// Orders the visible programs for the list view. The tile view keeps the catalog order (tiers).
+
+export { apply }
+
+const UPDATES_CAT: u64 = 4
+// Longest label the sort looks at (the buffers below).
+const LABEL_CAP: u64 = 64
+const ASCII_CASE_BIT: u64 = 32
+
+static mut b_a: [u8; 64] = [0 as u8; 64]
+static mut b_b: [u8; 64] = [0 as u8; 64]
+
+fn fold(c: u64) -> u64 {
+    if c >= 65 && c <= 90 {
+        return c + ASCII_CASE_BIT
+    }
+    return c
+}
+
+// 0 = a sorts before b, 1 = equal, 2 = after; letters compare without case.
+fn compare_text(a: u64, b: u64) -> u64 {
+    var k: u64 = 0
+    while k < LABEL_CAP {
+        let ca: u64 = fold((*((a + k) as *mut u8)) as u64)
+        let cb: u64 = fold((*((b + k) as *mut u8)) as u64)
+        if ca != cb {
+            if ca < cb {
+                return 0
+            }
+            return 2
+        }
+        if ca == 0 {
+            return 1
+        }
+        k = k + 1
+    }
+    return 1
+}
+
+fn compare_number(a: u64, b: u64) -> u64 {
+    if a < b {
+        return 0
+    }
+    if a > b {
+        return 2
+    }
+    return 1
+}
+
+fn category_of(i: u64, out: u64) -> u64 {
+    if !stcatlabel.category_text(i, out) {
+        *(out as *mut u8) = 0 as u8
+    }
+    return out
+}
+
+// 0 = a sorts before b, 1 = equal, 2 = after, in the chosen column only.
+fn compare_column(a: u64, b: u64) -> u64 {
+    let col: u64 = stview.sort_column()
+    if col == stview.SORT_SIZE {
+        return compare_number(stcat.bytes_at(a), stcat.bytes_at(b))
+    }
+    if col == stview.SORT_CATEGORY {
+        let r: u64 = compare_text(category_of(a, (&b_a[0 as usize]) as u64), category_of(b, (&b_b[0 as usize]) as u64))
+        if r != 1 {
+            return r
+        }
+    }
+    return compare_text(stcat.title_of(a), stcat.title_of(b))
+}
+
+// True when a has to come before b; equal items keep their order (the sort is stable).
+fn goes_before(a: u64, b: u64) -> bool {
+    var r: u64 = compare_column(a, b)
+    if stview.sort_desc() {
+        r = 2 - r
+    }
+    return r == 0
+}
+
+fn apply() {
+    if !stview.is_list() || stbase.s_cat == UPDATES_CAT {
+        return
+    }
+    var i: u64 = 1
+    while i < stbase.s_vis_n {
+        let item: u64 = stbase.s_vis[i as usize]
+        var j: u64 = i
+        while j > 0 && goes_before(item, stbase.s_vis[(j - 1) as usize]) {
+            stbase.s_vis[j as usize] = stbase.s_vis[(j - 1) as usize]
+            j = j - 1
+        }
+        stbase.s_vis[j as usize] = item
+        i = i + 1
+    }
+}

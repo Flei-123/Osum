@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import gpu.intel.steps
+import diag.safecmos
+
+export { LEVEL_NONE, LEVEL_GPU, LEVEL_FULL_REMOTE, LEVEL_FULL, WHY_NONE, WHY_COMMAND, WHY_GPU_CRUMB, WHY_NO_CRUMB, WHY_UNKNOWN_CRUMB, WHY_REPEAT,
+         choose, command_level, apply, phase_of, keeps_remote, level_name, why_name, stripped_text }
+
+// Safe-mode command-line filter. The level says WHAT is stripped, so a hang in one subsystem does not cost the machine its only way in:
+//   GPU          only the GPU words (the crumb of the failed boot points at the Intel GPU driver)
+//   FULL_REMOTE  every driver / experiment word, but the minimal remote way stays (jarvisd bridge + the network the command line configures)
+//   FULL         everything on the block lists, no network at all (explicit `safe`, or a boot that already failed with the remote way on)
+// "The network that last booted fine" is whatever the command line names: the loader only changes it for trial entries and falls back to
+// the proven entry after a failed try, so a safe boot never sees an untested network configuration. Limit: if the hang WAS the network
+// driver, the next boot escalates to FULL (see choose), so one extra failed boot is the price of keeping the remote way.
+const LEVEL_NONE: u64 = 0
+const LEVEL_GPU: u64 = 1
+const LEVEL_FULL_REMOTE: u64 = 2
+const LEVEL_FULL: u64 = 3
+
+const WHY_NONE: u64 = 0
+const WHY_COMMAND: u64 = 1
+const WHY_GPU_CRUMB: u64 = 2
+const WHY_NO_CRUMB: u64 = 3
+const WHY_UNKNOWN_CRUMB: u64 = 4
+const WHY_REPEAT: u64 = 5
+
+// Second failed boot in a row: the narrow filter was not enough, so the full one applies.
+const FULL_AFTER_FAILS: u64 = 2
+const STRIPPED_MAX: u64 = 480
+
+static mut why_now: u64 = 0
+static mut stripped_len: u64 = 0
+static mut stripped: [u8; 512] = [0 as u8; 512]
+
+static mut block_list: [u8; 141] = "nic nip nsvc nwait dhcp jarvis odb audio iwlboot iwlfwtest usbnet rndisonly i2chid hidpad hidgest wmplug sata ehci netdhot netlauf netvdemo \0"
+static mut block_prefix: [u8; 19] = "vgpu iwl intelgpu \0"
+static mut gpu_prefix: [u8; 15] = "vgpu intelgpu \0"
+static mut keep_list: [u8; 57] = "nic nip nsvc nwait dhcp jarvis iwlboot usbnet rndisonly \0"
+static mut keep_prefix: [u8; 5] = "iwl \0"
+static mut n_none: [u8; 5] = "none\0"
+static mut n_gpu: [u8; 4] = "gpu\0"
+static mut n_full: [u8; 5] = "full\0"
+static mut y_none: [u8; 5] = "none\0"
+static mut y_command: [u8; 13] = "command-line\0"
+static mut y_gpu: [u8; 10] = "gpu-crumb\0"
+static mut y_nocrumb: [u8; 9] = "no-crumb\0"
+static mut y_unknown: [u8; 14] = "unknown-crumb\0"
+static mut y_repeat: [u8; 15] = "repeat-failure\0"
+
+fn tok_end(cmd: u64, i: u64) -> u64 {
+    var j: u64 = i
+    while kstate.get8(cmd + j) != 0 && kstate.get8(cmd + j) != 32 {
+        j = j + 1
+    }
+    return j
+}
+
+fn name_len(cmd: u64, i: u64, e: u64) -> u64 {
+    var j: u64 = i
+    while j < e && kstate.get8(cmd + j) != 61 {
+        j = j + 1
+    }
+    return j - i
+}
+
+
+fn in_list(cmd: u64, i: u64, n: u64, list: u64) -> bool {
+    var p: u64 = 0
+    while kstate.get8(list + p) != 0 {
+        var q: u64 = p
+        while kstate.get8(list + q) != 0 && kstate.get8(list + q) != 32 {
+            q = q + 1
+        }
+        let l: u64 = q - p
+        if l == n && l > 0 {
+            var k: u64 = 0
+            var same: bool = true
+            while k < l {
+                if kstate.get8(list + p + k) != kstate.get8(cmd + i + k) {
+                    same = false
+                }
+                k = k + 1
+            }
+            if same {
+                return true
+            }
+        }
+        p = q
+        if kstate.get8(list + p) == 32 {
+            p = p + 1
+        }
+    }
+    return false
+}
+
+fn has_prefix(cmd: u64, i: u64, e: u64, list: u64) -> bool {
+    var p: u64 = 0
+    while kstate.get8(list + p) != 0 {
+        var q: u64 = p
+        while kstate.get8(list + q) != 0 && kstate.get8(list + q) != 32 {
+            q = q + 1
+        }
+        let l: u64 = q - p
+        if l > 0 && e - i >= l {
+            var k: u64 = 0
+            var same: bool = true
+            while k < l {
+                if kstate.get8(list + p + k) != kstate.get8(cmd + i + k) {
+                    same = false
+                }
+                k = k + 1
+            }
+            if same {
+                return true
+            }
+        }
+        p = q
+        if kstate.get8(list + p) == 32 {
+            p = p + 1
+        }
+    }
+    return false
+}
+
+
+fn crumb_is_gpu(crumb: u64) -> bool {
+    return crumb >= steps.S_BIND && crumb <= steps.S_RUNNING
+}
+
+// Explicit `safe` on the command line: the user asked for the strict mode, so no remote way is kept.
+fn command_level() -> u64 {
+    why_now = WHY_COMMAND
+    return LEVEL_FULL
+}
+
+// Picks the level for a boot that follows a failed one. prev_phase is the CMOS phase of the failed boot.
+fn choose(prev_phase: u64, crumb: u64, fails: u64) -> u64 {
+    if prev_phase == safecmos.PH_SAFE_FULL || prev_phase == safecmos.PH_SAFE_REMOTE {
+        why_now = WHY_REPEAT
+        return LEVEL_FULL
+    }
+    if prev_phase == safecmos.PH_SAFE_GPU || fails >= FULL_AFTER_FAILS {
+        why_now = WHY_REPEAT
+        return LEVEL_FULL_REMOTE
+    }
+    if crumb_is_gpu(crumb) {
+        why_now = WHY_GPU_CRUMB
+        return LEVEL_GPU
+    }
+    why_now = WHY_NO_CRUMB
+    if crumb != 0 {
+        why_now = WHY_UNKNOWN_CRUMB
+    }
+    return LEVEL_FULL_REMOTE
+}
+
+// CMOS phase a safe boot of this level stores, so the next boot knows which filter just failed.
+fn phase_of(level: u64) -> u64 {
+    if level == LEVEL_GPU {
+        return safecmos.PH_SAFE_GPU
+    }
+    if level == LEVEL_FULL_REMOTE {
+        return safecmos.PH_SAFE_REMOTE
+    }
+    return safecmos.PH_SAFE_FULL
+}
+
+fn keeps_remote(level: u64) -> bool {
+    return level != LEVEL_FULL
+}
+
+fn blocked(cmd: u64, i: u64, e: u64, n: u64, level: u64) -> bool {
+    if level == LEVEL_NONE {
+        return false
+    }
+    if level == LEVEL_GPU {
+        return has_prefix(cmd, i, e, (&gpu_prefix[0]) as u64)
+    }
+    if !in_list(cmd, i, n, (&block_list[0]) as u64) && !has_prefix(cmd, i, e, (&block_prefix[0]) as u64) {
+        return false
+    }
+    if level == LEVEL_FULL_REMOTE {
+        return !in_list(cmd, i, n, (&keep_list[0]) as u64) && !has_prefix(cmd, i, e, (&keep_prefix[0]) as u64)
+    }
+    return true
+}
+
+fn note_stripped(name: u64, n: u64) {
+    if stripped_len + n + 1 > STRIPPED_MAX {
+        return
+    }
+    let dst: u64 = (&stripped[0]) as u64
+    var k: u64 = 0
+    while k < n {
+        kstate.set8(dst + stripped_len + k, kstate.get8(name + k) as u8)
+        k = k + 1
+    }
+    kstate.set8(dst + stripped_len + n, 32 as u8)
+    stripped_len = stripped_len + n + 1
+    kstate.set8(dst + stripped_len, 0 as u8)
+}
+
+// Strips every token the level blocks and records its name (never the value: nip=... carries an address).
+fn apply(cmd: u64, level: u64) -> u64 {
+    var removed: u64 = 0
+    var i: u64 = 0
+    stripped_len = 0
+    kstate.set8((&stripped[0]) as u64, 0 as u8)
+    while i < 4096 && kstate.get8(cmd + i) != 0 {
+        if kstate.get8(cmd + i) == 32 {
+            i = i + 1
+        } else {
+            let e: u64 = tok_end(cmd, i)
+            let n: u64 = name_len(cmd, i, e)
+            if blocked(cmd, i, e, n, level) {
+                note_stripped(cmd + i, n)
+                var k: u64 = i
+                while k < e {
+                    kstate.set8(cmd + k, 32 as u8)
+                    k = k + 1
+                }
+                removed = removed + 1
+            }
+            i = e
+        }
+    }
+    return removed
+}
+
+fn level_name(level: u64) -> u64 {
+    if level == LEVEL_NONE {
+        return (&n_none[0]) as u64
+    }
+    if level == LEVEL_GPU {
+        return (&n_gpu[0]) as u64
+    }
+    return (&n_full[0]) as u64
+}
+
+fn why_name() -> u64 {
+    if why_now == WHY_COMMAND {
+        return (&y_command[0]) as u64
+    }
+    if why_now == WHY_GPU_CRUMB {
+        return (&y_gpu[0]) as u64
+    }
+    if why_now == WHY_NO_CRUMB {
+        return (&y_nocrumb[0]) as u64
+    }
+    if why_now == WHY_UNKNOWN_CRUMB {
+        return (&y_unknown[0]) as u64
+    }
+    if why_now == WHY_REPEAT {
+        return (&y_repeat[0]) as u64
+    }
+    return (&y_none[0]) as u64
+}
+
+fn stripped_text() -> u64 {
+    return (&stripped[0]) as u64
+}

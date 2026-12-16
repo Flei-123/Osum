@@ -9,12 +9,12 @@ State of the USB network adapters in the kernel, what was measured, what is new 
 | CDC-ECM | class 02/06 | -- | 0 | `tools/usbecm` (QEMU `usb-net`) |
 | RNDIS | class 02/02/ff, E0/01/03, EF/04/01 | `lib/usbnet/rndis.fi` | 1 | `tools/usbrndis`, `tools/usbhot` (QEMU `usb-net`) |
 | CDC-NCM | class 02/0D | `lib/usbnet/ncm.fi` | 2 | `tools/usbredir` cases `ncm`, `ncm-multi`, `android-ncm` (usbredir gadget, QEMU has no NCM model) |
-| WCH CH336/CH397 | 1A86:5394 ... | `lib/usbnet/ch397.fi`, `kernel/drv/net/ch336.fi` | 3 | `tools/usbredir` cases `ch336*` |
+| WCH CH336/CH397 | 1A86:5394 ... | `lib/usbnet/ch397.fi`, `kernel/drv/net/usbnet/ch336.fi` | 3 | `tools/usbredir` cases `ch336*` |
 | ASIX AX88772 | 0B95:7720/772A/772B/7E2B | `lib/usbnet/ax88772.fi`, `ax88772_drv.fi` | 4 | `tools/ax88772drv` (fake device) |
 | ASIX AX88179 / AX88178A (new) | 0B95:1790/178A and 11 OEM ids of the Linux table | `lib/usbnet/ax88179.fi`, `ax88179_drv.fi` | 5 | `tools/usbeth` (emulated chip behind usbredir) |
 | Realtek RTL8152 / RTL8153 A+B (new) | 0BDA:8152/8153, Microsoft 045E:07AB/07C6, Samsung 04E8:A101, Lenovo 17EF:304F/3054/3062/3069 | `lib/usbnet/rtl8153.fi`, `rtl8153_drv.fi` | 6 | `tools/usbeth` (emulated chip behind usbredir) |
 
-Registry: `kernel/drv/net/usbvnic.fi` (`chip_for` by vendor/product id, `start` = bring-up, serial lines `usb: ax88179 <mac>`,
+Registry: `kernel/drv/net/usbnet/usbvnic.fi` (`chip_for` by vendor/product id, `start` = bring-up, serial lines `usb: ax88179 <mac>`,
 `usb: rtl8153 <mac>`, `usb: <name> failed step=N`). `kernel/usb/usb.fi` takes the vendor configuration first (like CH336: the
 vendor interface FF/FF/00 wins over the ECM configuration the chips also offer), `usbnet.fi` carries the data plane. The module
 `lib/usbnet/le.fi` holds the little-endian helpers of the new libs.
@@ -75,7 +75,7 @@ first keeps working (before this change the second one silently replaced the fir
   firmware and PHY patch load, U1/U2/LPM and power-cut handling, ALDPS, EEE, runtime suspend, `r8153_hw_phy_cfg` (RTL); the interrupt
   endpoint (link is polled), checksum/TSO offload use, VLAN, multicast hash (all-multicast is accepted), suspend/resume, SuperSpeed endpoint
   companion handling beyond what `usb.fi` already does.
-* Real adapters to try (needs Justin): any AX88179 dongle (0B95:1790) and any RTL8153 dongle (0BDA:8153). Serial/screen lines to report:
+* Real adapters to try (needs the Boss): any AX88179 dongle (0B95:1790) and any RTL8153 dongle (0BDA:8153). Serial/screen lines to report:
   `usb: ax88179 <mac>` / `usb: rtl8153 <mac>` or `... failed step=N`, `usbnet: link up 1000`, `/proc/usbnet` (`mode=5` / `mode=6`).
 * `/proc/usbnet` and `/proc/usb*` print the driver as a number or `none` for the new drivers: the name table lives in `kernel/fs/procfs.fi`
   (`w_driver`), which another worker owns; add `ax88179` / `rtl8153` there after that merge. Error kind 7 of `/proc/usbnet` (`axlen`) is

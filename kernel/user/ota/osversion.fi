@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import ota.otacmd
+
+export { refresh }
+
+// /etc/osversion is "<product> build <n> (<commit7>) <time>" from the image build. OTA only moved
+// /system/SYSVERSION, so settings and `ota system status` kept showing the image build.
+// refresh() rewrites the line after a successful apply; the product name is kept as it was.
+static mut P_OSVER: [u8; 15] = "/etc/osversion\0"
+
+static mut W_BUILD: [u8; 8] = " build \0"
+
+static mut W_OPEN: [u8; 3] = " (\0"
+
+static mut W_CLOSE: [u8; 3] = ")\n\0"
+
+static mut OLD_LINE: [u8; 128] = [0 as u8; 128]
+
+static mut NEW_LINE: [u8; 160] = [0 as u8; 160]
+
+const OLD_MAX: u64 = 100
+
+const COMMIT_SHOWN: u64 = 7
+
+// false = the old line has no " build " marker or the write failed (callers only log it)
+fn refresh(count: u64, commit: u64) -> bool {
+    let old: u64 = (&OLD_LINE[0 as usize]) as u64
+    let line: u64 = (&NEW_LINE[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&P_OSVER[0 as usize]) as u64, old, OLD_MAX)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return false
+    }
+    OLD_LINE[n as usize] = 0 as u8
+    let at: u64 = ulib.find(old, (&W_BUILD[0 as usize]) as u64)
+    if at == 0xFFFFFFFFFFFFFFFF {
+        return false
+    }
+    var i: u64 = 0
+    while i < at {
+        NEW_LINE[i as usize] = OLD_LINE[i as usize]
+        i = i + 1
+    }
+    NEW_LINE[at as usize] = 0 as u8
+    ulib.strcat(line, (&W_BUILD[0 as usize]) as u64)
+    otacmd.num_at(line, count)
+    ulib.strcat(line, (&W_OPEN[0 as usize]) as u64)
+    append_commit(line, commit)
+    ulib.strcat(line, (&W_CLOSE[0 as usize]) as u64)
+    return otacmd.file_write((&P_OSVER[0 as usize]) as u64, line, otacmd.len(line))
+}
+
+fn append_commit(line: u64, commit: u64) {
+    let end: u64 = otacmd.len(line)
+    var i: u64 = 0
+    while i < COMMIT_SHOWN && otacmd.g8(commit + i) != 0 {
+        NEW_LINE[(end + i) as usize] = otacmd.g8(commit + i) as u8
+        i = i + 1
+    }
+    NEW_LINE[(end + i) as usize] = 0 as u8
+}

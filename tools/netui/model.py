@@ -39,12 +39,14 @@ def m_bars(r):
 
 
 SEC_WEAK = {0, 1, 2, 7}
-SEC_PW = {1, 2, 3, 4, 5}
+SEC_PW = {1, 2, 3, 4, 5, 8}
+SEC_EAP = {8}
+SEC_KNOWN = {0, 1, 2, 3, 4, 5, 6, 8}
 
 
 def m_sec(kind):
-    cls = kind if 0 <= kind <= 6 else 7
-    return cls, cls in SEC_WEAK, cls in SEC_PW
+    cls = kind if kind in SEC_KNOWN else 7
+    return cls, cls in SEC_WEAK, cls in SEC_PW, cls in SEC_EAP
 
 
 def m_conn(z):
@@ -78,7 +80,7 @@ class Model:
                     if known:
                         it["known"] = 1
                     return True
-        if len(self.items) >= 16:
+        if len(self.items) >= 32:
             return False
         self.items.append({"ssid": ssid, "rssi": rssi, "cls": cls, "known": 1 if known else 0, "src": len(self.items)})
         return True
@@ -146,9 +148,10 @@ def main():
     out = run(binpath, ["s %d" % k for k in range(0, 12)])
     good = True
     for k in range(0, 12):
-        c, w, pw = m_sec(k)
-        good = good and out[k] == "s cls=%d weak=%d pw=%d" % (c, 1 if w else 0, 1 if pw else 0)
-    check("security: kinds 0..11 (0..6 known, rest unknown = weak, no password prompt) equal the model", good)
+        c, w, pw, eap = m_sec(k)
+        good = good and out[k] == "s cls=%d weak=%d pw=%d eap=%d" % (c, 1 if w else 0, 1 if pw else 0, 1 if eap else 0)
+    check("security: kinds 0..11 (0..6 + 8 enterprise known, rest unknown = weak, no password prompt) equal the model", good)
+    check("security: enterprise (8) is secured but takes EAP, never the PSK path", out[8] == "s cls=8 weak=0 pw=1 eap=1")
 
     out = run(binpath, ["c %d" % z for z in range(0, 14)])
     check("connection: states 0..13 map to off/scanning/connecting/keys/connected/failed (unknown = failed)",
@@ -189,10 +192,10 @@ def main():
           names.index(hx(b"known")) < names.index(hx(b"far")))
     check("list: 'no measurement' is the weakest visible entry", rows[len(vis) - 1]["ssid"] == hx(b"nosig"))
 
-    script = ["L"] + [A(b"net%02d" % i, -50 - i, 3, 0) for i in range(17)] + [A(b"x" * 33, -50, 3, 0)]
+    script = ["L"] + [A(b"net%02d" % i, -50 - i, 3, 0) for i in range(33)] + [A(b"x" * 33, -50, 3, 0)]
     out = run(binpath, script)
-    check("list: the 17th network is refused (full), a 33-octet name is refused",
-          out[1:17] == ["A ok"] * 16 and out[17] == "A full" and out[18] in ("A full", "A bad"))
+    check("list: the 33rd network is refused (full), a 33-octet name is refused",
+          out[1:33] == ["A ok"] * 32 and out[33] == "A full" and out[34] in ("A full", "A bad"))
 
     bad = 0
     for run_no in range(40):

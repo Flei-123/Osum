@@ -57,6 +57,7 @@ def export(root, out):
             "version": info.get("version", "1.0.0"),
             "revision": int(info.get("revision", "1")),
             "category": CATEGORIES.get(short, DEFAULT_CATEGORY),
+            "runtime": info.get("runtime") or ("wasm" if os.path.isfile(os.path.join(bundles, entry, "app.wasm")) else "native"),
             "listed": short not in UNLISTED,
         }
         svg = os.path.join(bundles, entry, "symbol.svg")

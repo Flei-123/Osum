@@ -15,11 +15,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SECRET = b"attrappe-geheimnis-nur-fuer-den-testaufbau"
 
 ACCOUNTS = {
-    ("justin@example.test", "alpha"): {
-        "id": "1001", "username": "justin", "passwort": "richtig",
+    ("tester@example.test", "alpha"): {
+        "id": "1001", "username": "tester", "passwort": "richtig",
         "mfa": False, "daten": "alpha-geheimnis"},
-    ("justin@example.test", "beta"): {
-        "id": "2002", "username": "justin", "passwort": "richtig",
+    ("tester@example.test", "beta"): {
+        "id": "2002", "username": "tester", "passwort": "richtig",
         "mfa": False, "daten": "beta-geheimnis"},
     ("mfa@example.test", "alpha"): {
         "id": "1003", "username": "mfamensch", "passwort": "richtig",
@@ -33,7 +33,7 @@ ACCOUNTS = {
         "daten": "alpha-geheimnis"},
 }
 
-JARVIS = {"justin": "richtig", "zweiter": "auchrichtig"}
+JARVIS = {"tester": "richtig", "zweiter": "auchrichtig"}
 
 state = {
     "verzeichnis": ".",

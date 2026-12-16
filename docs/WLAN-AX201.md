@@ -63,7 +63,7 @@ device in D0, and whether the BIOS has CNVi enabled in the OS-visible form.
 ## 5. USB Ethernet 1A86:5394
 
 * Not ECM, NCM or RNDIS: device class `FF/FF/FF`, vendor driver `WCHUSBNICA64`. The existing NCM/ECM/RNDIS
-  path (`kernel/usb/usb.fi`, `kernel/drv/net/usbnet.fi`) will **not** pick it up by class; adding the id to a
+  path (`kernel/usb/usb.fi`, `kernel/drv/net/usbnet/usbnet.fi`) will **not** pick it up by class; adding the id to a
   match table does nothing.
 * Linux mainline has no driver for it (the mainline `ch9200` is 1a86:e092, a different chip; `ch341` is serial).
   Out-of-tree: `ch397` (gitee.com/ydong08/ch397, MIT, 2025): table `5397 CH397, 5396 CH396, 5395 CH339,
@@ -77,7 +77,7 @@ device in D0, and whether the BIOS has CNVi enabled in the OS-visible form.
   into `usbnet`), plus a USB capture with the real dongle to confirm the framing. Needs the dongle plugged in.
 
 ## M1b -- kernel glue (15.10.2026, W-IWL)
-- `kernel/drv/net/iwl.fi`: after `pci.scan`/APIC init (`kmain`, right after `hw.stage`) every PCI function that
+- `kernel/drv/net/wlan/iwl/iwl.fi`: after `pci.scan`/APIC init (`kmain`, right after `hw.stage`) every PCI function that
   `iwl_probe.family_of` knows gets BAR0 mapped (`apic.map_device`) and the four CSRs READ. No device register is written;
   the only write is the PCI command Memory-Space bit if the firmware left it off (logged `iwl: memory space was off`).
 - Serial: `iwl: hw_rev=0x.. rf_id=0x.. id=8086:a0f0 mac=.. rf=.. bdf=.. gp=.. if=..`, or `iwl: no device`, or `iwl: err=<dead|bar|map> ...`.

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/s2wake.fi -- why did suspend-to-idle end?
+//
+// Linux only ends s2idle for a wakeup-source interrupt; every other wake
+// (spurious SCI, stray timer) goes back to idle. Here the sources are the
+// power button, the lid opening, a key press and the RTC alarm. `arm`
+// takes the baseline at entry, `cause` compares against it after each wake.
+profile kernel
+
+import lib.kstate
+import acpi.acpiev
+import arch.arch
+import pwr.s3rtc
+import pwr.hkdiag
+import sched.susp
+import libc.regio
+
+export { arm, cause, name, W_NONE, W_BUTTON, W_LID, W_KEY, W_RTC, W_TIMEOUT }
+
+const F_PM1A_EVT: u64 = 56
+const KBC_STATUS_PORT: u64 = 0x64
+const KBC_OUTPUT_FULL: u64 = 1
+const KBC_ABSENT: u64 = 0xFF
+const W_NONE: u64 = 0
+const W_BUTTON: u64 = 1
+const W_LID: u64 = 2
+const W_KEY: u64 = 3
+const W_RTC: u64 = 4
+const W_TIMEOUT: u64 = 5
+
+static mut base_key: u64 = 0
+static mut base_lid: u64 = 0
+static mut names: [u8; 32] = "none\0button\0lid\0key\0rtc\0timeout\0"
+
+fn key_mark() -> u64 {
+    return hkdiag.get(hkdiag.KBD_IRQ)
+}
+
+// A scancode still sitting in the 8042 output buffer: the key driver has not
+// taken it yet (it may not be up), but the user did press something.
+// Without an 8042 (Surface, most Tiger Lake laptops) the port floats to 0xFF,
+// which would look like a waiting byte and end every sleep at once; Linux
+// i8042 also reads 0xFF as "no controller".
+fn key_byte_waiting() -> bool {
+    let status: u64 = arch.dev_in8(KBC_STATUS_PORT as u16) as u64
+    return status != KBC_ABSENT && (status & KBC_OUTPUT_FULL) != 0
+}
+
+fn arm(state: u64) {
+    base_key = key_mark()
+    base_lid = acpiev.lid_state(state)
+    let _stale: bool = acpiev.button_take(state)
+}
+
+fn rtc_fired(state: u64) -> bool {
+    let fadt: u64 = susp.fadt(state)
+    if fadt == 0 {
+        return false
+    }
+    let evt: u64 = regio.read32(fadt + F_PM1A_EVT)
+    if evt == 0 {
+        return false
+    }
+    if s3rtc.wake_flag(arch.dev_in16((evt & 0xFFFF) as u16) as u64) != 0 {
+        return true
+    }
+    return s3rtc.alarm_fired()
+}
+
+// Order matters little; the first source found names the cause.
+fn cause(state: u64) -> u64 {
+    acpiev.pump(state)
+    if acpiev.button_pending(state) {
+        let _taken: bool = acpiev.button_take(state)
+        return W_BUTTON
+    }
+    if base_lid != acpiev.LID_OPEN && acpiev.lid_state(state) == acpiev.LID_OPEN {
+        return W_LID
+    }
+    if key_mark() != base_key || key_byte_waiting() {
+        return W_KEY
+    }
+    if rtc_fired(state) {
+        return W_RTC
+    }
+    return W_NONE
+}
+
+// Copy the cause name (NUL terminated) into `out`.
+fn name(w: u64, out: u64) {
+    var at: u64 = 0
+    var skip: u64 = w
+    while skip > 0 {
+        while kstate.get8(((&names[0]) as u64) + at) != 0 {
+            at = at + 1
+        }
+        at = at + 1
+        skip = skip - 1
+    }
+    var i: u64 = 0
+    while kstate.get8(((&names[0]) as u64) + at + i) != 0 {
+        kstate.set8(out + i, kstate.get8(((&names[0]) as u64) + at + i) as u8)
+        i = i + 1
+    }
+    kstate.set8(out + i, 0 as u8)
+}

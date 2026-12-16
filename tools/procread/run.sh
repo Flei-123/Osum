@@ -3,7 +3,9 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
-EH_MKFS_EXTRA="/proc/" bash tools/design/eh6.sh "$TMPD/run" res=1280x800 accel=kvm tafel=nein moreprogs=term "extra=vfs lang=en termdump pixelguard=all" drehbuch=tools/procread/script.txt > "$TMPD/run.log" 2>&1
+: > "$TMPD/flag"
+EH_MKFS_EXTRA="/proc/" bash tools/design/eh6.sh "$TMPD/run" res=1280x800 accel=kvm tafel=nein moreprogs=term "extra=vfs lang=en pixelguard=all" "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/procread/script.txt > "$TMPD/run.log" 2>&1
+python3 tools/lib/termlegacy.py "$TMPD/run/serial.txt"
 S="$TMPD/run/serial.txt"
 if [ -n "${PROCREAD_KEEP:-}" ]; then
     mkdir -p "$PROCREAD_KEEP"; cp "$S" "$TMPD/run.log" "$PROCREAD_KEEP/"

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Minimal SDP client (Bluetooth Core Vol 3 Part B 4): ServiceSearchAttributeRequest for one service class
+// and extraction of the L2CAP PSM, AVDTP version and profile version from the first matching record.
+import libc.octets
+import bt.sdpde
+
+export {
+    PDU_ERROR_RSP, PDU_SSA_REQ, PDU_SSA_RSP, UUID_A2DP_SINK, UUID_A2DP_SOURCE, UUID_A2DP_PROFILE, UUID_L2CAP, UUID_AVDTP,
+    ATTR_CLASS_ID_LIST, ATTR_PROTOCOL_LIST, ATTR_PROFILE_LIST, MAX_ATTR_BYTES,
+    R_OK, R_MALFORMED, R_NO_RECORD, R_CONTINUATION, R_ERROR, RES_SIZE, NONE,
+    build_ssa_req, pdu_ok, pdu_id, pdu_tid, pdu_plen, parse_ssa_rsp,
+    res_psm, res_avdtp_version, res_profile_version
+}
+
+const NONE: u64 = 0xFFFFFFFF
+const PDU_ERROR_RSP: u64 = 0x01
+const PDU_SSA_REQ: u64 = 0x06
+const PDU_SSA_RSP: u64 = 0x07
+const PDU_HDR: u64 = 5
+
+const UUID_A2DP_SOURCE: u64 = 0x110A
+const UUID_A2DP_SINK: u64 = 0x110B
+// Profile Descriptor List names the Advanced Audio Distribution profile (0x110D), not the sink service class.
+const UUID_A2DP_PROFILE: u64 = 0x110D
+const UUID_L2CAP: u64 = 0x0100
+const UUID_AVDTP: u64 = 0x0019
+
+const ATTR_CLASS_ID_LIST: u64 = 0x0001
+const ATTR_PROTOCOL_LIST: u64 = 0x0004
+const ATTR_PROFILE_LIST: u64 = 0x0009
+const MAX_ATTR_BYTES: u64 = 0x0200
+
+const R_OK: u64 = 0
+const R_MALFORMED: u64 = 1
+const R_NO_RECORD: u64 = 2
+const R_CONTINUATION: u64 = 3
+const R_ERROR: u64 = 4
+
+// Result record: psm u16, avdtp version u16, profile version u16 (little-endian; 0 means absent).
+const RES_PSM: u64 = 0
+const RES_AVDTP_VER: u64 = 2
+const RES_PROFILE_VER: u64 = 4
+const RES_SIZE: u64 = 6
+
+fn put_pdu_hdr(dst: u64, pdu: u64, tid: u64, plen: u64) {
+    octets.st8(dst, 0, pdu)
+    octets.st16_be(dst, 1, tid)
+    octets.st16_be(dst, 3, plen)
+}
+
+// Request: pattern {uuid}, max byte count, attribute list {class ids, protocol list, profile list}, continuation.
+// `cont` / `cont_len` echo the continuation state of a previous partial response (cont_len 0 for the first request).
+fn build_ssa_req(dst: u64, tid: u64, uuid: u64, cont: u64, cont_len: u64) -> u64 {
+    var at: u64 = PDU_HDR
+    at = at + sdpde.put_seq_hdr(dst, at, 3)
+    at = at + sdpde.put_uuid16(dst, at, uuid)
+    octets.st16_be(dst, at, MAX_ATTR_BYTES)
+    at = at + 2
+    at = at + sdpde.put_seq_hdr(dst, at, 9)
+    at = at + sdpde.put_uint16(dst, at, ATTR_CLASS_ID_LIST)
+    at = at + sdpde.put_uint16(dst, at, ATTR_PROTOCOL_LIST)
+    at = at + sdpde.put_uint16(dst, at, ATTR_PROFILE_LIST)
+    octets.st8(dst, at, cont_len)
+    at = at + 1
+    octets.copy(dst + at, cont, cont_len)
+    at = at + cont_len
+    put_pdu_hdr(dst, PDU_SSA_REQ, tid, at - PDU_HDR)
+    return at
+}
+
+fn pdu_ok(buf: u64, n: u64) -> bool {
+    if n < PDU_HDR {
+        return false
+    }
+    return PDU_HDR + pdu_plen(buf) <= n
+}
+
+fn pdu_id(buf: u64) -> u64 {
+    return octets.ld8(buf, 0)
+}
+
+fn pdu_tid(buf: u64) -> u64 {
+    return octets.ld16_be(buf, 1)
+}
+
+fn pdu_plen(buf: u64) -> u64 {
+    return octets.ld16_be(buf, 3)
+}
+
+fn res_psm(res: u64) -> u64 {
+    return octets.ld16(res, RES_PSM)
+}
+
+fn res_avdtp_version(res: u64) -> u64 {
+    return octets.ld16(res, RES_AVDTP_VER)
+}
+
+fn res_profile_version(res: u64) -> u64 {
+    return octets.ld16(res, RES_PROFILE_VER)
+}
+
+// Position of the value element for `attr` inside one attribute list [at, end), or NONE.
+fn find_attr(buf: u64, at: u64, end: u64, attr: u64) -> u64 {
+    var p: u64 = at
+    while p < end {
+        let id_len: u64 = sdpde.de_total(buf, p, end)
+        if id_len == 0 {
+            return NONE
+        }
+        let val: u64 = p + id_len
+        let val_len: u64 = sdpde.de_total(buf, val, end)
+        if val_len == 0 {
+            return NONE
+        }
+        if sdpde.de_uint(buf, p, end) == attr {
+            return val
+        }
+        p = val + val_len
+    }
+    return NONE
+}
+
+// Walks one descriptor {uuid, param...} and returns its first uint parameter when the uuid matches.
+fn descriptor_param(buf: u64, at: u64, end: u64, uuid: u64) -> u64 {
+    if sdpde.de_type(buf, at) != sdpde.T_SEQ {
+        return NONE
+    }
+    let p: u64 = sdpde.de_payload(buf, at)
+    let stop: u64 = at + sdpde.de_total(buf, at, end)
+    let first: u64 = sdpde.de_total(buf, p, stop)
+    if first == 0 || sdpde.de_uuid16(buf, p, stop) != uuid {
+        return NONE
+    }
+    return sdpde.de_uint(buf, p + first, stop)
+}
+
+// Finds the descriptor with `uuid` in a sequence of descriptors (protocol list or profile list).
+fn list_param(buf: u64, at: u64, end: u64, uuid: u64) -> u64 {
+    if at == NONE || sdpde.de_type(buf, at) != sdpde.T_SEQ || sdpde.de_total(buf, at, end) == 0 {
+        return NONE
+    }
+    let stop: u64 = at + sdpde.de_total(buf, at, end)
+    var p: u64 = sdpde.de_payload(buf, at)
+    while p < stop {
+        let len: u64 = sdpde.de_total(buf, p, stop)
+        if len == 0 {
+            return NONE
+        }
+        let v: u64 = descriptor_param(buf, p, stop, uuid)
+        if v != NONE {
+            return v
+        }
+        p = p + len
+    }
+    return NONE
+}
+
+fn fill_result(buf: u64, rec: u64, stop: u64, res: u64) -> u64 {
+    let proto: u64 = find_attr(buf, rec, stop, ATTR_PROTOCOL_LIST)
+    let psm: u64 = list_param(buf, proto, stop, UUID_L2CAP)
+    let avdtp: u64 = list_param(buf, proto, stop, UUID_AVDTP)
+    if psm == NONE || avdtp == NONE {
+        return R_NO_RECORD
+    }
+    octets.st16(res, RES_PSM, psm)
+    octets.st16(res, RES_AVDTP_VER, avdtp)
+    let prof: u64 = find_attr(buf, rec, stop, ATTR_PROFILE_LIST)
+    var ver: u64 = list_param(buf, prof, stop, UUID_A2DP_PROFILE)
+    if ver == NONE {
+        ver = 0
+    }
+    octets.st16(res, RES_PROFILE_VER, ver)
+    return R_OK
+}
+
+// Parses a ServiceSearchAttributeResponse; on R_OK `res` (RES_SIZE octets) holds the first record's PSM and versions.
+fn parse_ssa_rsp(buf: u64, n: u64, res: u64) -> u64 {
+    if !pdu_ok(buf, n) {
+        return R_MALFORMED
+    }
+    if pdu_id(buf) == PDU_ERROR_RSP {
+        return R_ERROR
+    }
+    if pdu_id(buf) != PDU_SSA_RSP || pdu_plen(buf) < 3 {
+        return R_MALFORMED
+    }
+    let end: u64 = PDU_HDR + pdu_plen(buf)
+    let lists_len: u64 = octets.ld16_be(buf, PDU_HDR)
+    let lists: u64 = PDU_HDR + 2
+    if lists_len + 1 > end - lists {
+        return R_MALFORMED
+    }
+    if octets.ld8(buf, lists + lists_len) != 0 {
+        return R_CONTINUATION
+    }
+    octets.zero(res, RES_SIZE)
+    if lists_len == 0 {
+        return R_NO_RECORD
+    }
+    let stop: u64 = lists + lists_len
+    if sdpde.de_total(buf, lists, stop) != lists_len || sdpde.de_type(buf, lists) != sdpde.T_SEQ {
+        return R_MALFORMED
+    }
+    let rec: u64 = sdpde.de_payload(buf, lists)
+    if rec >= stop || sdpde.de_type(buf, rec) != sdpde.T_SEQ || sdpde.de_total(buf, rec, stop) == 0 {
+        return R_NO_RECORD
+    }
+    return fill_result(buf, sdpde.de_payload(buf, rec), rec + sdpde.de_total(buf, rec, stop), res)
+}

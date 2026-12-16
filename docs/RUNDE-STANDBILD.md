@@ -1,6 +1,6 @@
 # RUNDE STANDBILD — warum die Messtafel dreimal nicht kam
 
-Justins Foto vom Blech (Abbild `aa191ec2`, Commit `4ca1d9ee`, Eintrag
+the Boss's Foto vom Blech (Abbild `aa191ec2`, Commit `4ca1d9ee`, Eintrag
 "Schreibtisch", 3440x1440): blauer Schreibtisch, ein stehender
 Mauszeiger, **sonst nichts**. Keine Taskleiste, kein Terminalfenster,
 **keine Messtafel** — obwohl sie in der Runde davor ausdruecklich an den
@@ -31,12 +31,12 @@ gebaut wurde.
 
 In QEMU lief die Schleife, `tafel_hat` wurde 1, der Zeitgeber malte —
 und die Messung "453 Anstriche allein aus dem Zeitgeber" war richtig
-gemessen und trotzdem irrefuehrend. Auf Justins Brett laeuft die
+gemessen und trotzdem irrefuehrend. Auf the Boss's Brett laeuft die
 Schleife nie eine volle Runde, `tafel_hat` bleibt 0, es kommt nichts.
 
 ## Der Beweis (A/B, gemessen)
 
-Justins Fall laesst sich ohne Blech herstellen: **`wmshell` weglassen**.
+the Boss's Fall laesst sich ohne Blech herstellen: **`wmshell` weglassen**.
 Dann ruft `kgui` `wait_wm` gar nicht, also nie `kopf_malen`, also bleibt
 `tafel_hat` 0 — dieselbe Bedingung wie auf dem Blech.
 
@@ -68,7 +68,7 @@ Vorrunde nur scheinbar erbracht hatte.
 lediglich das Aufsetzen des Ablaufplaners (`kmain.fi:1000`), womit
 `PREEMPT` auf 0 bleibt. `sched.on_tick` kehrt dann frueh zurueck — **aber
 `gfx.tafel_tick` steht in `trap.fi` VOR `sched.on_tick`** und ist davon
-nicht betroffen. Gemessen mit exakt Justins Kommandozeile (`nosched`
+nicht betroffen. Gemessen mit exakt the Boss's Kommandozeile (`nosched`
 inbegriffen): `IRQ 5000`. Der Zeitgeber schlaegt. **Ausgeschlossen.**
 
 **3) Schreibt die Tafel in den richtigen Puffer?**
@@ -76,7 +76,7 @@ inbegriffen): `IRQ 5000`. Der Zeitgeber schlaegt. **Ausgeschlossen.**
 `kstate.get(state, FB_OFF + S_PITCH)` — keine zwischengespeicherte
 Zeilenlaenge, keine gemerkte Adresse. `fb.pixel` schreibt nach
 `S_DRAW`, also in das aktuelle Ziel. Entscheidender ist die
-Gegenprobe auf Justins eigenem Foto: **der blaue Hintergrund und der
+Gegenprobe auf the Boss's eigenem Foto: **der blaue Hintergrund und der
 Mauszeiger sind da**, und die entstehen durch `fb.fill` und `fb.pixel`
 — dieselben zwei Funktionen, die die Tafel benutzt. Traefe die
 Malroutine den Schirm nicht, waere auch der Schreibtisch schwarz.
@@ -130,7 +130,7 @@ Zeile 0 traegt die Stufe (`STANDBILD STUFE 1` / `STUFE 2`). Leere Zeilen
 werden mit `-- noch keine Messung --` gefuellt, damit eine leere Tafel
 nicht mit einer fehlenden verwechselt wird.
 
-**Damit trennt Justins naechstes Foto endlich:**
+**Damit trennt the Boss's naechstes Foto endlich:**
 
 | Was zu sehen ist | Was es heisst |
 |---|---|
@@ -155,7 +155,7 @@ den Adapter, nichts an der Kommandozeile.
 ## Abnahme
 
 * A/B oben: `0` gegen `9` Tafelzeilen bei `LOOP 0`.
-* Vollauf mit Justins Kommandozeile: beide Standbilder, `IRQ 5000
+* Vollauf mit the Boss's Kommandozeile: beide Standbilder, `IRQ 5000
   MAL 641 LOOP 139` (**502 Anstriche aus dem Zeitgeber**),
   `taskbar: STEHT`, Terminalfenster gebaut.
 * `tools/wm/run.sh`: **104 bestanden, 0 gefallen** — die Tafel ist dort

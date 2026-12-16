@@ -4,7 +4,7 @@ Zweig `glas`, Arbeitsbaum `/root/osum-glas`. (Der vorige Inhalt dieser Datei
 gehoerte der Runde WMPLUGIN und steht unveraendert in der Geschichte:
 `git show HEAD~1:PLAN.md`.)
 
-Ziel, in Justins Worten: **die Eckenrundung stufenlos regeln und die
+Ziel, in the Boss's Worten: **die Eckenrundung stufenlos regeln und die
 Taskleiste (und Fenster) transparent bzw. als Milchglas haben** — einstellbar
 auf der Seite "Darstellung", sofort sichtbar, und ein Neustart ueberlebt es.
 

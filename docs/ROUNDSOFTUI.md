@@ -1,6 +1,6 @@
 # Round SOFTUI — soft, modern, and paid for in microseconds
 
-Justin looked at what round LOOK produced and named six things, in
+the Boss looked at what round LOOK produced and named six things, in
 order, and then added a seventh in capitals because two rounds had got
 it wrong before: **the window buttons are Windows buttons, not macOS
 ones.** No three coloured circles. A stroke, a square, a cross, top
@@ -396,7 +396,7 @@ what lies under *it*.
 
 ## 8. WHAT THE SIX POINTS BECAME
 
-| Justin's point | where it lives | measured |
+| the Boss's point | where it lives | measured |
 |---|---|---|
 | 1 rounded corners 10 / 12 / 8 | `modern.shape`, four radius tokens | shape file, 24 keys read |
 | 2 soft shadows, precomputed, focus by depth | `wm.shadow_build` / `shadow_mask` | § 2, § 5 |

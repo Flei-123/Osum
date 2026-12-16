@@ -17,7 +17,7 @@
 
 ## Device key (WARNING)
 
-- The real HP device key (`hp-device.key`, also `justin-device.key`, `vm-device.key`) is gone from `/root/abbilder`. The only copy left is on the HP itself (`/var/jarvis`, key in `jsig`).
+- The real HP device key (`hp-device.key`, also `tester-device.key`, `vm-device.key`) is gone from `/root/abbilder`. The only copy left is on the HP itself (`/var/jarvis`, key in `jsig`).
 - `hp-stick36-base` was built with a throwaway key (`/root/abbilder/hp36tmp/dummy-device.key`). It is a comparison baseline for overlays only. NEVER flash or boot it on the HP: its device id is not paired.
 - Rule for `/root/abbilder`: never delete `*.key`, `hp-*base*`, `hp-stick*`.
 - Recover: read the key from the running HP (`jarvisctl` / `/var/jarvis` over an existing bridge session) and store it as `/root/abbilder/hp-device.key`, mode 0600. Do not run an image with that key in parallel in QEMU (same bridge id).

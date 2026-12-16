@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Pure pixel maths of the kernel's blur and glass (kernel/ui/wm/wmblur.fi, wmglass.fi), reproduced bit for bit.
+// Addresses and counts in, pixels out; no window state in here.
+
+import fui.comp
+import pixmath
+
+export { RECIP_N_MAX, recip_table, kernel_line, noise_mix, glass_tint, glass_mix }
+
+// The kernel blurs with a window of 2r+1 <= 39 pixels; `recip_table` holds an entry per window size.
+const RECIP_N_MAX: u64 = 40
+
+const RECIP_SHIFT: u64 = 19
+
+const RECIP_ROUND: u64 = 262144
+
+// Pixels of a glass plate carry this octet in the top byte (`wmglass.PLATE_MARK`): painted opaque, never mixed.
+const PLATE_MARK_BYTE: u64 = 1
+
+const GLASS_TINT_STEP: u64 = 24
+
+const GLASS_DIFF_MAX: u64 = 96
+
+static mut recip: [u64; 40] = [0 as u64; 40]
+
+// `recip[n]` = ceil(2^19 / n), the divisor of a window with n pixels (the window shrinks at the edge of the picture).
+fn recip_table() -> u64 {
+    var n: u64 = 1
+    while n < RECIP_N_MAX {
+        recip[n as usize] = ((1 as u64) << RECIP_SHIFT) / n
+        if (recip[n as usize] * n) != ((1 as u64) << RECIP_SHIFT) {
+            recip[n as usize] = recip[n as usize] + 1
+        }
+        n = n + 1
+    }
+    return (&recip[0 as usize]) as u64
+}
+
+fn divide(sum: u64, n: u64) -> u64 {
+    return (sum *% recip[n as usize] +% RECIP_ROUND) >> RECIP_SHIFT
+}
+
+// One line of the kernel's box blur (`wmblur.blur_h` / `blur_v`): the window [i-r, i+r] is cut at the ends of the line and the
+// sum is divided by the pixels that are really inside, rounded to nearest. `step` is the distance of two pixels in octets.
+// The top octet of the input is ignored and the output has none.
+fn kernel_line(src: u64, dst: u64, step: u64, n: u64, r: u64) {
+    if n == 0 {
+        return
+    }
+    var sr: u64 = 0
+    var sg: u64 = 0
+    var sb: u64 = 0
+    var cnt: u64 = 0
+    var k: u64 = 0
+    while k < n && k <= r {
+        let p: u64 = __mmio_read32((src +% k *% step) as *mut u32) as u64
+        sr = sr + ((p >> 16) & 0xFF)
+        sg = sg + ((p >> 8) & 0xFF)
+        sb = sb + (p & 0xFF)
+        cnt = cnt + 1
+        k = k + 1
+    }
+    var x: u64 = 0
+    while x < n {
+        __mmio_write32((dst +% x *% step) as *mut u32, ((divide(sr, cnt) << 16) | (divide(sg, cnt) << 8) | divide(sb, cnt)) as u32)
+        if x + r + 1 < n {
+            let pa: u64 = __mmio_read32((src +% (x + r + 1) *% step) as *mut u32) as u64
+            sr = sr + ((pa >> 16) & 0xFF)
+            sg = sg + ((pa >> 8) & 0xFF)
+            sb = sb + (pa & 0xFF)
+            cnt = cnt + 1
+        }
+        if x >= r {
+            let ps: u64 = __mmio_read32((src +% (x - r) *% step) as *mut u32) as u64
+            sr = sr - ((ps >> 16) & 0xFF)
+            sg = sg - ((ps >> 8) & 0xFF)
+            sb = sb - (ps & 0xFF)
+            cnt = cnt - 1
+        }
+        x = x + 1
+    }
+}
+
+// The grain of `wmblur.blur_noise`: a hash of the screen position, 0 .. 2*amp.
+fn noise_of(x: u64, y: u64, amp: u64) -> u64 {
+    var v: u64 = x *% 73856093
+    v = v ^ (y *% 19349663)
+    v = v ^ (v >> 13)
+    v = v *% 2654435761
+    v = v ^ (v >> 15)
+    return v % (amp *% 2 + 1)
+}
+
+fn add_signed(c: u64, d: u64, amp: u64) -> u64 {
+    if d >= amp {
+        let up: u64 = c + (d - amp)
+        if up > 255 {
+            return 255
+        }
+        return up
+    }
+    let down: u64 = amp - d
+    if c > down {
+        return c - down
+    }
+    return 0
+}
+
+fn mix_pct(a: u64, b: u64, per: u64) -> u64 {
+    let r: u64 = (((a >> 16) & 255) * (100 - per) + ((b >> 16) & 255) * per) / 100
+    let g: u64 = (((a >> 8) & 255) * (100 - per) + ((b >> 8) & 255) * per) / 100
+    let bl: u64 = ((a & 255) * (100 - per) + (b & 255) * per) / 100
+    return (r << 16) | (g << 8) | bl
+}
+
+// `wmblur.blur_mix`: the tint colour `ton` at `tint` percent, then the grain at the position (x, y).
+fn noise_mix(colour: u64, ton: u64, tint: u64, amp: u64, x: u64, y: u64) -> u64 {
+    var c: u64 = colour
+    if tint != 0 {
+        var t: u64 = tint
+        if t > 100 {
+            t = 100
+        }
+        c = mix_pct(c, ton, t)
+    }
+    if amp == 0 {
+        return c
+    }
+    let d: u64 = noise_of(x, y, amp)
+    return (add_signed((c >> 16) & 255, d, amp) << 16) | (add_signed((c >> 8) & 255, d, amp) << 8) | add_signed(c & 255, d, amp)
+}
+
+// `wmglass.glass_tint`: the blurred glass backdrop is darkened (dark key) or lightened by a fixed step.
+fn glass_tint(v: u64, dark: bool) -> u64 {
+    var r: u64 = (v >> 16) & 0xFF
+    var g: u64 = (v >> 8) & 0xFF
+    var b: u64 = v & 0xFF
+    if dark {
+        r = pixmath.sat_sub(r, GLASS_TINT_STEP)
+        g = pixmath.sat_sub(g, GLASS_TINT_STEP)
+        b = pixmath.sat_sub(b, GLASS_TINT_STEP)
+    } else {
+        r = pixmath.sat_add(r, GLASS_TINT_STEP)
+        g = pixmath.sat_add(g, GLASS_TINT_STEP)
+        b = pixmath.sat_add(b, GLASS_TINT_STEP)
+    }
+    return (r << 16) | (g << 8) | b
+}
+
+fn channel_gap(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}
+
+// `wmglass.glass_mix` with the veil off (`SCHLEIER` is 0 in the kernel): the plate pixel `updated` over the backdrop `alt`; the closer
+// it is to the glass key colour the more of the backdrop shows through. The result has no top octet.
+fn glass_mix(alt: u64, updated: u64, key: u64, alpha: u64) -> u64 {
+    if alpha >= 100 {
+        return updated & 0xFFFFFF
+    }
+    if (updated >> 24) == PLATE_MARK_BYTE {
+        return updated & 0xFFFFFF
+    }
+    var d: u64 = channel_gap((updated >> 16) & 0xFF, (key >> 16) & 0xFF) + channel_gap((updated >> 8) & 0xFF, (key >> 8) & 0xFF)
+        + channel_gap(updated & 0xFF, key & 0xFF)
+    if d > GLASS_DIFF_MAX {
+        d = GLASS_DIFF_MAX
+    }
+    let a: u64 = alpha + (100 - alpha) * d / GLASS_DIFF_MAX
+    return comp.blend(alt, updated, a * 255 / 100) & 0xFFFFFF
+}

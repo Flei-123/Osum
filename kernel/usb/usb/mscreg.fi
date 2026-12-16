@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.usbwin
+
+export { MAX_MSC, slot, set, clear_window, alloc, of_dev, first, count, enter }
+
+// Mass-storage registry shared by all xHCI windows. The block layer addresses a stick by one index
+// (blk DEV_USB*), so the table cannot live in the per-window state page: two controllers would both hand
+// out index 0. Each entry remembers the window that owns the stick; every transfer selects it first.
+const MAX_MSC: u64 = 4
+
+static mut tab_dev: [u64; 4] = [0 as u64; 4] // device index + 1 inside the owning window, 0 = free
+static mut tab_ctl: [u64; 4] = [0 as u64; 4]
+
+fn slot(i: u64) -> u64 {
+    if i >= MAX_MSC {
+        return 0
+    }
+    return tab_dev[i as usize]
+}
+
+// Registers (v != 0) or frees (v == 0) entry i for the window that is selected right now.
+fn set(i: u64, v: u64) {
+    if i >= MAX_MSC {
+        return
+    }
+    tab_dev[i as usize] = v
+    tab_ctl[i as usize] = usbwin.kcur()
+}
+
+// A controller that is initialized again lost all its sticks; the other windows keep theirs.
+fn clear_window() {
+    var i: u64 = 0
+    while i < MAX_MSC {
+        if tab_dev[i as usize] != 0 && tab_ctl[i as usize] == usbwin.kcur() {
+            tab_dev[i as usize] = 0
+        }
+        i = i + 1
+    }
+}
+
+// The last index belongs to the EHCI stick (usb.fi EHCI_IDX) and is never handed out here.
+fn alloc() -> u64 {
+    var i: u64 = 0
+    while i < MAX_MSC - 1 {
+        if tab_dev[i as usize] == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_MSC
+}
+
+fn of_dev(d: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_MSC {
+        if tab_dev[i as usize] == d + 1 && tab_ctl[i as usize] == usbwin.kcur() {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_MSC
+}
+
+fn first() -> u64 {
+    var i: u64 = 0
+    while i < MAX_MSC {
+        if tab_dev[i as usize] != 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_MSC
+}
+
+fn count() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_MSC {
+        if tab_dev[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// Selects the window that owns stick i and returns the previous one for usbwin.restore.
+fn enter(state: u64, i: u64) -> u64 {
+    if i >= MAX_MSC || tab_dev[i as usize] == 0 {
+        return usbwin.cur(state)
+    }
+    return usbwin.select(state, tab_ctl[i as usize])
+}

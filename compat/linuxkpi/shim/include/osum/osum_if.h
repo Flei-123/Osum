@@ -24,7 +24,9 @@
 	k_pcicfg_read k_pcicfg_write k_pcibar \
 	k_ioremap k_frames k_frames_free k_fwreq \
 	k_kms_register k_kms_unregister k_shm_frame \
-	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr
+	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
+	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
+	k_ioremap_attr
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -32,6 +34,11 @@ unsigned long long k_pcicfg_read(unsigned long long offset);
 void k_pcicfg_write(unsigned long long offset, unsigned long long value);
 unsigned long long k_pcibar(unsigned long long index, unsigned long long *out);
 unsigned long long k_ioremap(unsigned long long phys, unsigned long long size);
+/* Cache attribute of k_ioremap_attr (kernel arch/x86_64/pat.fi). WC/WB fall back to UC when the CPU's PAT has no such entry. */
+#define OSUM_IOREMAP_UC 0ULL
+#define OSUM_IOREMAP_WC 1ULL
+#define OSUM_IOREMAP_WB 2ULL
+unsigned long long k_ioremap_attr(unsigned long long phys, unsigned long long size, unsigned long long attr);
 unsigned long long k_frames(unsigned long long count);
 void k_frames_free(unsigned long long addr, unsigned long long count);
 unsigned long long k_clock_ns(void);
@@ -55,6 +62,34 @@ void k_kms_unregister(unsigned long long tag);
 unsigned long long k_shm_frame(unsigned long long state, unsigned long long shm,
 			       unsigned long long index);
 
+/* Generic GPU core (kernel/gfx/drm/gpucore/gcbridge.fi). The gem calls return 0 or a POSITIVE errno; the handle and id
+ * outputs are 64-bit words the kernel writes through the given addresses. */
+unsigned long long k_gc_gem_create(unsigned long long core, unsigned long long client, unsigned long long size,
+				   unsigned long long placement, unsigned long long *handle, unsigned long long *id);
+unsigned long long k_gc_gem_close(unsigned long long core, unsigned long long client, unsigned long long handle);
+unsigned long long k_gc_gem_mmap_offset(unsigned long long client, unsigned long long handle, unsigned long long *offset);
+
+/* A DRM driver module as backend of the core: "run" executes one job (status as gcuapi.STATUS_*), "reset" is called
+ * when the scheduler times a job out. Both are C functions the kernel calls with (state, argument). */
+struct osum_gc_backend {
+	unsigned long long run;
+	unsigned long long reset;
+	unsigned long long vendor;
+	unsigned long long device;
+	unsigned long long va_bits;
+	unsigned long long engines;
+	unsigned long long tag;
+};
+
+unsigned long long k_gc_register(const struct osum_gc_backend *backend);
+void k_gc_unregister(unsigned long long tag);
+
+/* Job window for a backend's "run" hook: the command buffer of the job (GPU virtual address, dword count; 0 or a positive
+ * errno) and a kernel pointer for a GPU virtual address of the job's VM (0 = unbound = GPU page fault). */
+unsigned long long k_gc_job_cmd(unsigned long long core, unsigned long long job, unsigned long long *cmd_va,
+				unsigned long long *cmd_dwords);
+unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, unsigned long long va);
+
 #define OSUM_WIFI_HW_RESET 1ULL
 #define OSUM_WIFI_HW_TX 2ULL
 #define OSUM_WIFI_HW_RESP 3ULL
@@ -72,6 +107,8 @@ struct osum_wifi_ops {
 	unsigned long long aid_set;
 	unsigned long long scan_state;
 	unsigned long long rssi;
+	unsigned long long key_data;
+	unsigned long long rx_decrypted;
 	unsigned long long tag;
 };
 

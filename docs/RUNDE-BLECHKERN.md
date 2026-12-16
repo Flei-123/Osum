@@ -1,4 +1,4 @@
-# Runde BLECHKERN — der #UD auf Justins Blech, und warum der Prüfstand ihn nie sah
+# Runde BLECHKERN — der #UD auf the Boss's Blech, und warum der Prüfstand ihn nie sah
 
 *05.09.2026 · Repo `/root/osum-blechhid` · Grundlage Commit `83f7dd8`
 (das ausgelieferte Abbild `b2addaf7…`)*
@@ -12,13 +12,13 @@ nicht — und dass er es nicht darf, stand seit Runde K5 wörtlich im
 Quelltext, als ausdrückliche Bedingung, mit Begründung. **Durchgesetzt
 wurde die Bedingung nie.** Jeder Prozess bekam beim Anlegen `ANY_CPU`.
 
-Meine Abnahme lief mit **einem** vCPU. Justins Brett hat mehrere. Das ist
+Meine Abnahme lief mit **einem** vCPU. the Boss's Brett hat mehrere. Das ist
 der ganze Unterschied zwischen „164 Anstriche, null Ausnahmen“ und
 „nichts geht mehr, nicht mal die Maus“.
 
 ---
 
-## 1. Justins Zahlen, und was sie wirklich sagen
+## 1. the Boss's Zahlen, und was sie wirklich sagen
 
     *** ABSTURZ ***  VEK 6  #UD
     RIP  0000000000000080
@@ -29,7 +29,7 @@ der ganze Unterschied zwischen „164 Anstriche, null Ausnahmen“ und
     AUF 4 PID 5 ART 1 PRG  BAD 0
     KERN 2 HAELT AN -- BITTE FOTO  NR 2
 
-Punkt für Punkt, gegen Justins eigene Deutung geprüft:
+Punkt für Punkt, gegen the Boss's eigene Deutung geprüft:
 
 | seine Deutung | Befund |
 |---|---|
@@ -108,7 +108,7 @@ Unterschied: `-smp`.
 | **`-smp 4`** | 291 | `#DB rip=0x100453`, `#GP`, `#UD` | tot |
 | **`-smp 8`** | 284 | `#DF`, `user fault err=0xf`, `#DB`, `lock: stuck id=0 owner=6` | tot |
 
-Der `-smp 8`-Lauf bricht an **derselben Stelle** ab wie Justins Foto:
+Der `-smp 8`-Lauf bricht an **derselben Stelle** ab wie the Boss's Foto:
 
     taskbar: shape file= name= id=0 keys=0 ctrl_h=26
     taskbar: ready ascent=12
@@ -182,7 +182,7 @@ plus ein bemalter Wachrahmen darunter (`smp.wache_brueche`).
 ### 5.1 Woher der Sprung kam — Zeile `SPUR`
 
 `spur_sagen` aus Runde LEISTE liest über `proc.translate` und sucht im
-Bereich der **Benutzerprogramme**. Ein Absturz in Ring 0 — und Justins
+Bereich der **Benutzerprogramme**. Ein Absturz in Ring 0 — und the Boss's
 war einer, `CS 0008` — fiel komplett durch. Neu: `trap.kspur_bauen` liest
 den **Kernstapel** unmittelbar und sucht Zahlen zwischen `0x100000` und
 `_etext`.
@@ -204,7 +204,7 @@ Mit `_etext`:
 
 ### 5.2 Und sie steht auf dem SCHIRM, nicht nur auf der Leitung
 
-Justins Brett hat keine serielle Leitung. `SPUR` ist deshalb Zeile **8**
+the Boss's Brett hat keine serielle Leitung. `SPUR` ist deshalb Zeile **8**
 der Absturzanzeige. Zeile **9** sagt, was mit den anderen Kernen
 geschieht. Umgekehrt geht jede Zeile der Anzeige jetzt auch auf die
 Leitung (`absturz: <nr> <text>`) — damit der Prüfstand nachlesen kann,
@@ -244,7 +244,7 @@ Gemessen, Absturz auf Bestellung (`knall`), `-smp 4`:
 
 Und nach `*** kernel halted` kommt **keine Zeile mehr**. Vorher lief der
 Rest der Maschine weiter und übermalte die Anzeige — genau das, was
-Justin am 04.09. gesehen hat.
+the Boss am 04.09. gesehen hat.
 
 ---
 
@@ -291,7 +291,7 @@ notiert, dass sie den Knopf im Prüfstand nicht getroffen hat („QEMUs
 `mouse_move` ist im Monitor relativ“). Ein Knopf, den kein Lauf drückt,
 ist ein Knopf, dessen Wirkung niemand misst. Diese Runde drückt ihn —
 mit einer **echten relativen USB-Maus** (`-device usb-mouse`) statt
-einem Tablett, weil Justin auch eine hat.
+einem Tablett, weil the Boss auch eine hat.
 
 ---
 

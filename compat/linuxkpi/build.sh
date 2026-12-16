@@ -37,5 +37,5 @@ compile "$SHIM/driver/drvmain.c" "$W/drvmain.o"
 ld -r -o "$OUT/${DRIVER}_drv.o" "$W/driver.o" "$W/drvmain.o"
 python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --ksym kernel/lib/ksym.fi \
 	"$OUT/linuxkpi.o" "$OUT/${DRIVER}_drv.o"
-python3 -I tools/module/mkomod.py bauen "$OUT/linuxkpi.o" "$OUT/linuxkpi.omod" --name linuxkpi --abi 1
-python3 -I tools/module/mkomod.py bauen "$OUT/${DRIVER}_drv.o" "$OUT/${DRIVER}_drv.omod" --name "$DRIVER" --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/linuxkpi.o" "$OUT/linuxkpi.omod" --name linuxkpi --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/${DRIVER}_drv.o" "$OUT/${DRIVER}_drv.omod" --name "$DRIVER" --abi 1

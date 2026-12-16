@@ -44,10 +44,10 @@ boot() { # boot <name> <extra kernel word or empty>  -> echoes ok|bad
     mkdir -p "$D"
     cp -f "$IMG" "$D/stick.img"
     local off=$((2048 * 512))
-    mcopy -o -i "$D/stick.img@@$off" ::/limine.conf "$D/l.conf" || { echo bad; return; }
-    sed -i 's/^timeout: .*/timeout: 1/' "$D/l.conf"
-    [ -n "$extra" ] && sed -i "s/^\( *cmdline: .*\)\$/\1 $extra/" "$D/l.conf"
-    mcopy -o -i "$D/stick.img@@$off" "$D/l.conf" ::/limine.conf
+    mcopy -o -i "$D/stick.img@@$off" ::/osboot.cfg "$D/l.conf" || { echo bad; return; }
+    sed -i 's/^timeout .*/timeout 1/' "$D/l.conf"
+    [ -n "$extra" ] && sed -i "s/^\(cmdline .*\)\$/\1 $extra/" "$D/l.conf"
+    mcopy -o -i "$D/stick.img@@$off" "$D/l.conf" ::/osboot.cfg
     timeout 200 qemu-system-x86_64 "${KVM[@]}" -m 2048 -smp "$CORES" \
         -device qemu-xhci,id=xhci \
         -drive if=none,id=stick,format=raw,file="$D/stick.img" \

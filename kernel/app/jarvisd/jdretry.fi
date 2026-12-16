@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import jarvisd.jdbase
+
+// Every wire word travels on its own TCP+TLS connection, so one lost packet
+// used to end the whole session and force a new login (six more connections,
+// each of which can fail again on a flaky WLAN link). These rules decide
+// whether the same word may be sent again on a fresh connection.
+
+const FIRST_PAUSE_MS: u64 = 1000
+const PROOF_WORD_LEN: usize = 6
+
+static mut P_PROOF_WORD: [u8; 7] = "proof \0"
+
+fn is_proof(body: u64, n: usize) -> bool {
+    if n < PROOF_WORD_LEN {
+        return false
+    }
+    var i: usize = 0
+    while i < PROOF_WORD_LEN {
+        if rt.ld8(body, i) != rt.ld8((&P_PROOF_WORD[0]) as u64, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn request_never_arrived(kind: u64) -> bool {
+    return kind == jdbase.FAIL_CONNECT || kind == jdbase.FAIL_TLS
+}
+
+fn may_retry(kind: u64, body: u64, n: usize) -> bool {
+    if kind == jdbase.FAIL_NONE || kind == jdbase.FAIL_ROOTS {
+        return false
+    }
+    if request_never_arrived(kind) {
+        return true
+    }
+    // The server burns the one-time challenge when `proof` arrives; if only the
+    // answer was lost, a second `proof` would be dropped as "no challenge open".
+    return !is_proof(body, n)
+}
+
+fn pause_ms(attempt: u64) -> u64 {
+    return FIRST_PAUSE_MS << (attempt - 1)
+}

@@ -1,21 +1,32 @@
 
 import lib.kstate
+import lib.kstate.ksgfx
+import lib.kstate.ksio
+import lib.kstate.ksproc
+import lib.modes.words_power
 import serial
+import libc.numeric
 import acpi.acpi
 import acpi.acpibl
 import pwr.blchain
 import pwr.pwbright
+import pwr.s2rec
 import arch.msr
 import arch.cpu
 import gfx.gfx
 import pwr.idlestat
+import power.mwait
+import pwr.mwaitcaps
+import pwr.cstate
+import pwr.zentemp
+import sched.hrt
 
 export {
-    probe, ready, cpuid_ecx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
-    idle_wait, idle_hint, idle_line, note_activity, tick,
+    probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, note_mwait_hint, ENT_MWAIT, caps, value,
+    idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, note_lid, input_gated, blank_standby, screen_present, tick, wake_poll,
     set_bright, set_blank_after, blank, unblank, screen_tick, screen_work, scale_rgb,
     PW_BLANKED, PW_BLANKS, PW_LASTACT, PW_BLANKAFTER,
-    temp_c, temp_ok, throttle_check,
+    temp_c, temp_ok, temp_source, is_zen, TEMP_SRC_SMN, throttle_check,
     perfctl_word, hwp_word, misc_word, ratio_of,
     PROF_SAVE, PROF_BALANCED, PROF_PERF, PROF_COUNT,
     C_EIST, C_MONITOR, C_DTS, C_TURBO, C_HWP, C_HWPEPP, C_MPERF,
@@ -52,6 +63,7 @@ const PROF_COUNT: u64 = 3
 
 const C_EIST: u64 = 1
 const C_MONITOR: u64 = 2
+const VENDOR_AMD_EBX: u64 = 0x68747541
 const C_DTS: u64 = 4
 const C_TURBO: u64 = 8
 const C_HWP: u64 = 16
@@ -91,18 +103,19 @@ const PW_LASTACT: u64 = 208
 const PW_BLANKAFTER: u64 = 216
 const PW_BLANKED: u64 = 232
 const PW_BLANKS: u64 = 240
+const PW_TEMPSRC: u64 = 248 // TEMP_SRC_*
 const PW_MONLINE: u64 = 256
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.K18_OFF + off)
+    return kstate.get(state, ksgfx.K18_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.K18_OFF + off, v)
+    kstate.set(state, ksgfx.K18_OFF + off, v)
 }
 
 fn bump(state: u64, off: u64) {
-    kstate.add(state, kstate.K18_OFF + off, 1)
+    kstate.add(state, ksgfx.K18_OFF + off, 1)
 }
 
 fn value(state: u64, off: u64) -> u64 {
@@ -157,10 +170,22 @@ fn cpuid_edx(leaf: u64) -> u64 {
     return v & 0xFFFFFFFF
 }
 
+fn cpuid_ebx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rbx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & 0xFFFFFFFF
+}
+
+fn is_amd() -> bool {
+    return cpuid_ebx(0) == VENDOR_AMD_EBX
+}
+
 fn probe(state: u64) {
     var c: u64 = 0
     let e1: u64 = cpuid_ecx(1)
-    if (e1 & 8) != 0 {
+    // Zen never ran MWAIT here; HLT idle is the known-good path on AMD.
+    if (e1 & 8) != 0 && !is_amd() {
         c = c | C_MONITOR
     }
     if (e1 & 128) != 0 {
@@ -228,21 +253,18 @@ fn probe(state: u64) {
 
     s(state, PW_MISCORIG, rdmsr(state, IA32_MISC_ENABLE))
 
+    var edx: u64 = 0
     var deepest: u64 = 1
     if (c & C_MONITOR) != 0 {
-        let sub: u64 = cpuid_edx(5)
-        var k: u64 = 1
-        while k < 8 {
-            if ((sub >> (k * 4)) & 0xF) != 0 {
-                deepest = k + 1
-            }
-            k = k + 1
-        }
+        edx = mwaitcaps.substates_edx()
+        deepest = mwait.deepest_state(edx)
     }
+    s(state, PW_MWAIT_EDX, edx)
     s(state, PW_CSTATE, deepest)
     s(state, PW_CAPS, c)
     s(state, PW_LIMIT, PROF_PERF)
     s(state, PW_READY, 1)
+    sync_mwait_policy(state)
 
     if g(state, PW_MSRGP) != 0 {
         var s_gp: [u8; 13] = "pwr: msr-gp=\0"
@@ -324,6 +346,16 @@ fn apply_here(state: u64) {
     write_thread(state, g(state, PW_PROFILE))
 }
 
+// Performance keeps the old "C1 only" promise; otherwise the _CST governor
+// picks by residency like Linux acpi_idle. Without ARAT the LAPIC timer stops
+// in C2/C3 and there is no broadcast tick, so those states are off limits.
+fn cstate_cap_of(state: u64, prof: u64) -> u64 {
+    if prof == PROF_PERF || (g(state, PW_CAPS) & C_ARAT) == 0 {
+        return 1
+    }
+    return 3
+}
+
 fn apply(state: u64) {
     let prof: u64 = g(state, PW_PROFILE)
 
@@ -333,6 +365,8 @@ fn apply(state: u64) {
     s(state, PW_MISCBACK, rdmsr(state, IA32_MISC_ENABLE))
 
     write_thread(state, prof)
+    cstate.set_type_cap(cstate_cap_of(state, prof))
+    sync_mwait_policy(state)
     if (g(state, PW_CAPS) & C_HWP) != 0 {
         s(state, PW_HWPREQ, hwp_word(state, prof))
         s(state, PW_HWPBACK, rdmsr(state, IA32_HWP_REQUEST))
@@ -341,7 +375,7 @@ fn apply(state: u64) {
         s(state, PW_PERFBACK, rdmsr(state, IA32_PERF_CTL))
     }
 
-    if kstate.mode_on(state, kstate.M_NOBLANK) {
+    if kstate.mode_on(state, words_power.M_NOBLANK) {
         s(state, PW_BLANKAFTER, 0)
     } else {
         if prof == PROF_SAVE {
@@ -394,6 +428,27 @@ fn msr_temp(state: u64, out: u64) -> bool {
     return true
 }
 
+const TEMP_SRC_NONE: u64 = 0
+const TEMP_SRC_MSR: u64 = 1
+const TEMP_SRC_SMN: u64 = 2
+const AMD_ZEN_FIRST_FAMILY: u64 = 0x17
+
+fn temp_source(state: u64) -> u64 {
+    return g(state, PW_TEMPSRC)
+}
+
+fn is_zen() -> bool {
+    if !is_amd() {
+        return false
+    }
+    let a: u64 = cpuid_eax(1)
+    var family: u64 = (a >> 8) & 0xF
+    if family == 0xF {
+        family = family + ((a >> 20) & 0xFF)
+    }
+    return family >= AMD_ZEN_FIRST_FAMILY
+}
+
 fn temp_c(state: u64) -> u64 {
     return g(state, PW_TEMP)
 }
@@ -407,6 +462,13 @@ fn read_temp(state: u64) {
     if msr_temp(state, (&v) as u64) {
         s(state, PW_TEMP, v)
         s(state, PW_TEMPOK, 1)
+        s(state, PW_TEMPSRC, TEMP_SRC_MSR)
+        return
+    }
+    if is_zen() && zentemp.read_celsius((&v) as u64) {
+        s(state, PW_TEMP, v)
+        s(state, PW_TEMPOK, 1)
+        s(state, PW_TEMPSRC, TEMP_SRC_SMN)
         return
     }
     let raw: u64 = g(state, PW_TZRAW)
@@ -449,36 +511,40 @@ fn throttle_check(state: u64) {
     }
 }
 
-fn mwait_hint(state: u64) -> u64 {
-    var want: u64 = 1
-    if g(state, PW_PROFILE) == PROF_SAVE {
-        want = g(state, PW_CSTATE)
-    }
-    if g(state, PW_PROFILE) == PROF_BALANCED {
-        want = 2
-        if want > g(state, PW_CSTATE) {
-            want = g(state, PW_CSTATE)
-        }
-    }
-    if (g(state, PW_CAPS) & C_ARAT) == 0 || want < 1 {
-        want = 1
-    }
-    return (want -% 1) << 4
+fn sync_mwait_policy(state: u64) {
+    let enabled: bool = !kstate.mode_on(state, words_power.M_NOCSTATES)
+        && (g(state, PW_CAPS) & C_MONITOR) != 0 && mwaitcaps.break_on_irq()
+    mwaitcaps.set_policy(enabled, g(state, PW_MWAIT_EDX), g(state, PW_PROFILE),
+        (g(state, PW_CAPS) & C_ARAT) != 0)
+}
+
+fn note_mwait_hint(state: u64, hint: u64) {
+    s(state, PW_MWAITHINT, hint)
+}
+
+fn mwait_hint(state: u64, long_idle: bool) -> u64 {
+    return mwait.select_hint(g(state, PW_MWAIT_EDX), g(state, PW_PROFILE),
+        long_idle, (g(state, PW_CAPS) & C_ARAT) != 0)
 }
 
 fn idle_wait(state: u64, allow: bool) {
     bump(state, PW_IDLERUNS)
     tick(state)
     let me: u64 = cpu.here(state)
-    if allow && (g(state, PW_CAPS) & C_MONITOR) != 0 {
-        let line: u64 = state + kstate.K18_OFF + PW_MONLINE + me * 64
-        let hint: u64 = mwait_hint(state)
+    if allow && cstate.enter(state, me, idle_line(state)) {
+        return
+    }
+    if allow && (g(state, PW_CAPS) & C_MONITOR) != 0 && mwaitcaps.break_on_irq() {
+        let line: u64 = state + ksgfx.K18_OFF + PW_MONLINE + me * 64
+        let hint: u64 = mwait_hint(state, hrt.long_idle_here(state))
         s(state, PW_MWAITHINT, hint)
-        let began: u64 = idlestat.sleep_begin()
+        asm("cli")
         asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0,
             clobber("memory"))
-        asm("mwait", in("rax") hint, in("rcx") 0)
+        let began: u64 = idlestat.sleep_begin()
+        asm("mwait", in("rax") hint, in("rcx") 1)
         idlestat.sleep_end(me, began)
+        asm("sti")
         bump(state, PW_MWAITS)
         cpu.x_add(state, me, cpu.X_IDLEENT, ENT_MWAIT)
         return
@@ -493,41 +559,66 @@ fn idle_wait(state: u64, allow: bool) {
 const ENT_MWAIT: u64 = 4294967296
 
 fn idle_hint(state: u64) -> u64 {
-    if kstate.mode_on(state, kstate.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 {
+    if kstate.mode_on(state, words_power.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 || !mwaitcaps.break_on_irq() {
         return 0
     }
-    let hint: u64 = mwait_hint(state)
+    let hint: u64 = mwait_hint(state, false)
+    s(state, PW_MWAITHINT, hint)
+    return hint + 1
+}
+
+fn idle_hint_long(state: u64) -> u64 {
+    if kstate.mode_on(state, words_power.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 || !mwaitcaps.break_on_irq() {
+        return 0
+    }
+    let hint: u64 = mwait_hint(state, true)
     s(state, PW_MWAITHINT, hint)
     return hint + 1
 }
 
 fn idle_line(state: u64) -> u64 {
-    return state + kstate.K18_OFF + PW_MONLINE + cpu.here(state) * 64
+    return state + ksgfx.K18_OFF + PW_MONLINE + cpu.here(state) * 64
 }
 
 fn note_activity(state: u64) {
-    s(state, PW_LASTACT, kstate.get(state, kstate.TICKS))
+    s(state, PW_LASTACT, kstate.get(state, ksproc.TICKS))
     if g(state, PW_BLANKED) != 0 {
         s(state, PW_BLANKWANT, 2)
     }
 }
 
-fn tick(state: u64) {
+// Serves the wake request that input filed while the screen is dark. `note_activity` only files it
+// (PW_BLANKWANT=2) because it runs in the input path; the repaint happens here, in task context. The desktop
+// loop calls this directly: it sleeps through `sched.idle_wait`, never reaches `idle_wait` below, and so
+// nothing ever undid a standby blank on a real panel (r1770). True when the keyboard counter moved.
+fn wake_poll(state: u64) -> bool {
     if g(state, PW_READY) == 0 {
-        return
+        return false
     }
-    let keys: u64 = kstate.get(state, kstate.KEYS)
+    let keys: u64 = kstate.get(state, ksio.KEYS)
     if keys != g(state, PW_LASTKEYS) {
         s(state, PW_LASTKEYS, keys)
-        s(state, PW_LASTACT, kstate.get(state, kstate.TICKS))
-        if g(state, PW_BLANKED) != 0 {
-            unblank(state)
-        }
+        s(state, PW_LASTACT, kstate.get(state, ksproc.TICKS))
+        unblank(state)
+        return true
+    }
+    if g(state, PW_BLANKWANT) == 2 {
+        s(state, PW_BLANKWANT, 0)
+        unblank(state)
+    }
+    return false
+}
+
+fn tick(state: u64) {
+    if wake_poll(state) {
+        return
+    }
+    if g(state, PW_READY) == 0 {
         return
     }
     screen_tick(state)
     screen_work(state)
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if now -% g(state, PW_LASTTEMP) >= 64 {
         s(state, PW_LASTTEMP, now)
         throttle_check(state)
@@ -577,7 +668,7 @@ fn rescale(state: u64, from: u64, to: u64) {
 }
 
 fn set_blank_after(state: u64, ticks: u64) {
-    if kstate.mode_on(state, kstate.M_NOBLANK) {
+    if kstate.mode_on(state, words_power.M_NOBLANK) {
         return
     }
     s(state, PW_BLANKAFTER, ticks)
@@ -588,8 +679,7 @@ fn set_bright(state: u64, pct: u64) {
         return
     }
     let alt: u64 = pwbright.bright(state)
-    s(state, pwbright.PW_BRIGHT, pct)
-    s(state, pwbright.PW_BRIGHTSET, 1)
+    pwbright.remember(state, pct)
     if blchain.available(state) && g(state, PW_BLANKED) == 0 {
         if blchain.set_percent(state, pct) != blchain.SRC_NONE {
             return
@@ -607,6 +697,61 @@ const PW_TEMPWANT: u64 = 792
 const PW_LASTKEYS: u64 = 800
 const PW_LASTTEMP: u64 = 808
 const PW_MSRGP: u64 = 816
+const PW_LIDCLOSED: u64 = 824
+const PW_LIDGATE: u64 = 832
+const PW_MWAIT_EDX: u64 = 840
+
+// Fed by acpiev on every lid reading. Opening the lid wakes the screen here as well, so a dead powerd
+// cannot leave the panel dark.
+fn note_lid(state: u64, closed: bool) {
+    let was_closed: bool = g(state, PW_LIDCLOSED) != 0
+    var v: u64 = 0
+    if closed {
+        v = 1
+    }
+    s(state, PW_LIDCLOSED, v)
+    if !closed && was_closed {
+        s(state, PW_LIDGATE, 0)
+        if g(state, PW_BLANKED) != 0 {
+            var s_o: [u8; 24] = "pwr: lid open, unblank\0\0"
+            serial.puts((&s_o[0]) as u64)
+            serial.nl()
+            s(state, PW_BLANKWANT, 2)
+        }
+    }
+    if closed && !was_closed && g(state, PW_BLANKED) != 0 {
+        s(state, PW_LIDGATE, 1)
+    }
+}
+
+// WHY: with the lid shut and the panel dark, touch/touchpad/keyboard reports are palm and pocket noise;
+// they must neither wake the screen nor reach the desktop. The gate is armed only by a standby blank
+// (lid action, sleep), never by the idle timer: a lid shut on an external monitor keeps its keyboard.
+fn input_gated(state: u64) -> bool {
+    return g(state, PW_BLANKED) != 0 && g(state, PW_LIDGATE) != 0
+}
+
+// Blank requested by standby (lid action or sleep), as opposed to the idle timer.
+fn blank_standby(state: u64) {
+    var s_a: [u8; 24] = "pwr: standby blank lid=\0"
+    var s_b: [u8; 13] = " panel_dark=\0"
+    if g(state, PW_LIDCLOSED) != 0 {
+        s(state, PW_LIDGATE, 1)
+    }
+    blank(state)
+    // One line per standby blank: the only trace on a device whose panel we cannot look at.
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(g(state, PW_LIDCLOSED))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(numeric.yes(blchain.panel_is_off()))
+    serial.nl()
+}
+
+// A frame buffer or a backlight we can drive: either is enough to blank (the lid path must work on a
+// panel without a mapped framebuffer too).
+fn screen_present(state: u64) -> bool {
+    return gfx.fb_ready(state) || blchain.hw_present()
+}
 
 fn blank(state: u64) {
     if g(state, PW_BLANKED) != 0 {
@@ -620,6 +765,9 @@ fn blank(state: u64) {
     }
     s(state, pwbright.PW_BRIGHT, 0)
     s(state, pwbright.PW_BRIGHTSET, 1)
+    // WHY: the software rescale above only blacks the current frame; the compositor repaints over it and
+    // the backlight stays on. The hardware panel must go dark too.
+    let _dark: bool = blchain.panel_off(state)
 }
 
 fn unblank(state: u64) {
@@ -631,6 +779,9 @@ fn unblank(state: u64) {
         b = 100
     }
     s(state, PW_BLANKED, 0)
+    s(state, PW_LIDGATE, 0)
+    s2rec.add(s2rec.SCREEN_ON, 1)
+    blchain.panel_on(state)
     s(state, pwbright.PW_BRIGHT, b)
     s(state, pwbright.PW_BRIGHTSET, 1)
     if gfx.ready(state) {
@@ -650,7 +801,7 @@ fn screen_tick(state: u64) {
     if after == 0 {
         return
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let last: u64 = g(state, PW_LASTACT)
     if now > last && now -% last >= after {
         s(state, PW_BLANKWANT, 1)

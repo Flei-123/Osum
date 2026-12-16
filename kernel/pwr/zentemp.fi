@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// AMD Zen die temperature (Tctl) and current P-state. Zen has no IA32_THERM_STATUS;
+// the sensor sits in the SMN register space behind the root complex at PCI 0:0.0
+// (index at 0x60, data at 0x64), same as Linux k10temp.
+
+import bus.pci
+import arch.msr
+
+export { read_celsius, pstate_current, PSTATE_UNKNOWN }
+
+const ROOT_COMPLEX_BDF: u64 = 0
+const CFG_SMN_INDEX: u64 = 0x60
+const CFG_SMN_DATA: u64 = 0x64
+const SMN_THM_TCON_CUR_TMP: u64 = 0x59800
+
+// CUR_TMP bits 31:21 = temperature in 1/8 degree; bit 19 selects the -49 C range.
+const TEMP_SHIFT: u64 = 21
+const TEMP_MASK: u64 = 0x7FF
+const RANGE_SELECT: u64 = 1 << 19
+const RANGE_OFFSET_EIGHTHS: u64 = 49 * 8
+const EIGHTHS_PER_DEGREE: u64 = 8
+// Sanity: below 0 C or above 150 C the register read is garbage (BAR not routed).
+const MAX_EIGHTHS: u64 = 150 * 8
+
+const AMD_VENDOR_ID: u64 = 0x1022
+const MSR_PSTATE_STATUS: u64 = 0xC0010063
+const PSTATE_MASK: u64 = 7
+const PSTATE_UNKNOWN: u64 = 0xFF
+
+// Writes whole degrees Celsius to `out`; false when the sensor is not reachable.
+fn read_celsius(out: u64) -> bool {
+    let id: u64 = pci.cfg_read32(ROOT_COMPLEX_BDF, 0)
+    if (id & 0xFFFF) != AMD_VENDOR_ID {
+        return false
+    }
+    pci.cfg_write32(ROOT_COMPLEX_BDF, CFG_SMN_INDEX, SMN_THM_TCON_CUR_TMP)
+    let v: u64 = pci.cfg_read32(ROOT_COMPLEX_BDF, CFG_SMN_DATA)
+    var eighths: u64 = (v >> TEMP_SHIFT) & TEMP_MASK
+    if (v & RANGE_SELECT) != 0 {
+        if eighths < RANGE_OFFSET_EIGHTHS {
+            return false
+        }
+        eighths = eighths - RANGE_OFFSET_EIGHTHS
+    }
+    if v == 0xFFFFFFFF || eighths > MAX_EIGHTHS {
+        return false
+    }
+    __mmio_write64(out as *mut u64, eighths / EIGHTHS_PER_DEGREE)
+    return true
+}
+
+// P-state the calling core is in right now (0 = fastest); PSTATE_UNKNOWN without the MSR.
+fn pstate_current(state: u64) -> u64 {
+    var v: u64 = 0
+    if !msr.rd(state, MSR_PSTATE_STATUS, (&v) as u64) {
+        return PSTATE_UNKNOWN
+    }
+    return v & PSTATE_MASK
+}

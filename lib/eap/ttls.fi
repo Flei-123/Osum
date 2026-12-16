@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MPL-2.0
+// EAP-TTLSv0 phase 2 with PAP (RFC 5281 11.2.5): the client sends User-Name and
+// User-Password as Diameter AVPs inside the tunnel right after the handshake.
+import std.rt
+import libc.octets
+
+export {
+    ttls_pap_avps,
+}
+
+const AVP_USER_NAME: u64 = 1
+const AVP_USER_PASSWORD: u64 = 2
+const AVP_FLAG_MANDATORY: u64 = 64
+const AVP_HEADER_LEN: usize = 8
+// RFC 5281 11.2.5: the password is zero-padded to a multiple of 16 octets.
+const PAP_PAD: usize = 16
+const AVP_VALUE_MAX: usize = 253
+
+// One AVP (code, M flag, 24-bit length incl. header) + value + padding to 4.
+fn push_avp(out: *mut rt.Buf, code: u64, p: u64, n: usize, padded: usize) {
+    var head: [u8; 8] = [0; 8]
+    octets.st32_be((&head[0]) as u64, 0, code)
+    octets.st32_be((&head[0]) as u64, 4, (AVP_FLAG_MANDATORY << 24) | (AVP_HEADER_LEN + padded) as u64)
+    rt.buf_push_bytes(out, (&head[0]) as u64, AVP_HEADER_LEN)
+    rt.buf_push_bytes(out, p, n)
+    var end: usize = padded
+    while end % 4 != 0 { end = end + 1 }
+    var i: usize = n
+    while i < end {
+        rt.buf_push(out, 0 as u8)
+        i = i + 1
+    }
+}
+
+// User-Name + User-Password AVPs into `out`; false for over-long input.
+fn ttls_pap_avps(out: *mut rt.Buf, user: u64, ulen: usize, pw: u64, pwlen: usize) -> bool {
+    if ulen > AVP_VALUE_MAX || pwlen > AVP_VALUE_MAX - PAP_PAD { return false }
+    var padded: usize = pwlen
+    while padded == 0 || padded % PAP_PAD != 0 { padded = padded + 1 }
+    push_avp(out, AVP_USER_NAME, user, ulen, ulen)
+    push_avp(out, AVP_USER_PASSWORD, pw, pwlen, padded)
+    return true
+}

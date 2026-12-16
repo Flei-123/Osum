@@ -15,7 +15,7 @@ Platte**. Jetzt nicht mehr.
 
 ---
 
-## 1. Die Antwort auf Justins Frage
+## 1. Die Antwort auf the Boss's Frage
 
 **Ja — mit einer Einschränkung, und sie liegt nicht in dieser Runde.**
 

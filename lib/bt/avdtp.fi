@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// AVDTP signalling (AVDTP 1.3): single-packet command, accept and reject messages for stream setup.
+// Header: octet 0 = transaction label << 4 | packet type << 2 | message type, octet 1 = signal identifier.
+import libc.octets
+
+export {
+    SIG_DISCOVER, SIG_GET_CAPS, SIG_SET_CONFIG, SIG_OPEN, SIG_START, SIG_CLOSE, SIG_SUSPEND,
+    MSG_COMMAND, MSG_ACCEPT, MSG_GENERAL_REJECT, MSG_REJECT, PKT_SINGLE, CAT_MEDIA_TRANSPORT, CAT_MEDIA_CODEC,
+    MEDIA_AUDIO, CODEC_SBC, SBC_INFO_LEN, TSEP_SOURCE, TSEP_SINK, ERR_BAD_STATE,
+    build_discover, build_get_caps, build_set_config, build_open, build_start, build_close, build_suspend,
+    build_accept, build_reject,
+    msg_ok, msg_tid, msg_type, msg_pkt, msg_sig, msg_body, msg_body_len, reject_code,
+    disc_count, disc_seid, disc_in_use, disc_media, disc_tsep
+}
+
+const SIG_DISCOVER: u64 = 0x01
+const SIG_GET_CAPS: u64 = 0x02
+const SIG_SET_CONFIG: u64 = 0x03
+const SIG_OPEN: u64 = 0x06
+const SIG_START: u64 = 0x07
+const SIG_CLOSE: u64 = 0x08
+const SIG_SUSPEND: u64 = 0x09
+
+const MSG_COMMAND: u64 = 0
+const MSG_GENERAL_REJECT: u64 = 1
+const MSG_ACCEPT: u64 = 2
+const MSG_REJECT: u64 = 3
+const PKT_SINGLE: u64 = 0
+
+const CAT_MEDIA_TRANSPORT: u64 = 1
+const CAT_MEDIA_CODEC: u64 = 7
+const MEDIA_AUDIO: u64 = 0
+const CODEC_SBC: u64 = 0
+const SBC_INFO_LEN: u64 = 4
+const CODEC_CAP_LEN: u64 = 2 + SBC_INFO_LEN
+const TSEP_SOURCE: u64 = 0
+const TSEP_SINK: u64 = 1
+const ERR_BAD_STATE: u64 = 0x31
+
+const HDR_LEN: u64 = 2
+const SEID_SHIFT: u64 = 2
+const SEID_MASK: u64 = 0x3F
+const TID_MASK: u64 = 0x0F
+const TID_SHIFT: u64 = 4
+const PKT_SHIFT: u64 = 2
+const TWO_BITS: u64 = 3
+const DISC_ENTRY: u64 = 2
+
+fn put_hdr(dst: u64, tid: u64, msg: u64, sig: u64) {
+    octets.st8(dst, 0, ((tid & TID_MASK) << TID_SHIFT) | (PKT_SINGLE << PKT_SHIFT) | msg)
+    octets.st8(dst, 1, sig)
+}
+
+fn build_discover(dst: u64, tid: u64) -> u64 {
+    put_hdr(dst, tid, MSG_COMMAND, SIG_DISCOVER)
+    return HDR_LEN
+}
+
+// Commands that address one stream endpoint: Get Capabilities, Open, Start, Close, Suspend.
+fn build_seid_cmd(dst: u64, tid: u64, sig: u64, seid: u64) -> u64 {
+    put_hdr(dst, tid, MSG_COMMAND, sig)
+    octets.st8(dst, HDR_LEN, (seid & SEID_MASK) << SEID_SHIFT)
+    return HDR_LEN + 1
+}
+
+fn build_get_caps(dst: u64, tid: u64, seid: u64) -> u64 {
+    return build_seid_cmd(dst, tid, SIG_GET_CAPS, seid)
+}
+
+fn build_open(dst: u64, tid: u64, seid: u64) -> u64 {
+    return build_seid_cmd(dst, tid, SIG_OPEN, seid)
+}
+
+fn build_start(dst: u64, tid: u64, seid: u64) -> u64 {
+    return build_seid_cmd(dst, tid, SIG_START, seid)
+}
+
+fn build_close(dst: u64, tid: u64, seid: u64) -> u64 {
+    return build_seid_cmd(dst, tid, SIG_CLOSE, seid)
+}
+
+fn build_suspend(dst: u64, tid: u64, seid: u64) -> u64 {
+    return build_seid_cmd(dst, tid, SIG_SUSPEND, seid)
+}
+
+// Set Configuration with Media Transport and one SBC Media Codec capability (`sbc_info` = 4 octets).
+fn build_set_config(dst: u64, tid: u64, acp_seid: u64, int_seid: u64, sbc_info: u64) -> u64 {
+    put_hdr(dst, tid, MSG_COMMAND, SIG_SET_CONFIG)
+    octets.st8(dst, 2, (acp_seid & SEID_MASK) << SEID_SHIFT)
+    octets.st8(dst, 3, (int_seid & SEID_MASK) << SEID_SHIFT)
+    octets.st8(dst, 4, CAT_MEDIA_TRANSPORT)
+    octets.st8(dst, 5, 0)
+    octets.st8(dst, 6, CAT_MEDIA_CODEC)
+    octets.st8(dst, 7, CODEC_CAP_LEN)
+    octets.st8(dst, 8, MEDIA_AUDIO << 4)
+    octets.st8(dst, 9, CODEC_SBC)
+    octets.copy(dst + 10, sbc_info, SBC_INFO_LEN)
+    return 10 + SBC_INFO_LEN
+}
+
+// Accept (body_len 0 for Open/Start/Close/Suspend/Set Configuration) or a response with a payload.
+fn build_accept(dst: u64, tid: u64, sig: u64, body: u64, body_len: u64) -> u64 {
+    put_hdr(dst, tid, MSG_ACCEPT, sig)
+    octets.copy(dst + HDR_LEN, body, body_len)
+    return HDR_LEN + body_len
+}
+
+fn build_reject(dst: u64, tid: u64, sig: u64, code: u64) -> u64 {
+    put_hdr(dst, tid, MSG_REJECT, sig)
+    octets.st8(dst, HDR_LEN, code)
+    return HDR_LEN + 1
+}
+
+fn msg_ok(buf: u64, n: u64) -> bool {
+    return n >= HDR_LEN && msg_pkt(buf) == PKT_SINGLE
+}
+
+fn msg_tid(buf: u64) -> u64 {
+    return octets.ld8(buf, 0) >> TID_SHIFT
+}
+
+fn msg_pkt(buf: u64) -> u64 {
+    return (octets.ld8(buf, 0) >> PKT_SHIFT) & TWO_BITS
+}
+
+fn msg_type(buf: u64) -> u64 {
+    return octets.ld8(buf, 0) & TWO_BITS
+}
+
+fn msg_sig(buf: u64) -> u64 {
+    return octets.ld8(buf, 1) & SEID_MASK
+}
+
+fn msg_body(buf: u64) -> u64 {
+    return buf + HDR_LEN
+}
+
+fn msg_body_len(n: u64) -> u64 {
+    return n - HDR_LEN
+}
+
+// Reject payload is one error code octet (Set Configuration rejects carry the failing category first).
+fn reject_code(buf: u64, n: u64) -> u64 {
+    if msg_type(buf) != MSG_REJECT || n < HDR_LEN + 1 {
+        return 0
+    }
+    return octets.ld8(buf, n - 1)
+}
+
+// Discover response body: a list of 2-octet endpoint descriptions.
+fn disc_count(n: u64) -> u64 {
+    if n < HDR_LEN {
+        return 0
+    }
+    return (n - HDR_LEN) / DISC_ENTRY
+}
+
+fn disc_seid(buf: u64, i: u64) -> u64 {
+    return (octets.ld8(buf, HDR_LEN + i * DISC_ENTRY) >> SEID_SHIFT) & SEID_MASK
+}
+
+fn disc_in_use(buf: u64, i: u64) -> bool {
+    return (octets.ld8(buf, HDR_LEN + i * DISC_ENTRY) & 2) != 0
+}
+
+fn disc_media(buf: u64, i: u64) -> u64 {
+    return octets.ld8(buf, HDR_LEN + i * DISC_ENTRY + 1) >> 4
+}
+
+fn disc_tsep(buf: u64, i: u64) -> u64 {
+    return (octets.ld8(buf, HDR_LEN + i * DISC_ENTRY + 1) >> 3) & 1
+}

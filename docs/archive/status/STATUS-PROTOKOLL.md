@@ -303,7 +303,7 @@ Kollisionen.
 `arch/x86_64/trap.fi` (aufgelöste Rückverfolgung, SPUR_MAX 5→16,
 Registerblock, beide Berichtswege, die zwei Textbereiche), `kmain.fi`,
 `sys.fi` (1860/1861), `devfs.fi` (`/dev/klog`), `procfs.fi`
-(`/proc/klog`), `kgui.fi` (`panikbild`), `gfx.fi` + `gfx-aus.fi` (die
+(`/proc/klog`), `kgui.fi` (`panikbild`), `gfx.fi` + `gfx-off.fi` (die
 Naht), `fs.fi` (`frei`, `ready`, klog), `nvme/ahci/e1000/xhci/usb.fi`
 (klog), `user/ulib.fi`, `tools/build-kernel.sh` (zwei Durchgänge,
 `--ohne-symbole`), `tools/kernel/memmap.py`, `test.sh` (Abschnitt 42).

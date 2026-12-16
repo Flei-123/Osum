@@ -47,6 +47,9 @@ if bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1; then
 else
     bad "the programs do not build"; sed 's/^/        /' "$TMPD/b.txt" | head -20; fin
 fi
+"$FIRNC" -c --profile=app -o "$TMPD/netcheck.o" kernel/app/netcheck.fi > "$TMPD/nc.txt" 2>&1 \
+    && ld -T kernel/user/user.ld -o "$TMPD/bin/netcheck.elf" "$TMPD/netcheck.o" >> "$TMPD/nc.txt" 2>&1 \
+    || { bad "netcheck does not build"; tail -5 "$TMPD/nc.txt" | sed 's/^/        /'; fin; }
 if ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1; then
     ok "the kernel builds"
 else
@@ -71,7 +74,7 @@ boot() {
     local p
     for p in sh ls cat echo sleep mkdir orientbus act; do A_+=("/bin/$p=$TMPD/bin/$p.elf"); done
     if [ "$with" = with ]; then
-        for p in social soclocal melder; do A_+=("/bin/$p=$TMPD/bin/$p.elf"); done
+        for p in social soclocal melder netcheck; do A_+=("/bin/$p=$TMPD/bin/$p.elf"); done
         A_+=("/apps/social.prog/ACTIONS=pakete/social/ACTIONS"
              "/etc/social/providers=$TMPD/etc/providers"
              "/etc/social/games.tsv=$TMPD/etc/games.tsv")
@@ -144,6 +147,11 @@ if boot respawn with "sokill=300" 30; then
     p1=$(grep -aoE 'desk: social pid=[0-9]+' "$S" | head -1 | grep -oE '[0-9]+$')
     p2=$(grep -aoE 'desk: social respawn pid=[0-9]+' "$S" | head -1 | grep -oE '[0-9]+$')
     [ -n "$p1" ] && [ -n "$p2" ] && [ "$p1" != "$p2" ] && ok "... as a new process" || bad "respawn pid is not new: $p1 $p2"
+    grep -qaE 'desk: netcheck pid=[1-9]' "$S" && ok "netcheck is supervised from the first start" || bad "no 'desk: netcheck pid=<n>'"
+    grep -qaE 'desk: netcheck ended slot=[0-9]+' "$S" && ok "the watch sees the end of the killed netcheck" || bad "no 'desk: netcheck ended slot='"
+    n1=$(grep -aoE 'desk: netcheck pid=[0-9]+' "$S" | head -1 | grep -oE '[0-9]+$')
+    n2=$(grep -aoE 'desk: netcheck respawn pid=[0-9]+' "$S" | head -1 | grep -oE '[0-9]+$')
+    [ -n "$n2" ] && [ "$n1" != "$n2" ] && ok "netcheck is started again as a new process ($n2)" || bad "no 'desk: netcheck respawn pid=<n>' (first: $n1)"
     grep -qaE 'desk: melder (ended|respawn)' "$S" && bad "the Melder was touched by the social kill" || ok "the Melder runs on (no end, no respawn)"
     grep -qaiE 'panic|double fault' "$S" && bad "the guest panicked" || ok "no panic"
 fi

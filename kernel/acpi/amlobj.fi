@@ -304,16 +304,55 @@ fn region_check(state: u64, space: u64, base: u64, len: u64) -> bool {
         return ecio.is_ready() && base + len <= 0x100
     }
     if space == RS_MEM {
-        // Only what the kernel has identity-mapped. Anything above would be a
-        // page fault with an announcement.
-        let gib: u64 = mmframe.mapped_gib(state)
-        if gib == 0 {
-            return false
+        if mem_region_ok(state, base, len) {
+            return true
         }
-        return base + len <= gib * 0x40000000
+        region_reject_note(base, len)
+        return false
     }
     return false
 }
+
+// RAM the kernel identity-maps is reachable directly. Everything above it is
+// MMIO or firmware memory (ACPI NVS, GPIO communities) that `mem_va` reaches
+// through an `apic.map_device` window, so it is allowed as long as the whole
+// region lies above the mapped RAM and inside the physical address range.
+fn mem_region_ok(state: u64, base: u64, len: u64) -> bool {
+    let end: u64 = base +% len
+    if end < base || end > MEM_PHYS_MAX {
+        return false
+    }
+    let mapped: u64 = mem_mapped_bytes(state)
+    if mapped == 0 {
+        return false
+    }
+    return end <= mapped || base >= mapped
+}
+
+fn mem_mapped_bytes(state: u64) -> u64 {
+    return mmframe.mapped_gib(state) * 0x40000000
+}
+
+// First rejections only: a failing _LID polls every few seconds.
+fn region_reject_note(base: u64, len: u64) {
+    if reject_logged >= REJECT_LOG_MAX {
+        return
+    }
+    reject_logged = reject_logged + 1
+    var s_a: [u8; 27] = "aml: region rejected base=\0"
+    var s_b: [u8; 6] = " len=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.hex(base)
+    serial.puts((&s_b[0]) as u64)
+    serial.hex(len)
+    serial.nl()
+}
+
+// Physical addresses are at most 46 bits on the CPUs we boot on; a region
+// base beyond that is a firmware bug, not something to map.
+const MEM_PHYS_MAX: u64 = 0x400000000000
+const REJECT_LOG_MAX: u64 = 4
+static mut reject_logged: u64 = 0
 
 const MEM_DIRECT_LIMIT: u64 = 0x3E000000
 static mut mem_miss: u64 = 0
@@ -331,7 +370,8 @@ fn mem_va(state: u64, phys: u64) -> u64 {
     if phys < MEM_DIRECT_LIMIT {
         return phys
     }
-    if phys < 0x40000000 || acpi.confined() {
+    // Above the identity-mapped RAM a direct access would fault: go through a window.
+    if phys < 0x40000000 || acpi.confined() || phys >= mem_mapped_bytes(state) {
         let v: u64 = apic.map_device(state, phys)
         if v == 0 {
             if mem_miss == 0 {

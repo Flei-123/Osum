@@ -33,7 +33,7 @@ def main():
     def ok(c, msg):
         out.append(("OK    " if c else "FAIL  ") + msg)
 
-    snaps = [s for s in snapshots(serial.splitlines()) if 50 in s["box"] and 41 not in s["box"]]
+    snaps = [s for s in snapshots(serial.splitlines()) if 60 in s["box"] and 41 not in s["box"]]
     if not snaps:
         ok(False, "no network page snapshot with Wi-Fi rows")
         print("\n".join(out))
@@ -51,7 +51,7 @@ def main():
         x, y, w, h = b[55]
         ok(x + w == (PANEL_W - PAD) * sc, "header: the Wi-Fi switch ends at the right padding edge (%d)" % (x + w))
         ok(y == PAD * sc, "header: the switch shares the header row (y %d)" % y)
-    rows = sorted((k for k in b if 50 <= k < 54))
+    rows = sorted((k for k in b if 60 <= k < 68))
     ok(len(rows) >= 1, "%d network rows listed" % len(rows))
     for k in rows:
         x, y, w, h = b[k]

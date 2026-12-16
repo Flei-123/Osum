@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import gfx.drm.drmuapi
+import gfx.drm.gpucore.gcuapi
+import gfx.drm.gpucore.gcdev
+import gfx.drm.gpucore.gcvm
+
+export {
+    NONE, create, lookup, release, query, vm_of, next_seqno, retire, guilty, uses_vm,
+    client_gone, live
+}
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const MAX_QUEUE: u64 = 32
+const PRIORITY_MAX: u64 = 2
+const CLASS_MAX: u64 = 63
+
+static mut q_owner: [u64; 32] = [0 as u64; 32]
+static mut q_vm: [u64; 32] = [0 as u64; 32]
+static mut q_submitted: [u64; 32] = [0 as u64; 32]
+static mut q_completed: [u64; 32] = [0 as u64; 32]
+// A queue becomes guilty when one of its jobs faulted or hung; like a guilty Linux context it then
+// refuses further submits (EXEC -> EIO) and userspace must create a new queue.
+static mut q_guilty: [u64; 32] = [0 as u64; 32]
+static mut q_fault: [u64; 32] = [0 as u64; 32]
+
+fn lookup(c: u64, id: u64) -> u64 {
+    if id == 0 || id > MAX_QUEUE || q_owner[(id - 1) as usize] != c {
+        return NONE
+    }
+    return id - 1
+}
+
+fn class_ok(cls: u64) -> bool {
+    return cls <= CLASS_MAX && (gcdev.engine_classes() & (1 << cls)) != 0
+}
+
+fn take_slot(c: u64, vm: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_QUEUE {
+        if q_owner[i as usize] == 0 {
+            q_owner[i as usize] = c
+            q_vm[i as usize] = vm
+            q_submitted[i as usize] = 0
+            q_completed[i as usize] = 0
+            q_guilty[i as usize] = 0
+            q_fault[i as usize] = gcuapi.STATUS_DONE
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn create(c: u64, a: u64) -> u64 {
+    let vm: u64 = gcvm.lookup(c, drmuapi.r32(a))
+    if vm == gcvm.NONE {
+        return errno.E_NOENT
+    }
+    if !class_ok(drmuapi.r32(a + 4)) || drmuapi.r32(a + 8) > PRIORITY_MAX {
+        return errno.E_INVAL
+    }
+    let q: u64 = take_slot(c, vm)
+    if q == NONE {
+        return errno.E_NOSPC
+    }
+    drmuapi.w32(a + 12, q + 1)
+    return 0
+}
+
+fn release(q: u64) {
+    q_owner[q as usize] = 0
+}
+
+fn query(c: u64, a: u64) -> u64 {
+    let q: u64 = lookup(c, drmuapi.r32(a))
+    if q == NONE {
+        return errno.E_NOENT
+    }
+    drmuapi.w32(a + 4, q_guilty[q as usize])
+    drmuapi.w32(a + 8, q_fault[q as usize])
+    drmuapi.w32(a + 12, q_completed[q as usize])
+    return 0
+}
+
+fn vm_of(q: u64) -> u64 {
+    return q_vm[q as usize]
+}
+
+fn guilty(q: u64) -> bool {
+    return q_guilty[q as usize] != 0
+}
+
+fn next_seqno(q: u64) -> u64 {
+    q_submitted[q as usize] = q_submitted[q as usize] + 1
+    return q_submitted[q as usize]
+}
+
+fn retire(q: u64, seqno: u64, status: u64) {
+    if seqno > q_completed[q as usize] {
+        q_completed[q as usize] = seqno
+    }
+    if status != gcuapi.STATUS_DONE {
+        q_guilty[q as usize] = 1
+        q_fault[q as usize] = status
+    }
+}
+
+fn uses_vm(vm: u64) -> bool {
+    var i: u64 = 0
+    while i < MAX_QUEUE {
+        if q_owner[i as usize] != 0 && q_vm[i as usize] == vm {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn client_gone(c: u64) {
+    var i: u64 = 0
+    while i < MAX_QUEUE {
+        if q_owner[i as usize] == c {
+            q_owner[i as usize] = 0
+        }
+        i = i + 1
+    }
+}
+
+fn live() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_QUEUE {
+        if q_owner[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}

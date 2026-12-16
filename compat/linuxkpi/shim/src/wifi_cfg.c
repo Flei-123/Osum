@@ -291,3 +291,26 @@ struct ieee80211_channel *ieee80211_get_channel_khz(struct wiphy *wiphy, u32 fre
 	}
 	return NULL;
 }
+
+void wiphy_rfkill_start_polling(struct wiphy *wiphy)
+{
+	(void)wiphy;
+}
+
+void rfkill_pause_polling(struct rfkill *rfkill)
+{
+	(void)rfkill;
+}
+
+int regulatory_hint(struct wiphy *wiphy, const char *alpha2)
+{
+	(void)wiphy;
+	(void)alpha2;
+	return 0;
+}
+
+u32 cfg80211_calculate_bitrate(struct rate_info *rate)
+{
+	(void)rate;
+	return 0;
+}

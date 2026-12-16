@@ -13,8 +13,8 @@ where nobody in this repo has measured them.
 | xHCI API | `xhci.control(...)` and a synchronous `xhci.bulk(state, slot, dci, dst, len)`; endpoints opened via `ep_open`/`configure_endpoint`. No asynchronous RX queue, no interrupt-endpoint callback beyond what HID does. |
 | Net | `kernel/net/netdev.fi` is a **PCI-keyed** table (virtio, e1000/I219, r8169). Every accessor takes a *card number* derived from PCI IDs. A USB NIC has no PCI ID, so it needs a second "kind". |
 | WLAN | `lib/wlan/` = 802.11 framing, beacon, channel/regulatory, WPA handshake, CCMP, state machine (184 checks green, no card). `lib/wlan/usbchip.fi` only **names** USB chips. |
-| Audio | `kernel/drv/snd/hda.fi`: analog codecs; HDMI/DP and SPDIF pins are **skipped on purpose**. `GET_PINSENSE (0xF09)` is defined and used for jacks. |
-| GPU | `kernel/drv/gpu/vgpu.fi` (virtio-gpu 2D, one scanout, reads `num_scanouts`), Bochs VBE / UEFI GOP framebuffer. No Intel/AMD KMS. |
+| Audio | `kernel/drv/snd/hda/hda.fi`: analog codecs; HDMI/DP and SPDIF pins are **skipped on purpose**. `GET_PINSENSE (0xF09)` is defined and used for jacks. |
+| GPU | `kernel/drv/gpu/vgpu/vgpu.fi` (virtio-gpu 2D, one scanout, reads `num_scanouts`), Bochs VBE / UEFI GOP framebuffer. No Intel/AMD KMS. |
 | Login | PBKDF2 `$osum1$` passwords, lock screen, multi-user (`kernel/user/login.fi`, `lock.fi`, `ipc/perm.fi`). No PIN, no passkey, no TPM (comments only). |
 | Bluetooth, camera | nothing (grep finds only mentions). |
 
@@ -101,7 +101,7 @@ Steps and rough sizes:
 
 **Done (protocol half):** `lib/usbnet/rndis.fi` -- RNDIS INIT/QUERY/SET/KEEPALIVE/HALT encoders (golden layout), validating readers, PACKET_MSG wrap/unwrap, CDC-ECM MAC-string parser; gate `tools/usbnet/run.sh` (host only).
 
-**Done (CDC-ECM driver, step 1-3 + 6):** `kernel/drv/net/usbnet.fi` (bulk IN/OUT data plane), `kernel/usb/usb.fi` (walks all configurations, class 02:06 -> `DRV_ECM`, union + ethernet functional descriptors, MAC from the string descriptor, SET_INTERFACE to the data alt setting), `kernel/net/netdev.fi` (`KIND_USBNET`, `late_usb` after USB enumeration), `kmain.fi` (second `netsvc.stage` when the USB function is the only NIC). Gate `tools/usbecm/run.sh` (= `tools/usbnet/qemu.sh`): QEMU `qemu-xhci` + `usb-net`, no PCI NIC.
+**Done (CDC-ECM driver, step 1-3 + 6):** `kernel/drv/net/usbnet/usbnet.fi` (bulk IN/OUT data plane), `kernel/usb/usb.fi` (walks all configurations, class 02:06 -> `DRV_ECM`, union + ethernet functional descriptors, MAC from the string descriptor, SET_INTERFACE to the data alt setting), `kernel/net/netdev.fi` (`KIND_USBNET`, `late_usb` after USB enumeration), `kmain.fi` (second `netsvc.stage` when the USB function is the only NIC). Gate `tools/usbecm/run.sh` (= `tools/usbnet/qemu.sh`): QEMU `qemu-xhci` + `usb-net`, no PCI NIC.
 Not done: RNDIS driver (the messages exist), NCM, interrupt-IN notifications (link is assumed up), halted-bulk-endpoint recovery, hot unplug, a second USB NIC.
 
 Hardware: any Android phone with USB tethering (RNDIS/NCM), or a USB-Ethernet dongle (ASIX/Realtek RTL8152 are vendor-class, not CDC: a **separate** driver each, S-M).

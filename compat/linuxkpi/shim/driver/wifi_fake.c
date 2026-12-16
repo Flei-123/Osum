@@ -26,6 +26,7 @@ static void fake_deliver(struct ieee80211_hw *hw, u64 len, u64 frame)
 	if (!skb)
 		return;
 	memcpy(skb_put(skb, len), (const void *)frame, len);
+	IEEE80211_SKB_RXCB(skb)->flag = RX_FLAG_NO_SIGNAL_VAL;
 	ieee80211_rx_napi(hw, NULL, skb, NULL);
 }
 
@@ -52,6 +53,8 @@ static void fake_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *contro
 
 		fake_deliver(hw, len, (u64)buf);
 	}
+	/* The fake AP hears every frame addressed to its BSSID. */
+	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_STAT_ACK;
 	ieee80211_tx_status_skb(hw, skb);
 }
 

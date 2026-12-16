@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.octets
+import libc.regio
+import codec.h264.h264base
+import codec.h264.h264pred
+
+static mut mctmp: [i64; 441] = [0; 441]
+
+fn mc_luma_fast(dst: u64, dstride: u64, dx: u64, dy: u64,
+                   ix: i64, iy: i64, fx: u64, fy: u64, bw: u64, bh: u64) {
+    if fx == 0 && fy == 0 {
+        let rw: i64 = h264base.mc_rw as i64
+        let rh: i64 = h264base.mc_rh as i64
+        if ix >= 0 && iy >= 0 && ix + (bw as i64) <= rw && iy + (bh as i64) <= rh {
+            var r0: u64 = 0
+            while r0 < bh {
+                let z: u64 = ((iy + (r0 as i64)) as u64) * h264base.mc_rw + (ix as u64)
+                var c0: u64 = 0
+                while c0 < bw {
+                    regio.write8_at(dst, (dy + r0) * dstride + dx + c0, octets.ld8(h264base.mc_ref, z + c0))
+                    c0 = c0 + 1
+                }
+                r0 = r0 + 1
+            }
+            return
+        }
+    }
+    h264pred.mc_fetch(ix, iy, bw, bh)
+    var r: u64 = 0
+    while r < bh {
+        let y: i64 = r as i64
+        if fx == 2 && fy == 2 {
+            // j: die senkrechten Rohwerte an x-2..x+3 vorrechnen.
+            var c0: u64 = 0
+            while c0 < bw + 5 {
+                mctmp[(c0) as usize] = h264pred.hraw_b((c0 as i64) - 2, y)
+                c0 = c0 + 1
+            }
+        }
+        var c: u64 = 0
+        while c < bw {
+            let x: i64 = c as i64
+            var v: i64 = 0
+            if fx == 0 && fy == 0 { v = h264pred.mb_at_buf(x, y) }
+            else if fx == 1 && fy == 0 { v = (h264pred.mb_at_buf(x, y) + h264pred.klemm((h264pred.braw_b(x, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 2 && fy == 0 { v = h264pred.klemm((h264pred.braw_b(x, y) + 16) >> 5) as i64 }
+            else if fx == 3 && fy == 0 { v = (h264pred.klemm((h264pred.braw_b(x, y) + 16) >> 5) as i64 + h264pred.mb_at_buf(x + 1, y) + 1) >> 1 }
+            else if fx == 0 && fy == 1 { v = (h264pred.mb_at_buf(x, y) + h264pred.klemm((h264pred.hraw_b(x, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 0 && fy == 2 { v = h264pred.klemm((h264pred.hraw_b(x, y) + 16) >> 5) as i64 }
+            else if fx == 0 && fy == 3 { v = (h264pred.klemm((h264pred.hraw_b(x, y) + 16) >> 5) as i64 + h264pred.mb_at_buf(x, y + 1) + 1) >> 1 }
+            else if fx == 2 && fy == 2 {
+                let sj: i64 = mctmp[((c)) as usize] - 5 * mctmp[((c + 1)) as usize]
+                    + 20 * mctmp[((c + 2)) as usize] + 20 * mctmp[((c + 3)) as usize]
+                    - 5 * mctmp[((c + 4)) as usize] + mctmp[((c + 5)) as usize]
+                v = h264pred.klemm((sj + 512) >> 10) as i64
+            }
+            else if fx == 1 && fy == 1 { v = (h264pred.klemm((h264pred.braw_b(x, y) + 16) >> 5) as i64 + h264pred.klemm((h264pred.hraw_b(x, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 3 && fy == 1 { v = (h264pred.klemm((h264pred.braw_b(x, y) + 16) >> 5) as i64 + h264pred.klemm((h264pred.hraw_b(x + 1, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 1 && fy == 3 { v = (h264pred.klemm((h264pred.braw_b(x, y + 1) + 16) >> 5) as i64 + h264pred.klemm((h264pred.hraw_b(x, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 3 && fy == 3 { v = (h264pred.klemm((h264pred.braw_b(x, y + 1) + 16) >> 5) as i64 + h264pred.klemm((h264pred.hraw_b(x + 1, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 2 && fy == 1 { v = (h264pred.jhalf_b(x, y) + h264pred.klemm((h264pred.braw_b(x, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 2 && fy == 3 { v = (h264pred.jhalf_b(x, y) + h264pred.klemm((h264pred.braw_b(x, y + 1) + 16) >> 5) as i64 + 1) >> 1 }
+            else if fx == 1 && fy == 2 { v = (h264pred.jhalf_b(x, y) + h264pred.klemm((h264pred.hraw_b(x, y) + 16) >> 5) as i64 + 1) >> 1 }
+            else { v = (h264pred.jhalf_b(x, y) + h264pred.klemm((h264pred.hraw_b(x + 1, y) + 16) >> 5) as i64 + 1) >> 1 }
+            regio.write8_at(dst, (dy + r) * dstride + dx + c, v as u64)
+            c = c + 1
+        }
+        r = r + 1
+    }
+}
+
+fn mc_luma(dst: u64, dstride: u64, dx: u64, dy: u64,
+           mvx: i64, mvy: i64, bw: u64, bh: u64) {
+    let fx: u64 = (mvx & 3) as u64
+    let fy: u64 = (mvy & 3) as u64
+    let ix: i64 = (dx as i64) + (mvx >> 2)
+    let iy: i64 = (dy as i64) + (mvy >> 2)
+    if !h264base.mc_slow && bw <= 16 && bh <= 16 {
+        mc_luma_fast(dst, dstride, dx, dy, ix, iy, fx, fy, bw, bh)
+        return
+    }
+    var r: u64 = 0
+    while r < bh {
+        var c: u64 = 0
+        while c < bw {
+            let v: u64 = h264pred.qpel_one(ix + (c as i64), iy + (r as i64), fx, fy)
+            regio.write8_at(dst, (dy + r) * dstride + dx + c, v)
+            c = c + 1
+        }
+        r = r + 1
+    }
+}
+
+// 8.4.2.2.2: Chroma, bilinear auf Achtelpel.
+fn mc_chroma(dst: u64, dstride: u64, dx: u64, dy: u64,
+             mvx: i64, mvy: i64, bw: u64, bh: u64) {
+    let xf: i64 = mvx & 7
+    let yf: i64 = mvy & 7
+    let ix: i64 = (dx as i64) + (mvx >> 3)
+    let iy: i64 = (dy as i64) + (mvy >> 3)
+    let w00: i64 = (8 - xf) * (8 - yf)
+    let w10: i64 = xf * (8 - yf)
+    let w01: i64 = (8 - xf) * yf
+    let w11: i64 = xf * yf
+    let rw: i64 = h264base.mc_rw as i64
+    let rh: i64 = h264base.mc_rh as i64
+    if !h264base.mc_slow && ix >= 0 && iy >= 0
+        && ix + (bw as i64) + 1 <= rw && iy + (bh as i64) + 1 <= rh {
+        var r: u64 = 0
+        while r < bh {
+            let z0: u64 = ((iy + (r as i64)) as u64) * h264base.mc_rw + (ix as u64)
+            let z1: u64 = z0 + h264base.mc_rw
+            var c: u64 = 0
+            while c < bw {
+                let v: i64 = (w00 * (octets.ld8(h264base.mc_ref, z0 + c) as i64)
+                            + w10 * (octets.ld8(h264base.mc_ref, z0 + c + 1) as i64)
+                            + w01 * (octets.ld8(h264base.mc_ref, z1 + c) as i64)
+                            + w11 * (octets.ld8(h264base.mc_ref, z1 + c + 1) as i64) + 32) >> 6
+                regio.write8_at(dst, (dy + r) * dstride + dx + c, v as u64)
+                c = c + 1
+            }
+            r = r + 1
+        }
+        return
+    }
+    var r2: u64 = 0
+    while r2 < bh {
+        var c2: u64 = 0
+        while c2 < bw {
+            let x: i64 = ix + (c2 as i64)
+            let y: i64 = iy + (r2 as i64)
+            let v: i64 = (w00 * h264pred.rpix(x, y)
+                        + w10 * h264pred.rpix(x + 1, y)
+                        + w01 * h264pred.rpix(x, y + 1)
+                        + w11 * h264pred.rpix(x + 1, y + 1) + 32) >> 6
+            regio.write8_at(dst, (dy + r2) * dstride + dx + c2, v as u64)
+            c2 = c2 + 1
+        }
+        r2 = r2 + 1
+    }
+}
+
+fn nb_ok(mbx: u64, mby: u64) -> bool {
+    if mbx >= h264base.s_mbw || mby >= h264base.s_mbh { return false }
+    if mbx == h264base.cur_mbx && mby == h264base.cur_mby { return true }
+    let m: u64 = h264pred.mb_at(mbx, mby)
+    if h264base.mb_done[(m) as usize] != (1 as u8) { return false }
+    return h264base.mb_slice[(m) as usize] == h264base.slice_nr
+}
+
+fn nz_left(bx: u64, by: u64) -> i64 {
+    if bx > 0 {
+        return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx, h264base.cur_mby) * 24 + by * 4 + bx - 1)) as usize] as i64
+    }
+    if h264base.cur_mbx == 0 { return -1 }
+    if !nb_ok(h264base.cur_mbx - 1, h264base.cur_mby) { return -1 }
+    return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx - 1, h264base.cur_mby) * 24 + by * 4 + 3)) as usize] as i64
+}
+
+fn nz_up(bx: u64, by: u64) -> i64 {
+    if by > 0 {
+        return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx, h264base.cur_mby) * 24 + (by - 1) * 4 + bx)) as usize] as i64
+    }
+    if h264base.cur_mby == 0 { return -1 }
+    if !nb_ok(h264base.cur_mbx, h264base.cur_mby - 1) { return -1 }
+    return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx, h264base.cur_mby - 1) * 24 + 12 + bx)) as usize] as i64
+}
+
+fn calc_nc(bx: u64, by: u64) -> i64 {
+    let nA: i64 = nz_left(bx, by)
+    let nB: i64 = nz_up(bx, by)
+    if nA >= 0 && nB >= 0 { return (nA + nB + 1) >> 1 }
+    if nA >= 0 { return nA }
+    if nB >= 0 { return nB }
+    return 0
+}
+
+fn nzc_left(c: u64, bx: u64, by: u64) -> i64 {
+    let base: u64 = 16 + c * 4
+    if bx > 0 {
+        return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx, h264base.cur_mby) * 24 + base + by * 2 + bx - 1)) as usize] as i64
+    }
+    if h264base.cur_mbx == 0 { return -1 }
+    if !nb_ok(h264base.cur_mbx - 1, h264base.cur_mby) { return -1 }
+    return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx - 1, h264base.cur_mby) * 24 + base + by * 2 + 1)) as usize] as i64
+}
+
+fn nzc_up(c: u64, bx: u64, by: u64) -> i64 {
+    let base: u64 = 16 + c * 4
+    if by > 0 {
+        return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx, h264base.cur_mby) * 24 + base + (by - 1) * 2 + bx)) as usize] as i64
+    }
+    if h264base.cur_mby == 0 { return -1 }
+    if !nb_ok(h264base.cur_mbx, h264base.cur_mby - 1) { return -1 }
+    return h264base.b_nz[((h264pred.mb_at(h264base.cur_mbx, h264base.cur_mby - 1) * 24 + base + 2 + bx)) as usize] as i64
+}
+
+fn calc_nc_c(c: u64, bx: u64, by: u64) -> i64 {
+    let nA: i64 = nzc_left(c, bx, by)
+    let nB: i64 = nzc_up(c, bx, by)
+    if nA >= 0 && nB >= 0 { return (nA + nB + 1) >> 1 }
+    if nA >= 0 { return nA }
+    if nB >= 0 { return nB }
+    return 0
+}
+
+const KEINMODUS: u64 = 0xFFFF
+
+fn mode_of(nx: i64, ny: i64) -> u64 {
+    let gx: i64 = (h264base.cur_mbx as i64) * 4 + nx
+    let gy: i64 = (h264base.cur_mby as i64) * 4 + ny
+    if gx < 0 || gy < 0 { return KEINMODUS }
+    let nmbx: u64 = (gx as u64) >> 2
+    let nmby: u64 = (gy as u64) >> 2
+    if !nb_ok(nmbx, nmby) { return KEINMODUS }
+    let m: u64 = h264pred.mb_at(nmbx, nmby)
+    if h264base.mb_intra[(m) as usize] == (0 as u8) {
+        if h264base.p_constrained == 1 { return KEINMODUS }
+        return 2
+    }
+    if h264base.mb_type[(m) as usize] != 0 { return 2 }   // I16x16 -> DC
+    return h264base.b_i4[((m * 16 + ((gy as u64) & 3) * 4 + ((gx as u64) & 3))) as usize]
+}
+
+fn pred_mode(bx: u64, by: u64) -> u64 {
+    let A: u64 = mode_of((bx as i64) - 1, by as i64)
+    let B: u64 = mode_of(bx as i64, (by as i64) - 1)
+    if A == KEINMODUS || B == KEINMODUS { return 2 }
+    if A < B { return A }
+    return B
+}
+
+fn mv_of(l: u64, nx: i64, ny: i64) {
+    h264base.mv_ok = false
+    h264base.mv_x = 0
+    h264base.mv_y = 0
+    h264base.mv_r = -1
+    let gx: i64 = (h264base.cur_mbx as i64) * 4 + nx
+    let gy: i64 = (h264base.cur_mby as i64) * 4 + ny
+    if gx < 0 || gy < 0 { return }
+    let nmbx: u64 = (gx as u64) >> 2
+    let nmby: u64 = (gy as u64) >> 2
+    if nmbx >= h264base.s_mbw || nmby >= h264base.s_mbh { return }
+    if !nb_ok(nmbx, nmby) { return }
+    let m: u64 = h264pred.mb_at(nmbx, nmby)
+    h264base.mv_ok = true
+    if h264base.mb_intra[(m) as usize] == (1 as u8) {
+        return
+    }
+    if nmbx == h264base.cur_mbx && nmby == h264base.cur_mby {
+        let nb8: u64 = (((gy as u64) & 3) >> 1) * 2 + (((gx as u64) & 3) >> 1)
+        if nb8 > h264base.cur_b8 {
+            h264base.mv_ok = false
+            return
+        }
+    }
+    let i: u64 = m * 16 + ((gy as u64) & 3) * 4 + ((gx as u64) & 3)
+    if l == 0 {
+        h264base.mv_x = h264base.b_mvx[(i) as usize]
+        h264base.mv_y = h264base.b_mvy[(i) as usize]
+        h264base.mv_r = h264base.b_ref[(i) as usize]
+        return
+    }
+    h264base.mv_x = h264base.b_mvx1[(i) as usize]
+    h264base.mv_y = h264base.b_mvy1[(i) as usize]
+    h264base.mv_r = h264base.b_ref1[(i) as usize]
+}
+
+fn median3(a: i64, b: i64, c: i64) -> i64 {
+    var lo: i64 = a
+    var hi: i64 = a
+    if b < lo { lo = b }
+    if c < lo { lo = c }
+    if b > hi { hi = b }
+    if c > hi { hi = c }
+    return a + b + c - lo - hi
+}
+
+fn pred_mv(l: u64, bx: u64, by: u64, bw: u64, refidx: i64, n: u64, ph: u64) {
+    h264base.cur_b8 = (by >> 1) * 2 + (bx >> 1)
+    mv_of(l, (bx as i64) - 1, by as i64)
+    let aok: bool = h264base.mv_ok
+    let ax: i64 = h264base.mv_x
+    let ay: i64 = h264base.mv_y
+    let ar: i64 = h264base.mv_r
+    mv_of(l, bx as i64, (by as i64) - 1)
+    let bok: bool = h264base.mv_ok
+    let bx2: i64 = h264base.mv_x
+    let by2: i64 = h264base.mv_y
+    let br: i64 = h264base.mv_r
+    mv_of(l, (bx + bw) as i64, (by as i64) - 1)
+    var cok: bool = h264base.mv_ok
+    var cx: i64 = h264base.mv_x
+    var cy: i64 = h264base.mv_y
+    var cr: i64 = h264base.mv_r
+    if !cok {
+        mv_of(l, (bx as i64) - 1, (by as i64) - 1)
+        cok = h264base.mv_ok
+        cx = h264base.mv_x
+        cy = h264base.mv_y
+        cr = h264base.mv_r
+    }
+    // 1. die Sonderfaelle
+    if n == 2 && ph == 2 {          // 16x8
+        if by == 0 && br == refidx { h264base.pmv_x = bx2; h264base.pmv_y = by2; return }
+        if by == 2 && ar == refidx { h264base.pmv_x = ax; h264base.pmv_y = ay; return }
+    }
+    if n == 2 && ph == 4 {          // 8x16
+        if bx == 0 && ar == refidx { h264base.pmv_x = ax; h264base.pmv_y = ay; return }
+        if bx == 2 && cr == refidx { h264base.pmv_x = cx; h264base.pmv_y = cy; return }
+    }
+    var cnt: u64 = 0
+    if ar == refidx { cnt = cnt + 1 }
+    if br == refidx { cnt = cnt + 1 }
+    if cr == refidx { cnt = cnt + 1 }
+    if cnt == 1 {
+        if ar == refidx { h264base.pmv_x = ax; h264base.pmv_y = ay; return }
+        if br == refidx { h264base.pmv_x = bx2; h264base.pmv_y = by2; return }
+        h264base.pmv_x = cx
+        h264base.pmv_y = cy
+        return
+    }
+    if !bok && !cok && aok {
+        h264base.pmv_x = ax
+        h264base.pmv_y = ay
+        return
+    }
+    h264base.pmv_x = median3(ax, bx2, cx)
+    h264base.pmv_y = median3(ay, by2, cy)
+}
+
+fn p_part(t: u64) -> bool {
+    if t == 0 { h264base.pp_n = 1; h264base.pp_w = 4; h264base.pp_h = 4; return true }
+    if t == 1 { h264base.pp_n = 2; h264base.pp_w = 4; h264base.pp_h = 2; return true }
+    if t == 2 { h264base.pp_n = 2; h264base.pp_w = 2; h264base.pp_h = 4; return true }
+    if t == 3 { h264base.pp_n = 4; h264base.pp_w = 2; h264base.pp_h = 2; return true }
+    if t == 4 { h264base.pp_n = 4; h264base.pp_w = 2; h264base.pp_h = 2; return true }
+    return false
+}
+
+fn part_xy(n: u64, pw: u64, ph: u64, p: u64) {
+    if n == 1 { h264base.px0 = 0; h264base.py0 = 0; return }
+    if pw == 4 { h264base.px0 = 0; h264base.py0 = p * 2; return }      // 16x8
+    if ph == 4 { h264base.px0 = p * 2; h264base.py0 = 0; return }      // 8x16
+    h264base.px0 = (p % 2) * 2
+    h264base.py0 = (p / 2) * 2
+}
+
+fn sub_part(st: u64) -> bool {
+    if st == 0 { h264base.sp_n = 1; h264base.sp_w = 2; h264base.sp_h = 2; return true }
+    if st == 1 { h264base.sp_n = 2; h264base.sp_w = 2; h264base.sp_h = 1; return true }
+    if st == 2 { h264base.sp_n = 2; h264base.sp_w = 1; h264base.sp_h = 2; return true }
+    if st == 3 { h264base.sp_n = 4; h264base.sp_w = 1; h264base.sp_h = 1; return true }
+    return false
+}
+
+fn sub_xy(sn: u64, sw: u64, sh: u64, q: u64) {
+    if sn == 1 { h264base.px0 = 0; h264base.py0 = 0; return }
+    if sw == 2 { h264base.px0 = 0; h264base.py0 = q; return }
+    if sh == 2 { h264base.px0 = q; h264base.py0 = 0; return }
+    h264base.px0 = q % 2
+    h264base.py0 = q / 2
+}

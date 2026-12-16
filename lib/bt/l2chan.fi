@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// L2CAP BR/EDR dynamic channel table: allocates local CIDs and walks the connect/configure/disconnect
+// handshake driven by the signalling PDUs of `bt.l2sig`. Callers own a zeroed TAB_SIZE buffer.
+import libc.octets
+import bt.l2sig
+
+export {
+    TAB_SIZE, MAX_CHANNELS, NONE, ST_CLOSED, ST_WAIT_CONN, ST_CONFIG, ST_OPEN,
+    init, open_channel, on_conn_rsp, on_conn_req, on_cfg_req, on_cfg_rsp, on_disc_req, on_disc_rsp,
+    build_our_cfg_req, find_local, state, psm, local_cid, remote_cid, peer_mtu
+}
+
+const MAX_CHANNELS: u64 = 4
+const REC_SIZE: u64 = 16
+const TAB_SIZE: u64 = MAX_CHANNELS * REC_SIZE
+const NONE: u64 = 0xFFFFFFFF
+
+const R_STATE: u64 = 0
+const R_FLAGS: u64 = 1
+const R_PSM: u64 = 2
+const R_LOCAL: u64 = 4
+const R_REMOTE: u64 = 6
+const R_PEER_MTU: u64 = 8
+
+const ST_CLOSED: u64 = 0
+const ST_WAIT_CONN: u64 = 1
+const ST_CONFIG: u64 = 2
+const ST_OPEN: u64 = 3
+
+// A channel opens only after both directions are configured (peer request accepted, our request acknowledged).
+const F_PEER_CFG_DONE: u64 = 1
+const F_OUR_CFG_DONE: u64 = 2
+
+fn init(tab: u64) {
+    octets.zero(tab, TAB_SIZE)
+}
+
+fn rec(tab: u64, idx: u64) -> u64 {
+    return tab + idx * REC_SIZE
+}
+
+fn state(tab: u64, idx: u64) -> u64 {
+    return octets.ld8(rec(tab, idx), R_STATE)
+}
+
+fn psm(tab: u64, idx: u64) -> u64 {
+    return octets.ld16(rec(tab, idx), R_PSM)
+}
+
+fn local_cid(tab: u64, idx: u64) -> u64 {
+    return octets.ld16(rec(tab, idx), R_LOCAL)
+}
+
+fn remote_cid(tab: u64, idx: u64) -> u64 {
+    return octets.ld16(rec(tab, idx), R_REMOTE)
+}
+
+fn peer_mtu(tab: u64, idx: u64) -> u64 {
+    return octets.ld16(rec(tab, idx), R_PEER_MTU)
+}
+
+fn find_local(tab: u64, cid: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_CHANNELS {
+        if state(tab, i) != ST_CLOSED && local_cid(tab, i) == cid {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn alloc(tab: u64, psm_value: u64, st: u64, remote: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_CHANNELS {
+        if state(tab, i) == ST_CLOSED {
+            let r: u64 = rec(tab, i)
+            octets.zero(r, REC_SIZE)
+            octets.st8(r, R_STATE, st)
+            octets.st16(r, R_PSM, psm_value)
+            // The CID is derived from the slot so it is unique among live channels and stable for the test vectors.
+            octets.st16(r, R_LOCAL, l2sig.CID_DYNAMIC_FIRST + i)
+            octets.st16(r, R_REMOTE, remote)
+            octets.st16(r, R_PEER_MTU, l2sig.MTU_DEFAULT)
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn supported_psm(p: u64) -> bool {
+    return p == l2sig.PSM_SDP || p == l2sig.PSM_AVDTP
+}
+
+// Reserves a slot for an outgoing channel; the caller sends `l2sig.build_conn_req(.., psm, local_cid(idx))`.
+fn open_channel(tab: u64, psm_value: u64) -> u64 {
+    return alloc(tab, psm_value, ST_WAIT_CONN, 0)
+}
+
+// Connection Response for one of our requests; returns the channel index or NONE (unknown, stale or refused).
+fn on_conn_rsp(tab: u64, pdu: u64) -> u64 {
+    let idx: u64 = find_local(tab, l2sig.conn_rsp_scid(pdu))
+    if idx == NONE || state(tab, idx) != ST_WAIT_CONN {
+        return NONE
+    }
+    let result: u64 = l2sig.conn_rsp_result(pdu)
+    if result == l2sig.CONN_PENDING {
+        return idx
+    }
+    if result != l2sig.CONN_OK {
+        octets.st8(rec(tab, idx), R_STATE, ST_CLOSED)
+        return NONE
+    }
+    octets.st16(rec(tab, idx), R_REMOTE, l2sig.conn_rsp_dcid(pdu))
+    octets.st8(rec(tab, idx), R_STATE, ST_CONFIG)
+    return idx
+}
+
+// Incoming Connection Request: accept SDP and AVDTP, refuse every other PSM. Always writes a response.
+fn on_conn_req(tab: u64, pdu: u64, dst: u64) -> u64 {
+    let id: u64 = l2sig.sig_id(pdu)
+    let scid: u64 = l2sig.conn_req_scid(pdu)
+    let p: u64 = l2sig.conn_req_psm(pdu)
+    if !supported_psm(p) {
+        return l2sig.build_conn_rsp(dst, id, 0, scid, l2sig.CONN_PSM_UNSUPPORTED)
+    }
+    let idx: u64 = alloc(tab, p, ST_CONFIG, scid)
+    if idx == NONE {
+        return l2sig.build_conn_rsp(dst, id, 0, scid, l2sig.CONN_NO_RESOURCES)
+    }
+    return l2sig.build_conn_rsp(dst, id, local_cid(tab, idx), scid, l2sig.CONN_OK)
+}
+
+fn build_our_cfg_req(tab: u64, idx: u64, dst: u64, id: u64) -> u64 {
+    return l2sig.build_cfg_req(dst, id, remote_cid(tab, idx), l2sig.MTU_DEFAULT)
+}
+
+fn mark_done(tab: u64, idx: u64, flag: u64) {
+    let r: u64 = rec(tab, idx)
+    let flags: u64 = octets.ld8(r, R_FLAGS) | flag
+    octets.st8(r, R_FLAGS, flags)
+    if flags == (F_PEER_CFG_DONE | F_OUR_CFG_DONE) {
+        octets.st8(r, R_STATE, ST_OPEN)
+    }
+}
+
+// Peer Configuration Request: remember its MTU and accept. An MTU below the L2CAP minimum is refused.
+fn on_cfg_req(tab: u64, pdu: u64, dst: u64) -> u64 {
+    let id: u64 = l2sig.sig_id(pdu)
+    let idx: u64 = find_local(tab, l2sig.cfg_req_dcid(pdu))
+    if idx == NONE {
+        return l2sig.build_reject(dst, id, l2sig.REJECT_INVALID_CID)
+    }
+    let mtu: u64 = l2sig.cfg_req_mtu(pdu)
+    if mtu != 0 && mtu < l2sig.MTU_MIN {
+        return l2sig.build_cfg_rsp(dst, id, remote_cid(tab, idx), l2sig.CFG_UNACCEPTABLE)
+    }
+    if mtu != 0 {
+        octets.st16(rec(tab, idx), R_PEER_MTU, mtu)
+    }
+    mark_done(tab, idx, F_PEER_CFG_DONE)
+    return l2sig.build_cfg_rsp(dst, id, remote_cid(tab, idx), l2sig.CFG_OK)
+}
+
+// Peer answer to our Configuration Request; returns the index or NONE when it was refused or not ours.
+fn on_cfg_rsp(tab: u64, pdu: u64) -> u64 {
+    let idx: u64 = find_local(tab, l2sig.cfg_rsp_scid(pdu))
+    if idx == NONE || state(tab, idx) == ST_WAIT_CONN {
+        return NONE
+    }
+    if l2sig.cfg_rsp_result(pdu) != l2sig.CFG_OK {
+        return NONE
+    }
+    mark_done(tab, idx, F_OUR_CFG_DONE)
+    return idx
+}
+
+fn matches_pair(tab: u64, pdu: u64) -> u64 {
+    let idx: u64 = find_local(tab, l2sig.disc_dcid(pdu))
+    if idx == NONE || remote_cid(tab, idx) != l2sig.disc_scid(pdu) {
+        return NONE
+    }
+    return idx
+}
+
+// Peer Disconnection Request: close the channel and echo both CIDs; unknown CIDs get a Command Reject.
+fn on_disc_req(tab: u64, pdu: u64, dst: u64) -> u64 {
+    let id: u64 = l2sig.sig_id(pdu)
+    let idx: u64 = matches_pair(tab, pdu)
+    if idx == NONE {
+        return l2sig.build_reject(dst, id, l2sig.REJECT_INVALID_CID)
+    }
+    octets.st8(rec(tab, idx), R_STATE, ST_CLOSED)
+    return l2sig.build_disc_rsp(dst, id, l2sig.disc_dcid(pdu), l2sig.disc_scid(pdu))
+}
+
+// Answer to our Disconnection Request (CIDs are echoed as we sent them: DCID = their end, SCID = ours).
+fn on_disc_rsp(tab: u64, pdu: u64) -> u64 {
+    let idx: u64 = find_local(tab, l2sig.disc_scid(pdu))
+    if idx == NONE || remote_cid(tab, idx) != l2sig.disc_dcid(pdu) {
+        return NONE
+    }
+    octets.st8(rec(tab, idx), R_STATE, ST_CLOSED)
+    return idx
+}

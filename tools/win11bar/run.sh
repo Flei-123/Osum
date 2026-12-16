@@ -7,7 +7,7 @@
 # r387 (the rest of the layout): task view button, tray chevron, network/sound/battery as
 # one capsule, a count on a pinned program -- sections D to F below.
 #
-# Reference: assets/ref/ (Justin's Windows 11 bar). What this measures, on the
+# Reference: assets/ref/ (the Boss's Windows 11 bar). What this measures, on the
 # real taskbar in a VM (KVM when there is one), measured from the bar's own
 # `taskbar:` trace lines and a photo:
 #   * the pinned apps sit CENTRED (align=center), without labels (labels=never)

@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import std.rt
+import ulib
+import pairshow
+import libc.io
+import libc.errno
+import libc.kcall
+
+export {
+    refresh, send, is_online, is_paused, pair_mode, pair_code, pair_left, server, last_line,
+    right_allowed, right_name_key, signature, RIGHTS
+}
+
+const RIGHTS: u64 = 4
+const LINE_CAP: u64 = 95
+const TAIL_BYTES: u64 = 1024
+const MS_PER_SECOND: u64 = 1000
+const SIG_MUL: u64 = 31
+const SIG_MOD: u64 = 1000000007
+
+static mut P_LINK: [u8; 17] = "/var/jarvis/link\0"
+static mut P_OFF: [u8; 23] = "/etc/jarvis/bridge.off\0"
+static mut P_CONF: [u8; 29] = "/etc/jarvis/permissions.conf\0"
+static mut P_LOG: [u8; 21] = "/var/log/jarvisd.log\0"
+static mut P_CONTROL: [u8; 20] = "/var/jarvis/control\0"
+
+static mut K_COMMANDS: [u8; 9] = "commands\0"
+static mut K_SCREENSHOT: [u8; 11] = "screenshot\0"
+static mut K_INPUT: [u8; 6] = "input\0"
+static mut K_DEVMODE: [u8; 8] = "devmode\0"
+static mut K_SERVER: [u8; 11] = "servername\0"
+
+static mut N_COMMANDS: [u8; 13] = "bridge.r.cmd\0"
+static mut N_SCREENSHOT: [u8; 14] = "bridge.r.shot\0"
+static mut N_INPUT: [u8; 15] = "bridge.r.input\0"
+static mut N_DEVMODE: [u8; 13] = "bridge.r.dev\0"
+
+static mut online: bool = false
+static mut paused: bool = false
+static mut mode: u64 = 0
+static mut left_file: u64 = 0
+static mut left_seen_ms: u64 = 0
+static mut allowed: [bool; 4] = [false; 4]
+static mut server_text: [u8; 96] = [0 as u8; 96]
+static mut last_text: [u8; 96] = [0 as u8; 96]
+static mut tail: [u8; 1024] = [0 as u8; 1024]
+
+fn uptime_ms() -> u64 {
+    return ulib.sys(ulib.SYS_SYSINFO, ulib.I_UPTIME, 0, 0)
+}
+
+fn path_exists(path: u64) -> bool {
+    return !errno.failed(io.stat_mode(path))
+}
+
+fn is_blank(c: u8) -> bool {
+    return c == 32 as u8 || c == 9 as u8
+}
+
+fn line_starts_with(p: u64, n: usize, key: u64) -> bool {
+    let kn: usize = rt.c_length(key)
+    if n <= kn {
+        return false
+    }
+    var i: usize = 0
+    while i < kn {
+        if rt.ld8(p, i) != rt.ld8(key, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return is_blank(rt.ld8(p, kn)) || rt.ld8(p, kn) == 61 as u8
+}
+
+fn value_start(p: u64, n: usize) -> usize {
+    var i: usize = 0
+    while i < n && rt.ld8(p, i) != 61 as u8 {
+        i = i + 1
+    }
+    i = i + 1
+    while i < n && is_blank(rt.ld8(p, i)) {
+        i = i + 1
+    }
+    return i
+}
+
+fn line_end(p: u64, n: usize, from: usize) -> usize {
+    var i: usize = from
+    while i < n && rt.ld8(p, i) != 10 as u8 {
+        i = i + 1
+    }
+    return i
+}
+
+fn find_value(b: *mut rt.Buf, key: u64, out_at: *mut usize, out_len: *mut usize) -> bool {
+    var at: usize = 0
+    while at < (*b).len {
+        let end: usize = line_end((*b).ptr, (*b).len, at)
+        let p: u64 = (*b).ptr + at as u64
+        if line_starts_with(p, end - at, key) {
+            let v: usize = value_start(p, end - at)
+            *out_at = at + v
+            *out_len = end - at - v
+            return true
+        }
+        at = end + 1
+    }
+    return false
+}
+
+fn flag_value(b: *mut rt.Buf, key: u64) -> bool {
+    var at: usize = 0
+    var len: usize = 0
+    if !find_value(b, key, &at, &len) || len < 3 {
+        return false
+    }
+    let p: u64 = (*b).ptr + at as u64
+    return rt.ld8(p, 0) == 121 as u8 && rt.ld8(p, 1) == 101 as u8 && rt.ld8(p, 2) == 115 as u8
+}
+
+fn copy_text(dst: u64, src: u64, n: usize) {
+    var i: usize = 0
+    while i < n && i < LINE_CAP as usize && rt.ld8(src, i) >= 32 as u8 {
+        *((dst + i as u64) as *mut u8) = rt.ld8(src, i)
+        i = i + 1
+    }
+    *((dst + i as u64) as *mut u8) = 0 as u8
+}
+
+fn read_permissions() {
+    var b: rt.Buf = rt.buf_new()
+    var at: usize = 0
+    var len: usize = 0
+    server_text[0] = 0 as u8
+    allowed = [false; 4]
+    if rt.read_file((&P_CONF[0]) as u64, &b) {
+        allowed[0] = flag_value(&b, (&K_COMMANDS[0]) as u64)
+        allowed[1] = flag_value(&b, (&K_SCREENSHOT[0]) as u64)
+        allowed[2] = flag_value(&b, (&K_INPUT[0]) as u64)
+        allowed[3] = flag_value(&b, (&K_DEVMODE[0]) as u64)
+        if find_value(&b, (&K_SERVER[0]) as u64, &at, &len) {
+            copy_text((&server_text[0]) as u64, b.ptr + at as u64, len)
+        }
+    }
+    rt.buf_free(&b)
+}
+
+fn read_link() {
+    var b: rt.Buf = rt.buf_new()
+    online = false
+    if rt.read_file((&P_LINK[0]) as u64, &b) && b.len > 1 {
+        online = rt.ld8(b.ptr, 1) == 110 as u8
+    }
+    rt.buf_free(&b)
+}
+
+fn read_tail() -> u64 {
+    let size: u64 = io.size_of((&P_LOG[0]) as u64)
+    if errno.failed(size) {
+        return 0
+    }
+    var from: u64 = 0
+    if size > TAIL_BYTES {
+        from = size - TAIL_BYTES
+    }
+    let fd: u64 = io.open((&P_LOG[0]) as u64, 0)
+    if errno.failed(fd) {
+        return 0
+    }
+    io.seek(fd, from, kcall.SEEK_SET)
+    let n: u64 = io.read_full(fd, (&tail[0]) as u64, TAIL_BYTES)
+    io.close(fd)
+    if errno.failed(n) {
+        return 0
+    }
+    return n
+}
+
+fn read_last_line() {
+    var n: u64 = read_tail()
+    last_text[0] = 0 as u8
+    while n > 0 && tail[(n - 1) as usize] <= 32 as u8 {
+        n = n - 1
+    }
+    var start: u64 = n
+    while start > 0 && tail[(start - 1) as usize] != 10 as u8 {
+        start = start - 1
+    }
+    if n > start {
+        copy_text((&last_text[0]) as u64, (&tail[0]) as u64 + start, (n - start) as usize)
+    }
+}
+
+fn read_pairing() {
+    let m: u64 = pairshow.load()
+    let seconds: u64 = pairshow.seconds_left()
+    if m != mode || seconds != left_file {
+        left_seen_ms = uptime_ms()
+    }
+    mode = m
+    left_file = seconds
+}
+
+fn refresh() {
+    read_link()
+    paused = path_exists((&P_OFF[0]) as u64)
+    read_permissions()
+    read_last_line()
+    read_pairing()
+}
+
+fn send(verb: u64, n: usize) -> bool {
+    return rt.write_file((&P_CONTROL[0]) as u64, verb, n)
+}
+
+fn is_online() -> bool {
+    return online && !paused
+}
+
+fn is_paused() -> bool {
+    return paused
+}
+
+fn pair_mode() -> u64 {
+    return mode
+}
+
+fn pair_code() -> u64 {
+    return pairshow.code()
+}
+
+fn pair_left() -> u64 {
+    let gone: u64 = (uptime_ms() - left_seen_ms) / MS_PER_SECOND
+    if gone >= left_file {
+        return 0
+    }
+    return left_file - gone
+}
+
+fn server() -> u64 {
+    return (&server_text[0]) as u64
+}
+
+fn last_line() -> u64 {
+    return (&last_text[0]) as u64
+}
+
+fn right_allowed(i: u64) -> bool {
+    return allowed[i as usize]
+}
+
+fn right_name_key(i: u64) -> u64 {
+    if i == 0 {
+        return (&N_COMMANDS[0]) as u64
+    }
+    if i == 1 {
+        return (&N_SCREENSHOT[0]) as u64
+    }
+    if i == 2 {
+        return (&N_INPUT[0]) as u64
+    }
+    return (&N_DEVMODE[0]) as u64
+}
+
+fn mix(sig: u64, text: u64) -> u64 {
+    var s: u64 = sig
+    var i: usize = 0
+    while rt.ld8(text, i) != 0 as u8 {
+        s = (s * SIG_MUL + rt.ld8(text, i) as u64) % SIG_MOD
+        i = i + 1
+    }
+    return s
+}
+
+fn signature() -> u64 {
+    var s: u64 = mode * 16 + pair_left()
+    if online {
+        s = s + 1
+    }
+    if paused {
+        s = s + 2
+    }
+    var i: u64 = 0
+    while i < RIGHTS {
+        s = s * SIG_MUL % SIG_MOD
+        if allowed[i as usize] {
+            s = s + 1
+        }
+        i = i + 1
+    }
+    s = mix(s, pair_code())
+    s = mix(s, (&server_text[0]) as u64)
+    return mix(s, (&last_text[0]) as u64)
+}

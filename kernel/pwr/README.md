@@ -1,0 +1,45 @@
+# kernel/pwr
+
+Power management: idle states, battery, brightness, system sleep.
+
+System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` standby wish):
+- `sleepmode.fi` picks the mode from the firmware: ACPI `_S3` present -> `s3.fi`; otherwise
+  screen and backlight off only (safe default: the first real lid close hung the installed Surface
+  Laptop 4 in suspend-to-idle). Boot word `s2idleon` opts in to suspend-to-idle (`s2idle.fi`, Modern
+  Standby / S0ix), `s2idle` forces it for tests, `nos2idle` vetoes it; a suspend-to-idle that cannot
+  start falls back to screen off.
+  All return the same `s3.R_*` codes.
+- `lps0.fi` finds the LPS0 device by `_HID` or `_CID` `PNP0D80` (`acpi/acpiid.fi`) at boot.
+- `s2idle.fi` cycle: blank screen, LPS0 `_DSM` (`lps0.fi`), devices to D3 (`s2dev.fi`), park other
+  cores (deepest MWAIT), tickless idle until `s2wake.fi` sees a wake source (power button, lid, key,
+  RTC alarm), then reverse order; devices come back through the S3 resume hooks (`s3dev.fi`).
+- `s2rec.fi` holds the counters shown in `/proc/sleep` (`fs/procsleep.fi`).
+
+Gates: `s2idle` (this mode, `tools/s2idle/run.sh` + `lid.sh`), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`.
+
+Idle states (ACPI `_CST`):
+- `cstparse.fi` reads `_CST` at the `S_POWER` init stage (`init/stage_power.fi`); `cpuvendor.fi` holds the CPUID
+  vendor/family and MWAIT hint checks.
+- `cstate.fi` keeps the table, the residency governor and the entry methods (HLT, MWAIT, SystemIO read).
+  `pwr.idle_wait`, `idlecpu.sleep_here`, and `sched/sched/schedpoll` (`idle_wait`, `quiet_wait`, `sleep_ticks`)
+  try `cstate.enter` first and fall back to CPUID leaf 5 MWAIT (`lib/power/mwait.fi`, break-on-IRQ) or HLT when
+  no `_CST` is active. Performance profile and CPUs without ARAT stay in C1;
+  boot word `nocstates` turns it off. Per-state counters: `/proc/cpus` (`cstN=`).
+- Gates: `acpicst` (`tools/acpicst/run.sh`), `idlepower` (host CPU share of an idle desktop).
+
+Zen temperature (`zentemp.fi`): `pwr.read_temp` falls back to the SMN sensor (THM_TCON_CUR_TMP behind PCI 0:0.0,
+index 0x60 / data 0x64) when the Intel DTS MSR is missing; `/proc/thermal` shows `source=smn` and the reading core's
+`pstate=` (MSR C001_0063).
+
+Zen package power (`amdrapl.fi`): the energy counter MSR C001_029B (unit from C001_0299) gives the mean package power
+since the previous read, shown as `pkg_mw=` on the `cpu temp_c=` line of `/proc/thermal` (absent where the MSRs are, e.g. in QEMU).
+Idle-power work (fans, battery drain) is judged by this number, not by the `cstN=` request counters of `/proc/cpus`.
+
+Spare cores: MADT processors beyond `ksproc.MAX_CPUS` are parked by `arch/x86_64/smppark.fi` (C-state port read + HLT,
+gate `smppark`), so the idle package can reach its deep states. `/proc/cpus` shows `parked=`.
+
+Task names for debug/net readers (`pmonname.fi`, leaf): `kodbcmd` reads them without importing `pmon`, which would close the import cycle pmon -> idlecpu -> pwr -> gfx -> wm -> netview -> inet -> kodb.
+
+Lenovo Fn keys (`vpc.fi`): `VPC2004` device (`Notify(VPC0, 0x80)` after EC query `_Q04`); reads the 16-bit event word through the
+`VPCW`/`VPCR` mailbox like Linux `ideapad-laptop.c`; brightness bit goes into `blchain`, other bits into a key queue (`take_key`) and the
+`/proc/hotkeys` ring (`vpc` rows). Gate: `vpclenovo` (real 21DL DSDT). Not yet wired: key queue -> hotkeyd/act consumers, touchpad/rfkill actions.

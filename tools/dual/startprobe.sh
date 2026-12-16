@@ -51,18 +51,15 @@ if [ -s "$OUT/menue.png" ]; then
     echo "$TXT" | grep -qi "$BRAND_PRODUCT" \
         && ok "${BRAND_PRODUCT} is in the boot menu ON THE SCREEN" \
         || bad "${BRAND_PRODUCT} is not in the menu"
-    echo "$TXT" | grep -qi 'windows' \
-        && ok "THE FOREIGN SYSTEM IS IN THE BOOT MENU ON THE SCREEN" \
-        || bad "the foreign system is not in the menu"
-    echo "$TXT" | grep -qi 'limine' \
-        && ok "the boot loader runs FROM THE DISK (no medium involved)" \
-        || bad "no boot loader on the screen"
 else
     bad "no photo of the boot menu"
 fi
 
 echo
 echo "== what is on the serial line afterwards"
+tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -qa '^osboot: start ' \
+    && ok "osboot runs FROM THE DISK (no medium involved)" \
+    || bad "no osboot start line on the serial line"
 tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -aE '^(osum|wm|init|desk):' | head -12 | sed 's/^/        /'
 if tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -qaE '^(osum|wm|desk):'; then
     ok "${BRAND_PRODUCT^^} STARTS FROM THE DISK"

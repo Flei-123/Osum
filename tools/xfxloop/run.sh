@@ -23,8 +23,8 @@ as --64 -o "$OUT/crt.o" kernel/user/crt.s
     && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$OUT/xfxt.elf" "$OUT/crt.o" "$OUT/xfxt.o" \
     && strip --strip-all "$OUT/xfxt.elf" || { echo "XFXLOOP: xfxt build failed"; exit 1; }
 
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/home/justin:/bin/sh\n' > "$OUT/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$OUT/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/home/tester:/bin/sh\n' > "$OUT/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$OUT/group"
 head -c 128 /dev/zero | tr '\0' 'x' > "$OUT/installed"
 cp "${XL_USERJS:-assets/xfx/user.js}" "$OUT/user.js"
 grep -v -E '^/etc/(passwd|group|shadow)=' "$WD/fxrun/spec.txt" > "$OUT/spec.in"
@@ -67,13 +67,14 @@ cp "$OUT/spec.in" "$OUT/spec.base"
         echo "/bin/xfx status"
         echo "grep -a ShmObjects: /proc/meminfo"
         echo "/bin/xfxt procs"
+        echo "/bin/xfxt zombies"
         r=$((r + 1))
     done
     echo "echo XLEND"
     echo "echo FX-END"
 } > "$OUT/guest.sh"
 
-EXTRA_SPEC="/bin/xfxt=$OUT/xfxt.elf@755 /usr/share/xfx/@755 /usr/share/xfx/installed=$OUT/installed@644 /usr/share/xfx/user.js=$OUT/user.js@644 /etc/passwd=$OUT/passwd@644 /etc/group=$OUT/group@644 /home/@755:0:0 /home/justin/@700:1000:1000 /run/@755 /var/log/@755 /tmp/@1777"
+EXTRA_SPEC="/bin/xfxt=$OUT/xfxt.elf@755 /usr/share/xfx/@755 /usr/share/xfx/installed=$OUT/installed@644 /usr/share/xfx/user.js=$OUT/user.js@644 /etc/passwd=$OUT/passwd@644 /etc/group=$OUT/group@644 /home/@755:0:0 /home/tester/@700:1000:1000 /run/@755 /var/log/@755 /tmp/@1777"
 grep -v -E '^(/usr/share/xfx/|/home/|/run/|/var/log/|/tmp/)' "$OUT/spec.base" > "$OUT/spec.in"
 SPEC=$OUT/spec.in GUI=1 GUI_EXTRA="xfx" DONE=FX-END BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-1500} MEM=${MEM:-4096} SMP=${SMP:-4} \
     EXTRA="$EXTRA_SPEC" \
@@ -96,6 +97,8 @@ while [ "$r" -le "$ROUNDS" ]; do
     echo "  INFO  round $r: ${tasks_up:-?} live tasks"
     shm_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/ShmObjects:/{print $2; exit}' "$S")
     procs_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: proc /{if($3=="firefox"||$3=="wayd")n++} f&&/^(XLROUND|XLEND)/{exit} END{print n+0}' "$S")
+    zombies_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: zombies /{print $3; exit}' "$S")
+    [ "${zombies_down:-1}" = 0 ] && ok "round $r: no zombie left after stop" || bad "round $r: ${zombies_down:-?} zombies left after stop"
     [ "${procs_down:-1}" = 0 ] && ok "round $r: no firefox/wayd process after stop" || bad "round $r: $procs_down firefox/wayd processes left after stop"
     [ -n "$shm_down" ] && [ "$shm_down" -le $((base + 2)) ] && ok "round $r: ShmObjects $shm_down back to base $base" || bad "round $r: ShmObjects $shm_down after stop (base $base)"
     r=$((r + 1))

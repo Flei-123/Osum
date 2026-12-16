@@ -31,10 +31,11 @@ else
     bad "host.fi does not build"; grep -v '^warning' "$T/host.build" | head -20
 fi
 echo "== 2. kernel-profile compile checks =="
-for f in lib/power/policy.fi lib/fui/traypower.fi kernel/user/powerd.fi; do
+for f in lib/power/policy.fi lib/power/mwait.fi lib/fui/traypower.fi kernel/user/powerd.fi; do
     printf 'profile kernel\n' > "$T/k.fi"
     case $f in
       lib/power/policy.fi) printf 'import power.policy\nexport { probe }\nfn probe() -> u64 {\n    var c: policy.Conf = policy.conf_default()\n    return policy.lid_action(&c, true)\n}\n' >> "$T/k.fi"; src="$T/k.fi";;
+      lib/power/mwait.fi) printf 'import power.mwait\nexport { probe }\nfn probe() -> u64 {\n    return mwait.select_hint(0x11121020, mwait.PROF_BALANCED, false, true)\n}\n' >> "$T/k.fi"; src="$T/k.fi";;
       lib/fui/traypower.fi) printf 'import fui.traypower\nexport { probe }\nfn probe() -> u64 {\n    return traypower.state(1, 50, 0, 1)\n}\n' >> "$T/k.fi"; src="$T/k.fi";;
       *) src=$f;;
     esac
@@ -51,6 +52,8 @@ grep -q '/bin/powerd' kernel/user/glogin.fi && ok "glogin starts powerd" || bad 
 echo "== 4. kernel entries =="
 grep -qa 'const PS_BLANKAFTER' kernel/sys/syssvc.fi && grep -qa 'fn set_blank_after' kernel/pwr/pwr.fi && ok "PS_BLANKAFTER / pwr.set_blank_after" || bad "PS_BLANKAFTER missing"
 grep -qa 'const PS_INJECT' kernel/sys/syssvc.fi && grep -q 'fn inject' kernel/acpi/acpiev.fi && ok "PS_INJECT / acpiev.inject" || bad "PS_INJECT missing"
+# r1770: the desktop loop never reaches pwr.idle_wait (it sleeps in sched.idle_wait), so it must serve the wake request itself
+grep -qa 'pwr.wake_poll(state)' kernel/ui/kgui/kgrun.fi && ok "desktop loop serves the screen wake request (pwr.wake_poll)" || bad "kgrun.fi does not call pwr.wake_poll: input never undoes a standby blank"
 
 if [ -z "${POWER_HOST_ONLY:-}" ]; then
 echo "== 5. QEMU: fake laptop, powerd, lid / mains / battery / idle timer =="
@@ -187,6 +190,26 @@ if [ -n "${POWER_KEEP:-}" ]; then cp "$T/ser3.klar" "$POWER_KEEP.bl"; fi
 awk '/==A==/{f=1;next} /==END==/{f=0} f' "$T/ser3.klar" | grep -aqF "percent=40" && ok "/etc/backlight.conf keeps percent=40" || bad "/etc/backlight.conf lost percent=40"
 grep -aqF "powerd: backlight restored 40" "$T/ser3.klar" && ok "boot applies the saved level from /etc/backlight.conf" || bad "saved level not applied at boot"
 awk '/==END==/{exit} {print}' "$T/ser3.klar" | grep -aqF "powerd: backlight saved" && bad "level saved although nothing changed" || ok "unchanged level (just restored) is not written back"
+# fourth boot: lid action `screenoff` with the fake PWM (`blpch`): the lid close must reach the backlight
+# (duty 0, "panel_dark=1") and the lid opening must wake the screen again, with no suspend in between
+sed 's/^lid_bat=nothing/lid_bat=screenoff/' "$T/power.conf" > "$T/power4.conf"
+printf 'powerd &\nsleep -m 1500\npowerd inject 0 77 1 0\nsleep -m 2000\necho ==CLOSED==\npowerd inject 1 77 1 0\nsleep -m 2000\necho ==END==\n' > "$T/s4.sh"
+bash tools/mkfsfi/mkfs.sh build "$T/disk4.img" 20000 /bin/ /etc/ /run/ /tmp/ /t/ "/etc/power.conf=$T/power4.conf" \
+    "/bin/sh=$T/bin/sh.elf" "/bin/echo=$T/bin/echo.elf" "/bin/sleep=$T/bin/sleep.elf" "/bin/cat=$T/bin/cat.elf" \
+    "/bin/powerd=$T/bin/powerd.elf" "/t/s.sh=$T/s4.sh" > "$T/mkfs4.txt" 2>&1 || { bad "mkfs (lid screenoff boot) failed"; tail -3 "$T/mkfs4.txt"; }
+timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -kernel "$K" -m 512 \
+    -append "osum vfs nokbd nosched noproc acpiev evfake blpch script=sh /t/s.sh;exit" \
+    -acpitable "file=$T/asl/laptop.aml" \
+    -serial "file:$T/ser4.txt" -display none -no-reboot \
+    -drive "file=$T/disk4.img,format=raw,if=ide,index=0" \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
+tr -cd '\11\12\15\40-\176' < "$T/ser4.txt" | tr -d '\r' > "$T/ser4.klar" 2>/dev/null
+if [ -n "${POWER_KEEP:-}" ]; then cp "$T/ser4.klar" "$POWER_KEEP.lid"; fi
+has4() { grep -qaF -- "$1" "$T/ser4.klar" && ok "$2" || bad "$2 -- '$1' missing"; }
+has4 "powerd: lid closed mains=0 action=screenoff" "lid closed on battery -> action 'screenoff'"
+has4 "pwr: standby blank lid=1 panel_dark=1" "lid close blanks the screen with the lid flag and the backlight dark (fake PWM)"
+has4 "pwr: lid open, unblank" "lid opening wakes the screen in the kernel"
+grep -aq "sleep: screen off only" "$T/ser4.klar" && bad "screenoff must not go through the standby path" || ok "screenoff does not go through the standby path"
 if [ -n "${POWER_KEEP:-}" ]; then cp "$T/ser.klar" "$POWER_KEEP"; fi
 else
     bad "QEMU stage inputs missing (kernel / laptop.aml / powerd.elf)"

@@ -119,5 +119,24 @@ for mode in $MODES; do
     [ "$GOT" = "$WANT" ] && ok "$mode: sha256 of the written file equals the server stream" || bad "$mode: sha256 '$GOT' expected '$WANT'"
     rm -f "$TMPD/live.img"
 done
+if [ "${CUT:-1}" = 1 ]; then
+    # The server announces CUT_MIB but closes after half: fetch must fail with
+    # "incomplete" instead of "written", and -b <resume_at> must finish the file.
+    CUT_BYTES=$(( ${CUT_MIB:-8} * 1048576 ))
+    HALF=$((CUT_BYTES / 2))
+    CUT_WANT=$(python3 -I tools/bigfetch/server.py sha "$CUT_BYTES")
+    echo "== 3. cut: connection dropped after $HALF of $CUT_BYTES octets, then resume, $LABEL =="
+    make_disk "$TMPD/live.img" || bad "disk"
+    URL="https://10.0.2.2:$PORT"
+    guest "$TMPD/cut.txt" "fetch -n ota.test -o /cut.bin $URL/cut?size=$CUT_BYTES;fetch -n ota.test -b $HALF -o /cut.bin $URL/plain?size=$CUT_BYTES;shasum /cut.bin;echo CUT-DONE;exit"
+    clean "$TMPD/cut.txt" > "$TMPD/cc.txt"
+    grep -a "fetch: \(written\|incomplete\|resume_at\|expected\|body \)" "$TMPD/cc.txt" | head -8 | sed 's/^/        /'
+    [ "$(grep -ac 'fetch: incomplete' "$TMPD/cc.txt")" = 1 ] && ok "cut: the dropped download is reported incomplete" || bad "cut: no 'fetch: incomplete' for the dropped download"
+    [ "$(grep -ac 'fetch: written' "$TMPD/cc.txt")" = 1 ] && ok "cut: only the resumed download says written" || bad "cut: 'fetch: written' count is not 1 (dropped download claimed success)"
+    grep -aq "fetch: resume_at $HALF\b" "$TMPD/cc.txt" && ok "cut: resume_at = $HALF" || bad "cut: resume_at $HALF missing"
+    CUT_GOT=$(grep -aoE '^[0-9a-f]{64}  /cut.bin' "$TMPD/cc.txt" | tail -1 | cut -c1-64)
+    [ "$CUT_GOT" = "$CUT_WANT" ] && ok "cut: resumed file has the server sha256" || bad "cut: sha256 '$CUT_GOT' expected '$CUT_WANT'"
+    rm -f "$TMPD/live.img"
+fi
 echo "BIGFETCH: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -47,7 +47,7 @@ printf 'name=guestdrv\nversion=1.0.0\ntype=driver\ndatei=start h1.elf\n' > "$OUT
 cp "$OUT/h1.elf" "$OUT/rez/h1.elf"
 mkrez typeplain "" && mkrez typeapp app && mkrez typedrv driver && mkrez typesys system \
     && mkrez typebogus bogus && ok "five typed packages built" || bad "mkrez"
-bash tools/module/build.sh "$OUT/edudemo.omod" --quelle module/store/edudemo.fi > "$OUT/mod.log" 2>&1 \
+bash tools/module/build.sh "$OUT/edudemo.omod" --source module/store/edudemo.fi > "$OUT/mod.log" 2>&1 \
     && ok "driver module built and signed" || { tail -5 "$OUT/mod.log"; bad "module build"; }
 mkdir -p "$OUT/drvfeed"
 head -c 32 /dev/urandom > "$OUT/throwaway.seed"

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MPL-2.0
+// lib/tls/memio.fi -- TLS without a socket: the caller moves the record octets.
+//
+// EAP-PEAP and EAP-TTLS (802.1X, WPA2-Enterprise) carry the TLS records inside
+// EAP packets, so there is no net.Conn. The connection runs in the existing
+// non-blocking machine (N1/N2 in tls.fi): `tls_handshake_step` answers
+// `WouldBlock` until `tls_feed` has delivered enough octets, and everything the
+// client wants to send collects in its output buffer until `tls_take_out`.
+//
+// Keying material (RFC 5705 without context = RFC 5216/5281 key derivation):
+// PRF(master_secret, label, client_random || server_random). Only TLS 1.2 is
+// supported here; TLS 1.3 EAP derives keys differently (RFC 9427), so EAP
+// callers cap the version with `tls_set_max_version(t, 771)`.
+
+import std.rt
+import std.net
+import tls.tls
+import tls.x509
+import tls.prf12
+
+export {
+    tls_init_mem, tls_feed, tls_take_out, tls_in_pending, tls_export_keying,
+}
+
+const RANDOM_LEN: usize = 32
+const MAX_EXPORT: usize = 256
+
+// Same as `tls_init`, without a connection. `host`/`hostlen` is the name the
+// server certificate must carry (may be empty together with verify_peer=false).
+fn tls_init_mem(t: *mut tls.Tls, store: *mut x509.Store, host: u64, hostlen: usize,
+    now: u64) -> bool {
+    if !tls.tls_init(t, 0 as *mut net.Conn, store, host, hostlen, now) {
+        return false
+    }
+    (*t).mem = true
+    tls.tls_set_nonblocking(t, true)
+    return true
+}
+
+// Hands `n` received TLS record octets to the connection.
+fn tls_feed(t: *mut tls.Tls, p: u64, n: usize) {
+    rt.buf_push_bytes(&(*t).rbuf, p, n)
+}
+
+// Moves every octet the connection wants to send into `out` (appended); answers
+// how many were moved.
+fn tls_take_out(t: *mut tls.Tls, out: *mut rt.Buf) -> usize {
+    let n: usize = (*t).wbuf.len - (*t).wpos
+    rt.buf_push_bytes(out, (*t).wbuf.ptr + (*t).wpos as u64, n)
+    rt.buf_clear(&(*t).wbuf)
+    (*t).wpos = 0
+    return n
+}
+
+// Octets fed but not yet consumed by the record layer.
+fn tls_in_pending(t: *mut tls.Tls) -> usize {
+    return (*t).rbuf.len - (*t).rpos
+}
+
+// PRF(master_secret, label, client_random || server_random)[0..n] into `out`.
+// False before an established TLS 1.2 session or for n above MAX_EXPORT.
+fn tls_export_keying(t: *mut tls.Tls, label: u64, llen: usize, out: u64, n: usize) -> bool {
+    if !tls.tls_established(t) || tls.tls_version(t) != 771 as u32 || n > MAX_EXPORT {
+        return false
+    }
+    var seed: [u8; 64] = [0; 64]
+    rt.mem_copy((&seed[0]) as u64, (&(*t).crandom[0]) as u64, RANDOM_LEN)
+    rt.mem_copy((&seed[RANDOM_LEN]) as u64, (&(*t).srandom[0]) as u64, RANDOM_LEN)
+    return prf12.prf((*t).prf, (&(*t).master[0]) as u64, 48, label, llen,
+        (&seed[0]) as u64, 2 * RANDOM_LEN, out, n)
+}

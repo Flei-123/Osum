@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
 import gpu.intel.engregs
 
 export {
-    submit, write_ptr, entry, ack, drain, resync, Csb, csb_new,
+    submit, submit_elsq, write_ptr, entry, ack, drain, drain_hwsp, reset_hwsp, resync, Csb, csb_new, csb_new12,
+    CSB_IDLE_CTX,
     ST_IDLE_ACTIVE, ST_PREEMPTED, ST_ELEMENT_SWITCH, ST_ACTIVE_IDLE, ST_COMPLETE, PTR_RESET
 }
 
@@ -15,6 +17,13 @@ const PTR_MASK: u64 = 0x7
 const READ_SHIFT: u64 = 8
 const PTR_RESET: u64 = 0x7
 const LOW32: u64 = 0xffffffff
+const DWORD: u64 = 4
+const ELSQ_PORT_BYTES: u64 = 8
+const UPPER_OFFSET: u64 = 4
+const CSB_NEW_CTX_SHIFT: u64 = 15
+// Context id the hardware reports when the engine went idle (Linux GEN12_IDLE_CTX_ID).
+const CSB_IDLE_CTX: u64 = 0x7ff
+const CSB_UNWRITTEN: u64 = 0xffffffff
 
 struct Csb {
     read: u64,
@@ -24,6 +33,11 @@ struct Csb {
 
 fn csb_new() -> Csb {
     var c: Csb = Csb { read: engregs.CSB_ENTRIES - 1, completes: 0, events: 0 }
+    return c
+}
+
+fn csb_new12() -> Csb {
+    var c: Csb = Csb { read: engregs.CSB_ENTRIES_GEN11 - 1, completes: 0, events: 0 }
     return c
 }
 
@@ -74,5 +88,47 @@ fn drain(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, base: u64, c: *mut Csb) ->
         seen = seen + 1
     }
     ack(wr, base, (*c).read)
+    return seen
+}
+
+// Port 1 is cleared first and port 0 written last, then the load kick starts both (Linux execlists_submit_ports).
+fn submit_elsq(wr: fn(u64, u64) -> u64, base: u64, desc: u64) {
+    let sq: u64 = engregs.eng(base, engregs.RING_EXECLIST_SQ)
+    wr(sq + ELSQ_PORT_BYTES, 0)
+    wr(sq + ELSQ_PORT_BYTES + UPPER_OFFSET, 0)
+    wr(sq, desc & LOW32)
+    wr(sq + UPPER_OFFSET, desc >> 32)
+    wr(engregs.eng(base, engregs.RING_EXECLIST_CTL), engregs.EL_CTRL_LOAD)
+}
+
+// Entries start as all-ones so an entry the hardware never wrote is distinguishable; the write pointer starts on the
+// last entry because the hardware writes entry 0 first after a reset (Linux reset_csb_pointers).
+fn reset_hwsp(hws: u64, c: *mut Csb) {
+    var i: u64 = 0
+    while i < engregs.CSB_ENTRIES_GEN11 * 2 {
+        octets.st32(hws, (engregs.HWSP_CSB_BUF_DW + i) * DWORD, CSB_UNWRITTEN)
+        i = i + 1
+    }
+    octets.st32(hws, engregs.HWSP_CSB_WRITE_DW * DWORD, engregs.CSB_ENTRIES_GEN11 - 1)
+    (*c).read = engregs.CSB_ENTRIES_GEN11 - 1
+}
+
+// Statistics only: completion is decided by the breadcrumb, never by the status buffer. An entry that switches to the
+// idle context id marks the engine going idle.
+fn drain_hwsp(hws: u64, c: *mut Csb) -> u64 {
+    let w: u64 = octets.ld32(hws, engregs.HWSP_CSB_WRITE_DW * DWORD)
+    if w >= engregs.CSB_ENTRIES_GEN11 {
+        return 0
+    }
+    var seen: u64 = 0
+    while (*c).read != w && seen < engregs.CSB_ENTRIES_GEN11 {
+        (*c).read = ((*c).read + 1) % engregs.CSB_ENTRIES_GEN11
+        let st: u64 = octets.ld32(hws, (engregs.HWSP_CSB_BUF_DW + (*c).read * 2) * DWORD)
+        (*c).events = (*c).events + 1
+        if ((st >> CSB_NEW_CTX_SHIFT) & CSB_IDLE_CTX) == CSB_IDLE_CTX && st != CSB_UNWRITTEN {
+            (*c).completes = (*c).completes + 1
+        }
+        seen = seen + 1
+    }
     return seen
 }

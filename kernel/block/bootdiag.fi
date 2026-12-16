@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import sched.time
+
+export {
+    begin_search, end_search, note_round, begin_device, end_device, note_match, note_mount,
+    begin_scan, note_why, note_guid, note_scan, note_bring, set_state, get_state, search_get, dev_count, dev_get, dev_guid_byte, bring_get,
+    elapsed_ms, uptime_ms,
+    ST_NEVER, ST_RUNNING, ST_FOUND, ST_GONE, ST_BAD_MOUNT, ST_NO_WORD,
+    S_ELAPSED, S_ROUNDS, S_MSC_MAX, S_MSC_FIRST_MS, S_START_UP_MS, S_DROPPED,
+    D_KIND, D_SLOT, D_VID, D_PID, D_BLOCKS, D_AT_MS, D_WHY, D_PARTS, D_MATCH, D_MOUNT, D_SCHEME, D_GUIDS,
+    MOUNT_NONE, MOUNT_OK, MOUNT_FAILED,
+    W_OK, W_MBR_READ, W_MBR_SIGNATURE, W_GPT_READ, W_GPT_SIGNATURE, W_GPT_HEADER, W_GPT_HEADER_CRC,
+    W_GPT_ENTRY_READ, W_GPT_ARRAY_CRC,
+    BRING_UNTRIED, BRING_OK, BRING_FAILED,
+    MAX_DEV, GUIDS_KEPT, GUID_BYTES, MAX_KIND
+}
+
+const ST_NEVER: u64 = 0
+const ST_RUNNING: u64 = 1
+const ST_FOUND: u64 = 2
+const ST_GONE: u64 = 3
+const ST_BAD_MOUNT: u64 = 4
+const ST_NO_WORD: u64 = 5
+
+const S_ELAPSED: u64 = 0
+const S_ROUNDS: u64 = 1
+const S_MSC_MAX: u64 = 2
+const S_MSC_FIRST_MS: u64 = 3
+const S_START_UP_MS: u64 = 4
+const S_DROPPED: u64 = 5
+const SEARCH_FIELDS: u64 = 6
+
+const D_KIND: u64 = 0
+const D_SLOT: u64 = 1
+const D_VID: u64 = 2
+const D_PID: u64 = 3
+const D_BLOCKS: u64 = 4
+const D_AT_MS: u64 = 5
+const D_WHY: u64 = 6
+const D_PARTS: u64 = 7
+const D_MATCH: u64 = 8
+const D_MOUNT: u64 = 9
+const D_SCHEME: u64 = 10
+const D_GUIDS: u64 = 11
+const DEV_FIELDS: u64 = 12
+
+const MOUNT_NONE: u64 = 0
+const MOUNT_OK: u64 = 1
+const MOUNT_FAILED: u64 = 2
+
+const W_OK: u64 = 0
+const W_MBR_READ: u64 = 1
+const W_MBR_SIGNATURE: u64 = 2
+const W_GPT_READ: u64 = 3
+const W_GPT_SIGNATURE: u64 = 4
+const W_GPT_HEADER: u64 = 5
+const W_GPT_HEADER_CRC: u64 = 6
+const W_GPT_ENTRY_READ: u64 = 7
+const W_GPT_ARRAY_CRC: u64 = 8
+
+const BRING_UNTRIED: u64 = 0
+const BRING_OK: u64 = 1
+const BRING_FAILED: u64 = 2
+
+const MAX_DEV: u64 = 8
+const GUIDS_KEPT: u64 = 3
+const GUID_BYTES: u64 = 16
+const MAX_KIND: u64 = 8
+const NO_DEV: u64 = 0xFF
+
+static mut state_now: u64 = 0
+static mut khz_now: u64 = 0
+static mut start_tsc: u64 = 0
+static mut cur: u64 = 0xFF
+static mut n_dev: u64 = 0
+static mut search_f: [u64; 6] = [0 as u64; 6]
+static mut dev_f: [u64; 96] = [0 as u64; 96]
+static mut guid_n: [u64; 8] = [0 as u64; 8]
+static mut guid_b: [u8; 384] = [0 as u8; 384]
+static mut bring_f: [u64; 8] = [0 as u64; 8]
+
+fn uptime_ms() -> u64 {
+    if khz_now == 0 {
+        return 0
+    }
+    return time.tsc() / khz_now
+}
+
+fn elapsed_ms() -> u64 {
+    if khz_now == 0 {
+        return 0
+    }
+    return time.since(start_tsc) / khz_now
+}
+
+fn begin_search(state: u64, tsc_start: u64) {
+    var i: u64 = 0
+    while i < SEARCH_FIELDS {
+        search_f[i as usize] = 0
+        i = i + 1
+    }
+    i = 0
+    while i < MAX_KIND {
+        bring_f[i as usize] = BRING_UNTRIED
+        i = i + 1
+    }
+    n_dev = 0
+    cur = NO_DEV
+    state_now = ST_RUNNING
+    khz_now = time.khz(state)
+    start_tsc = tsc_start
+    search_f[S_START_UP_MS as usize] = uptime_ms()
+}
+
+fn end_search(result: u64) {
+    state_now = result
+    search_f[S_ELAPSED as usize] = elapsed_ms()
+}
+
+fn set_state(result: u64) {
+    state_now = result
+}
+
+fn get_state() -> u64 {
+    return state_now
+}
+
+fn search_get(field: u64) -> u64 {
+    return search_f[field as usize]
+}
+
+fn note_round(msc_ready: u64) {
+    search_f[S_ROUNDS as usize] = search_f[S_ROUNDS as usize] + 1
+    if msc_ready > search_f[S_MSC_MAX as usize] {
+        search_f[S_MSC_MAX as usize] = msc_ready
+    }
+    if msc_ready != 0 && search_f[S_MSC_FIRST_MS as usize] == 0 {
+        search_f[S_MSC_FIRST_MS as usize] = elapsed_ms() + 1
+    }
+}
+
+fn set_dev(i: u64, field: u64, v: u64) {
+    dev_f[(i * DEV_FIELDS + field) as usize] = v
+}
+
+fn begin_device(kind: u64, slot: u64, vid: u64, pid: u64, blocks: u64) {
+    cur = NO_DEV
+    if n_dev >= MAX_DEV {
+        search_f[S_DROPPED as usize] = search_f[S_DROPPED as usize] + 1
+        return
+    }
+    cur = n_dev
+    n_dev = n_dev + 1
+    var f: u64 = 0
+    while f < DEV_FIELDS {
+        set_dev(cur, f, 0)
+        f = f + 1
+    }
+    guid_n[cur as usize] = 0
+    set_dev(cur, D_KIND, kind)
+    set_dev(cur, D_SLOT, slot)
+    set_dev(cur, D_VID, vid)
+    set_dev(cur, D_PID, pid)
+    set_dev(cur, D_BLOCKS, blocks)
+    set_dev(cur, D_AT_MS, elapsed_ms())
+}
+
+fn end_device() {
+    cur = NO_DEV
+}
+
+fn begin_scan() {
+    if cur == NO_DEV {
+        return
+    }
+    guid_n[cur as usize] = 0
+    set_dev(cur, D_GUIDS, 0)
+    set_dev(cur, D_WHY, W_OK)
+    set_dev(cur, D_PARTS, 0)
+    set_dev(cur, D_SCHEME, 0)
+}
+
+fn note_match(seen: bool) {
+    if cur == NO_DEV || !seen {
+        return
+    }
+    set_dev(cur, D_MATCH, 1)
+}
+
+fn note_mount(result: u64) {
+    if cur == NO_DEV {
+        return
+    }
+    set_dev(cur, D_MOUNT, result)
+}
+
+fn note_why(why: u64) {
+    if cur == NO_DEV {
+        return
+    }
+    if dev_f[(cur * DEV_FIELDS + D_WHY) as usize] != W_OK {
+        return
+    }
+    set_dev(cur, D_WHY, why)
+}
+
+fn note_guid(entry: u64) {
+    if cur == NO_DEV {
+        return
+    }
+    let n: u64 = guid_n[cur as usize]
+    guid_n[cur as usize] = n + 1
+    set_dev(cur, D_GUIDS, n + 1)
+    if n >= GUIDS_KEPT {
+        return
+    }
+    var i: u64 = 0
+    while i < GUID_BYTES {
+        guid_b[((cur * GUIDS_KEPT + n) * GUID_BYTES + i) as usize] = kstate.get8(entry + i) as u8
+        i = i + 1
+    }
+}
+
+fn note_scan(scheme: u64, parts: u64) {
+    if cur == NO_DEV {
+        return
+    }
+    set_dev(cur, D_SCHEME, scheme)
+    set_dev(cur, D_PARTS, parts)
+}
+
+fn note_bring(kind: u64, ok: bool) {
+    if kind >= MAX_KIND {
+        return
+    }
+    if ok {
+        bring_f[kind as usize] = BRING_OK
+        return
+    }
+    bring_f[kind as usize] = BRING_FAILED
+}
+
+fn bring_get(kind: u64) -> u64 {
+    if kind >= MAX_KIND {
+        return BRING_UNTRIED
+    }
+    return bring_f[kind as usize]
+}
+
+fn dev_count() -> u64 {
+    return n_dev
+}
+
+fn dev_get(i: u64, field: u64) -> u64 {
+    if i >= n_dev {
+        return 0
+    }
+    return dev_f[(i * DEV_FIELDS + field) as usize]
+}
+
+fn dev_guid_byte(i: u64, g: u64, b: u64) -> u64 {
+    return guid_b[((i * GUIDS_KEPT + g) * GUID_BYTES + b) as usize] as u64
+}

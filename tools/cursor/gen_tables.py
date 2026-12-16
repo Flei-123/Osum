@@ -1,40 +1,70 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-import os, re, sys
+"""Rewrites the shape tables of lib/cursor.fi from the outlines in tools/wm/cursor2.py.
+
+  python3 -I tools/cursor/gen_tables.py [--check]
+
+--check exits 1 when lib/cursor.fi is out of date (nothing is written).
+"""
+import os
+import re
+import sys
+
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, "..", "wm"))
 import cursor2
-header, data = cursor2.board()
-kb = []
-for (off, n, hx, hy) in header:
-    assert off % 2 == 0 and off // 2 < 256 and n < 256
-    kb += [off // 2, n, hx, hy]
-assert all(0 <= b <= 255 for b in data)
-nf, nk, nd = len(cursor2.FORMEN), len(kb), len(data)
-path = os.path.normpath(os.path.join(here, "..", "..", "kernel", "gfx", "cursor.fi"))
-s = open(path, encoding="utf-8").read()
-o = s
-def sub(pat, rep, cnt=1):
-    global s
-    s, n = re.subn(pat, rep, s, count=cnt)
-    assert n >= 1, pat
-esc = lambda b: "".join("\\x%02x" % x for x in b)
-sub(r'const FORMEN: u64 = \d+', 'const FORMEN: u64 = %d' % nf)
-sub(r'static mut kopf: \[u8; \d+\] = \[0 as u8; \d+\]', 'static mut kopf: [u8; %d] = [0 as u8; %d]' % (nk, nk))
-sub(r'static mut punkte: \[u8; \d+\] = \[0 as u8; \d+\]', 'static mut punkte: [u8; %d] = [0 as u8; %d]' % (nd, nd))
-sub(r'var tk: \[u8; \d+\] = b"[^"]*"', lambda m: 'var tk: [u8; %d] = b"%s"' % (nk, esc(kb)))
-sub(r'var tp: \[u8; \d+\] = b"[^"]*"', lambda m: 'var tp: [u8; %d] = b"%s"' % (nd, esc(data)))
-sub(r'while i < \d+ \{\n        kopf', 'while i < %d {\n        kopf' % nk)
-sub(r'while i < \d+ \{\n        punkte', 'while i < %d {\n        punkte' % nd)
-sub(r'static mut kcache: \[u8; \d+\] = \[0 as u8; \d+\]', 'static mut kcache: [u8; %d] = [0 as u8; %d]' % (nf * 6912, nf * 6912))
-sub(r'static mut kc_gr: \[u64; \d+\] = \[0 as u64; \d+\]', 'static mut kc_gr: [u64; %d] = [0 as u64; %d]' % (nf, nf))
-if "F_NO:" not in s:
-    sub(r'(const F_WAITING: u64 = 8\n)', r'\1const F_NO: u64 = 9       // forbidden: ring with a slash\n')
-    sub(r'F_CROSS, F_WAITING,', 'F_CROSS, F_WAITING, F_NO,')
-if "F_COPY:" not in s:
-    sub(r'(const F_NO: u64 = 9[^\n]*\n)', r'\1const F_COPY: u64 = 10    // drag and drop with Ctrl: a plus sign\nconst F_MOVE: u64 = 11    // drag and drop: a down arrow (drop here)\n')
-    sub(r'F_CROSS, F_WAITING, F_NO,', 'F_CROSS, F_WAITING, F_NO, F_COPY, F_MOVE,')
-if "--check" in sys.argv:
-    sys.exit(0 if s == o else 1)
-open(path, "w", encoding="utf-8").write(s)
-print("cursor.fi: %d shapes, %d head bytes, %d point bytes" % (nf, nk, nd))
+
+PIXELS_PER_CACHED_SHAPE = 48 * 48 * 3   # MAXPX * MAXPX * 3 bytes
+LIB_PATH = os.path.normpath(os.path.join(here, "..", "..", "lib", "cursor.fi"))
+
+
+def tables():
+    header, data = cursor2.board()
+    head = []
+    for (off, count, hot_x, hot_y) in header:
+        assert off % 2 == 0 and off // 2 < 65536 and count < 256
+        head += [(off // 2) & 255, (off // 2) >> 8, count, hot_x, hot_y]
+    assert all(0 <= b <= 255 for b in data)
+    return head, data
+
+
+def escape(raw):
+    return "".join("\\x%02x" % b for b in raw)
+
+
+def rewrite(source):
+    head, data = tables()
+    shapes = len(cursor2.FORMEN)
+    subs = [
+        (r"const SHAPE_COUNT: u64 = \d+", "const SHAPE_COUNT: u64 = %d" % shapes),
+        (r"static mut header: \[u8; \d+\] = \[0 as u8; \d+\]",
+         "static mut header: [u8; %d] = [0 as u8; %d]" % (len(head), len(head))),
+        (r"static mut points: \[u8; \d+\] = \[0 as u8; \d+\]",
+         "static mut points: [u8; %d] = [0 as u8; %d]" % (len(data), len(data))),
+        (r'var tk: \[u8; \d+\] = b"[^"]*"', 'var tk: [u8; %d] = b"%s"' % (len(head), escape(head))),
+        (r'var tp: \[u8; \d+\] = b"[^"]*"', 'var tp: [u8; %d] = b"%s"' % (len(data), escape(data))),
+        (r"while i < \d+ \{\n        header", "while i < %d {\n        header" % len(head)),
+        (r"while i < \d+ \{\n        points", "while i < %d {\n        points" % len(data)),
+        (r"static mut kcache: \[u8; \d+\] = \[0 as u8; \d+\]",
+         "static mut kcache: [u8; %d] = [0 as u8; %d]" % ((shapes * PIXELS_PER_CACHED_SHAPE,) * 2)),
+        (r"static mut kc_gr: \[u64; \d+\] = \[0 as u64; \d+\]",
+         "static mut kc_gr: [u64; %d] = [0 as u64; %d]" % (shapes, shapes)),
+    ]
+    for pattern, replacement in subs:
+        source, hits = re.subn(pattern, lambda _m, r=replacement: r, source, count=1)
+        assert hits == 1, pattern
+    return source
+
+
+def main():
+    old = open(LIB_PATH, encoding="utf-8").read()
+    new = rewrite(old)
+    if "--check" in sys.argv:
+        return 0 if new == old else 1
+    open(LIB_PATH, "w", encoding="utf-8").write(new)
+    print("cursor.fi: %d shapes, %d point bytes" % (len(cursor2.FORMEN), len(tables()[1])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

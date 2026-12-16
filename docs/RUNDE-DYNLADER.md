@@ -333,7 +333,7 @@ diese Zeile jetzt weg, bevor verglichen wird.
 
 ## 7. Was das im Kern kostet -- und was es normalen Programmen kostet
 
-Justins Zusatzvorgabe vom 14.09.2026, Punkt 2. Alle Zahlen gemessen,
+the Boss's Zusatzvorgabe vom 14.09.2026, Punkt 2. Alle Zahlen gemessen,
 keine geschaetzt.
 
 ### 7.1 Quelltext
@@ -399,7 +399,7 @@ Programme starten kann.
 
 ## 8. Modularitaet: was ist Paket, was ist Kern
 
-Justins Zusatzvorgabe, Punkt 1. Hausregel 3 aus
+the Boss's Zusatzvorgabe, Punkt 1. Hausregel 3 aus
 `/root/osum-roadmap/FREMDSOFTWARE.md`: *"Kein Ballast im Standardabbild.
 Alles Optionale kommt aus dem Store, nicht ins Grundabbild."*
 
@@ -477,7 +477,7 @@ optionalen Pakets.
 
 ## 9. Welcher Fremdcode landet auf dem System
 
-Justins Zusatzvorgabe, Punkt 3, und seine Frage woertlich: ist das
+the Boss's Zusatzvorgabe, Punkt 3, und seine Frage woertlich: ist das
 "originaler Fremdcode" oder nur Uebersetzung? `tools/dynlader/herkunft.sh`
 rechnet jede Zahl dieses Abschnitts nach.
 
@@ -506,7 +506,7 @@ Regel 4 der Hausregeln ("Kein Fremdcode im Kern") gilt unveraendert.
 | **SHA-256** | `99261882506dab04...` | `169541fc3205f1bd...` |
 
 Der Unterschied zwischen den beiden Zeilen "Form" ist der Kern von
-Justins Frage:
+the Boss's Frage:
 
 * **musl ist eine FERTIGE FREMDE BINAERDATEI.** Dieselben 702 960
   Oktette, die auf dem Wirt liegen -- nicht uebersetzt, nicht neu

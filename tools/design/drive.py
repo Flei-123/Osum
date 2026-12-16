@@ -7,13 +7,17 @@
     warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
     doppelauf <name>            dasselbe, zweimal
     key <name>                sendkey
+    taste_halten <name> <ms>  sendkey with a hold time (key repeat gates)
+    strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
     photo <name>                 screendump nach <output>/<name>.ppm
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
-    jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=)
+    jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=); N < 0 counts from the last row
+                    (the Recent / Tasks sections above the fixed rows vary in length)
     calrect<N>      button N des Kalenders  (calpop: rect name=N ..., Bildschirmpixel)
     trayrect<NAME>  element NAME of the tray flyout (traypop: rect name=, screen pixels)
     oskrect<NAME>   key NAME of the on-screen keyboard (osk: rect name=), osktrect<NAME> element of the witness window
     dmrect<NAME>    element NAME of the device manager (devmgr: rect name=, screen pixels)
+    camrect<NAME>   control NAME of the Camera app (camera: rect name=, screen pixels)
     lrect<N>        Widget N des Starters  (launcher: rect id=N ...)
 """
 import faulthandler
@@ -250,9 +254,10 @@ class Fahrer:
         time.sleep(0.35)
         for i in range(mal):
             self.cmd("mouse_button %d" % key_2)
-            if mal == 1:
-                time.sleep(0.05)
+            time.sleep(0.05)
             self.cmd("mouse_button 0")
+            if mal > 1:
+                time.sleep(0.05)
         time.sleep(1.2)
 
     def ziehe(self, x0, y0, x1, y1, schritte=8):
@@ -278,7 +283,7 @@ class Fahrer:
         self.cmd("mouse_button 0")
         time.sleep(1.2)
 
-    def ziehe_halt(self, x0, y0, x1, y1, halt, photo=None, esc=False, schritte=8):
+    def ziehe_halt(self, x0, y0, x1, y1, halt, photo=None, esc=False, schritte=8, photo_esc=None):
         self.fahre(x0, y0)
         time.sleep(0.35)
         self.cmd("mouse_button 1")
@@ -303,12 +308,19 @@ class Fahrer:
         if esc:
             self.cmd("sendkey esc")
             time.sleep(0.5)
+            if photo_esc:
+                self.photo(photo_esc)
         self.cmd("mouse_button 0")
         time.sleep(1.2)
 
     def key_2(self, name):
         self.cmd("sendkey %s" % name)
         time.sleep(0.4)
+
+    def key_hold(self, name, hold_ms):
+        # QEMU holds the key down for hold_ms and then releases it; the guest must repeat it by itself
+        self.cmd("sendkey %s %d" % (name, hold_ms))
+        time.sleep(hold_ms / 1000.0 + 0.6)
 
     def warteauf(self, muster, deadline=25.0):
         r = re.compile(muster)
@@ -555,6 +567,17 @@ class Fahrer:
                 return None
             y0, hh = int(m.group(1)), int(m.group(2))
             return (int(g.group(1)) + 8, y0, int(g.group(3)) - 16, hh)
+        if name in ("qsbat", "qsmute") or name.startswith("qspw"):
+            if name.startswith("qspw"):
+                pat = r"qs: pwrow n=%d +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % int(name[4:])
+            else:
+                pat = r"qs: %sbtn +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % name[2:]
+            m = last_2(pat)
+            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+            if m is None or g is None:
+                return None
+            return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
+                    int(m.group(3)), int(m.group(4)))
         if name == "hellspur":
             m = last_2(r"qs: bright trace from=(\d+) bis=(\d+) ym=(\d+)")
             if m is None:
@@ -608,16 +631,6 @@ class Fahrer:
                 return None
             return (tb[0] + int(m.group(1)), tb[1] + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
-        if name.startswith("traymenu") and name[8:].isdigit():
-            n = int(name[8:])
-            m = last_2(r"traypop: menu id=\d+ n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or n >= int(m.group(1)):
-                return None
-            rr = row_rect(n, int(m.group(2)), int(m.group(3)), int(m.group(4)))
-            if rr:
-                return rr
-            zh = (int(m.group(5)) - 4) // int(m.group(1))
-            return (int(m.group(2)) + 6, int(m.group(3)) + 2 + n * zh, max(8, int(m.group(4)) - 12), zh)
         if name.startswith("traytile") and name[8:].isdigit():
             o = last_2(r"traypop: open n=\d+ x=(\d+) y=(\d+)")
             m = last_2(r"traypop: tile i=%s x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % name[8:])
@@ -684,6 +697,16 @@ class Fahrer:
             if n >= len(ys):
                 return None
             return (x + 6, y + ys[n], max(8, w - 12), int(r.group(1)))
+        if name.startswith("traymenu") and name[8:].isdigit():
+            n = int(name[8:])
+            m = last_2(r"traypop: menu id=\d+ n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+            if m is None or n >= int(m.group(1)):
+                return None
+            rr = row_rect(n, int(m.group(2)), int(m.group(3)), int(m.group(4)))
+            if rr:
+                return rr
+            zh = (int(m.group(5)) - 4) // int(m.group(1))
+            return (int(m.group(2)) + 6, int(m.group(3)) + 2 + n * zh, max(8, int(m.group(4)) - 12), zh)
         if name.startswith("dmenue"):
             n = int(name[6:])
             m = last_2(r"desktop: context open x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
@@ -709,6 +732,8 @@ class Fahrer:
             m = last_2(r"taskbar: jumplist n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
             if m is None:
                 return None
+            if n < 0:
+                n += int(m.group(1))
             rr = row_rect(n, int(m.group(2)), int(m.group(3)), int(m.group(4)))
             if rr:
                 return rr
@@ -763,6 +788,11 @@ class Fahrer:
             return (int(m.group(3)), int(m.group(4)), int(m.group(1)), int(m.group(2)))
         if name.startswith("dmrect"):
             m = last_2(r"devmgr: rect name=%s x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)" % re.escape(name[6:]))
+            if m is None:
+                return None
+            return (int(m.group(3)), int(m.group(4)), int(m.group(1)), int(m.group(2)))
+        if name.startswith("camrect"):
+            m = last_2(r"camera: rect name=%s x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)" % re.escape(name[7:]))
             if m is None:
                 return None
             return (int(m.group(3)), int(m.group(4)), int(m.group(1)), int(m.group(2)))
@@ -914,6 +944,15 @@ class Fahrer:
                 return None
             return (o[0] + int(m.group(1)), o[1] + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
+        if name.startswith("xferkey"):
+            # transfer dialog button: window origin from `xfer open`, widget rect (window-local) from `xfer geom`
+            n = int(name[7:])
+            m = last_2(r"explorer: xfer geom key=%d x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n)
+            o = last_2(r"explorer: xfer open x=(\d+) y=(\d+)")
+            if m is None or o is None:
+                return None
+            return (int(o.group(1)) + int(m.group(1)), int(o.group(2)) + int(m.group(2)),
+                    int(m.group(3)), int(m.group(4)))
         if name.startswith("frect"):
             n = int(name[5:])
             m = last_2(r"explorer: rect id=%d kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n)
@@ -923,6 +962,23 @@ class Fahrer:
             return (o[0] + int(m.group(1)), o[1] + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
         return None
+
+
+def title_point(f, which, name):
+    """Middle of a window's title bar: (id, x, y, geometry) or None (message printed); `fokus` = the focused window, -1 = the newest framed one (fl=0, or fl=64 = client-drawn caption)."""
+    wid = f.fokus_id() if which == "fokus" else int(which)
+    if wid is not None and wid < 0:
+        ids = re.findall(r"wm: fen i=\d+ id=(\d+) x=\d+ y=\d+ w=\d+ h=\d+ lay=\d+ fl=(?:0|64) ", read_2(f.serial))
+        wid = int(ids[-1]) if ids else None
+    if wid is None:
+        print("%s fokus -> NO FOCUS reported" % name)
+        return None
+    g = f.fenstergeom(wid)
+    if g is None:
+        print("%s %d -> NO GEOMETRY reported" % (name, wid))
+        return None
+    wx, wy, ww, wh, bo, ti = g
+    return wid, wx + bo + ww // 2, wy + ti // 2, g
 
 
 def main():
@@ -1028,6 +1084,16 @@ def main():
                 f.cmd("mouse_move 0 0 %d" % (1 if n > 0 else -1))
                 time.sleep(0.15)
             time.sleep(0.6)
+        elif b == "strg_rad":
+            # QEMU holds Ctrl for the whole run of notches and releases it by itself; each notch costs ~0.25 s
+            n = int(arg)
+            hold_s = 1.5 + 0.5 * abs(n)
+            f.cmd("sendkey ctrl %d" % int(hold_s * 1000))
+            time.sleep(0.5)
+            for _ in range(abs(n)):
+                f.cmd("mouse_move 0 0 %d" % (1 if n > 0 else -1))
+                time.sleep(0.15)
+            time.sleep(hold_s)
         elif b == "loslassen":
             f.cmd("mouse_button 0")
             time.sleep(1.2)
@@ -1185,11 +1251,11 @@ def main():
                   % (wid, edge, x0, y0, dx, dy, wx, wy, ww, wh, bo, ti))
         elif b == "fahrekante":
             t = arg.split()
-            wid = int(t[0])
+            wid = f.fokus_id() if t[0] == "fokus" else int(t[0])
             edge = t[1]
-            g = f.fenstergeom(wid)
+            g = f.fenstergeom(wid) if wid is not None else None
             if g is None:
-                print("fahrekante %d -> NO GEOMETRY reported" % wid)
+                print("fahrekante %s -> NO GEOMETRY reported" % t[0])
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1240,27 +1306,23 @@ def main():
             print("kappe id=%d %s -> %d,%d" % (wid, t[1], x0, y0))
         elif b == "ziehtitel":
             t = arg.split()
-            if t[0] == "fokus":
-                wid = f.fokus_id()
-                if wid is None:
-                    print("ziehtitel fokus -> NO FOCUS reported")
-                    error += 1
-                    continue
-            else:
-                wid = int(t[0])
             dx, dy = (int(v) for v in t[1].split(","))
-            g = f.fenstergeom(wid)
-            if g is None:
-                print("ziehtitel %d -> NO GEOMETRY reported" % wid)
+            pt = title_point(f, t[0], "ziehtitel")
+            if pt is None:
                 error += 1
                 continue
-            wx, wy, ww, wh, bo, ti = g
-            x0 = wx + bo + ww // 2
-            y0 = wy + ti // 2
+            wid, x0, y0, g = pt
             f.ziehe(x0, y0, x0 + dx, y0 + dy)
             print("dragtitle id=%d from %d,%d by %d,%d "
                   "(fenster %d,%d %dx%d bo=%d ti=%d)"
-                  % (wid, x0, y0, dx, dy, wx, wy, ww, wh, bo, ti))
+                  % ((wid, x0, y0, dx, dy) + tuple(g)))
+        elif b == "fahretitel":
+            pt = title_point(f, arg.split()[0], "fahretitel")
+            if pt is None:
+                error += 1
+                continue
+            f.fahre(pt[1], pt[2])
+            print("fahretitel id=%d -> %d,%d" % tuple(pt[:3]))
         elif b == "klicknah":
             if "," in arg:
                 x, y = (int(v) for v in arg.split(","))
@@ -1402,10 +1464,13 @@ def main():
                 x0, y0 = r0[0] + r0[2] // 2, r0[1] + r0[3] // 2
             x1, y1 = (int(v) for v in t[1].split(","))
             fo = None
+            fo_esc = None
             for extra in t[3:]:
                 if extra.startswith("foto="):
                     fo = extra[5:]
-            f.ziehe_halt(x0, y0, x1, y1, float(t[2]), photo=fo, esc=("esc" in t[3:]))
+                if extra.startswith("fotoesc="):
+                    fo_esc = extra[8:]
+            f.ziehe_halt(x0, y0, x1, y1, float(t[2]), photo=fo, esc=("esc" in t[3:]), photo_esc=fo_esc)
             print("ziehhalt (%d,%d) -> (%d,%d) halt %s" % (x0, y0, x1, y1, t[2]))
         elif b == "ziehespur":
             t = arg.split()
@@ -1431,6 +1496,9 @@ def main():
                 error += 1
         elif b == "taste":
             f.key_2(arg)
+        elif b == "taste_halten":
+            name, hold_ms = arg.split()
+            f.key_hold(name, int(hold_ms))
         elif b == "tippe":
             names = {" ": "spc", "-": "minus", ".": "dot",
                      ",": "comma", "/": "slash", "_": "shift-minus",

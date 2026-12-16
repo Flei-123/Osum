@@ -1,6 +1,6 @@
 # The taskbar in the layout of Windows 11 (r316 stage 0, r385)
 
-Reference: `assets/ref/` (Justin's picture of the Windows 11 bar: start button
+Reference: `assets/ref/` (the Boss's picture of the Windows 11 bar: start button
 and pinned apps in the middle with a small strip under the running program,
 language `DEU` over `DE`, the clock with time over date and a four-digit year).
 

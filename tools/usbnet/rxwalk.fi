@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/usbnet/rxwalk.fi -- host program: walks aggregated RNDIS bulk-IN transfers with lib/usbnet/rndis.fi.
+// stdin: repeated [u32 LE length][transfer bytes]. stdout per transfer: "F <offset> <length>" per frame,
+// "C" when the walk stopped at a corrupt message, then "E". Compared with fuzz.py's reference walker.
+
+import std.rt
+import std.io
+import usbnet.rndis
+
+fn walk(p: u64, n: u64) {
+    var off: u64 = 0
+    var foff: u64 = 0
+    var flen: u64 = 0
+    while off < n {
+        off = rndis.rx_walk(p, n, off, &foff, &flen)
+        if flen == rndis.RX_CORRUPT {
+            io.print_line("C")
+        } else if flen != 0 {
+            io.fmt_print(f"F {foff} {flen}\n")
+        }
+    }
+    io.print_line("E")
+}
+
+fn main() -> i32 {
+    var buf: rt.Buf = rt.buf_new()
+    if !io.read_stdin(&buf) {
+        return 1
+    }
+    let base: u64 = rt.buf_ptr(&buf)
+    let total: u64 = rt.buf_len(&buf) as u64
+    var at: u64 = 0
+    while at + 4 <= total {
+        let n: u64 = rndis.le32(base, at)
+        at = at + 4
+        if at + n > total {
+            return 2
+        }
+        walk(base + at, n)
+        at = at + n
+    }
+    return 0
+}

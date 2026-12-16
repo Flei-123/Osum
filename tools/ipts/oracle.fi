@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle driver for lib/ipts: one command per input line, one answer line per command.
+//   R              reset parser and tracker state
+//   M <hex>        metadata feature report
+//   H <hex>        touch data report -> signal grid (parser only)
+//   F <hex>        touch data report -> grid -> contacts -> tracked slots
+import std.rt
+import oracleio.line
+import thc.thcmem
+import ipts.iptsframe
+import ipts.iptsheat
+import ipts.iptsdetect
+import ipts.iptstrack
+
+static mut in_buf: [u8; 4096] = [0; 4096]
+static mut work: [u8; 28672] = [0; 28672]
+static mut records: [u8; 320] = [0; 320]
+
+const HASH_BASIS: u64 = 0xCBF29CE484222325
+const HASH_PRIME: u64 = 0x100000001B3
+
+fn addr_of(p: *mut u8) -> u64 { return p as u64 }
+
+// FNV-1a over the signal grid: the answer line stays short, any wrong cell changes it.
+fn grid_hash(cells: u64) -> u64 {
+    var h: u64 = HASH_BASIS
+    var i: u64 = 0
+    while i < cells {
+        h = (h ^ thcmem.ld8(iptsdetect.sig_ptr(addr_of(&work[0])), i)) * HASH_PRIME
+        i = i + 1
+    }
+    return h
+}
+
+fn read_report(p: u64, len: usize) -> i64 {
+    var at: usize = 1
+    return line.hex_field(p, len, &at, addr_of(&in_buf[0]))
+}
+
+fn say_geometry() {
+    line.out_text(" rows=")
+    line.out_num(iptsheat.rows())
+    line.out_text(" cols=")
+    line.out_num(iptsheat.cols())
+    line.out_text(" zmin=")
+    line.out_num(iptsheat.z_min())
+    line.out_text(" zmax=")
+    line.out_num(iptsheat.z_max())
+    line.out_text(" hm=")
+    line.out_num(iptsheat.heatmaps())
+    line.out_text(" rej=")
+    line.out_num(iptsheat.rejected())
+}
+
+fn meta_cmd(p: u64, len: usize) {
+    let n: i64 = read_report(p, len)
+    if n <= 0 {
+        line.out_text("M bad")
+        line.out_line()
+        return
+    }
+    line.out_text("M ok=")
+    line.out_bit(iptsheat.set_metadata(addr_of(&in_buf[0]), n as u64))
+    line.out_text(" invx=")
+    line.out_bit(iptsheat.invert_x())
+    line.out_text(" invy=")
+    line.out_bit(iptsheat.invert_y())
+    line.out_line()
+}
+
+fn heat_cmd(p: u64, len: usize) {
+    let n: i64 = read_report(p, len)
+    if n <= 0 {
+        line.out_text("H bad")
+        line.out_line()
+        return
+    }
+    let ready: u64 = iptsheat.ingest(addr_of(&in_buf[0]), n as u64, iptsdetect.sig_ptr(addr_of(&work[0])))
+    line.out_text("H ready=")
+    line.out_num(ready)
+    say_geometry()
+    line.out_text(" hash=")
+    line.out_num(grid_hash(iptsheat.rows() * iptsheat.cols()))
+    line.out_line()
+}
+
+fn say_candidates(n: u64) {
+    var i: u64 = 0
+    while i < n {
+        line.out_text(" c=")
+        line.out_num(iptsdetect.cand_x(i))
+        line.out_text(",")
+        line.out_num(iptsdetect.cand_y(i))
+        line.out_text(",")
+        line.out_num(iptsdetect.cand_area(i))
+        line.out_text(",")
+        line.out_num(iptsdetect.cand_span(i))
+        line.out_text(",")
+        line.out_num(iptsdetect.cand_peak(i))
+        line.out_text(",")
+        line.out_num(iptsdetect.cand_palm(i))
+        i = i + 1
+    }
+}
+
+fn say_records(n: u64) {
+    var i: u64 = 0
+    while i < n {
+        let rec: u64 = addr_of(&records[0]) + i * iptstrack.REC_BYTES
+        line.out_text(" r=")
+        line.out_num(thcmem.ld64(rec, 0))
+        line.out_text(",")
+        line.out_num(thcmem.ld64(rec, 8))
+        line.out_text(",")
+        line.out_num(thcmem.ld64(rec, 16))
+        line.out_text(",")
+        line.out_num(thcmem.ld64(rec, 24))
+        i = i + 1
+    }
+}
+
+fn frame_cmd(p: u64, len: usize) {
+    let n: i64 = read_report(p, len)
+    if n <= 0 {
+        line.out_text("F bad")
+        line.out_line()
+        return
+    }
+    let ready: u64 = iptsheat.ingest(addr_of(&in_buf[0]), n as u64, iptsdetect.sig_ptr(addr_of(&work[0])))
+    line.out_text("F ready=")
+    line.out_num(ready)
+    if ready == 0 {
+        line.out_line()
+        return
+    }
+    let found: u64 = iptsdetect.detect(addr_of(&work[0]), iptsheat.rows(), iptsheat.cols())
+    let count: u64 = iptstrack.update(found, iptsheat.rows(), iptsheat.cols(), iptsheat.invert_x(), iptsheat.invert_y(), addr_of(&records[0]))
+    line.out_text(" neutral=")
+    line.out_num(iptsdetect.neutral_value())
+    say_candidates(found)
+    say_records(count)
+    line.out_line()
+}
+
+fn run_line(p: u64, len: usize) {
+    let c: u64 = rt.ld8(p, 0) as u64
+    if c == 82 {
+        iptsheat.reset()
+        iptstrack.reset()
+        line.out_text("R ok")
+        line.out_line()
+    }
+    if c == 77 { meta_cmd(p, len) }
+    if c == 72 { heat_cmd(p, len) }
+    if c == 70 { frame_cmd(p, len) }
+}
+
+fn main() -> i32 {
+    if !line.each_line(run_line) { return 1 }
+    return 0
+}

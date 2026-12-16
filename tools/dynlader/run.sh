@@ -342,7 +342,7 @@ echo "== 9. Modularitaet: abschaltbar und separat ausgeliefert =="
 if base_image_has_musl; then
     bad "tools/usbimg/build.sh puts ld-musl into the public image -- the interpreter would be in the base image"
 else
-    ok "ld-musl and busybox only enter the image behind BBSH=1 (personal profile opt-in), never in the public image"
+    ok "ld-musl and busybox only enter the image behind BBSH=1 (test profile opt-in), never in the public image"
 fi
 sed 's|^if \[ "\$BBSH" = 1 \]; then$|if true; then|' tools/usbimg/build.sh > "$TMPD/build-unguarded.sh"
 if BUILD_SCRIPT="$TMPD/build-unguarded.sh" base_image_has_musl; then

@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MPL-2.0
+profile kernel
+
+// lib/net/tcp_out.fi -- the output half of the TCP state machine: decide which connection has
+// something due (`emit`, `tcp_pull`); tcp_seg.fi fills the segment. Split from tcp.fi, which owns the
+// types and the input side and must not import this file.
+
+import net.wire
+import net.tcp
+import net.tcp_seg
+
+export { tcp_pull }
+
+fn emit(t: *mut tcp.Tcp, i: usize, buf: *mut u8, cap: usize, now: u64, dstip: *mut u32) -> usize {
+    let c: *mut tcp.Tcb = tcp.tcb(t, i)
+    if (*c).used == 0 { return 0 }
+    var st: u32 = (*c).state
+    if st == tcp.S_LISTEN || st == tcp.S_CLOSED { return 0 }
+    *dstip = (*c).rip
+
+    if (*c).reset_req == 1 {
+        (*c).reset_req = 0
+        let n: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_RST, (*c).snd_nxt, 0, false, now)
+        tcp.bump(t, tcp.ST_RST_TX)
+        tcp.clear(c)
+        return n
+    }
+
+    // ---- the retransmission timer, for every state that has one
+    if (*c).rt_on == 1 && now >= (*c).rt_at {
+        (*c).rt_shift = (*c).rt_shift +% 1
+        if (*c).rt_shift > tcp.MAX_SHIFT {
+            tcp.dead(t, c, tcp.E_TIMEOUT)
+            return 0
+        }
+        (*c).rto = (*c).rto * 2
+        if (*c).rto > tcp.RTO_MAX { (*c).rto = tcp.RTO_MAX }
+        (*c).rtt_on = 0 // Karn: no sample out of a retransmitted segment
+        let flight: u32 = (*c).snd_max -% (*c).snd_una
+        (*c).ssthresh = tcp.u32max(flight / 2, 2 * (*c).mss)
+        (*c).cwnd = (*c).mss
+        (*c).dupacks = 0
+        if (*c).rt_shift == tcp.BLACKHOLE_SHIFT && flight > 0 && st != tcp.S_SYN_SENT && st != tcp.S_SYN_RECEIVED {
+            let _lowered: bool = tcp.mss_lower(t, c, tcp.BLACKHOLE_MSS + 40)
+        }
+        if (*t).no_rexmit == 1 {
+            // THE COUNTER-CHECK. The timer is switched off and nothing
+            // goes out again. Whatever was lost stays lost -- and the
+            // measurement that proves retransmission works has to
+            // collapse here, otherwise it was never measuring it.
+            (*c).rt_on = 0
+        } else {
+            (*c).snd_nxt = (*c).snd_una
+            (*c).fin_sent = 0
+            tcp.bump(t, tcp.ST_REXMIT)
+            tcp.arm_rt(t, c, now)
+        }
+        st = (*c).state
+    }
+
+    if st == tcp.S_SYN_SENT {
+        if (*c).snd_nxt == (*c).iss {
+            let n: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_SYN, (*c).iss, 0, true, now)
+            if n == 0 { return 0 }
+            tcp.advance_nxt(c, (*c).iss +% 1)
+            tcp.start_rtt(c, (*c).iss, now)
+            tcp.arm_rt(t, c, now)
+            return n
+        }
+        return 0
+    }
+
+    if st == tcp.S_SYN_RECEIVED {
+        if (*c).snd_nxt == (*c).iss {
+            let n: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_SYN | wire.F_ACK, (*c).iss, 0, true, now)
+            if n == 0 { return 0 }
+            tcp.advance_nxt(c, (*c).iss +% 1)
+            (*c).ack_now = 0
+            (*c).ack_on = 0
+            (*c).seg_since_ack = 0
+            tcp.start_rtt(c, (*c).iss, now)
+            tcp.arm_rt(t, c, now)
+            return n
+        }
+    }
+
+    if st == tcp.S_TIME_WAIT {
+        if (*c).ack_now == 1 {
+            (*c).ack_now = 0
+            return tcp_seg.seg_build(t, c, buf, cap, wire.F_ACK, (*c).snd_nxt, 0, false, now)
+        }
+        return 0
+    }
+
+    // ---- data
+    let wnd: u32 = tcp.u32min((*c).snd_wnd, (*c).cwnd)
+    let edge: u32 = (*c).snd_una +% wnd
+    var pending: u32 = 0
+    if wire.seq_lt((*c).snd_nxt, (*c).snd_end) { pending = (*c).snd_end -% (*c).snd_nxt }
+
+    // A window of zero and something left to send: without a probe both
+    // sides would wait for each other forever, because the window update
+    // that opens it again is a pure acknowledgement and pure
+    // acknowledgements are not retransmitted.
+    if (*c).snd_wnd == 0 && pending > 0 {
+        if (*c).persist_on == 0 {
+            (*c).persist_on = 1
+            (*c).persist_at = now + tcp.PERSIST_MIN
+        } else if now >= (*c).persist_at {
+            var d: u64 = ((*c).persist_at - now) + tcp.PERSIST_MIN
+            d = tcp.PERSIST_MIN * 2
+            if d > tcp.PERSIST_MAX { d = tcp.PERSIST_MAX }
+            (*c).persist_at = now + d
+            tcp.bump(t, tcp.ST_PROBE)
+            // One octet beyond the closed window. `snd_nxt` does NOT
+            // move -- the probe is allowed to be thrown away, and the
+            // sequence numbering must not depend on whether it was --
+            // but `snd_max` DOES, because the octet really went out. If
+            // it did not, a receiver that accepts the probe (because the
+            // window opened in the meantime) acknowledges an octet this
+            // side believes it never sent, the acknowledgement is
+            // refused as a forgery, the window update inside it is never
+            // read, and both sides wait for each other for ever. That
+            // deadlock is what this line is.
+            let pn: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_ACK, (*c).snd_nxt, 1, false, now)
+            if wire.seq_gt((*c).snd_nxt +% 1, (*c).snd_max) {
+                (*c).snd_max = (*c).snd_nxt +% 1
+            }
+            return pn
+        }
+    }
+
+    if (*c).sack_ok == 1 && (*c).sack_n > 0 && (*c).in_recovery == 1
+    && wire.seq_lt((*c).snd_nxt, (*c).snd_max) {
+        var hops: usize = 0
+        while hops <= tcp.SACK_MAX && tcp.sack_covered(c, (*c).snd_nxt)
+        && wire.seq_lt((*c).snd_nxt, (*c).snd_max) {
+            var skip_to: u32 = tcp.sack_skip(c, (*c).snd_nxt)
+            if !wire.seq_gt(skip_to, (*c).snd_nxt) { break }
+            if wire.seq_gt(skip_to, (*c).snd_max) { skip_to = (*c).snd_max }
+            (*c).snd_nxt = skip_to
+            tcp.bump(t, tcp.ST_REXMIT_SACK)
+            hops = hops + 1
+        }
+        if wire.seq_lt((*c).snd_nxt, (*c).snd_end) {
+            pending = (*c).snd_end -% (*c).snd_nxt
+        } else {
+            pending = 0
+        }
+    }
+
+    var payload_mss: u32 = (*c).mss
+    if (*c).ts_ok == 1 {
+        if payload_mss > 12 { payload_mss = payload_mss - 12 } else { payload_mss = 1 }
+    }
+
+    var can: u32 = 0
+    if wire.seq_lt((*c).snd_nxt, edge) && pending > 0 {
+        let allowed: u32 = edge -% (*c).snd_nxt
+        can = tcp.u32min(pending, allowed)
+        can = tcp.u32min(can, payload_mss)
+        if (*c).sack_ok == 1 && (*c).sack_n > 0 {
+            var j: usize = 0
+            while j < (*c).sack_n {
+                let lo: u32 = (*c).sack_lo[j]
+                if wire.seq_gt(lo, (*c).snd_nxt) && wire.seq_lt(lo, (*c).snd_nxt +% can) {
+                    can = lo -% (*c).snd_nxt
+                }
+                j = j + 1
+            }
+        }
+    }
+
+    var send_now: bool = can > 0
+    if can > 0 && can < payload_mss && (*c).nodelay == 0 {
+        // NAGLE. A small segment waits while something is still
+        // unacknowledged -- unless it is the last one and the connection
+        // is being closed, because then nothing will ever come after it
+        // to fill it up.
+        let unacked: bool = wire.seq_lt((*c).snd_una, (*c).snd_max)
+        && !wire.seq_lt((*c).snd_nxt, (*c).snd_max)
+        let all: bool = ((*c).snd_nxt +% can) == (*c).snd_end
+        if unacked {
+            if !((*c).close_req == 1 && all) { send_now = false }
+        }
+    }
+
+    if send_now {
+        var flags: u8 = wire.F_ACK
+        let seq0: u32 = (*c).snd_nxt
+        let last: bool = (seq0 +% can) == (*c).snd_end
+        if last { flags = flags | wire.F_PSH }
+        var fin: bool = false
+        if last && (*c).close_req == 1 && (*c).fin_sent == 0
+        && wire.seq_lt(seq0 +% can, edge +% 1) {
+            flags = flags | wire.F_FIN
+            fin = true
+        }
+        let n: usize = tcp_seg.seg_build(t, c, buf, cap, flags, seq0, can as usize, false, now)
+        if n == 0 { return 0 }
+        tcp.advance_nxt(c, seq0 +% can)
+        if fin {
+            (*c).fin_sent = 1
+            tcp.advance_nxt(c, (*c).snd_nxt +% 1)
+            tcp.advance_fin_state(t, c)
+        }
+        tcp.start_rtt(c, (*c).snd_nxt, now)
+        tcp.arm_rt(t, c, now)
+        (*c).ack_now = 0
+        (*c).ack_on = 0
+        (*c).seg_since_ack = 0
+        return n
+    }
+
+    // THE FIN WITH AN EMPTY SEND BUFFER.
+    //
+    // This is the cliff the first attempt at this round went over, and
+    // it is worth a paragraph. There, `close` set a flag and the send
+    // loop above was the only place that could put anything on the wire.
+    // With nothing left to send, that loop produces no segment -- so the
+    // FIN was never built, the peer never learned the connection was
+    // over, the state machine stood in ESTABLISHED for twenty thousand
+    // rounds and TIME_WAIT was never reached. The measurement said
+    // "state 4" and was perfectly right.
+    //
+    // The branch below is unconditional in exactly the way the bug was
+    // not: it does not care whether there was data, whether anything was
+    // acknowledged or which of the closing states we are in. If a close
+    // was asked for, everything queued has left, and no FIN is on the
+    // wire, a FIN goes out.
+    if (*c).close_req == 1 && (*c).fin_sent == 0 && (*c).snd_nxt == (*c).snd_end {
+        let n: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_FIN | wire.F_ACK, (*c).snd_nxt, 0, false, now)
+        if n == 0 { return 0 }
+        (*c).fin_sent = 1
+        tcp.advance_nxt(c, (*c).snd_nxt +% 1)
+        tcp.advance_fin_state(t, c)
+        tcp.start_rtt(c, (*c).snd_nxt, now)
+        tcp.arm_rt(t, c, now)
+        (*c).ack_now = 0
+        (*c).ack_on = 0
+        (*c).seg_since_ack = 0
+        return n
+    }
+
+    // A pure acknowledgement, at once or after the delay has run out.
+    if (*c).ack_now == 1 || (*c).dup_due > 0 || ((*c).ack_on == 1 && now >= (*c).ack_at) {
+        if (*c).ack_now == 0 && (*c).dup_due == 0 { tcp.bump(t, tcp.ST_DELACK) }
+        (*c).ack_now = 0
+        if (*c).dup_due > 0 { (*c).dup_due = (*c).dup_due -% 1 }
+        (*c).ack_on = 0
+        (*c).seg_since_ack = 0
+        return tcp_seg.seg_build(t, c, buf, cap, wire.F_ACK, (*c).snd_nxt, 0, false, now)
+    }
+
+    if (*c).ka_on == 1 && (st == tcp.S_ESTABLISHED || st == tcp.S_CLOSE_WAIT)
+    && (*c).rt_on == 0 && (*c).persist_on == 0 {
+        var due: u64 = (*c).ka_last + (*c).ka_idle
+        if (*c).ka_sent > 0 { due = (*c).ka_at }
+        if now >= due {
+            if (*c).ka_sent >= (*c).ka_cnt {
+                let rn: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_RST, (*c).snd_nxt, 0, false, now)
+                tcp.bump(t, tcp.ST_KA_DEAD)
+                if rn > 0 { tcp.bump(t, tcp.ST_RST_TX) }
+                tcp.dead(t, c, tcp.E_TIMEOUT)
+                return rn
+            }
+            let kn: usize = tcp_seg.seg_build(t, c, buf, cap, wire.F_ACK, (*c).snd_nxt -% 1, 0, false, now)
+            if kn == 0 { return 0 }
+            (*c).ka_sent = (*c).ka_sent + 1
+            (*c).ka_at = now + (*c).ka_intvl
+            tcp.bump(t, tcp.ST_KEEPALIVE)
+            return kn
+        }
+    }
+    return 0
+}
+
+fn tcp_pull(t: *mut tcp.Tcp, buf: *mut u8, cap: usize, now: u64, dstip: *mut u32) -> usize {
+    if (*t).rst_n > 0 {
+        let k: usize = (*t).rst_n - 1
+        (*t).rst_n = k
+        let n: usize = tcp_seg.rst_build(t, buf, cap, k, dstip)
+        if n > 0 {
+            tcp.bump(t, tcp.ST_RST_TX)
+            tcp.bump(t, tcp.ST_TX)
+        }
+        return n
+    }
+    var k: usize = 0
+    while k < tcp.MAXCONN {
+        let i: usize = ((*t).turn + k) % tcp.MAXCONN
+        let n: usize = emit(t, i, buf, cap, now, dstip)
+        if n > 0 {
+            (*t).turn = (i + 1) % tcp.MAXCONN
+            tcp.bump(t, tcp.ST_TX)
+            return n
+        }
+        k = k + 1
+    }
+    return 0
+}

@@ -82,25 +82,31 @@ def main(argv):
     n, tot = M.corner_halo(os.path.join(d, "02-startmenue.png"), os.path.join(d, "01-schreibtisch.png"), x0=gx, y0=gy)
     check(n == 0, "pixels outside the corner arc of the start menu that differ from the picture without it: %d of %d (before: %d)" % (n, tot, tot))
 
-    print("== D. a selection is a tint with an indicator bar")
+    print("== D. a selection is an accent plate, a focused field has an indicator bar")
     s2 = png("02-startmenue")
     s2b = png("02b-suche")
-    plate = px(s2b, gx + lx + lw - 40, gy + ly + 26)
-    ground = px(s2b, gx + lx + lw - 40, gy + ly + 26 + 104)
-    cr_plate = M.contrast(plate, ground)
-    check(cr_plate < 3.0, "the plate is a soft tint of the ground: contrast plate/ground %.2f (solid accent was 4.9)" % cr_plate)
-    dark = min((px(s2b, x, y) for x in range(gx + lx + 54, gx + lx + 114) for y in range(gy + ly + 4, gy + ly + 22)), key=lambda p: sum(p))
-    check(M.contrast(dark, plate) >= 7.0, "the text on the plate keeps contrast %.1f:1 (>= 7)" % M.contrast(dark, plate))
-    acc = 0
-    for cx in range(gx + lx, gx + lx + 14):
-        n_ = 0
-        for y in range(gy + ly + 2, gy + ly + 42):
-            p = px(s2b, cx, y)
-            q = px(s2b, cx + 14, y)
-            if p[2] > 180 and p[0] < 120 and not (q[2] > 180 and q[0] < 120):
-                n_ += 1
-        acc = max(acc, n_)
-    check(acc >= 10, "the accent indicator bar is there: %d accent pixels in its column" % acc)
+
+    def is_accent(p):
+        return p[2] > 180 and p[0] < 120
+
+    def longest_run(im, y, x0, x1):
+        best = cur = 0
+        for x in range(x0, x1):
+            cur = cur + 1 if is_accent(px(im, x, y)) else 0
+            best = max(best, cur)
+        return best
+
+    bar_rows = [y for y in range(gy, gy + 200) if longest_run(s2b, y, gx, gx + 640) >= 300]
+    check(1 <= len(bar_rows) <= 4, "the focused search field has an accent indicator bar: %d rows of 300+ accent pixels" % len(bar_rows))
+    chip = [(x, y) for y in range(gy + 80, gy + 200) for x in range(gx, gx + 200) if is_accent(px(s2b, x, y))]
+    check(len(chip) >= 2000, "the selected filter chip is an accent plate: %d accent pixels" % len(chip))
+    if chip:
+        cx0, cy0 = min(c[0] for c in chip), min(c[1] for c in chip)
+        cx1, cy1 = max(c[0] for c in chip), max(c[1] for c in chip)
+        txt = max((px(s2b, x, y) for x in range(cx0, cx1) for y in range(cy0, cy1)), key=lambda p: sum(p))
+        check(M.contrast(txt, px(s2b, cx0 + 3, cy0 + 3)) >= 4.5, "the chip text keeps contrast %.1f:1 (>= 4.5)" % M.contrast(txt, px(s2b, cx0 + 3, cy0 + 3)))
+    else:
+        bad("no selected chip found")
 
     print("== E. program icons are vector art at the size of the surface")
     bar_bg = px(s2, 600, 780)
@@ -110,16 +116,15 @@ def main(argv):
         if b:
             sizes.append(max(b[2] - b[0], b[3] - b[1]) + 1)
     if len(sizes) >= 3:
-        check(min(sizes) >= 22, "pinned taskbar icons are %s px at their longest side (the 16x16 drawing was 16)" % sizes)
+        check(max(sizes) >= 22 and min(sizes) >= 16, "pinned taskbar icons are %s px at their longest side (Windows 11: 24 px glyph, none below 16)" % sizes)
     else:
         bad("no taskbar icons found")
-    row_bg = plate
-    b = ink_box(s2b, (gx + lx + 10, gy + ly + 4, gx + lx + 46, gy + ly + 48), row_bg, thr=40)
-    if b:
-        h = b[3] - b[1] + 1
-        check(h >= 28, "start menu icon is %d px high (16 before)" % h)
+    avatar = ink_box(s2b, (gx + 20, gy + 340, gx + 80, gy + 400), px(s2b, gx + 100, gy + 360), thr=120)
+    if avatar:
+        h = avatar[3] - avatar[1] + 1
+        check(h >= 28, "start menu user icon is %d px high (>= 28)" % h)
     else:
-        bad("no start menu icon found")
+        bad("no start menu user icon found")
 
     print("== F. cost")
     sp = os.path.join(d, "serial.txt")

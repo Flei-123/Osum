@@ -1,6 +1,7 @@
 #include <linux/kernel.h>
 
-#define ARENA_BYTES (1u << 22)
+/* The rtw89 sizes test keeps two RX rings of 256 skbs of ~11.5 KiB (16 KiB size class) alive: 8 MiB. */
+#define ARENA_BYTES (1u << 24)
 #define MIN_CLASS 5
 #define MAX_CLASS 20
 
@@ -90,6 +91,26 @@ void kfree(const void *ptr)
 	free_list[b->class] = b;
 }
 
+void *krealloc(void *ptr, size_t size, gfp_t flags)
+{
+	struct block *b;
+	u64 room;
+	u8 *fresh;
+
+	if (!ptr)
+		return kmalloc(size, flags);
+	b = (struct block *)ptr - 1;
+	room = ((u64)1 << b->class) - sizeof(*b);
+	if (size <= room)
+		return ptr;
+	fresh = kmalloc(size, flags);
+	if (!fresh)
+		return NULL;
+	memcpy(fresh, ptr, room);
+	kfree(ptr);
+	return fresh;
+}
+
 void *memcpy(void *dst, const void *src, size_t count)
 {
 	u8 *to = dst;
@@ -107,4 +128,18 @@ void *memset(void *dst, int value, size_t count)
 	while (count--)
 		*to++ = (u8)value;
 	return dst;
+}
+
+int memcmp(const void *a, const void *b, size_t count)
+{
+	const u8 *left = a;
+	const u8 *right = b;
+
+	while (count--) {
+		if (*left != *right)
+			return *left - *right;
+		left++;
+		right++;
+	}
+	return 0;
 }

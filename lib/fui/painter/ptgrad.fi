@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import paint.canvas
+import std.rt
+import fui.painter.ptbase
+import fui.painter.ptcache
+import fui.painter.ptstate
+
+static mut BG_NEXT: usize = 0
+
+// Keep what the box looks like NOW (call right after painting it). Skipped unless the clip covers the whole box.
+fn bgcache_store(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, key0: u64) {
+    let key: u64 = ptbase.BG_PEND
+    ptbase.BG_CHAIN = key
+    var x0: usize = 0
+    var y0: usize = 0
+    var x1: usize = 0
+    var y1: usize = 0
+    if !ptcache.bgcache_box(z, x, y, w, h, &x0, &y0, &x1, &y1) {
+        return
+    }
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    var cx0: usize = x0
+    var cy0: usize = y0
+    var cx1: usize = x1
+    var cy1: usize = y1
+    canvas.canvas_clip_pixels(cv, &cx0, &cy0, &cx1, &cy1)
+    if cx0 != x0 || cy0 != y0 || cx1 != x1 || cy1 != y1 {
+        return
+    }
+    // the slot of this very box (its picture is out of date), else a free one, else the oldest (round robin)
+    var slot: usize = 4
+    var i: usize = 0
+    while i < 4 && slot == 4 {
+        if ptbase.BG_SLOTS[i].px != 0 && ptbase.BG_SLOTS[i].x == x0 && ptbase.BG_SLOTS[i].y == y0 && ptbase.BG_SLOTS[i].w == x1 - x0 && ptbase.BG_SLOTS[i].h == y1 - y0 {
+            slot = i
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < 4 && slot == 4 {
+        if ptbase.BG_SLOTS[i].px == 0 {
+            slot = i
+        }
+        i = i + 1
+    }
+    if slot == 4 {
+        slot = BG_NEXT % 4
+        BG_NEXT = BG_NEXT + 1
+    }
+    if ptbase.BG_SLOTS[slot].px != 0 {
+        rt.heap_free(ptbase.BG_SLOTS[slot].px, ptbase.BG_SLOTS[slot].cap)
+        ptbase.BG_SLOTS[slot] = ptbase.BgSlot { px: 0, cap: 0, x: 0, y: 0, w: 0, h: 0, key: 0 }
+    }
+    let n: usize = (x1 - x0) * (y1 - y0) * 4
+    let buf: u64 = rt.heap_alloc(n)
+    if buf == 0 {
+        return
+    }
+    let cw: usize = canvas.canvas_width(cv)
+    var yy: usize = y0
+    while yy < y1 {
+        rt.mem_copy(buf + ((yy - y0) * (x1 - x0) * 4) as u64, canvas.canvas_pixels(cv) as u64 + ((yy * cw + x0) * 4) as u64, (x1 - x0) * 4)
+        yy = yy + 1
+    }
+    ptbase.BG_SLOTS[slot] = ptbase.BgSlot { px: buf, cap: n, x: x0, y: y0, w: x1 - x0, h: y1 - y0, key: key }
+}
+
+fn radial_rect(cv: *mut canvas.Canvas, x: f64, y: f64, w: f64, h: f64,
+    base: u32, cx: f64, cy: f64, rx: f64, ry: f64) {
+    var x0: usize = 0
+    var y0: usize = 0
+    var x1: usize = 0
+    var y1: usize = 0
+    if !ptcache.px_span(cv, x, y, w, h, &x0, &y0, &x1, &y1) {
+        return
+    }
+    let a0: f64 = ((base >> 24) & 255 as u32) as f64
+    let rgb: u32 = base & 16777215 as u32
+    let irx: f64 = 1.0 / (rx * rx)
+    let iry: f64 = 1.0 / (ry * ry)
+    var yy: usize = y0
+    while yy < y1 {
+        let py: f64 = (yy as f64) + 0.5 - cy
+        let qy: f64 = py * py * iry
+        if qy < 1.0 {
+            // only the columns inside the ellipse on this row
+            let half: f64 = rx * root_of(1.0 - qy)
+            var xa: usize = x0
+            let fa: f64 = cx - half
+            let fb: f64 = cx + half + 1.0
+            // a centre outside the box (a light peeking in from a corner): a row whose span lies wholly left or right of the box has nothing to paint
+            // (casting a negative f64 to usize wraps to a huge value)
+            if fb <= x0 as f64 || fa >= x1 as f64 {
+                yy = yy + 1
+                continue
+            }
+            if fa > xa as f64 {
+                xa = fa as usize
+            }
+            var xb: usize = x1
+            if fb < xb as f64 {
+                xb = fb as usize
+            }
+            var xx: usize = xa
+            while xx < xb {
+                let px: f64 = (xx as f64) + 0.5 - cx
+                let d2: f64 = px * px * irx + qy
+                if d2 < 1.0 {
+                    let u: f64 = 1.0 - d2
+                    let a: u32 = (a0 * u * u + 0.5) as u32
+                    if a > 0 as u32 {
+                        canvas.canvas_blend(cv, xx, yy, (a << 24) | rgb, 1.0)
+                    }
+                }
+                xx = xx + 1
+            }
+        }
+        yy = yy + 1
+    }
+}
+
+// A square root by Newton (no libm in the kernel profile of the callers).
+fn root_of(v: f64) -> f64 {
+    if v <= 0.0 {
+        return 0.0
+    }
+    var g: f64 = v
+    if g < 1.0 {
+        g = 1.0
+    }
+    var i: usize = 0
+    while i < 24 {
+        g = 0.5 * (g + v / g)
+        i = i + 1
+    }
+    return g
+}
+
+// The linear ramp of `round_rect_grad` over a box with square corners or
+// one larger than the raster window: every pixel, full coverage.
+fn grad_rect(cv: *mut canvas.Canvas, x: f64, y: f64, w: f64, h: f64,
+    a: u32, b: u32, dx: f64, dy: f64) {
+    var x0: usize = 0
+    var y0: usize = 0
+    var x1: usize = 0
+    var y1: usize = 0
+    if !ptcache.px_span(cv, x, y, w, h, &x0, &y0, &x1, &y1) {
+        return
+    }
+    var ax: f64 = dx
+    if ax < 0.0 {
+        ax = 0.0 - ax
+    }
+    var ay: f64 = dy
+    if ay < 0.0 {
+        ay = 0.0 - ay
+    }
+    var span: f64 = w * ax + h * ay
+    if span <= 0.0 {
+        span = 1.0
+    }
+    var ox: f64 = x
+    if dx < 0.0 {
+        ox = x + w
+    }
+    var oy: f64 = y
+    if dy < 0.0 {
+        oy = y + h
+    }
+    var yy: usize = y0
+    while yy < y1 {
+        let py: f64 = (yy as f64) + 0.5
+        if dx == 0.0 {
+            let col: u32 = mix_argb(a, b, clamp01(((py - oy) * dy) / span))
+            canvas.canvas_fill_rect(cv, x0 as f64, yy as f64, x1 as f64,
+                (yy + 1) as f64, col)
+        } else {
+            var xx: usize = x0
+            while xx < x1 {
+                let px: f64 = (xx as f64) + 0.5
+                canvas.canvas_blend(cv, xx, yy, mix_argb(a, b,
+                        clamp01(((px - ox) * dx + (py - oy) * dy) / span)), 1.0)
+                xx = xx + 1
+            }
+        }
+        yy = yy + 1
+    }
+}
+
+fn clamp01(t: f64) -> f64 {
+    if t < 0.0 {
+        return 0.0
+    }
+    if t > 1.0 {
+        return 1.0
+    }
+    return t
+}
+
+// Two colours mixed per channel, alpha included: t = 0 is `a`, 1 is `b`.
+fn mix_argb(a: u32, b: u32, t: f64) -> u32 {
+    var out: u32 = 0 as u32
+    var sh: u32 = 0 as u32
+    while sh < 32 as u32 {
+        let ca: f64 = ((a >> sh) & 255 as u32) as f64
+        let cb: f64 = ((b >> sh) & 255 as u32) as f64
+        var v: f64 = ca + (cb - ca) * t + 0.5
+        if v > 255.0 {
+            v = 255.0
+        }
+        if v < 0.0 {
+            v = 0.0
+        }
+        out = out | ((v as u32) << sh)
+        sh = sh + 8 as u32
+    }
+    return out
+}
+
+// The same path counter-clockwise. It stands as a function of its own
+// and not as a switch in `path_round`, because a loop with swapped
+// points is harder to read than two clear cases.

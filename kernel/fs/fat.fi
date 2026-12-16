@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// kernel/fat.fi -- Runde K14: FAT32, lesend UND schreibend.
+// kernel/fs/fat.fi -- FAT32, read AND write.
 
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksfs
 import fs.pathseg
 import serial
 import block.blk
 import fs.mnt
 import fs.pcache
 import fs.dcache
+import fs.fatio
+import fs.fatrun
+import lib.errno
 import fs.vfsops
 import sched.time
 import sched.sched
@@ -21,15 +25,15 @@ export { ops, mount_probe, release, sync, node_hold, node_drop, MAX_NODES }
 
 const BS: u64 = 512
 
-const SB_OFF: u64 = 0x000 // 8 Einhaengungen zu 128 Oktetten
+const SB_OFF: u64 = 0x000 // 8 mounts of 128 octets each
 const SB_BYTES: u64 = 128
 const NODE_OFF: u64 = 0x400
 const NODE_BYTES: u64 = 48
 const MAX_NODES: u64 = 16
 const FATBUF: u64 = 0x700
-const DIRBUF: u64 = 0x900 // ein Verzeichnissektor
-const DATBUF: u64 = 0xB00 // ein Datensektor
-const LFNBUF: u64 = 0xD00 // der Zusammenbau eines langen Namens
+const DIRBUF: u64 = 0x900 // one directory sector
+const DATBUF: u64 = 0xB00 // one data sector
+const LFNBUF: u64 = 0xD00 // assembly of a long name
 const CMPBUF: u64 = 0xE00
 // r208: the chain cache, shared by all mounts: 4 slots x 32 bytes
 // (mount+1, first cluster, index, cluster) and a round-robin counter.
@@ -38,16 +42,16 @@ const CACHE_RR: u64 = 0xF80
 const CACHE_SLOTS: u64 = 4
 const NODE_RR: u64 = 0xF88
 
-// die Felder je Einhaengung
+// the fields per mount
 const S_VALID: u64 = 0
-const S_SPC: u64 = 8 // Sektoren je Verband
+const S_SPC: u64 = 8 // sectors per cluster
 const S_FATLBA: u64 = 16
-const S_DATALBA: u64 = 24 // erster Datensektor (absolut)
-const S_ROOT: u64 = 32 // Wurzelverband
+const S_DATALBA: u64 = 24 // first data sector (absolute)
+const S_ROOT: u64 = 32 // root cluster
 const S_CLUSTERS: u64 = 40
-const S_FATSEC: u64 = 48 // Sektoren je Tafel
-const S_NFATS: u64 = 56 // wie viele Tafeln
-const S_FREE: u64 = 64 // freie Verbaende
+const S_FATSEC: u64 = 48 // sectors per FAT
+const S_NFATS: u64 = 56 // number of FATs
+const S_FREE: u64 = 64 // free clusters
 const S_KNOWN: u64 = 72
 const S_FSINFO: u64 = 80
 const S_DIRTY: u64 = 88
@@ -56,7 +60,7 @@ const S_CFIRST: u64 = 104
 const S_CIDX: u64 = 112
 const S_CCLUS: u64 = 120
 
-const N_MNT: u64 = 0 // Einhaengung + 1, 0 = frei
+const N_MNT: u64 = 0 // mount + 1, 0 = free
 const N_CLUS: u64 = 8
 const N_SIZE: u64 = 16
 const N_ATTR: u64 = 24
@@ -76,9 +80,13 @@ const A_LFN: u64 = 0x0F
 const EOC: u64 = 0x0FFFFFF8
 const BAD: u64 = 0x0FFFFFF7
 const MASK28: u64 = 0x0FFFFFFF
+// fat_get's answer when the FAT sector could not be read. It is above every
+// 28-bit entry, so it is neither "free" (0) nor a next cluster; is_eoc() is
+// true for it, which stops every chain walk without touching the chain.
+const FAT_IOERR: u64 = 0xFFFFFFFF
 
 fn sb(state: u64, m: u64) -> u64 {
-    return state + kstate.FAT_OFF + SB_OFF + m * SB_BYTES
+    return state + ksfs.FAT_OFF + SB_OFF + m * SB_BYTES
 }
 
 fn sget(state: u64, m: u64, f: u64) -> u64 {
@@ -90,7 +98,7 @@ fn sset(state: u64, m: u64, f: u64, v: u64) {
 }
 
 fn nd(state: u64, i: u64) -> u64 {
-    return state + kstate.FAT_OFF + NODE_OFF + (i - 1) * NODE_BYTES
+    return state + ksfs.FAT_OFF + NODE_OFF + (i - 1) * NODE_BYTES
 }
 
 fn nget(state: u64, i: u64, f: u64) -> u64 {
@@ -108,14 +116,14 @@ fn nset(state: u64, i: u64, f: u64, v: u64) {
 }
 
 fn buf(state: u64, which: u64) -> u64 {
-    return state + kstate.FAT_OFF + which
+    return state + ksfs.FAT_OFF + which
 }
 
 fn tick(state: u64) {
-    kstate.add(state, kstate.VFS_INDIRECT, 1)
+    kstate.add(state, ksfs.VFS_INDIRECT, 1)
 }
 
-// ------------------------------------------------------------ die Sperre
+// ------------------------------------------------------------ the lock
 
 fn enter(state: u64) -> u64 {
     return fslock.enter(state)
@@ -125,7 +133,7 @@ fn leave(state: u64, flags: u64) {
     fslock.leave(state, flags)
 }
 
-// ------------------------------------------------------ kleine Handgriffe
+// ------------------------------------------------------ small helpers
 
 fn upper(c: u64) -> u64 {
     if c >= 97 && c <= 122 {
@@ -134,7 +142,7 @@ fn upper(c: u64) -> u64 {
     return c
 }
 
-// ----------------------------------------------------- Sektor und Verband
+// ----------------------------------------------------- sector and cluster
 
 fn wr(state: u64, m: u64, lba: u64, src: u64) -> bool {
     return blk.write_on(state, mnt.dev(state, m), lba, src)
@@ -146,8 +154,8 @@ fn clus_lba(state: u64, m: u64, c: u64) -> u64 {
 
 static mut fat_tag_m: u64 = 0
 static mut fat_tag_lba: u64 = 0
-// 1 = the next fresh cluster is overwritten in full by the caller (spc 1,
-// whole-sector write), so zeroing it first is a wasted disk write.
+// 1 = the cluster at the end of the chain walk is overwritten in full by the caller
+// (cluster-aligned write of at least one cluster), so zeroing it first is a wasted disk write.
 static mut fat_skip_zero: u64 = 0
 static mut fat_defer: u64 = 0
 static mut fat_dirty: u64 = 0
@@ -187,7 +195,7 @@ fn fat_load(state: u64, m: u64, lba: u64) -> bool {
         return false
     }
     fat_tag_drop()
-    if !blk.read_mounted(state, m, lba, buf(state, FATBUF)) {
+    if !fatio.read(state, m, lba, buf(state, FATBUF)) {
         return false
     }
     fat_tag_m = m + 1
@@ -199,7 +207,7 @@ fn fat_get(state: u64, m: u64, c: u64) -> u64 {
     let off: u64 = c * 4
     let lba: u64 = sget(state, m, S_FATLBA) + off / BS
     if !fat_load(state, m, lba) {
-        return 0
+        return FAT_IOERR
     }
     return octets.le32(buf(state, FATBUF) + (off % BS)) & MASK28
 }
@@ -241,32 +249,36 @@ fn clus_alloc(state: u64, m: u64) -> u64 {
         start = 2
     }
     var c: u64 = start
-    var gefunden: u64 = 0
-    var runde: u64 = 0
-    while runde < 2 && gefunden == 0 {
-        var ende: u64 = total + 2
-        if runde == 1 {
+    var found: u64 = 0
+    var pass: u64 = 0
+    while pass < 2 && found == 0 {
+        var stop: u64 = total + 2
+        if pass == 1 {
             c = 2
-            ende = start
+            stop = start
         }
-        while c < ende && gefunden == 0 {
-            if fat_get(state, m, c) == 0 {
-                gefunden = c
+        while c < stop && found == 0 {
+            let entry: u64 = fat_get(state, m, c)
+            if entry == FAT_IOERR {
+                return 0
+            }
+            if entry == 0 {
+                found = c
             } else {
                 c = c + 1
             }
         }
-        runde = runde + 1
+        pass = pass + 1
     }
-    if gefunden == 0 {
+    if found == 0 {
         return 0
     }
-    if !fat_set(state, m, gefunden, MASK28) {
+    if !fat_set(state, m, found, MASK28) {
         return 0
     }
-    sset(state, m, S_NEXT, gefunden + 1)
+    sset(state, m, S_NEXT, found + 1)
     free_sub(state, m, 1)
-    return gefunden
+    return found
 }
 
 fn clus_zero(state: u64, m: u64, c: u64) -> bool {
@@ -290,11 +302,11 @@ fn clus_zero(state: u64, m: u64, c: u64) -> bool {
 // again from its first cluster -- O(n^2) over PIO, 3.5 KB/s on the Dell.
 // Four entries hold source, target, the directory and one more.
 fn cget(state: u64, f: u64) -> u64 {
-    return __mmio_read64((state + kstate.FAT_OFF + f) as *mut u64)
+    return __mmio_read64((state + ksfs.FAT_OFF + f) as *mut u64)
 }
 
 fn cset(state: u64, f: u64, v: u64) {
-    __mmio_write64((state + kstate.FAT_OFF + f) as *mut u64, v)
+    __mmio_write64((state + ksfs.FAT_OFF + f) as *mut u64, v)
 }
 
 // Forget everything (a chain was freed or a mount came or went).
@@ -331,7 +343,7 @@ fn chain_at(state: u64, m: u64, first: u64, n: u64, grow: bool) -> u64 {
     }
     var cur: u64 = first
     var k: u64 = 0
-    // RUNDE INSTALL / r208: use the cache when an entry of this chain
+    // ROUND INSTALL / r208: use the cache when an entry of this chain
     // lies at or before the wanted index (4 entries, one per chain).
     var slot: u64 = 99
     var ci: u64 = 0
@@ -348,6 +360,9 @@ fn chain_at(state: u64, m: u64, first: u64, n: u64, grow: bool) -> u64 {
     }
     while k < n {
         let next: u64 = fat_get(state, m, cur)
+        if next == FAT_IOERR {
+            return 0
+        }
         if next < 2 || is_eoc(next) {
             if !grow {
                 return 0
@@ -359,7 +374,9 @@ fn chain_at(state: u64, m: u64, first: u64, n: u64, grow: bool) -> u64 {
             if !fat_set(state, m, cur, fresh) {
                 return 0
             }
-            if fat_skip_zero == 0 && !clus_zero(state, m, fresh) {
+            // Intermediate clusters of a write past the end are never overwritten: they must be zeroed.
+            let overwritten: bool = fat_skip_zero != 0 && k + 1 == n
+            if !overwritten && !clus_zero(state, m, fresh) {
                 return 0
             }
             cur = fresh
@@ -380,7 +397,7 @@ fn chain_at(state: u64, m: u64, first: u64, n: u64, grow: bool) -> u64 {
     return cur
 }
 
-// -------------------------------------------------------- die Knotentafel
+// -------------------------------------------------------- the node table
 
 fn node_find(state: u64, m: u64, dlba: u64, doff: u64, clus: u64) -> u64 {
     var i: u64 = 1
@@ -417,12 +434,12 @@ fn node_get(state: u64, m: u64, clus: u64, size: u64, attr: u64,
         }
         i = i + 1
     }
-    let rr: u64 = __mmio_read64((state + kstate.FAT_OFF + NODE_RR) as *mut u64)
+    let rr: u64 = __mmio_read64((state + ksfs.FAT_OFF + NODE_RR) as *mut u64)
     var n: u64 = 0
     while n < MAX_NODES {
         let k: u64 = ((rr + n) % MAX_NODES) + 1
         if (nget(state, k, N_DOFF) >> USE_SHIFT) == 0 {
-            __mmio_write64((state + kstate.FAT_OFF + NODE_RR) as *mut u64, k % MAX_NODES)
+            __mmio_write64((state + ksfs.FAT_OFF + NODE_RR) as *mut u64, k % MAX_NODES)
             pcache.drop_node(state, nget(state, k, N_MNT) - 1, k)
             dcache.bump(state)
             nset(state, k, N_MNT, m + 1)
@@ -535,7 +552,7 @@ fn sync__inner(state: u64, m: u64) -> u64 {
             idx = total + 2
         } else {
             if want != sec {
-                if !blk.read_mounted(state, m, sget(state, m, S_FATLBA) + want,
+                if !fatio.read(state, m, sget(state, m, S_FATLBA) + want,
                     buf(state, FATBUF)) {
                     return free
                 }
@@ -566,7 +583,7 @@ fn release(state: u64, m: u64) {
     }
 }
 
-// ------------------------------------------------------------ einhaengen
+// ------------------------------------------------------------ mount
 
 fn mount_probe(state: u64, m: u64) -> u64 {
     let __f: u64 = enter(state)
@@ -583,7 +600,7 @@ fn mount_probe__inner(state: u64, m: u64) -> u64 {
     let base: u64 = mnt.first(state, m)
     fat_tag_drop()
     sset(state, m, S_VALID, 0)
-    if !blk.read_mounted(state, m, base, buf(state, DIRBUF)) {
+    if !fatio.read(state, m, base, buf(state, DIRBUF)) {
         return 0
     }
     let b: u64 = buf(state, DIRBUF)
@@ -753,7 +770,7 @@ fn byte_of(c: u64) -> u64 {
     return c
 }
 
-// ------------------------------------------------------- Verzeichnisse
+// ------------------------------------------------------- directories
 
 fn dir_sectors(state: u64, m: u64, first: u64) -> u64 {
     let spc: u64 = sget(state, m, S_SPC)
@@ -768,7 +785,7 @@ fn dir_sectors(state: u64, m: u64, first: u64) -> u64 {
     return count
 }
 
-// Der `i`-te Sektor eines Verzeichnisses, absolut.
+// The `i`-th sector of a directory, absolute.
 fn dir_sector(state: u64, m: u64, first: u64, i: u64) -> u64 {
     let spc: u64 = sget(state, m, S_SPC)
     let c: u64 = chain_at(state, m, first, i / spc, false)
@@ -791,7 +808,7 @@ fn dir_walk(state: u64, m: u64, first: u64, want: u64, out_name: u64,
         if lba == 0 {
             return 0
         }
-        if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+        if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
             return 0
         }
         var k: u64 = 0
@@ -910,7 +927,7 @@ fn dir_find(state: u64, m: u64, dir_clus: u64, name: u64) -> u64 {
         (&lba) as u64, (&off) as u64)
 }
 
-// ------------------------------------------------------ Pfade aufloesen
+// ------------------------------------------------------ path resolution
 
 fn f_lookup(state: u64, m: u64, path: u64) -> u64 {
     let __f: u64 = enter(state)
@@ -993,7 +1010,7 @@ fn parent_of(state: u64, m: u64, path: u64, out_name: u64) -> u64 {
     return dir
 }
 
-// ---------------------------------------------------------- lesen
+// ---------------------------------------------------------- read
 
 fn f_read(state: u64, m: u64, node: u64, off: u64, dst: u64,
     len: u64) -> u64 {
@@ -1028,7 +1045,7 @@ fn f_read__inner(state: u64, m: u64, node: u64, off: u64, dst: u64,
         let pos: u64 = off + done
         let c: u64 = chain_at(state, m, first, pos / csize, false)
         if c == 0 {
-            return done
+            return errno.neg(errno.E_IO)
         }
         let inc: u64 = pos % csize
         let lba: u64 = clus_lba(state, m, c) + inc / BS
@@ -1037,8 +1054,10 @@ fn f_read__inner(state: u64, m: u64, node: u64, off: u64, dst: u64,
         if chunk > want - done {
             chunk = want - done
         }
-        if !blk.read_mounted(state, m, lba, buf(state, DATBUF)) {
-            return done
+        // A short count would be kept by the page cache as the end of the
+        // file; an error is dropped and the next read() tries again.
+        if !fatio.read(state, m, lba, buf(state, DATBUF)) {
+            return errno.neg(errno.E_IO)
         }
         var i: u64 = 0
         while i < chunk {
@@ -1051,14 +1070,14 @@ fn f_read__inner(state: u64, m: u64, node: u64, off: u64, dst: u64,
     return done
 }
 
-// -------------------------------------------------------- schreiben
+// -------------------------------------------------------- write
 
 fn entry_update(state: u64, m: u64, node: u64) -> bool {
     let lba: u64 = nget(state, node, N_DLBA)
     if lba == 0 {
         return true
     }
-    if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+    if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
         return false
     }
     let e: u64 = buf(state, DIRBUF) + (nget(state, node, N_DOFF) & DOFF_MASK)
@@ -1103,56 +1122,77 @@ fn f_write__body(state: u64, m: u64, node: u64, off: u64, src: u64,
         if first == 0 {
             return 0
         }
-        if !clus_zero(state, m, first) {
+        let covered: bool = off == 0 && len >= sget(state, m, S_SPC) * BS
+        if !covered && !clus_zero(state, m, first) {
             return 0
         }
         nset(state, node, N_CLUS, first)
     }
-    let spc: u64 = sget(state, m, S_SPC)
-    let csize: u64 = spc * BS
-    var done: u64 = 0
-    while done < len {
-        let pos: u64 = off + done
-        fat_skip_zero = 0
-        if spc == 1 && pos % BS == 0 && len - done >= BS {
-            fat_skip_zero = 1
-        }
-        let c: u64 = chain_at(state, m, first, pos / csize, true)
-        fat_skip_zero = 0
-        if c == 0 {
-            done = len
-        } else {
-            let inc: u64 = pos % csize
-            let lba: u64 = clus_lba(state, m, c) + inc / BS
-            let inb: u64 = inc % BS
-            var chunk: u64 = BS - inb
-            if chunk > len - done {
-                chunk = len - done
-            }
-            if chunk != BS {
-                if !blk.read_mounted(state, m, lba, buf(state, DATBUF)) {
-                    return done
-                }
-            }
-            var i: u64 = 0
-            while i < chunk {
-                kstate.set8(buf(state, DATBUF) + inb + i,
-                    kstate.get8(src + done + i) as u8)
-                i = i + 1
-            }
-            if !wr(state, m, lba, buf(state, DATBUF)) {
-                return done
-            }
-            done = done + chunk
-        }
-    }
-    var wrote: u64 = done
+    let wrote: u64 = write_data(state, m, first, off, src, len)
     if off + wrote > nget(state, node, N_SIZE) {
         nset(state, node, N_SIZE, off + wrote)
     }
     entry_update(state, m, node)
     mark_dirty(state, m)
     return wrote
+}
+
+// The data sectors of one write; returns the octets that reached the device (short count on a full disk or I/O error). The pending run (fatrun) is always
+// drained or discarded before returning, so no queued sector outlives the fs lock.
+fn write_data(state: u64, m: u64, first: u64, off: u64, src: u64, len: u64) -> u64 {
+    let csize: u64 = sget(state, m, S_SPC) * BS
+    var done: u64 = 0
+    var failed: bool = false
+    while done < len && !failed {
+        let pos: u64 = off + done
+        fat_skip_zero = 0
+        if pos % csize == 0 && len - done >= csize {
+            fat_skip_zero = 1
+        }
+        let c: u64 = chain_at(state, m, first, pos / csize, true)
+        fat_skip_zero = 0
+        if c == 0 {
+            // Disk full or FAT read error: stop with a short count so the caller sees what really reached the disk.
+            failed = true
+        } else {
+            let lba: u64 = clus_lba(state, m, c) + (pos % csize) / BS
+            let step: u64 = write_sector(state, m, lba, pos % BS, src + done, len - done)
+            failed = step == 0
+            done = done + step
+        }
+    }
+    if !fatrun.drain(state) {
+        done = done - fatrun.pending() * BS
+        fatrun.discard()
+    }
+    return done
+}
+
+// One sector of a write. A whole, aligned sector joins the pending run; anything else is a read-modify-write
+// through DATBUF. Returns the octets taken, 0 on an I/O error.
+fn write_sector(state: u64, m: u64, lba: u64, inb: u64, src: u64, left: u64) -> u64 {
+    if inb == 0 && left >= BS && src % BS == 0 {
+        if !fatrun.add(state, m, lba, src) {
+            return 0
+        }
+        return BS
+    }
+    var chunk: u64 = BS - inb
+    if chunk > left {
+        chunk = left
+    }
+    if chunk != BS && !fatio.read(state, m, lba, buf(state, DATBUF)) {
+        return 0
+    }
+    var i: u64 = 0
+    while i < chunk {
+        kstate.set8(buf(state, DATBUF) + inb + i, kstate.get8(src + i) as u8)
+        i = i + 1
+    }
+    if !wr(state, m, lba, buf(state, DATBUF)) {
+        return 0
+    }
+    return chunk
 }
 
 fn fat_date(state: u64) -> u64 {
@@ -1178,10 +1218,10 @@ fn fat_time(state: u64) -> u64 {
 fn stamp(state: u64, e: u64) {
     let d: u64 = fat_date(state)
     let t: u64 = fat_time(state)
-    octets.put16(e + 14, t) // erstellt
+    octets.put16(e + 14, t) // created
     octets.put16(e + 16, d)
-    octets.put16(e + 18, d) // zuletzt gelesen
-    octets.put16(e + 22, t) // zuletzt geschrieben
+    octets.put16(e + 18, d) // last accessed
+    octets.put16(e + 22, t) // last written
     octets.put16(e + 24, d)
 }
 
@@ -1191,7 +1231,7 @@ fn fsinfo_load(state: u64, m: u64) {
         return
     }
     let base: u64 = mnt.first(state, m)
-    if !blk.read_mounted(state, m, base + sec, buf(state, DATBUF)) {
+    if !fatio.read(state, m, base + sec, buf(state, DATBUF)) {
         return
     }
     let b: u64 = buf(state, DATBUF)
@@ -1221,7 +1261,7 @@ fn fsinfo_store(state: u64, m: u64, known: bool) {
         return
     }
     let base: u64 = mnt.first(state, m)
-    if !blk.read_mounted(state, m, base + sec, buf(state, DATBUF)) {
+    if !fatio.read(state, m, base + sec, buf(state, DATBUF)) {
         return
     }
     let b: u64 = buf(state, DATBUF)
@@ -1265,7 +1305,7 @@ fn free_sub(state: u64, m: u64, n: u64) {
     sset(state, m, S_FREE, have - n)
 }
 
-// ------------------------------------------------- Eintraege anlegen
+// ------------------------------------------------- create entries
 
 fn make_short(state: u64, name: u64, out: u64, nr: u64) -> bool {
     var i: u64 = 0
@@ -1382,7 +1422,7 @@ fn dir_space(state: u64, m: u64, dir_clus: u64, count: u64,
         if lba == 0 {
             s = secs
         } else {
-            if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+            if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
                 return false
             }
             var k: u64 = 0
@@ -1422,7 +1462,7 @@ fn dir_space(state: u64, m: u64, dir_clus: u64, count: u64,
         if lba == 0 {
             return false
         }
-        if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+        if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
             return false
         }
         var k: u64 = 0
@@ -1527,7 +1567,7 @@ fn dir_add(state: u64, m: u64, dir_clus: u64, name: u64, clus: u64,
         if lba == 0 {
             return 0
         }
-        if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+        if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
             return 0
         }
         lfn_put(state, buf(state, DIRBUF) + off, name, len, seq,
@@ -1542,7 +1582,7 @@ fn dir_add(state: u64, m: u64, dir_clus: u64, name: u64, clus: u64,
     if lba == 0 {
         return 0
     }
-    if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+    if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
         return 0
     }
     let e: u64 = buf(state, DIRBUF) + off
@@ -1590,7 +1630,7 @@ fn step_off(off: u64, n: u64) -> u64 {
     return ((off / 32 + n) % per) * 32
 }
 
-// -------------------------------------------------- die Verrichtungen
+// -------------------------------------------------- the operations
 
 fn f_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     let __f: u64 = enter(state)
@@ -1660,7 +1700,7 @@ fn f_attr__inner(state: u64, m: u64, node: u64, what: u64) -> u64 {
         }
         return 420 // 0o644
     }
-    // ======================================== RUNDE MULTIUSER
+    // ======================================== ROUND MULTIUSER
     if what == vfsops.A_UID {
         return 0
     }
@@ -1705,7 +1745,7 @@ fn f_create__inner(state: u64, m: u64, path: u64, art: u64) -> u64 {
         if !clus_zero(state, m, fresh) {
             return 0
         }
-        if !blk.read_mounted(state, m, clus_lba(state, m, fresh), buf(state, DIRBUF)) {
+        if !fatio.read(state, m, clus_lba(state, m, fresh), buf(state, DIRBUF)) {
             return 0
         }
         let e0: u64 = buf(state, DIRBUF)
@@ -1752,7 +1792,7 @@ fn dir_remove(state: u64, m: u64, dir_clus: u64, name: u64, detach: bool) -> boo
     if node == 0 {
         return false
     }
-    if !blk.read_mounted(state, m, lba, buf(state, DIRBUF)) {
+    if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
         return false
     }
     kstate.set8(buf(state, DIRBUF) + off, 0xE5 as u8)
@@ -1767,7 +1807,7 @@ fn dir_remove(state: u64, m: u64, dir_clus: u64, name: u64, detach: bool) -> boo
         if plba == 0 {
             going = false
         } else {
-            if !blk.read_mounted(state, m, plba, buf(state, DIRBUF)) {
+            if !fatio.read(state, m, plba, buf(state, DIRBUF)) {
                 going = false
             } else {
                 let e: u64 = buf(state, DIRBUF) + poff

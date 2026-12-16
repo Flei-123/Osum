@@ -57,8 +57,8 @@ grep -q '^name=Vault$' assets/apps/vault.osp/INFO && ! grep -q '^menu=hidden' as
 grep -q '/apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol' tools/usbimg/build.sh && ok "usbimg PFLICHT has the vault bundle" || bad "usbimg PFLICHT bundle"
 grep -q 'import expvault' kernel/user/explorer/expnav.fi && grep -q 'expvault.is_vault_dir(full)' kernel/user/explorer/expnav.fi && grep -q '/bin/vaultui' kernel/user/expvault.fi && ok "explorer opens the vault window for the /secrets folder" || bad "explorer vault hook"
 sed 's/expvault.is_vault_dir(full)/false/' kernel/user/explorer/expnav.fi | grep -q 'expvault.is_vault_dir(full)' && bad "COUNTER-PROOF: hook removal not detected" || ok "COUNTER-PROOF: without the call the hook check turns red"
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$TMPD/group"
 printf 'kib=64\npasses=1\nlanes=1\n' > "$TMPD/kdf"
 
 image() {

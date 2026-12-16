@@ -10,6 +10,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "appreg"))
 import build  # noqa: E402
 
 COLOR = (255, 0, 255, 255)
+# The store feed still lists twins that apps.tab no longer ships; appreg's alias.tsv maps them onto the real bundle.
+STORE_ONLY_ROWS = {
+    "trash": ["trash", "trashbin", "1.0.0", "Papierkorb", "Gelöschte Dateien ansehen und zurückholen", "papierkorb,trash"],
+}
 
 
 def old_symbol(size=16):
@@ -19,10 +23,13 @@ def old_symbol(size=16):
 def main(argv):
     out, ids = argv[0], argv[1].split(",")
     shutil.copytree(os.path.join(ROOT, "assets", "apps"), out)
-    rows = {r[0]: r for r in build.read_rows(os.path.join(ROOT, "tools/loader/apps.tab"), "|")}
+    rows = dict(STORE_ONLY_ROWS)
+    rows.update({r[0]: r for r in build.read_rows(os.path.join(ROOT, "tools/loader/apps.tab"), "|")})
     for app in ids:
         row = rows[app]
         pkg = os.path.join(out, app + ".osp")
+        # assets/apps may already ship a real bundle of this id (calc); the test needs the bare store-style one
+        shutil.rmtree(pkg, ignore_errors=True)
         os.makedirs(os.path.join(pkg, "data"))
         with open(os.path.join(pkg, "INFO"), "w") as f:
             f.write("name=%s\ninfo=%s\nkeys=%s\nrevision=1\n" % (row[3], row[4], row[5]))

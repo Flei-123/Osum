@@ -3,7 +3,7 @@
 Zweig `runde-gui-editor`, Arbeitsbaum `/root/ed-osum`.
 Abnahme: `bash tools/guieditor/run.sh` — **18 Zusagen, 0 gescheitert**.
 
-Justins Auftrag, wörtlich: der Editor soll *„ein moderner notepad++
+the Boss's Auftrag, wörtlich: der Editor soll *„ein moderner notepad++
 editor oder so"* werden.
 
 ---

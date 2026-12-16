@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import paint.canvas
+import fui.gpu
+import font.raster
+import fui.theme
+import fui.painter.ptbase
+import fui.painter.ptstate
+
+#[no_gc]
+fn mit_alpha(col: u32) -> u32 {
+    if (col >> 24) & 255 as u32 == 0 as u32 {
+        return theme.opaque(col)
+    }
+    return col
+}
+
+// The whole canvas cleared to `col` -- in memory, or on the GPU when the
+// canvas is backed by one (lib/fui/gpu.fi; canvas_clear itself cannot
+// reach the GPU). A program that clears its canvas before a picture calls
+// this instead of canvas.canvas_clear.
+fn painter_clear(z: *mut ptbase.Painter, col: u32) {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let g: *mut gpu.Gpu = gpu.gpu_of(cv)
+    if g as u64 != 0 {
+        gpu.gpu_clear(g, col)
+        return
+    }
+    canvas.canvas_clear(cv, col)
+}
+
+// A finished raster (its window at (ox, oy)) filled with `col` -- into
+// memory, or on the GPU as a mask (lib/fui/gpu.fi). For a caller outside
+// this file that rasters a shape of its own (lib/fui/transform.fi).
+fn painter_fill_raster(z: *mut ptbase.Painter, ra: *mut raster.Raster, ox: usize,
+    oy: usize, col: u32) {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let g: *mut gpu.Gpu = gpu.gpu_of(cv)
+    if g as u64 != 0 {
+        gpu.gpu_fill_raster(g, ra, ox, oy, col)
+        return
+    }
+    canvas.canvas_fill_raster(cv, ra, ox, oy, col)
+}
+
+fn surface(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, col: u32) {
+    if (*z).ok == 0 || w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let g: *mut gpu.Gpu = gpu.gpu_of(ptstate.painter_canvas(z))
+    if g as u64 != 0 {
+        gpu.gpu_rect(g, x, y, x + w, y + h, mit_alpha(col))
+        return
+    }
+    canvas.canvas_fill_rect(ptstate.painter_canvas(z), x, y, x + w, y + h,
+        mit_alpha(col))
+}
+
+// A line. Horizontal or vertical -- a slanted line is only needed by a
+// user interface for icons, and those have their own path. `st` is the
+// stroke width.
+fn border_col(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, st: f64,
+    col: u32) {
+    if w >= h {
+        surface(z, x, y, w, st, col)
+    } else {
+        surface(z, x, y, st, h, col)
+    }
+}
+
+// The factor for the quarter circle out of a cubic.
+
+#[no_gc]
+fn K() -> f64 { return 0.5522847498307933 }
+
+// Write the outline of a round rectangle into the rasteriser.
+// `r` is clamped to half the shorter side -- a radius bigger than the
+// rectangle is not a shape but a mistake, and in `u64` the subtraction
+// below would be exactly the overflow the Boss's start menu in OrientOS
+// died of (kernel/user/wlib.fi, round ECHTHARDWARE-1). Here everything
+// is f64, but the clamp stands all the same.
+
+#[no_gc]
+fn path_round(ra: *mut raster.Raster, x: f64, y: f64, w: f64, h: f64,
+    r0: f64) {
+    var r: f64 = r0
+    var m: f64 = w
+    if h < m {
+        m = h
+    }
+    if r > m / 2.0 {
+        r = m / 2.0
+    }
+    if r < 0.0 {
+        r = 0.0
+    }
+    let x1: f64 = x + w
+    let y1: f64 = y + h
+    let k: f64 = r * K()
+    if r <= 0.0 {
+        // A square rectangle is the same path with four lines -- that
+        // way `shape_classic` (radius 0) is pixel-identical with what
+        // `surface` paints, and not a second lot of drawing code.
+        raster.raster_line(ra, x, y, x1, y)
+        raster.raster_line(ra, x1, y, x1, y1)
+        raster.raster_line(ra, x1, y1, x, y1)
+        raster.raster_line(ra, x, y1, x, y)
+        return
+    }
+    // top, clockwise
+    raster.raster_line(ra, x + r, y, x1 - r, y)
+    raster.raster_cubic(ra, x1 - r, y, x1 - r + k, y, x1, y + r - k,
+        x1, y + r)
+    raster.raster_line(ra, x1, y + r, x1, y1 - r)
+    raster.raster_cubic(ra, x1, y1 - r, x1, y1 - r + k, x1 - r + k, y1,
+        x1 - r, y1)
+    raster.raster_line(ra, x1 - r, y1, x + r, y1)
+    raster.raster_cubic(ra, x + r, y1, x + r - k, y1, x, y1 - r + k,
+        x, y1 - r)
+    raster.raster_line(ra, x, y1 - r, x, y + r)
+    raster.raster_cubic(ra, x, y + r, x, y + r - k, x + r - k, y,
+        x + r, y)
+}
+
+// THE CLIP CULLS (fUi tempo, stage 1, 24.09.2026). A picture that is
+// painted again only where it changed paints under a clip (a band, a
+// row, the input line) -- and every shape of the page used to be
+// rasterised whole all the same, to have most of its pixels thrown away
+// by the clip one by one. Now a window is cut to the ROWS of the clip:
+// `ay`/`by` (a window's first row, whole, and its end) are narrowed to
+// the clip's rows, and false comes back when nothing of [x0, x1) x the
+// rows is inside it.
+//
+// ONLY ROWS ARE CUT, and that is the point of it: the rasteriser cuts an
+// edge in y without shortening it (lib/font/raster.fi, `accumulate`: x
+// follows along), so a row inside the window gets the same coverage
+// whether the rows above it were in the window or not. In x it clamps --
+// the piece of an edge left of the window is folded onto the window's
+// border, which is exact for the running sum but not for the columns next
+// to the border. So columns stay as they were; a shape wholly left or
+// right of the clip is dropped, never cut.
+
+#[no_gc]
+fn clip_rows(cv: *mut canvas.Canvas, x0: f64, x1: f64, ay: *mut f64,
+    by: *mut f64) -> bool {
+    if x1 <= canvas.clip_x0(cv) || x0 >= canvas.clip_x1(cv) {
+        return false
+    }
+    let ky0: f64 = ptstate.floor_px(canvas.clip_y0(cv))
+    let ky1: f64 = canvas.clip_y1(cv)
+    if *ay < ky0 {
+        *ay = ky0
+    }
+    if *by > ky1 {
+        // up to the clip's last row, whole: a clip edge in the middle of
+        // a row still lets part of that row through (canvas.clip_factor)
+        var e: f64 = ptstate.floor_px(ky1)
+        if e < ky1 {
+            e = e + 1.0
+        }
+        if *by > e {
+            *by = e
+        }
+    }
+    return *by > *ay
+}
+
+// Open the raster window for a rectangle. Gives false when there is
+// nothing to do.
+
+#[no_gc]
+fn raster_window(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64,
+    clearance: f64, wx: *mut f64, wy: *mut f64) -> bool {
+    return raster_window_at(z, x, y, w, h, clearance, wx, wy, true)
+}
+
+// ... and with the choice whether the window is cut to the rows of the
+// clip (`cut`): a coverage that is to be KEPT (lib/fui/fcache.fi) needs
+// all of its rows.
+
+#[no_gc]
+fn raster_window_at(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64,
+    clearance: f64, wx: *mut f64, wy: *mut f64, cut: bool) -> bool {
+    return raster_window_xc(z, x, y, w, h, clearance, wx, wy, cut, 1.0e30, 0.0 - 1.0e30)
+}
+
+// ... and with leave to cut the window in x as well (r456). A caller whose shape has NO slanted or curved edge between `xlo` and
+// `xhi` (a round rectangle between its corners: only horizontal edges there, and a horizontal edge adds no coverage) says so.
+// The border of the window may then move to the clip (2 px of air) inside [xlo, xhi]: an edge wholly left of the border is folded
+// onto column 0 exactly, and none crosses it, so every column of the clip gets the octets it got with the wide window.
+// `xlo > xhi` = no leave (the default).
+
+#[no_gc]
+fn raster_window_xc(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64,
+    clearance: f64, wx: *mut f64, wy: *mut f64, cut: bool, xlo: f64, xhi: f64) -> bool {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let cw: f64 = canvas.canvas_width(cv) as f64
+    let ch: f64 = canvas.canvas_height(cv) as f64
+    // THE ORIGIN SITS ON A WHOLE PIXEL.
+    //
+    // the Boss, 12.09.2026: adding letter spacing moved the "N" of a
+    // badge one pixel left, and the wave 3 pixel check caught it. The
+    // cause was NOT the spacing -- it was here.
+    //
+    // `canvas_fill_raster` writes the coverage back at
+    // `wx as usize, wy as usize`, so it TRUNCATES the origin. The
+    // rasteriser meanwhile subtracts the true, fractional origin. The
+    // difference between the two is a subpixel shift, and it depends on
+    // the FRACTION of the origin. As long as every caller happened to
+    // hand in the same fraction, everything lined up. The wider window
+    // the text needs for an outline pushed the origin below zero, the
+    // clamp made it exactly 0.0, the fraction changed -- and the glyph
+    // moved.
+    //
+    // Flooring the origin makes the fraction always zero, so the
+    // rasteriser and the write-back agree by construction. This is the
+    // same class of bug as the baseline being rounded to a whole pixel
+    // (see `text_baseline_mid`), and it gets the same answer.
+    var ax: f64 = ptstate.floor_px(ptstate.clamp(x - clearance, 0.0, cw))
+    var ay: f64 = ptstate.floor_px(ptstate.clamp(y - clearance, 0.0, ch))
+    var bx: f64 = ptstate.clamp(x + w + clearance, 0.0, cw)
+    var by: f64 = ptstate.clamp(y + h + clearance, 0.0, ch)
+    if cut && !clip_rows(cv, x - clearance, x + w + clearance, &ay, &by) {
+        return false
+    }
+    if cut && xlo <= xhi {
+        let cl: f64 = ptstate.floor_px(canvas.clip_x0(cv)) - 2.0
+        if cl > ax && cl >= xlo {
+            ax = cl
+        }
+        let cr: f64 = ptstate.floor_px(canvas.clip_x1(cv)) + 3.0
+        if cr < bx && cr <= xhi {
+            bx = cr
+        }
+    }
+    if bx <= ax || by <= ay {
+        return false
+    }
+    // One extra column/row for the antialiased edge -- but a shape that spans
+    // the WHOLE canvas has no pixel beyond it: it gets the canvas size, and
+    // is painted. (Before 03.10.2026 `rw` was one too many there and a round
+    // rectangle as wide as the canvas -- a full-width list row -- was not
+    // painted at all.)
+    var rw: usize = (bx - ax) as usize + 1
+    var rh: usize = (by - ay) as usize + 1
+    if rw > (*z).w && (bx - ax) as usize <= (*z).w {
+        rw = (*z).w
+    }
+    if rh > (*z).h && (by - ay) as usize <= (*z).h {
+        rh = (*z).h
+    }
+    if rw > (*z).w || rh > (*z).h {
+        return false
+    }
+    *wx = ax
+    *wy = ay
+    return raster.raster_begin(&(*z).ra, ax, ay, rw, rh)
+}
+
+#[no_gc]
+fn path_round_ccw(ra: *mut raster.Raster, x: f64, y: f64, w: f64,
+    h: f64, r0: f64) {
+    var r: f64 = r0
+    var m: f64 = w
+    if h < m {
+        m = h
+    }
+    if r > m / 2.0 {
+        r = m / 2.0
+    }
+    if r < 0.0 {
+        r = 0.0
+    }
+    let x1: f64 = x + w
+    let y1: f64 = y + h
+    let k: f64 = r * K()
+    if r <= 0.0 {
+        raster.raster_line(ra, x, y, x, y1)
+        raster.raster_line(ra, x, y1, x1, y1)
+        raster.raster_line(ra, x1, y1, x1, y)
+        raster.raster_line(ra, x1, y, x, y)
+        return
+    }
+    // THE BUG THAT TESTER FOUND IN THE PICTURE (10.09.2026).
+    //
+    // These four curves were wrong, in a way that
+    // translates, runs and looks almost right:
+    //
+    //   * The FIRST curve ended on its own START
+    //     (P3 = (x+r, y) instead of (x, y+r)) -- a segment that leads
+    //     nowhere.
+    //   * In all four the control points were SHIFTED by one place, so that the
+    //     second control point lay on the end point. A Bezier with c2 == P3 is no
+    //     quarter-circle rounding any more, but falls off towards the chord.
+    //
+    // This became visible only at the focus ring, because there the OUTER and
+    // INNER path lie on top of each other: the inner path cut away too little at the
+    // top. Measured in the light picture, ring of the button "Focused",
+    // colour (0,96,223):
+    //
+    //     top edge     y=52..57  -> 6 rows thick
+    //     bottom edge  y=80..81  -> 2 rows thick
+    //     top right up to x=661, the sides only up to x=659
+    //
+    // The target everywhere is 2 (theme.Shape.focus_w at scale 1).
+    //
+    // THE RULE THAT APPLIES: with a quarter-circle Bezier c1 lies
+    // TANGENTIAL at the start point and c2 TANGENTIAL at the end point, each
+    // k = r * K() away. Whoever only copies the points and in doing so
+    // reverses the order gets exactly this error.
+    //
+    // Counter-clockwise, starting at the top left:
+    //     (x+r, y) -> (x, y+r) -> (x, y1-r) -> (x+r, y1)
+    //  -> (x1-r, y1) -> (x1, y1-r) -> (x1, y+r) -> (x1-r, y)
+    //
+    // top left: start horizontally, arrive vertically
+    raster.raster_cubic(ra, x + r, y, x + r - k, y, x, y + r - k,
+        x, y + r)
+    raster.raster_line(ra, x, y + r, x, y1 - r)
+    raster.raster_cubic(ra, x, y1 - r, x, y1 - r + k, x + r - k, y1,
+        x + r, y1)
+    raster.raster_line(ra, x + r, y1, x1 - r, y1)
+    raster.raster_cubic(ra, x1 - r, y1, x1 - r + k, y1, x1, y1 - r + k,
+        x1, y1 - r)
+    raster.raster_line(ra, x1, y1 - r, x1, y + r)
+    raster.raster_cubic(ra, x1, y + r, x1, y + r - k, x1 - r + k, y,
+        x1 - r, y)
+    raster.raster_line(ra, x1 - r, y, x + r, y)
+}

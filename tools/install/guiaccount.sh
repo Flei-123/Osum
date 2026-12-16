@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   BAU=<dir with osum.mb + root.img> [GUI_NAME=justin] [GUI_PW=abcd] bash tools/install/guiaccount.sh [outdir]
+#   BAU=<dir with osum.mb + root.img> [GUI_NAME=tester] [GUI_PW=abcd] bash tools/install/guiaccount.sh [outdir]
 #
 # Types the account into the installer window like a person, clicks Install, waits for the
 # end and reads /etc/passwd, /etc/shadow, /etc/group and /users from the OFS partition the
@@ -9,10 +9,11 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 export BOOT_KERNEL_COPY=1
 . tools/lib/qemu.sh
+. tools/install/fields.sh
 OUT=${1:-/tmp/guiaccount}
 mkdir -p "$OUT"
 BAU=${BAU:-}
-GUI_NAME=${GUI_NAME:-justin}
+GUI_NAME=${GUI_NAME:-tester}
 GUI_PW=${GUI_PW:-abcd}
 INSTALL_WAIT=${INSTALL_WAIT:-2400}
 pass=0; fail=0
@@ -52,11 +53,7 @@ last_button() {
     grep -aoE "installer: rect id=[0-9]+ kind=2 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | tail -1 \
         | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
 }
-nth_entry() {
-    grep -aoE "installer: rect id=[0-9]+ kind=4 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | sed -n "${1}p" \
-        | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
-}
-F1=$(nth_entry 1); F2=$(nth_entry 2); F3=$(nth_entry 3)
+F1=$(entry_centre $ENTRY_NAME); F2=$(entry_centre $ENTRY_PASSWORD); F3=$(entry_centre $ENTRY_REPEAT)
 click "$F1"; typed "$GUI_NAME"
 click "$F2"; typed "$GUI_PW"
 click "$F3"; typed "$GUI_PW"

@@ -119,6 +119,7 @@ blink:*:respawn:/bin/sleep 1
 kaputt:*:respawn:/bin/false
 sauber:*:respawn:/bin/true
 proto:*:once:/bin/echo protokoll-zeile:log=/var/log/proto.log
+words:*:once:/bin/echo word-one word-two word-three word-four word-five word-six:log=/var/log/proto.log
 fenster:grafik:respawn:/bin/sleep 60
 kons:konsole:respawn:/bin/sleep 60
 spaet:*:once:/bin/echo netz-ist-da:netz
@@ -217,7 +218,7 @@ has "$F" "osum: pid1 init" "der Kern startet init und nicht die Shell"
 is "und der Kern sagt es auch" "$(val "$F" 'init=[0-9]+')" "1"
 has "$F" "init: root=1" "init hat die Wurzel nachgeprueft und sie steht"
 has "$F" "init: target=konsole" "das Ziel kommt aus /etc/ziel"
-has "$F" "init: dienste=9" "init liest /etc/inittab und findet neun Dienste"
+has "$F" "init: dienste=10" "init liest /etc/inittab und findet zehn Dienste"
 hasnot "$F" "init: I am not process 1" "init IST der Prozess 1"
 
 echo "-- 3a. respawn: the service that comes back"
@@ -268,6 +269,7 @@ echo "-- 3g. die Protokolldatei"
 has "$F" "protokoll-zeile" "die Zeile des Dienstes 'proto' steht in /var/log/proto.log"
 n=$(grep -ac 'protokoll-zeile' "$F")
 is "und zwar GENAU EINMAL -- sie ging nicht auch auf die Konsole" "$n" "1"
+has "$F" "word-one word-two word-three word-four word-five word-six" "a command with 7 words reaches the program complete (limit was 4)"
 
 echo "-- 3h. svc: the table and the manual action"
 has "$F" "SERVICE          STATE     PID  STARTS  ERRORS  UPTIME    TARGET" \
@@ -397,7 +399,7 @@ if build_progs 1; then
     rc=$(run_case stufe1 "$TMPD/d1.img" "osum $BASE script=sh /t/kurz.sh" 300 -no-reboot)
     S="$TMPD/stufe1.txt"
     is "die Programme von firnc1 fahren dieselbe Maschine herunter" "$rc" "0"
-    has "$S" "init: dienste=9" "und ihr init liest dieselbe Tafel"
+    has "$S" "init: dienste=10" "und ihr init liest dieselbe Tafel"
     is "und schaltet denselben Dienst ab" "$(sp "$S" kaputt 2 tail)" "failed"
 else
     bad "firnc1 does not build the programs"

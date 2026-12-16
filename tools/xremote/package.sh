@@ -21,7 +21,7 @@ trap 'rm -rf "$T"' EXIT
 stage() {
     local dir=$1
     mkdir -p "$dir/bau"
-    cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/rezept pakete/xremote/start "$dir/"
+    cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept pakete/xremote/start "$dir/"
     cp "$HOSTBIN" "$dir/bau/freeviewer-host"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremoted"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremote" kernel/user/xrcli.fi

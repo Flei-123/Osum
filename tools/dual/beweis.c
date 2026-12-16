@@ -1,13 +1,10 @@
-// beweis.c -- eine winzige UEFI-Anwendung, die NUR eines tut: sie
-// schreibt einen unverwechselbaren Satz auf die serielle Leitung (COM1,
-// 0x3F8) und auf den Schirm, und bleibt dann stehen.
+// beweis.c -- tiny UEFI proof application: writes one unmistakable line
+// to COM1 (0x3F8) and the screen, then halts.
 //
-// WOFUER. Der Kettenstart (`efi_chainload`) laesst sich nur dann wirklich
-// belegen, wenn die Datei, auf die gekettet wird, sich SELBST zu erkennen
-// gibt. Eine zweite Kopie von limine tut das nicht -- sie sucht dieselbe
-// Konfiguration wie die erste und ist von ihr nicht zu unterscheiden.
-// Diese Datei steht an der Stelle, an der auf einem echten Rechner
-// \EFI\Microsoft\Boot\bootmgfw.efi liegt.
+// WHY. A chainload can only be proven if the target identifies itself;
+// a second copy of the boot manager would read the same config and be
+// indistinguishable. This file sits where a real machine has
+// \EFI\Microsoft\Boot\bootmgfw.efi.
 
 typedef unsigned short u16;
 typedef unsigned long long u64;

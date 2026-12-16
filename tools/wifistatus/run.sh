@@ -18,7 +18,7 @@ check() {
     local nogw noinet get
     nogw=$(sed -n 's/^const H_NOGW: u64 = \([0-9]*\)$/\1/p' "$HEALTH")
     noinet=$(sed -n 's/^const H_NOINET: u64 = \([0-9]*\)$/\1/p' "$HEALTH")
-    get=$(sed -n 's/^const NG_HEALTH: u64 = \([0-9]*\)$/\1/p' kernel/sys/sys.fi)
+    get=$(sed -n 's/^const NG_HEALTH: u64 = \([0-9]*\)$/\1/p' <(bash tools/structure/srcview.sh kernel/sys/sys.fi))
     grep -q "^const NG_HEALTH: u64 = $get$" "$f" || n=$((n+1))
     grep -q "^const HEALTH_NO_GATEWAY: u64 = $nogw$" "$f" || n=$((n+1))
     grep -q "^const HEALTH_NO_INTERNET: u64 = $noinet$" "$f" || n=$((n+1))

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-2.0-only -->
-# Runde STICK — die zwei Dinge, die noch zwischen Justin und dem USB-Anschluss standen
+# Runde STICK — die zwei Dinge, die noch zwischen the Boss und dem USB-Anschluss standen
 
 Arbeitsbäume `/root/osum-stick` (Zweig `stick`, von `main` `e59c3b2`) und
 `/root/osum-schirm` (Zweig `schirm`). Gemessen am 03.09.2026 auf dem
@@ -460,7 +460,7 @@ Befehls ist auf dem Stick entstanden.**
   — zu Recht.** Der Kern hängt mit `vfs` die FAT-Partition der zweiten
   ATA-Platte beim Start schon selbst unter `/mnt` ein
   (`kernel/kmain.fi`), und ein zweiter Eintrag auf demselben Ort wird
-  abgewiesen. Für Justin heißt das: **eine FAT-Platte oder ein zweiter
+  abgewiesen. Für the Boss heißt das: **eine FAT-Platte oder ein zweiter
   Stick ist beim Start einfach da.**
 
 ---

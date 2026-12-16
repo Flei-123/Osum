@@ -29,6 +29,9 @@ run() { # run <name> <extra kernel words>
     grep -a "FEHLGESCHLAGEN\|NICHT DA" "$TMPD/$name.log" | head -3
     if [ -n "${KEEP:-}" ]; then mkdir -p "$KEEP/$name"; cp "$TMPD/$name"/*.ppm "$TMPD/$name"/serial.txt "$TMPD/$name.log" "$KEEP/$name"/ 2>/dev/null; fi
 }
+echo "== CSS cursor keyword map (Certus backend, kernel/user/uikit/uishape.fi) =="
+python3 -I tools/cursor/cssmap_check.py
+css_rc=$?
 echo "== shapes on =="
 run fix
 python3 tools/cursor/check.py "$TMPD/fix" "$TMPD/fix.log" "$TMPD/fix/serial.txt" "$SCALE" | tee "$TMPD/fix.txt"
@@ -40,4 +43,4 @@ f2=$(grep -c '^  FAIL' "$TMPD/old.txt")
 echo "== result =="
 [ "$f1" -eq 0 ] && [ "$o1" -ge 10 ] && echo "  OK    all $o1 checks pass with the shapes" || echo "  FAIL  $f1 checks failed with the shapes ($o1 ok)"
 [ "$f2" -ge 4 ] && echo "  OK    without the shapes $f2 checks fail: they measure something" || echo "  FAIL  without the shapes only $f2 checks fail"
-[ "$f1" -eq 0 ] && [ "$o1" -ge 10 ] && [ "$f2" -ge 4 ]
+[ "$css_rc" -eq 0 ] && [ "$f1" -eq 0 ] && [ "$o1" -ge 10 ] && [ "$f2" -ge 4 ]

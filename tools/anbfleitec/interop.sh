@@ -5,7 +5,7 @@
 #
 # run.sh uses a MOCK IdP to force cases a real server never produces. This
 # run is the other half: the guest talks to the real code of fleitec-id
-# (node, --fake: justin / test-password-1, nothing real), through a TLS 1.3
+# (node, --fake: tester / test-password-1, nothing real), through a TLS 1.3
 # terminator (tools/anbfleitec/proxy.py), because the guest only speaks HTTPS.
 # The "person at the other device" is tools/anbfleitec/approve.py (login +
 # CSRF + confirm/deny, like a browser).
@@ -127,7 +127,7 @@ abbild() { # <target>
     bash tools/mkfsfi/mkfs.sh build "$1" 24576 \
         /bin/ /etc/ /etc/ssl/ /etc/social/ /usr/ /usr/share/ /usr/share/locale/ \
         /usr/share/locale/en/ /usr/share/locale/de/ \
-        /users/ /users/justin/ /users/justin/config/ \
+        /users/ /users/tester/ /users/tester/config/ \
         "/bin/sh=$TMPD/s0/sh.elf" "/bin/ls=$TMPD/s0/ls.elf" \
         "/bin/cat=$TMPD/s0/cat.elf" "/bin/echo=$TMPD/s0/echo.elf" \
         "/bin/konto=$TMPD/konto.elf" ${SOC_PROG:+"$SOC_PROG"} \
@@ -328,7 +328,7 @@ is "wait: state" "$(kv "$TMPD/o_w.txt" state)" "ok"
 is "wait: sealed" "$(kv "$TMPD/o_w.txt" sealed)" "1"
 num "wait: polls" "$(kv "$TMPD/o_w.txt" polls)" ge 1
 KEN=$(kv "$TMPD/o_w.txt" identity)
-is "wait: display name" "$(kv "$TMPD/o_w.txt" display)" "justin"
+is "wait: display name" "$(kv "$TMPD/o_w.txt" display)" "tester"
 
 # ======================================================================
 echo "== 4. errors from the real broker =="

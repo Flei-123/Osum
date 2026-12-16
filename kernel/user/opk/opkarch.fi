@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import actcli
+import libc.regio
+import ulib
+import opk.opkbase
+import opk.opkfile
+
+static mut N_PACKAGE: [u8; 6] = "PAKET\0"
+
+// AB-003: a bundle with a root-owned SYSTEM file is one the IMAGE ships,
+// and the kernel gives its programs no app label (kernel/sched/origin.fi).
+// A package must never be able to claim that, so the name is not linked
+// into /apps -- whatever the package carries.
+static mut N_SYSTEM: [u8; 7] = "SYSTEM\0"
+
+const MODE_EXEC_BITS: u64 = 73
+
+const SHORT: u64 = 20
+
+fn current_set(n: u64) -> bool {
+    var b: [u8; 16] = [0 as u8; 16]
+    var v: u64 = n
+    var i: u64 = 8
+    while i > 0 {
+        i = i - 1
+        b[i as usize] = (48 + (v % 10)) as u8
+        v = v / 10
+    }
+    b[8 as usize] = 10 as u8
+    b[9 as usize] = 0 as u8
+    return opkfile.commit_fresh((&opkbase.P_CUR[0 as usize]) as u64, (&opkbase.P_AKT_OLD[0 as usize]) as u64,
+        (&b[0 as usize]) as u64, 9)
+}
+
+// ------------------------------------------------- THE TRIAL
+//     gen=00000007 vor=00000006 v=01 ok=0\n
+fn erp_build(b: u64, gen: u64, before: u64, v: u64, ok: u64) {
+    var muster: [u8; 37] = "gen=00000000 vor=00000000 v=00 ok=0\n\0"
+    var i: u64 = 0
+    while i < 36 {
+        regio.write8(b + i, muster[i as usize] as u64)
+        i = i + 1
+    }
+    erp_num(b, 4, 8, gen)
+    erp_num(b, 17, 8, before)
+    erp_num(b, 28, 2, v)
+    erp_num(b, 34, 1, ok)
+}
+
+fn erp_num(b: u64, off: u64, n: u64, v: u64) {
+    var rest: u64 = v
+    var i: u64 = n
+    while i > 0 {
+        i = i - 1
+        regio.write8(b + off + i, 48 + (rest % 10))
+        rest = rest / 10
+    }
+}
+
+fn erp_ziffern(b: u64, off: u64, n: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        let c: u64 = opkfile.g8(b + off + i)
+        if c < 48 || c > 57 {
+            return 0xFFFFFFFFFFFFFFFF
+        }
+        v = v * 10 + (c - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn erp_write(gen: u64, before: u64, v: u64, ok: u64) -> bool {
+    var b: [u8; 40] = [0 as u8; 40]
+    erp_build((&b[0 as usize]) as u64, gen, before, v, ok)
+    return opkfile.commit_fresh((&opkbase.P_TRIAL[0 as usize]) as u64, (&opkbase.P_ERP_OLD[0 as usize]) as u64,
+        (&b[0 as usize]) as u64, 36)
+}
+
+fn erp_read(gen: *mut u64, before: *mut u64, v: *mut u64, ok: *mut u64)
+    -> bool {
+    var b: [u8; 40] = [0 as u8; 40]
+    let n: u64 = opkfile.file_read(opkfile.trial_path(),
+        (&b[0 as usize]) as u64, 36)
+    if n != 36 {
+        return false
+    }
+    let p: u64 = (&b[0 as usize]) as u64
+    *gen = erp_ziffern(p, 4, 8)
+    *before = erp_ziffern(p, 17, 8)
+    *v = erp_ziffern(p, 28, 2)
+    *ok = erp_ziffern(p, 34, 1)
+    if *gen == 0xFFFFFFFFFFFFFFFF || *before == 0xFFFFFFFFFFFFFFFF {
+        return false
+    }
+    if *v == 0xFFFFFFFFFFFFFFFF || *ok == 0xFFFFFFFFFFFFFFFF {
+        return false
+    }
+    return true
+}
+
+fn gen_hoechste() -> u64 {
+    var ents: [u8; 4096] = [0 as u8; 4096]
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&opkbase.P_GENS[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    let n: u64 = ulib.sys(217, fd, (&ents[0 as usize]) as u64, 4096)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    var up: u64 = 0xFFFFFFFFFFFFFFFF
+    var at: u64 = 0
+    while at + 19 < n {
+        let rl: u64 = opkfile.g16((&ents[0 as usize]) as u64 + at + 16)
+        if rl == 0 {
+            at = n
+        } else {
+            let nm: u64 = (&ents[0 as usize]) as u64 + at + 19
+            if opkfile.g8(nm) >= 48 && opkfile.g8(nm) <= 57 {
+                let v: u64 = ulib.to_num(nm)
+                if up == 0xFFFFFFFFFFFFFFFF || v > up {
+                    up = v
+                }
+            }
+            at = at + rl
+        }
+    }
+    return up
+}
+
+fn plan_read(n: u64, out: u64) -> bool {
+    opkfile.gen_path((&opkbase.PATH[0 as usize]) as u64, n, (&opkbase.N_PLAN[0 as usize]) as u64)
+    let r: u64 = opkfile.file_read((&opkbase.PATH[0 as usize]) as u64, out, 8000)
+    if r == 0xFFFFFFFFFFFFFFFF {
+        regio.write8(out, 0)
+        return false
+    }
+    regio.write8(out + r, 0)
+    return true
+}
+
+fn plan_write(n: u64, plan: u64, reason: u64) -> bool {
+    opkfile.gen_path((&opkbase.PATH[0 as usize]) as u64, n, 0)
+    opkfile.mkdir((&opkbase.PATH[0 as usize]) as u64)
+    opkfile.gen_path((&opkbase.PATH[0 as usize]) as u64, n, (&opkbase.N_PLAN[0 as usize]) as u64)
+    if !opkfile.file_write((&opkbase.PATH[0 as usize]) as u64, plan, opkfile.len(plan)) {
+        return false
+    }
+    opkfile.gen_path((&opkbase.PATH[0 as usize]) as u64, n, (&opkbase.N_REASON_NEW[0 as usize]) as u64)
+    var z: [u8; 128] = [0 as u8; 128]
+    ulib.strncpy((&z[0 as usize]) as u64, reason, 120)
+    var nl: [u8; 2] = "\n\0"
+    ulib.strcat((&z[0 as usize]) as u64, (&nl[0 as usize]) as u64)
+    return opkfile.file_write((&opkbase.PATH[0 as usize]) as u64,
+        (&z[0 as usize]) as u64, opkfile.len((&z[0 as usize]) as u64))
+}
+
+// ------------------------------------------------------------- Store
+
+fn store_path(out: u64, hex: u64, file: u64) {
+    ulib.strcpy(out, (&opkbase.P_STORE[0 as usize]) as u64)
+    opkfile.slash(out)
+    var k: [u8; 32] = [0 as u8; 32]
+    ulib.strncpy((&k[0 as usize]) as u64, hex, SHORT + 1)
+    ulib.strcat(out, (&k[0 as usize]) as u64)
+    if file != 0 {
+        opkfile.slash(out)
+        ulib.strcat(out, file)
+    }
+}
+
+fn store_member(out: u64, hex: u64) {
+    store_path(out, hex, (&opkbase.N_PACKAGE_NEW[0 as usize]) as u64)
+    if !opkfile.da(out) {
+        store_path(out, hex, (&N_PACKAGE[0 as usize]) as u64)
+    }
+}
+
+fn entry_mode(modus: u64, name: u64) -> u64 {
+    var s_bin: [u8; 5] = "bin/\0"
+    var s_mid: [u8; 6] = "/bin/\0"
+    if ulib.strneq(name, (&s_bin[0 as usize]) as u64, 4) || ulib.find(name, (&s_mid[0 as usize]) as u64) != ulib.EOF {
+        return modus | MODE_EXEC_BITS
+    }
+    return modus
+}
+
+fn archive_unpack(data: u64, dlen: u64, target: u64) -> bool {
+    var i: u64 = 0
+    while i < dlen {
+        if i + 5 > dlen {
+            return false
+        }
+        let typ: u64 = opkfile.g8(data + i)
+        let modus: u64 = opkfile.g16(data + i + 1)
+        let nl: u64 = opkfile.g16(data + i + 3)
+        i = i + 5
+        if i + nl + 8 > dlen {
+            return false
+        }
+        var nm: [u8; 128] = [0 as u8; 128]
+        var k: u64 = 0
+        while k < nl && k < 127 {
+            nm[k as usize] = opkfile.g8(data + i + k) as u8
+            k = k + 1
+        }
+        nm[k as usize] = 0 as u8
+        i = i + nl
+        let il: u64 = opkfile.g64(data + i)
+        i = i + 8
+        if i + il > dlen {
+            return false
+        }
+        ulib.strcpy((&opkbase.PATH2[0 as usize]) as u64, target)
+        opkfile.slash((&opkbase.PATH2[0 as usize]) as u64)
+        ulib.strcat((&opkbase.PATH2[0 as usize]) as u64, (&nm[0 as usize]) as u64)
+        if typ == 100 {
+            opkfile.mkdir((&opkbase.PATH2[0 as usize]) as u64)
+        } else {
+            if !opkfile.file_write((&opkbase.PATH2[0 as usize]) as u64, data + i, il) {
+                return false
+            }
+            ulib.sys(90, (&opkbase.PATH2[0 as usize]) as u64, entry_mode(modus, (&nm[0 as usize]) as u64), 0)
+        }
+        i = i + il
+    }
+    return true
+}
+
+// ------------------------------------------------------- die Sicht
+fn verweisen(source: u64, target: u64) -> u64 {
+    var ents: [u8; 2048] = [0 as u8; 2048]
+    var gemacht: u64 = 0
+    opkfile.mkdir(target)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, source, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = ulib.sys(217, fd, (&ents[0 as usize]) as u64, 2048)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 {
+        return 0
+    }
+    var at: u64 = 0
+    while at + 19 < n {
+        let rl: u64 = opkfile.g16((&ents[0 as usize]) as u64 + at + 16)
+        if rl == 0 {
+            at = n
+        } else {
+            let nm: u64 = (&ents[0 as usize]) as u64 + at + 19
+            var punkt: [u8; 2] = ".\0"
+            var punkt2: [u8; 3] = "..\0"
+            if !ulib.streq(nm, (&punkt[0 as usize]) as u64)
+                && !ulib.streq(nm, (&punkt2[0 as usize]) as u64)
+                && !ulib.streq(nm, (&N_PACKAGE[0 as usize]) as u64)
+                && !ulib.streq(nm, (&opkbase.N_PACKAGE_NEW[0 as usize]) as u64)
+                && !ulib.streq(nm, (&N_SYSTEM[0 as usize]) as u64) {
+                var q: [u8; 256] = [0 as u8; 256]
+                var z: [u8; 256] = [0 as u8; 256]
+                ulib.strcpy((&q[0 as usize]) as u64, source)
+                opkfile.slash((&q[0 as usize]) as u64)
+                ulib.strcat((&q[0 as usize]) as u64, nm)
+                ulib.strcpy((&z[0 as usize]) as u64, target)
+                opkfile.slash((&z[0 as usize]) as u64)
+                ulib.strcat((&z[0 as usize]) as u64, nm)
+                if ulib.is_dir((&q[0 as usize]) as u64) {
+                    gemacht = gemacht + verweisen((&q[0 as usize]) as u64,
+                        (&z[0 as usize]) as u64)
+                } else {
+                    let r: u64 = ulib.sys(ulib.SYS_LINK,
+                        (&q[0 as usize]) as u64, (&z[0 as usize]) as u64, 0)
+                    if !ulib.bad(r) {
+                        gemacht = gemacht + 1
+                    }
+                }
+            }
+            at = at + rl
+        }
+    }
+    return gemacht
+}
+
+fn bundle_is_image(bundle: u64) -> bool {
+    var marker: [u8; 256] = [0 as u8; 256]
+    ulib.strcpy((&marker[0 as usize]) as u64, bundle)
+    opkfile.slash((&marker[0 as usize]) as u64)
+    ulib.strcat((&marker[0 as usize]) as u64, (&N_SYSTEM[0 as usize]) as u64)
+    return opkfile.da((&marker[0 as usize]) as u64)
+}
+
+fn name_is_bundle(nm: u64) -> bool {
+    let n: u64 = opkfile.len(nm)
+    if n < 5 {
+        return false
+    }
+    return ulib.streq(nm + n - 4, (&opkbase.N_OSP[0 as usize]) as u64)
+}
+
+fn apps_clear() {
+    var ents: [u8; 2048] = [0 as u8; 2048]
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&opkbase.P_APPS[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = ulib.sys(217, fd, (&ents[0 as usize]) as u64, 2048)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 {
+        return
+    }
+    var at: u64 = 0
+    while at + 19 < n {
+        let rl: u64 = opkfile.g16((&ents[0 as usize]) as u64 + at + 16)
+        if rl == 0 {
+            at = n
+        } else {
+            let nm: u64 = (&ents[0 as usize]) as u64 + at + 19
+            if name_is_bundle(nm) {
+                var path: [u8; 256] = [0 as u8; 256]
+                ulib.strcpy((&path[0 as usize]) as u64, (&opkbase.P_APPS[0 as usize]) as u64)
+                opkfile.slash((&path[0 as usize]) as u64)
+                ulib.strcat((&path[0 as usize]) as u64, nm)
+                if !bundle_is_image((&path[0 as usize]) as u64) {
+                    opkfile.remove((&path[0 as usize]) as u64)
+                }
+            }
+            at = at + rl
+        }
+    }
+}
+
+fn name_superseded(nm: u64) -> bool {
+    var old: [u8; 5] = "edit\0"
+    return ulib.streq(nm, (&old[0 as usize]) as u64)
+}
+
+// ROUND ACTION-BUS-4 (AB-018): /apps is new -- tell the broker, so an
+// installed app is callable at once and a removed one is gone, without a
+// restart. No broker (an image without one, a test guest): nothing to do.
+fn bus_reload() {
+    if !actcli.open() {
+        return
+    }
+    var v: [u8; 7] = "reload\0"
+    actcli.req((&v[0 as usize]) as u64)
+    let rc: u64 = actcli.send(300)
+    var s1: [u8; 30] = "opk: bus catalogue reload rc=\0"
+    ulib.say((&s1[0 as usize]) as u64)
+    ulib.sayu(rc)
+    ulib.nl()
+}

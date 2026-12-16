@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.fb
+import lib.kstate.ksgfx
+import lib.kstate
+import drv.gpu.vmsvga.vmsvga
+import gfx.vmode.vmodebase
+import gfx.vmode.vmodeboot
+import gfx.vmode.vmodecand
+import gfx.vmode.vmodeedid
+import gfx.vmode.vmodelut
+
+const S_UNMAPPABLE: u64 = 0x0E8
+
+const NIGHT_G_DROP: u64 = 35
+
+const NIGHT_B_DROP: u64 = 70
+
+const NIGHT_MAX: u64 = 100
+
+fn probe_vmsvga(state: u64) -> u64 {
+    vmodecand.s(state, vmodebase.S_LFB, vmsvga.fb_phys(state))
+    vmodecand.s(state, vmodebase.S_VRAM, vmsvga.vram_bytes(state))
+    vmodecand.s(state, vmodebase.S_MMIO, 0)
+    vmodecand.s(state, vmodebase.S_DEPTHS, 1 << 32)
+    vmodecand.s(state, vmodebase.S_EDID, 0)
+    vmodecand.s(state, vmodebase.S_NATW, 0)
+    vmodecand.s(state, vmodebase.S_NATH, 0)
+    vmodecand.s(state, vmodebase.S_EDIDWHY, 1)
+    let lauf: u64 = fb.longest_run(state)
+    let offset: u64 = vmodecand.g(state, vmodebase.S_LFB) & (fb.huge_size() - 1)
+    var limit: u64 = 0
+    if lauf * fb.huge_size() > offset {
+        limit = lauf * fb.huge_size() - offset
+    }
+    vmodecand.s(state, vmodebase.S_MAPLIMIT, limit)
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < vmodecand.cand_count() && n < vmodebase.MAX_MODES {
+        let c: u64 = vmodecand.cand(i)
+        let w: u64 = (c >> 16) & 0xFFFF
+        let h: u64 = c & 0xFFFF
+        vmodecand.s(state, vmodebase.S_PROBED, vmodecand.g(state, vmodebase.S_PROBED) + 1)
+        var reason: u64 = 0
+        var ok: bool = true
+        if w < 640 || h < 480 || !vmsvga.size_ok(state, w, h) {
+            vmodecand.s(state, vmodebase.S_REFUSED, vmodecand.g(state, vmodebase.S_REFUSED) + 1)
+            reason = 1
+            ok = false
+        }
+        if ok {
+            if limit == 0 || w * h * 4 > limit {
+                vmodecand.s(state, S_UNMAPPABLE, vmodecand.g(state, S_UNMAPPABLE) + 1)
+                reason = 3
+                ok = false
+            }
+        }
+        if ok {
+            kstate.set(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + n * 8, (w << 32) | (h << 16) | 32)
+            n = n + 1
+        }
+        kstate.set8(state + ksgfx.DISP_OFF + vmodebase.WHY_OFF + i, reason as u8)
+        i = i + 1
+    }
+    vmodecand.s(state, vmodebase.S_COUNT, n)
+    let cur: u64 = vmodecand.find_mode(state, fb.panel_w(state), fb.panel_h(state), 32)
+    if cur < vmodebase.MAX_MODES {
+        vmodecand.s(state, vmodebase.S_CUR, cur + 1)
+    } else {
+        vmodecand.s(state, vmodebase.S_CUR, 0)
+    }
+    vmodecand.s(state, vmodebase.S_READY, 1)
+    build_lut(state)
+    return n
+}
+
+fn probe(state: u64) -> u64 {
+    vmodecand.s(state, vmodebase.S_READY, 0)
+    vmodecand.s(state, vmodebase.S_COUNT, 0)
+    vmodecand.s(state, vmodebase.S_REFUSED, 0)
+    vmodecand.s(state, vmodebase.S_TOOBIG, 0)
+    vmodecand.s(state, S_UNMAPPABLE, 0)
+    vmodecand.s(state, vmodebase.S_PROBED, 0)
+    vmodecand.s(state, vmodebase.S_BRIGHT, 100)
+    vmodecand.s(state, vmodebase.S_CONTRAST, 100)
+    vmodecand.s(state, vmodebase.S_GAMMA, 100)
+    if vmsvga.is_ready(state) {
+        return probe_vmsvga(state)
+    }
+    if !vmodecand.find_card(state) {
+        return 0
+    }
+    if !vmodecand.vbe_present() {
+        return 0
+    }
+
+    let a_x: u64 = vmodecand.vbe_read(vmodebase.VBE_XRES)
+    let a_y: u64 = vmodecand.vbe_read(vmodebase.VBE_YRES)
+    let a_b: u64 = vmodecand.vbe_read(vmodebase.VBE_BPP)
+    let a_e: u64 = vmodecand.vbe_read(vmodebase.VBE_ENABLE)
+
+    let k64: u64 = vmodecand.vbe_read(vmodebase.VBE_VRAM64K)
+    var vm: u64 = k64 * 65536
+    vmodecand.s(state, vmodebase.S_VRAM, vm)
+    vmodecand.s(state, vmodebase.S_DEPTHS, vmodeedid.probe_depths())
+
+    vmodeedid.edid_probe(state)
+
+    let lauf: u64 = fb.longest_run(state)
+    let offset: u64 = vmodecand.g(state, vmodebase.S_LFB) & (fb.huge_size() - 1)
+    var limit: u64 = 0
+    if lauf * fb.huge_size() > offset {
+        limit = lauf * fb.huge_size() - offset
+    }
+    vmodecand.s(state, vmodebase.S_MAPLIMIT, limit)
+
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < vmodecand.cand_count() && n < vmodebase.MAX_MODES {
+        let c: u64 = vmodecand.cand(i)
+        let w: u64 = (c >> 16) & 0xFFFF
+        let h: u64 = c & 0xFFFF
+        vmodecand.s(state, vmodebase.S_PROBED, vmodecand.g(state, vmodebase.S_PROBED) + 1)
+        var ok: bool = true
+        if !vmodecand.accepts(vmodebase.VBE_XRES, 640, w) {
+            ok = false
+        }
+        if ok {
+            if !vmodecand.accepts(vmodebase.VBE_YRES, 480, h) {
+                ok = false
+            }
+        }
+        var reason: u64 = 0
+        if !ok {
+            vmodecand.s(state, vmodebase.S_REFUSED, vmodecand.g(state, vmodebase.S_REFUSED) + 1)
+            reason = 1
+        } else {
+            let n_bytes: u64 = w * h * 4
+            if vm != 0 && n_bytes > vm {
+                vmodecand.s(state, vmodebase.S_TOOBIG, vmodecand.g(state, vmodebase.S_TOOBIG) + 1)
+                reason = 2
+                ok = false
+            }
+        }
+        if ok {
+            if limit == 0 || w * h * 4 > limit {
+                vmodecand.s(state, S_UNMAPPABLE, vmodecand.g(state, S_UNMAPPABLE) + 1)
+                reason = 3
+                ok = false
+            }
+        }
+        if ok {
+            kstate.set(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + n * 8,
+                (w << 32) | (h << 16) | 32)
+            n = n + 1
+        }
+        kstate.set8(state + ksgfx.DISP_OFF + vmodebase.WHY_OFF + i, reason as u8)
+        i = i + 1
+    }
+    vmodecand.s(state, vmodebase.S_COUNT, n)
+
+    vmodeboot.again_to(state, a_x, a_y, a_b, a_e)
+
+    let cur: u64 = vmodecand.find_mode(state, fb.panel_w(state), fb.panel_h(state), 32)
+    if cur < vmodebase.MAX_MODES {
+        vmodecand.s(state, vmodebase.S_CUR, cur + 1)
+    } else {
+        vmodecand.s(state, vmodebase.S_CUR, 0)
+    }
+    vmodecand.s(state, vmodebase.S_READY, 1)
+    build_lut(state)
+    return n
+}
+
+fn set_picture(state: u64, bright: u64, contrast_val: u64, gam: u64) -> bool {
+    if bright > 200 || contrast_val > 200 {
+        return false
+    }
+    if gam < 30 || gam > 300 {
+        return false
+    }
+    vmodecand.s(state, vmodebase.S_BRIGHT, bright)
+    vmodecand.s(state, vmodebase.S_CONTRAST, contrast_val)
+    vmodecand.s(state, vmodebase.S_GAMMA, gam)
+    build_lut(state)
+    return true
+}
+
+fn set_night(state: u64, strength: u64) -> bool {
+    if strength > NIGHT_MAX {
+        return false
+    }
+    vmodecand.s(state, vmodebase.S_NIGHT, strength)
+    build_lut(state)
+    return true
+}
+
+fn build_lut(state: u64) {
+    let tab: u64 = vmodelut.lut_addr(state)
+    var br: u64 = vmodecand.g(state, vmodebase.S_BRIGHT)
+    var ct: u64 = vmodecand.g(state, vmodebase.S_CONTRAST)
+    var gm: u64 = vmodecand.g(state, vmodebase.S_GAMMA)
+    if br == 0 && ct == 0 && gm == 0 {
+        br = 100
+        ct = 100
+        gm = 100
+    }
+    let nt: u64 = vmodecand.g(state, vmodebase.S_NIGHT)
+    let gain_g: u64 = 100 - nt * NIGHT_G_DROP / 100
+    let gain_b: u64 = 100 - nt * NIGHT_B_DROP / 100
+    var i: u64 = 0
+    while i < 256 {
+        var v: u64 = 0
+        if i >= 128 {
+            v = 128 + (i - 128) * ct / 100
+        } else {
+            let d: u64 = (128 - i) * ct / 100
+            if d < 128 {
+                v = 128 - d
+            }
+        }
+        v = vmodelut.clamp255(v)
+        v = vmodelut.clamp255(v * br / 100)
+        let e: u64 = vmodelut.clamp255(vmodelut.ipow_frac(v, gm))
+        kstate.set8(tab + i, e as u8)
+        kstate.set8(tab + 256 + i, (e * gain_g / 100) as u8)
+        kstate.set8(tab + 512 + i, (e * gain_b / 100) as u8)
+        i = i + 1
+    }
+}
+
+fn selftest(state: u64) -> u64 {
+    if !vmodecand.ready(state) {
+        return 0
+    }
+    var n: u64 = 0
+    if vmodecand.count(state) > 0 && vmodecand.count(state) <= vmodecand.cand_count() {
+        n = n + 1
+    }
+    if vmodecand.vram(state) >= fb.panel_w(state) * fb.panel_h(state) * 4 {
+        n = n + 1
+    }
+    var i: u64 = 0
+    var gut: bool = true
+    while i < vmodecand.count(state) {
+        let w: u64 = vmodecand.mode_w(state, i)
+        let h: u64 = vmodecand.mode_h(state, i)
+        if w == 0 || h == 0 {
+            gut = false
+        }
+        if w * h * 4 > vmodecand.vram(state) {
+            gut = false
+        }
+        if w * h * 4 > vmodecand.map_limit(state) {
+            gut = false
+        }
+        i = i + 1
+    }
+    if gut {
+        n = n + 1
+    }
+    i = 1
+    gut = true
+    while i < vmodecand.count(state) {
+        let a: u64 = (vmodecand.mode_w(state, i - 1) << 16) | vmodecand.mode_h(state, i - 1)
+        let b: u64 = (vmodecand.mode_w(state, i) << 16) | vmodecand.mode_h(state, i)
+        if b <= a {
+            gut = false
+        }
+        i = i + 1
+    }
+    if gut {
+        n = n + 1
+    }
+    if vmodecand.find_mode(state, fb.panel_w(state), fb.panel_h(state), 32) < vmodebase.MAX_MODES {
+        n = n + 1
+    }
+    if vmodecand.find_mode(state, 777, 333, 32) >= vmodebase.MAX_MODES {
+        n = n + 1
+    }
+    let vor_w: u64 = fb.panel_w(state)
+    if vmodelut.set_mode(state, 777, 333, 32) == vmodebase.E_NOMODE {
+        if fb.panel_w(state) == vor_w && fb.ready(state) {
+            n = n + 1
+        }
+    }
+    if vmodelut.set_mode(state, fb.panel_w(state), fb.panel_h(state), 16) == vmodebase.E_DEPTH {
+        n = n + 1
+    }
+    if (vmodecand.depths(state) & (1 << 32)) != 0 {
+        n = n + 1
+    }
+    set_picture(state, 100, 100, 100)
+    let tab: u64 = vmodelut.lut_addr(state)
+    gut = true
+    i = 0
+    while i < 256 {
+        if kstate.get8(tab + i) != i {
+            gut = false
+        }
+        i = i + 1
+    }
+    if gut {
+        n = n + 1
+    }
+    set_picture(state, 0, 100, 100)
+    gut = true
+    i = 0
+    while i < 256 {
+        if kstate.get8(tab + i) != 0 {
+            gut = false
+        }
+        i = i + 1
+    }
+    if gut {
+        n = n + 1
+    }
+    set_picture(state, 100, 100, 220)
+    if kstate.get8(tab) == 0 && kstate.get8(tab + 255) == 255 {
+        if kstate.get8(tab + 128) > 150 {
+            n = n + 1
+        }
+    }
+    set_picture(state, 100, 100, 45)
+    if kstate.get8(tab) == 0 && kstate.get8(tab + 255) == 255 {
+        if kstate.get8(tab + 128) < 90 {
+            n = n + 1
+        }
+    }
+    set_picture(state, 100, 100, 100)
+    if !set_picture(state, 300, 100, 100) && vmodelut.brightness(state) == 100 {
+        n = n + 1
+    }
+    set_picture(state, 100, 130, 120)
+    gut = true
+    i = 1
+    while i < 256 {
+        if kstate.get8(tab + i) < kstate.get8(tab + i - 1) {
+            gut = false
+        }
+        i = i + 1
+    }
+    if gut {
+        n = n + 1
+    }
+    set_picture(state, 100, 100, 100)
+    return n
+}
+
+fn selftest_max() -> u64 {
+    return 15
+}
+
+fn list_remove(state: u64, w: u64, h: u64) -> bool {
+    let idx: u64 = vmodecand.find_mode(state, w, h, 32)
+    if idx >= vmodebase.MAX_MODES {
+        return false
+    }
+    let n: u64 = vmodecand.g(state, vmodebase.S_COUNT)
+    var j: u64 = idx
+    while j + 1 < n {
+        kstate.set(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + j * 8,
+            kstate.get(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + (j + 1) * 8))
+        j = j + 1
+    }
+    vmodecand.s(state, vmodebase.S_COUNT, n - 1)
+    return true
+}

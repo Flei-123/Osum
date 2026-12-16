@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.video.uvc.uvstate
+import drv.video.uvc.uvwin
+import lib.kstate
+
+export { snapshot, clear_first, note_first, g, X_CC, X_EPST, X_QUEUED, X_EVENTS, X_BYTES, X_UNDER, X_MISSED, X_ERR, X_FIRST }
+
+// What the isochronous pipe did during the last bind-time capture, kept for `/proc/usb` (fs/procfs/pfuvc.fi).
+// A capture that ends in W_TIMEOUT says nothing about WHY no frame came; these cells tell: the endpoint was never
+// configured (X_CC / X_EPST), the controller reported errors (X_ERR, X_MISSED, X_UNDER), or packets came but no frame
+// passed the sanity check (X_FIRST, uvstate.S_SHORT, uvstate.S_REJECTED). Cells sit behind uvdiag's records (uvstate.S_CTL).
+const X_CC: u64 = 0x128 // xhci.ISO_CC: Configure Endpoint result | last event code << 8 | last bad event code << 16
+const X_EPST: u64 = 0x130 // endpoint state read from the controller's output context before the flush
+const X_QUEUED: u64 = 0x138
+const X_EVENTS: u64 = 0x140
+const X_BYTES: u64 = 0x148
+const X_UNDER: u64 = 0x150
+const X_MISSED: u64 = 0x158
+const X_ERR: u64 = 0x160
+const X_FIRST: u64 = 0x168 // first non-empty packet: first four bytes << 32 | length
+
+const FIRST_BYTES: u64 = 4
+const BYTE_BITS: u64 = 8
+
+fn g(state: u64, cell: u64) -> u64 {
+    return uvstate.g(state, cell)
+}
+
+// Call before isoc_flush: the flush stops the endpoint and resets the counters.
+fn snapshot(state: u64) {
+    uvstate.s(state, X_CC, uvwin.isoc_stat(state, xhci.ISO_CC))
+    uvstate.s(state, X_EPST, uvwin.ep_state(state))
+    uvstate.s(state, X_QUEUED, uvwin.isoc_stat(state, xhci.ISO_QUEUED))
+    uvstate.s(state, X_EVENTS, uvwin.isoc_stat(state, xhci.ISO_EVENTS))
+    uvstate.s(state, X_BYTES, uvwin.isoc_stat(state, xhci.ISO_BYTES))
+    uvstate.s(state, X_UNDER, uvwin.isoc_stat(state, xhci.ISO_UNDER))
+    uvstate.s(state, X_MISSED, uvwin.isoc_stat(state, xhci.ISO_MISSED))
+    uvstate.s(state, X_ERR, uvwin.isoc_stat(state, xhci.ISO_ERR))
+}
+
+fn clear_first(state: u64) {
+    uvstate.s(state, X_FIRST, 0)
+}
+
+// Remember the head of the first packet that carried data, once per capture (clear_first resets it).
+fn note_first(state: u64, p: u64, n: u64) {
+    if uvstate.g(state, X_FIRST) != 0 {
+        return
+    }
+    var head: u64 = 0
+    var i: u64 = 0
+    while i < FIRST_BYTES {
+        head = head | (kstate.get8(p + i) << (i * BYTE_BITS))
+        i = i + 1
+    }
+    uvstate.s(state, X_FIRST, (head << 32) | n)
+}

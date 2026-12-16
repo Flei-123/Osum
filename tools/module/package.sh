@@ -46,7 +46,7 @@ if [ ! -f "$STORE" ]; then
 fi
 REPO="$OUT/speicher"
 rm -rf "$REPO"
-python3 "$STORE" --repo "$REPO" init --name "Justins Speicher" \
+python3 "$STORE" --repo "$REPO" init --name "Testers Speicher" \
     --adresse "https://store.fleitec.com/" 2>&1 | sed 's/^/   /'
 python3 "$STORE" --repo "$REPO" add "$OUT/ps2maus-$FASSUNG.opk" 2>&1 | sed 's/^/   /'
 echo "-- der Katalog --"

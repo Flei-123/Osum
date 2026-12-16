@@ -2,15 +2,19 @@
 profile kernel
 
 import serial
+import libc.octets
 import lib.kstate
 import sched.time
 import mm.mmframe
 import gfx.fb
 import gpu.intel.ggtt
+import gpu.intel.ids
 import gpu.intel.engine
+import gpu.intel.enginehealth
 import gpu.intel.ring
 import gpu.intel.elsp
 import gpu.intel.blit
+import gpu.intel.blt
 import gpu.intel.blitpool
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
@@ -19,10 +23,15 @@ import drv.gpu.intel.igflush
 import drv.gpu.intel.igprobe
 import drv.gpu.intel.igppgtt
 import drv.gpu.intel.igstat
+import drv.gpu.intel.igcrumb
+import drv.gpu.intel.igspin
+import gpu.intel.steps
 
 export {
-    stage, status, ready, verified, engine_status, submits, fills, copies, rejects, errors, hangs, resets, fill_rect, copy_rect,
-    S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK, S_PPGTT
+    stage, status, ready, verified, engine_status, submits, fills, copies, rejects, errors, hangs, resets, strikes, hang_test, hang_cycles,
+    fill_rect, copy_rect, fill_cpu, fill_or_cpu,
+    S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK, S_PPGTT, S_DISABLED,
+    H_OFF, H_RECOVERED, H_NOT_HUNG, H_DEAD, H_AFTER_FAIL, H_CPU_FAIL, PATH_NONE, PATH_GPU, PATH_CPU
 }
 
 const S_OFF: u64 = 0
@@ -34,6 +43,19 @@ const S_BLIT: u64 = 5
 const S_VERIFY: u64 = 6
 const S_OK: u64 = 7
 const S_PPGTT: u64 = 8
+// Switched off for this boot by enginehealth (repeated hangs, or a reset that does not complete): callers use their CPU path.
+const S_DISABLED: u64 = 9
+// Verdict of the deliberate hang (word intelgpublit on Gen12 only); /proc/intelgpu hang_test.
+const H_OFF: u64 = 0
+const H_RECOVERED: u64 = 1
+const H_NOT_HUNG: u64 = 2
+const H_DEAD: u64 = 3
+const H_AFTER_FAIL: u64 = 4
+const H_CPU_FAIL: u64 = 5
+// Which path drew a rectangle (fill_or_cpu).
+const PATH_NONE: u64 = 0
+const PATH_GPU: u64 = 1
+const PATH_CPU: u64 = 2
 const PAGE: u64 = 0x1000
 const MARK_ROWS: u64 = 48
 const MARK_COLOR: u64 = 0xff00ff
@@ -42,22 +64,29 @@ const TILE_WIDTH: u64 = 96
 const PIXEL_BYTES: u64 = 4
 const PIXEL_MASK: u64 = 0xffffffff
 const HOLD_STEPS: u64 = 300
+const DEFAULT_HOLD_STEPS: u64 = 0
 const ZERO_STEP: u64 = 8
+const AFTER_COLOR: u64 = 0x00ff00
+const CPU_COLOR: u64 = 0xffff00
 
 static mut g_status: u64 = 0
 static mut g_verified: u64 = 0
 static mut g_pool_cpu: u64 = 0
 static mut g_width: u64 = 0
 static mut g_pitch: u64 = 0
+static mut g_gen12: bool = false
+static mut g_strikes: u64 = 0
+static mut g_hang_test: u64 = 0
+static mut g_hang_cycles: u64 = 0
 static mut g_engine: engine.Engine = engine.Engine {
-    lay: engine.Layout { base: 0, domain: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
+    lay: engine.Layout { base: 0, domain: 0, fw_req: 0, fw_ack: 0, image: 0, gen12: false, class_id: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
     ring: ring.Ring { cpu: 0, ggtt: 0, bytes: 0, tail: 0 },
     csb: elsp.Csb { read: 0, completes: 0, events: 0 },
     status: 0, seqno: 0, submits: 0, hangs: 0, resets: 0
 }
 static mut g_blit: blit.Blit = blit.Blit {
     dst: blit.Surface { ggtt: 0, pitch: 0, bytes: 0 },
-    scratch: 0, buf: 0, fills: 0, copies: 0, rejects: 0, errors: 0
+    scratch: 0, buf: 0, gen12: false, fills: 0, copies: 0, rejects: 0, errors: 0
 }
 
 static mut s_say: [u8; 17] = "intelgpublit: ok\0"
@@ -103,6 +132,18 @@ fn hangs() -> u64 {
     return g_engine.hangs
 }
 
+fn strikes() -> u64 {
+    return g_strikes
+}
+
+fn hang_test() -> u64 {
+    return g_hang_test
+}
+
+fn hang_cycles() -> u64 {
+    return g_hang_cycles
+}
+
 fn resets() -> u64 {
     return g_engine.resets
 }
@@ -116,7 +157,17 @@ fn engine_wr(off: u64, value: u64) -> u64 {
 
 fn engine_us(n: u64) -> u64 {
     igflush.settle(g_pool_cpu + blitpool.HWS_AT + engine.SEQNO_OFFSET, blitpool.SEQNO_FLUSH_BYTES, true)
+    if g_gen12 {
+        igflush.settle(g_pool_cpu + blitpool.HWS_AT, blitpool.CSB_FLUSH_BYTES, true)
+    }
     return mmio.us(n)
+}
+
+fn note_result(r: u64) {
+    g_strikes = enginehealth.strikes_after(r, g_strikes)
+    if enginehealth.disables(r, g_strikes) {
+        g_status = S_DISABLED
+    }
 }
 
 fn fill_rect(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
@@ -126,6 +177,7 @@ fn fill_rect(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
     let began: u64 = time.tsc()
     let r: u64 = blit.fill_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, x1, y1, x2, y2, color)
     igstat.note_busy(time.since(began))
+    note_result(r)
     return r
 }
 
@@ -136,7 +188,36 @@ fn copy_rect(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
     let began: u64 = time.tsc()
     let r: u64 = blit.copy_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, dx, dy, sx, sy, w, h)
     igstat.note_busy(time.since(began))
+    note_result(r)
     return r
+}
+
+// The reference path every caller falls back to when the engine refuses or hangs: plain stores into the back buffer.
+fn fill_cpu(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> bool {
+    if !blt.rect_ok(g_pitch, g_blit.dst.bytes, x1, y1, x2, y2) {
+        return false
+    }
+    var y: u64 = y1
+    while y < y2 {
+        let row: u64 = igflip.back_addr() + y * g_pitch
+        var x: u64 = x1
+        while x < x2 {
+            octets.st32(row, x * PIXEL_BYTES, color)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return true
+}
+
+fn fill_or_cpu(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
+    if fill_rect(x1, y1, x2, y2, color) == engine.S_OK {
+        return PATH_GPU
+    }
+    if fill_cpu(x1, y1, x2, y2, color) {
+        return PATH_CPU
+    }
+    return PATH_NONE
 }
 
 fn fail(code: u64) {
@@ -176,6 +257,47 @@ fn paint() -> bool {
     return copy_rect(half, 0, 0, 0, TILE_WIDTH, MARK_ROWS) == engine.S_OK
 }
 
+fn new_blit(dst: blit.Surface, ggtt_off: u64) -> blit.Blit {
+    if g_gen12 {
+        return blit.blit_new12(dst, blitpool.cmd_cpu(g_pool_cpu))
+    }
+    return blit.blit_new(dst, blitpool.scratch_ggtt(ggtt_off), blitpool.cmd_cpu(g_pool_cpu))
+}
+
+// The engine writes behind the CPU caches: drop the line first, or an earlier read of it answers from the cache.
+fn fresh_pixel(x: u64, y: u64) -> u64 {
+    igflush.settle(igflip.back_addr() + y * g_pitch + x * PIXEL_BYTES, PIXEL_BYTES, true)
+    return back_pixel(x, y)
+}
+
+// After the reset the engine must take work again (GPU path) and the CPU path must stay usable next to it.
+fn hang_verdict(r: u64) -> u64 {
+    if r == engine.S_OK {
+        return H_NOT_HUNG
+    }
+    if r != engine.S_HUNG || g_engine.status != engine.E_READY {
+        return H_DEAD
+    }
+    if fill_or_cpu(0, 0, TILE_WIDTH, MARK_ROWS, AFTER_COLOR) != PATH_GPU || fresh_pixel(0, 0) != AFTER_COLOR {
+        return H_AFTER_FAIL
+    }
+    if !fill_cpu(TILE_WIDTH, 0, 2 * TILE_WIDTH, MARK_ROWS, CPU_COLOR) || fresh_pixel(TILE_WIDTH, 0) != CPU_COLOR {
+        return H_CPU_FAIL
+    }
+    return H_RECOVERED
+}
+
+// Boot trial only (word intelgpublit on Gen12): one deliberate hang proves watchdog -> engine reset -> recovery on
+// this silicon, then the verdict checks the GPU path and the CPU path side by side.
+fn hang_trial() {
+    let va: u64 = igspin.arm()
+    let began: u64 = time.tsc()
+    let r: u64 = blit.hang_probe(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, va)
+    g_hang_cycles = time.since(began)
+    igspin.disarm()
+    g_hang_test = hang_verdict(r)
+}
+
 fn stage(ks: u64) {
     if !probe.blit_wanted(ks) || probe.result() != probe.R_OK {
         return
@@ -184,6 +306,7 @@ fn stage(ks: u64) {
         fail(S_NO_FLIP)
         return
     }
+    igcrumb.step(ks, steps.S_BLIT)
     let phys: u64 = mmframe.frame_run(ks, blitpool.POOL_PAGES)
     if phys == 0 {
         fail(S_NO_MEM)
@@ -196,14 +319,16 @@ fn stage(ks: u64) {
         fail(S_MAP)
         return
     }
-    mmio.permit_engine()
+    let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
+    g_gen12 = ids.uses_gen12_engines(probe.gen_x10())
+    mmio.permit_engine(g_gen12)
     g_width = fb.width(ks)
     g_pitch = fb.pitch(ks)
     let pitch: u64 = g_pitch
-    g_engine = engine.engine_new(blitpool.layout(g_pool_cpu, ggtt_off))
-    g_blit = blit.blit_new(blit.surface_new(igflip.back_ggtt_offset(), pitch, pitch * fb.height(ks)), blitpool.scratch_ggtt(ggtt_off), blitpool.cmd_cpu(g_pool_cpu))
+    g_engine = engine.engine_new(blitpool.layout(g_pool_cpu, ggtt_off, g_gen12))
+    g_blit = new_blit(blit.surface_new(igflip.back_ggtt_offset(), pitch, pitch * fb.height(ks)), ggtt_off)
     igflush.settle(g_pool_cpu, blitpool.POOL_BYTES, true)
-    if !igppgtt.build(ks, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages()) {
+    if !igppgtt.build(ks, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages(), g_gen12) {
         fail(S_PPGTT)
         return
     }
@@ -229,7 +354,14 @@ fn stage(ks: u64) {
         fail(S_VERIFY)
         return
     }
+    var hold: u64 = DEFAULT_HOLD_STEPS
+    if probe.blit_trial(ks) {
+        hold = HOLD_STEPS
+        if g_gen12 {
+            hang_trial()
+        }
+    }
     serial.puts((&s_say[0]) as u64)
     serial.nl()
-    igflip.selftest_hold(HOLD_STEPS)
+    igflip.selftest_hold(hold)
 }

@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Real Surface Laptop 4 firmware state (Tiger Lake 8086:9a49, 2496x1664 eDP panel), read-only with
+// /bin/regdump on 11.12.2026 (kernel build 6db3c4d9, no intelgpu word). It feeds the Gen11+ display map,
+// scanout check, snapshot, hardware-cursor guard and frame counter with the values the firmware really
+// leaves behind; the gen12.fi oracle only has synthetic values.
+import std.io
+import gpu.intel.dispmap
+import gpu.intel.scanout
+import gpu.intel.snap
+import gpu.intel.hwcursor
+import gpu.intel.curddb
+import gpu.intel.vblank
+import gpu.intel.psr
+import gpu.intel.aux
+
+const ENABLE: u64 = 0x80000000
+const SURFACE_PLANE_CTL: u64 = 0x84000008
+const SURFACE_PLANE1_DDB: u64 = 0x02a90000
+const SURFACE_FRAME_COUNT: u64 = 0x0007e90d
+const SURFACE_PIXEL_KHZ: u64 = 272750
+const SURFACE_HTOTAL: u64 = 2656
+const SURFACE_PLANE_WM0: u64 = 0x8000802b
+const SURFACE_PLANE_WM_OFF: u64 = 0x0000802b
+const SURFACE_WM_UNUSED: u64 = 0x00004007
+const PSR1_CTL: u64 = 0x60800
+const PSR2_CTL: u64 = 0x60900
+const GEN9_PSR1_CTL: u64 = 0x6f800
+const AUX_CTL: u64 = 0x64010
+const AUX_DATA0: u64 = 0x64014
+const AUX_SEND_BUSY: u64 = 0x80000000
+const SURFACE_DPCD_HEADER: u64 = 0x9000000f
+const SURFACE_AUX_REPLY_CTL: u64 = 0x6d10023f
+const DPCD_BYTES: u64 = 16
+
+static mut regs: [u32; 64] = [0 as u32; 64]
+static mut reg_off: [u64; 64] = [0; 64]
+static mut reg_count: u64 = 0
+static mut aux_sends: u64 = 0
+static mut aux_wrong_header: u64 = 0
+static mut dpcd: [u8; 16] = [0 as u8; 16]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn reg_set(off: u64, v: u64) {
+    reg_off[reg_count as usize] = off
+    regs[reg_count as usize] = v as u32
+    reg_count = reg_count + 1
+}
+
+fn reg_put(off: u64, v: u64) {
+    var i: u64 = 0
+    while i < reg_count {
+        if reg_off[i as usize] == off {
+            regs[i as usize] = v as u32
+            return
+        }
+        i = i + 1
+    }
+    reg_set(off, v)
+}
+
+fn model_rd(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_count {
+        if reg_off[i as usize] == off {
+            return regs[i as usize] as u64
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// A real DPCD read: the driver sends header 0x9000000f with ctl 0xfe40023f; the Surface answered with ctl
+// 0x6d10023f (done, 17 bytes) and these data words.
+fn model_wr(off: u64, v: u64) -> u64 {
+    if off == AUX_CTL && (v & AUX_SEND_BUSY) != 0 {
+        aux_sends = aux_sends + 1
+        if model_rd(AUX_DATA0) != SURFACE_DPCD_HEADER {
+            aux_wrong_header = aux_wrong_header + 1
+        }
+        reg_put(AUX_CTL, SURFACE_AUX_REPLY_CTL)
+        reg_put(AUX_DATA0, 0x001414c2)
+        reg_put(AUX_DATA0 + 4, 0x41001001)
+        reg_put(AUX_DATA0 + 8, 0xc0020000)
+        reg_put(AUX_DATA0 + 12, 0x001f0b80)
+        reg_put(AUX_DATA0 + 16, 0x0)
+        return 0
+    }
+    reg_put(off, v)
+    return 0
+}
+
+fn model_us(n: u64) -> u64 {
+    return n
+}
+
+fn load_surface_image() {
+    reg_count = 0
+    reg_set(0x70008, 0xc0000024)
+    reg_set(0x6001c, 0x09bf067f)
+    reg_set(0x60000, 0x0a5f09bf)
+    reg_set(0x60004, 0x0a5f09bf)
+    reg_set(0x60008, 0x0a0f09ef)
+    reg_set(0x6000c, 0x06af067f)
+    reg_set(0x60010, 0x06af067f)
+    reg_set(0x60014, 0x068c0682)
+    reg_set(0x60030, 0x7e7938e3)
+    reg_set(0x60034, 0x00800000)
+    reg_set(0x60040, 0x00050d09)
+    reg_set(0x60044, 0x00080000)
+    reg_set(0x60400, 0x8a000102)
+    reg_set(0x64000, 0x80000003)
+    reg_set(0x64010, 0x0c30023f)
+    reg_set(0x70040, SURFACE_FRAME_COUNT)
+    reg_set(0x70080, 0x0)
+    reg_set(0x70084, 0x0)
+    reg_set(0x70088, 0x0)
+    reg_set(0x7017c, 0x0)
+    reg_set(0x70180, SURFACE_PLANE_CTL)
+    reg_set(0x70188, 0x0000009c)
+    reg_set(0x70190, 0x067f09bf)
+    reg_set(0x7019c, 0x0)
+    reg_set(0x701ac, 0x0)
+    reg_set(0x7027c, SURFACE_PLANE1_DDB)
+    load_surface_watermarks()
+    reg_set(PSR1_CTL, 0x00100001)
+    reg_set(PSR2_CTL, 0x00004811)
+}
+
+// Firmware watermarks: only plane 1 level 0 is enabled (43 blocks, 2 lines); every cursor level is unused.
+fn load_surface_watermarks() {
+    reg_set(0x70240, SURFACE_PLANE_WM0)
+    reg_set(0x70244, SURFACE_PLANE_WM_OFF)
+    var level: u64 = 2
+    while level < 8 {
+        reg_set(0x70240 + level * 4, SURFACE_WM_UNUSED)
+        level = level + 1
+    }
+    level = 0
+    while level < 8 {
+        reg_set(0x70140 + level * 4, SURFACE_WM_UNUSED)
+        level = level + 1
+    }
+}
+
+fn test_map() {
+    load_surface_image()
+    chk("Surface: the firmware lights exactly pipe A", dispmap.find_active_pipe(model_rd) == 0)
+    dispmap.select_pipe(0)
+    chk("Surface: transcoder A timing base and TRANSCONF", dispmap.trans_base() == 0x60000 && dispmap.transconf() == 0x70008)
+    chk("Surface: DDI function and plane surface registers", dispmap.ddi_func() == 0x60400 && dispmap.plane_surf() == 0x7019c)
+    chk("Surface: cursor DDB register is CUR_BUF_CFG_A", dispmap.cur_buf_cfg() == 0x7017c)
+    chk("Surface: no eDP transcoder map", !dispmap.gen9_layout())
+}
+
+fn test_scanout() {
+    chk("Surface plane control 0x84000008 is linear XRGB8888", scanout.linear_xrgb8888(SURFACE_PLANE_CTL, false))
+    chk("Surface plane control with X tiling is refused", !scanout.linear_xrgb8888(SURFACE_PLANE_CTL | 0x400, false))
+    chk("Surface plane control with media decompression is refused", !scanout.linear_xrgb8888(SURFACE_PLANE_CTL | 0x10, false))
+}
+
+fn test_snapshot() {
+    load_surface_image()
+    dispmap.select_pipe(0)
+    var s: snap.State = snap.state_new()
+    snap.snapshot(model_rd, &s)
+    chk("Surface: pipe source 2496x1664", s.pipesrc_w == 2496 && s.pipesrc_h == 1664)
+    chk("Surface: horizontal timing 2496/2544/2576/2656", s.mode.hactive == 2496 && s.mode.hsync_start == 2544
+        && s.mode.hsync_end == 2576 && s.mode.htotal == 2656)
+    chk("Surface: vertical timing 1664/1667/1677/1712", s.mode.vactive == 1664 && s.mode.vsync_start == 1667
+        && s.mode.vsync_end == 1677 && s.mode.vtotal == 1712)
+    chk("Surface: pixel clock is not decoded on Gen12", s.mode.pclk_khz == 0 && s.symbol_khz == 0)
+    chk("Surface: data TU 64", s.data_tu == 64)
+    chk("Surface: DDI function enabled, 8 bpc, 2 lanes", (s.ddi_func & ENABLE) != 0 && snap.bpc_of(s.ddi_func) == 8
+        && snap.lanes_of(s.ddi_func) == 2)
+    chk("Surface: pipe running", (s.transconf_edp & ENABLE) != 0)
+    chk("Surface: plane stride 9984 bytes = 2496 x 4", s.plane_stride * 64 == 9984)
+    chk("Surface: plane size equals the pipe", s.plane_size == 0x067f09bf && s.plane_surf == 0)
+}
+
+fn test_cursor() {
+    chk("Surface: the firmware gave the cursor no DDB blocks", hwcursor.ddb_blocks(0) == 0)
+    chk("Surface: plane 1 holds blocks 0..681", hwcursor.ddb_blocks(SURFACE_PLANE1_DDB) == 682)
+    dispmap.select_pipe(0)
+    chk("Surface: the cursor is off and unprogrammed", model_rd(dispmap.cur_ctl()) == 0 && model_rd(dispmap.cur_base()) == 0)
+}
+
+fn plan_status() -> u64 {
+    dispmap.select_pipe(0)
+    return curddb.plan(model_rd, SURFACE_PIXEL_KHZ, SURFACE_HTOTAL)
+}
+
+fn test_ddb_plan() {
+    load_surface_image()
+    chk("Surface DDB: the plan is accepted", plan_status() == curddb.D_OK)
+    chk("Surface DDB: plane 1 keeps blocks 0..649", curddb.new_plane_raw() == 0x02890000
+        && hwcursor.ddb_blocks(curddb.new_plane_raw()) == 650)
+    chk("Surface DDB: the cursor gets blocks 650..681", curddb.cursor_raw() == 0x02a9028a
+        && hwcursor.ddb_blocks(curddb.cursor_raw()) == 32)
+    chk("Surface DDB: both ranges together are the firmware range", (curddb.new_plane_raw() >> 16) + 1 == (curddb.cursor_raw() & 0x1fff)
+        && (curddb.cursor_raw() >> 16) == (SURFACE_PLANE1_DDB >> 16))
+    chk("Surface DDB: latency calibrated from plane 1 level 0 (2 lines) is 19 us", curddb.latency_us() == 19)
+    chk("Surface DDB: cursor level 0 = enabled, 2 lines, 5 blocks", curddb.cursor_wm0_raw() == 0x80008005)
+    chk("Surface DDB: the plane 1 level still fits its shrunk range", 43 + 5 <= hwcursor.ddb_blocks(curddb.new_plane_raw()))
+}
+
+fn test_ddb_levels() {
+    load_surface_image()
+    reg_put(0x70240, 0x8000402b)
+    chk("Surface DDB: a 1 line plane level 0 gives latency 9 us and the larger method 1 value", plan_status() == curddb.D_OK
+        && curddb.latency_us() == 9 && curddb.cursor_wm0_raw() == 0x8002c016)
+    load_surface_image()
+    reg_put(0x70240, 0x8000c02b)
+    chk("Surface DDB: a 3 line plane level 0 gives 3 lines and 7 blocks", plan_status() == curddb.D_OK && curddb.cursor_wm0_raw() == 0x8000c007)
+    load_surface_image()
+    reg_put(0x70240, 0x80050000 | 43)
+    chk("Surface DDB: a 20 line plane level 0 needs more than the cursor range and is refused", plan_status() == curddb.D_CURSOR_WM)
+    load_surface_image()
+    reg_put(0x70244, 0x80000000 | 700)
+    chk("Surface DDB: an enabled plane level that needs more than the shrunk range refuses", plan_status() == curddb.D_WM_LEVELS)
+    load_surface_image()
+    reg_put(0x70244, 0x80000000 | 590)
+    chk("Surface DDB: a level that still fits (590 + 10 percent = 649) is kept", plan_status() == curddb.D_OK)
+    reg_put(0x70244, 0x80000000 | 591)
+    chk("Surface DDB: one block more (591 + 60 = 651) does not fit", plan_status() == curddb.D_WM_LEVELS)
+}
+
+fn test_ddb_refusals() {
+    load_surface_image()
+    reg_put(0x7017c, 0x0027001c)
+    chk("DDB: a cursor range the firmware already gave is left alone", plan_status() == curddb.D_HAVE_DDB)
+    load_surface_image()
+    reg_put(0x71008, 0xc0000024)
+    chk("DDB: a second lit pipe refuses (the 32 block size is the single pipe value)", plan_status() == curddb.D_PIPES)
+    load_surface_image()
+    reg_put(0x7027c, 0x001f0000)
+    chk("DDB: a plane 1 range of 32 blocks cannot give 32 to the cursor", plan_status() == curddb.D_PLANE_RANGE)
+    load_surface_image()
+    reg_put(0x70240, 0x0000802b)
+    chk("DDB: plane 1 level 0 disabled gives no latency to calibrate from", plan_status() == curddb.D_NO_WM0)
+    load_surface_image()
+    dispmap.select_pipe(0)
+    chk("DDB: no pixel clock refuses", curddb.plan(model_rd, 0, SURFACE_HTOTAL) == curddb.D_TIMING)
+    chk("DDB: no horizontal total refuses", curddb.plan(model_rd, SURFACE_PIXEL_KHZ, 0) == curddb.D_TIMING)
+    reg_put(0x7027c, 0xffffffff)
+    chk("DDB: a dead BAR refuses", plan_status() == curddb.D_MMIO_DEAD)
+    dispmap.select_pipe(dispmap.PIPE_NONE)
+    chk("DDB: no active pipe refuses", curddb.plan(model_rd, SURFACE_PIXEL_KHZ, SURFACE_HTOTAL) == curddb.D_NO_PIPE)
+}
+
+fn test_ddb_writes() {
+    dispmap.select_pipe(0)
+    chk("DDB writes: only plane 1 DDB, cursor DDB and cursor level 0", curddb.write_ok(0x7027c) && curddb.write_ok(0x7017c)
+        && curddb.write_ok(0x70140))
+    chk("DDB writes: not the other levels, plane control or surface", !curddb.write_ok(0x70144) && !curddb.write_ok(0x70240)
+        && !curddb.write_ok(0x70180) && !curddb.write_ok(0x7019c))
+    dispmap.select_pipe(dispmap.PIPE_NONE)
+    chk("DDB writes: nothing without an active pipe", !curddb.write_ok(0x7027c))
+}
+
+fn test_psr() {
+    load_surface_image()
+    dispmap.select_pipe(0)
+    chk("Surface: the firmware left PSR1 and PSR2 off", !psr.enabled(model_rd))
+    chk("PSR registers sit in the transcoder A block", psr.ctl_reg() == PSR1_CTL && psr.ctl2_reg() == PSR2_CTL)
+    reg_put(PSR1_CTL, 0x80100001)
+    chk("PSR1 enabled is detected", psr.enabled(model_rd))
+    load_surface_image()
+    reg_put(PSR2_CTL, 0x80004811)
+    chk("PSR2 enabled is detected", psr.enabled(model_rd))
+    load_surface_image()
+    reg_put(PSR1_CTL, 0xffffffff)
+    reg_put(PSR2_CTL, 0xffffffff)
+    chk("a dead BAR is not read as PSR enabled", !psr.enabled(model_rd))
+    reg_put(PSR1_CTL, 0x80100001)
+    reg_put(GEN9_PSR1_CTL, 0x80100001)
+    dispmap.select_gen9()
+    chk("gen 9 is not checked", !psr.enabled(model_rd))
+    dispmap.select_pipe(dispmap.PIPE_NONE)
+    chk("no active pipe is not checked", !psr.enabled(model_rd))
+}
+
+fn test_aux() {
+    load_surface_image()
+    aux_sends = 0
+    aux_wrong_header = 0
+    let r: u64 = aux.native_read(model_rd, model_wr, model_us, 0, (&dpcd[0]) as u64, DPCD_BYTES)
+    chk("Surface AUX: the DPCD read completes", r == aux.E_OK)
+    chk("Surface AUX: one send with the 0x9000000f header", aux_sends == 1 && aux_wrong_header == 0)
+    chk("Surface DPCD: revision 1.4, max rate 5.4 Gb/s", dpcd[0] == 0x14 && dpcd[1] == 0x14)
+    chk("Surface DPCD: 2 lanes with enhanced framing", (dpcd[2] & 0x1f) == 2 && (dpcd[2] & 0x40) != 0)
+    chk("Surface DPCD: last byte of the 16-byte read arrived", dpcd[15] == 0x00 && dpcd[14] == 0x80 && dpcd[12] == 0x1f)
+}
+
+fn test_vblank() {
+    chk("Surface: pipe A frame counter", vblank.frame_count(model_rd, 0) == SURFACE_FRAME_COUNT)
+    chk("Surface: 13 frames elapsed since 518400", vblank.elapsed_frames(model_rd, 0, 518400) == 13)
+}
+
+fn main() -> i32 {
+    test_map()
+    test_scanout()
+    test_snapshot()
+    test_cursor()
+    test_ddb_plan()
+    test_ddb_levels()
+    test_ddb_refusals()
+    test_ddb_writes()
+    test_psr()
+    test_aux()
+    test_vblank()
+    return 0
+}

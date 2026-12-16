@@ -83,6 +83,9 @@ profile kernel
 import lib.tscdelta
 import lib.cmdword
 import lib.kstate
+import lib.kstate.ksnet
+import lib.kstate.ksproc
+import lib.kstate.kssec
 import sched.taskconst
 import sched.taskslot
 import serial
@@ -116,7 +119,7 @@ export {
 //
 //   0x0000..0x007F  the scalars of this round
 //   0x0080..0x0C7F  thirty-two task records of 96 octets
-//   (the socket records moved to kstate.NMSOCK_OFF)
+//   (the socket records moved to ksnet.NMSOCK_OFF)
 //   0x1280..0x1FFF  twenty-four PROGRAM records of 144 octets
 //   0x2000..         the frame the classifier bench builds
 //
@@ -131,7 +134,7 @@ export {
 // `tools/netmon/run.sh` counts the rows and fails if there is one for a
 // socket that was never opened.
 //
-// The socket records live in `kstate.NMSOCK_OFF`, one per `inet.SOCK_MAX` slot. The
+// The socket records live in `ksnet.NMSOCK_OFF`, one per `inet.SOCK_MAX` slot. The
 // number is not repeated as a constant that could drift: `sock_open`
 // refuses an index it does not have room for, and `inet.fi` is the only
 // caller.
@@ -155,7 +158,7 @@ const TASKS: u64 = 0x0080
 const TBYTES: u64 = 96
 const SBYTES: u64 = 96 // TWELVE fields of eight octets, and not eleven
 const NSOCK: u64 = 128
-const PROGS: u64 = TASKS + kstate.MAX_TASKS * TBYTES
+const PROGS: u64 = TASKS + ksproc.MAX_TASKS * TBYTES
 const PBYTES: u64 = 152 // six counters, a flag, a name, six watermarks, refused opens
 const NPROG: u64 = 24
 
@@ -246,7 +249,7 @@ const K_UDP: u64 = 2
 const K_ICMP: u64 = 3
 
 fn nm(off: u64) -> u64 {
-    return kstate.NETMON_OFF + off
+    return ksnet.NETMON_OFF + off
 }
 
 fn tat(t: u64) -> u64 {
@@ -254,7 +257,7 @@ fn tat(t: u64) -> u64 {
 }
 
 fn sat(i: u64) -> u64 {
-    return kstate.NMSOCK_OFF + i * SBYTES
+    return ksnet.NMSOCK_OFF + i * SBYTES
 }
 
 fn pat(i: u64) -> u64 {
@@ -264,7 +267,7 @@ fn pat(i: u64) -> u64 {
 // ------------------------------------------------- the command line
 //
 // A MODE WORD OF THIS ROUND'S OWN, and not two more bits of
-// `kstate.MODE`. That word has two bits left out of sixty-four, four
+// `ksplat.MODE`. That word has two bits left out of sixty-four, four
 // rounds are running beside this one, and a round that eats the last
 // bits so that the next has to widen the field is a round that made
 // somebody else's work harder for no reason. `K9_MODE`, `K14_MODE`,
@@ -322,7 +325,7 @@ fn parse(state: u64, cmd: u64) {
 // while it runs.
 fn init(state: u64, mode: u64) {
     var i: u64 = 0
-    while i < kstate.NETMON_MAX / 8 {
+    while i < ksnet.NETMON_MAX / 8 {
         kstate.set(state, nm(i * 8), 0)
         i = i + 1
     }
@@ -375,7 +378,7 @@ fn sys_octets(state: u64, which: u64) -> u64 {
 // ------------------------------------------------------ the task record
 
 fn tget(state: u64, t: u64, field: u64) -> u64 {
-    if t >= kstate.MAX_TASKS || field >= T_FIELDS {
+    if t >= ksproc.MAX_TASKS || field >= T_FIELDS {
         return 0
     }
     return kstate.get(state, tat(t) + field * 8)
@@ -385,7 +388,7 @@ fn tget(state: u64, t: u64, field: u64) -> u64 {
 // and once where it survives the task (the program). The second add
 // needs no search: the slot number is in the task record.
 fn tadd(state: u64, t: u64, field: u64, n: u64) {
-    if t >= kstate.MAX_TASKS || field >= T_FIELDS {
+    if t >= ksproc.MAX_TASKS || field >= T_FIELDS {
         return
     }
     kstate.add(state, tat(t) + field * 8, n)
@@ -497,7 +500,7 @@ fn prog_slot(state: u64, path: u64, start: u64) -> u64 {
 }
 
 fn task_pid(state: u64, t: u64) -> u64 {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return 0
     }
     return kstate.get(state, tat(t) + T_PIDOF)
@@ -506,7 +509,7 @@ fn task_pid(state: u64, t: u64) -> u64 {
 // A SLOT THAT CHANGES HANDS STARTS AT ZERO. Called from `exec` and from
 // the creation of a task; the pid decides, not the slot.
 fn task_clear(state: u64, t: u64, pid: u64) {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return
     }
     var i: u64 = 0
@@ -518,7 +521,7 @@ fn task_clear(state: u64, t: u64, pid: u64) {
 }
 
 fn name_at(state: u64, t: u64, i: u64) -> u64 {
-    if t >= kstate.MAX_TASKS || i >= NAME_MAX {
+    if t >= ksproc.MAX_TASKS || i >= NAME_MAX {
         return 0
     }
     return kstate.get8(state + tat(t) + T_NAME + i)
@@ -529,7 +532,7 @@ fn name_at(state: u64, t: u64, i: u64) -> u64 {
 // becomes `wget`, which is what a person recognises and what the
 // history file on the disk is keyed by.
 fn name_set(state: u64, t: u64, path: u64) {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return
     }
     var start: u64 = 0
@@ -565,7 +568,7 @@ fn name_set(state: u64, t: u64, path: u64) {
 
 // The program slot of a task, or NPROG.
 fn prog_of(state: u64, t: u64) -> u64 {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return NPROG
     }
     let p: u64 = kstate.get(state, tat(t) + T_PROG)
@@ -644,7 +647,7 @@ fn sock_alive(state: u64, i: u64) -> bool {
 fn sock_owner(state: u64, i: u64) -> u64 {
     let o: u64 = sget(state, i, S_OWNER)
     if o == 0 {
-        return kstate.MAX_TASKS
+        return ksproc.MAX_TASKS
     }
     return o - 1
 }
@@ -664,7 +667,7 @@ fn sock_open(state: u64, i: u64, t: u64, pid: u64, kind: u64) {
     sset(state, i, S_OWNER, t + 1)
     sset(state, i, S_PID, pid)
     sset(state, i, S_KIND, kind)
-    sset(state, i, S_T0, kstate.get(state, kstate.TICKS))
+    sset(state, i, S_T0, kstate.get(state, ksproc.TICKS))
 }
 
 fn sock_gone(state: u64, i: u64) {
@@ -689,7 +692,7 @@ fn app_book(state: u64, i: u64, n: u64, field: u64) {
         return
     }
     let t: u64 = sock_owner(state, i)
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return
     }
     let ap: u64 = policy.acct_addr(taskslot.task_at(state, t) + taskconst.T_ORIGIN, field)
@@ -705,7 +708,7 @@ fn pay_out(state: u64, i: u64, n: u64) {
     }
     kstate.add(state, sat(i) + S_TXPAY * 8, n)
     let t: u64 = sock_owner(state, i)
-    if t < kstate.MAX_TASKS {
+    if t < ksproc.MAX_TASKS {
         tadd(state, t, T_TXPAY, n)
     }
 }
@@ -717,7 +720,7 @@ fn pay_in(state: u64, i: u64, n: u64) {
     }
     kstate.add(state, sat(i) + S_RXPAY * 8, n)
     let t: u64 = sock_owner(state, i)
-    if t < kstate.MAX_TASKS {
+    if t < ksproc.MAX_TASKS {
         tadd(state, t, T_RXPAY, n)
     }
 }
@@ -858,13 +861,13 @@ fn frame_seen(state: u64, f: u64, n: u64, out: bool) {
     let t: u64 = sock_owner(state, si)
     if out {
         kstate.add(state, sat(si) + S_TXWIRE * 8, n)
-        if t < kstate.MAX_TASKS {
+        if t < ksproc.MAX_TASKS {
             tadd(state, t, T_TXWIRE, n)
             tadd(state, t, T_TXPKT, 1)
         }
     } else {
         kstate.add(state, sat(si) + S_RXWIRE * 8, n)
-        if t < kstate.MAX_TASKS {
+        if t < ksproc.MAX_TASKS {
             tadd(state, t, T_RXWIRE, n)
             tadd(state, t, T_RXPKT, 1)
         }
@@ -1017,7 +1020,7 @@ fn report(state: u64) {
         // Cycles per millisecond, measured in round K9. Without it the
         // numbers above are cycles and nobody can turn them into time.
         serial.puts((&s_k[0]) as u64)
-        serial.dec(kstate.get(state, kstate.TIME_KHZ))
+        serial.dec(kstate.get(state, kssec.TIME_KHZ))
         serial.puts((&s_n[0]) as u64)
         serial.dec(turns)
         serial.nl()

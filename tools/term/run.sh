@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/term/run.sh -- THE TERMINAL WINDOW MUST EXECUTE THE CONTROL SEQUENCES OF A FULL-SCREEN PROGRAM, NOT PRINT THEM
-# (Justin, Dell photo 07.10.2026 19:05: the editor showed `~[19;1H[K`, `[7m`, `[24;1H[K^O Write`, `[?25h[?25l`, `[2;4H`, `[m`).
+# (the Boss, Dell photo 07.10.2026 19:05: the editor showed `~[19;1H[K`, `[7m`, `[24;1H[K^O Write`, `[?25h[?25l`, `[2;4H`, `[m`).
 #
 #   bash tools/term/run.sh          (start it through /root/jarvis/bin/heavy)
 #

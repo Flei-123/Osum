@@ -53,30 +53,61 @@ def measure(mon, tag):
     return w, h, black, rows, lastblack, dup, wedge
 
 
-def menu_find(mon, tag):
-    f = mon.dump("%s.m.ppm" % (base + "." + tag))
-    w, h, b = ppm_rgb(f)
-    img = np.frombuffer(b, dtype=np.uint8).reshape(h, w, 3).astype(np.int16)
-    m = np.all(np.abs(img[: h - 40] - np.array([248, 249, 251])) <= 3, axis=2)
-    rows = np.where(m.sum(axis=1) >= 300)[0]
-    if len(rows) < 100:
+MENU_PANEL = np.array([248, 249, 251])
+DIFF_MIN = 8
+EDGE_PIXELS_MIN = 100
+
+
+def load_ppm(path):
+    w, h, b = ppm_rgb(path)
+    return np.frombuffer(b, dtype=np.uint8).reshape(h, w, 3).astype(np.int16)
+
+
+def menu_exists(img):
+    h = img.shape[0]
+    m = np.all(np.abs(img[: h - 40] - MENU_PANEL) <= 3, axis=2)
+    return int(np.sum(m.sum(axis=1) >= 300)) >= EDGE_PIXELS_MIN
+
+
+def menu_box(img, ref):
+    # The menu is translucent, so its colour is not fixed: it is the area that differs from the same screen without it
+    h, w = img.shape[:2]
+    if ref.shape != img.shape:
+        return None
+    d = np.abs(img - ref).max(axis=2)[: h - 40] > DIFF_MIN
+    rows = np.where(d.sum(axis=1) >= EDGE_PIXELS_MIN)[0]
+    if len(rows) < EDGE_PIXELS_MIN:
         return -1, -1, w, h
-    cols = np.where(m[rows[0] : rows[-1] + 1].sum(axis=0) >= 100)[0]
+    cols = np.where(d[rows[0] : rows[-1] + 1].sum(axis=0) >= EDGE_PIXELS_MIN)[0]
     return int((cols[0] + cols[-1]) // 2), int(rows[-1]), w, h
 
 
 def menu_probe(mon, tag, leave_open):
-    res = (-1, -1, 0, 0)
-    carry = menu_find(mon, tag + "c")
-    if carry[0] >= 0:
+    carry_img = load_ppm(mon.dump("%s.%sc.m.ppm" % (base, tag)))
+    carry_open = menu_exists(carry_img)
+    if carry_open:
         mon.cmd("sendkey meta_l", 2.0)
-        if menu_find(mon, tag)[0] >= 0:
-            mon.cmd("sendkey meta_l", 2.0)
-    for _ in range(2):
+    ref = load_ppm(mon.dump("%s.%sr.m.ppm" % (base, tag)))
+    if carry_open and menu_exists(ref):
+        mon.cmd("sendkey meta_l", 2.0)
+        ref = load_ppm(mon.dump("%s.%sr.m.ppm" % (base, tag)))
+    carry = (-1, -1, carry_img.shape[1], carry_img.shape[0])
+    if carry_open:
+        carry = menu_box(carry_img, ref) or carry
+    res = (-1, -1, 0, 0)
+    for _ in range(3):
         mon.cmd("sendkey meta_l", 3.0)
-        res = menu_find(mon, tag)
-        if res[0] >= 0:
+        img = load_ppm(mon.dump("%s.%s.m.ppm" % (base, tag)))
+        box = menu_box(img, ref)
+        if box is not None and box[0] >= 0:
+            res = box
             break
+        # a size hint between the two dumps changes the screen: close and take a fresh reference
+        mon.cmd("sendkey meta_l", 2.0)
+        ref = load_ppm(mon.dump("%s.%sr.m.ppm" % (base, tag)))
+        res = (-1, -1, img.shape[1], img.shape[0])
+    else:
+        return carry + res
     if not leave_open:
         mon.cmd("sendkey meta_l", 2.0)
     return carry + res

@@ -952,7 +952,7 @@ echo "== 9. THIRD ADDENDUM: the switch, and the quick settings =="
 #      on the running windows must NOT move, because a running process
 #      keeps its view.
 #   5. THE DEFAULT IS `off` AND `when-offline` IS NEVER REACHED BY
-#      ITSELF -- Justin's correction, measured instead of promised.
+#      ITSELF -- the Boss's correction, measured instead of promised.
 
 qsk() { grep -aoE "^qs: open x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+ edge=[0-9]+ up=[0-9]+ us=[0-9]+" "$1" | tail -1; }
 qsf() { qsk "$1" | grep -oE "$2=[0-9]+" | cut -d= -f2; }
@@ -1085,7 +1085,7 @@ has "$TMPD/qs-bottom.txt" "qs: kachel n=1 " "9d: the network tile is"
 
 echo "   9e. THE CORRECTION: off is the default and stays it"
 # A machine told NOTHING, anywhere: no `nvfall=` on the command line and
-# no `/etc/netview.conf` in the image. This is the number Justin's
+# no `/etc/netview.conf` in the image. This is the number the Boss's
 # correction is about, and it comes off a boot rather than out of a
 # comment.
 run_script "/bin/netview fallback;/bin/netview default /bin/nvcheck plain $HOST_IP $HTTP_PORT;exit" \

@@ -159,14 +159,14 @@ else bad "the pointer stands still: $A -> $B"; fi
 
 echo
 echo "== 5. CONTROL RUN for the report: with usbnoirq the poll carries =="
-lauf poll "$BASE wmdauer usbnoirq" '^wm: term win=' 45
+lauf poll "$BASE wmdauer usbnoirq" 'eingabe: ' 45
 is "der Vektor bleibt maskiert -- irq steht still" \
     "$(feld "$TMPD/poll.txt" irq)" "$(feld1 "$TMPD/poll.txt" irq)"
 gt "und die Maus kommt TROTZDEM an (bew)" "$(feld "$TMPD/poll.txt" bew)" 0
 gt "und der Klick auch (kl)" "$(feld "$TMPD/poll.txt" kl)" 0
 
 echo
-echo "== 6. two controllers, HID on the second -- as on Justin's board =="
+echo "== 6. two controllers, HID on the second -- as on Tester's board =="
 D=$(grep -a '^usb: devices=' "$TMPD/neu.txt" | tail -1)
 is "Geraete am behaltenen Regler" "$(echo "$D" | sed -n 's/usb: devices=\([0-9]*\).*/\1/p')" 2
 is "Tastatur"                      "$(echo "$D" | sed -n 's/.*kbd=\([0-9]*\).*/\1/p')" 1

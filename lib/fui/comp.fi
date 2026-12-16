@@ -8,6 +8,7 @@
 //
 //   mix8(dst, src, a, ia)                   one channel: (src * a + dst * ia + 127) / 255, exact, half up
 //   blend(dst, src, a)                      one pixel, `a` 0..255 of `src` over `dst`
+//   mix(a, b, part, whole)                  one pixel, `part`/`whole` of `b` in `a`, per channel round half up (r1325: THE colour mixer)
 //   copy_row(dst, src, n)                   n pixels, word wise (`rep movsq`), the odd last pixel by itself
 //   mix_row(dst, src, n, a)                 n pixels, `src` mixed over what is in `dst` with `a` (255 = copy_row)
 //   blur_line(src, dst, step, n, r)         box blur of one line with a running sum, edge pixel counted again (no dark rim)
@@ -17,7 +18,7 @@
 // before it called this file (`fb_row`, `fb_row_mix`, `blend`, `blur_line`) on random input, octet for octet.
 
 export {
-    mix8, blend, copy_row, mix_row, blur_line, box_recip, copy_words,
+    mix8, blend, mix, copy_row, mix_row, blur_line, box_recip, copy_words,
 }
 
 // whole 64-bit words from `src` to `dst`; the one place the instruction set shows
@@ -58,6 +59,25 @@ fn blend(dst: u64, src: u64, a: u64) -> u64 {
     let g: u64 = mix8((dst >> 8) & 0xFF, (src >> 8) & 0xFF, a, ia)
     let b: u64 = mix8(dst & 0xFF, src & 0xFF, a, ia)
     return (r << 16) | (g << 8) | b
+}
+
+// A colour mixed from two others by any ratio: `part` shares of `b`, `whole - part` shares of `a`, every channel rounded half up
+// (half of `whole` added before the division). With `whole == 255` this is `blend(a, b, part)`; `whole == 100` takes percent,
+// `whole == 8` the eighths of the editor highlight colours. `part` above `whole` counts as `whole`, `whole == 0` returns `a`.
+fn mix(a: u64, b: u64, part: u64, whole: u64) -> u64 {
+    if whole == 0 {
+        return a
+    }
+    var share: u64 = part
+    if share > whole {
+        share = whole
+    }
+    let rest: u64 = whole - share
+    let half: u64 = whole / 2
+    let r: u64 = (((b >> 16) & 0xFF) *% share +% ((a >> 16) & 0xFF) *% rest +% half) / whole
+    let g: u64 = (((b >> 8) & 0xFF) *% share +% ((a >> 8) & 0xFF) *% rest +% half) / whole
+    let bl: u64 = ((b & 0xFF) *% share +% (a & 0xFF) *% rest +% half) / whole
+    return (r << 16) | (g << 8) | bl
 }
 
 // n pixels from `src` to `dst`: whole words, then the last pixel when n is odd

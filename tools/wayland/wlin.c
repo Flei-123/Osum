@@ -13,7 +13,7 @@
  *   wlin[A]: ptr button serial=121 button=272 state=1
  *   wlin[A]: paste=hello      selection=none     source send mime=... wrote=5     source cancelled
  *
- *   wlin <socket> <seconds> <name> [copy=TEXT] [paste] [badserial] [noseat] [sub] [proto] [cursor=N] [badcursor=N] [forms]
+ *   wlin <socket> <seconds> <name> [copy=TEXT] [paste] [badserial] [noseat] [sub] [proto] [cursor=N] [badcursor=N] [hidecursor] [forms]
  *
  *   copy=TEXT   at the FIRST key press: make a wl_data_source, offer text, set_selection(source, the serial of that key)
  *   badserial   at the first key press: set_selection with a serial that was never given (must be refused: `source cancelled`)
@@ -28,7 +28,9 @@
  *               the key 'x' releases the second keyboard + pointer (`seat2 released`)
  *   cursor=N    at every pointer enter: wp_cursor_shape_device_v1.set_shape(enter serial, N)
  *   badcursor=N at every button press: set_shape(serial + 1000, N) (a wrong serial: must change nothing)
- *   forms       call WIG_CURSOR for the forms 0..12 and print `forms: form=N r=R errno=E` (12 must be refused)
+ *   hidecursor  at the key z: wl_pointer.set_cursor(last enter serial, NULL surface) = hide the pointer
+ *   forms       call WIG_CURSOR for the forms 0..17 and print `forms: form=N r=R errno=E` (17 must be refused)
+ *   F1 / F2 / F3  image/png probes (tools/wayland/wlpng.h): native set, native get, copy through a Wayland source
  *   noseat      do not bind the seat (counter-proof: such a client gets no input at all)
  */
 #ifndef _GNU_SOURCE
@@ -71,7 +73,9 @@ static struct wp_viewporter *vporter;
 static struct zxdg_decoration_manager_v1 *decoman;
 static struct wp_cursor_shape_manager_v1 *shapeman;
 static struct wp_cursor_shape_device_v1 *shapedev;
-static int cursor_shape, bad_cursor_shape, do_forms;
+static int cursor_shape, bad_cursor_shape, do_forms, hide_cursor;
+static uint32_t last_enter_serial;
+static struct wl_pointer *main_pointer;
 const struct wl_interface zwp_tablet_tool_v2_interface = { "zwp_tablet_tool_v2", 1, 0, NULL, 0, NULL };
 static int deco_mode = -1;
 static void deco_conf(void *d, struct zxdg_toplevel_decoration_v1 *t, uint32_t mode) { deco_mode = (int)mode; }
@@ -126,11 +130,18 @@ static uint32_t crc32(const unsigned char *p, size_t n)
     return ~c;
 }
 
+#include "wlpng.h"
+
 /* ------------------------------------------------------------ clipboard */
 static void src_target(void *d, struct wl_data_source *s, const char *m) {}
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd)
 {
-    ssize_t w = write(fd, copy_text, strlen(copy_text));
+    ssize_t w;
+    if (!strcmp(mime, PNG_MIME)) {
+        png_write(fd);
+        return;
+    }
+    w = write(fd, copy_text, strlen(copy_text));
     close(fd);
     say("source send mime=%s wrote=%ld", mime, (long)w);
 }
@@ -157,6 +168,17 @@ static void do_set_selection(uint32_t serial)
     wl_data_device_set_selection(ddev, src, serial);
     say("set_selection serial=%u", serial);
     did_set = 1;
+}
+
+static void do_set_png_selection(uint32_t serial)
+{
+    if (!ddm || !ddev)
+        return;
+    src = wl_data_device_manager_create_data_source(ddm);
+    wl_data_source_add_listener(src, &src_l, NULL);
+    wl_data_source_offer(src, PNG_MIME);
+    wl_data_device_set_selection(ddev, src, serial);
+    say("set_selection png serial=%u", serial);
 }
 
 static void off_offer(void *d, struct wl_data_offer *o, const char *mime)
@@ -194,6 +216,10 @@ static void dd_selection(void *d, struct wl_data_device *dev, struct wl_data_off
     say("selection offers=%d", n_offered);
     if (!do_paste)
         return;
+    if (png_offered_in(offered, n_offered)) {
+        png_receive(o);
+        return;
+    }
     for (i = 0; i < n_offered; i++)
         if (!strcmp(offered[i], "text/plain;charset=utf-8"))
             have = 1;
@@ -297,6 +323,10 @@ static void sysclip_get(const char *tag, int wait)
 static void kb_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t key, uint32_t st)
 {
     say("key serial=%u key=%u state=%u", s, key, st);
+    if (st == 1 && key == 44 && hide_cursor && main_pointer) { /* z */
+        wl_pointer_set_cursor(main_pointer, last_enter_serial, NULL, 0, 0);
+        say("cursor: set_cursor serial=%u with no surface (hide)", last_enter_serial);
+    }
     if (st == 1 && key == 45 && kb_two) {
         wl_keyboard_release(kb_two);
         wl_pointer_release(ptr_two);
@@ -304,6 +334,12 @@ static void kb_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint3
         ptr_two = NULL;
         say("seat2 released");
     }
+    if (st == 1 && key == 59) /* F1: a NATIVE image copy (bus system call) */
+        png_native_set();
+    if (st == 1 && key == 60) /* F2: a NATIVE image paste: what image the system clipboard holds */
+        png_native_get();
+    if (st == 1 && key == 61 && ddm && ddev) /* F3: copy the image through Wayland (a source that offers image/png only) */
+        do_set_png_selection(s);
     if (st == 1 && key == 67) { /* F9: a NATIVE copy: the system clipboard is set by this process through the bus system call */
         const char *txt = "native-says-hi";
         long r = syscall(SYS_OSUM_BUS, 10, 1, txt, (long)strlen(txt), 0, 0);
@@ -356,18 +392,22 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface
         wp_cursor_shape_device_v1_set_shape(shapedev, s, cursor_shape);
         say("cursor: set_shape serial=%u shape=%d", s, cursor_shape);
     }
+    last_enter_serial = s;
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf)
 {
     say("ptr leave serial=%u", s);
 }
+static long now_ms(void);
+/* How far an event time lies ahead of this client's CLOCK_MONOTONIC (Firefox wraps such stamps to ~49 days ago). */
+static int ahead_ms(uint32_t t) { return (int)(int32_t)(t - (uint32_t)now_ms()); }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y)
 {
     say("ptr motion x=%d y=%d", wl_fixed_to_int(x), wl_fixed_to_int(y));
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st)
 {
-    say("ptr button serial=%u button=%u state=%u", s, b, st);
+    say("ptr button serial=%u button=%u state=%u ahead=%d", s, b, st, ahead_ms(t));
     if (bad_cursor_shape && shapedev && st == 1) {
         wp_cursor_shape_device_v1_set_shape(shapedev, s + 1000, bad_cursor_shape);
         say("cursor: set_shape with a wrong serial shape=%d", bad_cursor_shape);
@@ -375,7 +415,7 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint
 }
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v)
 {
-    say("ptr axis axis=%u value=%d", a, wl_fixed_to_int(v));
+    say("ptr axis axis=%u value=%d ahead=%d", a, wl_fixed_to_int(v), ahead_ms(t));
 }
 static void p_frame(void *d, struct wl_pointer *p) { say("ptr frame"); }
 static void p_axis_source(void *d, struct wl_pointer *p, uint32_t s) {}
@@ -437,6 +477,7 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
     if (caps & WL_SEAT_CAPABILITY_POINTER) {
         struct wl_pointer *pt = wl_seat_get_pointer(s);
         wl_pointer_add_listener(pt, &p_l, NULL);
+        main_pointer = pt;
         if (shapeman && !shapedev)
             shapedev = wp_cursor_shape_manager_v1_get_pointer(shapeman, pt);
     }
@@ -637,7 +678,7 @@ static void run_frame(struct wl_display *dpy)
 }
 
 #define WIG_CURSOR 1806
-#define FORM_COUNT 12
+#define FORM_COUNT 17
 static void run_forms(void)
 {
     long r;
@@ -682,6 +723,8 @@ int main(int argc, char **argv)
             do_forms = 1;
         } else if (!strncmp(argv[i], "cursor=", 7)) {
             cursor_shape = atoi(argv[i] + 7);
+        } else if (!strcmp(argv[i], "hidecursor")) {
+            hide_cursor = 1;
         } else if (!strncmp(argv[i], "badcursor=", 10)) {
             bad_cursor_shape = atoi(argv[i] + 10);
         } else if (!strcmp(argv[i], "noseat")) {

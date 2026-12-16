@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.att
+import bt.gattmem
+
+export { next_request, expected_reply }
+
+const MTU_WANT: u64 = 185
+
+fn next_request(g: u64, dst: u64) -> u64 {
+    if gattmem.secure_needed(g) {
+        return 0
+    }
+    let s: u64 = gattmem.state(g)
+    let i: u64 = gattmem.idx(g)
+    var n: u64 = 0
+    if s == gattmem.S_MTU {
+        n = att.build_mtu_req(dst, MTU_WANT)
+    }
+    if s == gattmem.S_SERVICE {
+        n = att.build_read_group(dst, gattmem.cursor(g), att.HANDLE_MAX, gattmem.UUID_PRIMARY)
+    }
+    if s == gattmem.S_CHAR {
+        n = att.build_read_type(dst, gattmem.cursor(g), gattmem.svc_end(g), gattmem.UUID_CHAR)
+    }
+    if s == gattmem.S_DESC {
+        n = att.build_find_info(dst, gattmem.cursor(g), gattmem.ch_end(g, i))
+    }
+    if s == gattmem.S_MAP {
+        n = map_request(g, dst, i)
+    }
+    if s == gattmem.S_REFS {
+        n = att.build_read(dst, gattmem.ch_ref(g, i))
+    }
+    if s == gattmem.S_ENABLE {
+        octets.st16(dst + 16, 0, 1)
+        n = att.build_write(dst, gattmem.ch_cccd(g, i), dst + 16, 2)
+    }
+    if n != 0 {
+        gattmem.set_pending(g, att.opcode(dst))
+    }
+    return n
+}
+
+fn map_request(g: u64, dst: u64, i: u64) -> u64 {
+    let off: u64 = gattmem.cursor(g)
+    if off == 0 {
+        return att.build_read(dst, gattmem.ch_value(g, i))
+    }
+    return att.build_read_blob(dst, gattmem.ch_value(g, i), off)
+}
+
+fn expected_reply(op: u64) -> u64 {
+    if op == att.OP_MTU_REQ {
+        return att.OP_MTU_RSP
+    }
+    if op == att.OP_READ_GROUP_REQ {
+        return att.OP_READ_GROUP_RSP
+    }
+    if op == att.OP_READ_TYPE_REQ {
+        return att.OP_READ_TYPE_RSP
+    }
+    if op == att.OP_FIND_INFO_REQ {
+        return att.OP_FIND_INFO_RSP
+    }
+    if op == att.OP_READ_REQ {
+        return att.OP_READ_RSP
+    }
+    if op == att.OP_READ_BLOB_REQ {
+        return att.OP_READ_BLOB_RSP
+    }
+    if op == att.OP_WRITE_REQ {
+        return att.OP_WRITE_RSP
+    }
+    return 0
+}

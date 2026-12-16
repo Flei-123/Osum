@@ -5,11 +5,18 @@
 #include <linux/overflow.h>
 #include <linux/limits.h>
 
+/* Real headers (dma-fence.h) name seq_file in a prototype before including anything that declares it. */
+struct seq_file;
+
+#define _THIS_IP_ ({ __label__ here; here: (unsigned long)&&here; })
+
 #define static_assert(expr, ...) _Static_assert(expr, "" __VA_ARGS__)
 #define __attribute_const__ __attribute__((const))
 #define roundup_pow_of_two(n) ((n) <= 1 ? 1UL : 1UL << (64 - __builtin_clzl((unsigned long)(n) - 1)))
 #define TRUE 1
 #define FALSE 0
+/* ceil(log2(n)); a constant expression for constant n (bit-field widths, array sizes). */
+#define order_base_2(n) ((n) > 1 ? ilog2((n) - 1) + 1 : 0)
 #define ilog2(n) ((n) < 2 ? 0 : 63 - __builtin_clzll((unsigned long long)(n)))
 #define IS_ERR_OR_NULL(ptr) (!(ptr) || IS_ERR(ptr))
 #define PTR_ERR_OR_ZERO(ptr) (IS_ERR(ptr) ? PTR_ERR(ptr) : 0)
@@ -17,13 +24,17 @@
 #define upper_32_bits(n) ((u32)(((n) >> 16) >> 16))
 #define lower_32_bits(n) ((u32)((n) & 0xffffffffU))
 #define round_down(x, y) ((x) & ~((__typeof__(x))(y) - 1))
+#define __round_mask(x, y) ((__typeof__(x))((y) - 1))
+#define round_up(x, y) ((((x) - 1) | __round_mask(x, y)) + 1)
 #define roundup(x, y) ((((x) + ((y) - 1)) / (y)) * (y))
 #define is_power_of_2(n) ((n) != 0 && (((n) & ((n) - 1)) == 0))
 #define rounddown_pow_of_two(n) (1UL << (63 - __builtin_clzl((unsigned long)(n))))
 #define HWEIGHT32(w) __builtin_popcount((u32)(w))
 #define BUILD_BUG_ON(cond) ((void)sizeof(char[1 - 2 * !!(cond)]))
 #define BUILD_BUG_ON_MSG(cond, msg) BUILD_BUG_ON(cond)
-#define BUILD_BUG_ON_ZERO(e) ((int)sizeof(struct { int : (-!!(e)); }))
+#define BUILD_BUG_ON_INVALID(e) ((void)(sizeof((long)(e))))
+#define __BUILD_BUG_ON_ZERO_MSG(e, msg, ...) ((int)sizeof(struct { _Static_assert(!(e), msg); }))
+#define BUILD_BUG_ON_ZERO(e, ...) __BUILD_BUG_ON_ZERO_MSG(e, ##__VA_ARGS__, #e " is true")
 #define ____cacheline_aligned __attribute__((aligned(64)))
 #define ____cacheline_aligned_in_smp ____cacheline_aligned
 #define SMP_CACHE_BYTES 64
@@ -32,58 +43,44 @@
 #define max(a, b) ({ __typeof__(a) _a = (a); __typeof__(b) _b = (b); _a > _b ? _a : _b; })
 #define container_of(ptr, type, member) \
 	((type *)((char *)(ptr) - __builtin_offsetof(type, member)))
+#define container_of_const(ptr, type, member) \
+	_Generic(ptr, const __typeof__(*(ptr)) *: ((const type *)container_of(ptr, type, member)), \
+		 default: ((type *)container_of(ptr, type, member)))
 #define likely(x) __builtin_expect(!!(x), 1)
 #define unlikely(x) __builtin_expect(!!(x), 0)
 #define BIT(n) (1UL << (n))
 #define PAGE_SHIFT 12
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define min_not_zero(a, b) ({ __typeof__(a) _nz_a = (a); __typeof__(b) _nz_b = (b); \
+	_nz_a == 0 ? _nz_b : (_nz_b == 0 ? _nz_a : min(_nz_a, _nz_b)); })
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+/* Upper-case variants stay constant expressions (array sizes). */
+#define MIN_T(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define MAX_T(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define _RET_IP_ ((unsigned long)__builtin_return_address(0))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+#define DIV_ROUND_UP_ULL(n, d) DIV_ROUND_UP((unsigned long long)(n), (d))
+#define DIV_ROUND_CLOSEST(x, d) ((((x) < 0) == ((d) < 0)) ? (((x) + ((d) / 2)) / (d)) : (((x) - ((d) / 2)) / (d)))
+#define DIV_ROUND_CLOSEST_ULL(x, d) ({ unsigned long long lkpi_x = (x); unsigned long long lkpi_d = (d); (lkpi_x + lkpi_d / 2) / lkpi_d; })
+#define DIV_ROUND_DOWN_ULL(x, d) ((unsigned long long)(x) / (d))
+#define min3(a, b, c) min(min(a, b), c)
+#define typecheck(type, x) ({ type lkpi_tc_a; __typeof__(x) lkpi_tc_b; (void)(&lkpi_tc_a == &lkpi_tc_b); 1; })
+#define clamp_t(t, v, lo, hi) ((t)min_t(t, max_t(t, v, lo), hi))
 #define clamp(v, lo, hi) min(max(v, lo), hi)
 #define swap(a, b) do { __typeof__(a) _t = (a); (a) = (b); (b) = _t; } while (0)
 #define ALIGN(x, a) (((x) + ((__typeof__(x))(a) - 1)) & ~((__typeof__(x))(a) - 1))
+#define ALIGN_DOWN(x, a) ((x) & ~((__typeof__(x))(a) - 1))
+#define IS_ALIGNED(x, a) (((x) & ((__typeof__(x))(a) - 1)) == 0)
+static inline s32 sign_extend32(u32 value, int index)
+{
+	u8 shift = 31 - index;
+
+	return (s32)(value << shift) >> shift;
+}
 #define PAGE_ALIGN(x) ALIGN(x, PAGE_SIZE)
 
-#define ENOENT 2
-#define EIO 5
-#define ENOMEM 12
-#define EFAULT 14
-#define EBUSY 16
-#define ENODEV 19
-#define EINVAL 22
-#define ENOSPC 28
-#define E2BIG 7
-#define ERANGE 34
-#define ENOSYS 38
-#define MAX_ERRNO 4095
-#define ERFKILL 132
-#define ENODATA 61
-#define ENXIO 6
-#define EBADF 9
-#define ECONNRESET 104
-#define ENOTSUP 95
-#define ENOMSG 42
-#define EPFNOSUPPORT 96
-#define EAGAIN 11
-#define EEXIST 17
-#define EPERM 1
-#define ETIMEDOUT 110
-#define EOPNOTSUPP 95
-#define ENOTSUPP 524
-#define EOVERFLOW 75
-#define EALREADY 114
-#define EPROTO 71
-#define ENOBUFS 105
-#define ERESTARTSYS 512
-#define EINPROGRESS 115
-#define ESHUTDOWN 108
-#define EHOSTUNREACH 113
-#define EACCES 13
-#define EHOSTDOWN 112
-#define ENOTCONN 107
-#define EMSGSIZE 90
-#define EBADMSG 74
+#include <linux/errno.h>
 
 static inline void *ERR_PTR(long error)
 {
@@ -108,10 +105,16 @@ static inline bool IS_ERR(const void *ptr)
 #define DUMP_PREFIX_ADDRESS 1
 #define DUMP_PREFIX_OFFSET 2
 void print_hex_dump(const char *level, const char *prefix_str, int prefix_type, int rowsize, int groupsize, const void *buf, size_t len, bool ascii);
+#define print_hex_dump_bytes(prefix_str, prefix_type, buf, len) do { (void)(buf); (void)(len); } while (0)
 #define KERN_ERR ""
 #define KERN_WARNING ""
 #define KERN_INFO ""
 #define KERN_DEBUG ""
+#define KERN_EMERG ""
+#define KERN_ALERT ""
+#define KERN_CRIT ""
+#define KERN_NOTICE ""
+#define KERN_CONT ""
 
 struct va_format { const char *fmt; va_list *va; };
 int _printk(const char *fmt, ...) __printf(1, 2);
@@ -127,33 +130,43 @@ void dump_stack(void);
 #define pr_info(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define no_printk(fmt, ...) do { if (0) _printk(fmt, ##__VA_ARGS__); } while (0)
 #define pr_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
+#define pr_warn_ratelimited(fmt, ...) pr_warn(fmt, ##__VA_ARGS__)
+#define printk_ratelimit() 1
+#define printk_once(fmt, ...) ({ static bool _lkpi_once; int _r = 0; if (!_lkpi_once) { _lkpi_once = true; _r = _printk(fmt, ##__VA_ARGS__); } _r; })
+
+extern int oops_in_progress;
+void lkpi_warn_at(const char *file, int line, const char *func);
 
 #define WARN_ON(cond) ({ \
 	int _warned = !!(cond); \
 	if (_warned) \
-		_printk("lkpi: WARNING %s:%d\n", __FILE__, __LINE__); \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 	_warned; })
 #define WARN_ON_ONCE(cond) ({ \
 	static bool _seen; \
 	int _warned = !!(cond); \
 	if (_warned && !_seen) { \
 		_seen = true; \
-		_printk("lkpi: WARNING %s:%d\n", __FILE__, __LINE__); \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 	} \
 	_warned; })
 #define WARN(cond, fmt, ...) ({ \
 	int _warned = !!(cond); \
-	if (_warned) \
+	if (_warned) { \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 		_printk("lkpi: WARNING " fmt, ##__VA_ARGS__); \
+	} \
 	_warned; })
 #define WARN_ONCE(cond, fmt, ...) ({ \
 	static bool _seen; \
 	int _warned = !!(cond); \
 	if (_warned && !_seen) { \
 		_seen = true; \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 		_printk("lkpi: WARNING " fmt, ##__VA_ARGS__); \
 	} \
 	_warned; })
+#define BUG() lkpi_halt(__FILE__, __LINE__)
 #define BUG_ON(cond) do { if (cond) lkpi_halt(__FILE__, __LINE__); } while (0)
 
 void lkpi_halt(const char *file, int line) __attribute__((noreturn));
@@ -166,13 +179,60 @@ size_t strlen(const char *text);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t count);
 
+#define u64_to_user_ptr(x) ((void __user *)(uintptr_t)(x))
+
 void *kmalloc(size_t size, gfp_t flags);
 void *kzalloc(size_t size, gfp_t flags);
 void *kcalloc(size_t count, size_t size, gfp_t flags);
 void *krealloc(void *ptr, size_t size, gfp_t flags);
 void kfree(const void *ptr);
 
+#include <linux/stringify.h>
 #include <linux/random.h>
 #include <linux/math64.h>
+#include <linux/bitops.h>
 
+#include <linux/jump_label.h>
+/* panic.h: taint bit numbers of the Linux ABI. */
+enum lockdep_ok { LOCKDEP_STILL_OK, LOCKDEP_NOW_UNRELIABLE };
+#define TAINT_PROPRIETARY_MODULE 0
+#define TAINT_FORCED_MODULE 1
+#define TAINT_CPU_OUT_OF_SPEC 2
+#define TAINT_FORCED_RMMOD 3
+#define TAINT_MACHINE_CHECK 4
+#define TAINT_BAD_PAGE 5
+#define TAINT_USER 6
+#define TAINT_DIE 7
+#define TAINT_OVERRIDDEN_ACPI_TABLE 8
+#define TAINT_WARN 9
+#define TAINT_CRAP 10
+#define TAINT_FIRMWARE_WORKAROUND 11
+#define TAINT_OOT_MODULE 12
+#define TAINT_UNSIGNED_MODULE 13
+#define TAINT_SOFTLOCKUP 14
+#define TAINT_LIVEPATCH 15
+#define TAINT_AUX 16
+#define TAINT_RANDSTRUCT 17
+#define TAINT_TEST 18
+static inline void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok) { (void)flag; (void)lockdep_ok; }
+static inline void emergency_restart(void) { lkpi_halt(__FILE__, __LINE__); }
+#define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+#ifndef __same_type
+#define __same_type(a, b) __builtin_types_compatible_p(__typeof__(a), __typeof__(b))
+#endif
+#ifndef TAINT_USER
+#define TAINT_USER 6
+#endif
+#define PTR_IF(cond, ptr) ((cond) ? (ptr) : NULL)
+enum system_states {
+	SYSTEM_BOOTING,
+	SYSTEM_SCHEDULING,
+	SYSTEM_FREEING_INITMEM,
+	SYSTEM_RUNNING,
+	SYSTEM_HALT,
+	SYSTEM_POWER_OFF,
+	SYSTEM_RESTART,
+	SYSTEM_SUSPEND,
+};
+extern enum system_states system_state;
 #endif

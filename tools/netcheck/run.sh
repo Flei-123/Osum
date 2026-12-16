@@ -11,7 +11,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 command -v qemu-system-x86_64 >/dev/null || { echo "NETCHECK: skipped, no qemu"; exit 0; }
-CASES="${*:-ok nogw nodns noinet noicmp flap quiet}"
+CASES="${*:-ok nogw busy nodns noinet noicmp flap quiet}"
 trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; [ -n "${NETCHECK_WORK:-}" ] || rm -rf "$T"' EXIT
 if [ ! -f "$T/k.img" ] || [ ! -f "$T/bin/sh.elf" ]; then
     bash tools/sync/build.sh "$T/bin" 0 sh sleep echo dhcp cat > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; exit 1; }
@@ -73,6 +73,12 @@ for c in $CASES; do
         chk nogw "heal logged" 'netcheck heal='
         pchk nogw "arp flushed, gateway asked again" 'ARP-GW-ASK'
         panics nogw
+        ;;
+    busy)
+        run busy s_loop.sh "nip=169.254.10.1/16" "--no-echo --chatter"
+        chk busy "no heals while frames keep arriving" 'heals 0'
+        nochk busy "no heal logged" 'netcheck heal='
+        panics busy
         ;;
     nodns)
         run nodns s_loop.sh "nip=169.254.10.1/16" "--no-dns"

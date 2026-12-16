@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/lngeom.fi -- menu geometry: anchor, size, refit, head follow
+profile app
+
+import fuiapp.hosthead
+import fuiapp.hostwin
+import uikit.uiscale
+import fuiscene
+import launcher.lndebug
+import launcher.lnhome
+import launcher.lnstate
+
+fn anchor_x(bw: u64) -> u64 {
+    // r831: relative to the output the menu opens on (head_bx/head_bw are 0 / the whole screen on one output)
+    let sw: u64 = hosthead.head_bw()
+    let hx0: u64 = hosthead.head_bx()
+    if lnstate.l_align == 1 {
+        if sw > bw {
+            return hx0 + (sw - bw) / 2
+        }
+        return hx0
+    }
+    return hx0 + 8
+}
+
+// r831: THE OUTPUT THE MENU OPENS ON. The taskbar of the clicked output sets it (hosthead.start_head_set) before it toggles the menu;
+// the menu follows it. `g_head` is the output the window stands on now. With one output (or an absent one) the head rectangle
+// stays "the whole screen", exactly as before.
+static mut g_head: u64 = 0
+static mut g_tr_scr: u64 = 0
+static mut g_tr_off: u64 = 9
+static mut g_settle: u64 = 0 // r1010: tick of the second placement after a size change (0 = none)
+static mut g_scr: u64 = 0 // r1007: screen size (w << 16 | h) at the last placement of the menu
+
+fn menu_height() -> u64 {
+    var avail_d: u64 = 640
+    let shh: u64 = hosthead.head_bh()
+    let barr: u64 = uiscale.sp(lnstate.l_bar)
+    if shh > barr + 2 * AIR {
+        avail_d = (shh - barr - 2 * AIR) * 100 / uiscale.pct()
+    }
+    lnhome.w11_layout(lnstate.all_n, avail_d)
+    return uiscale.sp(lnstate.g_hd)
+}
+
+fn say_geom(x: u64, y: u64, w: u64, h: u64) {
+    var s_g: [u8; 16] = "launcher: geom \0"
+    var s_x: [u8; 3] = "x=\0"
+    var s_y: [u8; 4] = " y=\0"
+    var s_w: [u8; 4] = " w=\0"
+    var s_h: [u8; 4] = " h=\0"
+    lndebug.say((&s_g[0 as usize]) as u64)
+    lndebug.say((&s_x[0 as usize]) as u64)
+    lndebug.sayn(x)
+    lndebug.say((&s_y[0 as usize]) as u64)
+    lndebug.sayn(y)
+    lndebug.say((&s_w[0 as usize]) as u64)
+    lndebug.sayn(w)
+    lndebug.say((&s_h[0 as usize]) as u64)
+    lndebug.sayn(h)
+    lndebug.nl()
+}
+
+fn best_fits() -> bool {
+    return lnstate.g_best && lnstate.g_hd >= lnstate.W11_FIXED_COMPACT + lnstate.CHIP_ROW_H + lnstate.BEST_MIN_LIST_H + lnstate.BEST_BLOCK_H
+}
+
+fn menu_width_d() -> u64 {
+    if lnstate.g_w11 && best_fits() {
+        return lnstate.W11_W + lnstate.DETAIL_W + lnstate.DETAIL_GAP
+    }
+    return lnstate.W11_W
+}
+
+fn inner_width() -> u64 {
+    return menu_width_d() - 2 * lnstate.WINDOW_PAD
+}
+
+fn refit_menu() {
+    if !lnstate.g_w11 || lnstate.g_bw == 0 {
+        return
+    }
+    let nh: u64 = menu_height()
+    let nw: u64 = uiscale.sp(menu_width_d())
+    if nh == lnstate.g_bh && nw == lnstate.g_bw {
+        return
+    }
+    lnstate.g_bh = nh
+    lnstate.g_bw = nw
+    let _ws: bool = fuiscene.win_size(nw, nh)
+    let hh: u64 = fuiscene.handle()
+    if hh != 0 {
+        let _mv: u64 = hostwin.win_move(hh, anchor_x(nw), anchor_y(nh))
+        anchor_workarea(lnstate.g_win, nw, nh)
+    }
+    fuiscene.refresh()
+}
+
+fn head_follow(hd: u64) {
+    if hosthead.head_count() > 1 && hosthead.head_present(hd) {
+        hosthead.set_head_bounds(hosthead.head_field(hd, 0), hosthead.head_field(hd, 1), hosthead.head_field(hd, 2), hosthead.head_field(hd, 3))
+    } else {
+        hosthead.set_head_bounds(0, 0, 0, 0)
+    }
+}
+
+const AIR: u64 = 8
+
+fn anchor_y(bh: u64) -> u64 {
+    let sh2: u64 = hosthead.head_by() + hosthead.head_bh()
+    let bar: u64 = uiscale.sp(lnstate.l_bar)
+    if sh2 > bar {
+        let bottom: u64 = sh2 - bar
+        if bottom > bh + AIR {
+            return bottom - bh - AIR
+        }
+    }
+    return 0
+}
+
+fn anchor_workarea(w: u64, bw: u64, bh: u64) {
+    let hh: u64 = fuiscene.handle()
+    if hh == 0 {
+        return
+    }
+    let wy: u64 = hostwin.work_y(hh)
+    let wh2: u64 = hostwin.work_h(hh)
+    let sh2: u64 = hosthead.screen_h()
+    if wh2 == 0 || wy + wh2 > sh2 {
+        return
+    }
+    let bottom: u64 = wy + wh2
+    var y: u64 = wy
+    if bottom > bh + AIR {
+        y = bottom - bh - AIR
+    }
+    let _m: u64 = hostwin.win_move(hh, anchor_x(bw), y)
+}
+
+// ==================================================== RUNDE ENERGIE

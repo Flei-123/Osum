@@ -25,6 +25,14 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# Store apps (preinstalled.txt) and their /bin programs (generated storelist) are updated only by the
+# Store; the device ignores such sysapp lines anyway (ota apply/oastore.fi), so publishing one is a mistake.
+if grep -v '^#' tools/store/preinstalled.txt | awk -v n="$APP" 'NF && $1 == n {f = 1} END {exit !f}' \
+    || grep -qF ":$APP\\n" lib/store/storelist.fi; then
+    echo "publish-app: $APP is a Store package, it never goes through the system feed." >&2
+    echo "publish-app: use: bash tools/store/publish-bundles.sh $APP" >&2
+    exit 1
+fi
 FEED_DIR=${FEED_DIR:-/srv/store/osum}
 FEED_URL=${FEED_URL:-$BRAND_FEED}
 CHANNEL=${CHANNEL:-dev}

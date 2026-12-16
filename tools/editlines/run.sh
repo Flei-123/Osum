@@ -3,20 +3,20 @@ set -u
 cd "$(dirname "$0")/../.."
 MODE=${1:-fix}
 D=$(mktemp -d)
-BAK=$D/fuied.bak
+BAK=$D/feops.bak
 cleanup() {
-    [ -f "$BAK" ] && cp "$BAK" kernel/user/fuied.fi
+    [ -f "$BAK" ] && cp "$BAK" kernel/user/fuied/feops.fi
     rm -rf "$D"
 }
 trap cleanup EXIT
 if [ "$MODE" = nofix ]; then
-    cp kernel/user/fuied.fi "$BAK"
+    cp kernel/user/fuied/feops.fi "$BAK"
     python3 - <<'P'
-p = "kernel/user/fuied.fi"
+p = "kernel/user/fuied/feops.fi"
 s = open(p, encoding="latin-1").read()
-a = "        tas(t, TS_DIRTY, 1)\n        ta_sel_clear(t)\n        ta_follow(t)\n"
+a = "        feline.tas(t, febase.TS_DIRTY, 1)\n        fecore.ta_sel_clear(t)\n        feline.ta_follow(t)\n"
 assert s.count(a) == 1
-s = s.replace(a, "        tas(t, TS_DIRTY, 1)\n        ta_follow(t)\n")
+s = s.replace(a, "        feline.tas(t, febase.TS_DIRTY, 1)\n        feline.ta_follow(t)\n")
 open(p, "w", encoding="latin-1").write(s)
 P
 fi

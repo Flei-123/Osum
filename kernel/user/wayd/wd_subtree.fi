@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import wlproto
+import wl_damage
+import wl_subvis
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+
+export { surface_slot, has_subsurfaces, sub_visible, sub_note_pixels, sub_obj_of, root_surface, root_window, sub_abs }
+
+fn surface_slot(c: u64, id: u64) -> u64 {
+    let i: u64 = wd_objtab.obj_find(c, id)
+    if i >= wd_state.MAX_OBJ {
+        return wd_state.SLOT_NONE
+    }
+    return c * wd_state.MAX_OBJ + i
+}
+
+fn has_subsurfaces(c: u64, par: u64) -> bool {
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
+            && wd_state.objs[(b + wd_state.O_B) as usize] == par && sub_visible(c, wd_state.objs[(b + wd_state.O_A) as usize]) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn sub_visible(c: u64, child: u64) -> bool {
+    if wd_objtab.obj_get(c, child, wd_state.O_F) == 0 {
+        return false
+    }
+    return wl_subvis.visible(surface_slot(c, child))
+}
+
+fn sub_note_pixels(c: u64, child: u64, bid: u64) {
+    let src: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
+    let w: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let h: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let stride: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
+    var has_pixels: bool = true
+    if src != 0 && w != 0 && h != 0 {
+        has_pixels = wl_subvis.scan_visible(src, w, h, stride)
+    }
+    if wl_subvis.mark(surface_slot(c, child), has_pixels) {
+        wl_damage.force_full(surface_slot(c, wd_objtab.obj_get(c, child, wd_state.O_E)))
+    }
+}
+
+fn sub_obj_of(c: u64, child: u64) -> u64 {
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
+            && wd_state.objs[(b + wd_state.O_A) as usize] == child {
+            return wd_state.objs[(b + wd_state.O_ID) as usize]
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn root_surface(c: u64, sid: u64) -> u64 {
+    var cur: u64 = sid
+    var hops: u64 = 0
+    while hops < 8 {
+        let par: u64 = wd_objtab.obj_get(c, cur, wd_state.O_E)
+        if par == 0 {
+            return cur
+        }
+        cur = par
+        hops = hops + 1
+    }
+    return 0
+}
+
+fn root_window(c: u64, sid: u64) -> u64 {
+    let root: u64 = root_surface(c, sid)
+    if root == 0 {
+        return 0
+    }
+    return wd_objtab.obj_get(c, root, wd_state.O_A)
+}
+
+fn sub_abs(c: u64, sid: u64, want_y: u64) -> i64 {
+    var cur: u64 = sid
+    var sum: i64 = 0
+    var hops: u64 = 0
+    while hops < 8 && wd_objtab.obj_get(c, cur, wd_state.O_E) != 0 {
+        let so: u64 = sub_obj_of(c, cur)
+        if so == 0 {
+            return sum
+        }
+        if want_y != 0 {
+            sum = sum + wd_wire.s32(wd_objtab.obj_get(c, so, wd_state.O_D))
+        } else {
+            sum = sum + wd_wire.s32(wd_objtab.obj_get(c, so, wd_state.O_C))
+        }
+        cur = wd_objtab.obj_get(c, cur, wd_state.O_E)
+        hops = hops + 1
+    }
+    return sum
+}

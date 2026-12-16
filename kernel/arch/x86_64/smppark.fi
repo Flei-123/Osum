@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Puts MADT processors that have no CPU table slot (ksproc.MAX_CPUS) to sleep.
+// Without this they stay in the state the firmware left them in; on the
+// Lenovo ThinkBook 15 G4 (Ryzen 7 5825U, 16 threads, 8 slots) that is half the
+// chip, and a core that never reaches CC6 keeps the package warm (fans on).
+// Runs once at init stage S_SMP (after smp.stage has filled the CPU table); the
+// CC6 port comes from cstparse (S_POWER).
+
+import serial
+import lib.kstate
+import lib.kstate.ksproc
+import arch.cpu
+import sync.atomic
+import acpi.acpi
+import arch.x86_64.apic
+import arch.x86_64.smp
+import pwr.cstate
+
+export { stage, parked }
+
+// Beside the other smp.fi scalars (SMP_OFF + 384 is unused, 392 is cpu.GSFAST_AT).
+const S_PARKED: u64 = 384
+const NO_ID: u64 = 256 // acpi.cpus() answer for an empty slot
+const PARK_MARKER: u64 = 0xFFFF // smp.s PARK_CPU
+const FLAG_POLLS: u64 = 50
+const FLAG_POLL_US: u64 = 1000
+
+fn parked(state: u64) -> u64 {
+    return kstate.get(state, ksproc.SMP_OFF + S_PARKED)
+}
+
+fn park_one(state: u64, apid: u64, param: u64, base: u64, port: u64) -> bool {
+    atomic.store(param + smp.P_PORT, port)
+    atomic.store(param + smp.P_CPU, PARK_MARKER)
+    atomic.store(param + smp.P_FLAG, 0)
+    smp.wake(state, apid, base >> 12)
+    var polls: u64 = 0
+    while polls < FLAG_POLLS {
+        if atomic.load(param + smp.P_FLAG) != 0 {
+            return true
+        }
+        smp.udelay(state, FLAG_POLL_US)
+        polls = polls + 1
+    }
+    return false
+}
+
+fn report(state: u64, ok: u64, bad: u64, port: u64) {
+    var s_a: [u8; 14] = "smp: parked=\0\0"
+    var s_b: [u8; 9] = " failed=\0"
+    var s_c: [u8; 7] = " port=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(ok)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(bad)
+    serial.puts((&s_c[0]) as u64)
+    serial.hex(port)
+    serial.nl()
+}
+
+fn is_spare(state: u64, apid: u64) -> bool {
+    return apid != NO_ID && !cpu.has_apic(state, apid) && apid != apic.id(state)
+}
+
+fn stage(state: u64) {
+    if !apic.active(state) || smp.mode_nosmp(state) {
+        return
+    }
+    let param: u64 = smp.prep_blob(state)
+    let base: u64 = smp.trampoline_base(state)
+    let port: u64 = cstate.deepest_io_port()
+    var ok: u64 = 0
+    var bad: u64 = 0
+    var i: u64 = 0
+    while i < acpi.MAX_IDS {
+        let apid: u64 = acpi.cpus(state, i)
+        i = i + 1
+        if is_spare(state, apid) {
+            if park_one(state, apid, param, base, port) {
+                ok = ok + 1
+            } else {
+                bad = bad + 1
+            }
+        }
+    }
+    kstate.set(state, ksproc.SMP_OFF + S_PARKED, ok)
+    if ok + bad != 0 {
+        report(state, ok, bad, port)
+    }
+}

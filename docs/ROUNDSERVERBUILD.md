@@ -76,7 +76,7 @@ Bildschirm:
 | `kmain.fi` | `gfx.parse/stage_graphics/stage_surface/stage_hold/mouse_adopt` | 5 |
 | `sys.fi` | `gfx.sys_wm/sys_wig/sys_disp/sys_tile` + acht /dev/fb-Griffe | 12 |
 
-Daneben `kernel/gfx-aus.fi`: dieselben 37 Symbole, leere Rumpfe.
+Daneben `kernel/gfx-off.fi`: dieselben 37 Symbole, leere Rumpfe.
 `ready` sagt `false`, die vier Aufrufbereiche geben -ENOSYS, `echo` tut
 nichts (die serielle Leitung hat das Oktett schon).
 
@@ -118,9 +118,9 @@ gui=off     der Serverbau
 
 Reihenfolge: Befehlszeile > Umgebung (`OSUM_GUI`) > `tools/config` >
 eingebaut. Bei `gui=off` LOESCHT `tools/build-kernel.sh` elf Dateien
-aus dem Uebersetzungsbaum und legt `gfx-aus.fi` an die Stelle von
+aus dem Uebersetzungsbaum und legt `gfx-off.fi` an die Stelle von
 `gfx.fi`. Derselbe Griff, mit dem `--ohne-tunnel` seit Runde TUNNEL
-`wg.fi` durch `wg-aus.fi` ersetzt: nicht abgeschaltet, sondern nicht
+`wg.fi` durch `wg-off.fi` ersetzt: nicht abgeschaltet, sondern nicht
 vorhanden.
 
 ### 4. `kernel/sercon.fi` -- die Leitung wird ein Terminal

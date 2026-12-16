@@ -354,4 +354,4 @@ Namensraum       256 KiB Arena, ~90 KiB belegt -- nur gehalten, wenn es
 | `tools/aml/pflichtenheft.py` | das gemessene Pflichtenheft |
 | `tools/aml/asl/`, `tools/acpiev/asl/` | die Tabellen als ASL-Quelltext |
 | `tools/acpiev/shot.sh`, `key.sh` | die Abnahme mit Bildern |
-| `tools/acpiev/brett.sh` | **was auf Justins Brett nachzumessen ist** |
+| `tools/acpiev/brett.sh` | **was auf the Boss's Brett nachzumessen ist** |

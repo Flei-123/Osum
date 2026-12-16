@@ -57,6 +57,14 @@ static const struct pci_device_id *find_id(const struct pci_driver *driver,
 
 static struct pci_bus root_bus;
 
+/* The kernel state word the module was started with: the generic GPU core is addressed through it. */
+static u64 kernel_state;
+
+u64 lkpi_kernel_state(void)
+{
+	return kernel_state;
+}
+
 int lkpi_pci_attach(u64 state)
 {
 	u64 bar[3];
@@ -68,6 +76,7 @@ int lkpi_pci_attach(u64 state)
 		_printk("lkpi: kernel ABI %llu, shim expects %llu\n", k_abi(), OSUM_ABI);
 		return -ENOSYS;
 	}
+	kernel_state = state;
 	memset(&device, 0, sizeof(device));
 	subsystem = osum_ctx_read(state, OSUM_CTX_SUBSYSTEM);
 	class_code = (osum_ctx_read(state, OSUM_CTX_CLASS) << 8) |

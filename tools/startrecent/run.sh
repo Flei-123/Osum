@@ -25,7 +25,7 @@ python3 -I - "$MUT/user/launcher.fi" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, "rb").read()
-call = b"    mru_load(n)\n"
+call = b"    lnmru.mru_load(n)\n"
 if text.count(call) != 1:
     sys.exit("mutant: mru_load call not found")
 open(path, "wb").write(text.replace(call, b""))

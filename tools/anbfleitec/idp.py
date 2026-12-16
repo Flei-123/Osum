@@ -63,7 +63,7 @@ def tokens_for(scen, aud_default=True):
     now = int(time.time())
     iss = state["issuer"]
     claims = {"iss": iss, "aud": AUD, "sub": SUB, "acc": SUB,
-              "uid": "u_TESTuser0001", "name": "Justin",
+              "uid": "u_TESTuser0001", "name": "Tester",
               "iat": now, "exp": now + state["access_ttl"]}
     idc = dict(claims)
     idc["aud"] = CLIENT
@@ -136,7 +136,7 @@ class H(BaseHTTPRequestHandler):
             if not a.startswith("Bearer ") or a[7:] in state["revoked"]:
                 self._send(401, {"error": "invalid_token"})
             else:
-                self._send(200, {"sub": SUB, "name": "Justin"})
+                self._send(200, {"sub": SUB, "name": "Tester"})
         else:
             self._send(404, {"error": "not_found"})
 

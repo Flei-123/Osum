@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// AMD FCH GPIO (AMDI0030, Linux pinctrl-amd register layout): samples the level of the touchpad's GpioInt pin so the
+// I2C-HID poll only touches the bus when the device asserts its attention line. No interrupt vector is routed, so a
+// wrong pin or polarity can never cause an interrupt storm; it only degrades to plain polling.
+
+profile kernel
+
+import lib.kstate
+import libc.regio
+
+export {
+    reset, begin_parse, note_target, note_gpio, commit, should_read, note_read, note_data,
+    count, seen, unmapped, edge, line_ctrl, line_adr, line_pin, line_flags, line_state, line_skips, line_forced, line_reg, line_level,
+    sim_set_level, sim_seed, sim_reg, sim_reset,
+    SIM_MM, FLAG_LEVEL, FLAG_ACTIVE_LOW, ST_OK, ST_UNRELIABLE
+}
+
+const MAX_LINES: u64 = 4
+const WIDTH: u64 = 12
+const L_CTRL: u64 = 0
+const L_ADR: u64 = 1
+const L_MM: u64 = 2
+const L_PIN: u64 = 3
+const L_FLAGS: u64 = 4
+const L_LAST_MS: u64 = 5
+const L_STATE: u64 = 6
+const L_SKIPS: u64 = 7
+const L_FORCED: u64 = 8
+const L_REG: u64 = 9
+
+const FLAG_LEVEL: u64 = 1
+const FLAG_ACTIVE_LOW: u64 = 2
+const ST_OK: u64 = 0
+const ST_UNRELIABLE: u64 = 1
+
+const PIN_COUNT: u64 = 192
+const PIN_STRIDE: u64 = 4
+const PIN_STS_BIT: u64 = 16
+const OUTPUT_ENABLE_BIT: u64 = 23
+const NO_TARGET: u64 = 0xFFFF
+const SAFETY_READ_MS: u64 = 250
+
+// Fake mapping handle for the gate's software GPIO block.
+const SIM_MM: u64 = 3
+
+static mut lines: [u64; 48] = [0 as u64; 48]
+static mut used: u64 = 0
+static mut n_seen: u64 = 0
+static mut n_unmapped: u64 = 0
+static mut n_edge: u64 = 0
+static mut pend_ctrl: u64 = 0xFFFF
+static mut pend_adr: u64 = 0
+static mut pend_mm: u64 = 0
+static mut pend_pin: u64 = 0
+static mut pend_flags: u64 = 0
+static mut pend_gpio: bool = false
+static mut sim_regs: [u64; 192] = [0 as u64; 192]
+
+fn lg(i: u64, f: u64) -> u64 {
+    return lines[(i * WIDTH + f) as usize]
+}
+
+fn ls(i: u64, f: u64, v: u64) {
+    lines[(i * WIDTH + f) as usize] = v
+}
+
+fn reset() {
+    used = 0
+    n_seen = 0
+    n_unmapped = 0
+    n_edge = 0
+    var k: u64 = 0
+    while k < MAX_LINES * WIDTH {
+        lines[k as usize] = 0
+        k = k + 1
+    }
+    begin_parse()
+}
+
+fn sim_reset() {
+    var k: u64 = 0
+    while k < PIN_COUNT {
+        sim_regs[k as usize] = 0
+        k = k + 1
+    }
+}
+
+fn reg_read(mm: u64, pin: u64) -> u64 {
+    if mm == SIM_MM {
+        return sim_regs[pin as usize]
+    }
+    return regio.read32_at(mm, pin * PIN_STRIDE)
+}
+
+fn reg_write(mm: u64, pin: u64, v: u64) {
+    if mm == SIM_MM {
+        sim_regs[pin as usize] = v
+        return
+    }
+    regio.write32_at(mm, pin * PIN_STRIDE, v)
+}
+
+fn sim_set_level(pin: u64, high: bool) {
+    if pin >= PIN_COUNT {
+        return
+    }
+    var v: u64 = sim_regs[pin as usize] & (~(1 << PIN_STS_BIT))
+    if high {
+        v = v | (1 << PIN_STS_BIT)
+    }
+    sim_regs[pin as usize] = v
+}
+
+fn sim_seed(pin: u64, v: u64) {
+    if pin < PIN_COUNT {
+        sim_regs[pin as usize] = v
+    }
+}
+
+fn sim_reg(pin: u64) -> u64 {
+    return sim_regs[pin as usize]
+}
+
+fn begin_parse() {
+    pend_ctrl = NO_TARGET
+    pend_gpio = false
+}
+
+fn note_target(ctrl: u64, adr: u64) {
+    pend_ctrl = ctrl
+    pend_adr = adr
+}
+
+fn note_gpio(mm: u64, pin: u64, int_flags: u64) {
+    n_seen = n_seen + 1
+    if mm == 0 || pin >= PIN_COUNT {
+        n_unmapped = n_unmapped + 1
+        return
+    }
+    var flags: u64 = 0
+    if (int_flags & 1) == 0 {
+        flags = flags | FLAG_LEVEL
+    }
+    if ((int_flags >> 1) & 3) == 1 {
+        flags = flags | FLAG_ACTIVE_LOW
+    }
+    pend_mm = mm
+    pend_pin = pin
+    pend_flags = flags
+    pend_gpio = true
+}
+
+fn find(ctrl: u64, adr: u64) -> u64 {
+    var i: u64 = 0
+    while i < used {
+        if lg(i, L_CTRL) == ctrl && lg(i, L_ADR) == adr {
+            return i
+        }
+        i = i + 1
+    }
+    return NO_TARGET
+}
+
+// Edge pins would need the interrupt-status latch (and so the interrupt enable); only level lines are sampled.
+fn commit() {
+    if pend_ctrl == NO_TARGET || !pend_gpio || used >= MAX_LINES {
+        return
+    }
+    if (pend_flags & FLAG_LEVEL) == 0 {
+        n_edge = n_edge + 1
+        return
+    }
+    if find(pend_ctrl, pend_adr) != NO_TARGET {
+        return
+    }
+    let i: u64 = used
+    let reg: u64 = reg_read(pend_mm, pend_pin)
+    reg_write(pend_mm, pend_pin, reg & (~(1 << OUTPUT_ENABLE_BIT)))
+    ls(i, L_CTRL, pend_ctrl)
+    ls(i, L_ADR, pend_adr)
+    ls(i, L_MM, pend_mm)
+    ls(i, L_PIN, pend_pin)
+    ls(i, L_FLAGS, pend_flags)
+    ls(i, L_REG, reg)
+    used = used + 1
+}
+
+fn level(i: u64) -> u64 {
+    return (reg_read(lg(i, L_MM), lg(i, L_PIN)) >> PIN_STS_BIT) & 1
+}
+
+fn asserted(i: u64) -> bool {
+    var active: u64 = 1
+    if (lg(i, L_FLAGS) & FLAG_ACTIVE_LOW) != 0 {
+        active = 0
+    }
+    return level(i) == active
+}
+
+// A read when the line is idle happens only as a safety net; if it yields data the line is not trustworthy.
+fn should_read(ctrl: u64, adr: u64, now_ms: u64) -> bool {
+    let i: u64 = find(ctrl, adr)
+    if i == NO_TARGET || lg(i, L_STATE) != ST_OK {
+        return true
+    }
+    ls(i, L_FORCED, 0)
+    if asserted(i) {
+        return true
+    }
+    if now_ms - lg(i, L_LAST_MS) >= SAFETY_READ_MS {
+        ls(i, L_FORCED, 1)
+        return true
+    }
+    ls(i, L_SKIPS, lg(i, L_SKIPS) + 1)
+    return false
+}
+
+fn note_read(ctrl: u64, adr: u64, now_ms: u64) {
+    let i: u64 = find(ctrl, adr)
+    if i != NO_TARGET {
+        ls(i, L_LAST_MS, now_ms)
+    }
+}
+
+fn note_data(ctrl: u64, adr: u64) {
+    let i: u64 = find(ctrl, adr)
+    if i != NO_TARGET && lg(i, L_FORCED) == 1 {
+        ls(i, L_STATE, ST_UNRELIABLE)
+    }
+}
+
+fn count() -> u64 { return used }
+fn seen() -> u64 { return n_seen }
+fn unmapped() -> u64 { return n_unmapped }
+fn edge() -> u64 { return n_edge }
+fn line_ctrl(i: u64) -> u64 { return lg(i, L_CTRL) }
+fn line_adr(i: u64) -> u64 { return lg(i, L_ADR) }
+fn line_pin(i: u64) -> u64 { return lg(i, L_PIN) }
+fn line_flags(i: u64) -> u64 { return lg(i, L_FLAGS) }
+fn line_state(i: u64) -> u64 { return lg(i, L_STATE) }
+fn line_skips(i: u64) -> u64 { return lg(i, L_SKIPS) }
+fn line_forced(i: u64) -> u64 { return lg(i, L_FORCED) }
+fn line_reg(i: u64) -> u64 { return lg(i, L_REG) }
+fn line_level(i: u64) -> u64 { return level(i) }

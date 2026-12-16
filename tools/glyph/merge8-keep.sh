@@ -36,7 +36,7 @@ for f in blit glyph_into; do
     if [ "$n" -ge 1 ]; then ok "wig.$f fetches the stage via stage_of"
     else bad "wig.$f does NOT fetch the stage via stage_of"; fi
 done
-grep -q 'kstate.WIGST_OFF + k \* STAGE_MAX' kernel/ui/wig.fi \
+grep -q 'ksgfx.WIGST_OFF + k \* STAGE_MAX' kernel/ui/wig.fi \
     && ok "stage_of computes with the core number (WIGST_OFF + k * STAGE_MAX)" \
     || bad "stage_of does not compute per core"
 if awk '/^fn glyph\(/,/^}/' kernel/gfx/ttf.fi | grep -q 'table_on('; then

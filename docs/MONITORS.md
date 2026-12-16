@@ -17,7 +17,7 @@ Gate: `bash tools/monitors/run.sh` (87 promises incl. 6 negative controls, host 
   No sound to a monitor without audio, with the cable out, with ELD not yet valid, or switched off.
 
 ## Kernel wiring, round 1 (r808, 15.10.2026) — vgpu output table, EDID, mirror
-- `kernel/drv/gpu/vgpu.fi` keeps an **output table** (8 heads, like `layout.fi` MAX_OUT): connected flag, rect, size from
+- `kernel/drv/gpu/vgpu/vgpu.fi` keeps an **output table** (8 heads, like `layout.fi` MAX_OUT): connected flag, rect, size from
   `GET_DISPLAY_INFO` for **all** heads (before: only the first one was read).
 - **EDID per head:** `VIRTIO_GPU_F_EDID` is negotiated; `GET_EDID` (0x010A) per connected head, base block checked
   (header + checksum) and parsed: maker letters, preferred mode (first DTD), physical size in mm (bytes 21/22, cm),
@@ -99,7 +99,7 @@ Gate: `bash tools/monitors/run.sh` (87 promises incl. 6 negative controls, host 
 - **Scale per head to ring 3:** window-server `WS_HEAD` field 5 = suggested percent of head N (`wlibc.head_scale(hd)`, 100 when unknown). Serial witness
   `wm: hscale N=P u=U` (P = EDID percent of head N, U = UI scale in use); gate `tools/wmheads/run.sh`.
   QEMU's EDID is 100 dpi -> 100 % -> UI scale 1 (no change for the VM gates).
-- **HDMI/DP audio, step 1 = look** (`kernel/drv/snd/hda.fi` `hdmi_probe`, read only, runs once at driver init): for every codec on the link and every digital
+- **HDMI/DP audio, step 1 = look** (`kernel/drv/snd/hda/hda.fi` `hdmi_probe`, read only, runs once at driver init): for every codec on the link and every digital
   output pin (`PINCAP` HDMI bit 7 or DP bit 24) it prints `hda: hdmi cad=C nid=N pincap=0x.. sense=0x.. eld=LEN [mon=NAME dp=0|1 sad=N rate=R]`.
   `sense` = GET_PIN_SENSE (bit 31 monitor plugged, bit 30 ELD valid); the ELD is read byte by byte with verb 0xF2F after the size (0xF2E, param 8).
   `lib/monitors/eld.fi` parses it (pure, host-tested in `tools/monitors/run.sh`, 4 negative controls): version, monitor name, DP/HDMI, SADs, "LPCM n channels at rate".
@@ -115,14 +115,14 @@ Gate: `bash tools/monitors/run.sh` (87 promises incl. 6 negative controls, host 
 ## Settings monitors page lists the outputs (G-007, 05.11.2026)
 
 - `Display > Monitors` has a status row `Detected: 1: 1920x1080  2: 2560x1440 150%`. Size = `wlibc.head_field` (w/h of the head), the scale percent (EDID suggestion, `wlibc.head_scale`) is shown only when it is not 100. With no head table (one output, no extend) it falls back to the screen size.
-- Code: `setsystem.heads_read` (called from `state_read`, buffer `setbase.l_heads`), manifest field `headlist` (display.bind index 26), witness serial line `settings: heads ...`.
+- Code: `setsysnet.heads_read` (called from `state_read`, buffer `setbase.l_heads`), manifest field `headlist` (display.bind index 26), witness serial line `settings: heads ...`.
 - Gate: `tools/setheads/run.sh` (QEMU 2 outputs 640x480 and 1280x800 + 1-output control; checks the witness line, `view_image` of the page).
 - Status after round 4: canvas, hotplug refresh and persistence are done (see below). Still open: per-head UI scale in the toolkit (one integer UI scale per desktop), HDA HDMI pin + ELD.
 
 ## Round 4 (05.11.2026) — canvas, hotplug, persistence
 - **Canvas** (`kernel/user/settings/setarrange.fi`): drag a head rectangle, snap to edges, overlap/detached drops denied by the kernel (`WS_HEADPOS`); per-display scale choice 100/125/150/200 % (`WS_HEADSCALE`).
 - **Hotplug:** the Settings monitor list re-reads the head table when the output set changes (gate `tools/setheads`, `hotplug=1`).
-- **Persistence:** every accepted drop and scale choice, and Apply, write `/etc/displays.conf` through `displaymode.save`: `heads=extend|mirror` then one `head<N>=<x>,<y>,<percent>` line per present head. The taskbar start calls `displaymode.apply_saved` which restores the mode, positions of heads >= 1 and the scale percent of every present head that exists.
+- **Persistence:** every accepted drop and scale choice, and Apply, write `/etc/displays.conf` through `displaymode.save`: `heads=extend|mirror` then one `head<N>=<x>,<y>,<percent>` line per present head. The scale of the primary head is also a system setting (`display.scale` in `/etc/settings.db`, written through `/bin/settingsd`, applied again at every boot before the desktop starts, so it beats the EDID default; gate `tools/setpersist/desktop.sh`). The taskbar start calls `displaymode.apply_saved` which restores the mode, positions of heads >= 1 and the scale percent of every present head that exists.
 - **Gate:** `tools/setheads/run.sh` reads the file back from the guest disk with `mkfs.py cat` after the drag and scale cases, and a restore case starts the taskbar with a seeded file.
 - **Not done:** re-applying the saved layout when a head is plugged in after login (only at taskbar start); per-head UI scale in fUi/wlib.
 
@@ -130,9 +130,9 @@ Gate: `bash tools/monitors/run.sh` (87 promises incl. 6 negative controls, host 
 
 - `lib/monitors/hdmipin.fi` (pure, host-tested): verb plan for a digital output pin (power D0, connection select = converter, pin control OUT 0x40, EAPD 2 if the pin has it, unsolicited enable `0x80|nid` if it can detect presence), converter plan (D0 + digital enable), `pick_converter` (one converter per pin by ordinal), unsolicited response decode (tag = bits 31:26, bit 0 presence, bit 1 ELD valid), `pin_state` 0/1/2 from GET_PIN_SENSE.
 - `lib/monitors/eld.fi` also gives HDCP, S_AI, sync delay, manufacturer/product id, port id.
-- `kernel/drv/snd/hdmi.fi` scans EVERY HDA controller (not only the one the audio driver owns): the owned one uses `hda.cmd`, the others are reset and driven through the immediate command interface. Finds digital pins, executes the plan, reads sense + ELD, reads the state back, prints `hdmi: pin=.. sense=.. pstate=.. pinctl=.. unsol=.. conv=.. eld=LEN mon=.. dp=.. sad=.. rate=..` and `hdmi: eld pin=N bytes=<hex>` on serial, plus `hdmi: scan controllers=N pins=M`.
+- `kernel/drv/snd/hda/hdmi.fi` scans EVERY HDA controller (not only the one the audio driver owns): the owned one uses `hda.cmd`, the others are reset and driven through the immediate command interface. Finds digital pins, executes the plan, reads sense + ELD, reads the state back, prints `hdmi: pin=.. sense=.. pstate=.. pinctl=.. unsol=.. conv=.. eld=LEN mon=.. dp=.. sad=.. rate=..` and `hdmi: eld pin=N bytes=<hex>` on serial, plus `hdmi: scan controllers=N pins=M`.
 - Hotplug: `hda.fi` now accepts unsolicited responses (GCTL bit 8) and queues them (`unsol_take`); `audio.tick` calls `hdmi.run` every 0.5 s: drain events, re-read sense, refresh ELD on change (`why=1` event, `why=2` sense change).
-- `kernel/drv/snd/hdmitab.fi` holds the tables + a 96-entry verb log; `/proc/hdmi` (`kernel/fs/prochdmi.fi`) renders controllers, pins, ELD (parsed + hex), SADs and the verb log with responses.
+- `kernel/drv/snd/hda/hdmitab.fi` holds the tables + a 96-entry verb log; `/proc/hdmi` (`kernel/fs/prochdmi.fi`) renders controllers, pins, ELD (parsed + hex), SADs and the verb log with responses.
 - `hda.init` tries the next HDA controller when the first has no codec / no audio function / no analog path (an HDMI-only controller first no longer kills analog sound).
 - Test bed: QEMU has no HDMI codec. Gate `tools/hdmi/run.sh`: host oracle with a fake codec (29 promises, 12 negative controls), kernel build, QEMU with one / two controllers (scan lines, analog audio still ready), `audgraph` injects ONE synthetic pin (`synthetic=1` in /proc/hdmi) to prove the print/parse path.
 - Still open: stream/format on the digital converter + InfoFrame (no sound to the monitor yet), mapping pin -> output (`layout.set_audio`/`audio_pin` need it), unsolicited for non-owned controllers (polled instead).

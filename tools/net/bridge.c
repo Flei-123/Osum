@@ -65,15 +65,54 @@ static unsigned long to_qemu = 0, to_wire = 0, drops = 0;
 
 static void on_signal(int s) { (void)s; stop = 1; }
 
+/* Islands mode (5th argument "islands"): of every ISLAND_GROUP new TCP data
+ * frames towards QEMU, the first and every odd one are held back once. That
+ * leaves the segment at rcv_nxt missing behind 9 islands -- one more than
+ * the stack's hole slots (OOO_MAX 8). A retransmission (a sequence number
+ * held back before) always passes, so only the receiver decides whether the
+ * stream gets going again. */
+#define ISLAND_GROUP 20
+#define HELD_RING 1024
+static unsigned long held = 0, data_frames = 0;
+static uint32_t held_seq[HELD_RING];
+
+static int was_held(uint32_t seq)
+{
+    unsigned long n = held < HELD_RING ? held : HELD_RING;
+    for (unsigned long i = 0; i < n; i++)
+        if (held_seq[i] == seq) return 1;
+    return 0;
+}
+
+/* Returns 1 when the frame is to be dropped in islands mode. */
+static int island_drop(const unsigned char *b, ssize_t n)
+{
+    if (n < 54 || b[12] != 0x08 || b[13] != 0x00 || b[23] != 6) return 0;
+    int ihl = (b[14] & 0x0F) * 4;
+    int tot = (b[16] << 8) | b[17];
+    if (14 + ihl + 20 > n) return 0;
+    const unsigned char *t = b + 14 + ihl;
+    int doff = (t[12] >> 4) * 4;
+    if (tot - ihl - doff <= 0) return 0;
+    uint32_t seq = ((uint32_t)t[4] << 24) | (t[5] << 16) | (t[6] << 8) | t[7];
+    if (was_held(seq)) return 0;
+    unsigned long i = data_frames++ % ISLAND_GROUP;
+    if (i != 0 && (i & 1) == 0) return 0;
+    held_seq[held % HELD_RING] = seq;
+    held++;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4) {
-        fprintf(stderr, "usage: bridge <if> <own port> <qemu port>\n");
+        fprintf(stderr, "usage: bridge <if> <own port> <qemu port> [islands]\n");
         return 2;
     }
     const char *ifname = argv[1];
     int myport = atoi(argv[2]);
     int qport = atoi(argv[3]);
+    int islands = argc > 4 && strcmp(argv[4], "islands") == 0;
 
     int pk = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
     if (pk < 0) { perror("socket(AF_PACKET)"); return 1; }
@@ -144,6 +183,7 @@ int main(int argc, char **argv)
             for (;;) {
                 ssize_t n = recv(pk, buf, sizeof buf, MSG_DONTWAIT);
                 if (n <= 0) break;
+                if (islands && island_drop(buf, n)) continue;
                 if (sendto(us, buf, n, 0, (struct sockaddr *)&qemu,
                            sizeof qemu) < 0) drops++;
                 else to_qemu++;
@@ -165,7 +205,7 @@ int main(int argc, char **argv)
             }
         }
     }
-    fprintf(stderr, "bridge: to_qemu=%lu to_wire=%lu drops=%lu\n",
-            to_qemu, to_wire, drops);
+    fprintf(stderr, "bridge: to_qemu=%lu to_wire=%lu drops=%lu held=%lu\n",
+            to_qemu, to_wire, drops, held);
     return 0;
 }

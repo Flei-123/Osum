@@ -1,6 +1,6 @@
 # RUNDE BLECHZWEI — die Stufenmarke, und zwei Fehler aus einem Foto
 
-Vier Fotos von Justins Blech, Menueeintrag **„Schreibtisch (Rahmenpuffer
+Vier Fotos von the Boss's Blech, Menueeintrag **„Schreibtisch (Rahmenpuffer
 uncached, Test)"**. Zum ersten Mal steht die Messtafel auf echtem Blech
 — und sie aktualisiert sich.
 
@@ -25,7 +25,7 @@ A/B-Gegenprobe.
 
 **Es gibt keinen UART.** `LSR FF SCR FF` heisst offener Bus, kein
 Baustein an 0x3F8; `AUS 1` heisst, die Selbstabschaltung der Runde KABEL
-hat gegriffen. Jede serielle Diagnose ist bei Justin wertlos — die
+hat gegriffen. Jede serielle Diagnose ist bei the Boss wertlos — die
 Auflage „alles auf den Schirm" ist damit gemessen begruendet.
 
 ## Die Rechnung, die diese Runde erzwungen hat
@@ -63,11 +63,11 @@ uebersehen**. WC-Schreibzugriffe sind schwach geordnet; ohne Zaun steht
 eine kleine Aenderung erst dann auf dem Schirm, wenn zufaellig genug
 nachkommt.
 
-Justins Brett faehrt im **Streifenbetrieb** (19,8 MB Puffer gegen ein
+the Boss's Brett faehrt im **Streifenbetrieb** (19,8 MB Puffer gegen ein
 Fenster von 8 × 2 MiB), bei ihm lief also der andere Pfad. Auf
 1920×1080 ist es genau dieser.
 
-### 2. Ein Fenster, zwei Schreiber — Justins Doppelbild
+### 2. Ein Fenster, zwei Schreiber — the Boss's Doppelbild
 
 `flush_stripe` biegt **ein** Fenster von 2 MiB nacheinander auf jeden
 Block des Rahmenpuffers um. Die Messtafel laeuft seit der Runde HAENGER
@@ -168,7 +168,7 @@ aus dem Zeitgeber, `led_service` aus der Meldung des Geraets.
 
 ## Was ich NICHT behaupte
 
-* Ob Write-Combining auf **Justins** Brett wirklich greift, ist
+* Ob Write-Combining auf **the Boss's** Brett wirklich greift, ist
   ungemessen. In QEMU steht `PDE 10E3 PAT 01`; auf seinem Brett hat es
   noch nie ein Foto gegeben, weil die Tafel im WC-Eintrag nie kam.
   **Zeile 13 beantwortet das jetzt mit einem Foto.**

@@ -107,10 +107,13 @@ if [ "$WLNAMED" -ge 3 ]; then
 else
     bad "the WLAN cards are no longer named -- item 1 of the continuation list was lost"
 fi
-if grep -rqn 'fn sae_\|dragonfly\|hunting' --include=*.fi lib/wlan/ 2>/dev/null; then
-    bad "SAE was started without any test vectors"
+# SAE exists now (lib/wlan/sae*.fi); it must never ship without its vector gate
+if ! grep -rqn 'fn sae_\|dragonfly\|hunting' --include=*.fi lib/wlan/ 2>/dev/null; then
+    ok "SAE is NOT built"
+elif [ -f tools/wlan/sae.sh ] && [ -f tools/wlan/sae_ref.py ] && grep -q 'pwe_19_x' tools/wlan/sae.sh; then
+    ok "SAE is built with pinned test vectors and a reference model (tools/wlan/sae.sh, sae_ref.py)"
 else
-    ok "SAE is NOT built -- reason in docs/WLAN-BEFUND.md section 6"
+    bad "SAE was started without any test vectors"
 fi
 if grep -rqn 'TKIP wird\|fn tkip' --include=*.fi lib/wlan/ 2>/dev/null; then
     bad "TKIP was implemented -- it is broken and does not belong here"

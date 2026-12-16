@@ -63,29 +63,29 @@ else
 fi
 
 # ========================================= 2. THE HOME DIRECTORY
-section "2. the home directory of justin (docs/RUNDE-ANMELDUNG.md 5.4)"
+section "2. the home directory of tester (docs/RUNDE-ANMELDUNG.md 5.4)"
 HOME_DIR=$(bash tools/mkfsfi/mkfs.sh cat "$BUILD/root.img" /etc/passwd 2>/dev/null \
-       | sed -n 's/^justin:[^:]*:[^:]*:[^:]*:[^:]*:\([^:]*\):.*/\1/p')
-if [ "$HOME_DIR" = "/users/justin" ]; then
+       | sed -n 's/^tester:[^:]*:[^:]*:[^:]*:[^:]*:\([^:]*\):.*/\1/p')
+if [ "$HOME_DIR" = "/users/tester" ]; then
     ok "/etc/passwd names as home: $HOME_DIR"
 else
     bad "/etc/passwd names another home: '$HOME_DIR'"
 fi
-for d in /users/justin/ /users/justin/config/; do
+for d in /users/tester/ /users/tester/config/; do
     if grep -qE "(^|[[:space:]])${d}([[:space:]]|\$)" "$LISTING"; then
         ok "in the image: $d"
     else
         bad "MISSING in the image: $d"
     fi
 done
-M=$(bash tools/mkfsfi/mkfs.sh meta "$BUILD/root.img" /users/justin 2>/dev/null)
-if [ "$M" = "/users/justin 700 1000 1000" ]; then
-    ok "it belongs to justin and only to him: $M"
+M=$(bash tools/mkfsfi/mkfs.sh meta "$BUILD/root.img" /users/tester 2>/dev/null)
+if [ "$M" = "/users/tester 700 1000 1000" ]; then
+    ok "it belongs to tester and only to him: $M"
 else
-    bad "wrong mode/owner: '$M' (expected '/users/justin 700 1000 1000')"
+    bad "wrong mode/owner: '$M' (expected '/users/tester 700 1000 1000')"
 fi
-M2=$(bash tools/mkfsfi/mkfs.sh meta "$BUILD/root.img" /users/justin/config 2>/dev/null)
-if [ "$M2" = "/users/justin/config 700 1000 1000" ]; then
+M2=$(bash tools/mkfsfi/mkfs.sh meta "$BUILD/root.img" /users/tester/config 2>/dev/null)
+if [ "$M2" = "/users/tester/config 700 1000 1000" ]; then
     ok "config/ too: $M2"
 else
     bad "config/ wrong mode: '$M2'"
@@ -133,9 +133,9 @@ if [ -f "$T3" ]; then
     grep -qaE 'glogin: ready' "$T3" \
         && ok "the login screen is ready" \
         || bad "'glogin: ready' missing"
-    grep -qa 'glogin: signed in as justin' "$T3" \
-        && ok "signed in as justin" \
-        || bad "'glogin: signed in as justin' missing"
+    grep -qa 'glogin: signed in as tester' "$T3" \
+        && ok "signed in as tester" \
+        || bad "'glogin: signed in as tester' missing"
     if grep -qa 'glogin: uid=1000' "$T3"; then
         ok "the desktop runs under uid=1000 and NOT as root"
     else
@@ -144,9 +144,9 @@ if [ -f "$T3" ]; then
     fi
     # W-U (r1059): the launcher starts hidden at boot, BEFORE the sign-in. Its footer user must be read again when the menu is
     # shown (Super after the sign-in), or it keeps "root" all session (z11).
-    grep -qa 'launcher: uid=1000 user=justin' "$T3" \
-        && ok "start menu: the footer user is justin after the sign-in (not root)" \
-        || bad "'launcher: uid=1000 user=justin' missing -- the start menu would keep 'root' (r1059)"
+    grep -qa 'launcher: uid=1000 user=tester' "$T3" \
+        && ok "start menu: the footer user is tester after the sign-in (not root)" \
+        || bad "'launcher: uid=1000 user=tester' missing -- the start menu would keep 'root' (r1059)"
     grep -qaE 'glogin: desktop pid=[0-9]+' "$T3" \
         && ok "and it started the desktop" \
         || bad "'glogin: desktop pid=' missing"

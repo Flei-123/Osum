@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fui.bidi
+import paint.canvas
+import fui.gpu
+import font.raster
+import fui.painter.ptbase
+import fui.painter.ptcache
+import fui.painter.ptclip
+import fui.painter.ptgrad
+import fui.painter.ptstate
+
+// A RECTANGLE WITH ROUND CORNERS, antialiased.
+fn round_rect(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, r: f64,
+    col: u32) {
+    if (*z).ok == 0 || w <= 0.0 || h <= 0.0 {
+        return
+    }
+    if r <= 0.0 {
+        ptclip.surface(z, x, y, w, h, col)
+        return
+    }
+    let g: *mut gpu.Gpu = gpu.gpu_of(ptstate.painter_canvas(z))
+    if g as u64 != 0 {
+        gpu.gpu_round(g, x, y, w, h, r, 0.0, ptclip.mit_alpha(col), ptclip.mit_alpha(col), false,
+            0.0, 0.0)
+        return
+    }
+    var wx: f64 = 0.0
+    var wy: f64 = 0.0
+    // between its corners a round rectangle has only horizontal edges (r456): the window may be cut to the clip in x
+    var rr: f64 = r
+    if rr > w / 2.0 { rr = w / 2.0 }
+    if rr > h / 2.0 { rr = h / 2.0 }
+    if !ptclip.raster_window_xc(z, x, y, w, h, 1.0, &wx, &wy, true, x + rr + 1.0, x + w - rr - 1.0) {
+        return
+    }
+    ptclip.path_round(&(*z).ra, x, y, w, h, r)
+    var b0: usize = 0
+    var b1: usize = 0
+    ptcache.band_rows(x, y, w, h, r, wy, &b0, &b1)
+    raster.raster_finish_band(&(*z).ra, b0, b1)
+    canvas.canvas_fill_raster(ptstate.painter_canvas(z), &(*z).ra,
+        wx as usize, wy as usize, ptclip.mit_alpha(col))
+}
+
+// A ROUND RECTANGLE WITH A LINEAR GRADIENT, antialiased.
+//
+// `c0` at the start, `c1` at the end of the direction (dx, dy): (0, 1)
+// runs top to bottom, (1, 1) from the upper left corner to the lower
+// right one -- the diagonal of avatars and accent buttons. The ramp is
+// laid over the box, not over the canvas, so the same call gives the
+// same picture wherever it stands. Colours carry alpha like every other
+// colour here (0 alpha = opaque, `mit_alpha`), and are mixed per channel
+// in sRGB, the way CSS `linear-gradient` mixes by default.
+//
+// Same path, same raster window as `round_rect` -- only the write-back
+// asks for a colour per pixel instead of one for all.
+fn round_rect_grad(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64,
+    r: f64, c0: u32, c1: u32, dx: f64, dy: f64) {
+    if (*z).ok == 0 || w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let g: *mut gpu.Gpu = gpu.gpu_of(ptstate.painter_canvas(z))
+    if g as u64 != 0 {
+        gpu.gpu_round(g, x, y, w, h, r, 0.0, ptclip.mit_alpha(c0), ptclip.mit_alpha(c1), true,
+            dx, dy)
+        return
+    }
+    var wx: f64 = 0.0
+    var wy: f64 = 0.0
+    // r461: like round_rect, the window may be cut to the clip in x between the corners (the colour of a pixel depends on its
+    // position, not on the window)
+    var rr: f64 = r
+    if rr > w / 2.0 { rr = w / 2.0 }
+    if rr > h / 2.0 { rr = h / 2.0 }
+    if !ptclip.raster_window_xc(z, x, y, w, h, 1.0, &wx, &wy, true, x + rr + 1.0, x + w - rr - 1.0) {
+        ptgrad.grad_rect(ptstate.painter_canvas(z), x, y, w, h, ptclip.mit_alpha(c0), ptclip.mit_alpha(c1),
+            dx, dy)
+        return
+    }
+    ptclip.path_round(&(*z).ra, x, y, w, h, r)
+    raster.raster_finish(&(*z).ra)
+    let a: u32 = ptclip.mit_alpha(c0)
+    let b: u32 = ptclip.mit_alpha(c1)
+    // the length of the box along the direction: t runs 0..1 over it
+    var ax: f64 = dx
+    if ax < 0.0 {
+        ax = 0.0 - ax
+    }
+    var ay: f64 = dy
+    if ay < 0.0 {
+        ay = 0.0 - ay
+    }
+    var span: f64 = w * ax + h * ay
+    if span <= 0.0 {
+        span = 1.0
+    }
+    // the corner the ramp starts in
+    var ox: f64 = x
+    if dx < 0.0 {
+        ox = x + w
+    }
+    var oy: f64 = y
+    if dy < 0.0 {
+        oy = y + h
+    }
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let ra: *mut raster.Raster = &(*z).ra
+    let rh: usize = raster.raster_used_y1(ra)
+    let rw: usize = raster.raster_used_x1(ra)
+    let rx0: usize = raster.raster_used_x0(ra)
+    var yy: usize = raster.raster_used_y0(ra)
+    while yy < rh {
+        let row: u64 = raster.raster_cov_row(ra, yy)
+        let py: f64 = wy + (yy as f64) + 0.5
+        // a ramp that runs straight down has ONE colour per row: mixed
+        // once here, not once per pixel
+        var rowcol: u32 = 0 as u32
+        if dx == 0.0 {
+            rowcol = ptgrad.mix_argb(a, b, ptgrad.clamp01(((py - oy) * dy) / span))
+        }
+        var xx: usize = rx0
+        while xx < rw {
+            let v: f64 = *((row + (xx * 8) as u64) as *mut f64)
+            if v > 0.0 {
+                var col: u32 = rowcol
+                if dx != 0.0 {
+                    let px: f64 = wx + (xx as f64) + 0.5
+                    col = ptgrad.mix_argb(a, b,
+                        ptgrad.clamp01(((px - ox) * dx + (py - oy) * dy) / span))
+                }
+                var cov: f64 = v
+                if cov > 1.0 {
+                    cov = 1.0
+                }
+                canvas.canvas_blend(cv, (wx as usize) + xx, (wy as usize) + yy,
+                    col, cov)
+            }
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+}
+
+// A SOFT LIGHT IN A ROUND RECTANGLE -- a radial gradient from `col` in
+// the centre (cx, cy) to nothing at the ellipse (rx, ry), over whatever is
+// there already. The weight falls as (1 - d^2)^2 (d^2 = (dx/rx)^2 +
+// (dy/ry)^2), the same fall-off as effect.glow_ground: smooth to its rim,
+// no exp per pixel. `col` carries the strongest opacity.
+//
+// On a GPU canvas the band is painted in memory (gpu.gpu_sw_begin): the
+// GPU has no shader for it yet, and correct beats fast.
+fn round_rect_radial(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64,
+    r: f64, col: u32, cx: f64, cy: f64, rx: f64, ry: f64) {
+    if (*z).ok == 0 || w <= 0.0 || h <= 0.0 || rx <= 0.0 || ry <= 0.0 {
+        return
+    }
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let g: *mut gpu.Gpu = gpu.gpu_of(cv)
+    if g as u64 != 0 && r <= 0.0 && ptcache.radial_gpu_kept(g, cv, x, y, w, h, col, cx, cy, rx, ry) {
+        return
+    }
+    var b0: i32 = 0
+    var b1: i32 = 0
+    var b2: i32 = 0
+    var b3: i32 = 0
+    if g as u64 != 0 {
+        b0 = ptstate.floor_px(ptstate.clamp(x, 0.0, canvas.canvas_width(cv) as f64)) as i32
+        b1 = ptstate.floor_px(ptstate.clamp(y, 0.0, canvas.canvas_height(cv) as f64)) as i32
+        b2 = (ptstate.clamp(x + w + 1.0, 0.0, canvas.canvas_width(cv) as f64)) as i32
+        b3 = (ptstate.clamp(y + h + 1.0, 0.0, canvas.canvas_height(cv) as f64)) as i32
+        if b2 <= b0 || b3 <= b1 {
+            return
+        }
+        gpu.gpu_sw_begin(g, cv, b0, b1, b2, b3)
+    }
+    var wx: f64 = 0.0
+    var wy: f64 = 0.0
+    if r <= 0.0 || !ptclip.raster_window(z, x, y, w, h, 1.0, &wx, &wy) {
+        // square corners, or larger than the raster window: every pixel
+        // of the box (clipped to the canvas) with full coverage
+        ptgrad.radial_rect(cv, x, y, w, h, ptclip.mit_alpha(col), cx, cy, rx, ry)
+    } else {
+        ptclip.path_round(&(*z).ra, x, y, w, h, r)
+        raster.raster_finish(&(*z).ra)
+        let base: u32 = ptclip.mit_alpha(col)
+        let a0: f64 = ((base >> 24) & 255 as u32) as f64
+        let rgb: u32 = base & 16777215 as u32
+        let irx: f64 = 1.0 / (rx * rx)
+        let iry: f64 = 1.0 / (ry * ry)
+        let ra: *mut raster.Raster = &(*z).ra
+        let rh: usize = raster.raster_used_y1(ra)
+        let rw: usize = raster.raster_used_x1(ra)
+        let rx0: usize = raster.raster_used_x0(ra)
+        var yy: usize = raster.raster_used_y0(ra)
+        while yy < rh {
+            let row: u64 = raster.raster_cov_row(ra, yy)
+            let py: f64 = wy + (yy as f64) + 0.5 - cy
+            let qy: f64 = py * py * iry
+            if qy < 1.0 {
+                var xx: usize = rx0
+                while xx < rw {
+                    let v: f64 = *((row + (xx * 8) as u64) as *mut f64)
+                    if v > 0.0 {
+                        let px: f64 = wx + (xx as f64) + 0.5 - cx
+                        let d2: f64 = px * px * irx + qy
+                        if d2 < 1.0 {
+                            let u: f64 = 1.0 - d2
+                            var cov: f64 = v
+                            if cov > 1.0 {
+                                cov = 1.0
+                            }
+                            let a: u32 = (a0 * u * u + 0.5) as u32
+                            if a > 0 as u32 {
+                                canvas.canvas_blend(cv, (wx as usize) + xx,
+                                    (wy as usize) + yy, (a << 24) | rgb, cov)
+                            }
+                        }
+                    }
+                    xx = xx + 1
+                }
+            }
+            yy = yy + 1
+        }
+    }
+    if g as u64 != 0 {
+        gpu.gpu_sw_end(g, cv, b0, b1, b2, b3)
+    }
+}
+
+#[no_gc]
+fn run_new(size: f64) -> ptbase.TextRun {
+    return ptbase.TextRun {
+        size: size, tracking: 0.0, word_spacing: 0.0, line_height: 0.0,
+        kerning: 1, weight: 400, slant: 0,
+        out_w: 0.0, out_col: 0, out_on: 0,
+        sh_dx: 0.0, sh_dy: 0.0, sh_col: 0, sh_on: 0,
+        grad_col: 0, grad_on: 0, dir: bidi.DIR_AUTO,
+    }
+}
+
+// The same thing under the name the old callers used, so `text` and
+// `text_width` keep behaving exactly as before.
+
+#[no_gc]
+fn run_plain(size: f64) -> ptbase.TextRun {
+    return run_new(size)
+}
+
+
+#[no_gc]
+fn run_set_tracking(r: ptbase.TextRun, px: f64) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.tracking = px
+    return o
+}
+
+
+#[no_gc]
+fn run_set_word_spacing(r: ptbase.TextRun, px: f64) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.word_spacing = px
+    return o
+}
+
+
+#[no_gc]
+fn run_set_kerning(r: ptbase.TextRun, on: bool) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    if on {
+        o.kerning = 1
+    } else {
+        o.kerning = 0
+    }
+    return o
+}
+
+
+#[no_gc]
+fn run_set_weight(r: ptbase.TextRun, w: usize) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.weight = w
+    return o
+}
+
+
+#[no_gc]
+fn run_set_slant(r: ptbase.TextRun, s: usize) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.slant = s
+    return o
+}
+
+
+#[no_gc]
+fn run_set_line_height(r: ptbase.TextRun, px: f64) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.line_height = px
+    return o
+}
+
+
+#[no_gc]
+fn run_set_outline(r: ptbase.TextRun, width_px: f64, col: u32) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.out_w = width_px
+    o.out_col = col
+    o.out_on = 1
+    return o
+}
+
+
+#[no_gc]
+fn run_set_shadow(r: ptbase.TextRun, dx: f64, dy: f64, col: u32) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.sh_dx = dx
+    o.sh_dy = dy
+    o.sh_col = col
+    o.sh_on = 1
+    return o
+}
+
+
+#[no_gc]
+fn run_set_dir(r: ptbase.TextRun, d: u32) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.dir = d
+    return o
+}
+
+
+#[no_gc]
+fn run_dir(r: *mut ptbase.TextRun) -> u32 { return (*r).dir }
+
+
+#[no_gc]
+fn run_set_gradient(r: ptbase.TextRun, col: u32) -> ptbase.TextRun {
+    var o: ptbase.TextRun = r
+    o.grad_col = col
+    o.grad_on = 1
+    return o
+}
+
+// THE LINE HEIGHT of a run. Without a set value it comes from the font
+// metric (ascent + descent) -- that is the height the font itself says
+// it needs, and it is the right default for every language.

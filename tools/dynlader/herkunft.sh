@@ -80,7 +80,7 @@ if base_image_has_musl; then
 else
     echo "   The public image carries none of it. tools/usbimg/build.sh names"
     echo "   ld-musl and a dynamic busybox only behind BBSH=1, which is on by"
-    echo "   default for the personal profile only; both otherwise come as a"
+    echo "   default for the test profile only; both otherwise come as a"
     echo "   package (.opk)."
 fi
 echo

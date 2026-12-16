@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Tab handling of a multi-line field: the opt-in flag and Shift+Tab (outdent).
+// Plain Tab is the normal insert in feops.ta_key.
+
+import fuied.febase
+import fuied.fecore
+import fuied.feline
+
+const KEY_TAB_BYTE: u64 = 9
+const SPACE_BYTE: u64 = 32
+const DEFAULT_TAB_WIDTH: u64 = 4
+
+fn accepts_tab(t: u64) -> bool {
+    return feline.tag(t, febase.TS_ACCEPTS_TAB) != 0
+}
+
+fn set_accepts_tab(t: u64, on: bool) {
+    var v: u64 = 0
+    if on {
+        v = 1
+    }
+    feline.tas(t, febase.TS_ACCEPTS_TAB, v)
+}
+
+fn tab_width(t: u64) -> u64 {
+    let w: u64 = feline.tag(t, febase.TS_TAB)
+    if w == 0 || w > 8 {
+        return DEFAULT_TAB_WIDTH
+    }
+    return w
+}
+
+// Octets of leading white space one outdent removes from line y: one tab, or up to a tab width of spaces.
+fn outdent_len(t: u64, y: u64) -> u64 {
+    let p: u64 = feline.lg(t, y, febase.LN_P)
+    let n: u64 = feline.lg(t, y, febase.LN_N)
+    if n == 0 {
+        return 0
+    }
+    if __mmio_read8(p as *mut u8) as u64 == KEY_TAB_BYTE {
+        return 1
+    }
+    var i: u64 = 0
+    while i < n && i < tab_width(t) && __mmio_read8((p + i) as *mut u8) as u64 == SPACE_BYTE {
+        i = i + 1
+    }
+    return i
+}
+
+fn shift_back(v: u64, by: u64) -> u64 {
+    if v < by {
+        return 0
+    }
+    return v - by
+}
+
+// Outdents every line the selection touches (or the caret line). Returns true when text changed.
+fn outdent(t: u64) -> bool {
+    var y0: u64 = feline.tag(t, febase.TS_CY)
+    var y1: u64 = y0
+    if fecore.ta_has_sel(t) {
+        y0 = fecore.ta_sel_first(t) >> 32
+        y1 = fecore.ta_sel_last(t) >> 32
+    }
+    var changed: bool = false
+    var y: u64 = y0
+    while y <= y1 {
+        let cut: u64 = outdent_len(t, y)
+        if cut > 0 {
+            feline.ln_erase(t, y, 0, cut)
+            if y == feline.tag(t, febase.TS_CY) {
+                feline.tas(t, febase.TS_CX, shift_back(feline.tag(t, febase.TS_CX), cut))
+            }
+            if y == feline.tag(t, febase.TS_AY) {
+                feline.tas(t, febase.TS_AX, shift_back(feline.tag(t, febase.TS_AX), cut))
+            }
+            changed = true
+        }
+        y = y + 1
+    }
+    return changed
+}

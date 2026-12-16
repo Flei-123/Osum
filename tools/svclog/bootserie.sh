@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/svclog/bootserie.sh -- BOOT SERIES OF THE PERSONAL STICK IMAGE, DEFAULT ENTRY (Limine menu timeout, nobody presses a key).
+# tools/svclog/bootserie.sh -- BOOT SERIES OF THE PERSONAL STICK IMAGE, DEFAULT ENTRY (osboot menu timeout, nobody presses a key).
 #
 #   /root/jarvis/bin/heavy bash tools/svclog/bootserie.sh [runs=10]
 #
-# Builds the personal image (tools/usbimg/build.sh), boots a fresh copy N times with BIOS + KVM + user networking and
+# Builds the test image (tools/usbimg/build.sh), boots a fresh copy N times with BIOS + KVM + user networking and
 # counts the boots in which the desktop started `/bin/jarvisd` AND the helper signed in at the real server
 # (`jarvisd: signed in`, or -- for a fresh image that was never paired -- the server answers with `PAIRING CODE`). Needs network access to the bridge server.
 set -uo pipefail
@@ -13,7 +13,7 @@ N=${1:-10}
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="${DESIGNBUILD:-$TMPD/build}"
-JARVIS_CONF="${JARVIS_CONF:-assets/jarvis/permissions-justin.conf}" bash tools/usbimg/build.sh "$TMPD/img" > "$TMPD/build.txt" 2>&1 || { echo "image build failed"; tail -15 "$TMPD/build.txt"; exit 1; }
+JARVIS_CONF="${JARVIS_CONF:-assets/jarvis/permissions-dev.conf}" bash tools/usbimg/build.sh "$TMPD/img" > "$TMPD/build.txt" 2>&1 || { echo "image build failed"; tail -15 "$TMPD/build.txt"; exit 1; }
 IMG=$(ls "$TMPD"/img/*usb*.img | head -1)
 echo "image: $(basename "$IMG") $(stat -c%s "$IMG") octets"
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)

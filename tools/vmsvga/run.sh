@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/vmsvga/run.sh -- VMware SVGA II driver (kernel/drv/gpu/vmsvga.fi) in QEMU (16.10.2026).
+# tools/vmsvga/run.sh -- VMware SVGA II driver (kernel/drv/gpu/vmsvga/vmsvga.fi) in QEMU (16.10.2026).
 #
 # WHAT IT MEASURES (QEMU only: `-vga vmware -vnc`, kernel word `vmsvgahw` = test bed in kgui.fi + verify mode)
 #   1. DETECTION   serial line `vmsvga: bdf=.. id=0x90000002 ... hc=1`, mode set by "Weg 3" (no loader framebuffer).
@@ -17,7 +17,7 @@
 #                 SYNC/BUSY handshake, no diff flush; the same pixel/VNC checks run again (case `fullw`), maxframe >= a whole frame.
 #                 The cases above (main, ruhe) run with `vmsvgarect` = the rectangle path.
 #   IDLE/HEAL    3 s idle after the trailing UPDATE: port I/O <= 16 (`pio=`), traces=0, heal stages ran (>= 12 for 4 mode changes).
-#   Real desktop (stick image, Limine, 4 cores, random input, VNC rects only == screendump): tools/vmsvga/desktop.sh.
+#   Real desktop (stick image, osboot, 4 cores, random input, VNC rects only == screendump): tools/vmsvga/desktop.sh.
 #   Controls (each MUST be detected):
 #      novmsvga  -> no detection line, no panel lines (the driver is off, `-kernel` has no other framebuffer)
 #      wmruhe    -> whole screen dirty every frame: the 64 KB per frame check must fail
@@ -125,9 +125,9 @@ chk "hint 1920x1080 and 1024x768: mode follows (no stale state after the shrink)
 # VMMDev request table (Y2, 17.10.2026): QEMU has no VMMDev, so request types/sizes/fields are checked against the VirtualBox headers
 # (tools/vmsvga/vmmlint.py). Counter-proofs: the pre-fix hint poll (event_ack = 0 -> host answers the stale 0x0 request on VirtualBox 7.2.20)
 # and a wrong GuestInfo2 size must both be caught.
-chk "vmmdev table: every request type, size and field matches the VirtualBox headers" 'python3 tools/vmsvga/vmmlint.py kernel/drv/gpu/vmsvga.fi >"$T/vmmlint.txt"'
-sed 's/regio.write32_at(rq, 36, VMM_EVENT_DISPLAY)/regio.write32_at(rq, 36, 0)/' kernel/drv/gpu/vmsvga.fi >"$T/vmsvga.noack.fi"
-sed 's/vmm_call(state, VMMREQ_REPORT_GUEST_INFO2, 24 + 144)/vmm_call(state, VMMREQ_REPORT_GUEST_INFO2, 24 + 140)/' kernel/drv/gpu/vmsvga.fi >"$T/vmsvga.size.fi"
+chk "vmmdev table: every request type, size and field matches the VirtualBox headers" 'python3 tools/vmsvga/vmmlint.py kernel/drv/gpu/vmsvga/vmsvga.fi >"$T/vmmlint.txt"'
+sed 's/regio.write32_at(rq, 36, VMM_EVENT_DISPLAY)/regio.write32_at(rq, 36, 0)/' kernel/drv/gpu/vmsvga/vmsvga.fi >"$T/vmsvga.noack.fi"
+sed 's/vmm_call(state, VMMREQ_REPORT_GUEST_INFO2, 24 + 144)/vmm_call(state, VMMREQ_REPORT_GUEST_INFO2, 24 + 140)/' kernel/drv/gpu/vmsvga/vmsvga.fi >"$T/vmsvga.size.fi"
 chk "control noack (event_ack = 0, the state before Y2): table check fails" '! python3 tools/vmsvga/vmmlint.py "$T/vmsvga.noack.fi" >/dev/null'
 chk "control wrong GuestInfo2 size: table check fails" '! python3 tools/vmsvga/vmmlint.py "$T/vmsvga.size.fi" >/dev/null'
 

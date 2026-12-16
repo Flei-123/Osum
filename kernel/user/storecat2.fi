@@ -6,18 +6,26 @@ import libc.octets
 import libc.text
 import msg
 import store.registry
+import store.runtime
 
 export {
-    ensure, reset, loaded, level_rank, level_key, developer, category, license, notes, limits, tested, gate,
-    load_list, list_count, list_find, list_kind, list_requires, list_name, list_level, list_label, list_version, list_extra, list_short, list_id,
-    group_count, group_label, level_text,
+    ensure, reset, loaded, level_rank, level_key, developer, category, license, notes, limits, tested, gate, permissions, detail_runtime,
+    load_list, list_count, list_find, list_kind, list_requires, list_name, list_level, list_label, list_version, list_extra, list_short, list_id, list_runtime,
+    group_count, group_label, level_text, runtime_text, safety_text,
     NONE, LEVEL_BROKEN, LEVEL_UNTESTED, LEVEL_PARTIAL, LEVEL_WORKS,
+    RT_NATIVE, RT_WASM, RT_LINUX, RT_WINE,
 }
 
 const LEVEL_BROKEN: u64 = 0
 const LEVEL_UNTESTED: u64 = 1
 const LEVEL_PARTIAL: u64 = 2
 const LEVEL_WORKS: u64 = 3
+const RT_NATIVE: u64 = runtime.RT_NATIVE
+const RT_WASM: u64 = runtime.RT_WASM
+const RT_LINUX: u64 = runtime.RT_LINUX
+const RT_WINE: u64 = runtime.RT_WINE
+const COL_ART: u64 = 0
+const COL_PLATFORMS: u64 = 1
 const COL_AVAILABLE: u64 = 6
 const COL_LEVEL: u64 = 7
 const COL_BUILD: u64 = 8
@@ -39,6 +47,7 @@ const LIST_LINE: u64 = 560
 const REQ_W: u64 = 96
 const L_KIND: u64 = 9
 const L_REQUIRES: u64 = 10
+const L_RUNTIME: u64 = 11
 const KIND_W: u64 = 16
 const FLAG_NATIVE: u64 = 1
 const FLAG_AVAILABLE: u64 = 2
@@ -60,6 +69,16 @@ static mut S_DEV: [u8; 11] = "developer=\0"
 static mut S_CAT: [u8; 10] = "category=\0"
 static mut S_LIC: [u8; 9] = "license=\0"
 static mut S_VAR: [u8; 9] = "variant=\0"
+static mut S_PERMS: [u8; 13] = "permissions=\0"
+static mut S_RUNTIME: [u8; 9] = "runtime=\0"
+static mut KEY_RT_WASM: [u8; 19] = "store.runtime.wasm\0"
+static mut KEY_RT_NATIVE: [u8; 21] = "store.runtime.native\0"
+static mut KEY_RT_LINUX: [u8; 20] = "store.runtime.linux\0"
+static mut KEY_RT_WINE: [u8; 19] = "store.runtime.wine\0"
+static mut KEY_SAFE_WASM: [u8; 18] = "store.safety.wasm\0"
+static mut KEY_SAFE_NATIVE: [u8; 20] = "store.safety.native\0"
+static mut KEY_SAFE_LINUX: [u8; 19] = "store.safety.linux\0"
+static mut KEY_SAFE_WINE: [u8; 18] = "store.safety.wine\0"
 static mut KEY_WORKS: [u8; 18] = "store.level.works\0"
 static mut KEY_PARTIAL: [u8; 20] = "store.level.partial\0"
 static mut KEY_BROKEN: [u8; 19] = "store.level.broken\0"
@@ -82,6 +101,11 @@ static mut c_notes: [u8; 400] = [0 as u8; 400]
 static mut c_limits: [u8; 400] = [0 as u8; 400]
 static mut c_tested: [u8; 160] = [0 as u8; 160]
 static mut c_gate: [u8; 96] = [0 as u8; 96]
+static mut c_perms: [u8; 256] = [0 as u8; 256]
+static mut c_rt_word: [u8; 16] = [0 as u8; 16]
+static mut c_art: [u8; 16] = [0 as u8; 16]
+static mut c_plat: [u8; 64] = [0 as u8; 64]
+static mut c_runtime: u64 = runtime.RT_NATIVE
 static mut c_line: [u8; 1104] = [0 as u8; 1104]
 static mut c_part: [u8; 160] = [0 as u8; 160]
 static mut l_id: [u8; 2304] = [0 as u8; 2304]
@@ -97,6 +121,7 @@ static mut g_n: u64 = 0
 static mut l_line: [u8; 560] = [0 as u8; 560]
 static mut l_kind: [u8; 48] = [0 as u8; 48]
 static mut l_req: [u8; 4608] = [0 as u8; 4608]
+static mut l_rt: [u8; 48] = [0 as u8; 48]
 
 fn loaded() -> bool {
     return c_loaded
@@ -132,6 +157,14 @@ fn tested() -> u64 {
 
 fn gate() -> u64 {
     return (&c_gate[0 as usize]) as u64
+}
+
+fn permissions() -> u64 {
+    return (&c_perms[0 as usize]) as u64
+}
+
+fn detail_runtime() -> u64 {
+    return c_runtime
 }
 
 fn level_key() -> u64 {
@@ -214,6 +247,8 @@ fn rank_of(word: u64) -> u64 {
 }
 
 fn read_variant(line: u64) {
+    pipe_field(line, COL_ART, (&c_art[0 as usize]) as u64, 16)
+    pipe_field(line, COL_PLATFORMS, (&c_plat[0 as usize]) as u64, 64)
     pipe_field(line, COL_LEVEL, (&c_part[0 as usize]) as u64, 160)
     c_rank = rank_of((&c_part[0 as usize]) as u64)
     pipe_field(line, COL_NOTES, (&c_notes[0 as usize]) as u64, 400)
@@ -244,6 +279,11 @@ fn clear() {
     octets.st8((&c_limits[0 as usize]) as u64, 0, 0)
     octets.st8((&c_tested[0 as usize]) as u64, 0, 0)
     octets.st8((&c_gate[0 as usize]) as u64, 0, 0)
+    octets.st8((&c_perms[0 as usize]) as u64, 0, 0)
+    octets.st8((&c_rt_word[0 as usize]) as u64, 0, 0)
+    octets.st8((&c_art[0 as usize]) as u64, 0, 0)
+    octets.st8((&c_plat[0 as usize]) as u64, 0, 0)
+    c_runtime = runtime.RT_NATIVE
 }
 
 fn lang_word() -> u64 {
@@ -271,6 +311,8 @@ fn fetch(id: u64) {
         after_prefix(lp, (&S_DEV[0 as usize]) as u64, (&c_dev[0 as usize]) as u64, 64)
         after_prefix(lp, (&S_CAT[0 as usize]) as u64, (&c_cat[0 as usize]) as u64, 48)
         after_prefix(lp, (&S_LIC[0 as usize]) as u64, (&c_lic[0 as usize]) as u64, 48)
+        after_prefix(lp, (&S_PERMS[0 as usize]) as u64, (&c_perms[0 as usize]) as u64, 256)
+        after_prefix(lp, (&S_RUNTIME[0 as usize]) as u64, (&c_rt_word[0 as usize]) as u64, 16)
         if !seen_variant && after_prefix(lp, (&S_VAR[0 as usize]) as u64, lp, LINE_CAP) {
             read_variant(lp)
             seen_variant = true
@@ -278,6 +320,7 @@ fn fetch(id: u64) {
         }
         k = k + 1
     }
+    c_runtime = runtime.resolve_detail((&c_rt_word[0 as usize]) as u64, (&c_art[0 as usize]) as u64, (&c_plat[0 as usize]) as u64, (&c_name[0 as usize]) as u64)
 }
 
 fn has_letter(text: u64, letter: u64) -> bool {
@@ -316,14 +359,18 @@ fn add_app(line: u64) {
     if octets.ld8(part, 0) == 48 {
         flags = 0
     }
-    pipe_field(line, L_KINDS, part, 160)
-    if has_letter(part, 110) {
+    var kinds_buf: [u8; 24] = [0 as u8; 24]
+    pipe_field(line, L_KINDS, (&kinds_buf[0 as usize]) as u64, 24)
+    if has_letter((&kinds_buf[0 as usize]) as u64, 110) {
         flags = flags | FLAG_NATIVE
     }
     l_flags[l_n as usize] = flags as u8
     pipe_field(line, L_KIND, part, KIND_W)
     l_kind[l_n as usize] = registry.kind_from_word(part) as u8
     pipe_field(line, L_REQUIRES, (&l_req[0 as usize]) as u64 + l_n * REQ_W, REQ_W)
+    var rt_word: [u8; 16] = [0 as u8; 16]
+    pipe_field(line, L_RUNTIME, (&rt_word[0 as usize]) as u64, 16)
+    l_rt[l_n as usize] = runtime.resolve_list((&rt_word[0 as usize]) as u64, (&kinds_buf[0 as usize]) as u64, list_short(l_n)) as u8
     l_n = l_n + 1
 }
 
@@ -410,6 +457,10 @@ fn list_level(i: u64) -> u64 {
     return l_rank[i as usize] as u64
 }
 
+fn list_runtime(i: u64) -> u64 {
+    return l_rt[i as usize] as u64
+}
+
 fn list_label(i: u64) -> u64 {
     let cat: u64 = (&l_cat[0 as usize]) as u64 + i * CAT_W
     var g: u64 = 0
@@ -438,6 +489,32 @@ fn level_text(rank: u64) -> u64 {
         return msg.get((&KEY_BROKEN[0 as usize]) as u64)
     }
     return msg.get((&KEY_UNTESTED[0 as usize]) as u64)
+}
+
+fn runtime_text(rt: u64) -> u64 {
+    if rt == RT_WASM {
+        return msg.get((&KEY_RT_WASM[0 as usize]) as u64)
+    }
+    if rt == RT_LINUX {
+        return msg.get((&KEY_RT_LINUX[0 as usize]) as u64)
+    }
+    if rt == RT_WINE {
+        return msg.get((&KEY_RT_WINE[0 as usize]) as u64)
+    }
+    return msg.get((&KEY_RT_NATIVE[0 as usize]) as u64)
+}
+
+fn safety_text(rt: u64) -> u64 {
+    if rt == RT_WASM {
+        return msg.get((&KEY_SAFE_WASM[0 as usize]) as u64)
+    }
+    if rt == RT_LINUX {
+        return msg.get((&KEY_SAFE_LINUX[0 as usize]) as u64)
+    }
+    if rt == RT_WINE {
+        return msg.get((&KEY_SAFE_WINE[0 as usize]) as u64)
+    }
+    return msg.get((&KEY_SAFE_NATIVE[0 as usize]) as u64)
 }
 
 fn reset() {

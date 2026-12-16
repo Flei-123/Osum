@@ -27,7 +27,7 @@ check("launcher: " in stick and "launcher: " in disk, "both machines booted the 
 pat = r"launcher: treffer i=\d+ name=\[Install " + re.escape(brand.PRODUCT) + r"\] exec="
 check(re.search(pat, stick) is not None, "stick: the search 'install' finds Install " + brand.PRODUCT + " (counter-proof)")
 check(re.search(pat, disk) is None, "installed disk (/etc/installed): the search finds no Install " + brand.PRODUCT)
-pat_n = r"launcher: suche \[install\] treffer=\d+ apps=(\d+)"
+pat_n = r"launcher: search \[install\] treffer=\d+ apps=(\d+)"
 m = re.findall(pat_n, stick)
 check(bool(m) and int(m[-1]) >= 1, "stick: the search reports apps>=1 (%s)" % (m[-1] if m else "no report"))
 m = re.findall(pat_n, disk)

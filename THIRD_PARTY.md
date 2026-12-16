@@ -50,7 +50,7 @@ shapes:**
 | console bitmap font | inside `kernel/font.fi` (130 lines) | 1,520 | rasterised from **DejaVu Sans Mono** |
 
 That is the complete list. Everything else in the shipped system is written
-here or comes from Justin's own Firn repository.
+here or comes from the Boss's own Firn repository.
 
 ### What to replace first
 
@@ -98,7 +98,7 @@ Kein fontTools, kein FreeType -- reines `struct`."
 
 ## 3. `vendor/` -- pinned, but NOT third party
 
-Both entries under `vendor/` point at Justin's own Firn repository. They are
+Both entries under `vendor/` point at the Boss's own Firn repository. They are
 listed here so that nobody mistakes a `vendor/` directory for foreign code.
 
 ### 3.1 `firn.toolchain` -- the compiler and the Firn library
@@ -116,7 +116,7 @@ listed here so that nobody mistakes a `vendor/` directory for foreign code.
 
 ### 3.2 `vendor/net/` -- the TCP/IP stack, pinned by blob hash
 
-* **Tracked here:** `vendor/net/HERKUNFT.md` and `vendor/net/BLOBS`
+* **Tracked here:** `vendor/net/PROVENANCE.md` and `vendor/net/BLOBS`
   (451 octets).
 * **What it pins:** three files that come out of the pinned toolchain (`firn.toolchain`) and
   are compiled into the kernel:
@@ -189,16 +189,15 @@ come from outside `kernel/` and `lib/libc/`.
   `/usr/share/fonts/truetype/dejavu`, wird die Reproduktion uebersprungen."
 * **Stage:** **RUNTIME.**
 
-### 4.1a r399 (design audit): the proportional faces are now Inter
+### 4.1a The proportional faces are Osum Sans
 
-`assets/osum-sans.ttf` (Regular) and `assets/osum-sans-bold.ttf` (SemiBold) are cut out of
-**Inter 4.0** (https://rsms.me/inter, SIL Open Font License 1.1; the licence text is
-`assets/LICENSE-OFL-inter.txt`, the sources are `assets/src/Inter-*.ttf`) by
-`tools/design/mkfont.py`; the cut is reproducible octet for octet and checked by
-`tools/wm/run.sh` and `tools/i18n/run.sh`. Inter has no reserved font name, so the modified
-(subset) files may be shipped under their own names. The monospace face is still DejaVu Sans
-Mono (4.1). The program icons (`assets/apps/*.osp/symbol.osym`) are drawn from Lucide glyphs
-(ISC, `assets/icons/LICENSE.lucide`) by `tools/svg/mkapps.py` (SVG baked with `tools/svg/bake.fi`).
+`assets/osum-sans.ttf` (Regular) and `assets/osum-sans-bold.ttf` (Semibold) are the Osum Sans files of the
+firnfont project, shipped unchanged (copies in `assets/src/OsumSans-*.ttf`, checked octet for octet by
+`tools/wm/run.sh` and `tools/i18n/run.sh`). Osum Sans is a modified version of Selawik (Microsoft, SIL Open Font
+License 1.1); the Reserved Font Name "Selawik" is not used. The licence text is `assets/LICENSE-OFL-osum-sans.txt`.
+The same two files are installed for Linux apps under `/usr/share/fonts/osum-sans` (`tools/linuxapps/fxfonts`).
+The monospace face is still DejaVu Sans Mono (4.1). The program icons (`assets/apps/*.osp/symbol.osym`) are drawn
+from Lucide glyphs (ISC, `assets/icons/LICENSE.lucide`) by `tools/svg/mkapps.py` (SVG baked with `tools/svg/bake.fi`).
 
 ### 4.1b G-009 / r1084: the fallback faces (symbols, emoji)
 
@@ -308,8 +307,7 @@ machine.
   in this repository; both come with QEMU / the `ovmf` package.
 * **Why it is not a dependency of the product:** real hardware brings its own
   firmware. These two are stand-ins for it during testing.
-* **Stage:** TEST. (The bootloader that IS shipped -- Limine -- belongs to
-  the OrientOS repository; see `orientos/THIRD_PARTY.md` section 2.)
+* **Stage:** TEST.
 
 ---
 

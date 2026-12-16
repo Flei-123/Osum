@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/rowscroll/host.fi -- host test of lib/fui/rowscroll.fi: pixel offsets between rows, draw/hit agreement, rubber band and release.
+// Built by tools/rowscroll/run.sh, which also mutates the lib and expects every mutation to turn this test red.
+import std.rt
+import std.io
+import fui.viewport
+import fui.rowscroll
+
+const ROW_H: u64 = 24
+const ROWS: u64 = 10
+const VIEW_H: u64 = 100
+const MAX_OFF: i64 = 140
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn fresh(v: *mut viewport.Viewport) {
+    rowscroll.rs_init(v)
+    rowscroll.rs_set_geometry(v, VIEW_H, ROWS, ROW_H)
+}
+
+fn agree(v: *mut viewport.Viewport) -> bool {
+    var row: u64 = 0
+    while row < ROWS {
+        let y: i64 = rowscroll.rs_row_y(v, ROW_H, row)
+        if y + (ROW_H as i64) > 0 && y < (VIEW_H as i64) {
+            var probe: i64 = y
+            if probe < 0 {
+                probe = 0
+            }
+            if rowscroll.rs_row_at(v, ROW_H, probe) != (row as i64) {
+                return false
+            }
+            if rowscroll.rs_row_at(v, ROW_H, y + (ROW_H as i64) - 1) != (row as i64) && y + (ROW_H as i64) - 1 >= 0 {
+                return false
+            }
+        }
+        row = row + 1
+    }
+    return true
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    let tp: *mut T = &t
+    var vp: viewport.Viewport = viewport.viewport_new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+    let v: *mut viewport.Viewport = &vp
+
+    fresh(v)
+    check(tp, rowscroll.rs_origin_px(v) == 0 && rowscroll.rs_top_row(v, ROW_H) == 0, "fresh list starts at row 0, origin 0")
+
+    rowscroll.rs_scroll_px(v, 10.5, 1000)
+    let o1: i64 = rowscroll.rs_origin_px(v)
+    check(tp, o1 < 0 && o1 > -(ROW_H as i64), "10.5 px scroll leaves an offset inside the first row")
+    check(tp, ((0 - o1) as u64) % ROW_H != 0, "offset is not a multiple of the row height")
+    check(tp, rowscroll.rs_top_row(v, ROW_H) == 0 && rowscroll.rs_first_row(v, ROW_H) == 0, "row index is derived from the pixel offset")
+    check(tp, rowscroll.rs_row_y(v, ROW_H, 1) == o1 + 24, "row 1 follows the pixel origin")
+    check(tp, agree(v), "draw positions and hit test agree at 10.5 px")
+
+    rowscroll.rs_scroll_px(v, 30.25, 1016)
+    check(tp, rowscroll.rs_top_row(v, ROW_H) == 1 && rowscroll.rs_first_row(v, ROW_H) == 1, "40.75 px = row 1 plus a remainder")
+    check(tp, agree(v), "draw positions and hit test agree at 40.75 px")
+
+    rowscroll.rs_set_top_row(v, 3, ROW_H)
+    check(tp, rowscroll.rs_origin_px(v) == -72 && rowscroll.rs_top_row(v, ROW_H) == 3, "set_top_row snaps to the row boundary")
+
+    rowscroll.rs_scroll_px(v, 500.0, 2000)
+    check(tp, rowscroll.rs_over_px(v) != 0, "pulling past the end stretches the band")
+    check(tp, rowscroll.rs_origin_px(v) < 0 - MAX_OFF, "stretched band moves the origin past the clamp")
+    check(tp, agree(v), "draw positions and hit test agree while stretched")
+
+    check(tp, rowscroll.rs_scroll_end(v, 2000), "scroll end reports a stretched band")
+    var now: i64 = 2016
+    var i: u64 = 0
+    var moved: bool = false
+    while i < 200 {
+        if rowscroll.rs_tick(v, now) {
+            moved = true
+        }
+        if i == 0 {
+            check(tp, moved, "spring starts on the first tick after scroll end (no 60 ms hold)")
+        }
+        now = now + 16
+        i = i + 1
+    }
+    check(tp, rowscroll.rs_over_px(v) == 0 && rowscroll.rs_origin_px(v) == 0 - MAX_OFF, "band settles exactly at the end")
+    check(tp, !rowscroll.rs_scroll_end(v, now), "scroll end on a settled list is a no-op")
+
+    fresh(v)
+    rowscroll.rs_scroll_px(v, 0.0 - 80.0, 3000)
+    check(tp, rowscroll.rs_origin_px(v) > 0, "pulling above the first row pushes the origin down")
+    check(tp, rowscroll.rs_first_row(v, ROW_H) == 0 && agree(v), "top band: first row 0, hit test agrees")
+
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}

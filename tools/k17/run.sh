@@ -20,6 +20,8 @@ BLOCKS=4096
 PROGS="sh cat echo ls cp rm mkdir wc grep head true false ps mount umount k17"
 
 TMPD=$(mktemp -d)
+K_KSTATE="$TMPD/kstate_all.fi"
+cat kernel/lib/kstate/*.fi kernel/lib/modes/modeadhoc.fi > "$K_KSTATE"
 trap '[ -n "${K17_KEEP:-}" ] && cp -a "$TMPD" "$K17_KEEP"; rm -rf "$TMPD"' EXIT
 
 pass=0
@@ -152,20 +154,20 @@ for n in M_USB M_NOUSB M_USBPOLL M_NOHID M_NOMSC M_UNPLUG M_NOUSBIRQ \
         bad "$n has the index ${v:-missing}, expected 384..447 (word 6)"
     fi
 done
-masken=$(grep -rac 'kstate\.MODE) &\|& kstate\.M_' \
+masken=$(grep -rac 'kstate\.MODE) &\|& modeadhoc\.M_' \
         --include='*.fi' kernel/ 2>/dev/null \
         | awk -F: '{s+=$2} END {print s+0}')
 num "Stellen im Kernel, die den Modus noch als MASKE lesen" "${masken:-1}" eq 0
 
 kopie_kernel "$GG"
-sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 321/' "$GG/lib/kstate.fi"
+sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 321/' "$GG/lib/"modes/modeadhoc.fi
 if python3 tools/kernel/memmap.py "$GG" > "$TMPD/karte-gg3.txt" 2>&1; then
     bad "CONTROL: M_USB placed on the index of M_PWR and the checker is silent"
 else
     ok "CONTROL: two mode names on one index -- the checker raises the alarm"
 fi
 kopie_kernel "$GG"
-sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 140737488355328/' "$GG/lib/kstate.fi"
+sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 140737488355328/' "$GG/lib/"modes/modeadhoc.fi
 if python3 tools/kernel/memmap.py "$GG" > "$TMPD/karte-gg4.txt" 2>&1; then
     bad "CONTROL: an old mask as mode index and the checker is silent"
 else
@@ -436,7 +438,7 @@ grep -qa '^zwei drei$' "$TMPD/kbdusb.sh" \
     || bad "'zwei drei' fehlt"
 
 # 26.09.2026 (Dell 9020): THE NUMERIC KEYPAD AND THE ISO KEY, over USB and
-# PS/2. Justin: "no pipe, and the keypad does nothing with Num Lock on".
+# PS/2. the Boss: "no pipe, and the keypad does nothing with Num Lock on".
 # The ISO key (USB usage 0x64, `less` in QEMU) was past the end of the USB
 # table; keypad digits fell through every table. Num Lock starts ON.
 # After `num_lock` (now OFF) KP 1 must NOT type a 1 (it is End).

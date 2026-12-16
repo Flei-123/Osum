@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import msg
+import libc.io
+import libc.octets
+
+export { display }
+
+const INFO_CAP: u64 = 1024
+const TITLE_CAP: u64 = 47
+const NEWLINE: u64 = 10
+const NAME_KEY_LEN: u64 = 5
+
+static mut TITLE_SUFFIX: [u8; 7] = ".title\0"
+static mut NAME_KEY: [u8; 6] = "name=\0"
+static mut DIR_PREFIX: [u8; 7] = "/apps/\0"
+static mut OSP_SUFFIX: [u8; 5] = ".osp\0"
+static mut PROG_SUFFIX: [u8; 6] = ".prog\0"
+static mut INFO_FILE: [u8; 6] = "/INFO\0"
+static mut key_buf: [u8; 64] = [0 as u8; 64]
+static mut path_buf: [u8; 96] = [0 as u8; 96]
+static mut info_buf: [u8; 1025] = [0 as u8; 1025]
+static mut title_buf: [u8; 48] = [0 as u8; 48]
+
+fn localized(name: u64) -> u64 {
+    let key: u64 = (&key_buf[0 as usize]) as u64
+    ulib.strncpy(key, name, 40)
+    ulib.strcat(key, (&TITLE_SUFFIX[0 as usize]) as u64)
+    let text: u64 = msg.get(key)
+    if text == key {
+        return 0
+    }
+    return text
+}
+
+fn info_path(name: u64, suffix: u64) -> u64 {
+    let path: u64 = (&path_buf[0 as usize]) as u64
+    ulib.strcpy(path, (&DIR_PREFIX[0 as usize]) as u64)
+    ulib.strncpy(path + 6, name, 40)
+    ulib.strcat(path, suffix)
+    ulib.strcat(path, (&INFO_FILE[0 as usize]) as u64)
+    return path
+}
+
+fn read_info(name: u64, suffix: u64) -> u64 {
+    let fd: u64 = io.open(info_path(name, suffix), 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, (&info_buf[0 as usize]) as u64, INFO_CAP)
+    io.close(fd)
+    if ulib.bad(n) {
+        return 0
+    }
+    octets.st8((&info_buf[0 as usize]) as u64, n, 0)
+    return n
+}
+
+fn line_has_name_key(at: u64) -> bool {
+    let base: u64 = (&info_buf[0 as usize]) as u64
+    var i: u64 = 0
+    while i < NAME_KEY_LEN {
+        if octets.ld8(base, at + i) != octets.ld8((&NAME_KEY[0 as usize]) as u64, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn copy_value(at: u64) -> u64 {
+    let base: u64 = (&info_buf[0 as usize]) as u64
+    let out: u64 = (&title_buf[0 as usize]) as u64
+    var n: u64 = 0
+    while n < TITLE_CAP && octets.ld8(base, at + n) != 0 && octets.ld8(base, at + n) != NEWLINE {
+        octets.st8(out, n, octets.ld8(base, at + n))
+        n = n + 1
+    }
+    octets.st8(out, n, 0)
+    if n == 0 {
+        return 0
+    }
+    return out
+}
+
+fn find_name(len: u64) -> u64 {
+    let base: u64 = (&info_buf[0 as usize]) as u64
+    var at: u64 = 0
+    while at < len {
+        if line_has_name_key(at) {
+            return copy_value(at + NAME_KEY_LEN)
+        }
+        while at < len && octets.ld8(base, at) != NEWLINE {
+            at = at + 1
+        }
+        at = at + 1
+    }
+    return 0
+}
+
+fn from_info(name: u64) -> u64 {
+    var len: u64 = read_info(name, (&OSP_SUFFIX[0 as usize]) as u64)
+    if len == 0 {
+        len = read_info(name, (&PROG_SUFFIX[0 as usize]) as u64)
+    }
+    if len == 0 {
+        return 0
+    }
+    return find_name(len)
+}
+
+fn display(name: u64) -> u64 {
+    let local: u64 = localized(name)
+    if local != 0 {
+        return local
+    }
+    let info: u64 = from_info(name)
+    if info != 0 {
+        return info
+    }
+    return name
+}

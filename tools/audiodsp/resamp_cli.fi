@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host driver for lib/audiodsp/resamp.fi: resamp_cli <in.raw> <out.raw>.
+// in.raw = u32 in_hz, u32 out_hz, then 16-bit stereo frames. out.raw = the resampled 16-bit stereo frames.
+import std.rt
+import libc.regio
+import audiodsp.resamp
+
+const HEADER_OCTETS: usize = 8
+const FRAME_OCTETS: u64 = 4
+const PAD_FRAMES: u64 = 256
+const MAX_S16: i64 = 32767
+const MIN_S16: i64 = -32768
+
+fn clamp16(v: i64) -> u64 {
+    var x: i64 = v
+    if x > MAX_S16 {
+        x = MAX_S16
+    }
+    if x < MIN_S16 {
+        x = MIN_S16
+    }
+    return (x + 65536) as u64 & 0xFFFF
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 3 {
+        return 2
+    }
+    var input: rt.Buf = rt.buf_new()
+    if !rt.read_file(rt.arg_ptr(start, 1), &input) || input.len < HEADER_OCTETS {
+        return 3
+    }
+    let in_hz: u64 = regio.read32(input.ptr)
+    let out_hz: u64 = regio.read32(input.ptr + 4)
+    let n_in: u64 = (input.len - HEADER_OCTETS) as u64 / FRAME_OCTETS
+    // Silence on both sides stands in for the zeroed ring of the mixer.
+    let ring: u64 = n_in + 2 * PAD_FRAMES
+    let buf: u64 = rt.heap_alloc((ring * FRAME_OCTETS) as usize)
+    rt.mem_set(buf, 0 as u8, (ring * FRAME_OCTETS) as usize)
+    rt.mem_copy(buf + PAD_FRAMES * FRAME_OCTETS, input.ptr + HEADER_OCTETS as u64, (n_in * FRAME_OCTETS) as usize)
+
+    let step: u64 = (in_hz * resamp.STEP_ONE) / out_hz
+    let inv: u64 = resamp.inv_for(step)
+    let span: u64 = resamp.reach(step)
+    let n_out: u64 = n_in * out_hz / in_hz
+    let out_mem: u64 = rt.heap_alloc((n_out * FRAME_OCTETS) as usize + 8)
+    var o: u64 = 0
+    while o < n_out {
+        let pos: u64 = o * step
+        resamp.frame(buf, ring, PAD_FRAMES, n_in, pos >> 32, pos & 0xFFFFFFFF, inv, span)
+        regio.write16(out_mem + o * FRAME_OCTETS, clamp16(resamp.out_l()))
+        regio.write16(out_mem + o * FRAME_OCTETS + 2, clamp16(resamp.out_r()))
+        o = o + 1
+    }
+    if !rt.write_file(rt.arg_ptr(start, 2), out_mem, (n_out * FRAME_OCTETS) as usize) {
+        return 4
+    }
+    return 0
+}

@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.bt.btbulkev
+import libc.octets
+import libc.regio
+import bt.l2cap
+import drv.bt.btblelog
+
+export {
+    setup, reset, set_link, armed, arm, rx_poll, pdu_cid, pdu_ptr, pdu_len, tx, hci_send, complete, credits, drops,
+    tx_ok, tx_fail, tx_error, rx_count, completed_count
+}
+
+const F_CMD: u64 = 0x000
+const F_TX: u64 = 0x300
+const F_REASM: u64 = 0x400
+const REASM_MAX: u64 = 512
+const CRED_START: u64 = 2
+const CRED_MAX: u64 = 8
+const CMD_TYPE: u64 = 0x20
+const L2_HDR: u64 = 4
+const PB_CONTINUE: u64 = 1
+
+const A_FRAME: u64 = 0
+const A_SLOT: u64 = 1
+const A_IN: u64 = 2
+const A_OUT: u64 = 3
+const A_ARMED: u64 = 5
+const A_CRED: u64 = 6
+const A_RLEN: u64 = 7
+const A_NEED: u64 = 8
+const A_CID: u64 = 9
+const A_PLEN: u64 = 10
+const A_LINK: u64 = 11
+const A_DROPS: u64 = 12
+const A_TX_OK: u64 = 13
+const A_TX_FAIL: u64 = 14
+const A_TX_ERR: u64 = 15
+const A_RX_COUNT: u64 = 16
+const A_DONE: u64 = 17
+
+// Only the first packets of a boot are dumped: enough to see the pairing exchange without flooding klog.
+const DUMP_MAX: u64 = 8
+const A_TX_DUMPED: u64 = 18
+const A_RX_DUMPED: u64 = 19
+
+static mut acl_st: [u64; 24] = [0 as u64; 24]
+
+fn ag(i: u64) -> u64 { return acl_st[i as usize] }
+fn as_(i: u64, v: u64) { acl_st[i as usize] = v }
+
+fn setup(frame: u64, slot: u64, indci: u64, outdci: u64) {
+    as_(A_FRAME, frame)
+    as_(A_SLOT, slot)
+    as_(A_IN, indci)
+    as_(A_OUT, outdci)
+    btbulkev.setup(frame, slot, indci)
+    as_(A_ARMED, 0)
+    as_(A_CRED, CRED_START)
+    as_(A_RLEN, 0)
+    as_(A_LINK, 0)
+}
+
+fn reset() {
+    as_(A_ARMED, 0)
+    as_(A_CRED, CRED_START)
+    as_(A_RLEN, 0)
+    as_(A_PLEN, 0)
+    as_(A_LINK, 0)
+}
+
+fn set_link(handle: u64) {
+    as_(A_LINK, handle + 1)
+    as_(A_RLEN, 0)
+    as_(A_PLEN, 0)
+    as_(A_CRED, CRED_START)
+}
+
+fn armed() -> bool { return ag(A_ARMED) != 0 }
+fn credits() -> u64 { return ag(A_CRED) }
+fn drops() -> u64 { return ag(A_DROPS) }
+fn tx_ok() -> u64 { return ag(A_TX_OK) }
+fn tx_fail() -> u64 { return ag(A_TX_FAIL) }
+fn tx_error() -> u64 { return ag(A_TX_ERR) }
+fn rx_count() -> u64 { return ag(A_RX_COUNT) }
+fn completed_count() -> u64 { return ag(A_DONE) }
+fn pdu_cid() -> u64 { return ag(A_CID) }
+fn pdu_len() -> u64 { return ag(A_PLEN) }
+fn pdu_ptr() -> u64 { return ag(A_FRAME) + F_REASM + L2_HDR }
+
+fn arm(state: u64) -> bool {
+    if ag(A_IN) == 0 {
+        return false
+    }
+    // Never trust a TRB from before the link: on the AX201 it can sit on a halted ring forever (r1733).
+    if !btbulkev.restart(state) {
+        return false
+    }
+    as_(A_ARMED, 1)
+    return true
+}
+
+fn drop_reasm() {
+    as_(A_RLEN, 0)
+    as_(A_DROPS, ag(A_DROPS) + 1)
+}
+
+fn append(payload: u64, n: u64) -> bool {
+    if ag(A_RLEN) + n > REASM_MAX {
+        drop_reasm()
+        return false
+    }
+    octets.copy(ag(A_FRAME) + F_REASM + ag(A_RLEN), payload, n)
+    as_(A_RLEN, ag(A_RLEN) + n)
+    return true
+}
+
+fn finish_check() -> bool {
+    if ag(A_RLEN) < L2_HDR {
+        return false
+    }
+    let base: u64 = ag(A_FRAME) + F_REASM
+    as_(A_NEED, octets.ld16(base, 0) + L2_HDR)
+    if ag(A_RLEN) < ag(A_NEED) {
+        return false
+    }
+    as_(A_CID, octets.ld16(base, 2))
+    as_(A_PLEN, ag(A_NEED) - L2_HDR)
+    as_(A_RLEN, 0)
+    return true
+}
+
+fn dump_rx(state: u64, buf: u64, n: u64) {
+    as_(A_RX_COUNT, ag(A_RX_COUNT) + 1)
+    if ag(A_RX_DUMPED) >= DUMP_MAX {
+        return
+    }
+    as_(A_RX_DUMPED, ag(A_RX_DUMPED) + 1)
+    btblelog.acl_rx(state, n, octets.ld64(buf, 0), octets.ld64(buf, 8))
+}
+
+fn consume(n: u64) -> bool {
+    let buf: u64 = btbulkev.buffer()
+    if n < l2cap.ACL_HDR || l2cap.ACL_HDR + l2cap.acl_plen(buf) > n || ag(A_LINK) == 0 || l2cap.acl_handle(buf) != ag(A_LINK) - 1 {
+        as_(A_DROPS, ag(A_DROPS) + 1)
+        return false
+    }
+    let plen: u64 = l2cap.acl_plen(buf)
+    if l2cap.acl_pb(buf) == PB_CONTINUE {
+        if ag(A_RLEN) == 0 || !append(buf + l2cap.ACL_HDR, plen) {
+            return false
+        }
+        return finish_check()
+    }
+    as_(A_RLEN, 0)
+    if !append(buf + l2cap.ACL_HDR, plen) {
+        return false
+    }
+    return finish_check()
+}
+
+fn rx_poll(state: u64) -> bool {
+    if ag(A_ARMED) == 0 || !btbulkev.completed(state) {
+        return false
+    }
+    let n: u64 = btbulkev.length(state)
+    var ready: bool = false
+    if n > 0 {
+        dump_rx(state, btbulkev.buffer(), n)
+        ready = consume(n)
+    }
+    let _q: bool = btbulkev.rearm(state)
+    return ready
+}
+
+fn complete(n: u64) {
+    as_(A_DONE, ag(A_DONE) + n)
+    var c: u64 = ag(A_CRED) + n
+    if c > CRED_MAX {
+        c = CRED_MAX
+    }
+    as_(A_CRED, c)
+}
+
+fn tx(state: u64, handle: u64, cid: u64, payload: u64, n: u64) -> bool {
+    if ag(A_OUT) == 0 || ag(A_CRED) == 0 {
+        return false
+    }
+    let dst: u64 = ag(A_FRAME) + F_TX
+    let len: u64 = l2cap.build_acl(dst, handle, cid, payload, n)
+    if len == 0 {
+        return false
+    }
+    as_(A_CRED, ag(A_CRED) - 1)
+    let rc: i64 = xhci.bulk(state, ag(A_SLOT), ag(A_OUT), dst, len)
+    if rc < 0 {
+        // A transfer that never reached the controller will never produce a completed-packets event.
+        as_(A_CRED, ag(A_CRED) + 1)
+        as_(A_TX_FAIL, ag(A_TX_FAIL) + 1)
+        as_(A_TX_ERR, (0 - rc) as u64)
+        return false
+    }
+    as_(A_TX_OK, ag(A_TX_OK) + 1)
+    if ag(A_TX_DUMPED) < DUMP_MAX {
+        as_(A_TX_DUMPED, ag(A_TX_DUMPED) + 1)
+        btblelog.acl_tx(state, len, octets.ld64(dst, 0), octets.ld64(dst, 8))
+    }
+    return true
+}
+
+fn hci_send(state: u64, p: u64, n: u64) -> bool {
+    if n == 0 {
+        return false
+    }
+    let dst: u64 = ag(A_FRAME) + F_CMD
+    octets.copy(dst, p, n)
+    return xhci.control(state, ag(A_SLOT), CMD_TYPE, 0, 0, 0, n, dst, false) >= 0
+}

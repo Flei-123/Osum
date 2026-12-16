@@ -29,10 +29,10 @@ KVM=(-accel tcg)
 D=$T/run; mkdir -p "$D"
 cp -f "$IMAGE" "$D/stick.img"
 off=$((2048 * 512))
-mcopy -o -i "$D/stick.img@@$off" ::/limine.conf "$D/l.conf" || exit 1
-sed -i 's/^timeout: .*/timeout: 1/' "$D/l.conf"
-awk -v ex="${EXTRA_WORDS:-}" 'BEGIN{d=0} /^ *cmdline:/ && d==0 { d=1; print $0 " vmsvgahints " ex; next } { print }' "$D/l.conf" >"$D/l2.conf"
-mcopy -o -i "$D/stick.img@@$off" "$D/l2.conf" ::/limine.conf
+mcopy -o -i "$D/stick.img@@$off" ::/osboot.cfg "$D/l.conf" || exit 1
+sed -i 's/^timeout .*/timeout 1/' "$D/l.conf"
+awk -v ex="${EXTRA_WORDS:-}" 'BEGIN{d=0} /^cmdline / && d==0 { d=1; print $0 " vmsvgahints " ex; next } { print }' "$D/l.conf" >"$D/l2.conf"
+mcopy -o -i "$D/stick.img@@$off" "$D/l2.conf" ::/osboot.cfg
 SIZES=${SIZES:-1280x720,1024x768,1600x900,1024x768}
 timeout 600 qemu-system-x86_64 "${KVM[@]}" -m 2048 -smp 4 \
     -device qemu-xhci,id=xhci \

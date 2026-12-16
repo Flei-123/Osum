@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// IPTS capacitive heatmap decoder (linux-surface/iptsd ipts/parser.hpp, protocol/{heatmap,metadata}.hpp).
+// Turns the heatmap of one touch data report into a "signal" grid: 0 = no touch .. 255 = full touch.
+// IPTS sends the heatmap inverted (idle ~ z_max, touch lowers the value) and iptsd normalizes it with
+// the z range of the last dimensions report, so the grid here already has the touch pointing upward.
+
+import thc.thcmem
+import ipts.iptsframe
+
+export {
+    MAX_ROWS, MAX_COLS, MAX_CELLS, SIGNAL_MAX,
+    ingest, set_metadata, reset,
+    rows, cols, z_min, z_max, invert_x, invert_y, have_metadata,
+    heatmaps, rejected
+}
+
+// 64x44 on the Surface Laptop 4; the bound only has to cover every IPTS panel (Surface Book 3: 72x48).
+const MAX_ROWS: u64 = 64
+const MAX_COLS: u64 = 96
+const MAX_CELLS: u64 = 6144
+const SIGNAL_MAX: u64 = 255
+
+const REPORT_HDR: u64 = 3
+// Heatmap HID frame = { u8 reserved[5], u32 data size } followed by the data.
+const HEATMAP_FRAME_HDR: u64 = 9
+// Dimensions report = { u8 rows, columns, y_min, y_max, x_min, x_max, z_min, z_max }.
+const DIM_BYTES: u64 = 8
+// Metadata frame = { u32 rows, columns, width, height; u8 unknown; f32 xx, yx, tx, xy, yy, ty; f32[16] }.
+const META_BYTES: u64 = 105
+const META_XX: u64 = 17
+const META_YY: u64 = 33
+const F32_SIGN: u64 = 0x80000000
+const F32_MAGNITUDE: u64 = 0x7FFFFFFF
+
+static mut dim_rows: u64 = 0
+static mut dim_cols: u64 = 0
+static mut dim_z_min: u64 = 0
+static mut dim_z_max: u64 = 255
+static mut meta_ok: bool = false
+static mut meta_rows: u64 = 0
+static mut meta_cols: u64 = 0
+static mut meta_inv_x: bool = false
+static mut meta_inv_y: bool = false
+static mut n_heatmaps: u64 = 0
+static mut n_rejected: u64 = 0
+
+fn reset() {
+    dim_rows = 0
+    dim_cols = 0
+    dim_z_min = 0
+    dim_z_max = 255
+    meta_ok = false
+    meta_rows = 0
+    meta_cols = 0
+    meta_inv_x = false
+    meta_inv_y = false
+    n_heatmaps = 0
+    n_rejected = 0
+}
+
+fn rows() -> u64 { return dim_rows }
+fn cols() -> u64 { return dim_cols }
+fn z_min() -> u64 { return dim_z_min }
+fn z_max() -> u64 { return dim_z_max }
+fn invert_x() -> bool { return meta_inv_x }
+fn invert_y() -> bool { return meta_inv_y }
+fn have_metadata() -> bool { return meta_ok }
+fn heatmaps() -> u64 { return n_heatmaps }
+fn rejected() -> u64 { return n_rejected }
+
+fn take_dimensions(p: u64, size: u64) {
+    if size < DIM_BYTES {
+        return
+    }
+    dim_rows = thcmem.ld8(p, 0)
+    dim_cols = thcmem.ld8(p, 1)
+    dim_z_min = thcmem.ld8(p, 6)
+    dim_z_max = thcmem.ld8(p, 7)
+    // Some devices report z_max = 0; iptsd falls back to the full byte range.
+    if dim_z_max == 0 {
+        dim_z_max = 255
+    }
+}
+
+// The heatmap data has no dimensions of its own: the size comes from the last dimensions report,
+// or from the metadata feature report when no dimensions report was seen yet.
+fn pick_dimensions() -> bool {
+    if dim_rows == 0 || dim_cols == 0 {
+        if !meta_ok {
+            return false
+        }
+        dim_rows = meta_rows
+        dim_cols = meta_cols
+    }
+    return dim_rows <= MAX_ROWS && dim_cols <= MAX_COLS
+}
+
+// Scales raw cells to 0..255 with the touch pointing upward (iptsd: 1 - (raw - min) / (max - min)).
+fn normalize(p: u64, cells: u64, dst: u64) {
+    let lo: u64 = dim_z_min
+    let hi: u64 = dim_z_max
+    var span: u64 = 1
+    if hi > lo {
+        span = hi - lo
+    }
+    var i: u64 = 0
+    while i < cells {
+        var raw: u64 = thcmem.ld8(p, i)
+        if raw < lo {
+            raw = lo
+        }
+        if raw > hi {
+            raw = hi
+        }
+        var v: u64 = hi - raw
+        if span != SIGNAL_MAX {
+            v = v * SIGNAL_MAX / span
+        }
+        thcmem.st8(dst, i, v)
+        i = i + 1
+    }
+}
+
+fn load(p: u64, size: u64, dst: u64) -> u64 {
+    if !pick_dimensions() {
+        n_rejected = n_rejected + 1
+        return 0
+    }
+    let cells: u64 = dim_rows * dim_cols
+    if cells == 0 || size < cells {
+        n_rejected = n_rejected + 1
+        return 0
+    }
+    normalize(p, cells, dst)
+    n_heatmaps = n_heatmaps + 1
+    return 1
+}
+
+fn load_frame(p: u64, size: u64, dst: u64) -> u64 {
+    if size < HEATMAP_FRAME_HDR {
+        n_rejected = n_rejected + 1
+        return 0
+    }
+    var data_size: u64 = thcmem.ld32(p, 5)
+    if data_size > size - HEATMAP_FRAME_HDR {
+        data_size = size - HEATMAP_FRAME_HDR
+    }
+    return load(p + HEATMAP_FRAME_HDR, data_size, dst)
+}
+
+// Decodes the heatmap of one touch data input report (id, timestamp, HID frames) into the signal
+// grid at `dst` (rows * cols bytes, row-major). Returns 1 when a new grid is ready, else 0.
+fn ingest(buf: u64, len: u64, dst: u64) -> u64 {
+    let items: u64 = iptsframe.collect(buf, len, REPORT_HDR)
+    var ready: u64 = 0
+    var i: u64 = 0
+    while i < items {
+        let kind: u64 = iptsframe.kind(i)
+        let p: u64 = iptsframe.ptr(i)
+        let size: u64 = iptsframe.size(i)
+        if kind == iptsframe.REPORT_DIMENSIONS {
+            take_dimensions(p, size)
+        }
+        if kind == iptsframe.REPORT_HEATMAP {
+            ready = ready | load(p, size, dst)
+        }
+        if kind == iptsframe.KIND_HEATMAP_FRAME {
+            ready = ready | load_frame(p, size, dst)
+        }
+        i = i + 1
+    }
+    return ready
+}
+
+fn is_negative(bits: u64) -> bool {
+    return (bits & F32_SIGN) != 0 && (bits & F32_MAGNITUDE) != 0
+}
+
+fn take_metadata(p: u64) {
+    meta_rows = thcmem.ld32(p, 0)
+    meta_cols = thcmem.ld32(p, 4)
+    meta_inv_x = is_negative(thcmem.ld32(p, META_XX))
+    meta_inv_y = is_negative(thcmem.ld32(p, META_YY))
+    meta_ok = meta_rows > 0 && meta_cols > 0 && meta_rows <= MAX_ROWS && meta_cols <= MAX_COLS
+}
+
+// Reads the metadata feature report (geometry and axis direction of the panel). The answer starts with
+// the report id in iptsd's buffer layout; the leading byte is optional here because the THC feature
+// frame layout was not measured on the device. Returns true when a metadata frame was found.
+fn set_metadata(buf: u64, len: u64) -> bool {
+    var attempt: u64 = 0
+    while attempt < 2 {
+        let items: u64 = iptsframe.collect(buf, len, 1 - attempt)
+        var i: u64 = 0
+        while i < items {
+            if iptsframe.kind(i) == iptsframe.KIND_METADATA_FRAME && iptsframe.size(i) >= META_BYTES {
+                take_metadata(iptsframe.ptr(i))
+                return meta_ok
+            }
+            i = i + 1
+        }
+        attempt = attempt + 1
+    }
+    return false
+}

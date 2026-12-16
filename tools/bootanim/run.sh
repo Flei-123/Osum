@@ -48,7 +48,7 @@ if [ -z "${BOOTANIM_HOST_ONLY:-}" ]; then
     osb_prepare "$D" || { echo "BOOTANIM: prepare failed"; exit 1; }
     for s in $STYLES; do
         echo "== QEMU osboot: style $s =="
-        python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/$s.cfg" --timeout 0 --keywait 12000 --logo /osboot.logo --anim "$s" > /dev/null
+        python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/$s.cfg" --timeout 0 --keywait 12000 --logo /osboot.logo --anim "$s" > /dev/null
         osb_with_cfg "$D" "$s" "$D/$s.cfg"
         osb_start "$D" "$s" "$D/$s.base" q35 ehci
         if osb_wait_text "$D" "$s" "osboot" 60; then

@@ -117,7 +117,7 @@ fuer die Zerreissprobe.
 
 `kernel/wm.fi` (+766) und `kernel/fb.fi` (+262) tragen die Sache; der
 Rest sind Nahtstellen: `kgui.fi` (Takt, Vorfuehrung, Meldezeile),
-`kstate.fi`/`kmain.fi` (die Woerter), `gfx.fi`/`gfx-aus.fi` (damit
+`kstate.fi`/`kmain.fi` (die Woerter), `gfx.fi`/`gfx-off.fi` (damit
 `smp.fi` den Ableser auch ohne Oberflaeche uebersetzt) und 33 Zeilen in
 `smp.fi` (der Ableser im Leerlauf). `test.sh` bekommt Abschnitt 43.
 

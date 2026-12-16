@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import libc.io
+import ulib
+import uikit.uiscale
+
+export { subpixel_safe, under_hypervisor, virtual_display }
+
+const GPU_BYTES: u64 = 255
+const NOT_FOUND: u64 = 0xFFFFFFFFFFFFFFFF
+const HYPERVISOR_BIT: u64 = 31
+const SCALE_NATIVE_PCT: u64 = 100
+
+static mut GPU_PATH: [u8; 10] = "/proc/gpu\0"
+static mut NAME_VIRTIO: [u8; 7] = "virtio\0"
+static mut NAME_VMSVGA: [u8; 7] = "vmsvga\0"
+static mut gpu_buf: [u8; 256] = [0 as u8; 256]
+
+fn cpuid_leaf1_ecx() -> u64 {
+    return asm("push rbx\nmov eax, 1\ncpuid\nmov eax, ecx\npop rbx",
+        out("rax"), clobber("rcx"), clobber("rdx"))
+}
+
+fn under_hypervisor() -> bool {
+    return ((cpuid_leaf1_ecx() >> HYPERVISOR_BIT) & 1) != 0
+}
+
+fn virtual_display() -> bool {
+    let fd: u64 = io.open((&GPU_PATH[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let got: u64 = io.read_full(fd, (&gpu_buf[0 as usize]) as u64, GPU_BYTES)
+    io.close(fd)
+    if ulib.bad(got) {
+        return false
+    }
+    gpu_buf[got as usize] = 0 as u8
+    let hay: u64 = (&gpu_buf[0 as usize]) as u64
+    if ulib.find(hay, (&NAME_VIRTIO[0 as usize]) as u64) != NOT_FOUND {
+        return true
+    }
+    return ulib.find(hay, (&NAME_VMSVGA[0 as usize]) as u64) != NOT_FOUND
+}
+
+fn subpixel_safe() -> bool {
+    if uiscale.pct() != SCALE_NATIVE_PCT {
+        return false
+    }
+    if under_hypervisor() {
+        return false
+    }
+    return !virtual_display()
+}

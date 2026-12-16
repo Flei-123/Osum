@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fui.bidi
+import fui.fontback
+import font.gsub
+import font.metrics
+import font.ttf
+import fui.painter.ptbase
+import fui.painter.ptbidi
+import fui.painter.ptglyph
+import fui.painter.ptlcd
+import fui.painter.ptrun
+import fui.painter.ptstate
+
+#[no_gc]
+fn run_width(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64,
+    n: usize) -> f64 {
+    if !fontback.fbk_present(&(*z).back, (*z).fm) || n == 0 {
+        return 0.0
+    }
+    let k: usize = ptbidi.bidi_prepare(z, r, p, n)
+    if k > 0 {
+        return ptbidi.bw_range(z, r, 0, k)
+    }
+    var x: f64 = 0.0
+    var i: usize = 0
+    while i < n {
+        var adv: usize = 1
+        let cp: u32 = ptstate.utf8_at(p, n, i, &adv)
+        let nx: u32 = ptglyph.next_cp(p, n, i, adv)
+        x = x + ptglyph.advance_of(z, r, cp, nx)
+        i = i + adv
+    }
+    return x
+}
+
+// HOW MANY BYTES FIT into `room`, on a character boundary.
+//
+// It counts with the SAME advance as the drawing, so a text that is cut
+// here really does end inside the rect. Wave 3 measured that a long
+// file name ran into the next column; with tracking the same mistake
+// would come straight back if this function did its own arithmetic.
+
+#[no_gc]
+fn run_fits_upto(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, n: usize,
+    room: f64) -> usize {
+    if !fontback.fbk_present(&(*z).back, (*z).fm) {
+        return n
+    }
+    let k: usize = ptbidi.bidi_prepare(z, r, p, n)
+    if k > 0 {
+        return ptbidi.bo_byte(z, bidi_fits(z, r, 0, k, room))
+    }
+    var x: f64 = 0.0
+    var i: usize = 0
+    while i < n {
+        var adv: usize = 1
+        let cp: u32 = ptstate.utf8_at(p, n, i, &adv)
+        let nx: u32 = ptglyph.next_cp(p, n, i, adv)
+        // WHAT HAS TO FIT IS THE FULL ADVANCE, exactly as the old
+        // `text_fits_upto` counted it -- and that is not a detail.
+        //
+        // The first version of this function asked whether the INK
+        // fits, reasoning that the tracking after the last letter may
+        // hang over the edge. That is defensible, but it made every
+        // centred text ONE PIXEL WIDER than before, because the
+        // alignment divides the measured width in half. The wave 3
+        // badge check caught it at once: the "N" of NEW moved a pixel
+        // left and the measured pill colour became the glyph's
+        // antialiased edge.
+        //
+        // The lesson is the one this file keeps learning: the
+        // measurement and the drawing have to count THE SAME THING.
+        // `run_width` counts full advances, so this counts full
+        // advances. Whoever wants the ink can ask `run_width` for one
+        // character.
+        let step: f64 = ptglyph.advance_of(z, r, cp, nx)
+        if x + step > room {
+            return i
+        }
+        x = x + step
+        i = i + adv
+    }
+    return n
+}
+
+// HOW MANY OCTETS FIT IF "..." STILL HAS TO STAND BEHIND THEM.
+//
+// Additionally returns via `gekuerzt` WHETHER it was shortened -- the
+// caller must know whether he is to paint the dots at all, and
+// is not to read it off a second-hand length comparison.
+fn run_fits_ellipsis(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, n: usize,
+    room: f64, gekuerzt: *mut bool) -> usize {
+    *gekuerzt = false
+    if !fontback.fbk_present(&(*z).back, (*z).fm) || n == 0 {
+        return n
+    }
+    // If everything fits, there is nothing to do -- and that is the frequent case.
+    if run_width(z, r, p, n) <= room {
+        return n
+    }
+    *gekuerzt = true
+    let ew: f64 = ptglyph.ellipsis_w(z, r)
+    if ew > room {
+        return 0
+    }
+    return run_fits_upto(z, r, p, n, room - ew)
+}
+
+#[no_gc]
+fn into_raster(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, vis: bool, p: u64,
+    n: usize, sx: f64, base_y: f64, dx: f64, dy: f64) {
+    if vis {
+        bidi_into_raster(z, r, sx, base_y, dx, dy)
+    } else {
+        ptglyph.run_into_raster(z, r, p, n, sx, base_y, dx, dy)
+    }
+}
+
+// The eight directions the outline grows in.
+
+#[no_gc]
+fn text_width(z: *mut ptbase.Painter, p: u64, n: usize, size: f64) -> f64 {
+    var r: ptbase.TextRun = ptrun.run_new(size)
+    return run_width(z, &r, p, n)
+}
+
+// How many bytes fit into `platz`? Always on a character boundary --
+// never in the middle of a UTF-8 character.
+
+#[no_gc]
+fn text_fits_upto(z: *mut ptbase.Painter, p: u64, n: usize, size: f64,
+    slot: f64) -> usize {
+    var r: ptbase.TextRun = ptrun.run_new(size)
+    return run_fits_upto(z, &r, p, n, slot)
+}
+
+// THE BASELINE FOR VERTICALLY CENTRED TEXT.
+//
+// This is the arithmetic that fixes the Boss's finding "the label does
+// not sit in the middle", and the reason stands at the head of this
+// file: what is centred is the FONT, not the line.
+//
+//     The font occupies from (baseline - ascent) to
+//     (baseline + descent). Its middle lies at
+//     baseline - (ascent - descent) / 2, and that should fall on
+//     y + h/2:
+//
+//         baseline = y + h/2 + (ascent - descent) / 2
+//                  = y + (h + ascent - descent) / 2
+//
+// Rounded to a whole pixel: a baseline between two pixels makes every
+// line half blurred (the same reasoning stands in lib/font/metrics.fi
+// at `fm_ascent`).
+
+#[no_gc]
+fn bidi_step(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, i: usize, b: usize) -> f64 {
+    var s: f64 = ptbidi.brf(z, ptlcd.bo_adv(z), i)
+    if !ptbidi.bidi_hidden(z, i) && i + 1 < b {
+        s = s + (*r).tracking
+    }
+    return s
+}
+
+// How many characters from a fit into `room`? Return: the end (a..b).
+// Invisible characters behind the last fitting one go along -- an alif
+// that sits in the lam-alif must not land alone on the next
+// line.
+
+#[no_gc]
+fn bidi_fits(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, a: usize, b: usize,
+    room: f64) -> usize {
+    var x: f64 = 0.0
+    var i: usize = a
+    while i < b {
+        let st: f64 = bidi_step(z, r, i, b)
+        if !ptbidi.bidi_hidden(z, i) && x + st > room {
+            return i
+        }
+        x = x + st
+        i = i + 1
+    }
+    return b
+}
+
+// Where does the line from a end, and where does the next begin? The same rule
+// as `run_line_upto`: at spaces, and a single word that is too long
+// is nevertheless split at a character.
+
+#[no_gc]
+fn bidi_line_break(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, a: usize, b: usize,
+    room: f64, to: *mut usize) -> usize {
+    var x: f64 = 0.0
+    var i: usize = a
+    var gap: usize = a
+    var after: usize = a
+    while i < b {
+        if ptbidi.br32(z, ptlcd.bo_cp(z), i) == 32 as u32 {
+            gap = i
+            after = i + 1
+        }
+        let st: f64 = bidi_step(z, r, i, b)
+        if !ptbidi.bidi_hidden(z, i) && x + st > room {
+            if gap > a {
+                *to = after
+                return gap
+            }
+            if i == a {
+                var e: usize = a + 1
+                while e < b && ptbidi.bidi_hidden(z, e) {
+                    e = e + 1
+                }
+                *to = e
+                return e
+            }
+            *to = i
+            return i
+        }
+        x = x + st
+        i = i + 1
+    }
+    *to = b
+    return b
+}
+
+// LAY OUT THE LINE a..b-1: L1 for its end, L2 for the order, and
+// afterwards per character its left edge (`bo_x`, relative to the line start)
+// as well as the list of visible glyphs from left to right
+// (`bo_vis`, `bvn`). Return: the width of the line.
+
+#[no_gc]
+fn bidi_layout(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, a: usize, b: usize) -> f64 {
+    (*z).bvn = 0
+    if b <= a {
+        return 0.0
+    }
+    var bp: bidi.BidiPara = ptbidi.bidi_para(z)
+    bidi.bidi_line_levels(&bp, a, b, ptbidi.bq(z, ptlcd.bo_ll(z)))
+    bidi.bidi_reorder(ptbidi.bq(z, ptlcd.bo_ll(z)), b - a, ptbidi.bq(z, ptlcd.bo_ord(z)))
+    var tv: usize = 0
+    var i: usize = a
+    while i < b {
+        if !ptbidi.bidi_hidden(z, i) {
+            tv = tv + 1
+        }
+        i = i + 1
+    }
+    var x: f64 = 0.0
+    var seen: usize = 0
+    var k: usize = 0
+    while k < b - a {
+        let j: usize = a + ptbidi.br32(z, ptlcd.bo_ord(z), k) as usize
+        ptbidi.bwf(z, ptlcd.bo_x(z), j, x)
+        if !ptbidi.bidi_hidden(z, j) {
+            ptbidi.bw32(z, ptlcd.bo_vis(z), (*z).bvn, j as u32)
+            (*z).bvn = (*z).bvn + 1
+            x = x + ptbidi.brf(z, ptlcd.bo_adv(z), j)
+            seen = seen + 1
+            if seen < tv {
+                x = x + (*r).tracking
+            }
+        }
+        k = k + 1
+    }
+    return x
+}
+
+// The line last laid out into the raster.
+
+#[no_gc]
+fn bidi_into_raster(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64,
+    base_y: f64, dx: f64, dy: f64) {
+    let f: *mut ttf.Font = metrics.fontset_font((*z).fm)
+    let sc: f64 = (*r).size / metrics.fm_upem((*z).fm)
+    var k: usize = 0
+    while k < (*z).bvn {
+        let j: usize = ptbidi.br32(z, ptlcd.bo_vis(z), k) as usize
+        var cn: usize = 0
+        if gsub.gsub_x_count(&(*z).gs) > 0 {
+            cn = ptbidi.xg_count(z, j)
+        }
+        var gi: usize = 0
+        while gi <= cn {
+            ptglyph.glyph_into(z, r, f, ptbidi.xg_gid(z, j, gi),
+                sx + dx + ptbidi.brf(z, ptlcd.bo_x(z), j) + ptbidi.xg_dx(z, f, sc, j, gi, cn),
+                base_y + dy, sc)
+            gi = gi + 1
+        }
+        k = k + 1
+    }
+}
+
+#[no_gc]
+fn run_caret_x(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, n: usize,
+    bi: usize) -> f64 {
+    var b: usize = bi
+    if b > n {
+        b = n
+    }
+    let k: usize = ptbidi.bidi_prepare(z, r, p, n)
+    if k == 0 {
+        if b == 0 {
+            return 0.0
+        }
+        return run_width(z, r, p, b)
+    }
+    let tw: f64 = bidi_layout(z, r, 0, k)
+    let ci: usize = ptbidi.bo_char(z, b)
+    if ci == 0 {
+        let x0: f64 = ptbidi.brf(z, ptlcd.bo_x(z), 0)
+        if (ptbidi.br8(z, ptlcd.bo_ll(z), 0) & 1 as u8) != 0 as u8 {
+            return x0 + ptbidi.brf(z, ptlcd.bo_adv(z), 0)
+        }
+        return x0
+    }
+    let j: usize = ci - 1
+    let xj: f64 = ptbidi.brf(z, ptlcd.bo_x(z), j)
+    if (ptbidi.br8(z, ptlcd.bo_ll(z), j) & 1 as u8) != 0 as u8 {
+        return xj
+    }
+    return xj + ptbidi.brf(z, ptlcd.bo_adv(z), j)
+}
+
+// THE BOUNDARY UNDER A POINT x (relative to the left text margin), as an
+// octet position. What is hit is the nearest visible glyph; the left
+// half of a glyph of even level is its start, the left half
+// of a glyph of odd level its END.

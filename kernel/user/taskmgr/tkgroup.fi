@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Collapsible process groups of the task manager list: which row is selected (process or group), fold keys,
+// End task for a whole group and the accessibility description of the list.
+profile app
+
+import fuiapp.hostkey
+import fuiscene
+import msg
+import tmfmt
+import tmview
+import ulib
+import taskmgr.tkbase
+import taskmgr.tkfamily
+import taskmgr.tkhead
+import taskmgr.tkutil
+
+export { forget, select_row, is_group_selected, selected_row, kill_group, describe, fold_key, selected_count, on_group_row }
+
+const NO_GROUP: u64 = 1000000
+const KILL_SIGNAL: u64 = 137
+
+// Leader slot (= family id of tmview) of the selected group row, NO_GROUP while a single process is selected.
+static mut sel_fam: u64 = 1000000
+
+static mut ax_text: [u8; 160] = [0 as u8; 160]
+
+static mut k_ax_group: [u8; 17] = "taskmgr.ax.group\0"
+
+static mut k_ax_open: [u8; 16] = "taskmgr.ax.open\0"
+
+static mut k_ax_closed: [u8; 18] = "taskmgr.ax.closed\0"
+
+static mut m_kill_group: [u8; 23] = "taskmgr: kill group n=\0"
+
+static mut k_ax_list: [u8; 16] = "taskmgr.ax.list\0"
+
+// The selected process or group is gone: nothing is selected any more.
+fn forget() {
+    sel_fam = NO_GROUP
+    tkbase.sel_pid = 0
+}
+
+fn is_group_selected() -> bool {
+    return sel_fam != NO_GROUP
+}
+
+// Row of the selection in the current view (group or process row), or SLOTS when it is not visible.
+fn selected_row() -> u64 {
+    if sel_fam != NO_GROUP {
+        let r: u64 = tmview.row_of_fam(sel_fam)
+        if r != tmview.NONE {
+            return r
+        }
+        return tkbase.SLOTS
+    }
+    return tkbase.SLOTS
+}
+
+fn on_group_row(row: u64) -> bool {
+    return tmview.slot_at(row) == tmview.NONE && tmview.fam_at(row) != tmview.NONE
+}
+
+// Remember what the clicked/navigated row stands for: a process (sel_pid) or a group (leader's pid + sel_fam).
+fn select_row(row: u64) {
+    let sl: u64 = tmview.slot_at(row)
+    if sl != tmview.NONE {
+        sel_fam = NO_GROUP
+        tkbase.sel_pid = tkbase.p_pid[(sl) as usize]
+        return
+    }
+    let f: u64 = tmview.fam_at(row)
+    if f == tmview.NONE {
+        return
+    }
+    sel_fam = f
+    tkbase.sel_pid = tkbase.p_pid[(f) as usize]
+}
+
+fn selected_count() -> u64 {
+    if sel_fam == NO_GROUP {
+        return 1
+    }
+    return tmview.fam_size(sel_fam)
+}
+
+// Right opens, Left closes, Enter toggles; a click (key 0) toggles as well. Returns true when the fold changed.
+fn fold_key(row: u64, key: u64) -> bool {
+    let f: u64 = tmview.fam_at(row)
+    if f == tmview.NONE || tmview.slot_at(row) != tmview.NONE {
+        return false
+    }
+    let folded: bool = tmview.fam_folded(f) != 0
+    if key == hostkey.KEY_RIGHT && !folded {
+        return false
+    }
+    if key == hostkey.KEY_LEFT && folded {
+        return false
+    }
+    tmview.fam_toggle(f)
+    return true
+}
+
+// End task on a group ends every process of the family (the caller asked first).
+fn kill_group(lead: u64) -> u64 {
+    var killed: u64 = 0
+    var i: u64 = 0
+    while i < tkbase.nlive {
+        let t: u64 = tkbase.ord[(i) as usize]
+        if tkfamily.same_family(t, lead) && tkhead.group_of_slot(t) == tkhead.group_of_slot(lead) {
+            let _rc: u64 = ulib.sys(ulib.SYS_KILL, tkbase.p_pid[(t) as usize], KILL_SIGNAL, 0)
+            killed = killed + 1
+        }
+        i = i + 1
+    }
+    tkutil.z_new(tkutil.ptr((&m_kill_group[0]) as u64))
+    tkutil.z_num(killed)
+    tkutil.z_end()
+    return killed
+}
+
+// Accessible name of the list; while a group row is selected: "<list>: <group> (n) <group word> <collapsed|expanded>".
+fn describe() {
+    let d: u64 = (&ax_text[0]) as u64
+    var a: u64 = tmfmt.put_str(d, 0, msg.get(tkutil.ptr((&k_ax_list[0]) as u64)))
+    if sel_fam != NO_GROUP && tmview.row_of_fam(sel_fam) != tmview.NONE {
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_colon[0]) as u64))
+        a = tmfmt.put_str(d, a, tkhead.family_name(sel_fam))
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+        a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_ax_group[0]) as u64)))
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+        if tmview.fam_folded(sel_fam) != 0 {
+            a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_ax_closed[0]) as u64)))
+        } else {
+            a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_ax_open[0]) as u64)))
+        }
+    }
+    __mmio_write8((d + a) as *mut u8, 0 as u8)
+    fuiscene.ax_label(tkbase.K_TAB, d)
+}

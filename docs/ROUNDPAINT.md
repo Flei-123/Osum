@@ -1,6 +1,6 @@
 # Round PAINT — the mixing, the edge, the shadow, and what each costs
 
-Justin asked why Windows 11 looks the way it does and OrientOS does not,
+the Boss asked why Windows 11 looks the way it does and OrientOS does not,
 and whether it is the fault of the language Firn.
 
 It is not Firn. It is also not, as the brief for this round assumed, a

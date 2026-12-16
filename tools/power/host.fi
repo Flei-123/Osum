@@ -6,6 +6,7 @@ import std.io
 import power.policy
 import power.blstore
 import power.lowbatt
+import power.mwait
 import fui.traypower
 
 struct T {
@@ -75,6 +76,9 @@ fn main() -> i32 {
     policy.conf_parse(&k, c("lid_bat=explode\nlid_ac=\nlid_batx=nothing\n"))
     check(&t, policy.lid_action(&k, false) == policy.ACT_SHUTDOWN && policy.lid_action(&k, true) == policy.ACT_SLEEP, "unknown words and keys are ignored (old value stays)")
     check(&t, same(policy.action_name(policy.ACT_HIBERNATE), "hibernate") && same(policy.action_name(policy.ACT_NOTHING), "nothing"), "action names")
+    policy.conf_parse(&k, c("lid_bat=screenoff\nlid_ac=screenoff\n"))
+    check(&t, policy.lid_action(&k, false) == policy.ACT_SCREENOFF && policy.lid_action(&k, true) == policy.ACT_SCREENOFF, "screenoff parses for both sources")
+    check(&t, same(policy.action_name(policy.ACT_SCREENOFF), "screenoff"), "screenoff action name")
     check(&t, policy.lid_edge(policy.LID_OPEN, policy.LID_CLOSED) == policy.LID_CLOSED_EDGE, "open -> closed is the closing edge")
     check(&t, policy.lid_edge(policy.LID_CLOSED, policy.LID_OPEN) == policy.LID_OPENED_EDGE, "closed -> open is the opening edge")
     check(&t, policy.lid_edge(policy.LID_UNKNOWN, policy.LID_CLOSED) == 0 && policy.lid_edge(policy.LID_OPEN, policy.LID_OPEN) == 0, "unknown start and steady lid are no edge")
@@ -157,6 +161,23 @@ fn main() -> i32 {
     check(&t, lowbatt.decide(lowbatt.LEVEL_OK, 8, false, &seen) == lowbatt.EVENT_NONE && seen == lowbatt.LEVEL_OK, "plugging in resets the memory")
     seen = lowbatt.LEVEL_OK
     check(&t, lowbatt.decide(lowbatt.LEVEL_CRITICAL, 4, true, &seen) == lowbatt.EVENT_SHUTDOWN, "cold start at 4 %: straight to shutdown")
+    // ---- MWAIT C-state hint policy from CPUID leaf 5 EDX
+    // Tiger Lake-like EDX: C1/C1E (nibble 1=2), NO C3 (nibble 2=0), C6 (3=1), C7s (4=2), C8 (5=1), C9 (6=1), C10 (7=1).
+    let edx_tgl: u64 = 0x11121020
+    check(&t, mwait.deepest_state(edx_tgl) == 7 && mwait.hint_of_state(7) == 0x60, "mwait TGL: deepest is C10 (0x60)")
+    check(&t, mwait.select_hint(edx_tgl, mwait.PROF_BALANCED, false, true) == 0x40, "mwait TGL balanced short: skips empty nibble 2, picks C8 (0x40)")
+    check(&t, mwait.select_hint(edx_tgl, mwait.PROF_BALANCED, true, true) == 0x60, "mwait TGL balanced long: picks C10 (0x60)")
+    check(&t, mwait.select_hint(edx_tgl, mwait.PROF_SAVE, false, true) == 0x60 && mwait.select_hint(edx_tgl, mwait.PROF_SAVE, true, true) == 0x60, "mwait TGL save: always deepest C10 (0x60)")
+    check(&t, mwait.select_hint(edx_tgl, mwait.PROF_PERF, false, true) == 0 && mwait.select_hint(edx_tgl, mwait.PROF_PERF, true, true) == 0, "mwait TGL performance: stays in C1 (0x00)")
+    check(&t, mwait.select_hint(edx_tgl, mwait.PROF_BALANCED, true, false) == 0 && mwait.select_hint(edx_tgl, mwait.PROF_SAVE, true, false) == 0, "mwait without ARAT: stays in C1 (0x00)")
+    // CPU with C1 + C6 only (empty nibble 2, no C7..C10): must pick C6 (0x20), never bogus 0x10.
+    let edx_c6_gap: u64 = 0x00001020
+    check(&t, mwait.select_hint(edx_c6_gap, mwait.PROF_BALANCED, false, true) == 0x20 && mwait.select_hint(edx_c6_gap, mwait.PROF_SAVE, false, true) == 0x20, "mwait C6 with empty C3 nibble: picks C6 (0x20)")
+    // CPU with C1 + C3 only: picks C3 (0x10).
+    let edx_c3: u64 = 0x00000120
+    check(&t, mwait.select_hint(edx_c3, mwait.PROF_BALANCED, false, true) == 0x10 && mwait.select_hint(edx_c3, mwait.PROF_SAVE, true, true) == 0x10, "mwait C1+C3 only: picks C3 (0x10)")
+    // CPU with C1 only or zero leaf 5 EDX: stays in C1 (0x00).
+    check(&t, mwait.select_hint(0x00000020, mwait.PROF_SAVE, true, true) == 0 && mwait.select_hint(0, mwait.PROF_BALANCED, true, true) == 0, "mwait C1-only / empty EDX: stays in C1 (0x00)")
     io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
     if t.fails != 0 {
         return 1

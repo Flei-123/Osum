@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Action gfxlow: cap the GFX clock at the lowest DPM clock. This is what sysfs
+// power_dpm_force_performance_level=low does at any time with a display running:
+// renoir_force_dpm_limit_value() (renoir_ppt.c:691-716) -> smu_v12_0_set_soft_freq_limited_range()
+// (smu_v12_0.c:212-262): SetHardMinGfxClk(min) then SetSoftMaxGfxClk(min), values in MHz, min from
+// GetMinGfxclkFrequency. Undo: package amdpwr-gfxauto.
+profile kernel
+
+import amdlib.kline
+import amdlib.smucmd
+import amdlib.smuregs
+import amdlib.smuwire
+
+export { run, announce }
+
+// A clock read back within 12.5 % of the limit counts as "followed".
+const FOLLOW_SHIFT: u64 = 3
+
+fn announce(prefix: u64) {
+    var tag: [u8; 2] = "N\0"
+    var text: [u8; 40] = " gfxlow: cap GFXCLK at the lowest clock\0"
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_text((&text[0]) as u64)
+    kline.flush()
+}
+
+fn run() -> u64 {
+    var rc: u64 = smucmd.step(smuregs.M_GET_MIN_GFXCLK, 0)
+    if rc != smuregs.RSP_OK {
+        return rc
+    }
+    let min_mhz: u64 = smucmd.reply()
+    if !smucmd.mhz_plausible(min_mhz) {
+        return smuwire.E_RANGE
+    }
+    rc = smucmd.step(smuregs.M_GET_GFXCLK, 0)
+    if rc != smuregs.RSP_OK {
+        return rc
+    }
+    rc = smucmd.step(smuregs.M_SET_HARD_MIN_GFXCLK, min_mhz)
+    if rc != smuregs.RSP_OK {
+        return rc
+    }
+    rc = smucmd.step(smuregs.M_SET_SOFT_MAX_GFXCLK, min_mhz)
+    if rc != smuregs.RSP_OK {
+        return rc
+    }
+    smucmd.settle()
+    rc = smucmd.step(smuregs.M_GET_GFXCLK, 0)
+    if rc != smuregs.RSP_OK {
+        return rc
+    }
+    if smucmd.reply() > min_mhz +% (min_mhz >> FOLLOW_SHIFT) {
+        return smuwire.E_NOEFFECT
+    }
+    return smuregs.RSP_OK
+}

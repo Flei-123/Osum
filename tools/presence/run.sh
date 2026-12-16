@@ -166,7 +166,7 @@ else
 fi
 
 # =====================================================================
-echo "== 8. Justin's rule: only wlib, no fixed colors =="
+echo "== 8. Tester's rule: only wlib, no fixed colors =="
 # =====================================================================
 # 0 direkte Zeichenaufrufe ausserhalb wlib, 0 feste Farbwerte.
 UI=kernel/user/freunde.fi

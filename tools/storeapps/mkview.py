@@ -20,11 +20,13 @@ def variant(app, art, platforms, level, gate="", build="", device="", at="", not
                notes[0], notes[1], limits[0], limits[1], "")
 
 
-def app(app_id, name_de, name_en, category="tools", kind="", requires=""):
+def app(app_id, name_de, name_en, category="tools", kind="", requires="", runtime="", perms="netz,disk"):
     cells = ["A", app_id, name_de, name_en, category, "Fleitec", "GPL-2.0-only", "Kurz " + name_de,
-             "Short " + name_en, "Lang " + name_de, "Long " + name_en, "netz,disk", "", "a.png,b.png"]
-    if kind or requires:
+             "Short " + name_en, "Lang " + name_de, "Long " + name_en, perms, "", "a.png,b.png"]
+    if kind or requires or runtime:
         cells += [kind, requires]
+        if runtime:
+            cells += [runtime]
     return row(*cells)
 
 
@@ -87,6 +89,25 @@ def tabs_rows():
     return rows
 
 
+def runtime_rows():
+    tested = dict(build="main test", device="QEMU", at="2026-12-15")
+    rows = ["#apps\t2\t9"]
+    rows += [row("C", cid, de, en) for cid, de, en in CATEGORIES]
+    rows += [
+        app("com.fleitec.hallo", "Hallo", "Hallo", runtime="wasm", perms="files,audio.play"),
+        variant("com.fleitec.hallo", "wasm", "osum-wasm", "works", gate="tools/wasm", pkg="opk:hallo", **tested),
+        app("com.fleitec.gruss", "Gruss", "Gruss", "internet", runtime="native", perms=""),
+        variant("com.fleitec.gruss", "opk", "osum-x86_64", "works", gate="tools/test", pkg="opk:gruss", **tested),
+        app("org.test.lfox", "Feuerfuchs", "Firefox", "internet", runtime="linux", perms="net"),
+        variant("org.test.lfox", "system", "osum-linux-x86_64", "partial", gate="tools/linux",
+                notes=("Teilweise nutzbar.", "Partly usable."), limits=(LIMIT_DE, LIMIT_EN), **tested),
+        app("org.test.wine", "Weinprogramm", "Wine App", runtime="wine", perms=""),
+        variant("org.test.wine", "exe", "osum-windows-x86_64", "broken", gate="tools/wine", available=0,
+                notes=("Startet nicht.", "Does not start."), **tested),
+    ]
+    return rows
+
+
 def sign(seed_path, data):
     seed = open(seed_path, "rb").read()
     return Ed25519PrivateKey.from_private_bytes(seed).sign(data)
@@ -119,6 +140,8 @@ def main(argv):
         write(argv[2], argv[3], False, tabs_rows())
     elif argv[1] == "window":
         write(argv[2], argv[3], False, window_rows())
+    elif argv[1] == "runtime":
+        write(argv[2], argv[3], False, runtime_rows())
     else:
         sys.exit(2)
 

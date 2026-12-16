@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/qa/gates.sh -- the MINIMUM set of gates for a change, by level.
 #
-#   gates.sh --changed [--base REF] [--level quick|full|nightly] [--run] [--jobs N] [--keep]
+#   gates.sh --changed [--base REF] [--level quick|full|nightly | --merge] [--run] [--jobs N] [--counter red|all|off] [--keep]
 #   gates.sh --changed --only tokens,softui --run     explicit gates, same runner + classification
 #   gates.sh --list [--level L]       manifest table (tools/qa/gates.tsv)
 #   gates.sh --check                  manifest vs tools/*/run.sh + tools/qa/runners.tsv (new gate without a row = error)
@@ -18,6 +18,10 @@
 # Levels (cumulative): quick = fast/representative gates of the touched areas
 # (aim: minutes), full = + all other gates of the touched areas (before a merge),
 # nightly = ALL gates, ignores the paths (cron on main).
+# --changed defaults to level quick (iteration); --merge = level full (before the merge). --run starts 8 gates in
+# parallel (--jobs); a NEW red gate is re-run on the merge-base (old main) while the other gates still run
+# (--counter red, default); --counter all starts the old-main run together with every gate; off = never.
+# Red on old main too = PREEXISTING, not a new red.
 # --run first runs the English new-code guard (tools/english/count.py --diff BASE, ENG-3): German in an added line stops everything (exit 1).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -27,23 +31,27 @@ GROOT=""   # --root DIR: select/run the gates of ANOTHER worktree (manifest + re
 HEAVY=${GATES_HEAVY:-/root/jarvis/bin/heavy}
 TIMES=${GATES_TIMES:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/osum-gates/times.tsv}
 
-mode=""; BASE=origin/main; LEVEL=full; RUN=0; JOBS=2; KEEP=0; ONLY=""
+mode=""; BASE=origin/main; LEVEL=""; RUN=0; JOBS=8; KEEP=0; ONLY=""; COUNTER=red
 while [[ $# -gt 0 ]]; do
     case $1 in
         --changed|--list|--check|--times) mode=$1 ;;
         --base) BASE=$2; shift ;;
         --level) LEVEL=$2; shift ;;
+        --merge) LEVEL=full ;;
+        --counter) COUNTER=$2; shift ;;
         --run) RUN=1 ;;
         --jobs) JOBS=$2; shift ;;
         --keep) KEEP=1 ;;
         --root) GROOT=$2; shift ;;   # run in this worktree instead of the current one
         --only) ONLY=$2; shift ;;   # comma list of gates: skip the selection
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
     shift
 done
-[[ -n $mode ]] || { sed -n '2,19p' "$0"; exit 2; }
+[[ -n $mode ]] || { sed -n '2,25p' "$0"; exit 2; }
+case $COUNTER in red|all|off) ;; *) echo "--counter takes red, all or off" >&2; exit 2 ;; esac
+if [[ -z $LEVEL ]]; then [[ $mode == --changed ]] && LEVEL=quick || LEVEL=full; fi
 
 case $mode in
 --check) python3 -I $QA/gen-manifest.py --check && python3 -I $QA/coverage.py; exit $? ;;
@@ -77,7 +85,13 @@ rm -f "$CH.eng"
 [[ ${#SEL[@]} -gt 0 ]] || { echo "nothing to run"; exit 0; }
 
 OUT=$(mktemp -d); mkdir -p "$(dirname "$TIMES")"
-trap 'rm -f "$CH"; [[ $KEEP -eq 1 ]] && echo "logs kept in $OUT" || rm -rf "$OUT"' EXIT
+OLD_TREE=$OUT/oldmain
+cleanup() {
+    rm -f "$CH"
+    [[ -e $OLD_TREE ]] && { git worktree remove --force "$OLD_TREE" 2>/dev/null; git worktree prune; }
+    [[ $KEEP -eq 1 ]] && echo "logs kept in $OUT" || rm -rf "$OUT"
+}
+trap cleanup EXIT
 
 RUNNERS=$QA/runners.tsv
 SKIP_RC=125
@@ -109,6 +123,47 @@ missing_input() { # gate: first unmet requirement or empty
     done
 }
 
+gate_minutes() { # gate: heavy time limit in minutes (default 90)
+    awk -F'\t' -v g="$1" 'NR>1 && $1==g {print $2}' "$QA/timelimits.tsv" 2>/dev/null | head -1
+}
+
+ensure_old_tree() { # merge-base worktree, created once even when several jobs ask at the same time
+    (
+        flock 9
+        [[ -e $OLD_TREE ]] || git worktree add -q --detach "$OLD_TREE" "$(git merge-base "$BASE" HEAD)" >/dev/null 2>&1
+    ) 9> "$OUT/oldmain.lock"
+    [[ -e $OLD_TREE ]]
+}
+
+run_command() { # gate tree logfile -> exit code of the gate
+    local cmd minutes
+    # own scratch dir per run: the branch run and the old-main counter run of one gate must not share /tmp/look-run
+    export LOOKTMP; LOOKTMP=$(mktemp -d "$OUT/scratch.XXXXXX")
+    cmd=$(runner_command "$1")
+    cmd=${cmd//@OUT@/$OUT/$1.dir}
+    minutes=$(gate_minutes "$1")
+    if [[ -x $HEAVY ]]; then (cd "$2" && HEAVY_TIMELIMIT=${minutes:-90} "$HEAVY" bash -c "$cmd") > "$3" 2>&1
+    else (cd "$2" && bash -c "$cmd") > "$3" 2>&1; fi
+}
+
+run_counter() { # gate: the same gate on old main; recorded in $OUT/<gate>.old.rc
+    local g=$1 script
+    script=$(redcheck_key "$g")
+    ensure_old_tree || { echo "no old-main worktree" > "$OUT/$g.old.log"; return 0; }
+    if [[ ! -f $OLD_TREE/tools/$script.sh ]]; then
+        echo "gate does not exist on old main (new gate)" > "$OUT/$g.old.log"; return 0
+    fi
+    mkdir -p "$OUT/$g.dir"
+    run_command "$g" "$OLD_TREE" "$OUT/$g.old.log"
+    echo $? > "$OUT/$g.old.rc"
+}
+
+is_new_red() { # gate: 0 when the branch log of the gate is red and not an expected red
+    local g=$1 rc
+    rc=$(cat "$OUT/$g.rc" 2>/dev/null || echo 99)
+    [[ $rc -ne 0 && $rc -ne $SKIP_RC ]] && ! bash $QA/redcheck.sh "$(redcheck_key "$g")" "$OUT/$g.log" "$rc" > /dev/null
+}
+
 run_one() { # gate
     local g=$1 t0 t1 rc cmd miss
     t0=$(date +%s)
@@ -120,19 +175,27 @@ run_one() { # gate
         echo "missing input: $miss" > "$OUT/$g.log"; rc=$SKIP_RC
     else
         mkdir -p "$OUT/$g.dir"
-        cmd=${cmd//@OUT@/$OUT/$g.dir}
-        if [[ -x $HEAVY ]]; then "$HEAVY" bash -c "$cmd" > "$OUT/$g.log" 2>&1; rc=$?
-        else bash -c "$cmd" > "$OUT/$g.log" 2>&1; rc=$?; fi
+        run_command "$g" "$PWD" "$OUT/$g.log"; rc=$?
     fi
     t1=$(date +%s)
     echo "$rc" > "$OUT/$g.rc"
     [[ $rc -eq $SKIP_RC ]] || printf '%s\t%d\t%s\t%s\n' "$g" $((t1 - t0)) "$(date +%F)" "rc=$rc" >> "$TIMES"
+    [[ $COUNTER == red ]] && is_new_red "$g" && run_counter "$g"
+    return 0
 }
 for g in "${SEL[@]}"; do
     while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n 2>/dev/null || break; done
     run_one "$g" &
+    [[ $COUNTER == all ]] && run_counter "$g" &
 done
 wait
+
+red_on_old_main() { # gate: 0 when the counter run on old main was red as well
+    local rc
+    rc=$(cat "$OUT/$1.old.rc" 2>/dev/null) || { [[ -f $OUT/$1.old.log ]] && echo "   counter run skipped: $(head -1 "$OUT/$1.old.log")"; return 1; }
+    if [[ $rc -eq 0 ]]; then echo "   counter run on old main: green -> the red comes from this branch"; return 1; fi
+    echo "   PREEXISTING red: the same gate is red on old main (exit $rc), not caused by this change"
+}
 
 new_total=0; skipped=0
 for g in "${SEL[@]}"; do
@@ -144,7 +207,7 @@ for g in "${SEL[@]}"; do
     status=green
     verdict=$(bash $QA/redcheck.sh "$(redcheck_key "$g")" "$OUT/$g.log" "$rc") || status=red
     printf '%s\n' "$verdict" | sed 's/^/   /'
-    if [[ $status == red ]] && ! python3 -I $QA/lastgreen.py preexisting "$g" "$BASE"; then new_total=$((new_total + 1)); fi
+    if [[ $status == red ]] && ! python3 -I $QA/lastgreen.py preexisting "$g" "$BASE" && ! red_on_old_main "$g"; then new_total=$((new_total + 1)); fi
     [[ -n ${GATES_RESULTS:-} ]] && printf '%s\t%s\n' "$g" "$status" >> "$GATES_RESULTS"
     tail -2 "$OUT/$g.log" | sed 's/^/   | /'
 done

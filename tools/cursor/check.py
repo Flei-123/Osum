@@ -20,6 +20,9 @@ def ppm(path):
     w, h = int(m.group(1)), int(m.group(2))
     return np.frombuffer(d[m.end():], dtype=np.uint8)[:w * h * 3].reshape(h, w, 3).astype(int)
 
+# The pictures only ever show the base shapes; the glyphs added later (crosshair, grab, ...) overlap them
+# (grabbing vs. diagonal arrows) and would make the match ambiguous. They are checked by the form numbers in gate certuscursor.
+BASE_SHAPE_COUNT = 12
 G = 24.0
 def ref(idx, g):
     name, hot, pts = cursor2.FORMEN[idx]
@@ -53,7 +56,7 @@ def ref(idx, g):
 
 def classify(img, hx, hy, g, base=None, slack=3):
     best, bs, scores = -1, -9.0, []
-    for idx in range(len(cursor2.FORMEN)):
+    for idx in range(BASE_SHAPE_COUNT):
         core, rim, ox, oy, near, inside, dist = ref(idx, g)
         sc = -9.0
         if base is not None:
@@ -90,7 +93,7 @@ TARGETS = [("01-desktop", "aussen", 0), ("02-terminal", "mitte", 1), ("03-title"
            ("04-edge-r", "r", 3), ("05-corner-ru", "ru", 5), ("06-edge-b", "u", 4), ("07-corner-lo", "lo", 5)]
 txt = open(log, "rb").read().decode("latin1")
 spots = [(m.group(1), int(m.group(2)), int(m.group(3))) for m in
-         re.finditer(r"fahrekante id=7 (\S+) -> (\d+),(\d+)", txt)]
+         re.finditer(r"fahrekante id=\d+ (\S+) -> (\d+),(\d+)", txt)]
 g = 24 * scale
 seen = {}
 bases = []

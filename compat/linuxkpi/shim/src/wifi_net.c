@@ -21,6 +21,11 @@ static void napi_unqueue(struct napi_struct *napi)
 		list_del_init(&napi->poll_list);
 }
 
+bool napi_is_scheduled(struct napi_struct *napi)
+{
+	return napi_queued(napi);
+}
+
 void netif_napi_add_weight(struct net_device *dev, struct napi_struct *napi,
 			   int (*poll)(struct napi_struct *, int), int weight)
 {
@@ -29,6 +34,7 @@ void netif_napi_add_weight(struct net_device *dev, struct napi_struct *napi,
 	napi->weight = weight;
 	napi->state = 0;
 	INIT_LIST_HEAD(&napi->poll_list);
+	lkpi_softirq_set(lkpi_napi_run);
 }
 
 void netif_napi_add(struct net_device *dev, struct napi_struct *napi, int (*poll)(struct napi_struct *, int))
@@ -99,7 +105,9 @@ void lkpi_napi_run(void)
 {
 	struct list_head batch = LIST_HEAD_INIT(batch);
 	struct napi_struct *napi;
+	int work;
 
+	lkpi_diag.napi_runs++;
 	while (!list_empty(&scheduled)) {
 		napi = list_first_entry(&scheduled, struct napi_struct, poll_list);
 		list_move_tail(&napi->poll_list, &batch);
@@ -109,7 +117,10 @@ void lkpi_napi_run(void)
 		list_del_init(&napi->poll_list);
 		if (!napi->poll || !(napi->state & LKPI_NAPI_SCHEDULED))
 			continue;
-		if (napi->poll(napi, napi->weight) >= napi->weight)
+		work = napi->poll(napi, napi->weight);
+		lkpi_diag.napi_polls++;
+		lkpi_diag.napi_work += work > 0 ? work : 0;
+		if (work >= napi->weight)
 			__napi_schedule(napi);
 	}
 }

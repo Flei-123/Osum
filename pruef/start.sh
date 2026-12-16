@@ -18,7 +18,7 @@ EXTRA=${4:-}
 D=$(pwd)/runs/$NAME
 rm -rf "$D"; mkdir -p "$D"
 
-# Die Kommandozeile des Schreibtisch-Eintrags aus limine.conf, woertlich.
+# Die Kommandozeile des Schreibtisch-Eintrags aus osboot.cfg, woertlich.
 # RUNDE TUERSCHLOSS: `dhcp` ist STANDARDMAESSIG AUS, und das ist eine
 # Messentscheidung, keine Bequemlichkeit.
 #

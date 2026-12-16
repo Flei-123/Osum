@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/filejob.fi -- Non-blocking, chunked file transfer job runner (copy, move, delete, trash).
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import tools
+import fileop
+import trash
+import transfer.jobstate
+import transfer.metrics
+import filejob.runstate
+import filejob.paths
+import filejob.treescan
+import filejob.chunkcopy
+
+export {
+    STEP_NONE, STEP_CHANGED, STEP_FINISHED,
+    init, queue, active_count,
+    begin_job, add_root, commit_job, start_demo_job,
+    step_all, pause_toggle, cancel_job, cancel_all,
+    last_finished_err, last_finished_op, last_finished_cut, last_finished_trash,
+    last_finished_items, clear_finished
+}
+
+const STEP_NONE: u64 = 0
+const STEP_CHANGED: u64 = 1
+const STEP_FINISHED: u64 = 2
+
+static mut g_inited: bool = false
+static mut g_queue: jobstate.Queue = jobstate.Queue {
+    next_id: 0,
+    jobs: [jobstate.Job {
+        id: 0, op: 0, state: 0, err: 0,
+        total_items: 0, done_items: 0, total_bytes: 0, done_bytes: 0,
+        scan_complete: false, pct_milli: 0, details_open: false,
+        start_ms: 0, last_sample_ms: 0, paused_at_ms: 0,
+        sample_items_prev: 0, sample_bytes_prev: 0,
+        hist: [0 as u64; 56], hist_head: 0, hist_len: 0,
+        ema_rate: 0, ema_items_rate: 0, peak_rate: 0, eta_sec: 0,
+        cur_name: [0 as u8; 128], folder_name: [0 as u8; 96],
+    }; 4]
+}
+
+static mut tmp_a: [u8; 512] = [0 as u8; 512]
+static mut tmp_b: [u8; 512] = [0 as u8; 512]
+
+static mut fin_err: u64 = 0
+static mut fin_op: u64 = 0
+static mut fin_cut: bool = false
+static mut fin_trash: bool = false
+static mut fin_items: u64 = 0
+
+fn init() {
+    if g_inited {
+        return
+    }
+    g_inited = true
+    jobstate.queue_init(&g_queue)
+    var i: u64 = 0
+    while i < jobstate.MAX_JOBS {
+        runstate.reset_runner(runstate.at(i))
+        i = i + 1
+    }
+}
+
+fn queue() -> *mut jobstate.Queue {
+    init()
+    return &g_queue
+}
+
+fn active_count() -> u64 {
+    init()
+    return jobstate.queue_active_count(&g_queue)
+}
+
+fn begin_job(op: u64, dst_dir_z: u64, folder_label_z: u64, use_trash: bool, is_cut: bool, now_ms: u64) -> u64 {
+    init()
+    let slot: u64 = jobstate.job_add(&g_queue, op, folder_label_z, now_ms)
+    if slot == jobstate.NO_SLOT {
+        return jobstate.NO_SLOT
+    }
+    let r: *mut runstate.Runner = runstate.at(slot)
+    runstate.close_runner_fds(r, false)
+    runstate.reset_runner(r)
+    (*r).use_trash = use_trash
+    (*r).is_cut = is_cut
+    jobstate.copy_cstr((&(*r).dst_dir[0 as usize]) as u64, runstate.PATH_CAP, dst_dir_z)
+    return slot
+}
+
+fn add_root(slot: u64, path_z: u64) -> bool {
+    if !jobstate.valid_slot(slot) || path_z == 0 {
+        return false
+    }
+    let r: *mut runstate.Runner = runstate.at(slot)
+    if (*r).roots_n >= runstate.MAX_ROOTS {
+        return false
+    }
+    jobstate.copy_cstr(runstate.root_ptr(r, (*r).roots_n), runstate.PATH_CAP, path_z)
+    (*r).roots_n = (*r).roots_n + 1
+    return true
+}
+
+fn commit_job(slot: u64) {
+    if !jobstate.valid_slot(slot) {
+        return
+    }
+    let r: *mut runstate.Runner = runstate.at(slot)
+    (*r).root_idx = 0
+    (*r).phase = runstate.PH_SCAN
+}
+
+fn start_demo_job(op: u64, folder_z: u64, name_z: u64, total_items: u64, done_items: u64,
+    total_bytes: u64, done_bytes: u64, base_rate: u64, eta_sec: u64, paused: bool) -> u64 {
+    init()
+    let slot: u64 = metrics.job_seed_demo(&g_queue, op, folder_z, name_z,
+        total_items, done_items, total_bytes, done_bytes, base_rate, eta_sec, paused)
+    if slot == jobstate.NO_SLOT {
+        return jobstate.NO_SLOT
+    }
+    let r: *mut runstate.Runner = runstate.at(slot)
+    runstate.close_runner_fds(r, false)
+    runstate.reset_runner(r)
+    (*r).phase = runstate.PH_DEMO
+    return slot
+}
+
+fn start_next_root(slot: u64, r: *mut runstate.Runner, op: u64, now_ms: u64) -> u64 {
+    let rp: u64 = runstate.root_ptr(r, (*r).root_idx)
+    let bn: u64 = paths.basename_of(rp)
+    jobstate.job_set_current_name(&g_queue, slot, bn)
+    if op == jobstate.OP_DELETE {
+        (*r).root_idx = (*r).root_idx + 1
+        if (*r).use_trash {
+            let tid: u64 = trash.hinein(rp)
+            if tid == 0 || ulib.bad(tid) {
+                return 0 -% errno.E_IO
+            }
+            (*r).done_roots = (*r).done_roots + 1
+            metrics.job_advance(&g_queue, slot, 1, 0, bn, now_ms)
+            return 0
+        }
+        if !fileop.is_dir(rp) {
+            let sz: u64 = paths.file_size_safe(rp)
+            let rc: u64 = io.unlink(rp)
+            if ulib.bad(rc) {
+                return rc
+            }
+            (*r).done_roots = (*r).done_roots + 1
+            metrics.job_advance(&g_queue, slot, 1, sz, bn, now_ms)
+            return 0
+        }
+        let _p: bool = runstate.push_dir(r, rp, 0)
+        return 0
+    }
+    tools.join((&tmp_b[0 as usize]) as u64, (&(*r).dst_dir[0 as usize]) as u64, bn)
+    let dst: u64 = (&tmp_b[0 as usize]) as u64
+    if op == jobstate.OP_MOVE && !(*r).move_del_phase {
+        let rr: u64 = io.rename(rp, dst)
+        if !ulib.bad(rr) {
+            (*r).root_idx = (*r).root_idx + 1
+            (*r).done_roots = (*r).done_roots + 1
+            metrics.job_advance(&g_queue, slot, 1, paths.file_size_safe(dst), bn, now_ms)
+            return 0
+        }
+        if rr != (0 -% errno.E_XDEV) {
+            return rr
+        }
+        // Cross-device move: copy tree first, then delete source once copy stack drains.
+        (*r).move_del_phase = true
+    } else {
+        (*r).root_idx = (*r).root_idx + 1
+    }
+    if !fileop.is_dir(rp) {
+        return chunkcopy.open_file_copy(r, rp, dst)
+    }
+    let mr: u64 = io.make_dir(dst)
+    if ulib.bad(mr) && mr != (0 -% errno.E_EXIST) {
+        return mr
+    }
+    metrics.job_advance(&g_queue, slot, 1, 0, bn, now_ms)
+    let _p: bool = runstate.push_dir(r, rp, dst)
+    return 0
+}
+
+fn step_run(slot: u64, now_ms: u64) -> u64 {
+    let r: *mut runstate.Runner = runstate.at(slot)
+    let op: u64 = g_queue.jobs[slot as usize].op
+    var items_left: u64 = 12
+    var chunks_left: u64 = 4
+    while items_left > 0 && chunks_left > 0 {
+        if (*r).src_fd != runstate.BAD_FD {
+            let rc: u64 = chunkcopy.step_copy_chunk(&g_queue, slot, r, now_ms)
+            if ulib.bad(rc) {
+                (*r).err = rc
+                return STEP_FINISHED
+            }
+            chunks_left = chunks_left - 1
+        } else if (*r).depth > 0 {
+            var nm: u64 = 0
+            if runstate.next_dirent(r, &nm) {
+                let d: u64 = (*r).depth - 1
+                tools.join((&tmp_a[0 as usize]) as u64, runstate.dsrc_ptr(r, d), nm)
+                let src: u64 = (&tmp_a[0 as usize]) as u64
+                if op == jobstate.OP_DELETE {
+                    if fileop.is_dir(src) {
+                        let _p: bool = runstate.push_dir(r, src, 0)
+                    } else {
+                        let sz: u64 = paths.file_size_safe(src)
+                        let rc: u64 = io.unlink(src)
+                        if ulib.bad(rc) {
+                            (*r).err = rc
+                            return STEP_FINISHED
+                        }
+                        metrics.job_advance(&g_queue, slot, 1, sz, nm, now_ms)
+                    }
+                } else {
+                    tools.join((&tmp_b[0 as usize]) as u64, runstate.ddst_ptr(r, d), nm)
+                    let dst: u64 = (&tmp_b[0 as usize]) as u64
+                    if fileop.is_dir(src) {
+                        let mr: u64 = io.make_dir(dst)
+                        if ulib.bad(mr) && mr != (0 -% errno.E_EXIST) {
+                            (*r).err = mr
+                            return STEP_FINISHED
+                        }
+                        metrics.job_advance(&g_queue, slot, 1, 0, nm, now_ms)
+                        let _p: bool = runstate.push_dir(r, src, dst)
+                    } else {
+                        let rc: u64 = chunkcopy.open_file_copy(r, src, dst)
+                        if ulib.bad(rc) {
+                            (*r).err = rc
+                            return STEP_FINISHED
+                        }
+                    }
+                }
+                items_left = items_left - 1
+            } else {
+                (*r).depth = (*r).depth - 1
+                let d: u64 = (*r).depth
+                io.close((*r).dir_fd[d as usize])
+                (*r).dir_fd[d as usize] = runstate.BAD_FD
+                if op == jobstate.OP_DELETE {
+                    let dir_p: u64 = runstate.dsrc_ptr(r, d)
+                    let rc: u64 = io.remove_dir(dir_p)
+                    if ulib.bad(rc) {
+                        (*r).err = rc
+                        return STEP_FINISHED
+                    }
+                    metrics.job_advance(&g_queue, slot, 1, 0, paths.basename_of(dir_p), now_ms)
+                }
+            }
+        } else if (*r).move_del_phase {
+            (*r).move_del_phase = false
+            let rp: u64 = runstate.root_ptr(r, (*r).root_idx)
+            let _d: u64 = fileop.loesche(rp, 0)
+            (*r).root_idx = (*r).root_idx + 1
+            (*r).done_roots = (*r).done_roots + 1
+        } else if (*r).root_idx < (*r).roots_n {
+            let rc: u64 = start_next_root(slot, r, op, now_ms)
+            if ulib.bad(rc) {
+                (*r).err = rc
+                return STEP_FINISHED
+            }
+            items_left = items_left - 1
+        } else {
+            return STEP_FINISHED
+        }
+    }
+    metrics.job_sample_tick(&g_queue, slot, now_ms)
+    return STEP_CHANGED
+}
+
+fn record_finished(slot: u64, r: *mut runstate.Runner) {
+    fin_err = (*r).err
+    fin_op = g_queue.jobs[slot as usize].op
+    fin_cut = (*r).is_cut
+    fin_trash = (*r).use_trash
+    fin_items = g_queue.jobs[slot as usize].done_items
+    runstate.close_runner_fds(r, true)
+    jobstate.job_finish(&g_queue, slot, (*r).err)
+    (*r).phase = runstate.PH_IDLE
+    // "Done" must mean durable: users unplug sticks right after the dialog closes, and the disk-image
+    // checks of tools/exptransfer read the file system after the guest is powered off.
+    let _sy: u64 = ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+}
+
+fn step_all(now_ms: u64) -> u64 {
+    init()
+    var flags: u64 = STEP_NONE
+    var i: u64 = 0
+    while i < jobstate.MAX_JOBS {
+        let st: u64 = g_queue.jobs[i as usize].state
+        let r: *mut runstate.Runner = runstate.at(i)
+        if st == jobstate.ST_CANCELLING {
+            runstate.close_runner_fds(r, true)
+            jobstate.job_finish(&g_queue, i, 0)
+            (*r).phase = runstate.PH_IDLE
+            flags = flags | STEP_CHANGED | STEP_FINISHED
+        } else if (*r).phase == runstate.PH_SCAN && jobstate.job_is_running(&g_queue, i) {
+            let _c: bool = treescan.step_scan(&g_queue, i)
+            flags = flags | STEP_CHANGED
+        } else if (*r).phase == runstate.PH_RUN && jobstate.job_is_running(&g_queue, i) {
+            let res: u64 = step_run(i, now_ms)
+            if res == STEP_FINISHED {
+                record_finished(i, r)
+                flags = flags | STEP_CHANGED | STEP_FINISHED
+            } else {
+                flags = flags | STEP_CHANGED
+            }
+        }
+        i = i + 1
+    }
+    return flags
+}
+
+fn pause_toggle(slot: u64, now_ms: u64) {
+    init()
+    jobstate.job_toggle_pause(&g_queue, slot, now_ms)
+}
+
+fn cancel_job(slot: u64) {
+    init()
+    jobstate.job_cancel(&g_queue, slot)
+}
+
+fn cancel_all() {
+    init()
+    var i: u64 = 0
+    while i < jobstate.MAX_JOBS {
+        if jobstate.job_is_active(&g_queue, i) {
+            jobstate.job_cancel(&g_queue, i)
+        }
+        i = i + 1
+    }
+}
+
+fn last_finished_err() -> u64 { return fin_err }
+fn last_finished_op() -> u64 { return fin_op }
+fn last_finished_cut() -> bool { return fin_cut }
+fn last_finished_trash() -> bool { return fin_trash }
+fn last_finished_items() -> u64 { return fin_items }
+
+fn clear_finished() {
+    fin_err = 0
+    fin_items = 0
+    fin_cut = false
+    fin_trash = false
+}

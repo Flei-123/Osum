@@ -9,12 +9,34 @@ typedef signed char s8;
 typedef short s16;
 typedef int s32;
 typedef long long s64;
+typedef s8 int8_t;
+typedef s16 int16_t;
+typedef s32 int32_t;
+typedef s64 int64_t;
+typedef unsigned long pgoff_t;
+typedef long off_t;
+typedef unsigned int uint;
+typedef unsigned long ulong;
+typedef unsigned int __poll_t;
+typedef struct { u8 b[16]; } guid_t;
 typedef u8 uint8_t;
 typedef u16 uint16_t;
 typedef u32 uint32_t;
 typedef u64 uint64_t;
 typedef __SIZE_TYPE__ size_t;
+/* uapi/asm-generic/posix_types.h names used by the real DRM uapi headers. */
+typedef long __kernel_long_t;
+typedef unsigned long __kernel_ulong_t;
+typedef __SIZE_TYPE__ __kernel_size_t;
+typedef long __kernel_ssize_t;
 typedef long ssize_t;
+typedef long ptrdiff_t;
+typedef unsigned long pgoff_t;
+typedef long __kernel_off_t;
+typedef long long __kernel_loff_t;
+typedef int __kernel_pid_t;
+/* uapi 64-bit fields keep 8-byte alignment on every ABI. */
+#define __aligned_u64 __u64 __attribute__((aligned(8)))
 typedef __UINTPTR_TYPE__ uintptr_t;
 typedef u64 resource_size_t;
 typedef u64 phys_addr_t;
@@ -54,6 +76,9 @@ typedef struct { s64 counter; } atomic64_t;
 #define __always_unused __attribute__((unused))
 #define __must_check __attribute__((warn_unused_result))
 #define __cold __attribute__((cold))
+#define __malloc __attribute__((__malloc__))
+#define __initconst
+#define __initdata
 #define __rcu
 #define __percpu
 #define __cond_lock(x, c) (c)
@@ -82,7 +107,18 @@ typedef struct { s64 counter; } atomic64_t;
 #define __force
 #define __always_inline inline __attribute__((always_inline))
 #define __printf(a, b) __attribute__((format(printf, a, b)))
+#define barrier() __asm__ __volatile__("" ::: "memory")
 
 #include <linux/stddef.h>
 #include <linux/kconfig.h>
+struct callback_head {
+	struct callback_head *next;
+	void (*func)(struct callback_head *head);
+};
+#define rcu_head callback_head
+typedef unsigned short umode_t;
+struct list_head { struct list_head *next, *prev; };
+struct hlist_node;
+struct hlist_head { struct hlist_node *first; };
+struct hlist_node { struct hlist_node *next, **pprev; };
 #endif

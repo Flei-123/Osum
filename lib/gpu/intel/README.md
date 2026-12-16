@@ -1,0 +1,18 @@
+# lib/gpu/intel
+
+Native Intel GPU library (Gen9 flip/blit/render, Gen11/12 display flip): pure register/command logic with MMIO passed in as
+function pointers, so the same code runs in the kernel and in host oracles.
+
+- Generations: `ids` + `idsgen12` (PCI id to generation), `dispmap` (per-generation transcoder/pipe/plane/cursor registers, selected at probe), `scanout` (plane control sanity), `nativepolicy` (which ids default to native, engine gating).
+- Display: `regs`, `mode`, `timing`, `edid`, `aux`, `modeset`, `modelist`, `outputs`, `flip`, `dbuf`, `vblank`, `flipdone`, `pace`, `hwcursor` (64x64 ARGB32 hardware cursor plane), `curddb` (Gen11+ cursor DDB range carved from plane 1 plus level 0 watermark, port of the i915 rules; pure planner), `fallback` (dead-MMIO and timeout fallback policy).
+- Memory: `ggtt`, `ppgtt`, `ppat`, `backbuf`, `flushpol`.
+- Engines: `engclass` (BCS/RCS registry, `bcs12` = Tiger Lake), `engregs`, `fwake`, `micmd`, `ring`, `lrc` (Gen9 and Gen12 context images, descriptors), `elsp` (ELSP for Gen9, submit queue + status page for Gen11+), `ereset`, `engine`, `submit`, `ppgtt4` (PML4/PDP top levels for the Gen12 64-bit space, `docs/INTEL-GPU.md` section 19).
+- Blitter: `blt`, `blit` (incl. `hang_probe`), `blitpool`, `blitprobe`, `enginehealth` (strike policy: when a draw engine is switched off). Render: `rcspool`, `rcsparse`, `rcsbatch`, `rcsrun`.
+
+Callers: `kernel/drv/gpu/intel/*` (boot words `intelgpu*`).
+Tests: `tools/intelgpu/run.sh` (oracles + mutants), `tools/intelgpukernel/run.sh` (kernel boots).
+Plan for Mesa iris/crocus: `docs/gpu/MESA-INTEL.md`.
+
+- `rc6.fi`: Gen11/Gen12 GT RC6 enable sequence (Linux `gen11_enable_rc6`) plus the register/value allow-list used by
+  `kernel/drv/gpu/intel/mmio.fi`. Oracle: `tools/intelgpu/rc6.fi`.
+- `engidle.fi`: engine register blocks per generation (video blocks moved from 0x12000/0x1A000 to 0x1C0000/0x1C8000 on Gen11+) and the `RING_MI_MODE` idle-bit decoding behind the sampled engine counters. Oracle: `tools/intelgpu/engidle.fi`.

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Bundle mode: a WASM app installed as /apps/<name>.osp is started through its `start` entry
+// (a symlink to /bin/wasmhost), so the kernel labels the process `app:<name>` and applies the
+// bundle's INFO rights (sandbox=files, net=, perm=) before a single guest instruction runs.
+//
+// Bundle layout:  INFO (the manifest)  app.wasm  aot/ (install-time machine code, read-only at run time)
+// WHY aot/ INSIDE THE BUNDLE: a sandboxed app may read /apps/ but not /var/cache, and may only write
+// /data/<name>; the cache is therefore filled at install time by the unconfined installer.
+
+import std.rt
+import wh_cli
+
+export { BundlePaths, paths_new, paths_free, dir_from_start, fill_paths }
+
+const OSP_LEN: usize = 4   // ".osp"
+const START_LEN: usize = 6 // "/start"
+const MAX_NAME_LEN: usize = 40
+
+struct BundlePaths {
+    wasm: rt.Buf,
+    manifest: rt.Buf,
+    cache: rt.Buf,
+    data: rt.Buf,
+    app_id: rt.Buf,
+}
+
+fn paths_new() -> BundlePaths {
+    return BundlePaths {
+        wasm: rt.buf_new(), manifest: rt.buf_new(), cache: rt.buf_new(),
+        data: rt.buf_new(), app_id: rt.buf_new(),
+    }
+}
+
+fn paths_free(p: *mut BundlePaths) {
+    rt.buf_free(&(*p).wasm)
+    rt.buf_free(&(*p).manifest)
+    rt.buf_free(&(*p).cache)
+    rt.buf_free(&(*p).data)
+    rt.buf_free(&(*p).app_id)
+}
+
+fn ends_with(p: u64, n: usize, suffix: str) -> bool {
+    if n < suffix.n { return false }
+    var i: usize = 0
+    while i < suffix.n {
+        if *((p + (n - suffix.n + i) as u64) as *mut u8) != *((suffix.p as u64 + i as u64) as *mut u8) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// argv[0] of a bundle start is "<dir>.osp/start"; anything else is a plain `wasmhost app.wasm` call.
+fn dir_from_start(argv0: u64, dir: *mut rt.Buf) -> bool {
+    let n: usize = rt.c_length(argv0)
+    if !ends_with(argv0, n, "/start") { return false }
+    let dir_n: usize = n - START_LEN
+    if !ends_with(argv0, dir_n, ".osp") { return false }
+    rt.buf_clear(dir)
+    rt.buf_push_bytes(dir, argv0, dir_n)
+    rt.buf_push(dir, 0 as u8)
+    return true
+}
+
+// The id is the folder name without ".osp"; it becomes a path component under /data, so only
+// [a-z0-9_-] is accepted (no dots, so no "..", no slashes).
+fn id_char_ok(c: u8) -> bool {
+    return (c >= 97 as u8 && c <= 122 as u8) || (c >= 48 as u8 && c <= 57 as u8) || c == 45 as u8 || c == 95 as u8
+}
+
+fn extract_id(dir: u64, dir_n: usize, id: *mut rt.Buf) -> bool {
+    var start: usize = dir_n - OSP_LEN
+    while start > 0 && *((dir + (start - 1) as u64) as *mut u8) != 47 as u8 { start = start - 1 }
+    let id_n: usize = dir_n - OSP_LEN - start
+    if id_n == 0 || id_n > MAX_NAME_LEN { return false }
+    var i: usize = 0
+    while i < id_n {
+        if !id_char_ok(*((dir + (start + i) as u64) as *mut u8)) { return false }
+        i = i + 1
+    }
+    rt.buf_push_bytes(id, dir + start as u64, id_n)
+    return true
+}
+
+fn push_path(out: *mut rt.Buf, dir: u64, dir_n: usize, tail: str) {
+    rt.buf_push_bytes(out, dir, dir_n)
+    rt.buf_push_bytes(out, tail.p as u64, tail.n)
+    rt.buf_push(out, 0 as u8)
+}
+
+// `dir` is NUL-terminated; false = not a valid bundle folder name.
+fn fill_paths(dir: u64, out: *mut BundlePaths) -> bool {
+    let dir_n: usize = rt.c_length(dir)
+    if !ends_with(dir, dir_n, ".osp") || !extract_id(dir, dir_n, &(*out).app_id) {
+        wh_cli.log_str("wasmhost: bad bundle folder name\n")
+        return false
+    }
+    push_path(&(*out).wasm, dir, dir_n, "/app.wasm")
+    push_path(&(*out).manifest, dir, dir_n, "/INFO")
+    push_path(&(*out).cache, dir, dir_n, "/aot")
+    rt.buf_push_bytes(&(*out).data, "/data/".p as u64, 6)
+    rt.buf_push_bytes(&(*out).data, rt.buf_ptr(&(*out).app_id), rt.buf_len(&(*out).app_id))
+    rt.buf_push(&(*out).data, 0 as u8)
+    rt.buf_push(&(*out).app_id, 0 as u8)
+    return true
+}

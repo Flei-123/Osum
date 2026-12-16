@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.cpu
+import sched.cpures
+import lib.kstate.ksio
+import lib.kstate.ksmem
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.kstate
+import sched.taskconst
+import sched.taskslot
+import sched.sched.schedbase
+
+fn vector(state: u64, i: u64) -> u64 {
+    return __mmio_read64((kstate.get(state, ksmem.VECTORS) + i * 8) as *mut u64)
+}
+
+fn kill_requested(state: u64, i: u64) -> bool {
+    return (taskslot.tget(state, i, taskconst.T_KILLCODE) & taskconst.KILL_SET) != 0
+}
+
+fn groups_slot(state: u64, i: u64, k: u64) -> u64 {
+    return state + kssec.MU_OFF + kssec.MU_GRP
+        + (i * kssec.MU_GRPMAX + k) * 8
+}
+
+fn groups_count(state: u64, i: u64) -> u64 {
+    let n: u64 = taskslot.tget(state, i, taskconst.T_NGROUPS)
+    if n > taskconst.GROUPS_MAX {
+        return taskconst.GROUPS_MAX
+    }
+    return n
+}
+
+fn groups_at(state: u64, i: u64, k: u64) -> u64 {
+    if k >= taskconst.GROUPS_MAX {
+        return 0
+    }
+    return __mmio_read64(groups_slot(state, i, k) as *mut u64)
+}
+
+fn groups_has(state: u64, i: u64, gid: u64) -> bool {
+    let n: u64 = groups_count(state, i)
+    var k: u64 = 0
+    while k < n {
+        if groups_at(state, i, k) == gid {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn groups_clear(state: u64, i: u64) {
+    taskslot.tset(state, i, taskconst.T_NGROUPS, 0)
+    var k: u64 = 0
+    while k < taskconst.GROUPS_MAX {
+        __mmio_write64(groups_slot(state, i, k) as *mut u64, 0)
+        k = k + 1
+    }
+}
+
+fn groups_set(state: u64, i: u64, src: u64, n: u64) -> bool {
+    if n > taskconst.GROUPS_MAX {
+        return false
+    }
+    groups_clear(state, i)
+    var k: u64 = 0
+    while k < n {
+        __mmio_write64(groups_slot(state, i, k) as *mut u64,
+            __mmio_read64((src + k * 8) as *mut u64))
+        k = k + 1
+    }
+    taskslot.tset(state, i, taskconst.T_NGROUPS, n)
+    return true
+}
+
+fn groups_inherit(state: u64, kind: u64, parent_kind: u64) {
+    let n: u64 = groups_count(state, parent_kind)
+    var k: u64 = 0
+    while k < taskconst.GROUPS_MAX {
+        var v: u64 = 0
+        if k < n {
+            v = groups_at(state, parent_kind, k)
+        }
+        __mmio_write64(groups_slot(state, kind, k) as *mut u64, v)
+        k = k + 1
+    }
+    taskslot.tset(state, kind, taskconst.T_NGROUPS, n)
+}
+
+fn root_identity(state: u64, slot: u64) {
+    taskslot.tset(state, slot, taskconst.T_UID, 0)
+    taskslot.tset(state, slot, taskconst.T_EUID, 0)
+    taskslot.tset(state, slot, taskconst.T_SUID, 0)
+    taskslot.tset(state, slot, taskconst.T_GID, 0)
+    taskslot.tset(state, slot, taskconst.T_EGID, 0)
+    taskslot.tset(state, slot, taskconst.T_SGID, 0)
+    groups_clear(state, slot)
+}
+
+fn session_identity(state: u64, slot: u64) {
+    let uid: u64 = kstate.get(state, ksio.K11_OFF + ksplat.SP_UID)
+    if uid == 0 {
+        return
+    }
+    var donor: u64 = ksproc.MAX_TASKS
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if i != slot && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
+            && taskslot.tget(state, i, taskconst.T_UID) == uid
+            && taskslot.tget(state, i, taskconst.T_EUID) == uid
+            && taskslot.tget(state, i, taskconst.T_SUID) == uid {
+            donor = i
+            i = n
+        } else {
+            i = i + 1
+        }
+    }
+    taskslot.tset(state, slot, taskconst.T_UID, uid)
+    taskslot.tset(state, slot, taskconst.T_EUID, uid)
+    taskslot.tset(state, slot, taskconst.T_SUID, uid)
+    if donor < ksproc.MAX_TASKS {
+        taskslot.tset(state, slot, taskconst.T_GID, taskslot.tget(state, donor, taskconst.T_GID))
+        taskslot.tset(state, slot, taskconst.T_EGID, taskslot.tget(state, donor, taskconst.T_EGID))
+        taskslot.tset(state, slot, taskconst.T_SGID, taskslot.tget(state, donor, taskconst.T_SGID))
+        taskslot.tset(state, slot, taskconst.T_UMASK, taskslot.tget(state, donor, taskconst.T_UMASK))
+        groups_inherit(state, slot, donor)
+    } else {
+        taskslot.tset(state, slot, taskconst.T_GID, uid)
+        taskslot.tset(state, slot, taskconst.T_EGID, uid)
+        taskslot.tset(state, slot, taskconst.T_SGID, uid)
+        taskslot.tset(state, slot, taskconst.T_UMASK, 18)
+        groups_clear(state, slot)
+    }
+}
+
+#[inline]
+
+fn current(state: u64) -> u64 {
+    return *((state + ksproc.CPU_OFF + cpu.here(state) * ksproc.CPU_BYTES + cpu.C_CUR) as *mut u64)
+}
+
+fn tc_set(state: u64, i: u64, field: u64, v: u64) {
+    __mmio_write64((state + ksproc.TCPU_OFF + i * ksproc.TCPU_BYTES + field)
+        as *mut u64, v)
+}
+
+fn tc_get(state: u64, i: u64, field: u64) -> u64 {
+    return __mmio_read64((state + ksproc.TCPU_OFF + i * ksproc.TCPU_BYTES
+            +field) as *mut u64)
+}
+
+fn cpu_of(state: u64, i: u64) -> u64 {
+    return tc_get(state, i, schedbase.TC_CPU)
+}
+
+fn cpu_mask(state: u64, i: u64) -> u64 {
+    return tc_get(state, i, schedbase.TC_MASK)
+}
+
+fn set_affinity(state: u64, i: u64, c: u64) {
+    if cpures.reserved(c) {
+        tc_set(state, i, schedbase.TC_AFF, taskconst.ANY_CPU)
+        return
+    }
+    tc_set(state, i, schedbase.TC_AFF, c)
+}
+
+fn affinity(state: u64, i: u64) -> u64 {
+    return tc_get(state, i, schedbase.TC_AFF)
+}
+
+fn may_run(state: u64, i: u64, me: u64) -> bool {
+    if cpures.reserved(me) {
+        return false
+    }
+    let a: u64 = tc_get(state, i, schedbase.TC_AFF)
+    return a == taskconst.ANY_CPU || a == me
+}
+
+fn ring3_allowed(state: u64, i: u64, me: u64) -> bool {
+    if taskslot.tget(state, i, taskconst.T_KIND) != taskconst.K_USER {
+        return true
+    }
+    if r3blind != 0 {
+        return true
+    }
+    if schedbase.ring3_all == 0 {
+        return me == 0
+    }
+    return me == 0 || gs_ready(state, me)
+}
+
+static mut gs_lie: u64 = 0
+
+static mut r3blind: u64 = 0
+
+fn gs_lie_set(v: u64) {
+    gs_lie = v
+}
+
+fn gs_lie_get() -> u64 {
+    return gs_lie
+}
+
+fn r3blind_set(v: u64) {
+    r3blind = v
+}
+
+fn r3blind_an() -> u64 {
+    return r3blind
+}
+
+fn ring3_all_set(v: u64) {
+    schedbase.ring3_all = v
+}
+
+fn ring3_all_get() -> u64 {
+    return schedbase.ring3_all
+}
+
+static mut gs_good: [u64; 8] = [0 as u64; 8]
+
+fn gs_report(state: u64, me: u64, is_good: bool) {
+    if me >= 8 {
+        return
+    }
+    if is_good {
+        gs_good[me as usize] = 1
+    } else {
+        gs_good[me as usize] = 2
+    }
+}
+
+fn kstack_here(state: u64) -> u64 {
+    return cpu.get(state, cpu.here(state), cpu.C_KSTACK)
+}
+
+fn hier(state: u64) -> u64 {
+    return cpu.here(state)
+}
+
+fn gs_expected(state: u64) -> u64 {
+    return cpu.record(state, cpu.here(state))
+}
+
+fn gs_check(state: u64, baseline: u64) -> bool {
+    let me: u64 = cpu.here(state)
+    let is_good: bool = baseline == cpu.record(state, me)
+    gs_report(state, me, is_good)
+    return is_good
+}
+
+fn gs_ready(state: u64, me: u64) -> bool {
+    if me >= 8 {
+        return false
+    }
+    return gs_good[me as usize] == 1
+}
+
+fn gs_error(state: u64) -> u64 {
+    var i: u64 = 0
+    var c: u64 = 0
+    while i < 8 {
+        if gs_good[i as usize] == 2 {
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return c
+}
+
+fn ring3_cores(state: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 1
+    var mask_union: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER {
+            mask_union = mask_union | tc_get(state, i, schedbase.TC_MASK)
+        }
+        i = i + 1
+    }
+    var c: u64 = 0
+    var b: u64 = 0
+    while b < 8 {
+        if ((mask_union >> b) & 1) != 0 {
+            c = c + 1
+        }
+        b = b + 1
+    }
+    return c
+}
+
+fn core_count(state: u64) -> u64 {
+    return cpu.count(state)
+}
+
+fn syscalls_of(state: u64, k: u64) -> u64 {
+    if k >= ksproc.MAX_CPUS {
+        return 0
+    }
+    return cpu.get(state, k, cpu.C_SYSCALLS)
+}
+
+fn syscalls_sum(state: u64) -> u64 {
+    var k: u64 = 0
+    var n: u64 = 0
+    while k < cpu.count(state) {
+        n = n + cpu.get(state, k, cpu.C_SYSCALLS)
+        k = k + 1
+    }
+    return n
+}
+
+fn ring3_procs(state: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 1
+    var c: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER
+        && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE {
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return c
+}
+
+fn bits_in(v: u64) -> u64 {
+    var b: u64 = 0
+    var c: u64 = 0
+    while b < 64 {
+        if ((v >> b) & 1) != 0 {
+            c = c + 1
+        }
+        b = b + 1
+    }
+    return c
+}
+
+fn ring3_foreign(state: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 1
+    var c: u64 = 0
+    while i < n {
+        let on_cpu: u64 = tc_get(state, i, schedbase.TC_CPU)
+        if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER && on_cpu != 0
+        && on_cpu < ksproc.MAX_CPUS {
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return c
+}

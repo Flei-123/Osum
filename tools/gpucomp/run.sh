@@ -30,6 +30,7 @@ run_case() {
     DISPLAY=$XD timeout 150 $QEMU_X86 -kernel "$K" -m 256 \
         -append "gfx disp nocursor fbtest fbhold $words nokbd nosched noproc nofs" \
         -serial "file:$out" -display "$display" -no-reboot \
+        -trace enable=virtio_gpu_cmd_set_scanout -trace enable=virtio_gpu_cmd_res_flush -D "$T/$tag.trace" \
         -vga std -device "$device" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$T/$tag.qemu" 2>&1 &
     local pid=$!
@@ -76,6 +77,25 @@ echo "   alpha layer (ramp 0..254 over 120000 pixels): bad=${AB:-?} max channel 
 [ "${AB:-x}" = "0" ] && [ "${AM:-9}" -le 2 ] && ok "a layer with per-pixel alpha drawn with the alpha blend state equals the CPU blend within 2 per channel" || bad "alpha blend differs (bad=${AB:-none} max=${AM:-none})"
 [ "${AO:-0}" -ge 50000 ] 2>/dev/null && ok "control: the same layer drawn with the copy state leaves ${AO} pixels wrong" || bad "control: alpha flag not needed? (${AO:-none})"
 
+CB=$(field gl "clip bad="); CP=$(field gl "clip px="); CF=$(field gl "clip full px="); CC=$(field gl "clip synced cyc="); CFC=$(field gl "clip full synced cyc="); CFR=$(field gl "clip frames="); CFB=$(field gl "clip fallback=")
+echo "   damage-limited compose: bad=${CB:-?} pixels box=${CP:-?} full=${CF:-?} synced cycles box=${CC:-?} full=${CFC:-?} box frames=${CFR:-?} fallbacks=${CFB:-?}"
+[ "${CB:-x}" = "0" ] && ok "composing only the two repainted rectangles equals the CPU reference of the whole frame exactly" || bad "box compose differs (bad=${CB:-none})"
+[ "${CP:-0}" -gt 0 ] && [ $(( ${CP:-0} * 20 )) -lt "${CF:-0}" ] && ok "only ${CP} pixels were composed instead of ${CF} (below 1/20)" || bad "composed pixels not below 1/20 (${CP:-?} of ${CF:-?})"
+[ "${CC:-0}" -gt 0 ] && [ "${CC:-0}" -lt "${CFC:-0}" ] && ok "the two box frames finished on the host in ${CC} cycles, the full frame in ${CFC}" || bad "box frames not faster (${CC:-?} vs ${CFC:-?})"
+[ "${CFR:-0}" = "2" ] && ok "two box frames composed without a clear (an opaque layer covers each box)" || bad "box frames=${CFR:-?}"
+[ "${CFB:-x}" = "1" ] && ok "a box that no opaque layer covers falls back to the full composition (1 fallback)" || bad "fallbacks=${CFB:-?}"
+
+PO=$(field gl "present ok="); PB=$(field gl "present bad="); PC=$(field gl "present cyc="); PS=$(field gl "present sync cyc="); PN=$(field gl "present flushes=")
+echo "   present through the scan-out: accepted=${PO:-?} bad=${PB:-?} cycles per box frame presented=${PC:-?} synced by readback=${PS:-?} flushes=${PN:-?}"
+[ "${PO:-x}" = "1" ] && ok "SET_SCANOUT of the 3D target and RESOURCE_FLUSH are accepted by the host" || bad "present refused (ok=${PO:-none})"
+[ "${PB:-x}" = "0" ] && ok "after presenting, the target still equals the CPU reference exactly" || bad "target differs after present (bad=${PB:-none})"
+[ "${PC:-0}" -gt 0 ] && [ "${PS:-0}" -gt 0 ] && [ "${PN:-0}" -ge 9 ] && ok "a box frame presented through the scan-out takes ${PC} cycles, the same frame completed by readback sync ${PS}" || bad "present timing missing (${PC:-?} / ${PS:-?} / flushes ${PN:-?})"
+
+SC=$(grep -a -c "virtio_gpu_cmd_set_scanout id 0, res 0x50, w 800, h 600" "$T/gl.trace" 2>/dev/null); FL=$(grep -a -c "virtio_gpu_cmd_res_flush res 0x50, w 800, h 600" "$T/gl.trace" 2>/dev/null)
+echo "   host trace: scan-out binds of the target=${SC:-?} flushes of the target=${FL:-?}"
+[ "${SC:-0}" -ge 1 ] && ok "host trace: SET_SCANOUT bound resource 0x50 (the 3D target, 800x600) to scan-out 0" || bad "host never bound the target as scan-out (binds=${SC:-?})"
+[ "${FL:-x}" = "${PN:-y}" ] && ok "host trace: ${FL} RESOURCE_FLUSH of the target equal the ${PN} presents counted by the guest" || bad "host flushes ${FL:-?} differ from guest presents ${PN:-?}"
+
 echo "== control wmdgpunoup: layer 2 never uploaded -> the equality check must FAIL"
 run_case noup "wmdgpu wmdgpuprobe wmdgpunoup" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
 NF=$(field noup "first bad="); NL=$(field noup "last bad=")
@@ -94,6 +114,27 @@ SF=$(field shift "first bad="); SL=$(field shift "last bad=")
 echo "   first bad=${SF:-?} last bad=${SL:-?}"
 [ "${SF:-0}" -ge 100000 ] 2>/dev/null && [ "${SL:-0}" -ge 100000 ] 2>/dev/null && ok "control: a one pixel shift leaves ${SF} / ${SL} pixels wrong (the check is pixel exact)" || bad "control: shift not detected (${SF:-none} / ${SL:-none})"
 
+echo "== control wmdgpuclipbad: the damage box is two pixels too small -> the equality check must FAIL"
+run_case clipbad "wmdgpu wmdgpuprobe wmdgpuclipbad" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+XB=$(field clipbad "clip bad=")
+echo "   clip bad=${XB:-?}"
+[ "${XB:-0}" -ge 100 ] 2>/dev/null && ok "control: a box two pixels short leaves ${XB} stale pixels" || bad "control: clipbad not detected (${XB:-none})"
+
+echo "== control wmdgpupresentbad: the scan-out names a wrong resource id -> the host trace must show it"
+run_case presbad "wmdgpu wmdgpuprobe wmdgpupresentbad" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+XO=$(field presbad "present ok="); XF=$(field presbad "clip bad=")
+echo "   present ok=${XO:-?} clip bad=${XF:-?}"
+BS=$(grep -a -c "virtio_gpu_cmd_set_scanout id 0, res 0x7777" "$T/presbad.trace" 2>/dev/null); B50=$(grep -a -c "virtio_gpu_cmd_set_scanout id 0, res 0x50," "$T/presbad.trace" 2>/dev/null)
+echo "   host trace: scan-out binds of 0x7777=${BS:-?} of the target=${B50:-?} (QEMU 7.2 answers OK for an unknown id)"
+[ "${BS:-0}" -ge 1 ] && [ "${B50:-1}" = "0" ] && ok "control: the host trace shows a scan-out of resource 0x7777 and never of the target, so the wrong binding is caught" || bad "control: wrong binding not visible at the host (0x7777=${BS:-?} target=${B50:-?})"
+
+echo "== control wmdgpunoclip: every box becomes a full composition (the behaviour before r936)"
+run_case noclip "wmdgpu wmdgpuprobe wmdgpunoclip" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+NB=$(field noclip "clip bad="); NP=$(field noclip "clip px="); NF2=$(field noclip "clip full px="); NR=$(field noclip "clip frames=")
+echo "   clip bad=${NB:-?} px=${NP:-?} full px=${NF2:-?} box frames=${NR:-?}"
+[ "${NB:-x}" = "0" ] && [ "${NR:-x}" = "0" ] && ok "control: without clipping the picture is exact but no box frame is composed" || bad "control: noclip bad=${NB:-?} box frames=${NR:-?}"
+[ "${NP:-0}" -ge "${NF2:-1}" ] 2>/dev/null && [ "${NF2:-0}" -gt 0 ] && ok "control: without clipping ${NP} pixels are composed (a full frame is ${NF2})" || bad "control: noclip composes only ${NP:-?} pixels"
+
 echo "== control 2D-only device: no virgl offered"
 run_case flat "wmdgpu wmdgpuprobe" "virtio-gpu-pci" "none" "$STOP"
 has flat "no gl" && ok "control: virtio-gpu-pci without GL: the service reports it and does nothing" || bad "control: 2D device not reported"
@@ -106,4 +147,4 @@ if ! grep -aq "^vgpu: bdf" "$T/off.txt"; then bad "control: virtio-gpu did not c
 elif grep -aq "^vgpu3d: wm" "$T/off.txt"; then bad "control: wm lines without the word"
 else ok "control: word absent -> no vgpu3d wm output"; fi
 
-summary_emit "$pass" "$fail" 20
+summary_emit "$pass" "$fail" 34

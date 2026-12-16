@@ -2,8 +2,10 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksproc
 import lib.cmdword
 import diag.syshook
+import diag.hang
 import sched.sched
 import serial
 
@@ -11,17 +13,22 @@ export { parse, check, stalls, spin_due, RING }
 
 const RING: u64 = 32
 const LIMIT_TICKS: u64 = 100
+const HANG_TICKS: u64 = 1000
 const SHOW: u64 = 24
 
 static mut last_inputs: u64 = 0
 static mut last_rounds: u64 = 0
 static mut last_frames: u64 = 0
 static mut pending_since: u64 = 0
+static mut last_round_at: u64 = 0
 static mut fired: u64 = 0
+static mut reported: u64 = 0
 static mut n_stalls: u64 = 0
 static mut spin_ticks: u64 = 0
 static mut spin_base: u64 = 0
 static mut seen_loop: u64 = 0
+static mut spin_at: u64 = 0
+static mut first_round_at: u64 = 0
 
 static mut t_hdr: [u8; 36] = "stall: input without desktop round \0"
 static mut t_rounds: [u8; 9] = " rounds=\0"
@@ -32,6 +39,7 @@ static mut t_t: [u8; 4] = " t=\0"
 static mut t_sys: [u8; 16] = "stall: syscalls\0"
 static mut t_sep: [u8; 2] = ":\0"
 static mut w_spin: [u8; 11] = "stallspin=\0"
+static mut w_spin_at: [u8; 13] = "stallspinat=\0"
 
 fn stalls() -> u64 {
     return n_stalls
@@ -52,18 +60,30 @@ fn parse(cmd: u64) {
     if at != 0 {
         spin_ticks = number_after(at, 10)
     }
+    let at2: u64 = cmdword.find(cmd, (&w_spin_at[0]) as u64, 12)
+    if at2 != 0 {
+        spin_at = number_after(at2, 12)
+    }
 }
 
 fn spin_due(state: u64, inputs: u64) -> u64 {
     if spin_ticks == 0 {
         return 0
     }
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if seen_loop == 0 {
         spin_base = inputs
+        first_round_at = now
         seen_loop = 1
         return 0
     }
-    if inputs == spin_base {
+    // stallspinat=<ticks> starts the spin that long after the first desktop round and ignores input (early PS/2
+    // packets would trigger it at boot): the gate can then prove a frozen loop is reported even when no input
+    // arrives (polled touchpad/USB stop with the loop).
+    if spin_at != 0 && now - first_round_at < spin_at {
+        return 0
+    }
+    if spin_at == 0 && inputs == spin_base {
         return 0
     }
     let v: u64 = spin_ticks
@@ -104,13 +124,15 @@ fn check(state: u64, inputs: u64, rounds: u64, frames: u64) -> bool {
     if rounds == 0 {
         return false
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if rounds != last_rounds {
         last_rounds = rounds
         last_frames = frames
         last_inputs = inputs
+        last_round_at = now
         pending_since = 0
         fired = 0
+        reported = 0
         return false
     }
     if inputs != last_inputs {
@@ -118,6 +140,14 @@ fn check(state: u64, inputs: u64, rounds: u64, frames: u64) -> bool {
         if pending_since == 0 {
             pending_since = now
         }
+    }
+    // Touchpad (intelthc) and USB input are polled inside the desktop loop itself, so a stuck loop also stops
+    // the input counters; a loop without a round for HANG_TICKS is a freeze even when no input was counted.
+    let input_stuck: bool = pending_since != 0 && now - pending_since > HANG_TICKS
+    let loop_stuck: bool = last_round_at != 0 && now - last_round_at > HANG_TICKS
+    if reported == 0 && (input_stuck || loop_stuck) {
+        reported = 1
+        hang.ui_stall(state)
     }
     if pending_since == 0 || fired != 0 || now - pending_since <= LIMIT_TICKS {
         return false

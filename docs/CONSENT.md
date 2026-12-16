@@ -41,3 +41,8 @@ Difference: elevate was a normal window of a root helper (can be covered, is cli
 | firefox, xfx | no (removed) | Firefox itself runs as the session uid; only the setup (display server socket dir, profile directory, setuid of the children) is privileged |
 
 Firefox start without a dialog: `/bin/xfx start` as the session user sends `call xfx.start` over the action bus (`etc/actions.d/xfx.actions`, level write, `noask`) to `/bin/xfxd` (root, started with the session services next to `stored`). The service accepts only the uid of the signed-in person (or root), forks a worker that runs the same `xfxrun.start` as before and writes its messages to `/run/xfx.last`; the client polls `xfx.result` and prints the file. `xfx install` stays root-only (the store daemon does it). Gate: `tools/xfxnoroot/run.sh <build dir> [old build dir]` (counter-proof: an image from before the change shows the consent window).
+
+## elevate from the session (r1002)
+- A session user (euid 1000) could not ask: `WM_TRUST` is root-only, and `consent.post` retried E_RIGHTS for 120 s before `elevate: no dialog`. The compositor (`wmd`) was not the cause; the dialog under `wmd` is drawn.
+- Kernel registry `kernel/sys/trustedexec.fi`: paths that start as root whoever starts them (today only `/bin/elevate`, exact path, both `exec` and `execve`). The kernel logs `exec: trusted root start of <path>`. `elevate` then asks through `WM_TRUST` and starts the target with `execas` priv.
+- Gate `tools/elevate/run.sh` (root, user execve, user shell spawn, user No, other paths stay uid 1000, dialog pixels under `wmd`); counter-proof `KERNEL_REF=<commit before trustedexec>`.

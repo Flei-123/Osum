@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.hci
+import bt.smpcrypto
+
+export {
+    SMP_SIZE, ST_IDLE, ST_WAIT_RSP, ST_WAIT_CONFIRM, ST_WAIT_RANDOM, ST_ENCRYPT, ST_KEYS, ST_BONDED, ST_FAILED,
+    FAIL_CONFIRM, FAIL_UNSPECIFIED, FAIL_KEY_SIZE, FAIL_OOB, FAIL_CMD,
+    OP_LE_START_ENC, EV_ENC_CHANGE,
+    init, start, on_pdu, encrypted, state, reason, key_size, ltk, ediv, rand8, stk, build_failed, build_start_encryption,
+    enc_change_ok, enc_status, enc_handle, enc_on, has_keys
+}
+
+const SMP_SIZE: u64 = 320
+
+const ST_IDLE: u64 = 0
+const ST_WAIT_RSP: u64 = 1
+const ST_WAIT_CONFIRM: u64 = 2
+const ST_WAIT_RANDOM: u64 = 3
+const ST_ENCRYPT: u64 = 4
+const ST_KEYS: u64 = 5
+const ST_BONDED: u64 = 6
+const ST_FAILED: u64 = 7
+
+const FAIL_CONFIRM: u64 = 0x04
+const FAIL_OOB: u64 = 0x02
+const FAIL_KEY_SIZE: u64 = 0x06
+const FAIL_CMD: u64 = 0x07
+const FAIL_UNSPECIFIED: u64 = 0x08
+
+const PDU_REQ: u64 = 0x01
+const PDU_RSP: u64 = 0x02
+const PDU_CONFIRM: u64 = 0x03
+const PDU_RANDOM: u64 = 0x04
+const PDU_FAILED: u64 = 0x05
+const PDU_ENC_INFO: u64 = 0x06
+const PDU_CENTRAL_IDENT: u64 = 0x07
+const PDU_SECURITY_REQ: u64 = 0x0B
+
+const IO_NONE: u64 = 3
+const AUTH_BOND: u64 = 1
+const DIST_ENC: u64 = 1
+const KEY_MAX: u64 = 16
+const KEY_MIN: u64 = 7
+
+const OP_LE_START_ENC: u64 = 0x2019
+const EV_ENC_CHANGE: u64 = 0x08
+const ENC_EVENT_LEN: u64 = 4
+
+const O_STATE: u64 = 0
+const O_REASON: u64 = 8
+const O_KEYSIZE: u64 = 16
+const O_DIST: u64 = 24
+const O_GOT: u64 = 32
+const O_IAT: u64 = 40
+const O_RAT: u64 = 48
+const O_IA: u64 = 56
+const O_RA: u64 = 64
+const O_PREQ: u64 = 72
+const O_PRES: u64 = 80
+const O_MRAND: u64 = 96
+const O_SRAND: u64 = 112
+const O_SCONF: u64 = 128
+const O_STK: u64 = 144
+const O_LTK: u64 = 160
+const O_EDIV: u64 = 176
+const O_RAND8: u64 = 184
+const O_TK: u64 = 192
+const O_TMP: u64 = 208
+
+const GOT_LTK: u64 = 1
+const GOT_IDENT: u64 = 2
+
+fn state(s: u64) -> u64 { return octets.ld64(s, O_STATE) }
+fn reason(s: u64) -> u64 { return octets.ld64(s, O_REASON) }
+fn key_size(s: u64) -> u64 { return octets.ld64(s, O_KEYSIZE) }
+fn ltk(s: u64) -> u64 { return s + O_LTK }
+fn ediv(s: u64) -> u64 { return octets.ld16(s, O_EDIV) }
+fn rand8(s: u64) -> u64 { return s + O_RAND8 }
+fn stk(s: u64) -> u64 { return s + O_STK }
+
+fn set_state(s: u64, v: u64) { octets.st64(s, O_STATE, v) }
+
+fn init(s: u64, mrand: u64, iat: u64, ia: u64, rat: u64, ra: u64) {
+    octets.zero(s, SMP_SIZE)
+    octets.st64(s, O_IAT, iat)
+    octets.st64(s, O_RAT, rat)
+    octets.copy(s + O_IA, ia, 6)
+    octets.copy(s + O_RA, ra, 6)
+    octets.copy(s + O_MRAND, mrand, 16)
+}
+
+fn fail(s: u64, code: u64, dst: u64) -> u64 {
+    octets.st64(s, O_REASON, code)
+    set_state(s, ST_FAILED)
+    return build_failed(dst, code)
+}
+
+fn build_failed(dst: u64, code: u64) -> u64 {
+    octets.st8(dst, 0, PDU_FAILED)
+    octets.st8(dst, 1, code)
+    return 2
+}
+
+fn start(s: u64, dst: u64) -> u64 {
+    octets.st8(dst, 0, PDU_REQ)
+    octets.st8(dst, 1, IO_NONE)
+    octets.st8(dst, 2, 0)
+    octets.st8(dst, 3, AUTH_BOND)
+    octets.st8(dst, 4, KEY_MAX)
+    octets.st8(dst, 5, 0)
+    octets.st8(dst, 6, DIST_ENC)
+    octets.copy(s + O_PREQ, dst, 7)
+    set_state(s, ST_WAIT_RSP)
+    return 7
+}
+
+fn confirm_for(s: u64, rand: u64, out: u64) {
+    smpcrypto.c1(s + O_TK, rand, s + O_PREQ, s + O_PRES, octets.ld64(s, O_IAT), s + O_IA, octets.ld64(s, O_RAT), s + O_RA, out)
+}
+
+fn on_response(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != 7 {
+        return fail(s, FAIL_UNSPECIFIED, dst)
+    }
+    if octets.ld8(pdu, 2) != 0 {
+        return fail(s, FAIL_OOB, dst)
+    }
+    var size: u64 = octets.ld8(pdu, 4)
+    if size < KEY_MIN {
+        return fail(s, FAIL_KEY_SIZE, dst)
+    }
+    if size > KEY_MAX {
+        size = KEY_MAX
+    }
+    octets.st64(s, O_KEYSIZE, size)
+    octets.st64(s, O_DIST, octets.ld8(pdu, 6) & DIST_ENC)
+    octets.copy(s + O_PRES, pdu, 7)
+    octets.st8(dst, 0, PDU_CONFIRM)
+    confirm_for(s, s + O_MRAND, dst + 1)
+    set_state(s, ST_WAIT_CONFIRM)
+    return 17
+}
+
+fn on_confirm(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != 17 {
+        return fail(s, FAIL_UNSPECIFIED, dst)
+    }
+    octets.copy(s + O_SCONF, pdu + 1, 16)
+    octets.st8(dst, 0, PDU_RANDOM)
+    octets.copy(dst + 1, s + O_MRAND, 16)
+    set_state(s, ST_WAIT_RANDOM)
+    return 17
+}
+
+fn same16(a: u64, b: u64) -> bool {
+    var diff: u64 = 0
+    var i: u64 = 0
+    while i < 16 {
+        diff = diff | (octets.ld8(a, i) ^ octets.ld8(b, i))
+        i = i + 1
+    }
+    return diff == 0
+}
+
+fn on_random(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != 17 {
+        return fail(s, FAIL_UNSPECIFIED, dst)
+    }
+    octets.copy(s + O_SRAND, pdu + 1, 16)
+    let t: u64 = s + O_TMP
+    confirm_for(s, s + O_SRAND, t)
+    if !same16(t, s + O_SCONF) {
+        return fail(s, FAIL_CONFIRM, dst)
+    }
+    smpcrypto.s1(s + O_TK, s + O_SRAND, s + O_MRAND, s + O_STK)
+    octets.zero(s + O_STK + key_size(s), 16 - key_size(s))
+    set_state(s, ST_ENCRYPT)
+    return 0
+}
+
+fn on_keys(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    let op: u64 = octets.ld8(pdu, 0)
+    if op == PDU_ENC_INFO && n == 17 {
+        octets.copy(s + O_LTK, pdu + 1, 16)
+        octets.st64(s, O_GOT, octets.ld64(s, O_GOT) | GOT_LTK)
+    }
+    if op == PDU_CENTRAL_IDENT && n == 11 {
+        octets.st16(s, O_EDIV, octets.ld16(pdu, 1))
+        octets.copy(s + O_RAND8, pdu + 3, 8)
+        octets.st64(s, O_GOT, octets.ld64(s, O_GOT) | GOT_IDENT)
+    }
+    if has_keys(s) {
+        octets.zero(s + O_LTK + key_size(s), 16 - key_size(s))
+        set_state(s, ST_BONDED)
+    }
+    return 0
+}
+
+fn on_pdu(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n == 0 {
+        return 0
+    }
+    let op: u64 = octets.ld8(pdu, 0)
+    let st: u64 = state(s)
+    if st == ST_IDLE || st == ST_FAILED || st == ST_BONDED {
+        return 0
+    }
+    if op == PDU_FAILED {
+        octets.st64(s, O_REASON, octets.ld8(pdu, 1))
+        set_state(s, ST_FAILED)
+        return 0
+    }
+    if op == PDU_SECURITY_REQ {
+        return 0
+    }
+    if st == ST_WAIT_RSP && op == PDU_RSP {
+        return on_response(s, pdu, n, dst)
+    }
+    if st == ST_WAIT_CONFIRM && op == PDU_CONFIRM {
+        return on_confirm(s, pdu, n, dst)
+    }
+    if st == ST_WAIT_RANDOM && op == PDU_RANDOM {
+        return on_random(s, pdu, n, dst)
+    }
+    if st == ST_KEYS {
+        return on_keys(s, pdu, n, dst)
+    }
+    return fail(s, FAIL_CMD, dst)
+}
+
+fn encrypted(s: u64, ok: bool) {
+    if state(s) != ST_ENCRYPT {
+        return
+    }
+    if !ok {
+        octets.st64(s, O_REASON, FAIL_UNSPECIFIED)
+        set_state(s, ST_FAILED)
+        return
+    }
+    if octets.ld64(s, O_DIST) == 0 {
+        set_state(s, ST_BONDED)
+        return
+    }
+    set_state(s, ST_KEYS)
+}
+
+fn build_start_encryption(dst: u64, handle: u64, rand: u64, ediv_v: u64, key: u64) -> u64 {
+    var p: [u8; 28] = [0 as u8; 28]
+    let pp: u64 = (&p[0]) as u64
+    octets.st16(pp, 0, handle)
+    octets.copy(pp + 2, rand, 8)
+    octets.st16(pp, 10, ediv_v)
+    octets.copy(pp + 12, key, 16)
+    return hci.build_command(dst, OP_LE_START_ENC, pp, 28)
+}
+
+fn enc_change_ok(ev: u64, n: u64) -> bool {
+    if !hci.event_ok(ev, n) {
+        return false
+    }
+    return hci.event_code(ev) == EV_ENC_CHANGE && hci.event_plen(ev) >= ENC_EVENT_LEN
+}
+
+fn enc_status(ev: u64) -> u64 { return octets.ld8(ev, 2) }
+fn enc_handle(ev: u64) -> u64 { return octets.ld16(ev, 3) & 0x0FFF }
+fn enc_on(ev: u64) -> bool { return octets.ld8(ev, 5) != 0 }
+
+fn has_keys(s: u64) -> bool {
+    return octets.ld64(s, O_GOT) == (GOT_LTK | GOT_IDENT)
+}

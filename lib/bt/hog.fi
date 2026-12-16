@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.att
+import bt.gattmem
+import bt.gattsel
+
+export {
+    KIND_NONE, KIND_MOUSE, KIND_KEYBOARD, KIND_GAMEPAD,
+    map_has_ids, map_kind, input_report, output_request, report_len_max
+}
+
+const KIND_NONE: u64 = 0
+const KIND_MOUSE: u64 = 1
+const KIND_KEYBOARD: u64 = 2
+const KIND_GAMEPAD: u64 = 3
+
+const ITEM_LONG: u64 = 0xFE
+const TAG_MASK: u64 = 0xFC
+const ITEM_REPORT_ID: u64 = 0x84
+const ITEM_USAGE_PAGE: u64 = 0x04
+const ITEM_USAGE: u64 = 0x08
+const ITEM_COLLECTION: u64 = 0xA0
+const PAGE_DESKTOP: u64 = 0x01
+const USAGE_MOUSE: u64 = 0x02
+const USAGE_GAMEPAD: u64 = 0x05
+const USAGE_KEYBOARD: u64 = 0x06
+const REPORT_MAX: u64 = 64
+
+fn report_len_max() -> u64 {
+    return REPORT_MAX
+}
+
+fn item_size(prefix: u64) -> u64 {
+    let s: u64 = prefix & 3
+    if s == 3 {
+        return 4
+    }
+    return s
+}
+
+fn item_value(map: u64, at: u64, size: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = 0
+    while k < size {
+        v = v | (octets.ld8(map, at + 1 + k) << (8 * k))
+        k = k + 1
+    }
+    return v
+}
+
+fn next_item(map: u64, len: u64, at: u64) -> u64 {
+    let prefix: u64 = octets.ld8(map, at)
+    if prefix == ITEM_LONG {
+        if at + 1 >= len {
+            return len
+        }
+        return at + 3 + octets.ld8(map, at + 1)
+    }
+    return at + 1 + item_size(prefix)
+}
+
+fn map_has_ids(map: u64, len: u64) -> bool {
+    var at: u64 = 0
+    while at < len {
+        let next: u64 = next_item(map, len, at)
+        if next > len {
+            return false
+        }
+        if (octets.ld8(map, at) & TAG_MASK) == ITEM_REPORT_ID {
+            return true
+        }
+        at = next
+    }
+    return false
+}
+
+fn map_kind(map: u64, len: u64) -> u64 {
+    var page: u64 = 0
+    var usage: u64 = 0
+    var at: u64 = 0
+    while at < len {
+        let next: u64 = next_item(map, len, at)
+        if next > len {
+            return KIND_NONE
+        }
+        let prefix: u64 = octets.ld8(map, at)
+        let tag: u64 = prefix & TAG_MASK
+        if tag == ITEM_USAGE_PAGE && page == 0 {
+            page = item_value(map, at, item_size(prefix))
+        }
+        if tag == ITEM_USAGE && usage == 0 {
+            usage = item_value(map, at, item_size(prefix))
+        }
+        if tag == ITEM_COLLECTION {
+            return kind_of(page, usage)
+        }
+        at = next
+    }
+    return KIND_NONE
+}
+
+fn kind_of(page: u64, usage: u64) -> u64 {
+    if page != PAGE_DESKTOP {
+        return KIND_NONE
+    }
+    if usage == USAGE_MOUSE {
+        return KIND_MOUSE
+    }
+    if usage == USAGE_KEYBOARD {
+        return KIND_KEYBOARD
+    }
+    if usage == USAGE_GAMEPAD {
+        return KIND_GAMEPAD
+    }
+    return KIND_NONE
+}
+
+fn input_report(g: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if !att.notify_ok(pdu, n) || gattmem.state(g) != gattmem.S_DONE {
+        return 0
+    }
+    let i: u64 = gattsel.report_char_for_handle(g, att.notify_handle(pdu))
+    if i == gattsel.NO_CHAR || gattmem.ch_type(g, i) != gattmem.REPORT_INPUT {
+        return 0
+    }
+    var len: u64 = att.notify_len(n)
+    if len == 0 || len + 1 > REPORT_MAX {
+        return 0
+    }
+    var at: u64 = 0
+    let rid: u64 = gattmem.ch_rid(g, i)
+    if rid != 0 && map_has_ids(gattmem.map_ptr(g), gattmem.map_len(g)) {
+        octets.st8(dst, 0, rid)
+        at = 1
+    }
+    octets.copy(dst + at, att.notify_value(pdu), len)
+    return at + len
+}
+
+fn output_request(g: u64, rid: u64, data: u64, n: u64, dst: u64) -> u64 {
+    var i: u64 = 0
+    while i < gattmem.nchars(g) {
+        let hit: bool = gattmem.ch_uuid(g, i) == gattmem.UUID_REPORT && gattmem.ch_type(g, i) == gattmem.REPORT_OUTPUT && gattmem.ch_rid(g, i) == rid
+        if hit {
+            return att.build_write_cmd(dst, gattmem.ch_value(g, i), data, n)
+        }
+        i = i + 1
+    }
+    return 0
+}

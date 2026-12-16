@@ -39,7 +39,7 @@ PARTS = [
     ("tooltip + toast", ["barpop"], None),
     ("desktop", ["desktop"], None),
     ("calculator", ["calc"], None),
-    ("other small (netmon, powermon, storage/disks, friends, trash, certus, demos)", ["netmon", "powermon", "storage", "disks", "freunde", "trashbin", "certus", "a11ydemo", "themetest", "scenedemo", "termfull"], None),
+    ("other small (powermon, storage/disks, friends, trash, certus, demos)", ["powermon", "storage", "disks", "freunde", "trashbin", "certus", "a11ydemo", "themetest", "scenedemo"], None),
     ("widget demo (K15 anchor)", ["widgetdemo"], None),
 ]
 OWN_WINDOW = {"taskbar", "desktop", "widgetdemo"}
@@ -73,14 +73,21 @@ for name, files, force in PARTS:
     all_lines += n
     if cls == "SCENE":
         scene_lines += n
-tb = src("kernel/user/taskbar.fi") + "".join(src("kernel/user/taskbar/" + f) for f in sorted(os.listdir(os.path.join(root, "kernel/user/taskbar"))))
+def tree_src(rel):
+    """All .fi files below `rel` (sub-folders included), in a stable order."""
+    out = []
+    for dirpath, _dirs, files in sorted(os.walk(os.path.join(root, rel))):
+        out += [src(os.path.relpath(os.path.join(dirpath, f), root)) for f in sorted(files) if f.endswith(".fi")]
+    return "".join(out)
+
+tb = src("kernel/user/taskbar.fi") + tree_src("kernel/user/taskbar")
 tb_tree = fn_lines(tb, r"\w*(build|tree|ghost|bar_scene)\w*")
 tb_paint = fn_lines(tb, r"\w*paint\w*")
 print("%-72s %7s  %-12s %8s %12s" % ("part", "lines", "class", "fuiscene", "direct-paint"))
 for r in rows:
     print("%-72s %7d  %-12s %8d %12d" % r)
 print("task bar: lines in tree-building functions %d, in paint* functions %d, of %d" % (tb_tree, tb_paint, tb.count("\n") + 1))
-fs = src("kernel/user/fuiscene.fi") + "".join(src("kernel/user/fuiscene/" + f) for f in sorted(os.listdir(os.path.join(root, "kernel/user/fuiscene"))))
+fs = src("kernel/user/fuiscene.fi") + tree_src("kernel/user/fuiscene")
 print("fuiscene.fi (the host itself) %d lines; own popup/dialog/tooltip painting inside it: %d lines (pop_paint/dlg_paint/tip_paint)" % (fs.count("\n") + 1, fn_lines(fs, r"pop_paint|dlg_paint|tip_paint")))
 wm = src("kernel/ui/wm.fi")
 print("kernel/ui/wm.fi (window server: frame, title bar, terminal grid) %d lines; not a scene tree" % (wm.count("\n") + 1))

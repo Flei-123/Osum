@@ -243,6 +243,37 @@ fn tile_next(a: u64) -> u64 {
     return ((a >> 21) + 1) << 21
 }
 
+fn commit_tile(state: u64, i: u64, pt: u64, from: u64, to: u64, in_window: bool, wanted: bool, bits: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
+    // Hold demand_lock per PT tile so concurrent page faults on sibling threads
+    // cannot observe half-updated PTEs while mprotect commits or re-guards a reservation.
+    mmlock.demand_lock(state)
+    var r: u64 = 0
+    var k: u64 = from
+    while k < to && r == 0 {
+        let e: u64 = procpt.read_entry(pt, k)
+        if e == 0 {
+            let run: u64 = arch.zero_run(procpt.tab(pt) + k * 8, to - k)
+            if wanted {
+                if !in_window {
+                    r = 1
+                } else {
+                    arch.fill_words(procpt.tab(pt) + k * 8, bits, run)
+                }
+            }
+            k = k + run
+            continue
+        }
+        if (e & (procbase.PAGE_PRESENT | procbase.PAGE_LAZY)) == 0 && !procmap.is_swap_entry(e) {
+            r = 1
+        } else {
+            r = procspace.protect_entry(state, i, pt, k, readable, writable, runnable)
+            k = k + 1
+        }
+    }
+    mmlock.demand_unlock(state)
+    return r
+}
+
 fn commit_run(state: u64, i: u64, base: u64, pages: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
     let end: u64 = base + pages * 4096
     let wanted: bool = readable || writable || runnable
@@ -267,29 +298,9 @@ fn commit_run(state: u64, i: u64, base: u64, pages: u64, readable: bool, writabl
                 return 1
             }
         }
-        let last: u64 = tile_slots(a, end)
-        var k: u64 = procpt.pt_slot(a)
-        while k < last {
-            let e: u64 = procpt.read_entry(pt, k)
-            if e == 0 {
-                let run: u64 = arch.zero_run(procpt.tab(pt) + k * 8, last - k)
-                if wanted {
-                    if !in_window {
-                        return 1
-                    }
-                    arch.fill_words(procpt.tab(pt) + k * 8, bits, run)
-                }
-                k = k + run
-                continue
-            }
-            if (e & (procbase.PAGE_PRESENT | procbase.PAGE_LAZY)) == 0 {
-                return 1
-            }
-            let r: u64 = procspace.protect_entry(state, i, pt, k, readable, writable, runnable)
-            if r != 0 {
-                return r
-            }
-            k = k + 1
+        let r: u64 = commit_tile(state, i, pt, procpt.pt_slot(a), tile_slots(a, end), in_window, wanted, bits, readable, writable, runnable)
+        if r != 0 {
+            return r
         }
         a = tile_next(a)
     }

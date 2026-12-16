@@ -82,6 +82,7 @@ for a in "$@"; do
         vorherbild=*) vorherbild=${a#*=} ;;
         ton=*) ton=${a#*=} ;;
         kbd=*) kbd=${a#*=} ;;
+        tbextra=*) tbextra=${a#*=} ;;
         *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
@@ -152,6 +153,8 @@ printf 'clock_seconds=%s\nclock_date=1\nclock_weekday=0\nclock_lines=%s\n' \
     "${clock_seconds:-0}" "${clock_lines:-2}" >> "$OUT/taskbar.conf"
 printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
     >> "$OUT/taskbar.conf"
+# `tbextra="tray_demo=101;tray_demochg=0"` adds `;`-separated lines to /etc/taskbar.conf (same as eh6.sh)
+[ -n "${tbextra:-}" ] && printf '%s\n' "${tbextra//;/$'\n'}" >> "$OUT/taskbar.conf"
 {
   printf '# /etc/theme.conf\nscheme=%s\n' "$scheme"
   [ -n "$dark_scheme" ] && printf 'dark_scheme=%s\n' "$dark_scheme"
@@ -173,12 +176,14 @@ else
     rm -f "$OUT/uitrace"
 fi
 cat > "$OUT/passwd" <<'EOF'
-root:x:0:0:root:/users/justin:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+root:x:0:0:root:/users/tester:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
-ARGS=(build "$OUT/disk.img" ${AUDIT_DISK_BLOCKS:-57344} --v3 --inodes=512 "--time=$(date +%s)" /lib/
+# 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
+# 28 MiB image ("mkfs: the disk is full")
+ARGS=(build "$OUT/disk.img" ${AUDIT_DISK_BLOCKS:-163840} --v3 --inodes=512 "--time=$(date +%s)" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" "/lib/bold.ttf=assets/osum-sans-bold.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
 for p in $progs; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
@@ -238,15 +243,15 @@ ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/de/ "/usr/share/locale/de/messages=locale/de/messages")
 [ -e locale/en/icons ] && ARGS+=("/usr/share/locale/en/icons=locale/en/icons")
 [ -e locale/de/icons ] && ARGS+=("/usr/share/locale/de/icons=locale/de/icons")
-ARGS+=(/users/ /users/justin/ /users/justin/config/
-       "/users/justin/config/locale=$OUT/userlocale@0644")
+ARGS+=(/users/ /users/tester/ /users/tester/config/
+       "/users/tester/config/locale=$OUT/userlocale@0644")
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde OBERFLAECHE.\n' > "$OUT/heim/notizen.txt"
 printf 'a,b,c\n1,2,3\n' > "$OUT/heim/tabelle.csv"
-printf 'Ein Brief an Justin.\n' > "$OUT/heim/brief.txt"
-ARGS+=("/users/justin/notizen.txt=$OUT/heim/notizen.txt@0644"
-       "/users/justin/tabelle.csv=$OUT/heim/tabelle.csv@0644"
-       "/users/justin/brief.txt=$OUT/heim/brief.txt@0644")
+printf 'Ein Brief an Tester.\n' > "$OUT/heim/brief.txt"
+ARGS+=("/users/tester/notizen.txt=$OUT/heim/notizen.txt@0644"
+       "/users/tester/tabelle.csv=$OUT/heim/tabelle.csv@0644"
+       "/users/tester/brief.txt=$OUT/heim/brief.txt@0644")
 # X5: ETCFILES=<dir> puts every regular file of <dir> into /etc (the startmenu gate brings the /etc/installed marker)
 if [ -n "${ETCFILES:-}" ] && [ -d "$ETCFILES" ]; then
     for ef in "$ETCFILES"/*; do
@@ -377,6 +382,8 @@ fi
 python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
     2>&1 | tee "$OUT/fahren.log"
 
+# AUDIT_STOP_AFTER_DRIVE=1: the script is done, do not wait for the guest's wighalt timer (long walks set a big halt as a safety net only).
+if [ -n "${AUDIT_STOP_AFTER_DRIVE:-}" ]; then sleep 3; kill "$PID" 2>/dev/null; fi
 wait "$PID"; RC=$?
 rm -f "$SOCK"
 echo "qemu exit $RC"

@@ -19,7 +19,8 @@ import libc.regio
 
 export {
     init, beat, nmi, stall, dumps, nmis, late_nmis, pmu_on, last_reason, hard_s, soft_s,
-    R_NONE, R_HARD_PEER, R_HARD_SELF, R_SOFT, R_STALL, R_MANUAL
+    ui_stall,
+    R_NONE, R_HARD_PEER, R_HARD_SELF, R_SOFT, R_STALL, R_MANUAL, R_UI
 }
 
 const R_NONE: u64 = 0
@@ -28,6 +29,7 @@ const R_HARD_SELF: u64 = 2
 const R_SOFT: u64 = 3
 const R_STALL: u64 = 4
 const R_MANUAL: u64 = 5
+const R_UI: u64 = 6
 
 const NCPU: u64 = 8
 const HARD_DEFAULT_S: u64 = 10
@@ -78,7 +80,7 @@ static mut s_late: [u8; 37] = "hang: late pmu nmi absorbed on cpu \0\0"
 static mut s_src: [u8; 5] = "hang\0"
 static mut s_lk: [u8; 23] = "soft lockup on cpu, s=\0"
 
-static mut r_names: [u8; 72] = "none\0\0\0\0\0\0\0\0hard-peer\0\0\0hard-self\0\0\0soft\0\0\0\0\0\0\0\0stall\0\0\0\0\0\0\0manual\0\0\0\0\0\0"
+static mut r_names: [u8; 84] = "none\0\0\0\0\0\0\0\0hard-peer\0\0\0hard-self\0\0\0soft\0\0\0\0\0\0\0\0stall\0\0\0\0\0\0\0manual\0\0\0\0\0\0ui\0\0\0\0\0\0\0\0\0\0"
 
 fn dumps() -> u64 {
     return h_dumps
@@ -110,7 +112,7 @@ fn soft_s() -> u64 {
 
 fn reason_name(r: u64) -> u64 {
     var x: u64 = r
-    if x > R_MANUAL {
+    if x > R_UI {
         x = R_NONE
     }
     return (&r_names[0]) as u64 + x * 12
@@ -176,7 +178,7 @@ fn pin_external_nmi(state: u64, me: u64) {
 }
 
 fn paused() -> bool {
-    return wdt.st() == wdt.ST_PAUSED || power.halting()
+    return wdt.st() == wdt.ST_PAUSED || power.halting() || power.sleeping()
 }
 
 fn hz(state: u64) -> u64 {
@@ -210,6 +212,15 @@ fn beat(state: u64, frame: u64) {
     soft_check(state, me, frame, now)
 }
 
+// Last heartbeat of a CPU, 0 when none was seen since the last wake from system sleep.
+fn beat_of(c: u64) -> u64 {
+    let t: u64 = hb_tsc[c as usize]
+    if t < power.woke_tsc() {
+        return 0
+    }
+    return t
+}
+
 fn clear_beats() {
     var i: u64 = 0
     while i < NCPU {
@@ -227,7 +238,7 @@ fn peer_check(state: u64, me: u64, frame: u64, now: u64) {
     let n: u64 = hangcpu.cpus(state)
     var d: u64 = 0
     while d < n && d < NCPU {
-        let t: u64 = hb_tsc[d as usize]
+        let t: u64 = beat_of(d)
         if d != me && t != 0 && now > t && now - t > lim && cpu.online(state, d)
                 && cpu.get(state, d, cpu.C_PARKED) == 0 {
             trigger(state, R_HARD_PEER, d, me, frame)
@@ -249,7 +260,7 @@ fn soft_check(state: u64, me: u64, frame: u64, now: u64) {
         }
         return
     }
-    if k_since[me as usize] == 0 {
+    if k_since[me as usize] == 0 || k_since[me as usize] < power.woke_tsc() {
         k_since[me as usize] = now
         return
     }
@@ -272,6 +283,17 @@ fn soft_over(state: u64, me: u64) {
     serial.puts((&s_cpu[0]) as u64)
     serial.dec(me)
     serial.nl()
+}
+
+fn ui_stall(state: u64) {
+    if h_on == 0 || h_req != 0 || h_soft_live != 0 {
+        return
+    }
+    let me: u64 = hangcpu.self_index(state)
+    if me >= NCPU {
+        return
+    }
+    trigger(state, R_UI, me, me, 0)
 }
 
 fn stall(state: u64, frame: u64, starved_s: u64) {
@@ -327,7 +349,7 @@ fn nmi(state: u64, frame: u64) -> bool {
     if paused() || h_req != 0 {
         return true
     }
-    let t: u64 = hb_tsc[me as usize]
+    let t: u64 = beat_of(me)
     if t != 0 && now > t && now - t > h_hard_s * hz(state) && !devwait.recent(now, hz(state)) {
         trigger(state, R_HARD_SELF, me, me, frame)
         return true
@@ -376,8 +398,8 @@ fn trigger(state: u64, reason: u64, culprit: u64, me: u64, frame: u64) {
     write_report(state, reason, culprit, me)
     h_dumps = h_dumps + 1
     let hard: bool = reason == R_HARD_PEER || reason == R_HARD_SELF
+    let _s: bool = hangslot.save(state, crash.report_buf(), crash.report_len())
     if hard && h_reset != 0 {
-        let _s: bool = hangslot.save(state, crash.report_buf(), crash.report_len())
         if h_ramloss != 0 {
             crash.ram_drop()
         }
@@ -398,7 +420,7 @@ fn write_report(state: u64, reason: u64, culprit: u64, me: u64) {
     var s_t: [u8; 12] = "threshold: \0"
     var s_s: [u8; 3] = "s\n\0"
     var kind: u64 = crash.KIND_HANG
-    if reason == R_SOFT || reason == R_STALL || reason == R_MANUAL {
+    if reason == R_SOFT || reason == R_STALL || reason == R_MANUAL || reason == R_UI {
         kind = crash.KIND_SOFT
     }
     crash.hang_begin(state, kind)

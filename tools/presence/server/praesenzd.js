@@ -5,7 +5,7 @@
 // WAS DAS IST
 // =====================================================================
 //
-// Justins Wunsch, woertlich: "solche Dienste wie Freunde oder
+// the Boss's Wunsch, woertlich: "solche Dienste wie Freunde oder
 // Chat-System waeren schon auch cool, wo man auch sieht, was ein Freund
 // gerade macht -- aber halt im OS integriert, mit dem OS-Konto".
 //
@@ -21,7 +21,7 @@
 //
 // `lib/osumbridge.js` ist die GERAETEBRUECKE: sie meldet ein
 // Osum-Geraet als Geraet in der Registry an, damit remote_shell &
-// Freunde damit arbeiten. Das ist eine Sache zwischen JUSTIN und
+// Freunde damit arbeiten. Das ist eine Sache zwischen TESTER und
 // SEINEM Rechner.
 //
 // Praesenz und Chat sind eine Sache zwischen ZWEI MENSCHEN. Das ist ein

@@ -51,7 +51,7 @@ bash tools/module/build.sh "$TMPD/ps2maus.omod" --name ps2maus --abi 1 \
     > "$TMPD/mb.txt" 2>&1 \
     && ok "Modul gebaut ($(stat -c%s "$TMPD/ps2maus.omod") Oktette)" \
     || { bad "Modulbau"; sed 's/^/        /' "$TMPD/mb.txt" | head -8; }
-UNDEF=$(grep -o 'undefinierte Symbole:.*' "$TMPD/mb.txt" | sed 's/undefinierte Symbole: //')
+UNDEF=$(grep -o 'undefined symbols:.*' "$TMPD/mb.txt" | sed 's/undefined symbols: //')
 echo "        open names in the module: $UNDEF"
 for n in k_abi k_bind k_dec k_puts kdata osum_panic; do
     case " $UNDEF " in *" $n "*) ;; *) bad "does the module no longer require $n?" ;; esac
@@ -59,10 +59,10 @@ done
 ok "the module requires exactly the six names that kernel/lib/ksym.fi offers"
 
 bash tools/module/build.sh "$TMPD/m-abi.omod"  --name ps2maus --abi 2 >/dev/null 2>&1
-bash tools/module/build.sh "$TMPD/m-sig.omod"  --name ps2maus --abi 1 --sig-dreh >/dev/null 2>&1
-bash tools/module/build.sh "$TMPD/m-nutz.omod" --name ps2maus --abi 1 --nutz-dreh 1000 >/dev/null 2>&1
-bash tools/module/build.sh "$TMPD/m-kenn.omod" --name ps2maus --abi 1 --kennung >/dev/null 2>&1
-bash tools/module/build.sh "$TMPD/m-text.omod" --name ps2maus --abi 1 --text-dreh 64 >/dev/null 2>&1
+bash tools/module/build.sh "$TMPD/m-sig.omod"  --name ps2maus --abi 1 --flip-sig >/dev/null 2>&1
+bash tools/module/build.sh "$TMPD/m-nutz.omod" --name ps2maus --abi 1 --flip-payload 1000 >/dev/null 2>&1
+bash tools/module/build.sh "$TMPD/m-kenn.omod" --name ps2maus --abi 1 --bad-magic >/dev/null 2>&1
+bash tools/module/build.sh "$TMPD/m-text.omod" --name ps2maus --abi 1 --corrupt-text 64 >/dev/null 2>&1
 bash tools/module/build.sh "$TMPD/m-fremd.omod" --source module/ps2mouse-foreign.fi \
     --name ps2maus --abi 1 >/dev/null 2>&1
 n=0

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Entry point of the WRITE modules (amdpwr-*): a fixed allow-list of power messages on top of the queries.
+// Every step is logged BEFORE it is sent (a hang then still leaves the culprit in the serial log) and
+// again with the response code and the reply value. Nothing outside the list can be sent, even by a typo
+// in an action file: PowerUpGfx, ForcePowerDownGfx, resets and DRAM-address messages stay refused.
+profile kernel
+
+import amdlib.kline
+import amdlib.mmio
+import amdlib.smuquery
+import amdlib.smuregs
+import amdlib.smuwire
+
+extern fn k_clock_ns() -> u64;
+
+export { step, reply, settle, is_command, ok_or_gated, mhz_plausible, gfxoff_status, wait_gfxoff }
+
+// GFXCLK limits in MHz: far wider than any real DPM table, only there to reject garbage replies.
+const MHZ_MIN: u64 = 50
+const MHZ_MAX: u64 = 4000
+const GFXOFF_WAIT_NS: u64 = 500000000
+// The SMU applies a clock limit within a few ms; 50 ms before the read-back is generous.
+const SETTLE_NS: u64 = 50000000
+const MAX_SPINS: u64 = 4000000
+
+// EnableGfxOff/DisableGfxOff (smu_v12_0.c:157-179), PowerDown/UpVcn and Jpeg (renoir_ppt.c:648-689),
+// SetHardMinGfxClk/SetSoftMaxGfxClk (smu_v12_0.c:212-262). All eight are sent by the Linux driver at runtime.
+fn is_command(msg: u64) -> bool {
+    if msg == smuregs.M_ALLOW_GFXOFF || msg == smuregs.M_DISALLOW_GFXOFF {
+        return true
+    }
+    if msg == smuregs.M_POWER_DOWN_VCN || msg == smuregs.M_POWER_UP_VCN {
+        return true
+    }
+    if msg == smuregs.M_POWER_DOWN_JPEG || msg == smuregs.M_POWER_UP_JPEG {
+        return true
+    }
+    return msg == smuregs.M_SET_SOFT_MAX_GFXCLK || msg == smuregs.M_SET_HARD_MIN_GFXCLK
+}
+
+fn reply() -> u64 {
+    return smuwire.reply()
+}
+
+fn ok_or_gated(rsp: u64) -> bool {
+    return rsp == smuregs.RSP_OK || rsp == smuregs.RSP_PREREQ
+}
+
+fn mhz_plausible(mhz: u64) -> bool {
+    return mhz >= MHZ_MIN && mhz <= MHZ_MAX
+}
+
+fn log_before(msg: u64, arg: u64) {
+    var prefix: [u8; 10] = "amdpower \0"
+    var tag: [u8; 2] = "S\0"
+    var k_msg: [u8; 2] = "m\0"
+    var k_arg: [u8; 2] = "a\0"
+    kline.begin((&prefix[0]) as u64, (&tag[0]) as u64)
+    kline.put_kv((&k_msg[0]) as u64, msg, 2)
+    kline.put_kv((&k_arg[0]) as u64, arg, 8)
+    kline.flush()
+}
+
+fn log_after(msg: u64, rc: u64) {
+    var prefix: [u8; 10] = "amdpower \0"
+    var tag: [u8; 2] = "A\0"
+    var k_msg: [u8; 2] = "m\0"
+    var k_rsp: [u8; 4] = "rsp\0"
+    var k_val: [u8; 4] = "val\0"
+    kline.begin((&prefix[0]) as u64, (&tag[0]) as u64)
+    kline.put_kv((&k_msg[0]) as u64, msg, 2)
+    kline.put_kv((&k_rsp[0]) as u64, rc, 3)
+    kline.put_kv((&k_val[0]) as u64, smuwire.reply(), 8)
+    kline.flush()
+}
+
+// Returns the response code (1 = OK) or an E_* error of smuwire.
+fn step(msg: u64, arg: u64) -> u64 {
+    if !smuquery.is_query(msg) && !is_command(msg) {
+        return smuwire.E_REFUSED
+    }
+    log_before(msg, arg)
+    let rc: u64 = smuwire.transact(msg, arg)
+    log_after(msg, rc)
+    return rc
+}
+
+fn gfxoff_status() -> u64 {
+    let raw: u64 = mmio.rd(smuregs.REG_GFXOFF)
+    if raw == mmio.ALL_ONES {
+        return mmio.ALL_ONES
+    }
+    return (raw & smuregs.GFXOFF_MASK) >> smuregs.GFXOFF_SHIFT
+}
+
+// Linux waits up to 500 ms for status 2 after DisallowGfxOff (smu_v12_0.c:164-175).
+fn wait_gfxoff(want: u64) -> bool {
+    let start: u64 = k_clock_ns()
+    var spins: u64 = 0
+    var now: u64 = gfxoff_status()
+    while now != want && spins < MAX_SPINS && (k_clock_ns() -% start) < GFXOFF_WAIT_NS {
+        now = gfxoff_status()
+        spins = spins +% 1
+    }
+    return now == want
+}
+
+// Busy wait (a module has no sleep), bounded by the clock and by a spin count.
+fn settle() {
+    let start: u64 = k_clock_ns()
+    var spins: u64 = 0
+    while spins < MAX_SPINS && (k_clock_ns() -% start) < SETTLE_NS {
+        spins = spins +% 1
+    }
+}

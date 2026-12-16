@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Read-only live probe of the Renoir-family iGPU (PCI 1002:15e7 and siblings), for a device that runs
+// WITHOUT an amdgpu driver. One load prints klog lines (prefix "amdprobe "), tools/amdprobe/report.py decodes them:
+//   I/P/L/B  PCI ids, command + power-management state, PCIe link, BARs
+//   M        register BAR mapping
+//   R/D      SMU driver mailbox and display mailbox, passive reads
+//   G        GFXOFF status (two registers) and die temperature, passive reads
+//   Q        SMU query replies: versions and GFX/FCLK clocks (smuquery.fi allows nothing that changes state)
+// Reads only the always-on SMU/THM blocks; GC, VCN and DCN registers are NOT touched (a power-gated block
+// can stall the register bus). Background and register sources: docs/gpu/AMD-RENOIR-POWER.md.
+profile kernel
+
+import amdlib.igpu
+import amdlib.kline
+import amdlib.pcisnap
+import amdlib.smuquery
+import amdlib.smuregs
+import amdlib.smustat
+import amdlib.smuwire
+
+extern fn k_abi() -> u64;
+extern fn k_puts(p: u64);
+
+const BUILT_FOR: u64 = 1
+// Replies of smuwire above this are local errors (bus, layout, busy, timeout): stop asking.
+const LOCAL_ERROR_FLOOR: u64 = 0x100
+const TEST_ARG: u64 = 1
+
+fn ask(prefix: u64, msg: u64, arg: u64) -> u64 {
+    var tag: [u8; 2] = "Q\0"
+    var k_m: [u8; 2] = "m\0"
+    var k_rsp: [u8; 4] = "rsp\0"
+    var k_val: [u8; 4] = "val\0"
+    let rc: u64 = smuquery.query(msg, arg)
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_kv((&k_m[0]) as u64, msg, 2)
+    kline.put_kv((&k_rsp[0]) as u64, rc, 3)
+    kline.put_kv((&k_val[0]) as u64, smuwire.reply(), 8)
+    kline.flush()
+    return rc
+}
+
+// Stops at the first local error: after a bus, layout, busy or timeout result the mailbox is not trusted.
+fn print_queries(prefix: u64) {
+    if ask(prefix, smuregs.M_GET_SMU_VERSION, 0) >= LOCAL_ERROR_FLOOR {
+        return
+    }
+    if ask(prefix, smuregs.M_GET_IF_VERSION, 0) >= LOCAL_ERROR_FLOOR {
+        return
+    }
+    if ask(prefix, smuregs.M_GET_MIN_GFXCLK, 0) >= LOCAL_ERROR_FLOOR {
+        return
+    }
+    if ask(prefix, smuregs.M_GET_MAX_GFXCLK, 0) >= LOCAL_ERROR_FLOOR {
+        return
+    }
+    if ask(prefix, smuregs.M_GET_GFXCLK, 0) >= LOCAL_ERROR_FLOOR {
+        return
+    }
+    if ask(prefix, smuregs.M_GET_FCLK, 0) >= LOCAL_ERROR_FLOOR {
+        return
+    }
+    ask(prefix, smuregs.M_TEST, TEST_ARG)
+}
+
+#[export_c]
+fn module_init(state: u64) -> u64 {
+    var s_abi: [u8; 24] = "amdprobe: wrong kernel\n\0"
+    var prefix: [u8; 10] = "amdprobe \0"
+    if k_abi() != BUILT_FOR {
+        k_puts((&s_abi[0]) as u64)
+        return 1
+    }
+    pcisnap.print_all((&prefix[0]) as u64)
+    let rc: u64 = igpu.attach()
+    igpu.print_attach((&prefix[0]) as u64, rc)
+    if rc != igpu.E_OK {
+        return 0
+    }
+    smustat.print_mailboxes((&prefix[0]) as u64)
+    smustat.print_status((&prefix[0]) as u64)
+    print_queries((&prefix[0]) as u64)
+    return 0
+}
+
+#[export_c]
+fn module_exit(state: u64) -> u64 {
+    return 0
+}

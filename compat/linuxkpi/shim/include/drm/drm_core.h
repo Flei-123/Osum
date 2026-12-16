@@ -3,6 +3,7 @@
 
 #include <linux/kernel.h>
 #include <linux/pci.h>
+#include <linux/fs.h>
 
 #define DRIVER_GEM 0x1U
 #define DRIVER_MODESET 0x2000U
@@ -31,10 +32,6 @@ struct drm_file;
 struct drm_connector;
 struct drm_edid;
 struct drm_simple_display_pipe;
-
-struct file_operations {
-	struct module *owner;
-};
 
 struct drm_display_mode {
 	char name[16];

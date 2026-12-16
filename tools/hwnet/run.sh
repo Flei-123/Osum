@@ -328,7 +328,7 @@ EOF
             || bad "$dev: dhcp status invents chip counters for $dev"
     fi
 
-    # ROUND DELL2: A NETWORK WITH NO DHCP SERVER. Justin's Dell 9020 sent
+    # ROUND DELL2: A NETWORK WITH NO DHCP SERVER. the Boss's Dell 9020 sent
     # ONE discover and then nothing, forever: the client's socket was
     # blocking, and every `recvfrom` in its 60 x 50 ms poll slept up to
     # 30 s. With a server that answers at once (above) that never shows.
@@ -379,7 +379,7 @@ done
 echo "== 5. ROUND NIC9020: the PCH path (I217/I218/I219) on QEMU's 82574 =="
 # =====================================================================
 # QEMU has no I217. `nicich` sends its 82574 (-device e1000e) down the
-# PCH bring-up of kernel/drv/net/e1000.fi instead: step lines, semaphore,
+# PCH bring-up of kernel/drv/net/e1000/e1000.fi instead: step lines, semaphore,
 # PHY over MDIC, the reset WITHOUT a read in the 20 ms after it, MSI.
 # What this proves is that the path runs to the end and carries frames;
 # the registers only an I217 has (FWSM, H2ME, FEXTNVM3) read 0 here.

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import wlan.addba
+import wlan.device
+import wlan.iwl_cmdq
+
+export { answer, flush, requests_get, deferred_get }
+
+// The station declines every block-ack (ADDBA) request: it has no RX
+// aggregation. The decline shares the data TX queue, which is full often
+// under load (`txfull`). A decline that is dropped there never reaches the
+// AP, so the AP keeps its BA setup pending and asks again (seen on the HP and
+// the Surface: one request every ~2 s under traffic). Hence a dropped decline
+// is kept and resent from the TX pump as soon as the queue has room.
+
+static mut ab_requests: u64 = 0
+static mut ab_deferred: u64 = 0
+static mut ab_pending: u64 = 0
+static mut ab_frame: [u8; 40] = [0 as u8; 40]
+
+fn requests_get() -> u64 { return ab_requests }
+
+fn deferred_get() -> u64 { return ab_deferred }
+
+// Builds the decline for `req` and tries to send it. A newer request replaces
+// an older unsent decline: the AP only waits for its latest dialog token.
+fn answer(dev: *mut device.Device, req: u64, own_mac: u64) {
+    ab_requests = ab_requests + 1
+    ab_pending = addba.build_decline(req, own_mac, (&ab_frame[0]) as u64)
+    if !flush(dev) { ab_deferred = ab_deferred + 1 }
+}
+
+// Sends a pending decline; false while the TX queue is still full.
+fn flush(dev: *mut device.Device) -> bool {
+    if ab_pending == 0 { return true }
+    let r: i64 = device.send(dev, (&ab_frame[0]) as u64, ab_pending as usize)
+    if r == iwl_cmdq.E_CQ_FULL { return false }
+    ab_pending = 0
+    return true
+}

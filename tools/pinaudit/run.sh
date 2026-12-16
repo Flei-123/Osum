@@ -55,8 +55,8 @@ grep -aq 'start_ok' kernel/user/appdir.fi && ok "appdir drops entries without a 
 
 mkdir -p "$T/c1"; cp -a "$ROOT/tools" "$ROOT/assets" "$T/c1/" 2>/dev/null; rm -rf "$T/c1/assets/pkgicons/zip" "$T/c1/assets/apps/trashbin.osp"
 python3 -I tools/appreg/build.py "$T/c1" "$T/reg1" > /dev/null && bad "counter-proof: missing icon source not detected" || ok "counter-proof: missing icon source fails the build"
-mkdir -p "$T/c2"; cp -a "$ROOT/tools" "$ROOT/assets" "$T/c2/"; head -c 1036 /dev/zero > "$T/c2/assets/pkgicons/top/symbol.osym"
-python3 -I tools/appreg/build.py "$T/c2" "$T/reg2" > /dev/null 2>&1; r=$(check "$T/c2" "$T/reg2" 2>&1 | grep -c "FAIL  top")
+mkdir -p "$T/c2"; cp -a "$ROOT/tools" "$ROOT/assets" "$T/c2/"; head -c 1036 /dev/zero > "$T/c2/assets/pkgicons/calc/symbol.osym"
+python3 -I tools/appreg/build.py "$T/c2" "$T/reg2" > /dev/null 2>&1; r=$(check "$T/c2" "$T/reg2" 2>&1 | grep -c "FAIL  calc")
 [ "$r" -ge 1 ] && ok "counter-proof: a 16x16-style symbol is rejected" || bad "counter-proof: low-res symbol accepted"
 echo "PINAUDIT: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

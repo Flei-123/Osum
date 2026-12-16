@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pure-Firn SHA-256 (FIPS 180-4) for hash-checked AOT cache and module integrity.
+
+import std.rt
+
+export { sha256, sha256_hex, hash_eq }
+
+static mut K: [u32; 64] = [
+    0x428a2f98 as u32, 0x71374491 as u32, 0xb5c0fbcf as u32, 0xe9b5dba5 as u32,
+    0x3956c25b as u32, 0x59f111f1 as u32, 0x923f82a4 as u32, 0xab1c5ed5 as u32,
+    0xd807aa98 as u32, 0x12835b01 as u32, 0x243185be as u32, 0x550c7dc3 as u32,
+    0x72be5d74 as u32, 0x80deb1fe as u32, 0x9bdc06a7 as u32, 0xc19bf174 as u32,
+    0xe49b69c1 as u32, 0xefbe4786 as u32, 0x0fc19dc6 as u32, 0x240ca1cc as u32,
+    0x2de92c6f as u32, 0x4a7484aa as u32, 0x5cb0a9dc as u32, 0x76f988da as u32,
+    0x983e5152 as u32, 0xa831c66d as u32, 0xb00327c8 as u32, 0xbf597fc7 as u32,
+    0xc6e00bf3 as u32, 0xd5a79147 as u32, 0x06ca6351 as u32, 0x14292967 as u32,
+    0x27b70a85 as u32, 0x2e1b2138 as u32, 0x4d2c6dfc as u32, 0x53380d13 as u32,
+    0x650a7354 as u32, 0x766a0abb as u32, 0x81c2c92e as u32, 0x92722c85 as u32,
+    0xa2bfe8a1 as u32, 0xa81a664b as u32, 0xc24b8b70 as u32, 0xc76c51a3 as u32,
+    0xd192e819 as u32, 0xd6990624 as u32, 0xf40e3585 as u32, 0x106aa070 as u32,
+    0x19a4c116 as u32, 0x1e376c08 as u32, 0x2748774c as u32, 0x34b0bcb5 as u32,
+    0x391c0cb3 as u32, 0x4ed8aa4a as u32, 0x5b9cca4f as u32, 0x682e6ff3 as u32,
+    0x748f82ee as u32, 0x78a5636f as u32, 0x84c87814 as u32, 0x8cc70208 as u32,
+    0x90befffa as u32, 0xa4506ceb as u32, 0xbef9a3f7 as u32, 0xc67178f2 as u32,
+]
+
+// Explicit 32-bit wrap prevents checked-arithmetic traps under release-safe builds.
+fn add32(a: u32, b: u32) -> u32 {
+    return (((a as u64) + (b as u64)) & 0xFFFFFFFF) as u32
+}
+
+fn rotr32(x: u32, n: u32) -> u32 {
+    return (x >> n) | (x << (32 as u32 - n))
+}
+
+fn load_be32(p: u64) -> u32 {
+    let b0: u32 = (*(p as *mut u8)) as u32
+    let b1: u32 = (*((p + 1) as *mut u8)) as u32
+    let b2: u32 = (*((p + 2) as *mut u8)) as u32
+    let b3: u32 = (*((p + 3) as *mut u8)) as u32
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+fn store_be32(p: u64, v: u32) {
+    *(p as *mut u8) = ((v >> 24) & 255 as u32) as u8
+    *((p + 1) as *mut u8) = ((v >> 16) & 255 as u32) as u8
+    *((p + 2) as *mut u8) = ((v >> 8) & 255 as u32) as u8
+    *((p + 3) as *mut u8) = (v & 255 as u32) as u8
+}
+
+fn compress(h: *mut u32, blk: u64) {
+    var w: [u32; 64] = [0 as u32; 64]
+    var i: usize = 0
+    while i < 16 {
+        w[i] = load_be32(blk + (i * 4) as u64)
+        i = i + 1
+    }
+    while i < 64 {
+        let s0: u32 = rotr32(w[i - 15], 7 as u32) ^ rotr32(w[i - 15], 18 as u32) ^ (w[i - 15] >> 3 as u32)
+        let s1: u32 = rotr32(w[i - 2], 17 as u32) ^ rotr32(w[i - 2], 19 as u32) ^ (w[i - 2] >> 10 as u32)
+        w[i] = add32(add32(w[i - 16], s0), add32(w[i - 7], s1))
+        i = i + 1
+    }
+    let hp: u64 = h as u64
+    var a: u32 = *((hp + 0) as *mut u32)
+    var b: u32 = *((hp + 4) as *mut u32)
+    var c: u32 = *((hp + 8) as *mut u32)
+    var d: u32 = *((hp + 12) as *mut u32)
+    var e: u32 = *((hp + 16) as *mut u32)
+    var f: u32 = *((hp + 20) as *mut u32)
+    var g: u32 = *((hp + 24) as *mut u32)
+    var hh: u32 = *((hp + 28) as *mut u32)
+    i = 0
+    while i < 64 {
+        let s1: u32 = rotr32(e, 6 as u32) ^ rotr32(e, 11 as u32) ^ rotr32(e, 25 as u32)
+        let ch: u32 = (e & f) ^ ((~e) & g)
+        let t1: u32 = add32(add32(add32(hh, s1), add32(ch, K[i])), w[i])
+        let s0: u32 = rotr32(a, 2 as u32) ^ rotr32(a, 13 as u32) ^ rotr32(a, 22 as u32)
+        let maj: u32 = (a & b) ^ (a & c) ^ (b & c)
+        let t2: u32 = add32(s0, maj)
+        hh = g
+        g = f
+        f = e
+        e = add32(d, t1)
+        d = c
+        c = b
+        b = a
+        a = add32(t1, t2)
+        i = i + 1
+    }
+    *((hp + 0) as *mut u32) = add32(*((hp + 0) as *mut u32), a)
+    *((hp + 4) as *mut u32) = add32(*((hp + 4) as *mut u32), b)
+    *((hp + 8) as *mut u32) = add32(*((hp + 8) as *mut u32), c)
+    *((hp + 12) as *mut u32) = add32(*((hp + 12) as *mut u32), d)
+    *((hp + 16) as *mut u32) = add32(*((hp + 16) as *mut u32), e)
+    *((hp + 20) as *mut u32) = add32(*((hp + 20) as *mut u32), f)
+    *((hp + 24) as *mut u32) = add32(*((hp + 24) as *mut u32), g)
+    *((hp + 28) as *mut u32) = add32(*((hp + 28) as *mut u32), hh)
+}
+
+fn sha256(data: u64, len: u64, out32: u64) {
+    var h: [u32; 8] = [
+        0x6a09e667 as u32, 0xbb67ae85 as u32, 0x3c6ef372 as u32, 0xa54ff53a as u32,
+        0x510e527f as u32, 0x9b05688c as u32, 0x1f83d9ab as u32, 0x5be0cd19 as u32,
+    ]
+    var off: u64 = 0
+    while off + 64 <= len {
+        compress(&h[0], data + off)
+        off = off + 64
+    }
+    var tail: [u8; 128] = [0 as u8; 128]
+    let rem: u64 = len - off
+    if rem > 0 {
+        rt.mem_copy((&tail[0]) as u64, data + off, rem as usize)
+    }
+    tail[rem as usize] = 0x80 as u8
+    var total_tail: u64 = 64
+    if rem >= 56 {
+        total_tail = 128
+    }
+    let bits: u64 = len * 8
+    var k: usize = 0
+    while k < 8 {
+        tail[(total_tail - 1 - k as u64) as usize] = ((bits >> ((k * 8) as u64)) & 255) as u8
+        k = k + 1
+    }
+    compress(&h[0], (&tail[0]) as u64)
+    if total_tail == 128 {
+        compress(&h[0], (&tail[64]) as u64)
+    }
+    var j: usize = 0
+    while j < 8 {
+        store_be32(out32 + (j * 4) as u64, h[j])
+        j = j + 1
+    }
+}
+
+fn hex_nib(v: u8) -> u8 {
+    if v < 10 as u8 {
+        return 48 as u8 + v
+    }
+    return 87 as u8 + v
+}
+
+fn sha256_hex(hash32: u64, out64: u64) {
+    var i: u64 = 0
+    while i < 32 {
+        let b: u8 = *((hash32 + i) as *mut u8)
+        *((out64 + i * 2) as *mut u8) = hex_nib((b >> 4) & 15 as u8)
+        *((out64 + i * 2 + 1) as *mut u8) = hex_nib(b & 15 as u8)
+        i = i + 1
+    }
+}
+
+fn hash_eq(a: u64, b: u64) -> bool {
+    var diff: u8 = 0 as u8
+    var i: u64 = 0
+    while i < 32 {
+        diff = diff | (*((a + i) as *mut u8) ^ *((b + i) as *mut u8))
+        i = i + 1
+    }
+    return diff == 0 as u8
+}

@@ -50,13 +50,51 @@ printf 'import net.b\nimport net.c\nexport { s }\nfn s() {}\n' > "$D/t/lib/libc/
 printf 'export { c }\nfn c() {}\n' > "$D/t/lib/net/c.fi"
 out=$(python3 $L check --root "$D/t" --rules "$rules" --baseline "$D/known.json" 2>&1) && bad "second violation passed" || ok "a NEW violation beside a known one fails"
 
+echo "== 1b. UI layer rules (real layer map, synthetic tree) =="
+real_rules=tools/layers/layers.tsv
+mk_ui() { rm -rf "$D/u"; mkdir -p "$D/u/lib/fui" "$D/u/kernel/ui" "$D/u/kernel/user/uikit" "$D/u/kernel/user/fuiapp" "$D/u/kernel/user/fuiscene"; }
+ui_check() { python3 $L check --root "$D/u" --rules "$real_rules" --baseline "$D/empty.json" 2>&1; }
+ui_expect_fail() {
+    out=$(ui_check); rc=$?
+    if [ $rc -ne 0 ] && printf '%s' "$out" | grep -q "$2"; then ok "$1"; else bad "$1 (rc=$rc)"; fi
+}
+mk_ui
+printf 'export { f }\nfn f() {}\n' > "$D/u/lib/fui/core.fi"
+printf 'import fui.core\nexport { h }\nfn h() {}\n' > "$D/u/kernel/user/fuiapp/hosthead.fi"
+printf 'import fuiapp.hosthead\nexport { k }\nfn k() {}\n' > "$D/u/kernel/user/uikit/k.fi"
+printf 'import uikit.k\nimport fuiapp.hosthead\nexport { s }\nfn s() {}\n' > "$D/u/kernel/user/fuiscene.fi"
+printf 'import fui.core\nexport { w }\nfn w() {}\n' > "$D/u/kernel/ui/w.fi"
+out=$(ui_check) && ok "clean UI stack (fui < host < uikit < scene, kernel -> fui) passes" || bad "clean UI stack fails: $out"
+mk_ui
+printf 'export { f }\nfn f() {}\n' > "$D/u/lib/fui/core.fi"
+printf 'import fuiscene\nexport { k }\nfn k() {}\n' > "$D/u/kernel/user/uikit/k.fi"
+printf 'export { s }\nfn s() {}\n' > "$D/u/kernel/user/fuiscene.fi"
+ui_expect_fail "counter-proof: uikit importing fuiscene is caught" "new up_edges"
+mk_ui
+printf 'import fuiscene\nexport { h }\nfn h() {}\n' > "$D/u/kernel/user/fuiapp/hosthead.fi"
+printf 'export { s }\nfn s() {}\n' > "$D/u/kernel/user/fuiscene.fi"
+ui_expect_fail "counter-proof: the fuiapp host importing fuiscene is caught" "new up_edges"
+mk_ui
+printf 'import fuiscene\nexport { f }\nfn f() {}\n' > "$D/u/lib/fui/core.fi"
+printf 'export { s }\nfn s() {}\n' > "$D/u/kernel/user/fuiscene.fi"
+ui_expect_fail "counter-proof: lib/fui importing a ring-3 scene module is caught" "new up_edges"
+mk_ui
+printf 'import uikit.k\nexport { w }\nfn w() {}\n' > "$D/u/kernel/ui/w.fi"
+printf 'export { k }\nfn k() {}\n' > "$D/u/kernel/user/uikit/k.fi"
+ui_expect_fail "counter-proof: the ring-0 window server importing ring-3 UI is caught" "new forbidden_edges"
+
 echo "== 2. the real tree =="
 out=$(python3 $L check 2>&1); rc=$?
 printf '%s\n' "$out" | head -12 | sed 's/^/        /'
 [ $rc -eq 0 ] && ok "no new upward import, cycle member, giant, loose or unmapped file" || bad "layer rules violated"
 sed 's#^lib/fui\tframework#lib/fui\tstd#' tools/layers/layers.tsv > "$D/swapped.tsv"
 out=$(python3 $L check --rules "$D/swapped.tsv" 2>&1) && bad "counter-proof: wrong layer map on the real tree passed" || ok "counter-proof: wrong layer map on the real tree fails"
-[ "$(python3 $L dump | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["up_edges"]))')" = 0 ] && ok "upward imports: 0" || bad "upward imports not 0"
+dump=$(python3 $L dump)
+for key in up_edges forbidden_edges; do
+    [ "$(printf '%s' "$dump" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['$key']))")" = 0 ] && ok "$key: 0" || bad "$key not 0"
+done
+sed 's#^layer\tuihost$#layer\tUIHOST_TMP#; s#^layer\tuiscene$#layer\tuihost#; s#^layer\tUIHOST_TMP$#layer\tuiscene#; s#\tuihost$#\tUIS_TMP#; s#\tuiscene$#\tuihost#; s#\tUIS_TMP$#\tuiscene#' tools/layers/layers.tsv > "$D/uiswap.tsv"
+out=$(python3 $L check --rules "$D/uiswap.tsv" 2>&1) && bad "counter-proof: swapped host/scene layers on the real tree passed" || ok "counter-proof: swapped host/scene layers on the real tree fail"
 
 echo "== $pass ok, $fail fail =="
 [ $fail -eq 0 ]

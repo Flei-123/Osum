@@ -99,9 +99,9 @@ build_proof() {
     local img=$out/testmarke-usb.img
     [ -f "$img" ] && ok "image file is testmarke-usb.img" || bad "image file name not derived from the brand: $(ls "$out" | head -5 | tr '\n' ' ')"
     [ "$(strings -a "$img" | grep -c 'TestMarke')" -gt 0 ] && ok "image carries the brand TestMarke (positive control)" || bad "image does not contain TestMarke"
-    grep -q 'TestMarke' "$out/limine.conf" && ok "limine config carries TestMarke (positive control)" || bad "limine.conf does not contain TestMarke"
+    grep -q 'TestMarke' "$out/osboot.cfg" && ok "boot menu carries TestMarke (positive control)" || bad "osboot.cfg does not contain TestMarke"
     if artifact_hits "$out"; then
-        ok "no OrientOS / XoffiOS string in kernel, image, limine config and rendered locale"
+        ok "no OrientOS / XoffiOS string in kernel, image, boot menu and rendered locale"
     else
         bad "$(wc -l < "$TMPD/art-left.txt") artifact strings still name a default brand"
         sort "$TMPD/art-left.txt" | uniq -c | sort -nr | head -${BRANDCHECK_SHOW:-40} | cut -c1-170

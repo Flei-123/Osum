@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Polyphase windowed-sinc sample-rate converter for the mixer (integer only: the kernel has no FPU state).
+// One call computes one stereo output frame at the fractional input position idx + frac / 2^32 from a ring of
+// 16-bit stereo frames. Same-rate streams never come here (the mixer copies them bit-exactly).
+
+import libc.regio
+import audiodsp.resamptab
+
+export { HALF_TAPS, PHASES, STEP_ONE, reach, inv_for, frame, out_l, out_r }
+
+// Must match tools/audiodsp/gen_resamp_table.py.
+const HALF_TAPS: u64 = 24
+const PHASES: u64 = 256
+
+const STEP_ONE: u64 = 4294967296
+const INTERP_BITS: u64 = 8
+const INTERP_MASK: u64 = 255
+const FRAME_OCTETS: u64 = 4
+const SIGN_BIT: u64 = 32768
+const WORD_SPAN: i64 = 65536
+
+static mut result: [i64; 2] = [0 as i64, 0 as i64]
+
+// Downsampling stretches the kernel so that the narrower output Nyquist rate is the cutoff; upsampling keeps it.
+fn scale_q32(step: u64) -> u64 {
+    if step < STEP_ONE {
+        return STEP_ONE
+    }
+    return step
+}
+
+// Input frames needed on each side of the output instant.
+fn reach(step: u64) -> u64 {
+    return (HALF_TAPS * scale_q32(step) + STEP_ONE - 1) >> 32
+}
+
+// Table units per input frame, as Q(32 + INTERP_BITS) / scale; computed once per chunk.
+fn inv_for(step: u64) -> u64 {
+    return ((PHASES << INTERP_BITS) << 32) / scale_q32(step)
+}
+
+fn sample16(buf: u64, phys: u64, channel: u64) -> i64 {
+    let v: i64 = regio.read16(buf + phys * FRAME_OCTETS + channel * 2) as i64
+    if v >= SIGN_BIT as i64 {
+        return v - WORD_SPAN
+    }
+    return v
+}
+
+fn kernel_coef(dist_q32: u64, inv: u64) -> i64 {
+    let t: u64 = (dist_q32 * inv) >> 32
+    let i: u64 = t >> INTERP_BITS
+    if i + 1 >= resamptab.TABLE_LEN {
+        return 0
+    }
+    let c0: i64 = resamptab.coef_at(i)
+    let c1: i64 = resamptab.coef_at(i + 1)
+    return c0 + ((c1 - c0) * ((t & INTERP_MASK) as i64)) / 256
+}
+
+fn tap_distance(k: i64, frac: u64) -> u64 {
+    let pos: i64 = k * (STEP_ONE as i64) - (frac as i64)
+    if pos < 0 {
+        return (0 - pos) as u64
+    }
+    return pos as u64
+}
+
+fn round_div(acc: i64, sum: i64) -> i64 {
+    if acc < 0 {
+        return (acc - sum / 2) / sum
+    }
+    return (acc + sum / 2) / sum
+}
+
+// buf: ring base, ring: ring length in frames, r: absolute read position, da: valid frames from r (reads at or past
+// it count as silence, so a finished stream decays instead of replaying stale ring data), idx: frames from r.
+// Frames before r are the already played history; the mixer zeroes the ring on open.
+// The result is divided by the sum of the used coefficients: that keeps DC gain exactly 1, so no table rounding
+// error turns into a phase-dependent gain ripple (sidebands).
+fn frame(buf: u64, ring: u64, r: u64, da: u64, idx: u64, frac: u64, inv: u64, span: u64) {
+    var acc_l: i64 = 0
+    var acc_r: i64 = 0
+    var sum: i64 = 0
+    var k: i64 = 1 - (span as i64)
+    while k <= (span as i64) {
+        let rel: i64 = (idx as i64) + k
+        if rel < (da as i64) {
+            let c: i64 = kernel_coef(tap_distance(k, frac), inv)
+            let phys: u64 = ((r as i64) + rel + (ring as i64)) as u64 % ring
+            sum = sum + c
+            acc_l = acc_l + c * sample16(buf, phys, 0)
+            acc_r = acc_r + c * sample16(buf, phys, 1)
+        }
+        k = k + 1
+    }
+    result[0 as usize] = 0 as i64
+    result[1 as usize] = 0 as i64
+    if sum > 0 {
+        result[0 as usize] = round_div(acc_l, sum)
+        result[1 as usize] = round_div(acc_r, sum)
+    }
+}
+
+fn out_l() -> i64 {
+    return result[0 as usize]
+}
+
+fn out_r() -> i64 {
+    return result[1 as usize]
+}

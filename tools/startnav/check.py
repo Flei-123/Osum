@@ -5,7 +5,7 @@ import sys
 
 from PIL import Image
 
-ACCENT = (37, 99, 235)
+ACCENT = (0, 103, 192)
 ACCENT_DISTANCE = 40
 RING_MIN_PIXELS = 30
 RING_MAX_PIXELS_OFF = 4

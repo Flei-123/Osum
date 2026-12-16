@@ -13,7 +13,7 @@ nicht gemessen werden KONNTE, steht das ausdrücklich dabei.
 
 ## 1. Wofür die Runde da war
 
-Justin will OrientOS auf einem echten Rechner installieren und dort den
+the Boss will OrientOS auf einem echten Rechner installieren und dort den
 JARVIS-Helfer laufen lassen. Zwei Dinge standen dem im Weg, und beide
 waren vorher nachgemessen:
 

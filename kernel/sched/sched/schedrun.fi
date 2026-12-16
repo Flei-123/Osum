@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.x86_64.apic
+import sync.atomic
+import arch.cpu
+import gfx.fbmtrr
+import pwr.haltpoll
+import sched.hrt
+import lib.kstate.ksproc
+import lib.kstate
+import arch.msr
+import apprights.policy
+import sched.taskconst
+import sched.taskslot
+import sched.time
+import lib.modes.words_sched
+import sched.sched.schedacct
+import sched.sched.schedbase
+import sched.sched.schedcpu
+import sched.sched.schedtask
+
+fn state_cas(state: u64, i: u64, from: u64, to: u64) -> bool {
+    if i >= ksproc.MAX_TASKS {
+        return false
+    }
+    let won: bool = atomic.cas(taskslot.task_at(state, i) + taskconst.T_STATE, from, to) == from
+    if won && to == taskconst.S_READY {
+        let ap_wake: u64 = policy.acct_addr(taskslot.task_at(state, i) + taskconst.T_ORIGIN, policy.A_WAKE)
+        if ap_wake != 0 {
+            atomic.fetch_add(ap_wake, 1)
+        }
+        kick_one(state, i)
+    }
+    return won
+}
+
+fn start(state: u64, i: u64) -> bool {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_NEW {
+        atomic.lock_give(state, atomic.L_SCHED)
+        schedtask.irq_restore(flags)
+        return false
+    }
+    taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_READY)
+    atomic.lock_give(state, atomic.L_SCHED)
+    schedtask.irq_restore(flags)
+    kick_one(state, i)
+    return true
+}
+
+fn schedule(state: u64) {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    schedule_locked(state)
+    schedtask.irq_restore(flags)
+}
+
+fn schedule_locked(state: u64) {
+    let cur: u64 = schedcpu.current(state)
+    run_locked(state, cur, schedacct.pick(state))
+}
+
+fn run_locked(state: u64, cur: u64, next: u64) {
+    if next == cur {
+        schedacct.keep_locked(state, cur)
+        return
+    }
+    let next_rsp: u64 = taskslot.tget(state, next, taskconst.T_RSP)
+    if next_rsp < 0x1000 || taskslot.tget(state, next, taskconst.T_STATE) == taskconst.S_RUN {
+        asm("ud2", in("rdi") next, in("rsi") next_rsp,
+            in("rdx") taskslot.tget(state, next, taskconst.T_STATE), in("rcx") taskslot.tget(state, next, taskconst.T_KIND),
+            in("r8") cpu.here(state), in("r9") cur,
+            in("r10") schedcpu.tc_get(state, next, schedbase.TC_CPU), clobber("memory"))
+    }
+    if taskslot.tget(state, cur, taskconst.T_STATE) == taskconst.S_RUN {
+        taskslot.tset(state, cur, taskconst.T_STATE, taskconst.S_READY)
+    }
+    taskslot.tset(state, next, taskconst.T_STATE, taskconst.S_RUN)
+    taskslot.tset(state, next, taskconst.T_BUDGET, schedacct.budget_for(state, next))
+    schedacct.ctr_tick(state, cur)
+    schedacct.switch_to(state, cur, next)
+    atomic.lock_give(state, atomic.L_SCHED)
+}
+
+fn yield_now(state: u64) {
+    schedule(state)
+}
+
+fn pat_here(state: u64, me: u64) {
+    if me >= 63 {
+        return
+    }
+    let patv: u64 = kstate.get(state, 0x3C000 + 0x938)
+    if patv == 0 {
+        return
+    }
+    let bit: u64 = 1 << me
+    if (kstate.get(state, 0x3C000 + 0x940) & bit) != 0 {
+        return
+    }
+    if msr.wr(state, 0x277, patv) {
+        let c: u64 = asm("mov rax, cr3", out("rax"))
+        asm("mov cr3, rax", in("rax") c)
+        asm("wbinvd")
+    }
+    atomic.fetch_add(state + 0x3C000 + 0x940, bit)
+}
+
+fn kick_one(state: u64, i: u64) {
+    if kstate.mode_on(state, words_sched.M_NOKICK) {
+        return
+    }
+    let nc: u64 = cpu.count(state)
+    if nc <= 1 {
+        return
+    }
+    let me: u64 = cpu.here(state)
+    if me < 8 && schedbase.desk_hlt[me as usize] != 0 {
+        return
+    }
+    let cur: u64 = schedcpu.current(state)
+    if cur >= ksproc.MAX_TASKS || taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_IDLE || cur == i {
+        return
+    }
+    var k: u64 = 1
+    while k < nc && k < 8 {
+        if k != me && cpu.get(state, k, cpu.C_ONLINE) != 0 && cpu.x_get(state, k, cpu.X_HALTED) != 0
+        && cpu.x_get(state, k, cpu.X_PEND) == 0 && schedcpu.may_run(state, i, k) && schedcpu.ring3_allowed(state, i, k) {
+            cpu.x_set(state, k, cpu.X_PEND, 1)
+            cpu.x_add(state, k, cpu.X_KICKTX, 1)
+            atomic.barrier()
+            if !haltpoll.spinning(k) {
+                apic.ipi_lean(state, cpu.apic_id(state, k), apic.VEC_TIMER | 0x4000)
+            }
+            return
+        }
+        k = k + 1
+    }
+}
+
+fn kick_idle_cores(state: u64) {
+    if kstate.mode_on(state, words_sched.M_NOKICK) {
+        return
+    }
+    let nc: u64 = cpu.count(state)
+    if nc <= 1 {
+        return
+    }
+    var sleeping: u64 = 0
+    var k: u64 = 1
+    while k < nc && k < 8 {
+        if cpu.get(state, k, cpu.C_ONLINE) != 0 && cpu.x_get(state, k, cpu.X_HALTED) != 0
+        && cpu.x_get(state, k, cpu.X_PEND) == 0 {
+            sleeping = sleeping | (1 << k)
+        }
+        k = k + 1
+    }
+    if sleeping == 0 {
+        return
+    }
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n && sleeping != 0 {
+        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_READY && taskslot.tget(state, i, taskconst.T_KIND) != taskconst.K_IDLE {
+            var j: u64 = 1
+            while j < nc && j < 8 {
+                if (sleeping & (1 << j)) != 0 && schedcpu.may_run(state, i, j) && schedcpu.ring3_allowed(state, i, j) {
+                    cpu.x_set(state, j, cpu.X_PEND, 1)
+                    cpu.x_add(state, j, cpu.X_KICKTX, 1)
+                    atomic.barrier()
+                    if !haltpoll.spinning(j) {
+                        apic.ipi_lean(state, cpu.apic_id(state, j), apic.VEC_TIMER | 0x4000)
+                    }
+                    sleeping = sleeping ^ (1 << j)
+                    j = 8
+                } else {
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn wake_due(state: u64) -> u64 {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    var now_ns: u64 = 0
+    if hrt.pending_any() {
+        now_ns = time.mono_ns(state)
+    }
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var woke: u64 = 0
+    var fine_left: bool = false
+    var soonest: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        let ts: u64 = taskslot.tget(state, i, taskconst.T_STATE)
+        if ts == taskconst.S_SLEEP || ts == taskconst.S_POLL {
+            if taskslot.tget(state, i, taskconst.T_WAKE) <= now || hrt.due(i, now_ns) {
+                if state_cas(state, i, ts, taskconst.S_READY) {
+                    woke = woke + 1
+                }
+            } else if hrt.wake_of(i) != 0 {
+                fine_left = true
+                if soonest == 0 || hrt.wake_of(i) < soonest {
+                    soonest = hrt.wake_of(i)
+                }
+            }
+        }
+        i = i + 1
+    }
+    if now_ns != 0 && !fine_left {
+        hrt.clear_pending()
+    } else if fine_left {
+        hrt.set_next(soonest)
+    }
+    return woke
+}
+
+fn fast_tick(state: u64) {
+    if !hrt.pending_any() {
+        hrt.relax_here(state)
+        return
+    }
+    let me: u64 = cpu.here(state)
+    atomic.lock_take(state, atomic.L_SCHED, me)
+    let woke: u64 = wake_due(state)
+    hrt.retune_here(state)
+    if woke == 0 || kstate.get(state, ksproc.PREEMPT) == 0 {
+        atomic.lock_give(state, atomic.L_SCHED)
+        return
+    }
+    kick_idle_cores(state)
+    schedule_locked(state)
+}
+
+fn on_tick(state: u64) {
+    let me: u64 = cpu.here(state)
+    cpu.add(state, me, cpu.C_TICKS, 1)
+    pat_here(state, me)
+    fbmtrr.here(state, me)
+    atomic.lock_take(state, atomic.L_SCHED, me)
+    let _w: u64 = wake_due(state)
+    if !hrt.pending_any() {
+        hrt.relax_here(state)
+    } else if !hrt.long_idle_here(state) {
+        hrt.retune_here(state)
+    }
+    let cur: u64 = schedcpu.current(state)
+    var tick_to: u64 = cur
+    var in_wait: bool = false
+    if me < 8 && schedbase.desk_hlt[me as usize] != 0 {
+        in_wait = true
+        var it: u64 = cpu.get(state, me, cpu.C_IDLE)
+        if it == 0 {
+            it = kstate.get(state, ksproc.IDLE)
+        }
+        if it != 0 && it < ksproc.MAX_TASKS {
+            tick_to = it
+        }
+    }
+    let idle_now: bool = taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_IDLE || in_wait
+    var tick_step: u64 = 1
+    if me == 0 {
+        let now_ticks: u64 = kstate.get(state, ksproc.TICKS)
+        if cpu0_last_tick != 0 && now_ticks > cpu0_last_tick && idle_now && hrt.cpu0_quiet_tick() {
+            tick_step = now_ticks - cpu0_last_tick
+        }
+        cpu0_last_tick = now_ticks
+        hrt.clear_cpu0_quiet_tick()
+    }
+    taskslot.tset(state, tick_to, taskconst.T_TICKS, taskslot.tget(state, tick_to, taskconst.T_TICKS) + tick_step)
+    let ap_cpu: u64 = policy.acct_addr(taskslot.task_at(state, tick_to) + taskconst.T_ORIGIN, policy.A_CPU)
+    if ap_cpu != 0 {
+        atomic.fetch_add(ap_cpu, tick_step)
+    }
+    if idle_now {
+        cpu.add(state, me, cpu.C_IDLETICKS, tick_step)
+    }
+    let tsc_now: u64 = apic.tsc()
+    let tsc_last: u64 = cpu.x_get(state, me, cpu.X_LASTTSC)
+    if tsc_last != 0 && tsc_now > tsc_last {
+        cpu.x_add(state, me, cpu.X_TOTCYC, tsc_now - tsc_last)
+        if idle_now {
+            cpu.x_add(state, me, cpu.X_IDLECYC, tsc_now - tsc_last)
+        }
+    }
+    cpu.x_set(state, me, cpu.X_LASTTSC, tsc_now)
+    if me != 0 && cpu.x_get(state, me, cpu.X_PEND) != 0 {
+        cpu.x_add(state, me, cpu.X_KICKRX, 1)
+    }
+    if !idle_now {
+        kick_idle_cores(state)
+    }
+    schedacct.guard_check(state, cur)
+    if kstate.get(state, ksproc.PREEMPT) == 0 {
+        atomic.lock_give(state, atomic.L_SCHED)
+        return
+    }
+    let budget: u64 = taskslot.tget(state, cur, taskconst.T_BUDGET)
+    if budget > 1 {
+        taskslot.tset(state, cur, taskconst.T_BUDGET, budget - 1)
+        atomic.lock_give(state, atomic.L_SCHED)
+        return
+    }
+    taskslot.tset(state, cur, taskconst.T_BUDGET, 0)
+    schedule_locked(state)
+}
+
+fn timer_tot(state: u64) -> bool {
+    let hz: u64 = apic.tsc_hz(state)
+    if hz == 0 {
+        return false
+    }
+    let k: u64 = cpu.here(state)
+    let now_ticks: u64 = kstate.get(state, ksproc.TICKS)
+    let t: u64 = apic.tsc()
+    let mark_ticks: u64 = cpu.get(state, k, cpu.C_TOTMARKE)
+    if now_ticks != mark_ticks {
+        let time0: u64 = cpu.get(state, k, cpu.C_TOTZEIT)
+        if mark_ticks != 0 && time0 != 0 && t > time0 && now_ticks > mark_ticks {
+            var d: u64 = (t - time0) / (now_ticks - mark_ticks)
+            let per0: u64 = cpu.get(state, k, cpu.C_TOTPER)
+            if per0 == 0 {
+                cpu.set(state, k, cpu.C_TOTPER, d)
+            } else {
+                if d > per0 * 4 {
+                    d = per0 * 4
+                }
+                cpu.set(state, k, cpu.C_TOTPER, (per0 * 3 + d) / 4)
+            }
+        }
+        cpu.set(state, k, cpu.C_TOTMARKE, now_ticks)
+        cpu.set(state, k, cpu.C_TOTZEIT, t)
+        return false
+    }
+    let mark_time: u64 = cpu.get(state, k, cpu.C_TOTZEIT)
+    if mark_time == 0 {
+        cpu.set(state, k, cpu.C_TOTZEIT, t)
+        return false
+    }
+    var limit: u64 = hz / 3
+    let per: u64 = cpu.get(state, k, cpu.C_TOTPER)
+    if per != 0 && per * 8 > limit {
+        limit = per * 8
+    }
+    if t > mark_time && t - mark_time > limit {
+        cpu.add(state, k, cpu.C_TOTZAHL, 1)
+        return true
+    }
+    return false
+}
+
+fn dead_sleeps(state: u64) -> u64 {
+    var sum: u64 = 0
+    var k: u64 = 0
+    while k < cpu.count(state) {
+        sum = sum + cpu.get(state, k, cpu.C_TOTZAHL)
+        k = k + 1
+    }
+    return sum
+}
+
+static mut cpu0_last_tick: u64 = 0
+
+fn input_seq() -> u64 {
+    return schedbase.input_irq_seq
+}

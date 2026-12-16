@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// The observing compositor: `wmd` composes what it can reproduce and judges it against the screen (stage S4 - S6).
+
+export { run_observe }
+
+import libc.clockapi
+import lineout
+import ulib
+import wmd.wmd_args
+import wmd.wmd_base
+import wmd.wmd_blur
+import wmd.wmd_cycle
+import wmd.wmd_host
+import wmd.wmd_screen
+import wmdgpu
+
+fn run_observe(args: u64) -> u64 {
+    var n_cycle: [u8; 12] = "wmd: cycle \0"
+    var n_win: [u8; 10] = " windows=\0"
+    var n_pl: [u8; 8] = " plain=\0"
+    var n_cmp: [u8; 11] = " compared=\0"
+    var n_df: [u8; 9] = " differ=\0"
+    var n_us: [u8; 13] = " compose_us=\0"
+    var n_first: [u8; 8] = " first=\0"
+    var n_row: [u8; 10] = "wmd: row \0"
+    var n_sp: [u8; 2] = " \0"
+    var n_smp: [u8; 13] = "wmd: sample \0"
+    var n_na: [u8; 12] = " notopaque=\0"
+    var n_sv: [u8; 5] = " sv=\0"
+    var n_bv: [u8; 5] = " bv=\0"
+    var n_un: [u8; 15] = "wmd: unstable \0"
+    var n_at: [u8; 5] = " at=\0"
+    var n_wus: [u8; 5] = " us=\0"
+    var n_wn: [u8; 4] = " n=\0"
+    var n_sum: [u8; 14] = "wmd: summary \0"
+    var n_cyc: [u8; 8] = "cycles=\0"
+    var n_good: [u8; 7] = " good=\0"
+    var n_tot: [u8; 11] = " compared=\0"
+    var n_dif: [u8; 9] = " differ=\0"
+    var n_max: [u8; 13] = " compose_us=\0"
+    var n_ready: [u8; 19] = "wmd: ready screen=\0"
+    var n_nofb: [u8; 15] = "wmd: no screen\0"
+    var n_notab: [u8; 14] = "wmd: no table\0"
+    var n_x: [u8; 2] = "x\0"
+    var n_c: [u8; 2] = ",\0"
+    var n_chw: [u8; 9] = " chrome=\0"
+    var n_chp: [u8; 11] = " chromepx=\0"
+    var n_tx: [u8; 10] = " titlepx=\0"
+    var n_cp: [u8; 9] = " capspx=\0"
+    var n_hv: [u8; 8] = " hover=\0"
+    var n_sy: [u8; 8] = " sympx=\0"
+    var l_nochr: [u8; 10] = "nochrome=\0"
+    var l_nopt: [u8; 11] = "nopointer=\0"
+    var l_nobl: [u8; 8] = "noblur=\0"
+    var l_blw: [u8; 9] = "blurwin=\0"
+    var l_nogl: [u8; 9] = "noglass=\0"
+    var n_bl: [u8; 7] = " blur=\0"
+    var l_cyc: [u8; 8] = "cycles=\0"
+    var n_ptr: [u8; 10] = " pointer=\0"
+    var l_hvw: [u8; 11] = "hoverwait=\0"
+    var n_shw: [u8; 9] = " shadow=\0"
+    var n_shp: [u8; 11] = " shadowpx=\0"
+    var n_trm: [u8; 7] = " term=\0"
+    var n_trp: [u8; 9] = " termpx=\0"
+    var n_trd: [u8; 11] = " termdiff=\0"
+    var l_nosh: [u8; 10] = "noshadow=\0"
+    var l_gpu: [u8; 5] = "gpu=\0"
+    var n_bb: [u8; 7] = " bbox=\0"
+    var n_lt: [u8; 8] = " light=\0"
+
+    wmd_host.start(false)
+    wmd_base.o_noshadow = wmd_args.arg_num(args, (&l_nosh[0 as usize]) as u64, 0)
+    wmd_base.o_nochrome = wmd_args.arg_num(args, (&l_nochr[0 as usize]) as u64, 0)
+    wmd_base.o_nopointer = wmd_args.arg_num(args, (&l_nopt[0 as usize]) as u64, 0)
+    wmd_base.o_blurwin = wmd_args.arg_num(args, (&l_blw[0 as usize]) as u64, 0)
+    // The scratch pictures of the blur windows (11 MiB of shared memory) are only taken when the feature is on.
+    if wmd_base.o_blurwin != 0 && !wmd_blur.init() {
+        return 2
+    }
+    wmd_blur.set_options(wmd_args.arg_num(args, (&l_nobl[0 as usize]) as u64, 0), wmd_args.arg_num(args, (&l_nogl[0 as usize]) as u64, 0))
+    wmd_base.o_gpu = wmd_args.arg_num(args, (&l_gpu[0 as usize]) as u64, 0)
+    let hover_wait: u64 = wmd_args.arg_num(args, (&l_hvw[0 as usize]) as u64, 0)
+    let want_cycles: u64 = wmd_args.arg_num(args, (&l_cyc[0 as usize]) as u64, wmd_base.DEFAULT_CYCLES)
+    var hover_seen: u64 = 0
+    wmd_base.p_fba = wmd_host.shm_buffer(wmd_base.MAXPX * 4)
+    wmd_base.p_fbb = wmd_host.shm_buffer(wmd_base.MAXPX * 4)
+    wmd_base.scr_w = wmd_host.screen_w()
+    wmd_base.scr_h = wmd_host.screen_h()
+    wmd_base.pitch = ulib.sys(wmd_base.SYS_DISPGET, wmd_base.DG_PITCH, 0, 0)
+    let rawbpp: u64 = ulib.sys(wmd_base.SYS_DISPGET, wmd_base.DG_BPP, 0, 0)
+    wmd_base.bpp = 0
+    if !ulib.bad(rawbpp) {
+        wmd_base.bpp = rawbpp / 8
+    }
+    if ulib.bad(wmd_base.pitch) || wmd_base.pitch == 0 {
+        wmd_base.pitch = wmd_base.scr_w * 4
+    }
+    if ulib.bad(wmd_base.bpp) || wmd_base.bpp == 0 {
+        wmd_base.bpp = 4
+    }
+    if wmd_base.p_fba == 0 || wmd_base.p_fbb == 0 {
+        lineout.add_text((&n_nofb[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    if wmd_base.scr_w == 0 || wmd_base.scr_h == 0 || wmd_base.scr_w * wmd_base.scr_h > wmd_base.MAXPX || wmd_base.scr_w * wmd_base.bpp > 8192 || wmd_base.bpp != 4 {
+        lineout.add_text((&n_nofb[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    wmd_screen.calibrate()
+    let tfd: u64 = wmd_host.sys3w(wmd_base.WM_TABLE, 0, 0, 0)
+    if ulib.bad(tfd) {
+        lineout.add_text((&n_notab[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    let t: u64 = wmd_screen.mmap_fd(tfd, 4096)
+    if ulib.bad(t) || t == 0 {
+        lineout.add_text((&n_notab[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    let cfd: u64 = wmd_host.sys3w(wmd_base.WM_TABLE, 1, 0, 0)
+    if !ulib.bad(cfd) {
+        let cm: u64 = wmd_screen.mmap_fd(cfd, 4096)
+        if !ulib.bad(cm) && cm != 0 {
+            wmd_base.p_chr = cm
+        }
+        wmd_host.shm_close(cfd)
+    }
+    let sfd: u64 = wmd_host.sys3w(wmd_base.WM_TABLE, 2, 0, 0)
+    if !ulib.bad(sfd) {
+        let sm: u64 = wmd_screen.mmap_fd(sfd, wmd_base.SYM_PAGES * wmd_base.SYM_PAGE_BYTES)
+        if !ulib.bad(sm) && sm != 0 {
+            wmd_base.p_sym = sm
+        }
+        wmd_host.shm_close(sfd)
+    }
+    lineout.add_text((&n_ready[0 as usize]) as u64)
+    lineout.add_unum(wmd_base.scr_w)
+    lineout.add_text((&n_x[0 as usize]) as u64)
+    lineout.add_unum(wmd_base.scr_h)
+    lineout.end_line()
+
+    if wmd_base.o_gpu != 0 {
+        wmd_base.gpu_on = wmdgpu.start(wmd_base.scr_w, wmd_base.scr_h)
+    }
+    var cycles: u64 = 0
+    var good: u64 = 0
+    var tot: u64 = 0
+    var dif: u64 = 0
+    var maxus: u64 = 0
+    var tries: u64 = 0
+    while tries < 160 {
+        tries = tries + 1
+        let rc: u64 = wmd_cycle.cycle(t)
+        if rc == 0 {
+            cycles = cycles + 1
+            if wmd_base.gpu_on {
+                wmdgpu.check((&wmd_base.tab1[0 as usize]) as u64, (&wmd_base.order[0 as usize]) as u64, wmd_base.c_win, (&wmd_base.mask[0 as usize]) as u64, wmd_base.p_fba, wmd_base.p_fbb, (&wmd_base.sb[0 as usize]) as u64, (&wmd_base.mp_ptr[0 as usize]) as u64)
+            }
+            lineout.add_text((&n_cycle[0 as usize]) as u64)
+            lineout.add_unum(cycles)
+            lineout.add_text((&n_win[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_win)
+            lineout.add_text((&n_pl[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_plain)
+            lineout.add_text((&n_cmp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_cmp)
+            lineout.add_text((&n_df[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_diff)
+            lineout.add_text((&n_na[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_na)
+            lineout.add_text((&n_us[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_us)
+            lineout.add_text((&n_shw[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.sh_win)
+            lineout.add_text((&n_shp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.sh_px)
+            lineout.add_text((&n_trm[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_term)
+            lineout.add_text((&n_trp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_term_cmp)
+            lineout.add_text((&n_trd[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_term_diff)
+            lineout.add_text((&n_chw[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_win)
+            lineout.add_text((&n_chp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_px)
+            lineout.add_text((&n_tx[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_txt)
+            lineout.add_text((&n_cp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_cap)
+            lineout.add_text((&n_sy[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_sym)
+            lineout.add_text((&n_ptr[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_ptr)
+            lineout.add_text((&n_bl[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.c_blur)
+            lineout.add_text((&n_hv[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.chr1[22])
+            if wmd_base.c_diff != 0 {
+                lineout.add_text((&n_first[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_fx)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_fy)
+                lineout.add_text((&n_sv[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_sv)
+                lineout.add_text((&n_bv[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_bv)
+                lineout.add_text((&n_bb[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_bx0)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_by0)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_bx1)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_by1)
+                lineout.add_text((&n_lt[0 as usize]) as u64)
+                lineout.add_unum(wmd_base.c_lt)
+            }
+            lineout.end_line()
+            if cycles == 3 && wmd_base.smp_n > 0 {
+                var si3: u64 = 0
+                while si3 < wmd_base.smp_n {
+                    lineout.add_text((&n_smp[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si3 * 4) as usize])
+                    lineout.add_text((&n_c[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si3 * 4 + 1) as usize])
+                    lineout.add_text((&n_sv[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si3 * 4 + 2) as usize])
+                    lineout.add_text((&n_bv[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si3 * 4 + 3) as usize])
+                    lineout.end_line()
+                    si3 = si3 + 1
+                }
+            }
+            if cycles == 40 {
+                var rk: u64 = 0
+                while rk < wmd_base.c_win && rk < wmd_base.MAXWIN {
+                    lineout.add_text((&n_row[0 as usize]) as u64)
+                    var wk: u64 = 0
+                    while wk < 12 {
+                        lineout.add_unum(wmd_base.tab1[(16 + rk * 12 + wk) as usize])
+                        lineout.add_text((&n_sp[0 as usize]) as u64)
+                        wk = wk + 1
+                    }
+                    lineout.end_line()
+                    rk = rk + 1
+                }
+            }
+            if cycles == 40 && wmd_base.smp_n > 0 {
+                var si: u64 = 0
+                while si < wmd_base.smp_n {
+                    lineout.add_text((&n_smp[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si * 4) as usize])
+                    lineout.add_text((&n_c[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si * 4 + 1) as usize])
+                    lineout.add_text((&n_sv[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si * 4 + 2) as usize])
+                    lineout.add_text((&n_bv[0 as usize]) as u64)
+                    lineout.add_unum(wmd_base.smp[(si * 4 + 3) as usize])
+                    lineout.end_line()
+                    si = si + 1
+                }
+            }
+            if wmd_base.c_cmp > 0 && wmd_base.c_diff == 0 {
+                good = good + 1
+            }
+            tot = tot + wmd_base.c_cmp
+            dif = dif + wmd_base.c_diff
+            if wmd_base.c_us > maxus {
+                maxus = wmd_base.c_us
+            }
+        } else {
+            lineout.add_text((&n_un[0 as usize]) as u64)
+            lineout.add_unum(rc)
+            lineout.add_text((&n_at[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.diff_at)
+            lineout.add_text((&n_wus[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.win_us)
+            lineout.add_text((&n_wn[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.win_n)
+            lineout.end_line()
+        }
+        if rc == 0 && wmd_base.chr1[22] != 0 {
+            hover_seen = hover_seen + 1
+        }
+        if cycles >= want_cycles && (hover_wait == 0 || hover_seen >= 3) {
+            tries = 160
+        } else {
+            let _s: u64 = clockapi.sleep_ms(1500)
+        }
+    }
+    lineout.add_text((&n_sum[0 as usize]) as u64)
+    lineout.add_text((&n_cyc[0 as usize]) as u64)
+    lineout.add_unum(cycles)
+    lineout.add_text((&n_good[0 as usize]) as u64)
+    lineout.add_unum(good)
+    lineout.add_text((&n_tot[0 as usize]) as u64)
+    lineout.add_unum(tot)
+    lineout.add_text((&n_dif[0 as usize]) as u64)
+    lineout.add_unum(dif)
+    lineout.add_text((&n_max[0 as usize]) as u64)
+    lineout.add_unum(maxus)
+    lineout.end_line()
+    var k: u64 = 0
+    while k < 60 {
+        let _z: u64 = clockapi.sleep_ms(1000)
+        k = k + 1
+    }
+    return 0
+}

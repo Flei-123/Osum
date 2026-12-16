@@ -5,7 +5,7 @@ import re
 import sys
 
 FIND_IF = re.compile(
-    r"if cmdword\.(find|find_lead)\(cmd, \(&(\w+)\[0\]\) as u64, (\d+)\) != 0 \{\s*\n\s*kstate\.mode_add\(state, kstate\.(M_\w+)\)")
+    r"if cmdword\.(find|find_lead)\(cmd, \(&(\w+)\[0\]\) as u64, (\d+)\) != 0 \{\s*\n\s*kstate\.mode_add\(state, modeadhoc\.(M_\w+)\)")
 WORD_DECL = re.compile(r'var (\w+): \[u8; \d+\] = "([a-z0-9._=/-]+)\\0')
 MODE_CONST = re.compile(r"^const (M_\w+): u64 = (\d+)", re.M)
 HOLDERS = ("s3", "schlafarm", "usbstop", "serholdsti")
@@ -16,7 +16,7 @@ def read(path):
 
 
 def mode_bits(root):
-    return {n: int(v) for n, v in MODE_CONST.findall(read(os.path.join(root, "kernel/lib/kstate.fi")))}
+    return {n: int(v) for n, v in MODE_CONST.findall(read(os.path.join(root, "kernel/lib/modes/modeadhoc.fi")))}
 
 
 def word_map(root):

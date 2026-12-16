@@ -78,8 +78,8 @@ if grep -qE '^\s*static mut t_(zur|vor|auf):' <(bash tools/structure/srcview.sh 
 else
     ok "item 12: the text characters < > ^ are gone"
 fi
-grep -qE 'fuiscene\.icon_button\([a-z]+, icons\.NAV_BACK' <(bash tools/structure/srcview.sh kernel/user/explorer.fi) \
-    && ok "Punkt 12: die Werkzeugleiste ruft icon_button(NAV_BACK)" \
+grep -qE 'fuiscene\.icon_button\([a-z]+, dsword\.word\(ds_icons_names\.BACK\)' <(bash tools/structure/srcview.sh kernel/user/explorer.fi) \
+    && ok "item 12: the toolbar calls icon_button with the fUi BACK symbol" \
     || bad "item 12: no symbol buttons in the toolbar"
 
 grep -qE 'io\.rename' kernel/user/expakt.fi \
@@ -116,21 +116,38 @@ cat > "$OUT/dreh.txt" <<'DREH'
 warteauf explorer: ready || 240
 warte 8
 foto 10-grund
+# --- KOPIEREN (Punkt 1): ONE file (row 2 = alpha.txt, the folders bilder/notizen sort first) goes into
+# /data/bilder. Done before Ctrl+A: a click inside a multi-selection keeps the selection; copying everything would
+# also paste bilder into itself. Enter opens the folder (the scripted double click never reached the table).
+klickauf ftabzeile2
+warte 2
+taste ctrl-c
+warte 3
+marke explorer: cd /data/bilder n=
+klickauf ftabzeile0
+warte 2
+taste ret
+warteneu explorer: cd /data/bilder n=[0-9]+ || 60
+warte 4
+marke explorer: paste n=1 rc=
+taste ctrl-v
+warteneu explorer: paste n=1 rc=[0-9]+ || 60
+warte 8
+foto 12-eingefuegt
+# back to /data: the steps below expect the table of /data
+# the transfer window took the focus: click the table before Backspace goes up
+klickauf ftab
+warte 2
+marke explorer: cd /data n=
+taste backspace
+warteneu explorer: cd /data n=[0-9]+ || 60
+warte 4
 # --- ALLES AUSWAEHLEN (Punkt 3)
 klickauf ftab
 warte 2
 taste ctrl-a
 warte 3
 foto 11-auswahl
-# --- KOPIEREN (Punkt 1)
-taste ctrl-c
-warte 3
-doppelauf ftabzeile0
-warteauf explorer: cd /data/bilder || 60
-warte 4
-taste ctrl-v
-warte 8
-foto 12-eingefuegt
 # --- DAS KONTEXTMENUE
 rklickauf ftab
 warteauf explorer: menurect || 60
@@ -184,8 +201,9 @@ DREH
 # uitrace=yes: the explorer says what it does only under /etc/uitrace (the
 # lines below are that report); without it the run was blind (FUI-ALL F-8).
 # lang=de: the German key layout (Y and Z swapped) is what `ctrl-y` below relies on
+# /data is passed explicitly: a plain launch opens the Start view (no file table), which the clicks below need
 bash tools/design/capture.sh "$OUT/lauf" res="$RES" uitrace=yes lang=de \
-    extra='nostart wigapp=/bin/explorer' drehbuch="$OUT/dreh.txt" \
+    extra='nostart wigapp=/bin/explorer,/data' drehbuch="$OUT/dreh.txt" \
     > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
 if [ ! -s "$S" ]; then
@@ -221,7 +239,8 @@ hat "$S" 'explorer: crumbs n=[0-9]+ field=1' \
     "Punkt 6: Strg+L macht aus der Leiste ein Textfeld"
 
 # --- Punkt 3: die Mehrfachauswahl.
-aus=$(groesste "$S" 'explorer: sel n=[0-9]+')
+# the key trace carries the selection size right after Ctrl+A; a 'sel n=' line only follows plain clicks
+aus=$(groesste "$S" 'explorer: key 1 n=[0-9]+')
 [ "${aus:-0}" -ge 2 ] 2>/dev/null \
     && ok "item 3: Ctrl+A selected $aus rows" \
     || bad "item 3: at most ${aus:-0} rows selected -- Ctrl+A does not work"
@@ -231,7 +250,13 @@ clipn=$(groesste "$S" 'explorer: clip n=[0-9]+')
 [ "${clipn:-0}" -ge 1 ] 2>/dev/null \
     && ok "item 1: Ctrl+C put $clipn paths into the clipboard" \
     || bad "item 1: the clipboard stayed empty -- Ctrl+C does not work"
-hat "$S" 'explorer: paste n=[0-9]+' "Punkt 1: Strg+V hat eingefuegt"
+hat "$S" 'explorer: cd /data/bilder n=[0-9]+' "item 1: the double click entered the real target folder /data/bilder"
+hat "$S" 'explorer: paste n=1 rc=0' "Punkt 1: Strg+V hat eingefuegt"
+if bash tools/mkfsfi/mkfs.sh list "$OUT/lauf/disk.img" 2>/dev/null | awk '{print $1}' | grep -qx '/data/bilder/alpha.txt'; then
+    ok "item 1: the pasted file arrived in /data/bilder (guest disk)"
+else
+    bad "item 1: /data/bilder/alpha.txt is not on the guest disk after Ctrl+V"
+fi
 
 hat "$S" 'explorer: dlgrect' "Punkt 2: F2 macht den Umbenennen-Dialog auf"
 
@@ -294,7 +319,7 @@ if cmp -s "$MT/kernel/user/explorer/expview.fi" "$ROOT/kernel/user/explorer/expv
 else
     printf 'warteauf explorer: ready || 240\nwarte 8\nklickauf ftabkopf0\nwarteauf explorer: view save || 60\nwarte 3\n' > "$OUT/dreh-mut.txt"
     if (cd "$MT" && DESIGNBUILD="$OUT/build-mut" DESIGNREBUILD=1 bash tools/design/capture.sh "$OUT/mut" res="$RES" uitrace=yes lang=de \
-            extra='nostart wigapp=/bin/explorer' drehbuch="$OUT/dreh-mut.txt") > "$OUT/mut.log" 2>&1; then
+            extra='nostart wigapp=/bin/explorer,/data' drehbuch="$OUT/dreh-mut.txt") > "$OUT/mut.log" 2>&1; then
         grep -qaE 'explorer: view save status=0 sort=[0-9]+ rev=[0-9]+ readback=0' "$OUT/mut/serial.txt" \
             && ok "counter-probe: without the store write the read-back turns red" \
             || bad "counter-probe: the mutant still reads back"

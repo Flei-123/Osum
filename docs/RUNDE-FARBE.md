@@ -162,7 +162,7 @@ darueber sagt das bereits ausdruecklich.
 
 `wm.fi:6447`, `6450`, `6491`, `6525`, `6529`, `6533`, `6537`
 (`measure_reason`, `messzeile`, `mess_gruen/rot/weiss/gelb`). Das ist die
-Diagnosetafel, die **Justin vom echten Schirm abfotografiert**. Sie ist
+Diagnosetafel, die **the Boss vom echten Schirm abfotografiert**. Sie ist
 nicht Teil des Schreibtischs: sie wird ueber alles gemalt, **bevor** es
 eine Taskleiste gibt, und sie muss auf einer Maschine lesbar bleiben,
 **deren Thema kaputt ist** — genau die Maschine, auf der sie gebraucht

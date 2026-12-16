@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// SDP data elements (Bluetooth Core Vol 3 Part B 3): header byte = type << 3 | size index, big-endian payloads.
+// Readers take the whole element span [at, end) and return 0 / NONE for anything that would overrun it.
+import libc.octets
+
+export {
+    NONE, T_NIL, T_UINT, T_UUID, T_SEQ, SZ_1, SZ_2, SZ_4,
+    put_uuid16, put_uint8, put_uint16, put_seq_hdr, seq_hdr_len,
+    de_type, de_hdr_len, de_total, de_payload, de_payload_len, de_uint, de_uuid16
+}
+
+const NONE: u64 = 0xFFFFFFFF
+const T_NIL: u64 = 0
+const T_UINT: u64 = 1
+const T_UUID: u64 = 3
+const T_SEQ: u64 = 6
+const SZ_1: u64 = 0
+const SZ_2: u64 = 1
+const SZ_4: u64 = 2
+const SZ_NEXT1: u64 = 5
+const SZ_NEXT2: u64 = 6
+const SZ_NEXT4: u64 = 7
+const SIZE_MASK: u64 = 7
+const TYPE_SHIFT: u64 = 3
+const BASE_UUID_TAIL_AT: u64 = 4
+const BASE_UUID_LEN: u64 = 16
+
+// Bluetooth Base UUID 00000000-0000-1000-8000-00805F9B34FB, bytes 4..15; a 128-bit UUID with this tail is a short UUID.
+static mut base_tail: [u8; 12] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB]
+
+fn header(kind: u64, size: u64) -> u64 {
+    return (kind << TYPE_SHIFT) | size
+}
+
+fn put_uuid16(dst: u64, at: u64, uuid: u64) -> u64 {
+    octets.st8(dst, at, header(T_UUID, SZ_2))
+    octets.st16_be(dst, at + 1, uuid)
+    return 3
+}
+
+fn put_uint8(dst: u64, at: u64, v: u64) -> u64 {
+    octets.st8(dst, at, header(T_UINT, SZ_1))
+    octets.st8(dst, at + 1, v)
+    return 2
+}
+
+fn put_uint16(dst: u64, at: u64, v: u64) -> u64 {
+    octets.st8(dst, at, header(T_UINT, SZ_2))
+    octets.st16_be(dst, at + 1, v)
+    return 3
+}
+
+// Sequence header with a one-octet length; callers keep sequences below 256 octets.
+fn put_seq_hdr(dst: u64, at: u64, payload_len: u64) -> u64 {
+    octets.st8(dst, at, header(T_SEQ, SZ_NEXT1))
+    octets.st8(dst, at + 1, payload_len)
+    return 2
+}
+
+fn seq_hdr_len() -> u64 {
+    return 2
+}
+
+fn de_type(buf: u64, at: u64) -> u64 {
+    return octets.ld8(buf, at) >> TYPE_SHIFT
+}
+
+fn size_index(buf: u64, at: u64) -> u64 {
+    return octets.ld8(buf, at) & SIZE_MASK
+}
+
+fn de_hdr_len(buf: u64, at: u64) -> u64 {
+    let sz: u64 = size_index(buf, at)
+    if sz == SZ_NEXT1 {
+        return 2
+    }
+    if sz == SZ_NEXT2 {
+        return 3
+    }
+    if sz == SZ_NEXT4 {
+        return 5
+    }
+    return 1
+}
+
+fn fixed_len(buf: u64, at: u64) -> u64 {
+    let sz: u64 = size_index(buf, at)
+    if de_type(buf, at) == T_NIL {
+        return 0
+    }
+    if sz == 0 {
+        return 1
+    }
+    if sz == 1 {
+        return 2
+    }
+    if sz == 2 {
+        return 4
+    }
+    if sz == 3 {
+        return 8
+    }
+    return 16
+}
+
+fn de_payload_len(buf: u64, at: u64) -> u64 {
+    let sz: u64 = size_index(buf, at)
+    if sz == SZ_NEXT1 {
+        return octets.ld8(buf, at + 1)
+    }
+    if sz == SZ_NEXT2 {
+        return octets.ld16_be(buf, at + 1)
+    }
+    if sz == SZ_NEXT4 {
+        return octets.ld32_be(buf, at + 1)
+    }
+    return fixed_len(buf, at)
+}
+
+fn de_payload(buf: u64, at: u64) -> u64 {
+    return at + de_hdr_len(buf, at)
+}
+
+// Total octets of the element starting at `at`, or 0 when it does not fit before `end`.
+fn de_total(buf: u64, at: u64, end: u64) -> u64 {
+    if at >= end {
+        return 0
+    }
+    let hdr: u64 = de_hdr_len(buf, at)
+    if at + hdr > end {
+        return 0
+    }
+    let len: u64 = de_payload_len(buf, at)
+    if len > end - at - hdr {
+        return 0
+    }
+    return hdr + len
+}
+
+fn de_uint(buf: u64, at: u64, end: u64) -> u64 {
+    if de_total(buf, at, end) == 0 || de_type(buf, at) != T_UINT {
+        return NONE
+    }
+    let p: u64 = de_payload(buf, at)
+    let len: u64 = de_payload_len(buf, at)
+    if len == 1 {
+        return octets.ld8(buf, p)
+    }
+    if len == 2 {
+        return octets.ld16_be(buf, p)
+    }
+    if len == 4 {
+        return octets.ld32_be(buf, p)
+    }
+    return NONE
+}
+
+fn is_base_tail(buf: u64, p: u64) -> bool {
+    var i: u64 = 0
+    while i < BASE_UUID_LEN - BASE_UUID_TAIL_AT {
+        if octets.ld8(buf, p + BASE_UUID_TAIL_AT + i) != (base_tail[i as usize] as u64) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Short (16-bit) value of a UUID element: UUID16 as is, UUID32/UUID128 only when on the Bluetooth Base UUID.
+fn de_uuid16(buf: u64, at: u64, end: u64) -> u64 {
+    if de_total(buf, at, end) == 0 || de_type(buf, at) != T_UUID {
+        return NONE
+    }
+    let p: u64 = de_payload(buf, at)
+    let len: u64 = de_payload_len(buf, at)
+    if len == 2 {
+        return octets.ld16_be(buf, p)
+    }
+    if len == 4 && octets.ld16_be(buf, p) == 0 {
+        return octets.ld16_be(buf, p + 2)
+    }
+    if len == BASE_UUID_LEN && octets.ld16_be(buf, p) == 0 && is_base_tail(buf, p) {
+        return octets.ld16_be(buf, p + 2)
+    }
+    return NONE
+}

@@ -2,7 +2,7 @@
 
 Branch `taskbar-edge`, on top of round DESKTOP. 27 August 2026.
 
-Justin asked whether the taskbar can be dragged to another screen edge,
+the Boss asked whether the taskbar can be dragged to another screen edge,
 the way Windows 10 could and Windows 11 no longer can. It could not.
 `kernel/user/taskbar.fi` (then `leiste.fi`) had no position at all: the bar was at the bottom
 because `py = sh - PH` stood in the source, and there was nothing to

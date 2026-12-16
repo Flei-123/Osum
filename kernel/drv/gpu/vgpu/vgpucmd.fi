@@ -1,0 +1,833 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import arch.x86_64.apic
+import arch.arch
+import lib.kstate
+import mm.mmframe
+import bus.pci
+import libc.regio
+import lib.tscwait
+import lib.modes.words_vgpu
+import drv.gpu.vgpu.vgpubase
+
+const VGPU_OFF: u64 = 0xF2000
+
+const S_DOOR: u64 = 0x048 // wo Warteschlange 0 geklopft wird
+
+const S_FEAT: u64 = 0x060
+
+const S_LASTERR: u64 = 0x0D8
+
+const POS_STRIDE: u64 = 0x10
+
+const O_EDID: u64 = 0x28
+
+const O_SCALE_USER: u64 = 0x10000
+
+const O_CONN: u64 = 0x00
+
+const O_X: u64 = 0x08
+
+const O_Y: u64 = 0x10
+
+const O_W: u64 = 0x18
+
+const O_H: u64 = 0x20
+
+const S_CUSED: u64 = 0x0F0 // letzter abgearbeiteter used.idx
+
+const DESC_OFF: u64 = 0x0000 // 16 * 16 = 256
+
+const AVAIL_OFF: u64 = 0x1000 // 4 + 16*2 + 2 = 38
+
+const USED_OFF: u64 = 0x2000 // 4 + 16*8 + 2 = 134
+
+const RSP_OFF: u64 = 0x4000 // der Antwortpuffer
+
+const RSP2_OFF: u64 = 0x6000
+
+const CUSED_OFF: u64 = 0x2000
+
+const CRING_BYTES: u64 = 0x5000
+
+const CMD_MAX: u64 = 512
+
+const VENDOR_VIRTIO: u64 = 0x1AF4
+
+const CLASS_DISPLAY: u64 = 0x03
+
+const CAP_VENDOR: u64 = 0x09
+
+const VC_TYPE: u64 = 3
+
+const VC_BAR: u64 = 4
+
+const VC_OFFSET: u64 = 8
+
+const C_DFSELECT: u64 = 0x00
+
+const C_DFEATURE: u64 = 0x04
+
+const C_GFSELECT: u64 = 0x08
+
+const C_GFEATURE: u64 = 0x0C
+
+const C_NUMQ: u64 = 0x12
+
+const C_QSELECT: u64 = 0x16
+
+const C_QSIZE: u64 = 0x18
+
+const C_QMSIX: u64 = 0x1A
+
+const C_QENABLE: u64 = 0x1C
+
+const C_QNOTIFY_OFF: u64 = 0x1E
+
+const C_QDESC: u64 = 0x20
+
+const C_QDRIVER: u64 = 0x28
+
+const C_QDEVICE: u64 = 0x30
+
+const ST_FEATURES_OK: u64 = 8
+
+const F_VERSION_1: u64 = 0
+
+const F_EDID: u64 = 1 // VIRTIO_GPU_F_EDID -- die Tafelkennung
+
+const F_VIRGL: u64 = 0
+
+const NO_VECTOR: u64 = 0xFFFF
+
+const G_NUM_CAPSETS: u64 = 12
+
+const CMD_GET_DISPLAY_INFO: u64 = 0x0100
+
+const RESP_OK_DISPLAY_INFO: u64 = 0x1101
+
+const RESP_OK_EDID: u64 = 0x1104
+
+const CMD_GET_EDID: u64 = 0x010A
+
+const SPIN_LIMIT: u64 = 20000000
+
+const COMMAND_TIMEOUT_MS: u64 = 8000
+
+fn s(off: u64) -> u64 {
+    return VGPU_OFF + off
+}
+
+fn wr16(b: u64, off: u64, v: u64) {
+    __mmio_write16((b + off) as *mut u16, v as u16)
+}
+
+fn wr64(b: u64, off: u64, v: u64) {
+    regio.write32_at(b, off, v & 0xFFFFFFFF)
+    regio.write32_at(b, off + 4, v >> 32)
+}
+
+fn common(state: u64) -> u64 {
+    return kstate.get(state, s(vgpubase.S_COMMON))
+}
+
+fn usable(state: u64) -> bool {
+    return kstate.get(state, s(vgpubase.S_READY)) != 0
+}
+
+fn bdf(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_BDF)) }
+
+fn idx(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_IDX)) }
+
+fn scanout_w(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_SW)) }
+
+fn scanout_h(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_SH)) }
+
+fn scanouts(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_SCANOUTS)) }
+
+fn transfers(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_TRANSFERS)) }
+
+fn flushes(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_FLUSHES)) }
+
+fn oktette(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_OKT)) }
+
+fn error_count(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_ERROR)) }
+
+fn ereignisse(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_EREIG)) }
+
+fn new_w(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_NEUW)) }
+
+fn new_h(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_NEUH)) }
+
+fn umgestellt(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_UMGESTELLT)) }
+
+fn desc_set(table: u64, i: u64, addr: u64, len: u64, flags: u64, next: u64) {
+    let d: u64 = table + i * 16
+    wr64(d, 0, addr)
+    regio.write32_at(d, 8, len)
+    wr16(d, 12, flags)
+    wr16(d, 14, next)
+}
+
+fn avail_put(a: u64, slot: u64, desc: u64) {
+    wr16(a, 4 + slot * 2, desc)
+}
+
+fn avail_publish(a: u64, v: u64) {
+    wr16(a, 2, v & 0xFFFF)
+}
+
+fn used_idx(u: u64) -> u64 {
+    return regio.read16_at(u, 2)
+}
+
+fn kick(state: u64) {
+    let door: u64 = kstate.get(state, s(S_DOOR))
+    if door == 0 {
+        return
+    }
+    wr16(door, 0, 0)
+}
+
+fn find_vcap(d: u64, want: u64) -> u64 {
+    if (pci.cfg_read16(d, 0x06) & 0x10) == 0 {
+        return 0
+    }
+    var off: u64 = pci.cfg_read8(d, 0x34) & 0xFC
+    var guard: u64 = 0
+    while off >= 0x40 && guard < 48 {
+        if pci.cfg_read8(d, off) == CAP_VENDOR {
+            if pci.cfg_read8(d, off + VC_TYPE) == want {
+                return off
+            }
+        }
+        off = pci.cfg_read8(d, off + 1) & 0xFC
+        guard = guard + 1
+    }
+    return 0
+}
+
+fn region(state: u64, i: u64, d: u64, cap: u64) -> u64 {
+    if cap == 0 {
+        return 0
+    }
+    let which: u64 = pci.cfg_read8(d, cap + VC_BAR)
+    if which >= 6 {
+        return 0
+    }
+    let phys: u64 = pci.bar(state, i, which)
+    if phys == 0 || pci.bar_is_io(state, i, which) {
+        return 0
+    }
+    let off: u64 = pci.cfg_read32(d, cap + VC_OFFSET)
+    return apic.map_device(state, phys + off)
+}
+
+fn status(state: u64) -> u64 {
+    return regio.read8_at(common(state), vgpubase.C_STATUS)
+}
+
+fn status_add(state: u64, bits: u64) {
+    regio.write8_at(common(state), vgpubase.C_STATUS, status(state) | bits)
+}
+
+fn reset(state: u64) -> bool {
+    regio.write8_at(common(state), vgpubase.C_STATUS, 0)
+    var spin: u64 = 0
+    while spin < SPIN_LIMIT {
+        if regio.read8_at(common(state), vgpubase.C_STATUS) == 0 {
+            return true
+        }
+        arch.pause()
+        spin = spin + 1
+    }
+    return false
+}
+
+fn cmd_buf(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_RING)) + vgpubase.CMD_OFF }
+
+fn rsp_buf(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_RING)) + RSP_OFF }
+
+fn features(state: u64) -> u64 { return kstate.get(state, s(S_FEAT)) }
+
+fn scanout_resource() -> u64 { return vgpubase.RES_ID }
+
+fn put64(b: u64, off: u64, v: u64) { wr64(b, off, v) }
+
+fn find(state: u64) -> u64 {
+    let n: u64 = pci.count(state)
+    var i: u64 = 0
+    while i < n {
+        if pci.get(state, i, pci.E_VENDOR) == VENDOR_VIRTIO {
+            if pci.get(state, i, pci.E_CLASS) == CLASS_DISPLAY {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return pci.MAX_DEV
+}
+
+fn negotiate(state: u64) -> bool {
+    let b: u64 = common(state)
+    regio.write32_at(b, C_DFSELECT, 0)
+    let dev_lo: u64 = regio.read32_at(b, C_DFEATURE)
+    regio.write32_at(b, C_DFSELECT, 1)
+    let dev_hi: u64 = regio.read32_at(b, C_DFEATURE)
+
+    if (dev_hi & (1 << F_VERSION_1)) == 0 {
+        return false
+    }
+    let lo: u64 = dev_lo & ((1 << F_EDID) | (1 << F_VIRGL))
+    let hi: u64 = 1 << F_VERSION_1
+
+    regio.write32_at(b, C_GFSELECT, 0)
+    regio.write32_at(b, C_GFEATURE, lo)
+    regio.write32_at(b, C_GFSELECT, 1)
+    regio.write32_at(b, C_GFEATURE, hi)
+    kstate.set(state, s(S_FEAT), lo)
+
+    status_add(state, ST_FEATURES_OK)
+    if (status(state) & ST_FEATURES_OK) == 0 {
+        return false
+    }
+    return true
+}
+
+fn queue_setup(state: u64) -> bool {
+    let b: u64 = common(state)
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    wr16(b, C_QSELECT, 0)
+    let offered: u64 = regio.read16_at(b, C_QSIZE)
+    if offered == 0 {
+        return false
+    }
+    if offered > vgpubase.QSIZE {
+        wr16(b, C_QSIZE, vgpubase.QSIZE)
+    }
+    if regio.read16_at(b, C_QSIZE) != vgpubase.QSIZE {
+        return false
+    }
+    wr64(b, C_QDESC, r + DESC_OFF)
+    wr64(b, C_QDRIVER, r + AVAIL_OFF)
+    wr64(b, C_QDEVICE, r + USED_OFF)
+    wr16(b, C_QMSIX, NO_VECTOR)
+    let door: u64 = kstate.get(state, s(vgpubase.S_NOTIFY))
+        + regio.read16_at(b, C_QNOTIFY_OFF) * kstate.get(state, s(vgpubase.S_NMULT))
+    kstate.set(state, s(S_DOOR), door)
+    wr16(b, C_QENABLE, 1)
+    return regio.read16_at(b, C_QENABLE) == 1
+}
+
+fn cursor_queue_setup(state: u64) -> bool {
+    let b: u64 = common(state)
+    if regio.read16_at(b, C_NUMQ) < 2 {
+        return false
+    }
+    let cr: u64 = mmframe.frame_run(state, CRING_BYTES / mmframe.FRAME_SIZE)
+    if cr == 0 {
+        return false
+    }
+    var z: u64 = 0
+    while z < CRING_BYTES {
+        __mmio_write64((cr + z) as *mut u64, 0)
+        z = z + 8
+    }
+    kstate.set(state, s(vgpubase.S_CRING), cr)
+    kstate.set(state, s(vgpubase.S_CAVAIL), 0)
+    kstate.set(state, s(S_CUSED), 0)
+
+    wr16(b, C_QSELECT, 1)
+    let offered: u64 = regio.read16_at(b, C_QSIZE)
+    if offered == 0 {
+        return false
+    }
+    if offered > vgpubase.QSIZE {
+        wr16(b, C_QSIZE, vgpubase.QSIZE)
+    }
+    if regio.read16_at(b, C_QSIZE) != vgpubase.QSIZE {
+        return false
+    }
+    wr64(b, C_QDESC, cr + vgpubase.CDESC_OFF)
+    wr64(b, C_QDRIVER, cr + vgpubase.CAVAIL_OFF)
+    wr64(b, C_QDEVICE, cr + CUSED_OFF)
+    wr16(b, C_QMSIX, NO_VECTOR)
+    let cdoor: u64 = kstate.get(state, s(vgpubase.S_NOTIFY))
+        + regio.read16_at(b, C_QNOTIFY_OFF) * kstate.get(state, s(vgpubase.S_NMULT))
+    kstate.set(state, s(vgpubase.S_CDOOR), cdoor)
+    wr16(b, C_QENABLE, 1)
+    return regio.read16_at(b, C_QENABLE) == 1
+}
+
+fn command(state: u64, length: u64, erwartet: u64) -> bool {
+    return command_rsp(state, length, vgpubase.RSP_MAX, erwartet)
+}
+
+fn command_rsp(state: u64, length: u64, rsp_length: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    let desc: u64 = r + DESC_OFF
+    let avail: u64 = r + AVAIL_OFF
+    let used: u64 = r + USED_OFF
+    let cmd: u64 = r + vgpubase.CMD_OFF
+    let rsp: u64 = r + RSP_OFF
+
+    var z: u64 = 0
+    while z < 32 {
+        __mmio_write64((rsp + z) as *mut u64, 0)
+        z = z + 8
+    }
+
+    desc_set(desc, 0, cmd, length, vgpubase.D_NEXT, 1)
+    desc_set(desc, 1, rsp, rsp_length, vgpubase.D_WRITE, 0)
+
+    return run_chain(state, erwartet)
+}
+
+fn command_data(state: u64, length: u64, data: u64, data_len: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    let desc: u64 = r + DESC_OFF
+    let cmd: u64 = r + vgpubase.CMD_OFF
+    let rsp: u64 = r + RSP_OFF
+
+    var z: u64 = 0
+    while z < 32 {
+        __mmio_write64((rsp + z) as *mut u64, 0)
+        z = z + 8
+    }
+
+    desc_set(desc, 0, cmd, length, vgpubase.D_NEXT, 1)
+    desc_set(desc, 1, data, data_len, vgpubase.D_NEXT, 2)
+    desc_set(desc, 2, rsp, vgpubase.RSP_MAX, vgpubase.D_WRITE, 0)
+    return run_chain(state, erwartet)
+}
+
+fn num_capsets(state: u64) -> u64 {
+    return regio.read32_at(kstate.get(state, s(vgpubase.S_DEVCFG)), G_NUM_CAPSETS)
+}
+
+fn run_chain(state: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    let avail: u64 = r + AVAIL_OFF
+    let used: u64 = r + USED_OFF
+    let rsp: u64 = r + RSP_OFF
+
+    let vor: u64 = used_idx(used)
+    var ai: u64 = kstate.get(state, s(vgpubase.S_AVAIL))
+    avail_put(avail, ai % vgpubase.QSIZE, 0)
+    arch.barrier_write()
+    ai = ai + 1
+    avail_publish(avail, ai)
+    kstate.set(state, s(vgpubase.S_AVAIL), ai)
+    arch.barrier_write()
+    kick(state)
+
+    let deadline: u64 = tscwait.deadline_ms(state, COMMAND_TIMEOUT_MS)
+    var spin: u64 = 0
+    var da: bool = false
+    while !da && !tscwait.passed(deadline, spin, SPIN_LIMIT) {
+        if used_idx(used) != vor {
+            da = true
+        } else {
+            arch.pause()
+            spin = spin + 1
+        }
+    }
+    if !da {
+        kstate.add(state, s(vgpubase.S_ERROR), 1)
+        return false
+    }
+    arch.barrier_read()
+    kstate.set(state, s(vgpubase.S_USED), used_idx(used))
+
+    let typ: u64 = regio.read32_at(rsp, 0)
+    if typ != erwartet {
+        kstate.add(state, s(vgpubase.S_ERROR), 1)
+        kstate.set(state, s(S_LASTERR), typ)
+        return false
+    }
+    return true
+}
+
+fn command_pair(state: u64, length1: u64, length2: u64) -> bool {
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    let desc: u64 = r + DESC_OFF
+    let avail: u64 = r + AVAIL_OFF
+    let used: u64 = r + USED_OFF
+
+    var z: u64 = 0
+    while z < 32 {
+        __mmio_write64((r + RSP_OFF + z) as *mut u64, 0)
+        __mmio_write64((r + RSP2_OFF + z) as *mut u64, 0)
+        z = z + 8
+    }
+
+    // Kette 1: Deskriptor 0 (Befehl) -> 1 (Antwort).
+    desc_set(desc, 0, r + vgpubase.CMD_OFF, length1, vgpubase.D_NEXT, 1)
+    desc_set(desc, 1, r + RSP_OFF, vgpubase.RSP_MAX, vgpubase.D_WRITE, 0)
+    // Kette 2: Deskriptor 2 (Befehl) -> 3 (Antwort).
+    desc_set(desc, 2, r + vgpubase.CMD2_OFF, length2, vgpubase.D_NEXT, 3)
+    desc_set(desc, 3, r + RSP2_OFF, vgpubase.RSP_MAX, vgpubase.D_WRITE, 0)
+
+    let vor: u64 = used_idx(used)
+    var ai: u64 = kstate.get(state, s(vgpubase.S_AVAIL))
+    avail_put(avail, ai % vgpubase.QSIZE, 0)
+    avail_put(avail, (ai + 1) % vgpubase.QSIZE, 2)
+    arch.barrier_write()
+    ai = ai + 2
+    avail_publish(avail, ai)
+    kstate.set(state, s(vgpubase.S_AVAIL), ai)
+    arch.barrier_write()
+    kick(state)
+
+    let deadline: u64 = tscwait.deadline_ms(state, COMMAND_TIMEOUT_MS)
+    var spin: u64 = 0
+    var fertig: bool = false
+    while !fertig && !tscwait.passed(deadline, spin, SPIN_LIMIT) {
+        let now: u64 = used_idx(used)
+        if ((now -% vor) & 0xFFFF) >= 2 {
+            fertig = true
+        } else {
+            arch.pause()
+            spin = spin + 1
+        }
+    }
+    if !fertig {
+        kstate.add(state, s(vgpubase.S_ERROR), 1)
+        return false
+    }
+    arch.barrier_read()
+    kstate.set(state, s(vgpubase.S_USED), used_idx(used))
+
+    let t1: u64 = regio.read32_at(r + RSP_OFF, 0)
+    let t2: u64 = regio.read32_at(r + RSP2_OFF, 0)
+    if t1 != vgpubase.RESP_OK_NODATA || t2 != vgpubase.RESP_OK_NODATA {
+        kstate.add(state, s(vgpubase.S_ERROR), 1)
+        var bad: u64 = t1
+        if t1 == vgpubase.RESP_OK_NODATA {
+            bad = t2
+        }
+        kstate.set(state, s(S_LASTERR), bad)
+        return false
+    }
+    return true
+}
+
+fn header(cmd: u64, typ: u64) {
+    var z: u64 = 0
+    while z < CMD_MAX {
+        __mmio_write64((cmd + z) as *mut u64, 0)
+        z = z + 8
+    }
+    regio.write32_at(cmd, 0, typ)
+}
+
+fn display_info(state: u64) -> bool {
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    let cmd: u64 = r + vgpubase.CMD_OFF
+    let rsp: u64 = r + RSP_OFF
+    header(cmd, CMD_GET_DISPLAY_INFO)
+    if !command(state, 24, RESP_OK_DISPLAY_INFO) {
+        return false
+    }
+    let n: u64 = kstate.get(state, s(vgpubase.S_SCANOUTS))
+    var i: u64 = 0
+    var found: bool = false
+    var heads: u64 = 0
+    let forced: bool = kstate.mode_on(state, words_vgpu.M_VGPUHEADS)
+    while i < n && i < 16 {
+        let e: u64 = rsp + 24 + i * 24
+        let angeschlossen: u64 = regio.read32_at(e, 16)
+        let w: u64 = regio.read32_at(e, 8)
+        let h: u64 = regio.read32_at(e, 12)
+        // TOCTOU audit F-08: the size is the device's word; anything above 16384 is not a display (and w * 4 * h must not wrap)
+        var ok: bool = angeschlossen != 0 && w != 0 && h != 0 && w <= 16384 && h <= 16384
+        // Test bed word `vgpuheads`: QEMU without a GUI backend never flags head >= 1 as enabled.
+        var w2: u64 = w
+        var h2: u64 = h
+        if !ok && i >= 1 && i < vgpubase.OUT_MAX && forced && found {
+            w2 = kstate.get(state, s(vgpubase.S_SW))
+            h2 = kstate.get(state, s(vgpubase.S_SH))
+            if kstate.mode_on(state, words_vgpu.M_VGPUSHORT) {
+                h2 = h2 * 9 / 10
+            }
+            ok = true
+        }
+        // r816 test bed: a head the `hdhot` demo unplugged looks disconnected.
+        if i < vgpubase.OUT_MAX && ((kstate.get(state, s(vgpubase.S_HOTMASK)) >> i) & 1) != 0 {
+            ok = false
+        }
+        if i < vgpubase.OUT_MAX {
+            let o: u64 = vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE
+            if ok {
+                kstate.set(state, s(o + O_CONN), 1)
+                kstate.set(state, s(o + O_X), regio.read32_at(e, 0))
+                kstate.set(state, s(o + O_Y), regio.read32_at(e, 4))
+                kstate.set(state, s(o + O_W), w2)
+                kstate.set(state, s(o + O_H), h2)
+                heads = heads + 1
+            } else {
+                kstate.set(state, s(o + O_CONN), 0)
+                kstate.set(state, s(o + O_W), 0)
+                kstate.set(state, s(o + O_H), 0)
+            }
+        }
+        if ok && !found {
+            kstate.set(state, s(vgpubase.S_SW), w)
+            kstate.set(state, s(vgpubase.S_SH), h)
+            found = true
+        }
+        i = i + 1
+    }
+    kstate.set(state, s(vgpubase.S_HEADS), heads)
+    return found
+}
+
+fn snap_scale(pct: u64) -> u64 {
+    if pct <= 112 { return 100 }
+    if pct <= 137 { return 125 }
+    if pct <= 162 { return 150 }
+    if pct <= 187 { return 175 }
+    if pct <= 225 { return 200 }
+    if pct <= 275 { return 250 }
+    return 300
+}
+
+fn read_edid(state: u64, head: u64) {
+    let kept: u64 = kstate.get(state, s(vgpubase.S_OUTTAB + head * vgpubase.OUT_STRIDE + vgpubase.O_SCALE))
+    read_edid_raw(state, head)
+    if (kept & O_SCALE_USER) != 0 {
+        kstate.set(state, s(vgpubase.S_OUTTAB + head * vgpubase.OUT_STRIDE + vgpubase.O_SCALE), kept)
+    }
+}
+
+fn read_edid_raw(state: u64, head: u64) {
+    let o: u64 = vgpubase.S_OUTTAB + head * vgpubase.OUT_STRIDE
+    kstate.set(state, s(o + O_EDID), 0)
+    kstate.set(state, s(o + vgpubase.O_SCALE), 100)
+    if (kstate.get(state, s(S_FEAT)) & (1 << F_EDID)) == 0 {
+        return
+    }
+    let r: u64 = kstate.get(state, s(vgpubase.S_RING))
+    let cmd: u64 = r + vgpubase.CMD_OFF
+    let rsp: u64 = r + RSP_OFF
+    header(cmd, CMD_GET_EDID)
+    regio.write32_at(cmd, 24, head)
+    if !command(state, 32, RESP_OK_EDID) {
+        return
+    }
+    let size: u64 = regio.read32_at(rsp, 24)
+    if size < 128 {
+        return
+    }
+    let e: u64 = rsp + 32
+    // Header 00 FF FF FF FF FF FF 00 and a base block that sums to 0 (mod 256).
+    if regio.read8_at(e, 0) != 0 || regio.read8_at(e, 7) != 0 {
+        return
+    }
+    var k: u64 = 1
+    while k < 7 {
+        if regio.read8_at(e, k) != 255 { return }
+        k = k + 1
+    }
+    var sum: u64 = 0
+    k = 0
+    while k < 128 {
+        sum = sum + regio.read8_at(e, k)
+        k = k + 1
+    }
+    if (sum % 256) != 0 {
+        return
+    }
+    // Manufacturer id: bytes 8..9, three 5-bit letters (1 = 'A').
+    let m: u64 = (regio.read8_at(e, 8) << 8) | regio.read8_at(e, 9)
+    let l0: u64 = ((m >> 10) & 31) + 64
+    let l1: u64 = ((m >> 5) & 31) + 64
+    let l2: u64 = (m & 31) + 64
+    kstate.set(state, s(o + vgpubase.O_MFR), l0 | (l1 << 8) | (l2 << 16))
+    // Physical size in cm (bytes 21, 22); 0 = unknown (projector / variable).
+    let mmw: u64 = regio.read8_at(e, 21) * 10
+    let mmh: u64 = regio.read8_at(e, 22) * 10
+    kstate.set(state, s(o + vgpubase.O_MMW), mmw)
+    kstate.set(state, s(o + vgpubase.O_MMH), mmh)
+    // Preferred mode: first detailed timing descriptor at byte 54 (pixel clock != 0).
+    var pw: u64 = 0
+    var ph: u64 = 0
+    if (regio.read8_at(e, 54) | regio.read8_at(e, 55)) != 0 {
+        pw = regio.read8_at(e, 56) | ((regio.read8_at(e, 58) & 240) << 4)
+        ph = regio.read8_at(e, 59) | ((regio.read8_at(e, 61) & 240) << 4)
+    }
+    kstate.set(state, s(o + vgpubase.O_PW), pw)
+    kstate.set(state, s(o + vgpubase.O_PH), ph)
+    // Suggested scale from the head's real width in pixels.
+    var sc: u64 = 100
+    let wpx: u64 = kstate.get(state, s(o + O_W))
+    if mmw != 0 && wpx != 0 {
+        let pct: u64 = (wpx * 2540) / (mmw * 96)
+        if pct >= 100 {
+            sc = snap_scale(pct)
+        }
+    }
+    kstate.set(state, s(o + vgpubase.O_SCALE), sc)
+    kstate.set(state, s(o + O_EDID), 1)
+}
+
+fn read_all_edid(state: u64) {
+    var i: u64 = 0
+    while i < vgpubase.OUT_MAX {
+        if head_connected(state, i) {
+            read_edid(state, i)
+        }
+        i = i + 1
+    }
+}
+
+fn head_edid_ok(state: u64, i: u64) -> bool {
+    if i >= vgpubase.OUT_MAX { return false }
+    return kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + O_EDID)) != 0
+}
+
+fn head_mm_w(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + vgpubase.O_MMW))
+}
+
+fn head_scale(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 100 }
+    return kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + vgpubase.O_SCALE)) & 0xFFFF
+}
+
+fn head_scale_user(state: u64, i: u64) -> bool {
+    if i >= vgpubase.OUT_MAX { return false }
+    return (kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + vgpubase.O_SCALE)) & O_SCALE_USER) != 0
+}
+
+fn head_count(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_HEADS)) }
+
+fn head_mirrored(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_MIRRORED)) }
+
+fn head_mirror_errors(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_MIRERR)) }
+
+fn head_connected(state: u64, i: u64) -> bool {
+    if i >= vgpubase.OUT_MAX { return false }
+    return kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + O_CONN)) != 0
+}
+
+fn head_w(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + O_W))
+}
+
+fn head_h(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_OUTTAB + i * vgpubase.OUT_STRIDE + O_H))
+}
+
+fn ext_active(state: u64) -> bool { return kstate.get(state, s(vgpubase.S_EXTON)) != 0 }
+
+fn ext_placed(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_EXTPLACED)) }
+
+fn ext_errors(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_EXTERR)) }
+
+fn ext_clipped(state: u64) -> u64 { return kstate.get(state, s(vgpubase.S_EXTCLIP)) }
+
+fn ext_x(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_EXTTAB + i * vgpubase.EXT_STRIDE))
+}
+
+fn ext_y(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_EXTTAB + i * vgpubase.EXT_STRIDE + 8))
+}
+
+fn ext_w(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_EXTTAB + i * vgpubase.EXT_STRIDE + 16))
+}
+
+fn ext_h(state: u64, i: u64) -> u64 {
+    if i >= vgpubase.OUT_MAX { return 0 }
+    return kstate.get(state, s(vgpubase.S_EXTTAB + i * vgpubase.EXT_STRIDE + 24))
+}
+
+fn ext_head_at(state: u64, x: u64, y: u64) -> u64 {
+    var i: u64 = 0
+    while i < vgpubase.OUT_MAX {
+        let w: u64 = ext_w(state, i)
+        if w != 0 && x >= ext_x(state, i) && x < ext_x(state, i) + w && y >= ext_y(state, i) && y < ext_y(state, i) + ext_h(state, i) {
+            return i
+        }
+        i = i + 1
+    }
+    return vgpubase.OUT_MAX
+}
+
+fn set_scanout_rect(state: u64, id: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    let cmd: u64 = kstate.get(state, s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    header(cmd, vgpubase.CMD_SET_SCANOUT)
+    regio.write32_at(cmd, 24, x)
+    regio.write32_at(cmd, 28, y)
+    regio.write32_at(cmd, 32, w)
+    regio.write32_at(cmd, 36, h)
+    regio.write32_at(cmd, 40, id)
+    regio.write32_at(cmd, 44, vgpubase.RES_ID)
+    return command(state, 48, vgpubase.RESP_OK_NODATA)
+}
+
+fn mirror_active(state: u64) -> bool { return kstate.get(state, s(vgpubase.S_MIRRORRT)) != 0 }
+
+fn pos_active(state: u64, hd: u64) -> bool {
+    if hd >= vgpubase.OUT_MAX { return false }
+    return kstate.get(state, s(vgpubase.S_POSTAB + hd * POS_STRIDE)) != 0
+}
+
+fn pos_clear(state: u64) {
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        kstate.set(state, s(vgpubase.S_POSTAB + hd * POS_STRIDE), 0)
+        hd = hd + 1
+    }
+}
+
+fn pos_store(state: u64, hd: u64, x: u64, y: u64) {
+    let o: u64 = vgpubase.S_POSTAB + hd * POS_STRIDE
+    kstate.set(state, s(o), 1)
+    kstate.set(state, s(o + 8), x | (y << 32))
+}
+
+fn pos_x(state: u64, hd: u64) -> u64 {
+    return kstate.get(state, s(vgpubase.S_POSTAB + hd * POS_STRIDE + 8)) & 0xFFFFFFFF
+}
+
+fn pos_y(state: u64, hd: u64) -> u64 {
+    return kstate.get(state, s(vgpubase.S_POSTAB + hd * POS_STRIDE + 8)) >> 32
+}
+
+fn head_scale_set(state: u64, hd: u64, pct: u64) -> bool {
+    if hd >= vgpubase.OUT_MAX || !head_connected(state, hd) {
+        return false
+    }
+    if snap_scale(pct) != pct {
+        return false
+    }
+    kstate.set(state, s(vgpubase.S_OUTTAB + hd * vgpubase.OUT_STRIDE + vgpubase.O_SCALE), pct | O_SCALE_USER)
+    kstate.add(state, s(vgpubase.S_HOTGEN), 1)
+    return true
+}
+
+fn set_scanout(state: u64, w: u64, h: u64) -> bool {
+    return set_scanout_id(state, 0, w, h)
+}
+
+fn set_scanout_id(state: u64, id: u64, w: u64, h: u64) -> bool {
+    let cmd: u64 = kstate.get(state, s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    header(cmd, vgpubase.CMD_SET_SCANOUT)
+    regio.write32_at(cmd, 24, 0) // r.x
+    regio.write32_at(cmd, 28, 0) // r.y
+    regio.write32_at(cmd, 32, w)
+    regio.write32_at(cmd, 36, h)
+    regio.write32_at(cmd, 40, id) // scanout_id
+    regio.write32_at(cmd, 44, vgpubase.RES_ID)
+    return command(state, 48, vgpubase.RESP_OK_NODATA)
+}

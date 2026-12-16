@@ -27,7 +27,7 @@ PROGS="sh cat echo"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; finish; }
 ./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; finish; }
-printf 'echo ==DRIVERS==\ncat /proc/drivers\necho ==END==\n' > "$D/s.sh"
+printf 'echo ==DRIVERS==\ncat /proc/drivers\necho ==NVME==\ncat /proc/nvme\necho ==PARTS==\ncat /proc/partitions\necho ==END==\n' > "$D/s.sh"
 bash tools/mkfsfi/mkfs.sh build "$D/d.img" 8192 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
     /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
@@ -100,4 +100,12 @@ done
 has "$D/hnvmebad.klar" "self d0 nvme  da=1  bloecke=0  bsize=512" "nvme badclass: blocks hook swapped, size reads 0"
 hasnot "$D/hnvme.klar" "self d0 nvme  da=0" "nvme: not reported absent"
 has "$D/ide.klar" "osum: ata0 sectors=8192" "ide root: legacy path unchanged"
+has "$D/nvme.klar" "present=1" "nvme /proc/nvme: present=1"
+has "$D/nvme.klar" "ready=1" "nvme /proc/nvme: ready=1"
+has "$D/nvme.klar" "fail_step=none" "nvme /proc/nvme: fail_step=none"
+has "$D/nvme.klar" "blocks=8192" "nvme /proc/nvme: blocks=8192"
+has "$D/nvme.klar" "nvme0" "nvme /proc/partitions: lists nvme0"
+has "$D/ide.klar" "present=0" "ide /proc/nvme: present=0"
+has "$D/ide.klar" "ready=0" "ide /proc/nvme: ready=0"
+hasnot "$D/ide.klar" "259       0" "ide /proc/partitions: no phantom nvme0 row"
 finish

@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bsrestore.fi -- `list`, `restore`, `get`.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import bstore.bsbase
+import bstore.bsindex
+import bstore.bspour
+import bstore.bslock
+
+fn list(store: u64) -> u64 {
+    var e_no: [u8; 31] = "backup: no store at \0\0\0\0\0\0\0\0\0\0\0"
+    var entry: [u8; 512] = [0 as u8; 512]
+    let fd: u64 = io.dir_open(store)
+    if errno.failed(fd) {
+        ulib.esay_line((&e_no[0]) as u64, store)
+        return 1
+    }
+    var going: bool = true
+    while going {
+        let n: u64 = io.dir_read(fd, (&entry[0]) as u64, 512)
+        if n == 0 || errno.failed(n) {
+            going = false
+        } else {
+            var at: u64 = 0
+            while at < n {
+                let rec: u64 = (&entry[0]) as u64 + at
+                let nm: u64 = io.dir_name(rec)
+                // Only the snapshots, and without their `S-`.
+                if *((nm) as *mut u8) == 83 as u8 && *((nm + 1) as *mut u8) == 45 as u8 {
+                    ulib.say(nm + 2)
+                    ulib.nl()
+                }
+                at = at + io.dir_reclen(rec)
+            }
+        }
+    }
+    io.close(fd)
+    return 0
+}
+
+// --------------------------------------------------------------- restore
+//
+// `only` is 0 for the whole tree, or a path that must match exactly --
+// which is what `backup get` is.
+
+// --------------------------------------------------------------- restore
+//
+// `only` is 0 for the whole tree, or a path that must match exactly --
+// which is what `backup get` is.
+
+fn restore(store: u64, name: u64, target: u64, only: u64) -> u64 {
+    var e_snap: [u8; 33] = "backup: no such snapshot \0\0\0\0\0\0\0\0"
+    var e_part: [u8; 37] = "backup: the snapshot is incomplete: \0"
+    var e_pack: [u8; 28] = "backup: cannot read PACK\0\0\0\0"
+    var l_f: [u8; 19] = "restored files: \0\0\0"
+    var l_d: [u8; 18] = "restored dirs: \0\0\0"
+    var l_b: [u8; 19] = "restored bytes: \0\0\0"
+    var e_long: [u8; 36] = "backup: a snapshot line is too long\0"
+    var e_mst: [u8; 64] = "backup: this snapshot carries secrets -- the master password is\0"
+
+    if !bslock.guard(store) {
+        return 1
+    }
+    if !bsindex.ix_load(store) {
+        return 1
+    }
+    let snap: u64 = io.open(bsbase.snap_name(store, name), 0)
+    if errno.failed(snap) {
+        ulib.esay_line((&e_snap[0]) as u64, name)
+        return 1
+    }
+    let pack: u64 = bsbase.open_pack_read(store)
+    if errno.failed(pack) {
+        io.close(snap)
+        ulib.esay_line((&e_pack[0]) as u64, 0)
+        return 1
+    }
+    if only == 0 && !ulib.is_dir(target) {
+        io.make_dir(target)
+    }
+    bsbase.n_files = 0
+    bsbase.n_dirs = 0
+    bsbase.b_written = 0
+    bsbase.n_found = 0
+    bsbase.saw_end = false
+    bsbase.pour_open = false
+
+    ulib.rd_init((&bsbase.rdctx[0]) as u64)
+    var first: bool = true
+    var going: bool = true
+    var rc: u64 = 0
+    while going {
+        let m: u64 = ulib.rd_line(snap, (&bsbase.rdctx[0]) as u64, (&bsbase.line[0]) as u64,
+            bsbase.LINE_MAX)
+        if m == ulib.EOF {
+            going = false
+        } else if m + 1 >= bsbase.LINE_MAX {
+            ulib.esay_line((&e_long[0]) as u64, 0)
+            rc = 1
+            going = false
+        } else if first {
+            first = false
+            // `backup1` has four fields per entry, `backup2` five. The
+            // version word is the only thing that says which.
+            bsbase.snap_v2 = m > 6 && bsbase.line[6] == 50 as u8
+        } else if m > 0 {
+            if bsbase.line[0] == 43 as u8 {
+                if bsbase.pour_open && !bspour.pour_hashes(1, m, pack) {
+                    rc = 1
+                    going = false
+                }
+            } else {
+                bspour.pour_finish(true)
+                if !bspour.one_line(m, pack, target, only) {
+                    rc = 1
+                    going = false
+                }
+            }
+        }
+    }
+    bspour.pour_finish(rc == 0)
+    io.close(pack)
+    io.close(snap)
+    // THE MASTER PASSWORD WAS MISSING AND SECRETS WERE IN THE SNAPSHOT.
+    // The run stops and says so. The alternative -- restoring everything
+    // else and reporting success -- would hand somebody a machine that
+    // looks whole and has no credentials, and they would find out at the
+    // worst possible moment.
+    if bsbase.need_master {
+        ulib.esay_line((&e_mst[0]) as u64, name)
+        rc = 1
+    }
+    // AN INCOMPLETE SNAPSHOT IS NOT RESTORED. Without its `end` line the
+    // file is whatever a run that died left behind, and handing back part
+    // of a tree while reporting success is exactly the lie this whole
+    // design exists to avoid.
+    if rc == 0 && !bsbase.saw_end {
+        ulib.esay_line((&e_part[0]) as u64, name)
+        rc = 1
+    }
+    // A `get` that matched nothing has restored nothing, and saying 0 to
+    // that would be the worst kind of answer: the caller would believe the
+    // empty file it now holds.
+    if rc == 0 && only != 0 && bsbase.n_found == 0 {
+        rc = 1
+    }
+    if rc == 0 && only == 0 {
+        bsbase.say_kv((&l_d[0]) as u64, bsbase.n_dirs)
+        bsbase.say_kv((&l_f[0]) as u64, bsbase.n_files)
+        bsbase.say_kv((&l_b[0]) as u64, bsbase.b_written)
+    }
+    return rc
+}
+
+// Splits one snapshot line and does what it says.
+
+fn get(store: u64, name: u64, path: u64, dest: u64) -> u64 {
+    var e_no: [u8; 37] = "backup: no such path in the snapshot\0"
+    let rc: u64 = restore(store, name, dest, path)
+    if rc != 0 {
+        ulib.esay_line((&e_no[0]) as u64, path)
+    }
+    return rc
+}

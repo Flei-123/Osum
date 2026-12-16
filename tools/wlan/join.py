@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from gegenstelle import Authenticator, Zugangspunkt, ptk_ableiten, pmk_aus_psk, ip2i
 from gegenstelle import build_dhcp_ack, build_udp, build_ipv4
-from path_run import build_beacon
+from e2e_path import build_beacon
 
 BIN = sys.argv[1]
 PASS = 0
@@ -83,12 +83,13 @@ def ref_assoc(ch, ssid=SSID):
     body = struct.pack("<HH", 0x0431, 10) + bytes([0, len(ssid)]) + ssid
     body += bytes([1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6C])
     body += bytes.fromhex("30140100000fac040100000fac040100000fac020000")
+    body += bytes([45, 26, 0x2C, 0x00, 0x17, 0xFF]) + bytes(22)
     return mgmt(0x0000, BSSID, MAC, BSSID, body)
 
 
 def scenario(pw=PW, ap_pw=PW, beacon="ok", auth=0, assoc=0, skip=(), tamper_m3=False,
              ack_art=5, dhcp_key=None, ssid_beacon=SSID, offer_xid=XID, offer_art=2, stale_offer=False,
-             multi_addr=False):
+             multi_addr=False, late_offer=False):
     pmk_ap = pmk_aus_psk(ap_pw, SSID)
     pmk_dev = pmk_aus_psk(pw, SSID)
     ap = Authenticator(SSID, ap_pw, BSSID, MAC, anonce=ANONCE, gtk=GTK,
@@ -124,7 +125,7 @@ def scenario(pw=PW, ap_pw=PW, beacon="ok", auth=0, assoc=0, skip=(), tamper_m3=F
         parts["m1"] = b""
     line = "join %s %s %s %s %s %s %s %s %s %s %s" % (
         SSID.hex(), pmk_dev.hex(), SNONCE.hex(), hx(b), hx(parts["auth"]), hx(parts["assoc"]),
-        hx(parts["m1"]), hx(parts["m3"]), hx(parts["offer"]), hx(parts["ack"]), "01" if stale_offer else "00")
+        hx(parts["m1"]), hx(parts["m3"]), hx(parts["offer"]), hx(parts["ack"]), "02" if late_offer else "01" if stale_offer else "00")
     return line.strip(), zp, tk
 
 
@@ -173,7 +174,7 @@ def eapol_of(frame):
 def check_all():
     names = ["good", "wrong_pw", "auth_denied", "assoc_denied", "no_beacon", "other_ssid", "no_assoc",
              "no_m1", "no_m3", "bad_m3_mic", "open_net", "no_offer", "nak", "foreign_dhcp", "wrong_xid", "ack_as_offer", "stale_offer",
-             "multi_addr"]
+             "multi_addr", "late_offer"]
     scs = {
         "good": scenario(),
         "wrong_pw": scenario(pw=b"falschespasswort"),
@@ -193,6 +194,7 @@ def check_all():
         "ack_as_offer": scenario(offer_art=5),
         "stale_offer": scenario(stale_offer=True),
         "multi_addr": scenario(multi_addr=True),
+        "late_offer": scenario(late_offer=True),
     }
     out = run([scs[n][0] for n in names])
     runs = split_runs(out)
@@ -281,6 +283,8 @@ def check_all():
     ok(r["wrong_xid"].dhcp["rc"] == -201, "DHCP offer with a foreign xid is ignored")
     ok(r["ack_as_offer"].dhcp["rc"] == -201, "DHCP ACK where an offer belongs is refused")
     ok(r["stale_offer"].dhcp is not None and r["stale_offer"].dhcp["rc"] == 0 and r["stale_offer"].dhcp["kind"] == 5, "DHCP stale Offer before the ACK is skipped")
+    ok(r["late_offer"].dhcp is not None and r["late_offer"].dhcp["rc"] == 0 and r["late_offer"].dhcp["kind"] == 5,
+       "DHCP offer arriving after 3 s on the wall clock is still accepted (poll counts alone would give up)")
     m = r["multi_addr"].dhcp
     ok(m is not None and m["rc"] == 0 and m["gw"] == ip2i(ROUTERS[0]) and m["mask"] == ip2i("255.255.255.0"),
        "DHCP router option with two addresses: gateway is the first one")

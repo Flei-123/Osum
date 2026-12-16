@@ -97,28 +97,16 @@ else
     {
         :
     }
-    # ESP_KEEP=1: the caller already wrote /limine.conf on the ESP (tools/abkern)
+    # ESP_KEEP=1: the caller already wrote /osboot.cfg on the ESP (tools/abkern)
     if [ -z "${ESP_KEEP:-}" ]; then
-        {
-            echo "timeout: 0"
-            echo "verbose: yes"
-            echo
-            echo "/${BRAND_PRODUCT}"
-            echo "    protocol: multiboot1"
-            echo "    path: boot():/osum.mb"
-            ZL="osum vfs nokbd nosched noproc nofs noring3"
-            [ -n "$NETZ" ] && ZL="$ZL $NETZ"
-            # `initsh` is what runs the script on an image whose inittab has
-            # no console target (every fUi image): without it init goes to
-            # the graphical target and `script=` is never read.
-            [ -n "$SKRIPT" ] && ZL="$ZL initsh"
-            if [ -n "$SKRIPT" ]; then
-                echo "    cmdline: $ZL script=$SKRIPT"
-            else
-                echo "    cmdline: $ZL"
-            fi
-        } > "$OUT/$NAME.conf"
-        mcopy -o -i "$OUT/ziel.img@@1048576" "$OUT/$NAME.conf" ::/limine.conf \
+        ZL="osum vfs nokbd nosched noproc nofs noring3"
+        [ -n "$NETZ" ] && ZL="$ZL $NETZ"
+        # `initsh` is what runs the script on an image whose inittab has
+        # no console target (every fUi image): without it init goes to
+        # the graphical target and `script=` is never read.
+        [ -n "$SKRIPT" ] && ZL="$ZL initsh script=$SKRIPT"
+        printf 'timeout 0\n\nentry %s\nkernel /osum.mb\ncmdline %s\n' "$BRAND_PRODUCT" "$ZL" > "$OUT/$NAME.cfg"
+        mcopy -o -i "$OUT/ziel.img@@1048576" "$OUT/$NAME.cfg" ::/osboot.cfg \
             || { echo "mcopy onto the EFI partition failed" >&2; exit 2; }
     fi
     OVMF=$(ls /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd 2>/dev/null | head -1)

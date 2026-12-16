@@ -89,10 +89,10 @@ ip netns exec "$NS" ethtool -K "$V1" tx off rx off tso off gso off gro off >/dev
 sleep 0.5
 
 start_peer() {
-    : > "$W/peer.log"; rm -f "$W/stall"
+    : > "$W/peer.log"; rm -f "$W/stall" "$W/drop"
     ip netns exec "$NS" python3 "$PEER_SCRIPT" \
         --cert "$W/certs/good.pem" --key "$W/certs/good.key" \
-        --bind "$HOST_IP" --log "$W/peer.log" --stall "$W/stall" \
+        --bind "$HOST_IP" --log "$W/peer.log" --stall "$W/stall" --drop "$W/drop" \
         >"$W/peer.out" 2>&1 & PEER=$!
     for i in $(seq 1 20); do grep -q READY "$W/peer.log" && return 0; sleep 0.25; done
     return 1
@@ -124,9 +124,9 @@ max_hold() {
     grep -a ' HOLD ' "$W/peer.log" | awk '{print $3}' | sort -n | tail -1
 }
 
-echo "== 3. current jarvisd: request that is never answered =="
+echo "== 3. current jarvisd (single attempt): request that is never answered =="
 start_peer || { echo "fake bridge did not start"; cat "$W/peer.out"; exit 1; }
-start_guest "$W/s-new.txt" "" 290000
+start_guest "$W/s-new.txt" "-a 1" 290000
 if wait_welcome 1 60; then ok "device signed in over https (DNS + TLS + wire)"; else bad "device never signed in"; tail -8 "$W/s-new.txt" | sed 's/^/        /'; fi
 WELCOMES=$(grep -c 'ANSWER welcome' "$W/peer.log")
 echo $(( $(date +%s) + STALL_S )) > "$W/stall"
@@ -144,7 +144,7 @@ else
     bad "device did not sign in again within $RECOVER_S s"
 fi
 
-echo "== 4. current jarvisd: link black hole =="
+echo "== 4. current jarvisd (single attempt): link black hole =="
 WELCOMES=$(grep -c 'ANSWER welcome' "$W/peer.log")
 ip netns exec "$NS" ip link set "$V1" down
 note "link down for $BLACKHOLE_S s"
@@ -163,6 +163,32 @@ if grep -aq 'net recovered' "$W/s-new.txt"; then
 else
     bad "no reconnect log line"
 fi
+kill "$PEER" 2>/dev/null; PEER=""; sleep 0.5
+
+echo "== 4b. current jarvisd: a lost request is retried inside the session =="
+start_peer || { echo "fake bridge did not start"; exit 1; }
+start_guest "$W/s-retry.txt" "-B" 150000
+wait_welcome 1 60 || bad "device never signed in"
+sleep 6
+echo 2 > "$W/drop"
+sleep 25
+DROPPED=$(grep -c REQ-DROPPED "$W/peer.log")
+POLLS_AFTER=$(awk '/REQ-DROPPED/{seen=1} seen && / REQ poll/{n++} END{print n+0}' "$W/peer.log")
+[ "$DROPPED" -ge 2 ] && ok "server swallowed $DROPPED requests" || bad "server swallowed only $DROPPED requests"
+[ "$(grep -c 'ANSWER welcome' "$W/peer.log")" -eq 1 ] && ok "no new sign-in after the lost requests" || bad "device signed in again after lost requests"
+[ "$POLLS_AFTER" -ge 1 ] && ok "the same session keeps polling ($POLLS_AFTER polls after the loss)" || bad "no poll after the lost requests"
+grep -aq ' net retry ' "$W/s-retry.txt" && ok "retries are logged" || bad "no retry log line"
+kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
+kill "$PEER" 2>/dev/null; PEER=""; sleep 0.5
+
+echo "== 4c. counter-proof: one attempt per request (-a 1) ends the session =="
+start_peer || { echo "fake bridge did not start"; exit 1; }
+start_guest "$W/s-single.txt" "-B -a 1" 150000
+wait_welcome 1 60 || bad "device never signed in"
+sleep 6
+echo 1 > "$W/drop"
+if wait_welcome 2 $RECOVER_S; then ok "single attempt: one lost request forces a new sign-in"; else bad "counter-proof is not red: no new sign-in after one lost request"; fi
+kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 kill "$PEER" 2>/dev/null; PEER=""; sleep 0.5
 
 echo "== 5. counter-proof: old behaviour (-o) =="
@@ -200,6 +226,17 @@ else
 fi
 sleep 2
 grep -aq ' net recovered ' "$W/s-down.txt" && ok "recovery after the outage is logged" || bad "no recovery log line"
+kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
+
+echo "== 7. control channel: a pending 'off' request keeps the device away from the server =="
+printf 'off' > "$W/control.txt"
+bash tools/mkfsfi/mkfs.sh build "$W/probe.img" 16384 $SPEC "/var/jarvis/control=$W/control.txt" >"$W/mkfs-off.txt" 2>&1 || {
+    echo "mkfs failed"; tail -4 "$W/mkfs-off.txt"; exit 1; }
+: > "$W/peer.log"
+start_guest "$W/s-off.txt" "" 40000
+sleep 30
+grep -aq 'jarvisd: control: bridge off' "$W/s-off.txt" && ok "the control request is applied and logged" || bad "no control log line"
+if grep -aq 'ANSWER welcome' "$W/peer.log"; then bad "the device signed in although the bridge is switched off"; else ok "no sign-in while the bridge is switched off (sections 3 and 6 are the counter-proof: same image without the request signs in)"; fi
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 echo

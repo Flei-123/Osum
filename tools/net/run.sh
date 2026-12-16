@@ -164,8 +164,7 @@ build_stage 1 && ok "firnc1: the same, out of the compiler written in Firn" \
 
 # The driver is part of the freestanding kernel: no libc, no runtime, and
 # not one `syscall` instruction in ring 0. The TCP/IP stack of round K3
-# comes in with it -- and it comes in FROM `lib/net/` of the toolchain, which
-# is the pinned Firn commit and not a copy in this repository.
+# comes in with it -- and it comes in from `lib/net/` of this repository.
 for s in 0 1; do
     [ -f "$TMPD/k$s.o" ] || continue
     undef=$(nm -u "$TMPD/k$s.o" 2>/dev/null | awk '{print $NF}' | sed '/^$/d' | grep -vE '^(osum_panic|kdata|osym_tab|kernel_start)$')
@@ -175,12 +174,15 @@ for s in 0 1; do
     [ "$n" -eq 0 ] && ok "k$s.o: no syscall in the kernel's own code" \
                    || bad "k$s.o: $n syscall instructions"
 done
-[ -n "$(ls lib/net 2>/dev/null | grep -v "^ws.fi$")" ] && bad "there is a copy of the stack in lib/net -- it belongs in vendor/" \
-               || ok "no copy of the TCP/IP stack in this repository (vendor/net/PROVENANCE.md)"
-stack_dup=$(find lib/net lib/httpget kernel/net -name '*.fi' \( -name tcp.fi -o -name stack.fi -o -name wire.fi -o -name arp.fi -o -name udp.fi -o -name icmp.fi \) | head -3)
-[ -z "$stack_dup" ] && ok "no stack module (tcp/stack/wire/arp/udp/icmp) in lib/net, lib/httpget, kernel/net" \
-                    || bad "stack module outside vendor: $stack_dup"
-shared_fn=$(comm -12 <(grep -ho '^fn [a-z_0-9]*' kernel/net/inet.fi | sort -u) <(grep -ho '^fn [a-z_0-9]*' lib/libc/net.fi | sort -u) | head -3)
+# The stack lives in lib/net (single copy); a second copy elsewhere would drift.
+missing=""
+for m in stack tcp tcp_out tcp_seg; do [ -f "lib/net/$m.fi" ] || missing="$missing $m"; done
+[ -z "$missing" ] && ok "the TCP/IP stack is in lib/net (stack, tcp, tcp_out, tcp_seg)" \
+                  || bad "stack modules missing from lib/net:$missing"
+stack_dup=$(find lib/httpget kernel/net -name '*.fi' \( -name tcp.fi -o -name stack.fi -o -name wire.fi -o -name arp.fi -o -name udp.fi -o -name icmp.fi \) | head -3)
+[ -z "$stack_dup" ] && ok "no second copy of a stack module (tcp/stack/wire/arp/udp/icmp) in lib/httpget, kernel/net" \
+                    || bad "stack module outside lib/net: $stack_dup"
+shared_fn=$(comm -12 <(grep -ho '^fn [a-z_0-9]*' kernel/net/inet.fi kernel/net/inet/*.fi | sort -u) <(grep -ho '^fn [a-z_0-9]*' lib/libc/net.fi | sort -u) | head -3)
 [ -z "$shared_fn" ] && ok "kernel/net/inet.fi and lib/libc/net.fi share no function name" \
                     || bad "inet.fi and libc/net.fi both define: $shared_fn"
 n=$(nm "$TMPD/k0.o" 2>/dev/null | grep -cE 'tcp__tcp_input|stack__net_input|wire__checksum')
@@ -238,7 +240,7 @@ wire_down() {
 }
 
 bridge_up() {
-    "$TMPD/bridge" "$V0" "$BPORT" "$QPORT" 2>"$TMPD/br.log" &
+    "$TMPD/bridge" "$V0" "$BPORT" "$QPORT" ${1:-} 2>"$TMPD/br.log" &
     BRPID=$!
     sleep 0.4
 }
@@ -522,6 +524,48 @@ num "losses Osum had to recover from (timer $rex + duplicate acks $fast)" \
 "$(( ${rex:-0} + ${fast:-0} ))" ge 1
 ok "of them on three duplicate acknowledgements, without waiting for the timer: ${fast:-0}"
 has "$TMPD/srv2.log" "echoed 65536" "the python server on the host received every octet exactly once"
+wire_down
+
+# =====================================================================
+echo "== 9b. tc netem: every frame delayed by a random 0-40 ms =="
+# =====================================================================
+# A wireless link reorders in bursts. With every frame delayed by a
+# random 0-40 ms, a full window arrives as more islands than the stack
+# has hole slots (OOO_MAX); the segment at `rcv_nxt` then touches none
+# of them.
+# It must still be taken -- before r1646 it was dropped and every copy
+# of it as well, until a backed-off retransmission filled a neighbour.
+wire_up
+ip netns exec "$NS" tc qdisc add dev "$V1" root netem delay 20ms 20ms >/dev/null 2>&1
+bridge_up
+qemu_bg "$TMPD/k0.mb" "$BASE $NETARGS nsvc=1 nport=7 nbytes=1048576" "$TMPD/reorder.txt"
+await_line "$TMPD/reorder.txt" "nic: listening=7" 25
+ip netns exec "$NS" timeout 90 nc -q 1 "$OSUM_IP" 7 < "$TMPD/mib.bin" >/dev/null 2>&1
+qemu_wait
+bridge_down
+R="$TMPD/reorder.txt"
+num "through heavy reordering: octets that arrived, all of them in order" "$(val "$R" octets)" eq 1048576
+num "segments that arrived out of order" "$(val "$R" ooo)" ge 100
+ok "throughput through reordering: $(val "$R" kib_per_s) KiB/s, islands refused (all hole slots taken): $(val "$R" ooo_full)"
+wire_down
+
+# =====================================================================
+echo "== 9c. bridge holds 9 islands back: the head must still be taken =="
+# =====================================================================
+# Random delay (9b) never fills all hole slots. The bridge's islands mode
+# deterministically leaves the head missing behind 9 islands; before r1646
+# the retransmitted head was refused (no slot, no neighbour) and the stream
+# stalled for good.
+wire_up
+bridge_up islands
+qemu_bg "$TMPD/k0.mb" "$BASE $NETARGS nsvc=1 nport=7 nbytes=1048576" "$TMPD/islands.txt"
+await_line "$TMPD/islands.txt" "nic: listening=7" 25
+ip netns exec "$NS" timeout 90 nc -q 1 "$OSUM_IP" 7 < "$TMPD/mib.bin" >/dev/null 2>&1
+qemu_wait
+bridge_down
+R="$TMPD/islands.txt"
+num "with the head behind 9 islands: octets that arrived, all of them in order" "$(val "$R" octets)" eq 1048576
+num "islands refused because every hole slot was taken" "$(val "$R" ooo_full)" ge 1
 wire_down
 
 # =====================================================================

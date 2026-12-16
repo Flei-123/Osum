@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import fs.dirindex
+import mm.fileshare
+import fs.iattr
+import libc.octets
+import fs.ofsj
+import fs.pcache
+import libc.regio
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscentry
+import fs.fs.fscfree
+import fs.fs.fscgeom
+import fs.fs.fscmap
+
+// The `index`-th block of a file. With `grow` a missing one is created --
+// that is what makes a file grow.
+fn block_of(state: u64, ino: u64, index: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    let b: u64 = file_block(state, ino, index, false)
+    fscgeom.leave(state, flags)
+    return b
+}
+
+fn file_block(state: u64, ino: u64, index: u64, grow: bool) -> u64 {
+    let dn: u64 = fscgeom.directs(state)
+    if index < dn {
+        let b: u64 = fscattr.inode_get(state, ino, fscbase.I_DIRECT + index * 8)
+        if b != 0 || !grow {
+            return b
+        }
+        let fresh: u64 = fscmap.block_alloc_for(state, ino, index)
+        if fresh == 0 {
+            return 0
+        }
+        fscattr.inode_set(state, ino, fscbase.I_DIRECT + index * 8, fresh)
+        return fresh
+    }
+    let k: u64 = index - dn
+    if k < fscbase.PER_BLOCK {
+        return fscmap.single_block(state, ino, k, grow)
+    }
+    let d: u64 = k - fscbase.PER_BLOCK
+    if d < fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        return fscmap.double_block(state, ino, d, grow)
+    }
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    let t: u64 = d - fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    if t < fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        return fscmap.triple_block(state, ino, t, grow)
+    }
+    let q: u64 = t - fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    if q >= fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        return 0
+    }
+    return fscmap.quad_block(state, ino, q, grow)
+}
+
+fn read_at(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
+    return read_blocks(state, ino, off, dst, len, blk.S_SECTORS)
+}
+
+fn read_at_wide(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
+    return read_blocks(state, ino, off, dst, len, blk.S_SECTORS_WIDE)
+}
+
+fn read_at_cached(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
+    return read_blocks(state, ino, off, dst, len, 0)
+}
+
+fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    let size: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
+    var want: u64 = len
+    if off >= size {
+        want = 0
+    } else {
+        if off + want > size {
+            want = size - off
+        }
+    }
+    let dn: u64 = fscgeom.directs(state)
+    // LA-9: the pointer block of the current group of 64 file blocks is read ONCE into `buf_i2` (was: inode + two pointer blocks per 512-byte block)
+    var grp: u64 = 0xFFFFFFFFFFFFFFFF
+    var leaf: u64 = 0
+    var n: u64 = 0
+    while n < want {
+        let pos: u64 = off + n
+        let inb: u64 = pos % fscbase.BS
+        var chunk: u64 = fscbase.BS - inb
+        if chunk > want - n {
+            chunk = want - n
+        }
+        let index: u64 = pos / fscbase.BS
+        var b: u64 = 0
+        if index < dn {
+            b = file_block(state, ino, index, false)
+        } else {
+            let g: u64 = (index - dn) / fscbase.PER_BLOCK
+            if g != grp {
+                grp = g
+                leaf = fscmap.leaf_of(state, ino, index, dn)
+                if leaf != 0 {
+                    if !fscfree.read_pointer_block(state, leaf, span) {
+                        leaf = 0
+                    }
+                }
+            }
+            if leaf != 0 {
+                b = regio.read64(fscgeom.buf_i2(state) + ((index - dn) % fscbase.PER_BLOCK) * 8)
+            }
+        }
+        if b == 0 {
+            octets.zero(dst + n, chunk) // a hole reads as zeros
+        } else {
+            if inb == 0 && chunk == fscbase.BS {
+                var got: bool = false
+                if span != 0 {
+                    got = ofsj.read_stream_span(state, b, dst + n, span | blk.S_SEQ)
+                } else {
+                    got = ofsj.read(state, b, dst + n)
+                }
+                if !got {
+                    fscgeom.leave(state, flags)
+                    return n
+                }
+            } else {
+                if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
+                    fscgeom.leave(state, flags)
+                    return n
+                }
+                fscgeom.copy(fscgeom.buf_dt(state) + inb, dst + n, chunk)
+            }
+        }
+        n = n + chunk
+    }
+    fscgeom.leave(state, flags)
+    return n
+}
+
+// ROUND UNTERBAU: ftruncate() to any size. Growing leaves a hole (a hole reads as zeros). Shrinking first zeroes what lies beyond the
+// new end in the blocks that exist -- otherwise a later growth (or a write past the end) would show the old content again.
+fn set_size(state: u64, ino: u64, new_size: u64) -> bool {
+    let flags: u64 = fscgeom.lock_only(state)
+    blk.wb_begin(state)
+    var ok: bool = true
+    let held: u64 = fscgeom.enter(state)
+    let had_data: bool = new_size == 0 && fscattr.inode_size(state, ino) != 0
+    if had_data {
+        fscentry.file_truncate_run(state, ino)
+        fscattr.touch_mtime(state, ino)
+        fscgeom.leave(state, held)
+    } else {
+        fscgeom.leave(state, held)
+        ok = set_size_run(state, ino, new_size)
+    }
+    let flushed: bool = blk.wb_end(state)
+    fscgeom.unlock_only(state, flags)
+    pcache.drop_ino(state, ino)
+    fileshare.drop_ino(state, ino)
+    dirindex.touch(state, ino)
+    return ok && flushed
+}
+
+fn set_size_run(state: u64, ino: u64, new_size: u64) -> bool {
+    let flags: u64 = fscgeom.enter(state)
+    let old: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
+    if new_size < old {
+        var bi: u64 = new_size / fscbase.BS
+        let inb: u64 = new_size % fscbase.BS
+        let last: u64 = (old + fscbase.BS - 1) / fscbase.BS
+        if inb != 0 {
+            let b: u64 = file_block(state, ino, bi, false)
+            if b != 0 {
+                if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
+                    fscgeom.leave(state, flags)
+                    return false
+                }
+                octets.zero(fscgeom.buf_dt(state) + inb, fscbase.BS - inb)
+                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
+                    fscgeom.leave(state, flags)
+                    return false
+                }
+            }
+            bi = bi + 1
+        }
+        while bi < last {
+            if ofsj.enabled(state) && ofsj.room(state) < 8 {
+                ofsj.chunk(state)
+            }
+            let b: u64 = file_block(state, ino, bi, false)
+            if b != 0 && bi >= fscgeom.directs(state) {
+                octets.zero(fscgeom.buf_dt(state), fscbase.BS)
+                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
+                    fscgeom.leave(state, flags)
+                    return false
+                }
+            }
+            bi = bi + 1
+        }
+        fscfree.free_direct_tail(state, ino, (new_size + fscbase.BS - 1) / fscbase.BS, last)
+    }
+    let ok: bool = fscentry.size_write(state, ino, new_size, false)
+    if ok {
+        fscattr.touch_mtime(state, ino)
+    }
+    fscgeom.leave(state, flags)
+    return ok
+}
+
+fn overwrite_block(state: u64, ino: u64, index: u64) -> u64 {
+    let dn: u64 = fscgeom.directs(state)
+    if index < dn {
+        return fscattr.inode_get(state, ino, fscbase.I_DIRECT + index * 8)
+    }
+    let k: u64 = index - dn
+    if k >= fscbase.PER_BLOCK + fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        return file_block(state, ino, index, false)
+    }
+    if fscbase.lp_lba == 0 || fscbase.lp_ino != ino || fscbase.lp_group != (k >> fscbase.PER_BLOCK_SHIFT) {
+        let lba: u64 = fscmap.leaf_ptr_block(state, ino, k, false)
+        if lba == 0 || !ofsj.read(state, lba, fscfree.lp_data()) {
+            return 0
+        }
+        fscbase.lp_ino = ino
+        fscbase.lp_group = k >> fscbase.PER_BLOCK_SHIFT
+        fscbase.lp_lba = lba
+        iattr.leaf_hold(lba)
+    }
+    return regio.read64(fscfree.lp_data() + (k & (fscbase.PER_BLOCK - 1)) * 8)
+}
+
+fn write_overwrite_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u64 {
+    var cap: u64 = want
+    if cap > WRITE_RUN_BLOCKS {
+        cap = WRITE_RUN_BLOCKS
+    }
+    let dn: u64 = fscgeom.directs(state)
+    let first_index: u64 = pos / fscbase.BS
+    let first: u64 = overwrite_block(state, ino, first_index)
+    if first == 0 {
+        return 0
+    }
+    var count: u64 = 1
+    var scan: bool = true
+    while count < cap {
+        if scan {
+            let run: u64 = fscentry.leaf_run(ino, dn, first_index + count, first + count, cap - count)
+            scan = run != 0
+            count = count + run
+            if count >= cap {
+                break
+            }
+        }
+        let b: u64 = overwrite_block(state, ino, first_index + count)
+        if b != first + count {
+            break
+        }
+        count = count + 1
+    }
+    if !ofsj.write_blocks(state, first, src, count) {
+        return 0
+    }
+    return count * fscbase.BS
+}
+
+fn write_overwrite(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    if len == 0 || ((off | len) & (fscbase.BS - 1)) != 0 || ofsj.enabled(state) {
+        return 0
+    }
+    if ino == 0 || ino > fscgeom.inode_count(state) || fscattr.inode_get(state, ino, fscbase.I_SIZE) < off + len {
+        return 0
+    }
+    fscfree.lp_revive()
+    var n: u64 = 0
+    while n < len {
+        let run: u64 = write_overwrite_run(state, ino, off + n, src + n, (len - n) / fscbase.BS)
+        if run == 0 {
+            break
+        }
+        n = n + run
+    }
+    if n != 0 {
+        fscattr.touch_mtime(state, ino)
+    }
+    return n
+}
+
+fn file_block_cached(state: u64, ino: u64, index: u64) -> u64 {
+    let dn: u64 = fscgeom.directs(state)
+    if index < dn {
+        if fscbase.dp_active != 0 && !ofsj.enabled(state) && ino != 0 && ino <= fscgeom.inode_count(state) {
+            return fscmap.dp_block(state, ino, index)
+        }
+        return file_block(state, ino, index, true)
+    }
+    let k: u64 = index - dn
+    if k >= fscbase.PER_BLOCK + fscbase.PER_BLOCK * fscbase.PER_BLOCK + fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        return file_block(state, ino, index, true)
+    }
+    let group: u64 = k / fscbase.PER_BLOCK
+    if fscbase.lp_lba == 0 || fscbase.lp_ino != ino || fscbase.lp_group != group {
+        if !fscfree.lp_drop(state) {
+            return 0
+        }
+        let lba: u64 = fscmap.leaf_ptr_block(state, ino, k, true)
+        if lba == 0 || !ofsj.read(state, lba, fscfree.lp_data()) {
+            return 0
+        }
+        fscbase.lp_ino = ino
+        fscbase.lp_group = group
+        fscbase.lp_lba = lba
+    }
+    let at: u64 = (k % fscbase.PER_BLOCK) * 8
+    let b: u64 = regio.read64(fscfree.lp_data() + at)
+    if b != 0 {
+        return b
+    }
+    let fresh: u64 = fscmap.block_alloc_for(state, ino, 1)
+    if fresh == 0 {
+        return 0
+    }
+    regio.write64(fscfree.lp_data() + at, fresh)
+    fscbase.lp_dirty = 1
+    return fresh
+}
+
+const WRITE_RUN_BLOCKS: u64 = 256
+
+fn write_full_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u64 {
+    var count: u64 = 0
+    var first: u64 = 0
+    var cap: u64 = want
+    if cap > WRITE_RUN_BLOCKS {
+        cap = WRITE_RUN_BLOCKS
+    }
+    let dn: u64 = fscgeom.directs(state)
+    var scan: bool = true
+    var stop: bool = false
+    fscbase.data_overwrite = 1
+    while count < cap && !stop {
+        let index: u64 = pos / fscbase.BS + count
+        fscbase.run_left = cap - count
+        let b: u64 = file_block_cached(state, ino, index)
+        if b == 0 || (count > 0 && b != first + count) {
+            stop = true
+        } else {
+            if count == 0 {
+                first = b
+            }
+            count = count + 1
+            if scan {
+                let run: u64 = fscentry.leaf_run(ino, dn, index + 1, b + 1, cap - count)
+                scan = run != 0
+                count = count + run
+            }
+        }
+    }
+    fscbase.data_overwrite = 0
+    fscalloc.reserve_release(state)
+    if count == 0 || !ofsj.write_blocks(state, first, src, count) {
+        return 0
+    }
+    return count * fscbase.BS
+}

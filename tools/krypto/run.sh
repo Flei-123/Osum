@@ -81,14 +81,14 @@ else
 fi
 has "$TMPD/map.txt" "0 collisions" "no two ranges overlap"
 
-v=$(grep -aE "^const CRYPT_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+v=$(grep -aE "^const CRYPT_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
 if [ "$(( v ))" = "$(( 0x113000 ))" ]; then
     ok "CRYPT_OFF = $v -- exactly the assigned address"
 else
     bad "CRYPT_OFF = ${v:-missing}, assigned was 0x113000"
 fi
-m=$(grep -aE "^const CRYPT_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+m=$(grep -aE "^const CRYPT_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
 if [ "$(( v + m ))" -le "$(( 0x118000 ))" ]; then
     ok "and ends at $(printf '0x%X' $(( v + m ))), so not beyond 0x118000"
@@ -99,7 +99,7 @@ fi
 mkdir -p "$TMPD/kcopy"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kcopy/" \; )
 sed -i 's/^const CRYPT_OFF: u64 = 0x113000$/const CRYPT_OFF: u64 = 0x108000/' \
-    "$TMPD/kcopy/lib/kstate.fi"
+    "$TMPD/kcopy/lib/"kstate/*.fi
 if python3 tools/kernel/memmap.py "$TMPD/kcopy" > "$TMPD/map2.txt" 2>&1; then
     bad "CONTROL RUN: CRYPT_OFF placed on WMP_OFF and the checker stays silent"
 else

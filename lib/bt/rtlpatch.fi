@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Realtek "RTBTCore" (v2) firmware image parser, the same rules as Linux drivers/bluetooth/btrtl.c
+// (btrtl_parse_section, rtlbt_parse_firmware_v2, project-id scan of the extension tail).
+//
+// Image: signature(8) fw_version(8) num_sections(u32) then per section opcode(u32) len(u32) data. A section holds
+// num(u16) reserved(u16) and `num` subsections: eco(u8) prio(u8) key_id/cb(2) len(u32) data. Only the subsections
+// of the running ROM (eco == rom_version + 1) are downloaded, ordered by priority.
+import libc.octets
+
+export {
+    is_v2, extension_ok, project_id, parse_v2, MAX_SUBSEC, PROJECT_NONE, PROJECT_8852B,
+    SEC_SNIPPETS, SEC_DUMMY, SEC_SECURITY
+}
+
+const SEC_SNIPPETS: u64 = 1
+const SEC_DUMMY: u64 = 2
+const SEC_SECURITY: u64 = 3
+const MAX_SUBSEC: u64 = 32
+const PROJECT_NONE: u64 = 0xFFFF
+const PROJECT_8852B: u64 = 20
+
+const SIG_LEN: u64 = 8
+const HEADER_LEN: u64 = 20
+// Linux cuts 7 bytes of tail (4 extension signature + 3 instruction bytes) before walking sections.
+const TAIL_CUT: u64 = 7
+const SECTION_HDR: u64 = 8
+const SECTION_INNER_HDR: u64 = 4
+const SUBSEC_HDR: u64 = 8
+const EXT_SIG_LEN: u64 = 4
+// Smallest offset where the extension scan still finds one 3-byte instruction (v1 header 14 + 3).
+const SCAN_STOP: u64 = 17
+const OP_EOF: u64 = 0xFF
+const OP_PROJECT: u64 = 0
+
+static mut s_sig: [u8; 9] = "RTBTCore\0"
+static mut sub_off: [u64; 32] = [0 as u64; 32]
+static mut sub_len: [u64; 32] = [0 as u64; 32]
+static mut sub_prio: [u64; 32] = [0 as u64; 32]
+static mut sub_n: u64 = 0
+
+fn is_v2(fw: u64, len: u64) -> bool {
+    if len < HEADER_LEN + EXT_SIG_LEN + 3 {
+        return false
+    }
+    var i: u64 = 0
+    while i < SIG_LEN {
+        if octets.ld8(fw, i) != s_sig[i as usize] as u64 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Tail of every image: 51 04 fd 77.
+fn extension_ok(fw: u64, len: u64) -> bool {
+    if len < EXT_SIG_LEN {
+        return false
+    }
+    let at: u64 = len - EXT_SIG_LEN
+    return octets.ld8(fw, at) == 0x51 && octets.ld8(fw, at + 1) == 0x04 && octets.ld8(fw, at + 2) == 0xFD && octets.ld8(fw, at + 3) == 0x77
+}
+
+// Walks the (data, length, opcode) instructions backwards from the tail until the project-id instruction
+// (opcode 0, length 1). PROJECT_NONE when it is missing or an instruction is malformed.
+fn project_id(fw: u64, len: u64) -> u64 {
+    if !extension_ok(fw, len) {
+        return PROJECT_NONE
+    }
+    var at: u64 = len - EXT_SIG_LEN
+    while at >= SCAN_STOP {
+        let op: u64 = octets.ld8(fw, at - 1)
+        let n: u64 = octets.ld8(fw, at - 2)
+        let data: u64 = octets.ld8(fw, at - 3)
+        at = at - 3
+        if op == OP_EOF {
+            return PROJECT_NONE
+        }
+        if n == 0 {
+            return PROJECT_NONE
+        }
+        if op == OP_PROJECT && n == 1 {
+            return data
+        }
+        if n > at {
+            return PROJECT_NONE
+        }
+        at = at - n
+    }
+    return PROJECT_NONE
+}
+
+// Insert before the first entry whose priority is >= the new one (Linux btrtl_insert_ordered_subsec): equal
+// priorities therefore end up in REVERSE order of appearance.
+fn insert_ordered(off: u64, n: u64, prio: u64) -> bool {
+    if sub_n >= MAX_SUBSEC {
+        return false
+    }
+    var at: u64 = 0
+    while at < sub_n && sub_prio[at as usize] < prio {
+        at = at + 1
+    }
+    var k: u64 = sub_n
+    while k > at {
+        sub_off[k as usize] = sub_off[(k - 1) as usize]
+        sub_len[k as usize] = sub_len[(k - 1) as usize]
+        sub_prio[k as usize] = sub_prio[(k - 1) as usize]
+        k = k - 1
+    }
+    sub_off[at as usize] = off
+    sub_len[at as usize] = n
+    sub_prio[at as usize] = prio
+    sub_n = sub_n + 1
+    return true
+}
+
+// One section body at [sec, sec+len): collects the subsections of this ROM. Returns false on a bad header.
+fn collect_section(fw: u64, sec: u64, len: u64, opcode: u64, rom_version: u64, key_id: u64) -> bool {
+    if len < SECTION_INNER_HDR {
+        return false
+    }
+    let num: u64 = octets.ld16(fw, sec)
+    var at: u64 = sec + SECTION_INNER_HDR
+    let end: u64 = sec + len
+    var i: u64 = 0
+    while i < num {
+        if end - at < SUBSEC_HDR {
+            return true
+        }
+        let n: u64 = octets.ld32(fw, at + 4)
+        if n > end - at - SUBSEC_HDR {
+            return true
+        }
+        let eco: u64 = octets.ld8(fw, at)
+        let prio: u64 = octets.ld8(fw, at + 1)
+        let sec_key: u64 = octets.ld8(fw, at + 2)
+        let body: u64 = at + SUBSEC_HDR
+        at = body + n
+        i = i + 1
+        let wanted: bool = eco == rom_version + 1 && (opcode != SEC_SECURITY || sec_key == key_id)
+        if wanted && !insert_ordered(body, n, prio) {
+            return false
+        }
+    }
+    return true
+}
+
+fn wanted_section(opcode: u64, key_id: u64) -> bool {
+    if opcode == SEC_SNIPPETS || opcode == SEC_DUMMY {
+        return true
+    }
+    // A chip without a key id ignores every security header.
+    return opcode == SEC_SECURITY && key_id != 0
+}
+
+// Copies the selected subsections, in priority order, to out; returns the byte count or 0 on error / no data.
+fn parse_v2(fw: u64, len: u64, rom_version: u64, key_id: u64, out: u64, cap: u64) -> u64 {
+    if !is_v2(fw, len) || !extension_ok(fw, len) {
+        return 0
+    }
+    sub_n = 0
+    let num_sections: u64 = octets.ld32(fw, SIG_LEN + 8)
+    let end: u64 = len - TAIL_CUT
+    var at: u64 = HEADER_LEN
+    var s: u64 = 0
+    while s < num_sections && end - at >= SECTION_HDR {
+        let opcode: u64 = octets.ld32(fw, at)
+        let n: u64 = octets.ld32(fw, at + 4)
+        at = at + SECTION_HDR
+        if n > end - at {
+            s = num_sections
+        } else {
+            if wanted_section(opcode, key_id) && !collect_section(fw, at, n, opcode, rom_version, key_id) {
+                return 0
+            }
+            at = at + n
+            s = s + 1
+        }
+    }
+    var total: u64 = 0
+    var k: u64 = 0
+    while k < sub_n {
+        if total + sub_len[k as usize] > cap {
+            return 0
+        }
+        octets.copy(out + total, fw + sub_off[k as usize], sub_len[k as usize])
+        total = total + sub_len[k as usize]
+        k = k + 1
+    }
+    return total
+}

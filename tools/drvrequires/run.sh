@@ -118,7 +118,7 @@ count_is "$D/a.klar" "provdemo: init" "A: provider initialised exactly twice (bo
 awk '/==INSTALL==/{f=1} f' "$D/a.run" > "$D/a.inst"
 has "$D/a.inst" "installed consinst" "A: drvctl install accepts a package with a provider"
 has "$D/a.inst" "pkg consinst version=1 rank=10 sig=ok tier=native" "A: installed package is usable (provider copied, not marked invalid)"
-has "$D/a.inst" "drvctl: cannot copy provdemo.omod" "A: counter-proof install: missing provider file refused"
+has "$D/a.inst" "drvctl: package is not valid, refused: " "A: counter-proof install: missing provider file refused"
 hasnot "$D/a.klar" "EXCEPTION" "A: no kernel exception"
 has "$D/b.klar" "drvstore: bind consbare -> " "B: bare consumer bound to the testdev"
 has "$D/b.klar" "fail: symbol" "B: without requires= the provider is not loaded: unresolved symbol (R_SYM)"

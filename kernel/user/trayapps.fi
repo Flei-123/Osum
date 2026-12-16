@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
+import msg
 import ulib
 import fui.tray
 import fui.trayline
@@ -30,6 +31,8 @@ const FNV_PRIME: u64 = 1099511628211
 const ICON_FIRST_CODEPOINT: u64 = 0xE000
 const NO_INDEX: u64 = 0xFFFFFFFF
 const TIP_CAP: u64 = 62
+const KEY_MARK: u8 = 64 as u8 // '@': the tooltip names a message key, optionally followed by ":<text>"
+const KEY_ARG: u8 = 58 as u8
 
 static mut P_REGISTRY: [u8; 16] = "/run/tray.items\0"
 static mut M_OPEN: [u8; 10] = "tray.open\0"
@@ -71,6 +74,30 @@ fn copy_text(dst: u64, src: u64, cap: u64) {
         i = i + 1
     }
     *((dst + i) as *mut u8) = 0 as u8
+}
+
+// A daemon cannot know the person's language, so it may publish `@<key>[:<text>]`; the bar translates it here.
+fn resolve_tip() {
+    if tip_tmp[0 as usize] != KEY_MARK {
+        return
+    }
+    var key: [u8; 48] = [0 as u8; 48]
+    var k: u64 = 0
+    var at: u64 = 1
+    while byte_at((&tip_tmp[0 as usize]) as u64, at) != 0 as u8 && byte_at((&tip_tmp[0 as usize]) as u64, at) != KEY_ARG && k < 47 {
+        key[k as usize] = byte_at((&tip_tmp[0 as usize]) as u64, at)
+        k = k + 1
+        at = at + 1
+    }
+    var tail: [u8; 24] = [0 as u8; 24]
+    if byte_at((&tip_tmp[0 as usize]) as u64, at) == KEY_ARG {
+        copy_text((&tail[0 as usize]) as u64, (&tip_tmp[0 as usize]) as u64 + at + 1, 23)
+    }
+    var text: [u8; 64] = [0 as u8; 64]
+    copy_text((&text[0 as usize]) as u64, msg.get((&key[0 as usize]) as u64), TIP_CAP)
+    let used: u64 = trayline.text_len((&text[0 as usize]) as u64)
+    copy_text((&text[0 as usize]) as u64 + used, (&tail[0 as usize]) as u64, TIP_CAP - used)
+    copy_text((&tip_tmp[0 as usize]) as u64, (&text[0 as usize]) as u64, TIP_CAP)
 }
 
 fn name_ptr(i: u64) -> u64 {
@@ -310,6 +337,7 @@ fn apply_line(t: *mut tray.Tray, b: u64, from: u64, to: u64) {
         return
     }
     trayline.field_copy(b, from, to, trayline.F_TIP, (&tip_tmp[0 as usize]) as u64, TIP_CAP)
+    resolve_tip()
     let icon: u64 = trayline.field_num(b, from, to, trayline.F_ICON)
     let nm: u64 = (&name_tmp[0 as usize]) as u64
     var i: u64 = find_owner(nm)

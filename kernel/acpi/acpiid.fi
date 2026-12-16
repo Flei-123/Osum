@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/acpi/acpiid.fi -- find a device by hardware id through _HID OR _CID.
+//
+// Linux matches drivers against both ids (acpi_match_device_ids). Firmware
+// often puts the vendor id in _HID and the generic one only in _CID: the
+// Surface Laptop 4 PEPD device is _HID "INT33A1", _CID EisaId "PNP0D80".
+profile kernel
+
+import lib.kstate
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+import acpi.amlev
+import libc.regio
+
+export { find_compatible }
+
+// _CID may be a package of ids; real firmware lists a handful at most.
+const CID_LIST_MAX: u64 = 16
+const TEXT_MAX: u64 = 16
+
+fn text_equal(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while i < TEXT_MAX {
+        let x: u64 = kstate.get8(a + i)
+        if x != kstate.get8(b + i) {
+            return false
+        }
+        if x == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// One id object: an integer (packed EISA id) or a string.
+fn id_matches(o: u64, eisa: u64, txt: u64) -> bool {
+    let kind: u64 = regio.read64(o)
+    if kind == amlobj.OT_INT {
+        return amlobj.to_int(o) == eisa
+    }
+    if kind == amlobj.OT_STR {
+        return text_equal(amlobj.ov1(o), txt)
+    }
+    return false
+}
+
+fn list_matches(state: u64, o: u64, eisa: u64, txt: u64) -> bool {
+    var i: u64 = 0
+    while i < amlobj.ov2(o) && i < CID_LIST_MAX {
+        let at: u64 = amlobj.pkg_at(o, i)
+        if at != 0 {
+            var e: [u64; 3] = [0 as u64; 3]
+            amlobj.ocopy((&e[0]) as u64, at)
+            amlev.deref(state, (&e[0]) as u64)
+            if id_matches((&e[0]) as u64, eisa, txt) {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Evaluate the id child `seg` (_HID or _CID) of `device` and compare.
+fn child_matches(state: u64, device: u64, seg: u64, eisa: u64, txt: u64) -> bool {
+    let n: u64 = amlns.child(state, device, seg)
+    if n == amlns.NONE {
+        return false
+    }
+    var r: [u64; 3] = [0 as u64; 3]
+    if !aml.eval_node(state, n, (&r[0]) as u64) {
+        amlns.err_clear(state)
+        return false
+    }
+    if regio.read64((&r[0]) as u64) == amlobj.OT_PKG {
+        return list_matches(state, (&r[0]) as u64, eisa, txt)
+    }
+    return id_matches((&r[0]) as u64, eisa, txt)
+}
+
+// First device whose _HID or _CID is `eisa` (packed) or the text `txt`.
+// Returns the DEVICE node or amlns.NONE.
+fn find_compatible(state: u64, eisa: u64, txt: u64) -> u64 {
+    var w_hid: [u8; 5] = "_HID\0"
+    var w_cid: [u8; 5] = "_CID\0"
+    let seg_hid: u64 = amlns.seg_of((&w_hid[0]) as u64)
+    let seg_cid: u64 = amlns.seg_of((&w_cid[0]) as u64)
+    let n: u64 = amlns.nodes(state)
+    var i: u64 = 1
+    while i < n {
+        if amlns.node_kind(state, i) == amlns.NK_DEVICE {
+            if child_matches(state, i, seg_hid, eisa, txt) || child_matches(state, i, seg_cid, eisa, txt) {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return amlns.NONE
+}

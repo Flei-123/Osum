@@ -1,6 +1,6 @@
 # Runde LEISTE
 
-Repo `/root/osum-blechhid`, Basis `0471a84`. Justin bootet erst wieder,
+Repo `/root/osum-blechhid`, Basis `0471a84`. the Boss bootet erst wieder,
 wenn es wirklich läuft — also steht in diesem Papier nur, was **gemessen**
 ist, und wo etwas nicht gemessen ist, steht das dabei.
 
@@ -191,7 +191,7 @@ ist ab da eine Vermutung.
 
 ## 5. `jarvisd` — was gebaut ist und was fehlt
 
-### (a) Die eine Angabe, die ich von Justin brauche
+### (a) Die eine Angabe, die ich von the Boss brauche
 
 > **Boote Eintrag 1, warte bis der Schreibtisch steht, und fotografiere
 > Tafelzeile 22 (`22 NETZ …`). Diese eine Zeile.**
@@ -261,7 +261,7 @@ Rückfrage an):
 Das ist eine eigene Runde auf der Serverseite, und sie hängt vor allem an
 Punkt (a): ohne Netz auf dem Blech nützt der beste Endpunkt nichts.
 
-### (d) Schritt für Schritt für Justin
+### (d) Schritt für Schritt für the Boss
 
     # 1. Terminal auf dem Schreibtisch öffnen
     # 2. Sehen, ob überhaupt ein Netz da ist:
@@ -296,7 +296,7 @@ bleibt es bei `bereit` und wachsender Wartezeit (250 ms, verdoppelnd bis
 
 Am **fertigen Abbild**, über Limine, unter **UEFI**, 3440×1440,
 xHCI-Tastatur + Tablett + Massenspeicher, e1000 mit DHCP —
-Justins Aufbau, nicht der Prüfstands-Abkürzung.
+the Boss's Aufbau, nicht der Prüfstands-Abkürzung.
 
 | gemessen | Zahl |
 |---|---|
@@ -311,7 +311,7 @@ Justins Aufbau, nicht der Prüfstands-Abkürzung.
 
 **164 Anstriche in 160 Sekunden und 163 verschiedene Uhrzeiten** heißt:
 die Leiste malt genau einmal je Sekunde, über die ganze Zeit, ohne eine
-einzige Wiederholung. Genau das war der Punkt, an dem Justin bisher
+einzige Wiederholung. Genau das war der Punkt, an dem the Boss bisher
 umsonst gebrannt hat.
 
 ### Klicks

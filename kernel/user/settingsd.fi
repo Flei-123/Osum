@@ -39,6 +39,8 @@ import actwire
 import setschema
 import msg
 import modeapply
+import scaleput
+import clickput
 import secretput
 import libc.octets
 import libc.clockapi
@@ -47,6 +49,8 @@ import netconf.conf
 import netd.netedit
 import netd.kernelnet
 import resetbus
+import sysupd.applystate
+import sysupd.updtray
 
 export { u_start }
 
@@ -102,8 +106,10 @@ static mut K_BRIGHT: [u8; 19] = "display.brightness\0"
 //   sound.volume, sound.mute  the sound card (SYS_AUDGET 1850 / AUDSET
 //                             1851: field 4 volume, 21 muted / 0 volume,
 //                             2 mute) -- the same calls the taskbar and
-//                             /bin/play make. Without a sound card they
-//                             stay in the database as before.
+//                             /bin/play make. The database keeps a copy
+//                             too (the card forgets it at power off;
+//                             restore_stored() applies it after a boot).
+//                             Without a sound card only the database.
 //   locale.language           the CHOICE of the person whose session it
 //                             is: /users/<name>/config/locale, the file
 //                             msg.fi reads first (a language belongs to
@@ -234,6 +240,10 @@ fn bright_ready() -> bool {
     return !ulib.bad(ulib.sys(1810, 16, 0, 0))
 }
 
+fn stored_get(i: u64, out: u64) -> bool {
+    return actwire.kvfile_get((&P_DB[0 as usize]) as u64, setschema.key(i), out, 64)
+}
+
 fn value_of(i: u64, out: u64) {
     var found: bool = false
     if secretput.handles(setschema.key(i)) {
@@ -257,7 +267,15 @@ fn value_of(i: u64, out: u64) {
         }
         return
     }
+    if clickput.handles(setschema.key(i)) && clickput.ready() && !stored_get(i, out) {
+        copyz(out, clickput.live_text(), 64)
+        return
+    }
     if is_key(i, (&K_LANG[0 as usize]) as u64) && lang_get(out) {
+        return
+    }
+    if scaleput.handles(setschema.key(i)) && scaleput.ready() && !stored_get(i, out) {
+        put_num(out, scaleput.live())
         return
     }
     if is_key(i, (&K_DHCP[0 as usize]) as u64) && dhcp_get(out) {
@@ -281,6 +299,12 @@ fn value_of(i: u64, out: u64) {
     if !found {
         copyz(out, setschema.default_of(i), 64)
     }
+}
+
+// The sound card forgets its volume at power off, so the database keeps the
+// user's choice for restore().
+fn stored_put(i: u64, v: u64) -> bool {
+    return actwire.kvfile_set((&P_DB[0 as usize]) as u64, setschema.key(i), v)
 }
 
 fn value_put(i: u64, v: u64) -> bool {
@@ -310,7 +334,7 @@ fn value_put(i: u64, v: u64) -> bool {
         actwire.out((&s4[0 as usize]) as u64)
         actwire.outnum(r)
         nl()
-        return !ulib.bad(r)
+        return !ulib.bad(r) && stored_put(i, v)
     }
     if audio_ready() && is_key(i, (&K_MUTE[0 as usize]) as u64) {
         var m: u64 = 0
@@ -318,7 +342,7 @@ fn value_put(i: u64, v: u64) -> bool {
             m = 1
         }
         let r: u64 = ulib.sys(1851, 2, m, 0)
-        return !ulib.bad(r)
+        return !ulib.bad(r) && stored_put(i, v)
     }
     if is_key(i, (&K_LANG[0 as usize]) as u64) && lang_uid() != 0 {
         return lang_put(v)
@@ -329,6 +353,12 @@ fn value_put(i: u64, v: u64) -> bool {
     if modeapply.handles(setschema.key(i)) && !modeapply.put(setschema.key(i), v) {
         return false
     }
+    if clickput.handles(setschema.key(i)) && clickput.ready() && !clickput.put(v) {
+        return false
+    }
+    if scaleput.handles(setschema.key(i)) && !scaleput.put(v) {
+        return false
+    }
     if secretput.handles(setschema.key(i)) {
         return secretput.put(setschema.store_file(i), setschema.store_field(i), v)
     }
@@ -336,6 +366,75 @@ fn value_put(i: u64, v: u64) -> bool {
         return actwire.kvfile_set(setschema.store_file(i), setschema.store_field(i), v)
     }
     return actwire.kvfile_set((&P_DB[0 as usize]) as u64, setschema.key(i), v)
+}
+
+// ------------------------------------------------ restore after boot
+
+// Keys that live in the running system (screen, sound card), not in a file
+// their program reads itself: the database copy is applied again after a
+// boot, as soon as the device answers (the desktop or the card may come up
+// after this daemon, so the idle loop retries for RESTORE_WINDOW_MS).
+const SLOT_BRIGHT: u64 = 0
+const SLOT_VOL: u64 = 1
+const SLOT_MUTE: u64 = 2
+const SLOT_SCALE: u64 = 3
+const SLOT_CLICKS: u64 = 4
+const SLOT_NONE: u64 = 5
+const RESTORE_WINDOW_MS: u64 = 60000
+static mut restore_open: u64 = 31 // one bit per slot still waiting
+
+fn restore_slot(i: u64) -> u64 {
+    if is_bright(i) {
+        return SLOT_BRIGHT
+    }
+    if is_key(i, (&K_VOL[0 as usize]) as u64) {
+        return SLOT_VOL
+    }
+    if is_key(i, (&K_MUTE[0 as usize]) as u64) {
+        return SLOT_MUTE
+    }
+    if scaleput.handles(setschema.key(i)) {
+        return SLOT_SCALE
+    }
+    if clickput.handles(setschema.key(i)) {
+        return SLOT_CLICKS
+    }
+    return SLOT_NONE
+}
+
+fn restore_ready(slot: u64) -> bool {
+    if slot == SLOT_BRIGHT {
+        return bright_ready()
+    }
+    if slot == SLOT_SCALE {
+        return scaleput.ready()
+    }
+    return audio_ready()
+}
+
+fn restore_one(i: u64) {
+    var v: [u8; 64] = [0 as u8; 64]
+    let vp: u64 = (&v[0 as usize]) as u64
+    if !stored_get(i, vp) || v[0 as usize] == 0 {
+        return
+    }
+    var s_r: [u8; 20] = "settingsd: restore \0"
+    actwire.out((&s_r[0 as usize]) as u64)
+    actwire.out(setschema.key(i))
+    nl()
+    let _ok: bool = value_put(i, vp)
+}
+
+fn restore_stored() {
+    var i: u64 = 0
+    while i < setschema.count() {
+        let slot: u64 = restore_slot(i)
+        if slot < SLOT_NONE && ((restore_open >> slot) & 1) == 1 && restore_ready(slot) {
+            restore_open = restore_open ^ (1 << slot)
+            restore_one(i)
+        }
+        i = i + 1
+    }
 }
 
 // ------------------------------------------------ the journal
@@ -535,6 +634,11 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
         return false
     }
     if actwire.str_eq(op, v) {
+        // The UI sets the device first and posts afterwards, so the "old" value read back from
+        // the card or panel already equals the new one: the database copy must still be written.
+        if restore_slot(i) != SLOT_NONE {
+            let _kept: bool = stored_put(i, v)
+        }
         var s_un: [u8; 12] = "unchanged=1\0"
         r_reset()
         r_str((&s_ok[0 as usize]) as u64)
@@ -622,8 +726,9 @@ fn do_history() {
 // /etc/actions.d/settings.actions). The user's settings window cannot run
 // `ota` -- installing needs root -- so it asks here, and the broker has
 // already decided the rights: `update.status` is a read, `update.check` a
-// write, `update.install` and `update.rollback` are critical (always the
-// user's yes). Nothing here updates by itself; `/bin/ota` does the work
+// write, `update.install` and `update.sysinstall` are writes (the person's own
+// click is the yes; any other client is asked), `update.rollback` and
+// `update.sysrestart` are critical (always the dialog's yes). Nothing here updates by itself; `/bin/ota` does the work
 // (signature, hash, rollback guard, trial counter) in a child process that
 // is NOT waited for -- a download takes minutes -- and is reaped in the
 // serve loop. One child at a time: a second request meanwhile is `busy`.
@@ -637,18 +742,22 @@ static mut P_OTA: [u8; 9] = "/bin/ota\0"
 static mut C_SYSTEM: [u8; 7] = "system\0"
 static mut C_RESTART: [u8; 8] = "restart\0"
 static mut C_BG: [u8; 3] = "bg\0"
+static mut W_DOWNLOADED: [u8; 11] = "downloaded\0"
 static mut P_SSTAND: [u8; 18] = "/system/sys.stand\0"
 static mut P_SNOTES: [u8; 18] = "/system/sys.notes\0"
 static mut P_SOSVER: [u8; 15] = "/etc/osversion\0"
 static mut P_STAND: [u8; 18] = "/system/ota.stand\0"
 static mut P_OCONF: [u8; 14] = "/etc/ota.conf\0"
 
+// Whole process table (ps scans 512); a worker in a higher slot must not look dead.
+const PSTAT_SLOTS: u64 = 512
+
 fn upd_alive() -> bool {
     if u_pid == 0 {
         return false
     }
     var i: u64 = 0
-    while i < 32 {
+    while i < PSTAT_SLOTS {
         let st: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_STATE, 0)
         if !ulib.bad(st) && st != 0 {
             if ulib.sys(ulib.SYS_PSTAT, i, ulib.P_PID, 0) == u_pid {
@@ -667,6 +776,8 @@ fn upd_alive() -> bool {
     return false
 }
 
+static mut u_exec_rc: u64 = 0
+
 fn upd_run3(sub: u64, extra: u64, extra2: u64) -> bool {
     u_argv[0 as usize] = (&U_ARG0[0 as usize]) as u64
     u_argv[1 as usize] = sub
@@ -682,10 +793,38 @@ fn upd_run3(sub: u64, extra: u64, extra2: u64) -> bool {
     let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_OTA[0 as usize]) as u64,
         (&u_argv[0 as usize]) as u64, argc)
     if ulib.bad(pid) {
+        u_exec_rc = pid
         return false
     }
     u_pid = pid
     return true
+}
+
+// `ota system apply bg restart`: a pre-downloaded build is installed and the machine restarts into it
+// (`ota system restart` alone refuses while nothing is staged yet).
+fn upd_apply_restart() -> bool {
+    u_argv[0 as usize] = (&U_ARG0[0 as usize]) as u64
+    u_argv[1 as usize] = (&C_SYSTEM[0 as usize]) as u64
+    u_argv[2 as usize] = (&C_EIN[0 as usize]) as u64
+    u_argv[3 as usize] = (&C_BG[0 as usize]) as u64
+    u_argv[4 as usize] = (&C_RESTART[0 as usize]) as u64
+    let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_OTA[0 as usize]) as u64, (&u_argv[0 as usize]) as u64, 5)
+    if ulib.bad(pid) {
+        u_exec_rc = pid
+        return false
+    }
+    u_pid = pid
+    return true
+}
+
+fn sys_phase_is(name: u64) -> bool {
+    var f_phase: [u8; 6] = "phase\0"
+    var v: [u8; 64] = [0 as u8; 64]
+    let vp: u64 = (&v[0 as usize]) as u64
+    if !actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_phase[0 as usize]) as u64, vp, 64) {
+        return false
+    }
+    return ulib.streq(vp, name)
 }
 
 fn upd_run(sub: u64, extra: u64) -> bool {
@@ -720,6 +859,8 @@ fn do_sys_status() {
     var k_note: [u8; 6] = "note=\0"
     var d_chan: [u8; 7] = "stable\0"
     var d_cur: [u8; 8] = "current\0"
+    var d_staged: [u8; 7] = "staged\0"
+    var d_failed: [u8; 7] = "failed\0"
     var v: [u8; 64] = [0 as u8; 64]
     let vp: u64 = (&v[0 as usize]) as u64
     r_reset()
@@ -751,9 +892,19 @@ fn do_sys_status() {
     if !actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_phase[0 as usize]) as u64, vp, 64) {
         copyz(vp, (&d_cur[0 as usize]) as u64, 64)
     }
+    var why: [u8; 64] = [0 as u8; 64]
+    var have_why: bool = false
+    if applystate.is_failed() && !ulib.streq(vp, (&d_staged[0 as usize]) as u64) {
+        copyz(vp, (&d_failed[0 as usize]) as u64, 64)
+        have_why = applystate.last_line((&why[0 as usize]) as u64, 64)
+    }
     r_str(vp)
     r_ch(10)
-    if actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_reason[0 as usize]) as u64, vp, 64) {
+    if have_why {
+        r_str((&k_reason[0 as usize]) as u64)
+        r_str((&why[0 as usize]) as u64)
+        r_ch(10)
+    } else if actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_reason[0 as usize]) as u64, vp, 64) {
         r_str((&k_reason[0 as usize]) as u64)
         r_str(vp)
         r_ch(10)
@@ -782,11 +933,11 @@ fn do_sys_status() {
     }
     r_ch(10)
     var n: u64 = 0
-    while n < 8 {
-        var ln: [u8; 100] = [0 as u8; 100]
+    while n < NOTE_LINES_MAX {
+        var ln: [u8; 160] = [0 as u8; 160]
         let lp: u64 = (&ln[0 as usize]) as u64
-        if !sys_file_line((&P_SNOTES[0 as usize]) as u64, n, lp, 100) {
-            n = 8
+        if !sys_file_line((&P_SNOTES[0 as usize]) as u64, n, lp, 160) {
+            n = NOTE_LINES_MAX
         } else {
             if octets.cstr_len(lp) > 0 {
                 r_str((&k_note[0 as usize]) as u64)
@@ -800,7 +951,9 @@ fn do_sys_status() {
 
 // line `want` (0-based) of a small text file into `out` (at most max-1 bytes); false when
 // the file or the line does not exist
-static mut sfl_buf: [u8; 2048] = [0 as u8; 2048]
+const NOTE_LINES_MAX: u64 = 24
+const NOTES_FILE_MAX: u64 = 3900
+static mut sfl_buf: [u8; 4000] = [0 as u8; 4000]
 fn sys_file_line(path: u64, want: u64, out: u64, max: u64) -> bool {
     octets.st8(out, 0, 0)
     let fd: u64 = io.open(path, 0)
@@ -808,7 +961,7 @@ fn sys_file_line(path: u64, want: u64, out: u64, max: u64) -> bool {
         return false
     }
     let p: u64 = (&sfl_buf[0 as usize]) as u64
-    let nr: u64 = io.read(fd, p, 2047)
+    let nr: u64 = io.read(fd, p, NOTES_FILE_MAX)
     io.close(fd)
     if ulib.bad(nr) || nr == 0 {
         return false
@@ -868,15 +1021,21 @@ fn do_sys_run(kind: u64, dry: bool) {
         return
     }
     var ok: bool = false
+    if kind == 0 {
+        applystate.clear_failed()
+    }
     if kind == 1 {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_EIN[0 as usize]) as u64,
             (&C_BG[0 as usize]) as u64)
+    } else if kind == 2 && sys_phase_is((&W_DOWNLOADED[0 as usize]) as u64) {
+        ok = upd_apply_restart()
     } else if kind == 2 {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_RESTART[0 as usize]) as u64, 0)
     } else {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_SUCH[0 as usize]) as u64, 0)
     }
     if !ok {
+        applystate.mark_start_failed(u_exec_rc)
         r_err((&e_fail[0 as usize]) as u64, 0)
         return
     }
@@ -1466,6 +1625,7 @@ fn serve(limit: u64) -> u64 {
     nl()
 
     modeapply.restore()
+    restore_stored()
 
     var fr: [u8; 64] = [0 as u8; 64]
     var meta: [u64; 6] = [0 as u64; 6]
@@ -1489,9 +1649,13 @@ fn serve(limit: u64) -> u64 {
                 actwire.asm_free(s)
             }
         } else {
+            if restore_open != 0 && clockapi.ticks() - t1 < RESTORE_WINDOW_MS {
+                restore_stored()
+            }
             if u_pid != 0 {
                 upd_alive()
             }
+            updtray.sync(clockapi.ticks())
             if clockapi.ticks() - last_check > 100 {
                 last_check = clockapi.ticks()
                 if ulib.bad(actwire.bus_find((&n_bus[0 as usize]) as u64)) {

@@ -50,7 +50,9 @@ for p in "${PROGS[@]}"; do
     cp "$IMGDIR/$p.elf" "$T/ovl/$p"
 done
 if [ -n "${OVL_EXTRA_DIR:-}" ]; then cp -a "$OVL_EXTRA_DIR/." "$T/ovl/"; fi
-printf '%s\n' "$NOTES" > "$T/notes.txt"
+# Plain-language release notes (docs/release-notes.tsv) for every change newer than a device's own build, plus the
+# last commit subjects as "Details"; $NOTES stays as the first detail line.
+python3 -I tools/ota/relnotes.py --build "$COUNT" --notes "$NOTES" > "$T/notes.txt"
 
 # checksums of the package feed BEFORE (must be identical after)
 sums() { (cd "$FEED" && find aktuell v pakete register.json -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16); }

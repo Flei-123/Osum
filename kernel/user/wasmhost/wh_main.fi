@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// OrientOS standalone WebAssembly application host (no browser UI).
+
+import std.rt
+import wasm.wrt
+import wasm.waot_defs
+import wasm.waot_guard
+import wh_aotcache
+import wh_bundle
+import wh_cli
+import wh_dispatch
+import wh_imports
+import wh_manifest
+import wh_storage
+import wh_win
+
+// The bundle id lets the taskbar match the window to its pinned app; plain runs keep "wasmhost".
+fn window_app_id(bundle: *mut wh_bundle.BundlePaths) -> u64 {
+    if rt.buf_len(&(*bundle).app_id) > 1 { return rt.buf_ptr(&(*bundle).app_id) }
+    return "wasmhost\0".p as u64
+}
+
+fn evict_old_module(old_path: *mut rt.Buf, cache_dir: *mut rt.Buf) {
+    var old: rt.Buf = rt.buf_new()
+    if rt.read_file(rt.buf_ptr(old_path), &old) && rt.buf_len(cache_dir) > 1 {
+        wh_aotcache.evict(rt.buf_ptr(cache_dir), rt.buf_len(cache_dir) - 1, rt.buf_ptr(&old), rt.buf_len(&old) as u64)
+        wh_cli.log_str("wasmhost: evicted old cache entry\n")
+    }
+    rt.buf_free(&old)
+}
+
+#[allow_escape]
+fn main(start: u64) -> i32 {
+    if !gc_init() {
+        return 90
+    }
+    var wasm_path: rt.Buf = rt.buf_new()
+    var man_path: rt.Buf = rt.buf_new()
+    var font_path: rt.Buf = rt.buf_new()
+    var cache_dir: rt.Buf = rt.buf_new()
+    var data_dir: rt.Buf = rt.buf_new()
+    var ppm_path: rt.Buf = rt.buf_new()
+    var key_arg: rt.Buf = rt.buf_new()
+    var evict_path: rt.Buf = rt.buf_new()
+    var bundle_dir: rt.Buf = rt.buf_new()
+    var bundle: wh_bundle.BundlePaths = wh_bundle.paths_new()
+    var cache_explicit: bool = false
+    wh_cli.set_cstr_buf(&font_path, "/lib/sans.ttf\0".p as u64)
+    wh_cli.set_cstr_buf(&cache_dir, "/var/cache/wasmhost\0".p as u64)
+
+    var use_cache: bool = true
+    var precompile: bool = false // install-time mode: fill the AOT cache and exit, no window
+    var cleanup: bool = false    // prune obsolete .aot and leftover .tmp files in cache_dir
+    var selftest_segv: bool = false
+    var headless: bool = false
+    var gpu_override: i32 = 0 // 0=default, 1=on, -1=off
+    var css_w: u32 = 420 as u32
+    var css_h: u32 = 620 as u32
+    var scale_pct: u32 = 0 as u32 // 0 = read from OS
+    var theme_override: i32 = 0   // 0=OS, 1=dark, -1=light
+    var has_click: bool = false
+    var click_x: u64 = 0
+    var click_y: u64 = 0
+    var cli_fuel: u64 = 0
+    var cli_mem: u64 = 0
+
+    let argc: usize = rt.arg_count(start)
+    var ai: usize = 1
+    while ai < argc {
+        let a: u64 = rt.arg_ptr(start, ai)
+        var matched: bool = false
+        if wh_cli.cstr_eq(a, "--headless") { headless = true; matched = true }
+        else if wh_cli.cstr_eq(a, "--no-cache") { use_cache = false; matched = true }
+        else if wh_cli.cstr_eq(a, "--precompile") { precompile = true; matched = true }
+        else if wh_cli.cstr_eq(a, "--cleanup") { cleanup = true; matched = true }
+        else if wh_cli.cstr_eq(a, "--selftest-segv") { selftest_segv = true; matched = true }
+        else if wh_cli.cstr_eq(a, "--gpu") { gpu_override = 1 as i32; matched = true }
+        else if wh_cli.cstr_eq(a, "--no-gpu") { gpu_override = -1 as i32; matched = true }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--manifest=")
+            if v != 0 { wh_cli.set_cstr_buf(&man_path, v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--bundle=")
+            if v != 0 { wh_cli.set_cstr_buf(&bundle_dir, v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--evict=")
+            if v != 0 { wh_cli.set_cstr_buf(&evict_path, v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--font=")
+            if v != 0 { wh_cli.set_cstr_buf(&font_path, v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--cache-dir=")
+            if v != 0 { wh_cli.set_cstr_buf(&cache_dir, v); cache_explicit = true; matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--data-dir=")
+            if v != 0 { wh_cli.set_cstr_buf(&data_dir, v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--dump-ppm=")
+            if v != 0 { wh_cli.set_cstr_buf(&ppm_path, v); headless = true; matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--key=")
+            if v != 0 { wh_cli.set_cstr_buf(&key_arg, v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--scale=")
+            if v != 0 { scale_pct = wh_cli.parse_dec(v) as u32; matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--fuel=")
+            if v != 0 { cli_fuel = wh_cli.parse_dec(v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--mem-limit=")
+            if v != 0 { cli_mem = wh_cli.parse_dec(v); matched = true }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--theme=")
+            if v != 0 {
+                if wh_cli.cstr_eq(v, "dark") { theme_override = 1 as i32 }
+                else if wh_cli.cstr_eq(v, "light") { theme_override = -1 as i32 }
+                matched = true
+            }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--size=")
+            if v != 0 {
+                var sw: u64 = 0; var sh: u64 = 0
+                if wh_cli.parse_pair(v, 120 as u8, &sw, &sh) { css_w = sw as u32; css_h = sh as u32 }
+                matched = true
+            }
+        }
+        if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--click=")
+            if v != 0 {
+                if wh_cli.parse_pair(v, 44 as u8, &click_x, &click_y) { has_click = true }
+                matched = true
+            }
+        }
+        if !matched && *(a as *mut u8) != 45 as u8 && rt.buf_len(&wasm_path) == 0 {
+            wh_cli.set_cstr_buf(&wasm_path, a)
+        }
+        ai = ai + 1
+    }
+
+    if rt.buf_len(&bundle_dir) == 0 { wh_bundle.dir_from_start(rt.arg_ptr(start, 0), &bundle_dir) }
+    if rt.buf_len(&bundle_dir) > 1 {
+        if !wh_bundle.fill_paths(rt.buf_ptr(&bundle_dir), &bundle) { return 2 }
+        wh_cli.set_cstr_buf(&wasm_path, rt.buf_ptr(&bundle.wasm))
+        wh_cli.set_cstr_buf(&man_path, rt.buf_ptr(&bundle.manifest))
+        wh_cli.set_cstr_buf(&data_dir, rt.buf_ptr(&bundle.data))
+        if !cache_explicit { wh_cli.set_cstr_buf(&cache_dir, rt.buf_ptr(&bundle.cache)) }
+    }
+    if rt.buf_len(&evict_path) > 1 {
+        evict_old_module(&evict_path, &cache_dir)
+        if rt.buf_len(&wasm_path) == 0 { return 0 }
+    }
+    if selftest_segv {
+        let g: u64 = if waot_guard.active() { 1 } else { 0 }
+        wh_cli.log_kv("wasmhost: selftest-segv guard=", g)
+        // Deliberate fault outside WASM code: guard handler must forward and crash the process.
+        *((0x1000) as *mut u64) = 0xDEAD
+        wh_cli.log_str("wasmhost: selftest-segv SURVIVED\n")
+        return 99
+    }
+    if cleanup {
+        if rt.buf_len(&cache_dir) > 1 {
+            wh_aotcache.cleanup_dir(rt.buf_ptr(&cache_dir), rt.buf_len(&cache_dir) - 1)
+            wh_cli.log_str("wasmhost: cache cleaned\n")
+        }
+        return 0
+    }
+    if rt.buf_len(&wasm_path) == 0 {
+        wh_cli.log_str("wasmhost: missing <app.wasm>\n")
+        return 2
+    }
+    if precompile && !use_cache {
+        wh_cli.log_str("wasmhost: --precompile needs the cache\n")
+        return 2
+    }
+
+    var man: wh_manifest.Manifest = wh_manifest.manifest_default()
+    if rt.buf_len(&man_path) > 1 {
+        var mbuf: rt.Buf = rt.buf_new()
+        if !rt.read_file(rt.buf_ptr(&man_path), &mbuf) {
+            wh_cli.log_str("wasmhost: manifest unreadable\n")
+            return 3
+        }
+        let mok: bool = wh_manifest.manifest_parse(&man, rt.buf_ptr(&mbuf), rt.buf_len(&mbuf))
+        rt.buf_free(&mbuf)
+        if !mok {
+            wh_cli.log_str("wasmhost: manifest rejected\n")
+            return 4
+        }
+        wh_cli.log_str("wasmhost: manifest ok\n")
+    }
+    if gpu_override == 1 as i32 { man.cap_gpu = true }
+    if gpu_override == -1 as i32 { man.cap_gpu = false }
+    if cli_fuel > 0 && cli_fuel < man.fuel_limit { man.fuel_limit = cli_fuel }
+    if cli_mem > 0 && cli_mem < man.mem_mib { man.mem_mib = cli_mem }
+
+    var wbuf: rt.Buf = rt.buf_new()
+    if !rt.read_file(rt.buf_ptr(&wasm_path), &wbuf) {
+        wh_cli.log_str("wasmhost: wasm unreadable\n")
+        return 5
+    }
+
+    let lz: *mut wrt.Runtime = wrt.runtime_new(wrt.MODE_AOT)
+    if (lz as u64) == 0 {
+        wh_cli.log_str("wasmhost: runtime init failed\n")
+        return 6
+    }
+
+    var cstat: u64 = 0
+    var cdir_p: u64 = 0
+    var cdir_n: usize = 0
+    if use_cache && rt.buf_len(&cache_dir) > 1 {
+        cdir_p = rt.buf_ptr(&cache_dir)
+        cdir_n = rt.buf_len(&cache_dir) - 1
+    }
+    let k: *mut wrt.Kompilat = wh_aotcache.compile_cached(lz, rt.buf_ptr(&wbuf), rt.buf_len(&wbuf) as u64, cdir_p, cdir_n, precompile, &cstat)
+    rt.buf_free(&wbuf)
+    if (k as u64) == 0 || (*k).err != 0 {
+        wh_cli.log_kv("wasmhost: compile error=", if (k as u64) != 0 { (*k).err } else { 999 })
+        return 7
+    }
+    if cstat == wh_aotcache.CACHE_HIT { wh_cli.log_str("wasmhost: aot cache hit\n") }
+    else if cstat == wh_aotcache.CACHE_MISS { wh_cli.log_str("wasmhost: aot cache miss\n") }
+    else if use_cache && (*lz).aot == 0 { wh_cli.log_str("wasmhost: aot unavailable (interpreter fallback)\n") }
+    if (*lz).aot != 0 {
+        var fb: rt.Buf = rt.buf_new()
+        rt.buf_push_bytes(&fb, "wasmhost: aot features guard=".p as u64, 29)
+        rt.buf_push_dec_u64(&fb, if waot_guard.active() { 1 } else { 0 })
+        rt.buf_push_bytes(&fb, " avx=".p as u64, 5)
+        rt.buf_push_dec_u64(&fb, if waot_defs.avx_on() { 1 } else { 0 })
+        rt.buf_push_bytes(&fb, " bmi2=".p as u64, 6)
+        rt.buf_push_dec_u64(&fb, if waot_defs.bmi2_on() { 1 } else { 0 })
+        rt.buf_push(&fb, 10 as u8)
+        rt.write_everything(1, rt.buf_ptr(&fb), rt.buf_len(&fb))
+        rt.buf_free(&fb)
+    }
+
+    if precompile {
+        // AOT code is mandatory here: an interpreter fallback would leave the cache empty and the install lying.
+        if (*lz).aot == 0 {
+            wh_cli.log_str("wasmhost: precompile failed, no aot compiler\n")
+            return 8
+        }
+        wh_cli.log_str("wasmhost: precompiled\n")
+        return 0
+    }
+
+    var st: wh_storage.Storage = wh_storage.storage_new()
+    if rt.buf_len(&data_dir) > 1 {
+        wh_storage.storage_init(&st, rt.buf_ptr(&data_dir), rt.buf_len(&data_dir) - 1, man.cap_storage)
+    } else if man.cap_storage && rt.buf_len(&man.id) > 0 {
+        var def_d: rt.Buf = rt.buf_new()
+        var pref: [u8; 23] = "/var/lib/wasmhost/data/"
+        rt.buf_push_bytes(&def_d, (&pref[0]) as u64, 23)
+        rt.buf_push_bytes(&def_d, rt.buf_ptr(&man.id), rt.buf_len(&man.id))
+        wh_storage.storage_init(&st, rt.buf_ptr(&def_d), rt.buf_len(&def_d), true)
+        rt.buf_free(&def_d)
+    }
+
+    var win: wh_win.Win = wh_win.win_new()
+    var win_ptr: *mut wh_win.Win = 0 as *mut wh_win.Win
+    var dpr: u32 = if scale_pct > 0 as u32 { scale_pct * 10 as u32 } else { 1000 as u32 }
+    var dark: bool = theme_override == 1 as i32
+    if !headless && man.cap_window {
+        if scale_pct == 0 as u32 { dpr = wh_win.win_scale_dpr() }
+        if theme_override == 0 as i32 { dark = wh_win.win_is_dark() }
+        let dev_w: usize = ((css_w as u64) * (dpr as u64) / 1000) as usize
+        let dev_h: usize = ((css_h as u64) * (dpr as u64) / 1000) as usize
+        var title: rt.Buf = rt.buf_new()
+        if rt.buf_len(&man.name) > 0 { rt.buf_push_bytes(&title, rt.buf_ptr(&man.name), rt.buf_len(&man.name)) }
+        else { rt.buf_push_bytes(&title, "WASM App".p as u64, 8) }
+        rt.buf_push(&title, 0 as u8)
+        if wh_win.win_open(&win, dev_w, dev_h, rt.buf_ptr(&title), window_app_id(&bundle)) {
+            win_ptr = &win
+        }
+        rt.buf_free(&title)
+    }
+
+    let h: *mut wh_imports.Host = wh_imports.host_new(lz, &man, &st, win_ptr)
+    if gpu_override == 1 as i32 {
+        rt.buf_push_bytes(&(*h).loc, "?gl=1".p as u64, 5)
+    } else if gpu_override == -1 as i32 {
+        rt.buf_push_bytes(&(*h).loc, "?gl=0".p as u64, 5)
+    }
+
+    let ierr: u64 = wh_imports.host_instantiate(h, k)
+    if ierr != wh_imports.ERR_OK {
+        if ierr == wh_imports.ERR_IMPORT_DENIED { wh_cli.log_str("wasmhost: blocked disallowed import\n") }
+        else if ierr == wh_imports.ERR_OOM { wh_cli.log_str("wasmhost: blocked memory limit\n") }
+        else if ierr == wh_imports.ERR_FUEL { wh_cli.log_str("wasmhost: blocked fuel limit\n") }
+        else { wh_cli.log_kv("wasmhost: instantiate error=", ierr) }
+        wh_imports.host_free(h)
+        wrt.unit_free(k)
+        wrt.runtime_free(lz)
+        return (10 + ierr) as i32
+    }
+
+    let start_t0: f64 = wh_cli.mono_ms()
+    let serr: u64 = wh_dispatch.host_call_start(h)
+    wh_cli.log_kv("wasmhost: start_ms=", (wh_cli.mono_ms() - start_t0) as u64)
+    if serr != 0 && !(*h).exited {
+        if serr == wh_imports.ERR_FUEL || (*h).fuel_tripped {
+            wh_cli.log_str("wasmhost: blocked fuel limit\n")
+            wh_imports.host_free(h); wrt.unit_free(k); wrt.runtime_free(lz)
+            return 14
+        }
+        wh_cli.log_kv("wasmhost: start trap=", serr)
+        wh_imports.host_free(h); wrt.unit_free(k); wrt.runtime_free(lz)
+        return 15
+    }
+
+    if (*h).f_font != 0 && rt.buf_len(&font_path) > 1 {
+        var fbuf: rt.Buf = rt.buf_new()
+        if rt.read_file(rt.buf_ptr(&font_path), &fbuf) {
+            let _fok: bool = wh_dispatch.host_load_font(h, rt.buf_ptr(&fbuf), rt.buf_len(&fbuf))
+        }
+        rt.buf_free(&fbuf)
+    }
+
+    if (*h).f_resize != 0 {
+        let _rok: bool = wh_dispatch.host_resize(h, css_w, css_h, dpr, dark)
+        let _f1: u64 = wh_dispatch.host_frame(h, 0.0)
+    }
+    if has_click {
+        let _p0: u64 = wh_dispatch.host_pointer(h, 0 as u32, click_x as f64, click_y as f64, 0 as u32)
+        let _p1: u64 = wh_dispatch.host_pointer(h, 1 as u32, click_x as f64, click_y as f64, 1 as u32)
+        let _p2: u64 = wh_dispatch.host_pointer(h, 2 as u32, click_x as f64, click_y as f64, 0 as u32)
+        let _f2: u64 = wh_dispatch.host_frame(h, 16.0)
+    }
+    if rt.buf_len(&key_arg) > 1 {
+        let _k1: u64 = wh_dispatch.host_key(h, 1 as u32, rt.buf_ptr(&key_arg), rt.buf_len(&key_arg) - 1, 0 as u32)
+        let _k2: u64 = wh_dispatch.host_key(h, 0 as u32, rt.buf_ptr(&key_arg), rt.buf_len(&key_arg) - 1, 0 as u32)
+        let _f3: u64 = wh_dispatch.host_frame(h, 32.0)
+    }
+
+    wh_dispatch.host_sync_gl_frame(h)
+    if rt.buf_len(&ppm_path) > 1 {
+        if wh_dispatch.host_dump_ppm(h, rt.buf_ptr(&ppm_path)) {
+            wh_cli.log_kv("wasmhost: ppm written frames=", (*h).frame_count)
+        } else {
+            wh_cli.log_str("wasmhost: ppm failed\n")
+        }
+    }
+
+    if !headless && (win_ptr as u64) != 0 && !(*h).exited {
+        var last_t: f64 = wh_cli.mono_ms()
+        var running: bool = true
+        while running && !(*h).exited {
+            var ea: u64 = 0; var eb: u64 = 0; var ec: u64 = 0
+            var dirty: bool = false
+            while true {
+                let ev: u32 = wh_win.win_poll_event(win_ptr, &ea, &eb, &ec)
+                if ev == wh_win.WEV_NONE { break }
+                if ev == wh_win.WEV_CLOSED { running = false; break }
+                if ev == wh_win.WEV_RESIZE {
+                    let ndpr: u32 = wh_win.win_scale_dpr()
+                    let ndark: bool = wh_win.win_is_dark()
+                    let ncw: u32 = (ea * 1000 / (ndpr as u64)) as u32
+                    let nch: u32 = (eb * 1000 / (ndpr as u64)) as u32
+                    let _r: bool = wh_dispatch.host_resize(h, ncw, nch, ndpr, ndark)
+                    dirty = true
+                } else if ev == wh_win.WEV_MOVE {
+                    let _r: u64 = wh_dispatch.host_pointer(h, 0 as u32, (ea as f64) * 1000.0 / (dpr as f64), (eb as f64) * 1000.0 / (dpr as f64), 0 as u32)
+                    dirty = true
+                } else if ev == wh_win.WEV_DOWN {
+                    let _r: u64 = wh_dispatch.host_pointer(h, 1 as u32, (ea as f64) * 1000.0 / (dpr as f64), (eb as f64) * 1000.0 / (dpr as f64), 1 as u32)
+                    dirty = true
+                } else if ev == wh_win.WEV_UP {
+                    let _r: u64 = wh_dispatch.host_pointer(h, 2 as u32, (ea as f64) * 1000.0 / (dpr as f64), (eb as f64) * 1000.0 / (dpr as f64), 0 as u32)
+                    dirty = true
+                } else if ev == wh_win.WEV_WHEEL {
+                    let dy: f64 = if (ec & 0x8000) != 0 { 120.0 } else { -120.0 }
+                    let _r: u64 = wh_dispatch.host_wheel(h, 0.0, dy, 0 as u32)
+                    dirty = true
+                } else if ev == wh_win.WEV_KEY {
+                    var kbuf: [u8; 16] = [0 as u8; 16]
+                    let kn: usize = wh_cli.key_name_for(ea, &kbuf[0])
+                    if kn > 0 {
+                        let _k1: u64 = wh_dispatch.host_key(h, 1 as u32, (&kbuf[0]) as u64, kn, 0 as u32)
+                        let _k2: u64 = wh_dispatch.host_key(h, 0 as u32, (&kbuf[0]) as u64, kn, 0 as u32)
+                        dirty = true
+                    }
+                }
+            }
+            if dirty {
+                let now: f64 = wh_cli.mono_ms()
+                let _fr: u64 = wh_dispatch.host_frame(h, now - last_t)
+            } else {
+                wh_cli.sleep_ms(16)
+            }
+        }
+        wh_win.win_close(win_ptr)
+    }
+
+    wh_cli.log_kv("wasmhost: done frames=", (*h).frame_count)
+    wh_cli.log_kv("wasmhost: denied_caps=", (*h).denied_caps)
+    wh_cli.log_kv("wasmhost: storage_denied=", st.denied_count)
+    let rc: i32 = if (*h).exited { (*h).exit_code } else { 0 as i32 }
+    wh_imports.host_free(h)
+    wrt.unit_free(k)
+    wrt.runtime_free(lz)
+    wh_storage.storage_free(&st)
+    wh_manifest.manifest_free(&man)
+    return rc
+}

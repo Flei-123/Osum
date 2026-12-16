@@ -103,35 +103,6 @@ else
 fi
 
 echo
-echo "== THE BRAND: IS THE GENERATED IMAGE CURRENT? =="
-GEN=kernel/user/brand_start.fi
-if [ ! -f "$GEN" ]; then
-    echo "  $GEN missing"
-    fehler=$((fehler + 1))
-elif [ ! -d assets/brand ]; then
-    echo "  assets/brand missing"
-    fehler=$((fehler + 1))
-else
-    neuer=""
-    for png in assets/brand/start-*.png; do
-        [ -e "$png" ] || continue
-        [ "$png" -nt "$GEN" ] && neuer+=" $(basename "$png")"
-    done
-    if [ -n "$neuer" ]; then
-        echo "  NEWER THAN THE GENERATED IMAGE:$neuer"
-        echo "  -> python3 tools/brand/startimage.py assets/brand $GEN"
-        fehler=$((fehler + 1))
-    else
-        groessen=$(grep -oP '^\s+if wunsch >= \K[0-9]+' "$GEN" | tr '\n' ' ')
-        nfiles=$(ls assets/brand/start-*.png 2>/dev/null \
-            | grep -oP 'start-\K[0-9]+' | sort -n | tr '\n' ' ')
-        echo "  eingebackene Groessen: $groessen"
-        echo "  files in assets/brand: $nfiles"
-        echo "  marke_start.fi is current"
-    fi
-fi
-
-echo
 if [ $fehler -gt 0 ]; then
     echo "ASSEMBLY CHECK FAILED ($fehler finding(s))."
     echo

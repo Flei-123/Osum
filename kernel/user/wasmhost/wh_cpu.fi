@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Fingerprint of the exact CPU the AOT code is generated for.
+//
+// WHY: cached machine code is only valid on a CPU that offers every instruction the compiler
+// may have used. We hash model/stepping (leaf 1 eax) plus all feature registers instead of picking
+// single bits, so a new compiler tier that starts using AVX2/BMI/LZCNT is covered without a
+// change here, and a disk moved to another machine never runs foreign code.
+
+export { fingerprint }
+
+// osum_cpuid lives in kernel/user/sysstub.s: the Certus-profile build forbids inline asm.
+extern fn osum_cpuid(leaf: u64, sub: u64, out: u64) -> u64;
+
+const LEAF_BASIC: u64 = 1
+const LEAF_EXT_FEATURES: u64 = 7
+const LEAF_EXT_BASE: u64 = 0x80000001
+const SUBLEAF_NONE: u64 = 0
+const REG_COUNT: u64 = 4
+const REG_EBX: u64 = 1
+
+fn mix(h: u64, v: u64) -> u64 {
+    var x: u64 = h ^ v
+    x = x *% 0xBF58476D1CE4E5B9
+    return x ^ (x >> 31)
+}
+
+// skip_ebx: leaf 1 ebx holds the initial APIC id, which differs per core and would make the key unstable.
+fn mix_leaf(h0: u64, leaf: u64, skip_ebx: bool) -> u64 {
+    var regs: [u64; 4] = [0 as u64; 4]
+    let _r: u64 = osum_cpuid(leaf, SUBLEAF_NONE, (&regs[0]) as u64)
+    var h: u64 = h0
+    var i: u64 = 0
+    while i < REG_COUNT {
+        if !(skip_ebx && i == REG_EBX) {
+            h = mix(h, regs[i as usize])
+        }
+        i = i + 1
+    }
+    return h
+}
+
+fn fingerprint() -> u64 {
+    var h: u64 = 0x5EED0C9D1A2B3C4D
+    h = mix_leaf(h, LEAF_BASIC, true)
+    h = mix_leaf(h, LEAF_EXT_FEATURES, false)
+    h = mix_leaf(h, LEAF_EXT_BASE, false)
+    return h
+}

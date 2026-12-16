@@ -52,7 +52,7 @@ if python3 tools/kernel/memmap.py kernel > "$TMPD/map.txt" 2>&1; then
 else
     bad "memmap reports collisions"; tail -5 "$TMPD/map.txt"
 fi
-off=$(grep -aE '^const EXFAT_OFF: u64 = 0x[0-9A-Fa-f]+' kernel/lib/kstate.fi | grep -oE '0x[0-9A-Fa-f]+' | head -1)
+off=$(grep -aE '^const EXFAT_OFF: u64 = 0x[0-9A-Fa-f]+' kernel/lib/kstate/*.fi | grep -oE '0x[0-9A-Fa-f]+' | head -1)
 if [ "$((off))" -ge $((0x170000)) ] && [ "$((off))" -lt $((0x1F0000)) ]; then
     ok "EXFAT_OFF = $off inside the free hole 0x170000..0x1F0000"
 else bad "EXFAT_OFF = ${off:-missing} outside the hole"; fi

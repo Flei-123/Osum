@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/sae_frame.fi -- SAE authentication frame bodies (IEEE 802.11-2020
+// 9.3.3.11, Table 9-41): commit and confirm for group 19, and the
+// anti-clogging token an AP under load asks for (status 76).
+//
+// Body layout: algorithm (LE16, 3 = SAE) | transaction (LE16, 1 commit,
+// 2 confirm) | status (LE16) | fields. The parsers take the fields AFTER the
+// 6-octet header, like hostapd's sae_parse_commit.
+import libc.octets
+import wlan.sae
+
+export {
+    Commit, commit_new, commit_build, commit_parse, token_parse, confirm_build,
+    confirm_parse, AUTH_ALG_SAE, SAE_SEQ_COMMIT, SAE_SEQ_CONFIRM, STATUS_SUCCESS,
+    STATUS_ANTI_CLOGGING, STATUS_UNSUPPORTED_GROUP, STATUS_HASH_TO_ELEMENT,
+    SAE_GROUP_P256, AUTH_HEADER_LEN, SAE_TOKEN_MAX,
+}
+
+const AUTH_ALG_SAE: u64 = 3
+const SAE_SEQ_COMMIT: u64 = 1
+const SAE_SEQ_CONFIRM: u64 = 2
+const STATUS_SUCCESS: u64 = 0
+const STATUS_ANTI_CLOGGING: u64 = 76
+const STATUS_UNSUPPORTED_GROUP: u64 = 77
+// Status 126 marks a commit whose PWE came from hash to element.
+const STATUS_HASH_TO_ELEMENT: u64 = 126
+const SAE_GROUP_P256: u64 = 19
+const AUTH_HEADER_LEN: usize = 6
+const COMMIT_FIELDS: usize = 98 // group 2 + scalar 32 + element 64
+const CONFIRM_FIELDS: usize = 34 // send-confirm 2 + confirm 32
+const SAE_TOKEN_MAX: usize = 64
+// H2E carries the token in an Anti-Clogging Token Container: element 255,
+// extension id 93 (9.4.2.240).
+const EID_EXTENSION: u64 = 255
+const EID_EXT_TOKEN_CONTAINER: u64 = 93
+
+struct Commit {
+    scalar: u64, // addresses into the parsed buffer
+    element: u64,
+}
+
+fn commit_new() -> Commit { return Commit { scalar: 0, element: 0 } }
+
+fn put_header(out: u64, seq: u64, status: u64) {
+    octets.put16(out, AUTH_ALG_SAE)
+    octets.put16(out + 2, seq)
+    octets.put16(out + 4, status)
+}
+
+// Own commit; with a token from a status-76 answer when toklen > 0. Returns
+// the body length, 0 when it does not fit.
+fn commit_build(s: *mut sae.Sae, token: u64, toklen: usize, h2e: u64, out: u64,
+    cap: usize) -> usize {
+    let container: usize = if h2e != 0 && toklen > 0 { 3 } else { 0 }
+    let n: usize = AUTH_HEADER_LEN + COMMIT_FIELDS + toklen + container
+    if n > cap || toklen > SAE_TOKEN_MAX { return 0 }
+    let status: u64 = if h2e != 0 { STATUS_HASH_TO_ELEMENT } else { STATUS_SUCCESS }
+    put_header(out, SAE_SEQ_COMMIT, status)
+    octets.put16(out + 6, SAE_GROUP_P256)
+    var at: u64 = out + 8
+    if h2e == 0 && toklen > 0 {
+        // Hunting and pecking: the raw token sits between group and scalar.
+        octets.copy(at, token, toklen as u64)
+        at = at + toklen as u64
+    }
+    octets.copy(at, (&(*s).scalar[0]) as u64, 32)
+    octets.copy(at + 32, (&(*s).element[0]) as u64, 64)
+    at = at + 96
+    if container > 0 {
+        octets.st8(at, 0, EID_EXTENSION)
+        octets.st8(at, 1, (toklen + 1) as u64)
+        octets.st8(at, 2, EID_EXT_TOKEN_CONTAINER)
+        octets.copy(at + 3, token, toklen as u64)
+    }
+    return n
+}
+
+// The peer's commit fields. H&P allows nothing after the element; H2E may
+// append elements (password identifier, rejected groups), skipped here.
+fn commit_parse(p: u64, n: usize, h2e: bool, c: *mut Commit) -> bool {
+    if n < COMMIT_FIELDS { return false }
+    if !h2e && n != COMMIT_FIELDS { return false }
+    if octets.le16(p) != SAE_GROUP_P256 { return false }
+    (*c).scalar = p + 2
+    (*c).element = p + 34
+    return true
+}
+
+// The token of a status-76 answer: group, then the raw token (H&P) or a
+// token container element (H2E). Writes offset and length into the fields.
+fn token_parse(p: u64, n: usize, h2e: bool, off: *mut usize, len: *mut usize) -> bool {
+    if n < 3 || octets.le16(p) != SAE_GROUP_P256 { return false }
+    if !h2e {
+        if n - 2 > SAE_TOKEN_MAX { return false }
+        *off = 2
+        *len = n - 2
+        return true
+    }
+    if n < 6 || octets.ld8(p, 2) != EID_EXTENSION || octets.ld8(p, 4) != EID_EXT_TOKEN_CONTAINER {
+        return false
+    }
+    let elen: usize = octets.ld8(p, 3) as usize
+    if elen < 2 || 4 + elen > n || elen - 1 > SAE_TOKEN_MAX { return false }
+    *off = 5
+    *len = elen - 1
+    return true
+}
+
+fn confirm_build(s: *mut sae.Sae, send_confirm: u64, out: u64, cap: usize) -> usize {
+    let n: usize = AUTH_HEADER_LEN + CONFIRM_FIELDS
+    if n > cap { return 0 }
+    put_header(out, SAE_SEQ_CONFIRM, STATUS_SUCCESS)
+    octets.put16(out + 6, send_confirm & 0xffff)
+    if !sae.sae_confirm_make(s, send_confirm, out + 8) { return 0 }
+    return n
+}
+
+// Peer confirm fields -> send-confirm value; the 32 confirm octets follow
+// at p + 2 and go to sae.sae_confirm_check.
+fn confirm_parse(p: u64, n: usize, send_confirm: *mut u64) -> bool {
+    if n != CONFIRM_FIELDS { return false }
+    *send_confirm = octets.le16(p)
+    return true
+}

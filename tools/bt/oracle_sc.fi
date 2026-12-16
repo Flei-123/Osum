@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// LE Secure Connections crypto against the Core spec sample data (Vol 3 Part H Appendix D): f4, f5, f6, g2, ah.
+// The expected values were also recomputed with an independent AES-CMAC implementation (Python cryptography).
+import std.rt
+import std.io
+import libc.octets
+import bt.smpsc
+
+static mut u: [u8; 32] = [0; 32]
+static mut v: [u8; 32] = [0; 32]
+static mut w: [u8; 32] = [0; 32]
+static mut x: [u8; 16] = [0; 16]
+static mut y: [u8; 16] = [0; 16]
+static mut a1: [u8; 7] = [0; 7]
+static mut a2: [u8; 7] = [0; 7]
+static mut r: [u8; 16] = [0; 16]
+static mut io: [u8; 3] = [0; 3]
+static mut out1: [u8; 16] = [0; 16]
+static mut out2: [u8; 16] = [0; 16]
+static mut le: [u8; 16] = [0; 16]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn nib(c: u64) -> u64 {
+    if c >= 97 {
+        return c - 87
+    }
+    return c - 48
+}
+
+fn put_hex(dst: u64, h: str, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        octets.st8(dst, i, nib(h.bytes_at((2 * i) as usize) as u64) * 16 + nib(h.bytes_at((2 * i + 1) as usize) as u64))
+        i = i + 1
+    }
+}
+
+fn hex_is(p: u64, h: str, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        let b: u64 = nib(h.bytes_at((2 * i) as usize) as u64) * 16 + nib(h.bytes_at((2 * i + 1) as usize) as u64)
+        if octets.ld8(p, i) != b {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn pu() -> u64 { return (&u[0]) as u64 }
+fn pv() -> u64 { return (&v[0]) as u64 }
+fn pw() -> u64 { return (&w[0]) as u64 }
+fn px() -> u64 { return (&x[0]) as u64 }
+fn py() -> u64 { return (&y[0]) as u64 }
+fn pa1() -> u64 { return (&a1[0]) as u64 }
+fn pa2() -> u64 { return (&a2[0]) as u64 }
+fn pr() -> u64 { return (&r[0]) as u64 }
+fn pio() -> u64 { return (&io[0]) as u64 }
+fn po1() -> u64 { return (&out1[0]) as u64 }
+fn po2() -> u64 { return (&out2[0]) as u64 }
+
+fn load_sample() {
+    put_hex(pu(), "20b003d2f297be2c5e2c83a7e9f9a5b9eff49111acf4fddbcc0301480e359de6", 32)
+    put_hex(pv(), "55188b3d32f6bb9a900afcfbeed4e72a59cb9ac2f19d7cfb6b4fdd49f47fc5fd", 32)
+    put_hex(pw(), "ec0234a357c8ad05341010a60a397d9b99796b13b4f866f1868d34f373bfa698", 32)
+    put_hex(px(), "d5cb8454d177733effffb2ec712baeab", 16)
+    put_hex(py(), "a6e8e7cc25a75f6e216583f7ff3dc4cf", 16)
+    put_hex(pa1(), "0056123737bfce", 7)
+    put_hex(pa2(), "00a713702dcfc1", 7)
+    put_hex(pr(), "12a3343bb453bb5408da42d20c2d0fc8", 16)
+    put_hex(pio(), "010102", 3)
+}
+
+fn main() -> i32 {
+    load_sample()
+    chk("f4 matches the spec sample (D.2)", smpsc.f4(pu(), pv(), px(), 0, po1()) && hex_is(po1(), "f2c916f107a9bd1cf1eda1bea974872d", 16))
+    chk("f4 depends on Z", smpsc.f4(pu(), pv(), px(), 1, po1()) && !hex_is(po1(), "f2c916f107a9bd1cf1eda1bea974872d", 16))
+    chk("f5 matches the spec sample MacKey and LTK (D.3)", smpsc.f5(pw(), px(), py(), pa1(), pa2(), po1(), po2()) && hex_is(po1(), "2965f176a1084a02fd3f6a20ce636e20", 16) && hex_is(po2(), "6986791169d7cd23980522b594750a38", 16))
+    chk("f5 depends on the address order", smpsc.f5(pw(), px(), py(), pa2(), pa1(), po1(), po2()) && !hex_is(po2(), "6986791169d7cd23980522b594750a38", 16))
+    put_hex(pw(), "2965f176a1084a02fd3f6a20ce636e20", 16)
+    chk("f6 matches the spec sample (D.4)", smpsc.f6(pw(), px(), py(), pr(), pio(), pa1(), pa2(), po1()) && hex_is(po1(), "e3c473989cd0e8c5d26c0b09da958f61", 16))
+    chk("f6 depends on IOcap", smpsc.f6(pw(), px(), py(), pr(), pa1(), pa1(), pa2(), po1()) && !hex_is(po1(), "e3c473989cd0e8c5d26c0b09da958f61", 16))
+    chk("g2 matches the spec sample (D.5)", smpsc.g2(pu(), pv(), px(), py()) == 0x2f9ed5ba)
+    put_hex(po1(), "ec0234a357c8ad05341010a60a397d9b", 16)
+    put_hex(po2(), "708194", 3)
+    smpsc.ah(po1(), po2(), (&le[0]) as u64)
+    chk("ah matches the spec sample (D.7)", hex_is((&le[0]) as u64, "0dfbaa", 3))
+    chk("g2 numeric comparison value is 938554 (spec value mod 10^6)", smpsc.g2(pu(), pv(), px(), py()) % 1000000 == 938554)
+    chk("g2 depends on Y", smpsc.g2(pu(), pv(), px(), px()) != 0x2f9ed5ba)
+    chk("f4 swapping U and V changes the confirm value", smpsc.f4(pv(), pu(), px(), 0, po1()) && !hex_is(po1(), "f2c916f107a9bd1cf1eda1bea974872d", 16))
+    chk("f5 depends on N1", smpsc.f5(pw(), py(), px(), pa1(), pa2(), po1(), po2()) && !hex_is(po2(), "6986791169d7cd23980522b594750a38", 16))
+    put_hex(pw(), "ec0234a357c8ad05341010a60a397d9b99796b13b4f866f1868d34f373bfa699", 32)
+    chk("f5 depends on the DHKey", smpsc.f5(pw(), px(), py(), pa1(), pa2(), po1(), po2()) && !hex_is(po2(), "6986791169d7cd23980522b594750a38", 16))
+    put_hex(pw(), "ec0234a357c8ad05341010a60a397d9b99796b13b4f866f1868d34f373bfa698", 32)
+    chk("f5 MacKey and LTK differ", smpsc.f5(pw(), px(), py(), pa1(), pa2(), po1(), po2()) && !hex_is(po1(), "6986791169d7cd23980522b594750a38", 16))
+    put_hex(pw(), "2965f176a1084a02fd3f6a20ce636e20", 16)
+    chk("f6 depends on the nonce order", smpsc.f6(pw(), py(), px(), pr(), pio(), pa1(), pa2(), po1()) && !hex_is(po1(), "e3c473989cd0e8c5d26c0b09da958f61", 16))
+    chk("f6 depends on the address order", smpsc.f6(pw(), px(), py(), pr(), pio(), pa2(), pa1(), po1()) && !hex_is(po1(), "e3c473989cd0e8c5d26c0b09da958f61", 16))
+    put_hex(po1(), "ec0234a357c8ad05341010a60a397d9b", 16)
+    put_hex(po2(), "708195", 3)
+    smpsc.ah(po1(), po2(), (&le[0]) as u64)
+    chk("ah depends on r", !hex_is((&le[0]) as u64, "0dfbaa", 3))
+    put_hex(po2(), "708194", 3)
+    put_hex(po1(), "ec0234a357c8ad05341010a60a397d9c", 16)
+    smpsc.ah(po1(), po2(), (&le[0]) as u64)
+    chk("ah depends on the IRK", !hex_is((&le[0]) as u64, "0dfbaa", 3))
+    put_hex(po1(), "000102030405060708090a0b0c0d0e0f", 16)
+    smpsc.reverse(po2(), po1(), 16)
+    chk("reverse flips the octet order", hex_is(po2(), "0f0e0d0c0b0a09080706050403020100", 16))
+    return 0
+}

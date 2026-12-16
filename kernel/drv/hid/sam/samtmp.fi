@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import acpi.thermsam
+import ssam.ssamlink
+import ssam.ssamtmp
+
+export { reset, due, next_command, next_iid, accept, reject }
+
+// One request per tick: first the sensor mask, then the present sensors one after another.
+const STEP_AVAIL: u64 = 0
+const STEP_TEMP: u64 = 1
+
+const SENSOR_GAP_MS: u64 = 400
+const CYCLE_MS: u64 = 10000
+const RETRY_MS: u64 = 60000
+// A model without the TMP category never answers; stop asking after this many failures in a row.
+const GIVE_UP_FAILS: u64 = 3
+
+const T_STEP: u64 = 0
+const T_NEXT: u64 = 1
+const T_CURSOR: u64 = 2
+const T_FAILS: u64 = 3
+
+static mut ts: [u64; 4] = [0 as u64; 4]
+
+fn reset() {
+    var i: u64 = 0
+    while i < 4 {
+        ts[i as usize] = 0
+        i = i + 1
+    }
+    thermsam.feed_mask(0)
+}
+
+fn due(now: u64) -> bool {
+    return ts[T_FAILS as usize] < GIVE_UP_FAILS && now >= ts[T_NEXT as usize]
+}
+
+fn next_command() -> u64 {
+    if ts[T_STEP as usize] == STEP_AVAIL {
+        return ssamtmp.CID_AVAIL
+    }
+    return ssamtmp.CID_TEMP
+}
+
+fn next_iid() -> u64 {
+    if ts[T_STEP as usize] == STEP_AVAIL {
+        return ssamtmp.IID_AVAIL
+    }
+    return ssamtmp.sensor_iid(ts[T_CURSOR as usize])
+}
+
+fn present(bit: u64) -> bool {
+    return ((thermsam.mask() >> bit) & 1) != 0
+}
+
+// Moves the cursor to the next present sensor; false when the cycle is complete.
+fn advance() -> bool {
+    var c: u64 = ts[T_CURSOR as usize] + 1
+    while c < ssamtmp.SENSOR_MAX && !present(c) {
+        c = c + 1
+    }
+    ts[T_CURSOR as usize] = c
+    return c < ssamtmp.SENSOR_MAX
+}
+
+fn restart_cycle(now: u64) {
+    ts[T_STEP as usize] = STEP_AVAIL
+    ts[T_CURSOR as usize] = 0
+    ts[T_NEXT as usize] = now + CYCLE_MS
+}
+
+fn accept_avail(link: u64, now: u64) {
+    if !ssamtmp.avail_ok(ssamlink.rsp_len(link)) {
+        reject(now)
+        return
+    }
+    thermsam.feed_mask(ssamtmp.avail_mask(ssamlink.rsp_ptr(link)))
+    ts[T_FAILS as usize] = 0
+    if thermsam.mask() == 0 {
+        restart_cycle(now)
+        return
+    }
+    ts[T_STEP as usize] = STEP_TEMP
+    ts[T_CURSOR as usize] = 0
+    while ts[T_CURSOR as usize] < ssamtmp.SENSOR_MAX && !present(ts[T_CURSOR as usize]) {
+        ts[T_CURSOR as usize] = ts[T_CURSOR as usize] + 1
+    }
+    ts[T_NEXT as usize] = now + SENSOR_GAP_MS
+}
+
+fn accept_temp(link: u64, now: u64) {
+    if !ssamtmp.temp_ok(ssamlink.rsp_len(link)) {
+        reject(now)
+        return
+    }
+    thermsam.feed(ts[T_CURSOR as usize], ssamtmp.temp_dk(ssamlink.rsp_ptr(link)))
+    if advance() {
+        ts[T_NEXT as usize] = now + SENSOR_GAP_MS
+    } else {
+        restart_cycle(now)
+    }
+}
+
+fn accept(link: u64, now: u64) {
+    if ts[T_STEP as usize] == STEP_AVAIL {
+        accept_avail(link, now)
+    } else {
+        accept_temp(link, now)
+    }
+}
+
+fn reject(now: u64) {
+    ts[T_FAILS as usize] = ts[T_FAILS as usize] + 1
+    ts[T_STEP as usize] = STEP_AVAIL
+    ts[T_CURSOR as usize] = 0
+    ts[T_NEXT as usize] = now + RETRY_MS
+}

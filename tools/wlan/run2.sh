@@ -169,10 +169,13 @@ fail=$((fail+PF))
 echo "== 6. what this round can NOT do, measured =="
 # =====================================================================
 
-if grep -rqn 'fn sae_\|dragonfly\|hunting' --include=*.fi lib/wlan/ 2>/dev/null; then
-    bad "SAE was started without any test vectors"
+# SAE exists now (lib/wlan/sae*.fi); it must never ship without its vector gate
+if ! grep -rqn 'fn sae_\|dragonfly\|hunting' --include=*.fi lib/wlan/ 2>/dev/null; then
+    ok "SAE is NOT built"
+elif [ -f tools/wlan/sae.sh ] && [ -f tools/wlan/sae_ref.py ] && grep -q 'pwe_19_x' tools/wlan/sae.sh; then
+    ok "SAE is built with pinned test vectors and a reference model (tools/wlan/sae.sh, sae_ref.py)"
 else
-    ok "SAE is NOT built -- rationale in docs/WLAN.md"
+    bad "SAE was started without any test vectors"
 fi
 
 KOMMENTARFREI=$({ cat lib/wlan/*.fi; bash tools/structure/srcview.sh kernel/usb/usb.fi; } 2>/dev/null | sed 's|//.*||')

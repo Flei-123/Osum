@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import actcli
+import actwire
+import ulib
+import terminal.zoom
+
+export { load, tick, flush }
+
+// The size a new terminal window starts with is the setting `terminal.font.size` (etc/settings.schema, base pixels).
+// Reads go to /etc/settings.db, writes through the action bus (policy: `allow app:terminal settings.terminal.* write`).
+const VALUE_CAP: u64 = 16
+const BUS_WAIT: u64 = 300
+const DECIMAL: u64 = 10
+const SAVE_AFTER_MS: u64 = 1500
+
+static mut s_saved_seq: u64 = 0
+static mut s_change_ms: u64 = 0
+static mut s_seen_seq: u64 = 0
+
+static mut P_DB: [u8; 17] = "/etc/settings.db\0"
+static mut K_SIZE: [u8; 19] = "terminal.font.size\0"
+static mut V_SET: [u8; 18] = "call settings.set\0"
+static mut A_KEY: [u8; 4] = "key\0"
+static mut A_VALUE: [u8; 6] = "value\0"
+
+fn load() {
+    var buf: [u8; 16] = [0 as u8; 16]
+    let v: u64 = (&buf[0 as usize]) as u64
+    if !actwire.kvfile_get((&P_DB[0 as usize]) as u64, (&K_SIZE[0 as usize]) as u64, v, VALUE_CAP) { return }
+    let px: u64 = ulib.to_num(v)
+    if px == 0 { return }
+    zoom.set_step_px(px)
+    s_saved_seq = zoom.changed_seq()
+    s_seen_seq = s_saved_seq
+}
+
+// A failed save is not worth an error: the window keeps its size, the next start uses the old one.
+fn put_size() -> bool {
+    var buf: [u8; 4] = [0 as u8; 4]
+    let px: u64 = zoom.step_px()
+    buf[0 as usize] = (48 + px / DECIMAL) as u8
+    buf[1 as usize] = (48 + px % DECIMAL) as u8
+    if !actcli.open() { return false }
+    actcli.req((&V_SET[0 as usize]) as u64)
+    actcli.arg((&A_KEY[0 as usize]) as u64, (&K_SIZE[0 as usize]) as u64)
+    actcli.arg((&A_VALUE[0 as usize]) as u64, (&buf[0 as usize]) as u64)
+    return actcli.send(BUS_WAIT) == actcli.R_OK
+}
+
+fn save() {
+    s_saved_seq = zoom.changed_seq()
+    let _ok: bool = put_size()
+}
+
+// Saves once the size has stood still for a moment, so a run of wheel notches writes one value, not twenty.
+fn tick(now: u64) {
+    let seq: u64 = zoom.changed_seq()
+    if seq != s_seen_seq {
+        s_seen_seq = seq
+        s_change_ms = now
+        return
+    }
+    if seq == s_saved_seq || now - s_change_ms < SAVE_AFTER_MS { return }
+    save()
+}
+
+// Closing the window right after a zoom must not lose it.
+fn flush() {
+    if zoom.changed_seq() != s_saved_seq { save() }
+}

@@ -77,7 +77,7 @@ Limit: if `fork` itself is refused, the supervisor cannot start a new worker eit
 | Machine off, nothing in its network | smart plug + BIOS "AC Recovery = Power On" |
 
 The JARVIS server is in another network than the Dell (server: Fritz!Box 192.168.178.x at the Mieming
-house, Dell: Justin's own home), so a packet from the server cannot arrive. `POST /bruecke/wol` only
+house, Dell: the Boss's own home), so a packet from the server cannot arrive. `POST /bruecke/wol` only
 helps for devices in the server's own broadcast domain.
 
 Dell OptiPlex 9020 BIOS: Power Management -> Wake on LAN = *LAN Only* (or *LAN with PXE Boot*),

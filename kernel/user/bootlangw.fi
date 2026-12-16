@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.regio
+import bootconf
+import msg
+
+export { stamp }
+
+const CFG_MAX: u64 = 24000
+const OUT_MAX: u64 = 28000
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut cfg_in: [u8; 24008] = [0 as u8; 24008]
+static mut cfg_out: [u8; 28008] = [0 as u8; 28008]
+static mut lang_buf: [u8; 16] = [0 as u8; 16]
+
+fn read_all(path: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return NONE
+    }
+    let n: u64 = ulib.sys(ulib.SYS_READ, fd, (&cfg_in[0 as usize]) as u64, CFG_MAX)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 || n >= CFG_MAX {
+        return NONE
+    }
+    return n
+}
+
+fn write_all(path: u64, n: u64) -> bool {
+    ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&cfg_out[0 as usize]) as u64, n)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return !ulib.bad(w) && w == n
+}
+
+fn stamp(path: u64) -> bool {
+    let n: u64 = read_all(path)
+    if n == NONE {
+        return false
+    }
+    let _src: u64 = msg.read_lang((&lang_buf[0 as usize]) as u64)
+    regio.write8((&cfg_in[0 as usize]) as u64 + n, 0)
+    let r: u64 = bootconf.with_lang((&cfg_in[0 as usize]) as u64, n,
+        (&cfg_out[0 as usize]) as u64, OUT_MAX, (&lang_buf[0 as usize]) as u64)
+    if r != bootconf.R_OK {
+        return false
+    }
+    return write_all(path, bootconf.new_len())
+}

@@ -177,7 +177,7 @@ Ein **zweiter** Dienst in neuen Dateien unter `/root/jarvis/lib/`. An
 `lib/osumbridge.js` wurde **keine Zeile** geändert.
 
 *Warum nicht dort andocken:* `osumbridge.js` ist die **Gerätebrücke** —
-eine Sache zwischen Justin und seinem Rechner. Präsenz und Chat sind
+eine Sache zwischen the Boss und seinem Rechner. Präsenz und Chat sind
 eine Sache zwischen **zwei Menschen**: anderer Vertrauensraum, anderer
 Lebenszyklus (ein Chat überlebt das Abmelden eines Geräts), anderes
 Fehlerbild. Dieselbe Begründung, die `osumbridge.js` für seinen eigenen
@@ -251,7 +251,7 @@ Fremden etwas zu schicken.
 je Freund ein Punkt, sein Name, was er gerade tut, und ein Klick öffnet
 das Chatfenster.
 
-**Justins Regel, wörtlich: 0 direkte Zeichenaufrufe außerhalb `wlib`, 0
+**the Boss's Regel, wörtlich: 0 direkte Zeichenaufrufe außerhalb `wlib`, 0
 feste Farbwerte außerhalb `theme`.** Diese Datei hält sich daran
 vollständig — kein `wlibc.rect`, kein `wlibc.text`, kein `mal_flaeche`.
 

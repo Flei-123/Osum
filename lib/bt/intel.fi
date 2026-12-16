@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.hci
+
+export {
+    OP_READ_VERSION, OP_SECURE_SEND, OP_RESET, OP_WRITE_BOOT_PARAMS, OP_READ_BOOT_PARAMS,
+    TLV_CNVI_TOP, TLV_CNVR_TOP, TLV_CNVI_BT, TLV_CNVR_BT, TLV_IMAGE_TYPE, TLV_BUILD_NUM, TLV_SECURE_BOOT, TLV_OTP_BDADDR,
+    IMG_BOOTLOADER, IMG_IML, IMG_OPERATIONAL, SEND_CSS, SEND_DATA, SEND_SIG, SEND_PKEY,
+    HDR_LEN, CSS_LEN, PKEY_LEN, SIG_OFF, SIG_LEN, CHUNK_MAX, NOT_FOUND,
+    build_read_version, version_ok, tlv_find, tlv_u32, tlv_u8, img_type, fw_name,
+    build_secure_send, build_reset, payload_ok, fragment_len, boot_param,
+    is_legacy, legacy_name, fw_file, uses_bulk,
+    build_read_boot_params, needs_boot_params, boot_params_ok, dev_revid
+}
+
+const OP_READ_VERSION: u64 = 0xFC05
+const OP_SECURE_SEND: u64 = 0xFC09
+const OP_RESET: u64 = 0xFC01
+const OP_WRITE_BOOT_PARAMS: u64 = 0xFC0E
+const OP_READ_BOOT_PARAMS: u64 = 0xFC0D
+
+const TLV_CNVI_TOP: u64 = 0x10
+const TLV_CNVR_TOP: u64 = 0x11
+const TLV_CNVI_BT: u64 = 0x12
+const TLV_CNVR_BT: u64 = 0x13
+const TLV_IMAGE_TYPE: u64 = 0x1C
+const TLV_BUILD_NUM: u64 = 0x1F
+const TLV_SECURE_BOOT: u64 = 0x28
+const TLV_OTP_BDADDR: u64 = 0x30
+
+const IMG_BOOTLOADER: u64 = 1
+const IMG_IML: u64 = 2
+const IMG_OPERATIONAL: u64 = 3
+
+const SEND_CSS: u64 = 0x00
+const SEND_DATA: u64 = 0x01
+const SEND_SIG: u64 = 0x02
+const SEND_PKEY: u64 = 0x03
+
+const CSS_LEN: u64 = 128
+const PKEY_LEN: u64 = 256
+const SIG_OFF: u64 = 388
+const SIG_LEN: u64 = 256
+const HDR_LEN: u64 = 644
+const CHUNK_MAX: u64 = 252
+const CMD_HDR: u64 = 3
+const ALIGN: u64 = 4
+const NOT_FOUND: u64 = 0xFFFFFFFF
+const LEGACY_PLATFORM: u64 = 0x37
+const LEGACY_EVENT_PLEN: u64 = 13
+const LEGACY_HW_VARIANT: u64 = 1
+const LEGACY_HW_REVISION: u64 = 2
+const LEGACY_FW_VARIANT: u64 = 3
+const LEGACY_FW_REVISION: u64 = 4
+// SfP (8260) and WsP (8265) name their image by the bootloader device revision, not by hw/fw revision.
+const LEGACY_VARIANT_SFP: u64 = 0x0B
+const LEGACY_VARIANT_WSP: u64 = 0x0C
+const LEGACY_VARIANT_FIRST: u64 = 0x11
+const LEGACY_VARIANT_LAST: u64 = 0x14
+const LEGACY_VARIANT_HRP: u64 = 0x13
+const LEGACY_HRP_CANON_HW_REVISION: u64 = 0
+const LEGACY_HRP_CANON_FW_REVISION: u64 = 4
+const FW_VARIANT_BOOTLOADER: u64 = 0x06
+const FW_VARIANT_OPERATIONAL: u64 = 0x23
+const DIGITS_BASE: u64 = 10
+const DEC_DIV_MAX: u64 = 10000
+// Boot params result (after status) per Linux struct intel_boot_params: dev_revid le16 at 3, limited_cce at 20.
+const BOOT_PARAMS_PLEN: u64 = 26
+const BOOT_DEV_REVID: u64 = 3
+const BOOT_LIMITED_CCE: u64 = 20
+const NAME_DIR_LEN: u64 = 4
+const VERSION_ALL: u64 = 0xFF
+const CNVX_TYPE_MASK: u64 = 0xFFF
+const CNVX_STEP_SHIFT: u64 = 24
+const CNVX_STEP_MASK: u64 = 0xF
+const RESET_TYPE: u64 = 0
+const RESET_PATCH_ENABLE: u64 = 1
+const RESET_DDC_RELOAD: u64 = 0
+const RESET_BOOT_OPTION: u64 = 1
+
+fn build_read_version(dst: u64) -> u64 {
+    var p: [u8; 1] = [0xFF]
+    return hci.build_command(dst, OP_READ_VERSION, (&p[0]) as u64, 1)
+}
+
+fn build_read_boot_params(dst: u64) -> u64 {
+    return hci.build_command(dst, OP_READ_BOOT_PARAMS, 0, 0)
+}
+
+fn needs_boot_params(ver: u64) -> bool {
+    if !is_legacy(ver) {
+        return false
+    }
+    let variant: u64 = legacy_byte(ver, LEGACY_HW_VARIANT)
+    return variant == LEGACY_VARIANT_SFP || variant == LEGACY_VARIANT_WSP
+}
+
+// A bootloader with limited_cce set does not acknowledge every fragment; Linux refuses it, so do we.
+fn boot_params_ok(ev: u64, n: u64) -> bool {
+    if !hci.event_ok(ev, n) || hci.event_code(ev) != hci.EV_COMMAND_COMPLETE {
+        return false
+    }
+    if hci.cc_opcode(ev) != OP_READ_BOOT_PARAMS || hci.cc_status(ev) != 0 || hci.event_plen(ev) < BOOT_PARAMS_PLEN {
+        return false
+    }
+    return octets.ld8(hci.cc_result(ev), BOOT_LIMITED_CCE) == 0
+}
+
+fn dev_revid(ev: u64) -> u64 {
+    return octets.ld16(hci.cc_result(ev), BOOT_DEV_REVID)
+}
+
+fn version_ok(ev: u64, n: u64) -> bool {
+    if !hci.event_ok(ev, n) || hci.event_code(ev) != hci.EV_COMMAND_COMPLETE {
+        return false
+    }
+    return hci.cc_opcode(ev) == OP_READ_VERSION && hci.cc_status(ev) == 0 && hci.event_plen(ev) >= 6
+}
+
+fn tlv_find(ev: u64, id: u64) -> u64 {
+    let total: u64 = hci.event_plen(ev) - 4
+    let base: u64 = hci.cc_result(ev)
+    var at: u64 = 0
+    while at + 2 <= total {
+        let len: u64 = octets.ld8(base, at + 1)
+        if at + 2 + len > total {
+            return NOT_FOUND
+        }
+        if octets.ld8(base, at) == id {
+            return base + at + 2
+        }
+        at = at + 2 + len
+    }
+    return NOT_FOUND
+}
+
+fn tlv_u32(ev: u64, id: u64) -> u64 {
+    let p: u64 = tlv_find(ev, id)
+    if p == NOT_FOUND {
+        return NOT_FOUND
+    }
+    return octets.ld32(p, 0)
+}
+
+fn tlv_u8(ev: u64, id: u64) -> u64 {
+    let p: u64 = tlv_find(ev, id)
+    if p == NOT_FOUND {
+        return NOT_FOUND
+    }
+    return octets.ld8(p, 0)
+}
+
+fn is_legacy(ev: u64) -> bool {
+    return hci.event_plen(ev) == LEGACY_EVENT_PLEN && octets.ld8(hci.cc_result(ev), 0) == LEGACY_PLATFORM
+}
+
+fn legacy_byte(ev: u64, at: u64) -> u64 {
+    return octets.ld8(hci.cc_result(ev), at)
+}
+
+fn legacy_img(ev: u64) -> u64 {
+    let variant: u64 = legacy_byte(ev, LEGACY_FW_VARIANT)
+    if variant == FW_VARIANT_BOOTLOADER {
+        return IMG_BOOTLOADER
+    }
+    if variant == FW_VARIANT_OPERATIONAL {
+        return IMG_OPERATIONAL
+    }
+    return NOT_FOUND
+}
+
+fn img_type(ev: u64) -> u64 {
+    if is_legacy(ev) {
+        return legacy_img(ev)
+    }
+    return tlv_u8(ev, TLV_IMAGE_TYPE)
+}
+
+fn swab_pack(cnvx: u64) -> u64 {
+    let kind: u64 = cnvx & CNVX_TYPE_MASK
+    let step: u64 = (cnvx >> CNVX_STEP_SHIFT) & CNVX_STEP_MASK
+    let v: u64 = ((kind << 4) | step) & 0xFFFF
+    return ((v & 0xFF) << 8) | (v >> 8)
+}
+
+fn hex_char(v: u64) -> u64 {
+    if v < 10 {
+        return 48 + v
+    }
+    return 87 + v
+}
+
+fn put_hex16(dst: u64, at: u64, v: u64) {
+    var k: u64 = 0
+    while k < 4 {
+        octets.st8(dst, at + k, hex_char((v >> (12 - 4 * k)) & 15))
+        k = k + 1
+    }
+}
+
+fn put_prefix(dst: u64) {
+    octets.st8(dst, 0, 105)
+    octets.st8(dst, 1, 98)
+    octets.st8(dst, 2, 116)
+    octets.st8(dst, 3, 45)
+}
+
+fn fw_name(dst: u64, cnvi_top: u64, cnvr_top: u64) -> u64 {
+    put_prefix(dst)
+    put_hex16(dst, 4, swab_pack(cnvi_top))
+    octets.st8(dst, 8, 45)
+    put_hex16(dst, 9, swab_pack(cnvr_top))
+    octets.st8(dst, 13, 46)
+    octets.st8(dst, 14, 115)
+    octets.st8(dst, 15, 102)
+    octets.st8(dst, 16, 105)
+    octets.st8(dst, 17, 0)
+    return 17
+}
+
+fn put_dec(dst: u64, at: u64, v: u64) -> u64 {
+    var div: u64 = DEC_DIV_MAX
+    var pos: u64 = at
+    var started: bool = false
+    while div > 0 {
+        let digit: u64 = (v / div) % DIGITS_BASE
+        if digit != 0 || started || div == 1 {
+            octets.st8(dst, pos, 48 + digit)
+            pos = pos + 1
+            started = true
+        }
+        div = div / DIGITS_BASE
+    }
+    return pos
+}
+
+fn put_sfi_tail(dst: u64, at: u64) -> u64 {
+    octets.st8(dst, at, 46)
+    octets.st8(dst, at + 1, 115)
+    octets.st8(dst, at + 2, 102)
+    octets.st8(dst, at + 3, 105)
+    octets.st8(dst, at + 4, 0)
+    return at + 4
+}
+
+fn legacy_name(dst: u64, variant: u64, hw_revision: u64, fw_revision: u64) -> u64 {
+    put_prefix(dst)
+    var at: u64 = put_dec(dst, NAME_DIR_LEN, variant)
+    octets.st8(dst, at, 45)
+    at = put_dec(dst, at + 1, hw_revision)
+    octets.st8(dst, at, 45)
+    at = put_dec(dst, at + 1, fw_revision)
+    return put_sfi_tail(dst, at)
+}
+
+fn revid_name(dst: u64, variant: u64, revid: u64) -> u64 {
+    put_prefix(dst)
+    let at: u64 = put_dec(dst, NAME_DIR_LEN, variant)
+    octets.st8(dst, at, 45)
+    return put_sfi_tail(dst, put_dec(dst, at + 1, revid))
+}
+
+fn revid_file(dst: u64, variant: u64, revid: u64, canonical: bool) -> u64 {
+    if canonical || revid == NOT_FOUND {
+        return 0
+    }
+    return revid_name(dst, variant, revid)
+}
+
+fn legacy_file(dst: u64, ev: u64, revid: u64, canonical: bool) -> u64 {
+    let variant: u64 = legacy_byte(ev, LEGACY_HW_VARIANT)
+    if needs_boot_params(ev) {
+        return revid_file(dst, variant, revid, canonical)
+    }
+    if variant < LEGACY_VARIANT_FIRST || variant > LEGACY_VARIANT_LAST {
+        return 0
+    }
+    if !canonical {
+        return legacy_name(dst, variant, legacy_byte(ev, LEGACY_HW_REVISION), legacy_byte(ev, LEGACY_FW_REVISION))
+    }
+    if variant != LEGACY_VARIANT_HRP {
+        return 0
+    }
+    return legacy_name(dst, variant, LEGACY_HRP_CANON_HW_REVISION, LEGACY_HRP_CANON_FW_REVISION)
+}
+
+fn tlv_file(dst: u64, ev: u64) -> u64 {
+    let cnvi: u64 = tlv_u32(ev, TLV_CNVI_TOP)
+    let cnvr: u64 = tlv_u32(ev, TLV_CNVR_TOP)
+    if cnvi == NOT_FOUND || cnvr == NOT_FOUND {
+        return 0
+    }
+    return fw_name(dst, cnvi, cnvr)
+}
+
+// revid: dev_revid from Read Boot Params, or NOT_FOUND when the controller was not asked.
+fn fw_file(dst: u64, ev: u64, revid: u64, canonical: bool) -> u64 {
+    if is_legacy(ev) {
+        return legacy_file(dst, ev, revid, canonical)
+    }
+    if canonical {
+        return 0
+    }
+    return tlv_file(dst, ev)
+}
+
+fn uses_bulk(op: u64) -> bool {
+    return op == OP_SECURE_SEND
+}
+
+fn build_secure_send(dst: u64, kind: u64, data: u64, n: u64) -> u64 {
+    var len: u64 = n
+    if len > CHUNK_MAX {
+        len = CHUNK_MAX
+    }
+    octets.st16(dst, 0, OP_SECURE_SEND)
+    octets.st8(dst, 2, len + 1)
+    octets.st8(dst, 3, kind)
+    octets.copy(dst + 4, data, len)
+    return 4 + len
+}
+
+fn build_reset(dst: u64, boot: u64) -> u64 {
+    var p: [u8; 8] = [0 as u8; 8]
+    let pp: u64 = (&p[0]) as u64
+    octets.st8(pp, 0, RESET_TYPE)
+    octets.st8(pp, 1, RESET_PATCH_ENABLE)
+    octets.st8(pp, 2, RESET_DDC_RELOAD)
+    octets.st8(pp, 3, RESET_BOOT_OPTION)
+    octets.st32(pp, 4, boot)
+    return hci.build_command(dst, OP_RESET, pp, 8)
+}
+
+fn payload_ok(fw: u64, n: u64) -> bool {
+    if n <= HDR_LEN {
+        return false
+    }
+    var at: u64 = HDR_LEN
+    while at < n {
+        if at + CMD_HDR > n {
+            return false
+        }
+        at = at + CMD_HDR + octets.ld8(fw, at + 2)
+    }
+    return at == n
+}
+
+fn fragment_len(fw: u64, n: u64, at: u64) -> u64 {
+    var len: u64 = 0
+    while at + len < n {
+        len = len + CMD_HDR + octets.ld8(fw, at + len + 2)
+        if len % ALIGN == 0 {
+            return len
+        }
+    }
+    return 0
+}
+
+fn boot_param(fw: u64, n: u64) -> u64 {
+    var at: u64 = HDR_LEN
+    while at + CMD_HDR <= n {
+        let plen: u64 = octets.ld8(fw, at + 2)
+        if octets.ld16(fw, at) == OP_WRITE_BOOT_PARAMS && plen >= 4 && at + CMD_HDR + 4 <= n {
+            return octets.ld32(fw, at + CMD_HDR)
+        }
+        at = at + CMD_HDR + plen
+    }
+    return NOT_FOUND
+}

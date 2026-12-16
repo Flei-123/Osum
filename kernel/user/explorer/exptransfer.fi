@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/explorer/exptransfer.fi -- Non-blocking Windows-style file transfer progress dialog.
+profile app
+
+import libc.text
+import fuiapp
+import fuiscene
+import lineout
+import expakt
+import expsmb
+import fileop
+import filejob
+import filejob.paths
+import tools
+import transfer.jobstate
+import uikit.uiscale
+import explorer.expbase
+import explorer.exptransferfmt
+import explorer.exptransferdraw
+import explorer.exptransferscene
+
+export {
+    DEMO_EXPANDED, DEMO_COLLAPSED, DEMO_PAUSED, DEMO_MULTI,
+    try_start_paste, start_delete, start_demo, tick, is_open, close_window,
+    win_id, pump_key
+}
+
+const DEMO_EXPANDED: u64 = 1
+const DEMO_COLLAPSED: u64 = 2
+const DEMO_PAUSED: u64 = 3
+const DEMO_MULTI: u64 = 4
+
+const REFRESH_MS: u64 = 120
+const FRAME_BUDGET_MS: u64 = 16
+
+
+static mut x_win: u64 = 4294967295
+static mut x_shown: bool = false
+static mut x_geom_logged: bool = false
+static mut x_fseq: u64 = 0
+static mut x_last_paint_ms: u64 = 0
+static mut x_last_title_sig: u64 = 0xFFFFFFFFFFFFFFFF
+static mut x_last_win_h: u64 = 0
+static mut tmp_path: [u8; 256] = [0 as u8; 256]
+
+static mut s_open: [u8; 20] = "explorer: xfer open\0"
+static mut s_act: [u8; 19] = "explorer: xfer act\0"
+static mut s_done: [u8; 20] = "explorer: xfer done\0"
+static mut s_geom: [u8; 20] = "explorer: xfer geom\0"
+static mut s_w: [u8; 4] = " w=\0"
+static mut s_h: [u8; 4] = " h=\0"
+static mut s_x: [u8; 4] = " x=\0"
+static mut s_y: [u8; 4] = " y=\0"
+static mut s_slot: [u8; 7] = " slot=\0"
+static mut s_key: [u8; 6] = " key=\0"
+static mut s_st: [u8; 5] = " st=\0"
+static mut s_rc: [u8; 5] = " rc=\0"
+static mut s_items: [u8; 8] = " items=\0"
+
+fn win_id() -> u64 {
+    return x_win
+}
+
+fn log_key_geom(key: u64) {
+    let n: usize = fuiscene.node_of_key(key)
+    if n == fuiscene.NONE {
+        return
+    }
+    lineout.add_text((&s_geom[0 as usize]) as u64)
+    lineout.add_text((&s_key[0 as usize]) as u64)
+    lineout.add_num(key)
+    lineout.add_text((&s_x[0 as usize]) as u64)
+    lineout.add_num(fuiscene.node_x(n))
+    lineout.add_text((&s_y[0 as usize]) as u64)
+    lineout.add_num(fuiscene.node_y(n))
+    lineout.add_text((&s_w[0 as usize]) as u64)
+    lineout.add_num(fuiscene.node_w(n))
+    lineout.add_text((&s_h[0 as usize]) as u64)
+    lineout.add_num(fuiscene.node_h(n))
+    lineout.end_line()
+}
+
+fn sync_window_size_and_title() {
+    let q: *mut jobstate.Queue = filejob.queue()
+    let sig: u64 = jobstate.queue_active_count(q) * 256 + jobstate.queue_overall_pct(q)
+    if sig != x_last_title_sig {
+        x_last_title_sig = sig
+        fuiscene.set_title(exptransferfmt.format_title())
+    }
+    let h_pt: u64 = exptransferscene.desired_height_pt()
+    if h_pt != x_last_win_h {
+        x_last_win_h = h_pt
+        let _rz: bool = fuiscene.win_size(uiscale.sp(exptransferscene.WIN_W_PT), uiscale.sp(h_pt))
+    }
+}
+
+fn open_or_show() {
+    let prev: u64 = fuiscene.win_cur()
+    if x_win == fuiscene.BADWIN {
+        let h_pt: u64 = exptransferscene.desired_height_pt()
+        x_win = fuiscene.win_open(60, 48, exptransferscene.WIN_W_PT, h_pt, exptransferfmt.format_title(), exptransferscene.build_scene)
+        if x_win == fuiscene.BADWIN {
+            return
+        }
+        let _s: bool = fuiscene.win_select(x_win)
+        let _cs: bool = fuiscene.caption_strip(true)
+        fuiscene.strip_drag_node(exptransferdraw.K_DRAG)
+        x_last_win_h = exptransferscene.desired_height_pt()
+        x_last_title_sig = 0xFFFFFFFFFFFFFFFF
+        sync_window_size_and_title()
+        fuiscene.raise()
+        x_shown = true
+        x_geom_logged = false
+        lineout.add_text((&s_open[0 as usize]) as u64)
+        lineout.add_text((&s_x[0 as usize]) as u64)
+        lineout.add_num(uiscale.sp(60))
+        lineout.add_text((&s_y[0 as usize]) as u64)
+        lineout.add_num(uiscale.sp(48))
+        lineout.add_text((&s_w[0 as usize]) as u64)
+        lineout.add_num(uiscale.sp(exptransferscene.WIN_W_PT))
+        lineout.add_text((&s_h[0 as usize]) as u64)
+        lineout.add_num(uiscale.sp(x_last_win_h))
+        lineout.end_line()
+        let _b: bool = fuiscene.win_select(prev)
+        return
+    }
+    let _s2: bool = fuiscene.win_select(x_win)
+    sync_window_size_and_title()
+    if !x_shown {
+        fuiscene.hide(false)
+        fuiscene.raise()
+        x_shown = true
+        x_geom_logged = false
+    }
+    fuiscene.refresh()
+    let _b2: bool = fuiscene.win_select(prev)
+}
+
+fn close_window() {
+    if x_win == fuiscene.BADWIN || !x_shown {
+        return
+    }
+    let prev: u64 = fuiscene.win_cur()
+    if fuiscene.win_select(x_win) {
+        fuiscene.hide(true)
+        let _b: bool = fuiscene.win_select(prev)
+    }
+    x_shown = false
+}
+
+fn is_open() -> bool {
+    return x_shown
+}
+
+fn pump_key(key: u64) {
+    let now_ms: u64 = fuiapp.now_ms()
+    var slot: u64 = jobstate.NO_SLOT
+    if key >= exptransferdraw.K_PAUSE_BASE && key < exptransferdraw.K_PAUSE_BASE + jobstate.MAX_JOBS {
+        slot = key - exptransferdraw.K_PAUSE_BASE
+        filejob.pause_toggle(slot, now_ms)
+    } else if key >= exptransferdraw.K_CANCEL_BASE && key < exptransferdraw.K_CANCEL_BASE + jobstate.MAX_JOBS {
+        slot = key - exptransferdraw.K_CANCEL_BASE
+        filejob.cancel_job(slot)
+    } else if key >= exptransferdraw.K_TOGGLE_BASE && key < exptransferdraw.K_TOGGLE_BASE + jobstate.MAX_JOBS {
+        slot = key - exptransferdraw.K_TOGGLE_BASE
+        jobstate.job_toggle_details(filejob.queue(), slot)
+    }
+    if slot != jobstate.NO_SLOT {
+        lineout.add_text((&s_act[0 as usize]) as u64)
+        lineout.add_text((&s_slot[0 as usize]) as u64)
+        lineout.add_num(slot)
+        lineout.add_text((&s_key[0 as usize]) as u64)
+        lineout.add_num(key)
+        lineout.add_text((&s_st[0 as usize]) as u64)
+        lineout.add_num((*filejob.queue()).jobs[slot as usize].state)
+        lineout.end_line()
+        let prev: u64 = fuiscene.win_cur()
+        if fuiscene.win_select(x_win) {
+            sync_window_size_and_title()
+            fuiscene.refresh()
+            let _b: bool = fuiscene.win_select(prev)
+        }
+    }
+}
+
+fn self_contained_check(src: u64, dst: u64) -> bool {
+    let n: u64 = text.length(src)
+    var i: u64 = 0
+    while i < n {
+        if *((dst + i) as *mut u8) != *((src + i) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    let ch: u8 = *((dst + n) as *mut u8)
+    return ch == 0 as u8 || ch == 47 as u8
+}
+
+fn try_start_paste(dst_dir: u64, is_cut: bool) -> u64 {
+    let n: u64 = expakt.clipboard_num()
+    if n == 0 || expsmb.is_url(dst_dir) {
+        return 1
+    }
+    var i: u64 = 0
+    while i < n {
+        let src: u64 = expakt.clipboard_at(i)
+        if expsmb.is_url(src) {
+            return 1
+        }
+        tools.join((&tmp_path[0 as usize]) as u64, dst_dir, paths.basename_of(src))
+        let dst: u64 = (&tmp_path[0 as usize]) as u64
+        if self_contained_check(src, dst) || fileop.gibt_es(dst) {
+            return 1
+        }
+        i = i + 1
+    }
+    var op: u64 = jobstate.OP_COPY
+    if is_cut {
+        op = jobstate.OP_MOVE
+    }
+    let now: u64 = fuiapp.now_ms()
+    let slot: u64 = filejob.begin_job(op, dst_dir, paths.basename_of(dst_dir), false, is_cut, now)
+    if slot == jobstate.NO_SLOT {
+        return 1
+    }
+    i = 0
+    while i < n {
+        if !filejob.add_root(slot, expakt.clipboard_at(i)) {
+            filejob.cancel_job(slot)
+            return 1
+        }
+        i = i + 1
+    }
+    filejob.commit_job(slot)
+    let _fl: u64 = filejob.step_all(now)
+    if filejob.active_count() > 0 {
+        open_or_show()
+    }
+    return 0
+}
+
+fn start_delete(use_trash: bool) -> u64 {
+    let n: u64 = expakt.list_num()
+    if n == 0 {
+        return 0
+    }
+    let now: u64 = fuiapp.now_ms()
+    let folder: u64 = paths.basename_of((&expbase.dir_path[0 as usize]) as u64)
+    let slot: u64 = filejob.begin_job(jobstate.OP_DELETE, 0, folder, use_trash, false, now)
+    if slot == jobstate.NO_SLOT {
+        return 0
+    }
+    var i: u64 = 0
+    while i < n {
+        let _ok: bool = filejob.add_root(slot, expakt.list_at(i))
+        i = i + 1
+    }
+    filejob.commit_job(slot)
+    let _fl: u64 = filejob.step_all(now)
+    if filejob.active_count() > 0 {
+        open_or_show()
+        return 1
+    }
+    return 0
+}
+
+fn start_demo(mode: u64) {
+    var f_unity: [u8; 6] = "Unity\0"
+    var f_snap: [u8; 17] = "Snapping.cs.meta\0"
+    var f_docs: [u8; 10] = "Documents\0"
+    var f_arch: [u8; 16] = "project-pak.bin\0"
+    if mode == DEMO_PAUSED {
+        let _s: u64 = filejob.start_demo_job(jobstate.OP_COPY,
+            (&f_docs[0 as usize]) as u64, (&f_arch[0 as usize]) as u64,
+            1240, 682, 2147483648, 1181116006, 148897792, 7, true)
+    } else if mode == DEMO_MULTI {
+        let s0: u64 = filejob.start_demo_job(jobstate.OP_DELETE,
+            (&f_unity[0 as usize]) as u64, (&f_snap[0 as usize]) as u64,
+            191718, 162695, 32145145856, 27001922520, 1728, 15, false)
+        let s1: u64 = filejob.start_demo_job(jobstate.OP_COPY,
+            (&f_docs[0 as usize]) as u64, (&f_arch[0 as usize]) as u64,
+            420, 176, 4294967296, 1803886264, 148897792, 18, false)
+        jobstate.job_set_details(filejob.queue(), s0, false)
+        jobstate.job_set_details(filejob.queue(), s1, true)
+    } else {
+        let s0: u64 = filejob.start_demo_job(jobstate.OP_DELETE,
+            (&f_unity[0 as usize]) as u64, (&f_snap[0 as usize]) as u64,
+            191718, 162695, 32145145856, 27001922520, 1728, 15, false)
+        if mode == DEMO_COLLAPSED {
+            jobstate.job_set_details(filejob.queue(), s0, false)
+        }
+    }
+    open_or_show()
+}
+
+fn tick() -> bool {
+    if filejob.active_count() == 0 && !x_shown {
+        return false
+    }
+    let start_ms: u64 = fuiapp.now_ms()
+    var now: u64 = start_ms
+    var flags: u64 = filejob.STEP_NONE
+    // Advance real I/O jobs within a bounded per-frame budget so Explorer stays responsive.
+    var rounds: u64 = 0
+    while rounds < 8 {
+        let f: u64 = filejob.step_all(now)
+        flags = flags | f
+        if f == filejob.STEP_NONE || (f & filejob.STEP_FINISHED) != 0 {
+            rounds = 8
+        } else {
+            now = fuiapp.now_ms()
+            if now >= start_ms + FRAME_BUDGET_MS {
+                rounds = 8
+            }
+        }
+        rounds = rounds + 1
+    }
+    var refresh_dir: bool = false
+    if (flags & filejob.STEP_FINISHED) != 0 {
+        refresh_dir = true
+        if filejob.last_finished_cut() && filejob.last_finished_err() == 0 {
+            expakt.clear_cut()
+        }
+        lineout.add_text((&s_done[0 as usize]) as u64)
+        lineout.add_text((&s_items[0 as usize]) as u64)
+        lineout.add_num(filejob.last_finished_items())
+        lineout.add_text((&s_rc[0 as usize]) as u64)
+        lineout.add_num(filejob.last_finished_err())
+        lineout.end_line()
+        filejob.clear_finished()
+    }
+    if x_win != fuiscene.BADWIN && x_shown {
+        let prev: u64 = fuiscene.win_cur()
+        if fuiscene.win_select(x_win) {
+            if fuiscene.key_free_seq() != x_fseq {
+                x_fseq = fuiscene.key_free_seq()
+                let kc: u64 = fuiscene.key_free()
+                if kc == 112 || kc == 80 {
+                    let _b_k: bool = fuiscene.win_select(prev)
+                    pump_key(exptransferdraw.K_PAUSE_BASE)
+                    return refresh_dir
+                } else if kc == 100 || kc == 68 {
+                    let _b_k2: bool = fuiscene.win_select(prev)
+                    pump_key(exptransferdraw.K_TOGGLE_BASE)
+                    return refresh_dir
+                }
+            }
+            if !x_geom_logged && fuiscene.painted() > 0 {
+                x_geom_logged = true
+                log_key_geom(exptransferdraw.K_PAUSE_BASE)
+                log_key_geom(exptransferdraw.K_CANCEL_BASE)
+                log_key_geom(exptransferdraw.K_GRAPH_BASE)
+                log_key_geom(exptransferdraw.K_TOGGLE_BASE)
+            }
+            if filejob.active_count() == 0 {
+                let _b0: bool = fuiscene.win_select(prev)
+                close_window()
+                return refresh_dir
+            }
+            if (flags & filejob.STEP_CHANGED) != 0 && now >= x_last_paint_ms + REFRESH_MS {
+                x_last_paint_ms = now
+                sync_window_size_and_title()
+                fuiscene.refresh()
+            } else if (flags & filejob.STEP_CHANGED) != 0 {
+                fuiscene.touch()
+            }
+            let _b1: bool = fuiscene.win_select(prev)
+        }
+    }
+    return refresh_dir
+}

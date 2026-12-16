@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264tab
+import libc.octets
+import codec.h264.h264base
+
+fn hadamard4() {
+    var i: u64 = 0
+    while i < 4 {
+        let a: i64 = h264base.dc16[((i * 4)) as usize]
+        let b: i64 = h264base.dc16[((i * 4 + 1)) as usize]
+        let c: i64 = h264base.dc16[((i * 4 + 2)) as usize]
+        let d: i64 = h264base.dc16[((i * 4 + 3)) as usize]
+        let e0: i64 = a + c
+        let e1: i64 = a - c
+        let e2: i64 = b - d
+        let e3: i64 = b + d
+        h264base.tmp16[((i * 4)) as usize] = e0 + e3
+        h264base.tmp16[((i * 4 + 1)) as usize] = e1 + e2
+        h264base.tmp16[((i * 4 + 2)) as usize] = e1 - e2
+        h264base.tmp16[((i * 4 + 3)) as usize] = e0 - e3
+        i = i + 1
+    }
+    var j: u64 = 0
+    while j < 4 {
+        let a: i64 = h264base.tmp16[(j) as usize]
+        let b: i64 = h264base.tmp16[((4 + j)) as usize]
+        let c: i64 = h264base.tmp16[((8 + j)) as usize]
+        let d: i64 = h264base.tmp16[((12 + j)) as usize]
+        let e0: i64 = a + c
+        let e1: i64 = a - c
+        let e2: i64 = b - d
+        let e3: i64 = b + d
+        h264base.dc16[(j) as usize] = e0 + e3
+        h264base.dc16[((4 + j)) as usize] = e1 + e2
+        h264base.dc16[((8 + j)) as usize] = e1 - e2
+        h264base.dc16[((12 + j)) as usize] = e0 - e3
+        j = j + 1
+    }
+}
+
+fn qpc_of(q: i64) -> i64 {
+    var v: i64 = q
+    if v < 0 { v = 0 }
+    if v > 51 { v = 51 }
+    if v < 30 { return v }
+    return h264tab.QPC[((v - 30) as usize)] as i64
+}
+
+fn klemm(v: i64) -> u64 {
+    if v < 0 { return 0 }
+    if v > 255 { return 255 }
+    return v as u64
+}
+
+fn clip3(lo: i64, hi: i64, v: i64) -> i64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn pred4x4(mode: u64, aL: bool, aU: bool) {
+    if mode == 2 {
+        var v: u64 = 128
+        if aL && aU {
+            var s: i64 = 0
+            var i: u64 = 0
+            while i < 4 {
+                s = s + h264base.nb13[(i) as usize] + h264base.nb13[((5 + i)) as usize]
+                i = i + 1
+            }
+            v = ((s + 4) >> 3) as u64
+        } else if aL {
+            var s2: i64 = 0
+            var i2: u64 = 0
+            while i2 < 4 { s2 = s2 + h264base.nb13[(i2) as usize]; i2 = i2 + 1 }
+            v = ((s2 + 2) >> 2) as u64
+        } else if aU {
+            var s3: i64 = 0
+            var i3: u64 = 0
+            while i3 < 4 { s3 = s3 + h264base.nb13[((5 + i3)) as usize]; i3 = i3 + 1 }
+            v = ((s3 + 2) >> 2) as u64
+        }
+        var k: u64 = 0
+        while k < 16 { h264base.pred4buf[(k) as usize] = v; k = k + 1 }
+        return
+    }
+    var i4: u64 = 0
+    while i4 < 16 {
+        let w: u64 = h264tab.PRED4W[((mode * 16 + i4)) as usize]
+        var s: i64 = 0
+        var t: u64 = 0
+        while t < 4 {
+            let g: u64 = h264tab.PRED4G[(((mode * 16 + i4) * 4 + t)) as usize]
+            if g > 0 {
+                let ix: u64 = h264tab.PRED4I[(((mode * 16 + i4) * 4 + t)) as usize]
+                s = s + (g as i64) * h264base.nb13[(ix) as usize]
+            }
+            t = t + 1
+        }
+        if w == 1 {
+            h264base.pred4buf[(i4) as usize] = s as u64
+        } else if w == 2 {
+            h264base.pred4buf[(i4) as usize] = ((s + 1) >> 1) as u64
+        } else {
+            h264base.pred4buf[(i4) as usize] = ((s + 2) >> 2) as u64
+        }
+        i4 = i4 + 1
+    }
+}
+
+fn pred_full(mode: u64, size: u64, aL: bool, aU: bool) {
+    var sh: u64 = 4
+    if size == 8 { sh = 3 }
+    if mode == 0 {
+        var y: u64 = 0
+        while y < size {
+            var x: u64 = 0
+            while x < size {
+                h264base.pred16buf[((y * size + x)) as usize] = h264base.u16a[(x) as usize] as u64
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 1 {
+        var y2: u64 = 0
+        while y2 < size {
+            var x2: u64 = 0
+            while x2 < size {
+                h264base.pred16buf[((y2 * size + x2)) as usize] = h264base.l16[(y2) as usize] as u64
+                x2 = x2 + 1
+            }
+            y2 = y2 + 1
+        }
+    } else if mode == 2 {
+        var v: u64 = 128
+        var sL: i64 = 0
+        var sU: i64 = 0
+        var i: u64 = 0
+        while i < size {
+            sL = sL + h264base.l16[(i) as usize]
+            sU = sU + h264base.u16a[(i) as usize]
+            i = i + 1
+        }
+        if aL && aU {
+            v = ((sL + sU + (size as i64)) >> (sh + 1)) as u64
+        } else if aU {
+            v = ((sU + ((size as i64) >> 1)) >> sh) as u64
+        } else if aL {
+            v = ((sL + ((size as i64) >> 1)) >> sh) as u64
+        }
+        var k: u64 = 0
+        while k < size * size { h264base.pred16buf[(k) as usize] = v; k = k + 1 }
+    } else {
+        // Ebene, 8.3.3.4 / 8.3.4.4
+        let n: u64 = size >> 1
+        var H: i64 = 0
+        var V: i64 = 0
+        var i2: u64 = 0
+        while i2 < n {
+            var ua: i64 = h264base.lu16
+            if n >= 2 + i2 { ua = h264base.u16a[((n - 2 - i2)) as usize] }
+            var la: i64 = h264base.lu16
+            if n >= 2 + i2 { la = h264base.l16[((n - 2 - i2)) as usize] }
+            H = H + ((i2 + 1) as i64) * (h264base.u16a[((n + i2)) as usize] - ua)
+            V = V + ((i2 + 1) as i64) * (h264base.l16[((n + i2)) as usize] - la)
+            i2 = i2 + 1
+        }
+        let a: i64 = 16 * (h264base.l16[((size - 1)) as usize] + h264base.u16a[((size - 1)) as usize])
+        var b: i64 = 0
+        var c: i64 = 0
+        if size == 16 {
+            b = (5 * H + 32) >> 6
+            c = (5 * V + 32) >> 6
+        } else {
+            b = (17 * H + 16) >> 5
+            c = (17 * V + 16) >> 5
+        }
+        let mid: i64 = ((size >> 1) - 1) as i64
+        var y3: u64 = 0
+        while y3 < size {
+            var x3: u64 = 0
+            while x3 < size {
+                let val: i64 = (a + b * ((x3 as i64) - mid)
+                                + c * ((y3 as i64) - mid) + 16) >> 5
+                h264base.pred16buf[((y3 * size + x3)) as usize] = klemm(val)
+                x3 = x3 + 1
+            }
+            y3 = y3 + 1
+        }
+    }
+}
+
+fn pred_chroma_dc(aL: bool, aU: bool) {
+    var by: u64 = 0
+    while by < 2 {
+        var bx: u64 = 0
+        while bx < 2 {
+            var sU: i64 = 0
+            var sL: i64 = 0
+            var i: u64 = 0
+            while i < 4 {
+                sU = sU + h264base.u16a[((bx * 4 + i)) as usize]
+                sL = sL + h264base.l16[((by * 4 + i)) as usize]
+                i = i + 1
+            }
+            var v: u64 = 128
+            if (bx == 0 && by == 0) || (bx == 1 && by == 1) {
+                if aL && aU { v = ((sU + sL + 4) >> 3) as u64 }
+                else if aU { v = ((sU + 2) >> 2) as u64 }
+                else if aL { v = ((sL + 2) >> 2) as u64 }
+            } else if bx == 1 && by == 0 {
+                if aU { v = ((sU + 2) >> 2) as u64 }
+                else if aL { v = ((sL + 2) >> 2) as u64 }
+            } else {
+                if aL { v = ((sL + 2) >> 2) as u64 }
+                else if aU { v = ((sU + 2) >> 2) as u64 }
+            }
+            var y: u64 = 0
+            while y < 4 {
+                var x: u64 = 0
+                while x < 4 {
+                    h264base.pred16buf[(((by * 4 + y) * 8 + bx * 4 + x)) as usize] = v
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            bx = bx + 1
+        }
+        by = by + 1
+    }
+}
+
+fn mc_put_slow(v: bool) {
+    h264base.mc_slow = v
+}
+
+fn rpix(px: i64, py: i64) -> i64 {
+    var x: i64 = px
+    var y: i64 = py
+    if x < 0 { x = 0 }
+    if x >= (h264base.mc_rw as i64) { x = (h264base.mc_rw as i64) - 1 }
+    if y < 0 { y = 0 }
+    if y >= (h264base.mc_rh as i64) { y = (h264base.mc_rh as i64) - 1 }
+    return octets.ld8(h264base.mc_ref, (y as u64) * h264base.mc_rw + (x as u64)) as i64
+}
+
+fn braw(x: i64, y: i64) -> i64 {
+    return rpix(x - 2, y) - 5 * rpix(x - 1, y) + 20 * rpix(x, y)
+         + 20 * rpix(x + 1, y) - 5 * rpix(x + 2, y) + rpix(x + 3, y)
+}
+
+// h1: dasselbe senkrecht.
+fn hraw(x: i64, y: i64) -> i64 {
+    return rpix(x, y - 2) - 5 * rpix(x, y - 1) + 20 * rpix(x, y)
+         + 20 * rpix(x, y + 1) - 5 * rpix(x, y + 2) + rpix(x, y + 3)
+}
+
+fn bhalf(x: i64, y: i64) -> i64 {
+    return klemm((braw(x, y) + 16) >> 5) as i64
+}
+
+fn hhalf(x: i64, y: i64) -> i64 {
+    return klemm((hraw(x, y) + 16) >> 5) as i64
+}
+
+fn jhalf(x: i64, y: i64) -> i64 {
+    let s: i64 = hraw(x - 2, y) - 5 * hraw(x - 1, y) + 20 * hraw(x, y)
+               + 20 * hraw(x + 1, y) - 5 * hraw(x + 2, y) + hraw(x + 3, y)
+    return klemm((s + 512) >> 10) as i64
+}
+
+fn qpel_one(x: i64, y: i64, fx: u64, fy: u64) -> u64 {
+    if fx == 0 && fy == 0 { return rpix(x, y) as u64 }
+    if fx == 1 && fy == 0 { return ((rpix(x, y) + bhalf(x, y) + 1) >> 1) as u64 }
+    if fx == 2 && fy == 0 { return bhalf(x, y) as u64 }
+    if fx == 3 && fy == 0 { return ((bhalf(x, y) + rpix(x + 1, y) + 1) >> 1) as u64 }
+    if fx == 0 && fy == 1 { return ((rpix(x, y) + hhalf(x, y) + 1) >> 1) as u64 }
+    if fx == 0 && fy == 2 { return hhalf(x, y) as u64 }
+    if fx == 0 && fy == 3 { return ((hhalf(x, y) + rpix(x, y + 1) + 1) >> 1) as u64 }
+    if fx == 2 && fy == 2 { return jhalf(x, y) as u64 }
+    if fx == 1 && fy == 1 { return ((bhalf(x, y) + hhalf(x, y) + 1) >> 1) as u64 }
+    if fx == 3 && fy == 1 { return ((bhalf(x, y) + hhalf(x + 1, y) + 1) >> 1) as u64 }
+    if fx == 1 && fy == 3 { return ((bhalf(x, y + 1) + hhalf(x, y) + 1) >> 1) as u64 }
+    if fx == 3 && fy == 3 { return ((bhalf(x, y + 1) + hhalf(x + 1, y) + 1) >> 1) as u64 }
+    if fx == 2 && fy == 1 { return ((jhalf(x, y) + bhalf(x, y) + 1) >> 1) as u64 }
+    if fx == 2 && fy == 3 { return ((jhalf(x, y) + bhalf(x, y + 1) + 1) >> 1) as u64 }
+    if fx == 1 && fy == 2 { return ((jhalf(x, y) + hhalf(x, y) + 1) >> 1) as u64 }
+    return ((jhalf(x, y) + hhalf(x + 1, y) + 1) >> 1) as u64
+}
+
+// Groessen: groesster Block 16x16, plus 5 Rand = 21x21 = 441.
+const MCB: u64 = 21
+
+static mut mcbuf: [i64; 441] = [0; 441]
+
+fn mc_fetch(ix: i64, iy: i64, bw: u64, bh: u64) {
+    let w: u64 = bw + 5
+    let h: u64 = bh + 5
+    let x0: i64 = ix - 2
+    let y0: i64 = iy - 2
+    let rw: i64 = h264base.mc_rw as i64
+    let rh: i64 = h264base.mc_rh as i64
+    if x0 >= 0 && y0 >= 0 && x0 + (w as i64) <= rw && y0 + (h as i64) <= rh {
+        var r: u64 = 0
+        while r < h {
+            let line: u64 = ((y0 + (r as i64)) as u64) * h264base.mc_rw + (x0 as u64)
+            var c: u64 = 0
+            while c < w {
+                mcbuf[((r * MCB + c)) as usize] = octets.ld8(h264base.mc_ref, line + c) as i64
+                c = c + 1
+            }
+            r = r + 1
+        }
+        return
+    }
+    var r2: u64 = 0
+    while r2 < h {
+        var yy: i64 = y0 + (r2 as i64)
+        if yy < 0 { yy = 0 }
+        if yy >= rh { yy = rh - 1 }
+        let line: u64 = (yy as u64) * h264base.mc_rw
+        var c2: u64 = 0
+        while c2 < w {
+            var xx: i64 = x0 + (c2 as i64)
+            if xx < 0 { xx = 0 }
+            if xx >= rw { xx = rw - 1 }
+            mcbuf[((r2 * MCB + c2)) as usize] = octets.ld8(h264base.mc_ref, line + (xx as u64)) as i64
+            c2 = c2 + 1
+        }
+        r2 = r2 + 1
+    }
+}
+
+fn mb_at_buf(bx: i64, by: i64) -> i64 {
+    return mcbuf[((((by + 2) as u64) * MCB + ((bx + 2) as u64))) as usize]
+}
+
+fn braw_b(x: i64, y: i64) -> i64 {
+    return mb_at_buf(x - 2, y) - 5 * mb_at_buf(x - 1, y) + 20 * mb_at_buf(x, y)
+         + 20 * mb_at_buf(x + 1, y) - 5 * mb_at_buf(x + 2, y) + mb_at_buf(x + 3, y)
+}
+
+fn hraw_b(x: i64, y: i64) -> i64 {
+    return mb_at_buf(x, y - 2) - 5 * mb_at_buf(x, y - 1) + 20 * mb_at_buf(x, y)
+         + 20 * mb_at_buf(x, y + 1) - 5 * mb_at_buf(x, y + 2) + mb_at_buf(x, y + 3)
+}
+
+fn jhalf_b(x: i64, y: i64) -> i64 {
+    let s: i64 = hraw_b(x - 2, y) - 5 * hraw_b(x - 1, y) + 20 * hraw_b(x, y)
+               + 20 * hraw_b(x + 1, y) - 5 * hraw_b(x + 2, y) + hraw_b(x + 3, y)
+    return klemm((s + 512) >> 10) as i64
+}
+
+fn mb_at(mbx: u64, mby: u64) -> u64 {
+    return mby * h264base.s_mbw + mbx
+}

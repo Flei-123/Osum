@@ -169,7 +169,7 @@ Files importing the toolkit: **76** (wlib family: 0, wlibc family only: 76). Ref
 | `user/fuiscene/fsdraw.fi` | P3 shared | 0 / 11 | yes | - | 3 / 57 | **text** F_UI text_w ascent_of; **theme** C_TITLEBAR_OFF_TEXT theme_live C_TITLEBAR_OFF_BG C_TITLEBAR_BG |
 | `user/fuiscene/fsfit.fi` | P3 shared | 0 / 4 | yes | - | 1 / 57 | **window** win_info WI_INY work_y work_h |
 | `user/fuiscene/fsrun.fi` | P3 shared | 0 / 13 | yes | - | 2 / 57 | **services** drag_an drag_drop; **text** text_w F_UI; **window** win_scale_pct cursor_scene_mode cursor_shape sys3w WM_SIZE |
-| `user/uikit/uipopmenu.fi` | P3 shared | 0 / 26 | yes | - | 4 / desktop taskbar | **theme** L_MENU; **window** win_state WS_HIDDEN ui_scale screen_h sys3w mouse_btn px_ui screen_w +8 |
+| `user/fuiscene/uipopmenu.fi` | P3 shared | 0 / 26 | yes | - | 4 / desktop taskbar | **theme** L_MENU; **window** win_state WS_HIDDEN ui_scale screen_h sys3w mouse_btn px_ui screen_w +8 |
 | `user/uikit/uisurface.fi` | P3 shared | 0 / 9 | yes | - | 4 / 57 | **theme** aa_old win_round; **window** ui_scale |
 
 ### shared modules (owner: w-m4-wlib-migration)

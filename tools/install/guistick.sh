@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<usb stick image> [GUI_USER=justin] [EXPECT_REASON=<n>] [DISK_MIB=2048] [DISK_OPTS=,throttling.iops-total=200] bash tools/install/guistick.sh [outdir]
+#   STICK_IMG=<usb stick image> [GUI_USER=tester] [EXPECT_REASON=<n>] [DISK_MIB=2048] [DISK_OPTS=,throttling.iops-total=200] bash tools/install/guistick.sh [outdir]
 #   The real stick (GPT, ESP + root partition, root on USB) as an xHCI mass-storage device, the internal disk on AHCI,
 #   the GUI installer started as a normal user through su (setuid /bin/installer), then the button click.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
+. tools/install/fields.sh
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image (raw, not xz)}
 if [ -n "${1:-}" ]; then OUT=$1; mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 STICK_SRC=$STICK_IMG
@@ -14,7 +15,7 @@ cp --reflink=auto "$STICK_SRC" "$STICK_IMG"
 DISK_MIB=${DISK_MIB:-2048}
 GUI_NAME=${GUI_NAME:-admin}
 GUI_PW=${GUI_PW:-abcde}
-GUI_USER=${GUI_USER:-justin}
+GUI_USER=${GUI_USER:-tester}
 EXPECT_REASON=${EXPECT_REASON:-}
 INSTALL_WAIT=${INSTALL_WAIT:-1500}
 ESP_OFFSET=1048576
@@ -65,11 +66,7 @@ last_button() {
     grep -aoE "installer: rect id=[0-9]+ kind=2 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | tail -1 \
         | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
 }
-nth_entry() {
-    grep -aoE "installer: rect id=[0-9]+ kind=4 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | sed -n "${1}p" \
-        | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
-}
-F1=$(nth_entry 1); F2=$(nth_entry 2); F3=$(nth_entry 3)
+F1=$(entry_centre $ENTRY_NAME); F2=$(entry_centre $ENTRY_PASSWORD); F3=$(entry_centre $ENTRY_REPEAT)
 click "$F1"; typed "$GUI_NAME"
 click "$F2"; typed "$GUI_PW"
 click "$F3"; typed "$GUI_PW"

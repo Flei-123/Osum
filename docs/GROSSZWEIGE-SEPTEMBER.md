@@ -61,7 +61,7 @@ hat — **120 Dateien umgezogen**, alle als echte Umbenennung:
 kernel/sys.fi     -> kernel/sys/sys.fi        kernel/mem.fi    -> kernel/mm/mem.fi
 kernel/kstate.fi  -> kernel/lib/kstate.fi     kernel/proc.fi   -> kernel/sched/proc.fi
 kernel/wm.fi      -> kernel/ui/wm.fi          kernel/nvme.fi   -> kernel/drv/blk/nvme.fi
-kernel/ac97.fi    -> kernel/drv/snd/ac97.fi   kernel/e1000.fi  -> kernel/drv/net/e1000.fi
+kernel/ac97.fi    -> kernel/drv/snd/ac97/ac97.fi   kernel/e1000.fi  -> kernel/drv/net/e1000/e1000.fi
 ```
 
 Die Zweige kennen diese Ordnung nicht. Ein `git merge` meldet die
@@ -104,7 +104,7 @@ Zwei Ordnungen desselben Baums, die sich gegenseitig ausschliessen.
 | `kernel/user/wlibc.fi` | **6252** Z. | `supersearch` 3654 Z. |
 | `kernel/kmain.fi` | **7832** Z. | `nvmeq` 6785 Z. |
 
-In `wlib.fi` sitzen die **Animationen** und Justins **Zieh-Aufhebung**,
+In `wlib.fi` sitzen die **Animationen** und the Boss's **Zieh-Aufhebung**,
 in `ui/wm.fi` die Bewegungen der Runde BLUR. Eine Zusammenführung, die
 an einer dieser Stellen die alte Fassung gewinnen lässt, **löscht sie
 still aus — ohne einen einzigen Konflikt zu melden.** Das ist genau der
@@ -221,7 +221,7 @@ Abnahme dieses Projekts hängt an Werkzeugen, die es schon hat.
 **Setzt er auf? Nein, und ein Merge wäre teuer.** 24 Konflikte. Seine
 `kernel/wm.fi` hat **`anim` 0×**, seine `wlib.fi` **3649 Z. mit
 `zug_*` 0×** gegen 10475 Z. mit 4× auf `main`. Genau die Datei, in der
-Justins Zieh-Aufhebung sitzt.
+the Boss's Zieh-Aufhebung sitzt.
 
 **Entscheidung: begraben.** Wenn eine Startmenü-Suche gewünscht ist,
 ist sie ein Neubau — `kernel/user/find.fi` (Runde K11) und
@@ -294,7 +294,7 @@ aus demselben Grund begraben.)
 
 ## 7. `struktur` — von der eigenen Nachfolgerunde überholt
 
-**Was er wollte.** Justins Kritik aufnehmen, dass die Treiber schlecht
+**Was er wollte.** the Boss's Kritik aufnehmen, dass die Treiber schlecht
 abgelegt sind: 83 flache Dateien in `kernel/` nach `bus/`, `net/`,
 `blk/`, `usb/` sortieren. Die Kritik war berechtigt.
 

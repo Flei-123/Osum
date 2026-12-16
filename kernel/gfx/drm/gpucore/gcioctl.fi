@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import gfx.drm.drmuapi
+import gfx.drm.gpucore.gcuapi
+import gfx.drm.gpucore.gcdev
+import gfx.drm.gpucore.gcbo
+import gfx.drm.gpucore.gcvm
+import gfx.drm.gpucore.gcqueue
+import gfx.drm.gpucore.gcjob
+import gfx.drm.gpucore.gcsched
+import gfx.drm.gpucore.gcsubmit
+import gfx.drm.gpucore.gcprobe
+
+export { run, client_gone }
+
+fn device_query(a: u64) -> u64 {
+    drmuapi.w32(a, gcdev.vendor())
+    drmuapi.w32(a + 4, gcdev.device())
+    drmuapi.w32(a + 8, gcdev.va_bits())
+    drmuapi.w32(a + 12, gcdev.engine_classes())
+    drmuapi.w32(a + 16, gcdev.family())
+    drmuapi.w32(a + 24, gcvm.live_vms())
+    drmuapi.w32(a + 28, gcqueue.live())
+    drmuapi.w32(a + 32, gcjob.live())
+    drmuapi.w32(a + 36, gcvm.live_binds())
+    drmuapi.w32(a + 40, gcbo.live())
+    return 0
+}
+
+fn vm_destroy(state: u64, c: u64, a: u64) -> u64 {
+    let vm: u64 = gcvm.lookup(c, drmuapi.r32(a))
+    if vm == gcvm.NONE {
+        return errno.E_NOENT
+    }
+    if gcqueue.uses_vm(vm) {
+        return errno.E_BUSY
+    }
+    gcvm.destroy(state, vm)
+    return 0
+}
+
+fn queue_destroy(state: u64, c: u64, a: u64) -> u64 {
+    let q: u64 = gcqueue.lookup(c, drmuapi.r32(a))
+    if q == gcqueue.NONE {
+        return errno.E_NOENT
+    }
+    gcsched.drop_queue(state, q)
+    gcqueue.release(q)
+    return 0
+}
+
+fn dispatch(state: u64, me: u64, c: u64, nr: u64, a: u64) -> u64 {
+    if nr == gcuapi.NR_DEVICE_QUERY {
+        return device_query(a)
+    }
+    if nr == gcuapi.NR_BO_CREATE {
+        return gcbo.create(state, c, a)
+    }
+    if nr == gcuapi.NR_VM_CREATE {
+        return gcvm.create(c, a)
+    }
+    if nr == gcuapi.NR_VM_DESTROY {
+        return vm_destroy(state, c, a)
+    }
+    if nr == gcuapi.NR_VM_BIND {
+        return gcvm.bind(state, c, a)
+    }
+    if nr == gcuapi.NR_QUEUE_CREATE {
+        return gcqueue.create(c, a)
+    }
+    if nr == gcuapi.NR_QUEUE_DESTROY {
+        return queue_destroy(state, c, a)
+    }
+    if nr == gcuapi.NR_QUEUE_QUERY {
+        return gcqueue.query(c, a)
+    }
+    return gcsubmit.exec(state, me, c, a)
+}
+
+// Every generic ioctl first advances the scheduler (dependencies that became ready, hang timeouts),
+// so completion is observed without a kernel thread; the caller holds fslock (drmioctl.attempt).
+fn run(state: u64, me: u64, c: u64, nr: u64, a: u64) -> u64 {
+    if !gcprobe.ensure(state) {
+        return errno.E_NODEV
+    }
+    gcbo.sweep()
+    gcsched.pump(state)
+    return dispatch(state, me, c, nr, a)
+}
+
+fn client_gone(state: u64, c: u64) {
+    gcsched.client_gone(state, c)
+    gcqueue.client_gone(c)
+    gcvm.client_gone(state, c)
+    gcbo.sweep()
+}

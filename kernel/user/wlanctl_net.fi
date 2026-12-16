@@ -7,7 +7,7 @@ import libc.clockapi
 import tools
 import dbgio
 
-export { cmd_scan, cmd_connect, cmd_forget, cmd_radio }
+export { cmd_scan, cmd_connect, cmd_forget, cmd_radio, net_store, net_valid_text, net_ready, net_fail, net_join_report }
 
 const PROC_CAP: u64 = 4000
 const SCAN_POLLS: u64 = 25
@@ -244,26 +244,30 @@ fn net_write_conf(ssid: u64, psk: u64) -> u64 {
     at = net_conf_put(at, psk)
     NET_CONF[at as usize] = 10 as u8
     at = at + 1
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, ulib.O_MAKE, 0)
+    let r: u64 = net_store((&path[0 as usize]) as u64, (&NET_CONF[0 as usize]) as u64, at)
+    net_wipe_conf()
+    return r
+}
+
+// Writes a secret-bearing file root-only (0600); a file whose mode cannot be set is removed again.
+fn net_store(path: u64, buf: u64, n: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 0)
     if ulib.bad(fd) {
-        net_wipe_conf()
         return fd
     }
     var done: u64 = 0
-    while done < at {
-        let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&NET_CONF[0 as usize]) as u64 + done, at - done)
+    while done < n {
+        let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, buf + done, n - done)
         if ulib.bad(w) || w == 0 {
             ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-            net_wipe_conf()
             return 0 - 1
         }
         done = done + w
     }
     ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    net_wipe_conf()
-    let m: u64 = ulib.sys(SYS_CHMOD, (&path[0 as usize]) as u64, CONF_MODE, 0)
+    let m: u64 = ulib.sys(SYS_CHMOD, path, CONF_MODE, 0)
     if ulib.bad(m) {
-        ulib.sys(ulib.SYS_UNLINK, (&path[0 as usize]) as u64, 0, 0)
+        ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
         return m
     }
     return 0
@@ -284,9 +288,6 @@ fn cmd_connect(args: u64) -> u64 {
     var s_bad_psk: [u8; 46] = "passphrase must be 8..63 printable characters\0"
     var s_nodrv: [u8; 34] = "driver not ready (no phase=ready)\0"
     var s_write: [u8; 28] = "cannot write /etc/wlan.conf\0"
-    var s_up: [u8; 10] = "connected\0"
-    var s_fail: [u8; 16] = "not connected: \0"
-    var s_up_word: [u8; 3] = "up\0"
     if ulib.arg_count(args) != 4 {
         ulib.esay_line((&s_use[0 as usize]) as u64, 0)
         return 2
@@ -307,6 +308,14 @@ fn cmd_connect(args: u64) -> u64 {
     if ulib.bad(net_write_conf(ssid, psk)) {
         return net_fail((&s_write[0 as usize]) as u64)
     }
+    return net_join_report()
+}
+
+// Asks the kernel to rejoin with the freshly written profile, waits for auto=up and prints the outcome.
+fn net_join_report() -> u64 {
+    var s_up: [u8; 10] = "connected\0"
+    var s_fail: [u8; 16] = "not connected: \0"
+    var s_up_word: [u8; 3] = "up\0"
     let r: u64 = dbgio.call(dbgio.OP_WLAN_REJOIN, 0, 0, 0, 0)
     if ulib.bad(r) {
         var s_old: [u8; 73] = "rejoin request not supported by this kernel, waiting for the retry timer\0"

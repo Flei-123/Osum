@@ -5,23 +5,25 @@
 #   BAU=<dir with osum.mb + root.img> bash tools/install/kontogui.sh [outdir]
 #
 # tools/install/acceptance.sh gives the account through arguments (`account=`,
-# `password=`); this runs the WINDOW the way a person does: clicks in the three
+# `password=`); this runs the WINDOW the way a person does: clicks in the account
 # fields, keys through the QEMU monitor, and reads what the installer says about
 # its own state (`installer: account ks=<n> go=<0|1>`):
 #
-#   ks 0 nothing valid, 1 the name is valid, 2 name + password valid, 3 and the
-#   two passwords equal; go = whether the Install button is on.
+#   ks 0 empty name, 1 password too short, 2 password mismatch / repeat empty,
+#   3 name + matching passwords ok, 4 valid name with empty password (allowed
+#   with warning), 5 invalid name; go = whether the Install button is on.
 #
 #   1. a window with an empty form: the button is OFF (nothing was printed yet)
-#   2. name `bob`            -> ks=1 go=0
+#   2. name `bob`            -> ks=4 go=1   (empty password allowed with warning)
 #   3. password `abcd`       -> ks=2 go=0   (the repeat is still empty)
-#   4. the repeat `abcd`     -> ks=3 go=1   (and only now the button is on)
+#   4. the repeat `abcd`     -> ks=3 go=1   (both passwords equal: button on)
 #   5. one more key `x` in the repeat -> ks=2 go=0 again (the button goes off)
-#   6. COUNTER-CHECK: a name with a capital letter or a blank is no name: ks stays 0
+#   6. COUNTER-CHECK: a name starting with a digit (`1bob`) is invalid -> ks=5 go=0
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export BOOT_KERNEL_COPY=1   # r1223: QEMU -kernel/-initrd has no boot medium; the installer needs /boot/osum.mb in the root
 . tools/lib/qemu.sh
+. tools/install/fields.sh
 OUT=${1:-/tmp/kontogui}
 mkdir -p "$OUT"
 BAU=${BAU:-}
@@ -56,29 +58,20 @@ last() { grep -a 'installer: account ks=' "$SER" | tail -1 | sed 's/.*account //
 grep -aq 'installer: ready' "$SER" && ok "the installer window is up" || { bad "no installer window"; tail -3 "$SER"; }
 grep -aq 'installer: ready n=1' "$SER" && ok "one disk is listed (so the button CAN be on)" || bad "no disk listed"
 [ -z "$(last)" ] && ok "empty form: nothing valid yet, the button is off" || bad "state before typing: '$(last)'"
-# the three fields: the installer says where its rectangles are (`installer: rect
-# ... kind=4`, canvas coordinates); the window sits at (40,40), border 2, title 20,
-# so the client origin is (42,62)
-rect_of() { grep -aoE "installer: rect id=[0-9]+ kind=4 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | sed -n "${1}p"; }
-centre() { # n -> "x,y" on the screen
-    local r; r=$(rect_of "$1")
-    [ -n "$r" ] || { echo "0,0"; return; }
-    echo "$r" | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
-}
-F1=$(centre 1); F2=$(centre 2); F3=$(centre 3)
-[ "$F1" != "0,0" ] && ok "the installer reports its three fields (name at $F1, password $F2, repeat $F3)" || bad "no field rectangles reported"
+F1=$(entry_centre $ENTRY_NAME); F2=$(entry_centre $ENTRY_PASSWORD); F3=$(entry_centre $ENTRY_REPEAT)
+[ "$F1" != "0,0" ] && [ "$F2" != "0,0" ] && [ "$F3" != "0,0" ] && ok "the installer reports its account fields (name at $F1, password $F2, repeat $F3)" || bad "no field rectangles reported"
 click "$F1"; keys b o b
-[ "$(last)" = "ks=1 go=0" ] && ok "a valid name alone: ks=1, button off" || bad "after the name: '$(last)'"
+[ "$(last)" = "ks=4 go=1" ] && ok "a valid name alone: empty password allowed with warning (ks=4, button on)" || bad "after the name: '$(last)'"
 click "$F2"; keys a b c d
 [ "$(last)" = "ks=2 go=0" ] && ok "name + password, the repeat empty: ks=2, button off" || bad "after the password: '$(last)'"
 click "$F3"; keys a b c d
 [ "$(last)" = "ks=3 go=1" ] && ok "both passwords equal: ks=3, the button is ON" || bad "after the repeat: '$(last)'"
 keys x
 [ "$(last)" = "ks=2 go=0" ] && ok "one more key in the repeat: the button goes OFF again" || bad "after a mismatch: '$(last)'"
-# counter-check: a bad name
-click "$F1"; keys ctrl-a delete shift-b o b
-n=$(grep -ac 'installer: account ks=' "$SER"); l=$(last)
-case "$l" in "ks=0"*) ok "a name with a capital letter is no name (ks=0)";; *) bad "capital letter accepted: '$l'";; esac
+# counter-check: a bad name (uppercase is lowered by the installer; a leading digit is rejected as ks=5)
+click "$F1"; keys ctrl-a delete 1 b o b
+l=$(last)
+case "$l" in "ks=5 go=0") ok "a name starting with a digit is rejected (ks=5, button off)";; *) bad "bad name accepted: '$l'";; esac
 kill $QP 2>/dev/null; wait $QP 2>/dev/null
 echo
 echo "KONTOGUI: $pass passed, $fail failed"

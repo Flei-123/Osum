@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Moves Ethernet frames between the stack queues (wlan_net) and the Wi-Fi device: one `pump_tx` and
+// one `pump_rx` turn per task step. Called by wlan_auto.pump; owns the frame buffers of that path.
+
+import lib.kstate
+import lib.modes.words_net
+import wlan.device
+import wlan.connect
+import wlan.autojoin
+import wlan.addba
+import wlan.ethconv
+import wlan.iwl_cmdq
+import wlan.linkprobe
+import net.wlan_net
+import net.wlan_port
+import net.wlan_count
+import net.wlan_rekey
+import net.wlan_addba
+
+export { pump_tx, pump_rx, send_probe, echo_get, txfull_get, amsdu_get }
+
+const TURN_FRAMES: u64 = 8
+const ETH_CAP: u64 = 1536
+const FRAME_CAP: u64 = 1600
+const PROT_CAP: usize = 1700
+const AIR_CAP: usize = 2400
+const AMSDU_SUBFRAMES: u64 = 64
+
+static mut wp_echo: u64 = 0
+static mut wp_txfull: u64 = 0
+static mut wp_amsdu: u64 = 0
+static mut wp_eth: [u8; 1536] = [0 as u8; 1536]
+static mut wp_frame: [u8; 1600] = [0 as u8; 1600]
+static mut wp_prot: [u8; 1700] = [0 as u8; 1700]
+static mut wp_rx: [u8; 2400] = [0 as u8; 2400]
+static mut wp_plain: [u8; 2400] = [0 as u8; 2400]
+
+fn echo_get() -> u64 { return wp_echo }
+fn txfull_get() -> u64 { return wp_txfull }
+fn amsdu_get() -> u64 { return wp_amsdu }
+
+// `txwait`: hand a frame back to the stack queue when the device queue is full instead of losing it.
+fn pump_tx(state: u64, dev: *mut device.Device, sess: *mut connect.Session, txwait: bool) -> u64 {
+    if !wlan_addba.flush(dev) { return 0 }
+    var w: u64 = 0
+    while wlan_net.tx_pending() && w < TURN_FRAMES {
+        let n: u64 = wlan_port.tx_take(state, (&wp_eth[0]) as u64, ETH_CAP)
+        w = w + 1
+        if n != 0 {
+            let fl: i64 = ethconv.eth_to_wlan((&wp_eth[0]) as u64, n, (&wp_frame[0]) as u64, FRAME_CAP, (&(*sess).aa[0]) as u64)
+            if fl > 0 {
+                let r: i64 = connect.data_send(sess, dev, (&wp_frame[0]) as u64, fl as usize, (&wp_prot[0]) as u64, PROT_CAP)
+                if r == iwl_cmdq.E_CQ_FULL && txwait {
+                    wlan_port.tx_untake(state, n)
+                    wp_txfull = wp_txfull + 1
+                    return w - 1
+                }
+                if r < 0 {
+                    wlan_count.note_send_fail((0 - r) as u64)
+                } else {
+                    wlan_count.note_tx((&wp_eth[0]) as u64, n)
+                }
+            } else {
+                wlan_count.note_conv_fail()
+            }
+        }
+    }
+    return w
+}
+
+fn deliver_amsdu(state: u64, n: u64) {
+    var at: u64 = ethconv.data_hdr_len((&wp_plain[0]) as u64, n)
+    var next: u64 = 0
+    var subs: u64 = 0
+    while subs < AMSDU_SUBFRAMES {
+        let m: i64 = ethconv.amsdu_sub((&wp_plain[0]) as u64, n, at, (&wp_eth[0]) as u64, ETH_CAP, &next)
+        if m <= 0 { return }
+        wlan_count.note_rx((&wp_eth[0]) as u64, m as u64)
+        let _o: bool = wlan_port.rx_offer(state, (&wp_eth[0]) as u64, m as u64)
+        wp_amsdu = wp_amsdu + 1
+        at = next
+        subs = subs + 1
+    }
+}
+
+fn pump_rx(state: u64, dev: *mut device.Device, sess: *mut connect.Session, au: *mut autojoin.Auto, mac: u64, now: u64, old_rx: bool) -> u64 {
+    var w: u64 = 0
+    var tries: u64 = 0
+    while tries < TURN_FRAMES && wlan_net.rx_admit(now, old_rx) {
+        tries = tries + 1
+        let n: i64 = connect.data_receive(sess, dev, (&wp_rx[0]) as u64, AIR_CAP, (&wp_plain[0]) as u64, AIR_CAP)
+        if n == 0 { return w }
+        w = w + 1
+        if n > 0 {
+            autojoin.auto_rx_seen(au, now)
+            if addba.is_request((&wp_plain[0]) as u64, n as u64) {
+                wlan_addba.answer(dev, (&wp_plain[0]) as u64, mac)
+                continue
+            }
+            if ethconv.from_self((&wp_plain[0]) as u64, n as u64, mac) {
+                wp_echo = wp_echo + 1
+                continue
+            }
+            if ethconv.is_amsdu((&wp_plain[0]) as u64, n as u64) {
+                deliver_amsdu(state, n as u64)
+                continue
+            }
+            let m: i64 = ethconv.wlan_to_eth((&wp_plain[0]) as u64, n as u64, (&wp_eth[0]) as u64, ETH_CAP)
+            if m > 0 {
+                if !kstate.mode_on(state, words_net.M_WLNOREKEY) && wlan_rekey.consume(sess, dev, mac, (&wp_eth[0]) as u64, m as u64) { continue }
+                wlan_count.note_rx((&wp_eth[0]) as u64, m as u64)
+                let _o: bool = wlan_port.rx_offer(state, (&wp_eth[0]) as u64, m as u64)
+            }
+        }
+    }
+    return w
+}
+
+fn send_probe(dev: *mut device.Device, sess: *mut connect.Session, mac: u64, ip: u64, gateway: u64) {
+    let n: usize = linkprobe.arp_probe_build((&wp_eth[0]) as u64, mac, ip, gateway)
+    let fl: i64 = ethconv.eth_to_wlan((&wp_eth[0]) as u64, n as u64, (&wp_frame[0]) as u64, FRAME_CAP, (&(*sess).aa[0]) as u64)
+    if fl > 0 {
+        let _r: i64 = connect.data_send(sess, dev, (&wp_frame[0]) as u64, fl as usize, (&wp_prot[0]) as u64, PROT_CAP)
+    }
+}

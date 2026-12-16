@@ -207,7 +207,7 @@ else bad "the memory map collides"; echo "$kart" | sed 's/^/        /'; fi
 # red assertion everybody steps over is what this very comment warns
 # about three lines up.
 for n in 2112 2113 2114 2115 2116; do
-    grep -qE "= $n( |$)" kernel/sys/sys.fi && ok "call number $n is in kernel/sys/sys.fi" \
+    grep -qE "= $n( |$)" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) && ok "call number $n is in kernel/sys/sys.fi" \
         || bad "call number $n is missing"
 done
 # ROUND WMPLUGIN: THE COPIED NUMBER IS GONE. This line held `= 2116`
@@ -216,8 +216,8 @@ done
 # assertion now READS the number and COMPARES it: it has to be at least
 # as high as the highest call this round knows (2126), and it has to
 # match the highest `= 21xx` that actually stands in the file.
-maxnr=$(grep -oE 'const WM_MAXNR: u64 = [0-9]+' kernel/sys/sys.fi | grep -oE '[0-9]+$')
-hoch=$(grep -oE '^const WM_[A-Z_]+: u64 = 21[0-9][0-9]' kernel/sys/sys.fi \
+maxnr=$(grep -oE 'const WM_MAXNR: u64 = [0-9]+' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | grep -oE '[0-9]+$')
+hoch=$(grep -oE '^const WM_[A-Z_]+: u64 = 21[0-9][0-9]' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     | grep -v WM_MAXNR | grep -oE '[0-9]+$' | sort -n | tail -1)
 if [ -n "${maxnr:-}" ] && [ "$maxnr" -ge 2126 ] && [ "$maxnr" = "${hoch:-x}" ]; then
     ok "WM_MAXNR=$maxnr is the highest call of the window server (>= 2126)"
@@ -228,8 +228,8 @@ fi
 # translation table -- one set of numbers, written down four times, and
 # a runner that would notice if one of them drifted.
 for f in "kernel/ui/wm.fi kernel/ui/wm/wmhead.fi kernel/ui/wm/wmworkarea.fi" kernel/sys/sys.fi kernel/user/fuiapp/hostwinp.fi; do
-    if grep -qhE '(EDGE|WE)_BOTTOM: u64 = 0' $f \
-       && grep -qhE '(EDGE|WE)_RIGHT: u64 = 3' $f; then
+    if grep -qhE '(EDGE|WE)_BOTTOM: u64 = 0' <(bash tools/structure/srcview.sh $f) \
+       && grep -qhE '(EDGE|WE)_RIGHT: u64 = 3' <(bash tools/structure/srcview.sh $f); then
         ok "$f numbers the edges 0..3 the same way"
     else
         bad "$f numbers the edges differently"
@@ -293,6 +293,14 @@ run() { # name conf-file cmdline-extra [monitor-file] [reuse-image]
     RUN_NEED=""
     return 0
 }
+await_button() { # serial-log
+    local j=0
+    while [ $j -lt 60 ] && ! grep -qaF 'taskbar: text button' "$1" 2>/dev/null; do
+        sleep 0.15
+        j=$((j + 1))
+    done
+    sleep 1
+}
 run_once() { # name conf-file cmdline-extra [monitor-file] [reuse-image]
     local name=$1 cf=$2 extra=$3 mon=${4:-} reuse=${5:-}
     local sock="$TMPD/mon-$name.sock"
@@ -318,6 +326,7 @@ run_once() { # name conf-file cmdline-extra [monitor-file] [reuse-image]
         sleep 0.15
         i=$((i + 1))
     done
+    case " $extra " in *" wmax "*) await_button "$out" ;; esac
     if [ -n "$mon" ]; then
         python3 tools/wm/monitor.py "$sock" "$mon" > "$TMPD/$name.monlog" 2>&1
     fi

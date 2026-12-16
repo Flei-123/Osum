@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import bus.pci
+import bus.ecam
+import serial
+
+export { stage, assigned }
+
+const INTEL: u64 = 0x8086
+const MMIO_FLOOR: u64 = 0x40000000
+const PAGE: u64 = 0x1000
+const BAR_COUNT: u64 = 6
+const BRIDGE_HDR: u64 = 1
+const HDR_TYPE_MASK: u64 = 0x7F
+const CFG_MEM_BASE: u64 = 0x20
+const CFG_MEM_LIMIT: u64 = 0x22
+const CFG_PREF_BASE: u64 = 0x24
+const CFG_PREF_LIMIT: u64 = 0x26
+const CFG_PREF_BASE_HI: u64 = 0x28
+const CFG_PREF_LIMIT_HI: u64 = 0x2C
+const WINDOW_REG_MASK: u64 = 0xFFF0
+const WINDOW_SHIFT: u64 = 16
+const WINDOW_TAIL: u64 = 0xFFFFF
+
+static mut count: u64 = 0
+
+fn assigned() -> u64 {
+    return count
+}
+
+fn is_tiger_lake_lpss(dev: u64) -> bool {
+    if dev >= 0xa0e8 && dev <= 0xa0eb {
+        return true
+    }
+    if dev >= 0xa0c5 && dev <= 0xa0c7 {
+        return true
+    }
+    if dev >= 0xa0d8 && dev <= 0xa0d9 {
+        return true
+    }
+    return dev >= 0xa0a8 && dev <= 0xa0a9
+}
+
+fn wants_bar(state: u64, i: u64) -> bool {
+    if pci.get(state, i, pci.E_VENDOR) != INTEL || !is_tiger_lake_lpss(pci.get(state, i, pci.E_DEVICE)) {
+        return false
+    }
+    if pci.bar_is_io(state, i, 0) || pci.bar(state, i, 0) != 0 {
+        return false
+    }
+    return pci.bar_size(state, i, 0) >= PAGE
+}
+
+fn raise(top: u64, end: u64, ceiling: u64) -> u64 {
+    if end > top && end > MMIO_FLOOR && end <= ceiling {
+        return end
+    }
+    return top
+}
+
+fn top_of_bars(state: u64, i: u64, ceiling: u64, top: u64) -> u64 {
+    var t: u64 = top
+    var n: u64 = 0
+    while n < BAR_COUNT {
+        let size: u64 = pci.bar_size(state, i, n)
+        let addr: u64 = pci.bar(state, i, n)
+        if size != 0 && addr != 0 && !pci.bar_is_io(state, i, n) {
+            t = raise(t, addr + size, ceiling)
+        }
+        n = n + 1
+    }
+    return t
+}
+
+fn bridge_window_end(bdf: u64, base_off: u64, limit_off: u64) -> u64 {
+    let base: u64 = pci.cfg_read16(bdf, base_off) & WINDOW_REG_MASK
+    let limit: u64 = pci.cfg_read16(bdf, limit_off) & WINDOW_REG_MASK
+    if base > limit {
+        return 0
+    }
+    return (limit << WINDOW_SHIFT) | WINDOW_TAIL
+}
+
+fn top_of_bridge(state: u64, i: u64, ceiling: u64, top: u64) -> u64 {
+    if (pci.get(state, i, pci.E_HDR) & HDR_TYPE_MASK) != BRIDGE_HDR {
+        return top
+    }
+    let bdf: u64 = pci.get(state, i, pci.E_BDF)
+    var t: u64 = raise(top, bridge_window_end(bdf, CFG_MEM_BASE, CFG_MEM_LIMIT) + 1, ceiling)
+    let high: u64 = pci.cfg_read32(bdf, CFG_PREF_BASE_HI) | pci.cfg_read32(bdf, CFG_PREF_LIMIT_HI)
+    if high == 0 {
+        t = raise(t, bridge_window_end(bdf, CFG_PREF_BASE, CFG_PREF_LIMIT) + 1, ceiling)
+    }
+    return t
+}
+
+fn used_top(state: u64, ceiling: u64) -> u64 {
+    var top: u64 = MMIO_FLOOR
+    var i: u64 = 0
+    while i < pci.count(state) {
+        top = top_of_bars(state, i, ceiling, top)
+        top = top_of_bridge(state, i, ceiling, top)
+        i = i + 1
+    }
+    return top
+}
+
+fn align_up(v: u64, align: u64) -> u64 {
+    return (v + align - 1) & (~(align - 1))
+}
+
+fn say(i_bdf: u64, addr: u64, ok: bool) {
+    var s_ok: [u8; 23] = "pci: assigned bar0 of \0"
+    var s_no: [u8; 29] = "pci: no room for bar0 of \0\0\0\0"
+    var s_at: [u8; 5] = " at \0"
+    if ok {
+        serial.puts((&s_ok[0]) as u64)
+    } else {
+        serial.puts((&s_no[0]) as u64)
+    }
+    serial.hex(i_bdf)
+    if ok {
+        serial.puts((&s_at[0]) as u64)
+        serial.hex(addr)
+    }
+    serial.nl()
+}
+
+fn place(state: u64, i: u64, cursor: u64, ceiling: u64) -> u64 {
+    let size: u64 = pci.bar_size(state, i, 0)
+    let addr: u64 = align_up(cursor, size)
+    let bdf: u64 = pci.get(state, i, pci.E_BDF)
+    if addr + size > ceiling {
+        say(bdf, 0, false)
+        return cursor
+    }
+    let _was: bool = pci.force_d0(bdf)
+    pci.assign_bar(state, i, 0, addr)
+    count = count + 1
+    say(bdf, addr, true)
+    return addr + size
+}
+
+fn stage(state: u64) {
+    if !ecam.present() || ecam.entries() == 0 {
+        return
+    }
+    let ceiling: u64 = ecam.entry_base(0)
+    var cursor: u64 = 0
+    var i: u64 = 0
+    while i < pci.count(state) {
+        if wants_bar(state, i) {
+            if cursor == 0 {
+                cursor = align_up(used_top(state, ceiling), PAGE)
+            }
+            cursor = place(state, i, cursor, ceiling)
+        }
+        i = i + 1
+    }
+}

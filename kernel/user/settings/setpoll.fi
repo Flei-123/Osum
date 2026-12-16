@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiapp.host.htheme
+import fuiscene
+import msg
+import setbt
+import setmixer
+import ulib
+import settings.setarrange
+import settings.setbase
+import settings.setbus
+import settings.setcore
+import settings.setreset
+import settings.setstate
+import settings.setsyscat
+import settings.setsysnet
+import settings.setsysupd
+import settings.setwifi
+
+export { arrange_tick, net_tick, tab_tick, shell_tick, init_arrange, init_net }
+
+fn arrange_tick() {
+    let arr_now: u64 = setarrange.clock_ms()
+    if arr_now >= setstate.arr_ahead + 100 {
+        setstate.arr_ahead = arr_now
+        setarrange.hotplug_test(arr_now)
+        let sig_now: u64 = setarrange.signature()
+        if sig_now != setstate.arr_sig {
+            setstate.arr_sig = sig_now
+            setsysnet.heads_reread()
+            setarrange.sync_scale()
+            fuiscene.refresh()
+            setbase.rep_due = 1
+            setstate.arr_said = false
+        }
+        if !setstate.arr_said && setbase.active_tab == setbase.R_SCREEN3 {
+            setstate.arr_said = true
+            setarrange.layout_say()
+        }
+    }
+}
+
+fn net_tick() {
+    if setbase.active_tab == setbase.R_NET || setbase.active_tab == setbase.R_NETDETAIL || setbase.active_tab == setbase.R_NETV {
+        let now: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+        if now >= setstate.net_ahead + 100 {
+            setstate.net_ahead = now
+            setcore.throughput_measure()
+            if now >= setstate.ping_vor + 500 {
+                setstate.ping_vor = now
+                setcore.ping_gateway()
+            }
+            let before: u64 = setsyscat.net_sum()
+            setsysnet.net_live_build()
+
+            if setsyscat.net_sum() != before {
+                fuiscene.refresh()
+            }
+        }
+    }
+}
+
+fn tab_tick() {
+    var k_m_back: [u8; 23] = "settings.status.revert\0"
+    if setbase.active_tab == setbase.R_WIFI {
+        if setwifi.tick(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)) {
+            fuiscene.refresh()
+            setbase.rep_due = 1
+        }
+    }
+    if setbase.active_tab == setbase.R_UPDATE {
+        if setsysupd.sysupd_tick(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)) {
+            fuiscene.refresh()
+            setbase.rep_due = 1
+        }
+    }
+    if setbase.active_tab == setbase.R_RECOVERY {
+        if setreset.tick(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)) {
+            fuiscene.refresh()
+            setbase.rep_due = 1
+        }
+    }
+    if setbase.active_tab == setbase.R_SOUND {
+        if setmixer.tick(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)) {
+            fuiscene.refresh()
+            setbase.rep_due = 1
+        }
+    }
+    if setbase.active_tab == setbase.R_BLUETOOTH {
+        if setbt.tick(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)) {
+            fuiscene.refresh()
+            setbase.rep_due = 1
+        }
+    }
+    if setbase.active_tab == setbase.R_SCREEN {
+
+        var pend_now: u64 = 0
+        if setcore.dget(setbase.DG_PENDING) == 1 {
+            pend_now = 1
+        }
+        let rest: u64 = setcore.remain_secs() * 2 + pend_now
+
+        if pend_now == 1 {
+            setstate.rv_kept = 0
+        }
+        if setstate.pend_vor == 1 && pend_now == 0 && setstate.rv_kept == 0 {
+            let _rv: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0,
+                msg.get((&k_m_back[0 as usize]) as u64))
+            setbus.report_state()
+        }
+        setstate.pend_vor = pend_now
+        if rest != setstate.deadline_ahead {
+            setstate.deadline_ahead = rest
+            let _fl: bool = setcore.deadline_read()
+            if rest < 2 {
+                setsysnet.state_read()
+            }
+            fuiscene.refresh()
+        }
+    }
+}
+
+fn shell_tick() {
+    let iw: u64 = setcore.tba_wirksam()
+    if iw != setstate.tba_gez {
+        setstate.tba_gez = iw
+        setcore.tba_label_set()
+
+        setcore.glas_say()
+    }
+    let rq: u64 = fuiscene.resized()
+    if rq != setstate.re_sq {
+        setstate.re_sq = rq
+        setbase.rep_due = 1
+    }
+    let sw: u64 = htheme.theme_switches()
+    if sw != setstate.th_sw {
+        setstate.th_sw = sw
+        setcore.scheme_follow()
+        fuiscene.refresh()
+        setbase.rep_due = 1
+        setcore.glas_say()
+    }
+    let po: u64 = fuiscene.pane_offset(0) + fuiscene.pane_offset(1) * 100000
+    // Rubber-band stretch moves every node without changing the pane offset; re-report rects until it settles.
+    let po_over: i64 = fuiscene.pane_over_y(0) * 4096 + fuiscene.pane_over_y(1)
+    if po != setstate.pane_prev || po_over != setstate.pane_over_prev {
+        setstate.pane_prev = po
+        setstate.pane_over_prev = po_over
+        setbase.rep_due = 1
+    }
+}
+
+fn init_arrange() {
+    setstate.arr_sig = setarrange.signature()
+}
+
+fn init_net() {
+    setstate.net_ahead = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    setstate.ping_vor = setstate.net_ahead
+}

@@ -11,7 +11,7 @@ import urllib.request
 
 def main():
     web, issuer, ca = sys.argv[1:4]
-    user = sys.argv[4] if len(sys.argv) > 4 else "justin"
+    user = sys.argv[4] if len(sys.argv) > 4 else "tester"
     pw = sys.argv[5] if len(sys.argv) > 5 else "test-password-1"
     ctx = ssl.create_default_context(cafile=ca)
     ctx.check_hostname = False

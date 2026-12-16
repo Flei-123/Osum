@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.procw
+import pwr.batt
+import ssam.ssamlink
+import ssam.ssambat
+
+export { reset, due, next_command, accept, reject, render, updates, present, fails }
+
+const STEP_STA: u64 = 0
+const STEP_BIX: u64 = 1
+const STEP_BST: u64 = 2
+const STEP_PSRC: u64 = 3
+
+const POLL_MS: u64 = 5000
+const RETRY_MS: u64 = 30000
+
+const B_STEP: u64 = 1
+const B_NEXT: u64 = 2
+const B_PRESENT: u64 = 3
+const B_UPDATES: u64 = 4
+const B_FAILS: u64 = 5
+const B_STATE: u64 = 6
+const B_RATE: u64 = 7
+const B_REMAIN: u64 = 8
+const B_VOLT: u64 = 9
+const B_AC: u64 = 10
+const B_FULL: u64 = 11
+const B_INFO: u64 = 12
+
+static mut bs: [u64; 16] = [0 as u64; 16]
+
+fn get(i: u64) -> u64 {
+    return bs[i as usize]
+}
+
+fn put(i: u64, v: u64) {
+    bs[i as usize] = v
+}
+
+fn reset() {
+    var i: u64 = 0
+    while i < 16 {
+        put(i, 0)
+        i = i + 1
+    }
+}
+
+fn updates() -> u64 {
+    return get(B_UPDATES)
+}
+
+fn present() -> bool {
+    return get(B_PRESENT) != 0
+}
+
+fn fails() -> u64 {
+    return get(B_FAILS)
+}
+
+fn fail(now: u64) {
+    put(B_FAILS, get(B_FAILS) + 1)
+    put(B_STEP, STEP_STA)
+    put(B_NEXT, now + RETRY_MS)
+}
+
+fn publish(state: u64) {
+    batt.feed_sam_state(state, get(B_STATE), get(B_RATE), get(B_REMAIN), get(B_VOLT), get(B_AC) != 0)
+    put(B_UPDATES, get(B_UPDATES) + 1)
+}
+
+fn consume_sta(link: u64, now: u64) {
+    if !ssambat.sta_present(ssamlink.rsp_ptr(link), ssamlink.rsp_len(link)) {
+        put(B_PRESENT, 0)
+        put(B_NEXT, now + RETRY_MS)
+        return
+    }
+    put(B_PRESENT, 1)
+    put(B_STEP, STEP_BIX)
+}
+
+fn consume_bix(state: u64, link: u64, now: u64) {
+    let p: u64 = ssamlink.rsp_ptr(link)
+    if !ssambat.bix_ok(ssamlink.rsp_len(link)) {
+        fail(now)
+        return
+    }
+    put(B_FULL, ssambat.bix_full(p))
+    batt.feed_sam_info(state, ssambat.bix_unit(p), ssambat.bix_design(p), ssambat.bix_full(p),
+        ssambat.bix_warn(p), ssambat.bix_low(p), ssambat.bix_design_voltage(p))
+    put(B_INFO, 1)
+    put(B_STEP, STEP_BST)
+}
+
+fn consume_bst(link: u64, now: u64) {
+    let p: u64 = ssamlink.rsp_ptr(link)
+    if !ssambat.bst_ok(ssamlink.rsp_len(link)) {
+        fail(now)
+        return
+    }
+    put(B_STATE, ssambat.bst_state(p))
+    put(B_RATE, ssambat.bst_rate(p))
+    put(B_REMAIN, ssambat.bst_remaining(p))
+    put(B_VOLT, ssambat.bst_voltage(p))
+    put(B_STEP, STEP_PSRC)
+}
+
+fn consume_psrc(state: u64, link: u64, now: u64) {
+    var ac: u64 = 0
+    if ssambat.psrc_online(ssamlink.rsp_ptr(link), ssamlink.rsp_len(link)) {
+        ac = 1
+    }
+    put(B_AC, ac)
+    publish(state)
+    put(B_STEP, STEP_BST)
+    put(B_NEXT, now + POLL_MS)
+}
+
+fn consume(state: u64, link: u64, now: u64) {
+    let step: u64 = get(B_STEP)
+    if step == STEP_STA {
+        consume_sta(link, now)
+    } else if step == STEP_BIX {
+        consume_bix(state, link, now)
+    } else if step == STEP_BST {
+        consume_bst(link, now)
+    } else {
+        consume_psrc(state, link, now)
+    }
+}
+
+fn command_of(step: u64) -> u64 {
+    if step == STEP_STA {
+        return ssambat.CID_STA
+    }
+    if step == STEP_BIX {
+        return ssambat.CID_BIX
+    }
+    if step == STEP_BST {
+        return ssambat.CID_BST
+    }
+    return ssambat.CID_PSRC
+}
+
+fn due(now: u64) -> bool {
+    return now >= get(B_NEXT)
+}
+
+fn next_command() -> u64 {
+    return command_of(get(B_STEP))
+}
+
+fn accept(state: u64, link: u64, now: u64) {
+    consume(state, link, now)
+}
+
+fn reject(now: u64) {
+    fail(now)
+}
+
+fn render() {
+    var k_step: [u8; 13] = "sam.bat.step\0"
+    var k_pres: [u8; 12] = "sam.bat.has\0"
+    var k_upd: [u8; 12] = "sam.bat.upd\0"
+    var k_fail: [u8; 13] = "sam.bat.fail\0"
+    var k_st: [u8; 14] = "sam.bat.state\0"
+    var k_rem: [u8; 12] = "sam.bat.rem\0"
+    var k_full: [u8; 13] = "sam.bat.full\0"
+    var k_ac: [u8; 11] = "sam.bat.ac\0"
+    procw.line_num((&k_step[0]) as u64, get(B_STEP))
+    procw.line_num((&k_pres[0]) as u64, get(B_PRESENT))
+    procw.line_num((&k_upd[0]) as u64, get(B_UPDATES))
+    procw.line_num((&k_fail[0]) as u64, get(B_FAILS))
+    procw.line_num((&k_st[0]) as u64, get(B_STATE))
+    procw.line_num((&k_rem[0]) as u64, get(B_REMAIN))
+    procw.line_num((&k_full[0]) as u64, get(B_FULL))
+    procw.line_num((&k_ac[0]) as u64, get(B_AC))
+}

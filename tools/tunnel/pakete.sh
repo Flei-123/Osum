@@ -51,7 +51,7 @@ else
 fi
 
 WURZEL="$TMPD/wurzel"
-mkdir -p "$WURZEL"/{store,apps,system/generations,etc,users/justin/config,users/justin/state}
+mkdir -p "$WURZEL"/{store,apps,system/generations,etc,users/tester/config,users/tester/state}
 echo -n "0" > "$WURZEL/system/CURRENT"
 mkdir -p "$WURZEL/etc/init.d" "$WURZEL/etc/net" "$WURZEL/etc/skel"
 for i in $(seq 1 12); do
@@ -62,9 +62,9 @@ for i in $(seq 1 8); do
 done
 echo "PATH=/bin" > "$WURZEL/etc/skel/profile"
 
-mkdir -p "$WURZEL/users/justin/config/vpn"
+mkdir -p "$WURZEL/users/tester/config/vpn"
 echo "PrivateKey = wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" \
-    > "$WURZEL/users/justin/config/vpn/daheim.conf"
+    > "$WURZEL/users/tester/config/vpn/daheim.conf"
 
 aufnehmen() { # $1 wurzel -> sortierte Liste "pfad art groesse hash"
     ( cd "$1" && find . -mindepth 1 \( -type f -o -type d \) -printf '%P\t%y\t%s\n' \
@@ -114,7 +114,7 @@ ok "used: /etc/proxy.conf written (the rest that a removal could overlook)"
 
 cp -a "$WURZEL" "$TMPD/wurzel-gefahr"
 python3 "$OPK" entfernen vpn --wurzel "$TMPD/wurzel-gefahr" >/dev/null 2>&1
-if [ -f "$TMPD/wurzel-gefahr/users/justin/config/vpn/daheim.conf" ]; then
+if [ -f "$TMPD/wurzel-gefahr/users/tester/config/vpn/daheim.conf" ]; then
     bad "unexpected: the default path left the keys behind"
 else
     ok "CONTROL RUN: opk remove WITHOUT --keep-data deletes the private keys too"
@@ -165,7 +165,7 @@ else
     bad "removing the others has 'bleibt' angefasst: $BLEIBT_HASH -> $NEU"
 fi
 
-if [ -f "$WURZEL/users/justin/config/vpn/daheim.conf" ]; then
+if [ -f "$WURZEL/users/tester/config/vpn/daheim.conf" ]; then
     ok "with --keep-data keys and profiles survived the removal"
 else
     bad "even with --keep-data the keys are gone"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // tools/wayland/waydctl.c -- DER WAECHTER: BEDARFSSTART FUER wayd.
 //
-// Justins zweite Vorgabe vom 14.09.2026, und sie ist die richtige:
+// the Boss's zweite Vorgabe vom 14.09.2026, und sie ist die richtige:
 // der Wayland-Server soll NICHT dauerhaft laufen und auch nicht von
 // Hand eingeschaltet werden muessen. Er soll kommen, wenn ein Programm
 // ihn braucht, und gehen, wenn keines mehr da ist.

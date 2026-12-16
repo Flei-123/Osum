@@ -41,21 +41,21 @@ grep -q 'ARGON_OFF' tools/kernel/memmap.py \
     && ok "ARGON is listed in tools/kernel/memmap.py" \
     || bad "ARGON is missing in tools/kernel/memmap.py"
 
-grep -q 'const ARGON_OFF: u64 = 0x126000' kernel/lib/kstate.fi \
+grep -q 'const ARGON_OFF: u64 = 0x126000' kernel/lib/kstate/*.fi \
     && ok "the kdata range is at 0x126000 as assigned" \
     || bad "ARGON_OFF is not at 0x126000"
-grep -q 'const ARGON_MAX: u64 = 0x1000' kernel/lib/kstate.fi \
+grep -q 'const ARGON_MAX: u64 = 0x1000' kernel/lib/kstate/*.fi \
     && ok "and is ONE page in size as assigned" \
     || bad "ARGON_MAX is not 0x1000"
-grep -q 'const M_NOARGONPAR: u64 = 1040' kernel/lib/kstate.fi \
+grep -q 'const M_NOARGONPAR: u64 = 1040' kernel/lib/modes/modeadhoc.fi \
     && ok "the mode indices start at 1040 as assigned" \
     || bad "M_NOARGONPAR is not at 1040"
-highest=$(grep -oE 'const M_[A-Z0-9]+: u64 = 104[0-9]' kernel/lib/kstate.fi \
+highest=$(grep -oE 'const M_[A-Z0-9]+: u64 = 104[0-9]' kernel/lib/modes/modeadhoc.fi \
     | grep -oE '104[0-9]' | sort -n | tail -1)
 [[ -n $highest && $highest -le 1049 ]] \
     && ok "no mode index of this round above 1049 (highest: $highest)" \
     || bad "a mode index is outside 1040..1049"
-mw=$(grep -oE 'const MODE_WORDS: u64 = [0-9]+' kernel/lib/kstate.fi | grep -oE '[0-9]+$')
+mw=$(grep -oE 'const MODE_WORDS: u64 = [0-9]+' kernel/lib/kstate/*.fi | grep -oE '[0-9]+$')
 [[ -n $mw ]] && [[ $((mw * 64)) -gt 1049 ]] \
     && ok "the mode vector carries index 1049 (MODE_WORDS=$mw -> $((mw*64)) bits)" \
     || bad "the mode vector is too short for 1049"

@@ -6,7 +6,7 @@ Arbeitsbäume `/root/osum-blechecht` und `/root/be-probe`, Zweig
 Gemessen am 02./03.09.2026 auf dem üblichen Wirt (AMD EPYC 7571, 12
 Kerne, 19 GiB, `/dev/kvm`, QEMU 7.2.22).
 
-**Der Auftrag war einer:** Justin soll Osum auf einem echten Laptop von
+**Der Auftrag war einer:** the Boss soll Osum auf einem echten Laptop von
 einem USB-Stick starten können. Alles unten ist danach sortiert.
 
 ---
@@ -199,7 +199,7 @@ Dasselbe passiert mit `wmshell` statt `wmhold wiglong`, also nicht nur
 im Startweg des Abnahmeläufers.
 
 **Konsequenz:** `schirm` bleibt draußen, bis das gefunden ist. Für
-Justin ist das die bessere Wahl — 800x600, die den Schirm füllen und
+the Boss ist das die bessere Wahl — 800x600, die den Schirm füllen und
 eine Taskleiste haben, sind brauchbarer als 1280x800, bei denen die
 Oberfläche in der Ecke klebt. Die Messung oben ist der Anfang der
 nächsten Runde und steht auch in `docs/BLECH-BEREIT.md`, Abschnitt 4.

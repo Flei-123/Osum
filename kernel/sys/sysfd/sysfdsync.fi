@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import lib.errno
+import sys.fdscope
+import fs.file
+import net.inet
+import fs.jsync
+import lib.kstate.ksproc
+import lib.kstate
+import net.netview
+import sched.proc.procfault
+import sched.sched
+import sys.sysconst
+import sys.sysuser
+import fs.tmpmark
+import fs.unixsock
+import fs.wbscope
+import sys.sysfd.sysfdclose
+
+const SA_BYTES: u64 = 16
+
+fn staged_commit(state: u64, me: u64, of: u64, len: u64) -> u64 {
+    if file.open_kind(state, of) == file.K_VFILE {
+        return sysfdclose.vfs_commit(state, me, of, len)
+    }
+    return sysfdclose.file_commit(state, me, of, len)
+}
+
+fn writev_staged(state: u64, me: u64, of: u64, iov: u64, n: u64) -> u64 {
+    let ready: u64 = sysfdclose.staged_ready(state, of)
+    if ready != 0 {
+        return ready
+    }
+    let total: u64 = sysfdclose.iov_bytes(state, me, iov, n)
+    if total <= sysconst.MAX_IO {
+        return writev_gather(state, me, of, iov, n)
+    }
+    let flags: u64 = wbscope.begin_data_locked(state, total)
+    let r: u64 = writev_gather(state, me, of, iov, n)
+    if !wbscope.end_data_locked(state, flags) {
+        return sysuser.neg(errno.E_IO)
+    }
+    return r
+}
+
+fn writev_gather(state: u64, me: u64, of: u64, iov: u64, n: u64) -> u64 {
+    let bounce: u64 = sysuser.blockb(state)
+    var total: u64 = 0
+    var fill: u64 = 0
+    var fault: bool = false
+    var i: u64 = 0
+    while i < n && !fault {
+        let base: u64 = sysuser.get_user64(state, me, iov + i * 16)
+        let len: u64 = sysuser.get_user64(state, me, iov + i * 16 + 8)
+        var used: u64 = 0
+        while used < len && !fault {
+            var take: u64 = len - used
+            if take > sysconst.MAX_IO - fill {
+                take = sysconst.MAX_IO - fill
+            }
+            if !sysuser.copy_in(state, me, bounce + fill, base + used, take) {
+                fault = true
+            } else {
+                fill = fill + take
+                used = used + take
+                if fill == sysconst.MAX_IO {
+                    let r: u64 = staged_commit(state, me, of, fill)
+                    if !sysfdclose.staged_ok(r, fill) {
+                        return sysfdclose.staged_result(total, r)
+                    }
+                    total = total + r
+                    fill = 0
+                }
+            }
+        }
+        i = i + 1
+    }
+    if fill != 0 {
+        let r: u64 = staged_commit(state, me, of, fill)
+        if !sysfdclose.staged_ok(r, fill) {
+            return sysfdclose.staged_result(total, r)
+        }
+        total = total + r
+    }
+    if fault && total == 0 {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return total
+}
+
+fn pwritev_staged(state: u64, me: u64, of: u64, iov: u64, n: u64, off: u64) -> u64 {
+    let saved_off: u64 = file.open_off(state, of)
+    file.open_set_off(state, of, off)
+    let r: u64 = writev_staged(state, me, of, iov, n)
+    file.open_set_off(state, of, saved_off)
+    return r
+}
+
+// ------------------------------------------------------------- fsync
+fn fsync_of(state: u64, of: u64) -> u64 {
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_PIPER || kind == file.K_PIPEW {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if kind == file.K_SOCK {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let journal_ok: bool = jsync.sync(state)
+    if !blk.flush(state) || !journal_ok {
+        return sysuser.neg(errno.E_IO)
+    }
+    return 0
+}
+
+fn do_fsync(state: u64, me: u64, fd: u64) -> u64 {
+    let of: u64 = fdscope.use(state, me, fd, 0)
+    if of >= file.MAX_OPEN {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if tmpmark.is_volatile_open(state, of) {
+        return 0
+    }
+    if fsync_drains(state, of) && !jsync.drain(state) {
+        return sysuser.neg(errno.E_IO)
+    }
+    return fsync_of(state, of)
+}
+
+fn fsync_drains(state: u64, of: u64) -> bool {
+    let kind: u64 = file.open_kind(state, of)
+    return kind != file.K_PIPER && kind != file.K_PIPEW && kind != file.K_SOCK
+}
+
+// =====================================================================
+// ROUND K8 -- THE SOCKETS
+// =====================================================================
+//
+// Everything below keeps the three rules at the top of this file. The
+// numbers are Linux's; nothing is answered silently (a domain that is
+// not AF_INET gives -EAFNOSUPPORT, a descriptor that is not a socket
+// gives -ENOTSOCK's nearest relative -EBADF, a pointer that is not the
+// caller's gives -EFAULT, checked BEFORE it is followed); and the
+// kernel never holds a pointer of ring 3 -- every buffer travels
+// through the data area.
+//
+// A socket lives in TWO tables at once and that is on purpose:
+//
+//   the OPEN FILE TABLE of round K4  -- kind `file.K_SOCK`, and the
+//       number of the socket in `OF_INO`. This is what makes `read`,
+//       `write`, `close`, `dup2` and `fork` work on it without any of
+//       them learning what a socket is.
+//   the SOCKET TABLE of `inet.fi`    -- the kind (TCP/UDP/ICMP), the
+//       handle in the stack of round K3, the bound port.
+//
+// The reference count of the first decides when the second is torn
+// down: `fdscope.put` closes the connection only when the LAST descriptor
+// pointing at it goes away. A `fork`ed child that closes its copy must
+// not take the parent's connection with it.
+
+// The socket behind a descriptor, or `inet.SOCK_MAX`.
+fn sock_of(state: u64, me: u64, fd: u64) -> u64 {
+    let of: u64 = fdscope.use(state, me, fd, 0)
+    if of >= file.MAX_OPEN {
+        return inet.SOCK_MAX
+    }
+    if file.open_kind(state, of) != file.K_SOCK {
+        return inet.SOCK_MAX
+    }
+    return file.open_ino(state, of)
+}
+
+// ------------------------------------------------------ sockaddr_in
+
+// Reads sixteen octets out of ring 3 and takes the address and the port
+// out of them. The port and the address are BIG ENDIAN on the wire and
+// in this structure; the family is not.
+fn sa_in(state: u64, me: u64, addr: u64, len: u64, ipp: *mut u64,
+    portp: *mut u64) -> u64 {
+    *ipp = 0
+    *portp = 0
+    if addr == 0 || len < SA_BYTES {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    var sa: u64 = inet.saddr(state)
+    if sa == 0 {
+        sa = netview.sa_scratch(state)
+    }
+    if !sysuser.copy_in(state, me, sa, addr, SA_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let family: u64 = kstate.get8(sa) | (kstate.get8(sa + 1) << 8)
+    if family != sysconst.AF_INET {
+        return sysuser.neg(errno.E_AFNOSUPPORT)
+    }
+    *portp = (kstate.get8(sa + 2) << 8) | kstate.get8(sa + 3)
+    *ipp = (kstate.get8(sa + 4) << 24) | (kstate.get8(sa + 5) << 16)
+        | (kstate.get8(sa + 6) << 8) | kstate.get8(sa + 7)
+    return 0
+}
+
+// And the other direction, with the `socklen_t*` the caller handed in:
+// it is read AND written, exactly as `accept(2)` describes it.
+fn sa_out(state: u64, me: u64, addr: u64, lenp: u64, a: u64,
+    port: u64) -> u64 {
+    if addr == 0 {
+        return 0
+    }
+    var room: u64 = SA_BYTES
+    if lenp != 0 {
+        if !procfault.user_ok(state, me, lenp, 4) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        room = 0
+        var k: u64 = 0
+        while k < 4 {
+            room = room | (sysuser.peek(state, me, lenp + k) << (k * 8))
+            k = k + 1
+        }
+    }
+    var sa: u64 = inet.saddr(state)
+    if sa == 0 {
+        sa = netview.sa_scratch(state)
+    }
+    sa = sa + 64
+    var i: u64 = 0
+    while i < SA_BYTES {
+        kstate.set8(sa + i, 0 as u8)
+        i = i + 1
+    }
+    kstate.set8(sa, (sysconst.AF_INET & 0xFF) as u8)
+    kstate.set8(sa + 1, ((sysconst.AF_INET >> 8) & 0xFF) as u8)
+    kstate.set8(sa + 2, ((port >> 8) & 0xFF) as u8)
+    kstate.set8(sa + 3, (port & 0xFF) as u8)
+    kstate.set8(sa + 4, ((a >> 24) & 0xFF) as u8)
+    kstate.set8(sa + 5, ((a >> 16) & 0xFF) as u8)
+    kstate.set8(sa + 6, ((a >> 8) & 0xFF) as u8)
+    kstate.set8(sa + 7, (a & 0xFF) as u8)
+    var n: u64 = SA_BYTES
+    if room < n {
+        n = room
+    }
+    if n > 0 {
+        if !sysuser.copy_out(state, me, addr, sa, n) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    if lenp != 0 {
+        var k: u64 = 0
+        while k < 4 {
+            if !sysuser.poke(state, me, lenp + k, (SA_BYTES >> (k * 8)) & 0xFF) {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            k = k + 1
+        }
+    }
+    return 0
+}
+
+// `send` and `recv` are these two with a null address -- that is what
+// glibc does on x86-64, and copying it is what makes a Linux program
+// work here without a translation table.
+fn blocking_stream(state: u64, si: u64, flags: u64) -> bool {
+    if netview.is_fake(state, si) || inet.sock_kind(state, si) != inet.SK_TCP {
+        return false
+    }
+    return !inet.sock_nonblock(state, si) && (flags & sysconst.MSG_DONTWAIT) == 0
+}
+
+// `read_of`/`write_of` were split off a descriptor for the native ABI of
+// the capability round, so they carry an OPEN FILE and not a number. The
+// socket calls want the number back; the table is sixteen entries and
+// the search is a loop over them.
+fn fd_back(state: u64, me: u64, of: u64) -> u64 {
+    var fd: u64 = 0
+    while fd < file.MAX_FD {
+        if sysuser.of_of(state, me, fd) == of {
+            return fd
+        }
+        fd = fd + 1
+    }
+    return file.MAX_FD
+}
+
+// The tick at which a blocking call on socket `si` must give up, or 0 when
+// no timeout is set (then the old NET_ROUNDS bound applies). Like `poll`,
+// the running tick counts as one: the wait lies between `timeout` and
+// `timeout + 10 ms`, never below it.
+fn sock_deadline(state: u64, si: u64, snd: bool) -> u64 {
+    let t: u64 = inet.sock_tmo(state, si, snd)
+    if t == 0 {
+        return 0
+    }
+    return kstate.get(state, ksproc.TICKS) + t + 1
+}
+
+fn usock_deadline(state: u64, si: u64, snd: bool) -> u64 {
+    let t: u64 = unixsock.sock_tmo(state, si, snd)
+    if t == 0 {
+        return 0
+    }
+    return kstate.get(state, ksproc.TICKS) + t + 1
+}
+
+fn net_wait(state: u64, seen: u64) -> u64 {
+    let t0: u64 = kstate.get(state, ksproc.TICKS)
+    sched.poll_sleep(state, seen, t0 + 1)
+    return kstate.get(state, ksproc.TICKS) - t0
+}

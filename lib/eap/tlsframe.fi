@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: MPL-2.0
+// EAP-TLS style framing shared by PEAP and TTLS (RFC 5216 3.1-3.2, RFC 5281 9.1):
+// Flags octet (L length-included, M more-fragments, S start, low 3 bits = method
+// version), optional 4-octet TLS message length, then a piece of the TLS record
+// stream. Incoming fragments are reassembled; outgoing data is cut to FRAGMENT_MAX.
+import std.rt
+import libc.octets
+
+export {
+    Frame, frame_new, frame_free, frame_accept, frame_next, frame_out_pending,
+    frame_is_start, frame_is_ack, IN_ERROR, IN_MORE, IN_DONE, FRAGMENT_MAX,
+}
+
+const FLAG_LENGTH: u64 = 128
+const FLAG_MORE: u64 = 64
+const FLAG_START: u64 = 32
+const VERSION_MASK: u64 = 7
+const LENGTH_FIELD: usize = 4
+// Keeps a whole EAP packet below a 1400-octet link/RADIUS budget, like wpa_supplicant's
+// fragment_size default (1398).
+const FRAGMENT_MAX: usize = 1300
+// A TLS flight of the server (certificate chain) above this is refused, not buffered.
+const MESSAGE_MAX: usize = 65536
+
+const IN_ERROR: u64 = 0
+const IN_MORE: u64 = 1 // a fragment with M: the peer answers with an empty ack
+const IN_DONE: u64 = 2 // the message is complete in `inbuf`
+
+struct Frame {
+    inbuf: rt.Buf,
+    expected: usize, // the L field of the first fragment, 0 when absent
+    outbuf: rt.Buf,
+    outpos: usize,
+    version: u64,
+}
+
+fn frame_new(version: u64) -> Frame {
+    return Frame { inbuf: rt.buf_new(), expected: 0, outbuf: rt.buf_new(), outpos: 0,
+        version: version & VERSION_MASK }
+}
+
+fn frame_free(f: *mut Frame) {
+    rt.buf_free(&(*f).inbuf)
+    rt.buf_free(&(*f).outbuf)
+}
+
+// Takes one fragment (type data: flags first). The caller clears `inbuf` after IN_DONE.
+fn frame_accept(f: *mut Frame, p: u64, n: usize) -> u64 {
+    if n < 1 { return IN_ERROR }
+    let flags: u64 = octets.ld8(p, 0)
+    var at: usize = 1
+    if flags & FLAG_LENGTH != 0 {
+        if n < 1 + LENGTH_FIELD { return IN_ERROR }
+        let total: usize = octets.ld32_be(p, 1) as usize
+        if total > MESSAGE_MAX { return IN_ERROR }
+        if (*f).inbuf.len == 0 { (*f).expected = total }
+        at = 1 + LENGTH_FIELD
+    }
+    if (*f).inbuf.len + n - at > MESSAGE_MAX { return IN_ERROR }
+    rt.buf_push_bytes(&(*f).inbuf, p + at as u64, n - at)
+    if flags & FLAG_MORE != 0 { return IN_MORE }
+    if (*f).expected != 0 && (*f).inbuf.len != (*f).expected { return IN_ERROR }
+    (*f).expected = 0
+    return IN_DONE
+}
+
+fn frame_out_pending(f: *mut Frame) -> usize {
+    return (*f).outbuf.len - (*f).outpos
+}
+
+// Writes the next outgoing fragment's type data to `out`: flags (+ total length on
+// the first of several) + up to FRAGMENT_MAX octets. With nothing queued this is
+// the bare ack (flags only). Returns the length, 0 when `cap` is too small.
+fn frame_next(f: *mut Frame, out: u64, cap: usize) -> usize {
+    let left: usize = frame_out_pending(f)
+    var take: usize = left
+    var flags: u64 = (*f).version
+    if take > FRAGMENT_MAX {
+        take = FRAGMENT_MAX
+        flags = flags | FLAG_MORE
+    }
+    var head: usize = 1
+    if (*f).outpos == 0 && left > FRAGMENT_MAX {
+        flags = flags | FLAG_LENGTH
+        head = 1 + LENGTH_FIELD
+    }
+    if head + take > cap { return 0 }
+    octets.st8(out, 0, flags)
+    if head > 1 { octets.st32_be(out, 1, left as u64) }
+    octets.copy(out + head as u64, (*f).outbuf.ptr + (*f).outpos as u64, take as u64)
+    (*f).outpos = (*f).outpos + take
+    if (*f).outpos == (*f).outbuf.len {
+        rt.buf_clear(&(*f).outbuf)
+        (*f).outpos = 0
+    }
+    return head + take
+}
+
+fn frame_is_start(p: u64, n: usize) -> bool {
+    return n >= 1 && octets.ld8(p, 0) & FLAG_START != 0
+}
+
+// An empty fragment from the server = "send your next fragment".
+fn frame_is_ack(p: u64, n: usize) -> bool {
+    return n == 1 && octets.ld8(p, 0) & (FLAG_MORE | FLAG_START | FLAG_LENGTH) == 0
+}

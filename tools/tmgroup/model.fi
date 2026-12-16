@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for the task manager row view (kernel/user/tmview.fi): groups are collapsed by default, a family is one
+// selectable row with a fold arrow, children are indented, the fold state survives a rebuild.
+import std.io
+import tmview
+
+const FAMILY: u64 = 3
+const NO_FAMILY: u64 = 1000000
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn head_at(r: u64) -> u64 {
+    return __mmio_read8((tmview.heads() + r) as *mut u8) as u64
+}
+
+fn level_at(r: u64) -> u64 {
+    return __mmio_read8((tmview.levels() + r) as *mut u8) as u64
+}
+
+fn feed() {
+    tmview.begin()
+    tmview.add(3, 0, FAMILY)
+    tmview.add(4, 0, FAMILY)
+    tmview.add(5, 0, FAMILY)
+    tmview.add(6, 0, NO_FAMILY)
+    tmview.add(7, 1, NO_FAMILY)
+    tmview.finish()
+}
+
+fn test_collapsed_default() {
+    tmview.fam_reset(FAMILY)
+    feed()
+    chk("collapsed: group title + family + single + group title + process = 5 rows", tmview.rows() == 5)
+    chk("collapsed: the group title is a head row", head_at(0) == 1 && tmview.group_at(0) == 0)
+    chk("collapsed: the family row is NOT a head (selectable, shows values)", head_at(1) == 0 && tmview.fam_at(1) == FAMILY)
+    chk("collapsed: family row carries the closed arrow at level 1", level_at(1) == (tmview.LVL_CLOSED | 1))
+    chk("collapsed: family reports folded", tmview.fam_folded(FAMILY) == 1)
+    chk("collapsed: no child row is listed", tmview.row_of_slot(4) == tmview.NONE)
+    chk("a single process is level 1 without an arrow", level_at(2) == 1 && tmview.slot_at(2) == 6)
+}
+
+fn test_expanded() {
+    tmview.fam_toggle(FAMILY)
+    feed()
+    chk("expanded: three children appear = 8 rows", tmview.rows() == 8)
+    chk("expanded: family row carries the open arrow", level_at(1) == (tmview.LVL_OPEN | 1))
+    chk("expanded: children are indented one step deeper than the family row", level_at(2) == 2 && level_at(3) == 2 && level_at(4) == 2)
+    chk("expanded: children are slot rows in input order", tmview.slot_at(2) == 3 && tmview.slot_at(3) == 4 && tmview.slot_at(4) == 5)
+    chk("expanded: row_of_fam finds the family row", tmview.row_of_fam(FAMILY) == 1)
+}
+
+fn test_state_survives_rebuild() {
+    feed()
+    chk("fold state survives a rebuild (periodic refresh)", tmview.fam_folded(FAMILY) == 0 && tmview.rows() == 8)
+    tmview.fam_toggle(FAMILY)
+    feed()
+    chk("toggling again collapses", tmview.fam_folded(FAMILY) == 1 && tmview.rows() == 5)
+    tmview.fam_toggle(FAMILY)
+    tmview.fam_reset(FAMILY)
+    feed()
+    chk("a new process in the slot starts collapsed (fam_reset)", tmview.fam_folded(FAMILY) == 1)
+}
+
+fn main() -> i32 {
+    test_collapsed_default()
+    test_expanded()
+    test_state_survives_rebuild()
+    return 0
+}

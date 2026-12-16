@@ -302,12 +302,12 @@ bekommt. Sie stehen in einem **eigenen Commit**.
 `do_exec` setzt `T_BIG` auf 0, wenn ein neues Abbild anfängt — und hat
 damit die **echte Benutzerkennung bei jedem `execve` auf 0
 zurückgesetzt**. Das ist keine Schönheitsfrage: `su` fragt nur dann nach
-einem Passwort, wenn die echte Kennung nicht 0 ist. Nach `su justin` kam
+einem Passwort, wenn die echte Kennung nicht 0 ist. Nach `su tester` kam
 jedes weitere `su root` **ohne Passwort** durch. `tools/k13/run.sh`
 sagte auf `main` genau das:
 
 ```
-FAIL  justin: die eigene Kennung nach su: '0', erwartet '1000'
+FAIL  tester: die eigene Kennung nach su: '0', erwartet '1000'
 FAIL  su lehnt ein falsches Passwort ab -- 'su: falsches Passwort' fehlt
 ```
 

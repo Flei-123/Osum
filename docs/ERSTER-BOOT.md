@@ -9,8 +9,8 @@ Status: image built from origin/main `bbbc77c5` (build commit `61fcf87e`, 23.10.
 
 - The default loader is **osboot** (own UEFI/BIOS loader). It boots without a menu: logo + spinner, then the default entry.
 - **Esc**, **F8** or **Shift** during the logo opens the boot menu (safe mode, RAM root, command line, diagnostics, Advanced).
-- **Limine** stays as the fallback: UEFI `/EFI/limine/BOOTX64.EFI` on the EFI partition, `limine.conf` is still the entry list (osboot reads it). Build the old way with `OSBOOT=0 bash tools/usbimg/build.sh <dir>`.
-- An existing Limine installation is switched by the OTA system update after the new kernel is confirmed: `ota system loader osboot`. Back with `ota system loader limine`; `ota system loader status` shows which one is active.
+- The entry list is `osboot.cfg` on the EFI partition. There is no Limine fallback loader any more.
+- An existing Limine installation is switched by the OTA system update after the new kernel is confirmed: `ota system loader osboot`; `ota system loader status` shows whether osboot is active.
 
 ## 0. Before (machine with Linux/Windows, 2 minutes)
 
@@ -33,7 +33,7 @@ Status: image built from origin/main `bbbc77c5` (build commit `61fcf87e`, 23.10.
 ## 2. What you should see (minute 1-3)
 
 1. The **osboot logo with a spinner** (about 1 s). Press Esc for the menu. The default entry `OrientOS` boots by itself.
-2. Boot lines, then the **sign-in screen**. Account `justin`, start password `startkennwort`.
+2. Boot lines, then the **sign-in screen**. Account `tester`, start password `startkennwort`.
 3. **Desktop with the bar at the bottom.** Mouse/touchpad and keyboard should react. Open the start menu, open the terminal.
 4. After about 1 min the hardware report exists (see 4). `hwinv` in the terminal shows the same.
 
@@ -42,7 +42,7 @@ Expected on the HP, NOT an error: **WLAN is missing** (`wlan=8086:24fd intel-826
 ## 3. If something goes wrong (minute 3-5)
 
 1. **Black screen / hang / panic image:** **photograph** the screen with a phone (whole screen, sharp, no swipe). The place of the error is on it.
-2. **Restart (hold power 5 s, switch on again):** the next boot goes into **safe mode** by itself (max. 3 restarts, then halt without reset). "SAFE MODE ..." is shown at the top. State in `/proc/safe`.
+2. **Restart (hold power 5 s, switch on again):** the next boot goes into **safe mode** by itself (max. 3 restarts, then halt without reset). "SAFE MODE ..." is shown at the top. After a GPU hang only the GPU words are removed; after any other failure the drivers go but `jarvis` and the configured network stay on; only a repeated failure removes the network too. `/proc/safe` lists `filter=`, `why=` and the `stripped=` words.
 3. **Safe mode by hand:** press Esc in the logo window and choose the entry **`OrientOS (safe mode)`** -- no network, audio, extra drivers.
 4. More entries for graphics/network problems, try in this order:
    - `OrientOS (safe graphics)` -- simple display path

@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// WASM host import bindings (firn.* + env.firn_web_* + env.firn_gl_*), capability
+// enforcement, fuel/breath infinite-loop protection, linear-memory cap, and RGBA frame capture.
+
+import std.rt
+import wasm.wbasis
+import wasm.wdecode
+import wasm.wrt
+import wh_gl
+import wh_gl_imports
+import wh_manifest
+import wh_sig
+import wh_storage
+import wh_win
+
+export {
+    Host, host_new, host_free, host_instantiate,
+    in_mem, mem_ptr, capture_rgba, FUEL_SLICE,
+    ERR_OK, ERR_IMPORT_DENIED, ERR_OOM, ERR_INSTANTIATE, ERR_FUEL,
+}
+
+const ERR_OK: u64 = 0
+const ERR_IMPORT_DENIED: u64 = 1
+const ERR_OOM: u64 = 2
+const ERR_INSTANTIATE: u64 = 3
+const ERR_FUEL: u64 = 4
+
+const FUEL_SLICE: u64 = 1000000
+const SYS_CLOCK_GETTIME: i64 = 228
+const SYS_GETRANDOM: i64 = 318
+const WASM_PAGES_PER_MIB: u64 = 16
+
+// First two fields MUST stay (mem, gl) so wh_gl_imports can read them by offset 0 and 8.
+struct Host {
+    mem: *mut wrt.Memory,
+    gl: *mut wh_gl.GlState,
+    lz: *mut wrt.Runtime,
+    k: *mut wrt.Kompilat,
+    inst: *mut wrt.Instanz,
+    win: *mut wh_win.Win,
+    manifest: *mut wh_manifest.Manifest,
+    storage: *mut wh_storage.Storage,
+    fuel_left: u64,
+    fuel_slice: u64,
+    fuel_tripped: bool,
+    exited: bool,
+    exit_code: i32,
+    denied_imports: u64,
+    denied_caps: u64,
+    frame_px: u64,
+    frame_w: usize,
+    frame_h: usize,
+    frame_cap: usize,
+    frame_count: u64,
+    wake_ms: f64,
+    loc: rt.Buf,
+    f_start: u64,
+    f_alloc: u64,
+    f_scratch: u64,
+    f_font: u64,
+    f_resize: u64,
+    f_pointer: u64,
+    f_wheel: u64,
+    f_key: u64,
+    f_frame: u64,
+    f_clock: u64,
+    f_clip: u64,
+    f_fetch_done: u64,
+}
+
+fn host_new(lz: *mut wrt.Runtime, m: *mut wh_manifest.Manifest, st: *mut wh_storage.Storage, win: *mut wh_win.Win) -> *mut Host {
+    let p: u64 = rt.heap_alloc(1024)
+    let h: *mut Host = p as *mut Host
+    rt.mem_set(p, 0 as u8, 1024)
+    (*h).lz = lz
+    (*h).gl = wh_gl.gl_new()
+    wh_gl.gl_set_enabled((*h).gl, (*m).cap_gpu)
+    (*h).manifest = m
+    (*h).storage = st
+    (*h).win = win
+    (*h).loc = rt.buf_new()
+    return h
+}
+
+fn host_free(h: *mut Host) {
+    if (h as u64) == 0 { return }
+    if (*h).frame_px != 0 { rt.heap_free((*h).frame_px, (*h).frame_cap) }
+    wh_gl.gl_free((*h).gl)
+    rt.buf_free(&(*h).loc)
+    if ((*h).inst as u64) != 0 { wrt.instance_free((*h).inst) }
+    rt.heap_free(h as u64, 1024)
+}
+
+fn in_mem(h: *mut Host, off: u64, n: u64) -> bool {
+    if ((*h).mem as u64) == 0 { return false }
+    if off > (*(*h).mem).size || n > (*(*h).mem).size - off { return false }
+    return true
+}
+
+fn mem_ptr(h: *mut Host, off: u64) -> u64 { return (*(*h).mem).basis + off }
+fn arg_u(args: u64, i: u64) -> u64 { return wbasis.l64(args + i * 8) }
+
+fn on_breath(d: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let step: u64 = (*h).fuel_slice
+    if (*h).fuel_left <= step {
+        (*h).fuel_left = 0
+        (*h).fuel_tripped = true
+        return 1
+    }
+    (*h).fuel_left = (*h).fuel_left - step
+    return 0
+}
+
+fn i_write(d: u64, args: u64, erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let fd: u64 = arg_u(args, 0) & 0xFFFFFFFF
+    let p: u64 = arg_u(args, 1) & 0xFFFFFFFF
+    let n: u64 = arg_u(args, 2) & 0xFFFFFFFF
+    if fd != 1 && fd != 2 { wbasis.s64(erg, 0xFFFFFFF7); return 0 } // -EBADF
+    if !in_mem(h, p, n) { wbasis.s64(erg, 0xFFFFFFF2); return 0 }   // -EFAULT
+    if n > 0 { rt.write_everything(fd as i64, mem_ptr(h, p), n as usize) }
+    wbasis.s64(erg, n)
+    return 0
+}
+
+fn i_read(_d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, 0); return 0 }
+
+fn i_exit(d: u64, args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    (*h).exited = true
+    (*h).exit_code = (arg_u(args, 0) & 0xFFFFFFFF) as u32 as i32
+    return wbasis.T_HOST
+}
+
+fn i_clock(_d: u64, args: u64, erg: u64) -> u64 {
+    var clk: i64 = 1
+    if (arg_u(args, 0) & 0xFFFFFFFF) == 0 { clk = 0 }
+    var ts: [i64; 2] = [0 as i64; 2]
+    let _r: i64 = syscall(SYS_CLOCK_GETTIME, clk, (&ts[0]) as i64, 0, 0, 0, 0)
+    wbasis.s64(erg, (ts[0] as u64) * 1000000000 + (ts[1] as u64))
+    return 0
+}
+
+fn i_random(d: u64, args: u64, erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let p: u64 = arg_u(args, 0) & 0xFFFFFFFF
+    let n: u64 = arg_u(args, 1) & 0xFFFFFFFF
+    if !in_mem(h, p, n) { wbasis.s64(erg, 0xFFFFFFF2); return 0 }
+    var done: u64 = 0
+    while done < n {
+        let r: i64 = syscall(SYS_GETRANDOM, (mem_ptr(h, p) + done) as i64, (n - done) as i64, 0, 0, 0, 0)
+        if r <= 0 { break }
+        done = done + (r as u64)
+    }
+    wbasis.s64(erg, done)
+    return 0
+}
+
+fn i_sleep(_d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, 0); return 0 }
+
+fn capture_rgba(h: *mut Host, src: u64, w: usize, hgt: usize) {
+    if w == 0 || hgt == 0 || w > 4096 || hgt > 4096 { return }
+    let bytes: usize = w * hgt * 4
+    if bytes > (*h).frame_cap {
+        if (*h).frame_px != 0 { rt.heap_free((*h).frame_px, (*h).frame_cap) }
+        (*h).frame_px = rt.heap_alloc(bytes)
+        (*h).frame_cap = bytes
+    }
+    if (*h).frame_px != 0 {
+        rt.mem_copy((*h).frame_px, src, bytes)
+        (*h).frame_w = w
+        (*h).frame_h = hgt
+        (*h).frame_count = (*h).frame_count + 1
+    }
+    if ((*h).win as u64) != 0 && (*(*h).manifest).cap_window {
+        wh_win.win_present_rgba((*h).win, src, w, hgt)
+    }
+}
+
+fn i_present(d: u64, args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let p: u64 = arg_u(args, 0) & 0xFFFFFFFF
+    let w: u64 = arg_u(args, 1) & 0xFFFFFFFF
+    let hgt: u64 = arg_u(args, 2) & 0xFFFFFFFF
+    if w == 0 || hgt == 0 || w > 4096 || hgt > 4096 { return 0 }
+    let bytes: u64 = w * hgt * 4
+    if !in_mem(h, p, bytes) { return 0 }
+    capture_rgba(h, mem_ptr(h, p), w as usize, hgt as usize)
+    return 0
+}
+
+fn i_present_rect(d: u64, args: u64, erg: u64) -> u64 {
+    // Delegate to full present so both window canvas and PPM mirror stay exact.
+    return i_present(d, args, erg)
+}
+
+fn i_wake(d: u64, args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    (*h).wake_ms = *((args) as *mut f64)
+    return 0
+}
+
+fn i_location(d: u64, args: u64, erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let p: u64 = arg_u(args, 0) & 0xFFFFFFFF
+    let cap: u64 = arg_u(args, 1) & 0xFFFFFFFF
+    var n: u64 = rt.buf_len(&(*h).loc) as u64
+    if n > cap { n = cap }
+    if n > 0 && in_mem(h, p, n) { rt.mem_copy(mem_ptr(h, p), rt.buf_ptr(&(*h).loc), n as usize) }
+    wbasis.s64(erg, n)
+    return 0
+}
+
+fn i_store_get(d: u64, args: u64, erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let kp: u64 = arg_u(args, 0) & 0xFFFFFFFF
+    let kn: u64 = arg_u(args, 1) & 0xFFFFFFFF
+    let p: u64 = arg_u(args, 2) & 0xFFFFFFFF
+    let cap: u64 = arg_u(args, 3) & 0xFFFFFFFF
+    if !(*(*h).manifest).cap_storage || !in_mem(h, kp, kn) || !in_mem(h, p, cap) {
+        (*h).denied_caps = (*h).denied_caps + 1
+        wbasis.s64(erg, 0)
+        return 0
+    }
+    var val: rt.Buf = rt.buf_new()
+    var n: u64 = 0
+    if wh_storage.storage_get((*h).storage, mem_ptr(h, kp), kn as usize, &val) {
+        n = rt.buf_len(&val) as u64
+        if n > cap { n = cap }
+        if n > 0 { rt.mem_copy(mem_ptr(h, p), rt.buf_ptr(&val), n as usize) }
+    }
+    rt.buf_free(&val)
+    wbasis.s64(erg, n)
+    return 0
+}
+
+fn i_store_set(d: u64, args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    let kp: u64 = arg_u(args, 0) & 0xFFFFFFFF
+    let kn: u64 = arg_u(args, 1) & 0xFFFFFFFF
+    let p: u64 = arg_u(args, 2) & 0xFFFFFFFF
+    let n: u64 = arg_u(args, 3) & 0xFFFFFFFF
+    if !(*(*h).manifest).cap_storage || !in_mem(h, kp, kn) || !in_mem(h, p, n) {
+        (*h).denied_caps = (*h).denied_caps + 1
+        return 0
+    }
+    let _ok: bool = wh_storage.storage_set((*h).storage, mem_ptr(h, kp), kn as usize, mem_ptr(h, p), n as usize)
+    return 0
+}
+
+fn i_cursor(d: u64, args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    if ((*h).win as u64) != 0 { wh_win.win_set_cursor((arg_u(args, 0) & 0xFFFFFFFF) as u32) }
+    return 0
+}
+
+fn i_clip_write(d: u64, args: u64, erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    if !(*(*h).manifest).cap_clip_write {
+        (*h).denied_caps = (*h).denied_caps + 1
+        wbasis.s64(erg, 0)
+        return 0
+    }
+    let p: u64 = arg_u(args, 2) & 0xFFFFFFFF
+    let n: u64 = arg_u(args, 3) & 0xFFFFFFFF
+    if !in_mem(h, p, n) { wbasis.s64(erg, 0); return 0 }
+    let ok: bool = wh_win.win_clip_write(mem_ptr(h, p), n as usize)
+    wbasis.s64(erg, if ok { 1 } else { 0 })
+    return 0
+}
+
+fn i_clip_read(d: u64, _args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    if !(*(*h).manifest).cap_clip_read {
+        (*h).denied_caps = (*h).denied_caps + 1
+        return 0
+    }
+    return 0
+}
+
+fn i_net_deny(d: u64, _args: u64, _erg: u64) -> u64 {
+    let h: *mut Host = d as *mut Host
+    if !(*(*h).manifest).cap_net {
+        (*h).denied_caps = (*h).denied_caps + 1
+    }
+    return 0
+}
+
+fn i_noop(_d: u64, _args: u64, _erg: u64) -> u64 { return 0 }
+fn i_zero(_d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, 0); return 0 }
+fn i_neg1(_d: u64, _args: u64, erg: u64) -> u64 { wbasis.s64(erg, 0xFFFFFFFF); return 0 }
+
+fn bind_env_web(lz: *mut wrt.Runtime, d: u64, fp: u64, fn_len: u64) -> u64 {
+    if wh_sig.name_is(fp, fn_len, "firn_web_present") { return wrt.host_func(lz, wh_sig.mk_sig("iii", ""), i_present, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_present_rect") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiii", ""), i_present_rect, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_wake") { return wrt.host_func(lz, wh_sig.mk_sig("d", ""), i_wake, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_location") { return wrt.host_func(lz, wh_sig.mk_sig("ii", "i"), i_location, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_tz") { return wrt.host_func(lz, wh_sig.mk_sig("ii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_store_get") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", "i"), i_store_get, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_store_set") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", ""), i_store_set, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_cursor") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), i_cursor, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_clip_write") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", "i"), i_clip_write, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_clip_read") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), i_clip_read, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_fetch") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiii", ""), i_net_deny, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_stream_open") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), i_net_deny, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_stream_close") { return wrt.host_func(lz, wh_sig.mk_sig("", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_navigate") { return wrt.host_func(lz, wh_sig.mk_sig("ii", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_keyboard") { return wrt.host_func(lz, wh_sig.mk_sig("idddd", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_edit_mode") { return wrt.host_func(lz, wh_sig.mk_sig("iddddd", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_edit_set") { return wrt.host_func(lz, wh_sig.mk_sig("iiiid", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_edit_wrap") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_dialog_message") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_dialog_color") { return wrt.host_func(lz, wh_sig.mk_sig("iii", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_dialog_file") { return wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_dialog_dir") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_download") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_notify") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiiiii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_notify_close") { return wrt.host_func(lz, wh_sig.mk_sig("i", ""), i_noop, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_text_probe") { return wrt.host_func(lz, wh_sig.mk_sig("", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_text_advance") { return wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_text_pair") { return wrt.host_func(lz, wh_sig.mk_sig("iiii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_text_vmetrics") { return wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_text_glyph") { return wrt.host_func(lz, wh_sig.mk_sig("iiiiii", "i"), i_neg1, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_face_size") { return wrt.host_func(lz, wh_sig.mk_sig("i", "i"), i_zero, d) as u64 }
+    if wh_sig.name_is(fp, fn_len, "firn_web_face_read") { return wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), i_zero, d) as u64 }
+    return wh_gl_imports.bind_gl_import(lz, d, fp, fn_len)
+}
+
+fn export_fn(inst: *mut wrt.Instanz, name: str) -> u64 {
+    var ex: wrt.Extern = wrt.Extern { art: 0, p: 0 }
+    if !wrt.export_search(inst, name.p as u64, name.n as u64, &ex) || ex.art != wbasis.ART_FUNK {
+        return 0
+    }
+    return ex.p
+}
+
+fn host_instantiate(h: *mut Host, k: *mut wrt.Kompilat) -> u64 {
+    (*h).k = k
+    let max_pages: u64 = (*(*h).manifest).mem_mib * WASM_PAGES_PER_MIB
+    // Enforce memory ceiling before instantiation if the module declares a memory above the manifest limit.
+    let m: *mut wdecode.Module = &(*k).m
+    var mi: u64 = (*m).nmem_imp
+    while mi < (*m).nmem {
+        let mt: *mut wdecode.MemTyp = wdecode.mem_an(m, mi)
+        if (*mt).min > max_pages {
+            return ERR_OOM
+        }
+        mi = mi + 1
+    }
+    let ni: u64 = wrt.import_number(k)
+    let arr: u64 = rt.heap_alloc((ni * 16 + 16) as usize)
+    let lz: *mut wrt.Runtime = (*h).lz
+    let d: u64 = h as u64
+    var i: u64 = 0
+    while i < ni {
+        var mp: u64 = 0; var mn: u64 = 0; var fp: u64 = 0; var fnn: u64 = 0
+        var art: u64 = 0; var x: u64 = 0; var y: u64 = 0
+        wrt.import_beschreiben(k, i, &mp, &mn, &fp, &fnn, &art, &x, &y)
+        var f: u64 = 0
+        if art == wbasis.ART_FUNK {
+            if wh_sig.name_is(mp, mn, "firn") {
+                if wh_sig.name_is(fp, fnn, "write") { f = wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), i_write, d) as u64 }
+                else if wh_sig.name_is(fp, fnn, "read") { f = wrt.host_func(lz, wh_sig.mk_sig("iii", "i"), i_read, d) as u64 }
+                else if wh_sig.name_is(fp, fnn, "exit") { f = wrt.host_func(lz, wh_sig.mk_sig("i", ""), i_exit, d) as u64 }
+                else if wh_sig.name_is(fp, fnn, "clock_ns") { f = wrt.host_func(lz, wh_sig.mk_sig("i", "I"), i_clock, d) as u64 }
+                else if wh_sig.name_is(fp, fnn, "random") { f = wrt.host_func(lz, wh_sig.mk_sig("ii", "i"), i_random, d) as u64 }
+                else if wh_sig.name_is(fp, fnn, "sleep_ns") { f = wrt.host_func(lz, wh_sig.mk_sig("I", "i"), i_sleep, d) as u64 }
+            } else if wh_sig.name_is(mp, mn, "env") {
+                f = bind_env_web(lz, d, fp, fnn)
+            }
+        }
+        if f == 0 {
+            (*h).denied_imports = (*h).denied_imports + 1
+            rt.heap_free(arr, (ni * 16 + 16) as usize)
+            return ERR_IMPORT_DENIED
+        }
+        wbasis.s64(arr + i * 16, wbasis.ART_FUNK)
+        wbasis.s64(arr + i * 16 + 8, f)
+        i = i + 1
+    }
+    var slice: u64 = FUEL_SLICE
+    if (*(*h).manifest).fuel_limit > 0 && (*(*h).manifest).fuel_limit < slice {
+        slice = (*(*h).manifest).fuel_limit
+    }
+    (*h).fuel_slice = slice
+    wrt.fuel_tick_set(lz, slice)
+    wrt.breath_set(lz, on_breath, d)
+    (*h).fuel_left = (*(*h).manifest).fuel_limit
+    let inst: *mut wrt.Instanz = wrt.instanziieren(lz, k, arr, ni)
+    rt.heap_free(arr, (ni * 16 + 16) as usize)
+    if (inst as u64) == 0 || (*inst).err != 0 {
+        if (*h).fuel_tripped { return ERR_FUEL }
+        return ERR_INSTANTIATE
+    }
+    (*h).inst = inst
+    (*h).mem = wrt.memory_from_instance(inst)
+    if ((*h).mem as u64) != 0 {
+        if (*(*h).mem).pages > max_pages { return ERR_OOM }
+        if (*(*h).mem).max > max_pages {
+            (*(*h).mem).max = max_pages
+            (*(*h).mem).hat_max = 1
+        }
+    }
+    (*h).f_start = export_fn(inst, "_start")
+    (*h).f_alloc = export_fn(inst, "firn_web_alloc")
+    (*h).f_scratch = export_fn(inst, "firn_web_scratch")
+    (*h).f_font = export_fn(inst, "firn_web_font")
+    (*h).f_resize = export_fn(inst, "firn_web_resize")
+    (*h).f_pointer = export_fn(inst, "firn_web_pointer")
+    (*h).f_wheel = export_fn(inst, "firn_web_wheel")
+    (*h).f_key = export_fn(inst, "firn_web_key")
+    (*h).f_frame = export_fn(inst, "firn_web_frame")
+    (*h).f_clock = export_fn(inst, "firn_web_clock")
+    (*h).f_clip = export_fn(inst, "firn_web_clip")
+    (*h).f_fetch_done = export_fn(inst, "firn_web_fetch_done")
+    return ERR_OK
+}
+

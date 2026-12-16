@@ -434,7 +434,7 @@ Treiber für Intel und AMD — und rendert trotzdem in Software.³⁹ Redox
 sagt es am offensten: **„Redox doesn't have GPU drivers yet"**, Ersatz
 ist LLVMpipe, also OpenGL auf der CPU.⁴⁰
 
-### 3.3 Der Satz, der Justins Frage direkt beantwortet
+### 3.3 Der Satz, der the Boss's Frage direkt beantwortet
 
 **Was er künftig nachladen kann:** eigene Osum-Treiber als `.omod`-Datei
 — eine Netzkarte, eine Maus, eine Tonkarte, ein Speichertreiber, ein

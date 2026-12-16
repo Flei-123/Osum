@@ -72,7 +72,7 @@ A new compositor, GPU acceleration, Wayland-style clients: not needed for "every
 
 ## 6. Update 07.10.2026 (round r402): where W6 (wm.fi) goes now
 
-`docs/COMPOSITOR.md` answers Justin's question "can fUi own the window buffers" with evidence and a staged plan.
+`docs/COMPOSITOR.md` answers the Boss's question "can fUi own the window buffers" with evidence and a staged plan.
 What that changes in this plan:
 
 * **W0 is done** (`tools/k15/build.sh` and `tools/osum/mkfs.py` build OFS format 3 where needed).

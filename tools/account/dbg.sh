@@ -54,7 +54,7 @@ if [ "${ABBILD:-1}" = "1" ]; then
     bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 24576 \
         /bin/ /etc/ /etc/ssl/ /usr/ /usr/share/ /usr/share/locale/ \
         /usr/share/locale/en/ /usr/share/locale/de/ \
-        /users/ /users/justin/ /users/justin/config/ \
+        /users/ /users/tester/ /users/tester/config/ \
         /eigen/ /eigen/konten/ \
         "/bin/sh=$TMPD/s0/sh.elf" \
         "/bin/ls=$TMPD/s0/ls.elf" \

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Gen11+ hardware cursor buffer: moves a block range from the end of plane 1 to the cursor (plan in
+// gpu.intel.curddb). Order matters: plane 1 shrinks and is re-armed first, two frames later the cursor range and
+// level 0 are written, so the old and the new copy of a range are never scanned out together. Any mismatch puts
+// the firmware ranges back. Opt-in with the word intelgpuddb; the HP firmware already gives the cursor a range.
+profile kernel
+
+import serial
+import lib.kstate
+import lib.modes.words_intelgpu
+import gpu.intel.bits
+import gpu.intel.curddb
+import gpu.intel.dispmap
+import gpu.intel.edid
+import gpu.intel.mode
+import gpu.intel.vblank
+import drv.gpu.intel.mmio
+import drv.gpu.intel.probe
+
+export { allocate, status, plan_code, A_OFF, A_NOT_WANTED, A_NO_TIMING, A_REFUSED, A_HAVE, A_DONE, A_RESTORED, A_RESTORE_FAILED }
+
+const A_OFF: u64 = 0
+const A_NOT_WANTED: u64 = 1
+const A_NO_TIMING: u64 = 2
+const A_REFUSED: u64 = 3
+const A_HAVE: u64 = 4
+const A_DONE: u64 = 5
+const A_RESTORED: u64 = 6
+const A_RESTORE_FAILED: u64 = 7
+// Double-buffered plane registers latch at the next vblank after the PLANE_SURF write; the second frame covers
+// a write that landed just after a vblank.
+const SETTLE_FRAMES: u64 = 2
+
+static mut g_status: u64 = 0
+static mut g_plan: u64 = 0
+
+static mut s_done: [u8; 27] = "intelgpucur: ddb allocated\0"
+static mut s_restored: [u8; 43] = "intelgpucur: ddb failed, restore attempted\0"
+static mut s_refused: [u8; 31] = "intelgpucur: ddb plan refused \0"
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn plan_code() -> u64 {
+    return g_plan
+}
+
+fn rearm_plane() {
+    mmio.wr(dispmap.plane_surf(), mmio.rd(dispmap.plane_surf()) & bits.PLANE_SURF_MASK)
+}
+
+fn put_plane_range(raw: u64) -> bool {
+    mmio.wr(dispmap.plane_buf_cfg(), raw)
+    rearm_plane()
+    if vblank.wait_frames(mmio.rd, mmio.us, dispmap.pipe(), SETTLE_FRAMES) != vblank.V_OK {
+        return false
+    }
+    return mmio.rd(dispmap.plane_buf_cfg()) == raw
+}
+
+fn put_cursor_range(buf_cfg: u64, wm0: u64) -> bool {
+    mmio.wr(dispmap.cur_buf_cfg(), buf_cfg)
+    mmio.wr(dispmap.cur_wm(0), wm0)
+    return mmio.rd(dispmap.cur_buf_cfg()) == buf_cfg && mmio.rd(dispmap.cur_wm(0)) == wm0
+}
+
+fn program() -> bool {
+    let old_plane: u64 = mmio.rd(dispmap.plane_buf_cfg())
+    let old_cur: u64 = mmio.rd(dispmap.cur_buf_cfg())
+    let old_wm: u64 = mmio.rd(dispmap.cur_wm(0))
+    mmio.permit_ddb()
+    var ok: bool = put_plane_range(curddb.new_plane_raw())
+    if ok {
+        ok = put_cursor_range(curddb.cursor_raw(), curddb.cursor_wm0_raw())
+    }
+    if !ok {
+        // The cursor is still off here, so its registers can go back first and plane 1 grows into the old range.
+        let cursor_back: bool = put_cursor_range(old_cur, old_wm)
+        let plane_back: bool = put_plane_range(old_plane)
+        g_status = A_RESTORED
+        if !cursor_back || !plane_back {
+            g_status = A_RESTORE_FAILED
+        }
+        serial.puts((&s_restored[0]) as u64)
+        serial.nl()
+    }
+    mmio.forbid_ddb()
+    if ok {
+        g_status = A_DONE
+        serial.puts((&s_done[0]) as u64)
+        serial.nl()
+    }
+    return ok
+}
+
+// True when the cursor owns a range afterwards (given by the firmware, or carved out here).
+fn allocate(ks: u64) -> bool {
+    if !kstate.mode_on(ks, words_intelgpu.M_INTELGPUDDB) {
+        g_status = A_NOT_WANTED
+        return false
+    }
+    var m: mode.Mode = mode.mode_new()
+    if probe.edid_status() != probe.ES_OK || !edid.native_mode(probe.edid_ptr(), &m) {
+        g_status = A_NO_TIMING
+        return false
+    }
+    g_plan = curddb.plan(mmio.rd, m.pclk_khz, m.htotal)
+    if g_plan == curddb.D_HAVE_DDB {
+        g_status = A_HAVE
+        return true
+    }
+    if g_plan != curddb.D_OK {
+        g_status = A_REFUSED
+        serial.puts((&s_refused[0]) as u64)
+        serial.dec(g_plan)
+        serial.nl()
+        return false
+    }
+    return program()
+}

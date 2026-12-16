@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fuib
+import fuiapp.host.hbase
+import fuiapp.host.hdraw
+import fuiapp.hosthead
+import fuiapp.hostkey
+import fuiapp.hostwin
+import fuiapp.host.window.hwdirty
+import fuiapp.host.window.hwring
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwmetric
+import fuiapp.host.window.hwpaint
+import fuiapp.host.window.hwtext
+import uitheme.thquery
+import uikit.uidraw
+import uikit.uiglyph
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+import ulib
+import fuiapp.host.event.hevbase
+import fuiapp.host.event.hevdown
+
+const LE_KEY: u64 = 4
+
+const KEY_TAB: u64 = hostkey.KEY_TAB
+
+const KEY_ENTER: u64 = hostkey.KEY_ENTER
+
+const KEY_ESC: u64 = hostkey.KEY_ESC
+
+const KEY_UP: u64 = hostkey.KEY_UP
+
+const KEY_DOWN: u64 = hostkey.KEY_DOWN
+
+const KEY_BTAB: u64 = hostkey.KEY_BTAB
+
+fn drag_move(sx: u64, sy: u64) {
+    if hbase.s_zugwin == 0 {
+        return
+    }
+    let i: u64 = hbase.s_zugwin - 1
+    let _m: u64 = hostwin.win_move(hwcore.ng(i, hbase.N_H), sx + 14, sy + 14)
+    hwcore.ns(i, hbase.N_X, sx + 14)
+    hwcore.ns(i, hbase.N_Y, sy + 14)
+    hwdirty.dirty_all(i)
+    let _g: u64 = flush_win(i)
+}
+
+fn paint_drag(w: u64) {
+    let bw: u64 = hwcore.ng(w, hbase.N_W)
+    let bh: u64 = hwcore.ng(w, hbase.N_HH)
+    let _f: bool = fuib.area(0, 0, bw, bh, thquery.theme(uitheme.T_MENU))
+    let _zr2: bool = fuib.ring(0, 0, bw, bh, 0, 1,
+        thquery.theme(uitheme.T_ACCENT))
+    if hevbase.s_zugtext != 0 {
+        let _t: u64 = hwpaint.put_text(uitext.F_UI, uiscale.px_ui(), 10,
+            base_in_row(0, bh), hwcore.sub(bw, 20), hevbase.s_zugtext, hwcore.tlen(hevbase.s_zugtext),
+            thquery.theme(uitheme.T_FG), 0)
+    }
+}
+
+fn flush_win(w: u64) -> u64 {
+    if w >= hbase.MAXWN || hwcore.ng(w, hbase.N_H) == 0 {
+        return 0
+    }
+    hwtext.win_place_get(w)
+    let n: u64 = hwcore.ng(w, hbase.N_NDIRT)
+    hwcore.ns(w, hbase.N_NDIRT, 0)
+    var gemalt: u64 = 0
+    var k: u64 = 0
+    while k < n {
+        gemalt = gemalt + flush_rect(w, hwcore.dg(w, k, 0), hwcore.dg(w, k, 1),
+            hwcore.dg(w, k, 2), hwcore.dg(w, k, 3))
+        k = k + 1
+    }
+    return gemalt
+}
+
+fn flush_rect(w: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> u64 {
+    if x1 <= x0 || y1 <= y0 {
+        return 0
+    }
+
+    if hwcore.ng(w, hbase.N_SHP) != 0 && hbase.s_zugziel == 0 && hbase.s_zugwin == 0 {
+        let r: u64 = hostwin.win_damage(hwcore.ng(w, hbase.N_H), x0, y0, x1 - x0, y1 - y0)
+        if !ulib.bad(r) {
+            hbase.s_blits = hbase.s_blits + 1
+            return (x1 - x0) * (y1 - y0)
+        }
+
+    }
+    var gemalt: u64 = 0
+    var yb: u64 = y0
+    while yb < y1 {
+        var ye: u64 = yb + hosthead.surf_rows()
+        if ye > y1 {
+            ye = y1
+        }
+        hosthead.set_band(yb)
+        uidraw.clip_set(x0, yb, x1, ye)
+        hwpaint.paint_bg(w, x0, yb, x1 - x0, ye - yb)
+        if hbase.s_zugwin != 0 && w + 1 == hbase.s_zugwin {
+            paint_drag(w)
+        } else {
+            var i: u64 = 0
+            while i < hbase.nwd {
+                if hwcore.g(i, hbase.D_WIN) == w {
+                    if hwcore.g(i, hbase.D_Y) < ye && hwcore.g(i, hbase.D_Y) + hwcore.g(i, hbase.D_H) > yb {
+                        hevdown.paint_one(i)
+                    }
+                }
+                i = i + 1
+            }
+        }
+        uiglyph.push(hwcore.ng(w, hbase.N_H), x0, yb, x1 - x0, ye - yb)
+        hbase.s_blits = hbase.s_blits + 1
+        gemalt = gemalt + (x1 - x0) * (ye - yb)
+        yb = ye
+    }
+    return gemalt
+}
+
+fn on_key(wein: u64, c: u64) {
+    let k: u64 = hostkey.decode(c)
+    if k == 0 {
+        return
+    }
+    key_handle(wein, k)
+}
+
+fn esc_flush(w: u64) {
+    if hostkey.s_esc != 1 {
+        return
+    }
+    hostkey.s_esc = 0
+    key_handle(w, KEY_ESC)
+}
+
+fn key_handle(wein: u64, k: u64) {
+    hbase.s_keylast = k
+    hbase.s_keyseq = hbase.s_keyseq + 1
+    hwdirty.blink_reset()
+    let w: u64 = wein
+
+    if (k == KEY_TAB || k == KEY_BTAB) && hbase.s_canvas_tab != 0 {
+        let fc: u64 = hwmetric.focus_id()
+        if fc < hbase.MAXWD && hwcore.g(fc, hbase.D_WIN) == w && hwcore.g(fc, hbase.D_KIND) == hbase.K_CANVAS {
+            hwring.lw_push(fc, LE_KEY, k, 0)
+            return
+        }
+    }
+    if k == KEY_TAB {
+        hdraw.next_focus(w, false)
+        return
+    }
+    if k == KEY_BTAB {
+        hdraw.next_focus(w, true)
+        return
+    }
+    let i: u64 = hwmetric.focus_id()
+    if i >= hbase.MAXWD || hwcore.g(i, hbase.D_WIN) != w {
+        return
+    }
+    let kind: u64 = hwcore.g(i, hbase.D_KIND)
+    if kind == hbase.K_CANVAS {
+        hwring.lw_push(i, LE_KEY, k, 0)
+        return
+    }
+    if kind == hbase.K_SLIDER {
+        var v: u64 = hwcore.g(i, hbase.D_VAL)
+        let schritt: u64 = hwcore.g(i, hbase.D_A)
+        var created: u64 = v
+        if k == hevbase.KEY_LEFT || k == KEY_DOWN {
+            created = hwcore.sub(v, schritt)
+        } else if k == hevbase.KEY_RIGHT || k == KEY_UP {
+            created = v + schritt
+            if created > 100 {
+                created = 100
+            }
+        } else if k == hevbase.KEY_HOME {
+            created = 0
+        } else if k == hevbase.KEY_END {
+            created = 100
+        } else {
+            return
+        }
+        if created != v {
+            hwcore.s(i, hbase.D_VAL, created)
+            hwdirty.dirty_wd(i)
+            hdraw.fire(i, hbase.K_SLIDER, created, w)
+        }
+        return
+    }
+}
+
+fn pt_tsc() -> u64 {
+    return asm("rdtsc\nshl rdx, 32\nor rax, rdx", out("rax"))
+}
+
+fn idle_sleep_on() {
+    hbase.s_idle_sleep = 1
+}
+
+fn base_in_row(ry: u64, zh: u64) -> u64 {
+    return ry + hwcore.sub(zh, uitext.text_h(uiscale.px_ui())) / 2
+        + uitext.ascent_of(uitext.F_UI, uiscale.px_ui())
+}
+

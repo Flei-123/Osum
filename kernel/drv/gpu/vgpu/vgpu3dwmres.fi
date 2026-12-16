@@ -1,0 +1,123 @@
+profile kernel
+
+import libc.regio
+import drv.gpu.vgpu.vgpu
+import drv.gpu.vgpu.vgpu3dcmd
+
+export {
+    create_context, create_image, create_vbo, attach_begin, attach_run, attach_end, attach_ctx, unref, transfer, transfer_box,
+    TO_HOST, FROM_HOST, MAX_RUNS, FRAME_SIZE
+}
+
+const CMD_RESOURCE_UNREF: u64 = 0x0102
+const CMD_RESOURCE_ATTACH_BACKING: u64 = 0x0106
+const CMD_CTX_CREATE: u64 = 0x0200
+const CMD_CTX_ATTACH_RESOURCE: u64 = 0x0202
+const CMD_RESOURCE_CREATE_3D: u64 = 0x0204
+const TO_HOST: u64 = 0x0205
+const FROM_HOST: u64 = 0x0206
+
+const TARGET_2D: u64 = 2
+const TARGET_BUFFER: u64 = 0
+const FORMAT_R8: u64 = 64
+const BIND_VERTEX_BUFFER: u64 = 0x10
+const BIND_RENDER_TARGET: u64 = 0x2
+const BIND_SAMPLER_VIEW: u64 = 0x8
+const CTX_NAME_VGPU: u64 = 0x75706776
+
+const ENTRY_BYTES: u64 = 16
+const ATTACH_HEAD_BYTES: u64 = 8
+const MAX_RUNS: u64 = 250
+const FRAME_SIZE: u64 = 4096
+const CREATE_BYTES: u64 = 72
+const CREATE_ZERO_BYTES: u64 = 48
+const SMALL_BYTES: u64 = 32
+const OFFSET_AT: u64 = 24
+const PIXEL_BYTES: u64 = 4
+
+fn create_context(state: u64, ctx: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_CTX_CREATE, ctx, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, 4)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 8, CTX_NAME_VGPU)
+    return vgpu.command(state, 96, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn create_image(state: u64, res: u64, w: u64, h: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_RESOURCE_CREATE_3D, 0, 0)
+    regio.zero(cmd + vgpu3dcmd.BODY, CREATE_ZERO_BYTES)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 4, TARGET_2D)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 8, vgpu3dcmd.FORMAT_BGRA8)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 12, BIND_RENDER_TARGET | BIND_SAMPLER_VIEW)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 16, w)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 20, h)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 24, 1)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 28, 1)
+    return vgpu.command(state, CREATE_BYTES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn attach_ctx(state: u64, ctx: u64, res: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_CTX_ATTACH_RESOURCE, ctx, 0)
+    regio.zero(cmd + vgpu3dcmd.BODY, 8)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    return vgpu.command(state, SMALL_BYTES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn create_vbo(state: u64, ctx: u64, res: u64, bytes: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_RESOURCE_CREATE_3D, 0, 0)
+    regio.zero(cmd + vgpu3dcmd.BODY, CREATE_ZERO_BYTES)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 4, TARGET_BUFFER)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 8, FORMAT_R8)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 12, BIND_VERTEX_BUFFER)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 16, bytes)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 20, 1)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 24, 1)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 28, 1)
+    if !vgpu.command(state, CREATE_BYTES, vgpu3dcmd.RESP_OK_NODATA) {
+        return false
+    }
+    return attach_ctx(state, ctx, res)
+}
+
+fn attach_begin(state: u64, res: u64) -> u64 {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_RESOURCE_ATTACH_BACKING, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    return cmd
+}
+
+fn attach_run(cmd: u64, n: u64, addr: u64, bytes: u64) {
+    let at: u64 = vgpu3dcmd.BODY + ATTACH_HEAD_BYTES + n * ENTRY_BYTES
+    vgpu.put64(cmd, at, addr)
+    regio.write32_at(cmd, at + 8, bytes)
+    regio.write32_at(cmd, at + 12, 0)
+}
+
+fn attach_end(state: u64, cmd: u64, n: u64) -> bool {
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 4, n)
+    return vgpu.command(state, vgpu3dcmd.BODY + ATTACH_HEAD_BYTES + n * ENTRY_BYTES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn unref(state: u64, res: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_RESOURCE_UNREF, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    return vgpu.command(state, SMALL_BYTES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn transfer(state: u64, ctx: u64, typ: u64, res: u64, w: u64, h: u64) -> bool {
+    return transfer_box(state, ctx, typ, res, w, 0, 0, w, h)
+}
+
+fn transfer_box(state: u64, ctx: u64, typ: u64, res: u64, stride_px: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, typ, ctx, 0)
+    regio.zero(cmd + vgpu3dcmd.BODY, CREATE_ZERO_BYTES)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, x)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 4, y)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 12, w)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 16, h)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 20, 1)
+    regio.write64_at(cmd, vgpu3dcmd.BODY + OFFSET_AT, (y * stride_px + x) * PIXEL_BYTES)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 32, res)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 40, stride_px * PIXEL_BYTES)
+    return vgpu.command(state, CREATE_BYTES, vgpu3dcmd.RESP_OK_NODATA)
+}

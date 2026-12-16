@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Battery time line for the tooltip of the bar and the control centre: "3 h 20 min remaining" on battery, "full in 1 h 5 min"
+// while charging. The minutes come from the kernel (PG_BATMINUTES, computed from the ACPI _BST rate and remaining capacity);
+// 0 means the firmware gave no usable rate, and then the line says so instead of inventing a time.
+profile app
+
+import msg
+import shell.hwcaps
+import ulib
+
+export { append }
+
+const STATE_CHARGING_BIT: u64 = 2
+const MINUTES_PER_HOUR: u64 = 60
+const MAX_DIGITS: u64 = 5
+
+static mut k_left: [u8; 18] = "battery.time.left\0"
+static mut k_full: [u8; 18] = "battery.time.full\0"
+static mut k_calc: [u8; 18] = "battery.time.calc\0"
+static mut k_hour: [u8; 20] = "battery.time.hour_u\0"
+static mut k_min: [u8; 19] = "battery.time.min_u\0"
+static mut span: [u8; 48] = [0 as u8; 48]
+
+fn power(field: u64) -> u64 {
+    return ulib.sys(hwcaps.SYS_PWRGET, field, 0, 0)
+}
+
+fn put(out: u64, cap: u64, at: u64, c: u8) -> u64 {
+    if at + 1 >= cap {
+        return at
+    }
+    *((out + at) as *mut u8) = c
+    return at + 1
+}
+
+fn put_text(out: u64, cap: u64, at: u64, s: u64) -> u64 {
+    var a: u64 = at
+    var i: u64 = 0
+    while *((s + i) as *mut u8) != 0 as u8 {
+        a = put(out, cap, a, *((s + i) as *mut u8))
+        i = i + 1
+    }
+    return a
+}
+
+fn put_number(out: u64, cap: u64, at: u64, v: u64) -> u64 {
+    var digits: [u8; 6] = [0 as u8; 6]
+    var n: u64 = 0
+    var rest: u64 = v
+    while rest > 0 && n < MAX_DIGITS {
+        digits[n as usize] = (48 + rest % 10) as u8
+        rest = rest / 10
+        n = n + 1
+    }
+    if n == 0 {
+        return put(out, cap, at, 48 as u8)
+    }
+    var a: u64 = at
+    while n > 0 {
+        n = n - 1
+        a = put(out, cap, a, digits[n as usize])
+    }
+    return a
+}
+
+// "<h> h <m> min" into `span`; hours are left out below one hour.
+fn fill_span(minutes: u64) {
+    let cap: u64 = 48
+    let z: u64 = (&span[0 as usize]) as u64
+    var a: u64 = 0
+    if minutes >= MINUTES_PER_HOUR {
+        a = put_number(z, cap, a, minutes / MINUTES_PER_HOUR)
+        a = put(z, cap, a, 32 as u8)
+        a = put_text(z, cap, a, msg.get((&k_hour[0 as usize]) as u64))
+        a = put(z, cap, a, 32 as u8)
+    }
+    a = put_number(z, cap, a, minutes % MINUTES_PER_HOUR)
+    a = put(z, cap, a, 32 as u8)
+    a = put_text(z, cap, a, msg.get((&k_min[0 as usize]) as u64))
+    *((z + a) as *mut u8) = 0 as u8
+}
+
+// Copy `fmt` and replace the first "%t" by the span text.
+fn put_format(out: u64, cap: u64, at: u64, fmt: u64) -> u64 {
+    var a: u64 = at
+    var i: u64 = 0
+    while *((fmt + i) as *mut u8) != 0 as u8 {
+        if *((fmt + i) as *mut u8) == 37 as u8 && *((fmt + i + 1) as *mut u8) == 116 as u8 {
+            a = put_text(out, cap, a, (&span[0 as usize]) as u64)
+            i = i + 2
+        } else {
+            a = put(out, cap, a, *((fmt + i) as *mut u8))
+            i = i + 1
+        }
+    }
+    return a
+}
+
+// Append ", <time line>" to the text in `out` (NUL-terminated, `at` = its length); returns the new length. Nothing is added
+// without a battery or when the machine sits on mains with a full battery.
+fn append(out: u64, cap: u64, at: u64) -> u64 {
+    if power(hwcaps.PG_BATPRESENT) == 0 {
+        return at
+    }
+    let charging: bool = (power(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0
+    if !charging && power(hwcaps.PG_AC) != 0 {
+        return at
+    }
+    let minutes: u64 = power(hwcaps.PG_BATMINUTES)
+    var a: u64 = put(out, cap, at, 44 as u8)
+    a = put(out, cap, a, 32 as u8)
+    if minutes == 0 {
+        a = put_text(out, cap, a, msg.get((&k_calc[0 as usize]) as u64))
+    } else {
+        fill_span(minutes)
+        var key: u64 = (&k_left[0 as usize]) as u64
+        if charging {
+            key = (&k_full[0 as usize]) as u64
+        }
+        a = put_format(out, cap, a, msg.get(key))
+    }
+    *((out + a) as *mut u8) = 0 as u8
+    return a
+}

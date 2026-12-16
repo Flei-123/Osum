@@ -14,7 +14,7 @@
 # Fix: the spin is bounded to HOT_US = 1500 us after the last frame/kick.
 #
 # This run: the eh6 machine with an e1000 on a `-netdev socket,udp=` link that carries
-# broadcast frames (tools/netdidle/flood.py, 40 per second) and two `ps` 30 s apart:
+# broadcast frames (tools/netdidle/flood.py, 40 per second) and `ps` listings 45 s apart:
 #   1. netd (pid = index from `nic: netd=N` + 1) uses < 15 % of the core;
 #   2. the widget's method (everything but the idle task) < 15 %;
 #   3. COUNTER-PROOF, kernel word `netdhot` (the old rule): netd is high again.
@@ -26,6 +26,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 export DESIGNBUILD="$TMPD/build"
+: > "$TMPD/flag"
 FPS=${FPS:-40}
 CTL_FPS=${CTL_FPS:-150}
 
@@ -36,8 +37,11 @@ run() { # run <name> <frames per second> <extra kernel words>
     local fp=$!
     EH_NETDEV="-netdev socket,id=n0,udp=127.0.0.1:$hp,localaddr=127.0.0.1:$qp -device e1000,netdev=n0,mac=52:54:00:aa:bb:cc" \
     bash tools/design/eh6.sh "$TMPD/$name" res=1280x800 accel=kvm netz=ja \
+        moreprogs=term "xfile=/etc/termdump=$TMPD/flag" \
         drehbuch=tools/netdidle/script.txt extra="$*" > "$TMPD/$name.log" 2>&1
     kill $fp 2>/dev/null
+    # The ring 3 terminal dumps `term: row` lines only with /etc/termdump; check.py reads the legacy `wm: termzeile` form.
+    python3 tools/lib/termlegacy.py "$TMPD/$name/serial.txt"
     grep -a "FEHLGESCHLAGEN\|NICHT DA" "$TMPD/$name.log" | head -3
 }
 

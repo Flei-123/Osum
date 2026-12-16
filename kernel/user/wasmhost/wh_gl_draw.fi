@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Rasterization operations for the firn_gl_* GPU bridge: clear, fUi instanced quads,
+// FBO blitting, and readback.
+
+import std.rt
+import wh_gl
+
+export {
+    gl_clear, gl_draw_arrays, gl_draw_arrays_instanced,
+    gl_blit_framebuffer, gl_copy_tex_sub_image_2d, gl_read_pixels,
+}
+
+fn gl_clear(g: *mut wh_gl.GlState, mask: u32) {
+    if (mask & wh_gl.GL_COLOR_BUFFER_BIT) == 0 as u32 {
+        return
+    }
+    var px: u64 = 0
+    var tw: usize = 0
+    var th: usize = 0
+    if !wh_gl.active_target(g, &px, &tw, &th) {
+        return
+    }
+    var x0: usize = 0
+    var y0: usize = 0
+    var x1: usize = tw
+    var y1: usize = th
+    if (*g).sc_on {
+        if (*g).sc_x > 0 as i32 { x0 = (*g).sc_x as usize }
+        if (*g).sc_y > 0 as i32 { y0 = (*g).sc_y as usize }
+        let sx1: i32 = (*g).sc_x + (*g).sc_w
+        let sy1: i32 = (*g).sc_y + (*g).sc_h
+        if sx1 < (x1 as i32) { x1 = if sx1 > 0 as i32 { sx1 as usize } else { 0 } }
+        if sy1 < (y1 as i32) { y1 = if sy1 > 0 as i32 { sy1 as usize } else { 0 } }
+    }
+    let val: u32 = ((*g).clr_r as u32) | (((*g).clr_g as u32) << 8) | (((*g).clr_b as u32) << 16) | (((*g).clr_a as u32) << 24)
+    var y: usize = y0
+    while y < y1 {
+        let row: u64 = px + (y * tw * 4) as u64
+        var x: usize = x0
+        while x < x1 {
+            *((row + (x * 4) as u64) as *mut u32) = val
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn blend_pixel(dst: u64, sr: u32, sg: u32, sb: u32, sa: u32) {
+    if sa == 0 as u32 { return }
+    if sa >= 255 as u32 {
+        *(dst as *mut u8) = sr as u8
+        *((dst + 1) as *mut u8) = sg as u8
+        *((dst + 2) as *mut u8) = sb as u8
+        *((dst + 3) as *mut u8) = 255 as u8
+        return
+    }
+    let inv: u32 = 255 as u32 - sa
+    let dr: u32 = (*(dst as *mut u8)) as u32
+    let dg: u32 = (*((dst + 1) as *mut u8)) as u32
+    let db: u32 = (*((dst + 2) as *mut u8)) as u32
+    *(dst as *mut u8) = ((sr * sa + dr * inv + 127 as u32) / 255 as u32) as u8
+    *((dst + 1) as *mut u8) = ((sg * sa + dg * inv + 127 as u32) / 255 as u32) as u8
+    *((dst + 2) as *mut u8) = ((sb * sa + db * inv + 127 as u32) / 255 as u32) as u8
+    *((dst + 3) as *mut u8) = 255 as u8
+}
+
+fn load_f32(p: u64) -> f64 {
+    return (*(p as *mut f32)) as f64
+}
+
+fn gl_draw_arrays(g: *mut wh_gl.GlState, _mode: u32, _first: i32, _count: i32) {
+    (*g).draw_calls = (*g).draw_calls + 1
+}
+
+// Rasterizes fUi's 128-byte instanced quads (lib/fui/gpu_vs.glsl) onto the active framebuffer.
+fn gl_draw_arrays_instanced(g: *mut wh_gl.GlState, _mode: u32, _first: i32, _count: i32, inst_n: i32) {
+    (*g).draw_calls = (*g).draw_calls + 1
+    if inst_n <= 0 as i32 {
+        return
+    }
+    var px: u64 = 0
+    var tw: usize = 0
+    var th: usize = 0
+    if !wh_gl.active_target(g, &px, &tw, &th) {
+        return
+    }
+    let bi: usize = (*g).inst_vbo as usize
+    if bi == 0 || bi >= wh_gl.MAX_BUF || !(*g).bufs[bi].used || (*g).bufs[bi].ptr == 0 {
+        return
+    }
+    let base: u64 = (*g).bufs[bi].ptr
+    let max_i: usize = (*g).bufs[bi].len / 128
+    var n: usize = inst_n as usize
+    if n > max_i { n = max_i }
+    var idx: usize = 0
+    while idx < n {
+        let q: u64 = base + (idx * 128) as u64
+        let x0f: f64 = load_f32(q + 0)
+        let y0f: f64 = load_f32(q + 4)
+        let x1f: f64 = load_f32(q + 8)
+        let y1f: f64 = load_f32(q + 12)
+        let r: u32 = wh_gl.clamp_u8(load_f32(q + 16)) as u32
+        let gr: u32 = wh_gl.clamp_u8(load_f32(q + 20)) as u32
+        let b: u32 = wh_gl.clamp_u8(load_f32(q + 24)) as u32
+        let a: u32 = wh_gl.clamp_u8(load_f32(q + 28)) as u32
+        let cx0: f64 = load_f32(q + 96)
+        let cy0: f64 = load_f32(q + 100)
+        let cx1: f64 = load_f32(q + 104)
+        let cy1: f64 = load_f32(q + 108)
+        let kind: i32 = (load_f32(q + 112) + 0.5) as i32
+        var ix0: i32 = x0f as i32
+        var iy0: i32 = y0f as i32
+        var ix1: i32 = x1f as i32
+        var iy1: i32 = y1f as i32
+        if cx1 > cx0 && cy1 > cy0 {
+            if (cx0 as i32) > ix0 { ix0 = cx0 as i32 }
+            if (cy0 as i32) > iy0 { iy0 = cy0 as i32 }
+            if (cx1 as i32) < ix1 { ix1 = cx1 as i32 }
+            if (cy1 as i32) < iy1 { iy1 = cy1 as i32 }
+        }
+        if ix0 < 0 as i32 { ix0 = 0 as i32 }
+        if iy0 < 0 as i32 { iy0 = 0 as i32 }
+        if ix1 > (tw as i32) { ix1 = tw as i32 }
+        if iy1 > (th as i32) { iy1 = th as i32 }
+        if kind == 1 as i32 {
+            // K_MASK: sample R8 glyph atlas.
+            let ati: usize = (*g).bound_tex[((*g).atlas_unit & 7 as u32) as usize] as usize
+            if ati > 0 && ati < wh_gl.MAX_TEX && (*g).texs[ati].used && (*g).texs[ati].px != 0 {
+                let aw: usize = (*g).texs[ati].w
+                let ah: usize = (*g).texs[ati].h
+                let u0: f64 = load_f32(q + 80) * (aw as f64)
+                let v0: f64 = load_f32(q + 84) * (ah as f64)
+                var py: i32 = iy0
+                while py < iy1 {
+                    let ay: i32 = (v0 + ((py as f64) - y0f)) as i32
+                    if ay >= 0 as i32 && (ay as usize) < ah {
+                        var px_i: i32 = ix0
+                        while px_i < ix1 {
+                            let ax: i32 = (u0 + ((px_i as f64) - x0f)) as i32
+                            if ax >= 0 as i32 && (ax as usize) < aw {
+                                let cov: u32 = (*(((*g).texs[ati].px + ((ay as usize) * aw + (ax as usize)) as u64) as *mut u8)) as u32
+                                let ea: u32 = (a * cov + 127 as u32) / 255 as u32
+                                blend_pixel(px + (((py as usize) * tw + (px_i as usize)) * 4) as u64, r, gr, b, ea)
+                            }
+                            px_i = px_i + 1 as i32
+                        }
+                    }
+                    py = py + 1 as i32
+                }
+            }
+        } else {
+            // K_RECT / K_RRECT / solid fill fallback.
+            var py: i32 = iy0
+            while py < iy1 {
+                let row: u64 = px + ((py as usize) * tw * 4) as u64
+                var px_i: i32 = ix0
+                while px_i < ix1 {
+                    blend_pixel(row + ((px_i as usize) * 4) as u64, r, gr, b, a)
+                    px_i = px_i + 1 as i32
+                }
+                py = py + 1 as i32
+            }
+        }
+        idx = idx + 1
+    }
+}
+
+fn gl_blit_framebuffer(g: *mut wh_gl.GlState, sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32, dy0: i32, _dx1: i32, _dy1: i32, _m: u32, _fl: u32) {
+    // Copy active FBO color texture into default framebuffer (with Y-flip if needed).
+    if (*g).fb_px == 0 || (*g).cur_fbo == 0 as u32 {
+        return
+    }
+    let fi: usize = (*g).cur_fbo as usize
+    if fi >= wh_gl.MAX_FBO || !(*g).fbos[fi].used { return }
+    let ti: usize = (*g).fbos[fi].color_tex as usize
+    if ti == 0 || ti >= wh_gl.MAX_TEX || !(*g).texs[ti].used || (*g).texs[ti].px == 0 { return }
+    let sw: usize = (*g).texs[ti].w
+    let sh: usize = (*g).texs[ti].h
+    let dw: usize = (*g).w
+    let dh: usize = (*g).h
+    var cw: i32 = sx1 - sx0
+    var ch: i32 = sy1 - sy0
+    if cw <= 0 as i32 || ch <= 0 as i32 { return }
+    var y: i32 = 0 as i32
+    while y < ch {
+        let sy: i32 = sy0 + y
+        let dy: i32 = dy0 + y
+        if sy >= 0 as i32 && (sy as usize) < sh && dy >= 0 as i32 && (dy as usize) < dh {
+            var x: i32 = 0 as i32
+            while x < cw {
+                let sx: i32 = sx0 + x
+                let dx: i32 = dx0 + x
+                if sx >= 0 as i32 && (sx as usize) < sw && dx >= 0 as i32 && (dx as usize) < dw {
+                    let s: u64 = (*g).texs[ti].px + (((sy as usize) * sw + (sx as usize)) * 4) as u64
+                    let d: u64 = (*g).fb_px + (((dy as usize) * dw + (dx as usize)) * 4) as u64
+                    *(d as *mut u32) = *(s as *mut u32)
+                }
+                x = x + 1 as i32
+            }
+        }
+        y = y + 1 as i32
+    }
+}
+
+fn gl_copy_tex_sub_image_2d(_g: *mut wh_gl.GlState, _t: u32, _l: i32, _xo: i32, _yo: i32, _x: i32, _y: i32, _w: i32, _h: i32) {}
+
+fn gl_read_pixels(g: *mut wh_gl.GlState, x: i32, y: i32, w: i32, h: i32, dst: u64) {
+    var px: u64 = 0
+    var tw: usize = 0
+    var th: usize = 0
+    if !wh_gl.active_target(g, &px, &tw, &th) || dst == 0 || w <= 0 as i32 || h <= 0 as i32 {
+        return
+    }
+    var row: i32 = 0 as i32
+    while row < h {
+        let sy: i32 = y + row
+        if sy >= 0 as i32 && (sy as usize) < th && x >= 0 as i32 && (x + w) as usize <= tw {
+            rt.mem_copy(dst + ((row as usize) * (w as usize) * 4) as u64,
+                px + (((sy as usize) * tw + (x as usize)) * 4) as u64, (w as usize) * 4)
+        }
+        row = row + 1 as i32
+    }
+}
+

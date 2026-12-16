@@ -58,9 +58,9 @@ else
 fi
 hat "$TMPD/karte.txt" "0 collisions" "keine zwei Bereiche ueberschneiden sich"
 
-v=$(grep -aE "^const CODEC_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+v=$(grep -aE "^const CODEC_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
-m=$(grep -aE "^const CODEC_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+m=$(grep -aE "^const CODEC_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
 if [ "$((v))" -eq $((0x118000)) ] && [ "$((v + m))" -le $((0x120000)) ]; then
     ok "CODEC_OFF = $v, CODEC_MAX = $m -- genau der zugeteilte Bereich 0x118000..0x120000"
@@ -71,7 +71,7 @@ fi
 mkdir -p "$TMPD/kollision"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kollision/" \; )
 sed -i 's/^const CODEC_OFF: u64 = 0x118000$/const CODEC_OFF: u64 = 0x108000/' \
-    "$TMPD/kollision/lib/kstate.fi"
+    "$TMPD/kollision/lib/"kstate/*.fi
 if python3 tools/kernel/memmap.py "$TMPD/kollision" > "$TMPD/karte2.txt" 2>&1; then
     bad "NEGATIVE: CODEC_OFF at 0x108000 (= WMP_OFF) and the checker stays silent"
 else
@@ -139,7 +139,7 @@ else
     bad "firnc1 does not build this round"
 fi
 
-for f in kernel/user/codec/h264.fi kernel/user/codec/h264tab.fi; do
+for f in kernel/user/codec/h264.fi kernel/user/codec/h264/*.fi kernel/user/codec/h264tab.fi; do
     sed 's://.*::' "$f" > "$TMPD/ohnekomm.fi"
     if grep -qaE '\b(f32|f64)\b|allow_fp|std\.math' "$TMPD/ohnekomm.fi"; then
         bad "$f contains floating point -- bit equality is not possible"

@@ -21,6 +21,15 @@ mut 's/    wn_txb = wn_txb - n$/    wn_txb = wn_txb/' "untake keeps the octet co
 echo "RESULT pass=$pass fail=$fail"; exit 1; fi
 python3 -I tools/wlan/nic.py "$D/nic" > "$D/out"; grep -v '^  OK' "$D/out"
 pass=$((pass+$(grep -c '^  OK' "$D/out"))); fail=$((fail+$(grep -c '^  FAIL' "$D/out")))
+EXPECT_RECLAIM="R first_frame=4
+R queued=15
+R blocked=1
+R scanned=1
+R reclaimed=1
+R inflight=0"
+if FIRNLIB="$D/lib" $FIRNC tools/wlan/reclaim.fi -o "$D/reclaim" 2> "$D/err"; then
+    [ "$("$D/reclaim")" = "$EXPECT_RECLAIM" ] && ok "TX response behind a full notification queue is reclaimed ahead (scanned=1, in flight 0)" || bad "reclaim oracle output differs"
+else bad "tools/wlan/reclaim.fi builds"; head -20 "$D/err"; fi
 mut() { # sed-expr description file-under-staged-lib
     stage "$D/m"
     sed -i "$1" "$D/m/$3"
@@ -42,5 +51,13 @@ mut 's/if rx_queued() != 0 { wn_rx_tail = wn_rx_tail + 1 }/if rx_queued() != 0 {
 mut 's/wn_rx_drop = wn_rx_drop + 1/wn_rx_drop = wn_rx_drop/' "drops not counted" knet/wlan_net.fi
 mut 's/wn_rx_tail = wn_rx_head$/wn_rx_tail = wn_rx_tail/' "link down keeps stale frames" knet/wlan_net.fi
 mut 's/^    if wn_head - wn_tail >= TX_SLOTS {$/    if wn_head - wn_tail >= 99 {/' "untake refills a full ring" knet/wlan_net.fi
+rmut() { # sed-expr description (file lib/wlan/iwl_cmdq.fi)
+    stage "$D/m"
+    sed -i "$1" "$D/m/wlan/iwl_cmdq.fi"
+    if cmp -s "$D/lib/wlan/iwl_cmdq.fi" "$D/m/wlan/iwl_cmdq.fi"; then bad "mutant did not change source: $2"; return; fi
+    if FIRNLIB="$D/m" $FIRNC tools/wlan/reclaim.fi -o "$D/rm" 2> /dev/null && [ "$("$D/rm" 2> /dev/null)" != "$EXPECT_RECLAIM" ]; then ok "mutant caught: $2"; else bad "mutant NOT caught: $2"; fi
+}
+rmut 's/^        if is_data_tx_resp(pkt) {$/        if false {/' "reclaim scan finds no TX response"
+rmut '/^            note_stall(c)$/d' "no scan when the notification queue pauses the drain"
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

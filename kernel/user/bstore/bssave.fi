@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bssave.fi -- `save`: write one snapshot.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import bsec
+import bstore.bsbase
+import bstore.bsindex
+import bstore.bswalk
+import bstore.bspour
+import bstore.bslock
+
+fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
+        tick: fn(u64) -> u64) -> u64 {
+    var e_src: [u8; 31] = "backup: cannot read source \0\0\0\0"
+    var e_store: [u8; 33] = "backup: cannot open the store \0\0\0"
+    var e_full: [u8; 47] = "backup: too many chunks -- raise MAX_CHUNKS\0\0\0\0"
+    var e_snap: [u8; 35] = "backup: cannot write snapshot \0\0\0\0\0"
+    var e_part: [u8; 48] = "backup: the snapshot could not be completed -- \0"
+    var hdr: [u8; 13] = "backup2 4096\0"
+    var c_plain: [u8; 14] = "cipher plain\n\0"
+    var c_enc: [u8; 28] = "cipher chacha20-hmacsha256\n\0"
+    var l_files: [u8; 9] = "files: \0\0"
+    var l_dirs: [u8; 8] = "dirs: \0\0"
+    var l_ch: [u8; 10] = "chunks: \0\0"
+    var l_new: [u8; 13] = "new chunks: \0"
+    var l_rd: [u8; 13] = "read bytes: \0"
+    var l_wr: [u8; 16] = "written bytes: \0"
+    var l_uni: [u8; 16] = "store chunks: \0\0"
+    var l_orph: [u8; 17] = "orphan entries: \0"
+    var l_ob: [u8; 15] = "orphan bytes: \0"
+    var l_ms: [u8; 5] = "ms: \0"
+    var l_sec: [u8; 15] = "secret files: \0"
+    var l_lft: [u8; 18] = "secret left out: \0"
+    var l_nev: [u8; 12] = "never out: \0"
+    var e_hdr: [u8; 41] = "backup: cannot write the store header\0\0\0\0"
+
+    bsbase.n_files = 0
+    bsbase.n_dirs = 0
+    bsbase.n_chunks = 0
+    bsbase.n_new = 0
+    bsbase.b_read = 0
+    bsbase.b_written = 0
+    bsbase.n_orphan = 0
+    bsbase.b_orphan = 0
+    bsbase.n_never = 0
+    bsbase.n_left = 0
+    bsbase.n_sec = 0
+    // The timer of this kernel runs at 100 Hz (`idt.pit_init(100)`), so a
+    // tick is ten milliseconds. That is the WHOLE resolution available
+    // here, and a run of a few hundred milliseconds is therefore measured
+    // to about three per cent. Reporting microseconds would be a lie.
+    let t0: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+
+    if !ulib.is_dir(src) {
+        ulib.esay_line((&e_src[0]) as u64, src)
+        return 1
+    }
+    if !bslock.guard(store) {
+        return 1
+    }
+    // The store must exist as a directory; making it is `mkdir`'s job and
+    // not a backup program's guess.
+    if !ulib.is_dir(store) {
+        io.make_dir(store)
+    }
+    if !bsindex.ix_load(store) {
+        ulib.esay_line((&e_full[0]) as u64, 0)
+        return 1
+    }
+    let pack: u64 = bsbase.open_pack_append(store)
+    if errno.failed(pack) {
+        ulib.esay_line((&e_store[0]) as u64, store)
+        return 1
+    }
+    // WRITTEN UNDER A TEMPORARY NAME. `S-<name>` only ever appears when
+    // the snapshot is finished; until then this is a `T-`, which no
+    // reader looks at. See the head of this file for why.
+    bsbase.cancelled = false
+    let snap: u64 = io.create(bspour.temp_name(store, name))
+    if errno.failed(snap) {
+        io.close(pack)
+        ulib.esay_line((&e_snap[0]) as u64, name)
+        return 1
+    }
+    io.write_all(snap, (&hdr[0]) as u64, 12)
+    bspour.write_stamp(snap)
+    // WHAT THE OCTETS ARE UNDER, in the snapshot itself. A reader must not
+    // have to guess, and a person with `cat` should be able to see it.
+    if bsbase.set_plain == bsec.SET_NONE {
+        io.write_all(snap, (&c_plain[0]) as u64, 13)
+    } else {
+        io.write_all(snap, (&c_enc[0]) as u64, 27)
+    }
+
+    var rc: u64 = bswalk.walk(src, 0, store, pack, snap, tick)
+    // THE ONE EXCEPTION, and it runs into the SAME pack and the SAME
+    // snapshot: an orphan is not a second backup, it is part of this one,
+    // so it dedupes against everything already written and `restore`,
+    // `get` and `verify` need to know nothing about it.
+    if rc == 0 && orphans != 0 {
+        let before: u64 = bsbase.b_written
+        rc = bswalk.save_orphans(tree, orphans, store, pack, snap, tick)
+        bsbase.b_orphan = bsbase.b_written - before
+    }
+    // THE END LINE. A snapshot without it is incomplete, and every
+    // reader here refuses one. This is what makes "the stick filled up
+    // half way" a visible failure instead of a backup that lies.
+    if rc == 0 {
+        bspour.write_end(snap, bsbase.n_files, bsbase.b_read)
+    }
+    io.close(pack)
+    io.close(snap)
+    if rc != 0 {
+        // No `S-` was ever created, so there is nothing that looks whole.
+        // The `T-` goes too, and the octets already in PACK stay -- they
+        // are wasted space and they are also a head start for the next
+        // run, because the index will find them again by their hashes.
+        io.unlink(bspour.temp_name(store, name))
+        ulib.esay_line((&e_part[0]) as u64, name)
+        return rc
+    }
+    if !bsindex.ix_flush(store) {
+        ulib.esay_line((&e_store[0]) as u64, store)
+        return 1
+    }
+    // The header goes down BEFORE the snapshot is published, so a store
+    // can never hold an `S-` whose salt is not written yet.
+    if bsbase.hdr_dirty {
+        if !bslock.hdr_save(store) {
+            ulib.esay_line((&e_hdr[0]) as u64, 0)
+            return 1
+        }
+        bsbase.hdr_dirty = false
+    }
+    // LAST OF ALL: the snapshot gets its real name.
+    if !bspour.publish(store, name) {
+        ulib.esay_line((&e_snap[0]) as u64, name)
+        return 1
+    }
+    bsbase.say_kv((&l_files[0]) as u64, bsbase.n_files)
+    bsbase.say_kv((&l_dirs[0]) as u64, bsbase.n_dirs)
+    bsbase.say_kv((&l_ch[0]) as u64, bsbase.n_chunks)
+    bsbase.say_kv((&l_new[0]) as u64, bsbase.n_new)
+    bsbase.say_kv((&l_rd[0]) as u64, bsbase.b_read)
+    bsbase.say_kv((&l_wr[0]) as u64, bsbase.b_written)
+    bsbase.say_kv((&l_uni[0]) as u64, bsbase.ix_n)
+    // Always printed, so that "no orphans" is a MEASURED zero rather
+    // than a missing line the reader has to interpret.
+    bsbase.say_kv((&l_orph[0]) as u64, bsbase.n_orphan)
+    bsbase.say_kv((&l_ob[0]) as u64, bsbase.b_orphan)
+    // ALWAYS PRINTED, all three, so that "no secrets travelled" is a
+    // measured zero and not a missing line somebody has to interpret.
+    bsbase.say_kv((&l_sec[0]) as u64, bsbase.n_sec)
+    bsbase.say_kv((&l_lft[0]) as u64, bsbase.n_left)
+    bsbase.say_kv((&l_nev[0]) as u64, bsbase.n_never)
+    let t1: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    bsbase.say_kv((&l_ms[0]) as u64, (t1 - t0) * 10)
+    return 0
+}
+
+// `full` = src + relp. Kept in one place so that nobody builds it twice
+// in two slightly different ways.
+
+// ------------------------------------------------------------------ list

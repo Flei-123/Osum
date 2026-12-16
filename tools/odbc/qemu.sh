@@ -16,7 +16,7 @@ case $cmd in
   start)
     img=${1:?image}; d=${2:?dir}; smp=${3:-2}; mem=${4:-1536}
     mkdir -p "$d"; rm -f "$d/odb.sock" "$d/qemu.pid"
-    # QEMU_DRIVE: ide (default; SeaBIOS reads the Limine files by port I/O: ~15 s for a 70 MB root.img) | ahci (DMA like real
+    # QEMU_DRIVE: ide (default; SeaBIOS reads the loader files by port I/O: ~15 s for a 70 MB root.img) | ahci (DMA like real
     # SATA, the loader needs ~1 s) | virtio. tools/bench/measure.sh uses ahci.
     case ${QEMU_DRIVE:-ide} in
         ahci) drv=(-device ich9-ahci,id=ahci0 -drive if=none,id=hd0,file="$img",format=raw -device ide-hd,drive=hd0,bus=ahci0.0) ;;

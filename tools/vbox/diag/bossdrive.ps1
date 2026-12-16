@@ -1,6 +1,6 @@
 param([string]$Phase = 'a', [string]$Tag = 'r1586')
 # Drive the BOSS VM OrientOS (boss said yes, 23.10.2026). Phase a: boot, login, hint 1280x800, start menu -> Taskmgr -> Allow, CPU samples.
-# Phase b: from poweroff, boot and shot the limine menu, optional safe-mode entry. Log C:\Users\justi\vbl\boss-<Tag>-<Phase>.log
+# Phase b: from poweroff, boot and shot the boot menu, optional safe-mode entry. Log C:\Users\justi\vbl\boss-<Tag>-<Phase>.log
 $ErrorActionPreference = 'Continue'
 $R = 'C:\Users\justi\vbl'; $VB = 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'; $N = 'OrientOS'
 $L = "$R\boss-$Tag-$Phase.log"
@@ -58,7 +58,7 @@ if ($Phase -eq 'a') {
 if ($Phase -eq 'b') {
   PowerOff
   Vb @('startvm', $N, '--type', 'gui') | Select -Last 1 | % { Log $_ }
-  foreach ($s in 3, 6, 9) { Start-Sleep -Seconds 3; Shot "limine$s" }
+  foreach ($s in 3, 6, 9) { Start-Sleep -Seconds 3; Shot "bootmenu$s" }
 }
 if ($Phase -eq 'c') {
   PowerOff

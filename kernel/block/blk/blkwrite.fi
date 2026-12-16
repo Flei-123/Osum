@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blkguard
+import block.blkstat
+import crypto.cryptstate
+import lib.kstate.ksfs
+import lib.kstate
+import block.ramsrc
+import block.wlock
+import lib.modes.words_blk
+import block.blk.blkata
+import block.blk.blkcache
+import block.blk.blkdma
+import block.blk.blkflush
+import block.blk.blkread
+import block.blk.blkshare
+import block.blk.blkstream
+import block.blk.blkwbio
+
+const RAW_RUN_MAX: u64 = 128
+
+fn write_run_on(state: u64, dev: u64, lba: u64, src: u64, n: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = write_run_on_held(state, dev, lba, src, n)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn write_run_on_held(state: u64, dev: u64, lba: u64, src: u64, n: u64) -> bool {
+    // Every write-behind device has a batched run writer (wb_dev_run). run_dev() leaves NVMe out, which sent
+    // raw device writes sector by sector with a FLUSH each: the NVMe install copy never finished.
+    if !blkwbio.wb_dev(dev, state) {
+        var k: u64 = 0
+        while k < n {
+            if !blkread.write_on_held(state, dev, lba + k, src + k * blkshare.BLOCK_SIZE) {
+                return false
+            }
+            k = k + 1
+        }
+        return true
+    }
+    blkflush.lazy_touch_abs(state, dev, lba, n)
+    if !wlock.allowed(dev) || lba + n > blkdma.blocks_on(state, dev) {
+        return false
+    }
+    blkflush.wb_flush(state)
+    var done: u64 = 0
+    while done < n {
+        var c: u64 = n - done
+        if c > RAW_RUN_MAX {
+            c = RAW_RUN_MAX
+        }
+        blkshare.stat_writes = blkshare.stat_writes + c
+        if !blkwbio.wb_dev_run(state, dev, lba + done, src + done * blkshare.BLOCK_SIZE, c) {
+            var j: u64 = 0
+            while j < c {
+                blkcache.cache_drop(state, dev, lba + done + j)
+                j = j + 1
+            }
+            return false
+        }
+        blkstat.note_write(dev, c)
+        blkcache.cache_put_span(state, dev, lba + done, src + done * blkshare.BLOCK_SIZE, c)
+        done = done + c
+    }
+    return true
+}
+
+fn write_blocks_held(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    blkflush.lazy_touch(lba, n)
+    ramsrc.note_write(lba, n)
+    let dev: u64 = kstate.get(state, ksfs.DISK_DEV)
+    if lba + n > blkata.blocks(state) {
+        return false
+    }
+    let abs: u64 = lba + kstate.get(state, ksfs.DISK_FIRST)
+    var done: u64 = 0
+    while done < n {
+        var k: u64 = 0
+        if blkwbio.wb_dev(dev, state) && blkwbio.wb_active(state) {
+            blkdma.dma_up(state)
+            k = blkread.wb_free_span(state, dev, abs + done, n - done)
+        }
+        if k == 0 {
+            if !blkflush.write_raw_held(state, lba + done, src + done * blkshare.BLOCK_SIZE) {
+                return false
+            }
+            done = done + 1
+        } else {
+            blkflush.wb_put_span(state, dev, abs + done, src + done * blkshare.BLOCK_SIZE, k)
+            blkcache.cache_update_span(state, dev, abs + done, src + done * blkshare.BLOCK_SIZE, k)
+            blkstat.note_write(dev, k)
+            done = done + k
+        }
+    }
+    return true
+}
+
+fn write_blocks(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    if cryptstate.active(state) {
+        var i: u64 = 0
+        while i < n {
+            if !blkread.write_crypt(state, lba + i, src + i * blkshare.BLOCK_SIZE) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = write_blocks_held(state, lba, src, n)
+    blkguard.leave(state, g)
+    return ok
+}
+
+// r728: write n consecutive sectors (volume-relative lba). Plain ATA and AHCI
+// get multi-sector commands (the read-ahead cache is dropped for the range);
+// every other path (encryption, NVMe, USB, RAM) stays sector by
+// sector through `write`, so their behaviour does not change at all.
+fn write_run(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = write_run_held(state, lba, src, n)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn run_dev(state: u64, dv: u64) -> bool {
+    if dv == blkshare.DEV_ATA || dv == blkshare.DEV_ATA1 {
+        return true
+    }
+    return dv == blkshare.DEV_AHCI && !kstate.mode_on(state, words_blk.M_NOWBDEV)
+}
+
+fn write_run_held(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    blkdma.dma_up(state)
+    blkflush.lazy_touch(lba, n)
+    ramsrc.note_write(lba, n)
+    if n == 0 {
+        return true
+    }
+    let dv: u64 = kstate.get(state, ksfs.DISK_DEV)
+    if blkwbio.wb_dev(dv, state) && blkstream.cg(state, blkshare.W_DEPTH) == 0 {
+        blkflush.wb_flush(state)
+    }
+    if cryptstate.active(state) || !run_dev(state, dv) {
+        var k: u64 = 0
+        while k < n {
+            if !blkread.write(state, lba + k, src + k * blkshare.BLOCK_SIZE) {
+                return false
+            }
+            k = k + 1
+        }
+        return true
+    }
+    if lba + n > blkata.blocks(state) {
+        return false
+    }
+    let abs: u64 = lba + kstate.get(state, ksfs.DISK_FIRST)
+    var done: u64 = 0
+    while done < n {
+        var c: u64 = n - done
+        if c > 128 {
+            c = 128
+        }
+        let wrote: bool = blkwbio.wb_dev_run(state, dv, abs + done, src + done * blkshare.BLOCK_SIZE, c)
+        if wrote {
+            blkstat.note_write(dv, c)
+        }
+        if wrote {
+            blkcache.cache_put_span(state, dv, abs + done, src + done * blkshare.BLOCK_SIZE, c)
+        } else {
+            var j: u64 = 0
+            while j < c {
+                blkcache.cache_drop(state, dv, abs + done + j)
+                j = j + 1
+            }
+            return false
+        }
+        done = done + c
+    }
+    return true
+}

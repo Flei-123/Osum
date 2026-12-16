@@ -99,8 +99,8 @@ W=$(mktemp -d); trap 'rm -rf "$TMPD" "$W"' EXIT
 run_audit() {
     local V="$W/$1"
     printf "$2" > "$V.conf"
-    printf "$3" > "$V.book"
-    DESIGNBUILD="$V-build" AUDIT_MKFS_EXTRA="/etc/ /etc/welcome.conf=$V.conf" \
+    printf "%b\nmonitor quit\n" "$3" > "$V.book"
+    AUDIT_DISK_BLOCKS=${AUDIT_DISK_BLOCKS:-114688} DESIGNBUILD="$W/build" AUDIT_MKFS_EXTRA="/etc/ /etc/welcome.conf=$V.conf" \
         bash tools/design/audit.sh "$V" accel=kvm uitrace=yes halt=300 \
         progs="desktop taskbar settings launcher explorer edit sh echo ls cat theme welcome" drehbuch="$V.book" > "$V.log" 2>&1
 }
@@ -158,6 +158,54 @@ has "$S" "welcome: page 2 of 3" "click next: done page"
 has "$S" "settings: ready" "click on a done row opens Settings"
 c=$(grep -acE 'CRASH|EXCEPTION' "$S" 2>/dev/null; true)
 [ "$c" = 0 ] && ok "no crash after the clicks" || bad "crash lines after the clicks: $c"
-mkdir -p /tmp/welcome-last; cp "$W/walk/"0?-*.ppm /tmp/welcome-last/ 2>/dev/null
+# ---- part E: Finish and Close write show=nein; next boot skips welcome; K_SHOW opt-in keeps show=ja
+# E1: clicking Finish on page 2 writes show=nein and next boot with -a opens no window
+run_audit fin 'show=ja\np=2\n' 'warteauf "welcome: ready" || 240
+warte 2
+klickauf wlnth7x-1
+warteauf "welcome: show=nein" || 60
+warte 2
+'
+S="$W/fin/serial.txt"
+has "$S" "welcome: show=nein" "Finish writes show=nein"
+bash tools/mkfsfi/mkfs.sh cat "$W/fin/disk.img" /etc/welcome.conf > "$W/fin.persisted" 2>/dev/null
+has "$W/fin.persisted" "show=nein" "Finish persisted show=nein to /etc/welcome.conf on disk"
+PERSISTED=$(cat "$W/fin.persisted")
+run_audit fin2 "${PERSISTED}\n" 'warteauf "taskbar: ready" || 240
+warte 8
+'
+S2="$W/fin2/serial.txt"
+has "$S2" "taskbar: ready" "next boot reached desktop"
+hasnot "$S2" "welcome: ready" "next boot after Finish opens no welcome window"
+
+# E2: closing the window with X writes show=nein
+run_audit closex 'show=ja\n' 'warteauf "welcome: ready" || 240
+warte 2
+taste f12
+warte 3
+klickauf cap_close
+warteauf "welcome: show=nein" || 60
+warte 2
+'
+S="$W/closex/serial.txt"
+has "$S" "welcome: show=nein" "window close (X) writes show=nein"
+bash tools/mkfsfi/mkfs.sh cat "$W/closex/disk.img" /etc/welcome.conf > "$W/closex.persisted" 2>/dev/null
+has "$W/closex.persisted" "show=nein" "window close (X) persisted show=nein to /etc/welcome.conf on disk"
+
+# E3 (COUNTER-PROBE): explicitly checking "Show at startup" (K_SHOW) before Finish keeps show=ja
+run_audit keep 'show=ja\np=2\n' 'warteauf "welcome: ready" || 240
+warte 2
+klickauf wlnth3x0
+warteauf "welcome: show=ja" || 60
+warte 1
+klickauf wlnth7x-1
+warte 3
+'
+S="$W/keep/serial.txt"
+has "$S" "welcome: show=ja" "COUNTER-PROBE: checking K_SHOW enables startup launch"
+hasnot "$S" "welcome: show=nein" "COUNTER-PROBE: Finish does not overwrite explicit K_SHOW opt-in"
+bash tools/mkfsfi/mkfs.sh cat "$W/keep/disk.img" /etc/welcome.conf > "$W/keep.persisted" 2>/dev/null
+has "$W/keep.persisted" "show=ja" "COUNTER-PROBE: /etc/welcome.conf stays show=ja when K_SHOW was checked"
+
 echo "WELCOME: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

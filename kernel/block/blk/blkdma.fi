@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import drv.blk.ahci
+import arch.arch
+import diag.cmdopt
+import diag.devwait
+import bus.drvreg
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate
+import block.mscbind
+import drv.blk.nvme
+import bus.pci
+import block.ramsrc
+import serial
+import block.wlock
+import block.blk.blkata
+import block.blk.blkshare
+
+const ATA_IDENTIFY: u8 = 0xEC
+
+fn capacity(state: u64) -> u64 {
+    return identify(state, false)
+}
+
+fn blocks_on(state: u64, dev: u64) -> u64 {
+    if dev == blkshare.DEV_ATA1 {
+        return kstate.get(state, ksfs.DISK2_BLOCKS)
+    }
+    if dev == blkshare.DEV_ATA {
+        let n: u64 = kstate.get(state, ksfs.DISK1_BLOCKS)
+        if n != 0 {
+            return n
+        }
+    }
+    if blkata.is_usb(dev) {
+        return mscbind.blocks_at(state, blkata.usb_slot(dev))
+    }
+    if dev == blkshare.DEV_AHCI {
+        return ahci.blocks(state)
+    }
+    // Never fall through to DISK_BLOCKS for DEV_NVME when the controller is not
+    // ready; otherwise /proc/partitions reports the root ramdisk size as nvme0.
+    if dev == blkshare.DEV_NVME {
+        if !nvme.ready(state) {
+            return 0
+        }
+        if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_NVME {
+            return kstate.get(state, ksfs.DISK_BLOCKS)
+        }
+        let nb: u64 = nvme.blocks(state)
+        let sh: u64 = nvme.block_shift(state)
+        if nb != 0 && sh >= 9 {
+            return nb << (sh - 9)
+        }
+        return 0
+    }
+    if dev == blkshare.DEV_RAM && ramsrc.present(state) {
+        return ramsrc.blocks(state)
+    }
+    return kstate.get(state, ksfs.DISK_BLOCKS)
+}
+
+fn identify(state: u64, slave: bool) -> u64 {
+    if !blkata.present(state) {
+        return 0
+    }
+    var sel: u64 = 0xA0
+    if slave {
+        sel = 0xB0
+    }
+    serial.out8(blkshare.ATA_DRIVE, sel as u8)
+    serial.io_wait()
+    serial.io_wait()
+    serial.out8(blkshare.ATA_COUNT, 0 as u8)
+    serial.out8(blkshare.ATA_LBA0, 0 as u8)
+    serial.out8(blkshare.ATA_LBA1, 0 as u8)
+    serial.out8(blkshare.ATA_LBA2, 0 as u8)
+    serial.out8(blkshare.ATA_CMD, ATA_IDENTIFY)
+    serial.io_wait()
+    let st0: u64 = serial.in8(blkshare.ATA_CMD) as u64
+    if st0 == 0 || st0 == 0xFF {
+        serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+        return 0
+    }
+    if !blkata.ata_wait(true) {
+        blkata.ata_recover(false)
+        serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+        return 0
+    }
+    var lba28: u64 = 0
+    var lba48: u64 = 0
+    var kann48: bool = false
+    var i: u64 = 0
+    while i < 256 {
+        let w: u64 = blkata.in16(blkshare.ATA_DATA)
+        if i == 60 {
+            lba28 = lba28 | w
+        }
+        if i == 61 {
+            lba28 = lba28 | (w << 16)
+        }
+        if i == 83 {
+            if (w & 0x0400) != 0 {
+                kann48 = true
+            }
+        }
+        if i == 100 {
+            lba48 = lba48 | w
+        }
+        if i == 101 {
+            lba48 = lba48 | (w << 16)
+        }
+        if i == 102 {
+            lba48 = lba48 | (w << 32)
+        }
+        if i == 103 {
+            lba48 = lba48 | (w << 48)
+        }
+        i = i + 1
+    }
+    serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+    var n: u64 = lba28
+    if kann48 && lba48 > n {
+        n = lba48
+    }
+    if n > 268435456 {
+        n = 268435456
+    }
+    return n
+}
+
+fn probe_ata0(state: u64) -> u64 {
+    kstate.set(state, ksfs.DISK1_BLOCKS, 0)
+    if !blkata.present(state) {
+        return 0
+    }
+    let n: u64 = identify(state, false)
+    kstate.set(state, ksfs.DISK1_BLOCKS, n)
+    return n
+}
+
+fn dev_flushes() -> u64 {
+    return blkshare.v_dev_flushes
+}
+
+fn nocacheflush(state: u64) -> bool {
+    var w: [u8; 13] = "nocacheflush\0"
+    return cmdopt.has(state, (&w[0]) as u64)
+}
+
+fn dev_name(dev: u64) -> u64 {
+    return dev
+}
+
+// ================================== r742: ATA BUS-MASTER DMA (PIIX IDE)
+//
+// MEASURED (r728): PIO costs about 4.4 ms per sector under QEMU -- every
+// 16-bit port access is a VM exit, and the sector loop was the whole cost
+// (strace: the host disk was idle, 725k KVM_RUN returns). Bus-master DMA
+// moves a whole run with ONE command and a handful of port writes.
+//
+// What is used: the PCI IDE controller (class 01:01, programming interface
+// bit 7 = bus master), I/O BAR4 = bus master registers of the PRIMARY
+// channel (+0 command, +2 status, +4 PRD table address), and the legacy
+// ports 0x1F0 the PIO code already uses (interface bit 0 must be 0).
+// The PRD table is one frame; entries never cross a 64 KiB boundary. The
+// kernel maps the first GiB flat (virt == phys), so buffers below 1 GiB can
+// be handed to the controller as they are. Anything else, and any failed
+// transfer, falls back to PIO -- and a failed transfer switches DMA off
+// for good (DMA_BM = 0), so a broken controller costs one retry, not more.
+static mut DMA_BM: u64 = 0
+
+static mut DMA_PRD: u64 = 0
+
+static mut DMA_TRIED: bool = false
+
+static mut DMA_ERRS: u64 = 0
+
+static mut DMA_CMDS: u64 = 0
+
+const ATA_READ_DMA: u8 = 0xC8
+
+const ATA_WRITE_DMA: u8 = 0xCA
+
+const DMA_LIMIT: u64 = 0x40000000
+
+const DMA_MAX_SECTORS: u64 = 128
+
+fn dma_up(state: u64) {
+    if DMA_TRIED {
+        return
+    }
+    if kstate.get(state, ksmem.BITMAP) == 0 {
+        return
+    }
+    DMA_TRIED = true
+    let i: u64 = drvreg.find(state, drvreg.D_IDE, 0)
+    if i >= pci.MAX_DEV {
+        return
+    }
+    let pif: u64 = pci.get(state, i, pci.E_PROGIF)
+    if (pif & 0x80) == 0 || (pif & 1) != 0 {
+        return
+    }
+    if !pci.bar_is_io(state, i, 4) {
+        return
+    }
+    let bm: u64 = pci.bar(state, i, 4) & 0xFFFC
+    if bm == 0 {
+        return
+    }
+    // The PRD table lives in the spare half of the read-ahead page (no frame:
+    // a frame held forever would show up as a leak in the posix check). At
+    // most 17 entries of 8 octets; it must not cross a 64 KiB boundary.
+    let prd: u64 = state + ksfs.BLKC_OFF + 0x800
+    if prd >= 0x100000000 || ((prd & 0xFFFF) + 0x100) > 0x10000 {
+        return
+    }
+    // I/O space + bus master (PCI command register: bit 0 = I/O, bit 2 = master).
+    let bdf: u64 = pci.get(state, i, pci.E_BDF)
+    pci.cfg_write16(bdf, 4, (pci.cfg_read16(bdf, 4) | 5) & 0xFFFF)
+    DMA_PRD = prd
+    DMA_BM = bm
+}
+
+fn dma_ready(addr: u64, n: u64) -> bool {
+    if DMA_BM == 0 || n == 0 || n > DMA_MAX_SECTORS {
+        return false
+    }
+    if (addr & 1) != 0 {
+        return false
+    }
+    return addr + n * blkshare.BLOCK_SIZE <= DMA_LIMIT
+}
+
+// ONE DMA command for n sectors at lba. false = nothing trusted, caller
+// falls back to PIO (DMA is switched off after a failure).
+fn dma_run(lba: u64, addr: u64, n: u64, slave: bool, write_out: bool) -> bool {
+    if write_out && !wlock.allowed(blkata.ata_dev(slave)) {
+        return false
+    }
+    let bm: u64 = DMA_BM
+    let prd: u64 = DMA_PRD
+    var k: u64 = 0
+    var a: u64 = addr
+    var rest: u64 = n * blkshare.BLOCK_SIZE
+    while rest > 0 {
+        var chunk: u64 = 0x10000 - (a & 0xFFFF)
+        if chunk > rest {
+            chunk = rest
+        }
+        let e: u64 = prd + k * 8
+        __mmio_write32(e as *mut u32, (a & 0xFFFFFFFF) as u32)
+        __mmio_write16((e + 4) as *mut u16, (chunk & 0xFFFF) as u16)
+        __mmio_write16((e + 6) as *mut u16, 0 as u16)
+        a = a + chunk
+        rest = rest - chunk
+        k = k + 1
+    }
+    // end-of-table bit on the last entry
+    __mmio_write16((prd + (k - 1) * 8 + 6) as *mut u16, 0x8000 as u16)
+
+    serial.out8(bm as u16, 0 as u8)
+    arch.dev_out32((bm + 4) as u16, (prd & 0xFFFFFFFF) as u32)
+    // clear error + interrupt (write 1), keep the two "drive DMA capable" bits
+    let st0: u64 = serial.in8((bm + 2) as u16) as u64
+    serial.out8((bm + 2) as u16, ((st0 & 0x60) | 0x06) as u8)
+    var dir: u64 = 8
+    var cmd: u8 = ATA_READ_DMA
+    if write_out {
+        dir = 0
+        cmd = ATA_WRITE_DMA
+    }
+    serial.out8(bm as u16, dir as u8)
+    blkata.ata_select_n(lba, slave, n)
+    serial.out8(blkshare.ATA_CMD, cmd)
+    serial.out8(bm as u16, (dir | 1) as u8)
+
+    var done: bool = false
+    var bad: bool = false
+    var spin: u64 = 0
+    devwait.touch()
+    while spin < 1000000 {
+        if (spin & 1023) == 1023 {
+            devwait.touch()
+        }
+        let s: u64 = serial.in8((bm + 2) as u16) as u64
+        if (s & 2) != 0 {
+            bad = true
+            spin = 1000000
+        } else {
+            if (s & 1) == 0 {
+                if (s & 4) != 0 || (serial.in8(blkshare.ATA_CTRL) as u64 & (blkshare.ST_BSY | blkshare.ST_DRQ)) == 0 {
+                    done = true
+                    spin = 1000000
+                }
+            }
+        }
+        spin = spin + 1
+    }
+    serial.out8(bm as u16, 0 as u8)
+    let st1: u64 = serial.in8((bm + 2) as u16) as u64
+    serial.out8((bm + 2) as u16, ((st1 & 0x60) | 0x06) as u8)
+    var ok: bool = done && !bad
+    if ok {
+        // reading the ATA status also acknowledges the drive interrupt
+        ok = blkata.ata_wait(false)
+    }
+    if ok && (serial.in8(blkshare.ATA_CMD) as u64 & blkshare.ST_DRQ) != 0 {
+        ok = false
+    }
+    DMA_CMDS = DMA_CMDS + 1
+    if !ok {
+        DMA_ERRS = DMA_ERRS + 1
+        DMA_BM = 0
+        blkata.ata_recover(slave)
+    }
+    return ok
+}

@@ -143,7 +143,7 @@ def schlicht(s, name='?'):
     return osum_bus5(op, a1, a2, a3, a4)
 }''', s, count=1, flags=re.S)
         s += '\nextern fn osum_bus5(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64;\n'
-    if name == 'hevent.fi':
+    if name == 'hevkey.fi':
         s = s.replace('return asm("rdtsc\\nshl rdx, 32\\nor rax, rdx", out("rax"))', 'return osum_rdtsc()', 1)
         s += '\nextern fn osum_rdtsc() -> u64;\n'
     if name == 'libc/net.fi':

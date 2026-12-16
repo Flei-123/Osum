@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The 64-byte device configuration block the touch IC returns for SPI command READ at offset 0
+// (ithc-linux ithc-legacy.c, struct ithc_device_config). Pure decoders on a plain buffer.
+
+import thc.thcmem
+import thc.thcregs
+
+export {
+    CFG_BYTES, CFG_DEVICE_ID_TIC, CFG_OFF_TOUCH_CFG,
+    TOUCH_ENABLE, TOUCH_HID_REPORT_ENABLE, TOUCH_MASK, TOUCH_POWER_ACTIVE,
+    cfg_valid, cfg_rx_size, cfg_tx_size, cfg_vendor, cfg_product, cfg_touch,
+    cfg_spi_clkdiv, cfg_spi_clkdiv8, cfg_spi_read_mode, touch_cfg_word
+}
+
+const CFG_BYTES: u64 = 64
+// "$TIC" little endian: the marker that tells a real answer from a floating bus.
+const CFG_DEVICE_ID_TIC: u64 = 0x43495424
+const CFG_OFF_DMA_SIZES: u64 = 0x08
+const CFG_OFF_TOUCH_CFG: u64 = 0x0C
+const CFG_OFF_DEVICE_ID: u64 = 0x14
+const CFG_OFF_SPI: u64 = 0x18
+const CFG_OFF_VENDOR: u64 = 0x1C
+const CFG_OFF_PRODUCT: u64 = 0x1E
+
+const TOUCH_ENABLE: u64 = 1 << 0
+const TOUCH_HID_REPORT_ENABLE: u64 = 1 << 2
+const TOUCH_MASK: u64 = 0x3F
+// Power state 3 in bits 3..5 = fully active.
+const TOUCH_POWER_ACTIVE: u64 = 3 << 3
+
+const SPI_CLKDIV8_BIT: u64 = 1 << 4
+const SPI_SUPPORTS_DUAL: u64 = 1 << 6
+const SPI_SUPPORTS_QUAD: u64 = 1 << 7
+
+fn cfg_valid(cfg: u64) -> bool {
+    return thcmem.ld32(cfg, CFG_OFF_DEVICE_ID) == CFG_DEVICE_ID_TIC
+}
+
+// Sizes are stored as (n - 1) in 64-byte units: rx in bits 0..13, tx in bits 14..23.
+fn cfg_rx_size(cfg: u64) -> u64 {
+    return ((thcmem.ld32(cfg, CFG_OFF_DMA_SIZES) & 0x3FFF) + 1) << 6
+}
+
+fn cfg_tx_size(cfg: u64) -> u64 {
+    return (((thcmem.ld32(cfg, CFG_OFF_DMA_SIZES) >> 14) & 0x3FF) + 1) << 6
+}
+
+fn cfg_vendor(cfg: u64) -> u64 {
+    return thcmem.ld16(cfg, CFG_OFF_VENDOR)
+}
+
+fn cfg_product(cfg: u64) -> u64 {
+    return thcmem.ld16(cfg, CFG_OFF_PRODUCT)
+}
+
+fn cfg_touch(cfg: u64) -> u64 {
+    return thcmem.ld32(cfg, CFG_OFF_TOUCH_CFG)
+}
+
+fn cfg_spi_clkdiv(cfg: u64) -> u64 {
+    return (thcmem.ld32(cfg, CFG_OFF_SPI) >> 1) & 7
+}
+
+fn cfg_spi_clkdiv8(cfg: u64) -> bool {
+    return (thcmem.ld32(cfg, CFG_OFF_SPI) & SPI_CLKDIV8_BIT) != 0
+}
+
+// Fastest read mode the touch IC advertises; writes always stay single.
+fn cfg_spi_read_mode(cfg: u64) -> u64 {
+    let spi: u64 = thcmem.ld32(cfg, CFG_OFF_SPI)
+    if (spi & SPI_SUPPORTS_QUAD) != 0 {
+        return thcregs.SPI_MODE_QUAD
+    }
+    if (spi & SPI_SUPPORTS_DUAL) != 0 {
+        return thcregs.SPI_MODE_DUAL
+    }
+    return thcregs.SPI_MODE_SINGLE
+}
+
+fn touch_cfg_word(cur: u64, enable: bool) -> u64 {
+    var w: u64 = (cur & (~TOUCH_MASK)) | TOUCH_HID_REPORT_ENABLE
+    if enable {
+        w = w | TOUCH_ENABLE | TOUCH_POWER_ACTIVE
+    }
+    return w
+}

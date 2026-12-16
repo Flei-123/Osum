@@ -3,7 +3,7 @@ import ctx
 import efi
 import mbcore
 
-export { append_word }
+export { append_word, device_path, handle_path, kind_of, removable, KIND_USB, KIND_ATAPI }
 
 const NODE_END: u64 = 0x7F
 const TYPE_MESSAGING: u64 = 3
@@ -13,7 +13,21 @@ const SUB_USB_CLASS: u64 = 15
 const SUB_SATA: u64 = 18
 const SUB_NVME: u64 = 23
 const MAX_NODES: u64 = 32
+const TYPE_MEDIA: u64 = 4
+const SUB_HARD_DRIVE: u64 = 1
+const SIG_GUID: u64 = 2
+const HD_SIGNATURE_OFFSET: u64 = 24
+const HD_SIGNATURE_TYPE_OFFSET: u64 = 41
+const GUID_BYTES: u64 = 16
+const WORD_PART_PREFIX_LEN: u64 = 10
+const ASCII_ZERO: u64 = 48
+const ASCII_A_OFFSET: u64 = 87
 const LOADED_IMAGE_DEVICE: u64 = 24
+const KIND_NONE: u64 = 0
+const KIND_NVME: u64 = 1
+const KIND_SATA: u64 = 2
+const KIND_USB: u64 = 3
+const KIND_ATAPI: u64 = 4
 
 fn device_path(c: u64) -> u64 {
     let hp: u64 = efi.bs_fn(c, 152)
@@ -21,11 +35,23 @@ fn device_path(c: u64) -> u64 {
     if efi.call3(hp, img, efi.guid(c, 0x11d295625b1b31a1, 0x3b7269c9a0003f8e), efi.out_addr(c, 0)) != 0 {
         return 0
     }
-    let dev: u64 = mem.get64(efi.out(c, 0) + LOADED_IMAGE_DEVICE)
-    if efi.call3(hp, dev, efi.guid(c, 0x11d26d3f09576e91, 0x3b7269c9a000398e), efi.out_addr(c, 0)) != 0 {
+    return handle_path(c, mem.get64(efi.out(c, 0) + LOADED_IMAGE_DEVICE))
+}
+
+fn handle_path(c: u64, handle: u64) -> u64 {
+    if efi.call3(efi.bs_fn(c, 152), handle, efi.guid(c, 0x11d26d3f09576e91, 0x3b7269c9a000398e), efi.out_addr(c, 0)) != 0 {
         return 0
     }
     return efi.out(c, 0)
+}
+
+// Live sticks (USB) and optical media; an unknown path is not called removable.
+fn removable(path: u64) -> bool {
+    if path == 0 {
+        return false
+    }
+    let kind: u64 = kind_of(path)
+    return kind == KIND_USB || kind == KIND_ATAPI
 }
 
 fn kind_of(path: u64) -> u64 {
@@ -34,21 +60,44 @@ fn kind_of(path: u64) -> u64 {
     while i < MAX_NODES {
         let t: u64 = mem.get8(node)
         if t == NODE_END {
-            return 0
+            return KIND_NONE
         }
         let s: u64 = mem.get8(node + 1)
         if t == TYPE_MESSAGING {
             if s == SUB_USB || s == SUB_USB_CLASS {
-                return 3
+                return KIND_USB
             }
             if s == SUB_SATA {
-                return 2
+                return KIND_SATA
             }
             if s == SUB_NVME {
-                return 1
+                return KIND_NVME
             }
             if s == SUB_ATAPI {
-                return 4
+                return KIND_ATAPI
+            }
+        }
+        let len: u64 = mem.get8(node + 2) | (mem.get8(node + 3) << 8)
+        if len < 4 {
+            return KIND_NONE
+        }
+        node = node + len
+        i = i + 1
+    }
+    return KIND_NONE
+}
+
+fn partition_node(path: u64) -> u64 {
+    var node: u64 = path
+    var i: u64 = 0
+    while i < MAX_NODES {
+        let t: u64 = mem.get8(node)
+        if t == NODE_END {
+            return 0
+        }
+        if t == TYPE_MEDIA && mem.get8(node + 1) == SUB_HARD_DRIVE {
+            if mem.get8(node + HD_SIGNATURE_TYPE_OFFSET) == SIG_GUID {
+                return node
             }
         }
         let len: u64 = mem.get8(node + 2) | (mem.get8(node + 3) << 8)
@@ -61,6 +110,31 @@ fn kind_of(path: u64) -> u64 {
     return 0
 }
 
+fn hex_digit(v: u64) -> u64 {
+    if v < 10 {
+        return ASCII_ZERO + v
+    }
+    return ASCII_A_OFFSET + v
+}
+
+fn append_part_word(mbi: u64, node: u64) {
+    var buf: [u8; 48] = [0 as u8; 48]
+    var pre: [u8; 11] = " bootpart=\0"
+    let at: u64 = (&buf[0]) as u64
+    mem.copy(at, (&pre[0]) as u64, WORD_PART_PREFIX_LEN)
+    var n: u64 = WORD_PART_PREFIX_LEN
+    var i: u64 = 0
+    while i < GUID_BYTES {
+        let b: u64 = mem.get8(node + HD_SIGNATURE_OFFSET + i)
+        mem.set8(at + n, hex_digit(b >> 4))
+        mem.set8(at + n + 1, hex_digit(b & 15))
+        n = n + 2
+        i = i + 1
+    }
+    mem.set8(at + n, 0)
+    mbcore.append_cmdline(mbi, at)
+}
+
 fn append_word(c: u64, mbi: u64) {
     var w_nvme: [u8; 14] = " bootdev=nvme\0"
     var w_sata: [u8; 14] = " bootdev=sata\0"
@@ -70,17 +144,21 @@ fn append_word(c: u64, mbi: u64) {
     if path == 0 {
         return
     }
+    let node: u64 = partition_node(path)
+    if node != 0 {
+        append_part_word(mbi, node)
+    }
     let kind: u64 = kind_of(path)
-    if kind == 1 {
+    if kind == KIND_NVME {
         mbcore.append_cmdline(mbi, (&w_nvme[0]) as u64)
     }
-    if kind == 2 {
+    if kind == KIND_SATA {
         mbcore.append_cmdline(mbi, (&w_sata[0]) as u64)
     }
-    if kind == 3 {
+    if kind == KIND_USB {
         mbcore.append_cmdline(mbi, (&w_usb[0]) as u64)
     }
-    if kind == 4 {
+    if kind == KIND_ATAPI {
         mbcore.append_cmdline(mbi, (&w_ide[0]) as u64)
     }
 }

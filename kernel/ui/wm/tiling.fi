@@ -3,6 +3,9 @@ profile kernel
 
 import gfx.fb
 import lib.kstate
+import lib.kstate.ksgfx
+import lib.kstate.ksio
+import lib.kstate.ksproc
 import mm.mmframe
 import drv.hid.ps2m
 import serial
@@ -26,7 +29,6 @@ import ui.wmplug
 import ui.wm.wmshared
 import ui.wm.wmswitch
 import ui.wm.wmswitchctl
-import ui.wm.wmtermwin
 import ui.wm.wmtitle
 import ui.wm.wmworkarea
 import libc.numeric
@@ -38,24 +40,6 @@ fn win_layer(state: u64, i: u64) -> u64 {
         return wmlayout.L_NORMAL
     }
     return wmlayout.wg(state, i, wmlayout.W_LAYER)
-}
-
-fn drag_begin_pub(state: u64, i: u64, gx: u64, gy: u64) {
-    if !wmbase.valid(state, i) {
-        return
-    }
-    drag_begin(state, i)
-    wmlayout.ss(state, wmlayout.S_DRAG, i + 1)
-    wmlayout.ss(state, wmlayout.S_DRAGX, gx)
-    wmlayout.ss(state, wmlayout.S_DRAGY, gy)
-}
-
-fn drag_end_pub(state: u64, i: u64) {
-    if !wmbase.valid(state, i) {
-        return
-    }
-    wmlayout.ss(state, wmlayout.S_DRAG, 0)
-    drag_end(state, i, wmbase.win_x(state, i), wmbase.win_y(state, i))
 }
 
 static mut tl_cur: u64 = 0
@@ -90,7 +74,7 @@ fn tl_state(state: u64, tag: u64) -> u64 {
     if b == 0 {
         return state
     }
-    return b - kstate.TILE_OFF
+    return b - ksgfx.TILE_OFF
 }
 
 fn tt(state: u64) -> u64 {
@@ -125,17 +109,17 @@ fn tl_use(state: u64, tag: u64) -> bool {
         if b == 0 {
             return false
         }
-        if b <= kstate.TILE_OFF {
+        if b <= ksgfx.TILE_OFF {
             mmframe.frame_free_run(state, b, 4)
             return false
         }
         var o: u64 = 0
-        while o < kstate.TILE_MAX {
+        while o < ksgfx.TILE_MAX {
             kstate.set(b, o, 0)
             o = o + 8
         }
         let p: u64 = wmhead.head_work(state, tag)
-        if !tile.init(b - kstate.TILE_OFF, wmhead.hw_x(p), wmhead.hw_y(p), wmhead.hw_w(p), wmhead.hw_h(p)) {
+        if !tile.init(b - ksgfx.TILE_OFF, wmhead.hw_x(p), wmhead.hw_y(p), wmhead.hw_w(p), wmhead.hw_h(p)) {
             mmframe.frame_free_run(state, b, 4)
             return false
         }
@@ -143,15 +127,6 @@ fn tl_use(state: u64, tag: u64) -> bool {
     }
     tl_cur = tag
     return true
-}
-
-fn tl_use_win(state: u64, i: u64) {
-    let v: u64 = wmlayout.wg(state, i, wmlayout.W_NODE)
-    if v == 0 {
-        tl_cur = 0
-        return
-    }
-    tl_sel(state, nd_tag(v))
 }
 
 fn tl_free(state: u64, tag: u64) {
@@ -277,17 +252,6 @@ fn tiled(state: u64, i: u64) -> bool {
     return wmlayout.wg(state, i, wmlayout.W_NODE) != 0
 }
 
-fn tile_node(state: u64, i: u64) -> u64 {
-    if !wmbase.valid(state, i) {
-        return tile.NONE
-    }
-    let nd: u64 = wmlayout.wg(state, i, wmlayout.W_NODE)
-    if nd == 0 {
-        return tile.NONE
-    }
-    return nd_node(nd)
-}
-
 fn win_tabbed(state: u64, i: u64) -> bool {
     if i >= wmbase.MAX_WIN {
         return false
@@ -367,11 +331,7 @@ fn restore_geom(state: u64, i: u64) {
         if reframe(state, i, w, h) {
             wmlayout.wsv(state, i, wmlayout.W_W, w)
             wmlayout.wsv(state, i, wmlayout.W_H, h)
-            if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM {
-                wmtermwin.term_setup(state, i)
-            } else {
-                wmdraw.fill(state, i, 0, 0, w, h, wmlayout.wg(state, i, wmlayout.W_BG))
-            }
+            wmdraw.fill(state, i, 0, 0, w, h, wmlayout.wg(state, i, wmlayout.W_BG))
             wmevent.ev_push(state, i, wmlayout.E_RESIZE, w, h, 0)
         }
     }
@@ -380,9 +340,6 @@ fn restore_geom(state: u64, i: u64) {
 
 fn reframe(state: u64, i: u64, w: u64, h: u64) -> bool {
     let bytes: u64 = w * h * 4
-    if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM && wmlayout.wg(state, i, wmlayout.W_SHM) != 0 {
-        return wmtermwin.term_fit(state, i, bytes)
-    }
     if wmlayout.wg(state, i, wmlayout.W_SHM) != 0 {
         return wmshared.detach_buf(state, i, bytes)
     }
@@ -432,11 +389,7 @@ fn place_win(state: u64, i: u64, n: u64) {
     }
     wmlayout.wsv(state, i, wmlayout.W_W, w)
     wmlayout.wsv(state, i, wmlayout.W_H, h)
-    if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM {
-        wmtermwin.term_setup(state, i)
-    } else {
-        wmdraw.fill(state, i, 0, 0, w, h, wmlayout.wg(state, i, wmlayout.W_BG))
-    }
+    wmdraw.fill(state, i, 0, 0, w, h, wmlayout.wg(state, i, wmlayout.W_BG))
     wmevent.ev_push(state, i, wmlayout.E_RESIZE, w, h, 0)
 }
 
@@ -880,25 +833,6 @@ fn drag_begin(state: u64, i: u64) {
     wmlayout.ss(state, wmlayout.S_DRAGT, 1)
 }
 
-fn snap_part(p: u64, e: u64) -> u64 {
-    var x: u64 = wmhead.hw_x(p)
-    var y: u64 = wmhead.hw_y(p)
-    var w: u64 = wmhead.hw_w(p)
-    var h: u64 = wmhead.hw_h(p)
-    if e == 1 {
-        w = w / 2
-    } else if e == 2 {
-        x = x + w - w / 2
-        w = w / 2
-    } else if e == 3 {
-        h = h / 2
-    } else if e == 4 {
-        y = y + h - h / 2
-        h = h / 2
-    }
-    return (x << 48) | (y << 32) | (w << 16) | h
-}
-
 fn fit_rect(state: u64, i: u64, r: u64) -> bool {
     var iw: u64 = wmhead.hw_w(r)
     var ih: u64 = wmhead.hw_h(r)
@@ -1315,7 +1249,7 @@ fn resize_body(state: u64, i: u64) {
 
 fn drag_end(state: u64, i: u64, x: i64, y: i64) {
 
-    wmlayout.wsv(state, i, wmlayout.W_SWOFF, kstate.get(state, kstate.TICKS) + 1)
+    wmlayout.wsv(state, i, wmlayout.W_SWOFF, kstate.get(state, ksproc.TICKS) + 1)
     wmanim.damage_win_lift(state, i)
     preview_damage(state)
     wmlayout.ss(state, wmlayout.S_PVON, 0)
@@ -1437,15 +1371,15 @@ fn tile_drag_resize(state: u64, i: u64, x: i64, y: i64) {
 }
 
 fn hot_take_raw(state: u64) -> u64 {
-    let queue_head: u64 = kstate.get(state, kstate.K11_OFF + kstate.KB_HHEAD)
-    let queue_tail: u64 = kstate.get(state, kstate.K11_OFF + kstate.KB_HTAIL)
+    let queue_head: u64 = kstate.get(state, ksio.K11_OFF + ksio.KB_HHEAD)
+    let queue_tail: u64 = kstate.get(state, ksio.K11_OFF + ksio.KB_HTAIL)
     if queue_head == queue_tail {
         return 0
     }
-    let p: u64 = state + kstate.K11_OFF + kstate.KB_HOT + (queue_tail % 16) * 2
+    let p: u64 = state + ksio.K11_OFF + ksio.KB_HOT + (queue_tail % 16) * 2
     let c: u64 = kstate.get8(p)
     let m: u64 = kstate.get8(p + 1)
-    kstate.set(state, kstate.K11_OFF + kstate.KB_HTAIL, queue_tail + 1)
+    kstate.set(state, ksio.K11_OFF + ksio.KB_HTAIL, queue_tail + 1)
     return (m << 8) | c
 }
 
@@ -1584,7 +1518,9 @@ fn win_arrow(state: u64, key: u64) -> bool {
     if i >= wmbase.MAX_WIN {
         return false
     }
-    if !wmbase.deko(state, i) || wmlayout.wg(state, i, wmlayout.W_LAYER) != wmlayout.L_NORMAL || !wmgate.input_allowed(state, i) {
+    // Client-decorated windows (Firefox) are frameless but still ordinary user windows; they carry F_GRIPS.
+    let user_window: bool = wmbase.deko(state, i) || (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_GRIPS) != 0
+    if !user_window || wmlayout.wg(state, i, wmlayout.W_LAYER) != wmlayout.L_NORMAL || !wmgate.input_allowed(state, i) {
         return false
     }
     if wmlayout.wg(state, i, wmlayout.W_NODE) == 0 {

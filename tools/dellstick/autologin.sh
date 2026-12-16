@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<personal stick built with AUTOLOGIN=1> [USER_NAME=justin] [BOOT_SECS=240] bash tools/dellstick/autologin.sh
+#   STICK_IMG=<test stick built with AUTOLOGIN=1> [USER_NAME=tester] [BOOT_SECS=240] bash tools/dellstick/autologin.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image (raw)}
-USER_NAME=${USER_NAME:-justin}
+USER_NAME=${USER_NAME:-tester}
 BOOT_SECS=${BOOT_SECS:-240}
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd

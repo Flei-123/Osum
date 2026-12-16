@@ -10,7 +10,7 @@ import graph
 import layermap
 
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseline.json")
-LISTS = ("up_edges", "cycle_files", "giants", "loose_root")
+LISTS = ("up_edges", "forbidden_edges", "cycle_files", "giants", "loose_root")
 COUNTS = ("dup_groups", "shared_in_app_dir")
 
 
@@ -22,7 +22,7 @@ def unit_of(path):
 
 
 def analyse(root, rules_file):
-    order, rules = layermap.load(rules_file)
+    order, rules, forbids = layermap.load(rules_file)
     rank = {name: i for i, name in enumerate(order)}
     files, edges, external = graph.build(root)
     layer = {p: layermap.layer_of(p, rules) for p in files}
@@ -32,6 +32,12 @@ def analyse(root, rules_file):
         for dst in targets:
             if layer[src] and layer[dst] and rank[layer[src]] < rank[layer[dst]]:
                 up.append(f"{src} -> {dst} [{layer[src]} < {layer[dst]}]")
+    forbidden = [
+        f"{src} -> {dst} [{layer[src]} !> {layer[dst]}]"
+        for src, targets in edges.items()
+        for dst in targets
+        if (layer[src], layer[dst]) in forbids
+    ]
     cycles = graph.components(files, edges)
     unit_edges = collections.defaultdict(set)
     for src, targets in edges.items():
@@ -47,6 +53,7 @@ def analyse(root, rules_file):
         "external": external,
         "unmapped": unmapped,
         "up_edges": sorted(up),
+        "forbidden_edges": sorted(forbidden),
         "cycles": cycles,
         "cycle_files": sorted({p for c in cycles for p in c}),
         "unit_cycles": graph.components({unit_of(p) for p in files}, unit_edges),

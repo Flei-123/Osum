@@ -67,7 +67,7 @@ sed -i 's/^tier=compat/tier=native/' "$D/pk/lkpi-fake/driver.inf"
 
 . tools/lib/firnenv.sh
 bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m.txt" 2>&1 && ok "edudemo module builds" || { bad "module"; tail -5 "$D/m.txt"; fin; }
-PROGS="sh cat echo drvctl"
+PROGS="sh cat echo drvctl sleep"
 mkdir -p "$D/bin" "$D/kp"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; fin; }
 ./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; fin; }
@@ -94,6 +94,7 @@ for p in nat2 cmp2; do
 done
 cat > "$D/s.sh" <<'EOS'
 echo ==TIERS==
+sleep 5
 drvctl tiers
 cat /proc/drivers
 drvctl list

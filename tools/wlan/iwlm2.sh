@@ -62,7 +62,7 @@ fi
 if python3 -I tools/wlan/scanfmt_ref.py tools/wlan/mitschnitt.txt "$D/sf_in.txt" "$D/sf_exp.txt" && $FIRNC tools/wlan/scanfmt.fi -o "$D/sf" 2> "$D/e3"; then
     "$D/sf" < "$D/sf_in.txt" > "$D/sf_out.txt"
     if cmp -s "$D/sf_out.txt" "$D/sf_exp.txt"; then ok "scanfmt: real beacons + open/WEP/hidden/duplicate/truncated -> expected lines"; else bad "scanfmt output differs"; diff "$D/sf_out.txt" "$D/sf_exp.txt" | head -6; fi
-    grep -q '^Caf?E?x ch=6 sec=open rssi=-40$' "$D/sf_out.txt" && [ "$(wc -l < "$D/sf_out.txt")" -eq 3 ] && ok "scanfmt: hostile SSID cannot forge a line or field (3 networks = 3 lines)" || bad "scanfmt sanitising"
+    grep -q '^Caf?E x ch=6 sec=open rssi=-40$' "$D/sf_out.txt" && [ "$(wc -l < "$D/sf_out.txt")" -eq 3 ] && ok "scanfmt: hostile SSID cannot forge a line or field (3 networks = 3 lines)" || bad "scanfmt sanitising"
     { echo "cap 60"; cat "$D/sf_in.txt"; } | "$D/sf" > "$D/sf_cap.txt"
     [ "$(cat "$D/sf_cap.txt")" = "$(head -1 "$D/sf_exp.txt")" ] && [ "$(wc -c < "$D/sf_cap.txt")" -le 60 ] && ok "scanfmt: cap 60 -> whole lines only, never past the cap" || bad "scanfmt cap"
     { echo "cap 0"; cat "$D/sf_in.txt"; } | "$D/sf" > "$D/sf_cap0.txt"
@@ -118,7 +118,7 @@ mutate "alive_wait_for ignores the RX ring"     iwl_alive.fi 's/if h.peek((\*a).
 mutate "alive accepts only CSR_INT bit 0"       iwl_alive.fi 's/judge(p, a, rd_int(p), ACCEPT_ALL)/judge(p, a, rd_int(p), ACCEPT_LEGACY)/' pw
 mutate "Qu candidate order swapped"            iwl_fwsel.fi 's/    if i == 0 {/    if i == 1 {/' pw
 mutate "non-HR radio gets candidates"          iwl_fwsel.fi 's/if !rf_ok(rf) { return 0 }//' pw
-mutate "scanfmt lets control octets through"  scanfmt.fi  's/if c < 0x21 || c > 0x7E { c = 63 }//' sf
+mutate "scanfmt lets control octets through"  scanfmt.fi  's/if c < 0x20 || c > 0x7E { c = 63 }//' sf
 
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

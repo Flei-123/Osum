@@ -1,6 +1,6 @@
 # RUNDE BLECHDREI -- die Messtafel bekommt ein eigenes Stueck Bildschirm
 
-Repo `/root/osum-blechhid`. Auslöser: Justins Fotos vom 04.09.2026, 16:25,
+Repo `/root/osum-blechhid`. Auslöser: the Boss's Fotos vom 04.09.2026, 16:25,
 mit Commit `5a7ce4e`, und sein Zwischenruf: *"ich muss ganz schnell sein
 mit dem Foto machen, weil kurz darauf der Schreibtisch startet und alles
 ueberschreibt."*
@@ -25,7 +25,7 @@ wortweise am `hline` vorbei in den Zweitpuffer kopiert.
 Kosten: EINE Pruefung je BILDZEILE (nicht je Bildpunkt), weil der heisse
 Weg `copy_words`/`rep stosq` ist.
 
-## Die vier Befunde aus Justins Fotos
+## Die vier Befunde aus the Boss's Fotos
 
 **BEFUND 1 -- Zeile 12 (STUFE) fehlte, 9 und 13 auch.** Nicht der
 Zeitgeber-Pfad war schuld: 9, 12 und 13 stehen alle in
@@ -38,7 +38,7 @@ geloescht. Mit dem reservierten Band faellt die ganze Konstruktion weg.
 **BEFUND 2 -- farbige Quadrate am rechten Rand.** KEIN Fehler. Das ist
 der Herzschlag aus der Runde HAENGER (`fb.herz`, `fb.fi:3560ff`): Feld
 links gruen = der normale Weg ueber Zweitpuffer und `flush`, Feld rechts
-gelb = direkt in das Fenster der Karte. Dass bei Justin BEIDE blinken,
+gelb = direkt in das Fenster der Karte. Dass bei the Boss BEIDE blinken,
 heisst nach der Legende dort: Zeitgeber laeuft, Bildweg in Ordnung, der
 Fehler liegt darueber. Das ist ein Messwert, kein Zeichenfehler.
 
@@ -69,11 +69,11 @@ malt deshalb nicht mehr, solange `usb.busy` gesetzt ist.
   heraus, obwohl k=3 gemeint war. Jetzt `breite / 900`, mindestens 2,
   hoechstens 4. Auf 3440 also 24 x 48 Bildpunkte je Zeichen.
 * **Zeile 8 zeigt die ECHTE Rate** (`HZ`), aus `rdtsc` und `time.khz`
-  gerechnet -- eine von der Unterbrechung unabhaengige Uhr. Justin
+  gerechnet -- eine von der Unterbrechung unabhaengige Uhr. the Boss
   brauchte dafuer bisher zwei Fotos und eine Rechnung.
 * **Zeile 14 (WAHL)**: welcher xHCI-Regler gewonnen hat und mit welcher
   Punktzahl je Regler. Diese Zahlen standen bisher nur auf der seriellen
-  Leitung, die Justin nicht hat -- und genau sie erklaeren `kbd=0`.
+  Leitung, die the Boss nicht hat -- und genau sie erklaeren `kbd=0`.
 * **Zeile 15 (BAND)**: Hoehe, Spalten, Zeichen je Zeile, Gesamtbreite.
   Die Tafel kann nicht beweisen, dass sie geschuetzt ist; diese Zeile
   sagt, warum.

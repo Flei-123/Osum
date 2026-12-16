@@ -6,7 +6,7 @@
 #
 # Boot A (one disk, script mode): vaultd serves /secrets, test KDF from /etc/vault/kdf.
 #   root: status, create, lock, wrong password, unlock, put, find, list, lock, find while locked.
-#   justin (uid 1000, via su): own vault, cannot see root's login, root's password does not open it.
+#   tester (uid 1000, via su): own vault, cannot see root's login, root's password does not open it.
 # Boot B (same disk, fresh boot): vaults are locked after a restart, unlock works, the login is still there.
 # Boot C: no vaultd running -> vaultctl reports "no bus" (counter-proof for the daemon being the one answering).
 # Boot D: the shipped inittab line (respawn) starts /bin/vaultd as a service in target grafik.
@@ -26,7 +26,7 @@ hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there and should not be"
 part() { awk -v a="==$2==" -v b="==$3==" 'index($0,a){f=1;next} index($0,b){f=0} f' "$1"; }
 hx() { python3 -I -c 'import sys; sys.stdout.write(sys.argv[1].encode().hex())' "$1"; }
 
-PW1="correct-horse-battery"; PW2="justin-secret-9"; PWBAD="wrong-password-1"
+PW1="correct-horse-battery"; PW2="tester-secret-9"; PWBAD="wrong-password-1"
 ORIGIN="https://example.com"; USER1="alice"; LPW="s3cr3t-pw-7"
 H_PW1=$(hx "$PW1"); H_PW2=$(hx "$PW2"); H_BAD=$(hx "$PWBAD")
 H_ORI=$(hx "$ORIGIN"); H_USR=$(hx "$USER1"); H_LPW=$(hx "$LPW"); H_TTL=$(hx "Example")
@@ -55,8 +55,8 @@ fi
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
     echo "VAULTD-QEMU: skipped, qemu missing"; echo "VAULTD-QEMU: $pass passed, $fail failed"; exit 0; }
 
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\nmara:x:1001:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\nmara:x:1001:\n' > "$TMPD/group"
 printf 'kib=64\npasses=1\nlanes=1\n' > "$TMPD/kdf"
 
 SERVE=30000
@@ -140,44 +140,44 @@ grep -c $PW1 /secrets/root/vault.vlt
 grep -c $LPW /secrets/root/vault.vlt
 grep -c $USER1 /secrets/root/vault.vlt
 echo ==J-STATUS0==
-su justin /bin/vaultctl status
+su tester /bin/vaultctl status
 echo ==J-FIND-ROOT-ORIGIN==
-su justin /bin/vaultctl find origin=$ORIGIN
+su tester /bin/vaultctl find origin=$ORIGIN
 echo rc=\$?
 echo ==J-UNLOCK-ROOT-PW==
-su justin /bin/vaultctl unlock pw=$PW1
+su tester /bin/vaultctl unlock pw=$PW1
 echo rc=\$?
 echo ==J-CREATE==
-su justin /bin/vaultctl create pw=$PW2
+su tester /bin/vaultctl create pw=$PW2
 echo rc=\$?
 echo ==J-FIND-EMPTY==
-su justin /bin/vaultctl find origin=$ORIGIN
+su tester /bin/vaultctl find origin=$ORIGIN
 echo rc=\$?
 echo ==J-LIST==
-su justin /bin/vaultctl list
+su tester /bin/vaultctl list
 echo ==J-DIRS==
 ls /secrets
-ls /secrets/justin
+ls /secrets/tester
 echo ==J-READ-ROOT-FILE==
-su justin /bin/cat /secrets/root/vault.vlt
+su tester /bin/cat /secrets/root/vault.vlt
 echo rc=\$?
 echo ==SEALED==
-su justin /bin/ls /secrets/root
+su tester /bin/ls /secrets/root
 echo rc=\$?
-su justin /bin/ls /secrets/justin
+su tester /bin/ls /secrets/tester
 echo rc=\$?
 echo ==FILEMODE==
 chmod 755 /secrets
 chmod 755 /secrets/root
-chmod 755 /secrets/justin
-su justin /bin/ls /secrets/root
-su justin /bin/cat /secrets/root/vault.vlt
+chmod 755 /secrets/tester
+su tester /bin/ls /secrets/root
+su tester /bin/cat /secrets/root/vault.vlt
 echo rc=\$?
-su justin /bin/cat /secrets/justin/vault.vlt
+su tester /bin/cat /secrets/tester/vault.vlt
 echo rc=\$?
 chmod 700 /secrets
 chmod 700 /secrets/root
-chmod 700 /secrets/justin
+chmod 700 /secrets/tester
 echo ==MODES==
 echo ==ROOT-STILL==
 vaultctl find origin=$ORIGIN
@@ -194,7 +194,7 @@ vaultd /secrets $SERVE &
 sleep -m 500
 echo ==B-STATUS==
 vaultctl status
-su justin /bin/vaultctl status
+su tester /bin/vaultctl status
 echo ==B-FIND-LOCKED==
 vaultctl find origin=$ORIGIN
 echo ==B-UNLOCK-OLD==
@@ -207,7 +207,7 @@ echo ==B-FIND==
 vaultctl find origin=$ORIGIN
 echo rc=\$?
 echo ==B-J-UNLOCK==
-su justin /bin/vaultctl unlock pw=$PW2
+su tester /bin/vaultctl unlock pw=$PW2
 echo rc=\$?
 echo ==FERTIG==
 EOS
@@ -219,7 +219,7 @@ echo rc=$?
 echo ==FERTIG==
 EOS
 
-echo "== 2. boot A: root and justin =="
+echo "== 2. boot A: root and tester =="
 image "$TMPD/A.img" "$TMPD/sa.sh"
 run "$TMPD/A.img" a 300
 A="$TMPD/a.klar"
@@ -264,32 +264,32 @@ n_clear=$(grep -aE '^[0-9]+$' "$TMPD/p.txt" | tr '\n' ' ')
     && ok "the file holds neither the main password, the login password nor the user name in clear (grep -c: $n_clear)" \
     || bad "plaintext on disk (grep -c: ${n_clear:-none})"
 part "$A" J-STATUS0 J-FIND-ROOT-ORIGIN > "$TMPD/p.txt"
-has "$TMPD/p.txt" "state=none" "justin: has no vault of his own yet (root's is not his)"
+has "$TMPD/p.txt" "state=none" "tester: has no vault of his own yet (root's is not his)"
 part "$A" J-FIND-ROOT-ORIGIN J-UNLOCK-ROOT-PW > "$TMPD/p.txt"
-hasnot "$TMPD/p.txt" "login=" "ISOLATION: justin finds no login of root"
+hasnot "$TMPD/p.txt" "login=" "ISOLATION: tester finds no login of root"
 part "$A" J-UNLOCK-ROOT-PW J-CREATE > "$TMPD/p.txt"
-has "$TMPD/p.txt" "ok=0" "ISOLATION: root's password does not open justin's slot"
+has "$TMPD/p.txt" "ok=0" "ISOLATION: root's password does not open tester's slot"
 part "$A" J-CREATE J-FIND-EMPTY > "$TMPD/p.txt"
-has "$TMPD/p.txt" "ok=1" "justin: own vault created"
+has "$TMPD/p.txt" "ok=1" "tester: own vault created"
 part "$A" J-FIND-EMPTY J-LIST > "$TMPD/p.txt"
-hasnot "$TMPD/p.txt" "login=" "ISOLATION: justin's open vault does not know root's login"
+hasnot "$TMPD/p.txt" "login=" "ISOLATION: tester's open vault does not know root's login"
 has "$TMPD/p.txt" "ok=1" "... and the find itself works"
 part "$A" J-DIRS J-READ-ROOT-FILE > "$TMPD/p.txt"
-has "$TMPD/p.txt" "justin" "the folder is named after the user, not the uid"
-has "$TMPD/p.txt" "vault.vlt" "... and holds justin's vault.vlt"
-hasnot "$TMPD/p.txt" "u1000" "no uid-named folder for justin"
+has "$TMPD/p.txt" "tester" "the folder is named after the user, not the uid"
+has "$TMPD/p.txt" "vault.vlt" "... and holds tester's vault.vlt"
+hasnot "$TMPD/p.txt" "u1000" "no uid-named folder for tester"
 part "$A" J-READ-ROOT-FILE SEALED > "$TMPD/p.txt"
-hasnot "$TMPD/p.txt" "VAULT2" "justin cannot read root's vault file as bytes (mode enforced by the kernel)"
+hasnot "$TMPD/p.txt" "VAULT2" "tester cannot read root's vault file as bytes (mode enforced by the kernel)"
 hasnot "$TMPD/p.txt" "rc=0" "... the read fails with a non-zero exit"
 part "$A" SEALED FILEMODE > "$TMPD/p.txt"
-hasnot "$TMPD/p.txt" "vault.vlt" "justin cannot list the sealed folders of root or himself (0700 root)"
+hasnot "$TMPD/p.txt" "vault.vlt" "tester cannot list the sealed folders of root or himself (0700 root)"
 hasnot "$TMPD/p.txt" "rc=0" "... both listings fail"
 part "$A" FILEMODE MODES > "$TMPD/p.txt"
 has "$TMPD/p.txt" "vault.vlt" "control: with the folders opened to 0755 the file name is visible"
-hasnot "$TMPD/p.txt" "VAULT2" "vault file is 0600: justin cannot read the bytes even in an open folder"
+hasnot "$TMPD/p.txt" "VAULT2" "vault file is 0600: tester cannot read the bytes even in an open folder"
 hasnot "$TMPD/p.txt" "rc=0" "... neither root's nor his own vault file"
 part "$A" ROOT-STILL ROOT-PASSWD > "$TMPD/p.txt"
-has "$TMPD/p.txt" "$H_LPW" "root's login is still there after justin's work"
+has "$TMPD/p.txt" "$H_LPW" "root's login is still there after tester's work"
 part "$A" ROOT-PASSWD FERTIG > "$TMPD/p.txt"
 has "$TMPD/p.txt" "ok=1" "root: main password changed"
 
@@ -310,7 +310,7 @@ has "$TMPD/p.txt" "ok=1" "the new main password unlocks"
 part "$B" B-FIND B-J-UNLOCK > "$TMPD/p.txt"
 has "$TMPD/p.txt" "$H_LPW" "the login survived the restart"
 part "$B" B-J-UNLOCK FERTIG > "$TMPD/p.txt"
-has "$TMPD/p.txt" "ok=1" "justin's vault unlocks after the restart"
+has "$TMPD/p.txt" "ok=1" "tester's vault unlocks after the restart"
 
 echo "== 4. boot C: no daemon =="
 image "$TMPD/C.img" "$TMPD/sc.sh"

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import shell.hwcaps
+import displaymode
+import fuiapp.hosthead
+import fuiscene
+import msg
+import uitheme.thload
+import ulib
+import settings.setbase
+import settings.setbuild
+import settings.setbus
+import settings.setcaps
+import settings.setconst
+import settings.setcore
+import settings.setids
+import settings.setmotion
+import settings.setstate
+import settings.setsysnet
+export { on_b1, on_ka, on_ksh, on_motion, on_b2, on_bce, on_b2a, on_b2b }
+
+fn on_b1() {
+    var k_m_bildno: [u8; 31] = "settings.status.wallpaper_fail\0"
+    var k_m_image: [u8; 29] = "settings.status.wallpaper_ok\0"
+    var k_m_schema: [u8; 26] = "settings.status.scheme_ok\0"
+    var k_m_schemano: [u8; 28] = "settings.status.scheme_fail\0"
+    var t_wall: [u8; 15] = "/etc/wallpaper\0"
+    if fuiscene.table_exists(setids.K_LS) && fuiscene.table_sel(setids.K_LS) < setbase.nschema {
+        if setcore.theme_conf_save() {
+            let _r: u64 = thload.theme_reload()
+
+            setcore.shape_say()
+            setcore.contrast_show()
+
+            let a: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64,
+                0, msg.get((&k_m_schema[0 as usize]) as u64))
+            let _b: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
+                as u64, a, (&setbase.snamen[0 as usize]) as u64
+                + fuiscene.table_sel(setids.K_LS) * 32)
+        } else {
+            let _c: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
+                as u64, 0, msg.get((&k_m_schemano[0 as usize]) as u64))
+        }
+    }
+    if !ulib.streq((&setbase.e_image[0 as usize]) as u64,
+        (&t_wall[0 as usize]) as u64) {
+        let n2: u64 = setcore.file_copy(
+            (&setbase.e_image[0 as usize]) as u64,
+            (&t_wall[0 as usize]) as u64)
+        if n2 > 0 {
+            let a2: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
+                as u64, 0, msg.get((&k_m_image[0 as usize]) as u64))
+            let _d2b: u64 = setcore.num_at((&setbase.l_stat[0 as usize])
+                as u64, a2, n2)
+        } else {
+            let _e2b: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
+                as u64, 0, msg.get((&k_m_bildno[0 as usize]) as u64))
+        }
+    }
+    setbus.report_state()
+}
+
+fn on_ka() {
+    setbuild.tb_apply_live()
+}
+
+fn on_ksh() {
+    setbuild.effects_apply_live()
+}
+
+fn on_motion() {
+    setmotion.apply()
+}
+
+// One driver setting. A control that is greyed (capability missing) was not touched by the user, so it is skipped
+// and counts as done; a driver that refuses a value counts as failed.
+fn push(cap: u64, field: u64, value: u64) -> bool {
+    if !setcaps.ok(cap) {
+        return true
+    }
+    return !ulib.bad(setcore.dset(field, value))
+}
+
+// The settings daemon owns the brightness when it runs; the driver is asked directly only without a bus.
+fn apply_brightness() -> bool {
+    var k_br: [u8; 19] = "display.brightness\0"
+    if !setcaps.ok(hwcaps.CAP_BACKLIGHT) {
+        return true
+    }
+    let kb: u64 = setcore.level_bright(setbase.kval[(setids.K_CH) as usize])
+    let rc: u64 = setbus.bus_set_num((&k_br[0 as usize]) as u64, kb / 2)
+    if rc == actcli.R_OK {
+        return true
+    }
+    if rc != actcli.R_NOBUS {
+        return false
+    }
+    return !ulib.bad(setcore.dset(setconst.DS_BRIGHT, kb))
+}
+
+// Every call runs even after an earlier failure, so independent settings still apply. Each capability is the one that
+// greys the control that feeds the value (setcapsys.fi); contrast comes from the brightness/contrast dropdown.
+fn apply_driver_values() -> bool {
+    let bright: bool = apply_brightness()
+    let contrast: bool = push(hwcaps.CAP_BACKLIGHT, setconst.DS_CONTRAST,
+        setcore.level_bright(setbase.kval[(setids.K_CC) as usize]))
+    let gamma: bool = push(hwcaps.CAP_GAMMA, setconst.DS_GAMMA, setcore.level_gam(setbase.kval[(setids.K_CG) as usize]))
+    let sat: bool = push(hwcaps.CAP_GAMMA, setconst.DS_SAT, setcore.level_sat(setbase.kval[(setids.K_CQ) as usize]))
+    let scale: bool = push(hwcaps.CAP_GFX, setconst.DS_SCALE, setbase.kval[(setids.K_CK) as usize])
+    let rot: bool = push(hwcaps.CAP_GFX, setconst.DS_ROT, setbase.kval[(setids.K_CD) as usize] * 90)
+    return bright && contrast && gamma && sat && scale && rot
+}
+
+// Mirror/Extend: only with two heads; the layout is saved only after the window server took the mode.
+fn apply_head_mode() -> bool {
+    if !setcaps.ok(hwcaps.CAP_MULTIHEAD) || displaymode.connected() < 2 {
+        return true
+    }
+    let want_m: bool = setbase.kval[(setids.K_CHM) as usize] == 1
+    if displaymode.current_mirror() != want_m && !hosthead.display_mode_set(want_m) {
+        return false
+    }
+    return displaymode.save(want_m)
+}
+
+fn say_status(key: u64) -> u64 {
+    return setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get(key))
+}
+
+// Status line for the chosen mode; `others_ok` false turns a plain "mode set" into "not applied".
+fn apply_mode_row(others_ok: bool) {
+    var k_m_modeno: [u8; 26] = "settings.status.mode_fail\0"
+    var k_m_modeok: [u8; 24] = "settings.status.mode_ok\0"
+    var k_failed: [u8; 18] = "caps.apply_failed\0"
+    var m_mal: [u8; 4] = " x \0"
+    let z: u64 = fuiscene.table_sel(setids.K_CS)
+    if z >= setbase.d_n {
+        let _no: u64 = say_status((&k_m_modeno[0 as usize]) as u64)
+        return
+    }
+    let m: u64 = setcore.dget(setbase.DG_MODE + z)
+    if ulib.bad(m) || ulib.bad(setcore.dset(setconst.DS_MODE, (((m >> 32) & 0xFFFF) << 16) | ((m >> 16) & 0xFFFF))) {
+        let _bad: u64 = say_status((&k_m_modeno[0 as usize]) as u64)
+        return
+    }
+    if !others_ok {
+        let _fail: u64 = say_status((&k_failed[0 as usize]) as u64)
+        return
+    }
+    var a3: u64 = say_status((&k_m_modeok[0 as usize]) as u64)
+    a3 = setcore.num_at((&setbase.l_stat[0 as usize]) as u64, a3, setcore.dget(setconst.DG_PANELW))
+    a3 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, a3, (&m_mal[0 as usize]) as u64)
+    let _h: u64 = setcore.num_at((&setbase.l_stat[0 as usize]) as u64, a3, setcore.dget(setconst.DG_PANELH))
+}
+
+fn on_b2() {
+    let values_ok: bool = apply_driver_values()
+    let heads_ok: bool = apply_head_mode()
+    apply_mode_row(values_ok && heads_ok)
+    setsysnet.state_read()
+
+    setbus.report_state()
+}
+
+fn on_bce(id: u64) {
+
+    let cw: u64 = setcore.field_num((&setbase.e_cw[0 as usize]) as u64)
+    let ch2: u64 = setcore.field_num((&setbase.e_ch[0 as usize]) as u64)
+    var cb: u64 = setcore.field_num((&setbase.e_ct[0 as usize]) as u64)
+    if cb == 0 {
+        cb = 32
+    }
+    var fld: u64 = setconst.DS_CUSTOM
+    if id == setids.K_BCP {
+        fld = setconst.DS_CHECK
+    }
+    let _cr: u64 = setcore.dset(fld, (cw << 32) | (ch2 << 16) | cb)
+    setcore.reason_read(cw, ch2)
+
+    setsysnet.state_read()
+    setcore.modes_read()
+    setcore.save_read()
+
+    let _cf2: bool = setcore.deadline_read()
+
+    fuiscene.table_set_sel(setids.K_CS, setcore.dget(setconst.DG_CUR))
+
+    setbus.report_state()
+}
+
+fn on_b2a() {
+    var k_m_behalt: [u8; 21] = "settings.status.keep\0"
+    setstate.rv_kept = 1
+    let _k1: u64 = setcore.dset(setconst.DS_CONFIRM, 0)
+    let _k2: bool = setcore.deadline_read()
+
+    setcore.save_read()
+
+    let _k3: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0,
+        msg.get((&k_m_behalt[0 as usize]) as u64))
+
+    setbus.report_state()
+}
+
+fn on_b2b() {
+    var k_m_back: [u8; 23] = "settings.status.revert\0"
+    let _r1: u64 = setcore.dset(setconst.DS_REVERT, 0)
+    setsysnet.state_read()
+
+    let _r3: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0,
+        msg.get((&k_m_back[0 as usize]) as u64))
+
+    setbus.report_state()
+}

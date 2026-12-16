@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// SBC frame header (A2DP 1.3 section 4.3.4): syncword, configuration, bitpool, frame length arithmetic.
+// The CRC octet is the encoder's job and is neither written nor verified here.
+import libc.octets
+
+export {
+    SYNC, HDR_LEN, MODE_MONO, MODE_DUAL, MODE_STEREO, MODE_JOINT, FREQ_44100, FREQ_48000, FREQ_32000, FREQ_16000,
+    hdr_ok, hdr_freq_hz, hdr_blocks, hdr_mode, hdr_channels, hdr_subbands, hdr_bitpool, hdr_snr,
+    frame_len, frame_samples, build_header
+}
+
+const SYNC: u64 = 0x9C
+const HDR_LEN: u64 = 4
+const MODE_MONO: u64 = 0
+const MODE_DUAL: u64 = 1
+const MODE_STEREO: u64 = 2
+const MODE_JOINT: u64 = 3
+const FREQ_16000: u64 = 0
+const FREQ_32000: u64 = 1
+const FREQ_44100: u64 = 2
+const FREQ_48000: u64 = 3
+const BITPOOL_MAX: u64 = 250
+const BITS_PER_SCALEFACTOR: u64 = 4
+const OCTET_BITS: u64 = 8
+
+fn hdr_ok(buf: u64, n: u64) -> bool {
+    if n < HDR_LEN || octets.ld8(buf, 0) != SYNC {
+        return false
+    }
+    let bp: u64 = hdr_bitpool(buf)
+    return bp >= 2 && bp <= BITPOOL_MAX
+}
+
+fn hdr_freq_hz(buf: u64) -> u64 {
+    let f: u64 = octets.ld8(buf, 1) >> 6
+    if f == FREQ_16000 {
+        return 16000
+    }
+    if f == FREQ_32000 {
+        return 32000
+    }
+    if f == FREQ_44100 {
+        return 44100
+    }
+    return 48000
+}
+
+fn hdr_blocks(buf: u64) -> u64 {
+    return 4 + 4 * ((octets.ld8(buf, 1) >> 4) & 3)
+}
+
+fn hdr_mode(buf: u64) -> u64 {
+    return (octets.ld8(buf, 1) >> 2) & 3
+}
+
+fn hdr_channels(buf: u64) -> u64 {
+    if hdr_mode(buf) == MODE_MONO {
+        return 1
+    }
+    return 2
+}
+
+fn hdr_subbands(buf: u64) -> u64 {
+    return 4 + 4 * (octets.ld8(buf, 1) & 1)
+}
+
+fn hdr_snr(buf: u64) -> bool {
+    return (octets.ld8(buf, 1) & 2) != 0
+}
+
+fn hdr_bitpool(buf: u64) -> u64 {
+    return octets.ld8(buf, 2)
+}
+
+fn ceil_div(a: u64, b: u64) -> u64 {
+    return (a + b - 1) / b
+}
+
+// Frame length in octets: header + scale factors + the sample bits of the bitpool, rounded up to octets.
+// Joint stereo adds one join flag per subband to the sample bits (A2DP 1.3 eq. in 12.9).
+fn frame_len(buf: u64) -> u64 {
+    let ch: u64 = hdr_channels(buf)
+    let sb: u64 = hdr_subbands(buf)
+    let blocks: u64 = hdr_blocks(buf)
+    let bp: u64 = hdr_bitpool(buf)
+    let scale: u64 = BITS_PER_SCALEFACTOR * sb * ch / OCTET_BITS
+    var sample_bits: u64 = blocks * ch * bp
+    if hdr_mode(buf) == MODE_STEREO {
+        sample_bits = blocks * bp
+    }
+    if hdr_mode(buf) == MODE_JOINT {
+        sample_bits = blocks * bp + sb
+    }
+    return HDR_LEN + scale + ceil_div(sample_bits, OCTET_BITS)
+}
+
+fn frame_samples(buf: u64) -> u64 {
+    return hdr_blocks(buf) * hdr_subbands(buf)
+}
+
+// Writes the 4-octet header (CRC octet zero). `freq` is a FREQ_* index, `blocks`/`sub` are the real counts.
+fn build_header(dst: u64, freq: u64, blocks: u64, mode: u64, snr: bool, sub: u64, bitpool: u64) -> u64 {
+    var b1: u64 = (freq << 6) | (((blocks - 4) / 4) << 4) | (mode << 2) | ((sub - 4) / 4)
+    if snr {
+        b1 = b1 | 2
+    }
+    octets.st8(dst, 0, SYNC)
+    octets.st8(dst, 1, b1)
+    octets.st8(dst, 2, bitpool)
+    octets.st8(dst, 3, 0)
+    return HDR_LEN
+}

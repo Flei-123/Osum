@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import bootlangw
+import busy
+import dualkern
+import errname
+import instfail
+import instkern
+import instlog
+import instrun
+import libc.io
+import libc.kcall
+import lineout
+import libc.text
+import ulib
+import wunlock
+import installer.insacctio
+import installer.insbase
+import installer.insboot
+import installer.insdisk
+import installer.insstep
+
+static mut m_crypt: [u8; 26] = "installer: encrypted root\0"
+
+fn run_install(dev: u64, wstat: u64, w_step: u64) -> bool {
+    instfail.note(instfail.R_NONE, 0, 0)
+    ulib.strncpy((&insbase.failed_dev[0 as usize]) as u64, dev, 39)
+    if wunlock.protected(dev) {
+        instfail.note(instfail.R_PROTECTED, 0, 0)
+        return false
+    }
+    if !wunlock.unlock(dev) {
+        instfail.note(insstep.unlock_reason(), 0, errname.effective_uid())
+        return false
+    }
+    let ok: bool = run_install_raw(dev, wstat, w_step)
+    insacctio.account_restore()
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    wunlock.relock()
+    return ok
+}
+
+fn run_install_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
+    let dst_fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, ulib.O_RDWR, 0)
+    if ulib.bad(dst_fd) {
+        instfail.note(insstep.open_reason(dst_fd, instfail.R_OPEN_TARGET), 0, errname.code_of(dst_fd))
+        return false
+    }
+    let src_fd: u64 = ulib.sys(ulib.SYS_OPEN,
+        insdisk.ptr((&insbase.d_source[0 as usize]) as u64), 0, 0)
+    if ulib.bad(src_fd) {
+        instfail.note(instfail.R_OPEN_SOURCE, 0, errname.code_of(src_fd))
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        return false
+    }
+    let sect_count: u64 = io.size_of(dev) / instkern.BS
+    let src_sect: u64 = io.size_of(insdisk.ptr((&insbase.d_source[0 as usize]) as u64))
+        / instkern.BS
+    let esp_sector: u64 = instkern.ESP_DEFAULT
+
+    instfail.log_start(dev, sect_count)
+    if !instkern.plan_fits(sect_count, esp_sector) {
+        instfail.note(instfail.R_TOO_SMALL, 0, sect_count)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if instkern.plan_ofs_end(sect_count) < instkern.plan_ofs_start(esp_sector) + src_sect {
+        instfail.note(instfail.R_TOO_SMALL, 0, sect_count)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if instkern.check_source(src_fd) == 0 {
+        instfail.note(instfail.R_SOURCE_BAD, 0, src_sect)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if !instkern.kernel_ready() {
+        instfail.note(instfail.R_NO_KERNEL, 0, 0)
+        insboot.report_at(90)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    insacctio.hardware_stage()
+    insstep.show_account_step()
+    if !insboot.account_write() {
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    insboot.report_step(w_step, instkern.S_GPT)
+    instrun.start_clock()
+
+    instkern.bios_load()
+    if !insstep.write_gpt_retry(dst_fd, sect_count, esp_sector) {
+        instfail.note(instfail.R_GPT, instkern.S_GPT, sect_count)
+        insboot.report_at(1)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    let _lg: bool = instlog.open(dst_fd, sect_count, instkern.plan_esp_start())
+
+    insboot.report_step(w_step, instkern.S_ESP)
+    if !insstep.create_esp_retry(dst_fd, esp_sector) {
+        instfail.note(instfail.R_ESP, instkern.S_ESP, instkern.plan_esp_start())
+        insboot.report_at(2)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    insboot.report_step(w_step, instkern.S_COPY)
+    let ofs_start: u64 = instkern.plan_ofs_start(esp_sector)
+    let ofs_blocks: u64 = instkern.plan_ofs_end(sect_count) - ofs_start + 1
+
+    var cry_off: u64 = 0
+    if insacctio.crypt_on() {
+        if !instkern.crypt_begin(dst_fd, ofs_start, ofs_blocks, insacctio.cp1(), text.length(insacctio.cp1())) {
+            instfail.note(instfail.R_COPY, instkern.S_COPY, ofs_start)
+            insboot.report_at(3)
+            insacctio.crypt_wipe()
+            ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+            ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+            return false
+        }
+        insdisk.say(insdisk.ptr((&m_crypt[0 as usize]) as u64))
+        lineout.end_line()
+        cry_off = instkern.crypt_off()
+    }
+    if !instrun.copy_pumped(dst_fd, src_fd, ofs_start + cry_off, src_sect) {
+        busy.close()
+        instfail.note(insstep.copy_reason(instfail.R_COPY), instkern.S_COPY, instkern.copy_position())
+        insboot.report_at(3)
+        instkern.crypt_end()
+        insacctio.crypt_wipe()
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    insboot.report_step(w_step, instkern.S_GROW)
+    if instrun.grow_pumped(dst_fd, ofs_start + cry_off, ofs_blocks - cry_off) == 0 {
+        busy.close()
+        instfail.note(insstep.copy_reason(instfail.R_GROW), instkern.S_GROW, instkern.grow_position())
+        insboot.report_at(4)
+        instkern.crypt_end()
+        insacctio.crypt_wipe()
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    instkern.crypt_end()
+    insacctio.crypt_wipe()
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    instlog.close()
+    ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+
+    insboot.report_step(w_step, instkern.S_BOOT)
+    instrun.show_boot()
+    insboot.esp_name(dev)
+
+    insdisk.say(insdisk.ptr((&insbase.m_esp[0 as usize]) as u64))
+    insdisk.say(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64))
+    lineout.end_line()
+    if !bootloader() {
+        busy.close()
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, 0)
+        insboot.report_at(5)
+        return false
+    }
+    if !instkern.seal_disk(dev, esp_sector) {
+        busy.close()
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, 1)
+        insboot.report_at(5)
+        return false
+    }
+    busy.close()
+    return true
+}
+
+fn install_osum(dev: u64, wstat: u64, w_step: u64) -> bool {
+    if wunlock.protected(dev) {
+        return false
+    }
+    if !wunlock.unlock(dev) {
+        return false
+    }
+    instrun.start_clock()
+    let ok: bool = install_osum_raw(dev, wstat, w_step)
+    insacctio.account_restore()
+    instlog.close()
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    wunlock.relock()
+    return ok
+}
+
+fn install_osum_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
+    let src_fd: u64 = ulib.sys(ulib.SYS_OPEN, insdisk.ptr((&insbase.d_source[0 as usize]) as u64), 0, 0)
+    if ulib.bad(src_fd) {
+        insboot.report_at(70)
+        return false
+    }
+    if instkern.check_source(src_fd) == 0 {
+        insboot.report_at(71)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if !instkern.kernel_ready() {
+        insboot.report_at(90)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    let src_sect: u64 = io.size_of(insdisk.ptr((&insbase.d_source[0 as usize]) as u64)) / instkern.BS
+    insacctio.hardware_stage()
+    if !insboot.account_write() {
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    let dst_fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, ulib.O_RDWR, 0)
+    if ulib.bad(dst_fd) {
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        insboot.report_at(72)
+        return false
+    }
+    let sect_count: u64 = io.size_of(dev) / instkern.BS
+    let n: u64 = dualkern.read_table(dst_fd, sect_count)
+    if n == 0 || !dualkern.gpt_verify() {
+        insboot.report_at(73)
+        insboot.close_two(dst_fd, src_fd)
+        return false
+    }
+    let ti: u64 = insboot.find_target()
+    if ti >= dualkern.entry_count() {
+        insboot.report_at(81)
+        insboot.close_two(dst_fd, src_fd)
+        return false
+    }
+    let espi: u64 = dualkern.find_esp()
+    if espi >= dualkern.entry_count() || !dualkern.esp_big_enough(espi) {
+        insboot.report_at(75)
+        insboot.close_two(dst_fd, src_fd)
+        return false
+    }
+    let from_pos: u64 = dualkern.p_start(ti)
+    let to_pos: u64 = dualkern.p_end(ti)
+    if to_pos - from_pos + 1 < src_sect {
+        insboot.report_at(77)
+        insboot.close_two(dst_fd, src_fd)
+        return false
+    }
+    insboot.report_step(w_step, instkern.S_GPT)
+    insbase.d_new_nr = dualkern.p_nr(ti)
+    let _lg: bool = instlog.open(dst_fd, sect_count, insstep.first_start())
+    insdisk.say(insdisk.ptr((&insbase.m_d_new[0 as usize]) as u64))
+    insdisk.say_space()
+    lineout.add_unum(insbase.d_new_nr)
+    insdisk.say_space()
+    lineout.add_unum(from_pos)
+    insdisk.say_space()
+    lineout.add_unum(to_pos)
+    lineout.end_line()
+    insboot.report_step(w_step, instkern.S_COPY)
+    if !instrun.copy_pumped(dst_fd, src_fd, from_pos, src_sect) {
+        busy.close()
+        insboot.report_at(79)
+        insboot.close_two(dst_fd, src_fd)
+        return false
+    }
+    insboot.report_step(w_step, instkern.S_GROW)
+    if instrun.grow_pumped(dst_fd, from_pos, to_pos - from_pos + 1) == 0 {
+        busy.close()
+        insboot.report_at(80)
+        insboot.close_two(dst_fd, src_fd)
+        return false
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    instlog.close()
+    insboot.close_two(dst_fd, src_fd)
+    insboot.report_step(w_step, instkern.S_BOOT)
+    instrun.show_boot()
+    insboot.esp_name_nr(dev, dualkern.p_nr(espi))
+    insdisk.say(insdisk.ptr((&insbase.m_esp[0 as usize]) as u64))
+    insdisk.say(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64))
+    lineout.end_line()
+    let ok: bool = insboot.bootloader_dual()
+    busy.close()
+    return ok
+}
+
+static mut p_efi: [u8; 6] = "/efi\0\0"
+
+static mut p_efi_efi: [u8; 10] = "/efi/EFI\0\0"
+
+static mut p_efi_boot: [u8; 16] = "/efi/EFI/BOOT\0\0\0"
+
+static mut p_efi_kern: [u8; 16] = "/efi/osum.mb\0\0\0\0"
+
+static mut m_bios_osb: [u8; 29] = "installer: osboot bios stage\0"
+
+static mut p_efi_ldr: [u8; 28] = "/efi/EFI/BOOT/BOOTX64.EFI\0\0\0"
+
+static mut p_src_ldr: [u8; 20] = "/boot/BOOTX64.EFI\0\0\0"
+
+static mut p_src_ocfg: [u8; 20] = "/boot/osboot.cfg\0\0\0\0"
+
+static mut p_efi_ocfg: [u8; 20] = "/efi/osboot.cfg\0\0\0\0\0"
+
+static mut p_src_ologo: [u8; 20] = "/boot/osboot.logo\0\0\0"
+
+static mut p_efi_ologo: [u8; 20] = "/efi/osboot.logo\0\0\0\0"
+
+static mut t_vfat: [u8; 6] = "vfat\0\0"
+
+fn bootloader() -> bool {
+    ulib.sys(ulib.SYS_MKDIR, insdisk.ptr((&p_efi[0 as usize]) as u64), 0, 0)
+    let m: u64 = kcall.sys4(ulib.SYS_VMOUNT,
+        insdisk.ptr((&insbase.d_esp[0 as usize]) as u64),
+        insdisk.ptr((&p_efi[0 as usize]) as u64),
+        insdisk.ptr((&t_vfat[0 as usize]) as u64), 0)
+    if ulib.bad(m) {
+        insboot.report_at(50)
+        return false
+    }
+    ulib.sys(ulib.SYS_MKDIR, insdisk.ptr((&p_efi_efi[0 as usize]) as u64), 0, 0)
+    ulib.sys(ulib.SYS_MKDIR, insdisk.ptr((&p_efi_boot[0 as usize]) as u64), 0, 0)
+    var succeeded: bool = true
+    if !instkern.copy_file(insdisk.ptr((&p_src_ldr[0 as usize]) as u64),
+        insdisk.ptr((&p_efi_ldr[0 as usize]) as u64)) {
+        insboot.report_at(51)
+        succeeded = false
+    }
+    if succeeded && !instkern.copy_file(instkern.kernel_source(),
+        insdisk.ptr((&p_efi_kern[0 as usize]) as u64)) {
+        insboot.report_at(52)
+        succeeded = false
+    }
+    if succeeded && !instkern.copy_file(insdisk.ptr((&p_src_ocfg[0 as usize]) as u64),
+        insdisk.ptr((&p_efi_ocfg[0 as usize]) as u64)) {
+        insboot.report_at(53)
+        succeeded = false
+    }
+    if succeeded {
+        let _lang: bool = bootlangw.stamp(insdisk.ptr((&p_efi_ocfg[0 as usize]) as u64))
+        instkern.copy_file(insdisk.ptr((&p_src_ologo[0 as usize]) as u64),
+            insdisk.ptr((&p_efi_ologo[0 as usize]) as u64))
+    }
+
+    if succeeded && instkern.bios_kind() == 2 {
+        insdisk.say(insdisk.ptr((&m_bios_osb[0 as usize]) as u64))
+        lineout.end_line()
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.sys(ulib.SYS_UMOUNT2, insdisk.ptr((&p_efi[0 as usize]) as u64), 0, 0)
+    return succeeded
+}
+
+fn arg_has(args: u64, was: u64) -> bool {
+    let n: u64 = ulib.arg_count(args)
+    var i: u64 = 1
+    while i < n {
+        if ulib.streq(ulib.arg_at(args, i), was) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}

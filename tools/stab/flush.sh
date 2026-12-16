@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/stab/flush.sh -- the I219 descriptor-ring flush (kernel/drv/net/e1000.fi,
+# tools/stab/flush.sh -- the I219 descriptor-ring flush (kernel/drv/net/e1000/e1000.fi,
 # flush_desc_rings) on what QEMU can show.
 #
 #   bash tools/stab/flush.sh

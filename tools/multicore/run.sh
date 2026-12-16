@@ -2,7 +2,7 @@
 #
 #   bash tools/multicore/run.sh
 #
-#     VEK 6 #UD RIP 0x80   KERN 2   ART 1
+#     VEC 6 #UD RIP 0x80   CPU 2   ART 1
 #
 # ======================================================================
 # WAS GEMESSEN WIRD
@@ -42,27 +42,27 @@ grep -qa 'incq %gs:CPU_SYSCALLS' kernel/arch/x86_64/isr.s \
 
 echo
 echo "== 2. the latch is in the CODE and not in a comment =="
-grep -qa '^fn ring3_allowed' kernel/sched/sched.fi \
+grep -qa '^fn ring3_allowed' kernel/sched/sched.fi kernel/sched/sched/*.fi \
     && ok "sched.ring3_allowed exists" || bad "sched.ring3_allowed is missing"
-grep -qa 'ring3_allowed(state, i, me)' kernel/sched/sched.fi \
+grep -qa 'ring3_allowed(state, i, me)' kernel/sched/sched.fi kernel/sched/sched/*.fi \
     && ok "the scheduler selection really calls it" \
     || bad "ring3_allowed is NOT called in the pick -- exactly the BLECHKERN bug"
-grep -qa 'gs_ready(state, me)' kernel/sched/sched.fi \
+grep -qa 'gs_ready(state, me)' kernel/sched/sched.fi kernel/sched/sched/*.fi \
     && ok "and it asks the CHECKED GS base" \
     || bad "ring3_allowed does not check the GS base"
 # `gs_good` is a fixed array of eight. If MAX_CPUS grows without it,
 # `gs_ready` says "no" for every core from the ninth on -- ring 3
 # would never run there and nobody would see why.
-mc=$(grep -aoE 'const MAX_CPUS: u64 = [0-9]+' kernel/lib/kstate.fi | grep -oE '[0-9]+$')
-gg=$(grep -aoE 'static mut gs_good: \[u64; [0-9]+\]' kernel/sched/sched.fi | sed -n 's/.*; \([0-9]*\)\]/\1/p')
+mc=$(grep -aoE 'const MAX_CPUS: u64 = [0-9]+' kernel/lib/kstate/*.fi | grep -oE '[0-9]+$')
+gg=$(grep -aoE 'static mut gs_good: \[u64; [0-9]+\]' kernel/sched/sched.fi kernel/sched/sched/*.fi | sed -n 's/.*; \([0-9]*\)\]/\1/p')
 if [ -n "$mc" ] && [ "$mc" = "$gg" ]; then ok "kstate.MAX_CPUS = sched.gs_good = $mc"
 else bad "MAX_CPUS=$mc, but gs_good holds $gg -- cores above it would never get ring 3"; fi
 
 echo
 echo "== 3. no shared block buffer without the lock L_FS =="
 py=$(python3 - <<'PYEOF'
-import re
-s=open("kernel/fs/fs.fi","rb").read().decode("utf-8","surrogateescape")
+import re, subprocess
+s=subprocess.run(["bash","tools/structure/catprog.sh","kernel/fs/fs.fi"],capture_output=True,check=True).stdout.decode("utf-8","surrogateescape")
 funcs={}; cur=None; body=[]
 for l in s.split("\n"):
     m=re.match(r"^fn (\w+)\(", l)

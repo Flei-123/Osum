@@ -1,6 +1,6 @@
 # English audit of the OrientOS terminal (PARTIAL -- first pass, 04.10.2026)
 
-Rule (Justin, 04.10.2026): commands, sub-commands, identifiers, console/log text,
+Rule (the Boss, 04.10.2026): commands, sub-commands, identifiers, console/log text,
 comments and commit messages are English. End-user UI text on the desktop stays as is.
 This pass lists what was FOUND by reading the command tables. It is not complete.
 

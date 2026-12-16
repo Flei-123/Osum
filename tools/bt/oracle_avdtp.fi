@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/bt/avdtp.fi, avdtpcap.fi, sbchdr.fi, a2dprtp.fi: stream setup messages, SBC capability
+// selection, SBC frame arithmetic and RTP media packets.
+import std.rt
+import std.io
+import libc.octets
+import bt.avdtp
+import bt.avdtpcap
+import bt.sbchdr
+import bt.a2dprtp
+
+static mut out: [u8; 300] = [0; 300]
+static mut msg: [u8; 64] = [0; 64]
+static mut cfg: [u8; 8] = [0; 8]
+static mut frames: [u8; 256] = [0; 256]
+
+static mut v_discover: [u8; 2] = [0x10, 0x01]
+static mut v_get_caps: [u8; 3] = [0x20, 0x02, 0x04]
+static mut v_set_config: [u8; 14] = [0x30, 0x03, 0x04, 0x04, 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x21, 0x15, 0x02, 0x35]
+static mut v_open: [u8; 3] = [0x40, 0x06, 0x04]
+static mut v_start: [u8; 3] = [0x50, 0x07, 0x04]
+static mut v_suspend: [u8; 3] = [0x60, 0x09, 0x04]
+static mut v_close: [u8; 3] = [0x70, 0x08, 0x04]
+static mut v_reject: [u8; 3] = [0x33, 0x03, 0x31]
+// Get Capabilities accept from a sink: Media Transport + SBC (44.1/48 kHz, all modes, all blocks/subbands/alloc, bitpool 2..53).
+static mut v_caps: [u8; 12] = [0x22, 0x02, 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x3F, 0xFF, 0x02, 0x35]
+static mut v_discover_rsp: [u8; 6] = [0x12, 0x01, 0x04, 0x08, 0x08, 0x00]
+static mut v_sbc_best: [u8; 4] = [0x21, 0x15, 0x02, 0x35]
+static mut v_caps_low: [u8; 4] = [0x18, 0x8A, 0x0A, 0x14]
+static mut v_caps_wide: [u8; 4] = [0x3F, 0xFF, 0x02, 0xFA]
+static mut v_caps_high_min: [u8; 4] = [0x3F, 0xFF, 0x3C, 0xFA]
+static mut v_caps_no_freq: [u8; 4] = [0x0F, 0xFF, 0x02, 0x35]
+static mut v_pick_low: [u8; 4] = [0x18, 0x8A, 0x0A, 0x14]
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn po() -> u64 { return (&out[0]) as u64 }
+fn pm() -> u64 { return (&msg[0]) as u64 }
+fn pc() -> u64 { return (&cfg[0]) as u64 }
+fn pf() -> u64 { return (&frames[0]) as u64 }
+fn va(v: u64) -> u64 { return v }
+
+fn eq(a: u64, b: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(a, i) != octets.ld8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn signalling() {
+    chk("discover bytes", avdtp.build_discover(po(), 1) == 2 && eq(po(), (&v_discover[0]) as u64, 2))
+    chk("get capabilities bytes", avdtp.build_get_caps(po(), 2, 1) == 3 && eq(po(), (&v_get_caps[0]) as u64, 3))
+    var sbc: [u8; 4] = [0x21, 0x15, 0x02, 0x35]
+    chk("set configuration bytes", avdtp.build_set_config(po(), 3, 1, 1, (&sbc[0]) as u64) == 14 && eq(po(), (&v_set_config[0]) as u64, 14))
+    chk("open bytes", avdtp.build_open(po(), 4, 1) == 3 && eq(po(), (&v_open[0]) as u64, 3))
+    chk("start bytes", avdtp.build_start(po(), 5, 1) == 3 && eq(po(), (&v_start[0]) as u64, 3))
+    chk("suspend bytes", avdtp.build_suspend(po(), 6, 1) == 3 && eq(po(), (&v_suspend[0]) as u64, 3))
+    chk("close bytes", avdtp.build_close(po(), 7, 1) == 3 && eq(po(), (&v_close[0]) as u64, 3))
+    chk("reject bytes", avdtp.build_reject(po(), 3, avdtp.SIG_SET_CONFIG, avdtp.ERR_BAD_STATE) == 3 && eq(po(), (&v_reject[0]) as u64, 3))
+    chk("accept without body is the bare header", avdtp.build_accept(po(), 4, avdtp.SIG_OPEN, 0, 0) == 2 && out[0] == 0x42 && out[1] == 0x06)
+    chk("transaction label is masked to 4 bits", avdtp.build_discover(po(), 0x1F) == 2 && out[0] == 0xF0)
+}
+
+fn responses() {
+    let d: u64 = (&v_discover_rsp[0]) as u64
+    chk("discover response header", avdtp.msg_ok(d, 4) && avdtp.msg_type(d) == avdtp.MSG_ACCEPT && avdtp.msg_sig(d) == avdtp.SIG_DISCOVER && avdtp.msg_tid(d) == 1)
+    chk("discover response lists one sink endpoint", avdtp.disc_count(4) == 1 && avdtp.disc_seid(d, 0) == 1 && !avdtp.disc_in_use(d, 0) && avdtp.disc_media(d, 0) == avdtp.MEDIA_AUDIO && avdtp.disc_tsep(d, 0) == avdtp.TSEP_SINK)
+    chk("discover response with two endpoints", avdtp.disc_count(6) == 2 && avdtp.disc_seid(d, 1) == 2 && avdtp.disc_tsep(d, 1) == avdtp.TSEP_SOURCE)
+    let r: u64 = (&v_reject[0]) as u64
+    chk("reject carries its error code", avdtp.msg_type(r) == avdtp.MSG_REJECT && avdtp.reject_code(r, 3) == 0x31 && avdtp.reject_code(r, 2) == 0)
+    chk("fragmented packet type is not a single message", !avdtp.msg_ok(po(), 1) && avdtp.build_discover(po(), 1) == 2 && !avdtp.msg_ok(po(), 1))
+    out[0] = 0x14
+    chk("start packet type is refused", !avdtp.msg_ok(po(), 2))
+}
+
+fn capabilities() {
+    let c: u64 = (&v_caps[0]) as u64
+    chk("SBC capability found behind Media Transport", avdtpcap.sbc_caps_at(c, 12) == 8)
+    chk("capability list cut inside the codec element", avdtpcap.sbc_caps_at(c, 11) == avdtpcap.NONE)
+    octets.copy(pm(), c, 12)
+    msg[7] = 0x02
+    chk("a non-SBC codec is not selected", avdtpcap.sbc_caps_at(pm(), 12) == avdtpcap.NONE)
+    octets.copy(pm(), c, 12)
+    msg[5] = 0x40
+    chk("an overlong element length stops the walk", avdtpcap.sbc_caps_at(pm(), 12) == avdtpcap.NONE)
+    chk("pick prefers 44.1 kHz joint stereo, 16 blocks, 8 subbands, loudness", avdtpcap.pick_sbc(c + 8, pc()) && eq(pc(), (&v_sbc_best[0]) as u64, 4))
+    chk("pick follows a narrow sink", avdtpcap.pick_sbc((&v_caps_low[0]) as u64, pc()) && eq(pc(), (&v_pick_low[0]) as u64, 4))
+    chk("bitpool is capped at 53", avdtpcap.pick_sbc((&v_caps_wide[0]) as u64, pc()) && cfg[3] == 53 && cfg[2] == 2)
+    chk("minimum bitpool above the cap cannot be served", !avdtpcap.pick_sbc((&v_caps_high_min[0]) as u64, pc()))
+    chk("no common sampling frequency cannot be served", !avdtpcap.pick_sbc((&v_caps_no_freq[0]) as u64, pc()))
+}
+
+// 44.1 kHz, 16 blocks, joint stereo, loudness, 8 subbands, bitpool 53: the A2DP "high quality" 119 octet frame.
+fn sbc_frames() {
+    chk("high quality header bytes 9C BD 35", sbchdr.build_header(po(), sbchdr.FREQ_44100, 16, sbchdr.MODE_JOINT, false, 8, 53) == 4 && out[0] == 0x9C && out[1] == 0xBD && out[2] == 0x35)
+    chk("high quality frame is 119 octets", sbchdr.hdr_ok(po(), 4) && sbchdr.frame_len(po()) == 119 && sbchdr.frame_samples(po()) == 128)
+    chk("header fields decode", sbchdr.hdr_freq_hz(po()) == 44100 && sbchdr.hdr_blocks(po()) == 16 && sbchdr.hdr_subbands(po()) == 8 && sbchdr.hdr_mode(po()) == sbchdr.MODE_JOINT && sbchdr.hdr_channels(po()) == 2 && !sbchdr.hdr_snr(po()))
+    sbchdr.build_header(po(), sbchdr.FREQ_44100, 16, sbchdr.MODE_JOINT, false, 8, 35)
+    chk("mid quality (bitpool 35) frame is 83 octets", sbchdr.frame_len(po()) == 83)
+    sbchdr.build_header(po(), sbchdr.FREQ_44100, 16, sbchdr.MODE_STEREO, false, 8, 53)
+    chk("stereo has no join flags: 118 octets", sbchdr.frame_len(po()) == 118)
+    sbchdr.build_header(po(), sbchdr.FREQ_48000, 16, sbchdr.MODE_DUAL, true, 8, 25)
+    chk("dual channel at 48 kHz with SNR: 112 octets", sbchdr.frame_len(po()) == 112 && sbchdr.hdr_freq_hz(po()) == 48000 && sbchdr.hdr_snr(po()))
+    sbchdr.build_header(po(), sbchdr.FREQ_44100, 16, sbchdr.MODE_MONO, false, 8, 31)
+    chk("mono: 70 octets and one channel", sbchdr.frame_len(po()) == 70 && sbchdr.hdr_channels(po()) == 1)
+    sbchdr.build_header(po(), sbchdr.FREQ_44100, 8, sbchdr.MODE_JOINT, false, 4, 32)
+    chk("8 blocks, 4 subbands: 4 + 4 + ceil((4 + 256) / 8) = 41 octets", sbchdr.frame_len(po()) == 41 && sbchdr.frame_samples(po()) == 32)
+    out[0] = 0x9D
+    chk("wrong syncword is refused", !sbchdr.hdr_ok(po(), 4))
+    out[0] = 0x9C
+    out[2] = 1
+    chk("bitpool below 2 is refused", !sbchdr.hdr_ok(po(), 4) && !sbchdr.hdr_ok(po(), 3))
+}
+
+fn fill_frames() {
+    octets.zero(pf(), 256)
+    sbchdr.build_header(pf(), sbchdr.FREQ_44100, 16, sbchdr.MODE_JOINT, false, 8, 53)
+    sbchdr.build_header(pf() + 119, sbchdr.FREQ_44100, 16, sbchdr.MODE_JOINT, false, 8, 53)
+    octets.st8(pf(), 50, 0xAB)
+    octets.st8(pf(), 119 + 50, 0xCD)
+}
+
+fn rtp() {
+    fill_frames()
+    chk("MTU 672 fits five 119 octet frames", a2dprtp.max_frames(672, 119) == 5)
+    chk("MTU 255 fits two frames, 250 fits one, 100 fits none", a2dprtp.max_frames(255, 119) == 2 && a2dprtp.max_frames(250, 119) == 1 && a2dprtp.max_frames(100, 119) == 0)
+    chk("count above the MTU limit is refused", a2dprtp.pack(po(), 255, 1, 2, 3, pf(), 119, 3) == 0)
+    chk("two frames pack to 251 octets", a2dprtp.pack(po(), 672, 0x1234, 0xAABBCCDD, 0x01020304, pf(), 119, 2) == 251)
+    chk("RTP header: V=2, PT 96, big-endian fields", out[0] == 0x80 && out[1] == 0x60 && out[2] == 0x12 && out[3] == 0x34 && out[4] == 0xAA && out[7] == 0xDD && out[8] == 0x01 && out[11] == 0x04)
+    chk("payload header counts frames, no fragmentation flags", out[12] == 2 && out[13] == 0x9C && out[13 + 50] == 0xAB && out[13 + 119 + 50] == 0xCD)
+    chk("packet validates and exposes its fields", a2dprtp.packet_ok(po(), 251) && a2dprtp.rtp_seq(po()) == 0x1234 && a2dprtp.rtp_timestamp(po()) == 0xAABBCCDD && a2dprtp.rtp_ssrc(po()) == 0x01020304 && a2dprtp.rtp_pt(po()) == 96 && a2dprtp.frame_count(po()) == 2)
+    chk("frame length not matching its header is refused", a2dprtp.pack(po(), 672, 1, 2, 3, pf(), 118, 1) == 0)
+}
+
+fn rtp_corruption() {
+    fill_frames()
+    a2dprtp.pack(po(), 672, 1, 2, 3, pf(), 119, 2)
+    chk("truncated packet is refused", !a2dprtp.packet_ok(po(), 250))
+    chk("trailing octets are refused", !a2dprtp.packet_ok(po(), 252))
+    out[12] = 3
+    chk("frame count larger than the payload is refused", !a2dprtp.packet_ok(po(), 251))
+    out[12] = 1
+    chk("frame count smaller than the payload is refused", !a2dprtp.packet_ok(po(), 251))
+    out[12] = 0
+    chk("zero frame count is refused", !a2dprtp.packet_ok(po(), 251))
+    out[12] = 0x82
+    chk("fragmentation flag is refused", !a2dprtp.packet_ok(po(), 251))
+    out[12] = 2
+    out[0] = 0x40
+    chk("RTP version 1 is refused", !a2dprtp.packet_ok(po(), 251))
+    out[0] = 0x80
+    out[13 + 119] = 0x00
+    chk("a broken syncword in the second frame is refused", !a2dprtp.packet_ok(po(), 251))
+}
+
+fn main() -> i32 {
+    signalling()
+    responses()
+    capabilities()
+    sbc_frames()
+    rtp()
+    rtp_corruption()
+    return 0
+}

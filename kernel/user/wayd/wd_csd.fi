@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Decoration policy: our window server draws the title bar (server side) unless the client's app_id is on the
+// client-side list below -- those draw their own tab/title strip and caption buttons (Firefox) and ask us to move,
+// resize, maximize and minimize them through xdg_toplevel requests.
+profile kernel
+
+import wlproto
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+
+export { client_wants_csd, zxdg_mode, kde_mode, refresh_client }
+
+// zxdg_toplevel_decoration_v1.mode
+const XDG_MODE_CLIENT_SIDE: u64 = 1
+
+const XDG_MODE_SERVER_SIDE: u64 = 2
+
+// org_kde_kwin_server_decoration.mode (client = the client draws, as GTK3 expects it)
+const KDE_MODE_CLIENT: u64 = 1
+
+// NUL-separated app_ids, list ends with an empty entry. Add toolkits that draw good caption buttons here.
+fn app_on_list(c: u64) -> bool {
+    var list: [u8; 41] = "firefox\0firefox-esr\0org.mozilla.firefox\0\0"
+    var at: u64 = 0
+    while list[at as usize] != 0 as u8 {
+        var k: u64 = 0
+        while list[(at + k) as usize] != 0 as u8 && list[(at + k) as usize] == wd_state.c_appid[(c * 24 + k) as usize] {
+            k = k + 1
+        }
+        if list[(at + k) as usize] == 0 as u8 && wd_state.c_appid[(c * 24 + k) as usize] == 0 as u8 {
+            return true
+        }
+        while list[(at + k) as usize] != 0 as u8 {
+            k = k + 1
+        }
+        at = at + k + 1
+    }
+    return false
+}
+
+fn client_wants_csd(c: u64) -> bool {
+    return app_on_list(c)
+}
+
+fn zxdg_mode(c: u64) -> u64 {
+    if client_wants_csd(c) {
+        return XDG_MODE_CLIENT_SIDE
+    }
+    return XDG_MODE_SERVER_SIDE
+}
+
+fn kde_mode(c: u64) -> u64 {
+    if client_wants_csd(c) {
+        return KDE_MODE_CLIENT
+    }
+    return wd_state.KDE_DECORATION_SERVER
+}
+
+// The app_id usually arrives AFTER the client bound its decoration objects. Tell them once about the final mode, but only
+// if it is not the server default they already got: answering a request_mode again was what made GTK loop (036a64c7c).
+fn refresh_client(c: u64) {
+    if !client_wants_csd(c) {
+        return
+    }
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        let id: u64 = wd_state.objs[(b + wd_state.O_ID) as usize]
+        let iface: u64 = wd_state.objs[(b + wd_state.O_IFACE) as usize]
+        if id != 0 && iface == wlproto.IF_ORG_KDE_KWIN_SERVER_DECORATION {
+            let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ORG_KDE_KWIN_SERVER_DECORATION_MODE)
+            wd_wire.ev_arg(c, p, 0, KDE_MODE_CLIENT)
+            wd_wire.ev_end(c, p, 1)
+        }
+        if id != 0 && iface == wlproto.IF_ZXDG_TOPLEVEL_DECORATION_V1 {
+            let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE)
+            wd_wire.ev_arg(c, p, 0, XDG_MODE_CLIENT_SIDE)
+            wd_wire.ev_end(c, p, 1)
+        }
+        i = i + 1
+    }
+}

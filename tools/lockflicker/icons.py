@@ -8,17 +8,19 @@ def read_ppm(path):
     return int(m.group(1)), int(m.group(2)), d[m.end():]
 
 def main():
-    run, app, W, H, S = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+    run, app, W, H, S = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])
     pic = sys.argv[6] if len(sys.argv) > 6 else "base"
     import numpy as np
     ser = open(run + "/serial.txt", errors="replace").read().splitlines()
+    side = round(36 * S)
+    ins = round(5 * S)
     tiles = {}
     pat = re.compile(r"%s: rect id=(\d+) kind=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % app)
     for l in ser:
         m = pat.search(l)
         if m:
             i, k, x, y, w, h = map(int, m.groups())
-            if w == 36 * S and h == 36 * S:
+            if w == side and h == side:
                 tiles["id%d" % i] = (x, y)
     for l in ser:
         m = re.search(r"wlib: eyerect x=(\d+) y=(\d+)", l)
@@ -29,8 +31,6 @@ def main():
         return 2
     w, h, d = read_ppm("%s/%s.ppm" % (run, pic))
     img = np.frombuffer(d, dtype=np.uint8).reshape(h, w, 3).astype(np.int32)
-    side = 36 * S
-    ins = 5 * S
     ok = bad = 0
     worst = 0.0
     for name, (x, y) in sorted(tiles.items()):

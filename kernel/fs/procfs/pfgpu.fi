@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Extra /proc/gpu lines: the compositor's own frame counters (valid on every display backend) and, on a bound Intel
+// GPU, the driver identity and the sampled engine counters. All values are cumulative; the reader takes deltas.
+import fs.procfs.pfproc
+import ui.wm.wmpresent
+import drv.gpu.intel.igengine
+import drv.gpu.intel.igstat
+import drv.gpu.intel.probe
+import gpu.intel.engidle
+
+export { kv, extra, GPU_NA }
+
+const GPU_NA: u64 = 0xFFFFFFFFFFFFFFFF
+
+fn kv(state: u64, p0: u64, label: u64, v: u64) -> u64 {
+    var l_na: [u8; 3] = "-1\0"
+    var p: u64 = pfproc.w_str(state, p0, label)
+    if v == GPU_NA {
+        p = pfproc.w_str(state, p, (&l_na[0]) as u64)
+    } else {
+        p = pfproc.w_num(state, p, v)
+    }
+    return pfproc.w_nl(state, p)
+}
+
+fn comp_lines(state: u64, p0: u64) -> u64 {
+    var l_n: [u8; 13] = "gpu0.comp_n \0"
+    var l_us: [u8; 14] = "gpu0.comp_us \0"
+    var l_max: [u8; 18] = "gpu0.comp_us_max \0"
+    var l_slow: [u8; 16] = "gpu0.comp_slow \0"
+    var p: u64 = kv(state, p0, (&l_n[0]) as u64, wmpresent.frame_us_n(state))
+    p = kv(state, p, (&l_us[0]) as u64, wmpresent.frame_us_sum(state))
+    p = kv(state, p, (&l_max[0]) as u64, wmpresent.frame_us_max(state))
+    return kv(state, p, (&l_slow[0]) as u64, wmpresent.frame_over16(state))
+}
+
+fn engine_lines(state: u64, p0: u64) -> u64 {
+    var l_n: [u8; 12] = "gpu0.eng_n \0"
+    var l_r: [u8; 17] = "gpu0.eng_render \0"
+    var l_c: [u8; 15] = "gpu0.eng_copy \0"
+    var l_v: [u8; 16] = "gpu0.eng_video \0"
+    var l_e: [u8; 18] = "gpu0.eng_enhance \0"
+    igengine.sample()
+    var p: u64 = kv(state, p0, (&l_n[0]) as u64, igengine.samples())
+    p = kv(state, p, (&l_r[0]) as u64, igengine.busy(engidle.ENG_RENDER))
+    p = kv(state, p, (&l_c[0]) as u64, igengine.busy(engidle.ENG_COPY))
+    p = kv(state, p, (&l_v[0]) as u64, igengine.busy(engidle.ENG_VIDEO))
+    return kv(state, p, (&l_e[0]) as u64, igengine.busy(engidle.ENG_ENHANCE))
+}
+
+fn intel_lines(state: u64, p0: u64) -> u64 {
+    var l_gen: [u8; 14] = "gpu0.gen_x10 \0"
+    var l_dev: [u8; 16] = "gpu0.device_id \0"
+    var p: u64 = kv(state, p0, (&l_gen[0]) as u64, probe.gen_x10())
+    p = kv(state, p, (&l_dev[0]) as u64, probe.device_id())
+    if !igengine.ready() {
+        return p
+    }
+    return engine_lines(state, p)
+}
+
+fn extra(state: u64, p0: u64) -> u64 {
+    let p: u64 = comp_lines(state, p0)
+    if !igstat.active() {
+        return p
+    }
+    return intel_lines(state, p)
+}

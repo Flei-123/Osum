@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one place that knows where the per-account user folders live (Desktop, Downloads, Documents, Pictures,
+// Music, Videos, Pictures/Screenshots, Pictures/Camera). Paths are English; the displayed names are localized
+// by the callers through the message catalog. Explorer, Camera, Snip and the browser profile all ask here.
+profile app
+
+import ulib
+import libc.io
+import libc.text
+import libc.fileops
+import pw
+
+export {
+    DESKTOP, DOWNLOADS, DOCUMENTS, PICTURES, MUSIC, VIDEOS, SCREENSHOTS, CAMERA, KIND_COUNT,
+    base, path, kind_name, ensure_all
+}
+
+const DESKTOP: u64 = 0
+const DOWNLOADS: u64 = 1
+const DOCUMENTS: u64 = 2
+const PICTURES: u64 = 3
+const MUSIC: u64 = 4
+const VIDEOS: u64 = 5
+const SCREENSHOTS: u64 = 6
+const CAMERA: u64 = 7
+const KIND_COUNT: u64 = 8
+
+const NAME_MAX: u64 = 64
+const HOME_MAX: u64 = 120
+const SLASH: u64 = 47
+
+static mut s_base: [u8; 128] = [0 as u8; 128]
+static mut s_path: [u8; 256] = [0 as u8; 256]
+
+static mut n_desktop: [u8; 8] = "Desktop\0"
+static mut n_downloads: [u8; 10] = "Downloads\0"
+static mut n_documents: [u8; 10] = "Documents\0"
+static mut n_pictures: [u8; 9] = "Pictures\0"
+static mut n_music: [u8; 6] = "Music\0"
+static mut n_videos: [u8; 7] = "Videos\0"
+static mut n_screenshots: [u8; 21] = "Pictures/Screenshots\0"
+static mut n_camera: [u8; 16] = "Pictures/Camera\0"
+
+// Accounts without a usable home (root, the live session) keep their folders under the shared data area.
+static mut p_shared: [u8; 6] = "/data\0"
+
+// Relative path of a kind; parents come before children in KIND order of ensure_all (Pictures before its subfolders).
+fn kind_name(kind: u64) -> u64 {
+    if kind == DESKTOP {
+        return (&n_desktop[0 as usize]) as u64
+    }
+    if kind == DOWNLOADS {
+        return (&n_downloads[0 as usize]) as u64
+    }
+    if kind == DOCUMENTS {
+        return (&n_documents[0 as usize]) as u64
+    }
+    if kind == PICTURES {
+        return (&n_pictures[0 as usize]) as u64
+    }
+    if kind == MUSIC {
+        return (&n_music[0 as usize]) as u64
+    }
+    if kind == VIDEOS {
+        return (&n_videos[0 as usize]) as u64
+    }
+    if kind == SCREENSHOTS {
+        return (&n_screenshots[0 as usize]) as u64
+    }
+    return (&n_camera[0 as usize]) as u64
+}
+
+fn home_usable(home: u64) -> bool {
+    if text.length(home) < 2 {
+        return false
+    }
+    return fileops.is_directory(home)
+}
+
+// The session account's home directory ("/users/<name>"), else the shared data area. Cached in a static buffer.
+fn base() -> u64 {
+    var name: [u8; 64] = [0 as u8; 64]
+    var home: [u8; 120] = [0 as u8; 120]
+    let b: u64 = (&s_base[0 as usize]) as u64
+    let uid: u64 = pw.session_uid()
+    let known: bool = pw.name_of_uid(uid, (&name[0 as usize]) as u64, NAME_MAX)
+        && pw.home_of_name((&name[0 as usize]) as u64, (&home[0 as usize]) as u64, HOME_MAX)
+    if known && home[0 as usize] == SLASH as u8 && home_usable((&home[0 as usize]) as u64) {
+        ulib.strcpy(b, (&home[0 as usize]) as u64)
+        return b
+    }
+    ulib.strcpy(b, (&p_shared[0 as usize]) as u64)
+    return b
+}
+
+// Full path of a known folder, in a static buffer (valid until the next call).
+fn path(kind: u64) -> u64 {
+    var slash: [u8; 2] = "/\0"
+    let p: u64 = (&s_path[0 as usize]) as u64
+    ulib.strcpy(p, base())
+    ulib.strcat(p, (&slash[0 as usize]) as u64)
+    ulib.strcat(p, kind_name(kind))
+    return p
+}
+
+// Creates every known folder that is missing; safe to call on each login/app start (an existing folder is left alone).
+fn ensure_all() -> u64 {
+    var created: u64 = 0
+    var kind: u64 = 0
+    while kind < KIND_COUNT {
+        let p: u64 = path(kind)
+        if !fileops.is_directory(p) {
+            if !ulib.bad(io.make_dir(p)) {
+                created = created + 1
+            }
+        }
+        kind = kind + 1
+    }
+    return created
+}

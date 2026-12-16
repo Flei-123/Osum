@@ -1,13 +1,14 @@
 
 import serial
 import lib.kstate
+import lib.modes.words_iwl
 import bus.ecam
 import libc.regio
 
 export {
-    scan, count, get, list, fake_wlan_active, FAKE_WLAN_SUBSYSTEM, find_class, find_bdf,
-    bar, bar_size, bar_flags, bar_is_io,
-    enable_master, disable_master, master_on, cap_find, power_state, force_d0, enable_mem,
+    scan, count, get, list, fake_wlan_active, fake_wlan_device, fake_wlan_subsystem, find_class, find_bdf,
+    bar, bar_size, bar_flags, bar_is_io, assign_bar,
+    enable_master, enable_master_upstream, disable_master, master_on, cap_find, power_state, force_d0, enable_mem,
     ext_cap_find, ext_cap_offsets, ext_cap_id, ext_cap_version, has_express,
     LEGACY_CFG_SIZE, EXT_CAP_START, CAP_EXPRESS,
     cfg_read32, cfg_write32, cfg_read16, cfg_write16, cfg_read8,
@@ -18,7 +19,7 @@ export {
     K2_SCALARS, ENTRY_BYTES, MAX_DEV,
     CAP_MSI, CAP_MSIX, CAP_PM,
     CLASS_STORAGE, SUB_IDE, SUB_SATA, SUB_RAID, SUB_NVM, PROGIF_AHCI, PROGIF_NVME,
-    VENDOR_INTEL, find_ahci, find_raid_ahci, is_raid_class, rst_nvme_hidden
+    VENDOR_INTEL, set_d3, CFG_SECBUS, PM_STATE_D3HOT, find_ahci, find_raid_ahci, is_raid_class, rst_nvme_hidden
 }
 
 const K2_SCALARS: u64 = 0x12000
@@ -60,6 +61,7 @@ const CFG_CAPPTR: u64 = 0x34
 const CFG_IRQLINE: u64 = 0x3C
 const CFG_IRQPIN: u64 = 0x3D
 const CFG_SECBUS: u64 = 0x19
+const CFG_SUBBUS: u64 = 0x1A
 
 const CMD_IO: u64 = 0x1
 const CMD_MEM: u64 = 0x2
@@ -68,6 +70,7 @@ const CMD_MASTER: u64 = 0x4
 const CAP_PM: u64 = 0x01
 const PM_CSR_OFF: u64 = 4
 const PM_STATE_MASK: u64 = 3
+const PM_STATE_D3HOT: u64 = 3
 const CAP_MSI: u64 = 0x05
 const CAP_MSIX: u64 = 0x11
 const CAP_EXPRESS: u64 = 0x10
@@ -93,7 +96,23 @@ const SUB_ETH: u64 = 0x00
 const SUB_NETOTHER: u64 = 0x80
 const CLASS_NET: u64 = 0x02
 const FAKE_WLAN_DEVICE: u64 = 0x24fd
+const FAKE_QU_DEVICE: u64 = 0xa0f0
 const FAKE_WLAN_SUBSYSTEM: u64 = 0x80860010
+const FAKE_QU_SUBSYSTEM: u64 = 0x80867270
+
+fn fake_wlan_device(state: u64) -> u64 {
+    if kstate.mode_on(state, words_iwl.M_FAKEQU) {
+        return FAKE_QU_DEVICE
+    }
+    return FAKE_WLAN_DEVICE
+}
+
+fn fake_wlan_subsystem(state: u64) -> u64 {
+    if kstate.mode_on(state, words_iwl.M_FAKEQU) {
+        return FAKE_QU_SUBSYSTEM
+    }
+    return FAKE_WLAN_SUBSYSTEM
+}
 
 fn fake_wlan_active(state: u64) -> bool {
     return (kstate.get(state, K2_SCALARS + S_TESTMODE) & T_FAKEWLAN) != 0
@@ -194,6 +213,18 @@ fn bar_is_io(state: u64, i: u64, n: u64) -> bool {
     return (bar_flags(state, i, n) & 1) != 0
 }
 
+fn assign_bar(state: u64, i: u64, n: u64, addr: u64) {
+    let bdf: u64 = get(state, i, E_BDF)
+    let off: u64 = CFG_BAR0 + n * 4
+    let flags: u64 = bar_flags(state, i, n)
+    cfg_write32(bdf, off, (addr & 0xFFFFFFF0) | (flags & 0xF))
+    if ((flags >> 1) & 3) == 2 {
+        cfg_write32(bdf, off + 4, addr >> 32)
+    }
+    regio.write64_at(entry(state, i), E_BARS + n * 24, addr)
+    enable_mem(bdf)
+}
+
 fn scan(state: u64) -> u64 {
     kstate.set(state, K2_SCALARS + S_COUNT, 0)
     scan_bus(state, 0)
@@ -260,7 +291,7 @@ fn record(state: u64, bdf: u64) {
     if (kstate.get(state, K2_SCALARS + S_TESTMODE) & T_FAKEWLAN) != 0 {
         if cfg_read8(bdf, CFG_CLASS) == CLASS_NET && cfg_read8(bdf, CFG_SUBCLASS) == SUB_ETH {
             regio.write64_at(e, E_VENDOR, VENDOR_INTEL)
-            regio.write64_at(e, E_DEVICE, FAKE_WLAN_DEVICE)
+            regio.write64_at(e, E_DEVICE, fake_wlan_device(state))
             regio.write64_at(e, E_SUBCLASS, SUB_NETOTHER)
         }
     }
@@ -436,6 +467,17 @@ fn force_d0(bdf: u64) -> bool {
     return true
 }
 
+// PCI PM capability: PMCSR PowerState = 3 (D3hot). False without the capability.
+fn set_d3(bdf: u64) -> bool {
+    let pm: u64 = cap_find(bdf, CAP_PM)
+    if pm == 0 {
+        return false
+    }
+    let csr: u64 = cfg_read16(bdf, pm + PM_CSR_OFF)
+    cfg_write16(bdf, pm + PM_CSR_OFF, (csr & (~PM_STATE_MASK)) | PM_STATE_D3HOT)
+    return true
+}
+
 fn enable_mem(bdf: u64) {
     cfg_write16(bdf, CFG_COMMAND, cfg_read16(bdf, CFG_COMMAND) | CMD_MEM)
 }
@@ -447,6 +489,31 @@ fn disable_master(bdf: u64) {
 
 fn master_on(bdf: u64) -> bool {
     return (cfg_read16(bdf, CFG_COMMAND) & CMD_MASTER) != 0
+}
+
+fn bridge_covers(bridge: u64, bus: u64) -> bool {
+    if cfg_read8(bridge, CFG_CLASS) != 0x06 || cfg_read8(bridge, CFG_SUBCLASS) != 0x04 {
+        return false
+    }
+    return bus >= cfg_read8(bridge, CFG_SECBUS) && bus <= cfg_read8(bridge, CFG_SUBBUS)
+}
+
+// Like Linux pci_enable_bridge: firmware DMA protection may clear Bus Master
+// Enable on root ports at ExitBootServices, and a device behind such a port
+// then never completes a DMA (Surface Laptop Go NVMe: CSTS.CFS at identify).
+fn enable_master_upstream(state: u64, bdf: u64) -> u64 {
+    let bus: u64 = bdf_bus(bdf)
+    var turned: u64 = 0
+    var i: u64 = 0
+    while i < count(state) {
+        let b: u64 = get(state, i, E_BDF)
+        if bridge_covers(b, bus) && !master_on(b) {
+            enable_master(b)
+            turned = turned + 1
+        }
+        i = i + 1
+    }
+    return turned
 }
 
 fn find_class(state: u64, cls: u64, sub: u64, pif: u64) -> u64 {

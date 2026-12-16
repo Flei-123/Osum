@@ -18,6 +18,7 @@
 #   5. the pointer: enter / motion / button / frame / leave with window coordinates (24.8), and the position is the one clicked
 #   6. the clipboard: client to client (set_selection, offer, receive through a descriptor), into the OrientOS clipboard and out of
 #      it; the counter-proofs: no set_selection -> selection=none, a wrong serial is refused, a client that dies empties the selection
+#      images too (section 7a): image/png through both bridges, a 300000-octet pattern, its FNV-1a hash compared with the host's
 #   7. the locked screen gives and takes nothing
 #   8. the layout switch (Ctrl+Alt+L): every keyboard gets the keymap of the new layout; the keys of the German layout come out right
 set -uo pipefail
@@ -97,7 +98,7 @@ sleep 2
 idle 5000 wayd-alone
 wlin /tmp/wayland-0 900 C badserial sub proto frame forms &
 sleep 5
-wlin /tmp/wayland-0 900 A copy=hello-from-A seat2 cursor=9 badcursor=29 &
+wlin /tmp/wayland-0 900 A copy=hello-from-A seat2 cursor=9 badcursor=29 hidecursor &
 sleep 5
 wlin /tmp/wayland-0 900 B paste &
 sleep 5
@@ -209,10 +210,10 @@ echo "== 2c. sub-surfaces (wl_subcompositor): C made two children of its window 
 has "$(L C | grep -a 'sub:')" "sub: up" "wlin[C]: wl_subcompositor bound, two get_subsurface + commits + roundtrip -- no protocol error"
 hasnot "$(L C)" "protocol error" "wlin[C]: no protocol error from the server"
 FORMS=$(L C | grep -a 'forms: form=')
-for f in 0 1 2 3 4 5 6 7 8 9 10 11; do
-    has "$FORMS" "forms: form=$f r=0 errno=0" "WIG_CURSOR accepts the form $f (COPY 10 and MOVE 11 included)"
+for f in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    has "$FORMS" "forms: form=$f r=0 errno=0" "WIG_CURSOR accepts the form $f (COPY 10, MOVE 11 and the glyphs up to NONE 16 included)"
 done
-has "$FORMS" "forms: form=12 r=-1 errno=22" "WIG_CURSOR refuses the form 12 with EINVAL"
+has "$FORMS" "forms: form=17 r=-1 errno=22" "WIG_CURSOR refuses the form 17 with EINVAL"
 has "$(L C | grep -a 'frame: before-commit')" "before-commit done=0" "wlin[C]: a wl_surface.frame request is NOT answered before the surface commits"
 has "$(L C | grep -a 'frame: after-commit')" "after-commit done=1" "wlin[C]: the frame callback arrives after the commit"
 FL=$(L C | grep -a 'frame: loop' | head -1)
@@ -307,6 +308,13 @@ has "$sa" "ptr2 enter" "... and wl_pointer.enter"
 has "$sa" "ptr2 button button=272 state=1" "... and the button press"
 has "$sa" "ptr2 frame" "... and wl_pointer.frame"
 hasnot "$sb" "ptr button" "COUNTER-PROOF: B (the click was not on it) got no button, though the pointer passed over it on its way"
+# set_cursor without a surface hides the pointer over A's window
+WMH=$(clean | grep -ac 'wm: form=')
+mark
+keys z
+sleep 1
+has "$(since A ${M[A]})" "cursor: set_cursor serial=" "A: wl_pointer.set_cursor(enter serial, no surface) sent (key z)"
+has "$(wmforms $WMH)" "wm: form=16 " "window server: set_cursor without a surface hid the pointer (F_NONE)"
 # a key now goes to A
 mark
 keys b
@@ -329,6 +337,14 @@ sa=$(since A ${M[A]})
 has "$sa" "ptr axis axis=0 value=10" "wheel notch toward the user: wl_pointer.axis vertical +10"
 has "$sa" "ptr axis axis=0 value=-10" "wheel notch away: wl_pointer.axis vertical -10"
 hasnot "$(since B ${M[B]})" "ptr axis" "COUNTER-PROOF: B (pointer is not on it) got no axis"
+# Event times must be CLOCK_MONOTONIC ms like the client's clock: Firefox maps a stamp that is ahead of its clock to ~49 days ago
+# and drops the touchpad pan gestures (r1716). Tick-based stamps (old wayd) run against that clock with a boot-dependent offset.
+aheads=$(L A | grep -aoE 'ptr (button|axis) .* ahead=-?[0-9]+' | grep -aoE 'ahead=-?[0-9]+' | cut -d= -f2)
+worst=$(sort -n <<< "$aheads" | tail -1)
+oldest=$(sort -n <<< "$aheads" | head -1)
+[ -n "$worst" ] && [ "$worst" -le 0 ] && [ "$oldest" -ge -1000 ] \
+    && ok "pointer event times are CLOCK_MONOTONIC: never ahead of the client clock (max ahead ${worst} ms, oldest ${oldest} ms)" \
+    || bad "pointer event times vs client CLOCK_MONOTONIC: max ahead '${worst}' ms (must be <= 0), oldest '${oldest}' ms (>= -1000)"
 # the pointer leaves: click on the empty desktop
 mark
 klick 900 600
@@ -383,6 +399,34 @@ keys f9
 sb=$(since B ${M[B]})
 has "$sb" "native clip_set r=0" "a native program (B, by the bus call) copied 'native-says-hi'"
 has "$sb" "paste=native-says-hi" "SYSTEM -> WL: B was offered it and pasted it"
+echo "== 7a. images: image/png through the bridge, both ways =="
+PNG_HASH=$(python3 - <<'PY'
+n, h = 300000, 0xcbf29ce484222325
+for i in range(n):
+    h = ((h ^ ((i * 131 + (i >> 8) * 7 + 13) & 255)) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+print('%016x' % h)
+PY
+)
+PNG_ENDS="len=300000 fnv=$PNG_HASH"
+# SYSTEM -> WL: a native program (B, F1) puts an image into the system clipboard; B is offered it and pastes it chunk by chunk
+mark
+keys f1
+sleep 6
+sb=$(since B ${M[B]})
+has "$sb" "png native set $PNG_ENDS" "a native program copied a 300000-octet image/png (segment + bus set)"
+has "$sb" "offer mime=image/png" "SYSTEM -> WL: the clipboard image is offered to the Wayland client as image/png"
+has "$sb" "png paste $PNG_ENDS" "... and receive(image/png) streamed all 300000 octets, the hash is the same"
+# WL -> SYSTEM: A (F3) copies an image through a Wayland source; a native read must see it
+focusclick A 1
+mark
+keys f3
+sleep 5
+has "$(since A ${M[A]})" "set_selection png serial=" "A copies an image through a wl_data_source that offers image/png (F3)"
+has "$(since A ${M[A]})" "source send mime=image/png wrote=300000" "wayd asked the source for the image and A wrote all 300000 octets"
+mark
+keys f2
+sleep 2
+has "$(since A ${M[A]})" "png native get $PNG_ENDS" "WL -> SYSTEM: a native program reads the same image from the ${BRAND_PRODUCT} clipboard"
 # the wrong serial
 echo "== 7b. COUNTER-PROOFS of the clipboard =="
 mark

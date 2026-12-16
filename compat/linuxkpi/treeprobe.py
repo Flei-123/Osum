@@ -34,10 +34,11 @@ def classify(rc, err):
 def discover_headers(cc, flags, tree, units, jobs):
     stub = tempfile.mkdtemp(prefix="lkpi-stub-")
     found = set()
+    pending = list(units)
     for _ in range(MAX_ROUNDS):
         extra = ["-idirafter", stub]
         with ThreadPoolExecutor(jobs) as pool:
-            results = list(pool.map(lambda u: compile_unit(cc, flags, tree, u, extra), units))
+            results = list(pool.map(lambda u: compile_unit(cc, flags, tree, u, extra), pending))
         new = {m for _, err in results for m in MISSING.findall(err)} - found
         if not new:
             break
@@ -46,6 +47,8 @@ def discover_headers(cc, flags, tree, units, jobs):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w").close()
         found |= new
+        # A unit that hit no missing header already read every include it will ever read: only the others can reveal more.
+        pending = [u for u, (_, err) in zip(pending, results) if MISSING.search(err)]
     subprocess.run(["rm", "-rf", stub])
     return sorted(found)
 
@@ -62,19 +65,26 @@ def nm_names(path, undefined):
     return names
 
 
-def closure(cc, flags, tree, ok_units, shim_objs):
+def closure(cc, flags, tree, ok_units, shim_objs, jobs):
     work = tempfile.mkdtemp(prefix="lkpi-obj-")
-    undef, defined = set(), set()
-    users = {}
-    for unit in ok_units:
+
+    def scan(unit):
         obj = os.path.join(work, unit.replace("/", "_") + ".o")
         rc, _ = compile_unit(cc, flags, tree, unit, [], obj)
-        if rc == 0:
-            names = nm_names(obj, True)
-            for name in names:
-                users.setdefault(name, []).append(unit)
-            undef |= names
-            defined |= nm_names(obj, False)
+        return (unit, nm_names(obj, True), nm_names(obj, False)) if rc == 0 else (unit, None, None)
+
+    # One compile per unit: serial it is the longest phase of a full amdgpu run (869 units).
+    with ThreadPoolExecutor(jobs) as pool:
+        scanned = list(pool.map(scan, ok_units))
+    undef, defined = set(), set()
+    users = {}
+    for unit, names, defs in scanned:
+        if names is None:
+            continue
+        for name in names:
+            users.setdefault(name, []).append(unit)
+        undef |= names
+        defined |= defs
     provided = set()
     for obj in shim_objs:
         provided |= nm_names(obj, False)
@@ -86,14 +96,16 @@ def closure(cc, flags, tree, ok_units, shim_objs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tree", required=True)
-    ap.add_argument("--units", required=True)
+    ap.add_argument("--units", action="append", required=True)
     ap.add_argument("--cc", default="gcc")
     ap.add_argument("--flag", action="append", default=[])
     ap.add_argument("--shim-obj", action="append", default=[])
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--json", required=True)
     args = ap.parse_args()
-    units = [u.strip() for u in open(args.units) if u.strip()]
+    units = []
+    for path in args.units:
+        units += [u.strip() for u in open(path) if u.strip() and u.strip() not in units]
     with ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(lambda u: compile_unit(args.cc, args.flag, args.tree, u, []), units))
     per_unit = {}
@@ -102,7 +114,7 @@ def main():
         per_unit[unit] = {"state": state, "header": header, "errors": errors}
     ok_units = [u for u in units if per_unit[u]["state"] == "ok"]
     headers = discover_headers(args.cc, args.flag, args.tree, units, args.jobs)
-    undefined, undefined_by = closure(args.cc, args.flag, args.tree, ok_units, args.shim_obj)
+    undefined, undefined_by = closure(args.cc, args.flag, args.tree, ok_units, args.shim_obj, args.jobs)
     report = {"units": len(units), "units_ok": len(ok_units), "headers_missing": headers,
               "undefined": undefined, "undefined_by": undefined_by, "complete": len(ok_units) == len(units), "per_unit": per_unit}
     json.dump(report, open(args.json, "w"), indent=1, sort_keys=True)

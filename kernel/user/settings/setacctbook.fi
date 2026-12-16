@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import msg
+import ulib
+import settings.setbase
+import settings.setcore
+import settings.setacctrun
+
+static mut k_anb_n: u64 = 0
+
+static mut k_k_bstat: [u8; 20] = "konto.ui.book.state\0"
+
+static mut k_k_bon: [u8; 17] = "konto.ui.book.on\0"
+
+static mut k_k_boff: [u8; 18] = "konto.ui.book.off\0"
+
+static mut k_m_bok: [u8; 17] = "konto.ui.book.ok\0"
+
+static mut k_m_bnet: [u8; 22] = "konto.ui.book.offline\0"
+
+static mut k_m_bref: [u8; 22] = "konto.ui.book.refused\0"
+
+static mut k_m_bscope: [u8; 22] = "konto.ui.book.noscope\0"
+
+static mut k_m_bfail: [u8; 21] = "konto.ui.book.failed\0"
+
+static mut k_m_nscope: [u8; 19] = "konto.hint.noscope\0"
+
+fn provider_read() {
+    var argv: [u64; 2] = [0 as u64; 2]
+    var a0: [u8; 11] = "/bin/konto\0"
+    var a1: [u8; 10] = "providers\0"
+    argv[(0) as usize] = (&a0[0 as usize]) as u64
+    argv[(1) as usize] = (&a1[0 as usize]) as u64
+    let _c: u64 = setacctrun.account_run((&argv[0 as usize]) as u64, 2, 0)
+    var name_new: [u8; 14] = "provider_name\0"
+    var name_old: [u8; 14] = "anbieter_name\0"
+    var probe: [u8; 4] = [0 as u8; 4]
+    var np: u64 = (&name_new[0 as usize]) as u64
+    if !setacctrun.account_field(np, (&probe[0 as usize]) as u64, 4) {
+        np = (&name_old[0 as usize]) as u64
+    }
+    var head: [u8; 8] = "konto: \0"
+    k_anb_n = 0
+    var bp: u64 = 0
+    var i: u64 = 0
+    while i < setacctrun.k_ausn {
+        var e: u64 = i
+        while e < setacctrun.k_ausn && setacctrun.k_aus[(e) as usize] != 10 as u8 {
+            e = e + 1
+        }
+        var fits: bool = true
+        var q: u64 = 0
+        while q < 7 {
+            if i + q >= e || setacctrun.k_aus[((i + q)) as usize]
+                != __mmio_read8(((&head[0 as usize]) as u64 + q) as *mut u8) {
+                fits = false
+                q = 7
+            } else {
+                q = q + 1
+            }
+        }
+        if fits {
+            var m: u64 = 0
+            var same: bool = true
+            while __mmio_read8((np + m) as *mut u8)
+                != 0 as u8 {
+                if i + 7 + m >= e || setacctrun.k_aus[((i + 7 + m)) as usize]
+                    != __mmio_read8((np + m) as *mut u8) {
+                    same = false
+                }
+                m = m + 1
+            }
+            if same {
+                var v: u64 = i + 7 + m + 3
+                if k_anb_n > 0 && bp + 1 < 255 {
+                    setbase.k_anbn[(bp) as usize] = 10 as u8
+                    bp = bp + 1
+                }
+                while v < e && bp + 1 < 255 {
+                    setbase.k_anbn[(bp) as usize] = setacctrun.k_aus[(v) as usize]
+                    bp = bp + 1
+                    v = v + 1
+                }
+                k_anb_n = k_anb_n + 1
+            }
+        }
+        i = e + 1
+    }
+    setbase.k_anbn[(bp) as usize] = 0 as u8
+}
+
+fn book_same(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while __mmio_read8((a + i) as *mut u8) != 0 as u8 {
+        if __mmio_read8((a + i) as *mut u8) != __mmio_read8((b + i) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return __mmio_read8((b + i) as *mut u8) == 0 as u8
+}
+
+fn book_key(word: u64, hint: u64) -> u64 {
+    var w_ok: [u8; 3] = "ok\0"
+    var w_net: [u8; 8] = "offline\0"
+    var w_ab: [u8; 7] = "denied\0"
+
+    var w_net_old: [u8; 9] = "keinnetz\0"
+    var w_ab_old: [u8; 10] = "abgelehnt\0"
+    if book_same(word, (&w_ok[0 as usize]) as u64) {
+        return (&k_m_bok[0 as usize]) as u64
+    }
+    if book_same(word, (&w_net[0 as usize]) as u64)
+        || book_same(word, (&w_net_old[0 as usize]) as u64) {
+        return (&k_m_bnet[0 as usize]) as u64
+    }
+    if book_same(word, (&w_ab[0 as usize]) as u64)
+        || book_same(word, (&w_ab_old[0 as usize]) as u64) {
+        if hint != 0 && book_same(hint, msg.get((&k_m_nscope[0 as usize]) as u64)) {
+            return (&k_m_bscope[0 as usize]) as u64
+        }
+        return (&k_m_bref[0 as usize]) as u64
+    }
+    return (&k_m_bfail[0 as usize]) as u64
+}
+
+fn book_state() {
+    var b_bin: [u8; 16] = "/bin/socfleitec\0"
+    var b_v1: [u8; 3] = "v1\0"
+    var b_he: [u8; 6] = "hello\0"
+    var bargv: [u64; 4] = [0 as u64; 4]
+    bargv[0] = (&b_bin[0 as usize]) as u64
+    bargv[1] = (&b_v1[0 as usize]) as u64
+    bargv[2] = (&b_he[0 as usize]) as u64
+    let rc: u64 = setacctrun.prog_run((&b_bin[0 as usize]) as u64, (&bargv[0 as usize]) as u64, 3, 0)
+    var da: bool = false
+    if rc == 0 {
+        var i: u64 = 0
+        while i + 8 <= setacctrun.k_ausn {
+            if (i == 0 || setacctrun.k_aus[((i - 1)) as usize] == 10 as u8)
+                && setacctrun.k_aus[(i) as usize] == 97 as u8 && setacctrun.k_aus[((i + 1)) as usize] == 99 as u8
+                && setacctrun.k_aus[((i + 2)) as usize] == 99 as u8 && setacctrun.k_aus[((i + 3)) as usize] == 111 as u8
+                && setacctrun.k_aus[((i + 4)) as usize] == 117 as u8 && setacctrun.k_aus[((i + 5)) as usize] == 110 as u8
+                && setacctrun.k_aus[((i + 6)) as usize] == 116 as u8 && setacctrun.k_aus[((i + 7)) as usize] == 9 as u8 {
+                da = true
+            }
+            i = i + 1
+        }
+    }
+    var at: u64 = setcore.text_an((&setbase.l_kbook[0 as usize]) as u64, 0, msg.get((&k_k_bstat[0 as usize]) as u64))
+    if da {
+        let _x: u64 = setcore.text_an((&setbase.l_kbook[0 as usize]) as u64, at, msg.get((&k_k_bon[0 as usize]) as u64))
+    } else {
+        let _x: u64 = setcore.text_an((&setbase.l_kbook[0 as usize]) as u64, at, msg.get((&k_k_boff[0 as usize]) as u64))
+    }
+}
+
+fn accounts_read() {
+    var path: [u8; 12] = "/etc/konten\0"
+    var roh: [u8; 1024] = [0 as u8; 1024]
+    setbase.k_n = 0
+    setbase.k_list[(0) as usize] = 0 as u8
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = ulib.sys(ulib.SYS_READ, fd, (&roh[0 as usize]) as u64,
+        1023)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 {
+        return
+    }
+    var bp: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        var e: u64 = i
+        while e < n && roh[(e) as usize] != 10 as u8 {
+            e = e + 1
+        }
+        if e > i {
+            var f: u64 = 0
+            var a: u64 = i
+            var von1: u64 = i
+            var bis1: u64 = i
+            var von4: u64 = i
+            var bis4: u64 = i
+            var k: u64 = i
+            while k <= e {
+                if k == e || roh[(k) as usize] == 9 as u8 {
+                    if f == 1 {
+                        von1 = a
+                        bis1 = k
+                    }
+                    if f == 4 {
+                        von4 = a
+                        bis4 = k
+                    }
+                    f = f + 1
+                    a = k + 1
+                }
+                k = k + 1
+            }
+            if setbase.k_n > 0 && bp + 1 < 1023 {
+                setbase.k_list[(bp) as usize] = 10 as u8
+                bp = bp + 1
+            }
+            var v: u64 = von1
+            while v < bis1 && bp + 1 < 1023 {
+                setbase.k_list[(bp) as usize] = roh[(v) as usize]
+                bp = bp + 1
+                v = v + 1
+            }
+            if bp + 2 < 1023 {
+                setbase.k_list[(bp) as usize] = 32 as u8
+                setbase.k_list[((bp + 1)) as usize] = 32 as u8
+                bp = bp + 2
+            }
+            v = von4
+            while v < bis4 && bp + 1 < 1023 {
+                setbase.k_list[(bp) as usize] = roh[(v) as usize]
+                bp = bp + 1
+                v = v + 1
+            }
+            setbase.k_n = setbase.k_n + 1
+        }
+        i = e + 1
+    }
+    setbase.k_list[(bp) as usize] = 0 as u8
+}
+
+fn account_id(k: u64, aus: u64, max: u64) -> bool {
+    var path: [u8; 12] = "/etc/konten\0"
+    var roh: [u8; 1024] = [0 as u8; 1024]
+    __mmio_write8((aus) as *mut u8, 0 as u8)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let n: u64 = ulib.sys(ulib.SYS_READ, fd, (&roh[0 as usize]) as u64,
+        1023)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 {
+        return false
+    }
+    var nr: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        var e: u64 = i
+        while e < n && roh[(e) as usize] != 10 as u8 {
+            e = e + 1
+        }
+        if e > i {
+            if nr == k {
+                var v: u64 = i
+                var o: u64 = 0
+                while v < e && roh[(v) as usize] != 9 as u8 && o + 1 < max {
+                    __mmio_write8((aus + o) as *mut u8, roh[(v) as usize])
+                    o = o + 1
+                    v = v + 1
+                }
+                __mmio_write8((aus + o) as *mut u8, 0 as u8)
+                return o > 0
+            }
+            nr = nr + 1
+        }
+        i = e + 1
+    }
+    return false
+}

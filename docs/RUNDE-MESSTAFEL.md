@@ -1,6 +1,6 @@
 # Runde MESSTAFEL — erst messen, dann bauen
 
-Justin hat das Abbild `14b01f06…d520` gebrannt und getestet. Ergebnis:
+the Boss hat das Abbild `14b01f06…d520` gebrannt und getestet. Ergebnis:
 **die Eingabe ist weiterhin tot.** Tastatur und Maus arbeiten im
 Limine-Menü einwandfrei, im Schreibtisch passiert bei Tastendruck
 nichts und der Zeiger bewegt sich nicht. Die Taskleiste meldet Erfolg
@@ -8,7 +8,7 @@ nichts und der Zeiger bewegt sich nicht. Die Taskleiste meldet Erfolg
 
 Damit ist die Erklärung der Runde HIDPUNKTE — der Fensterserver habe
 den falschen Regler gewählt — **auf echtem Blech nicht bestätigt**. Die
-Reglerbewertung mag richtig sein; Justins Fehler löst sie nicht. Diese
+Reglerbewertung mag richtig sein; the Boss's Fehler löst sie nicht. Diese
 Runde behandelt die Ursache deshalb als **unbekannt** und baut
 stattdessen das, was seit vier Runden fehlt: **ein Messgerät.**
 
@@ -17,7 +17,7 @@ stattdessen das, was seit vier Runden fehlt: **ein Messgerät.**
 ## 1. Die Messtafel — acht Zeilen, die ein Handyfoto lesbar macht
 
 Nach der Runde FASSUNG stand *eine* Zeile mit zwanzig Zahlen oben am
-Schirm. Justin fotografiert aus zwei Metern. Er konnte sie nicht lesen.
+Schirm. the Boss fotografiert aus zwei Metern. Er konnte sie nicht lesen.
 Eine Diagnose, die man nicht lesen kann, ist keine.
 
 Jetzt stehen dort **acht kurze Zeilen, jede eine Stufe des Eingabewegs,
@@ -47,7 +47,7 @@ etwas. Diese Unterscheidung — **eingefroren gegen läuft-bekommt-aber-nichts**
 
 ### Gemessen, nicht behauptet
 
-QEMU, 3440×1440, Justins Topologie und **sein echtes `root.img`** aus
+QEMU, 3440×1440, the Boss's Topologie und **sein echtes `root.img`** aus
 dem veröffentlichten Abbild (`mcopy` aus `osum-usb.img`):
 
 | | Leerlauf | nach `sendkey a b c` + `mouse_move` |
@@ -89,7 +89,7 @@ also nie geflusht** — alles, was danach gemalt wird, landet im
 Zweitpuffer und kommt dort nicht mehr weg.
 
 In QEMU fiel das nicht auf, weil dort die Shell im Terminalfenster
-ständig neu startet und mit jeder Zeile Schmutz erzeugt. Auf Justins
+ständig neu startet und mit jeder Zeile Schmutz erzeugt. Auf the Boss's
 Brett steht der Schreibtisch still.
 
 **Gemessen am Bildschirmfoto vor der Behebung:** die obersten **84**
@@ -97,7 +97,7 @@ Bildzeilen der Tafel standen auf dem Schirm, die restlichen **258**
 nicht. Nach dem Einbau von `fb.flush` in `kopf_malen`: alle 342 Zeilen,
 in drei Fotos in Abständen identisch.
 
-Justin hat nach der Runde FASSUNG gemeldet „kein sichtbarer
+the Boss hat nach der Runde FASSUNG gemeldet „kein sichtbarer
 Unterschied". **Er hatte zum zweiten Mal recht.**
 
 Ob das auch die tote Eingabe erklärt, ist damit **nicht** gesagt — der
@@ -108,7 +108,7 @@ es erklärt, ist, warum wir seit drei Runden blind sind.
 
 ## 3. Die Taskleiste — was ausgeschlossen ist, und was jetzt gemessen wird
 
-**Justins Verdacht `strut edge=0` = obere Kante trifft nicht zu.**
+**the Boss's Verdacht `strut edge=0` = obere Kante trifft nicht zu.**
 Nachgesehen in `kernel/user/wlibc.fi:210` und `kernel/sys.fi:521`:
 
 ```
@@ -121,7 +121,7 @@ const WE_TOP:    u64 = 1
 `taskbar: STEHT x=0 y=1384 w=3440 h=56` ist auf einem 1440 hohen Schirm
 genau der untere Rand.
 
-Mit **Justins echtem `root.img`** läuft die Leiste in QEMU vollständig
+Mit **the Boss's echtem `root.img`** läuft die Leiste in QEMU vollständig
 durch — `qs: symbols n=3` (wie bei ihm), dann `STEHT`, `ready`,
 Knöpfe, Uhr — und ist auf dem Bildschirmfoto bei y=1384 sichtbar. **Der
 Fehler ist hier nicht reproduzierbar.** Also wird er meßbar gemacht:
@@ -148,7 +148,7 @@ Damit ist der Weg lückenlos:
 ## 4. Die Namen: OrientOS ist das System, Osum der Kern
 
 `docs/ROADMAP-UPDATE.md:28` sagt es seit langem — auf dem Schirm stand
-trotzdem überall Osum. Justins Vergleich trifft: der Kern heißt Linux,
+trotzdem überall Osum. the Boss's Vergleich trifft: der Kern heißt Linux,
 der Startschirm sagt Ubuntu.
 
 **`docs/NAMING.md` steht dem nicht entgegen** und wurde vorher gelesen:
@@ -181,7 +181,7 @@ Beide Kataloge lagen schon im Abbild (`/usr/share/locale/{de,en}/messages`,
 beide in der `PFLICHT`-Liste). Was fehlte, war der Schalter: die Sprache
 stand fest in `/users/root/config/locale`, und das
 Einstellungsprogramm, das sie umstellen kann, braucht Maus oder
-Tastatur — also genau das, was bei Justin klemmt.
+Tastatur — also genau das, was bei the Boss klemmt.
 
 `lang=en` auf der Kommandozeile → `kstate.M_LANGEN` → `kgui.locale_setzen`
 schreibt die Wahl **vor dem ersten Ring-3-Programm** in die Datei, an
@@ -227,7 +227,7 @@ weniger als vorher. Der Läufer ist zeitempfindlich; das ist in
 
 ---
 
-## 7. Was Justin tun soll
+## 7. Was the Boss tun soll
 
 1. Brennen, booten. **Ganz oben muss `osum <hash>` stehen** — steht dort
    etwas anderes, ist es eine andere Fassung.

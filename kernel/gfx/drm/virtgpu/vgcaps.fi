@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import sys.sysuser
+import drv.gpu.vgpu.vgpu
+import gfx.drm.drmuapi
+import gfx.drm.virtgpu.vgcmd
+
+export { getparam, get_caps }
+
+const MAX_SETS: u64 = 4
+const NOT_FOUND: u64 = 0xFFFFFFFF
+const PARAM_3D_FEATURES: u64 = 1
+const PARAM_CAPSET_QUERY_FIX: u64 = 2
+const PARAM_RESOURCE_BLOB: u64 = 3
+const PARAM_HOST_VISIBLE: u64 = 4
+const PARAM_CROSS_DEVICE: u64 = 5
+const PARAM_CONTEXT_INIT: u64 = 6
+const PARAM_SUPPORTED_CAPSET_IDS: u64 = 7
+const PARAM_EXPLICIT_DEBUG_NAME: u64 = 8
+const PARAM_CREATE_GUEST_HANDLE: u64 = 9
+const SCRATCH: u64 = 64
+
+static mut set_id: [u64; 4] = [0 as u64; 4]
+static mut set_version: [u64; 4] = [0 as u64; 4]
+static mut set_size: [u64; 4] = [0 as u64; 4]
+static mut set_count: u64 = 0
+static mut loaded: u64 = 0
+static mut info: [u64; 3] = [0 as u64; 3]
+
+fn load(state: u64) {
+    if loaded != 0 {
+        return
+    }
+    loaded = 1
+    var n: u64 = vgpu.num_capsets(state)
+    if n > MAX_SETS {
+        n = MAX_SETS
+    }
+    var i: u64 = 0
+    while i < n {
+        if vgcmd.capset_info(state, i, (&info[0]) as u64) {
+            set_id[set_count as usize] = info[0]
+            set_version[set_count as usize] = info[1]
+            set_size[set_count as usize] = info[2]
+            set_count = set_count + 1
+        }
+        i = i + 1
+    }
+}
+
+fn find(id: u64) -> u64 {
+    var i: u64 = 0
+    while i < set_count {
+        if set_id[i as usize] == id {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn id_mask() -> u64 {
+    var m: u64 = 0
+    var i: u64 = 0
+    while i < set_count {
+        m = m | (1 << set_id[i as usize])
+        i = i + 1
+    }
+    return m
+}
+
+fn param_value(state: u64, param: u64) -> u64 {
+    if !vgcmd.ready(state) {
+        return 0
+    }
+    if param == PARAM_3D_FEATURES || param == PARAM_CAPSET_QUERY_FIX {
+        return 1
+    }
+    if param == PARAM_SUPPORTED_CAPSET_IDS {
+        load(state)
+        return id_mask()
+    }
+    return 0
+}
+
+fn known(param: u64) -> bool {
+    return param >= PARAM_3D_FEATURES && param <= PARAM_CREATE_GUEST_HANDLE
+}
+
+fn getparam(state: u64, me: u64, a: u64) -> u64 {
+    let param: u64 = drmuapi.r64(a)
+    if !known(param) {
+        return errno.E_INVAL
+    }
+    drmuapi.w32(a + SCRATCH, param_value(state, param))
+    if !sysuser.copy_out(state, me, drmuapi.r64(a + 8), a + SCRATCH, 4) {
+        return errno.E_FAULT
+    }
+    return 0
+}
+
+fn get_caps(state: u64, me: u64, a: u64) -> u64 {
+    load(state)
+    let i: u64 = find(drmuapi.r32(a))
+    if i == NOT_FOUND {
+        return errno.E_INVAL
+    }
+    var n: u64 = drmuapi.r32(a + 16)
+    if n > set_size[i as usize] {
+        n = set_size[i as usize]
+    }
+    let src: u64 = vgcmd.capset_data(state, set_id[i as usize], drmuapi.r32(a + 4), set_size[i as usize])
+    if src == 0 {
+        return errno.E_IO
+    }
+    if !sysuser.copy_out(state, me, drmuapi.r64(a + 8), src, n) {
+        return errno.E_FAULT
+    }
+    return 0
+}

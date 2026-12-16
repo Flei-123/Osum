@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import libc.io
+import ulib
+
+export { load, refresh, path_of, store, valid_path, K_SANS, K_BOLD, K_MONO, PATH_MAX }
+
+const K_SANS: u64 = 0
+const K_BOLD: u64 = 1
+const K_MONO: u64 = 2
+const KEY_COUNT: u64 = 3
+const PATH_MAX: u64 = 96
+const CONF_BYTES: u64 = 400
+const NOT_FOUND: u64 = 0xFFFFFFFFFFFFFFFF
+const NEWLINE: u8 = 10 as u8
+
+static mut CONF_PATH: [u8; 16] = "/etc/fonts.conf\0"
+static mut PREFIX: [u8; 12] = "/lib/fonts/\0"
+static mut KEY_SANS: [u8; 6] = "sans=\0"
+static mut KEY_BOLD: [u8; 6] = "bold=\0"
+static mut KEY_MONO: [u8; 6] = "mono=\0"
+static mut conf_buf: [u8; 401] = [0 as u8; 401]
+static mut paths: [u8; 291] = [0 as u8; 291]
+static mut loaded: bool = false
+static mut out_buf: [u8; 401] = [0 as u8; 401]
+static mut probe_buf: [u8; 401] = [0 as u8; 401]
+
+fn key_text(k: u64) -> u64 {
+    if k == K_BOLD {
+        return (&KEY_BOLD[0 as usize]) as u64
+    }
+    if k == K_MONO {
+        return (&KEY_MONO[0 as usize]) as u64
+    }
+    return (&KEY_SANS[0 as usize]) as u64
+}
+
+fn valid_path(p: u64) -> bool {
+    var i: u64 = 0
+    while i < 11 {
+        if *((p + i) as *mut u8) != PREFIX[i as usize] {
+            return false
+        }
+        i = i + 1
+    }
+    var n: u64 = 11
+    while *((p + n) as *mut u8) != 0 as u8 {
+        let c: u8 = *((p + n) as *mut u8)
+        if c == 46 as u8 && *((p + n + 1) as *mut u8) == 46 as u8 {
+            return false
+        }
+        n = n + 1
+        if n >= PATH_MAX {
+            return false
+        }
+    }
+    return n > 11
+}
+
+fn slot_of(k: u64) -> u64 {
+    return (&paths[(k * (PATH_MAX + 1)) as usize]) as u64
+}
+
+fn take_value(at: u64, k: u64) {
+    let dst: u64 = slot_of(k)
+    var n: u64 = 0
+    while n < PATH_MAX {
+        let c: u8 = *((at + n) as *mut u8)
+        if c == NEWLINE || c == 0 as u8 {
+            break
+        }
+        *((dst + n) as *mut u8) = c
+        n = n + 1
+    }
+    *((dst + n) as *mut u8) = 0 as u8
+    if !valid_path(dst) {
+        *(dst as *mut u8) = 0 as u8
+    }
+}
+
+fn parse() {
+    var k: u64 = 0
+    while k < KEY_COUNT {
+        *(slot_of(k) as *mut u8) = 0 as u8
+        let at: u64 = ulib.find((&conf_buf[0 as usize]) as u64, key_text(k))
+        if at != NOT_FOUND {
+            take_value((&conf_buf[0 as usize]) as u64 + at + 5, k)
+        }
+        k = k + 1
+    }
+}
+
+fn load() {
+    if loaded {
+        return
+    }
+    loaded = true
+    var k: u64 = 0
+    while k < KEY_COUNT {
+        *(slot_of(k) as *mut u8) = 0 as u8
+        k = k + 1
+    }
+    let fd: u64 = io.open((&CONF_PATH[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let got: u64 = io.read_full(fd, (&conf_buf[0 as usize]) as u64, CONF_BYTES)
+    io.close(fd)
+    if ulib.bad(got) {
+        return
+    }
+    conf_buf[got as usize] = 0 as u8
+    parse()
+}
+
+fn read_probe() -> u64 {
+    probe_buf[0 as usize] = 0 as u8
+    let fd: u64 = io.open((&CONF_PATH[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let got: u64 = io.read_full(fd, (&probe_buf[0 as usize]) as u64, CONF_BYTES)
+    io.close(fd)
+    if ulib.bad(got) {
+        return 0
+    }
+    probe_buf[got as usize] = 0 as u8
+    return got
+}
+
+fn refresh() -> bool {
+    load()
+    let got: u64 = read_probe()
+    if ulib.streq((&probe_buf[0 as usize]) as u64, (&conf_buf[0 as usize]) as u64) {
+        return false
+    }
+    var i: u64 = 0
+    while i <= got {
+        conf_buf[i as usize] = probe_buf[i as usize]
+        i = i + 1
+    }
+    parse()
+    return true
+}
+
+fn path_of(k: u64) -> u64 {
+    load()
+    if k >= KEY_COUNT || *(slot_of(k) as *mut u8) == 0 as u8 {
+        return 0
+    }
+    return slot_of(k)
+}
+
+fn put_line(at: u64, k: u64, value: u64) -> u64 {
+    if value == 0 || !valid_path(value) {
+        return at
+    }
+    var n: u64 = at
+    let key: u64 = key_text(k)
+    var i: u64 = 0
+    while i < 5 {
+        out_buf[(n + i) as usize] = *((key + i) as *mut u8)
+        i = i + 1
+    }
+    n = n + 5
+    i = 0
+    while *((value + i) as *mut u8) != 0 as u8 {
+        out_buf[(n + i) as usize] = *((value + i) as *mut u8)
+        i = i + 1
+    }
+    n = n + i
+    out_buf[n as usize] = NEWLINE
+    return n + 1
+}
+
+fn store(sans: u64, bold: u64, mono: u64) -> bool {
+    var n: u64 = put_line(0, K_SANS, sans)
+    n = put_line(n, K_BOLD, bold)
+    n = put_line(n, K_MONO, mono)
+    let fd: u64 = io.create((&CONF_PATH[0 as usize]) as u64)
+    if ulib.bad(fd) {
+        return false
+    }
+    let wrote: u64 = io.write_all(fd, (&out_buf[0 as usize]) as u64, n)
+    io.close(fd)
+    return !ulib.bad(wrote) && wrote == n
+}

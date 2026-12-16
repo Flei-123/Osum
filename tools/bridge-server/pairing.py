@@ -107,3 +107,6 @@ def forget_device(g):
     g.code = None
     g.seen = 0.0
     g.bye = False
+    # Forgetting must also drop the auto-enrolment owner; otherwise JARVIS
+    # re-adopts the device on its next poll and it reappears in the menu.
+    g.enroll_uid = ''

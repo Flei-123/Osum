@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/shell/hwprobe.fi -- the slow hardware probes of lib/shell/hwcaps.fi: they parse /proc text.
+//   /proc/inputdevs  -> kinds of the HID devices (touchpad, touch screen, mouse)
+//   /proc/inputdiag  -> PS/2 pointer present
+//   /proc/wlan       -> a Wi-Fi driver is bound
+//   /proc/sleep      -> which system sleep the firmware allows (S3, suspend-to-idle, screen off only)
+// refresh() reads everything once; hwcaps calls it when a page opens, not on every capability poll.
+import libc.kcall
+import libc.errno
+import libc.octets
+
+export {
+    refresh, hid_kinds, ps2_pointer, wifi_bound, sleep_mode,
+    HID_KBD, HID_MOUSE, HID_PAD, HID_TOUCH,
+    SLEEP_UNKNOWN, SLEEP_NONE, SLEEP_S3, SLEEP_S2IDLE, SLEEP_SCREEN_OFF
+}
+
+// Same bit values as kernel/drv/hid/hidrep.fi K_KBD .. K_PEN (printed as `kind=` by /proc/inputdevs).
+const HID_KBD: u64 = 1
+const HID_MOUSE: u64 = 2
+const HID_PAD: u64 = 4
+const HID_TOUCH: u64 = 16
+
+const SLEEP_UNKNOWN: u64 = 0
+const SLEEP_NONE: u64 = 1
+const SLEEP_S3: u64 = 2
+const SLEEP_S2IDLE: u64 = 3
+const SLEEP_SCREEN_OFF: u64 = 4
+
+const SYS_READ: u64 = 0
+const SYS_OPEN: u64 = 2
+const SYS_CLOSE: u64 = 3
+const BUF_SIZE: u64 = 12288
+const NEWLINE: u64 = 10
+const ASCII_0: u64 = 48
+const ASCII_9: u64 = 57
+
+static mut buf: [u8; 12288] = [0 as u8; 12288]
+static mut seen_kinds: u64 = 0
+static mut seen_ps2: bool = false
+static mut seen_wifi: bool = false
+static mut seen_sleep: u64 = 0
+
+static mut p_inputdevs: [u8; 16] = "/proc/inputdevs\0"
+static mut p_inputdiag: [u8; 16] = "/proc/inputdiag\0"
+static mut p_wlan: [u8; 11] = "/proc/wlan\0"
+static mut p_sleep: [u8; 12] = "/proc/sleep\0"
+static mut w_hid: [u8; 4] = "hid\0"
+static mut w_kind: [u8; 6] = "kind=\0"
+static mut w_ps2: [u8; 13] = "ps2 present=\0"
+static mut w_bound: [u8; 13] = "driver=bound\0"
+static mut w_mode: [u8; 6] = "mode \0"
+static mut w_s3: [u8; 3] = "s3\0"
+static mut w_s2idle: [u8; 7] = "s2idle\0"
+static mut w_screen: [u8; 11] = "screen_off\0"
+static mut w_none: [u8; 5] = "none\0"
+
+fn base() -> u64 {
+    return (&buf[0 as usize]) as u64
+}
+
+fn cstr_len(p: u64) -> u64 {
+    var n: u64 = 0
+    while octets.ld8(p, n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+// Reads a whole proc file into buf; returns the byte count (0 when it cannot be opened).
+fn slurp(path: u64) -> u64 {
+    let fd: u64 = kcall.sys3(SYS_OPEN, path, 0, 0)
+    if errno.is_error(fd) {
+        return 0
+    }
+    var at: u64 = 0
+    var going: bool = true
+    while going && at < BUF_SIZE {
+        let got: u64 = kcall.sys3(SYS_READ, fd, base() + at, BUF_SIZE - at)
+        if got == 0 || errno.is_error(got) {
+            going = false
+        } else {
+            at = at + got
+        }
+    }
+    let _c: u64 = kcall.sys3(SYS_CLOSE, fd, 0, 0)
+    return at
+}
+
+fn match_at(n: u64, at: u64, lit: u64) -> bool {
+    let len: u64 = cstr_len(lit)
+    if at + len > n {
+        return false
+    }
+    var k: u64 = 0
+    while k < len {
+        if octets.ld8(base(), at + k) != octets.ld8(lit, k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn line_start(at: u64) -> bool {
+    return at == 0 || octets.ld8(base(), at - 1) == NEWLINE
+}
+
+fn is_digit(c: u64) -> bool {
+    return c >= ASCII_0 && c <= ASCII_9
+}
+
+fn number_at(n: u64, at: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = at
+    while i < n && is_digit(octets.ld8(base(), i)) {
+        v = v * 10 + (octets.ld8(base(), i) - ASCII_0)
+        i = i + 1
+    }
+    return v
+}
+
+// First offset of `lit` inside the line that starts at `from` (n when the line has none).
+fn find_in_line(n: u64, from: u64, lit: u64) -> u64 {
+    var i: u64 = from
+    while i < n && octets.ld8(base(), i) != NEWLINE {
+        if match_at(n, i, lit) {
+            return i
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn contains(n: u64, lit: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if match_at(n, i, lit) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// `hid<slot> kind=<bits>` lines of /proc/inputdevs; the first line (`i2c_ctrls=... hid_devs=`) does not start with `hid`.
+fn read_hid_kinds() -> u64 {
+    let n: u64 = slurp((&p_inputdevs[0 as usize]) as u64)
+    var kinds: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        if line_start(i) && match_at(n, i, (&w_hid[0 as usize]) as u64) && is_digit(octets.ld8(base(), i + 3)) {
+            let k: u64 = find_in_line(n, i, (&w_kind[0 as usize]) as u64)
+            if k < n {
+                kinds = kinds | number_at(n, k + cstr_len((&w_kind[0 as usize]) as u64))
+            }
+        }
+        i = i + 1
+    }
+    return kinds
+}
+
+fn read_ps2() -> bool {
+    let n: u64 = slurp((&p_inputdiag[0 as usize]) as u64)
+    var i: u64 = 0
+    while i < n {
+        if line_start(i) && match_at(n, i, (&w_ps2[0 as usize]) as u64) {
+            return octets.ld8(base(), i + cstr_len((&w_ps2[0 as usize]) as u64)) == ASCII_0 + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn read_wifi() -> bool {
+    let n: u64 = slurp((&p_wlan[0 as usize]) as u64)
+    return contains(n, (&w_bound[0 as usize]) as u64)
+}
+
+// The word after `mode ` on its own line (none, s3, s2idle, screen_off).
+fn read_sleep() -> u64 {
+    let n: u64 = slurp((&p_sleep[0 as usize]) as u64)
+    var i: u64 = 0
+    while i < n {
+        if line_start(i) && match_at(n, i, (&w_mode[0 as usize]) as u64) {
+            let w: u64 = i + cstr_len((&w_mode[0 as usize]) as u64)
+            if match_at(n, w, (&w_s2idle[0 as usize]) as u64) {
+                return SLEEP_S2IDLE
+            }
+            if match_at(n, w, (&w_s3[0 as usize]) as u64) {
+                return SLEEP_S3
+            }
+            if match_at(n, w, (&w_screen[0 as usize]) as u64) {
+                return SLEEP_SCREEN_OFF
+            }
+            if match_at(n, w, (&w_none[0 as usize]) as u64) {
+                return SLEEP_NONE
+            }
+            return SLEEP_UNKNOWN
+        }
+        i = i + 1
+    }
+    return SLEEP_UNKNOWN
+}
+
+fn refresh() {
+    seen_kinds = read_hid_kinds()
+    seen_ps2 = read_ps2()
+    seen_wifi = read_wifi()
+    seen_sleep = read_sleep()
+}
+
+fn hid_kinds() -> u64 {
+    return seen_kinds
+}
+
+fn ps2_pointer() -> bool {
+    return seen_ps2
+}
+
+fn wifi_bound() -> bool {
+    return seen_wifi
+}
+
+fn sleep_mode() -> u64 {
+    return seen_sleep
+}

@@ -56,28 +56,28 @@ for r in VBE_INDEX VBE_DATA VBE_ID VBE_XRES VBE_YRES VBE_BPP VBE_ENABLE \
          VBE_BANK VBE_VWIDTH VBE_VHEIGHT VBE_XOFF VBE_YOFF \
          VBE_DISABLED VBE_ENABLED VBE_LFB VBE_ID_LO VBE_ID_HI; do
     a=$(grep -aE "^const $r: (u16|u64) = " <(bash tools/structure/srcview.sh kernel/gfx/fb.fi) | sed 's/.*= //; s/ *\/\/.*//')
-    b=$(grep -aE "^const $r: (u16|u64) = " kernel/gfx/vmode.fi | sed 's/.*= //; s/ *\/\/.*//')
+    b=$(grep -ahE "^const $r: (u16|u64) = " kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi | sed 's/.*= //; s/ *\/\/.*//')
     if [ -n "$a" ] && [ "$a" = "$b" ]; then ok "$r is the same in fb.fi and vmode.fi ($a)"
     else bad "$r: fb.fi='$a', vmode.fi='$b'"; fi
 done
-v64=$(grep -aE '^const VBE_VRAM64K' kernel/gfx/vmode.fi | sed 's/.*= //; s/ *\/\/.*//')
+v64=$(grep -ahE '^const VBE_VRAM64K' kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi | sed 's/.*= //; s/ *\/\/.*//')
 same "VBE_VIDEO_MEMORY_64K is index 10 (0x0A)" "10" "$v64"
 
-d1=$(grep -aE '^const DISP_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
-d2=$(grep -aE '^const DLUT_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
+d1=$(grep -aE '^const DISP_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
+d2=$(grep -aE '^const DLUT_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
 [ -n "$d1" ] && ok "the kdata side of the mode driver is in kstate.fi: $d1" \
-             || bad "DISP_OFF is missing in kernel/lib/kstate.fi"
+             || bad "DISP_OFF is missing in kernel/lib/kstate/*.fi"
 [ -n "$d2" ] && ok "the kdata side of the lookup table is next to it: $d2" \
-             || bad "DLUT_OFF is missing in kernel/lib/kstate.fi"
+             || bad "DLUT_OFF is missing in kernel/lib/kstate/*.fi"
 same "and it directly follows the mode driver" \
     "$(printf '0x%X' $(( $d1 + 0x1000 )))" "$(printf '0x%X' $(( $d2 )))"
 foreign=$(grep -ran --include='*.fi' -E '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/ \
-    | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/user/dispctl.fi' \
+    | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/sys/sys/' -e '^kernel/user/dispctl.fi' \
               -e '^kernel/user/settings.fi' -e '^kernel/user/settings/' -e '^kernel/user/qs.fi' \
               -e '^kernel/user/snip.fi' -e '^kernel/user/wmd.fi' -e '^kernel/user/modeapply.fi' -e '^kernel/user/powerd.fi' -e '^kernel/user/qsmodes.fi' -e '^kernel/user/snipgrab.fi' || true)
 [ -z "$foreign" ] && ok "no call number from 1810..1819 lies outside the files of this round" \
                 || bad "call numbers from 1810..1819 also appear in: $(echo $foreign | tr '\n' ' ')"
-eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/sys/sys.fi | wc -l | tr -d ' ')
+eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | wc -l | tr -d ' ')
 same "kernel/sys/sys.fi holds exactly three numbers from the reserve" "3" "$eigen"
 
 if python3 tools/kernel/memmap.py kernel > "$TMPD/karte.txt" 2>&1; then
@@ -386,8 +386,8 @@ R="$TMPD/ring3.txt"
 has "$R" "osum\$ dispctl" "the program has started"
 t3=$(grep -ao 'dispctl: test [0-9]*' "$R" | head -1 | grep -o '[0-9]*$')
 same "the promises from ring 3" "12" "$t3"
-wig=$(grep -aE '^const WIG_BASE' kernel/sys/sys.fi | sed 's/.*= //')
-dg=$(grep -aE '^const SYS_OSUM_DISPGET' kernel/sys/sys.fi | sed 's/.*= //')
+wig=$(grep -aE '^const WIG_BASE' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | sed 's/.*= //')
+dg=$(grep -aE '^const SYS_OSUM_DISPGET' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | sed 's/.*= //')
 if [ "$dg" -gt "$((wig + 9))" ]; then
     ok "the call numbers of this round ($dg..) lie behind the widget block ($wig..$((wig+9)))"
 else

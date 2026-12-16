@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+const BLOCK_SIZE: u64 = 512
+
+const DEV_RAM: u64 = 0
+
+const DEV_ATA: u64 = 1
+
+const DEV_NVME: u64 = 2
+
+const DEV_ATA1: u64 = 3
+
+const DEV_AHCI: u64 = 5
+
+// --------------------------------------------------------------- ATA
+
+// The primary bus, master drive. The ports are the ones every PC has had
+// since 1986; QEMU speaks them because everything speaks them.
+const ATA_DATA: u16 = 0x1F0
+
+const ATA_COUNT: u16 = 0x1F2
+
+const ATA_LBA0: u16 = 0x1F3
+
+const ATA_LBA1: u16 = 0x1F4
+
+const ATA_LBA2: u16 = 0x1F5
+
+const ATA_DRIVE: u16 = 0x1F6
+
+const ATA_CMD: u16 = 0x1F7 // write: command, read: status
+
+const ATA_CTRL: u16 = 0x3F6
+
+const ST_BSY: u64 = 0x80
+
+const ST_DRQ: u64 = 0x08
+
+static mut v_dev_flushes: u64 = 0
+
+const C_VALID: u64 = 0x00
+
+const C_LBA: u64 = 0x08 // erste enthaltene LBA (absolut)
+
+const C_N: u64 = 0x10 // wie viele Sektoren
+
+const C_DEV: u64 = 0x18
+
+const C_HITS: u64 = 0x200
+
+const C_MISSES: u64 = 0x208
+
+const C_CMDS: u64 = 0x210 // wie viele ATA-Befehle daraus wurden
+
+const C_LAST: u64 = 0x220
+
+const C_RUNS: u64 = 0x228
+
+// r1181: ways 8..15 live in a lazily allocated frame run (the fixed data page of the cache, BLKD, has room for eight only).
+const C_XDATA: u64 = 0x258 // address of the extra data (8 ways * 4 KiB), 0 = not (yet) there
+
+const S_SECTORS_SEQ: u64 = 512
+
+const S_SLOTS: u64 = 4
+
+const SL_DATA: u64 = 0x00
+
+const SL_VALID: u64 = 0x08
+
+const SL_LBA: u64 = 0x10
+
+const SL_N: u64 = 0x18
+
+const SL_DEV: u64 = 0x20
+
+// ------------------------------------------------------------ r728
+// WRITE-BEHIND for the ATA volume path, scoped to one file-system call.
+//
+// `wb_begin` .. `wb_end` bracket a bulk operation (fs.write_at). While the
+// scope is open, sector writes to an ATA disk land in a direct-mapped RAM
+// table (128 sectors, slot = lba & 127) instead of going to the drive one
+// command per sector. Reads see the table first. Consecutive sectors sit in
+// consecutive slots, so the flush sends them as multi-sector WRITE commands.
+// The table is flushed when the OUTERMOST scope ends, on `flush`, when two
+// sectors collide in one slot, and before any read that must go to the
+// drive (so the drive never holds older data than a reader could see).
+// Nothing stays dirty after the call returns: the crash window is the same
+// system call as before.
+const W_BASE: u64 = 0x240 // address of the region, 0 = none
+
+const W_DEPTH: u64 = 0x248 // open scopes
+
+const W_DIRTY: u64 = 0x250 // valid slots
+
+const W_SINCE: u64 = 0x298 // tick of the oldest dirty slot
+
+const W_MODE: u64 = 0x2A0 // 0 eager, 1 data-only scope, 2 structural
+
+const W_META: u64 = 0x2B0 // first lba after the metadata sectors written before directory data, 0 = no ordering
+
+const W_LO: u64 = 0x2C0
+
+const W_HI: u64 = 0x2C8
+
+const W_FREED: u64 = 0x2A8 // 1 while freed blocks or inodes are not yet on the drive
+
+const W_SLOTS: u64 = 0x2D0
+
+const W_USED: u64 = 0x2D8
+
+const W_EPOCH: u64 = 0x2E8
+
+const W_EVICTS: u64 = 0x2F0
+
+const WB_CHUNK_SHIFT: u64 = 6
+
+const WB_SLOTS_SMALL: u64 = 4096
+
+const WM_DATA: u64 = 1
+
+const WB_PRE: u64 = 0x4000000000000000
+
+const WB_DEV_MASK: u64 = 0x3FFF
+
+const WC_PRE: u64 = 1
+
+const WC_ANY: u64 = 2
+
+const WB_LBA_MASK: u64 = 0x0000FFFFFFFFFFFF
+
+#[inline]
+
+static mut wb_batch_n: [u64; 1] = [0 as u64; 1]
+
+static mut wb_budget: [u64; 2] = [0 as u64; 2]
+
+const NO_WAY: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut stat_writes: u64 = 0

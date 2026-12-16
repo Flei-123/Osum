@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.memcopy
+import filelog.filelog
+import instkern
+import errname
+
+export { load, seen_text, sources_text, build_text, present, log_to }
+
+const SEEN_BYTES: u64 = 480
+const SEEN_READ: u64 = 470
+const SOURCES_BYTES: u64 = 420
+const BUILD_BYTES: u64 = 96
+const CHUNK_BYTES: u64 = 120
+const NEWLINE: u64 = 10
+const FIRST_DEVICE_SOURCE: u64 = 2
+
+static mut PATH_BRIEF: [u8; 21] = "/proc/bootroot_brief\0"
+static mut PATH_VERSION: [u8; 14] = "/proc/version\0"
+static mut TAG_SEEN: [u8; 5] = "seen\0"
+static mut TAG_SOURCES: [u8; 8] = "sources\0"
+static mut TAG_BUILD: [u8; 6] = "build\0"
+static mut KEY_PART: [u8; 5] = "part\0"
+static mut S_OPEN: [u8; 7] = " open \0"
+static mut S_MOUNT: [u8; 8] = " mount \0"
+static mut S_SEP: [u8; 3] = "; \0"
+static mut S_OPEN_OK: [u8; 4] = " ok\0"
+static mut seen_buf: [u8; 480] = [0 as u8; 480]
+static mut sources_buf: [u8; 420] = [0 as u8; 420]
+static mut build_buf: [u8; 96] = [0 as u8; 96]
+static mut chunk: [u8; 121] = [0 as u8; 121]
+static mut seen_len: u64 = 0
+static mut sources_len: u64 = 0
+static mut build_len: u64 = 0
+
+fn read_file(path: u64, dest: u64, max: u64) -> u64 {
+    memcopy.fill(dest, 0, max)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let got: u64 = ulib.sys(ulib.SYS_READ, fd, dest, max - 1)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(got) {
+        return 0
+    }
+    return got
+}
+
+fn first_line_only(dest: u64, len: u64) -> u64 {
+    var n: u64 = 0
+    while n < len && (*((dest + n) as *mut u8)) as u64 != NEWLINE {
+        n = n + 1
+    }
+    __mmio_write8((dest + n) as *mut u8, 0 as u8)
+    return n
+}
+
+fn put_text(dest: u64, at: u64, max: u64, src: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while (*((src + i) as *mut u8)) as u64 != 0 && n + 1 < max {
+        __mmio_write8((dest + n) as *mut u8, (*((src + i) as *mut u8)))
+        n = n + 1
+        i = i + 1
+    }
+    __mmio_write8((dest + n) as *mut u8, 0 as u8)
+    return n
+}
+
+fn put_status(at: u64, label: u64, mount_err: u64, open_err: u64) -> u64 {
+    let dest: u64 = (&sources_buf[0 as usize]) as u64
+    var n: u64 = put_text(dest, at, SOURCES_BYTES, instkern.ksrc_name(label))
+    if mount_err != 0 {
+        n = put_text(dest, n, SOURCES_BYTES, (&S_MOUNT[0 as usize]) as u64)
+        n = put_text(dest, n, SOURCES_BYTES, errname.name_of(mount_err))
+        return n
+    }
+    if open_err != 0 {
+        n = put_text(dest, n, SOURCES_BYTES, (&S_OPEN[0 as usize]) as u64)
+        return put_text(dest, n, SOURCES_BYTES, errname.name_of(open_err))
+    }
+    return put_text(dest, n, SOURCES_BYTES, (&S_OPEN_OK[0 as usize]) as u64)
+}
+
+fn build_sources() {
+    memcopy.fill((&sources_buf[0 as usize]) as u64, 0, SOURCES_BYTES)
+    var n: u64 = put_status(0, 0, 0, instkern.ksrc_open_err(0))
+    var i: u64 = FIRST_DEVICE_SOURCE
+    while i < instkern.ksrc_count() {
+        n = put_text((&sources_buf[0 as usize]) as u64, n, SOURCES_BYTES, (&S_SEP[0 as usize]) as u64)
+        n = put_status(n, i, instkern.ksrc_mount_err(i), instkern.ksrc_open_err(i))
+        i = i + 1
+    }
+    sources_len = n
+}
+
+fn load() {
+    seen_len = read_file((&PATH_BRIEF[0 as usize]) as u64, (&seen_buf[0 as usize]) as u64, SEEN_READ)
+    if seen_len != 0 {
+        seen_len = first_line_only((&seen_buf[0 as usize]) as u64, seen_len)
+    }
+    let got: u64 = read_file((&PATH_VERSION[0 as usize]) as u64, (&build_buf[0 as usize]) as u64, BUILD_BYTES)
+    build_len = first_line_only((&build_buf[0 as usize]) as u64, got)
+    build_sources()
+}
+
+fn present() -> bool {
+    return seen_len != 0
+}
+
+fn seen_text() -> u64 {
+    return (&seen_buf[0 as usize]) as u64
+}
+
+fn sources_text() -> u64 {
+    return (&sources_buf[0 as usize]) as u64
+}
+
+fn build_text() -> u64 {
+    return (&build_buf[0 as usize]) as u64
+}
+
+fn log_chunks(path: u64, tag: u64, text: u64, length: u64) {
+    var at: u64 = 0
+    while at < length {
+        var n: u64 = length - at
+        if n > CHUNK_BYTES {
+            n = CHUNK_BYTES
+        }
+        memcopy.fill((&chunk[0 as usize]) as u64, 0, CHUNK_BYTES + 1)
+        memcopy.copy((&chunk[0 as usize]) as u64, text + at, n)
+        filelog.begin(path, tag)
+        filelog.text((&KEY_PART[0 as usize]) as u64, (&chunk[0 as usize]) as u64)
+        filelog.end()
+        at = at + n
+    }
+}
+
+fn log_to(path: u64) {
+    log_chunks(path, (&TAG_BUILD[0 as usize]) as u64, (&build_buf[0 as usize]) as u64, build_len)
+    log_chunks(path, (&TAG_SEEN[0 as usize]) as u64, (&seen_buf[0 as usize]) as u64, seen_len)
+    log_chunks(path, (&TAG_SOURCES[0 as usize]) as u64, (&sources_buf[0 as usize]) as u64, sources_len)
+}

@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.arch
+import block.blk
+import fs.freecount
+import sync.fslock
+import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.kssec
+import lib.modes.words_vfs
+import fs.ofsext
+import fs.ofsj
+import fs.fs.fscbase
+
+const DIRECT_V1: u64 = 11
+
+const DIRECT_V2: u64 = 8
+
+// ------------------------------------- ROUND K15, ZWEITER NACHTRAG
+const G_INODES: u64 = 0
+
+const G_DATA: u64 = 8
+
+const G_BMSTART: u64 = 16
+
+const G_BMBLOCKS: u64 = 24
+
+const G_ITABLE: u64 = 32
+
+const G_ISIZE: u64 = 40 // Oktette je Inode
+
+const G_DIRENT: u64 = 56 // Oktette je Verzeichniseintrag
+
+const G_NAMELEN: u64 = 64
+
+const G_TOTAL: u64 = 80
+
+const G_XIN: u64 = 120
+
+
+#[inline]
+fn base_inodes(state: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksfs.FSG_OFF + G_INODES)
+    if n == 0 {
+        return fscbase.INODE_COUNT
+    }
+    return n
+}
+
+fn ext_inodes(state: u64) -> u64 {
+    return kstate.get(state, ksfs.FSG_OFF + G_XIN)
+}
+
+fn ext_itable(state: u64) -> u64 {
+    return kstate.get(state, ksfs.FSG_OFF + fscbase.G_XIT)
+}
+
+fn inode_count(state: u64) -> u64 {
+    return base_inodes(state) + ext_inodes(state)
+}
+
+fn geom_ext(state: u64, xbm: u64, xit: u64, xin: u64) {
+    freecount.invalidate()
+    kstate.set(state, ksfs.FSG_OFF + fscbase.G_XBM, xbm)
+    kstate.set(state, ksfs.FSG_OFF + fscbase.G_XIT, xit)
+    kstate.set(state, ksfs.FSG_OFF + G_XIN, xin)
+}
+
+fn ext_bm_blocks(state: u64) -> u64 {
+    if kstate.get(state, ksfs.FSG_OFF + fscbase.G_XBM) == 0 {
+        return 0
+    }
+    let total: u64 = kstate.get(state, ksfs.FSG_OFF + G_TOTAL)
+    let cover: u64 = base_cover(state)
+    if total <= cover {
+        return 0
+    }
+    return ofsext.bm_blocks_for(total - cover)
+}
+
+fn data_start(state: u64) -> u64 {
+    let d: u64 = kstate.get(state, ksfs.FSG_OFF + G_DATA)
+    if d == 0 {
+        return fscbase.DATA_START
+    }
+    return d
+}
+
+fn geom(state: u64, inodes: u64, data: u64) {
+    freecount.invalidate()
+    kstate.set(state, ksfs.FSG_OFF + G_INODES, inodes)
+    kstate.set(state, ksfs.FSG_OFF + G_DATA, data)
+}
+
+// ---------------------------------------------------------- RUNDE OFS3
+fn bm_start(state: u64) -> u64 {
+    let v: u64 = kstate.get(state, ksfs.FSG_OFF + G_BMSTART)
+    if v == 0 {
+        return fscbase.BITMAP_BLOCK
+    }
+    return v
+}
+
+fn bm_blocks(state: u64) -> u64 {
+    let v: u64 = kstate.get(state, ksfs.FSG_OFF + G_BMBLOCKS)
+    if v == 0 {
+        return 1
+    }
+    return v
+}
+
+fn bitmap_blocks(state: u64) -> u64 {
+    return bm_blocks(state)
+}
+
+fn bitmap_needed(n: u64) -> u64 {
+    return (n + fscbase.BITS_PER_BLOCK - 1) / fscbase.BITS_PER_BLOCK
+}
+
+fn geom_j(state: u64, js: u64, jb: u64) {
+    kstate.set(state, ksfs.FSG_OFF + fscbase.G_JSTART, js)
+    kstate.set(state, ksfs.FSG_OFF + fscbase.G_JBLOCKS, jb)
+}
+
+fn geom_total(state: u64, n: u64) {
+    freecount.invalidate()
+    kstate.set(state, ksfs.FSG_OFF + G_TOTAL, n)
+}
+
+fn total_blocks(state: u64) -> u64 {
+    let dev: u64 = blk.blocks(state)
+    let n: u64 = kstate.get(state, ksfs.FSG_OFF + G_TOTAL)
+    if n == 0 || n > dev {
+        return dev
+    }
+    return n
+}
+
+fn itable(state: u64) -> u64 {
+    let v: u64 = kstate.get(state, ksfs.FSG_OFF + G_ITABLE)
+    if v == 0 {
+        return fscbase.INODE_START
+    }
+    return v
+}
+
+
+#[inline]
+fn inode_bytes(state: u64) -> u64 {
+    let v: u64 = kstate.get(state, ksfs.FSG_OFF + G_ISIZE)
+    if v == 0 {
+        return fscbase.INODE_SIZE
+    }
+    return v
+}
+
+
+#[inline]
+fn inodes_per_block(state: u64) -> u64 {
+    return fscbase.BS / inode_bytes(state)
+}
+
+fn dirent_size(state: u64) -> u64 {
+    let v: u64 = kstate.get(state, ksfs.FSG_OFF + G_DIRENT)
+    if v == 0 {
+        return fscbase.DIRENT
+    }
+    return v
+}
+
+fn name_len(state: u64) -> u64 {
+    let v: u64 = kstate.get(state, ksfs.FSG_OFF + G_NAMELEN)
+    if v == 0 {
+        return fscbase.NAME_LEN
+    }
+    return v
+}
+
+fn geom3(state: u64, bms: u64, bmb: u64, itab: u64, isz: u64,
+    dent: u64, nlen: u64) {
+    kstate.set(state, ksfs.FSG_OFF + G_BMSTART, bms)
+    kstate.set(state, ksfs.FSG_OFF + G_BMBLOCKS, bmb)
+    kstate.set(state, ksfs.FSG_OFF + G_ITABLE, itab)
+    kstate.set(state, ksfs.FSG_OFF + G_ISIZE, isz)
+    kstate.set(state, ksfs.FSG_OFF + fscbase.G_IHINT, 0)
+    geom_ext(state, 0, 0, 0)
+    kstate.set(state, ksfs.FSG_OFF + G_DIRENT, dent)
+    kstate.set(state, ksfs.FSG_OFF + G_NAMELEN, nlen)
+    kstate.set(state, ksfs.FSG_OFF + fscbase.G_HINT, 0)
+    fscbase.dir_cursor = 0
+}
+
+fn base_cover(state: u64) -> u64 {
+    return bm_blocks(state) * fscbase.BITS_PER_BLOCK
+}
+
+fn max_blocks(state: u64) -> u64 {
+    return (bm_blocks(state) + ext_bm_blocks(state)) * fscbase.BITS_PER_BLOCK
+}
+
+fn max_file(state: u64) -> u64 {
+    var n: u64 = directs(state) + fscbase.PER_BLOCK + fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    if version(state) >= fscbase.OFS_V3 {
+        n = n + fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK
+        n = n + fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    }
+    return n * fscbase.BS
+}
+
+fn follows_symlinks(state: u64) -> bool {
+    return !kstate.mode_on(state, ksfs.O_NOLINKS)
+}
+
+// ------------------------------------------------------ the scratch area
+
+// ------------------------------------------------------------ round K5
+//
+// EVERY CRITICAL SECTION OF THIS FILE GETS A LOCK. Up to round K2 the six
+// places below made do with `sched.irq_save` -- turning interrupts off,
+// which keeps this core's own handlers out of a half-written superblock
+// and keeps NOTHING out on a machine with four cores. The pairs were
+// already there and already correct, so the change is one word each: the
+// same places now take `atomic.L_FS` as well.
+//
+// The lock is never held while another lock is taken. `blk.fi` and the
+// two drivers under it have none of their own, and nothing in this file
+// calls the scheduler between `enter` and `leave` -- which is the rule
+// that makes this kernel's locks unable to deadlock (see
+// sched.fi::create).
+//
+// IT IS HELD WHILE THE SAME LOCK IS TAKEN AGAIN, THOUGH, and the first
+// version of this round deadlocked on exactly that: `format` writes the
+// root directory through `dir_init`, which writes through `write_at`,
+// which is one of the six entry points that take the lock. The core sat
+// waiting for a lock it was holding itself, with interrupts off, and the
+// machine went quiet at "fs: format ".
+//
+// So the pair below is RE-ENTRANT on the same core: if the lock already
+// belongs to this core, the nested call only notes that it must not give
+// it back. That is safe to decide by reading the owner word, because
+// interrupts are off from the line above -- no other core can have
+// written THIS core's number into it. Bit 63 of the saved flags carries
+// the note; the processor never sets it, and `sched.irq_restore` only
+// looks at bit 9.
+fn free(state: u64) -> bool {
+    return !fslock.mine(state)
+}
+
+fn ready(state: u64) -> bool {
+    return kstate.get(state, ksfs.FS_READY) != 0
+}
+
+fn enter(state: u64) -> u64 {
+    let flags: u64 = fslock.enter(state)
+    ofsj.begin(state)
+    return flags
+}
+
+fn leave(state: u64, flags: u64) {
+    let _ok: bool = ofsj.commit_lazy(state)
+    fslock.leave(state, flags)
+}
+
+fn lock_only(state: u64) -> u64 {
+    return fslock.enter(state)
+}
+
+fn unlock_only(state: u64, flags: u64) {
+    fslock.leave(state, flags)
+}
+
+fn flags_nested(flags: u64) -> bool {
+    return fslock.nested(flags)
+}
+
+
+#[inline]
+fn buf_sb(state: u64) -> u64 {
+    return state + ksfs.FS_OFF
+}
+
+
+#[inline]
+fn buf_in(state: u64) -> u64 {
+    return state + ksfs.FS_INODE_BUF
+}
+
+
+#[inline]
+fn inode_block_load(state: u64, lba: u64) -> bool {
+    if ofsj.held(state, lba) {
+        ofsj.held_drop()
+        return true
+    }
+    return ofsj.read(state, lba, buf_in(state))
+}
+
+
+#[inline]
+fn inode_block_peek(state: u64, lba: u64) -> bool {
+    if ofsj.held(state, lba) {
+        return true
+    }
+    if !ofsj.read(state, lba, buf_in(state)) {
+        return false
+    }
+    ofsj.hold(state, lba)
+    return true
+}
+
+
+#[inline]
+fn buf_dt(state: u64) -> u64 {
+    return state + ksfs.FS_OFF + 1024
+}
+
+
+#[inline]
+fn buf_bm(state: u64) -> u64 {
+    return state + ksfs.FS_OFF + 1536
+}
+
+
+#[inline]
+fn buf_ib(state: u64) -> u64 {
+    return state + ksfs.FS_OFF + 2048
+}
+
+
+#[inline]
+fn buf_nm(state: u64) -> u64 {
+    return state + ksfs.FS_OFF + 2560
+}
+
+fn buf_zz(state: u64) -> u64 {
+    return state + ksfs.FS_OFF + 3072
+}
+
+// Round K4: the SECOND level of the double indirect block. It cannot share
+// a buffer with `buf_ib` -- walking two levels means holding both -- and it
+// cannot be `buf_zz` either, because `block_alloc` writes into that one to
+// zero a fresh block.
+
+#[inline]
+fn buf_i2(state: u64) -> u64 {
+    return state + ksfs.FS_OFF + 3584
+}
+
+fn copy(from: u64, to: u64, n: u64) {
+    arch.copy_octets(to, from, n)
+}
+
+fn root(state: u64) -> u64 {
+    return kstate.get(state, ksfs.FS_ROOT)
+}
+
+// ---------------------------------------------------------- Runde K13
+
+fn version(state: u64) -> u64 {
+    if kstate.mode_on(state, words_vfs.M_FORCEV2) {
+        return fscbase.OFS_V2
+    }
+    let v: u64 = kstate.get(state, ksmem.K13_OFF + kssec.U_FSVER)
+    if v == 0 {
+        return fscbase.OFS_V1
+    }
+    return v
+}
+
+fn directs(state: u64) -> u64 {
+    if version(state) >= fscbase.OFS_V2 {
+        return DIRECT_V2
+    }
+    return DIRECT_V1
+}
+
+// ---------------------------------------------------------- the inodes
+
+fn inode_slot(state: u64, ino: u64) -> u64 {
+    let base: u64 = base_inodes(state)
+    if ino <= base {
+        return ino - 1
+    }
+    return ino - 1 - base
+}
+
+fn inode_block_of(state: u64, ino: u64) -> u64 {
+    let slot: u64 = inode_slot(state, ino) / inodes_per_block(state)
+    if ino <= base_inodes(state) {
+        return itable(state) + slot
+    }
+    return kstate.get(state, ksfs.FSG_OFF + fscbase.G_XIT) + slot
+}
+
+fn inode_off(state: u64, ino: u64) -> u64 {
+    return (inode_slot(state, ino) % inodes_per_block(state)) * inode_bytes(state)
+}

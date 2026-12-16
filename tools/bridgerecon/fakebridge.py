@@ -32,6 +32,22 @@ def stall_active():
         return False
 
 
+def drop_active():
+    # The file holds how many more requests to swallow without any answer.
+    if not config["drop"]:
+        return False
+    try:
+        with open(config["drop"]) as f:
+            left = int(f.read().strip() or "0")
+    except (OSError, ValueError):
+        return False
+    if left <= 0:
+        return False
+    with open(config["drop"], "w") as f:
+        f.write(str(left - 1))
+    return True
+
+
 def parse_messages(body):
     messages = []
     i = 0
@@ -120,6 +136,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length else b""
         messages = parse_messages(body)
         names = ",".join(m[0] for m in messages if m) or "-"
+        if drop_active():
+            record("REQ-DROPPED %s" % names)
+            self.close_connection = True
+            return
         if stall_active():
             record("REQ-STALLED %s" % names)
             held = hold_until_closed(self.connection)
@@ -161,10 +181,12 @@ def main():
     parser.add_argument("--bind", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--stall", required=True)
+    parser.add_argument("--drop", default="")
     parser.add_argument("--job", default="")
     args = parser.parse_args()
     config["log"] = args.log
     config["stall"] = args.stall
+    config["drop"] = args.drop
     config["job"] = args.job or None
     threading.Thread(target=serve_dns, args=(args.bind,), daemon=True).start()
     server = TlsServer((args.bind, 443), Handler)

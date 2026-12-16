@@ -119,7 +119,7 @@ Same kernel image, two QEMU command lines:
 
 | field | plain QEMU | with `-smbios` |
 |---|---|---|
-| `system_serial` | *(empty)* | `SN-JUSTIN-0001` |
+| `system_serial` | *(empty)* | `SN-TESTER-0001` |
 | `uuid` | sixteen zero octets | `11111111-2222-...` |
 | `uuid_valid` | `0` | `1` |
 | baseboard | **absent** | present |
@@ -356,7 +356,7 @@ compares it out of the disk image: 29,104 octets, byte for byte identical.
   kept" and half of it was false; nothing restored before had needed to
   *run*. Fixed with `chmod` (syscall 90).
 * The earlier rename commit substituted `bak` -> `backup` inside string
-  literals without adjusting the `[u8; N]` lengths, which Firn requires to
+  literals without adtesterg the `[u8; N]` lengths, which Firn requires to
   match exactly. Thirteen declarations were three octets short and the
   round **did not compile at all**; `PROGS` also still named a file that
   no longer existed. A rename in this language is not a text substitution.

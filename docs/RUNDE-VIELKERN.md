@@ -55,7 +55,7 @@ nicht früher.
 | `sched.darf_ring3` | „nur Kern 0“ | „nur ein Kern mit **geprüfter** GS-Basis“ |
 
 `EFER.SCE` je Kern ist kein Detail: ohne dieses Bit ist `syscall` auf
-einem Anwendungskern ein `#UD` — dieselbe Ausnahme wie auf Justins Foto,
+einem Anwendungskern ein `#UD` — dieselbe Ausnahme wie auf the Boss's Foto,
 nur aus einem anderen Grund.
 
 ### Der Beweis
@@ -86,7 +86,7 @@ Schirm stand:
 
     12 STUFE ST 38 MAX 38 RND 12970 LOOP 1362 TB 1 W
 
-`WA`, `T`, `KS` und `R3F` waren **abgeschnitten**. Ich habe Justin
+`WA`, `T`, `KS` und `R3F` waren **abgeschnitten**. Ich habe the Boss
 gebeten, etwas nachzusehen, das er nicht sehen konnte.
 
 Behoben in drei Schritten:
@@ -152,14 +152,14 @@ Startzeile des Kerns:
 Unter QEMU ist die Zeilenbreite **genau** Breite mal vier. Auf echter
 Firmware ist sie das oft nicht — eine GOP meldet für 3440 gern 3456 je
 Zeile. Jede Rechnung, die `breite * 4` schreibt, wo `zeilenbreite`
-stehen müsste, wäre im Prüfstand richtig und auf Justins Brett falsch.
+stehen müsste, wäre im Prüfstand richtig und auf the Boss's Brett falsch.
 
 Dafür gibt es jetzt **`fbpad=<n>`**: die gemeldete Breite wird um n
 Bildpunkte verkleinert, die Zeilenbreite bleibt. Kein Oktett außerhalb
 des echten Rahmenpuffers.
 
     ohne:  fb: 3440x1440x32  pitch=13760
-    mit:   fb: 3424x1440x32  pitch=13760      <- genau Justins Fall
+    mit:   fb: 3424x1440x32  pitch=13760      <- genau the Boss's Fall
 
 Gemessen am Bildschirmfoto beider Läufe:
 
@@ -177,7 +177,7 @@ Zeichen können links noch auf einem zweiten Weg verschwinden: durch das
 **Schnittfenster**. `wm.fb_glyph` lässt jeden Bildpunkt mit `pxx < ax0`
 aus. Liegt `ax0` rechts vom Titelanfang, fehlt genau der linke Teil des
 Textes — und der Rahmen bleibt heil, weil er in einem anderen Aufruf mit
-einem anderen Schnitt gemalt wird. Das passt auf Justins Beobachtung
+einem anderen Schnitt gemalt wird. Das passt auf the Boss's Beobachtung
 (`inal -- sh` statt `Terminal -- sh`) genauer als jede Stride-Theorie.
 
 Das ist jetzt keine Vermutung mehr, sondern eine **Zahl**: `TK` auf
@@ -237,7 +237,7 @@ mehr vollständig:
 `pid=0` heißt: `elf.spawn` hat gar nicht erst angelegt — es gibt keine
 `elf: start`-Zeile davor, keinen `user fault`, keine Ausnahme. Zweimal
 von zwei Läufen, also kein Zufall. Danach ist die Leiste weg
-(`7 LEISTE KEIN`), und damit ist genau das kaputt, worum es Justin
+(`7 LEISTE KEIN`), und damit ist genau das kaputt, worum es the Boss
 geht.
 
 Der Kern-Unterbau ist davon **nicht** betroffen: dieselben Kerne, die
@@ -302,7 +302,7 @@ schreiben mehrere Kerne gleichzeitig auf dieselbe Leitung, und
 `serial.puts` nimmt keine Sperre (`atomic.L_CONSOLE` ist definiert und
 wird von niemandem genommen). Eine Sperre dort wäre eine Sperre im
 Unterbrechungspfad und kann sich mit sich selbst verklemmen — das ist
-eine eigene Runde. Für Justin ändert sich nichts: sein Brett hat keine
+eine eigene Runde. Für the Boss ändert sich nichts: sein Brett hat keine
 serielle Leitung (`LSR FF`). Für den Prüfstand heißt es, dass einzelne
 Protokollzeilen ineinanderlaufen können.
 
@@ -446,7 +446,7 @@ die Zeilen herum, deren Text gemessen wird.
 Runde BLECHKERN hat ihren Fehler nicht deshalb übersehen, weil er
 schwer zu sehen war, sondern weil **niemand ihn herbeiführen konnte**.
 Die Bedingung stand im Kommentar, die Abnahme war grün, und aufgefallen
-ist es auf Justins Brett.
+ist es auf the Boss's Brett.
 
 Zwei neue Wörter auf der Kernel-Befehlszeile machen ihn bestellbar:
 
@@ -461,7 +461,7 @@ Zwei neue Wörter auf der Kernel-Befehlszeile machen ihn bestellbar:
     keine Ausnahme, nur Kern 0 bekommt Systemaufrufe
 
 **Mit `gsluege r3blind` muß er brechen** — und er bricht mit genau der
-Signatur von Justins Foto:
+Signatur von the Boss's Foto:
 
     absturz:  0 *** ABSTURZ *** VEK 6 #UD
     absturz:  1 RIP 0000000000000007

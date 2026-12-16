@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef LKPI_LINUX_PREEMPT_H
+#define LKPI_LINUX_PREEMPT_H
+#include <linux/types.h>
+/* One CPU, no kernel preemption inside a module call: the markers only keep the compiler honest. */
+#define preempt_disable() barrier()
+#define preempt_enable() barrier()
+#define preempt_enable_no_resched() barrier()
+#define preempt_count() 0
+#define preemptible() 1
+#define migrate_disable() do { } while (0)
+#define migrate_enable() do { } while (0)
+#define in_hardirq() 0
+#define in_nmi() 0
+#define in_irq() 0
+#define in_serving_softirq() 0
+#define irqs_disabled() 0
+#endif

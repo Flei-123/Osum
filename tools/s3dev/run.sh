@@ -30,7 +30,6 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
 
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 TMPD=$(mktemp -d)
 trap '[ -n "${S3DEV_KEEP:-}" ] && { rm -rf "$S3DEV_KEEP"; mkdir -p "$S3DEV_KEEP"; cp "$TMPD"/l-*.txt "$S3DEV_KEEP"/ 2>/dev/null; }; rm -rf "$TMPD"' EXIT
 pass=0; fail=0
@@ -45,24 +44,23 @@ num() { local name=$1 value=$2 op=$3 want=$4
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy socat; do
     command -v "$w" >/dev/null 2>&1 || { echo "S3DEV: skipped, $w missing"; exit 0; }
 done
-[ -x "$LIMINE/limine" ] || { echo "S3DEV: skipped, Limine missing"; exit 0; }
+bash tools/bootloader/build-bios.sh "$TMPD/bios" > "$TMPD/bios-build.txt" 2>&1 || { tail -5 "$TMPD/bios-build.txt"; echo "S3DEV: osboot BIOS build failed"; exit 1; }
 CYCLES=${CYCLES:-3}
 EXTRA=${S3DEV_EXTRA:-}
 
 mkimg() { # kernel img cmdline
     local t="$TMPD/esp.img"
-    printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    cmdline: %s\n' "$3" > "$TMPD/limine.conf"
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\ncmdline %s\n' "$3" > "$TMPD/osboot.cfg"
     rm -f "$2" "$t"
     dd if=/dev/zero of="$2" bs=1M count=0 seek=48 status=none
     sgdisk --clear --new=1:2048:+40M --typecode=1:EF00 "$2" >/dev/null 2>&1 || return 1
     dd if=/dev/zero of="$t" bs=1M count=40 status=none
     mkfs.vfat -F 32 "$t" >/dev/null 2>&1 || return 1
-    mcopy -i "$t" "$LIMINE/limine-bios.sys" ::/limine-bios.sys || return 1
-    mcopy -i "$t" "$TMPD/limine.conf" ::/limine.conf || return 1
+    mcopy -i "$t" "$TMPD/osboot.cfg" ::/osboot.cfg || return 1
     mcopy -i "$t" "$1" ::/osum.mb || return 1
     dd if="$t" of="$2" bs=512 seek=2048 conv=notrunc status=none
     rm -f "$t"
-    "$LIMINE/limine" bios-install "$2" >/dev/null 2>&1
+    python3 tools/bootloader/biosinstall.py "$2" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
 }
 
 echo "== 1. build =="

@@ -57,6 +57,9 @@ cat /etc/ota.conf
 echo ==COFF==
 privacy auto clock off
 cat /etc/ntp.conf
+echo ==CROFF==
+privacy auto crash off
+cat /etc/crashd.conf
 echo ==R3==
 privacy
 echo ==BAD==
@@ -83,7 +86,7 @@ timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 \
     -drive "file=$TMPD/d.img,format=raw,if=ide,index=0" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 tr -cd '\11\12\15\40-\176' < "$TMPD/o.txt" > "$TMPD/o.klar"
-for s in "R1 UOFF" "UOFF R2" "R2 UON" "UON COFF" "COFF R3" "R3 BAD" "BAD BADCONF" "BADCONF NOAUTO" "NOAUTO END"; do
+for s in "R1 UOFF" "UOFF R2" "R2 UON" "UON COFF" "COFF CROFF" "CROFF R3" "R3 BAD" "BAD BADCONF" "BADCONF NOAUTO" "NOAUTO END"; do
     set -- $s; part "$TMPD/o.klar" "$1" "$2" > "$TMPD/$1.txt"
 done
 has "$TMPD/R1.txt" "${BRAND_PRODUCT} privacy report" "report: header"
@@ -93,19 +96,23 @@ has "$TMPD/R1.txt" "https://updates.example.test/feed" "report: update source co
 has "$TMPD/R1.txt" "time.example.test" "report: clock server comes from /etc/ntp.conf"
 has "$TMPD/R1.txt" "3600 s" "report: update interval from the file"
 has "$TMPD/R1.txt" "900 s" "report: clock interval from the file"
-[ "$(grep -ac 'switch:   ON' "$TMPD/R1.txt")" = 2 ] && ok "report: both switches ON (auto=ja, auto=true)" || bad "report: both switches ON"
+[ "$(grep -ac 'switch:   ON' "$TMPD/R1.txt")" = 3 ] && ok "report: all three switches ON (auto=ja, auto=true, crash default)" || bad "report: all three switches ON"
 has "$TMPD/UOFF.txt" "ok: update off" "update off: confirmed"
 has "$TMPD/UOFF.txt" "auto=nein" "update off: the file says auto=nein"
 has "$TMPD/UOFF.txt" "source=https://updates.example.test/feed" "update off: the source line stays"
-[ "$(grep -ac 'switch:   OFF' "$TMPD/R2.txt")" = 1 ] && [ "$(grep -ac 'switch:   ON' "$TMPD/R2.txt")" = 1 ] && ok "report after off: update OFF, clock still ON" || bad "report after off"
+[ "$(grep -ac 'switch:   OFF' "$TMPD/R2.txt")" = 1 ] && [ "$(grep -ac 'switch:   ON' "$TMPD/R2.txt")" = 2 ] && ok "report after off: update OFF, clock and crash still ON" || bad "report after off"
 has "$TMPD/UON.txt" "auto=ja" "update on: the file says auto=ja again"
 has "$TMPD/COFF.txt" "auto=false" "clock off: the file says auto=false"
 has "$TMPD/COFF.txt" "server=time.example.test" "clock off: the server line stays"
-[ "$(grep -ac 'switch:   OFF' "$TMPD/R3.txt")" = 1 ] && [ "$(grep -ac 'switch:   ON' "$TMPD/R3.txt")" = 1 ] && ok "report: update ON, clock OFF" || bad "report: update ON, clock OFF"
-has "$TMPD/BAD.txt" "usage: privacy auto update|clock on|off" "bad argument: usage text"
+[ "$(grep -ac 'switch:   OFF' "$TMPD/R3.txt")" = 2 ] && [ "$(grep -ac 'switch:   ON' "$TMPD/R3.txt")" = 1 ] && ok "report: update ON, clock and crash OFF" || bad "report: update ON, clock and crash OFF"
+has "$TMPD/R1.txt" "crash upload: see below" "report: crash upload points to its own block"
+has "$TMPD/R1.txt" "crash reports" "report: crash report block"
+has "$TMPD/CROFF.txt" "ok: crash off" "crash off: confirmed"
+has "$TMPD/CROFF.txt" "auto=false" "crash off: /etc/crashd.conf says auto=false"
+has "$TMPD/BAD.txt" "usage: privacy auto update|clock|crash on|off" "bad argument: usage text"
 hasnot "$TMPD/BADCONF.txt" "maybe" "bad argument: nothing was written"
-[ "$(grep -ac 'switch:   ON' "$TMPD/NOAUTO.txt")" = 1 ] && [ "$(grep -ac 'switch:   OFF' "$TMPD/NOAUTO.txt")" = 1 ] \
-    && ok "COUNTER-PROBE: no auto= -> update ON (default), clock OFF" || bad "COUNTER-PROBE: no auto= defaults"
+[ "$(grep -ac 'switch:   ON' "$TMPD/NOAUTO.txt")" = 1 ] && [ "$(grep -ac 'switch:   OFF' "$TMPD/NOAUTO.txt")" = 2 ] \
+    && ok "COUNTER-PROBE: no auto= -> update ON (default), clock OFF, crash OFF (set above)" || bad "COUNTER-PROBE: no auto= defaults"
 # static checks
 grep -q ' sysinfo ' tools/usbimg/build.sh && grep -q ' privacy ' tools/usbimg/build.sh && ok "usbimg PROGS has sysinfo + privacy" || bad "usbimg PROGS"
 for l in de en; do

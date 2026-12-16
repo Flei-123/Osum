@@ -29,7 +29,7 @@ konto: anbieter = xoffi
 konto: bereich  = alpha
 konto: subjekt  = 1003
 konto: datenort = https://react.xoffi.com
-konto: lokal    = justin
+konto: lokal    = tester
 konto: zugriff  = <das Zugriffstoken>
 konto: ablauf   = 1788686751
 ```

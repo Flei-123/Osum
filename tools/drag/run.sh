@@ -5,7 +5,7 @@
 #   /root/jarvis/bin/heavy bash tools/drag/run.sh            all four cases (about 4 x 3 min)
 #   CASES="2-new 2-old" bash tools/drag/run.sh               only some of them
 #
-# Cases: <scale>-<new|old>; scale 1 = 1920x1080 (1280x800 is covered by the VM diagnostic board), scale 2 = 3440x1440 (Justin's Dell). `old` boots the kernel with the word `nodragbar`
+# Cases: <scale>-<new|old>; scale 1 = 1920x1080 (1280x800 is covered by the VM diagnostic board), scale 2 = 3440x1440 (the Boss's Dell). `old` boots the kernel with the word `nodragbar`
 # (the lifted window is painted without frame and title bar, as before the fix) and is the COUNTER-PROOF: the same series must show
 # frames without a bar there, or the check measured nothing.
 # What is measured: tools/design/drive.py `schleppfoto` grabs the title bar of the terminal window, drags it in 6 steps (button held,

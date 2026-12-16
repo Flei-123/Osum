@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import wlan.caps
+import libc.octets
+
+export {
+    Rs, rs_new, rs_set_peer, rs_fill, rs_on_tx, rs_take_dirty, rs_ht, rs_start, rs_len, rs_downs, rs_ups,
+    RATE_ANT_A, RATE_HT, RATE_SGI, RATE_LEGACY_6M, RATE_LEGACY_12M, RATE_LEGACY_24M, RATE_HT_MCS_MASK, LQ_RATES
+}
+
+const LQ_RATES: u64 = 16
+const LADDER_MAX: u64 = 16
+const RATE_ANT_A: u64 = 0x4000
+const RATE_HT: u64 = 0x100
+const RATE_SGI: u64 = 0x2000
+const RATE_HT_MCS_MASK: u64 = 0x7F
+const PLCP_6M: u64 = 0xD
+const PLCP_12M: u64 = 0x5
+const PLCP_24M: u64 = 0x9
+const RATE_LEGACY_6M: u64 = RATE_ANT_A | PLCP_6M
+const RATE_LEGACY_12M: u64 = RATE_ANT_A | PLCP_12M
+const RATE_LEGACY_24M: u64 = RATE_ANT_A | PLCP_24M
+const HT_MCS_TOP: u64 = 7
+const BAD_RETRIES: u64 = 2
+const DOWN_AFTER_BAD: u64 = 2
+const UP_AFTER_GOOD: u64 = 16
+
+struct Rs {
+    ht: bool,
+    sgi: bool,
+    start: u64,
+    len: u64,
+    good_run: u64,
+    bad_run: u64,
+    downs: u64,
+    ups: u64,
+    dirty: bool,
+    ladder: [u64; 16]
+}
+
+fn rs_new() -> Rs {
+    var r: Rs = Rs { ht: false, sgi: false, start: 0, len: 1, good_run: 0, bad_run: 0, downs: 0, ups: 0, dirty: false, ladder: [0; 16] }
+    r.ladder[0] = RATE_LEGACY_6M
+    return r
+}
+
+fn push(r: *mut Rs, rate: u64) {
+    if (*r).len >= LADDER_MAX { return }
+    (*r).ladder[(*r).len as usize] = rate
+    (*r).len = (*r).len + 1
+}
+
+fn rs_set_peer(r: *mut Rs, c: *mut caps.Caps) {
+    (*r).ht = (*c).ht && (*c).ht_nss >= 1
+    (*r).sgi = (*r).ht && (*c).ht_sgi20
+    (*r).start = 0
+    (*r).len = 0
+    (*r).good_run = 0
+    (*r).bad_run = 0
+    (*r).dirty = false
+    if !(*r).ht {
+        push(r, RATE_LEGACY_6M)
+        return
+    }
+    if (*r).sgi { push(r, RATE_ANT_A | RATE_HT | RATE_SGI | HT_MCS_TOP) }
+    var m: u64 = HT_MCS_TOP + 1
+    while m > 0 {
+        m = m - 1
+        push(r, RATE_ANT_A | RATE_HT | m)
+    }
+    push(r, RATE_LEGACY_6M)
+}
+
+fn rs_fill(r: *mut Rs, out: u64) {
+    var i: u64 = 0
+    while i < LQ_RATES {
+        var at: u64 = (*r).start + i
+        if at >= (*r).len { at = (*r).len - 1 }
+        let v: u64 = (*r).ladder[at as usize]
+        octets.st32(out, i * 4, v)
+        i = i + 1
+    }
+}
+
+fn rs_on_tx(r: *mut Rs, status_ok: bool, retries: u64) -> bool {
+    if (*r).len <= 1 { return false }
+    let bad: bool = !status_ok || retries >= BAD_RETRIES
+    if bad {
+        (*r).good_run = 0
+        (*r).bad_run = (*r).bad_run + 1
+        if (*r).bad_run < DOWN_AFTER_BAD || (*r).start + 1 >= (*r).len { return false }
+        (*r).start = (*r).start + 1
+        (*r).bad_run = 0
+        (*r).downs = (*r).downs + 1
+        (*r).dirty = true
+        return true
+    }
+    (*r).bad_run = 0
+    (*r).good_run = (*r).good_run + 1
+    if (*r).good_run < UP_AFTER_GOOD || (*r).start == 0 { return false }
+    (*r).start = (*r).start - 1
+    (*r).good_run = 0
+    (*r).ups = (*r).ups + 1
+    (*r).dirty = true
+    return true
+}
+
+fn rs_take_dirty(r: *mut Rs) -> bool {
+    let d: bool = (*r).dirty
+    (*r).dirty = false
+    return d
+}
+
+fn rs_ht(r: *mut Rs) -> bool { return (*r).ht }
+fn rs_start(r: *mut Rs) -> u64 { return (*r).start }
+fn rs_len(r: *mut Rs) -> u64 { return (*r).len }
+fn rs_downs(r: *mut Rs) -> u64 { return (*r).downs }
+fn rs_ups(r: *mut Rs) -> u64 { return (*r).ups }

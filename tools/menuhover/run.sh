@@ -4,7 +4,7 @@
 #
 #   bash tools/menuhover/run.sh
 #
-# Justin on the Dell (real hardware, Mitsubishi E55LCD, mouse): the Super key
+# the Boss on the Dell (real hardware, Mitsubishi E55LCD, mouse): the Super key
 # opens the start menu, but moving the mouse over it smeared the entry
 # (and the strip around it) -- the window's own text, blurred. Cause: the
 # blur of a menu window (L_MENUE, acrylic) was computed over the WHOLE window

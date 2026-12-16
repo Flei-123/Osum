@@ -36,7 +36,7 @@ pins=""
 # W-TRAY6: `tbextra="tray_chevron=1;taskview=1"` adds lines to /etc/taskbar.conf (`;`-separated)
 tbextra=""
 moreprogs=""
-# r545: `tzrule=eu|none` adds the `rule=` line the personal image has in /etc/time.conf (empty = no line, the old test image)
+# r545: `tzrule=eu|none` adds the `rule=` line the test image has in /etc/time.conf (empty = no line, the old test image)
 tzrule=""
 # AA-CORNER: extra lines for /etc/theme.conf, `;`-separated (e.g. themeextra="aa_old=1"); empty = none
 themeextra=""
@@ -45,7 +45,7 @@ textsmooth=grey
 progs="desktop taskbar settings launcher explorer netview taskmgr \
 edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc \
 find du chmod id whoami touch true false sleep kill sort uniq rmdir \
-theme locate dhcp host ping netstat"
+theme locate dhcp host ping netstat term"
 
 xfiles=""
 for a in "$@"; do
@@ -79,7 +79,11 @@ for a in "$@"; do
         *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
-progs="$progs $moreprogs"
+# A script that opens the Ring-3 terminal through the start menu needs /bin/term in the image (deduped below).
+if [ -n "$drehbuch" ] && grep -qx 'tippe terminal' "$drehbuch" 2>/dev/null; then
+    moreprogs="$moreprogs term"
+fi
+progs=$(printf "%s\n" $progs $moreprogs | awk "!seen[\$0]++" | tr "\n" " ")
 XRES=${res%x*}
 YRES=${res#*x}
 SKAL=""
@@ -163,12 +167,15 @@ printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
 printf 'lang=%s\n' "$lang" > "$OUT/locale.conf"
 printf 'on\n' > "$OUT/uitrace"
 cat > "$OUT/passwd" <<'EOF'
-root:x:0:0:root:/users/justin:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+root:x:0:0:root:/users/tester:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
-ARGS=(build "$OUT/disk.img" 98304 --v3 --inodes=1024 "--time=$(date +%s)" /lib/
+# 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
+# 48 MiB image ("mkfs: the disk is full")
+EH_DISK_BLOCKS=${EH_DISK_BLOCKS:-163840}   # 512-byte blocks; gates with big files raise it
+ARGS=(build "$OUT/disk.img" "$EH_DISK_BLOCKS" --v3 --inodes=1024 "--time=$(date +%s)" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/symbols.ttf=assets/osum-symbols.ttf" "/lib/emoji.ttf=assets/osum-emoji.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
@@ -236,19 +243,24 @@ ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/de/ "/usr/share/locale/de/messages=locale/de/messages")
 [ -e locale/en/icons ] && ARGS+=("/usr/share/locale/en/icons=locale/en/icons")
 [ -e locale/de/icons ] && ARGS+=("/usr/share/locale/de/icons=locale/de/icons")
-if [ -n "${EH_APPREG_DIR:-}" ]; then
+ARGS+=(/usr/share/hwdata/)
+for hw_ in pci.ids usb.ids acpi.ids COPYING SOURCES; do [ -e "assets/hwdata/$hw_" ] && ARGS+=("/usr/share/hwdata/$hw_=assets/hwdata/$hw_"); done
+# EH_NO_APPREG=1 ships no registry at all (counter-proof runs); an empty EH_APPREG_DIR just means "build the default"
+if [ -n "${EH_NO_APPREG:-}" ]; then
+    :
+elif [ -n "${EH_APPREG_DIR:-}" ]; then
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/specs.sh "$EH_APPREG_DIR")
 else
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/args.sh "$OUT/appreg") || exit 1
 fi
-ARGS+=(/users/ /users/justin/ /users/justin/config/
-       "/users/justin/config/locale=$OUT/userlocale@0644")
+ARGS+=(/users/ /users/tester/ /users/tester/config/
+       "/users/tester/config/locale=$OUT/userlocale@0644")
 [ -n "${EH_HOME_EXTRA:-}" ] && ARGS+=(${EH_HOME_EXTRA})
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde ECHTHARDWARE-5.\n' > "$OUT/heim/notizen.txt"
 printf 'a,b,c\n1,2,3\n' > "$OUT/heim/tabelle.csv"
-ARGS+=("/users/justin/notizen.txt=$OUT/heim/notizen.txt@0644"
-       "/users/justin/tabelle.csv=$OUT/heim/tabelle.csv@0644")
+ARGS+=("/users/tester/notizen.txt=$OUT/heim/notizen.txt@0644"
+       "/users/tester/tabelle.csv=$OUT/heim/tabelle.csv@0644")
 rm -rf "$OUT/apps"; cp -a "${APPS_DIR:-assets/apps}" "$OUT/apps"
 # like tools/usbimg/build.sh: with `term` built, the Terminal bundle opens a NEW window per start (/bin/term), not /bin/sh
 TERM_START=/bin/sh

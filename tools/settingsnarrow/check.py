@@ -15,7 +15,7 @@ def ok(c, m):
         fails += 1
 
 
-lay_re = re.compile(r"settings: layout nav=(\d+) detail=(\d+) scroll=(\d+) content=(\d+) view=(\d+) off=(\d+)")
+lay_re = re.compile(r"settings: layout nav=(\d+) detail=(\d+) scroll=(\d+) content=(\d+) view=(\d+) off=(\d+)(?: last=(\d+))?")
 rect_re = re.compile(r"settings: rect name=(\w+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 lays = []
 rects = {}
@@ -29,7 +29,7 @@ for ln in txt.splitlines():
         continue
     m = lay_re.search(ln)
     if m:
-        lays.append(tuple(int(m.group(i)) for i in range(1, 7)) + (dict(rects),))
+        lays.append(tuple(int(m.group(i)) for i in range(1, 7)) + (dict(rects), int(m.group(7) or 0)))
 
 ok(len(lays) > 0, "layout lines reported (%d)" % len(lays))
 if not lays:
@@ -79,6 +79,19 @@ else:
         ok(any(l[5] > 0 for l in pg), "page longer than the window scrolls with the wheel (off > 0)")
     else:
         ok(True, "page fits the window (no scrolling needed)")
+
+# Scrolled to the end (off == content - view): the deepest control (last=, content coordinates) must end inside the window.
+ends = [l for l in lays if l[3] > l[4] > 0 and l[5] == l[3] - l[4] and l[7] > 0]
+cut = [l for l in ends if l[7] > l[5] + l[4] + 1]
+ok(len(ends) > 0, "wheel reached the end of a scrolling area (%d reports)" % len(ends))
+detail = "last=%s off+view=%s" % (cut[0][7], cut[0][5] + cut[0][4]) if cut else "%d end reports" % len(ends)
+if pg:
+    # wheel down to the end, then 40 notches back to the top; the Tab walk after it wraps to the first control, not to 0
+    poffs = [l[5] for l in pg]
+    pmax = max(l[3] - l[4] for l in pg)
+    at_end = [i for i, o in enumerate(poffs) if pmax > 0 and o == pmax]
+    ok(bool(at_end) and 0 in poffs[at_end[0] + 1:], "wheel in the middle of the page scrolled it to the end and back (%d..0)" % pmax)
+ok(len(ends) > 0 and not cut, "last control completely inside the window at the end (%s)" % detail)
 
 def ppm(n):
     p = os.path.join(outdir, n + ".ppm")

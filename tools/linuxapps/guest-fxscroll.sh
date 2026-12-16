@@ -21,4 +21,6 @@ echo "FXS events:"
 grep -a '^FX[A-Z]* ' /tmp/fx3.log | head -${FXS_EVENTS:-3000}
 echo "FXS wayland:"
 grep -a "wl_subcompositor\|wl_subsurface\|create_buffer\|xdg_toplevel#[0-9]*\.configure\|xdg_surface#[0-9]*\.\(configure\|ack\)" /tmp/fx3.log | head -${FXS_WLLINES:-60} | cut -c1-200
+echo "FXS lm:"
+busybox cat /tmp/fxlm.txt 2>/dev/null
 echo FX-END

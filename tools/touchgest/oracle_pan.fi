@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for one-finger pan with inertia (lib/touchgest/pan.fi through direct.fi) and the long-tap = right-click path.
+
+import std.rt
+import std.io
+import touchgest.direct
+
+static mut n_kind: [i64; 12] = [0; 12]
+static mut s_b: [i64; 12] = [0; 12]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn clear() {
+    var i: usize = 0
+    while i < 12 {
+        n_kind[i] = 0
+        s_b[i] = 0
+        i = i + 1
+    }
+}
+
+fn collect() {
+    let n: u64 = direct.ev_count()
+    var i: u64 = 0
+    while i < n {
+        let k: usize = direct.ev_kind(i) as usize
+        n_kind[k] = n_kind[k] + 1
+        s_b[k] = s_b[k] + direct.ev_b(i)
+        i = i + 1
+    }
+}
+
+fn cnt(k: u64) -> i64 { return n_kind[k as usize] }
+fn sum_b(k: u64) -> i64 { return s_b[k as usize] }
+
+fn finger(now: u64, x: i64, y: i64) {
+    direct.begin(0, now)
+    direct.add_contact(1, x, y, 10)
+    direct.end(0)
+    collect()
+}
+
+fn lift(now: u64) {
+    direct.begin(0, now)
+    direct.end(0)
+    collect()
+}
+
+fn tick(now: u64) {
+    let _n: u64 = direct.tick(0, now)
+    collect()
+}
+
+fn begin_case(pan_zone: bool) {
+    direct.reset(0)
+    direct.set_opt(0, direct.O_ENABLED, 1)
+    direct.set_opt(0, direct.O_PAN, 1)
+    direct.set_opt(0, direct.O_LONG, 1)
+    direct.set_pan_zone(0, pan_zone)
+    clear()
+}
+
+// Finger drags up 400 px in 400 ms (1 px/ms), the last frame at `t_end`.
+fn quick_swipe() -> u64 {
+    var t: u64 = 0
+    finger(t, 500, 800)
+    while t < 400 {
+        t = t + 16
+        finger(t, 500, 800 - (t as i64))
+    }
+    return t
+}
+
+fn run_ticks_until_idle(from: u64) -> u64 {
+    var t: u64 = from
+    while direct.phase(0) == direct.P_FLING && t < from + 6000 {
+        t = t + 16
+        tick(t)
+    }
+    return t
+}
+
+fn main() -> i32 {
+    begin_case(true)
+    finger(0, 500, 800)
+    finger(20, 500, 795)
+    chk("inside the slop: still a touch, no scroll", direct.phase(0) == direct.P_DOWN && cnt(direct.EV_WHEEL) == 0)
+    finger(40, 500, 700)
+    chk("past the slop in a pan zone: pan, no mouse drag", direct.phase(0) == direct.P_PAN && cnt(direct.EV_DRAG_BEGIN) == 0 && cnt(direct.EV_DRAG) == 0)
+    finger(60, 500, 600)
+    chk("panning emits wheel notches", cnt(direct.EV_WHEEL) > 0 && cnt(direct.EV_SCROLL) > 0)
+    lift(200)
+    chk("a finger that stopped moving before the lift does not fling", direct.phase(0) == direct.P_IDLE)
+    chk("a pan is not a tap", cnt(direct.EV_TAP) == 0 && cnt(direct.EV_DRAG_END) == 0)
+
+    begin_case(false)
+    finger(0, 500, 800)
+    finger(40, 500, 700)
+    chk("outside a pan zone: classic drag", direct.phase(0) == direct.P_DRAG && cnt(direct.EV_DRAG_BEGIN) == 1 && cnt(direct.EV_WHEEL) == 0)
+
+    begin_case(true)
+    direct.set_opt(0, direct.O_PAN, 0)
+    finger(0, 500, 800)
+    finger(40, 500, 700)
+    chk("pan option off: classic drag even in a pan zone", direct.phase(0) == direct.P_DRAG && cnt(direct.EV_WHEEL) == 0)
+
+    begin_case(true)
+    let t_end: u64 = quick_swipe()
+    let wheel_moving: i64 = cnt(direct.EV_WHEEL)
+    lift(t_end + 8)
+    chk("a quick flick starts the inertia", direct.phase(0) == direct.P_FLING)
+    let before: i64 = sum_b(direct.EV_WHEEL)
+    tick(t_end + 40)
+    tick(t_end + 80)
+    chk("inertia keeps scrolling the same way after the lift", sum_b(direct.EV_WHEEL) != before && direct.phase(0) == direct.P_FLING)
+    let t_stop: u64 = run_ticks_until_idle(t_end + 80)
+    chk("inertia dies out by itself", direct.phase(0) == direct.P_IDLE && t_stop < t_end + 6000)
+    chk("inertia added notches after the lift", cnt(direct.EV_WHEEL) > wheel_moving + 2)
+    chk("inertia never emits a click or a drag", cnt(direct.EV_TAP) == 0 && cnt(direct.EV_DRAG_BEGIN) == 0)
+
+    begin_case(true)
+    let t2: u64 = quick_swipe()
+    lift(t2 + 8)
+    lift(t2 + 16)
+    chk("an empty frame does not cancel the inertia", direct.phase(0) == direct.P_FLING)
+    finger(t2 + 24, 300, 300)
+    chk("a new finger stops the inertia and starts a touch", direct.phase(0) == direct.P_DOWN)
+    clear()
+    tick(t2 + 60)
+    chk("stopped inertia emits nothing", cnt(direct.EV_WHEEL) == 0)
+
+    begin_case(true)
+    let t3: u64 = quick_swipe()
+    lift(t3 + 200)
+    chk("a finger that rested 200 ms before the lift does not fling", direct.phase(0) == direct.P_IDLE)
+
+    begin_case(true)
+    var ts: u64 = 0
+    finger(ts, 500, 800)
+    while ts < 600 {
+        ts = ts + 20
+        finger(ts, 500, 800 - (ts as i64) / 10)
+    }
+    lift(ts + 8)
+    chk("a slow drag lifted at once does not fling", direct.phase(0) == direct.P_IDLE)
+
+    begin_case(true)
+    finger(0, 500, 800)
+    tick(700)
+    chk("long tap in a pan zone: one long-press event (right click)", cnt(direct.EV_LONG) == 1 && direct.phase(0) == direct.P_DONE)
+    finger(720, 500, 700)
+    chk("after the long press moving does not scroll", cnt(direct.EV_WHEEL) == 0)
+    lift(800)
+    chk("long tap leaves no tap", cnt(direct.EV_TAP) == 0)
+
+    begin_case(true)
+    finger(0, 500, 800)
+    finger(40, 500, 700)
+    direct.begin(0, 60)
+    direct.add_contact(1, 500, 650, 10)
+    direct.add_contact(2, 600, 650, 10)
+    direct.end(0)
+    chk("a second finger ends the pan and starts the two-finger machine", direct.phase(0) == direct.P_TWO)
+    lift(100)
+    chk("two-finger end after a pan: no inertia", direct.phase(0) == direct.P_IDLE)
+
+    begin_case(true)
+    let t4: u64 = quick_swipe()
+    lift(t4 + 8)
+    direct.reset(0)
+    chk("reset kills the inertia", direct.phase(0) == direct.P_IDLE)
+
+    return 0
+}

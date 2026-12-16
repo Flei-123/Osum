@@ -6,7 +6,8 @@ cd "$(dirname "$0")/../.."
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 python3 tools/dbgsrv/genroutes.py tools/dbgsrv/routes.fi.in "$D/routes.fi"
 if cmp -s "$D/routes.fi" lib/dbgsrv/routes.fi; then echo "  OK    lib/dbgsrv/routes.fi matches generator"; else echo "  FAIL  lib/dbgsrv/routes.fi is stale"; exit 1; fi
-python3 - kernel/net/wlan_knobs.fi kernel/lib/kstate.fi <<'PY' && echo "  OK    knob table: names, count and mode bits agree" || { echo "  FAIL  knob table"; exit 1; }
+cat kernel/lib/kstate/*.fi kernel/lib/modes/modeadhoc.fi > "$D/kstate_all.fi"
+python3 - kernel/net/wlan_knobs.fi "$D/kstate_all.fi" <<'PY' && echo "  OK    knob table: names, count and mode bits agree" || { echo "  FAIL  knob table"; exit 1; }
 import re, sys
 src = open(sys.argv[1]).read()
 kst = open(sys.argv[2], encoding="utf-8").read()

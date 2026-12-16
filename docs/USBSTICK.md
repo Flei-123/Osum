@@ -174,7 +174,7 @@ schon; steht dort `AHCI`, ist das die nächste Treiberrunde.
 netdev: no driver for 0x10ec:0x8168
 ```
 
-dann ist genau das die Zeile, die Justin abschreiben soll: Hersteller
+dann ist genau das die Zeile, die the Boss abschreiben soll: Hersteller
 und Gerät der Karte, für die ein Treiber fehlt.
 `net=KEINE KARTE` heißt: gar kein Ethernet auf dem Bus.
 
@@ -185,7 +185,7 @@ und nicht behauptet.
 
 ---
 
-## 7. Was Justin mitbringen soll
+## 7. Was the Boss mitbringen soll
 
 Ein Foto des Bildschirms nach dem Eintrag „Hardware‑Diagnose“ reicht.
 Wichtig sind:

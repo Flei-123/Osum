@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.clockapi
+import ota.otabase
+import ota.otacmd
+import libc.regio
+import sha
+import ulib
+import ota.apply.oabase
+import ota.apply.oafiles
+
+static mut P_PROCVER: [u8; 14] = "/proc/version\0"
+
+static mut P_SU_FETCHING: [u8; 21] = "/system/sys.fetching\0"
+
+const SU_FETCH_WAIT_S: u64 = 900
+
+static mut W_SU_BUILD: [u8; 8] = " build \0"
+
+static mut E_SU_UNPACK: [u8; 46] = "ota: unpacked file has the wrong size or hash\0"
+
+// One verified item (kernel or overlay file) into `dst`: the gz alternate when the list has one,
+// else the raw file. Length + SHA-256 of the FINAL file are checked in both cases.
+fn su_fetch_item_once(key: u64, srv: u64, olen: u64, ohex: u64, dst: u64) -> bool {
+    if oafiles.su_gz_find(key) {
+        otacmd.remove(dst)
+        otacmd.tmp_path((&otabase.TARGET[0 as usize]) as u64, (&oabase.SU_GFILE[0 as usize]) as u64)
+        var good: bool = otacmd.get_into((&oabase.SU_GFILE[0 as usize]) as u64, oabase.su_glen, (&oabase.SU_GHEX[0 as usize]) as u64)
+        if good {
+            good = oafiles.su_gunzip((&otabase.TARGET[0 as usize]) as u64, dst)
+        }
+        otacmd.remove((&otabase.TARGET[0 as usize]) as u64)
+        if !good {
+            otacmd.remove(dst)
+            return false
+        }
+        var fine: bool = otacmd.size(dst) == olen
+        if fine {
+            fine = otacmd.hash_file(dst, (&otabase.HASH[0 as usize]) as u64)
+        }
+        if fine {
+            sha.hex_out((&otabase.HASH[0 as usize]) as u64, 32, (&otabase.HEX[0 as usize]) as u64)
+            fine = ulib.strneq((&otabase.HEX[0 as usize]) as u64, ohex, 64)
+        }
+        if !fine {
+            otacmd.err((&E_SU_UNPACK[0 as usize]) as u64, 0)
+            otacmd.remove(dst)
+            return false
+        }
+        return true
+    }
+    ulib.strcpy((&otabase.TARGET[0 as usize]) as u64, dst)
+    return otacmd.get_into(srv, olen, ohex)
+}
+
+const SU_FETCH_TRIES: u64 = 8
+
+const SU_FETCH_PAUSE_MS: u64 = 6000
+
+fn su_fetch_item(key: u64, srv: u64, olen: u64, ohex: u64, dst: u64) -> bool {
+    if oafiles.su_item_cached(olen, ohex, dst) {
+        return true
+    }
+    var attempt: u64 = 0
+    while attempt < SU_FETCH_TRIES {
+        if su_fetch_item_once(key, srv, olen, ohex, dst) {
+            return true
+        }
+        attempt = attempt + 1
+        if attempt < SU_FETCH_TRIES {
+            clockapi.sleep_ms(SU_FETCH_PAUSE_MS)
+        }
+    }
+    return false
+}
+
+fn su_fetch_lock() {
+    otacmd.num9_write((&P_SU_FETCHING[0 as usize]) as u64, ulib.sys(ulib.SYS_GETPID, 0, 0, 0))
+}
+
+fn su_fetch_unlock() {
+    otacmd.remove((&P_SU_FETCHING[0 as usize]) as u64)
+}
+
+fn su_fetch_wait() {
+    var waited: u64 = 0
+    while otacmd.size((&P_SU_FETCHING[0 as usize]) as u64) != 0 && waited < SU_FETCH_WAIT_S {
+        if !su_task_alive(otacmd.num9_read((&P_SU_FETCHING[0 as usize]) as u64)) {
+            su_fetch_unlock()
+            return
+        }
+        clockapi.sleep_ms(1000)
+        waited = waited + 1
+    }
+}
+
+// ------------------------------------------------ confirm / promote
+// Does the running kernel carry the commit `c` (7 hex chars, `/proc/version`)?
+fn su_running_is(c: u64) -> bool {
+    let a: u64 = (&otabase.SYSB[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&P_PROCVER[0 as usize]) as u64, a, 200)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return false
+    }
+    regio.write8(a + n, 0)
+    let i: u64 = ulib.find(a, (&W_SU_BUILD[0 as usize]) as u64)
+    if i == oabase.NOTFOUND {
+        return false
+    }
+    return ulib.strneq(a + i + 7, c, 7)
+}
+
+fn su_astate_write(t: u64) {
+    otacmd.file_write((&oabase.P_SU_AST[0 as usize]) as u64, t, otacmd.len(t))
+}
+
+fn su_task_alive(pid: u64) -> bool {
+    let me: u64 = ulib.sys(ulib.SYS_GETPID, 0, 0, 0)
+    if pid == 0 || pid == me {
+        return false
+    }
+    var i: u64 = 0
+    while i < 512 {
+        let st: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_STATE, 0)
+        if !ulib.bad(st) && st != 0 && st != 5 {
+            if ulib.sys(ulib.SYS_PSTAT, i, ulib.P_PID, 0) == pid {
+                let n0: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_NAME0, 0)
+                let n1: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_NAME1, 0)
+                return n0 == 0x61746f && n1 == 0
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn su_astate_write_pid() {
+    var b: [u8; 48] = [0 as u8; 48]
+    ulib.strcat((&b[0 as usize]) as u64, (&oabase.W_SU_APID[0 as usize]) as u64)
+    otacmd.num_at((&b[0 as usize]) as u64, ulib.sys(ulib.SYS_GETPID, 0, 0, 0))
+    ulib.strcat((&b[0 as usize]) as u64, (&otabase.W_SU_NL[0 as usize]) as u64)
+    su_astate_write((&b[0 as usize]) as u64)
+}

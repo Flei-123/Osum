@@ -34,6 +34,7 @@ cat "$PROC" >> "$REPORT"
 say "--- checks ---"
 head -n 1 "$PROC" | grep -q 'no device\|off\|bad bar0\|not probed' && bad "driver state: $(head -n 1 "$PROC")" || ok "driver state"
 expect edid_status 7
+expect vbl_status 2
 expect flip_status 7
 expect flip_rollback 0
 expect blit_status 7

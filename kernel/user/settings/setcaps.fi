@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The ONE capability gate of the Settings app (docs/SETTINGS-CAPS.md): a control the device cannot operate is greyed and
+// its row says why. Pages ask here; they never test hardware themselves. Sources: lib/shell/hwcaps.fi (what exists),
+// setcapmap.fi (which widget needs what), the `needs` lines of kernel/user/settings.d/builtin.settings (manifest fields).
+import fuiscene
+import msg
+import shell.hwcaps
+import settings.setcapmap
+import settings.setcore
+
+export { begin_page, ok, missing, off, check, is_off, sub_for, sub_for_id, reason_label, cap_named, gate_field, NO_CAP }
+
+const NO_CAP: u64 = 0
+const REASON_LINES: u64 = 2
+const MAX_OFF: u64 = 96
+
+// Widget ids greyed in the page that is being built; click handlers refuse them (a disabled node should not fire, this is the second belt).
+static mut off_ids: [u64; 96] = [0 as u64; 96]
+static mut n_off: u64 = 0
+
+// Called once per scene build: forget the last page and re-read the slow hardware sources.
+fn begin_page() {
+    n_off = 0
+    hwcaps.refresh()
+}
+
+// `cap` may be several CAP_* bits (a control that needs a lid AND a battery): the first one that is missing, 0 = all there.
+fn missing(cap: u64) -> u64 {
+    var i: u64 = 0
+    while i < hwcaps.CAP_COUNT {
+        let bit: u64 = 1 << i
+        if (cap & bit) != 0 && !hwcaps.available(bit) {
+            return bit
+        }
+        i = i + 1
+    }
+    return NO_CAP
+}
+
+fn ok(cap: u64) -> bool {
+    return missing(cap) == NO_CAP
+}
+
+fn cap_named(name: u64) -> u64 {
+    if name == 0 {
+        return NO_CAP
+    }
+    return hwcaps.cap_by_name(name)
+}
+
+fn reason_text(cap: u64) -> u64 {
+    return msg.get(hwcaps.why_key(missing(cap)))
+}
+
+// One trace line per greyed control: the host gate tools/settingscaps reads these from the page log (the reason text
+// proves the catalogue key resolved).
+fn trace(id: u64, cap: u64) {
+    var s_head: [u8; 23] = "settings: caps off id=\0"
+    var s_cap: [u8; 6] = " cap=\0"
+    var s_why: [u8; 6] = " why=\0"
+    setcore.say((&s_head[0 as usize]) as u64)
+    setcore.sayn(id)
+    setcore.say((&s_cap[0 as usize]) as u64)
+    setcore.say(hwcaps.cap_name(missing(cap)))
+    setcore.say((&s_why[0 as usize]) as u64)
+    setcore.say(reason_text(cap))
+    setcore.nl()
+}
+
+fn remember(id: u64) {
+    if n_off < MAX_OFF {
+        off_ids[(n_off) as usize] = id
+        n_off = n_off + 1
+    }
+}
+
+// Greys the control with this key when `cap` is missing; true = it is off now.
+fn off(id: u64, cap: u64) -> bool {
+    if ok(cap) {
+        return false
+    }
+    fuiscene.set_enabled(fuiscene.node_of_key(id), false)
+    remember(id)
+    trace(id, cap)
+    return true
+}
+
+// Same, with the capability taken from setcapmap.fi.
+fn check(id: u64) -> bool {
+    return off(id, setcapmap.need_of(id))
+}
+
+fn is_off(id: u64) -> bool {
+    var i: u64 = 0
+    while i < n_off {
+        if off_ids[(i) as usize] == id {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// The sub line of a row: the reason while the capability is missing, else the normal text.
+fn sub_for(cap: u64, sub: u64) -> u64 {
+    if ok(cap) {
+        return sub
+    }
+    return reason_text(cap)
+}
+
+fn sub_for_id(id: u64, sub: u64) -> u64 {
+    return sub_for(setcapmap.need_of(id), sub)
+}
+
+// A muted reason line under a control (manifest pages have no sub line of their own).
+fn reason_label(parent: usize, cap: u64) {
+    let _r: usize = fuiscene.label_muted_wrap(parent, reason_text(cap), REASON_LINES)
+}
+
+// Manifest field: grey it and add the reason line after it. True = the field stays operable.
+fn gate_field(parent: usize, id: u64, cap: u64) -> bool {
+    if !off(id, cap) {
+        return true
+    }
+    reason_label(parent, cap)
+    return false
+}

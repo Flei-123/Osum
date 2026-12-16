@@ -537,6 +537,38 @@ msr_write_safe:
     popfq
     ret
 
+    .globl step_run
+step_run:
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    pushq step_buf(%rip)
+    movq %rsp, (%rdx)
+    movq %rdx, step_buf(%rip)
+    movq %rdi, %rax
+    movq %rsi, %rdi
+    call *%rax
+    xorl %eax, %eax
+.Lstep_out:
+    popq step_buf(%rip)
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    ret
+
+    .globl step_abort
+step_abort:
+    movq step_buf(%rip), %rax
+    movq (%rax), %rsp
+    movl $1, %eax
+    jmp .Lstep_out
+
     .section .rodata
     .align 8
     .globl msr_fixups
@@ -597,6 +629,8 @@ vectors:
     .quad mem_read_safe             /* 76: arch/safemem.fi */
     .quad isr2_flat                 /* 77: idt.nmi_flat */
     .quad panic_note                /* 78: diag/panicnote.fi */
+    .quad step_run                  /* 79: init/stepwatch.fi */
+    .quad step_abort                /* 80: init/stepwatch.fi */
 
     .section .bss, "aw", @nobits
     .align 8
@@ -621,6 +655,8 @@ saved_r13:
 saved_r14:
     .skip 8
 saved_r15:
+    .skip 8
+step_buf:
     .skip 8
 
     .text

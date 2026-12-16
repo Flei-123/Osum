@@ -79,7 +79,7 @@ if [ -x "$T/nettest" ]; then
     # 3a. TLS happy path
     if run_stub tls "$T/tls" "$C/cert.pem" "$C/key.pem"; then
         read -r IP SP < "$T/tls/ports"
-        timeout 60 "$T/nettest" "$IP" "$SP" "$C/cert.pem" mail.test justin geheim tls > "$T/tls.txt" 2>&1; rc=$?
+        timeout 60 "$T/nettest" "$IP" "$SP" "$C/cert.pem" mail.test tester geheim tls > "$T/tls.txt" 2>&1; rc=$?
         sed -n 's/^FAIL /  FAIL  tls: /p' "$T/tls.txt"
         n1=$(grep -c '^OK' "$T/tls.txt"); n2=$(grep -c '^FAIL' "$T/tls.txt")
         [ "$rc" = 0 ] && [ "$n2" = 0 ] && [ "$n1" -ge 28 ] && ok "TLS session: $n1 steps OK, 0 FAIL" || { bad "TLS session (rc=$rc ok=$n1 fail=$n2)"; tail -5 "$T/tls.txt"; }
@@ -90,11 +90,11 @@ if [ -x "$T/nettest" ]; then
 import sys, email, email.policy
 m1 = open(sys.argv[1], 'rb').read()
 m2 = open(sys.argv[2], 'rb').read()
-assert m1.startswith(b"X-Stub-From: <justin@example.org>\r\nX-Stub-To: <max@example.org>\r\n"), m1[:80]
-assert m2.startswith(b"X-Stub-From: <justin@example.org>\r\nX-Stub-To: <zwei@example.org>\r\n"), m2[:80]
+assert m1.startswith(b"X-Stub-From: <tester@example.org>\r\nX-Stub-To: <max@example.org>\r\n"), m1[:80]
+assert m2.startswith(b"X-Stub-From: <tester@example.org>\r\nX-Stub-To: <zwei@example.org>\r\n"), m2[:80]
 e = email.message_from_bytes(m1.split(b"\r\n", 2)[2], policy=email.policy.default)
 assert e["Subject"] == "Grüße aus Wien", e["Subject"]
-assert e["From"] == "justin@example.org" and e["To"] == "Max <max@example.org>"
+assert e["From"] == "tester@example.org" and e["To"] == "Max <max@example.org>"
 assert e.get_content().replace("\r\n", "\n") == "Hallo Max\n.Punkt am Anfang\nEnde\n", repr(e.get_content())
 e2 = email.message_from_bytes(m2.split(b"\r\n", 2)[2], policy=email.policy.default)
 assert e2["Subject"] == "Zweite" and e2.get_content().strip() == "only one line"
@@ -104,11 +104,11 @@ PY
             bad "stub did not receive both messages"
         fi
         # negative controls on the same stub
-        out=$(timeout 30 "$T/nettest" "$IP" "$SP" "$C/cert.pem" evil.example justin geheim tls 2>&1 | head -3)
+        out=$(timeout 30 "$T/nettest" "$IP" "$SP" "$C/cert.pem" evil.example tester geheim tls 2>&1 | head -3)
         echo "$out" | grep -q '^OPEN imap 3$' && ok "control: wrong host name is refused (E_CERT)" || bad "control: wrong host name -> $out"
-        out=$(timeout 30 "$T/nettest" "$IP" "$SP" - mail.test justin geheim tls 2>&1 | head -3)
+        out=$(timeout 30 "$T/nettest" "$IP" "$SP" - mail.test tester geheim tls 2>&1 | head -3)
         echo "$out" | grep -q '^OPEN imap 3$' && ok "control: empty trust store is refused (E_CERT)" || bad "control: empty trust store -> $out"
-        out=$(timeout 30 "$T/nettest" "$IP" "$SP" "$C/cert.pem" mail.test justin falsch tls 2>&1 | grep '^LOGIN')
+        out=$(timeout 30 "$T/nettest" "$IP" "$SP" "$C/cert.pem" mail.test tester falsch tls 2>&1 | grep '^LOGIN')
         echo "$out" | grep -q '^LOGIN imap 6$' && ok "control: wrong IMAP password -> E_AUTH" || bad "control: wrong IMAP password -> $out"
         stop_stub
     else
@@ -117,7 +117,7 @@ PY
     # 3b. plain happy path + SMTP wrong password
     if run_stub plain "$T/pl"; then
         read -r IP SP < "$T/pl/ports"
-        timeout 60 "$T/nettest" "$IP" "$SP" - x justin geheim plain > "$T/pl.txt" 2>&1; rc=$?
+        timeout 60 "$T/nettest" "$IP" "$SP" - x tester geheim plain > "$T/pl.txt" 2>&1; rc=$?
         n1=$(grep -c '^OK' "$T/pl.txt"); n2=$(grep -c '^FAIL' "$T/pl.txt")
         [ "$rc" = 0 ] && [ "$n2" = 0 ] && [ "$n1" -ge 28 ] && ok "plain session: $n1 steps OK, 0 FAIL" || { bad "plain session (rc=$rc ok=$n1 fail=$n2)"; tail -5 "$T/pl.txt"; }
         pass=$((pass+n1))

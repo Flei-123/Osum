@@ -24,7 +24,7 @@ Firmware-Wahl: Linux waehlt die Datei zur Laufzeit aus `CSR_HW_REV` (Qu-b0/Qu-c0
 
 ### 2.2 PCI-Geruest
 - `pci.scan`, MSI-X-Pfad im Netdev-Init (`irq_kind`, `msix_on`), `apic.map_device` fuer BAR0, DMA-Puffer wie bei e1000/r8169.
-- `kernel/drv/net/iwl.fi` (206 Z., M1b): findet 8086:A0F0 etc., mappt BAR0, **liest** vier CSRs, schreibt nichts. QEMU-Gate nur fuer "kein Geraet".
+- `kernel/drv/net/wlan/iwl/iwl.fi` (206 Z., M1b): findet 8086:A0F0 etc., mappt BAR0, **liest** vier CSRs, schreibt nichts. QEMU-Gate nur fuer "kein Geraet".
 - Firmware aus Dateisystem laden: **fehlt** (WLAN ist damit ein spaeter Dienst, nach dem VFS).
 
 ### 2.3 lib/wlan (18 Dateien, 6250 Z.) — hardwareunabhaengige Haelfte steht
@@ -34,7 +34,7 @@ Bewiesen: voller Weg Scan -> Auth -> Assoc -> 4-Way (echte Capture) -> CCMP -> D
 **Nicht** bewiesen: dass echtes Silizium mit unseren Layouts uebereinstimmt (TLV-Nummern, Context-Info-Offsets, Register aus dem Gedaechtnis).
 
 ### 2.4 USB-Netz (L-015) — weiter als die Doku in `LAPTOP-HW-FEASIBILITY.md` sagt
-- `lib/usbnet/{rndis,ncm,ch397}.fi`, Treiber `kernel/drv/net/usbnet.fi` (Modus ECM/RNDIS/NCM), Einbindung in `kernel/usb/usb.fi` (`DRV_ECM/RNDIS/NCM`, Zwei-Durchgaenge-Konfigurationswahl, Wort `rndisonly`).
+- `lib/usbnet/{rndis,ncm,ch397}.fi`, Treiber `kernel/drv/net/usbnet/usbnet.fi` (Modus ECM/RNDIS/NCM), Einbindung in `kernel/usb/usb.fi` (`DRV_ECM/RNDIS/NCM`, Zwei-Durchgaenge-Konfigurationswahl, Wort `rndisonly`).
 - Gates: `tools/usbecm` 8/0 (QEMU, usb-net), `tools/usbrndis` 12/0 (QEMU), `tools/ncm/run.sh` 74 (nur Host, QEMU kennt kein NCM), `tools/usbnet/run.sh` 53/0 (Protokollcode), `tools/ch397/run.sh` 20 (nur Host).
 - Luecken: **RNDIS-Keepalive/Indications** (Android-Gadgets trennen sonst nach einigen Sekunden), Hot-Unplug, Link-Status/Notification-Endpoint, nur **eine** USB-NIC, **Vendor-Klasse-Chips fehlen in `usb.fi`**: CH336 (der echte Dongle des Boss), ASIX AX88772/AX88179, Realtek RTL8152/8153, Apple-ipheth (iPhone-Tethering).
 
@@ -82,8 +82,8 @@ Empfehlung: Option 1 zuerst (liefert sofort Netz und reale Datenpfad-Erfahrung),
 Build-Reihenfolge dieser Runde: LW-1 und LW-2 parallel (Unterworker, disjunkte Dateien), dann LW-3. LW-5 nur Modell, nach Abstimmung mit W-NAV. Alles ab LW-4 braucht den echten Laptop.
 
 ## 7. Dateibesitz (Kollisionsregel)
-- LW-1: `kernel/usb/usb.fi`, `kernel/drv/net/usbnet.fi`, `lib/usbnet/*`, `tools/usb*`, `tools/ncm`, `tools/ch397`.
-- LW-2/3: `lib/wlan/*`, `tools/wlan*`, `kernel/drv/net/iwl.fi`.
+- LW-1: `kernel/usb/usb.fi`, `kernel/drv/net/usbnet/usbnet.fi`, `lib/usbnet/*`, `tools/usb*`, `tools/ncm`, `tools/ch397`.
+- LW-2/3: `lib/wlan/*`, `tools/wlan*`, `kernel/drv/net/wlan/iwl/iwl.fi`.
 - LW-5: `lib/netui/*`, `kernel/user/netpage.fi`, `tools/netui` (Route-Zeilen in `settings.routes` erst nach Absprache).
 - Nicht anfassen: `settings.fi`, `explorer.fi`, `wm.fi`, `taskbar.fi`, `taskmgr.fi`.
 

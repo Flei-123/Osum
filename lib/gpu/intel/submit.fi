@@ -68,13 +68,21 @@ fn kick(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, e: *mut
     let seqno: u64 = ((*e).seqno + 1) & LOW32
     emit_fence(e, seqno)
     lrc.set_tail(state, (*e).ring.tail)
-    elsp.submit(wr, (*e).lay.base, engine.descriptor(e))
+    if (*e).lay.gen12 {
+        elsp.submit_elsq(wr, (*e).lay.base, engine.descriptor(e))
+    } else {
+        elsp.submit(wr, (*e).lay.base, engine.descriptor(e))
+    }
     (*e).submits = (*e).submits + 1
     (*e).seqno = seqno
     if !wait_seqno(us, e, seqno) {
         return recover(rd, wr, us, e)
     }
-    elsp.drain(rd, wr, (*e).lay.base, &(*e).csb)
+    if (*e).lay.gen12 {
+        elsp.drain_hwsp((*e).lay.hws_cpu, &(*e).csb)
+    } else {
+        elsp.drain(rd, wr, (*e).lay.base, &(*e).csb)
+    }
     return engine.S_OK
 }
 
@@ -85,11 +93,11 @@ fn run_dwords(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, e
     if n > MAX_USER_DWORDS {
         return engine.S_ARG
     }
-    if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {
+    if fwake.get(rd, wr, us, (*e).lay.fw_req, (*e).lay.fw_ack) != fwake.W_OK {
         return engine.S_NO_WAKE
     }
     let r: u64 = kick(rd, wr, us, e, src, n)
-    fwake.put(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)
+    fwake.put(rd, wr, us, (*e).lay.fw_req, (*e).lay.fw_ack)
     return r
 }
 

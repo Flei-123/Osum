@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import libc.regio
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+
+export {
+    LOOK_NONE, LOOK_NONS, LOOK_NOSSH, LOOK_NOCRS, LOOK_NOUART, LOOK_NOCFG, LOOK_OK,
+    BAUD_DEFAULT,
+    lookup, look, uart_seg, uart_mode, cfg_addr, baud
+}
+
+const LOOK_NONE: u64 = 0
+const LOOK_NONS: u64 = 1
+const LOOK_NOSSH: u64 = 2
+const LOOK_NOCRS: u64 = 3
+const LOOK_NOUART: u64 = 4
+const LOOK_NOCFG: u64 = 5
+const LOOK_OK: u64 = 6
+
+const BAUD_DEFAULT: u64 = 4000000
+const BAUD_MAX: u64 = 12000000
+
+const RES_SERIALBUS: u64 = 0x8E
+const RES_END_TAG: u64 = 0x0F
+const SERIALBUS_UART: u64 = 3
+const SERIALBUS_MIN_LEN: u64 = 15
+const UART_SOURCE_OFFSET: u64 = 12
+
+const SEG_UART_PREFIX: u64 = 0x4155
+const SEG_PREFIX_MASK: u64 = 0xFFFF
+const SEG_MODE_PREFIX: u64 = 0x4D55
+const SEG_CFG_PREFIX: u64 = 0x4355
+const SEG_LEN: u64 = 4
+const PATH_MAX: u64 = 64
+
+const A_LOOK: u64 = 0
+const A_SEG: u64 = 1
+const A_MODE: u64 = 2
+const A_CFG: u64 = 3
+const A_BAUD: u64 = 4
+
+static mut ac: [u64; 8] = [0 as u64; 8]
+
+fn look() -> u64 {
+    return ac[A_LOOK as usize]
+}
+
+fn uart_seg() -> u64 {
+    return ac[A_SEG as usize]
+}
+
+fn uart_mode() -> u64 {
+    return ac[A_MODE as usize]
+}
+
+fn cfg_addr() -> u64 {
+    return ac[A_CFG as usize]
+}
+
+fn baud() -> u64 {
+    if ac[A_BAUD as usize] == 0 {
+        return BAUD_DEFAULT
+    }
+    return ac[A_BAUD as usize]
+}
+
+fn done(code: u64) -> u64 {
+    ac[A_LOOK as usize] = code
+    return code
+}
+
+fn streq_hid(p: u64) -> bool {
+    var want: [u8; 9] = "MSHW0084\0"
+    var i: u64 = 0
+    while i < 9 {
+        if kstate.get8(p + i) != (want[i as usize] as u64) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn hid_is_sam(state: u64, h: u64) -> bool {
+    var r: [u64; 3] = [0 as u64; 3]
+    if h == amlns.NONE || !aml.eval_node(state, h, (&r[0]) as u64) {
+        return false
+    }
+    return regio.read64((&r[0]) as u64) == amlobj.OT_STR && streq_hid(amlobj.ov1((&r[0]) as u64))
+}
+
+fn find_ssh(state: u64) -> u64 {
+    var w_hid: [u8; 5] = "_HID\0"
+    let seg: u64 = amlns.seg_of((&w_hid[0]) as u64)
+    let n: u64 = amlns.nodes(state)
+    var i: u64 = 1
+    while i < n {
+        if amlns.node_kind(state, i) == amlns.NK_DEVICE && hid_is_sam(state, amlns.child(state, i, seg)) {
+            return i
+        }
+        i = i + 1
+    }
+    return amlns.NONE
+}
+
+fn eval_int(state: u64, parent: u64, seg: u64) -> u64 {
+    let n: u64 = amlns.child(state, parent, seg)
+    var r: [u64; 3] = [0 as u64; 3]
+    if n == amlns.NONE || !aml.eval_node(state, n, (&r[0]) as u64) {
+        return 0
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_INT {
+        return 0
+    }
+    return amlobj.to_int((&r[0]) as u64)
+}
+
+fn last_segment(src: u64, max: u64) -> u64 {
+    var n: u64 = 0
+    while n < max && kstate.get8(src + n) != 0 {
+        n = n + 1
+    }
+    if n < SEG_LEN {
+        return 0
+    }
+    return amlns.seg_of(src + n - SEG_LEN)
+}
+
+fn le16(p: u64) -> u64 {
+    return kstate.get8(p) | (kstate.get8(p + 1) << 8)
+}
+
+fn le32(p: u64) -> u64 {
+    return le16(p) | (le16(p + 2) << 16)
+}
+
+fn note_uart_descriptor(q: u64, rl: u64) {
+    let tdl: u64 = le16(q + 10)
+    if tdl < 4 || UART_SOURCE_OFFSET + tdl >= 3 + rl {
+        return
+    }
+    ac[A_BAUD as usize] = le32(q + UART_SOURCE_OFFSET)
+    let max: u64 = 3 + rl - UART_SOURCE_OFFSET - tdl
+    if max > PATH_MAX {
+        ac[A_SEG as usize] = 0
+        return
+    }
+    ac[A_SEG as usize] = last_segment(q + UART_SOURCE_OFFSET + tdl, max)
+}
+
+fn walk_crs(p: u64, len: u64) {
+    var o: u64 = 0
+    while o + 3 <= len {
+        let b: u64 = kstate.get8(p + o)
+        if (b & 0x80) == 0 {
+            if (b >> 3) == RES_END_TAG {
+                return
+            }
+            o = o + 1 + (b & 7)
+        } else {
+            let rl: u64 = le16(p + o + 1)
+            if o + 3 + rl > len {
+                return
+            }
+            if b == RES_SERIALBUS && rl >= SERIALBUS_MIN_LEN && kstate.get8(p + o + 5) == SERIALBUS_UART {
+                note_uart_descriptor(p + o, rl)
+                return
+            }
+            o = o + 3 + rl
+        }
+    }
+}
+
+fn read_crs(state: u64, ssh: u64) -> bool {
+    var w_crs: [u8; 5] = "_CRS\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    let cn: u64 = amlns.child(state, ssh, amlns.seg_of((&w_crs[0]) as u64))
+    if cn == amlns.NONE || !aml.eval_node(state, cn, (&r[0]) as u64) {
+        return false
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_BUF {
+        return false
+    }
+    walk_crs(amlobj.ov1((&r[0]) as u64), amlobj.ov2((&r[0]) as u64))
+    return true
+}
+
+fn pick_baud(state: u64, ssh: u64) {
+    var w_psbr: [u8; 5] = "PSBR\0"
+    let psbr: u64 = eval_int(state, ssh, amlns.seg_of((&w_psbr[0]) as u64))
+    if psbr != 0 && psbr <= BAUD_MAX {
+        ac[A_BAUD as usize] = psbr
+        return
+    }
+    if ac[A_BAUD as usize] == 0 || ac[A_BAUD as usize] > BAUD_MAX {
+        ac[A_BAUD as usize] = BAUD_DEFAULT
+    }
+}
+
+fn read_globals(state: u64) {
+    let tail: u64 = ac[A_SEG as usize] & (~SEG_PREFIX_MASK)
+    aml.bind_fields(state, 0)
+    ac[A_MODE as usize] = eval_int(state, 0, tail | SEG_MODE_PREFIX)
+    ac[A_CFG as usize] = eval_int(state, 0, tail | SEG_CFG_PREFIX)
+}
+
+fn lookup(state: u64) -> u64 {
+    ac[A_MODE as usize] = 0
+    ac[A_CFG as usize] = 0
+    ac[A_SEG as usize] = 0
+    ac[A_BAUD as usize] = BAUD_DEFAULT
+    if aml.ns_hold(state) == 0 {
+        return done(LOOK_NONS)
+    }
+    let ssh: u64 = find_ssh(state)
+    if ssh == amlns.NONE {
+        return done(LOOK_NOSSH)
+    }
+    let crs_ok: bool = read_crs(state, ssh)
+    pick_baud(state, ssh)
+    if !crs_ok {
+        return done(LOOK_NOCRS)
+    }
+    if (ac[A_SEG as usize] & SEG_PREFIX_MASK) != SEG_UART_PREFIX {
+        return done(LOOK_NOUART)
+    }
+    read_globals(state)
+    if ac[A_CFG as usize] == 0 {
+        return done(LOOK_NOCFG)
+    }
+    return done(LOOK_OK)
+}

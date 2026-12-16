@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvcap
+import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstream
+import drv.video.v4l2.v4l2buf
+import drv.video.v4l2.v4l2gone
+import lib.errno
+import sync.atomic
+
+export { present, open_dev, release_dev, idle, poll_bits, mmap_object }
+
+// /dev/video0 exists while a camera is bound.
+fn present(state: u64) -> bool {
+    return uvgrab.attached(state)
+}
+
+// One descriptor at a time: the isoc ring, the format and the buffers are a single device state.
+fn open_dev(state: u64) -> u64 {
+    idle(state)
+    if !present(state) {
+        return errno.E_NODEV
+    }
+    if atomic.cas(uvcap.scalar_addr(state, uvcap.S_OPEN), 0, 1) != 0 {
+        return errno.E_BUSY
+    }
+    uvcap.s(state, uvcap.S_GONE, 0)
+    uvcap.s(state, uvcap.S_FRAMEIX, uvcap.FRAME_ANY)
+    uvcap.s(state, uvcap.S_NBUF, 0)
+    return 0
+}
+
+fn release_dev(state: u64) {
+    uvstream.stop(state)
+    v4l2buf.free_all(state)
+    uvcap.s(state, uvcap.S_OPEN, 0)
+}
+
+// Idle loop hook: finish a close that fs.file only flagged, then keep the isoc ring fed.
+fn idle(state: u64) {
+    if v4l2gone.take() {
+        release_dev(state)
+    }
+    uvstream.pump(state)
+}
+
+fn poll_bits(state: u64) -> u64 {
+    uvstream.pump(state)
+    return v4l2buf.poll_bits(state)
+}
+
+fn mmap_object(state: u64, off: u64, len: u64) -> u64 {
+    return v4l2buf.shm_for_offset(state, off, len)
+}

@@ -33,7 +33,7 @@ Runde HWNET, 28.08.2026. Zweig `hwnet`, abgezweigt von `mergeline`
 (e9fcc1c).
 
 **Was diese Datei ist.** Eine Bestandsaufnahme, Geräteklasse für
-Geräteklasse, für den einen Zweck: Justin will OrientOS auf einem
+Geräteklasse, für den einen Zweck: the Boss will OrientOS auf einem
 gewöhnlichen PC oder Laptop installieren und dort den JARVIS-Helfer
 laufen lassen. Jede Zeile sagt, was es HEUTE gibt, was NACH DIESER RUNDE
 geht und was WEITER FEHLT -- und bei jeder Behauptung steht, woher die
@@ -62,8 +62,8 @@ macht, steht es in der Zeile.
 | **Eingabe, Touchpad** | **NICHTS** | **RUNDE HID:** Multitouch-Berichte aus der Berichtsbeschreibung: Tip Switch, Contact Identifier, Contact Count, X/Y je Finger. Daraus Zeiger (relativ aus zwei Lagen, mit Kontaktnummer, damit der Zeiger beim Fingerwechsel nicht springt), Klick und Zwei-Finger-Rollen. Mündet über `gfx.mouse_packet` in denselben Zeiger wie die PS/2-Maus | Alle weiteren Gesten (drei Finger, Kneifen, Randstreifen, Tippen statt Klicken) -- das ist eine eigene Runde. Palm Rejection | Präzisions-Touchpads melden ausschließlich über Report-Deskriptoren; genau das geht jetzt |
 | **USB-Hostcontroller** | `kernel/xhci.fi` (xHCI 1.0, Klasse 0C:03:30) | unverändert | EHCI/UHCI/OHCI (alte Ports), USB-3-Hubs in der Tiefe, Isochronübertragungen | Jeder Rechner seit ~2012 hat xHCI, meist Intel/AMD im Chipsatz. Das ist der richtige und einzige nötige Controller |
 | **ACPI/Strom** | `kernel/acpi.fi`: RSDP-Suche, RSDT/XSDT, MADT (Prozessoren, I/O-APIC), FADT für das Abschalten. `kernel/pwr.fi`: C-Zustände, P-Zustände über MSR, `kernel/batt.fi`: Akku über die ACPI-Tabellen. **RUNDE AML: dazu ein AML-Interpreter** (`aml.fi`, `amlns.fi`, `amlobj.fi`, `amlev.fi`, 4024 Zeilen) | **`_PRT` wird ausgewertet** und ersetzt das Interrupt-Line-Register; `_CRS`/`_PRS`/`_SRS`/`_STA` der Link-Geräte; OperationRegion für SystemMemory, SystemIO und PCI_Config. In QEMU gemessen: DSDT in 1,5 ms geparst, 346 Namen, `_PRT` in 4,8 ms, 128 Einträge, 100 % der dort vorkommenden Opcodes, und der Unterbrechungsvektor kommt wirklich an (13 Unterbrechungen mit der Leitung aus `_PRT`, **0** mit der um eins verschobenen) | GPE/`_Lxx`/`_Exx` (Deckelschalter, Netzteil-Ereignisse), S3, `EmbeddedControl` (damit auch `_BST` auf einem echten Laptop), `IndexField`/`BankField`, `_PRT` von PCI-zu-PCI-Brücken | Die Zuordnung PCI-Steckplatz → GSI kommt jetzt aus derselben Quelle wie bei Linux und Windows. **Der alte Weg über 0x3C bleibt als Rückfall** — schlägt AML fehl (kaputte Tabelle, unbekannter Opcode, Grenze gerissen), fährt die Maschine mit dem Verhalten von vorher weiter und sagt es auf der seriellen Leitung. Was auf echter Hardware trotzdem schiefgehen kann, steht in `docs/ROUNDAML.md` Abschnitt 8 — elf Punkte, ehrlich aufgezählt |
-| **TPM** | nichts im Kernel. `kernel/user/key.fi` und `bsec.fi` nennen TPM nur in Kommentaren als das, was es NICHT benutzt | unverändert | TPM-2.0-Treiber (TIS/CRB auf 0xFED40000), PCR-Erweiterung, Versiegeln | Auf jedem Rechner seit 2016 vorhanden (fTPM in der CPU oder dTPM). Für Justins Zweck (Helfer, Update) NICHT nötig; für „Schlüssel, den man nicht wegtragen kann" schon |
-| **Ton** | nichts. Kein `hda.fi`, kein `ac97.fi` | unverändert | ALLES: HD-Audio-Controller, Codec-Aufzählung, Widget-Graph, Streams | Intel HDA (Klasse 04:03:00) auf praktisch jedem Brett. Für Justins Zweck nicht nötig |
+| **TPM** | nichts im Kernel. `kernel/user/key.fi` und `bsec.fi` nennen TPM nur in Kommentaren als das, was es NICHT benutzt | unverändert | TPM-2.0-Treiber (TIS/CRB auf 0xFED40000), PCR-Erweiterung, Versiegeln | Auf jedem Rechner seit 2016 vorhanden (fTPM in der CPU oder dTPM). Für the Boss's Zweck (Helfer, Update) NICHT nötig; für „Schlüssel, den man nicht wegtragen kann" schon |
+| **Ton** | nichts. Kein `hda.fi`, kein `ac97.fi` | unverändert | ALLES: HD-Audio-Controller, Codec-Aufzählung, Widget-Graph, Streams | Intel HDA (Klasse 04:03:00) auf praktisch jedem Brett. Für the Boss's Zweck nicht nötig |
 
 ---
 
@@ -192,7 +192,7 @@ Grund, der nichts mit Aufwand zu tun hat:
 * Aufwandsschätzung, damit die Zahl dasteht: ~600 Zeilen in der Bauart
   von `e1000.fi`, plus PHY-Handhabung, plus die C+-Deskriptoren. Eine
   eigene Runde, und sie braucht **ein Brett mit einem 8168 darin** --
-  oder mindestens einen Rechner, auf dem Justin es einsteckt und die
+  oder mindestens einen Rechner, auf dem the Boss es einsteckt und die
   serielle Ausgabe abliest.
 
 ### `kernel/app/fetch.fi` -- HTTPS aus Ring 3
@@ -326,7 +326,7 @@ ohnehin einzeln geprüft wird" reicht es.
 ## WAS AUF EINEM ECHTEN BRETT ALS NÄCHSTES SCHIEFGEHT
 
 Ehrlich geraten, in der Reihenfolge der Wahrscheinlichkeit -- damit
-Justin weiß, wonach er beim ersten Versuch schaut:
+the Boss weiß, wonach er beim ersten Versuch schaut:
 
 1. **Die Netzkarte ist ein Realtek 8168.** Dann sagt die serielle
    Ausgabe seit dieser Runde `netdev: no driver for 0x10ec:0x8168` --

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// No profile line: a pure leaf that the host oracle imports like a library module.
+// What the task manager GPU page may claim about the numbers of /proc/gpu. Pure functions (no syscalls) so a
+// host oracle can pin them (tools/tmgpu/run.sh). `gpu0.kind`: 0 firmware framebuffer, 1 paravirtual, 3 hardware.
+export { NA, MEM_FRAMEBUFFER, MEM_DEDICATED, MEM_SHARED, SHOW_NONE, SHOW_VALUE, SHOW_RATIO, KIND_FB, KIND_HARDWARE, PER_MILLE, mem_kind_of, mem_shown, rate_x10,
+    display_busy_pm, frame_time_x10, engine_busy_pm, load_pm, shared_limit_bytes, shared_shown }
+
+const NA: u64 = 0xFFFFFFFFFFFFFFFF
+const KIND_FB: u64 = 0
+const KIND_HARDWARE: u64 = 3
+const MEM_FRAMEBUFFER: u64 = 0
+const MEM_DEDICATED: u64 = 1
+const MEM_SHARED: u64 = 2
+const SHOW_NONE: u64 = 0
+const SHOW_VALUE: u64 = 1
+const SHOW_RATIO: u64 = 2
+const MS_PER_SEC_X10: u64 = 10000
+const PER_MILLE: u64 = 1000
+// 0.1 ms units from microseconds.
+const US_PER_TENTH_MS: u64 = 100
+// Windows convention: the GPU may use up to half of the system RAM as shared memory.
+const SHARED_RAM_DIVISOR: u64 = 2
+
+// An older kernel has no `gpu0.mem_kind`: derive it from the kind instead of guessing "dedicated" for a framebuffer.
+fn mem_kind_of(kind: u64, mem_kind: u64) -> u64 {
+    if mem_kind != NA {
+        return mem_kind
+    }
+    if kind == KIND_FB {
+        return MEM_FRAMEBUFFER
+    }
+    if kind == KIND_HARDWARE {
+        return MEM_SHARED
+    }
+    return MEM_DEDICATED
+}
+
+// A used/total bar only means something for a dedicated memory: a framebuffer or a shared pool that is
+// "all used" by definition must show one value, never a full warning bar.
+fn mem_shown(mem: u64, used: u64, total: u64) -> u64 {
+    if used == NA {
+        return SHOW_NONE
+    }
+    if mem == MEM_DEDICATED && total != NA && total > 0 {
+        return SHOW_RATIO
+    }
+    return SHOW_VALUE
+}
+
+// Frames per second times ten from two reads of the frame counter; NA until a window exists or on a counter reset.
+fn rate_x10(frames: u64, last_frames: u64, dt_ms: u64) -> u64 {
+    if frames == NA || last_frames == NA || dt_ms == 0 || frames < last_frames {
+        return NA
+    }
+    return (frames - last_frames) * MS_PER_SEC_X10 / dt_ms
+}
+
+// Share of a wall-clock window (per mille) the compositor spent composing and presenting: the honest "display" load
+// when the GPU itself has no usable busy counter. NA until a window exists or when the counter was reset.
+fn display_busy_pm(us: u64, last_us: u64, dt_ms: u64) -> u64 {
+    if us == NA || last_us == NA || dt_ms == 0 || us < last_us {
+        return NA
+    }
+    // One microsecond of work per millisecond of wall time is exactly one per mille.
+    let pm: u64 = (us - last_us) / dt_ms
+    if pm > PER_MILLE {
+        return PER_MILLE
+    }
+    return pm
+}
+
+// Mean composite time in 0.1 ms over the frames of one window; NA without a new frame.
+fn frame_time_x10(us: u64, last_us: u64, n: u64, last_n: u64) -> u64 {
+    if us == NA || last_us == NA || n == NA || last_n == NA || us < last_us || n <= last_n {
+        return NA
+    }
+    return (us - last_us) / (n - last_n) / US_PER_TENTH_MS
+}
+
+// Busy share of one engine (per mille) from two reads of the cumulative sample counters.
+fn engine_busy_pm(busy: u64, last_busy: u64, samples: u64, last_samples: u64) -> u64 {
+    if busy == NA || last_busy == NA || samples == NA || last_samples == NA || busy < last_busy || samples <= last_samples {
+        return NA
+    }
+    let pm: u64 = (busy - last_busy) * PER_MILLE / (samples - last_samples)
+    if pm > PER_MILLE {
+        return PER_MILLE
+    }
+    return pm
+}
+
+// The figure for the graph and the headline: the GPU's own counter when it works, else the display share.
+fn load_pm(util_pm: u64, display_pm: u64) -> u64 {
+    if util_pm != NA {
+        return util_pm
+    }
+    return display_pm
+}
+
+fn shared_limit_bytes(ram_bytes: u64) -> u64 {
+    if ram_bytes == NA || ram_bytes == 0 {
+        return NA
+    }
+    return ram_bytes / SHARED_RAM_DIVISOR
+}
+
+// A shared pool gets a used/limit bar only against a real limit (half of the RAM), never against its own size.
+fn shared_shown(used: u64, limit: u64) -> u64 {
+    if used == NA {
+        return SHOW_NONE
+    }
+    if limit != NA && limit > 0 {
+        return SHOW_RATIO
+    }
+    return SHOW_VALUE
+}

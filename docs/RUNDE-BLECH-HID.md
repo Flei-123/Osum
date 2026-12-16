@@ -11,7 +11,7 @@ aus QEMU, sondern von Blech.**
 
 ## 0. WAS SICH GEÄNDERT HAT, UND ES IST NICHT DER QUELLTEXT
 
-Justin hat am 03.09.2026 das Abbild aus Runde STICK zum ersten Mal auf
+the Boss hat am 03.09.2026 das Abbild aus Runde STICK zum ersten Mal auf
 einem echten Rechner gestartet. Bis zu diesem Tag stand in
 `docs/BLECH-BEREIT.md` der Satz:
 
@@ -54,7 +54,7 @@ Start über **UEFI** vom USB-Stick.
 
 ## 1. DIE EINGABE — DREI FEHLER, NICHT EINER
 
-Justin hat den entscheidenden Hinweis mitgeliefert: **im Startmenü des
+the Boss hat den entscheidenden Hinweis mitgeliefert: **im Startmenü des
 Laders funktionierte die Tastatur einwandfrei.** Damit ist Hardware,
 Kabel, Buchse und Firmware freigesprochen und die Schuldfrage
 beantwortet, bevor eine Zeile gelesen ist: es liegt an Osums eigener
@@ -114,7 +114,7 @@ einem; Fall 1 misst es (`ms=0`).
 
 ### 1.3 Es gibt zwei xHCI-Regler, und der Treiber sah nur den ersten
 
-`rootsel` hat auf Justins Brett **beide** gemeldet. `xhci.init` nahm
+`rootsel` hat auf the Boss's Brett **beide** gemeldet. `xhci.init` nahm
 `pci.find_class(…)` — den ersten. Steckt die Tastatur am anderen, gibt
 es keine Eingabe **und keine Zeile darüber**.
 
@@ -170,7 +170,7 @@ usb: hc0 bdf=0x0200 id=1022:43d5 ports=10 besitz=BIOS strom=10 verbunden=2
 usb: hc1 bdf=0x0c03 id=1022:149c ports=8  besitz=BIOS strom=8  verbunden=1
 ```
 
-`besitz=BIOS` ist die Antwort auf Justins Frage, in einem Wort.
+`besitz=BIOS` ist die Antwort auf the Boss's Frage, in einem Wort.
 
 **`xhci.bericht`** steht nach der Übernahme (neuer Menüeintrag
 *„USB-Diagnose"*) und sagt, was sich geändert hat:
@@ -280,7 +280,7 @@ nach dem Bild. Dazu:
   diese zwei Zahlen ist das nicht zu unterscheiden.
 
 **Ehrlich, und das gehört in diesen Bericht:** ob damit die Ursache
-behoben ist oder nur ihre Wirkung, ist ohne Justins Rechner nicht zu
+behoben ist oder nur ihre Wirkung, ist ohne the Boss's Rechner nicht zu
 entscheiden. Was entschieden ist: **die Leiste steht auf dem Schirm,
 bevor irgendetwas gedruckt wird**, und der nächste Lauf sagt in einer
 Zeile, ob sie steht. Der Testablauf dafür steht in Abschnitt 7.
@@ -305,7 +305,7 @@ breit. Derselbe Läufer liest die Masken aus dem Quelltext zurück, malt
 sie als Bild und rechnet sechs Zusagen nach.
 
 ```
-ALT (was Justin fotografiert hat)      NEU
+ALT (was the Boss fotografiert hat)      NEU
   0 |.           |                      0 |.           |
   1 |..          |                      1 |..          |
   2 |.#.         |                      2 |.#.         |
@@ -448,7 +448,7 @@ sudo dd if=osum-usb.img of=/dev/sdX bs=4M conv=fsync status=progress
 
 ---
 
-## 7. DER TESTABLAUF FÜR JUSTIN — UND DIE EINE FRAGE
+## 7. DER TESTABLAUF FÜR TESTER — UND DIE EINE FRAGE
 
 Wenn nach diesem Abbild **immer noch keine Eingabe** ankommt, dann
 entscheidet **Menüeintrag 2** die Sache, und zwar in drei Zeilen. Ein

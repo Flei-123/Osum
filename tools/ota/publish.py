@@ -162,6 +162,25 @@ def link_catalog_view(aus, ak):
         os.symlink(os.path.relpath(source, ak), target)
 
 
+DRIVER_FEED_DIR = "drivers"
+DRIVER_FEED_FILE = re.compile(r"drivers\.tsv(\.sig)?|drv-[a-z0-9_-]+-[0-9]+\.drv")
+
+
+def link_driver_feed(aus, ak):
+    # Devices fetch drivers.tsv/drv-*.drv relative to source= (= aktuell), and aktuell is rebuilt from
+    # scratch on every publish: without these links the driver catalog is a 404 after the next package publish.
+    feed = os.path.join(aus, DRIVER_FEED_DIR)
+    if not os.path.isdir(feed):
+        return
+    for name in sorted(os.listdir(feed)):
+        if not DRIVER_FEED_FILE.fullmatch(name):
+            continue
+        target = os.path.join(ak, name)
+        if os.path.lexists(target):
+            os.remove(target)
+        os.symlink(os.path.relpath(os.path.join(feed, name), ak), target)
+
+
 def current_set(aus, register, locked):
     kandidaten = [n for n in register["vergeben"] if n not in locked
                   and os.path.isdir(os.path.join(aus, "v", str(n)))]
@@ -175,6 +194,7 @@ def current_set(aus, register, locked):
     for d in sorted(os.listdir(os.path.join(aus, "v", str(n)))):
         verknuepfen(os.path.join(aus, "v", str(n), d), os.path.join(ak, d))
     link_catalog_view(aus, ak)
+    link_driver_feed(aus, ak)
     return n
 
 

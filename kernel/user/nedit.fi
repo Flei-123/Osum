@@ -10,9 +10,11 @@ import lineout
 import libc.io
 import fuiscene
 import fuied
-import icons
+import dsword
+import fui.ds_icons_names
 import msg
 import libc.pathname
+import recentfiles
 
 export { u_start }
 
@@ -127,8 +129,11 @@ fn file_write(path: u64, n: u64) -> bool {
         return false
     }
     let g: u64 = io.write_all(fd, iobuf, n)
+    // Save must be durable: the kernel groups journal commits and a busy
+    // desktop can keep the idle flush from running for a long time.
+    let synced: u64 = io.fsync(fd)
     let _c: u64 = io.close(fd)
-    return !ulib.bad(g) && g == n
+    return !ulib.bad(g) && g == n && !ulib.bad(synced)
 }
 
 fn lang_von(path: u64) -> u64 {
@@ -236,7 +241,7 @@ fn tab_save_to_buffer(t: u64) {
     tset(t, TB_N, n)
     tset(t, TB_CY, fuied.ta_line_of(w_text) - 1)
     tset(t, TB_CX, 0)
-    if fuied.ta_geaendert(w_text) {
+    if fuied.ta_changed(w_text) {
         tset(t, TB_DIRTY, 1)
     }
 }
@@ -264,6 +269,9 @@ fn tab_new(path: u64) -> u64 {
     }
     return t
 }
+
+// Bundle name whose taskbar jump list lists the opened files.
+static mut recent_app: [u8; 7] = "editor\0"
 
 fn open_file(path: u64) -> bool {
     let n: u64 = file_read(path)
@@ -306,6 +314,7 @@ fn open_file(path: u64) -> bool {
     tset(t, TB_CX, 0)
     cur = t
     tab_show(t)
+    recentfiles.note((&recent_app[0 as usize]) as u64, path)
     return true
 }
 
@@ -397,7 +406,7 @@ fn status_set() {
     } else {
         at = text_an(p, at, (&ST_LF[0 as usize]) as u64)
     }
-    if fuied.ta_geaendert(w_text) {
+    if fuied.ta_changed(w_text) {
         at = text_an(p, at, msg.get((&ST_MOD[0 as usize]) as u64))
     }
     __mmio_write8((p + at) as *mut u8, 0 as u8)
@@ -437,7 +446,7 @@ fn find_from(vony: u64, vonx: u64) -> bool {
                     k = k + 1
                 }
                 if k == m {
-                    fuied.ta_waehle(w_text, y, i, y, i + m)
+                    fuied.ta_select_range(w_text, y, i, y, i + m)
                     status_set()
                     return true
                 }
@@ -513,7 +522,7 @@ fn close_tab() {
     if cur >= ntab {
         return
     }
-    if tget(cur, TB_DIRTY) != 0 || fuied.ta_geaendert(w_text) {
+    if tget(cur, TB_DIRTY) != 0 || fuied.ta_changed(w_text) {
         dlgart = 6
         let _d: u64 = dlg_ask((&W_TITLE[0 as usize]) as u64,
             msg.get((&T_ASK[0 as usize]) as u64))
@@ -563,7 +572,7 @@ fn close_confirmed() {
 
 fn beenden() {
     var open: bool = false
-    if fuied.ta_geaendert(w_text) {
+    if fuied.ta_changed(w_text) {
         open = true
     }
     var t: u64 = 0
@@ -595,7 +604,7 @@ fn menu_edit(n: u64) {
     } else if n == 4 {
         fuied.ed_key(w_text, 22) // Strg+V
     }
-    if cur < ntab && fuied.ta_geaendert(w_text) {
+    if cur < ntab && fuied.ta_changed(w_text) {
         tset(cur, TB_DIRTY, 1)
     }
     tabs_set()
@@ -847,10 +856,10 @@ fn u_start(args: u64) -> u64 {
         let z: u64 = fuied.ta_line_of(w_text)
         let sp: u64 = fuied.ta_column(w_text)
         if z != last_z || sp != last_s
-            || fuied.ta_geaendert(w_text) != last_d {
+            || fuied.ta_changed(w_text) != last_d {
             last_z = z
             last_s = sp
-            last_d = fuied.ta_geaendert(w_text)
+            last_d = fuied.ta_changed(w_text)
             if last_d && cur < ntab && tget(cur, TB_DIRTY) == 0 {
                 tset(cur, TB_DIRTY, 1)
                 tabs_set()
@@ -885,7 +894,7 @@ fn say_state() {
     lineout.add_num(fuied.ta_column(w_text))
     lineout.add_text((&SG_E[0 as usize]) as u64)
     var d: u64 = 0
-    if fuied.ta_geaendert(w_text) {
+    if fuied.ta_changed(w_text) {
         d = 1
     }
     lineout.add_num(d)
@@ -1003,16 +1012,16 @@ fn cmd_room() {
     let _e: u64 = split_items((msg.get((&M_BEARB[0 as usize]) as u64)), ((&cb_e[0 as usize]) as u64), 390)
     let _s: u64 = split_items((msg.get((&M_FIND[0 as usize]) as u64)), ((&cb_s[0 as usize]) as u64), 390)
     fuiscene.cmd_begin()
-    fuiscene.cmd_item(icons.CMD_NEW_FILE, K_CB, item_at(((&cb_f[0 as usize]) as u64), 0), 0, 0)
-    fuiscene.cmd_item(icons.CMD_OPEN, K_CB + 1, item_at(((&cb_f[0 as usize]) as u64), 1), 0, 0)
-    fuiscene.cmd_item(icons.CMD_SAVE, K_CB + 2, item_at(((&cb_f[0 as usize]) as u64), 2), 0, 0)
-    fuiscene.cmd_item(icons.CMD_UNDO, K_CB + 3, item_at(((&cb_e[0 as usize]) as u64), 0), 0, 1)
-    fuiscene.cmd_item(icons.CMD_REDO, K_CB + 4, item_at(((&cb_e[0 as usize]) as u64), 1), 0, 0)
-    fuiscene.cmd_item(icons.CMD_CUT, K_CB + 5, item_at(((&cb_e[0 as usize]) as u64), 2), 0, 1)
-    fuiscene.cmd_item(icons.CMD_COPY, K_CB + 6, item_at(((&cb_e[0 as usize]) as u64), 3), 0, 0)
-    fuiscene.cmd_item(icons.CMD_PASTE, K_CB + 7, item_at(((&cb_e[0 as usize]) as u64), 4), 0, 0)
-    fuiscene.cmd_item(icons.SEARCH, K_CB + 8, item_at(((&cb_s[0 as usize]) as u64), 0), 0, 1)
-    fuiscene.cmd_item(icons.MENU, K_MB, item_at(((&cb_f[0 as usize]) as u64), 5), 0, 1)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.DOCUMENT), K_CB, item_at(((&cb_f[0 as usize]) as u64), 0), 0, 0)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.OPEN), K_CB + 1, item_at(((&cb_f[0 as usize]) as u64), 1), 0, 0)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.SAVE), K_CB + 2, item_at(((&cb_f[0 as usize]) as u64), 2), 0, 0)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.UNDO), K_CB + 3, item_at(((&cb_e[0 as usize]) as u64), 0), 0, 1)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.REDO), K_CB + 4, item_at(((&cb_e[0 as usize]) as u64), 1), 0, 0)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.CUT), K_CB + 5, item_at(((&cb_e[0 as usize]) as u64), 2), 0, 1)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.COPY), K_CB + 6, item_at(((&cb_e[0 as usize]) as u64), 3), 0, 0)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.PASTE), K_CB + 7, item_at(((&cb_e[0 as usize]) as u64), 4), 0, 0)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.SEARCH), K_CB + 8, item_at(((&cb_s[0 as usize]) as u64), 0), 0, 1)
+    fuiscene.cmd_item(dsword.word(ds_icons_names.MORE), K_MB, item_at(((&cb_f[0 as usize]) as u64), 5), 0, 1)
 }
 
 fn build() {
@@ -1057,6 +1066,7 @@ fn aufbauen() -> bool {
         return false
     }
     w_text = fuiscene.editor_prep(K_ED)
+    fuiscene.editor_accepts_tab(K_ED, true)
     if w_text >= fuied.TA_MAX {
         lineout.add_text((&s_bad[0 as usize]) as u64)
         lineout.end_line()

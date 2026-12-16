@@ -27,8 +27,8 @@ d = sys.argv[1]
 it, salt = 1024, bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, it, 32)
 rec = "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("justin:%s:1000:0:99999:7:::\nroot:%s:0:0:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("tester:%s:1000:0:99999:7:::\nroot:%s:0:0:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 open(d + "/empty", "w").write("")
 PY
 keys() { local m=""; for c in "$@"; do
@@ -95,7 +95,7 @@ fi
 if only g2; then
 echo "== sign-in: readable shadow still signs in =="
 run g2 glogin ok g e h e i m 1 2 ret
-has "$OUT/g2/serial.txt" "glogin: signed in as justin" "right password: signed in"
+has "$OUT/g2/serial.txt" "glogin: signed in as tester" "right password: signed in"
 fi
 
 echo

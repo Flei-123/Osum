@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/app/eapd/eapconf.fi -- the enterprise credentials of the active Wi-Fi profile, file
+// /etc/wlan.eap (root only, written by the connect dialog), one "key value" per line:
+//   method peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
+//   ca <pem path>      domain <server name>      pin <sha-256 of the server certificate, 64 hex>
+//   trust none         (Windows "do not validate": no CA check, no pin; the login still runs)
+// A `ca` line switches server validation on. Without `ca` the first successful connect pins the
+// server certificate (`creds_add_pin`, trust on first use); later a different certificate is refused.
+import std.rt
+import eap.packet
+import eap.certpin
+
+export { Creds, creds_new, creds_load, creds_wipe, creds_add_pin }
+
+const FIELD_MAX: usize = 255
+const CHAR_SPACE: u8 = 32
+const CHAR_NL: u8 = 10
+const CHAR_CR: u8 = 13
+const CHAR_T: u8 = 116
+const CHAR_P: u8 = 112
+const METHOD_NAME_LEN: usize = 4
+const PIN_KEY_LEN: usize = 4 // "pin "
+const TRUST_NONE_LEN: usize = 4
+
+struct Creds {
+    method: u64,
+    identity: [u8; 256], identity_len: usize,
+    password: [u8; 256], password_len: usize,
+    anonymous: [u8; 256], anonymous_len: usize,
+    ca: [u8; 256], ca_len: usize,
+    domain: [u8; 256], domain_len: usize,
+    pin: [u8; 32], have_pin: bool,
+    trust_none: bool,
+}
+
+fn creds_new() -> Creds {
+    return Creds {
+        method: packet.TYPE_PEAP,
+        identity: [0; 256], identity_len: 0, password: [0; 256], password_len: 0,
+        anonymous: [0; 256], anonymous_len: 0, ca: [0; 256], ca_len: 0, domain: [0; 256], domain_len: 0,
+        pin: [0; 32], have_pin: false, trust_none: false,
+    }
+}
+
+fn creds_wipe(c: *mut Creds) {
+    *c = creds_new()
+}
+
+// Copies the value into a 0-terminated field; values longer than FIELD_MAX are refused.
+fn take(dst: u64, src: u64, n: usize, len_out: *mut usize) -> bool {
+    if n > FIELD_MAX { return false }
+    var i: usize = 0
+    while i < n {
+        rt.st8(dst, i, rt.ld8(src, i))
+        i = i + 1
+    }
+    rt.st8(dst, n, 0 as u8)
+    *len_out = n
+    return true
+}
+
+// Length of "key " when the line starts with it, else 0.
+fn key_at(p: u64, n: usize, key: u64) -> usize {
+    let k: usize = rt.c_length(key)
+    if n <= k || rt.ld8(p, k) != CHAR_SPACE { return 0 }
+    var i: usize = 0
+    while i < k {
+        if rt.ld8(p, i) != rt.ld8(key, i) { return 0 }
+        i = i + 1
+    }
+    return k + 1
+}
+
+fn method_value(c: *mut Creds, v: u64, n: usize) -> bool {
+    if n != METHOD_NAME_LEN { return false }
+    if rt.ld8(v, 0) == CHAR_T {
+        (*c).method = packet.TYPE_TTLS
+        return true
+    }
+    if rt.ld8(v, 0) == CHAR_P {
+        (*c).method = packet.TYPE_PEAP
+        return true
+    }
+    return false
+}
+
+// Only `none` exists; an unknown policy must not silently fall back to a weaker one.
+fn trust_value(c: *mut Creds, v: u64, n: usize) -> bool {
+    var word: [u8; 5] = "none\0"
+    if n != TRUST_NONE_LEN { return false }
+    var i: usize = 0
+    while i < n {
+        if rt.ld8(v, i) != word[i] { return false }
+        i = i + 1
+    }
+    (*c).trust_none = true
+    return true
+}
+
+fn line(c: *mut Creds, p: u64, n: usize) -> bool {
+    var k_method: [u8; 7] = "method\0"
+    var k_identity: [u8; 9] = "identity\0"
+    var k_password: [u8; 9] = "password\0"
+    var k_anonymous: [u8; 10] = "anonymous\0"
+    var k_ca: [u8; 3] = "ca\0"
+    var k_domain: [u8; 7] = "domain\0"
+    var k_pin: [u8; 4] = "pin\0"
+    var k_trust: [u8; 6] = "trust\0"
+    var k: usize = key_at(p, n, (&k_method[0]) as u64)
+    if k > 0 { return method_value(c, p + k as u64, n - k) }
+    k = key_at(p, n, (&k_identity[0]) as u64)
+    if k > 0 { return take((&(*c).identity[0]) as u64, p + k as u64, n - k, &(*c).identity_len) }
+    k = key_at(p, n, (&k_password[0]) as u64)
+    if k > 0 { return take((&(*c).password[0]) as u64, p + k as u64, n - k, &(*c).password_len) }
+    k = key_at(p, n, (&k_anonymous[0]) as u64)
+    if k > 0 { return take((&(*c).anonymous[0]) as u64, p + k as u64, n - k, &(*c).anonymous_len) }
+    k = key_at(p, n, (&k_ca[0]) as u64)
+    if k > 0 { return take((&(*c).ca[0]) as u64, p + k as u64, n - k, &(*c).ca_len) }
+    k = key_at(p, n, (&k_domain[0]) as u64)
+    if k > 0 { return take((&(*c).domain[0]) as u64, p + k as u64, n - k, &(*c).domain_len) }
+    k = key_at(p, n, (&k_pin[0]) as u64)
+    if k > 0 {
+        (*c).have_pin = certpin.pin_parse(p + k as u64, n - k, (&(*c).pin[0]) as u64)
+        return (*c).have_pin
+    }
+    k = key_at(p, n, (&k_trust[0]) as u64)
+    if k > 0 { return trust_value(c, p + k as u64, n - k) }
+    return true // unknown keys are skipped so newer dialogs can add fields
+}
+
+fn parse(c: *mut Creds, p: u64, len: usize) -> bool {
+    var from: usize = 0
+    var at: usize = 0
+    while at <= len {
+        if at == len || rt.ld8(p, at) == CHAR_NL {
+            var n: usize = at - from
+            if n > 0 && rt.ld8(p, from + n - 1) == CHAR_CR { n = n - 1 }
+            if !line(c, p + from as u64, n) { return false }
+            from = at + 1
+        }
+        at = at + 1
+    }
+    return (*c).identity_len > 0
+}
+
+// The buffer held the password: zero it before it goes back to the allocator.
+fn wipe_free(b: *mut rt.Buf) {
+    var i: usize = 0
+    while i < (*b).len {
+        rt.st8((*b).ptr, i, 0 as u8)
+        i = i + 1
+    }
+    rt.buf_free(b)
+}
+
+// false = file missing, unreadable, malformed or without an identity (the dialog has not run yet).
+fn creds_load(c: *mut Creds, path: u64) -> bool {
+    *c = creds_new()
+    var text: rt.Buf = rt.buf_new()
+    if !rt.read_file(path, &text) {
+        rt.buf_free(&text)
+        return false
+    }
+    let ok: bool = parse(c, text.ptr, text.len)
+    wipe_free(&text)
+    if !ok { creds_wipe(c) }
+    return ok
+}
+
+// Appends `pin <hex>` to the credentials file (rewritten whole: the file is a few hundred bytes).
+fn creds_add_pin(path: u64, pin32: u64) -> bool {
+    var text: rt.Buf = rt.buf_new()
+    if !rt.read_file(path, &text) {
+        rt.buf_free(&text)
+        return false
+    }
+    var line: [u8; 70] = [0; 70]
+    var key: [u8; 5] = "pin \0"
+    var i: usize = 0
+    while i < PIN_KEY_LEN {
+        line[i] = key[i]
+        i = i + 1
+    }
+    certpin.pin_hex(pin32, (&line[PIN_KEY_LEN]) as u64)
+    line[PIN_KEY_LEN + certpin.PIN_HEX_LEN] = CHAR_NL
+    if text.len > 0 && rt.ld8(text.ptr, text.len - 1) != CHAR_NL { rt.buf_push(&text, CHAR_NL) }
+    rt.buf_push_bytes(&text, (&line[0]) as u64, PIN_KEY_LEN + certpin.PIN_HEX_LEN + 1)
+    let ok: bool = rt.write_file(path, text.ptr, text.len)
+    wipe_free(&text)
+    return ok
+}

@@ -97,29 +97,16 @@ num "Memory tile selects Memory" "$(cnt "$SP" '^taskmgr: perf sel=1')" ge 1
 num "GPU tile selects GPU" "$(cnt "$SP" '^taskmgr: perf sel=4')" ge 1
 num "Disk tile selects Disk" "$(cnt "$SP" '^taskmgr: perf sel=2')" ge 1
 num "GPU details: 4 values (utilization, memory, frames, adapter)" "$(grep -a '^taskmgr: perf sel=4' "$SP" | head -1 | sed -E 's/.* stats=([0-9]+).*/\1/')" eq 4
-python3 -I - "$SP" > "$TMPD/dash.txt" 2>&1 <<'PY'
-import re, sys
-txt = open(sys.argv[1], "rb").read().decode("latin1").splitlines()
-sel, got = None, {}
-for z in txt:
-    m = re.match(r"taskmgr: perf sel=(\d+) ", z)
-    if m:
-        sel = int(m.group(1)); got.setdefault(sel, [])
-        continue
-    m = re.match(r"taskmgr: perf stat (\d+) lab=(.*) val=(.*)$", z)
-    if m and sel is not None:
-        got[sel].append((m.group(2), m.group(3)))
-g = got.get(4, [])
-zero = [v for v in g if v[1].strip() in ("0", "0 B", "0%", "0,0 %")]
-util = g[0][1].strip() if g else ""
-vram = g[1][1].strip() if len(g) > 1 else ""
-vram_ok = vram == "--" or ("/" in vram and not vram.startswith("0 "))
-sw = [v for v in got.get(0, []) if "switches" in v[0] or "Kontext" in v[0]]
-ok = len(g) == 4 and not zero and util == "--" and vram_ok and bool(sw) and all(v[1].strip() == "--" for v in sw)
-print("gpu=%s switches=%s" % (g, sw))
-raise SystemExit(0 if ok else 1)
-PY
-[ $? -eq 0 ] && ok "no kernel source = --, GPU memory from /proc/gpu, never 0 ($(cat "$TMPD/dash.txt" | cut -c1-120))" || bad "dash rule: $(cat "$TMPD/dash.txt" | cut -c1-200)"
+python3 -I tools/taskmgr2/gpucheck.py "$SP" > "$TMPD/dash.txt" 2>&1
+[ $? -eq 0 ] && ok "GPU page: real adapter name, framebuffer without ratio bar, never 0 ($(cat "$TMPD/dash.txt" | cut -c1-160))" || bad "GPU page: $(cat "$TMPD/dash.txt" | cut -c1-240)"
+# Counter-proof: the page of 12.12. (adapter "fb", memory 15,8 MiB / 15,8 MiB) must be red for the same check.
+printf '%s\n' 'taskmgr: perf sel=4 tiles=5 stats=4' 'taskmgr: perf stat 0 lab=Utilization val=--' \
+    'taskmgr: perf stat 1 lab=GPU memory val=15,8 MiB / 15,8 MiB' 'taskmgr: perf stat 2 lab=Frames val=240' 'taskmgr: perf stat 3 lab=Adapter val=fb' > "$TMPD/oldgpu.txt"
+python3 -I tools/taskmgr2/gpucheck.py "$TMPD/oldgpu.txt" > /dev/null 2>&1 && bad "counter-proof: the old GPU page (fb, full bar) passes the check" || ok "counter-proof: the old GPU page (adapter fb, 15,8 / 15,8 MiB) is red"
+# Fake Intel page: shared memory as one value, real name, frames per second. It needs the CPU grid line too.
+printf '%s\n' 'taskmgr: perf sel=0 tiles=5 stats=6' 'taskmgr: perf stat 0 lab=Context switches val=--' 'taskmgr: perf sel=4 tiles=5 stats=4' 'taskmgr: perf stat 0 lab=Utilization val=--' \
+    'taskmgr: perf stat 1 lab=Shared GPU memory val=15,8 MiB' 'taskmgr: perf stat 2 lab=Frames/s val=59,9' 'taskmgr: perf stat 3 lab=Adapter val=Intel Iris Xe (TGL)' > "$TMPD/inteltext.txt"
+python3 -I tools/taskmgr2/gpucheck.py "$TMPD/inteltext.txt" > /dev/null 2>&1 && ok "Intel page text (shared memory, Iris Xe, frames/s) passes the check" || bad "Intel page text fails the check"
 
 echo
 echo "== 4. counter-proof: the tree before S1 fails the same plans =="
@@ -129,7 +116,7 @@ if git worktree add --detach "$BWT" "$BASE" >/dev/null 2>&1; then
     mkdir -p "$BWT/tools/taskmgr2"
     ( cd tools && tar cf - --exclude=build-kernel.sh --exclude=taskmgr2 . ) | ( cd "$BWT/tools" && tar xf - )
     printf '#!/usr/bin/env bash\nexec bash %s/tools/mkfsfi/mkfs.sh "$@"\n' "$ROOT" > "$BWT/tools/mkfsfi/mkfs.sh"
-    cp tools/taskmgr2/ctx.txt tools/taskmgr2/search.txt tools/taskmgr2/perf.txt tools/taskmgr2/eff.txt tools/taskmgr2/users.txt tools/taskmgr2/del.txt tools/taskmgr2/history.txt tools/taskmgr2/services.txt tools/taskmgr2/svc.state "$BWT/tools/taskmgr2/"
+    cp tools/taskmgr2/ctx.txt tools/taskmgr2/search.txt tools/taskmgr2/perf.txt tools/taskmgr2/eff.txt tools/taskmgr2/users.txt tools/taskmgr2/del.txt tools/taskmgr2/history.txt tools/taskmgr2/services.txt tools/taskmgr2/network.txt tools/taskmgr2/svc.state "$BWT/tools/taskmgr2/"
     drive "$BWT" "$TMPD/bc" "$BWT/tools/taskmgr2/ctx.txt" || true
     drive "$BWT" "$TMPD/bs" "$BWT/tools/taskmgr2/search.txt" || true
     num "BASE $BASE: no context menu opens" "$(cnt "$TMPD/bc/serial.txt" '^taskmgr: ctx n=')" eq 0
@@ -231,6 +218,12 @@ drive_svc() {
         app=/bin/taskmgr,report,takt,500,services wait=14 last=400 extra="wighalt=120" \
         plan="$tree/tools/taskmgr2/services.txt" > "$out.log" 2>&1 )
 }
+drive_net() {
+    local tree=$1 out=$2
+    ( cd "$tree" && FIRNLIB="$tree/lib" bash tools/toolbench/build.sh "$out" desk=yes \
+        app=/bin/taskmgr,report,takt,500,network wait=14 last=400 extra="wighalt=120" \
+        plan="$tree/tools/taskmgr2/network.txt" > "$out.log" 2>&1 )
+}
 drive_hist "$ROOT" "$TMPD/h" || bad "build history"
 SH="$TMPD/h/serial.txt"
 num "history plan targets not found" "$(cnt "$TMPD/h/plan.log" 'TARGET NOT FOUND')" eq 0
@@ -245,11 +238,18 @@ num "services plan targets not found" "$(cnt "$TMPD/v/plan.log" 'TARGET NOT FOUN
 num "services page lists the 3 rows of /run/svc.state" "$(grep -a '^taskmgr: services n=' "$SV" | tail -1 | sed -E 's/.*n=([0-9]+).*/\1/')" eq 3
 num "running service carries pid 7, 2 starts" "$(grep -a '^taskmgr: svc r=' "$SV" | grep -a 'name=blink' | grep -ac ' pid=7 starts=2 fails=0 state=running')" ge 1
 num "failed service carries 2 failures" "$(grep -a '^taskmgr: svc r=' "$SV" | grep -a 'name=sshd' | grep -ac ' fails=2 state=failed')" ge 1
+drive_net "$ROOT" "$TMPD/w" || bad "build network"
+SW="$TMPD/w/serial.txt"
+num "network plan targets not found" "$(cnt "$TMPD/w/plan.log" 'TARGET NOT FOUND')" eq 0
+num "network page opens from taskmgr://network and reports its rows" "$(grep -a '^taskmgr: network n=' "$SW" | tail -1 | sed -E 's/.*n=([0-9]+).*/\1/' | grep -c .)" ge 1
+num "every network row names protocol, state and program" "$(grep -a '^taskmgr: conn r=' "$SW" | grep -avc ' proto=.* state=.* name=')" eq 0
 if [ -n "$BWT" ] && [ -d "$BWT" ]; then
     drive_hist "$BWT" "$TMPD/bh" || true
     num "BASE $BASE: no history report" "$(cnt "$TMPD/bh/serial.txt" '^taskmgr: history n=')" eq 0
     drive_svc "$BWT" "$TMPD/bv" || true
     num "BASE $BASE: no services report" "$(cnt "$TMPD/bv/serial.txt" '^taskmgr: services n=')" eq 0
+    drive_net "$BWT" "$TMPD/bw" || true
+    num "BASE $BASE: no network report" "$(cnt "$TMPD/bw/serial.txt" '^taskmgr: network n=')" eq 0
 fi
 
 echo

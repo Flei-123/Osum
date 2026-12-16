@@ -18,4 +18,17 @@
 #define le16_get_bits(v, field) FIELD_GET(field, le16_to_cpu(v))
 #define le32_encode_bits(v, field) cpu_to_le32(FIELD_PREP(field, v))
 #define le32_get_bits(v, field) FIELD_GET(field, le32_to_cpu(v))
+#define u8_replace_bits(old, val, field) ((u8)(((old) & ~(field)) | FIELD_PREP(field, val)))
+#define u16_replace_bits(old, val, field) ((u16)(((old) & ~(field)) | FIELD_PREP(field, val)))
+#define u32_replace_bits(old, val, field) ((u32)(((old) & ~(field)) | FIELD_PREP(field, val)))
+#define u8p_replace_bits(p, val, field) do { *(p) = u8_replace_bits(*(p), val, field); } while (0)
+#define u16p_replace_bits(p, val, field) do { *(p) = u16_replace_bits(*(p), val, field); } while (0)
+#define u32p_replace_bits(p, val, field) do { *(p) = u32_replace_bits(*(p), val, field); } while (0)
+#define u64_encode_bits(v, field) ((u64)FIELD_PREP(field, v))
+#define u64_get_bits(v, field) ((u64)FIELD_GET(field, v))
+#define le64_get_bits(v, field) FIELD_GET(field, le64_to_cpu(v))
+#define le16p_replace_bits(p, val, field) \
+	do { *(p) = cpu_to_le16((le16_to_cpu(*(p)) & ~(field)) | FIELD_PREP(field, val)); } while (0)
+#define le32p_replace_bits(p, val, field) \
+	do { *(p) = cpu_to_le32((le32_to_cpu(*(p)) & ~(field)) | FIELD_PREP(field, val)); } while (0)
 #endif

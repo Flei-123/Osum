@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/filejob/treescan.fi -- Incremental pre-scan of a job's roots: counts items and bytes so the
+// progress dialog has totals. Bounded per call (budget) so the UI thread never stalls on big trees.
+profile kernel
+
+import ulib
+import libc.io
+import tools
+import fileop
+import transfer.jobstate
+import filejob.runstate
+import filejob.paths
+
+export { step_scan }
+
+static mut tmp_scan: [u8; 512] = [0 as u8; 512]
+
+fn step_scan(q: *mut jobstate.Queue, slot: u64) -> bool {
+    let r: *mut runstate.Runner = runstate.at(slot)
+    var budget: u64 = 32
+    while budget > 0 {
+        if (*r).depth == 0 {
+            if (*r).root_idx >= (*r).roots_n {
+                jobstate.job_set_totals(q, slot, (*r).scan_items, (*r).scan_bytes, true)
+                (*r).root_idx = 0
+                (*r).phase = runstate.PH_RUN
+                return true
+            }
+            let rp: u64 = runstate.root_ptr(r, (*r).root_idx)
+            (*r).root_idx = (*r).root_idx + 1
+            if (*r).use_trash || !fileop.is_dir(rp) {
+                (*r).scan_items = (*r).scan_items + 1
+                (*r).scan_bytes = (*r).scan_bytes + paths.file_size_safe(rp)
+            } else {
+                (*r).scan_items = (*r).scan_items + 1
+                let _p: bool = runstate.push_dir(r, rp, 0)
+            }
+            budget = budget - 1
+        } else {
+            var nm: u64 = 0
+            if runstate.next_dirent(r, &nm) {
+                let parent: u64 = runstate.dsrc_ptr(r, (*r).depth - 1)
+                tools.join((&tmp_scan[0 as usize]) as u64, parent, nm)
+                let child: u64 = (&tmp_scan[0 as usize]) as u64
+                (*r).scan_items = (*r).scan_items + 1
+                if fileop.is_dir(child) {
+                    let _p: bool = runstate.push_dir(r, child, 0)
+                } else {
+                    (*r).scan_bytes = (*r).scan_bytes + paths.file_size_safe(child)
+                }
+                budget = budget - 1
+            } else {
+                (*r).depth = (*r).depth - 1
+                io.close((*r).dir_fd[(*r).depth as usize])
+                (*r).dir_fd[(*r).depth as usize] = runstate.BAD_FD
+            }
+        }
+    }
+    jobstate.job_set_totals(q, slot, (*r).scan_items, (*r).scan_bytes, false)
+    return true
+}

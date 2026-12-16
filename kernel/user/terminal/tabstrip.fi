@@ -4,20 +4,24 @@ import fui.painter
 import fui.render
 import fui.style
 import terminal.tint
+import uikit.uiscale
 
-export { STRIP_H, HIT_NONE, HIT_PLUS, CLOSE_FLAG, hit, paint, tab_width }
+export { attached, HIT_NONE, HIT_PLUS, CLOSE_FLAG, attach, height, drag_range_x0, drag_range_x1, hit, paint, tab_width }
 
-const STRIP_H: f64 = 30.0
-const TAB_W: f64 = 150.0
+// The tabs live in the title bar: the window server grows the buffer upward by its title height (`win_cap_strip`),
+// draws the three caption buttons over the right end and leaves the rest of the strip to us. All sizes are base
+// pixels at 100 % scale; `sc` applies the interface scale.
+const STRIP_H_FALLBACK: f64 = 30.0
+const TAB_W: f64 = 160.0
 const TAB_MIN_W: f64 = 56.0
-const PLUS_W: f64 = 30.0
+const PLUS_W: f64 = 32.0
 const GAP: f64 = 2.0
 const LEFT: f64 = 8.0
-const CLOSE_W: f64 = 24.0
+const CLOSE_W: f64 = 26.0
 const TEXT_PX: f64 = 13.0
-const TAB_TOP: f64 = 4.0
-const UNDERLINE_H: f64 = 2.0
-const LABEL_PAD: f64 = 10.0
+const TAB_TOP: f64 = 5.0
+const TAB_RADIUS: f64 = 8.0
+const LABEL_PAD: f64 = 12.0
 const HIT_NONE: u64 = 0xFFFFFFFF
 const HIT_PLUS: u64 = 0xFFFFFFFE
 const CLOSE_FLAG: u64 = 0x10000
@@ -25,26 +29,51 @@ const MAX_LABEL: usize = 32
 const GLYPH_X: str = "x"
 const GLYPH_PLUS: str = "+"
 
+static mut s_h: f64 = 30.0
+static mut s_caps_w: f64 = 0.0
+static mut s_attached: bool = false
+
+// `h` and `caps_w` are what the server reports for the strip, in buffer pixels.
+fn attach(h: u64, caps_w: u64) {
+    s_h = h as f64
+    s_caps_w = caps_w as f64
+    s_attached = true
+    if s_h < 1.0 { s_h = STRIP_H_FALLBACK }
+}
+
+fn height() -> f64 { return s_h }
+
+// False while the strip is a row under the server's own title bar (the server refused to hand over its title bar).
+fn attached() -> bool { return s_attached }
+
+fn sc(v: f64) -> f64 { return v * uiscale.pct() as f64 / 100.0 }
+
 static mut s_label: [u8; 32] = [0 as u8; 32]
 
 fn tab_width(n: usize, w: f64) -> f64 {
-    var tw: f64 = TAB_W
-    let room: f64 = w - LEFT - PLUS_W
+    var tw: f64 = sc(TAB_W)
+    let room: f64 = w - s_caps_w - sc(LEFT) - sc(PLUS_W)
     if tw * n as f64 > room { tw = room / n as f64 }
-    if tw < TAB_MIN_W { tw = TAB_MIN_W }
+    if tw < sc(TAB_MIN_W) { tw = sc(TAB_MIN_W) }
     return tw
 }
 
+// The free part of the strip, right of the plus button: pressing there moves the window (the server does it).
+fn drag_range_x0(n: usize, w: f64) -> f64 { return sc(LEFT) + tab_width(n, w) * n as f64 + sc(PLUS_W) }
+
+fn drag_range_x1(w: f64) -> f64 { return w - s_caps_w }
+
 fn hit(n: usize, w: f64, x: f64, y: f64) -> u64 {
-    if y < 0.0 || y >= STRIP_H || x < LEFT { return HIT_NONE }
+    if y < 0.0 || y >= s_h || x < sc(LEFT) || x >= w - s_caps_w { return HIT_NONE }
     let tw: f64 = tab_width(n, w)
-    let i: usize = ((x - LEFT) / tw) as usize
+    let i: usize = ((x - sc(LEFT)) / tw) as usize
     if i < n {
-        let local: f64 = x - LEFT - tw * i as f64
-        if local >= tw - CLOSE_W { return i as u64 | CLOSE_FLAG }
+        let local: f64 = x - sc(LEFT) - tw * i as f64
+        if local >= tw - sc(CLOSE_W) { return i as u64 | CLOSE_FLAG }
         return i as u64
     }
-    if x >= LEFT + tw * n as f64 && x < LEFT + tw * n as f64 + PLUS_W { return HIT_PLUS }
+    let plus_x: f64 = sc(LEFT) + tw * n as f64
+    if x >= plus_x && x < plus_x + sc(PLUS_W) { return HIT_PLUS }
     return HIT_NONE
 }
 
@@ -60,30 +89,33 @@ fn build_label(title: u64, n: usize) -> usize {
 }
 
 fn draw_text(z: *mut painter.Painter, x: f64, w: f64, col: u32, p: u64, n: usize, align: u32) {
-    var r: painter.TextRun = painter.run_new(TEXT_PX)
-    let base: f64 = painter.text_baseline_mid(z, 0.0, STRIP_H, TEXT_PX)
+    var r: painter.TextRun = painter.run_new(sc(TEXT_PX))
+    let base: f64 = painter.text_baseline_mid(z, 0.0, s_h, sc(TEXT_PX))
     painter.run_draw(z, &r, x, base, w, col, p, n, align)
 }
 
+// Like Windows Terminal: the active tab has the colour of the text area and flows into it; the others sit on the bar.
 fn paint_tab(c: *mut render.Ctx, z: *mut painter.Painter, x: f64, w: f64, active: bool, title: u64, n: usize) {
-    var fill: u32 = tint.tokc(c, style.TOK_SURFACE)
-    if active { fill = tint.tokc(c, style.TOK_FIELD) }
-    painter.surface(z, x, TAB_TOP, w - GAP, STRIP_H - TAB_TOP, fill)
-    if active { painter.surface(z, x, STRIP_H - UNDERLINE_H, w - GAP, UNDERLINE_H, tint.tokc(c, style.TOK_ACCENT)) }
+    var label_col: u32 = tint.tokc(c, style.TOK_TEXT_MUTED)
+    if active {
+        label_col = tint.tokc(c, style.TOK_TEXT)
+        // The tab reaches one radius into the text area, which paints over it with the same colour: no seam.
+        painter.round_rect(z, x, sc(TAB_TOP), w - sc(GAP), s_h - sc(TAB_TOP) + sc(TAB_RADIUS), sc(TAB_RADIUS),
+            tint.tokc(c, style.TOK_FIELD))
+    }
     let len: usize = build_label(title, n)
-    let txt: u32 = tint.tokc(c, style.TOK_TEXT)
-    draw_text(z, x + LABEL_PAD, w - CLOSE_W - LABEL_PAD, txt, (&s_label[0 as usize]) as u64, len, painter.TEXT_L)
-    draw_text(z, x + w - CLOSE_W - GAP, CLOSE_W, tint.tokc(c, style.TOK_TEXT_MUTED), GLYPH_X.p as u64, 1, painter.TEXT_M)
+    draw_text(z, x + sc(LABEL_PAD), w - sc(CLOSE_W) - sc(LABEL_PAD), label_col, (&s_label[0 as usize]) as u64, len, painter.TEXT_L)
+    draw_text(z, x + w - sc(CLOSE_W) - sc(GAP), sc(CLOSE_W), tint.tokc(c, style.TOK_TEXT_MUTED), GLYPH_X.p as u64, 1, painter.TEXT_M)
 }
 
 fn paint(c: *mut render.Ctx, w: f64, n: usize, active: usize, title: u64) {
     let z: *mut painter.Painter = render.ctx_painter(c)
-    painter.surface(z, 0.0, 0.0, w, STRIP_H, tint.tokc(c, style.TOK_BASE))
+    painter.surface(z, 0.0, 0.0, w, s_h, tint.tokc(c, style.TOK_BASE))
     let tw: f64 = tab_width(n, w)
     var i: usize = 0
     while i < n {
-        paint_tab(c, z, LEFT + tw * i as f64, tw, i == active, title, i + 1)
+        paint_tab(c, z, sc(LEFT) + tw * i as f64, tw, i == active, title, i + 1)
         i = i + 1
     }
-    draw_text(z, LEFT + tw * n as f64, PLUS_W, tint.tokc(c, style.TOK_TEXT), GLYPH_PLUS.p as u64, 1, painter.TEXT_M)
+    draw_text(z, sc(LEFT) + tw * n as f64, sc(PLUS_W), tint.tokc(c, style.TOK_TEXT), GLYPH_PLUS.p as u64, 1, painter.TEXT_M)
 }

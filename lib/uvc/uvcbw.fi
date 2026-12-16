@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/uvc/uvcbw.fi -- payload estimate for uncompressed streams (Linux UVC_QUIRK_FIX_BANDWIDTH), host-testable.
+//
+// Many cameras answer PROBE with a dwMaxPayloadTransferSize far above what an uncompressed stream needs: the HP
+// camera (Chicony 05c8:080b) asks 3072 B per microframe for 640x480 YUY2 at 30 fps while its largest alt setting
+// carries 2688 B. Linux replaces the answer with frame bytes per (micro)frame plus the payload header, at least
+// 1024 B; the driver uses the same rule when the device answer fits no endpoint setting.
+import uvc.uvc
+
+export { estimate_payload }
+
+const HEADER_BYTES: u64 = 12
+// Linux: the plain estimate is too low for many cameras, 1024 B keeps most resolutions working.
+const MIN_PAYLOAD: u64 = 1024
+// dwFrameInterval counts 100 ns units; answers at or below 10 ms (>= 100 fps) are not trusted (Linux).
+const TICKS_PER_SEC: u64 = 10000000
+const MIN_TRUSTED_INTERVAL: u64 = 100000
+const MS_PER_SEC: u64 = 1000
+// Isochronous video runs on high-speed or faster links: one service interval per 125 us microframe.
+const MICROFRAMES_PER_MS: u64 = 8
+const BITS_PER_BYTE: u64 = 8
+const YUY2_BITS_PER_PIXEL: u64 = 16
+
+// Compressed formats have no predictable frame size: 0 = no estimate.
+fn bits_per_pixel(fourcc: u64) -> u64 {
+    if fourcc == uvc.FOURCC_YUY2 {
+        return YUY2_BITS_PER_PIXEL
+    }
+    return 0
+}
+
+// Bytes per microframe for a `w` x `h` frame of `fourcc` at `probed` (device answer) or `fallback` (frame
+// descriptor default) frame interval; 0 when the format has no estimate.
+fn estimate_payload(w: u64, h: u64, fourcc: u64, probed: u64, fallback: u64) -> u64 {
+    let bpp: u64 = bits_per_pixel(fourcc)
+    var interval: u64 = fallback
+    if probed > MIN_TRUSTED_INTERVAL {
+        interval = probed
+    }
+    if bpp == 0 || interval == 0 {
+        return 0
+    }
+    let frame_bytes: u64 = w * h / BITS_PER_BYTE * bpp
+    let per_ms: u64 = frame_bytes * (TICKS_PER_SEC / interval + 1) / MS_PER_SEC
+    let need: u64 = per_ms / MICROFRAMES_PER_MS + HEADER_BYTES
+    if need < MIN_PAYLOAD {
+        return MIN_PAYLOAD
+    }
+    return need
+}

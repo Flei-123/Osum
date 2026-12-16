@@ -1,6 +1,6 @@
 # Round LOOK — the umlauts, the symbols, and the reason it looked like Windows XP
 
-Justin booted the image the merge round had built, looked at
+the Boss booted the image the merge round had built, looked at
 `/root/mergerun/boot/desktop.png`, and said four things:
 
 1. there are no umlauts on the screen,
@@ -645,7 +645,7 @@ somewhere better, or named as a round of its own.
 
 ## 6a. THE ADDENDUM: THE LAST THREE GERMAN PROGRAM NAMES
 
-Justin's rule is in `docs/NAMING.md` and it is older than this round:
+the Boss's rule is in `docs/NAMING.md` and it is older than this round:
 **names of files, programs, commands, paths and configuration keys are
 English; only the text a person reads is translated.** Round `rename-en`
 (`d89f512`) had renamed `suchen`, `starter` and `wigdemo` and left the

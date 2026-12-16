@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.octets
+import msg
+import tmfmt
+
+export { count, rows, blob, load, name_at, proto_at, state_at, remote_at, local_at }
+
+const MAXSOCK: u64 = 16
+const NAMEW: u64 = 24
+const FIELDW: u64 = 24
+const CAP: u64 = 1900
+const KIND_TCP: u64 = 1
+const KIND_UDP: u64 = 2
+const TCP_STATES: u64 = 11
+const TAB: u64 = 9
+const NEWLINE: u64 = 10
+const COLON: u64 = 58
+const DOT: u64 = 46
+const KEY_STATE_LEN: u64 = 15
+
+static mut out: [u8; 2048] = [0 as u8; 2048]
+static mut v_name: [u8; 384] = [0 as u8; 384]
+static mut v_proto: [u8; 384] = [0 as u8; 384]
+static mut v_state: [u8; 384] = [0 as u8; 384]
+static mut v_remote: [u8; 384] = [0 as u8; 384]
+static mut v_local: [u8; 384] = [0 as u8; 384]
+static mut n_rows: u64 = 0
+static mut k_cols: [u8; 17] = "taskmgr.net.cols\0"
+static mut k_state: [u8; 16] = "taskmgr.net.st.\0"
+static mut k_none: [u8; 2] = "-\0"
+static mut p_tcp: [u8; 4] = "tcp\0"
+static mut p_udp: [u8; 4] = "udp\0"
+static mut p_icmp: [u8; 5] = "icmp\0"
+static mut kbuf: [u8; 32] = [0 as u8; 32]
+
+fn count() -> u64 {
+    return n_rows
+}
+
+fn rows() -> u64 {
+    return n_rows
+}
+
+fn blob() -> u64 {
+    return (&out[0]) as u64
+}
+
+fn name_at(i: u64) -> u64 {
+    return (&v_name[0]) as u64 + i * NAMEW
+}
+
+fn proto_at(i: u64) -> u64 {
+    return (&v_proto[0]) as u64 + i * NAMEW
+}
+
+fn state_at(i: u64) -> u64 {
+    return (&v_state[0]) as u64 + i * NAMEW
+}
+
+fn remote_at(i: u64) -> u64 {
+    return (&v_remote[0]) as u64 + i * NAMEW
+}
+
+fn local_at(i: u64) -> u64 {
+    return (&v_local[0]) as u64 + i * NAMEW
+}
+
+fn query(kind: u64, index: u64, field: u64) -> u64 {
+    let v: u64 = ulib.sys(ulib.SYS_NETMON, kind, index, field)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn local_addr() -> u64 {
+    let a: u64 = ulib.sys(ulib.SYS_NETGET, ulib.NG_IP, 0, 0)
+    if ulib.bad(a) {
+        return 0
+    }
+    return a
+}
+
+fn put_byte(d: u64, at: u64, c: u64) -> u64 {
+    octets.st8(d, at, c & 0xFF)
+    return at + 1
+}
+
+fn put_ip(d: u64, at: u64, a: u64) -> u64 {
+    var k: u64 = tmfmt.put_num(d, at, (a >> 24) & 0xFF)
+    k = put_byte(d, k, DOT)
+    k = tmfmt.put_num(d, k, (a >> 16) & 0xFF)
+    k = put_byte(d, k, DOT)
+    k = tmfmt.put_num(d, k, (a >> 8) & 0xFF)
+    k = put_byte(d, k, DOT)
+    return tmfmt.put_num(d, k, a & 0xFF)
+}
+
+fn put_endpoint(d: u64, at: u64, addr: u64, port: u64) -> u64 {
+    if addr == 0 {
+        return tmfmt.put_str(d, at, (&k_none[0]) as u64)
+    }
+    var k: u64 = put_ip(d, at, addr)
+    k = put_byte(d, k, COLON)
+    return tmfmt.put_num(d, k, port)
+}
+
+fn copy_field(dst: u64, src: u64) {
+    ulib.strncpy(dst, src, FIELDW - 1)
+}
+
+fn owner_name(owner: u64, dst: u64) {
+    if owner == 0 {
+        copy_field(dst, (&k_none[0]) as u64)
+        return
+    }
+    var k: u64 = 0
+    while k < NAMEW - 1 {
+        let c: u64 = query(ulib.NK_NAME, owner - 1, k)
+        octets.st8(dst, k, c & 0xFF)
+        if c == 0 {
+            return
+        }
+        k = k + 1
+    }
+    octets.st8(dst, NAMEW - 1, 0)
+}
+
+fn state_word(index: u64, kind: u64, dst: u64) {
+    if kind != KIND_TCP {
+        copy_field(dst, (&k_none[0]) as u64)
+        return
+    }
+    var st: u64 = query(ulib.NK_SOCK, index, ulib.NS_TCPSTATE)
+    if st >= TCP_STATES {
+        st = 0
+    }
+    let key: u64 = (&kbuf[0]) as u64
+    ulib.strncpy(key, (&k_state[0]) as u64, 20)
+    octets.st8(key, tmfmt.put_num(key, KEY_STATE_LEN, st), 0)
+    copy_field(dst, msg.get((&kbuf[0]) as u64))
+}
+
+fn proto_word(kind: u64, dst: u64) {
+    if kind == KIND_TCP {
+        copy_field(dst, (&p_tcp[0]) as u64)
+    } else if kind == KIND_UDP {
+        copy_field(dst, (&p_udp[0]) as u64)
+    } else {
+        copy_field(dst, (&p_icmp[0]) as u64)
+    }
+}
+
+fn endpoint_text(dst: u64, addr: u64, port: u64) {
+    var tmp: [u8; 32] = [0 as u8; 32]
+    let n: u64 = put_endpoint((&tmp[0]) as u64, 0, addr, port)
+    octets.st8((&tmp[0]) as u64, n, 0)
+    copy_field(dst, (&tmp[0]) as u64)
+}
+
+fn read_row(slot: u64, i: u64) {
+    let kind: u64 = query(ulib.NK_SOCK, slot, ulib.NS_KIND)
+    owner_name(query(ulib.NK_SOCK, slot, ulib.NS_OWNER), name_at(i))
+    proto_word(kind, proto_at(i))
+    state_word(slot, kind, state_at(i))
+    endpoint_text(local_at(i), local_addr(), query(ulib.NK_SOCK, slot, ulib.NS_LPORT))
+    endpoint_text(remote_at(i), query(ulib.NK_SOCK, slot, ulib.NS_RADDR), query(ulib.NK_SOCK, slot, ulib.NS_RPORT))
+}
+
+fn put_cell(d: u64, at: u64, s: u64, last: bool) -> u64 {
+    var k: u64 = tmfmt.put_str(d, at, s)
+    if last {
+        return put_byte(d, k, NEWLINE)
+    }
+    return put_byte(d, k, TAB)
+}
+
+fn put_row(d: u64, at: u64, i: u64, slot: u64) -> u64 {
+    var k: u64 = put_cell(d, at, name_at(i), false)
+    k = put_cell(d, k, proto_at(i), false)
+    k = put_cell(d, k, local_at(i), false)
+    k = put_cell(d, k, remote_at(i), false)
+    k = put_cell(d, k, state_at(i), false)
+    k = tmfmt.put_bytes(d, k, query(ulib.NK_SOCK, slot, ulib.NS_TXWIRE))
+    k = put_byte(d, k, TAB)
+    k = tmfmt.put_bytes(d, k, query(ulib.NK_SOCK, slot, ulib.NS_RXWIRE))
+    return put_byte(d, k, NEWLINE)
+}
+
+fn load() {
+    let d: u64 = (&out[0]) as u64
+    var at: u64 = tmfmt.put_str(d, 0, msg.get((&k_cols[0]) as u64))
+    at = put_byte(d, at, NEWLINE)
+    n_rows = 0
+    var slot: u64 = 0
+    while slot < MAXSOCK && at < CAP {
+        if query(ulib.NK_SOCK, slot, ulib.NS_USE) != 0 {
+            read_row(slot, n_rows)
+            at = put_row(d, at, n_rows, slot)
+            n_rows = n_rows + 1
+        }
+        slot = slot + 1
+    }
+    octets.st8(d, at, 0)
+}

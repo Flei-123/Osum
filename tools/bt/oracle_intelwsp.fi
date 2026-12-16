@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Intel 8265 (WsP, hw_variant 0x0C) and 8260 (SfP, 0x0B): legacy version words, Read Boot Params and image naming.
+import std.rt
+import std.io
+import libc.octets
+import bt.hci
+import bt.intel
+
+const HP_REVID: u64 = 16
+
+static mut ver: [u8; 16] = [0; 16]
+static mut boot: [u8; 32] = [0; 32]
+static mut cmd: [u8; 8] = [0; 8]
+static mut name: [u8; 32] = [0; 32]
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn pv() -> u64 { return (&ver[0]) as u64 }
+fn pb() -> u64 { return (&boot[0]) as u64 }
+fn pn() -> u64 { return (&name[0]) as u64 }
+
+// Live words from the HP EliteBook x360 1030 G2 (build 7999): 0x06120C37 0x0F261A00.
+fn hp_version() -> u64 {
+    octets.st8(pv(), 0, hci.EV_COMMAND_COMPLETE)
+    octets.st8(pv(), 1, 13)
+    octets.st8(pv(), 2, 1)
+    octets.st16(pv(), 3, intel.OP_READ_VERSION)
+    octets.st8(pv(), 5, 0)
+    octets.st32(pv(), 6, 0x06120C37)
+    octets.st32(pv(), 10, 0x0F261A00)
+    octets.st8(pv(), 14, 0)
+    return 15
+}
+
+fn boot_params(revid: u64, limited_cce: u64) -> u64 {
+    octets.zero(pb(), 32)
+    octets.st8(pb(), 0, hci.EV_COMMAND_COMPLETE)
+    octets.st8(pb(), 1, 26)
+    octets.st8(pb(), 2, 1)
+    octets.st16(pb(), 3, intel.OP_READ_BOOT_PARAMS)
+    octets.st8(pb(), 5, 0)
+    octets.st16(pb(), 6 + 3, revid)
+    octets.st8(pb(), 6 + 5, 1)
+    octets.st8(pb(), 6 + 20, limited_cce)
+    return 28
+}
+
+fn name_is(w: u64) -> bool {
+    var i: u64 = 0
+    while octets.ld8(w, i) != 0 {
+        if octets.ld8(pn(), i) != octets.ld8(w, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return octets.ld8(pn(), i) == 0
+}
+
+fn version_words() {
+    let m: u64 = hp_version()
+    chk("hp 8265 version is a legacy bootloader event", intel.version_ok(pv(), m) && intel.is_legacy(pv()) && intel.img_type(pv()) == intel.IMG_BOOTLOADER)
+    chk("hp 8265 needs read boot params", intel.needs_boot_params(pv()))
+    octets.st8(pv(), 7, 0x0B)
+    chk("8260 sfp needs read boot params", intel.needs_boot_params(pv()))
+    octets.st8(pv(), 7, 0x13)
+    chk("hrp names by revisions, no boot params", !intel.needs_boot_params(pv()))
+    octets.st8(pv(), 1, 14)
+    chk("non-legacy (tlv) event never needs boot params", !intel.needs_boot_params(pv()))
+}
+
+fn boot_param_parsing() {
+    let m: u64 = boot_params(HP_REVID, 0)
+    chk("read boot params command has no parameters", intel.build_read_boot_params((&cmd[0]) as u64) == 3 && octets.ld16((&cmd[0]) as u64, 0) == 0xFC0D && cmd[2] == 0)
+    chk("boot params parse and expose dev_revid", intel.boot_params_ok(pb(), m) && intel.dev_revid(pb()) == HP_REVID)
+    let c: u64 = boot_params(HP_REVID, 1)
+    chk("limited cce bootloader is refused", !intel.boot_params_ok(pb(), c))
+    let s: u64 = boot_params(HP_REVID, 0)
+    octets.st8(pb(), 5, 1)
+    chk("boot params with error status are refused", !intel.boot_params_ok(pb(), s))
+    let t: u64 = boot_params(HP_REVID, 0)
+    octets.st8(pb(), 1, 10)
+    chk("short boot params are refused", !intel.boot_params_ok(pb(), t))
+}
+
+fn wsp_names() {
+    var w8265: [u8; 14] = "ibt-12-16.sfi\0"
+    var wbig: [u8; 17] = "ibt-12-65535.sfi\0"
+    var w8260: [u8; 14] = "ibt-11-16.sfi\0"
+    var whrp: [u8; 16] = "ibt-19-32-1.sfi\0"
+    let m: u64 = hp_version()
+    chk("hp 8265 loads ibt-12-16.sfi", intel.fw_file(pn(), pv(), HP_REVID, false) == 13 && name_is((&w8265[0]) as u64))
+    chk("wsp has no canonical fallback", intel.fw_file(pn(), pv(), HP_REVID, true) == 0)
+    chk("wsp without boot params gets no name", intel.fw_file(pn(), pv(), intel.NOT_FOUND, false) == 0)
+    chk("five digit dev_revid printed in full", intel.fw_file(pn(), pv(), 65535, false) == 16 && name_is((&wbig[0]) as u64))
+    octets.st8(pv(), 7, 0x0B)
+    chk("8260 sfp follows the same rule", intel.fw_file(pn(), pv(), 16, false) == 13 && name_is((&w8260[0]) as u64))
+    octets.st8(pv(), 7, 0x13)
+    octets.st8(pv(), 8, 0x20)
+    octets.st8(pv(), 10, 1)
+    chk("hrp ignores dev_revid", intel.fw_file(pn(), pv(), HP_REVID, false) == 15 && name_is((&whrp[0]) as u64) && m == 15)
+}
+
+fn main() -> i32 {
+    version_words()
+    boot_param_parsing()
+    wsp_names()
+    return 0
+}

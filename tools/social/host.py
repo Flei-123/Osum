@@ -25,13 +25,13 @@ def api(port, tok, path, body=None):
 
 def people(secret):
     return {u: mint(secret, "u_" + u.upper(), n) for u, n in
-            [("justin", "Justin"), ("anna", "Anna Berger"), ("bert", "Bert Huber"),
+            [("tester", "Tester"), ("anna", "Anna Berger"), ("bert", "Bert Huber"),
              ("carla", "Carla Rossi"), ("dora", "Dora Klein")]}
 
-def justin_seen_by_anna(port, t):
+def tester_seen_by_anna(port, t):
     st, j = api(port, t["anna"], "/api/kontakte/liste")
     for it in j.get("items", []):
-        if it.get("konto") == "u_JUSTIN":
+        if it.get("konto") == "u_TESTER":
             return it.get("profil", {})
     return {}
 
@@ -41,10 +41,10 @@ def setup(port, secret):
         api(port, tok, "/api/kontakte/profil")
     api(port, t["bert"], "/api/kontakte/profil", {"status": "unsichtbar"})
     for f in ("anna", "bert"):
-        api(port, t["justin"], "/api/kontakte/anfragen", {"konto": "u_" + f.upper()})
-        api(port, t[f], "/api/kontakte/annehmen", {"konto": "u_JUSTIN"})
-    api(port, t["carla"], "/api/kontakte/anfragen", {"konto": "u_JUSTIN"})
-    api(port, t["justin"], "/api/kontakte/anfragen", {"konto": "u_DORA"})
+        api(port, t["tester"], "/api/kontakte/anfragen", {"konto": "u_" + f.upper()})
+        api(port, t[f], "/api/kontakte/annehmen", {"konto": "u_TESTER"})
+    api(port, t["carla"], "/api/kontakte/anfragen", {"konto": "u_TESTER"})
+    api(port, t["tester"], "/api/kontakte/anfragen", {"konto": "u_DORA"})
     api(port, t["anna"], "/api/kontakte/da", {})
     api(port, t["anna"], "/api/kontakte/aktivitaet", {"spiel": "Counter-Strike 2"})
     aid = os.environ.get("SOCIAL_ANNA_ID")
@@ -52,7 +52,7 @@ def setup(port, secret):
         pub = open(aid).read().strip()[64:128]
         api(port, t["anna"], "/api/kontakte/geraet", {"art": "fc", "wert": pub, "label": "Anna-PC"})
     fmt = os.environ.get("SOCIAL_TOKEN_FORMAT", "fkt1")
-    st, j = api(port, t["justin"], "/api/kontakte/zugang", {"format": fmt})
+    st, j = api(port, t["tester"], "/api/kontakte/zugang", {"format": fmt})
     print(j.get("token", ""))
 
 def fc(*args):
@@ -79,14 +79,14 @@ def watch(port, secret, serial, out):
             s = ""
         if "==CHECK1==" in s and "c1" not in done:
             done.add("c1")
-            p = justin_seen_by_anna(port, t)
+            p = tester_seen_by_anna(port, t)
             say(p.get("praesenz") == "dnd" and p.get("status_text") == "Im Spiel",
-                f"anna sees justin 'do not disturb' with 'Im Spiel' (set on {brand.PRODUCT}): {p.get('praesenz')!r} {p.get('status_text')!r}")
+                f"anna sees tester 'do not disturb' with 'Im Spiel' (set on {brand.PRODUCT}): {p.get('praesenz')!r} {p.get('status_text')!r}")
             say((p.get("aktivitaet") or {}).get("name") == "Counter-Strike 2",
                 f"anna sees what the game on {brand.PRODUCT} said it plays: {(p.get('aktivitaet') or {}).get('name')!r}")
-            st, j = api(port, t["justin"], "/api/kontakte/liste")
+            st, j = api(port, t["tester"], "/api/kontakte/liste")
             rel = {i.get("konto"): i.get("status") for i in j.get("items", [])}
-            say(rel.get("u_CARLA") == "freunde", f"carla is justin's friend in the book (accepted on {brand.PRODUCT}): {rel.get('u_CARLA')!r}")
+            say(rel.get("u_CARLA") == "freunde", f"carla is tester's friend in the book (accepted on {brand.PRODUCT}): {rel.get('u_CARLA')!r}")
             say(rel.get("u_DORA") in (None, "", "keiner"), f"the request to dora is withdrawn: {rel.get('u_DORA')!r}")
         if "==BERTON==" in s and "b" not in done:
             done.add("b")
@@ -94,17 +94,17 @@ def watch(port, secret, serial, out):
             api(port, t["bert"], "/api/kontakte/da", {})
         if "==CHECK2==" in s and "c2" not in done:
             done.add("c2")
-            p = justin_seen_by_anna(port, t)
+            p = tester_seen_by_anna(port, t)
             say(p.get("praesenz") == "offline" and not p.get("aktivitaet"),
-                f"justin went invisible on {brand.PRODUCT}: anna sees offline and no game: {p.get('praesenz')!r} {p.get('aktivitaet')!r}")
+                f"tester went invisible on {brand.PRODUCT}: anna sees offline and no game: {p.get('praesenz')!r} {p.get('aktivitaet')!r}")
         rp = os.environ.get("SOCIAL_RELAY_PORT", "")
         aid = os.environ.get("SOCIAL_ANNA_ID", "")
         if "==PAIR==" in s and "pair" not in done:
             m = re.search(r"==PAIR==.*?\ncode=(\d{4} \d{4})", s, re.S)
             if m:
                 done.add("pair")
-                st, j = api(port, t["justin"], "/api/kontakte/koppeln", {"code": m.group(1), "label": brand.PRODUCT})
-                say(st == 200, f"justin typed the guest's code into his profile: {st}")
+                st, j = api(port, t["tester"], "/api/kontakte/koppeln", {"code": m.group(1), "label": brand.PRODUCT})
+                say(st == 200, f"tester typed the guest's code into his profile: {st}")
         if "==KEY==" in s and "key" not in done:
             m = re.search(r"==KEY==.*?\n([0-9a-f]{128})\s*\n", s, re.S)
             if m:
@@ -114,21 +114,21 @@ def watch(port, secret, serial, out):
             done.add("msg")
             rc, out = fc("recv", rp, aid)
             say("Hallo Anna, vom Gast" in out, f"anna's FirnChat client reads what {brand.PRODUCT} wrote: {out.strip()[-120:]!r}")
-            rc2, out2 = fc("send", keypub, "Servus Justin, hier Anna", rp, aid)
+            rc2, out2 = fc("send", keypub, "Servus Tester, hier Anna", rp, aid)
             say(rc2 == 0, f"anna answers from her client to the {brand.PRODUCT} device: rc={rc2} {out2.strip()[-80:]!r}")
         if "==INV1==" in s and "inv" not in done:
             done.add("inv")
             st, j = api(port, t["anna"], "/api/kontakte/einladungen")
-            it = [x for x in j.get("items", []) if x.get("konto") == "u_JUSTIN" and x.get("richtung") == "ein"]
+            it = [x for x in j.get("items", []) if x.get("konto") == "u_TESTER" and x.get("richtung") == "ein"]
             say(bool(it) and it[0].get("status") == "offen" and it[0].get("name") == "Minecraft" and it[0].get("ziel") == "",
-                f"anna sees justin's invite: open, Minecraft, no target yet: {it[:1]!r}")
+                f"anna sees tester's invite: open, Minecraft, no target yet: {it[:1]!r}")
             if it:
                 st2, j2 = api(port, t["anna"], "/api/kontakte/einladung/antwort", {"id": it[0]["id"], "ja": True})
                 say(st2 == 200 and j2.get("einladung", {}).get("ziel") == "mc://10.0.2.15:25565",
                     f"anna says yes and gets the target: {st2} {j2.get('einladung', {}).get('ziel')!r}")
             st3, j3 = api(port, t["anna"], "/api/kontakte/einladen",
-                          {"konto": "u_JUSTIN", "art": "einladen", "name": "Counter-Strike 2", "ziel": "steam://connect/10.0.2.2:27015"})
-            say(st3 == 200, f"anna invites justin into Counter-Strike 2: {st3}")
+                          {"konto": "u_TESTER", "art": "einladen", "name": "Counter-Strike 2", "ziel": "steam://connect/10.0.2.2:27015"})
+            say(st3 == 200, f"anna invites tester into Counter-Strike 2: {st3}")
         if "==WATCH1==" in s and "push" not in done and "key" in done:
             done.add("push")
             mark = len(s)

@@ -21,3 +21,13 @@
 5. **Counter-proof:** kernel word `noshapes` = arrow everywhere (tools/cursor/run.sh must go red).
 
 Not done (needs a producer): Busy at program start (shape 8 exists, nobody asks), forbidden over a rejected drop (shape 9 is reachable via `cursor_for`, no drag-drop reject path yet).
+
+## Shape registry (WIG_CURSOR numbers = `F_*` in `lib/cursor.fi`)
+0 arrow, 1 text, 2 hand, 3 width, 4 height, 5 diag NW-SE, 6 diag NE-SW, 7 move cross, 8 wait, 9 forbidden, 10 copy (plus), 11 drop (down arrow),
+12 crosshair, 13 grab (open hand), 14 grabbing (closed hand), 15 help (arrow + question mark), 16 none (no corners: nothing is drawn).
+- Outlines: `tools/wm/cursor2.py` (base set) + `tools/wm/cursor_glyphs_extra.py`; after a change run `python3 -I tools/cursor/gen_tables.py`
+  (`--check` = is `lib/cursor.fi` up to date). The shape header stores the first point in two bytes (more than 255 points in total).
+- Name -> form tables: CSS `cursor` keyword -> `kernel/user/uikit/uishape.fi` (Certus); `wp_cursor_shape_v1` shape -> `kernel/user/wl_cursor.fi` (wayd).
+  `tools/cursor/cssmap_check.py` keeps the first one in step with `lib/cursor.fi`.
+- Wayland: `wl_pointer.set_cursor` with no surface hides the pointer (form 16). With a client surface the pointer stays the arrow: the compositor
+  has no path yet to draw a client bitmap as pointer (open point).

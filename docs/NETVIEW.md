@@ -904,7 +904,7 @@ that difference has exactly one cause.
 
 ### 14.1 The correction, first
 
-Justin's ruling, and it takes precedence over everything in section 13:
+the Boss's ruling, and it takes precedence over everything in section 13:
 
 > `when-offline` shall **not** be the default and shall **not** engage by
 > itself. The switch is a plain on/off for "fake a network", at system

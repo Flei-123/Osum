@@ -1,5 +1,6 @@
 #define TNAME "procglobal"
 #include "t.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -51,6 +52,36 @@ static void test_disks(void)
     CHECK("diskstats_row", n > 0 && sscanf(buf, "%d %d %31s %lu", &major, &minor, name, &rd) == 4 && major > 0, "buf=%s", buf);
 }
 
+/* r1343: the pfreg registry overlapped two hand-coded ids, so /proc/filesystems and /proc/cmdline
+ * answered with /proc/audio and /proc/sleep and vanished from the listing. */
+static void test_shadowed_ids(void)
+{
+    char buf[4096];
+    CHECK("cmdline_is_kernel", slurp("/proc/cmdline", buf, sizeof buf) > 0 && strstr(buf, "t_procglobal") && strncmp(buf, "version ", 8), "buf=%s", buf);
+    CHECK("audio_own_text", slurp("/proc/audio", buf, sizeof buf) > 0 && !strncmp(buf, "ready ", 6), "buf=%s", buf);
+    CHECK("sleep_own_text", slurp("/proc/sleep", buf, sizeof buf) > 0 && !strncmp(buf, "version 1\n", 10), "buf=%s", buf);
+}
+
+static int count_entry(const char *dir, const char *name)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int n = 0;
+    if (!d)
+        return -1;
+    while ((e = readdir(d)))
+        n += !strcmp(e->d_name, name);
+    closedir(d);
+    return n;
+}
+
+static void test_listing(void)
+{
+    int fs = count_entry("/proc", "filesystems"), cmd = count_entry("/proc", "cmdline");
+    int au = count_entry("/proc", "audio"), sl = count_entry("/proc", "sleep");
+    CHECK("listing_once", fs == 1 && cmd == 1 && au == 1 && sl == 1, "filesystems=%d cmdline=%d audio=%d sleep=%d", fs, cmd, au, sl);
+}
+
 static void test_dir(void)
 {
     char buf[64];
@@ -61,6 +92,8 @@ int main(void)
 {
     alarm(60);
     test_text_files();
+    test_shadowed_ids();
+    test_listing();
     test_vmstat();
     test_disks();
     test_dir();

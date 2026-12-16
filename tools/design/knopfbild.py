@@ -113,7 +113,7 @@ if __name__ == '__main__':
     aus = sys.argv[1] if len(sys.argv) > 1 else '/tmp/knopfbild'
     import os
     os.makedirs(aus, exist_ok=True)
-    print("KNOPFBILD -- Skalierung %d (Justins Tafel: S2), %d px, Zoom %d"
+    print("KNOPFBILD -- Skalierung %d (Testers Tafel: S2), %d px, Zoom %d"
           % (SK, D, ZOOM))
     print()
     v = deckung_vektor()

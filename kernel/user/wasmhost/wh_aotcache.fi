@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// On-disk x86-64 AOT cache backend for Certus's wcache/waot_cache with atomic install-time swaps.
+//
+// STORAGE LAYOUT in <cache_dir> (e.g. <bundle>/aot):
+//   <sha256_32>.aot  -- Certus wcache blob (magic, full key, abort stubs, helper relocs, code, trailing SHA-256).
+//   current          -- Active cache entry filename ("<sha256_32>.aot\n"), swapped atomically on precompile.
+//
+// ATOMICITY & ZERO DOWNTIME:
+//   Writes go to <path>.tmp, fsync(fd), close(fd), atomic rename(tmp -> path), then fsync(dir).
+//   `current` is updated the same way (current.tmp -> fsync -> rename -> current).
+//   Running app instances already copied their code into private RX anonymous mappings, so unlinking
+//   obsolete .aot files never disturbs them. During a swap we keep the immediately previous `current`
+//   target alongside the new active entry; the next clean --precompile or --cleanup removes obsolete
+//   .aot files and any leftover .tmp files from crashed compiles.
+
+import std.rt
+import wasm.wbasis
+import wasm.wcache
+import wasm.wrt
+import wh_buildid
+import wh_cpu
+import wh_sha256
+import wh_storage
+
+export { compile_cached, evict, cleanup_dir, CACHE_MISS, CACHE_HIT, CACHE_DISABLED }
+
+const CACHE_DISABLED: u64 = 0
+const CACHE_MISS: u64 = 1
+const CACHE_HIT: u64 = 2
+
+const CACHE_VER: u64 = 3
+const SYS_OPEN: i64 = 2
+const SYS_CLOSE: i64 = 3
+const SYS_WRITE: i64 = 1
+const SYS_FSYNC: i64 = 74
+const SYS_RENAME: i64 = 82
+const SYS_UNLINK: i64 = 87
+const SYS_GETDENTS64: i64 = 217
+
+const O_RDONLY_DIR: i64 = 65536      // O_RDONLY | O_DIRECTORY
+const O_WR_CREATE_TRUNC: i64 = 577   // O_WRONLY | O_CREAT | O_TRUNC
+const MODE_FILE: i64 = 420           // 0644
+const MAX_BLOB_BYTES: u64 = 67108864
+const DENT_BUF_SIZE: usize = 4096
+const PATH_CAP: usize = 512
+const NAME_CAP: usize = 96
+
+static mut G_DIR: [u8; 512] = [0 as u8; 512]
+static mut G_DIR_N: usize = 0
+static mut G_PATH: [u8; 512] = [0 as u8; 512]
+static mut G_PATH_N: usize = 0
+static mut G_NAME: [u8; 96] = [0 as u8; 96]
+static mut G_NAME_N: usize = 0
+
+fn mix64(h: u64, v: u64) -> u64 {
+    var x: u64 = h ^ v
+    x = x *% 0xBF58476D1CE4E5B9
+    return x ^ (x >> 31)
+}
+
+// Non-zero build identity passed to wcache.backend_set (wcache mixes CPUID + guard + codegen flags itself).
+fn host_fingerprint() -> u64 {
+    var h: u64 = 0x9E3779B97F4A7C15
+    h = mix64(h, CACHE_VER)
+    h = mix64(h, wh_cpu.fingerprint())
+    h = mix64(h, wh_buildid.COMPILER_ID)
+    return h | 1
+}
+
+fn cstr_eq_buf(a: u64, an: usize, b: u64, bn: usize) -> bool {
+    if an != bn { return false }
+    var i: usize = 0
+    while i < an {
+        if *((a + i as u64) as *mut u8) != *((b + i as u64) as *mut u8) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn ends_with(p: u64, n: usize, suf: str) -> bool {
+    if n < suf.n { return false }
+    var i: usize = 0
+    while i < suf.n {
+        if *((p + (n - suf.n + i) as u64) as *mut u8) != *((suf.p as u64 + i as u64) as *mut u8) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn fsync_dir(dir_z: u64) {
+    let fd: i64 = syscall(SYS_OPEN, dir_z as i64, O_RDONLY_DIR, 0, 0, 0, 0)
+    if fd >= 0 {
+        let _s: i64 = syscall(SYS_FSYNC, fd, 0, 0, 0, 0, 0)
+        let _c: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+    }
+}
+
+fn write_all_fd(fd: i64, data: u64, len: usize) -> bool {
+    var off: usize = 0
+    while off < len {
+        let r: i64 = syscall(SYS_WRITE, fd, (data + off as u64) as i64, (len - off) as i64, 0, 0, 0)
+        if r <= 0 { return false }
+        off = off + r as usize
+    }
+    return true
+}
+
+// Writes <path>.tmp -> fsync -> close -> atomic rename -> fsync(dir). Unlinks .tmp on any error.
+fn atomic_write_sync(dir_z: u64, path_z: u64, data: u64, len: usize) -> bool {
+    var tmp: rt.Buf = rt.buf_new()
+    let plen: usize = rt.c_length(path_z)
+    rt.buf_push_bytes(&tmp, path_z, plen)
+    rt.buf_push_bytes(&tmp, ".tmp".p as u64, 4)
+    rt.buf_push(&tmp, 0 as u8)
+
+    let fd: i64 = syscall(SYS_OPEN, rt.buf_ptr(&tmp) as i64, O_WR_CREATE_TRUNC, MODE_FILE, 0, 0, 0)
+    if fd < 0 {
+        rt.buf_free(&tmp)
+        return false
+    }
+    var ok: bool = write_all_fd(fd, data, len)
+    if ok {
+        let _fs: i64 = syscall(SYS_FSYNC, fd, 0, 0, 0, 0, 0)
+    }
+    let _cl: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+    if ok {
+        let rr: i64 = syscall(SYS_RENAME, rt.buf_ptr(&tmp) as i64, path_z as i64, 0, 0, 0, 0)
+        ok = rr == 0
+    }
+    if !ok {
+        let _u: i64 = syscall(SYS_UNLINK, rt.buf_ptr(&tmp) as i64, 0, 0, 0, 0, 0)
+    } else {
+        fsync_dir(dir_z)
+    }
+    rt.buf_free(&tmp)
+    return ok
+}
+
+fn build_child_path(dir: u64, dlen: usize, name: u64, nlen: usize, out: *mut rt.Buf) {
+    rt.buf_clear(out)
+    rt.buf_push_bytes(out, dir, dlen)
+    if dlen > 0 && *((dir + (dlen - 1) as u64) as *mut u8) != 47 as u8 {
+        rt.buf_push(out, 47 as u8)
+    }
+    rt.buf_push_bytes(out, name, nlen)
+    rt.buf_push(out, 0 as u8)
+}
+
+fn read_current(dir: u64, dlen: usize, out_name: *mut rt.Buf) -> bool {
+    rt.buf_clear(out_name)
+    var p: rt.Buf = rt.buf_new()
+    build_child_path(dir, dlen, "current".p as u64, 7, &p)
+    var raw: rt.Buf = rt.buf_new()
+    let ok: bool = rt.read_file(rt.buf_ptr(&p), &raw)
+    rt.buf_free(&p)
+    if !ok {
+        rt.buf_free(&raw)
+        return false
+    }
+    var n: usize = rt.buf_len(&raw)
+    let ptr: u64 = rt.buf_ptr(&raw)
+    while n > 0 && (*((ptr + (n - 1) as u64) as *mut u8) == 10 as u8 || *((ptr + (n - 1) as u64) as *mut u8) == 13 as u8) {
+        n = n - 1
+    }
+    if n == 0 || n >= NAME_CAP {
+        rt.buf_free(&raw)
+        return false
+    }
+    rt.buf_push_bytes(out_name, ptr, n)
+    rt.buf_free(&raw)
+    return true
+}
+
+fn write_current(dir: u64, dlen: usize, name: u64, nlen: usize) -> bool {
+    var dpath: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&dpath, dir, dlen)
+    rt.buf_push(&dpath, 0 as u8)
+    var cur: rt.Buf = rt.buf_new()
+    build_child_path(dir, dlen, "current".p as u64, 7, &cur)
+    var body: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&body, name, nlen)
+    rt.buf_push(&body, 10 as u8)
+    let ok: bool = atomic_write_sync(rt.buf_ptr(&dpath), rt.buf_ptr(&cur), rt.buf_ptr(&body), rt.buf_len(&body))
+    rt.buf_free(&body)
+    rt.buf_free(&cur)
+    rt.buf_free(&dpath)
+    return ok
+}
+
+// Removes all *.tmp leftovers and any *.aot entry not matching keep_a or keep_b.
+fn cleanup_stale(dir: u64, dlen: usize, keep_a: u64, keep_an: usize, keep_b: u64, keep_bn: usize) {
+    var dpath: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&dpath, dir, dlen)
+    rt.buf_push(&dpath, 0 as u8)
+    let fd: i64 = syscall(SYS_OPEN, rt.buf_ptr(&dpath) as i64, O_RDONLY_DIR, 0, 0, 0, 0)
+    if fd < 0 {
+        rt.buf_free(&dpath)
+        return
+    }
+    let dbuf: u64 = rt.heap_alloc(DENT_BUF_SIZE)
+    if dbuf == 0 {
+        let _c: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+        rt.buf_free(&dpath)
+        return
+    }
+    var victim: rt.Buf = rt.buf_new()
+    while true {
+        let nread: i64 = syscall(SYS_GETDENTS64, fd, dbuf as i64, DENT_BUF_SIZE as i64, 0, 0, 0)
+        if nread <= 0 { break }
+        var pos: usize = 0
+        while pos < nread as usize {
+            let reclen: usize = (wbasis.l16(dbuf + pos as u64 + 16)) as usize
+            if reclen == 0 || pos + reclen > nread as usize { break }
+            let np: u64 = dbuf + pos as u64 + 19
+            let nn: usize = rt.c_length(np)
+            let is_tmp: bool = ends_with(np, nn, ".tmp")
+            var drop: bool = is_tmp
+            if !drop && ends_with(np, nn, ".aot") {
+                let is_a: bool = keep_an > 0 && cstr_eq_buf(np, nn, keep_a, keep_an)
+                let is_b: bool = keep_bn > 0 && cstr_eq_buf(np, nn, keep_b, keep_bn)
+                if !is_a && !is_b { drop = true }
+            }
+            if drop {
+                build_child_path(dir, dlen, np, nn, &victim)
+                let _u: i64 = syscall(SYS_UNLINK, rt.buf_ptr(&victim) as i64, 0, 0, 0, 0, 0)
+            }
+            pos = pos + reclen
+        }
+    }
+    rt.buf_free(&victim)
+    rt.heap_free(dbuf, DENT_BUF_SIZE)
+    let _c2: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+    fsync_dir(rt.buf_ptr(&dpath))
+    rt.buf_free(&dpath)
+}
+
+fn cleanup_dir(dir: u64, dlen: usize) {
+    if dlen == 0 { return }
+    var active: rt.Buf = rt.buf_new()
+    if read_current(dir, dlen, &active) {
+        cleanup_stale(dir, dlen, rt.buf_ptr(&active), rt.buf_len(&active), 0, 0)
+    } else {
+        cleanup_stale(dir, dlen, 0, 0, 0, 0)
+    }
+    rt.buf_free(&active)
+}
+
+fn setup_active_target(dir: u64, dlen: usize, wasm_hash32: u64) -> bool {
+    if dlen == 0 || dlen + 48 >= PATH_CAP { return false }
+    var hex: [u8; 64] = [0 as u8; 64]
+    wh_sha256.sha256_hex(wasm_hash32, (&hex[0]) as u64)
+    rt.mem_copy((&G_DIR[0]) as u64, dir, dlen)
+    G_DIR[dlen] = 0 as u8
+    G_DIR_N = dlen
+
+    rt.mem_copy((&G_NAME[0]) as u64, (&hex[0]) as u64, 32)
+    rt.mem_copy((&G_NAME[0]) as u64 + 32, ".aot".p as u64, 4)
+    G_NAME[36] = 0 as u8
+    G_NAME_N = 36
+
+    var p: rt.Buf = rt.buf_new()
+    build_child_path(dir, dlen, (&G_NAME[0]) as u64, G_NAME_N, &p)
+    let pn: usize = rt.buf_len(&p) - 1
+    rt.mem_copy((&G_PATH[0]) as u64, rt.buf_ptr(&p), pn + 1)
+    G_PATH_N = pn
+    rt.buf_free(&p)
+    return true
+}
+
+fn backend_lookup(_key: u64, out_len: u64, _a: u64, _b: u64) -> u64 {
+    if G_PATH_N == 0 { return 0 }
+    var raw: rt.Buf = rt.buf_new()
+    if !rt.read_file((&G_PATH[0]) as u64, &raw) {
+        rt.buf_free(&raw)
+        return 0
+    }
+    let sz: u64 = rt.buf_len(&raw) as u64
+    if sz == 0 || sz > MAX_BLOB_BYTES {
+        rt.buf_free(&raw)
+        return 0
+    }
+    // wcache/waot_cache frees the returned buffer with rt.heap_free(blob, len).
+    let blob: u64 = rt.heap_alloc(sz as usize)
+    if blob == 0 {
+        rt.buf_free(&raw)
+        return 0
+    }
+    rt.mem_copy(blob, rt.buf_ptr(&raw), sz as usize)
+    rt.buf_free(&raw)
+    wbasis.s64(out_len, sz)
+    return blob
+}
+
+fn backend_store(_key: u64, blob: u64, len: u64, _a: u64) -> u64 {
+    if G_PATH_N == 0 || G_DIR_N == 0 || len == 0 || len > MAX_BLOB_BYTES { return 0 }
+    wh_storage.ensure_dir((&G_DIR[0]) as u64)
+    if !atomic_write_sync((&G_DIR[0]) as u64, (&G_PATH[0]) as u64, blob, len as usize) {
+        return 0
+    }
+    return 1
+}
+
+fn compile_cached(lz: *mut wrt.Runtime, wasm_p: u64, wasm_n: u64, cache_dir: u64, cache_dlen: usize,
+    precompile: bool, status: *mut u64) -> *mut wrt.Kompilat {
+    *status = CACHE_DISABLED
+    if cache_dlen == 0 || (*lz).mode != wrt.MODE_AOT || (*lz).aot == 0 {
+        return wrt.kompilieren(lz, wasm_p, wasm_n)
+    }
+    var whash: [u8; 32] = [0 as u8; 32]
+    wh_sha256.sha256(wasm_p, wasm_n, (&whash[0]) as u64)
+    if !setup_active_target(cache_dir, cache_dlen, (&whash[0]) as u64) {
+        return wrt.kompilieren(lz, wasm_p, wasm_n)
+    }
+
+    var prev: rt.Buf = rt.buf_new()
+    let has_prev: bool = precompile && read_current(cache_dir, cache_dlen, &prev)
+
+    let hits0: u64 = wcache.stat_hits()
+    let misses0: u64 = wcache.stat_misses()
+    wcache.backend_set(backend_lookup, backend_store, host_fingerprint())
+    let k: *mut wrt.Kompilat = wrt.kompilieren(lz, wasm_p, wasm_n)
+    wcache.backend_set(backend_lookup, backend_store, 0)
+
+    if wcache.stat_hits() > hits0 {
+        *status = CACHE_HIT
+    } else if wcache.stat_misses() > misses0 {
+        *status = CACHE_MISS
+    }
+
+    if precompile && (k as u64) != 0 && (*k).err == 0 && (*k).aot != 0 {
+        wh_storage.ensure_dir((&G_DIR[0]) as u64)
+        let _cw: bool = write_current(cache_dir, cache_dlen, (&G_NAME[0]) as u64, G_NAME_N)
+        // Keep previous `current` target across one swap so in-flight old-version starts finish cleanly;
+        // the next clean precompile or --cleanup removes obsolete .aot files and all .tmp leftovers.
+        var prev_p: u64 = 0
+        var prev_n: usize = 0
+        if has_prev {
+            prev_p = rt.buf_ptr(&prev)
+            prev_n = rt.buf_len(&prev)
+        }
+        cleanup_stale(cache_dir, cache_dlen, (&G_NAME[0]) as u64, G_NAME_N, prev_p, prev_n)
+    }
+    rt.buf_free(&prev)
+    return k
+}
+
+// Drops the entry of a module that is being replaced; a missing entry is not an error.
+fn evict(cache_dir: u64, cache_dlen: usize, wasm_p: u64, wasm_n: u64) {
+    if cache_dlen == 0 { return }
+    var whash: [u8; 32] = [0 as u8; 32]
+    wh_sha256.sha256(wasm_p, wasm_n, (&whash[0]) as u64)
+    var hex: [u8; 64] = [0 as u8; 64]
+    wh_sha256.sha256_hex((&whash[0]) as u64, (&hex[0]) as u64)
+    var name: [u8; 40] = [0 as u8; 40]
+    rt.mem_copy((&name[0]) as u64, (&hex[0]) as u64, 32)
+    rt.mem_copy((&name[0]) as u64 + 32, ".aot".p as u64, 4)
+    var cpath: rt.Buf = rt.buf_new()
+    build_child_path(cache_dir, cache_dlen, (&name[0]) as u64, 36, &cpath)
+    let _r: i64 = syscall(SYS_UNLINK, rt.buf_ptr(&cpath) as i64, 0, 0, 0, 0, 0)
+    rt.buf_free(&cpath)
+}

@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.clockapi
+import ota.otabase
+import ota.otacmd
+import ota.otajoin
+import ota.otalog
+import ota.otaloader
+import libc.regio
+import ulib
+import ota.apply.oabase
+import ota.apply.oaesp
+import ota.apply.oafetch
+import ota.apply.oafiles
+import ota.apply.oakernel
+import ota.apply.oaoverlay
+
+const BRIDGE_GRACE_S: u64 = 240
+
+static mut S_BGUT: [u8; 43] = "ota: start healthy, trial confirmed after \0"
+
+static mut S_BNEU: [u8; 77] = "ota: start NOT healthy within the grace period -- restart, the kernel counts\0"
+
+static mut S_LWAIT: [u8; 38] = "ota: trial start is not healthy yet: \0"
+
+static mut S_LBAD: [u8; 56] = "ota: start NOT healthy, restarting. Last failed check: \0"
+
+static mut S_LGOOD: [u8; 52] = "ota: start healthy, trial confirmed after seconds: \0"
+
+static mut W_TRUE: [u8; 5] = "true\0"
+
+static mut K_START: [u8; 7] = "start=\0"
+
+static mut W_JA: [u8; 3] = "ja\0"
+
+static mut S_DIENST: [u8; 24] = "ota: service, interval \0"
+
+static mut S_DAUS: [u8; 29] = "ota: automatic search is OFF\0"
+
+const WAIT_ENDED: u64 = 0xFFFFFFFFFFFFFFFF
+
+const WAIT_UNHEALTHY: u64 = 0
+
+// Seconds until the trial start was healthy, WAIT_UNHEALTHY at the deadline, WAIT_ENDED when the
+// trial was confirmed or dropped meanwhile. Every change of the failing check goes to ota.log.
+fn trial_wait(extra: u64, gesund: u64, timeout: u64) -> u64 {
+    var s: u64 = 0
+    var why: u64 = 0
+    var logged: u64 = 0
+    while s < timeout {
+        clockapi.sleep_ms(1000)
+        s = s + 1
+        if !otacmd.in_erprobung() {
+            return WAIT_ENDED
+        }
+        if s >= gesund {
+            why = oafiles.unhealthy_reason(extra)
+            if why == 0 {
+                return s
+            }
+            if why != logged {
+                otalog.line_with((&S_LWAIT[0 as usize]) as u64, why)
+                logged = why
+            }
+        }
+    }
+    otalog.line_with((&S_LBAD[0 as usize]) as u64, why)
+    return WAIT_UNHEALTHY
+}
+
+fn cmd_boot(extra: u64) -> u64 {
+    otajoin.join_all()
+    otacmd.conf_load()
+    oakernel.su_finish(true)
+    if otacmd.in_erprobung() {
+        let gesund: u64 = otacmd.conf_num((&otabase.K_HEALTHY[0 as usize]) as u64, 60)
+        var timeout: u64 = otacmd.conf_num((&otabase.K_TIMEOUT[0 as usize]) as u64, 120)
+        if timeout <= gesund {
+            timeout = gesund + 60
+        }
+        if oaesp.bridge_required() && timeout < BRIDGE_GRACE_S {
+            timeout = BRIDGE_GRACE_S
+        }
+        let s: u64 = trial_wait(extra, gesund, timeout)
+        if s == WAIT_ENDED {
+            return cmd_dienst(0)
+        }
+        if s == WAIT_UNHEALTHY {
+            ulib.say((&S_BNEU[0 as usize]) as u64)
+            ulib.nl()
+            ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+            ulib.sys(otabase.SYS_REBOOT, otabase.RB_RESTART, 0, 0)
+            return 1
+        }
+        otalog.line_num((&S_LGOOD[0 as usize]) as u64, s)
+        otacmd.sagn((&S_BGUT[0 as usize]) as u64, s)
+        oakernel.cmd_bestaetigen()
+    }
+    return cmd_dienst(0)
+}
+
+fn cmd_dienst(rounds: u64) -> u64 {
+    otacmd.conf_load()
+    var auto: [u8; 16] = [0 as u8; 16]
+    let hat: bool = otacmd.conf_value((&otabase.K_AUTO[0 as usize]) as u64,
+        (&auto[0 as usize]) as u64, 16)
+    let spacing: u64 = otacmd.conf_num((&otabase.K_INTERVAL[0 as usize]) as u64, 3600)
+    // DEFAULT ON (decision of the owner, 02.10.2026): a missing `auto=`
+    // key means automatic updates are ON; only an explicit value other
+    // than ja/true (nein, false, ...) switches the service off.
+    if (hat && !(ulib.streq((&auto[0 as usize]) as u64,
+        (&W_JA[0 as usize]) as u64) || ulib.streq((&auto[0 as usize]) as u64,
+        (&W_TRUE[0 as usize]) as u64))) || spacing == 0 {
+        ulib.say((&S_DAUS[0 as usize]) as u64)
+        ulib.nl()
+        return 0
+    }
+    otacmd.sagn((&S_DIENST[0 as usize]) as u64, spacing)
+    // system check: at the first round (right after boot + START seconds) and then every
+    // `sysinterval=` seconds (default 21600 = 6 h). The test entry `ota service <n>` does it
+    // only with the extra word `system` (`ota service 1 system`), so the package tests stay as they were.
+    var sys_gap: u64 = otacmd.conf_num((&otabase.K_SYSINTERVAL[0 as usize]) as u64, 21600)
+    var sys_on: bool = sys_gap != 0
+    if rounds != 0 {
+        sys_on = sys_on && oabase.dienst_sys
+    }
+    var sys_left: u64 = 0
+    var keep_going: bool = true
+    var gelaufen: u64 = 0
+    var fehlversuche: u64 = 0
+    // w-disklag: the first search comes START seconds after the service
+    // starts (default 180, `start=` in /etc/ota.conf). Right after boot the
+    // disk is busy with login, desktop and service starts; on a rotating
+    // disk the search (TLS, fetch spawn = binary load from disk, sntp)
+    // competed with them and made the login unusable. Only the real
+    // service (rounds == 0) waits; the test entry `ota service <n>` does not.
+    if rounds == 0 {
+        let verz: u64 = otacmd.conf_num((&K_START[0 as usize]) as u64, 180)
+        var v: u64 = 0
+        while v < verz {
+            clockapi.sleep_ms(1000)
+            v = v + 1
+        }
+    }
+    while keep_going {
+        let vorher: bool = otacmd.clock_unsynced()
+        if vorher {
+            otacmd.sntp_run()
+        }
+        var fr: u64 = otacmd.cmd_find()
+        if fr != 0 && otabase.find_missing != 0 && !vorher && otacmd.clock_unsynced() && otacmd.sntp_run() {
+            fr = otacmd.cmd_find()
+        }
+        if fr == 0 && !otacmd.in_erprobung() {
+            otacmd.cmd_einspielen()
+        }
+        if sys_on && sys_left == 0 {
+            // the feed answered (newer = 0, current = 1): next look in `sysabstand`;
+            // an error (offline, clock) is retried with the next round of the service
+            let sr: u64 = oakernel.su_auto_check()
+            if sr <= 1 {
+                sys_left = sys_gap
+            }
+        }
+        gelaufen = gelaufen + 1
+        if rounds != 0 && gelaufen >= rounds {
+            return 0
+        }
+        // O-002: after a failed fetch (network/clock not ready right after
+        // boot) look again in 30 s, at most 20 times (10 minutes), then fall
+        // back to the normal `abstand`.
+        var wait: u64 = spacing
+        if otabase.find_missing != 0 && fehlversuche < 20 {
+            // w-disklag: backoff 30, 60, 120, 240 s ... (was a fixed 30 s,
+            // i.e. a TLS search + fetch spawn every 30 s while offline),
+            // never longer than `abstand`.
+            wait = 30
+            var k: u64 = 0
+            while k < fehlversuche && k < 4 {
+                wait = wait * 2
+                k = k + 1
+            }
+            if spacing < wait {
+                wait = spacing
+            }
+            fehlversuche = fehlversuche + 1
+        } else {
+            fehlversuche = 0
+        }
+        var s: u64 = 0
+        while s < wait {
+            clockapi.sleep_ms(1000)
+            s = s + 1
+        }
+        if sys_left > wait {
+            sys_left = sys_left - wait
+        } else {
+            sys_left = 0
+        }
+    }
+    return 0
+}
+
+static mut W_SU_APPLIED: [u8; 8] = "applied\0"
+
+static mut W_SU_STAGEDW: [u8; 7] = "staged\0"
+
+static mut S_SU_STAGED: [u8; 45] = "system: staged in slot B, restart to install\0"
+
+static mut S_SU_LIVE: [u8; 49] = "system: applied, no restart needed (same kernel)\0"
+
+static mut S_SU_ROOTN: [u8; 65] = "system: root image entry ignored (module-root layout is stage 2)\0"
+
+static mut S_SU_RESTARTING: [u8; 19] = "system: restarting\0"
+
+static mut E_SU_TRIAL: [u8; 61] = "ota: a trial is running or pending, confirm or restart first\0"
+
+static mut S_SU_ASTATE: [u8; 15] = "system: apply \0"
+
+static mut S_SU_ALOGH: [u8; 19] = "system: apply log:\0"
+
+static mut S_SU_STALENOTE: [u8; 80] = "system: apply state is stale (the task is gone), use: ota system apply bg force\0"
+
+static mut E_SU_ERP: [u8; 37] = "ota: could not arm the trial counter\0"
+
+static mut E_SU_PENDW: [u8; 40] = "ota: could not write /system/SYSPENDING\0"
+
+static mut E_SU_KGET: [u8; 37] = "ota: kernel download or check failed\0"
+
+static mut SYSB2: [u8; 6144] = [0 as u8; 6144]
+
+static mut S_SU_OVLN: [u8; 33] = "system: overlay files verified: \0"
+
+fn su_apply_live() -> u64 {
+    oaesp.su_esp_close()
+    if otabase.su_nfiles > 0 {
+        if !oaoverlay.su_ovl_stage() {
+            return 1
+        }
+        otacmd.sagn((&S_SU_OVLN[0 as usize]) as u64, otabase.su_nfiles)
+        if !oaoverlay.su_ovl_swap() {
+            oaoverlay.su_ovl_restore()
+            return otacmd.err((&oabase.E_SU_OVLSW[0 as usize]) as u64, 0)
+        }
+        otajoin.join_all()
+        oaoverlay.su_ovl_restart_shell()
+        oaoverlay.su_ovl_drop()
+    }
+    otacmd.num9_write((&otabase.P_SU_VER[0 as usize]) as u64, otabase.su_count)
+    oafiles.su_osversion_refresh(otabase.su_count, (&otabase.SU_COMMIT[0 as usize]) as u64)
+    otacmd.su_stand_write((&W_SU_APPLIED[0 as usize]) as u64)
+    ulib.say((&S_SU_LIVE[0 as usize]) as u64)
+    ulib.nl()
+    return 0
+}
+
+fn sys_apply_steps(restart: bool) -> u64 {
+    if otacmd.in_erprobung() || oaesp.su_pending() {
+        return otacmd.err((&E_SU_TRIAL[0 as usize]) as u64, 0)
+    }
+    oafetch.su_fetch_wait()
+    let r: u64 = otacmd.su_check(true)
+    if r == 1 {
+        return oakernel.su_apps_apply()
+    }
+    if r != 0 {
+        return r
+    }
+    otabase.su_done = 0
+    otacmd.su_stand_write((&oabase.W_SU_APPLYING[0 as usize]) as u64)
+    if otabase.su_root {
+        ulib.say((&S_SU_ROOTN[0 as usize]) as u64)
+        ulib.nl()
+    }
+    otacmd.su_notes_show()
+    oakernel.su_roots_apply()
+    if oafetch.su_running_is((&otabase.SU_COMMIT[0 as usize]) as u64) {
+        let live: u64 = su_apply_live()
+        if live != 0 {
+            return live
+        }
+        oakernel.su_apps_apply()
+        return 0
+    }
+    if !oaesp.su_esp_open() {
+        return otacmd.err((&oabase.E_SU_ESP[0 as usize]) as u64, 0)
+    }
+    // UPD-3: the offered kernel is the one in slot A already -> overlay only, no restart
+    if oakernel.su_kernel_same() {
+        return su_apply_live()
+    }
+    // /bin overlay first (small, staged under /system/new; nothing on the system changes yet)
+    if otabase.su_nfiles > 0 {
+        if !oaoverlay.su_ovl_stage() {
+            oaesp.su_esp_close()
+            return 1
+        }
+        otacmd.sagn((&S_SU_OVLN[0 as usize]) as u64, otabase.su_nfiles)
+    }
+    // the kernel goes straight onto the ESP as slot B (hash + length checked)
+    if !oakernel.su_kernel_get() {
+        otacmd.remove((&oabase.P_SU_KB[0 as usize]) as u64)
+        if otabase.su_nfiles > 0 {
+            oaoverlay.su_ovl_clean_new()
+        }
+        oaesp.su_esp_close()
+        return otacmd.err((&E_SU_KGET[0 as usize]) as u64, 0)
+    }
+    // order: pending note, trial counter, THEN the boot menu (the switch last)
+    if !oaesp.su_pend_write() {
+        otacmd.remove((&oabase.P_SU_KB[0 as usize]) as u64)
+        if otabase.su_nfiles > 0 {
+            oaoverlay.su_ovl_clean_new()
+        }
+        oaesp.su_esp_close()
+        return otacmd.err((&E_SU_PENDW[0 as usize]) as u64, 0)
+    }
+    if !oaesp.su_erp_arm() {
+        otacmd.remove((&oabase.P_SU_KB[0 as usize]) as u64)
+        otacmd.remove((&oabase.P_SU_PEND[0 as usize]) as u64)
+        if otabase.su_nfiles > 0 {
+            oaoverlay.su_ovl_clean_new()
+        }
+        oaesp.su_esp_close()
+        return otacmd.err((&E_SU_ERP[0 as usize]) as u64, 0)
+    }
+    // swap the overlay in right before the boot menu switch (restored when anything fails)
+    if otabase.su_nfiles > 0 {
+        if !oaoverlay.su_ovl_swap() {
+            oaoverlay.su_ovl_restore()
+            otacmd.remove((&oabase.P_SU_PEND[0 as usize]) as u64)
+            oaesp.trial_remove()
+            otacmd.remove((&oabase.P_SU_KB[0 as usize]) as u64)
+            oaesp.su_esp_close()
+            return otacmd.err((&oabase.E_SU_OVLSW[0 as usize]) as u64, 0)
+        }
+    }
+    if otaloader.switch_to_osboot() == otaloader.R_FAIL || !oaesp.su_conf_arm() {
+        otacmd.remove((&oabase.P_SU_KB[0 as usize]) as u64)
+        oaoverlay.su_ovl_restore()
+        otacmd.remove((&oabase.P_SU_PEND[0 as usize]) as u64)
+        oaesp.trial_remove()
+        oaesp.su_esp_close()
+        return 1
+    }
+    oaesp.su_esp_close()
+    otacmd.su_stand_write((&W_SU_STAGEDW[0 as usize]) as u64)
+    ulib.say((&S_SU_STAGED[0 as usize]) as u64)
+    ulib.nl()
+    if restart {
+        ulib.say((&S_SU_RESTARTING[0 as usize]) as u64)
+        ulib.nl()
+        if oabase.su_bg {
+            oafetch.su_astate_write((&oabase.W_SU_ADONE[0 as usize]) as u64)
+        }
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+        clockapi.sleep_ms(500)
+        ulib.sys(otabase.SYS_REBOOT, otabase.RB_RESTART, 0, 0)
+    }
+    return 0
+}
+
+fn su_apply_report() {
+    let a: u64 = (&SYSB2[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_AST[0 as usize]) as u64, a, 60)
+    if n == 0xFFFFFFFFFFFFFFFF || n < 7 {
+        return
+    }
+    regio.write8(a + n, 0)
+    ulib.say((&S_SU_ASTATE[0 as usize]) as u64)
+    ulib.say(a + 6)
+    if oakernel.su_bg_marked() && !oakernel.su_bg_running() {
+        ulib.say((&S_SU_STALENOTE[0 as usize]) as u64)
+        ulib.nl()
+    }
+    let m: u64 = alog_tail(a, ALOG_SHOW_BYTES)
+    if m > 0 {
+        regio.write8(a + m, 0)
+        ulib.say((&S_SU_ALOGH[0 as usize]) as u64)
+        ulib.nl()
+        ulib.say(a)
+    }
+}
+
+// The failure line is the LAST line of the apply log (the first ~2 KB are fetch chatter), so read the end.
+const ALOG_SHOW_BYTES: u64 = 900
+
+// Last `max` bytes of the apply log (the first line may be cut); 0 when it cannot be read.
+fn alog_tail(buffer: u64, max: u64) -> u64 {
+    let path: u64 = (&oabase.P_SU_ALOG[0 as usize]) as u64
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let total: u64 = otacmd.size(path)
+    if total > max {
+        ulib.sys(ulib.SYS_SEEK, fd, total - max, ulib.SEEK_SET)
+    }
+    var n: u64 = 0
+    var more: bool = true
+    while more && n < max {
+        let r: u64 = ulib.sys(ulib.SYS_READ, fd, buffer + n, max - n)
+        if ulib.bad(r) || r == 0 {
+            more = false
+        } else {
+            n = n + r
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return n
+}

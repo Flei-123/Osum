@@ -99,7 +99,7 @@ geht — also wurde sie gebaut.
   `B8G8R8A8` — virtio-gpu führt den Zeiger immer in dieser Größe.
   Osums Zeiger ist höchstens 48x48 und liegt links oben darin.
 * `cursor_bild_fuellen` baut das Bild aus **derselben Quelle**, aus der
-  `wm.paint_cursor` malt (`cursor.deck` — Kern, Rand, Schatten), und
+  `wm.paint_cursor` malt (`cursor.cover` — Kern, Rand, Schatten), und
   mischt sie zu echtem BGRA mit Durchsichtigkeit.
 * `cursor_zeigen` / `cursor_bewegen` / `cursor_aus`: Das **Bild** geht
   nur hinaus, wenn Form oder Größe sich geändert haben; eine Bewegung

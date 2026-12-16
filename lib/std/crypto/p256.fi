@@ -37,7 +37,8 @@ import crypto.big
 import std.crypto.hmac
 
 export {
-    P256_LEN, p256_public, p256_sign, p256_scalar_valid, p256_mult,
+    P256_LEN, p256_public, p256_sign, p256_scalar_valid, p256_mult, p256_add,
+    from_hex,
     p256_sig_der, p256_sig_from_der,
 }
 
@@ -335,6 +336,18 @@ fn p256_public(d: u64, out: u64) -> bool {
     return comb_mult(&c, &k, out + 1, out + 33)
 }
 
+// An affine point given as 32+32 octets, into the Montgomery domain of p.
+fn load_affine(c: *mut Ctx, x: u64, y: u64, mx: *mut big.Big, my: *mut big.Big) {
+    var ax: big.Big = big.big_new()
+    var ay: big.Big = big.big_new()
+    big.big_from_be(&ax, x, 32)
+    big.big_set_len(&ax, 8)
+    big.big_from_be(&ay, y, 32)
+    big.big_set_len(&ay, 8)
+    big.mont_to(&(*c).mp, mx, &ax)
+    big.mont_to(&(*c).mp, my, &ay)
+}
+
 // k * (x, y) for an affine point given as 32+32 octets. For tests and for
 // ECDH; the point is NOT checked to lie on the curve here.
 fn p256_mult(k32: u64, x: u64, y: u64, out_x: u64, out_y: u64) -> bool {
@@ -343,17 +356,28 @@ fn p256_mult(k32: u64, x: u64, y: u64, out_x: u64, out_y: u64) -> bool {
     var k: big.Big = big.big_new()
     big.big_from_be(&k, k32, 32)
     big.big_set_len(&k, 8)
-    var ax: big.Big = big.big_new()
-    var ay: big.Big = big.big_new()
-    big.big_from_be(&ax, x, 32)
-    big.big_set_len(&ax, 8)
-    big.big_from_be(&ay, y, 32)
-    big.big_set_len(&ay, 8)
     var mx: big.Big = big.big_new()
     var my: big.Big = big.big_new()
-    big.mont_to(&c.mp, &mx, &ax)
-    big.mont_to(&c.mp, &my, &ay)
+    load_affine(&c, x, y, &mx, &my)
     return ladder(&c, &k, &mx, &my, out_x, out_y)
+}
+
+// (x1, y1) + (x2, y2) for affine points of 32+32 octets, with the complete
+// formula (SAE adds a secret multiple of PWE to a peer element). False when
+// the sum is the point at infinity. The points are NOT checked to lie on
+// the curve here.
+fn p256_add(x1: u64, y1: u64, x2: u64, y2: u64, out_x: u64, out_y: u64) -> bool {
+    var c: Ctx = ctx_new()
+    if !ctx_init(&c) { return false }
+    var a: Pt3 = pt_new()
+    var b: Pt3 = pt_new()
+    load_affine(&c, x1, y1, &a.x, &a.y)
+    load_affine(&c, x2, y2, &b.x, &b.y)
+    a.z = c.mp.one
+    b.z = c.mp.one
+    var r: Pt3 = pt_new()
+    pt_add(&c, &r, &a, &b)
+    return to_affine(&c, &r, out_x, out_y)
 }
 
 // ---------------------------------------------------- RFC 6979 nonces

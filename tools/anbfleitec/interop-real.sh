@@ -21,7 +21,7 @@
 #     with --proxy-key; the web login of "the person" creates the account.
 #  2. Before the account exists: a valid token is refused (the swap never
 #     creates an account).
-#  3. After the web login (account jarvis:u_FAKEjustin01): the guest signs in by
+#  3. After the web login (account jarvis:u_FAKEtester01): the guest signs in by
 #     itself (konto, device flow), `login broker -f` -> a real fkt1, `contacts`
 #     ok; the fkt1 opens the book on the host too and is read-only (profile
 #     change = 403); the JWT is neither printed, stored in the configuration,
@@ -170,7 +170,7 @@ abbild() { # <target>
     bash tools/mkfsfi/mkfs.sh build "$1" 24576 \
         /bin/ /etc/ /etc/ssl/ /etc/social/ /usr/ /usr/share/ /usr/share/locale/ \
         /usr/share/locale/en/ /usr/share/locale/de/ \
-        /users/ /users/justin/ /users/justin/config/ \
+        /users/ /users/tester/ /users/tester/config/ \
         "/bin/sh=$TMPD/s0/sh.elf" "/bin/ls=$TMPD/s0/ls.elf" \
         "/bin/cat=$TMPD/s0/cat.elf" "/bin/echo=$TMPD/s0/echo.elf" \
         "/bin/konto=$TMPD/konto.elf" "/bin/socfleitec=$TMPD/soc.elf" \
@@ -312,7 +312,7 @@ PY
 is "the wrong-audience token is a real token of the other client (aud)" "$(jwtc "$(cat "$TMPD/mint/wrg.access")" aud)" "other-product"
 is "the good tokens have aud orientos" "$(jwtc "$(cat "$TMPD/mint/ctl.access")" aud)" "orientos"
 UIDC=$(jwtc "$(cat "$TMPD/mint/ctl.access")" uid)
-is "the access token carries the account id (uid)" "$UIDC" "u_FAKEjustin01"
+is "the access token carries the account id (uid)" "$UIDC" "u_FAKEtester01"
 
 # ======================================================================
 echo "== 2. no account yet: the swap refuses (it never creates one) =="

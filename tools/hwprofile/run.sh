@@ -15,7 +15,7 @@ if [ -n "${HWPROFILE_WORKDIR:-}" ]; then D=$HWPROFILE_WORKDIR; mkdir -p "$D"; el
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
 . tools/lib/firnenv.sh
 fin() { echo "HWPROFILE: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
-bash tools/module/build.sh "$D/edudemo.omod" --quelle module/store/edudemo.fi > "$D/m.txt" 2>&1 && ok "demo module builds and is signed" || { bad "module"; tail -5 "$D/m.txt"; fin; }
+bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m.txt" 2>&1 && ok "demo module builds and is signed" || { bad "module"; tail -5 "$D/m.txt"; fin; }
 PROGS="sh cat echo ls sync drvctl hwprofile"
 mkdir -p "$D/bin" "$D/pool-ok" "$D/pool-mutant"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; fin; }

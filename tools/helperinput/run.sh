@@ -38,7 +38,7 @@ jarvisd -i "tap 100 100 9 1"
 jarvisd -i "tap 100 100 1 7"
 jarvisd -i bogus
 jarvisd -i type
-jarvisd -i login justin
+jarvisd -i login tester
 echo ==E==
 jarvisctl input off
 jarvisd -i type "x"
@@ -52,7 +52,7 @@ echo ==G==
 exit
 G
 printf 'input = no\n' > "$W/no.conf"
-cp assets/jarvis/permissions-justin.conf "$W/permissions.conf"
+cp assets/jarvis/permissions-dev.conf "$W/permissions.conf"
 SPEC="$(cat "$BUILD/spec.txt") /etc/jarvis/permissions.conf=$W/permissions.conf /t/ /t/g.sh=$W/g.sh /t/no.conf=$W/no.conf"
 bash tools/mkfsfi/mkfs.sh build "$W/v.img" 16384 $SPEC > "$W/mkfs.txt" 2>&1 || { bad "mkfs"; tail -3 "$W/mkfs.txt"; }
 timeout 200 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILD/k.mb" -m 256 \

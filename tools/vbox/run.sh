@@ -41,14 +41,14 @@ case "$cmd" in
     cd "$wt"
     [ "$(wc -c < "$ABB/vm-device.key" 2>/dev/null || echo 0)" -ge 65 ] \
         || { (umask 077; python3 -I -c 'import secrets; print(secrets.token_hex(32))' > "$ABB/vm-device.key"); }
-    export PARTTAB=mbr JARVIS_DEVICE_KEY=$ABB/vm-device.key JARVIS_CONF=assets/jarvis/permissions-justin.conf IMAGE_ID="$id"
+    export PARTTAB=mbr JARVIS_DEVICE_KEY=$ABB/vm-device.key JARVIS_CONF=assets/jarvis/permissions-dev.conf IMAGE_ID="$id"
     date +%s > "$ABB/$id.t0"
     /root/jarvis/bin/heavy bash tools/usbimg/build.sh "$ABB/$id"
     ESP_OFFSET=$((2048 * 512))
     conf=$(mktemp); trap 'rm -f "$conf"' EXIT
-    MTOOLS_SKIP_CHECK=1 mcopy -n -i "$ABB/$id/xoffios-usb.img@@$ESP_OFFSET" ::/limine.conf "$conf"
+    MTOOLS_SKIP_CHECK=1 mcopy -n -i "$ABB/$id/xoffios-usb.img@@$ESP_OFFSET" ::/osboot.cfg "$conf"
     sed -i 's/ fastboot / /' "$conf"
-    MTOOLS_SKIP_CHECK=1 mcopy -o -i "$ABB/$id/xoffios-usb.img@@$ESP_OFFSET" "$conf" ::/limine.conf
+    MTOOLS_SKIP_CHECK=1 mcopy -o -i "$ABB/$id/xoffios-usb.img@@$ESP_OFFSET" "$conf" ::/osboot.cfg
     date +%s > "$ABB/$id.t1"
     echo "OK: built $ABB/$id/xoffios-usb.img in $(( $(cat "$ABB/$id.t1") - $(cat "$ABB/$id.t0") ))s (queue wait included)" ;;
   publish)

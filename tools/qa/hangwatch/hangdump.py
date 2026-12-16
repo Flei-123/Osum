@@ -1,5 +1,6 @@
 import bisect
 import collections
+import glob
 import os
 import re
 import struct
@@ -16,7 +17,7 @@ MAX_FRAMES = 24
 SCAN_WORDS = 96
 SCAN_KEEP = 10
 GROUP_PIDS = 8
-FILES = ("kernel/lib/kstate.fi", "kernel/arch/cpu.fi", "kernel/sched/taskconst.fi")
+FILES = ("kernel/lib/kstate/*.fi", "kernel/arch/cpu.fi", "kernel/sched/taskconst.fi")
 CONST = re.compile(r"^const (\w+): u64 = (0x[0-9A-Fa-f]+|\d+)")
 LOCK_NAMES = "SCHED FRAME FS CONSOLE STRESS BOOT NET PROC GUI FD WLQ FQ BUS".split()
 STATE_NAMES = "FREE READY RUN SLEEP WAIT ZOMBIE NEW STOP POLL REAPING".split()
@@ -25,11 +26,12 @@ KIND_NAMES = "BOOT IDLE WORKER USER GRIND NETD".split()
 
 def load_consts():
     table = {}
-    for rel in FILES:
-        for line in open(os.path.join(REPO, rel), errors="replace"):
-            m = CONST.match(line)
-            if m:
-                table[m.group(1)] = int(m.group(2), 0)
+    for pattern in FILES:
+        for path in sorted(glob.glob(os.path.join(REPO, pattern))):
+            for line in open(path, errors="replace"):
+                m = CONST.match(line)
+                if m:
+                    table[m.group(1)] = int(m.group(2), 0)
     return table
 
 

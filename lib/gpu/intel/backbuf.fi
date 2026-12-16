@@ -3,7 +3,7 @@ import gpu.intel.dbuf
 
 export {
     Backbuf, backbuf_new, arm, mode, draw_is_back, shown_is_back, commit,
-    B_OFF, B_DOUBLE, B_SINGLE, C_IDLE, C_PRESENTED, C_RETRY, C_OFF, C_OFF_COPY, C_STUCK
+    B_OFF, B_DOUBLE, B_SINGLE, C_IDLE, C_PRESENTED, C_RETRY, C_OFF, C_OFF_COPY, C_STUCK, C_MMIO_DEAD, C_MMIO_DEAD_COPY
 }
 
 const B_OFF: u64 = 0
@@ -16,6 +16,8 @@ const C_RETRY: u64 = 2
 const C_OFF: u64 = 3
 const C_OFF_COPY: u64 = 4
 const C_STUCK: u64 = 5
+const C_MMIO_DEAD: u64 = 6
+const C_MMIO_DEAD_COPY: u64 = 7
 
 const MAX_MISSES: u64 = 3
 
@@ -54,9 +56,26 @@ fn draw_is_back(d: *mut dbuf.Dbuf, b: *mut Backbuf) -> bool {
     return false
 }
 
+fn give_up_dead(d: *mut dbuf.Dbuf, b: *mut Backbuf) -> u64 {
+    let drawn_back: bool = draw_is_back(d, b)
+    (*b).mode = B_OFF
+    if drawn_back {
+        return C_MMIO_DEAD_COPY
+    }
+    return C_MMIO_DEAD
+}
+
 fn give_up(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, d: *mut dbuf.Dbuf, b: *mut Backbuf) -> u64 {
     let drawn_back: bool = draw_is_back(d, b)
-    if dbuf.restore_front(rd, wr, us, d) != dbuf.D_OK {
+    let rr: u64 = dbuf.restore_front(rd, wr, us, d)
+    if rr == dbuf.D_MMIO_DEAD {
+        (*b).mode = B_OFF
+        if drawn_back {
+            return C_MMIO_DEAD_COPY
+        }
+        return C_MMIO_DEAD
+    }
+    if rr != dbuf.D_OK {
         (*b).mode = B_SINGLE
         return C_STUCK
     }
@@ -76,6 +95,9 @@ fn commit(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, d: *m
         (*b).misses = 0
         (*b).presented = (*b).presented + 1
         return C_PRESENTED
+    }
+    if r == dbuf.D_MMIO_DEAD {
+        return give_up_dead(d, b)
     }
     if r == dbuf.D_ROLLED_BACK {
         (*b).misses = (*b).misses + 1

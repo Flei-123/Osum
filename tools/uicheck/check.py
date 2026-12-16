@@ -9,7 +9,7 @@ PAPER = 0xFFFFFF
 PLACES = {0: (8, 832), 1: (0, 0), 2: (1612, 832), 3: (770, 66), 4: (1, 0)}
 
 
-LAYER_ALPHA = 153
+LAYER_ALPHA = 214  # K_LAYER fill alpha (84%), keep equal to uiplate.kind_fill_alpha
 
 
 def blend_ok(got, fill):

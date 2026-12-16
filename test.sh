@@ -328,7 +328,7 @@ lauf "31. die Sprache der Firmware: ein AML-Interpreter, _PRT statt Register 0x3
      tools/aml/run.sh aml '^AML: |^    (DSDT parsen|_PRT auswerten|Namensraum|Arena benutzt|Kernstapel|Verschachtelung|Zeilen Quelltext|Bootzeit|Abdeckung|in der Tabelle|davon unterstuetzt)|^  OK    (MIT der Leitung|mit der FALSCHEN|die NAMEN stimmen|_PRT und das Register|00:03.0 Stift A|der Rueckfall|die Schrittgrenze|die Tiefengrenze|nach dem Verwerfen|die Abdeckung)'
 
 lauf "29. Mehrbenutzerbetrieb: Pfadrechte, Zusatzgruppen, Kostenfaktor, Anmeldung (tools/multiuser/run.sh, Runde MULTIUSER)" \
-     tools/multiuser/run.sh multiuser '^MULTIUSER: |^  --    (gemessen|daraus|/dev/kvm|kein /dev/kvm)|^  OK    (JUSTIN|GEGENPROBE|EINE Pruefung|viermal|und braucht dort|setuid\(0\)|setgroups als|der Kern hat|und [0-9]+ davon|[0-9]+ Zugriffe|[0-9]+ Rechtefragen|nach dem (ersten|zweiten|dritten)|und die Uhr|mit verzoegerung|und der Lauf ist|keine Zwischendatei|der neue Eintrag|das Passwort steht NICHT|PYTHON rechnet|justin liest sie NICHT|und die EINE Ebene|MIT den Zusatzgruppen|id nennt sie)'
+     tools/multiuser/run.sh multiuser '^MULTIUSER: |^  --    (gemessen|daraus|/dev/kvm|kein /dev/kvm)|^  OK    (TESTER|GEGENPROBE|EINE Pruefung|viermal|und braucht dort|setuid\(0\)|setgroups als|der Kern hat|und [0-9]+ davon|[0-9]+ Zugriffe|[0-9]+ Rechtefragen|nach dem (ersten|zweiten|dritten)|und die Uhr|mit verzoegerung|und der Lauf ist|keine Zwischendatei|der neue Eintrag|das Passwort steht NICHT|PYTHON rechnet|tester liest sie NICHT|und die EINE Ebene|MIT den Zusatzgruppen|id nennt sie)'
 lauf "29. der erste Prozess, servertauglich: /bin/init, die Grenze fuer abstuerzende Dienste, Ziele, shutdown und ein ECHTER Neustart (tools/init/run.sh, Runde INIT)" \
      tools/init/run.sh init '^INIT: |^  OK    (Beschleunigung|init schaltet|er wurde GENAU|und fuenf Rueckfaelle|der Dienst .sauber|.sauber. wurde NICHT|der Kernel kam|und der Kern hat wirklich|GEGENPROBE|DER NOTWEG|DIE WAISE|ein Dienst mit respawn|svc list|svc start|JETZT laeuft|die Zeile des Dienstes|der Dienst mit .netz|eine Zeile .name|init liest|und am Ende steht)'
 
@@ -416,7 +416,7 @@ lauf "50. WLAN gegen ein ZWEITES Programm: 4-Wege-Handschlag gegen einen unabhae
 lauf "51. der echte Standby: S3 schlafen und aufwachen, Geraete und Speicher danach (tools/s3/run.sh, K-004)" \
      tools/s3/run.sh s3 '^S3: |^== |^  OK    (QEMU meldet|zurueck|APIC|PCI|ACPI-Modus|Arbeitsspeicher|Pruefsumme|zwei verschiedene|Zeitgeber|und kommt NICHT|Ladesegmente|Grafikmodus|die Rueckstellung|Gegenprobe s3nobild|8042|das Programm bittet|INNERHALB des Systemaufrufs|kehrt nach dem Wecken|die Shell fuehrt)'
 
-lauf "52. der Anmeldeschirm, wie Justin ihn bedient: eine Taste ein Zeichen, Tab-Kette, blinkende Marke, das Auge, Maus auf USB und PS/2 (tools/loginui/run.sh, Runde LOGIN-2)" \
+lauf "52. der Anmeldeschirm, wie Tester ihn bedient: eine Taste ein Zeichen, Tab-Kette, blinkende Marke, das Auge, Maus auf USB und PS/2 (tools/loginui/run.sh, Runde LOGIN-2)" \
      tools/loginui/run.sh loginui '^LOGINUI: |^== |^  OK    (xhci\.fi|XUSB2PR|kbd\.irq|the icon font|glogin\.fi|lock\.fi|the login screen|the USB mouse|one password|visible fields|the focus starts|caret phase|and it alternates|Tab chain|Tab: button|the password field has|a MOUSE click|a second click|BILD|the name field|name typed|GEGENPROBE|four PS/2|clock, network|a click on the|a second click closes)'
 
 # 53. THE ACTION BUS (docs/ACTION-BUS.md): apps declare actions in a
@@ -485,7 +485,7 @@ lauf "57. the clock: summer time by rule (tzrule=eu), clock_settime, /bin/sntp, 
 lauf "57b. the clock right after the boot, before any sntp: hardware clock on local time / UTC / no zone yet, summer and winter (tools/time/boot.sh, r544)" \
      tools/time/boot.sh timeboot '^TIME-BOOT: |^== |^  OK    |^  FAIL  '
 
-# 58. THE ENGLISH GUARD (Justin, 07.10.2026): code is English -- identifiers, file names, program names,
+# 58. THE ENGLISH GUARD (the Boss, 07.10.2026): code is English -- identifiers, file names, program names,
 # comments, log and error texts; German lives in the catalogs only. The counter must count (counter-proof),
 # no file may get MORE German than tools/english/baseline.json says, and the lines added since main are English.
 lauf "58. the English guard: German in code only goes down, new lines are English (tools/english/run.sh)" \

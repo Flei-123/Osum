@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import acpi.amlns
+import acpi.acpiev
+import acpi.acpibl
+import acpi.thermzone
+import pwr.blchain
+import diag.cmdopt
+
+export { run_if_asked }
+
+// Boot word `amlsoak`: runs every event-driven AML read path many times and
+// prints the namespace heap after the first round and after the last. The two
+// numbers must be equal (gate `nshold`), otherwise one path keeps its results.
+
+const ROUNDS: u64 = 300
+
+fn one_round(state: u64) {
+    acpiev.refresh_all(state)
+    let _lvl: u64 = acpibl.query(state)
+    blchain.service(state)
+    var z: u64 = 0
+    while z < thermzone.count() {
+        let _r: u64 = thermzone.sample(state, z)
+        z = z + 1
+    }
+}
+
+fn run_if_asked(state: u64) {
+    var w_soak: [u8; 8] = "amlsoak\0"
+    if !cmdopt.has(state, (&w_soak[0]) as u64) {
+        return
+    }
+    var s_head: [u8; 17] = "amlsoak: rounds=\0"
+    var s_h0: [u8; 8] = " heap0=\0"
+    var s_h1: [u8; 8] = " heap1=\0"
+    one_round(state)
+    let heap0: u64 = amlns.heap_used(state)
+    var i: u64 = 1
+    while i < ROUNDS {
+        one_round(state)
+        i = i + 1
+    }
+    serial.puts((&s_head[0]) as u64)
+    serial.dec(ROUNDS)
+    serial.puts((&s_h0[0]) as u64)
+    serial.dec(heap0)
+    serial.puts((&s_h1[0]) as u64)
+    serial.dec(amlns.heap_used(state))
+    serial.nl()
+}

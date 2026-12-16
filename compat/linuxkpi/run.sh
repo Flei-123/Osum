@@ -35,7 +35,7 @@ fi
 pack() { bash compat/linuxkpi/pack.sh bochs "$B/linuxkpi.omod" "$2" "$D/pk-$1" 2> "$D/pack-$1.txt"; }
 PK_OK=$(pack ok "$B/bochs_drv.omod")
 objcopy --redefine-sym drm_dev_put=drm_dev_put_gone "$B/bochs_drv.o" "$D/m1.o"
-python3 -I tools/module/mkomod.py bauen "$D/m1.o" "$D/m1.omod" --name bochs --abi 1 > /dev/null
+python3 -I tools/module/mkomod.py build "$D/m1.o" "$D/m1.omod" --name bochs --abi 1 > /dev/null
 PK_SYM=$(pack sym "$D/m1.omod")
 [ -d "$PK_OK" ] && [ -d "$PK_SYM" ] && ok "store packages built (good driver, missing-symbol mutant)" || { bad "packages"; fin; }
 

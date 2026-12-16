@@ -48,8 +48,8 @@ import sys, email, email.policy, email.utils, time
 m1 = open(sys.argv[1], 'rb').read()
 m2 = open(sys.argv[2], 'rb').read()
 import re
-assert re.match(rb"X-Stub-From: <justin@(mail\.test|x)>\r\nX-Stub-To: <max@example.org>\r\n", m1), m1[:90]
-assert re.match(rb"X-Stub-From: <justin@(mail\.test|x)>\r\nX-Stub-To: <zwei@example.org>\r\n", m2), m2[:90]
+assert re.match(rb"X-Stub-From: <tester@(mail\.test|x)>\r\nX-Stub-To: <max@example.org>\r\n", m1), m1[:90]
+assert re.match(rb"X-Stub-From: <tester@(mail\.test|x)>\r\nX-Stub-To: <zwei@example.org>\r\n", m2), m2[:90]
 e = email.message_from_bytes(m1.split(b"\r\n", 2)[2], policy=email.policy.default)
 assert e["Subject"] == "Grüße aus Wien", e["Subject"]
 assert e["To"] == "Max <max@example.org>", e["To"]
@@ -78,15 +78,15 @@ stage_model() {
     local IP SP n1 n2 rc out
     if run_stub tls "$T/tls" "$C/cert.pem" "$C/key.pem"; then
         read -r IP SP < "$T/tls/ports"
-        timeout 90 "$T/apptest" "$IP" "$SP" "$C/cert.pem" mail.test justin geheim tls > "$T/tls.txt" 2>&1; rc=$?
+        timeout 90 "$T/apptest" "$IP" "$SP" "$C/cert.pem" mail.test tester geheim tls > "$T/tls.txt" 2>&1; rc=$?
         sed -n 's/^FAIL /  FAIL  tls: /p' "$T/tls.txt"
         n1=$(grep -c '^OK' "$T/tls.txt"); n2=$(grep -c '^FAIL' "$T/tls.txt")
         [ "$rc" = 0 ] && [ "$n2" = 0 ] && [ "$n1" -ge 30 ] && ok "TLS model: $n1 steps OK, 0 FAIL" || { bad "TLS model (rc=$rc ok=$n1 fail=$n2)"; tail -5 "$T/tls.txt"; }
         pass=$((pass+n1))
         check_sent "$T/tls" tls
-        out=$(timeout 30 "$T/apptest" "$IP" "$SP" "$C/cert.pem" evil.example justin geheim tls 2>&1 | grep -c '^OK   folders: ok')
+        out=$(timeout 30 "$T/apptest" "$IP" "$SP" "$C/cert.pem" evil.example tester geheim tls 2>&1 | grep -c '^OK   folders: ok')
         [ "$out" = 0 ] && ok "control: wrong host name -> no folders (E_CERT)" || bad "control: wrong host name still listed folders"
-        out=$(timeout 30 "$T/apptest" "$IP" "$SP" - mail.test justin geheim tls 2>&1 | grep -c '^OK   folders: ok')
+        out=$(timeout 30 "$T/apptest" "$IP" "$SP" - mail.test tester geheim tls 2>&1 | grep -c '^OK   folders: ok')
         [ "$out" = 0 ] && ok "control: empty trust store -> no folders (E_CERT)" || bad "control: empty trust store still listed folders"
         stop_stub
     else
@@ -94,7 +94,7 @@ stage_model() {
     fi
     if run_stub plain "$T/pl"; then
         read -r IP SP < "$T/pl/ports"
-        timeout 90 "$T/apptest" "$IP" "$SP" - x justin geheim plain > "$T/pl.txt" 2>&1; rc=$?
+        timeout 90 "$T/apptest" "$IP" "$SP" - x tester geheim plain > "$T/pl.txt" 2>&1; rc=$?
         sed -n 's/^FAIL /  FAIL  plain: /p' "$T/pl.txt"
         n1=$(grep -c '^OK' "$T/pl.txt"); n2=$(grep -c '^FAIL' "$T/pl.txt")
         [ "$rc" = 0 ] && [ "$n2" = 0 ] && [ "$n1" -ge 30 ] && ok "plain model: $n1 steps OK, 0 FAIL" || { bad "plain model (rc=$rc ok=$n1 fail=$n2)"; tail -5 "$T/pl.txt"; }
@@ -114,7 +114,7 @@ stage_model() {
     elif run_stub plain "$T/pm"; then
         read -r IP SP < "$T/pm/ports"
         FIRNLIB="$T/lib-mut" "$FIRNC" tools/mail/apptest.fi -o "$T/apptest-mut" 2> "$T/m.err"
-        mout=""; [ -x "$T/apptest-mut" ] && mout=$(timeout 60 "$T/apptest-mut" "$IP" "$SP" - x justin geheim plain 2>&1)
+        mout=""; [ -x "$T/apptest-mut" ] && mout=$(timeout 60 "$T/apptest-mut" "$IP" "$SP" - x tester geheim plain 2>&1)
         if echo "$mout" | grep -q '^FAIL'; then
             ok "control: wrong message numbers (open the wrong mail) turn the model test red"
         else

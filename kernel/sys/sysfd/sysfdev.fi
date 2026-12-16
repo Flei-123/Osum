@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import fs.evfd
+import sys.fdscope
+import fs.file
+import net.inet
+import lib.kstate.ksproc
+import lib.kstate
+import net.netlink
+import net.netview
+import ipc.perm
+import sched.proc.procfault
+import sched.sched
+import sched.signal
+import sys.sysconst
+import sys.sysuser
+import sched.taskconst
+import fs.unixsock
+import sys.sysfd.sysfdbase
+import sys.sysfd.sysfdctx
+import sys.sysfd.sysfdstream
+import sys.sysfd.sysfdsync
+
+fn do_recvfrom(state: u64, me: u64, fd: u64, buf: u64, want: u64,
+    addr: u64, lenp: u64, flags: u64) -> u64 {
+    // RUNDE EVENTS: recv() on a local socket (socketpair, AF_UNIX) is a read
+    let uof: u64 = fdscope.use(state, me, fd, 0)
+    if uof < file.MAX_OPEN && file.open_kind(state, uof) == file.K_USOCK {
+        if (flags & MSG_PEEK_BIT) != 0 {
+            return sysfdstream.usock_peek(state, me, uof, buf, want, (flags & sysconst.MSG_DONTWAIT) != 0)
+        }
+        if (flags & MSG_WAITALL_BIT) != 0 && unixsock.sock_kind(state, file.open_ino(state, uof)) == unixsock.UK_STREAM {
+            return sysfdctx.usock_waitall(state, me, uof, buf, want, (flags & sysconst.MSG_DONTWAIT) != 0)
+        }
+        return sysfdctx.usock_rw(state, me, uof, buf, want, false, (flags & sysconst.MSG_DONTWAIT) != 0)
+    }
+    let si: u64 = sysfdsync.sock_of(state, me, fd)
+    if si >= inet.SOCK_MAX {
+        return sysuser.neg(errno.E_BADF)
+    }
+    var len: u64 = want
+    if len > sysconst.MAX_IO {
+        len = sysconst.MAX_IO
+    }
+    if !procfault.user_ok(state, me, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    // ====================================================== RUNDE NETVIEW
+    if netview.is_fake(state, si) {
+        var fa: u64 = 0
+        var fp: u64 = 0
+        var fl: u64 = len
+        if fl > netview.PEEK_MAX {
+            fl = netview.PEEK_MAX
+        }
+        let got: u64 = netview.recvfrom_fake(state, si,
+            netview.peek_buf(state), fl, &fa, &fp)
+        if errno.is_error(got) {
+            return got
+        }
+        if got > 0 {
+            if !sysuser.copy_out(state, me, buf, netview.peek_buf(state), got) {
+                return sysuser.neg(errno.E_FAULT)
+            }
+        }
+        if addr != 0 {
+            let fw: u64 = sysfdsync.sa_out(state, me, addr, lenp, fa, fp)
+            if errno.is_error(fw) {
+                return fw
+            }
+        }
+        return got
+    }
+    let bounce: u64 = inet.bounce(state)
+    var a: u64 = 0
+    var port: u64 = 0
+    let nb: bool = inet.sock_nonblock(state, si) || (flags & sysconst.MSG_DONTWAIT) != 0
+    let rdl: u64 = sysfdsync.sock_deadline(state, si, false)
+    var n: u64 = 0
+    var going: bool = true
+    while going {
+        let seen: u64 = sched.poll_seq(state)
+        n = inet.sock_recvfrom(state, si, bounce, len, &a, &port)
+        if !errno.is_error(n) {
+            going = false
+        } else if n != sysuser.neg(errno.E_AGAIN) {
+            return n
+        } else if nb {
+            return sysuser.neg(errno.E_AGAIN)
+        } else {
+            let stop: u64 = sysfdstream.sock_wait_error(state, me, rdl)
+            if stop != 0 {
+                return stop
+            }
+            let _slept: u64 = sysfdsync.net_wait(state, seen)
+        }
+    }
+    if n > 0 {
+        if !sysuser.copy_out(state, me, buf, bounce, n) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    if addr != 0 {
+        let w: u64 = sysfdsync.sa_out(state, me, addr, lenp, a, port)
+        if errno.is_error(w) {
+            return w
+        }
+    }
+    return n
+}
+
+// `read` and `write` on a socket descriptor. The same two functions the
+// calls above use, minus the address -- so a program can point `stdout`
+// at a connection with `dup2` and never call a socket function again.
+fn sock_read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    return do_recvfrom(state, me, sysfdsync.fd_back(state, me, of), buf, len, 0, 0, 0)
+}
+
+const MSG_PEEK_BIT: u64 = 2
+
+const MSG_WAITALL_BIT: u64 = 256
+
+// a successful socketpair with SOCK_CLOEXEC marks both descriptors (they were just written to `sv`)
+fn cx_pair(state: u64, me: u64, r: u64, sv: u64, kind: u64) -> u64 {
+    if r == 0 && (kind & sysfdbase.UB_O_CLOEXEC) != 0 {
+        let _a: u64 = sysfdctx.cx_result(state, me, sysuser.user_word32(state, me, sv), sysfdbase.UB_O_CLOEXEC)
+        let _b: u64 = sysfdctx.cx_result(state, me, sysuser.user_word32(state, me, sv + 4), sysfdbase.UB_O_CLOEXEC)
+    }
+    return r
+}
+
+const EV_SFD_SIZE: u64 = 128
+
+fn ev_kind(kind: u64) -> bool {
+    return kind >= file.K_EVENT && kind <= file.K_INOTIFY
+}
+
+// ---------------------------------------------------------------- read / write
+
+// Try once. 0 = nothing there yet (caller waits), else the octets read, or an errno.
+fn ev_take(state: u64, me: u64, of: u64, kind: u64, buf: u64, len: u64) -> u64 {
+    if kind == file.K_EVENT {
+        let v: u64 = evfd.efd_take(state, of)
+        if v == 0 {
+            return 0
+        }
+        if !sysuser.put64(state, me, buf, v) {
+            let _r: u64 = evfd.efd_add(state, of, v)
+            return sysuser.neg(errno.E_FAULT)
+        }
+        sched.poll_kick(state)
+        return 8
+    }
+    if kind == file.K_TIMER {
+        let v: u64 = evfd.tfd_take(state, of, kstate.get(state, ksproc.TICKS))
+        if v == 0 {
+            return 0
+        }
+        if !sysuser.put64(state, me, buf, v) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        return 8
+    }
+    if kind == file.K_SIGFD {
+        var cnt: u64 = len / EV_SFD_SIZE
+        if cnt > 8 {
+            cnt = 8
+        }
+        let kb: u64 = sysuser.blockb(state)
+        var n: u64 = 0
+        while n < cnt {
+            let sig: u64 = evfd.sfd_take(state, me, of)
+            if sig == 0 {
+                cnt = n
+            } else {
+                evfd.sfd_fill(kb + n * EV_SFD_SIZE, sig)
+                n = n + 1
+            }
+        }
+        if n == 0 {
+            return 0
+        }
+        if !sysuser.copy_out(state, me, buf, kb, n * EV_SFD_SIZE) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        return n * EV_SFD_SIZE
+    }
+    // inotify: whole events only
+    let fr: u64 = file.open_off(state, of)
+    let first: u64 = evfd.in_pop_size(fr)
+    if first == 0 {
+        return 0
+    }
+    if len < first {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let kb: u64 = sysuser.blockb(state)
+    var total: u64 = 0
+    var going: bool = true
+    while going {
+        let sz: u64 = evfd.in_pop_size(fr)
+        if sz == 0 || total + sz > len || total + sz > 2048 {
+            going = false
+        } else {
+            let _n: u64 = evfd.in_pop(fr, kb + total)
+            total = total + sz
+        }
+    }
+    if !sysuser.copy_out(state, me, buf, kb, total) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return total
+}
+
+fn ev_read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_EPOLL {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    var need: u64 = 8
+    if kind == file.K_SIGFD {
+        need = EV_SFD_SIZE
+    }
+    if kind == file.K_INOTIFY {
+        need = 16
+    }
+    if len < need {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, buf, need) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        let r: u64 = ev_take(state, me, of, kind, buf, len)
+        if r != 0 {
+            return r
+        }
+        if (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        }
+        var wake: u64 = taskconst.POLL_FOREVER
+        if kind == file.K_TIMER {
+            let nx: u64 = evfd.tfd_next(state, of, kstate.get(state, ksproc.TICKS))
+            if nx != 0 {
+                wake = nx
+            }
+        }
+        sched.poll_sleep(state, seen, wake)
+    }
+    return sysuser.neg(errno.E_AGAIN)
+}
+
+// Only an eventfd takes a write: it adds to the counter, and waits (or EAGAIN) while the sum would overflow.
+fn ev_write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if file.open_kind(state, of) != file.K_EVENT || len < 8 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, buf, 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let v: u64 = sysuser.user_word(state, me, buf)
+    if v == 0xFFFFFFFFFFFFFFFF {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        if evfd.efd_add(state, of, v) == 0 {
+            return 8
+        }
+        if (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        }
+        sched.poll_sleep(state, seen, taskconst.POLL_FOREVER)
+    }
+    return sysuser.neg(errno.E_AGAIN)
+}
+
+// Hand the kernel copy of a request to the answering code. `ret` is what the call returns on success.
+fn nl_run(state: u64, me: u64, of: u64, kb: u64, total: u64) -> u64 {
+    let r: u64 = netlink.nl_request(state, file.open_off(state, of), kb, total, perm.is_root(state, me))
+    if r != 0 {
+        return sysuser.neg(r)
+    }
+    sched.poll_kick(state)
+    return total
+}
+
+fn nl_send_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if len == 0 {
+        return 0
+    }
+    if len > 4096 {
+        return sysuser.neg(errno.E_MSGSIZE)
+    }
+    let bo: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, bo, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return nl_run(state, me, of, bo, len)
+}

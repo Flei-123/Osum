@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/lnpins.fi -- pinned tiles: read/write the pin list, taskbar pin
+profile app
+
+import libc.memcopy
+import ulib
+import libc.text
+import libc.io
+import appdir
+import startuse
+import namelist
+import launcher.lnstate
+
+// ================================================== pinned tiles: the context menu of the Start menu
+//
+// The bundle name of programme `a` ("terminal.osp" -> "terminal", 23 bytes at most) into `out` (NUL ended).
+fn app_token(a: u64, out: u64) {
+    startuse.app_token(appdir.file_of(a), out)
+}
+
+// `/etc/startpins.conf`: the line `pins=a,b,c`. A missing file keeps the directory order.
+fn pins_read() {
+    let found: u64 = namelist.read((&lnstate.lp_pins[0 as usize]) as u64, (&lnstate.lk_pins[0 as usize]) as u64,
+        (&lnstate.pin_tok[0 as usize]) as u64, 24)
+    if found == namelist.MISSING {
+        return
+    }
+    lnstate.g_pins_set = true
+    lnstate.pin_tn = found - 1
+}
+
+fn pins_write() {
+    namelist.write((&lnstate.lp_pins[0 as usize]) as u64, (&lnstate.lk_pins[0 as usize]) as u64, (&lnstate.pin_tok[0 as usize]) as u64, lnstate.pin_tn)
+}
+
+// "Unpin from Start": the list of names is made explicit (first time: the directory order) and loses `a`.
+fn pin_remove(a: u64) {
+    var tk: [u8; 24] = [0 as u8; 24]
+    app_token(a, (&tk[0 as usize]) as u64)
+    if !lnstate.g_pins_set {
+        lnstate.pin_tn = 0
+        var q: u64 = 0
+        while q < lnstate.all_n && lnstate.pin_tn < 24 {
+            app_token(lnstate.all_app[(q) as usize], (&lnstate.pin_tok[0 as usize]) as u64 + lnstate.pin_tn * 24)
+            lnstate.pin_tn = lnstate.pin_tn + 1
+            q = q + 1
+        }
+        lnstate.g_pins_set = true
+    }
+    var o: u64 = 0
+    var i: u64 = 0
+    while i < lnstate.pin_tn {
+        let zp: u64 = (&lnstate.pin_tok[0 as usize]) as u64 + i * 24
+        if !ulib.streq(zp, (&tk[0 as usize]) as u64) {
+            if o != i {
+                ulib.strcpy((&lnstate.pin_tok[0 as usize]) as u64 + o * 24, zp)
+            }
+            o = o + 1
+        }
+        i = i + 1
+    }
+    lnstate.pin_tn = o
+    pins_write()
+}
+
+// "Pin to taskbar": `/etc/taskbar.conf` gets the name in its `pins=` line (the bar re-reads the file twice a
+// second). Already there, or ten pins already: nothing happens.
+fn taskbar_pin_add(a: u64) {
+    var tk: [u8; 24] = [0 as u8; 24]
+    app_token(a, (&tk[0 as usize]) as u64)
+    var buf: [u8; 1400] = [0 as u8; 1400]
+    let b: u64 = (&buf[0 as usize]) as u64
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&lnstate.lp_tbconf[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    var n: u64 = ulib.sys(ulib.SYS_READ, fd, b, 1023)
+    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) {
+        return
+    }
+    // the line `pins=`: [ls, le) is its value
+    var ls: u64 = 0
+    var le: u64 = 0
+    var found: bool = false
+    var i: u64 = 0
+    while i < n {
+        if (i == 0 || __mmio_read8((b + i - 1) as *mut u8) == 10 as u8) && i + 5 <= n
+            && __mmio_read8((b + i) as *mut u8) == 112 as u8 && __mmio_read8((b + i + 1) as *mut u8) == 105 as u8
+            && __mmio_read8((b + i + 2) as *mut u8) == 110 as u8 && __mmio_read8((b + i + 3) as *mut u8) == 115 as u8
+            && __mmio_read8((b + i + 4) as *mut u8) == 61 as u8 {
+            found = true
+            ls = i + 5
+            le = ls
+            while le < n && __mmio_read8((b + le) as *mut u8) != 10 as u8 {
+                le = le + 1
+            }
+            break
+        }
+        i = i + 1
+    }
+    var cnt: u64 = 0
+    if found && le > ls {
+        cnt = 1
+        var q: u64 = ls
+        var wl: u64 = 0
+        var same: bool = true
+        while q <= le {
+            var ch: u8 = 44 as u8
+            if q < le {
+                ch = __mmio_read8((b + q) as *mut u8)
+            }
+            if ch == 44 as u8 {
+                if wl > 0 && same && tk[(wl) as usize] == 0 as u8 {
+                    return
+                }
+                wl = 0
+                same = true
+                if q < le {
+                    cnt = cnt + 1
+                }
+            } else {
+                if wl >= 23 || ch != tk[(wl) as usize] {
+                    same = false
+                }
+                if wl < 23 {
+                    wl = wl + 1
+                }
+            }
+            q = q + 1
+        }
+    }
+    if cnt >= 10 {
+        return
+    }
+    let tl: u64 = text.length((&tk[0 as usize]) as u64)
+    if !found {
+        if n > 0 && __mmio_read8((b + n - 1) as *mut u8) != 10 as u8 {
+            __mmio_write8((b + n) as *mut u8, 10 as u8)
+            n = n + 1
+        }
+        var k: u64 = 0
+        while k < 4 {
+            __mmio_write8((b + n) as *mut u8, lnstate.lk_pins[(k) as usize])
+            n = n + 1
+            k = k + 1
+        }
+        __mmio_write8((b + n) as *mut u8, 61 as u8)
+        n = n + 1
+        memcopy.copy(b + n, (&tk[0 as usize]) as u64, tl)
+        n = n + tl
+        __mmio_write8((b + n) as *mut u8, 10 as u8)
+        n = n + 1
+    } else {
+        // make room at `le`: move the tail up, then write [, ]name
+        var add: u64 = tl
+        if le > ls {
+            add = tl + 1
+        }
+        var m: u64 = n
+        while m > le {
+            __mmio_write8((b + m - 1 + add) as *mut u8, __mmio_read8((b + m - 1) as *mut u8))
+            m = m - 1
+        }
+        var w: u64 = le
+        if le > ls {
+            __mmio_write8((b + w) as *mut u8, 44 as u8)
+            w = w + 1
+        }
+        memcopy.copy(b + w, (&tk[0 as usize]) as u64, tl)
+        n = n + add
+    }
+    let wfd: u64 = io.create((&lnstate.lp_tbconf[0 as usize]) as u64)
+    if ulib.bad(wfd) {
+        return
+    }
+    let _w: u64 = io.write_all(wfd, b, n)
+    io.close(wfd)
+}

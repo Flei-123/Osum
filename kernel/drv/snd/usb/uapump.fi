@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.snd.usb.uastate
+import uac.uac
+import libc.regio
+import sync.atomic
+
+export { pump, reset_stream }
+
+fn ring_at(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_BUF)
+}
+
+fn packet_at(state: u64, n: u64) -> u64 {
+    return uastate.g(state, uastate.S_BUF) + uastate.PKT_OFF + (n % uastate.PKT_BUFS) * uastate.PKT_STRIDE
+}
+
+fn copy_frames(state: u64, dst: u64, from: u64, frames: u64) {
+    var i: u64 = 0
+    while i < frames {
+        let slot: u64 = (from + i) % uastate.RING_FRAMES
+        regio.write32(dst + i * uastate.FRAME_OCTETS, regio.read32(ring_at(state) + slot * uastate.FRAME_OCTETS))
+        i = i + 1
+    }
+}
+
+fn note_starvation(state: u64, short: bool) {
+    if !short {
+        uastate.s(state, uastate.S_STARVED, 0)
+        return
+    }
+    if uastate.g(state, uastate.S_STARVED) == 0 {
+        uastate.s(state, uastate.S_STARVED, 1)
+        uastate.s(state, uastate.S_UNDER, uastate.g(state, uastate.S_UNDER) + 1)
+    }
+}
+
+fn build_packet(state: u64, n: u64, frames: u64) -> u64 {
+    let pos: u64 = uastate.g(state, uastate.S_POS)
+    let avail: u64 = uastate.g(state, uastate.S_SUBMITTED) -% pos
+    var take: u64 = frames
+    if avail < take {
+        take = avail
+    }
+    let dst: u64 = packet_at(state, n)
+    regio.zero(dst, frames * uastate.FRAME_OCTETS)
+    copy_frames(state, dst, pos, take)
+    note_starvation(state, take < frames)
+    return take
+}
+
+fn queue_one(state: u64) -> bool {
+    let n: u64 = uastate.g(state, uastate.S_SENT)
+    let frames: u64 = uac.pkt_frames(uastate.g(state, uastate.S_RATE), n)
+    let take: u64 = build_packet(state, n, frames)
+    let ok: bool = xhci.isoc_queue(state, uastate.g(state, uastate.S_SLOT), uastate.g(state, uastate.S_DCI),
+        packet_at(state, n), frames * uastate.FRAME_OCTETS)
+    if !ok {
+        return false
+    }
+    uastate.s(state, uastate.S_POS, uastate.g(state, uastate.S_POS) + take)
+    uastate.s(state, uastate.S_SENT, n + 1)
+    uastate.s(state, uastate.S_PKTS, uastate.g(state, uastate.S_PKTS) + 1)
+    return true
+}
+
+fn pump(state: u64) {
+    if uastate.g(state, uastate.S_RUNNING) == 0 || uastate.g(state, uastate.S_READY) == 0 {
+        return
+    }
+    if atomic.cas(uastate.lock_addr(state), 0, 1) != 0 {
+        return
+    }
+    fill_queue(state)
+    atomic.store(uastate.lock_addr(state), 0)
+}
+
+fn fill_queue(state: u64) {
+    let slot: u64 = uastate.g(state, uastate.S_SLOT)
+    let dci: u64 = uastate.g(state, uastate.S_DCI)
+    while xhci.isoc_pending(state, slot, dci) < uastate.MAX_PENDING {
+        if !queue_one(state) {
+            return
+        }
+    }
+}
+
+fn reset_stream(state: u64) {
+    while atomic.cas(uastate.lock_addr(state), 0, 1) != 0 {
+        atomic.pause()
+    }
+    uastate.s(state, uastate.S_SUBMITTED, 0)
+    uastate.s(state, uastate.S_POS, 0)
+    uastate.s(state, uastate.S_SENT, 0)
+    uastate.s(state, uastate.S_STARVED, 0)
+    atomic.store(uastate.lock_addr(state), 0)
+}

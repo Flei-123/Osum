@@ -11,6 +11,13 @@ int shim_module_init(u64 state);
 void shim_module_exit(u64 state);
 int driver_module_init(u64 state);
 void driver_module_exit(u64 state);
+void *ioremap(u64 phys, unsigned long size);
+void *ioremap_wc(u64 phys, unsigned long size);
+void *ioremap_cache(u64 phys, unsigned long size);
+int arch_phys_wc_add(unsigned long base, unsigned long size);
+typedef struct { unsigned long pgprot; } pgprot_t;
+pgprot_t pgprot_writecombine(pgprot_t prot);
+pgprot_t pgprot_noncached(pgprot_t prot);
 
 #define PAGE 4096ULL
 #define VRAM_BYTES (16ULL << 20)
@@ -82,6 +89,7 @@ static struct run runs[MAX_RUNS];
 static u64 pool_next;
 static u64 command_reg;
 static u64 ioremap_denied;
+static u64 ioremap_attr_calls[3];
 static u64 frames_denied;
 
 static long sys_write(int fd, const void *buf, u64 count)
@@ -270,6 +278,35 @@ u64 k_ioremap(u64 phys, u64 size)
 		return phys;
 	ioremap_denied++;
 	return 0;
+}
+
+u64 k_ioremap_attr(u64 phys, u64 size, u64 attr)
+{
+	if (attr > OSUM_IOREMAP_WB)
+		return 0;
+	ioremap_attr_calls[attr]++;
+	return k_ioremap(phys, size);
+}
+
+/* One window per cache type: the shim must pass the attribute through and must not hand a UC mapping out as WC. */
+static void memtype_report(const char *name)
+{
+	u64 reg = (u64)reg_area;
+	u64 before = ioremap_attr_calls[OSUM_IOREMAP_WC];
+	int wc_ok = ioremap(reg, REG_BYTES) == (void *)reg;
+	pgprot_t base = { 0x67 };
+
+	wc_ok = wc_ok && ioremap_wc(reg, REG_BYTES) == (void *)reg;
+	wc_ok = wc_ok && ioremap_wc(reg, REG_BYTES) == (void *)reg;
+	out("harness: memtype ");
+	out(name);
+	kv("wc", (s64)(ioremap_attr_calls[OSUM_IOREMAP_WC] - before));
+	kv("wcmap", wc_ok);
+	kv("wb", ioremap_cache(reg, REG_BYTES) == (void *)reg ? (s64)ioremap_attr_calls[OSUM_IOREMAP_WB] : -1);
+	kv("protwc", (s64)pgprot_writecombine(base).pgprot);
+	kv("protuc", (s64)pgprot_noncached(base).pgprot);
+	kv("mtrr", arch_phys_wc_add(reg, REG_BYTES));
+	out("\n");
 }
 
 u64 k_frames(u64 count)
@@ -530,6 +567,7 @@ static void run_variant(const struct variant *v)
 	kv("denied", (s64)ioremap_denied);
 	out("\n");
 	kms_report(state);
+	memtype_report(v->name);
 	driver_module_exit(state);
 	out("harness: kms-exit ");
 	out(v->name);
@@ -558,6 +596,9 @@ static void reset_state(void)
 	pool_next = 0;
 	command_reg = 0;
 	ioremap_denied = 0;
+	ioremap_attr_calls[OSUM_IOREMAP_UC] = 0;
+	ioremap_attr_calls[OSUM_IOREMAP_WC] = 0;
+	ioremap_attr_calls[OSUM_IOREMAP_WB] = 0;
 	frames_denied = 0;
 	log_len = 0;
 }

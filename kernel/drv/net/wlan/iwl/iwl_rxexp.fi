@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import bus.pci
+import wlan.iwl_probe
+import wlan.iwl_pwr
+import wlan.iwl_g1
+import wlan.iwl_cmdq
+import wlan.iwl_mvm_txq
+import wlan.iwl_rxscan
+import wlan.iwl_sbtrace
+import wlan.iwl_rxexp_tab
+import drv.net.wlan.iwl.iwl_msi
+
+export { run, ALIVE_NONE, ALIVE_CSR, ALIVE_RX }
+
+const ALIVE_NONE: u64 = 0
+const ALIVE_CSR: u64 = 1
+const ALIVE_RX: u64 = 2
+
+const WAIT_MS: u64 = 300
+const CFG_COMMAND: u64 = 0x04
+const CMD_INTX_DISABLE: u64 = 0x400
+const CSR_FH_INT: u64 = 0x010
+const CSR_DRAM_INT_TBL: u64 = 0x0A0
+const MASK_ALL: u64 = 0xFFFFFFFF
+const COALESCING_OFF: u64 = 0
+const NO_ACCESS: u64 = 0xEEEEEEEE
+const CSR_MAC_SHADOW_REG_CTRL: u64 = 0x0A8
+const SHADOW_ENABLE: u64 = 0x800FFFFF
+const CSR_UCODE_DRV_GP1_CLR: u64 = 0x05C
+const GP1_CMD_BLOCKED: u64 = 0x4
+const UDELAY2_READS: u64 = 4
+
+struct Ctx {
+    p: *mut iwl_probe.Probe,
+    tr: *mut iwl_sbtrace.SbTrace,
+    cq: *mut iwl_cmdq.Cq,
+    tab: *mut iwl_rxexp_tab.Tab,
+    bdf: u64,
+    msi: iwl_msi.Msi,
+    msi_addr: u64,
+    phy_sku: u64,
+    rx_stop: bool
+}
+
+fn apply_prog(c: *mut Ctx, g: *mut iwl_g1.Prog) {
+    let _r: i64 = iwl_g1.prog_run((*c).p, g)
+}
+
+fn x_mask(c: *mut Ctx) {
+    var g: iwl_g1.Prog = iwl_g1.prog_new()
+    let _a: bool = iwl_g1.prog_add(&g, iwl_g1.K_CSR, iwl_pwr.CSR_INT_MASK, MASK_ALL)
+    apply_prog(c, &g)
+}
+
+fn x_intx(c: *mut Ctx, disabled: bool) {
+    let cmd: u64 = pci.cfg_read16((*c).bdf, CFG_COMMAND)
+    if disabled {
+        pci.cfg_write16((*c).bdf, CFG_COMMAND, cmd | CMD_INTX_DISABLE)
+    } else {
+        pci.cfg_write16((*c).bdf, CFG_COMMAND, cmd & (0xFFFF ^ CMD_INTX_DISABLE))
+    }
+}
+
+fn x_msi(c: *mut Ctx) {
+    iwl_msi.msi_arm(&(*c).msi, (*c).msi_addr)
+}
+
+fn x_coal(c: *mut Ctx) {
+    var g: iwl_g1.Prog = iwl_g1.prog_new()
+    let _a: bool = iwl_g1.prog_add(&g, iwl_g1.K_CSR8, iwl_g1.CSR_INT_COALESCING, COALESCING_OFF)
+    apply_prog(c, &g)
+}
+
+fn x_dram(c: *mut Ctx) {
+    var g: iwl_g1.Prog = iwl_g1.prog_new()
+    let _a: bool = iwl_g1.prog_add(&g, iwl_g1.K_CSR, CSR_DRAM_INT_TBL, 0)
+    apply_prog(c, &g)
+}
+
+fn x_wptr(c: *mut Ctx) {
+    var g: iwl_g1.Prog = iwl_g1.prog_new()
+    let _a: bool = iwl_g1.prog_add(&g, iwl_g1.K_DIRECT, iwl_g1.FH_RSCSR_RBDCB_WPTR, 0)
+    let _b: bool = iwl_g1.prog_rx_wptr(&g, (*(*c).cq).rx_wptr)
+    apply_prog(c, &g)
+}
+
+fn x_nic(c: *mut Ctx) {
+    let _r: i64 = iwl_pwr.nic_config((*c).p, (*c).phy_sku)
+    let _n: i64 = iwl_cmdq.cq_nic_init((*c).cq, (*c).p)
+}
+
+fn x_apm(c: *mut Ctx) {
+    let _r: i64 = iwl_pwr.apm_init((*c).p)
+}
+
+fn x_shad(c: *mut Ctx) {
+    iwl_pwr.set_bits((*c).p, CSR_MAC_SHADOW_REG_CTRL, SHADOW_ENABLE)
+}
+
+fn x_gp1(c: *mut Ctx) {
+    iwl_pwr.wr((*c).p, CSR_UCODE_DRV_GP1_CLR, GP1_CMD_BLOCKED)
+    x_nic(c)
+}
+
+fn x_tx(c: *mut Ctx) {
+    var g: iwl_g1.Prog = iwl_g1.prog_new()
+    let q: *mut iwl_cmdq.Cq = (*c).cq
+    let _a: bool = iwl_g1.prog_tx_linux(&g, (*q).kw, (*q).tfd)
+    if (*q).dtfd != 0 {
+        let _b: bool = iwl_g1.prog_tx_init(&g, (*q).kw, (*q).tfd, iwl_cmdq.CMD_QUEUE, (*q).dtfd, iwl_mvm_txq.DATA_QUEUE)
+    } else {
+        let _b: bool = iwl_g1.prog_tx_cmd_init(&g, (*q).kw, (*q).tfd, iwl_cmdq.CMD_QUEUE)
+    }
+    apply_prog(c, &g)
+}
+
+fn x_dly(c: *mut Ctx) {
+    let p: *mut iwl_probe.Probe = (*c).p
+    if iwl_pwr.mac_access_get(p) == 0 { iwl_pwr.settle(p, UDELAY2_READS) }
+    iwl_pwr.mac_access_put(p)
+    let _r: i64 = iwl_pwr.apm_init_x(p, UDELAY2_READS)
+}
+
+fn act(c: *mut Ctx, id: u64) {
+    if id == iwl_rxexp_tab.X_SHAD { x_shad(c) }
+    if id == iwl_rxexp_tab.X_GP1 { x_gp1(c) }
+    if id == iwl_rxexp_tab.X_TX { x_tx(c) }
+    if id == iwl_rxexp_tab.X_DLY { x_dly(c) }
+    if id == iwl_rxexp_tab.X_MASK { x_mask(c) }
+    if id == iwl_rxexp_tab.X_INTX_ON { x_intx(c, true) }
+    if id == iwl_rxexp_tab.X_INTX_OFF { x_intx(c, false) }
+    if id == iwl_rxexp_tab.X_MSI { x_msi(c) }
+    if id == iwl_rxexp_tab.X_COAL { x_coal(c) }
+    if id == iwl_rxexp_tab.X_DRAM { x_dram(c) }
+    if id == iwl_rxexp_tab.X_WPTR { x_wptr(c) }
+    if id == iwl_rxexp_tab.X_NIC { x_nic(c) }
+    if id == iwl_rxexp_tab.X_APM { x_apm(c) }
+}
+
+fn measure(c: *mut Ctx, id: u64) -> u64 {
+    let p: *mut iwl_probe.Probe = (*c).p
+    iwl_sbtrace.spin_ms(p, (*c).tr, WAIT_MS)
+    var rxw: [u64; 26] = [0 as u64; 26]
+    var cpu1: u64 = NO_ACCESS
+    var cpu2: u64 = NO_ACCESS
+    if iwl_pwr.mac_access_get(p) == 0 {
+        cpu1 = iwl_pwr.prph_rd(p, iwl_sbtrace.SB_CPU1) & 0xFFFFFFFF
+        cpu2 = iwl_pwr.prph_rd(p, iwl_sbtrace.SB_CPU2) & 0xFFFFFFFF
+        iwl_rxscan.scan((*c).cq, p, (&rxw[0]) as u64)
+    }
+    iwl_pwr.mac_access_put(p)
+    let int_v: u64 = iwl_pwr.rd(p, iwl_probe.CSR_INT)
+    let fh_v: u64 = iwl_pwr.rd(p, CSR_FH_INT)
+    var alive: u64 = ALIVE_NONE
+    if iwl_sbtrace.alive_seen(p, (*c).tr) != 0 { alive = ALIVE_CSR }
+    if alive == ALIVE_NONE && (*c).rx_stop && iwl_rxscan.alive_in_rx((&rxw[0]) as u64) { alive = ALIVE_RX }
+    iwl_rxexp_tab.tab_add((*c).tab, id, int_v, fh_v, cpu1, cpu2, rxw[iwl_rxscan.W_STATE as usize], rxw[iwl_rxscan.W_NZ as usize], alive)
+    return alive
+}
+
+fn step(c: *mut Ctx, id: u64) -> u64 {
+    act(c, id)
+    return measure(c, id)
+}
+
+fn run(p: *mut iwl_probe.Probe, tr: *mut iwl_sbtrace.SbTrace, cq: *mut iwl_cmdq.Cq, bdf: u64, phy_sku: u64, rx_stop: bool, tab: *mut iwl_rxexp_tab.Tab, msi_addr: u64) -> u64 {
+    var c: Ctx = Ctx { p: p, tr: tr, cq: cq, tab: tab, bdf: bdf, msi: iwl_msi.msi_find(bdf), msi_addr: msi_addr, phy_sku: phy_sku, rx_stop: rx_stop }
+    var a: u64 = measure(&c, iwl_rxexp_tab.X_BASE)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_MASK)
+    if a != ALIVE_NONE { return a }
+    var orig: u64 = 0
+    if bdf != 0 {
+        orig = pci.cfg_read16(bdf, CFG_COMMAND)
+        a = step(&c, iwl_rxexp_tab.X_INTX_ON)
+        if a == ALIVE_NONE { a = step(&c, iwl_rxexp_tab.X_INTX_OFF) }
+        pci.cfg_write16(bdf, CFG_COMMAND, orig)
+        if a != ALIVE_NONE { return a }
+        if c.msi.cap != 0 && msi_addr != 0 {
+            a = step(&c, iwl_rxexp_tab.X_MSI)
+            iwl_msi.msi_restore(&c.msi)
+            if a != ALIVE_NONE { return a }
+        }
+    }
+    a = step(&c, iwl_rxexp_tab.X_COAL)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_DRAM)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_WPTR)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_NIC)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_APM)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_SHAD)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_GP1)
+    if a != ALIVE_NONE { return a }
+    a = step(&c, iwl_rxexp_tab.X_TX)
+    if a != ALIVE_NONE { return a }
+    return step(&c, iwl_rxexp_tab.X_DLY)
+}

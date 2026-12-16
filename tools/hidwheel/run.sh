@@ -50,6 +50,12 @@ has '^hw: swipe left moved=1 focus=' hw && ok "swipe left (3 fingers) moves the 
 has '^hw: swipe right moved=1 focus=a$' hw && ok "swipe right (3 fingers) goes back to window a" || bad "swipe right"
 has '^hw: swipe 2 fin moved=0 focus=a$' hw && ok "2 fingers: no window switch" || bad "swipe 2 fingers"
 has '^hw: swipe up moved=0 focus=a$' hw && ok "swipe up: no consumer, focus stays" || bad "swipe up"
+has '^hw: tpcfg nat=1$' hw && ok "r1300: touchpad.natural defaults to 1 (true)" || bad "tpcfg nat default"
+has '^hw: scroll y-a  type=11 c=0xffd8' hw && ok "r1301: two vertical sub-pixel deltas coalesce into E_SCROLL_Y (11) c=-40" || bad "scroll y-a"
+has '^hw: scroll x-a  type=12 c=0xc' hw && ok "r1301: horizontal sub-pixel delta delivers E_SCROLL_X (12) c=12" || bad "scroll x-a"
+has '^hw: scroll end  type=13 c=0x0' hw && ok "r1301: E_SCROLL_END (13) reaches previous scroll window even over gap" || bad "scroll end"
+has '^hw: indep tp-b  type=11 c=0x14' hw && ok "r1300: mouse.natural=1 leaves touchpad E_SCROLL_Y unflipped (+20)" || bad "indep tp-b"
+has '^hw: indep ms-b  type=9 c=0x1' hw && ok "r1300: mouse.natural=1 independently flips mouse E_WHEEL (+1)" || bad "indep ms-b"
 
 echo "== counter-control: no word"
 run_case none ""

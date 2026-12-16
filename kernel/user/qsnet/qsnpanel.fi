@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import dsword
+import fui.ds_icons_names
+import lineout
+import netui.netui
+import qsnetdraw
+import qsnetplan
+import libc.text
+import uikit.uiscale
+import ulib
+import welcome_net
+import wlanprofstore
+import netexpand.netexpand
+import netexpand.nxenterprise
+import qsnet.qsnbase
+import qsnet.qsnfoot
+import qsnet.qsnrows
+import qsnet.qsnlink
+import qsnet.qsnrow
+import qsnet.qsnstbase
+const EXP_SAVED: u64 = 2
+
+const LIST_GAP0: u64 = 4
+
+const POLL_NS: u64 = 1000000000
+
+const PW_MIN: u64 = 8
+
+const PW_MAX: u64 = 63
+
+static mut last_inner_w: u64 = 0
+
+static mut poll_next: u64 = 0
+
+static mut s_line_pick: [u8; 13] = "qsnet: pick=\0"
+
+static mut s_line_conn: [u8; 15] = "qsnet: connect\0"
+
+static mut s_line_eap: [u8; 20] = "qsnet: eap connect=\0"
+
+static mut s_line_short: [u8; 22] = "qsnet: password short\0"
+
+static mut s_line_known: [u8; 19] = "qsnet: known keep\0\0"
+
+static mut s_line_rc: [u8; 5] = " rc=\0"
+
+static mut k_next: [u8; 12] = "qs.net.next\0"
+
+static mut s_line_forget: [u8; 14] = "qsnet: forget\0"
+
+static mut s_line_act: [u8; 20] = "qsnet: activate rc=\0"
+
+static mut s_line_auto: [u8; 13] = "qsnet: auto=\0"
+
+static mut s_line_disc: [u8; 18] = "qsnet: disconnect\0"
+
+fn poll(now: u64) -> bool {
+    if qsnbase.page != 0 {
+        qsnrows.apply_reveal()
+    }
+    if qsnbase.page != 0 && qsnlink.window_moved() {
+        refresh_window()
+        qsnbase.sig_last = qsnlink.signature()
+        qsnlink.report_scroll()
+        return true
+    }
+    if qsnbase.page != 0 && (qsnlink.stretch_settled() || qsnlink.scroll_settled()) {
+        return true
+    }
+    if now < poll_next {
+        return false
+    }
+    poll_next = now + POLL_NS
+    if qsnbase.page != 0 {
+        qsnlink.refresh_list()
+    }
+    qsnrows.watch_connect(now)
+    let s: u64 = qsnlink.signature()
+    if s == qsnbase.sig_last {
+        return false
+    }
+    qsnbase.sig_last = s
+    qsnlink.report_state()
+    return true
+}
+
+fn register_keys() {
+    netexpand.set_key(netexpand.SLOT_ENTRY, qsnbase.K_PW)
+    netexpand.set_key(netexpand.SLOT_SHOW, qsnbase.K_SHOW)
+    netexpand.set_key(netexpand.SLOT_AUTO, qsnbase.K_AUTO)
+    netexpand.set_key(netexpand.SLOT_CONNECT, qsnbase.K_CONNECT)
+    netexpand.set_key(netexpand.SLOT_CANCEL, qsnbase.K_CANCEL)
+    netexpand.set_key(netexpand.SLOT_FORGET, qsnbase.K_FORGET)
+    netexpand.set_key(netexpand.SLOT_GO, qsnbase.K_GO)
+    netexpand.set_key(netexpand.SLOT_DISCONNECT, qsnbase.K_DISCONNECT)
+}
+
+fn build_password_body(blk: usize, w: u64) {
+    register_keys()
+    netexpand.password_body(blk, w, (&qsnbase.empty[0 as usize]) as u64, qsnbase.show_pw, qsnrow.message_text(),
+        qsnbase.auto_init, qsnbase.auto_sync, qsnlink.text_of((&k_next[0 as usize]) as u64))
+    qsnbase.auto_sync = false
+}
+
+fn build_saved_body(blk: usize, w: u64) {
+    register_keys()
+    netexpand.saved_body(blk, w, qsnrow.message_text(), qsnbase.auto_init, qsnbase.auto_sync)
+    qsnbase.auto_sync = false
+}
+
+fn build_panel(list: usize, inner_w: u64) {
+    let blk: usize = fuiscene.card_soft(list)
+    fuiscene.set_pad(blk, qsnbase.CUR_PAD0)
+    fuiscene.set_gap(blk, qsnbase.CUR_GAP0)
+    let w: u64 = inner_w - 2 * qsnbase.CUR_PAD0
+    let hr: usize = fuiscene.row(blk)
+    let _h: usize = fuiscene.canvas(hr, qsnbase.K_PHEAD, w, qsnbase.CUR_TILE_H0, qsnfoot.panel_head_paint)
+    if qsnbase.exp_kind == qsnbase.EXP_PW {
+        build_password_body(blk, w)
+        return
+    }
+    build_saved_body(blk, w)
+}
+
+fn build_unit(list: usize, ud: u64, list_w: u64, slot: u64) {
+    if ud == qsnbase.ETH_UD {
+        qsnfoot.add_row(list, qsnbase.K_ETH, qsnbase.ETH_UD, !qsnlink.is_wifi_up() && qsnlink.state_code() != qsnbase.ST_OFF, list_w)
+        return
+    }
+    if ud == qsnbase.CUR_UD {
+        qsnfoot.build_current(list, list_w)
+        return
+    }
+    if ud == qsnbase.NOTE_UD {
+        qsnrows.add_note(list, qsnrows.list_note(), list_w)
+        return
+    }
+    if qsnrows.is_target(ud) {
+        build_panel(list, list_w)
+        return
+    }
+    qsnfoot.add_row(list, qsnbase.K_NET0 + slot, ud, false, list_w)
+}
+
+fn build_unit_range(list: usize, list_w: u64, first: u64, end: u64) {
+    var u: u64 = first
+    var slot: u64 = 0
+    while u < end {
+        let ud: u64 = qsnbase.unit_ud[u as usize]
+        build_unit(list, ud, list_w, slot)
+        if ud < netui.MAXN && slot < qsnbase.MAX_ROWS {
+            qsnbase.net_rank[slot as usize] = ud
+            slot = slot + 1
+        }
+        u = u + 1
+    }
+}
+
+// Remembers which units the pane currently holds so poll can tell when the window has to move.
+fn refresh_window() {
+    let off: u64 = fuiscene.pane_offset_pt(qsnbase.PANE_SLOT)
+    qsnbase.win_first = qsnetplan.window_first(off)
+    qsnbase.win_end = qsnetplan.window_end(off)
+}
+
+fn build_list(card: usize, inner_w: u64) {
+    qsnrows.build_units()
+    let view: u64 = qsnetplan.view_hp()
+    let box: usize = fuiscene.row(card)
+    fuiscene.set_size(box, inner_w, view)
+    if !qsnetplan.scrollable() {
+        qsnbase.win_first = 0
+        qsnbase.win_end = qsnetplan.units()
+        let list: usize = fuiscene.column(box)
+        fuiscene.set_gap(list, LIST_GAP0)
+        fuiscene.set_size(list, inner_w, view)
+        build_unit_range(list, inner_w, 0, qsnbase.win_end)
+        return
+    }
+    refresh_window()
+    // Rows stay clear of the pane's own scroll bar; the spacers stand in for the units that are not built.
+    let list_w: u64 = inner_w - qsnetdraw.SCROLL_W0 - qsnetdraw.SCROLL_GAP0
+    let list: usize = fuiscene.pane_open_sized(box, qsnbase.PANE_SLOT, uiscale.sp(inner_w), uiscale.sp(view))
+    // The list scrolls itself (apply_reveal): the generic focus reveal would jump to a focused node of the rebuilt tree.
+    // Every change that grows the open panel (message line) must therefore call qsnrows.reveal_target().
+    fuiscene.pane_set_own_reveal(qsnbase.PANE_SLOT, true)
+    fuiscene.set_gap(list, LIST_GAP0)
+    if qsnbase.win_first > 0 {
+        let _a: usize = fuiscene.space(list, list_w, qsnetplan.spacer_above(qsnbase.win_first))
+    }
+    build_unit_range(list, list_w, qsnbase.win_first, qsnbase.win_end)
+    if qsnbase.win_end < qsnetplan.units() {
+        let _b: usize = fuiscene.space(list, list_w, qsnetplan.spacer_below(qsnbase.win_end))
+    }
+}
+
+fn build(card: usize, inner_w: u64) {
+    last_inner_w = inner_w
+    fuiscene.set_gap(card, qsnbase.NET_GAP0)
+    qsnfoot.build_header(card, inner_w)
+    let _s1: usize = fuiscene.separator(card)
+    build_list(card, inner_w)
+    let m: u64 = qsnrow.message_text()
+    if m != 0 && qsnbase.exp_kind == qsnbase.EXP_NONE {
+        let _m: usize = fuiscene.label_muted(card, m)
+    }
+    let _s2: usize = fuiscene.separator(card)
+    qsnrows.build_footer(card, inner_w)
+}
+
+fn remember(rank: u64) {
+    let _c: u64 = ulib.strncpy((&qsnbase.conn_ssid[0 as usize]) as u64, welcome_net.ssid_at(rank), 33)
+    qsnbase.conn_secured = welcome_net.needs_password(rank)
+}
+
+fn arm_watch() {
+    qsnbase.conn_deadline = qsnbase.CONN_ARMED
+}
+
+fn collapse() {
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    qsnbase.msg_kind = qsnbase.MSG_NONE
+    qsnbase.conn_deadline = 0
+    nxenterprise.disarm()
+    fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+}
+
+fn save_and_go(psk: u64, auto: bool) -> bool {
+    qsnbase.conn_new = !wlanprofstore.known((&qsnbase.conn_ssid[0 as usize]) as u64)
+    let ok: bool = wlanprofstore.connect_new((&qsnbase.conn_ssid[0 as usize]) as u64, psk, auto)
+    let _a: u64 = lineout.add_text((&s_line_conn[0 as usize]) as u64)
+    let _b: u64 = lineout.add_text((&s_line_rc[0 as usize]) as u64)
+    if ok {
+        lineout.add_num(0)
+        qsnbase.msg_kind = qsnbase.MSG_GOING
+        arm_watch()
+    } else {
+        lineout.add_num(1)
+        qsnbase.msg_kind = qsnbase.MSG_FAIL
+    }
+    lineout.end_line()
+    return ok
+}
+
+fn pick_row(rank: u64) -> u64 {
+    let _a: u64 = lineout.add_text((&s_line_pick[0 as usize]) as u64)
+    lineout.add_num(rank)
+    lineout.end_line()
+    if rank >= netui.list_count() || qsnrow.is_current(rank) {
+        return 1
+    }
+    if qsnrows.is_target(rank) {
+        collapse()
+        return 1
+    }
+    qsnbase.msg_kind = qsnbase.MSG_NONE
+    remember(rank)
+    nxenterprise.arm(rank)
+    let name: u64 = (&qsnbase.conn_ssid[0 as usize]) as u64
+    qsnbase.auto_sync = true
+    if wlanprofstore.known(name) {
+        qsnbase.exp_kind = EXP_SAVED
+        qsnbase.auto_init = wlanprofstore.auto_of(name)
+    } else if welcome_net.needs_eap(rank) {
+        qsnbase.exp_kind = qsnbase.EXP_PW
+        qsnbase.auto_init = true
+        fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    } else if welcome_net.needs_password(rank) {
+        qsnbase.exp_kind = qsnbase.EXP_PW
+        qsnbase.auto_init = true
+        fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    } else {
+        qsnbase.exp_kind = qsnbase.EXP_NONE
+        let _ok: bool = save_and_go((&qsnbase.empty[0 as usize]) as u64, true)
+        return 1
+    }
+    qsnrows.reveal_target()
+    return 1
+}
+
+fn auto_checked() -> bool {
+    return fuiscene.value_of(qsnbase.K_AUTO) != 0
+}
+
+fn apply_auto() -> u64 {
+    if qsnbase.exp_kind == qsnbase.EXP_NONE {
+        return 0
+    }
+    let on: bool = auto_checked()
+    let _a: u64 = lineout.add_text((&s_line_auto[0 as usize]) as u64)
+    if on {
+        lineout.add_num(1)
+    } else {
+        lineout.add_num(0)
+    }
+    lineout.end_line()
+    let _s: bool = wlanprofstore.set_auto((&qsnbase.conn_ssid[0 as usize]) as u64, on)
+    return 1
+}
+
+fn connect_saved() -> u64 {
+    if qsnbase.exp_kind != EXP_SAVED {
+        return 0
+    }
+    let _s: bool = wlanprofstore.set_auto((&qsnbase.conn_ssid[0 as usize]) as u64, auto_checked())
+    if qsnlink.rank_of_target() == qsnbase.NONE_PICK {
+        qsnlink.drop_vanished_target()
+        return 1
+    }
+    qsnbase.msg_kind = qsnbase.MSG_GOING
+    qsnbase.conn_new = false
+    qsnrows.reveal_target()
+    if wlanprofstore.is_active((&qsnbase.conn_ssid[0 as usize]) as u64) {
+        qsnlink.report_line((&s_line_known[0 as usize]) as u64)
+        arm_watch()
+        return 1
+    }
+    let ok: bool = wlanprofstore.activate((&qsnbase.conn_ssid[0 as usize]) as u64)
+    let _a: u64 = lineout.add_text((&s_line_act[0 as usize]) as u64)
+    if ok {
+        lineout.add_num(0)
+        arm_watch()
+    } else {
+        lineout.add_num(1)
+        qsnbase.msg_kind = qsnbase.MSG_FAIL
+    }
+    lineout.end_line()
+    return 1
+}
+
+fn forget_target() -> u64 {
+    if qsnbase.exp_kind == qsnbase.EXP_NONE {
+        return 0
+    }
+    let _f: bool = wlanprofstore.forget((&qsnbase.conn_ssid[0 as usize]) as u64)
+    qsnlink.report_line((&s_line_forget[0 as usize]) as u64)
+    collapse()
+    qsnlink.refresh_list()
+    return 1
+}
+
+fn disconnect_now() -> u64 {
+    let _d: bool = wlanprofstore.disconnect()
+    qsnlink.report_line((&s_line_disc[0 as usize]) as u64)
+    collapse()
+    qsnlink.refresh_list()
+    return 1
+}
+
+// 802.1X: user name and password are required; the join runs in the background like a PSK connect.
+fn submit_enterprise(password: u64) -> u64 {
+    if !nxenterprise.user_ok() || password == 0 || *(password as *mut u8) == 0 as u8 {
+        qsnbase.msg_kind = qsnstbase.MSG_EAP_FIELDS
+        qsnrows.reveal_target()
+        return 1
+    }
+    if qsnlink.rank_of_target() == qsnbase.NONE_PICK {
+        qsnlink.drop_vanished_target()
+        return 1
+    }
+    let ok: bool = nxenterprise.submit((&qsnbase.conn_ssid[0 as usize]) as u64, password, auto_checked())
+    let _t: u64 = lineout.add_text((&s_line_eap[0 as usize]) as u64)
+    if ok {
+        lineout.add_num(1)
+    } else {
+        lineout.add_num(0)
+    }
+    lineout.end_line()
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    qsnbase.msg_kind = qsnbase.MSG_FAIL
+    if ok {
+        qsnbase.msg_kind = qsnbase.MSG_GOING
+        arm_watch()
+    }
+    nxenterprise.disarm()
+    fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    qsnrows.reveal_target()
+    return 1
+}
+
+fn submit_password() -> u64 {
+    if qsnbase.exp_kind != qsnbase.EXP_PW {
+        return 0
+    }
+    let psk: u64 = fuiscene.entry_text(qsnbase.K_PW)
+    qsnbase.msg_kind = qsnbase.MSG_NONE
+    if nxenterprise.armed() {
+        return submit_enterprise(psk)
+    }
+    var n: u64 = 0
+    if psk != 0 {
+        n = text.length(psk)
+    }
+    if n < PW_MIN || n > PW_MAX {
+        qsnbase.msg_kind = qsnbase.MSG_SHORT
+        qsnlink.report_line((&s_line_short[0 as usize]) as u64)
+        qsnrows.reveal_target()
+        return 1
+    }
+    if qsnlink.rank_of_target() == qsnbase.NONE_PICK {
+        qsnlink.drop_vanished_target()
+        return 1
+    }
+    let ok: bool = save_and_go(psk, auto_checked())
+    fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    if ok {
+        qsnbase.exp_kind = EXP_SAVED
+        qsnbase.auto_sync = true
+        qsnbase.auto_init = auto_checked()
+    }
+    qsnrows.reveal_target()
+    return 1
+}

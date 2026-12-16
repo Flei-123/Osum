@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import std.rt
+import fuiscene
+import msg
+import pairshow
+import bridgegui.bgmodel
+
+export { build, K_DISCONNECT, K_TOGGLE, K_REPAIR, repair_title, repair_text, repair_ok, repair_cancel }
+
+const K_DISCONNECT: u64 = 11
+const K_TOGGLE: u64 = 12
+const K_REPAIR: u64 = 13
+const LINE_W: usize = 160
+const SLOT_STATUS: usize = 0
+const SLOT_LAST: usize = 1
+const SLOT_SERVER: usize = 2
+const SLOT_PAIR: usize = 3
+const SLOT_EXPIRES: usize = 4
+const SLOT_RIGHT0: usize = 5
+
+static mut lines: [u8; 1920] = [0 as u8; 1920]
+
+static mut k_title: [u8; 13] = "bridge.title\0"
+static mut k_status: [u8; 14] = "bridge.status\0"
+static mut k_online: [u8; 14] = "bridge.online\0"
+static mut k_offline: [u8; 15] = "bridge.offline\0"
+static mut k_paused: [u8; 14] = "bridge.paused\0"
+static mut k_last: [u8; 12] = "bridge.last\0"
+static mut k_none: [u8; 12] = "bridge.none\0"
+static mut k_rights: [u8; 14] = "bridge.rights\0"
+static mut k_yes: [u8; 11] = "bridge.yes\0"
+static mut k_no: [u8; 10] = "bridge.no\0"
+static mut k_server: [u8; 14] = "bridge.server\0"
+static mut k_pairing: [u8; 15] = "bridge.pairing\0"
+static mut k_unpaired: [u8; 16] = "bridge.unpaired\0"
+static mut k_paired: [u8; 14] = "bridge.paired\0"
+static mut k_confirm: [u8; 15] = "bridge.confirm\0"
+static mut k_expires: [u8; 15] = "bridge.expires\0"
+static mut k_disconnect: [u8; 18] = "bridge.disconnect\0"
+static mut k_switch_off: [u8; 17] = "bridge.switchoff\0"
+static mut k_switch_on: [u8; 16] = "bridge.switchon\0"
+static mut k_repair: [u8; 14] = "bridge.repair\0"
+static mut k_repair_ask: [u8; 18] = "bridge.repair.ask\0"
+static mut t_ok: [u8; 3] = "OK\0"
+static mut k_cancel: [u8; 13] = "store.cancel\0"
+
+fn slot(i: usize) -> u64 {
+    return (&lines[0]) as u64 + (i * LINE_W) as u64
+}
+
+fn put_text(at: usize, text: u64, cap: usize) -> usize {
+    var o: usize = at
+    var i: usize = 0
+    while rt.ld8(text, i) != 0 as u8 && o < cap {
+        lines[o] = rt.ld8(text, i)
+        o = o + 1
+        i = i + 1
+    }
+    return o
+}
+
+fn compose(i: usize, label_key: u64, value: u64) -> u64 {
+    let base: usize = i * LINE_W
+    let cap: usize = base + LINE_W - 2
+    var o: usize = put_text(base, msg.get(label_key), cap)
+    lines[o] = 58 as u8
+    lines[o + 1] = 32 as u8
+    o = put_text(o + 2, value, cap)
+    lines[o] = 0 as u8
+    return slot(i)
+}
+
+fn put_number(at: usize, value: u64, cap: usize) -> usize {
+    var rev: [u8; 21] = [0 as u8; 21]
+    var n: usize = 0
+    var v: u64 = value
+    if v == 0 {
+        rev[0] = 48 as u8
+        n = 1
+    }
+    while v > 0 {
+        rev[n] = (48 + v % 10) as u8
+        v = v / 10
+        n = n + 1
+    }
+    var o: usize = at
+    while n > 0 && o < cap {
+        n = n - 1
+        lines[o] = rev[n]
+        o = o + 1
+    }
+    return o
+}
+
+fn compose_seconds(i: usize, label_key: u64, seconds: u64) -> u64 {
+    let base: usize = i * LINE_W
+    let cap: usize = base + LINE_W - 4
+    var o: usize = put_text(base, msg.get(label_key), cap)
+    lines[o] = 58 as u8
+    lines[o + 1] = 32 as u8
+    o = put_number(o + 2, seconds, cap)
+    lines[o] = 32 as u8
+    lines[o + 1] = 115 as u8
+    lines[o + 2] = 0 as u8
+    return slot(i)
+}
+
+fn status_text() -> u64 {
+    if bgmodel.is_paused() {
+        return msg.get((&k_paused[0]) as u64)
+    }
+    if bgmodel.is_online() {
+        return msg.get((&k_online[0]) as u64)
+    }
+    return msg.get((&k_offline[0]) as u64)
+}
+
+fn last_text() -> u64 {
+    let t: u64 = bgmodel.last_line()
+    if rt.ld8(t, 0) == 0 as u8 {
+        return msg.get((&k_none[0]) as u64)
+    }
+    return t
+}
+
+fn yes_no(on: bool) -> u64 {
+    if on {
+        return msg.get((&k_yes[0]) as u64)
+    }
+    return msg.get((&k_no[0]) as u64)
+}
+
+fn pairing_text() -> u64 {
+    let m: u64 = bgmodel.pair_mode()
+    if m == pairshow.MODE_WAITING {
+        return compose(SLOT_PAIR, (&k_pairing[0]) as u64, bgmodel.pair_code())
+    }
+    if m == pairshow.MODE_CONFIRM {
+        return compose(SLOT_PAIR, (&k_confirm[0]) as u64, bgmodel.pair_code())
+    }
+    if m == pairshow.MODE_NONE {
+        return compose(SLOT_PAIR, (&k_pairing[0]) as u64, msg.get((&k_unpaired[0]) as u64))
+    }
+    return compose(SLOT_PAIR, (&k_pairing[0]) as u64, msg.get((&k_paired[0]) as u64))
+}
+
+fn toggle_label() -> u64 {
+    if bgmodel.is_paused() {
+        return msg.get((&k_switch_on[0]) as u64)
+    }
+    return msg.get((&k_switch_off[0]) as u64)
+}
+
+fn repair_title() -> u64 {
+    return msg.get((&k_repair[0]) as u64)
+}
+
+fn repair_text() -> u64 {
+    return msg.get((&k_repair_ask[0]) as u64)
+}
+
+fn repair_ok() -> u64 {
+    return (&t_ok[0]) as u64
+}
+
+fn repair_cancel() -> u64 {
+    return msg.get((&k_cancel[0]) as u64)
+}
+
+fn build_rights(r: usize) {
+    let _h: usize = fuiscene.label_heading(r, msg.get((&k_rights[0]) as u64))
+    var i: u64 = 0
+    while i < bgmodel.RIGHTS {
+        let t: u64 = compose(SLOT_RIGHT0 + i as usize, bgmodel.right_name_key(i), yes_no(bgmodel.right_allowed(i)))
+        let _l: usize = fuiscene.label(r, t)
+        i = i + 1
+    }
+}
+
+fn build_buttons(r: usize) {
+    let row: usize = fuiscene.row(r)
+    let _d: usize = fuiscene.button(row, msg.get((&k_disconnect[0]) as u64), K_DISCONNECT)
+    let _t: usize = fuiscene.button(row, toggle_label(), K_TOGGLE)
+    let _p: usize = fuiscene.button(row, msg.get((&k_repair[0]) as u64), K_REPAIR)
+}
+
+fn build() {
+    let r: usize = fuiscene.root()
+    let _h: usize = fuiscene.label_heading(r, msg.get((&k_title[0]) as u64))
+    let _s: usize = fuiscene.label(r, compose(SLOT_STATUS, (&k_status[0]) as u64, status_text()))
+    let _a: usize = fuiscene.label_muted(r, compose(SLOT_LAST, (&k_last[0]) as u64, last_text()))
+    let _v: usize = fuiscene.label(r, compose(SLOT_SERVER, (&k_server[0]) as u64, bgmodel.server()))
+    let _p: usize = fuiscene.label(r, pairing_text())
+    if bgmodel.pair_mode() == pairshow.MODE_WAITING {
+        let _e: usize = fuiscene.label_muted(r, compose_seconds(SLOT_EXPIRES, (&k_expires[0]) as u64, bgmodel.pair_left()))
+    }
+    let _sep: usize = fuiscene.separator(r)
+    build_rights(r)
+    let _sep2: usize = fuiscene.separator(r)
+    build_buttons(r)
+}

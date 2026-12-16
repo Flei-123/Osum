@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Classic (BR/EDR) HCI command builders: connect, link key, Secure Simple Pairing, scan enable.
+// Layout per Bluetooth Core Vol 4 Part E 7.1 (link control) and 7.3 (controller baseband).
+import libc.octets
+import bt.hci
+
+export {
+    OP_CREATE_CONN, OP_DISCONNECT, OP_ACCEPT_CONN, OP_REJECT_CONN, OP_LINK_KEY_REPLY, OP_LINK_KEY_NEG_REPLY,
+    OP_AUTH_REQUESTED, OP_SET_ENCRYPTION, OP_REMOTE_NAME_REQ, OP_IO_CAP_REPLY, OP_USER_CONFIRM_REPLY,
+    OP_USER_CONFIRM_NEG_REPLY, OP_WRITE_SCAN_ENABLE, OP_WRITE_SSP_MODE,
+    PKT_TYPES_ACL, ROLE_CENTRAL, ROLE_PERIPHERAL, SCAN_INQUIRY, SCAN_PAGE, IO_DISPLAY_YESNO, IO_NO_INPUT_NO_OUTPUT,
+    AUTH_MITM_GENERAL_BONDING, REASON_REMOTE_USER_TERMINATED, ADDR_LEN, KEY_LEN,
+    build_create_conn, build_disconnect, build_accept_conn, build_reject_conn, build_link_key_reply,
+    build_link_key_neg_reply, build_auth_requested, build_set_encryption, build_remote_name_req,
+    build_io_cap_reply, build_user_confirm_reply, build_user_confirm_neg_reply, build_write_scan_enable,
+    build_write_ssp_mode
+}
+
+const OP_CREATE_CONN: u64 = 0x0405
+const OP_DISCONNECT: u64 = 0x0406
+const OP_ACCEPT_CONN: u64 = 0x0409
+const OP_REJECT_CONN: u64 = 0x040A
+const OP_LINK_KEY_REPLY: u64 = 0x040B
+const OP_LINK_KEY_NEG_REPLY: u64 = 0x040C
+const OP_AUTH_REQUESTED: u64 = 0x0411
+const OP_SET_ENCRYPTION: u64 = 0x0413
+const OP_REMOTE_NAME_REQ: u64 = 0x0419
+const OP_IO_CAP_REPLY: u64 = 0x042B
+const OP_USER_CONFIRM_REPLY: u64 = 0x042C
+const OP_USER_CONFIRM_NEG_REPLY: u64 = 0x042D
+const OP_WRITE_SCAN_ENABLE: u64 = 0x0C1A
+const OP_WRITE_SSP_MODE: u64 = 0x0C56
+
+const ADDR_LEN: u64 = 6
+const KEY_LEN: u64 = 16
+// DM1 DH1 DM3 DH3 DM5 DH5: the usual "all basic-rate packets" mask (Linux hci_conn uses the same).
+const PKT_TYPES_ACL: u64 = 0xCC18
+const PSRM_R1: u64 = 1
+const ROLE_CENTRAL: u64 = 0
+const ROLE_PERIPHERAL: u64 = 1
+const SCAN_INQUIRY: u64 = 1
+const SCAN_PAGE: u64 = 2
+const IO_DISPLAY_YESNO: u64 = 1
+const IO_NO_INPUT_NO_OUTPUT: u64 = 3
+const AUTH_MITM_GENERAL_BONDING: u64 = 5
+const REASON_REMOTE_USER_TERMINATED: u64 = 0x13
+const HANDLE_MASK: u64 = 0x0FFF
+const MAX_CMD_PARAMS: u64 = 32
+
+fn build_with_addr(dst: u64, op: u64, addr: u64, extra: u64, extra_len: u64) -> u64 {
+    var p: [u8; 32] = [0 as u8; 32]
+    let pp: u64 = (&p[0]) as u64
+    octets.copy(pp, addr, ADDR_LEN)
+    if extra_len > 0 && ADDR_LEN + extra_len <= MAX_CMD_PARAMS {
+        octets.copy(pp + ADDR_LEN, extra, extra_len)
+    }
+    return hci.build_command(dst, op, pp, ADDR_LEN + extra_len)
+}
+
+fn build_create_conn(dst: u64, addr: u64) -> u64 {
+    var p: [u8; 7] = [0 as u8; 7]
+    let pp: u64 = (&p[0]) as u64
+    octets.st16(pp, 0, PKT_TYPES_ACL)
+    octets.st8(pp, 2, PSRM_R1)
+    octets.st8(pp, 3, 0)
+    octets.st16(pp, 4, 0)
+    octets.st8(pp, 6, 1)
+    return build_with_addr(dst, OP_CREATE_CONN, addr, pp, 7)
+}
+
+fn build_disconnect(dst: u64, handle: u64, reason: u64) -> u64 {
+    var p: [u8; 3] = [0 as u8; 3]
+    let pp: u64 = (&p[0]) as u64
+    octets.st16(pp, 0, handle & HANDLE_MASK)
+    octets.st8(pp, 2, reason)
+    return hci.build_command(dst, OP_DISCONNECT, pp, 3)
+}
+
+fn build_accept_conn(dst: u64, addr: u64, role: u64) -> u64 {
+    var p: [u8; 1] = [0 as u8; 1]
+    let pp: u64 = (&p[0]) as u64
+    octets.st8(pp, 0, role)
+    return build_with_addr(dst, OP_ACCEPT_CONN, addr, pp, 1)
+}
+
+fn build_reject_conn(dst: u64, addr: u64, reason: u64) -> u64 {
+    var p: [u8; 1] = [0 as u8; 1]
+    let pp: u64 = (&p[0]) as u64
+    octets.st8(pp, 0, reason)
+    return build_with_addr(dst, OP_REJECT_CONN, addr, pp, 1)
+}
+
+fn build_link_key_reply(dst: u64, addr: u64, key: u64) -> u64 {
+    return build_with_addr(dst, OP_LINK_KEY_REPLY, addr, key, KEY_LEN)
+}
+
+fn build_link_key_neg_reply(dst: u64, addr: u64) -> u64 {
+    return build_with_addr(dst, OP_LINK_KEY_NEG_REPLY, addr, 0, 0)
+}
+
+fn build_auth_requested(dst: u64, handle: u64) -> u64 {
+    var p: [u8; 2] = [0 as u8; 2]
+    let pp: u64 = (&p[0]) as u64
+    octets.st16(pp, 0, handle & HANDLE_MASK)
+    return hci.build_command(dst, OP_AUTH_REQUESTED, pp, 2)
+}
+
+fn build_set_encryption(dst: u64, handle: u64, on: bool) -> u64 {
+    var p: [u8; 3] = [0 as u8; 3]
+    let pp: u64 = (&p[0]) as u64
+    octets.st16(pp, 0, handle & HANDLE_MASK)
+    if on {
+        octets.st8(pp, 2, 1)
+    }
+    return hci.build_command(dst, OP_SET_ENCRYPTION, pp, 3)
+}
+
+fn build_remote_name_req(dst: u64, addr: u64) -> u64 {
+    var p: [u8; 4] = [0 as u8; 4]
+    let pp: u64 = (&p[0]) as u64
+    octets.st8(pp, 0, PSRM_R1)
+    return build_with_addr(dst, OP_REMOTE_NAME_REQ, addr, pp, 4)
+}
+
+fn build_io_cap_reply(dst: u64, addr: u64, io_cap: u64, auth_req: u64) -> u64 {
+    var p: [u8; 3] = [0 as u8; 3]
+    let pp: u64 = (&p[0]) as u64
+    octets.st8(pp, 0, io_cap)
+    octets.st8(pp, 1, 0)
+    octets.st8(pp, 2, auth_req)
+    return build_with_addr(dst, OP_IO_CAP_REPLY, addr, pp, 3)
+}
+
+fn build_user_confirm_reply(dst: u64, addr: u64) -> u64 {
+    return build_with_addr(dst, OP_USER_CONFIRM_REPLY, addr, 0, 0)
+}
+
+fn build_user_confirm_neg_reply(dst: u64, addr: u64) -> u64 {
+    return build_with_addr(dst, OP_USER_CONFIRM_NEG_REPLY, addr, 0, 0)
+}
+
+fn build_write_scan_enable(dst: u64, mask: u64) -> u64 {
+    var p: [u8; 1] = [0 as u8; 1]
+    let pp: u64 = (&p[0]) as u64
+    octets.st8(pp, 0, mask)
+    return hci.build_command(dst, OP_WRITE_SCAN_ENABLE, pp, 1)
+}
+
+fn build_write_ssp_mode(dst: u64, on: bool) -> u64 {
+    var p: [u8; 1] = [0 as u8; 1]
+    let pp: u64 = (&p[0]) as u64
+    if on {
+        octets.st8(pp, 0, 1)
+    }
+    return hci.build_command(dst, OP_WRITE_SSP_MODE, pp, 1)
+}

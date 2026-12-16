@@ -2,8 +2,8 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/brand-env.sh"
 # OVMF stick boot gate (HP-12 / HP-4, r1521): the stick must boot to the login screen under UEFI
 # (OVMF, q35 and i440fx, usb-storage like the real HP), the ACPI scan must find the RSDP, and
-# there must be no exception. Counter-proofs: word `acpiold` (old scan) must crash with
-# #PF cr2=0x806000 under OVMF; SeaBIOS boots in both variants.
+# there must be no exception; SeaBIOS boots in both variants. (The `acpiold` counter-proof was dropped: since the osboot loader
+# the kernel image no longer overlaps the OVMF NVS region 0x806000, so the old scan does not fault any more.)
 #
 # Variants: usb-ehci, qemu-xhci + usb-storage, NVMe, AHCI (q35 onboard SATA) as boot medium (all under OVMF q35),
 # plus system layouts (xHCI stick + AHCI or NVMe system disk), Intel RST (`fakeraid` word: the notice must name
@@ -12,7 +12,7 @@
 # no `fakewlan` word = `iwl: no device`.
 # Env: STICK_IMG = existing stick image (default: build one with tools/usbimg/build.sh, ~9 min),
 #      KERNEL    = prebuilt osum.mb (default: build with tools/build-kernel.sh --stufe 0).
-#      KEEP=1 keeps the work directory, ONLY_OLD=1 runs only the counter-proof.
+#      KEEP=1 keeps the work directory.
 # Heavy: run through `heavy bash tools/ovmfboot/run.sh` (builds); QEMU runs are small.
 set -u
 cd "$(dirname "$0")/../.."
@@ -38,13 +38,8 @@ if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/osum.mb"; else
 fi
 OFF=$((2048*512))
 mcopy -i "$D/stick.img@@$OFF" -o "$D/osum.mb" ::osum.mb || { echo "OVMFBOOT: mcopy kernel"; exit 1; }
-mcopy -i "$D/stick.img@@$OFF" ::limine.conf "$D/limine.conf" || { echo "OVMFBOOT: mcopy limine.conf"; exit 1; }
-sed 's/^timeout: .*/timeout: 1/' "$D/limine.conf" > "$D/l_norm.conf"
-if [ "${LOADER:-limine}" = osboot ]; then
-    bash tools/bootloader/build.sh "$D/BOOTX64.EFI" > "$D/osb.txt" 2>&1 || { cat "$D/osb.txt"; echo "OVMFBOOT: osboot build failed"; exit 1; }
-    mcopy -i "$D/stick.img@@$OFF" -o "$D/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI || { echo "OVMFBOOT: mcopy osboot"; exit 1; }
-fi
-sed '0,/cmdline: /s//cmdline: acpiold /' "$D/l_norm.conf" > "$D/l_old.conf"
+mcopy -i "$D/stick.img@@$OFF" ::osboot.cfg "$D/stick.cfg" || { echo "OVMFBOOT: mcopy osboot.cfg"; exit 1; }
+sed 's/^timeout .*/timeout 1/' "$D/stick.cfg" > "$D/l_norm.conf"
 
 # boot name machine firmware(uefi|bios) conf
 boot() {
@@ -58,11 +53,8 @@ boot() {
         ahci) busargs=(-device ide-hd,drive=stick,bus=ide.0,bootindex=0) ;;
     esac
     cp "$D/stick.img" "$D/$name.img"
-    mcopy -i "$D/$name.img@@$OFF" -o "$conf" ::limine.conf
-    if [ "${LOADER:-limine}" = osboot ]; then
-        python3 tools/bootloader/mkcfg.py "$conf" "$D/$name.cfg" --timeout 0 > /dev/null
-        mcopy -i "$D/$name.img@@$OFF" -o "$D/$name.cfg" ::osboot.cfg
-    fi
+    python3 tools/bootloader/mkcfg.py "$conf" "$D/$name.cfg" --timeout 0 > /dev/null
+    mcopy -i "$D/$name.img@@$OFF" -o "$D/$name.cfg" ::osboot.cfg
     local fwargs=()
     if [ "$fw" = uefi ]; then
         cp "$OVMF_VARS" "$D/$name.vars"
@@ -83,7 +75,7 @@ check_good() { # name label
     grep -aq "EXCEPTION" "$t" && bad "$2: kernel exception: $(grep -a 'EXCEPTION' "$t" | head -1)" || ok "$2: no exception"
     grep -aq "^smp: cpus=[0-9]*  acpi=1" "$t" && ok "$2: ACPI found (smp: acpi=1)" || bad "$2: smp: acpi=1 missing"
     grep -aq "glogin: rect" "$t" && ok "$2: login screen reached" || bad "$2: login screen not reached"
-    if [ "${LOADER:-limine}" = osboot ] && grep -aq "BdsDxe" "$t"; then
+    if grep -aq "BdsDxe" "$t"; then
         grep -aq "osboot: start " "$t" && ok "$2: started by osboot" || bad "$2: osboot did not start the kernel"
     fi
 }
@@ -92,9 +84,8 @@ check_clean() { # name label: no fault, panic or halt lines
     grep -aq "EXCEPTION\|kernel halted\|panic:\|user fault" "$t" && bad "$2: fault line: $(grep -a 'EXCEPTION\|kernel halted\|panic:\|user fault' "$t" | head -1)" || ok "$2: no fault/panic/halt line"
 }
 mkblank() { head -c 67108864 /dev/zero > "$D/blank.img"; }
-with_word() { sed "0,/cmdline: /s//cmdline: $1 /" "$D/l_norm.conf" > "$D/l_$2.conf"; }
+with_word() { sed "0,/^cmdline /s//cmdline $1 /" "$D/l_norm.conf" > "$D/l_$2.conf"; }
 
-[ -n "${ONLY_OLD:-}" ] || {
 echo "== OVMF q35 =="
 boot uq35 q35 uefi "$D/l_norm.conf"; check_good uq35 "OVMF q35"
 echo "== OVMF i440fx =="
@@ -105,7 +96,6 @@ echo "== OVMF q35 + NVMe =="
 boot unvme q35 uefi "$D/l_norm.conf" 60 nvme; check_good unvme "OVMF q35 NVMe"
 echo "== SeaBIOS control =="
 boot bq35 q35 bios "$D/l_norm.conf"; check_good bq35 "SeaBIOS q35"
-}
 
 mkblank
 with_word fakeraid raid
@@ -141,9 +131,5 @@ cp "$D/stick.img" "$D/stick.save"; cp "$D/blank.img" "$D/stick.img"
 WANT="EXCEPTION" boot eblank q35 uefi "$D/l_norm.conf" 12 ahci 2>/dev/null
 cp "$D/stick.save" "$D/stick.img"
 grep -aq "glogin: rect\|^smp: cpus" "$D/eblank.txt" && bad "counter-proof: a blank AHCI disk booted" || ok "counter-proof: blank AHCI disk does not boot"
-echo "== counter-proof: old scan under OVMF =="
-boot uold q35 uefi "$D/l_old.conf" 60
-grep -aq "EXCEPTION 14 #PF.*cr2=0x806000" "$D/uold.txt" && ok "acpiold: crashes with #PF cr2=0x806000 (the HP-12 bug)" || bad "acpiold: expected #PF cr2=0x806000 under OVMF"
-grep -aq "acpi_scan\|acpi.tag" "$D/uold.txt" && ok "acpiold: trace names acpi.tag" || bad "acpiold: trace without acpi.tag"
 echo "OVMFBOOT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

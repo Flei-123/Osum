@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Realtek RTBTCore v2 image parser (lib/bt/rtlpatch.fi). The synthetic image follows btrtl.c's layout; the expected
+// order is worked out by hand from btrtl_insert_ordered_subsec (insert before the first prio >= new).
+import std.rt
+import std.io
+import libc.octets
+import bt.rtlpatch
+
+static mut img: [u8; 512] = [0; 512]
+static mut out: [u8; 128] = [0; 128]
+static mut w_sig: [u8; 9] = "RTBTCore\0"
+static mut at: u64 = 0
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn pi() -> u64 { return (&img[0]) as u64 }
+fn po() -> u64 { return (&out[0]) as u64 }
+
+fn put8(v: u64) {
+    img[at as usize] = v as u8
+    at = at + 1
+}
+
+fn put32(v: u64) {
+    octets.st32(pi(), at, v)
+    at = at + 4
+}
+
+fn put_fill(n: u64, first: u64) {
+    var i: u64 = 0
+    while i < n {
+        put8(first + i)
+        i = i + 1
+    }
+}
+
+// subsection header: eco, prio, key/cb byte, pad, len
+fn sub(eco: u64, prio: u64, key: u64, n: u64, first: u64) {
+    put8(eco)
+    put8(prio)
+    put8(key)
+    put8(0)
+    put32(n)
+    put_fill(n, first)
+}
+
+// section bodies are 4 + sum(8 + len)
+fn build(sections: u64) -> u64 {
+    at = 0
+    var i: u64 = 0
+    while i < 8 {
+        put8(w_sig[i as usize] as u64)
+        i = i + 1
+    }
+    put_fill(8, 0x40)
+    put32(sections)
+    // section 1: snippets, 4 subsections (A eco1, B eco2 prio5, C eco2 prio15, D eco2 prio5)
+    put32(1)
+    put32(4 + 18 + 14 + 12 + 11)
+    put8(4)
+    put8(0)
+    put8(0)
+    put8(0)
+    sub(1, 15, 0, 10, 0xA0)
+    sub(2, 5, 0, 6, 0xB0)
+    sub(2, 15, 0, 4, 0xC0)
+    sub(2, 5, 0, 3, 0xD0)
+    // section 2: security headers, key 1 / key 2 / key 0, all eco 2 prio 1
+    put32(3)
+    put32(4 + 10 + 10 + 10)
+    put8(3)
+    put8(0)
+    put8(0)
+    put8(0)
+    sub(2, 1, 1, 2, 0xE0)
+    sub(2, 1, 2, 2, 0xE8)
+    sub(2, 1, 0, 2, 0xF0)
+    // section 3: unknown opcode, empty
+    put32(8)
+    put32(0)
+    // section 4 reaches into the tail: its 3 data bytes are the project-id instruction (14 01 00). The 7 cut
+    // tail bytes make the walk stop here, so this subsection (eco 2) must NOT be collected.
+    put32(1)
+    put32(4 + 8 + 3)
+    put8(1)
+    put8(0)
+    put8(0)
+    put8(0)
+    put8(2)
+    put8(3)
+    put8(0)
+    put8(0)
+    put32(3)
+    put8(0x14)
+    put8(1)
+    put8(0)
+    put8(0x51)
+    put8(0x04)
+    put8(0xFD)
+    put8(0x77)
+    return at
+}
+
+fn recognise(n: u64) {
+    chk("signature is RTBTCore", rtlpatch.is_v2(pi(), n))
+    chk("extension signature found", rtlpatch.extension_ok(pi(), n))
+    chk("project id 20 (8852B) read from the tail", rtlpatch.project_id(pi(), n) == rtlpatch.PROJECT_8852B)
+    img[0] = 0x58
+    chk("a broken signature is refused", !rtlpatch.is_v2(pi(), n) && rtlpatch.parse_v2(pi(), n, 1, 0, po(), 128) == 0)
+    img[0] = 0x52
+    img[(n - 1) as usize] = 0
+    chk("a broken extension signature is refused", !rtlpatch.extension_ok(pi(), n) && rtlpatch.project_id(pi(), n) == rtlpatch.PROJECT_NONE)
+    img[(n - 1) as usize] = 0x77
+}
+
+fn selection(n: u64) {
+    let n1: u64 = rtlpatch.parse_v2(pi(), n, 1, 0, po(), 128)
+    chk("rom 1 (eco 2), key 0: 13 bytes, security headers ignored", n1 == 13)
+    chk("order by priority, equal priority reversed: D(5) B(5) C(15)", out[0] == 0xD0 && out[2] == 0xD2 && out[3] == 0xB0 && out[8] == 0xB5 && out[9] == 0xC0 && out[12] == 0xC3)
+    let n2: u64 = rtlpatch.parse_v2(pi(), n, 1, 1, po(), 128)
+    chk("key 1 adds only its own security subsection (15 bytes, first)", n2 == 15 && out[0] == 0xE0 && out[1] == 0xE1 && out[2] == 0xD0)
+    let n3: u64 = rtlpatch.parse_v2(pi(), n, 1, 2, po(), 128)
+    chk("key 2 picks the other one", n3 == 15 && out[0] == 0xE8)
+    chk("rom 0 (eco 1): only A", rtlpatch.parse_v2(pi(), n, 0, 0, po(), 128) == 10 && out[0] == 0xA0)
+    chk("rom 5 (eco 6): no data is an error", rtlpatch.parse_v2(pi(), n, 5, 0, po(), 128) == 0)
+    chk("output buffer too small is refused", rtlpatch.parse_v2(pi(), n, 1, 0, po(), 12) == 0)
+}
+
+fn truncation(n: u64) {
+    // second section claims more bytes than the image has: the first section still counts
+    octets.st32(pi(), 28 + 4 + 18 + 14 + 12 + 11 + 4, 0x10000)
+    chk("an oversize section stops the walk, earlier sections stay", rtlpatch.parse_v2(pi(), n, 1, 1, po(), 128) == 13)
+    chk("an image shorter than header + tail is refused", !rtlpatch.is_v2(pi(), 26))
+    octets.st32(pi(), 16, 0)
+    chk("zero sections give no data", rtlpatch.parse_v2(pi(), n, 1, 0, po(), 128) == 0)
+}
+
+fn main() -> i32 {
+    let n: u64 = build(4)
+    recognise(n)
+    selection(n)
+    truncation(n)
+    return 0
+}

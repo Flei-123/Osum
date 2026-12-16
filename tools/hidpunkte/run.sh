@@ -60,7 +60,7 @@ bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$TMPD/mkfs.txt" 2>&1 \
 
 dd if=/dev/zero of="$TMPD/stick.img" bs=1M count=8 2>/dev/null
 
-JUSTIN="-device qemu-xhci,id=x0 \
+TESTER="-device qemu-xhci,id=x0 \
  -drive if=none,id=stk,format=raw,file=$TMPD/stick.img \
  -device usb-storage,bus=x0.0,drive=stk \
  -device usb-tablet,bus=x0.0 \
@@ -113,21 +113,21 @@ feld() { grep -a 'eingabe: ber=' "$1" | tail -1 | sed -n "s/.*[ :]$2=\([0-9]*\).
 BASE="modfs osum gfx wm wig desk wmshell wmdauer usb hidgen nosched noproc nofs"
 
 echo
-echo "== 2. JUSTIN'S SETUP: the input hangs on the SECOND controller =="
-lauf justin "$JUSTIN" "$BASE" 120
-hat "$TMPD/justin.txt" 'usb: choice' "die Wahl steht im Bericht (usb: choice ...)"
-W=$(grep -a '^usb: choice' "$TMPD/justin.txt" | tail -1)
+echo "== 2. TESTER'S SETUP: the input hangs on the SECOND controller =="
+lauf tester "$TESTER" "$BASE" 120
+hat "$TMPD/tester.txt" 'usb: choice' "die Wahl steht im Bericht (usb: choice ...)"
+W=$(grep -a '^usb: choice' "$TMPD/tester.txt" | tail -1)
 echo "        $W"
 is "der Regler mit Tastatur und Maus gewinnt" \
    "$(echo "$W" | sed -n 's/.*-> hc\([0-9]*\).*/\1/p')" 1
 gt "der Gewinner hat mehr Punkte als der Regler mit dem Stick" \
    "$(echo "$W" | sed -n 's/.*hc1=\([0-9]*\).*/\1/p')" \
    "$(echo "$W" | sed -n 's/.*hc0=\([0-9]*\).*/\1/p')"
-gt "TASTEN kommen im Schreibtisch an (ta=)"  "$(feld "$TMPD/justin.txt" ta)"  0
-gt "LOSLASSEN kommt an (lo=)"                "$(feld "$TMPD/justin.txt" lo)"  0
-gt "MAUSBEWEGUNGEN kommen an (bew=)"         "$(feld "$TMPD/justin.txt" bew)" 0
-gt "der Zeiger bewegt sich wirklich (pk=)"   "$(feld "$TMPD/justin.txt" pk)"  0
-gt "der Fensterserver holt sie ab (wm=)"     "$(feld "$TMPD/justin.txt" wm)"  0
+gt "TASTEN kommen im Schreibtisch an (ta=)"  "$(feld "$TMPD/tester.txt" ta)"  0
+gt "LOSLASSEN kommt an (lo=)"                "$(feld "$TMPD/tester.txt" lo)"  0
+gt "MAUSBEWEGUNGEN kommen an (bew=)"         "$(feld "$TMPD/tester.txt" bew)" 0
+gt "der Zeiger bewegt sich wirklich (pk=)"   "$(feld "$TMPD/tester.txt" pk)"  0
+gt "der Fensterserver holt sie ab (wm=)"     "$(feld "$TMPD/tester.txt" wm)"  0
 
 echo
 echo "== 3. GEGENPROBE: dieselbe Aufstellung UMGEKEHRT =="
@@ -142,7 +142,7 @@ gt "und die Maus auch"                "$(feld "$TMPD/umgek.txt" bew)" 0
 
 echo
 echo "== 4. THE ULTRAWIDE SCREEN: bar, pointer, measuring bar =="
-echo "   Justin's Huawei is wider than anything that ever ran here. At"
+echo "   Tester's Huawei is wider than anything that ever ran here. At"
 echo "   1280x800 all three faults are invisible."
 SHOTS=docs/shots/hidpunkte
 mkdir -p "$SHOTS"

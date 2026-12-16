@@ -78,11 +78,12 @@ HOVER_PCT_DARK = 8
 
 
 def mix(a, b, p):
+    # Round half up like lib/fui/comp.mix (r1325); truncating here made the guest and the model disagree by one step.
     out = 0
     for s in (16, 8, 0):
         ca = (a >> s) & 255
         cb = (b >> s) & 255
-        out |= (((ca * (100 - p) + cb * p) // 100) & 255) << s
+        out |= (((ca * (100 - p) + cb * p + 50) // 100) & 255) << s
     return out
 
 

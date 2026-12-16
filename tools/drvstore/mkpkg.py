@@ -9,15 +9,15 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODDIR = os.path.join(HERE, "..", "module")
 sys.path.insert(0, MODDIR)
-from mkomod import ed25519_sign  # noqa: E402
+from mkomod import ed25519_sign, pubkey  # noqa: E402
+import signkey  # noqa: E402
 
-SEED_PATH = os.path.join(MODDIR, "verify.seed")
-PUB_PATH = os.path.join(MODDIR, "verify.pub")
 MAX_INF = 1536
 MAX_MATCH = 8
+MAX_FW = 4
 KEYS = ("name", "version", "abi", "rank", "module", "rights", "fw", "slot", "tier", "requires", "match")
 TIERS = ("native", "compat")
-RIGHTS = ("pci-cfg", "mmio", "irq", "dma", "fw", "usb", "acpi", "mouse-slot")
+RIGHTS = ("pci-cfg", "mmio", "irq", "dma", "fw", "usb", "acpi", "mouse-slot", "input")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,22}$")
 MOD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,30}$")
 HEX = r"[0-9A-Fa-f]"
@@ -33,6 +33,7 @@ def lint(text):
     errors = []
     seen = {}
     matches = 0
+    fw_count = 0
     if len(text.encode()) > MAX_INF:
         errors.append("manifest larger than %d bytes" % MAX_INF)
     for no, line in enumerate(text.split("\n"), 1):
@@ -50,7 +51,11 @@ def lint(text):
             if not any(r.match(value) for r in MATCH_RES):
                 errors.append("line %d: bad match %s" % (no, value))
             continue
-        if key in seen:
+        if key == "fw":
+            fw_count += 1
+            if fw_count > MAX_FW:
+                errors.append("line %d: more than %d fw lines" % (no, MAX_FW))
+        elif key in seen:
             errors.append("line %d: duplicate key %s" % (no, key))
         seen[key] = value
         if key == "name" and not NAME_RE.match(value):
@@ -95,8 +100,8 @@ def build(args):
     ]
     if args.rights:
         lines.append("rights=%s" % args.rights)
-    if args.fw:
-        lines.append("fw=%s" % args.fw)
+    for fw in args.fw:
+        lines.append("fw=%s" % fw)
     if args.slot:
         lines.append("slot=%s" % args.slot)
     if args.tier:
@@ -141,8 +146,7 @@ def check(args):
         data = f.read()
     with open(inf + ".sig", "rb") as f:
         sig = f.read()
-    with open(PUB_PATH, "rb") as f:
-        pub = Ed25519PublicKey.from_public_bytes(f.read())
+    pub = Ed25519PublicKey.from_public_bytes(pubkey(signkey.read_seed(args.seed)))
     text = data.decode(errors="replace")
     problems = lint(text)
     try:
@@ -177,19 +181,20 @@ def main():
     b.add_argument("--rank", type=int, default=10)
     b.add_argument("--module", required=True)
     b.add_argument("--rights", default="")
-    b.add_argument("--fw", default="")
+    b.add_argument("--fw", action="append", default=[])
     b.add_argument("--slot", default="")
     b.add_argument("--tier", default="")
     b.add_argument("--requires", default="")
     b.add_argument("--no-requires", action="store_true")
     b.add_argument("--match", action="append", default=[])
-    b.add_argument("--seed", default=SEED_PATH)
+    b.add_argument("--seed", default=signkey.default_seed_path())
     b.add_argument("--bad-sig", action="store_true")
     b.add_argument("--tamper", action="store_true")
     b.add_argument("--garbage", action="store_true")
     b.add_argument("--no-module", action="store_true")
     c = sub.add_parser("check")
     c.add_argument("pkgdir")
+    c.add_argument("--seed", default=signkey.default_seed_path())
     args = ap.parse_args()
     if args.cmd == "build":
         build(args)

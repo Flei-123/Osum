@@ -8,9 +8,9 @@ pass=0; fail=0
 ok() { echo "  OK    $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail+1)); }
 
-HIDDEN_BUNDLES="cliphist disks launcher nedit osk run snip viewer welcome widgets"
-VISIBLE_BUNDLES="certus charmap editor explorer firefox installer pdfview settings store taskmgr terminal trashbin vault vplay"
-HIDDEN_PACKAGES="netview themetest top netmon zip lock"
+HIDDEN_BUNDLES="cliphist launcher nedit osk run snip welcome widgets"
+VISIBLE_BUNDLES="calc camera certus charmap devmgr disks editor explorer firefox installer pdfview settings store taskmgr terminal trashbin vault viewer vplay"
+HIDDEN_PACKAGES="themetest zip lock"
 PROCESS_ALIASES="xfx freeviewer-host runbox snipt vaultui"
 
 for b in $HIDDEN_BUNDLES; do

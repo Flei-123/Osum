@@ -42,6 +42,7 @@ mutate pwmax 's/if p_n >= PW_MAX { return PK_FULL }/if p_n >= 64 { return PK_FUL
 mutate pwmin 's/^const PW_MIN: u64 = 8/const PW_MIN: u64 = 6/'
 mutate escape 's/        pw_clear()\n        return PK_CANCEL//; s/if ch == 27 {/if ch == 999 {/'
 mutate weak 's/return cls == SC_OPEN || cls == SC_WEP || cls == SC_WPA || cls == SC_UNKNOWN/return cls == SC_OPEN || cls == SC_WEP || cls == SC_UNKNOWN/'
+mutate eappsk 's/^    return cls == SC_ENTERPRISE$/    return false/'
 mutate keys 's/z == state.Z_M1 || z == state.Z_M2 || z == state.Z_M3/z == state.Z_M1 || z == state.Z_M2/'
 echo "NETUI: $ok ok, $bad bad"
 [ "$bad" -eq 0 ]

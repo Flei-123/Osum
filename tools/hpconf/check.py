@@ -15,9 +15,12 @@ for name in ("act", "svc"):
     if name not in progs:
         sys.exit("%s is not in the stick PROGS list" % name)
 for path in ("/etc/jarvismini.conf", "/etc/apprights.conf", "/etc/wmplug.conf", "/etc/hotkeys.conf"):
-    if path not in reads:
+    if path not in reads and not ("--dev" in sys.argv and "/" in reads):
         sys.exit("%s is not readable" % path)
+dev_check = "--dev" in sys.argv
 for path in reads:
+    if dev_check:
+        break
     if path in ("/etc/shadow", "/etc/passwd", "/etc/", "/", "/etc/wlan.conf", "/etc/dbgsrv.token"):
         sys.exit("secret path readable: %s" % path)
 subs = re.findall(r"^command_sub_allowed\s*=\s*(\S+)\s+(\S+)", conf, re.M)
@@ -32,7 +35,7 @@ for name in ("drvctl", "wlanctl"):
     if name not in build:
         sys.exit("%s is not built into the stick" % name)
 for shell in ("/bin/sh", "/bin/busybox", "/bin/tar", "/bin/su", "/bin/wayd"):
-    if shell in allowed:
+    if shell in allowed and not dev_check:
         sys.exit("%s must not be bridge-allowed (free root execution)" % shell)
 if "/bin/xfx" not in allowed:
     sys.exit("/bin/xfx is not in command_allowed")

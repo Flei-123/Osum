@@ -6,12 +6,13 @@
 // Everything else (unlabelled tools, system bundles, unconfined apps) is never limited here.
 // Absolute paths are folded here (".", "..", repeated slashes) before the prefix test; the kernel sees the raw user string.
 // READ: the data folder of the app plus the shared system areas listed in `tbl`.
+// PROC: /proc/<pid>/ of any other party is hidden (proc_pid names the pid; the kernel decides who owns it).
 // WRITE: only /data/<name> and below. Creating links is refused outright (a link out of the data folder would defeat the prefix test).
 
 import apprights.policy
 import libc.octets
 
-export { read_ok, write_ok, link_ok }
+export { read_ok, write_ok, link_ok, proc_pid }
 
 static mut tbl: [u8; 219] = "/\0/data\0/etc/resolv.conf\0/etc/hosts\0/etc/localtime\0/etc/locale.conf\0/dev/null\0/dev/zero\0/dev/urandom\0/dev/random\0/dev/tty\0/dev/fb\0/apps/\0/bin/\0/lib/\0/usr/\0/proc/\0/system/\0/etc/ssl/\0/etc/zoneinfo/\0/etc/fonts/\0/dev/shm/\0\0"
 
@@ -191,4 +192,31 @@ fn write_ok(label: u64, path: u64) -> bool {
 
 fn link_ok(label: u64) -> bool {
     return confined_app(label) == 0
+}
+
+const PROC_PREFIX: u64 = 6 // "/proc/"
+
+// A confined app reading /proc/<digits>[/...]: the pid. 0 = no per-pid rule applies (not confined, other path, "self", "net" ...).
+fn proc_pid(label: u64, path: u64) -> u64 {
+    if confined_app(label) == 0 || octets.ld8(path, 0) != 47 {
+        return 0
+    }
+    var buf: [u8; 512] = [0 as u8; 512]
+    let b: u64 = (&buf[0]) as u64
+    if fold(path, b) == 0 {
+        return 0
+    }
+    if octets.ld8(b, 1) != 112 || octets.ld8(b, 2) != 114 || octets.ld8(b, 3) != 111 || octets.ld8(b, 4) != 99 || octets.ld8(b, 5) != 47 {
+        return 0
+    }
+    var pid: u64 = 0
+    var i: u64 = PROC_PREFIX
+    while octets.ld8(b, i) >= 48 && octets.ld8(b, i) <= 57 && i < PROC_PREFIX + 9 {
+        pid = pid * 10 + (octets.ld8(b, i) - 48)
+        i = i + 1
+    }
+    if i == PROC_PREFIX || (octets.ld8(b, i) != 0 && octets.ld8(b, i) != 47) {
+        return 0
+    }
+    return pid
 }

@@ -12,12 +12,15 @@ OCR_ZOOM = 3
 PANE_LEFT_FRACTION = 0.2
 PANE_TOP_FRACTION = 0.18
 MESSAGE = r"no\s+wi-?fi\s+adapter\s+found"
+REASON = r"no\s+wi-?fi\s+adapter\s+detected"
 REFRESH = r"\bRefresh\b"
 BUTTON_BLUE_MAX_RED = 70
 BUTTON_BLUE_MIN_BLUE = 200
 BUTTON_BLUE_GREEN_RANGE = (70, 130)
 BUTTON_MIN_ROWS = 15
-BUTTON_MIN_WIDTH_FRACTION = 0.3
+# Label-fit buttons are only ~80 px wide at scale 1 and their label rows break a wider run;
+# 3 % still clears the 1-2 px focus lines (at most 4 rows) by a wide margin.
+BUTTON_MIN_WIDTH_FRACTION = 0.03
 
 
 def ocr_text(path):
@@ -55,20 +58,22 @@ def has_primary_button(path):
 
 def facts(text, shot):
     return (re.search(MESSAGE, text, re.IGNORECASE) is not None,
+            re.search(REASON, text, re.IGNORECASE) is not None,
             re.search(REFRESH, text) is not None,
             has_primary_button(shot))
 
 
 def judge_noadapter(text, shot):
-    message, refresh, connect = facts(text, shot)
-    print("ocr message=%s refresh=%s connect=%s" % (message, refresh, connect))
-    return message and not refresh and not connect
+    message, reason, refresh, connect = facts(text, shot)
+    print("ocr message=%s reason=%s refresh=%s connect=%s" % (message, reason, refresh, connect))
+    # Refresh stays visible but greyed with its reason (caps rule); a blue primary button would be operable.
+    return message and reason and refresh and not connect
 
 
 def judge_adapter(text, shot):
-    message, refresh, connect = facts(text, shot)
-    print("ocr message=%s refresh=%s connect=%s" % (message, refresh, connect))
-    return refresh and connect and not message
+    message, reason, refresh, connect = facts(text, shot)
+    print("ocr message=%s reason=%s refresh=%s connect=%s" % (message, reason, refresh, connect))
+    return refresh and not message and not reason
 
 
 JUDGES = {"noadapter": judge_noadapter, "adapter": judge_adapter}

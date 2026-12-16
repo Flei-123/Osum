@@ -9,7 +9,7 @@ D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 MK="python3 -I tools/drvstore/mkpkg.py"
 printf 'OSUMMOD-dummy' > "$D/dummy.omod"
 
-$MK build "$D/s" --name edudemo --rank 10 --module "$D/dummy.omod" --rights pci-cfg \
+$MK build "$D/s" --name edudemo --rank 10 --module "$D/dummy.omod" --rights pci-cfg,input \
     --match "pci 1234:11e8" --match "pciclass 0c03:30" --match "usb 8087:0a2b" --match "acpi ALP0016" \
     --match "pci 8086:24fd:8086:9010" >/dev/null && ok "build valid package" || bad "build valid package"
 [ "$($MK check "$D/s/edudemo")" = OK ] && ok "check valid package" || bad "check valid package"

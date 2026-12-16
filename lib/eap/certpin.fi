@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/eap/certpin.fi -- RADIUS server certificate pinning ("trust on first use", the Windows default
+// when no CA is configured): the pin is the SHA-256 of the leaf certificate's DER, written as 64
+// lowercase hex characters in /etc/wlan.eap (`pin <hex>`) and in /run/eapd.status (`server=<hex>`).
+import std.rt
+import std.crypto.sha256
+import tls.tls
+
+export { PIN_LEN, PIN_HEX_LEN, pin_of_tls, pin_hex, pin_parse, pin_equal }
+
+const PIN_LEN: usize = 32
+const PIN_HEX_LEN: usize = 64
+const NIBBLE_BITS: u64 = 4
+const NIBBLE_MASK: u64 = 15
+const DIGIT_0: u64 = 48
+const DIGIT_9: u64 = 57
+const LOWER_A: u64 = 97
+const LOWER_F: u64 = 102
+const UPPER_A: u64 = 65
+const UPPER_F: u64 = 70
+const LETTER_BASE: u64 = 10
+const NOT_HEX: u64 = 255
+
+// false = the handshake has not delivered a server certificate yet.
+fn pin_of_tls(t: *mut tls.Tls, out32: u64) -> bool {
+    var len: usize = 0
+    let der: u64 = tls.tls_peer_leaf(t, &len)
+    if der == 0 || len == 0 { return false }
+    sha256.sha256(der, len, out32)
+    return true
+}
+
+fn hex_char(v: u64) -> u8 {
+    if v < LETTER_BASE { return (DIGIT_0 + v) as u8 }
+    return (LOWER_A + v - LETTER_BASE) as u8
+}
+
+// Writes PIN_HEX_LEN characters plus a 0 terminator (out needs PIN_HEX_LEN + 1 bytes).
+fn pin_hex(pin32: u64, out: u64) {
+    var i: usize = 0
+    while i < PIN_LEN {
+        let b: u64 = rt.ld8(pin32, i) as u64
+        rt.st8(out, 2 * i, hex_char(b >> NIBBLE_BITS))
+        rt.st8(out, 2 * i + 1, hex_char(b & NIBBLE_MASK))
+        i = i + 1
+    }
+    rt.st8(out, PIN_HEX_LEN, 0 as u8)
+}
+
+fn nibble(c: u64) -> u64 {
+    if c >= DIGIT_0 && c <= DIGIT_9 { return c - DIGIT_0 }
+    if c >= LOWER_A && c <= LOWER_F { return c - LOWER_A + LETTER_BASE }
+    if c >= UPPER_A && c <= UPPER_F { return c - UPPER_A + LETTER_BASE }
+    return NOT_HEX
+}
+
+// Exactly PIN_HEX_LEN hex characters (either case) -> 32 bytes; anything else is refused.
+fn pin_parse(text: u64, n: usize, out32: u64) -> bool {
+    if n != PIN_HEX_LEN { return false }
+    var i: usize = 0
+    while i < PIN_LEN {
+        let hi: u64 = nibble(rt.ld8(text, 2 * i) as u64)
+        let lo: u64 = nibble(rt.ld8(text, 2 * i + 1) as u64)
+        if hi == NOT_HEX || lo == NOT_HEX { return false }
+        rt.st8(out32, i, ((hi << NIBBLE_BITS) | lo) as u8)
+        i = i + 1
+    }
+    return true
+}
+
+fn pin_equal(a32: u64, b32: u64) -> bool {
+    var diff: u64 = 0
+    var i: usize = 0
+    while i < PIN_LEN {
+        diff = diff | ((rt.ld8(a32, i) ^ rt.ld8(b32, i)) as u64)
+        i = i + 1
+    }
+    return diff == 0
+}

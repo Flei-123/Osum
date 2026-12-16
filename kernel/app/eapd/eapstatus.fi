@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/app/eapd/eapstatus.fi -- the one-line result file /run/eapd.status read by `wlanctl connect`
+// and the connect dialog: `ok|failed <reason>|failed credentials` plus ` server=<64 hex>` once the
+// RADIUS server showed its certificate (the fingerprint the person can compare and that gets pinned).
+import std.rt
+import std.io
+import eap.peer
+import eap.certpin
+
+export { status_ok, status_failure, status_no_credentials }
+
+const LINE_CAP: usize = 128
+const CHAR_NL: u8 = 10
+
+fn push_text(b: *mut rt.Buf, text: u64) {
+    rt.buf_push_bytes(b, text, rt.c_length(text))
+}
+
+fn write_line(word: u64, pr: *mut peer.Peer) {
+    var pin: [u8; 32] = [0; 32]
+    let have: bool = peer.peer_server_pin(pr, (&pin[0]) as u64)
+    write_text(word, (&pin[0]) as u64, have)
+}
+
+fn write_text(word: u64, pin32: u64, have_pin: bool) {
+    var line: rt.Buf = rt.buf_new()
+    push_text(&line, word)
+    if have_pin {
+        var key: [u8; 9] = " server=\0"
+        var hex: [u8; 65] = [0; 65]
+        certpin.pin_hex(pin32, (&hex[0]) as u64)
+        push_text(&line, (&key[0]) as u64)
+        push_text(&line, (&hex[0]) as u64)
+    }
+    rt.buf_push(&line, CHAR_NL)
+    var path: [u8; 17] = "/run/eapd.status\0"
+    if line.len <= LINE_CAP && !rt.write_file((&path[0]) as u64, line.ptr, line.len) {
+        io.eprint_line("eapd: cannot write /run/eapd.status")
+    }
+    rt.buf_free(&line)
+}
+
+fn status_ok(pr: *mut peer.Peer) {
+    var ok: [u8; 3] = "ok\0"
+    write_line((&ok[0]) as u64, pr)
+}
+
+// No peer here: the previous one may already be freed, its fingerprint is not this attempt's.
+fn status_no_credentials() {
+    var nocreds: [u8; 19] = "failed credentials\0"
+    write_text((&nocreds[0]) as u64, 0, false)
+}
+
+fn status_failure(pr: *mut peer.Peer) {
+    var proto: [u8; 16] = "failed protocol\0"
+    var tls: [u8; 11] = "failed tls\0"
+    var pw: [u8; 16] = "failed password\0"
+    var proof: [u8; 14] = "failed server\0"
+    var untrusted: [u8; 17] = "failed untrusted\0"
+    var rejected: [u8; 16] = "failed rejected\0"
+    let reason: u64 = peer.peer_fail_reason(pr)
+    var msg: u64 = (&rejected[0]) as u64
+    if reason == peer.FAIL_PROTOCOL { msg = (&proto[0]) as u64 }
+    if reason == peer.FAIL_TLS { msg = (&tls[0]) as u64 }
+    if reason == peer.FAIL_PASSWORD { msg = (&pw[0]) as u64 }
+    if reason == peer.FAIL_SERVER_PROOF { msg = (&proof[0]) as u64 }
+    if reason == peer.FAIL_UNTRUSTED { msg = (&untrusted[0]) as u64 }
+    write_line(msg, pr)
+}

@@ -29,7 +29,7 @@ QPID=$!
 
 i=0
 while [ $i -lt 1200 ]; do
-    grep -qa 'taskbar: STEHT' "$AUS/serial.txt" 2>/dev/null && break
+    grep -qa 'taskbar: STUCK' "$AUS/serial.txt" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.05; i=$((i+1))
 done

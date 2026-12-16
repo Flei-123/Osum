@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+profile kernel
+
+import arch.cpu
+import mm.mmframe
+import libc.regio
+
+export { MAX_CTL, WIN_OFF, WIN_BYTES, at, cur, select, restore, open, is_open, count }
+
+const MAX_CTL: u64 = 4
+const WIN_OFF: u64 = 0x4D000
+const WIN_BYTES: u64 = 0x3000
+const WIN_FRAMES: u64 = 3
+const MAX_CPU: u64 = 64
+
+static mut win_delta: [u64; 64] = [0 as u64; 64]
+static mut win_cur: [u64; 64] = [0 as u64; 64]
+static mut win_base: [u64; 4] = [0 as u64; 4]
+static mut win_used: [u64; 4] = [0 as u64; 4]
+
+fn cpu_slot(state: u64) -> u64 {
+    let me: u64 = cpu.here(state)
+    if me >= MAX_CPU {
+        return 0
+    }
+    return me
+}
+
+fn at(state: u64, off: u64) -> u64 {
+    return state + off +% win_delta[cpu_slot(state) as usize]
+}
+
+fn cur(state: u64) -> u64 {
+    return win_cur[cpu_slot(state) as usize]
+}
+
+fn select(state: u64, k: u64) -> u64 {
+    let me: u64 = cpu_slot(state)
+    let prev: u64 = win_cur[me as usize]
+    if k == 0 || k >= MAX_CTL {
+        win_cur[me as usize] = 0
+        win_delta[me as usize] = 0
+        return prev
+    }
+    win_cur[me as usize] = k
+    win_delta[me as usize] = win_base[k as usize] -% (state + WIN_OFF)
+    return prev
+}
+
+fn restore(state: u64, prev: u64) {
+    let _p: u64 = select(state, prev)
+}
+
+fn open(state: u64, k: u64) -> bool {
+    if k == 0 {
+        return true
+    }
+    if k >= MAX_CTL {
+        return false
+    }
+    if win_used[k as usize] != 0 {
+        return true
+    }
+    let base: u64 = mmframe.frame_run(state, WIN_FRAMES)
+    if base == 0 {
+        return false
+    }
+    regio.zero64(base, WIN_BYTES)
+    win_base[k as usize] = base
+    win_used[k as usize] = 1
+    return true
+}
+
+fn is_open(k: u64) -> bool {
+    if k == 0 {
+        return true
+    }
+    if k >= MAX_CTL {
+        return false
+    }
+    return win_used[k as usize] != 0
+}
+
+fn count() -> u64 {
+    var n: u64 = 1
+    var k: u64 = 1
+    while k < MAX_CTL {
+        n = n + win_used[k as usize]
+        k = k + 1
+    }
+    return n
+}

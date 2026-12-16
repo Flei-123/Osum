@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import fs.dcache
+import fs.deferfree
+import fs.dirindex
+import fs.freecount
+import fs.iattr
+import klog
+import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.kssec
+import fs.nidx
+import fs.ofsext
+import fs.ofsj
+import fs.pcache
+import libc.regio
+import serial
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscwritescan
+import fs.fs.fscentry
+import fs.fs.fscgeom
+import fs.fs.fscops
+import fs.fs.fscread
+
+const ENTRY_MAX: u64 = 264
+
+fn mount(state: u64) -> bool {
+    var log_superblock_unreadable: [u8; 36] = "superblock unreadable, not mounting\0"
+    var l_magie: [u8; 37] = "wrong signature in the superblock, \0\0"
+    var l_ok: [u8; 25] = "mounted, version/blocks \0"
+    ofsj.disable(state)
+    let flags: u64 = fscgeom.enter(state)
+    dirindex.reset()
+    iattr.flush()
+    deferfree.reset(state)
+    freecount.invalidate()
+    kstate.set(state, ksfs.FS_READY, 0)
+    fscgeom.geom_j(state, 0, 0)
+    if !blk.read(state, 0, fscgeom.buf_sb(state)) {
+        klog.say(state, klog.L_INFO, fscops.lq(), (&log_superblock_unreadable[0]) as u64)
+        fscgeom.leave(state, flags)
+        return false
+    }
+    if regio.read64(fscgeom.buf_sb(state) + fscbase.SB_MAGIC) != fscbase.MAGIC {
+        klog.sayh(state, klog.L_INFO, fscops.lq(), (&l_magie[0]) as u64,
+            regio.read64(fscgeom.buf_sb(state) + fscbase.SB_MAGIC))
+        fscgeom.leave(state, flags)
+        return false
+    }
+    // ------------------------------------------------ RUNDE FSROBUST
+    let js0: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_JSTART)
+    let jb0: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_JBLOCKS)
+    if js0 != 0 && jb0 >= ofsj.BLOCKS_NEEDED
+        && js0 + jb0 <= blk.blocks(state) {
+        let move_to: u64 = ofsj.replay(state, js0, jb0)
+        if move_to != 0 {
+            var s_n: [u8; 20] = "ofsj: nachgetragen=\0"
+            serial.puts((&s_n[0]) as u64)
+            serial.dec(move_to)
+            serial.nl()
+        }
+        if move_to != 0 {
+            if !blk.read(state, 0, fscgeom.buf_sb(state)) {
+                fscgeom.leave(state, flags)
+                return false
+            }
+            if regio.read64(fscgeom.buf_sb(state) + fscbase.SB_MAGIC) != fscbase.MAGIC {
+                fscgeom.leave(state, flags)
+                return false
+            }
+        }
+    }
+    if regio.read64(fscgeom.buf_sb(state) + fscbase.SB_BSIZE) != fscbase.BS {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    var ver: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_VERSION)
+    if ver == 0 {
+        ver = fscbase.OFS_V1
+    }
+    if ver > fscbase.OFS_V3 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    kstate.set(state, ksmem.K13_OFF + kssec.U_FSVER, ver)
+    // ------------------------------------------------------ RUNDE OFS3
+    var bmb: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_BMBLOCKS)
+    var isz: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_ISIZE)
+    var dent: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_DIRENT)
+    var nlen: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_NAMELEN)
+    if bmb == 0 {
+        bmb = 1
+    }
+    if isz == 0 {
+        isz = fscbase.INODE_SIZE
+    }
+    if dent == 0 {
+        dent = fscbase.DIRENT
+    }
+    if nlen == 0 {
+        nlen = fscbase.NAME_LEN
+    }
+    if isz < fscbase.INODE_SIZE || isz > fscbase.BS || (fscbase.BS % isz) != 0 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    if dent > ENTRY_MAX && dent <= fscbase.BS {
+        var l_dent: [u8; 54] = "mount refused: directory entry size exceeds ENTRY_MAX\0"
+        klog.sayh(state, klog.L_INFO, fscops.lq(), (&l_dent[0]) as u64, dent)
+        fscgeom.leave(state, flags)
+        return false
+    }
+    if dent < fscbase.DIRENT || dent > ENTRY_MAX || nlen < fscbase.NAME_LEN || nlen + 8 > dent {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    let bms2: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_BITMAP)
+    if bms2 == 0 || bmb == 0 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    if bmb * fscbase.BITS_PER_BLOCK < blk.blocks(state)
+        && bmb * fscbase.BITS_PER_BLOCK < regio.read64(fscgeom.buf_sb(state) + fscbase.SB_BLOCKS) {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    let ipb2: u64 = fscbase.BS / isz
+    fscgeom.geom3(state, bms2, bmb, regio.read64(fscgeom.buf_sb(state) + fscbase.SB_ITABLE), isz,
+        dent, nlen)
+    var ni: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_INODES)
+    var ds: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_DATA)
+    if ni == 0 {
+        ni = fscbase.INODE_COUNT
+    }
+    if ds == 0 {
+        ds = fscbase.DATA_START
+    }
+    let itab: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_ITABLE)
+    let noetig: u64 = (ni + ipb2 - 1) / ipb2
+    if itab < bms2 + bmb || ds < itab + noetig
+        || ds >= blk.blocks(state) {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    fscgeom.geom(state, ni, ds)
+    var tot: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_BLOCKS)
+    if tot == 0 || tot > blk.blocks(state) {
+        tot = blk.blocks(state)
+    }
+    if regio.read64(fscgeom.buf_sb(state) + ofsext.SB_XVER) != 0 {
+        let xblocks: u64 = regio.read64(fscgeom.buf_sb(state) + ofsext.SB_XBLOCKS)
+        let xbm: u64 = regio.read64(fscgeom.buf_sb(state) + ofsext.SB_XBMSTART)
+        let xit: u64 = regio.read64(fscgeom.buf_sb(state) + ofsext.SB_XITSTART)
+        let xin: u64 = regio.read64(fscgeom.buf_sb(state) + ofsext.SB_XINODES)
+        if !ofsext.valid(bmb * fscbase.BITS_PER_BLOCK, regio.read64(fscgeom.buf_sb(state) + fscbase.SB_BLOCKS),
+            blk.blocks(state), ipb2, xblocks, xbm, xit, xin) {
+            fscgeom.geom3(state, fscbase.BITMAP_BLOCK, 1, fscbase.INODE_START, fscbase.INODE_SIZE, fscbase.DIRENT, fscbase.NAME_LEN)
+            fscgeom.leave(state, flags)
+            return false
+        }
+        fscgeom.geom_ext(state, xbm, xit, xin)
+        tot = xblocks
+    }
+    fscgeom.geom_total(state, tot)
+    let r: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_ROOT)
+    if fscattr.inode_get(state, r, fscbase.I_TYPE) != fscbase.T_DIR {
+        fscgeom.geom(state, fscbase.INODE_COUNT, fscbase.DATA_START)
+        fscgeom.geom_total(state, 0)
+        fscgeom.geom3(state, fscbase.BITMAP_BLOCK, 1, fscbase.INODE_START, fscbase.INODE_SIZE,
+            fscbase.DIRENT, fscbase.NAME_LEN)
+        fscgeom.leave(state, flags)
+        return false
+    }
+    kstate.set(state, ksfs.FS_ROOT, r)
+    klog.say2(state, klog.L_INFO, fscops.lq(), (&l_ok[0]) as u64,
+        fscgeom.version(state), fscgeom.total_blocks(state))
+    kstate.set(state, ksfs.FS_READY, 1)
+    dcache.bump(state)
+    pcache.drop_all(state)
+    fscgeom.leave(state, flags)
+    let js: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_JSTART)
+    let jb: u64 = regio.read64(fscgeom.buf_sb(state) + fscbase.SB_JBLOCKS)
+    if js != 0 && jb >= ofsj.BLOCKS_NEEDED && js >= itab + noetig
+        && js + jb <= ds && js + jb <= blk.blocks(state) {
+        fscgeom.geom_j(state, js, jb)
+        ofsj.setup(state, js, jb)
+    }
+    return true
+}
+
+// ------------------------------------------- ROUND K15: DER TABELLENLAUF
+const SCAN_SHIFT: u64 = 20
+
+const SCAN_MASK: u64 = 1048575
+
+fn scan(state: u64, cur: u64, out: u64, max: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    let c: u64 = regio.read64(cur)
+    var ino: u64 = c >> SCAN_SHIFT
+    var idx: u64 = c & SCAN_MASK
+    if ino < 1 {
+        ino = 1
+    }
+    let last_inode: u64 = fscgeom.inode_count(state)
+    var n: u64 = 0
+    var full: bool = false
+    while ino <= last_inode && !full {
+        if fscattr.inode_get(state, ino, fscbase.I_TYPE) == fscbase.T_DIR {
+            let cnt: u64 = fscentry.dir_entries(state, ino)
+            let epb: u64 = fscbase.BS / fscgeom.dirent_size(state)
+            while idx < cnt && !full {
+                var got: u64 = 0
+                var bis: u64 = 0
+                var chunk: u64 = 0
+                if epb >= 1 && (fscbase.BS % fscgeom.dirent_size(state)) == 0 {
+                    chunk = idx / epb
+                    got = fscread.read_at(state, ino, chunk * fscbase.BS, fscgeom.buf_zz(state), fscbase.BS)
+                    bis = (chunk + 1) * epb
+                    if bis > cnt {
+                        bis = cnt
+                    }
+                    if bis > chunk * epb + got / fscgeom.dirent_size(state) {
+                        bis = chunk * epb + got / fscgeom.dirent_size(state)
+                    }
+                } else {
+                    got = fscwritescan.entry_read(state, ino, idx, fscgeom.buf_zz(state))
+                    if got == 0 {
+                        got = 1
+                    }
+                    chunk = idx
+                    bis = idx + 1
+                }
+                if got == 0 {
+                    idx = cnt
+                } else {
+                    while idx < bis && !full {
+                        var p: u64 = fscgeom.buf_zz(state)
+                        if (fscbase.BS % fscgeom.dirent_size(state)) == 0 {
+                            p = fscgeom.buf_zz(state) + (idx % epb) * fscgeom.dirent_size(state)
+                        }
+                        let child: u64 = regio.read64(p)
+                        if child != 0 && !fscentry.punktname(p + 8) {
+                            if n >= max {
+                                full = true
+                            } else {
+                                let rec: u64 = out + n * nidx.REC
+                                regio.write64(rec + nidx.R_INO, child)
+                                regio.write64(rec + nidx.R_PARENT, ino)
+                                if ofsj.read(state,
+                                    fscgeom.inode_block_of(state, child),
+                                    fscgeom.buf_in(state)) {
+                                    let at2: u64 = fscgeom.buf_in(state)
+                                        + fscgeom.inode_off(state, child)
+                                    regio.write64(rec + nidx.R_SIZE,
+                                        regio.read64(at2 + fscbase.I_SIZE))
+                                    regio.write64(rec + nidx.R_KIND,
+                                        regio.read64(at2 + fscbase.I_TYPE))
+                                } else {
+                                    regio.write64(rec + nidx.R_SIZE, 0)
+                                    regio.write64(rec + nidx.R_KIND, 0)
+                                }
+                                regio.write64(rec + nidx.R_OP, idx)
+                                fscgeom.copy(p + 8, rec + nidx.R_NAME, nidx.NAMEJ)
+                                n = n + 1
+                            }
+                        }
+                        if !full {
+                            idx = idx + 1
+                        }
+                    }
+                }
+            }
+        }
+        if !full {
+            ino = ino + 1
+            idx = 0
+        }
+    }
+    regio.write64(cur, (ino << SCAN_SHIFT) | idx)
+    fscgeom.leave(state, flags)
+    return n
+}

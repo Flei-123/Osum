@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Multi-finger and refusal diagnostics of the finger path. A frame with two or more contacts is logged with the
+// contact geometry, a record the input stack refuses is logged with its reason code. Without these lines "two-finger
+// gestures do nothing" cannot be told apart from "the detector never finds a second finger" or "the kernel drops it".
+profile kernel
+
+import thcmod.say
+import ipts.iptsdetect
+
+export { note_frame, note_refusal, say_summary }
+
+const MULTI_LOG_LIMIT: u64 = 8
+const REFUSAL_LOG_LIMIT: u64 = 6
+// Contact geometry is kept in 1/256 cell units (iptsdetect); the log shows whole cells.
+const CELL_SHIFT: u64 = 8
+// A klog line holds about 100 characters: the first two contacts of a frame fit, more are only counted.
+const CONTACTS_PER_LINE: u64 = 2
+const ASCII_ZERO: u64 = 48
+
+static mut frames: u64 = 0
+static mut max_contacts: u64 = 0
+static mut multi_frames: u64 = 0
+static mut refusals: u64 = 0
+static mut last_refusal_rc: u64 = 0
+
+fn log_contact(k: u64) {
+    var s_c: [u8; 5] = " c0=\0"
+    var s_comma: [u8; 2] = ",\0"
+    s_c[2] = (ASCII_ZERO + k) as u8
+    say.text((&s_c[0]) as u64)
+    say.dec(iptsdetect.cand_x(k) >> CELL_SHIFT)
+    say.text((&s_comma[0]) as u64)
+    say.dec(iptsdetect.cand_y(k) >> CELL_SHIFT)
+    say.text((&s_comma[0]) as u64)
+    say.dec(iptsdetect.cand_peak(k))
+    say.text((&s_comma[0]) as u64)
+    say.dec(iptsdetect.cand_area(k))
+}
+
+// Called once per decoded heatmap with the number of contacts the detector found.
+fn note_frame(contacts: u64) {
+    var s_m: [u8; 19] = "intelthc: multi n=\0"
+    frames = frames + 1
+    if contacts > max_contacts {
+        max_contacts = contacts
+    }
+    if contacts < 2 {
+        return
+    }
+    multi_frames = multi_frames + 1
+    if multi_frames > MULTI_LOG_LIMIT {
+        return
+    }
+    say.kv((&s_m[0]) as u64, contacts)
+    var k: u64 = 0
+    while k < contacts && k < CONTACTS_PER_LINE {
+        log_contact(k)
+        k = k + 1
+    }
+    say.end()
+}
+
+// Called when k_input_touch refused a finger record.
+fn note_refusal(rc: u64, slot: u64, x: u64, y: u64, flags: u64) {
+    var s_r: [u8; 22] = "intelthc: refused rc=\0"
+    var s_s: [u8; 7] = " slot=\0"
+    var s_x: [u8; 4] = " x=\0"
+    var s_y: [u8; 4] = " y=\0"
+    var s_f: [u8; 10] = " flags=0x\0"
+    refusals = refusals + 1
+    last_refusal_rc = rc
+    if refusals > REFUSAL_LOG_LIMIT {
+        return
+    }
+    say.kv((&s_r[0]) as u64, rc)
+    say.kv((&s_s[0]) as u64, slot)
+    say.kv((&s_x[0]) as u64, x)
+    say.kv((&s_y[0]) as u64, y)
+    say.text((&s_f[0]) as u64)
+    say.hex(flags)
+    say.end()
+}
+
+// One line of the periodic stats block.
+fn say_summary() {
+    var s_t: [u8; 24] = "intelthc: touch frames=\0"
+    var s_c: [u8; 7] = " maxc=\0"
+    var s_m: [u8; 8] = " multi=\0"
+    var s_r: [u8; 10] = " refused=\0"
+    var s_k: [u8; 5] = " rc=\0"
+    say.kv((&s_t[0]) as u64, frames)
+    say.kv((&s_c[0]) as u64, max_contacts)
+    say.kv((&s_m[0]) as u64, multi_frames)
+    say.kv((&s_r[0]) as u64, refusals)
+    say.kv((&s_k[0]) as u64, last_refusal_rc)
+    say.end()
+}

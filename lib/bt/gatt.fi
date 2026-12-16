@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.att
+import bt.gattmem
+import bt.gattsel
+import bt.gattreq
+
+export {
+    init, next_request, on_pdu, resume, find_char, report_char_for_handle, done, failed
+}
+
+const MTU_WANT: u64 = 185
+const FIRST_HANDLE: u64 = 1
+const SVC_ENTRY_16: u64 = 6
+const CHAR_ENTRY_16: u64 = 7
+
+fn next_request(g: u64, dst: u64) -> u64 {
+    return gattreq.next_request(g, dst)
+}
+
+fn find_char(g: u64, uuid: u64) -> u64 {
+    return gattsel.find_char(g, uuid)
+}
+
+fn report_char_for_handle(g: u64, handle: u64) -> u64 {
+    return gattsel.report_char_for_handle(g, handle)
+}
+
+fn init(g: u64) {
+    gattmem.reset(g)
+    gattmem.set_state(g, gattmem.S_MTU)
+}
+
+fn done(g: u64) -> bool {
+    return gattmem.state(g) == gattmem.S_DONE
+}
+
+fn failed(g: u64) -> bool {
+    return gattmem.state(g) == gattmem.S_FAIL
+}
+
+fn enter_chars(g: u64) {
+    gattmem.set_state(g, gattmem.S_CHAR)
+    gattmem.set_cursor(g, gattmem.svc_start(g))
+}
+
+fn enter_stage(g: u64, kind: u64) {
+    let i: u64 = gattsel.pick(g, 0, kind)
+    gattmem.set_state(g, kind)
+    gattmem.set_idx(g, i)
+    if i < gattmem.nchars(g) {
+        if kind == gattmem.S_DESC {
+            gattmem.set_cursor(g, gattmem.ch_value(g, i) + 1)
+        }
+        return
+    }
+    next_stage(g, kind)
+}
+
+fn next_stage(g: u64, kind: u64) {
+    if kind == gattmem.S_DESC {
+        enter_map(g)
+        return
+    }
+    if kind == gattmem.S_REFS {
+        enter_stage(g, gattmem.S_ENABLE)
+        return
+    }
+    finish(g)
+}
+
+fn enter_map(g: u64) {
+    let m: u64 = gattsel.find_char(g, gattmem.UUID_REPORT_MAP)
+    if m == gattsel.NO_CHAR {
+        gattmem.fail(g, gattmem.E_NO_MAP)
+        return
+    }
+    gattmem.set_state(g, gattmem.S_MAP)
+    gattmem.set_idx(g, m)
+    gattmem.set_cursor(g, 0)
+    gattmem.set_map_len(g, 0)
+}
+
+fn finish(g: u64) {
+    if gattmem.enabled(g) == 0 {
+        gattmem.fail(g, gattmem.E_NO_INPUT)
+        return
+    }
+    gattmem.set_state(g, gattmem.S_DONE)
+}
+
+fn resume(g: u64) {
+    gattmem.set_secure(g, 0)
+}
+
+fn needs_security(code: u64) -> bool {
+    return code == att.ERR_INSUFF_AUTH || code == att.ERR_INSUFF_ENCRYPT || code == 0x08 || code == 0x0C
+}
+
+fn on_error(g: u64, pdu: u64) {
+    let code: u64 = att.err_code(pdu)
+    if needs_security(code) {
+        gattmem.set_secure(g, 1)
+        return
+    }
+    let s: u64 = gattmem.state(g)
+    if s == gattmem.S_MTU {
+        gattmem.set_state(g, gattmem.S_SERVICE)
+        gattmem.set_cursor(g, FIRST_HANDLE)
+        return
+    }
+    if code == att.ERR_NOT_FOUND || code == att.ERR_NOT_LONG {
+        not_found(g, s)
+        return
+    }
+    gattmem.fail(g, gattmem.E_PROTOCOL)
+}
+
+fn not_found(g: u64, s: u64) {
+    if s == gattmem.S_SERVICE {
+        gattmem.fail(g, gattmem.E_NO_SERVICE)
+        return
+    }
+    if s == gattmem.S_CHAR {
+        gattsel.seal_ends(g)
+        enter_stage(g, gattmem.S_DESC)
+        return
+    }
+    if s == gattmem.S_DESC {
+        advance(g, s)
+        return
+    }
+    if s == gattmem.S_MAP {
+        map_complete(g)
+        return
+    }
+    gattmem.fail(g, gattmem.E_PROTOCOL)
+}
+
+fn advance(g: u64, s: u64) {
+    let i: u64 = gattsel.pick(g, gattmem.idx(g) + 1, s)
+    gattmem.set_idx(g, i)
+    if i >= gattmem.nchars(g) {
+        next_stage(g, s)
+        return
+    }
+    if s == gattmem.S_DESC {
+        gattmem.set_cursor(g, gattmem.ch_value(g, i) + 1)
+    }
+}
+
+fn map_complete(g: u64) {
+    if gattmem.map_len(g) == 0 {
+        gattmem.fail(g, gattmem.E_NO_MAP)
+        return
+    }
+    enter_stage(g, gattmem.S_REFS)
+}
+
+fn on_pdu(g: u64, pdu: u64, n: u64) -> bool {
+    if n == 0 || gattmem.secure_needed(g) {
+        return false
+    }
+    let s: u64 = gattmem.state(g)
+    if s == gattmem.S_DONE || s == gattmem.S_FAIL {
+        return false
+    }
+    if att.is_error(pdu, n) {
+        if att.err_op(pdu) != gattmem.pending(g) {
+            return false
+        }
+        on_error(g, pdu)
+        return true
+    }
+    if att.opcode(pdu) != gattreq.expected_reply(gattmem.pending(g)) {
+        return false
+    }
+    handle_reply(g, s, pdu, n)
+    return true
+}
+
+fn handle_reply(g: u64, s: u64, pdu: u64, n: u64) {
+    if s == gattmem.S_MTU {
+        on_mtu(g, pdu, n)
+    }
+    if s == gattmem.S_SERVICE {
+        on_services(g, pdu, n)
+    }
+    if s == gattmem.S_CHAR {
+        on_chars(g, pdu, n)
+    }
+    if s == gattmem.S_DESC {
+        on_info(g, pdu, n)
+    }
+    if s == gattmem.S_MAP {
+        on_map(g, pdu, n)
+    }
+    if s == gattmem.S_REFS {
+        on_ref(g, pdu, n)
+    }
+    if s == gattmem.S_ENABLE {
+        gattmem.set_enabled(g, gattmem.enabled(g) + 1)
+        advance(g, s)
+    }
+}
+
+fn on_mtu(g: u64, pdu: u64, n: u64) {
+    var m: u64 = att.mtu_value(pdu, n)
+    if m < att.MTU_DEFAULT {
+        m = att.MTU_DEFAULT
+    }
+    if m > MTU_WANT {
+        m = MTU_WANT
+    }
+    gattmem.gset(g, 2, m)
+    gattmem.set_state(g, gattmem.S_SERVICE)
+    gattmem.set_cursor(g, FIRST_HANDLE)
+}
+
+fn on_services(g: u64, pdu: u64, n: u64) {
+    let cnt: u64 = att.list_count(pdu, n)
+    if cnt == 0 {
+        gattmem.fail(g, gattmem.E_PROTOCOL)
+        return
+    }
+    var i: u64 = 0
+    while i < cnt {
+        let ok16: bool = att.list_len(pdu) == SVC_ENTRY_16
+        if ok16 && octets.ld16(att.list_value(pdu, i), 0) == gattmem.UUID_HID_SERVICE {
+            gattmem.set_service(g, att.list_handle(pdu, i), att.list_end(pdu, i))
+            enter_chars(g)
+            return
+        }
+        i = i + 1
+    }
+    let last: u64 = att.list_end(pdu, cnt - 1)
+    if last >= att.HANDLE_MAX {
+        gattmem.fail(g, gattmem.E_NO_SERVICE)
+        return
+    }
+    gattmem.set_cursor(g, last + 1)
+}
+
+fn on_chars(g: u64, pdu: u64, n: u64) {
+    let cnt: u64 = att.list_count(pdu, n)
+    if cnt == 0 {
+        gattmem.fail(g, gattmem.E_PROTOCOL)
+        return
+    }
+    var i: u64 = 0
+    while i < cnt {
+        if att.list_len(pdu) == CHAR_ENTRY_16 {
+            let v: u64 = att.list_value(pdu, i)
+            if !gattmem.add_char(g, att.list_handle(pdu, i), octets.ld8(v, 0), octets.ld16(v, 1), octets.ld16(v, 3)) {
+                gattmem.fail(g, gattmem.E_TOO_MANY)
+                return
+            }
+        }
+        i = i + 1
+    }
+    let last: u64 = att.list_handle(pdu, cnt - 1)
+    if last >= gattmem.svc_end(g) {
+        gattsel.seal_ends(g)
+        enter_stage(g, gattmem.S_DESC)
+        return
+    }
+    gattmem.set_cursor(g, last + 1)
+}
+
+fn on_info(g: u64, pdu: u64, n: u64) {
+    let cnt: u64 = att.info_count(pdu, n)
+    if cnt == 0 {
+        gattmem.fail(g, gattmem.E_PROTOCOL)
+        return
+    }
+    let i: u64 = gattmem.idx(g)
+    var k: u64 = 0
+    while k < cnt {
+        let u: u64 = att.info_uuid(pdu, k)
+        if u == gattmem.UUID_CCCD {
+            gattmem.ch_set_cccd(g, i, att.info_handle(pdu, k))
+        }
+        if u == gattmem.UUID_REPORT_REF {
+            gattmem.ch_set_ref(g, i, att.info_handle(pdu, k))
+        }
+        k = k + 1
+    }
+    let last: u64 = att.info_handle(pdu, cnt - 1)
+    if last >= gattmem.ch_end(g, i) {
+        advance(g, gattmem.S_DESC)
+        return
+    }
+    gattmem.set_cursor(g, last + 1)
+}
+
+fn on_map(g: u64, pdu: u64, n: u64) {
+    let got: u64 = n - 1
+    let have: u64 = gattmem.map_len(g)
+    if have + got > gattmem.MAP_MAX {
+        gattmem.fail(g, gattmem.E_MAP_BIG)
+        return
+    }
+    octets.copy(gattmem.map_ptr(g) + have, pdu + 1, got)
+    gattmem.set_map_len(g, have + got)
+    gattmem.set_cursor(g, have + got)
+    if got < gattmem.mtu(g) - 1 {
+        map_complete(g)
+    }
+}
+
+fn on_ref(g: u64, pdu: u64, n: u64) {
+    let i: u64 = gattmem.idx(g)
+    if n >= 3 {
+        gattmem.ch_set_report(g, i, octets.ld8(pdu, 1), octets.ld8(pdu, 2))
+    }
+    advance(g, gattmem.S_REFS)
+}

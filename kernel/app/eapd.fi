@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/app/eapd.fi -- 802.1X supplicant daemon (WPA2/WPA3-Enterprise). The kernel Wi-Fi join parks
+// every EAP request in a mailbox (kernel/net/wlan_eaprelay.fi); eapd fetches it (SYS_OSUM_EAPGET),
+// runs it through lib/eap/peer.fi (PEAPv0/MSCHAPv2, TTLS/PAP) with the credentials of /etc/wlan.eap
+// and answers (SYS_OSUM_EAPPUT). The outcome goes to /run/eapd.status (eapd/eapstatus.fi). Without a
+// `ca` line the first successful login pins the server certificate (trust on first use, like Windows).
+import std.rt
+import std.io
+import tls.x509
+import eap.packet
+import eap.peer
+import eapd.eapconf
+import eapd.eapstatus
+
+// Credentials of the active enterprise profile (root only, eapd/eapconf.fi).
+static mut CREDS_PATH: [u8; 14] = "/etc/wlan.eap\0"
+const SYS_OSUM_EAPGET: i64 = 1323
+const SYS_OSUM_EAPPUT: i64 = 1324
+const ANSWER_SILENT: i64 = 0
+const ANSWER_SUCCESS: i64 = -1
+const ANSWER_FAILURE: i64 = -2
+const PACKET_MAX: usize = 1500
+const PMK_LEN: usize = 32
+const SEQ_SHIFT: u64 = 16
+const LEN_MASK: u64 = 65535
+// The join sleeps on the mailbox one tick at a time; 20 ms keeps a PEAP exchange (about ten
+// round trips) well inside the kernel's 10 s relay limit without spinning.
+const POLL_NS: i64 = 20000000
+const EAPD_SYSCALL_NANOSLEEP: i64 = 35
+const EAPD_SYSCALL_CLOCK: i64 = 228
+const EAP_CODE_REQUEST: u8 = 1
+const EAP_HEADER_TYPE_AT: usize = 4
+
+struct Daemon {
+    peer: peer.Peer,
+    store: x509.Store,
+    creds: eapconf.Creds,
+    active: bool,
+    pin_on_success: bool, // neither CA nor pin configured: remember this server (TOFU)
+}
+
+fn now_unix() -> u64 {
+    var ts: [i64; 2] = [0; 2]
+    syscall(EAPD_SYSCALL_CLOCK, 0, (&ts[0]) as i64, 0, 0, 0, 0)
+    return ts[0] as u64
+}
+
+fn pause() {
+    var ts: [i64; 2] = [0, POLL_NS]
+    syscall(EAPD_SYSCALL_NANOSLEEP, (&ts[0]) as i64, 0, 0, 0, 0, 0)
+}
+
+// Every conversation opens with Request/Identity: that is where a fresh peer (new TLS state,
+// credentials re-read so a just-saved password counts) is set up.
+fn is_identity_request(pkt: u64, n: usize) -> bool {
+    return n > EAP_HEADER_TYPE_AT && rt.ld8(pkt, 0) == EAP_CODE_REQUEST
+        && rt.ld8(pkt, EAP_HEADER_TYPE_AT) as u64 == packet.TYPE_IDENTITY
+}
+
+fn server_setup(d: *mut Daemon) -> bool {
+    let c: *mut eapconf.Creds = &(*d).creds
+    let verify: bool = (*c).ca_len > 0 && !(*c).trust_none
+    if verify {
+        var pem: rt.Buf = rt.buf_new()
+        let read: bool = rt.read_file((&(*c).ca[0]) as u64, &pem)
+        var loaded: usize = 0
+        if read { loaded = x509.store_load_pem(&(*d).store, pem.ptr, pem.len) }
+        rt.buf_free(&pem)
+        if loaded == 0 { return false }
+    }
+    return peer.peer_set_server(&(*d).peer, &(*d).store, (&(*c).domain[0]) as u64, (*c).domain_len,
+        verify, now_unix())
+}
+
+fn restart(d: *mut Daemon) -> bool {
+    if (*d).active {
+        peer.peer_free(&(*d).peer)
+        x509.store_free(&(*d).store)
+    }
+    (*d).active = false
+    if !eapconf.creds_load(&(*d).creds, (&CREDS_PATH[0]) as u64) { return false }
+    let c: *mut eapconf.Creds = &(*d).creds
+    (*d).peer = peer.peer_new((*c).method)
+    (*d).store = x509.store_new()
+    (*d).active = true
+    let ok: bool = peer.peer_set_creds(&(*d).peer, (&(*c).identity[0]) as u64, (*c).identity_len,
+        (&(*c).password[0]) as u64, (*c).password_len, (&(*c).anonymous[0]) as u64, (*c).anonymous_len)
+    if (*c).have_pin { peer.peer_set_pin(&(*d).peer, (&(*c).pin[0]) as u64) }
+    (*d).pin_on_success = !(*c).have_pin && (*c).ca_len == 0 && !(*c).trust_none
+    let srv: bool = ok && server_setup(d)
+    eapconf.creds_wipe(c)
+    return srv
+}
+
+fn put(seq: u64, buf: u64, code: i64) {
+    syscall(SYS_OSUM_EAPPUT, seq as i64, buf as i64, code, 0, 0, 0)
+}
+
+fn on_result(d: *mut Daemon, seq: u64, rx: u64, out: *mut rt.Buf) {
+    var empty: [u8; 1] = [0]
+    if rx == peer.RX_SEND && (*out).len <= PACKET_MAX {
+        put(seq, (*out).ptr, (*out).len as i64)
+        return
+    }
+    if rx == peer.RX_SUCCESS {
+        var pmk: [u8; 32] = [0; 32]
+        let have: bool = peer.peer_pmk(&(*d).peer, (&pmk[0]) as u64)
+        if have { put(seq, (&pmk[0]) as u64, ANSWER_SUCCESS) }
+        pmk = [0; 32]
+        if have { remember_server(d) }
+        if have { eapstatus.status_ok(&(*d).peer) }
+        if !have { put(seq, (&empty[0]) as u64, ANSWER_FAILURE) }
+        return
+    }
+    if rx == peer.RX_FAILURE || rx == peer.RX_SEND {
+        eapstatus.status_failure(&(*d).peer)
+        put(seq, (&empty[0]) as u64, ANSWER_FAILURE)
+        return
+    }
+    put(seq, (&empty[0]) as u64, ANSWER_SILENT)
+}
+
+fn remember_server(d: *mut Daemon) {
+    var pin: [u8; 32] = [0; 32]
+    if !(*d).pin_on_success || !peer.peer_server_pin(&(*d).peer, (&pin[0]) as u64) { return }
+    (*d).pin_on_success = !eapconf.creds_add_pin((&CREDS_PATH[0]) as u64, (&pin[0]) as u64)
+    if (*d).pin_on_success { io.eprint_line("eapd: could not pin the server certificate in /etc/wlan.eap") }
+}
+
+fn serve_one(d: *mut Daemon, pkt: u64, seq: u64, n: usize) {
+    var empty: [u8; 1] = [0]
+    if is_identity_request(pkt, n) && !restart(d) {
+        eapstatus.status_no_credentials()
+        put(seq, (&empty[0]) as u64, ANSWER_FAILURE)
+        return
+    }
+    if !(*d).active {
+        put(seq, (&empty[0]) as u64, ANSWER_SILENT)
+        return
+    }
+    var out: rt.Buf = rt.buf_new()
+    let rx: u64 = peer.peer_receive(&(*d).peer, pkt, n, &out)
+    on_result(d, seq, rx, &out)
+    rt.buf_free(&out)
+}
+
+fn main(start: u64) -> i32 {
+    var d: Daemon = Daemon { peer: peer.peer_new(packet.TYPE_PEAP), store: x509.store_new(),
+        creds: eapconf.creds_new(), active: false, pin_on_success: false }
+    var pkt: [u8; 1500] = [0; 1500]
+    var running: bool = true
+    while running {
+        let r: i64 = syscall(SYS_OSUM_EAPGET, (&pkt[0]) as i64, PACKET_MAX as i64, 0, 0, 0, 0)
+        if r < 0 { running = false }
+        if r == 0 { pause() }
+        if r > 0 {
+            serve_one(&d, (&pkt[0]) as u64, (r as u64) >> SEQ_SHIFT, ((r as u64) & LEN_MASK) as usize)
+        }
+    }
+    if d.active {
+        peer.peer_free(&d.peer)
+        x509.store_free(&d.store)
+    }
+    return 1
+}

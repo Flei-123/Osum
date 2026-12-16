@@ -103,13 +103,14 @@ CV=$(curl -s --cacert "$TMPD/certs/ca.pem" --resolve "ota.test:$P0:127.0.0.1" -o
 [ "$CV" = 200 ] && ok "curl (not this repository's TLS) reads the catalog: 200" || bad "curl: '$CV'"
 
 # ---------------------------------------------------------- the guest
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\nmara:x:1001:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\nmara:x:1001:\n' > "$TMPD/group"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautoapps=nein\n' > "$TMPD/conf.admin"
 for i in $(seq 1 40); do printf 'STALE-TAIL-%s padding padding padding padding padding\n' "$i"; done > "$TMPD/stalecat.pad"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautointervall=10\n' > "$TMPD/conf.auto"
 printf 'installieren=benutzer\nentfernen=benutzer\nautoapps=nein\n' > "$TMPD/conf.benutzer"
 printf 'installieren=aus\nentfernen=aus\nautoapps=nein\n' > "$TMPD/conf.aus"
+printf 'autoapps=nein\n' > "$TMPD/conf.nokeys"
 printf 'installieren=admin\nentfernen=admin\nadmins=1001\nautoapps=nein\n' > "$TMPD/conf.admins"
 cat > "$TMPD/policy" <<'EOF'
 # the store test: the shipped defaults
@@ -128,7 +129,7 @@ image() { # <image> <script> <port>
         "/etc/passwd=$TMPD/passwd" "/etc/group=$TMPD/group"
         "/etc/actions.d/store.actions=etc/actions.d/store.actions"
         "/etc/orientbus/policy=$TMPD/policy"
-        "/etc/store.conf=${STORE_CONF:-$TMPD/conf.admin}" "/etc/store.admin=$TMPD/conf.admin" "/etc/store.benutzer=$TMPD/conf.benutzer" "/etc/stalecat.pad=$TMPD/stalecat.pad"
+        "/etc/store.conf=${STORE_CONF:-$TMPD/conf.admin}" "/etc/store.admin=$TMPD/conf.admin" "/etc/store.benutzer=$TMPD/conf.benutzer" "/etc/store.nokeys=$TMPD/conf.nokeys" "/etc/stalecat.pad=$TMPD/stalecat.pad"
         "/etc/store.aus=$TMPD/conf.aus" "/etc/store.admins=$TMPD/conf.admins"
         "/etc/ota.conf=$TMPD/ota.conf" "/etc/ssl/roots.pem=$TMPD/certs/ca.pem"
         "/system/schluessel.pub=$TMPD/pk/schluessel.pub"
@@ -150,12 +151,20 @@ run() { # <image> <name> [seconds]
 }
 
 [ -z "${STORE_WINDOW_ONLY:-}" ] || STORE_PART=window
+# STORE_VIEW=tiles|list sets store.view in /etc/settings.db; the window parts count tiles and walk the grid by keys, so
+# tiles is the default here. An empty STORE_VIEW keeps the shipped default (list), which tools/storelist checks.
+add_store_view_file() {
+    STORE_VIEW=${STORE_VIEW-tiles}
+    [ -n "$STORE_VIEW" ] || return 0
+    printf 'store.view=%s\n' "$STORE_VIEW" > "$TMPD/settings.db"
+    EXTRA+=("/etc/settings.db=$TMPD/settings.db")
+}
 want() { [ -z "${STORE_PART:-}" ] || [ "$STORE_PART" = "$1" ]; }
 # STORE_PART=bus|auto|window|xremote runs one part (STORE_FAST=1 skips the bus part)
 if want bus && [ -z "${STORE_FAST:-}" ]; then
 echo "== 3. the good way, over the bus, from the signed-in person =="
 cat > "$TMPD/sA.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 24000 &
 sleep -m 300
@@ -243,6 +252,20 @@ act confirm last
 sleep 40
 act call store.status
 opk list
+cp /etc/store.nokeys /etc/store.conf
+echo ==A-NOKEYS==
+stored can install 1001
+stored can remove 1001
+stored can install 65534
+echo ==A-QUEUE==
+act call store.remove name=gruss
+act confirm last
+act call store.remove name=hallo
+act confirm last
+act call store.status
+sleep 40
+act call store.status
+opk list
 echo ==FERTIG==
 EOS
 image "$TMPD/A.img" "$TMPD/sA.sh" $P0
@@ -293,12 +316,20 @@ has "$TMPD/p.txt" "not_allowed" "uid 1001's request, confirmed by the person, en
 hasnot "$TMPD/p.txt" "  gruss -> " "... and nothing was installed"
 part "$A" A-MARA2 FERTIG > "$TMPD/p.txt"
 has "$TMPD/p.txt" "msg=installiert" "with benutzer the same request goes through (installed)"
+part "$A" A-NOKEYS A-QUEUE | grep -ax 'yes\|no' | tr '\n' ' ' | grep -q "^yes yes no" && ok "no keys in store.conf: every signed-in account (uid 1001) may install and remove, nobody may not" || bad "no keys: $(part "$A" A-NOKEYS A-QUEUE | grep -ax 'yes\|no' | tr '\n' ' ')"
+part "$A" A-QUEUE FERTIG > "$TMPD/p.txt"
+has "$TMPD/p.txt" "queued=remove" "a second job asked for while one runs is queued, not refused"
+hasnot "$TMPD/p.txt" "err busy" "... and never answered with busy"
+has "$TMPD/p.txt" "queue=hallo" "the status names the waiting program (shown as Pending)"
+has "$TMPD/p.txt" "bytes=" "the status carries the real transfer bytes"
+hasnot "$TMPD/p.txt" "  hallo -> " "the queued job ran after the first one: hallo is gone"
+hasnot "$TMPD/p.txt" "  gruss -> " "... and gruss is gone"
 
 echo "== 4. the refusals -- and after each one NOTHING is installed =="
 for v in flip:1 hash:2 foreign:3; do
     name=${v%%:*}; off=${v##*:}
     cat > "$TMPD/s$name.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 15000 &
 sleep -m 300
 stored serve 15000 &
@@ -348,7 +379,7 @@ fi
 if want auto; then
 echo "== 4b. automatic updates: global switch, per-program switch, manual update, rights =="
 cat > "$TMPD/sC.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 26000 &
 sleep -m 300
@@ -417,7 +448,7 @@ has "$TMPD/p.txt" "|aktuell|0" "hallo is current, its switch stayed off"
 
 echo "== 4c. automatic updates: it really installs when on =="
 cat > "$TMPD/sD.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 27000 &
 sleep -m 300
@@ -453,7 +484,7 @@ python3 tools/storeapps/mkview.py write "$TMPD/srv/c2flip" "$TMPD/c2key/catalog.
 python3 tools/storeapps/mkview.py write "$TMPD/srv/c2foreign" "$TMPD/c2other/catalog.seed"
 serve c2good $((P0+4)) && serve c2flip $((P0+5)) && serve c2foreign $((P0+6)) && ok "three catalog 2 sources: good, flipped octet, foreign key" || bad "a catalog 2 source does not start"
 cat > "$TMPD/sD.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 27000 &
 sleep -m 300
 stored serve 27000 &
@@ -529,13 +560,13 @@ echo "== 5. the window (/bin/store) on a screen: grid, detail page, install, upd
 RES=${STORE_RES:-1024x768}; MODE=${STORE_MODE:-light}; SHOTS=${STORE_SHOTS:-}
 python3 tools/storeapps/mkview.py gen "$TMPD/c2wkey"
 cp -r "$TMPD/srv/good" "$TMPD/srv/c2win"
-python3 tools/storeapps/mkview.py window "$TMPD/srv/c2win" "$TMPD/c2wkey/catalog.seed"
+python3 tools/storeapps/mkview.py "${STORE_CATALOG:-window}" "$TMPD/srv/c2win" "$TMPD/c2wkey/catalog.seed"
 serve c2win $((P0+7)) && ok "the window source: package list plus signed catalog 2 (hallo, gruss, a Windows and a Linux entry)" || bad "the window source does not start"
 printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=%s\naccent=\nshape=classic\n' "$MODE" > "$TMPD/theme.conf"
 {
     cat <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 0 &
 sleep -m 300
@@ -553,11 +584,14 @@ EXTRA=("/etc/store.catalog.pub=$TMPD/c2wkey/catalog.pub" "/etc/uitrace=$TMPD/loc
 EXTRA+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/ "/usr/share/locale/de/messages=locale/de/messages" "/usr/share/locale/en/messages=locale/en/messages")
 [ -f assets/osum-icons.ttf ] && EXTRA+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && EXTRA+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
+add_store_view_file
 PROGS_SAVE=$PROGS; PROGS="$PROGS store"
 [ -z "${STORE_FIT:-}" ] || sed -i "s|^store --show-installed &\$|store --size ${STORE_FIT} --show-installed \&|" "$TMPD/sW.sh"
 image "$TMPD/W.img" "$TMPD/sW.sh" $((P0+7))
 PROGS=$PROGS_SAVE
 SCALE_WORD=${STORE_SCALE:+uiscale=$STORE_SCALE}
+# STORE_EDID_MM=WxH: panel size in mm, so the kernel picks a fractional scale from the EDID (293x165 at 1920x1080 = 150 %)
+[ -z "${STORE_EDID_MM:-}" ] || SCALE_WORD="$SCALE_WORD edid=$(python3 -I tools/fracscale/edid.py "${STORE_EDID_MM%x*}" "${STORE_EDID_MM#*x}")"
 SOCK="$TMPD/mon.sock"; rm -f "$SOCK"
 timeout 2200 $QEMU_X86 -cpu "$OSUM_CPU" -smp 1 -kernel "$TMPD/k0.img" -m 768 \
     -append "gfx disp fbres=$RES $SCALE_WORD wm wmdauer wmshell osum vfs bus nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=sh /t/s.sh;exit" \
@@ -581,8 +615,11 @@ if waitfor "==S-WAIT==" 150; then
         sleep 6; shot s2-fit
         wclean | grep -a "store: geom " | tail -1 > "$TMPD/geom.txt"
         wclean | awk '/store: rect /' > "$TMPD/rects.txt"
-        python3 -I tools/storefit/check.py "$RES" "${STORE_SCALE:-1}" "${STORE_FIT}" "$TMPD/geom.txt" "$TMPD/rects.txt" > "$TMPD/fit.txt" 2>&1
+        [ -z "$SHOTS" ] || cp "$TMPD/geom.txt" "$TMPD/rects.txt" "$SHOTS/"
+        python3 -I tools/${STORE_FIT_CHECK:-storefit}/check.py "$RES" "${STORE_EXPECT_SCALE:-${STORE_SCALE:-1}}" "${STORE_FIT}" "$TMPD/geom.txt" "$TMPD/rects.txt" > "$TMPD/fit.txt" 2>&1
         while IFS= read -r l; do case "$l" in OK*) ok "${l#OK }";; INFO*) note "${l#INFO }";; *) bad "${l#FAIL }";; esac; done < "$TMPD/fit.txt"
+        [ -z "${STORE_FIT_CLICK:-}" ] || . tools/storelist/click.sh
+        [ -z "${STORE_RUNTIME_CHECK:-}" ] || . tools/storeruntime/check_window.sh
         kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
         echo "STORE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit
     fi
@@ -699,6 +736,23 @@ if waitfor "==S-WAIT==" 150; then
     has "$TMPD/e.txt" "autoapps=1" "the window's click turned the global switch on (it started off)"
     has "$TMPD/e.txt" "|aktuell|0" "the window's click turned hallo's own switch off"
     has "$TMPD/e.txt" "item=gruss|1.0.0|" "gruss is in the catalog again"
+    # last on purpose: after the 60 s time-out wait the window text trace stayed empty (the switch cases above
+    # then found no label); cause not isolated, the order is the workaround
+    [ "$(refused store)" = 0 ] && ok "yes in the system dialog never ends as a refusal" || bad "a refusal was logged after yes"
+    echo "  -- NO in the system dialog: refused at once with its own text, nothing installed"
+    mark; tapt "Alle" || bad "no 'Alle' in the navigation"; sleep 2
+    key ctrl-f down ret; sleep 2
+    D0=$(dlgn); tapt "Installieren" || bad "no Installieren button"
+    sleep 1; key ret; dlgno "$D0"
+    waitfor "store: refused store.ans.no" 6 && ok "No: the window says so within seconds (store.ans.no)" || bad "No was not reported as such within 6 s"
+    [ "$(wclean | tail -n +"$MARK" | grep -acE 'store: pct=([3-9]|[1-9][0-9])')" = 0 ] && ok "No: no job" || bad "No started a job"
+    echo "  -- the dialog ignored: the token runs out, its own text (store.ans.expired)"
+    key ret; sleep 1
+    D0=$(dlgn); tapt "Installieren" || bad "no Installieren button (timeout case)"
+    sleep 1; key ret
+    waitfor "store: refused store.ans.expired" 100 && ok "no answer: the window reports the time-out (store.ans.expired)" || bad "time-out was not reported as such"
+    [ "$(refused store.ans.lost)" = 0 ] && ok "no answer ever fell back to the 'lost' text" || bad "fell back to store.ans.lost"
+    key ret; sleep 1
     fi
     [ -n "$SHOTS" ] && { cp "$TMPD/w.txt" "$SHOTS/serial-$MODE-$RES.txt" 2>/dev/null; note "pictures: $SHOTS"; }
 else
@@ -719,7 +773,7 @@ mk_dep_pkg() { # name version deps
 mk_dep_pkg wine 8.0.0 ""; mk_dep_pkg wine 9.1.0 ""; mk_dep_pkg winapp 1.0.0 "wine>=9.0"
 python3 tools/update/signpak.py "$KEY" "$DSTAGE"/*.opk > "$DSTAGE/sign.log" 2>&1 && ok "wine 8.0.0, wine 9.1.0 and winapp (deps=wine>=9.0), signed" || { bad "signpak"; tail -3 "$DSTAGE/sign.log"; }
 cat > "$TMPD/sD.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 echo ==D-NONE==
 opk install /d/winapp-1.0.0.opk
 opk list
@@ -780,7 +834,7 @@ printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=%s\naccent=\nshape=classic\n' "$MODE" > "$TMPD/theme.conf"
 {
     cat <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 0 &
 sleep -m 300
@@ -797,6 +851,7 @@ EXTRA=("/etc/store.catalog.pub=$TMPD/ctkey/catalog.pub" "/etc/uitrace=$TMPD/loca
 EXTRA+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/ "/usr/share/locale/de/messages=locale/de/messages" "/usr/share/locale/en/messages=locale/en/messages")
 [ -f assets/osum-icons.ttf ] && EXTRA+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && EXTRA+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
+add_store_view_file
 PROGS_SAVE=$PROGS; PROGS="$PROGS store"
 image "$TMPD/T.img" "$TMPD/sT.sh" $((P0+8))
 PROGS=$PROGS_SAVE
@@ -812,19 +867,19 @@ QPID=$!; SRVPIDS="$SRVPIDS $QPID"
 . tools/store/winlib.sh
 if waitfor "==S-WAIT==" 150; then
     ok "the script reached the window part"
-    MARK=1; i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 3 ]; do sleep 1; i=$((i + 1)); done
-    [ "$(lastn)" = 3 ] && ok "start page is the Apps tab: three tiles (Gruss, Tabnativ, Weinapp), not the installed Hallo, no system or runtime tools" || bad "apps tab tiles: '$(lastn)' (want 3)"
+    MARK=1; i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 4 ]; do sleep 1; i=$((i + 1)); done
+    [ "$(lastn)" = 4 ] && ok "start page is the Apps tab: four tiles (Gruss, Tabnativ, Weinapp and the installed Hallo), no system or runtime tools" || bad "apps tab tiles: '$(lastn)' (want 4)"
     sleep 3; shot t1-apps
-    for t in "Tabnativ" "Weinapp"; do sawt "$t" && ok "Apps tab shows '$t'" || bad "Apps tab misses '$t'"; done
-    for t in "Sysbox" "Weinlauf" "Klitool" "Hallo"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
+    for t in "Tabnativ" "Weinapp" "Hallo"; do sawt "$t" && ok "Apps tab shows '$t'" || bad "Apps tab misses '$t'"; done
+    for t in "Sysbox" "Weinlauf" "Klitool"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
     for t in "System" "Laufzeiten" "Installierte zeigen"; do sawt "$t" && ok "the window offers '$t'" || bad "no '$t'"; done
     mark
     tapt "Installierte zeigen" && sleep 3
-    sawt "Hallo" && [ "$(lastn)" = 4 ] && ok "Show installed brings Hallo back (four tiles)" || bad "show installed: tiles '$(lastn)'"
+    [ "$(lastn)" = 3 ] && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
     shot t2-installed
     mark
     tapt "Installierte zeigen" && sleep 3
-    [ "$(lastn)" = 3 ] && ok "switching it off hides Hallo again" || bad "show installed off: tiles '$(lastn)'"
+    [ "$(lastn)" = 4 ] && ok "switching it on shows Hallo again (four tiles)" || bad "show installed on: tiles '$(lastn)'"
     mark
     tapt "System" && sleep 3
     sawt "Sysbox" && [ "$(lastn)" = 1 ] && ok "System tab: only Sysbox" || bad "system tab: tiles '$(lastn)'"
@@ -864,7 +919,7 @@ RES=${STORE_RES:-1024x768}; SHOTS=${STORE_SHOTS:-}
 printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=light\naccent=\nshape=classic\n' > "$TMPD/theme.conf"
 cat > "$TMPD/sO.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 setsess 1000
 store --show-installed &
@@ -943,7 +998,7 @@ else
     mkstore "$TMPD/srv/xr" "$KEY" "$TMPD/xremote-new.opk" && ok "signed source with xremote 0.2.9: $(wc -l < "$TMPD/srv/xr/INDEX") program" || bad "xremote source"
     serve xr $((P0+4)) && ok "the xremote source is up" || bad "xremote source does not start"
     cat > "$TMPD/sXr.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 0 &
 sleep -m 300
 stored serve 0 &

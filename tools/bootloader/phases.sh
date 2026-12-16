@@ -43,5 +43,4 @@ phase_run() {
 echo "OSPHASE: marks: ${MARKS//|/ | }"
 for r in $(seq 1 "$RUNS"); do
     phase_run osboot "o$r" "$D/stick.img"
-    phase_run limine "l$r" "$D/limine.img"
 done

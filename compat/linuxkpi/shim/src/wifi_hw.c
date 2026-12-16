@@ -22,6 +22,13 @@ struct lkpi_wifi_hw *lkpi_wifi_of_sta(const struct ieee80211_sta *sta)
 	return container_of(sta, struct lkpi_wifi_hw, sta.sta);
 }
 
+static void lkpi_wifi_release(struct lkpi_wifi_hw *w)
+{
+	kfree(w->priv);
+	kfree(w->wiphy);
+	kfree(w);
+}
+
 struct ieee80211_hw *ieee80211_alloc_hw_nm(size_t priv_data_len, const struct ieee80211_ops *ops, const char *requested_name)
 {
 	struct lkpi_wifi_hw *w;
@@ -33,9 +40,10 @@ struct ieee80211_hw *ieee80211_alloc_hw_nm(size_t priv_data_len, const struct ie
 		return NULL;
 	w->used = 1;
 	w->ops = ops;
+	w->priv = kzalloc(priv_data_len, GFP_KERNEL);
 	w->wiphy = kzalloc(sizeof(*w->wiphy) + sizeof(struct ieee80211_hw *), GFP_KERNEL);
-	if (!w->wiphy) {
-		kfree(w);
+	if (!w->priv || !w->wiphy) {
+		lkpi_wifi_release(w);
 		return NULL;
 	}
 	*(struct ieee80211_hw **)w->wiphy->priv = &w->hw;
@@ -55,8 +63,7 @@ void ieee80211_free_hw(struct ieee80211_hw *hw)
 	if (!hw)
 		return;
 	lkpi_txq_release(lkpi_wifi_of(hw));
-	kfree(lkpi_wifi_of(hw)->wiphy);
-	kfree(lkpi_wifi_of(hw));
+	lkpi_wifi_release(lkpi_wifi_of(hw));
 }
 
 int ieee80211_register_hw(struct ieee80211_hw *hw)
@@ -86,6 +93,17 @@ void ieee80211_unregister_hw(struct ieee80211_hw *hw)
 		registered_hw = NULL;
 }
 
+void lkpi80211_set_bssid(struct ieee80211_hw *hw, const u8 *bssid)
+{
+	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
+
+	memcpy(w->bssid, bssid, ETH_ALEN);
+	lkpi_diag_set_target(w->bssid);
+	w->vif.vif.bss_conf.bssid = w->bssid;
+	memcpy(w->sta.sta.addr, bssid, ETH_ALEN);
+	memcpy(w->sta.sta.deflink.addr, bssid, ETH_ALEN);
+}
+
 void lkpi80211_set_upcalls(struct ieee80211_hw *hw, const struct lkpi80211_upcalls *upcalls, void *ctx)
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
@@ -105,11 +123,12 @@ int lkpi80211_tx(struct ieee80211_hw *hw, struct sk_buff *skb)
 	struct ieee80211_tx_control control = { 0 };
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 
-	if (!w->state.started)
+	if (!w->state.started || w->restart_pending || w->plan_stale)
 		return LKPI80211_EPROTO;
 	memset(info, 0, sizeof(*info));
 	info->band = w->join_band;
 	info->control.vif = &w->vif.vif;
+	lkpi_tx_assign_seq(w, skb);
 	if (w->vif.vif.type == NL80211_IFTYPE_STATION && w->state.sta_state >= IEEE80211_STA_NONE &&
 	    lkpi_txq_enqueue(w, skb))
 		return 0;

@@ -6,12 +6,15 @@
 #   bash tools/abkernel/run.sh
 #
 # SECTIONS
-#   1. normal boot (default_entry 1): slot 1, no counter file written
+#   1. normal boot (default 1): slot 1, no counter file written
 #   2. healthy trial: confirmed after every boot -> slot 2 each time
 #   3. trial kernel hangs: two tries on slot 2, third boot slot 1, fallback sticks
 #   4. trial kernel resets (triple fault): same
 #   5. re-arm resets the counter and tries slot 2 again
 #   6. counter-proof: old osboot without counter boots the hanging slot 2 forever
+#   7. dual-boot style config (`menu shown`, as forced by the Windows entry): a hanging trial is
+#      counted and falls back like in the hidden path; a healthy trial still boots every time
+#   8. counter-proof: osboot from before the menu fix (main 791552479) never counts in menu mode
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 OUT=$(mktemp -d /tmp/abkernel-run.XXXXXX)
@@ -28,25 +31,24 @@ KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 BOOT_SECS=${BOOT_SECS:-40}
 
 make_conf() {
-    local file=$1 default=$2
+    local file=$1 default=$2 menu=${3:-hidden}
     {
-        echo "timeout: 0"
-        echo "default_entry: $default"
+        echo "timeout 0"
+        [ "$menu" = shown ] && echo "menu shown"
+        echo "default $default"
         echo
-        echo "/Slot A"
-        echo "    protocol: multiboot1"
-        echo "    path: boot():/osum-a.mb"
-        echo "    cmdline: osum"
+        echo "entry Slot A"
+        echo "kernel /osum-a.mb"
+        echo "cmdline osum"
         echo
-        echo "/Slot B"
-        echo "    protocol: multiboot1"
-        echo "    path: boot():/osum-b.mb"
-        echo "    cmdline: osum"
+        echo "entry Slot B"
+        echo "kernel /osum-b.mb"
+        echo "cmdline osum"
     } > "$file"
 }
 
 make_disk() {
-    local disk=$1 efi=$2 bmode=$3 default=$4
+    local disk=$1 efi=$2 bmode=$3 default=$4 menu=${5:-hidden}
     rm -f "$disk"
     head -c 64M /dev/zero > "$disk"
     sgdisk -n 1:2048:+60M -t 1:EF00 "$disk" > /dev/null
@@ -58,8 +60,8 @@ make_disk() {
     bash tools/abkernel/stub.sh "$OUT/b.mb" "STUB-SLOT-B-$bmode" "$bmode"
     mcopy -i "$esp" "$OUT/a.mb" ::osum-a.mb
     mcopy -i "$esp" "$OUT/b.mb" ::osum-b.mb
-    make_conf "$OUT/limine.conf" "$default"
-    mcopy -i "$esp" "$OUT/limine.conf" ::limine.conf
+    make_conf "$OUT/osboot.cfg" "$default" "$menu"
+    mcopy -i "$esp" "$OUT/osboot.cfg" ::osboot.cfg
 }
 
 power_cycle() {
@@ -109,7 +111,7 @@ bash tools/bootloader/build.sh "$OUT/old.efi" "$OUT/nocount" > "$OUT/build-old.t
 if [ -f "$OUT/old.efi" ] && ! cmp -s "$OUT/old.efi" "$OUT/new.efi"; then ok "osboot without the counter call built"; else bad "osboot without the counter call"; fi
 
 echo
-echo "== 1. normal boot, default_entry 1 =="
+echo "== 1. normal boot, default 1 =="
 D="$OUT/d1.img"
 make_disk "$D" "$OUT/new.efi" hang 1
 eq "boots slot A" "$(cycles "$D" n 1)" "A"
@@ -151,6 +153,32 @@ echo "== 6. counter-proof: old osboot =="
 D="$OUT/d6.img"
 make_disk "$D" "$OUT/old.efi" hang 2
 eq "boots 1..4" "$(cycles "$D" o 4)" "BBBB"
+
+echo
+echo "== 7. menu shown (dual-boot): trial counted + fallback =="
+D="$OUT/d7.img"
+make_disk "$D" "$OUT/new.efi" hang 2 shown
+eq "boots 1..5" "$(cycles "$D" m 5)" "BBAAA"
+eq "counter stays at limit" "$(counter "$D")" "2"
+D="$OUT/d7b.img"
+make_disk "$D" "$OUT/new.efi" up 2 shown
+seq=""
+for k in 1 2 3; do
+    power_cycle "$D" "mh$k"
+    seq="$seq$(slot_of "$OUT/mh$k.txt")"
+    counter_set "$D" 0
+done
+eq "healthy trial: slot per boot" "$seq" "BBB"
+
+echo
+echo "== 8. counter-proof: osboot before the menu fix =="
+mkdir -p "$OUT/premenu" && cp -r boot "$OUT/premenu/boot"
+for f in main menu; do git show 791552479:boot/uefi/$f.fi > "$OUT/premenu/boot/uefi/$f.fi"; done
+bash tools/bootloader/build.sh "$OUT/premenu.efi" "$OUT/premenu" > "$OUT/build-premenu.txt" 2>&1 && ok "pre-fix osboot built" || bad "pre-fix osboot build"
+D="$OUT/d8.img"
+make_disk "$D" "$OUT/premenu.efi" hang 2 shown
+eq "boots 1..4 (never falls back)" "$(cycles "$D" p 4)" "BBBB"
+eq "no counter written" "$(counter "$D")" ""
 
 echo
 echo "RESULT: $pass ok, $fail failed"

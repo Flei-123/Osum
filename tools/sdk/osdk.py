@@ -211,6 +211,9 @@ def cmd_build(args):
         want_net = "real" if "net" in csv(f.get("perm", "")) else "none"
         if "net" not in f:
             info = re.sub(r"^((?:revision|fassung)=.*)$", r"\1\nnet=" + want_net, info, count=1, flags=re.M)
+        # Sandbox by default (Android-style): an app is confined to /data/<name> unless it declares fs.home or says otherwise.
+        if "sandbox" not in f and "fs.home" not in csv(f.get("perm", "")):
+            info += "\nsandbox=files"
         open(os.path.join(bundle, "INFO"), "w").write(info + "\n")
         open(os.path.join(bundle, "data", "README"), "w").write(
             "%s %s -- built with osdk\n" % (f["id"], f["version"]))

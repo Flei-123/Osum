@@ -10,7 +10,7 @@ Program: `kernel/user/snip.fi` (`/bin/snip`). Gate: `tools/snip/run.sh`.
 | Exact region, no GUI | `snip -g x y w h -o file.png` |
 | Editor | `Ausschnitt` (crop), `Rechteck`, `Pfeil`, `Stift`, `Marker`, `Verpixeln` |
 
-Files: `/bilder/Screenshots/Screenshot-N.png` (PNG via `kernel/user/image.fi` png_write, stored deflate).
+Files: `~/Pictures/Screenshots/Screenshot-N.png` (known folder) (PNG via `kernel/user/image.fi` png_write, stored deflate).
 
 Clipboard: the bus gets type `BT_IMAGE|BT_TEXT`; payload = `bild:<path>` (the clipboard holds 4 KiB, a PNG does not fit).
 A real pixel clipboard needs a bigger bus slot (open).

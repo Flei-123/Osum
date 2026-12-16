@@ -1,6 +1,6 @@
 # Dell, 04.10.2026 (evening): four window bugs
 
-Image 518422a on Justin's Dell (i-series, one core reported, 9 GB RAM). Justin's list:
+Image 518422a on the Boss's Dell (i-series, one core reported, 9 GB RAM). the Boss's list:
 
 1. After several programs are open, no further one can be opened.
 2. The title text sits closer to the top edge of the title bar than to the bottom edge.

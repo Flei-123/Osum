@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import fs.file
+import net.inet
+import lib.kstate.ksproc
+import lib.kstate
+import mm.mmlock
+import sys.pipeio
+import sched.proc.procfault
+import sched.sched
+import sched.signal
+import sys.sysconst
+import sys.sysuser
+import fs.unixsock
+import sys.usockpath
+import sys.sysfd.sysfdbase
+import sys.sysfd.sysfdsync
+
+const SENDTO_ROUNDS: u64 = 300
+
+fn pipe_write_block_bounce(state: u64, me: u64, p: u64, src: u64, len: u64) -> u64 {
+    let bounce: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, bounce, src, len) {
+        return sysuser.NO_MAP
+    }
+    if file.pipe_put_block(state, p, bounce, len) {
+        return len
+    }
+    return 0
+}
+
+fn pipe_write_bounce(state: u64, me: u64, p: u64, src: u64, len: u64) -> u64 {
+    var want: u64 = len
+    if want > sysfdbase.PIPE_BUF {
+        want = sysfdbase.PIPE_BUF
+    }
+    let bounce: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, bounce, src, want) {
+        return sysuser.NO_MAP
+    }
+    return file.pipe_put_span(state, p, bounce, want)
+}
+
+// A writer into a pipe nobody reads gets -EPIPE. On a full pipe it waits;
+// what it could place before that is a SHORT write, which is what the
+// interface has always allowed.
+fn pipe_write_atomic(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    let p: u64 = file.open_ino(state, of)
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        if file.pipe_readers(state, p) == 0 {
+            return sysuser.neg(errno.E_PIPE)
+        }
+        if file.pipe_room(state, p) >= len {
+            var put: u64 = pipeio.write_direct(state, me, p, buf, len, true)
+            if put == sysuser.NO_MAP {
+                put = pipe_write_block_bounce(state, me, p, buf, len)
+            }
+            if put == sysuser.NO_MAP {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            if put == len {
+                sched.poll_kick(state)
+                return len
+            }
+        } else if (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+            return sysuser.neg(errno.E_AGAIN)
+        } else if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        } else {
+            let _slept: u64 = sysfdsync.net_wait(state, seen)
+        }
+    }
+    return 0
+}
+
+fn pipe_write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if len != 0 && len <= sysfdbase.PIPE_BUF {
+        return pipe_write_atomic(state, me, of, buf, len)
+    }
+    let p: u64 = file.open_ino(state, of)
+    var n: u64 = 0
+    var kicked: u64 = 0
+    var stop_error: u64 = sysuser.neg(errno.E_AGAIN)
+    var going: bool = true
+    while going {
+        let seen: u64 = sched.poll_seq(state)
+        if n >= len {
+            going = false
+        } else {
+            if file.pipe_readers(state, p) == 0 {
+                if n > 0 {
+                    return n
+                }
+                return sysuser.neg(errno.E_PIPE)
+            }
+            if file.pipe_room(state, p) == 0 {
+                if (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+                    going = false
+                } else if signal.interrupted(state, me) {
+                    stop_error = sysuser.neg(errno.E_INTR)
+                    going = false
+                } else {
+                    var wait_seen: u64 = seen
+                    if n != kicked {
+                        sched.poll_kick(state)
+                        kicked = n
+                        wait_seen = sched.poll_seq(state)
+                    }
+                    let _slept: u64 = sysfdsync.net_wait(state, wait_seen)
+                }
+            } else {
+                let was_empty: bool = file.pipe_bytes(state, p) == 0
+                var put: u64 = pipeio.write_direct(state, me, p, buf + n, len - n, false)
+                if put == sysuser.NO_MAP {
+                    put = pipe_write_bounce(state, me, p, buf + n, len - n)
+                }
+                if put == sysuser.NO_MAP {
+                    if n == 0 {
+                        return sysuser.neg(errno.E_FAULT)
+                    }
+                    going = false
+                } else if put == 0 {
+                    going = false
+                } else {
+                    n = n + put
+                    if was_empty {
+                        sched.poll_kick(state)
+                    }
+                }
+            }
+        }
+    }
+    if n != 0 {
+        sched.poll_kick(state)
+    }
+    if n == 0 {
+        if len != 0 {
+            return stop_error
+        }
+    }
+    return n
+}
+
+// The waiting half of `send`, shared with `write` on a socket. A socket
+// whose send window is full is not an error; it is a reason to come back
+// in a moment -- and a `write` that returns a SHORT count is what the
+// interface has always allowed.
+fn sock_io(state: u64, me: u64, si: u64, bounce: u64, len: u64, a: u64, port: u64,
+    to: bool, flags: u64) -> u64 {
+    var waited: u64 = 0
+    let nb: bool = inet.sock_nonblock(state, si) || (flags & sysconst.MSG_DONTWAIT) != 0
+    let sdl: u64 = sysfdsync.sock_deadline(state, si, true)
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        if to && sdl == 0 && waited >= SENDTO_ROUNDS {
+            return sysuser.neg(errno.E_HOSTUNREACH)
+        }
+        var n: u64 = 0
+        if to {
+            n = inet.sock_sendto(state, si, bounce, len, a, port)
+        } else {
+            n = inet.sock_send(state, si, bounce, len)
+        }
+        if !errno.is_error(n) {
+            return n
+        }
+        if n != sysuser.neg(errno.E_AGAIN) {
+            return n
+        }
+        if nb {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        let stop: u64 = sock_wait_error(state, me, sdl)
+        if stop != 0 {
+            return stop
+        }
+        waited = waited + sysfdsync.net_wait(state, seen)
+    }
+    return sysuser.neg(errno.E_AGAIN)
+}
+
+// Nonzero errno when a socket wait has to stop: the user timeout passed or a signal arrived; without a timeout the wait has no bound.
+fn sock_wait_error(state: u64, me: u64, deadline: u64) -> u64 {
+    if deadline != 0 && kstate.get(state, ksproc.TICKS) >= deadline {
+        return sysuser.neg(errno.E_AGAIN)
+    }
+    if signal.interrupted(state, me) {
+        return sysuser.neg(errno.E_INTR)
+    }
+    return 0
+}
+
+// r721: the bounce buffer WL_SCRATCH is ONE page for the whole machine; two cores in sendmsg/recvmsg/read/write on sockets used it at the
+// same time and mixed their octets. The pair (copy in + send) / (receive + copy out) now runs under `mmlock.scratch_lock`.
+// A failed copy comes back as -EFAULT (the marker value); everything else is what `send_bytes` / `recv_bytes` said.
+fn stream_put(state: u64, me: u64, si: u64, src: u64, n: u64) -> u64 {
+    let p: u64 = unixsock.send_peer(state, si)
+    if p >= unixsock.USOCK_MAX {
+        return sysuser.neg(errno.E_PIPE)
+    }
+    var done: u64 = 0
+    while done < n {
+        let c: u64 = unixsock.put_window(state, p, n - done)
+        if c == 0 {
+            break
+        }
+        let at: u64 = unixsock.put_addr(state, p)
+        if at == 0 {
+            if done == 0 {
+                return sysuser.neg(errno.E_PIPE)
+            }
+            return done
+        }
+        if !sysuser.copy_in(state, me, at, src + done, c) {
+            if done == 0 {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            return done
+        }
+        unixsock.put_commit(state, p, c)
+        done = done + c
+    }
+    if done == 0 && n != 0 && unixsock.room(state, p) != 0 {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    return done
+}
+
+fn stream_get(state: u64, me: u64, si: u64, dst: u64, n: u64) -> u64 {
+    var done: u64 = 0
+    while done < n {
+        let c: u64 = unixsock.get_window(state, si, n - done)
+        if c == 0 {
+            break
+        }
+        let at: u64 = unixsock.get_addr(state, si)
+        if at == 0 {
+            return done
+        }
+        if !sysuser.copy_out(state, me, dst + done, at, c) {
+            if done == 0 {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            return done
+        }
+        unixsock.get_commit(state, si, c)
+        done = done + c
+    }
+    return done
+}
+
+fn stream_peek(state: u64, me: u64, si: u64, skip: u64, dst: u64, n: u64) -> u64 {
+    var done: u64 = 0
+    while done < n {
+        let c: u64 = unixsock.peek_window(state, si, skip + done, n - done)
+        if c == 0 {
+            break
+        }
+        let at: u64 = unixsock.peek_addr(state, si, skip + done)
+        if at == 0 {
+            return done
+        }
+        if !sysuser.copy_out(state, me, dst + done, at, c) {
+            if done == 0 {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            return done
+        }
+        done = done + c
+    }
+    return done
+}
+
+fn usock_peek(state: u64, me: u64, of: u64, buf: u64, len: u64, dontwait: bool) -> u64 {
+    let si: u64 = file.open_ino(state, of)
+    if si >= unixsock.USOCK_MAX {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if !procfault.user_ok(state, me, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let nonblock: bool = dontwait || (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0
+    let deadline: u64 = sysfdsync.usock_deadline(state, si, false)
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        if unixsock.waiting(state, si) != 0 {
+            break
+        }
+        if unixsock.read_closed(state, si) {
+            return 0
+        }
+        if nonblock {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        let stop: u64 = sock_wait_error(state, me, deadline)
+        if stop != 0 {
+            return stop
+        }
+        sched.poll_sleep(state, seen, kstate.get(state, ksproc.TICKS) + 1)
+    }
+    let fl: u64 = mmlock.scratch_lock(state)
+    var r: u64 = 0
+    if unixsock.sock_kind(state, si) == unixsock.UK_DGRAM {
+        r = frame_peek(state, me, si, buf, len)
+    } else {
+        r = stream_peek(state, me, si, 0, buf, len)
+    }
+    mmlock.scratch_unlock(state, fl)
+    return r
+}
+
+fn frame_peek(state: u64, me: u64, si: u64, buf: u64, len: u64) -> u64 {
+    var n: u64 = len
+    if n > sysconst.MSG_MAX {
+        n = sysconst.MSG_MAX
+    }
+    let got: u64 = unixsock.peek_dgram(state, si, sysconst.WL_SCRATCH, n)
+    if got != 0 && !sysuser.copy_out(state, me, buf, state + sysconst.WL_SCRATCH, got) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return got
+}
+
+fn wl_send(state: u64, me: u64, si: u64, src: u64, n: u64, dg: bool) -> u64 {
+    let fl: u64 = mmlock.scratch_lock(state)
+    if !dg {
+        let w: u64 = stream_put(state, me, si, src, n)
+        mmlock.scratch_unlock(state, fl)
+        return w
+    }
+    var r: u64 = sysuser.neg(errno.E_FAULT)
+    if sysuser.copy_in(state, me, state + sysconst.WL_SCRATCH, src, n) {
+        r = unixsock.send_dgram(state, si, sysconst.WL_SCRATCH, n)
+    }
+    mmlock.scratch_unlock(state, fl)
+    return r
+}
+
+fn wl_recv(state: u64, me: u64, si: u64, dst: u64, n: u64, dg: bool) -> u64 {
+    let fl: u64 = mmlock.scratch_lock(state)
+    if !dg {
+        let g: u64 = stream_get(state, me, si, dst, n)
+        mmlock.scratch_unlock(state, fl)
+        return g
+    }
+    var r: u64 = unixsock.recv_dgram(state, si, sysconst.WL_SCRATCH, n)
+    if !errno.is_error(r) && r != 0 && !sysuser.copy_out(state, me, dst, state + sysconst.WL_SCRATCH, r) {
+        r = sysuser.neg(errno.E_FAULT)
+    }
+    mmlock.scratch_unlock(state, fl)
+    return r
+}
+
+//   struct sockaddr_un { u16 family; char sun_path[108]; }
+fn sa_un(state: u64, me: u64, addr: u64, len: u64, lenp: *mut u64) -> u64 {
+    *lenp = 0
+    if addr == 0 || len < 3 || len > 2 + unixsock.USUN_MAX {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !sysuser.copy_in(state, me, state + sysconst.WL_PATH, addr, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let family: u64 = kstate.get8(state + sysconst.WL_PATH)
+        | (kstate.get8(state + sysconst.WL_PATH + 1) << 8)
+    if family != sysconst.AF_UNIX {
+        return sysuser.neg(errno.E_AFNOSUPPORT)
+    }
+    if kstate.get8(state + sysconst.WL_PATH + 2) == 0 {
+        *lenp = len - 2
+        return 0
+    }
+    let room: u64 = len - 2
+    var n: u64 = 0
+    while n < room && n < unixsock.USUN_MAX
+        && kstate.get8(state + sysconst.WL_PATH + 2 + n) != 0 {
+        n = n + 1
+    }
+    if n == 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let resolved: u64 = usockpath.resolve_name(state, me, n)
+    if errno.is_error(resolved) {
+        return resolved
+    }
+    *lenp = resolved
+    return 0
+}

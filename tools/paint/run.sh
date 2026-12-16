@@ -114,11 +114,11 @@ fi
 
 echo "== 6. the same numbers in three places =="
 for n in 2115 2116; do
-    grep -qE "= $n( |$)" kernel/sys/sys.fi && ok "call number $n is in kernel/sys/sys.fi" \
+    grep -qE "= $n( |$)" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) && ok "call number $n is in kernel/sys/sys.fi" \
         || bad "call number $n is missing"
 done
-maxnr=$(grep -oE 'const WM_MAXNR: u64 = [0-9]+' kernel/sys/sys.fi | grep -oE '[0-9]+$')
-highest=$(grep -oE '^const WM_[A-Z_]+: u64 = 21[0-9][0-9]' kernel/sys/sys.fi \
+maxnr=$(grep -oE 'const WM_MAXNR: u64 = [0-9]+' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | grep -oE '[0-9]+$')
+highest=$(grep -oE '^const WM_[A-Z_]+: u64 = 21[0-9][0-9]' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     | grep -v WM_MAXNR | grep -oE '[0-9]+$' | sort -n | tail -1)
 if [ -n "${maxnr:-}" ] && [ "$maxnr" -ge 2126 ] && [ "$maxnr" = "${highest:-x}" ]; then
     ok "WM_MAXNR=$maxnr is the highest call number of the window server (>= 2126)"
@@ -134,7 +134,7 @@ for f in kernel/ui/wm/wmlayout.fi kernel/sys/sys.fi kernel/user/uitheme/thpush.f
         bad "$f numbers the shape slots differently"
     fi
 done
-sa=$(grep -c 'const WL_BYTES: u64 = 128' kernel/sys/sys.fi)
+sa=$(grep -c 'const WL_BYTES: u64 = 128' <(bash tools/structure/srcview.sh kernel/sys/sys.fi))
 sb=$(grep -c 'const WL_BYTES: u64 = 128' kernel/user/fuiapp/hostwinp.fi)
 if [ "$sa" = 1 ] && [ "$sb" = 1 ]; then
     ok "the WM_LIST record is 128 octets long on both sides"

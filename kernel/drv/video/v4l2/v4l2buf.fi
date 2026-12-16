@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvcap
+import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstate
+import drv.video.uvc.uvstream
+import drv.video.v4l2.v4l2fmt
+import drv.video.v4l2.v4l2uapi
+import fs.unixsock
+import lib.errno
+import libc.octets
+import mm.mmframe
+import uvc.uvc
+
+export { reqbufs, querybuf, qbuf, dqbuf, streamon, streamoff, free_all, poll_bits, shm_for_offset, ready_frame }
+
+const PAGE: u64 = 4096
+const OFFSET_SHIFT: u64 = 22 // mmap offset of buffer b is (b + 1) << 22, above the largest image
+const POLLIN: u64 = 0x1
+const POLLERR: u64 = 0x8
+const POLLHUP: u64 = 0x10
+const POLLRDNORM: u64 = 0x40
+const TIMEVAL_USEC_DIV: u64 = 1000
+const NSEC_PER_SEC: u64 = 1000000000
+const NSEC_PER_USEC: u64 = 1000
+
+fn page_up(n: u64) -> u64 {
+    return (n + PAGE - 1) / PAGE * PAGE
+}
+
+fn buffer_pages(state: u64) -> u64 {
+    return uvcap.g(state, uvcap.S_BUFBYTES) / PAGE
+}
+
+// Frames of a camera buffer are zeroed first: they come from the general frame pool and are mapped to user space.
+fn alloc_one(state: u64, b: u64) -> bool {
+    let pages: u64 = buffer_pages(state)
+    let base: u64 = mmframe.frame_run(state, pages)
+    if base == 0 {
+        return false
+    }
+    octets.zero(base, pages * PAGE)
+    let obj: u64 = unixsock.shm_wrap_owned(state, base, pages, 0)
+    if obj >= unixsock.USHM_MAX {
+        mmframe.frame_free_run(state, base, pages)
+        return false
+    }
+    uvcap.bs(state, b, uvcap.B_SHM, obj)
+    uvcap.bs(state, b, uvcap.B_ADDR, base)
+    uvcap.bs(state, b, uvcap.B_CAP, pages * PAGE)
+    uvcap.bs(state, b, uvcap.B_STATE, uvcap.BS_FREE)
+    return true
+}
+
+// Drop the driver's reference; a mapping an application still holds keeps the frames alive until it is unmapped.
+fn free_all(state: u64) {
+    var b: u64 = 0
+    while b < uvcap.g(state, uvcap.S_NBUF) {
+        unixsock.shm_unref(state, uvcap.bg(state, b, uvcap.B_SHM))
+        uvcap.bs(state, b, uvcap.B_ADDR, 0)
+        uvcap.bs(state, b, uvcap.B_STATE, uvcap.BS_FREE)
+        b = b + 1
+    }
+    uvcap.s(state, uvcap.S_NBUF, 0)
+}
+
+fn check_type(a: u64, type_off: u64, mem_off: u64) -> u64 {
+    if v4l2uapi.rd32(a, type_off) != v4l2uapi.BUF_TYPE_CAPTURE || v4l2uapi.rd32(a, mem_off) != v4l2uapi.MEMORY_MMAP {
+        return errno.E_INVAL
+    }
+    return 0
+}
+
+fn reqbufs(state: u64, a: u64) -> u64 {
+    if check_type(a, 4, 8) != 0 {
+        return errno.E_INVAL
+    }
+    if uvcap.g(state, uvcap.S_STREAM) != 0 {
+        return errno.E_BUSY
+    }
+    free_all(state)
+    var want: u64 = v4l2uapi.rd32(a, 0)
+    if want > uvcap.MAX_BUFS {
+        want = uvcap.MAX_BUFS
+    }
+    if want == 0 {
+        return 0
+    }
+    let ix: u64 = v4l2fmt.current_frame(state)
+    if ix == uvc.NO_ALT {
+        return errno.E_INVAL
+    }
+    uvcap.s(state, uvcap.S_BUFBYTES, page_up(v4l2fmt.image_bytes(uvgrab.record(state), ix)))
+    var b: u64 = 0
+    while b < want {
+        if !alloc_one(state, b) {
+            uvcap.s(state, uvcap.S_NBUF, b)
+            free_all(state)
+            return errno.E_NOMEM
+        }
+        b = b + 1
+    }
+    uvcap.s(state, uvcap.S_NBUF, want)
+    v4l2uapi.wr32(a, 0, want)
+    return 0
+}
+
+fn fill_buffer(state: u64, a: u64, b: u64) {
+    let st: u64 = uvcap.bg(state, b, uvcap.B_STATE)
+    var flags: u64 = v4l2uapi.BUF_FLAG_MONOTONIC
+    if st == uvcap.BS_QUEUED || st == uvcap.BS_FILLING {
+        flags = flags | v4l2uapi.BUF_FLAG_QUEUED
+    }
+    if st == uvcap.BS_DONE {
+        flags = flags | v4l2uapi.BUF_FLAG_DONE
+        let ts: u64 = uvcap.bg(state, b, uvcap.B_TS)
+        v4l2uapi.wr64(a, 24, ts / NSEC_PER_SEC)
+        v4l2uapi.wr64(a, 32, ts % NSEC_PER_SEC / NSEC_PER_USEC)
+        v4l2uapi.wr32(a, 8, uvcap.bg(state, b, uvcap.B_USED))
+        v4l2uapi.wr32(a, 56, uvcap.bg(state, b, uvcap.B_SEQ))
+    }
+    v4l2uapi.wr32(a, 0, b)
+    v4l2uapi.wr32(a, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 12, flags)
+    v4l2uapi.wr32(a, 16, v4l2uapi.FIELD_NONE)
+    v4l2uapi.wr32(a, 60, v4l2uapi.MEMORY_MMAP)
+    v4l2uapi.wr32(a, 64, (b + 1) << OFFSET_SHIFT)
+    v4l2uapi.wr32(a, 72, uvcap.bg(state, b, uvcap.B_CAP))
+}
+
+fn index_ok(state: u64, a: u64) -> bool {
+    return v4l2uapi.rd32(a, 0) < uvcap.g(state, uvcap.S_NBUF)
+}
+
+fn querybuf(state: u64, a: u64) -> u64 {
+    if check_type_q(a) != 0 || !index_ok(state, a) {
+        return errno.E_INVAL
+    }
+    fill_buffer(state, a, v4l2uapi.rd32(a, 0))
+    return 0
+}
+
+// QUERYBUF and QBUF carry the memory type at offset 60.
+fn check_type_q(a: u64) -> u64 {
+    return check_type(a, 4, 60)
+}
+
+fn qbuf(state: u64, a: u64) -> u64 {
+    if check_type_q(a) != 0 || !index_ok(state, a) {
+        return errno.E_INVAL
+    }
+    let b: u64 = v4l2uapi.rd32(a, 0)
+    if uvcap.g(state, uvcap.S_GONE) != 0 {
+        return errno.E_NODEV
+    }
+    if uvcap.bg(state, b, uvcap.B_STATE) != uvcap.BS_FREE {
+        return errno.E_INVAL
+    }
+    uvstream.queue_buffer(state, b)
+    fill_buffer(state, a, b)
+    return 0
+}
+
+// Oldest completed buffer (lowest sequence), or the buffer count when none is ready.
+fn ready_frame(state: u64) -> u64 {
+    var best: u64 = uvcap.MAX_BUFS
+    var b: u64 = 0
+    while b < uvcap.g(state, uvcap.S_NBUF) {
+        if uvcap.bg(state, b, uvcap.B_STATE) == uvcap.BS_DONE
+            && (best == uvcap.MAX_BUFS || uvcap.bg(state, b, uvcap.B_SEQ) < uvcap.bg(state, best, uvcap.B_SEQ)) {
+            best = b
+        }
+        b = b + 1
+    }
+    return best
+}
+
+// Never blocks: the caller (v4l2ioctl) waits and retries on E_AGAIN.
+fn dqbuf(state: u64, a: u64) -> u64 {
+    if v4l2uapi.rd32(a, 4) != v4l2uapi.BUF_TYPE_CAPTURE || v4l2uapi.rd32(a, 60) != v4l2uapi.MEMORY_MMAP {
+        return errno.E_INVAL
+    }
+    if uvcap.g(state, uvcap.S_GONE) != 0 {
+        return errno.E_NODEV
+    }
+    if uvcap.g(state, uvcap.S_STREAM) == 0 {
+        return errno.E_INVAL
+    }
+    let b: u64 = ready_frame(state)
+    if b == uvcap.MAX_BUFS {
+        return errno.E_AGAIN
+    }
+    fill_buffer(state, a, b)
+    uvcap.bs(state, b, uvcap.B_STATE, uvcap.BS_FREE)
+    v4l2uapi.wr32(a, 12, v4l2uapi.rd32(a, 12) & ~v4l2uapi.BUF_FLAG_QUEUED)
+    return 0
+}
+
+fn streamon(state: u64, a: u64) -> u64 {
+    if v4l2uapi.rd32(a, 0) != v4l2uapi.BUF_TYPE_CAPTURE || uvcap.g(state, uvcap.S_NBUF) == 0 {
+        return errno.E_INVAL
+    }
+    if uvcap.g(state, uvcap.S_GONE) != 0 {
+        return errno.E_NODEV
+    }
+    if uvcap.g(state, uvcap.S_STREAM) != 0 {
+        return 0
+    }
+    uvcap.s(state, uvcap.S_FRAMEIX, v4l2fmt.current_frame(state))
+    if uvstream.start(state) {
+        return 0
+    }
+    if uvstate.g(state, uvstate.S_WHY) == uvstate.W_BANDWIDTH {
+        return errno.E_NOSPC
+    }
+    return errno.E_IO
+}
+
+fn streamoff(state: u64, a: u64) -> u64 {
+    if v4l2uapi.rd32(a, 0) != v4l2uapi.BUF_TYPE_CAPTURE {
+        return errno.E_INVAL
+    }
+    uvstream.stop(state)
+    return 0
+}
+
+fn poll_bits(state: u64) -> u64 {
+    if uvcap.g(state, uvcap.S_GONE) != 0 {
+        return POLLERR | POLLHUP
+    }
+    if uvcap.g(state, uvcap.S_STREAM) != 0 && ready_frame(state) != uvcap.MAX_BUFS {
+        return POLLIN | POLLRDNORM
+    }
+    return 0
+}
+
+// mmap(offset): the shm object of the buffer whose offset was reported by QUERYBUF.
+fn shm_for_offset(state: u64, off: u64, len: u64) -> u64 {
+    if off == 0 || (off & ((1 << OFFSET_SHIFT) - 1)) != 0 {
+        return unixsock.USHM_MAX
+    }
+    let b: u64 = (off >> OFFSET_SHIFT) - 1
+    if b >= uvcap.g(state, uvcap.S_NBUF) || len > uvcap.bg(state, b, uvcap.B_CAP) {
+        return unixsock.USHM_MAX
+    }
+    return uvcap.bg(state, b, uvcap.B_SHM)
+}

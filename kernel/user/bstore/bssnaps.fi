@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bssnaps.fi -- snapshot and entry iterators for browsers (explorer).
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import bstore.bsbase
+
+// Iterating the snapshots of a store. `snaps_open` gives a directory
+// handle, `snaps_next` writes the next snapshot NAME (without its `S-`)
+// and says whether there was one.
+fn snaps_open(store: u64) -> u64 {
+    return io.dir_open(store)
+}
+
+static mut sn_buf: [u8; 512] = [0 as u8; 512]
+static mut sn_len: u64 = 0
+static mut sn_at: u64 = 0
+
+fn snaps_next(fd: u64, out: u64, max: u64) -> bool {
+    var going: bool = true
+    while going {
+        if sn_at >= sn_len {
+            let n: u64 = io.dir_read(fd, (&sn_buf[0]) as u64, 512)
+            if n == 0 || errno.failed(n) {
+                sn_len = 0
+                sn_at = 0
+                return false
+            }
+            sn_len = n
+            sn_at = 0
+        }
+        let rec: u64 = (&sn_buf[0]) as u64 + sn_at
+        let nm: u64 = io.dir_name(rec)
+        sn_at = sn_at + io.dir_reclen(rec)
+        // Only `S-`. A `T-` is a snapshot still being written and no
+        // reader is allowed to believe it.
+        if *((nm) as *mut u8) == 83 as u8 && *((nm + 1) as *mut u8) == 45 as u8 {
+            ulib.strncpy(out, nm + 2, max)
+            return true
+        }
+    }
+    return false
+}
+
+// The header of a snapshot: the date it was taken and the totals off its
+// `end` line. `info` is three u64: files, octets, and 1 if the snapshot
+// is COMPLETE (it has its end line) or 0 if it is not.
+//
+// `date_out` gets the date text of the header, or an empty string for a
+// snapshot written before there was one.
+fn snap_head(store: u64, name: u64, date_out: u64, info: u64) -> bool {
+    var ctx: [u8; 528] = [0 as u8; 528]
+    var buf: [u8; 256] = [0 as u8; 256]
+    __mmio_write64((info) as *mut u64, 0)
+    __mmio_write64((info + 8) as *mut u64, 0)
+    __mmio_write64((info + 16) as *mut u64, 0)
+    __mmio_write8((date_out) as *mut u8, 0 as u8)
+    let fd: u64 = io.open(bsbase.snap_name(store, name), 0)
+    if errno.failed(fd) {
+        return false
+    }
+    ulib.rd_init((&ctx[0]) as u64)
+    var first: bool = true
+    var going: bool = true
+    while going {
+        let m: u64 = ulib.rd_line(fd, (&ctx[0]) as u64, (&buf[0]) as u64, 256)
+        if m == ulib.EOF {
+            going = false
+        } else if first {
+            first = false
+            // `backup1 4096 2026-08-27 09:14:22` -- the date is whatever
+            // stands after the second space, and it may be missing.
+            var sp: u64 = 0
+            var at: u64 = 0
+            while at < m && sp < 2 {
+                if buf[at as usize] == 32 as u8 {
+                    sp = sp + 1
+                }
+                at = at + 1
+            }
+            if sp == 2 && at < m {
+                ulib.strncpy(date_out, (&buf[0]) as u64 + at, 32)
+            }
+        } else if m > 3 && buf[0] == 101 as u8 && buf[1] == 110 as u8
+                && buf[2] == 100 as u8 && buf[3] == 9 as u8 {
+            var at2: u64 = 4
+            var f: u64 = 0
+            while at2 < m && buf[at2 as usize] != 9 as u8 {
+                f = f * 10 + ((buf[at2 as usize] as u64) - 48)
+                at2 = at2 + 1
+            }
+            at2 = at2 + 1
+            var oc: u64 = 0
+            while at2 < m {
+                oc = oc * 10 + ((buf[at2 as usize] as u64) - 48)
+                at2 = at2 + 1
+            }
+            __mmio_write64((info) as *mut u64, f)
+            __mmio_write64((info + 8) as *mut u64, oc)
+            __mmio_write64((info + 16) as *mut u64, 1)
+        }
+    }
+    io.close(fd)
+    return true
+}
+
+// Walking the ENTRIES of a snapshot, so a file manager can show it as a
+// folder. `ctx` is RD_CTX octets the caller owns; `info` is two u64,
+// mode and size.
+fn entries_open(store: u64, name: u64, ctx: u64) -> u64 {
+    var buf: [u8; 64] = [0 as u8; 64]
+    let fd: u64 = io.open(bsbase.snap_name(store, name), 0)
+    if errno.failed(fd) {
+        return fd
+    }
+    ulib.rd_init(ctx)
+    // The header line is read HERE and not skipped later, because it is
+    // the only place the field count of the following lines is written
+    // down. `entries_next` would otherwise read the class as the size.
+    let m: u64 = ulib.rd_line(fd, ctx, (&buf[0]) as u64, 64)
+    bsbase.snap_v2 = m != ulib.EOF && m > 6 && buf[6] == 50 as u8
+    return fd
+}
+
+fn entries_next(fd: u64, ctx: u64, pout: u64, info: u64) -> bool {
+    var buf: [u8; 1024] = [0 as u8; 1024]
+    var going: bool = true
+    while going {
+        let m: u64 = ulib.rd_line(fd, ctx, (&buf[0]) as u64, bsbase.ENTRY_LINE_MAX)
+        if m == ulib.EOF {
+            return false
+        }
+        // Only entries. The header and the `end` line do not start with
+        // a slash, and that is the whole rule.
+        if m > 0 && buf[0] == 47 as u8 {
+            var k: u64 = 0
+            while k < m && buf[k as usize] != 9 as u8 && k < 255 {
+                __mmio_write8((pout + k) as *mut u8, buf[k as usize])
+                k = k + 1
+            }
+            __mmio_write8((pout + k) as *mut u8, 0 as u8)
+            var at: u64 = k + 1
+            var mo: u64 = 0
+            while at < m && buf[at as usize] != 9 as u8 {
+                mo = mo * 8 + ((buf[at as usize] as u64) - 48)
+                at = at + 1
+            }
+            at = at + 1
+            if bsbase.snap_v2 {
+                while at < m && buf[at as usize] != 9 as u8 {
+                    at = at + 1
+                }
+                at = at + 1
+            }
+            var sz: u64 = 0
+            while at < m && buf[at as usize] != 9 as u8 {
+                sz = sz * 10 + ((buf[at as usize] as u64) - 48)
+                at = at + 1
+            }
+            __mmio_write64((info) as *mut u64, mo)
+            __mmio_write64((info + 8) as *mut u64, sz)
+            return true
+        }
+    }
+    return false
+}
+
+// ------------------------------------------------- the counters, read only

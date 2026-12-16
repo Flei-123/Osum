@@ -3,12 +3,16 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksgfx
+import lib.kstate.ksproc
+import lib.modes.modeadhoc
+import lib.modes.words_crash
 import sched.proc.procfault
 import sched.proc.procmap
 import arch.x86_64.guard
 import ui.wm
 import ui.wm.wmcursor
-import gfx.cursor
+import cursor
 import ui.wm.wmblur
 import ui.wm.wmdraw
 import ui.wm.wmbase
@@ -18,12 +22,12 @@ import arch.cpu
 
 export {
     init, ready,
-    blit, glyph_into, kern_of, clip_set, clip_get, clip_len, clip_set_k, clip_get_k,
-    set_icon_font, icon_font, set_bold_font, bold_font,
+    blit, glyph_into, kern_of, clip_set, clip_get, clip_len,
+    set_icon_font, set_bold_font,
     F_UI, F_MONO, F_ICON, F_BOLD, FONT_ROLES,
     shape, set_shape,
     blits, rows_copied, pixels, glyph_calls, clip_writes, clip_reads,
-    stage_lost, stage_of, glyph_build,
+    stage_of, glyph_build,
     race_ready, race_soll, race_core, race_char, RACE_PX,
     fetch,
     selftest, selftest_max,
@@ -67,15 +71,15 @@ const F_BOLD: u64 = 3
 const FONT_ROLES: u64 = 4
 
 fn base(state: u64) -> u64 {
-    return state + kstate.WIG_OFF
+    return state + ksgfx.WIG_OFF
 }
 
 fn gs(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.WIG_OFF + off)
+    return kstate.get(state, ksgfx.WIG_OFF + off)
 }
 
 fn ss(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.WIG_OFF + off, v)
+    kstate.set(state, ksgfx.WIG_OFF + off, v)
 }
 
 fn ready(state: u64) -> bool {
@@ -115,7 +119,7 @@ fn shape(state: u64) -> u64 {
 }
 
 fn set_shape(state: u64, s: u64) {
-    if s >= cursor.FORMEN {
+    if s >= cursor.SHAPE_COUNT {
         return
     }
     ss(state, S_SHAPE, s)
@@ -276,22 +280,6 @@ fn set_bold_font(state: u64, f: u64) {
     ss(state, S_BOLDFONT, f + 1)
 }
 
-fn bold_font(state: u64) -> u64 {
-    let n: u64 = gs(state, S_BOLDFONT)
-    if n == 0 {
-        return ttf.MAX_FONTS
-    }
-    return n - 1
-}
-
-fn icon_font(state: u64) -> u64 {
-    let n: u64 = gs(state, S_ICONFONT)
-    if n == 0 {
-        return ttf.MAX_FONTS
-    }
-    return n - 1
-}
-
 const STAGE_LIMIT: u64 = 20000000
 
 static mut stage_who: [u64; 1] = [0 as u64; 1]
@@ -320,13 +308,9 @@ fn stage_clear(hat: u64) {
     }
 }
 
-fn stage_lost() -> u64 {
-    return stage_beside[0]
-}
-
 fn shared_stage(state: u64) -> bool {
-    return kstate.mode_on(state, kstate.M_GBLIND)
-        || kstate.mode_on(state, kstate.M_GLOCK)
+    return kstate.mode_on(state, modeadhoc.M_GBLIND)
+        || kstate.mode_on(state, words_crash.M_GLOCK)
 }
 
 fn stage_of(state: u64) -> u64 {
@@ -334,10 +318,10 @@ fn stage_of(state: u64) -> u64 {
         return base(state) + STAGE_OFF
     }
     var k: u64 = cpu.here(state)
-    if k >= kstate.MAX_CPUS {
+    if k >= ksproc.MAX_CPUS {
         k = 0
     }
-    return state + kstate.WIGST_OFF + k * STAGE_MAX
+    return state + ksgfx.WIGST_OFF + k * STAGE_MAX
 }
 
 fn stage_if_split(state: u64) -> u64 {
@@ -348,7 +332,7 @@ fn stage_if_split(state: u64) -> u64 {
 }
 
 fn stage_if_lock(state: u64) -> u64 {
-    if !kstate.mode_on(state, kstate.M_GLOCK) {
+    if !kstate.mode_on(state, words_crash.M_GLOCK) {
         return 0
     }
     return stage_on(cpu.here(state))
@@ -534,39 +518,6 @@ fn clip_set(state: u64, me: u64, src: u64, n: u64) -> u64 {
     return len
 }
 
-fn clip_set_k(state: u64, src: u64, n: u64) -> u64 {
-    var len: u64 = n
-    if len > CLIP_MAX {
-        len = CLIP_MAX
-    }
-    let bz: u64 = stage_on(cpu.here(state))
-    var k: u64 = 0
-    while k < len {
-        kstate.set8(base(state) + CLIP_OFF + k, kstate.get8(src + k) as u8)
-        k = k + 1
-    }
-    ss(state, S_CLIPLEN, len)
-    ss(state, S_CLIPW, gs(state, S_CLIPW) + 1)
-    stage_clear(bz)
-    return len
-}
-
-fn clip_get_k(state: u64, dst: u64, max: u64) -> u64 {
-    let bz: u64 = stage_on(cpu.here(state))
-    var len: u64 = gs(state, S_CLIPLEN)
-    if len > max {
-        len = max
-    }
-    var k: u64 = 0
-    while k < len {
-        kstate.set8(dst + k, kstate.get8(base(state) + CLIP_OFF + k) as u8)
-        k = k + 1
-    }
-    ss(state, S_CLIPR, gs(state, S_CLIPR) + 1)
-    stage_clear(bz)
-    return len
-}
-
 fn clip_get(state: u64, me: u64, dst: u64, max: u64) -> u64 {
     let bz: u64 = stage_on(cpu.here(state))
     var len: u64 = gs(state, S_CLIPLEN)
@@ -611,7 +562,7 @@ fn selftest(state: u64) -> u64 {
     if kern_of(state, 2, 15, 65, 86) == 0 {
         gut = gut + 1
     }
-    if kstate.WIG_MAX == 0x3000 {
+    if ksgfx.WIG_MAX == 0x3000 {
         gut = gut + 1
     }
     return gut

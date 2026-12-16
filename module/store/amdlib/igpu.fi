@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Binds the register BAR (BAR5) of the bound iGPU into mmio.fi and refuses chips whose register layout
+// is not the one in smuregs.fi.
+profile kernel
+
+import amdlib.kline
+import amdlib.mmio
+
+extern fn k_pcicfg_read(off: u64) -> u64;
+extern fn k_pcibar(n: u64, out: u64) -> u64;
+extern fn k_ioremap(phys: u64, size: u64) -> u64;
+
+export { attach, print_attach, E_OK, E_VENDOR, E_DEVICE, E_BAR, E_MAP }
+
+const E_OK: u64 = 0
+const E_VENDOR: u64 = 1
+const E_DEVICE: u64 = 2
+const E_BAR: u64 = 3
+const E_MAP: u64 = 4
+
+const VENDOR_ATI: u64 = 0x1002
+// The ids of the Renoir code path in Linux (amdgpu_drv.c:2078-2081: Barcelo, Renoir, Cezanne, Lucienne).
+const DEV_BARCELO: u64 = 0x15E7
+const DEV_RENOIR: u64 = 0x1636
+const DEV_CEZANNE: u64 = 0x1638
+const DEV_LUCIENNE: u64 = 0x164C
+const ID_MASK: u64 = 0xFFFF
+const ID_SHIFT: u64 = 16
+// amdgpu maps the registers from BAR5 for every chip after Bonaire (amdgpu_device.c, rmmio_base).
+const BAR_REGS: u64 = 5
+const BAR_FLAG_IO: u64 = 1
+// The highest register used is REG_PWR (0x16B83 * 4 + 4); the real BAR is 512 KB.
+const MIN_BAR_BYTES: u64 = 0x5B000
+
+static mut bar: [u64; 3] = [0 as u64; 3]
+
+fn known_device(device: u64) -> bool {
+    return device == DEV_BARCELO || device == DEV_RENOIR || device == DEV_CEZANNE || device == DEV_LUCIENNE
+}
+
+fn attach() -> u64 {
+    let id: u64 = k_pcicfg_read(0)
+    if (id & ID_MASK) != VENDOR_ATI {
+        return E_VENDOR
+    }
+    if !known_device((id >> ID_SHIFT) & ID_MASK) {
+        return E_DEVICE
+    }
+    if k_pcibar(BAR_REGS, (&bar[0]) as u64) != 0 {
+        return E_BAR
+    }
+    if bar[0] == 0 || (bar[2] & BAR_FLAG_IO) != 0 || bar[1] < MIN_BAR_BYTES {
+        return E_BAR
+    }
+    let virt: u64 = k_ioremap(bar[0], bar[1])
+    if virt == 0 {
+        return E_MAP
+    }
+    mmio.attach(virt, bar[1])
+    return E_OK
+}
+
+// M: result of attach() and the register BAR it saw.
+fn print_attach(prefix: u64, rc: u64) {
+    var tag: [u8; 2] = "M\0"
+    var k_rc: [u8; 3] = "rc\0"
+    var k_base: [u8; 5] = "base\0"
+    var k_sz: [u8; 3] = "sz\0"
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_kv((&k_rc[0]) as u64, rc, 2)
+    kline.put_kv((&k_base[0]) as u64, bar[0], 8)
+    kline.put_kv((&k_sz[0]) as u64, bar[1], 8)
+    kline.flush()
+}

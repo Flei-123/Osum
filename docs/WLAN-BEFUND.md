@@ -52,7 +52,7 @@ Die Baeume, aus denen gelesen wurde:
 
 ---
 
-## 2. WELCHE CHIPS AUF JUSTINS ZIELHARDWARE REALISTISCH SIND
+## 2. WELCHE CHIPS AUF TESTERS ZIELHARDWARE REALISTISCH SIND
 
 `docs/REALHW.md` nennt drei Familien. Alle drei sind bestaetigt — die
 PCI-Nummern stehen so im Linux-Treiber:
@@ -99,7 +99,7 @@ kaufen und einstecken kann, sie steckt in sehr vielen Laptops von
 einer halbwegs offenen Beschreibung des Kommandoformats, und die
 Firmware ist deutlich kleiner. Er ist damit der beste Kandidat, wenn
 man EINE Karte kaufen darf, um sie zu unterstuetzen — aber er ist nicht
-der Chip, der in Justins vorhandenen Geraeten steckt, und ein Treiber
+der Chip, der in the Boss's vorhandenen Geraeten steckt, und ein Treiber
 fuer einen Chip, den niemand hat, ist eine Behauptung.
 
 ### Qualcomm QCA6390
@@ -442,7 +442,7 @@ Kopf.
 * **Kein TKIP, kein WEP.** Beide sind gebrochen. Sie werden erkannt
   und benannt, damit ein Netz nicht stumm als „offen" durchgeht, und
   dann abgelehnt.
-* **Kein 802.1X / EAP.** Das ist Firmennetz. Justins Ziel ist das
+* **Kein 802.1X / EAP.** Das ist Firmennetz. the Boss's Ziel ist das
   WLAN zu Hause.
 * **Kein Management Frame Protection (802.11w/BIP).** Erkannt und
   gemeldet, nicht umgesetzt.

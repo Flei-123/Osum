@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.rt
+import kvfile
+import std.dir
+import crashd.crashtext
+
+export { CRASH_DIR, SENT_LOG, pending, mark_sent, is_report_name }
+
+const CRASH_DIR: str = "/var/crash"
+const SENT_LOG: str = "/var/crash/.crashd.sent"
+
+fn is_report_name(name: str) -> bool {
+    if name.n < 5 || name.n > 60 {
+        return false
+    }
+    let c: u8 = rt.ld8(name.p as u64, 0)
+    if c < 48 as u8 || c > 57 as u8 {
+        return false
+    }
+    return rt.mem_eq(name.p as u64 + (name.n - 4) as u64, ".txt".p as u64, 4)
+}
+
+fn listed(log: *mut rt.Buf, name: str) -> bool {
+    let p: u64 = (*log).ptr
+    let n: usize = (*log).len
+    var i: usize = 0
+    while i < n {
+        let e: usize = kvfile.line_end(p, n, i)
+        if e - i == name.n && rt.mem_eq(p + i as u64, name.p as u64, name.n) {
+            return true
+        }
+        i = e + 1
+    }
+    return false
+}
+
+fn read_log(log: *mut rt.Buf) {
+    var path: rt.Buf = rt.buf_new()
+    crashtext.cstr(&path, SENT_LOG)
+    let _ok: bool = rt.read_file(path.ptr, log)
+    rt.buf_free(&path)
+}
+
+#[allow_escape]
+fn pending(out: *mut rt.Buf, limit: u64) -> u64 {
+    var log: rt.Buf = rt.buf_new()
+    read_log(&log)
+    var d: dir.Dir = dir.open(CRASH_DIR)
+    var count: u64 = 0
+    if !dir.is_open(&d) {
+        rt.buf_free(&log)
+        return 0
+    }
+    while count < limit && dir.next(&d) {
+        if is_report_name(d.name) && !listed(&log, d.name) {
+            rt.buf_push_bytes(out, d.name.p as u64, d.name.n)
+            rt.buf_push(out, 10 as u8)
+            count = count + 1
+        }
+    }
+    dir.close(&d)
+    rt.buf_free(&log)
+    return count
+}
+
+fn mark_sent(name: u64, n: usize) -> bool {
+    var log: rt.Buf = rt.buf_new()
+    read_log(&log)
+    rt.buf_push_bytes(&log, name, n)
+    rt.buf_push(&log, 10 as u8)
+    var path: rt.Buf = rt.buf_new()
+    crashtext.cstr(&path, SENT_LOG)
+    let ok: bool = rt.write_file(path.ptr, log.ptr, log.len)
+    rt.buf_free(&path)
+    rt.buf_free(&log)
+    return ok
+}

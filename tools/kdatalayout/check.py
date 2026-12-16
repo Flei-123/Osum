@@ -1,14 +1,17 @@
+import glob
 import re
 import sys
+
+KSTATE_FILE = "kernel/lib/kstate.fi"
 
 CONST_RE = re.compile(r"^const (\w+): u64 = ([^/\n]+?)\s*(?://.*)?$", re.M)
 
 LAYOUTS = [
     {
         "file": "kernel/pwr/pmon.fi",
-        "region": "kstate.PMON_MAX",
+        "region": "ksnet.PMON_MAX",
         "tables": [
-            ("TASKS", "TBYTES", "kstate.MAX_TASKS"),
+            ("TASKS", "TBYTES", "ksproc.MAX_TASKS"),
             ("BUCKETS", "BBYTES", "NBUCKET"),
             ("WAPP", "1", "WAPP_MAX"),
             ("WSEK", "1", "8"),
@@ -18,16 +21,16 @@ LAYOUTS = [
     },
     {
         "file": "kernel/net/netmon.fi",
-        "region": "kstate.NETMON_MAX",
+        "region": "ksnet.NETMON_MAX",
         "tables": [
-            ("TASKS", "TBYTES", "kstate.MAX_TASKS"),
+            ("TASKS", "TBYTES", "ksproc.MAX_TASKS"),
             ("SOCKS", "SBYTES", "NSOCK"),
             ("PROGS", "PBYTES", "NPROG"),
         ],
     },
     {
         "file": "kernel/bus/bus.fi",
-        "region": "kstate.BUS_MAX",
+        "region": "ksnet.BUS_MAX",
         "tables": [
             ("SVCS", "SVC_BYTES", "SVC_MAX"),
             ("SUBS", "SUB_BYTES", "SUB_MAX"),
@@ -40,8 +43,8 @@ LAYOUTS = [
     },
     {
         "file": "kernel/bus/bus.fi",
-        "region": "kstate.BUSBOX_MAX",
-        "tables": [("0", "BOX_BYTES", "kstate.MAX_TASKS")],
+        "region": "ksfs.BUSBOX_MAX",
+        "tables": [("0", "BOX_BYTES", "ksproc.MAX_TASKS")],
     },
 ]
 
@@ -58,6 +61,8 @@ class Consts:
             if text is None:
                 with open(f"{self.root}/{path}") as handle:
                     text = handle.read()
+                if path == KSTATE_FILE:
+                    text += "".join(open(f).read() for f in sorted(glob.glob(f"{self.root}/kernel/lib/kstate/*.fi")))
             self.files[path] = dict(CONST_RE.findall(text))
         return self.files[path]
 
@@ -65,9 +70,9 @@ class Consts:
         expr = expr.strip()
         def sub(match):
             qualified, name = match.group(1), match.group(2)
-            target = "kernel/lib/kstate.fi" if qualified else path
+            target = KSTATE_FILE if qualified else path
             return str(self.value(target, self.table(target)[name]))
-        resolved = re.sub(r"\b(kstate\.)?([A-Z][A-Z0-9_]+)\b", sub, expr)
+        resolved = re.sub(r"\b((?:kstate|ks[a-z]+)\.)?([A-Z][A-Z0-9_]+)\b", sub, expr)
         if not re.fullmatch(r"[0-9a-fA-Fx+*\-() ]+", resolved):
             raise ValueError(f"cannot evaluate {expr!r} in {path}")
         return eval(resolved)

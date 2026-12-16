@@ -3,7 +3,7 @@ import std.rt
 import std.crypto.sha256
 
 export { Sink, sink_new, sink_feed, sink_raw_digest, sink_body_digest,
-    HEAD_KEEP, PHASE_HEAD, PHASE_BODY, PHASE_BAD }
+    sink_complete, HEAD_KEEP, PHASE_HEAD, PHASE_BODY, PHASE_BAD }
 
 const HDR_CAP: usize = 8192
 const HEAD_KEEP: usize = 240
@@ -22,6 +22,8 @@ struct Sink {
     phase: u64,
     chunked: bool,
     framing_bad: bool,
+    has_length: bool,
+    content_length: u64,
     ck_state: u64,
     ck_len: u64,
     ck_digits: u64,
@@ -41,6 +43,8 @@ fn sink_new() -> Sink {
         phase: PHASE_HEAD,
         chunked: false,
         framing_bad: false,
+        has_length: false,
+        content_length: 0,
         ck_state: CK_SIZE,
         ck_len: 0,
         ck_digits: 0,
@@ -100,6 +104,56 @@ fn has_chunked(s: *mut Sink) -> bool {
         i = i + 1
     }
     return false
+}
+
+// Finds "content-length:" (case-insensitive) and parses the decimal value after it.
+fn find_length(s: *mut Sink) {
+    var w: [u8; 16] = "content-length:\0"
+    let n: usize = (*s).hdr_len
+    var i: usize = 0
+    while i + 15 <= n {
+        var k: usize = 0
+        while k < 15 && lower((*s).hdr[i + k]) == w[k] {
+            k = k + 1
+        }
+        if k == 15 {
+            parse_length(s, i + 15)
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn parse_length(s: *mut Sink, from: usize) {
+    var i: usize = from
+    while i < (*s).hdr_len && (*s).hdr[i] == 32 as u8 {
+        i = i + 1
+    }
+    var v: u64 = 0
+    var digits: u64 = 0
+    while i < (*s).hdr_len && (*s).hdr[i] >= 48 as u8 && (*s).hdr[i] <= 57 as u8 {
+        v = v * 10 + ((*s).hdr[i] - 48 as u8) as u64
+        digits = digits + 1
+        i = i + 1
+    }
+    (*s).has_length = digits > 0
+    (*s).content_length = v
+}
+
+// A body is only complete when its framing says so: chunked needs the final
+// zero chunk, Content-Length needs every octet. A dropped connection otherwise
+// looks like a clean end of file (r1397: 23 MB root image arrived as 7-12 MB).
+fn sink_complete(s: *mut Sink) -> bool {
+    if (*s).phase != PHASE_BODY {
+        return false
+    }
+    if (*s).chunked {
+        return (*s).ck_state == CK_DONE && !(*s).framing_bad
+    }
+    if (*s).has_length {
+        return (*s).body_octets == (*s).content_length
+    }
+    return true
 }
 
 fn emit(s: *mut Sink, out: *mut rt.Buf, p: u64, n: usize) {
@@ -200,6 +254,7 @@ fn sink_feed(s: *mut Sink, p: u64, n: usize, out: *mut rt.Buf) {
             if head_done(s) {
                 (*s).phase = PHASE_BODY
                 (*s).chunked = has_chunked(s)
+                find_length(s)
             }
         }
     }

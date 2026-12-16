@@ -2,6 +2,7 @@
 #include "lkpi.h"
 
 #define LINE_MAX 256
+#define WARN_PATH_COMPONENTS 2
 
 struct sink {
 	char *buf;
@@ -321,9 +322,26 @@ int _printk(const char *fmt, ...)
 	return length;
 }
 
+static const char *path_tail(const char *file, int components)
+{
+	const char *p = file + strlen(file);
+
+	while (p > file) {
+		p--;
+		if (*p == '/' && --components == 0)
+			return p + 1;
+	}
+	return file;
+}
+
+void lkpi_warn_at(const char *file, int line, const char *func)
+{
+	_printk("lkpi: WARNING %s:%d %s\n", path_tail(file, WARN_PATH_COMPONENTS), line, func);
+}
+
 void lkpi_halt(const char *file, int line)
 {
-	_printk("lkpi: BUG %s:%d\n", file, line);
+	_printk("lkpi: BUG %s:%d\n", path_tail(file, WARN_PATH_COMPONENTS), line);
 	for (;;)
 		__asm__ volatile("cli; hlt");
 }

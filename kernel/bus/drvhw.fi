@@ -2,16 +2,21 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksnet
+import lib.modes.words_iwl
 import bus.pci
 import bus.drvfw
 import lib.ksym
 import mm.mmframe
-import drv.net.wlanbed
+import drv.net.wlan.wlanbed
 import arch.x86_64.apic
+import sched.time
+import arch.x86_64.pat
+import klog
 
 export {
-    init, clock_ns, mmio_fake, mmio_rd, mmio_wr, pcicfg_read, pcicfg_write, pcibar, ioremap, frames, frames_free, mark, reclaim_window, reclaim_owner, granted,
-    HW_OK, HW_DENIED, HW_NOCTX, HW_RANGE, MAX_RUNS, MAX_FRAMES
+    init, clock_ns, mmio_fake, mmio_rd, mmio_wr, pcicfg_read, pcicfg_write, pcibar, ioremap, ioremap_attr, frames, frames_free, mark, reclaim_window, reclaim_owner, granted,
+    HW_OK, HW_DENIED, HW_NOCTX, HW_RANGE, MAX_RUNS, MAX_FRAMES, RIGHT_INPUT
 }
 
 const HW_OK: u64 = 0
@@ -26,13 +31,13 @@ const CTX_PCI_INDEX: u64 = 80
 const RIGHT_PCICFG: u64 = 1
 const RIGHT_MMIO: u64 = 2
 const RIGHT_DMA: u64 = 8
+const RIGHT_INPUT: u64 = 256
 
 const CFG_COMMAND: u64 = 4
 const CFG_COMMAND_MASK: u64 = 0x407
 const CFG_SAFE_FROM: u64 = 0x40
 const CFG_SIZE: u64 = 256
 const BAR_COUNT: u64 = 6
-const NS_PER_TICK: u64 = 10000000
 
 const MAX_RUNS: u64 = 256
 const MAX_FRAMES: u64 = 1024
@@ -48,6 +53,7 @@ fn init() {
     ksym.hw_set(ksym.H_PCICFG_WRITE, ksym.addr_2u(pcicfg_write))
     ksym.hw_set(ksym.H_PCIBAR, ksym.addr_2u(pcibar))
     ksym.hw_set(ksym.H_IOREMAP, ksym.addr_2u(ioremap))
+    ksym.hw_set(ksym.H_IOREMAP_ATTR, ksym.addr_3u(ioremap_attr))
     ksym.hw_set(ksym.H_FRAMES, ksym.addr_1u(frames))
     ksym.hw_set(ksym.H_FRAMES_FREE, ksym.addr_2u(frames_free))
     ksym.hw_set(ksym.H_CLOCK_NS, ksym.addr_0u(clock_ns))
@@ -61,7 +67,7 @@ fn mmio_fake() -> u64 {
     if state == 0 || !allowed(RIGHT_MMIO) {
         return 0
     }
-    if !pci.fake_wlan_active(state) || !kstate.mode_on(state, kstate.M_IWLCOMPAT) {
+    if !pci.fake_wlan_active(state) || !kstate.mode_on(state, words_iwl.M_IWLCOMPAT) {
         return 0
     }
     return wlanbed.mmio_region(state)
@@ -80,15 +86,15 @@ fn clock_ns() -> u64 {
     if state == 0 {
         return 0
     }
-    return kstate.get(state, kstate.TICKS) * NS_PER_TICK
+    return time.mono_ns(state)
 }
 
 fn bound_index(state: u64) -> u64 {
-    return kstate.get(state + kstate.MODULE_OFF + CTX_OFF, CTX_PCI_INDEX)
+    return kstate.get(state + ksnet.MODULE_OFF + CTX_OFF, CTX_PCI_INDEX)
 }
 
 fn bound_bdf(state: u64) -> u64 {
-    return kstate.get(state + kstate.MODULE_OFF + CTX_OFF, CTX_BDF)
+    return kstate.get(state + ksnet.MODULE_OFF + CTX_OFF, CTX_BDF)
 }
 
 fn allowed(right: u64) -> bool {
@@ -162,8 +168,13 @@ fn inside_memory_bar(state: u64, phys: u64, size: u64) -> bool {
 }
 
 fn ioremap(phys: u64, size: u64) -> u64 {
+    return ioremap_attr(phys, size, pat.ATTR_UC)
+}
+
+// attr = pat.ATTR_UC|WC|WB. WC/WB degrade to UC when this core's PAT has no such entry (see pat.index_for).
+fn ioremap_attr(phys: u64, size: u64, attr: u64) -> u64 {
     let state: u64 = drvfw.bound_state()
-    if state == 0 || !allowed(RIGHT_MMIO) {
+    if state == 0 || !allowed(RIGHT_MMIO) || attr >= pat.N_ATTR {
         return 0
     }
     if !inside_memory_bar(state, phys, size) {
@@ -173,7 +184,19 @@ fn ioremap(phys: u64, size: u64) -> u64 {
     if fake != 0 {
         return fake
     }
-    return apic.map_range(state, phys, size)
+    let virt: u64 = apic.map_range_attr(state, phys, size, attr)
+    if virt != 0 && attr != pat.ATTR_UC {
+        log_window(state, attr, apic.pde_cache_bits(state, virt))
+    }
+    return virt
+}
+
+// Non-UC windows are rare (frame buffers, VRAM apertures); the line lets gates and field logs see the cache type
+// the page table really got.
+fn log_window(state: u64, attr: u64, bits: u64) {
+    var src: [u8; 6] = "drvhw\0"
+    var msg: [u8; 33] = "ioremap attr, window cache bits:\0"
+    klog.sayhh(state, klog.L_INFO, (&src[0]) as u64, (&msg[0]) as u64, attr, bits)
 }
 
 fn granted() -> u64 {

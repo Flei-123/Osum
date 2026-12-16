@@ -1,0 +1,86 @@
+import mem
+import ctx
+import efi
+import con
+import cfg
+import devpath
+import bootdev
+
+export { add, owns, start }
+
+const BS_LOAD_IMAGE: u64 = 200
+const BS_START_IMAGE: u64 = 208
+const MAX_CHAINS: u64 = 4
+const MAX_PREFIX: u64 = 400
+const NONE: u64 = 0xFFFFFFFF
+
+static mut chain_count: u64 = 0
+static mut chain_idx: [u64; 4] = [0 as u64; 4]
+static mut chain_dev: [u64; 4] = [0 as u64; 4]
+static mut chain_file: [u64; 4] = [0 as u64; 4]
+static mut path_buf: [u8; 512] = [0 as u8; 512]
+
+// Appends a menu entry that chainloads <path> from the volume <dev>; title and path must
+// stay valid until boot (static buffers).
+fn add(c: u64, title: u64, dev: u64, path: u64) -> bool {
+    let n: u64 = mem.get64(c + ctx.C_NENT)
+    if n >= ctx.MAX_ENTRIES || chain_count >= MAX_CHAINS {
+        return false
+    }
+    let e: u64 = cfg.entry(c, n)
+    mem.zero(e, ctx.ENTRY_SIZE)
+    mem.set64(e + ctx.E_TITLE, title)
+    mem.set64(e + ctx.E_KERNEL, path)
+    mem.set64(c + ctx.C_NENT, n + 1)
+    let slot: u64 = chain_count * 8
+    mem.set64((&chain_idx[0]) as u64 + slot, n)
+    mem.set64((&chain_dev[0]) as u64 + slot, dev)
+    mem.set64((&chain_file[0]) as u64 + slot, path)
+    chain_count = chain_count + 1
+    return true
+}
+
+fn slot_of(idx: u64) -> u64 {
+    var i: u64 = 0
+    while i < chain_count {
+        if mem.get64((&chain_idx[0]) as u64 + i * 8) == idx {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn owns(idx: u64) -> bool {
+    return slot_of(idx) != NONE
+}
+
+// Only returns when loading failed or the started image exited.
+fn start(c: u64, idx: u64) -> u64 {
+    var s_go: [u8; 20] = "\nosboot: chainload \0"
+    var s_nl: [u8; 2] = "\n\0"
+    let slot: u64 = slot_of(idx)
+    if slot == NONE {
+        return efi.LOAD_ERROR
+    }
+    let file: u64 = mem.get64((&chain_file[0]) as u64 + slot * 8)
+    let prefix: u64 = bootdev.handle_path(c, mem.get64((&chain_dev[0]) as u64 + slot * 8))
+    if prefix == 0 {
+        return efi.LOAD_ERROR
+    }
+    let len: u64 = devpath.length(prefix)
+    if len == 0 || len > MAX_PREFIX {
+        return efi.LOAD_ERROR
+    }
+    let dp: u64 = (&path_buf[0]) as u64
+    devpath.append_file(dp, prefix, len, file)
+    let parent: u64 = mem.get64(c + ctx.C_IMG)
+    let r: u64 = efi.call6(efi.bs_fn(c, BS_LOAD_IMAGE), 0, parent, dp, 0, 0, efi.out_addr(c, 0))
+    if r != 0 {
+        return r
+    }
+    con.say(c, (&s_go[0]) as u64)
+    con.say(c, file)
+    con.say(c, (&s_nl[0]) as u64)
+    return efi.call3(efi.bs_fn(c, BS_START_IMAGE), efi.out(c, 0), 0, 0)
+}

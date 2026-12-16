@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import drv.blk.ahci
+import block.blkext
+import block.blkguard
+import block.blkindex
+import block.blklazy
+import block.blkperf
+import block.blkstat
+import crypto.cryptstate
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.kstate
+import mm.mmframe
+import block.mscbind
+import drv.blk.nvme
+import serial
+import lib.modes.words_vfs
+import block.blk.blkata
+import block.blk.blkcache
+import block.blk.blkdma
+import block.blk.blkflush
+import block.blk.blkshare
+import block.blk.blkstream
+import block.blk.blkwbio
+
+const ATA_READ: u8 = 0x20
+
+const ATA_FLUSH: u8 = 0xE7
+
+fn ata_read_on(lba: u64, dst: u64, slave: bool) -> bool {
+    blkata.ata_select_on(lba, slave)
+    serial.out8(blkshare.ATA_CMD, ATA_READ)
+    if !blkata.ata_wait(true) {
+        blkata.ata_report(lba, false)
+        blkata.ata_recover(slave)
+        return false
+    }
+    var i: u64 = 0
+    while i < blkshare.BLOCK_SIZE / 2 {
+        __mmio_write16((dst + i * 2) as *mut u16, blkata.in16(blkshare.ATA_DATA) as u16)
+        i = i + 1
+    }
+    return true
+}
+
+fn flush(state: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = flush_held(state)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn flush_held(state: u64) -> bool {
+    let _lazy: bool = blkflush.lazy_settle_held()
+    blkflush.wb_flush(state)
+    // w-disklag: AHCI writes are no longer flushed one by one; the
+    // barriers (journal commit, sync, shutdown) arrive here.
+    if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_AHCI {
+        blkshare.v_dev_flushes = blkshare.v_dev_flushes + 1
+        return ahci.flush(state)
+    }
+    if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_NVME {
+        if blkdma.nocacheflush(state) {
+            return true
+        }
+        blkshare.v_dev_flushes = blkshare.v_dev_flushes + 1
+        return nvme.flush(state)
+    }
+    if blkata.is_usb(kstate.get(state, ksfs.DISK_DEV)) {
+        return mscbind.sync_at(state, blkata.usb_slot(kstate.get(state, ksfs.DISK_DEV)))
+    }
+    if kstate.get(state, ksfs.DISK_DEV) != blkshare.DEV_ATA {
+        return true
+    }
+    serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+    serial.io_wait()
+    serial.out8(blkshare.ATA_CMD, ATA_FLUSH)
+    serial.io_wait()
+    return blkata.ata_wait(false)
+}
+
+fn flush_on(state: u64, dev: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = flush_on_held(state, dev)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn flush_on_held(state: u64, dev: u64) -> bool {
+    if blkata.is_usb(dev) {
+        return mscbind.sync_at(state, blkata.usb_slot(dev))
+    }
+    return flush(state)
+}
+
+fn probe_ata1(state: u64, n: u64) -> bool {
+    kstate.set(state, ksfs.DISK2_DEV, blkshare.DEV_ATA1)
+    kstate.set(state, ksfs.DISK2_BLOCKS, 0)
+    if !blkata.ata1_present(state) {
+        return false
+    }
+    var probe: [u8; 512] = [0 as u8; 512]
+    if !ata_read_on(0, (&probe[0]) as u64, true) {
+        return false
+    }
+    var size: u64 = n
+    let real: u64 = blkdma.identify(state, true)
+    if real != 0 {
+        size = real
+    }
+    kstate.set(state, ksfs.DISK2_BLOCKS, size)
+    return true
+}
+
+fn ata_read_twice(lba: u64, dst: u64, slave: bool) -> bool {
+    if ata_read_on(lba, dst, slave) {
+        return true
+    }
+    return ata_read_on(lba, dst, slave)
+}
+
+// ================================ RUNDE TON: 32 SEKTOREN AUF EINMAL
+fn ata_read_run(lba: u64, dst: u64, n: u64, slave: bool) -> bool {
+    if blkdma.dma_ready(dst, n) && blkdma.dma_run(lba, dst, n, slave, false) {
+        return true
+    }
+    blkata.ata_select_n(lba, slave, n)
+    serial.out8(blkshare.ATA_CMD, ATA_READ)
+    var s: u64 = 0
+    while s < n {
+        if !blkata.ata_wait(true) {
+            blkata.ata_report(lba + s, false)
+            blkata.ata_recover(slave)
+            return false
+        }
+        blkata.insw(blkshare.ATA_DATA, dst + s * blkshare.BLOCK_SIZE, blkshare.BLOCK_SIZE / 2)
+        // VIERHUNDERT NANOSEKUNDEN, VIERMAL DER ERSATZSTATUS.
+        serial.in8(blkshare.ATA_CTRL)
+        serial.in8(blkshare.ATA_CTRL)
+        serial.in8(blkshare.ATA_CTRL)
+        serial.in8(blkshare.ATA_CTRL)
+        s = s + 1
+    }
+    return true
+}
+
+const WM_EAGER: u64 = 0
+
+fn wb_drop_table(state: u64) {
+    if !blkflush.wb_flush(state) {
+        return
+    }
+    let b: u64 = blkstream.cg(state, blkshare.W_BASE)
+    blkstream.cs(state, blkshare.W_BASE, 0)
+    mmframe.frame_free_run(state, b, blkwbio.wb_frames(state))
+}
+
+fn wb_begin(state: u64) {
+    let want: u64 = blkwbio.wb_want(state)
+    if blkstream.cg(state, blkshare.W_BASE) != 0 && blkstream.cg(state, blkshare.W_DEPTH) == 0 && want > blkstream.wb_slots(state) {
+        wb_drop_table(state)
+    }
+    if blkstream.cg(state, blkshare.W_BASE) == 0 && kstate.get(state, ksmem.BITMAP) != 0 {
+        // 8 frames of slot keys + 512 frames of sector data
+        let b: u64 = blkwbio.wb_grab(state, want)
+        if b != 0 {
+            var i: u64 = 0
+            while i < blkstream.wb_slots(state) {
+                __mmio_write64((b + i * 8) as *mut u64, 0)
+                i = i + 1
+            }
+            blkstream.cs(state, blkshare.W_BASE, b)
+            blkstream.cs(state, blkshare.W_DIRTY, 0)
+            blkstream.cs(state, blkshare.W_EVICTS, 0)
+            blkwbio.wb_bounds_reset(state)
+        }
+    }
+    if want > blkshare.WB_SLOTS_SMALL || blkstream.wb_slots(state) <= blkshare.WB_SLOTS_SMALL || blkstream.cg(state, blkshare.W_DIRTY) > blkshare.WB_SLOTS_SMALL / 2 {
+        blkstream.cs(state, blkshare.W_USED, kstate.get(state, ksproc.TICKS))
+    }
+    blkstream.cs(state, blkshare.W_DEPTH, blkstream.cg(state, blkshare.W_DEPTH) + 1)
+}
+
+fn wb_begin_data(state: u64) {
+    wb_begin(state)
+    if blkstream.cg(state, blkshare.W_DEPTH) == 1 {
+        blkstream.cs(state, blkshare.W_MODE, blkshare.WM_DATA)
+    }
+}
+
+fn wb_mark_pre(state: u64, block: u64) {
+    if blkstream.cg(state, blkshare.W_BASE) == 0 || blkstream.cg(state, blkshare.W_DIRTY) == 0 {
+        return
+    }
+    let abs: u64 = block + kstate.get(state, ksfs.DISK_FIRST)
+    let sl: u64 = abs & (blkstream.wb_slots(state) - 1)
+    let m: u64 = blkstream.wb_meta(state, sl)
+    if m == 0 || (m & blkshare.WB_LBA_MASK) != abs || abs < blkstream.cg(state, blkshare.W_META) {
+        return
+    }
+    blkstream.wb_meta_set(state, sl, m | blkshare.WB_PRE)
+}
+
+fn wb_mark_freed(state: u64) {
+    if blkstream.cg(state, blkshare.W_DEPTH) == 0 || blkstream.cg(state, blkshare.W_FREED) != 0 {
+        return
+    }
+    if blkstream.cg(state, blkshare.W_DIRTY) != 0 {
+        let _ok: bool = blkflush.wb_flush(state)
+    }
+    blkstream.cs(state, blkshare.W_FREED, 1)
+}
+
+fn lazy_hold(state: u64, block: u64, src: u64) -> bool {
+    if cryptstate.active(state) || !blkwbio.wb_dev(kstate.get(state, ksfs.DISK_DEV), state) || !blkwbio.wb_active(state) {
+        return false
+    }
+    if blklazy.holds(state, block, src) {
+        return true
+    }
+    if !blkflush.lazy_settle(state) || block >= blkata.blocks(state) {
+        return false
+    }
+    blklazy.hold(state, block, src)
+    return true
+}
+
+fn wb_end(state: u64) -> bool {
+    let d: u64 = blkstream.cg(state, blkshare.W_DEPTH)
+    if d == 0 {
+        return true
+    }
+    if d == 1 && blkwbio.wb_keep(state) {
+        blkstream.cs(state, blkshare.W_MODE, WM_EAGER)
+        blkstream.cs(state, blkshare.W_DEPTH, 0)
+        return true
+    }
+    blkstream.cs(state, blkshare.W_DEPTH, d - 1)
+    if d == 1 {
+        blkstream.cs(state, blkshare.W_MODE, WM_EAGER)
+        let ok: bool = blkflush.wb_flush(state)
+        blkwbio.wb_release(state)
+        return ok
+    }
+    return true
+}
+
+fn wb_overlay(state: u64, dev: u64, lba: u64, n: u64, data: u64) {
+    blkflush.lazy_touch_abs(state, dev, lba, n)
+    var i: u64 = 0
+    while i < n {
+        let _hit: bool = blkcache.wb_serve(state, dev, lba + i, data + i * blkshare.BLOCK_SIZE)
+        i = i + 1
+    }
+}
+
+fn dev_read_run(state: u64, dev: u64, lba: u64, n: u64, buf: u64) -> bool {
+    let t0: u64 = blkperf.now()
+    let ok: bool = dev_read_run_raw(state, dev, lba, n, buf)
+    if ok {
+        blkstat.note_read(dev, n)
+    }
+    blkperf.add(blkperf.K_RUN_CMDS, 1)
+    blkperf.add(blkperf.K_RUN_SECTORS, n)
+    blkperf.add(blkperf.K_RUN_CYCLES, blkperf.since(t0))
+    return ok
+}
+
+fn dev_read_run_raw(state: u64, dev: u64, lba: u64, n: u64, buf: u64) -> bool {
+    if dev == blkshare.DEV_AHCI {
+        return ahci.read_many(state, lba, n, buf)
+    }
+    if dev == blkshare.DEV_NVME {
+        return nvme.read_run(state, lba, n, buf)
+    }
+    if blkata.is_usb(dev) {
+        return mscbind.read_run_at(state, blkata.usb_slot(dev), lba, n, buf)
+    }
+    return ata_read_run(lba, buf, n, dev == blkshare.DEV_ATA1)
+}
+
+fn dev_read_one(state: u64, dev: u64, lba: u64, dst: u64) -> bool {
+    if dev == blkshare.DEV_AHCI {
+        return ahci.read_block(state, lba, dst)
+    }
+    if dev == blkshare.DEV_NVME {
+        return nvme.read_block(state, lba, dst)
+    }
+    if blkata.is_usb(dev) {
+        return mscbind.read_at(state, blkata.usb_slot(dev), lba, dst)
+    }
+    return ata_read_twice(lba, dst, dev == blkshare.DEV_ATA1)
+}
+
+fn cache_serve(state: u64, w: u64, lba: u64, dst: u64) {
+    blkstream.ws(state, w, blkshare.C_VALID, 2)
+    blkstream.cs(state, blkshare.C_HITS, blkstream.cg(state, blkshare.C_HITS) + 1)
+    blkstream.cs(state, blkshare.C_LAST, lba)
+    blkata.copy(blkstream.gone_data(state, w) + (lba - blkstream.wg(state, w, blkshare.C_LBA)) * blkshare.BLOCK_SIZE, dst)
+}
+
+fn ata_read_cached(state: u64, lba: u64, dst: u64, dev: u64, ende: u64) -> bool {
+    blkdma.dma_up(state)
+    blkstream.cache_grow(state)
+    if blkstream.cg(state, blkshare.W_DIRTY) != 0 {
+        let wsl: u64 = lba & (blkstream.wb_slots(state) - 1)
+        if blkstream.wb_plain(blkstream.wb_meta(state, wsl)) == blkstream.wb_key(dev, lba) {
+            blkata.copy(blkstream.wb_data(state, wsl), dst)
+            return true
+        }
+    }
+    let found: u64 = blkcache.find_way(state, blkstream.cg(state, blkshare.C_XDATA), dev, lba)
+    if found != blkshare.NO_WAY {
+        cache_serve(state, found, lba, dst)
+        return true
+    }
+    blkstream.cs(state, blkshare.C_MISSES, blkstream.cg(state, blkshare.C_MISSES) + 1)
+    blkstream.cs(state, blkshare.C_RUNS, blkstream.cg(state, blkshare.C_RUNS) + 1)
+    blkcache.cache_expand(state)
+    let target: u64 = blkcache.clock_victim(state)
+    if blkstream.wg(state, target, blkshare.C_VALID) != 0 {
+        blkext.note_evict()
+    }
+    let data: u64 = blkstream.gone_data(state, target)
+    var n: u64 = ksfs.BLKC_SECTORS
+    if ende > lba && ende - lba < n {
+        n = ende - lba
+    }
+    if n == 0 {
+        n = 1
+    }
+    let dirty_in_run: bool = blkflush.wb_overlap(state, dev, lba, n)
+    blkstream.ws(state, target, blkshare.C_VALID, 0)
+    blkstream.cs(state, blkshare.C_CMDS, blkstream.cg(state, blkshare.C_CMDS) + 1)
+    // w-disklag: the same read-ahead for AHCI -- ONE DMA command for the
+    // whole run instead of one command per 512-byte block.
+    blkperf.add(blkperf.K_CACHE_CMDS, 1)
+    blkperf.add(blkperf.K_CACHE_SECTORS, n)
+    if !dev_read_run(state, dev, lba, n, data) {
+        return dev_read_one(state, dev, lba, dst)
+    }
+    if dirty_in_run {
+        wb_overlay(state, dev, lba, n, data)
+    }
+    blkstream.ws(state, target, blkshare.C_LBA, lba)
+    blkstream.ws(state, target, blkshare.C_N, n)
+    blkstream.ws(state, target, blkshare.C_DEV, dev)
+    blkstream.ws(state, target, blkshare.C_VALID, 1)
+    blkindex.link(target, dev, lba, n)
+    blkindex.note_dev(dev)
+    blkata.copy(data, dst)
+    return true
+}
+
+fn ahci_read_cached(state: u64, lba: u64, dst: u64, ende: u64) -> bool {
+    if kstate.mode_on(state, words_vfs.M_AHCISLOW) {
+        return ahci.read_block(state, lba, dst) // control sample: old path
+    }
+    return ata_read_cached(state, lba, dst, blkshare.DEV_AHCI, ende)
+}

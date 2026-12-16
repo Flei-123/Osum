@@ -46,7 +46,7 @@ echo "== 2. THE PROOF ON THE IMAGE: the sysretq in enter_user_task =="
 SYSRET_ADDR=$(objdump -d "$TMPD/k0.mb.elf" 2>/dev/null \
     | awk '/<enter_user_task>:/{f=1} f && /sysretq/{gsub(":","",$1); print "0x"$1; exit}')
 if [ -n "$SYSRET_ADDR" ]; then
-    ok "enter_user_task ends in sysretq at $SYSRET_ADDR (Justin's RIP was 0x10049c)"
+    ok "enter_user_task ends in sysretq at $SYSRET_ADDR (Tester's RIP was 0x10049c)"
 else
     bad "no sysretq in enter_user_task found"
 fi
@@ -114,7 +114,7 @@ has "$TMPD/regel.txt" "wm: hold" "Regellauf: der Fensterserver kommt bis 'wm: ho
 hasnot "$TMPD/regel.txt" "elf: entry abgelehnt" "Regellauf: kein Einsprung wird abgelehnt"
 hasnot "$TMPD/regel.txt" "*** EXCEPTION" "Regellauf: keine Ausnahme"
 
-echo "== 4. MIT KAPUTTEM EINSPRUNG -- JUSTINS FALL =="
+echo "== 4. MIT KAPUTTEM EINSPRUNG -- TESTERS FALL =="
 lauf knall "einsprung"
 has "$TMPD/knall.txt" "elf: entry abgelehnt" "der kaputte Einsprung wird abgelehnt, und zwar laut"
 has "$TMPD/knall.txt" "DEAD000000000000" "und die abgelehnte Anschrift steht dabei"

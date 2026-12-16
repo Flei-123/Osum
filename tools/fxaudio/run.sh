@@ -20,12 +20,16 @@ if [ -z "${KERNEL:-}" ]; then
     export KERNEL="$D/k0.img"
 fi
 export KARGS="osum vfs nokbd nosched noproc nofs fremdtrace audio nosounds"
+SHIM_BUNDLE_DIR=/usr/share/xfx
+ALPINE_ASOUND=${FXA_ALPINE_ASOUND:-/root/fxhp/fx-root/usr/lib/libasound.so.2.0.0}
 guest_run() {
-    local name=$1 lib=$2
+    local name=$1 shim=$2
+    sed "s/@WATCH_S@/${FXA_WATCH_S:-150}/;s#@SHIM_DIR@#$SHIM_BUNDLE_DIR#" "${FXA_GUEST:-tools/fxaudio/guest.sh}" > "$D/guest.sh"
     grep -v -E '^/etc/inittab|^/usr/lib/libasound.so.2.0.0=' "$WD/fxrun/spec.txt" > "$D/$name.spec"
-    printf '/usr/lib/libasound.so.2.0.0=%s@755\n/alsa/@755\n/alsa/mixwatch=%s@755\n' "$lib" "$D/mixwatch" >> "$D/$name.spec"
+    printf '/usr/lib/libasound.so.2.0.0=%s@755\n/alsa/@755\n/alsa/mixwatch=%s@755\n' "$ALPINE_ASOUND" "$D/mixwatch" >> "$D/$name.spec"
+    [ -n "$shim" ] && printf '/usr/share/xfx/@755\n%s/libasound.so.2=%s@755\n' "$SHIM_BUNDLE_DIR" "$shim" >> "$D/$name.spec"
     QEMU_EXTRA="-audiodev wav,id=snd0,path=$D/$name.wav,out.frequency=48000,out.channels=2,out.format=s16 -device intel-hda -device hda-duplex,audiodev=snd0" \
-        SPEC="$D/$name.spec" BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} FXA_WATCH_S=${FXA_WATCH_S:-150} bash tools/linuxapps/run.sh "$WD" "${FXA_GUEST:-tools/fxaudio/guest.sh}" "$D/$name" > "$D/$name.log" 2>&1
+        SPEC="$D/$name.spec" BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} bash tools/linuxapps/run.sh "$WD" "$D/guest.sh" "$D/$name" > "$D/$name.log" 2>&1
 }
 guest_run shim "$D/libasound.so.2"
 S="$D/shim/ser.clean"
@@ -42,13 +46,13 @@ cat "$D/wav.chk"
 [ -n "$r" ] && [ "$r" -gt 1000 ] && ck "HDA capture holds sound (rms=$r)" ok || ck "HDA capture holds sound (rms=${r:-none})" no
 [ -n "$t" ] && [ -n "$r" ] && [ "$t" -gt $((r * 6 / 10)) ] && ck "capture is the 440 Hz tone (tone=$t of rms=$r)" ok || ck "capture is the 440 Hz tone (tone=${t:-none})" no
 if [ -z "${FXA_NO_COUNTER:-}" ]; then
-guest_run alpine /root/fxhp/fx-root/usr/lib/libasound.so.2.0.0
+guest_run alpine ""
 S2="$D/alpine/ser.clean"
 grep -a '^MIX DONE' "$S2"
-grep -aq '^MIX DONE streams=0' "$S2" && ck "counter-proof: Alpine libasound opens no kernel stream" ok || ck "counter-proof: Alpine libasound opens no kernel stream" no
+grep -aq '^MIX DONE streams=0' "$S2" && ck "counter-proof: bundle without the shim opens no kernel stream" ok || ck "counter-proof: bundle without the shim opens no kernel stream" no
 python3 -I tools/fxaudio/wavtone.py "$D/alpine.wav" > "$D/wav2.chk" 2>&1
 r2=$(grep -oE 'rms=[0-9]+' "$D/wav2.chk" | grep -oE '[0-9]+$')
-[ -n "$r2" ] && [ "$r2" -lt 50 ] && ck "counter-proof: Alpine libasound leaves the capture silent (rms=$r2)" ok || ck "counter-proof: Alpine libasound leaves the capture silent (rms=${r2:-none})" no
+[ -n "$r2" ] && [ "$r2" -lt 50 ] && ck "counter-proof: bundle without the shim leaves the capture silent (rms=$r2)" ok || ck "counter-proof: bundle without the shim leaves the capture silent (rms=${r2:-none})" no
 fi
 echo "FXAUDIO: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]

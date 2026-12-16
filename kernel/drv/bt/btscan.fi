@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// BR/EDR inquiry and LE scan start/stop.
+
+import bt.ble
+import bt.hci
+import drv.bt.btbase
+import drv.bt.btpump
+import drv.bt.btstate
+
+const INQ_LENGTH: u64 = 5
+const INQ_MAX: u64 = 0
+
+fn auto_stop(state: u64) {
+    if btstate.cg(btbase.C_LEAUTO) == 0 || btstate.cg(btbase.C_SCAN) != 0 || btstate.cg(btbase.C_LESCAN) == 0 {
+        return
+    }
+    btstate.cs(btbase.C_LEAUTO, 0)
+    let _s: u64 = stop_le_scan(state)
+}
+
+fn start_scan(state: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
+        return btbase.CMD_NONE
+    }
+    if btstate.cg(btbase.C_POWER) == 0 {
+        return btbase.CMD_OFF
+    }
+    if btstate.cg(btbase.C_SCAN) != 0 {
+        return btbase.CMD_OK
+    }
+    hci.tab_clear(btstate.table(), btbase.TAB_CAP)
+    let n: u64 = hci.build_inquiry(btstate.frame() + btbase.F_CMD, hci.GIAC_LAP, INQ_LENGTH, INQ_MAX)
+    let seq0: u64 = btstate.cg(btbase.C_CSSEQ)
+    btstate.cs(btbase.C_SCAN, 1)
+    if !btpump.send(state, n) {
+        btstate.cs(btbase.C_SCAN, 0)
+        return btbase.CMD_FAIL
+    }
+    btstate.cs(btbase.C_SCANS, btstate.cg(btbase.C_SCANS) + 1)
+    if btpump.wait_cs(state, hci.OP_INQUIRY, seq0) != 0 {
+        btstate.cs(btbase.C_SCAN, 0)
+        return btbase.CMD_FAIL
+    }
+    return btbase.CMD_OK
+}
+
+fn cancel_scan(state: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
+        return btbase.CMD_NONE
+    }
+    if btstate.cg(btbase.C_SCAN) == 0 {
+        return btbase.CMD_OK
+    }
+    let n: u64 = hci.build_inquiry_cancel(btstate.frame() + btbase.F_CMD)
+    let seq0: u64 = btstate.cg(btbase.C_CCSEQ)
+    btstate.cs(btbase.C_SCAN, 0)
+    if !btpump.send(state, n) {
+        return btbase.CMD_FAIL
+    }
+    if btpump.wait_cc(state, hci.OP_INQUIRY_CANCEL, seq0) != 0 {
+        return btbase.CMD_FAIL
+    }
+    return btbase.CMD_OK
+}
+
+fn le_command(state: u64, n: u64, op: u64) -> u64 {
+    let seq0: u64 = btstate.cg(btbase.C_CCSEQ)
+    if !btpump.send(state, n) {
+        return 0x100
+    }
+    return btpump.wait_cc(state, op, seq0)
+}
+
+fn start_le_scan(state: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
+        return btbase.CMD_NONE
+    }
+    if btstate.cg(btbase.C_POWER) == 0 {
+        return btbase.CMD_OFF
+    }
+    if btstate.cg(btbase.C_LESCAN) != 0 {
+        return btbase.CMD_OK
+    }
+    let np: u64 = ble.build_scan_params(btstate.frame() + btbase.F_CMD, ble.SCAN_ACTIVE, btbase.LE_INTERVAL, btbase.LE_WINDOW)
+    if le_command(state, np, ble.OP_LE_SET_SCAN_PARAMS) != 0 {
+        return btbase.CMD_FAIL
+    }
+    let ne: u64 = ble.build_scan_enable(btstate.frame() + btbase.F_CMD, 1, 0)
+    if le_command(state, ne, ble.OP_LE_SET_SCAN_ENABLE) != 0 {
+        return btbase.CMD_FAIL
+    }
+    btstate.cs(btbase.C_LESCAN, 1)
+    btstate.cs(btbase.C_LESCANS, btstate.cg(btbase.C_LESCANS) + 1)
+    return btbase.CMD_OK
+}
+
+fn stop_le_scan(state: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
+        return btbase.CMD_NONE
+    }
+    if btstate.cg(btbase.C_LESCAN) == 0 {
+        return btbase.CMD_OK
+    }
+    btstate.cs(btbase.C_LESCAN, 0)
+    let n: u64 = ble.build_scan_enable(btstate.frame() + btbase.F_CMD, 0, 0)
+    if le_command(state, n, ble.OP_LE_SET_SCAN_ENABLE) != 0 {
+        return btbase.CMD_FAIL
+    }
+    return btbase.CMD_OK
+}
+
+fn discover(state: u64) -> u64 {
+    let r: u64 = start_scan(state)
+    if r != btbase.CMD_OK {
+        return r
+    }
+    if start_le_scan(state) == btbase.CMD_OK {
+        btstate.cs(btbase.C_LEAUTO, 1)
+    }
+    return r
+}

@@ -85,12 +85,12 @@ Sitzung offen stehen, und der Nächste sitzt darin. Ein Knopf, der
 „Abmelden" heißt und nicht abmeldet, ist schlimmer als kein Knopf — man
 verlässt den Rechner im Vertrauen darauf.
 
-### 1.2 `/users/justin` fehlte
+### 1.2 `/users/tester` fehlte
 
 `docs/RUNDE-ANMELDUNG.md` §5.4. `/etc/passwd` verspricht es:
 
 ```
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+tester:x:1000:1000:the Boss:/users/tester:/bin/sh
 ```
 
 Im Abbild gab es nur `/users/root/`. `glogin` legt die Rechte ab und
@@ -171,13 +171,13 @@ Anmeldeschirm liegt auf `L_TOP` und deckt sie zu.
 `tools/usbimg/build.sh`:
 
 ```
-"/users/justin/@0700:1000:1000"
-"/users/justin/config/@0700:1000:1000"
+"/users/tester/@0700:1000:1000"
+"/users/tester/config/@0700:1000:1000"
 ```
 
 **Rechte und Eigentum sind der Punkt**, nicht die bloße Existenz. Ohne
 `@0700:1000:1000` gehörte das Verzeichnis root mit 0755 (die Vorgabe von
-`mkfs.py`) — dann könnte justin in seinem eigenen Zuhause nichts
+`mkfs.py`) — dann könnte tester in seinem eigenen Zuhause nichts
 anlegen, und jeder andere könnte hineinsehen. 0700 heißt: nur er.
 
 Beide Pfade stehen in der **Pflichtliste** (65 → 67 Pfade, nachgezählt), also fällt
@@ -199,7 +199,7 @@ dem Bericht der Programme selbst.
 
 ```
   OK    der Anmeldeschirm ist bereit (nach 4s)
-  OK    angemeldet als justin, der Schreibtisch laeuft unter uid=1000
+  OK    angemeldet als tester, der Schreibtisch laeuft unter uid=1000
   OK    das Startmenue ist offen (Fenster 11, fl=18)
   OK    die Lage des Energieknopfs steht im Bericht: 12,376 88x32
   OK    das Energiemenue ist aufgeklappt ('launcher: energie auf')
@@ -245,7 +245,7 @@ glogin: ready n=1
 glogin: rect id=0 … id=6                  <- sieben Bedienelemente, erster Aufbau
 desk: start /bin/taskbar  pid=4
 desk: start /bin/launcher  pid=5
-glogin: angemeldet als justin
+glogin: angemeldet als tester
 glogin: uid=1000                          <- P-002: NICHT root
 glogin: desktop pid=16
 glogin: waechconf -- 17                   ("guard pid=17", verschraenkt)
@@ -309,17 +309,17 @@ Belege: `belege/logind/k-10-login-screen.png`,
   OK    GEGENPROBE: 'startkennwort' steht NICHT im Klartext im Abbild
   OK    GEGENPROBE: 'osumroot' steht NICHT im Klartext im Abbild
 
-== 2. das Heimatverzeichnis von justin
-  OK    /etc/passwd nennt als Heimat: /users/justin
-  OK    im Abbild: /users/justin/ und /users/justin/config/
-  OK    es gehoert justin und nur ihm: /users/justin 700 1000 1000
-  OK    auch config/: /users/justin/config 700 1000 1000
+== 2. das Heimatverzeichnis von tester
+  OK    /etc/passwd nennt als Heimat: /users/tester
+  OK    im Abbild: /users/tester/ und /users/tester/config/
+  OK    es gehoert tester und nur ihm: /users/tester 700 1000 1000
+  OK    auch config/: /users/tester/config 700 1000 1000
   OK    GEGENPROBE: /users/root gehoert weiter root (/users/root 755 0 0)
 
 == 3. die Anmeldung kommt VOR dem Schreibtisch (P-002)
   OK    der Kern startet die Anmeldung vor dem Schreibtisch
   OK    der Anmeldeschirm ist bereit
-  OK    angemeldet als justin
+  OK    angemeldet als tester
   OK    der Schreibtisch laeuft unter uid=1000 und NICHT als root
   OK    und er hat den Schreibtisch gestartet
   OK    BILD: der Schreibtisch steht (99 % Tinte)
@@ -562,7 +562,7 @@ beim Start ab, es gibt keinen SCI-Handler. Eigene Runde im Kern.
 
 ## 6. DIE REGEL FÜR DIE OBERFLÄCHE
 
-Justins Vorgabe steht im Kopf von `tools/check-ui.sh`. Diese Runde hat
+the Boss's Vorgabe steht im Kopf von `tools/check-ui.sh`. Diese Runde hat
 im Starter **nur den Weg hinter dem Menüpunkt getauscht** — eine
 Funktion, die einen Systemaufruf macht statt einen `exec`. Kein
 Bedienelement wurde angefasst, keine Zeichenfunktion angelegt, und der
@@ -602,7 +602,7 @@ die Kernel-Kommandozeile gebraucht, sie benutzt das vorhandene
 | `kernel/sys.fi` | `do_sperre` op 9 (Wunsch) und op 10 (Zähler) |
 | `kernel/kgui.fi` | `abmelde_wache` + zwei Aufrufe, `import signal` |
 | `kernel/user/launcher.fi` | `pw_abmelden` geht über den Kern |
-| `tools/usbimg/build.sh` | `/users/justin/` + `config/` mit 0700:1000:1000, 2 neue Pflichtpfade |
+| `tools/usbimg/build.sh` | `/users/tester/` + `config/` mit 0700:1000:1000, 2 neue Pflichtpfade |
 | `tools/logind/run.sh` | die Abnahme der Runde (neu) |
 | `pruef/logout_check.py` | Abmelden mit echten Mausklicks (neu) |
 | `belege/logind/` | Bilder, Mitschnitte, Befunde |

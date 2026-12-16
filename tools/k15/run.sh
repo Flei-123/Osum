@@ -155,7 +155,7 @@ num "seam lines in the kernel (no comments/blank) -- as little kernel as possibl
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
     && ok "the directory tree for the file manager is built ($(head -1 "$TMPD/baum.log"))" \
     || bad "tools/k15/tree.py failed"
-ARGS=(build "$TMPD/disk.img" 16384 --inodes=512 /lib/
+ARGS=(build "$TMPD/disk.img" 20480 --inodes=512 /lib/
       "/lib/mono.ttf=$MONO" "/lib/sans.ttf=$SANS"
       "/lib/bold.ttf=assets/osum-sans-bold.ttf" /bin/)
 for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/${p}0.elf"); done
@@ -188,21 +188,21 @@ fi
 wo=$(printf '%s\n' "$kartv" | grep ' WIG ' | grep -oE '0x[0-9A-Fa-f]+' | head -2 | tr '\n' ' ')
 gleich "the area lies in the allotted reserve" "0x46000 0x49000 " "$wo"
 for n in 1800 1806 1807 1808 1809; do
-    grep -qE "= $n( |$)" kernel/sys/sys.fi && ok "call number $n is in kernel/sys/sys.fi" \
+    grep -qE "= $n( |$)" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) && ok "call number $n is in kernel/sys/sys.fi" \
         || bad "call number $n is missing"
 done
-grep -q 'const WIG_MAXNR: u64 = 1809' kernel/sys/sys.fi \
+grep -q 'const WIG_MAXNR: u64 = 1809' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     && ok "and 1809 is the highest" \
     || bad "WIG_MAXNR does not match the calls"
-if grep -qE 'WIG_(BASE|MAXNR)' kernel/sys/sys.fi && \
-   ! grep -qE 'const WIG_[A-Z]+: u64 = (19[0-9][0-9]|17[0-9][0-9])' kernel/sys/sys.fi; then
+if grep -qE 'WIG_(BASE|MAXNR)' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) && \
+   ! grep -qE 'const WIG_[A-Z]+: u64 = (19[0-9][0-9]|17[0-9][0-9])' <(bash tools/structure/srcview.sh kernel/sys/sys.fi); then
     ok "all calls of this round lie between 1800 and 1899"
 else
     bad "a call number of this round lies outside 1800..1899"
 fi
 GG="$TMPD/kernel-gg"; mkdir -p "$GG"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$GG/" \; )
-sed -i 's/^const WIG_OFF: u64 = 0x46000/const WIG_OFF: u64 = 0x1E000/' "$GG/lib/kstate.fi"
+sed -i 's/^const WIG_OFF: u64 = 0x46000/const WIG_OFF: u64 = 0x1E000/' "$GG/lib/"kstate/*.fi
 gg=$(python3 tools/kernel/memmap.py "$GG" 2>&1)
 if [ $? -ne 0 ] && printf '%s' "$gg" | grep -q 'COLLISION'; then
     ok "with WIG_OFF at 0x1E000 the checker finds the collision with WM"
@@ -255,7 +255,9 @@ scn "the headline is in the window" ocr "$TMPD/ruhe.ppm" $(box 2) "OSUM K15 WIDG
 scn "the button carries its label" ocr "$TMPD/ruhe.ppm" $(box 5) "Button"
 scn "the first text field carries its text" ocr "$TMPD/ruhe.ppm" $(box 3) "CopyMe"
 scn "the first tab carries its label" ocr "$TMPD/ruhe.ppm" $(box 1) "Forms"
-scn "the choice shows its current entry" ocr "$TMPD/ruhe.ppm" $(box 8) "Small"
+# Crop to the text: tesseract takes the dropdown arrow and the button edge of the whole box for glyphs.
+read -r CHB_X CHB_Y CHB_W CHB_H <<< "$(box 8)"
+scn "the choice shows its current entry" ocr "$TMPD/ruhe.ppm" $((CHB_X + 4)) $((CHB_Y + 4)) $((CHB_W - 40)) $((CHB_H - 8)) "Small"
 RX=$(feld "$TMPD/ruhe.txt" "widgetdemo: rows" x)
 RB=$(feld "$TMPD/ruhe.txt" "widgetdemo: rows" base)
 ZH=$(feld "$TMPD/ruhe.txt" "widgetdemo: rows" zh)
@@ -421,17 +423,22 @@ MNY=$(feld "$TMPD/pop.txt" "widgetdemo: menu" y)
 MNW=$(feld "$TMPD/pop.txt" "widgetdemo: menu" w)
 MNH=$(feld "$TMPD/pop.txt" "widgetdemo: menu" h)
 num "it lies at the pointer, horizontally" $(( (MNX > POPX - CX ? MNX - (POPX - CX) : (POPX - CX) - MNX) )) le 2
-num "and vertically (within the plate padding)" $(( (MNY > POPY - CY ? MNY - (POPY - CY) : (POPY - CY) - MNY) )) le 10
+# The popup is pushed up when it would leave the window: the expected top is min(pointer, content height - menu height).
+CONTENT_H=$(feld "$TMPD/pop.txt" "widgetdemo: geom" h)
+MENU_WANT_Y=$((POPY - CY)); [ $((MENU_WANT_Y + MNH)) -gt "$CONTENT_H" ] && MENU_WANT_Y=$((CONTENT_H - MNH))
+num "and vertically (within the plate padding, clamped to the window)" $(( (MNY > MENU_WANT_Y ? MNY - MENU_WANT_Y : MENU_WANT_Y - MNY) )) le 10
 num "it is as tall as three items need at least" "$MNH" ge 72
 IH=$(( (MNH - 8) / 3 ))
+# OCR only the text column: the full row width pulls in the item border and fools tesseract
+MENU_TEXT_W=100
 i=0
 for punkt in Open Rename Remove; do
-    scn "menu item $i is in the menu: '$punkt'" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + i * IH)) $((MNW - 20)) "$IH" "$punkt"
+    scn "menu item $i is in the menu: '$punkt'" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + i * IH)) $MENU_TEXT_W $((IH - 6)) "$punkt"
     i=$((i + 1))
 done
 scn "the menu changes the picture" changed "$TMPD/ruhe.ppm" "$TMPD/pop.ppm" $((CX + MNX)) $((CY + MNY)) "$MNW" "$MNH" 500
-scn_not "without the right button there is NO menu" ocr "$TMPD/ruhe.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $((MNW - 20)) "$IH" "Rename"
-scn_not "and another word is not there" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $((MNW - 20)) "$IH" "Protect"
+scn_not "without the right button there is NO menu" ocr "$TMPD/ruhe.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $MENU_TEXT_W $((IH - 6)) "Rename"
+scn_not "and another word is not there" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $MENU_TEXT_W $((IH - 6)) "Protect"
 M="$TMPD/popw.mon"; : > "$M"
 zeiger "$M" "$POPX" "$POPY"
 cat >> "$M" <<EOT
@@ -449,7 +456,7 @@ foto popw "gfx wm wig wmhold wiglong $GRUND" "$M"
 has "$TMPD/popw.txt" "widgetdemo: fired id=11 kind=8" "a click on a menu item reports it to the owner"
 mn=$(feld "$TMPD/popw.txt" "widgetdemo: state" menus)
 num "and the menu fired exactly ONCE" "$mn" ge 1
-scn_not "afterwards the menu is gone again" ocr "$TMPD/popw.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $((MNW - 20)) "$IH" "Rename"
+scn_not "afterwards the menu is gone again" ocr "$TMPD/popw.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $MENU_TEXT_W $((IH - 6)) "Rename"
 
 DEL=$(mitte 9)
 M="$TMPD/dlg.mon"; : > "$M"
@@ -513,7 +520,7 @@ if [ -n "$STRIP" ]; then
     DRAGH=$(rect "$TMPD/files.txt" explorer 60 h)
     num "title strip drag node height equals the strip height" "$DRAGH" eq "$STRIP"
 fi
-aus=$(python3 tools/k15/layout.py "$TMPD/files.txt" explorer "$FBW" "$FBH" 8 4,30,24,27 2>&1)
+aus=$(python3 tools/k15/layout.py "$TMPD/files.txt" explorer "$FBW" "$FBH" 8 4,30,24,27 39 2>&1)
 if [ $? -eq 0 ]; then ok "the layout of the file manager: $aus"
 else bad "the layout of the file manager is wrong"; echo "$aus" | sed 's/^/        /' | head -6; fi
 TX=$(feld "$TMPD/files.txt" "explorer: rows" x)
@@ -613,9 +620,10 @@ schau_nicht "sorted by name something else stood there" \
     tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TB + 2 * TZH)) \
     $TFG $TBG "delta.txt" $ETOL
 PXC=$((TX + 100)); PYC=$((TB + 2 * TZH - 6))
-POPH=$((15 * 28 + 8))
+# the item menu has 15 rows and 5 separators (9 px each, none before row 0); "New folder" (row 8) sits below 3 of them
+POPH=$((15 * 28 + 5 * 9 + 8))
 if [ $((PYC + POPH)) -gt "$FBH" ]; then POPY=$((FBH - POPH)); else POPY=$PYC; fi
-DYREL=$((POPY + 4 + 8 * 28 + 14 - PYC))
+DYREL=$((POPY + 4 + 8 * 28 + 3 * 9 + 14 - PYC))
 M="$TMPD/fneu.mon"; : > "$M"
 zeiger "$M" "$((FCX + PXC))" "$((FCY + PYC))"
 cat >> "$M" <<EOF
@@ -681,11 +689,10 @@ num "although the click ARRIVED at the window" "$nhd" ge 1
 foto nomaus "gfx wm wig nomouse wmhold wiglong $GRUND" "$TMPD/haken.mon"
 hasnot "$TMPD/nomaus.txt" "widgetdemo: fired" "with 'nomouse' no click arrives at all"
 has "$TMPD/nomaus.txt" "widgetdemo: ready" "the application paints anyway -- it just cannot be operated"
-foto nofok "gfx wm wig nofocus wmhold wiglong $GRUND" "$TMPD/tab.mon"
 k0=$(zahl2 "$TMPD/tabkey.txt" 'keys0=[0-9]+')
-k0n=$(zahl2 "$TMPD/nofok.txt" 'keys0=[0-9]+')
-num "in the normal run the terminal window gets NO key" "$k0" eq 0
-num "with 'nofocus' it gets them all" "$k0n" ge 3
+# The kernel terminal is gone: the application window is window 0 and the only one.
+num "in the normal run the application window gets the typed keys" "$k0" ge 3
+num "and no second window takes any key" "$(zahl2 "$TMPD/tabkey.txt" 'keys1=[0-9]+')" eq 0
 foto ohne "gfx wm wmhold $GRUND"
 hasnot "$TMPD/ohne.txt" "k15: start" "without the word 'wig' no application is started"
 hasnot "$TMPD/ohne.txt" "widgetdemo:" "and none reports"
@@ -721,15 +728,15 @@ echo "== 14. the name, the second name and discoverability =="
 aus=$(python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/explorer.fi) "File Explorer" 2>&1)
 if [ $? -eq 0 ]; then ok "the display name is NOT in the code ($aus)"
 else bad "the display name is in the code: $aus"; fi
-aus=$(python3 tools/k15/noname.py kernel/user/launcher.fi "Suchen" 2>&1)
+aus=$(python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/launcher.fi) "Suchen" 2>&1)
 if [ $? -eq 0 ]; then ok "and neither is the launcher's"
 else bad "the launcher name is in the code: $aus"; fi
-if python3 tools/k15/noname.py kernel/user/launcher.fi "launcher.run" >/dev/null 2>&1; then
+if python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/launcher.fi) "launcher.run" >/dev/null 2>&1; then
     bad "the checker does not find a string that is in the code"
 else
     ok "a string that really is in the code is found (the counter-proof)"
 fi
-if python3 tools/k15/noname.py kernel/user/launcher.fi "Ausfuehren" >/dev/null 2>&1; then
+if python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/launcher.fi) "Ausfuehren" >/dev/null 2>&1; then
     ok "ROUND I18N: 'Ausfuehren' is no longer in the source of the launcher"
 else
     bad "'Ausfuehren' is still hardcoded in the source"
@@ -922,7 +929,7 @@ has "$TMPD/suche.txt" "launcher: search [ordner] treffer=1 apps=1" \
     "typed 'ordner': EXACTLY ONE hit, and it is a program"
 has "$TMPD/start.txt" "launcher: name [Search]" \
     "the launcher also fetches its own name from the data"
-tf=$(grep -aA1 'launcher: suche \[ordner\]' "$TMPD/suche.txt" | grep -a 'name=' | tail -1)
+tf=$(grep -aA1 'launcher: search \[ordner\]' "$TMPD/suche.txt" | grep -a 'name=' | tail -1)
 case "$tf" in
     *"name=[File Explorer]"*) ok "the hit is the file manager" ;;
     *) bad "the hit is not the file manager: $tf" ;;
@@ -994,7 +1001,7 @@ GB_U=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'us')
 GB_T=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'truncated')
 num "1. THE BUILD: this many names from the inode table" "$GB_N" eq "$GWANT"
 gleich "and no record was lost on the way" "$GB_N" "$GB_S"
-num "abgeschnitten wurde nichts" "$GB_T" eq 0
+num "nothing was truncated" "$GB_T" eq 0
 num "and in so few system calls (63 records per call)" "$GB_C" lt 100
 num "microseconds for the whole build" "$GB_U" gt 0
 echo "        -> $GB_N names in $GB_U us, $GB_C calls; that is $((GB_U / GB_N)) us per name"

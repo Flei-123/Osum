@@ -9,6 +9,7 @@ export BOOT_KERNEL_COPY=1   # r1223: QEMU -kernel/-initrd has no boot medium; th
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/qemu.sh
+. tools/ota/applycfg.sh
 
 export OSUM_CPU=${OSUM_CPU:-Haswell}
 # W-OTA2 15.10.2026: a fixed /tmp/ota-run was deleted by a foreign process in
@@ -70,6 +71,55 @@ lauf() { # name skript [limit]
         "$1" platte "$2" "${3:-600}" > /dev/null 2>&1
     sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/$1.txt" 2>/dev/null
     cat "$OUT/$1.rc" 2>/dev/null
+}
+
+# (c4) flaky network inside ONE apply: the first TLS connections die before the handshake
+# completes, then the package body is cut once; ota retries with backoff and resumes by Range.
+flaky_test() {
+    dienst "$OUT/netz2" --drop-handshakes 2 --kurz "hallo-2.opk:20000" --abort-times 1 || bad "server"
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    rc=$(lauf c4a "ota apply;opk list;exit")
+    [ "$(grep -ac '^DROP-HANDSHAKE' "$OUT/srv.log")" = 2 ] \
+        && ok "(c4) the server reset the first two connections before the handshake" \
+        || bad "(c4) the handshake drops did not happen"
+    hat "$OUT/c4a.txt" "ota: fetch interrupted, retry after ms:" "(c4) ota reports the interrupted fetch and retries"
+    grep -qa "^KURZ hallo-2.opk" "$OUT/srv.log" \
+        && ok "(c4) the body was cut once" || bad "(c4) the body was not cut"
+    grep -qa "^206 hallo-2.opk" "$OUT/srv.log" \
+        && ok "(c4) the retry resumed with a Range request (206)" || bad "(c4) no 206 after the cut"
+    hat "$OUT/c4a.txt" "ota: hash ok hallo-2.opk" "(c4) the package arrived complete in the same apply"
+    hat "$OUT/c4a.txt" "opk: installed hallo" "(c4) and it is installed without a second manual run"
+    dienst_aus
+    # counter-proof: a server that never lets a handshake through still ends in a failed apply
+    dienst "$OUT/netz2" --drop-handshakes 99 || bad "server"
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    rc=$(lauf c4b "ota apply;exit")
+    hatnicht "$OUT/c4b.txt" "opk: installed" "(c4) a permanently dead network does not install anything"
+    dienst_aus
+}
+
+# (c5) the Store retries a cut package with `ota fetch <file> <target> resume`: the partial file of the
+# failed call is continued by Range. The server cuts the first 6 requests (the whole retry budget of one
+# call: the first cut adds bytes and refills it, five stalls end it), the 7th passes. Counter-proof: the same sequence without `resume` starts over (full 200).
+resume_test() {
+    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 6 || bad "server"
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    : > "$OUT/srv.log"
+    rc=$(lauf c5a "ota fetch hallo-2.opk /tmp/h.opk;ota fetch hallo-2.opk /tmp/h.opk resume;ls /tmp/h.opk;exit")
+    grep -qaE "^206 hallo-2.opk von 20000 " "$OUT/srv.log" \
+        && ok "(c5) the second call resumed at the partial size (206 from 20000)" \
+        || bad "(c5) no Range resume from 20000 in the server log"
+    hat "$OUT/c5a.txt" "/tmp/h.opk" "(c5) the file is there after the resumed call"
+    dienst_aus
+    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 6 || bad "server"
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    : > "$OUT/srv.log"
+    rc=$(lauf c5b "ota fetch hallo-2.opk /tmp/h.opk;ota fetch hallo-2.opk /tmp/h.opk;exit")
+    grep -qaE "^200 hallo-2.opk von 0 " "$OUT/srv.log" \
+        && ok "(c5) counter-proof: without resume the second call starts over (200 from 0)" \
+        || bad "(c5) counter-proof: the second call did not start over"
+    hatnicht "$OUT/c5b.txt" "resuming at 20000" "(c5) counter-proof: no resume without the argument"
+    dienst_aus
 }
 
 delta_test() {
@@ -212,6 +262,12 @@ fi
 BASISBL=$(sed -n 's/.*blocks total=\([0-9]*\) free=\([0-9]*\).*/\1 \2/p' \
           "$OUT/basis0.txt" | tail -1)
 
+if [ "${OTA_NUR:-}" = flaky ]; then
+    flaky_test
+    resume_test
+    echo; echo "  $pass gruen, $fail rot"
+    [ "$fail" = 0 ] && exit 0 || exit 1
+fi
 if [ "${OTA_NUR:-}" = delta ]; then
     delta_test
     echo; echo "  $pass gruen, $fail rot"
@@ -389,6 +445,9 @@ grep -qa "^200 hallo-2.opk von 0 " "$OUT/srv.log" \
 hatnicht "$OUT/c3b.txt" "wrong length" "(c3) no wrong-length failure after the restart"
 dienst_aus
 
+flaky_test
+resume_test
+
 H2=$(python3 -c "print(open('$OUT/netz2/INDEX').read().split(chr(9))[2])" 2>/dev/null)
 rc=$(lauf c3c "echo ==A==;ls /system/generations/1;ls /store/${H2:0:20};opk generations;opk verify;mv /system/generations/1/REASON /system/generations/1/GRUND;mv /store/${H2:0:20}/PACKAGE /store/${H2:0:20}/PAKET;echo ==B==;opk generations;opk verify;exit")
 sed -n '/==A==$/,/==B==$/p' "$OUT/c3c.txt" | grep -a -v '==' | grep -a -v 'osum\$ mv ' > "$OUT/c3c.a"
@@ -539,13 +598,7 @@ while [ "$i" -lt "$SCHUESSE" ]; do
     fi
     OVMF=$(ls /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd 2>/dev/null | head -1)
     cp -f /usr/share/OVMF/OVMF_VARS.fd "$OUT/e.vars.fd" 2>/dev/null || true
-    {
-        echo "timeout: 0"; echo "verbose: yes"; echo
-        echo "/${BRAND_PRODUCT}"; echo "    protocol: multiboot1"
-        echo "    path: boot():/osum.mb"
-        echo "    cmdline: osum vfs nokbd nosched noproc nofs noring3 $NETZ script=ota apply;exit"
-    } > "$OUT/e.conf"
-    mcopy -o -i "$OUT/ziel.img@@1048576" "$OUT/e.conf" ::/limine.conf 2>/dev/null
+    write_apply_cfg "$OUT/e.cfg" "$OUT/ziel.img" "$NETZ"
     : > "$OUT/e$i.txt"
     $QEMU_X86 -machine pc -cpu "$OSUM_CPU" -m 512 -display none -no-reboot \
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF" \
@@ -694,6 +747,17 @@ grep -qaE "^200 (LISTING|VERZEICHNIS) " "$OUT/srv.log" \
 cp -f "$OUT/basis.img" "$OUT/ziel.img"
 rc=$(lauf kan10e "echo keepme > /tmp/keep.txt;ota fetch nosuch-9.opk /tmp/keep.txt;cat /tmp/keep.txt;exit")
 hat "$OUT/kan10e.txt" "keepme" "(f3) a 404 does not overwrite the target file"
+
+# (f4) Store files are flat under source= whatever the channel is: `ota fetch` must not add /test/ or /stable/
+for kch in test stable; do
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    : > "$OUT/srv.log"
+    rc=$(lauf "kan10f$kch" "ota set kanal $kch;ota fetch LISTING /tmp/fetched.txt;ls /tmp/fetched.txt;exit")
+    hat "$OUT/kan10f$kch.txt" "/tmp/fetched.txt" "(f4) channel=$kch: ota fetch writes the file"
+    grep -qaE "^200 LISTING " "$OUT/srv.log" \
+        && ok "(f4) channel=$kch: the server saw flat /LISTING" \
+        || bad "(f4) channel=$kch: no flat /LISTING request in the server log"
+done
 
 cp -f "$OUT/basis.img" "$OUT/ziel.img"
 rc=$(lauf kan11 "ota apply;exit")

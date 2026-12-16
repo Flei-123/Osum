@@ -1,10 +1,10 @@
 # DESIGN-AUDIT -- why OrientOS looks worse than a Win11 / Fluent / browser UI, measured (r399)
 
-Order from Justin (07.10.2026): "the look is bad compared with a modern Windows / Rust /
+Order from the Boss (07.10.2026): "the look is bad compared with a modern Windows / Rust /
 browser app; the old stand looked better -- make an honest analysis and fix the biggest gaps."
 This file is the analysis, the fixes, and the numbers. Pictures are in
 `docs/shots/design-audit/`; the tools that made and measure them are `tools/design/`
-(`audit.sh`, `screens.sh`, `check.py`, `measure.py`, `mkboards.py`, `mkfont.py`,
+(`audit.sh`, `screens.sh`, `check.py`, `measure.py`, `mkboards.py`,
 `run.sh`).
 
 ## 0. The honest short version
@@ -18,7 +18,7 @@ This file is the analysis, the fixes, and the numbers. Pictures are in
   2. the **wallpaper** was stretched with the nearest neighbour (every source pixel a 3x3 block,
      6 % distorted) while the lock screen showed the same file smooth;
   3. **frosted surfaces** (start menu, tooltips) painted a grey blurred rectangle behind their
-     rounded corners -- Justin's own finding from real hardware, still there;
+     rounded corners -- the Boss's own finding from real hardware, still there;
   4. **program icons** were 16x16 pixel drawings on a 40 px bar (24 px in Windows) and 16 px in
      the start menu;
   5. a **selection** was a solid accent plate with white text (Windows 10 / GTK2), no soft tint;
@@ -50,7 +50,7 @@ alone. Three stands were photographed:
 
 Boards (`docs/shots/design-audit/vergleich-*.png`) put the three side by side; the detail
 boards zoom into one cause each. Win11 reference crops (Wikimedia Commons screenshots, and
-Justin's own bar `assets/ref/win11-taskbar-ref.png`) were laid beside them for the review but
+the Boss's own bar `assets/ref/win11-taskbar-ref.png`) were laid beside them for the review but
 are **not** in the repository (third-party screenshots of a proprietary UI).
 The Dell was not touched.
 
@@ -109,11 +109,9 @@ both (section 4.3).
 ## 4. What changed
 
 ### 4.1 Face (`assets/osum-sans.ttf`, `osum-sans-bold.ttf`)
-Inter 4.0 Regular / SemiBold (SIL OFL, `assets/LICENSE-OFL-inter.txt`, sources in
-`assets/src/`), cut by `tools/design/mkfont.py` to the same 339 characters (`assets/src/osum-sans.cps`; U+00AD, U+0149 and U+FFFD, which Inter lacks, are mapped to a hyphen, an n and a question mark), no hinting,
-GPOS pair kerning flattened with HarfBuzz into a format-0 `kern` table (the 10 900 strongest
-pairs, the subtable length is 16 bit). The cut is reproducible octet for octet
-(`tools/wm/run.sh` part 3, `tools/i18n/run.sh`). `THIRD_PARTY.md` 4.1a.
+Osum Sans Regular / Semibold (firnfont, modified Selawik, SIL OFL, `assets/LICENSE-OFL-osum-sans.txt`), shipped
+unchanged; the exact sources are in `assets/src/OsumSans-*.ttf` (octet-for-octet check in
+`tools/wm/run.sh` part 3, `tools/i18n/run.sh`). The first cut of this audit used Inter 4.0. `THIRD_PARTY.md` 4.1a.
 
 ### 4.2 Surfaces
 * `kernel/user/desktop.fi`: wallpaper cover + bilinear (fixed point 16.16) for pictures at least
@@ -121,7 +119,7 @@ pairs, the subtable length is 16 bit). The cut is reproducible octet for octet
   the nearest-neighbour stretch.
 * `kernel/ui/wm.fi` `blur_flaeche`: pixels outside the corner arc of the window (radius
   `FM_RADIUS`) keep the unblurred picture. This is the "rectangle behind the rounded surface"
-  Justin reported on real hardware (`tools/design/cornercheck.py` measures the other half of
+  the Boss reported on real hardware (`tools/design/cornercheck.py` measures the other half of
   it, a fill outside the arc).
 * `kernel/user/fuiapp.fi` `panel`: popup, menu and dialog cards float on a soft shadow made of six
   growing translucent plates, painted inside the window's own canvas (nothing is drawn outside

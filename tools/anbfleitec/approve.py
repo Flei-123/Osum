@@ -10,7 +10,7 @@ import urllib.request
 
 def main():
     issuer, ca, code, decision = sys.argv[1:5]
-    user = sys.argv[5] if len(sys.argv) > 5 else "justin"
+    user = sys.argv[5] if len(sys.argv) > 5 else "tester"
     pw = sys.argv[6] if len(sys.argv) > 6 else "test-password-1"
     ctx = ssl.create_default_context(cafile=ca)
     ctx.check_hostname = False

@@ -27,12 +27,14 @@ export DESIGNBUILD="$TMPD/build"
 printf 'quelle=https://nonexistent.invalid\nauto=ja\nabstand=30\n' > "$TMPD/ota.conf"
 head -c 32 /dev/zero | tr '\0' 'k' > "$TMPD/key.pub"   # any 32 octets: ota only needs A trusted key to start searching
 export EH_MKFS_EXTRA="/var/ /var/log/ /etc/ota.conf=$TMPD/ota.conf@0644 /system/ /system/schluessel.pub=$TMPD/key.pub@0644"
-printf 'warte 60\n' > "$TMPD/script.txt"
+printf '%s\n' 'warteauf launcher: ready || 120' 'warte 4' 'taste meta_l' 'warte 5' 'tippe terminal' 'warte 3' 'taste ret' 'warte 60' > "$TMPD/script.txt"
+: > "$TMPD/flag"
 PROGS="desktop taskbar settings launcher explorer netview edit sh echo ls cat ps dhcp host ping ota"
 
 run() { # $1 = name, $2 = extra boot words
-    bash tools/design/eh6.sh "$TMPD/$1" accel=kvm "progs=$PROGS" "extra=termdump $2" drehbuch="$TMPD/script.txt" \
+    bash tools/design/eh6.sh "$TMPD/$1" accel=kvm "progs=$PROGS" moreprogs=term "xfile=/etc/termdump=$TMPD/flag" "extra=$2" drehbuch="$TMPD/script.txt" \
         > "$TMPD/$1.log" 2>&1
+    python3 tools/lib/termlegacy.py "$TMPD/$1/serial.txt"
 }
 cells() { # all rows of all dumps, one text
     grep -a 'wm: termzeile' "$1/serial.txt" | sed 's/^wm: termzeile [0-9]* \[//; s/\]\s*$//' | sort -u

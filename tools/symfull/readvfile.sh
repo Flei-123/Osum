@@ -17,8 +17,8 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 mkdir -p "$W/old"
 tar --exclude=.git -cf - . | tar -xf - -C "$W/old"
-sed -i 's/return kind == file.K_FILE || kind == file.K_VFILE/return kind == file.K_FILE/' "$W/old/kernel/sys/sysfd.fi"
-cmp -s kernel/sys/sysfd.fi "$W/old/kernel/sys/sysfd.fi" && { bad "control kernel identical to the fixed one"; exit 1; }
+sed -i 's/return kind == file.K_FILE || kind == file.K_VFILE/return kind == file.K_FILE/' "$W/old/kernel/sys/sysfd/sysfdclose.fi"
+cmp -s kernel/sys/sysfd/sysfdclose.fi "$W/old/kernel/sys/sysfd/sysfdclose.fi" && { bad "control kernel identical to the fixed one"; exit 1; }
 bash tools/build-kernel.sh "$W/new.mb" --stufe 0 > "$W/build-new.log" 2>&1 || { tail -5 "$W/build-new.log"; bad "kernel build"; exit 1; }
 (cd "$W/old" && bash tools/build-kernel.sh "$W/old.mb" --stufe 0 > "$W/build-old.log" 2>&1) || { tail -5 "$W/build-old.log"; bad "control kernel build"; exit 1; }
 

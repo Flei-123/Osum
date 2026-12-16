@@ -49,6 +49,8 @@ $O build "$TMPD/hello" --out "$TMPD/o1" > "$TMPD/b1.txt" 2>&1 && ok "app builds:
 $O build "$TMPD/svc" --out "$TMPD/o2" > "$TMPD/b2.txt" 2>&1 && ok "service (rpc.fi) builds: $(tail -1 "$TMPD/b2.txt" | cut -c1-90)" || { bad "service build"; cat "$TMPD/b2.txt"; }
 grep -q '^net=none' "$TMPD/o1/apps/hello.osp/INFO" && ok "no net perm -> net=none in the bundle INFO" || bad "net=none missing"
 grep -q '^net=real' "$TMPD/o2/apps/pingsvc.osp/INFO" && ok "perm net -> net=real" || bad "net=real missing"
+grep -q '^sandbox=files' "$TMPD/o1/apps/hello.osp/INFO" && ok "no fs.home perm -> sandbox=files in the bundle INFO (confined by default)" || bad "sandbox=files missing"
+grep -q '^sandbox=files' "$TMPD/o2/apps/pingsvc.osp/INFO" && ok "service without fs.home is confined too" || bad "service sandbox=files missing"
 grep -q SYSTEM "$TMPD/o1/mkfs.lines" && bad "SYSTEM marker in a third-party bundle" || ok "no SYSTEM marker"
 printf 'x' > "$TMPD/hello/src/rpc.fi"; out=$($O build "$TMPD/hello" --out "$TMPD/o3" 2>&1); echo "$out" | grep -qF "shadows an SDK module" && ok "src file shadowing an SDK module refused" || bad "shadowing accepted"
 rm "$TMPD/hello/src/rpc.fi"

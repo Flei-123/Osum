@@ -1,0 +1,194 @@
+import mem
+import ctx
+import efi
+import con
+
+export { say_status, report_volume, report_location, FAIL_NONE, FAIL_OPEN, FAIL_INFO, FAIL_ALLOC, FAIL_READ, say_step }
+
+const FAIL_NONE: u64 = 0
+const FAIL_OPEN: u64 = 1
+const FAIL_INFO: u64 = 2
+const FAIL_ALLOC: u64 = 3
+const FAIL_READ: u64 = 4
+const ERROR_BIT: u64 = 0x8000000000000000
+const CODE_MASK: u64 = 0x7FFFFFFFFFFFFFFF
+const FS_INFO_LABEL_OFF: u64 = 36
+const NARROW_LIMIT: u64 = 200
+
+fn say_status_name(c: u64, code: u64) {
+    var s_1: [u8; 11] = "LOAD_ERROR\0"
+    var s_2: [u8; 18] = "INVALID_PARAMETER\0"
+    var s_3: [u8; 12] = "UNSUPPORTED\0"
+    var s_5: [u8; 17] = "BUFFER_TOO_SMALL\0"
+    var s_7: [u8; 13] = "DEVICE_ERROR\0"
+    var s_9: [u8; 17] = "OUT_OF_RESOURCES\0"
+    var s_10: [u8; 17] = "VOLUME_CORRUPTED\0"
+    var s_12: [u8; 9] = "NO_MEDIA\0"
+    var s_13: [u8; 14] = "MEDIA_CHANGED\0"
+    var s_14: [u8; 10] = "NOT_FOUND\0"
+    var s_15: [u8; 14] = "ACCESS_DENIED\0"
+    var s_other: [u8; 8] = "UNKNOWN\0"
+    if code == 1 {
+        con.say(c, (&s_1[0]) as u64)
+        return
+    }
+    if code == 2 {
+        con.say(c, (&s_2[0]) as u64)
+        return
+    }
+    if code == 3 {
+        con.say(c, (&s_3[0]) as u64)
+        return
+    }
+    if code == 5 {
+        con.say(c, (&s_5[0]) as u64)
+        return
+    }
+    if code == 7 {
+        con.say(c, (&s_7[0]) as u64)
+        return
+    }
+    if code == 9 {
+        con.say(c, (&s_9[0]) as u64)
+        return
+    }
+    if code == 10 {
+        con.say(c, (&s_10[0]) as u64)
+        return
+    }
+    if code == 12 {
+        con.say(c, (&s_12[0]) as u64)
+        return
+    }
+    if code == 13 {
+        con.say(c, (&s_13[0]) as u64)
+        return
+    }
+    if code == 14 {
+        con.say(c, (&s_14[0]) as u64)
+        return
+    }
+    if code == 15 {
+        con.say(c, (&s_15[0]) as u64)
+        return
+    }
+    con.say(c, (&s_other[0]) as u64)
+}
+
+fn say_step_name(c: u64, step: u64) {
+    var s_open: [u8; 5] = "open\0"
+    var s_info: [u8; 9] = "get-info\0"
+    var s_alloc: [u8; 6] = "alloc\0"
+    var s_read: [u8; 5] = "read\0"
+    var s_none: [u8; 5] = "none\0"
+    if step == FAIL_OPEN {
+        con.say(c, (&s_open[0]) as u64)
+    } else if step == FAIL_INFO {
+        con.say(c, (&s_info[0]) as u64)
+    } else if step == FAIL_ALLOC {
+        con.say(c, (&s_alloc[0]) as u64)
+    } else if step == FAIL_READ {
+        con.say(c, (&s_read[0]) as u64)
+    } else {
+        con.say(c, (&s_none[0]) as u64)
+    }
+}
+
+fn say_status(c: u64, status: u64) {
+    var s_open: [u8; 3] = " (\0"
+    var s_close: [u8; 2] = ")\0"
+    say_status_name(c, status & CODE_MASK)
+    con.say(c, (&s_open[0]) as u64)
+    if (status & ERROR_BIT) != 0 {
+        con.say_hex(c, status)
+    } else {
+        con.say_num(c, status)
+    }
+    con.say(c, (&s_close[0]) as u64)
+}
+
+fn say_step(c: u64, step: u64, status: u64) {
+    var s_at: [u8; 5] = " at \0"
+    var s_sp: [u8; 2] = " \0"
+    con.say(c, (&s_at[0]) as u64)
+    say_step_name(c, step)
+    con.say(c, (&s_sp[0]) as u64)
+    say_status(c, status)
+}
+
+fn narrow(c: u64, wide: u64) -> u64 {
+    let dst: u64 = c + ctx.C_NARROW
+    var i: u64 = 0
+    while mem.get16(wide + i * 2) != 0 && i < NARROW_LIMIT {
+        var ch: u64 = mem.get16(wide + i * 2)
+        if ch > 126 || ch < 32 {
+            ch = 63
+        }
+        mem.set8(dst + i, ch)
+        i = i + 1
+    }
+    mem.set8(dst + i, 0)
+    return dst
+}
+
+fn say_labeled(c: u64, label: u64, text: u64) {
+    var s_sep: [u8; 3] = ": \0"
+    var s_nl: [u8; 2] = "\n\0"
+    var s_none: [u8; 7] = "(none)\0"
+    con.say(c, label)
+    con.say(c, (&s_sep[0]) as u64)
+    if text == 0 {
+        con.say(c, (&s_none[0]) as u64)
+    } else {
+        con.say(c, text)
+    }
+    con.say(c, (&s_nl[0]) as u64)
+}
+
+fn path_text(c: u64, dp: u64) -> u64 {
+    if dp == 0 {
+        return 0
+    }
+    if efi.call3(efi.bs_fn(c, 320), efi.guid(c, 0x485281328b843e20, 0x1c7f4a4e1a55cc90), 0, efi.out_addr(c, 0)) != 0 {
+        return 0
+    }
+    let proto: u64 = efi.out(c, 0)
+    let w: u64 = efi.call3(mem.get64(proto + 8), dp, 0, 0)
+    if w == 0 {
+        return 0
+    }
+    return narrow(c, w)
+}
+
+fn report_volume(c: u64) {
+    var s_vol: [u8; 7] = "volume\0"
+    let root: u64 = mem.get64(c + ctx.C_ROOT)
+    if root == 0 {
+        say_labeled(c, (&s_vol[0]) as u64, 0)
+        return
+    }
+    let info: u64 = c + ctx.C_INFO
+    mem.set64(efi.out_addr(c, 1), ctx.INFO_BYTES)
+    let r: u64 = efi.call4(mem.get64(root + 64), root, efi.guid(c, 0x11d26d3f09576e93, 0x3b7269c9a000398e), efi.out_addr(c, 1), info)
+    if r != 0 {
+        say_labeled(c, (&s_vol[0]) as u64, 0)
+        return
+    }
+    say_labeled(c, (&s_vol[0]) as u64, narrow(c, info + FS_INFO_LABEL_OFF))
+}
+
+fn report_location(c: u64) {
+    var s_dev: [u8; 7] = "device\0"
+    var s_img: [u8; 6] = "image\0"
+    let li: u64 = mem.get64(c + ctx.C_PRIMARY_LOADED)
+    if li == 0 {
+        return
+    }
+    let dev: u64 = mem.get64(li + 24)
+    var dp: u64 = 0
+    if efi.call3(efi.bs_fn(c, 152), dev, efi.guid(c, 0x11d26d3f09576e91, 0x3b7269c9a000398e), efi.out_addr(c, 0)) == 0 {
+        dp = efi.out(c, 0)
+    }
+    say_labeled(c, (&s_dev[0]) as u64, path_text(c, dp))
+    say_labeled(c, (&s_img[0]) as u64, path_text(c, mem.get64(li + 32)))
+}

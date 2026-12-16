@@ -187,7 +187,7 @@ Drucker), und auf echtem Drucker ungemessen.
 
 ## K-014 — ein Treiber lässt sich zurücknehmen
 
-Justins Entscheidung (24.09.): Treiber sollen wie Apps nachinstallierbar
+the Boss's Entscheidung (24.09.): Treiber sollen wie Apps nachinstallierbar
 sein, nur signierte. Signiert und ladbar war schon da (Runde MODUL); was
 fehlte, war der Rückweg: ein einmal signiertes Modul galt für immer.
 
@@ -218,7 +218,7 @@ Entladen, zweiter Steckplatz, eigener Auslieferungsschlüssel.
 
 ## K-004 — echter Standby (S3)
 
-Justins Entscheidung (24.09.): echtes S3, nicht nur Ruhezustand. Die
+the Boss's Entscheidung (24.09.): echtes S3, nicht nur Ruhezustand. Die
 Vorrunde hatte es gelassen („Trampolin unter 1 MiB fehlt“, Angst vor
 Firmware, die den Bereich anfasst). Erst gemessen, dann gebaut:
 

@@ -7,8 +7,8 @@
 // away) and remembers `noti_total()` as a base line; only entries posted later are listed. Dismissing one row
 // hides its range of entries (notecard.dismiss_range).
 //
-//   load(cap_pt)       read the rows that fit into cap_pt design points; returns the row count
-//   rows(), list_pt()  row count, summed card height + gaps
+//   load(cap_pt)       read every row (the ring holds 16 entries); cap_pt is the height the flyout gives the list
+//   rows(), list_h_pt()  row count, summed card height + gaps; scrollable() when that exceeds cap_pt
 //   clear_all()        mark everything read
 //   click(i, lx, ly)   a press inside the card of row i (local pixels): CLICK_* result
 //   changed()          a notification arrived since the last load()
@@ -29,9 +29,9 @@ import msg
 import libc.regio
 import notify.notecard
 
-export { report_open, report_card, report_shut, load, rows, list_h_pt, total_rows, first_row, scrollable, scroll_by, scroll_reset, scroll_pages, cap_pt, report_scroll, changed, clear_all, report, click, act_newest, CLICK_NONE, CLICK_CHANGED, CLICK_CLOSE, NC_MAXR }
+export { report_open, report_card, report_shut, load, rows, list_h_pt, pane_h_pt, report_scroll, scrollable, cap_pt, changed, clear_all, report, click, act_newest, CLICK_NONE, CLICK_CHANGED, CLICK_CLOSE, NC_MAXR }
 
-const NC_MAXR: u64 = 8
+const NC_MAXR: u64 = 16 // the bus ring holds 16 entries, so every row has a slot
 const CLICK_NONE: u64 = 0
 const CLICK_CHANGED: u64 = 1
 const CLICK_CLOSE: u64 = 2
@@ -50,26 +50,19 @@ const GAPP: u64 = 4
 static mut n_rows: u64 = 0
 static mut base_: u64 = 0 // noti_total() at the last "Clear all"
 static mut seen_total: u64 = 0 // noti_total() when the list was last built
-static mut row_txt: [u8; 768] = [0 as u8; 768] // NC_MAXR x ROW_BYTES
-static mut row_pri: [u64; 8] = [0 as u64; 8]
-static mut row_cnt: [u64; 8] = [0 as u64; 8]
-static mut row_act: [u64; 8] = [0 as u64; 8]
-static mut row_sec: [u64; 8] = [0 as u64; 8]
-static mut row_lo: [u64; 8] = [0 as u64; 8]
-static mut row_hi: [u64; 8] = [0 as u64; 8]
+static mut row_txt: [u8; 1536] = [0 as u8; 1536] // NC_MAXR x ROW_BYTES
+static mut row_pri: [u64; 16] = [0 as u64; 16]
+static mut row_cnt: [u64; 16] = [0 as u64; 16]
+static mut row_act: [u64; 16] = [0 as u64; 16]
+static mut row_sec: [u64; 16] = [0 as u64; 16]
+static mut row_lo: [u64; 16] = [0 as u64; 16]
+static mut row_hi: [u64; 16] = [0 as u64; 16]
 static mut list_pt: u64 = 0
 static mut list_cap: u64 = 0
-static mut scroll_top_row: u64 = 0
-static mut merged_rows: u64 = 0
-static mut cur_stored: u64 = 0
-static mut list_full: u64 = 0
 static mut prev_pri: u64 = 0
 static mut prev_hum: [u8; 96] = [0 as u8; 96]
-static mut s_scroll: [u8; 22] = "notifc: scroll first=\0"
-static mut s_scroll_of: [u8; 5] = " of=\0"
-static mut s_scroll_n: [u8; 5] = " n=\0\0"
-static mut row_arg: [u8; 192] = [0 as u8; 192]
-static mut row_app: [u8; 192] = [0 as u8; 192]
+static mut row_arg: [u8; 384] = [0 as u8; 384]
+static mut row_app: [u8; 384] = [0 as u8; 384]
 static mut toast_arg: [u8; 24] = [0 as u8; 24]
 static mut raw_buf: [u8; 96] = [0 as u8; 96]
 static mut hum_buf: [u8; 96] = [0 as u8; 96]
@@ -90,6 +83,9 @@ static mut s_restart: [u8; 22] = "notifc: restart row=\0\0"
 static mut k_eject_busy: [u8; 16] = "note.eject.busy\0"
 static mut k_eject_fail: [u8; 16] = "note.eject.fail\0"
 
+static mut s_scroll: [u8; 21] = "notifc: scroll off=\0\0"
+static mut s_scroll_of: [u8; 10] = " content=\0"
+static mut s_scroll_n: [u8; 7] = " view=\0"
 static mut s_row: [u8; 13] = "notifc: row \0"
 static mut s_pr: [u8; 7] = " prio=\0"
 static mut s_tx: [u8; 7] = " text=\0"
@@ -299,11 +295,7 @@ fn store_row(slot: u64, hum: u64, raw: u64, n: u64, prio: u64, seq: u64) -> bool
         __mmio_write8(app as *mut u8, 0 as u8)
         notecard.set_buttons(slot + 1, sec_label(sec), 0)
     }
-    let need: u64 = notecard.card_h_pt(slot + 1) + GAPP
-    if list_pt + need > list_cap {
-        return false
-    }
-    list_pt = list_pt + need
+    list_pt = list_pt + notecard.card_h_pt(slot + 1) + GAPP
     store_text(slot, hum, prio)
     row_pri[slot as usize] = prio
     row_cnt[slot as usize] = 1
@@ -330,26 +322,16 @@ fn remember_prev(hum: u64, prio: u64) {
 
 fn add_entry(raw: u64, n: u64, prio: u64, seq: u64) {
     let hum: u64 = humanized_copy(raw, n)
-    if merged_rows > 0 && same_text(hum, (&prev_hum[0 as usize]) as u64) && prev_pri == prio {
-        if cur_stored != 0 {
-            row_cnt[(n_rows - 1) as usize] = row_cnt[(n_rows - 1) as usize] + 1
-            row_lo[(n_rows - 1) as usize] = seq
-        }
+    if n_rows > 0 && same_text(hum, (&prev_hum[0 as usize]) as u64) && prev_pri == prio {
+        row_cnt[(n_rows - 1) as usize] = row_cnt[(n_rows - 1) as usize] + 1
+        row_lo[(n_rows - 1) as usize] = seq
         return
     }
-    let idx: u64 = merged_rows
-    merged_rows = merged_rows + 1
+    if n_rows >= NC_MAXR || !store_row(n_rows, hum, raw, n, prio, seq) {
+        return
+    }
+    n_rows = n_rows + 1
     remember_prev(hum, prio)
-    cur_stored = 0
-    if idx < scroll_top_row || list_full != 0 {
-        return
-    }
-    if n_rows < NC_MAXR && store_row(n_rows, hum, raw, n, prio, seq) {
-        n_rows = n_rows + 1
-        cur_stored = 1
-        return
-    }
-    list_full = 1
 }
 
 fn append_counts() {
@@ -371,9 +353,6 @@ fn read_rows() {
     seen_total = svcnoti.noti_total()
     n_rows = 0
     list_pt = 0
-    merged_rows = 0
-    cur_stored = 0
-    list_full = 0
     var i: u64 = 0
     while i < raw_n {
         let raw: u64 = (&raw_buf[0 as usize]) as u64
@@ -389,13 +368,6 @@ fn read_rows() {
         i = i + 1
     }
     append_counts()
-    if n_rows == 0 && scroll_top_row > 0 {
-        scroll_top_row = 0
-        if merged_rows > 0 {
-            scroll_top_row = merged_rows - 1
-        }
-        read_rows()
-    }
 }
 
 fn spawn_explorer(path: u64) {
@@ -521,73 +493,39 @@ fn rows() -> u64 {
     return n_rows
 }
 
-fn total_rows() -> u64 {
-    return merged_rows
-}
-
-fn first_row() -> u64 {
-    return scroll_top_row
-}
-
 fn cap_pt() -> u64 {
     return list_cap
 }
 
+// True when the cards are taller than the area the flyout gives them (the list then scrolls in a pane).
 fn scrollable() -> bool {
-    return scroll_top_row > 0 || scroll_top_row + n_rows < merged_rows
-}
-
-fn scroll_reset() {
-    scroll_top_row = 0
-}
-
-fn scroll_by(down: bool, step: u64) -> bool {
-    var want: u64 = scroll_top_row
-    if down {
-        let room: u64 = merged_rows - scroll_top_row - n_rows
-        if scroll_top_row + n_rows >= merged_rows {
-            return false
-        }
-        if step > room {
-            want = scroll_top_row + room
-        } else {
-            want = scroll_top_row + step
-        }
-    } else {
-        if scroll_top_row == 0 {
-            return false
-        }
-        if step > scroll_top_row {
-            want = 0
-        } else {
-            want = scroll_top_row - step
-        }
-    }
-    scroll_top_row = want
-    let _n: u64 = load(list_cap)
-    report_scroll()
-    return true
-}
-
-fn scroll_pages() -> u64 {
-    if n_rows == 0 {
-        return 1
-    }
-    return n_rows
-}
-
-fn report_scroll() {
-    say((&s_scroll[0 as usize]) as u64)
-    lineout.add_num(scroll_top_row)
-    say((&s_scroll_of[0 as usize]) as u64)
-    lineout.add_num(merged_rows)
-    say((&s_scroll_n[0 as usize]) as u64)
-    lineout.add_num(n_rows)
-    lineout.end_line()
+    return list_pt > list_cap
 }
 
 fn list_h_pt() -> u64 {
     return list_pt
+}
+
+// Height of the list pane: all cards, but never more than the flyout gives the list.
+fn pane_h_pt() -> u64 {
+    if n_rows == 0 {
+        return 0
+    }
+    if list_pt - GAPP > list_cap {
+        return list_cap
+    }
+    return list_pt - GAPP
+}
+
+// Serial line for the gates: pane offset and the content / view heights, all in design points.
+fn report_scroll(off: u64) {
+    say((&s_scroll[0 as usize]) as u64)
+    lineout.add_num(off)
+    say((&s_scroll_of[0 as usize]) as u64)
+    lineout.add_num(list_pt - GAPP)
+    say((&s_scroll_n[0 as usize]) as u64)
+    lineout.add_num(pane_h_pt())
+    lineout.end_line()
 }
 
 fn changed() -> bool {

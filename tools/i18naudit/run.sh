@@ -22,8 +22,11 @@ step "every catalog key used in those sources exists in en and de" python3 tools
 step "en and de catalogs have the same keys" python3 tools/i18naudit/check.py parity
 step "counter-proof: scanner flags a German literal" python3 tools/i18naudit/check.py probe
 step "counter-proof: key check flags an unknown key" python3 tools/i18naudit/check.py keyprobe
+step "hard-coded UI strings per program do not rise (baseline.json)" python3 -I tools/i18naudit/scan.py --top 0 --ratchet
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+echo '{"german": 0, "english": 0, "missing": 0}' > "$tmp/zero.json"
+expect_fail "counter-proof: the ratchet rejects totals above a zero baseline" python3 -I tools/i18naudit/scan.py --top 0 --ratchet --baseline "$tmp/zero.json"
 cp tools/i18naudit/german_fixture.txt "$tmp/fixture.fi"
 echo "$tmp/fixture.fi" > "$tmp/list"
 expect_fail "counter-proof: a file with German literals is rejected" python3 tools/i18naudit/check.py scan "$tmp/list"

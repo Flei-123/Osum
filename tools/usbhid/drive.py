@@ -65,6 +65,37 @@ def key(q, down):
     return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": q}}}
 
 
+def drive_mouse(q):
+    for _ in range(5):
+        q.events([rel("x", 20), rel("y", 10)])
+        time.sleep(0.05)
+    for _ in range(3):
+        q.events([btn("wheel-up", True)])
+        q.events([btn("wheel-up", False)])
+        time.sleep(0.05)
+    q.events([btn("wheel-down", True)])
+    q.events([btn("wheel-down", False)])
+    time.sleep(0.1)
+    q.events([btn("right", True)])
+    time.sleep(0.3)
+    q.events([btn("right", False)])
+    time.sleep(0.1)
+    q.events([btn("middle", True)])
+    time.sleep(0.3)
+    q.events([btn("middle", False)])
+
+
+def drive_kbd(q):
+    for k in ("a", "b"):
+        q.events([key(k, True)])
+        time.sleep(0.1)
+        q.events([key(k, False)])
+        time.sleep(0.1)
+    q.events([key("shift", True), key("c", True)])
+    time.sleep(0.1)
+    q.events([key("c", False), key("shift", False)])
+
+
 def wait_line(path, needle, secs):
     t0 = time.time()
     while time.time() - t0 < secs:
@@ -84,24 +115,11 @@ def main():
         print("drive: window never opened", file=sys.stderr)
         return 1
     time.sleep(0.5)
-    if scen in ("mouse", "ps2"):
-        for _ in range(5):
-            q.events([rel("x", 20), rel("y", 10)])
-            time.sleep(0.05)
-        for _ in range(3):
-            q.events([btn("wheel-up", True)])
-            q.events([btn("wheel-up", False)])
-            time.sleep(0.05)
-        q.events([btn("wheel-down", True)])
-        q.events([btn("wheel-down", False)])
-        time.sleep(0.1)
-        q.events([btn("right", True)])
-        time.sleep(0.3)
-        q.events([btn("right", False)])
-        time.sleep(0.1)
-        q.events([btn("middle", True)])
-        time.sleep(0.3)
-        q.events([btn("middle", False)])
+    if scen == "both":
+        drive_mouse(q)
+        drive_kbd(q)
+    elif scen in ("mouse", "ps2"):
+        drive_mouse(q)
     elif scen == "tablet":
         for v in (4000, 12000, 20000, 30000):
             q.events([absv("x", v), absv("y", v)])
@@ -113,14 +131,7 @@ def main():
         time.sleep(0.3)
         q.events([btn("right", False)])
     elif scen == "kbd":
-        for k in ("a", "b"):
-            q.events([key(k, True)])
-            time.sleep(0.1)
-            q.events([key(k, False)])
-            time.sleep(0.1)
-        q.events([key("shift", True), key("c", True)])
-        time.sleep(0.1)
-        q.events([key("c", False), key("shift", False)])
+        drive_kbd(q)
     print("drive: done")
     return 0
 

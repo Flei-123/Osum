@@ -2,7 +2,7 @@
 
 *05.09.2026 · Repo `/root/osum-design` (Zweig `design`, aus `hidweg` 1493451)*
 
-Justins Auftrag: *„das Aussehen von OrientOS/Osum auf ein Niveau bringen,
+the Boss's Auftrag: *„das Aussehen von OrientOS/Osum auf ein Niveau bringen,
 das neben Windows 11 und macOS bestehen kann"* — und ausdrücklich **nicht
 mit Adjektiven, sondern mit Bildern und Zahlen**.
 
@@ -166,7 +166,7 @@ font=15   motion=160
 ```
 
 `tone=0` heißt: die Titelleiste des vorderen Fensters ist eine **Fläche**
-und nicht der Akzent. Justins Satz dazu war „der heutige Stil schreit mit
+und nicht der Akzent. the Boss's Satz dazu war „der heutige Stil schreit mit
 sattem Blau in jeder Titelleiste". Der Akzent bleibt für das *eine*
 Element, in dem man gerade arbeitet.
 
@@ -416,7 +416,7 @@ gefunden und einen, der von der Last des Wirts kommt:
 ## 8. Der Skalierungsfaktor
 
 Aufgenommen bei 3440×1440 (`tools/design/capture.sh … res=3440x1440`),
-also dem Schirm, an dem Justin wirklich sitzt. Der Server meldet den
+also dem Schirm, an dem the Boss wirklich sitzt. Der Server meldet den
 Faktor 2, und **die Längen wachsen mit, nicht nur die Schrift**:
 
 ```

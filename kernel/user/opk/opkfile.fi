@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.regio
+import libc.text
+import ulib
+import opk.opkbase
+
+static mut PLAN2: [u8; 8192] = [0 as u8; 8192]
+
+// ------------------------------------------------------ Kleinigkeiten
+
+fn g8(p: u64) -> u64 {
+    return (*((p) as *mut u8)) as u64
+}
+
+fn g64(p: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < 8 {
+        v = v | (g8(p + i) << (i * 8))
+        i = i + 1
+    }
+    return v
+}
+
+fn g16(p: u64) -> u64 {
+    return g8(p) | (g8(p + 1) << 8)
+}
+
+fn len(p: u64) -> u64 {
+    var n: u64 = 0
+    while g8(p + n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn path2(out: u64, a: u64, b: u64) {
+    ulib.strcpy(out, a)
+    ulib.strcat(out, b)
+}
+
+fn slash(out: u64) {
+    var s: [u8; 2] = "/\0"
+    ulib.strcat(out, (&s[0 as usize]) as u64)
+}
+
+fn num_at(out: u64, v: u64) {
+    var b: [u8; 24] = [0 as u8; 24]
+    text.digits(v, (&b[0 as usize]) as u64, true)
+    ulib.strcat(out, (&b[0 as usize]) as u64)
+}
+
+fn sagn(t: u64, v: u64) {
+    ulib.say(t)
+    ulib.sayu(v)
+    ulib.nl()
+}
+
+fn err(t: u64, was: u64) -> u64 {
+    ulib.eput(t)
+    if was != 0 {
+        ulib.eput(was)
+    }
+    var nl: [u8; 2] = "\n\0"
+    ulib.eput((&nl[0 as usize]) as u64)
+    return 1
+}
+
+fn file_read(path: u64, buffer: u64, max: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    var n: u64 = 0
+    var keep_going: bool = true
+    while keep_going {
+        let r: u64 = ulib.sys(ulib.SYS_READ, fd, buffer + n, max - n)
+        if ulib.bad(r) || r == 0 {
+            keep_going = false
+        } else {
+            n = n + r
+            if n >= max {
+                keep_going = false
+            }
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return n
+}
+
+fn file_write(path: u64, buffer: u64, len: u64) -> bool {
+    ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    var n: u64 = 0
+    while n < len {
+        let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, buffer + n, len - n)
+        if ulib.bad(w) || w == 0 {
+            ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+            return false
+        }
+        n = n + w
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn commit_write(path: u64, buffer: u64, len: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    var n: u64 = 0
+    while n < len {
+        let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, buffer + n, len - n)
+        if ulib.bad(w) || w == 0 {
+            ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+            return false
+        }
+        n = n + w
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn commit_fresh(fresh: u64, old: u64, buffer: u64, len: u64) -> bool {
+    if !commit_write(fresh, buffer, len) {
+        return false
+    }
+    ulib.sys(ulib.SYS_UNLINK, old, 0, 0)
+    return true
+}
+
+fn da(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn mkdir(path: u64) {
+    ulib.sys(ulib.SYS_MKDIR, path, 0, 0)
+}
+
+fn remove(path: u64) {
+    var ents: [u8; 2048] = [0 as u8; 2048]
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
+        return
+    }
+    let n: u64 = ulib.sys(217, fd, (&ents[0 as usize]) as u64, 2048)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if !ulib.bad(n) && n > 0 {
+        var at: u64 = 0
+        while at + 19 < n {
+            let rl: u64 = g16((&ents[0 as usize]) as u64 + at + 16)
+            if rl == 0 {
+                at = n
+            } else {
+                let nm: u64 = (&ents[0 as usize]) as u64 + at + 19
+                var punkt: [u8; 2] = ".\0"
+                var punkt2: [u8; 3] = "..\0"
+                if !ulib.streq(nm, (&punkt[0 as usize]) as u64)
+                    && !ulib.streq(nm, (&punkt2[0 as usize]) as u64) {
+                    var kind: [u8; 256] = [0 as u8; 256]
+                    ulib.strcpy((&kind[0 as usize]) as u64, path)
+                    slash((&kind[0 as usize]) as u64)
+                    ulib.strcat((&kind[0 as usize]) as u64, nm)
+                    remove((&kind[0 as usize]) as u64)
+                }
+                at = at + rl
+            }
+        }
+    }
+    // a directory goes with RMDIR (UNLINK leaves it behind, empty); a plain file with UNLINK
+    ulib.sys(ulib.SYS_RMDIR, path, 0, 0)
+    ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
+}
+
+// ---------------------------------------------------- die Metadaten
+fn meta_value(meta: u64, mlen: u64, schl: u64, out: u64, max: u64) -> bool {
+    let sl: u64 = len(schl)
+    var i: u64 = 0
+    while i < mlen {
+        // Zeilenanfang?
+        if i == 0 || g8(meta + i - 1) == 10 {
+            if i + sl <= mlen && ulib.strneq(meta + i, schl, sl) {
+                var k: u64 = 0
+                var j: u64 = i + sl
+                while j < mlen && g8(meta + j) != 10 && k + 1 < max {
+                    regio.write8(out + k, g8(meta + j))
+                    k = k + 1
+                    j = j + 1
+                }
+                regio.write8(out + k, 0)
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// --------------------------------------------------------- der PLAN
+
+fn plan_lines(plan: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while g8(plan + i) != 0 {
+        if g8(plan + i) == 10 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn plan_line(plan: u64, k: u64, name: u64, hash: u64) -> bool {
+    var line: u64 = 0
+    var i: u64 = 0
+    while line < k && g8(plan + i) != 0 {
+        if g8(plan + i) == 10 {
+            line = line + 1
+        }
+        i = i + 1
+    }
+    if g8(plan + i) == 0 {
+        return false
+    }
+    var j: u64 = 0
+    while g8(plan + i) != 9 && g8(plan + i) != 10 && g8(plan + i) != 0 {
+        if name != 0 {
+            regio.write8(name + j, g8(plan + i))
+        }
+        j = j + 1
+        i = i + 1
+    }
+    if name != 0 {
+        regio.write8(name + j, 0)
+    }
+    if g8(plan + i) != 9 {
+        return false
+    }
+    i = i + 1
+    j = 0
+    while g8(plan + i) != 10 && g8(plan + i) != 0 {
+        if hash != 0 {
+            regio.write8(hash + j, g8(plan + i))
+        }
+        j = j + 1
+        i = i + 1
+    }
+    if hash != 0 {
+        regio.write8(hash + j, 0)
+    }
+    return true
+}
+
+fn plan_hash(plan: u64, name: u64, out: u64) -> bool {
+    var nm: [u8; 64] = [0 as u8; 64]
+    let n: u64 = plan_lines(plan)
+    var k: u64 = 0
+    while k < n {
+        if plan_line(plan, k, (&nm[0 as usize]) as u64, out) {
+            if ulib.streq((&nm[0 as usize]) as u64, name) {
+                return true
+            }
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn plan_set(plan: u64, name: u64, hash: u64) {
+    var nm: [u8; 64] = [0 as u8; 64]
+    var hs: [u8; 72] = [0 as u8; 72]
+    let out: u64 = (&PLAN2[0 as usize]) as u64
+    regio.write8(out, 0)
+    let n: u64 = plan_lines(plan)
+    var k: u64 = 0
+    var gesetzt: bool = false
+    while k < n {
+        if plan_line(plan, k, (&nm[0 as usize]) as u64,
+            (&hs[0 as usize]) as u64) {
+            let c: u64 = ulib.cmp((&nm[0 as usize]) as u64, name)
+            if c == 0 {
+                k = k
+            } else {
+                if c > 0 && !gesetzt && hash != 0 {
+                    line_at(out, name, hash)
+                    gesetzt = true
+                }
+                line_at(out, (&nm[0 as usize]) as u64,
+                    (&hs[0 as usize]) as u64)
+            }
+        }
+        k = k + 1
+    }
+    if !gesetzt && hash != 0 {
+        line_at(out, name, hash)
+    }
+    ulib.strcpy(plan, out)
+}
+
+fn line_at(out: u64, name: u64, hash: u64) {
+    var tab: [u8; 2] = "\t\0"
+    var nl: [u8; 2] = "\n\0"
+    ulib.strcat(out, name)
+    ulib.strcat(out, (&tab[0 as usize]) as u64)
+    ulib.strcat(out, hash)
+    ulib.strcat(out, (&nl[0 as usize]) as u64)
+}
+
+// ----------------------------------------------------- Generationen
+
+fn gen_path(out: u64, n: u64, file: u64) {
+    ulib.strcpy(out, (&opkbase.P_GENS[0 as usize]) as u64)
+    slash(out)
+    num_at(out, n)
+    if file != 0 {
+        slash(out)
+        ulib.strcat(out, file)
+    }
+}
+
+fn existing_path(fresh: u64, old: u64) -> u64 {
+    if da(fresh) {
+        return fresh
+    }
+    return old
+}
+
+fn current_path() -> u64 {
+    return existing_path((&opkbase.P_CUR[0 as usize]) as u64, (&opkbase.P_AKT_OLD[0 as usize]) as u64)
+}
+
+fn trial_path() -> u64 {
+    return existing_path((&opkbase.P_TRIAL[0 as usize]) as u64, (&opkbase.P_ERP_OLD[0 as usize]) as u64)
+}
+
+fn current() -> u64 {
+    var b: [u8; 32] = [0 as u8; 32]
+    let n: u64 = file_read(current_path(),
+        (&b[0 as usize]) as u64, 31)
+    if n == 0 || n == 0xFFFFFFFFFFFFFFFF {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    regio.write8((&b[0 as usize]) as u64 + n, 0)
+    return ulib.to_num((&b[0 as usize]) as u64)
+}

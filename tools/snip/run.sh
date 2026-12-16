@@ -9,7 +9,7 @@
 #   1. BUILD       kernel + programs (via tools/alltag/build.sh, same VM harness).
 #   2. PRINT KEY   monitor `sendkey print` in a booted desktop: the keyboard
 #                  driver latches it (`hk: print`), the taskbar starts
-#                  `/bin/snip -q`, which writes /bilder/Screenshots/Screenshot-1.png
+#                  `/bin/snip -q`, which writes /users/root/Pictures/Screenshots/Screenshot-1.png
 #                  and puts an IMAGE entry (type bit 8) on the clipboard bus.
 #                  The PNG is read from the guest disk by the HOST (mkfs.py cat),
 #                  opened with Pillow (valid PNG, 1280x800) and compared pixel by
@@ -80,13 +80,13 @@ bash "$B" "$OUT/a" kbd=yes warten=3 extra="wighalt=75" progs="$PROGS" \
     mon="sendkey print" mon="warte 25" > "$OUT/a.log" 2>&1
 S="$OUT/a/serial.txt"
 has "$S" "hk: print" "driver latched the Print key"
-has "$S" "snip: gesichert /bilder/Screenshots/Screenshot-1.png w=1280 h=800" "tool wrote the file, full screen"
+has "$S" "snip: saved /users/root/Pictures/Screenshots/Screenshot-1.png w=1280 h=800" "tool wrote the file, full screen"
 T=$(grep -a 'snip: clip typ=' "$S" | head -1 | sed 's/.*typ=//' | tr -dc '0-9')
 if [ -n "$T" ] && [ $(( T & 8 )) -ne 0 ]; then ok "clipboard holds an IMAGE entry (type $T)"; else bad "clipboard type '$T' has no image bit"; fi
-bash tools/mkfsfi/mkfs.sh cat "$OUT/a/disk.img" /bilder/Screenshots/Screenshot-1.png > "$OUT/a.png" 2>/dev/null
+bash tools/mkfsfi/mkfs.sh cat "$OUT/a/disk.img" /users/root/Pictures/Screenshots/Screenshot-1.png > "$OUT/a.png" 2>/dev/null
 G=$(cmp_png "$OUT/a.png" "$OUT/a/desktop.ppm" 0 0 1280 800)
 num "PNG valid + pixels equal to QEMU's screendump (promille)" "$G" ge 950
-N=$(grep -ac 'snip: gesichert' "$S")
+N=$(grep -ac 'snip: saved' "$S")
 num "exactly one file for one key press" "$N" eq 1
 
 echo
@@ -102,7 +102,7 @@ echo "== 4. region by geometry =="
 bash "$B" "$OUT/c" desk=no warten=14 progs="snip sh echo ls cat theme" \
     extra="wigapp=/bin/snip,-g,100,50,320,200,-v,2,-o,/r.png" > "$OUT/c.log" 2>&1
 S="$OUT/c/serial.txt"
-has "$S" "snip: gesichert /r.png w=320 h=200" "tool wrote exactly the rectangle"
+has "$S" "snip: saved /r.png w=320 h=200" "tool wrote exactly the rectangle"
 bash tools/mkfsfi/mkfs.sh cat "$OUT/c/disk.img" /r.png > "$OUT/c.png" 2>/dev/null
 G=$(cmp_png "$OUT/c.png" "$OUT/c/desktop.ppm" 100 50 320 200)
 num "region pixels equal to the host crop (promille; 972 measured, a transient window differs between capture and screendump)" "$G" ge 950

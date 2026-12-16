@@ -3,7 +3,7 @@
 Scope: the paths OrientOS/Osum has for putting pixels on a screen in a VM or on a PC.
 "Measured" = a gate in `tools/` proves it. "QEMU only" = proven only against QEMU's device model.
 
-| Capability | virtio-gpu (`kernel/drv/gpu/vgpu.fi`) | bochs-vbe / std-vga (`kernel/gfx/vmode.fi`) | Firmware LFB (UEFI/GOP, Limine) |
+| Capability | virtio-gpu (`kernel/drv/gpu/vgpu/vgpu.fi`) | bochs-vbe / std-vga (`kernel/gfx/vmode.fi`) | Firmware LFB (UEFI/GOP, Limine) |
 |---|---|---|---|
 | Mode switch at runtime | Follows the back buffer: `vgpu.resize` rebuilds resource + scan-out (hooked into `vmode.switch_to`) | Yes, VBE dispi registers, custom sizes within VRAM (`tools/customres`, `tools/display`: green) | No (size fixed by firmware) |
 | Host window resize / hotplug | Config-change event -> `GET_DISPLAY_INFO` -> `vmode.follow_host` -> resize. Measured, **QEMU only** (`tools/vgpuhw`, VNC SetDesktopSize) | No host event exists on this device | No |

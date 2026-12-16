@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tbstartlogo.fi -- the Osum compass mark of the start button, rasterised from vector at the
+// real device size (edge px = what is drawn, 1:1).  Rendering only: no surface access, the caller blits.
+//
+// It used to be pre-rasterised bitmaps of 16..64 px that were blown up by an integer factor
+// (pixel replication), so at 250 % scale the ring showed 3 px stair blocks.  Now the SVG below is
+// rendered through fUi's SVG seam (`fui.uisvg`) at the exact edge and cached per (edge, ring colour);
+// a scale change or a theme change renders once, every other frame is a blit.
+profile app
+
+import fui.uisvg
+import paint.png
+
+export { picture, edge_for, MAX_EDGE }
+
+// The blit buffer below holds at most 128 x 128 words; a bigger bar gets a centred 128 px mark.
+const MAX_EDGE: u64 = 128
+const MIN_EDGE: u64 = 8
+const BAR_AIR: u64 = 4
+const PIC_HEAD: u64 = 12
+const KEY_MIX: u64 = 1099511628211
+const MARK_SVG_LEN: u64 = 292
+
+// Ring: outer r 27.5 / inner r 17.2 of 64 (measured on the original artwork); needle = two
+// triangles over one shared base, light half up-right, dark half down-left.  The ring takes the
+// theme foreground through `currentColor`.
+static mut mark_svg: [u8; 293] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"22.35\" fill=\"none\" stroke-width=\"10.3\" stroke=\"currentColor\"/><polygon points=\"41,22.5 27.5,28 36.5,35\" fill=\"#05eefa\"/><polygon points=\"23,41 27.5,28 36.5,35\" fill=\"#0a8098\"/></svg>\0"
+
+// Blit layout shared with uiicon.draw_argb: 12-byte head, then edge*edge ARGB words.
+static mut pic: [u8; 65548] = [0 as u8; 65548]
+
+static mut cached_key: u64 = 0
+
+static mut cached_ok: u64 = 0
+
+// Edge of the mark inside a button of w x h device px; 0 = too small for the vector mark.
+fn edge_for(w: u64, h: u64) -> u64 {
+    if w < MIN_EDGE + BAR_AIR || h < MIN_EDGE + BAR_AIR {
+        return 0
+    }
+    var e: u64 = h - BAR_AIR
+    if e > w - BAR_AIR {
+        e = w - BAR_AIR
+    }
+    if e > MAX_EDGE {
+        e = MAX_EDGE
+    }
+    return e
+}
+
+fn key_of(edge: u64, ring: u64) -> u64 {
+    return ((edge + 1) *% KEY_MIX) ^ ring
+}
+
+fn copy_to_pic(ic: *mut uisvg.Icon, edge: u64) {
+    var y: u64 = 0
+    while y < edge {
+        var x: u64 = 0
+        while x < edge {
+            let v: u32 = png.image_pixel(&(*ic).im, x as usize, y as usize)
+            __mmio_write32(((&pic[0 as usize]) as u64 + PIC_HEAD + (y * edge + x) * 4) as *mut u32, v)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// The rendered picture for (edge, ring colour as 0xRRGGBB), or 0 when the SVG renderer refuses it.
+fn picture(edge: u64, ring: u64) -> u64 {
+    let key: u64 = key_of(edge, ring)
+    if key == cached_key && cached_ok != 0 {
+        return (&pic[0 as usize]) as u64
+    }
+    cached_key = key
+    cached_ok = 0
+    // Rasterised only on a cache miss; the pixels live on in `pic`, so the image is freed right away.
+    var ic: uisvg.Icon = uisvg.icon_new()
+    if !uisvg.icon_render(&ic, (&mark_svg[0 as usize]) as u64, MARK_SVG_LEN as usize, edge as usize, edge as usize,
+        ring as u32, 0) {
+        uisvg.icon_free(&ic)
+        return 0
+    }
+    copy_to_pic(&ic, edge)
+    uisvg.icon_free(&ic)
+    cached_ok = 1
+    return (&pic[0 as usize]) as u64
+}

@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Thin OrientOS native window adapter for wasmhost (zero browser chrome).
+// Connects directly to the OrientOS window manager via host/*, reports live DPI scale
+// (100/150/200%) and dark/light theme, forwards mouse/wheel/key/resize events, and
+// blits RGBA8 WASM frames to OrientOS's 0x00RRGGBB window canvas.
+
+import std.rt
+import host.haxmove
+import host.haxrun
+import host.hbase
+import host.hdraw
+import host.hevdown
+import host.hevkey
+import host.hevwin
+import host.hlplace
+import host.hwcore
+import host.hwdirty
+import host.hwpaint
+import host.hwring
+import hostkey
+import hosthead
+import uiscale
+import uiglyph
+import uishape
+import svcclip
+import uitheme.thbase
+import libc.kcall
+
+export {
+    Win, win_new, win_open, win_close, win_alive,
+    win_width, win_height, win_scale_dpr, win_is_dark,
+    win_present_rgba, win_set_cursor,
+    win_clip_write, win_clip_read,
+    win_poll_event,
+    WEV_NONE, WEV_DOWN, WEV_UP, WEV_MOVE, WEV_WHEEL, WEV_KEY, WEV_RESIZE, WEV_CLOSED,
+}
+
+const PROT_RW: u64 = 3
+const MAP_ANON_PRIV: u64 = 34
+
+const WEV_NONE: u32 = 0
+const WEV_DOWN: u32 = 1
+const WEV_UP: u32 = 2
+const WEV_MOVE: u32 = 3
+const WEV_WHEEL: u32 = 4
+const WEV_KEY: u32 = 5
+const WEV_RESIZE: u32 = 6
+const WEV_CLOSED: u32 = 7
+
+struct Win {
+    open: bool,
+    win: u64,
+    lw: u64,
+    box_id: u64,
+    w: usize,
+    h: usize,
+    px: u64,
+    px_n: usize,
+    blits: u64,
+}
+
+static mut ev_buf: [u64; 4] = [0 as u64; 4]
+
+fn win_new() -> Win {
+    return Win { open: false, win: 0xFFFFFFFFFFFFFFFF, lw: 0xFFFFFFFFFFFFFFFF, box_id: 0, w: 0, h: 0, px: 0, px_n: 0, blits: 0 }
+}
+
+fn win_scale_dpr() -> u32 {
+    let pct: u64 = uiscale.pct()
+    if pct < 100 { return 1000 as u32 }
+    return (pct * 10) as u32
+}
+
+fn win_is_dark() -> bool {
+    return thbase.cur_dark != 0
+}
+
+fn win_open(x: *mut Win, w: usize, h: usize, title_z: u64, app_z: u64) -> bool {
+    if w == 0 || h == 0 {
+        return false
+    }
+    if !hwpaint.begin(false, false) {
+        return false
+    }
+    let n: usize = w * h * 4
+    let p: u64 = kcall.map_anon(n as u64, PROT_RW, MAP_ANON_PRIV)
+    if p == 0 || p > 0xFFFFFFFFFFFF0000 {
+        return false
+    }
+    (*x).px = p
+    (*x).px_n = n
+    (*x).w = w
+    (*x).h = h
+    let win: u64 = hevwin.window(0, 0, w as u64, h as u64, title_z)
+    if win >= hbase.MAXWN {
+        return false
+    }
+    (*x).win = win
+    if app_z != 0 {
+        let _ap: u64 = hwcore.window_app(win, app_z)
+    }
+    (*x).box_id = hwdirty.box_v(win, 0, 0, w as u64, h as u64, 0, 0)
+    hwdirty.size(w as u64, h as u64)
+    (*x).lw = hlplace.canvas(p, w as u64, h as u64)
+    hwdirty.box_end()
+    hevkey.idle_sleep_on()
+    (*x).open = true
+    hevwin.draw_all()
+    return true
+}
+
+fn win_close(x: *mut Win) {
+    if (*x).open && (*x).win != 0xFFFFFFFFFFFFFFFF {
+        hwcore.close((*x).win)
+        (*x).win = 0xFFFFFFFFFFFFFFFF
+    }
+    (*x).open = false
+}
+
+fn win_alive(x: *mut Win) -> bool {
+    return (*x).open && (*x).win != 0xFFFFFFFFFFFFFFFF
+}
+
+fn win_width(x: *mut Win) -> usize { return (*x).w }
+fn win_height(x: *mut Win) -> usize { return (*x).h }
+
+// Convert RGBA8 from WASM linear memory into OrientOS's 0x00RRGGBB canvas and present.
+fn win_present_rgba(x: *mut Win, rgba: u64, w: usize, h: usize) {
+    if !win_alive(x) || (*x).px == 0 || rgba == 0 {
+        return
+    }
+    let cw: usize = if w < (*x).w { w } else { (*x).w }
+    let ch: usize = if h < (*x).h { h } else { (*x).h }
+    var y: usize = 0
+    while y < ch {
+        let src_row: u64 = rgba + (y * w * 4) as u64
+        let dst_row: u64 = (*x).px + (y * (*x).w * 4) as u64
+        var i: usize = 0
+        while i < cw {
+            let s: u64 = src_row + (i * 4) as u64
+            let r: u32 = (*(s as *mut u8)) as u32
+            let g: u32 = (*((s + 1) as *mut u8)) as u32
+            let b: u32 = (*((s + 2) as *mut u8)) as u32
+            *((dst_row + (i * 4) as u64) as *mut u32) = (r << 16) | (g << 8) | b
+            i = i + 1
+        }
+        y = y + 1
+    }
+    hwring.canvas_new((*x).lw)
+    let _id: u64 = haxrun.step()
+    (*x).blits = (*x).blits + 1
+}
+
+fn win_set_cursor(kind: u32) {
+    let form: u64 = uishape.form_for_css(kind as u64)
+    hbase.s_canvas_shape = form
+    uiglyph.cursor_shape(form)
+}
+
+fn win_clip_write(p: u64, n: usize) -> bool {
+    return svcclip.clip_put(p, n as u64) != 0
+}
+
+fn win_clip_read(out: *mut rt.Buf) -> bool {
+    var tmp: [u8; 4096] = [0 as u8; 4096]
+    let n: u64 = svcclip.clip_take((&tmp[0]) as u64, 4096)
+    if n == 0 {
+        return false
+    }
+    rt.buf_clear(out)
+    rt.buf_push_bytes(out, (&tmp[0]) as u64, n as usize)
+    return true
+}
+
+fn check_resize(x: *mut Win) -> bool {
+    let nw: usize = hwcore.ng((*x).win, hbase.N_W) as usize
+    let nh: usize = hwcore.ng((*x).win, hbase.N_H) as usize
+    if nw == 0 || nh == 0 || (nw == (*x).w && nh == (*x).h) {
+        return false
+    }
+    let need: usize = nw * nh * 4
+    let p: u64 = kcall.map_anon(need as u64, PROT_RW, MAP_ANON_PRIV)
+    if p == 0 || p > 0xFFFFFFFFFFFF0000 {
+        return false
+    }
+    (*x).px = p
+    (*x).px_n = need
+    (*x).w = nw
+    (*x).h = nh
+    hwcore.s((*x).lw, hbase.D_TEXT, p)
+    hwcore.s((*x).lw, hbase.D_A, nw as u64)
+    hwcore.s((*x).lw, hbase.D_B, nh as u64)
+    hwcore.s((*x).lw, hbase.D_C, nw as u64)
+    hwcore.s((*x).lw, hbase.D_PW, nw as u64)
+    hwcore.s((*x).lw, hbase.D_PH, nh as u64)
+    return true
+}
+
+fn win_poll_event(x: *mut Win, out_a: *mut u64, out_b: *mut u64, out_c: *mut u64) -> u32 {
+    if !win_alive(x) {
+        return WEV_CLOSED
+    }
+    let _id: u64 = haxrun.step()
+    if !hwcore.alive() || hwcore.ng((*x).win, hbase.N_H) == 0 {
+        (*x).open = false
+        return WEV_CLOSED
+    }
+    if check_resize(x) {
+        *out_a = (*x).w as u64
+        *out_b = (*x).h as u64
+        *out_c = 0
+        return WEV_RESIZE
+    }
+    let b: u64 = (&ev_buf[0]) as u64
+    if hwring.canvas_event_for((*x).lw, b) {
+        let wid: u64 = *(b as *mut u64)
+        let kind: u64 = *((b + 8) as *mut u64)
+        let a: u64 = *((b + 16) as *mut u64)
+        let btn: u64 = *((b + 24) as *mut u64)
+        if wid == (*x).lw {
+            let ex: u64 = (a >> 16) & 0xFFFF
+            let ey: u64 = a & 0xFFFF
+            *out_a = ex
+            *out_b = ey
+            *out_c = btn
+            if kind == hevdown.LE_DOWN { return WEV_DOWN }
+            if kind == haxmove.LE_UP { return WEV_UP }
+            if kind == hbase.LE_MOVE { return WEV_MOVE }
+            if kind == hdraw.LE_WHEEL { return WEV_WHEEL }
+            if kind == hevkey.LE_KEY {
+                *out_a = a
+                *out_b = btn
+                return WEV_KEY
+            }
+        }
+    }
+    return WEV_NONE
+}

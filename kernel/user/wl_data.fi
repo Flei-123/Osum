@@ -20,7 +20,10 @@
 //   SYS -> WL  every tick the newest clipboard item is read; a new one (sequence number) that this process did not set is a SYS
 //              selection and goes to the focused clients.
 // The system clipboard keeps text up to TEXT_MAX (4096) octets through the transfer service (kernel/user/xfer.fi); a longer WL
-// text reaches other Wayland clients whole (client to client) but is cut at TEXT_MAX in the system clipboard. Text only (text/plain).
+// text reaches other Wayland clients whole (client to client) but is cut at TEXT_MAX in the system clipboard.
+// IMAGES (image/png, e.g. a screenshot or Firefox "copy image") go both ways too, but never through the small text buffers: see
+// wl_image.fi. A source that offers image/png has its image mirrored into the system clipboard at once; a system clipboard item
+// that holds a PNG is offered to the clients as image/png (next to the text types if it holds text as well).
 //
 // NOTHING BLOCKS: every descriptor is polled with a zero timeout before it is read or written; a client that never answers is
 // dropped after 3 seconds; a client that dies empties the selection it owned (client_gone). drag and drop is NOT built:
@@ -36,6 +39,8 @@ import xfer
 import wlproto
 import wl_msg
 import wl_input
+import wl_fd
+import wl_image
 import libc.clockapi
 
 export {
@@ -92,6 +97,9 @@ static mut src_gen: u64 = 1
 
 static mut bus_ok: u64 = 0
 static mut sys_len: u64 = 0
+static mut sys_png: u64 = 0 // 1: the newest clipboard item holds an image/png
+static mut sel_text: u64 = 0 // what the SYS selection carries (set by watch_system)
+static mut sel_png: u64 = 0
 static mut sys_seq_now: u64 = 0
 static mut sys_seen: u64 = 0xFFFFFFFFFFFFFFFF
 static mut watch_seq: u64 = 0xFFFFFFFFFFFFFFFF
@@ -123,7 +131,6 @@ static mut fm_l: [u64; 4] = [0 as u64; 4]
 static mut fm_d: [u64; 4] = [0 as u64; 4]
 static mut fm_buf: [u8; 512] = [0 as u8; 512] // 4 * 128
 
-static mut pf: [u64; 1] = [0 as u64; 1]
 static mut pp: [u64; 1] = [0 as u64; 1]
 static mut cl_buf: [u8; 4104] = [0 as u8; 4104]
 
@@ -141,22 +148,6 @@ fn locked() -> bool {
     return ulib.sys(SYS_LOCK, 0, 0, 0) == 1
 }
 
-fn close_fd(fd: u64) {
-    if fd != 0 {
-        ulib.sys(3, fd, 0, 0)
-    }
-}
-
-// poll one descriptor with a zero timeout; returns revents (0 = nothing)
-fn poll1(fd: u64, events: u64) -> u64 {
-    pf[0 as usize] = fd | (events << 32)
-    let r: u64 = ulib.sys(7, (&pf[0 as usize]) as u64, 1, 0)
-    if errno.is_error(r) || r == 0 {
-        return 0
-    }
-    return (pf[0 as usize] >> 48) & 0xFFFF
-}
-
 // Anything to poll for? (a transfer is running, or a message with a descriptor is waiting)
 fn busy() -> bool {
     var x: u64 = 0
@@ -166,7 +157,7 @@ fn busy() -> bool {
         }
         x = x + 1
     }
-    return fm_n != 0
+    return fm_n != 0 || wl_image.busy()
 }
 
 fn nq_push(c: u64, id: u64, iface: u64) {
@@ -227,7 +218,7 @@ fn fm_clear() {
 // closed (the reader sees an end of file: an empty paste, never a hang).
 fn fm_send(c: u64, sid: u64, mime: u64, mlen: u64, fd: u64) {
     if fm_n >= 4 {
-        close_fd(fd)
+        wl_fd.close_fd(fd)
         return
     }
     let i: u64 = fm_n
@@ -285,6 +276,18 @@ fn text_mime(si: u64) -> u64 {
         m = m + 1
     }
     return best
+}
+
+// which mime type of a source is image/png, or MM
+fn png_mime(si: u64) -> u64 {
+    var m: u64 = 0
+    while m < sr_nm[si as usize] {
+        if wl_image.is_png_mime(mime_ptr(si, m), sr_mlen[(si * MM + m) as usize]) {
+            return m
+        }
+        m = m + 1
+    }
+    return MM
 }
 
 fn find_src(c: u64, id: u64) -> u64 {
@@ -351,7 +354,7 @@ fn src_free(si: u64) {
     var x: u64 = 0
     while x < 4 {
         if xi_fd[x as usize] != 0 && xi_c[x as usize] * MS + xi_k[x as usize] == si {
-            close_fd(xi_fd[x as usize])
+            wl_fd.close_fd(xi_fd[x as usize])
             xi_fd[x as usize] = 0
         }
         x = x + 1
@@ -479,9 +482,23 @@ fn begin_fetch(c: u64, si: u64) -> bool {
     return true
 }
 
+// An image is fetched at once (unlike text, which waits for the first reader): it streams in chunks, see wl_image.fi.
+fn begin_png_fetch(c: u64, si: u64, m: u64) {
+    let wfd: u64 = wl_image.in_start(sel_gen)
+    if wfd == 0 {
+        return
+    }
+    fm_send(c, sr_id[si as usize], mime_ptr(si, m), sr_mlen[(si * MM + m) as usize], wfd)
+}
+
 fn offer_lazy(c: u64, si: u64) {
     lazy_gen = 0
     lazy_fetch = 0
+    let pm: u64 = png_mime(si)
+    if bus_ok != 0 && pm < MM {
+        begin_png_fetch(c, si, pm)
+        return
+    }
     if bus_ok == 0 || text_mime(si) >= MM {
         return
     }
@@ -604,7 +621,7 @@ fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
     }
     n_receives = n_receives + 1
     if oi >= NO_SLOT || fd == 0 || locked() {
-        close_fd(fd)
+        wl_fd.close_fd(fd)
         return
     }
     let n1: u64 = wl_msg.rd32(argp)
@@ -615,7 +632,7 @@ fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
     if of_kind[oi as usize] == SEL_WL {
         let si: u64 = of_sc[oi as usize] * MS + of_sk[oi as usize]
         if sr_id[si as usize] == 0 || sr_gen[si as usize] != of_sgen[oi as usize] || sr_dead[si as usize] != 0 {
-            close_fd(fd)
+            wl_fd.close_fd(fd)
             return
         }
         // the type must be one the source offered; the descriptor goes to the source and stays there
@@ -627,14 +644,23 @@ fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
             }
             m = m + 1
         }
-        close_fd(fd)
+        wl_fd.close_fd(fd)
+        return
+    }
+    if of_kind[oi as usize] == SEL_SYS && wl_image.is_png_mime(argp + 4, n) {
+        // the clipboard moved on since this offer was made: the stale offer yields an empty paste
+        if xfer.seq(xfer.SEL_CLIPBOARD, 0) != of_seq[oi as usize] {
+            wl_fd.close_fd(fd)
+            return
+        }
+        wl_image.out_start(fd)
         return
     }
     if of_kind[oi as usize] == SEL_SYS {
         read_sys_text()
         // the clipboard moved on since this offer was made: the stale offer yields an empty paste
         if sys_len <= 0 || sys_seq_now != of_seq[oi as usize] {
-            close_fd(fd)
+            wl_fd.close_fd(fd)
             return
         }
         var x: u64 = 4
@@ -646,7 +672,7 @@ fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
             k = k + 1
         }
         if x >= 4 {
-            close_fd(fd)
+            wl_fd.close_fd(fd)
             return
         }
         var b: u64 = 0
@@ -660,25 +686,31 @@ fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
         xo_t0[x as usize] = clockapi.ticks()
         return
     }
-    close_fd(fd)
+    wl_fd.close_fd(fd)
 }
 
 // ================================================ THE SYSTEM CLIPBOARD
-// The newest clipboard item as text into cl_buf; sets sys_len (0 = none or not text) and sys_seq_now, meta[1] is the setter's pid.
+// The newest clipboard item as text into cl_buf; sets sys_len (0 = none or not text), sys_png (an image/png is there, it is not
+// read here: wl_image streams it) and sys_seq_now, meta[1] is the setter's pid.
 fn read_sys_text() {
     sys_len = 0
+    sys_png = 0
     if bus_ok == 0 || lazy_gen != 0 {
         return
     }
+    if (xfer.types(xfer.SEL_CLIPBOARD, 0) & xfer.MIME_PNG) != 0 {
+        sys_png = 1
+    }
     var n: u64 = xfer.try_get(xfer.SEL_CLIPBOARD, 0, xfer.MIME_TEXT, (&cl_buf[0 as usize]) as u64, TEXT_MAX)
-    if errno.is_error(n) || n == 0 {
-        return
+    if !errno.is_error(n) && n != 0 {
+        if n > TEXT_MAX {
+            n = TEXT_MAX
+        }
+        sys_len = n
     }
-    if n > TEXT_MAX {
-        n = TEXT_MAX
+    if sys_len != 0 || sys_png != 0 {
+        sys_seq_now = xfer.seq(xfer.SEL_CLIPBOARD, 0)
     }
-    sys_len = n
-    sys_seq_now = xfer.seq(xfer.SEL_CLIPBOARD, 0)
 }
 
 // Put text from cl_buf (n octets) into the system clipboard.
@@ -719,7 +751,7 @@ fn watch_system() {
         watch_seq = seq
     }
     read_sys_text()
-    if sys_len == 0 {
+    if sys_len == 0 && sys_png == 0 {
         return
     }
     if sys_seq_now == sys_seen {
@@ -735,8 +767,28 @@ fn watch_system() {
         sr_dead[(sel_c * MS + sel_k) as usize] = 1
     }
     sel_kind = SEL_SYS
+    sel_text = 0
+    if sys_len != 0 {
+        sel_text = 1
+    }
+    sel_png = sys_png
     sel_seq = sys_seq_now
     sel_gen = sel_gen + 1
+}
+
+// Move the image transfers; a finished WL image is now the system clipboard item.
+fn mirror_image() {
+    var live_gen: u64 = 0
+    if sel_kind == SEL_WL {
+        live_gen = sel_gen
+    }
+    if wl_image.tick(live_gen) == 0 {
+        return
+    }
+    n_mirrors = n_mirrors + 1
+    // what we just set must not come back as a system change
+    read_sys_text()
+    sys_seen = sys_seq_now
 }
 
 // ============================================================ THE ROUND
@@ -749,7 +801,7 @@ fn tick() {
         if xi_fd[x as usize] != 0 {
             let fd: u64 = xi_fd[x as usize]
             var done: bool = false
-            let rev: u64 = poll1(fd, 1)
+            let rev: u64 = wl_fd.poll1(fd, 1)
             if (rev & 1) != 0 {
                 // data: read what fits, drop the rest
                 var room: u64 = 0
@@ -777,13 +829,13 @@ fn tick() {
             }
             if !done && now - xi_t0[x as usize] > XFER_TICKS {
                 // the client never answers: give up, never hang
-                close_fd(fd)
+                wl_fd.close_fd(fd)
                 xi_fd[x as usize] = 0
                 if lazy_gen != 0 && xi_gen[x as usize] == lazy_gen {
                     settle_lazy_fetch(0)
                 }
             } else if done {
-                close_fd(fd)
+                wl_fd.close_fd(fd)
                 xi_fd[x as usize] = 0
                 if lazy_gen != 0 && xi_gen[x as usize] == lazy_gen {
                     var b3: u64 = 0
@@ -805,9 +857,9 @@ fn tick() {
         // --- clipboard text -> the pipe a client gave us
         if xo_fd[x as usize] != 0 {
             let fd2: u64 = xo_fd[x as usize]
-            let rev2: u64 = poll1(fd2, 4)
+            let rev2: u64 = wl_fd.poll1(fd2, 4)
             if (rev2 & 8) != 0 || (rev2 & 32) != 0 {
-                close_fd(fd2) // the reader is gone
+                wl_fd.close_fd(fd2) // the reader is gone
                 xo_fd[x as usize] = 0
             } else {
                 if (rev2 & 4) != 0 {
@@ -818,18 +870,41 @@ fn tick() {
                     }
                 }
                 if xo_off[x as usize] >= xo_len[x as usize] || now - xo_t0[x as usize] > XFER_TICKS {
-                    close_fd(fd2)
+                    wl_fd.close_fd(fd2)
                     xo_fd[x as usize] = 0
                 }
             }
         }
         x = x + 1
     }
+    mirror_image()
     serve_lazy()
     watch_system()
 }
 
 // ================================================ EVENTS OF A CLIENT
+// offer.offer events for a SYS selection: the text types if it holds text, image/png if it holds an image
+fn emit_sys_offers(buf: u64, len: u64, oid: u64) -> u64 {
+    var l: u64 = len
+    var u8c: [u8; 25] = "text/plain;charset=utf-8\0"
+    var pl: [u8; 11] = "text/plain\0"
+    var png: [u8; 10] = "image/png\0"
+    if sel_text != 0 {
+        l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_OFFER)
+        wl_msg.text((&u8c[0 as usize]) as u64, 24)
+        l = wl_msg.end()
+        l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_OFFER)
+        wl_msg.text((&pl[0 as usize]) as u64, 10)
+        l = wl_msg.end()
+    }
+    if sel_png != 0 {
+        l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_OFFER)
+        wl_msg.text((&png[0 as usize]) as u64, 9)
+        l = wl_msg.end()
+    }
+    return l
+}
+
 // Called every round for every client: `cancelled` for sources that lost, and the selection for a focused device.
 fn emit(c: u64, buf: u64, len: u64) -> u64 {
     var l: u64 = len
@@ -891,14 +966,7 @@ fn emit(c: u64, buf: u64, len: u64) -> u64 {
             m = m + 1
         }
     } else {
-        var u8c: [u8; 25] = "text/plain;charset=utf-8\0"
-        var pl: [u8; 11] = "text/plain\0"
-        l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_OFFER)
-        wl_msg.text((&u8c[0 as usize]) as u64, 24)
-        l = wl_msg.end()
-        l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_OFFER)
-        wl_msg.text((&pl[0 as usize]) as u64, 10)
-        l = wl_msg.end()
+        l = emit_sys_offers(buf, l, oid)
     }
     l = wl_msg.begin(buf, l, dev, wlproto.EV_WL_DATA_DEVICE_SELECTION)
     wl_msg.arg(oid)

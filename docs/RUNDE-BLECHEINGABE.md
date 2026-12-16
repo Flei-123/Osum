@@ -1,11 +1,11 @@
 # RUNDE BLECHEINGABE — was der Kern sieht, und ob er ueberhaupt noch lebt
 
-Ausgangslage: Justins Brett (Ryzen-Klasse, RTX 3060, **keine** eingebaute
+Ausgangslage: the Boss's Brett (Ryzen-Klasse, RTX 3060, **keine** eingebaute
 Grafik) zeigt seit der Vorrunde den vollstaendigen Schreibtisch —
 Terminalfenster mit dem ganzen Protokoll, Taskleiste mit Startknopf,
 `169.254.10.1`, „kein Akku", Uhr. Und dann steht alles.
 
-Der entscheidende neue Befund kam von Justin selbst: **die Uhr steht.**
+Der entscheidende neue Befund kam von the Boss selbst: **die Uhr steht.**
 Um 14:51 zeigte sie 14:50, um 14:54 zeigte sie immer noch 14:50. Das ist
 kein „einmal gezeichnet und die Uhr laeuft" — das Bild ist seit dem
 ersten Vollbild **eingefroren**.
@@ -25,19 +25,19 @@ Bildschirmfoto 75 s nach dem Start:
 
 Der schwarze Balken der Tafel steht in **beiden** Faellen, mit laufendem
 Schreibtisch. Der Fensterserver malt sie also **nicht** zu. Dass sie auf
-Justins Foto fehlt, heisst damit: **`tafel_tick` lief dort nicht mehr** —
+the Boss's Foto fehlt, heisst damit: **`tafel_tick` lief dort nicht mehr** —
 und `tafel_tick` haengt am Zeitgeberbehandler.
 
 ### GEMESSEN: der Zeitgeber schlaegt beim Start, mit abgeschaltetem PIC
 
 `hw.stage` (kmain.fi:328) schaltet den alten Regler ab (`apic.pic_off`),
 und **danach** wartet `kmain.ticks` (kmain.fi:~425) auf 20 Marken mit
-`hlt`. Justins Brett kommt bis zum Schreibtisch — also sind diese 20
+`hlt`. the Boss's Brett kommt bis zum Schreibtisch — also sind diese 20
 Marken angekommen, mit bereits abgeschaltetem PIC. **Ein von Anfang an
 toter LAPIC-Zeitgeber ist damit ausgeschlossen.** Er muss spaeter
 stehengeblieben sein oder der Behandler kehrt nicht mehr zurueck.
 
-### UNGEMESSEN: welcher Menueeintrag bei Justin lief
+### UNGEMESSEN: welcher Menueeintrag bei the Boss lief
 
 Das laesst sich aus dem Foto **nicht** entscheiden, und ich behaupte es
 deshalb nicht. `default_entry: 1` und `timeout: 20` (damals; seit 19.10.2026 5) sprechen fuer den
@@ -65,7 +65,7 @@ Fensterserver, Schreibtischschleife und Ring 3 vorbei.
   Zweitpuffer und am `flush` vorbei, mit `sfence` (und mit `fbflush`
   zusaetzlich `wbinvd`) dahinter.
 
-| was Justin sieht | was es heisst |
+| was the Boss sieht | was es heisst |
 |---|---|
 | beide blinken | Zeitgeber laeuft, Bildweg in Ordnung — der Fehler liegt darueber |
 | nur rechts blinkt | Zeitgeber laeuft, der normale Bildweg kommt nicht an → Zwischenspeicher |
@@ -88,7 +88,7 @@ Ziel die Schnittstellennummer, ein Oktett Bitmaske (Bit 0 Num, 1 Caps,
 Stelle, durch die PS/2 und USB beide gehen — zwei Zustaende waeren zwei
 Wahrheiten. `usb.led_service` schickt ihn nach jedem Bericht hinaus.
 
-**Justins Pruefstein:** Num-Lock druecken → Lampe wechselt = die Kette
+**the Boss's Pruefstein:** Num-Lock druecken → Lampe wechselt = die Kette
 Tastatur → Kern → Tastatur steht komplett.
 
 ## Der Hub-Treiber
@@ -128,7 +128,7 @@ unbekannte Tastatur, ein Kartenleser: alle spurlos weg.
 Die Fundliste (`FUND_OFF`, 10 Eintraege) haelt **jedes** Geraet fest,
 das ueberhaupt geantwortet hat, und wird nie geleert. Sie steht im
 **Terminalfenster** — der einzigen Flaeche, von der bewiesen ist, dass
-sie bei Justin ankommt:
+sie bei the Boss ankommt:
 
 ```
 USB  hc=1 ports=8 dev=3 fund=3 hubs=1 hbprt=8 fails=0
@@ -161,7 +161,7 @@ Jetzt liest der Zeitgeber nur noch je Anschluss **ein** Register
 Arbeit macht `usb.hotplug_work` in der Schreibtischschleife, in
 Aufgabenkontext, wo sie dauern darf.
 
-**Das ist ein echter Fehler und er ist behoben. Ob es Justins Fehler
+**Das ist ein echter Fehler und er ist behoben. Ob es the Boss's Fehler
 war, ist damit nicht bewiesen** — das entscheiden die zwei
 Herzschlagfelder.
 
@@ -225,7 +225,7 @@ Ohne Hub-Treiber: **`dev=0`**. Der Hub steht als einziger Eintrag da
 und Deskriptor geglueckt, kein `SET_CONFIGURATION`, kein Treiber), und
 Tastatur und Maus dahinter sind **vollstaendig unsichtbar**.
 
-Das ist Justins Symptom, Wort fuer Wort: „Maus und Tastatur gehen nicht,
+Das ist the Boss's Symptom, Wort fuer Wort: „Maus und Tastatur gehen nicht,
 es leuchtet auch nicht mehr."
 
 ## Am fertigen Abbild belegt

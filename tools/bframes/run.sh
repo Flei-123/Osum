@@ -39,7 +39,7 @@ bash tools/build-kernel.sh "$TMPD/k.mb" --stufe 0 > "$TMPD/k.log" 2>&1 \
 build_prog() {
     local tree=$1 prog=$2 tag=$3
     (cd "$tree" && . "$ROOT/tools/lib/userprog.sh" \
-        && up_build "$ROOT/$FIRNC" "$prog" "$TMPD/$tag.o" "$TMPD/$tag.elf" "$TMPD/crt.o" "$ROOT/$ULD" 0 "$TMPD/e$tag")
+        && up_build "$FIRNC" "$prog" "$TMPD/$tag.o" "$TMPD/$tag.elf" "$TMPD/crt.o" "$ROOT/$ULD" 0 "$TMPD/e$tag")
 }
 build_prog "$ROOT" sh sh && ok "sh built" || bad "sh does not build"
 build_prog "$ROOT" vdec vdec && ok "vdec built" || { bad "vdec does not build"; grep -viE 'GNU-stack|RWX' "$TMPD/evdec" | head -8 | sed 's/^/        /'; }
@@ -63,19 +63,19 @@ PYEOF
     [ $? = 0 ] || { bad "mutant $tag does not apply"; return 1; }
     build_prog "$tree" vdec "v$tag" && ok "mutant $tag built" || { bad "mutant $tag does not build"; return 1; }
 }
-mutant noreorder h264.fi \
-    "if pop_output(s_reorder) { return true }" "if pop_output(0) { return true }" \
-    "if r == 1 && pop_output(s_reorder) { return true }" "if r == 1 && pop_output(0) { return true }"
-mutant nomsb h264poc.fi "cur_msb = h264b.poc_msb(prev_msb, prev_lsb, cur_lsb, max_lsb)" "cur_msb = 0"
-mutant nodefault h264.fi "if s_poctype != 2 { s_reorder = 2 }" "if s_poctype != 2 { s_reorder = 0 }"
-mutant nobipred h264.fi "if p_bipred != 2 { return 32 }" "if p_bipred != 3 { return 32 }"
-mutant nocolzero h264direct.fi "+ cy * 4 + cx)) as usize] != (0 as u8)" "+ cy * 4 + cx)) as usize] == (7 as u8)"
-mutant noc8 h264.fi "if nb8 > cur_b8 {" "if nb8 > 9 {"
-mutant nobsmotion h264.fi "if pic_has_b { return bs_motion(mP * 16 + iP, mQ * 16 + iQ) }" ""
-mutant nol1order h264refs.fi "len1 = fill_list(1, cur, false)" "len1 = fill_list(1, cur, true)"
-mutant nomodify h264.fi \
-    "h264refs.refs_modify(sl_frame_num as i64, (1 << s_log2fn) as i64, sl_nref0, 0)" ""
-mutant novui h264.fi "        un(32)
+mutant noreorder codec/h264/h264api.fi \
+    "if pop_output(h264base.s_reorder) { return true }" "if pop_output(0) { return true }" \
+    "if r == 1 && pop_output(h264base.s_reorder) { return true }" "if r == 1 && pop_output(0) { return true }"
+mutant nomsb codec/h264poc.fi "cur_msb = h264b.poc_msb(prev_msb, prev_lsb, cur_lsb, max_lsb)" "cur_msb = 0"
+mutant nodefault codec/h264/h264core.fi "if h264base.s_poctype != 2 { h264base.s_reorder = 2 }" "if h264base.s_poctype != 2 { h264base.s_reorder = 0 }"
+mutant nobipred codec/h264/h264bpred.fi "if h264base.p_bipred != 2 { return 32 }" "if h264base.p_bipred != 3 { return 32 }"
+mutant nocolzero codec/h264direct.fi "+ cy * 4 + cx)) as usize] != (0 as u8)" "+ cy * 4 + cx)) as usize] == (7 as u8)"
+mutant noc8 codec/h264/h264nb.fi "if nb8 > h264base.cur_b8 {" "if nb8 > 9 {"
+mutant nobsmotion codec/h264/h264dec.fi "if h264base.pic_has_b { return h264recon.bs_motion(mP * 16 + iP, mQ * 16 + iQ) }" ""
+mutant nol1order codec/h264refs.fi "len1 = fill_list(1, cur, false)" "len1 = fill_list(1, cur, true)"
+mutant nomodify codec/h264/h264recon.fi \
+    "h264refs.refs_modify(h264base.sl_frame_num as i64, (1 << h264base.s_log2fn) as i64, h264base.sl_nref0, 0)" ""
+mutant novui codec/h264/h264core.fi "        un(32)
         un(32)
         u1()
     }" "        un(32)

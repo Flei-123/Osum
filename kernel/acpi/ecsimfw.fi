@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/acpi/ecsimfw.fi -- test model of an EC firmware mailbox (command register + data register).
+//
+// Real ECs (Lenovo VCMD/VDAT) take a command in one register, put the answer into the next one and clear the
+// command register when done. `ecio`'s software EC calls `on_write` for every register write; the gate fills the
+// answer table (`set_answer`). Only used with the boot word `ecsim`.
+
+profile kernel
+
+export { configure, set_answer, is_command, answer, data_addr }
+
+const MAX_ANSWERS: u64 = 16
+
+static mut cmd_reg: u64 = 0
+static mut data_reg: u64 = 0
+static mut armed: bool = false
+static mut ans_cmd: [u64; 16] = [0 as u64; 16]
+static mut ans_val: [u64; 16] = [0 as u64; 16]
+static mut ans_n: u64 = 0
+
+fn configure(cmd_addr: u64, data_addr_in: u64) {
+    cmd_reg = cmd_addr
+    data_reg = data_addr_in
+    armed = true
+}
+
+fn data_addr() -> u64 {
+    return data_reg
+}
+
+// Replaces an existing answer for the same command.
+fn set_answer(cmd: u64, val: u64) {
+    var i: u64 = 0
+    while i < ans_n {
+        if ans_cmd[i as usize] == cmd {
+            ans_val[i as usize] = val
+            return
+        }
+        i = i + 1
+    }
+    if ans_n >= MAX_ANSWERS {
+        return
+    }
+    ans_cmd[ans_n as usize] = cmd
+    ans_val[ans_n as usize] = val
+    ans_n = ans_n + 1
+}
+
+// A non-zero write to the command register starts a mailbox transaction.
+fn is_command(addr: u64, v: u64) -> bool {
+    return armed && addr == cmd_reg && v != 0
+}
+
+// Unknown commands answer 0, like a firmware that does not implement them.
+fn answer(cmd: u64) -> u64 {
+    var i: u64 = 0
+    while i < ans_n {
+        if ans_cmd[i as usize] == cmd {
+            return ans_val[i as usize]
+        }
+        i = i + 1
+    }
+    return 0
+}

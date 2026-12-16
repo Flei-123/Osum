@@ -318,7 +318,7 @@ darin steht.
 
 ### Er heißt Datei-Explorer, und der Name steht nicht im Quelltext
 
-Justins Entscheidung: **kein Eigenname.** Der Name IST die Beschreibung
+the Boss's Entscheidung: **kein Eigenname.** Der Name IST die Beschreibung
 — so wie das Programm unter Windows für den Nutzer schlicht
 „Datei-Explorer" heißt und die Datei dahinter `explorer.exe`. Kein
 Nautilus, kein Finder, kein Kunstwort, das man erst lernen muss.
@@ -478,7 +478,7 @@ der Kernel die Symbole `wlib__button`, `wlib__step` und `wlibc__text_at`
 ### 6c.2 Ein Programm ist ein Verzeichnis
 
 Der erste Nachtrag legte je Programm eine Datei `/usr/share/apps/*.app`
-an. Justins Festlegung für den zweiten: **wie bei Apple, ein Bündel** —
+an. the Boss's Festlegung für den zweiten: **wie bei Apple, ein Bündel** —
 alles, was zu einem Programm gehört, an einer Stelle. Installieren heißt
 kopieren, entfernen heißt löschen. Die Endung ist **`.osp`** und nicht
 `.app`; wer die Form übernimmt, muss nicht auch den Namen nehmen.
@@ -547,7 +547,7 @@ Symbol nichts aus.
 
 ### 6c.4 Der Namensindex — das ganze Dateisystem, sofort
 
-Justin sagt: die Windows-Suche ist schlecht. Wer die Suche öffnet und
+the Boss sagt: die Windows-Suche ist schlecht. Wer die Suche öffnet und
 etwas eintippt, soll **das ganze Dateisystem** durchsucht bekommen und
 die Antwort **sofort**. Das Vorbild ist **„Everything" von voidtools**,
 und sein Trick ist nachlesbar: es durchsucht die Platte nicht, sondern

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for gpu.intel.engidle: engine register blocks per generation and the MI_MODE idle-bit decoding.
+// Values: Surface Laptop 4 (TGL) read live 13.12.2026, RING_MI_MODE of all four engines = 0x200 (idle).
+import std.io
+import gpu.intel.engidle
+
+const GEN_KBL: u64 = 90
+const GEN_TGL: u64 = 120
+const IDLE_WORD: u64 = 0x200
+const BUSY_WORD: u64 = 0x0
+const STOPPED_BUSY: u64 = 0x100
+const DEAD: u64 = 0xFFFFFFFF
+const MI_MODE_REG: u64 = 0x9c
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn test_bases() {
+    chk("render engine block is the same on every gen", engidle.base_of(engidle.ENG_RENDER, GEN_KBL) == 0x2000 && engidle.base_of(engidle.ENG_RENDER, GEN_TGL) == 0x2000)
+    chk("copy engine block is 0x22000", engidle.base_of(engidle.ENG_COPY, GEN_KBL) == 0x22000 && engidle.base_of(engidle.ENG_COPY, GEN_TGL) == 0x22000)
+    chk("gen9 video engine is in the 0x12000 block", engidle.base_of(engidle.ENG_VIDEO, GEN_KBL) == 0x12000)
+    chk("gen9 video enhance engine is in the 0x1A000 block", engidle.base_of(engidle.ENG_ENHANCE, GEN_KBL) == 0x1A000)
+    chk("gen12 video engine moved to 0x1C0000", engidle.base_of(engidle.ENG_VIDEO, GEN_TGL) == 0x1C0000)
+    chk("gen12 video enhance engine moved to 0x1C8000", engidle.base_of(engidle.ENG_ENHANCE, GEN_TGL) == 0x1C8000)
+    chk("gen11 is the first generation with the new video blocks", engidle.base_of(engidle.ENG_VIDEO, 110) == 0x1C0000 && engidle.base_of(engidle.ENG_VIDEO, 100) == 0x12000)
+    chk("unknown engine has no block", engidle.base_of(7, GEN_TGL) == 0)
+    chk("MI_MODE register offset is block + 0x9c", engidle.mi_mode_off(engidle.ENG_VIDEO, GEN_TGL) == 0x1C0000 + MI_MODE_REG)
+    chk("MI_MODE offset of the render engine on TGL (0x209c)", engidle.mi_mode_off(engidle.ENG_RENDER, GEN_TGL) == 0x209c)
+}
+
+fn test_decode() {
+    chk("idle bit set reads as idle (live TGL value 0x200)", !engidle.busy_from_mi_mode(IDLE_WORD))
+    chk("idle bit clear reads as busy", engidle.busy_from_mi_mode(BUSY_WORD))
+    chk("stop-ring bit alone does not hide a busy engine", engidle.busy_from_mi_mode(STOPPED_BUSY))
+    chk("idle bit with other bits set stays idle", !engidle.busy_from_mi_mode(IDLE_WORD | STOPPED_BUSY))
+    chk("an all-ones read (dead window) is not busy", !engidle.busy_from_mi_mode(DEAD))
+}
+
+fn main() -> i32 {
+    test_bases()
+    test_decode()
+    return 0
+}

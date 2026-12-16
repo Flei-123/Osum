@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One log line built in a buffer and written with a single k_puts. k_dec and k_hex reach only the serial
+// port, so a number printed with them is missing from /var/log/klog ("bringup rc=" and nothing after it).
+// k_puts also echoes the text to the serial port, k_nl then ends the serial line: both outputs stay identical.
+profile kernel
+
+extern fn k_puts(p: u64);
+extern fn k_nl();
+
+export { text, kv, dec, hex, hex_width, end }
+
+// kernel/ldr/modlog.fi keeps at most 110 bytes of a message; the buffer holds one more for the NUL.
+const LINE_BYTES: u64 = 112
+const BASE_DEC: u64 = 10
+const NIBBLE_BITS: u64 = 4
+const NIBBLE_MASK: u64 = 15
+const MAX_HEX_DIGITS: u64 = 16
+const ASCII_ZERO: u64 = 48
+const ASCII_LOWER_A: u64 = 97
+const BYTE_MASK: u64 = 0xFF
+const U64_DEC_DIGITS: u64 = 20
+
+static mut line: [u8; 112] = [0 as u8; 112]
+static mut used: u64 = 0
+
+fn put(c: u64) {
+    if used + 1 >= LINE_BYTES {
+        return
+    }
+    line[used as usize] = (c & BYTE_MASK) as u8
+    used = used + 1
+}
+
+fn text(p: u64) {
+    var i: u64 = 0
+    var c: u64 = __mmio_read8(p as *mut u8) as u64
+    while c != 0 {
+        put(c)
+        i = i + 1
+        c = __mmio_read8((p + i) as *mut u8) as u64
+    }
+}
+
+fn dec(v: u64) {
+    var digits: [u8; 20] = [0 as u8; 20]
+    var n: u64 = 0
+    var x: u64 = v
+    while n == 0 || x > 0 {
+        digits[n as usize] = ((ASCII_ZERO + x % BASE_DEC) & BYTE_MASK) as u8
+        x = x / BASE_DEC
+        n = n + 1
+    }
+    while n > 0 {
+        n = n - 1
+        put(digits[n as usize] as u64)
+    }
+}
+
+// Zero-padded to `width` digits (at most 16).
+fn hex_width(v: u64, width: u64) {
+    var i: u64 = width
+    if i > MAX_HEX_DIGITS {
+        i = MAX_HEX_DIGITS
+    }
+    while i > 0 {
+        i = i - 1
+        let nibble: u64 = (v >> (i * NIBBLE_BITS)) & NIBBLE_MASK
+        if nibble < BASE_DEC {
+            put(ASCII_ZERO + nibble)
+        } else {
+            put(ASCII_LOWER_A - BASE_DEC + nibble)
+        }
+    }
+}
+
+fn hex(v: u64) {
+    var width: u64 = 1
+    var rest: u64 = v >> NIBBLE_BITS
+    while rest != 0 {
+        width = width + 1
+        rest = rest >> NIBBLE_BITS
+    }
+    hex_width(v, width)
+}
+
+// "<name><decimal value>", e.g. kv(" rc=", 0).
+fn kv(name: u64, v: u64) {
+    text(name)
+    dec(v)
+}
+
+fn end() {
+    line[used as usize] = 0 as u8
+    k_puts((&line[0]) as u64)
+    k_nl()
+    used = 0
+}

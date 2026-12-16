@@ -156,7 +156,7 @@ abbild() { # <target> [extra mkfs args...]
     bash tools/mkfsfi/mkfs.sh build "$t" 24576 \
         /bin/ /etc/ /etc/ssl/ /usr/ /usr/share/ /usr/share/locale/ \
         /usr/share/locale/en/ /usr/share/locale/de/ \
-        /users/ /users/justin/ /users/justin/config/ \
+        /users/ /users/tester/ /users/tester/config/ \
         "/bin/sh=$TMPD/s0/sh.elf" "/bin/ls=$TMPD/s0/ls.elf" \
         "/bin/cat=$TMPD/s0/cat.elf" "/bin/echo=$TMPD/s0/echo.elf" \
         "/bin/konto=$TMPD/konto.elf" "/bin/jwtvec=$TMPD/jwtvec.elf" \
@@ -276,7 +276,7 @@ is "approve: state" "$(kv "$TMPD/o_ok.txt" state)" "ok"
 is "approve: polls" "$(kv "$TMPD/o_ok.txt" polls)" "3"
 is "approve: sealed" "$(kv "$TMPD/o_ok.txt" sealed)" "1"
 is "approve: subject" "$(kv "$TMPD/o_ok.txt" subject)" "0b6f1c1e-5a7e-4d2c-9a4b-2f1d3c4b5a69"
-is "approve: display name" "$(kv "$TMPD/o_ok.txt" display)" "Justin"
+is "approve: display name" "$(kv "$TMPD/o_ok.txt" display)" "Tester"
 KEN=$(kv "$TMPD/o_ok.txt" identity)
 [ -n "$KEN" ] && ok "approve: account id $KEN" || bad "approve: no account id"
 num "approve: expiry (unix, from the token)" "$(kv "$TMPD/o_ok.txt" expiry)" gt 1700000000

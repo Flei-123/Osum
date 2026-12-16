@@ -16,7 +16,7 @@ guest() {
     local tree=$1 out=$2
     ( cd "$tree" && firnenv_prepare_old_tree . >/dev/null 2>&1
       DESIGNREBUILD=1 DESIGNBUILD="$out.build" bash tools/design/eh6.sh "$out" res=1920x1080 accel=kvm \
-        mode="$MODE" uiscale="$SCALE" "extra=vfs" lang=en drehbuch="$ROOT/tools/notepadio/script.txt" moreprogs="dialogd notepad" ) > "$out.log" 2>&1
+        mode="$MODE" uiscale="$SCALE" "extra=vfs wigapp=/bin/notepad" lang=en drehbuch="$ROOT/tools/notepadio/script.txt" moreprogs="dialogd notepad" ) > "$out.log" 2>&1
     rm -rf "$out.build"
     [ -s "$out/serial.txt" ] && grep -aq "notepad: ready" "$out/serial.txt"
 }

@@ -14,7 +14,7 @@ stehen in der Tabelle unten.
     DIE NAMEN, UND WARUM SIE HIER AUSEINANDERGEHEN (Runde MESSTAFEL).
     docs/ROADMAP-UPDATE.md:28 sagt es seit langem: der KERN und das
     SYSTEM darum sind zwei Namen. Auf dem Schirm stand trotzdem ueberall
-    der des Kerns. Justins Vergleich trifft: der Kern heisst Linux, der
+    der des Kerns. the Boss's Vergleich trifft: der Kern heisst Linux, der
     Startschirm sagt Ubuntu -- niemand nennt seine Verteilung "Linux 6.8".
 
     Ab hier: was der BENUTZER liest, traegt den PRODUKTnamen aus
@@ -56,7 +56,7 @@ stehen in der Tabelle unten.
     ==================================================== RUNDE LEISTE
     `dhcp` STEHT JETZT IM HAUPTEINTRAG.
 
-    Justin will den JARVIS-Helfer auf dem Blech. Der braucht eine Route
+    the Boss will den JARVIS-Helfer auf dem Blech. Der braucht eine Route
     ins Internet, und `nip=169.254.10.1/16` ist eine
     VERBINDUNGSLOS-Adresse: kein Tor, kein Nameserver, kein Weg hinaus.
     `dhcp` startet /bin/dhcp in Ring 3, sobald der Schreibtisch steht.
@@ -73,7 +73,7 @@ stehen in der Tabelle unten.
     ================================================ RUNDE ECHTHARDWARE-5
     `disp` MUSSTE AUF DIESE ZEILE, SONST IST DER HELLIGKEITSREGLER TOT.
 
-    Justins Befund E: "Helligkeit und Lautstaerke gehen nicht, die Regler
+    the Boss's Befund E: "Helligkeit und Lautstaerke gehen nicht, die Regler
     bewirken nichts."
 
     GEMESSEN, nicht vermutet. Der Regler laesst sich sehr wohl ziehen --
@@ -108,7 +108,7 @@ stehen in der Tabelle unten.
     das Wort dasteht (kernel/kmain.fi, `w_aud`). Ohne ihn meldet das
     Kontrollzentrum folgerichtig `qs: vol ist=0`, graut die Beschriftung
     aus (T_DIM) und nimmt keinen Zug an -- das ist richtig und war
-    trotzdem nicht das, was Justin wollte. Hat das Brett keine Karte,
+    trotzdem nicht das, was the Boss wollte. Hat das Brett keine Karte,
     bleibt die Zeile grau; hat es eine, laesst sie sich ziehen.
 
 ## Zu `OrientOS -- Schreibtisch (Rahmenpuffer uncached, Test)`
@@ -120,7 +120,7 @@ stehen in der Tabelle unten.
     fehlte, war der Schalter: die Sprache stand fest in
     /users/root/config/locale, und das Einstellungsprogramm, das sie
     umstellen kann, braucht Maus oder Tastatur -- also genau das, was bei
-    Justin klemmt. `lang=en` setzt die Datei VOR dem ersten
+    the Boss klemmt. `lang=en` setzt die Datei VOR dem ersten
     Ring-3-Programm; sonst aendert sich an diesem Eintrag nichts.
 
     INTEGRATIONSRUNDE 19.09.2026: DIESER EINTRAG IST JETZT DER AUSWEG UND
@@ -132,7 +132,7 @@ stehen in der Tabelle unten.
     ================== RUNDE ZWISCHENSPEICHER: DER EINE EINTRAG, DER DIE
     FRAGE MIT EINEM FOTO ENTSCHEIDET
 
-    Justins Rechner hat KEINE eingebaute Grafik: der Rahmenpuffer ist ein
+    the Boss's Rechner hat KEINE eingebaute Grafik: der Rahmenpuffer ist ein
     PCIe-Fenster der RTX 3060. Er war bis zu dieser Runde WRITE-BACK
     abgebildet -- kleine Aenderungen (Taskleiste, Messtafel, ein Fenster)
     bleiben dann in der Zwischenspeicherhierarchie der CPU liegen und
@@ -184,7 +184,7 @@ stehen in der Tabelle unten.
     ============================================ RUNDE BLECHFUENF
     DER DIAGNOSE-EINTRAG, UND WARUM ER EIN EIGENER IST.
 
-    Justin hat gemeldet, dass an seiner Tastatur die Lampen DAUERND
+    the Boss hat gemeldet, dass an seiner Tastatur die Lampen DAUERND
     blinken und Nummernfeststell sich nicht mehr schalten laesst. Das war
     der LED-Herzschlag aus der Runde BLECHVIER: er legt zweimal je Sekunde
     die Rollen-Lampe ueber den Tastenzustand. Als Messgeraet hat er seine
@@ -202,7 +202,7 @@ stehen in der Tabelle unten.
 
     ============ RUNDE BLECH-HID: DER NETZ-SELBSTLAUF, OHNE EINE TASTE
 
-    Der Eintrag, den Justin am 03.09.2026 gebraucht haette und nicht
+    Der Eintrag, den the Boss am 03.09.2026 gebraucht haette und nicht
     hatte. Der Stick startete, zeigte ein Bild -- und nahm keine Eingabe
     an; damit war jeder der 52 Befehle auf dem Abbild unerreichbar.
 
@@ -215,7 +215,7 @@ stehen in der Tabelle unten.
 
     `usb hidgen` steht mit drin, obwohl niemand tippen muss: findet der
     Baum Tastatur und Maus, sagt der Bericht das mit -- und dann weiss
-    Justin im selben Foto, ob die Uebernahme dieser Runde greift.
+    the Boss im selben Foto, ob die Uebernahme dieser Runde greift.
 
 ## Zu `Werkzeuge und Diagnose`
 
@@ -242,10 +242,10 @@ stehen in der Tabelle unten.
     erkennt Limine ein Untermenue statt eines Starteintrags.
 
     ZU DEN ZWEI AUFLOESUNGSEINTRAEGEN, und warum sie NICHT verschwinden:
-    Justins Vorschlag war, die Aufloesung einfach von der Firmware
+    the Boss's Vorschlag war, die Aufloesung einfach von der Firmware
     uebernehmen zu lassen. Das tut der Lader bereits -- alle Eintraege
     ohne `resolution:` bekommen, was die Firmware anbietet, und auf
-    Justins 3440x1440 ist das richtig. Es ist nur NICHT verlaesslich:
+    the Boss's 3440x1440 ist das richtig. Es ist nur NICHT verlaesslich:
     gemessen (docs/SCHIRM.md, "Unter dem Lader") gibt derselbe Lader auf
     einem 3840x2160-Schirm von sich aus 1280x800. Nach
     ExitBootServices gibt es kein GOP mehr, der Kern kann das also nicht
@@ -279,7 +279,7 @@ stehen in der Tabelle unten.
 
     =============== RUNDE MERGE-11: DIE GRAFIK-ERHEBUNG ALS MENUEEINTRAG
 
-    JUSTIN SOLL NICHTS TIPPEN MUESSEN. Die Erhebung aus GRAFIK-1 Etappe A
+    TESTER SOLL NICHTS TIPPEN MUESSEN. Die Erhebung aus GRAFIK-1 Etappe A
     beantwortet eine Frage, die seit Tagen offen ist: auf echtem Blech
     sieht er eckige Fenster, groben Bildbrei und einen klotzigen Zeiger,
     waehrend der Pruefstand in QEMU saubere runde Ecken MISST (VEKTORs
@@ -296,7 +296,7 @@ stehen in der Tabelle unten.
     alle drei Beschwerden EINE Ursache, und eine Rundung von drei
     Bildpunkten ueberlebt so eine Streckung nicht. `gezogen=NEIN`
     schliesst den Verdaechtigen aus, und wir suchen woanders -- auch das
-    ist ein Ergebnis, und es kostet Justin einen Tastendruck statt einer
+    ist ein Ergebnis, und es kostet the Boss einen Tastendruck statt einer
     weiteren Woche.
 
     `hwdiagstop` haelt das Bild an, damit er es abfotografieren kann;
@@ -310,7 +310,7 @@ stehen in der Tabelle unten.
 
     Bis zur Runde BLECHKERN lief die ganze Oberflaeche auf EINEM Kern --
     nicht aus Bequemlichkeit, sondern weil `syscall_entry` den Kernstapel
-    aus einem Wort fuer die ganze Maschine holte. Justins Foto vom 05.09.
+    aus einem Wort fuer die ganze Maschine holte. the Boss's Foto vom 05.09.
     (`VEK 6 #UD RIP 0x80`, Kern 2) ist genau das gewesen.
 
     Der Unterbau dafuer steht seit VIELKERN 1 (Kernstapel je Kern ueber
@@ -330,7 +330,7 @@ stehen in der Tabelle unten.
     23 SAFETY WA 0 KS <n> R3W 0 R3K <n> LG 0
 
     R3K   auf WIE VIELEN Kernen Ring 3 wirklich gelaufen ist. Auf
-    Justins Brett muss dort etwas GROESSER ALS 1 stehen; steht
+    the Boss's Brett muss dort etwas GROESSER ALS 1 stehen; steht
     dort 1, hat kein Anwendungskern einen Prozess bekommen.
     R3W   Kerne, deren GS-Basis NICHT auf ihren eigenen Satz zeigt.
     MUSS 0 sein. Steht dort etwas anderes, hat der Riegel in
@@ -390,3 +390,11 @@ stehen in der Tabelle unten.
     osum$ ota suchen
     osum$ jarvisd -n
 
+
+## Kernel module `/osum.mb` in the main entry (10.12.2026)
+
+The main entry (and every entry derived from it: Live, Install, RAM root) loads `/osum.mb` a second time as
+multiboot module 1 after `/root.img`. The kernel exposes it as `/proc/bootkernel` (`kernel/ldr/bootkern.fi`) and the
+installer copies it from there first (`instkern.kernel_source`). Reason: the live root carries no `/boot/osum.mb`
+and on the Surface the stick was not visible as USB storage, so the installer found no kernel at all.
+`diskmenu.py` drops all module lines for the installed-disk menu.

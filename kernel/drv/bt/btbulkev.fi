@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+
+export {
+    setup, rearm, restart, outstanding, completed, length, buffer,
+    queued, armed_seq, last_code, restarts, halts, heal_code
+}
+
+const RX_OFF: u64 = 0x200
+const RX_LEN: u64 = 256
+
+const B_FRAME: u64 = 0
+const B_SLOT: u64 = 1
+const B_DCI: u64 = 2
+const B_SEQ: u64 = 3
+const B_QUEUED: u64 = 4
+const B_CODE: u64 = 5
+const B_RESTARTS: u64 = 6
+const B_HEAL_CODE: u64 = 7
+const B_HALTS: u64 = 8
+
+const RT_ENDPOINT_OUT: u64 = 0x02
+const REQ_CLEAR_FEATURE: u64 = 1
+const FEATURE_ENDPOINT_HALT: u64 = 0
+const EP_DIR_IN: u64 = 0x80
+
+static mut bulk_st: [u64; 12] = [0 as u64; 12]
+
+fn bg(i: u64) -> u64 { return bulk_st[i as usize] }
+fn bs(i: u64, v: u64) { bulk_st[i as usize] = v }
+
+fn setup(frame: u64, slot: u64, dci: u64) {
+    bs(B_FRAME, frame)
+    bs(B_SLOT, slot)
+    bs(B_DCI, dci)
+    bs(B_QUEUED, 0)
+}
+
+fn buffer() -> u64 {
+    return bg(B_FRAME) + RX_OFF
+}
+
+fn ep_index(state: u64) -> u64 {
+    if bg(B_DCI) == 0 {
+        return xhci.MAX_EP
+    }
+    return xhci.ep_find(state, bg(B_SLOT), bg(B_DCI))
+}
+
+fn queued() -> u64 { return bg(B_QUEUED) }
+fn armed_seq() -> u64 { return bg(B_SEQ) }
+fn last_code() -> u64 { return bg(B_CODE) }
+fn restarts() -> u64 { return bg(B_RESTARTS) }
+fn heal_code() -> u64 { return bg(B_HEAL_CODE) }
+fn halts() -> u64 { return bg(B_HALTS) }
+
+fn queue(state: u64, i: u64) -> bool {
+    bs(B_SEQ, xhci.ep_seq(state, i))
+    bs(B_QUEUED, 1)
+    return xhci.int_queue(state, bg(B_SLOT), bg(B_DCI), buffer(), RX_LEN)
+}
+
+// A STALL or transaction error halts the endpoint: TRBs queued behind it never run until Reset Endpoint
+// + Set TR Dequeue, and the device keeps stalling until CLEAR_FEATURE(ENDPOINT_HALT). Seen on the Surface
+// AX201 (r1733): the bootloader-phase TRB failed across the firmware boot and ACL data never arrived.
+// A running endpoint is stopped instead so the single TRB starts on an empty ring.
+fn reset_ring(state: u64, i: u64) {
+    let slot: u64 = bg(B_SLOT)
+    let dci: u64 = bg(B_DCI)
+    if xhci.ep_halted(state, slot, dci) {
+        bs(B_HALTS, bg(B_HALTS) + 1)
+        let _r: u64 = xhci.reset_endpoint(state, slot, dci)
+        let _c: i64 = xhci.control(state, slot, RT_ENDPOINT_OUT, REQ_CLEAR_FEATURE, FEATURE_ENDPOINT_HALT, (dci / 2) | EP_DIR_IN, 0, 0, false)
+    } else {
+        let _s: u64 = xhci.stop_endpoint(state, slot, dci)
+    }
+    bs(B_HEAL_CODE, xhci.set_dequeue(state, slot, dci, i))
+    bs(B_RESTARTS, bg(B_RESTARTS) + 1)
+}
+
+fn rearm(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    if i >= xhci.MAX_EP {
+        return false
+    }
+    if xhci.ep_halted(state, bg(B_SLOT), bg(B_DCI)) {
+        reset_ring(state, i)
+    }
+    return queue(state, i)
+}
+
+// Drops whatever TRB is left from an earlier phase (bootloader download, previous link) and queues a fresh one.
+fn restart(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    if i >= xhci.MAX_EP {
+        return false
+    }
+    reset_ring(state, i)
+    return queue(state, i)
+}
+
+fn outstanding(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    return bg(B_QUEUED) != 0 && i < xhci.MAX_EP && xhci.ep_seq(state, i) == bg(B_SEQ)
+}
+
+fn completed(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    return bg(B_QUEUED) != 0 && i < xhci.MAX_EP && xhci.ep_seq(state, i) != bg(B_SEQ)
+}
+
+fn length(state: u64) -> u64 {
+    let i: u64 = ep_index(state)
+    if i >= xhci.MAX_EP {
+        return 0
+    }
+    let cc: u64 = xhci.ep_code(state, i)
+    bs(B_CODE, cc)
+    if cc != xhci.CC_SUCCESS && cc != xhci.CC_SHORT {
+        return 0
+    }
+    let resid: u64 = xhci.ep_resid(state, i)
+    if resid > RX_LEN {
+        return 0
+    }
+    return RX_LEN - resid
+}

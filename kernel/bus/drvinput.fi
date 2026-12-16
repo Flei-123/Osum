@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import lib.ksym
+import bus.drvfw
+import bus.drvinf
+import drv.hid.hidcontact
+import drv.hid.hidin
+import drv.hid.inputclass
+import ldr.module
+import ldr.modsym
+import ldr.modcall
+import sched.time
+import sync.atomic
+import serial
+import klog
+
+export {
+    init, poll, ops, mark, reclaim_window, reclaim_owner,
+    input_touch, poll_reg, poll_unreg,
+    active_polls, total_polls, total_events,
+    RIGHT_INPUT, TOUCH_TIP, TOUCH_FLUSH, TOUCH_PEN, TOUCH_IN_RANGE,
+    TOUCH_BARREL, TOUCH_ERASER, TOUCH_PALM
+}
+
+const HW_OK: u64 = 0
+const HW_DENIED: u64 = 1
+const HW_NOCTX: u64 = 2
+const HW_RANGE: u64 = 3
+
+const RIGHT_INPUT: u64 = drvinf.RIGHT_INPUT
+
+const TOUCH_TIP: u64 = 1
+const TOUCH_FLUSH: u64 = 2
+const TOUCH_PEN: u64 = 4
+const TOUCH_IN_RANGE: u64 = 8
+const TOUCH_BARREL: u64 = 16
+const TOUCH_ERASER: u64 = 32
+const TOUCH_PALM: u64 = 64
+const TOUCH_VALID_FLAGS: u64 = 0xFFFF007F
+const PRESSURE_SHIFT: u64 = 16
+const PRESSURE_MASK: u64 = 0xFFFF
+
+const MAX_SLOTS: u64 = 10
+const MAX_COORD: u64 = 0xFFFF
+// Highest slot in hidrep.MAX_DEV (0..17), separate from I2C (3..5) and SAM (6..7).
+const MOD_TOUCH_DEV: u64 = 17
+
+const MAX_POLLS: u64 = 8
+const NS_PER_MS: u64 = 1000000
+
+static mut st_used: [u64; 10] = [0 as u64; 10]
+static mut st_tip: [u64; 10] = [0 as u64; 10]
+static mut st_x: [u64; 10] = [0 as u64; 10]
+static mut st_y: [u64; 10] = [0 as u64; 10]
+static mut st_press: [u64; 10] = [0 as u64; 10]
+static mut st_conf: [u64; 10] = [1 as u64; 10]
+static mut st_owner: u64 = 0
+
+static mut poll_active: [u64; 8] = [0 as u64; 8]
+static mut poll_cb: [u64; 8] = [0 as u64; 8]
+static mut poll_tag: [u64; 8] = [0 as u64; 8]
+static mut poll_owner: [u64; 8] = [0 as u64; 8]
+static mut poll_mod: [u64; 8] = [0 as u64; 8]
+static mut poll_seq: [u64; 8] = [0 as u64; 8]
+static mut poll_interval: [u64; 8] = [0 as u64; 8]
+static mut poll_last: [u64; 8] = [0 as u64; 8]
+static mut poll_seq_counter: u64 = 0
+static mut poll_busy: u64 = 0
+static mut stat_polls: u64 = 0
+static mut stat_events: u64 = 0
+
+fn clear_stage() {
+    var i: u64 = 0
+    while i < MAX_SLOTS {
+        st_used[i as usize] = 0
+        st_tip[i as usize] = 0
+        st_x[i as usize] = 0
+        st_y[i as usize] = 0
+        st_press[i as usize] = 0
+        st_conf[i as usize] = 1
+        i = i + 1
+    }
+    st_owner = 0
+}
+
+fn allowed() -> bool {
+    return (drvfw.bound_rights() & RIGHT_INPUT) != 0
+}
+
+fn flush_pen(state: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) {
+    let tip: u64 = flags & TOUCH_TIP
+    var in_range: u64 = 0
+    if (flags & TOUCH_IN_RANGE) != 0 || tip != 0 {
+        in_range = 1
+    }
+    var barrel: u64 = 0
+    if (flags & TOUCH_BARREL) != 0 {
+        barrel = 1
+    }
+    var eraser: u64 = 0
+    if (flags & TOUCH_ERASER) != 0 {
+        eraser = 1
+    }
+    let pressure: u64 = (flags >> PRESSURE_SHIFT) & PRESSURE_MASK
+    hidcontact.raw_begin()
+    hidcontact.raw_pen(in_range, barrel, eraser)
+    hidcontact.raw_range(0, max_x, 0, max_y, PRESSURE_MASK)
+    hidcontact.raw_put(0, tip, 0, x, y, pressure)
+    hidcontact.raw_end(1)
+    let _ok: bool = hidin.touch_raw(state, MOD_TOUCH_DEV, 1, true)
+    stat_events = stat_events + 1
+}
+
+fn flush_fingers(state: u64, max_x: u64, max_y: u64) {
+    hidcontact.raw_begin()
+    hidcontact.raw_range(0, max_x, 0, max_y, PRESSURE_MASK)
+    var n: u64 = 0
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if st_used[s as usize] != 0 {
+            hidcontact.raw_put(n, st_tip[s as usize], s, st_x[s as usize], st_y[s as usize], st_press[s as usize])
+            hidcontact.raw_conf(n, st_conf[s as usize])
+            n = n + 1
+        }
+        s = s + 1
+    }
+    clear_stage()
+    if n == 0 {
+        return
+    }
+    hidcontact.raw_end(n)
+    let _ok: bool = hidin.touch_raw(state, MOD_TOUCH_DEV, n, false)
+    stat_events = stat_events + 1
+}
+
+fn input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64 {
+    let state: u64 = drvfw.bound_state()
+    if state == 0 {
+        return HW_NOCTX
+    }
+    if !allowed() {
+        return HW_DENIED
+    }
+    if slot >= MAX_SLOTS || max_x == 0 || max_y == 0 || max_x > MAX_COORD || max_y > MAX_COORD {
+        return HW_RANGE
+    }
+    if x > max_x || y > max_y || (flags & (~TOUCH_VALID_FLAGS)) != 0 {
+        return HW_RANGE
+    }
+    if (flags & TOUCH_PEN) != 0 {
+        flush_pen(state, x, y, max_x, max_y, flags)
+        return HW_OK
+    }
+    let owner: u64 = drvfw.bound_rec()
+    if st_owner != 0 && st_owner != owner {
+        clear_stage()
+    }
+    st_owner = owner
+    st_used[slot as usize] = 1
+    st_tip[slot as usize] = flags & TOUCH_TIP
+    st_x[slot as usize] = x
+    st_y[slot as usize] = y
+    st_press[slot as usize] = (flags >> PRESSURE_SHIFT) & PRESSURE_MASK
+    if (flags & TOUCH_PALM) != 0 {
+        st_conf[slot as usize] = 0
+    } else {
+        st_conf[slot as usize] = 1
+    }
+    if (flags & TOUCH_FLUSH) != 0 {
+        flush_fingers(state, max_x, max_y)
+    }
+    return HW_OK
+}
+
+fn clear_poll_slot(i: u64) {
+    poll_active[i as usize] = 0
+    poll_cb[i as usize] = 0
+    poll_tag[i as usize] = 0
+    poll_owner[i as usize] = 0
+    poll_mod[i as usize] = 0
+    poll_seq[i as usize] = 0
+    poll_interval[i as usize] = 0
+    poll_last[i as usize] = 0
+}
+
+fn poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64 {
+    let state: u64 = drvfw.bound_state()
+    if state == 0 {
+        return HW_NOCTX
+    }
+    if !allowed() {
+        return HW_DENIED
+    }
+    if cb == 0 || tag == 0 {
+        return HW_RANGE
+    }
+    let mod_k: u64 = modsym.find(cb)
+    if mod_k == modsym.NONE {
+        return HW_RANGE
+    }
+    var free_slot: u64 = MAX_POLLS
+    var i: u64 = 0
+    while i < MAX_POLLS {
+        if poll_active[i as usize] != 0 && poll_tag[i as usize] == tag {
+            return HW_RANGE
+        }
+        if poll_active[i as usize] == 0 && free_slot == MAX_POLLS {
+            free_slot = i
+        }
+        i = i + 1
+    }
+    if free_slot == MAX_POLLS {
+        return HW_RANGE
+    }
+    poll_seq_counter = poll_seq_counter + 1
+    poll_cb[free_slot as usize] = cb
+    poll_tag[free_slot as usize] = tag
+    poll_owner[free_slot as usize] = drvfw.bound_rec()
+    poll_mod[free_slot as usize] = mod_k
+    poll_seq[free_slot as usize] = poll_seq_counter
+    poll_interval[free_slot as usize] = interval_ms * NS_PER_MS
+    poll_last[free_slot as usize] = 0
+    poll_active[free_slot as usize] = 1
+    return HW_OK
+}
+
+fn wait_idle_if_unbound() {
+    if drvfw.bound_rec() != 0 {
+        return
+    }
+    while atomic.load((&poll_busy) as u64) != 0 {
+        atomic.pause()
+    }
+}
+
+fn poll_unreg(tag: u64) -> u64 {
+    if tag == 0 {
+        return HW_RANGE
+    }
+    let caller: u64 = drvfw.bound_rec()
+    var i: u64 = 0
+    while i < MAX_POLLS {
+        if poll_active[i as usize] != 0 && poll_tag[i as usize] == tag {
+            if caller != 0 && poll_owner[i as usize] != caller {
+                return HW_DENIED
+            }
+            clear_poll_slot(i)
+            wait_idle_if_unbound()
+            return HW_OK
+        }
+        i = i + 1
+    }
+    return HW_RANGE
+}
+
+fn mark() -> u64 {
+    return poll_seq_counter
+}
+
+fn reclaim_window(owner: u64, since: u64) -> u64 {
+    var dropped: u64 = 0
+    var i: u64 = 0
+    while i < MAX_POLLS {
+        if poll_active[i as usize] != 0 && poll_owner[i as usize] == owner && poll_seq[i as usize] > since {
+            clear_poll_slot(i)
+            dropped = dropped + 1
+        }
+        i = i + 1
+    }
+    if st_owner == owner {
+        clear_stage()
+    }
+    if dropped != 0 {
+        while atomic.load((&poll_busy) as u64) != 0 {
+            atomic.pause()
+        }
+    }
+    return dropped
+}
+
+fn reclaim_owner(owner: u64) -> u64 {
+    return reclaim_window(owner, 0)
+}
+
+fn say_fault(state: u64, i: u64) {
+    var s_src: [u8; 9] = "drvinput\0"
+    var s_msg: [u8; 25] = "poll fault disabled tag=\0"
+    klog.sayh(state, klog.L_ERROR, (&s_src[0]) as u64, (&s_msg[0]) as u64, poll_tag[i as usize])
+}
+
+fn run_slot(state: u64, i: u64, now: u64) {
+    let interval: u64 = poll_interval[i as usize]
+    let last: u64 = poll_last[i as usize]
+    if interval != 0 && last != 0 && now -% last < interval {
+        return
+    }
+    let cb: u64 = poll_cb[i as usize]
+    let owner: u64 = poll_owner[i as usize]
+    let mod_k: u64 = poll_mod[i as usize]
+    if cb == 0 || owner == 0 {
+        return
+    }
+    poll_last[i as usize] = now
+    let saved_state: u64 = drvfw.bound_state()
+    let saved_rec: u64 = drvfw.bound_rec()
+    drvfw.set_context(state, owner)
+    // module.ruf1 arms modcall so modguard catches faults and timeouts inside the module poll hook.
+    let rc: u64 = module.ruf1(cb, state)
+    drvfw.set_context(saved_state, saved_rec)
+    stat_polls = stat_polls + 1
+    if rc == modcall.FAULT_RC || module.faulted(state, mod_k) {
+        say_fault(state, i)
+        clear_poll_slot(i)
+    }
+}
+
+fn poll(state: u64) {
+    if atomic.cas((&poll_busy) as u64, 0, 1) != 0 {
+        return
+    }
+    let now: u64 = time.mono_ns(state)
+    var i: u64 = 0
+    while i < MAX_POLLS {
+        if poll_active[i as usize] != 0 {
+            run_slot(state, i, now)
+        }
+        i = i + 1
+    }
+    atomic.store((&poll_busy) as u64, 0)
+}
+
+fn active_polls() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_POLLS {
+        if poll_active[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn total_polls() -> u64 {
+    return stat_polls
+}
+
+fn total_events() -> u64 {
+    return stat_events
+}
+
+fn ops_present(state: u64) -> bool {
+    return active_polls() != 0
+}
+
+fn ops_polls(state: u64) -> u64 {
+    return stat_polls
+}
+
+fn ops() -> inputclass.InputOps {
+    var o: inputclass.InputOps = inputclass.null_ops()
+    o.present = ops_present
+    o.poll = poll
+    o.polls = ops_polls
+    o.kind = inputclass.KIND_MOD
+    return o
+}
+
+fn init() {
+    clear_stage()
+    var i: u64 = 0
+    while i < MAX_POLLS {
+        clear_poll_slot(i)
+        i = i + 1
+    }
+    stat_polls = 0
+    stat_events = 0
+    ksym.hw_set(ksym.H_INPUT_TOUCH, ksym.addr_6u(input_touch))
+    ksym.hw_set(ksym.H_POLL_REG, ksym.addr_3u(poll_reg))
+    ksym.hw_set(ksym.H_POLL_UNREG, ksym.addr_1u(poll_unreg))
+    inputclass.bind_provider(inputclass.KIND_MOD, ops as u64)
+}

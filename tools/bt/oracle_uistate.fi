@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import std.io
+import bt.uistate
+
+static mut cbuf: [u8; 48] = [0; 48]
+static mut crowd: [u8; 4096] = [0; 4096]
+static mut crowd_len: u64 = 0
+
+const CROWD_SIZE: u64 = 40
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn eq_str(p: u64, s: str) -> bool {
+    let n: u64 = octets.cstr_len(p)
+    if n != s.n as u64 {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(p, i) != octets.ld8(s.p as u64, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn crowd_put(text: str) {
+    var i: u64 = 0
+    while i < text.n as u64 {
+        crowd[crowd_len as usize] = octets.ld8(text.p as u64, i) as u8
+        crowd_len = crowd_len + 1
+        i = i + 1
+    }
+}
+
+// What the kernel prints after a scan in a crowd: nameless random advertisers first, one named mouse last.
+fn build_crowd() {
+    crowd_len = 0
+    crowd_put("power on\nstate scanning\nlink none\nblestate 0\nblehid 0\ndevices 41\n")
+    var i: u64 = 0
+    while i < CROWD_SIZE {
+        crowd_put("dev 5A:00:00:00:00:")
+        crowd[crowd_len as usize] = (48 + i / 10) as u8
+        crowd[(crowd_len + 1) as usize] = (48 + i % 10) as u8
+        crowd_len = crowd_len + 2
+        crowd_put(" -80 other unknown\n")
+        i = i + 1
+    }
+    crowd_put("dev C0:AA:BB:CC:DD:EE -61 input Test Mouse\nle C0:AA:BB:CC:DD:EE random\n")
+}
+
+fn main() -> i32 {
+    // 1. Parse /proc/bluetooth: classic + LE devices, the active link, and the kernel's bond lines (never the keys).
+    let proc1: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nlinkfail 2\nblestate 5\nbonds 2\nblehid 1\ndevices 3\ndev DE:AD:BE:EF:00:07 -60 computer Test Laptop\ndev C0:11:22:33:44:55 -42 input BLE Keyboard\ndev F1:00:00:00:00:01 ? other unknown\nle C0:11:22:33:44:55 random\nle F1:00:00:00:00:01 public\nbond C0:11:22:33:44:55 1 BLE Keyboard\nbond AA:11:22:33:44:99 0 Travel Mouse\n"
+    uistate.parse(proc1.p as u64, proc1.n as u64)
+    uistate.parse(proc1.p as u64, proc1.n as u64)
+
+    chk("adapter ready", uistate.adapter_state() == uistate.ST_READY)
+    chk("powered on", uistate.powered())
+    chk("found_total counts dev lines only", uistate.found_total() == 3)
+    chk("count includes the offline bonded device", uistate.count() == 4)
+    chk("link state connected", uistate.link_state() == uistate.LINK_CONNECTED)
+    chk("link addr matches", eq_str(uistate.link_addr(), "C0:11:22:33:44:55"))
+    chk("link failures parsed", uistate.link_failures() == 2)
+    chk("ble state active", uistate.ble_state() == uistate.BLE_ACTIVE)
+    chk("bond count parsed", uistate.bond_count() == 2)
+    chk("ble hid active", uistate.ble_hid())
+
+    // Slot 0: classic computer, named but not LE
+    chk("slot 0 name", eq_str(uistate.dev_name(0), "Test Laptop"))
+    chk("slot 0 rssi", uistate.dev_has_rssi(0) && eq_str(uistate.dev_rssi(0), "-60"))
+    chk("slot 0 kind computer", uistate.dev_kind(0) == uistate.KIND_COMPUTER)
+    chk("slot 0 classic not le, no action", !uistate.dev_is_le(0) && !uistate.dev_can_connect(0))
+    chk("slot 0 hidden by default, shown with show all", !uistate.dev_visible(0, false) && uistate.dev_visible(0, true))
+
+    // Slot 1: bonded BLE keyboard with link + active session + HID
+    chk("slot 1 name", eq_str(uistate.dev_name(1), "BLE Keyboard"))
+    chk("slot 1 le+bonded+connected", uistate.dev_is_le(1) && uistate.dev_is_bonded(1) && uistate.dev_is_connected(1))
+    chk("slot 1 state connected", uistate.dev_state(1) == uistate.DS_CONNECTED && uistate.dev_is_mine(1))
+    chk("slot 1 can disconnect and forget, not connect", uistate.dev_can_disconnect(1) && uistate.dev_can_forget(1) && !uistate.dev_can_connect(1))
+
+    // Slot 2: nameless random-address advert: noise unless "show all"
+    chk("slot 2 no name and no rssi", !uistate.dev_has_name(2) && !uistate.dev_has_rssi(2))
+    chk("slot 2 new device, one connect action", uistate.dev_state(2) == uistate.DS_NEW && uistate.dev_can_connect(2) && !uistate.dev_can_disconnect(2) && !uistate.dev_can_forget(2))
+    chk("slot 2 hidden by default, shown with show all", !uistate.dev_visible(2, false) && uistate.dev_visible(2, true) && !uistate.dev_is_mine(2))
+
+    // Slot 3: bonded peer that is not advertising right now, name from the bond line
+    chk("slot 3 offline bonded addr", eq_str(uistate.dev_addr(3), "AA:11:22:33:44:99"))
+    chk("slot 3 name from the bond line", eq_str(uistate.dev_name(3), "Travel Mouse"))
+    chk("slot 3 listed as mine and disconnected", uistate.dev_is_mine(3) && uistate.dev_visible(3, false) && uistate.dev_state(3) == uistate.DS_DISCONNECTED)
+    chk("slot 3 can connect and forget", uistate.dev_can_connect(3) && uistate.dev_can_forget(3) && !uistate.dev_can_disconnect(3))
+
+    // 2. Command formatting
+    let n1: u64 = uistate.cmd_connect(2, (&cbuf[0]) as u64, 48)
+    chk("cmd_connect format", n1 == 26 && eq_str((&cbuf[0]) as u64, "connect F1:00:00:00:00:01\n"))
+    let n3: u64 = uistate.cmd_forget(1, (&cbuf[0]) as u64, 48)
+    chk("cmd_forget format", n3 == 25 && eq_str((&cbuf[0]) as u64, "forget C0:11:22:33:44:55\n"))
+    chk("cmd out of bounds returns 0", uistate.cmd_connect(7, (&cbuf[0]) as u64, 48) == 0)
+    chk("cmd tiny buffer returns 0", uistate.cmd_connect(2, (&cbuf[0]) as u64, 10) == 0)
+
+    // 3. The radio link alone is not "connected": pairing / discovery / missing HID show as connecting
+    let proc2: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 1\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc2.p as u64, proc2.n as u64)
+    chk("link up while pairing is connecting, not connected", uistate.dev_is_connecting(0) && !uistate.dev_is_connected(0) && uistate.dev_state(0) == uistate.DS_PAIRING)
+    let proc3: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 5\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc3.p as u64, proc3.n as u64)
+    chk("active session without a HID slot is not connected", !uistate.dev_is_connected(0) && uistate.dev_state(0) == uistate.DS_CONNECTING)
+    // A HID flag left over from an earlier session must not make a row connected while the session is not active.
+    let proc3b: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 1\nblehid 1\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc3b.p as u64, proc3b.n as u64)
+    chk("hid flag without an active session is not connected", !uistate.dev_is_connected(0))
+    let proc4: str = "power on\nstate ready\nlink connecting C0:11:22:33:44:55\nblestate 0\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc4.p as u64, proc4.n as u64)
+    chk("radio link still connecting", uistate.dev_state(0) == uistate.DS_CONNECTING && uistate.dev_can_disconnect(0))
+
+    // 4. After the link is gone a paired device is "disconnected", a failed session is reported
+    let proc5: str = "power on\nstate scanning\nlink none\nblestate 6\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\nbond C0:11:22:33:44:55 1 BLE Keyboard\n"
+    uistate.parse(proc5.p as u64, proc5.n as u64)
+    chk("scanning state", uistate.adapter_state() == uistate.ST_SCAN)
+    chk("failed ble state", uistate.ble_state() == uistate.BLE_FAILED)
+    chk("link loss shows disconnected", uistate.dev_state(0) == uistate.DS_DISCONNECTED && !uistate.dev_is_connected(0))
+    chk("disconnected bonded device can connect+forget", uistate.dev_can_connect(0) && uistate.dev_can_forget(0))
+
+    // 5. The page redraws when the kernel state changes
+    let s1: u64 = uistate.signature(proc5.p as u64, proc5.n as u64)
+    let s2: u64 = uistate.signature(proc4.p as u64, proc4.n as u64)
+    chk("signature follows /proc/bluetooth", s1 != s2)
+
+    // 6. A crowd of nameless advertisers: the page counts what it can show and still lists the mouse
+    build_crowd()
+    uistate.parse((&crowd[0]) as u64, crowd_len)
+    chk("crowd: every dev line is parsed", uistate.found_total() == CROWD_SIZE + 1 && uistate.count() == CROWD_SIZE + 1)
+    chk("crowd: the named mouse is last and visible", uistate.dev_visible(CROWD_SIZE, false) && eq_str(uistate.dev_name(CROWD_SIZE), "Test Mouse"))
+    chk("crowd: mouse is an input device", uistate.dev_kind(CROWD_SIZE) == uistate.KIND_INPUT && uistate.dev_is_le(CROWD_SIZE))
+    chk("crowd: count shows only visible devices", uistate.visible_count(false) == 1)
+    chk("crowd: hidden nameless devices are counted separately", uistate.hidden_count(false) == CROWD_SIZE)
+    chk("crowd: show all lists everything and hides nothing", uistate.visible_count(true) == CROWD_SIZE + 1 && uistate.hidden_count(true) == 0)
+
+    return 0
+}

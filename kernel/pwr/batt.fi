@@ -1,17 +1,18 @@
 
 import lib.kstate
+import lib.kstate.ksgfx
 import serial
 import acpi.acpi
 import libc.regio
 
 export {
-    scan, refresh, fake, present, ac_online, ac_known, percent, minutes,
+    scan, refresh, fake, feed_sam_info, feed_sam_state, from_sam, present, valid, ac_online, ac_known, percent, minutes,
     value, text_at, why,
     BT_PRESENT, BT_STATE, BT_RATE, BT_REMAIN, BT_VOLT, BT_UNIT,
     BT_DESIGN, BT_FULL, BT_TECH, BT_DVOLT, BT_WARN, BT_LOW,
     BT_AC, BT_ACOK, BT_TABLES, BT_WHY, BT_TZ, BT_TZOK, BT_STA,
     BT_MODEL, BT_SERIAL, BT_TYPE, BT_OEM, BT_NAMES,
-    BT_BSTAT, BT_PSRAT, BT_TMPAT,
+    BT_BIFOK, BT_BSTAT, BT_PSRAT, BT_TMPAT,
     W_OK, W_NORSDP, W_NONAME, W_NOPKG, W_SHORT
 }
 
@@ -40,6 +41,7 @@ const BT_PSRAT: u64 = 168
 const BT_TMPAT: u64 = 176
 
 const BT_FAKED: u64 = 184
+const BT_SAM: u64 = 192
 
 const BT_NAMES: u64 = 256
 const BT_MODEL: u64 = 0
@@ -53,13 +55,14 @@ const W_NORSDP: u64 = 1
 const W_NONAME: u64 = 2
 const W_NOPKG: u64 = 3
 const W_SHORT: u64 = 4
+const W_SAM: u64 = 5
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.BATT_OFF + off)
+    return kstate.get(state, ksgfx.BATT_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.BATT_OFF + off, v)
+    kstate.set(state, ksgfx.BATT_OFF + off, v)
 }
 
 fn value(state: u64, off: u64) -> u64 {
@@ -68,6 +71,19 @@ fn value(state: u64, off: u64) -> u64 {
 
 fn present(state: u64) -> bool {
     return g(state, BT_PRESENT) != 0
+}
+
+// Reject firmware placeholder sentinels (0 or 0xFFFFFFFF) just like acpiev.
+fn valid(state: u64) -> bool {
+    if !present(state) {
+        return false
+    }
+    let full: u64 = g(state, BT_FULL)
+    let rem: u64 = g(state, BT_REMAIN)
+    if full == 0 || full == 0xFFFFFFFF || rem == 0xFFFFFFFF {
+        return false
+    }
+    return true
 }
 
 fn ac_known(state: u64) -> bool {
@@ -83,7 +99,7 @@ fn why(state: u64) -> u64 {
 }
 
 fn text_at(state: u64, which: u64) -> u64 {
-    return state + kstate.BATT_OFF + BT_NAMES + which * NAME_BYTES
+    return state + ksgfx.BATT_OFF + BT_NAMES + which * NAME_BYTES
 }
 
 fn percent(state: u64) -> u64 {
@@ -265,7 +281,7 @@ fn find_int(t: u64, a: u64, b: u64, c: u64, d: u64, out: u64,
 }
 
 fn refresh(state: u64) {
-    if g(state, BT_FAKED) != 0 {
+    if g(state, BT_FAKED) != 0 || g(state, BT_SAM) != 0 {
         return
     }
     let bst: u64 = g(state, BT_BSTAT)
@@ -339,6 +355,36 @@ fn scan(state: u64) {
     serial.puts((&name_t[0]) as u64)
     serial.dec(g(state, BT_TZOK))
     serial.nl()
+}
+
+fn from_sam(state: u64) -> bool {
+    return g(state, BT_SAM) != 0
+}
+
+fn feed_sam_info(state: u64, unit: u64, design: u64, full: u64, warn: u64, low: u64, design_volt: u64) {
+    s(state, BT_UNIT, unit)
+    s(state, BT_DESIGN, design)
+    s(state, BT_FULL, full)
+    s(state, BT_WARN, warn)
+    s(state, BT_LOW, low)
+    s(state, BT_DVOLT, design_volt)
+    s(state, BT_BIFOK, 1)
+}
+
+fn feed_sam_state(state: u64, bst_state: u64, rate: u64, remain: u64, volt: u64, ac_online: bool) {
+    s(state, BT_STATE, bst_state)
+    s(state, BT_RATE, rate)
+    s(state, BT_REMAIN, remain)
+    s(state, BT_VOLT, volt)
+    var ac: u64 = 0
+    if ac_online {
+        ac = 1
+    }
+    s(state, BT_AC, ac)
+    s(state, BT_ACOK, 1)
+    s(state, BT_PRESENT, 1)
+    s(state, BT_WHY, W_SAM)
+    s(state, BT_SAM, 1)
 }
 
 fn fake(state: u64) {

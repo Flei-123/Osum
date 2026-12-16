@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Store updates for apps the image ships. An image bundle (root-owned SYSTEM marker) is never
+// deleted or claimed by a package (AB-003), but a NEWER signed package may swap the two files
+// that define the app version: INFO and start. The originals are parked as <name>.image and put
+// back by the next restore_all, so removing the package always falls back to a working app.
+// The OTA overlay never writes these bundles (ota/apply/oastore.fi), so a package stays active after a system update.
+
+import libc.regio
+import ulib
+import opk.opkarch
+import opk.opkbase
+import opk.opkfile
+import opkver
+
+export { restore_all, supersede, image_state, IMAGE_NONE, IMAGE_CURRENT, IMAGE_OLDER }
+
+static mut N_INFO: [u8; 5] = "INFO\0"
+static mut N_START: [u8; 6] = "start\0"
+static mut N_DATA: [u8; 5] = "data\0"
+static mut N_SYSTEM: [u8; 7] = "SYSTEM\0"
+static mut SUFFIX_OSP: [u8; 5] = ".osp\0"
+static mut SUFFIX_ASIDE: [u8; 7] = ".image\0"
+static mut KEY_VERSION: [u8; 9] = "version=\0"
+
+const IMAGE_NONE: u64 = 0
+const IMAGE_CURRENT: u64 = 1
+const IMAGE_OLDER: u64 = 2
+const VERSION_CAP: u64 = 32
+const INFO_CAP: u64 = 4096
+const DIR_BUF: u64 = 2048
+const SYS_GETDENTS: u64 = 217
+const DENT_LEN_AT: u64 = 16
+const DENT_NAME_AT: u64 = 19
+
+fn member(out: u64, bundle: u64, name: u64, suffix: u64) {
+    ulib.strcpy(out, bundle)
+    opkfile.slash(out)
+    ulib.strcat(out, name)
+    if suffix != 0 {
+        ulib.strcat(out, suffix)
+    }
+}
+
+fn apps_dir() -> u64 {
+    return (&opkbase.P_APPS[0 as usize]) as u64
+}
+
+fn ends_with_aside(name: u64) -> bool {
+    let n: u64 = opkfile.len(name)
+    let k: u64 = opkfile.len((&SUFFIX_ASIDE[0 as usize]) as u64)
+    if n <= k {
+        return false
+    }
+    return ulib.streq(name + n - k, (&SUFFIX_ASIDE[0 as usize]) as u64)
+}
+
+// Reads `version=` of <dir>/INFO into out ("" when absent). False = no INFO file.
+fn info_version(dir: u64, out: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    var buf: [u8; 4096] = [0 as u8; 4096]
+    regio.write8(out, 0)
+    member((&path[0 as usize]) as u64, dir, (&N_INFO[0 as usize]) as u64, 0)
+    let n: u64 = opkfile.file_read((&path[0 as usize]) as u64, (&buf[0 as usize]) as u64, INFO_CAP - 1)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return false
+    }
+    opkfile.meta_value((&buf[0 as usize]) as u64, n, (&KEY_VERSION[0 as usize]) as u64, out, VERSION_CAP)
+    return true
+}
+
+fn park(bundle: u64, name: u64) -> bool {
+    var cur: [u8; 256] = [0 as u8; 256]
+    var aside: [u8; 256] = [0 as u8; 256]
+    member((&cur[0 as usize]) as u64, bundle, name, 0)
+    member((&aside[0 as usize]) as u64, bundle, name, (&SUFFIX_ASIDE[0 as usize]) as u64)
+    return !ulib.bad(ulib.sys(ulib.SYS_RENAME, (&cur[0 as usize]) as u64, (&aside[0 as usize]) as u64, 0))
+}
+
+fn unpark(bundle: u64, name: u64) {
+    var cur: [u8; 256] = [0 as u8; 256]
+    var aside: [u8; 256] = [0 as u8; 256]
+    member((&cur[0 as usize]) as u64, bundle, name, 0)
+    member((&aside[0 as usize]) as u64, bundle, name, (&SUFFIX_ASIDE[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_RENAME, (&aside[0 as usize]) as u64, (&cur[0 as usize]) as u64, 0)
+}
+
+// Takes over `bundle` (an image bundle) with the package files in `pkgdir` when the package is
+// strictly newer than the version the image bundle carries. Returns the number of links made.
+fn supersede(pkgdir: u64, bundle: u64) -> u64 {
+    var pkg_ver: [u8; 32] = [0 as u8; 32]
+    var image_ver: [u8; 32] = [0 as u8; 32]
+    if !info_version(pkgdir, (&pkg_ver[0 as usize]) as u64) {
+        return 0
+    }
+    // an image bundle without a version is never taken over: nothing says the package is newer
+    if !info_version(bundle, (&image_ver[0 as usize]) as u64) || opkfile.g8((&image_ver[0 as usize]) as u64) == 0 {
+        return 0
+    }
+    if opkver.compare((&pkg_ver[0 as usize]) as u64, (&image_ver[0 as usize]) as u64) != opkver.VER_GREATER {
+        return 0
+    }
+    if !park(bundle, (&N_INFO[0 as usize]) as u64) {
+        return 0
+    }
+    if !park(bundle, (&N_START[0 as usize]) as u64) {
+        unpark(bundle, (&N_INFO[0 as usize]) as u64)
+        return 0
+    }
+    return opkarch.verweisen(pkgdir, bundle)
+}
+
+fn keep_entry(nm: u64) -> bool {
+    var dot: [u8; 2] = ".\0"
+    var dotdot: [u8; 3] = "..\0"
+    return ulib.streq(nm, (&dot[0 as usize]) as u64) || ulib.streq(nm, (&dotdot[0 as usize]) as u64)
+        || ulib.streq(nm, (&N_SYSTEM[0 as usize]) as u64) || ulib.streq(nm, (&N_DATA[0 as usize]) as u64)
+        || ends_with_aside(nm)
+}
+
+fn restore_bundle(bundle: u64) {
+    var ents: [u8; 2048] = [0 as u8; 2048]
+    var probe: [u8; 256] = [0 as u8; 256]
+    member((&probe[0 as usize]) as u64, bundle, (&N_INFO[0 as usize]) as u64, (&SUFFIX_ASIDE[0 as usize]) as u64)
+    if !opkfile.da((&probe[0 as usize]) as u64) {
+        return
+    }
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, bundle, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = ulib.sys(SYS_GETDENTS, fd, (&ents[0 as usize]) as u64, DIR_BUF)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    var at: u64 = 0
+    while !ulib.bad(n) && at + DENT_NAME_AT < n {
+        let rl: u64 = opkfile.g16((&ents[0 as usize]) as u64 + at + DENT_LEN_AT)
+        if rl == 0 {
+            at = n
+        } else {
+            let nm: u64 = (&ents[0 as usize]) as u64 + at + DENT_NAME_AT
+            if !keep_entry(nm) {
+                var victim: [u8; 256] = [0 as u8; 256]
+                member((&victim[0 as usize]) as u64, bundle, nm, 0)
+                opkfile.remove((&victim[0 as usize]) as u64)
+            }
+            at = at + rl
+        }
+    }
+    unpark(bundle, (&N_INFO[0 as usize]) as u64)
+    unpark(bundle, (&N_START[0 as usize]) as u64)
+}
+
+// Undoes every supersede so the view starts again from what the image shipped.
+fn restore_all(apps: u64) {
+    var ents: [u8; 2048] = [0 as u8; 2048]
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, apps, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = ulib.sys(SYS_GETDENTS, fd, (&ents[0 as usize]) as u64, DIR_BUF)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    var at: u64 = 0
+    while !ulib.bad(n) && at + DENT_NAME_AT < n {
+        let rl: u64 = opkfile.g16((&ents[0 as usize]) as u64 + at + DENT_LEN_AT)
+        if rl == 0 {
+            at = n
+        } else {
+            let nm: u64 = (&ents[0 as usize]) as u64 + at + DENT_NAME_AT
+            if opkarch.name_is_bundle(nm) {
+                var path: [u8; 256] = [0 as u8; 256]
+                member((&path[0 as usize]) as u64, apps, nm, 0)
+                if opkarch.bundle_is_image((&path[0 as usize]) as u64) {
+                    restore_bundle((&path[0 as usize]) as u64)
+                }
+            }
+            at = at + rl
+        }
+    }
+}
+
+// What the image ships for `name` compared with the catalog `version`, so the Store can show a
+// preinstalled app as installed and offer the update when the feed is newer.
+fn image_state(name: u64, version: u64) -> u64 {
+    var bundle: [u8; 256] = [0 as u8; 256]
+    var image_ver: [u8; 32] = [0 as u8; 32]
+    member((&bundle[0 as usize]) as u64, apps_dir(), name, (&SUFFIX_OSP[0 as usize]) as u64)
+    if !opkarch.bundle_is_image((&bundle[0 as usize]) as u64) {
+        return IMAGE_NONE
+    }
+    info_version((&bundle[0 as usize]) as u64, (&image_ver[0 as usize]) as u64)
+    if opkver.compare((&image_ver[0 as usize]) as u64, version) == opkver.VER_LESS {
+        return IMAGE_OLDER
+    }
+    return IMAGE_CURRENT
+}

@@ -41,10 +41,10 @@ run_one() { # <tag> <extra words> [video memory MiB]  (blocking: call with &)
     local tag=$1 words=$2 vram=${3:-64} D=$T/$1
     mkdir -p "$D"
     cp -f "$IMAGE" "$D/stick.img"
-    mcopy -o -i "$D/stick.img@@$off" ::/limine.conf "$D/l.conf" || return 1
-    sed -i 's/^timeout: .*/timeout: 1/' "$D/l.conf"
-    awk -v ex="$words" 'BEGIN{d=0} /^ *cmdline:/ && d==0 { d=1; print $0 " " ex; next } { print }' "$D/l.conf" >"$D/l2.conf"
-    mcopy -o -i "$D/stick.img@@$off" "$D/l2.conf" ::/limine.conf
+    mcopy -o -i "$D/stick.img@@$off" ::/osboot.cfg "$D/l.conf" || return 1
+    sed -i 's/^timeout .*/timeout 1/' "$D/l.conf"
+    awk -v ex="$words" 'BEGIN{d=0} /^cmdline / && d==0 { d=1; print $0 " " ex; next } { print }' "$D/l.conf" >"$D/l2.conf"
+    mcopy -o -i "$D/stick.img@@$off" "$D/l2.conf" ::/osboot.cfg
     timeout 700 qemu-system-x86_64 "${KVM[@]}" -m 2048 -smp 4 \
         -device qemu-xhci,id=xhci \
         -drive if=none,id=stick,format=raw,file="$D/stick.img" \

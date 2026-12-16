@@ -3,7 +3,6 @@ import datetime
 import hashlib
 import hmac
 import http.server
-import base64
 import json
 import os
 import re
@@ -13,6 +12,8 @@ import sys
 import threading
 import time
 
+import enroll
+import jobwire
 import legacy
 import pairing
 import results
@@ -127,12 +128,13 @@ class Device:
         self.knock_since = 0.0
         self.knock_time = 0.0
         self.hello_time = 0.0
+        self.enroll_uid = ''
 
     def alive(self):
         return now() - self.seen < DEAD_S
 
     def to_json(self):
-        return {'device_id': self.device_id, 'paired': self.paired, 'blocked': self.blocked, 'connected': self.alive(), 'last_seen_s': round(now() - self.seen, 1) if self.seen else None, 'connected_since_s': round(now() - self.since, 1) if self.since else None, 'open_jobs': len(self.jobs), 'info': self.info, 'state': state(self), 'last_contact_utc': utc_text(self.seen or self.prev_seen), 'mac': self.mac}
+        return {'device_id': self.device_id, 'paired': self.paired, 'blocked': self.blocked, 'connected': self.alive(), 'last_seen_s': round(now() - self.seen, 1) if self.seen else None, 'connected_since_s': round(now() - self.since, 1) if self.since else None, 'open_jobs': len(self.jobs), 'info': self.info, 'state': state(self), 'last_contact_utc': utc_text(self.seen or self.prev_seen), 'mac': self.mac, 'enroll_uid': self.enroll_uid}
 
 def utc_text(t):
     if not t:
@@ -385,6 +387,11 @@ def device_name_clean(raw):
         return ''
     return name if all(c.isascii() and (c.isalnum() or c == '-') for c in name) else ''
 
+def hw_id_clean(raw):
+    """Stable machine id reported by the device (lower-case hex), or '' when malformed."""
+    v = str(raw).strip().lower()
+    return v if 4 <= len(v) <= 32 and all(c in '0123456789abcdef' for c in v) else ''
+
 def get_device(device_id, create=True):
     with _lock:
         g = _devices.get(device_id)
@@ -403,7 +410,7 @@ def book_write():
         d = {}
         for k, g in _devices.items():
             if g.paired or g.blocked:
-                d[k] = {'pubkey': g.pubkey, 'secret': g.secret, 'paired': g.paired, 'blocked': g.blocked, 'info': g.info, 'mac': g.mac}
+                d[k] = {'pubkey': g.pubkey, 'secret': g.secret, 'paired': g.paired, 'blocked': g.blocked, 'info': g.info, 'mac': g.mac, 'enroll_uid': g.enroll_uid}
     tmp = os.path.join(_root, 'pairing_book.json.new')
     with open(tmp, 'w') as f:
         json.dump(d, f, indent=1)
@@ -429,6 +436,7 @@ def book_read():
             g.blocked = bool(v.get('blocked'))
             g.info = v.get('info') or {}
             g.mac = v.get('mac', '') or ''
+            g.enroll_uid = v.get('enroll_uid', '') or ''
     log('Pairing book read: %d device(s)' % len(d))
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1002,6 +1010,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _drop(self, reason):
         return self._send('drop ' + reason.encode().hex())
 
+    def _enroll(self, g, pub, token, ip):
+        uid = enroll.owner_of(_root, token)
+        if not uid or len(pub) != 64:
+            return False
+        g.pubkey = pub
+        g.paired = True
+        g.code = None
+        g.enroll_uid = uid
+        g.info = self.info_from({'info': {'ip': ip}}, ip)
+        book_write()
+        log('ENROLLED: %s (%s)' % (g.device_id, ip))
+        return True
+
     def _wire_step(self, state_row, raw, ip):
         f, payload = self._split_line(raw)
         if not f:
@@ -1011,6 +1032,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return b''
         if word == 'hello':
             pub = (f[1] if len(f) > 1 else '')[:64]
+            token = f[2] if len(f) > 2 else ''
             device_id = 'osum-' + pub[:12]
             state_row['device_id'] = device_id
             state_row['pub'] = pub
@@ -1019,7 +1041,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if g.blocked:
                     log('REJECTED (blocked): %s from %s' % (device_id, ip))
                     return self._drop('this device is blocked')
-                if not g.paired:
+                if not g.paired and not self._enroll(g, pub, token, ip):
                     g.pubkey = pub or g.pubkey
                     g.info = self.info_from({'info': {'ip': ip}}, ip)
                     pairing.ensure_code(_devices, g, now())
@@ -1088,6 +1110,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if name and g.info.get('hostname') != name:
                     g.info['hostname'] = name
                     book_write()
+                hw_id = hw_id_clean(kv.get('hw', ''))
+                if hw_id and g.info.get('hw_id') != hw_id:
+                    g.info['hw_id'] = hw_id
+                    book_write()
             return b''
         if word == 'poll':
             poll_seen(g)
@@ -1099,21 +1125,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if job_item is None:
                 return b''
             kind = job_item.get('kind', '')
-            payload = b''
-            if kind == 'write':
-                content = job_item.get('target', '') or ''
-                w = job_item.get('value', '') or ''
-                if w.startswith('b64:'):
-                    try:
-                        payload = base64.b64decode(w[4:])
-                    except Exception:
-                        payload = b''
-                else:
-                    payload = w.encode()
-            elif kind in ('input',) + legacy.INPUT_KINDS:
-                content = job_item.get('value', '') or job_item.get('target', '')
-            else:
-                content = job_item.get('target', '') or job_item.get('value', '') or ''
+            content, payload = jobwire.job_content(kind, job_item.get('target', ''), job_item.get('value', ''))
             wire_kind, content = self.dialect.wire_kind(kind, content)
             a1 = content.encode().hex() if content else '0'
             log('JOB -> %s: id=%s kind=%s' % (device_id, job_item.get('id', 0), wire_kind))
@@ -1152,13 +1164,23 @@ class Server(socketserver.ThreadingTCPServer):
     admin_key = None
     wires = {}
 
+def require_ed25519(allow_hmac):
+    if HAS_ED25519:
+        return
+    if not allow_hmac:
+        log('refusing to start: Ed25519 unavailable (python3 cryptography missing); --allow-hmac accepts the HMAC fallback')
+        sys.exit(2)
+    log('WARNING: Ed25519 unavailable, devices authenticate with the HMAC fallback (--allow-hmac)')
+
 def main():
     global _root
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=8090)
     ap.add_argument('--bind', default='127.0.0.1')
     ap.add_argument('--root', *legacy.ARG_ALIASES, dest='root', default='/srv/bruecke')
+    ap.add_argument('--allow-hmac', action='store_true', help='start without Ed25519 (HMAC fallback, weaker)')
     a = ap.parse_args()
+    require_ed25519(a.allow_hmac)
     _root = a.root
     legacy.adopt_legacy_state(_root)
     os.makedirs(os.path.join(_root, 'devices'), exist_ok=True)

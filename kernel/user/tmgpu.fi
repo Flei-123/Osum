@@ -4,19 +4,38 @@ profile kernel
 import ulib
 
 import libc.text
-export { NA, refresh, adapters, util_pm, vram_used, vram_total, frames, known, name }
+import tmgpumodel
+import tmgpuwin
+export { NA, refresh, adapters, util_pm, vram_used, vram_total, frames, known, name, kind, mem_kind, fps_x10, load_pm, load_is_display, comp_max_us, comp_slow, gen_x10, device_id, has_engines, build_id }
 
 const NA: u64 = 0xFFFFFFFFFFFFFFFF
-const BUF: u64 = 1024
+const BUF: u64 = 2048
 
-static mut raw: [u8; 1024] = [0 as u8; 1024]
+static mut raw: [u8; 2048] = [0 as u8; 2048]
 static mut raw_len: u64 = 0
 static mut n_adapters: u64 = 0
 static mut v_util: u64 = 0xFFFFFFFFFFFFFFFF
 static mut v_vused: u64 = 0xFFFFFFFFFFFFFFFF
 static mut v_vtotal: u64 = 0xFFFFFFFFFFFFFFFF
 static mut v_frames: u64 = 0xFFFFFFFFFFFFFFFF
-static mut v_name: [u8; 32] = [0 as u8; 32]
+// Longest name is "Intel HD Graphics (SKL)" (23 bytes).
+const NAME_MAX: u64 = 47
+static mut v_name: [u8; 48] = [0 as u8; 48]
+static mut v_kind: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_mem: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_fps: u64 = 0xFFFFFFFFFFFFFFFF
+static mut fps_frames: u64 = 0xFFFFFFFFFFFFFFFF
+static mut fps_ms: u64 = 0
+static mut v_comp_max: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_comp_slow: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_gen: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_dev: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_eng_n: u64 = 0xFFFFFFFFFFFFFFFF
+// Short image id ("7dfed090") taken once from the first line of /proc/version.
+const BUILD_ID_MAX: u64 = 15
+const VERSION_BYTES: u64 = 96
+static mut v_build: [u8; 16] = [0 as u8; 16]
+static mut build_read: bool = false
 
 fn known(v: u64) -> bool {
     return v != NA
@@ -40,6 +59,99 @@ fn vram_total() -> u64 {
 
 fn frames() -> u64 {
     return v_frames
+}
+
+fn kind() -> u64 {
+    return v_kind
+}
+
+fn mem_kind() -> u64 {
+    return tmgpumodel.mem_kind_of(v_kind, v_mem)
+}
+
+// Composites per second from the compositor's own counter; the display backend's `frames` is only a fallback (it
+// stays 0 where the flip path does not count).
+fn build_id() -> u64 {
+    if !build_read {
+        read_build()
+    }
+    return (&v_build[0]) as u64
+}
+
+fn read_build() {
+    var p_ver: [u8; 14] = "/proc/version\0"
+    var key: [u8; 7] = "build \0"
+    var line: [u8; 96] = [0 as u8; 96]
+    build_read = true
+    v_build[0] = 0 as u8
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&p_ver[0]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let got: u64 = ulib.sys(ulib.SYS_READ, fd, (&line[0]) as u64, VERSION_BYTES - 1)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(got) {
+        return
+    }
+    var at: u64 = 0
+    var klen: u64 = text.length((&key[0]) as u64)
+    var hit: bool = false
+    while !hit && at + klen < got {
+        hit = true
+        var j: u64 = 0
+        while hit && j < klen {
+            hit = line[(at + j) as usize] == key[j as usize]
+            j = j + 1
+        }
+        at = at + 1
+    }
+    if !hit {
+        return
+    }
+    var n: u64 = 0
+    var q: u64 = at - 1 + klen
+    while q < got && n < BUILD_ID_MAX && line[q as usize] > 32 as u8 {
+        v_build[n as usize] = line[q as usize]
+        n = n + 1
+        q = q + 1
+    }
+    v_build[n as usize] = 0 as u8
+}
+
+fn fps_x10() -> u64 {
+    if known(tmgpuwin.fps_x10()) {
+        return tmgpuwin.fps_x10()
+    }
+    return v_fps
+}
+
+fn load_pm() -> u64 {
+    return tmgpumodel.load_pm(v_util, tmgpuwin.display_pm())
+}
+
+// True when the headline figure is the compositor's display share, not a GPU counter.
+fn load_is_display() -> bool {
+    return known(load_pm()) && !known(v_util)
+}
+
+fn comp_max_us() -> u64 {
+    return v_comp_max
+}
+
+fn comp_slow() -> u64 {
+    return v_comp_slow
+}
+
+fn gen_x10() -> u64 {
+    return v_gen
+}
+
+fn device_id() -> u64 {
+    return v_dev
+}
+
+fn has_engines() -> bool {
+    return known(v_eng_n) && v_eng_n > 0
 }
 
 fn name() -> u64 {
@@ -120,7 +232,7 @@ fn text(key: u64) {
     var v: u64 = find(key)
     var m: u64 = 0
     if v < raw_len {
-        while v < raw_len && raw[v as usize] != 10 as u8 && m < 31 {
+        while v < raw_len && raw[v as usize] != 10 as u8 && m < NAME_MAX {
             v_name[m as usize] = raw[v as usize]
             m = m + 1
             v = v + 1
@@ -129,25 +241,74 @@ fn text(key: u64) {
     v_name[m as usize] = 0 as u8
 }
 
-fn refresh() {
+// Window of at least one second between two counter reads so a 0.5 s sampling tick does not flicker the rate.
+const FPS_MIN_MS: u64 = 1000
+
+fn update_fps(now_ms: u64) {
+    if fps_frames == NA || now_ms < fps_ms {
+        fps_frames = v_frames
+        fps_ms = now_ms
+        v_fps = NA
+        return
+    }
+    if now_ms - fps_ms < FPS_MIN_MS {
+        return
+    }
+    v_fps = tmgpumodel.rate_x10(v_frames, fps_frames, now_ms - fps_ms)
+    fps_frames = v_frames
+    fps_ms = now_ms
+}
+
+fn parse_window(now_ms: u64) {
+    var k_cn: [u8; 13] = "gpu0.comp_n \0"
+    var k_cu: [u8; 14] = "gpu0.comp_us \0"
+    var k_cm: [u8; 18] = "gpu0.comp_us_max \0"
+    var k_cs: [u8; 16] = "gpu0.comp_slow \0"
+    var k_gen: [u8; 14] = "gpu0.gen_x10 \0"
+    var k_dev: [u8; 16] = "gpu0.device_id \0"
+    var k_en: [u8; 12] = "gpu0.eng_n \0"
+    var k_er: [u8; 17] = "gpu0.eng_render \0"
+    var k_ec: [u8; 15] = "gpu0.eng_copy \0"
+    var k_ev: [u8; 16] = "gpu0.eng_video \0"
+    var k_ee: [u8; 18] = "gpu0.eng_enhance \0"
+    v_comp_max = number((&k_cm[0]) as u64)
+    v_comp_slow = number((&k_cs[0]) as u64)
+    v_gen = number((&k_gen[0]) as u64)
+    v_dev = number((&k_dev[0]) as u64)
+    v_eng_n = number((&k_en[0]) as u64)
+    tmgpuwin.put_engine(0, number((&k_er[0]) as u64))
+    tmgpuwin.put_engine(1, number((&k_ec[0]) as u64))
+    tmgpuwin.put_engine(2, number((&k_ev[0]) as u64))
+    tmgpuwin.put_engine(3, number((&k_ee[0]) as u64))
+    tmgpuwin.update(now_ms, number((&k_cn[0]) as u64), number((&k_cu[0]) as u64), v_eng_n)
+}
+
+fn refresh(now_ms: u64) {
     var k_count: [u8; 11] = "gpu.count \0"
     var k_util: [u8; 14] = "gpu0.util_pm \0"
     var k_vt: [u8; 23] = "gpu0.vram_total_bytes \0"
     var k_vu: [u8; 22] = "gpu0.vram_used_bytes \0"
     var k_fr: [u8; 13] = "gpu0.frames \0"
     var k_nm: [u8; 11] = "gpu0.name \0"
+    var k_kind: [u8; 11] = "gpu0.kind \0"
+    var k_mk: [u8; 15] = "gpu0.mem_kind \0"
     slurp()
     n_adapters = 0
     v_util = NA
     v_vused = NA
     v_vtotal = NA
     v_frames = NA
+    v_kind = NA
+    v_mem = NA
     v_name[0] = 0 as u8
     if raw_len == 0 {
         return
     }
     let c: u64 = number((&k_count[0]) as u64)
     if c == NA || c == 0 {
+        tmgpuwin.reset()
+        v_fps = NA
+        fps_frames = NA
         return
     }
     n_adapters = c
@@ -155,5 +316,9 @@ fn refresh() {
     v_vtotal = number((&k_vt[0]) as u64)
     v_vused = number((&k_vu[0]) as u64)
     v_frames = number((&k_fr[0]) as u64)
+    v_kind = number((&k_kind[0]) as u64)
+    v_mem = number((&k_mk[0]) as u64)
+    update_fps(now_ms)
     text((&k_nm[0]) as u64)
+    parse_window(now_ms)
 }

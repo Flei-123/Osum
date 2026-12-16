@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/sae.fi -- SAE commit/confirm for group 19 (IEEE 802.11-2020
+// 12.4.5, 12.4.7.4): own commit, peer commit check, KCK/PMK/PMKID, confirm.
+//
+// The PWE comes from wlan.sae_pwe (hunting and pecking or hash to
+// element), the auth frame bytes from wlan.sae_frame. The PMK goes into the
+// ordinary 4-way handshake with AKM 8 (wlan.wpa, wlan.connect).
+import crypto.big
+import libc.octets
+import std.crypto.p256
+import std.crypto.hmac
+import wlan.kdf
+import wlan.sae_field
+
+export {
+    Sae, sae_new, sae_commit, pmk_equal, sae_peer_commit, sae_confirm_make, sae_confirm_check,
+    SAE_SCALAR_LEN, SAE_ELEMENT_LEN, SAE_KCK_LEN, SAE_PMK_LEN, SAE_PMKID_LEN,
+    SAE_CONFIRM_LEN,
+}
+
+const SAE_SCALAR_LEN: usize = 32
+const SAE_ELEMENT_LEN: usize = 64
+const SAE_KCK_LEN: usize = 32
+const SAE_PMK_LEN: usize = 32
+const SAE_PMKID_LEN: usize = 16
+const SAE_CONFIRM_LEN: usize = 32
+const KEY_LABEL: str = "SAE KCK and PMK"
+const ORDER: str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+
+struct Sae {
+    pwe: [u8; 64],
+    rand: [u8; 32],
+    scalar: [u8; 32],
+    element: [u8; 64],
+    peer_scalar: [u8; 32],
+    peer_element: [u8; 64],
+    kck: [u8; 32],
+    pmk: [u8; 32],
+    pmkid: [u8; 16],
+    keyed: bool,
+}
+
+fn sae_new() -> Sae {
+    return Sae { pwe: [0; 64], rand: [0; 32], scalar: [0; 32], element: [0; 64],
+        peer_scalar: [0; 32], peer_element: [0; 64], kck: [0; 32], pmk: [0; 32],
+        pmkid: [0; 16], keyed: false }
+}
+
+fn load_scalar(r: *mut big.Big, p: u64) {
+    big.big_from_be(r, p, 32)
+    big.big_set_len(r, 8)
+}
+
+// 1 < s < n: 12.4.5.2 and 12.4.5.4 reject 0 and 1 for every scalar.
+fn scalar_in_range(p: u64) -> bool {
+    var s: big.Big = big.big_new()
+    load_scalar(&s, p)
+    var n: big.Big = big.big_new()
+    p256.from_hex(&n, ORDER)
+    if big.big_is_zero(&s) || big.big_equal_u32(&s, 1 as u32) { return false }
+    return big.big_cmp(&s, &n) < 0
+}
+
+// Own commit from PWE (64 octets x || y) and the random rand and mask
+// (32 octets each, both drawn by the caller from a CSPRNG):
+// scalar = (rand + mask) mod n, element = -(mask * PWE).
+fn sae_commit(s: *mut Sae, pwe: u64, rand: u64, mask: u64) -> bool {
+    (*s).keyed = false
+    if !scalar_in_range(rand) || !scalar_in_range(mask) { return false }
+    octets.copy((&(*s).pwe[0]) as u64, pwe, 64)
+    octets.copy((&(*s).rand[0]) as u64, rand, 32)
+    var a: big.Big = big.big_new()
+    var b: big.Big = big.big_new()
+    var n: big.Big = big.big_new()
+    load_scalar(&a, rand)
+    load_scalar(&b, mask)
+    p256.from_hex(&n, ORDER)
+    var sum: big.Big = big.big_new()
+    big.big_add_mod(&sum, &a, &b, &n)
+    big.big_to_be(&sum, (&(*s).scalar[0]) as u64, 32)
+    // 12.4.5.2: a scalar below 2 must be redrawn; the caller does that.
+    if !scalar_in_range((&(*s).scalar[0]) as u64) { return false }
+    let ex: u64 = (&(*s).element[0]) as u64
+    if !p256.p256_mult(mask, pwe, pwe + 32, ex, ex + 32) { return false }
+    var f: sae_field.Field = sae_field.field_new()
+    if !sae_field.field_init(&f) { return false }
+    var y: big.Big = big.big_new()
+    sae_field.field_in(&f, &y, ex + 32)
+    sae_field.field_neg(&f, &y, &y)
+    sae_field.field_out(&f, &y, ex + 32)
+    return true
+}
+
+// x, y < p and y^2 = x^3 - 3x + b (12.4.5.4: an element off the curve is
+// an invalid-curve attack on rand).
+fn element_valid(e: u64) -> bool {
+    var f: sae_field.Field = sae_field.field_new()
+    if !sae_field.field_init(&f) { return false }
+    if sae_field.field_below_p(&f, e) == 0 || sae_field.field_below_p(&f, e + 32) == 0 {
+        return false
+    }
+    var x: big.Big = big.big_new()
+    var y: big.Big = big.big_new()
+    sae_field.field_in(&f, &x, e)
+    sae_field.field_in(&f, &y, e + 32)
+    var lhs: big.Big = big.big_new()
+    var rhs: big.Big = big.big_new()
+    sae_field.field_mul(&f, &lhs, &y, &y)
+    sae_field.field_rhs(&f, &rhs, &x)
+    return sae_field.eq_mask(&lhs, &rhs) != 0
+}
+
+// Accepts the peer commit (scalar 32 + element 64 octets) and derives KCK,
+// PMK and PMKID. False for a bad scalar or element, for a reflected copy of
+// our own commit, and when K is the point at infinity.
+fn sae_peer_commit(s: *mut Sae, scalar: u64, element: u64) -> bool {
+    (*s).keyed = false
+    if !scalar_in_range(scalar) || !element_valid(element) { return false }
+    let reflected: bool = hmac.hmac_equal(scalar, (&(*s).scalar[0]) as u64, 32)
+        && hmac.hmac_equal(element, (&(*s).element[0]) as u64, 64)
+    if reflected { return false }
+    octets.copy((&(*s).peer_scalar[0]) as u64, scalar, 32)
+    octets.copy((&(*s).peer_element[0]) as u64, element, 64)
+    return derive_keys(s)
+}
+
+// K = rand * (peer_scalar * PWE + peer_element), keyseed = HMAC(0^32, x(K)),
+// KCK || PMK = KDF-512(keyseed, label, (scalar + peer_scalar) mod n).
+fn derive_keys(s: *mut Sae) -> bool {
+    var t: [u8; 64] = [0; 64]
+    let tp: u64 = (&t[0]) as u64
+    let pwe: u64 = (&(*s).pwe[0]) as u64
+    let pe: u64 = (&(*s).peer_element[0]) as u64
+    if !p256.p256_mult((&(*s).peer_scalar[0]) as u64, pwe, pwe + 32, tp, tp + 32) { return false }
+    if !p256.p256_add(tp, tp + 32, pe, pe + 32, tp, tp + 32) { return false }
+    if !p256.p256_mult((&(*s).rand[0]) as u64, tp, tp + 32, tp, tp + 32) { return false }
+    var zeros: [u8; 32] = [0; 32]
+    var keyseed: [u8; 32] = [0; 32]
+    hmac.hmac_sha256((&zeros[0]) as u64, 32, tp, 32, (&keyseed[0]) as u64)
+    octets.zero(tp, 64)
+    var a: big.Big = big.big_new()
+    var b: big.Big = big.big_new()
+    var n: big.Big = big.big_new()
+    load_scalar(&a, (&(*s).scalar[0]) as u64)
+    load_scalar(&b, (&(*s).peer_scalar[0]) as u64)
+    p256.from_hex(&n, ORDER)
+    big.big_add_mod(&a, &a, &b, &n)
+    var context: [u8; 32] = [0; 32]
+    big.big_to_be(&a, (&context[0]) as u64, 32)
+    var keys: [u8; 64] = [0; 64]
+    let ok: bool = kdf.kdf_sha256(hmac.hmac_sha256, (&keyseed[0]) as u64, 32, KEY_LABEL.p as u64, KEY_LABEL.n,
+        (&context[0]) as u64, 32, (&keys[0]) as u64, 64)
+    octets.zero((&keyseed[0]) as u64, 32)
+    if !ok { return false }
+    octets.copy((&(*s).kck[0]) as u64, (&keys[0]) as u64, 32)
+    octets.copy((&(*s).pmk[0]) as u64, (&keys[32]) as u64, 32)
+    octets.copy((&(*s).pmkid[0]) as u64, (&context[0]) as u64, 16)
+    octets.zero((&keys[0]) as u64, 64)
+    (*s).keyed = true
+    return true
+}
+
+// HMAC-SHA256(KCK, send_confirm (LE16) || scalar || element || scalar' || element').
+fn confirm_of(s: *mut Sae, send_confirm: u64, first_scalar: u64, first_element: u64,
+    second_scalar: u64, second_element: u64, out: u64) {
+    var msg: [u8; 194] = [0; 194]
+    let m: u64 = (&msg[0]) as u64
+    octets.put16(m, send_confirm & 0xffff)
+    octets.copy(m + 2, first_scalar, 32)
+    octets.copy(m + 34, first_element, 64)
+    octets.copy(m + 98, second_scalar, 32)
+    octets.copy(m + 130, second_element, 64)
+    hmac.hmac_sha256((&(*s).kck[0]) as u64, 32, m, 194, out)
+}
+
+fn sae_confirm_make(s: *mut Sae, send_confirm: u64, out: u64) -> bool {
+    if !(*s).keyed { return false }
+    confirm_of(s, send_confirm, (&(*s).scalar[0]) as u64, (&(*s).element[0]) as u64,
+        (&(*s).peer_scalar[0]) as u64, (&(*s).peer_element[0]) as u64, out)
+    return true
+}
+
+// The peer's confirm is over ITS commit first; compared in constant time.
+fn sae_confirm_check(s: *mut Sae, peer_send_confirm: u64, confirm: u64) -> bool {
+    if !(*s).keyed { return false }
+    var want: [u8; 32] = [0; 32]
+    confirm_of(s, peer_send_confirm, (&(*s).peer_scalar[0]) as u64,
+        (&(*s).peer_element[0]) as u64, (&(*s).scalar[0]) as u64,
+        (&(*s).element[0]) as u64, (&want[0]) as u64)
+    return hmac.hmac_equal((&want[0]) as u64, confirm, 32)
+}
+
+fn pmk_equal(a: *mut Sae, b: *mut Sae) -> bool {
+    return (*a).keyed && (*b).keyed
+        && hmac.hmac_equal((&(*a).pmk[0]) as u64, (&(*b).pmk[0]) as u64, 32)
+}

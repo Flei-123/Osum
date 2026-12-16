@@ -2,6 +2,12 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksio
+import lib.kstate.ksnet
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.modes.words_proc
 import ipc.handle
 import fs.file
 import sched.sched
@@ -91,11 +97,11 @@ const AS_HOLD: u64 = 24
 const GEN_MASK: u64 = 0x7FFFFFFF
 
 fn aslot(i: u64) -> u64 {
-    return kstate.AIO_OFF + i * A_BYTES
+    return kssec.AIO_OFF + i * A_BYTES
 }
 
 fn cq(task: u64) -> u64 {
-    return kstate.ACQ_OFF + task * CQ_STRIDE
+    return ksnet.ACQ_OFF + task * CQ_STRIDE
 }
 
 fn a_get(state: u64, i: u64, off: u64) -> u64 {
@@ -143,7 +149,7 @@ fn find(state: u64, id: u64) -> u64 {
 }
 
 fn lock_take(state: u64, who: u64) {
-    let p: u64 = state + kstate.ASC_OFF + AS_LOCK
+    let p: u64 = state + ksio.ASC_OFF + AS_LOCK
     var got: bool = false
     while !got {
         if atomic.cas(p, 0, who + 1) == 0 {
@@ -155,7 +161,7 @@ fn lock_take(state: u64, who: u64) {
 }
 
 fn lock_give(state: u64) {
-    atomic.store(state + kstate.ASC_OFF + AS_LOCK, 0)
+    atomic.store(state + ksio.ASC_OFF + AS_LOCK, 0)
 }
 
 fn init(state: u64) {
@@ -170,29 +176,29 @@ fn init(state: u64) {
         i = i + 1
     }
     var t: u64 = 0
-    while t < kstate.MAX_TASKS {
+    while t < ksproc.MAX_TASKS {
         cq_clear(state, t)
         t = t + 1
     }
-    kstate.set(state, kstate.ASC_OFF + AS_LOCK, 0)
-    kstate.set(state, kstate.ASC_OFF + AS_ROUND, 0)
-    kstate.set(state, kstate.ASC_OFF + AS_READY, 0)
+    kstate.set(state, ksio.ASC_OFF + AS_LOCK, 0)
+    kstate.set(state, ksio.ASC_OFF + AS_ROUND, 0)
+    kstate.set(state, ksio.ASC_OFF + AS_READY, 0)
 }
 
 fn hold(state: u64, v: u64) {
-    kstate.set(state, kstate.ASC_OFF + AS_HOLD, v)
+    kstate.set(state, ksio.ASC_OFF + AS_HOLD, v)
 }
 
 fn held(state: u64) -> u64 {
-    return kstate.get(state, kstate.ASC_OFF + AS_HOLD)
+    return kstate.get(state, ksio.ASC_OFF + AS_HOLD)
 }
 
 fn ready(state: u64) -> bool {
-    return kstate.get(state, kstate.ASC_OFF + AS_READY) != 0
+    return kstate.get(state, ksio.ASC_OFF + AS_READY) != 0
 }
 
 fn set_ready(state: u64, v: u64) {
-    kstate.set(state, kstate.ASC_OFF + AS_READY, v)
+    kstate.set(state, ksio.ASC_OFF + AS_READY, v)
 }
 
 fn claim(state: u64, task: u64, pid: u64, op: u64, token: u64,
@@ -208,7 +214,7 @@ fn claim(state: u64, task: u64, pid: u64, op: u64, token: u64,
         }
         i = i + 1
     }
-    kstate.add(state, kstate.A_FULL, 1)
+    kstate.add(state, ksplat.A_FULL, 1)
     return 0
 }
 
@@ -234,7 +240,7 @@ fn claim_at(state: u64, i: u64, task: u64, pid: u64, op: u64, token: u64,
     kstate.set(state, a + A_RES, 0)
     kstate.set(state, a + A_AUX, aux)
     kstate.set(state, a + A_OWNER, (g << 32) | (task & 0xFFFFFFFF))
-    kstate.add(state, kstate.A_SUBMITTED, 1)
+    kstate.add(state, ksplat.A_SUBMITTED, 1)
     return make_id(i, g)
 }
 
@@ -380,17 +386,17 @@ fn live_for(state: u64, task: u64) -> u64 {
 }
 
 fn take_new(state: u64) -> u64 {
-    if kstate.get(state, kstate.ASC_OFF + AS_HOLD) != 0 {
+    if kstate.get(state, ksio.ASC_OFF + AS_HOLD) != 0 {
         return MAX_AIO
     }
-    let start: u64 = kstate.get(state, kstate.ASC_OFF + AS_ROUND) % MAX_AIO
+    let start: u64 = kstate.get(state, ksio.ASC_OFF + AS_ROUND) % MAX_AIO
     var k: u64 = 0
     while k < MAX_AIO {
         let i: u64 = (start + k) % MAX_AIO
         if kstate.get(state, aslot(i) + A_STATE) == Q_NEW {
             if atomic.cas(state + aslot(i) + A_STATE, Q_NEW, Q_RUN) == Q_NEW {
-                kstate.set(state, kstate.ASC_OFF + AS_ROUND, i + 1)
-                kstate.add(state, kstate.A_WORKRUNS, 1)
+                kstate.set(state, ksio.ASC_OFF + AS_ROUND, i + 1)
+                kstate.add(state, ksplat.A_WORKRUNS, 1)
                 return i
             }
         }
@@ -405,11 +411,11 @@ fn mark_cancel(state: u64, task: u64, i: u64) -> u64 {
     }
     let a: u64 = aslot(i)
     if atomic.cas(state + a + A_STATE, Q_NEW, Q_CANCEL) == Q_NEW {
-        kstate.add(state, kstate.A_CANCELLED, 1)
+        kstate.add(state, ksplat.A_CANCELLED, 1)
         return 0
     }
     if atomic.cas(state + a + A_STATE, Q_WAIT, Q_CANCEL) == Q_WAIT {
-        kstate.add(state, kstate.A_CANCELLED, 1)
+        kstate.add(state, ksplat.A_CANCELLED, 1)
         return 0
     }
     if atomic.cas(state + a + A_STATE, Q_RUN, Q_CANCEL) == Q_RUN {
@@ -417,7 +423,7 @@ fn mark_cancel(state: u64, task: u64, i: u64) -> u64 {
         if tk != handle.TOKEN_NONE {
             handle.req_cancel(state, task, tk)
         }
-        kstate.add(state, kstate.A_CANCELLED, 1)
+        kstate.add(state, ksplat.A_CANCELLED, 1)
         return 1
     }
     return 2
@@ -439,15 +445,15 @@ fn finish(state: u64, i: u64, result: u64, endstate: u64) {
     }
     atomic.store(state + a + A_STATE, endstate)
     if endstate == Q_DONE {
-        kstate.add(state, kstate.A_COMPLETED, 1)
+        kstate.add(state, ksplat.A_COMPLETED, 1)
     }
     if endstate == Q_FAIL {
-        kstate.add(state, kstate.A_FAILED, 1)
+        kstate.add(state, ksplat.A_FAILED, 1)
     }
 }
 
 fn cq_used(state: u64, task: u64) -> u64 {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return 0
     }
     let h: u64 = kstate.get(state, cq(task) + CQ_HEAD)
@@ -464,14 +470,14 @@ fn cq_room(state: u64, task: u64) -> u64 {
 }
 
 fn cq_lost(state: u64, task: u64) -> u64 {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return 0
     }
     return kstate.get(state, cq(task) + CQ_LOST)
 }
 
 fn cq_clear(state: u64, task: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
     kstate.set(state, cq(task) + CQ_HEAD, 0)
@@ -486,7 +492,7 @@ fn post(state: u64, i: u64) {
     }
     let a: u64 = aslot(i)
     let task: u64 = kstate.get(state, a + A_OWNER) & 0xFFFFFFFF
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         release(state, i)
         return
     }
@@ -504,13 +510,13 @@ fn post(state: u64, i: u64) {
     kstate.set(state, e + C_RES, kstate.get(state, a + A_RES))
     kstate.set(state, e + C_OP, kstate.get(state, a + A_OP))
     kstate.set(state, cq(task) + CQ_TAIL, t +% 1)
-    kstate.add(state, kstate.A_POSTED, 1)
+    kstate.add(state, ksplat.A_POSTED, 1)
     release(state, i)
     sched.poll_kick_one(state, task)
 }
 
 fn reap_one(state: u64, task: u64, out: u64) -> bool {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return false
     }
     let h: u64 = kstate.get(state, cq(task) + CQ_HEAD)
@@ -523,7 +529,7 @@ fn reap_one(state: u64, task: u64, out: u64) -> bool {
     kstate.set(out, C_RES, kstate.get(state, e + C_RES))
     kstate.set(out, C_OP, kstate.get(state, e + C_OP))
     kstate.set(state, cq(task) + CQ_HEAD, h +% 1)
-    kstate.add(state, kstate.A_REAPED, 1)
+    kstate.add(state, ksplat.A_REAPED, 1)
     return true
 }
 
@@ -566,10 +572,10 @@ fn owns_any(state: u64, task: u64) -> bool {
 }
 
 fn abandon(state: u64, task: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
-    if kstate.mode_on(state, kstate.M_NOAREAP) {
+    if kstate.mode_on(state, words_proc.M_NOAREAP) {
         return
     }
     if !owns_any(state, task) {
@@ -583,12 +589,12 @@ fn abandon(state: u64, task: u64) {
             if atomic.cas(state + a + A_STATE, Q_NEW, Q_CANCEL) == Q_NEW {
                 finish(state, i, 0 -% E_CANCELED_A, Q_CANCEL)
                 release(state, i)
-                kstate.add(state, kstate.A_ABANDONED, 1)
+                kstate.add(state, ksplat.A_ABANDONED, 1)
             }
             if atomic.cas(state + a + A_STATE, Q_WAIT, Q_CANCEL) == Q_WAIT {
                 finish(state, i, 0 -% E_CANCELED_A, Q_CANCEL)
                 release(state, i)
-                kstate.add(state, kstate.A_ABANDONED, 1)
+                kstate.add(state, ksplat.A_ABANDONED, 1)
             }
         }
         i = i + 1
@@ -615,7 +621,7 @@ fn abandon(state: u64, task: u64) {
             if (kstate.get(state, a + A_OWNER) & 0xFFFFFFFF) == task {
                 finish(state, k, 0 -% E_CANCELED_A, Q_CANCEL)
                 release(state, k)
-                kstate.add(state, kstate.A_ABANDONED, 1)
+                kstate.add(state, ksplat.A_ABANDONED, 1)
             }
         }
         k = k + 1

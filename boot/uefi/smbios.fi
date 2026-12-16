@@ -1,0 +1,169 @@
+import mem
+import ctx
+import plat
+import mbcore
+
+export { append_word }
+
+// SMBIOS under pure UEFI: the entry point and structure table live in firmware memory that the
+// kernel cannot find without the EFI system table (multiboot 1 has no field for it). The loader
+// copies both into ACPI-reclaim memory below 1 GiB, points the copy at itself, and passes the
+// copy as ` smbios=<hex entry address>`.
+
+const SM3_GUID_LO: u64 = 0x4a2c9794f2fd1544
+const SM3_GUID_HI: u64 = 0x94e320cfbbe52e99
+const SM2_GUID_LO: u64 = 0x11d32d88eb9d2d31
+const SM2_GUID_HI: u64 = 0x4dc13f279000169a
+const CFG_STRIDE: u64 = 24
+const ST_NTABLES: u64 = 104
+const ST_CFGTAB: u64 = 112
+const PAGE: u64 = 4096
+const TABLE_OFF: u64 = 256
+const TABLE_MAX: u64 = 0x10000
+
+// SMBIOS 3 entry point (24 octets).
+const E3_LEN: u64 = 6
+const E3_CHECKSUM: u64 = 5
+const E3_TLEN: u64 = 0x0C
+const E3_TADDR: u64 = 0x10
+// SMBIOS 2 entry point (31 octets) with the intermediate "_DMI_" anchor at 0x10.
+const E2_LEN: u64 = 5
+const E2_CHECKSUM: u64 = 4
+const E2_DMI: u64 = 0x10
+const E2_DMI_CHECKSUM: u64 = 0x15
+const E2_DMI_LEN: u64 = 15
+const E2_TLEN: u64 = 0x16
+const E2_TADDR: u64 = 0x18
+const HEX_DIGITS: u64 = 16
+
+fn guid_is(p: u64, lo: u64, hi: u64) -> bool {
+    return mem.get64(p) == lo && mem.get64(p + 8) == hi
+}
+
+fn find_entry(c: u64, lo: u64, hi: u64) -> u64 {
+    let st: u64 = mem.get64(c + ctx.C_ST)
+    let n: u64 = mem.get64(st + ST_NTABLES)
+    let tab: u64 = mem.get64(st + ST_CFGTAB)
+    var i: u64 = 0
+    while i < n {
+        let e: u64 = tab + i * CFG_STRIDE
+        if guid_is(e, lo, hi) {
+            return mem.get64(e + 16)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn byte_sum(p: u64, n: u64) -> u64 {
+    var s: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        s = s + mem.get8(p + i)
+        i = i + 1
+    }
+    return s & 0xFF
+}
+
+// Stores the byte that makes the sum over [p, p+n) zero; `at` is the checksum octet's offset.
+fn fix_checksum(p: u64, at: u64, n: u64) {
+    mem.set8(p + at, 0)
+    mem.set8(p + at, (0x100 - byte_sum(p, n)) & 0xFF)
+}
+
+fn is_v3(p: u64) -> bool {
+    return mem.get32(p) == 0x334D535F && mem.get8(p + 4) == 0x5F
+}
+
+fn is_v2(p: u64) -> bool {
+    return mem.get32(p) == 0x5F4D535F
+}
+
+// Returns the copied entry point (or 0). The table address inside the copy is rewritten and both
+// checksums are redone, because the kernel verifies them before it believes the entry.
+fn copy_v3(c: u64, src: u64) -> u64 {
+    let len: u64 = mem.get8(src + E3_LEN)
+    let tlen: u64 = mem.get32(src + E3_TLEN)
+    let tsrc: u64 = mem.get64(src + E3_TADDR)
+    if len < 24 || len > 64 || tlen < 4 || tlen > TABLE_MAX || tsrc == 0 {
+        return 0
+    }
+    let page: u64 = place(c, tlen, tsrc)
+    if page == 0 {
+        return 0
+    }
+    mem.copy(page, src, len)
+    mem.set64(page + E3_TADDR, page + TABLE_OFF)
+    fix_checksum(page, E3_CHECKSUM, len)
+    return page
+}
+
+fn copy_v2(c: u64, src: u64) -> u64 {
+    let len: u64 = mem.get8(src + E2_LEN)
+    let tlen: u64 = mem.get16(src + E2_TLEN)
+    let tsrc: u64 = mem.get32(src + E2_TADDR)
+    if len < 24 || len > 64 || tlen < 4 || tsrc == 0 {
+        return 0
+    }
+    let page: u64 = place(c, tlen, tsrc)
+    if page == 0 {
+        return 0
+    }
+    mem.copy(page, src, len)
+    mem.set32(page + E2_TADDR, page + TABLE_OFF)
+    fix_checksum(page + E2_DMI, E2_DMI_CHECKSUM - E2_DMI, E2_DMI_LEN)
+    fix_checksum(page, E2_CHECKSUM, len)
+    return page
+}
+
+// Allocates entry page(s) and copies the structure table to page + TABLE_OFF.
+fn place(c: u64, tlen: u64, tsrc: u64) -> u64 {
+    let pages: u64 = (TABLE_OFF + tlen + PAGE - 1) / PAGE
+    let page: u64 = plat.alloc_acpi(c, pages)
+    if page == 0 {
+        return 0
+    }
+    mem.zero(page, pages * PAGE)
+    mem.copy(page + TABLE_OFF, tsrc, tlen)
+    return page
+}
+
+fn copied_entry(c: u64) -> u64 {
+    let e3: u64 = find_entry(c, SM3_GUID_LO, SM3_GUID_HI)
+    if e3 != 0 && is_v3(e3) {
+        let copy: u64 = copy_v3(c, e3)
+        if copy != 0 {
+            return copy
+        }
+    }
+    let e2: u64 = find_entry(c, SM2_GUID_LO, SM2_GUID_HI)
+    if e2 != 0 && is_v2(e2) {
+        return copy_v2(c, e2)
+    }
+    return 0
+}
+
+fn hex_digit(v: u64) -> u64 {
+    if v < 10 {
+        return 48 + v
+    }
+    return 87 + v
+}
+
+fn append_word(c: u64, mbi: u64) {
+    let entry: u64 = copied_entry(c)
+    if entry == 0 {
+        return
+    }
+    var buf: [u8; 32] = [0 as u8; 32]
+    let at: u64 = (&buf[0]) as u64
+    var pre: [u8; 9] = " smbios=\0"
+    mem.copy(at, (&pre[0]) as u64, 8)
+    var i: u64 = 0
+    while i < HEX_DIGITS {
+        mem.set8(at + 8 + i, hex_digit((entry >> ((HEX_DIGITS - 1 - i) * 4)) & 15))
+        i = i + 1
+    }
+    mem.set8(at + 8 + HEX_DIGITS, 0)
+    mbcore.append_cmdline(mbi, at)
+}

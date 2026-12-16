@@ -29,7 +29,7 @@ python3 tools/k15/tree.py "$P/baum" > "$P/baum.log" 2>&1 || exit 1
 
 cat > "$P/passwd" <<'EOF'
 root:x:0:0:root:/:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '# /etc/theme.conf\nscheme=day\nmode=light\naccent=\nshape=modern\nlight_start=07:00\ndark_start=19:00\n' > "$P/theme.conf"
 printf '# taskbar.conf -- tools/loader/abbild.sh\nedge=bottom\nheight=28\nwidth=104\nautohide=0\nontop=1\nalign=left\n' > "$P/taskbar.conf"

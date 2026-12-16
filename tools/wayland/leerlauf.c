@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // tools/wayland/leerlauf.c -- WAS DER WAYLAND-SERVER IM LEERLAUF KOSTET.
 //
-// Justins Vorgabe vom 14.09.2026: "Miss den Speicher-/CPU-Kostenpunkt im
+// the Boss's Vorgabe vom 14.09.2026: "Miss den Speicher-/CPU-Kostenpunkt im
 // Leerlauf, dann ist die Entscheidung belegt statt behauptet."
 //
 // Gemessen wird GENAU das: ein `wayd`, das laeuft und auf den ersten

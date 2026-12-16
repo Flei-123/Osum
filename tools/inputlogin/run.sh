@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/inputlogin/run.sh -- the sign-in screen must take keyboard input (16.10.2026).
 #
-#   IMG=<personal image> [IMG_BAD=<older image that has the bug>] bash tools/inputlogin/run.sh
+#   IMG=<test image> [IMG_BAD=<older image that has the bug>] bash tools/inputlogin/run.sh
 #
 # Bug (boss, VirtualBox, image 5cd0425): at the sign-in screen the keys never reached the password field.
 # Cause: kgui.shell_start() started /bin/sh for the window console, and since LCSH /bin/sh is busybox in the
-# personal image -- busybox ash on the console tty froze the sign-in input. The window console shell is now
+# test image -- busybox ash on the console tty froze the sign-in input. The window console shell is now
 # /bin/osh when it exists (wm: console sh: line on the serial).
 #   A  PS/2 keyboard + mouse, machine pc (PIIX3), 3 CPUs, BIOS        -> `glogin: signed in as`
 #   B  usb-kbd + usb-tablet on xhci, machine pc, 3 CPUs               -> the same
@@ -16,7 +16,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=$(pwd)/tools/inputlogin
-IMG=${IMG:?set IMG=<personal image>}
+IMG=${IMG:?set IMG=<test image>}
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 pass=0; fail=0
@@ -28,16 +28,9 @@ boot() { # boot <img> <name> <qemu args...>  -> $TMPD/<name>.serial, prints RESU
     local d="$TMPD/$name"; mkdir -p "$d"
     cp "$img" "$d/s.img"
     local off=$((2048*512))
-    mcopy -o -i "$d/s.img@@$off" ::/limine.conf "$d/l.orig" || return 1
-    python3 - "$d/l.orig" "$d/l.conf" <<'PY'
-import sys
-L=open(sys.argv[1]).read().splitlines()
-st=[i for i,l in enumerate(L) if l.startswith('/') and not l.startswith('//')][0]
-en=next((j for j in range(st+1,len(L)) if L[j].startswith('/')),len(L))
-open(sys.argv[2],'w').write('timeout: 0\ndefault_entry: 1\n\n'+'\n'.join(L[st:en])+'\n')
-PY
-    mcopy -o -i "$d/s.img@@$off" "$d/l.conf" ::/limine.conf
-    mcopy -o -i "$d/s.img@@$off" "$d/l.conf" ::/boot/limine.conf
+    mcopy -o -i "$d/s.img@@$off" ::/osboot.cfg "$d/l.orig" || return 1
+    python3 -I tools/usbimg/oneentry.py "$d/l.orig" "$d/l.conf" "" || return 1
+    mcopy -o -i "$d/s.img@@$off" "$d/l.conf" ::/osboot.cfg
     qemu-system-x86_64 -m 2048 -drive file="$d/s.img",format=raw,if=none,id=stick -device ide-hd,drive=stick \
         -nic user,model=e1000 -serial file:"$TMPD/$name.serial" -display none -no-reboot \
         -monitor unix:"$d/mon",server,nowait "$@" &

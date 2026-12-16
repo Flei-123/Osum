@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/bt/l2sig.fi + l2chan.fi: BR/EDR L2CAP signalling bytes and the dynamic channel handshake.
+import std.rt
+import std.io
+import libc.octets
+import bt.l2cap
+import bt.l2sig
+import bt.l2chan
+
+static mut pdu: [u8; 64] = [0; 64]
+static mut rsp: [u8; 64] = [0; 64]
+static mut acl: [u8; 80] = [0; 80]
+static mut tab: [u8; 64] = [0; 64]
+
+static mut v_conn_req: [u8; 8] = [0x02, 0x01, 0x04, 0x00, 0x01, 0x00, 0x40, 0x00]
+static mut v_conn_rsp: [u8; 12] = [0x03, 0x01, 0x08, 0x00, 0x41, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00]
+static mut v_cfg_req: [u8; 12] = [0x04, 0x02, 0x08, 0x00, 0x41, 0x00, 0x00, 0x00, 0x01, 0x02, 0xA0, 0x02]
+static mut v_cfg_rsp: [u8; 10] = [0x05, 0x02, 0x06, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00]
+static mut v_disc_req: [u8; 8] = [0x06, 0x03, 0x04, 0x00, 0x41, 0x00, 0x40, 0x00]
+static mut v_reject: [u8; 6] = [0x01, 0x04, 0x02, 0x00, 0x02, 0x00]
+static mut v_acl: [u8; 16] = [0x40, 0x00, 0x0C, 0x00, 0x08, 0x00, 0x01, 0x00, 0x02, 0x01, 0x04, 0x00, 0x01, 0x00, 0x40, 0x00]
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn pp() -> u64 { return (&pdu[0]) as u64 }
+fn pr() -> u64 { return (&rsp[0]) as u64 }
+fn pt() -> u64 { return (&tab[0]) as u64 }
+
+fn eq(a: u64, b: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(a, i) != octets.ld8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn bytes() {
+    chk("connection request SDP bytes", l2sig.build_conn_req(pp(), 1, l2sig.PSM_SDP, 0x40) == 8 && eq(pp(), (&v_conn_req[0]) as u64, 8))
+    chk("connection response success bytes", l2sig.build_conn_rsp(pp(), 1, 0x41, 0x40, l2sig.CONN_OK) == 12 && eq(pp(), (&v_conn_rsp[0]) as u64, 12))
+    chk("configuration request MTU 672 bytes", l2sig.build_cfg_req(pp(), 2, 0x41, 672) == 12 && eq(pp(), (&v_cfg_req[0]) as u64, 12))
+    chk("configuration response success bytes", l2sig.build_cfg_rsp(pp(), 2, 0x41, l2sig.CFG_OK) == 10 && eq(pp(), (&v_cfg_rsp[0]) as u64, 10))
+    chk("disconnection request bytes", l2sig.build_disc_req(pp(), 3, 0x41, 0x40) == 8 && eq(pp(), (&v_disc_req[0]) as u64, 8))
+    chk("command reject invalid CID bytes", l2sig.build_reject(pp(), 4, l2sig.REJECT_INVALID_CID) == 6 && eq(pp(), (&v_reject[0]) as u64, 6))
+    let n: u64 = l2sig.build_conn_req(pp(), 1, l2sig.PSM_SDP, 0x40)
+    chk("signalling PDU rides ACL on CID 1", l2cap.build_acl((&acl[0]) as u64, 0x40, l2sig.CID_BR_SIG, pp(), n) == 16 && eq((&acl[0]) as u64, (&v_acl[0]) as u64, 16))
+    chk("AVDTP PSM constant is 0x0019", l2sig.PSM_AVDTP == 0x19 && l2sig.PSM_SDP == 1)
+}
+
+fn parsing() {
+    let n: u64 = l2sig.build_cfg_req(pp(), 2, 0x41, 672)
+    chk("config request parses with MTU option", l2sig.cfg_req_ok(pp(), n) && l2sig.cfg_req_dcid(pp()) == 0x41 && l2sig.cfg_req_mtu(pp()) == 672)
+    chk("length field beyond the buffer is rejected", !l2sig.sig_ok(pp(), n - 1) && !l2sig.cfg_req_ok(pp(), n - 1))
+    octets.st8(pp(), 9, 7)
+    chk("option longer than the PDU gives no MTU", l2sig.cfg_req_mtu(pp()) == 0)
+    octets.st8(pp(), 9, 2)
+    octets.st8(pp(), 8, 0x81)
+    chk("hint bit does not hide the MTU option", l2sig.cfg_req_mtu(pp()) == 672)
+    octets.st8(pp(), 2, 6)
+    chk("MTU option cut off by the signalling length gives no MTU", l2sig.cfg_req_mtu(pp()) == 0)
+    let c: u64 = l2sig.build_conn_req(pp(), 9, l2sig.PSM_AVDTP, 0x44)
+    chk("connection request fields", l2sig.conn_req_ok(pp(), c) && l2sig.conn_req_psm(pp()) == 0x19 && l2sig.conn_req_scid(pp()) == 0x44 && l2sig.sig_id(pp()) == 9)
+    octets.st16(pp(), 2, 5)
+    chk("connection request with a wrong length is malformed", !l2sig.conn_req_ok(pp(), c))
+    let d: u64 = l2sig.build_disc_rsp(pp(), 3, 0x41, 0x40)
+    chk("disconnection response parses", l2sig.disc_ok(pp(), d) && l2sig.disc_dcid(pp()) == 0x41 && l2sig.disc_scid(pp()) == 0x40)
+    let r: u64 = l2sig.build_conn_rsp(pp(), 1, 0, 0x40, l2sig.CONN_PSM_UNSUPPORTED)
+    chk("connection response result", l2sig.conn_rsp_ok(pp(), r) && l2sig.conn_rsp_result(pp()) == 2 && l2sig.conn_rsp_scid(pp()) == 0x40)
+}
+
+fn peer_conn_rsp(dcid: u64, scid: u64, result: u64) -> u64 {
+    let n: u64 = l2sig.build_conn_rsp(pp(), 1, dcid, scid, result)
+    return l2chan.on_conn_rsp(pt(), pp())
+}
+
+fn handshake() {
+    l2chan.init(pt())
+    let idx: u64 = l2chan.open_channel(pt(), l2sig.PSM_SDP)
+    chk("first channel gets slot 0 and CID 0x40", idx == 0 && l2chan.local_cid(pt(), 0) == 0x40 && l2chan.state(pt(), 0) == l2chan.ST_WAIT_CONN)
+    chk("pending response keeps waiting", peer_conn_rsp(0, 0x40, l2sig.CONN_PENDING) == 0 && l2chan.state(pt(), 0) == l2chan.ST_WAIT_CONN)
+    chk("response for an unknown CID is ignored", peer_conn_rsp(0x41, 0x55, l2sig.CONN_OK) == l2chan.NONE)
+    chk("success moves to configuration with the peer CID", peer_conn_rsp(0x41, 0x40, l2sig.CONN_OK) == 0 && l2chan.state(pt(), 0) == l2chan.ST_CONFIG && l2chan.remote_cid(pt(), 0) == 0x41)
+    chk("our config request targets the peer CID", l2chan.build_our_cfg_req(pt(), 0, pr(), 2) == 12 && eq(pr(), (&v_cfg_req[0]) as u64, 12))
+    l2sig.build_cfg_req(pp(), 7, 0x40, 0x0200)
+    let n: u64 = l2chan.on_cfg_req(pt(), pp(), pr())
+    chk("peer config request is accepted with our view of its CID", n == 10 && l2sig.cfg_rsp_result(pr()) == l2sig.CFG_OK && l2sig.cfg_rsp_scid(pr()) == 0x41 && l2sig.sig_id(pr()) == 7)
+    chk("one direction configured is not open yet", l2chan.state(pt(), 0) == l2chan.ST_CONFIG && l2chan.peer_mtu(pt(), 0) == 0x200)
+    l2sig.build_cfg_rsp(pp(), 2, 0x40, l2sig.CFG_OK)
+    chk("peer acknowledgement opens the channel", l2chan.on_cfg_rsp(pt(), pp()) == 0 && l2chan.state(pt(), 0) == l2chan.ST_OPEN)
+    l2sig.build_disc_req(pp(), 5, 0x40, 0x99)
+    let bad: u64 = l2chan.on_disc_req(pt(), pp(), pr())
+    chk("disconnect with the wrong source CID is rejected", l2sig.sig_code(pr()) == l2sig.SIG_CMD_REJECT && l2chan.state(pt(), 0) == l2chan.ST_OPEN && bad == 6)
+    l2sig.build_disc_req(pp(), 5, 0x40, 0x41)
+    let ok: u64 = l2chan.on_disc_req(pt(), pp(), pr())
+    chk("peer disconnect closes and echoes the CIDs", ok == 8 && l2sig.sig_code(pr()) == l2sig.SIG_DISC_RSP && l2sig.disc_dcid(pr()) == 0x40 && l2sig.disc_scid(pr()) == 0x41 && l2chan.state(pt(), 0) == l2chan.ST_CLOSED)
+}
+
+fn refusals() {
+    l2chan.init(pt())
+    let idx: u64 = l2chan.open_channel(pt(), l2sig.PSM_AVDTP)
+    chk("refused connection frees the slot", peer_conn_rsp(0, 0x40, l2sig.CONN_PSM_UNSUPPORTED) == l2chan.NONE && l2chan.state(pt(), idx) == l2chan.ST_CLOSED)
+    l2sig.build_cfg_req(pp(), 3, 0x77, 0x200)
+    l2chan.on_cfg_req(pt(), pp(), pr())
+    chk("config request for an unknown CID gets a reject", l2sig.sig_code(pr()) == l2sig.SIG_CMD_REJECT)
+    l2chan.open_channel(pt(), l2sig.PSM_AVDTP)
+    peer_conn_rsp(0x50, 0x40, l2sig.CONN_OK)
+    l2sig.build_cfg_req(pp(), 3, 0x40, 40)
+    l2chan.on_cfg_req(pt(), pp(), pr())
+    chk("MTU below the minimum is unacceptable", l2sig.cfg_rsp_result(pr()) == l2sig.CFG_UNACCEPTABLE && l2chan.state(pt(), 0) == l2chan.ST_CONFIG)
+    l2sig.build_cfg_rsp(pp(), 2, 0x40, l2sig.CFG_REJECTED)
+    chk("a rejected configuration never opens the channel", l2chan.on_cfg_rsp(pt(), pp()) == l2chan.NONE && l2chan.state(pt(), 0) == l2chan.ST_CONFIG)
+    l2sig.build_conn_req(pp(), 8, 0x0003, 0x60)
+    l2chan.on_conn_req(pt(), pp(), pr())
+    chk("incoming connection for another PSM is refused", l2sig.conn_rsp_result(pr()) == l2sig.CONN_PSM_UNSUPPORTED && l2sig.conn_rsp_scid(pr()) == 0x60 && l2sig.conn_rsp_dcid(pr()) == 0)
+    l2sig.build_conn_req(pp(), 9, l2sig.PSM_AVDTP, 0x61)
+    let n: u64 = l2chan.on_conn_req(pt(), pp(), pr())
+    chk("incoming AVDTP connection gets a fresh local CID", n == 12 && l2sig.conn_rsp_result(pr()) == l2sig.CONN_OK && l2sig.conn_rsp_dcid(pr()) == 0x41 && l2chan.remote_cid(pt(), 1) == 0x61)
+    l2chan.open_channel(pt(), l2sig.PSM_SDP)
+    l2chan.open_channel(pt(), l2sig.PSM_SDP)
+    chk("table full gives no slot", l2chan.open_channel(pt(), l2sig.PSM_SDP) == l2chan.NONE)
+    l2sig.build_conn_req(pp(), 10, l2sig.PSM_SDP, 0x62)
+    l2chan.on_conn_req(pt(), pp(), pr())
+    chk("incoming connection with a full table reports no resources", l2sig.conn_rsp_result(pr()) == l2sig.CONN_NO_RESOURCES)
+}
+
+fn main() -> i32 {
+    bytes()
+    parsing()
+    handshake()
+    refusals()
+    return 0
+}

@@ -90,16 +90,16 @@ echo "== 1. the same kernel under KVM: five command lines =="
 lauf kvm k1 128 1 "osum nokbd nosched noproc nofs noring3" "$TMPD/osum.mb"
 gruen k1 "1.1 der kurze Lauf (an dem MSR 0x1A2 den Kernel getoetet hat)"
 
-lauf kvm k2 512 1 "osum nopwr" "$TMPD/osum.mb"
+lauf kvm k2 512 1 "osum nofs nopwr" "$TMPD/osum.mb"
 gruen k2 "1.2 Prozesse in Ring 3 (an dem sysret/iretq den Kernel getoetet hat)"
 
-lauf kvm k3 512 1 "osum" "$TMPD/osum.mb"
+lauf kvm k3 512 1 "osum nofs" "$TMPD/osum.mb"
 gruen k3 "1.3 der volle Lauf"
 
-lauf kvm k4 512 1 "osum" "$TMPD/osum.mb" -cpu host
+lauf kvm k4 512 1 "osum nofs" "$TMPD/osum.mb" -cpu host
 gruen k4 "1.4 mit -cpu host, also den ECHTEN Merkmalsbits dieser CPU"
 
-lauf kvm k5 512 4 "osum smp" "$TMPD/osum.mb" -cpu host
+lauf kvm k5 512 4 "osum nofs smp" "$TMPD/osum.mb" -cpu host
 gruen k5 "1.5 vier Prozessoren mit -cpu host"
 kerne=$(grep -a -m1 '^smp: online=' "$TMPD/k5.txt" | sed 's/^smp: online=\([0-9]*\).*/\1/')
 if [ "${kerne:-0}" -eq 4 ]; then
@@ -113,9 +113,9 @@ echo "== 2. the opposite direction: the same lines under TCG =="
 
 lauf tcg t1 128 1 "osum nokbd nosched noproc nofs noring3" "$TMPD/osum.mb"
 gruen t1 "2.1 der kurze Lauf unter TCG"
-lauf tcg t2 512 1 "osum nopwr" "$TMPD/osum.mb"
+lauf tcg t2 512 1 "osum nofs nopwr" "$TMPD/osum.mb"
 gruen t2 "2.2 Prozesse in Ring 3 unter TCG"
-lauf tcg t3 512 1 "osum" "$TMPD/osum.mb"
+lauf tcg t3 512 1 "osum nofs" "$TMPD/osum.mb"
 gruen t3 "2.3 der volle Lauf unter TCG"
 
 echo
@@ -179,13 +179,13 @@ fi
 
 if variante altstar 's/(0x1B << 48)/(0x18 << 48)/' \
         arch/x86_64/user.fi '(0x18 << 48)'; then
-    lauf tcg as-tcg 512 1 "osum nopwr" "$TMPD/altstar.mb"
+    lauf tcg as-tcg 512 1 "osum nofs nopwr" "$TMPD/altstar.mb"
     if [ "$RC" -eq 21 ] && grep -qa '^kernel: done' "$TMPD/as-tcg.txt"; then
         ok "4.3 with the OLD MSR_STAR the kernel runs THROUGH under TCG -- invisible for 25 rounds"
     else
         bad "4.3 with the old MSR_STAR the kernel already dies under TCG ($RC)"
     fi
-    lauf kvm as-kvm 512 1 "osum nopwr" "$TMPD/altstar.mb"
+    lauf kvm as-kvm 512 1 "osum nofs nopwr" "$TMPD/altstar.mb"
     if [ "$HERSTELLER" = "AuthenticAMD" ]; then
         if [ "$RC" -ne 21 ] && grep -qa 'EXCEPTION 13 #GP  err=0x20' "$TMPD/as-kvm.txt"; then
             ok "4.4 with the OLD MSR_STAR it dies under KVM with #GP err=0x20 -- at selector 0x20 itself"
@@ -198,7 +198,7 @@ if variante altstar 's/(0x1B << 48)/(0x18 << 48)/' \
 fi
 
 if bash tools/build-kernel.sh "$TMPD/osum1.mb" --stufe 1 >/dev/null 2>&1; then
-    lauf kvm s1 512 1 "osum nopwr" "$TMPD/osum1.mb"
+    lauf kvm s1 512 1 "osum nofs nopwr" "$TMPD/osum1.mb"
     gruen s1 "4.5 der mit firnc1 gebaute Kernel unter KVM"
 else
     bad "4.5 the kernel could not be built with firnc1"

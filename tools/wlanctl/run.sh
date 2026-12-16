@@ -29,6 +29,11 @@ echo ==BADPSK==
 wlanctl connect OrientFake short
 echo ==BADCOUNT==
 wlanctl connect OrientFake
+echo ==BADEAP==
+wlanctl connect OrientFake --eap md5 --user alice --password secret
+wlanctl connect OrientFake --eap peap --user alice
+wlanctl connect OrientFake --eap peap --user alice --password secret --trust bogus
+cat /etc/wlan.eap
 echo ==CONNECT==
 wlanctl connect OrientFake orient-fake-pw1
 echo ==PROC==
@@ -69,6 +74,11 @@ sec BADPSK
 has "$T/sec.txt" 'passphrase must be 8..63' "short passphrase refused"
 sec BADCOUNT
 has "$T/sec.txt" 'usage: wlanctl connect' "wrong argument count refused"
+sec BADEAP
+n=$(grep -c 'usage: wlanctl connect SSID --eap' "$T/sec.txt")
+[ "$n" = 3 ] && ok "enterprise connect refuses an unknown method, a missing password and an unknown trust policy" \
+    || bad "enterprise connect refusals: $n of 3 usage lines"
+hasnot "$T/sec.txt" 'identity alice' "a refused enterprise connect writes no credentials"
 sec CONNECT
 has "$T/sec.txt" 'connected' "connect reports connected"
 has "$T/sec.txt" 'ip=192.168.77.50' "connect prints the DHCP lease"

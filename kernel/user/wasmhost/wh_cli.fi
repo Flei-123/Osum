@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// CLI argument parsing, logging, clock/sleep helpers, and OrientOS key-name mapping.
+
+import std.rt
+import hostkey
+
+export {
+    log_str, log_kv, cstr_eq, cstr_prefix, parse_dec, parse_pair,
+    mono_ms, sleep_ms, key_name_for, set_cstr_buf,
+}
+
+const WH_SYS_NANOSLEEP: i64 = 35
+const SYS_CLOCK_GETTIME: i64 = 228
+
+fn log_str(s: str) {
+    rt.write_everything(1, s.p as u64, s.n)
+}
+
+fn log_kv(label: str, val: u64) {
+    var b: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&b, label.p as u64, label.n)
+    rt.buf_push_dec_u64(&b, val)
+    rt.buf_push(&b, 10 as u8)
+    rt.write_everything(1, rt.buf_ptr(&b), rt.buf_len(&b))
+    rt.buf_free(&b)
+}
+
+fn cstr_eq(p: u64, s: str) -> bool {
+    let n: usize = rt.c_length(p)
+    if n != s.n { return false }
+    var i: usize = 0
+    while i < n {
+        if *((p + i as u64) as *mut u8) != *((s.p as u64 + i as u64) as *mut u8) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn cstr_prefix(p: u64, pref: str) -> u64 {
+    let n: usize = rt.c_length(p)
+    if n < pref.n { return 0 }
+    var i: usize = 0
+    while i < pref.n {
+        if *((p + i as u64) as *mut u8) != *((pref.p as u64 + i as u64) as *mut u8) { return 0 }
+        i = i + 1
+    }
+    return p + pref.n as u64
+}
+
+fn parse_dec(p: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while true {
+        let c: u8 = *((p + i) as *mut u8)
+        if c < 48 as u8 || c > 57 as u8 { break }
+        v = v * 10 + (c - 48 as u8) as u64
+        i = i + 1
+    }
+    return v
+}
+
+fn parse_pair(p: u64, sep: u8, out_a: *mut u64, out_b: *mut u64) -> bool {
+    var a: u64 = 0
+    var i: u64 = 0
+    var got_a: bool = false
+    while true {
+        let c: u8 = *((p + i) as *mut u8)
+        if c >= 48 as u8 && c <= 57 as u8 { a = a * 10 + (c - 48 as u8) as u64; got_a = true; i = i + 1 }
+        else { break }
+    }
+    if !got_a || *((p + i) as *mut u8) != sep { return false }
+    i = i + 1
+    var b: u64 = 0
+    var got_b: bool = false
+    while true {
+        let c: u8 = *((p + i) as *mut u8)
+        if c >= 48 as u8 && c <= 57 as u8 { b = b * 10 + (c - 48 as u8) as u64; got_b = true; i = i + 1 }
+        else { break }
+    }
+    if !got_b { return false }
+    *out_a = a
+    *out_b = b
+    return true
+}
+
+fn mono_ms() -> f64 {
+    var ts: [i64; 2] = [0 as i64; 2]
+    let _r: i64 = syscall(SYS_CLOCK_GETTIME, 1, (&ts[0]) as i64, 0, 0, 0, 0)
+    return (ts[0] as f64) * 1000.0 + (ts[1] as f64) / 1000000.0
+}
+
+fn sleep_ms(ms: i64) {
+    var req: [i64; 2] = [ms / 1000, (ms % 1000) * 1000000]
+    let _r: i64 = syscall(WH_SYS_NANOSLEEP, (&req[0]) as i64, 0, 0, 0, 0, 0)
+}
+
+fn key_name_for(k: u64, buf: *mut u8) -> usize {
+    if k == hostkey.KEY_ENTER { rt.mem_copy(buf as u64, "Enter".p as u64, 5); return 5 }
+    if k == hostkey.KEY_BS { rt.mem_copy(buf as u64, "Backspace".p as u64, 9); return 9 }
+    if k == hostkey.KEY_ESC { rt.mem_copy(buf as u64, "Escape".p as u64, 6); return 6 }
+    if k == hostkey.KEY_TAB { rt.mem_copy(buf as u64, "Tab".p as u64, 3); return 3 }
+    if k == hostkey.KEY_LEFT { rt.mem_copy(buf as u64, "ArrowLeft".p as u64, 9); return 9 }
+    if k == hostkey.KEY_RIGHT { rt.mem_copy(buf as u64, "ArrowRight".p as u64, 10); return 10 }
+    if k == hostkey.KEY_UP { rt.mem_copy(buf as u64, "ArrowUp".p as u64, 7); return 7 }
+    if k == hostkey.KEY_DOWN { rt.mem_copy(buf as u64, "ArrowDown".p as u64, 9); return 9 }
+    if k == hostkey.KEY_DEL { rt.mem_copy(buf as u64, "Delete".p as u64, 6); return 6 }
+    if k >= 32 && k < 127 { *buf = k as u8; return 1 }
+    return 0
+}
+
+fn set_cstr_buf(dst: *mut rt.Buf, p: u64) {
+    rt.buf_clear(dst)
+    if p != 0 {
+        let n: usize = rt.c_length(p)
+        rt.buf_push_bytes(dst, p, n)
+    }
+    rt.buf_push(dst, 0 as u8)
+}
+

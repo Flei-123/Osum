@@ -38,7 +38,7 @@ herunterladen."*
 | `kernel/ps2m-aus.fi` | 346 | **der Stummel.** Dieselben 31 Ausfuhren wie `ps2m.fi`, kein Treiber darin |
 | `module/ps2maus.fi` | 219 | **das Modul.** Enthält eine Zeile Treiber: `import ps2m` |
 | `module/ps2maus-fremd.fi` | 187 | die Gegenprobe mit einem Namen, den der Kern nicht anbietet |
-| `tools/module/mkomod.py` | 257 | `.omod` bauen und signieren, samt allen kaputten Fassungen |
+| `tools/module/mkomod.py` | 257 | `.omod` bauen und signieren (`build`/`show`), samt allen kaputten Fassungen |
 | `tools/module/build.sh` | 95 | den Modulbaum zusammenstellen und übersetzen |
 | `tools/module/run.sh` | 381 | die Abnahme, zehn Abschnitte |
 | `tools/module/package.sh` | 117 | `.omod` → `.opk` → Speicher → Platte |
@@ -46,7 +46,7 @@ herunterladen."*
 
 Dazu geändert: `kernel/kstate.fi` (`MODUL_OFF`, drei Seiten auf
 0x4D000, und zwei Modusbits), `kernel/kmain.fi` (das Wort `modul` und
-der Messabschnitt), `kernel/gfx.fi` + `kernel/gfx-aus.fi` (vier Türen
+der Messabschnitt), `kernel/gfx.fi` + `kernel/gfx-off.fi` (vier Türen
 mehr in der Naht), `kernel/arch/x86_64/isr.s` (`osum_panic` als
 Vektor 73), `tools/build-kernel.sh` (`--ohne-ps2m`),
 `tools/kernel/memmap.py` (der neue Bereich in der Karte).
@@ -324,7 +324,7 @@ Gemessen (`bash tools/module/package.sh`, Läuferabschnitt 10):
 Windows hat an derselben Stelle ebenfalls **zwei** getrennte Hürden:
 Code Integrity beim Laden und die PnP-Signatur beim Installieren.
 
-**Das ist genau das Bild, das Justin vor Augen hatte** — nur ist der
+**Das ist genau das Bild, das the Boss vor Augen hatte** — nur ist der
 Absender er selbst und nicht NVIDIA.
 
 ---
@@ -498,7 +498,9 @@ gefallen` (Lauf 2, ohne Abschnitt 10) bzw. der volle Lauf 3.
   „vulnerable driver blocklist"; Osum hat nichts.
 * **Der Schlüssel dieser Runde ist ein PRÜFSCHLÜSSEL** und liegt
   absichtlich im Repo (`tools/module/verify.seed`). Für eine Auslieferung
-  braucht es einen anderen, der nirgends eingecheckt ist.
+  braucht es einen anderen, der nirgends eingecheckt ist. (Erledigt
+  10.12.2026, r1423: Schlüssel rotiert, Seeds ausserhalb des Repos,
+  siehe docs/DRIVER-STORE.md §8.)
 
 **An der Messung:**
 

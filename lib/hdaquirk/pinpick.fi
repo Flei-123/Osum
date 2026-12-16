@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pin ranking from the BIOS default configuration (what Linux hda_parser does for the primary pins):
+// pure decisions, no hardware access. The driver (hdacore/hda_ctrl.fi, hda_capture.fi) reads the pin
+// words and picks the best-scored pin.
+
+export { out_score, mic_score, MIC_PLUGGED, MIC_INTERNAL, MIC_JACK_EMPTY }
+
+const CONN_JACK: u64 = 0
+const CONN_NONE: u64 = 1
+const PINCAP_PRES_DETECT: u64 = 0x04
+const PINCAP_OUT: u64 = 0x10
+const PINCAP_IN: u64 = 0x20
+const SENSE_PRESENT: u64 = 0x80000000
+
+const DEV_LINE_OUT: u64 = 0
+const DEV_SPEAKER: u64 = 1
+const DEV_HP_OUT: u64 = 2
+const DEV_LINE_IN: u64 = 8
+const DEV_MIC_IN: u64 = 0xA
+
+// Output ranking: line-out, then the fixed speaker, then the headphone jack; inside a device type the lower
+// default association (cfg bits 7:4) wins.
+// A laptop therefore streams to the speaker pin and the headphone jack is switched by hda_jack.
+const OUT_LINE: u64 = 400
+const OUT_SPEAKER: u64 = 380
+const OUT_HP: u64 = 360
+const OUT_OTHER: u64 = 1
+
+// Capture ranking: a plugged external mic beats the internal one, which beats an empty jack.
+const IN_MIC: u64 = 6
+const IN_LINE: u64 = 4
+const IN_OTHER: u64 = 2
+const PLUG_BONUS: u64 = 3
+const EMPTY_JACK_MALUS: u64 = 1
+const MIC_PLUGGED: u64 = IN_MIC + PLUG_BONUS
+const MIC_INTERNAL: u64 = IN_MIC
+const MIC_JACK_EMPTY: u64 = IN_MIC - EMPTY_JACK_MALUS
+
+fn conn_of(cfg: u64) -> u64 {
+    return (cfg >> 30) & 3
+}
+
+fn device_of(cfg: u64) -> u64 {
+    return (cfg >> 20) & 0xF
+}
+
+// 0 = not an analog output candidate.
+fn out_score(cfg: u64, pincap: u64) -> u64 {
+    if (pincap & PINCAP_OUT) == 0 || conn_of(cfg) == CONN_NONE {
+        return 0
+    }
+    let dev: u64 = device_of(cfg)
+    var points: u64 = OUT_OTHER
+    if dev == DEV_LINE_OUT {
+        points = OUT_LINE
+    } else if dev == DEV_SPEAKER {
+        points = OUT_SPEAKER
+    } else if dev == DEV_HP_OUT {
+        points = OUT_HP
+    }
+    if points == OUT_OTHER {
+        return points
+    }
+    return points -% ((cfg >> 4) & 0xF)
+}
+
+// 0 = not a capture candidate. `sense` is verb 0xF09 of the pin; only jacks that can report presence
+// are ranked by it (a jack without detection is assumed to be in use).
+fn mic_score(cfg: u64, pincap: u64, sense: u64) -> u64 {
+    if (pincap & PINCAP_IN) == 0 || conn_of(cfg) == CONN_NONE {
+        return 0
+    }
+    let dev: u64 = device_of(cfg)
+    var base: u64 = IN_OTHER
+    if dev == DEV_MIC_IN {
+        base = IN_MIC
+    } else if dev == DEV_LINE_IN {
+        base = IN_LINE
+    }
+    // Presence only separates microphones; a line-in keeps its device-type rank either way.
+    if dev != DEV_MIC_IN || conn_of(cfg) != CONN_JACK || (pincap & PINCAP_PRES_DETECT) == 0 {
+        return base
+    }
+    if (sense & SENSE_PRESENT) != 0 {
+        return base + PLUG_BONUS
+    }
+    return base - EMPTY_JACK_MALUS
+}

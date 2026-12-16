@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksnet
+import mm.mmframe
+import bus.pci
+import arch.x86_64.apic
+import arch.arch
+
+export {
+    MAX_UNITS, VENDOR_AMD, supports, RING_SLOTS, BUFSZ,
+    init_on, present_on, ready_on, up_on, mac_at_on, bdf_on, idx_on,
+    rx_take_on, rx_recycle_on, tx_frame_on, tx_room_on, poll_on, irq_on,
+    rx_frames_on, tx_frames_on, rx_octets_on, tx_octets_on,
+    tx_drops_on, link_up_on, shut_down_on, irqs_on, queue_size_on,
+    msix_on, notified_on, features_on,
+    rx_errors_on, oversize_on, rx_overflow_on, link_speed_on
+}
+
+const UNIT_BASE: u64 = 0xE00
+const UNIT_SPAN: u64 = 0x80
+const MAX_UNITS: u64 = 2
+
+const S_PORT: u64 = 0x00
+const S_BDF: u64 = 0x08
+const S_IDX: u64 = 0x10
+const S_READY: u64 = 0x18
+const S_MAC: u64 = 0x20
+const S_RING: u64 = 0x28
+const S_RX_CUR: u64 = 0x30
+const S_TX_CUR: u64 = 0x38
+const S_TX_CLEAN: u64 = 0x40
+const S_IRQS: u64 = 0x48
+const S_RXP: u64 = 0x50
+const S_TXP: u64 = 0x58
+const S_RXB: u64 = 0x60
+const S_TXB: u64 = 0x68
+const S_TXDROP: u64 = 0x70
+const S_RXERR: u64 = 0x78
+const S_DEVID: u64 = 0x80
+const S_OVERLEN: u64 = 0x88
+const S_MISS: u64 = 0x90
+const S_IENA: u64 = 0x98
+
+fn sc(u: u64, off: u64) -> u64 {
+    return ksnet.NETDEV_OFF + UNIT_BASE + u * UNIT_SPAN + off
+}
+
+const VENDOR_AMD: u64 = 0x1022
+const DEVICE_PCNET: u64 = 0x2000
+const CLASS_NET: u64 = 0x02
+const SUB_ETHERNET: u64 = 0x00
+const LINK_MBIT: u64 = 100
+
+const IO_RDP: u64 = 0x10
+const IO_RAP: u64 = 0x12
+const IO_RESET: u64 = 0x14
+const IO_BDP: u64 = 0x16
+const PORT_MASK: u64 = 0xFFFC
+
+const PCI_CMD_IO: u64 = 1
+const PCI_CMD_MASTER: u64 = 4
+const PCI_CFG_COMMAND: u64 = 0x04
+
+const CSR_STATUS: u64 = 0
+const CSR_IADR_LO: u64 = 1
+const CSR_IADR_HI: u64 = 2
+const BCR_SWSTYLE: u64 = 20
+const SWSTYLE_PCNET32: u64 = 2
+
+const C0_INIT: u64 = 0x0001
+const C0_STRT: u64 = 0x0002
+const C0_STOP: u64 = 0x0004
+const C0_TDMD: u64 = 0x0008
+const C0_IENA: u64 = 0x0040
+const C0_IDON: u64 = 0x0100
+const C0_MISS: u64 = 0x1000
+const C0_FLAGS: u64 = 0x7F00
+
+const D_OWN: u64 = 0x80000000
+const D_ERR: u64 = 0x40000000
+const D_ADD_FCS: u64 = 0x20000000
+const D_STP: u64 = 0x02000000
+const D_ENP: u64 = 0x01000000
+const D_BCNT_ONES: u64 = 0xF000
+const D_BCNT_MASK: u64 = 0xFFF
+const D_MCNT_MASK: u64 = 0xFFF
+const FCS_LEN: u64 = 4
+const MIN_FRAME: u64 = 60
+
+const RING_SLOTS: u64 = 64
+const RING_LOG2: u64 = 6
+const BUFSZ: u64 = 2048
+
+const INIT_OFF: u64 = 0x0000
+const RXD_OFF: u64 = 0x0100
+const TXD_OFF: u64 = 0x0500
+const RXB_OFF: u64 = 0x1000
+const TXB_OFF: u64 = 0x21000
+const RING_BYTES: u64 = 0x41000
+const ADDR_LIMIT: u64 = 0x100000000
+
+const SPIN_LIMIT: u64 = 2000000
+const RESET_SETTLE: u64 = 20000
+
+fn supports(devid: u64) -> bool {
+    return devid == DEVICE_PCNET
+}
+
+fn port(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_PORT))
+}
+
+fn present_on(state: u64, u: u64) -> bool {
+    return u < MAX_UNITS && port(state, u) != 0
+}
+
+fn ready_on(state: u64, u: u64) -> bool {
+    return u < MAX_UNITS && kstate.get(state, sc(u, S_READY)) != 0
+}
+
+fn up_on(state: u64, u: u64) -> bool {
+    return ready_on(state, u)
+}
+
+fn bdf_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_BDF))
+}
+
+fn idx_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_IDX))
+}
+
+fn irqs_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_IRQS))
+}
+
+fn rx_frames_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_RXP))
+}
+
+fn tx_frames_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_TXP))
+}
+
+fn tx_drops_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_TXDROP))
+}
+
+fn rx_octets_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_RXB))
+}
+
+fn tx_octets_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_TXB))
+}
+
+fn rx_errors_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_RXERR))
+}
+
+fn oversize_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_OVERLEN))
+}
+
+fn rx_overflow_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_MISS))
+}
+
+fn features_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_DEVID))
+}
+
+fn queue_size_on(state: u64, u: u64) -> u64 {
+    if !ready_on(state, u) {
+        return 0
+    }
+    return RING_SLOTS
+}
+
+fn msix_on(state: u64, u: u64) -> bool {
+    return false
+}
+
+fn notified_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_TXP)) + kstate.get(state, sc(u, S_RXP))
+}
+
+fn link_up_on(state: u64, u: u64) -> bool {
+    return ready_on(state, u)
+}
+
+fn link_speed_on(state: u64, u: u64) -> u64 {
+    if !ready_on(state, u) {
+        return 0
+    }
+    return LINK_MBIT
+}
+
+fn mac_at_on(state: u64, u: u64, i: u64) -> u64 {
+    if i >= 6 {
+        return 0
+    }
+    return (kstate.get(state, sc(u, S_MAC)) >> (i * 8)) & 0xFF
+}
+
+fn io_in16(p: u64) -> u64 {
+    return arch.dev_in16(p as u16) as u64
+}
+
+fn io_out16(p: u64, v: u64) {
+    arch.dev_out16(p as u16, (v & 0xFFFF) as u16)
+}
+
+fn csr_read(state: u64, u: u64, n: u64) -> u64 {
+    let p: u64 = port(state, u)
+    io_out16(p + IO_RAP, n)
+    return io_in16(p + IO_RDP)
+}
+
+fn csr_write(state: u64, u: u64, n: u64, v: u64) {
+    let p: u64 = port(state, u)
+    io_out16(p + IO_RAP, n)
+    io_out16(p + IO_RDP, v)
+}
+
+fn bcr_write(state: u64, u: u64, n: u64, v: u64) {
+    let p: u64 = port(state, u)
+    io_out16(p + IO_RAP, n)
+    io_out16(p + IO_BDP, v)
+}
+
+fn ring(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_RING))
+}
+
+fn d_get(t: u64, i: u64, word: u64) -> u64 {
+    return __mmio_read32((t + i * 16 + word * 4) as *mut u32) as u64
+}
+
+fn d_set(t: u64, i: u64, word: u64, v: u64) {
+    __mmio_write32((t + i * 16 + word * 4) as *mut u32, (v & 0xFFFFFFFF) as u32)
+}
+
+fn bcnt_field(size: u64) -> u64 {
+    return D_BCNT_ONES | ((0x1000 - size) & D_BCNT_MASK)
+}
+
+fn find(state: u64, u: u64) -> u64 {
+    let n: u64 = pci.count(state)
+    var i: u64 = 0
+    var seen: u64 = 0
+    while i < n {
+        let hit: bool = pci.get(state, i, pci.E_VENDOR) == VENDOR_AMD
+            && supports(pci.get(state, i, pci.E_DEVICE))
+            && pci.get(state, i, pci.E_CLASS) == CLASS_NET
+            && pci.get(state, i, pci.E_SUBCLASS) == SUB_ETHERNET
+        if hit {
+            if seen == u {
+                return i
+            }
+            seen = seen + 1
+        }
+        i = i + 1
+    }
+    return pci.MAX_DEV
+}
+
+fn io_bar(state: u64, i: u64) -> u64 {
+    var b: u64 = 0
+    while b < 6 {
+        if pci.bar(state, i, b) != 0 && pci.bar_is_io(state, i, b) {
+            return b
+        }
+        b = b + 1
+    }
+    return 6
+}
+
+fn chip_reset(state: u64, u: u64) -> bool {
+    let p: u64 = port(state, u)
+    let _reset: u64 = io_in16(p + IO_RESET)
+    var spin: u64 = 0
+    while spin < RESET_SETTLE {
+        arch.pause()
+        spin = spin + 1
+    }
+    csr_write(state, u, CSR_STATUS, C0_STOP)
+    return (csr_read(state, u, CSR_STATUS) & C0_STOP) != 0
+}
+
+fn read_mac(state: u64, u: u64) -> bool {
+    let p: u64 = port(state, u)
+    var v: u64 = 0
+    var k: u64 = 0
+    while k < 6 {
+        v = v | ((arch.dev_in8((p + k) as u16) as u64) << (k * 8))
+        k = k + 1
+    }
+    if v == 0 || v == 0xFFFFFFFFFFFF || (v & 1) != 0 {
+        return false
+    }
+    kstate.set(state, sc(u, S_MAC), v)
+    return true
+}
+
+fn rx_arm(t: u64, r: u64, id: u64) {
+    d_set(t, id, 0, r + RXB_OFF + id * BUFSZ)
+    d_set(t, id, 2, 0)
+    d_set(t, id, 3, 0)
+    arch.barrier_write()
+    d_set(t, id, 1, D_OWN | bcnt_field(BUFSZ))
+}
+
+fn rings_setup(state: u64, u: u64, r: u64) {
+    var z: u64 = 0
+    while z < RING_BYTES {
+        __mmio_write64((r + z) as *mut u64, 0)
+        z = z + 8
+    }
+    var i: u64 = 0
+    while i < RING_SLOTS {
+        rx_arm(r + RXD_OFF, r, i)
+        d_set(r + TXD_OFF, i, 0, r + TXB_OFF + i * BUFSZ)
+        i = i + 1
+    }
+    kstate.set(state, sc(u, S_RX_CUR), 0)
+    kstate.set(state, sc(u, S_TX_CUR), 0)
+    kstate.set(state, sc(u, S_TX_CLEAN), 0)
+}
+
+fn init_block(state: u64, u: u64, r: u64) {
+    let b: u64 = r + INIT_OFF
+    let mac: u64 = kstate.get(state, sc(u, S_MAC))
+    let lens: u64 = (RING_LOG2 << 4) | ((RING_LOG2 << 4) << 8)
+    __mmio_write32(b as *mut u32, (lens << 16) as u32)
+    __mmio_write32((b + 4) as *mut u32, (mac & 0xFFFFFFFF) as u32)
+    __mmio_write32((b + 8) as *mut u32, ((mac >> 32) & 0xFFFF) as u32)
+    __mmio_write32((b + 12) as *mut u32, 0)
+    __mmio_write32((b + 16) as *mut u32, 0)
+    __mmio_write32((b + 20) as *mut u32, (r + RXD_OFF) as u32)
+    __mmio_write32((b + 24) as *mut u32, (r + TXD_OFF) as u32)
+}
+
+fn load_init_block(state: u64, u: u64, r: u64) -> bool {
+    csr_write(state, u, CSR_IADR_LO, (r + INIT_OFF) & 0xFFFF)
+    csr_write(state, u, CSR_IADR_HI, ((r + INIT_OFF) >> 16) & 0xFFFF)
+    csr_write(state, u, CSR_STATUS, C0_INIT)
+    var spin: u64 = 0
+    while spin < SPIN_LIMIT {
+        if (csr_read(state, u, CSR_STATUS) & C0_IDON) != 0 {
+            return true
+        }
+        arch.pause()
+        spin = spin + 1
+    }
+    return false
+}
+
+fn intx_arm(state: u64, i: u64, armed: bool, vec: u64) {
+    let d: u64 = pci.get(state, i, pci.E_BDF)
+    pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) & 0xFBFF)
+    if vec == 0 {
+        return
+    }
+    let gsi: u64 = pci.get(state, i, pci.E_IRQLINE)
+    if gsi == 0 || gsi > 23 {
+        return
+    }
+    apic.route(state, gsi, vec, apic.id(state), true, true)
+    if !armed {
+        apic.mask_gsi(state, gsi)
+    }
+}
+
+fn identify(state: u64, u: u64, i: u64) -> bool {
+    let d: u64 = pci.get(state, i, pci.E_BDF)
+    let b: u64 = io_bar(state, i)
+    if b >= 6 {
+        return false
+    }
+    kstate.set(state, sc(u, S_IDX), i)
+    kstate.set(state, sc(u, S_BDF), d)
+    kstate.set(state, sc(u, S_DEVID), pci.get(state, i, pci.E_DEVICE))
+    kstate.set(state, sc(u, S_PORT), pci.bar(state, i, b) & PORT_MASK)
+    pci.cfg_write16(d, PCI_CFG_COMMAND, pci.cfg_read16(d, PCI_CFG_COMMAND) | PCI_CMD_IO | PCI_CMD_MASTER)
+    return true
+}
+
+fn fail_init(state: u64, u: u64) -> bool {
+    kstate.set(state, sc(u, S_PORT), 0)
+    return false
+}
+
+fn init_on(state: u64, u: u64, use_msix: bool, armed: bool, vec: u64) -> bool {
+    if u >= MAX_UNITS {
+        return false
+    }
+    kstate.set(state, sc(u, S_READY), 0)
+    let i: u64 = find(state, u)
+    if i >= pci.MAX_DEV || !identify(state, u, i) {
+        return false
+    }
+    if !chip_reset(state, u) || !read_mac(state, u) {
+        return fail_init(state, u)
+    }
+    let r: u64 = mmframe.frame_run(state, RING_BYTES / mmframe.FRAME_SIZE)
+    if r == 0 || r + RING_BYTES > ADDR_LIMIT {
+        return fail_init(state, u)
+    }
+    kstate.set(state, sc(u, S_RING), r)
+    rings_setup(state, u, r)
+    init_block(state, u, r)
+    bcr_write(state, u, BCR_SWSTYLE, SWSTYLE_PCNET32)
+    if !load_init_block(state, u, r) {
+        return fail_init(state, u)
+    }
+    intx_arm(state, i, armed, vec)
+    var ien: u64 = 0
+    if armed {
+        ien = C0_IENA
+    }
+    kstate.set(state, sc(u, S_IENA), ien)
+    csr_write(state, u, CSR_STATUS, C0_IDON | C0_STRT | ien)
+    kstate.set(state, sc(u, S_READY), 1)
+    return true
+}
+
+fn rx_take_on(state: u64, u: u64, frame: *mut u64, slot: *mut u64) -> u64 {
+    if !ready_on(state, u) {
+        return 0
+    }
+    let r: u64 = ring(state, u)
+    let t: u64 = r + RXD_OFF
+    let cur: u64 = kstate.get(state, sc(u, S_RX_CUR))
+    let flags: u64 = d_get(t, cur, 1)
+    if (flags & D_OWN) != 0 {
+        return 0
+    }
+    arch.barrier_read()
+    kstate.set(state, sc(u, S_RX_CUR), (cur + 1) % RING_SLOTS)
+    let raw: u64 = d_get(t, cur, 2) & D_MCNT_MASK
+    let single: bool = (flags & D_STP) != 0 && (flags & D_ENP) != 0
+    if (flags & D_ERR) != 0 || !single || raw <= FCS_LEN || raw > BUFSZ {
+        kstate.add(state, sc(u, S_RXERR), 1)
+        rx_recycle_on(state, u, cur)
+        return 0
+    }
+    let len: u64 = raw - FCS_LEN
+    *frame = r + RXB_OFF + cur * BUFSZ
+    *slot = cur
+    kstate.add(state, sc(u, S_RXP), 1)
+    kstate.add(state, sc(u, S_RXB), len)
+    return len
+}
+
+fn rx_recycle_on(state: u64, u: u64, id: u64) {
+    if id >= RING_SLOTS {
+        return
+    }
+    rx_arm(ring(state, u) + RXD_OFF, ring(state, u), id)
+}
+
+fn tx_reclaim(state: u64, u: u64) {
+    let t: u64 = ring(state, u) + TXD_OFF
+    var clean: u64 = kstate.get(state, sc(u, S_TX_CLEAN))
+    let cur: u64 = kstate.get(state, sc(u, S_TX_CUR))
+    while clean != cur && (d_get(t, clean, 1) & D_OWN) == 0 {
+        clean = (clean + 1) % RING_SLOTS
+    }
+    kstate.set(state, sc(u, S_TX_CLEAN), clean)
+}
+
+fn tx_room_on(state: u64, u: u64) -> u64 {
+    if !ready_on(state, u) {
+        return 0
+    }
+    tx_reclaim(state, u)
+    let clean: u64 = kstate.get(state, sc(u, S_TX_CLEAN))
+    let cur: u64 = kstate.get(state, sc(u, S_TX_CUR))
+    let inflight: u64 = (cur + RING_SLOTS - clean) % RING_SLOTS
+    if inflight + 1 >= RING_SLOTS {
+        return 0
+    }
+    return RING_SLOTS - 1 - inflight
+}
+
+fn tx_copy(buf: u64, src: u64, n: u64) {
+    var k: u64 = 0
+    while k < n {
+        __mmio_write8((buf + k) as *mut u8, __mmio_read8((src + k) as *mut u8))
+        k = k + 1
+    }
+    while k < MIN_FRAME {
+        __mmio_write8((buf + k) as *mut u8, 0 as u8)
+        k = k + 1
+    }
+}
+
+fn tx_frame_on(state: u64, u: u64, src: u64, n: u64) -> bool {
+    if !ready_on(state, u) {
+        return false
+    }
+    if n > BUFSZ {
+        kstate.add(state, sc(u, S_OVERLEN), 1)
+        return false
+    }
+    if tx_room_on(state, u) == 0 {
+        kstate.add(state, sc(u, S_TXDROP), 1)
+        return false
+    }
+    let r: u64 = ring(state, u)
+    let t: u64 = r + TXD_OFF
+    let id: u64 = kstate.get(state, sc(u, S_TX_CUR))
+    tx_copy(r + TXB_OFF + id * BUFSZ, src, n)
+    var len: u64 = n
+    if len < MIN_FRAME {
+        len = MIN_FRAME
+    }
+    d_set(t, id, 0, r + TXB_OFF + id * BUFSZ)
+    d_set(t, id, 2, 0)
+    arch.barrier_write()
+    d_set(t, id, 1, D_OWN | D_ADD_FCS | D_STP | D_ENP | bcnt_field(len))
+    arch.barrier_write()
+    kstate.set(state, sc(u, S_TX_CUR), (id + 1) % RING_SLOTS)
+    csr_write(state, u, CSR_STATUS, C0_TDMD | kstate.get(state, sc(u, S_IENA)))
+    kstate.add(state, sc(u, S_TXP), 1)
+    kstate.add(state, sc(u, S_TXB), n)
+    return true
+}
+
+fn irq_on(state: u64, u: u64) {
+    if !present_on(state, u) {
+        return
+    }
+    kstate.add(state, sc(u, S_IRQS), 1)
+    let cause: u64 = csr_read(state, u, CSR_STATUS)
+    if (cause & C0_MISS) != 0 {
+        kstate.add(state, sc(u, S_MISS), 1)
+    }
+    csr_write(state, u, CSR_STATUS, (cause & C0_FLAGS) | kstate.get(state, sc(u, S_IENA)))
+}
+
+fn poll_on(state: u64, u: u64) -> bool {
+    if !ready_on(state, u) {
+        return false
+    }
+    let cur: u64 = kstate.get(state, sc(u, S_RX_CUR))
+    return (d_get(ring(state, u) + RXD_OFF, cur, 1) & D_OWN) == 0
+}
+
+fn shut_down_on(state: u64, u: u64) {
+    if !present_on(state, u) {
+        return
+    }
+    csr_write(state, u, CSR_STATUS, C0_STOP)
+    kstate.set(state, sc(u, S_READY), 0)
+    pci.disable_master(bdf_on(state, u))
+}

@@ -164,9 +164,8 @@ mcopy -n -o -i "$OUT/ziel.img@@1048576" ::/EFI/BOOT/BOOTX64.EFI "$OUT/rueck-l.ef
 if cmp -s "$OUT/k.mb" "$OUT/rueck-k.mb"; then
     ok "the kernel on the EFI partition is octet for octet the built one ($(stat -c%s "$OUT/k.mb"))"
 else bad "the kernel on the EFI partition differs"; fi
-LIM=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
-if cmp -s "$LIM/BOOTX64.EFI" "$OUT/rueck-l.efi"; then
-    ok "the boot loader is octet for octet the built one ($(stat -c%s "$LIM/BOOTX64.EFI"))"
+if cmp -s "$OUT/osboot.efi" "$OUT/rueck-l.efi"; then
+    ok "the boot loader is octet for octet the built one ($(stat -c%s "$OUT/osboot.efi"))"
 else bad "der Bootlader weicht ab"; fi
 
 python3 - "$OUT/ziel.img" 72048 "$OUT/wurzel.img" <<'EOF'

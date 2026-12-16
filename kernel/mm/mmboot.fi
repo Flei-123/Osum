@@ -1,5 +1,6 @@
 import serial
 import lib.kstate
+import lib.kstate.ksmem
 import arch.arch
 import libc.regio
 import mm.mmframe
@@ -210,13 +211,13 @@ fn low_window_free() -> bool {
 }
 
 fn scan(state: u64, mbi: u64, kernel_end: u64) -> u64 {
-    let bitmap: u64 = state + kstate.BITMAP_OFF
-    let frames: u64 = kstate.BITMAP_BYTES * 8
-    kstate.set(state, kstate.BITMAP, bitmap)
-    kstate.set(state, kstate.BITMAP_FRAMES, frames)
+    let bitmap: u64 = state + ksmem.BITMAP_OFF
+    let frames: u64 = ksmem.BITMAP_BYTES * 8
+    kstate.set(state, ksmem.BITMAP, bitmap)
+    kstate.set(state, ksmem.BITMAP_FRAMES, frames)
 
     var i: u64 = 0
-    while i < kstate.BITMAP_BYTES {
+    while i < ksmem.BITMAP_BYTES {
         kstate.set8(bitmap + i, 0xFF as u8)
         i = i + 1
     }
@@ -248,8 +249,8 @@ fn scan(state: u64, mbi: u64, kernel_end: u64) -> u64 {
             }
         }
     }
-    kstate.set(state, kstate.MEM_USABLE, usable)
-    kstate.set(state, kstate.MEM_TOP, top)
+    kstate.set(state, ksmem.MEM_USABLE, usable)
+    kstate.set(state, ksmem.MEM_TOP, top)
 
     reserve_kernel(bitmap, frames, kernel_end)
     if (regio.read32(mbi + MB_FLAGS) & 64) != 0 {
@@ -276,7 +277,7 @@ fn scan(state: u64, mbi: u64, kernel_end: u64) -> u64 {
 
     crash_bands_take(bitmap, frames, mbi)
 
-    kstate.set(state, kstate.FRAMES_FREE, mmframe.count_free(state))
+    kstate.set(state, ksmem.FRAMES_FREE, mmframe.count_free(state))
 
     idmap_grow(state, top)
     dmap_build(state)
@@ -290,13 +291,13 @@ fn idmap_grow(state: u64, top: u64) -> u64 {
         want = MAX_GIB
     }
     if want <= 1 {
-        kstate.set(state, kstate.MAPPED_GB, 1)
+        kstate.set(state, ksmem.MAPPED_GB, 1)
         return 1
     }
     let pml4: u64 = asm("mov rax, cr3", out("rax")) & PTE_ADDR
     let pdpt: u64 = __mmio_read64(pml4 as *mut u64) & PTE_ADDR
     if pdpt == 0 {
-        kstate.set(state, kstate.MAPPED_GB, 1)
+        kstate.set(state, ksmem.MAPPED_GB, 1)
         return 1
     }
     var g: u64 = 1
@@ -329,12 +330,12 @@ fn idmap_grow(state: u64, top: u64) -> u64 {
         }
         k = k + 1
     }
-    kstate.set(state, kstate.MAPPED_GB, have)
+    kstate.set(state, ksmem.MAPPED_GB, have)
     return have
 }
 
 fn dmap_build(state: u64) {
-    let have: u64 = kstate.get(state, kstate.MAPPED_GB)
+    let have: u64 = kstate.get(state, ksmem.MAPPED_GB)
     if have <= 1 {
         return
     }
@@ -356,33 +357,33 @@ fn dmap_build(state: u64) {
 }
 
 fn bitmap_grow(state: u64, mbi: u64, kernel_end: u64, top: u64) -> u64 {
-    let old_frames: u64 = kstate.BITMAP_BYTES * 8
+    let old_frames: u64 = ksmem.BITMAP_BYTES * 8
     var want_frames: u64 = (top + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-    let mapped: u64 = kstate.get(state, kstate.MAPPED_GB)
+    let mapped: u64 = kstate.get(state, ksmem.MAPPED_GB)
     if want_frames > mapped * (GIB / mmframe.FRAME_SIZE) {
         want_frames = mapped * (GIB / mmframe.FRAME_SIZE)
     }
     if want_frames <= old_frames {
-        kstate.set(state, kstate.BITMAP_OCTETS, kstate.BITMAP_BYTES)
+        kstate.set(state, ksmem.BITMAP_OCTETS, ksmem.BITMAP_BYTES)
         return old_frames
     }
     let octets: u64 = (want_frames + 7) / 8
     let need: u64 = (octets + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
     let base: u64 = mmframe.frame_run_inner(state, need)
     if base == 0 {
-        kstate.set(state, kstate.BITMAP_OCTETS, kstate.BITMAP_BYTES)
+        kstate.set(state, ksmem.BITMAP_OCTETS, ksmem.BITMAP_BYTES)
         return old_frames
     }
     mmframe.fill8(base, need * mmframe.FRAME_SIZE, 0xFF)
-    let old: u64 = state + kstate.BITMAP_OFF
+    let old: u64 = state + ksmem.BITMAP_OFF
     var i: u64 = 0
-    while i < kstate.BITMAP_BYTES {
+    while i < ksmem.BITMAP_BYTES {
         kstate.set8(base + i, kstate.get8(old + i) as u8)
         i = i + 1
     }
-    kstate.set(state, kstate.BITMAP, base)
-    kstate.set(state, kstate.BITMAP_FRAMES, want_frames)
-    kstate.set(state, kstate.BITMAP_OCTETS, octets)
+    kstate.set(state, ksmem.BITMAP, base)
+    kstate.set(state, ksmem.BITMAP_FRAMES, want_frames)
+    kstate.set(state, ksmem.BITMAP_OCTETS, octets)
 
     if (regio.read32(mbi + MB_FLAGS) & 64) != 0 {
         let len: u64 = regio.read32(mbi + MB_MMAP_LEN)
@@ -420,6 +421,6 @@ fn bitmap_grow(state: u64, mbi: u64, kernel_end: u64, top: u64) -> u64 {
             m = m + 1
         }
     }
-    kstate.set(state, kstate.FRAMES_FREE, mmframe.count_free(state))
+    kstate.set(state, ksmem.FRAMES_FREE, mmframe.count_free(state))
     return want_frames
 }

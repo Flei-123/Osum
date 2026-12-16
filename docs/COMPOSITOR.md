@@ -1,6 +1,6 @@
 # COMPOSITOR -- can fUi take over the window buffers? (07.10.2026)
 
-Question (Justin): can fUi also own the **window buffers** (compositing: buffers, layers / z-order,
+Question (the Boss): can fUi also own the **window buffers** (compositing: buffers, layers / z-order,
 damage, blending, shadow, glass / blur, animation, full-screen output) instead of `wm.fi`? Check first,
 with evidence, what `wm.fi` does and in which ring; what fUi / `lib/paint` / the scene host can do today;
 then decide an architecture with reasons, staged, with risks and measuring points.
@@ -336,7 +336,7 @@ idle core** (both ends probably ran on the same core in the bench), and the effe
 
 ### Tabs in the title bar (r454): the way that fits this architecture (design, not built)
 
-Justin's order A wants row 1 of the file manager = tabs **in the title bar** (like Windows 11). The server draws the title bar today
+the Boss's order A wants row 1 of the file manager = tabs **in the title bar** (like Windows 11). The server draws the title bar today
 (`paint_title`, `paint_caption`; the window buffer is the client area only). Three ways, and why this one:
 
 | way | what it needs | verdict |
@@ -567,3 +567,59 @@ coverage table (three rasterisations of up to 192 x 192 samples with a point-in-
 `cursor.fi` now keeps the finished table per shape (`kcache`, 62 KiB) and copies it (about 20 us); a shape seen for the first time still builds once.
 Same bytes, so the same pointer. What is left in the first-open frame: the cold blur (first touch of the 5 MB scratch), the menu's own paint, and two menu
 blurs in that frame (the slot is spoiled by a damage right after the first computation).
+
+### r1329 -- state of the wmd gates on 9.12.2026 (measured on origin/main 7b5b0a659, KVM, host load 8 - 26)
+
+`wmd` is still opt-in (`wigapp=/bin/wmd,present`); the default stays the kernel path because S6c - S6e do not exist yet (wmd has no
+blur, glass or pointer code; the kernel painters are `wmblur.fi` 956, `wmglass.fi` 812, `wmcursor.fi` 391 lines). What the measurement showed:
+
+* **`wmd present` hung the box on main since r1138 (18.10.2026).** `sys_wm` holds `L_GUI` around every window call; `CP_WAIT` sleeps
+  (`poll_sleep`), so the compositor slept with the GUI lock and the first window call of any other task (taskbar) spun until the hang
+  detector reset the machine (`hang: detected reason=hard-self`, `lock: stuck id=8`). `comp_call` now gives the lock back around the wait.
+  `tools/comp/present.sh` was 5 passed / 24 failed on main; scenes 1 - 4 and the counter-proof nowatch are green with the fix (132 frames shown by wmd, input to picture 299 us, a hung compositor is detached after 3 misses and the drag is shown again).
+* **The wallpaper was never judged.** `uiwallpaper.paint` wrote colours without an alpha octet; `wmd` judges only pixels with alpha 255
+  (`notopaque`), so 43.1 M of 54.9 M pixels (70 cycles, default theme) were skipped. The paint now writes `0xFF000000 | colour`:
+  judged pixels 11.2 M -> 54.9 M, differ 0, notopaque 89 k. `tools/comp/shadow.sh` 10/4 -> all checks green.
+* Not fixed: `tools/comp/chrome.sh` expects the kernel terminal's server title bar (deleted); the file manager now paints its own strip, so
+  "title text 0 px", "1 chrome-geo line", "0 with a title bar" stay red. The scene needs a window with a server title bar.
+
+### r1337 -- S6d: the mouse pointer in `wmd` (9.12.2026)
+
+The kernel publishes the arrow in the window table header: word 10 = `wmcursor.table_word` (bit 0: the kernel paints the arrow itself, i.e. a soft pointer is
+shown and no hardware cursor is active; bits 8..15 shape, 16..23 size, 32..39 and 40..47 hot spot), word 11 = `wmcursor.table_pos` (x low, y high). `wmd`
+(`kernel/user/wmd/wmd_pointer.fi`) rasterises the arrow with `lib/cursor.fi` (moved from `kernel/gfx/cursor.fi` so ring 3 can import it; the kernel
+imports it as `cursor` now) and blends the three layers (shadow 90/255, body, edge) in the kernel's order over the pixels it composed itself. A pixel that is
+not composed or not opaque is left alone and stays unjudged, as for the shadow. With a hardware cursor the arrow is not in the picture and `wmd` clears the
+mask around the pointer as before.
+
+**Measured (KVM, `tools/comp/pointer.sh`, standard theme, pointer on the wallpaper, 70 cycles):** 53 935 918 pixels judged, **0 differ**, 301 arrow pixels
+composed per cycle; the picture alone (no oracle) shows 93 dark edge pixels around the hot spot. Counter-proof `nopointer=1` (arrow judged, not composed): 3 163
+differing pixels. Gate 7 passed / 0 failed.
+
+Not done in this round: S6c (blur and glass in `wmd`). In the standard theme the bar, the desktop widget cards and the start menu are blur windows
+(`tab_plain` is false for them because `blur_will`), so they stay unjudged. The glass alpha mix (`wmglass.glass_mix`) alone does not occur there: the
+standard theme has `window_alpha` 100 and every translucent window of the theme options also has `FM_BLUR` > 0, so it goes through `glass_prepare` (blurred
+backdrop). What the port needs: table words for window alpha, glass key and blur radius (header words 12 / 13 are free), the backdrop mask BEFORE
+`clear_mask_rect` clears the window's rectangle (glass pixels are judged only where the backdrop was composed), `comp.blur_line` for the box blur and the
+grain / tint of `wmblur.blur_mix`.
+
+### r1336 -- S6c: blur and glass windows in `wmd` (9.12.2026)
+
+The taskbar, the desktop widget cards and the start menu are blur windows. The kernel paints one in three steps (`wmchrome.paint_win`): `wmblur.blur_area`
+(backdrop: four box passes with the window cut at the picture edge and a rounded quotient, then tint, grain, rim), for the panel `wmglass.glass_prepare` (three
+`comp.blur_line` passes over that result plus a fixed tint) and the plate mixed over the backdrop with `wmglass.glass_mix` (surface alpha 82 in the standard theme).
+Window alpha 100 would copy the plate over the blur and the blur would never show.
+
+* **Table:** header word 12 = blur radius / tint / grain / rim / shell alpha (bit 63 = valid), word 13 = tint colour and glass key; row word 11 bit 34 = painted with a
+  blurred backdrop (not for animated or dragged windows), bit 35 = the panel, bits 40..47 = surface alpha (`kernel/ui/wm/wmblurpub.fi`).
+* **`wmd`** (`wmd_blur.fi`, pure maths in `wmd_blurmath.fi`): the backdrop mask is saved BEFORE the window clears its rectangle, spread by the reach of the blurs
+  (2r for the window blur, 4r x 3r with the panel's glass blur), and a pixel is composed only when nothing it depends on was unjudged. The four corner squares
+  (corner radius) carry the anti-aliased arc and stay unjudged. Edge case found on the way: the judged area of a window kept 16 points from every edge, so the
+  full-screen desktop under the taskbar was never judged there; the margin now stops at the edge of the screen.
+* **Option `blurwin=1`** switches it on; it is OFF by default because a frame costs 30 ms (taskbar only) to 140 ms (start menu open), against a budget of 8 ms
+  (`shadow.sh`). Next step is a cache keyed by a hash of backdrop and plate (the result is static between two frames), then r1340 can make it the default.
+  `noblur=1` / `noglass=1` are the counter-proofs.
+
+**Measured (KVM, `tools/comp/glass.sh`, standard theme, file manager open, start menu over it, `blurwin=1`):** 61 395 225 pixels judged over 70 cycles, **0 differ**,
+276 096 blur-window pixels composed per cycle, the picture alone shows 586 distinct colours in the taskbar strip (grain). Counter-proof `noblur=1`: 437 232 differing pixels.
+Counter-proof `noglass=1`: NOGLASS_PX differing pixels.

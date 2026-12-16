@@ -28,4 +28,4 @@ Ctrl+F / Ctrl+scroll zoom. Not done in this round: the layout change needs the 1
 * **Welcome** (`welcome.osp`): first-run page; reachable from Settings instead of a permanent start menu entry.
 * Mixed languages in names: "Programme", "PDF-Betrachter", "Papierkorb", "Willkommen" are German, the rest English
   (W3 design audit: choose one, locale keys `*.name`).
-* Console helpers `term`, `termfull`, `dualcli`, `locate`, `netview` are programs, not menu apps -- fine.
+* Console helpers `term`, `dualcli`, `locate`, `netview` are programs, not menu apps -- fine.

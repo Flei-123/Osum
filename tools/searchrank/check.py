@@ -4,10 +4,19 @@ import re
 import sys
 
 
+HEADER = "launcher: search ["
+
+
+def is_header(line):
+    # A started app (edit) writes terminal escapes to the same serial line, so the header
+    # can be glued behind them: match it anywhere in the line, not only at the start.
+    return HEADER in line
+
+
 def last_search(lines, query):
     start = None
     for i, line in enumerate(lines):
-        if line.startswith("launcher: search [%s]" % query):
+        if ("%s%s]" % (HEADER, query)) in line:
             start = i
     if start is None:
         return None
@@ -19,7 +28,7 @@ def last_search(lines, query):
     paths = []
     stores = []
     for line in lines[start + 1:]:
-        if line.startswith("launcher: search ["):
+        if is_header(line):
             break
         m = re.match(r"launcher: treffer i=(\d+) name=\[(.*)\] exec=\[(.*)\]", line)
         if m:

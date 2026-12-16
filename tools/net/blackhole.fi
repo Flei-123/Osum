@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/net/blackhole.fi -- host check of the TCP PMTU black-hole fallback
+// (lib/net/tcp.fi BLACKHOLE_SHIFT, lib/net/tcp_out.fi). A peer offers MSS 1460, then every
+// segment vanishes without ICMP. Exit 0 = the resent segment shrank to the
+// fallback MSS; other codes name the failing step (17 = no fallback).
+import std.rt
+import std.io
+import net.wire
+import net.tcp
+import net.tcp_out
+
+const LIP: u32 = 0xC0A8B322 // 192.168.179.34
+const RIP: u32 = 0xB26858D9 // 178.104.88.217
+const LPORT: u16 = 40000
+const RPORT: u16 = 443
+const PEER_ISS: u32 = 5000
+const PEER_MSS: u16 = 1460
+const DATA_LEN: usize = 3000
+const FALLBACK_PAYLOAD: usize = 1024
+const SEC: u64 = 1000000
+const ARENA: usize = 33554432
+
+static mut pkt: [u8; 2048] = [0 as u8; 2048]
+static mut data: [u8; 3000] = [0 as u8; 3000]
+
+fn pull(t: *mut tcp.Tcp, now: u64) -> usize {
+    var dst: u32 = 0
+    return tcp_out.tcp_pull(t, (&pkt[0]) as *mut u8, 2048, now, &dst)
+}
+
+fn payload_len(n: usize) -> usize {
+    let seg: *mut u8 = ((&pkt[0]) as u64 + wire.IP_HDR as u64) as *mut u8
+    return n - wire.IP_HDR - wire.tcp_off(seg)
+}
+
+// SYN-ACK from the peer: 20-byte TCP header plus the MSS option.
+fn syn_ack(t: *mut tcp.Tcp, iss: u32, now: u64) {
+    let ip: *mut u8 = (&pkt[0]) as *mut u8
+    let seg: *mut u8 = ((&pkt[0]) as u64 + wire.IP_HDR as u64) as *mut u8
+    let seglen: usize = wire.TCP_HDR + 4
+    var i: usize = 0
+    while i < wire.IP_HDR + seglen {
+        pkt[i] = 0 as u8
+        i = i + 1
+    }
+    wire.ip_build(ip, 1, wire.IP_TCP, RIP, LIP, seglen)
+    wire.put16(seg, 0, RPORT)
+    wire.put16(seg, 2, LPORT)
+    wire.put32(seg, 4, PEER_ISS)
+    wire.put32(seg, 8, iss +% 1)
+    wire.st8(seg, 12, (6 << 4) as u8)
+    wire.st8(seg, 13, wire.F_SYN | wire.F_ACK)
+    wire.put16(seg, 14, 65535 as u16)
+    wire.st8(seg, 20, 2 as u8)
+    wire.st8(seg, 21, 4 as u8)
+    wire.put16(seg, 22, PEER_MSS)
+    let sum: u64 = wire.sum16(seg, seglen) + wire.pseudo_sum(RIP, LIP, wire.IP_TCP, seglen)
+    wire.put16(seg, 16, wire.fold(sum))
+    tcp.tcp_input(t, ip, wire.IP_HDR + seglen, now)
+}
+
+fn main() -> i32 {
+    let t: *mut tcp.Tcp = rt.heap_alloc(ARENA) as *mut tcp.Tcp
+    if (t as u64) == 0 { return 10 }
+    tcp.tcp_init(t, 7)
+    tcp.tcp_set_ts(t, 0)
+    tcp.tcp_set_sack(t, 0)
+    var now: u64 = SEC
+    let h: i32 = tcp.tcp_connect(t, LIP, LPORT, RIP, RPORT, now)
+    if h < 0 { return 11 }
+    if pull(t, now) == 0 { return 12 }
+    let syn: *mut u8 = ((&pkt[0]) as u64 + wire.IP_HDR as u64) as *mut u8
+    syn_ack(t, wire.tcp_seq(syn), now)
+    if tcp.tcp_state(t, h) != tcp.S_ESTABLISHED { return 13 }
+    if tcp.tcp_send(t, h, (&data[0]) as *mut u8, DATA_LEN) != DATA_LEN { return 14 }
+    // Drain the first flight; nothing is ever acknowledged.
+    var first: usize = 0
+    var n: usize = pull(t, now)
+    while n > 0 {
+        if first == 0 { first = payload_len(n) }
+        n = pull(t, now)
+    }
+    if first <= FALLBACK_PAYLOAD { return 15 }
+    // Let the retransmission timer fire twice (RTO 1 s, then 2 s); only
+    // the segments of the second round count.
+    var biggest: usize = 0
+    var round: u64 = 0
+    while round < 2 {
+        now = now + 5 * SEC
+        tcp.tcp_timers(t, now)
+        biggest = 0
+        n = pull(t, now)
+        while n > 0 {
+            if payload_len(n) > biggest { biggest = payload_len(n) }
+            n = pull(t, now)
+        }
+        round = round + 1
+    }
+    if biggest == 0 { return 16 }
+    if biggest > FALLBACK_PAYLOAD { return 17 }
+    io.print_line("blackhole: resent segment shrank to the fallback MSS")
+    return 0
+}

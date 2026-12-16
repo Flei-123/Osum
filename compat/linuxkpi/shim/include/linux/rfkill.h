@@ -6,6 +6,7 @@
 struct rfkill;
 static inline bool rfkill_soft_blocked(struct rfkill *rfkill) { (void)rfkill; return false; }
 bool rfkill_set_hw_state_reason(struct rfkill *rfkill, bool blocked, enum rfkill_hard_block_reasons reason);
+void rfkill_pause_polling(struct rfkill *rfkill);
 static inline bool rfkill_set_hw_state(struct rfkill *rfkill, bool blocked)
 {
 	return rfkill_set_hw_state_reason(rfkill, blocked, RFKILL_HARD_BLOCK_SIGNAL);

@@ -24,8 +24,8 @@ d = sys.argv[1]
 it, salt = 1024, bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, it, 32)
 rec = "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("justin:%s:1000:0:99999:7:::\nroot:%s:0:0:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("tester:%s:1000:0:99999:7:::\nroot:%s:0:0:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 PY
 keys() { local m=""; for c in "$@"; do
     case "$c" in warte*) m="$m mon=warte\\ ${c#warte }";; *) m="$m mon=sendkey\\ $c mon=warte\\ ${KEYGAP:-1}";; esac; done; echo "$m"; }
@@ -71,8 +71,8 @@ hatnicht "$OUT/g3/serial.txt" "glogin: signed in" "and does not sign anybody in"
 echo "== wrong password, then the right one =="
 run g4 10 x y z ret "warte 4" g e h e i m 1 2 ret
 S=$OUT/g4/serial.txt
-hat "$S" "glogin: rejected, name=justin" "wrong password: refused"
-hat "$S" "glogin: signed in as justin" "right password: signed in as justin"
+hat "$S" "glogin: rejected, name=tester" "wrong password: refused"
+hat "$S" "glogin: signed in as tester" "right password: signed in as tester"
 hat "$S" "glogin: uid=1000" "and the session runs as uid 1000"
 
 echo "== counter-proof: only wrong passwords =="
@@ -82,10 +82,10 @@ hat "$S" "glogin: rejected" "wrong passwords are refused"
 hatnicht "$S" "glogin: signed in" "COUNTER-PROOF: nobody is signed in"
 
 echo "== another user =="
-run g6 10 tab tab tab ret j u s t i n ret g e h e i m 1 2 ret
+run g6 10 tab tab tab ret t e s t e r ret g e h e i m 1 2 ret
 S=$OUT/g6/serial.txt
 hat "$S" "glogin: other user" "Anderer Benutzer: the name field comes out"
-hat "$S" "glogin: signed in as justin" "name typed, password typed: signed in"
+hat "$S" "glogin: signed in as tester" "name typed, password typed: signed in"
 
 echo "== quick access =="
 run g7 10 tab tab tab tab ret ret

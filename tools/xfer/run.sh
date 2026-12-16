@@ -80,7 +80,7 @@ mutant norelease kernel/bus/slots.fi 's/        bus.seg_release(state, seg1 - 1)
     eviction_frees_segments no_segment_leak
 
 echo
-echo "== 3. real programs: file manager <-> xclip, image viewer <-> xclip, editor -> terminal =="
+echo "== 3. real programs: file manager <-> xclip, image viewer <-> xclip =="
 has() { grep -qaE -- "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- missing: $2"; }
 hasnt() { grep -qaE -- "$2" "$1" 2>/dev/null && bad "$3 -- present: $2" || ok "$3"; }
 python3 "$ROOT/tools/xfer/mkpng.py" "$OUT/png"
@@ -136,19 +136,6 @@ G=$(grep -ao "xclip: getfile n=[0-9]*" "$I" | head -1 | grep -o "[0-9]*$")
 python3 "$ROOT/tools/xfer/disk.py" png "$OUT/image/disk.img" /out.png "$OUT/png/a.png" 2>/dev/null | grep -q "^png same size=96x64" \
     && ok "the file written from the clipboard is a PNG with the pixels of the picture" || bad "pasted PNG differs"
 has "$I" "viewer: clip paste 248 w=40 h=30" "viewer: Ctrl+V opens the picture another program put there"
-
-term_once() { # tree out
-    cd "$1" && rm -rf "$2" && DESIGNBUILD="$2.build" bash tools/design/eh6.sh "$2" accel=kvm moreprogs="nedit xclip runbox" \
-        xfile="/note.sh=$ROOT/tools/xfer/note.sh" drehbuch="$ROOT/tools/xfer/script-term.txt"
-}
-capture_term() { # tree out
-    ( try_thrice "$2.log" term_once "$@" )
-}
-capture_term "$ROOT" "$OUT/term"
-T="$OUT/term/serial.txt"
-has "$T" "wm: tpaste t=" "a paste was asked for in the terminal"
-grep -aE "wm: termzeile [0-9]+ \[XFER-NEDIT-TO-TERM\]" "$T" >/dev/null && ok "the shell in the terminal ran the line copied in the editor (output row XFER-NEDIT-TO-TERM)" \
-    || bad "the editor's text did not arrive in the terminal"
 
 echo
 echo "== 4. COUNTER-PROBE for the file manager: it ignores the clipboard when pasting =="

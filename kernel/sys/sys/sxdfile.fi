@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Syscall dispatch handler: file, directory and socket calls (first third of the dispatch chain).
+// Returns sxbase.UNHANDLED when the number is not in this chunk; the chunks are
+// tried in the original order, so the first match wins exactly as before the split.
+
+import fs.file
+import ipc.uio
+import lib.errno
+import lib.kstate
+import lib.kstate.ksproc
+import mm.mmlock
+import sched.futex
+import sched.proc.procfault
+import sched.taskconst
+import sched.taskslot
+import sys.sys.sxbase
+import sys.sys.sxcalls
+import sys.sys.sxnative
+import sys.sys.sxnumosum
+import sys.sys.sxnumsys
+import sys.sys.sxtrace
+import sys.syscompat
+import sys.sysconst
+import sys.sysevent
+import sys.sysfd
+import sys.sysfifo
+import sys.sysfile
+import sys.syslock
+import sys.sysmem
+import sys.sysnet
+import sys.sysproc
+import sys.sysstub
+import sys.sysuser
+
+fn handle(number: u64, frame: u64, state: u64, me: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {
+    if number >= sxnumosum.CAP_BASE {
+        return sxnative.native(state, me, number, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.SYS_WRITE {
+        return sysfd.file_io_loop(state, me, a0, a1, a2, true)
+    }
+    if number == sxnumsys.SYS_READ {
+        return sysfd.file_io_loop(state, me, a0, a1, a2, false)
+    }
+    if number == sxnumsys.SYS_OPEN {
+        return sxtrace.open_path(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_CREAT {
+        return sxtrace.open_path(state, me, a0, sxnumsys.CREAT_FLAGS, a1)
+    }
+    if number == sxnumsys.SYS_CLOSE {
+        return sysfd.do_close(state, me, a0)
+    }
+    if number == sxnumsys.SYS_GETPID {
+        let gt: u64 = state + ksproc.TASK_OFF + me * ksproc.TASK_BYTES
+        let g: u64 = *((gt + taskconst.T_TGID) as *mut u64)
+        if g != 0 {
+            return g
+        }
+        return *((gt + taskconst.T_PID) as *mut u64)
+    }
+    if number == sxnumsys.SYS_GETPPID {
+        return sysproc.do_getppid(state, me)
+    }
+    if number == sxnumsys.SYS_GETTID {
+        return taskslot.tget(state, me, taskconst.T_PID)
+    }
+    if number == sxnumsys.SYS_LSEEK {
+        return sysfd.do_lseek(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_LSTAT {
+        return sysfile.do_lstat(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_SYMLINK {
+        return sysfile.do_symlink(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_READLINK {
+        return sysfile.do_readlink(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_UTIMENSAT {
+        let ue: u64 = sysfile.at_enter1(state, me, a0, a1)
+        if errno.is_error(ue) {
+            return ue
+        }
+        let ur: u64 = sysfile.do_utimensat(state, me, a0, a1, a2, a3)
+        uio.set_atbase(state, me, 0)
+        return ur
+    }
+    if number == sxnumsys.SYS_STAT {
+        return sysfile.do_stat(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_FSTAT {
+        return sysfile.do_fstat(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_GETDENTS64 {
+        return sysfile.do_getdents(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_MKDIR {
+        let r: u64 = sysfile.do_mkdir_mode(state, me, a0, a1)
+        if r == 0 {
+            sysfile.ev_in_path(state, me, a0, sysconst.IN_CREATE | sysconst.IN_ISDIR, 0)
+        }
+        return r
+    }
+    if number == sxnumsys.SYS_UNLINK {
+        let r: u64 = sysfile.do_unlink(state, me, a0)
+        if r == 0 {
+            sysfile.ev_in_path(state, me, a0, sysconst.IN_DELETE, 0)
+        }
+        return r
+    }
+    if number == sxnumsys.SYS_MKNOD {
+        return sysfifo.do_mknod(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_RMDIR {
+        let r: u64 = sysfile.do_rmdir(state, me, a0)
+        if r == 0 {
+            sysfile.ev_in_path(state, me, a0, sysconst.IN_DELETE | sysconst.IN_ISDIR, 0)
+        }
+        return r
+    }
+    if number == sxnumsys.SYS_GETCWD {
+        return sysfile.do_getcwd(state, me, a0, a1)
+    }
+    // ROUND K8: the sockets. They stand here, in the same table as
+    // `read` and `write`, and not beside it -- a socket IS a descriptor
+    // of this system, and `dup2`, `fork` and `close` reach it without
+    // knowing that.
+    if number == sxnumsys.SYS_SOCKET {
+        return sysfd.cx_result(state, me, sysnet.do_socket(state, me, a0, a1, a2), a1)
+    }
+    if number == sxnumsys.SYS_BIND {
+        return sysnet.do_bind(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_LISTEN {
+        return sysnet.do_listen(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_ACCEPT {
+        return sysnet.do_accept(state, me, a0, a1, a2, 0)
+    }
+    if number == sxnumsys.SYS_ACCEPT4 {
+        return sysfd.cx_result(state, me, sysnet.do_accept(state, me, a0, a1, a2, a3), a3)
+    }
+    if number == sxnumsys.SYS_CONNECT {
+        return sysnet.do_connect(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_SENDTO {
+        return sysfd.do_sendto(state, me, a0, a1, a2, a4, a5, a3)
+    }
+    if number == sxnumsys.SYS_RECVFROM {
+        let nlof: u64 = sysevent.nl_of(state, me, a0)
+        if nlof < file.MAX_OPEN {
+            return sysfd.nl_recv_of(state, me, nlof, a1, a2, a3, a4, a5)
+        }
+        return sysfd.do_recvfrom(state, me, a0, a1, a2, a4, a5, a3)
+    }
+    if number == sxnumsys.SYS_SHUTDOWN {
+        return sysnet.do_shutdown(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_SENDMSG {
+        return sysnet.do_sendmsg(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_RECVMSG {
+        return sysnet.do_recvmsg(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_MEMFD_CREATE {
+        return sysfile.do_memfd(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_FTRUNCATE {
+        return sysfd.do_ftruncate(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_FALLOCATE {
+        return sysfile.do_fallocate(state, me, a0, a1, a2, a3)
+    }
+    if number == sxnumsys.SYS_GETSOCKNAME {
+        return sysnet.do_sockname(state, me, a0, a1, a2, false)
+    }
+    if number == sxnumsys.SYS_GETPEERNAME {
+        return sysnet.do_sockname(state, me, a0, a1, a2, true)
+    }
+    if number == sxnumsys.SYS_SETSOCKOPT {
+        return sysnet.do_setsockopt(state, me, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.SYS_GETSOCKOPT {
+        return sysnet.do_getsockopt(state, me, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.SYS_DUP {
+        return sysfd.do_dup(state, me, a0)
+    }
+    if number == sxnumsys.SYS_DUP2 {
+        return sysfd.do_dup2(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_PIPE {
+        return sysfd.do_pipe(state, me, a0)
+    }
+    if number >= sxnumosum.AIO_BASE {
+        if number <= sxnumosum.AIO_MAXNR {
+            return sxcalls.aio_call(state, me, number, a0, a1, a2, a3, a4)
+        }
+    }
+    if number == sxnumsys.SYS_FSYNC {
+        return sysfd.do_fsync(state, me, a0)
+    }
+    if number == sxnumsys.SYS_POLL {
+        return sysevent.do_poll(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_BRK {
+        return sysmem.do_brk(state, me, a0)
+    }
+    if number == sxnumsys.SYS_ARCH_PRCTL {
+        return sysproc.do_arch_prctl(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_WRITEV {
+        return sysfd.do_writev(state, me, a0, a1, a2, true)
+    }
+    if number == sxnumsys.SYS_READV {
+        return sysfd.do_writev(state, me, a0, a1, a2, false)
+    }
+    if number == 295 || number == 296 {
+        return sysfd.do_pvec(state, me, a0, a1, a2, a3, number == 296)
+    }
+    if number == 327 || number == 328 {
+        if a3 == (0 -% 1) {
+            return sysfd.do_writev(state, me, a0, a1, a2, number == 328)
+        }
+        return sysfd.do_pvec(state, me, a0, a1, a2, a3, number == 328)
+    }
+    if number == 247 {
+        return sysproc.do_waitid(state, me, a0, a1, a2, a3)
+    }
+    if syscompat.handles(number) {
+        return syscompat.call(state, me, number, a0, a1, a2, a3, a4, a5)
+    }
+    if sxtrace.is_tolerated_absent(number) {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    if number == sxnumsys.ABS_RESTART_SYSCALL {
+        return sysuser.neg(errno.E_INTR)
+    }
+    if number == sxnumsys.SYS_SET_TID_ADDRESS {
+        if procfault.user_ok(state, me, a0, 4) {
+            taskslot.tset(state, me, taskconst.T_FUTEX, a0)
+        }
+        return taskslot.tget(state, me, taskconst.T_PID)
+    }
+    if number == sxnumsys.SYS_PREAD64 {
+        return sysfd.do_pio(state, me, a0, a1, a2, a3, false)
+    }
+    if number == sxnumsys.SYS_PWRITE64 {
+        return sysfd.do_pio(state, me, a0, a1, a2, a3, true)
+    }
+    if number == sxnumsys.SYS_FCNTL {
+        return syslock.do_fcntl(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_UNAME {
+        return sysproc.do_uname(state, me, a0)
+    }
+    if number == sxnumsys.SYS_PRCTL {
+        return sysproc.do_prctl(state, me, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.SYS_CLONE {
+        return sysproc.do_clone(state, me, frame, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.SYS_FUTEX {
+        return futex.call(state, me, a0, a1, a2, a3, a4, a5)
+    }
+    if number == sxnumsys.SYS_MPROTECT || number == sysstub.SYS_PKEY_MPROTECT {
+        if number == sysstub.SYS_PKEY_MPROTECT && !sysstub.pkey_ok(a3) {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        mmlock.vm_lock(state, me)
+        let mpr: u64 = sysmem.do_mprotect(state, me, a0, a1, a2)
+        mmlock.vm_unlock(state, me)
+        return mpr
+    }
+    return sxbase.UNHANDLED
+}

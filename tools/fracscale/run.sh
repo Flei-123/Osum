@@ -68,12 +68,12 @@ grep -aqE 'fb: fonts pct=150 px_ui=23 px_mono=24' "$E" && ok "late EDID: termina
 grep -aqE 'taskbar: pin explorer .* w=60 h=60 ' "$E" && ok "late EDID: pin buttons 60x60" || bad "late pin: $(grep -a 'taskbar: pin explorer ' "$E" | head -1)"
 grep -aqE 'taskbar: geom .* h=96 ' "$G" && grep -aqE 'fb: fonts pct=200 px_ui=30 px_mono=32' "$G" && ok "late 250x140 mm EDID: 200 percent, bar 96 px" || bad "late 200: $(grep -a 'taskbar: geom ' "$G" | tail -1) $(grep -a 'fb: fonts' "$G" | head -1)"
 grep -aq 'panic\|FAULT\|#UD\|#PF' "$E" "$G" && bad "kernel fault in a late EDID run" || ok "no fault in the late EDID runs"
-cp kernel/gfx/vmode.fi "$T/vmode.fi.orig"
-trap 'cp "$T/vmode.fi.orig" kernel/gfx/vmode.fi; rm -rf "$T"' EXIT
-sed -i 's/^    if g(state, S_SCALEPCT) != 0 {$/    if g(state, S_SCALEPCT) == 0 {/' kernel/gfx/vmode.fi
-cmp -s "$T/vmode.fi.orig" kernel/gfx/vmode.fi && bad "counter-proof mutation did not apply"
+cp kernel/gfx/vmode/vmodeboot.fi "$T/vmode.fi.orig"
+trap 'cp "$T/vmode.fi.orig" kernel/gfx/vmode/vmodeboot.fi; rm -rf "$T"' EXIT
+sed -i 's/^    if vmodecand.g(state, vmodebase.S_SCALEPCT) != 0 {$/    if vmodecand.g(state, vmodebase.S_SCALEPCT) == 0 {/' kernel/gfx/vmode/vmodeboot.fi
+cmp -s "$T/vmode.fi.orig" kernel/gfx/vmode/vmodeboot.fi && bad "counter-proof mutation did not apply"
 mach "$T/f" extra="lateedid=$HEX150"
-cp "$T/vmode.fi.orig" kernel/gfx/vmode.fi
+cp "$T/vmode.fi.orig" kernel/gfx/vmode/vmodeboot.fi
 F="$T/f/serial.txt"
 [ -s "$F" ] || bad "no serial output: $F"
 grep -aqE 'taskbar: geom .* h=48 ' "$F" && ok "counter-proof: late EDID without rescale leaves the bar at 48 px" || bad "counter-proof not red: $(grep -a 'taskbar: geom ' "$F" | tail -1)"

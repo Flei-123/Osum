@@ -102,8 +102,9 @@ bq = len(braw) // 4
 for k in range(4):
     open(d + "/big.part%03d" % k, "wb").write(braw[k * bq:(k + 1) * bq if k < 3 else len(braw)])
 open(d + "/user.js", "w").write('user_pref("browser.shell.checkDefaultBrowser", false);\n')
-open(d + "/passwd", "w").write("root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/home/justin:/bin/sh\n")
-open(d + "/group", "w").write("root:x:0:\njustin:x:1000:\n")
+open(d + "/userChrome.css", "w").write(open("assets/xfx/userChrome.css").read())
+open(d + "/passwd", "w").write("root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/home/tester:/bin/sh\n")
+open(d + "/group", "w").write("root:x:0:\ntester:x:1000:\n")
 PY
 [ -f "$TMPD/good.tar" ] && ok "stub pack tar and manifests written" || bad "pack generation failed"
 
@@ -146,14 +147,16 @@ echo rc=$?
 /bin/xfx status
 /bin/xfxt procs
 /bin/xfxt exists /run/xfx-1000/wayland-0
-/bin/xfxt exists /home/justin/.xfx/profile/user.js
+/bin/xfxt exists /home/tester/.xfx/profile/user.js
+echo @@chrome
+/bin/cat /home/tester/.xfx/profile/chrome/userChrome.css
 echo @@theme
-/bin/cat /home/justin/.xfx/profile/user.js
+/bin/cat /home/tester/.xfx/profile/user.js
 /bin/xfx stop
 echo mode=light > /etc/theme.conf
 /bin/xfx start
 echo rc=$?
-/bin/cat /home/justin/.xfx/profile/user.js
+/bin/cat /home/tester/.xfx/profile/user.js
 echo @@twice
 /bin/xfx start
 echo rc=$?
@@ -202,14 +205,14 @@ cat /var/log/xfx.log
 echo @@end
 SCRIPT
 
-DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/share/ /usr/share/xfx/ /home/@755:0:0 /home/justin/@700:1000:1000"
+DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/share/ /usr/share/xfx/ /home/@755:0:0 /home/tester/@700:1000:1000"
 SPEC=""
 for p in sh echo cat sleep tar xfx xfxt; do
     SPEC="$SPEC /bin/$p=$TMPD/$p.elf"
 done
 SPEC="$SPEC /bin/wayd=$TMPD/xfxstub.elf"
 printf 'scheme=default\nmode=dark\naccent=blue\n' > "$TMPD/theme.conf"
-BASE="$SPEC /etc/theme.conf=$TMPD/theme.conf@644:0:0 /etc/passwd=$TMPD/passwd@644:0:0 /etc/group=$TMPD/group@644:0:0 /usr/share/xfx/user.js=$TMPD/user.js@644:0:0"
+BASE="$SPEC /etc/theme.conf=$TMPD/theme.conf@644:0:0 /etc/passwd=$TMPD/passwd@644:0:0 /etc/group=$TMPD/group@644:0:0 /usr/share/xfx/user.js=$TMPD/user.js@644:0:0 /usr/share/xfx/userChrome.css=$TMPD/userChrome.css@644:0:0"
 
 build_parts_img() {
     local name=$1 script=$2 plist="" src=${PARTS_SRC:-good} blocks=${PARTS_BLOCKS:-16384}
@@ -328,6 +331,8 @@ hasnot "$M" start 'proc (firefox|wayd) +uid=0' "no firefox/wayd as root"
 [ "$(seg "$M" start | grep -ac 'exists=yes')" = 2 ] && ok "socket and profile user.js exist" || { bad "socket or profile user.js missing"; seg "$M" start | tail -12; }
 [ "$(seg "$M" theme | grep -ac 'systemUsesDarkTheme", 1')" = 1 ] && ok "profile user.js is dark while theme.conf says dark" || bad "dark prefs missing for mode=dark"
 [ "$(seg "$M" theme | grep -ac 'systemUsesDarkTheme", 0')" = 1 ] && ok "profile user.js turns light after theme.conf says light and a restart" || bad "light prefs missing for mode=light"
+has "$M" chrome 'titlebar-button > .toolbarbutton-icon' "profile userChrome.css is the shipped Win11 caption sheet"
+has "$M" chrome 'sandbox-content-disabled' "profile userChrome.css keeps the sandbox notice rule"
 has "$M" theme 'firefox-compact-dark@mozilla.org' "dark Firefox theme requested"
 has "$M" theme 'firefox-compact-light@mozilla.org' "light Firefox theme requested"
 has "$M" theme 'checkDefaultBrowser' "base user.js prefs kept"
@@ -343,7 +348,7 @@ has "$M" stop 'firefox=stopped' "status after stop"
 hasnot "$M" stop 'proc (firefox|wayd) ' "firefox and wayd gone after stop"
 has "$M" stop 'exists=no' "socket removed after stop"
 has "$M" log 'xfxstub: wayd uid=1000' "wayd ran as uid 1000"
-has "$M" log 'xfxstub: /usr/lib/firefox/firefox uid=1000 home=/home/justin xdg=/run/xfx-1000 args=5' "firefox ran as uid 1000 with session env and 5 args"
+has "$M" log 'xfxstub: /usr/lib/firefox/firefox uid=1000 home=/home/tester xdg=/run/xfx-1000 args=5' "firefox ran as uid 1000 with session env and 5 args"
 has "$M" log 'sha256 ok, extracting' "sha verified before extraction"
 has "$M" log 'already installed' "second install was idempotent"
 [ "$(seg "$M" log | grep -ac 'install done')" = 1 ] && ok "extraction ran exactly once" || bad "extraction did not run exactly once"

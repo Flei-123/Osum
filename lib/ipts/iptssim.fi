@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Synthetic IPTS touch data reports for the QEMU sim mode of the intelthc module (QEMU has no THC):
+// a 64x44 heatmap with up to two cone-shaped fingertips, wrapped like the real device does it
+// (report id, timestamp, nested HID frame, report frames with the dimensions and the data).
+
+import thc.thcmem
+
+export { SIM_ROWS, SIM_COLS, SIM_REPORT_ID, SUBCELL, build_report }
+
+const SIM_ROWS: u64 = 44
+const SIM_COLS: u64 = 64
+const SIM_REPORT_ID: u64 = 7
+// Finger positions are given in 1/16 cell.
+const SUBCELL: u64 = 16
+const FINGER_PEAK: u64 = 180
+// A fingertip cone reaches 2.5 cells (40/16) from its centre: about 17 cells above the contact level.
+const CONE_RADIUS2: u64 = 1600
+const IDLE_RAW: u64 = 255
+
+const FRAME_HDR: u64 = 7
+const SUB_HDR: u64 = 4
+const DIM_BYTES: u64 = 8
+const FRAME_NESTED: u64 = 0x00
+const FRAME_REPORTS: u64 = 0xFF
+const REPORT_DIMENSIONS: u64 = 0x03
+const REPORT_HEATMAP: u64 = 0x25
+
+fn put_hid_frame(dst: u64, at: u64, size: u64, type_: u64) {
+    thcmem.st32(dst, at, size)
+    thcmem.st8(dst, at + 4, 0)
+    thcmem.st8(dst, at + 5, type_)
+    thcmem.st8(dst, at + 6, 0)
+}
+
+fn put_report_frame(dst: u64, at: u64, type_: u64, size: u64) {
+    thcmem.st8(dst, at, type_)
+    thcmem.st8(dst, at + 1, 0)
+    thcmem.st16(dst, at + 2, size)
+}
+
+fn abs_diff(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}
+
+// Signal of one fingertip at (fx, fy) for the cell (col, row): linear falloff of the squared distance.
+fn cone(col: u64, row: u64, fx: u64, fy: u64) -> u64 {
+    let dx: u64 = abs_diff(col * SUBCELL, fx)
+    let dy: u64 = abs_diff(row * SUBCELL, fy)
+    let d2: u64 = dx * dx + dy * dy
+    if d2 >= CONE_RADIUS2 {
+        return 0
+    }
+    return FINGER_PEAK * (CONE_RADIUS2 - d2) / CONE_RADIUS2
+}
+
+fn put_cells(dst: u64, n: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    var row: u64 = 0
+    while row < SIM_ROWS {
+        var col: u64 = 0
+        while col < SIM_COLS {
+            var sig: u64 = 0
+            if n >= 1 {
+                sig = cone(col, row, x0, y0)
+            }
+            if n >= 2 && cone(col, row, x1, y1) > sig {
+                sig = cone(col, row, x1, y1)
+            }
+            thcmem.st8(dst, row * SIM_COLS + col, IDLE_RAW - sig)
+            col = col + 1
+        }
+        row = row + 1
+    }
+}
+
+// Builds one touch data report with `n` (0..2) fingers at the given centres into `dst`; returns its size.
+fn build_report(dst: u64, n: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> u64 {
+    let cells: u64 = SIM_ROWS * SIM_COLS
+    let reports: u64 = SUB_HDR + DIM_BYTES + SUB_HDR + cells
+    let inner: u64 = FRAME_HDR + reports
+    thcmem.st8(dst, 0, SIM_REPORT_ID)
+    thcmem.st16(dst, 1, 0x100)
+    put_hid_frame(dst, 3, FRAME_HDR + inner, FRAME_NESTED)
+    put_hid_frame(dst, 3 + FRAME_HDR, inner, FRAME_REPORTS)
+    let at: u64 = 3 + 2 * FRAME_HDR
+    put_report_frame(dst, at, REPORT_DIMENSIONS, DIM_BYTES)
+    thcmem.st8(dst, at + 4, SIM_ROWS)
+    thcmem.st8(dst, at + 5, SIM_COLS)
+    thcmem.st8(dst, at + 6, 0)
+    thcmem.st8(dst, at + 7, SIM_ROWS - 1)
+    thcmem.st8(dst, at + 8, 0)
+    thcmem.st8(dst, at + 9, SIM_COLS - 1)
+    thcmem.st8(dst, at + 10, 0)
+    thcmem.st8(dst, at + 11, 255)
+    put_report_frame(dst, at + SUB_HDR + DIM_BYTES, REPORT_HEATMAP, cells)
+    put_cells(dst + at + 2 * SUB_HDR + DIM_BYTES, n, x0, y0, x1, y1)
+    return 3 + FRAME_HDR + inner
+}

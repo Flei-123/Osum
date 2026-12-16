@@ -1,6 +1,6 @@
 # RUNDE HAENGER — die Ausgabe bricht mitten in einer Zeile ab
 
-Justins Foto vom 04.09.2026, 10:35 (Abbild `3d1fb528`, Eintrag
+the Boss's Foto vom 04.09.2026, 10:35 (Abbild `3d1fb528`, Eintrag
 "desktop only (English)"):
 
     OrientOS K10 WM 0123
@@ -24,7 +24,7 @@ Die letzte Zeile hat keinen Wert. Im Lauf davor (`14b01f06`) stand dort
     387    return true
 
 **Die Zuweisung steht VOR der Ausgabe.** `WM_INFO` ist also bereits
-zurueckgekehrt, als der Text gedruckt wurde. Justins erster Kandidat
+zurueckgekehrt, als der Text gedruckt wurde. the Boss's erster Kandidat
 ("der Aufruf, der die Fenster-Kennung besorgt, kehrt nicht zurueck")
 scheidet damit an dieser Stelle aus — der Wert lag schon in `w_id`.
 
@@ -41,7 +41,7 @@ Die drei uebrigen Kandidaten, der Reihe nach geprueft:
 
 ## 2. In QEMU nicht nachstellbar — und das ist selbst ein Befund
 
-Gemessen mit `/tmp/hw3/justin-blech.sh`: das **veroeffentlichte** Abbild
+Gemessen mit `/tmp/hw3/tester-blech.sh`: das **veroeffentlichte** Abbild
 `3d1fb528`, ueber OVMF und Limine (nicht `-kernel`), 3440x1440, ZWEI
 xHCI-Regler, der Boot-Stick als `usb-storage` an hc0, Tastatur und Maus
 an hc1.
@@ -51,7 +51,7 @@ an hc1.
     taskbar: STEHT x=0 y=1384 w=3440 h=56
 
 Die Reihenfolge ist bis zum Abbruchpunkt **Zeile fuer Zeile dieselbe wie
-auf Justins Foto**; danach laeuft es weiter. Der Unterschied liegt also
+auf the Boss's Foto**; danach laeuft es weiter. Der Unterschied liegt also
 nicht in der Aufstellung der Geraete, nicht in der Aufloesung und nicht
 im Startweg, sondern im echten Blech: Firmware-Rahmenpuffer,
 Zeitverhalten der Regler, echte Unterbrechungen.
@@ -89,7 +89,7 @@ Schleife, steht die Tafel — genau dann, wenn man sie braucht.
 Neuer Weg, an Ring 3 und an der Hauptschleife vorbei:
 
     kernel/arch/x86_64/trap.fi   VEC_TIMER, vor sched.on_tick
-      -> gfx.tafel_tick                (die Naht, gfx-aus.fi = leer)
+      -> gfx.tafel_tick                (die Naht, gfx-off.fi = leer)
         -> kgui.tafel_tick             (10 Hz, eigener fb.flush)
 
 Die Zeilen werden mit `tafel_merken` abgelegt und von `tafel_streichen`
@@ -121,7 +121,7 @@ Ablesen:
 
 Diese Unterscheidung war auf keinem Foto zu treffen.
 
-**Gemessen** (3440x1440, Justins Kommandozeile, sein `root.img`):
+**Gemessen** (3440x1440, the Boss's Kommandozeile, sein `root.img`):
 `MAL 276` bei `LOOP 123`. **153 Anstriche kamen allein aus dem
 Zeitgeber** — das ist der Nachweis, dass der Weg ohne die Schleife
 funktioniert.
@@ -158,7 +158,7 @@ Damit trennt das naechste Foto sauber:
 
 Der letzte Fall war bisher nicht von den anderen zu unterscheiden.
 
-## 5. Justins Frage zur Reihenfolge
+## 5. the Boss's Frage zur Reihenfolge
 
 > `taskbar: strut` kommt VOR `qs: win id=`. Meldet die Taskleiste Erfolg
 > fuer etwas, das noch gar nicht existiert?
@@ -174,12 +174,12 @@ und dort laeuft alles durch.
 ## 6. Serielle Schnittstelle
 
 Alle neun Tafelzeilen gehen weiterhin als `tafel: …` auf COM1.
-Justin braucht dafuer einen 9-poligen `COM1`-Stiftleisten-Header auf dem
+the Boss braucht dafuer einen 9-poligen `COM1`-Stiftleisten-Header auf dem
 Mainboard, einen USB-TTL-Adapter (CP2102/CH340, **3,3 V**) und an einem
 zweiten Rechner `picocom -b 115200 /dev/ttyUSB0`. Ohne Header: eine
 PCIe-Serienkarte.
 
-## 7. Was Justin als naechstes liefern muss
+## 7. Was the Boss als naechstes liefern muss
 
 Ein Foto der ersten Bildschirmseite. Darauf steht dann:
 

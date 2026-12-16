@@ -16,7 +16,7 @@ unguarded_musl_lines() {
 default_is_opt_in() {
     grep -q '^BBSH=${BBSH:-auto}' "$BUILD_SCRIPT" &&
         grep -q '^    BBSH=0$' "$BUILD_SCRIPT" &&
-        grep -q '\[ "\$IMAGE_PROFILE" = personal \] && \[ -r "\$BBDYN" \]' "$BUILD_SCRIPT"
+        grep -q '\[ "\$IMAGE_PROFILE" = test \] && \[ -r "\$BBDYN" \]' "$BUILD_SCRIPT"
 }
 
 base_image_has_musl() {

@@ -3,8 +3,10 @@
 #include <linux/mm.h>
 #include <linux/dma-mapping.h>
 
-#define SKB_LIVE_MAX 64
-#define SKB_DATA_BYTES 2048
+/* rtw89 keeps two RX rings of 256 skbs of 11494 bytes (RTW89_PCI_RX_BUF_SIZE) alive for the whole bind;
+ * TX and H2C frames in flight come on top. */
+#define SKB_LIVE_MAX 1024
+#define SKB_DATA_BYTES 12288
 #define SKB_MAGIC_LIVE 0x5b6b0001u
 #define SKB_MAGIC_FREED 0x5b6bdead
 #define SKB_HEAD_ALIGN 16
@@ -182,6 +184,33 @@ void skb_queue_tail(struct sk_buff_head *list, struct sk_buff *skb)
 struct sk_buff *skb_dequeue(struct sk_buff_head *list)
 {
 	return __skb_dequeue(list);
+}
+
+void skb_unlink(struct sk_buff *skb, struct sk_buff_head *list)
+{
+	struct sk_buff *prev = NULL;
+	struct sk_buff *cur;
+
+	for (cur = list->first; cur && cur != skb; cur = cur->next)
+		prev = cur;
+	if (!cur)
+		return;
+	if (prev)
+		prev->next = skb->next;
+	else
+		list->first = skb->next;
+	if (list->last == skb)
+		list->last = prev;
+	skb->next = NULL;
+	list->qlen--;
+}
+
+void skb_trim(struct sk_buff *skb, unsigned int len)
+{
+	if (skb->len <= len)
+		return;
+	skb->len = len;
+	skb->tail = skb->data + len;
 }
 
 void __skb_queue_purge(struct sk_buff_head *list)

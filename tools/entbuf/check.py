@@ -12,6 +12,13 @@ def read(path):
         return handle.read().decode("latin-1")
 
 
+def read_fs_module(root):
+    paths = [os.path.join(root, "kernel/fs/fs.fi")]
+    fs_dir = os.path.join(root, "kernel/fs/fs")
+    paths += [os.path.join(fs_dir, n) for n in sorted(os.listdir(fs_dir)) if n.endswith(".fi")]
+    return "\n".join(read(p) for p in paths)
+
+
 def source_files():
     for base, dirs, names in os.walk(ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP]
@@ -48,7 +55,7 @@ def split_args(text, start):
 
 
 def evaluate(expr, scope):
-    expr = re.sub(r"\b(?:fs|kstate)\.(\w+)", r"\1", expr)
+    expr = re.sub(r"\b(?:fs|ks[a-z]+)\.(\w+)", r"\1", expr)
     for key in sorted(scope, key=len, reverse=True):
         expr = re.sub(r"\b%s\b" % key, str(scope[key]), expr)
     if not re.fullmatch(r"[0-9xXa-fA-F+\-* ()]+", expr):
@@ -89,12 +96,16 @@ def main():
 
     paths = list(source_files())
     texts = {p: read(p) for p in paths}
-    fs_text = texts[os.path.join(ROOT, "kernel/fs/fs.fi")]
+    fs_text = read_fs_module(ROOT)
     fs_consts = consts(fs_text)
-    ks_consts = consts(texts[os.path.join(ROOT, "kernel/lib/kstate.fi")])
+    ks_consts = {}
+    for p in paths:
+        if os.path.dirname(p) == os.path.join(ROOT, "kernel/lib/kstate"):
+            ks_consts.update(consts(texts[p]))
     scope = {}
-    for rel in ("kernel/fs/mnt.fi", "kernel/block/part.fi", "kernel/fs/fs.fi"):
+    for rel in ("kernel/fs/mnt.fi", "kernel/block/part.fi"):
         scope.update(consts(texts[os.path.join(ROOT, rel)]))
+    scope.update(consts(fs_text))
     scope.update(ks_consts)
     scope["MAX_MNT"] = 8
     entry_max = fs_consts.get("ENTRY_MAX", 0)
@@ -108,12 +119,12 @@ def main():
             good("signature carries cap: " + sig.split("(")[0])
         else:
             fail("signature lacks cap: " + sig.split("(")[0])
-    guards = len(re.findall(r"if dirent_size\(state\) > cap \{\s*return 0", fs_text))
+    guards = len(re.findall(r"if (?:\w+\.)?dirent_size\(state\) > cap \{\s*return 0", fs_text))
     if guards >= 2:
         good("entry_at and entry_slot refuse a too small cap")
     else:
         fail("cap guard missing in fs.fi (%d of 2)" % guards)
-    if re.search(r"dent > ENTRY_MAX && dent <= BS \{[^}]*return false", fs_text) and "dent > ENTRY_MAX ||" in fs_text:
+    if re.search(r"dent > ENTRY_MAX && dent <= (?:\w+\.)?BS \{[^}]*return false", fs_text) and "dent > ENTRY_MAX ||" in fs_text:
         good("mount refuses a directory entry size above ENTRY_MAX")
     else:
         fail("mount does not bound the directory entry size by ENTRY_MAX")
@@ -147,8 +158,8 @@ def main():
             expr = out
             if re.fullmatch(r"\w+", out):
                 expr = resolve_var(text, match.start(), out) or out
-            lowered = re.search(r"kstate\.K14_OFF \+ (.+)$", expr)
-            name_off = re.search(r"kstate\.NAME_OFF \+ (.+)$", expr)
+            lowered = re.search(r"ks[a-z]+\.K14_OFF \+ (.+)$", expr)
+            name_off = re.search(r"ks[a-z]+\.NAME_OFF \+ (.+)$", expr)
             page = re.search(r"nameb\(state\) \+ (.+)$", expr)
             if lowered:
                 off = evaluate(lowered.group(1), local)

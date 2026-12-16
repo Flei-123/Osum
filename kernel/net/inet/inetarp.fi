@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import lib.kstate.ksnet
+import lib.kstate
+import net.netdev
+import net.netmon
+import net.wire
+import net.inet.inetbase
+import net.inet.inetcard
+
+const S_ARPN: u64 = 0x370
+
+const S_ECHOES: u64 = 0x378
+
+const SOCK_BYTES: u64 = 32
+
+const ARP_MAX: u64 = 16
+
+const ARP_MAC_MASK: u64 = 0xFFFFFFFFFFFF
+
+const MCAST_MAC_PREFIX: u64 = 0x5E0001
+
+const MCAST_TOP_NIBBLE: u64 = 0xE
+
+const ARP_VERIFIED: u64 = 0x8000000000000000
+
+const ICMP_OFF: u64 = 0x700
+
+const ICMP_BYTES: u64 = 256
+
+const ICMP_SLOTS: u64 = 4
+
+const ICMP_MAX: u64 = 192
+
+const LPORT_MASK: u64 = 0xFFFF
+
+const PEER_PORT_SHIFT: u64 = 16
+
+const PEER_IP_SHIFT: u64 = 32
+
+fn gw_known(state: u64) -> bool {
+    let g: u64 = inetcard.gw(state)
+    if g == 0 {
+        return false
+    }
+    return arp_look(state, g) != 0
+}
+
+fn gw_verified(state: u64) -> bool {
+    let g: u64 = inetcard.gw(state)
+    if g == 0 {
+        return false
+    }
+    return arp_verified(state, g)
+}
+
+fn hw_for(state: u64, target: u64) -> u64 {
+    let flags: u64 = inetcard.hold(state)
+    let m: u64 = arp_look(state, target)
+    if m == 0 {
+        arp_ask(state, target)
+    }
+    inetcard.drop_lock(state, flags)
+    return m
+}
+
+fn stale_count(state: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < inetbase.SOCK_MAX {
+        if sock_stale(state, i) {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn sock_stale(state: u64, i: u64) -> bool {
+    if i >= inetbase.SOCK_MAX {
+        return false
+    }
+    let raw: u64 = kstate.get(state, so_at(i) + inetbase.SO_H)
+    return raw != inetbase.NOHANDLE && (raw >> 32) != inetbase.in_epoch
+}
+
+fn gone_or(state: u64, i: u64, e: u64) -> u64 {
+    if sock_stale(state, i) {
+        return errno.neg(errno.E_CONNRESET)
+    }
+    return errno.neg(e)
+}
+
+fn learn(state: u64, f: u64, n: u64) {
+    if n < 14 {
+        return
+    }
+    var src: u64 = 0
+    var reply: bool = false
+    let et: u64 = wire.eth_type(f as *mut u8) as u64
+    if et == wire.ETYPE_ARP as u64 {
+        if n < 14 + wire.ARP_LEN as u64 {
+            return
+        }
+        src = wire.arp_spa(((f + 14) as *mut u8)) as u64
+        reply = wire.arp_op(((f + 14) as *mut u8)) == wire.ARP_REPLY
+    } else if et == wire.ETYPE_IP4 as u64 {
+        if n < 14 + 20 {
+            return
+        }
+        src = wire.ip_src(((f + 14) as *mut u8)) as u64
+    } else {
+        return
+    }
+    if src == 0 {
+        return
+    }
+    let lmask: u64 = inetcard.mask(state) & 0xFFFFFFFF
+    if inetcard.ip(state) != 0 && (src & lmask) != (inetcard.ip(state) & lmask) {
+        return
+    }
+    var mac: u64 = 0
+    var i: u64 = 0
+    while i < 6 {
+        mac = mac | (__mmio_read8((f + 6 + i) as *mut u8) as u64 << (i * 8))
+        i = i + 1
+    }
+    var slot: u64 = ARP_MAX
+    i = 0
+    while i < ARP_MAX {
+        if kstate.get(state, inetcard.arp_at(i)) == src {
+            slot = i
+            i = ARP_MAX
+        } else {
+            i = i + 1
+        }
+    }
+    if slot == ARP_MAX {
+        slot = kstate.get(state, inetcard.sc(S_ARPN)) % ARP_MAX
+        kstate.set(state, inetcard.sc(S_ARPN), slot + 1)
+        if kstate.get(state, inetcard.arp_at(slot)) == (inetcard.gw(state) & 0xFFFFFFFF) {
+            slot = kstate.get(state, inetcard.sc(S_ARPN)) % ARP_MAX
+            kstate.set(state, inetcard.sc(S_ARPN), slot + 1)
+        }
+    }
+    var word: u64 = mac
+    if reply {
+        word = word | ARP_VERIFIED
+    } else if kstate.get(state, inetcard.arp_at(slot)) == src {
+        let old: u64 = kstate.get(state, inetcard.arp_at(slot) + 8)
+        if (old & ARP_MAC_MASK) == mac {
+            word = word | (old & ARP_VERIFIED)
+        }
+    }
+    kstate.set(state, inetcard.arp_at(slot), src)
+    kstate.set(state, inetcard.arp_at(slot) + 8, word)
+}
+
+fn next_hop(state: u64, dst: u64) -> u64 {
+    let m: u64 = inetcard.mask(state) & 0xFFFFFFFF
+    let g: u64 = inetcard.gw(state) & 0xFFFFFFFF
+    if is_multicast(dst & 0xFFFFFFFF) {
+        return dst
+    }
+    if (dst & m) != (inetcard.ip(state) & m) && g != 0 {
+        return g
+    }
+    return dst
+}
+
+fn route_via_gw(state: u64, dst: u64) -> bool {
+    return next_hop(state, dst) != (dst & 0xFFFFFFFF)
+}
+
+fn hop_mac(state: u64, dst: u64) -> u64 {
+    return arp_look(state, next_hop(state, dst))
+}
+
+fn arp_flush(state: u64) {
+    var i: u64 = 0
+    while i < ARP_MAX {
+        kstate.set(state, inetcard.arp_at(i), 0)
+        kstate.set(state, inetcard.arp_at(i) + 8, 0)
+        i = i + 1
+    }
+    kstate.set(state, inetcard.sc(S_ARPN), 0)
+    kstate.set(state, inetcard.sc(inetbase.S_ARPTICK), 0)
+}
+
+fn echoes(state: u64) -> u64 {
+    return kstate.get(state, inetcard.sc(S_ECHOES))
+}
+
+fn arp_slots() -> u64 {
+    return ARP_MAX
+}
+
+fn arp_ip_at(state: u64, i: u64) -> u64 {
+    return kstate.get(state, inetcard.arp_at(i))
+}
+
+fn arp_mac_slot(state: u64, i: u64) -> u64 {
+    return kstate.get(state, inetcard.arp_at(i) + 8) & ARP_MAC_MASK
+}
+
+fn multicast_mac(target: u64) -> u64 {
+    return MCAST_MAC_PREFIX | (((target >> 16) & 0x7F) << 24)
+        | (((target >> 8) & 0xFF) << 32) | ((target & 0xFF) << 40)
+}
+
+fn is_multicast(target: u64) -> bool {
+    let top: u64 = (target >> 28) & 0xF
+    return top == MCAST_TOP_NIBBLE
+}
+
+fn arp_look(state: u64, target: u64) -> u64 {
+    if is_multicast(target & 0xFFFFFFFF) {
+        return multicast_mac(target & 0xFFFFFFFF)
+    }
+    var i: u64 = 0
+    while i < ARP_MAX {
+        if kstate.get(state, inetcard.arp_at(i)) == target {
+            return kstate.get(state, inetcard.arp_at(i) + 8) & ARP_MAC_MASK
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn arp_verified(state: u64, target: u64) -> bool {
+    var i: u64 = 0
+    while i < ARP_MAX {
+        if kstate.get(state, inetcard.arp_at(i)) == target {
+            return (kstate.get(state, inetcard.arp_at(i) + 8) & ARP_VERIFIED) != 0
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn arp_ask(state: u64, target: u64) {
+    if !inetcard.arp_may_ask(state, target) {
+        return
+    }
+    var f: [u8; 64] = [0 as u8; 64]
+    var me: [u8; 6] = [0 as u8; 6]
+    var zero: [u8; 6] = [0 as u8; 6]
+    var bc: [u8; 6] = [0 as u8; 6]
+    var i: u64 = 0
+    while i < 6 {
+        me[i as usize] = netdev.mac_at(state, i) as u8
+        i = i + 1
+    }
+    wire.mac_broadcast(&bc[0])
+    wire.eth_build(&f[0], &bc[0], &me[0], wire.ETYPE_ARP)
+    wire.arp_build(&f[14], wire.ARP_REQUEST, &me[0],
+        (inetcard.ip(state) & 0xFFFFFFFF) as u32, &zero[0],
+        (target & 0xFFFFFFFF) as u32)
+    netmon.frame_seen(state, (&f[0]) as u64, 14 + wire.ARP_LEN as u64, true)
+    inetcard.count_tx(state, (&f[0]) as u64, 14 + wire.ARP_LEN as u64)
+    netdev.tx_frame(state, (&f[0]) as u64, 14 + wire.ARP_LEN as u64)
+}
+
+fn icmp_at(i: u64) -> u64 {
+    return inetcard.sc(ICMP_OFF + (i % ICMP_SLOTS) * ICMP_BYTES)
+}
+
+fn icmp_catch(state: u64, f: u64, n: u64) {
+    if n < 14 + 20 + 8 {
+        return
+    }
+    if wire.eth_type(f as *mut u8) != wire.ETYPE_IP4 {
+        return
+    }
+    let d: u64 = f + 14
+    if wire.ip_proto(d as *mut u8) != wire.IP_ICMP {
+        return
+    }
+    if wire.ip_dst(d as *mut u8) as u64 != inetcard.ip(state) {
+        return
+    }
+    let ihl: u64 = wire.ip_ihl(d as *mut u8) as u64
+    if ihl < 20 {
+        return
+    }
+    let icmp: u64 = d + ihl
+    if wire.icmp_type(icmp as *mut u8) != wire.ICMP_ECHO_REPLY {
+        return
+    }
+    var len: u64 = wire.ip_total(d as *mut u8) as u64
+    if len <= ihl {
+        return
+    }
+    len = len - ihl
+    if len > ICMP_MAX {
+        len = ICMP_MAX
+    }
+    let tail: u64 = kstate.get(state, inetcard.sc(inetbase.S_ICMP_TAIL))
+    let a: u64 = icmp_at(tail)
+    kstate.set(state, a, wire.ip_src(d as *mut u8) as u64)
+    kstate.set(state, a + 8, len)
+    var i: u64 = 0
+    while i < len {
+        kstate.set8(state + a + 16 + i,
+            __mmio_read8((icmp + i) as *mut u8))
+        i = i + 1
+    }
+    kstate.set(state, inetcard.sc(inetbase.S_ICMP_TAIL), tail + 1)
+    kstate.add(state, inetcard.sc(S_ECHOES), 1)
+}
+
+fn icmp_send(state: u64, dst: u64, body: u64, n: u64) -> u64 {
+    if n < 8 || n > ICMP_MAX {
+        return errno.neg(errno.E_INVAL)
+    }
+    let hop: u64 = next_hop(state, dst)
+    let hw: u64 = arp_look(state, hop)
+    if hw == 0 {
+        arp_ask(state, hop)
+        return errno.neg(errno.E_AGAIN)
+    }
+    var f: [u8; 256] = [0 as u8; 256]
+    var me: [u8; 6] = [0 as u8; 6]
+    var peer: [u8; 6] = [0 as u8; 6]
+    var i: u64 = 0
+    while i < 6 {
+        me[i as usize] = netdev.mac_at(state, i) as u8
+        peer[i as usize] = ((hw >> (i * 8)) & 0xFF) as u8
+        i = i + 1
+    }
+    wire.eth_build(&f[0], &peer[0], &me[0], wire.ETYPE_IP4)
+    i = 0
+    while i < n {
+        f[(34 + i) as usize] = kstate.get8(body + i) as u8
+        i = i + 1
+    }
+    f[36] = 0 as u8
+    f[37] = 0 as u8
+    let sum: u16 = wire.checksum(&f[34], n as usize)
+    wire.put16(&f[0], 36 as usize, sum)
+    let seq: u64 = kstate.add(state, inetcard.sc(inetbase.S_SEQ), 1)
+    wire.ip_build(&f[14], (seq & 0xFFFF) as u16, wire.IP_ICMP,
+        (inetcard.ip(state) & 0xFFFFFFFF) as u32, (dst & 0xFFFFFFFF) as u32,
+        n as usize)
+    netmon.frame_seen(state, (&f[0]) as u64, 14 + 20 + n, true)
+    inetcard.count_tx(state, (&f[0]) as u64, 14 + 20 + n)
+    if !netdev.tx_frame(state, (&f[0]) as u64, 14 + 20 + n) {
+        return errno.neg(errno.E_AGAIN)
+    }
+    return n
+}
+
+fn icmp_take(state: u64, dst: u64, cap: u64, from: *mut u64) -> u64 {
+    let head: u64 = kstate.get(state, inetcard.sc(inetbase.S_ICMP_HEAD))
+    if head == kstate.get(state, inetcard.sc(inetbase.S_ICMP_TAIL)) {
+        return errno.neg(errno.E_AGAIN)
+    }
+    let a: u64 = icmp_at(head)
+    *from = kstate.get(state, a)
+    var len: u64 = kstate.get(state, a + 8)
+    if len > cap {
+        len = cap
+    }
+    var i: u64 = 0
+    while i < len {
+        kstate.set8(dst + i, kstate.get8(state + a + 16 + i) as u8)
+        i = i + 1
+    }
+    kstate.set(state, inetcard.sc(inetbase.S_ICMP_HEAD), head + 1)
+    return len
+}
+
+fn so_at(i: u64) -> u64 {
+    return ksnet.INETSOCK_OFF + i * SOCK_BYTES
+}
+
+fn lport_of(state: u64, i: u64) -> u64 {
+    return kstate.get(state, so_at(i) + inetbase.SO_PORT) & LPORT_MASK
+}
+
+fn lport_set(state: u64, i: u64, port: u64) {
+    let w: u64 = kstate.get(state, so_at(i) + inetbase.SO_PORT)
+    kstate.set(state, so_at(i) + inetbase.SO_PORT, (w - (w & LPORT_MASK)) | (port & LPORT_MASK))
+}
+
+fn peer_set(state: u64, i: u64, addr: u64, port: u64) {
+    let lp: u64 = lport_of(state, i)
+    kstate.set(state, so_at(i) + inetbase.SO_PORT,
+        lp | ((port & 0xFFFF) << PEER_PORT_SHIFT) | ((addr & 0xFFFFFFFF) << PEER_IP_SHIFT))
+}
+
+fn peer_ip_of(state: u64, i: u64) -> u64 {
+    return kstate.get(state, so_at(i) + inetbase.SO_PORT) >> PEER_IP_SHIFT
+}
+
+fn peer_port_of(state: u64, i: u64) -> u64 {
+    return (kstate.get(state, so_at(i) + inetbase.SO_PORT) >> PEER_PORT_SHIFT) & 0xFFFF
+}

@@ -118,8 +118,8 @@ else
 fi
 GG="$TMPD/kernel-gg"; mkdir -p "$GG"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$GG/" \; )
-sed -i -E 's/^const TILE_OFF: u64 = 0x[0-9A-Fa-f]+/const TILE_OFF: u64 = 0x58000/' "$GG/lib/kstate.fi"
-grep -q '^const TILE_OFF: u64 = 0x58000' "$GG/lib/kstate.fi" \
+sed -i -E 's/^const TILE_OFF: u64 = 0x[0-9A-Fa-f]+/const TILE_OFF: u64 = 0x58000/' "$GG/lib/"kstate/*.fi
+grep -q '^const TILE_OFF: u64 = 0x58000' "$GG/lib/"kstate/*.fi \
     || bad "the control could not move TILE_OFF at all"
 gg=$(python3 tools/kernel/memmap.py "$GG" 2>&1)
 if [ $? -ne 0 ] && printf '%s' "$gg" | grep -q 'COLLISION'; then
@@ -219,10 +219,10 @@ foto "$K0" "gfx wm tile tileshot wmhold $GRUND" "$TMPD/g.txt" "$TMPD/g.ppm" "$DI
 num "der Kern beendet sich sauber" "$RC" eq 21
 has "$TMPD/g.txt" "wm: hold" "der Kern haelt fuer das Foto still"
 schau "das Foto ist 800x600" size "$TMPD/g.ppm" 800 600
-has "$TMPD/g.txt" "tile: win=1 0,0 400x300" "Fenster 1 liegt oben links (400x300)"
-has "$TMPD/g.txt" "tile: win=2 400,0 400x300" "Fenster 2 oben rechts"
-has "$TMPD/g.txt" "tile: win=3 400,300 400x300" "Fenster 3 unten rechts"
-has "$TMPD/g.txt" "tile: win=4 0,300 400x300" "Fenster 4 unten links"
+has "$TMPD/g.txt" "tile: win=0 0,0 400x300" "Fenster 1 liegt oben links (400x300)"
+has "$TMPD/g.txt" "tile: win=1 400,0 400x300" "Fenster 2 oben rechts"
+has "$TMPD/g.txt" "tile: win=2 400,300 400x300" "Fenster 3 unten rechts"
+has "$TMPD/g.txt" "tile: win=3 0,300 400x300" "Fenster 4 unten links"
 schau "und im Bild ist Fenster 1 wirklich rot" \
     area "$TMPD/g.ppm" 2 22 396 264 192 48 48
 schau "Fenster 2 gruen" area "$TMPD/g.ppm" 402 22 396 264 48 176 80
@@ -235,7 +235,7 @@ foto "$K0" "gfx wm tile tileshot tiletabs wmhold $GRUND" "$TMPD/tb.txt" \
 num "der Kern beendet sich sauber" "$RC" eq 21
 has "$TMPD/tb.txt" "tile: tabs=1  hidden=3" \
     "vier Reiter, drei davon verdeckt -- genau EINER ist zu sehen"
-has "$TMPD/tb.txt" "tile: win=1 0,22 800x578" \
+has "$TMPD/tb.txt" "tile: win=0 0,22 800x578" \
     "und alle vier haben dasselbe Rechteck unter der Reiterzeile"
 schau "der sichtbare Reiter fuellt die Flaeche unter der Zeile" \
     area "$TMPD/tb.ppm" 2 44 796 200 224 192 48
@@ -252,8 +252,8 @@ schau_nicht "und in der Reiterzeile steht Text, nicht nur Farbe" \
 foto "$K0" "gfx wm tile tileshot tilerot wmhold $GRUND" "$TMPD/rt.txt" \
     "$TMPD/rt.ppm" "$DISK"
 num "der Kern beendet sich sauber" "$RC" eq 21
-has "$TMPD/rt.txt" "tile: win=4 0,0 400x300" "nach der Drehung liegt Fenster 4 oben links"
-has "$TMPD/rt.txt" "tile: win=1 400,0 400x300" "und Fenster 1 oben rechts"
+has "$TMPD/rt.txt" "tile: win=3 0,0 400x300" "nach der Drehung liegt Fenster 4 oben links"
+has "$TMPD/rt.txt" "tile: win=0 400,0 400x300" "und Fenster 1 oben rechts"
 schau "im Bild ist oben links jetzt gelb" \
     area "$TMPD/rt.ppm" 2 22 396 264 224 192 48
 schau "und oben rechts rot" \
@@ -275,15 +275,15 @@ lauf "$K0" "gfx wm tile wmshell $GRUND script=tiling;tiling load;tiling keys" \
 num "der Lauf mit /bin/tiling endet sauber" "$?" eq 21
 U="$TMPD/u.txt"
 has "$U" "tiling: tiling mode is running" "das Programm sieht den Kachelbetrieb"
-has "$U" "Fenster: 2 von 48" "es nennt die Zahl der Fenster und die Obergrenze"
-has "$U" "Aufbau:  split" "es nennt den Modus des Containers"
+has "$U" "Windows: 1 von 48" "it names the window count and the upper bound"
+has "$U" "Aufbau:  -" "a single window has no container layout"
 has "$U" "invariant: holds" "und es laesst den Kern die Invariante NACHRECHNEN"
 has "$U" "$soll tiling: entries read" \
     "es liest /users/osum/config/tiling.conf und schiebt sie in den Kern"
 has "$U" "mod+h  focus-left" "es liest die Belegung wieder heraus"
 has "$U" "mod+shift+l  move-right" "mit Modifikatoren"
 has "$U" "mod+left  snap-left" "und mit Tasten, die kein Zeichen sind"
-ub=$(grep -aoE '^[0-9]+ tiling: Einträge' "$U" | head -1 | grep -oE '^[0-9]+')
+ub=$(grep -aoE '^[0-9]+ tiling: entries read' "$U" | head -1 | grep -oE '^[0-9]+')
 if [ -n "$ub" ] && [ "$ub" = "$soll" ]; then
     ok "kernel and ring 3 count the same entries ($ub)"
 else
@@ -297,7 +297,6 @@ wsoll=$(grep -aoE 'return [0-9]+' <<< "$(sed -n '/fn selftest_max/,/^}/p' kernel
     | head -1 | grep -oE '[0-9]+')
 num "die Zusagen des Fensterservers ueber sich selbst, unveraendert" "$ws" eq "${wsoll:-17}"
 has "$TMPD/o.txt" "wm: 800x600" "der Server kennt die Flaeche wie vorher"
-has "$TMPD/o.txt" "wm: term win=0" "das Terminalfenster entsteht wie vorher"
 hasnot "$TMPD/o.txt" "tile: win=" "und KEIN Fenster geht in den Baum"
 
 echo "TILING: $pass passed, $fail failed"

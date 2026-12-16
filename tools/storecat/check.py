@@ -49,6 +49,7 @@ def package_problems(root, tab):
 NOT_STORE_APPS = {
     "nedit": "internal twin of the editor",
     "linuxrt": "runtime dependency of the Linux apps",
+    "mesa-virgl": "GPU runtime of the Linux apps",
     "zip": "command line tool",
     "edit": "command line tool",
     "massren": "command line tool",
@@ -65,8 +66,9 @@ NOT_STORE_APPS = {
     "widgets": "system part",
     "installer": "system part",
 }
+RETIRED_PACKAGES = {"top", "netview", "netmon"}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
-LINUX_RUNTIME = "linuxrt"
+LINUX_RUNTIMES = {"linuxrt", "mesa-virgl"}
 LAUNCHER_PACKAGES = {"firefox"}
 STORE_CATEGORIES = {"System", "Productivity", "Media", "Internet", "Tools", "Development"}
 
@@ -87,7 +89,7 @@ def linux_app_names(root):
     path = os.path.join(root, LINUX_APPS)
     if not os.path.isfile(path):
         return set()
-    return {r[0] for r in rows(path, "\t")} | {LINUX_RUNTIME} | LAUNCHER_PACKAGES
+    return {r[0] for r in rows(path, "\t")} | LINUX_RUNTIMES | LAUNCHER_PACKAGES
 
 
 def linux_app_problems(root):
@@ -101,11 +103,24 @@ def linux_app_problems(root):
             yield "linux app %s has unknown category %s" % (r[0], r[3])
 
 
+V_KIND, V_VERSION, V_SOURCE = 2, 4, 7
+OPK_SOURCE = "opk:"
+
+
+def catalog_package_names(feed):
+    # Store-only packages (not in apps.tab) are legitimate feed members when the signed catalog lists them.
+    view = os.path.join(feed, "apps.tsv")
+    if not os.path.isfile(view):
+        return set()
+    return {r[V_SOURCE][len(OPK_SOURCE):] for r in rows(view, "\t")
+            if r[0] == "V" and len(r) > V_SOURCE and r[V_SOURCE].startswith(OPK_SOURCE)}
+
+
 def feed_problems(tab, feed, root=""):
-    packages = {r[0] for r in rows(tab, "|")} | linux_app_names(root)
+    packages = {r[0] for r in rows(tab, "|")} | linux_app_names(root) | catalog_package_names(feed)
     index = [r[0] for r in rows(os.path.join(feed, "INDEX"), "\t")]
     for name in index:
-        if name not in packages:
+        if name not in packages and name not in RETIRED_PACKAGES:
             yield "feed package %s is not in apps.tab" % name
     view = os.path.join(feed, "apps.tsv")
     titles = {}
@@ -116,6 +131,24 @@ def feed_problems(tab, feed, root=""):
                 if key in titles:
                     yield "catalog shows %s and %s under the same name %s" % (titles[key], row[1], row[3])
                 titles[key] = row[1]
+    yield from offered_version_problems(feed, {r[0]: r[1] for r in rows(os.path.join(feed, "INDEX"), "\t")})
+
+
+def offered_version_problems(feed, index_versions):
+    # Devices install from the signed INDEX, not from apps.tsv: a catalog version the INDEX does not
+    # carry is shown in the Store but never offered as an update (certus 0.86.1, 12.12.).
+    view = os.path.join(feed, "apps.tsv")
+    if not os.path.isfile(view):
+        return
+    for row in rows(view, "\t"):
+        if row[0] != "V" or len(row) <= V_SOURCE or row[V_KIND] != "opk" or not row[V_SOURCE].startswith(OPK_SOURCE):
+            continue
+        name = row[V_SOURCE][len(OPK_SOURCE):]
+        have = index_versions.get(name)
+        if have is None:
+            yield "catalog offers %s %s but the device feed INDEX has no package %s" % (row[1], row[V_VERSION], name)
+        elif have != row[V_VERSION]:
+            yield "catalog offers %s %s but the device feed INDEX has %s %s" % (row[1], row[V_VERSION], name, have)
 
 
 def main(argv):
