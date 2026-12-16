@@ -641,6 +641,8 @@ mutate en12_strike_any enginehealth 's/    if r == engine.S_HUNG {/    if r != e
 mutate en12_dead_reset enginehealth 's/    return r == engine.S_DEAD_RESET || strikes >= MAX_STRIKES/    return strikes >= MAX_STRIKES/'
 mutate en12_proven_eng nativepolicy 's/^    return gen == ids.GEN_TGL$/    return gen == ids.GEN_ADL/'
 mutate en12_eng_safe   nativepolicy 's/    return default_active(vendor, device, fallback_armed, safe_boot) \&\& engines_default_on(vendor, device)/    return engines_default_on(vendor, device)/'
+mutate en12_comp_net   nativepolicy 's/    return engines_default_active(vendor, device, fallback_armed, safe_boot) \&\& comp_default_on(vendor, device)/    return comp_default_on(vendor, device)/'
+mutate en12_comp_any   nativepolicy 's/    return comp_gen_proven(ids.gen_x10(vendor, device))/    return true/'
 ORACLE=tools/intelgpu/cursor_fallback.fi
 mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
 mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'
