@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -104,6 +104,7 @@ run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle surface tools/intelgpu/surface.fi 58
+run_oracle engine12 tools/intelgpu/engine12.fi 130
 run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
@@ -533,6 +534,58 @@ mutate sf_ddb_zero hwcursor 's/    if end == 0 || end < start {/    if end < sta
 mutate sf_frames   vblank   's/FRMCOUNT_A: u64 = 0x70040/FRMCOUNT_A: u64 = 0x70044/'
 mutate sf_psr_off  psr      's/PSR1_CTL_OFFSET: u64 = 0x800/PSR1_CTL_OFFSET: u64 = 0x804/'
 mutate sf_psr2_off psr      's/PSR2_CTL_OFFSET: u64 = 0x900/PSR2_CTL_OFFSET: u64 = 0x904/'
+ORACLE=tools/intelgpu/engine12.fi
+mutate en12_domain      engregs  's/GRDOM_BLT_GEN11: u64 = 0x4/GRDOM_BLT_GEN11: u64 = 0x8/'
+mutate en12_load_bit    engregs  's/EL_CTRL_LOAD: u64 = 0x1/EL_CTRL_LOAD: u64 = 0x2/'
+mutate en12_sq_base     engregs  's/RING_EXECLIST_SQ: u64 = 0x510/RING_EXECLIST_SQ: u64 = 0x514/'
+mutate en12_ctl_reg     engregs  's/RING_EXECLIST_CTL: u64 = 0x550/RING_EXECLIST_CTL: u64 = 0x554/'
+mutate en12_legacy_bit  engregs  's/DISABLE_LEGACY_MODE: u64 = 0x8/DISABLE_LEGACY_MODE: u64 = 0x10/'
+mutate en12_csb_reset   engregs  's/CSB_PTR_RESET_GEN11: u64 = 0xffff0b0b/CSB_PTR_RESET_GEN11: u64 = 0xffff0a0a/'
+mutate en12_csb_dw      engregs  's/HWSP_CSB_WRITE_DW: u64 = 0x2f/HWSP_CSB_WRITE_DW: u64 = 0x1f/'
+mutate en12_lri_cs      micmd    's/MI_LRI_CS_MMIO: u64 = 0x80000/MI_LRI_CS_MMIO: u64 = 0x0/'
+mutate en12_bb_end      micmd    's/MI_BATCH_BUFFER_END_GEN11: u64 = 0x05000001/MI_BATCH_BUFFER_END_GEN11: u64 = 0x05000000/'
+mutate en12_mode64      lrc      's/DESC_LEGACY_64B: u64 = 0x18/DESC_LEGACY_64B: u64 = 0x8/'
+mutate en12_class_shift lrc      's/CCID_CLASS_SHIFT: u64 = 29/CCID_CLASS_SHIFT: u64 = 28/'
+mutate en12_id_shift    lrc      's/CCID_ID_SHIFT: u64 = 5/CCID_ID_SHIFT: u64 = 4/'
+mutate en12_reg_2b4     lrc      's/0x180, 0x2b4\]/0x180, 0x2b8]/'
+mutate en12_nops        lrc      's/BLOCK12_2_NOPS_BEFORE: u64 = 5/BLOCK12_2_NOPS_BEFORE: u64 = 3/'
+mutate en12_ctx_ctl     lrc      's/return engregs.masked_on(CTRL_INHIBIT_SYN_SWITCH | CTRL_RESTORE_INHIBIT)$/return engregs.masked_on(CTRL_INHIBIT_SYN_SWITCH)/'
+mutate en12_block_flag  lrc      's/BLOCK12_1_COUNT, base, true, true)/BLOCK12_1_COUNT, base, true, false)/'
+mutate en12_bb_used     lrc      's/close_image(state, i, micmd.MI_BATCH_BUFFER_END_GEN11,/close_image(state, i, micmd.MI_BATCH_BUFFER_END,/'
+mutate en12_img_kind    lrc      's/if kind == IMAGE_XCS12 {/if false {/'
+mutate en12_sq_port1    elsp     's/^    wr(sq + ELSQ_PORT_BYTES, 0)$//'
+mutate en12_sq_order    elsp     's/^    wr(sq, desc \& LOW32)$/    wr(sq, desc >> 32)/'
+mutate en12_sq_nokick   elsp     's/^    wr(engregs.eng(base, engregs.RING_EXECLIST_CTL), engregs.EL_CTRL_LOAD)$//'
+mutate en12_csb_idle    elsp     's/== CSB_IDLE_CTX \&\& st != CSB_UNWRITTEN/!= CSB_IDLE_CTX \&\& st != CSB_UNWRITTEN/'
+mutate en12_csb_wrap    elsp     's/(\*c).read = ((\*c).read + 1) % engregs.CSB_ENTRIES_GEN11/(*c).read = ((*c).read + 1) % 8/'
+mutate en12_csb_ptr0    elsp     's/octets.st32(hws, engregs.HWSP_CSB_WRITE_DW \* DWORD, engregs.CSB_ENTRIES_GEN11 - 1)/octets.st32(hws, engregs.HWSP_CSB_WRITE_DW * DWORD, 0)/'
+mutate en12_hwstam      engine   's/^    wr(engregs.eng(base, engregs.RING_HWSTAM), LOW32)$//'
+mutate en12_mode_check  engine   's/(rd(engregs.eng(base, engregs.RING_MODE)) \& engregs.DISABLE_LEGACY_MODE) != 0/(rd(engregs.eng(base, engregs.RING_MODE)) \& engregs.RUN_LIST_ENABLE) != 0/'
+mutate en12_desc        engine   's/return lrc.descriptor12((\*e).lay.ctx_ggtt, CTX_ID, (\*e).lay.class_id)/return lrc.descriptor((*e).lay.ctx_ggtt, CTX_ID)/'
+mutate en12_csb_regw    engine   's/^    wr(engregs.eng(base, engregs.RING_CSB_PTR), engregs.CSB_PTR_RESET_GEN11)$//'
+mutate en12_csb_hwsp    engine   's/^    elsp.reset_hwsp((\*e).lay.hws_cpu, \&(\*e).csb)$//'
+mutate en12_elsp        submit   's/elsp.submit_elsq(wr,/elsp.submit(wr,/'
+mutate en12_drain       submit   's/elsp.drain_hwsp((\*e).lay.hws_cpu, \&(\*e).csb)/elsp.drain(rd, wr, (*e).lay.base, \&(*e).csb)/'
+mutate en12_fast_cmd    blt      's/CMD_XY_FAST_COPY_BLT: u64 = 0x50800008/CMD_XY_FAST_COPY_BLT: u64 = 0x54f00008/'
+mutate en12_fast_rop    blt      's/copy_with(out, CMD_XY_FAST_COPY_BLT, DEPTH_32 | dst_pitch,/copy_with(out, CMD_XY_FAST_COPY_BLT, DEPTH_32 | ROP_SRC_COPY | dst_pitch,/'
+mutate en12_flush_off   blt      's/PPHWSP_SCRATCH: u64 = 0xd0/PPHWSP_SCRATCH: u64 = 0xd4/'
+mutate en12_flush_gtt   blt      's/^    put(out, 1, PPHWSP_SCRATCH)$/    put(out, 1, PPHWSP_SCRATCH | FLUSH_USE_GTT)/'
+mutate en12_copy_gen9   blit     's/return blt.copy_fast(/return blt.copy(/'
+mutate en12_flush_gen9  blit     's/tail = blt.flush12((\*b).buf + n \* 4)/tail = blt.flush((*b).buf + n * 4, (*b).scratch)/'
+mutate en12_cls_domain  engclass 's/reset_domain: engregs.GRDOM_BLT_GEN11,/reset_domain: engregs.GRDOM_BLT,/'
+mutate en12_cls_image   engclass 's/image: lrc.IMAGE_XCS12, ctx_bytes: lrc.CTX_BYTES, gen12: true/image: lrc.IMAGE_XCS, ctx_bytes: lrc.CTX_BYTES, gen12: true/'
+mutate en12_cls_flag    engclass 's/gen12: true, class_id: lrc.CLASS_COPY/gen12: false, class_id: lrc.CLASS_COPY/'
+mutate en12_pml4_link   ppgtt4   's/^    link(pml4, 0, pdp)$/    link(pml4, 0, scratch_pdp)/'
+mutate en12_pdp_link    ppgtt4   's/^        link(pdp, n, ppgtt.pdp_phys(st, n))$/        link(pdp, n, ppgtt.pdp_phys(st, 0))/'
+mutate en12_top_scratch ppgtt4   's/^    ppgtt.fill(pml4, ppgtt.pde_encode(scratch_pdp))$/    ppgtt.fill(pml4, 0)/'
+mutate en12_pml4_slot   ppgtt4   's/CTX_PDP0_LDW: u64 = 51/CTX_PDP0_LDW: u64 = 50/'
+mutate en12_audit_skip  ppgtt4   's/^        if entry((\*t).pml4, i) != want {/        if false {/'
+mutate en12_pol_domain  blitpool 's/value == engregs.GRDOM_BLT_GEN11/(value \& engregs.GRDOM_BLT_GEN11) != 0/'
+mutate en12_pol_sq      blitpool 's/off >= sq \&\& off < sq + engregs.ELSQ_PORTS \* ELSQ_PORT_BYTES/off == sq/'
+mutate en12_pol_kick    blitpool 's/ || off == engregs.eng(engregs.BCS_BASE, engregs.RING_EXECLIST_CTL)$//'
+mutate en12_pol_layout  blitpool 's/cls = engclass.bcs12()/cls = engclass.bcs()/'
+mutate en12_ids         ids      's/^    return gen == GEN_TGL$/    return true/'
+mutate en12_policy_tgl  nativepolicy 's/ || ids.uses_gen12_engines(gen)//'
 mutate sf_psr_gen9 psr      's/    if dispmap.gen9_layout() || !dispmap.active() {/    if !dispmap.active() {/'
 mutate sf_psr_dead psr      's/    return v != regs.MMIO_DEAD \&\& (v \& bits.ENABLE) != 0/    return (v \& bits.ENABLE) != 0/'
 mutate sf_psr_only1 psr     's/ || reg_on(rd(ctl2_reg()))//'

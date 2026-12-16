@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import gpu.intel.ppgtt
+
+export { Top, create_top, ctx_set_pml4, audit_top, T_OK, T_NOMEM, TOP_PAGES, CTX_PDP0_LDW }
+
+// Tiger Lake only runs 64-bit contexts: PML4 -> PDP -> PD -> PT (Linux INTEL_LEGACY_64B_CONTEXT). This module adds the
+// two top levels above the four page directories of gpu.intel.ppgtt, so a virtual address below 4 GiB resolves to the
+// same PT it does in the 3-level space; everything above falls into the scratch hierarchy.
+const T_OK: u64 = 0
+const T_NOMEM: u64 = 1
+const TOP_PAGES: u64 = 3
+const ENTRY_BYTES: u64 = 8
+const DWORD: u64 = 4
+const LOW32: u64 = 0xffffffff
+const HIGH_SHIFT: u64 = 32
+// In 4-level mode only PDP0 is read, and it holds the PML4 address (Linux ASSIGN_CTX_PML4).
+const CTX_PDP0_LDW: u64 = 51
+
+struct Top {
+    pml4: u64,
+    pdp: u64,
+    scratch_pdp: u64
+}
+
+fn entry(table: u64, idx: u64) -> u64 {
+    return octets.ld64(table + idx * ENTRY_BYTES, 0)
+}
+
+fn link(table: u64, idx: u64, child: u64) {
+    octets.st64(table + idx * ENTRY_BYTES, 0, ppgtt.pde_encode(child))
+}
+
+fn create_top(st: u64, t: *mut Top) -> u64 {
+    let pml4: u64 = ppgtt.alloc_page(st)
+    let pdp: u64 = ppgtt.alloc_page(st)
+    let scratch_pdp: u64 = ppgtt.alloc_page(st)
+    if pml4 == 0 || pdp == 0 || scratch_pdp == 0 {
+        return T_NOMEM
+    }
+    ppgtt.fill(scratch_pdp, ppgtt.scratch_pde_pd(st))
+    ppgtt.fill(pdp, ppgtt.scratch_pde_pd(st))
+    var n: u64 = 0
+    while n < ppgtt.PDP_COUNT {
+        link(pdp, n, ppgtt.pdp_phys(st, n))
+        n = n + 1
+    }
+    ppgtt.fill(pml4, ppgtt.pde_encode(scratch_pdp))
+    link(pml4, 0, pdp)
+    (*t).pml4 = pml4
+    (*t).pdp = pdp
+    (*t).scratch_pdp = scratch_pdp
+    return T_OK
+}
+
+fn ctx_set_pml4(ctx: u64, t: *mut Top) {
+    octets.st32(ctx, ppgtt.CTX_PDP0_UDW * DWORD, (*t).pml4 >> HIGH_SHIFT)
+    octets.st32(ctx, CTX_PDP0_LDW * DWORD, (*t).pml4 & LOW32)
+}
+
+// Counts top-level entries that differ from what create_top wrote. The lower levels keep their own audit.
+fn audit_top(st: u64, t: *mut Top) -> u64 {
+    var bad: u64 = 0
+    var i: u64 = 0
+    while i < ppgtt.ENTRIES {
+        var want: u64 = ppgtt.pde_encode((*t).scratch_pdp)
+        if i == 0 {
+            want = ppgtt.pde_encode((*t).pdp)
+        }
+        if entry((*t).pml4, i) != want {
+            bad = bad + 1
+        }
+        want = ppgtt.scratch_pde_pd(st)
+        if i < ppgtt.PDP_COUNT {
+            want = ppgtt.pde_encode(ppgtt.pdp_phys(st, i))
+        }
+        if entry((*t).pdp, i) != want || entry((*t).scratch_pdp, i) != ppgtt.scratch_pde_pd(st) {
+            bad = bad + 1
+        }
+        i = i + 1
+    }
+    return bad
+}

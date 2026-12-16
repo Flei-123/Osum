@@ -1,0 +1,829 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host model of the Tiger Lake blitter (BCS) for the Gen12 engine path: execlist submit queue, context image restored
+// by its LRI list, status buffer in the status page, 4-level page walk for every pixel address. Behaviour follows
+// Linux i915 (intel_lrc.c gen12_xcs_offsets, intel_execlists_submission.c, gen8_engine_cs.c, intel_migrate.c).
+import std.io
+import libc.octets
+import gpu.intel.engregs
+import gpu.intel.micmd
+import gpu.intel.lrc
+import gpu.intel.elsp
+import gpu.intel.engine
+import gpu.intel.engclass
+import gpu.intel.submit
+import gpu.intel.blt
+import gpu.intel.blit
+import gpu.intel.blitpool
+import gpu.intel.ppgtt
+import gpu.intel.ppgtt4
+import gpu.intel.ids
+import gpu.intel.nativepolicy
+
+const PAGE: u64 = 0x1000
+const RING_BYTES: u64 = 0x1000
+const GGTT_BASE: u64 = 0x100000
+const RING_AT: u64 = 0x0
+const CTX_AT: u64 = 0x1000
+const HWS_AT: u64 = 0x3000
+const SURF_AT: u64 = 0x4000
+const POOL_TOTAL: u64 = 0x8000
+const SURF_PITCH: u64 = 256
+const SURF_ROWS: u64 = 64
+const SURF_BYTES: u64 = 0x4000
+const BG_PIXEL: u64 = 0x11223344
+const REG_CAP: u64 = 96
+const NOT_FOUND: u64 = 0xffff
+const STEP_CAP: u64 = 4096
+const LOW32: u64 = 0xffffffff
+const HANG_BUDGET_US: u64 = 15000
+const PTE_MASK: u64 = 0x7ffffff000
+const PPGTT_PAGES: u64 = 16
+const SQ_LOG_CAP: u64 = 16
+const B: u64 = 0x22000
+const PDP0_UDW_REG: u64 = 0x274
+const PDP0_LDW_REG: u64 = 0x270
+const FAR_VA: u64 = 0x80000000
+// PML4 slot 1: the first address the 4-level space adds on top of the 4 GiB the page directories cover.
+const HIGH_VA: u64 = 0x8000000000
+
+static mut pool_raw: [u8; 40960] = [0 as u8; 40960]
+static mut ppgtt_raw: [u8; 73728] = [0 as u8; 73728]
+static mut ppgtt_state: [u64; 12] = [0; 12]
+static mut top: ppgtt4.Top = ppgtt4.Top { pml4: 0, pdp: 0, scratch_pdp: 0 }
+static mut base_cpu: u64 = 0
+static mut reg_off: [u64; 96] = [0; 96]
+static mut reg_val: [u64; 96] = [0; 96]
+static mut reg_n: u64 = 0
+static mut wr_count: u64 = 0
+static mut elsp_count: u64 = 0
+static mut loads: u64 = 0
+static mut sq_log_off: [u64; 16] = [0; 16]
+static mut sq_log_val: [u64; 16] = [0; 16]
+static mut sq_log_n: u64 = 0
+static mut gdrst_writes: u64 = 0
+static mut gdrst_last: u64 = 0
+static mut gdrst_val: u64 = 0
+static mut guc_domain_writes: u64 = 0
+static mut fw_state: u64 = 0
+static mut mode_val: u64 = 0
+static mut mi_mode_val: u64 = 0x100
+static mut reset_ctl: u64 = 0
+static mut hws_pga: u64 = 0
+static mut hwstam: u64 = 0
+static mut csb_ptr_writes: u64 = 0
+static mut csb_ptr_last: u64 = 0
+static mut csb_w: u64 = 11
+static mut hung: bool = false
+static mut faults: u64 = 0
+static mut total_us: u64 = 0
+static mut executed: u64 = 0
+static mut last_desc: u64 = 0
+static mut blt_fills: u64 = 0
+static mut blt_copies: u64 = 0
+static mut blt_flushes: u64 = 0
+static mut inj_noack: bool = false
+static mut inj_nomode: bool = false
+static mut inj_notready: bool = false
+static mut inj_stuck: bool = false
+static mut inj_drop_store: bool = false
+static mut inj_no_idle: bool = false
+static mut cmd_buf: [u32; 32] = [0; 32]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn align_up(p: u64) -> u64 {
+    return (p + PAGE - 1) & (~(PAGE - 1))
+}
+
+fn cpu_of(ggtt: u64) -> u64 {
+    return base_cpu + (ggtt - GGTT_BASE)
+}
+
+fn reg_find(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_n {
+        if reg_off[i as usize] == off {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn reg_set(off: u64, v: u64) {
+    var i: u64 = reg_find(off)
+    if i == NOT_FOUND {
+        if reg_n >= REG_CAP {
+            return
+        }
+        i = reg_n
+        reg_off[i as usize] = off
+        reg_n = reg_n + 1
+    }
+    reg_val[i as usize] = v
+}
+
+fn reg_get(off: u64) -> u64 {
+    let i: u64 = reg_find(off)
+    if i == NOT_FOUND {
+        return 0
+    }
+    return reg_val[i as usize]
+}
+
+fn apply_masked(old: u64, v: u64) -> u64 {
+    let mask: u64 = (v >> 16) & 0xffff
+    return (old & (~mask) & 0xffff) | (v & mask)
+}
+
+fn mem_st(ggtt: u64, v: u64) {
+    octets.st32(cpu_of(ggtt), 0, v)
+}
+
+// The hardware writes the status buffer into the status page only when RING_HWS_PGA points at it; the low dword carries
+// the context id the engine switched to in bits 25:15 (0x7ff = idle), which is what elsp.drain_hwsp consumes.
+fn csb_push(ctx_field: u64) {
+    if hws_pga != GGTT_BASE + HWS_AT {
+        return
+    }
+    csb_w = (csb_w + 1) % engregs.CSB_ENTRIES_GEN11
+    let at: u64 = base_cpu + HWS_AT + (engregs.HWSP_CSB_BUF_DW + csb_w * 2) * 4
+    octets.st32(at, 0, ctx_field << 15)
+    octets.st32(at, 4, 0)
+    octets.st32(base_cpu + HWS_AT, engregs.HWSP_CSB_WRITE_DW * 4, csb_w)
+}
+
+fn ring_dw(start: u64, head: u64) -> u64 {
+    return octets.ld32(cpu_of(start), head)
+}
+
+fn rdw(start: u64, head: u64, size: u64, i: u64) -> u64 {
+    return ring_dw(start, (head + i * 4) % size)
+}
+
+// 4-level walk from the PML4 the context restore loaded into PDP0; 0 = the GPU would take a page fault.
+fn walk(va: u64) -> u64 {
+    var table: u64 = ((reg_get(B + PDP0_UDW_REG) << 32) | reg_get(B + PDP0_LDW_REG)) & PTE_MASK
+    var shift: u64 = 39
+    var level: u64 = 0
+    while level < 4 {
+        if table == 0 {
+            return 0
+        }
+        let e: u64 = octets.ld64(table + ((va >> shift) & 0x1ff) * 8, 0)
+        if (e & 1) == 0 {
+            return 0
+        }
+        table = e & PTE_MASK
+        shift = shift - 9
+        level = level + 1
+    }
+    return table | (va & 0xfff)
+}
+
+fn gpu_st(va: u64, v: u64) -> bool {
+    let p: u64 = walk(va)
+    if p == 0 {
+        faults = faults + 1
+        return false
+    }
+    octets.st32(p, 0, v)
+    return true
+}
+
+fn gpu_ld(va: u64) -> u64 {
+    let p: u64 = walk(va)
+    if p == 0 {
+        faults = faults + 1
+        return 0
+    }
+    return octets.ld32(p, 0)
+}
+
+fn rect_valid(pitch: u64, x1: u64, y1: u64, x2: u64, y2: u64) -> bool {
+    return (pitch & 3) == 0 && x2 > x1 && y2 > y1 && x2 * 4 <= pitch
+}
+
+fn blt_fill(start: u64, head: u64, size: u64) -> u64 {
+    let d1: u64 = rdw(start, head, size, 1)
+    let d2: u64 = rdw(start, head, size, 2)
+    let d3: u64 = rdw(start, head, size, 3)
+    let addr: u64 = rdw(start, head, size, 4) | (rdw(start, head, size, 5) << 32)
+    let color: u64 = rdw(start, head, size, 6)
+    let pitch: u64 = d1 & 0xffff
+    if (d1 & 0xffff0000) != 0x03f00000 || !rect_valid(pitch, d2 & 0xffff, d2 >> 16, d3 & 0xffff, d3 >> 16) {
+        return 0
+    }
+    var y: u64 = d2 >> 16
+    while y < (d3 >> 16) {
+        var x: u64 = d2 & 0xffff
+        while x < (d3 & 0xffff) {
+            if !gpu_st(addr + y * pitch + x * 4, color) {
+                return 0
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    blt_fills = blt_fills + 1
+    return 28
+}
+
+// XY_FAST_COPY_BLT: same 10-dword layout as XY_SRC_COPY_BLT but the control dword carries no ROP.
+fn blt_copy(start: u64, head: u64, size: u64) -> u64 {
+    let d1: u64 = rdw(start, head, size, 1)
+    let d2: u64 = rdw(start, head, size, 2)
+    let d3: u64 = rdw(start, head, size, 3)
+    let dst: u64 = rdw(start, head, size, 4) | (rdw(start, head, size, 5) << 32)
+    let d6: u64 = rdw(start, head, size, 6)
+    let spitch: u64 = rdw(start, head, size, 7)
+    let src: u64 = rdw(start, head, size, 8) | (rdw(start, head, size, 9) << 32)
+    let dpitch: u64 = d1 & 0xffff
+    if (d1 & 0xffff0000) != 0x03000000 || !rect_valid(dpitch, d2 & 0xffff, d2 >> 16, d3 & 0xffff, d3 >> 16) {
+        return 0
+    }
+    var y: u64 = d2 >> 16
+    while y < (d3 >> 16) {
+        var x: u64 = d2 & 0xffff
+        while x < (d3 & 0xffff) {
+            let v: u64 = gpu_ld(src + ((d6 >> 16) + y - (d2 >> 16)) * spitch + ((d6 & 0xffff) + x - (d2 & 0xffff)) * 4)
+            if !gpu_st(dst + y * dpitch + x * 4, v) {
+                return 0
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    blt_copies = blt_copies + 1
+    return 40
+}
+
+// STORE_INDEX flush: the address dword is a byte offset into the context's own status page (ctx page 0).
+fn mi_flush(start: u64, head: u64, size: u64, ctx_ggtt: u64) -> u64 {
+    let d1: u64 = rdw(start, head, size, 1)
+    if d1 != blt.PPHWSP_SCRATCH {
+        return 0
+    }
+    mem_st(ctx_ggtt + d1, rdw(start, head, size, 3))
+    blt_flushes = blt_flushes + 1
+    return 16
+}
+
+fn exec_one(start: u64, head: u64, size: u64, ctx_ggtt: u64) -> u64 {
+    let dw: u64 = ring_dw(start, head)
+    if dw == micmd.MI_NOOP || dw == micmd.MI_USER_INTERRUPT {
+        return 4
+    }
+    if dw == micmd.store_dword_ggtt() {
+        if !inj_drop_store {
+            mem_st(rdw(start, head, size, 1), rdw(start, head, size, 3))
+        }
+        return 16
+    }
+    if dw == blt.CMD_XY_COLOR_BLT {
+        return blt_fill(start, head, size)
+    }
+    if dw == blt.CMD_XY_FAST_COPY_BLT {
+        return blt_copy(start, head, size)
+    }
+    if dw == blt.CMD_MI_FLUSH_DW {
+        return mi_flush(start, head, size, ctx_ggtt)
+    }
+    return 0
+}
+
+fn run_ring(state: u64, ctx_ggtt: u64) {
+    let start: u64 = reg_get(B + engregs.RING_START)
+    let size: u64 = (reg_get(B + engregs.RING_CTL) & 0x1ff000) + PAGE
+    var head: u64 = reg_get(B + engregs.RING_HEAD)
+    let tail: u64 = reg_get(B + engregs.RING_TAIL)
+    var steps: u64 = 0
+    while head != tail && steps < STEP_CAP {
+        let adv: u64 = exec_one(start, head, size, ctx_ggtt)
+        if adv == 0 {
+            hung = true
+            return
+        }
+        head = (head + adv) % size
+        steps = steps + 1
+    }
+    octets.st32(state, lrc.CTX_RING_HEAD * 4, head)
+}
+
+// Context restore is the LRI list at the top of the image, closed by MI_BATCH_BUFFER_END with bit 0 set. A Gen11+
+// engine refuses LRIs without the CS-MMIO flag and an image without the closing command.
+fn restore(state: u64) -> bool {
+    var i: u64 = 0
+    while i < lrc.IMAGE12_DWORDS {
+        let dw: u64 = octets.ld32(state, i * 4)
+        if dw == micmd.MI_BATCH_BUFFER_END_GEN11 {
+            return true
+        }
+        if dw == micmd.MI_NOOP {
+            i = i + 1
+        } else if (dw >> 23) == (micmd.OP_LOAD_REGISTER_IMM | (micmd.MI_LRI_CS_MMIO >> 23)) {
+            let pairs: u64 = ((dw & 0xff) + 1) / 2
+            var k: u64 = 0
+            while k < pairs {
+                reg_set(octets.ld32(state, (i + 1 + 2 * k) * 4), octets.ld32(state, (i + 2 + 2 * k) * 4))
+                k = k + 1
+            }
+            i = i + 1 + 2 * pairs
+        } else {
+            return false
+        }
+    }
+    return false
+}
+
+fn desc_ok(desc: u64) -> bool {
+    let mode: u64 = (desc >> 3) & 3
+    let cls: u64 = desc >> 61
+    let id: u64 = (desc >> 37) & 0x7ff
+    return (desc & lrc.DESC_VALID) != 0 && mode == 3 && cls == lrc.CLASS_COPY && id != 0 && id != elsp.CSB_IDLE_CTX && ((desc >> 48) & 0x3f) == 0
+}
+
+fn execute(desc: u64) {
+    executed = executed + 1
+    last_desc = desc
+    if hung || (mode_val & engregs.DISABLE_LEGACY_MODE) == 0 || (mi_mode_val & engregs.STOP_RING) != 0 {
+        return
+    }
+    if !desc_ok(desc) {
+        hung = true
+        return
+    }
+    let ctx_ggtt: u64 = desc & 0xfffff000
+    let state: u64 = cpu_of(ctx_ggtt) + lrc.STATE_OFFSET
+    if !restore(state) {
+        hung = true
+        return
+    }
+    csb_push(1)
+    run_ring(state, ctx_ggtt)
+    if !inj_no_idle {
+        csb_push(elsp.CSB_IDLE_CTX)
+    }
+}
+
+fn log_sq(off: u64, v: u64) {
+    if sq_log_n < SQ_LOG_CAP {
+        sq_log_off[sq_log_n as usize] = off
+        sq_log_val[sq_log_n as usize] = v
+        sq_log_n = sq_log_n + 1
+    }
+}
+
+fn on_gdrst(v: u64) {
+    gdrst_writes = gdrst_writes + 1
+    gdrst_last = v
+    if inj_stuck {
+        gdrst_val = v
+        return
+    }
+    if (v & engregs.GRDOM_BLT_GEN11) != 0 {
+        hung = false
+        mode_val = 0
+        mi_mode_val = engregs.STOP_RING
+        csb_w = engregs.CSB_ENTRIES_GEN11 - 1
+    }
+    if (v & engregs.GRDOM_BLT) != 0 {
+        guc_domain_writes = guc_domain_writes + 1
+    }
+    gdrst_val = 0
+}
+
+fn on_sq_load() {
+    loads = loads + 1
+    let sq: u64 = B + engregs.RING_EXECLIST_SQ
+    execute(reg_get(sq) | (reg_get(sq + 4) << 32))
+}
+
+fn mwr(off: u64, v: u64) -> u64 {
+    wr_count = wr_count + 1
+    let sq: u64 = B + engregs.RING_EXECLIST_SQ
+    if off == engregs.FORCEWAKE_GT {
+        fw_state = apply_masked(fw_state, v)
+    } else if off == B + engregs.RING_MODE {
+        if !inj_nomode {
+            mode_val = apply_masked(mode_val, v)
+        }
+    } else if off == B + engregs.RING_MI_MODE {
+        mi_mode_val = apply_masked(mi_mode_val, v)
+    } else if off == B + engregs.RING_HWS_PGA {
+        hws_pga = v
+    } else if off == B + engregs.RING_HWSTAM {
+        hwstam = v
+    } else if off == B + engregs.RING_ELSP {
+        elsp_count = elsp_count + 1
+    } else if off == B + engregs.RING_EXECLIST_CTL {
+        log_sq(off, v)
+        if (v & engregs.EL_CTRL_LOAD) != 0 {
+            on_sq_load()
+        }
+    } else if off >= sq && off < sq + 16 {
+        log_sq(off, v)
+        reg_set(off, v)
+    } else if off == B + engregs.RING_RESET_CTL {
+        reset_ctl = apply_masked(reset_ctl, v)
+    } else if off == engregs.GDRST {
+        on_gdrst(v)
+    } else if off == B + engregs.RING_CSB_PTR {
+        csb_ptr_writes = csb_ptr_writes + 1
+        csb_ptr_last = v
+    } else {
+        reg_set(off, v)
+    }
+    return 0
+}
+
+fn mrd(off: u64) -> u64 {
+    if off == engregs.FORCEWAKE_ACK_GT {
+        if inj_noack {
+            return 0
+        }
+        return fw_state & engregs.FORCEWAKE_KERNEL
+    }
+    if off == B + engregs.RING_MODE {
+        return mode_val
+    }
+    if off == B + engregs.RING_RESET_CTL {
+        if (reset_ctl & engregs.RESET_REQUEST) != 0 && !inj_notready {
+            return reset_ctl | engregs.RESET_READY
+        }
+        return reset_ctl
+    }
+    if off == engregs.GDRST {
+        return gdrst_val
+    }
+    return reg_get(off)
+}
+
+fn mus(n: u64) -> u64 {
+    total_us = total_us + n
+    return 0
+}
+
+fn fill_surface(v: u64) {
+    var j: u64 = 0
+    while j < SURF_BYTES {
+        octets.st32(base_cpu + SURF_AT, j, v)
+        j = j + 4
+    }
+}
+
+fn model_reset() {
+    reg_n = 0
+    wr_count = 0
+    elsp_count = 0
+    loads = 0
+    sq_log_n = 0
+    gdrst_writes = 0
+    gdrst_last = 0
+    gdrst_val = 0
+    guc_domain_writes = 0
+    fw_state = 0
+    mode_val = 0
+    mi_mode_val = engregs.STOP_RING
+    reset_ctl = 0
+    hws_pga = 0
+    hwstam = 0
+    csb_ptr_writes = 0
+    csb_ptr_last = 0
+    csb_w = engregs.CSB_ENTRIES_GEN11 - 1
+    hung = false
+    faults = 0
+    total_us = 0
+    executed = 0
+    last_desc = 0
+    blt_fills = 0
+    blt_copies = 0
+    blt_flushes = 0
+    inj_noack = false
+    inj_nomode = false
+    inj_notready = false
+    inj_stuck = false
+    inj_drop_store = false
+    inj_no_idle = false
+    var i: u64 = 0
+    while i < SURF_AT {
+        octets.st32(base_cpu, i, 0xdeadbeef)
+        i = i + 4
+    }
+    fill_surface(BG_PIXEL)
+}
+
+// Builds the address space the kernel builds: surface pages mapped at their own GGTT offsets, PML4 on top.
+fn build_space() -> bool {
+    let pool: u64 = align_up((&ppgtt_raw[0]) as u64)
+    let st: u64 = (&ppgtt_state[0]) as u64
+    if ppgtt.create(st, pool, PPGTT_PAGES) != ppgtt.P_OK {
+        return false
+    }
+    var i: u64 = 0
+    while i < SURF_BYTES / PAGE {
+        if ppgtt.map(st, GGTT_BASE + SURF_AT + i * PAGE, base_cpu + SURF_AT + i * PAGE, ppgtt.CACHE_UNCACHED, false) != ppgtt.P_OK {
+            return false
+        }
+        i = i + 1
+    }
+    return ppgtt4.create_top(st, &top) == ppgtt4.T_OK
+}
+
+fn layout() -> engine.Layout {
+    return engine.layout_new(engclass.bcs12(),
+        base_cpu + RING_AT, GGTT_BASE + RING_AT, RING_BYTES,
+        base_cpu + CTX_AT, GGTT_BASE + CTX_AT,
+        base_cpu + HWS_AT, GGTT_BASE + HWS_AT)
+}
+
+fn fresh() -> engine.Engine {
+    model_reset()
+    return engine.engine_new(layout())
+}
+
+fn hws_seqno() -> u64 {
+    return octets.ld32(base_cpu + HWS_AT, 0x400)
+}
+
+fn ready() -> engine.Engine {
+    var e: engine.Engine = fresh()
+    engine.setup(mrd, mwr, mus, &e)
+    ppgtt4.ctx_set_pml4(engine.state_page(&e), &top)
+    return e
+}
+
+fn dw(state: u64, i: u64) -> u64 {
+    return octets.ld32(state, i * 4)
+}
+
+fn test_encoders() {
+    chk("bcs reset domain is bit 2 on gen11+", engregs.GRDOM_BLT_GEN11 == 4 && engregs.GRDOM_BLT == 8)
+    chk("submit queue registers", engregs.RING_EXECLIST_SQ == 0x510 && engregs.RING_EXECLIST_CTL == 0x550 && engregs.EL_CTRL_LOAD == 1)
+    chk("legacy mode off bit", engregs.DISABLE_LEGACY_MODE == 8 && engregs.RUN_LIST_ENABLE == 0x8000)
+    chk("status buffer in the status page", engregs.HWSP_CSB_BUF_DW == 0x10 && engregs.HWSP_CSB_WRITE_DW == 0x2f && engregs.CSB_ENTRIES_GEN11 == 12)
+    chk("status pointer reset value", engregs.CSB_PTR_RESET_GEN11 == 0xffff0b0b)
+    chk("lri header carries the cs-mmio flag", micmd.lri_header_cs(13, true) == 0x11081019 && micmd.lri_header(13, true) == 0x11001019)
+    chk("context batch end carries bit 0", micmd.MI_BATCH_BUFFER_END_GEN11 == 0x05000001)
+    chk("descriptor: 64-bit mode, class copy, id 1", lrc.descriptor12(0x103000, 1, lrc.CLASS_COPY) == 0x6000002000103119)
+    chk("descriptor: engine instance stays 0", ((lrc.descriptor12(0x103000, 1, 3) >> 48) & 0x3f) == 0)
+    chk("descriptor: id masked to 11 bits", ((lrc.descriptor12(0x103000, 0xfff, 3) >> 37) & 0x7ff) == 0x7ff)
+    chk("fast copy opcode", blt.CMD_XY_FAST_COPY_BLT == 0x50800008)
+    chk("flush offset is the status page scratch dword", blt.PPHWSP_SCRATCH == 0xd0)
+    let out: u64 = (&cmd_buf[0]) as u64
+    chk("fast copy: ten dwords", blt.copy_fast(out, 0x1000, 256, 1, 2, 5, 6, 0x2000, 128, 3, 4) == 10)
+    chk("fast copy: header and control", dw(out, 0) == 0x50800008 && dw(out, 1) == 0x03000100)
+    chk("fast copy: rectangle and addresses", dw(out, 2) == 0x00020001 && dw(out, 3) == 0x00060005 && dw(out, 4) == 0x1000 && dw(out, 5) == 0)
+    chk("fast copy: source", dw(out, 6) == 0x00040003 && dw(out, 7) == 128 && dw(out, 8) == 0x2000 && dw(out, 9) == 0)
+    chk("flush12: store-index flush without a gtt address", blt.flush12(out) == 4 && dw(out, 0) == 0x13204002 && dw(out, 1) == 0xd0 && dw(out, 2) == 0 && dw(out, 3) == 0)
+    chk("fill is unchanged on gen12", blt.fill(out, 0x1000, 256, 1, 2, 5, 6, 0xff00ff) == 7 && dw(out, 0) == 0x54300005 && dw(out, 1) == 0x03f00100)
+    let l: engine.Layout = layout()
+    chk("gen12 layout: domain, image and flags", l.gen12 && l.domain == 4 && l.image == lrc.IMAGE_XCS12 && l.class_id == 3 && l.base == B)
+    chk("gen12 layout: forcewake is the gt well", l.fw_req == engregs.FORCEWAKE_GT && l.fw_ack == engregs.FORCEWAKE_ACK_GT)
+    chk("gen9 layout stays gen9", !engine.layout_new(engclass.bcs(), 0x1000, 0x2000, RING_BYTES, 0x3000, 0x4000, 0x5000, 0x6000).gen12)
+}
+
+fn test_image() {
+    var e: engine.Engine = fresh()
+    let st: u64 = engine.state_page(&e)
+    chk("image: init ok", lrc.init_image(lrc.IMAGE_XCS12, st, B, GGTT_BASE + RING_AT, RING_BYTES))
+    chk("image: first dword is a nop", dw(st, 0) == 0)
+    chk("image: block one header", dw(st, 1) == micmd.lri_header_cs(13, true))
+    chk("image: context control register", dw(st, 2) == B + 0x244 && dw(st, 3) == 0x00090009)
+    chk("image: head tail start ctl registers", dw(st, 4) == B + 0x34 && dw(st, 6) == B + 0x30 && dw(st, 8) == B + 0x38 && dw(st, 10) == B + 0x3c)
+    chk("image: ring start and control values", dw(st, 9) == GGTT_BASE + RING_AT && dw(st, 11) == 1)
+    chk("image: bb per ctx and timestamp registers", dw(st, 24) == B + 0x180 && dw(st, 26) == B + 0x2b4)
+    chk("image: five nops before the pdp block", dw(st, 28) == 0 && dw(st, 29) == 0 && dw(st, 30) == 0 && dw(st, 31) == 0 && dw(st, 32) == 0)
+    chk("image: block two header", dw(st, 33) == micmd.lri_header_cs(9, true))
+    chk("image: timestamp and pdp registers", dw(st, 34) == B + 0x3a8 && dw(st, 36) == B + 0x28c && dw(st, 48) == B + 0x274 && dw(st, 50) == B + 0x270)
+    chk("image: closed with batch end bit 0", dw(st, 52) == 0x05000001)
+    chk("image: length is 53 dwords", lrc.IMAGE12_DWORDS == 53 && lrc.image_dwords() == 69)
+    chk("image: pdp0 slots match the pml4 setter", ppgtt.CTX_PDP0_UDW == 49 && ppgtt4.CTX_PDP0_LDW == 51)
+    chk("image: unaligned ring refused", !lrc.init_image(lrc.IMAGE_XCS12, st, B, GGTT_BASE + RING_AT + 4, RING_BYTES))
+    chk("image: unaligned state refused", !lrc.init_image(lrc.IMAGE_XCS12, st + 4, B, GGTT_BASE + RING_AT, RING_BYTES))
+    chk("image: gen9 image differs", lrc.init_image(lrc.IMAGE_XCS, st, B, GGTT_BASE + RING_AT, RING_BYTES) && dw(st, 1) == micmd.lri_header(14, true))
+}
+
+fn test_setup() {
+    var e: engine.Engine = fresh()
+    chk("setup: S_OK", engine.setup(mrd, mwr, mus, &e) == engine.S_OK)
+    chk("setup: engine ready", e.status == engine.E_READY)
+    chk("setup: legacy mode switched off", (mode_val & engregs.DISABLE_LEGACY_MODE) != 0 && (mode_val & engregs.RUN_LIST_ENABLE) == 0)
+    chk("setup: status page address programmed", hws_pga == GGTT_BASE + HWS_AT)
+    chk("setup: status page write mask all ones", hwstam == LOW32)
+    chk("setup: ring not stopped", (mi_mode_val & engregs.STOP_RING) == 0)
+    chk("setup: csb pointers reset through the register", csb_ptr_writes == 1 && csb_ptr_last == 0xffff0b0b)
+    chk("setup: csb write pointer on the last entry", octets.ld32(base_cpu + HWS_AT, 0x2f * 4) == 11)
+    chk("setup: csb entries start unwritten", octets.ld32(base_cpu + HWS_AT, 0x10 * 4) == LOW32 && octets.ld32(base_cpu + HWS_AT, 0x27 * 4) == LOW32)
+    chk("setup: csb read index on the last entry", e.csb.read == 11)
+    chk("setup: forcewake released", fw_state == 0)
+    chk("setup: no legacy elsp write", elsp_count == 0 && loads == 0)
+    e = fresh()
+    inj_nomode = true
+    chk("setup mode refused: S_MODE", engine.setup(mrd, mwr, mus, &e) == engine.S_MODE)
+    chk("setup mode refused: engine not ready", e.status != engine.E_READY)
+    e = fresh()
+    inj_noack = true
+    chk("setup no ack: S_NO_WAKE", engine.setup(mrd, mwr, mus, &e) == engine.S_NO_WAKE)
+    chk("setup no ack: nothing but forcewake written", wr_count == 2)
+}
+
+fn test_submit() {
+    var e: engine.Engine = ready()
+    chk("store: S_OK", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK)
+    chk("store: seqno 1 in the status page", hws_seqno() == 1)
+    chk("store: one queue load", loads == 1 && executed == 1)
+    chk("store: legacy elsp never written", elsp_count == 0)
+    chk("store: port 1 cleared first, port 0 second, kick last", sq_log_n == 5 && sq_log_off[0] == B + 0x518 && sq_log_off[1] == B + 0x51c
+        && sq_log_off[2] == B + 0x510 && sq_log_off[3] == B + 0x514 && sq_log_off[4] == B + 0x550)
+    chk("store: port 1 empty, load bit on the kick", sq_log_val[0] == 0 && sq_log_val[1] == 0 && sq_log_val[4] == 1)
+    chk("store: descriptor halves", sq_log_val[2] == 0x00101119 && sq_log_val[3] == 0x60000020)
+    chk("store: descriptor is what the engine decodes", last_desc == lrc.descriptor12(GGTT_BASE + CTX_AT, 1, 3))
+    chk("store: tail 24 bytes, qword aligned", e.ring.tail == 24)
+    chk("store: context head follows the engine", lrc.head(engine.state_page(&e)) == e.ring.tail)
+    chk("store: csb saw busy and idle", e.csb.events == 2 && e.csb.completes == 1)
+    chk("store: forcewake released", fw_state == 0)
+    chk("store: no reset", gdrst_writes == 0)
+    var n: u64 = 0
+    var oks: u64 = 0
+    while n < 300 {
+        if submit.run_store(mrd, mwr, mus, &e) == engine.S_OK {
+            oks = oks + 1
+        }
+        n = n + 1
+    }
+    chk("store x300 across ring wraps: all ok", oks == 300 && hws_seqno() == 301)
+    chk("store x300: csb completions follow the submits", e.csb.completes == 301 && e.csb.events == 602)
+    chk("store x300: no hang", e.hangs == 0)
+}
+
+fn test_csb() {
+    var e: engine.Engine = ready()
+    inj_no_idle = true
+    chk("csb: a busy entry alone is no completion", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK && e.csb.events == 1 && e.csb.completes == 0)
+    inj_no_idle = false
+    chk("csb: the idle entry completes the submit", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK && e.csb.events == 3 && e.csb.completes == 1)
+    octets.st32(base_cpu + HWS_AT, engregs.HWSP_CSB_WRITE_DW * 4, 12)
+    chk("csb: a write pointer past the last entry is ignored", elsp.drain_hwsp(base_cpu + HWS_AT, &e.csb) == 0 && e.csb.events == 3)
+}
+
+fn px(x: u64, y: u64) -> u64 {
+    return octets.ld32(base_cpu + SURF_AT, y * SURF_PITCH + x * 4)
+}
+
+fn count_px(v: u64) -> u64 {
+    var n: u64 = 0
+    var y: u64 = 0
+    while y < SURF_ROWS {
+        var x: u64 = 0
+        while x < SURF_PITCH / 4 {
+            if px(x, y) == v {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn new_blit(ggtt: u64) -> blit.Blit {
+    return blit.blit_new12(blit.surface_new(ggtt, SURF_PITCH, SURF_BYTES), (&cmd_buf[0]) as u64)
+}
+
+fn test_blit() {
+    var e: engine.Engine = ready()
+    var b: blit.Blit = new_blit(GGTT_BASE + SURF_AT)
+    chk("fill: S_OK", blit.fill_rect(mrd, mwr, mus, &e, &b, 8, 4, 24, 12, 0xff00ff) == engine.S_OK)
+    chk("fill: rectangle through the 4-level tables", px(8, 4) == 0xff00ff && px(23, 11) == 0xff00ff && count_px(0xff00ff) == 16 * 8)
+    chk("fill: neighbours untouched", px(7, 4) == BG_PIXEL && px(24, 4) == BG_PIXEL && px(8, 3) == BG_PIXEL && px(8, 12) == BG_PIXEL)
+    chk("fill: flush executed", blt_flushes == 1 && blt_fills == 1)
+    chk("copy: S_OK", blit.copy_rect(mrd, mwr, mus, &e, &b, 40, 20, 8, 4, 16, 8) == engine.S_OK)
+    chk("copy: pixels arrive", px(40, 20) == 0xff00ff && px(55, 27) == 0xff00ff && count_px(0xff00ff) == 2 * 16 * 8)
+    chk("copy: source and surroundings intact", px(8, 4) == 0xff00ff && px(39, 20) == BG_PIXEL && px(40, 28) == BG_PIXEL)
+    chk("copy: fast copy and a second flush ran", blt_copies == 1 && blt_flushes == 2 && faults == 0)
+    chk("blit counters", b.fills == 1 && b.copies == 1 && b.rejects == 0 && b.errors == 0)
+    chk("blit: no hang, no reset", e.hangs == 0 && e.resets == 0 && gdrst_writes == 0)
+    chk("blit: overlapping copy rejected", blit.copy_rect(mrd, mwr, mus, &e, &b, 10, 5, 8, 4, 16, 8) == blit.B_REJECT && b.rejects == 1)
+    chk("blit: outside rectangle rejected", blit.fill_rect(mrd, mwr, mus, &e, &b, 0, 0, 65, 4, 1) == blit.B_REJECT)
+    chk("blit: rejects submit nothing", loads == 2 && e.submits == 2)
+}
+
+fn test_unmapped() {
+    var e: engine.Engine = ready()
+    var far: blit.Blit = new_blit(FAR_VA)
+    chk("far address: the scratch hierarchy takes the write", blit.fill_rect(mrd, mwr, mus, &e, &far, 0, 0, 8, 4, 0x123456) == engine.S_OK && faults == 0)
+    var high: blit.Blit = new_blit(HIGH_VA)
+    chk("pml4 slot 1: the scratch hierarchy takes the write", blit.fill_rect(mrd, mwr, mus, &e, &high, 0, 0, 8, 4, 0x654321) == engine.S_OK && faults == 0)
+    chk("far addresses never reach the surface", count_px(0x123456) == 0 && count_px(0x654321) == 0)
+    chk("far addresses share the scratch page", walk(FAR_VA) != 0 && (walk(FAR_VA) >> 12) == (walk(HIGH_VA) >> 12) && in_surface(walk(FAR_VA) & (~0xfff)) == 0)
+    var near: blit.Blit = new_blit(GGTT_BASE + SURF_AT)
+    let pml4_0: u64 = octets.ld64(top.pml4, 0)
+    octets.st64(top.pml4, 0, 0)
+    chk("not-present pml4 entry: the page fault is a hang", blit.fill_rect(mrd, mwr, mus, &e, &near, 0, 0, 8, 4, 0xabcdef) == engine.S_HUNG && faults >= 1)
+    octets.st64(top.pml4, 0, pml4_0)
+    chk("after the fault: reset once, engine ready", e.status == engine.E_READY && e.resets == 1 && gdrst_last == 4)
+    chk("after the fault: blits work again", blit.fill_rect(mrd, mwr, mus, &e, &near, 0, 0, 8, 4, 0xabcdef) == engine.S_OK && count_px(0xabcdef) == 32)
+}
+
+fn test_hang() {
+    var e: engine.Engine = ready()
+    var cmd: [u32; 2] = [0x7fffffff, 0]
+    let t0: u64 = total_us
+    chk("bad command: S_HUNG", submit.run_dwords(mrd, mwr, mus, &e, (&cmd[0]) as u64, 1) == engine.S_HUNG)
+    chk("bad command: wait is bounded", total_us - t0 <= HANG_BUDGET_US)
+    chk("bad command: hang and reset counted", e.hangs == 1 && e.resets == 1)
+    chk("bad command: only the gen11 blitter domain is reset", gdrst_writes == 1 && gdrst_last == 4 && guc_domain_writes == 0)
+    chk("bad command: engine ready again with legacy mode off", e.status == engine.E_READY && (mode_val & engregs.DISABLE_LEGACY_MODE) != 0)
+    chk("bad command: status buffer pointers reset again", csb_ptr_writes == 2 && e.csb.read == 11)
+    chk("bad command: bad dwords skipped", lrc.head(engine.state_page(&e)) == e.ring.tail)
+    chk("bad command: forcewake released", fw_state == 0)
+    chk("after hang: store ok", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK && hws_seqno() == 2)
+    chk("after hang: store ok again", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK && hws_seqno() == 3)
+    e = ready()
+    inj_notready = true
+    chk("not ready: still S_HUNG", submit.run_dwords(mrd, mwr, mus, &e, (&cmd[0]) as u64, 1) == engine.S_HUNG && gdrst_writes == 1)
+    e = ready()
+    inj_stuck = true
+    chk("gdrst stuck: S_DEAD_RESET and dead engine", submit.run_dwords(mrd, mwr, mus, &e, (&cmd[0]) as u64, 1) == engine.S_DEAD_RESET && e.status == engine.E_DEAD)
+    let w: u64 = wr_count
+    chk("dead engine: store refused with zero writes", submit.run_store(mrd, mwr, mus, &e) == engine.S_DEAD && wr_count == w)
+    e = ready()
+    inj_drop_store = true
+    chk("dropped fence: reported as hang", submit.run_store(mrd, mwr, mus, &e) == engine.S_HUNG)
+    inj_drop_store = false
+    chk("dropped fence: engine recovers", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK)
+}
+
+fn test_top_levels() {
+    let st: u64 = (&ppgtt_state[0]) as u64
+    var e: engine.Engine = ready()
+    chk("top: context restore loads the pml4 into pdp0", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK && ((reg_get(B + PDP0_UDW_REG) << 32) | reg_get(B + PDP0_LDW_REG)) == top.pml4)
+    chk("top: surface address walks to the surface page", walk(GGTT_BASE + SURF_AT + 0x1234) == base_cpu + SURF_AT + 0x1234)
+    chk("top: audit clean", ppgtt4.audit_top(st, &top) == 0)
+    chk("top: three pages from the pool", ppgtt4.TOP_PAGES == 3 && top.pml4 != 0 && top.pdp != 0 && top.scratch_pdp != 0)
+    let pml4_0: u64 = octets.ld64(top.pml4, 0)
+    octets.st64(top.pml4, 0, 0)
+    chk("top: broken pml4 entry detected", ppgtt4.audit_top(st, &top) == 1)
+    octets.st64(top.pml4, 0, pml4_0)
+    let pdp_1: u64 = octets.ld64(top.pdp + 8, 0)
+    octets.st64(top.pdp + 8, 0, pdp_1 ^ 0x1000)
+    chk("top: broken pdp entry detected", ppgtt4.audit_top(st, &top) == 1)
+    octets.st64(top.pdp + 8, 0, pdp_1)
+    octets.st64(top.scratch_pdp + 16, 0, 0)
+    chk("top: broken scratch pdp entry detected", ppgtt4.audit_top(st, &top) == 1)
+    octets.st64(top.scratch_pdp + 16, 0, ppgtt.scratch_pde_pd(st))
+    chk("top: audit clean again", ppgtt4.audit_top(st, &top) == 0)
+    chk("top: lower levels audit clean", ppgtt.audit(st, in_surface) == 0)
+}
+
+fn in_surface(phys: u64) -> u64 {
+    if phys >= base_cpu + SURF_AT && phys < base_cpu + SURF_AT + SURF_BYTES {
+        return 1
+    }
+    return 0
+}
+
+fn test_policy() {
+    chk("policy: elsq registers allowed on gen12", blitpool.engine_write_ok(B + 0x510, 1, true) && blitpool.engine_write_ok(B + 0x51c, 1, true)
+        && blitpool.engine_write_ok(B + 0x550, 1, true) && blitpool.engine_write_ok(B + engregs.RING_HWSTAM, LOW32, true))
+    chk("policy: legacy elsp refused on gen12", !blitpool.engine_write_ok(B + engregs.RING_ELSP, 1, true))
+    chk("policy: elsq registers refused on gen9", !blitpool.engine_write_ok(B + 0x510, 1, false) && !blitpool.engine_write_ok(B + 0x550, 1, false))
+    chk("policy: shared registers allowed", blitpool.engine_write_ok(B + engregs.RING_MODE, 1, true) && blitpool.engine_write_ok(B + engregs.RING_HWS_PGA, 1, true)
+        && blitpool.engine_write_ok(engregs.FORCEWAKE_GT, 1, true) && blitpool.engine_write_ok(B + engregs.RING_CSB_PTR, 1, true))
+    chk("policy: gen11 blitter domain allowed", blitpool.engine_write_ok(engregs.GDRST, 4, true))
+    chk("policy: guc domain and others refused on gen12", !blitpool.engine_write_ok(engregs.GDRST, 8, true) && !blitpool.engine_write_ok(engregs.GDRST, 1, true)
+        && !blitpool.engine_write_ok(engregs.GDRST, 6, true))
+    chk("policy: gen9 blitter domain still bit 3", blitpool.engine_write_ok(engregs.GDRST, 8, false) && !blitpool.engine_write_ok(engregs.GDRST, 4, false))
+    chk("policy: ring tail not writable directly", !blitpool.engine_write_ok(B + engregs.RING_TAIL, 8, true))
+    chk("policy: kick registers publish the pool", blitpool.is_elsp(B + engregs.RING_EXECLIST_CTL) && blitpool.is_elsp(B + engregs.RING_ELSP) && !blitpool.is_elsp(B + 0x510))
+    chk("policy: gen12 layout from the pool", blitpool.layout(0x10000, 0x200000, true).gen12 && !blitpool.layout(0x10000, 0x200000, false).gen12)
+    chk("ids: only tiger lake uses the gen12 engines", ids.uses_gen12_engines(ids.GEN_TGL) && !ids.uses_gen12_engines(ids.GEN_ICL) && !ids.uses_gen12_engines(ids.GEN_ADL)
+        && !ids.uses_gen12_engines(ids.GEN_KBL))
+    chk("policy: tiger lake and gen9 may drive engines", nativepolicy.may_drive_engines(ids.GEN_TGL) && nativepolicy.may_drive_engines(ids.GEN_KBL) && nativepolicy.may_drive_engines(ids.GEN_SKL))
+    chk("policy: gen11 and alder lake may not", !nativepolicy.may_drive_engines(ids.GEN_ICL) && !nativepolicy.may_drive_engines(ids.GEN_ADL))
+}
+
+fn main() -> i32 {
+    base_cpu = align_up((&pool_raw[0]) as u64)
+    model_reset()
+    chk("ppgtt: address space builds", build_space())
+    test_encoders()
+    test_image()
+    test_setup()
+    test_submit()
+    test_csb()
+    test_blit()
+    test_unmapped()
+    test_hang()
+    test_top_levels()
+    test_policy()
+    return 0
+}

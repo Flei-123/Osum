@@ -2,14 +2,19 @@
 import libc.octets
 
 export {
-    fill, copy, flush, rect_ok, rects_disjoint,
+    fill, copy, copy_fast, flush, flush12, rect_ok, rects_disjoint,
     FILL_DWORDS, COPY_DWORDS, FLUSH_DWORDS, MAX_COORD, MAX_PITCH, PIXEL_BYTES,
-    CMD_XY_COLOR_BLT, CMD_XY_SRC_COPY_BLT, CMD_MI_FLUSH_DW
+    CMD_XY_COLOR_BLT, CMD_XY_SRC_COPY_BLT, CMD_XY_FAST_COPY_BLT, CMD_MI_FLUSH_DW, PPHWSP_SCRATCH
 }
 
 const CMD_XY_COLOR_BLT: u64 = 0x54300005
 const CMD_XY_SRC_COPY_BLT: u64 = 0x54f00008
+// Linux GEN9_XY_FAST_COPY_BLT_CMD | 8: the copy Tiger Lake migration uses (no ROP field, same 10-dword layout).
+const CMD_XY_FAST_COPY_BLT: u64 = 0x50800008
 const CMD_MI_FLUSH_DW: u64 = 0x13204002
+// With STORE_INDEX the flush address is a byte offset into the context's own status page: dword 0x34 is the scratch
+// slot Linux uses (LRC_PPHWSP_SCRATCH_ADDR), so no GGTT address and no USE_GTT bit.
+const PPHWSP_SCRATCH: u64 = 0xd0
 const FLUSH_USE_GTT: u64 = 0x4
 const DEPTH_32: u64 = 0x3000000
 const ROP_SRC_COPY: u64 = 0xcc0000
@@ -44,9 +49,9 @@ fn fill(out: u64, dst: u64, pitch: u64, x1: u64, y1: u64, x2: u64, y2: u64, colo
     return FILL_DWORDS
 }
 
-fn copy(out: u64, dst: u64, dst_pitch: u64, x1: u64, y1: u64, x2: u64, y2: u64, src: u64, src_pitch: u64, sx: u64, sy: u64) -> u64 {
-    put(out, 0, CMD_XY_SRC_COPY_BLT)
-    put(out, 1, DEPTH_32 | ROP_SRC_COPY | dst_pitch)
+fn copy_with(out: u64, cmd: u64, ctl: u64, dst: u64, x1: u64, y1: u64, x2: u64, y2: u64, src: u64, src_pitch: u64, sx: u64, sy: u64) -> u64 {
+    put(out, 0, cmd)
+    put(out, 1, ctl)
     put(out, 2, xy(x1, y1))
     put(out, 3, xy(x2, y2))
     put(out, 4, dst)
@@ -58,9 +63,25 @@ fn copy(out: u64, dst: u64, dst_pitch: u64, x1: u64, y1: u64, x2: u64, y2: u64, 
     return COPY_DWORDS
 }
 
+fn copy(out: u64, dst: u64, dst_pitch: u64, x1: u64, y1: u64, x2: u64, y2: u64, src: u64, src_pitch: u64, sx: u64, sy: u64) -> u64 {
+    return copy_with(out, CMD_XY_SRC_COPY_BLT, DEPTH_32 | ROP_SRC_COPY | dst_pitch, dst, x1, y1, x2, y2, src, src_pitch, sx, sy)
+}
+
+fn copy_fast(out: u64, dst: u64, dst_pitch: u64, x1: u64, y1: u64, x2: u64, y2: u64, src: u64, src_pitch: u64, sx: u64, sy: u64) -> u64 {
+    return copy_with(out, CMD_XY_FAST_COPY_BLT, DEPTH_32 | dst_pitch, dst, x1, y1, x2, y2, src, src_pitch, sx, sy)
+}
+
 fn flush(out: u64, scratch: u64) -> u64 {
     put(out, 0, CMD_MI_FLUSH_DW)
     put(out, 1, scratch | FLUSH_USE_GTT)
+    put(out, 2, 0)
+    put(out, 3, 0)
+    return FLUSH_DWORDS
+}
+
+fn flush12(out: u64) -> u64 {
+    put(out, 0, CMD_MI_FLUSH_DW)
+    put(out, 1, PPHWSP_SCRATCH)
     put(out, 2, 0)
     put(out, 3, 0)
     return FLUSH_DWORDS

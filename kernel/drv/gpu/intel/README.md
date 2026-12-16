@@ -32,4 +32,5 @@ Scanout proof (`igscan.fi`, shown in `/proc/intelgpu`): the bridge screenshot re
 
 - `igrc6.fi`: runs `gpu.intel.rc6` once after the driver bound (only when the intelgpu driver is wanted; boot word `norc6`
   skips it). `/proc/intelgpu`: `rc6=` (0 not run, 1 ok, 2 forcewake, 3 verify, 4 gen), `rc6_residency=`.
+- `igblit.fi` (boot word `intelgpublit`): Gen9 (ELSP) and Tiger Lake (ELSQ, 4-level PPGTT built by `igppgtt.fi`) blitter bring-up with a pixel self-test; `/proc/intelgpu` `blit_*`, `ppgtt_*`, fault registers per generation. Not default on; Gen12 is unproven on silicon (`docs/INTEL-GPU.md` section 19).
 - `igengine.fi`: read-only sampler of the four engines' `RING_MI_MODE` idle bit (16 reads, 20 us apart, per `/proc/gpu` read); cumulative counters `gpu0.eng_*`, decoding in `lib/gpu/intel/engidle.fi`.

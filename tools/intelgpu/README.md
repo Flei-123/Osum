@@ -3,6 +3,7 @@
 Host gate for `lib/gpu/intel` (row `intelgpu` in `tools/qa/gates.tsv`): `run.sh` compiles every library module with `--profile=kernel`, builds the oracles and runs mutation counter-proofs (`mutate <name> <module> '<sed>'` must turn the oracle named by `ORACLE=` red; the mutation must change the file).
 
 - Gen9 (real HP HD 620 register image, EDID and DPCD): `oracle.fi`, `phase2.fi`, `flush.fi`, `display.fi`, `probe.fi`, `vblank.fi`; engine and PPGTT models: `engine.fi`, `ppgtt.fi`, `rcs*.fi`, `spin.fi`, `rc6.fi`.
+- Gen12 blitter: `engine12.fi` (Tiger Lake BCS model: ELSQ, context restore from the LRI list, status page buffer, 4-level page walk; mutants `en12_*`).
 - Gen11/12: `gen12.fi` (ids, display map, scanout check, native policy; synthetic registers) and `surface.fi` (real Surface Laptop 4 / Tiger Lake firmware register image and DPCD reply read on 11.12.2026, run through the display map, scanout check, snapshot, cursor DDB guard, PSR guard, frame counter and AUX parser).
 - `cursor_fallback.fi`, `hpselftest.sh`, `kernel_order.py`: cursor/fallback model and kernel step-order checks.
 

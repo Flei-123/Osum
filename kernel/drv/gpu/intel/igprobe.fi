@@ -4,6 +4,7 @@ profile kernel
 import serial
 import mm.mmframe
 import gpu.intel.ggtt
+import gpu.intel.ids
 import gpu.intel.ppat
 import gpu.intel.blitprobe
 import gpu.intel.engregs
@@ -37,6 +38,10 @@ const SETTLE_US: u64 = 2000
 const FAULT_REG: u64 = 0x4094
 const FAULT_TLB0: u64 = 0x4b10
 const FAULT_TLB1: u64 = 0x4b14
+// Gen12 moved the fault registers (Linux GEN12_RING_FAULT_REG, GEN12_FAULT_TLB_DATA0/1).
+const GEN12_FAULT_REG: u64 = 0xcec4
+const GEN12_FAULT_TLB0: u64 = 0xceb8
+const GEN12_FAULT_TLB1: u64 = 0xcebc
 const RING_IPEHR: u64 = 0x68
 const RING_EIR: u64 = 0xb0
 
@@ -233,7 +238,11 @@ fn probe_one(index: u64, variant: u64, fill: fn(u64, u64, u64, u64, u64) -> u64)
     return blitprobe.choose_view(mask_a, mask_b, blitprobe.RECT_FULL)
 }
 
+// 0x40e0/0x40e4 are the Gen8 PAT: on Gen11+ the table lives at 0x4800 and these offsets must stay untouched.
 fn program_pat() -> bool {
+    if probe.gen_x10() >= ids.GEN_ICL {
+        return false
+    }
     if fwake.get(mmio.rd, mmio.wr, mmio.us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {
         return false
     }
@@ -249,9 +258,15 @@ fn program_pat() -> bool {
 }
 
 fn capture_faults() {
-    g_fault = mmio.rd(FAULT_REG)
-    g_tlb0 = mmio.rd(FAULT_TLB0)
-    g_tlb1 = mmio.rd(FAULT_TLB1)
+    if probe.gen_x10() >= ids.GEN_ICL {
+        g_fault = mmio.rd(GEN12_FAULT_REG)
+        g_tlb0 = mmio.rd(GEN12_FAULT_TLB0)
+        g_tlb1 = mmio.rd(GEN12_FAULT_TLB1)
+    } else {
+        g_fault = mmio.rd(FAULT_REG)
+        g_tlb0 = mmio.rd(FAULT_TLB0)
+        g_tlb1 = mmio.rd(FAULT_TLB1)
+    }
     g_acthd = mmio.rd(engregs.BCS_BASE + engregs.RING_ACTHD)
     g_ipehr = mmio.rd(engregs.BCS_BASE + RING_IPEHR)
     g_eir = mmio.rd(engregs.BCS_BASE + RING_EIR)

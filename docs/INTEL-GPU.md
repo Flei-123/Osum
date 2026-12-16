@@ -247,3 +247,38 @@ HP HD Graphics 620 (KBL, `8086:5916`), one-shot `Osum (GPU trial)` entry in `osb
   - `gpu0.gen_x10`, `gpu0.device_id`: driver identity line (generation, build id from `/proc/version`).
 - Shared memory: used = scanout buffer bytes (`gpu0.vram_used_bytes`), limit = half of the installed RAM (`tmgpumodel.shared_limit_bytes`, Windows convention); only with a real limit does the page draw a used/limit bar.
 - Gates: `tools/tmgpu/run.sh` (window math + mutants), `tools/intelgpu/engidle.fi` (engine blocks, idle bit, 5 mutants).
+
+## 19. Gen12 engines: plan and the Tiger Lake blitter path (16.12.2026, host + QEMU only, NOT yet run on silicon)
+
+Goal (boss, 16.12.): the Surface Laptop 4 (Iris Xe, TGL `8086:9a49`) must stop doing all drawing and compositing on the CPU. Live state of build 8733: `/proc/intelgpu` `gen=120 pipe=0 flip_status=7 rc6=1 hw_cursor=0`, `/proc/gpu` `eng_render/copy/video/enhance 0`, `comp_us_max 14242`, idle CPU 18-26 %, SAM peak 54 C (target <= 42 C). Before this section Gen12 drove only the display (flip, back buffer, RC6, idle sampler); `nativepolicy.may_drive_engines` refused every engine.
+
+Sources compared (Linux master, `drivers/gpu/drm/i915/gt/`): `intel_lrc.c` (`gen12_xcs_offsets`, `lrc_descriptor`, `init_common_regs`, `init_ppgtt_regs`), `intel_execlists_submission.c` (`enable_execlists`, `write_desc`, `execlists_submit_ports`, `reset_csb_pointers`, ccid), `intel_engine_regs.h` / `intel_gt_regs.h` (`RING_EXECLIST_SQ_CONTENTS 0x510`, `RING_EXECLIST_CONTROL 0x550`, `GEN11_GFX_DISABLE_LEGACY_MODE`, `GEN11_GRDOM_BLT`), `intel_uncore.c` (`__gen12_fw_ranges`), `gen8_engine_cs.c` (`gen12_emit_flush_xcs`), `intel_migrate.c` (`emit_copy`, `emit_clear`), `intel_gpu_commands.h`. Intel PRM (TGL, vol. 2a command reference, vol. 7 memory views) was not available offline: every value below is from the i915 source, not from the PRM.
+
+| Topic | Gen9 (HP, proven for fences) | Tiger Lake as i915 does it | Our code |
+|---|---|---|---|
+| Submit | `ELSP` 4 writes (0x230) | `ELSQ`: two ports of (lower, upper) at `base+0x510`, then `EXECLIST_CONTROL (0x550) = LOAD` | `elsp.submit_elsq` |
+| Mode | `RUN_LIST_ENABLE` bit 15 set | `GEN11_GFX_DISABLE_LEGACY_MODE` bit 3 set (no run-list bit), `HWSTAM = ~0` | `engine.enable_gen12` |
+| Status buffer | MMIO `0x370`, 6 entries, pointer `0x3a0` | in the status page: entries from dword `0x10` (12 x 8 B), write pointer dword `0x2f`; `CONTEXT_STATUS_PTR = 0xffff0b0b` at reset | `elsp.drain_hwsp`, `reset_hwsp` |
+| Context image | `gen9_xcs_offsets`, 69 dwords | `gen12_xcs_offsets`, 53 dwords: LRI with `MI_LRI_LRM_CS_MMIO` (bit 19), 13 + 9 registers, closed by `MI_BATCH_BUFFER_END | 1`; no save-inhibit bits | `lrc.init_xcs12` |
+| Descriptor | `lrca | VALID | PRIV | 32b(0x8) | id << 32` | 64-bit mode `0x18`, SW ctx id bits 47:37, engine class bits 63:61 (copy = 3), instance bits 53:48 | `lrc.descriptor12` |
+| Address space | 3 level, 4 PDP registers, 32 bit | 4 level only: PML4 address in PDP0, other PDPs ignored | `ppgtt4` (PML4 -> PDP -> the 4 PDs of `ppgtt`) |
+| Engine reset | `GDRST` bit 3 | `GEN11_GRDOM_BLT` bit 2 (bit 3 is the GuC domain) | `engclass.bcs12` |
+| Forcewake | GT well `0xa188` / ack `0x130044` | same; `__gen12_fw_ranges` puts `0x22000-0x23fff` in `FORCEWAKE_GT` | unchanged |
+| Copy | `XY_SRC_COPY_BLT` (0x53) with ROP | `GEN9_XY_FAST_COPY_BLT` (0x42), no ROP, same 10 dwords (`emit_copy`, ver 12.00) | `blt.copy_fast` |
+| Fill | `XY_COLOR_BLT` | same command (`emit_clear`, ver < 12.55) | unchanged |
+| Flush | `MI_FLUSH_DW` + GGTT scratch address | `STORE_INDEX | OP_STOREDW`, address = `LRC_PPHWSP_SCRATCH_ADDR` (0xd0) in the context's own status page | `blt.flush12` |
+| GuC | none | not needed: execlists stay supported on TGL; no firmware load planned | - |
+
+Stages (each merged on its own, default off behind the boot word `intelgpublit`, crash net = `safeauto` + the `S_BLIT` crumb):
+- E0 plan (this section, roadmap group "GPU/Grafik" r1776-r1781).
+- E1a Gen12 BCS driver path + host model (done, section below). E1b silicon trial on the Surface: `intelgpublit` must reach `blit_status=7`, `blit_verified=1`, `blit_hangs=0`; only then add a `PROVEN_ENGINE_DEVICES` list (the engines never default on without it).
+- E2 compositor on the BCS: window moves, scrolls and solid fills inside the back buffer (source and destination both GPU-visible) are the clear wins; composing window buffers needs the sources mapped in the PPGTT and flushed from the CPU caches first, which can cost more than the memcpy it replaces. Measure `comp_us`, `comp_us_max`, idle CPU and the SAM temperature before and after on the Surface; CPU fallback on `S_HUNG`, `S_DEAD`, `B_REJECT` is mandatory (`igblit.fill_rect`/`copy_rect` return codes).
+- E3 render engine (RCS): Gen12 render context (`gen12_rcs_offsets`, 14 pages), `PIPE_CONTROL` flushes, MOCS table (`GEN12_GLOBAL_MOCS` 0x4000), 3D state + EU kernels for a textured quad (roadmap r28; `tools/gpueu` has an EU assembler). Honest estimate: several weeks of silicon iteration after E2; Vulkan/iris-class drivers are beyond that.
+
+### 19.1 E1a: what the code does now
+
+- `lib/gpu/intel`: `engregs`/`micmd` (Gen11+ registers and `MI_LRI_CS_MMIO`), `lrc` (`init_xcs12`, `descriptor12`), `elsp` (`submit_elsq`, `reset_hwsp`, `drain_hwsp`), `engclass.bcs12`, `engine` (`enable_gen12`, `Layout.gen12`), `submit` (picks ELSQ or ELSP and the matching status buffer), `blt`/`blit` (`blit_new12`, fast copy, flush12), `blitpool` (per-generation write allow-list: Gen12 never writes `ELSP` or `GDRST` bit 3), `ppgtt4`, `ids.uses_gen12_engines` (TGL only; ICL/ADL stay display-only).
+- `kernel/drv/gpu/intel`: `igblit` selects the personality from `probe.gen_x10()`, `igppgtt` builds the 4-level space (pool 24 pages) and writes the PML4 into PDP0, `igprobe` no longer programs the Gen8 PAT registers (0x40e0/4) on Gen11+ and reads the Gen12 fault registers (`gpu_fault` = 0xcec4, `gpu_tlb` = 0xceb8/0xcebc), `mmio.permit_engine(gen12)`.
+- Gate: `tools/intelgpu/engine12.fi` (130 promises) models the TGL blitter: ELSQ latch + load kick, context restore by executing the image's LRI list (a wrong layout, missing CS-MMIO flag or missing closing command hangs it), status buffer in the status page, 4-level page walk for every pixel and the PML4 taken from the restored PDP0 registers; 51 mutants `en12_*` in `tools/intelgpu/run.sh`. The Gen9 model `engine.fi` is unchanged (211 promises).
+- Unverified on silicon (the first trial answers these; failure data lands in `/proc/intelgpu`: `blit_status`, `blit_engine`, `ppgtt_*`, `gpu_fault`, `gpu_tlb`, `bcs_acthd`, `bcs_ipehr`, `bcs_eir`): the status-buffer entry format (only used for statistics, never for completion), `XY_FAST_COPY_BLT` coordinate units, the PPGTT PTE cache bits `0x18` (index 3 of the PAT table the firmware left; i915 programs `GEN12_PAT_INDEX` itself), `MI_STORE_DWORD_IMM` with `USE_GGTT` from a PML4 context (i915 uses `MI_FLUSH_DW` store for breadcrumbs), the restore-inhibited blank image, and `HWSTAM`/`CONTEXT_STATUS_PTR` write order.
+- Trial recipe: section 14 (device lock, one-shot entry with `safeauto intelgpu intelgpuedid intelgpuflip intelgpuback intelgpublit`, results via `/bin/cat /proc/intelgpu` into a file and `grep blit_|ppgtt_|gpu_|bcs_`). The trial needs a kernel containing this section's code on the device (OTA dev feed after a QEMU desktop boot).

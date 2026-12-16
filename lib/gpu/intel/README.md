@@ -6,7 +6,7 @@ function pointers, so the same code runs in the kernel and in host oracles.
 - Generations: `ids` + `idsgen12` (PCI id to generation), `dispmap` (per-generation transcoder/pipe/plane/cursor registers, selected at probe), `scanout` (plane control sanity), `nativepolicy` (which ids default to native, engine gating).
 - Display: `regs`, `mode`, `timing`, `edid`, `aux`, `modeset`, `modelist`, `outputs`, `flip`, `dbuf`, `vblank`, `flipdone`, `pace`, `hwcursor` (64x64 ARGB32 hardware cursor plane), `curddb` (Gen11+ cursor DDB range carved from plane 1 plus level 0 watermark, port of the i915 rules; pure planner), `fallback` (dead-MMIO and timeout fallback policy).
 - Memory: `ggtt`, `ppgtt`, `ppat`, `backbuf`, `flushpol`.
-- Engines: `engclass` (BCS/RCS registry), `engregs`, `fwake`, `micmd`, `ring`, `lrc` (context images), `elsp`, `ereset`, `engine`, `submit`.
+- Engines: `engclass` (BCS/RCS registry, `bcs12` = Tiger Lake), `engregs`, `fwake`, `micmd`, `ring`, `lrc` (Gen9 and Gen12 context images, descriptors), `elsp` (ELSP for Gen9, submit queue + status page for Gen11+), `ereset`, `engine`, `submit`, `ppgtt4` (PML4/PDP top levels for the Gen12 64-bit space, `docs/INTEL-GPU.md` section 19).
 - Blitter: `blt`, `blit`, `blitpool`, `blitprobe`. Render: `rcspool`, `rcsparse`, `rcsbatch`, `rcsrun`.
 
 Callers: `kernel/drv/gpu/intel/*` (boot words `intelgpu*`).

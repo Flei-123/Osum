@@ -7,6 +7,7 @@ import sched.time
 import mm.mmframe
 import gfx.fb
 import gpu.intel.ggtt
+import gpu.intel.ids
 import gpu.intel.engine
 import gpu.intel.ring
 import gpu.intel.elsp
@@ -51,15 +52,16 @@ static mut g_verified: u64 = 0
 static mut g_pool_cpu: u64 = 0
 static mut g_width: u64 = 0
 static mut g_pitch: u64 = 0
+static mut g_gen12: bool = false
 static mut g_engine: engine.Engine = engine.Engine {
-    lay: engine.Layout { base: 0, domain: 0, fw_req: 0, fw_ack: 0, image: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
+    lay: engine.Layout { base: 0, domain: 0, fw_req: 0, fw_ack: 0, image: 0, gen12: false, class_id: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
     ring: ring.Ring { cpu: 0, ggtt: 0, bytes: 0, tail: 0 },
     csb: elsp.Csb { read: 0, completes: 0, events: 0 },
     status: 0, seqno: 0, submits: 0, hangs: 0, resets: 0
 }
 static mut g_blit: blit.Blit = blit.Blit {
     dst: blit.Surface { ggtt: 0, pitch: 0, bytes: 0 },
-    scratch: 0, buf: 0, fills: 0, copies: 0, rejects: 0, errors: 0
+    scratch: 0, buf: 0, gen12: false, fills: 0, copies: 0, rejects: 0, errors: 0
 }
 
 static mut s_say: [u8; 17] = "intelgpublit: ok\0"
@@ -118,6 +120,9 @@ fn engine_wr(off: u64, value: u64) -> u64 {
 
 fn engine_us(n: u64) -> u64 {
     igflush.settle(g_pool_cpu + blitpool.HWS_AT + engine.SEQNO_OFFSET, blitpool.SEQNO_FLUSH_BYTES, true)
+    if g_gen12 {
+        igflush.settle(g_pool_cpu + blitpool.HWS_AT, blitpool.CSB_FLUSH_BYTES, true)
+    }
     return mmio.us(n)
 }
 
@@ -178,6 +183,13 @@ fn paint() -> bool {
     return copy_rect(half, 0, 0, 0, TILE_WIDTH, MARK_ROWS) == engine.S_OK
 }
 
+fn new_blit(dst: blit.Surface, ggtt_off: u64) -> blit.Blit {
+    if g_gen12 {
+        return blit.blit_new12(dst, blitpool.cmd_cpu(g_pool_cpu))
+    }
+    return blit.blit_new(dst, blitpool.scratch_ggtt(ggtt_off), blitpool.cmd_cpu(g_pool_cpu))
+}
+
 fn stage(ks: u64) {
     if !probe.blit_wanted(ks) || probe.result() != probe.R_OK {
         return
@@ -200,14 +212,15 @@ fn stage(ks: u64) {
         return
     }
     let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
-    mmio.permit_engine()
+    g_gen12 = ids.uses_gen12_engines(probe.gen_x10())
+    mmio.permit_engine(g_gen12)
     g_width = fb.width(ks)
     g_pitch = fb.pitch(ks)
     let pitch: u64 = g_pitch
-    g_engine = engine.engine_new(blitpool.layout(g_pool_cpu, ggtt_off))
-    g_blit = blit.blit_new(blit.surface_new(igflip.back_ggtt_offset(), pitch, pitch * fb.height(ks)), blitpool.scratch_ggtt(ggtt_off), blitpool.cmd_cpu(g_pool_cpu))
+    g_engine = engine.engine_new(blitpool.layout(g_pool_cpu, ggtt_off, g_gen12))
+    g_blit = new_blit(blit.surface_new(igflip.back_ggtt_offset(), pitch, pitch * fb.height(ks)), ggtt_off)
     igflush.settle(g_pool_cpu, blitpool.POOL_BYTES, true)
-    if !igppgtt.build(ks, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages()) {
+    if !igppgtt.build(ks, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages(), g_gen12) {
         fail(S_PPGTT)
         return
     }

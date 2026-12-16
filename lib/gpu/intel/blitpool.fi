@@ -5,7 +5,7 @@ import gpu.intel.engclass
 
 export {
     layout, scratch_ggtt, cmd_cpu, is_elsp, engine_write_ok,
-    POOL_PAGES, POOL_BYTES, RING_AT, CTX_AT, HWS_AT, CMD_AT, RING_BYTES, SEQNO_FLUSH_BYTES
+    POOL_PAGES, POOL_BYTES, RING_AT, CTX_AT, HWS_AT, CMD_AT, RING_BYTES, SEQNO_FLUSH_BYTES, CSB_FLUSH_BYTES
 }
 
 const POOL_PAGES: u64 = 5
@@ -17,9 +17,16 @@ const CMD_AT: u64 = 0x4000
 const RING_BYTES: u64 = 0x1000
 const SCRATCH_OFFSET: u64 = 0x440
 const SEQNO_FLUSH_BYTES: u64 = 64
+const ELSQ_PORT_BYTES: u64 = 8
+// Status-page bytes 0x40..0xc0 hold the Gen11+ context status buffer and its write pointer; the hardware writes them behind the CPU caches.
+const CSB_FLUSH_BYTES: u64 = 0x100
 
-fn layout(cpu: u64, ggtt: u64) -> engine.Layout {
-    return engine.layout_new(engclass.bcs(),
+fn layout(cpu: u64, ggtt: u64, gen12: bool) -> engine.Layout {
+    var cls: engclass.EngineClass = engclass.bcs()
+    if gen12 {
+        cls = engclass.bcs12()
+    }
+    return engine.layout_new(cls,
         cpu + RING_AT, ggtt + RING_AT, RING_BYTES,
         cpu + CTX_AT, ggtt + CTX_AT,
         cpu + HWS_AT, ggtt + HWS_AT)
@@ -33,23 +40,48 @@ fn cmd_cpu(cpu: u64) -> u64 {
     return cpu + CMD_AT
 }
 
+// The registers whose write publishes the pool to the hardware: the CPU caches must be settled before.
 fn is_elsp(off: u64) -> bool {
-    return off == engregs.eng(engregs.BCS_BASE, engregs.RING_ELSP)
+    return off == engregs.eng(engregs.BCS_BASE, engregs.RING_ELSP) || off == engregs.eng(engregs.BCS_BASE, engregs.RING_EXECLIST_CTL)
 }
 
-fn engine_write_ok(off: u64, value: u64) -> bool {
+fn common_write_ok(off: u64) -> bool {
     let base: u64 = engregs.BCS_BASE
     if off == engregs.eng(base, engregs.RING_HWS_PGA) || off == engregs.eng(base, engregs.RING_MODE) {
         return true
     }
-    if off == engregs.eng(base, engregs.RING_MI_MODE) || off == engregs.eng(base, engregs.RING_ELSP) {
+    if off == engregs.eng(base, engregs.RING_MI_MODE) || off == engregs.eng(base, engregs.RING_CSB_PTR) {
         return true
     }
-    if off == engregs.eng(base, engregs.RING_CSB_PTR) || off == engregs.eng(base, engregs.RING_RESET_CTL) {
-        return true
-    }
-    if off == engregs.FORCEWAKE_GT {
+    return off == engregs.eng(base, engregs.RING_RESET_CTL) || off == engregs.FORCEWAKE_GT
+}
+
+fn gen9_write_ok(off: u64, value: u64) -> bool {
+    if off == engregs.eng(engregs.BCS_BASE, engregs.RING_ELSP) {
         return true
     }
     return off == engregs.GDRST && (value & ~engregs.GRDOM_BLT) == 0
+}
+
+// Gen11+ resets exactly the blitter domain at bit 2; bit 3 is the GuC domain there and must never be written.
+fn gen12_write_ok(off: u64, value: u64) -> bool {
+    let base: u64 = engregs.BCS_BASE
+    let sq: u64 = engregs.eng(base, engregs.RING_EXECLIST_SQ)
+    if off >= sq && off < sq + engregs.ELSQ_PORTS * ELSQ_PORT_BYTES {
+        return true
+    }
+    if off == engregs.eng(base, engregs.RING_EXECLIST_CTL) || off == engregs.eng(base, engregs.RING_HWSTAM) {
+        return true
+    }
+    return off == engregs.GDRST && value == engregs.GRDOM_BLT_GEN11
+}
+
+fn engine_write_ok(off: u64, value: u64, gen12: bool) -> bool {
+    if common_write_ok(off) {
+        return true
+    }
+    if gen12 {
+        return gen12_write_ok(off, value)
+    }
+    return gen9_write_ok(off, value)
 }
