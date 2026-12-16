@@ -184,8 +184,9 @@ DREH
 # uitrace=yes: the explorer says what it does only under /etc/uitrace (the
 # lines below are that report); without it the run was blind (FUI-ALL F-8).
 # lang=de: the German key layout (Y and Z swapped) is what `ctrl-y` below relies on
+# /data is passed explicitly: a plain launch opens the Start view (no file table), which the clicks below need
 bash tools/design/capture.sh "$OUT/lauf" res="$RES" uitrace=yes lang=de \
-    extra='nostart wigapp=/bin/explorer' drehbuch="$OUT/dreh.txt" \
+    extra='nostart wigapp=/bin/explorer,/data' drehbuch="$OUT/dreh.txt" \
     > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
 if [ ! -s "$S" ]; then
@@ -294,7 +295,7 @@ if cmp -s "$MT/kernel/user/explorer/expview.fi" "$ROOT/kernel/user/explorer/expv
 else
     printf 'warteauf explorer: ready || 240\nwarte 8\nklickauf ftabkopf0\nwarteauf explorer: view save || 60\nwarte 3\n' > "$OUT/dreh-mut.txt"
     if (cd "$MT" && DESIGNBUILD="$OUT/build-mut" DESIGNREBUILD=1 bash tools/design/capture.sh "$OUT/mut" res="$RES" uitrace=yes lang=de \
-            extra='nostart wigapp=/bin/explorer' drehbuch="$OUT/dreh-mut.txt") > "$OUT/mut.log" 2>&1; then
+            extra='nostart wigapp=/bin/explorer,/data' drehbuch="$OUT/dreh-mut.txt") > "$OUT/mut.log" 2>&1; then
         grep -qaE 'explorer: view save status=0 sort=[0-9]+ rev=[0-9]+ readback=0' "$OUT/mut/serial.txt" \
             && ok "counter-probe: without the store write the read-back turns red" \
             || bad "counter-probe: the mutant still reads back"
