@@ -15,6 +15,7 @@ import sha
 import ulib
 import ota.apply.oabase
 import ota.apply.oaesp
+import ota.apply.oastore
 
 static mut N_DESK: [u8; 8] = "desktop\0"
 
@@ -95,6 +96,12 @@ static mut P_AL_START: [u8; 7] = "/start\0"
 static mut P_AL_BUNDLE_BIN: [u8; 10] = ".osp/bin/\0"
 
 static mut SU_L_LINK: [u8; 9] = "syslink\t\0"
+
+static mut link_hit_valid: bool = false
+
+static mut link_hit_k: u64 = 0
+
+static mut link_hit_raw: u64 = 0
 
 const APP_SHELL_WAIT_MS: u64 = 4000
 
@@ -241,10 +248,7 @@ fn su_link_ok(dst: u64, tgt: u64) -> bool {
     return su_name_ok(tgt + 5) && otacmd.g8(tgt + 5) != 47
 }
 
-fn su_link_line(k: u64) -> u64 {
-    if oabase.su_apps_mode {
-        return 0
-    }
+fn su_link_raw_line(k: u64) -> u64 {
     let f: u64 = otacmd.line_from((&SU_L_LINK[0 as usize]) as u64, 8, k)
     if f == 0 {
         return 0
@@ -255,6 +259,33 @@ fn su_link_line(k: u64) -> u64 {
     otacmd.field(f, e, 0, (&oabase.SU_LDST[0 as usize]) as u64, 60)
     otacmd.field(f, e, 1, (&oabase.SU_LTGT[0 as usize]) as u64, 60)
     return 1
+}
+
+// The k-th link the system update may write: links of Store-app bundles are skipped, same rule and
+// same sequential-walk cache as oaoverlay.su_ovl_line.
+fn su_link_line(k: u64) -> u64 {
+    if oabase.su_apps_mode {
+        return 0
+    }
+    var raw: u64 = 0
+    var seen: u64 = 0
+    if k > 0 && link_hit_valid && link_hit_k + 1 == k {
+        raw = link_hit_raw + 1
+        seen = k
+    }
+    while su_link_raw_line(raw) != 0 {
+        if !oastore.dest_is_store_owned((&oabase.SU_LDST[0 as usize]) as u64) {
+            if seen == k {
+                link_hit_valid = true
+                link_hit_k = k
+                link_hit_raw = raw
+                return 1
+            }
+            seen = seen + 1
+        }
+        raw = raw + 1
+    }
+    return 0
 }
 
 // The sysgz line for `key` (a /bin name or `kernel`) -> SU_GHEX / su_glen / SU_GFILE.

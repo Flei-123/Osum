@@ -46,6 +46,11 @@
 #      and the old kernel runs anyway -> the update is dropped as before, the apply-log tail in
 #      `ota system status` ends with that verdict and `ota system restart` says nothing is pending. The not-tried boot also
 #      replaces a stale ESP loader with the shipped one (apply ran in an older ota), so the next restart tries.
+#  29. Store apps are not touched by a system update (docs/APP-STORE-SPLIT.md): a device with a Store package of
+#      settings (rev N+1) and an image bundle of explorer gets a system update whose image carries older/other
+#      bundle files for both; the kernel is exchanged and confirmed, the Store app files stay byte-identical, an app
+#      without a bundle (viewer) is laid by the update as the fallback. Counter-proof: the same section is red on the
+#      tree before the fix (OTA overwrote INFO/start of an active package).
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -767,8 +772,7 @@ hatnicht "$OUT/v2.txt" "system: available build" "oversized list: nothing announ
 dienst_aus
 fi
 
-if want 19; then
-echo "== 19. single system apps (sysapp lines): one app updated, kernel and everything else untouched, ABI/signature/hash/self-check counter-proofs =="
+# shared by sections 19 and 29
 puba() { # <feed> <name> <elf> <rev> [args]
     local f=$1 n=$2 e=$3 r=$4; shift 4
     python3 tools/ota/publish_app.py "$f" dev --name "$n" --elf "$e" --rev "$r" --key "$OUT/geheim.key" "$@" > "$OUT/puba.log" 2>&1
@@ -778,6 +782,8 @@ mkfeed() { # <feed>
     pubt "$OUT/img-old" "$1" dev --count 100 --gz && ok "base feed $(basename "$1"): stand 100 = SYSVERSION, kernel not newer" || { cat "$OUT/pub.log"; bad "publish $1"; }
 }
 cp "$OUT/bin/echo" "$OUT/app-good" && cp "$OUT/bin/cat" "$OUT/app-bad" && cp "$OUT/bin/sleep" "$OUT/app-same" || bad "no built echo/cat/sleep"
+if want 19; then
+echo "== 19. single system apps (sysapp lines): one app updated, kernel and everything else untouched, ABI/signature/hash/self-check counter-proofs =="
 APP_KSHA=$(esp_sha osum.mb)
 fresh_disk
 mkfeed "$OUT/feed-app"
@@ -1174,6 +1180,62 @@ verdicts=$(grep -caF "system: trial kernel was rolled back, update dropped" "$OU
     || bad "rollback verdict missing from ota.log or the apply log ($verdicts of 3)"
 hat "$OUT/z5.txt" "system: no update pending, not restarting" "restart without a pending update says why"
 hat "$OUT/z5.txt" "system: osboot counted trial boots 1" "the rollback logs how many tries osboot counted"
+fi
+
+if want 29; then
+echo "== 29. Store apps are not touched by a system update: package settings (rev N+1) and image bundle explorer stay, viewer (no bundle) is laid as the fallback =="
+bash tools/store/gen-storelist.sh --check && ok "lib/store/storelist.fi matches tools/store/preinstalled.txt" || bad "lib/store/storelist.fi is stale"
+fresh_disk
+rm -rf "$OUT/ovl-store"; mkdir -p "$OUT/ovl-store/apps/settings.osp" "$OUT/ovl-store/apps/explorer.osp" "$OUT/ovl-store/apps/viewer.osp"
+printf 'SYSTEM-PART-NEW\n' > "$OUT/ovl-store/gate-sysnew.txt"
+for prog in settings explorer viewer; do
+    { cat "$OUT/bin/echo"; printf 'STORE-IMAGE-OLD-%s\n' "$prog"; } > "$OUT/ovl-store/$prog"
+done
+printf 'version=1.0.0-IMAGE-OLD\n' > "$OUT/ovl-store/apps/settings.osp/INFO"
+printf 'version=9.9.9-OTA-NEW\n' > "$OUT/ovl-store/apps/explorer.osp/INFO"
+printf 'version=0.0.1-FALLBACK\n' > "$OUT/ovl-store/apps/viewer.osp/INFO"
+printf '/apps/settings.osp/start /bin/settings\n/apps/explorer.osp/start /bin/explorer\n/apps/viewer.osp/start /bin/viewer\n' > "$OUT/store.links"
+pubt "$OUT/img-new" "$OUT/feed-store" dev --count 700 --notes "$OUT/notes.txt" --overlay "$OUT/ovl-store" --links "$OUT/store.links" --gz \
+    && ok "store feed: build 700, new kernel, 7 overlay files (3 bundle INFO + 3 /bin + 1 system part), 3 syslinks" || { cat "$OUT/pub.log"; bad "publish store feed"; }
+# Device: settings = active Store package (rev N+1, own start), explorer = image bundle (SYSTEM marker), viewer = no bundle at all
+rc=$(lauf t0 "mkdir /apps/settings.osp;echo version=3.0.0-STORE-PKG > /apps/settings.osp/INFO;cp /bin/echo /apps/settings.osp/start;chmod 755 /apps/settings.osp/start;mkdir /apps/explorer.osp;echo version=1.0.0-IMAGE > /apps/explorer.osp/INFO;echo x > /apps/explorer.osp/SYSTEM;shasum /apps/settings.osp/start;cat /apps/settings.osp/INFO;cat /apps/explorer.osp/INFO;exit")
+START_BEFORE=$(grep -aoE '^[0-9a-f]{64}' "$OUT/t0.txt" | head -1)
+[ -n "$START_BEFORE" ] && ok "precondition: package start hash $START_BEFORE" || bad "no start hash before the update"
+hat "$OUT/t0.txt" "version=3.0.0-STORE-PKG" "precondition: Store package settings is active"
+dienst "$OUT/feed-store" && ok "feed up" || bad "feed does not start"
+rc=$(lauf t1 "ota system search;ota system apply restart;exit")
+hat "$OUT/t1.txt" "system: staged in slot B" "apply stages slot B (kernel exchange)"
+rc=$(lauf t2 "cat /bin/gate-sysnew.txt;cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;shasum /bin/settings;cat /apps/explorer.osp/INFO;cat /apps/viewer.osp/INFO;ota system confirm;exit" keep)
+gleich "the NEW kernel runs the trial" "$(commit_of "$OUT/t2.txt")" "$NEW"
+hat "$OUT/t2.txt" "SYSTEM-PART-NEW" "the system part of the update is there"
+hat "$OUT/t2.txt" "version=3.0.0-STORE-PKG" "Store package settings: version unchanged"
+hatnicht "$OUT/t2.txt" "IMAGE-OLD" "Store package settings: the older image INFO did not overwrite it"
+hat "$OUT/t2.txt" "$START_BEFORE" "Store package settings: start file byte-identical"
+hatnicht "$OUT/t2.txt" "$(sha256sum "$OUT/ovl-store/settings" | cut -d' ' -f1)" "no new /bin/settings of the image was laid"
+hat "$OUT/t2.txt" "version=1.0.0-IMAGE" "image bundle explorer: INFO unchanged"
+hatnicht "$OUT/t2.txt" "OTA-NEW" "image bundle explorer: no OTA INFO written"
+hat "$OUT/t2.txt" "version=0.0.1-FALLBACK" "fallback: viewer had no bundle, the update laid the image INFO"
+hat "$OUT/t2.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes the new kernel"
+rc=$(lauf t3 "cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;cat /apps/explorer.osp/INFO;ota system search;exit" keep)
+gleich "next boot (slot A) runs the new kernel" "$(commit_of "$OUT/t3.txt")" "$NEW"
+hat "$OUT/t3.txt" "version=3.0.0-STORE-PKG" "after the reboot: package settings still active"
+hat "$OUT/t3.txt" "$START_BEFORE" "after the reboot: package start still byte-identical"
+hat "$OUT/t3.txt" "version=1.0.0-IMAGE" "after the reboot: image bundle explorer unchanged"
+hat "$OUT/t3.txt" "system: up to date" "search says up to date"
+dienst_aus
+
+echo "-- 29b. sysapp lines for Store apps are refused by the device"
+mkfeed "$OUT/feed-storeapp"
+puba "$OUT/feed-storeapp" settings "$OUT/app-good" 1 --probe && ok "sysapp settings rev 1 published (a mistake the device must ignore)" || bad "publish sysapp settings"
+puba "$OUT/feed-storeapp" gateapp "$OUT/app-good" 1 --probe && ok "sysapp gateapp rev 1 published (control: not a Store app)" || bad "publish sysapp gateapp"
+dienst "$OUT/feed-storeapp" && ok "feed up" || bad "feed does not start"
+rc=$(lauf t4 "mkdir /apps/settings.osp;echo version=3.0.0-STORE-PKG > /apps/settings.osp/INFO;ota system apply;gateapp CONTROL-RUNS;shasum /bin/settings;cat /system/apps.rev;exit")
+sed -n '/^osum\$ ota system apply/,$p' "$OUT/t4.txt" > "$OUT/t4.after"
+hat "$OUT/t4.after" "ota: app is updated by the Store, skipped: settings" "sysapp settings is named and skipped"
+line_has "$OUT/t4.after" "CONTROL-RUNS" "control: the non-Store sysapp was installed"
+hatnicht "$OUT/t4.after" "settings 1" "no revision recorded for the Store app"
+dienst_aus
+
 fi
 
 echo
