@@ -382,6 +382,8 @@ fi
 python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
     2>&1 | tee "$OUT/fahren.log"
 
+# AUDIT_STOP_AFTER_DRIVE=1: the script is done, do not wait for the guest's wighalt timer (long walks set a big halt as a safety net only).
+if [ -n "${AUDIT_STOP_AFTER_DRIVE:-}" ]; then sleep 3; kill "$PID" 2>/dev/null; fi
 wait "$PID"; RC=$?
 rm -f "$SOCK"
 echo "qemu exit $RC"

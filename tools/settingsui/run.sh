@@ -18,6 +18,10 @@ if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT" "$OUT-build"' EXIT;
 shift || true
 # 32 pages x ~65 s of guest time (clicks + shots): 900 s halted the guest at page 13, before the developer page (34).
 GUEST_HALT=${GUEST_HALT:-2600}
+# drive.py kills the run after 1800 s by default; the full page walk needs longer.
+export DRIVE_WATCHDOG="${DRIVE_WATCHDOG:-$GUEST_HALT}"
+# SETTINGSUI_PAGES="0 34" walks only those pages (quick check of one page; the page-count checks then fail).
+PAGES=${SETTINGSUI_PAGES:-"0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 34"}
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-2800}"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT-build}"
 DREH="$OUT-drehbuch.txt"
@@ -29,12 +33,12 @@ for a in "$@"; do case "$a" in res=*) r=${a#res=}; YRES=${r#*x} ;; esac; done
   echo "klick 24,$((YRES-20))"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "foto 00-start"
-  for p in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 34; do
+  for p in $PAGES; do
     python3 -I tools/settingsnav/steps.py $p; echo "foto page-$p"
   done
   echo "taste ctrl-f"; echo "tippe zzzz"; echo "warte 2"; echo "foto search-empty"
 } > "$DREH"
-bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes halt="$GUEST_HALT" drehbuch="$DREH" "$@" > "$OUT.log" 2>&1
+AUDIT_STOP_AFTER_DRIVE=1 bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes halt="$GUEST_HALT" drehbuch="$DREH" "$@" > "$OUT.log" 2>&1
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
