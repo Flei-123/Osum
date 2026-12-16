@@ -21,6 +21,7 @@
 #define TEST_FRAME_BYTES 4096
 #define TEST_FW_BYTES 64
 #define TEST_NS_PER_MS 1000000ULL
+#define TEST_CLOCK_START_NS 1000000000ULL
 #define TEST_ABSORBED_JIFFIES 9
 #define NESTED_DELAY_MS 20
 #define NESTED_SLEEP_MS 8
@@ -40,6 +41,7 @@ int __popcountsi2(int value);
 static u32 checks, failures, work_runs, timer_runs, devres_released, fw_requests, fw_frees;
 static u64 fake_clock_ns;
 static u64 clock_step_ns;
+static bool clock_reads_zero;
 static unsigned long nested_jiffies;
 static bool outer_item_active;
 static u32 item_overlaps, items_done;
@@ -91,10 +93,13 @@ static void check(bool ok, const char *what)
 	out("\n");
 }
 
+/* The shim treats a kernel clock read of 0 as invalid, so the fake clock starts one second in. */
 u64 k_clock_ns(void)
 {
+	if (clock_reads_zero)
+		return 0;
 	fake_clock_ns += clock_step_ns;
-	return fake_clock_ns;
+	return fake_clock_ns + TEST_CLOCK_START_NS;
 }
 
 u64 k_frames(u64 count)
@@ -381,6 +386,27 @@ static void item_serialization_paths(void)
 	check(items_done == 1, "an explicit flush_work still runs the item inside an op");
 }
 
+/* The kernel clock reads 0 while another CPU swaps the bound-module context; the shim clock must not jump. */
+static void invalid_clock_paths(void)
+{
+	u64 before;
+	unsigned long j0;
+	unsigned int bad0 = lkpi_clock_invalid;
+
+	lkpi_time_tick();
+	before = ktime_get_ns();
+	j0 = jiffies;
+	clock_reads_zero = true;
+	lkpi_time_tick();
+	check(ktime_get_ns() == before && jiffies == j0, "a zero kernel clock read does not move the shim clock");
+	msleep(1);
+	check(ktime_get_ns() - before < TEST_NS_PER_MS * 20, "a sleep over a zero clock advances by its own length only");
+	check(lkpi_clock_invalid > bad0, "zero clock reads are counted");
+	clock_reads_zero = false;
+	lkpi_time_tick();
+	check(ktime_get_ns() - before < TEST_NS_PER_MS * 20, "the shim clock stays near the kernel clock after the glitch");
+}
+
 static void time_paths(void)
 {
 	u64 before;
@@ -404,6 +430,7 @@ static void time_paths(void)
 	check(ktime_get_ns() >= before + 10 * TEST_NS_PER_MS, "delay advances virtual time without kernel time");
 	before = ktime_get_ns();
 	check(ktime_get_ns() >= before, "time never runs backwards");
+	invalid_clock_paths();
 	nested_delay_paths();
 	item_serialization_paths();
 }

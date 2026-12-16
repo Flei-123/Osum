@@ -36,6 +36,8 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping);
 void lkpi_time_sleep_ns(u64 ns);
 void lkpi_time_tick(void);
 u64 lkpi_time_ns(void);
+/* Kernel clock reads that were 0 or went backwards and were replaced by the last valid one (time.c). */
+extern unsigned int lkpi_clock_invalid;
 void lkpi_softirq_set(void (*run)(void));
 void lkpi_softirq_run(void);
 

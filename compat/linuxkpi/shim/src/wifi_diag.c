@@ -215,7 +215,8 @@ void lkpi_diag_report(struct ieee80211_hw *hw, const char *event)
 	n = ++reports;
 	_printk("lkpi: diag #%u %s st=%u if=%u sc=%u irq p=%u h=%u t=%u\n", n, event, (unsigned int)w->state.started,
 		(unsigned int)w->state.iface, (unsigned int)w->state.scanning, lkpi_irq_stats.polls, lkpi_irq_stats.handler, lkpi_irq_stats.thread);
-	_printk("lkpi: diag #%u napi run=%u poll=%u work=%u\n", n, d->napi_runs, d->napi_polls, d->napi_work);
+	_printk("lkpi: diag #%u napi run=%u poll=%u work=%u clkbad=%u\n", n, d->napi_runs, d->napi_polls, d->napi_work,
+		lkpi_clock_invalid);
 	_printk("lkpi: diag #%u rx up=%u q=%u drop=%u take=%u got=%u\n", n, d->rx_up, d->rx_queued, d->rx_dropped,
 		d->rx_take, d->rx_got);
 	_printk("lkpi: diag #%u frm bcn=%u prb=%u mgmt=%u ctl=%u data=%u short=%u cpf=%u\n", n, d->frm_beacon,

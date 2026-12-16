@@ -47,6 +47,7 @@ static mut run_len: [u64; 256] = [0 as u64; 256]
 static mut run_owner: [u64; 256] = [0 as u64; 256]
 static mut run_seq: [u64; 256] = [0 as u64; 256]
 static mut seq_counter: u64 = 0
+static mut unbound_clock_reads: u64 = 0
 
 fn init() {
     ksym.hw_set(ksym.H_PCICFG_READ, ksym.addr_1u(pcicfg_read))
@@ -81,12 +82,29 @@ fn mmio_wr(off: u64, value: u64) -> u64 {
     return wlanbed.mmio_wr(off, value)
 }
 
+// The clock needs no right. A read that returns 0 because another CPU cleared the bound context can make the lkpi shim
+// clock jump by the whole uptime and expire every driver timer at once (the AX201 30 s scan timeout fired 1.5 s into a
+// scan), so it must not depend on that context.
 fn clock_ns() -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = drvfw.kernel_state()
     if state == 0 {
         return 0
     }
+    note_unbound_clock(state)
     return time.mono_ns(state)
+}
+
+// The first clock read without a bound context is logged: field logs show whether the context race really happens.
+fn note_unbound_clock(state: u64) {
+    if drvfw.bound_state() != 0 {
+        return
+    }
+    unbound_clock_reads = unbound_clock_reads + 1
+    if unbound_clock_reads == 1 {
+        var src: [u8; 6] = "drvhw\0"
+        var msg: [u8; 42] = "clock read without a bound module context\0"
+        klog.say(state, klog.L_INFO, (&src[0]) as u64, (&msg[0]) as u64)
+    }
 }
 
 fn bound_index(state: u64) -> u64 {

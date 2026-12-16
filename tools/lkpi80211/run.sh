@@ -38,6 +38,18 @@ mutant keepkeys "    drop_keys(p)" "    (*p).n = (*p).n"
 mutant nochanctx "    emit(p, OP_ADD_CHANCTX, 0)" "    (*p).n = (*p).n"
 mutant openauth "        if (*p).rsn && !(*p).ptk { return false }" "        (*p).n = (*p).n"
 mutant leaveorder $'    sta_down(p, STA_NOTEXIST)\n    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }' $'    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }\n    sta_down(p, STA_NOTEXIST)'
+# The module clock must not depend on the bound module context: another CPU can clear that global while a driver runs.
+kclock_ok() {
+    local body; body=$(awk '/^fn clock_ns\(\)/,/^}/' "$1")
+    grep -q 'drvfw.kernel_state()' <<<"$body" && ! grep -q 'drvfw.bound_state()' <<<"$body"
+}
+if kclock_ok kernel/bus/drvhw.fi; then
+    ok "kernel clock_ns reads the kernel state, not the bound module context"
+else
+    bad "kernel clock_ns depends on the bound module context"
+fi
+sed 's/drvfw.kernel_state()/drvfw.bound_state()/' kernel/bus/drvhw.fi > "$T/drvhw-bound.fi"
+if kclock_ok "$T/drvhw-bound.fi"; then bad "mutant kclock not rejected"; else ok "mutant kclock rejected"; fi
 . compat/linuxkpi/flags.sh
 . compat/linuxkpi/wifibuild.sh
 SHIM=compat/linuxkpi/shim
@@ -124,6 +136,7 @@ rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (l
 rtmutant timeoutzero src/sched.c "	while (left > 0)
 		left = lkpi_wait_slice(NULL, left);" "	(void)left;"
 rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
+rtmutant clockzero src/time.c "if (!now || now < kernel_clock_good_ns) {" "if (0) {"
 rtmutant attrleak src/dma_mem.c "	(void)attrs;
 	dma_free_coherent(dev, size, cpu_addr, handle);" "	(void)attrs;"
 rtmutant resourcecut src/dma_mem.c "return (dma_addr_t)phys_addr;" "return (dma_addr_t)(u32)phys_addr;"

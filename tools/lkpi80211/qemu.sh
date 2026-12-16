@@ -37,8 +37,8 @@ mutant_pack() {
     bash compat/linuxkpi/wifimod.sh "$D/mo-$name" "$m" > "$D/mod-$name.txt" 2>&1 || { bad "mutant $name does not build"; tail -3 "$D/mod-$name.txt"; return 1; }
     bash compat/linuxkpi/wifipack.sh "$D/mo-$name/linuxkpiwifi.omod" "$D/mo-$name/wififake_drv.omod" "$D/pk-$name" 2> "$D/pack-$name.txt"
 }
-PK_NOBSSID=$(mutant_pack nobssid src/wifi_glue.c '/memcpy(w->bssid/d')
-PK_NOSTA=$(mutant_pack nosta src/wifi_glue.c '/memcpy(w->sta.sta.addr/d')
+PK_NOBSSID=$(mutant_pack nobssid src/wifi_hw.c '/memcpy(w->bssid/d')
+PK_NOSTA=$(mutant_pack nosta src/wifi_hw.c '/memcpy(w->sta.sta.addr/d')
 [ -d "$PK_OK" ] && [ -d "$PK_NOBSSID" ] && [ -d "$PK_NOSTA" ] && ok "store packages built (good, no-bssid mutant, no-sta-addr mutant)" || { bad "packages"; fin; }
 
 mkdir -p "$D/bin"

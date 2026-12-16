@@ -119,6 +119,7 @@ static void out_num(const char *label, u64 v)
 
 /* irq.c is not linked here; wifi_diag.c prints its counters. */
 struct lkpi_irq_stats lkpi_irq_stats;
+unsigned int lkpi_clock_invalid;
 
 /* Stands in for the work scheduler (sched.c is not linked here): the depth the shim holds around every driver op. */
 static unsigned int work_hold_depth;

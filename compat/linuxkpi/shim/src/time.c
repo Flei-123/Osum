@@ -12,17 +12,38 @@ u64 jiffies_64;
 static u64 sub_tick_ns;
 static bool advancing;
 static u64 kernel_clock_base_ns;
+static u64 kernel_clock_good_ns;
 static bool kernel_clock_seen;
+unsigned int lkpi_clock_invalid;
 
 static u64 virtual_ns(void)
 {
 	return (u64)jiffies * LKPI_NS_PER_JIFFY + sub_tick_ns;
 }
 
-static u64 kernel_elapsed_ns(void)
+/* The kernel serves k_clock_ns() through its bound-module context, one global shared by all CPUs, so a read can be 0
+ * while another CPU swaps the context. Used as is, the difference to the base wraps and pushes the shim clock forward
+ * by the whole uptime: every driver timer expires at once (on the Surface the 30 s scan timeout fired 1.5 to 3.3 s
+ * into a scan and iwlmvm forced an NMI on healthy firmware). A zero or backward read is replaced by the last valid
+ * one; the kernel clock itself never runs backwards. */
+static u64 kernel_clock_read_ns(void)
 {
 	u64 now = k_clock_ns();
 
+	if (!now || now < kernel_clock_good_ns) {
+		lkpi_clock_invalid++;
+		return kernel_clock_good_ns;
+	}
+	kernel_clock_good_ns = now;
+	return now;
+}
+
+static u64 kernel_elapsed_ns(void)
+{
+	u64 now = kernel_clock_read_ns();
+
+	if (!now)
+		return 0;
 	if (!kernel_clock_seen) {
 		kernel_clock_base_ns = now;
 		kernel_clock_seen = true;
@@ -40,12 +61,12 @@ u64 lkpi_time_ns(void)
 
 static void wait_real_ns(u64 ns)
 {
-	u64 start = k_clock_ns();
+	u64 start = kernel_clock_read_ns();
 	u64 last = start;
 	unsigned long stalled = 0;
 
 	while (last - start < ns && stalled < LKPI_CLOCK_STALL_READS) {
-		u64 now = k_clock_ns();
+		u64 now = kernel_clock_read_ns();
 
 		stalled = now == last ? stalled + 1 : 0;
 		last = now;
