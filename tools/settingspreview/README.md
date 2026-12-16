@@ -33,6 +33,7 @@ page repaints forever (`OSUMRUN_BUSY_CAP_MS`). `OSUMRUN_TRACE=1` logs every dama
 - `compare.py <preview.png> <qemu picture> <out-prefix>` -- finds the app window inside a QEMU frame and reports offset, differing share, mean difference; writes a side-by-side and a diff image.
   Measured 2026-12-16 (pages 0, 1, 20, 24 at 1280x800, light, grey text): 99.2 to 100 % identical pixels, 0.03 % above tolerance 24 (the mouse cursor and the window's rounded bottom corners, both added by the compositor).
 - `fake=wifi` -- an adapter that is connected to a network and sees three more (`/proc/wlan`, `/etc/wlan.conf`, network state), for the Network and Wi-Fi pages.
+- `fake=nonet` -- the kernel answers no network query (CAP_NET missing): every net-needing control must be greyed with its reason. Not part of `all`.
 - `text=lcd` -- sub-pixel text as on real hardware; the default `grey` is what a VM (and so the QEMU gate) draws.
 
 ## Differences from the QEMU gate (`tools/settingsui`)

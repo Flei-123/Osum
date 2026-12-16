@@ -53,11 +53,11 @@ build_mutant() {
 stop() { echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1; }
 
 MUT="$OUT/mutant"
-build_mutant "$MUT" "mutant settings (Wi-Fi fields without the adapter condition)" settings.d/builtin.settings <<'PY' || stop
+build_mutant "$MUT" "mutant settings (Wi-Fi fields without the capability gate)" settings.d/builtin.settings <<'PY' || stop
 import sys
 source = sys.argv[1]
 text = open(source, encoding="utf-8").read()
-condition = "when wifi-adapter\n"
+condition = "needs wifi\n"
 if condition not in text:
     sys.exit("mutant anchor missing")
 open(source, "w", encoding="utf-8").write(text.replace(condition, ""))
@@ -157,18 +157,18 @@ judge() {
     else bad "$label: expected $expect ($line)"; fi
 }
 
-judge real1 noadapter "no adapter, scale 1: message shown, Refresh hidden" green
-judge real2 noadapter "no adapter, scale 2: message shown, Refresh hidden" green
+judge real1 noadapter "no adapter, scale 1: message shown, Refresh greyed" green
+judge real2 noadapter "no adapter, scale 2: message shown, Refresh greyed" green
 judge adapter1 adapter "with adapter, scale 1: Refresh shown, no message" green
 judge adapter2 adapter "with adapter, scale 2: Refresh shown, no message" green
-judge mut1 noadapter "counter-probe: old always-on buttons without adapter" red
+judge mut1 noadapter "counter-probe: Refresh without the capability gate (no reason line) without adapter" red
 
-judge hot1 noadapter "hotplug scale 1, before the adapter appears: message shown, buttons hidden" green hot0
+judge hot1 noadapter "hotplug scale 1, before the adapter appears: message shown, Refresh greyed" green hot0
 judge hot1 adapter "hotplug scale 1, adapter appeared while the page is open: buttons shown, message gone" green hot1
-judge hot1 noadapter "hotplug scale 1, adapter vanished while the page is open: message back, buttons hidden" green hot2
-judge hot2 noadapter "hotplug scale 2, before the adapter appears: message shown, buttons hidden" green hot0
+judge hot1 noadapter "hotplug scale 1, adapter vanished while the page is open: message back, Refresh greyed" green hot2
+judge hot2 noadapter "hotplug scale 2, before the adapter appears: message shown, Refresh greyed" green hot0
 judge hot2 adapter "hotplug scale 2, adapter appeared while the page is open: buttons shown, message gone" green hot1
-judge hot2 noadapter "hotplug scale 2, adapter vanished while the page is open: message back, buttons hidden" green hot2
+judge hot2 noadapter "hotplug scale 2, adapter vanished while the page is open: message back, Refresh greyed" green hot2
 judge muthot1 adapter "counter-probe: page without the Wi-Fi poll never shows the appeared adapter" red hot1
 for n in hot1 hot2 muthot1; do
     if ! grep -aq "wlanhot: appear" "$OUT/$n/serial.txt" 2>/dev/null || ! grep -aq "wlanhot: gone" "$OUT/$n/serial.txt" 2>/dev/null; then
