@@ -9,3 +9,5 @@ Host gate for `lib/gpu/intel` (row `intelgpu` in `tools/qa/gates.tsv`): `run.sh`
 - `cursor_fallback.fi`, `hpselftest.sh`, `kernel_order.py`: cursor/fallback model and kernel step-order checks.
 
 Add a device image: read it with `/bin/regdump <bdf> 0 <hexoff> <n>` (read-only), decode it independently of the library, put the values into a new oracle, register it with `run_oracle` and add mutants. Do not edit `run.sh` while a gate run is in progress (bash reads it incrementally). Kernel side: `tools/intelgpukernel` (QEMU, no GPU present). Hardware notes: `docs/INTEL-GPU.md`.
+
+- Coherence probe, compositor policy and render scaffold (`docs/INTEL-GPU.md` 19.7 and 20.1): `cohprobe.fi` (cache model with snooping and non-snooping aliases, mutants `coh_*`), `comppolicy.fi` (mutants `cp_*`), `rcspool12.fi` (pool, proof batch interpreter, render-domain allow-list, mutants `r12p_*`). Kernel side: gates `intelgpukernel` and `intelgpucomp` (`tools/intelgpucomp`).

@@ -16,3 +16,6 @@ Plan for Mesa iris/crocus: `docs/gpu/MESA-INTEL.md`.
 - `rc6.fi`: Gen11/Gen12 GT RC6 enable sequence (Linux `gen11_enable_rc6`) plus the register/value allow-list used by
   `kernel/drv/gpu/intel/mmio.fi`. Oracle: `tools/intelgpu/rc6.fi`.
 - `engidle.fi`: engine register blocks per generation (video blocks moved from 0x12000/0x1A000 to 0x1C0000/0x1C8000 on Gen11+) and the `RING_MI_MODE` idle-bit decoding behind the sampled engine counters. Oracle: `tools/intelgpu/engidle.fi`.
+- `cohprobe.fi`: the copy-engine cache coherence probe E2a (`docs/INTEL-GPU.md` 19.7): write/read tests and timings with every memory operation injected (`Ops`), so the kernel runs it against the engine and the host gate against a cache model; `pick_wb_attr` chooses the write-back PAT index from the Gen12 PAT registers, `verdict` the view the compositor may use. Oracle: `tools/intelgpu/cohprobe.fi`.
+- `comppolicy.fi`: which compositor rectangles go to the copy engine (threshold, screen bounds, band, disjoint copies) and which view (uncached with flushes, or write-back) is allowed. Oracle: `tools/intelgpu/comppolicy.fi`.
+- `rcspool12.fi`: Tiger Lake render engine pool layout, the no-op + store proof batch and the render-domain write allow-list (host model only, `docs/INTEL-GPU.md` 20.1). Oracle: `tools/intelgpu/rcspool12.fi`.
