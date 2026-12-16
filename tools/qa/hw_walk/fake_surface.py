@@ -27,6 +27,9 @@ WORD_FIELDS = {
 }
 # Gen9 runs no deliberate hang test: the word only turns the engine on.
 GEN9_WORD_FIELDS = dict(WORD_FIELDS, intelgpublit={})
+# The real kernel prints blit_/hang_/ppgtt_ fields only while the engine is wanted (a word, or the default of its generation).
+ENGINE_WORDS = ("intelgpublit", "intelgpucoh", "intelgpucomp", "intelgpucompwb")
+ENGINE_FIELD_PREFIXES = ("blit_", "hang_", "ppgtt_")
 # Microseconds the compositor needs per frame in each configuration: the numbers the metrics must reproduce.
 US_PER_FRAME = {"intelgpucomp": 900, "intelgpucompwb": 400}
 CPU_US_PER_FRAME = 1500
@@ -38,6 +41,7 @@ class FakeSurface(FakeBridge):
     def __init__(self, cmdline="osum safeauto", build=8759, gen9=False):
         cfg = "default 1\n\nentry 1\ncmdline %s\n" % cmdline
         super().__init__({CFG: cfg})
+        self.gen9 = gen9
         self.word_fields = GEN9_WORD_FIELDS if gen9 else WORD_FIELDS
         self.build = build
         self.booted = []
@@ -83,6 +87,8 @@ class FakeSurface(FakeBridge):
             out.update(self.word_fields.get(word, {}))
         if self.override and self.override[0] in self.booted:
             out.update(self.override[1])
+        if self.gen9 and not any(word in ENGINE_WORDS for word in self.booted):
+            out = {key: value for key, value in out.items() if not key.startswith(ENGINE_FIELD_PREFIXES)}
         return out
 
     def us_per_frame(self):

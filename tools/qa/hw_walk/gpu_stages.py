@@ -44,11 +44,11 @@ STAGES = {
 DEFAULT_ORDER = ("base", "hang", "coh", "comp_uc", "comp_wb")
 
 # Gen9 (the HP's KBL HD 620): the engine runs behind a trial word and there is no deliberate-hang test before Gen12.
-# The base stage does not assert blit_status, so it stays true after a Gen9 engine default is switched on.
+# The kernel prints no blit_/hang_ fields while the engine is off, so the base stage only judges the display path (it
+# stays true after a Gen9 engine default is switched on).
 GEN9_STAGES = {
-    "base": Stage("base", (), ("blit_", "hang_test", "ppgtt_status", "ppgtt_bad", "flip_status", "fallback_reason"),
-                  {"hang_test": 0, "blit_hangs": 0, "blit_resets": 0, "ppgtt_bad": 0}, fatal=True,
-                  note="default boot: no hang test on Gen9; the compose time here is the CPU baseline"),
+    "base": Stage("base", (), ("flip_status", "fallback_reason"), {"flip_status": 7}, fatal=True,
+                  note="default boot: display path only; the compose time here is the CPU baseline"),
     "blit": Stage("blit", ("intelgpublit",), ("blit_", "hang_test", "ppgtt_status", "ppgtt_bad"),
                   {"blit_status": 7, "blit_verified": 1, "hang_test": 0, "blit_errors": 0, "blit_hangs": 0, "blit_resets": 0, "ppgtt_bad": 0},
                   fatal=True, note="copy engine self-test behind the word"),
