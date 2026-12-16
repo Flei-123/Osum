@@ -123,11 +123,12 @@ warteneu explorer: xfer done || 60
 warte 3
 foto 01-real-copied
 EOF
-( cd "$ROOT" && export EH_MKFS_EXTRA="/proc/ /xfersrc/ /xfersrc/pack/ /xfersrc/pack/f1.bin=$SEED@0644 /xfersrc/pack/f2.bin=$SEED@0644 /xfersrc/pack/f3.bin=$SEED@0644 /xfersrc/pack/f4.bin=$SEED@0644 /xfersrc/pack/f5.bin=$SEED@0644 /xfersrc/pack/f6.bin=$SEED@0644 /xferdst/"   DESIGNBUILD="$BUILD_SHARED" bash tools/design/eh6.sh "$OUT/real_copy"   res=1920x1080 accel=kvm tafel=nein lang=en mode=light uiscale=1   "extra=vfs nostart wigapp=/bin/explorer,/xfersrc" drehbuch="$OUT/dreh-real.txt" ) > "$OUT/real_copy.log" 2>&1
+( cd "$ROOT" && export EH_MKFS_EXTRA="/proc/ /xfersrc/ /xfersrc/pack/ /xfersrc/pack/f1.bin=$SEED@0644 /xfersrc/pack/f2.bin=$SEED@0644 /xfersrc/pack/f3.bin=$SEED@0644 /xfersrc/pack/f4.bin=$SEED@0644 /xfersrc/pack/f5.bin=$SEED@0644 /xfersrc/pack/f6.bin=$SEED@0644 /xferdst/"; DESIGNBUILD="$BUILD_SHARED" bash tools/design/eh6.sh "$OUT/real_copy"   res=1920x1080 accel=kvm tafel=nein lang=en mode=light uiscale=1   "extra=vfs nostart wigapp=/bin/explorer,/xfersrc" drehbuch="$OUT/dreh-real.txt" ) > "$OUT/real_copy.log" 2>&1
 if [ -s "$OUT/real_copy/serial.txt" ] && grep -aq "explorer: xfer done items=7 rc=0" "$OUT/real_copy/serial.txt"; then
     ok "real_copy: non-blocking folder tree copy completed (items=7 rc=0)"
 else
     bad "real_copy: expected 'explorer: xfer done items=7 rc=0'"
+    tail -n 5 "$OUT/real_copy.log"
     grep -a "explorer:" "$OUT/real_copy/serial.txt" 2>/dev/null | tail -n 15
 fi
 
