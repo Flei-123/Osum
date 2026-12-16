@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Tiger Lake render engine (RCS0) submit scaffold: pool layout, first proof batch and the register allow-list of the
-// render domain (docs/INTEL-GPU.md section 20.1). Host model only: no kernel stage drives the engine yet. Mirrors
+// Tiger Lake render engine (RCS0) submit pool: layout, first proof batch and the register allow-list of the render domain
+// (docs/INTEL-GPU.md sections 20.1 and 20.2). Driven by kernel/drv/gpu/intel/igrcs.fi behind the word intelgpurcs. Mirrors
 // blitpool for the copy engine; the engine library (engine.layout_new, elsp.submit_elsq) is shared.
 import libc.octets
 import gpu.intel.engregs
@@ -10,8 +10,8 @@ import gpu.intel.lrc
 import gpu.intel.micmd
 
 export {
-    layout, cmd_cpu, scratch_ggtt, proof_batch, engine_write_ok,
-    POOL_PAGES, POOL_BYTES, RING_AT, HWS_AT, CTX_AT, CMD_AT, SCRATCH_AT, RING_BYTES, NOOP_COUNT, MAGIC, SCRATCH_SLOT
+    layout, cmd_cpu, cmd_ggtt, scratch_ggtt, scratch_cpu, ring_snippet, start_ring, proof_batch, engine_write_ok, is_publish,
+    POOL_PAGES, PUBLISH_BYTES, SNIPPET_AT, POOL_BYTES, RING_AT, HWS_AT, CTX_AT, CMD_AT, SCRATCH_AT, RING_BYTES, NOOP_COUNT, MAGIC, SCRATCH_SLOT
 }
 
 const PAGE: u64 = 0x1000
@@ -21,8 +21,12 @@ const HWS_AT: u64 = 0x1000
 const CTX_AT: u64 = 0x2000
 const CMD_AT: u64 = 0x10000
 const SCRATCH_AT: u64 = 0x11000
+// The ring commands that start the batch live in the command page behind it (the ring itself is filled by submit.run_dwords).
+const SNIPPET_AT: u64 = 0x100
 const POOL_PAGES: u64 = 18
 const POOL_BYTES: u64 = 0x12000
+// What the CPU writes before every submit: ring, status page, the context's own page and its register page.
+const PUBLISH_BYTES: u64 = 0x4000
 const RING_BYTES: u64 = 0x1000
 const ELSQ_PORT_BYTES: u64 = 8
 // Where in the scratch page the batch stores and what: a value the CPU never writes, so a seen store proves the engine ran.
@@ -31,6 +35,7 @@ const MAGIC: u64 = 0x5243530a
 const NOOP_COUNT: u64 = 4
 const DWORD: u64 = 4
 const ADDR_HIGH_SHIFT: u64 = 32
+const LOW32: u64 = 0xffffffff
 
 fn layout(cpu: u64, ggtt: u64) -> engine.Layout {
     return engine.layout_new(engclass.rcs12(),
@@ -39,12 +44,38 @@ fn layout(cpu: u64, ggtt: u64) -> engine.Layout {
         cpu + HWS_AT, ggtt + HWS_AT)
 }
 
+// The write that hands the pool to the hardware (the load kick): the CPU caches must be settled before it.
+fn is_publish(off: u64) -> bool {
+    return off == engregs.eng(engregs.RCS_BASE, engregs.RING_EXECLIST_CTL)
+}
+
 fn cmd_cpu(cpu: u64) -> u64 {
     return cpu + CMD_AT
 }
 
+fn cmd_ggtt(ggtt: u64) -> u64 {
+    return ggtt + CMD_AT
+}
+
 fn scratch_ggtt(ggtt: u64) -> u64 {
     return ggtt + SCRATCH_AT + SCRATCH_SLOT
+}
+
+fn scratch_cpu(cpu: u64) -> u64 {
+    return cpu + SCRATCH_AT + SCRATCH_SLOT
+}
+
+fn ring_snippet(cpu: u64) -> u64 {
+    return cpu + CMD_AT + SNIPPET_AT
+}
+
+// The three ring dwords that jump into the batch at `batch_va`: a GGTT address (bit 8 clear, the ring is privileged) for the
+// proof batch in this pool, a PPGTT address (`ppgtt` true) for the spinner in the back buffer. Returns the dword count.
+fn start_ring(snippet: u64, batch_va: u64, ppgtt: bool) -> u64 {
+    octets.st32(snippet, 0, micmd.batch_start_header(ppgtt))
+    octets.st32(snippet, DWORD, batch_va & LOW32)
+    octets.st32(snippet, 2 * DWORD, batch_va >> ADDR_HIGH_SHIFT)
+    return micmd.BATCH_START_DWORDS
 }
 
 // MI_NOOP x NOOP_COUNT, one MI_STORE_DWORD_IMM of MAGIC into the scratch slot, MI_BATCH_BUFFER_END. Returns the dword count.
@@ -78,6 +109,10 @@ fn engine_write_ok(off: u64, value: u64) -> bool {
         return true
     }
     if off == engregs.eng(base, engregs.RING_MI_MODE) || off == engregs.eng(base, engregs.RING_RESET_CTL) {
+        return true
+    }
+    // engine.enable_gen12 resets the status-buffer pointers with this write.
+    if off == engregs.eng(base, engregs.RING_CSB_PTR) {
         return true
     }
     if off == engregs.FORCEWAKE_RENDER {

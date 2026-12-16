@@ -17,6 +17,7 @@ import gpu.intel.ggtt
 import gpu.intel.dbuf
 import gpu.intel.backbuf
 import gpu.intel.blitpool
+import gpu.intel.rcspool12
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
 import drv.gpu.intel.igalias
@@ -28,7 +29,7 @@ import gpu.intel.steps
 
 export {
     stage, status, pages, back_phys, back_addr, back_wc, front_off, back_off, back_wc_flag, flips, rollbacks, shown_off, present, restore,
-    ready, arm, copy_words, back_ggtt_offset, pool_ggtt_offset, cursor_ggtt_offset, selftest_hold, bb_mode, bb_presented, commit, draw_is_back, shown_is_back,
+    ready, arm, copy_words, back_ggtt_offset, pool_ggtt_offset, cursor_ggtt_offset, rcs_pool_ggtt_offset, selftest_hold, bb_mode, bb_presented, commit, draw_is_back, shown_is_back,
     S_OFF, S_NO_GGTT, S_NO_FB, S_MISMATCH, S_NO_MEM, S_SETUP, S_FLIP_FAIL, S_OK, S_VBLANK_FAIL, S_MMIO_DEAD, S_PSR
 }
 
@@ -57,6 +58,7 @@ const SIZE_ROWS_MASK: u64 = 0xfff
 static mut g_status: u64 = 0
 static mut g_pages: u64 = 0
 static mut g_blit_pages: u64 = 0
+static mut g_rcs_pages: u64 = 0
 static mut g_back_phys: u64 = 0
 static mut g_state: dbuf.Dbuf = dbuf.Dbuf { front_off: 0, back_off: 0, pages: 0, cur: 0, flips: 0, rollbacks: 0 }
 
@@ -83,6 +85,11 @@ fn pool_ggtt_offset() -> u64 {
 
 fn cursor_ggtt_offset() -> u64 {
     return BACK_GGTT_OFFSET + (g_pages + g_blit_pages) * PAGE
+}
+
+// The render pool (word intelgpurcs) sits behind the cursor pages; its PTE range is permitted together with the others.
+fn rcs_pool_ggtt_offset() -> u64 {
+    return cursor_ggtt_offset() + hwcursor.CUR_PAGES * PAGE
 }
 
 fn back_phys() -> u64 {
@@ -319,7 +326,11 @@ fn stage(ks: u64) {
     if blit_on {
         g_blit_pages = blitpool.POOL_PAGES
     }
-    mmio.permit_ggtt(BACK_GGTT_OFFSET, g_pages + g_blit_pages + hwcursor.CUR_PAGES)
+    g_rcs_pages = 0
+    if probe.rcs_wanted(ks) {
+        g_rcs_pages = rcspool12.POOL_PAGES
+    }
+    mmio.permit_ggtt(BACK_GGTT_OFFSET, g_pages + g_blit_pages + hwcursor.CUR_PAGES + g_rcs_pages)
     mmio.permit_plane()
     igcrumb.step(ks, steps.S_FLIP_GGTT)
     let sr: u64 = dbuf.setup(mmio.rd, mmio.rd64, mmio.wr64, &g_state, BACK_GGTT_OFFSET, g_back_phys, front_backing(ks), g_pages)

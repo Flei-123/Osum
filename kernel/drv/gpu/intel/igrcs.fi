@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Tiger Lake render engine (RCS0) bring-up, word intelgpurcs only (docs/INTEL-GPU.md section 20.2). Own pool behind the cursor
+// pages, the copy engine's 4-level page tables, then three proofs: a seqno fence, a batch buffer that stores a magic value
+// and one deliberate hang. Nothing here is a default and nothing draws yet; every refusal leaves the CPU path alone.
+import serial
+import libc.octets
+import sched.time
+import mm.mmframe
+import gpu.intel.ggtt
+import gpu.intel.ids
+import gpu.intel.engine
+import gpu.intel.engregs
+import gpu.intel.enginehealth
+import gpu.intel.ring
+import gpu.intel.elsp
+import gpu.intel.submit
+import gpu.intel.rcspool12
+import gpu.intel.steps
+import drv.gpu.intel.mmio
+import drv.gpu.intel.probe
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igflush
+import drv.gpu.intel.igblit
+import drv.gpu.intel.igppgtt
+import drv.gpu.intel.igcrumb
+import drv.gpu.intel.igspin
+
+export {
+    stage, status, ready, engine_status, submits, seqno, magic, hangs, resets, strikes, errors, hang_test, hang_cycles,
+    acthd, ipehr, eir, run_ring,
+    S_OFF, S_NO_BLIT, S_NO_MEM, S_MAP, S_ENGINE, S_BATCH, S_VERIFY, S_OK, S_NO_GEN, S_DISABLED,
+    H_OFF, H_RECOVERED, H_NOT_HUNG, H_DEAD, H_AFTER_FAIL
+}
+
+// /proc/intelgpu rcs_status; the numbers 0 to 7 and 9 mean the same as the copy engine's blit_status.
+const S_OFF: u64 = 0
+const S_NO_BLIT: u64 = 1
+const S_NO_MEM: u64 = 2
+const S_MAP: u64 = 3
+const S_ENGINE: u64 = 4
+const S_BATCH: u64 = 5
+const S_VERIFY: u64 = 6
+const S_OK: u64 = 7
+// The word was set on a part without the Gen12 render pool (the Gen9 engines have no render stage yet).
+const S_NO_GEN: u64 = 8
+const S_DISABLED: u64 = 9
+// Verdict of the deliberate hang; /proc/intelgpu rcs_hang_test (same meaning as the copy engine's hang_test).
+const H_OFF: u64 = 0
+const H_RECOVERED: u64 = 1
+const H_NOT_HUNG: u64 = 2
+const H_DEAD: u64 = 3
+const H_AFTER_FAIL: u64 = 4
+const PAGE: u64 = 0x1000
+const WORD_BYTES: u64 = 4
+const SEQNO_FLUSH_BYTES: u64 = 64
+const CSB_FLUSH_BYTES: u64 = 0x100
+
+static mut g_status: u64 = 0
+static mut g_pool_cpu: u64 = 0
+static mut g_pool_ggtt: u64 = 0
+static mut g_magic: u64 = 0
+static mut g_strikes: u64 = 0
+static mut g_errors: u64 = 0
+static mut g_hang_test: u64 = 0
+static mut g_hang_cycles: u64 = 0
+static mut g_acthd: u64 = 0
+static mut g_ipehr: u64 = 0
+static mut g_eir: u64 = 0
+static mut g_engine: engine.Engine = engine.Engine {
+    lay: engine.Layout { base: 0, domain: 0, fw_req: 0, fw_ack: 0, image: 0, gen12: false, class_id: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
+    ring: ring.Ring { cpu: 0, ggtt: 0, bytes: 0, tail: 0 },
+    csb: elsp.Csb { read: 0, completes: 0, events: 0 },
+    status: 0, seqno: 0, submits: 0, hangs: 0, resets: 0
+}
+
+static mut s_say: [u8; 16] = "intelgpurcs: ok\0"
+static mut s_fail: [u8; 21] = "intelgpurcs: failed \0"
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn ready() -> bool {
+    return g_status == S_OK
+}
+
+fn engine_status() -> u64 {
+    return g_engine.status
+}
+
+fn submits() -> u64 {
+    return g_engine.submits
+}
+
+fn seqno() -> u64 {
+    return engine.seqno_seen(&g_engine)
+}
+
+fn magic() -> u64 {
+    return g_magic
+}
+
+fn hangs() -> u64 {
+    return g_engine.hangs
+}
+
+fn resets() -> u64 {
+    return g_engine.resets
+}
+
+fn strikes() -> u64 {
+    return g_strikes
+}
+
+fn errors() -> u64 {
+    return g_errors
+}
+
+fn hang_test() -> u64 {
+    return g_hang_test
+}
+
+fn hang_cycles() -> u64 {
+    return g_hang_cycles
+}
+
+fn acthd() -> u64 {
+    return g_acthd
+}
+
+fn ipehr() -> u64 {
+    return g_ipehr
+}
+
+fn eir() -> u64 {
+    return g_eir
+}
+
+// The CPU wrote the ring, the status page, the context's pages and the command page behind its caches; the engine reads memory.
+fn publish() {
+    igflush.settle(g_pool_cpu, rcspool12.PUBLISH_BYTES, true)
+    igflush.settle(rcspool12.cmd_cpu(g_pool_cpu), PAGE, true)
+}
+
+fn rcs_wr(off: u64, value: u64) -> u64 {
+    if rcspool12.is_publish(off) {
+        publish()
+    }
+    return mmio.wr(off, value)
+}
+
+// The engine's own error registers, read on every wait poll: the reset after a hang clears them, so the last poll before it
+// holds the only picture of where the ring was stuck.
+fn snapshot() {
+    let base: u64 = engregs.RCS_BASE
+    g_acthd = mmio.rd(base + engregs.RING_ACTHD)
+    g_ipehr = mmio.rd(base + engregs.RING_IPEHR)
+    g_eir = mmio.rd(base + engregs.RING_EIR)
+}
+
+fn rcs_us(n: u64) -> u64 {
+    igflush.settle(g_pool_cpu + rcspool12.HWS_AT + engine.SEQNO_OFFSET, SEQNO_FLUSH_BYTES, true)
+    igflush.settle(g_pool_cpu + rcspool12.HWS_AT, CSB_FLUSH_BYTES, true)
+    snapshot()
+    return mmio.us(n)
+}
+
+fn note_result(r: u64) {
+    if r != engine.S_OK {
+        g_errors = g_errors + 1
+    }
+    g_strikes = enginehealth.strikes_after(r, g_strikes)
+    if enginehealth.disables(r, g_strikes) {
+        g_status = S_DISABLED
+    }
+}
+
+// The entry point for every later render caller: anything but engine.S_OK means "not drawn", the caller uses its CPU path.
+fn run_ring(src: u64, n: u64) -> u64 {
+    if !ready() {
+        return engine.S_DEAD
+    }
+    let r: u64 = submit.run_dwords(mmio.rd, rcs_wr, rcs_us, &g_engine, src, n)
+    note_result(r)
+    return r
+}
+
+fn magic_seen() -> bool {
+    let at: u64 = rcspool12.scratch_cpu(g_pool_cpu)
+    igflush.settle(at, WORD_BYTES, true)
+    return octets.ld32(at, 0) == rcspool12.MAGIC
+}
+
+// The slot is cleared and pushed out first, so only the engine's store can put the magic there.
+fn run_batch() -> u64 {
+    let at: u64 = rcspool12.scratch_cpu(g_pool_cpu)
+    octets.st32(at, 0, 0)
+    igflush.settle(at, WORD_BYTES, true)
+    let _n: u64 = rcspool12.proof_batch(rcspool12.cmd_cpu(g_pool_cpu), rcspool12.scratch_ggtt(g_pool_ggtt))
+    let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
+    let words: u64 = rcspool12.start_ring(snippet, rcspool12.cmd_ggtt(g_pool_ggtt), false)
+    let r: u64 = run_ring(snippet, words)
+    g_magic = 0
+    if r == engine.S_OK && magic_seen() {
+        g_magic = 1
+    }
+    return r
+}
+
+// After the reset the engine must take work again; a failure here leaves the verdict at the step that failed.
+fn hang_verdict(r: u64) -> u64 {
+    if r == engine.S_OK {
+        return H_NOT_HUNG
+    }
+    if r != engine.S_HUNG || g_engine.status != engine.E_READY {
+        return H_DEAD
+    }
+    if run_batch() != engine.S_OK || g_magic != 1 {
+        return H_AFTER_FAIL
+    }
+    return H_RECOVERED
+}
+
+// The ring jumps into the spinner in the back buffer (a PPGTT address, so this also proves the context walks the page
+// tables). The deliberate hang is no strike: it calls the library directly, like the copy engine's hang_probe.
+fn hang_trial() {
+    let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
+    let words: u64 = rcspool12.start_ring(snippet, igspin.arm(), true)
+    let began: u64 = time.tsc()
+    let r: u64 = submit.run_dwords(mmio.rd, rcs_wr, rcs_us, &g_engine, snippet, words)
+    g_hang_cycles = time.since(began)
+    igspin.disarm()
+    g_hang_test = hang_verdict(r)
+}
+
+fn fail(code: u64) {
+    g_status = code
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(code)
+    serial.nl()
+}
+
+fn bring_up(ks: u64) -> bool {
+    igcrumb.step(ks, steps.S_RCS)
+    let phys: u64 = mmframe.frame_run(ks, rcspool12.POOL_PAGES)
+    if phys == 0 {
+        fail(S_NO_MEM)
+        return false
+    }
+    g_pool_cpu = mmframe.kva(phys)
+    octets.zero(g_pool_cpu, rcspool12.POOL_BYTES)
+    g_pool_ggtt = igflip.rcs_pool_ggtt_offset()
+    if ggtt.map_linear(mmio.rd64, mmio.wr64, g_pool_ggtt, phys, rcspool12.POOL_PAGES) != ggtt.G_OK {
+        fail(S_MAP)
+        return false
+    }
+    let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
+    mmio.permit_render()
+    g_engine = engine.engine_new(rcspool12.layout(g_pool_cpu, g_pool_ggtt))
+    igflush.settle(g_pool_cpu, rcspool12.POOL_BYTES, true)
+    if engine.setup(mmio.rd, rcs_wr, rcs_us, &g_engine) != engine.S_OK {
+        fail(S_ENGINE)
+        return false
+    }
+    igppgtt.attach_context(engine.state_page(&g_engine))
+    return true
+}
+
+fn stage(ks: u64) {
+    if !probe.rcs_wanted(ks) || probe.result() != probe.R_OK {
+        return
+    }
+    if !ids.uses_gen12_engines(probe.gen_x10()) {
+        fail(S_NO_GEN)
+        return
+    }
+    if !igblit.ready() || !igflip.ready() {
+        fail(S_NO_BLIT)
+        return
+    }
+    if !bring_up(ks) {
+        return
+    }
+    g_status = S_OK
+    if run_ring(0, 0) != engine.S_OK || run_batch() != engine.S_OK {
+        fail(S_BATCH)
+        return
+    }
+    if g_magic != 1 {
+        fail(S_VERIFY)
+        return
+    }
+    hang_trial()
+    serial.puts((&s_say[0]) as u64)
+    serial.nl()
+}
