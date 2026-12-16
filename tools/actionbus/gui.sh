@@ -233,7 +233,9 @@ bash tools/mkfsfi/mkfs.sh "${A[@]}" > "$TMPD/mkfs.txt" 2>&1 \
 echo "== 2. boot: window server, bus, wayd, a Linux Wayland program =="
 SOCK="$TMPD/mon.sock"; rm -f "$SOCK"
 ACC=(); [ -w /dev/kvm ] && ACC=(-accel kvm -cpu host)
-timeout 400 qemu-system-x86_64 "${ACC[@]}" -kernel "$TMPD/k0.img" -m 768 \
+# The guest script sleeps ~460 s in total (G-WAIT .. G-TRUSTEND); a shorter cap cut the trusted-dialog part off
+# (photos 9..11 and its journal checks were missing) as soon as one more step was added.
+timeout 560 qemu-system-x86_64 "${ACC[@]}" -kernel "$TMPD/k0.img" -m 768 \
     -append "gfx disp wm wmdauer wmshell osum vfs bus script=sh /t/g.sh;exit" \
     -serial "file:$TMPD/ser.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \
