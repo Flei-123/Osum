@@ -174,7 +174,7 @@ printf '%s\n' "$lang" > "$OUT/userlocale"
 
 # 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
 # 48 MiB image ("mkfs: the disk is full")
-EH_DISK_BLOCKS=163840
+EH_DISK_BLOCKS=${EH_DISK_BLOCKS:-163840}   # 512-byte blocks; gates with big files raise it
 ARGS=(build "$OUT/disk.img" "$EH_DISK_BLOCKS" --v3 --inodes=1024 "--time=$(date +%s)" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/symbols.ttf=assets/osum-symbols.ttf" "/lib/emoji.ttf=assets/osum-emoji.ttf"

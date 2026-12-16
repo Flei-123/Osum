@@ -43,14 +43,17 @@ run_tree() { # <tree> <out> [extra kernel words]
     ( cd "$1"
       EH_NETDEV="-netdev socket,id=n0,udp=127.0.0.1:$hp,localaddr=127.0.0.1:$qp -device e1000,netdev=n0,mac=52:54:00:aa:bb:cc" \
       DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" res=1280x800 accel=kvm netz=ja \
-        drehbuch="$DREH" ${3:+extra="$3"} > "$2/o.log" 2>&1 )
+        moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch="$DREH" ${3:+extra="$3"} > "$2/o.log" 2>&1 )
     kill $fp 2>/dev/null
+    # The ring 3 terminal dumps `term: row` lines only with /etc/termdump; check.py reads the legacy `wm: termzeile` form.
+    python3 "$ROOT/tools/lib/termlegacy.py" "$2/o/serial.txt"
 }
 share() { # <table-file> <kind-or-name>  -> sum of shares
     awk -v k="$2" '{ if ($0 ~ ("kind=" k " ") || $0 ~ ("name=" k " ")) { sub(/.*share=/, ""); s += $0 } } END { printf "%.1f", s }' "$1"
 }
 
 mkdir -p "$TMPD/new" "$TMPD/old"
+: > "$TMPD/flag"
 . tools/lib/firnenv.sh
 if [ -n "${BASE:-}" ]; then
     git worktree add --detach "$BT" "$BASE" >/dev/null 2>&1 || { echo "base worktree failed"; exit 1; }

@@ -4,10 +4,14 @@
 #   1. Conflict dialog: pasting "pack" onto an existing /xferdst/pack asks (Replace / Rename / Skip / Cancel);
 #      Esc must leave the destination untouched, Enter (= Replace) must bring the files over.
 #   2. Cancel in the progress dialog: pause the job, press the Cancel button, the source must stay intact
-#      and (copy) the destination must not hold a complete copy.
+#      and the destination must not hold a complete copy. Copy only: a move inside one volume is a rename
+#      and finishes before the dialog can be answered.
 # Needs from the caller: ROOT, OUT, BUILD_SHARED, ok(), bad() and real_cases.sh (xfer_* helpers).
 
-BIG_BYTES_MB=32
+# Big enough that the copy is still running when the pause key arrives.
+BIG_BYTES_MB=128
+DISK_BLOCKS_PER_MB=2048   # 512-byte blocks
+BASE_DISK_BLOCKS=163840   # eh6.sh default image
 
 xfer_extra_conflict() {
     local seed=$1
@@ -69,6 +73,14 @@ xfer_disk_size() {
     awk -v p="$2" '$1 == p { print $2 }' <<< "$listing"
 }
 
+# xfer_listing_has <case> <entries> <label>: entry count of the last "explorer: cd /xferdst/pack n=" listing.
+# The conflict path does not write the disk back, so the Explorer's own listing is the witness.
+xfer_listing_has() {
+    local got
+    got=$(grep -a 'explorer: cd /xferdst/pack n=' "$OUT/$1/serial.txt" 2>/dev/null | tail -n 1 | sed 's/.*n=\([0-9]*\).*/\1/')
+    if [ "${got:-0}" = "$2" ]; then ok "$1: $3 (n=$got)"; else bad "$1: $3 (n=${got:-none}, want $2)"; fi
+}
+
 xfer_conflict_cases() {
     local rebuild=$1 name
     xfer_script_conflict esc > "$OUT/dreh-cfl-cancel.txt"
@@ -82,30 +94,25 @@ xfer_conflict_cases() {
     xfer_disk_has "$name" '^/xfersrc/pack/f[1-6]\.bin' "Esc: the source is kept" 6
     name=cfl_replace
     if grep -aq 'explorer: conflict ' "$OUT/$name/serial.txt" 2>/dev/null; then ok "$name: the dialog came up"; else bad "$name: no 'explorer: conflict' line"; fi
-    xfer_disk_has "$name" '^/xferdst/pack/f[1-6]\.bin' "Enter (Replace): the six files arrived" 6
+    xfer_listing_has "$name" 6 "Enter (Replace): the folder was replaced, it holds exactly the six new files"
     xfer_disk_has "$name" '^/xfersrc/pack/f[1-6]\.bin' "Enter (Replace): the source is kept" 6
 }
 
 xfer_cancel_cases() {
-    local rebuild=$1 name want got
+    local rebuild=$1 name=cancel_copy want got
     want=$((BIG_BYTES_MB * 1024 * 1024))
     xfer_script_cancel ctrl-c > "$OUT/dreh-cancel-copy.txt"
-    xfer_script_cancel ctrl-x > "$OUT/dreh-cancel-move.txt"
-    XFER_EXTRA_FN=xfer_extra_big xfer_guest "$ROOT" cancel_copy "$OUT/dreh-cancel-copy.txt" "$rebuild"
-    XFER_EXTRA_FN=xfer_extra_big xfer_guest "$ROOT" cancel_move "$OUT/dreh-cancel-move.txt" 0
-    for name in cancel_copy cancel_move; do
-        if grep -aq 'explorer: xfer act slot=[0-9]* key=540 st=[45]' "$OUT/$name/serial.txt" 2>/dev/null; then
-            ok "$name: the Cancel button was pressed (job went to cancelling)"
-        else
-            bad "$name: no 'xfer act ... key=540 st=4' line"
-            grep -a 'explorer: xfer' "$OUT/$name/serial.txt" 2>/dev/null | tail -n 6
-        fi
-        got=$(xfer_disk_size "$name" /xfersrc/pack/big.bin)
-        if [ "$got" = "$want" ]; then ok "$name: the source file is intact"; else bad "$name: source big.bin is '$got', want $want"; fi
-        xfer_disk_has "$name" '^/xfersrc/pack/f[1-6]\.bin' "the six small source files are intact" 6
-    done
-    got=$(xfer_disk_size cancel_copy /xferdst/pack/big.bin)
-    if [ "${got:-0}" -lt "$want" ]; then ok "cancel_copy: no complete copy at the destination (${got:-absent})"; else bad "cancel_copy: the job ran to the end ($got octets)"; fi
-    got=$(xfer_disk_size cancel_move /xferdst/pack/big.bin)
-    if [ "${got:-0}" -lt "$want" ]; then ok "cancel_move: no complete copy at the destination (${got:-absent})"; else bad "cancel_move: the job ran to the end ($got octets)"; fi
+    EH_DISK_BLOCKS=$((BASE_DISK_BLOCKS + 2 * BIG_BYTES_MB * DISK_BLOCKS_PER_MB)) XFER_EXTRA_FN=xfer_extra_big \
+        xfer_guest "$ROOT" "$name" "$OUT/dreh-cancel-copy.txt" "$rebuild"
+    if grep -aq 'explorer: xfer act slot=[0-9]* key=540 st=[45]' "$OUT/$name/serial.txt" 2>/dev/null; then
+        ok "$name: the Cancel button was pressed (job went to cancelling)"
+    else
+        bad "$name: no 'xfer act ... key=540 st=4' line"
+        grep -a 'explorer: xfer' "$OUT/$name/serial.txt" 2>/dev/null | tail -n 6
+    fi
+    got=$(xfer_disk_size "$name" /xfersrc/pack/big.bin)
+    if [ "$got" = "$want" ]; then ok "$name: the source file is intact"; else bad "$name: source big.bin is '$got', want $want"; fi
+    xfer_disk_has "$name" '^/xfersrc/pack/f[1-6]\.bin' "the six small source files are intact" 6
+    got=$(xfer_disk_size "$name" /xferdst/pack/big.bin)
+    if [ "${got:-0}" -lt "$want" ]; then ok "$name: no complete copy at the destination (${got:-absent})"; else bad "$name: the job ran to the end ($got octets)"; fi
 }

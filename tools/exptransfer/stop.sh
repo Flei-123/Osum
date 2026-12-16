@@ -22,7 +22,7 @@ dd if=/dev/zero bs=1M count="$BIG_BYTES_MB" of="$OUT/big.bin" 2>/dev/null
 
 echo "== conflict dialog: Esc keeps the destination, Enter replaces =="
 xfer_conflict_cases "${XFER_REBUILD:-0}"
-echo "== cancel mid-job (copy and move): source intact, no complete copy =="
+echo "== cancel mid-job (copy): source intact, no complete copy =="
 xfer_cancel_cases 0
 
 echo "EXPTRANSFERSTOP: $pass passed, $fail failed"

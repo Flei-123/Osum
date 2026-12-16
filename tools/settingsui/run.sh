@@ -16,7 +16,9 @@ cd "$(dirname "$0")/../.."
 OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT" "$OUT-build"' EXIT; fi
 shift || true
-export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
+# 32 pages x ~65 s of guest time (clicks + shots): 900 s halted the guest at page 13, before the developer page (34).
+GUEST_HALT=${GUEST_HALT:-2600}
+export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-2800}"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT-build}"
 DREH="$OUT-drehbuch.txt"
 # the start button sits 20 px above the bottom edge of the screen (default 1280x800)
@@ -32,7 +34,7 @@ for a in "$@"; do case "$a" in res=*) r=${a#res=}; YRES=${r#*x} ;; esac; done
   done
   echo "taste ctrl-f"; echo "tippe zzzz"; echo "warte 2"; echo "foto search-empty"
 } > "$DREH"
-bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes halt=900 drehbuch="$DREH" "$@" > "$OUT.log" 2>&1
+bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes halt="$GUEST_HALT" drehbuch="$DREH" "$@" > "$OUT.log" 2>&1
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
