@@ -10,6 +10,10 @@ from gpu_stages import SURFACE_CYCLES_PER_MS
 
 CFG = ESP + "/osboot.cfg"
 REPLY_LIMIT = 2048
+# Like the real `ota system status`: the staged line comes after a fetch log that is longer than the trial log line.
+OTA_STATUS_RUNNING = "system: apply running pid=527\nsystem: apply log:\n" + "fetch: octets 94540\n" * 4
+OTA_STATUS_STAGED = ("system: installed build 8759\nsystem: pending trial of build\nsystem: apply done\nsystem: apply log:\n"
+                     + "fetch: octets 94540\n" * 20 + "system: staged in slot B, restart to install\n")
 BASE_FIELDS = {"blit_status": 7, "blit_verified": 1, "blit_submits": 4, "blit_errors": 0, "blit_hangs": 0, "blit_resets": 0, "blit_strikes": 0,
                "hang_test": 0, "ppgtt_status": 4, "ppgtt_bad": 0, "flip_status": 7, "back_alias": 4, "back_sync_cyc_avg": 1292451}
 WORD_FIELDS = {
@@ -106,7 +110,7 @@ class FakeSurface(FakeBridge):
             return self.reply("started\n")
         if words[1:3] == ["system", "status"]:
             self.ota_polls += 1
-            return self.reply("staged\n" if self.ota_polls > 1 else "fetching\n")
+            return self.reply(OTA_STATUS_STAGED if self.ota_polls > 1 else OTA_STATUS_RUNNING)
         if words[1:2] == ["confirm"]:
             return self.reply("confirmed\n")
         raise AssertionError("fake surface: unknown ota command %s" % words)

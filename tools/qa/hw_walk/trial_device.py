@@ -12,6 +12,9 @@ WAIT_POLL_SECONDS = 5
 APPLY_LIMIT_SECONDS = 45 * 60
 DEFAULT_WAIT_SECONDS = 300
 BUILD_PATTERN = re.compile(r"build\s*(\d+)")
+LOG_LINE_CHARS = 300
+STAGED_MARKER = "restart to install"
+RUNNING_MARKER = "apply running"
 
 
 class DeviceTimeout(RuntimeError):
@@ -24,14 +27,19 @@ def build_of(version_text):
     return int(match.group(1)) if match else 0
 
 
+def is_staged(status):
+    """The staged line is the LAST line of a long status (fetch log first), so it must be looked up in the full text, never in a shortened copy."""
+    return STAGED_MARKER in status and RUNNING_MARKER not in status
+
+
 def apply_update(bridge, log, sleep=time.sleep, clock=time.time, limit=APPLY_LIMIT_SECONDS):
     """Start `ota system apply bg` and poll until the update is staged; `log` is a callable taking one line."""
     log(device_text(bridge, "/bin/ota system apply bg"))
     start = clock()
     while clock() - start < limit:
-        status = device_text(bridge, "/bin/ota system status").replace("\n", " | ")[:300]
-        log("%d %s" % (clock() - start, status))
-        if "staged" in status or "restart to install" in status:
+        status = device_text(bridge, "/bin/ota system status")
+        log("%d %s" % (clock() - start, status.replace("\n", " | ")[:LOG_LINE_CHARS]))
+        if is_staged(status):
             return
         sleep(POLL_SECONDS)
     raise DeviceTimeout("update was not staged within %d s" % limit)
