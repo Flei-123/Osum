@@ -620,9 +620,10 @@ schau_nicht "sorted by name something else stood there" \
     tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TB + 2 * TZH)) \
     $TFG $TBG "delta.txt" $ETOL
 PXC=$((TX + 100)); PYC=$((TB + 2 * TZH - 6))
-POPH=$((15 * 28 + 8))
+# the item menu has 15 rows and 5 separators (9 px each, none before row 0); "New folder" (row 8) sits below 3 of them
+POPH=$((15 * 28 + 5 * 9 + 8))
 if [ $((PYC + POPH)) -gt "$FBH" ]; then POPY=$((FBH - POPH)); else POPY=$PYC; fi
-DYREL=$((POPY + 4 + 8 * 28 + 14 - PYC))
+DYREL=$((POPY + 4 + 8 * 28 + 3 * 9 + 14 - PYC))
 M="$TMPD/fneu.mon"; : > "$M"
 zeiger "$M" "$((FCX + PXC))" "$((FCY + PYC))"
 cat >> "$M" <<EOF
@@ -1000,7 +1001,7 @@ GB_U=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'us')
 GB_T=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'truncated')
 num "1. THE BUILD: this many names from the inode table" "$GB_N" eq "$GWANT"
 gleich "and no record was lost on the way" "$GB_N" "$GB_S"
-num "abgeschnitten wurde nichts" "$GB_T" eq 0
+num "nothing was truncated" "$GB_T" eq 0
 num "and in so few system calls (63 records per call)" "$GB_C" lt 100
 num "microseconds for the whole build" "$GB_U" gt 0
 echo "        -> $GB_N names in $GB_U us, $GB_C calls; that is $((GB_U / GB_N)) us per name"
