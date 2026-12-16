@@ -3,6 +3,7 @@ import ctx
 import efi
 import fsys
 import chain
+import trycount
 
 export { scan }
 
@@ -17,7 +18,10 @@ const OPEN_READ: u64 = 1
 const SFS_LO: u64 = 0x11d26459964e5b22
 const SFS_HI: u64 = 0x3b7269c9a000398e
 // Default stays OrientOS; the menu only has to stay up long enough to pick Windows.
+// Short wait after a clean boot (no trial kernel pending or tried, OrientOS entry present), the
+// long one whenever something is unusual: Windows is the only entry, a trial is armed or was tried.
 const MENU_TIMEOUT_S: u64 = 5
+const CLEAN_MENU_TIMEOUT_S: u64 = 2
 
 static mut title: [u8; 8] = "Windows\0"
 static mut bootmgr: [u8; 33] = "/EFI/Microsoft/Boot/bootmgfw.efi\0"
@@ -63,11 +67,20 @@ fn find_volume(c: u64) -> u64 {
 // Appends the "Windows" entry and forces the menu, so a hidden-menu config still offers it.
 fn scan(c: u64) {
     let dev: u64 = find_volume(c)
+    let own_entries: u64 = mem.get64(c + ctx.C_NENT)
     if dev == 0 || !chain.add(c, (&title[0]) as u64, dev, (&bootmgr[0]) as u64) {
         return
     }
     if mem.get64(c + ctx.C_MENU) == 0 {
         mem.set64(c + ctx.C_MENU, 1)
-        mem.set64(c + ctx.C_TIMEOUT, MENU_TIMEOUT_S)
+        mem.set64(c + ctx.C_TIMEOUT, menu_timeout(c, own_entries))
     }
+}
+
+fn menu_timeout(c: u64, own_entries: u64) -> u64 {
+    let trial_armed: bool = mem.get64(c + ctx.C_DEFAULT) != 1
+    if own_entries == 0 || trial_armed || trycount.read_count(c) != 0 {
+        return MENU_TIMEOUT_S
+    }
+    return CLEAN_MENU_TIMEOUT_S
 }

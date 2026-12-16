@@ -116,6 +116,7 @@ printf 'modus=fest\nip=10.0.2.15\nmaske=255.255.255.0\ngateway=10.0.2.2\n' > "$T
 printf 'here=100\nthere=200\ncommit=abc1234\nphase=available\nsize=12582912\n' > "$TMPD/stand-avail"
 printf 'here=100\nthere=200\ncommit=abc1234\nphase=applying\nsize=12582912\ndone=6291456\n' > "$TMPD/stand-applying"
 printf 'here=100\nthere=200\ncommit=abc1234\nphase=staged\nsize=12582912\ndone=12582912\n' > "$TMPD/stand-staged"
+printf 'here=100\nthere=200\ncommit=abc1234\nphase=trial\n' > "$TMPD/stand-trial"
 
 cat > "$TMPD/g.sh" <<'EOS'
 orientbus serve 0 &
@@ -166,6 +167,9 @@ sleep 40
 echo ==G-UPD3==
 cat /t/stand-staged > /system/sys.stand
 sleep 60
+echo ==G-UPD4==
+cat /t/stand-trial > /system/sys.stand
+sleep 40
 echo ==G-NETDONE==
 cat /etc/network.conf
 echo ==G-TRUST==
@@ -215,7 +219,7 @@ A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
    "/usr/share/locale/de/messages=locale/de/messages"
    "/usr/share/locale/en/messages=locale/en/messages"
    /system/ "/system/sys.stand=$TMPD/stand-avail"
-   "/t/stand-applying=$TMPD/stand-applying" "/t/stand-staged=$TMPD/stand-staged"
+   "/t/stand-applying=$TMPD/stand-applying" "/t/stand-staged=$TMPD/stand-staged" "/t/stand-trial=$TMPD/stand-trial"
    "/bin/wlkeys=$TMPD/wlkeys" "/t/g.sh=$TMPD/g.sh")
 [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && A+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
@@ -427,6 +431,16 @@ if waitfor "==G-UPD3==" 60; then
         bad "no restart button after the update was staged"
     fi
 fi
+# The new kernel runs on probation: the page must follow sys.stand to `trial` without being reopened and must not ask for a restart.
+if waitfor "==G-UPD4==" 60; then
+    sleep 7
+    shot "$TMPD/9e-update.ppm"
+    d_trial=$(pixdiff "$TMPD/9d-update.ppm" "$TMPD/9e-update.ppm")
+    [ "${d_trial:-0}" -ge 150 ] && ok "page shows the trial state (differs from staged by $d_trial px)" || bad "page did not change for the trial state ($d_trial px)"
+    # the restart button is drawn only for staged: the page reports no `srest` rect after sys.stand moved to trial
+    rects=$(tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | part /dev/stdin G-UPD4 G-NETDONE | grep -ac "settings: rect name=srest ")
+    [ "${rects:-0}" = 0 ] && ok "no restart button during the trial" || bad "restart button reported while the new system runs on trial ($rects rects)"
+fi
 # AB-004: the trusted dialog. Helper (an agent) asks to change the lock
 # time; the window server shows the question over everything. "n" on the
 # REAL keyboard rejects it; the second time a program types "jjj" into a
@@ -556,6 +570,9 @@ grep -qaE 'settings: update page here=[0-9]+ phase=[a-z]* channel=[a-z]+ busy=[0
 grep -qaE 'settings: system update here=[0-9]+ phase=[a-z]* there=[0-9]+ notes=[0-9]+' "$G" \
     && ok "page Updates SYSTEM block: $(grep -a 'settings: system update' "$G" | tail -1 | cut -c1-90)" \
     || bad "page Updates SYSTEM block: no status over settings.update.sysstatus ($(grep -a 'settings: system update' "$G" | tail -1))"
+grep -qaE 'settings: system update here=100 phase=trial there=200' "$G" \
+    && ok "page Updates SYSTEM block follows sys.stand to phase trial without reopening" \
+    || bad "page Updates SYSTEM block never saw phase=trial ($(grep -a 'settings: system update' "$G" | tail -1))"
 has "$TMPD/ser.txt" "settings.update.sysrestart" "the restart was audited through the action bus"
 for f in 1-system 2-ask 3-done 4-rights 5-granted 5b-screen 6-netask 7-netdone 8-log 9-update 9-trust 10-trust-still 11-trust-done; do
     [ -s "$TMPD/$f.png" ] && ok "photo: $TMPD/$f.png" || bad "no photo $f"

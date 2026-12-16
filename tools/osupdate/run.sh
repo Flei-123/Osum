@@ -1083,13 +1083,25 @@ fresh_disk
 dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf w1 "ota set healthy 2;ota system apply;exit")
 hat "$OUT/w1.txt" "system: staged in slot B" "(a) staged"
-rc=$(lauf w2 "ota system status;ota boot sh;ota system status;cat /system/SYSVERSION;exit" keep)
+# no feed contact in the trial boot: sys.stand has to take build and commit from the pending note alone
+dienst_aus
+# Settings reads sys.stand: while the trial runs it must say `trial` (not `staged` = "restart required"),
+# after the promote `current` with the commit filled in (Surface 8733: staged for ~4 min after the restart).
+rc=$(lauf w2 "ota system status;ota set healthy 20;ota boot sh &;sleep 8;cat /system/sys.stand;sleep 30;echo STAND-AFTER;cat /system/sys.stand;ota system status;cat /system/SYSVERSION;exit" keep)
+hat "$OUT/w2.txt" "phase=trial" "(a) sys.stand says trial while the new kernel is on probation"
+hatnicht "$OUT/w2.txt" "phase=staged" "(a) sys.stand no longer asks for a restart during the trial"
+sed -n '/STAND-AFTER/,$p' "$OUT/w2.txt" > "$OUT/w2.after"
+hat "$OUT/w2.after" "phase=current" "(a) sys.stand says current after the promote"
+grep -qaE 'commit=[0-9a-f]{7}' "$OUT/w2.after" && ok "(a) sys.stand carries the commit after the promote" || bad "(a) sys.stand commit empty after the promote"
 gleich "(a) trial boot runs the NEW kernel" "$(commit_of "$OUT/w2.txt")" "$NEW"
 hat "$OUT/w2.txt" "system: pending trial of build" "(a) before the health check the trial is pending"
 hat "$OUT/w2.txt" "ota: start healthy, trial confirmed" "(a) ota boot (health check) confirms without ota confirm"
 hat "$OUT/w2.txt" "system: new kernel confirmed and promoted to slot A" "(a) the health check promotes the kernel (HP 8108)"
 hat "$OUT/w2.txt" "00000200" "(a) SYSVERSION 200 without ota confirm"
-dienst_aus
+# Settings shows the failed program-update check with its reason (feed is down here)
+rc=$(lauf w3 "ota search;cat /system/ota.stand;exit")
+hat "$OUT/w3.txt" "phase=failed" "(a) app update check without a feed is recorded as failed"
+hat "$OUT/w3.txt" "reason=ota: " "(a) ota.stand names why the app update check failed"
 echo "-- 27b. trial kernel without health: nobody confirms, the boot only waits"
 fresh_disk
 dienst "$OUT/feed-good" || bad "feed does not start"

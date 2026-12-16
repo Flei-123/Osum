@@ -15,7 +15,8 @@ loader in `boot/common`. Built by `tools/bootloader/build.sh`.
   loader via `bootentry.fi` and adds the menu entry "Start installed OrientOS".
 - `smbios.fi` — copies the SMBIOS entry point + structure table below 1 GiB and passes ` smbios=<hex>` to the kernel (`kernel/diag/hwid.fi from_loader`); gate `tools/hwid/ovmf.sh`.
 - `winboot.fi` — finds `\EFI\Microsoft\Boot\bootmgfw.efi` on any volume and adds the menu
-  entry "Windows".
+  entry "Windows". A hidden-menu config gets the menu forced with a 2 s countdown after a clean boot
+  and 5 s when Windows is the only entry, a trial is armed or `/osboot.try` counted a try.
 - `chain.fi` — registry of menu entries that chainload another EFI image (LoadImage/StartImage);
   used by `installed.fi` and `winboot.fi`.
 - Gates: `tools/bootloader/run.sh` (gate bootloader), `tools/bootdev`, `tools/fastboot`,

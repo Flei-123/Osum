@@ -24,6 +24,7 @@ const P_STAGED: u64 = 5
 const P_FAILED: u64 = 6
 const P_OFFLINE: u64 = 7
 const P_CHECKING: u64 = 8
+const P_TRIAL: u64 = 9
 
 const ANS_OK: u64 = 1
 const ANS_ASK: u64 = 2
@@ -52,6 +53,7 @@ static mut apps_auto_on: bool = false
 static mut chan_idx: u64 = 0
 static mut here: [u8; 24] = [0 as u8; 24]
 static mut there: [u8; 24] = [0 as u8; 24]
+static mut commit: [u8; 24] = [0 as u8; 24]
 static mut chan: [u8; 24] = [0 as u8; 24]
 static mut last: [u8; 40] = [0 as u8; 40]
 static mut line: [u8; 200] = [0 as u8; 200]
@@ -69,6 +71,14 @@ static mut s_applied: [u8; 8] = "applied\0"
 static mut s_staged: [u8; 7] = "staged\0"
 
 static mut s_failed: [u8; 7] = "failed\0"
+
+static mut s_dot: [u8; 3] = ". \0"
+
+static mut s_arrow: [u8; 5] = " -> \0"
+
+static mut s_open: [u8; 3] = " (\0"
+
+static mut s_close: [u8; 2] = ")\0"
 
 static mut s_trial: [u8; 6] = "trial\0"
 
@@ -97,6 +107,10 @@ static mut m_t_applying: [u8; 25] = "settings.upd2.t.applying\0"
 static mut m_t_applied: [u8; 24] = "settings.upd2.t.applied\0"
 
 static mut m_t_staged: [u8; 23] = "settings.upd2.t.staged\0"
+
+static mut m_t_trial: [u8; 22] = "settings.upd2.t.trial\0"
+
+static mut m_s_trial: [u8; 22] = "settings.upd2.s.trial\0"
 
 static mut m_t_failed: [u8; 23] = "settings.upd2.t.failed\0"
 
@@ -175,11 +189,12 @@ fn phase_of(name: u64) -> u64 {
     if ulib.streq(name, (&s_applied[0 as usize]) as u64) { return P_APPLIED }
     if ulib.streq(name, (&s_staged[0 as usize]) as u64) { return P_STAGED }
     if ulib.streq(name, (&s_failed[0 as usize]) as u64) { return P_FAILED }
+    if ulib.streq(name, (&s_trial[0 as usize]) as u64) { return P_TRIAL }
     return P_CURRENT
 }
 
 // `busy` = ota is running a search or an install right now (not yet visible in sys.stand).
-fn set_system(ok: bool, phase_name: u64, here_build: u64, there_build: u64, busy: bool) {
+fn set_system(ok: bool, phase_name: u64, here_build: u64, there_build: u64, commit_id: u64, busy: bool) {
     if !ok {
         phase = P_OFFLINE
         return
@@ -192,6 +207,7 @@ fn set_system(ok: bool, phase_name: u64, here_build: u64, there_build: u64, busy
     }
     let _h: u64 = ulib.strncpy((&here[0 as usize]) as u64, here_build, FIELD_MAX)
     let _t: u64 = ulib.strncpy((&there[0 as usize]) as u64, there_build, FIELD_MAX)
+    let _k: u64 = ulib.strncpy((&commit[0 as usize]) as u64, commit_id, FIELD_MAX)
 }
 
 fn set_apps(channel: u64, auto: u64, apps_auto: u64, available: bool, checked: u64) {
@@ -277,6 +293,7 @@ fn status_title() -> u64 {
     if phase == P_APPLYING { return text_of((&m_t_applying[0 as usize]) as u64) }
     if phase == P_APPLIED { return text_of((&m_t_applied[0 as usize]) as u64) }
     if phase == P_STAGED { return text_of((&m_t_staged[0 as usize]) as u64) }
+    if phase == P_TRIAL { return text_of((&m_t_trial[0 as usize]) as u64) }
     if phase == P_FAILED { return text_of((&m_t_failed[0 as usize]) as u64) }
     if phase == P_OFFLINE { return text_of((&m_t_offline[0 as usize]) as u64) }
     return text_of((&m_t_current[0 as usize]) as u64)
@@ -290,10 +307,36 @@ fn build_line(tail: u64) -> u64 {
     return p
 }
 
+// "Build <here> -> <there>. <what happens at the restart>"
+fn staged_line() -> u64 {
+    let p: u64 = (&line[0 as usize]) as u64
+    var o: u64 = setacctbuf.bx_put(p, 0, LINE_MAX, text_of((&m_s_build[0 as usize]) as u64))
+    o = setacctbuf.bx_put(p, o, LINE_MAX, (&here[0 as usize]) as u64)
+    o = setacctbuf.bx_put(p, o, LINE_MAX, (&s_arrow[0 as usize]) as u64)
+    o = setacctbuf.bx_put(p, o, LINE_MAX, (&there[0 as usize]) as u64)
+    o = setacctbuf.bx_put(p, o, LINE_MAX, (&s_dot[0 as usize]) as u64)
+    o = setacctbuf.bx_put(p, o, LINE_MAX, text_of((&m_s_staged[0 as usize]) as u64))
+    return p
+}
+
+fn trial_line() -> u64 {
+    let p: u64 = (&line[0 as usize]) as u64
+    var o: u64 = setacctbuf.bx_put(p, 0, LINE_MAX, text_of((&m_s_build[0 as usize]) as u64))
+    o = setacctbuf.bx_put(p, o, LINE_MAX, (&there[0 as usize]) as u64)
+    o = setacctbuf.bx_put(p, o, LINE_MAX, text_of((&m_s_trial[0 as usize]) as u64))
+    o = setacctbuf.bx_put(p, o, LINE_MAX, (&here[0 as usize]) as u64)
+    return p
+}
+
 fn current_line() -> u64 {
     let p: u64 = (&line[0 as usize]) as u64
     var o: u64 = setacctbuf.bx_put(p, 0, LINE_MAX, text_of((&m_s_build[0 as usize]) as u64))
     o = setacctbuf.bx_put(p, o, LINE_MAX, (&here[0 as usize]) as u64)
+    if commit[0 as usize] != 0 as u8 {
+        o = setacctbuf.bx_put(p, o, LINE_MAX, (&s_open[0 as usize]) as u64)
+        o = setacctbuf.bx_put(p, o, LINE_MAX, (&commit[0 as usize]) as u64)
+        o = setacctbuf.bx_put(p, o, LINE_MAX, (&s_close[0 as usize]) as u64)
+    }
     o = setacctbuf.bx_put(p, o, LINE_MAX, text_of((&m_s_chan[0 as usize]) as u64))
     o = setacctbuf.bx_put(p, o, LINE_MAX, (&chan[0 as usize]) as u64)
     o = setacctbuf.bx_put(p, o, LINE_MAX, text_of((&m_s_last[0 as usize]) as u64))
@@ -311,7 +354,8 @@ fn status_sub() -> u64 {
     if phase == P_DOWNLOADED { return build_line((&m_s_loaded[0 as usize]) as u64) }
     if phase == P_APPLYING { return (&setbase.l_suphase[0 as usize]) as u64 }
     if phase == P_APPLIED { return text_of((&m_s_applied[0 as usize]) as u64) }
-    if phase == P_STAGED { return text_of((&m_s_staged[0 as usize]) as u64) }
+    if phase == P_STAGED { return staged_line() }
+    if phase == P_TRIAL { return trial_line() }
     if phase == P_FAILED {
         if setbase.l_suphase[0 as usize] != 0 as u8 { return (&setbase.l_suphase[0 as usize]) as u64 }
         return text_of((&m_s_failed[0 as usize]) as u64)
@@ -336,7 +380,7 @@ fn primary_key() -> u64 {
 
 fn status_card(parent: usize) {
     var icon: fn(u64, u64, u64, u64) = draw_ok
-    if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING || phase == P_CHECKING {
+    if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING || phase == P_CHECKING || phase == P_TRIAL {
         icon = draw_update
     } else if phase == P_FAILED || phase == P_OFFLINE {
         icon = draw_warn
