@@ -6,7 +6,9 @@ import json
 import os
 import tempfile
 
+import fake_surface
 import gpu_stages
+import trial_device
 import trial_esp
 import trial_run
 from fake_bridge import ESP, FakeBridge
@@ -87,6 +89,13 @@ class Run:
         assert not os.path.exists(self.lock) or open(self.lock).read().strip() != "selftest", "own lock was not released"
 
 
+def check_staged_detection():
+    refused = "system: installed build 8759\nsystem: pending trial of build \ncount=8825\nsystem: apply failed\nota: a trial is running or pending, confirm or restart first\n"
+    assert trial_device.is_staged(fake_surface.OTA_STATUS_STAGED) and trial_device.is_staged(refused)
+    assert not trial_device.is_staged(fake_surface.OTA_STATUS_RUNNING)
+    assert not trial_device.is_staged("system: installed build 8759\nsystem: no update pending\n")
+
+
 def check_green_run():
     run = Run(FakeSurface(build=8759)).go()
     assert run.code == 0, run.lines
@@ -141,6 +150,7 @@ def check_residual_words():
 def selftest():
     cfg = check_cmdline_editor()
     check_esp_flow(cfg)
+    check_staged_detection()
     check_green_run()
     check_hang_rolls_back()
     check_device_never_returns()

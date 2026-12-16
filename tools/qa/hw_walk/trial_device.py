@@ -13,7 +13,8 @@ APPLY_LIMIT_SECONDS = 45 * 60
 DEFAULT_WAIT_SECONDS = 300
 BUILD_PATTERN = re.compile(r"build\s*(\d+)")
 LOG_LINE_CHARS = 300
-STAGED_MARKER = "restart to install"
+# A second `apply bg` over a staged update fails and replaces the log, so "pending trial" is the lasting sign of a staged update.
+STAGED_MARKERS = ("restart to install", "pending trial of build")
 RUNNING_MARKER = "apply running"
 
 
@@ -29,7 +30,7 @@ def build_of(version_text):
 
 def is_staged(status):
     """The staged line is the LAST line of a long status (fetch log first), so it must be looked up in the full text, never in a shortened copy."""
-    return STAGED_MARKER in status and RUNNING_MARKER not in status
+    return any(marker in status for marker in STAGED_MARKERS) and RUNNING_MARKER not in status
 
 
 def apply_update(bridge, log, sleep=time.sleep, clock=time.time, limit=APPLY_LIMIT_SECONDS):
