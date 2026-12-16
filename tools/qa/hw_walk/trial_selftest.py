@@ -102,6 +102,7 @@ def check_green_run():
     run.clean_exit()
     assert FakeSurface.words_now(run.fake) == [], "words must be cleaned at the end"
     assert run.fake.build == 8803 and "/bin/ota confirm" in run.fake.commands
+    assert run.fake.reboots_unpromoted == 1, "only the apply reboot may happen before the kernel is promoted: %d" % run.fake.reboots_unpromoted
     metrics = run.metrics()
     assert metrics["Surface compose us avg base"]["value"] == 1500.0, metrics
     assert metrics["Surface compose us avg uc"]["value"] == 900.0 and metrics["Surface compose us avg wb"]["value"] == 400.0, metrics

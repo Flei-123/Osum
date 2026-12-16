@@ -11,6 +11,8 @@ from gpu_stages import SURFACE_CYCLES_PER_MS
 CFG = ESP + "/osboot.cfg"
 REPLY_LIMIT = 2048
 # Like the real `ota system status`: the staged line comes after a fetch log that is longer than the trial log line.
+OTA_STATUS_CLEAN = "system: installed build 8803\nsystem: no update pending\n"
+PROMOTE_POLLS = 2
 OTA_STATUS_RUNNING = "system: apply running pid=527\nsystem: apply log:\n" + "fetch: octets 94540\n" * 4
 OTA_STATUS_STAGED = ("system: installed build 8759\nsystem: pending trial of build\nsystem: apply done\nsystem: apply log:\n"
                      + "fetch: octets 94540\n" * 20 + "system: staged in slot B, restart to install\n")
@@ -41,6 +43,9 @@ class FakeSurface(FakeBridge):
         self.boots = 0
         self.never_up_after = None
         self.ota_polls = 0
+        self.update_pending = False  # staged by `apply`, cleared once the kernel is promoted after a reboot
+        self.promote_left = None
+        self.reboots_unpromoted = 0
         self.commands = []
         self.frames = 0
         self.frame_us = 0
@@ -54,6 +59,9 @@ class FakeSurface(FakeBridge):
 
     def reboot(self):
         self.boots += 1
+        if self.update_pending:
+            self.reboots_unpromoted += 1
+            self.promote_left = PROMOTE_POLLS
         self.booted = self.words_now()
         self.down_left = DOWN_POLLS
         self.frames = self.frame_us = 0
@@ -107,13 +115,23 @@ class FakeSurface(FakeBridge):
     def ota(self, words):
         if words[1:3] == ["system", "apply"]:
             self.build = 8803
+            self.update_pending = True
             return self.reply("started\n")
         if words[1:3] == ["system", "status"]:
-            self.ota_polls += 1
-            return self.reply(OTA_STATUS_STAGED if self.ota_polls > 1 else OTA_STATUS_RUNNING)
+            return self.reply(self.ota_status())
         if words[1:2] == ["confirm"]:
             return self.reply("confirmed\n")
         raise AssertionError("fake surface: unknown ota command %s" % words)
+
+    def ota_status(self):
+        self.ota_polls += 1
+        if self.promote_left is None:
+            return OTA_STATUS_STAGED if self.ota_polls > 1 else OTA_STATUS_RUNNING
+        if self.promote_left > 0:
+            self.promote_left -= 1
+            return OTA_STATUS_STAGED
+        self.update_pending = False
+        return OTA_STATUS_CLEAN
 
     def run(self, command):
         self.commands.append(command)

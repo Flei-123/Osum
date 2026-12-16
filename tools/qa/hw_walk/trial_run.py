@@ -94,6 +94,7 @@ def preflight(ctx):
         ctx.applied = True
         set_words(ctx, ())
         reboot_and_wait(ctx)
+        trial_device.wait_promoted(ctx.bridge, ctx.say, ctx.sleep, ctx.clock)
     else:
         set_words(ctx, ())
 

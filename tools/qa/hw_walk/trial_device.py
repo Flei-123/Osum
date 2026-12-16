@@ -16,6 +16,8 @@ LOG_LINE_CHARS = 300
 # A second `apply bg` over a staged update fails and replaces the log, so "pending trial" is the lasting sign of a staged update.
 STAGED_MARKERS = ("restart to install", "pending trial of build")
 RUNNING_MARKER = "apply running"
+PENDING_MARKER = "pending trial"
+PROMOTE_LIMIT_SECONDS = 15 * 60
 
 
 class DeviceTimeout(RuntimeError):
@@ -44,6 +46,23 @@ def apply_update(bridge, log, sleep=time.sleep, clock=time.time, limit=APPLY_LIM
             return
         sleep(POLL_SECONDS)
     raise DeviceTimeout("update was not staged within %d s" % limit)
+
+
+def is_promoted(status):
+    return PENDING_MARKER not in status and RUNNING_MARKER not in status
+
+
+def wait_promoted(bridge, log, sleep=time.sleep, clock=time.time, limit=PROMOTE_LIMIT_SECONDS):
+    """osboot lets a staged update boot only a few times and the stages reboot more often: without this wait the third
+    stage boot falls back to the old kernel (seen 16.12.2026) and the stage reads fields that kernel does not have."""
+    start = clock()
+    while clock() - start < limit:
+        status = device_text(bridge, "/bin/ota system status")
+        log("%d %s" % (clock() - start, status.replace("\n", " | ")[:LOG_LINE_CHARS]))
+        if is_promoted(status):
+            return
+        sleep(POLL_SECONDS)
+    raise DeviceTimeout("the update was not promoted within %d s" % limit)
 
 
 def reboot(bridge):
