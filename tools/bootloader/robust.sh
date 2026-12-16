@@ -50,7 +50,8 @@ grep -aq "osboot: start " "$D/twodisk.txt" && ok "other volume: osboot started t
 osb_stop "$D" twodisk
 
 echo "== counter-proof: old osboot on the same two disks =="
-git worktree add --detach "$D/oldsrc" "${OLD_REF:-origin/main}" > /dev/null 2>&1
+# Pinned to the commit before the volume fallback (dab9dfa31); origin/main already has the fix, so it cannot serve as counter-proof.
+git worktree add --detach "$D/oldsrc" "${OLD_REF:-b11014370}" > /dev/null 2>&1
 bash tools/bootloader/build.sh "$D/old.efi" "$D/oldsrc" > /dev/null 2>&1 || bad "old osboot build failed"
 mcopy -i "$D/other.img" -o "$D/old.efi" ::/EFI/BOOT/BOOTX64.EFI
 osb_start "$D" oldtwo "$D/stick.img" q35 ehci

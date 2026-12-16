@@ -92,7 +92,8 @@ nth_entry() {
     grep -aoE "installer: rect id=[0-9]+ kind=4 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | sed -n "${1}p" \
         | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
 }
-F1=$(nth_entry 1); F2=$(nth_entry 2); F3=$(nth_entry 3)
+# Entry order: account name, device name, edition, password, repeat password.
+F1=$(nth_entry 1); F2=$(nth_entry 4); F3=$(nth_entry 5)
 click "$F1"; keys shift-k l o
 [ "$(last)" = "ks=4 go=1" ] && ok "name Klo only: empty password allowed with warning (ks=4)" || bad "state: '$(last)'"
 click "$F2"; keys a b c
