@@ -120,6 +120,10 @@ PTPHID=$(diagline ptp "hid keys")
 echo "  INFO  $PTPHID"
 PTPTOUCH=$(echo "$PTPHID" | sed -n 's/.*touches=\([0-9]*\).*/\1/p')
 [ "${PTPTOUCH:-0}" -ge 3 ] && ok "PTP contact reports reach the pad path (touches=$PTPTOUCH)" || bad "PTP reports: $PTPHID"
+# The touchpad path has its own diag line (the `touch dev=` lines are touch screens only): option values, scroll counters.
+PADLINE=$(diagline ptp "pad gest")
+echo "  INFO  $PADLINE"
+case "$PADLINE" in *" scroll=1 speed=100 on=1 gscrl="*" steps="*" fingers="*) ok "inputdiag: pad line shows the touchpad options";; *) bad "pad line: $PADLINE";; esac
 BATUPD=$(echo "$SAMLINE" | sed -n 's/.*bupd=\([0-9]*\).*/\1/p')
 [ "${BATUPD:-0}" -ge 1 ] && ok "battery published (updates=$BATUPD)" || bad "battery updates=${BATUPD:-none}"
 case "$SAMLINE" in *" bat=1 "*) ok "battery present flag";; *) bad "battery flag: $SAMLINE";; esac

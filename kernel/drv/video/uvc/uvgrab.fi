@@ -2,6 +2,7 @@
 profile kernel
 
 import drv.usb.xhci
+import drv.video.uvc.uvhist
 import drv.video.uvc.uvstat
 import drv.video.uvc.uvstate
 import drv.video.uvc.uvwin
@@ -14,7 +15,8 @@ import uvc.uvcbw
 export { prepare, cfg_buf, default_frame, attach, detach, attached, record, buf, unplug_slot, negotiate, negotiate_frame, capture, set_alt,
     pkt_cell, queue_slot, choose_alt, take_packet, frame_sane, fnv, WANT_W, WANT_H }
 
-const SPIN_LIMIT: u64 = 20000
+// ~2.3 s per 20000 rounds on the Surface; a camera may send payload headers only for seconds while its sensor warms up.
+const SPIN_LIMIT: u64 = 40000
 const SPIN_US: u64 = 100
 const HASH_SEED: u64 = 0xCBF29CE484222325
 const HASH_PRIME: u64 = 0x100000001B3
@@ -268,6 +270,7 @@ fn note_frame(state: u64, asm: u64) {
 fn take_packet(state: u64, asm: u64, i: u64) -> bool {
     let cell: u64 = kstate.get(pkt_cell(state, i), 0)
     let n: u64 = cell & 0xFFFFFFFF
+    uvhist.note(state, i, pkt_cell(state, i) + uvstate.PKT_DATA, n, (cell & xhci.LEN_ERR) != 0)
     if (cell & xhci.LEN_ERR) != 0 {
         uvc.asm_poison(asm)
     }
@@ -287,6 +290,7 @@ fn capture(state: u64) -> bool {
     uvc.asm_init(asm, buf(state) + uvstate.FRAME_OFF, uvstate.FRAME_CAP)
     uvstate.s(state, uvstate.S_GOT, 0)
     uvstat.clear_first(state)
+    uvhist.clear(state)
     if !set_alt(state, uvstate.g(state, uvstate.S_ALT)) {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
         return false

@@ -4,11 +4,13 @@
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 /* SCM_RIGHTS queue: many descriptors per message, several messages queued, all-or-nothing push,
  * MSG_CTRUNC, MSG_CMSG_CLOEXEC. Each passed descriptor is the read end of a pipe holding one id byte. */
 
-#define MAXF 32
+#define MAXF 256
+#define SCM_MAX_FD 253 /* Linux limit per message; one more must give EINVAL */
 
 static int send_fds(int sk, const int *fds, int n, int flags)
 {
@@ -27,7 +29,8 @@ static int send_fds(int sk, const int *fds, int n, int flags)
     c->cmsg_type = SCM_RIGHTS;
     c->cmsg_len = CMSG_LEN(sizeof(int) * n);
     memcpy(CMSG_DATA(c), fds, sizeof(int) * n);
-    return (int)sendmsg(sk, &m, flags);
+    /* raw syscall: musl's sendmsg() itself refuses control data above 1024 bytes (ENOMEM), i.e. above 252 descriptors */
+    return (int)syscall(SYS_sendmsg, sk, &m, flags);
 }
 
 /* returns number of descriptors received (or -1); *mflags gets msg_flags */
@@ -56,6 +59,18 @@ static int recv_fds(int sk, int *out, int room, int flags, int *mflags)
     return n;
 }
 
+/* A recvmsg returns the descriptors of one sent message at most (like Linux), so collect until `want` arrived. */
+static int recv_all(int sk, int *out, int want)
+{
+    int total = 0, mf;
+    for (int guard = 0; guard < 8 && total < want; guard++) {
+        int n = recv_fds(sk, out + total, want - total, total ? MSG_DONTWAIT : 0, &mf);
+        if (n <= 0) break;
+        total += n;
+    }
+    return total;
+}
+
 /* make k pipes; ids base..base+k-1; fills rd[] (read ends), closes write ends */
 static int mkpipes(int *rd, int k, int base)
 {
@@ -77,6 +92,29 @@ static int ids_ok(const int *fds, int k, int base)
         if (read(fds[i], &id, 1) != 1 || id != (unsigned char)(base + i)) return 0;
     }
     return 1;
+}
+
+/* k descriptors of ONE pipe (dup): the guest has far fewer pipes than the 253 descriptors a message may carry */
+static int mkdups(int *rd, int k, int id)
+{
+    int p[2];
+    if (pipe(p) != 0) return -1;
+    unsigned char b = (unsigned char)id;
+    if (write(p[1], &b, 1) != 1) return -1;
+    close(p[1]);
+    for (int i = 0; i < k; i++) {
+        rd[i] = i == 0 ? p[0] : dup(p[0]);
+        if (rd[i] < 0) return -1;
+    }
+    return 0;
+}
+
+/* every descriptor is open and the first one reads the id byte of mkdups() */
+static int dups_ok(const int *fds, int k, int id)
+{
+    for (int i = 0; i < k; i++)
+        if (fcntl(fds[i], F_GETFD) < 0) return 0;
+    return ids_ok(fds, 1, id);
 }
 
 static void closeall(const int *fds, int k)
@@ -119,27 +157,49 @@ int main(void)
     CHECKC("queue_two_msgs", r1 == 1 && r2 == 1, "r1=%d r2=%d errno=%d", r1, r2, errno);
     closeall(a, 4);
     closeall(b, 4);
-    n = recv_fds(sv[1], got, 8, 0, &mf);
+    n = recv_all(sv[1], got, 8);
     int okq = n == 8 && ids_ok(got, 4, 70) && ids_ok(got + 4, 4, 80);
     CHECK("queue_two_msgs_order", okq, "n=%d", n);
     closeall(got, n > 0 ? n : 0);
 
-    /* 4. all-or-nothing: 15 queued, a 2-descriptor message must fail whole (EAGAIN), queue stays at 15 */
-    int big[15], two[2];
-    mkpipes(big, 15, 100);
-    r = send_fds(sv[0], big, 15, MSG_DONTWAIT);
-    CHECKC("fill_15", r == 1, "r=%d", r);
-    closeall(big, 15);
+    /* 2b. Firefox IPC batches many descriptors (shmem, files, ports) into one message: Linux allows 253 */
+    mkpipes(src, 64, 20);
+    r = send_fds(sv[0], src, 64, 0);
+    CHECKC("send_64", r == 1, "r=%d errno=%d", r, errno);
+    closeall(src, 64);
+    n = recv_fds(sv[1], got, 64, 0, &mf);
+    CHECK("recv_64", n == 64 && ids_ok(got, 64, 20), "n=%d", n);
+    closeall(got, n > 0 ? n : 0);
+    int mk = mkdups(src, SCM_MAX_FD, 30);
+    r = send_fds(sv[0], src, SCM_MAX_FD, 0);
+    CHECKC("send_253", r == 1 && mk == 0, "r=%d errno=%d mk=%d", r, errno, mk);
+    closeall(src, SCM_MAX_FD);
+    n = recv_fds(sv[1], got, SCM_MAX_FD, 0, &mf);
+    CHECK("recv_253", n == SCM_MAX_FD && dups_ok(got, SCM_MAX_FD, 30), "n=%d", n);
+    closeall(got, n > 0 ? n : 0);
+    mkdups(src, SCM_MAX_FD + 1, 40);
+    errno = 0;
+    r = send_fds(sv[0], src, SCM_MAX_FD + 1, MSG_DONTWAIT);
+    CHECK("send_254_einval", r < 0 && errno == EINVAL, "r=%d errno=%d", r, errno);
+    closeall(src, SCM_MAX_FD + 1);
+
+    /* 4. all-or-nothing: 255 queued (253 + 2), a 2-descriptor message must fail whole (EAGAIN), queue stays at 255 */
+    int big[255], two[2], total = 0;
+    mkdups(big, 255, 100);
+    r = send_fds(sv[0], big, SCM_MAX_FD, MSG_DONTWAIT);
+    int r2b = send_fds(sv[0], big + SCM_MAX_FD, 2, MSG_DONTWAIT);
+    CHECKC("fill_255", r == 1 && r2b == 1, "r=%d r2=%d errno=%d", r, r2b, errno);
+    closeall(big, 255);
     mkpipes(two, 2, 120);
     errno = 0;
     r = send_fds(sv[0], two, 2, MSG_DONTWAIT);
     CHECK("full_is_eagain", r < 0 && errno == EAGAIN, "r=%d errno=%d", r, errno);
     closeall(two, 2);
-    n = recv_fds(sv[1], got, 16, 0, &mf);
-    CHECK("atomic_no_partial", n == 15 && ids_ok(got, 15, 100), "n=%d (a partial push leaves extra descriptors)", n);
-    closeall(got, n > 0 ? n : 0);
+    total = recv_all(sv[1], got, 256);
+    CHECK("atomic_no_partial", total == 255 && dups_ok(got, 255, 100), "total=%d (a partial push leaves extra descriptors)", total);
+    closeall(got, total);
 
-    /* 5. control buffer too small: MSG_CTRUNC, the rest stays queued for the next recvmsg */
+    /* 5. control buffer too small: MSG_CTRUNC, the descriptors that do not fit are closed (Linux scm_detach_fds) */
     mkpipes(src, 4, 130);
     r = send_fds(sv[0], src, 4, 0);
     closeall(src, 4);
@@ -149,10 +209,9 @@ int main(void)
     CHECK("small_ctl_ctrunc", n == 2 && (mf & MSG_CTRUNC) != 0, "n=%d flags=%d", n, mf);
     int ok1 = n == 2 && ids_ok(got, 2, 130);
     closeall(got, n > 0 ? n : 0);
-    /* drain the leftover data of step 5 so the second recv blocks on fresh data only */
     (void)!write(sv[0], &one, 1);
     n = recv_fds(sv[1], got, 2, MSG_DONTWAIT, &mf);
-    CHECK("small_ctl_rest", ok1 && n == 2 && ids_ok(got, 2, 132), "n=%d", n);
+    CHECK("small_ctl_rest_dropped", ok1 && n == 0, "n=%d", n);
     closeall(got, n > 0 ? n : 0);
     char drain[64];
     while (recv(sv[1], drain, sizeof drain, MSG_DONTWAIT) > 0) {}
