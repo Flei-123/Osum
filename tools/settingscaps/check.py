@@ -14,7 +14,6 @@ MAPS = ("setcapin.fi", "setcapnet.fi", "setcapsys.fi")
 FREE = "tools/settingscaps/free.txt"
 EXPECT = "tools/settingscaps/expect.txt"
 NAMES_RE = re.compile(r'cap_names:\s*\[u8;\s*\d+\]\s*=\s*"([^"]*)"')
-ID_RE = re.compile(r"^\s*const\s+(K_[A-Za-z0-9_]+)\s*:\s*u64\s*=\s*\d+", re.M)
 TRACE_RE = re.compile(r"^settings: caps off id=(\d+) cap=([a-z0-9-]+) why=(.*)$", re.M)
 
 
@@ -54,19 +53,26 @@ def check_manifest(root, caps, errors):
     return fields
 
 
-def mapped_ids(root):
+RANGE_RE = re.compile(r"id\s*>=\s*setids\.(K_[A-Za-z0-9_]+)\s*&&\s*id\s*<=\s*setids\.(K_[A-Za-z0-9_]+)")
+
+
+def mapped_ids(root, values):
+    """Ids named in the map files; `id >= setids.A && id <= setids.B` maps every id with a value in between."""
     found = set()
     for name in MAPS:
         text = read(root, "kernel/user/settings/" + name)
         found.update(re.findall(r"setids\.(K_[A-Za-z0-9_]+)", text))
+        for lo, hi in RANGE_RE.findall(text):
+            if lo in values and hi in values:
+                found.update(k for k, v in values.items() if values[lo] <= v <= values[hi])
     return found
 
 
 def check_ids(root, errors):
     """Every widget id of setids.fi is mapped to a capability or listed as 'needs nothing' in free.txt."""
-    ids = set(ID_RE.findall(read(root, IDS)))
-    ids = set(i for i in ids if i != "K_COUNT" and not i.endswith("_SPAN"))
-    mapped = mapped_ids(root)
+    values = {k: int(v) for k, v in re.findall(r"^\s*const\s+(K_[A-Za-z0-9_]+)\s*:\s*u64\s*=\s*(\d+)", read(root, IDS), re.M)}
+    ids = set(i for i in values if i != "K_COUNT" and not i.endswith("_SPAN"))
+    mapped = mapped_ids(root, values)
     free = set()
     for n, raw in enumerate(read(root, FREE).splitlines(), 1):
         name = raw.split("#")[0].strip()

@@ -27,7 +27,7 @@ render() { # <tree> <out> [fake]
     bash "$1/tools/settingspreview/run.sh" $PAGES ${3:+fake=$3} out="$2" > "$2.log" 2>&1
 }
 mkdir -p "$T/bare" "$T/full"
-render "$ROOT" "$T/bare" || { bad "preview without hardware"; tail -3 "$T/bare.log"; }
+render "$ROOT" "$T/bare" nonet || { bad "preview without hardware"; tail -3 "$T/bare.log"; }
 render "$ROOT" "$T/full" all || { bad "preview with fake hardware"; tail -3 "$T/full.log"; }
 if $CHECK "$ROOT" "$T/bare" "$T/full" > "$T/dyn.log" 2>&1; then ok "greyed with reason without hardware, operable with fake hardware"; else bad "preview expectations"; cat "$T/dyn.log"; fi
 
@@ -53,7 +53,7 @@ if [ "${SETTINGSCAPS_NOCP:-0}" != 1 ]; then
         git worktree add --detach "$OLD" "$REF" > /dev/null 2>&1
         rm -rf "$OLD/tools/settingspreview" && cp -r tools/settingspreview "$OLD/tools/settingspreview"
         mkdir -p "$T/oldbare" "$T/oldfull"
-        if render "$OLD" "$T/oldbare" && render "$OLD" "$T/oldfull" all; then
+        if render "$OLD" "$T/oldbare" nonet && render "$OLD" "$T/oldfull" all; then
             if $CHECK "$ROOT" "$T/oldbare" "$T/oldfull" > "$T/old.log" 2>&1; then bad "the tree before this change is green"; else ok "tree before this change ($REF) is red"; fi
         else
             bad "old tree did not render"; tail -3 "$T/oldbare.log"
