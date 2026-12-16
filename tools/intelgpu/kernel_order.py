@@ -73,6 +73,11 @@ def present_shows_pending(src):
     return before(src, "S_VSYNC", "present_pending(state)")
 
 
+def word_only(src):
+    # the render trial must never become a default: its only switch is the boot word
+    return "M_INTELGPURCS" in src and "default" not in src
+
+
 def drop_lines(src, needle):
     return "\n".join(l for l in src.splitlines() if needle not in l)
 
@@ -96,6 +101,28 @@ RULES = [
      "mmio.forbid_ddb()"),
     ("igcurddb.program puts the cursor range back before plane 1", "igcurddb.fi", "program", cursor_restored_first,
      "put_cursor_range(old_cur"),
+    ("igrcs.bring_up flushes the GGTT after the render pool PTEs", "igrcs.fi", "bring_up", flushed_after_pte_writes, INVALIDATE),
+    ("igrcs.bring_up records the crumb before it allocates or touches the hardware", "igrcs.fi", "bring_up",
+     lambda s: before(s, "igcrumb.step(ks, steps.S_RCS)", "mmframe.frame_run("), "igcrumb.step(ks, steps.S_RCS)"),
+    ("igrcs.bring_up opens the render registers only after the pool is mapped", "igrcs.fi", "bring_up",
+     lambda s: before(s, "ggtt.invalidate(", "mmio.permit_render()"), "mmio.permit_render()"),
+    ("igrcs.bring_up attaches the page tables after the engine setup", "igrcs.fi", "bring_up",
+     lambda s: before(s, "engine.setup(", "igppgtt.attach_context("), "igppgtt.attach_context("),
+    ("igrcs.stage refuses a part without Gen12 engines before it bring_up", "igrcs.fi", "stage",
+     lambda s: before(s, "ids.uses_gen12_engines(", "bring_up(ks)"), "ids.uses_gen12_engines("),
+    ("igrcs.stage needs the copy engine stage (page tables) before it bring_up", "igrcs.fi", "stage",
+     lambda s: before(s, "igblit.ready()", "bring_up(ks)"), "igblit.ready()"),
+    ("igrcs.stage hangs deliberately only after the batch stored the magic", "igrcs.fi", "stage",
+     lambda s: before(s, "fail(S_VERIFY)", "hang_trial()"), "fail(S_VERIFY)"),
+    ("igrcs.hang_trial puts the spinner page back after the hang", "igrcs.fi", "hang_trial",
+     lambda s: before(s, "igspin.arm()", "igspin.disarm()"), "igspin.disarm()"),
+    ("igflip.stage permits the render pool PTEs together with the other pools", "igflip.fi", "stage",
+     lambda s: before(s, "g_rcs_pages = rcspool12.POOL_PAGES", "mmio.permit_ggtt("), "g_rcs_pages = rcspool12.POOL_PAGES"),
+    ("probe.rcs_wanted is the word and nothing else (never a default)", "probe.fi", "rcs_wanted", word_only, "M_INTELGPURCS"),
+    ("probe.blit_wanted starts the engine stage for the render word", "probe.fi", "blit_wanted",
+     lambda s: "rcs_wanted(ks)" in s, "rcs_wanted(ks)"),
+    ("mmio.engine_write_allowed opens the render allow-list only after permit_render", "mmio.fi", "engine_write_allowed",
+     lambda s: "g_allow_render && rcspool12.engine_write_ok" in s, "g_allow_render"),
 ]
 
 

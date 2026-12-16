@@ -23,12 +23,14 @@ WORD_FIELDS = {
     "intelgpucoh": {"coh_status": 1, "coh_write": 1, "coh_read": 1, "coh_mode": 2},
     "intelgpucomp": {"comp_status": 7, "comp_variant": 1, "comp_ops": 40},
     "intelgpucompwb": {"comp_status": 7, "comp_variant": 2, "comp_ops": 40, "coh_status": 1, "coh_write": 1, "coh_read": 1},
+    "intelgpurcs": {"rcs_status": 7, "rcs_engine": 1, "rcs_submits": 6, "rcs_seqno": 6, "rcs_magic": 1, "rcs_hangs": 1, "rcs_resets": 1,
+                    "rcs_strikes": 0, "rcs_errors": 0, "rcs_hang_test": 1, "rcs_hang_cycles": 11 * SURFACE_CYCLES_PER_MS},
     "intelgpuddb": {"cursor_status": 5, "cursor_alloc": 5, "cursor_errors": 0, "hw_cursor": 1},
 }
 # Gen9 runs no deliberate hang test: the word only turns the engine on.
 GEN9_WORD_FIELDS = dict(WORD_FIELDS, intelgpublit={})
 # The real kernel prints blit_/hang_/ppgtt_ fields only while the engine is wanted (a word, or the default of its generation).
-ENGINE_WORDS = ("intelgpublit", "intelgpucoh", "intelgpucomp", "intelgpucompwb")
+ENGINE_WORDS = ("intelgpublit", "intelgpucoh", "intelgpucomp", "intelgpucompwb", "intelgpurcs")
 ENGINE_FIELD_PREFIXES = ("blit_", "hang_", "ppgtt_")
 # Microseconds the compositor needs per frame in each configuration: the numbers the metrics must reproduce.
 US_PER_FRAME = {"intelgpucomp": 900, "intelgpucompwb": 400}

@@ -37,8 +37,11 @@ STAGES = {
                      {"comp_status": 7, "coh_status": 1}, note="write-back view; the driver refuses it unless the probe passed (comp_variant 1 + comp_wb_refused 1)"),
     "cursor": Stage("cursor", ("intelgpuddb",), ("cursor_", "hw_cursor"), {"cursor_status": 5, "cursor_errors": 0},
                     note="LOOK AT THE PANEL: is the pointer visible and where it should be? Only the boss can see that"),
-    "rcs": Stage("rcs", ("intelgpurcs",), ("rcs_",), {"rcs_status": 7, "rcs_magic": 1}, fatal=True,
-                 note="render engine no-op batch; the kernel stage is not built yet", available=False),
+    "rcs": Stage("rcs", ("intelgpurcs",), ("rcs_", "blit_status", "ppgtt_status", "ppgtt_bad"),
+                 {"rcs_status": 7, "rcs_magic": 1, "rcs_hang_test": 1, "rcs_hangs": 1, "rcs_resets": 1, "rcs_strikes": 0, "rcs_errors": 0,
+                  "blit_status": 7},
+                 fatal=True, note="render engine (INTEL-GPU.md 20.2): fence, batch with a stored magic, deliberate hang and render-domain reset; "
+                 "a failure prints rcs_acthd/rcs_ipehr/rcs_eir"),
 }
 
 DEFAULT_ORDER = ("base", "hang", "coh", "comp_uc", "comp_wb")

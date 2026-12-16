@@ -112,7 +112,8 @@ run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
 run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
-run_oracle rcspool12 tools/intelgpu/rcspool12.fi 27
+run_oracle rcspool12 tools/intelgpu/rcspool12.fi 35
+run_oracle rcsflow12 tools/intelgpu/rcsflow12.fi 23
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -698,10 +699,23 @@ mutate r12p_store_addr     rcspool12 's/(n + 1) \* DWORD, scratch_va \& 0xffffff
 mutate r12p_reset_bit      rcspool12 's/return off == engregs.GDRST \&\& value == engregs.GRDOM_RENDER/return off == engregs.GDRST \&\& value == engregs.GRDOM_BLT_GEN11/'
 mutate r12p_allow_gt       rcspool12 's/if off == engregs.FORCEWAKE_RENDER {/if off == engregs.FORCEWAKE_GT {/'
 mutate r12p_magic_zero     rcspool12 's/const MAGIC: u64 = 0x5243530a/const MAGIC: u64 = 0/'
+mutate r12p_start_ppgtt    micmd 's/        h = h | MI_BB_PPGTT/        h = h/'
+mutate r12p_csb_allow      rcspool12 's/if off == engregs.eng(base, engregs.RING_CSB_PTR) {/if off == engregs.eng(base, engregs.RING_RESET_CTL) + 4 {/'
+mutate r12p_publish_bcs    rcspool12 's/return off == engregs.eng(engregs.RCS_BASE, engregs.RING_EXECLIST_CTL)/return off == engregs.eng(engregs.BCS_BASE, engregs.RING_EXECLIST_CTL)/'
+mutate r12p_snippet_overlap rcspool12 's/const SNIPPET_AT: u64 = 0x100/const SNIPPET_AT: u64 = 0x10/'
+mutate r12p_publish_short  rcspool12 's/const PUBLISH_BYTES: u64 = 0x4000/const PUBLISH_BYTES: u64 = 0x2000/'
+ORACLE=tools/intelgpu/rcsflow12.fi
+mutate r12f_csb_denied     rcspool12 's/if off == engregs.eng(base, engregs.RING_CSB_PTR) {/if off == engregs.eng(base, engregs.RING_RESET_CTL) + 4 {/'
+mutate r12f_no_ppgtt_bit   micmd 's/        h = h | MI_BB_PPGTT/        h = h/'
+mutate r12f_reset_domain   engclass 's/base: engregs.RCS_BASE, reset_domain: engregs.GRDOM_RENDER,/base: engregs.RCS_BASE, reset_domain: engregs.GRDOM_BLT_GEN11,/'
+mutate r12f_forcewake_gt   engclass 's/fw_req: engregs.FORCEWAKE_RENDER, fw_ack: engregs.FORCEWAKE_ACK_RENDER,/fw_req: engregs.FORCEWAKE_GT, fw_ack: engregs.FORCEWAKE_ACK_GT,/'
+mutate r12f_class_copy     engclass 's/gen12: true, class_id: 0$/gen12: true, class_id: 3/'
+mutate r12f_batch_end      rcspool12 's/octets.st32(buf, n \* DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)/octets.st32(buf, n * DWORD, 0x12345678)/'
+mutate r12f_store_ggtt     rcspool12 's/octets.st32(buf, n \* DWORD, micmd.store_dword_ggtt())/octets.st32(buf, n * DWORD, micmd.store_dword_ggtt() \& ~micmd.MI_USE_GGTT)/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}
-if [ -x "$GPUEU_BIN/i965_asm" ] && [ -x "$GPUEU_BIN/i965_disasm" ]; then
+if [ -x "$GPUEU_BIN/brw_asm" ] && [ -x "$GPUEU_BIN/brw_disasm" ]; then
     for src in tools/gpueu/kernels/*.asm; do
         name=$(basename "$src" .asm)
         if bash tools/gpueu/asm.sh "$src" > "$T/eu-$name.hex" 2> "$T/eu-$name.err"; then
@@ -718,8 +732,13 @@ if [ -x "$GPUEU_BIN/i965_asm" ] && [ -x "$GPUEU_BIN/i965_disasm" ]; then
     sed 's/0x3f800000F/0x3f800001F/' tools/gpueu/kernels/ps_solid.asm > "$T/eu-mut.asm"
     bash tools/gpueu/asm.sh "$T/eu-mut.asm" 2>/dev/null | cmp -s - tools/gpueu/kernels/ps_solid.hex \
         && bad "control eu_mut: a changed immediate keeps the frozen words" || ok "control eu_mut: a changed immediate changes the words"
+    GPUEU_GEN=skl bash tools/gpueu/asm.sh tools/gpueu/kernels/ps_solid.tgl.asm 2>/dev/null | cmp -s - tools/gpueu/kernels/ps_solid.tgl.hex \
+        && bad "control eu_gen: the Gen9 platform keeps the Tiger Lake words" || ok "control eu_gen: the platform changes the words (or refuses the kernel)"
+    sed 's/ @1 EOT/ EOT/' tools/gpueu/kernels/ps_solid.tgl.asm > "$T/eu-swsb.asm"
+    bash tools/gpueu/asm.sh "$T/eu-swsb.asm" 2>/dev/null | cmp -s - tools/gpueu/kernels/ps_solid.tgl.hex \
+        && bad "control eu_swsb: dropping the dependency annotation keeps the words" || ok "control eu_swsb: the send's dependency annotation is part of the words"
 else
-    printf '  SKIP  eu toolchain not found in %s\n' "$GPUEU_BIN"
+    printf '  SKIP  eu toolchain (brw_asm, brw_disasm: tools/gpueu/build_brw_asm.sh) not found in %s\n' "$GPUEU_BIN"
 fi
 
 echo "INTELGPU: $pass passed, $fail failed"

@@ -141,6 +141,27 @@ def check_hang_rolls_back():
     assert "/bin/ota confirm" not in fake.commands, "a failed trial must not confirm the update"
 
 
+def check_rcs_run():
+    """The render engine stage only runs when asked for, reads the rcs_ fields and rolls the word back like every other stage."""
+    fake = FakeSurface(build=8803)
+    run = Run(fake, stages=("base", "rcs")).go()
+    assert run.code == 0, run.lines
+    run.clean_exit()
+    assert any("stage rcs" in line for line in run.lines), run.lines
+    assert FakeSurface.words_now(fake) == [], "the render word must not stay on the ESP"
+    assert not any("skipped" in line for line in run.lines), "the rcs stage must not be skipped any more"
+
+
+def check_rcs_failure_rolls_back():
+    fake = FakeSurface(build=8803)
+    fake.override = ("intelgpurcs", {"rcs_status": 5, "rcs_magic": 0, "rcs_hangs": 1, "rcs_hang_test": 0})
+    run = Run(fake, stages=("base", "rcs", "coh")).go()
+    assert run.code == 1, run.lines
+    run.clean_exit()
+    assert FakeSurface.words_now(fake) == [] and not any("stage coh" in line for line in run.lines), "a fatal rcs failure stops the run"
+    assert "/bin/ota confirm" not in fake.commands, "a failed trial must not confirm the update"
+
+
 def check_device_never_returns():
     fake = FakeSurface(build=8803)
     fake.never_up_after = 1
@@ -172,6 +193,8 @@ def selftest():
     check_green_run()
     check_hp_run()
     check_hang_rolls_back()
+    check_rcs_run()
+    check_rcs_failure_rolls_back()
     check_device_never_returns()
     check_lock_busy()
     check_residual_words()

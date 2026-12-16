@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Host model of the Tiger Lake render engine submit scaffold (docs/INTEL-GPU.md section 20.1, lib/gpu/intel/rcspool12.fi):
 // pool geometry, the engine layout the shared engine library builds from it, the no-op + store proof batch executed by a
-// small command interpreter, and the write allow-list of the render domain. No engine is driven; this proves the parts
-// the first silicon run will rely on.
+// small command interpreter, the ring commands that start a batch and the write allow-list of the render domain. No engine
+// is driven here (tools/intelgpu/rcsflow12.fi does that); this proves the parts the first silicon run will rely on.
 import std.io
 import libc.octets
 import gpu.intel.engregs
 import gpu.intel.engine
 import gpu.intel.lrc
 import gpu.intel.micmd
+import gpu.intel.blt
 import gpu.intel.rcspool12
 
 const PAGE: u64 = 0x1000
@@ -111,6 +112,25 @@ fn check_allowlist() {
     chk("allow: never the blitter, GuC or full reset", !rcspool12.engine_write_ok(engregs.GDRST, engregs.GRDOM_BLT_GEN11) && !rcspool12.engine_write_ok(engregs.GDRST, engregs.GRDOM_RENDER | 8) && !rcspool12.engine_write_ok(engregs.GDRST, engregs.GRDOM_FULL))
     chk("allow: the render forcewake request, not the GT well", rcspool12.engine_write_ok(engregs.FORCEWAKE_RENDER, 1) && !rcspool12.engine_write_ok(engregs.FORCEWAKE_GT, 1))
     chk("allow: nothing of the blitter ring", !rcspool12.engine_write_ok(engregs.eng(engregs.BCS_BASE, engregs.RING_EXECLIST_SQ), 1) && !rcspool12.engine_write_ok(engregs.eng(engregs.BCS_BASE, engregs.RING_MODE), 1))
+    chk("allow: the status-buffer pointer reset that engine.enable_gen12 writes", rcspool12.engine_write_ok(engregs.eng(base, engregs.RING_CSB_PTR), engregs.CSB_PTR_RESET_GEN11) && !rcspool12.engine_write_ok(engregs.eng(engregs.BCS_BASE, engregs.RING_CSB_PTR), 1))
+}
+
+fn check_ring_start() {
+    let snippet: u64 = rcspool12.ring_snippet(0x10000000)
+    let ggtt_va: u64 = 0x123456000
+    chk("start: three ring dwords", rcspool12.start_ring(batch_ptr(), ggtt_va, false) == 3 && micmd.BATCH_START_DWORDS == 3)
+    chk("start: a GGTT target is the plain header 0x18800001 with the address split in two dwords",
+        octets.ld32(batch_ptr(), 0) == 0x18800001 && octets.ld32(batch_ptr(), 4) == 0x23456000 && octets.ld32(batch_ptr(), 8) == 1)
+    let _n: u64 = rcspool12.start_ring(batch_ptr(), ggtt_va, true)
+    chk("start: a PPGTT target sets bit 8, the header the blitter's spinner uses", octets.ld32(batch_ptr(), 0) == 0x18800101 && octets.ld32(batch_ptr(), 0) == blt.CMD_MI_BATCH_BUFFER_START)
+    chk("start: the ring snippet sits in the command page behind the proof batch",
+        snippet == rcspool12.cmd_cpu(0x10000000) + rcspool12.SNIPPET_AT && rcspool12.SNIPPET_AT >= (rcspool12.NOOP_COUNT + 5) * 4 && rcspool12.SNIPPET_AT + 12 <= PAGE)
+    chk("start: batch and scratch addresses", rcspool12.cmd_ggtt(GGTT_BASE) == GGTT_BASE + rcspool12.CMD_AT && rcspool12.scratch_cpu(0x10000000) == 0x10000000 + rcspool12.SCRATCH_AT + rcspool12.SCRATCH_SLOT)
+    chk("publish: the load kick of RCS0 settles the CPU caches, the blitter's and the ring registers do not",
+        rcspool12.is_publish(engregs.eng(engregs.RCS_BASE, engregs.RING_EXECLIST_CTL)) && !rcspool12.is_publish(engregs.eng(engregs.BCS_BASE, engregs.RING_EXECLIST_CTL))
+        && !rcspool12.is_publish(engregs.eng(engregs.RCS_BASE, engregs.RING_HWS_PGA)))
+    chk("publish: the settled range covers ring, status page and the context's first two pages, not the batch page",
+        rcspool12.PUBLISH_BYTES >= rcspool12.CTX_AT + 2 * PAGE && rcspool12.PUBLISH_BYTES <= rcspool12.CMD_AT)
 }
 
 fn main() -> i32 {
@@ -118,5 +138,6 @@ fn main() -> i32 {
     check_layout()
     check_batch()
     check_allowlist()
+    check_ring_start()
     return 0
 }

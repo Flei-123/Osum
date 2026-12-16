@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host model of the Tiger Lake render engine (RCS0) bring-up flow of kernel/drv/gpu/intel/igrcs.fi (docs/INTEL-GPU.md
+// section 20.2): the real engine library (engine.setup, submit.run_dwords, ereset, fwake) drives a small model of the
+// engine that latches the execlist queue, restores the context image, runs the ring (no-op, store, batch start) and
+// hangs on the spinner until a render-domain reset. Every register write passes the render allow-list first, like
+// mmio.wr, and a denied write is counted: a complete flow must deny nothing.
+import std.io
+import libc.octets
+import gpu.intel.engregs
+import gpu.intel.micmd
+import gpu.intel.lrc
+import gpu.intel.elsp
+import gpu.intel.engine
+import gpu.intel.enginehealth
+import gpu.intel.submit
+import gpu.intel.blt
+import gpu.intel.rcspool12
+
+const PAGE: u64 = 0x1000
+const GGTT_BASE: u64 = 0x200000
+const SPIN_VA: u64 = 0x40000000
+const SPIN_BYTES: u64 = 16
+const B: u64 = 0x2000
+const REG_CAP: u64 = 96
+const NOT_FOUND: u64 = 0xffff
+const STEP_CAP: u64 = 4096
+const LOW32: u64 = 0xffffffff
+const WATCHDOG_US: u64 = 10000
+const HANG_BUDGET_US: u64 = 15000
+
+static mut pool_raw: [u8; 77824] = [0 as u8; 77824]
+static mut spin_raw: [u8; 8192] = [0 as u8; 8192]
+static mut base_cpu: u64 = 0
+static mut spin_cpu: u64 = 0
+static mut reg_off: [u64; 96] = [0; 96]
+static mut reg_val: [u64; 96] = [0; 96]
+static mut reg_n: u64 = 0
+static mut denied: u64 = 0
+static mut loads: u64 = 0
+static mut port_writes: u64 = 0
+static mut gdrst_last: u64 = 0
+static mut blt_domain_writes: u64 = 0
+static mut guc_domain_writes: u64 = 0
+static mut fw_state: u64 = 0
+static mut mode_val: u64 = 0
+static mut mi_mode_val: u64 = 0x100
+static mut reset_ctl: u64 = 0
+static mut hws_pga: u64 = 0
+static mut csb_ptr_writes: u64 = 0
+static mut csb_w: u64 = 11
+static mut hung: bool = false
+static mut spins: u64 = 0
+static mut faults: u64 = 0
+static mut total_us: u64 = 0
+static mut last_desc: u64 = 0
+static mut inj_drop_scratch: bool = false
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn align_up(p: u64) -> u64 {
+    return (p + PAGE - 1) & (~(PAGE - 1))
+}
+
+fn cpu_of(ggtt: u64) -> u64 {
+    return base_cpu + (ggtt - GGTT_BASE)
+}
+
+fn in_pool(ggtt: u64) -> bool {
+    return ggtt >= GGTT_BASE && ggtt + 4 <= GGTT_BASE + rcspool12.POOL_BYTES
+}
+
+fn reg_find(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_n {
+        if reg_off[i as usize] == off {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn reg_set(off: u64, v: u64) {
+    var i: u64 = reg_find(off)
+    if i == NOT_FOUND {
+        if reg_n >= REG_CAP {
+            return
+        }
+        i = reg_n
+        reg_off[i as usize] = off
+        reg_n = reg_n + 1
+    }
+    reg_val[i as usize] = v
+}
+
+fn reg_get(off: u64) -> u64 {
+    let i: u64 = reg_find(off)
+    if i == NOT_FOUND {
+        return 0
+    }
+    return reg_val[i as usize]
+}
+
+fn apply_masked(old: u64, v: u64) -> u64 {
+    let mask: u64 = (v >> 16) & 0xffff
+    return (old & (~mask) & 0xffff) | (v & mask)
+}
+
+// A store into the pool; the scratch page can be made to swallow it, so a finished fence without the magic is visible.
+fn mem_st(ggtt: u64, v: u64) {
+    if !in_pool(ggtt) {
+        faults = faults + 1
+        return
+    }
+    if inj_drop_scratch && ggtt >= GGTT_BASE + rcspool12.SCRATCH_AT {
+        return
+    }
+    octets.st32(cpu_of(ggtt), 0, v)
+}
+
+// The status buffer lands in the status page only while RING_HWS_PGA points at it; bits 25:15 of the low dword carry the
+// context id (0x7ff = idle), which is what elsp.drain_hwsp consumes.
+fn csb_push(ctx_field: u64) {
+    if hws_pga != GGTT_BASE + rcspool12.HWS_AT {
+        return
+    }
+    csb_w = (csb_w + 1) % engregs.CSB_ENTRIES_GEN11
+    let at: u64 = base_cpu + rcspool12.HWS_AT + (engregs.HWSP_CSB_BUF_DW + csb_w * 2) * 4
+    octets.st32(at, 0, ctx_field << 15)
+    octets.st32(at, 4, 0)
+    octets.st32(base_cpu + rcspool12.HWS_AT, engregs.HWSP_CSB_WRITE_DW * 4, csb_w)
+}
+
+fn rdw(start: u64, head: u64, size: u64, i: u64) -> u64 {
+    return octets.ld32(cpu_of(start), (head + i * 4) % size)
+}
+
+// The spinner of the deliberate hang: an arbitration check and a jump back to itself, read through the page tables.
+fn spinner_at(va: u64) -> bool {
+    if va != SPIN_VA {
+        return false
+    }
+    return octets.ld32(spin_cpu, 0) == blt.CMD_MI_ARB_CHECK && octets.ld32(spin_cpu, 4) == blt.CMD_MI_BATCH_BUFFER_START
+        && (octets.ld32(spin_cpu, 8) | (octets.ld32(spin_cpu, 12) << 32)) == SPIN_VA
+}
+
+// The batch the ring jumps into: no-ops, stores and the end command; anything else stops the engine.
+fn run_pool_batch(va: u64) -> bool {
+    var at: u64 = va
+    var n: u64 = 0
+    while n < STEP_CAP && in_pool(at) {
+        let h: u64 = octets.ld32(cpu_of(at), 0)
+        if h == micmd.MI_BATCH_BUFFER_END_GEN11 || h == micmd.MI_BATCH_BUFFER_END {
+            return true
+        }
+        if h == micmd.MI_NOOP {
+            at = at + 4
+        } else if h == micmd.store_dword_ggtt() {
+            mem_st(octets.ld32(cpu_of(at), 4) | (octets.ld32(cpu_of(at), 8) << 32), octets.ld32(cpu_of(at), 12))
+            at = at + 16
+        } else {
+            return false
+        }
+        n = n + 1
+    }
+    return false
+}
+
+// Returns the ring advance in bytes, or 0 when the engine hangs (the spinner, a bad address, an unknown command).
+fn bb_start(start: u64, head: u64, size: u64, ppgtt: bool) -> u64 {
+    let target: u64 = (rdw(start, head, size, 2) << 32) | rdw(start, head, size, 1)
+    if ppgtt {
+        if spinner_at(target) {
+            spins = spins + 1
+        } else {
+            faults = faults + 1
+        }
+        return 0
+    }
+    if !run_pool_batch(target) {
+        faults = faults + 1
+        return 0
+    }
+    return 4 * micmd.BATCH_START_DWORDS
+}
+
+fn exec_one(start: u64, head: u64, size: u64) -> u64 {
+    let dw: u64 = rdw(start, head, size, 0)
+    if dw == micmd.MI_NOOP || dw == micmd.MI_USER_INTERRUPT {
+        return 4
+    }
+    if dw == micmd.store_dword_ggtt() {
+        mem_st(rdw(start, head, size, 1) | (rdw(start, head, size, 2) << 32), rdw(start, head, size, 3))
+        return 16
+    }
+    if dw == micmd.batch_start_header(false) {
+        return bb_start(start, head, size, false)
+    }
+    if dw == micmd.batch_start_header(true) {
+        return bb_start(start, head, size, true)
+    }
+    return 0
+}
+
+fn run_ring(state: u64) {
+    let start: u64 = reg_get(B + engregs.RING_START)
+    let size: u64 = (reg_get(B + engregs.RING_CTL) & 0x1ff000) + PAGE
+    var head: u64 = reg_get(B + engregs.RING_HEAD)
+    let tail: u64 = reg_get(B + engregs.RING_TAIL)
+    var steps: u64 = 0
+    while head != tail && steps < STEP_CAP {
+        let adv: u64 = exec_one(start, head, size)
+        if adv == 0 {
+            hung = true
+            return
+        }
+        head = (head + adv) % size
+        steps = steps + 1
+    }
+    octets.st32(state, lrc.CTX_RING_HEAD * 4, head)
+}
+
+// Context restore is the LRI list at the top of the image, closed by MI_BATCH_BUFFER_END with bit 0 set.
+fn restore(state: u64) -> bool {
+    var i: u64 = 0
+    while i < lrc.RCS12_IMAGE_DWORDS {
+        let dw: u64 = octets.ld32(state, i * 4)
+        if dw == micmd.MI_BATCH_BUFFER_END_GEN11 {
+            return true
+        }
+        if dw == micmd.MI_NOOP {
+            i = i + 1
+        } else if (dw >> 23) == (micmd.OP_LOAD_REGISTER_IMM | (micmd.MI_LRI_CS_MMIO >> 23)) {
+            let pairs: u64 = ((dw & 0xff) + 1) / 2
+            var k: u64 = 0
+            while k < pairs {
+                reg_set(octets.ld32(state, (i + 1 + 2 * k) * 4), octets.ld32(state, (i + 2 + 2 * k) * 4))
+                k = k + 1
+            }
+            i = i + 1 + 2 * pairs
+        } else {
+            return false
+        }
+    }
+    return false
+}
+
+// 64-bit addressing mode, valid bit, render class 0 and a software context id that is neither zero nor the idle marker.
+fn desc_ok(desc: u64) -> bool {
+    let id: u64 = (desc >> 37) & 0x7ff
+    return (desc & lrc.DESC_VALID) != 0 && ((desc >> 3) & 3) == 3 && (desc >> 61) == 0 && id != 0 && id != elsp.CSB_IDLE_CTX
+        && ((desc >> 48) & 0x3f) == 0
+}
+
+fn execute(desc: u64) {
+    last_desc = desc
+    if hung || (mode_val & engregs.DISABLE_LEGACY_MODE) == 0 || (mi_mode_val & engregs.STOP_RING) != 0 {
+        return
+    }
+    if !desc_ok(desc) {
+        hung = true
+        return
+    }
+    let state: u64 = cpu_of(desc & 0xfffff000) + lrc.STATE_OFFSET
+    if !restore(state) {
+        hung = true
+        return
+    }
+    csb_push(1)
+    run_ring(state)
+    csb_push(elsp.CSB_IDLE_CTX)
+}
+
+fn on_gdrst(v: u64) {
+    gdrst_last = v
+    if (v & engregs.GRDOM_RENDER) != 0 {
+        hung = false
+        mode_val = 0
+        mi_mode_val = engregs.STOP_RING
+        csb_w = engregs.CSB_ENTRIES_GEN11 - 1
+    }
+    if (v & engregs.GRDOM_BLT_GEN11) != 0 {
+        blt_domain_writes = blt_domain_writes + 1
+    }
+    if (v & engregs.GRDOM_BLT) != 0 {
+        guc_domain_writes = guc_domain_writes + 1
+    }
+}
+
+fn on_sq_load() {
+    loads = loads + 1
+    let sq: u64 = B + engregs.RING_EXECLIST_SQ
+    execute(reg_get(sq) | (reg_get(sq + 4) << 32))
+}
+
+fn mwr_ring(off: u64, v: u64) {
+    let sq: u64 = B + engregs.RING_EXECLIST_SQ
+    if off == B + engregs.RING_MODE {
+        mode_val = apply_masked(mode_val, v)
+    } else if off == B + engregs.RING_MI_MODE {
+        mi_mode_val = apply_masked(mi_mode_val, v)
+    } else if off == B + engregs.RING_HWS_PGA {
+        hws_pga = v
+    } else if off == B + engregs.RING_EXECLIST_CTL {
+        if (v & engregs.EL_CTRL_LOAD) != 0 {
+            on_sq_load()
+        }
+    } else if off >= sq && off < sq + 16 {
+        port_writes = port_writes + 1
+        reg_set(off, v)
+    } else if off == B + engregs.RING_RESET_CTL {
+        reset_ctl = apply_masked(reset_ctl, v)
+    } else if off == B + engregs.RING_CSB_PTR {
+        csb_ptr_writes = csb_ptr_writes + 1
+    } else {
+        reg_set(off, v)
+    }
+}
+
+fn mwr(off: u64, v: u64) -> u64 {
+    if !rcspool12.engine_write_ok(off, v) {
+        denied = denied + 1
+        return 0
+    }
+    if off == engregs.FORCEWAKE_RENDER {
+        fw_state = apply_masked(fw_state, v)
+    } else if off == engregs.GDRST {
+        on_gdrst(v)
+    } else {
+        mwr_ring(off, v)
+    }
+    return 0
+}
+
+fn mrd(off: u64) -> u64 {
+    if off == engregs.FORCEWAKE_ACK_RENDER {
+        return fw_state & engregs.FORCEWAKE_KERNEL
+    }
+    if off == B + engregs.RING_MODE {
+        return mode_val
+    }
+    if off == B + engregs.RING_RESET_CTL {
+        if (reset_ctl & engregs.RESET_REQUEST) != 0 {
+            return reset_ctl | engregs.RESET_READY
+        }
+        return reset_ctl
+    }
+    return reg_get(off)
+}
+
+fn mus(n: u64) -> u64 {
+    total_us = total_us + n
+    return 0
+}
+
+fn model_reset() {
+    reg_n = 0
+    denied = 0
+    loads = 0
+    port_writes = 0
+    gdrst_last = 0
+    blt_domain_writes = 0
+    guc_domain_writes = 0
+    fw_state = 0
+    mode_val = 0
+    mi_mode_val = engregs.STOP_RING
+    reset_ctl = 0
+    hws_pga = 0
+    csb_ptr_writes = 0
+    csb_w = engregs.CSB_ENTRIES_GEN11 - 1
+    hung = false
+    spins = 0
+    faults = 0
+    total_us = 0
+    last_desc = 0
+    inj_drop_scratch = false
+    octets.zero(base_cpu, rcspool12.POOL_BYTES)
+    octets.zero(spin_cpu, SPIN_BYTES)
+}
+
+fn scratch_word() -> u64 {
+    return octets.ld32(rcspool12.scratch_cpu(base_cpu), 0)
+}
+
+// What igrcs.run_batch does: clear the slot, write the proof batch, start it from the ring through a GGTT address.
+fn run_proof(e: *mut engine.Engine) -> u64 {
+    octets.st32(rcspool12.scratch_cpu(base_cpu), 0, 0)
+    let _n: u64 = rcspool12.proof_batch(rcspool12.cmd_cpu(base_cpu), rcspool12.scratch_ggtt(GGTT_BASE))
+    let snippet: u64 = rcspool12.ring_snippet(base_cpu)
+    let words: u64 = rcspool12.start_ring(snippet, rcspool12.cmd_ggtt(GGTT_BASE), false)
+    return submit.run_dwords(mrd, mwr, mus, e, snippet, words)
+}
+
+// What igrcs.hang_trial does: the ring jumps into the spinner through a PPGTT address.
+fn run_spinner(e: *mut engine.Engine) -> u64 {
+    let _n: u64 = blt.spin_batch(spin_cpu, SPIN_VA)
+    let snippet: u64 = rcspool12.ring_snippet(base_cpu)
+    let words: u64 = rcspool12.start_ring(snippet, SPIN_VA, true)
+    return submit.run_dwords(mrd, mwr, mus, e, snippet, words)
+}
+
+fn check_setup(e: *mut engine.Engine) {
+    chk("setup: the engine library brings the render engine up", engine.setup(mrd, mwr, mus, e) == engine.S_OK && (*e).status == engine.E_READY)
+    chk("setup: legacy ring mode off, ring not stopped", (mode_val & engregs.DISABLE_LEGACY_MODE) != 0 && (mi_mode_val & engregs.STOP_RING) == 0)
+    chk("setup: the status page is the one the pool built", hws_pga == GGTT_BASE + rcspool12.HWS_AT)
+    chk("setup: the status buffer pointers were reset (RING_CSB_PTR, in the allow-list)", csb_ptr_writes == 1)
+    chk("setup: the render forcewake was taken and given back", fw_state == 0)
+    chk("setup: no write was denied by the render allow-list", denied == 0)
+}
+
+fn check_fence(e: *mut engine.Engine) {
+    chk("fence: a ring with nothing but the fence completes", submit.run_store(mrd, mwr, mus, e) == engine.S_OK)
+    chk("fence: the seqno landed in the status page", engine.seqno_seen(e) == 1 && (*e).submits == 1)
+    chk("fence: one load kick, port 1 cleared, port 0 the render-class descriptor", loads == 1 && port_writes == 4 && (last_desc >> 61) == 0 && last_desc == engine.descriptor(e))
+    chk("fence: the model parsed the context image the library wrote", !hung && (reg_get(B + engregs.RING_START) == GGTT_BASE + rcspool12.RING_AT))
+}
+
+fn check_batch(e: *mut engine.Engine) {
+    chk("batch: the ring starts the proof batch and the fence behind it completes", run_proof(e) == engine.S_OK)
+    chk("batch: the magic is in the scratch slot", scratch_word() == rcspool12.MAGIC)
+    inj_drop_scratch = true
+    let r: u64 = run_proof(e)
+    inj_drop_scratch = false
+    chk("batch: a store that never lands leaves the slot at zero while the fence still completes", r == engine.S_OK && scratch_word() == 0)
+    chk("batch: every store stayed inside the pool (no model fault so far)", faults == 0)
+}
+
+fn check_hang(e: *mut engine.Engine) {
+    let before: u64 = total_us
+    let r: u64 = run_spinner(e)
+    let waited: u64 = total_us - before
+    chk("hang: the spinner reached through the PPGTT hangs the ring", spins >= 1)
+    chk("hang: the library reports S_HUNG after its watchdog", r == engine.S_HUNG && waited >= WATCHDOG_US && waited <= HANG_BUDGET_US)
+    chk("hang: exactly one reset, of the render domain only", (*e).hangs == 1 && (*e).resets == 1 && gdrst_last == engregs.GRDOM_RENDER)
+    chk("hang: neither the blitter nor the GuC domain was written", blt_domain_writes == 0 && guc_domain_writes == 0)
+    chk("hang: the engine is ready again and the model is not hung", (*e).status == engine.E_READY && !hung && (mode_val & engregs.DISABLE_LEGACY_MODE) != 0)
+    chk("hang: a hang is one strike, a second one switches the engine off", enginehealth.strikes_after(r, 0) == 1 && enginehealth.disables(r, 2))
+}
+
+fn check_recovery(e: *mut engine.Engine) {
+    chk("recovery: the fence completes after the reset", submit.run_store(mrd, mwr, mus, e) == engine.S_OK)
+    chk("recovery: the proof batch stores the magic again", run_proof(e) == engine.S_OK && scratch_word() == rcspool12.MAGIC)
+    chk("recovery: the whole flow, reset included, denied no register write", denied == 0)
+}
+
+fn main() -> i32 {
+    base_cpu = align_up((&pool_raw[0]) as u64)
+    spin_cpu = align_up((&spin_raw[0]) as u64)
+    model_reset()
+    var e: engine.Engine = engine.engine_new(rcspool12.layout(base_cpu, GGTT_BASE))
+    check_setup(&e)
+    check_fence(&e)
+    check_batch(&e)
+    check_hang(&e)
+    check_recovery(&e)
+    return 0
+}
