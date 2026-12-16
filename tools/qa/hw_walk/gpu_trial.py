@@ -7,6 +7,7 @@
   gpu_trial.py words clean     remove the GPU trial words again
   gpu_trial.py read            print the GPU fields; every reply stays below 2 KB (the bridge stalls above that)
   gpu_trial.py reboot
+  gpu_trial.py wait SECONDS    after a reboot: wait until the device answers /proc/version again and print it (run it under setsid for long waits)
   gpu_trial.py selftest        offline check of the cfg editor
 
 The device lock /root/jarvis/data/surface-device.owner must be yours. Never grep /proc/gpu over the bridge (stalls 150 s).
@@ -21,6 +22,9 @@ DEVICE = "osum-d419eb43da00"
 TRIAL_WORDS = ("intelgpublit", "intelgpuddb")
 READ_PATTERNS = ("blit_", "hang_", "ppgtt_status", "ppgtt_bad", "flip_status", "fallback_reason", "hw_cursor", "cursor_status", "cursor_alloc", "default=")
 POLL_SECONDS = 15
+# The bridge still reports the old session for a while after /bin/reboot, so the first poll waits.
+REBOOT_SETTLE_SECONDS = 25
+WAIT_POLL_SECONDS = 5
 POLL_LIMIT_SECONDS = 45 * 60
 ESP = "/sysesp"
 
@@ -91,6 +95,19 @@ def apply_update(bridge, logfile):
     log.write("TIMEOUT\n")
 
 
+def wait_for_device(bridge, limit_seconds):
+    time.sleep(REBOOT_SETTLE_SECONDS)
+    start = time.time()
+    while time.time() - start < limit_seconds:
+        if bridge.online():
+            version = device_text(bridge, "/bin/cat /proc/version")
+            if "build" in version:
+                print("back after %d s: %s" % (time.time() - start + REBOOT_SETTLE_SECONDS, version.replace("\n", " | ")[:200]))
+                return
+        time.sleep(WAIT_POLL_SECONDS)
+    raise SystemExit("device did not answer within %d s" % limit_seconds)
+
+
 def read_fields(bridge):
     for pattern in READ_PATTERNS:
         print(device_text(bridge, "/bin/grep %s /proc/intelgpu" % pattern))
@@ -110,6 +127,8 @@ def main(argv):
     if argv[:1] == ["selftest"]:
         return selftest()
     bridge = Bridge(device=DEVICE)
+    if argv[:1] == ["wait"] and len(argv) == 2:
+        return wait_for_device(bridge, int(argv[1]))
     if not bridge.online():
         raise SystemExit("device %s is offline" % DEVICE)
     if argv[:2] == ["words", "add"]:
