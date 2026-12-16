@@ -15,7 +15,35 @@ def rows(txt):
     return [([int(x) for x in m.group(1).split(",")], int(m.group(2)), int(m.group(3))) for m in TP.finditer(txt)]
 
 
+CAPS = re.compile(r"^settings: caps off id=(\d+) cap=touchpad why=(\S.*)$", re.M)
+
+
+def no_pad(txt):
+    """The guest has no touchpad (QEMU): the page must grey all 16 controls with a reason and store nothing."""
+    return len({m.group(1) for m in CAPS.finditer(txt)}) >= 16
+
+
+def judge_no_pad(txt):
+    res = []
+
+    def ok(c, m):
+        res.append((bool(c), m))
+
+    ctl = [int(m.group(2)) for m in CTL.finditer(txt) if int(m.group(1)) == PAGE]
+    ok(ctl and max(ctl) == 16, "Touchpad page has 16 controls (%s)" % ctl)
+    names = set(RECT.findall(txt))
+    ok(all(n in names for n in NAMES), "all 16 control rects reported")
+    ids = {m.group(1) for m in CAPS.finditer(txt)}
+    ok(len(ids) == 16, "16 controls greyed without a touchpad (%d)" % len(ids))
+    ok(all(not m.group(2).startswith("caps.why.") for m in CAPS.finditer(txt)), "every greyed control carries its reason text")
+    ok(not rows(txt), "clicks on greyed controls store nothing (no `settings: touchpad ... ok=` line)")
+    ok(not re.search(r"CRASH|EXCEPTION", txt), "no crash lines")
+    return res
+
+
 def judge(txt):
+    if no_pad(txt):
+        return judge_no_pad(txt)
     res = []
 
     def ok(c, m):
@@ -52,14 +80,15 @@ def main():
         print("  %s  %s" % ("OK  " if c else "FAIL", m))
     bad = sum(1 for c, _ in res if not c)
     ok_n = len(res) - bad
-    doctored = {
-        "no touchpad lines": "\n".join(l for l in raw.splitlines() if not l.startswith("settings: touchpad ")),
-        "store failed": re.sub(r"( i=\d+ ok=)1", r"\g<1>0", raw),
-        "tap stays on": re.sub(r"(settings: touchpad )0,", r"\g<1>1,", raw),
-        "speed default": re.sub(r"(settings: touchpad (?:\d,){8})\d+", r"\g<1>100", raw),
-        "no speed rect": raw.replace("settings: rect name=tpspd ", "settings: rect name=zzz "),
-        "page too small": CTL.sub(lambda m: "settings: controls page=%s n=3" % m.group(1), raw),
-    }
+    if no_pad(raw):
+        doctored = {
+            "a store line appears": raw + "\nsettings: touchpad 1,1,1,1,1,1,1,1,100,1,1,1,1,1,1,1 i=0 ok=1\n",
+            "greying missing": CAPS.sub("", raw),
+            "reason missing": re.sub(r"(cap=touchpad why=)\S.*", r"\g<1>caps.why.touchpad", raw),
+            "page too small": CTL.sub(lambda m: "settings: controls page=%s n=3" % m.group(1), raw),
+        }
+    else:
+        doctored = DOCTORED_PAD(raw)
     for name, d in doctored.items():
         if all(c for c, _ in judge(d)):
             print("  FAIL  counter-proof not red: %s" % name)
@@ -69,6 +98,17 @@ def main():
             ok_n += 1
     print("SETTINGSTP: %d passed, %d failed" % (ok_n, bad))
     sys.exit(1 if bad else 0)
+
+
+def DOCTORED_PAD(raw):
+    return {
+        "no touchpad lines": "\n".join(l for l in raw.splitlines() if not l.startswith("settings: touchpad ")),
+        "store failed": re.sub(r"( i=\d+ ok=)1", r"\g<1>0", raw),
+        "tap stays on": re.sub(r"(settings: touchpad )0,", r"\g<1>1,", raw),
+        "speed default": re.sub(r"(settings: touchpad (?:\d,){8})\d+", r"\g<1>100", raw),
+        "no speed rect": raw.replace("settings: rect name=tpspd ", "settings: rect name=zzz "),
+        "page too small": CTL.sub(lambda m: "settings: controls page=%s n=3" % m.group(1), raw),
+    }
 
 
 main()

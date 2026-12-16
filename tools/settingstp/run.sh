@@ -5,7 +5,7 @@
 #   /root/jarvis/bin/heavy bash tools/settingstp/run.sh [<outdir>]
 #
 # One boot (tools/design/audit.sh): open Settings, open the Touchpad page (advanced child of Input: tools/settingsnav/steps.py scrolls to its tab), click tap, natural scrolling, the speed
-# slider and the 3-finger swipe toggle. Settings prints `settings: touchpad v0,..,v15 i=<n> ok=<0|1>` after every change
+# slider and the 3-finger swipe toggle. QEMU has no touchpad: since the capability gate (tools/settingscaps) all 16 controls are greyed with a reason and the clicks must store nothing -- check.py judges that case; on a guest WITH a pad (real hardware) it judges the stores as before. Settings prints `settings: touchpad v0,..,v15 i=<n> ok=<0|1>` after every change
 # (table order: tap tap2 drag corner natural scroll momentum pinch speed swipe3 swipe4 typing enabled edge draglock mouseoff; natural defaults to on). check.py judges and proves itself
 # red on doctored copies of the log.
 set -uo pipefail
@@ -32,7 +32,7 @@ YRES=800
 } > "$DREH"
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
-bash tools/design/audit.sh "$D" accel=kvm uitrace=yes extra=touchsim halt=420 drehbuch="$DREH" > "$OUT/audit.log" 2>&1
+bash tools/design/audit.sh "$D" accel=kvm uitrace=yes halt=420 drehbuch="$DREH" > "$OUT/audit.log" 2>&1
 python3 -I tools/settingstp/check.py "$D/serial.txt" "$D"
 rc=$?
 rm -rf "$OUT/build" "$DREH"
