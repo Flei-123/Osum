@@ -423,17 +423,22 @@ MNY=$(feld "$TMPD/pop.txt" "widgetdemo: menu" y)
 MNW=$(feld "$TMPD/pop.txt" "widgetdemo: menu" w)
 MNH=$(feld "$TMPD/pop.txt" "widgetdemo: menu" h)
 num "it lies at the pointer, horizontally" $(( (MNX > POPX - CX ? MNX - (POPX - CX) : (POPX - CX) - MNX) )) le 2
-num "and vertically (within the plate padding)" $(( (MNY > POPY - CY ? MNY - (POPY - CY) : (POPY - CY) - MNY) )) le 10
+# The popup is pushed up when it would leave the window: the expected top is min(pointer, content height - menu height).
+CONTENT_H=$(feld "$TMPD/pop.txt" "widgetdemo: geom" h)
+MENU_WANT_Y=$((POPY - CY)); [ $((MENU_WANT_Y + MNH)) -gt "$CONTENT_H" ] && MENU_WANT_Y=$((CONTENT_H - MNH))
+num "and vertically (within the plate padding, clamped to the window)" $(( (MNY > MENU_WANT_Y ? MNY - MENU_WANT_Y : MENU_WANT_Y - MNY) )) le 10
 num "it is as tall as three items need at least" "$MNH" ge 72
 IH=$(( (MNH - 8) / 3 ))
+# OCR only the text column: the full row width pulls in the item border and fools tesseract
+MENU_TEXT_W=100
 i=0
 for punkt in Open Rename Remove; do
-    scn "menu item $i is in the menu: '$punkt'" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + i * IH)) $((MNW - 20)) "$IH" "$punkt"
+    scn "menu item $i is in the menu: '$punkt'" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + i * IH)) $MENU_TEXT_W $((IH - 6)) "$punkt"
     i=$((i + 1))
 done
 scn "the menu changes the picture" changed "$TMPD/ruhe.ppm" "$TMPD/pop.ppm" $((CX + MNX)) $((CY + MNY)) "$MNW" "$MNH" 500
-scn_not "without the right button there is NO menu" ocr "$TMPD/ruhe.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $((MNW - 20)) "$IH" "Rename"
-scn_not "and another word is not there" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $((MNW - 20)) "$IH" "Protect"
+scn_not "without the right button there is NO menu" ocr "$TMPD/ruhe.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $MENU_TEXT_W $((IH - 6)) "Rename"
+scn_not "and another word is not there" ocr "$TMPD/pop.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $MENU_TEXT_W $((IH - 6)) "Protect"
 M="$TMPD/popw.mon"; : > "$M"
 zeiger "$M" "$POPX" "$POPY"
 cat >> "$M" <<EOT
@@ -451,7 +456,7 @@ foto popw "gfx wm wig wmhold wiglong $GRUND" "$M"
 has "$TMPD/popw.txt" "widgetdemo: fired id=11 kind=8" "a click on a menu item reports it to the owner"
 mn=$(feld "$TMPD/popw.txt" "widgetdemo: state" menus)
 num "and the menu fired exactly ONCE" "$mn" ge 1
-scn_not "afterwards the menu is gone again" ocr "$TMPD/popw.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $((MNW - 20)) "$IH" "Rename"
+scn_not "afterwards the menu is gone again" ocr "$TMPD/popw.ppm" $((CX + MNX + 10)) $((CY + MNY + 4 + IH)) $MENU_TEXT_W $((IH - 6)) "Rename"
 
 DEL=$(mitte 9)
 M="$TMPD/dlg.mon"; : > "$M"
