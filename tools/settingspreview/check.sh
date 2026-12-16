@@ -38,16 +38,15 @@ read -r _ _ lcd_fringe <<< "$(stats "$T/lcd/page-1.png")"
 awk -v l="$light_lum" -v d="$dark_lum" 'BEGIN{exit !(d < l - 50)}' && ok "dark ($dark_lum) darker than light ($light_lum)" || bad "dark ($dark_lum) vs light ($light_lum)"
 awk -v g="$grey_fringe" -v c="$lcd_fringe" 'BEGIN{exit !(g < 0.5 && c > g * 4)}' && ok "grey text has no colour fringes ($grey_fringe% vs lcd $lcd_fringe%)" || bad "text look (grey $grey_fringe%, lcd $lcd_fringe%)"
 
-# page 0: the scheme list must look like the QEMU guest's (crop taken from its screenshot, when the list sat on its own
-# page): contrast, day, midnight, night. The list moved to the right column of the Colours page; the first 200x100 px
-# (rows, highlight, text) are identical, the right part depends on the column width.
-ref=tools/settingspreview/reference/page-24-schemes.png
+# page 0: the scheme list (contrast, day, midnight, night; the live scheme "day" highlighted) must look like the QEMU
+# guest's: the reference is a 200x100 crop of the QEMU picture of the Personalization page (tools/settingsui, window offset 21,37).
+ref=tools/settingspreview/reference/page-0-schemes.png
 $PY -c '
 import sys
 import numpy as np
 from PIL import Image
 a = np.asarray(Image.open(sys.argv[1]).convert("RGB").crop((599, 150, 799, 250)), dtype=np.int16)
-b = np.asarray(Image.open(sys.argv[2]).convert("RGB").crop((0, 0, 200, 100)), dtype=np.int16)
+b = np.asarray(Image.open(sys.argv[2]).convert("RGB"), dtype=np.int16)
 sys.exit(0 if np.abs(a - b).max() <= 8 else 1)' "$T/light/page-0.png" "$ref" && ok "scheme list sorted like the image" || bad "scheme list differs from the QEMU reference"
 
 $RUN all out="$T/all" > "$T/all.log" 2>&1 && ok "all pages rendered" || { bad "all pages rendered"; tail -3 "$T/all.log"; }
