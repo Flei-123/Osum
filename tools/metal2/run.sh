@@ -120,9 +120,9 @@ for lauf in B C; do
     downs=$(zahl "$D/tafel.txt" 2 D); presses=$(zahl "$D/tafel.txt" 2 K)
     # Presses on window chrome (drag, buttons, edges) are consumed by the WM and never queued, so D may stay a little below K.
     if [ -n "$downs" ] && [ -n "$presses" ] && [ "$downs" -le "$presses" ] && [ $(( (presses - downs) * 100 )) -le $(( presses * CHROME_SHARE_MAX_PCT )) ]; then
-        ok "Klicks in einen Ring gelegt (Zeile 2 D): $downs of $presses (chrome presses stay out)"
+        ok "clicks laid into a ring (row 2 D): $downs of $presses (chrome presses stay out)"
     else
-        bad "Klicks in einen Ring gelegt (Zeile 2 D): '${downs:-leer}' (K $presses, at most $CHROME_SHARE_MAX_PCT % below)"
+        bad "clicks laid into a ring (row 2 D): '${downs:-empty}' (K $presses, at most $CHROME_SHARE_MAX_PCT % below)"
     fi
     is "VERLOREN (Zeile 4 VERL)" "$(zahl "$D/tafel.txt" 4 VERL)" 0
     gt "zusammengefasst (Zeile 4 KOAL)" "$(zahl "$D/tafel.txt" 4 KOAL)" 10000

@@ -94,7 +94,7 @@ fi
 step "catalog + signature"
 ORIENTSTORE_REPO=$STORE_DIR python3 "$STORE_TOOL" add "$WORK/xremote.opk" > "$WORK/add.log" 2>&1 \
     || { tail -10 "$WORK/add.log" >&2; fail "store add failed"; }
-bash tools/store/sign-speicher.sh > "$WORK/sign.log" 2>&1 || { tail -5 "$WORK/sign.log" >&2; fail "signing failed"; }
+bash tools/store/sign-store.sh > "$WORK/sign.log" 2>&1 || { tail -5 "$WORK/sign.log" >&2; fail "signing failed"; }
 step "feed"
 bash tools/store/opk-feed-live.sh "$WORK/xremote.opk" "$NOTE" > "$WORK/feed.log" 2>&1 \
     || { tail -10 "$WORK/feed.log" >&2; fail "feed publish failed"; }

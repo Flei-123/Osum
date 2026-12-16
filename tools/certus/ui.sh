@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Window interaction gate of Certus on OrientOS, sourced by tools/certus/run.sh (section 10).
-# Needs from run.sh: ok/bad/num/hat, $OUT (with platte/disk.img built), $WM, $NETZ, $PORT, $WWW.
+# Needs from run.sh: its check helpers (ok, bad, num), $OUT (disk image built), $WM, $PORT, $WWW and the network variable.
 #
 # Per scale case (100 %, 150 %, 200 %) it boots the guest twice:
 #   a) load only: finds the window on the screen from the colours of the test page (tools/certus/uishot.py), checks

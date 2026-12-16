@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/store/sign-speicher.sh [--check]
+# tools/store/sign-store.sh [--check]
 #   Writes <pkg>.opk.sig next to every speicher/<xx>/<sha>.opk that lacks one, signed with the
-#   system key bundle (the key devices trust in /system/schluessel.pub). stored and `opk install`
+#   system key bundle (the key every device trusts). stored and `opk install`
 #   refuse a package without this file. --check only lists unsigned/invalid packages.
 #   Env: STORE_DIR (/srv/store)  OSUM_BUND / OSUM_SIGN_PASS_FILE (as in tools/ota/publish.sh)
 set -euo pipefail
@@ -12,9 +12,9 @@ BUND=${OSUM_BUND:-/root/.secrets/osum-ota-bund.json}
 PASS_FILE=${OSUM_SIGN_PASS_FILE:-/root/.secrets/osum-ota-pass.txt}
 PUB=$STORE/osum/aktuell/schluessel.pub
 CHECK=${1:-}
-[ -s "$PUB" ] || { echo "sign-speicher: $PUB missing" >&2; exit 1; }
+[ -s "$PUB" ] || { echo "sign-store: $PUB missing" >&2; exit 1; }
 if [ "$CHECK" != --check ]; then
-    [ -s "$BUND" ] || { echo "sign-speicher: bundle $BUND missing" >&2; exit 1; }
+    [ -s "$BUND" ] || { echo "sign-store: bundle $BUND missing" >&2; exit 1; }
     OSUM_SIGN_PASS=${OSUM_SIGN_PASS:-$(cat "$PASS_FILE")}
     export OSUM_SIGN_PASS
 fi
@@ -48,6 +48,6 @@ for root, _, files in sorted(os.walk(os.path.join(store, "speicher"))):
         else:
             bad += 1
             print("unsigned/invalid:", path)
-print("sign-speicher: signed %d, valid %d, bad %d" % (made, good, bad))
+print("sign-store: signed %d, valid %d, bad %d" % (made, good, bad))
 sys.exit(1 if bad else 0)
 PYEOF
