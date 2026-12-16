@@ -18,6 +18,7 @@ IID_KEYBOARD = 1
 IID_TOUCHPAD = 3
 LATE_TOUCHPAD_S = 3.5
 TC_BAT = 2
+CID_DISPLAY_OFF = 0x15
 CID_DISPLAY_ON = 0x16
 BAT_DESIGN = 50000
 BAT_FULL = 40000
@@ -57,8 +58,9 @@ class Parser:
 
 
 class Ec:
-    def __init__(self, mode):
+    def __init__(self, mode, request_log=None):
         self.mode = mode
+        self.request_log = request_log
         self.seq = 0
         self.enabled = set()
         self.display_on = False
@@ -115,6 +117,12 @@ class Ec:
             return struct.pack("<I", 0)
         return None
 
+    def log_request(self, tc, cid):
+        # One line per request in arrival order: the shutdown gate checks display-on before display-off.
+        if self.request_log:
+            with open(self.request_log, "a") as log:
+                log.write("tc=0x%02x cid=0x%02x\n" % (tc, cid))
+
     def handle(self, kind, seq, payload):
         out = []
         if kind != ref.FRAME_DATA_SEQ or len(payload) < 8:
@@ -124,10 +132,14 @@ class Ec:
             return []
         _, tc, tid, sid, iid, rqid, cid = struct.unpack_from("<BBBBBHB", payload, 0)
         data = payload[8:]
+        self.log_request(tc, cid)
         if tc == ref.TC_SAM and cid == 0x13:
             out.append(self.reply(rqid, tc, tid, iid, cid, struct.pack("<I", FIRMWARE)))
         elif tc == ref.TC_SAM and cid == CID_DISPLAY_ON:
             self.display_on = True
+            out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
+        elif tc == ref.TC_SAM and cid == CID_DISPLAY_OFF:
+            self.display_on = False
             out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
         elif tc == TC_BAT:
             data_out = self.battery(cid)
@@ -178,7 +190,7 @@ def send(conn, frame, timeout):
     conn.settimeout(0.05)
 
 
-def serve(path, mode):
+def serve(path, mode, request_log=None):
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -187,7 +199,7 @@ def serve(path, mode):
     conn, _ = srv.accept()
     conn.settimeout(0.05)
     parser = Parser()
-    ec = Ec(mode)
+    ec = Ec(mode, request_log)
     while True:
         try:
             data = conn.recv(256)
@@ -205,4 +217,4 @@ def serve(path, mode):
 
 
 if __name__ == "__main__":
-    serve(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "ok")
+    serve(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "ok", sys.argv[3] if len(sys.argv) > 3 else None)

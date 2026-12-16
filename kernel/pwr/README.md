@@ -43,3 +43,12 @@ Task names for debug/net readers (`pmonname.fi`, leaf): `kodbcmd` reads them wit
 Lenovo Fn keys (`vpc.fi`): `VPC2004` device (`Notify(VPC0, 0x80)` after EC query `_Q04`); reads the 16-bit event word through the
 `VPCW`/`VPCR` mailbox like Linux `ideapad-laptop.c`; brightness bit goes into `blchain`, other bits into a key queue (`take_key`) and the
 `/proc/hotkeys` ring (`vpc` rows). Gate: `vpclenovo` (real 21DL DSDT). Not yet wired: key queue -> hotkeyd/act consumers, touchpad/rfkill actions.
+
+Power-off (callers: `sys/sysproc/sysprocid.fi` reboot(RB_POWEROFF), `autooff.fi`, `acpi/thermal.fi` critical shutdown):
+- `poweroff.fi` `off` runs the steps in Linux `kernel_power_off` order: input providers' `shutdown` hook
+  (`inputclass.shutdown_all`; SAM sends display-off), TCO watchdog paused, PM1 status and all GPEs cleared
+  (`pm1.clear_all`, `gpe.quiesce_all`), then `power.acpi_off`; the watchdog runs again if S5 did not happen.
+- `power.acpi_off` writes PM1x_CNT like ACPICA `acpi_hw_legacy_sleep`: read-modify-write (SCI_EN stays), SLP_TYP first,
+  then SLP_EN, and SLP_EN once more after a short wait. `_PTS(5)` is not run: on the Surface Laptop 4 it only writes
+  debug port 80 and calls a TPM stub.
+- Gates: `s5safe` (S5 reached, exit code 0), `sam` (display-off before the S5 write, case `== 2b ==`).

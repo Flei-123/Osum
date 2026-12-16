@@ -7,6 +7,7 @@ import acpi.acpi
 import serial
 import libc.regio
 import pwr.mwaitcaps
+import arch.arch
 
 export { shutdown, halt_forever, halting, mark_halting, sleep_begin, sleep_end, sleeping, woke_tsc, acpi_off, acpi_reset, off_reason,
          reset_reason, s5_values, EXIT_OK, EXIT_TRAP }
@@ -73,6 +74,8 @@ const F_PM1B_CNT: u64 = 68
 const F_FADT_MIN: u64 = 72
 
 const SLP_EN: u64 = 8192
+const SLP_TYP_MASK: u64 = 0x1C00
+const SLP_TYP_SHIFT: u64 = 10
 
 fn out16(port: u64, v: u64) {
     asm("out dx, ax", in("dx") port as u16, in("ax") v as u16)
@@ -193,16 +196,35 @@ fn acpi_off(state: u64) -> bool {
     serial.puts((&s_typ[0]) as u64)
     serial.dec(vals[0 as usize])
     serial.nl()
-    out16(pm1a, ((vals[0 as usize] & 7) << 10) | SLP_EN)
-    if pm1b != 0 {
-        out16(pm1b, ((vals[1 as usize] & 7) << 10) | SLP_EN)
-    }
-    var spin: u64 = 0
-    while spin < 100000 {
-        asm("pause")
-        spin = spin + 1
-    }
+    s5_write(pm1a, pm1b, vals[0 as usize], vals[1 as usize])
+    short_wait()
+    // Linux waits for the chipset and writes SLP_EN again when the machine is still running (acpi_hw_legacy_sleep).
+    pm1_write(pm1a, vals[0 as usize], true)
+    pm1_write(pm1b, vals[1 as usize], true)
+    short_wait()
     return false
+}
+
+// PM1x_CNT keeps its other bits (SCI_EN); only SLP_TYP and SLP_EN change.
+fn pm1_write(port: u64, sleep_type: u64, enable: bool) {
+    if port == 0 {
+        return
+    }
+    var v: u64 = (arch.dev_in16((port & 0xFFFF) as u16) as u64) & ~(SLP_TYP_MASK | SLP_EN)
+    v = v | ((sleep_type & 7) << SLP_TYP_SHIFT)
+    if enable {
+        v = v | SLP_EN
+    }
+    out16(port, v)
+}
+
+// Two writes like Linux: SLP_TYP first, then SLP_EN. Some chipsets ignore SLP_EN when the type arrives in the same
+// write (ACPICA hwsleep.c: "workaround for poorly implemented hardware").
+fn s5_write(pm1a: u64, pm1b: u64, type_a: u64, type_b: u64) {
+    pm1_write(pm1a, type_a, false)
+    pm1_write(pm1b, type_b, false)
+    pm1_write(pm1a, type_a, true)
+    pm1_write(pm1b, type_b, true)
 }
 
 const F_FLAGS: u64 = 112

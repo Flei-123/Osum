@@ -283,16 +283,20 @@ fn probe_candidate(state: u64, cand: u64) -> bool {
     return true
 }
 
-fn notify_display_on(state: u64) {
-    gset(G_DISPLAY, DISPLAY_NO_ANSWER)
-    if !sync_request(state, ssamhid.TC_SAM, ssamwire.TID_SAM, 0, ssamhid.CID_DISPLAY_ON, 0, REQUEST_MS) {
-        return
+fn notify_display(state: u64, cid: u64) -> u64 {
+    if !sync_request(state, ssamhid.TC_SAM, ssamwire.TID_SAM, 0, cid, 0, REQUEST_MS) {
+        return DISPLAY_NO_ANSWER
     }
-    gset(G_DISPLAY, DISPLAY_BAD)
+    var verdict: u64 = DISPLAY_BAD
     if ssamlink.rsp_len(l()) >= 1 && octets.ld8(ssamlink.rsp_ptr(l()), 0) == 0 {
-        gset(G_DISPLAY, DISPLAY_OK)
+        verdict = DISPLAY_OK
     }
     finish_request()
+    return verdict
+}
+
+fn notify_display_on(state: u64) {
+    gset(G_DISPLAY, notify_display(state, ssamhid.CID_DISPLAY_ON))
 }
 
 fn bring_up_link(state: u64) -> bool {
@@ -729,10 +733,27 @@ fn stage(state: u64) {
     samlog.record(state, g(G_STATE), g(G_ACPI), g(G_FW), diag_frames(), diag_badcrc())
 }
 
+// Linux ssam_serial_hub_shutdown sends display-off before the power goes: the EC then switches its keyboard backlight
+// and event path to the low-power state it expects at S5. D0-exit follows there only when the EC reports
+// d3_closes_handle, which the Surface Laptop 4 does not (no D0-entry at start either, see README).
+fn shutdown(state: u64) {
+    var s_off: [u8; 24] = "sam: shutdown display=\0\0"
+    if g(G_STATE) < ST_UP {
+        return
+    }
+    // Stop the periodic battery/thermal requests; they share the one request slot with this notification.
+    gset(G_READY, 0)
+    let verdict: u64 = notify_display(state, ssamhid.CID_DISPLAY_OFF)
+    serial.puts((&s_off[0]) as u64)
+    serial.dec(verdict)
+    serial.nl()
+}
+
 fn ops() -> inputclass.InputOps {
     var o: inputclass.InputOps = inputclass.null_ops()
     o.present = present
     o.poll = poll_tick
+    o.shutdown = shutdown
     o.kind = inputclass.KIND_SAM
     o.tag = 0x6D6173
     return o

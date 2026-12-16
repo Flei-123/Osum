@@ -32,6 +32,7 @@ serial protocol (`lib/ssam/`) over an Intel LPSS UART at 4 Mbaud with RTS/CTS.
   end with 3 Mbaud.
 - After the firmware version request Linux sends display-on (SAM TC 0x01, CID 0x16). `_DSM` function 8
   (`d3_closes_handle`) is 0 on this machine, so no D0-entry request. Without display-on the EC may withhold events.
+- At poweroff `sam.shutdown` (via `inputclass.shutdown_all`, called from `pwr/poweroff.fi`) sends display-off (CID 0x15) like Linux `ssam_serial_hub_shutdown`; D0-exit is skipped for the same reason as D0-entry.
 
 ## Diagnostics
 

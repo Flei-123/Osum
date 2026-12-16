@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/poweroff.fi -- the steps before and around ACPI S5, in the order of Linux kernel_power_off:
+// device shutdown hooks, watchdog stopped, then the sleep-type write (power.acpi_off).
+profile kernel
+
+import acpi.gpe
+import acpi.pm1
+import drv.hid.inputclass
+import drv.wdt.wdt
+import pwr.power
+
+export { off }
+
+// A pending, enabled wake event at SLP_EN wakes the chipset at once; the button that asked for the shutdown is such an
+// event (PM1 PWRBTN_STS stays set until cleared).
+fn quiesce_wake_events() {
+    gpe.quiesce_all()
+    if pm1.usable() {
+        pm1.clear_all()
+    }
+}
+
+// Returns what power.acpi_off returns (false: the machine is still running and the caller halts). The TCO watchdog stays stopped only while S5 is
+// pending (like iTCO_wdt at shutdown, so a slow disk sync or the S5 transition cannot trigger a reset). If S5 did not
+// happen it runs again: a hung "off" machine that the power button cannot start is worse than a watchdog reset.
+fn off(state: u64) -> bool {
+    inputclass.shutdown_all(state)
+    wdt.pause(state)
+    quiesce_wake_events()
+    let powered_off: bool = power.acpi_off(state)
+    wdt.resume(state)
+    return powered_off
+}

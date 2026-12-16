@@ -26,7 +26,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
 finish() { [ -n "${SAM_KEEP:-}" ] && cp "$D"/*.klar "$SAM_KEEP"/ 2>/dev/null; echo "SAM: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 
 echo "== 1. build =="
-PROGS="sh cat echo sleep powerd"
+PROGS="sh cat echo sleep powerd shutdown"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; finish; }
 if [ -n "${SAM_KERNEL:-}" ]; then
@@ -47,23 +47,30 @@ echo ==DRV==
 cat /proc/drivers
 echo ==END==
 EOS
+# Poweroff case: give SAM time to come up, then shut down. The kernel logs the SAM notification before the S5 write.
+cat > "$D/off.sh" <<'EOS'
+sleep 10
+echo ==OFF==
+shutdown -f
+echo ==END==
+EOS
 bash tools/mkfsfi/mkfs.sh build "$D/d.img" 20000 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
     /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
     $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) \
-    "/t/s.sh=$D/s.sh" > "$D/mkfs.txt" 2>&1 || tail -3 "$D/mkfs.txt"
+    "/t/s.sh=$D/s.sh" "/t/off.sh=$D/off.sh" > "$D/mkfs.txt" 2>&1 || tail -3 "$D/mkfs.txt"
 
-runvm() { # name ec-mode words
-    local name=$1 mode=$2 words=$3
+runvm() { # name ec-mode words [script] -- the EC logs its requests to $D/ec-<name>.log
+    local name=$1 mode=$2 words=$3 script=${4:-/t/s.sh}
     local sock="$D/ec-$name.sock"
     cp "$D/d.img" "$D/d-$name.img"
-    python3 -I tools/sam/ec.py "$sock" "$mode" &
+    python3 -I tools/sam/ec.py "$sock" "$mode" "$D/ec-$name.log" &
     local epid=$!
     local i=0
     while [ ! -S "$sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
     timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$D/k0.img" -m 512 \
         -chardev "socket,id=ec,path=$sock,server=off" -device pci-serial,chardev=ec \
-        -vga std -append "osum vfs bus gfx wm wig desk wmshell wmdauer wigapp=/bin/sh,/t/s.sh wighalt=30 r3alle nokbd $words" \
+        -vga std -append "osum vfs bus gfx wm wig desk wmshell wmdauer wigapp=/bin/sh,$script wighalt=30 r3alle nokbd $words" \
         -serial "file:$D/o-$name.txt" -display none -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
@@ -83,11 +90,13 @@ echo "== 2. fake EC, driver up =="
 runvm ok ok "samsim" &
 runvm latetouch latetouch "samsim" &
 runvm ptp ptp "samsim" &
+runvm off ok "samsim" /t/off.sh &
 if [ -z "${SAM_ONLY:-}" ]; then
     runvm mute mute "samsim" &
     runvm badev badevents "samsim" &
     runvm nobat nobat "samsim" &
     runvm nosam ok "samsim nosam" &
+    runvm offmute mute "samsim" /t/off.sh &
 fi
 wait
 has "$D/ok.klar" "sam: sam.state 6" "link up and devices set up (state 6)"
@@ -136,6 +145,19 @@ case "$BATLINE" in *"present=1 valid=1 percent=75 state=1 full=40000 rem=30000 b
 
 has "$D/ok.klar" "drv=sam-uart src=builtin bind=bound" "/proc/drivers: SAM UART bound to sam-uart"
 
+echo "== 2b. poweroff sends display-off to the EC before the S5 write (Linux ssam_serial_hub_shutdown) =="
+has "$D/off.klar" "==OFF==" "poweroff script ran"
+has "$D/off.klar" "sam: shutdown display=1" "display-off sent and acknowledged by the EC"
+has "$D/off.klar" "power: acpi pm1a=" "poweroff reached the ACPI S5 write"
+hasnot "$D/off.klar" "EXCEPTION" "poweroff does not fault"
+OFF_AT=$(grep -an "sam: shutdown display=" "$D/off.klar" | head -1 | cut -d: -f1)
+S5_AT=$(grep -an "power: acpi pm1a=" "$D/off.klar" | head -1 | cut -d: -f1)
+[ -n "$OFF_AT" ] && [ -n "$S5_AT" ] && [ "$OFF_AT" -lt "$S5_AT" ] && ok "display-off comes before the S5 write" || bad "order: display-off line ${OFF_AT:-none}, S5 line ${S5_AT:-none}"
+ON_REQ=$(grep -n "tc=0x01 cid=0x16" "$D/ec-off.log" | head -1 | cut -d: -f1)
+OFF_REQ=$(grep -n "tc=0x01 cid=0x15" "$D/ec-off.log" | tail -1 | cut -d: -f1)
+[ -n "$ON_REQ" ] && [ -n "$OFF_REQ" ] && [ "$ON_REQ" -lt "$OFF_REQ" ] && ok "EC saw display-on, later display-off" || bad "EC request order: on ${ON_REQ:-none}, off ${OFF_REQ:-none}"
+[ "$(grep -c "tc=0x01 cid=0x15" "$D/ec-off.log")" = 1 ] && ok "exactly one display-off request" || bad "display-off request count"
+
 [ "${SAM_ONLY:-}" = hidden ] && { . tools/sam/hidden.sh; finish; }
 [ -n "${SAM_ONLY:-}" ] && finish
 echo "== 3. negative controls =="
@@ -151,6 +173,8 @@ BN=$(sed -n '/==POWER==/,/==END==/p' "$D/nobat.klar" | grep "pct=" | head -1)
 case "$BN" in *"pct=75"*) bad "control no battery: pct shown: $BN";; *) ok "control no battery: no percentage";; esac
 BATNB=$(sed -n '/==BAT==/,/==DRV==/p' "$D/nobat.klar" | grep "present=" | head -1)
 case "$BATNB" in *"present=0 valid=0"*) ok "control no battery: /proc/battery shows present=0";; *) bad "control no battery /proc/battery: $BATNB";; esac
+has "$D/offmute.klar" "power: acpi pm1a=" "control mute EC: poweroff still reaches S5"
+hasnot "$D/offmute.klar" "sam: shutdown display=" "control mute EC: no shutdown notification without a link"
 has "$D/nosam.klar" "sam: sam.state 2" "control nosam: disabled (state 2)"
 hasnot "$D/nosam.klar" "sam.fw 0x00030007" "control nosam: EC never asked"
 hasnot "$D/nosam.klar" "drv=sam-uart" "control nosam: no sam-uart row bound"
