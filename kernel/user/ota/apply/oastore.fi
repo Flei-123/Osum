@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Store-owned apps (tools/store/preinstalled.txt, generated into lib/store/storelist.fi).
+// A system update never writes their bundle files or their /bin program: once the bundle
+// /apps/<app>.osp exists (image bundle or active Store package) only the Store changes them.
+// A missing bundle is the fallback case: the update may lay the image version.
+
+import libc.regio
+import store.storelist
+import ulib
+import ota.otacmd
+
+static mut P_ST_APPS: [u8; 7] = "/apps/\0"
+
+static mut P_ST_BIN: [u8; 6] = "/bin/\0"
+
+static mut W_ST_OSP: [u8; 5] = ".osp\0"
+
+static mut ST_KEY: [u8; 64] = [0 as u8; 64]
+
+static mut ST_APP: [u8; 64] = [0 as u8; 64]
+
+static mut ST_PATH: [u8; 96] = [0 as u8; 96]
+
+const ST_NAME_MAX: u64 = 60
+
+const ST_COLON: u64 = 58
+
+const ST_NEWLINE: u64 = 10
+
+const ST_SLASH: u64 = 47
+
+// Finds `key` in the table as app name (by_program = false) or as /bin program (true) and leaves
+// the app name in ST_APP.
+fn table_app(key: u64, by_program: bool) -> bool {
+    let table: u64 = (&storelist.T_STORE_APPS[0 as usize]) as u64
+    let key_len: u64 = otacmd.len(key)
+    var at: u64 = 0
+    while otacmd.g8(table + at) != 0 {
+        var colon: u64 = at
+        while otacmd.g8(table + colon) != ST_COLON {
+            colon = colon + 1
+        }
+        var eol: u64 = colon
+        while otacmd.g8(table + eol) != ST_NEWLINE {
+            eol = eol + 1
+        }
+        var from: u64 = at
+        var to: u64 = colon
+        if by_program {
+            from = colon + 1
+            to = eol
+        }
+        if to - from == key_len && ulib.strneq(table + from, key, key_len) {
+            var i: u64 = 0
+            while i < colon - at && i < ST_NAME_MAX {
+                regio.write8((&ST_APP[0 as usize]) as u64 + i, otacmd.g8(table + at + i))
+                i = i + 1
+            }
+            regio.write8((&ST_APP[0 as usize]) as u64 + i, 0)
+            return true
+        }
+        at = eol + 1
+    }
+    return false
+}
+
+fn bundle_present() -> bool {
+    let path: u64 = (&ST_PATH[0 as usize]) as u64
+    ulib.strcpy(path, (&P_ST_APPS[0 as usize]) as u64)
+    ulib.strcat(path, (&ST_APP[0 as usize]) as u64)
+    ulib.strcat(path, (&W_ST_OSP[0 as usize]) as u64)
+    return ulib.is_dir(path)
+}
+
+// "/apps/<app>.osp/<member>" -> the app name in ST_KEY; false for any other shape.
+fn bundle_app_of(dest: u64) -> bool {
+    let rest: u64 = dest + 6
+    var n: u64 = 0
+    while otacmd.g8(rest + n) != 0 && otacmd.g8(rest + n) != ST_SLASH && n < ST_NAME_MAX {
+        regio.write8((&ST_KEY[0 as usize]) as u64 + n, otacmd.g8(rest + n))
+        n = n + 1
+    }
+    regio.write8((&ST_KEY[0 as usize]) as u64 + n, 0)
+    // the bundle directory name carries the ".osp" suffix
+    if n < 5 || otacmd.g8(rest + n) != ST_SLASH {
+        return false
+    }
+    if !ulib.streq((&ST_KEY[0 as usize]) as u64 + n - 4, (&W_ST_OSP[0 as usize]) as u64) {
+        return false
+    }
+    regio.write8((&ST_KEY[0 as usize]) as u64 + n - 4, 0)
+    return true
+}
+
+// `dest` is an entry of the signed list: a plain /bin name, "/bin/<name>" or an absolute path.
+fn dest_is_store_owned(dest: u64) -> bool {
+    if otacmd.su_prefix(dest, (&P_ST_APPS[0 as usize]) as u64) {
+        if !bundle_app_of(dest) || !table_app((&ST_KEY[0 as usize]) as u64, false) {
+            return false
+        }
+        return bundle_present()
+    }
+    var program: u64 = dest
+    if otacmd.su_prefix(dest, (&P_ST_BIN[0 as usize]) as u64) {
+        program = dest + 5
+    } else if otacmd.g8(dest) == ST_SLASH {
+        return false
+    }
+    if !table_app(program, true) {
+        return false
+    }
+    return bundle_present()
+}
+
+// A sysapp line names a /bin program or the app itself.
+fn sysapp_is_store_owned(name: u64) -> bool {
+    if table_app(name, false) {
+        return bundle_present()
+    }
+    return dest_is_store_owned(name)
+}

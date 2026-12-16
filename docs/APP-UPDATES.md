@@ -43,7 +43,13 @@ builds `/bin/<app>` (sync cache), adds/replaces its `sysapp` line in the LIVE `s
 copy. Default revision = live revision + 1.
 Device: `ota system apply` (on demand) or the service round (schedule `sysabstand=`, default 6 h).
 
-## 4. Limits
+## 4. Store apps are excluded
+`sysapp` is for system apps only. An app listed in `tools/store/preinstalled.txt` (explorer, calc, settings, snip,
+viewer) is updated by the Store; the device skips its `sysapp` line (`ota: app is updated by the Store, skipped: <name>`),
+`publish-app.sh` refuses to publish it, and the overlay never writes its bundle files either
+(`docs/APP-STORE-SPLIT.md`, gate osupdate section 29).
+
+## 5. Limits
 - The updater itself (`/bin/ota`) must be new enough: a device with an older `ota` ignores `sysapp` lines until one
   normal system stand (with this `ota`) has been applied once.
 - Only programs that opt in (`probe=1`, `--appcheck`) get an automatic crash check; shell programs are checked for

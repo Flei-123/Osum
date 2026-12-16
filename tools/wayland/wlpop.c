@@ -108,10 +108,27 @@ static void p_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) {
 static void p_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) {}
 static const struct wl_pointer_listener p_l = { p_enter, p_leave, p_motion, p_button, p_axis, p_frame, p_axis_source, p_axis_stop, p_axis_discrete };
 
+// Firefox rolls its popups up on a keyboard leave of the toplevel, so the log must show every enter and leave
+static void k_keymap(void *d, struct wl_keyboard *k, uint32_t f, int32_t fd, uint32_t sz) { close(fd); }
+static void k_enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *sf, struct wl_array *keys)
+{
+    say("kbd enter on=%s", surface_name(sf));
+}
+static void k_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *sf)
+{
+    say("kbd leave on=%s", surface_name(sf));
+}
+static void k_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t key, uint32_t st) {}
+static void k_mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {}
+static void k_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) {}
+static const struct wl_keyboard_listener k_l = { k_keymap, k_enter, k_leave, k_key, k_mods, k_repeat };
+
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
 {
     if (caps & WL_SEAT_CAPABILITY_POINTER)
         wl_pointer_add_listener(wl_seat_get_pointer(s), &p_l, NULL);
+    if (caps & WL_SEAT_CAPABILITY_KEYBOARD)
+        wl_keyboard_add_listener(wl_seat_get_keyboard(s), &k_l, NULL);
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) {}
 static const struct wl_seat_listener seat_l = { seat_caps, seat_name };
