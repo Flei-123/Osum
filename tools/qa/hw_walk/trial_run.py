@@ -170,9 +170,11 @@ def run_trial(ctx):
     except Exception as err:
         ctx.say("ERROR: %s" % err)
     finally:
-        restored = restore(ctx)
-        finish(ctx, results)
-        release_lock(ctx.lock_path, ctx.owner)
+        try:
+            restored = restore(ctx)
+            finish(ctx, results)
+        finally:
+            release_lock(ctx.lock_path, ctx.owner)
     if clean and restored:
         if ctx.applied:
             trial_esp.device_text(ctx.bridge, "/bin/ota confirm")

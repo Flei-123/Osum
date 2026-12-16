@@ -63,6 +63,7 @@ def collect(results, device_label):
 
 
 def write(out_dir, metrics):
+    os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "metrics.json")
     with open(path, "w") as handle:
         json.dump(metrics, handle, indent=1)

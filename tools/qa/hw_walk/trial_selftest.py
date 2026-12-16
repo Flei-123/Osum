@@ -68,7 +68,7 @@ class Run:
             with open(self.lock, "w") as handle:
                 handle.write("another-worker\n")
         self.ctx = trial_run.TrialContext(
-            bridge=fake, device=device, stages=stages, out_dir=self.dir, lock_path=self.lock, owner="selftest", sleep=self.sleep, clock=lambda: self.now[0],
+            bridge=fake, device=device, stages=stages, out_dir=os.path.join(self.dir, "out"), lock_path=self.lock, owner="selftest", sleep=self.sleep, clock=lambda: self.now[0],
             say=self.lines.append, **options)
 
     def sleep(self, seconds):
@@ -80,7 +80,7 @@ class Run:
         return self
 
     def metrics(self):
-        path = os.path.join(self.dir, "metrics.json")
+        path = os.path.join(self.dir, "out", "metrics.json")
         return {m["key"]: m for m in json.load(open(path))} if os.path.exists(path) else {}
 
     def clean_exit(self):
@@ -178,6 +178,19 @@ def check_lock_busy():
     assert fake.commands == [] and open(run.lock).read().strip() == "another-worker", "a busy lock must leave device and lock untouched"
 
 
+def check_lock_released_when_metrics_fail():
+    """An out dir that cannot be created fails the run loudly, but never leaves the device lock behind."""
+    run = Run(FakeSurface(build=8803), stages=("base",))
+    run.ctx.out_dir = os.path.join("/proc", "gpu-trial-selftest-missing", "out")
+    try:
+        run.go()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("an unwritable out dir must surface as an error")
+    run.clean_exit()
+
+
 def check_residual_words():
     fake = FakeSurface(cmdline="osum safeauto intelgpuddb", build=8803)
     run = Run(fake, stages=("base",)).go()
@@ -197,5 +210,6 @@ def selftest():
     check_rcs_failure_rolls_back()
     check_device_never_returns()
     check_lock_busy()
+    check_lock_released_when_metrics_fail()
     check_residual_words()
     print("selftest ok")
