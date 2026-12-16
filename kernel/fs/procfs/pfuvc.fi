@@ -3,9 +3,11 @@ profile kernel
 
 import drv.video.uvc.uvdiag
 import drv.video.uvc.uvgrab
+import drv.video.uvc.uvhist
 import drv.video.uvc.uvstat
 import drv.video.uvc.uvstate
 import fs.procfs.pfproc
+import uvc.uvc
 
 export { w_uvc_lines }
 
@@ -149,6 +151,50 @@ fn w_stream(state: u64, at: u64) -> u64 {
     return w_text(state, p, (&l_rj[0]) as u64, uvstate.g(state, uvstate.S_REJECTED))
 }
 
+// Packet profile of the same capture (uvhist.fi): hdr/mid/big/full = TDs by size class (<=12, <=1024, <2048, more bytes),
+// eof/errbit/fid = payload header bits seen, data/err0/err1 = 1 + TD number of the first data TD, first and last erroneous TD.
+fn w_profile(state: u64, at: u64) -> u64 {
+    var l_h: [u8; 9] = " prof h=\0"
+    var l_m: [u8; 4] = " m=\0"
+    var l_b: [u8; 4] = " b=\0"
+    var l_f: [u8; 4] = " f=\0"
+    var l_e: [u8; 6] = " eof=\0"
+    var l_x: [u8; 6] = " erb=\0"
+    var l_i: [u8; 6] = " fid=\0"
+    var l_d: [u8; 7] = " data=\0"
+    var l_e0: [u8; 7] = " err0=\0"
+    var l_e1: [u8; 7] = " err1=\0"
+    var p: u64 = w_text(state, at, (&l_h[0]) as u64, uvhist.g(state, uvhist.H_HDR))
+    p = w_text(state, p, (&l_m[0]) as u64, uvhist.g(state, uvhist.H_MID))
+    p = w_text(state, p, (&l_b[0]) as u64, uvhist.g(state, uvhist.H_BIG))
+    p = w_text(state, p, (&l_f[0]) as u64, uvhist.g(state, uvhist.H_FULL))
+    p = w_text(state, p, (&l_e[0]) as u64, uvhist.g(state, uvhist.H_EOF))
+    p = w_text(state, p, (&l_x[0]) as u64, uvhist.g(state, uvhist.H_ERRBIT))
+    p = w_text(state, p, (&l_i[0]) as u64, uvhist.g(state, uvhist.H_FID_FLIPS))
+    p = w_text(state, p, (&l_d[0]) as u64, uvhist.g(state, uvhist.H_FIRST_DATA))
+    p = w_text(state, p, (&l_e0[0]) as u64, uvhist.g(state, uvhist.H_FIRST_ERR))
+    return w_text(state, p, (&l_e1[0]) as u64, uvhist.g(state, uvhist.H_LAST_ERR))
+}
+
+// Alternate settings of the camera's streaming interface as the descriptor walk found them: alt number : endpoint
+// address : packet bytes per service interval. Tells whether the setting armed at bind time is the one the camera needs.
+fn w_alts(state: u64, at: u64) -> u64 {
+    var l_a: [u8; 8] = " altab=\0"
+    let rec: u64 = uvgrab.record(state)
+    var p: u64 = pfproc.w_str(state, at, (&l_a[0]) as u64)
+    var i: u64 = 0
+    while i < uvc.r_nalt(rec) {
+        p = pfproc.w_ch(state, p, 32)
+        p = pfproc.w_num(state, p, uvc.alt_num(rec, i))
+        p = pfproc.w_ch(state, p, 58)
+        p = pfproc.w_hexn(state, p, uvc.alt_ep(rec, i), 2)
+        p = pfproc.w_ch(state, p, 58)
+        p = pfproc.w_num(state, p, uvc.alt_mps(rec, i))
+        i = i + 1
+    }
+    return p
+}
+
 fn w_uvc_lines(state: u64, at: u64) -> u64 {
     var l_own: [u8; 8] = " owner=\0"
     var p: u64 = at
@@ -164,7 +210,7 @@ fn w_uvc_lines(state: u64, at: u64) -> u64 {
             }
             p = w_text(state, p, (&l_own[0]) as u64, own)
             if own != 0 && uvstate.g(state, uvstate.S_CAPTURES) != 0 {
-                p = w_stream(state, p)
+                p = w_alts(state, w_profile(state, w_stream(state, p)))
             }
             p = pfproc.w_nl(state, p)
         }

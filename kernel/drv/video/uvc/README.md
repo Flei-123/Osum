@@ -31,7 +31,7 @@ Every camera function that reaches the UVC bind gets a record (uvdiag, up to 4).
 
 Steps (uvdiag.ST_*): none, busy (another camera owns the single camera slot), nomem, cfgread (full descriptor unreadable), parse (no VS interface /
 frame / IN endpoint), noformat (no YUY2 or MJPEG frame, e.g. Y8/NV12 IR sensor), noalt, armed (endpoint chosen), streamed (bind-time frame ok),
-failed (`why` = uvstate W_ code: 4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout), unplugged.
+failed (`why` = uvstate W_ code: 4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout, 10 endpoint retune), unplugged.
 `cfg=<read>/<wire>`: bytes read vs wTotalLength; the shared USB descriptor buffer is 512 bytes, `usbuvc.data` re-reads longer descriptors into the driver buffer (CFG_OFF).
 
 ## Isoc diagnosis (r1442)
@@ -45,3 +45,18 @@ failed (`why` = uvstate W_ code: 4 probe, 5 commit, 6 payload above endpoint, 7 
 - `first` = first four bytes and length of the first packet with data (a UVC payload header is `0c xx ...`); `short` = empty or failed packets, `rej` = frames refused by the size check.
 Reading guide: ev=0 with epst=1 means the controller never serviced the TDs; ev large with bytes=0 means the camera sent empty packets (stream not started); bytes large but rej>0
 means frames arrive damaged (lost TDs inside a frame: under/miss > 0).
+
+## Packet profile (16.12.)
+
+Surface 045e:0990 ended every bind with `why=9` and `bytes=260472 ev=16618 err=536 first=0x00008c0c/12`: totals alone cannot say whether the camera
+sends payload headers only or whether data-bearing TDs fail on the controller. `uvhist.fi` adds, to the same `/proc/usb` uvc line:
+- ` prof h=<n> m=<n> b=<n> f=<n>`: TDs by size (<=12 bytes = header only, <=1024, <2048, more); ` eof= erb= fid=`: header bits seen (EOF, ERR, FID toggles);
+  ` data= err0= err1=`: 1 + TD number of the first TD with data, of the first and of the last erroneous TD (errors clustered in time vs spread).
+- ` altab= <alt>:<ep>:<bytes per interval> ...`: every alternate setting of the streaming interface as parsed.
+The cells are also fed while V4L2 streams (same `take_packet`). The bind-time capture now runs up to ~4.6 s (SPIN_LIMIT 40000) so a camera whose sensor warms up for seconds is not cut off.
+
+## Endpoint retune (16.12.)
+
+The xHCI endpoint context is built at configure time for the LARGEST setting of the camera's endpoint, before PROBE names the setting the stream needs.
+`kernel/usb/usb/usbuvcctx.fi` (`retune`, called by usbuvc.start between PROBE/COMMIT and the capture) re-announces the endpoint with the wMaxPacketSize of the
+chosen setting (drop + add in one Configure Endpoint, like Linux on every alternate setting change); no-op when the context already matches (QEMU cases with one setting).
