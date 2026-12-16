@@ -104,9 +104,10 @@ judge_ellipsis() {
     elif [ "$want" = red ] && [ "$rc" != 0 ]; then ok "$label: $line"
     else bad "$label: unexpected ellipsis result ($line)"; fi
 }
-judge_ellipsis "$OUT/en1/search.ppm" "English: the long search result row ends in an ellipsis, scale 1" eng 'monitors and screen[a-z ]{0,10}\.{2,3}' green
-judge_ellipsis "$OUT/de2/names.ppm" "German: the long sidebar title ends in an ellipsis, scale 2" deu 'bildschir[a-z]{0,6}\.{2,3}' green
-judge_ellipsis "$OUT/mut2/search.ppm" "counter-probe: without the ellipsis the row is cut silently" eng 'monitors and screen[a-z ]{0,10}\.{2,3}' red
+# The result rows read "<title> - <group>", so a cut row may end in " -..." before the dots.
+judge_ellipsis "$OUT/en1/search.ppm" "English: the long search result row ends in an ellipsis, scale 1" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}\.{2,3}' green
+judge_ellipsis "$OUT/de2/search.ppm" "German: the long search result row ends in an ellipsis, scale 2" deu 'monitore und bildschirm[a-z ]{0,10}[- ]{0,3}\.{2,3}' green
+judge_ellipsis "$OUT/mut2/search.ppm" "counter-probe: without the ellipsis the row is cut silently" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}\.{2,3}' red
 
 for n in en1 de2 mut1 mut2; do
     c=$(grep -acE 'CRASH|EXCEPTION' "$OUT/$n/serial.txt" 2>/dev/null; true)
