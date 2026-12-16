@@ -12,6 +12,7 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
 - `setpages.fi` keeps the shared page builders; page state and handlers live in per-topic modules:
   `setnavpage` (page lookup, group rows, nav list) and `setnavhit` (side heads, search results, tile callbacks), `setrects` (hit rectangles), `setbus` (action-bus reports and setters),
   `setmouse` / `settp` (pointer and touchpad), `setpower` (power profiles), `setupd` / `setsysupd` (update channel and system update).
+- `setcaps.fi` is the capability gate (`docs/SETTINGS-CAPS.md`): controls the device cannot operate are greyed with a reason; `setcapmap.fi` (+ `setcapin/net/sys.fi`) maps widget ids to `hwcaps.CAP_*`, manifest fields use `needs` lines. Gate: `tools/settingscaps`.
 - `settok.gutter()` / `edge_inset()` / `HEADER_H` / `SEARCH_H` / `CONTROL_H` replace the old literal 8/16/28/30/52 px. Cards use SP_L padding;
   fixed-width controls are clamped to the card's inner width (`setdevice.fitw/fitn/first_of` via `setbase.card_room`).
 - Wi-Fi page (`setnetsub.page_wifi`): `setwifibar` (status line / InfoBar, kind from `setwifi.status_severity`), `setwifilist` (one free-standing card per network:

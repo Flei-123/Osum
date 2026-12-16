@@ -32,7 +32,9 @@ page repaints forever (`OSUMRUN_BUSY_CAP_MS`). `OSUMRUN_TRACE=1` logs every dama
 - `check.sh` -- gate (~10 s): three pages, dark mode, grey-text look, sorted directory listing against a crop of a real QEMU picture (`reference/`), all 40 pages render.
 - `compare.py <preview.png> <qemu picture> <out-prefix>` -- finds the app window inside a QEMU frame and reports offset, differing share, mean difference; writes a side-by-side and a diff image.
   Measured 2026-12-16 (pages 0, 1, 20, 24 at 1280x800, light, grey text): 99.2 to 100 % identical pixels, 0.03 % above tolerance 24 (the mouse cursor and the window's rounded bottom corners, both added by the compositor).
-- `fake=wifi` -- an adapter that is connected to a network and sees three more (`/proc/wlan`, `/etc/wlan.conf`, network state), for the Network and Wi-Fi pages.
+- `fake=<list>|all` -- hardware the fake kernel reports (default: none, so pages show their "not available" states). Names: `wifi` (an adapter that is connected and sees three more networks: `/proc/wlan`, `/etc/wlan.conf`, network state),
+  `net`, `touchpad`, `touchscreen`, `mouse` (`/proc/inputdevs`, `/proc/inputdiag`), `sleep` (`/proc/sleep` mode s3), `battery`, `lid`, `profile` (power table answers in `src/bus.c`),
+  `backlight`, `gfx`, `multihead` (display table), `audio`, `mic` (audio table). `tools/settingscaps` renders pages with none and with `all`.
 - `text=lcd` -- sub-pixel text as on real hardware; the default `grey` is what a VM (and so the QEMU gate) draws.
 
 ## Differences from the QEMU gate (`tools/settingsui`)
