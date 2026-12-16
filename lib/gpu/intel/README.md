@@ -7,7 +7,7 @@ function pointers, so the same code runs in the kernel and in host oracles.
 - Display: `regs`, `mode`, `timing`, `edid`, `aux`, `modeset`, `modelist`, `outputs`, `flip`, `dbuf`, `vblank`, `flipdone`, `pace`, `hwcursor` (64x64 ARGB32 hardware cursor plane), `curddb` (Gen11+ cursor DDB range carved from plane 1 plus level 0 watermark, port of the i915 rules; pure planner), `fallback` (dead-MMIO and timeout fallback policy).
 - Memory: `ggtt`, `ppgtt`, `ppat`, `backbuf`, `flushpol`.
 - Engines: `engclass` (BCS/RCS registry, `bcs12` = Tiger Lake), `engregs`, `fwake`, `micmd`, `ring`, `lrc` (Gen9 and Gen12 context images, descriptors), `elsp` (ELSP for Gen9, submit queue + status page for Gen11+), `ereset`, `engine`, `submit`, `ppgtt4` (PML4/PDP top levels for the Gen12 64-bit space, `docs/INTEL-GPU.md` section 19).
-- Blitter: `blt`, `blit` (incl. `hang_probe`), `blitpool`, `blitprobe`, `enginehealth` (strike policy: when a draw engine is switched off). Render: `rcspool`, `rcsparse`, `rcsbatch`, `rcsrun`.
+- Blitter: `blt`, `blit` (incl. `hang_probe`), `blitpool`, `blitprobe`, `enginehealth` (strike policy: when a draw engine is switched off). Render: `rcspool`, `rcsparse`, `rcsbatch`, `rcsrun`; the Tiger Lake render context image is `lrc.init_rcs12` with `engclass.rcs12` (host model only, `docs/INTEL-GPU.md` section 20).
 
 Callers: `kernel/drv/gpu/intel/*` (boot words `intelgpu*`).
 Tests: `tools/intelgpu/run.sh` (oracles + mutants), `tools/intelgpukernel/run.sh` (kernel boots).

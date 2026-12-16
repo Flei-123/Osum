@@ -5,8 +5,8 @@ import gpu.intel.micmd
 import gpu.intel.ring
 
 export {
-    init_xcs, init_xcs12, init_rcs, init_image, set_tail, set_head, head, tail, descriptor, descriptor12, context_control, context_control12, image_dwords,
-    CTX_BYTES, RCS_CTX_BYTES, IMAGE_XCS, IMAGE_RCS, IMAGE_XCS12, RCS_IMAGE_DWORDS, IMAGE12_DWORDS, CLASS_COPY, STATE_OFFSET, CTX_CONTROL, CTX_RING_HEAD, CTX_RING_TAIL, CTX_RING_START, CTX_RING_CTL,
+    init_xcs, init_xcs12, init_rcs, init_rcs12, init_image, set_tail, set_head, head, tail, descriptor, descriptor12, context_control, context_control12, image_dwords,
+    CTX_BYTES, RCS_CTX_BYTES, RCS12_CTX_BYTES, IMAGE_XCS, IMAGE_RCS, IMAGE_XCS12, IMAGE_RCS12, RCS_IMAGE_DWORDS, IMAGE12_DWORDS, RCS12_IMAGE_DWORDS, CLASS_COPY, STATE_OFFSET, CTX_CONTROL, CTX_RING_HEAD, CTX_RING_TAIL, CTX_RING_START, CTX_RING_CTL,
     DESC_VALID, DESC_PRIVILEGE, DESC_LEGACY_32B, CTX_ID_SHIFT, CTX_ID_MAX
 }
 
@@ -15,9 +15,12 @@ const CTX_BYTES: u64 = 0x2000
 // Gen9 render context is 22 pages including the PPHWSP (Linux GEN9_LR_CONTEXT_RENDER_SIZE);
 // the engine saves the full 3D state there on every switch-out, so a smaller buffer gets overrun.
 const RCS_CTX_BYTES: u64 = 0x16000
+// Gen11 and Gen12 render contexts are 14 pages (Linux GEN11_LR_CONTEXT_RENDER_SIZE, intel_engine_context_size case 12).
+const RCS12_CTX_BYTES: u64 = 0xe000
 const IMAGE_XCS: u64 = 0
 const IMAGE_RCS: u64 = 1
 const IMAGE_XCS12: u64 = 2
+const IMAGE_RCS12: u64 = 3
 const STATE_OFFSET: u64 = 0x1000
 const DWORD: u64 = 4
 
@@ -63,9 +66,26 @@ const RCS_IMAGE_DWORDS: u64 = 171
 const BLOCK12_1_COUNT: u64 = 13
 const BLOCK12_2_NOPS_BEFORE: u64 = 5
 const IMAGE12_DWORDS: u64 = 53
+// Linux gen12_rcs_offsets (drivers/gpu/drm/i915/gt/intel_lrc.c): the first two blocks equal gen12_xcs_offsets, then the
+// 3D state: LRI(3) with no NOPs before, NOP(6) + non-posted LRI(1) for R_PWR_CLK_STATE, NOP(13) + LRI(51) with the
+// engine state (six 0x588 slots, timestamps, BB state, CS GPRs 0x600-0x67c), NOP(1), then the closing command.
+const RCS12_BLOCK3_COUNT: u64 = 3
+const RCS12_BLOCK4_COUNT: u64 = 1
+const RCS12_BLOCK4_NOPS_BEFORE: u64 = 6
+const RCS12_BLOCK5_COUNT: u64 = 51
+const RCS12_BLOCK5_NOPS_BEFORE: u64 = 13
+const RCS12_IMAGE_DWORDS: u64 = 186
 
 static BLOCK1_REGS: [u64; 14] = [0x244, 0x34, 0x30, 0x38, 0x3c, 0x168, 0x140, 0x110, 0x11c, 0x114, 0x118, 0x1c0, 0x1c4, 0x1c8]
 static BLOCK12_1_REGS: [u64; 13] = [0x244, 0x34, 0x30, 0x38, 0x3c, 0x168, 0x140, 0x110, 0x1c0, 0x1c4, 0x1c8, 0x180, 0x2b4]
+static RCS12_BLOCK3_REGS: [u64; 3] = [0x1b0, 0x5a8, 0x5ac]
+static RCS12_BLOCK4_REGS: [u64; 1] = [0xc8]
+static RCS12_BLOCK5_REGS: [u64; 51] = [
+    0x588, 0x588, 0x588, 0x588, 0x588, 0x588, 0x28, 0x9c, 0xc0, 0x178, 0x17c, 0x358, 0x170, 0x150, 0x154, 0x158, 0x41c,
+    0x600, 0x604, 0x608, 0x60c, 0x610, 0x614, 0x618, 0x61c, 0x620, 0x624, 0x628, 0x62c, 0x630, 0x634, 0x638, 0x63c,
+    0x640, 0x644, 0x648, 0x64c, 0x650, 0x654, 0x658, 0x65c, 0x660, 0x664, 0x668, 0x66c, 0x670, 0x674, 0x678, 0x67c,
+    0x68, 0x84
+]
 static BLOCK2_REGS: [u64; 9] = [0x3a8, 0x28c, 0x288, 0x284, 0x280, 0x27c, 0x278, 0x274, 0x270]
 static BLOCK3_REGS: [u64; 1] = [0x200]
 // Layout mirrors Linux gen9_rcs_offsets: block 3 holds R_PWR_CLK_STATE (0xc8) as a
@@ -167,7 +187,26 @@ fn init_rcs(state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
     return i + 1 == RCS_IMAGE_DWORDS
 }
 
+// Tiger Lake render context image; the engine, its forcewake well and its submission are not wired yet (INTEL-GPU.md
+// section 20), so only the host model builds this image.
+fn init_rcs12(state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
+    if !args_ok(state, ring_ggtt, ring_bytes) {
+        return false
+    }
+    var i: u64 = block(state, 0, BLOCK1_NOPS_BEFORE, (&BLOCK12_1_REGS[0]) as u64, BLOCK12_1_COUNT, base, true, true)
+    i = block(state, i, BLOCK12_2_NOPS_BEFORE, (&BLOCK2_REGS[0]) as u64, BLOCK2_COUNT, base, true, true)
+    i = block(state, i, 0, (&RCS12_BLOCK3_REGS[0]) as u64, RCS12_BLOCK3_COUNT, base, true, true)
+    i = block(state, i, RCS12_BLOCK4_NOPS_BEFORE, (&RCS12_BLOCK4_REGS[0]) as u64, RCS12_BLOCK4_COUNT, base, false, true)
+    i = block(state, i, RCS12_BLOCK5_NOPS_BEFORE, (&RCS12_BLOCK5_REGS[0]) as u64, RCS12_BLOCK5_COUNT, base, true, true)
+    put(state, i, micmd.MI_NOOP)
+    close_image(state, i + 1, micmd.MI_BATCH_BUFFER_END_GEN11, context_control12(), ring_ggtt, ring_bytes)
+    return i + 2 == RCS12_IMAGE_DWORDS
+}
+
 fn init_image(kind: u64, state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
+    if kind == IMAGE_RCS12 {
+        return init_rcs12(state, base, ring_ggtt, ring_bytes)
+    }
     if kind == IMAGE_RCS {
         return init_rcs(state, base, ring_ggtt, ring_bytes)
     }

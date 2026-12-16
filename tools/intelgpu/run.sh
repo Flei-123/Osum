@@ -101,6 +101,7 @@ run_oracle ppgtt tools/intelgpu/ppgtt.fi 91
 run_oracle display tools/intelgpu/display.fi 140
 run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
 run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
+run_oracle rcs12ctx tools/intelgpu/rcs12ctx.fi 30
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle surface tools/intelgpu/surface.fi 58
@@ -564,6 +565,18 @@ mutate cd_wm_stride  dispmap 's/const WM_LEVEL_STRIDE: u64 = 4/const WM_LEVEL_ST
 mutate cd_buf_off    regs   's/PLANE_BUF_CFG_1_A: u64 = 0x7027c/PLANE_BUF_CFG_1_A: u64 = 0x70278/'
 mutate cd_pwm_off    regs   's/PLANE_WM_1_A_0: u64 = 0x70240/PLANE_WM_1_A_0: u64 = 0x70140/'
 mutate cd_cwm_off    regs   's/CUR_WM_A_0: u64 = 0x70140/CUR_WM_A_0: u64 = 0x70240/'
+ORACLE=tools/intelgpu/rcs12ctx.fi
+mutate r12_block5_count lrc 's/RCS12_BLOCK5_COUNT: u64 = 51/RCS12_BLOCK5_COUNT: u64 = 50/'
+mutate r12_block3_reg   lrc 's/RCS12_BLOCK3_REGS: \[u64; 3\] = \[0x1b0,/RCS12_BLOCK3_REGS: [u64; 3] = [0x1b4,/'
+mutate r12_pwr_posted   lrc 's/RCS12_BLOCK4_COUNT, base, false, true)/RCS12_BLOCK4_COUNT, base, true, true)/'
+mutate r12_cs_mmio      lrc 's/RCS12_BLOCK5_COUNT, base, true, true)/RCS12_BLOCK5_COUNT, base, true, false)/'
+mutate r12_nops_before5 lrc 's/RCS12_BLOCK5_NOPS_BEFORE: u64 = 13/RCS12_BLOCK5_NOPS_BEFORE: u64 = 12/'
+mutate r12_nops_before4 lrc 's/RCS12_BLOCK4_NOPS_BEFORE: u64 = 6/RCS12_BLOCK4_NOPS_BEFORE: u64 = 5/'
+mutate r12_end_cmd      lrc 's/close_image(state, i + 1, micmd.MI_BATCH_BUFFER_END_GEN11/close_image(state, i + 1, micmd.MI_BATCH_BUFFER_END/'
+mutate r12_last_regs    lrc 's/    0x68, 0x84$/    0x68, 0x88/'
+mutate r12_gpr_step     lrc 's/0x634, 0x638, 0x63c,$/0x634, 0x638, 0x640,/'
+mutate r12_ctx_pages    lrc 's/RCS12_CTX_BYTES: u64 = 0xe000/RCS12_CTX_BYTES: u64 = 0x12000/'
+mutate r12_class_gen12  engclass 's/image: lrc.IMAGE_RCS12, ctx_bytes: lrc.RCS12_CTX_BYTES, gen12: true/image: lrc.IMAGE_RCS12, ctx_bytes: lrc.RCS12_CTX_BYTES, gen12: false/'
 ORACLE=tools/intelgpu/engine12.fi
 mutate en12_domain      engregs  's/GRDOM_BLT_GEN11: u64 = 0x4/GRDOM_BLT_GEN11: u64 = 0x8/'
 mutate en12_load_bit    engregs  's/EL_CTRL_LOAD: u64 = 0x1/EL_CTRL_LOAD: u64 = 0x2/'

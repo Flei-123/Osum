@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host model check of the Tiger Lake render context image against Linux gen12_rcs_offsets (intel_lrc.c): block layout,
+// registers, NOP gaps, posted flags, the CS-MMIO flag on every LRI and the closing command. The image is only built
+// here; no engine drives it yet (docs/INTEL-GPU.md section 20).
+import std.io
+import libc.octets
+import gpu.intel.engregs
+import gpu.intel.micmd
+import gpu.intel.lrc
+import gpu.intel.engclass
+
+const PAGE: u64 = 0x1000
+const GGTT_BASE: u64 = 0x200000
+const RING_BYTES: u64 = 0x1000
+const BLOCK1_HEADER: u64 = 1
+const BLOCK2_HEADER: u64 = 33
+const BLOCK3_HEADER: u64 = 52
+const BLOCK4_HEADER: u64 = 65
+const BLOCK5_HEADER: u64 = 81
+const BLOCK5_FIRST_REG: u64 = 82
+const NOP_AFTER_BLOCK5: u64 = 184
+const GPR_FIRST: u64 = 17
+const GPR_COUNT: u64 = 32
+const IMAGE_END: u64 = 185
+const SHARED_DWORDS: u64 = 52
+const STAMP: u64 = 0xa5a5a5a5
+
+static mut page: [u32; 2048] = [0; 2048]
+static mut other: [u32; 2048] = [0; 2048]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn aligned(p: u64) -> u64 {
+    return (p + PAGE - 1) & (~(PAGE - 1))
+}
+
+fn state() -> u64 {
+    return aligned((&page[0]) as u64)
+}
+
+fn xcs_state() -> u64 {
+    return aligned((&other[0]) as u64)
+}
+
+fn dw(i: u64) -> u64 {
+    return octets.ld32(state(), i * 4)
+}
+
+fn reg(block_header: u64, n: u64) -> u64 {
+    return dw(block_header + 1 + 2 * n)
+}
+
+fn same_as_xcs12(count: u64) -> bool {
+    var i: u64 = 0
+    while i < count {
+        if octets.ld32(state(), i * 4) != octets.ld32(xcs_state(), i * 4) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn gprs_step_ok() -> bool {
+    var n: u64 = 0
+    while n < GPR_COUNT {
+        if reg(BLOCK5_HEADER, GPR_FIRST + n) != 0x2600 + n * 4 {
+            return false
+        }
+        n = n + 1
+    }
+    return true
+}
+
+fn gap_is_nops(from: u64, count: u64) -> bool {
+    var i: u64 = 0
+    while i < count {
+        if dw(from + i) != micmd.MI_NOOP {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn test_layout() {
+    let st: u64 = state()
+    octets.st32(st, (IMAGE_END + 1) * 4, STAMP)
+    chk("rcs12 image builds", lrc.init_rcs12(st, engregs.RCS_BASE, GGTT_BASE, RING_BYTES))
+    chk("rcs12 image is 186 dwords", lrc.RCS12_IMAGE_DWORDS == 186)
+    chk("rcs12 block 1: NOP(1) then LRI(13) posted with cs-mmio", dw(0) == micmd.MI_NOOP && dw(BLOCK1_HEADER) == micmd.lri_header_cs(13, true))
+    chk("rcs12 block 1 first reg is CTX_CONTROL 0x2244", reg(BLOCK1_HEADER, 0) == 0x2244 && reg(BLOCK1_HEADER, 12) == 0x22b4)
+    chk("rcs12 block 2: NOP(5) then LRI(9) posted with cs-mmio", gap_is_nops(28, 5) && dw(BLOCK2_HEADER) == micmd.lri_header_cs(9, true))
+    chk("rcs12 block 2 regs 0x23a8 .. 0x2270", reg(BLOCK2_HEADER, 0) == 0x23a8 && reg(BLOCK2_HEADER, 8) == 0x2270)
+    chk("rcs12 blocks 1 and 2 equal the gen12 xcs image", lrc.init_xcs12(xcs_state(), engregs.RCS_BASE, GGTT_BASE, RING_BYTES) && same_as_xcs12(SHARED_DWORDS))
+    chk("rcs12 block 3: LRI(3) directly after block 2", dw(BLOCK3_HEADER) == micmd.lri_header_cs(3, true))
+    chk("rcs12 block 3 regs 0x21b0 0x25a8 0x25ac", reg(BLOCK3_HEADER, 0) == 0x21b0 && reg(BLOCK3_HEADER, 1) == 0x25a8 && reg(BLOCK3_HEADER, 2) == 0x25ac)
+    chk("rcs12 block 4: NOP(6) then non-posted LRI(1) for R_PWR_CLK_STATE", gap_is_nops(59, 6) && dw(BLOCK4_HEADER) == micmd.lri_header_cs(1, false) && reg(BLOCK4_HEADER, 0) == 0x20c8)
+    chk("rcs12 block 4 value 0 keeps the default slice config", dw(BLOCK4_HEADER + 2) == 0)
+    chk("rcs12 block 5: NOP(13) then LRI(51) posted with cs-mmio", gap_is_nops(68, 13) && dw(BLOCK5_HEADER) == micmd.lri_header_cs(51, true))
+    chk("rcs12 block 5: six 0x588 slots then 0x2028", reg(BLOCK5_HEADER, 0) == 0x2588 && reg(BLOCK5_HEADER, 5) == 0x2588 && reg(BLOCK5_HEADER, 6) == 0x2028)
+    chk("rcs12 block 5: BB state and timestamps", reg(BLOCK5_HEADER, 7) == 0x209c && reg(BLOCK5_HEADER, 8) == 0x20c0 && reg(BLOCK5_HEADER, 9) == 0x2178 && reg(BLOCK5_HEADER, 10) == 0x217c)
+    chk("rcs12 block 5: 0x2358 0x2170 0x2150 0x2154 0x2158 0x241c", reg(BLOCK5_HEADER, 11) == 0x2358 && reg(BLOCK5_HEADER, 12) == 0x2170
+        && reg(BLOCK5_HEADER, 13) == 0x2150 && reg(BLOCK5_HEADER, 14) == 0x2154 && reg(BLOCK5_HEADER, 15) == 0x2158 && reg(BLOCK5_HEADER, 16) == 0x241c)
+    chk("rcs12 block 5: 32 CS GPRs 0x2600 .. 0x267c in steps of 4", gprs_step_ok() && reg(BLOCK5_HEADER, 48) == 0x267c)
+    chk("rcs12 block 5 ends with 0x2068 0x2084", reg(BLOCK5_HEADER, 49) == 0x2068 && reg(BLOCK5_HEADER, 50) == 0x2084 && BLOCK5_FIRST_REG + 100 == 182)
+    chk("rcs12 every register value starts at 0", dw(BLOCK5_FIRST_REG + 1) == 0 && dw(BLOCK5_FIRST_REG + 101) == 0)
+}
+
+fn test_close() {
+    let st: u64 = state()
+    chk("rcs12 NOP(1) before the closing command", dw(NOP_AFTER_BLOCK5) == micmd.MI_NOOP)
+    chk("rcs12 closed by MI_BATCH_BUFFER_END with bit 0", dw(IMAGE_END) == micmd.MI_BATCH_BUFFER_END_GEN11)
+    chk("rcs12 writes nothing past the end", dw(IMAGE_END + 1) == STAMP)
+    chk("rcs12 ring start and control", dw(lrc.CTX_RING_START) == GGTT_BASE && dw(lrc.CTX_CONTROL) == lrc.context_control12())
+    chk("rcs12 refuses an unaligned ring", !lrc.init_rcs12(st, engregs.RCS_BASE, GGTT_BASE + 8, RING_BYTES))
+    chk("rcs12 refuses an unaligned state page", !lrc.init_rcs12(st + 8, engregs.RCS_BASE, GGTT_BASE, RING_BYTES))
+    chk("dispatch picks the rcs12 image", lrc.init_image(lrc.IMAGE_RCS12, st, engregs.RCS_BASE, GGTT_BASE, RING_BYTES) && dw(BLOCK5_HEADER) == micmd.lri_header_cs(51, true))
+    chk("dispatch keeps the gen9 render image", lrc.init_image(lrc.IMAGE_RCS, st, engregs.RCS_BASE, GGTT_BASE, RING_BYTES) && dw(BLOCK1_HEADER) == micmd.lri_header(14, true))
+}
+
+fn test_class() {
+    let c: engclass.EngineClass = engclass.rcs12()
+    chk("rcs12 class: base 0x2000, render class, execlist queue", c.base == 0x2000 && c.class_id == 0 && c.gen12)
+    chk("rcs12 class: reset domain bit 1, render forcewake well", c.reset_domain == 2 && c.fw_req == engregs.FORCEWAKE_RENDER && c.fw_ack == engregs.FORCEWAKE_ACK_RENDER)
+    chk("rcs12 class: 14-page context and the rcs12 image", c.ctx_bytes == 14 * PAGE && c.image == lrc.IMAGE_RCS12)
+    chk("rcs12 class is not the gen9 render class", engclass.rcs().image == lrc.IMAGE_RCS && !engclass.rcs().gen12)
+}
+
+fn main() -> i32 {
+    test_layout()
+    test_close()
+    test_class()
+    return 0
+}
