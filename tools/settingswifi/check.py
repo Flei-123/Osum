@@ -12,6 +12,7 @@ OCR_ZOOM = 3
 PANE_LEFT_FRACTION = 0.2
 PANE_TOP_FRACTION = 0.18
 MESSAGE = r"no\s+wi-?fi\s+adapter\s+found"
+REASON = r"no\s+wi-?fi\s+adapter\s+detected"
 REFRESH = r"\bRefresh\b"
 BUTTON_BLUE_MAX_RED = 70
 BUTTON_BLUE_MIN_BLUE = 200
@@ -57,20 +58,22 @@ def has_primary_button(path):
 
 def facts(text, shot):
     return (re.search(MESSAGE, text, re.IGNORECASE) is not None,
+            re.search(REASON, text, re.IGNORECASE) is not None,
             re.search(REFRESH, text) is not None,
             has_primary_button(shot))
 
 
 def judge_noadapter(text, shot):
-    message, refresh, connect = facts(text, shot)
-    print("ocr message=%s refresh=%s connect=%s" % (message, refresh, connect))
-    return message and not refresh and not connect
+    message, reason, refresh, connect = facts(text, shot)
+    print("ocr message=%s reason=%s refresh=%s connect=%s" % (message, reason, refresh, connect))
+    # Refresh stays visible but greyed with its reason (caps rule); a blue primary button would be operable.
+    return message and reason and refresh and not connect
 
 
 def judge_adapter(text, shot):
-    message, refresh, connect = facts(text, shot)
-    print("ocr message=%s refresh=%s connect=%s" % (message, refresh, connect))
-    return refresh and not message
+    message, reason, refresh, connect = facts(text, shot)
+    print("ocr message=%s reason=%s refresh=%s connect=%s" % (message, reason, refresh, connect))
+    return refresh and not message and not reason
 
 
 JUDGES = {"noadapter": judge_noadapter, "adapter": judge_adapter}

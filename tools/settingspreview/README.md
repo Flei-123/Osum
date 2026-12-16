@@ -35,6 +35,7 @@ page repaints forever (`OSUMRUN_BUSY_CAP_MS`). `OSUMRUN_TRACE=1` logs every dama
 - `fake=<list>|all` -- hardware the fake kernel reports (default: none, so pages show their "not available" states). Names: `wifi` (an adapter that is connected and sees three more networks: `/proc/wlan`, `/etc/wlan.conf`, network state),
   `net`, `touchpad`, `touchscreen`, `mouse` (`/proc/inputdevs`, `/proc/inputdiag`), `sleep` (`/proc/sleep` mode s3), `battery`, `lid`, `profile` (power table answers in `src/bus.c`),
   `backlight`, `gfx`, `multihead` (display table), `audio`, `mic` (audio table). `tools/settingscaps` renders pages with none and with `all`.
+- `fake=nonet` -- the kernel answers no network query (CAP_NET missing): every net-needing control must be greyed with its reason. Not part of `all`.
 - `text=lcd` -- sub-pixel text as on real hardware; the default `grey` is what a VM (and so the QEMU gate) draws.
 
 ## Differences from the QEMU gate (`tools/settingsui`)

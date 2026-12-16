@@ -23,7 +23,7 @@ for a in "$@"; do
     esac
 done
 [ "${#pages[@]}" -gt 0 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
-# fake= names: wifi net touchpad touchscreen mouse sleep battery lid profile backlight gfx multihead audio mic (all = every one)
+# fake= names: nonet (alone: no network stack) wifi net touchpad touchscreen mouse sleep battery lid profile backlight gfx multihead audio mic (all = every one)
 [ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic
 case "$mode" in light|dark) ;; *) echo "settingspreview: mode must be light|dark" >&2; exit 2 ;; esac
 [[ $res =~ ^[0-9]+x[0-9]+$ ]] || { echo "settingspreview: res must look like 1280x800" >&2; exit 2; }

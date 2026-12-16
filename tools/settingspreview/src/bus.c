@@ -42,8 +42,12 @@ static long sysinfo_field(long which) {
     return 0;
 }
 
+static int fake_has(const char *name);
+
+// fake=nonet: the kernel has no network stack, every query fails (CAP_NET missing). Not part of fake=all.
 // OSUMRUN_FAKE_NET=1: the uplink is a Wi-Fi link with a lease (fixture.sh fake=wifi supplies the matching /proc/wlan).
 static long netget_field(long which) {
+    if (fake_has("nonet")) return -ENODEV;
     if (!getenv("OSUMRUN_FAKE_NET")) return 0;
     switch (which) {
     case NG_READY: return 1;
