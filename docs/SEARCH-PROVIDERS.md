@@ -83,9 +83,9 @@ The app only returns ids in its own best-first order, which breaks ties.
 
     tier (exact < prefix < word start < acronym < substring < keyword < typo < info < fuzzy; fui.searchrank)
     | kind (calculator, app, command, setting, in-app, store, file)
-    | recent use (startuse count, learned query, newest of the six last started programmes boost)
+    | recent use (startuse count, learned query)
 
-Tier is the most significant part: an exact Settings page beats a substring programme. The calculator row has key 0
+Tier is the most significant part: an exact Settings page beats a substring programme. File names count four tier steps worse (`rowkey.from_file_key`), so typing a programme's keyword and pressing Enter starts the programme, while an exact file name still beats a keyword hit. The calculator row has key 0
 and is always on top. Equal keys keep provider registration order, then the provider's own hit order, so the same
 term over the same data always gives the same list. Enter starts row 0, Up/Down move through the one list.
 
