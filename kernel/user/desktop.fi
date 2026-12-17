@@ -167,9 +167,58 @@ fn image_load(path: u64) -> bool {
     return true
 }
 
+// r1910: every win_damage call is one present. A batch collects the damage of several paints and names it once, so one
+// widget repaint is one present instead of two per widget. Only with a shared buffer: the band-blit path copies at flush time.
+static mut batch_on: bool = false
+static mut batch_x0: u64 = 0
+static mut batch_y0: u64 = 0
+static mut batch_x1: u64 = 0
+static mut batch_y1: u64 = 0
+
+fn batch_add(x0: u64, y0: u64, x1: u64, y1: u64) {
+    if batch_x1 <= batch_x0 {
+        batch_x0 = x0
+        batch_y0 = y0
+        batch_x1 = x1
+        batch_y1 = y1
+        return
+    }
+    if x0 < batch_x0 {
+        batch_x0 = x0
+    }
+    if y0 < batch_y0 {
+        batch_y0 = y0
+    }
+    if x1 > batch_x1 {
+        batch_x1 = x1
+    }
+    if y1 > batch_y1 {
+        batch_y1 = y1
+    }
+}
+
+fn batch_begin() {
+    batch_on = true
+    batch_x0 = 0
+    batch_y0 = 0
+    batch_x1 = 0
+    batch_y1 = 0
+}
+
+fn batch_end() {
+    batch_on = false
+    if batch_x1 > batch_x0 && batch_y1 > batch_y0 {
+        flush(batch_x0, batch_y0, batch_x1 - batch_x0, batch_y1 - batch_y0)
+    }
+}
+
 // COMPOSITOR r486: the painted rectangle reaches the window server. Shared buffer: name the damage, nothing is copied. Otherwise the old
 // way (WIG_BLIT of a band).
 fn flush(x: u64, y: u64, w: u64, h: u64) {
+    if w_shared != 0 && batch_on {
+        batch_add(x, y, x + w, y + h)
+        return
+    }
     if w_shared != 0 {
         let _d: u64 = hostwin.win_damage(w_h, x, y, w, h)
         return
@@ -282,11 +331,13 @@ fn widget_paint(i: u64) {
 }
 
 fn widgets_paint() {
+    batch_begin()
     var i: u64 = 0
     while i < widgetboard.ANZ {
         widget_paint(i)
         i = i + 1
     }
+    batch_end()
 }
 
 // ============================================ DIE BELEGZEILEN
