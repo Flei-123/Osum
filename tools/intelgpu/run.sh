@@ -118,7 +118,7 @@ run_oracle mocs12 tools/intelgpu/mocs12.fi 25
 run_oracle pipe12 tools/intelgpu/pipe12.fi 15
 run_oracle rcsparse12 tools/intelgpu/rcsparse12.fi 24
 run_oracle rcs3d12 tools/intelgpu/rcs3d12.fi 19
-run_oracle rcs3dvar12 tools/intelgpu/rcs3dvar12.fi 12
+run_oracle rcs3dvar12 tools/intelgpu/rcs3dvar12.fi 13
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
