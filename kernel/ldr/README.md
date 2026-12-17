@@ -3,6 +3,7 @@
 Program and driver-module loading.
 
 - `elf.fi`, `elfstack.fi`, `argpage.fi`, `bigpie.fi`, `shebang.fi`: user program loader.
+- `aslr.fi`: user-space ASLR slides (PIE base, stack block, brk, mmap bump region, big arena, lazy region), entropy = kernel DRBG, else RDRAND, else TSC mix. Boot word `noaslr` = fixed layout. Gate: `ONLY=t_aslr bash tools/unterbau/run.sh` (check `aslr.*`, counter-proof `noaslr` in `tools/unterbau/words.txt`). Not randomized: the interpreter (`INTERP_BASE`), non-PIE images, the stack top `ARGS_BASE` (fixed in user libraries); KASLR is not implemented (see docs/research/OS-ARCHITECTURE-PLAN-2026-12.md Phase 0).
 - `module.fi`: signed `.omod` loader (placement, relocation, init/exit calls, retire-on-fault flag).
 - `modtab.fi`, `modidx.fi`, `modpolicy.fi`, `auxslot.fi`, `slotattach.fi`: module slots and policy.
 - `modcall.fi`: guarded calls into module code (one guard slot per task).

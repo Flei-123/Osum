@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Address space layout randomization for user programs (Phase 0, r1885).
+// The loader (`elf.fi`, `elfstack.fi`) and `execve` ask this module for slides;
+// every slide is a whole number of pages, so no caller has to re-check alignment.
+// Boot word `noaslr` switches every slide to 0 (fixed layout, counter-proof for the gate).
+
+import lib.kstate
+import lib.modes.words_mm
+import libc.regio
+import sched.rand
+import sys.sysmem
+import sched.time
+import sched.taskconst
+import sched.taskslot
+import sched.proc.procbase
+import sched.proc.procmap
+
+export { enabled, below, pie_bias, stack_slide, set_marks, STACK_SPAN }
+
+const PAGE: u64 = 4096
+const GOLD: u64 = 0x9E3779B97F4A7C15
+const MIX1: u64 = 0xBF58476D1CE4E5B9
+const MIX2: u64 = 0x94D049BB133111EB
+const RDRAND_TRIES: u64 = 10
+
+// PIE images move in 64 KiB steps: coarse enough for any p_align a toolchain emits for a
+// small PIE, fine enough to give ~10 bits inside the 65 MiB image window.
+const PIE_UNIT: u64 = 0x10000
+const PIE_MAX_SLOTS: u64 = 1024
+
+// The low window between brk and the mmap bump region is only 112 pages wide
+// (`sysmem.BRK_BASE`, `sysmem.MMAP_TOP`), so these slides stay small.
+const BRK_SLIDE_PAGES: u64 = 8
+const MMAP_SLIDE_PAGES: u64 = 8
+
+// Big arena and lazy region have room: 64 MiB / 1 GiB of slide.
+const BIG_SLIDE_PAGES: u64 = 16384
+const LAZY_SLIDE_PAGES: u64 = 262144
+
+// The stack top (`ARGS_BASE`) is fixed by user-space libraries, so the stack block moves
+// down instead: 256 pages cost 1 MiB of the 10 MiB stack window. `STACK_SPAN` is the
+// farthest the initial block can lie below `ARGS_BASE` (readers such as /proc/<pid>/auxv bound pointers by it).
+const STACK_SLIDE_PAGES: u64 = 256
+const STACK_SPAN: u64 = (procbase.EXEC_STACK_PAGES + STACK_SLIDE_PAGES) * PAGE
+
+static mut mix_count: u64 = 0
+
+fn enabled(state: u64) -> bool {
+    return !kstate.mode_on(state, words_mm.M_NOASLR)
+}
+
+fn splitmix(x: u64) -> u64 {
+    var z: u64 = x +% GOLD
+    z = (z ^ (z >> 30)) *% MIX1
+    z = (z ^ (z >> 27)) *% MIX2
+    return z ^ (z >> 31)
+}
+
+// Entropy order: the kernel DRBG once it is seeded, then RDRAND, then the TSC.
+// The TSC branch only runs on CPUs without RDRAND before the DRBG is seeded (early boot).
+fn random64(state: u64) -> u64 {
+    var buf: [u8; 8] = [0 as u8; 8]
+    let p: u64 = (&buf[0]) as u64
+    if rand.ready(state) != 0 && rand.bytes(state, p, 8) == 8 {
+        return regio.read64(p)
+    }
+    if rand.has_rdrand() {
+        var k: u64 = 0
+        while k < RDRAND_TRIES {
+            if rand.rdrand64(p) {
+                return regio.read64(p)
+            }
+            k = k + 1
+        }
+    }
+    mix_count = mix_count +% 1
+    return splitmix(time.tsc() ^ (mix_count *% GOLD))
+}
+
+// Uniform enough in [0, n) for layout purposes (modulo bias is below 2^-40 for the n used here).
+fn below(state: u64, n: u64) -> u64 {
+    if n <= 1 || !enabled(state) {
+        return 0
+    }
+    return random64(state) % n
+}
+
+// Load bias of a PIE: `fixed` is the unslid base, `window_end` the first address the image
+// must stay below, `extent` the image size. Returns `fixed` when there is no room to slide.
+fn pie_bias(state: u64, fixed: u64, window_end: u64, extent: u64) -> u64 {
+    if window_end <= fixed + extent {
+        return fixed
+    }
+    var slots: u64 = (window_end - fixed - extent) / PIE_UNIT
+    if slots > PIE_MAX_SLOTS {
+        slots = PIE_MAX_SLOTS
+    }
+    return fixed + below(state, slots) * PIE_UNIT
+}
+
+// Bytes to move the argument/stack block down by (page multiple).
+fn stack_slide(state: u64) -> u64 {
+    return below(state, STACK_SLIDE_PAGES) * PAGE
+}
+
+// Fresh brk / mmap / big-arena / lazy marks of a new image. A zero mark means "default
+// base" to `sysmem.fi`, so with `noaslr` the old behaviour stays byte-identical.
+fn set_marks(state: u64, t: u64) {
+    if !enabled(state) {
+        return
+    }
+    taskslot.tset(state, t, taskconst.T_BRK, sysmem.BRK_BASE + below(state, BRK_SLIDE_PAGES) * PAGE)
+    taskslot.tset(state, t, taskconst.T_MMAP, sysmem.MMAP_TOP - below(state, MMAP_SLIDE_PAGES) * PAGE)
+    taskslot.tset(state, t, taskconst.T_BIG, procbase.BIG_TOP - below(state, BIG_SLIDE_PAGES) * PAGE)
+    taskslot.tset(state, t, taskconst.T_LAZY, procmap.LAZY_ATOP - below(state, LAZY_SLIDE_PAGES) * PAGE)
+}

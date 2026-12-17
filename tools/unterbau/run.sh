@@ -94,6 +94,7 @@ for src in $HERE/t_*.c; do
     case "$n" in
         t_mirrorcost)
             if [ -z "${OSUM_KERNEL_BASE:-}" ]; then echo "  SKIP  $n: needs OSUM_KERNEL_BASE=0x1600000 (low-window alias)"; continue; fi ;;
+        t_aslr) cflags="-O1 -g0 -pie -fPIE" ;;
         t_static_nopie|t_nopie_stress|t_dyn_nopie)
             if [ -z "${OSUM_KERNEL_BASE:-}" ]; then echo "  SKIP  $n: needs OSUM_KERNEL_BASE=0x1600000 (low-window alias)"; continue; fi
             if [ "$n" = t_dyn_nopie ]; then cflags="-O1 -g0 -pthread -no-pie"; else cflags="-O1 -g0 -static -no-pie"; fi ;;
