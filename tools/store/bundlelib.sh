@@ -18,6 +18,13 @@ bundle_version() { # <app>
     echo "$(info_value "$ROOT/assets/apps/$1.osp/INFO" version).$(git -C "$ROOT" rev-list --count HEAD)"
 }
 
+# INFO of a package: the bundle INFO with `version=` set to the release version. The kernel takes
+# over an image bundle only when the INFO version inside the package is strictly newer than the
+# image's (opkimage.fi supersede); the unchanged INFO (same version as the image) was ignored.
+stamp_info() { # <INFO file> <version> <out file>
+    sed "s/^version=.*/version=$2/" "$1" > "$3"
+}
+
 # Builds the program ELF and the symbol file of one bundle into <work>/<app>/ .
 bundle_build() { # <app> <work>
     local app=$1 work=$2 bundle=$ROOT/assets/apps/$1.osp prog
@@ -32,9 +39,11 @@ bundle_build() { # <app> <work>
 
 # The identity of what a package ships: the three files that end up in it. Stamped into the signed
 # package meta as `build=` and recomputed by check-bundles.sh, so "store == main" is checkable.
+# The INFO enters stamped with a fixed version: the identity must not change with every commit.
 bundle_content_sha() { # <app> <work>
     local app=$1 work=$2
-    cat "$work/$app/bin/$(cat "$work/$app/prog").elf" "$ROOT/assets/apps/$app.osp/INFO" "$work/$app/symbol" \
+    stamp_info "$ROOT/assets/apps/$app.osp/INFO" 0 "$work/$app/INFO.identity"
+    cat "$work/$app/bin/$(cat "$work/$app/prog").elf" "$work/$app/INFO.identity" "$work/$app/symbol" \
         | sha256sum | awk '{print $1}'
 }
 

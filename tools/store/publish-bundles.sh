@@ -44,6 +44,7 @@ is_newer() { # <candidate> <live>; empty live = not in the feed yet
 build_package() { # <app> <version> <build sha> -> $WORK/<app>-<version>.opk
     local app=$1 version=$2 build=$3 bundle=assets/apps/$1.osp prog
     prog=$(cat "$WORK/$app/prog")
+    stamp_info "$ROOT/$bundle/INFO" "$2" "$WORK/$app/INFO"
     cat > "$WORK/$app/rezept" <<EOF
 name=$app
 version=$version
@@ -54,7 +55,7 @@ handle=fenster
 abi=$ABI
 build=$build
 datei=start $WORK/$app/bin/$prog.elf
-datei=INFO $ROOT/$bundle/INFO
+datei=INFO $WORK/$app/INFO
 datei=symbol $WORK/$app/symbol
 EOF
     python3 "$OPK" bauen "$WORK/$app/rezept" -o "$WORK/$app-$version.opk" > /dev/null

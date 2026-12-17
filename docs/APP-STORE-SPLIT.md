@@ -23,7 +23,11 @@
 `tools/sync/build.sh`, symbol, recipe) and packages the ones whose content changed: `build=` in the signed package meta is
 sha256(ELF + INFO + symbol) (`tools/store/bundlelib.sh`), compared with the live package. The package version is the INFO
 `version=` plus the commit count (`1.0.0.8924`), so every change is strictly newer than the last and nobody bumps INFO by hand
-(the old rule "package version == image INFO version" left Settings stale on the Surface). Real publishes need a clean checkout.
+(the old rule "package version == image INFO version" left Settings stale on the Surface).
+The INFO file inside the package carries the same release version (`stamp_info`): the kernel replaces an image bundle only when
+the packaged INFO `version=` is strictly newer than the image's, so a package with the unchanged INFO (1.0.0 = image) was
+installed in the plan but never shown (Surface 17.12.: Settings stayed on the image build). `check-bundles.sh` fails then.
+Real publishes need a clean checkout.
 
 **Release rule**: `tools/ota/publish-dev.sh` runs `publish-bundles.sh` right after the system feed is verified and then
 `check-bundles.sh`, which fails the release unless every preinstalled app's live package has `build=` equal to the build of

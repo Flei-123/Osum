@@ -23,9 +23,10 @@ echo "== 1. build + package =="
 bundle_build "$APP" "$WORK" || { bad "$APP does not build"; echo "STOREBUNDLES: $pass passed, $fail failed"; exit 1; }
 BUILD=$(bundle_content_sha "$APP" "$WORK")
 VERSION=$(bundle_version "$APP")
-make_feed() { # <feed dir> <build stamped in the package> <version in INDEX> <version in package>
+make_feed() { # <feed dir> <build stamped in the package> <version in INDEX> <version in package> [<INFO version>]
     local feed=$1/aktuell
     mkdir -p "$feed"
+    stamp_info "$ROOT/assets/apps/$APP.osp/INFO" "${5:-$4}" "$1/INFO"
     cat > "$1/recipe" <<EOF
 name=$APP
 version=$4
@@ -36,7 +37,7 @@ handle=fenster
 abi=$ABI
 build=$2
 datei=start $WORK/$APP/bin/$(cat "$WORK/$APP/prog").elf
-datei=INFO $ROOT/assets/apps/$APP.osp/INFO
+datei=INFO $1/INFO
 datei=symbol $WORK/$APP/symbol
 EOF
     python3 "$OPK" bauen "$1/recipe" -o "$feed/$APP-$4.opk" > /dev/null
@@ -58,6 +59,9 @@ FEED_ROOT=$WORK/stale bash tools/store/check-bundles.sh "$APP" > "$WORK/stale.tx
 make_feed "$WORK/skew" "$BUILD" "9.9.9" "$VERSION"
 FEED_ROOT=$WORK/skew bash tools/store/check-bundles.sh "$APP" > "$WORK/skew.txt" 2>&1 \
     && bad "counter-proof: INDEX/package version skew passes" || ok "counter-proof: INDEX/package version skew fails"
+make_feed "$WORK/oldinfo" "$BUILD" "$VERSION" "$VERSION" "$(info_value "$ROOT/assets/apps/$APP.osp/INFO" version)"
+FEED_ROOT=$WORK/oldinfo bash tools/store/check-bundles.sh "$APP" > "$WORK/oldinfo.txt" 2>&1 \
+    && bad "counter-proof: package INFO still at the image version passes" || ok "counter-proof: package INFO at the image version fails"
 mkdir -p "$WORK/empty/aktuell"; : > "$WORK/empty/aktuell/INDEX"
 FEED_ROOT=$WORK/empty bash tools/store/check-bundles.sh "$APP" > "$WORK/empty.txt" 2>&1 \
     && bad "counter-proof: missing app passes" || ok "counter-proof: missing app fails"

@@ -35,6 +35,8 @@ for app in "${APPS[@]}"; do
     index_version=$(echo "$row" | cut -f2)
     package_version=$(python3 "$ROOT/tools/store/pkgmeta.py" "$FEED_ROOT/aktuell/$(echo "$row" | cut -f5)" version)
     [ "$index_version" = "$package_version" ] || mismatch "$app INDEX version $index_version != package version $package_version"
+    info_version=$(python3 "$ROOT/tools/store/pkgmeta.py" "$FEED_ROOT/aktuell/$(echo "$row" | cut -f5)" --info-version)
+    [ "$info_version" = "$package_version" ] || mismatch "$app INFO version $info_version != package version $package_version (the image bundle would not be replaced)"
     if [ "$live" = "$built" ]; then
         echo "check-bundles: $app $index_version == build of HEAD (${built:0:12})"
     else
