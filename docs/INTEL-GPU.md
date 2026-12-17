@@ -449,3 +449,11 @@ Stages, each merged on its own, each ending in a silicon number:
 - Client presents are not flips: `/proc/frames` `frames.presents` grew 275 in 4 minutes idle (about 1 per second, windows `win.11` and `win.13`), while only 15 flips reached the panel. The compositor does not redraw the screen for them, but the two clients still commit about once per second (open, owner of win.11 not identified).
 - 11 minutes of use (drag x3, start menu, Firefox start + scroll + drag): `fallback_reason=none`, `comp_fallbacks=0`, `/proc/safe` all 0, `frames.pixelguard.bad=0`, `cursor_errors=0`, `cursor_status=5`.
 - Device proof of the default (17.12. night, feed 8944 = 2d1b43c, boot word `intelgpuddb` removed from the ESP cmdline, `/proc/cmdline` has no `intelgpuddb`): `cursor_alloc=5 cursor_status=5 hw_cursor=1`, `CUR_BUF_CFG_A=0x02a9028a`, `PLANE_BUF_CFG_1_A=0x02890000`, `cursor_errors=0`, `fallback_reason=none`, `/proc/safe` all 0; `ota confirm` promoted the build.
+
+## 21. RC6 and idle power on the Surface (17.12.2026)
+
+- Measurement first: `/proc/thermal` `cpu` line now carries `pkg_mw= core_mw= gt_mw=` (Intel RAPL, `kernel/pwr/intelrapl.fi`), the mean over the time since the previous read.
+- Finding (build 8943, `/proc/intelgpu rc6=1`): the enable right after bind latches (`RC6_CONTROL 0x88040000`) but the GT never sleeps: `GT_CORE_STATUS 0x138060` = 0x00800000 (RC0), residency 0x138108 frozen, power wells `0xA2A0` = 7, idle `gt_mw` 0.99-1.18 W (package 3.7-5.1 W with the desktop idle). Forcewake was not the cause (ack 0 at rest, engines idle, BCS ring head == tail).
+- Writing `RC6_CONTROL` = 0 and then 0x88040000 again at runtime (regdump) put the GT into RC6 at once: `GT_CORE_STATUS` 0x10800303, wells 0, residency counting, `gt_mw` 16-71 mW, package 2.4-3.5 W.
+- Change: `rc6.enable` clears `RC6_CONTROL` first (fresh 0 -> on edge), programs the coarse power gating like Linux (`0xA0C4/0xA0C8` = 60, `PG_ENABLE 0xA210` = 7), and `igrc6.stage` repeats the whole sequence after the last GPU stage. Gate: `tools/intelgpu/rc6.fi` (24 promises, mutants `rc6_no_edge`, `rc6_pg_enable`, `rc6_open_pg`), `intelgpukernel` 92/0.
+- Trap: reading `0x13805c` (GT thread status) over regdump hung the device until the watchdog reset it; do not read it without forcewake.

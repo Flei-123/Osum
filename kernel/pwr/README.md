@@ -36,6 +36,10 @@ Zen package power (`amdrapl.fi`): the energy counter MSR C001_029B (unit from C0
 since the previous read, shown as `pkg_mw=` on the `cpu temp_c=` line of `/proc/thermal` (absent where the MSRs are, e.g. in QEMU).
 Idle-power work (fans, battery drain) is judged by this number, not by the `cstN=` request counters of `/proc/cpus`.
 
+Intel package power (`intelrapl.fi`): MSR_RAPL_POWER_UNIT 0x606 plus the energy counters PKG 0x611, PP0 (cores) 0x639 and PP1 (graphics slice) 0x641 give
+the mean power since the previous read as `pkg_mw= core_mw= gt_mw=` on the `cpu temp_c=` line of `/proc/thermal` (a domain the CPU lacks is left out; absent in QEMU).
+Idle GT power of the Surface (TGL): ~1 W in RC0, ~0.05 W in RC6.
+
 Spare cores: MADT processors beyond `ksproc.MAX_CPUS` are parked by `arch/x86_64/smppark.fi` (C-state port read + HLT,
 gate `smppark`), so the idle package can reach its deep states. `/proc/cpus` shows `parked=`.
 
