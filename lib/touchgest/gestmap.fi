@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/touchgest/gestmap.fi -- gesture id -> action mapping for three / four finger gestures.
+//
+// The gesture machine (gest.fi) and the driver only know gesture ids (G_*). Which action a gesture runs is decided
+// here from the configured preset or the custom per-gesture action (touchpad.conf), never by a special case in the
+// driver. Action ids are gest.A_*; the dispatcher that executes them lives in kernel/drv/hid/gestact.fi.
+// Pure arithmetic: no kernel dependency, host-testable (tools/touchgest/oracle_map.fi).
+
+import touchgest.gest
+
+export {
+    G_SWIPE3, G_SWIPE4, G_TAP3, G_TAP4, G_COUNT,
+    P_OFF, P_APPS, P_DESKTOPS, P_AUDIO, P_CUSTOM, P_COUNT,
+    SENS_COUNT, ZONE_COUNT, SENS_DEFAULT, ZONE_DEFAULT,
+    swipe_gid, tap_gid, resolve_swipe, default_action, valid_action, valid_tap_action,
+    ui_action_count, ui_action_at, ui_index_of, tap_action_count, tap_action_at, tap_index_of,
+    tap_ms_for, palm_pct_for, zone_pct_for
+}
+
+// Gesture ids: swipes are G_SWIPE3 / G_SWIPE4 + (direction - 1), direction 1 left, 2 right, 3 up, 4 down.
+const G_SWIPE3: u64 = 1
+const G_SWIPE4: u64 = 5
+const G_TAP3: u64 = 9
+const G_TAP4: u64 = 10
+const G_COUNT: u64 = 11
+
+// Swipe presets of the Settings dropdown; 0..2 are the gest.M_* modes.
+const P_OFF: u64 = 0
+const P_APPS: u64 = 1
+const P_DESKTOPS: u64 = 2
+const P_AUDIO: u64 = 3
+const P_CUSTOM: u64 = 4
+const P_COUNT: u64 = 5
+
+const SENS_COUNT: u64 = 4
+const ZONE_COUNT: u64 = 3
+const SENS_DEFAULT: u64 = 2
+const ZONE_DEFAULT: u64 = 1
+
+const FINGERS_FOUR: u64 = 4
+const DIR_MAX: u64 = 4
+
+// Settings dropdown order -> action id (the id is stored in the config, the index is only the UI position).
+// A_RESTORE_DESKTOP is internal: the show-desktop action flips to it by itself.
+static mut ui_actions: [u64; 16] = [
+    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+]
+
+// Taps can only trigger one-shot actions.
+static mut tap_actions: [u64; 5] = [0, 14, 15, 16, 13]
+
+// Tap sensitivity (most, high, medium, low): longest tap in ms, palm size threshold in percent of the default.
+static mut sens_tap_ms: [u64; 4] = [350, 300, 250, 180]
+static mut sens_palm_pct: [u64; 4] = [150, 125, 100, 75]
+// Right-click zone (small, standard, large): corner size in percent of the pad.
+static mut zone_pct: [u64; 3] = [15, 25, 40]
+
+fn ui_action_count() -> u64 { return 16 }
+fn ui_action_at(i: u64) -> u64 {
+    if i >= 16 { return gest.A_NONE }
+    return ui_actions[i as usize]
+}
+
+fn ui_index_of(act: u64) -> u64 {
+    var i: u64 = 0
+    while i < 16 {
+        if ui_actions[i as usize] == act { return i }
+        i = i + 1
+    }
+    return 0
+}
+
+fn tap_action_count() -> u64 { return 5 }
+fn tap_action_at(i: u64) -> u64 {
+    if i >= 5 { return gest.A_NONE }
+    return tap_actions[i as usize]
+}
+
+fn tap_index_of(act: u64) -> u64 {
+    var i: u64 = 0
+    while i < 5 {
+        if tap_actions[i as usize] == act { return i }
+        i = i + 1
+    }
+    return 0
+}
+
+fn valid_action(act: u64) -> bool {
+    return act < gest.A_COUNT && act != gest.A_RESTORE_DESKTOP
+}
+
+fn valid_tap_action(act: u64) -> bool {
+    var i: u64 = 0
+    while i < 5 {
+        if tap_actions[i as usize] == act { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Gesture id of an n finger swipe (n >= 3), or 0 for a bad direction.
+fn swipe_gid(fingers: u64, dir: u64) -> u64 {
+    if dir == 0 || dir > DIR_MAX { return 0 }
+    if fingers >= FINGERS_FOUR { return G_SWIPE4 + dir - 1 }
+    return G_SWIPE3 + dir - 1
+}
+
+fn tap_gid(fingers: u64) -> u64 {
+    if fingers >= FINGERS_FOUR { return G_TAP4 }
+    return G_TAP3
+}
+
+// Action of a swipe in `preset`; `custom` is the action configured for that gesture id (used by P_CUSTOM only).
+fn resolve_swipe(preset: u64, dir: u64, custom: u64) -> u64 {
+    if preset == P_CUSTOM {
+        if valid_action(custom) { return custom }
+        return gest.A_NONE
+    }
+    if preset == P_AUDIO { return audio_action(dir) }
+    if preset > P_DESKTOPS { return gest.A_NONE }
+    return gest.swipe_action(preset, dir)
+}
+
+fn audio_action(dir: u64) -> u64 {
+    if dir == 1 { return gest.A_PREV_TRACK }
+    if dir == 2 { return gest.A_NEXT_TRACK }
+    if dir == 3 { return gest.A_VOL_UP }
+    if dir == 4 { return gest.A_VOL_DOWN }
+    return gest.A_NONE
+}
+
+// Action a gesture has before the user configures it: swipes follow "Switch apps" (what Custom starts from),
+// the three finger tap stays the middle button it always was, the four finger tap does nothing.
+fn default_action(gid: u64) -> u64 {
+    if gid == G_TAP3 { return gest.A_MIDDLE_CLICK }
+    if gid >= G_SWIPE3 && gid < G_TAP3 {
+        var dir: u64 = gid - G_SWIPE3 + 1
+        if dir > DIR_MAX { dir = dir - DIR_MAX }
+        return gest.swipe_action(P_APPS, dir)
+    }
+    return gest.A_NONE
+}
+
+fn tap_ms_for(sens: u64) -> u64 {
+    if sens >= SENS_COUNT { return sens_tap_ms[SENS_DEFAULT as usize] }
+    return sens_tap_ms[sens as usize]
+}
+
+fn palm_pct_for(sens: u64) -> u64 {
+    if sens >= SENS_COUNT { return 100 }
+    return sens_palm_pct[sens as usize]
+}
+
+fn zone_pct_for(zone: u64) -> u64 {
+    if zone >= ZONE_COUNT { return zone_pct[ZONE_DEFAULT as usize] }
+    return zone_pct[zone as usize]
+}

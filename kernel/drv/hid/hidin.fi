@@ -34,6 +34,8 @@ import touchgest.gest
 import touchgest.direct
 import drv.hid.ptrcfg
 import drv.hid.tpcfg
+import drv.hid.gestact
+import touchgest.gestmap
 import pwr.pwr
 
 export {
@@ -72,7 +74,7 @@ const D_ORDN: u64 = 0xA8 // r157: how many of D_ORD are valid
 const D_ZOOM: u64 = 0xE8 // W-TPSET2: pinch distance not yet turned into a wheel step (signed)
 const D_CORN: u64 = 0xF0 // r1740: bit0 = this press is a corner press (right click), bit1 = physical left button was down
 const ORD_MAX: u64 = 8
-const CORN_PCT: u64 = 25
+const BTN_MIDDLE: u64 = 4
 
 // Die Zaehler.
 const C_KEYS: u64 = 0x00
@@ -1258,7 +1260,7 @@ fn klemme8(v: u64) -> u64 {
 // DAS PRAEZISIONS-TOUCHPAD.
 fn corner_pct(state: u64) -> u64 {
     if tpcfg.get(state, 4) != 0 {
-        return CORN_PCT
+        return gestmap.zone_pct_for(tpcfg.get(state, tpcfg.T_ZONE))
     }
     return 0
 }
@@ -1358,7 +1360,6 @@ fn pad_contacts(state: u64, dev: u64, nc: u64) -> bool {
     if gest_on(state) && maxx > 0 && maxy > 0 {
         let gd: u64 = gest_dev(dev)
         gest.configure(gd, maxx, maxy)
-        gest.set_palm_size(gd, GEST_PALM)
         gest_opts(state, gd)
         if gd == 3 {
             gd3_dev = dev
@@ -1459,7 +1460,7 @@ fn gest_apply(state: u64, dev: u64, gd: u64, btn: u64) {
             show(state, dev, a as u64, b as u64, btn)
             moved = true
         } else if k == gest.EV_CLICK {
-            gest_tap(state, dev, a as u64, btn)
+            gest_click(state, dev, a as u64, btn)
         } else if k == gest.EV_SCROLL {
             gest_scroll(state, dev, a, b, btn)
         } else if k == gest.EV_SCROLL_END {
@@ -1509,6 +1510,9 @@ fn drag_linger_on(state: u64) -> u64 {
 // Forward /etc/touchpad.conf (drv.hid.tpcfg) to the gesture machine before every frame.
 // Touchpad scroll bypasses ps2m/ptrcfg.scale_wheel, so touchpad.natural applies directly without XOR.
 fn gest_opts(state: u64, gd: u64) {
+    let sens: u64 = tpcfg.get(state, tpcfg.T_SENS)
+    gest.set_palm_size(gd, GEST_PALM * gestmap.palm_pct_for(sens) / 100)
+    gest.set_tap_ms(gd, gestmap.tap_ms_for(sens))
     gest.set_opt(gd, gest.O_TAP, tpcfg.get(state, 1))
     gest.set_opt(gd, gest.O_TAP2, tpcfg.get(state, 2))
     gest.set_opt(gd, gest.O_DRAG, tpcfg.get(state, 3))
@@ -1578,54 +1582,38 @@ fn gest_scroll_end(state: u64, dev: u64) {
     trace_scroll_end(state)
 }
 
-// W-TPSET2: three / four finger swipe -> the action of the configured mode (touchpad.swipe3 / swipe4).
-// Window switch: the window server (wm.gest_action). Show / restore desktop: the Win+D key the taskbar already
-// handles (a virtual key press, so the taskbar keeps its own list of hidden windows). Task view: the Win+Tab key the taskbar handles.
-// Virtual desktops have no consumer yet (roadmap): that action is dropped.
+// Three / four finger swipe: gesture id (gestmap) -> the configured preset or custom action -> gestact.run.
+// Which gesture triggers which action is configuration (touchpad.swipe3 / swipe4 / sw3l ..), never decided here.
 fn gest_swipe(state: u64, dir: u64, n: u64) {
-    var m: u64 = tpcfg.get(state, tpcfg.T_SWIPE3)
+    var preset_opt: u64 = tpcfg.T_SWIPE3
     if n >= 4 {
-        m = tpcfg.get(state, tpcfg.T_SWIPE4)
+        preset_opt = tpcfg.T_SWIPE4
     }
-    var act: u64 = gest.swipe_action(m, dir)
-    if act == gest.A_TASKVIEW && desk_hidden != 0 {
-        act = gest.A_RESTORE_DESKTOP
-    }
-    trace_gev(state, 4, act)
-    if act == gest.A_NEXT_WIN || act == gest.A_PREV_WIN {
-        let _w: bool = gfx.mouse_gest_action(state, act, n)
-    } else if act == gest.A_SHOW_DESKTOP {
-        if desk_hidden == 0 {
-            desk_hidden = 1
-            key_super_d(state)
-        }
-    } else if act == gest.A_RESTORE_DESKTOP {
-        if desk_hidden != 0 {
-            desk_hidden = 0
-            key_super_d(state)
-        }
-    } else if act == gest.A_TASKVIEW {
-        key_super_tab(state)
-    }
+    let gid: u64 = gestmap.swipe_gid(n, dir)
+    let act: u64 = gestmap.resolve_swipe(tpcfg.get(state, preset_opt), dir, tpcfg.action_of(state, gid))
+    trace_gev(state, 4, gestact.run(state, act, n))
 }
 
-fn key_super_tab(state: u64) {
-    kbd.on_code(state, 0xE0)
-    kbd.on_code(state, 0x5B)
-    kbd.on_code(state, 0x0F)
-    kbd.on_code(state, 0x8F)
-    kbd.on_code(state, 0xE0)
-    kbd.on_code(state, 0xDB)
-}
-
-// Win+D as scan codes: E0 5B (Super), D (0x20), release in reverse order.
-fn key_super_d(state: u64) {
-    kbd.on_code(state, 0xE0)
-    kbd.on_code(state, 0x5B)
-    kbd.on_code(state, 0x20)
-    kbd.on_code(state, 0xA0)
-    kbd.on_code(state, 0xE0)
-    kbd.on_code(state, 0xDB)
+// A tap of the gesture machine: one / two fingers are plain buttons; three / four fingers run the configured tap
+// action (the middle button stays the legacy button packet, so the click counters and traces do not change).
+fn gest_click(state: u64, dev: u64, payload: u64, btn: u64) {
+    var fingers: u64 = 0
+    if payload == BTN_MIDDLE {
+        fingers = 3
+    } else if payload == gest.CLICK_FOUR {
+        fingers = 4
+    }
+    if fingers == 0 {
+        gest_tap(state, dev, payload, btn)
+        return
+    }
+    let act: u64 = tpcfg.action_of(state, gestmap.tap_gid(fingers))
+    if act == gest.A_MIDDLE_CLICK {
+        gest_tap(state, dev, BTN_MIDDLE, btn)
+        return
+    }
+    cadd(state, C_GTAPS, 1)
+    trace_gev(state, 4, gestact.run(state, act, fingers))
 }
 
 // W-TPSET2: pinch -> Ctrl + wheel (browser / editor zoom). The virtual Ctrl is held while the pinch lasts
@@ -1635,7 +1623,6 @@ static mut td_dev: [u64; 4] = [0; 4]
 static mut zoom_ctrl: u64 = 0
 static mut zoom_last: u64 = 0
 static mut gd3_dev: u64 = 3
-static mut desk_hidden: u64 = 0
 static mut gt_last: u64 = 0
 const ZOOM_HOLD_MS: u64 = 400
 

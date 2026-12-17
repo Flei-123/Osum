@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/touchgest/oracle_map.fi -- host program for lib/touchgest/gestmap.fi (gesture id -> action) and the
+// four finger tap of gest.fi. One "OK <name>" / "FAIL <name>" line per promise.
+
+import std.rt
+import std.io
+import touchgest.gest
+import touchgest.gestmap
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+static mut a_click: u64 = 0
+static mut a_nclick: u64 = 0
+
+fn collect() {
+    var i: u64 = 0
+    let n: u64 = gest.ev_count()
+    while i < n {
+        if gest.ev_kind(i) == gest.EV_CLICK {
+            a_click = a_click | (gest.ev_a(i) as u64)
+            a_nclick = a_nclick + 1
+        }
+        i = i + 1
+    }
+}
+
+// n fingers resting at fixed spots
+fn frame(now: u64, n: u64) {
+    gest.begin(0, now)
+    var k: u64 = 0
+    while k < n {
+        gest.add_contact(k + 1, 300 + (k as i64) * 100, 300, 10)
+        k = k + 1
+    }
+    gest.end(0, 0)
+    collect()
+}
+
+fn tap(fingers: u64) {
+    a_click = 0
+    a_nclick = 0
+    frame(1000, fingers)
+    frame(1040, fingers)
+    frame(1080, 0)
+    gest.tick(0, 1100)
+    collect()
+}
+
+fn fresh() {
+    gest.reset(0)
+    gest.configure(0, 1000, 700)
+    gest.set_palm_size(0, 60)
+    gest.set_tap_ms(0, 250)
+}
+
+fn presets() {
+    chk("apps preset: left = next window", gestmap.resolve_swipe(gestmap.P_APPS, 1, 0) == gest.A_NEXT_WIN)
+    chk("apps preset: down = show desktop", gestmap.resolve_swipe(gestmap.P_APPS, 4, 0) == gest.A_SHOW_DESKTOP)
+    chk("desktops preset: right = previous desktop", gestmap.resolve_swipe(gestmap.P_DESKTOPS, 2, 0) == gest.A_DESK_PREV)
+    chk("off preset: nothing", gestmap.resolve_swipe(gestmap.P_OFF, 3, gest.A_MUTE) == gest.A_NONE)
+    chk("audio preset: up = volume up", gestmap.resolve_swipe(gestmap.P_AUDIO, 3, 0) == gest.A_VOL_UP)
+    chk("audio preset: down = volume down", gestmap.resolve_swipe(gestmap.P_AUDIO, 4, 0) == gest.A_VOL_DOWN)
+    chk("audio preset: left/right = previous/next track", gestmap.resolve_swipe(gestmap.P_AUDIO, 1, 0) == gest.A_PREV_TRACK && gestmap.resolve_swipe(gestmap.P_AUDIO, 2, 0) == gest.A_NEXT_TRACK)
+    chk("unknown preset: nothing", gestmap.resolve_swipe(9, 1, gest.A_MUTE) == gest.A_NONE)
+}
+
+fn custom() {
+    chk("custom preset: the configured action wins", gestmap.resolve_swipe(gestmap.P_CUSTOM, 1, gest.A_PLAY_PAUSE) == gest.A_PLAY_PAUSE)
+    chk("custom preset: every direction maps on its own", gestmap.resolve_swipe(gestmap.P_CUSTOM, 3, gest.A_MUTE) == gest.A_MUTE && gestmap.resolve_swipe(gestmap.P_CUSTOM, 4, gest.A_SEARCH) == gest.A_SEARCH)
+    chk("custom preset: an unknown action id is dropped", gestmap.resolve_swipe(gestmap.P_CUSTOM, 1, 99) == gest.A_NONE)
+    chk("custom preset: the internal restore action cannot be configured", gestmap.resolve_swipe(gestmap.P_CUSTOM, 1, gest.A_RESTORE_DESKTOP) == gest.A_NONE)
+}
+
+fn ids() {
+    chk("swipe ids: three fingers are 1..4", gestmap.swipe_gid(3, 1) == 1 && gestmap.swipe_gid(3, 4) == 4)
+    chk("swipe ids: four fingers are 5..8", gestmap.swipe_gid(4, 1) == 5 && gestmap.swipe_gid(5, 4) == 8)
+    chk("swipe ids: bad direction is 0", gestmap.swipe_gid(3, 0) == 0 && gestmap.swipe_gid(3, 5) == 0)
+    chk("tap ids", gestmap.tap_gid(3) == gestmap.G_TAP3 && gestmap.tap_gid(4) == gestmap.G_TAP4)
+    chk("defaults: swipes follow the apps preset", gestmap.default_action(gestmap.G_SWIPE3) == gest.A_NEXT_WIN && gestmap.default_action(gestmap.G_SWIPE4 + 2) == gest.A_TASKVIEW)
+    chk("defaults: three finger tap stays the middle button, four finger tap nothing", gestmap.default_action(gestmap.G_TAP3) == gest.A_MIDDLE_CLICK && gestmap.default_action(gestmap.G_TAP4) == gest.A_NONE)
+}
+
+fn lists() {
+    var i: u64 = 0
+    var all_valid: bool = true
+    var round_trip: bool = true
+    while i < gestmap.ui_action_count() {
+        let a: u64 = gestmap.ui_action_at(i)
+        if !gestmap.valid_action(a) { all_valid = false }
+        if gestmap.ui_index_of(a) != i { round_trip = false }
+        i = i + 1
+    }
+    chk("action list: every entry is a valid action id", all_valid)
+    chk("action list: index <-> id round trip", round_trip)
+    chk("tap list: nothing, search, notifications, middle button, play/pause", gestmap.tap_action_count() == 5 && gestmap.tap_action_at(0) == gest.A_NONE && gestmap.tap_action_at(4) == gest.A_PLAY_PAUSE)
+    chk("tap list: swipe-only actions are refused", !gestmap.valid_tap_action(gest.A_VOL_UP) && gestmap.valid_tap_action(gest.A_SEARCH))
+    chk("tap list: index round trip", gestmap.tap_index_of(gest.A_NOTIFY) == 2)
+}
+
+fn tunings() {
+    chk("sensitivity: most sensitive accepts the longest tap", gestmap.tap_ms_for(0) > gestmap.tap_ms_for(2) && gestmap.tap_ms_for(2) > gestmap.tap_ms_for(3))
+    chk("sensitivity: medium keeps the old 250 ms window", gestmap.tap_ms_for(gestmap.SENS_DEFAULT) == 250)
+    chk("sensitivity: palm threshold shrinks with lower sensitivity", gestmap.palm_pct_for(0) > gestmap.palm_pct_for(2) && gestmap.palm_pct_for(2) > gestmap.palm_pct_for(3))
+    chk("zone: standard stays 25 percent", gestmap.zone_pct_for(gestmap.ZONE_DEFAULT) == 25)
+    chk("zone: small < standard < large", gestmap.zone_pct_for(0) < gestmap.zone_pct_for(1) && gestmap.zone_pct_for(1) < gestmap.zone_pct_for(2))
+    chk("zone: unknown value falls back to standard", gestmap.zone_pct_for(7) == 25)
+}
+
+fn taps() {
+    fresh()
+    tap(3)
+    chk("three finger tap: one middle click", a_nclick == 1 && a_click == 4)
+    fresh()
+    tap(4)
+    chk("four finger tap: one click with the four finger payload", a_nclick == 1 && a_click == gest.CLICK_FOUR)
+    fresh()
+    gest.set_opt(0, gest.O_TAP, 0)
+    tap(4)
+    chk("four finger tap: off with the tap switch", a_nclick == 0)
+}
+
+fn main() -> i32 {
+    presets()
+    custom()
+    ids()
+    lists()
+    tunings()
+    taps()
+    return 0
+}
