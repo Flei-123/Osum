@@ -33,7 +33,7 @@ def origin_text(plan):
 def app_config(plan):
     prog = "/" + plan["program"]
     lines = ["exec=%s" % " ".join([prog] + plan["command"].split()[1:]), "proc=%s" % os.path.basename(prog)[:fa_plan.PROC_NAME_MAX],
-             "check=%s" % prog] + ["env=%s" % e for e in plan["env"]]
+             "check=%s" % prog] + ["env=%s" % e for e in plan["env"]] + ["needs=%s" % r for r in plan["runtimes"]]  # needs= makes stored unpack the runtimes first
     return "\n".join(lines) + "\n"
 
 

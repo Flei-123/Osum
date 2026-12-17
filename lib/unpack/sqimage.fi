@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/unpack/sqimage.fi -- squashfs 4 image in memory: the loaded tables, inode accessors and the
+// reading of file data (blocks + fragment tail). The tree walk is lib/unpack/sqwalk.fi, the public
+// API lib/unpack/squashfs.fi.
+// HONEST
+//   I1 Needs the whole image in memory (like std.tar T1).
+//   I2 Fragment blocks are inflated once and the last one is cached, so a directory of small files
+//      does not inflate one block per file.
+
+import std.rt
+import std.vec
+import std.fs
+import std.osinfo
+import std.safefs
+import compress.common
+import unpack.sqmeta
+
+export { Squashfs, SqEntry, open_image, free_image, empty_image, read_inode_file, inode_kind, inode_mode, inode_size, inode_dir,
+    inode_link_len, INODE_LINK_AT, SQ_FILE, SQ_DIR, SQ_SYMLINK, SQ_OTHER, MAX_DEPTH, MAX_NAME, MAX_ENTRIES }
+
+const SQ_FILE: u32 = 1
+const SQ_DIR: u32 = 2
+const SQ_SYMLINK: u32 = 3
+const SQ_OTHER: u32 = 5
+const MAX_ENTRIES: usize = 2000000
+const MAX_DEPTH: u32 = 64
+const MAX_NAME: usize = 256
+const FRAG_NONE: u32 = 4294967295
+const FRAG_ENTRY_LEN: usize = 16
+const FRAG_PER_BLOCK: u32 = 512
+const SIZE_MASK: u32 = 16777215
+const SLASH: u8 = 47
+
+struct SqEntry {
+    name_off: usize,
+    name_len: usize,
+    kind: u32,
+    mode: u32,
+    size: u64,
+    inode_pos: usize, // offset of the inode in the inflated inode table
+}
+
+struct Squashfs {
+    base: u64,
+    n: usize,
+    sup: sqmeta.SqSuper,
+    inodes: sqmeta.MetaTable,
+    dirs: sqmeta.MetaTable,
+    frags: rt.Buf, // inflated fragment table: 16 octets per fragment (start u64, size u32, unused u32)
+    frag_cache: rt.Buf, // the last fragment block that was inflated
+    frag_cached: u32,
+    names: rt.Buf, // full paths, no leading slash
+    entries: Vec[SqEntry],
+}
+
+fn table_end(s: *mut Squashfs, start: u64) -> u64 {
+    unsafe {
+        var end: u64 = (*s).n as u64
+        let cands: [u64; 6] = [(*s).sup.dir_start, (*s).sup.frag_start, (*s).sup.lookup_start, (*s).sup.id_start, (*s).sup.xattr_start, (*s).sup.bytes_used]
+        var i: usize = 0
+        while i < 6 {
+            if cands[i] != sqmeta.NONE && cands[i] > start && cands[i] < end {
+                end = cands[i]
+            }
+            i = i + 1
+        }
+        return end
+    }
+}
+
+fn load_fragments(s: *mut Squashfs) -> ArchiveError!usize {
+    unsafe {
+        let count: u32 = (*s).sup.frag_count
+        if count == 0 {
+            return 0
+        }
+        let blocks: u32 = (count + FRAG_PER_BLOCK - 1) / FRAG_PER_BLOCK
+        if (*s).sup.frag_start == sqmeta.NONE || (*s).sup.frag_start + blocks as u64 * 8 > (*s).n as u64 {
+            return ArchiveError::Corrupt
+        }
+        var b: u32 = 0
+        while b < blocks {
+            let at: u64 = common.ld64le((*s).base, ((*s).sup.frag_start + b as u64 * 8) as usize)
+            if at + 2 > (*s).n as u64 {
+                return ArchiveError::Truncated
+            }
+            let head: u32 = common.ld16le((*s).base, at as usize)
+            let size: usize = (head & 32767) as usize
+            if at + 2 + size as u64 > (*s).n as u64 {
+                return ArchiveError::Truncated
+            }
+            try sqmeta.inflate_block((*s).sup.comp, (head & 32768) != 0, (*s).base + at + 2, size, 8192, &(*s).frags)
+            b = b + 1
+        }
+        if rt.buf_len(&(*s).frags) < count as usize * FRAG_ENTRY_LEN {
+            return ArchiveError::Corrupt
+        }
+        return 0
+    }
+}
+
+fn free_image(s: *mut Squashfs) {
+    unsafe {
+        sqmeta.meta_free(&(*s).inodes)
+        sqmeta.meta_free(&(*s).dirs)
+        rt.buf_free(&(*s).frags)
+        rt.buf_free(&(*s).frag_cache)
+        rt.buf_free(&(*s).names)
+        vec_free[SqEntry](&(*s).entries)
+    }
+}
+
+fn empty_table() -> sqmeta.MetaTable {
+    return sqmeta.MetaTable { data: rt.buf_new(), comp_offs: vec_new[u64](), data_offs: vec_new[u64]() }
+}
+
+// An image with nothing in it: the value a `catch` handler hands back after it has noted the error.
+fn empty_image() -> Squashfs {
+    return Squashfs { base: 0, n: 0, sup: sqmeta.SqSuper { block_size: 0, block_log: 0, frag_count: 0, comp: 0, root_ref: 0, bytes_used: 0,
+        id_start: 0, xattr_start: 0, inode_start: 0, dir_start: 0, frag_start: 0, lookup_start: 0 },
+        inodes: empty_table(), dirs: empty_table(), frags: rt.buf_new(), frag_cache: rt.buf_new(), frag_cached: FRAG_NONE,
+        names: rt.buf_new(), entries: vec_new[SqEntry]() }
+}
+
+fn note_err(e: ArchiveError, why: *mut ArchiveError, failed: *mut bool) -> usize {
+    unsafe {
+        *why = e
+        *failed = true
+    }
+    return 0
+}
+
+fn open_image(p: u64, n: usize) -> ArchiveError!Squashfs {
+    let sup: sqmeta.SqSuper = try sqmeta.parse_super(p, n)
+    var s: Squashfs = Squashfs { base: p, n: n, sup: sup, inodes: empty_table(), dirs: empty_table(), frags: rt.buf_new(),
+        frag_cache: rt.buf_new(), frag_cached: FRAG_NONE, names: rt.buf_new(), entries: vec_new[SqEntry]() }
+    var failed: bool = false
+    var why: ArchiveError = ArchiveError::Corrupt
+    sqmeta.meta_load(p, n, sup.comp, sup.inode_start, table_end(&s, sup.inode_start), &s.inodes) catch | e | (note_err(e, &why, &failed))
+    if !failed {
+        sqmeta.meta_load(p, n, sup.comp, sup.dir_start, table_end(&s, sup.dir_start), &s.dirs) catch | e | (note_err(e, &why, &failed))
+    }
+    if !failed {
+        load_fragments(&s) catch | e | (note_err(e, &why, &failed))
+    }
+    if failed {
+        free_image(&s)
+        return why
+    }
+    return s
+}
+
+// ---- inodes (all offsets are into the inflated inode table)
+
+const T_DIR: u32 = 1
+const T_FILE: u32 = 2
+const T_SYMLINK: u32 = 3
+const T_LDIR: u32 = 8
+const T_LFILE: u32 = 9
+const T_LSYMLINK: u32 = 10
+const INODE_LINK_AT: usize = 24 // symlink target text; its length is the u32 at offset 20
+
+fn itab(s: *mut Squashfs) -> u64 {
+    unsafe {
+        return sqmeta.meta_ptr(&(*s).inodes)
+    }
+}
+
+fn inode_type(s: *mut Squashfs, pos: usize) -> u32 {
+    return common.ld16le(itab(s), pos)
+}
+
+fn inode_kind(s: *mut Squashfs, pos: usize) -> u32 {
+    let t: u32 = inode_type(s, pos)
+    if t == T_DIR || t == T_LDIR {
+        return SQ_DIR
+    }
+    if t == T_FILE || t == T_LFILE {
+        return SQ_FILE
+    }
+    if t == T_SYMLINK || t == T_LSYMLINK {
+        return SQ_SYMLINK
+    }
+    return SQ_OTHER
+}
+
+fn inode_mode(s: *mut Squashfs, pos: usize) -> u32 {
+    return common.ld16le(itab(s), pos + 2) & 4095
+}
+
+fn inode_size(s: *mut Squashfs, pos: usize) -> u64 {
+    let t: u32 = inode_type(s, pos)
+    if t == T_FILE {
+        return common.ld32le(itab(s), pos + 28) as u64
+    }
+    if t == T_LFILE {
+        return common.ld64le(itab(s), pos + 24)
+    }
+    return 0
+}
+
+fn inode_link_len(s: *mut Squashfs, pos: usize) -> usize {
+    return common.ld32le(itab(s), pos + 20) as usize
+}
+
+// Directory inode: where its listing starts in the inflated directory table, and how many octets
+// it holds. Returns -1 when the reference does not hit a block start.
+fn inode_dir(s: *mut Squashfs, pos: usize, len: *mut usize) -> i64 {
+    unsafe {
+        let d: u64 = itab(s)
+        var block: u32 = 0
+        var inner: u32 = 0
+        var size: u32 = 0
+        if inode_type(s, pos) == T_DIR {
+            block = common.ld32le(d, pos + 16)
+            size = common.ld16le(d, pos + 24)
+            inner = common.ld16le(d, pos + 26)
+        } else {
+            size = common.ld32le(d, pos + 20)
+            block = common.ld32le(d, pos + 24)
+            inner = common.ld16le(d, pos + 34)
+        }
+        if size < 3 {
+            return -1
+        }
+        *len = (size - 3) as usize // the stored size counts 3 octets that are not listing
+        return sqmeta.meta_pos(&(*s).dirs, block as u64, inner as u64)
+    }
+}
+
+// ---- file data
+
+// Inflates fragment `idx` into the cache and returns its table entry offset (start, size).
+fn load_fragment(s: *mut Squashfs, idx: u32) -> ArchiveError!usize {
+    unsafe {
+        if idx >= (*s).sup.frag_count {
+            return ArchiveError::Corrupt
+        }
+        if (*s).frag_cached == idx {
+            return 0
+        }
+        let e: usize = idx as usize * FRAG_ENTRY_LEN
+        let start: u64 = common.ld64le(rt.buf_ptr(&(*s).frags), e)
+        let w: u32 = common.ld32le(rt.buf_ptr(&(*s).frags), e + 8)
+        let len: usize = (w & SIZE_MASK) as usize
+        if start + len as u64 > (*s).n as u64 {
+            return ArchiveError::Truncated
+        }
+        rt.buf_clear(&(*s).frag_cache)
+        (*s).frag_cached = FRAG_NONE
+        try sqmeta.inflate_block((*s).sup.comp, (w & sqmeta.STORED_BIT) != 0, (*s).base + start, len, (*s).sup.block_size as usize, &(*s).frag_cache)
+        (*s).frag_cached = idx
+        return 0
+    }
+}
+
+fn push_zeros(out: *mut rt.Buf, n: usize) -> bool {
+    var left: usize = n
+    while left > 0 {
+        let before: usize = rt.buf_len(out)
+        rt.buf_push(out, 0 as u8)
+        if rt.buf_len(out) != before + 1 {
+            return false
+        }
+        left = left - 1
+    }
+    return true
+}
+
+// Appends the content of the regular file inode at `pos` to `out`; the answer is its size.
+fn read_inode_file(s: *mut Squashfs, pos: usize, out: *mut rt.Buf) -> ArchiveError!usize {
+    unsafe {
+        let d: u64 = itab(s)
+        let big: bool = inode_type(s, pos) == T_LFILE
+        var start: u64 = 0
+        var frag: u32 = 0
+        var offset: u32 = 0
+        var table: usize = 0
+        if big {
+            start = common.ld64le(d, pos + 16)
+            frag = common.ld32le(d, pos + 44)
+            offset = common.ld32le(d, pos + 48)
+            table = pos + 56
+        } else {
+            start = common.ld32le(d, pos + 16) as u64
+            frag = common.ld32le(d, pos + 20)
+            offset = common.ld32le(d, pos + 24)
+            table = pos + 32
+        }
+        let size: u64 = inode_size(s, pos)
+        let bs: u64 = (*s).sup.block_size as u64
+        var blocks: u64 = size / bs
+        if frag == FRAG_NONE && size % bs != 0 {
+            blocks = blocks + 1
+        }
+        if table + blocks as usize * 4 > sqmeta.meta_len(&(*s).inodes) {
+            return ArchiveError::Truncated
+        }
+        let first: usize = rt.buf_len(out)
+        var pos_in: u64 = start
+        var b: u64 = 0
+        while b < blocks {
+            let w: u32 = common.ld32le(d, table + b as usize * 4)
+            let len: usize = (w & SIZE_MASK) as usize
+            var want: u64 = bs
+            if size - b * bs < bs {
+                want = size - b * bs
+            }
+            if len == 0 {
+                if !push_zeros(out, want as usize) {
+                    return ArchiveError::OutOfMemory
+                }
+            } else {
+                if pos_in + len as u64 > (*s).n as u64 {
+                    return ArchiveError::Truncated
+                }
+                try sqmeta.inflate_block((*s).sup.comp, (w & sqmeta.STORED_BIT) != 0, (*s).base + pos_in, len, bs as usize, out)
+                pos_in = pos_in + len as u64
+            }
+            b = b + 1
+        }
+        if frag != FRAG_NONE {
+            try load_fragment(s, frag)
+            let tail: usize = (size - blocks * bs) as usize
+            if offset as usize + tail > rt.buf_len(&(*s).frag_cache) {
+                return ArchiveError::Corrupt
+            }
+            rt.buf_push_bytes(out, rt.buf_ptr(&(*s).frag_cache) + offset as u64, tail)
+        }
+        if (rt.buf_len(out) - first) as u64 != size {
+            return ArchiveError::Corrupt
+        }
+        return size as usize
+    }
+}

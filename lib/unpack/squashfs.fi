@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/unpack/squashfs.fi -- read-only squashfs 4 image reader for AppImage type 2 (the image sits
+// behind the ELF runtime: pass `p + offset`).
+//
+//     import unpack.squashfs
+//     var s: sqimage.Squashfs = squashfs.sq_open(p, n) catch |e| ...
+//     let i: i64 = squashfs.sq_find(&s, "usr/bin/app")
+//     squashfs.sq_read_file(&s, i as usize, &out) catch |e| ...
+//     squashfs.sq_extract_all(&s, "/opt/app", safefs.extract_options_default()) catch |e| ...
+//     squashfs.sq_free(&s)
+//
+// Layers: sqmeta (superblock, block inflate, metadata tables), sqimage (tables + inodes + file data),
+// sqwalk (tree listing). The inode and directory tables are inflated whole at open, file data block
+// by block on demand. Extraction applies the std.safefs rules: names and links are judged for every
+// entry before the first byte is written.
+// HONEST
+//   Q1 Devices, fifos and sockets are listed as SQ_OTHER and REFUSED by `sq_extract_all`.
+//   Q2 xattrs, ownership and times are not applied; the permission bits are.
+//   Q3 A hard link is two names of one inode: both are written as separate files.
+//   Q4 Compressors: gzip, xz, zstd (sqmeta M1).
+
+import std.rt
+import std.vec
+import std.map
+import std.fs
+import std.osinfo
+import std.safefs
+import unpack.sqimage
+import unpack.sqwalk
+import unpack.sqextract
+
+export { sq_empty, sq_open, sq_free, sq_count, sq_name, sq_kind, sq_mode, sq_size, sq_link, sq_find, sq_read_file, sq_extract_all }
+
+fn sq_open(p: u64, n: usize) -> ArchiveError!sqimage.Squashfs {
+    var s: sqimage.Squashfs = try sqimage.open_image(p, n)
+    var failed: bool = false
+    var why: ArchiveError = ArchiveError::Corrupt
+    sqwalk.build_listing(&s) catch | e | (note_err(e, &why, &failed))
+    if failed {
+        sqimage.free_image(&s)
+        return why
+    }
+    return s
+}
+
+fn note_err(e: ArchiveError, why: *mut ArchiveError, failed: *mut bool) -> usize {
+    unsafe {
+        *why = e
+        *failed = true
+    }
+    return 0
+}
+
+fn sq_free(s: *mut sqimage.Squashfs) {
+    sqimage.free_image(s)
+}
+
+fn ent(s: *mut sqimage.Squashfs, i: usize) -> *mut sqimage.SqEntry {
+    unsafe {
+        return vec_elem_ptr[sqimage.SqEntry](&(*s).entries, i)
+    }
+}
+
+fn sq_count(s: *mut sqimage.Squashfs) -> usize {
+    unsafe {
+        return vec_len[sqimage.SqEntry](&(*s).entries)
+    }
+}
+
+fn sq_name(s: *mut sqimage.Squashfs, i: usize) -> str {
+    unsafe {
+        let e: *mut sqimage.SqEntry = ent(s, i)
+        return str { p: rt.ptr_of(rt.buf_ptr(&(*s).names) + (*e).name_off as u64), n: (*e).name_len }
+    }
+}
+
+fn sq_kind(s: *mut sqimage.Squashfs, i: usize) -> u32 {
+    unsafe {
+        return (*ent(s, i)).kind
+    }
+}
+
+fn sq_mode(s: *mut sqimage.Squashfs, i: usize) -> u32 {
+    unsafe {
+        return (*ent(s, i)).mode
+    }
+}
+
+fn sq_size(s: *mut sqimage.Squashfs, i: usize) -> u64 {
+    unsafe {
+        return (*ent(s, i)).size
+    }
+}
+
+// Target of a symbolic link entry ("" for other kinds); a view into the image tables.
+fn sq_link(s: *mut sqimage.Squashfs, i: usize) -> str {
+    unsafe {
+        let e: *mut sqimage.SqEntry = ent(s, i)
+        if (*e).kind != sqimage.SQ_SYMLINK {
+            return ""
+        }
+        let at: u64 = sqmeta_ptr(s) + (*e).inode_pos as u64 + sqimage.INODE_LINK_AT as u64
+        return str { p: rt.ptr_of(at), n: sqimage.inode_link_len(s, (*e).inode_pos) }
+    }
+}
+
+fn sqmeta_ptr(s: *mut sqimage.Squashfs) -> u64 {
+    unsafe {
+        return rt.buf_ptr(&(*s).inodes.data)
+    }
+}
+
+// Index of the entry with this full path (no leading slash), or -1.
+fn sq_find(s: *mut sqimage.Squashfs, path: str) -> i64 {
+    let want: str = safefs.sf_trim_slash(safefs.sf_clean(path))
+    var i: usize = 0
+    let n: usize = sq_count(s)
+    while i < n {
+        if sq_name(s, i) == want {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// Appends the content of file entry `i` to `out`.
+fn sq_read_file(s: *mut sqimage.Squashfs, i: usize, out: *mut rt.Buf) -> ArchiveError!usize {
+    unsafe {
+        if (*ent(s, i)).kind != sqimage.SQ_FILE {
+            return ArchiveError::UnsafeType
+        }
+        return try sqimage.read_inode_file(s, (*ent(s, i)).inode_pos, out)
+    }
+}
+
+// Writes the whole tree below `dest`; nothing is written when any name or link is unsafe.
+fn sq_extract_all(s: *mut sqimage.Squashfs, dest: str, opts: safefs.ExtractOptions) -> ArchiveError!safefs.ExtractStats {
+    return try sqextract.extract_all(s, dest, opts)
+}
+
+fn sq_empty() -> sqimage.Squashfs {
+    return sqimage.empty_image()
+}
