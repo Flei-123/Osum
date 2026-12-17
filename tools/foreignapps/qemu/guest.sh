@@ -6,15 +6,18 @@ export HOME=/root XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=/tmp/wayland-0 FONTCONFIG
 export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_DATA_DIRS=/usr/share GDK_BACKEND=wayland
 busybox mkdir -p /root/.config /tmp/xdg
 
-# The 85 MB runtime takes ~15 min on a loaded host (2069 files through the guest fs), hence the long wait.
-# The status word can read "failed" while a big install still runs (pid lookup of the forked job), so only the
-# marker file ends the wait; a failure shows up as a timeout and the install log is printed.
+# The marker file ends the wait; an error line in the install log ends it early and the log is printed.
+# (The status word is not used: it can read "failed" while the forked job still runs.)
 wait_installed() {
     i=0
     while [ ! -e /usr/share/lx/$1.installed ] && [ $i -lt ${FA_INSTALL_WAIT:-3000} ]; do
         sleep 2; i=$((i + 2))
+        # An install error line ends the wait early instead of burning the whole timeout.
+        busybox grep -q "failed\|mismatch\|missing" /var/log/lx-$1.log 2>/dev/null && break
+        # Progress line every 30 s: tells a slow install from a stalled one in the serial log.
+        [ $((i % 30)) -eq 0 ] && echo "FA wait $1 t=${i}s log=$(busybox tail -n 2 /var/log/lx-$1.log 2>&1 | busybox tr '\n' '|') state=$(busybox cat /run/lx-$1.install 2>&1) tar=$(busybox ls -l /usr/share/lx/$1.tar 2>&1 | busybox tr -s ' ' | busybox cut -d' ' -f5)"
     done
-    [ -e /usr/share/lx/$1.installed ] || echo "FA install log: $(busybox tail -n 5 /var/log/xfx.log | busybox tr '\n' '|')"
+    [ -e /usr/share/lx/$1.installed ] || echo "FA install log: $(busybox head -c 3000 /var/log/lx-$1.log | busybox tr '\n' '|')"
     [ -e /usr/share/lx/$1.installed ]
 }
 
@@ -29,8 +32,10 @@ wait_installed $APP && echo "FA app-installed" || echo "FA app-install-FAILED"
 echo "FA noruntime: $(/bin/lxapp $APP start 2>&1 | busybox head -1)"
 
 # 2. the runtime (a real 80+ MB payload)
+T_RT=$(busybox date +%s)
 /bin/lxapp $RT install
 wait_installed $RT && echo "FA runtime-installed" || echo "FA runtime-install-FAILED"
+echo "FA runtime-secs=$(($(busybox date +%s) - T_RT)) log=$(busybox tr '\n' '|' < /var/log/lx-$RT.log)"
 echo "FA loader: $(busybox ls /lib64/ld-linux-x86-64.so.2 2>&1)"
 echo "FA withruntime: $(/bin/lxapp $APP start 2>&1 | busybox head -1)"
 
