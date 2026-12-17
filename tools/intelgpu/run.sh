@@ -106,7 +106,7 @@ run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle surface tools/intelgpu/surface.fi 58
 run_oracle engine12 tools/intelgpu/engine12.fi 151
-run_oracle rc6 tools/intelgpu/rc6.fi 20
+run_oracle rc6 tools/intelgpu/rc6.fi 23
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
@@ -515,6 +515,8 @@ mutate rc6_no_verify     rc6 's/if !latched {/if false {/'
 mutate rc6_gen_floor     rc6 's/GEN_ICL: u64 = 110/GEN_ICL: u64 = 90/'
 mutate rc6_open_ctl      rc6 's/return value == CTL_ENABLE || value == 0/return true/'
 mutate rc6_threshold     rc6 's/RC6_THRESHOLD_VALUE: u64 = 50000/RC6_THRESHOLD_VALUE: u64 = 0/'
+mutate rc6_pg_enable     rc6 's/PG_ENABLE_VALUE: u64 = 7/PG_ENABLE_VALUE: u64 = 0/'
+mutate rc6_open_pg       rc6 's/return value == PG_ENABLE_VALUE || value == 0/return true/'
 
 ORACLE=tools/intelgpu/gen12.fi
 mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // GT render C-state (RC6) enable for Gen11/Gen12, the sequence of Linux i915 gt/intel_rc6.c gen11_enable_rc6().
 // Without it the iGPU stays in RC0 and holds the whole package in C2 (no PC3..PC10). Coarse power gating
-// (GEN9_PG_ENABLE) is deliberately left out: RC6 alone is what frees the package states.
+// (render, media, sampler wells) follows RC6 like in Linux: the wells only power down once RC6 is entered.
 // Every write goes through the caller's `wr` (the kernel allow-list is `write_ok` below).
 import gpu.intel.engregs
 import gpu.intel.fwake
@@ -27,6 +27,9 @@ const IDLE_HYSTERESIS: u64 = 0xA06C
 const GUC_MAX_IDLE_COUNT: u64 = 0xC3E4
 const RC_SLEEP: u64 = 0xA0B0
 const RC6_THRESHOLD: u64 = 0xA028
+const MEDIA_PG_IDLE_HYSTERESIS: u64 = 0xA0C4
+const RENDER_PG_IDLE_HYSTERESIS: u64 = 0xA0C8
+const PG_ENABLE: u64 = 0xA210
 const RING_MAX_IDLE: u64 = 0x54
 const VCS0_BASE: u64 = 0x1C0000
 const VECS0_BASE: u64 = 0x1C8000
@@ -40,6 +43,9 @@ const RING_MAX_IDLE_VALUE: u64 = 10
 const GUC_MAX_IDLE_VALUE: u64 = 0xA
 // 50/125 ms per evaluation interval (Linux i915 gen11_rc6_enable).
 const RC6_THRESHOLD_VALUE: u64 = 50000
+const PG_IDLE_HYSTERESIS_VALUE: u64 = 60
+// RENDER_PG | MEDIA_PG | MEDIA_SAMPLER_PG (Linux gen11_rc6_enable; the per-VDBOX HCP/MFX bits are left off).
+const PG_ENABLE_VALUE: u64 = 7
 const CTL_HW_ENABLE: u64 = 0x80000000
 const CTL_EI_MODE: u64 = 1 << 27
 const CTL_RC6_ENABLE: u64 = 1 << 18
@@ -63,6 +69,12 @@ fn write_ok(off: u64, value: u64) -> bool {
     if off == GUC_MAX_IDLE_COUNT || off == RC_SLEEP || off == RC6_THRESHOLD {
         return true
     }
+    if off == MEDIA_PG_IDLE_HYSTERESIS || off == RENDER_PG_IDLE_HYSTERESIS {
+        return true
+    }
+    if off == PG_ENABLE {
+        return value == PG_ENABLE_VALUE || value == 0
+    }
     if off == engregs.FORCEWAKE_GT {
         return value == engregs.masked_on(engregs.FORCEWAKE_KERNEL) || value == engregs.masked_off(engregs.FORCEWAKE_KERNEL)
     }
@@ -81,6 +93,8 @@ fn program_thresholds(wr: fn(u64, u64) -> u64) {
     wr(GUC_MAX_IDLE_COUNT, GUC_MAX_IDLE_VALUE)
     wr(RC_SLEEP, 0)
     wr(RC6_THRESHOLD, RC6_THRESHOLD_VALUE)
+    wr(MEDIA_PG_IDLE_HYSTERESIS, PG_IDLE_HYSTERESIS_VALUE)
+    wr(RENDER_PG_IDLE_HYSTERESIS, PG_IDLE_HYSTERESIS_VALUE)
 }
 
 // gen_x10: 110 Ice Lake, 120 Tiger Lake, 125 Alder Lake. Older parts use a different sequence (not implemented).
@@ -94,6 +108,7 @@ fn enable(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, gen_x
     }
     program_thresholds(wr)
     wr(RC6_CONTROL, CTL_ENABLE)
+    wr(PG_ENABLE, PG_ENABLE_VALUE)
     let latched: bool = (rd(RC6_CONTROL) & CTL_ENABLE) == CTL_ENABLE
     fwake.put(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)
     if !latched {
