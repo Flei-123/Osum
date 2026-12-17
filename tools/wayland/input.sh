@@ -261,7 +261,7 @@ for x in A B C; do
 done
 rp=$(L A | grep -a "repeat rate" | head -1)
 has "$rp" "rate=25 delay=400" "wl_keyboard.repeat_info (seat version 5)"
-has "$(L A | grep -a 'seat caps')" "caps=3 version=5" "seat: pointer + keyboard, version 5"
+has "$(L A | grep -a 'seat caps')" "caps=7 version=5" "seat: pointer + keyboard + touch, version 5"
 has "$(L A | grep -a 'seat name')" "name=seat0" "wl_seat.name"
 
 echo "== 4. focus: the newest window (B) has the keyboard, the others get nothing =="
