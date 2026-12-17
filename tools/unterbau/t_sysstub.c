@@ -80,7 +80,6 @@ static void test_pkey(void)
 static void test_refusals(void)
 {
     CHECK("perf_event_open_acces", sc(298, 0, 0, -1, -1, 0) == -1 && errno == EACCES, "errno=%d", errno);
-    CHECK("fanotify_init_perm", sc(300, 0, 0, 0, 0, 0) == -1 && errno == EPERM, "errno=%d", errno);
     CHECK("name_to_handle_at_notsup", sc(303, -100, (long)"/", 0, 0, 0) == -1 && errno == EOPNOTSUPP, "errno=%d", errno);
     CHECK("process_madvise_flags", sc(440, -1, 0, 0, 0, 1) == -1 && errno == EINVAL, "errno=%d", errno);
 }

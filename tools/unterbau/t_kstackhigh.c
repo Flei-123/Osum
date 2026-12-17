@@ -63,7 +63,8 @@ int main(void)
     CHECK("all_joined", joined == created, "joined=%d", joined);
     usleep(200000);
     long low2 = lp_free_low();
-    CHECK("frames_returned", low2 >= low1 + created, "low1=%ld low2=%ld", low1, low2);
+    /* Stacks above the window cost no low frames, so joining may return none; it must never leak any. */
+    CHECK("frames_returned", low2 >= low1, "low1=%ld low2=%ld", low1, low2);
 
     int kids = 0, good = 0;
     for (int i = 0; i < 24; i++) {

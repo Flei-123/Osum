@@ -184,7 +184,9 @@ static void check_message_kind(int type, const char *prefix)
     int first = recv_now(sv[1], buf, sizeof buf);
     int second = recv_now(sv[1], buf, sizeof buf);
     CHECK(named(prefix, "wr_peer_keeps_boundaries"), first == 3 && second == 6, "first=%d second=%d errno=%d", first, second, errno);
-    CHECK(named(prefix, "wr_peer_sees_eof"), recv_now(sv[1], buf, sizeof buf) == 0, "errno=%d", errno);
+    /* Linux unix_shutdown() only propagates SHUT_WR to the peer of stream and seqpacket sockets. */
+    int peer_eof = recv_now(sv[1], buf, sizeof buf);
+    CHECK(named(prefix, "wr_peer_sees_eof"), type == SOCK_DGRAM ? (peer_eof < 0 && errno == EAGAIN) : peer_eof == 0, "r=%d errno=%d", peer_eof, errno);
     CHECK(named(prefix, "wr_self_send_epipe"), send_now(sv[0]) < 0 && errno == EPIPE, "errno=%d", errno);
     CHECK(named(prefix, "wr_other_direction_open"), send_now(sv[1]) == 1 && recv_now(sv[0], buf, sizeof buf) == 1, "errno=%d", errno);
     close(sv[0]);
@@ -208,7 +210,9 @@ static void check_message_kind(int type, const char *prefix)
     }
     r = shutdown(sv[0], SHUT_RDWR);
     CHECKC(named(prefix, "rdwr_returns_zero"), r == 0);
-    CHECK(named(prefix, "rdwr_both_eof"), recv_now(sv[0], buf, sizeof buf) == 0 && recv_now(sv[1], buf, sizeof buf) == 0, "errno=%d", errno);
+    int self_eof = recv_now(sv[0], buf, sizeof buf);
+    int other_eof = recv_now(sv[1], buf, sizeof buf);
+    CHECK(named(prefix, "rdwr_both_eof"), self_eof == 0 && (type == SOCK_DGRAM ? (other_eof < 0 && errno == EAGAIN) : other_eof == 0), "self=%d other=%d errno=%d", self_eof, other_eof, errno);
     CHECK(named(prefix, "rdwr_both_send_epipe"), send_now(sv[0]) < 0 && errno == EPIPE && send_now(sv[1]) < 0 && errno == EPIPE, "errno=%d", errno);
     close(sv[0]);
     close(sv[1]);
@@ -227,7 +231,8 @@ static void check_message_poll(int type, const char *prefix)
     shutdown(sv[0], SHUT_WR);
     p.revents = 0;
     int ready = poll(&p, 1, 0);
-    CHECK(named(prefix, "poll_eof_readable"), ready == 1 && (p.revents & POLLIN), "ready=%d revents=%x", ready, p.revents);
+    int want_ready = type == SOCK_DGRAM ? 0 : 1;
+    CHECK(named(prefix, "poll_eof_readable"), ready == want_ready && !!(p.revents & POLLIN) == want_ready, "ready=%d revents=%x", ready, p.revents);
     close(sv[0]);
     close(sv[1]);
 }
