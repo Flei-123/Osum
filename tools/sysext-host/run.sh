@@ -26,9 +26,10 @@ profile kernel
 import sysext.points
 import sysext.registry
 import sysext.text
+import sysext.handlers
 export { u_start }
 fn u_start(args: u64) -> u64 {
-    return registry.register(args, points.X_TRAY, args, args, 0, 0) + text.serialize(args, 0)
+    return registry.register(args, points.X_TRAY, args, args, 0, 0) + text.serialize(args, 0) + handlers.rewrite(args, 0, args, 0)
 }
 EOK
 if FIRNLIB="$PWD/lib" "$FIRNC" --profile=kernel -c "$T/kcheck.fi" -o "$T/kcheck.o" > "$T/kcheck.build" 2>&1; then
@@ -92,6 +93,10 @@ mutate point-gets-wrong-right points.fi "    if point == X_TRAY {
     }"
 mutate audit-injection text.fi "n = put_safe(out, cap, n, k)" "n = put(out, cap, n, k)"
 mutate pending-lost-in-file text.fi "let pending: bool = octets.ld8((&tok_state[0]) as u64, 0) == 112" "let pending: bool = false"
+mutate default-untagged handlers.fi "if !line_tagged(old, at, e) {" "if true {"
+mutate default-pending-written handlers.fi "registry.entry_state(i) == registry.S_ACTIVE &&" ""
+mutate default-scheme-written handlers.fi "&& is_file_type(i) {" "{"
+mutate default-case-kept handlers.fi "n = put_lower(out, cap, n, registry.entry_key(i))" "n = put(out, cap, n, registry.entry_key(i))"
 
 printf '\nSYSEXT-HOST-GATE: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

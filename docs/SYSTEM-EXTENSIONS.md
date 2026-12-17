@@ -88,8 +88,9 @@ grants; `act rights` lists them; every change is journalled and undoable (`setti
 ## 6. SDK (`docs/SDK.md`)
 
 Declare in the INFO file, e.g. a PowerToys-style helper: `perm=tray,autostart,shell.contextmenu`. `osdk check` knows the four
-names; until the broker is wired they are reported as *declared only* (warning, `--strict` refuses), because a right that
-nothing applies yet must not be advertised as enforced.
+names; `autostart` and `defaults` are *enforced* (broker + consumer exist), `tray` and `shell.contextmenu` are still reported
+as *declared only* (warning, `--strict` refuses) because no consumer reads their entries yet and a right that nothing applies
+must not be advertised as enforced.
 
 ## 7. State (honest)
 
@@ -98,9 +99,15 @@ four new rights (bits 13..16, sensitive, never in the automatic grant `P_SAFE`),
 decision order, revoke/uninstall/confirm/limit rules, the text forms and the audit line. Flags moved above the rights:
 `F_SANDBOX` 262144, `CEIL_NONE` 1048576 (a ceiling holding a new right is no longer mistaken for "none").
 
-**Not built yet** (each is a consumer of the registry, the table needs no change):
-1. The **broker**: a service that receives `register/unregister` from a labelled app (label comes from the kernel, never from the message), runs `registry.register`, shows the grant/confirm dialog and writes `/etc/sysext.conf` plus the audit line. Today there is no caller, so no extension is applied.
-2. Consumers: Startup page and `autostartrun` (autostart), Explorer/desktop menu builder next to the central file-type registry (`lib/filetype`, Branch `staff/orientos-mxr7hbea`, not in main when this was written; `shell.contextmenu` keys are its extension kinds, `defaults` is its "Always this app" writer), tray host (`trayapps`), `hotkeyd` already checks `hotkey`.
-3. Hooks: uninstall (`remove_app`), revoke in the Settings toggle and `apprights set` (`drop_revoked`).
-4. QEMU gate with counter-probes at the broker (the host gate proves the decision, not the wiring).
-5. App info rows for bus grants of `settings.<area>.write`.
+**Built (17.12., broker + consumers, gate `bash tools/sysext/run.sh`, QEMU):**
+- `/bin/sysextd` (`kernel/user/sysextd.fi`, `sysextd/{apply,ask,report}.fi`): bus provider `a.sysext`, manifest `etc/actions.d/sysext.actions`, started by the session next to `axd`. The caller is the kernel's `@client=app:<name>` label (an unlabelled caller is `not_an_app`, `--as user` from an app is still the app). Writes `/etc/sysext.conf` and `/var/log/sysext.log` (also on the serial line).
+- Questions: grant and confirm are the system-owned trust dialog (`sysext.grant`, `sysext.confirm` rows in `trusttext.fi`); with no screen the person answers with `act call sysext.answer no=<n> verdict=yes|no` (user shell only, `sysext.pending` lists them). A repeated request keeps ONE question (dedupe); a granted right is written by `/bin/apprights set`, the same writer as the Settings toggle.
+- Hooks: `lib/sysext/store.fi` `revoke_hook` (called by `apprights set`, so the Settings toggle too) and `remove_app_hook` (called by `apprights forget`, which `opk remove` runs). The file is the source of truth: every writer does load -> change -> save.
+- Consumers: `autostart` -> `kernel/user/autostartext.fi` adds active entries as package rows of the Startup page and the login runner (`autostartsrc.load`). `defaults` -> `lib/sysext/handlers.fi` rewrites `/etc/handlers.conf` on every save: active confirmed defaults as tagged lines (` # sysext`) in FRONT (handler.fi takes the first match), untagged lines untouched; revoke/unregister/uninstall need no code of their own.
+
+**Not built yet:**
+1. `tray` consumer: the tray host (`trayapps`/`trayreg`, `/run/tray.items`) still takes items from any process; it must filter by `store.load` + `registry.active_count(points.X_TRAY)` for third-party owners. Not touched: no way to test the taskbar here.
+2. `shell.contextmenu` consumer: Explorer/desktop menu builder next to `lib/filetype` (branch `staff/orientos-mxr7hbea`, not in main). Interface is ready: `store.load()` then `registry.entry_*` for `points.X_CTXMENU` (key = file type, label = text).
+3. A Settings page for `defaults` entries ("Default apps") and the INFO-declared `autostart=` rows are still not gated by the right (existing behaviour, the person toggles them on the Startup page).
+4. App info rows for bus grants of `settings.<area>.write`.
+5. The grant/confirm dialog on a real screen is not covered by `tools/sysext/run.sh` (the guest has no screen; `tools/trustdlg` covers the dialog itself).
