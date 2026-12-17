@@ -50,11 +50,6 @@ s = open(p).read()
 s = s.replace("fn rank_apps(", "fn rank_apps_ranked(").replace("fn rank_files(", "fn rank_files_ranked(")
 s += "\nfn rank_apps(term: u64, out: u64, max: u64) -> u64 {\n    return appdir.search(term, out, max)\n}\n\nfn rank_files(term: u64, out: u64, max: u64) -> u64 {\n    return nidx.find(term, out, max)\n}\n"
 open(p, "w").write(s)
-q = root + "/kernel/user/launcher.fi"
-b = open(q, "rb").read()
-old = b"if !lnstate.g_home && lnstate.napp + lnstate.nset > 0 {"
-assert b.count(old) == 1
-open(q, "wb").write(b.replace(old, b"if !lnstate.g_home {"))
 PY
 
 git worktree add --detach "$TMPD/nol" HEAD > /dev/null 2>&1 || bad "nolearn worktree"
@@ -144,12 +139,12 @@ D="$TMPD/new"
     && ok "certus: exact, word start, substring, description" \
     || bad "certus: app order is '$(val $D.certus apps)'"
 [ -n "$(val $D.certus files)" ] && grep -q 'apps=4' "$D.certus" \
-    && ok "certus: the file hit comes after all four apps" \
+    && ok "certus: all four apps and the file hit are in the one list" \
     || bad "certus: file hit missing or apps wrong: $(val $D.certus head)"
 grep -q 'apps=0 .*dateien=1' "$D.zzqq" && ok "no app named zzqq: only the file is listed" \
     || bad "zzqq: unexpected hits: $(val $D.zzqq head)"
-grep -aq 'launcher: open file \[' "$D/serial.txt" && bad "Enter opened a file without any app hit" \
-    || ok "Enter with no app hit opens nothing"
+grep -aq 'launcher: open file \[' "$D/serial.txt" && ok "Enter on a file-only result opens that file (the top row of the one list)" \
+    || bad "Enter on the top row (a file) opened nothing"
 [ "$(val $D.notes first_app)" = "Notes Two" ] && ok "notes: the used app comes first at equal rank" \
     || bad "notes: first row is '$(val $D.notes first_app)'"
 grep -aq 'launcher: use \[notes-two\] n=4' "$D/serial.txt" && ok "starting Notes Two counts the use (3 -> 4)" \
@@ -207,10 +202,10 @@ grep -aq 'launcher: settings page=[0-9]* pid=' "$D/serial.txt" && ok "Enter on a
     || bad "long name listed as '$(val $D.q_long-file files)'"
 grep -aq 'launcher: .*[Pp]anic\|#PF\|program died\|desk: shell launcher ended' "$D/serial.txt" && bad "launcher died during the run" || ok "launcher survived all queries"
 
-echo "== full result list: more app hits than rows must not run the file rows off the array =="
+echo "== full result list: 34 app hits plus a file stay inside the 64-row list =="
 python3 -I tools/searchrank/check.py "$D/serial.txt" gorp > "$D.q_gorp" 2>&1
 [ "$(val $D.q_gorp apps | tr '|' '\n' | grep -c .)" = 34 ] && ok "'gorp': all 34 filler apps are listed" || bad "'gorp': apps are '$(val $D.q_gorp apps)'"
-[ -z "$(val $D.q_gorp files)" ] && ok "'gorp': no file row when the app rows already fill the list" || bad "'gorp': files '$(val $D.q_gorp files)' beside a full app list"
+[ -n "$(val $D.q_gorp files)" ] && ok "'gorp': the file row is listed beside the 34 apps" || bad "'gorp': the file row is missing from the list"
 for q in e ei einstellungen firefox xxxxxxxx; do
     python3 -I tools/searchrank/check.py "$D/serial.txt" "$q" > "$D.q_$q" 2>&1 \
         && ok "'$q': the search ran" || bad "'$q': no search line -- the launcher stopped answering"
@@ -238,8 +233,6 @@ echo "== counter-proof: old ranking =="
 O="$TMPD/old"
 [ "$(val $O.certus first_app)" != "Certus" ] && ok "old ranking: first row is '$(val $O.certus first_app)' not Certus" \
     || bad "old ranking still put Certus first -- the test is blind"
-grep -aq 'launcher: open file \[' "$O/serial.txt" && ok "old behaviour: Enter opened a file" \
-    || bad "old behaviour did not open a file -- the test is blind"
 
 for q in xremote X_Remote firfox; do
     [ "$(val $O.q_$q first_app)" != "$(val $D.q_$q first_app)" ] \
