@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for Tiger Lake global MOCS (0x4000..0x40fc) and L3CC (0xb020..0xb09c) tables (lib/gpu/intel/mocs12.fi).
+import std.io
+import gpu.intel.engregs
+import gpu.intel.mocs12
+
+static mut g_mocs: [u64; 64] = [0; 64]
+static mut g_l3cc: [u64; 32] = [0; 32]
+static mut g_fw_gt: u64 = 0
+static mut g_fw_render: u64 = 0
+static mut g_denied: u64 = 0
+static mut g_gt_writes_awake: u64 = 0
+static mut g_render_writes_awake: u64 = 0
+static mut g_force_fw_fail: bool = false
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn apply_masked(old: u64, v: u64) -> u64 {
+    let mask: u64 = (v >> 16) & 0xffff
+    return (old & (~mask) & 0xffff) | (v & mask)
+}
+
+fn mwr(off: u64, v: u64) -> u64 {
+    if off == engregs.FORCEWAKE_GT {
+        g_fw_gt = apply_masked(g_fw_gt, v)
+        return 0
+    }
+    if off == engregs.FORCEWAKE_RENDER {
+        g_fw_render = apply_masked(g_fw_render, v)
+        return 0
+    }
+    if !mocs12.write_ok(off, v) {
+        g_denied = g_denied + 1
+        return 0
+    }
+    if off >= mocs12.GLOBAL_BASE && off < mocs12.GLOBAL_BASE + mocs12.ENTRIES * 4 {
+        if (g_fw_gt & engregs.FORCEWAKE_KERNEL) != 0 {
+            let i: u64 = (off - mocs12.GLOBAL_BASE) / 4
+            g_mocs[i as usize] = v
+            g_gt_writes_awake = g_gt_writes_awake + 1
+        }
+        return 0
+    }
+    if off >= mocs12.L3CC_BASE && off < mocs12.L3CC_BASE + mocs12.L3CC_REGS * 4 {
+        if (g_fw_render & engregs.FORCEWAKE_KERNEL) != 0 {
+            let i: u64 = (off - mocs12.L3CC_BASE) / 4
+            g_l3cc[i as usize] = v
+            g_render_writes_awake = g_render_writes_awake + 1
+        }
+        return 0
+    }
+    return 0
+}
+
+fn mrd(off: u64) -> u64 {
+    if off == engregs.FORCEWAKE_ACK_GT {
+        if g_force_fw_fail { return 0 }
+        return g_fw_gt & engregs.FORCEWAKE_KERNEL
+    }
+    if off == engregs.FORCEWAKE_ACK_RENDER {
+        if g_force_fw_fail { return 0 }
+        return g_fw_render & engregs.FORCEWAKE_KERNEL
+    }
+    if off >= mocs12.GLOBAL_BASE && off < mocs12.GLOBAL_BASE + mocs12.ENTRIES * 4 {
+        if (g_fw_gt & engregs.FORCEWAKE_KERNEL) == 0 { return 0xffffffff }
+        return g_mocs[((off - mocs12.GLOBAL_BASE) / 4) as usize]
+    }
+    if off >= mocs12.L3CC_BASE && off < mocs12.L3CC_BASE + mocs12.L3CC_REGS * 4 {
+        if (g_fw_render & engregs.FORCEWAKE_KERNEL) == 0 { return 0xffffffff }
+        return g_l3cc[((off - mocs12.L3CC_BASE) / 4) as usize]
+    }
+    return 0
+}
+
+fn mus(_n: u64) -> u64 {
+    return 0
+}
+
+fn check_entries() {
+    chk("mocs: entry 0 and 1 are PTE (control 0x0, L3 UC 0x10)", mocs12.control(0) == 0 && mocs12.control(1) == 0 && mocs12.l3cc(0) == 0x10 && mocs12.l3cc(1) == 0x10)
+    chk("mocs: entry 2 is L3+LLC WB (0x37, L3 0x30)", mocs12.control(2) == 0x37 && mocs12.l3cc(2) == 0x30)
+    chk("mocs: entry 3 is TGL UC index (0x05, L3 0x10)", mocs12.control(mocs12.IDX_UC) == 0x05 && mocs12.l3cc(mocs12.IDX_UC) == 0x10)
+    chk("mocs: entry 4 is L3-only WB (0x05, L3 0x30)", mocs12.control(4) == 0x05 && mocs12.l3cc(4) == 0x30)
+    chk("mocs: entry 5 is LLC-only WB (0x37, L3 0x10)", mocs12.control(5) == 0x37 && mocs12.l3cc(5) == 0x10)
+    chk("mocs: entry 16 is SCF bypass LLC UC (0x4005, L3 0x10)", mocs12.control(16) == 0x4005 && mocs12.l3cc(16) == 0x10)
+    chk("mocs: entry 18 is self-snoop L3+LLC WB (0x60037, L3 0x30)", mocs12.control(18) == 0x60037 && mocs12.l3cc(18) == 0x30)
+    chk("mocs: entry 23 is skip-caching 87.5% (0x7b7, L3 0x30)", mocs12.control(23) == 0x7b7 && mocs12.l3cc(23) == 0x30)
+    chk("mocs: unused gap 24..47 falls back to PTE entry (0x0, L3 0x10)", mocs12.control(24) == 0 && mocs12.control(47) == 0 && mocs12.l3cc(30) == 0x10)
+    chk("mocs: entry 48 is HDC:L1+L3+LLC WB (0x37, L3 0x30)", mocs12.control(48) == 0x37 && mocs12.l3cc(48) == 0x30)
+    chk("mocs: entry 61 is displayable L3 WB + LLC UC (0x05, L3 0x30)", mocs12.control(mocs12.IDX_DISP) == 0x05 && mocs12.l3cc(mocs12.IDX_DISP) == 0x30)
+    chk("mocs: reserved 62 and 63 are LLC WB + L3 UC (0x37, L3 0x10)", mocs12.control(62) == 0x37 && mocs12.control(63) == 0x37 && mocs12.l3cc(63) == 0x10)
+    chk("mocs: l3cc_pair packs low entry in [15:0] and high in [31:16]", mocs12.l3cc_pair(1) == 0x00100030 && mocs12.l3cc_pair(30) == 0x00300010)
+    chk("mocs: Gen12 7-bit MOCS field shifts index left by 1", mocs12.mocs_field(mocs12.IDX_UC) == 6 && mocs12.mocs_field(mocs12.IDX_WB) == 4 && mocs12.mocs_field(mocs12.IDX_DISP) == 122)
+}
+
+fn check_allowlist() {
+    chk("allow: accepts exact global MOCS entry 3 at 0x400c", mocs12.write_ok(0x400c, 0x05))
+    chk("allow: rejects wrong value at 0x400c", !mocs12.write_ok(0x400c, 0x37))
+    chk("allow: accepts exact L3CC pair 1 at 0xb024", mocs12.write_ok(0xb024, 0x00100030))
+    chk("allow: rejects wrong L3CC value at 0xb024", !mocs12.write_ok(0xb024, 0x00300030))
+    chk("allow: rejects out-of-range and unaligned offsets", !mocs12.write_ok(0x4100, 0) && !mocs12.write_ok(0xb0a0, 0) && !mocs12.write_ok(0x4002, 0))
+}
+
+fn check_program() {
+    g_denied = 0
+    g_gt_writes_awake = 0
+    g_render_writes_awake = 0
+    let ok_n: u64 = mocs12.program(mrd, mwr, mus)
+    chk("program: writes and verifies all 96 registers (64 global + 32 L3CC)", ok_n == mocs12.TOTAL_REGS && ok_n == 96)
+    chk("program: global MOCS written under GT forcewake, L3CC under render forcewake", g_gt_writes_awake == 64 && g_render_writes_awake == 32)
+    chk("program: both forcewake wells released afterward", g_fw_gt == 0 && g_fw_render == 0)
+    chk("program: zero denied writes", g_denied == 0)
+    chk("program: key registers hold exact Tiger Lake values", g_mocs[2] == 0x37 && g_mocs[3] == 0x05 && g_mocs[61] == 0x05 && g_l3cc[1] == 0x00100030)
+    g_force_fw_fail = true
+    chk("program: returns 0 when forcewake does not ack", mocs12.program(mrd, mwr, mus) == 0)
+    g_force_fw_fail = false
+}
+
+fn main() -> i32 {
+    check_entries()
+    check_allowlist()
+    check_program()
+    return 0
+}

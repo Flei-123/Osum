@@ -3,27 +3,60 @@ import libc.octets
 import gpu.intel.engregs
 import gpu.intel.fwake
 import gpu.intel.micmd
+import gpu.intel.pipe12
 import gpu.intel.ring
 import gpu.intel.lrc
 import gpu.intel.elsp
 import gpu.intel.ereset
 import gpu.intel.engine
 
-export { run_store, run_dwords, recover, WAIT_POLLS, WAIT_POLL_US, FENCE_DWORDS, MAX_USER_DWORDS }
+export { run_store, run_dwords, recover, WAIT_POLLS, WAIT_POLL_US, FENCE_DWORDS, RCS12_FENCE_DWORDS, MAX_USER_DWORDS }
 
 const WAIT_POLLS: u64 = 100
 const WAIT_POLL_US: u64 = 100
 const FENCE_DWORDS: u64 = 6
+// Gen12 RCS fence: PIPE_CONTROL render flush (6) + PIPE_CONTROL GGTT qword write (6) + MI_USER_INTERRUPT (1) + pad (1).
+const RCS12_FENCE_DWORDS: u64 = 14
 const MAX_USER_DWORDS: u64 = 256
 const DWORD: u64 = 4
 const LOW32: u64 = 0xffffffff
+const ADDR_HIGH_SHIFT: u64 = 32
+const CLASS_RCS: u64 = 0
 
+fn is_gen12_rcs(e: *mut engine.Engine) -> bool {
+    return (*e).lay.gen12 && (*e).lay.class_id == CLASS_RCS
+}
+
+fn fence_dwords(e: *mut engine.Engine) -> u64 {
+    if is_gen12_rcs(e) {
+        return RCS12_FENCE_DWORDS
+    }
+    return FENCE_DWORDS
+}
+
+fn emit_pipe_control(r: *mut ring.Ring, flags0: u64, flags1: u64, addr: u64, data_lo: u64, data_hi: u64) {
+    ring.emit(r, pipe12.HEADER | flags0)
+    ring.emit(r, flags1)
+    ring.emit(r, addr & LOW32)
+    ring.emit(r, addr >> ADDR_HIGH_SHIFT)
+    ring.emit(r, data_lo & LOW32)
+    ring.emit(r, data_hi & LOW32)
+}
+
+// Gen12 render engine uses PIPE_CONTROL flush + post-sync GGTT write (Linux gen12_emit_fini_breadcrumb_rcs) so the seqno
+// becomes visible only after render target, tile, DC and HDC caches have drained.
 fn emit_fence(e: *mut engine.Engine, seqno: u64) {
     let r: *mut ring.Ring = &(*e).ring
-    ring.emit(r, micmd.store_dword_ggtt())
-    ring.emit(r, ((*e).lay.hws_ggtt + engine.SEQNO_OFFSET) & LOW32)
-    ring.emit(r, 0)
-    ring.emit(r, seqno)
+    let addr: u64 = (*e).lay.hws_ggtt + engine.SEQNO_OFFSET
+    if is_gen12_rcs(e) {
+        emit_pipe_control(r, pipe12.FLUSH_RENDER_DW0, pipe12.FLUSH_RENDER_DW1, 0, 0, 0)
+        emit_pipe_control(r, 0, pipe12.POST_SYNC_GGTT_DW1, addr, seqno, 0)
+    } else {
+        ring.emit(r, micmd.store_dword_ggtt())
+        ring.emit(r, addr & LOW32)
+        ring.emit(r, addr >> ADDR_HIGH_SHIFT)
+        ring.emit(r, seqno)
+    }
     ring.emit(r, micmd.MI_USER_INTERRUPT)
     ring.pad_qword(r)
 }
@@ -57,7 +90,7 @@ fn recover(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, e: *
 
 fn kick(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, e: *mut engine.Engine, src: u64, n: u64) -> u64 {
     let state: u64 = engine.state_page(e)
-    if !ring.fits(&(*e).ring, lrc.head(state), n + FENCE_DWORDS) {
+    if !ring.fits(&(*e).ring, lrc.head(state), n + fence_dwords(e)) {
         return engine.S_FULL
     }
     var i: u64 = 0

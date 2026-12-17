@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Tiger Lake (Gen12.0) render command-stream validator (analogous to rcsparse.fi for Gen9, with exact packet lengths
+// from Mesa 24.2.8 gen12.xml / tools/gpueu/packets12.tsv). Distinguishes MODE_CLIENT (unprivileged) from MODE_KERNEL.
+import libc.octets
+import gpu.intel.pipe12
+
+export {
+    walk, expected_len,
+    W_OK, W_RANGE, W_TRUNCATED, W_NO_END, W_FORBIDDEN, W_TOO_MANY, W_BAD_LEN,
+    MODE_CLIENT, MODE_KERNEL, MAX_DWORDS, MAX_PACKETS,
+    R_PACKETS, R_BAD_AT, R_WORDS, R_DRAWS, RESULT_BYTES
+}
+
+const W_OK: u64 = 0
+const W_RANGE: u64 = 1
+const W_TRUNCATED: u64 = 2
+const W_NO_END: u64 = 3
+const W_FORBIDDEN: u64 = 4
+const W_TOO_MANY: u64 = 5
+const W_BAD_LEN: u64 = 6
+
+const MODE_CLIENT: u64 = 0
+const MODE_KERNEL: u64 = 1
+
+const MAX_DWORDS: u64 = 16384
+const MAX_PACKETS: u64 = 4096
+
+const R_PACKETS: u64 = 0
+const R_BAD_AT: u64 = 8
+const R_WORDS: u64 = 16
+const R_DRAWS: u64 = 24
+const RESULT_BYTES: u64 = 32
+
+const DWORD: u64 = 4
+const TYPE_SHIFT: u64 = 29
+const TYPE_MI: u64 = 0
+const TYPE_GFX: u64 = 3
+const MI_OP_SHIFT: u64 = 23
+const MI_OP_MASK: u64 = 0x3f
+const MI_LEN_MASK: u64 = 0x3ff
+const GFX_CLASS_SHIFT: u64 = 24
+const GFX_SUBOP_SHIFT: u64 = 16
+const GFX_SUBOP_MASK: u64 = 0xff
+const GFX_LEN_MASK: u64 = 0xff
+const LEN_BIAS: u64 = 2
+
+const MI_NOOP: u64 = 0x00
+const MI_ARB_CHECK: u64 = 0x05
+const MI_ARB_ON_OFF: u64 = 0x08
+const MI_BATCH_BUFFER_END: u64 = 0x0a
+const MI_SUSPEND_FLUSH: u64 = 0x0b
+const MI_PREDICATE: u64 = 0x0c
+const MI_STORE_DATA_IMM: u64 = 0x20
+
+const CLASS_STATE_BASE: u64 = 0x61
+const CLASS_VF_STAT: u64 = 0x68
+const CLASS_PIPE_SEL: u64 = 0x69
+const CLASS_3D_A: u64 = 0x78
+const CLASS_3D_B: u64 = 0x79
+const CLASS_PIPE_CTL: u64 = 0x7a
+const CLASS_PRIM: u64 = 0x7b
+
+// Sentinel returned by expected_len for variable-length 3DSTATE_VERTEX_BUFFERS / 3DSTATE_VERTEX_ELEMENTS.
+const LEN_VAR_VB: u64 = 0x1001
+const LEN_VAR_VE: u64 = 0x1002
+
+// Pipe-control client-forbidden bits: Post Sync Op [15:14], Store Data Index [21], Global GTT [24].
+const PC_CLIENT_FORBID: u64 = 0x0120c000
+const QWORD_ALIGN_MASK: u64 = 7
+
+fn finish(res: u64, packets: u64, at: u64, draws: u64, status: u64) -> u64 {
+    octets.st64(res, R_PACKETS, packets)
+    octets.st64(res, R_BAD_AT, at)
+    octets.st64(res, R_WORDS, at)
+    octets.st64(res, R_DRAWS, draws)
+    return status
+}
+
+fn mi_single(op: u64) -> bool {
+    return op == MI_NOOP || op == MI_ARB_CHECK || op == MI_ARB_ON_OFF || op == MI_SUSPEND_FLUSH || op == MI_PREDICATE
+}
+
+fn len_3d_a_low(subop: u64) -> u64 {
+    if subop == 0x04 { return 3 }
+    if subop == 0x05 || subop == 0x06 { return 8 }
+    if subop == 0x07 || subop == 0x0a || subop == 0x1e { return 5 }
+    if subop == 0x08 { return LEN_VAR_VB }
+    if subop == 0x09 { return LEN_VAR_VE }
+    if subop == 0x0c || subop == 0x0d || subop == 0x0e || subop == 0x0f || subop == 0x14 || subop == 0x18 { return 2 }
+    if subop == 0x10 || subop == 0x1b { return 9 }
+    if subop == 0x11 { return 10 }
+    if subop == 0x12 || subop == 0x13 || subop == 0x1c { return 4 }
+    if subop == 0x15 || subop == 0x16 || subop == 0x17 || subop == 0x19 || subop == 0x1a || subop == 0x1d { return 11 }
+    if subop == 0x1f { return 6 }
+    return 0
+}
+
+fn len_3d_a_high(subop: u64) -> u64 {
+    if subop == 0x20 { return 12 }
+    if subop == 0x21 || subop == 0x23 || subop == 0x24 || subop == 0x4a || subop == 0x4b || subop == 0x4c || subop == 0x4d || subop == 0x4f || subop == 0x6d { return 2 }
+    if subop >= 0x26 && subop <= 0x33 { return 2 }
+    if subop == 0x49 || subop == 0x56 { return 3 }
+    if subop == 0x4e || subop == 0x71 { return 4 }
+    if subop == 0x50 || subop == 0x52 || subop == 0x55 { return 5 }
+    if subop == 0x51 { return 11 }
+    if subop == 0x6c { return 6 }
+    return 0
+}
+
+fn len_3d_b(subop: u64) -> u64 {
+    if subop == 0x00 || subop == 0x19 { return 4 }
+    if subop == 0x06 || subop == 0x1d || subop == 0x1e { return 2 }
+    if subop == 0x08 || subop == 0x0a { return 3 }
+    if subop >= 0x12 && subop <= 0x16 { return 2 }
+    if subop == 0x1c { return 9 }
+    if subop == 0x1f { return 14 }
+    return 0
+}
+
+// Exact expected Gen12 dword length for a GFX header (0 = unknown/forbidden, LEN_VAR_* = variable vertex packet).
+fn expected_len(h: u64) -> u64 {
+    let class: u64 = h >> GFX_CLASS_SHIFT
+    let subop: u64 = (h >> GFX_SUBOP_SHIFT) & GFX_SUBOP_MASK
+    if class == CLASS_PIPE_SEL && subop == 0x04 { return 1 }
+    if class == CLASS_VF_STAT && subop == 0x0b { return 1 }
+    if class == CLASS_STATE_BASE && subop == 0x01 { return 22 }
+    if class == CLASS_PIPE_CTL && subop == 0x00 { return pipe12.DWORDS }
+    if class == CLASS_PRIM && subop == 0x00 { return 7 }
+    if class == CLASS_3D_A {
+        if subop < 0x20 { return len_3d_a_low(subop) }
+        return len_3d_a_high(subop)
+    }
+    if class == CLASS_3D_B {
+        return len_3d_b(subop)
+    }
+    return 0
+}
+
+fn is_kernel_only_gfx(h: u64) -> bool {
+    let class: u64 = h >> GFX_CLASS_SHIFT
+    let subop: u64 = (h >> GFX_SUBOP_SHIFT) & GFX_SUBOP_MASK
+    return class == CLASS_STATE_BASE || (class == CLASS_3D_B && subop == 0x19)
+}
+
+fn check_pipe_control(batch: u64, at: u64, mode: u64) -> u64 {
+    let dw1: u64 = octets.ld32(batch, (at + 1) * DWORD)
+    if mode == MODE_CLIENT && (dw1 & PC_CLIENT_FORBID) != 0 {
+        return W_FORBIDDEN
+    }
+    // QWord post-sync write to a direct GGTT/PPGTT address requires 8-byte alignment (Linux GEM_BUG_ON).
+    if (dw1 & pipe12.PC1_QW_WRITE) != 0 && (dw1 & pipe12.PC1_STORE_DATA_INDEX) == 0 {
+        if (octets.ld32(batch, (at + 2) * DWORD) & QWORD_ALIGN_MASK) != 0 {
+            return W_BAD_LEN
+        }
+    }
+    return W_OK
+}
+
+fn var_len_ok(exp: u64, actual: u64) -> bool {
+    if exp == LEN_VAR_VB {
+        return actual >= 5 && ((actual - 1) % 4) == 0
+    }
+    if exp == LEN_VAR_VE {
+        return actual >= 3 && ((actual - 1) % 2) == 0
+    }
+    return actual == exp
+}
+
+fn walk_gfx(batch: u64, at: u64, dwords: u64, mode: u64, h: u64) -> u64 {
+    let exp: u64 = expected_len(h)
+    if exp == 0 {
+        return W_FORBIDDEN
+    }
+    if mode == MODE_CLIENT && is_kernel_only_gfx(h) {
+        return W_FORBIDDEN
+    }
+    var actual: u64 = 1
+    if exp != 1 {
+        actual = (h & GFX_LEN_MASK) + LEN_BIAS
+    }
+    if !var_len_ok(exp, actual) {
+        return W_BAD_LEN
+    }
+    if at + actual > dwords {
+        return W_TRUNCATED
+    }
+    if (h >> GFX_CLASS_SHIFT) == CLASS_PIPE_CTL {
+        return check_pipe_control(batch, at, mode)
+    }
+    return W_OK
+}
+
+fn gfx_step_len(h: u64) -> u64 {
+    let exp: u64 = expected_len(h)
+    if exp == 1 {
+        return 1
+    }
+    return (h & GFX_LEN_MASK) + LEN_BIAS
+}
+
+fn walk(batch: u64, dwords: u64, mode: u64, res: u64) -> u64 {
+    if batch == 0 || dwords == 0 || dwords > MAX_DWORDS {
+        return finish(res, 0, 0, 0, W_RANGE)
+    }
+    var at: u64 = 0
+    var packets: u64 = 0
+    var draws: u64 = 0
+    while at < dwords {
+        if packets >= MAX_PACKETS {
+            return finish(res, packets, at, draws, W_TOO_MANY)
+        }
+        let h: u64 = octets.ld32(batch, at * DWORD)
+        let kind: u64 = h >> TYPE_SHIFT
+        var len: u64 = 1
+        if kind == TYPE_MI {
+            let op: u64 = (h >> MI_OP_SHIFT) & MI_OP_MASK
+            if op == MI_BATCH_BUFFER_END {
+                return finish(res, packets + 1, at + 1, draws, W_OK)
+            }
+            if op == MI_STORE_DATA_IMM {
+                if mode == MODE_CLIENT {
+                    return finish(res, packets, at, draws, W_FORBIDDEN)
+                }
+                len = (h & MI_LEN_MASK) + LEN_BIAS
+                if len < 4 {
+                    return finish(res, packets, at, draws, W_BAD_LEN)
+                }
+                if at + len > dwords {
+                    return finish(res, packets, at, draws, W_TRUNCATED)
+                }
+            } else if !mi_single(op) {
+                return finish(res, packets, at, draws, W_FORBIDDEN)
+            }
+        } else if kind == TYPE_GFX {
+            let st: u64 = walk_gfx(batch, at, dwords, mode, h)
+            if st != W_OK {
+                return finish(res, packets, at, draws, st)
+            }
+            if (h >> GFX_CLASS_SHIFT) == CLASS_PRIM {
+                draws = draws + 1
+            }
+            len = gfx_step_len(h)
+        } else {
+            return finish(res, packets, at, draws, W_FORBIDDEN)
+        }
+        at = at + len
+        packets = packets + 1
+    }
+    return finish(res, packets, at, draws, W_NO_END)
+}
