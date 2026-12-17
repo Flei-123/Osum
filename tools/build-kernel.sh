@@ -188,7 +188,7 @@ for m in $BOOTTEST_MODULES; do
     weg "$m-stub"
 done
 
-GFX_DATEIEN="wm wig font ttf tile wmplug vmode ansi ps2m kgui kgbase kgdisp kgsvc kgwm kgrun kgstage sysgui dispsave cursor vgpu vgarrange beam vmsvga pixelguard shot"
+GFX_DATEIEN="wm wig tile ansi kgui kgbase kgdisp kgsvc kgwm kgrun kgstage sysgui dispsave beam shot"
 if [[ $GUI == off ]]; then
     for f in $GFX_DATEIEN; do
         #
