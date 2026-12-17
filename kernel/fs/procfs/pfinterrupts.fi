@@ -2,6 +2,7 @@
 profile kernel
 
 import arch.cpu
+import arch.x86_64.irqstat
 import lib.kstate
 import lib.kstate.ksproc
 import fs.procfs.pfproc
@@ -11,6 +12,7 @@ export { make }
 
 const COLUMN_WIDTH: u64 = 11
 const LABEL_WIDTH: u64 = 5
+const K_LOCAL: u64 = 99
 
 fn header(state: u64, cpus: u64) -> u64 {
     var cpu_word: [u8; 4] = "CPU\0"
@@ -25,18 +27,36 @@ fn header(state: u64, cpus: u64) -> u64 {
     return pfproc.w_nl(state, p)
 }
 
-fn local_timer(state: u64, cpus: u64, start: u64) -> u64 {
-    var label: [u8; 5] = "LOC:\0"
-    var text: [u8; 25] = "  Local timer interrupts\0"
+fn row(state: u64, cpus: u64, start: u64, label: u64, text: u64, kind: u64) -> u64 {
     var p: u64 = pfproc.w_ch(state, start, 32)
-    p = pfproc.w_str(state, p, (&label[0]) as u64)
+    p = pfproc.w_str(state, p, label)
     var i: u64 = 0
     while i < cpus {
-        p = pfwrite.w_pad_num(state, p, cpu.get(state, i, cpu.C_TICKS), COLUMN_WIDTH)
+        p = pfwrite.w_pad_num(state, p, count_of(state, kind, i), COLUMN_WIDTH)
         i = i + 1
     }
-    p = pfproc.w_str(state, p, (&text[0]) as u64)
+    p = pfproc.w_str(state, p, text)
     return pfproc.w_nl(state, p)
+}
+
+fn count_of(state: u64, kind: u64, i: u64) -> u64 {
+    if kind == K_LOCAL {
+        return cpu.get(state, i, cpu.C_TICKS)
+    }
+    return irqstat.get(kind, i)
+}
+
+// LOC also counts the reschedule kicks, which use the timer vector.
+fn rows(state: u64, cpus: u64, start: u64) -> u64 {
+    var l_loc: [u8; 5] = "LOC:\0"
+    var t_loc: [u8; 25] = "  Local timer interrupts\0"
+    var l_tlb: [u8; 5] = "TLB:\0"
+    var t_tlb: [u8; 17] = "  TLB shootdowns\0"
+    var l_fin: [u8; 5] = "FIN:\0"
+    var t_fin: [u8; 19] = "  Fine timer ticks\0"
+    var p: u64 = row(state, cpus, start, (&l_loc[0]) as u64, (&t_loc[0]) as u64, K_LOCAL)
+    p = row(state, cpus, p, (&l_tlb[0]) as u64, (&t_tlb[0]) as u64, irqstat.K_TLB)
+    return row(state, cpus, p, (&l_fin[0]) as u64, (&t_fin[0]) as u64, irqstat.K_FINE)
 }
 
 fn make(state: u64) -> u64 {
@@ -47,5 +67,5 @@ fn make(state: u64) -> u64 {
     if cpus == 0 {
         cpus = 1
     }
-    return local_timer(state, cpus, header(state, cpus))
+    return rows(state, cpus, header(state, cpus))
 }

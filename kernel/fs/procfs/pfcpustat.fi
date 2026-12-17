@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Per-CPU tick rows behind /proc/stat. The aggregate `cpu` line is the SUM of these rows: it used to be built
+// from the global tick and the boot CPU's idle task alone, which counted the idle time of seven of eight cores
+// as busy (a Surface Laptop 4 showed ~11 % busy at 1 % real load).
+
+import arch.cpu
+import lib.kstate
+import lib.kstate.ksproc
+import sched.cputime
+import sched.taskconst
+import sched.taskslot
+
+export { rows, row_total, row_idle, row_user, sum_user, sum_busy, sum_idle }
+
+fn bsp_only(state: u64) -> bool {
+    return cpu.count(state) == 0
+}
+
+fn rows(state: u64) -> u64 {
+    var n: u64 = cpu.count(state)
+    if n > ksproc.MAX_CPUS {
+        n = ksproc.MAX_CPUS
+    }
+    if n == 0 {
+        n = 1
+    }
+    return n
+}
+
+fn bsp_idle_ticks(state: u64) -> u64 {
+    let idle_slot: u64 = kstate.get(state, ksproc.IDLE)
+    if idle_slot >= ksproc.MAX_TASKS {
+        return 0
+    }
+    return taskslot.tget(state, idle_slot, taskconst.T_TICKS)
+}
+
+fn row_total(state: u64, i: u64) -> u64 {
+    if bsp_only(state) {
+        return kstate.get(state, ksproc.TICKS)
+    }
+    return cpu.get(state, i, cpu.C_TICKS)
+}
+
+fn row_idle(state: u64, i: u64) -> u64 {
+    var idle: u64 = bsp_idle_ticks(state)
+    if !bsp_only(state) {
+        idle = cpu.get(state, i, cpu.C_IDLETICKS)
+    }
+    let total: u64 = row_total(state, i)
+    if idle > total {
+        return total
+    }
+    return idle
+}
+
+fn row_busy(state: u64, i: u64) -> u64 {
+    return row_total(state, i) - row_idle(state, i)
+}
+
+fn row_user(state: u64, i: u64) -> u64 {
+    return cputime.cpu_user(i, row_busy(state, i))
+}
+
+fn sum_idle(state: u64) -> u64 {
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < rows(state) {
+        sum = sum + row_idle(state, i)
+        i = i + 1
+    }
+    return sum
+}
+
+fn sum_busy(state: u64) -> u64 {
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < rows(state) {
+        sum = sum + row_busy(state, i)
+        i = i + 1
+    }
+    return sum
+}
+
+fn sum_user(state: u64) -> u64 {
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < rows(state) {
+        sum = sum + row_user(state, i)
+        i = i + 1
+    }
+    return sum
+}

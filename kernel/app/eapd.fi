@@ -27,8 +27,12 @@ const PMK_LEN: usize = 32
 const SEQ_SHIFT: u64 = 16
 const LEN_MASK: u64 = 65535
 // The join sleeps on the mailbox one tick at a time; 20 ms keeps a PEAP exchange (about ten
-// round trips) well inside the kernel's 10 s relay limit without spinning.
+// round trips) well inside the kernel's 10 s relay limit without spinning. The mailbox has no blocking
+// read, so a daemon with no conversation backs off to IDLE_POLL_NS: 20 ms forever was 50 wakeups/s per
+// idle core, enough to keep the package out of deep C-states. A new conversation waits at most one idle poll.
 const POLL_NS: i64 = 20000000
+const IDLE_POLL_NS: i64 = 200000000
+const ACTIVE_POLLS: u64 = 500
 const EAPD_SYSCALL_NANOSLEEP: i64 = 35
 const EAPD_SYSCALL_CLOCK: i64 = 228
 const EAP_CODE_REQUEST: u8 = 1
@@ -48,8 +52,11 @@ fn now_unix() -> u64 {
     return ts[0] as u64
 }
 
-fn pause() {
+fn pause(empty_polls: u64) {
     var ts: [i64; 2] = [0, POLL_NS]
+    if empty_polls >= ACTIVE_POLLS {
+        ts[1] = IDLE_POLL_NS
+    }
     syscall(EAPD_SYSCALL_NANOSLEEP, (&ts[0]) as i64, 0, 0, 0, 0, 0)
 }
 
@@ -154,11 +161,16 @@ fn main(start: u64) -> i32 {
         creds: eapconf.creds_new(), active: false, pin_on_success: false }
     var pkt: [u8; 1500] = [0; 1500]
     var running: bool = true
+    var empty_polls: u64 = 0
     while running {
         let r: i64 = syscall(SYS_OSUM_EAPGET, (&pkt[0]) as i64, PACKET_MAX as i64, 0, 0, 0, 0)
         if r < 0 { running = false }
-        if r == 0 { pause() }
+        if r == 0 {
+            pause(empty_polls)
+            empty_polls = empty_polls + 1
+        }
         if r > 0 {
+            empty_polls = 0
             serve_one(&d, (&pkt[0]) as u64, (r as u64) >> SEQ_SHIFT, ((r as u64) & LEN_MASK) as usize)
         }
     }

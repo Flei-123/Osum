@@ -41,6 +41,7 @@ import usb.usb
 import fs.vfsops
 import fs.procfs.pfbase
 import fs.procfs.pfgroup
+import fs.procfs.pfcpustat
 import lib.version
 
 const ART: u64 = 0x1000000
@@ -659,18 +660,9 @@ fn make_stat(state: u64) -> u64 {
     var scc: [u8; 4] = "cpu\0"
     var sc1: [u8; 13] = " 0 0 0 0 0 0\0"
     var p: u64 = 0
-    let total: u64 = kstate.get(state, ksproc.TICKS)
-    let idle_slot: u64 = kstate.get(state, ksproc.IDLE)
-    var idle_ticks: u64 = 0
-    if idle_slot < ksproc.MAX_TASKS {
-        idle_ticks = taskslot.tget(state, idle_slot, taskconst.T_TICKS)
-    }
-    if idle_ticks > total {
-        idle_ticks = total
-    }
     p = w_str(state, p, (&sc[0]) as u64)
-    p = w_user_sys(state, p, cputime.cpu_user(0, total - idle_ticks), total - idle_ticks)
-    p = w_num(state, p, idle_ticks)
+    p = w_user_sys(state, p, pfcpustat.sum_user(state), pfcpustat.sum_busy(state))
+    p = w_num(state, p, pfcpustat.sum_idle(state))
     var z: u64 = 0
     while z < 6 {
         p = w_ch(state, p, 32)
@@ -678,31 +670,13 @@ fn make_stat(state: u64) -> u64 {
         z = z + 1
     }
     p = w_nl(state, p)
-    var sn: u64 = cpu.count(state)
-    if sn > ksproc.MAX_CPUS {
-        sn = ksproc.MAX_CPUS
-    }
     var sci: u64 = 0
-    var bsp_only: bool = false
-    if sn == 0 {
-        sn = 1
-        bsp_only = true
-    }
-    while sci < sn {
-        var ct: u64 = cpu.get(state, sci, cpu.C_TICKS)
-        var ci: u64 = cpu.get(state, sci, cpu.C_IDLETICKS)
-        if bsp_only {
-            ct = total
-            ci = idle_ticks
-        }
-        if ci > ct {
-            ci = ct
-        }
+    while sci < pfcpustat.rows(state) {
         p = w_str(state, p, (&scc[0]) as u64)
         p = w_num(state, p, sci)
         p = w_ch(state, p, 32)
-        p = w_user_sys(state, p, cputime.cpu_user(sci, ct - ci), ct - ci)
-        p = w_num(state, p, ci)
+        p = w_user_sys(state, p, pfcpustat.row_user(state, sci), pfcpustat.row_total(state, sci) - pfcpustat.row_idle(state, sci))
+        p = w_num(state, p, pfcpustat.row_idle(state, sci))
         p = w_str(state, p, (&sc1[0]) as u64)
         p = w_nl(state, p)
         sci = sci + 1
