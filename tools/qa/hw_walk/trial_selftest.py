@@ -11,6 +11,7 @@ import trial_device
 import trial_devices
 import trial_esp
 import trial_run
+from bridge import Reply
 from fake_bridge import ESP, FakeBridge
 from fake_surface import CFG, FakeSurface
 
@@ -171,6 +172,52 @@ def check_device_never_returns():
     assert not fake.mounted and not fake.unlocked
 
 
+class SilentOnce(FakeSurface):
+    """The bridge dies on the size check of the rollback write (exactly the failure seen on 17.12.2026) and returns later."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.silent_done = False
+        self.silent_armed = False
+
+    def run(self, command):
+        if command.startswith("/bin/wc /tmp/osboot.new") and self.silent_armed and not self.silent_done:
+            self.silent_done = True
+            self.down_left = 6
+            return Reply(0, "timeout", "")
+        return super().run(command)
+
+    def reboot(self):
+        super().reboot()
+        self.silent_armed = bool(self.booted)
+
+
+def check_silent_bridge_is_waited_out():
+    fake = SilentOnce(build=8803)
+    run = Run(fake, stages=("base", "hang")).go()
+    assert fake.silent_done, "the silent reply was never injected"
+    assert run.code == 0, run.lines
+    assert any("device is silent" in line for line in run.lines), run.lines
+    assert not any("ROLLBACK FAILED" in line for line in run.lines), run.lines
+    assert FakeSurface.words_now(fake) == [], "the retry must still remove the trial words"
+    run.clean_exit()
+
+
+def check_unreadable_boot_config_is_refused():
+    class Timeout(FakeSurface):
+        def read(self, path):
+            return Reply(0, "timeout", "")
+
+    broken = Timeout(build=8803)
+    try:
+        trial_esp.change_words(broken, trial_devices.SURFACE, ("intelgpublit",), ())
+    except trial_esp.BridgeSilent:
+        pass
+    else:
+        raise AssertionError("an empty osboot.cfg read must not be edited and written back")
+    assert "/bin/cp /tmp/osboot.new" not in " ".join(broken.commands) and not broken.mounted and not broken.unlocked
+
+
 def check_lock_busy():
     fake = FakeSurface(build=8803)
     run = Run(fake, lock_taken=True).go()
@@ -209,6 +256,8 @@ def selftest():
     check_rcs_run()
     check_rcs_failure_rolls_back()
     check_device_never_returns()
+    check_silent_bridge_is_waited_out()
+    check_unreadable_boot_config_is_refused()
     check_lock_busy()
     check_lock_released_when_metrics_fail()
     check_residual_words()

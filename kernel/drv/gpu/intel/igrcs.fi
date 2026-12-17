@@ -22,6 +22,7 @@ import gpu.intel.mocs12
 import gpu.intel.rcspool12
 import gpu.intel.rcsparse12
 import gpu.intel.rcs3d12
+import gpu.intel.rcs3dvar12
 import gpu.intel.steps
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
@@ -249,8 +250,9 @@ fn hang_trial() {
 }
 
 // E4d proof: renders solid red + alpha-blended cyan rectangles into a dedicated 64x64 PPGTT surface and verifies readback.
-// Returns a D3_* verdict; the diagnostics module keeps the counters and pixel census of the last run.
-fn run_3d_trial(ks: u64) -> u64 {
+// Returns a D3_* verdict; the diagnostics module keeps the counters and pixel census of the last run. `variant` is a set of
+// rcs3dvar12 experiment flags (0 = the plain proof).
+fn run_3d_variant(ks: u64, variant: u64) -> u64 {
     let phys: u64 = mmframe.frame_run(ks, rcs3d12.ARENA_PAGES)
     if phys == 0 {
         return D3_NO_MEM
@@ -266,12 +268,15 @@ fn run_3d_trial(ks: u64) -> u64 {
     igppgtt.sync_pool()
     let cpu: u64 = mmframe.kva(phys)
     let dwords: u64 = rcs3d12.prepare_arena(cpu, va)
-    if dwords == 0 || rcsparse12.walk(cpu + rcs3d12.BATCH_OFF, dwords, rcsparse12.MODE_KERNEL, (&g_walk_res[0]) as u64) != rcsparse12.W_OK {
+    if dwords == 0 || !rcs3dvar12.patch(cpu, variant) || rcsparse12.walk(cpu + rcs3d12.BATCH_OFF, dwords, rcsparse12.MODE_KERNEL, (&g_walk_res[0]) as u64) != rcsparse12.W_OK {
         return D3_PARSE
     }
     igflush.settle(cpu, rcs3d12.ARENA_BYTES, true)
     let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
-    let words: u64 = rcspool12.start_ring_3d(snippet, va + rcs3d12.BATCH_OFF)
+    var words: u64 = rcspool12.start_ring_3d(snippet, va + rcs3d12.BATCH_OFF)
+    if rcs3dvar12.wants_wa_prelude(variant) {
+        words = rcspool12.start_ring_3d_wa(snippet, va + rcs3d12.BATCH_OFF)
+    }
     igrcsdiag.capture_before(mmio.rd, rcs_wr, rcs_us, g_engine.lay.fw_req, g_engine.lay.fw_ack)
     let r: u64 = run_ring(snippet, words)
     igrcsdiag.capture_after(mmio.rd, rcs_wr, rcs_us, g_engine.lay.fw_req, g_engine.lay.fw_ack)
@@ -288,6 +293,25 @@ fn run_3d_trial(ks: u64) -> u64 {
         return D3_OK
     }
     return D3_PIXELS
+}
+
+fn run_3d_trial(ks: u64) -> u64 {
+    return run_3d_variant(ks, rcs3dvar12.V_NONE)
+}
+
+// When the plain run drew nothing, replays the batch once per experiment flag and keeps pixel census and verdict of each
+// (igrcsdiag.var_*); stops when the engine is no longer ready because a hung engine would only hang the next run too.
+fn d3_variants(ks: u64) {
+    var i: u64 = 0
+    while i < rcs3dvar12.RUN_COUNT && ready() {
+        let verdict: u64 = run_3d_variant(ks, rcs3dvar12.variant_at(i))
+        var changed: u64 = 0
+        if verdict >= D3_PIXELS {
+            changed = igrcsdiag.px_changed()
+        }
+        igrcsdiag.var_set(i, verdict, changed)
+        i = i + 1
+    }
 }
 
 // Two runs on purpose: one on the fresh engine and one after the deliberate hang's render-domain reset, so a silent 3D
@@ -359,6 +383,10 @@ fn stage(ks: u64) {
     d3_before_hang(ks)
     hang_trial()
     if g_hang_test == H_RECOVERED && ready() {
+        // Variants first: the diagnostics keep the last run, which must stay the plain post-reset proof.
+        if g_d3_pre_status != D3_OK {
+            d3_variants(ks)
+        }
         g_d3_status = run_3d_trial(ks)
     }
     serial.puts((&s_say[0]) as u64)

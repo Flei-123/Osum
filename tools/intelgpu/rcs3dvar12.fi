@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for the E4d experiment variants (lib/gpu/intel/rcs3dvar12.fi, rcseu12.write_ps_solid_header, rcspool12.start_ring_3d_wa).
+// Expected values are literals on purpose: a check built from the library constant stays green when that constant is zeroed.
+import std.io
+import libc.octets
+import gpu.intel.rcs3d12
+import gpu.intel.rcs3dvar12
+import gpu.intel.rcspool12
+
+const DWORD: u64 = 4
+const ARENA_VA: u64 = 0x20000000
+const RSS_AT: u64 = 0x2040
+const BATCH_AT: u64 = 0x3000
+const POOL_HEADER: u64 = 0x79190002
+
+static mut arena: [u8; 32768] = [0 as u8; 32768]
+static mut snippet: [u32; 16] = [0; 16]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn acpu() -> u64 {
+    return (&arena[0]) as u64
+}
+
+fn fresh() {
+    let _n: u64 = rcs3d12.prepare_arena(acpu(), ARENA_VA)
+}
+
+fn batch_has_pool_packet() -> bool {
+    var i: u64 = 0
+    while i < 64 {
+        if octets.ld32(acpu(), BATCH_AT + i * DWORD) == POOL_HEADER {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn check_surface_flags() {
+    fresh()
+    let dw0: u64 = octets.ld32(acpu(), RSS_AT)
+    let dw1: u64 = octets.ld32(acpu(), RSS_AT + 4)
+    chk("var: run table has 5 single flags and an all-flags run", rcs3dvar12.RUN_COUNT == 6 && rcs3dvar12.variant_at(0) == 1
+        && rcs3dvar12.variant_at(4) == 16 && rcs3dvar12.variant_at(5) == 31)
+    chk("var: unorm flag sets RSS dw1 bit 31 only", rcs3dvar12.patch(acpu(), 1) && octets.ld32(acpu(), RSS_AT + 4) == (dw1 | 0x80000000)
+        && octets.ld32(acpu(), RSS_AT) == dw0)
+    fresh()
+    chk("var: rw-cache flag sets RSS dw0 bit 8 only", rcs3dvar12.patch(acpu(), 8) && octets.ld32(acpu(), RSS_AT) == (dw0 | 0x100)
+        && octets.ld32(acpu(), RSS_AT + 4) == dw1)
+    fresh()
+    chk("var: plain variant leaves the arena untouched", batch_has_pool_packet() && rcs3dvar12.patch(acpu(), 0) && octets.ld32(acpu(), RSS_AT) == dw0)
+}
+
+fn check_batch_flags() {
+    fresh()
+    chk("var: no-bt-pool flag removes the pool packet (4 MI_NOOP, same length)", batch_has_pool_packet() && rcs3dvar12.patch(acpu(), 2)
+        && !batch_has_pool_packet() && octets.ld32(acpu(), BATCH_AT + 29 * DWORD) == 0 && octets.ld32(acpu(), BATCH_AT + 32 * DWORD) == 0)
+    fresh()
+    octets.zero(acpu() + BATCH_AT, 128)
+    chk("var: no-bt-pool flag reports a batch without the pool packet", !rcs3dvar12.patch(acpu(), 2))
+}
+
+fn check_header_kernel() {
+    fresh()
+    chk("var: header flag writes the 6-instruction header kernel over the solid kernel", rcs3dvar12.patch(acpu(), 4)
+        && octets.ld32(acpu(), 0) == 0x80030061 && octets.ld32(acpu(), 4) == 0x7b050220 && octets.ld32(acpu(), 5 * 16) == 0x00030132
+        && octets.ld32(acpu(), 5 * 16 + 12) == 0x02c40000)
+    chk("var: header kernel keeps the blend kernel at 0x100", octets.ld32(acpu(), 0x100) == 0x00030061 && octets.ld32(acpu(), 0x100 + 4 * 16 + 8) == 0x58007c24)
+}
+
+fn dw(i: u64) -> u64 {
+    return octets.ld32((&snippet[0]) as u64, i * DWORD)
+}
+
+fn check_wa_prelude() {
+    let words: u64 = rcspool12.start_ring_3d_wa((&snippet[0]) as u64, 0x123456000)
+    chk("var: wa prelude is 5 LRI pairs and the batch start (14 dwords)", words == 14 && rcspool12.START_3D_WA_DWORDS == 14 && dw(0) == 0x11000009)
+    chk("var: wa prelude keeps L3ALLOC and FF_MODE2 first", dw(1) == 0xb134 && dw(2) == 0x200 && dw(3) == 0x6604 && dw(4) == 0xe004e000)
+    chk("var: wa prelude sets RHWO off, CPS-aware pipe off and CB offset off with masks", dw(5) == 0x7010 && dw(6) == 0x40004000
+        && dw(7) == 0x7304 && dw(8) == 0x02000200 && dw(9) == 0x20d8 && dw(10) == 0x00100010)
+    chk("var: wa prelude ends in a PPGTT batch start at the batch address", dw(12) == 0x23456000 && dw(13) == 1 && rcs3dvar12.wants_wa_prelude(16)
+        && !rcs3dvar12.wants_wa_prelude(15))
+}
+
+fn main() -> i32 {
+    check_surface_flags()
+    check_batch_flags()
+    check_header_kernel()
+    check_wa_prelude()
+    return 0
+}
