@@ -170,9 +170,17 @@ expect_best firfox firfox "Firefox"
 expect_best fire fire "Firefox"
 expect_best term term "Terminal"
 expect_best einst einst "Settings"
-for id in 7 8 9; do
-    grep -aq "launcher: rect id=$id " "$D/serial.txt" && bad "rect id=$id (best match card) is still reported" || ok "no best match rect id=$id: the result list is the only block"
+# One result list on the left, the detail panel (header card id=7, action list id=8) on the right: no best match card.
+for id in 7 8; do
+    grep -aq "launcher: rect id=$id " "$D/serial.txt" && ok "detail panel element id=$id is reported as a rectangle" || bad "no rectangle for detail panel element id=$id"
 done
+grep -aq "launcher: rect id=9 " "$D/serial.txt" && bad "rect id=9 (old best match options button) is still reported" || ok "no old best match button rect id=9"
+rect_field() { grep -a "launcher: rect id=$1 " "$D/serial.txt" | tail -1 | sed -n "s/.* $2=\\([0-9]*\\).*/\\1/p"; }
+list_x=$(rect_field 2 x); list_w=$(rect_field 2 w)
+list_right=$(( ${list_x:-0} + ${list_w:-0} ))
+[ "$(rect_field 7 x | sed "s/^$/0/")" -ge "$list_right" ] && ok "detail card stands right of the result list (x=$(rect_field 7 x) >= $list_right)" || bad "detail card overlaps the result list"
+[ "$(rect_field 8 y | sed "s/^$/0/")" -gt "$(rect_field 7 y | sed "s/^$/99999/")" ] && ok "detail actions stand below the header card" || bad "detail actions above the header card"
+[ "$(rect_field 7 h | sed "s/^$/0/")" -ge 48 ] && ok "the detail header card is large (h=$(rect_field 7 h))" || bad "the detail header card is small"
 [ "$(val $D.certus stores)" = "" ] && ok "certus is installed: no store hit for it" || bad "certus: store hits '$(val $D.certus stores)'"
 [ "$(val $D.q_quokka best)" = "Quokka Viewer" ] && ok "'quokka': the store hit with a name match beats an installed app that only mentions it" || bad "'quokka': best is '$(val $D.q_quokka best)'"
 [ "$(val $D.q_quokka apps)" = "Sidecar" ] && ok "'quokka': the installed app is still listed" || bad "'quokka': apps are '$(val $D.q_quokka apps)'"
@@ -184,6 +192,9 @@ grep -q 'apps=0 ' "$D.q_zebra" && ok "'zebra': no installed app hit" || bad "'ze
 grep -aq 'launcher: store open \[zebranotes\] pid=' "$D/serial.txt" && ok "Enter on a store hit opens the Store page for it" || bad "Enter on the store hit did nothing"
 zebra_from=$(grep -an 'launcher: search \[zebra\]' "$D/serial.txt" | tail -1 | cut -d: -f1)
 tail -n +"${zebra_from:-1}" "$D/serial.txt" > "$D/zebra_tail.txt"
+for id in 7 8; do
+    grep -aq "launcher: rect id=$id " "$D/zebra_tail.txt" && ok "'zebra': detail panel element id=$id is reported" || bad "'zebra': no detail panel element id=$id"
+done
 maxus=$(grep -a '^launcher: search \[' "$D/serial.txt" | sed -n 's/.* us=\([0-9]*\).*/\1/p' | sort -n | tail -1)
 [ "${maxus:-999999}" -le 16000 ] && ok "slowest search took ${maxus} us (<= 16 ms)" || bad "slowest search took ${maxus:-?} us"
 echo "SEARCH_MAX_US=${maxus:-0}"

@@ -19,11 +19,32 @@ Status legend: **built** = in main and covered by `tools/startsearch/run.sh` (ho
 | `ref_at(i)` | payload of hit `i` (an opaque number: app index, page id, file index, result id, ...) |
 | `key_at(i)` | sort key of hit `i` (section 3); read right after `query` |
 | `title/subtitle/icon(ref)` | how the row looks |
-| `open(ref)` | Enter / click on the row |
+| `open(ref)` | Enter / click on the row; also action 0 of the detail panel |
+| `kind(ref)` | the kind text of the row in the detail panel ("App", "Setting", "File", "Calculator", ...) |
+| `action_count(ref)`, `action_label(ref, i)`, `action_run(ref, i)` | the actions the detail panel offers for the row (1..`ACTION_MAX` = 6); action 0 is `open`, `action_run` runs the others |
 
 Built-in providers (registration order = tie order): calculator, apps, commands, Settings pages, in-app index,
 Store, files. `lib/startsearch/merge.fi` asks them in that order and merges; **nothing in `lnfind` knows a provider by name**
 (`lnrows.log_rows` names them only for the serial log the gates parse).
+
+### Detail panel
+
+Right of the one result list stands the detail panel (`kernel/user/launcher/lndetail.fi`, like the Windows 11 search): it shows the
+row under the list cursor (row 0 after a new search; arrow keys, hover and click move it): big icon, title, kind and subtitle in a
+header card (serial rect id=7), and the actions of that row as a list below (rect id=8, click or Enter runs one). The panel knows no
+provider: all texts and actions come from the callbacks above; shared texts and defaults are in `kernel/user/launcher/lnact.fi`.
+
+| provider | kind | actions |
+|---|---|---|
+| apps | App | Open, Open file location, Pin to Start, Pin to taskbar, Uninstall (opens the app's Store page: the Store asks and refuses system apps) |
+| Settings pages | Setting | Open |
+| Store hits | Store app | Open in Store |
+| files / folders | File / Folder | Open, Open folder |
+| calculator | Calculator | Copy result |
+| commands | Command | Run |
+| in-app index, bus rows | In-app result | Open (a bus row's metas carry title, subtitle and id only, so the panel has no more to offer) |
+
+The panel is shown while the window is tall enough for it (`lngeom.detail_wide`); a short window keeps the narrow layout.
 
 ## 2. External providers over the action bus (built)
 
@@ -115,10 +136,11 @@ Store, Editor and Mail add themselves later with `search=bus:<prefix>` and four 
 * `open_full`, provider icons, the `search.provide` right (section 2). No real app declares `search=bus:` yet: Settings and
   Explorer still answer in-process (`pages`, `files`); moving them to the bus would only add a round trip while the launcher is their only caller.
 * Section headers inside the list (optional wish).
+* "Run as ..." (administrator, other network view) in the detail panel: OrientOS has no such start path in the launcher yet.
 * QEMU run of the new commands and the calculator row on a device (host tests and compile only).
 
 ## 7. Tests
 
 `bash tools/startsearch/run.sh` (host, seconds): calculator (38 checks), sort key, provider registry + merge (17 checks: order,
 category filter, cap, determinism, index line parser), bus state machine (31 checks: timeout, error, unknown/duplicate ids, stale reply, strikes, rank cap) and "the launcher compiles with every provider registered".
-QEMU: `tools/searchbus/run.sh` (test provider `kernel/user/searchdemo.fi`: start on demand, ghost id, error, hang, slow/late rows, refused activate, undeclared counter-proof), `tools/searchrank/ui.sh` (ranking on the real menu), `startnav`, `startrecent`, `startsmall`, `startctx`, `startheads`, `powermenu`, `startfresh`, `k15`.
+QEMU: `tools/searchbus/run.sh` (test provider `kernel/user/searchdemo.fi`: start on demand, ghost id, error, hang, slow/late rows, refused activate, undeclared counter-proof), `tools/searchrank/ui.sh` (ranking on the real menu), `tools/startdetail/run.sh` (detail panel follows the selection, mutant without follow must fail), `startnav`, `startrecent`, `startsmall`, `startctx`, `startheads`, `powermenu`, `startfresh`, `k15`.
