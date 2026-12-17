@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/pvinapp.fi -- search provider: content of apps that declare `search=index:<path>` in INFO
+//
+// Format of the index file: lib/startsearch/indexline.fi. A hit starts the declaring app with the line's argument.
+profile app
+
+import ulib
+import libc.io
+import fui.searchrank
+import appdir
+import startsearch.indexline
+import startsearch.provider
+import startsearch.rowkey
+import launcher.lnsrcdecl
+import launcher.lnstate
+
+const MAX_HITS: u64 = 8
+const FILE_MAX: u64 = 8191
+const INDEX_PREFIX_LEN: u64 = 6
+
+static mut file_buf: [u8; 8192] = [0 as u8; 8192]
+static mut index_prefix: [u8; 7] = "index:\0"
+static mut empty: [u8; 1] = [0 as u8; 1]
+static mut h_app: [u64; 8] = [0 as u64; 8]
+static mut h_key: [u64; 8] = [0 as u64; 8]
+static mut h_title: [u8; 384] = [0 as u8; 384]
+static mut h_sub: [u8; 512] = [0 as u8; 512]
+static mut h_arg: [u8; 512] = [0 as u8; 512]
+static mut count: u64 = 0
+
+// Keeps the hit when it ranks into the best MAX_HITS (sorted by tier, earlier file order first on ties).
+fn keep(app: u64, tier: u64, title: u64, sub: u64, arg: u64) {
+    let key: u64 = rowkey.from_tier(tier, rowkey.KIND_INAPP)
+    var pos: u64 = count
+    while pos > 0 && key < h_key[(pos - 1) as usize] {
+        pos = pos - 1
+    }
+    if pos >= MAX_HITS {
+        return
+    }
+    var last: u64 = count
+    if last >= MAX_HITS {
+        last = MAX_HITS - 1
+    }
+    while last > pos {
+        h_app[(last) as usize] = h_app[(last - 1) as usize]
+        h_key[(last) as usize] = h_key[(last - 1) as usize]
+        ulib.strcpy(((&h_title[0 as usize]) as u64) + last * indexline.TITLE_MAX, ((&h_title[0 as usize]) as u64) + (last - 1) * indexline.TITLE_MAX)
+        ulib.strcpy(((&h_sub[0 as usize]) as u64) + last * indexline.SUB_MAX, ((&h_sub[0 as usize]) as u64) + (last - 1) * indexline.SUB_MAX)
+        ulib.strcpy(((&h_arg[0 as usize]) as u64) + last * indexline.ARG_MAX, ((&h_arg[0 as usize]) as u64) + (last - 1) * indexline.ARG_MAX)
+        last = last - 1
+    }
+    h_app[(pos) as usize] = app
+    h_key[(pos) as usize] = key
+    ulib.strcpy(((&h_title[0 as usize]) as u64) + pos * indexline.TITLE_MAX, title)
+    ulib.strcpy(((&h_sub[0 as usize]) as u64) + pos * indexline.SUB_MAX, sub)
+    ulib.strcpy(((&h_arg[0 as usize]) as u64) + pos * indexline.ARG_MAX, arg)
+    if count < MAX_HITS {
+        count = count + 1
+    }
+}
+
+fn scan_index(app: u64, path: u64, term: u64) {
+    var title: [u8; 48] = [0 as u8; 48]
+    var sub: [u8; 64] = [0 as u8; 64]
+    var arg: [u8; 64] = [0 as u8; 64]
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = io.read_full(fd, (&file_buf[0 as usize]) as u64, FILE_MAX)
+    io.close(fd)
+    if ulib.bad(n) {
+        return
+    }
+    let base: u64 = (&file_buf[0 as usize]) as u64
+    var from: u64 = 0
+    var at: u64 = 0
+    while at <= n {
+        if at == n || (*((base + at) as *mut u8)) == 10 as u8 {
+            if indexline.split(base, from, at, (&title[0 as usize]) as u64, (&sub[0 as usize]) as u64, (&arg[0 as usize]) as u64) {
+                let tier: u64 = searchrank.fields_tier((&title[0 as usize]) as u64, (&sub[0 as usize]) as u64, (&empty[0 as usize]) as u64, term, false)
+                if tier != searchrank.NO_MATCH {
+                    keep(app, tier, (&title[0 as usize]) as u64, (&sub[0 as usize]) as u64, (&arg[0 as usize]) as u64)
+                }
+            }
+            from = at + 1
+        }
+        at = at + 1
+    }
+}
+
+fn scan_app(app: u64, term: u64) {
+    var token: [u8; 96] = [0 as u8; 96]
+    let list: u64 = appdir.search_of(app)
+    var pos: u64 = lnsrcdecl.next_token(list, 0, (&token[0 as usize]) as u64)
+    while pos != lnsrcdecl.NO_MORE {
+        if lnsrcdecl.starts_with((&token[0 as usize]) as u64, (&index_prefix[0 as usize]) as u64) {
+            scan_index(app, ((&token[0 as usize]) as u64) + INDEX_PREFIX_LEN, term)
+        }
+        pos = lnsrcdecl.next_token(list, pos, (&token[0 as usize]) as u64)
+    }
+}
+
+fn query(term: u64, max: u64) -> u64 {
+    count = 0
+    var a: u64 = 0
+    while a < appdir.count() {
+        scan_app(a, term)
+        a = a + 1
+    }
+    return count
+}
+
+fn ref_at(h: u64) -> u64 {
+    return h
+}
+
+fn key_at(h: u64) -> u64 {
+    return h_key[(h) as usize]
+}
+
+fn title(h: u64) -> u64 {
+    return ((&h_title[0 as usize]) as u64) + h * indexline.TITLE_MAX
+}
+
+// The line's own subtitle, else the name of the app that owns the hit.
+fn subtitle(h: u64) -> u64 {
+    let sub: u64 = ((&h_sub[0 as usize]) as u64) + h * indexline.SUB_MAX
+    if (*(sub as *mut u8)) == 0 as u8 {
+        return appdir.name_of(h_app[(h) as usize])
+    }
+    return sub
+}
+
+fn icon(h: u64) -> u64 {
+    return appdir.icon_load(h_app[(h) as usize])
+}
+
+fn open(h: u64) -> u64 {
+    var argv: [u64; 2] = [0 as u64; 2]
+    let exec: u64 = appdir.exec_of(h_app[(h) as usize])
+    argv[0 as usize] = exec
+    argv[1 as usize] = ((&h_arg[0 as usize]) as u64) + h * indexline.ARG_MAX
+    return ulib.spawn_app(exec, (&argv[0 as usize]) as u64, 2)
+}
+
+fn provider() -> provider.Provider {
+    return provider.Provider {
+        cats: provider.cat_bit(lnstate.CAT_ALL),
+        query: query, ref_at: ref_at, key_at: key_at,
+        title: title, subtitle: subtitle, icon: icon, open: open
+    }
+}

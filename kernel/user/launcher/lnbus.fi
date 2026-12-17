@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/lnbus.fi -- transport of the bus search providers (INFO `search=bus:<prefix>`)
+//
+// The state machine and the reply parser are lib/startsearch/busrows.fi; this module only moves text:
+// it finds the declaring apps, posts `<prefix>.search.query` / `.metas` to the broker WITHOUT waiting,
+// collects the replies in the launcher's main loop (`pump`) and starts an app that is not running.
+// Protocol: docs/SEARCH-PROVIDERS.md section 2.
+profile app
+export { provider_count, app_of, ask, pump, activate }
+
+import ulib
+import actwire
+import actcli
+import appdir
+import nidx
+import startsearch.busrows
+import startsearch.busreply
+import launcher.lndebug
+import launcher.lnsrcdecl
+
+const PREFIX_MAX: u64 = 32
+const TERM_MAX: u64 = 64
+const TAB: u64 = 9
+const LF: u64 = 10
+// After `err app_not_running` and starting the app, wait before asking again (the app needs time to register).
+const RESEND_MS: u64 = 100
+// Longest wait for the answer of an `activate` call (actcli ticks of 10 ms).
+const ACTIVATE_TICKS: u64 = 50
+const DRAIN_MAX: u64 = 16
+
+static mut slot_app: [u64; 4] = [0 as u64; 4]
+static mut slot_prefix: [u8; 128] = [0 as u8; 128]
+static mut n_slots: u64 = 0
+static mut seen_apps: u64 = 0xFFFFFFFF
+static mut spawned: [bool; 4] = [false; 4]
+static mut defer_until: [u64; 4] = [0 as u64; 4]
+static mut logged: [u64; 4] = [0 as u64; 4]
+static mut cur_term: [u8; 64] = [0 as u8; 64]
+static mut s_bus: [u8; 5] = "bus:\0"
+static mut s_not_running: [u8; 20] = "err app_not_running\0"
+static mut s_call: [u8; 6] = "call \0"
+static mut s_query: [u8; 14] = ".search.query\0"
+static mut s_metas: [u8; 14] = ".search.metas\0"
+static mut s_activate: [u8; 17] = ".search.activate\0"
+static mut s_terms: [u8; 6] = "terms\0"
+static mut s_ids: [u8; 4] = "ids\0"
+static mut s_id: [u8; 3] = "id\0"
+// bits of `logged`
+const LOG_SLOW: u64 = 1
+const LOG_END: u64 = 2
+
+fn now_ms() -> u64 {
+    return nidx.mono_us() / 1000
+}
+
+fn prefix_of(slot: u64) -> u64 {
+    return ((&slot_prefix[0 as usize]) as u64) + slot * PREFIX_MAX
+}
+
+fn provider_count() -> u64 {
+    return n_slots
+}
+
+fn app_of(slot: u64) -> u64 {
+    return slot_app[(slot) as usize]
+}
+
+// Collects the bus providers of the installed apps (once per change of the app list).
+fn discover() {
+    if appdir.count() == seen_apps {
+        return
+    }
+    seen_apps = appdir.count()
+    n_slots = 0
+    var token: [u8; 96] = [0 as u8; 96]
+    var a: u64 = 0
+    while a < appdir.count() {
+        let list: u64 = appdir.search_of(a)
+        var pos: u64 = lnsrcdecl.next_token(list, 0, (&token[0 as usize]) as u64)
+        while pos != lnsrcdecl.NO_MORE {
+            if n_slots < busrows.SLOTS && lnsrcdecl.starts_with((&token[0 as usize]) as u64, (&s_bus[0 as usize]) as u64)
+                && token[4 as usize] != 0 as u8 {
+                slot_app[(n_slots) as usize] = a
+                ulib.strncpy(prefix_of(n_slots), ((&token[0 as usize]) as u64) + 4, PREFIX_MAX - 1)
+                n_slots = n_slots + 1
+            }
+            pos = lnsrcdecl.next_token(list, pos, (&token[0 as usize]) as u64)
+        }
+        a = a + 1
+    }
+    busrows.reset(n_slots)
+}
+
+fn request_line(slot: u64, suffix: u64) {
+    actwire.ob_reset()
+    actwire.ob_str((&s_call[0 as usize]) as u64)
+    actwire.ob_str(prefix_of(slot))
+    actwire.ob_str(suffix)
+    actwire.ob_ch(LF)
+}
+
+// `ids=a TAB b TAB c`: the metas request names every id the query returned.
+fn add_ids(slot: u64) {
+    actwire.ob_str((&s_ids[0 as usize]) as u64)
+    actwire.ob_ch(61)
+    var i: u64 = 0
+    while i < busreply.id_count(slot) {
+        if i > 0 {
+            actwire.ob_ch(TAB)
+        }
+        actwire.ob_str(busreply.row_id(slot, i))
+        i = i + 1
+    }
+    actwire.ob_ch(LF)
+}
+
+fn send_slot(slot: u64, now: u64) {
+    let wanting: u64 = busrows.phase(slot)
+    var stage: u64 = busrows.STAGE_QUERY
+    if wanting == busrows.PH_WANT_METAS {
+        stage = busrows.STAGE_METAS
+        request_line(slot, (&s_metas[0 as usize]) as u64)
+        add_ids(slot)
+    } else {
+        request_line(slot, (&s_query[0 as usize]) as u64)
+        actcli.arg((&s_terms[0 as usize]) as u64, (&cur_term[0 as usize]) as u64)
+    }
+    if actcli.post(busrows.req_id(slot, stage)) {
+        busrows.mark_sent(slot)
+    } else {
+        busrows.fail(slot, now)
+    }
+}
+
+fn send_wanted(now: u64) {
+    var s: u64 = 0
+    while s < n_slots {
+        let p: u64 = busrows.phase(s)
+        if (p == busrows.PH_WANT_QUERY || p == busrows.PH_WANT_METAS) && defer_until[(s) as usize] <= now {
+            send_slot(s, now)
+        }
+        s = s + 1
+    }
+}
+
+// The provider answered `err app_not_running`: start its app once and ask again shortly after.
+fn start_provider(slot: u64, now: u64) {
+    if !spawned[(slot) as usize] {
+        spawned[(slot) as usize] = true
+        var argv: [u64; 2] = [0 as u64; 2]
+        var s_flag: [u8; 11] = "--provider\0"
+        let exec: u64 = appdir.exec_of(slot_app[(slot) as usize])
+        argv[0 as usize] = exec
+        argv[1 as usize] = (&s_flag[0 as usize]) as u64
+        let _pid: u64 = ulib.spawn_app(exec, (&argv[0 as usize]) as u64, 2)
+    }
+    defer_until[(slot) as usize] = now + RESEND_MS
+    busrows.retry(slot)
+}
+
+fn handle_reply(id: u64, text: u64, now: u64) {
+    let slot: u64 = busrows.slot_of_reply(id)
+    if slot == busrows.NO_SLOT {
+        return
+    }
+    if lnsrcdecl.starts_with(text, (&s_not_running[0 as usize]) as u64) {
+        start_provider(slot, now)
+        return
+    }
+    let _ok: bool = busrows.on_reply(slot, text, now)
+}
+
+// Non-blocking: every frame that waits in the reply box (the box is only ever read here and in `open`).
+fn drain(now: u64) {
+    var fr: [u8; 64] = [0 as u8; 64]
+    var meta: [u64; 6] = [0 as u64; 6]
+    let fp: u64 = (&fr[0 as usize]) as u64
+    let mp: u64 = (&meta[0 as usize]) as u64
+    var k: u64 = 0
+    while k < DRAIN_MAX {
+        let n: u64 = actwire.bus_recv(fp, mp)
+        if ulib.bad(n) || n == 0 {
+            return
+        }
+        let m: u64 = actwire.asm_feed(fp, mp)
+        if m != actwire.NONE {
+            if actwire.asm_kind(m) == actwire.K_REP {
+                handle_reply(actwire.asm_id(m), actwire.asm_buf(m), now)
+            }
+            actwire.asm_free(m)
+        }
+        k = k + 1
+    }
+}
+
+fn log_slot(slot: u64) {
+    var s_p: [u8; 25] = "launcher: bus provider [\0"
+    var s_slow: [u8; 12] = "] slow ms=\0\0"
+    var s_done: [u8; 12] = "] rows=\0\0\0\0\0"
+    var s_fail: [u8; 11] = "] failed\0\0\0"
+    let ph: u64 = busrows.phase(slot)
+    if busrows.is_slow(slot) && (logged[(slot) as usize] & LOG_SLOW) == 0 {
+        logged[(slot) as usize] = logged[(slot) as usize] | LOG_SLOW
+        lndebug.say((&s_p[0 as usize]) as u64)
+        lndebug.say(prefix_of(slot))
+        lndebug.kv((&s_slow[0 as usize]) as u64, busrows.DEADLINE_MS)
+        lndebug.nl()
+    }
+    if (ph == busrows.PH_DONE || ph == busrows.PH_FAILED) && (logged[(slot) as usize] & LOG_END) == 0 {
+        logged[(slot) as usize] = logged[(slot) as usize] | LOG_END
+        lndebug.say((&s_p[0 as usize]) as u64)
+        lndebug.say(prefix_of(slot))
+        if ph == busrows.PH_DONE {
+            lndebug.kv((&s_done[0 as usize]) as u64, busreply.row_count(slot))
+        } else {
+            lndebug.say((&s_fail[0 as usize]) as u64)
+        }
+        lndebug.nl()
+    }
+}
+
+// Called by the provider for every collection. A new non-empty term starts a new round of requests;
+// the same term (chip change, repeated collection) keeps the answers already in.
+fn ask(term: u64) {
+    discover()
+    if n_slots == 0 {
+        return
+    }
+    if (*(term as *mut u8)) == 0 as u8 {
+        cur_term[0 as usize] = 0 as u8
+        return
+    }
+    if ulib.streq((&cur_term[0 as usize]) as u64, term) {
+        return
+    }
+    let _c: u64 = ulib.strncpy((&cur_term[0 as usize]) as u64, term, TERM_MAX - 1)
+    let now: u64 = now_ms()
+    busrows.begin(now)
+    var s: u64 = 0
+    while s < n_slots {
+        spawned[(s) as usize] = false
+        defer_until[(s) as usize] = 0
+        logged[(s) as usize] = 0
+        s = s + 1
+    }
+    send_wanted(now)
+}
+
+// One step of the main loop. True when rows arrived or were dropped and the table should be rebuilt.
+fn pump() -> bool {
+    if n_slots == 0 || cur_term[0 as usize] == 0 as u8 {
+        return false
+    }
+    let now: u64 = now_ms()
+    drain(now)
+    let _t: bool = busrows.tick(now)
+    send_wanted(now)
+    var s: u64 = 0
+    while s < n_slots {
+        log_slot(s)
+        s = s + 1
+    }
+    return busrows.take_changed()
+}
+
+// Enter on a bus row: `activate` is a write call, answered within a short wait. True = the app took it.
+fn activate(slot: u64, row: u64) -> bool {
+    var s_a: [u8; 25] = "launcher: bus activate [\0"
+    var s_r: [u8; 11] = "] result=\0\0"
+    var s_l: [u8; 9] = " reply=[\0"
+    var s_z: [u8; 3] = "]\0\0"
+    request_line(slot, (&s_activate[0 as usize]) as u64)
+    actcli.arg((&s_id[0 as usize]) as u64, busreply.row_id(slot, row))
+    actcli.arg((&s_terms[0 as usize]) as u64, (&cur_term[0 as usize]) as u64)
+    let rc: u64 = actcli.send(ACTIVATE_TICKS)
+    lndebug.say((&s_a[0 as usize]) as u64)
+    lndebug.say(prefix_of(slot))
+    lndebug.kv((&s_r[0 as usize]) as u64, rc)
+    lndebug.say((&s_l[0 as usize]) as u64)
+    lndebug.say(actcli.reply())
+    lndebug.say((&s_z[0 as usize]) as u64)
+    lndebug.nl()
+    return rc == actcli.R_OK
+}

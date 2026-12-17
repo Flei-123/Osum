@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/sysextd/ask.fi -- the questions the system-extension broker puts to the PERSON.
+//
+// Two kinds: GRANT ("may this app register this extension at all?") and CONFIRM ("make this app the default for a
+// file type"). Both go to the window server's own dialog (WM_TRUST, the same one the action broker uses: painted over
+// every window, answered with the real keyboard/mouse only). Without a screen the question stays in the table and
+// `sysext.answer` from the person's own shell answers it (same idea as `act confirm`).
+//
+// One dialog is up at a time; the others wait here, oldest first. A question nobody answers expires (TTL).
+// Dedupe: the same (kind, app, point, key) asked twice keeps ONE question, so a spamming app cannot fill the queue.
+profile kernel
+
+import ulib
+import actwire
+import trusttext
+import libc.kcall
+import libc.clockapi
+import libc.octets
+import apprights.policy
+import sysext.points
+
+export {
+    NONE, Q_MAX, K_GRANT, K_CONFIRM, S_FREE, S_WAITING, S_YES, S_NO,
+    add, tick, answer_no, release, state_of, kind_of, no_of, app_of, point_of, key_of,
+}
+
+const NONE: u64 = 0xFFFFFFFF
+const Q_MAX: u64 = 4
+const K_GRANT: u64 = 1
+const K_CONFIRM: u64 = 2
+const S_FREE: u64 = 0
+const S_WAITING: u64 = 1
+const S_YES: u64 = 2
+const S_NO: u64 = 3
+
+const WM_TRUST: u64 = 2129
+const TR_ASK: u64 = 0
+const TR_POLL: u64 = 1
+const TR_CANCEL: u64 = 2
+const TR_ANSWER_YES: u64 = 1
+const TR_ANSWER_NO: u64 = 2
+const TR_GONE: u64 = 3
+const TEXT_BYTES: u64 = 1024
+const REQ_BYTES: u64 = 192
+const RETRY_TICKS: u64 = 100 // no screen yet, or the window server holds another dialog
+const TTL_TICKS: u64 = 6000 // 60 s (10 ms ticks), like the action broker's parked calls
+const NAME_W: u64 = 24
+const KEY_W: u64 = 32
+
+static mut q_state: [u8; 4] = [0 as u8; 4]
+static mut q_kind: [u8; 4] = [0 as u8; 4]
+static mut q_point: [u8; 4] = [0 as u8; 4]
+static mut q_no: [u64; 4] = [0 as u64; 4]
+static mut q_t0: [u64; 4] = [0 as u64; 4]
+static mut q_app: [u8; 96] = [0 as u8; 96]
+static mut q_key: [u8; 128] = [0 as u8; 128]
+static mut q_text: [u8; 4096] = [0 as u8; 4096]
+static mut next_no: u64 = 1
+static mut up_slot: u64 = 0xFFFFFFFF // the question whose dialog is on the screen
+static mut retry_at: u64 = 0
+
+fn state_of(s: u64) -> u64 {
+    return q_state[s as usize] as u64
+}
+
+fn kind_of(s: u64) -> u64 {
+    return q_kind[s as usize] as u64
+}
+
+fn point_of(s: u64) -> u64 {
+    return q_point[s as usize] as u64
+}
+
+fn no_of(s: u64) -> u64 {
+    return q_no[s as usize]
+}
+
+fn app_of(s: u64) -> u64 {
+    return (&q_app[0 as usize]) as u64 + s * NAME_W
+}
+
+fn key_of(s: u64) -> u64 {
+    return (&q_key[0 as usize]) as u64 + s * KEY_W
+}
+
+fn text_of(s: u64) -> u64 {
+    return (&q_text[0 as usize]) as u64 + s * TEXT_BYTES
+}
+
+fn copy_z(dst: u64, src: u64, cap: u64) {
+    var i: u64 = 0
+    while octets.ld8(src, i) != 0 && i + 1 < cap {
+        octets.st8(dst, i, octets.ld8(src, i))
+        i = i + 1
+    }
+    octets.st8(dst, i, 0)
+}
+
+// The dialog text is made when the question is asked, so it shows what was asked, not what the table says later.
+fn build_text(s: u64, kind: u64) {
+    var req: [u8; 192] = [0 as u8; 192]
+    var client: [u8; 32] = [0 as u8; 32]
+    var s_grant: [u8; 19] = "call sysext.grant\n\0"
+    var s_confirm: [u8; 21] = "call sysext.confirm\n\0"
+    var s_point: [u8; 7] = "point=\0"
+    var s_key: [u8; 5] = "key=\0"
+    var s_write: [u8; 6] = "write\0"
+    var s_act_grant: [u8; 13] = "sysext.grant\0"
+    var s_act_confirm: [u8; 15] = "sysext.confirm\0"
+    actwire.ob_reset()
+    var action: u64 = (&s_act_grant[0 as usize]) as u64
+    if kind == K_GRANT {
+        actwire.ob_str((&s_grant[0 as usize]) as u64)
+    } else {
+        actwire.ob_str((&s_confirm[0 as usize]) as u64)
+        action = (&s_act_confirm[0 as usize]) as u64
+    }
+    actwire.ob_str((&s_point[0 as usize]) as u64)
+    actwire.ob_line(points.name_of(point_of(s)))
+    actwire.ob_str((&s_key[0 as usize]) as u64)
+    actwire.ob_line(key_of(s))
+    copy_z((&req[0 as usize]) as u64, actwire.ob_ptr(), REQ_BYTES)
+    policy.label_of(app_of(s), (&client[0 as usize]) as u64)
+    trusttext.build((&req[0 as usize]) as u64, q_no[s as usize], (&client[0 as usize]) as u64, action,
+        (&s_write[0 as usize]) as u64, 0)
+    copy_z(text_of(s), actwire.ob_ptr(), TEXT_BYTES)
+    actwire.ob_reset()
+}
+
+fn find(kind: u64, app: u64, point: u64, key: u64) -> u64 {
+    var s: u64 = 0
+    while s < Q_MAX {
+        if state_of(s) == S_WAITING && kind_of(s) == kind && point_of(s) == point
+            && actwire.str_eq(app_of(s), app) && actwire.str_eq(key_of(s), key) {
+            return s
+        }
+        s = s + 1
+    }
+    return NONE
+}
+
+// Files a question. Returns its slot (an identical open question is reused), NONE = the queue is full.
+fn add(kind: u64, app: u64, point: u64, key: u64) -> u64 {
+    let same: u64 = find(kind, app, point, key)
+    if same != NONE {
+        return same
+    }
+    var s: u64 = 0
+    while s < Q_MAX && state_of(s) != S_FREE {
+        s = s + 1
+    }
+    if s >= Q_MAX {
+        return NONE
+    }
+    q_kind[s as usize] = kind as u8
+    q_point[s as usize] = point as u8
+    q_no[s as usize] = next_no
+    q_t0[s as usize] = clockapi.ticks()
+    next_no = next_no + 1
+    copy_z(app_of(s), app, NAME_W)
+    copy_z(key_of(s), key, KEY_W)
+    build_text(s, kind)
+    q_state[s as usize] = S_WAITING as u8
+    return s
+}
+
+fn release(s: u64) {
+    q_state[s as usize] = S_FREE as u8
+}
+
+fn slot_of_no(no: u64) -> u64 {
+    var s: u64 = 0
+    while s < Q_MAX {
+        if state_of(s) == S_WAITING && q_no[s as usize] == no {
+            return s
+        }
+        s = s + 1
+    }
+    return NONE
+}
+
+fn take_down(s: u64) {
+    if up_slot == s {
+        kcall.sys4(WM_TRUST, TR_CANCEL, q_no[s as usize], 0, 0)
+        up_slot = NONE
+    }
+}
+
+// The person's own answer from the shell (`sysext.answer`). false = no such open question.
+fn answer_no(no: u64, yes: bool) -> bool {
+    let s: u64 = slot_of_no(no)
+    if s == NONE {
+        return false
+    }
+    take_down(s)
+    if yes {
+        q_state[s as usize] = S_YES as u8
+    } else {
+        q_state[s as usize] = S_NO as u8
+    }
+    return true
+}
+
+fn oldest_waiting() -> u64 {
+    var best: u64 = NONE
+    var s: u64 = 0
+    while s < Q_MAX {
+        if state_of(s) == S_WAITING && (best == NONE || q_no[s as usize] < q_no[best as usize]) {
+            best = s
+        }
+        s = s + 1
+    }
+    return best
+}
+
+fn expire() {
+    let now: u64 = clockapi.ticks()
+    var s: u64 = 0
+    while s < Q_MAX {
+        if state_of(s) == S_WAITING && now - q_t0[s as usize] > TTL_TICKS {
+            take_down(s)
+            q_state[s as usize] = S_FREE as u8
+        }
+        s = s + 1
+    }
+}
+
+fn poll_dialog() {
+    let r: u64 = kcall.sys4(WM_TRUST, TR_POLL, q_no[up_slot as usize], 0, 0)
+    if r == TR_ANSWER_YES {
+        q_state[up_slot as usize] = S_YES as u8
+        up_slot = NONE
+    } else if r == TR_ANSWER_NO {
+        q_state[up_slot as usize] = S_NO as u8
+        up_slot = NONE
+    } else if ulib.bad(r) || r == TR_GONE {
+        up_slot = NONE
+    }
+}
+
+fn show_next() {
+    if clockapi.ticks() < retry_at {
+        return
+    }
+    let s: u64 = oldest_waiting()
+    if s == NONE {
+        return
+    }
+    let r: u64 = kcall.sys4(WM_TRUST, TR_ASK, q_no[s as usize], text_of(s), octets.cstr_len(text_of(s)))
+    if ulib.bad(r) {
+        retry_at = clockapi.ticks() + RETRY_TICKS
+        return
+    }
+    up_slot = s
+}
+
+// Every turn of the serve loop: expire, take the answer of the dialog on the screen, put the next one up.
+fn tick() {
+    expire()
+    if up_slot != NONE {
+        poll_dialog()
+    }
+    if up_slot == NONE {
+        show_next()
+    }
+}

@@ -9,4 +9,6 @@ Store Linux-app layout (`lx.*` files + opk). Design: `docs/FOREIGN-APPS.md`.
   extraction), `fa_plan` (inspection, conflicts, trust), `fa_build` (reuses `tools/linuxapps/lxstore/mkpkgs.py`).
 - Test: `bash tools/foreignapps/run.sh` (unit tests with generated fixtures, runtime-registry mutant;
   `FA_REAL_DEB=<file.deb>` adds a real Debian package). Needs `dpkg-deb`, `mksquashfs`, `unsquashfs`, `xz`.
-- Not built yet: the guest-side dialog and unpacking (see the stage plan in the doc).
+- Runtime package: `runtime/` builds the signed store package `runtime-glibc-debian13` from pinned Debian 13 packages
+  (`mkruntime.py lock|build`, lock file with SHA-256, tests `runtime/test_runtime.py`).
+- Guest-side unpacking: `lib/unpack` (gate `tools/unpack/run.sh`). Not built yet: the install dialog (see the stage plan in the doc).

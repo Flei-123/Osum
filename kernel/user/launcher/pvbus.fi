@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/pvbus.fi -- search provider: apps that answer live over the action bus (`search=bus:<prefix>`)
+//
+// Hits are the rows the bus slots hold right now; the transport (lnbus.fi) fills them while the launcher runs,
+// so a slow provider shows up later without blocking the other rows. Payload = slot * ROWS_PER + row.
+profile app
+import appdir
+import startsearch.busreply
+import startsearch.busrows
+import startsearch.provider
+import launcher.lnbus
+import launcher.lnlaunch
+import launcher.lnstate
+
+static mut h_slot: [u64; 32] = [0 as u64; 32]
+static mut h_row: [u64; 32] = [0 as u64; 32]
+static mut term_seen: u64 = 0
+static mut count: u64 = 0
+
+fn query(term: u64, max: u64) -> u64 {
+    count = 0
+    term_seen = term
+    lnbus.ask(term)
+    var s: u64 = 0
+    while s < lnbus.provider_count() {
+        var i: u64 = 0
+        while i < busreply.row_count(s) && count < 32 {
+            h_slot[(count) as usize] = s
+            h_row[(count) as usize] = i
+            count = count + 1
+            i = i + 1
+        }
+        s = s + 1
+    }
+    return count
+}
+
+fn ref_at(h: u64) -> u64 {
+    return h_slot[(h) as usize] * busreply.ROWS_PER + h_row[(h) as usize]
+}
+
+fn key_at(h: u64) -> u64 {
+    return busrows.row_key(h_slot[(h) as usize], h_row[(h) as usize], term_seen)
+}
+
+fn slot_of(ref: u64) -> u64 {
+    return ref / busreply.ROWS_PER
+}
+
+fn row_of(ref: u64) -> u64 {
+    return ref % busreply.ROWS_PER
+}
+
+fn title(ref: u64) -> u64 {
+    return busreply.row_title(slot_of(ref), row_of(ref))
+}
+
+// Empty subtitle: the name of the app that answered, like the in-app index.
+fn subtitle(ref: u64) -> u64 {
+    let sub: u64 = busreply.row_sub(slot_of(ref), row_of(ref))
+    if (*(sub as *mut u8)) == 0 as u8 {
+        return appdir.name_of(lnbus.app_of(slot_of(ref)))
+    }
+    return sub
+}
+
+// The provider's own icon name is not used yet: the row shows the icon of the app that answered.
+fn icon(ref: u64) -> u64 {
+    return appdir.icon_load(lnbus.app_of(slot_of(ref)))
+}
+
+// The menu closes only when the app accepted the id; an id that is gone answers an error and the menu stays.
+fn open(ref: u64) -> u64 {
+    if lnbus.activate(slot_of(ref), row_of(ref)) {
+        lnlaunch.close_menu()
+    }
+    return 0
+}
+
+fn provider() -> provider.Provider {
+    return provider.Provider {
+        cats: provider.cat_bit(lnstate.CAT_ALL),
+        query: query, ref_at: ref_at, key_at: key_at,
+        title: title, subtitle: subtitle, icon: icon, open: open
+    }
+}

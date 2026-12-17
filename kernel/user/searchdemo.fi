@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/searchdemo.fi -- THE TEST PROVIDER of the start menu bus search (docs/SEARCH-PROVIDERS.md section 2).
+//
+// Answers `sdemo.search.query|metas|activate` like a real app would (register a.sdemo, say hello, answer the
+// broker's calls) and misbehaves on purpose for the gate tools/searchbus/run.sh, chosen by the typed word:
+//
+//   kiwi   two good rows            slow   the same, after 400 ms (rows are appended late)
+//   ghost  one good id and one id that `metas` does not know (the row must be dropped)
+//   gone   one row whose `activate` fails
+//   boom   an error reply           hang   no reply at all (the launcher gives up, the others stay)
+//
+// `activate` of the id `gone` answers an error (the menu must stay open), any other id answers ok.
+//
+//   searchdemo serve [ticks]        searchdemo --provider      (how the launcher starts it on demand)
+
+profile kernel
+
+import ulib
+import actwire
+import libc.clockapi
+
+export { u_start }
+
+const SLOW_MS: u64 = 400
+const MODE_KIWI: u64 = 0
+const MODE_SLOW: u64 = 1
+const MODE_GHOST: u64 = 2
+const MODE_BOOM: u64 = 3
+const MODE_HANG: u64 = 4
+const MODE_GONE: u64 = 5
+const MODE_NONE: u64 = 6
+
+static mut svc_bus: u64 = 0xFFFFFFFF
+
+fn nl() {
+    var s: [u8; 2] = "\n\0"
+    actwire.out((&s[0 as usize]) as u64)
+}
+
+fn mode_of(terms: u64) -> u64 {
+    var w_kiwi: [u8; 5] = "kiwi\0"
+    var w_slow: [u8; 5] = "slow\0"
+    var w_ghost: [u8; 6] = "ghost\0"
+    var w_boom: [u8; 5] = "boom\0"
+    var w_hang: [u8; 5] = "hang\0"
+    var w_gone: [u8; 5] = "gone\0"
+    if actwire.str_eq(terms, (&w_kiwi[0 as usize]) as u64) {
+        return MODE_KIWI
+    }
+    if actwire.str_eq(terms, (&w_slow[0 as usize]) as u64) {
+        return MODE_SLOW
+    }
+    if actwire.str_eq(terms, (&w_ghost[0 as usize]) as u64) {
+        return MODE_GHOST
+    }
+    if actwire.str_eq(terms, (&w_boom[0 as usize]) as u64) {
+        return MODE_BOOM
+    }
+    if actwire.str_eq(terms, (&w_hang[0 as usize]) as u64) {
+        return MODE_HANG
+    }
+    if actwire.str_eq(terms, (&w_gone[0 as usize]) as u64) {
+        return MODE_GONE
+    }
+    return MODE_NONE
+}
+
+fn answer_query(terms: u64) -> bool {
+    var s_ok: [u8; 4] = "ok\n\0"
+    var s_ids: [u8; 26] = "id=a1\nid=a2\n\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+    var s_ghost: [u8; 21] = "id=g1\nid=nope\n\0\0\0\0\0\0\0"
+    var s_gone: [u8; 9] = "id=gone\n\0"
+    var e_boom: [u8; 12] = "err bad_arg\0"
+    let m: u64 = mode_of(terms)
+    if m == MODE_HANG {
+        return false
+    }
+    if m == MODE_BOOM {
+        actwire.ob_line((&e_boom[0 as usize]) as u64)
+        return true
+    }
+    if m == MODE_SLOW {
+        clockapi.sleep_ms(SLOW_MS)
+    }
+    actwire.ob_str((&s_ok[0 as usize]) as u64)
+    if m == MODE_GHOST {
+        actwire.ob_str((&s_ghost[0 as usize]) as u64)
+    } else if m == MODE_GONE {
+        actwire.ob_str((&s_gone[0 as usize]) as u64)
+    } else if m != MODE_NONE {
+        actwire.ob_str((&s_ids[0 as usize]) as u64)
+    }
+    return true
+}
+
+// One meta line for a known id; ids the provider does not know get no line (the launcher drops those rows).
+fn meta_line(id: u64) {
+    var s_pre: [u8; 6] = "meta=\0"
+    var i_a1: [u8; 3] = "a1\0"
+    var i_a2: [u8; 3] = "a2\0"
+    var i_g1: [u8; 3] = "g1\0"
+    var i_gone: [u8; 5] = "gone\0"
+    var t_gone: [u8; 10] = "\tGone row\0"
+    var t_a1: [u8; 10] = "\tKiwi one\0"
+    var t_a2: [u8; 10] = "\tKiwi two\0"
+    var t_g1: [u8; 11] = "\tGhost one\0"
+    var tail: [u8; 17] = "\tFrom searchdemo\0"
+    var title: u64 = 0
+    if actwire.str_eq(id, (&i_a1[0 as usize]) as u64) {
+        title = (&t_a1[0 as usize]) as u64
+    } else if actwire.str_eq(id, (&i_a2[0 as usize]) as u64) {
+        title = (&t_a2[0 as usize]) as u64
+    } else if actwire.str_eq(id, (&i_g1[0 as usize]) as u64) {
+        title = (&t_g1[0 as usize]) as u64
+    } else if actwire.str_eq(id, (&i_gone[0 as usize]) as u64) {
+        title = (&t_gone[0 as usize]) as u64
+    }
+    if title == 0 {
+        return
+    }
+    actwire.ob_str((&s_pre[0 as usize]) as u64)
+    actwire.ob_str(id)
+    actwire.ob_str(title)
+    actwire.ob_str((&tail[0 as usize]) as u64)
+    actwire.ob_ch(10)
+}
+
+// `ids=a TAB b TAB c`
+fn answer_metas(msg: u64) {
+    var k_ids: [u8; 4] = "ids\0"
+    var s_ok: [u8; 4] = "ok\n\0"
+    var all: [u8; 200] = [0 as u8; 200]
+    var one: [u8; 64] = [0 as u8; 64]
+    let ap: u64 = (&all[0 as usize]) as u64
+    let op: u64 = (&one[0 as usize]) as u64
+    actwire.kv_find(msg, (&k_ids[0 as usize]) as u64, ap, 200)
+    actwire.ob_str((&s_ok[0 as usize]) as u64)
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < 200 {
+        let c: u64 = (*((ap + i) as *mut u8)) as u64
+        if c == 9 || c == 0 {
+            *((op + n) as *mut u8) = 0 as u8
+            if n > 0 {
+                meta_line(op)
+            }
+            n = 0
+            if c == 0 {
+                return
+            }
+        } else if n < 63 {
+            *((op + n) as *mut u8) = c as u8
+            n = n + 1
+        }
+        i = i + 1
+    }
+}
+
+fn answer_activate(msg: u64) {
+    var k_id: [u8; 3] = "id\0"
+    var gone: [u8; 5] = "gone\0"
+    var s_ok: [u8; 4] = "ok\n\0"
+    var e_bad: [u8; 12] = "err bad_arg\0"
+    var s_act: [u8; 22] = "searchdemo: activate \0"
+    var id: [u8; 64] = [0 as u8; 64]
+    let ip: u64 = (&id[0 as usize]) as u64
+    actwire.kv_find(msg, (&k_id[0 as usize]) as u64, ip, 64)
+    if actwire.str_eq(ip, (&gone[0 as usize]) as u64) {
+        actwire.ob_line((&e_bad[0 as usize]) as u64)
+        return
+    }
+    actwire.out((&s_act[0 as usize]) as u64)
+    actwire.out(ip)
+    nl()
+    actwire.ob_str((&s_ok[0 as usize]) as u64)
+}
+
+// False = send no reply (the `hang` word).
+fn handle(msg: u64) -> bool {
+    var verb: [u8; 16] = [0 as u8; 16]
+    var name: [u8; 40] = [0 as u8; 40]
+    var terms: [u8; 96] = [0 as u8; 96]
+    var k_ping: [u8; 5] = "ping\0"
+    var a_query: [u8; 19] = "sdemo.search.query\0"
+    var a_metas: [u8; 19] = "sdemo.search.metas\0"
+    var a_act: [u8; 22] = "sdemo.search.activate\0"
+    var k_terms: [u8; 6] = "terms\0"
+    var e_unknown: [u8; 19] = "err unknown_action\0"
+    let vp: u64 = (&verb[0 as usize]) as u64
+    let np: u64 = (&name[0 as usize]) as u64
+    let tp: u64 = (&terms[0 as usize]) as u64
+    let nx: u64 = actwire.word_copy(msg, 0, vp, 16)
+    actwire.word_copy(msg, nx, np, 40)
+    actwire.ob_reset()
+    if actwire.str_eq(vp, (&k_ping[0 as usize]) as u64) {
+        var s_pong: [u8; 6] = "pong\n\0"
+        actwire.ob_str((&s_pong[0 as usize]) as u64)
+        return true
+    }
+    if actwire.str_eq(np, (&a_query[0 as usize]) as u64) {
+        actwire.kv_find(msg, (&k_terms[0 as usize]) as u64, tp, 96)
+        return answer_query(tp)
+    }
+    if actwire.str_eq(np, (&a_metas[0 as usize]) as u64) {
+        answer_metas(msg)
+        return true
+    }
+    if actwire.str_eq(np, (&a_act[0 as usize]) as u64) {
+        answer_activate(msg)
+        return true
+    }
+    actwire.ob_line((&e_unknown[0 as usize]) as u64)
+    return true
+}
+
+fn say_hello() -> bool {
+    var n_bus: [u8; 11] = "orient.bus\0"
+    var s_hello: [u8; 14] = "hello sdemo\n\0\0"
+    let t0: u64 = clockapi.ticks()
+    svc_bus = actwire.bus_find((&n_bus[0 as usize]) as u64)
+    while ulib.bad(svc_bus) && clockapi.ticks() - t0 < 500 {
+        actwire.yield_now()
+        svc_bus = actwire.bus_find((&n_bus[0 as usize]) as u64)
+    }
+    if ulib.bad(svc_bus) {
+        return false
+    }
+    actwire.send_msg(svc_bus, actwire.K_REQ, actwire.rnd() & 0xFFFFFFFF, (&s_hello[0 as usize]) as u64, 12)
+    return true
+}
+
+fn serve(limit: u64) -> u64 {
+    var n_me: [u8; 9] = "a.sdemo\0\0"
+    var s_ready: [u8; 28] = "searchdemo: serving a.sdemo\0"
+    let me: u64 = actwire.bus_reg((&n_me[0 as usize]) as u64, actwire.A_ROOT)
+    if ulib.bad(me) || !say_hello() {
+        return 1
+    }
+    actwire.out((&s_ready[0 as usize]) as u64)
+    nl()
+    var fr: [u8; 64] = [0 as u8; 64]
+    var meta: [u64; 6] = [0 as u64; 6]
+    let fp: u64 = (&fr[0 as usize]) as u64
+    let mp: u64 = (&meta[0 as usize]) as u64
+    let t1: u64 = clockapi.ticks()
+    while limit == 0 || clockapi.ticks() - t1 < limit {
+        let n: u64 = actwire.bus_wait(fp, mp, 100)
+        if ulib.bad(n) || n == 0 {
+            continue
+        }
+        let s: u64 = actwire.asm_feed(fp, mp)
+        if s != actwire.NONE {
+            if actwire.asm_kind(s) == actwire.K_REQ {
+                let id: u64 = actwire.asm_id(s)
+                if handle(actwire.asm_buf(s)) {
+                    actwire.send_msg(svc_bus, actwire.K_REP, id, actwire.ob_ptr(), actwire.ob_len())
+                }
+            }
+            actwire.asm_free(s)
+        }
+    }
+    return 0
+}
+
+fn u_start(args: u64) -> u64 {
+    var c_serve: [u8; 6] = "serve\0"
+    var c_prov: [u8; 11] = "--provider\0"
+    var lim: u64 = 0
+    if ulib.arg_count(args) >= 2 && actwire.str_eq(ulib.arg_at(args, 1), (&c_prov[0 as usize]) as u64) {
+        return serve(0)
+    }
+    if ulib.arg_count(args) >= 2 && actwire.str_eq(ulib.arg_at(args, 1), (&c_serve[0 as usize]) as u64) {
+        if ulib.arg_count(args) >= 3 {
+            lim = ulib.to_num(ulib.arg_at(args, 2))
+        }
+        return serve(lim)
+    }
+    return 1
+}
