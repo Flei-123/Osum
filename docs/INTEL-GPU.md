@@ -476,3 +476,11 @@ Starting point (build 8954, RC6 fixed): GT in RC6 (60 mW), package about 2.3 W, 
 - `kernel/drv/gpu/intel/igpsr.fi`, word `intelgpupsr` (bit 1340): reads the sink PSR capabilities over DP-AUX (DPCD 0x70..0x74, read only); `/proc/intelgpu`: `psr_sink=` (0 none, 1 PSR1, 2 PSR2, 3 PSR2+Y, 4 +early transport), `psr_caps=`, `psr_setup_us=`, `psr_source=` (source `EDP_PSR_CTL`/`PSR2_CTL` enable). PSR itself is NOT enabled: that needs the frontbuffer tracking (every CPU/blitter write into the scanout surface must exit PSR) and a panel-side verification, a separate step.
 - Trial stage `dc` in `tools/qa/hw_walk/gpu_stages.py` (words `intelgpudc intelgpupsr`, expects `dmc=0`).
 - PCIe: `kernel/bus/pcipm.fi` already enables ASPM L1 and LTR on the chains where both ends agree (`/proc/pcie` `aspm=`); L1 substates (L1.1/L1.2, `L1SS` capability) are not programmed.
+
+### 22.3 First device reading (Surface Laptop 4, build 68e986ed, 17.12.2026 23:30)
+
+- Words `intelgpudc intelgpupsr` set, firmware delivered through the OTA feed (`/lib/firmware/i915/tgl_dmc_ver2_12.bin`, 19760 bytes, plus `LICENSE.i915`).
+- `dmc=2` (no file): the loader ran inside `probe.stage`, before the root file system was mounted. Fix: `igdmc.stage` now runs from the root stage in `kernel/init/bootroot.fi`.
+- `psr_sink=3 psr_caps=0x11 psr_setup_us=330`: the LQ150P1JX51 panel supports PSR2 with Y coordinate; `psr_source=0` (nothing enabled, as designed). `dc_state_en=0` until the DMC loads.
+- Idle power in the same boot (no DMC): `pkg_mw=3087 core_mw=1665 gt_mw=58`.
+- Next device step: boot the stage with the fixed build, expect `dmc=0`, then compare `pkg_c6+` counters (they will stay 0 until PSR enables self refresh; see 22.1).
