@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Illustration slot of a gesture expander: a picture box on the left (white finger dots on the accent colour) and up to
+// four rows on the right, each an arrow icon plus the action text. Rows come from the caller; nothing here knows gestures.
+profile app
+
+import fuiscene
+import settings.setids
+import settings.settok
+import settings.setrow
+import ulib
+
+export { SLOTS, ROWS_MAX, begin, set_row, build }
+
+const SLOTS: u64 = 2
+const ROWS_MAX: u64 = 4
+const TEXT_CAP: u64 = 64
+const BOX_W: u64 = 160
+const ROW_H: u64 = 28
+const DOT_D: u64 = 14
+const DOT_GAP: u64 = 10
+const WHITE: u64 = 0xFFFFFF
+const TEXT_X: u64 = 40
+const TEXT_BASE: u64 = 5
+const PICTURE_H: u64 = ROW_H * 4 + 8
+const PICTURE_GAP: u64 = 16
+
+// One picture per slot: two gesture expanders can be open at once and the canvas repaints after the page build.
+static mut dots: [u64; 2] = [0 as u64; 2]
+static mut rows_n: [u64; 2] = [0 as u64; 2]
+static mut row_glyph: [u64; 8] = [0 as u64; 8]
+static mut row_text: [u8; 512] = [0 as u8; 512]
+
+// Starts a new picture: `finger_dots` white dots, no rows yet.
+fn begin(slot: u64, finger_dots: u64) {
+    if slot >= SLOTS {
+        return
+    }
+    dots[slot as usize] = finger_dots
+    rows_n[slot as usize] = 0
+}
+
+// The text is copied: the caller's buffer may be reused for the next row before the picture is painted.
+fn set_row(slot: u64, glyph: u64, text: u64) {
+    if slot >= SLOTS || rows_n[slot as usize] >= ROWS_MAX {
+        return
+    }
+    let r: u64 = slot * ROWS_MAX + rows_n[slot as usize]
+    row_glyph[r as usize] = glyph
+    let dst: u64 = ((&row_text[0 as usize]) as u64) + r * TEXT_CAP
+    let n: u64 = ulib.strncpy(dst, text, TEXT_CAP - 1)
+    __mmio_write8((dst + n) as *mut u8, 0 as u8)
+    rows_n[slot as usize] = rows_n[slot as usize] + 1
+}
+
+fn paint_picture(x: u64, y: u64, w: u64, h: u64, n: u64) {
+    let s: u64 = fuiscene.sp(1)
+    fuiscene.cv_round(x, y, w, h, settok.radius(settok.RAD_CARD), fuiscene.R_ACCENT)
+    if n == 0 {
+        return
+    }
+    let span: u64 = n * DOT_D * s + (n - 1) * DOT_GAP * s
+    var dx: u64 = x + fuiscene.sat_sub(w, span) / 2
+    var i: u64 = 0
+    while i < n {
+        fuiscene.cv_round_rgb(dx, y + (h - DOT_D * s) / 2, DOT_D * s, DOT_D * s, fuiscene.rpill_px(DOT_D * s), WHITE)
+        dx = dx + (DOT_D + DOT_GAP) * s
+        i = i + 1
+    }
+}
+
+fn paint_rows(slot: u64, x: u64, y: u64, w: u64, h: u64) {
+    let s: u64 = fuiscene.sp(1)
+    let n: u64 = rows_n[slot as usize]
+    let top: u64 = y + fuiscene.sat_sub(h, n * ROW_H * s) / 2
+    let room: u64 = fuiscene.sat_sub(w, TEXT_X * s)
+    var i: u64 = 0
+    while i < n {
+        let r: u64 = slot * ROWS_MAX + i
+        let ry: u64 = top + i * ROW_H * s
+        setrow.paint_glyph(row_glyph[r as usize], x, ry, ROW_H * s, ROW_H * s)
+        let text: u64 = ((&row_text[0 as usize]) as u64) + r * TEXT_CAP
+        fuiscene.text_role_fit(x + TEXT_X * s, ry + ROW_H * s / 2 + TEXT_BASE * s, room, text, settok.text_size(settok.T_BODY), false, fuiscene.R_TEXT)
+        i = i + 1
+    }
+}
+
+// key = K_ILL0 + slot (canvas2 hands it back as the first argument).
+fn paint(key: u64, x: u64, y: u64, w: u64, h: u64) {
+    let slot: u64 = key - setids.K_ILL0
+    if slot >= SLOTS {
+        return
+    }
+    let s: u64 = fuiscene.sp(1)
+    let pw: u64 = BOX_W * s
+    paint_picture(x, y, pw, h, dots[slot as usize])
+    let gap: u64 = PICTURE_GAP * s
+    paint_rows(slot, x + pw + gap, y, fuiscene.sat_sub(w, pw + gap), h)
+}
+
+fn build(parent: usize, slot: u64) {
+    if slot >= SLOTS {
+        return
+    }
+    let _c: usize = fuiscene.canvas2_flat(parent, setids.K_ILL0 + slot, 0, PICTURE_H, paint)
+}
