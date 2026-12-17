@@ -2,13 +2,25 @@ import mem
 import ctx
 import mbcore
 import splash
+import clock
 
 export { append_word }
 
-const WORD_PREFIX_LEN: u64 = 5
 const PERMILLE_MAX: u64 = 1000
-const FIRST_DIVISOR: u64 = 1000
-const ASCII_ZERO: u64 = 48
+const KEY_BYTES: u64 = 5
+
+// ` bsy=<permille>` tells the kernel to keep the loader picture. For the plain spinner the words
+// after it let the kernel continue it exactly: ` bsc=` centre row in pixels (permille alone rounds
+// by up to 1 px), ` bsf=` last frame number, ` bst=` TSC of that frame (gap measurement). A loader
+// scene gets ` bsk=1` instead: keep the picture, no kernel animation.
+fn append_num(mbi: u64, key: u64, v: u64) {
+    var buf: [u8; 32] = [0 as u8; 32]
+    let at: u64 = (&buf[0]) as u64
+    mem.copy(at, key, KEY_BYTES)
+    let n: u64 = KEY_BYTES + clock.put_dec(at + KEY_BYTES, v)
+    mem.set8(at + n, 0)
+    mbcore.append_cmdline(mbi, at)
+}
 
 fn append_word(c: u64, mbi: u64) {
     if mem.get64(c + ctx.C_GOP) == 0 {
@@ -18,22 +30,17 @@ fn append_word(c: u64, mbi: u64) {
     if v == 0 || v > PERMILLE_MAX {
         return
     }
-    var buf: [u8; 16] = [0 as u8; 16]
-    var pre: [u8; 6] = " bsy=\0"
-    let at: u64 = (&buf[0]) as u64
-    mem.copy(at, (&pre[0]) as u64, WORD_PREFIX_LEN)
-    var n: u64 = WORD_PREFIX_LEN
-    var div: u64 = FIRST_DIVISOR
-    var started: bool = false
-    while div > 0 {
-        let d: u64 = (v / div) % 10
-        if d != 0 || started || div == 1 {
-            mem.set8(at + n, ASCII_ZERO + d)
-            n = n + 1
-            started = true
-        }
-        div = div / 10
+    var s_bsy: [u8; 6] = " bsy=\0"
+    var s_bsc: [u8; 6] = " bsc=\0"
+    var s_bsf: [u8; 6] = " bsf=\0"
+    var s_bst: [u8; 6] = " bst=\0"
+    var s_bsk: [u8; 6] = " bsk=\0"
+    append_num(mbi, (&s_bsy[0]) as u64, v)
+    if mem.get64(c + ctx.C_ANIM_CV) != 0 {
+        append_num(mbi, (&s_bsk[0]) as u64, 1)
+        return
     }
-    mem.set8(at + n, 0)
-    mbcore.append_cmdline(mbi, at)
+    append_num(mbi, (&s_bsc[0]) as u64, splash.spinner_center_y(c))
+    append_num(mbi, (&s_bsf[0]) as u64, mem.get64(c + ctx.C_FRAME))
+    append_num(mbi, (&s_bst[0]) as u64, mem.get64(c + ctx.C_FRAME_TSC))
 }

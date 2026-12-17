@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import serial
+import bootanim.spinner
 import gfx.fb
-import gfx.fb.fbbase
 import gfx.fb.fbdraw
 import gfx.splashdiag
 import lib.kstate
 import lib.kstate.ksproc
+import lib.tscdelta
+import sched.time
+import arch.x86_64.apic
 import ui.wm.wmbase
 
 export { parse, tick, stop, armed, permille, state_of, frames }
 
+// Continues the loader's spinner (lib/bootanim/spinner.fi, same maths) on the loader's black
+// background. The loader hands over `bsy` (centre row as permille, also "keep the screen"), `bsc`
+// (exact centre row), `bsf` (last loader frame) and `bst` (its TSC); `bsk` keeps the picture of a
+// loader scene that the kernel cannot animate.
 const S_PERMILLE: u64 = 0
 const S_PHASE: u64 = 1
 const S_LAST: u64 = 2
@@ -22,31 +30,22 @@ const S_CENTER_X: u64 = 7
 const S_CENTER_Y: u64 = 8
 const S_HEIGHT: u64 = 9
 const S_BEGIN: u64 = 10
-const SLOTS: u64 = 12
+const S_CENTER_PX: u64 = 11
+const S_LOADER_TSC: u64 = 12
+const SLOTS: u64 = 13
 
 const PHASE_ARMED: u64 = 0
 const PHASE_RUNNING: u64 = 1
 const PHASE_STOPPED: u64 = 2
 const PHASE_OFF: u64 = 3
+const PHASE_KEPT: u64 = 4
 
-const REF_HEIGHT: u64 = 1080
-const SPIN_HALF_REF: u64 = 16
-const DOT_RADIUS_REF: u64 = 3
-const DOT_COUNT: u64 = 8
-const LEVEL_MAX: u64 = 255
-const LEVEL_STEP: u64 = 30
-const DOT_X: u64 = 0x050005101B201B10
-const DOT_Y: u64 = 0x05101B201B100500
 const STEP_TICKS: u64 = 8
 const BOX_MAX_SIDE: u64 = 200
-const SUBPIXEL: u64 = 16
-const SAMPLE_GRID: u64 = 4
-const SAMPLE_COUNT: u64 = 16
 const PERMILLE_MAX: u64 = 1000
-const BYTE_MASK: u64 = 255
+const MS_PER_S: u64 = 1000
 
-static mut slots: [u64; 12] = [0 as u64; 12]
-static mut backup: [u32; 40000] = [0 as u32; 40000]
+static mut slots: [u64; 13] = [0 as u64; 13]
 
 fn get(i: u64) -> u64 {
     return slots[i as usize]
@@ -65,57 +64,45 @@ fn permille() -> u64 {
 }
 
 fn armed() -> bool {
-    return get(S_PHASE) == PHASE_ARMED && get(S_PERMILLE) != 0
+    let phase: u64 = get(S_PHASE)
+    return (phase == PHASE_ARMED || phase == PHASE_KEPT) && get(S_PERMILLE) != 0
 }
 
 fn frames() -> u64 {
     return get(S_FRAMES)
 }
 
-fn unit(n: u64) -> u64 {
-    let v: u64 = n * get(S_HEIGHT) / REF_HEIGHT
-    if v == 0 {
-        return 1
-    }
-    return v
-}
-
 fn parse(state: u64, cmd: u64) {
     splashdiag.parse(state, cmd)
     var w_bsy: [u8; 5] = "bsy=\0"
+    var w_bsc: [u8; 5] = "bsc=\0"
+    var w_bsf: [u8; 5] = "bsf=\0"
+    var w_bst: [u8; 5] = "bst=\0"
+    var w_bsk: [u8; 5] = "bsk=\0"
     let v: u64 = fbdraw.num_after(state, cmd, (&w_bsy[0]) as u64, 4)
     if v == 0 || v > PERMILLE_MAX {
         put(S_PHASE, PHASE_OFF)
         return
     }
     put(S_PERMILLE, v)
+    put(S_CENTER_PX, fbdraw.num_after(state, cmd, (&w_bsc[0]) as u64, 4))
+    put(S_FRAMES, fbdraw.num_after(state, cmd, (&w_bsf[0]) as u64, 4) + 1)
+    put(S_LOADER_TSC, fbdraw.num_after(state, cmd, (&w_bst[0]) as u64, 4))
     put(S_PHASE, PHASE_ARMED)
-}
-
-fn channel(state: u64, px: u64, shift_slot: u64) -> u64 {
-    return (px >> kstate.get(state, fbbase.FB_OFF + shift_slot)) & BYTE_MASK
-}
-
-fn restore(state: u64) {
-    let side: u64 = get(S_SIDE)
-    var j: u64 = 0
-    while j < side {
-        var i: u64 = 0
-        while i < side {
-            fb.pixel(state, get(S_BOX_X) + i, get(S_BOX_Y) + j, backup[(j * side + i) as usize] as u64)
-            i = i + 1
-        }
-        j = j + 1
+    if fbdraw.num_after(state, cmd, (&w_bsk[0]) as u64, 4) != 0 {
+        put(S_PHASE, PHASE_KEPT)
     }
 }
 
-fn capture(state: u64) {
+// The area under the spinner is black (the loader fills the screen and draws the logo above it).
+fn erase(state: u64) {
     let side: u64 = get(S_SIDE)
+    let black: u64 = fb.rgb(state, 0, 0, 0)
     var j: u64 = 0
     while j < side {
         var i: u64 = 0
         while i < side {
-            backup[(j * side + i) as usize] = fb.get_pixel(state, get(S_BOX_X) + i, get(S_BOX_Y) + j) as u32
+            fb.pixel(state, get(S_BOX_X) + i, get(S_BOX_Y) + j, black)
             i = i + 1
         }
         j = j + 1
@@ -123,16 +110,20 @@ fn capture(state: u64) {
 }
 
 fn setup_geometry(state: u64) -> bool {
-    put(S_HEIGHT, fb.height(state))
-    let half: u64 = unit(SPIN_HALF_REF)
-    let pad: u64 = unit(DOT_RADIUS_REF) + 1
+    let height: u64 = fb.height(state)
+    put(S_HEIGHT, height)
+    let half: u64 = spinner.unit(height, spinner.HALF_REF)
+    let pad: u64 = spinner.unit(height, spinner.RADIUS_REF) + 1
     let side: u64 = 2 * (half + pad)
-    if side > BOX_MAX_SIDE || fb.width(state) < side || fb.height(state) < side {
+    if side > BOX_MAX_SIDE || fb.width(state) < side || height < side {
         return false
     }
     let cx: u64 = fb.width(state) / 2
-    let cy: u64 = fb.height(state) * get(S_PERMILLE) / PERMILLE_MAX
-    if cy < half + pad || cy + half + pad > fb.height(state) {
+    var cy: u64 = height * get(S_PERMILLE) / PERMILLE_MAX
+    if get(S_CENTER_PX) != 0 {
+        cy = get(S_CENTER_PX)
+    }
+    if cy < half + pad || cy + half + pad > height {
         return false
     }
     put(S_CENTER_X, cx)
@@ -143,58 +134,19 @@ fn setup_geometry(state: u64) -> bool {
     return true
 }
 
-fn abs_diff(a: u64, b: u64) -> u64 {
-    if a >= b {
-        return a - b
-    }
-    return b - a
-}
-
-fn coverage(px: u64, py: u64, cx: u64, cy: u64, r: u64) -> u64 {
-    var hit: u64 = 0
-    var sy: u64 = 0
-    while sy < SAMPLE_GRID {
-        let y: u64 = py * SUBPIXEL + 2 + sy * SAMPLE_GRID
-        var sx: u64 = 0
-        while sx < SAMPLE_GRID {
-            let x: u64 = px * SUBPIXEL + 2 + sx * SAMPLE_GRID
-            let dx: u64 = abs_diff(x, cx)
-            let dy: u64 = abs_diff(y, cy)
-            if dx * dx + dy * dy <= r * r {
-                hit = hit + 1
-            }
-            sx = sx + 1
-        }
-        sy = sy + 1
-    }
-    return hit
-}
-
-fn blend_channel(bg: u64, alpha: u64) -> u64 {
-    return bg + (LEVEL_MAX - bg) * alpha / (LEVEL_MAX * SAMPLE_COUNT)
-}
-
-fn paint_pixel(state: u64, x: u64, y: u64, level: u64, hit: u64) {
-    let bg: u64 = backup[((y - get(S_BOX_Y)) * get(S_SIDE) + (x - get(S_BOX_X))) as usize] as u64
-    let alpha: u64 = level * hit
-    let r: u64 = blend_channel(channel(state, bg, fbbase.S_RSHIFT), alpha)
-    let g: u64 = blend_channel(channel(state, bg, fbbase.S_GSHIFT), alpha)
-    let b: u64 = blend_channel(channel(state, bg, fbbase.S_BSHIFT), alpha)
-    fb.pixel(state, x, y, fb.rgb(state, r, g, b))
-}
-
 fn draw_dot(state: u64, cx: u64, cy: u64, r: u64, level: u64) {
-    let y0: u64 = (cy - r) / SUBPIXEL
-    let y1: u64 = (cy + r) / SUBPIXEL + 1
-    let x0: u64 = (cx - r) / SUBPIXEL
-    let x1: u64 = (cx + r) / SUBPIXEL + 1
+    let y0: u64 = (cy - r) / spinner.SUBPIXEL
+    let y1: u64 = (cy + r) / spinner.SUBPIXEL + 1
+    let x0: u64 = (cx - r) / spinner.SUBPIXEL
+    let x1: u64 = (cx + r) / spinner.SUBPIXEL + 1
     var py: u64 = y0
     while py <= y1 {
         var px: u64 = x0
         while px <= x1 {
-            let hit: u64 = coverage(px, py, cx, cy, r)
+            let hit: u64 = spinner.coverage(px, py, cx, cy, r)
             if hit != 0 {
-                paint_pixel(state, px, py, level, hit)
+                let v: u64 = spinner.pixel_value(level, hit)
+                fb.pixel(state, px, py, fb.rgb(state, v, v, v))
             }
             px = px + 1
         }
@@ -202,19 +154,14 @@ fn draw_dot(state: u64, cx: u64, cy: u64, r: u64, level: u64) {
     }
 }
 
-fn dot_offset(table: u64, i: u64) -> u64 {
-    return unit((table >> (i * 8)) & BYTE_MASK) * SUBPIXEL
-}
-
 fn draw_dots(state: u64, head: u64) {
-    let half: u64 = unit(SPIN_HALF_REF) * SUBPIXEL
-    let radius: u64 = unit(DOT_RADIUS_REF) * SUBPIXEL
-    let cx: u64 = get(S_CENTER_X) * SUBPIXEL
-    let cy: u64 = get(S_CENTER_Y) * SUBPIXEL
+    let height: u64 = get(S_HEIGHT)
+    let cx: u64 = spinner.center_x16(fb.width(state))
+    let cy: u64 = get(S_CENTER_Y) * spinner.SUBPIXEL
     var i: u64 = 0
-    while i < DOT_COUNT {
-        let age: u64 = (head + DOT_COUNT - i) % DOT_COUNT
-        draw_dot(state, cx + dot_offset(DOT_X, i) - half, cy + dot_offset(DOT_Y, i) - half, radius, LEVEL_MAX - LEVEL_STEP * age)
+    while i < spinner.DOT_COUNT {
+        let level: u64 = spinner.level(spinner.age(head, i))
+        draw_dot(state, spinner.dot_x16(height, cx, i), spinner.dot_y16(height, cy, i), spinner.radius16(height), level)
         i = i + 1
     }
 }
@@ -224,10 +171,22 @@ fn present(state: u64) {
 }
 
 fn step(state: u64) {
-    restore(state)
-    draw_dots(state, get(S_FRAMES) % DOT_COUNT)
+    erase(state)
+    draw_dots(state, get(S_FRAMES) % spinner.DOT_COUNT)
     present(state)
     put(S_FRAMES, get(S_FRAMES) + 1)
+}
+
+// Measured against the loader's last frame (TSC is one counter across ExitBootServices).
+fn report_gap(state: u64) {
+    let khz: u64 = apic.tsc_hz(state) / MS_PER_S
+    if khz == 0 || get(S_LOADER_TSC) == 0 {
+        return
+    }
+    var s_gap: [u8; 56] = "fb: boot splash first frame, ms after the loader frame \0"
+    serial.puts((&s_gap[0]) as u64)
+    serial.dec(tscdelta.between(get(S_LOADER_TSC), time.tsc()) / khz)
+    serial.nl()
 }
 
 fn begin(state: u64, now: u64) {
@@ -235,16 +194,16 @@ fn begin(state: u64, now: u64) {
         put(S_PHASE, PHASE_OFF)
         return
     }
-    capture(state)
     put(S_PHASE, PHASE_RUNNING)
     put(S_LAST, now)
     put(S_BEGIN, now)
     step(state)
+    report_gap(state)
 }
 
 fn stop(state: u64) {
     if get(S_PHASE) == PHASE_RUNNING {
-        restore(state)
+        erase(state)
         present(state)
     }
     put(S_PHASE, PHASE_STOPPED)
@@ -252,7 +211,7 @@ fn stop(state: u64) {
 
 fn tick(state: u64) {
     let phase: u64 = get(S_PHASE)
-    if phase == PHASE_STOPPED || phase == PHASE_OFF {
+    if phase == PHASE_STOPPED || phase == PHASE_OFF || phase == PHASE_KEPT {
         return
     }
     if !fb.ready(state) {
