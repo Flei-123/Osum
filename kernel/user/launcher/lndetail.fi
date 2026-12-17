@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/lndetail.fi -- the detail panel right of the result list
+//
+// It shows the row the list cursor is on (row 0 after a new search; arrow keys and hover move it): a header
+// card with the big icon, title, kind and subtitle, and the actions of that row. Everything the panel shows
+// comes from the row's provider (kind, action_count, action_label, action_run): no provider is special here.
+profile app
+
+import fuiscene
+import startsearch.merge
+import startsearch.provider
+import launcher.lndebug
+import launcher.lngeom
+import launcher.lnlaunch
+import launcher.lnprov
+import launcher.lnrows
+import launcher.lnstate
+
+const NO_ROW: u64 = 0xFFFFFFFF
+const NEWLINE: u64 = 10
+const BLOB_SIZE: u64 = 600
+const HEAD_PAD: u64 = 16
+const TITLE_BASE: u64 = 116
+const KIND_BASE: u64 = 138
+const SUB_BASE: u64 = 158
+
+// The row the panel shows now, and the one-column text blob of its action labels.
+static mut shown_row: u64 = 0xFFFFFFFF
+static mut shown_actions: u64 = 0
+static mut dirty: bool = true
+static mut action_blob: [u8; 600] = [0 as u8; 600]
+
+fn active() -> bool {
+    return lnstate.g_open && lnstate.n_hits > 0 && lngeom.detail_wide()
+}
+
+fn selected_row() -> u64 {
+    let sel: u64 = fuiscene.table_sel(lnstate.K_LIST)
+    if sel >= lnstate.n_hits {
+        return 0
+    }
+    return sel
+}
+
+// The list was rebuilt: the same row index can hold another row now, so the panel is rebuilt on the next `follow`.
+fn invalidate() {
+    dirty = true
+}
+
+fn fill_actions(row: u64) {
+    let p: provider.Provider = lnprov.at(merge.provider_of(row))
+    let payload: u64 = merge.ref_of(row)
+    var n: u64 = p.action_count(payload)
+    if n > provider.ACTION_MAX {
+        n = provider.ACTION_MAX
+    }
+    var at: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        // two bytes stay free: the line break and the closing NUL
+        at = lnrows.append_into((&action_blob[0 as usize]) as u64, at, p.action_label(payload, i), BLOB_SIZE - 2)
+        action_blob[(at) as usize] = NEWLINE as u8
+        at = at + 1
+        i = i + 1
+    }
+    action_blob[(at) as usize] = 0 as u8
+    shown_actions = n
+}
+
+// One serial line per change of the shown row: the QEMU gate follows the panel through it.
+fn log_shown(row: u64) {
+    var s_d: [u8; 22] = "launcher: detail row=\0"
+    var s_t: [u8; 9] = " title=[\0"
+    var s_k: [u8; 9] = "] kind=[\0"
+    var s_a: [u8; 12] = "] actions=\0\0"
+    let p: provider.Provider = lnprov.at(merge.provider_of(row))
+    let payload: u64 = merge.ref_of(row)
+    lndebug.say((&s_d[0 as usize]) as u64)
+    lndebug.sayn(row)
+    lndebug.say((&s_t[0 as usize]) as u64)
+    lndebug.say(p.title(payload))
+    lndebug.say((&s_k[0 as usize]) as u64)
+    lndebug.say(p.kind(payload))
+    lndebug.say((&s_a[0 as usize]) as u64)
+    lndebug.sayn(shown_actions)
+    lndebug.nl()
+}
+
+// Called every pass of the main loop: when the list cursor moved (arrows, hover, click) or the list changed, the
+// action list is refilled and the scene redrawn.
+fn follow() {
+    if !active() {
+        shown_row = NO_ROW
+        return
+    }
+    let row: u64 = selected_row()
+    if row == shown_row && !dirty {
+        return
+    }
+    dirty = false
+    shown_row = row
+    fill_actions(row)
+    log_shown(row)
+    fuiscene.refresh()
+}
+
+// Header card: big icon, title, kind, subtitle of the shown row.
+fn draw_head(x: u64, y: u64, w: u64, h: u64) {
+    fuiscene.cv_round(x, y, w, h, fuiscene.rtok(8), fuiscene.R_SURFACE)
+    fuiscene.cv_ring(x, y, w, h, fuiscene.rtok(8), fuiscene.R_BORDER)
+    if shown_row == NO_ROW || shown_row >= lnstate.n_hits {
+        return
+    }
+    let p: provider.Provider = lnprov.at(merge.provider_of(shown_row))
+    let payload: u64 = merge.ref_of(shown_row)
+    let isz: u64 = fuiscene.sp(lnstate.DETAIL_ICON)
+    let tx: u64 = x + fuiscene.sp(HEAD_PAD)
+    let room: u64 = w - 2 * fuiscene.sp(HEAD_PAD)
+    fuiscene.icon_at(p.icon(payload), x + (w - isz) / 2, y + fuiscene.sp(HEAD_PAD), isz, p.title(payload))
+    fuiscene.text_role(tx, y + fuiscene.sp(TITLE_BASE), room, p.title(payload), fuiscene.sp(20), true, fuiscene.R_TEXT)
+    fuiscene.text_role(tx, y + fuiscene.sp(KIND_BASE), room, p.kind(payload), fuiscene.sp(12), false, fuiscene.R_MUTED)
+    fuiscene.text_role(tx, y + fuiscene.sp(SUB_BASE), room, p.subtitle(payload), fuiscene.sp(12), false, fuiscene.R_MUTED)
+}
+
+// The panel: header card above the action list.
+fn build(body: usize) {
+    let dc: usize = fuiscene.column(body)
+    fuiscene.set_gap(dc, 8)
+    let _hd: usize = fuiscene.canvas(dc, lnstate.K_DETAIL, lnstate.DETAIL_W, lnstate.DETAIL_HEAD_H, draw_head)
+    var rows: u64 = shown_actions
+    if rows == 0 {
+        rows = 1
+    }
+    let _ls: usize = fuiscene.table_list(dc, lnstate.K_ACTIONS, lnstate.DETAIL_W, rows * lnstate.ACTION_ROW_H, 1,
+        (&action_blob[0 as usize]) as u64)
+    fuiscene.table_row_height(lnstate.K_ACTIONS, lnstate.ACTION_ROW_H)
+    fuiscene.table_click_only(lnstate.K_ACTIONS, true)
+    fuiscene.table_hover(lnstate.K_ACTIONS, true)
+}
+
+// A click (or Enter) on an action row. Action 0 is the row's `open`, the same call Enter on the list makes.
+fn run(action: u64) {
+    var s_r: [u8; 29] = "launcher: detail action row=\0"
+    var s_i: [u8; 5] = " i=\0\0"
+    if shown_row == NO_ROW || shown_row >= lnstate.n_hits || action >= shown_actions {
+        return
+    }
+    lndebug.say((&s_r[0 as usize]) as u64)
+    lndebug.sayn(shown_row)
+    lndebug.say((&s_i[0 as usize]) as u64)
+    lndebug.sayn(action)
+    lndebug.nl()
+    if action == 0 {
+        lnlaunch.start_entry(shown_row)
+        return
+    }
+    let p: provider.Provider = lnprov.at(merge.provider_of(shown_row))
+    let _rc: u64 = p.action_run(merge.ref_of(shown_row), action)
+}

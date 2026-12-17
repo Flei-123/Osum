@@ -2,12 +2,16 @@
 // kernel/user/launcher/pvapps.fi -- search provider: installed programmes (appdir + startrank)
 profile app
 
+import ulib
 import libc.text
+import startcat
 import appdir
 import startrank
 import startsearch.provider
 import startsearch.rowkey
+import launcher.lnact
 import launcher.lnlaunch
+import launcher.lnpins
 import launcher.lnstate
 
 const MAX_HITS: u64 = 48
@@ -17,6 +21,7 @@ const UNRANKED_TIER: u64 = 0
 static mut hits: [u64; 48] = [0 as u64; 48]
 static mut keys: [u64; 48] = [0 as u64; 48]
 static mut count: u64 = 0
+static mut SLASH: [u8; 2] = "/\0"
 
 fn query(term: u64, max: u64) -> u64 {
     count = startrank.rank_apps(term, (&hits[0 as usize]) as u64, MAX_HITS)
@@ -58,10 +63,68 @@ fn open(a: u64) -> u64 {
     return 0
 }
 
+fn kind(a: u64) -> u64 {
+    return lnact.text(lnact.T_KIND_APP)
+}
+
+// Detail panel: Open, Open file location, Pin to Start, Pin to taskbar, Uninstall.
+const A_LOCATION: u64 = 1
+const A_PIN_START: u64 = 2
+const A_PIN_TASKBAR: u64 = 3
+const A_UNINSTALL: u64 = 4
+const ACTION_COUNT: u64 = 5
+
+fn action_count(a: u64) -> u64 {
+    return ACTION_COUNT
+}
+
+fn action_label(a: u64, i: u64) -> u64 {
+    if i == A_LOCATION {
+        return lnact.text(lnact.T_LOCATION)
+    }
+    if i == A_PIN_START {
+        return lnact.text(lnact.T_PIN_START)
+    }
+    if i == A_PIN_TASKBAR {
+        return lnact.text(lnact.T_PIN_TASKBAR)
+    }
+    if i == A_UNINSTALL {
+        return lnact.text(lnact.T_UNINSTALL)
+    }
+    return lnact.text(lnact.T_OPEN)
+}
+
+// The bundle directory of the programme: "/apps/<bundle>".
+fn bundle_dir(a: u64) -> u64 {
+    ulib.strcpy((&lnstate.path[0 as usize]) as u64, (&lnstate.t_dir[0 as usize]) as u64)
+    ulib.strcat((&lnstate.path[0 as usize]) as u64, (&SLASH[0 as usize]) as u64)
+    ulib.strcat((&lnstate.path[0 as usize]) as u64, appdir.file_of(a))
+    return (&lnstate.path[0 as usize]) as u64
+}
+
+// Uninstalling is the Store's job (it asks, and refuses system apps): its page of the app opens.
+fn action_run(a: u64, i: u64) -> u64 {
+    var token: [u8; 24] = [0 as u8; 24]
+    if i == A_LOCATION {
+        return lnlaunch.open_folder(bundle_dir(a))
+    }
+    if i == A_PIN_START {
+        lnpins.pin_start_add(a)
+    } else if i == A_PIN_TASKBAR {
+        lnpins.taskbar_pin_add(a)
+    } else if i == A_UNINSTALL {
+        lnpins.app_token(a, (&token[0 as usize]) as u64)
+        let _pid: u64 = startcat.open_store_app((&token[0 as usize]) as u64)
+        lnlaunch.close_menu()
+    }
+    return 0
+}
+
 fn provider() -> provider.Provider {
     return provider.Provider {
         cats: provider.cat_bit(lnstate.CAT_ALL) | provider.cat_bit(lnstate.CAT_APPS),
         query: query, ref_at: ref_at, key_at: key_at,
-        title: title, subtitle: subtitle, icon: icon, open: open
+        title: title, subtitle: subtitle, icon: icon, open: open,
+        kind: kind, action_count: action_count, action_label: action_label, action_run: action_run
     }
 }
