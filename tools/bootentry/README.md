@@ -7,7 +7,7 @@ Gate for osboot's dual-boot features (`boot/uefi/bootentry.fi`, `boot/uefi/winbo
   and puts them on tiny GPT/ESP disks (`lib.sh`).
   Cases: first boot registers Boot#### "OrientOS" first in BootOrder; second boot (fallback
   loader removed) starts through that entry and writes nothing; USB stick registers nothing;
-  Windows menu (timeout keeps OrientOS, Down+Enter chainloads, also on the same ESP);
+  Windows menu (timeout keeps OrientOS; forced menu 2 s after a clean boot, 5 s with a trial, source check; Down+Enter chainloads, also on the same ESP);
   live stick + internal install (no `\EFI\BOOT` fallback): the stick registers the install
   once (second stick boot: present, no duplicate), the firmware then boots the install
   without the stick, the menu entry "Start installed OrientOS" chainloads it; a stick without

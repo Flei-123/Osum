@@ -161,4 +161,9 @@ grep -aq "$LIVE" "$D/oldstick.txt" && ok "old stick: live entry booted" || bad "
 [ "$(be_count_orientos "$D/oldstick.vars")" = 0 ] && ok "old stick: no OrientOS option (check detects the feature)" || bad "old stick: OrientOS option present"
 grep -aq "$MENU_TITLE" "$D/oldstick.txt" && bad "old stick: '$MENU_TITLE' offered" || ok "old stick: no '$MENU_TITLE' entry (check detects the feature)"
 
-summary_emit "$pass" "$fail" 43
+echo "== forced menu timeout: 2 s after a clean boot, 5 s when a trial is armed or counted =="
+# Source-level check: the QEMU run cannot time the countdown reliably (the menu has no countdown text).
+grep -q '^const CLEAN_MENU_TIMEOUT_S: u64 = 2$' boot/uefi/winboot.fi && ok "clean boot: forced menu waits 2 s" || bad "clean boot: menu timeout is not 2 s"
+grep -q '^const MENU_TIMEOUT_S: u64 = 5$' boot/uefi/winboot.fi && ok "trial/counted boot: forced menu waits 5 s" || bad "trial boot: menu timeout is not 5 s"
+
+summary_emit "$pass" "$fail" 45
