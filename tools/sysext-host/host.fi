@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/sysext-host/host.fi -- host test of lib/sysext (extension points, registry, text forms).
+// Built by tools/sysext-host/run.sh, which also mutates the libs and expects this test to go red for every mutation.
+import std.rt
+import std.io
+import apprights.policy
+import sysext.points
+import sysext.registry
+import sysext.text
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+static mut cbuf: [u8; 4096] = [0 as u8; 4096]
+static mut cslot: usize = 0
+static mut outb: [u8; 2048] = [0 as u8; 2048]
+
+fn c(s: str) -> u64 {
+    let base: usize = (cslot % 32) * 128
+    cslot = cslot + 1
+    var i: usize = 0
+    while i < s.length() && i < 127 {
+        cbuf[base + i] = *((s.p as u64 + i as u64) as *mut u8)
+        i = i + 1
+    }
+    cbuf[base + i] = 0 as u8
+    return ((&cbuf[0 as usize]) as u64) + base as u64
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn ceil_of(p: u64) -> u64 {
+    return points.right_of(p)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+
+    // ---- point table
+    check(&t, points.point_of(c("autostart")) == points.X_AUTOSTART && points.point_of(c("shell.contextmenu")) == points.X_CTXMENU
+        && points.point_of(c("tray")) == points.X_TRAY && points.point_of(c("defaults")) == points.X_DEFAULTS
+        && points.point_of(c("hotkey")) == points.X_HOTKEY && points.point_of(c("nonsense")) == points.N_POINTS, "point names")
+    var p: u64 = 0
+    var names_match: bool = true
+    while p < points.N_POINTS {
+        if policy.bit_of(points.name_of(p)) != points.right_of(p) || points.right_of(p) == 0 {
+            names_match = false
+        }
+        p = p + 1
+    }
+    check(&t, names_match, "every point has the apprights right of the same name")
+    check(&t, points.right_of(points.N_POINTS) == 0 && points.max_per_app(points.N_POINTS) == 0, "unknown point has no right and no room")
+    check(&t, points.needs_confirm(points.X_DEFAULTS) && !points.needs_confirm(points.X_TRAY), "only defaults needs a confirmation")
+
+    // ---- decision order: undeclared < ask < ok
+    registry.reset()
+    let tray: u64 = points.X_TRAY
+    check(&t, registry.register(c("pt"), tray, c("main"), c("Power Tool"), policy.CEIL_NONE, policy.P_ALL) == registry.R_UNDECLARED, "no ceiling registered: refused")
+    check(&t, registry.register(c("pt"), tray, c("main"), c("Power Tool"), policy.P_NET, policy.P_ALL) == registry.R_UNDECLARED, "not in perm=: refused even if granted")
+    check(&t, registry.register(c("pt"), tray, c("main"), c("Power Tool"), ceil_of(tray), 0) == registry.R_ASK, "declared, not granted: ask")
+    check(&t, registry.count() == 0, "nothing registered before the grant")
+    check(&t, registry.register(c("pt"), tray, c("main"), c("Power Tool"), ceil_of(tray), ceil_of(tray)) == registry.R_OK, "declared + granted: registered")
+    check(&t, registry.active_count(tray) == 1, "active entry counted")
+    check(&t, registry.register(c("pt"), tray, c("main"), c("Power Tool"), ceil_of(tray), ceil_of(tray)) == registry.R_DUP, "same entry twice: dup")
+    check(&t, registry.register(c("pt"), tray, c("other"), c("Two"), ceil_of(tray), ceil_of(tray)) == registry.R_LIMIT, "tray: one icon per app")
+    check(&t, registry.register(c("pt"), points.X_AUTOSTART, c("main"), c("Start"), ceil_of(tray), ceil_of(tray)) == registry.R_UNDECLARED, "a grant for one point does not open another")
+
+    // ---- bad input
+    check(&t, registry.register(c("bad/name"), tray, c("main"), c("x"), ceil_of(tray), ceil_of(tray)) == registry.R_BAD, "bad app name")
+    check(&t, registry.register(c("pt2"), tray, c("a b"), c("x"), ceil_of(tray), ceil_of(tray)) == registry.R_BAD, "key with a space")
+    check(&t, registry.register(c("pt2"), tray, c(""), c("x"), ceil_of(tray), ceil_of(tray)) == registry.R_BAD, "empty key")
+    check(&t, registry.register(c("pt2"), 77, c("main"), c("x"), ceil_of(tray), ceil_of(tray)) == registry.R_BAD, "unknown point")
+    check(&t, registry.register(c("pt2"), tray, c("main"), c("0123456789012345678901234567890123456789"), ceil_of(tray), ceil_of(tray)) == registry.R_BAD, "label too long")
+
+    // ---- defaults: never silent
+    registry.reset()
+    let d: u64 = points.X_DEFAULTS
+    check(&t, registry.register(c("ed"), d, c(".png"), c("Open PNG with Ed"), ceil_of(d), ceil_of(d)) == registry.R_PENDING, "defaults: pending even with the right")
+    check(&t, registry.active_count(d) == 0 && registry.entry_state(0) == registry.S_PENDING, "pending entry is not active")
+    check(&t, registry.confirm(c("app:ed"), 0) == registry.R_FORBIDDEN && registry.entry_state(0) == registry.S_PENDING, "an app cannot confirm its own request")
+    check(&t, registry.confirm(c(""), 0) == registry.R_OK && registry.active_count(d) == 1, "the system dialog confirms")
+    check(&t, registry.confirm(c(""), 0) == registry.R_NONE, "confirm only works on pending entries")
+
+    // ---- removal rights
+    check(&t, registry.remove(c("app:other"), 0) == registry.R_FORBIDDEN && registry.count() == 1, "an app cannot remove another app's entry")
+    check(&t, registry.remove(c("app:ed"), 0) == registry.R_OK && registry.count() == 0, "an app removes its own entry")
+    check(&t, registry.remove(c(""), 0) == registry.R_NONE, "removing a free slot")
+
+    // ---- uninstall + revoke
+    registry.reset()
+    let cm: u64 = points.X_CTXMENU
+    let all: u64 = policy.P_AUTOSTART | policy.P_CTXMENU | policy.P_TRAY | policy.P_DEFAULTS
+    check(&t, registry.register(c("pt"), tray, c("main"), c("PT"), all, all) == registry.R_OK
+        && registry.register(c("pt"), cm, c(".png"), c("Resize"), all, all) == registry.R_OK
+        && registry.register(c("pt"), cm, c(".jpg"), c("Resize"), all, all) == registry.R_OK
+        && registry.register(c("keep"), tray, c("main"), c("Keep"), all, all) == registry.R_OK
+        && registry.register(c("keep"), cm, c(".png"), c("Keep menu"), all, all) == registry.R_OK
+        && registry.register(c("pt"), d, c(".png"), c("PT default"), all, all) == registry.R_PENDING, "six entries of two apps, one pending")
+    check(&t, registry.drop_revoked(c("pt"), all & (policy.P_ALL - policy.P_CTXMENU)) == 2 && registry.count() == 4, "revoking shell.contextmenu drops exactly its entries of that app")
+    check(&t, registry.remove_app(c("pt")) == 2 && registry.count() == 2, "uninstall drops the rest of the app, pending ones too")
+    check(&t, registry.remove_app(c("pt")) == 0 && registry.active_count(tray) == 1, "uninstall leaves other apps alone, and is idempotent")
+    registry.reset()
+    check(&t, registry.register(c("pt"), cm, c(".png"), c("R"), all, all) == registry.R_OK && registry.drop_revoked(c("pt"), 0) == 1 && registry.count() == 0, "lowering the grant to nothing leaves no leftover")
+
+    // ---- capacity
+    registry.reset()
+    var i: u64 = 0
+    var last: u64 = registry.R_OK
+    while i < 40 && last == registry.R_OK {
+        var nm: [u8; 8] = "ap_00\0\0\0"
+        nm[3] = (48 + i / 10) as u8
+        nm[4] = (48 + i % 10) as u8
+        last = registry.register((&nm[0]) as u64, tray, c("main"), c("x"), all, all)
+        i = i + 1
+    }
+    check(&t, last == registry.R_OK && registry.count() == 40, "40 apps fit")
+    registry.reset()
+
+    // ---- text form round trip + hostile lines
+    check(&t, registry.register(c("pt"), cm, c(".png"), c("Resize image"), all, all) == registry.R_OK
+        && registry.register(c("ed"), d, c(".txt"), c("Edit text files"), all, all) == registry.R_PENDING, "two entries to save")
+    let n: u64 = text.serialize((&outb[0]) as u64, 2048)
+    check(&t, n > 0, "serialize")
+    registry.reset()
+    check(&t, text.parse((&outb[0]) as u64, n) == 0 && registry.count() == 2, "parse gives the same two entries back")
+    check(&t, registry.entry_state(registry.find(c("ed"), d, c(".txt"))) == registry.S_PENDING, "pending state survives the file")
+    check(&t, registry.find(c("pt"), cm, c(".png")) != registry.MAX_ENTRIES, "find after load")
+    let junk: u64 = c("bogus.point a a k l\nshell.contextmenu bad/app a k l\n# comment\n\ntray ok a main Fine\n")
+    check(&t, text.parse(junk, 83) == 2 && registry.count() == 1, "bad lines counted and skipped, good line kept")
+
+    // ---- audit line cannot be forged
+    registry.reset()
+    let al: u64 = text.audit_line((&outb[0]) as u64, 2048, c("register"), c("pt"), tray, c("main"), registry.R_ASK)
+    check(&t, al > 0 && al < 160, "audit line fits one line")
+    let forged: u64 = text.audit_line((&outb[0]) as u64, 2048, c("register"), c("x result=ok"), tray, c("k\nsysext"), registry.R_BAD)
+    var has_nl: bool = false
+    var j: u64 = 0
+    while j < forged {
+        if outb[j as usize] == (10 as u8) {
+            has_nl = true
+        }
+        j = j + 1
+    }
+    check(&t, !has_nl, "a hostile key cannot add a second audit line")
+
+    io.fmt_print(f"SYSEXT-HOST: {t.checks - t.fails} passed, {t.fails} failed\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}

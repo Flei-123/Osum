@@ -43,6 +43,12 @@ PERMS = {
     "audio.play": (ENFORCED, None, "play sound"),
     "hotkey": (ENFORCED, None, "a global shortcut: hotkeyd binds a key (from /etc/hotkeys.conf) to one of the app's named bus actions; the app never sees the keys"),
     "window.float": (ENFORCED, None, "a window above the normal ones (layer L_FLOAT, never above the lock screen or task bar)"),
+    # System extensions (docs/SYSTEM-EXTENSIONS.md): lib/sysext decides and the apprights table gates them; the broker that
+    # applies them to the autostart list, menus, tray and file defaults is not wired yet, so they stay DECLARED (honest).
+    "autostart": (DECLARED, None, "the app may register itself to start at login (Settings > Apps > Startup lists it, the person can switch it off)"),
+    "shell.contextmenu": (DECLARED, None, "the app may add entries to the Explorer/desktop right-click menu for the file types it names"),
+    "tray": (DECLARED, None, "the app may show one status icon in the taskbar tray"),
+    "defaults": (DECLARED, None, "the app may ASK to become the default for a file type; the person confirms in a system dialog, never silently"),
     "files.open": (IMPLICIT, "file.open", "open files through the picker; the app gets name and content, never a path"),
     "files.save": (IMPLICIT, "file.save", "save a file through the picker; the app gives name, type and content, never a path"),
     "dialog": (IMPLICIT, "dialog", "message and confirm dialogs owned by the system"),

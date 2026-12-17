@@ -12,7 +12,7 @@ import libc.octets
 
 export {
     P_MIC, P_CAMERA, P_NET, P_FS_HOME, P_NOTIFY, P_CLIP_READ, P_CLIP_WRITE, P_AUDIO_PLAY,
-    P_LOCATION, P_CONTACTS, P_PHONE, P_WINDOW_FLOAT, P_HOTKEY, P_ALL, P_SAFE, F_SANDBOX, NAME_MAX, MAX_APPS,
+    P_LOCATION, P_CONTACTS, P_PHONE, P_WINDOW_FLOAT, P_HOTKEY, P_AUTOSTART, P_CTXMENU, P_TRAY, P_DEFAULTS, N_RIGHTS, P_ALL, P_SAFE, F_SANDBOX, NAME_MAX, MAX_APPS,
     E_OK, E_FULL, E_BADNAME, E_CEIL, CEIL_NONE,
     set_ceiling, get_ceiling, has_ceiling, sandboxed, confined,
     A_CPU, A_WAKE, A_TX, A_RX, acct_addr, acct_get, acct_clear, slot_used, slot_name,
@@ -36,14 +36,23 @@ const P_WINDOW_FLOAT: u64 = 2048
 // W-S3: the app may have a global shortcut (hotkeyd binds a key for one of its named actions). Sensitive: a shortcut is keyboard
 // input the app does not see but triggers -- NOT in P_SAFE, the person allows it.
 const P_HOTKEY: u64 = 4096
-const P_ALL: u64 = 8191
+// System-extension rights (docs/SYSTEM-EXTENSIONS.md, lib/sysext): the app may REGISTER one kind of system extension.
+// All four are sensitive (code that runs at login, entries in system menus, a permanent icon, a say in default apps):
+// NOT in P_SAFE, so a signed package never gets them automatically -- the person allows each one.
+const P_AUTOSTART: u64 = 8192
+const P_CTXMENU: u64 = 16384
+const P_TRAY: u64 = 32768
+const P_DEFAULTS: u64 = 65536
+const N_RIGHTS: u64 = 17 // right bit i has the value 1 << i, i = 0..N_RIGHTS-1
+const P_ALL: u64 = 131071
 // AR-3: the NON-SENSITIVE rights. A package installed from a signed source gets those it declares in perm= granted
 // automatically (like Android's "normal" permissions); everything else (mic, camera, fs.home, location, contacts,
 // phone, window.float) stays default deny until the person allows it. net 4 + notify 16 + clipboard.read 32 +
 // clipboard.write 64 + audio.play 128.
 const P_SAFE: u64 = 244
 
-const F_SANDBOX: u64 = 16384
+// Flag, not a right: passed together with the ceiling (ORIGIN op 4). Kept above P_ALL so rights can grow without a clash.
+const F_SANDBOX: u64 = 262144
 
 const NAME_MAX: u64 = 19 // "app:" + 19 = the 23 characters of a label (origin.LABEL_MAX)
 const MAX_APPS: u64 = 16
@@ -57,7 +66,7 @@ const E_CEIL: u64 = 3 // the grant asks for a right the manifest did not declare
 // CEILING (AR-2). The manifest of an installed app declares what it MAY ever get (`perm=`). A loader registers that
 // set per app; a grant above it is refused (E_CEIL). An app with NO registered ceiling (never looked at) is only
 // limited by the default deny of the grant table. An app whose manifest has no `perm=` is registered with ceiling 0.
-const CEIL_NONE: u64 = 8192 // get_ceiling(): "no ceiling registered" (outside P_ALL)
+const CEIL_NONE: u64 = 1048576 // get_ceiling(): "no ceiling registered" (outside P_ALL and F_SANDBOX)
 
 static mut names: [u8; 384] = [0 as u8; 384]
 static mut masks: [u64; 16] = [0 as u64; 16]
@@ -372,6 +381,10 @@ static mut r_con: [u8; 9] = "contacts\0"
 static mut r_phone: [u8; 6] = "phone\0"
 static mut r_float: [u8; 13] = "window.float\0"
 static mut r_hotkey: [u8; 7] = "hotkey\0"
+static mut r_autostart: [u8; 10] = "autostart\0"
+static mut r_ctxmenu: [u8; 19] = "shell.contextmenu\0\0"
+static mut r_tray: [u8; 5] = "tray\0"
+static mut r_defaults: [u8; 9] = "defaults\0"
 
 fn eq(p: u64, q: u64) -> bool {
     var i: u64 = 0
@@ -428,13 +441,25 @@ fn name_at(i: u64) -> u64 {
     if i == 12 {
         return (&r_hotkey[0]) as u64
     }
+    if i == 13 {
+        return (&r_autostart[0]) as u64
+    }
+    if i == 14 {
+        return (&r_ctxmenu[0]) as u64
+    }
+    if i == 15 {
+        return (&r_tray[0]) as u64
+    }
+    if i == 16 {
+        return (&r_defaults[0]) as u64
+    }
     return 0
 }
 
 // 0 = unknown name
 fn bit_of(name: u64) -> u64 {
     var i: u64 = 0
-    while i < 13 {
+    while i < N_RIGHTS {
         if eq(name, name_at(i)) {
             return 1 << i
         }
@@ -446,7 +471,7 @@ fn bit_of(name: u64) -> u64 {
 // Pointer to the name of a single bit (0 if not exactly one right bit).
 fn name_of_bit(bit: u64) -> u64 {
     var i: u64 = 0
-    while i < 13 {
+    while i < N_RIGHTS {
         if bit == (1 << i) {
             return name_at(i)
         }
