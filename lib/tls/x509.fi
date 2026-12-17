@@ -87,7 +87,7 @@ export {
     cert_is_ca, cert_subject_off, cert_subject_len,
     cert_issuer_off, cert_issuer_len, cert_key_alg, cert_sig_alg,
     cert_not_before, cert_not_after, cert_base, cert_cn_off, cert_cn_len,
-    cert_has_cn,
+    cert_has_cn, cert_issuer_cn,
     cert_mod_ptr, cert_mod_len, cert_exp_ptr, cert_exp_len, cert_ec_ptr,
     ecdsa_der_split,
     store_new, store_free, store_load_pem, store_count, pem_next_block,
@@ -344,39 +344,56 @@ fn cert_new() -> Cert {
         ok: false }
 }
 
-// The common name out of a Name: the LAST RDN whose type is 2.5.4.3, which
-// is what every implementation takes when there are several.
-fn find_cn(c: *mut Cert, off: usize, len: usize) {
+// The common name out of the Name at [off, off+len): the LAST RDN whose type is 2.5.4.3, which
+// is what every implementation takes when there are several. False = no CN (or a malformed Name).
+fn name_cn(c: *mut Cert, off: usize, len: usize, cn_off: *mut usize, cn_len: *mut usize) -> bool {
+    var found: bool = false
     var d: der.Der = der.der_open((*c).base, off, len)
     while !der.der_done(&d) {
         var rdn: der.Der = der.der_open((*c).base, 0, 0)
         if !der.der_enter(&d, der.T_SET, &rdn) {
-            return
+            return found
         }
         while !der.der_done(&rdn) {
             var atv: der.Der = der.der_open((*c).base, 0, 0)
             if !der.der_enter(&rdn, der.T_SEQ, &atv) {
-                return
+                return found
             }
             var tag: u32 = 0
             var o: usize = 0
             var l: usize = 0
             if !der.der_read(&atv, &tag, &o, &l) {
-                return
+                return found
             }
             var cn: [u8; 3] = [85, 4, 3]
             let is_cn: bool = tag == der.T_OID
             && oid_is((*c).base, o, l, (&cn[0]) as u64, 3)
             if !der.der_read(&atv, &tag, &o, &l) {
-                return
+                return found
             }
             if is_cn {
-                (*c).cn_off = o
-                (*c).cn_len = l
-                (*c).has_cn = true
+                *cn_off = o
+                *cn_len = l
+                found = true
             }
         }
     }
+    return found
+}
+
+fn find_cn(c: *mut Cert, off: usize, len: usize) {
+    var o: usize = (*c).cn_off
+    var l: usize = (*c).cn_len
+    if name_cn(c, off, len, &o, &l) {
+        (*c).cn_off = o
+        (*c).cn_len = l
+        (*c).has_cn = true
+    }
+}
+
+// Common name of the issuer, for showing who signed a certificate.
+fn cert_issuer_cn(c: *mut Cert, cn_off: *mut usize, cn_len: *mut usize) -> bool {
+    return name_cn(c, (*c).issuer_off, (*c).issuer_len, cn_off, cn_len)
 }
 
 fn parse_spki(c: *mut Cert, off: usize, len: usize) -> bool {

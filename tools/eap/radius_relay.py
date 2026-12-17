@@ -18,8 +18,13 @@ SERVER_NAME = "radius.htl.test"
 ACCESS_REQUEST, ACCESS_ACCEPT, ACCESS_REJECT, ACCESS_CHALLENGE = 1, 2, 3, 11
 ATTR_USER_NAME, ATTR_STATE, ATTR_VSA, ATTR_EAP, ATTR_MSG_AUTH = 1, 24, 26, 79, 80
 VENDOR_MS, MS_MPPE_SEND, MS_MPPE_RECV = 311, 16, 17
-FAIL_TLS, FAIL_PASSWORD, FAIL_REJECTED, FAIL_UNTRUSTED = 1, 2, 5, 6
-V_NAME, V_UNKNOWN_ISSUER = 4, 5
+# wlanfail.reason values (lib/wlanfail/reason.fi)
+FAIL_PASSWORD, FAIL_REJECTED, FAIL_PIN_MISMATCH, FAIL_NO_METHOD = 2, 5, 6, 9
+FAIL_CERT_UNKNOWN, FAIL_CERT_UNTRUSTED, FAIL_CERT_NAME, FAIL_CERT_EXPIRED, FAIL_CERT_CLOCK = 10, 11, 12, 13, 14
+V_EXPIRED, V_NAME, V_UNKNOWN_ISSUER = 2, 4, 5
+TYPE_PEAP, TYPE_TTLS = 25, 21
+YEAR = 365 * 86400
+TTLS_ONLY_OUTER = "ttlsonly@htl.test"
 MAX_ROUNDS = 60
 
 
@@ -33,6 +38,7 @@ def free_port():
 
 def start_hostapd(work, certs, port):
     with open(os.path.join(work, "users"), "w", encoding="utf-8") as f:
+        f.write(f'"{TTLS_ONLY_OUTER}" TTLS\n')
         f.write('* PEAP,TTLS\n')
         f.write(f'"{USER}" MSCHAPV2,TTLS-PAP "{PASSWORD}" [2]\n')
         f.write(f'"{UTF8_USER}" MSCHAPV2,TTLS-PAP "{UTF8_PASSWORD}" [2]\n')
@@ -123,7 +129,11 @@ class Peer:
     def send(self, eap):
         self.p.stdin.write(eap.hex() + "\n")
         self.p.stdin.flush()
-        return self.p.stdout.readline().split()
+        words = self.p.stdout.readline().split()
+        self.info = ""
+        if words and words[0] == "FAILURE":
+            self.info = self.p.stdout.readline().strip()[len("INFO "):]
+        return words
 
     def close(self):
         try:
@@ -140,6 +150,7 @@ def converse(oracle, port, args, outer):
     peer = Peer(oracle, args)
     eap = bytes([2, 0, 0, 5 + len(outer), 1]) + outer.encode()  # Response/Identity, id 0
     state, rid, words, final, msk = None, 0, ["NONE"], None, b""
+    peer.info = ""
     for _ in range(MAX_ROUNDS):
         pkt, auth = access_request(rid, outer, eap, state)
         rid = (rid + 1) & 255
@@ -155,6 +166,7 @@ def converse(oracle, port, args, outer):
         if words[0] != "SEND":
             break
         eap = bytes.fromhex(words[1])
+    converse.info = peer.info
     peer.close()
     sock.close()
     return words, final, msk
@@ -176,6 +188,53 @@ def server_pin(certs):
     return hashlib.sha256(der).hexdigest()
 
 
+def hello(kind, flags, rid=2):
+    """EAP Request of `kind` with a TLS-method flags octet (0x20 = Start)."""
+    return bytes([1, rid, 0, 6, kind, flags]).hex()
+
+
+def auto_cases(success, failure, scripted, ca, other, pin, now):
+    """Automatic method, trust-on-first-use prompt, cert verdicts and Nak behaviour."""
+    ident = bytes([1, 1, 0, 5, 1]).hex()
+    sends = lambda t: (lambda a: a[0] == "SEND" and bytes.fromhex(a[1])[4] == t)
+    nak = lambda hexs: (lambda a: a[0] == "SEND" and a[1] == hexs)
+    auto = ["auto", USER, PASSWORD, ANON, "0", str(now), "-", "-"]
+    success("auto: server proposes PEAP -> PEAP, MSK == MS-MPPE keys", "auto", USER, PASSWORD,
+            used=TYPE_PEAP)
+    success("auto: server proposes TTLS only -> TTLS, MSK == MS-MPPE keys", "auto", USER, PASSWORD,
+            outer=TTLS_ONLY_OUTER, used=TYPE_TTLS)
+    scripted("auto: PEAP Start is accepted", auto, [ident, hello(25, 0x20)],
+             [lambda a: a[0] == "SEND", sends(TYPE_PEAP)])
+    scripted("auto: TTLS Start is accepted", auto, [ident, hello(21, 0x20)],
+             [lambda a: a[0] == "SEND", sends(TYPE_TTLS)])
+    scripted("auto: unsupported type (MD5) is Nak'd with PEAP and TTLS", auto,
+             [ident, bytes([1, 2, 0, 6, 4, 0]).hex()], [lambda a: a[0] == "SEND", nak("02020007031915")])
+    scripted("fixed PEAP: TTLS request is Nak'd with PEAP only", ["peap"] + auto[1:],
+             [ident, hello(21, 0x20)], [lambda a: a[0] == "SEND", nak("020200060319")])
+    scripted("Nak then EAP-Failure = no common method, server offered MD5(4)", auto,
+             [ident, bytes([1, 2, 0, 6, 4, 0]).hex(), bytes([4, 3, 0, 4]).hex()],
+             [lambda a: a[0] == "SEND", lambda a: a[0] == "SEND",
+              lambda a: a[:2] == ["FAILURE", str(FAIL_NO_METHOD)] and a[-1] == "4"])
+    scripted("EAP-Failure right after the Identity is a plain rejection", auto,
+             [ident, bytes([4, 1, 0, 4]).hex()],
+             [lambda a: a[0] == "SEND", lambda a: a[:2] == ["FAILURE", str(FAIL_REJECTED)] and a[-1] == "-"])
+    failure("first contact (no CA, no pin) stops before the credentials: cert-unknown", "auto", USER,
+            PASSWORD, FAIL_CERT_UNKNOWN, ask="1", info="radius.htl.test | HTL Gate CA")
+    failure("first contact over TTLS stops before PAP is sent", "ttls", USER, PASSWORD,
+            FAIL_CERT_UNKNOWN, ask="1")
+    success("first contact accepted: the shown fingerprint as pin connects", "auto", USER, PASSWORD,
+            pin=pin, ask="1", used=TYPE_PEAP)
+    success("a configured CA never asks", "auto", USER, PASSWORD, "1", ca, SERVER_NAME, ask="1",
+            used=TYPE_PEAP)
+    failure("pinned certificate changed: pin-mismatch (not cert-unknown)", "auto", USER, PASSWORD,
+            FAIL_PIN_MISMATCH, pin="00" * 32, ask="1")
+    failure("expired certificate: cert-expired", "auto", USER, PASSWORD, FAIL_CERT_EXPIRED, V_EXPIRED,
+            "1", ca, SERVER_NAME, at=int(now) + 2 * YEAR)
+    failure("device clock before the certificate: cert-clock", "auto", USER, PASSWORD, FAIL_CERT_CLOCK,
+            verify="1", ca=ca, sname=SERVER_NAME, at=int(now) - 2 * YEAR)
+    failure("auto: wrong password over PEAP -> E=691", "auto", USER, "wrong", FAIL_PASSWORD)
+
+
 def main():
     oracle, certs = sys.argv[1], sys.argv[2]
     now = str(int(time.time()))
@@ -190,20 +249,35 @@ def main():
             bad += 1
             print(f"  FAIL  {name}: {info}")
 
-    def success(name, method, user, pw, verify="0", ca="-", sname="-", pin="-"):
-        w, final, msk = converse(oracle, port, [method, user, pw, ANON, verify, now, ca, sname, pin],
-                                 ANON)
-        check(name, w[0] == "SUCCESS" and final == ACCESS_ACCEPT and len(msk) == 64
-              and w[1] == msk.hex(), f"peer={w[:2]} radius={final} msk={msk.hex()[:16]}")
+    def args_for(method, user, pw, verify, ca, sname, pin, ask, at):
+        return [method, user, pw, ANON, verify, str(at if at is not None else now), ca, sname, pin, ask]
+
+    def success(name, method, user, pw, verify="0", ca="-", sname="-", pin="-", ask="0", outer=ANON,
+                used=None):
+        w, final, msk = converse(oracle, port, args_for(method, user, pw, verify, ca, sname, pin, ask,
+                                                        None), outer)
+        good = (w[0] == "SUCCESS" and final == ACCESS_ACCEPT and len(msk) == 64 and w[1] == msk.hex()
+                and (used is None or w[2] == str(used)))
+        check(name, good, f"peer={w[:3]} radius={final} msk={msk.hex()[:16]}")
 
     def failure(name, method, user, pw, reason, verdict=None, verify="0", ca="-", sname="-",
-                pin="-"):
-        w, final, _ = converse(oracle, port, [method, user, pw, ANON, verify, now, ca, sname, pin],
+                pin="-", ask="0", at=None, info=None):
+        w, final, _ = converse(oracle, port, args_for(method, user, pw, verify, ca, sname, pin, ask, at),
                                ANON)
         good = w[0] == "FAILURE" and w[1] == str(reason) and final != ACCESS_ACCEPT
         if verdict is not None:
             good = good and len(w) > 2 and w[2] == str(verdict)
-        check(name, good, f"peer={w} radius={final}")
+        if info is not None:
+            good = good and converse.info == info
+        check(name, good, f"peer={w} info={converse.info!r} radius={final}")
+
+    def scripted(name, args, steps, want):
+        """Fake EAP server: `steps` are EAP packets (hex); `want` checks each peer answer line."""
+        peer = Peer(oracle, args)
+        answers = [peer.send(bytes.fromhex(x)) for x in steps]
+        peer.close()
+        good = len(answers) == len(want) and all(f(a) for f, a in zip(want, answers))
+        check(name, good, f"answers={answers}")
 
     good, info = early_success(oracle, now)
     check("early EAP-Success without tunnel is refused", good, info)
@@ -220,17 +294,20 @@ def main():
         failure("TTLS wrong password -> rejected", "ttls", USER, "wrong", FAIL_REJECTED)
         success("PEAP verified against the right CA + name", "peap", USER, PASSWORD, "1", ca,
                 SERVER_NAME)
-        failure("PEAP refuses an unknown CA", "peap", USER, PASSWORD, FAIL_TLS, V_UNKNOWN_ISSUER,
+        failure("PEAP refuses an unknown CA: reason cert-untrusted", "peap", USER, PASSWORD,
+                FAIL_CERT_UNTRUSTED, V_UNKNOWN_ISSUER,
                 "1", other, SERVER_NAME)
-        failure("PEAP refuses a wrong server name", "peap", USER, PASSWORD, FAIL_TLS, V_NAME, "1",
+        failure("PEAP refuses a wrong server name: reason cert-name", "peap", USER, PASSWORD,
+                FAIL_CERT_NAME, V_NAME, "1",
                 ca, "evil.example")
         pin = server_pin(certs)
         wrong_pin = "00" * 32
         success("PEAP with the pinned server certificate", "peap", USER, PASSWORD, pin=pin)
         failure("PEAP refuses a server that does not match the pin", "peap", USER, PASSWORD,
-                FAIL_UNTRUSTED, pin=wrong_pin)
+                FAIL_PIN_MISMATCH, pin=wrong_pin)
         failure("TTLS refuses a pin mismatch before PAP is sent", "ttls", USER, PASSWORD,
-                FAIL_UNTRUSTED, pin=wrong_pin)
+                FAIL_PIN_MISMATCH, pin=wrong_pin)
+        auto_cases(success, failure, scripted, ca, other, pin, now)
     finally:
         hostapd.terminate()
         hostapd.wait(timeout=5)

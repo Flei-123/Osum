@@ -1,69 +1,138 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// kernel/app/eapd/eapstatus.fi -- the one-line result file /run/eapd.status read by `wlanctl connect`
-// and the connect dialog: `ok|failed <reason>|failed credentials` plus ` server=<64 hex>` once the
-// RADIUS server showed its certificate (the fingerprint the person can compare and that gets pinned).
+// kernel/app/eapd/eapstatus.fi -- the result file /run/eapd.status read by `wlanctl connect` and the
+// connect dialog. First line: `ok` | `failed <reason token>` | `failed credentials` (no login saved yet),
+// plus ` server=<64 hex>` once the RADIUS server showed its certificate (the fingerprint the person can
+// compare and that gets pinned). The token is `wlanfail.reason.token` of the peer's failure reason.
+// Detail lines follow when known, one `key=value` each (values come from the network and are
+// sanitized by lib/eap/certinfo.fi): subject, issuer, valid (unix not-before..not-after), method (EAP
+// type in use), offered (EAP types the server asked for that we refused, comma separated).
 import std.rt
 import std.io
 import eap.peer
+import eap.packet
 import eap.certpin
+import eap.certinfo
+import wlanfail.reason
 
 export { status_ok, status_failure, status_no_credentials }
 
-const LINE_CAP: usize = 128
+const FILE_CAP: usize = 512
 const CHAR_NL: u8 = 10
+const CHAR_COMMA: u8 = 44
+const DECIMAL_BASE: u64 = 10
+const DIGIT_0: u64 = 48
+const OFFERED_CAP: usize = 4
 
 fn push_text(b: *mut rt.Buf, text: u64) {
     rt.buf_push_bytes(b, text, rt.c_length(text))
 }
 
-fn write_line(word: u64, pr: *mut peer.Peer) {
-    var pin: [u8; 32] = [0; 32]
-    let have: bool = peer.peer_server_pin(pr, (&pin[0]) as u64)
-    write_text(word, (&pin[0]) as u64, have)
+fn push_num(b: *mut rt.Buf, v: u64) {
+    var digits: [u8; 20] = [0; 20]
+    var n: usize = 0
+    var x: u64 = v
+    while n == 0 || x > 0 {
+        digits[n] = (DIGIT_0 + x % DECIMAL_BASE) as u8
+        x = x / DECIMAL_BASE
+        n = n + 1
+    }
+    while n > 0 {
+        n = n - 1
+        rt.buf_push(b, digits[n])
+    }
 }
 
-fn write_text(word: u64, pin32: u64, have_pin: bool) {
-    var line: rt.Buf = rt.buf_new()
-    push_text(&line, word)
-    if have_pin {
-        var key: [u8; 9] = " server=\0"
-        var hex: [u8; 65] = [0; 65]
-        certpin.pin_hex(pin32, (&hex[0]) as u64)
-        push_text(&line, (&key[0]) as u64)
-        push_text(&line, (&hex[0]) as u64)
+// "\nkey=" + value bytes.
+fn push_field(b: *mut rt.Buf, key: u64, value: u64, vlen: usize) {
+    rt.buf_push(b, CHAR_NL)
+    push_text(b, key)
+    rt.buf_push(b, 61 as u8)
+    rt.buf_push_bytes(b, value, vlen)
+}
+
+fn push_server(b: *mut rt.Buf, pr: *mut peer.Peer) {
+    var pin: [u8; 32] = [0; 32]
+    if !peer.peer_server_pin(pr, (&pin[0]) as u64) { return }
+    var key: [u8; 9] = " server=\0"
+    var hex: [u8; 65] = [0; 65]
+    certpin.pin_hex((&pin[0]) as u64, (&hex[0]) as u64)
+    push_text(b, (&key[0]) as u64)
+    push_text(b, (&hex[0]) as u64)
+}
+
+fn push_details(b: *mut rt.Buf, pr: *mut peer.Peer) {
+    var k_subject: [u8; 8] = "subject\0"
+    var k_issuer: [u8; 7] = "issuer\0"
+    var k_valid: [u8; 6] = "valid\0"
+    var k_method: [u8; 7] = "method\0"
+    var k_offered: [u8; 8] = "offered\0"
+    var info: certinfo.CertInfo = certinfo.info_new()
+    if peer.peer_server_info(pr, &info) {
+        push_field(b, (&k_subject[0]) as u64, (&info.subject[0]) as u64, info.subject_len)
+        push_field(b, (&k_issuer[0]) as u64, (&info.issuer[0]) as u64, info.issuer_len)
+        rt.buf_push(b, CHAR_NL)
+        push_text(b, (&k_valid[0]) as u64)
+        rt.buf_push(b, 61 as u8)
+        push_num(b, info.not_before)
+        rt.buf_push(b, 45 as u8)
+        push_num(b, info.not_after)
     }
-    rt.buf_push(&line, CHAR_NL)
+    if peer.peer_method(pr) != peer.METHOD_AUTO {
+        rt.buf_push(b, CHAR_NL)
+        push_text(b, (&k_method[0]) as u64)
+        rt.buf_push(b, 61 as u8)
+        push_num(b, peer.peer_method(pr))
+    }
+    push_offered(b, pr, (&k_offered[0]) as u64)
+}
+
+fn push_offered(b: *mut rt.Buf, pr: *mut peer.Peer, key: u64) {
+    var types: [u8; 4] = [0; 4]
+    let n: usize = peer.peer_offered(pr, (&types[0]) as u64)
+    if n == 0 { return }
+    rt.buf_push(b, CHAR_NL)
+    push_text(b, key)
+    rt.buf_push(b, 61 as u8)
+    var i: usize = 0
+    while i < n && i < OFFERED_CAP {
+        if i > 0 { rt.buf_push(b, CHAR_COMMA) }
+        push_num(b, types[i] as u64)
+        i = i + 1
+    }
+}
+
+fn write_file(b: *mut rt.Buf) {
+    rt.buf_push(b, CHAR_NL)
     var path: [u8; 17] = "/run/eapd.status\0"
-    if line.len <= LINE_CAP && !rt.write_file((&path[0]) as u64, line.ptr, line.len) {
+    if (*b).len <= FILE_CAP && !rt.write_file((&path[0]) as u64, (*b).ptr, (*b).len) {
         io.eprint_line("eapd: cannot write /run/eapd.status")
     }
-    rt.buf_free(&line)
+    rt.buf_free(b)
 }
 
 fn status_ok(pr: *mut peer.Peer) {
     var ok: [u8; 3] = "ok\0"
-    write_line((&ok[0]) as u64, pr)
+    var line: rt.Buf = rt.buf_new()
+    push_text(&line, (&ok[0]) as u64)
+    push_server(&line, pr)
+    push_details(&line, pr)
+    write_file(&line)
 }
 
 // No peer here: the previous one may already be freed, its fingerprint is not this attempt's.
 fn status_no_credentials() {
     var nocreds: [u8; 19] = "failed credentials\0"
-    write_text((&nocreds[0]) as u64, 0, false)
+    var line: rt.Buf = rt.buf_new()
+    push_text(&line, (&nocreds[0]) as u64)
+    write_file(&line)
 }
 
 fn status_failure(pr: *mut peer.Peer) {
-    var proto: [u8; 16] = "failed protocol\0"
-    var tls: [u8; 11] = "failed tls\0"
-    var pw: [u8; 16] = "failed password\0"
-    var proof: [u8; 14] = "failed server\0"
-    var untrusted: [u8; 17] = "failed untrusted\0"
-    var rejected: [u8; 16] = "failed rejected\0"
-    let reason: u64 = peer.peer_fail_reason(pr)
-    var msg: u64 = (&rejected[0]) as u64
-    if reason == peer.FAIL_PROTOCOL { msg = (&proto[0]) as u64 }
-    if reason == peer.FAIL_TLS { msg = (&tls[0]) as u64 }
-    if reason == peer.FAIL_PASSWORD { msg = (&pw[0]) as u64 }
-    if reason == peer.FAIL_SERVER_PROOF { msg = (&proof[0]) as u64 }
-    if reason == peer.FAIL_UNTRUSTED { msg = (&untrusted[0]) as u64 }
-    write_line(msg, pr)
+    var head: [u8; 8] = "failed \0"
+    var line: rt.Buf = rt.buf_new()
+    push_text(&line, (&head[0]) as u64)
+    push_text(&line, reason.token(peer.peer_fail_reason(pr)))
+    push_server(&line, pr)
+    push_details(&line, pr)
+    write_file(&line)
 }

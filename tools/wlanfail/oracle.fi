@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/wlanfail/oracle.fi -- host driver for lib/wlanfail + the layer mappings (run by tools/wlanfail/run.sh):
+//   token <n>                -> token text of reason n
+//   from <token>             -> reason number ("0" for unknown text)
+//   mschap <code>            -> reason of an MSCHAPv2 E= code
+//   join <rc> <eap reason>   -> reason of a join result (rc is negative: pass the magnitude)
+//   x509 <verdict>           -> reason of a server certificate verdict
+//   cred <reason> <ent 0|1>  -> 1 when the reason says "the secret is wrong"
+//   proc <text>              -> "<reason> <status>" read from a /proc/wlan text
+//   eap <text>               -> "<reason> ok=<0|1> pin=<hex|-> subject=<..> issuer=<..> valid=<a>-<b> method=<n> offered=<..>"
+import std.io
+import std.rt
+import eap.certreason
+import wlan.joinreason
+import wlanfail.reason
+import wlanfail.view
+
+fn number(s: u64) -> u64 {
+    var v: u64 = 0
+    var i: usize = 0
+    while i < rt.c_length(s) {
+        v = v * 10 + (rt.ld8(s, i) as u64 - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn print_num(v: u64) {
+    var b: rt.Buf = rt.buf_new()
+    var digits: [u8; 20] = [0; 20]
+    var n: usize = 0
+    var x: u64 = v
+    while n == 0 || x > 0 {
+        digits[n] = (48 + x % 10) as u8
+        x = x / 10
+        n = n + 1
+    }
+    while n > 0 {
+        n = n - 1
+        rt.buf_push(&b, digits[n])
+    }
+    io.print_bytes(b.ptr, b.len)
+    rt.buf_free(&b)
+}
+
+fn show_eap(text: u64) {
+    var v: view.EapView = view.eap_view_new()
+    if !view.eap_parse(text, rt.c_length(text), &v) {
+        io.print_line("refused")
+        return
+    }
+    print_num(v.reason)
+    io.print(" ok=")
+    if v.ok { io.print("1") } else { io.print("0") }
+    io.print(" pin=")
+    if v.have_pin { io.print_bytes((&v.pin[0]) as u64, 64) } else { io.print("-") }
+    io.print(" subject=")
+    io.print_bytes((&v.subject[0]) as u64, v.subject_len)
+    io.print(" issuer=")
+    io.print_bytes((&v.issuer[0]) as u64, v.issuer_len)
+    io.print(" valid=")
+    print_num(v.valid_from)
+    io.print("-")
+    print_num(v.valid_to)
+    io.print(" method=")
+    print_num(v.method)
+    io.print(" offered=")
+    io.print_bytes((&v.offered[0]) as u64, v.offered_len)
+    io.print_line("")
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 3 { return 2 }
+    let cmd: u64 = rt.arg_ptr(start, 1)
+    let a: u64 = rt.arg_ptr(start, 2)
+    let c0: u8 = rt.ld8(cmd, 0)
+    if c0 == 116 as u8 { // token
+        io.print_bytes(reason.token(number(a)), reason.token_len(number(a)) as usize)
+        io.print_line("")
+    } else if c0 == 102 as u8 { // from
+        print_num(reason.from_token(a, rt.c_length(a) as u64))
+        io.print_line("")
+    } else if c0 == 109 as u8 { // mschap
+        print_num(reason.from_mschapv2(number(a)))
+        io.print_line("")
+    } else if c0 == 106 as u8 && rt.arg_count(start) > 3 { // join
+        print_num(joinreason.from_join(0 - (number(a) as i64), number(rt.arg_ptr(start, 3))))
+        io.print_line("")
+    } else if c0 == 120 as u8 { // x509
+        print_num(certreason.from_x509(number(a) as u32))
+        io.print_line("")
+    } else if c0 == 99 as u8 && rt.arg_count(start) > 3 { // cred
+        let ent: bool = number(rt.arg_ptr(start, 3)) == 1
+        if reason.is_credentials(number(a), ent) { io.print_line("1") } else { io.print_line("0") }
+    } else if c0 == 112 as u8 { // proc
+        print_num(view.proc_reason(a, rt.c_length(a)))
+        io.print(" ")
+        print_num(view.proc_status(a, rt.c_length(a)))
+        io.print_line("")
+    } else if c0 == 101 as u8 { // eap
+        show_eap(a)
+    } else {
+        return 2
+    }
+    return 0
+}

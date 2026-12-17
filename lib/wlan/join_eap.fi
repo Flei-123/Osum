@@ -12,13 +12,15 @@ import wlan.mgmt
 
 export {
     join_eap_set, join_eap_off, eap_enabled, eap_authenticate,
-    EAPH_SILENT, EAPH_SUCCESS, EAPH_FAILURE, EAP_OUT_MAX, J_EAP_TIMEOUT, J_EAP_FAILED
+    EAPH_SILENT, EAPH_SUCCESS, EAPH_FAILURE, EAPH_REASON_BASE, EAP_OUT_MAX, J_EAP_TIMEOUT, J_EAP_FAILED
 }
 
 // Hook result: > 0 = length of the EAP response in `out`; the rest are verdicts.
 const EAPH_SILENT: i64 = 0 // nothing to send (retransmission, malformed, not for us)
 const EAPH_SUCCESS: i64 = -1 // authenticated; `out` holds the 32-octet PMK
 const EAPH_FAILURE: i64 = -2 // rejected or protocol error, give up
+// A failure that names its cause: code = EAPH_REASON_BASE - reason (wlanfail.reason value).
+const EAPH_REASON_BASE: i64 = -16
 const EAP_OUT_MAX: usize = 1500
 const J_EAP_TIMEOUT: i64 = -116
 const J_EAP_FAILED: i64 = -117
@@ -53,7 +55,10 @@ fn answer(j: *mut join.Join, g: *mut device.Device, mac: u64, bssid: u64, body: 
     let out: u64 = (&(*j).eap_out[0]) as u64
     let r: i64 = f((*j).eap_ctx, body, blen as u64, out + eapol.HEADER_LEN as u64)
     if r == EAPH_SUCCESS { return EAPH_SUCCESS }
-    if r < 0 { return EAPH_FAILURE }
+    if r < 0 {
+        if r <= EAPH_REASON_BASE { (*j).eap_reason = (EAPH_REASON_BASE - r) as u64 }
+        return EAPH_FAILURE
+    }
     if r == 0 { return EAPH_SILENT }
     if r as usize > EAP_OUT_MAX - eapol.HEADER_LEN { return EAPH_FAILURE }
     let n: usize = eapol.build(out, eapol.TYPE_EAP, out + eapol.HEADER_LEN as u64, r as usize)
@@ -72,6 +77,8 @@ fn eap_authenticate(j: *mut join.Join, s: *mut connect.Session, g: *mut device.D
     mac: u64, bssid: u64) -> i64 {
     var rounds: u64 = 0
     var started: bool = false
+    (*j).eap_reason = 0
+    (*j).eap_seen = 0
     var wait_ms: u64 = EAP_FIRST_WAIT_MS
     while rounds < EAP_ROUNDS_MAX {
         let n: i64 = join.wait_frame_for(j, g, join.KIND_EAPOL, bssid, join.MAX_WAIT, wait_ms)
@@ -87,6 +94,7 @@ fn eap_authenticate(j: *mut join.Join, s: *mut connect.Session, g: *mut device.D
             var kind: u64 = 0
             var blen: usize = 0
             if eapol.parse(p, n as usize - off as usize, &kind, &blen) && kind == eapol.TYPE_EAP {
+                (*j).eap_seen = (*j).eap_seen + 1
                 let r: i64 = answer(j, g, mac, bssid, p + eapol.HEADER_LEN as u64, blen)
                 if r == EAPH_FAILURE { return J_EAP_FAILED }
                 if r == EAPH_SUCCESS {

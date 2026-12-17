@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import msg
+import wlanfail.reason
+import wlanfail.view
+
+export { refresh, current, message, trust_pending, pin_text }
+
+// Why the last Wi-Fi connection failed, for every host of the connect flow (quick settings flyout,
+// Settings, welcome). The kernel names the reason (`fail=<token>` in /proc/wlan, lib/wlanfail/reason.fi);
+// for 802.1X /run/eapd.status adds the server certificate and the EAP methods the server asked for.
+// The text is the locale entry `wlan.fail.<token>` + its `.hint`; nobody matches message text.
+const PROC_CAP: u64 = 4096
+const STATUS_CAP: u64 = 600
+const TEXT_CAP: u64 = 900
+const KEY_CAP: u64 = 64
+const HEX_SHOWN: u64 = 32
+
+static mut p_proc: [u8; 11] = "/proc/wlan\0"
+static mut p_status: [u8; 17] = "/run/eapd.status\0"
+static mut k_prefix: [u8; 11] = "wlan.fail.\0"
+static mut k_hint: [u8; 6] = ".hint\0"
+static mut k_server: [u8; 22] = "wlan.fail.cert.server\0"
+static mut k_issuer: [u8; 22] = "wlan.fail.cert.issuer\0"
+static mut k_print: [u8; 27] = "wlan.fail.cert.fingerprint\0"
+static mut proc_buf: [u8; 4096] = [0 as u8; 4096]
+static mut status_buf: [u8; 600] = [0 as u8; 600]
+static mut text_buf: [u8; 900] = [0 as u8; 900]
+static mut key_buf: [u8; 64] = [0 as u8; 64]
+// A static needs a literal initializer; `refresh` resets it with view.eap_view_new().
+static mut eap_view: view.EapView = view.EapView { reason: 0, ok: false, have_pin: false, pin: [0; 65],
+    subject: [0; 64], subject_len: 0, issuer: [0; 64], issuer_len: 0, valid_from: 0, valid_to: 0, method: 0,
+    offered: [0; 24], offered_len: 0 }
+static mut why: u64 = 0
+
+fn read_file(path: u64, dst: u64, cap: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) { return 0 }
+    var n: u64 = 0
+    var r: u64 = ulib.sys(ulib.SYS_READ, fd, dst, cap - 1)
+    if !ulib.bad(r) { n = r }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    *((dst + n) as *mut u8) = 0 as u8
+    return n
+}
+
+// Re-reads the kernel state; returns the reason (R_NONE = nothing failed or nothing known).
+fn refresh() -> u64 {
+    let pn: u64 = read_file((&p_proc[0 as usize]) as u64, (&proc_buf[0 as usize]) as u64, PROC_CAP)
+    why = view.proc_reason((&proc_buf[0 as usize]) as u64, pn as usize)
+    eap_view = view.eap_view_new()
+    let sn: u64 = read_file((&p_status[0 as usize]) as u64, (&status_buf[0 as usize]) as u64, STATUS_CAP)
+    if !view.eap_parse((&status_buf[0 as usize]) as u64, sn as usize, &eap_view) {
+        eap_view = view.eap_view_new()
+    }
+    // The supplicant knows the more precise cause (e.g. cert-unknown) when the kernel only saw "EAP failed".
+    if eap_view.reason != reason.R_NONE && (why == reason.R_EAP_REJECTED || why == reason.R_NONE) {
+        why = eap_view.reason
+    }
+    return why
+}
+
+fn current() -> u64 { return why }
+
+fn key_of(suffix: u64) -> u64 {
+    var n: u64 = ulib.strcpy((&key_buf[0 as usize]) as u64, (&k_prefix[0 as usize]) as u64)
+    let tok: u64 = reason.token(why)
+    n = n + ulib.strcpy((&key_buf[0 as usize]) as u64 + n, tok)
+    if suffix != 0 { n = n + ulib.strcpy((&key_buf[0 as usize]) as u64 + n, suffix) }
+    return (&key_buf[0 as usize]) as u64
+}
+
+fn put(at: u64, s: u64) -> u64 {
+    if at + 2 >= TEXT_CAP { return at }
+    return at + ulib.strcpy((&text_buf[0 as usize]) as u64 + at, s)
+}
+
+fn put_bytes(at: u64, s: u64, n: u64) -> u64 {
+    var i: u64 = 0
+    var o: u64 = at
+    while i < n && o + 2 < TEXT_CAP {
+        text_buf[o as usize] = *((s + i) as *mut u8)
+        o = o + 1
+        i = i + 1
+    }
+    text_buf[o as usize] = 0 as u8
+    return o
+}
+
+fn put_line(at: u64, label_key: u64, s: u64, n: u64) -> u64 {
+    var o: u64 = put(at, (&nl_text[0 as usize]) as u64)
+    o = put(o, msg.get(label_key))
+    o = put(o, (&colon[0 as usize]) as u64)
+    return put_bytes(o, s, n)
+}
+
+static mut nl_text: [u8; 2] = "\n\0"
+static mut colon: [u8; 3] = ": \0"
+static mut one_space: [u8; 2] = " \0"
+
+// Reason text + hint; for a server certificate question also what the person needs to judge it.
+fn message() -> u64 {
+    if why == reason.R_NONE { return 0 }
+    var o: u64 = put(0, msg.get(key_of(0)))
+    o = put(o, (&one_space[0 as usize]) as u64)
+    o = put(o, msg.get(key_of((&k_hint[0 as usize]) as u64)))
+    if eap_view.subject_len > 0 {
+        o = put_line(o, (&k_server[0 as usize]) as u64, (&eap_view.subject[0 as usize]) as u64, eap_view.subject_len as u64)
+    }
+    if eap_view.issuer_len > 0 {
+        o = put_line(o, (&k_issuer[0 as usize]) as u64, (&eap_view.issuer[0 as usize]) as u64, eap_view.issuer_len as u64)
+    }
+    if eap_view.have_pin {
+        o = put_line(o, (&k_print[0 as usize]) as u64, (&eap_view.pin[0 as usize]) as u64, HEX_SHOWN)
+    }
+    return (&text_buf[0 as usize]) as u64
+}
+
+// First contact with an unknown server certificate: the Connect button then means "trust and connect".
+fn trust_pending() -> bool {
+    return why == reason.R_CERT_UNKNOWN && eap_view.have_pin
+}
+
+fn pin_text() -> u64 { return (&eap_view.pin[0 as usize]) as u64 }

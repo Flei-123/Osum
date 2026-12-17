@@ -4,7 +4,7 @@ import wlanprof.eaprec
 
 export {
     MAX_PROFILES, NONE, SSID_MAX, PSK_MIN, PSK_MAX, RENDER_CAP,
-    clear, count, ssid_at, psk_at, auto_at, find, put, put_eap, set_auto, remove,
+    clear, count, ssid_at, psk_at, auto_at, find, put, put_eap, set_eap_pin, set_auto, remove,
     held, set_held, parse, render, valid_text
 }
 
@@ -35,6 +35,7 @@ static mut tmp_ssid: [u8; 40] = [0 as u8; 40]
 static mut tmp_psk: [u8; 72] = [0 as u8; 72]
 static mut tmp_identity: [u8; 72] = [0 as u8; 72]
 static mut tmp_anon: [u8; 72] = [0 as u8; 72]
+static mut tmp_pin: [u8; 72] = [0 as u8; 72]
 static mut tmp_digits: [u64; 2] = [0 as u64; 2]
 
 fn text_len(p: u64) -> u64 {
@@ -176,7 +177,7 @@ fn put(ssid: u64, psk: u64, auto: bool) -> bool {
 fn put_eap(ssid: u64, method: u64, ca: u64, identity: u64, anon: u64, password: u64, auto: bool) -> bool {
     let cap: u64 = eaprec.FIELD_CAP - 1
     if !valid_text(ssid, 1, SSID_MAX) || !valid_text(identity, 1, cap) || !valid_text(anon, 0, cap)
-        || !valid_text(password, 1, cap) || method > eaprec.METHOD_TTLS || ca > eaprec.CA_NONE {
+        || !valid_text(password, 1, cap) || method > eaprec.METHOD_AUTO || ca > eaprec.CA_NONE {
         return false
     }
     let i: u64 = row_for(ssid)
@@ -187,6 +188,16 @@ fn put_eap(ssid: u64, method: u64, ca: u64, identity: u64, anon: u64, password: 
     wipe(psk_slot(i), PSK_CAP)
     eaprec.set_row(i, method, ca, identity, anon, password)
     set_auto(i, auto)
+    return true
+}
+
+// Remembers the RADIUS server certificate the person trusted for this network (64 hex, "" = none).
+fn set_eap_pin(ssid: u64, pin: u64) -> bool {
+    let i: u64 = find(ssid)
+    if i == NONE || !eaprec.is_eap(i) || !valid_text(pin, 0, eaprec.FIELD_CAP - 1) {
+        return false
+    }
+    eaprec.set_pin(i, pin)
     return true
 }
 
@@ -262,19 +273,25 @@ fn take_eap_fields(text: u64, from: u64, end: u64) -> bool {
     if anon_to >= end {
         return false
     }
-    return take_field(text, from, ssid_to, (&tmp_ssid[0 as usize]) as u64, SSID_CAP)
+    // The pin is an optional trailing field; older files end after the password.
+    let pw_to: u64 = field_end(text, anon_to + 1, end)
+    var pin_ok: bool = true
+    if pw_to < end { pin_ok = take_field(text, pw_to + 1, end, (&tmp_pin[0 as usize]) as u64, 72) }
+    return pin_ok && take_field(text, from, ssid_to, (&tmp_ssid[0 as usize]) as u64, SSID_CAP)
         && take_field(text, ssid_to + 5, id_to, (&tmp_identity[0 as usize]) as u64, PSK_CAP)
         && take_field(text, id_to + 1, anon_to, (&tmp_anon[0 as usize]) as u64, PSK_CAP)
-        && take_field(text, anon_to + 1, end, (&tmp_psk[0 as usize]) as u64, PSK_CAP)
+        && take_field(text, anon_to + 1, pw_to, (&tmp_psk[0 as usize]) as u64, PSK_CAP)
 }
 
 fn parse_eap_line(text: u64, at: u64, end: u64, auto: bool) {
     if end - at >= 12 && take_eap_fields(text, at + 4, end) {
         let _ok: bool = put_eap((&tmp_ssid[0 as usize]) as u64, tmp_digits[0 as usize], tmp_digits[1 as usize],
             (&tmp_identity[0 as usize]) as u64, (&tmp_anon[0 as usize]) as u64, (&tmp_psk[0 as usize]) as u64, auto)
+        let _p: bool = set_eap_pin((&tmp_ssid[0 as usize]) as u64, (&tmp_pin[0 as usize]) as u64)
     }
     wipe((&tmp_identity[0 as usize]) as u64, 72)
     wipe((&tmp_anon[0 as usize]) as u64, 72)
+    wipe((&tmp_pin[0 as usize]) as u64, 72)
     wipe((&tmp_psk[0 as usize]) as u64, PSK_CAP)
 }
 
@@ -361,6 +378,10 @@ fn render_eap_row(dst: u64, at: u64, max: u64, i: u64) -> u64 {
     o = put_text(dst, o, max, eaprec.anon_at(i))
     o = put_byte(dst, o, max, TAB)
     o = put_text(dst, o, max, eaprec.password_at(i))
+    if byte_at(eaprec.pin_at(i), 0) != 0 as u8 {
+        o = put_byte(dst, o, max, TAB)
+        o = put_text(dst, o, max, eaprec.pin_at(i))
+    }
     return put_byte(dst, o, max, NEWLINE)
 }
 

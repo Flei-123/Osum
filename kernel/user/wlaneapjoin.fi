@@ -6,12 +6,12 @@ import wlanprof.eaprec
 
 export { join, forget_credentials }
 
-// Starts `wlanctl connect SSID --eap M --user U --password P [--anon A] [--ca PEM | --trust none]` for one
+// Starts `wlanctl connect SSID --eap M --user U --password P [--anon A] [--pin HEX] [--ca PEM | --trust none]` for one
 // enterprise login. wlanctl writes /etc/wlan.conf + /etc/wlan.eap and rejoins; /bin/eapd answers the
 // 802.1X exchange. The join takes seconds, so the child is not waited for (ignore_children reaps it);
 // callers watch the link state like for a passphrase connect. Used by the connect dialogs and by
 // wlanprofstore.activate (saved profile, auto-connect).
-const ARGC_MAX: u64 = 13
+const ARGC_MAX: u64 = 15
 
 static mut p_wlanctl: [u8; 13] = "/bin/wlanctl\0"
 static mut p_eap_creds: [u8; 14] = "/etc/wlan.eap\0"
@@ -22,6 +22,8 @@ static mut a_password: [u8; 11] = "--password\0"
 static mut a_anon: [u8; 7] = "--anon\0"
 static mut a_ca: [u8; 5] = "--ca\0"
 static mut a_trust: [u8; 8] = "--trust\0"
+static mut a_pin: [u8; 6] = "--pin\0"
+static mut m_auto: [u8; 5] = "auto\0"
 static mut m_peap: [u8; 5] = "peap\0"
 static mut m_ttls: [u8; 5] = "ttls\0"
 static mut v_none: [u8; 5] = "none\0"
@@ -32,6 +34,9 @@ fn method_word(method: u64) -> u64 {
     if method == eaprec.METHOD_TTLS {
         return (&m_ttls[0 as usize]) as u64
     }
+    if method == eaprec.METHOD_AUTO {
+        return (&m_auto[0 as usize]) as u64
+    }
     return (&m_peap[0 as usize]) as u64
 }
 
@@ -40,7 +45,7 @@ fn has_text(p: u64) -> bool {
 }
 
 // Adds the certificate-policy options for `ca`; returns the new argument count.
-fn add_ca_args(argv: *mut [u64; 13], n: u64, ca: u64) -> u64 {
+fn add_ca_args(argv: *mut [u64; 15], n: u64, ca: u64) -> u64 {
     if ca == eaprec.CA_SYSTEM {
         (*argv)[n as usize] = (&a_ca[0 as usize]) as u64
         (*argv)[(n + 1) as usize] = (&p_roots[0 as usize]) as u64
@@ -54,8 +59,9 @@ fn add_ca_args(argv: *mut [u64; 13], n: u64, ca: u64) -> u64 {
     return n
 }
 
-fn join(ssid: u64, method: u64, ca: u64, user: u64, anon: u64, password: u64) -> bool {
-    var argv: [u64; 13] = [0 as u64; 13]
+// `pin`: the 64-hex fingerprint of the server certificate the person trusted for this network ("" = none yet).
+fn join(ssid: u64, method: u64, ca: u64, user: u64, anon: u64, password: u64, pin: u64) -> bool {
+    var argv: [u64; 15] = [0 as u64; 15]
     argv[0] = (&p_wlanctl[0 as usize]) as u64
     argv[1] = (&a_connect[0 as usize]) as u64
     argv[2] = ssid
@@ -70,6 +76,11 @@ fn join(ssid: u64, method: u64, ca: u64, user: u64, anon: u64, password: u64) ->
         argv[9] = (&a_anon[0 as usize]) as u64
         argv[10] = anon
         n = 11
+    }
+    if has_text(pin) {
+        argv[n as usize] = (&a_pin[0 as usize]) as u64
+        argv[(n + 1) as usize] = pin
+        n = n + 2
     }
     n = add_ca_args(&argv, n, ca)
     ulib.ignore_children()

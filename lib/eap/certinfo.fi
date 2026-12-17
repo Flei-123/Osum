@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/eap/certinfo.fi -- what the person needs to judge a RADIUS server certificate in the trust dialog:
+// subject and issuer common names and the validity period (the SHA-256 fingerprint is certpin.fi).
+// Names come from the network, so control characters are replaced before they reach a status line.
+import std.rt
+import tls.tls
+import tls.x509
+
+export { CertInfo, info_new, info_of_tls, NAME_CAP }
+
+const NAME_CAP: usize = 64
+const CHAR_PRINTABLE_FIRST: u8 = 32
+const CHAR_DEL: u8 = 127
+const CHAR_REPLACEMENT: u8 = 63
+
+struct CertInfo {
+    subject: [u8; 64], subject_len: usize,
+    issuer: [u8; 64], issuer_len: usize,
+    not_before: u64, not_after: u64, // unix seconds
+}
+
+fn info_new() -> CertInfo {
+    return CertInfo { subject: [0; 64], subject_len: 0, issuer: [0; 64], issuer_len: 0,
+        not_before: 0, not_after: 0 }
+}
+
+// Copies at most NAME_CAP printable bytes; returns the count.
+fn copy_name(dst: u64, base: u64, off: usize, len: usize) -> usize {
+    var n: usize = len
+    if n > NAME_CAP { n = NAME_CAP }
+    var i: usize = 0
+    while i < n {
+        var c: u8 = rt.ld8(base, off + i)
+        if c < CHAR_PRINTABLE_FIRST || c >= CHAR_DEL { c = CHAR_REPLACEMENT }
+        rt.st8(dst, i, c)
+        i = i + 1
+    }
+    return n
+}
+
+// false = the handshake delivered no (parsable) leaf certificate yet.
+fn info_of_tls(t: *mut tls.Tls, out: *mut CertInfo) -> bool {
+    var der_len: usize = 0
+    let der: u64 = tls.tls_peer_leaf(t, &der_len)
+    if der == 0 || der_len == 0 { return false }
+    var cert: x509.Cert = x509.cert_new()
+    if !x509.cert_parse(&cert, der, der_len) { return false }
+    if x509.cert_has_cn(&cert) {
+        (*out).subject_len = copy_name((&(*out).subject[0]) as u64, der, x509.cert_cn_off(&cert),
+            x509.cert_cn_len(&cert))
+    }
+    var o: usize = 0
+    var l: usize = 0
+    if x509.cert_issuer_cn(&cert, &o, &l) {
+        (*out).issuer_len = copy_name((&(*out).issuer[0]) as u64, der, o, l)
+    }
+    (*out).not_before = x509.cert_not_before(&cert)
+    (*out).not_after = x509.cert_not_after(&cert)
+    return true
+}

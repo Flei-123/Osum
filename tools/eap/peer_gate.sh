@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/eap/peer_gate.sh -- the lib/eap peer (PEAPv0/MSCHAPv2, TTLS/PAP over lib/tls memio)
-# against hostapd's integrated EAP server via tools/eap/radius_relay.py, plus control runs
+# tools/eap/peer_gate.sh -- the lib/eap peer (PEAPv0/MSCHAPv2, TTLS/PAP over lib/tls memio, automatic
+# method, trust-on-first-use prompt, cert reasons) against hostapd's integrated EAP server and scripted
+# fake servers via tools/eap/radius_relay.py, plus control runs
 # with one broken rule each (every control must turn the relay red). Needs /usr/sbin/hostapd
 # and openssl. Called by tools/eap/run.sh; exit 0 = all OK.
 set -uo pipefail
@@ -37,5 +38,11 @@ mutate earlysuccess eap/peer.fi 's/    if !tunnel_done(p) { return failed(p, FAI
 mutate fullheader eap/peap.fi 's/rt.buf_push_bytes(out, (\&reply\[packet.HEADER_LEN\]) as u64, rlen - packet.HEADER_LEN)/rt.buf_push_bytes(out, (\&reply[0]) as u64, rlen)/'
 mutate label eap/peer.fi 's/"ttls keying material"/"ttls keying materiaL"/'
 mutate nopin eap/peer.fi 's/    if !server_trusted(p) { return false }//'
+mutate noadopt eap/peer.fi 's/^        (\*p).method = kind$/        (*p).method = (*p).method/'
+mutate noask eap/peer.fi 's/if !(\*p).ask_unknown || (\*p).verify { return true }/if true { return true }/'
+mutate naksingle eap/peer.fi 's/(&ours\[0\]) as u64, 2, out, PACKET_CAP/(\&ours[0]) as u64, 1, out, PACKET_CAP/'
+mutate nonomethod eap/peer.fi 's/return failed(p, reason.R_EAP_NO_METHOD)/return failed(p, FAIL_REJECTED)/'
+mutate certname eap/certreason.fi 's/return reason.R_CERT_NAME/return reason.R_CERT_UNTRUSTED/'
+mutate certclock eap/certreason.fi 's/verdict == x509.V_NOT_YET || verdict == x509.V_CLOCK/verdict == x509.V_CLOCK/'
 echo "EAP peer: $ok ok, $bad bad"
 [ "$bad" -eq 0 ]
