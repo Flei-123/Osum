@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Tiger Lake render engine (RCS0) submit pool: layout, proof batches (MI_STORE_DWORD_IMM + PIPE_CONTROL post-sync),
-// ring launchers and the register allow-list of the render domain (docs/INTEL-GPU.md sections 20.1 to 20.5).
+// Tiger Lake render engine (RCS0) submit pool: layout, first proof batch and the register allow-list of the render domain
+// (docs/INTEL-GPU.md sections 20.1 and 20.2). Driven by kernel/drv/gpu/intel/igrcs.fi behind the word intelgpurcs. Mirrors
+// blitpool for the copy engine; the engine library (engine.layout_new, elsp.submit_elsq) is shared.
 import libc.octets
 import gpu.intel.engregs
 import gpu.intel.engine
 import gpu.intel.engclass
 import gpu.intel.lrc
 import gpu.intel.micmd
-import gpu.intel.pipe12
 
 export {
-    layout, cmd_cpu, cmd_ggtt, scratch_ggtt, scratch_cpu, pipe_scratch_ggtt, pipe_scratch_cpu,
-    ring_snippet, start_ring, start_ring_3d, proof_batch, pipe_proof_batch, engine_write_ok, is_publish,
-    POOL_PAGES, PUBLISH_BYTES, SNIPPET_AT, POOL_BYTES, RING_AT, HWS_AT, CTX_AT, CMD_AT, SCRATCH_AT, RING_BYTES,
-    NOOP_COUNT, MAGIC, SCRATCH_SLOT, PIPE_SLOT, PIPE_MAGIC,
-    REG_L3ALLOC, L3ALLOC_TGL, REG_FF_MODE2, FF_MODE2_TGL, START_3D_DWORDS
+    layout, cmd_cpu, cmd_ggtt, scratch_ggtt, scratch_cpu, ring_snippet, start_ring, proof_batch, engine_write_ok, is_publish,
+    POOL_PAGES, PUBLISH_BYTES, SNIPPET_AT, POOL_BYTES, RING_AT, HWS_AT, CTX_AT, CMD_AT, SCRATCH_AT, RING_BYTES, NOOP_COUNT, MAGIC, SCRATCH_SLOT
 }
 
 const PAGE: u64 = 0x1000
@@ -32,24 +29,13 @@ const POOL_BYTES: u64 = 0x12000
 const PUBLISH_BYTES: u64 = 0x4000
 const RING_BYTES: u64 = 0x1000
 const ELSQ_PORT_BYTES: u64 = 8
-// Where in the scratch page the batches store and what: values the CPU never writes, so a seen store proves the engine ran.
+// Where in the scratch page the batch stores and what: a value the CPU never writes, so a seen store proves the engine ran.
 const SCRATCH_SLOT: u64 = 0x40
 const MAGIC: u64 = 0x5243530a
-// 8-byte aligned slot for the PIPE_CONTROL post-sync qword write (E4c).
-const PIPE_SLOT: u64 = 0x48
-const PIPE_MAGIC: u64 = 0x50495045
 const NOOP_COUNT: u64 = 4
 const DWORD: u64 = 4
 const ADDR_HIGH_SHIFT: u64 = 32
 const LOW32: u64 = 0xffffffff
-
-// Tiger Lake context registers programmed before a 3D batch (Mesa iris_state.c iris_init_render_context):
-// L3ALLOC: URB=32 ways (bits 7:1), ALL=88 ways (bits 31:25); FF_MODE2: GS=224, TDS=4, HS=224, VS=0 (Wa_16011163337).
-const REG_L3ALLOC: u64 = 0xb134
-const L3ALLOC_TGL: u64 = 0xb0000040
-const REG_FF_MODE2: u64 = 0x6604
-const FF_MODE2_TGL: u64 = 0xe004e000
-const START_3D_DWORDS: u64 = 8
 
 fn layout(cpu: u64, ggtt: u64) -> engine.Layout {
     return engine.layout_new(engclass.rcs12(),
@@ -79,38 +65,17 @@ fn scratch_cpu(cpu: u64) -> u64 {
     return cpu + SCRATCH_AT + SCRATCH_SLOT
 }
 
-fn pipe_scratch_ggtt(ggtt: u64) -> u64 {
-    return ggtt + SCRATCH_AT + PIPE_SLOT
-}
-
-fn pipe_scratch_cpu(cpu: u64) -> u64 {
-    return cpu + SCRATCH_AT + PIPE_SLOT
-}
-
 fn ring_snippet(cpu: u64) -> u64 {
     return cpu + CMD_AT + SNIPPET_AT
 }
 
 // The three ring dwords that jump into the batch at `batch_va`: a GGTT address (bit 8 clear, the ring is privileged) for the
-// proof batch in this pool, a PPGTT address (`ppgtt` true) for the spinner or 3D batch. Returns the dword count.
+// proof batch in this pool, a PPGTT address (`ppgtt` true) for the spinner in the back buffer. Returns the dword count.
 fn start_ring(snippet: u64, batch_va: u64, ppgtt: bool) -> u64 {
     octets.st32(snippet, 0, micmd.batch_start_header(ppgtt))
     octets.st32(snippet, DWORD, batch_va & LOW32)
     octets.st32(snippet, 2 * DWORD, batch_va >> ADDR_HIGH_SHIFT)
     return micmd.BATCH_START_DWORDS
-}
-
-// Ring prelude for a Tiger Lake 3D batch: sets L3ALLOC and FF_MODE2 with privileged LRI, then jumps to the PPGTT 3D batch.
-fn start_ring_3d(snippet: u64, batch_va: u64) -> u64 {
-    octets.st32(snippet, 0, micmd.lri_header(2, false))
-    octets.st32(snippet, DWORD, REG_L3ALLOC)
-    octets.st32(snippet, 2 * DWORD, L3ALLOC_TGL)
-    octets.st32(snippet, 3 * DWORD, REG_FF_MODE2)
-    octets.st32(snippet, 4 * DWORD, FF_MODE2_TGL)
-    octets.st32(snippet, 5 * DWORD, micmd.batch_start_header(true))
-    octets.st32(snippet, 6 * DWORD, batch_va & LOW32)
-    octets.st32(snippet, 7 * DWORD, batch_va >> ADDR_HIGH_SHIFT)
-    return START_3D_DWORDS
 }
 
 // MI_NOOP x NOOP_COUNT, one MI_STORE_DWORD_IMM of MAGIC into the scratch slot, MI_BATCH_BUFFER_END. Returns the dword count.
@@ -127,21 +92,6 @@ fn proof_batch(buf: u64, scratch_va: u64) -> u64 {
     n = n + micmd.STORE_DWORDS
     octets.st32(buf, n * DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)
     return n + 1
-}
-
-// E4c proof batch: MI_NOOP x NOOP_COUNT, PIPE_CONTROL render flush + post-sync GGTT write of PIPE_MAGIC, MI_BATCH_BUFFER_END.
-fn pipe_proof_batch(buf: u64, scratch_va: u64) -> u64 {
-    var n: u64 = 0
-    while n < NOOP_COUNT {
-        octets.st32(buf, n * DWORD, micmd.MI_NOOP)
-        n = n + 1
-    }
-    let next: u64 = pipe12.emit_flush_and_write_ggtt(buf, n, scratch_va, PIPE_MAGIC, 0)
-    if next == n {
-        return 0
-    }
-    octets.st32(buf, next * DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)
-    return next + 1
 }
 
 // The registers the render pool may write: the ring and execlist registers of RCS0, the render forcewake request and

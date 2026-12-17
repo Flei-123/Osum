@@ -17,7 +17,6 @@ import trial_metrics
 DEFAULT_MIN_BUILD = 8803
 DEFAULT_WINDOW_SECONDS = 10
 EXIT_OK, EXIT_FAILED, EXIT_LOCKED = 0, 1, 2
-HEX_DIAG_KEYS = ("rcs_acthd", "rcs_ipehr", "rcs_eir", "rcs_px_bg", "rcs_px_solid", "rcs_px_blend", "rcs_px_blend_bg")
 
 
 class LockBusy(RuntimeError):
@@ -110,22 +109,11 @@ def measure_window(ctx):
     return trial_measure.delta(before, trial_measure.snapshot(ctx.bridge))
 
 
-def format_fields(fields):
-    parts = []
-    for key, value in sorted(fields.items()):
-        if key in HEX_DIAG_KEYS and isinstance(value, int):
-            parts.append("%s=0x%08x" % (key, value))
-        else:
-            parts.append("%s=%s" % (key, value))
-    return " ".join(parts)
-
-
 def run_stage(ctx, stage):
     ctx.say("== stage %s: words [%s] - %s ==" % (stage.name, " ".join(stage.words), stage.note))
     set_words(ctx, stage.words)
     reboot_and_wait(ctx)
     fields = trial_measure.read_intelgpu(ctx.bridge, stage.prefixes)
-    ctx.say("  fields: " + format_fields(fields))
     window = measure_window(ctx)
     rows = gpu_stages.judge(stage, fields)
     for ok, label, detail in rows:

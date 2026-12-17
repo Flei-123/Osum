@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The GPU trial stages: which boot words each one sets, which /proc/intelgpu fields it reads and what must be true.
 
-The field names are the contract with the kernel side (docs/INTEL-GPU.md sections 19.3, 19.6, 19.7, 20.2 to 20.5):
-a renamed field is fixed here and nowhere else.
+The field names are the contract with the kernel side (docs/INTEL-GPU.md sections 19.3, 19.6, 19.7): a renamed field is
+fixed here and nowhere else.
 """
 from dataclasses import dataclass
 
@@ -38,11 +38,10 @@ STAGES = {
     "cursor": Stage("cursor", ("intelgpuddb",), ("cursor_", "hw_cursor"), {"cursor_status": 5, "cursor_errors": 0},
                     note="LOOK AT THE PANEL: is the pointer visible and where it should be? Only the boss can see that"),
     "rcs": Stage("rcs", ("intelgpurcs",), ("rcs_", "blit_status", "ppgtt_status", "ppgtt_bad"),
-                 {"rcs_status": 7, "rcs_magic": 1, "rcs_pipe_magic": 1, "rcs_mocs": 96, "rcs_3d_status": 7,
-                  "rcs_hang_test": 1, "rcs_hangs": 1, "rcs_resets": 1, "rcs_strikes": 0, "rcs_errors": 0,
-                  "blit_status": 7, "ppgtt_bad": 0},
-                 fatal=True, note="render engine (INTEL-GPU.md 20.2-20.5): PIPE_CONTROL fence + post-sync, MOCS table, "
-                 "deliberate hang + reset, 3D solid + blend rect with pixel readback; prints all rcs_* diagnostics"),
+                 {"rcs_status": 7, "rcs_magic": 1, "rcs_hang_test": 1, "rcs_hangs": 1, "rcs_resets": 1, "rcs_strikes": 0, "rcs_errors": 0,
+                  "blit_status": 7},
+                 fatal=True, note="render engine (INTEL-GPU.md 20.2): fence, batch with a stored magic, deliberate hang and render-domain reset; "
+                 "a failure prints rcs_acthd/rcs_ipehr/rcs_eir"),
 }
 
 DEFAULT_ORDER = ("base", "hang", "coh", "comp_uc", "comp_wb")
@@ -91,8 +90,8 @@ def stage_ok(rows):
     return all(ok for ok, _, _ in rows)
 
 
-def hang_ms(fields, key="hang_cycles"):
-    cycles = fields.get(key)
+def hang_ms(fields):
+    cycles = fields.get("hang_cycles")
     return None if not isinstance(cycles, int) else cycles / SURFACE_CYCLES_PER_MS
 
 

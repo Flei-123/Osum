@@ -30,18 +30,7 @@ def stage_metrics(results, device_label):
         out.append(metric(device_label + " coherence write", fields.get("coh_write", -1), "", "higher", "1 = engine write through the WB view seen without a flush"))
         out.append(metric(device_label + " coherence read", fields.get("coh_read", -1), "", "higher", "1 = engine read the CPU's dirty lines"))
     if "rcs" in found:
-        fields = found["rcs"].fields
-        out.append(metric(device_label + " RCS noop", int(found["rcs"].ok), "", "higher", "render engine E4b+E4c+E4d"))
-        if hang_ms(fields, "rcs_hang_cycles") is not None:
-            out.append(metric(device_label + " RCS hang watchdog ms", round(hang_ms(fields, "rcs_hang_cycles"), 1), "ms", "lower", "RCS submit to return incl. render reset"))
-        if isinstance(fields.get("rcs_mocs"), int):
-            out.append(metric(device_label + " RCS MOCS verified", fields["rcs_mocs"], "regs", "higher", "64 global + 32 L3CC"))
-        if isinstance(fields.get("rcs_3d_status"), int):
-            out.append(metric(device_label + " RCS 3D rect", int(fields["rcs_3d_status"] == 7), "", "higher",
-                              "3d_status=%s bg=0x%x solid=0x%x blend=0x%x" % (fields.get("rcs_3d_status"),
-                                                                              fields.get("rcs_px_bg", 0),
-                                                                              fields.get("rcs_px_solid", 0),
-                                                                              fields.get("rcs_px_blend", 0))))
+        out.append(metric(device_label + " RCS noop", int(found["rcs"].ok), "", "higher", "render engine no-op batch"))
     return out
 
 

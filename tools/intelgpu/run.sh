@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -113,11 +113,7 @@ run_oracle engidle tools/intelgpu/engidle.fi 15
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
 run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
 run_oracle rcspool12 tools/intelgpu/rcspool12.fi 35
-run_oracle rcsflow12 tools/intelgpu/rcsflow12.fi 24
-run_oracle mocs12 tools/intelgpu/mocs12.fi 25
-run_oracle pipe12 tools/intelgpu/pipe12.fi 15
-run_oracle rcsparse12 tools/intelgpu/rcsparse12.fi 24
-run_oracle rcs3d12 tools/intelgpu/rcs3d12.fi 14
+run_oracle rcsflow12 tools/intelgpu/rcsflow12.fi 23
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -716,35 +712,6 @@ mutate r12f_forcewake_gt   engclass 's/fw_req: engregs.FORCEWAKE_RENDER, fw_ack:
 mutate r12f_class_copy     engclass 's/gen12: true, class_id: 0$/gen12: true, class_id: 3/'
 mutate r12f_batch_end      rcspool12 's/octets.st32(buf, n \* DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)/octets.st32(buf, n * DWORD, 0x12345678)/'
 mutate r12f_store_ggtt     rcspool12 's/octets.st32(buf, n \* DWORD, micmd.store_dword_ggtt())/octets.st32(buf, n * DWORD, micmd.store_dword_ggtt() \& ~micmd.MI_USE_GGTT)/'
-mutate r12f_pc_fence       submit    's/if is_gen12_rcs(e) {/if false {/'
-mutate r12f_pipe_magic     rcspool12 's/const PIPE_MAGIC: u64 = 0x50495045/const PIPE_MAGIC: u64 = 0/'
-ORACLE=tools/intelgpu/mocs12.fi
-mutate m12_uc_val          mocs12    's/const LE_UC: u64 = 0x000005/const LE_UC: u64 = 0x000001/'
-mutate m12_l3_wb           mocs12    's/const L3_WB: u64 = 0x30/const L3_WB: u64 = 0x10/'
-mutate m12_field_shift     mocs12    's/return (idx \& IDX_MASK) << 1/return idx \& IDX_MASK/'
-mutate m12_fw_gt           mocs12    's/engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT/engregs.FORCEWAKE_RENDER, engregs.FORCEWAKE_ACK_RENDER/'
-mutate m12_allow_any       mocs12    's/return value == control(idx)/return true/'
-ORACLE=tools/intelgpu/pipe12.fi
-mutate p12_header          pipe12    's/const HEADER: u64 = 0x7a000004/const HEADER: u64 = 0x7a000003/'
-mutate p12_hdc_bit         pipe12    's/const PC0_HDC_PIPELINE_FLUSH: u64 = 0x200/const PC0_HDC_PIPELINE_FLUSH: u64 = 0/'
-mutate p12_depth_stall     pipe12    's/const PC1_DEPTH_STALL: u64 = 0x2000/const PC1_DEPTH_STALL: u64 = 0/'
-mutate p12_qw_align        pipe12    's/if (ggtt_va \& QWORD_ALIGN_MASK) != 0 {/if false {/'
-mutate p12_ggtt_bit        pipe12    's/const PC1_GLOBAL_GTT: u64 = 0x1000000/const PC1_GLOBAL_GTT: u64 = 0/'
-ORACLE=tools/intelgpu/rcsparse12.fi
-mutate rp12_sba_len        rcsparse12 's/if class == CLASS_STATE_BASE \&\& subop == 0x01 { return 22 }/if class == CLASS_STATE_BASE \&\& subop == 0x01 { return 19 }/'
-mutate rp12_sba_client     rcsparse12 's/return class == CLASS_STATE_BASE || (class == CLASS_3D_B \&\& subop == 0x19)/return false/'
-mutate rp12_pc_client      rcsparse12 's/const PC_CLIENT_FORBID: u64 = 0x0120c000/const PC_CLIENT_FORBID: u64 = 0/'
-mutate rp12_pc_align       rcsparse12 's/if (octets.ld32(batch, (at + 2) \* DWORD) \& QWORD_ALIGN_MASK) != 0 {/if false {/'
-mutate rp12_vb_mod         rcsparse12 's/return actual >= 5 \&\& ((actual - 1) % 4) == 0/return actual >= 5/'
-ORACLE=tools/intelgpu/rcs3d12.fi
-mutate d3_cull_both        rcs3d12   's/const RASTER_CULL_NONE: u64 = 1 << 16/const RASTER_CULL_NONE: u64 = 0/'
-mutate d3_sample_zero      rcs3d12   's/p = put(b, p, H_SAMPLE_MASK)
-    p = put(b, p, 1)/p = put(b, p, H_SAMPLE_MASK)
-    p = put(b, p, 0)/'
-mutate d3_ps_invalid       rcs3d12   's/const PS_EXTRA_VALID: u64 = 1 << 31/const PS_EXTRA_VALID: u64 = 0/'
-mutate d3_blend_off        rcs3d12   's/const BLEND_ENTRY_ALPHA_OVER: u64 = (1 << 31)/const BLEND_ENTRY_ALPHA_OVER: u64 = (0 << 31)/'
-mutate d3_rss_format       rcs3d12   's/(192 << 18)/(193 << 18)/'
-
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}
@@ -770,15 +737,6 @@ if [ -x "$GPUEU_BIN/brw_asm" ] && [ -x "$GPUEU_BIN/brw_disasm" ]; then
     sed 's/ @1 EOT/ EOT/' tools/gpueu/kernels/ps_solid.tgl.asm > "$T/eu-swsb.asm"
     bash tools/gpueu/asm.sh "$T/eu-swsb.asm" 2>/dev/null | cmp -s - tools/gpueu/kernels/ps_solid.tgl.hex \
         && bad "control eu_swsb: dropping the dependency annotation keeps the words" || ok "control eu_swsb: the send's dependency annotation is part of the words"
-    python3 -c "
-import pathlib, re
-src = pathlib.Path('lib/gpu/intel/rcseu12.fi').read_text()
-for fn, hexp in (('write_ps_solid', 'tools/gpueu/kernels/ps_solid.tgl.hex'), ('write_ps_blend', 'tools/gpueu/kernels/ps_blend.tgl.hex')):
-    body = src.split('fn ' + fn)[1].split('return KERNEL_DWORDS')[0]
-    got = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]{8}', body)]
-    want = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]{8}', pathlib.Path(hexp).read_text())]
-    assert got == want, f'{fn}: {got} != {want}'
-" && ok "rcseu12: frozen Tiger Lake EU kernel words match ps_solid.tgl.hex and ps_blend.tgl.hex" || bad "rcseu12: EU kernel words differ from frozen hex"
     python3 -I tools/gpueu/genxml_packets.py --check tools/gpueu/packets12.tsv > "$T/genxml.txt" 2>&1 \
         && ok "genxml: the MI headers the repo runs on silicon equal the Tiger Lake packet table ($(grep -c '^OK' "$T/genxml.txt") headers)" \
         || { bad "genxml: a repo header differs from the packet table"; sed -n 's/^FAIL /  FAIL  genxml: /p' "$T/genxml.txt"; }
