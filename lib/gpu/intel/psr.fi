@@ -6,7 +6,7 @@ import gpu.intel.regs
 import gpu.intel.bits
 import gpu.intel.dispmap
 
-export { enabled, ctl_reg, ctl2_reg }
+export { enabled, ctl_reg, ctl2_reg, sink_version, setup_time_us, y_coord_required, DPCD_PSR_SUPPORT, DPCD_PSR_BYTES, SETUP_NONE }
 
 // i915 EDP_PSR_CTL / EDP_PSR2_CTL sit at fixed offsets inside the transcoder block (0x60800 / 0x60900 on transcoder A).
 const PSR1_CTL_OFFSET: u64 = 0x800
@@ -29,4 +29,37 @@ fn enabled(rd: fn(u64) -> u64) -> bool {
         return false
     }
     return reg_on(rd(ctl_reg())) || reg_on(rd(ctl2_reg()))
+}
+
+// eDP sink capabilities (DisplayPort DPCD 0x70..): PSR_SUPPORT version, PSR_CAPS flags, then the PSR2 SU granularity bytes.
+const DPCD_PSR_SUPPORT: u64 = 0x70
+const DPCD_PSR_BYTES: u64 = 5
+const CAPS_SETUP_SHIFT: u64 = 1
+const CAPS_SETUP_MASK: u64 = 7
+const CAPS_Y_COORD: u64 = 1 << 4
+const SETUP_STEP_US: u64 = 55
+const SETUP_BASE_US: u64 = 330
+const SETUP_LAST_INDEX: u64 = 5
+const SETUP_NO_TIME_INDEX: u64 = 6
+const SETUP_NONE: u64 = 0xFFFF
+
+// 0 = no PSR, 1 = PSR1, 2 = PSR2, 3 = PSR2 with Y coordinate, 4 = PSR2 with early transport.
+fn sink_version(support: u64) -> u64 {
+    return support & 0xFF
+}
+
+// PSR_CAPS bits 3:1: 330, 275, 220, 165, 110, 55, 0 microseconds; anything else is reserved.
+fn setup_time_us(caps: u64) -> u64 {
+    let idx: u64 = (caps >> CAPS_SETUP_SHIFT) & CAPS_SETUP_MASK
+    if idx <= SETUP_LAST_INDEX {
+        return SETUP_BASE_US - idx * SETUP_STEP_US
+    }
+    if idx == SETUP_NO_TIME_INDEX {
+        return 0
+    }
+    return SETUP_NONE
+}
+
+fn y_coord_required(caps: u64) -> bool {
+    return (caps & CAPS_Y_COORD) != 0
 }

@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Display microcontroller (DMC) firmware for Tiger Lake: container parser and loader, after Linux i915 intel_dmc.c.
+// The DMC is what lets the display engine enter DC5/DC6 (and the package PC6+ with it). Only the MAIN program is loaded:
+// the per-pipe programs (flip queue, HRR) are kept disabled by Linux on TGL anyway, so skipping them changes nothing.
+// Every write goes through the caller's `wr` (the kernel allow-list is `write_ok` below).
+import libc.octets
+
+export {
+    parse, load, allow_dc, write_ok, version, payload_dwords, program_base, mmio_count, mmio_addr_at, mmio_data_at,
+    DC_STATE_EN, DC_STATE_DEBUG, DC_UPTO_DC5, DC_UPTO_DC6, DC5_COUNT, DC6_COUNT, PROGRAM_BASE_MIN,
+    R_OK, R_NOT_RUN, R_NOFILE, R_SHORT, R_CSS, R_PACKAGE, R_NO_MAIN, R_HEADER, R_MMIO, R_SIZE, R_GEN, R_NOMEM, R_VERIFY, R_DC
+}
+
+const R_OK: u64 = 0
+const R_NOT_RUN: u64 = 1
+const R_NOFILE: u64 = 2
+const R_SHORT: u64 = 3
+const R_CSS: u64 = 4
+const R_PACKAGE: u64 = 5
+const R_NO_MAIN: u64 = 6
+const R_HEADER: u64 = 7
+const R_MMIO: u64 = 8
+const R_SIZE: u64 = 9
+const R_GEN: u64 = 10
+const R_NOMEM: u64 = 11
+const R_VERIFY: u64 = 12
+const R_DC: u64 = 13
+
+const CSS_MODULE_TYPE_DMC: u64 = 9
+const CSS_HEADER_BYTES: u64 = 128
+const CSS_HEADER_LEN_OFF: u64 = 4
+const PACKAGE_HEADER_BYTES: u64 = 16
+// fw_info is 12 bytes: reserved, dmc_id, stepping, substepping, offset (dwords), reserved.
+const FW_INFO_BYTES: u64 = 12
+const PACKAGE_V1_ENTRIES: u64 = 20
+const PACKAGE_V2_ENTRIES: u64 = 32
+const DMC_ID_MAIN: u64 = 0
+const STEP_ANY: u64 = 0x2A
+
+// DMC header v3 (header_len counted in dwords).
+const HEADER_SIGNATURE: u64 = 0x40403E3E
+const HEADER_V3_BYTES: u64 = 256
+const HEADER_VERSION: u64 = 3
+const H_LEN: u64 = 4
+const H_VER: u64 = 5
+const H_FW_SIZE: u64 = 12
+const H_FW_VERSION: u64 = 16
+const H_START_MMIO: u64 = 20
+const H_MMIO_COUNT: u64 = 92
+const H_MMIO_ADDR: u64 = 96
+const H_MMIO_DATA: u64 = 176
+const MAX_MMIO: u64 = 20
+
+// Main program must sit in the DMC RAM window and be small enough for the 0x6000-byte Gen11/12 limit.
+const MAX_PAYLOAD_BYTES: u64 = 0x6000
+const PROGRAM_BASE_MIN: u64 = 0x80000
+const PROGRAM_END_MAX: u64 = 0x8F000
+const MAIN_MMIO_START: u64 = 0x8F000
+const MAIN_MMIO_END: u64 = 0x8FFFF
+
+// Event handler blocks of the main DMC (8 handlers on Gen12): HTP at 0x8F004, CTL at 0x8F034.
+const EVT_HTP_0: u64 = 0x8F004
+const EVT_CTL_0: u64 = 0x8F034
+const EVT_COUNT: u64 = 8
+const EVT_CTL_EDGE_0_1_FALSE: u64 = (3 << 16) | (0x01 << 8)
+const EVT_ID_SHIFT: u64 = 8
+const EVT_ID_MASK: u64 = 0xFF
+// Events Linux disables for the main DMC on TGL: the flip-queue millisecond tick and the vblank-A HRR event.
+const EVT_ID_CLK_MSEC: u64 = 0xBF
+const EVT_ID_VBLANK_A: u64 = 0x32
+
+const DC_STATE_EN: u64 = 0x45504
+const DC_STATE_DEBUG: u64 = 0x45520
+const DC_UPTO_DC5: u64 = 1
+const DC_UPTO_DC6: u64 = 2
+const DC_STATE_DEBUG_VALUE: u64 = 3
+const DC_MASK: u64 = 3
+// TGL DMC debug counters of entered DC5/DC6 cycles.
+const DC5_COUNT: u64 = 0x101084
+const DC6_COUNT: u64 = 0x101088
+
+static mut g_version: u64 = 0
+static mut g_payload: u64 = 0
+static mut g_dwords: u64 = 0
+static mut g_base: u64 = 0
+static mut g_mmio_count: u64 = 0
+static mut g_mmio_addr: [u64; 20] = [0; 20]
+static mut g_mmio_data: [u64; 20] = [0; 20]
+
+fn version() -> u64 {
+    return g_version
+}
+
+fn payload_dwords() -> u64 {
+    return g_dwords
+}
+
+fn program_base() -> u64 {
+    return g_base
+}
+
+fn mmio_count() -> u64 {
+    return g_mmio_count
+}
+
+fn mmio_addr_at(i: u64) -> u64 {
+    return g_mmio_addr[i as usize]
+}
+
+fn mmio_data_at(i: u64) -> u64 {
+    return g_mmio_data[i as usize]
+}
+
+// Same match rules as Linux fw_info_matches_stepping(); the display stepping is unknown here, so callers pass '*'.
+fn step_matches(fw_step: u64, fw_sub: u64, step: u64, sub: u64) -> bool {
+    if fw_sub == STEP_ANY && step == fw_step {
+        return true
+    }
+    if step == fw_step && sub == fw_sub {
+        return true
+    }
+    if step == STEP_ANY && sub == fw_sub {
+        return true
+    }
+    return fw_step == STEP_ANY && fw_sub == STEP_ANY
+}
+
+// Returns the dword offset of the main program behind the package header, or NO_ENTRY.
+const NO_ENTRY: u64 = 0xFFFFFFFFFFFFFFFF
+
+fn find_main(data: u64, pkg: u64, step: u64, sub: u64) -> u64 {
+    let ver: u64 = octets.ld8(data, pkg + 1)
+    var max_entries: u64 = PACKAGE_V2_ENTRIES
+    if ver == 1 {
+        max_entries = PACKAGE_V1_ENTRIES
+    }
+    var count: u64 = octets.ld32(data, pkg + 12)
+    if count > max_entries {
+        count = max_entries
+    }
+    var i: u64 = 0
+    while i < count {
+        let e: u64 = pkg + PACKAGE_HEADER_BYTES + i * FW_INFO_BYTES
+        var id: u64 = DMC_ID_MAIN
+        if ver > 1 {
+            id = octets.ld8(data, e + 1)
+        }
+        if id == DMC_ID_MAIN && step_matches(octets.ld8(data, e + 2), octets.ld8(data, e + 3), step, sub) {
+            return octets.ld32(data, e + 4)
+        }
+        i = i + 1
+    }
+    return NO_ENTRY
+}
+
+fn check_container(data: u64, size: u64) -> u64 {
+    if size < CSS_HEADER_BYTES + PACKAGE_HEADER_BYTES {
+        return R_SHORT
+    }
+    if octets.ld32(data, 0) != CSS_MODULE_TYPE_DMC || octets.ld32(data, CSS_HEADER_LEN_OFF) * 4 != CSS_HEADER_BYTES {
+        return R_CSS
+    }
+    let pkg: u64 = CSS_HEADER_BYTES
+    let ver: u64 = octets.ld8(data, pkg + 1)
+    if ver != 1 && ver != 2 {
+        return R_PACKAGE
+    }
+    var max_entries: u64 = PACKAGE_V2_ENTRIES
+    if ver == 1 {
+        max_entries = PACKAGE_V1_ENTRIES
+    }
+    let pkg_bytes: u64 = PACKAGE_HEADER_BYTES + max_entries * FW_INFO_BYTES
+    if size < pkg + pkg_bytes || octets.ld8(data, pkg) * 4 != pkg_bytes {
+        return R_PACKAGE
+    }
+    return R_OK
+}
+
+fn mmio_in_range(addr: u64) -> bool {
+    return addr >= MAIN_MMIO_START && addr <= MAIN_MMIO_END
+}
+
+fn read_header(data: u64, size: u64, hdr: u64) -> u64 {
+    if hdr + HEADER_V3_BYTES > size {
+        return R_SHORT
+    }
+    if octets.ld32(data, hdr) != HEADER_SIGNATURE || octets.ld8(data, hdr + H_VER) != HEADER_VERSION {
+        return R_HEADER
+    }
+    if octets.ld8(data, hdr + H_LEN) * 4 != HEADER_V3_BYTES {
+        return R_HEADER
+    }
+    let count: u64 = octets.ld32(data, hdr + H_MMIO_COUNT)
+    if count > MAX_MMIO {
+        return R_MMIO
+    }
+    var i: u64 = 0
+    while i < count {
+        let addr: u64 = octets.ld32(data, hdr + H_MMIO_ADDR + i * 4)
+        if !mmio_in_range(addr) || (addr & 3) != 0 {
+            return R_MMIO
+        }
+        g_mmio_addr[i as usize] = addr
+        g_mmio_data[i as usize] = octets.ld32(data, hdr + H_MMIO_DATA + i * 4)
+        i = i + 1
+    }
+    g_mmio_count = count
+    return R_OK
+}
+
+// Parses the container in `data` (size bytes) and keeps the MAIN program for `load`. step/sub: ASCII stepping, '*' = any.
+fn parse(data: u64, size: u64, step: u64, sub: u64) -> u64 {
+    g_dwords = 0
+    g_mmio_count = 0
+    if data == 0 || size == 0 {
+        return R_NOFILE
+    }
+    var r: u64 = check_container(data, size)
+    if r != R_OK {
+        return r
+    }
+    let pkg: u64 = CSS_HEADER_BYTES
+    let off: u64 = find_main(data, pkg, step, sub)
+    if off == NO_ENTRY {
+        return R_NO_MAIN
+    }
+    let first: u64 = pkg + octets.ld8(data, pkg) * 4
+    let hdr: u64 = first + off * 4
+    r = read_header(data, size, hdr)
+    if r != R_OK {
+        return r
+    }
+    let dwords: u64 = octets.ld32(data, hdr + H_FW_SIZE)
+    let start: u64 = octets.ld32(data, hdr + H_START_MMIO)
+    let end: u64 = hdr + HEADER_V3_BYTES + dwords * 4
+    if dwords == 0 || dwords * 4 > MAX_PAYLOAD_BYTES || end > size {
+        return R_SIZE
+    }
+    if start < PROGRAM_BASE_MIN || (start & 3) != 0 || start + dwords * 4 > PROGRAM_END_MAX {
+        return R_SIZE
+    }
+    g_payload = data + hdr + HEADER_V3_BYTES
+    g_dwords = dwords
+    g_base = start
+    g_version = octets.ld32(data, hdr + H_FW_VERSION)
+    return R_OK
+}
+
+fn is_evt_ctl(off: u64) -> bool {
+    return off >= EVT_CTL_0 && off < EVT_CTL_0 + EVT_COUNT * 4
+}
+
+fn is_evt_htp(off: u64) -> bool {
+    return off >= EVT_HTP_0 && off < EVT_HTP_0 + EVT_COUNT * 4
+}
+
+// Linux disable_dmc_evt(): these two events of the main program stay off on Tiger Lake.
+fn evt_disabled(off: u64, data: u64) -> bool {
+    if !is_evt_ctl(off) {
+        return false
+    }
+    let id: u64 = (data >> EVT_ID_SHIFT) & EVT_ID_MASK
+    return id == EVT_ID_CLK_MSEC || id == EVT_ID_VBLANK_A
+}
+
+fn mmio_value(i: u64) -> u64 {
+    if evt_disabled(g_mmio_addr[i as usize], g_mmio_data[i as usize]) {
+        return EVT_CTL_EDGE_0_1_FALSE
+    }
+    return g_mmio_data[i as usize]
+}
+
+// The only offsets/values `load` and `allow_dc` may write; the program window is checked against the parsed base.
+fn write_ok(off: u64, value: u64) -> bool {
+    if g_dwords != 0 && off >= g_base && off < g_base + g_dwords * 4 {
+        return true
+    }
+    if is_evt_ctl(off) {
+        return true
+    }
+    if is_evt_htp(off) {
+        return true
+    }
+    if off == DC_STATE_DEBUG {
+        return value == DC_STATE_DEBUG_VALUE
+    }
+    if off == DC_STATE_EN {
+        return (value & 0xFFFFFFFC) == 0
+    }
+    var i: u64 = 0
+    while i < g_mmio_count {
+        if g_mmio_addr[i as usize] == off {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn disable_event_handlers(wr: fn(u64, u64) -> u64) {
+    var h: u64 = 0
+    while h < EVT_COUNT {
+        wr(EVT_CTL_0 + h * 4, EVT_CTL_EDGE_0_1_FALSE)
+        wr(EVT_HTP_0 + h * 4, 0)
+        h = h + 1
+    }
+}
+
+// Writes the parsed main program into the DMC RAM and reads the first and last dword back; false when they differ.
+fn load(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64) -> bool {
+    if g_dwords == 0 {
+        return false
+    }
+    disable_event_handlers(wr)
+    var i: u64 = 0
+    while i < g_dwords {
+        wr(g_base + i * 4, octets.ld32(g_payload, i * 4))
+        i = i + 1
+    }
+    i = 0
+    while i < g_mmio_count {
+        wr(g_mmio_addr[i as usize], mmio_value(i))
+        i = i + 1
+    }
+    wr(DC_STATE_DEBUG, DC_STATE_DEBUG_VALUE)
+    let last: u64 = g_dwords - 1
+    return rd(g_base) == octets.ld32(g_payload, 0) && rd(g_base + last * 4) == octets.ld32(g_payload, last * 4)
+}
+
+// Lets the DMC use DC5/DC6 (`DC_STATE_EN`); the hardware only enters them when the display engine is idle.
+fn allow_dc(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64) -> bool {
+    wr(DC_STATE_EN, DC_UPTO_DC6)
+    return (rd(DC_STATE_EN) & DC_MASK) == DC_UPTO_DC6
+}

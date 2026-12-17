@@ -43,6 +43,10 @@ STAGES = {
                   "blit_status": 7, "ppgtt_bad": 0},
                  fatal=True, note="render engine (INTEL-GPU.md 20.2-20.5): PIPE_CONTROL fence + post-sync, MOCS table, "
                  "deliberate hang + reset, 3D solid + blend rect with pixel readback; prints all rcs_* diagnostics"),
+    "dc": Stage("dc", ("intelgpudc", "intelgpupsr"), ("dmc", "dc_state", "dc5_count", "dc6_count", "psr_"),
+                {"dmc": 0},
+                note="display DMC firmware + DC5/DC6 allowed, panel PSR capabilities read only (docs/INTEL-GPU.md 21). "
+                "pkg_c6/c8 and pkg_mw are read from /proc/cpus and /proc/thermal in an idle window, not here"),
 }
 
 DEFAULT_ORDER = ("base", "hang", "coh", "comp_uc", "comp_wb")

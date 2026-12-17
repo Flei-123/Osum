@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Opt-in boot word `intelgpudc`: loads the Tiger Lake display DMC firmware from /lib/firmware/i915 (lib gpu.intel.dmc)
+// and lets the DMC use DC5/DC6. The hardware only enters them while the display engine is idle (PSR), so the word on its
+// own proves the load; the package C-state gain needs PSR as well. Result and counters show up in /proc/intelgpu (`dmc=`).
+// Rollback: drop the word, boot word `intelgpuoff`, or a safe boot.
+
+import lib.kstate
+import lib.modes.words_intelgpu
+import fs.fs
+import mm.mmframe
+import serial
+import gpu.intel.dmc
+import drv.gpu.intel.mmio
+
+export { run, result, wanted, firmware_version, dc_state, dc5_count, dc6_count }
+
+const GEN_TGL: u64 = 120
+const FW_FRAMES: u64 = 6
+const FRAME_BYTES: u64 = 4096
+const FW_CAP: u64 = 24576
+const READ_CHUNK: u64 = 4096
+const STEP_ANY: u64 = 0x2A
+
+static mut g_result: u64 = 0
+static mut t_path: [u8; 39] = "/lib/firmware/i915/tgl_dmc_ver2_12.bin\0"
+static mut t_say: [u8; 12] = "igdmc: rc= \0"
+
+fn wanted(ks: u64) -> bool {
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUDC)
+}
+
+fn result() -> u64 {
+    return g_result
+}
+
+fn firmware_version() -> u64 {
+    return dmc.version()
+}
+
+fn dc_state() -> u64 {
+    return mmio.rd(dmc.DC_STATE_EN)
+}
+
+fn dc5_count() -> u64 {
+    return mmio.rd(dmc.DC5_COUNT)
+}
+
+fn dc6_count() -> u64 {
+    return mmio.rd(dmc.DC6_COUNT)
+}
+
+fn read_file(ks: u64, dst: u64) -> u64 {
+    let ino: u64 = fs.path(ks, (&t_path[0]) as u64)
+    if ino == 0 {
+        return 0
+    }
+    let size: u64 = fs.inode_size(ks, ino)
+    if size == 0 || size > FW_CAP {
+        return 0
+    }
+    var done: u64 = 0
+    while done < size {
+        var take: u64 = size - done
+        if take > READ_CHUNK {
+            take = READ_CHUNK
+        }
+        if fs.read_at(ks, ino, done, dst + done, take) != take {
+            return 0
+        }
+        done = done + take
+    }
+    return size
+}
+
+fn free_frames(ks: u64, base: u64) {
+    var i: u64 = 0
+    while i < FW_FRAMES {
+        mmframe.frame_free(ks, base + i * FRAME_BYTES)
+        i = i + 1
+    }
+}
+
+fn say() {
+    serial.puts((&t_say[0]) as u64)
+    serial.dec(g_result)
+    serial.nl()
+}
+
+fn load_from(ks: u64, base: u64) -> u64 {
+    let size: u64 = read_file(ks, base)
+    if size == 0 {
+        return dmc.R_NOFILE
+    }
+    let parsed: u64 = dmc.parse(base, size, STEP_ANY, STEP_ANY)
+    if parsed != dmc.R_OK {
+        return parsed
+    }
+    mmio.permit_dmc()
+    if !dmc.load(mmio.rd, mmio.wr) {
+        return dmc.R_VERIFY
+    }
+    if !dmc.allow_dc(mmio.rd, mmio.wr) {
+        return dmc.R_DC
+    }
+    return dmc.R_OK
+}
+
+fn run(ks: u64, gen_x10: u64) {
+    g_result = dmc.R_NOT_RUN
+    if !wanted(ks) {
+        return
+    }
+    if gen_x10 != GEN_TGL {
+        g_result = dmc.R_GEN
+        say()
+        return
+    }
+    let base: u64 = mmframe.frame_run(ks, FW_FRAMES)
+    if base == 0 {
+        g_result = dmc.R_NOMEM
+        say()
+        return
+    }
+    g_result = load_from(ks, base)
+    free_frames(ks, base)
+    say()
+}

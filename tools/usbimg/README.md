@@ -8,3 +8,5 @@ Builds the stick image (`build.sh`) and checks it.
 - Profiles: `test` (default, internal gate account from `testaccount.conf`), `universal` (the one standard image: root, no account, jarvisd; `IMAGE_ID=universal` selects it), `public` (download). See docs/LIVE-STICK.md.
 
 Firmware helpers: `btfw.sh` / `btfw.tsv` (pinned Intel Bluetooth blobs) and `wlanfw.sh` (pinned WLAN 8265 blob + licence) print `dst=src` image arguments from the cache in `/root/fw-cache`. `build.sh` embeds them in the stick; `tools/ota/stage-firmware.sh` stages the same files into the OTA dev feed (gate `otaextras`).
+
+`dmcfw.sh` prints the pinned Tiger Lake display DMC firmware (`tgl_dmc_ver2_12.bin`, cache `/root/fw-cache`, source linux-firmware `i915/`) and Intel's licence (`licenses/texts/intel-i915-LICENSE.txt`) as `dst=src` arguments below `/lib/firmware/i915/`; only the OTA feed carries it so far (`tools/ota/stage-firmware.sh`), the stick builder does not.

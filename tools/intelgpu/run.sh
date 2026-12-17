@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -107,6 +107,8 @@ run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle surface tools/intelgpu/surface.fi 58
 run_oracle engine12 tools/intelgpu/engine12.fi 151
 run_oracle rc6 tools/intelgpu/rc6.fi 24
+run_oracle dmc tools/intelgpu/dmc.fi 30
+run_oracle psrcaps tools/intelgpu/psrcaps.fi 9
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
@@ -519,6 +521,20 @@ mutate rc6_threshold_off rc6 's/RC6_THRESHOLD: u64 = 0xA0B8/RC6_THRESHOLD: u64 =
 mutate rc6_no_edge       rc6 's/    wr(RC6_CONTROL, 0)/    wr(RC6_CONTROL, CTL_ENABLE)/'
 mutate rc6_pg_enable     rc6 's/PG_ENABLE_VALUE: u64 = 7/PG_ENABLE_VALUE: u64 = 0/'
 mutate rc6_open_pg       rc6 's/return value == PG_ENABLE_VALUE || value == 0/return true/'
+
+ORACLE=tools/intelgpu/dmc.fi
+mutate dmc_evt_clk       dmc 's/EVT_ID_CLK_MSEC: u64 = 0xBF/EVT_ID_CLK_MSEC: u64 = 0xBE/'
+mutate dmc_evt_vblank    dmc 's/EVT_ID_VBLANK_A: u64 = 0x32/EVT_ID_VBLANK_A: u64 = 0x33/'
+mutate dmc_no_evt_first  dmc 's/^    disable_event_handlers(wr)$//'
+mutate dmc_no_readback   dmc 's/^    return rd(g_base) == .*/    return true/'
+mutate dmc_mmio_range    dmc 's/MAIN_MMIO_START: u64 = 0x8F000/MAIN_MMIO_START: u64 = 0/'
+mutate dmc_open_dc       dmc 's/return (value \& 0xFFFFFFFC) == 0/return true/'
+mutate dmc_dc_word       dmc 's/DC_UPTO_DC6: u64 = 2/DC_UPTO_DC6: u64 = 8/'
+mutate dmc_pkg_entry     dmc 's/return octets.ld32(data, e + 4)/return octets.ld32(data, e + 8)/'
+mutate dmc_size_cap      dmc 's/MAX_PAYLOAD_BYTES: u64 = 0x6000/MAX_PAYLOAD_BYTES: u64 = 0x60000/'
+ORACLE=tools/intelgpu/psrcaps.fi
+mutate psr_setup_step    psr 's/SETUP_STEP_US: u64 = 55/SETUP_STEP_US: u64 = 50/'
+mutate psr_y_bit         psr 's/CAPS_Y_COORD: u64 = 1 << 4/CAPS_Y_COORD: u64 = 1 << 5/'
 
 ORACLE=tools/intelgpu/gen12.fi
 mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'

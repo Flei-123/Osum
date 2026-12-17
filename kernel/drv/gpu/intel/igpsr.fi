@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Opt-in boot word `intelgpupsr`: reads the eDP sink's panel self refresh capabilities over DP-AUX (DPCD 0x70..0x74).
+// Read only: PSR itself is not enabled yet (the pipe keeps scanning out); the result decides whether it is worth enabling.
+// Reported as psr_* in /proc/intelgpu.
+
+import lib.kstate
+import lib.modes.words_intelgpu
+import gpu.intel.aux
+import gpu.intel.psr
+import drv.gpu.intel.mmio
+
+export { run, status, aux_error, byte_at, wanted, S_NOT_RUN, S_OK, S_AUX_FAIL }
+
+const S_NOT_RUN: u64 = 0
+const S_OK: u64 = 1
+const S_AUX_FAIL: u64 = 2
+
+static mut g_status: u64 = 0
+static mut g_aux_error: u64 = 0
+static mut g_bytes: [u8; 5] = [0 as u8; 5]
+
+fn wanted(ks: u64) -> bool {
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUPSR)
+}
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn aux_error() -> u64 {
+    return g_aux_error
+}
+
+fn byte_at(i: u64) -> u64 {
+    return g_bytes[i as usize] as u64
+}
+
+fn run(ks: u64) {
+    g_status = S_NOT_RUN
+    if !wanted(ks) {
+        return
+    }
+    let e: u64 = aux.native_read(mmio.rd, mmio.wr, mmio.us, psr.DPCD_PSR_SUPPORT, (&g_bytes[0]) as u64, psr.DPCD_PSR_BYTES)
+    g_aux_error = e
+    if e != aux.E_OK {
+        g_status = S_AUX_FAIL
+        return
+    }
+    g_status = S_OK
+}

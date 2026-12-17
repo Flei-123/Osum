@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for gpu.intel.dmc: container parser and loader against a synthetic Tiger Lake style firmware image
+// (CSS header, package v2 with MAIN + pipe A entries, DMC header v3, 8-dword program) and a fake register file.
+import std.io
+import libc.octets
+import gpu.intel.dmc
+
+const IMG_BYTES: u64 = 2048
+const REG_SLOTS: u64 = 256
+const CSS_BYTES: u64 = 128
+const PKG_BYTES: u64 = 400
+const HDR_BYTES: u64 = 256
+const MAIN_OFF_DW: u64 = 0
+const PIPE_OFF_DW: u64 = 80
+const PROGRAM_DWORDS: u64 = 8
+const PROGRAM_BASE: u64 = 0x80000
+const EVT_OFF: u64 = 0x2A
+
+static mut img: [u8; 2048] = [0 as u8; 2048]
+static mut reg_off: [u64; 256] = [0; 256]
+static mut reg_val: [u64; 256] = [0; 256]
+static mut reg_n: u64 = 0
+static mut denied: u64 = 0
+static mut writes: u64 = 0
+static mut evt_first_write: u64 = 0xFFFFFFFF
+static mut ctl_writes_before_program: u64 = 0
+static mut program_written: bool = false
+static mut stuck_program: bool = false
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn slot_of(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_n {
+        if reg_off[i as usize] == off {
+            return i
+        }
+        i = i + 1
+    }
+    reg_off[reg_n as usize] = off
+    reg_val[reg_n as usize] = 0
+    reg_n = reg_n + 1
+    return reg_n - 1
+}
+
+fn peek(off: u64) -> u64 {
+    return reg_val[slot_of(off) as usize]
+}
+
+fn m_rd(off: u64) -> u64 {
+    return peek(off)
+}
+
+fn m_wr(off: u64, value: u64) -> u64 {
+    if !dmc.write_ok(off, value) {
+        denied = denied + 1
+        return 0
+    }
+    if writes == 0 {
+        evt_first_write = off
+    }
+    writes = writes + 1
+    if off == PROGRAM_BASE {
+        program_written = true
+    }
+    if stuck_program && off == PROGRAM_BASE {
+        return 0
+    }
+    reg_val[slot_of(off) as usize] = value
+    return 0
+}
+
+fn put32(p: u64, v: u64) {
+    octets.st32(p, 0, v)
+}
+
+fn base_ptr() -> u64 {
+    return (&img[0]) as u64
+}
+
+// Builds the image; main_id selects the dmc_id of the first package entry (0 = MAIN).
+fn build(main_id: u64, fw_dwords: u64, mmio_addr: u64) {
+    var i: u64 = 0
+    while i < IMG_BYTES {
+        img[i as usize] = 0 as u8
+        i = i + 1
+    }
+    let b: u64 = base_ptr()
+    put32(b, 9)
+    put32(b + 4, 32)
+    put32(b + 8, 0x10000)
+    let pkg: u64 = b + CSS_BYTES
+    octets.st8(pkg, 0, PKG_BYTES / 4)
+    octets.st8(pkg, 1, 2)
+    put32(pkg + 12, 2)
+    octets.st8(pkg + 16, 1, main_id)
+    octets.st8(pkg + 16, 2, 0x2A)
+    octets.st8(pkg + 16, 3, 0x2A)
+    put32(pkg + 16 + 4, MAIN_OFF_DW)
+    octets.st8(pkg + 28, 1, 1)
+    octets.st8(pkg + 28, 2, 0x2A)
+    octets.st8(pkg + 28, 3, 0x2A)
+    put32(pkg + 28 + 4, PIPE_OFF_DW)
+    write_header(b + CSS_BYTES + PKG_BYTES + MAIN_OFF_DW * 4, fw_dwords, PROGRAM_BASE, mmio_addr)
+    write_header(b + CSS_BYTES + PKG_BYTES + PIPE_OFF_DW * 4, 4, 0x90000, 0x92034)
+}
+
+fn write_header(h: u64, fw_dwords: u64, start: u64, mmio_addr: u64) {
+    put32(h, 0x40403E3E)
+    octets.st8(h, 4, HDR_BYTES / 4)
+    octets.st8(h, 5, 3)
+    put32(h + 12, fw_dwords)
+    put32(h + 16, 0x10002)
+    put32(h + 20, start)
+    put32(h + 92, 3)
+    put32(h + 96, mmio_addr)
+    put32(h + 100, 0x8F034)
+    put32(h + 104, 0x8F038)
+    put32(h + 176, 0x12345)
+    put32(h + 180, 0xC003BF00)
+    put32(h + 184, 0xC0033200)
+    var i: u64 = 0
+    while i < fw_dwords {
+        put32(h + HDR_BYTES + i * 4, 0xD0000000 + i)
+        i = i + 1
+    }
+}
+
+fn reset() {
+    reg_n = 0
+    denied = 0
+    writes = 0
+    evt_first_write = 0xFFFFFFFF
+    program_written = false
+    stuck_program = false
+}
+
+fn image_size() -> u64 {
+    return CSS_BYTES + PKG_BYTES + PIPE_OFF_DW * 4 + HDR_BYTES + 4 * 4
+}
+
+fn star() -> u64 {
+    return EVT_OFF
+}
+
+fn test_parse() {
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    chk("good image parses", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_OK)
+    chk("version and program size taken from the MAIN header", dmc.version() == 0x10002 && dmc.payload_dwords() == PROGRAM_DWORDS)
+    chk("program base is the header start address", dmc.program_base() == PROGRAM_BASE)
+    chk("three MMIO pairs kept", dmc.mmio_count() == 3 && dmc.mmio_addr_at(0) == 0x8F074 && dmc.mmio_data_at(0) == 0x12345)
+    chk("package v2: the pipe A entry is not taken as MAIN", dmc.program_base() != 0x90000)
+}
+
+fn test_rejects() {
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    chk("empty buffer: R_NOFILE", dmc.parse(0, 0, star(), star()) == dmc.R_NOFILE)
+    chk("shorter than both headers: R_SHORT", dmc.parse(base_ptr(), 100, star(), star()) == dmc.R_SHORT)
+    put32(base_ptr(), 8)
+    chk("wrong CSS module type: R_CSS", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_CSS)
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    octets.st8(base_ptr() + CSS_BYTES, 1, 3)
+    chk("unknown package version: R_PACKAGE", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_PACKAGE)
+    build(1, PROGRAM_DWORDS, 0x8F074)
+    chk("no MAIN entry: R_NO_MAIN", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_NO_MAIN)
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    put32(base_ptr() + CSS_BYTES + PKG_BYTES, 0)
+    chk("bad DMC header signature: R_HEADER", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_HEADER)
+    build(0, PROGRAM_DWORDS, 0x12000)
+    chk("MMIO address outside the DMC block: R_MMIO", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_MMIO)
+    build(0, 0x2000, 0x8F074)
+    chk("program above 0x6000 bytes: R_SIZE", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_SIZE)
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    chk("program cut off by the file end: R_SIZE", dmc.parse(base_ptr(), CSS_BYTES + PKG_BYTES + HDR_BYTES + 8, star(), star()) == dmc.R_SIZE)
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    put32(base_ptr() + CSS_BYTES + PKG_BYTES + 20, 0x1000)
+    chk("program start below the DMC RAM window: R_SIZE", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_SIZE)
+}
+
+fn test_load() {
+    reset()
+    build(0, PROGRAM_DWORDS, 0x8F074)
+    dmc.parse(base_ptr(), image_size(), star(), star())
+    chk("load verifies by read back", dmc.load(m_rd, m_wr))
+    chk("first write disables an event handler (before any program word)", evt_first_write >= 0x8F034 && evt_first_write < 0x8F054)
+    chk("program words land at base + 4 * i", peek(PROGRAM_BASE) == 0xD0000000 && peek(PROGRAM_BASE + 28) == 0xD0000007)
+    chk("plain MMIO pair written as is", peek(0x8F074) == 0x12345)
+    chk("event ids other than CLK_MSEC/VBLANK_A keep their word", !dmc.write_ok(0x8F100, 0) && dmc.mmio_data_at(1) == 0xC003BF00)
+    chk("CLK_MSEC event (0xbf) replaced by the disabled word", peek(0x8F034) == 0x30100)
+    chk("VBLANK_A event (0x32) replaced by the disabled word", peek(0x8F038) == 0x30100)
+    chk("DC_STATE_DEBUG mask bits set", peek(0x45520) == 3)
+    chk("every write was on the allow-list", denied == 0)
+    reset()
+    stuck_program = true
+    dmc.parse(base_ptr(), image_size(), star(), star())
+    chk("a program that does not read back fails the load", !dmc.load(m_rd, m_wr))
+}
+
+fn test_dc() {
+    reset()
+    chk("allow_dc writes DC6 (up to DC5/DC6) and reads it back", dmc.allow_dc(m_rd, m_wr) && peek(0x45504) == 2)
+    chk("DC_STATE_EN: bits above DC6 refused (no DC9, no DC3CO)", !dmc.write_ok(0x45504, 0x8) && !dmc.write_ok(0x45504, 0x40000000))
+    chk("DC_STATE_EN: 0 (disable) and 1 (DC5) allowed", dmc.write_ok(0x45504, 0) && dmc.write_ok(0x45504, 1))
+    chk("DC_STATE_DEBUG: only the mask value", dmc.write_ok(0x45520, 3) && !dmc.write_ok(0x45520, 0xFF))
+    chk("display registers refused", !dmc.write_ok(0x70180, 0) && !dmc.write_ok(0x60800, 1))
+    chk("DMC RAM window beyond the program refused", !dmc.write_ok(PROGRAM_BASE + PROGRAM_DWORDS * 4 + 0x1000, 0))
+}
+
+fn main() -> i32 {
+    test_parse()
+    test_rejects()
+    test_load()
+    test_dc()
+    return 0
+}
