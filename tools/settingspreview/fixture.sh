@@ -53,6 +53,9 @@ hid=0
 } > "$W/inputdevs"
 # fake=tpoldconf: the 16-key /etc/touchpad.conf of the first settings writer (Surface, 17.12.), with the unchosen tap2=false
 printf '# /etc/touchpad.conf -- written by settings\ntap=true\ntap2=false\ndrag=true\ncorner=true\nnatural=true\nscroll=true\nmomentum=true\npinch=true\nscrollspeed=89\nswipe3=3\nswipe4=1\ntyping=true\nenabled=true\nedge=false\ndraglock=false\nmouseoff=false\n' > "$W/touchpad.conf"
+# fake=moldconf: /etc/mouse.conf of the writer before the check box (`accel=0` level); fake=mfalseconf: the box unticked (`accel=false`)
+printf '# /etc/mouse.conf -- written by settings\nspeed=100\naccel=0\npointersize=1\nnatural=false\ngestures=false\n' > "$W/mouse-old.conf"
+printf '# /etc/mouse.conf -- written by settings\nspeed=100\naccel=false\npointersize=1\nnatural=false\ngestures=false\n' > "$W/mouse-false.conf"
 printf 'ps2 present=%d irqs=0 polls=0\n' "$(has_fake mouse && echo 1 || echo 0)" > "$W/inputdiag"
 printf 'version 1\nmode s3\ns3 1\nlowpower_s0 0\n' > "$W/sleep"
 # fake=usbnet: a bound USB network adapter (first line as kernel/fs/procfs/pfsys.fi prints it)
@@ -100,6 +103,8 @@ printf 'on\n' > "$W/uitrace"
     fi
     has_fake wififail && echo "/proc/wlan=$W/wlanfail@0644"
     has_fake tpoldconf && echo "/etc/touchpad.conf=$W/touchpad.conf@0644"
+    has_fake moldconf && echo "/etc/mouse.conf=$W/mouse-old.conf@0644"
+    has_fake mfalseconf && echo "/etc/mouse.conf=$W/mouse-false.conf@0644"
     has_fake sleep && echo "/proc/sleep=$W/sleep@0644"
     has_fake usbnet && echo "/proc/usbnet=$W/usbnet@0644" && echo "/proc/usb=$W/usb@0644"
     echo "/mnt/"
