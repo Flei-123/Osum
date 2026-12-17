@@ -41,6 +41,10 @@ export { suspend, msr_probe }
 const SAFETY_SECS: u64 = 30
 const NOWAKE_PROOF_SECS: u64 = 3
 const POLL_HZ: u64 = 10
+// WHY: the tick is the only thing that lets the safety timeout and the lid/button poll run when the SCI never
+// comes (the first Surface lid close slept tickless and never woke). 2 Hz = one _LID read per LID_POLL_MS.
+const SAFETY_POLL_HZ: u64 = 2
+const NO_CAP: u64 = 0
 const MSR_PKG_C6: u64 = 0x3F9
 const MSR_PKG_C10: u64 = 0x632
 const TIMER_SAVE_FRAMES: u64 = 1
@@ -73,6 +77,9 @@ fn idle_until_wake(state: u64, deaf: bool) -> u64 {
     let hz: u64 = apic.tsc_hz(state)
     let t0: u64 = apic.tsc()
     var limit: u64 = SAFETY_SECS
+    if kstate.mode_on(state, words_sleep.M_S2HOLD) {
+        limit = NO_CAP
+    }
     if deaf {
         limit = NOWAKE_PROOF_SECS
     }
@@ -81,7 +88,7 @@ fn idle_until_wake(state: u64, deaf: bool) -> u64 {
         if why != s2wake.W_NONE && !deaf {
             return why
         }
-        if hz != 0 && time.expired(t0, hz * limit) {
+        if hz != 0 && limit != NO_CAP && time.expired(t0, hz * limit) {
             return s2wake.W_TIMEOUT
         }
         if why == s2wake.W_NONE {
@@ -152,15 +159,13 @@ fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
     s2wake.arm(state)
     let pc6: u64 = msr_or_zero(state, MSR_PKG_C6)
     let pc10: u64 = msr_or_zero(state, MSR_PKG_C10)
-    // Tickless like Linux (timekeeping suspended); a slow poll tick only
-    // when nothing else can end the sleep, so the safety timeout can run, or
-    // with `s2poll`, where QEMU's fake lid changes without raising an SCI.
-    let poll: bool = kstate.mode_on(state, words_sleep.M_S2POLL)
-    if rtc_on || deaf || poll {
-        apic.timer_start(state, POLL_HZ)
-    } else {
-        apic.timer_stop(state)
+    // Timekeeping is suspended, but a slow tick always runs: it re-checks the wake sources without an SCI and
+    // lets the safety timeout fire. The fast tick is for the test bed (QEMU's fake lid changes without an SCI).
+    var tick_hz: u64 = SAFETY_POLL_HZ
+    if rtc_on || deaf || kstate.mode_on(state, words_sleep.M_S2POLL) {
+        tick_hz = POLL_HZ
     }
+    apic.timer_start(state, tick_hz)
     let t0: u64 = apic.tsc()
     let why: u64 = idle_until_wake(state, deaf)
     let t1: u64 = apic.tsc()

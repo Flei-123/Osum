@@ -5,6 +5,7 @@
 # Three cycles: RTC alarm, power button (system_powerdown), key (sendkey). Devices go to D3 and
 # back, LPS0 _DSM calls are read from the debugcon port the SSDT writes to. Counter-proofs:
 # s2nod3 (no D3), s2nowake (events ignored), and a firmware WITH S3 must still pick S3.
+# Case 9: the 30 s safety cap fires without any wake source, and `s2hold` lifts it.
 # Surface cases: LPS0 named only in _CID (asl/pepd.asl), no i8042 (port 0x64 reads 0xFF), and the real
 # Surface Laptop 4 tables whose `_S3` sits in a switched-off `If (SS3)`. The lid cycle gate is lid.sh.
 set -uo pipefail
@@ -136,6 +137,22 @@ stop
 chk "hang watchdog armed with the PMU" 1 "$(count hang 'hang: on hard=2 .*pmu=1')"
 chk "three sleeps of 6 s and more came back" 3 "$(count hang 's2idle: result=')"
 chk "no hang detected across the sleeps" 0 "$(count hang 'hang: detected reason')"
+
+echo "== 9. safety cap: a sleep nobody wakes ends after 30 s; s2hold lifts the cap =="
+# Tickless sleep had no timer, so the cap never fired and a missed wake hung the machine for good.
+SSDT_ONLY=(-acpitable "file=$SSDT")
+TABLES=("${SSDT_ONLY[@]}")
+start cap "s2idle acpiev noring3 nofs" "${no_s3[@]}"
+wait_for cap "s2idle: wake cycle=2 cause=timeout" 1 60
+stop
+chk "unwoken sleep ends by the safety cap" 1 "$(count cap 'wake cycle=2 cause=timeout')"
+start hold "s2idle s2hold acpiev noring3 nofs" "${no_s3[@]}"
+wait_for hold "s2idle: sleep cycle=2" 1 60 && sleep 36
+chk "s2hold: still asleep after the 30 s cap" 0 "$(count hold 'cause=timeout')"
+monitor hold system_powerdown
+wait_for hold "s2idle: wake cycle=2 cause=button" 1 20
+stop
+chk "s2hold: the power button still wakes it" 1 "$(count hold 'wake cycle=2 cause=button')"
 
 echo; echo "s2idle: $OK ok, $FAIL fail"
 [ "$FAIL" -eq 0 ]
