@@ -17,6 +17,9 @@
  *
  *   copy=TEXT   at the FIRST key press: make a wl_data_source, offer text, set_selection(source, the serial of that key)
  *   badserial   at the first key press: set_selection with a serial that was never given (must be refused: `source cancelled`)
+ *   dragtext=T  the text a source of this program sends (copy=TEXT sets it too)
+ *   dragsrc     the D key arms a drag: the next button press starts wl_data_device.start_drag with a text source
+ *   dragdst     a drag that enters accepts text/plain;charset=utf-8 (copy), reads it on drop and calls finish
  *   paste       when a selection arrives: receive it through a pipe and print paste=...  (the pipe is read without blocking, 3 s)
  *   sub         bind wl_subcompositor, make two sub-surfaces of the window (16x16 magenta at (150,70), 16x16 green at (-8,-8) =
  *               partly outside the window), commit, roundtrip; prints `sub: up` / `sub: no wl_subcompositor`
@@ -92,7 +95,7 @@ static struct wl_buffer *buf;
 static struct wl_data_source *src;
 static struct wl_data_offer *cur_offer;
 static int configured, done;
-static int do_copy, do_paste, do_bad, no_seat, do_seat2;
+static int do_copy, do_paste, do_bad, no_seat, do_seat2, do_dragsrc, do_dragdst, drag_armed;
 static struct wl_seat *seat_two;
 static struct wl_keyboard *kb_two;
 static struct wl_pointer *ptr_two;
@@ -133,7 +136,7 @@ static uint32_t crc32(const unsigned char *p, size_t n)
 #include "wlpng.h"
 
 /* ------------------------------------------------------------ clipboard */
-static void src_target(void *d, struct wl_data_source *s, const char *m) {}
+static void src_target(void *d, struct wl_data_source *s, const char *m) { say("dnd source target=%s", m ? m : "none"); }
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd)
 {
     ssize_t w;
@@ -152,9 +155,9 @@ static void src_cancelled(void *d, struct wl_data_source *s)
     if (s == src)
         src = NULL;
 }
-static void src_dnd_drop(void *d, struct wl_data_source *s) {}
-static void src_dnd_fin(void *d, struct wl_data_source *s) {}
-static void src_action(void *d, struct wl_data_source *s, uint32_t a) {}
+static void src_dnd_drop(void *d, struct wl_data_source *s) { say("dnd source drop_performed"); }
+static void src_dnd_fin(void *d, struct wl_data_source *s) { say("dnd source finished"); wl_data_source_destroy(s); }
+static void src_action(void *d, struct wl_data_source *s, uint32_t a) { say("dnd source action=%u", a); }
 static const struct wl_data_source_listener src_l = { src_target, src_send, src_cancelled, src_dnd_drop, src_dnd_fin, src_action };
 
 static void do_set_selection(uint32_t serial)
@@ -181,6 +184,37 @@ static void do_set_png_selection(uint32_t serial)
     say("set_selection png serial=%u", serial);
 }
 
+/* receive `mime` of an offer through a pipe, read without blocking for 3 s; the length, or -1 without a pipe */
+static int offer_text(struct wl_data_offer *o, const char *mime, char *text, size_t cap)
+{
+    int fds[2], got = 0;
+    time_t t0;
+    if (pipe(fds) < 0)
+        return -1;
+    wl_data_offer_receive(o, mime, fds[1]);
+    close(fds[1]);
+    wl_display_flush(g_dpy);
+    t0 = time(NULL);
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    for (;;) {
+        ssize_t n = read(fds[0], text + got, cap - 1 - got);
+        if (n > 0) {
+            got += n;
+        } else if (n == 0) {
+            break;
+        } else if (errno != EAGAIN) {
+            break;
+        }
+        if (time(NULL) - t0 >= 3)
+            break;
+        wl_display_flush(g_dpy); /* our own request must really go out */
+        usleep(20000);
+    }
+    close(fds[0]);
+    text[got] = 0;
+    return got;
+}
+
 static void off_offer(void *d, struct wl_data_offer *o, const char *mime)
 {
     if (n_offered < 8) {
@@ -189,8 +223,8 @@ static void off_offer(void *d, struct wl_data_offer *o, const char *mime)
     }
     say("offer mime=%s", mime);
 }
-static void off_src_actions(void *d, struct wl_data_offer *o, uint32_t a) {}
-static void off_action(void *d, struct wl_data_offer *o, uint32_t a) {}
+static void off_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { say("dnd offer source_actions=%u", a); }
+static void off_action(void *d, struct wl_data_offer *o, uint32_t a) { say("dnd offer action=%u", a); }
 static const struct wl_data_offer_listener off_l = { off_offer, off_src_actions, off_action };
 
 static void dd_data_offer(void *d, struct wl_data_device *dev, struct wl_data_offer *o)
@@ -200,15 +234,35 @@ static void dd_data_offer(void *d, struct wl_data_device *dev, struct wl_data_of
     wl_data_offer_add_listener(o, &off_l, NULL);
     say("data_offer");
 }
-static void dd_enter(void *d, struct wl_data_device *dev, uint32_t s, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o) {}
-static void dd_leave(void *d, struct wl_data_device *dev) {}
-static void dd_motion(void *d, struct wl_data_device *dev, uint32_t t, wl_fixed_t x, wl_fixed_t y) {}
-static void dd_drop(void *d, struct wl_data_device *dev) {}
+static void dd_enter(void *d, struct wl_data_device *dev, uint32_t s, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o)
+{
+    say("dnd enter surface=%s x=%d y=%d offers=%d", sf == surf ? "ours" : "other", wl_fixed_to_int(x), wl_fixed_to_int(y), n_offered);
+    if (!do_dragdst || !o)
+        return;
+    wl_data_offer_accept(o, s, "text/plain;charset=utf-8");
+    wl_data_offer_set_actions(o, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE,
+                              WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+}
+static void dd_leave(void *d, struct wl_data_device *dev) { say("dnd leave"); }
+static void dd_motion(void *d, struct wl_data_device *dev, uint32_t t, wl_fixed_t x, wl_fixed_t y)
+{
+    say("dnd motion x=%d y=%d", wl_fixed_to_int(x), wl_fixed_to_int(y));
+}
+static void dd_drop(void *d, struct wl_data_device *dev)
+{
+    char text[256];
+    int got;
+    say("dnd drop");
+    if (!do_dragdst || !cur_offer)
+        return;
+    got = offer_text(cur_offer, "text/plain;charset=utf-8", text, sizeof text);
+    say("dnd text=%s", got < 0 ? "(no pipe)" : text);
+    wl_data_offer_finish(cur_offer);
+}
 static void dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *o)
 {
-    int fds[2], i, have = 0, got = 0;
+    int i, have = 0, got = 0;
     char text[256];
-    time_t t0;
     if (!o) {
         say("selection=none");
         return;
@@ -227,33 +281,11 @@ static void dd_selection(void *d, struct wl_data_device *dev, struct wl_data_off
         say("paste=no text type");
         return;
     }
-    if (pipe(fds) < 0) {
+    got = offer_text(o, "text/plain;charset=utf-8", text, sizeof text);
+    if (got < 0) {
         say("paste=no pipe");
         return;
     }
-    wl_data_offer_receive(o, "text/plain;charset=utf-8", fds[1]);
-    close(fds[1]);
-    wl_display_flush(g_dpy);
-    /* the display is flushed by the main loop; read without blocking, 3 s */
-    t0 = time(NULL);
-    fcntl(fds[0], F_SETFL, O_NONBLOCK);
-    for (;;) {
-        ssize_t n = read(fds[0], text + got, sizeof text - 1 - got);
-        if (n > 0) {
-            got += n;
-        } else if (n == 0) {
-            break;
-        } else if (errno != EAGAIN) {
-            break;
-        }
-        if (time(NULL) - t0 >= 3)
-            break;
-        /* pump the connection so our own request really goes out */
-        wl_display_flush(g_dpy);
-        usleep(20000);
-    }
-    close(fds[0]);
-    text[got] = 0;
     say("paste=%s", text);
     sysclip_get("sysclip", 1);
 }
@@ -326,6 +358,10 @@ static void kb_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint3
     if (st == 1 && key == 44 && hide_cursor && main_pointer) { /* z */
         wl_pointer_set_cursor(main_pointer, last_enter_serial, NULL, 0, 0);
         say("cursor: set_cursor serial=%u with no surface (hide)", last_enter_serial);
+    }
+    if (st == 1 && key == 32 && do_dragsrc) { /* the D key arms the drag of the next button press */
+        drag_armed = 1;
+        say("dnd armed");
     }
     if (st == 1 && key == 45 && kb_two) {
         wl_keyboard_release(kb_two);
@@ -405,9 +441,22 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
 {
     say("ptr motion x=%d y=%d", wl_fixed_to_int(x), wl_fixed_to_int(y));
 }
+static void start_text_drag(uint32_t serial)
+{
+    struct wl_data_source *ds = wl_data_device_manager_create_data_source(ddm);
+    wl_data_source_add_listener(ds, &src_l, NULL);
+    wl_data_source_offer(ds, "text/plain;charset=utf-8");
+    wl_data_source_set_actions(ds, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+    wl_data_device_start_drag(ddev, ds, surf, NULL, serial);
+    say("dnd start_drag serial=%u", serial);
+}
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st)
 {
     say("ptr button serial=%u button=%u state=%u ahead=%d", s, b, st, ahead_ms(t));
+    if (drag_armed && st == 1) {
+        drag_armed = 0;
+        start_text_drag(s);
+    }
     if (bad_cursor_shape && shapedev && st == 1) {
         wp_cursor_shape_device_v1_set_shape(shapedev, s + 1000, bad_cursor_shape);
         say("cursor: set_shape with a wrong serial shape=%d", bad_cursor_shape);
@@ -707,6 +756,12 @@ int main(int argc, char **argv)
         if (!strncmp(argv[i], "copy=", 5)) {
             do_copy = 1;
             copy_text = argv[i] + 5;
+        } else if (!strncmp(argv[i], "dragtext=", 9)) {
+            copy_text = argv[i] + 9;
+        } else if (!strcmp(argv[i], "dragsrc")) {
+            do_dragsrc = 1;
+        } else if (!strcmp(argv[i], "dragdst")) {
+            do_dragdst = 1;
         } else if (!strcmp(argv[i], "paste")) {
             do_paste = 1;
         } else if (!strcmp(argv[i], "badserial")) {

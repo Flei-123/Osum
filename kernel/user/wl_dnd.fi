@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wl_dnd.fi -- drag and drop between the windows of Wayland clients (wl_data_device.start_drag).
+//
+// One drag at a time. A client starts it with start_drag(source, origin, icon, serial); from then on the pointer events of every
+// wayd window are NOT sent as wl_pointer events but steer the drag: the window under the pointer is the target (data_device.enter /
+// motion / leave with a fresh wl_data_offer), the release drops on it when the target accepted and chose an action, and
+// otherwise the source gets `cancelled` (a browser takes that as "dropped outside every window" and tears the tab out).
+// A release over a window that is not a wayd window never reaches wayd as an event: buttons_gone() covers it (the caller polls the
+// global button state).
+//
+//   wayd.fi: start (request), pointer (events of a window), buttons_gone (poll), on_offer / on_source (requests), emit (per client
+//   and round, like wl_data.emit), client_gone. The data of the offers (receive) is wl_data.fi's: offer_new makes a normal offer
+//   for the source.
+//
+// Events are produced as flags and written in emit(), because source and target are usually two different clients.
+profile kernel
+
+import wlproto
+import wl_msg
+import wl_input
+import wl_data
+import libc.clockapi
+
+export { start, pointer, buttons_gone, active, on_offer, emit, client_gone }
+
+const ST_IDLE: u64 = 0
+const ST_DRAG: u64 = 1
+const ST_DROPPED: u64 = 2
+
+const ACT_COPY: u64 = 1
+const ACT_MOVE: u64 = 2
+const ACT_ASK: u64 = 4
+const ACT_ALL: u64 = 7
+
+const TICKS_MS: u64 = 10
+const DROP_WAIT_TICKS: u64 = 500 // a target that never calls finish ends the drag after 5 s
+const MIME_MAX: u64 = 48
+const NONE: u64 = 0
+
+static mut st: u64 = 0
+static mut s_c: u64 = 0 // source client + 1
+static mut s_si: u64 = 0 // source slot of wl_data
+static mut s_sid: u64 = 0 // the source object id
+static mut s_actions: u64 = 0
+static mut t_c: u64 = 0 // target client + 1
+static mut t_sid: u64 = 0 // target surface (0 = pointer over no wayd window)
+static mut t_off: u64 = 0 // the offer object made for this target
+static mut t_x: u64 = 0
+static mut t_y: u64 = 0
+static mut o_c: u64 = 0 // client + 1 that still has to be told `leave`
+static mut f_enter: u64 = 0
+static mut f_motion: u64 = 0
+static mut f_drop: u64 = 0
+static mut f_leave: u64 = 0
+static mut f_target: u64 = 0 // source.target to send
+static mut f_action: u64 = 0 // source.action and offer.action to send
+static mut f_performed: u64 = 0
+static mut f_finished: u64 = 0
+static mut f_cancelled: u64 = 0
+static mut a_mime: [u8; 48] = [0 as u8; 48] // the type the target accepted ("" = none)
+static mut a_len: u64 = 0
+static mut a_ok: u64 = 0
+static mut a_action: u64 = 0 // the action both sides agreed on
+static mut t_dropped_at: u64 = 0
+
+fn active() -> bool {
+    return st == ST_DRAG
+}
+
+// o_c / f_leave stay: the `leave` to the old target is written in that client's round, which may come after the source's.
+fn reset() {
+    st = ST_IDLE
+    s_c = 0
+    t_c = 0
+    t_sid = 0
+    t_off = 0
+    f_enter = 0
+    f_motion = 0
+    f_drop = 0
+    f_target = 0
+    f_action = 0
+    f_performed = 0
+    f_finished = 0
+    f_cancelled = 0
+    a_ok = 0
+    a_len = 0
+    a_action = 0
+}
+
+// wl_data_device.start_drag(source, origin, icon, serial)
+fn start(c: u64, argp: u64) {
+    let sid: u64 = wl_msg.rd32(argp)
+    let serial: u64 = wl_msg.rd32(argp + 12)
+    if sid == 0 {
+        return
+    }
+    let si: u64 = wl_data.find_src(c, sid)
+    if si >= wl_data.NO_SLOT {
+        return
+    }
+    if st != ST_IDLE || !wl_input.button_serial_ok(c, serial) {
+        wl_data.src_refuse(si)
+        return
+    }
+    reset()
+    o_c = 0
+    f_leave = 0
+    st = ST_DRAG
+    s_c = c + 1
+    s_si = si
+    s_sid = sid
+    s_actions = wl_data.src_actions(si)
+}
+
+// The target changes: the old one is told `leave` (if it is another client than the new one, in its own round).
+fn retarget(c: u64, sid: u64) {
+    if t_sid != 0 {
+        o_c = t_c
+        f_leave = 1
+    }
+    t_c = c + 1
+    t_sid = sid
+    t_off = 0
+    f_enter = 1
+    f_motion = 0
+    a_ok = 0
+    a_len = 0
+    a_action = 0
+    f_target = 1
+    f_action = 1
+}
+
+fn cancel_drag() {
+    if t_sid != 0 {
+        o_c = t_c
+        f_leave = 1
+        t_sid = 0
+    }
+    f_cancelled = 1
+    f_drop = 0
+    st = ST_IDLE
+}
+
+fn release() {
+    if t_sid != 0 && a_ok != 0 && a_action != 0 && t_off != 0 {
+        f_drop = 1
+        f_performed = 1
+        st = ST_DROPPED
+        t_dropped_at = clockapi.ticks()
+        return
+    }
+    cancel_drag()
+}
+
+// A pointer event of window (c, sid), x/y in surface pixels; typ as wl_input.on_ptr (3 = released). True = consumed by the drag.
+fn pointer(c: u64, sid: u64, typ: u64, x: u64, y: u64) -> bool {
+    if st != ST_DRAG {
+        return false
+    }
+    if t_sid != sid || t_c != c + 1 {
+        retarget(c, sid)
+    } else if t_x != x || t_y != y {
+        f_motion = 1
+    }
+    t_x = x
+    t_y = y
+    if typ == 3 {
+        release()
+    }
+    return true
+}
+
+// The left button is up and no window saw the release: it happened over something that is not a wayd window.
+fn buttons_gone() {
+    if st != ST_DRAG {
+        return
+    }
+    release()
+}
+
+fn pick_action(actions: u64, preferred: u64) -> u64 {
+    let common: u64 = actions & s_actions & ACT_ALL
+    if common == 0 {
+        return NONE
+    }
+    if (common & preferred) != 0 && (preferred == ACT_COPY || preferred == ACT_MOVE || preferred == ACT_ASK) {
+        return preferred
+    }
+    if (common & ACT_COPY) != 0 {
+        return ACT_COPY
+    }
+    if (common & ACT_MOVE) != 0 {
+        return ACT_MOVE
+    }
+    return ACT_ASK
+}
+
+// Requests on the offer made for the drag target: accept, set_actions, finish.
+fn on_offer(c: u64, id: u64, op: u64, argp: u64) {
+    if st == ST_IDLE || t_off != id || t_c != c + 1 {
+        return
+    }
+    if op == wlproto.RQ_WL_DATA_OFFER_ACCEPT {
+        let n1: u64 = wl_msg.rd32(argp + 4)
+        a_ok = 0
+        a_len = 0
+        if n1 != 0 {
+            let n: u64 = copy_mime(argp + 8, n1 - 1)
+            a_len = n
+            a_ok = 1
+        }
+        f_target = 1
+        return
+    }
+    if op == wlproto.RQ_WL_DATA_OFFER_SET_ACTIONS {
+        let act: u64 = pick_action(wl_msg.rd32(argp), wl_msg.rd32(argp + 4))
+        if act != a_action {
+            a_action = act
+            f_action = 1
+        }
+        return
+    }
+    if op == wlproto.RQ_WL_DATA_OFFER_FINISH && st == ST_DROPPED {
+        f_finished = 1
+    }
+}
+
+fn copy_mime(p: u64, n: u64) -> u64 {
+    var m: u64 = n
+    if m > MIME_MAX - 1 {
+        m = MIME_MAX - 1
+    }
+    var k: u64 = 0
+    while k < m {
+        a_mime[k as usize] = __mmio_read8((p + k) as *mut u8)
+        k = k + 1
+    }
+    a_mime[m as usize] = 0 as u8
+    return m
+}
+
+fn now_ms() -> u64 {
+    return clockapi.ticks() * TICKS_MS
+}
+
+fn emit_leave(c: u64, buf: u64, len: u64) -> u64 {
+    let dev: u64 = wl_data.dev_of(c)
+    if dev == 0 {
+        return len
+    }
+    var l: u64 = wl_msg.begin(buf, len, dev, wlproto.EV_WL_DATA_DEVICE_LEAVE)
+    l = wl_msg.end()
+    return l
+}
+
+fn emit_enter(c: u64, buf: u64, len: u64) -> u64 {
+    let dev: u64 = wl_data.dev_of(c)
+    if dev == 0 {
+        return len
+    }
+    let oid: u64 = wl_data.offer_new(c, s_si)
+    t_off = oid
+    var l: u64 = wl_msg.begin(buf, len, dev, wlproto.EV_WL_DATA_DEVICE_DATA_OFFER)
+    wl_msg.arg(oid)
+    l = wl_msg.end()
+    var m: u64 = 0
+    while m < wl_data.src_mime_count(s_si) {
+        l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_OFFER)
+        wl_msg.text(wl_data.src_mime(s_si, m), wl_data.src_mime_len(s_si, m))
+        l = wl_msg.end()
+        m = m + 1
+    }
+    l = wl_msg.begin(buf, l, oid, wlproto.EV_WL_DATA_OFFER_SOURCE_ACTIONS)
+    wl_msg.arg(s_actions)
+    l = wl_msg.end()
+    l = wl_msg.begin(buf, l, dev, wlproto.EV_WL_DATA_DEVICE_ENTER)
+    wl_msg.arg(wl_input.serial_next())
+    wl_msg.arg(t_sid)
+    wl_msg.arg(t_x * 256)
+    wl_msg.arg(t_y * 256)
+    wl_msg.arg(oid)
+    l = wl_msg.end()
+    return l
+}
+
+// Target side of the drag for client c: leave, enter / motion, drop, and the chosen action on the offer.
+fn emit_target(c: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    if o_c == c + 1 && f_leave != 0 {
+        l = emit_leave(c, buf, l)
+        f_leave = 0
+        o_c = 0
+    }
+    if t_sid == 0 || t_c != c + 1 {
+        return l
+    }
+    let dev: u64 = wl_data.dev_of(c)
+    if dev == 0 {
+        return l
+    }
+    if f_enter != 0 {
+        l = emit_enter(c, buf, l)
+        f_enter = 0
+        f_motion = 0
+    } else if f_motion != 0 {
+        l = wl_msg.begin(buf, l, dev, wlproto.EV_WL_DATA_DEVICE_MOTION)
+        wl_msg.arg(now_ms())
+        wl_msg.arg(t_x * 256)
+        wl_msg.arg(t_y * 256)
+        l = wl_msg.end()
+        f_motion = 0
+    }
+    if f_drop != 0 {
+        l = wl_msg.begin(buf, l, dev, wlproto.EV_WL_DATA_DEVICE_DROP)
+        l = wl_msg.end()
+        f_drop = 0
+    }
+    return l
+}
+
+// Source side for client c: target / action feedback, drop performed, finished or cancelled.
+fn emit_source(c: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    if f_target != 0 && st != ST_IDLE {
+        l = wl_msg.begin(buf, l, s_sid, wlproto.EV_WL_DATA_SOURCE_TARGET)
+        if a_ok != 0 {
+            wl_msg.text((&a_mime[0 as usize]) as u64, a_len)
+        } else {
+            wl_msg.arg(0)
+        }
+        l = wl_msg.end()
+        f_target = 0
+    }
+    if f_action != 0 && st != ST_IDLE {
+        l = wl_msg.begin(buf, l, s_sid, wlproto.EV_WL_DATA_SOURCE_ACTION)
+        wl_msg.arg(a_action)
+        l = wl_msg.end()
+        if t_off != 0 && t_c != 0 {
+            f_action = 2 // the offer of the target client is told in its own round
+        } else {
+            f_action = 0
+        }
+    }
+    if f_performed != 0 {
+        l = wl_msg.begin(buf, l, s_sid, wlproto.EV_WL_DATA_SOURCE_DND_DROP_PERFORMED)
+        l = wl_msg.end()
+        f_performed = 0
+    }
+    if f_finished != 0 {
+        l = wl_msg.begin(buf, l, s_sid, wlproto.EV_WL_DATA_SOURCE_DND_FINISHED)
+        l = wl_msg.end()
+        reset()
+        return l
+    }
+    if f_cancelled != 0 {
+        l = wl_msg.begin(buf, l, s_sid, wlproto.EV_WL_DATA_SOURCE_CANCELLED)
+        l = wl_msg.end()
+        reset()
+    }
+    return l
+}
+
+// The chosen action reaches the target's offer in the round of the target client.
+fn emit_offer_action(c: u64, buf: u64, len: u64) -> u64 {
+    if f_action != 2 || t_c != c + 1 || t_off == 0 {
+        return len
+    }
+    var l: u64 = wl_msg.begin(buf, len, t_off, wlproto.EV_WL_DATA_OFFER_ACTION)
+    wl_msg.arg(a_action)
+    l = wl_msg.end()
+    f_action = 0
+    return l
+}
+
+// Called every round for every client, after wl_data.emit.
+fn emit(c: u64, buf: u64, len: u64) -> u64 {
+    if st == ST_IDLE && f_cancelled == 0 && f_leave == 0 && f_finished == 0 {
+        return len
+    }
+    var l: u64 = emit_target(c, buf, len)
+    l = emit_offer_action(c, buf, l)
+    if s_c == c + 1 {
+        l = emit_source(c, buf, l)
+    }
+    if st == ST_DROPPED && clockapi.ticks() - t_dropped_at > DROP_WAIT_TICKS {
+        f_cancelled = 1 // no finish: the source gets `cancelled` and the drag is over
+        st = ST_IDLE
+    }
+    return l
+}
+
+// A client that closed: its drag ends (as source) or its surface is no longer a target.
+fn client_gone(c: u64) {
+    if s_c == c + 1 {
+        reset()
+        return
+    }
+    if t_c == c + 1 {
+        t_sid = 0
+        t_off = 0
+        a_ok = 0
+        if st == ST_DROPPED {
+            f_cancelled = 1
+            st = ST_IDLE
+        }
+    }
+    if o_c == c + 1 {
+        o_c = 0
+        f_leave = 0
+    }
+}

@@ -4,7 +4,8 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
 
 - `run.sh` -- build + protocol checks (gate `wayland`).
 - `input.sh` -- acceptance run with real libwayland clients (`wlin.c`) on a booted system: keymap, focus, keys, pointer, text and
-  image/png clipboard in both directions, lock screen, layout switch (gate `waylandinput`, start through `/root/jarvis/bin/heavy`).
+  image/png clipboard in both directions, DevTools keys (F12, Ctrl+Shift+letter, Ctrl+Tab), drag and drop between windows
+  (`kernel/user/wl_dnd.fi`; `wlin` options `dragsrc`, `dragdst`, `dragtext=`), lock screen, layout switch (gate `waylandinput`, start through `/root/jarvis/bin/heavy`).
 - `wlin.c` + `wlpng.h` -- the test client. `wlpng.h` holds the image/png probes (F1 native set, F2 native get, F3 copy through a
   Wayland source); it is a header because other gates compile `wlin.c` alone.
 - `popup.sh`, `damage.sh`, `foot.sh` -- popups, damage tracking, the real `foot` terminal.

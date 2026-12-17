@@ -96,11 +96,11 @@ cat > "$TMPD/g.sh" <<'EOS'
 wayd /tmp/wayland-0 2000000000 &
 sleep 2
 idle 5000 wayd-alone
-wlin /tmp/wayland-0 900 C badserial sub proto frame forms &
+wlin /tmp/wayland-0 900 C badserial sub proto frame forms dragdst &
 sleep 5
 wlin /tmp/wayland-0 900 A copy=hello-from-A seat2 cursor=9 badcursor=29 hidecursor &
 sleep 5
-wlin /tmp/wayland-0 900 B paste &
+wlin /tmp/wayland-0 900 B paste dragsrc dragtext=hello-from-B &
 sleep 5
 echo ==W-READY==
 sleep 700
@@ -366,6 +366,17 @@ has "$(cat "$TMPD/keys.txt" | grep -a 'depressed=4')" "depressed=4" "Ctrl is xkb
 ser1=$(grep -ao "serial=[0-9]*" "$TMPD/keys.txt" | tr -dc '0-9\n' | sort -n | uniq -d | head -1)
 [ -z "$ser1" ] && ok "every event of these keys has its own serial" || bad "serial $ser1 appears twice"
 
+# DevTools keys: F12 is a window manager shortcut and Ctrl+Shift+letter used to lose its Shift; a Linux client gets both now
+mark
+keys f12 ctrl-shift-i ctrl-tab
+since A ${M[A]} | grep -aE "^wlin\[A\]: (mods|key) " > "$TMPD/keys2.txt"
+syms2=$(python3 tools/wayland/keycheck.py us < "$TMPD/keys2.txt")
+note "$syms2"
+[ "$syms2" = "syms: F12 Ctrl+I Ctrl+Tab" ] \
+    && ok "F12, Ctrl+Shift+I and Ctrl+Tab reach the client (DevTools shortcuts, tab switching)" \
+    || bad "devtools keys: '$syms2', expected 'F12 Ctrl+I Ctrl+Tab'"
+has "$(grep -a 'depressed=5' "$TMPD/keys2.txt")" "depressed=5" "Ctrl+Shift+I carries Shift (xkb mask 1) and Ctrl (4)"
+
 echo "== 7. the clipboard =="
 # A copied at its first key press (the Shift of 'shift-a', serial of that key)
 sa=$(L A)
@@ -453,6 +464,37 @@ hasnot "$sb" "paste=hello-from-A" "... no ghost of the dead owner is offered"
 mark
 keys a
 has "$(since B ${M[B]})" "key=30 state=1" "wayd still works after the client died (no hang): B gets keys"
+
+echo "== 7c. drag and drop between two windows (wl_data_device.start_drag): B drags text onto C =="
+dragmove() { # x0,y0 x1,y1: press at the first point, move, release at the second
+    python3 tools/themestore/click.py "$1>$2" > "$TMPD/d.txt" 2>/dev/null
+    python3 tools/wm/monitor.py "$SOCK" "$TMPD/d.txt" > /dev/null 2>&1
+    sleep 3
+}
+focusclick B 2
+keys d
+has "$(L B)" "dnd armed" "B: the D key armed the drag"
+mark
+dragmove "$(gx 2 40),$(gy 2 30)" "$(gx 0 40),$(gy 0 30)"
+sb=$(since B ${M[B]}); sc=$(since C ${M[C]})
+has "$sb" "dnd start_drag" "B: start_drag with the serial of the button press"
+has "$sc" "dnd enter surface=ours" "C: wl_data_device.enter with its own surface when the pointer reached it"
+has "$sc" "dnd offer source_actions=3" "C: the offer carries the source's actions (copy | move)"
+has "$sb" "dnd source target=text/plain;charset=utf-8" "B: wl_data_source.target = the type C accepted"
+has "$sb" "dnd source action=1" "B: wl_data_source.action = copy (C set_actions copy|move, preferred copy)"
+has "$sc" "dnd drop" "C: wl_data_device.drop on the release"
+has "$sc" "dnd text=hello-from-B" "C: received the dragged text through the offer: hello-from-B"
+has "$sb" "dnd source drop_performed" "B: dnd_drop_performed"
+has "$sb" "dnd source finished" "B: dnd_finished after C called finish"
+hasnot "$sb" "source cancelled" "B: the source was NOT cancelled by a successful drop"
+# release over the empty desktop: the source is cancelled and nobody is dropped on
+focusclick B 2
+keys d
+mark
+dragmove "$(gx 2 40),$(gy 2 30)" "900,600"
+sb=$(since B ${M[B]}); sc=$(since C ${M[C]})
+has "$sb" "source cancelled" "release over the empty desktop: B's source gets cancelled (a browser tears the tab out)"
+hasnot "$sc" "dnd drop" "COUNTER-PROOF: no drop reached C"
 
 echo "== 8. the locked screen =="
 mark
