@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -118,6 +118,7 @@ run_oracle mocs12 tools/intelgpu/mocs12.fi 25
 run_oracle pipe12 tools/intelgpu/pipe12.fi 15
 run_oracle rcsparse12 tools/intelgpu/rcsparse12.fi 24
 run_oracle rcs3d12 tools/intelgpu/rcs3d12.fi 19
+run_oracle rcs3dvar12 tools/intelgpu/rcs3dvar12.fi 13
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -748,6 +749,15 @@ mutate d3_stats_wm_off     rcs3d12   's/const WM_STATISTICS_ENABLE: u64 = 1 << 3
 mutate d3_pattern_zero     rcs3d12   's/const SAMPLE_PATTERN_DW8_1X: u64 = 0x00880000/const SAMPLE_PATTERN_DW8_1X: u64 = 0/'
 mutate d3_census_off       rcs3d12   's/if pixel_at(arena_cpu, x, y) != BG_COLOR {/if pixel_at(arena_cpu, x, y) != BG_COLOR \&\& x < 20 {/'
 
+ORACLE=tools/intelgpu/rcs3dvar12.fi
+mutate v_unorm_bit         rcs3dvar12 's/const RSS_DW1_UNORM_PATH: u64 = 1 << 31/const RSS_DW1_UNORM_PATH: u64 = 1 << 30/'
+mutate v_rw_bit            rcs3dvar12 's/const RSS_DW0_RW_CACHE: u64 = 1 << 8/const RSS_DW0_RW_CACHE: u64 = 1 << 9/'
+mutate v_pool_keep         rcs3dvar12 's/octets.st32(batch_cpu, (at + i) \* DWORD, micmd.MI_NOOP)/octets.st32(batch_cpu, (at + i) * DWORD, 1)/'
+mutate v_all_flags         rcs3dvar12 's/const V_ALL: u64 = 31/const V_ALL: u64 = 15/'
+mutate v_wa_chicken1       rcspool12  's/const COMMON_SLICE_CHICKEN1_RHWO_OFF: u64 = 0x40004000/const COMMON_SLICE_CHICKEN1_RHWO_OFF: u64 = 0x00004000/'
+mutate v_wa_count          rcspool12  's/const START_3D_WA_DWORDS: u64 = 14/const START_3D_WA_DWORDS: u64 = 12/'
+mutate v_hdr_kernel        rcseu12    's/put_insn(dst, 0, 0x80030061, 0x7b050220/put_insn(dst, 0, 0x80030061, 0x7b050221/'
+
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}
@@ -776,12 +786,13 @@ if [ -x "$GPUEU_BIN/brw_asm" ] && [ -x "$GPUEU_BIN/brw_disasm" ]; then
     python3 -c "
 import pathlib, re
 src = pathlib.Path('lib/gpu/intel/rcseu12.fi').read_text()
-for fn, hexp in (('write_ps_solid', 'tools/gpueu/kernels/ps_solid.tgl.hex'), ('write_ps_blend', 'tools/gpueu/kernels/ps_blend.tgl.hex')):
-    body = src.split('fn ' + fn)[1].split('return KERNEL_DWORDS')[0]
+for fn, hexp in (('write_ps_solid', 'tools/gpueu/kernels/ps_solid.tgl.hex'), ('write_ps_blend', 'tools/gpueu/kernels/ps_blend.tgl.hex'),
+                 ('write_ps_solid_header', 'tools/gpueu/kernels/ps_solid_hdr.tgl.hex')):
+    body = src.split('fn ' + fn)[1].split('\\n}')[0]
     got = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]{8}', body)]
     want = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]{8}', pathlib.Path(hexp).read_text())]
     assert got == want, f'{fn}: {got} != {want}'
-" && ok "rcseu12: frozen Tiger Lake EU kernel words match ps_solid.tgl.hex and ps_blend.tgl.hex" || bad "rcseu12: EU kernel words differ from frozen hex"
+" && ok "rcseu12: frozen Tiger Lake EU kernel words match ps_solid.tgl.hex, ps_blend.tgl.hex and ps_solid_hdr.tgl.hex" || bad "rcseu12: EU kernel words differ from frozen hex"
     python3 -I tools/gpueu/genxml_packets.py --check tools/gpueu/packets12.tsv > "$T/genxml.txt" 2>&1 \
         && ok "genxml: the MI headers the repo runs on silicon equal the Tiger Lake packet table ($(grep -c '^OK' "$T/genxml.txt") headers)" \
         || { bad "genxml: a repo header differs from the packet table"; sed -n 's/^FAIL /  FAIL  genxml: /p' "$T/genxml.txt"; }

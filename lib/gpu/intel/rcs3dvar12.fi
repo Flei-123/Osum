@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// E4d experiment variants (docs/INTEL-GPU.md section 20.6). The plain proof batch of rcs3d12.fi draws two rectangles on
+// silicon (ps_invocations = 512) but no pixel changes, so the render-target write is lost somewhere. One device run is
+// expensive (reboot), hence every hypothesis is a flag that patches an arena built by `rcs3d12.prepare_arena`, and
+// igrcs.fi replays the batch once per flag when the plain run drew nothing: the result table names the working flag.
+import libc.octets
+import gpu.intel.micmd
+import gpu.intel.rcs3d12
+import gpu.intel.rcseu12
+
+export {
+    patch, wants_wa_prelude, variant_at, RUN_COUNT, V_NONE, V_UNORM_PATH, V_NO_BT_POOL, V_HEADER, V_RW_CACHE, V_WA, V_ALL
+}
+
+const DWORD: u64 = 4
+// RENDER_SURFACE_STATE bit 31 of DW1: "Enable Unorm Path In Color Pipe" (Mesa isl sets it on Gen12 for UNORM targets).
+const V_NONE: u64 = 0
+const V_UNORM_PATH: u64 = 1
+// Drop 3DSTATE_BINDING_TABLE_POOL_ALLOC: binding table pointers then count from Surface State Base, the same address.
+const V_NO_BT_POOL: u64 = 2
+// Pixel shader sends the colour with a message header (copy of r0) instead of the header-less form.
+const V_HEADER: u64 = 4
+// RENDER_SURFACE_STATE bit 8 of DW0: "Render Cache Read Write Mode" = read/write instead of write-only.
+const V_RW_CACHE: u64 = 8
+// Ring prelude with the context workarounds of rcspool12.start_ring_3d_wa.
+const V_WA: u64 = 16
+const V_ALL: u64 = 31
+const FLAG_COUNT: u64 = 5
+// Runs per device trial: each flag alone, then all together (a flag that only works in combination shows up there).
+const RUN_COUNT: u64 = 6
+
+const RSS_DW0_RW_CACHE: u64 = 1 << 8
+const RSS_DW1_UNORM_PATH: u64 = 1 << 31
+const BT_POOL_PACKET_DWORDS: u64 = 4
+// The pool packet sits within the first dozen dwords of the batch; the scan stops there so a stray match later cannot hit.
+const BT_POOL_SCAN_DWORDS: u64 = 32
+
+// Variant of run `idx` (0 .. RUN_COUNT): the single flags in declaration order, the last run sets them all.
+fn variant_at(idx: u64) -> u64 {
+    if idx >= FLAG_COUNT {
+        return V_ALL
+    }
+    return 1 << idx
+}
+
+fn wants_wa_prelude(variant: u64) -> bool {
+    return (variant & V_WA) != 0
+}
+
+fn patch_surface(arena_cpu: u64, variant: u64) {
+    let rss: u64 = arena_cpu + rcs3d12.SURF_OFF + rcs3d12.RSS_OFF
+    if (variant & V_RW_CACHE) != 0 {
+        octets.st32(rss, 0, octets.ld32(rss, 0) | RSS_DW0_RW_CACHE)
+    }
+    if (variant & V_UNORM_PATH) != 0 {
+        octets.st32(rss, DWORD, octets.ld32(rss, DWORD) | RSS_DW1_UNORM_PATH)
+    }
+}
+
+// Replaces the pool packet by MI_NOOPs (same length, so no later offset moves); false when the packet was not found.
+fn drop_bt_pool(batch_cpu: u64) -> bool {
+    var at: u64 = 0
+    while at < BT_POOL_SCAN_DWORDS {
+        if octets.ld32(batch_cpu, at * DWORD) == rcs3d12.H_BT_POOL_ALLOC {
+            var i: u64 = 0
+            while i < BT_POOL_PACKET_DWORDS {
+                octets.st32(batch_cpu, (at + i) * DWORD, micmd.MI_NOOP)
+                i = i + 1
+            }
+            return true
+        }
+        at = at + 1
+    }
+    return false
+}
+
+// Applies `variant` to a freshly prepared arena; false when a flag could not be applied (the run is then skipped).
+fn patch(arena_cpu: u64, variant: u64) -> bool {
+    patch_surface(arena_cpu, variant)
+    if (variant & V_HEADER) != 0 {
+        let _n: u64 = rcseu12.write_ps_solid_header(arena_cpu + rcs3d12.INST_OFF + rcs3d12.PS_SOLID_OFF)
+    }
+    if (variant & V_NO_BT_POOL) != 0 {
+        return drop_bt_pool(arena_cpu + rcs3d12.BATCH_OFF)
+    }
+    return true
+}

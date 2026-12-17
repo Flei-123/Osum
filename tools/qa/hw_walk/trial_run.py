@@ -16,9 +16,13 @@ import trial_metrics
 
 DEFAULT_MIN_BUILD = 8803
 DEFAULT_WINDOW_SECONDS = 10
+# Rollback waits this long for a silent bridge in total, and for the device after the final reboot.
+RESTORE_PATIENCE_SECONDS = 30 * 60
+RESTORE_WAIT_SECONDS = 20 * 60
 EXIT_OK, EXIT_FAILED, EXIT_LOCKED = 0, 1, 2
 HEX_DIAG_KEYS = ("rcs_acthd", "rcs_ipehr", "rcs_eir", "rcs_px_bg", "rcs_px_solid", "rcs_px_blend", "rcs_px_blend_bg",
-                 "rcs_px_first", "rcs_3d_acthd", "rcs_3d_ipehr", "rcs_3d_eir", "rcs_l3alloc")
+                 "rcs_px_first", "rcs_3d_acthd", "rcs_3d_ipehr", "rcs_3d_eir", "rcx_l3alloc", "rcx_l3alloc_pre", "rcx_gt_mode",
+                 "rcx_cache0", "rcx_cache1", "rcx_csc1", "rcx_csc3", "rcx_ff2", "rcx_csdbg2", "rcx_fault", "rcx_tlb0", "rcx_tlb1")
 
 
 class LockBusy(RuntimeError):
@@ -78,9 +82,10 @@ def release_lock(path, owner):
         os.remove(path)
 
 
-def reboot_and_wait(ctx):
+def reboot_and_wait(ctx, wait_seconds=0):
     trial_device.reboot(ctx.bridge)
-    ctx.say(trial_device.wait_for_device(ctx.bridge, ctx.wait_seconds, ctx.sleep, ctx.clock).replace("\n", " | ")[:200])
+    limit = wait_seconds or ctx.wait_seconds
+    ctx.say(trial_device.wait_for_device(ctx.bridge, limit, ctx.sleep, ctx.clock).replace("\n", " | ")[:200])
 
 
 def set_words(ctx, words):
@@ -151,13 +156,33 @@ def run_stages(ctx, results):
 
 
 def restore(ctx):
-    """Words off, reboot, wait. False when the device could not be brought back (hard reset needed)."""
+    """Words off, reboot, wait. A silent bridge is waited out and retried (the Surface Wi-Fi came back by itself after
+    17 minutes on 17.12.2026); False when the device could not be brought back (hard reset needed)."""
+    deadline = ctx.clock() + RESTORE_PATIENCE_SECONDS
+    while True:
+        try:
+            set_words(ctx, ())
+            reboot_and_wait(ctx, RESTORE_WAIT_SECONDS)
+            return True
+        except trial_esp.BridgeSilent as err:
+            left = deadline - ctx.clock()
+            if left <= 0:
+                ctx.say("ROLLBACK FAILED (%s): the device stayed silent, it needs a hard reset; safeauto turns the next boot into a safe boot" % err)
+                return False
+            ctx.say("rollback: the device is silent (%s); waiting for the bridge, then retrying" % err)
+            if not wait_for_bridge(ctx, left):
+                ctx.say("ROLLBACK FAILED: the bridge never came back, the device needs a hard reset; safeauto turns the next boot into a safe boot")
+                return False
+        except Exception as err:
+            ctx.say("ROLLBACK FAILED (%s): the device needs a hard reset; safeauto turns the next boot into a safe boot" % err)
+            return False
+
+
+def wait_for_bridge(ctx, limit_seconds):
     try:
-        set_words(ctx, ())
-        reboot_and_wait(ctx)
+        trial_device.wait_for_device(ctx.bridge, limit_seconds, ctx.sleep, ctx.clock, settle=0)
         return True
-    except Exception as err:
-        ctx.say("ROLLBACK FAILED (%s): the device needs a hard reset; safeauto turns the next boot into a safe boot" % err)
+    except trial_device.DeviceTimeout:
         return False
 
 

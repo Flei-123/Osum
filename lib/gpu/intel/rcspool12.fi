@@ -11,10 +11,12 @@ import gpu.intel.pipe12
 
 export {
     layout, cmd_cpu, cmd_ggtt, scratch_ggtt, scratch_cpu, pipe_scratch_ggtt, pipe_scratch_cpu,
-    ring_snippet, start_ring, start_ring_3d, proof_batch, pipe_proof_batch, engine_write_ok, is_publish,
+    ring_snippet, start_ring, start_ring_3d, start_ring_3d_wa, proof_batch, pipe_proof_batch, engine_write_ok, is_publish,
     POOL_PAGES, PUBLISH_BYTES, SNIPPET_AT, POOL_BYTES, RING_AT, HWS_AT, CTX_AT, CMD_AT, SCRATCH_AT, RING_BYTES,
     NOOP_COUNT, MAGIC, SCRATCH_SLOT, PIPE_SLOT, PIPE_MAGIC,
-    REG_L3ALLOC, L3ALLOC_TGL, REG_FF_MODE2, FF_MODE2_TGL, START_3D_DWORDS
+    REG_L3ALLOC, L3ALLOC_TGL, REG_FF_MODE2, FF_MODE2_TGL, START_3D_DWORDS, START_3D_WA_DWORDS,
+    REG_COMMON_SLICE_CHICKEN1, COMMON_SLICE_CHICKEN1_RHWO_OFF, REG_COMMON_SLICE_CHICKEN3, COMMON_SLICE_CHICKEN3_CPS_OFF,
+    REG_CS_DEBUG_MODE2, CS_DEBUG_MODE2_CB_OFFSET_OFF
 }
 
 const PAGE: u64 = 0x1000
@@ -53,6 +55,20 @@ const L3ALLOC_TGL: u64 = 0x200
 const REG_FF_MODE2: u64 = 0x6604
 const FF_MODE2_TGL: u64 = 0xe004e000
 const START_3D_DWORDS: u64 = 8
+
+// Experiment-only context workarounds (E4d variant "wa", rcs3dvar12.fi), all masked registers: the mask bit sits 16 above the
+// value bit. COMMON_SLICE_CHICKEN1 bit 14 = RCC RHWO optimisation disable (Mesa Wa_1508744258, genxml gen12 0x7010);
+// COMMON_SLICE_CHICKEN3 bit 9 = disable CPS-aware colour pipe (Linux gen12_ctx_workarounds_init, from memory: NOT in genxml);
+// CS_DEBUG_MODE2 bit 4 = CONSTANT_BUFFER address offset disable (Mesa iris_init_render_context, genxml gen9 0x20d8).
+const REG_COMMON_SLICE_CHICKEN1: u64 = 0x7010
+const COMMON_SLICE_CHICKEN1_RHWO_OFF: u64 = 0x40004000
+const REG_COMMON_SLICE_CHICKEN3: u64 = 0x7304
+const COMMON_SLICE_CHICKEN3_CPS_OFF: u64 = 0x02000200
+const REG_CS_DEBUG_MODE2: u64 = 0x20d8
+const CS_DEBUG_MODE2_CB_OFFSET_OFF: u64 = 0x00100010
+const WA_LRI_PAIRS: u64 = 5
+// LRI header + 5 register pairs + 3-dword MI_BATCH_BUFFER_START.
+const START_3D_WA_DWORDS: u64 = 14
 
 fn layout(cpu: u64, ggtt: u64) -> engine.Layout {
     return engine.layout_new(engclass.rcs12(),
@@ -114,6 +130,25 @@ fn start_ring_3d(snippet: u64, batch_va: u64) -> u64 {
     octets.st32(snippet, 6 * DWORD, batch_va & LOW32)
     octets.st32(snippet, 7 * DWORD, batch_va >> ADDR_HIGH_SHIFT)
     return START_3D_DWORDS
+}
+
+fn put_lri_pair(snippet: u64, at: u64, reg: u64, value: u64) {
+    octets.st32(snippet, at * DWORD, reg)
+    octets.st32(snippet, (at + 1) * DWORD, value)
+}
+
+// Same prelude plus the experiment workarounds above (E4d variant "wa"); the plain prelude stays the default.
+fn start_ring_3d_wa(snippet: u64, batch_va: u64) -> u64 {
+    octets.st32(snippet, 0, micmd.lri_header(WA_LRI_PAIRS, false))
+    put_lri_pair(snippet, 1, REG_L3ALLOC, L3ALLOC_TGL)
+    put_lri_pair(snippet, 3, REG_FF_MODE2, FF_MODE2_TGL)
+    put_lri_pair(snippet, 5, REG_COMMON_SLICE_CHICKEN1, COMMON_SLICE_CHICKEN1_RHWO_OFF)
+    put_lri_pair(snippet, 7, REG_COMMON_SLICE_CHICKEN3, COMMON_SLICE_CHICKEN3_CPS_OFF)
+    put_lri_pair(snippet, 9, REG_CS_DEBUG_MODE2, CS_DEBUG_MODE2_CB_OFFSET_OFF)
+    octets.st32(snippet, 11 * DWORD, micmd.batch_start_header(true))
+    octets.st32(snippet, 12 * DWORD, batch_va & LOW32)
+    octets.st32(snippet, 13 * DWORD, batch_va >> ADDR_HIGH_SHIFT)
+    return START_3D_WA_DWORDS
 }
 
 // MI_NOOP x NOOP_COUNT, one MI_STORE_DWORD_IMM of MAGIC into the scratch slot, MI_BATCH_BUFFER_END. Returns the dword count.

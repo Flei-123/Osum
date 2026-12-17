@@ -32,6 +32,10 @@ def trial_words_in(cmdline):
     return [w for w in cmdline.split() if w.startswith(TRIAL_PREFIX)]
 
 
+class BridgeSilent(RuntimeError):
+    """The device did not answer a console command (bridge dead, e.g. Wi-Fi down): the caller may wait and retry."""
+
+
 def device_text(bridge, command):
     reply = bridge.run(command)
     return reply.body if reply.exit_code == 0 else "(exit %s) %s" % (reply.exit_code, reply.body)
@@ -64,20 +68,31 @@ def entry_cmdline(cfg):
     return found
 
 
+def read_boot_config(bridge):
+    """osboot.cfg text; a timed-out read has an empty body, which must never be mistaken for an empty config."""
+    cfg = bridge.read(ESP + "/osboot.cfg").body
+    if "entry " not in cfg:
+        raise BridgeSilent("osboot.cfg could not be read: %r" % cfg[:60])
+    return cfg
+
+
 def current_cmdline(bridge, device):
-    return entry_cmdline(with_esp(bridge, device, lambda: bridge.read(ESP + "/osboot.cfg").body))
+    return entry_cmdline(with_esp(bridge, device, lambda: read_boot_config(bridge)))
 
 
 def change_words(bridge, device, add, remove):
     def action():
-        cfg = bridge.read(ESP + "/osboot.cfg").body
+        cfg = read_boot_config(bridge)
         new = edit_cmdline(cfg, add, remove)
         if not new.endswith("\n"):
             new += "\n"
         device_text(bridge, "/bin/cp %s/osboot.cfg %s/osboot.bak" % (ESP, ESP))
         bridge.job("write", "/tmp/osboot.new", "b64:" + base64.b64encode(new.encode()).decode())
         size = device_text(bridge, "/bin/wc /tmp/osboot.new").split()
-        if not size or int(size[2]) != len(new.encode()):
+        if len(size) < 3 or not size[2].isdigit():
+            # `(exit None)` or an empty body: the bridge died mid-write, nothing was copied to the ESP yet.
+            raise BridgeSilent("no size reply for /tmp/osboot.new: %s" % size)
+        if int(size[2]) != len(new.encode()):
             raise RuntimeError("osboot.new has the wrong size: %s" % size)
         device_text(bridge, "/bin/cp /tmp/osboot.new %s/osboot.cfg" % ESP)
         device_text(bridge, '/bin/sh -c "echo 0 > %s/osboot.try"' % ESP)
