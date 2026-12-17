@@ -11,7 +11,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 command -v qemu-system-x86_64 >/dev/null || { echo "NETCHECK: skipped, no qemu"; exit 0; }
-CASES="${*:-ok nogw busy nodns noinet noicmp flap quiet}"
+CASES="${*:-ok nogw busy nodns noinet noicmp flap quiet stale stalelimit}"
 trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; [ -n "${NETCHECK_WORK:-}" ] || rm -rf "$T"' EXIT
 if [ ! -f "$T/k.img" ] || [ ! -f "$T/bin/sh.elf" ]; then
     bash tools/sync/build.sh "$T/bin" 0 sh sleep echo dhcp cat > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; exit 1; }
@@ -22,10 +22,16 @@ fi
 printf 'echo ==START==\ndhcp\nnetcheck -c 8 -i 1 -b 1\nnetcheck get\ncat /var/log/net.log\necho ==END==\n' > "$T/s_loop.sh"
 printf 'echo ==START==\ndhcp\nnetcheck -c 1 -i 1 -b 1\nnetcheck get\necho ==END==\n' > "$T/s_once.sh"
 printf 'echo ==START==\ndhcp\nnetcheck get\necho ==END==\n' > "$T/s_none.sh"
+# Bridge-stale cases (r1904): -s 2 shrinks the 300 s limit. The alive stamp is far in the future,
+# i.e. always "fresh" like a worker that keeps retrying a dead connection.
+printf 'echo ==START==\ndhcp\nnetcheck -c 10 -i 1 -b 1 -s 2\nnetcheck get\ncat /var/log/net.log\necho ==END==\n' > "$T/s_stale.sh"
+printf '99999999999\n' > "$T/stamp_future.txt"
+printf '1\n' > "$T/stamp_old.txt"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /var/ /var/log/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" \
     /bin/dhcp="$T/bin/dhcp.elf" /bin/netcheck="$T/bin/netcheck.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
-    /t/s_loop.sh="$T/s_loop.sh" /t/s_once.sh="$T/s_once.sh" /t/s_none.sh="$T/s_none.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
+    /var/jarvis/ /var/jarvis/alive="$T/stamp_future.txt" /var/jarvis/bridge-live="$T/stamp_old.txt" \
+    /t/s_loop.sh="$T/s_loop.sh" /t/s_once.sh="$T/s_once.sh" /t/s_none.sh="$T/s_none.sh" /t/s_stale.sh="$T/s_stale.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
 ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 PORT=$((49000 + ($$ % 500) * 4))
 
@@ -103,6 +109,17 @@ for c in $CASES; do
         chk flap "single bad round is not published" 'health 0'
         chk flap "no heal after one round" 'heals 0'
         panics flap
+        ;;
+    stale)
+        run stale s_stale.sh "nip=169.254.10.1/16" ""
+        chk stale "gateway fine but no bridge answer: heal ladder ran" 'netcheck heal='
+        chk stale "stale heal starts at rung 2" 'rung=2'
+        panics stale
+        ;;
+    stalelimit)
+        run stalelimit s_loop.sh "nip=169.254.10.1/16" ""
+        nochk stalelimit "same stamps, default 300 s limit: no heal" 'netcheck heal='
+        panics stalelimit
         ;;
     quiet)
         run quiet s_none.sh "nip=169.254.10.1/16" ""

@@ -11,6 +11,8 @@ const S_REBOOT: i64 = 169
 const S_SYSINFO: i64 = 1002
 const INFO_UPTIME_MS: i64 = 1
 const REBOOT_MAGIC: i64 = 0x01234567
+// netcheck reads the stamp with a 300 s threshold, so a coarse refresh is plenty.
+const BRIDGE_LIVE_WRITE_MS: u64 = 10000
 
 const WHY_OPEN_WORK_FILE: u64 = 1
 const WHY_FORK: u64 = 2
@@ -23,11 +25,13 @@ static mut z_why: u64 = 0
 static mut z_detail: u64 = 0
 static mut z_fail_rounds: u64 = 0
 static mut z_supervised: bool = false
+static mut z_live_ms: u64 = 0
 
 static mut P_SIGNFAIL: [u8; 21] = "/var/jarvis/signfail\0"
 static mut P_STRIKES: [u8; 25] = "/var/jarvis/heal-strikes\0"
 static mut P_REBOOTS: [u8; 25] = "/var/jarvis/heal-reboots\0"
 static mut P_BRIDGE_OK: [u8; 22] = "/var/jarvis/bridge-ok\0"
+static mut P_BRIDGE_LIVE: [u8; 24] = "/var/jarvis/bridge-live\0"
 
 fn note_why(why: u64, detail: u64) {
     z_why = why
@@ -110,6 +114,22 @@ fn bridge_ok_write() {
     rt.buf_free(&b)
 }
 
+// Called after every successful https exchange. Unlike /var/jarvis/alive (watchdog stamp, also
+// refreshed while retrying a dead connection) this only moves when the server really answered,
+// which is what netcheck needs to notice a wedged uplink (r1904).
+fn bridge_live_touch() {
+    let now: u64 = syscall(S_SYSINFO, INFO_UPTIME_MS, 0, 0, 0, 0, 0) as u64
+    if z_live_ms != 0 && now - z_live_ms < BRIDGE_LIVE_WRITE_MS {
+        return
+    }
+    z_live_ms = now
+    var b: rt.Buf = rt.buf_new()
+    rt.buf_push_dec_u64(&b, now)
+    rt.buf_push(&b, 10 as u8)
+    let _w: bool = rt.write_file((&P_BRIDGE_LIVE[0]) as u64, b.ptr, b.len)
+    rt.buf_free(&b)
+}
+
 fn set_supervised() {
     z_supervised = true
 }
@@ -125,6 +145,7 @@ fn worker_should_exit() -> bool {
 fn boot_reset() {
     file_drop((&P_SIGNFAIL[0]) as u64)
     file_drop((&P_BRIDGE_OK[0]) as u64)
+    file_drop((&P_BRIDGE_LIVE[0]) as u64)
 }
 
 fn supervisor_strike() {

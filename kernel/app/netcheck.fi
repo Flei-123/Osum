@@ -34,6 +34,10 @@ const PERIOD_OK_S: u64 = 20
 const PERIOD_BAD_S: u64 = 5
 const BRIDGE_STALE_S: u64 = 300
 const STALE_MIN_RUNG: u64 = 2
+// A stale bridge can also mean the server is down, so after a burst of heals the next one waits
+// long: the link must not be rejoined every two minutes for the whole outage.
+const STALE_HEAL_BURST: u64 = 3
+const STALE_COOLDOWN_S: u64 = 1800
 const INFO_UPTIME: u64 = 1
 // A busy link can drop the gateway ping (TX queue full, AP rate-limits ICMP).
 // Frames still arriving prove the link is alive, so a rejoin would only hurt.
@@ -130,10 +134,23 @@ fn rx_alive(last_in: u64) -> bool {
     return netget(NG_IN) >= last_in + RX_ALIVE_MIN
 }
 
-fn bridge_stale() -> bool {
+// jarvisd counts as working only if its worker is alive AND the server answered recently.
+// The alive stamp alone is not enough: it is refreshed while the worker retries a dead
+// connection, which is exactly the wedge that kept the Surface silent for 77 min (r1904).
+fn bridge_stale(limit_s: u64) -> bool {
     let now_ms: u64 = kcall.sys3(kcall.SYS_OSUM_SYSINFO, INFO_UPTIME, 0, 0)
     let age: u64 = helperstate.alive_age_secs(now_ms)
-    return age != helperstate.NONE && age > BRIDGE_STALE_S
+    if age == helperstate.NONE {
+        return false
+    }
+    if age > limit_s {
+        return true
+    }
+    let live: u64 = helperstate.bridge_live_age_secs(now_ms)
+    if live == helperstate.NONE {
+        return now_ms / 1000 > limit_s
+    }
+    return live > limit_s
 }
 
 fn log_stage(stage: u64, gw: u64, kind: u64) {
@@ -183,6 +200,7 @@ fn arg_num(start: u64, i: usize) -> u64 {
 fn main(start: u64) -> i32 {
     var count: u64 = 0
     var base: u64 = 10
+    var stale_limit: u64 = BRIDGE_STALE_S
     var period_bad: u64 = PERIOD_BAD_S
     var period_ok: u64 = PERIOD_OK_S
     let argc: usize = rt.arg_count(start)
@@ -198,6 +216,8 @@ fn main(start: u64) -> i32 {
                 count = arg_num(start, i + 1)
             } else if c == 98 as u8 {
                 base = arg_num(start, i + 1)
+            } else if c == 115 as u8 {
+                stale_limit = arg_num(start, i + 1)
             } else if c == 105 as u8 {
                 period_bad = arg_num(start, i + 1)
                 period_ok = period_bad
@@ -210,6 +230,7 @@ fn main(start: u64) -> i32 {
     var streak: u64 = 0
     var rung: u64 = 0
     var heals: u64 = 0
+    var stale_heals: u64 = 0
     var wait_s: u64 = 0
     var shown: u64 = 99
     var seen_gen: u64 = netget(NG_UPGEN)
@@ -231,7 +252,7 @@ fn main(start: u64) -> i32 {
             let stage: u64 = healprobe.probe(gw)
             if netget(NG_UPGEN) != seen_gen {
                 sleep_s = 1
-            } else if stage == healprobe.H_OK && bridge_stale() {
+            } else if stage == healprobe.H_OK && bridge_stale(stale_limit) {
                 sleep_s = period_bad
                 if wait_s <= sleep_s {
                     rung = next_rung(rung)
@@ -239,15 +260,20 @@ fn main(start: u64) -> i32 {
                         rung = STALE_MIN_RUNG
                     }
                     heals = heals + 1
+                    stale_heals = stale_heals + 1
                     heal(rung, kind, false)
                     log_heal(rung, kind, heals)
                     wait_s = backoff_s(rung, base)
+                    if stale_heals % STALE_HEAL_BURST == 0 {
+                        wait_s = STALE_COOLDOWN_S
+                    }
                 } else if wait_s > sleep_s {
                     wait_s = wait_s - sleep_s
                 }
             } else if stage == healprobe.H_OK {
                 streak = 0
                 rung = 0
+                stale_heals = 0
                 wait_s = 0
                 publish(stage, heals, rung)
             } else if rx_alive(last_in) {
