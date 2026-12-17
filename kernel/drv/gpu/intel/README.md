@@ -4,13 +4,13 @@ Kernel side of the native Intel display driver (MMIO is write-allowlisted in `mm
 
 - `probe.fi`: PCI bind, generation, display map selection, boot-word and default policy (`intelgpuoff` always wins).
 - `igflip.fi` / `igback.fi`: double buffer and fb hook; refuses unless the firmware plane is linear XRGB8888 and the front buffer is proven through GGTT readback.
-- `igcurddb.fi`: opt-in (`intelgpuddb`) cursor buffer allocation when the firmware left `CUR_BUF_CFG` at 0 (Surface): shrinks plane 1, re-arms it, waits two frames, then writes the cursor range and level 0; restores the firmware ranges on any mismatch (`cursor_alloc=`, `cursor_plan=`, `cursor_wm=` in `/proc/intelgpu`). Gate: `tools/intelgpu/surface.fi` on the real register image.
+- `igcurddb.fi`: cursor buffer allocation (default on TGL since 17.12., `intelgpuddb` forces it elsewhere) when the firmware left `CUR_BUF_CFG` at 0 (Surface): shrinks plane 1, re-arms it, waits two frames, then writes the cursor range and level 0; restores the firmware ranges on any mismatch (`cursor_alloc=`, `cursor_plan=`, `cursor_wm=` in `/proc/intelgpu`). Gate: `tools/intelgpu/surface.fi` on the real register image.
 - `igcursor.fi`: 64x64 ARGB32 hardware cursor plane (`CUR_CTL`/`CUR_BASE`/`CUR_POS`, wired to WM and `/proc/gpu` `hw_cursor`); falls back cleanly to software cursor on error or `nohwcur`.
 - `igfallback.fi`: automatic GOP framebuffer fallback state and reason reporting (`fallback_reason=...` in `/proc/intelgpu`) on `0xFFFFFFFF` MMIO reads or flip/vblank timeouts.
 - `igmode.fi`, `igvblank.fi`, `igblit.fi`, `igppgtt.fi`, `view.fi` (`/proc/intelgpu`): same-mode apply (gen 9 only), frame counter, blitter (gen 9 engines only), status and diagnostics (`gen`, `pci_id`, `pipe`, `plane_ctl`, `flip_status`, `hw_cursor`, `vblank_count`, `fallback_reason`).
 - Gen 11/12 (ids in `lib/gpu/intel/idsgen12.fi`): display flip + hardware cursor; no engines, no EDID/AUX unless `intelgpuedid` is set.
 
-Defaults: `lib/gpu/intel/nativepolicy.fi` lists the generations proven on silicon (display: Gen9 + TGL, engines: TGL), not single PCI ids. Opt in with `intelgpuback`, force the UEFI framebuffer with `intelgpuoff`.
+Defaults: `lib/gpu/intel/nativepolicy.fi` lists the generations proven on silicon (display: Gen9 + TGL, engines: TGL, cursor carve-out: TGL), not single PCI ids. Opt in with `intelgpuback`, force the UEFI framebuffer with `intelgpuoff`.
 Tests: `tools/intelgpu/run.sh` (host oracles), `tools/intelgpukernel/run.sh` (QEMU boots, no Intel GPU there).
 
 Hang protection and diagnosis (HP 8086:5916 `intelgpuback` hang, 9.12.2026):

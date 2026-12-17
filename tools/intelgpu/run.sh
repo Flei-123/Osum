@@ -651,6 +651,8 @@ mutate en12_proven_eng nativepolicy 's/^    return gen == ids.GEN_TGL$/    retur
 mutate en12_eng_safe   nativepolicy 's/    return default_active(vendor, device, fallback_armed, safe_boot) \&\& engines_default_on(vendor, device)/    return engines_default_on(vendor, device)/'
 mutate en12_comp_net   nativepolicy 's/    return engines_default_active(vendor, device, fallback_armed, safe_boot) \&\& comp_default_on(vendor, device)/    return comp_default_on(vendor, device)/'
 mutate en12_comp_any   nativepolicy 's/    return comp_gen_proven(ids.gen_x10(vendor, device))/    return true/'
+mutate en12_cur_any    nativepolicy 's/    return cursor_gen_proven(ids.gen_x10(vendor, device))/    return true/'
+mutate en12_cur_net    nativepolicy 's/    return default_active(vendor, device, fallback_armed, safe_boot) \&\& cursor_ddb_default_on(vendor, device)/    return cursor_ddb_default_on(vendor, device)/'
 ORACLE=tools/intelgpu/cursor_fallback.fi
 mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
 mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'
