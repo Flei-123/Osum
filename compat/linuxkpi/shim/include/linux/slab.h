@@ -28,6 +28,9 @@ void *kvmemdup(const void *src, size_t len, gfp_t flags);
 #ifndef SLAB_TYPESAFE_BY_RCU
 #define SLAB_TYPESAFE_BY_RCU 0x00080000U
 #endif
+#ifndef SLAB_PANIC
+#define SLAB_PANIC 0x00040000U
+#endif
 #ifndef SLAB_RECLAIM_ACCOUNT
 #define SLAB_RECLAIM_ACCOUNT 0x00020000U
 #endif

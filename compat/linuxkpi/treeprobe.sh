@@ -36,6 +36,10 @@ case "$DRIVER" in drmcore|i915|amdgpu)
 	for unit in $LKPI_DRM_RT_UNITS; do
 		"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -c "$SHIM/drmrt/$unit.c" -o "$W/rt_$unit.o"
 		shim_args+=(--shim-obj "$W/rt_$unit.o")
+	done
+	for unit in $LKPI_DRM_RT_TREE_UNITS; do
+		"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE/lib" -I"$TREE" -c "$TREE/$unit" -o "$W/tree_$(basename "$unit" .c).o"
+		shim_args+=(--shim-obj "$W/tree_$(basename "$unit" .c).o")
 	done ;;
 esac
 # <driver>.libs: Linux library units the driver module links in a real kernel (Kconfig selects); they are measured like

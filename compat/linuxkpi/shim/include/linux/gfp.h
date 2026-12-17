@@ -22,6 +22,9 @@
 #define __GFP_ACCOUNT 0U
 /* xarray keeps its marks above the GFP bits of a gfp_t; the shim flags are all zero, so the first free bit is a constant. */
 #define __GFP_BITS_SHIFT 27
+#define __GFP_BITS_MASK ((1U << __GFP_BITS_SHIFT) - 1)
+/* Linux zone bits: radix-tree.c stores its root flags in them (BUILD_BUG_ON(ROOT_IS_IDR & ~GFP_ZONEMASK)); the shim never sets them. */
+#define GFP_ZONEMASK 0x0fU
 #define GFP_DMA 0U
 #define GFP_NOWAIT 0U
 #ifndef __GFP_RECLAIMABLE

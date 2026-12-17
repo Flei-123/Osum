@@ -12,6 +12,7 @@ void test_resv(void);
 void test_exec(void);
 void test_xarray(void);
 void test_fence_set(void);
+void test_gem(void);
 /* Stand-in scheduler (fencetest.c): runs <fn> once, inside the next schedule_timeout(), as the CPU that signals while a waiter sleeps. */
 void drmtest_on_sleep(void (*fn)(void));
 /* Library WARNs since the last call; a test that provokes one takes it so the end-of-run check stays about surprises. */

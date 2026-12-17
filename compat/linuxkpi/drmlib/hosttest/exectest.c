@@ -11,12 +11,14 @@
 static struct drm_gem_object objects[OBJECTS];
 static int freed;
 
-/* drm_gem_object_put() ends here when the last reference goes; the core owns this function, the test counts it. */
-void drm_gem_object_free(struct kref *kref)
+/* drm_gem_object_put() ends in the shim's drm_gem_object_free() and from there in funcs->free: the test counts the calls. */
+static void count_free(struct drm_gem_object *obj)
 {
-	(void)kref;
+	(void)obj;
 	freed++;
 }
+
+static const struct drm_gem_object_funcs counting_funcs = { .free = count_free };
 
 static void new_objects(void)
 {
@@ -27,6 +29,7 @@ static void new_objects(void)
 		objects[i].resv = &objects[i]._resv;
 		dma_resv_init(objects[i].resv);
 		kref_init(&objects[i].refcount);
+		objects[i].funcs = &counting_funcs;
 	}
 	freed = 0;
 }

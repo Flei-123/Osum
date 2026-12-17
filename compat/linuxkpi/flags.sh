@@ -8,7 +8,7 @@ LKPI_SHIM_SOURCES="heap heap_pages string printk resource memtype pci drm_core d
 LKPI_WIFI_SOURCES="wifi_skb dma_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
 LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_rand wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
 # The DRM shim plus the shared base runtime.
-LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES bitops $LKPI_COMMON_SOURCES"
+LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES drm_gem_bridge bitops $LKPI_COMMON_SOURCES"
 LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem slab kvmem time wifi_rand sched task wifi_net sg wifi_dev device sysfs firmware irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
@@ -18,8 +18,10 @@ LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
 # DRM runtime (shim/drmrt): generic kernel functions of the DRM libraries and drivers. Built like driver units because they include
 # real DRM-family headers (ww_mutex.h), but with warnings on: it is our code. kv*/kmemdup come from the shared runtime
 # (src/kvmem.c, LKPI_DRM_RT_SHARED), which the drmlib host tests compile next to these units.
-LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work xarray_rt"
-LKPI_DRM_RT_SHARED="kvmem"
+LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work xarray_rt cpuhp gem"
+LKPI_DRM_RT_SHARED="kvmem drm_gem_bridge"
+# Linux library units that are part of the runtime (unmodified, built like the shim units, counted as provided for the ladders).
+LKPI_DRM_RT_TREE_UNITS="lib/radix-tree.c"
 LKPI_DRM_RT_FLAGS=(-D__KERNEL__ -DKBUILD_MODNAME=\"drmrt\" -include osum/kconfig_drm.h)
 LKPI_CC="${CC:-gcc-12}"
 command -v "$LKPI_CC" >/dev/null 2>&1 || LKPI_CC=gcc

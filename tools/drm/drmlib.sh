@@ -48,14 +48,14 @@ build() {
             "$t" -o "$D/test-$(basename "$t" .c).o" > "$D/cc.txt" 2>&1 || { echo "test $t: $(grep -m1 error "$D/cc.txt")"; return 1; }
         tests+=("$D/test-$(basename "$t" .c).o")
     done
-    "$LKPI_CC" -static -nostdlib -no-pie -o "$bin" "${tests[@]}" "${objs[@]}" > "$D/ld.txt" 2>&1 || { echo "link: $(grep -o 'undefined reference to .*' "$D/ld.txt" | sort -u | head -8 | tr '\n' ' ')"; return 1; }
+    "$LKPI_CC" -static -nostdlib -no-pie -o "$bin" "${tests[@]}" "${objs[@]}" > "$D/ld.txt" 2>&1 || { echo "link: $(grep -o -E '(undefined reference|multiple definition) (to|of) .*' "$D/ld.txt" | sort -u | head -8 | tr '\n' ' ')"; return 1; }
 }
 
 if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link with the test"; else bad "build: $msg"; summary_emit "$pass" "$fail"; exit 1; fi
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 121 ] && ok "all 121 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 168 ] && ok "all 168 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -119,6 +119,18 @@ mutant "fence chain ignores an unsignaled fence" drivers/dma-buf/dma-fence-chain
 rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'if (ctx && ctx->acquired && holder_is_older(lock, ctx))' 'if (ctx && ctx->acquired && holder_is_older(lock, ctx) && 0)'
 rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acquired++;' '(void)ctx;'
 rt_mutant "ww_mutex accepts the same context twice" ww_mutex.c 'if (ctx && lock->ctx == ctx)' 'if (0)'
-rt_mutant "xarray_rt rcu free leaks nodes" xarray_rt.c 'kmem_cache_free(radix_tree_node_cachep, node);' '(void)node;'
-rt_mutant "xarray_rt idr_destroy leaks tree nodes" xarray_rt.c 'xa_destroy(&idr->idr_rt);' '(void)idr;'
-summary_emit "$pass" "$fail" 32
+mutant "radix-tree rcu free leaks nodes" lib/radix-tree.c 'kmem_cache_free(radix_tree_node_cachep, node);' '(void)node;'
+mutant "idr_destroy leaks tree nodes" lib/radix-tree.c 'radix_tree_free_nodes(node);' '(void)node;'
+rt_mutant "gem delete forgets funcs->close" gem.c 'obj->funcs->close(obj, file_priv);' '(void)file_priv;'
+rt_mutant "gem handle holds no object reference" gem.c 'if (obj->handle_count++ == 0)' 'if (obj->handle_count++ == 99)'
+rt_mutant "gem mmap offset ignores the core" gem.c 'set_core_offset(obj, offset, size);' 'set_core_offset(obj, 0, size);'
+rt_mutant "gem release leaks the core buffer" gem.c 'lkpi_gem_put(gone->core);' '(void)gone;'
+rt_mutant "gem lookup takes no reference" gem.c 'if (obj)
+		drm_gem_object_get(obj);' 'if (obj)
+		(void)obj;'
+rt_mutant "gem delete leaves the handle's reference" gem.c '	release_handle(obj, filp);' '	(void)obj;'
+rt_mutant "gem failed open keeps the handle reference" gem.c 'err_unref:
+	gem_handle_put(obj);' 'err_unref:
+	(void)obj;'
+rt_mutant "gem object_init skips the core buffer" gem.c 'rc = lkpi_gem_create(bridge, bridge_client, size, LKPI_GEM_PLACE_SYSTEM, &core);' 'rc = lkpi_gem_create(bridge, bridge_client, size + PAGE_SIZE, LKPI_GEM_PLACE_SYSTEM, &core);'
+summary_emit "$pass" "$fail" 40
