@@ -20,6 +20,9 @@ Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCH
   pin (`peer_set_pin`) checked right after the handshake, before user name or password leave (FAIL_UNTRUSTED).
 - `certpin.fi` — server certificate pin = SHA-256 of the leaf DER (`tls_peer_leaf`), 64-hex text form for
   `/etc/wlan.eap` (`pin`) and `/run/eapd.status` (`server=`).
+- `certreason.fi` / `certinfo.fi` — x509 verdict -> `wlanfail.reason`; subject/issuer/validity for the trust dialog.
+- Method `METHOD_AUTO` (`peer_new(0)`): adopt the first PEAP/TTLS request, Nak the rest with both types (`packet.build_nak_list`);
+  `peer_set_ask_unknown`: with neither CA nor pin stop after the handshake (reason cert-unknown), credentials stay home.
 - `eapol.fi` — EAPOL header (version 2; types EAP-Packet / Start / Logoff / Key): `build`, length-checked `parse`.
 - Joined to the radio by `lib/wlan/join_eap.fi`: after association the join loop feeds every EAPOL type-0
   frame to a hook (`join_eap_set`), sends its answer back as EAPOL, and takes the PMK from the hook on

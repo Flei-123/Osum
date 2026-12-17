@@ -5,9 +5,11 @@ import wlan.join
 import wlan.join_eap
 import wlan.dhcp_link
 import wlan.wlanconf
+import wlan.joinreason
+import wlanfail.reason
 
 export {
-    Auto, auto_new, auto_attempt, auto_due, auto_state, auto_rc, auto_tries, auto_wait_until,
+    Auto, auto_new, auto_attempt, auto_due, auto_state, auto_rc, auto_reason, auto_status, auto_tries, auto_wait_until,
     auto_driver_wait, auto_kick, auto_pmk_chunk_set, auto_pmk_steps, auto_rx_seen, auto_link_check, auto_link_lost, auto_losses, auto_reconnects, auto_lease, auto_conf, auto_name, auto_up,
     AS_WAIT_DRIVER, AS_NO_CONF, AS_BAD_CONF, AS_JOINING, AS_DHCP, AS_UP, AS_RETRY, AS_PMK, PMK_CHUNK_DEFAULT,
     LC_OK, LC_PROBE, LC_LOST, LINK_QUIET, LINK_PROBE_WAIT, LINK_PROBE_TRIES, E_LINK_LOST,
@@ -42,6 +44,8 @@ const BACKOFF_MAX: u64 = 64
 struct Auto {
     state: u64,
     last_rc: i64,
+    fail_reason: u64, // wlanfail.reason of the last failed attempt, R_NONE once linked
+    fail_status: i64, // 802.11 status code the AP answered with (0 = none)
     tries: u64,
     wait_until: u64,
     step: u64,
@@ -59,7 +63,7 @@ struct Auto {
 
 fn auto_new() -> Auto {
     var a: Auto = Auto {
-        state: AS_WAIT_DRIVER, last_rc: 0, tries: 0, wait_until: 0, step: 0,
+        state: AS_WAIT_DRIVER, last_rc: 0, fail_reason: 0, fail_status: 0, tries: 0, wait_until: 0, step: 0,
         pmk_chunk: PMK_CHUNK_DEFAULT, pmk_steps: 0,
         rx_at: 0, probe_at: 0, probing: false, probes: 0, losses: 0, reconnects: 0,
         lease: dhcp_link.lease_new(), conf: wlanconf.conf_new()
@@ -69,6 +73,8 @@ fn auto_new() -> Auto {
 
 fn auto_state(a: *mut Auto) -> u64 { return (*a).state }
 fn auto_rc(a: *mut Auto) -> i64 { return (*a).last_rc }
+fn auto_reason(a: *mut Auto) -> u64 { return (*a).fail_reason }
+fn auto_status(a: *mut Auto) -> i64 { return (*a).fail_status }
 fn auto_tries(a: *mut Auto) -> u64 { return (*a).tries }
 fn auto_wait_until(a: *mut Auto) -> u64 { return (*a).wait_until }
 fn auto_up(a: *mut Auto) -> bool { return (*a).state == AS_UP }
@@ -190,11 +196,21 @@ fn auto_attempt(a: *mut Auto, buf: u64, len: usize, j: *mut join.Join, s: *mut c
     (*a).state = AS_JOINING
     join.join_idle_set(j, idle_ctx, idle)
     let jr: i64 = join.join_run(j, s, g, o)
-    if jr != 0 { return fail(a, AS_RETRY, jr, now) }
+    if jr != 0 {
+        (*a).fail_reason = joinreason.from_join(jr, join.join_eap_reason(j))
+        (*a).fail_status = join.join_last_status(j)
+        return fail(a, AS_RETRY, jr, now)
+    }
     (*a).state = AS_DHCP
     (*a).lease = dhcp_link.lease_new()
     let dr: i64 = dhcp_link.dhcp_acquire(s, g, j, idle, idle_ctx, xid, &(*a).lease)
-    if dr != 0 { return fail(a, AS_RETRY, dr, now) }
+    if dr != 0 {
+        (*a).fail_reason = joinreason.from_dhcp()
+        (*a).fail_status = 0
+        return fail(a, AS_RETRY, dr, now)
+    }
+    (*a).fail_reason = reason.R_NONE
+    (*a).fail_status = 0
     (*a).state = AS_UP
     (*a).last_rc = 0
     (*a).probing = false

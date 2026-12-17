@@ -17,19 +17,27 @@ import eap.tlsframe
 import eap.peap
 import eap.ttls
 import eap.certpin
+import eap.certreason
+import eap.certinfo
+import wlanfail.reason
 
 export {
     Peer, peer_new, peer_free, peer_set_creds, peer_set_server, peer_receive,
     peer_msk, peer_pmk, peer_fail_reason, peer_verify_reason, peer_set_pin, peer_server_pin,
+    peer_set_ask_unknown, peer_server_info, peer_offered, peer_method, METHOD_AUTO,
     RX_SILENT, RX_SEND, RX_SUCCESS, RX_FAILURE,
     FAIL_NONE, FAIL_TLS, FAIL_PASSWORD, FAIL_SERVER_PROOF, FAIL_PROTOCOL, FAIL_REJECTED, FAIL_UNTRUSTED,
 }
 
+// `peer_new(METHOD_AUTO)`: take whichever of PEAP/TTLS the server proposes, Nak the rest.
+const METHOD_AUTO: u64 = 0
+const OFFERED_MAX: usize = 4
 const RX_SILENT: u64 = 0 // nothing to send (malformed or not for us)
 const RX_SEND: u64 = 1 // `out` holds the response packet
 const RX_SUCCESS: u64 = 2 // authenticated; `peer_pmk` is valid
 const RX_FAILURE: u64 = 3 // see `peer_fail_reason`
 
+// Values are wlanfail.reason values (checked by tools/wlanfail); the FAIL_* names predate the enum.
 const FAIL_NONE: u64 = 0
 const FAIL_TLS: u64 = 1 // handshake failed (certificate, alert, protocol)
 const FAIL_PASSWORD: u64 = 2 // MSCHAPv2 E=691: wrong user name or password
@@ -44,10 +52,9 @@ const PMK_LEN: usize = 32
 const TEXT_MAX: usize = 255
 const PACKET_CAP: usize = 1400
 const READ_CHUNK: usize = 1024
-const MSCHAP_WRONG_PASSWORD: u64 = 691
 
 struct Peer {
-    method: u64, // packet.TYPE_PEAP or packet.TYPE_TTLS
+    method: u64, // packet.TYPE_PEAP, packet.TYPE_TTLS or METHOD_AUTO until the server proposes one
     user: [u8; 256], ulen: usize,
     pw: [u8; 256], pwlen: usize,
     anon: [u8; 256], anonlen: usize,
@@ -62,6 +69,9 @@ struct Peer {
     have_msk: bool,
     pin: [u8; 32], have_pin: bool, // expected server certificate (certpin), checked before credentials leave
     server_pin: [u8; 32], have_server_pin: bool,
+    verify: bool, // the server chain verdict is enforced (CA store), not just recorded
+    ask_unknown: bool, // no CA, no pin: stop before the credentials leave and let the person decide
+    offered: [u8; 4], noffered: usize, // EAP types the server asked for that we Nak'd
 }
 
 fn peer_new(method: u64) -> Peer {
@@ -69,7 +79,8 @@ fn peer_new(method: u64) -> Peer {
         anon: [0; 256], anonlen: 0, t: tls.tls_new(), tls_started: false,
         frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, req_id: 0,
         fail: FAIL_NONE, msk: [0; 64], have_msk: false, pin: [0; 32], have_pin: false,
-        server_pin: [0; 32], have_server_pin: false }
+        server_pin: [0; 32], have_server_pin: false, verify: false, ask_unknown: false,
+        offered: [0; 4], noffered: 0 }
 }
 
 fn peer_free(p: *mut Peer) {
@@ -104,6 +115,7 @@ fn peer_set_server(p: *mut Peer, store: *mut x509.Store, name: u64, nlen: usize,
     if !memio.tls_init_mem(&(*p).t, store, name, nlen, now) { return false }
     tls.tls_set_max_version(&(*p).t, TLS12)
     tls.tls_set_verify_peer(&(*p).t, verify)
+    (*p).verify = verify
     return true
 }
 
@@ -119,6 +131,29 @@ fn peer_server_pin(p: *mut Peer, out32: u64) -> bool {
     if !(*p).have_server_pin { return false }
     octets.copy(out32, (&(*p).server_pin[0]) as u64, certpin.PIN_LEN as u64)
     return true
+}
+
+// First contact policy: with neither CA nor pin, the handshake result is held back from the inner method
+// (FAIL_CERT_UNKNOWN, certificate details via peer_server_info) so user name and password never reach
+// a server nobody vouched for. The caller pins the shown fingerprint and tries again.
+fn peer_set_ask_unknown(p: *mut Peer, on: bool) {
+    (*p).ask_unknown = on
+}
+
+// Subject/issuer/validity of the certificate the server presented; false before the handshake got there.
+fn peer_server_info(p: *mut Peer, out: *mut certinfo.CertInfo) -> bool {
+    return certinfo.info_of_tls(&(*p).t, out)
+}
+
+// EAP types the server proposed that we refused (Nak), at most OFFERED_MAX, for "server offered ...".
+fn peer_offered(p: *mut Peer, out: u64) -> usize {
+    octets.copy(out, (&(*p).offered[0]) as u64, (*p).noffered as u64)
+    return (*p).noffered
+}
+
+// The method in use (the one the server proposed when the peer started as METHOD_AUTO).
+fn peer_method(p: *mut Peer) -> u64 {
+    return (*p).method
 }
 
 fn peer_fail_reason(p: *mut Peer) -> u64 {
@@ -159,15 +194,36 @@ fn peer_receive(p: *mut Peer, pkt: u64, n: usize, out: *mut rt.Buf) -> u64 {
     var rlen: usize = 0
     if h.kind == packet.TYPE_IDENTITY {
         rlen = identity_reply(p, h.id, (&reply[0]) as u64)
-    } else if h.kind == (*p).method {
+    } else if method_accepts(p, h.kind) {
         rlen = method_reply(p, h.id, pkt + h.body as u64, h.len - h.body, (&reply[0]) as u64)
         if rlen == 0 { return failed(p, FAIL_PROTOCOL) }
     } else {
-        rlen = packet.build_nak(h.id, (*p).method, (&reply[0]) as u64, PACKET_CAP)
+        rlen = nak_reply(p, h.kind, h.id, (&reply[0]) as u64)
     }
     if rlen == 0 { return RX_SILENT }
     rt.buf_push_bytes(out, (&reply[0]) as u64, rlen)
     return RX_SEND
+}
+
+// Settles the method on the first PEAP/TTLS request when started as METHOD_AUTO.
+fn method_accepts(p: *mut Peer, kind: u64) -> bool {
+    if (*p).method == METHOD_AUTO && !(*p).tls_started
+        && (kind == packet.TYPE_PEAP || kind == packet.TYPE_TTLS) {
+        (*p).method = kind
+    }
+    return kind == (*p).method
+}
+
+// Nak with what we can do (the one configured method, or PEAP and TTLS in auto mode) and remember
+// what the server asked for: if it then fails the login, "no common method" is the reason.
+fn nak_reply(p: *mut Peer, asked: u64, id: u64, out: u64) -> usize {
+    if (*p).noffered < OFFERED_MAX {
+        (*p).offered[(*p).noffered] = asked as u8
+        (*p).noffered = (*p).noffered + 1
+    }
+    if (*p).method != METHOD_AUTO { return packet.build_nak(id, (*p).method, out, PACKET_CAP) }
+    var ours: [u8; 2] = [packet.TYPE_PEAP as u8, packet.TYPE_TTLS as u8]
+    return packet.build_nak_list(id, (&ours[0]) as u64, 2, out, PACKET_CAP)
 }
 
 fn identity_reply(p: *mut Peer, id: u64, out: u64) -> usize {
@@ -199,7 +255,8 @@ fn on_success(p: *mut Peer) -> u64 {
 }
 
 fn on_failure(p: *mut Peer) -> u64 {
-    if (*p).inner.fail_code == MSCHAP_WRONG_PASSWORD { return failed(p, FAIL_PASSWORD) }
+    if (*p).inner.fail_code != 0 { return failed(p, reason.from_mschapv2((*p).inner.fail_code)) }
+    if (*p).noffered > 0 && !(*p).tls_started { return failed(p, reason.R_EAP_NO_METHOD) }
     return failed(p, FAIL_REJECTED)
 }
 
@@ -237,7 +294,7 @@ fn drive(p: *mut Peer) -> bool {
     if !tls.tls_established(&(*p).t) {
         let done: bool = tls.tls_handshake_step(&(*p).t) catch |e| tls.tls_note_error(&slot, e)
         if slot != 0 as u32 {
-            (*p).fail = FAIL_TLS
+            (*p).fail = handshake_failure(p)
             return false
         }
         if !done {
@@ -251,12 +308,22 @@ fn drive(p: *mut Peer) -> bool {
     return true
 }
 
+// With verification on, the x509 verdict names the cause; otherwise it is a plain TLS failure.
+fn handshake_failure(p: *mut Peer) -> u64 {
+    if !(*p).verify { return FAIL_TLS }
+    return certreason.from_x509(tls.tls_verify_reason(&(*p).t))
+}
+
 // Runs once the handshake is done, i.e. before the first tunnel write (TTLS sends PAP right away).
 fn server_trusted(p: *mut Peer) -> bool {
     if !(*p).have_server_pin {
         (*p).have_server_pin = certpin.pin_of_tls(&(*p).t, (&(*p).server_pin[0]) as u64)
     }
-    if !(*p).have_pin { return true }
+    if !(*p).have_pin {
+        if !(*p).ask_unknown || (*p).verify { return true }
+        (*p).fail = reason.R_CERT_UNKNOWN
+        return false
+    }
     if (*p).have_server_pin && certpin.pin_equal((&(*p).pin[0]) as u64, (&(*p).server_pin[0]) as u64) {
         return true
     }

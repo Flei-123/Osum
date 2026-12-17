@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlanfail/reason.fi -- THE reason a Wi-Fi connection failed, one enum from the lowest layer (join,
+// EAP peer) to the UI. Layers hand the number on; nobody matches message text. The token is only the
+// stable serialization of the number (`/proc/wlan` "fail=", `/run/eapd.status`, locale key suffix
+// `wlan.fail.<token>` + `.hint`). Values 1..6 equal the first lib/eap/peer.fi FAIL_* codes.
+// Leaf module (no imports): the kernel, eapd and the UI all use it.
+
+export {
+    token, token_len, from_token, from_mschapv2, is_credentials, needs_trust_prompt, COUNT,
+    R_NONE, R_EAP_TLS, R_EAP_PASSWORD, R_EAP_SERVER_PROOF, R_EAP_PROTOCOL, R_EAP_REJECTED, R_CERT_PIN_MISMATCH, R_EAP_PASSWORD_EXPIRED, R_EAP_ACCOUNT_DISABLED, R_EAP_NO_METHOD, R_CERT_UNKNOWN, R_CERT_UNTRUSTED, R_CERT_NAME, R_CERT_EXPIRED, R_CERT_CLOCK, R_EAP_NO_SERVER, R_EAP_RESTRICTED, R_NO_NETWORK, R_AUTH_TIMEOUT, R_AUTH_DENIED, R_ASSOC_TIMEOUT, R_ASSOC_DENIED, R_HANDSHAKE_FAILED, R_DHCP_NO_LEASE, R_NO_INTERNET, R_INTERNAL, R_HANDSHAKE_NO_START
+}
+
+const R_NONE: u64 = 0
+const R_EAP_TLS: u64 = 1 // TLS handshake failed without a more precise cause
+const R_EAP_PASSWORD: u64 = 2 // MSCHAPv2 E=691: wrong user name or password
+const R_EAP_SERVER_PROOF: u64 = 3 // server could not prove it knows the password
+const R_EAP_PROTOCOL: u64 = 4 // malformed or out-of-order EAP
+const R_EAP_REJECTED: u64 = 5 // EAP-Failure without a more precise reason
+const R_CERT_PIN_MISMATCH: u64 = 6 // server certificate differs from the pinned one (possible evil twin)
+const R_EAP_PASSWORD_EXPIRED: u64 = 7 // MSCHAPv2 E=648
+const R_EAP_ACCOUNT_DISABLED: u64 = 8 // MSCHAPv2 E=647
+const R_EAP_NO_METHOD: u64 = 9 // server offered only EAP methods we do not support
+const R_CERT_UNKNOWN: u64 = 10 // first contact: nobody decided yet whether to trust this server certificate
+const R_CERT_UNTRUSTED: u64 = 11 // chain does not end in a trusted CA
+const R_CERT_NAME: u64 = 12 // certificate does not carry the expected server name
+const R_CERT_EXPIRED: u64 = 13 // certificate validity ended
+const R_CERT_CLOCK: u64 = 14 // certificate not valid yet: the device clock is probably wrong
+const R_EAP_NO_SERVER: u64 = 15 // the AP sent no EAP request in time (RADIUS server unreachable)
+const R_EAP_RESTRICTED: u64 = 16 // MSCHAPv2 E=646/649: logon hours or no dial-in permission
+const R_NO_NETWORK: u64 = 17
+const R_AUTH_TIMEOUT: u64 = 18
+const R_AUTH_DENIED: u64 = 19
+const R_ASSOC_TIMEOUT: u64 = 20
+const R_ASSOC_DENIED: u64 = 21
+const R_HANDSHAKE_FAILED: u64 = 22 // 4-way handshake failed: wrong passphrase for Personal networks
+const R_DHCP_NO_LEASE: u64 = 23
+const R_NO_INTERNET: u64 = 24 // linked, but no internet (captive portal?)
+const R_INTERNAL: u64 = 25
+const R_HANDSHAKE_NO_START: u64 = 26 // associated, but the AP never sent message 1 of the 4-way handshake
+
+const COUNT: u64 = 27
+const MSCHAP_ACCOUNT_RESTRICTED: u64 = 646
+const MSCHAP_ACCOUNT_DISABLED: u64 = 647
+const MSCHAP_PASSWORD_EXPIRED: u64 = 648
+const MSCHAP_NO_DIALIN: u64 = 649
+const MSCHAP_WRONG_PASSWORD: u64 = 691
+
+// Entry i is the token of reason i, all NUL terminated back to back.
+static mut TOKENS: [u8; 365] = "none\0eap-tls\0eap-password\0eap-server-proof\0eap-protocol\0eap-rejected\0cert-pin-mismatch\0eap-password-expired\0eap-account-disabled\0eap-no-method\0cert-unknown\0cert-untrusted\0cert-name\0cert-expired\0cert-clock\0eap-no-server\0eap-restricted\0no-network\0auth-timeout\0auth-denied\0assoc-timeout\0assoc-denied\0handshake-failed\0dhcp-no-lease\0no-internet\0internal\0handshake-start\0"
+
+// Pointer to the NUL terminated token of `reason`; unknown values map to "internal".
+fn token(reason: u64) -> u64 {
+    var want: u64 = reason
+    if want >= COUNT { want = R_INTERNAL }
+    var at: u64 = 0
+    var seen: u64 = 0
+    while seen < want {
+        while TOKENS[at as usize] != 0 as u8 { at = at + 1 }
+        at = at + 1
+        seen = seen + 1
+    }
+    return (&TOKENS[0]) as u64 + at
+}
+
+fn token_len(reason: u64) -> u64 {
+    let p: u64 = token(reason)
+    var n: u64 = 0
+    while *((p + n) as *mut u8) != 0 as u8 { n = n + 1 }
+    return n
+}
+
+fn same_token(reason: u64, text: u64, n: u64) -> bool {
+    if token_len(reason) != n { return false }
+    let t: u64 = token(reason)
+    var i: u64 = 0
+    while i < n {
+        if *((t + i) as *mut u8) != *((text + i) as *mut u8) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// Inverse of `token` for text read back from /proc/wlan or /run/eapd.status; unknown text = R_NONE.
+fn from_token(text: u64, n: u64) -> u64 {
+    var r: u64 = 1
+    while r < COUNT {
+        if same_token(r, text, n) { return r }
+        r = r + 1
+    }
+    return R_NONE
+}
+
+// MSCHAPv2 failure code (the number after "E=" in the server's Failure message).
+fn from_mschapv2(code: u64) -> u64 {
+    if code == MSCHAP_WRONG_PASSWORD { return R_EAP_PASSWORD }
+    if code == MSCHAP_PASSWORD_EXPIRED { return R_EAP_PASSWORD_EXPIRED }
+    if code == MSCHAP_ACCOUNT_DISABLED { return R_EAP_ACCOUNT_DISABLED }
+    if code == MSCHAP_ACCOUNT_RESTRICTED || code == MSCHAP_NO_DIALIN { return R_EAP_RESTRICTED }
+    return R_EAP_REJECTED
+}
+
+// Only these two say "the secret is wrong": 4-way handshake failure on a PSK network, MSCHAPv2 E=691.
+// `enterprise` tells which kind of network the handshake failed on.
+fn is_credentials(reason: u64, enterprise: bool) -> bool {
+    if reason == R_EAP_PASSWORD { return true }
+    return reason == R_HANDSHAKE_FAILED && !enterprise
+}
+
+// The user has to decide about the server certificate (first contact); everything else is a verdict.
+fn needs_trust_prompt(reason: u64) -> bool {
+    return reason == R_CERT_UNKNOWN
+}

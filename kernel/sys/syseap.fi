@@ -2,7 +2,8 @@
 // kernel/sys/syseap.fi -- the two syscalls of the 802.1X mailbox (kernel/net/wlan_eaprelay.fi):
 //   EAPGET(buf, cap)        -> 0 = nothing pending, else (seq << 16) | length of the EAP request
 //   EAPPUT(seq, buf, code)  -> 0; code > 0 = EAP response of that length, 0 = stay silent,
-//                              -1 = success (buf = 32-octet PMK), -2 = failure
+//                              -1 = success (buf = 32-octet PMK), -2 = failure, -16 - reason = failure with
+//                              its cause (wlanfail.reason)
 // Root only: the answer decides which PMK the radio uses.
 profile kernel
 
@@ -12,6 +13,7 @@ import sched.taskslot
 import sys.sysuser
 import net.wlan_eaprelay
 import wlan.join_eap
+import wlanfail.reason
 
 export { do_eap_get, do_eap_put }
 
@@ -41,10 +43,17 @@ fn payload_len(code: i64) -> u64 {
     return 0
 }
 
+// -3..-15 are unassigned; a reason code must name a known reason.
+fn valid_code(code: i64) -> bool {
+    if code >= join_eap.EAPH_FAILURE { return true }
+    if code > join_eap.EAPH_REASON_BASE { return false }
+    return join_eap.EAPH_REASON_BASE - code < reason.COUNT as i64
+}
+
 fn do_eap_put(state: u64, me: u64, seq: u64, ubuf: u64, code_raw: u64) -> u64 {
     if !is_root(state, me) { return sysuser.neg(errno.E_PERM) }
     let code: i64 = code_raw as i64
-    if code < join_eap.EAPH_FAILURE { return sysuser.neg(errno.E_INVAL) }
+    if !valid_code(code) { return sysuser.neg(errno.E_INVAL) }
     let n: u64 = payload_len(code)
     if n > wlan_eaprelay.REQUEST_MAX { return sysuser.neg(errno.E_INVAL) }
     let dst: u64 = (&put_buf[0]) as u64

@@ -36,6 +36,10 @@ check "file without identity refused" "$("$D/conf" load "$D/noid.eap")" "refused
 check "missing file refused" "$("$D/conf" load "$D/none.eap")" "refused"
 printf 'method peap\nidentity bob\npassword x\ntrust none\n' > "$D/none.trust"
 check "trust none line accepted" "$("$D/conf" load "$D/none.trust")" "ok peap bob trust=none pin=-"
+printf 'method auto\nidentity bob\npassword x\ntrust first\n' > "$D/first.trust"
+check "method auto + trust first accepted" "$("$D/conf" load "$D/first.trust")" "ok auto bob trust=first pin=-"
+printf 'identity bob\npassword x\n' > "$D/default.eap"
+check "no method line = automatic, no trust line = ask" "$("$D/conf" load "$D/default.eap")" "ok auto bob pin=-"
 printf 'method peap\nidentity bob\npassword x\ntrust anything\n' > "$D/bad.trust"
 check "unknown trust policy refused" "$("$D/conf" load "$D/bad.trust")" "refused"
 

@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // kernel/app/eapd/eapconf.fi -- the enterprise credentials of the active Wi-Fi profile, file
 // /etc/wlan.eap (root only, written by the connect dialog), one "key value" per line:
-//   method peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
+//   method auto|peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
 //   ca <pem path>      domain <server name>      pin <sha-256 of the server certificate, 64 hex>
-//   trust none         (Windows "do not validate": no CA check, no pin; the login still runs)
-// A `ca` line switches server validation on. Without `ca` the first successful connect pins the
-// server certificate (`creds_add_pin`, trust on first use); later a different certificate is refused.
+//   trust none|first   none = Windows "do not validate": no CA check, no pin; the login still runs.
+//                      first = silent trust on first use: the first successful connect pins the server
+//                      certificate (`creds_add_pin`), later a different certificate is refused.
+// A `ca` line switches server validation on. With neither `ca`, `pin` nor `trust`, the first contact is
+// "ask": the handshake runs, the login is held back and the certificate is reported (reason
+// cert-unknown) so the person can pin it; the dialog then reconnects with a `pin` line.
+// `method auto` (default) takes whichever of PEAP/TTLS the server proposes.
 import std.rt
 import eap.packet
+import eap.peer
 import eap.certpin
 
 export { Creds, creds_new, creds_load, creds_wipe, creds_add_pin }
@@ -19,8 +24,8 @@ const CHAR_CR: u8 = 13
 const CHAR_T: u8 = 116
 const CHAR_P: u8 = 112
 const METHOD_NAME_LEN: usize = 4
+const CHAR_A: u8 = 97
 const PIN_KEY_LEN: usize = 4 // "pin "
-const TRUST_NONE_LEN: usize = 4
 
 struct Creds {
     method: u64,
@@ -31,14 +36,15 @@ struct Creds {
     domain: [u8; 256], domain_len: usize,
     pin: [u8; 32], have_pin: bool,
     trust_none: bool,
+    trust_first: bool,
 }
 
 fn creds_new() -> Creds {
     return Creds {
-        method: packet.TYPE_PEAP,
+        method: peer.METHOD_AUTO,
         identity: [0; 256], identity_len: 0, password: [0; 256], password_len: 0,
         anonymous: [0; 256], anonymous_len: 0, ca: [0; 256], ca_len: 0, domain: [0; 256], domain_len: 0,
-        pin: [0; 32], have_pin: false, trust_none: false,
+        pin: [0; 32], have_pin: false, trust_none: false, trust_first: false,
     }
 }
 
@@ -73,6 +79,10 @@ fn key_at(p: u64, n: usize, key: u64) -> usize {
 
 fn method_value(c: *mut Creds, v: u64, n: usize) -> bool {
     if n != METHOD_NAME_LEN { return false }
+    if rt.ld8(v, 0) == CHAR_A {
+        (*c).method = peer.METHOD_AUTO
+        return true
+    }
     if rt.ld8(v, 0) == CHAR_T {
         (*c).method = packet.TYPE_TTLS
         return true
@@ -84,17 +94,29 @@ fn method_value(c: *mut Creds, v: u64, n: usize) -> bool {
     return false
 }
 
-// Only `none` exists; an unknown policy must not silently fall back to a weaker one.
-fn trust_value(c: *mut Creds, v: u64, n: usize) -> bool {
-    var word: [u8; 5] = "none\0"
-    if n != TRUST_NONE_LEN { return false }
+fn word_is(v: u64, n: usize, word: u64) -> bool {
+    if n != rt.c_length(word) { return false }
     var i: usize = 0
     while i < n {
-        if rt.ld8(v, i) != word[i] { return false }
+        if rt.ld8(v, i) != rt.ld8(word, i) { return false }
         i = i + 1
     }
-    (*c).trust_none = true
     return true
+}
+
+// An unknown policy must not silently fall back to a weaker one.
+fn trust_value(c: *mut Creds, v: u64, n: usize) -> bool {
+    var none: [u8; 5] = "none\0"
+    var first: [u8; 6] = "first\0"
+    if word_is(v, n, (&none[0]) as u64) {
+        (*c).trust_none = true
+        return true
+    }
+    if word_is(v, n, (&first[0]) as u64) {
+        (*c).trust_first = true
+        return true
+    }
+    return false
 }
 
 fn line(c: *mut Creds, p: u64, n: usize) -> bool {

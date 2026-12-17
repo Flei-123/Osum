@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlanfail/view.fi -- how the UI reads the failure back: the `fail=<token>` / `status=<n>` words of
+// the `auto=` line in /proc/wlan, and /run/eapd.status (first line `ok|failed <token> [server=<hex>]`,
+// then `subject=`, `issuer=`, `valid=<from>-<to>`, `method=`, `offered=` lines). Pure text parsing,
+// host-tested by tools/wlanfail; the token itself is decoded by reason.from_token.
+import wlanfail.reason
+
+export { proc_reason, proc_status, EapView, eap_view_new, eap_parse, VIEW_TEXT_CAP, PIN_HEX_LEN }
+
+const VIEW_TEXT_CAP: usize = 64
+const PIN_HEX_LEN: usize = 64
+const CHAR_SPACE: u8 = 32
+const CHAR_NL: u8 = 10
+const CHAR_EQ: u8 = 61
+const CHAR_DASH: u8 = 45
+
+struct EapView {
+    reason: u64, // wlanfail.reason; R_NONE for `ok` or text that names no reason
+    ok: bool,
+    have_pin: bool, pin: [u8; 65], // lowercase hex fingerprint + NUL
+    subject: [u8; 64], subject_len: usize,
+    issuer: [u8; 64], issuer_len: usize,
+    valid_from: u64, valid_to: u64,
+    method: u64, // EAP type in use, 0 = unknown
+    offered: [u8; 24], offered_len: usize, // "25,21" as text
+}
+
+fn eap_view_new() -> EapView {
+    return EapView { reason: 0, ok: false, have_pin: false, pin: [0; 65], subject: [0; 64], subject_len: 0,
+        issuer: [0; 64], issuer_len: 0, valid_from: 0, valid_to: 0, method: 0, offered: [0; 24], offered_len: 0 }
+}
+
+fn byte(t: u64, i: usize) -> u8 { return *((t + i as u64) as *mut u8) }
+
+// Start of the value after " key=" at or after `from`, or n when absent; `len` = value length.
+fn find_value(t: u64, n: usize, from: usize, key: u64, key_len: usize, len: *mut usize) -> usize {
+    var i: usize = from
+    while i + key_len + 1 < n {
+        var j: usize = 0
+        while j < key_len && byte(t, i + j) == byte(key, j) { j = j + 1 }
+        if j == key_len && byte(t, i + key_len) == CHAR_EQ && (i == 0 || byte(t, i - 1) == CHAR_SPACE
+            || byte(t, i - 1) == CHAR_NL) {
+            var e: usize = i + key_len + 1
+            while e < n && byte(t, e) != CHAR_SPACE && byte(t, e) != CHAR_NL { e = e + 1 }
+            *len = e - (i + key_len + 1)
+            return i + key_len + 1
+        }
+        i = i + 1
+    }
+    *len = 0
+    return n
+}
+
+fn number_at(t: u64, from: usize, n: usize) -> u64 {
+    var v: u64 = 0
+    var i: usize = from
+    while i < n && byte(t, i) >= 48 as u8 && byte(t, i) <= 57 as u8 {
+        v = v * 10 + (byte(t, i) as u64 - 48)
+        i = i + 1
+    }
+    return v
+}
+
+// `fail=<token>` in the /proc/wlan text; R_NONE when there is none (linked, or nothing failed yet).
+fn proc_reason(t: u64, n: usize) -> u64 {
+    var key: [u8; 5] = "fail\0"
+    var len: usize = 0
+    let at: usize = find_value(t, n, 0, (&key[0]) as u64, 4, &len)
+    if at >= n { return reason.R_NONE }
+    return reason.from_token(t + at as u64, len as u64)
+}
+
+// 802.11 status code the AP answered with (`status=<n>`), 0 when absent.
+fn proc_status(t: u64, n: usize) -> u64 {
+    var key: [u8; 7] = "status\0"
+    var len: usize = 0
+    let at: usize = find_value(t, n, 0, (&key[0]) as u64, 6, &len)
+    if at >= n { return 0 }
+    return number_at(t, at, n)
+}
+
+fn copy_value(dst: u64, cap: usize, t: u64, at: usize, len: usize) -> usize {
+    var k: usize = len
+    if k > cap { k = cap }
+    var i: usize = 0
+    while i < k {
+        *((dst + i as u64) as *mut u8) = byte(t, at + i)
+        i = i + 1
+    }
+    return k
+}
+
+// Parses /run/eapd.status text; false for an empty or unrecognizable file.
+fn eap_parse(t: u64, n: usize, v: *mut EapView) -> bool {
+    *v = eap_view_new()
+    if n < 2 { return false }
+    if byte(t, 0) == 111 as u8 && byte(t, 1) == 107 as u8 { // "ok"
+        (*v).ok = true
+    } else if n > 7 && byte(t, 0) == 102 as u8 { // "failed <token>"
+        var e: usize = 7
+        while e < n && byte(t, e) != CHAR_SPACE && byte(t, e) != CHAR_NL { e = e + 1 }
+        (*v).reason = reason.from_token(t + 7, (e - 7) as u64)
+    } else {
+        return false
+    }
+    var len: usize = 0
+    var key: [u8; 8] = "server\0\0"
+    var at: usize = find_value(t, n, 0, (&key[0]) as u64, 6, &len)
+    if at < n && len == PIN_HEX_LEN {
+        let _c: usize = copy_value((&(*v).pin[0]) as u64, PIN_HEX_LEN, t, at, len)
+        (*v).have_pin = true
+    }
+    var k_subject: [u8; 8] = "subject\0"
+    at = find_value(t, n, 0, (&k_subject[0]) as u64, 7, &len)
+    (*v).subject_len = copy_value((&(*v).subject[0]) as u64, VIEW_TEXT_CAP, t, at, len)
+    var k_issuer: [u8; 7] = "issuer\0"
+    at = find_value(t, n, 0, (&k_issuer[0]) as u64, 6, &len)
+    (*v).issuer_len = copy_value((&(*v).issuer[0]) as u64, VIEW_TEXT_CAP, t, at, len)
+    var k_valid: [u8; 6] = "valid\0"
+    at = find_value(t, n, 0, (&k_valid[0]) as u64, 5, &len)
+    if at < n {
+        (*v).valid_from = number_at(t, at, n)
+        var d: usize = at
+        while d < n && byte(t, d) != CHAR_DASH { d = d + 1 }
+        (*v).valid_to = number_at(t, d + 1, n)
+    }
+    var k_method: [u8; 7] = "method\0"
+    at = find_value(t, n, 0, (&k_method[0]) as u64, 6, &len)
+    if at < n { (*v).method = number_at(t, at, n) }
+    var k_offered: [u8; 8] = "offered\0"
+    at = find_value(t, n, 0, (&k_offered[0]) as u64, 7, &len)
+    (*v).offered_len = copy_value((&(*v).offered[0]) as u64, 23, t, at, len)
+    return true
+}

@@ -10,6 +10,8 @@ import qsnet.qsnbase
 import qsnetdraw
 import qsnetplan
 import qsnet.qsnlink
+import netexpand.nxfail
+import wlanfail.reason
 import qsnet.qsnrow
 import libc.text
 import uikit.uiscale
@@ -51,8 +53,6 @@ static mut k_more: [u8; 12] = "qs.net.more\0"
 static mut k_refresh: [u8; 15] = "qs.net.refresh\0"
 
 static mut s_line_dropped: [u8; 27] = "qsnet: new profile dropped\0"
-
-static mut s_line_badpw: [u8; 19] = "qsnet: link failed\0"
 
 // Waits until the rebuilt pane is tall enough for the target panel, otherwise the clamp of the old content height wins.
 fn apply_reveal() {
@@ -105,13 +105,30 @@ fn watch_connect(now: u64) {
         qsnbase.msg_kind = qsnbase.MSG_NO_LINK
         return
     }
-    qsnbase.msg_kind = qsnbase.MSG_BAD_PW
-    qsnlink.report_line((&s_line_badpw[0 as usize]) as u64)
+    show_failure()
+}
+
+// "Wrong password" is said only when the kernel's evidence says so (4-way handshake failed on a
+// passphrase network, MSCHAPv2 E=691); every other reason shows its own text and hint (nxfail).
+fn show_failure() {
+    let why: u64 = nxfail.refresh()
+    if why == reason.R_NONE {
+        qsnbase.msg_kind = qsnbase.MSG_FAIL
+        return
+    }
+    qsnbase.msg_kind = qsnbase.MSG_REASON
+    qsnlink.report_line(reason.token(why))
+    if nxfail.trust_pending() {
+        // Keep the saved login: "Connect" now trusts the shown certificate.
+        qsnbase.exp_kind = qsnbase.EXP_SAVED
+        reveal_target()
+        return
+    }
     if qsnbase.conn_new {
         let _f: bool = wlanprofstore.forget((&qsnbase.conn_ssid[0 as usize]) as u64)
         qsnlink.report_line((&s_line_dropped[0 as usize]) as u64)
     }
-    if qsnlink.rank_of_target() != qsnbase.NONE_PICK {
+    if reason.is_credentials(why, false) && qsnlink.rank_of_target() != qsnbase.NONE_PICK {
         open_password_panel()
     }
 }
