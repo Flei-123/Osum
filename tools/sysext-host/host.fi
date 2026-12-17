@@ -4,6 +4,7 @@
 import std.rt
 import std.io
 import apprights.policy
+import sysext.handlers
 import sysext.points
 import sysext.registry
 import sysext.text
@@ -137,6 +138,30 @@ fn main() -> i32 {
     check(&t, registry.find(c("pt"), cm, c(".png")) != registry.MAX_ENTRIES, "find after load")
     let junk: u64 = c("bogus.point a a k l\nshell.contextmenu bad/app a k l\n# comment\n\ntray ok a main Fine\n")
     check(&t, text.parse(junk, 83) == 2 && registry.count() == 1, "bad lines counted and skipped, good line kept")
+
+    // ---- defaults -> /etc/handlers.conf (tagged lines in front, untagged lines untouched)
+    registry.reset()
+    check(&t, registry.register(c("ed"), d, c(".PNG"), c("Ed"), all, all) == registry.R_PENDING
+        && registry.register(c("pt"), cm, c(".png"), c("Menu"), all, all) == registry.R_OK, "defaults and menu entry to write")
+    let shipped: u64 = c("ext .png /bin/pdfview\nscheme http /apps/certus.osp/start")
+    var hn: u64 = handlers.rewrite(shipped, 56, (&outb[0]) as u64, 2048)
+    check(&t, hn == 56 + 1, "a pending default writes nothing (only the missing final newline is added)")
+    check(&t, registry.confirm(c(""), registry.find(c("ed"), d, c(".PNG"))) == registry.R_OK, "confirm the default")
+    hn = handlers.rewrite(shipped, 56, (&outb[0]) as u64, 2048)
+    check(&t, outb[0] == (101 as u8) && outb[4] == (46 as u8) && outb[5] == (112 as u8), "active default: its line comes first, key lowered")
+    let first_len: u64 = 37 // "ext .png /apps/ed.osp/start # sysext\n"
+    check(&t, hn == first_len + 56 + 1, "the old lines follow unchanged")
+    let again: u64 = c("ext .png /apps/ed.osp/start # sysext\next .png /bin/pdfview\n")
+    hn = handlers.rewrite(again, 59, (&outb[0]) as u64, 2048)
+    check(&t, hn == first_len + 22, "rewrite is stable: the tagged line is replaced, not repeated")
+    check(&t, registry.remove(c(""), registry.find(c("ed"), d, c(".PNG"))) == registry.R_OK, "remove the default")
+    hn = handlers.rewrite(again, 59, (&outb[0]) as u64, 2048)
+    check(&t, hn == 22 && outb[0] == (101 as u8), "no active default: the tagged line is gone, the shipped one stays")
+    check(&t, handlers.rewrite(again, 59, (&outb[0]) as u64, 20) == handlers.FAILED, "output too small: FAILED, never a cut line")
+    registry.reset()
+    check(&t, registry.register(c("ed"), d, c("scheme"), c("Ed"), all, all) == registry.R_PENDING
+        && registry.confirm(c(""), 0) == registry.R_OK, "a default without a dot key")
+    check(&t, handlers.rewrite(c(""), 0, (&outb[0]) as u64, 2048) == 0, "only file types are written, never schemes")
 
     // ---- audit line cannot be forged
     registry.reset()
