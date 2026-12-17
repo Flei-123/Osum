@@ -10,6 +10,8 @@
 
 #define MAX_MEMFDS 1200
 #define MAX_MAPS 100000
+/* Far above the 1024-slot mapping table, far below the address space: a snapshot fallback must fail the check, not exhaust memory. */
+#define MAX_FILE_MAPS 4096
 
 static char meminfo[8192];
 static char klog[262144];
@@ -65,15 +67,19 @@ int main(void)
     CHECK("mmap_counted", s1 == s0 + 1 && field("ShmFailErrno:") == map_errno, "count=%ld want=%ld errno=%ld got=%d", s1, s0 + 1, field("ShmFailErrno:"), map_errno);
     for (int i = 0; i < nm; i++) munmap(maps[i], 4096);
 
-    int rf = open("/etc/passwd", O_RDONLY);
+    /* Writable MAP_SHARED of a file joins the shared object of that file and takes a mapping-table slot. A read-only MAP_SHARED
+     * falls back to a private snapshot when the table is full (map_file_shared_ro), so it can never fail with ENOMEM. */
+    int rf = open("/tmp/shmdiag.dat", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    ftruncate(rf, 4096);
     long s2 = field("ShmFailMmap:"), fnm = 0, file_errno = 0;
-    for (; fnm < MAX_MAPS; fnm++) {
-        maps[fnm] = mmap(0, 4096, PROT_READ, MAP_SHARED, rf, 0);
+    for (; fnm < MAX_FILE_MAPS; fnm++) {
+        maps[fnm] = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, rf, 0);
         if (maps[fnm] == MAP_FAILED) { file_errno = errno; break; }
     }
     CHECK("file_map_flood_counted", file_errno == ENOMEM && field("ShmFailMmap:") == s2 + 1, "mapped=%ld errno=%ld count=%ld want=%ld", fnm, file_errno, field("ShmFailMmap:"), s2 + 1);
     for (long i = 0; i < fnm; i++) munmap(maps[i], 4096);
     close(rf);
+    unlink("/tmp/shmdiag.dat");
 
     int fds[MAX_MEMFDS], n = 0, fail_errno = 0;
     for (; n < MAX_MEMFDS; n++) {
