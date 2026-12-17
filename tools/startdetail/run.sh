@@ -99,7 +99,8 @@ list_right=$(( $(rect_field 2 x | sed 's/^$/0/') + $(rect_field 2 w | sed 's/^$/
 [ "$(rect_field 7 x | sed 's/^$/0/')" -ge "$list_right" ] && ok "the detail card stands right of the result list" || bad "the detail card overlaps the result list"
 [ "$(rect_field 8 y | sed 's/^$/0/')" -gt "$(rect_field 7 y | sed 's/^$/99999/')" ] && ok "the action list stands below the header card" || bad "the action list is not below the header card"
 [ "$(rect_field 7 h | sed 's/^$/0/')" -ge 100 ] && ok "the header card is large" || bad "the header card is small"
-grep -aq "launcher: rect id=7 " <(sed -n '/launcher: search \[zzzzqqq\]/,$p' "$S") && bad "no-match search still reports a detail card" || ok "no-match search: no detail card"
+nomatch_block=$(awk 'index($0, "launcher: search [zzzzqqq]") == 1 { on = 1; next } on && index($0, "launcher: search [") == 1 { on = 0 } on' "$S")
+grep -aq "launcher: rect id=7 " <<< "$nomatch_block" && bad "no-match search still reports a detail card" || ok "no-match search: no detail card"
 
 for f in 01-term 02-term-down; do [ -s "$TMPD/new/$f.ppm" ] || bad "missing picture $f"; done
 if [ -s "$TMPD/new/01-term.ppm" ] && [ -s "$TMPD/new/02-term-down.ppm" ]; then
