@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/startsearch/busreply.fi -- rows of the bus search providers and the parser of their reply texts
+//
+// Wire format (docs/SEARCH-PROVIDERS.md section 2): a reply starts with `ok`; `query` returns one `id=<id>`
+// line per hit, best first; `metas` returns `meta=<id> TAB title TAB subtitle TAB icon` lines. Only ids the
+// query returned count, each once; everything else (unknown ids, duplicates, junk, empty titles) is dropped.
+import startsearch.indexline
+export {
+    ROWS_PER, ID_MAX, clear, id_count, row_count, reply_is_ok, parse_ids, parse_metas,
+    row_id, row_title, row_sub, row_icon
+}
+
+const ROWS_PER: u64 = 8
+const ID_MAX: u64 = 64
+const ICON_MAX: u64 = 32
+const NO_ID: u64 = 0xFFFFFFFF
+const LF: u64 = 10
+const TAB: u64 = 9
+
+static mut n_ids: [u64; 4] = [0 as u64; 4]
+static mut n_rows: [u64; 4] = [0 as u64; 4]
+static mut got: [bool; 32] = [false; 32]
+static mut ids: [u8; 2048] = [0 as u8; 2048]
+static mut titles: [u8; 1536] = [0 as u8; 1536]
+static mut subs: [u8; 2048] = [0 as u8; 2048]
+static mut icons: [u8; 1024] = [0 as u8; 1024]
+static mut k_id: [u8; 4] = "id=\0"
+static mut k_meta: [u8; 6] = "meta=\0"
+
+fn byte(p: u64, at: u64) -> u64 {
+    return (*((p + at) as *mut u8)) as u64
+}
+
+fn cell(base: u64, slot: u64, i: u64, size: u64) -> u64 {
+    return base + (slot * ROWS_PER + i) * size
+}
+
+fn id_ptr(slot: u64, i: u64) -> u64 {
+    return cell((&ids[0 as usize]) as u64, slot, i, ID_MAX)
+}
+
+fn title_ptr(slot: u64, i: u64) -> u64 {
+    return cell((&titles[0 as usize]) as u64, slot, i, indexline.TITLE_MAX)
+}
+
+fn sub_ptr(slot: u64, i: u64) -> u64 {
+    return cell((&subs[0 as usize]) as u64, slot, i, indexline.SUB_MAX)
+}
+
+fn icon_ptr(slot: u64, i: u64) -> u64 {
+    return cell((&icons[0 as usize]) as u64, slot, i, ICON_MAX)
+}
+
+// Forgets the rows of one slot.
+fn clear(slot: u64) {
+    n_ids[(slot) as usize] = 0
+    n_rows[(slot) as usize] = 0
+}
+
+fn id_count(slot: u64) -> u64 {
+    return n_ids[(slot) as usize]
+}
+
+fn line_end(p: u64, at: u64) -> u64 {
+    var e: u64 = at
+    while byte(p, e) != 0 && byte(p, e) != LF {
+        e = e + 1
+    }
+    return e
+}
+
+fn has_key(p: u64, at: u64, end: u64, key: u64) -> bool {
+    var k: u64 = 0
+    while byte(key, k) != 0 {
+        if at + k >= end || byte(p, at + k) != byte(key, k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn key_len(key: u64) -> u64 {
+    var k: u64 = 0
+    while byte(key, k) != 0 {
+        k = k + 1
+    }
+    return k
+}
+
+// The first line must be `ok` (alone or followed by a space), as actcli reads it.
+fn reply_is_ok(text: u64) -> bool {
+    if byte(text, 0) != 111 || byte(text, 1) != 107 {
+        return false
+    }
+    return byte(text, 2) == 0 || byte(text, 2) == LF || byte(text, 2) == 32
+}
+
+fn next_tab(p: u64, from: u64, to: u64) -> u64 {
+    var i: u64 = from
+    while i < to && byte(p, i) != TAB {
+        i = i + 1
+    }
+    return i
+}
+
+fn parse_ids(slot: u64, text: u64) {
+    var at: u64 = line_end(text, 0)
+    n_ids[(slot) as usize] = 0
+    while byte(text, at) != 0 && n_ids[(slot) as usize] < ROWS_PER {
+        at = at + 1
+        let e: u64 = line_end(text, at)
+        let len: u64 = e - at
+        if has_key(text, at, e, (&k_id[0 as usize]) as u64) && len > 3 && len - 3 < ID_MAX && next_tab(text, at, e) == e {
+            indexline.copy_field(text, at + 3, e, id_ptr(slot, n_ids[(slot) as usize]), ID_MAX)
+            got[(slot * ROWS_PER + n_ids[(slot) as usize]) as usize] = false
+            n_ids[(slot) as usize] = n_ids[(slot) as usize] + 1
+        }
+        at = e
+    }
+}
+
+fn id_equals(slot: u64, i: u64, text: u64, from: u64, to: u64) -> bool {
+    let id: u64 = id_ptr(slot, i)
+    var k: u64 = 0
+    while from + k < to {
+        if byte(id, k) != byte(text, from + k) {
+            return false
+        }
+        k = k + 1
+    }
+    return byte(id, k) == 0
+}
+
+fn index_of_id(slot: u64, text: u64, from: u64, to: u64) -> u64 {
+    var i: u64 = 0
+    while i < n_ids[(slot) as usize] {
+        if id_equals(slot, i, text, from, to) {
+            return i
+        }
+        i = i + 1
+    }
+    return NO_ID
+}
+
+// `meta=<id> TAB title TAB subtitle TAB icon`; the id must be one the query returned, once.
+fn take_meta(slot: u64, text: u64, from: u64, to: u64) {
+    let t1: u64 = next_tab(text, from, to)
+    let t2: u64 = next_tab(text, t1 + 1, to)
+    let t3: u64 = next_tab(text, t2 + 1, to)
+    if t1 >= to || t2 == t1 + 1 {
+        return
+    }
+    let i: u64 = index_of_id(slot, text, from, t1)
+    if i == NO_ID || got[(slot * ROWS_PER + i) as usize] {
+        return
+    }
+    got[(slot * ROWS_PER + i) as usize] = true
+    indexline.copy_field(text, t1 + 1, t2, title_ptr(slot, i), indexline.TITLE_MAX)
+    *((sub_ptr(slot, i)) as *mut u8) = 0 as u8
+    *((icon_ptr(slot, i)) as *mut u8) = 0 as u8
+    if t2 < to {
+        indexline.copy_field(text, t2 + 1, t3, sub_ptr(slot, i), indexline.SUB_MAX)
+    }
+    if t3 < to {
+        indexline.copy_field(text, t3 + 1, to, icon_ptr(slot, i), ICON_MAX)
+    }
+}
+
+fn move_row(slot: u64, from: u64, to: u64) {
+    indexline.copy_field(id_ptr(slot, from), 0, ID_MAX - 1, id_ptr(slot, to), ID_MAX)
+    indexline.copy_field(title_ptr(slot, from), 0, indexline.TITLE_MAX - 1, title_ptr(slot, to), indexline.TITLE_MAX)
+    indexline.copy_field(sub_ptr(slot, from), 0, indexline.SUB_MAX - 1, sub_ptr(slot, to), indexline.SUB_MAX)
+    indexline.copy_field(icon_ptr(slot, from), 0, ICON_MAX - 1, icon_ptr(slot, to), ICON_MAX)
+}
+
+// Keeps only ids that got a title, in the provider's own best-first order.
+fn compact(slot: u64) {
+    var kept: u64 = 0
+    var i: u64 = 0
+    while i < n_ids[(slot) as usize] {
+        if got[(slot * ROWS_PER + i) as usize] {
+            if kept != i {
+                move_row(slot, i, kept)
+            }
+            kept = kept + 1
+        }
+        i = i + 1
+    }
+    n_rows[(slot) as usize] = kept
+}
+
+fn parse_metas(slot: u64, text: u64) {
+    var at: u64 = line_end(text, 0)
+    while byte(text, at) != 0 {
+        at = at + 1
+        let e: u64 = line_end(text, at)
+        if has_key(text, at, e, (&k_meta[0 as usize]) as u64) {
+            take_meta(slot, text, at + key_len((&k_meta[0 as usize]) as u64), e)
+        }
+        at = e
+    }
+    compact(slot)
+}
+
+fn row_count(slot: u64) -> u64 {
+    return n_rows[(slot) as usize]
+}
+
+fn row_id(slot: u64, i: u64) -> u64 {
+    return id_ptr(slot, i)
+}
+
+fn row_title(slot: u64, i: u64) -> u64 {
+    return title_ptr(slot, i)
+}
+
+fn row_sub(slot: u64, i: u64) -> u64 {
+    return sub_ptr(slot, i)
+}
+
+fn row_icon(slot: u64, i: u64) -> u64 {
+    return icon_ptr(slot, i)
+}

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/startsearch/merge.fi -- merges all providers' hits into the ONE sorted result list
+//
+// Order: sort key (rowkey), then provider registration order, then the provider's own hit order. That makes
+// the list deterministic: the same term over the same data always gives the same rows in the same order.
+import startsearch.provider
+
+export { collect, count, provider_of, ref_of, key_of }
+
+static mut row_provider: [u64; 64] = [0 as u64; 64]
+static mut row_ref: [u64; 64] = [0 as u64; 64]
+static mut row_key: [u64; 64] = [0 as u64; 64]
+static mut rows: u64 = 0
+
+fn count() -> u64 {
+    return rows
+}
+
+fn provider_of(row: u64) -> u64 {
+    return row_provider[(row) as usize]
+}
+
+fn ref_of(row: u64) -> u64 {
+    return row_ref[(row) as usize]
+}
+
+fn key_of(row: u64) -> u64 {
+    return row_key[(row) as usize]
+}
+
+// Insert behind every row with an equal or smaller key (stable); rows past ROW_MAX fall off the end.
+fn insert(prov: u64, payload: u64, key: u64) {
+    var pos: u64 = rows
+    while pos > 0 && key < row_key[(pos - 1) as usize] {
+        pos = pos - 1
+    }
+    if pos >= provider.ROW_MAX {
+        return
+    }
+    var last: u64 = rows
+    if last >= provider.ROW_MAX {
+        last = provider.ROW_MAX - 1
+    }
+    while last > pos {
+        row_provider[(last) as usize] = row_provider[(last - 1) as usize]
+        row_ref[(last) as usize] = row_ref[(last - 1) as usize]
+        row_key[(last) as usize] = row_key[(last - 1) as usize]
+        last = last - 1
+    }
+    row_provider[(pos) as usize] = prov
+    row_ref[(pos) as usize] = payload
+    row_key[(pos) as usize] = key
+    if rows < provider.ROW_MAX {
+        rows = rows + 1
+    }
+}
+
+// `registry(i)` returns provider i (0 <= i < n). Providers outside `cat` are skipped without being asked.
+fn collect(registry: fn(u64) -> provider.Provider, n: u64, term: u64, cat: u64) -> u64 {
+    rows = 0
+    var i: u64 = 0
+    while i < n {
+        let p: provider.Provider = registry(i)
+        if (p.cats & provider.cat_bit(cat)) != 0 {
+            let hits: u64 = p.query(term, provider.ROW_MAX)
+            var h: u64 = 0
+            while h < hits {
+                insert(i, p.ref_at(h), p.key_at(h))
+                h = h + 1
+            }
+        }
+        i = i + 1
+    }
+    return rows
+}

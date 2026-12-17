@@ -50,11 +50,6 @@ s = open(p).read()
 s = s.replace("fn rank_apps(", "fn rank_apps_ranked(").replace("fn rank_files(", "fn rank_files_ranked(")
 s += "\nfn rank_apps(term: u64, out: u64, max: u64) -> u64 {\n    return appdir.search(term, out, max)\n}\n\nfn rank_files(term: u64, out: u64, max: u64) -> u64 {\n    return nidx.find(term, out, max)\n}\n"
 open(p, "w").write(s)
-q = root + "/kernel/user/launcher.fi"
-b = open(q, "rb").read()
-old = b"if !lnstate.g_home && lnstate.napp + lnstate.nset > 0 {"
-assert b.count(old) == 1
-open(q, "wb").write(b.replace(old, b"if !lnstate.g_home {"))
 PY
 
 git worktree add --detach "$TMPD/nol" HEAD > /dev/null 2>&1 || bad "nolearn worktree"
@@ -72,11 +67,11 @@ stub("bonus", "(token: u64) -> u64", "return token * 0")
 stub("pinned", "(query: u64, token: u64) -> bool", "return query + token == 1 && false")
 stub("suggest", "(out: u64, max: u64) -> u64", "return out * 0 + max * 0")
 open(p, "w").write(s)
-q = sys.argv[1] + "/kernel/user/launcher/lnfind.fi"
+q = sys.argv[1] + "/kernel/user/launcher/pvstore.fi"
 b = open(q, "rb").read()
-old = b"lnstate.g_store_best = lnstate.napp > 0 &&"
+old = b"rowkey.from_tier(startcat.tier_at(k), rowkey.KIND_STORE)"
 assert b.count(old) == 1
-open(q, "wb").write(b.replace(old, b"lnstate.g_store_best = false && lnstate.napp > 0 &&"))
+open(q, "wb").write(b.replace(old, b"rowkey.from_tier(15, rowkey.KIND_STORE)"))
 PY
 
 git worktree add --detach "$TMPD/noi" HEAD > /dev/null 2>&1 || bad "noindex worktree"
@@ -94,11 +89,6 @@ git worktree add --detach "$TMPD/unf" HEAD > /dev/null 2>&1 || bad "unfixed work
 python3 -I - "$TMPD/unf" <<'PY'
 import sys
 root = sys.argv[1]
-q = root + "/kernel/user/launcher/lnfind.fi"
-b = open(q, "rb").read()
-rows_new = b"if lnstate.napp + lnstate.nset >= lnstate.MAX_ROWS {\n            lnstate.n_files = 0\n        } else if lnstate.napp + lnstate.nset + lnstate.n_files > lnstate.MAX_ROWS {"
-assert b.count(rows_new) == 1
-open(q, "wb").write(b.replace(rows_new, b"if lnstate.napp + lnstate.nset + lnstate.n_files > lnstate.MAX_ROWS {"))
 p = root + "/kernel/user/startsettings.fi"
 s = open(p, "rb").read()
 guard = b"""            var keywords: u64 = (&empty[0 as usize]) as u64
@@ -149,12 +139,12 @@ D="$TMPD/new"
     && ok "certus: exact, word start, substring, description" \
     || bad "certus: app order is '$(val $D.certus apps)'"
 [ -n "$(val $D.certus files)" ] && grep -q 'apps=4' "$D.certus" \
-    && ok "certus: the file hit comes after all four apps" \
+    && ok "certus: all four apps and the file hit are in the one list" \
     || bad "certus: file hit missing or apps wrong: $(val $D.certus head)"
 grep -q 'apps=0 .*dateien=1' "$D.zzqq" && ok "no app named zzqq: only the file is listed" \
     || bad "zzqq: unexpected hits: $(val $D.zzqq head)"
-grep -aq 'launcher: open file \[' "$D/serial.txt" && bad "Enter opened a file without any app hit" \
-    || ok "Enter with no app hit opens nothing"
+grep -aq 'launcher: open file \[' "$D/serial.txt" && ok "Enter on a file-only result opens that file (the top row of the one list)" \
+    || bad "Enter on the top row (a file) opened nothing"
 [ "$(val $D.notes first_app)" = "Notes Two" ] && ok "notes: the used app comes first at equal rank" \
     || bad "notes: first row is '$(val $D.notes first_app)'"
 grep -aq 'launcher: use \[notes-two\] n=4' "$D/serial.txt" && ok "starting Notes Two counts the use (3 -> 4)" \
@@ -180,17 +170,9 @@ expect_best firfox firfox "Firefox"
 expect_best fire fire "Firefox"
 expect_best term term "Terminal"
 expect_best einst einst "Settings"
-grep -aq 'launcher: rect id=7 ' "$D/serial.txt" && ok "the best match card is reported as a rectangle" || bad "no best match card rectangle"
-h=$(grep -a 'launcher: rect id=7 ' "$D/serial.txt" | tail -1 | sed -n 's/.* h=\([0-9]*\).*/\1/p')
-[ "${h:-0}" -ge 48 ] && ok "the best match card is large (h=$h)" || bad "the best match card is small (h=${h:-0})"
-for id in 8 9; do
-    grep -aq "launcher: rect id=$id " "$D/serial.txt" && ok "best match button id=$id is reported as a rectangle" || bad "no rectangle for best match button id=$id"
+for id in 7 8 9; do
+    grep -aq "launcher: rect id=$id " "$D/serial.txt" && bad "rect id=$id (best match card) is still reported" || ok "no best match rect id=$id: the result list is the only block"
 done
-rect_field() { grep -a "launcher: rect id=$1 " "$D/serial.txt" | tail -1 | sed -n "s/.* $2=\\([0-9]*\\).*/\\1/p"; }
-list_x=$(rect_field 2 x); list_w=$(rect_field 2 w)
-list_right=$(( ${list_x:-0} + ${list_w:-0} ))
-[ "$(rect_field 8 x | sed "s/^$/0/")" -ge "$list_right" ] && ok "detail card buttons stand right of the result list (x=$(rect_field 8 x) >= $list_right)" || bad "detail card buttons overlap the result list"
-[ "$(rect_field 8 y | sed "s/^$/0/")" -gt "$(rect_field 7 y | sed "s/^$/99999/")" ] && ok "detail card buttons stand below the top of the best match" || bad "detail card buttons above the best match"
 [ "$(val $D.certus stores)" = "" ] && ok "certus is installed: no store hit for it" || bad "certus: store hits '$(val $D.certus stores)'"
 [ "$(val $D.q_quokka best)" = "Quokka Viewer" ] && ok "'quokka': the store hit with a name match beats an installed app that only mentions it" || bad "'quokka': best is '$(val $D.q_quokka best)'"
 [ "$(val $D.q_quokka apps)" = "Sidecar" ] && ok "'quokka': the installed app is still listed" || bad "'quokka': apps are '$(val $D.q_quokka apps)'"
@@ -202,9 +184,6 @@ grep -q 'apps=0 ' "$D.q_zebra" && ok "'zebra': no installed app hit" || bad "'ze
 grep -aq 'launcher: store open \[zebranotes\] pid=' "$D/serial.txt" && ok "Enter on a store hit opens the Store page for it" || bad "Enter on the store hit did nothing"
 zebra_from=$(grep -an 'launcher: search \[zebra\]' "$D/serial.txt" | tail -1 | cut -d: -f1)
 tail -n +"${zebra_from:-1}" "$D/serial.txt" > "$D/zebra_tail.txt"
-for id in 7 8 9; do
-    grep -aq "launcher: rect id=$id " "$D/zebra_tail.txt" && ok "'zebra': detail card element id=$id is reported" || bad "'zebra': no detail card element id=$id"
-done
 maxus=$(grep -a '^launcher: search \[' "$D/serial.txt" | sed -n 's/.* us=\([0-9]*\).*/\1/p' | sort -n | tail -1)
 [ "${maxus:-999999}" -le 16000 ] && ok "slowest search took ${maxus} us (<= 16 ms)" || bad "slowest search took ${maxus:-?} us"
 echo "SEARCH_MAX_US=${maxus:-0}"
@@ -223,10 +202,10 @@ grep -aq 'launcher: settings page=[0-9]* pid=' "$D/serial.txt" && ok "Enter on a
     || bad "long name listed as '$(val $D.q_long-file files)'"
 grep -aq 'launcher: .*[Pp]anic\|#PF\|program died\|desk: shell launcher ended' "$D/serial.txt" && bad "launcher died during the run" || ok "launcher survived all queries"
 
-echo "== full result list: more app hits than rows must not run the file rows off the array =="
+echo "== full result list: 34 app hits plus a file stay inside the 64-row list =="
 python3 -I tools/searchrank/check.py "$D/serial.txt" gorp > "$D.q_gorp" 2>&1
 [ "$(val $D.q_gorp apps | tr '|' '\n' | grep -c .)" = 34 ] && ok "'gorp': all 34 filler apps are listed" || bad "'gorp': apps are '$(val $D.q_gorp apps)'"
-[ -z "$(val $D.q_gorp files)" ] && ok "'gorp': no file row when the app rows already fill the list" || bad "'gorp': files '$(val $D.q_gorp files)' beside a full app list"
+[ -n "$(val $D.q_gorp files)" ] && ok "'gorp': the file row is listed beside the 34 apps" || bad "'gorp': the file row is missing from the list"
 for q in e ei einstellungen firefox xxxxxxxx; do
     python3 -I tools/searchrank/check.py "$D/serial.txt" "$q" > "$D.q_$q" 2>&1 \
         && ok "'$q': the search ran" || bad "'$q': no search line -- the launcher stopped answering"
@@ -254,8 +233,6 @@ echo "== counter-proof: old ranking =="
 O="$TMPD/old"
 [ "$(val $O.certus first_app)" != "Certus" ] && ok "old ranking: first row is '$(val $O.certus first_app)' not Certus" \
     || bad "old ranking still put Certus first -- the test is blind"
-grep -aq 'launcher: open file \[' "$O/serial.txt" && ok "old behaviour: Enter opened a file" \
-    || bad "old behaviour did not open a file -- the test is blind"
 
 for q in xremote X_Remote firfox; do
     [ "$(val $O.q_$q first_app)" != "$(val $D.q_$q first_app)" ] \

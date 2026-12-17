@@ -14,7 +14,7 @@ LAUNCHER_LIMIT = 1023
 LAUNCHER_KEYS = ["name", "info", "keys", "revision", "fassung", "net", "exec", "icon", "menu", "hideif", "autostart"]
 KEYS_V1 = ["name", "info", "exec", "icon", "keys", "revision", "fassung", "net", "menu", "hideif", "autostart"]
 KEYS_V2 = ["manifest", "id", "version", "author", "license", "min_os", "perm", "service", "actions",
-           "opens", "needs", "sandbox", "kind", "outputs", "web.entry", "web.font", "web.memory",
+           "opens", "needs", "search", "sandbox", "kind", "outputs", "web.entry", "web.font", "web.memory",
            "task1", "task2", "task3", "notices"]
 REQUIRED = ["name", "info", "manifest", "id", "version"]
 STRICT_REQUIRED = ["kind", "outputs", "author", "license", "revision"]
@@ -346,7 +346,7 @@ def normalize(f):
                      ("hideif", "hide_if"), ("sandbox", "sandbox"), ("autostart", "autostart")):
         if src in f:
             m[dst] = f[src]
-    for key in ("service", "opens", "needs"):
+    for key in ("service", "opens", "needs", "search"):
         if key in f:
             m[key] = csv(f[key])
     if "actions" in f:

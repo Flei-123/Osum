@@ -1,57 +1,41 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// kernel/user/launcher/lnfind.fi -- search: rebuild the result list for the typed term
+// kernel/user/launcher/lnfind.fi -- search: ask the providers, merge to ONE list, rebuild the table
 profile app
 
 import uikit.uimotion
 import libc.text
-import uitheme
 import fuiscene
-import msg
-import appdir
 import nidx
-import startrank
-import startsettings
-import startcat
-import launcher.lnbest
+import startsearch.merge
+import startsearch.provider
 import launcher.lndebug
 import launcher.lngeom
 import launcher.lnhome
-import launcher.lnlaunch
+import launcher.lnprov
+import launcher.lnrows
 import launcher.lnstate
 
 // One scheduler tick (TICK_HZ = 100): a reading above it contains a preemption or a cold page, not ranking work.
 const TICK_US: u64 = 10000
 
-// First reading of the last timed_rank(), logged next to the final one (` us1=`).
+// First reading of the last timed_collect(), logged next to the final one (` us1=`).
 static mut rank_us_first: u64 = 0
 
-fn rank_all() {
-    lnstate.napp = startrank.rank_apps((&lnstate.search_field[0 as usize]) as u64,
-        (&lnstate.hits[0 as usize]) as u64, 48)
-    lnstate.nset = 0
-    if lnstate.g_cat == lnstate.CAT_ALL || lnstate.g_cat == lnstate.CAT_SETTINGS {
-        lnstate.nset = startsettings.query((&lnstate.search_field[0 as usize]) as u64, (&lnstate.set_hits[0 as usize]) as u64, lnstate.MAX_SETTING_HITS)
-    }
-    if lnstate.g_cat == lnstate.CAT_ALL || lnstate.g_cat == lnstate.CAT_APPS {
-        lnstate.nset = lnstate.nset + startcat.query((&lnstate.search_field[0 as usize]) as u64,
-            ((&lnstate.set_hits[0 as usize]) as u64) + lnstate.nset * 8, lnstate.MAX_STORE_HITS)
-    }
-    if lnstate.g_cat != lnstate.CAT_ALL && lnstate.g_cat != lnstate.CAT_APPS {
-        lnstate.napp = 0
-    }
+fn collect_rows() -> u64 {
+    return merge.collect(lnprov.at, lnprov.COUNT, (&lnstate.search_field[0 as usize]) as u64, lnstate.g_cat)
 }
 
-// Ranking time in microseconds, wall clock. The search is pure in-memory work, so an outlier of one or two
-// whole ticks is the launcher losing the CPU to another task; repeating the (idempotent) ranking once tells
+// Collection time in microseconds, wall clock. The search is pure in-memory work, so an outlier of one or two
+// whole ticks is the launcher losing the CPU to another task; repeating the (idempotent) collection once tells
 // real cost from preemption: a slow algorithm is slow twice, a preemption is not.
-fn timed_rank() -> u64 {
+fn timed_collect() -> u64 {
     let t0: u64 = nidx.mono_us()
-    rank_all()
+    let _n: u64 = collect_rows()
     var best: u64 = nidx.mono_us() -% t0
     rank_us_first = best
     if best > TICK_US {
         let t1: u64 = nidx.mono_us()
-        rank_all()
+        let _again: u64 = collect_rows()
         let again: u64 = nidx.mono_us() -% t1
         if again < best {
             best = again
@@ -60,234 +44,86 @@ fn timed_rank() -> u64 {
     return best
 }
 
-fn new_find() {
+fn log_summary(rank_us: u64) {
     var s_s: [u8; 26] = "launcher: search [\0\0\0\0\0\0\0\0"
     var s_t: [u8; 16] = "] treffer=\0\0\0\0\0\0"
-    var s_e: [u8; 21] = "launcher: treffer \0\0\0"
-    var si: [u8; 4] = "i=\0\0"
-    var sn: [u8; 8] = "name=[\0\0"
-    var sx: [u8; 10] = "] exec=[\0\0"
-    var sz: [u8; 4] = "]\0\0\0"
-    let rank_us: u64 = timed_rank()
-    lnstate.n_hits = lnstate.napp + lnstate.nset
-    lnstate.g_store_best = lnstate.napp > 0 && lnstate.nset > 0 && startcat.is_hit(lnstate.set_hits[0 as usize]) && startcat.top_tier() < startrank.top_tier()
+    var s_ap: [u8; 8] = " apps=\0\0"
+    var s_da: [u8; 12] = "  dateien=\0\0"
+    var s_se: [u8; 12] = "  settings=\0"
+    var s_ct: [u8; 6] = " cat=\0"
+    var s_us: [u8; 6] = " us=\0\0"
+    var s_us1: [u8; 7] = " us1=\0\0"
+    let rows: u64 = lnstate.n_hits
+    lndebug.say((&s_s[0 as usize]) as u64)
+    lndebug.say((&lnstate.search_field[0 as usize]) as u64)
+    lndebug.say((&s_t[0 as usize]) as u64)
+    lndebug.sayn(rows)
+    lndebug.kv((&s_ap[0 as usize]) as u64, lnrows.count_of(lnprov.P_APPS, rows))
+    lndebug.kv((&s_da[0 as usize]) as u64, lnrows.count_of(lnprov.P_FILES, rows))
+    // settings= keeps its old meaning: every row that is neither an app nor a file
+    lndebug.kv((&s_se[0 as usize]) as u64, rows - lnrows.count_of(lnprov.P_APPS, rows) - lnrows.count_of(lnprov.P_FILES, rows))
+    lndebug.kv((&s_ct[0 as usize]) as u64, lnstate.g_cat)
+    lndebug.kv((&s_us[0 as usize]) as u64, rank_us)
+    lndebug.kv((&s_us1[0 as usize]) as u64, rank_us_first)
+    lndebug.nl()
+    if rows > 0 {
+        var s_top: [u8; 22] = "launcher: top name=[\0\0"
+        var s_z: [u8; 4] = "]\0\0\0"
+        let top: provider.Provider = lnprov.at(merge.provider_of(0))
+        lndebug.say((&s_top[0 as usize]) as u64)
+        lndebug.say(top.title(merge.ref_of(0)))
+        lndebug.say((&s_z[0 as usize]) as u64)
+        lndebug.nl()
+    }
+}
+
+// The list is a blob table on the scene tree: describe it again.
+fn rebuild_table() {
+    lnstate.n_hits = lnrows.fill()
+    lngeom.refit_menu()
+    fuiscene.refresh()
+}
+
+// Rows of a bus provider arrived or were dropped: collect again and rebuild the table, the selection stays on
+// the same row (same provider and payload) unless that row is gone.
+fn refresh_late() {
+    if lnstate.g_home || !lnstate.g_open {
+        return
+    }
+    let sel: u64 = fuiscene.table_sel(lnstate.K_LIST)
+    var had: bool = false
+    var prov: u64 = 0
+    var payload: u64 = 0
+    if sel < lnstate.n_hits {
+        had = true
+        prov = merge.provider_of(sel)
+        payload = merge.ref_of(sel)
+    }
+    let _n: u64 = collect_rows()
+    rebuild_table()
+    var r: u64 = 0
+    while had && r < lnstate.n_hits {
+        if merge.provider_of(r) == prov && merge.ref_of(r) == payload {
+            fuiscene.table_set_sel(lnstate.K_LIST, r)
+        }
+        r = r + 1
+    }
+    log_summary(0)
+    lnrows.log_rows(lnstate.n_hits)
+}
+
+fn new_find() {
+    let rank_us: u64 = timed_collect()
     // r402: the home view of the Windows 11 window (no query, not "All apps")
     lnstate.g_home = lnstate.g_w11 && text.length((&lnstate.search_field[0 as usize]) as u64) == 0 && !lnstate.g_all
-    lnstate.g_best = lnstate.g_w11 && !lnstate.g_all && (lnstate.napp > 0 || (lnstate.nset > 0 && startcat.is_hit(lnstate.set_hits[0 as usize]))) && lnstate.g_cat == lnstate.CAT_ALL && text.length((&lnstate.search_field[0 as usize]) as u64) != 0
     if lnstate.g_w11 {
         lnhome.home_prepare()
         // the list's rectangle is reported after the pump that builds it
         lnstate.g_say = true
     }
-    var lp: u64 = 0
-    var k: u64 = 0
-    lnstate.g_best_line = lnstate.NO_LINE
-    if lngeom.best_fits() {
-        lnstate.g_best_line = 0
-        if lnbest.best_is_store() {
-            lnstate.g_best_line = lnstate.napp
-        }
-    }
-    while k < lnstate.napp && k < 48 {
-        let a: u64 = lnstate.hits[(k) as usize]
-        lnstate.colors[(k) as usize] = appdir.icon_load(a)
-        if k == lnstate.g_best_line {
-            k = k + 1
-            continue
-        }
-        let nm: u64 = appdir.name_of(a)
-        var j: u64 = 0
-        while (*((nm + j) as *mut u8)) != 0 as u8 && lp < 3900 {
-            lnstate.items[(lp) as usize] = *((nm + j) as *mut u8)
-            lp = lp + 1
-            j = j + 1
-        }
-        // ================================= RUNDE FUI-WIN11
-        // EIN TABULATOR STATT ZWEIER STRICHE.
-        if lp < 3900 {
-            lnstate.items[(lp) as usize] = 9 as u8
-            lp = lp + 1
-        }
-        let inf: u64 = appdir.info_of(a)
-        j = 0
-        while (*((inf + j) as *mut u8)) != 0 as u8 && lp < 3900 {
-            lnstate.items[(lp) as usize] = *((inf + j) as *mut u8)
-            lp = lp + 1
-            j = j + 1
-        }
-        lnstate.items[(lp) as usize] = 10 as u8
-        lp = lp + 1
-        k = k + 1
-    }
-    var sr: u64 = 0
-    while sr < lnstate.nset && lp < 3800 {
-        let sp: u64 = lnstate.set_hits[(sr) as usize]
-        if startcat.is_hit(sp) {
-            lnstate.colors[((lnstate.napp + sr)) as usize] = startcat.icon_word(sp)
-            if lnstate.napp + sr == lnstate.g_best_line {
-                sr = sr + 1
-                continue
-            }
-            lp = lnlaunch.append_text(lp, startcat.title_at(sp))
-            lnstate.items[(lp) as usize] = 9 as u8
-            lp = lnlaunch.append_text(lp + 1, msg.get((&lnstate.k_storerow[0 as usize]) as u64))
-            lp = lnlaunch.append_text(lp, (&lnstate.s_dot[0 as usize]) as u64)
-            lp = lnlaunch.append_text(lp, startcat.level_label(sp))
-        } else {
-            lnstate.colors[((lnstate.napp + sr)) as usize] = uitheme.theme(uitheme.C_TEXT_MUTED)
-            lp = lnlaunch.append_text(lp, startsettings.title_at(sp))
-            lnstate.items[(lp) as usize] = 9 as u8
-            lp = lnlaunch.append_text(lp + 1, startsettings.path_at(sp))
-        }
-        lnstate.items[(lp) as usize] = 10 as u8
-        lp = lp + 1
-        sr = sr + 1
-    }
-    lnstate.n_files = 0
-    lnstate.file_total = 0
-    if !lnstate.without_index && text.length((&lnstate.search_field[0 as usize]) as u64) != 0
-        && lnstate.g_cat != lnstate.CAT_APPS && lnstate.g_cat != lnstate.CAT_SETTINGS {
-        lnstate.file_total = startrank.rank_files((&lnstate.search_field[0 as usize]) as u64,
-            (&lnstate.file_hits[0 as usize]) as u64, lnstate.DMAX)
-        lnstate.file_total = lnlaunch.filter_files(lnstate.file_total)
-        lnstate.n_files = lnstate.file_total
-        if lnstate.napp + lnstate.nset >= lnstate.MAX_ROWS {
-            lnstate.n_files = 0
-        } else if lnstate.napp + lnstate.nset + lnstate.n_files > lnstate.MAX_ROWS {
-            lnstate.n_files = lnstate.MAX_ROWS - lnstate.napp - lnstate.nset
-        }
-        var d: u64 = 0
-        while d < lnstate.n_files && lp < 3800 {
-            let t: u64 = lnstate.file_hits[(d) as usize]
-            nidx.path_of(t, (&lnstate.path[0 as usize]) as u64, 250)
-            lnstate.colors[((lnstate.napp + lnstate.nset + d)) as usize] =
-                uitheme.theme(uitheme.C_TEXT_MUTED)
-            let dnm: u64 = nidx.name_at(t)
-            var j2: u64 = 0
-            while (*((dnm + j2) as *mut u8)) != 0 as u8 && lp < 3800 {
-                lnstate.items[(lp) as usize] = *((dnm + j2) as *mut u8)
-                lp = lp + 1
-                j2 = j2 + 1
-            }
-            if lp < 3800 {
-                lnstate.items[(lp) as usize] = 9 as u8
-                lp = lp + 1
-            }
-            var schnitt: u64 = 0
-            var j3: u64 = 0
-            while (*(((&lnstate.path[0 as usize]) as u64 + j3) as *mut u8))
-                != 0 as u8 {
-                if (*(((&lnstate.path[0 as usize]) as u64 + j3) as *mut u8))
-                    == 47 as u8 {
-                    schnitt = j3
-                }
-                j3 = j3 + 1
-            }
-            if schnitt == 0 {
-                schnitt = 1
-            }
-            j3 = 0
-            while j3 < schnitt && lp < 3880 {
-                lnstate.items[(lp) as usize] =
-                    *(((&lnstate.path[0 as usize]) as u64 + j3) as *mut u8)
-                lp = lp + 1
-                j3 = j3 + 1
-            }
-            lnstate.items[(lp) as usize] = 10 as u8
-            lp = lp + 1
-            d = d + 1
-        }
-        lnstate.n_hits = lnstate.napp + lnstate.nset + lnstate.n_files
-    }
-    lnstate.g_best_sel = false
-    if lnstate.g_best_line != lnstate.NO_LINE {
-        lnstate.g_best_icon = lnstate.colors[(lnstate.g_best_line) as usize]
-        var ci: u64 = lnstate.g_best_line
-        while ci + 1 < lnstate.n_hits && ci + 1 < 64 {
-            lnstate.colors[(ci) as usize] = lnstate.colors[((ci + 1)) as usize]
-            ci = ci + 1
-        }
-        lnstate.g_best_sel = true
-    }
-    lnstate.items[(lp) as usize] = 0 as u8
-    // the list is a blob table on the scene tree: describe it again
-    lngeom.refit_menu()
-    fuiscene.refresh()
+    rebuild_table()
     uimotion.group_begin(lnstate.GROUP_RESULTS)
     fuiscene.table_set_sel(lnstate.K_LIST, 0)
-    lndebug.say((&s_s[0 as usize]) as u64)
-    lndebug.say((&lnstate.search_field[0 as usize]) as u64)
-    lndebug.say((&s_t[0 as usize]) as u64)
-    lndebug.sayn(lnstate.n_hits)
-    var s_ap: [u8; 8] = " apps=\0\0"
-    var s_da: [u8; 12] = "  dateien=\0\0"
-    lndebug.kv((&s_ap[0 as usize]) as u64, lnstate.napp)
-    lndebug.kv((&s_da[0 as usize]) as u64, lnstate.n_files)
-    var s_se: [u8; 12] = "  settings=\0"
-    lndebug.kv((&s_se[0 as usize]) as u64, lnstate.nset)
-    var s_ct: [u8; 6] = " cat=\0"
-    lndebug.kv((&s_ct[0 as usize]) as u64, lnstate.g_cat)
-    var s_us: [u8; 6] = " us=\0\0"
-    lndebug.kv((&s_us[0 as usize]) as u64, rank_us)
-    var s_us1: [u8; 7] = " us1=\0\0"
-    lndebug.kv((&s_us1[0 as usize]) as u64, rank_us_first)
-    lndebug.nl()
-    if lnstate.napp > 0 && lnstate.g_cat == lnstate.CAT_ALL {
-        var s_bs: [u8; 22] = "launcher: best name=[\0"
-        var s_bz: [u8; 4] = "]\0\0\0"
-        lndebug.say((&s_bs[0 as usize]) as u64)
-        lndebug.say(lnbest.best_name())
-        lndebug.say((&s_bz[0 as usize]) as u64)
-        lndebug.nl()
-    }
-    var s_sh: [u8; 20] = "launcher: setting [\0"
-    var s_st: [u8; 18] = "launcher: store [\0"
-    var s_sz: [u8; 3] = "]\0\0"
-    var s_sp: [u8; 8] = " path=[\0"
-    var q2: u64 = 0
-    while q2 < lnstate.nset {
-        let sq: u64 = lnstate.set_hits[(q2) as usize]
-        if startcat.is_hit(sq) {
-            lndebug.say((&s_st[0 as usize]) as u64)
-            lndebug.say(startcat.short_at(sq))
-        } else {
-            lndebug.say((&s_sh[0 as usize]) as u64)
-            lndebug.say(startsettings.title_at(sq))
-            lndebug.say((&s_sz[0 as usize]) as u64)
-            lndebug.say((&s_sp[0 as usize]) as u64)
-            lndebug.say(startsettings.path_at(sq))
-        }
-        lndebug.say((&s_sz[0 as usize]) as u64)
-        lndebug.nl()
-        q2 = q2 + 1
-    }
-    var d2: u64 = 0
-    while d2 < lnstate.n_files {
-        var s_df: [u8; 20] = "launcher: file \0\0\0\0\0"
-        nidx.path_of(lnstate.file_hits[(d2) as usize], (&lnstate.path[0 as usize]) as u64,
-            250)
-        lndebug.say((&s_df[0 as usize]) as u64)
-        lndebug.kv((&si[0 as usize]) as u64, lnstate.napp + lnstate.nset + d2)
-        lndebug.say((&sn[0 as usize]) as u64)
-        lndebug.say((&lnstate.path[0 as usize]) as u64)
-        lndebug.say((&sz[0 as usize]) as u64)
-        lndebug.nl()
-        d2 = d2 + 1
-    }
-    // ===================================================== RUNDE ECHTHARDWARE-1
-    //   panic: index out of bounds in '[u64; 16]'
-    //          at kernel/user/launcher.fi:199
-    k = 0
-    while k < lnstate.napp && k < 48 {
-        let a: u64 = lnstate.hits[(k) as usize]
-        lndebug.say((&s_e[0 as usize]) as u64)
-        lndebug.kv((&si[0 as usize]) as u64, k)
-        lndebug.say((&sn[0 as usize]) as u64)
-        lndebug.say(appdir.name_of(a))
-        lndebug.say((&sx[0 as usize]) as u64)
-        lndebug.say(appdir.exec_of(a))
-        lndebug.say((&sz[0 as usize]) as u64)
-        lndebug.nl()
-        k = k + 1
-    }
+    log_summary(rank_us)
+    lnrows.log_rows(lnstate.n_hits)
 }

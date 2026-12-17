@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/startsearch/busrows.fi -- state of the search providers that answer over the action bus
+//
+// Pure: no I/O, the clock is passed in. The launcher's transport (`launcher/lnbus.fi`) sends the requests
+// this module asks for and feeds the reply texts back. One slot per bus provider, per search term:
+//
+//   WANT_QUERY -> WAIT_QUERY -> WANT_METAS -> WAIT_METAS -> DONE        (a failure anywhere: FAILED)
+//
+// Failure is local: an `err` reply, garbage, a missing answer after HARD_MS or an unknown id drops only
+// that provider's rows. Three failures in a row put the provider on SKIPPED until the cool-down ends.
+// A provider that answers after DEADLINE_MS is marked slow (logged by the caller) but its rows are
+// still appended when they arrive, as long as the term has not changed (replies of an older term are ignored).
+import fui.searchrank
+import startsearch.busreply
+import startsearch.rowkey
+export {
+    SLOTS, NO_SLOT, DEADLINE_MS, HARD_MS, STRIKE_MAX, COOLDOWN_MS,
+    PH_UNUSED, PH_WANT_QUERY, PH_WAIT_QUERY, PH_WANT_METAS, PH_WAIT_METAS, PH_DONE, PH_FAILED, PH_SKIPPED,
+    STAGE_QUERY, STAGE_METAS,
+    reset, begin, phase, req_id, mark_sent, retry, slot_of_reply, on_reply, tick, take_changed, is_slow, strikes,
+    fail, row_key
+}
+
+const SLOTS: u64 = 4
+const NO_SLOT: u64 = 0xFFFFFFFF
+
+// Doc: 150 ms per provider before it counts as slow; the hard stop only frees the slot of a provider that never answers.
+const DEADLINE_MS: u64 = 150
+const HARD_MS: u64 = 1500
+const STRIKE_MAX: u64 = 3
+const COOLDOWN_MS: u64 = 30000
+
+const PH_UNUSED: u64 = 0
+const PH_WANT_QUERY: u64 = 1
+const PH_WAIT_QUERY: u64 = 2
+const PH_WANT_METAS: u64 = 3
+const PH_WAIT_METAS: u64 = 4
+const PH_DONE: u64 = 5
+const PH_FAILED: u64 = 6
+const PH_SKIPPED: u64 = 7
+
+const STAGE_QUERY: u64 = 0
+const STAGE_METAS: u64 = 1
+const EPOCH_MASK: u64 = 0xFFFFF
+const SHIFT_EPOCH: u64 = 4
+const SHIFT_SLOT: u64 = 1
+
+
+// Third-party rows never rank as exact/learned: an exact app name or a calculation always stays above them.
+const BEST_THIRD_PARTY_TIER: u64 = 2
+
+static mut used: u64 = 0
+static mut epoch: u64 = 0
+static mut changed: bool = false
+static mut ph: [u64; 4] = [0 as u64; 4]
+static mut t_start: [u64; 4] = [0 as u64; 4]
+static mut n_strikes: [u64; 4] = [0 as u64; 4]
+static mut t_strike: [u64; 4] = [0 as u64; 4]
+static mut slow: [bool; 4] = [false; 4]
+static mut empty: [u8; 1] = [0 as u8; 1]
+
+// `count` provider slots, all idle; forgets every strike.
+fn reset(count: u64) {
+    var s: u64 = 0
+    while s < SLOTS {
+        ph[(s) as usize] = PH_UNUSED
+        if s < count {
+            ph[(s) as usize] = PH_DONE
+        }
+        n_strikes[(s) as usize] = 0
+        busreply.clear(s)
+        slow[(s) as usize] = false
+        s = s + 1
+    }
+    used = count
+    epoch = 0
+    changed = false
+}
+
+// A new term: every provider is asked again; replies to an older term are no longer accepted.
+fn begin(now: u64) {
+    epoch = (epoch + 1) & EPOCH_MASK
+    var s: u64 = 0
+    while s < used {
+        busreply.clear(s)
+        slow[(s) as usize] = false
+        if n_strikes[(s) as usize] >= STRIKE_MAX && now -% t_strike[(s) as usize] < COOLDOWN_MS {
+            ph[(s) as usize] = PH_SKIPPED
+        } else {
+            if n_strikes[(s) as usize] >= STRIKE_MAX {
+                n_strikes[(s) as usize] = 0
+            }
+            ph[(s) as usize] = PH_WANT_QUERY
+            t_start[(s) as usize] = now
+        }
+        s = s + 1
+    }
+}
+
+fn phase(slot: u64) -> u64 {
+    return ph[(slot) as usize]
+}
+
+fn strikes(slot: u64) -> u64 {
+    return n_strikes[(slot) as usize]
+}
+
+fn is_slow(slot: u64) -> bool {
+    return slow[(slot) as usize]
+}
+
+// Id of the request in the given stage; the broker echoes it in the reply.
+fn req_id(slot: u64, stage: u64) -> u64 {
+    return (epoch << SHIFT_EPOCH) | (slot << SHIFT_SLOT) | stage
+}
+
+// The transport sent the request the slot asked for.
+fn mark_sent(slot: u64) {
+    if ph[(slot) as usize] == PH_WANT_QUERY {
+        ph[(slot) as usize] = PH_WAIT_QUERY
+    } else if ph[(slot) as usize] == PH_WANT_METAS {
+        ph[(slot) as usize] = PH_WAIT_METAS
+    }
+}
+
+// Which slot waits for a reply with this id? NO_SLOT for stale, foreign or duplicate replies.
+fn slot_of_reply(id: u64) -> u64 {
+    if (id >> SHIFT_EPOCH) != epoch {
+        return NO_SLOT
+    }
+    let slot: u64 = (id >> SHIFT_SLOT) & 7
+    let stage: u64 = id & 1
+    if slot >= used {
+        return NO_SLOT
+    }
+    if stage == STAGE_QUERY && ph[(slot) as usize] == PH_WAIT_QUERY {
+        return slot
+    }
+    if stage == STAGE_METAS && ph[(slot) as usize] == PH_WAIT_METAS {
+        return slot
+    }
+    return NO_SLOT
+}
+
+fn fail(slot: u64, now: u64) {
+    ph[(slot) as usize] = PH_FAILED
+    busreply.clear(slot)
+    n_strikes[(slot) as usize] = n_strikes[(slot) as usize] + 1
+    t_strike[(slot) as usize] = now
+    changed = true
+}
+
+// After `err app_not_running` and starting the app: ask again, the deadline keeps running from the first ask.
+fn retry(slot: u64) {
+    if ph[(slot) as usize] == PH_WAIT_QUERY {
+        ph[(slot) as usize] = PH_WANT_QUERY
+    } else if ph[(slot) as usize] == PH_WAIT_METAS {
+        ph[(slot) as usize] = PH_WANT_METAS
+    }
+}
+
+// A reply text (NUL-terminated) for the slot `slot_of_reply` named. Returns false when the provider failed.
+fn on_reply(slot: u64, text: u64, now: u64) -> bool {
+    if !busreply.reply_is_ok(text) {
+        fail(slot, now)
+        return false
+    }
+    if ph[(slot) as usize] == PH_WAIT_QUERY {
+        busreply.parse_ids(slot, text)
+        if busreply.id_count(slot) == 0 {
+            ph[(slot) as usize] = PH_DONE
+        } else {
+            ph[(slot) as usize] = PH_WANT_METAS
+        }
+        return true
+    }
+    busreply.parse_metas(slot, text)
+    ph[(slot) as usize] = PH_DONE
+    n_strikes[(slot) as usize] = 0
+    changed = true
+    return true
+}
+
+// Timing: marks slow providers, and frees slots of providers that never answer. True when something changed.
+fn tick(now: u64) -> bool {
+    var any: bool = false
+    var s: u64 = 0
+    while s < used {
+        let p: u64 = ph[(s) as usize]
+        if p >= PH_WANT_QUERY && p <= PH_WAIT_METAS {
+            let waited: u64 = now -% t_start[(s) as usize]
+            if waited >= DEADLINE_MS && !slow[(s) as usize] {
+                slow[(s) as usize] = true
+                any = true
+            }
+            if waited >= HARD_MS {
+                fail(s, now)
+                any = true
+            }
+        }
+        s = s + 1
+    }
+    return any
+}
+
+// True once after rows were added or dropped: the launcher then rebuilds the table.
+fn take_changed() -> bool {
+    let c: bool = changed
+    changed = false
+    return c
+}
+
+// Tier of the match in title/subtitle (a row the app returned without a textual match still shows, as
+// "info"), clamped so a third party cannot rank above an exact app name; kind in-app; the app's own order breaks ties.
+fn row_key(slot: u64, i: u64, term: u64) -> u64 {
+    var tier: u64 = searchrank.fields_tier(busreply.row_title(slot, i), busreply.row_sub(slot, i), (&empty[0 as usize]) as u64, term, false)
+    if tier == searchrank.NO_MATCH {
+        tier = searchrank.T_INFO
+    }
+    if tier < BEST_THIRD_PARTY_TIER {
+        tier = BEST_THIRD_PARTY_TIER
+    }
+    return rowkey.from_tier(tier, rowkey.KIND_INAPP)
+}

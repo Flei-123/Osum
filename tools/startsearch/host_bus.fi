@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host test of lib/startsearch/busrows.fi: the bus provider state machine with counter-proofs
+// (timeout, error reply, garbage, unknown ids, stale replies, third-party rank cap).
+import std.rt
+import std.io
+import startsearch.busrows
+import startsearch.busreply
+import startsearch.rowkey
+import fui.searchrank
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+static mut buf: [u8; 512] = [0 as u8; 512]
+static mut term: [u8; 16] = [0 as u8; 16]
+
+fn load(s: str) -> u64 {
+    var i: usize = 0
+    while i < s.length() && i < 500 {
+        buf[i] = *((s.p as u64 + i as u64) as *mut u8)
+        i = i + 1
+    }
+    buf[i] = 0 as u8
+    return (&buf[0 as usize]) as u64
+}
+
+fn same(a: u64, s: str) -> bool {
+    var i: usize = 0
+    while i < s.length() {
+        if *((a + i as u64) as *mut u8) != *((s.p as u64 + i as u64) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return *((a + i as u64) as *mut u8) == 0 as u8
+}
+
+// Walks one slot through a normal exchange; the id is what the transport would put on the wire.
+fn answer_query(slot: u64, text: str, now: u64) -> bool {
+    busrows.mark_sent(slot)
+    let id: u64 = busrows.req_id(slot, busrows.STAGE_QUERY)
+    if busrows.slot_of_reply(id) != slot {
+        return false
+    }
+    return busrows.on_reply(slot, load(text), now)
+}
+
+fn answer_metas(slot: u64, text: str, now: u64) -> bool {
+    busrows.mark_sent(slot)
+    let id: u64 = busrows.req_id(slot, busrows.STAGE_METAS)
+    if busrows.slot_of_reply(id) != slot {
+        return false
+    }
+    return busrows.on_reply(slot, load(text), now)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    busrows.reset(2)
+    busrows.begin(1000)
+    check(&t, busrows.phase(0) == busrows.PH_WANT_QUERY && busrows.phase(1) == busrows.PH_WANT_QUERY, "new term: both providers are asked")
+    // normal exchange, provider 0
+    check(&t, answer_query(0, "ok\nid=n7\nid=n9\n", 1010), "query reply accepted")
+    check(&t, busrows.phase(0) == busrows.PH_WANT_METAS, "ids received: metas requested next")
+    check(&t, answer_metas(0, "ok\nmeta=n9\tSecond note\tIn Notes\tnotes\nmeta=n7\tFirst note\tIn Notes\tnotes\n", 1020), "metas reply accepted")
+    check(&t, busrows.phase(0) == busrows.PH_DONE && busreply.row_count(0) == 2, "two rows")
+    check(&t, same(busreply.row_id(0, 0), "n7") && same(busreply.row_title(0, 0), "First note"), "rows keep the provider's own order, not the metas order")
+    check(&t, same(busreply.row_sub(0, 1), "In Notes") && same(busreply.row_icon(0, 1), "notes"), "subtitle and icon")
+    check(&t, busrows.take_changed() && !busrows.take_changed(), "change flag fires once")
+
+    // counter-proof: a provider that answers an error only loses its own rows
+    check(&t, !answer_query(1, "err denied no grant\n", 1030), "error reply is a failure")
+    check(&t, busrows.phase(1) == busrows.PH_FAILED && busreply.row_count(1) == 0 && busreply.row_count(0) == 2, "the failure is local to that provider")
+
+    // counter-proof: unknown ids, duplicate ids, garbage lines and a missing title are dropped
+    busrows.begin(2000)
+    check(&t, answer_query(0, "ok\nid=a\nid=b\nid=c\njunk\nid=\n", 2010), "query with junk lines")
+    check(&t, answer_metas(0, "ok\nmeta=zz\tGhost\t\t\nmeta=a\tAlpha\t\t\nmeta=a\tAlpha again\t\t\nmeta=b\t\t\t\nnoise\nmeta=c\tGamma\n", 2020), "metas with unknown, duplicate and empty rows")
+    check(&t, busreply.row_count(0) == 2 && same(busreply.row_id(0, 0), "a") && same(busreply.row_id(0, 1), "c"), "only known ids with a title survive")
+    check(&t, same(busreply.row_title(0, 0), "Alpha"), "the first answer for an id wins")
+
+    // counter-proof: reply for an older term is ignored
+    busrows.begin(3000)
+    busrows.mark_sent(0)
+    let old_id: u64 = busrows.req_id(0, busrows.STAGE_QUERY)
+    busrows.begin(3100)
+    check(&t, busrows.slot_of_reply(old_id) == busrows.NO_SLOT, "stale reply of the previous term is not accepted")
+    check(&t, busreply.row_count(0) == 0, "rows of the old term are gone")
+
+    // counter-proof: slow then late rows are still appended, a silent provider is dropped after the hard stop
+    busrows.begin(4000)
+    busrows.mark_sent(0)
+    busrows.mark_sent(1)
+    check(&t, !busrows.tick(4100) && !busrows.is_slow(0), "100 ms: nobody slow yet")
+    check(&t, busrows.tick(4160) && busrows.is_slow(0) && busrows.is_slow(1), "160 ms: both marked slow")
+    check(&t, busrows.phase(0) == busrows.PH_WAIT_QUERY, "a slow provider is still waited for")
+    check(&t, busrows.on_reply(0, load("ok\nid=late\n"), 4400), "late query reply still accepted")
+    check(&t, answer_metas(0, "ok\nmeta=late\tLate hit\t\t\n", 4410) && busreply.row_count(0) == 1, "late rows are appended")
+    check(&t, busrows.tick(5600) && busrows.phase(1) == busrows.PH_FAILED, "crashed provider: freed after the hard stop")
+    check(&t, busrows.phase(0) == busrows.PH_DONE && busreply.row_count(0) == 1, "the other provider keeps its rows")
+    check(&t, busrows.strikes(1) == 2, "the error reply and the silence are two strikes")
+
+    // third failure in a row: skipped, then asked again after the cool-down
+    busrows.begin(6000)
+    busrows.mark_sent(1)
+    busrows.tick(7600)
+    check(&t, busrows.strikes(1) == 3, "three strikes")
+    busrows.begin(10000)
+    check(&t, busrows.phase(1) == busrows.PH_SKIPPED && busrows.phase(0) == busrows.PH_WANT_QUERY, "struck-out provider is skipped, others are asked")
+    busrows.begin(7600 + busrows.COOLDOWN_MS + 1)
+    check(&t, busrows.phase(1) == busrows.PH_WANT_QUERY, "asked again after the cool-down")
+
+    // rank: third parties cannot outrank exact app names; no textual match is still listed
+    busrows.begin(50000)
+    answer_query(0, "ok\nid=x\nid=y\n", 50010)
+    answer_metas(0, "ok\nmeta=x\tnotes\t\t\nmeta=y\tUnrelated\tabout memos\t\n", 50020)
+    let term_p: u64 = load("notes")
+    let exact_app: u64 = rowkey.from_tier(searchrank.T_EXACT, rowkey.KIND_APP)
+    check(&t, busrows.row_key(0, 0, term_p) > exact_app, "third-party exact title does not outrank an exact app")
+    check(&t, rowkey.tier_of(busrows.row_key(0, 1, term_p)) == searchrank.T_INFO, "row without a textual match ranks as info")
+    check(&t, busrows.row_key(0, 0, term_p) < busrows.row_key(0, 1, term_p), "better match first among third-party rows")
+
+    // a reply that is not `ok` at all
+    busrows.begin(60000)
+    check(&t, !answer_query(0, "garbage without status\n", 60010) && busrows.phase(0) == busrows.PH_FAILED, "no status line = failure")
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    return t.fails
+}

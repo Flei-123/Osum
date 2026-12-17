@@ -22,7 +22,7 @@ def best_after(lines, marker, nth, query):
             for line in lines[i + 1:]:
                 if line.startswith("launcher: search ["):
                     break
-                m = re.match(r"launcher: best name=\[(.*)\]", line)
+                m = re.match(r"launcher: top name=\[(.*)\]", line)
                 if m:
                     return m.group(1)
             return ""
