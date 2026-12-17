@@ -38,6 +38,8 @@ printf 'virtio-gpu\n' > "$W/gpu"
 # fake=wifi: an adapter that is connected to HomeNet-5G and sees three more networks (format: lib/wlan/scanfmt.fi)
 printf 'driver=bound iwlwifi\nip=192.168.1.23\nnet HomeNet-5G ch=36 sec=wpa2 rssi=-48\nnet Office ch=6 sec=wpa2 rssi=-58\nnet Fritz-Box-72 ch=11 sec=wpa3 rssi=-67\nnet Cafe Guest ch=1 sec=open rssi=-74\n' > "$W/wlan"
 printf 'ssid=HomeNet-5G\npsk=correct-horse-battery\n' > "$W/wlan.conf"
+# fake=wififail (instead of wifi): bound adapter, no link, the kernel names why the last attempt failed (lib/wlanfail/reason.fi)
+printf 'auto=1 rc=-5 tries=3 driver=bound fail=eap-no-method status=0\nnet Office ch=6 sec=wpa2-eap rssi=-58\n' > "$W/wlanfail"
 # Input devices as /proc/inputdevs prints them: one `hid<slot> kind=<bits>` line per HID device (4 pad, 16 touch, 2 mouse).
 hid=0
 {
@@ -96,6 +98,7 @@ printf 'on\n' > "$W/uitrace"
         echo "/proc/inputdevs=$W/inputdevs@0644"
         echo "/proc/inputdiag=$W/inputdiag@0644"
     fi
+    has_fake wififail && echo "/proc/wlan=$W/wlanfail@0644"
     has_fake tpoldconf && echo "/etc/touchpad.conf=$W/touchpad.conf@0644"
     has_fake sleep && echo "/proc/sleep=$W/sleep@0644"
     has_fake usbnet && echo "/proc/usbnet=$W/usbnet@0644" && echo "/proc/usb=$W/usb@0644"
