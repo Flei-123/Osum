@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Test bed (kernel word `hwheeltest`, run from wm.hw_demo): window drags to the screen edges, driven through the same
+// pointer entry (`wminput.on_mouse_btn`) as a mouse, a touchpad tap-and-hold and a touch screen. Two window kinds:
+//   server  -- server-decorated, grabbed on its title bar (every ordinary app);
+//   csd     -- frameless client-decorated (Firefox/wayd): grabbed in the client area, the client then asks the server for
+//              the move with `wmgrab.request` (xdg_toplevel.move), exactly like wayd does.
+// Per kind and zone it prints, with the button still held (`hover`), after the release (`drop`) and after a drag back out
+// of the snapped window (`back`):  sn: <kind> <zone> <phase> k=v ...   Gate: tools/snap (counter-proof: word `nosnap`).
+profile kernel
+
+import drv.hid.ps2m
+import serial
+import ui.wm.wmbase
+import ui.wm.wmcore
+import ui.wm.wmgeom
+import ui.wm.wmgrab
+import ui.wm.wmlayout
+import ui.wm.wminput
+import ui.wm.wmworkarea
+
+export { run }
+
+const WIN_X: i64 = 400
+const WIN_Y: i64 = 300
+const WIN_W: u64 = 300
+const WIN_H: u64 = 200
+const DRAG_STEPS: u64 = 6
+const OUT_DRAG_PX: i64 = 150
+const CSD_GRAB_DY: i64 = 12
+
+static mut s_pfx: [u8; 5] = "sn: \0"
+static mut s_sp: [u8; 2] = " \0"
+static mut s_server: [u8; 7] = "server\0"
+static mut s_csd: [u8; 4] = "csd\0"
+static mut s_top: [u8; 4] = "top\0"
+static mut s_left: [u8; 5] = "left\0"
+static mut s_right: [u8; 6] = "right\0"
+static mut s_tl: [u8; 3] = "tl\0"
+static mut s_br: [u8; 3] = "br\0"
+static mut s_free: [u8; 5] = "free\0"
+static mut s_hover: [u8; 6] = "hover\0"
+static mut s_drop: [u8; 5] = "drop\0"
+static mut s_back: [u8; 5] = "back\0"
+static mut s_k_drope: [u8; 8] = " drope=\0"
+static mut s_k_pv: [u8; 5] = " pv=\0"
+static mut s_k_max: [u8; 6] = " max=\0"
+static mut s_k_x: [u8; 4] = " x=\0"
+static mut s_k_y: [u8; 4] = " y=\0"
+static mut s_k_w: [u8; 4] = " w=\0"
+static mut s_k_h: [u8; 4] = " h=\0"
+
+fn p_server() -> u64 {
+    return (&s_server[0 as usize]) as u64
+}
+
+fn p_csd() -> u64 {
+    return (&s_csd[0 as usize]) as u64
+}
+
+// The zero-delta packet puts the button state where `wmgrab.request` reads it (a client move is only honoured while
+// the left button is down).
+fn sample(state: u64, x: u64, y: u64, buttons: u64) {
+    ps2m.set_pos(state, x, y)
+    ps2m.usb_packet(state, 8 | buttons, 0, 0, 0, false)
+    wminput.on_mouse_btn(state, buttons)
+}
+
+fn kv(label: u64, v: u64) {
+    serial.puts(label)
+    serial.dec(v)
+}
+
+fn head(kind: u64, zone: u64, phase: u64) {
+    serial.puts((&s_pfx[0 as usize]) as u64)
+    serial.puts(kind)
+    serial.puts((&s_sp[0 as usize]) as u64)
+    serial.puts(zone)
+    serial.puts((&s_sp[0 as usize]) as u64)
+    serial.puts(phase)
+}
+
+fn flag(on: bool) -> u64 {
+    if on {
+        return 1
+    }
+    return 0
+}
+
+fn say_geom(state: u64, w: u64) {
+    kv((&s_k_max[0 as usize]) as u64, flag(wmworkarea.is_max(state, w)))
+    kv((&s_k_x[0 as usize]) as u64, wmbase.win_x(state, w) as u64)
+    kv((&s_k_y[0 as usize]) as u64, wmbase.win_y(state, w) as u64)
+    kv((&s_k_w[0 as usize]) as u64, wmbase.outer_w(state, w))
+    kv((&s_k_h[0 as usize]) as u64, wmbase.outer_h(state, w))
+    serial.nl()
+}
+
+// A new window per case; the previous case's press time must not make the first press look like a double click.
+fn fresh_window(state: u64, csd: bool) -> u64 {
+    var title: [u8; 8] = "sn-test\0"
+    wmlayout.ss(state, wmlayout.S_STRIPWIN, 0)
+    wmlayout.ss(state, wmlayout.S_STRIPDBL, 0)
+    let w: u64 = wmcore.create(state, 0, WIN_X, WIN_Y, WIN_W, WIN_H, wmlayout.K_RAW, (&title[0]) as u64)
+    if w >= wmbase.MAX_WIN {
+        return w
+    }
+    if csd {
+        wmcore.set_deco(state, w, false)
+        wmlayout.wsv(state, w, wmlayout.W_FLAGS, wmlayout.wg(state, w, wmlayout.W_FLAGS) | wmlayout.F_GRIPS)
+    }
+    return w
+}
+
+fn grab_x(state: u64, w: u64) -> u64 {
+    return (wmbase.win_x(state, w) + (wmbase.outer_w(state, w) / 2) as i64) as u64
+}
+
+fn grab_y(state: u64, w: u64, csd: bool) -> u64 {
+    if csd {
+        return (wmbase.win_y(state, w) + CSD_GRAB_DY) as u64
+    }
+    return (wmbase.win_y(state, w) + (wmgeom.title_h(state, w) / 2) as i64) as u64
+}
+
+// Press on the grab point; a client-decorated window then requests the move like xdg_toplevel.move does.
+fn press(state: u64, w: u64, csd: bool) {
+    wmlayout.ss(state, wmlayout.S_STRIPWIN, 0)
+    wmlayout.ss(state, wmlayout.S_STRIPDBL, 0)
+    sample(state, grab_x(state, w), grab_y(state, w, csd), 1)
+    if csd {
+        let _ok: bool = wmgrab.request(state, w, wmgrab.GRAB_MOVE)
+    }
+}
+
+// Move with the left button held from (x0, y0) to (x1, y1) in DRAG_STEPS steps.
+fn drag_to(state: u64, x0: i64, y0: i64, x1: i64, y1: i64) {
+    var k: i64 = 1
+    while k <= DRAG_STEPS as i64 {
+        let n: i64 = DRAG_STEPS as i64
+        sample(state, (x0 + (x1 - x0) * k / n) as u64, (y0 + (y1 - y0) * k / n) as u64, 1)
+        k = k + 1
+    }
+}
+
+fn say_hover(state: u64, kind: u64, zone: u64) {
+    head(kind, zone, (&s_hover[0 as usize]) as u64)
+    kv((&s_k_drope[0 as usize]) as u64, wmlayout.gs(state, wmlayout.S_DROPE))
+    kv((&s_k_pv[0 as usize]) as u64, wmlayout.gs(state, wmlayout.S_PVON))
+    kv((&s_k_w[0 as usize]) as u64, wmlayout.gs(state, wmlayout.S_PVW))
+    kv((&s_k_h[0 as usize]) as u64, wmlayout.gs(state, wmlayout.S_PVH))
+    serial.nl()
+}
+
+// One zone: drag a fresh window to (tx, ty), release, then drag it back out of the snapped state.
+fn run_zone(state: u64, csd: bool, zone: u64, tx: u64, ty: u64) {
+    var kind: u64 = p_server()
+    if csd {
+        kind = p_csd()
+    }
+    let w: u64 = fresh_window(state, csd)
+    if w >= wmbase.MAX_WIN {
+        return
+    }
+    head(kind, zone, (&s_free[0 as usize]) as u64)
+    say_geom(state, w)
+    let gx: i64 = grab_x(state, w) as i64
+    let gy: i64 = grab_y(state, w, csd) as i64
+    press(state, w, csd)
+    drag_to(state, gx, gy, tx as i64, ty as i64)
+    say_hover(state, kind, zone)
+    sample(state, tx, ty, 0)
+    head(kind, zone, (&s_drop[0 as usize]) as u64)
+    say_geom(state, w)
+    let bx: i64 = grab_x(state, w) as i64
+    let by: i64 = grab_y(state, w, csd) as i64
+    press(state, w, csd)
+    drag_to(state, bx, by, bx, by + OUT_DRAG_PX)
+    sample(state, bx as u64, (by + OUT_DRAG_PX) as u64, 0)
+    head(kind, zone, (&s_back[0 as usize]) as u64)
+    say_geom(state, w)
+    wmcore.destroy(state, w)
+}
+
+fn run_kind(state: u64, csd: bool) {
+    let wx: u64 = wmlayout.gs(state, wmlayout.S_WORK_X)
+    let wy: u64 = wmlayout.gs(state, wmlayout.S_WORK_Y)
+    let sw: u64 = wmlayout.gs(state, wmlayout.S_WORK_W)
+    let sh: u64 = wmlayout.gs(state, wmlayout.S_WORK_H)
+    run_zone(state, csd, (&s_left[0 as usize]) as u64, wx, wy + sh / 2)
+    run_zone(state, csd, (&s_right[0 as usize]) as u64, wx + sw - 1, wy + sh / 2)
+    run_zone(state, csd, (&s_top[0 as usize]) as u64, wx + sw / 2, wy)
+    run_zone(state, csd, (&s_tl[0 as usize]) as u64, wx, wy)
+    run_zone(state, csd, (&s_br[0 as usize]) as u64, wx + sw - 1, wy + sh - 1)
+}
+
+fn run(state: u64) {
+    if !wmbase.ready(state) {
+        return
+    }
+    run_kind(state, false)
+    run_kind(state, true)
+}
