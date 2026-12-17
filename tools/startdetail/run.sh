@@ -108,6 +108,9 @@ if [ -s "$TMPD/new/01-term.ppm" ] && [ -s "$TMPD/new/02-term-down.ppm" ]; then
     [ "${n:-0}" -gt 200 ] && ok "pixels change when the cursor moves (changed=$n)" || bad "picture does not change when the cursor moves (changed=${n:-?})"
 fi
 
+# a click on "Pin to Start" (action 2) of the second row reaches the app provider and logs its run
+grep -aq 'launcher: detail action row=1 i=2' "$S" && ok "a click on an action row runs it (Pin to Start of row 1)" || bad "the click on the action row did nothing"
+
 echo "== mutant: the main loop never follows the selection =="
 [ -s "$M" ] || bad "mutant: no serial output"
 mrow1=$(last_detail "$M" term 1)
