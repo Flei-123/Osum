@@ -738,9 +738,7 @@ mutate rp12_pc_align       rcsparse12 's/if (octets.ld32(batch, (at + 2) \* DWOR
 mutate rp12_vb_mod         rcsparse12 's/return actual >= 5 \&\& ((actual - 1) % 4) == 0/return actual >= 5/'
 ORACLE=tools/intelgpu/rcs3d12.fi
 mutate d3_cull_both        rcs3d12   's/const RASTER_CULL_NONE: u64 = 1 << 16/const RASTER_CULL_NONE: u64 = 0/'
-mutate d3_sample_zero      rcs3d12   's/p = put(b, p, H_SAMPLE_MASK)
-    p = put(b, p, 1)/p = put(b, p, H_SAMPLE_MASK)
-    p = put(b, p, 0)/'
+mutate d3_sample_zero      rcs3d12   '/p = put(b, p, H_SAMPLE_MASK)/{n;s/put(b, p, 1)/put(b, p, 0)/}'
 mutate d3_ps_invalid       rcs3d12   's/const PS_EXTRA_VALID: u64 = 1 << 31/const PS_EXTRA_VALID: u64 = 0/'
 mutate d3_blend_off        rcs3d12   's/const BLEND_ENTRY_ALPHA_OVER: u64 = (1 << 31)/const BLEND_ENTRY_ALPHA_OVER: u64 = (0 << 31)/'
 mutate d3_rss_format       rcs3d12   's/(192 << 18)/(193 << 18)/'
