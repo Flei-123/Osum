@@ -130,6 +130,24 @@ def check_logs(root, bare, full, errors):
     return len(rows)
 
 
+# Capabilities a laptop with a touchpad (and its pointer) always has: no control may be greyed for these on such a device.
+PAD_CAPS = ("touchpad", "pointer")
+
+
+def check_pad_only(root, padlog, errors):
+    """padlog = pages rendered with only a touchpad + pointer (fake=touchpad,mouse): nothing greys for the pad capabilities."""
+    pages = sorted({page for page, cap, _ in parse_expect(root) if cap in PAD_CAPS})
+    for page in pages:
+        lines = trace_lines(padlog, page)
+        if lines is None:
+            errors.append("page %d: no log in the touchpad-only render" % page)
+            continue
+        left = [t for t in lines if t[1] in PAD_CAPS]
+        if left:
+            errors.append("page %d: %d control(s) greyed (ids %s) although a touchpad is present" % (page, len(left), ",".join(t[0] for t in left)))
+    return len(pages)
+
+
 def main():
     root = sys.argv[1]
     errors = []
@@ -139,9 +157,11 @@ def main():
     nf = check_manifest(root, caps, errors)
     ni, nm, nfree = check_ids(root, errors)
     print("  manifest: %d operable fields checked; widget ids: %d (%d mapped, %d allowlisted)" % (nf, ni, nm, nfree))
-    if len(sys.argv) == 4:
+    if len(sys.argv) >= 4:
         nr = check_logs(root, sys.argv[2], sys.argv[3], errors)
         print("  preview logs: %d expectations" % nr)
+    if len(sys.argv) == 5:
+        print("  touchpad-only pages: %d checked" % check_pad_only(root, sys.argv[4], errors))
     for e in errors:
         print("  FAIL  " + e)
     print("SETTINGSCAPS-CHECK: %d error(s)" % len(errors))

@@ -38,15 +38,21 @@ printf 'virtio-gpu\n' > "$W/gpu"
 # fake=wifi: an adapter that is connected to HomeNet-5G and sees three more networks (format: lib/wlan/scanfmt.fi)
 printf 'driver=bound iwlwifi\nip=192.168.1.23\nnet HomeNet-5G ch=36 sec=wpa2 rssi=-48\nnet Office ch=6 sec=wpa2 rssi=-58\nnet Fritz-Box-72 ch=11 sec=wpa3 rssi=-67\nnet Cafe Guest ch=1 sec=open rssi=-74\n' > "$W/wlan"
 printf 'ssid=HomeNet-5G\npsk=correct-horse-battery\n' > "$W/wlan.conf"
+# fake=wififail (instead of wifi): bound adapter, no link, the kernel names why the last attempt failed (lib/wlanfail/reason.fi)
+printf 'auto=1 rc=-5 tries=3 driver=bound fail=eap-no-method status=0\nnet Office ch=6 sec=wpa2-eap rssi=-58\n' > "$W/wlanfail"
 # Input devices as /proc/inputdevs prints them: one `hid<slot> kind=<bits>` line per HID device (4 pad, 16 touch, 2 mouse).
 hid=0
 {
     n=0; for k in touchpad touchscreen mouse; do has_fake "$k" && n=$((n+1)); done
     printf 'i2c_ctrls=0 i2c_devs=0 i2c_hung=0 i2c_aml=0 i2c_tables=0 hid_devs=%d\n' "$n"
-    has_fake touchpad && { printf 'hid%d kind=4 vid=04f3 pid=0001 bus=2 q=00\n' "$hid"; hid=$((hid+1)); }
+    # Same shape as a Surface Laptop 4 (17.12.): a precision touchpad reports kind=6 (mouse + pad) with 0x-prefixed ids, and
+    # the surrounding diagnostic lines must not confuse the parser of lib/shell/hwprobe.fi.
+    has_fake touchpad && { printf 'slaves=0x3e 0x44\nctrl0 bdf=0x000080 id=0x8086a0d8 state=ok\nhid%d kind=6 vid=0x045e pid=0x09af bus=2 q=0x00\ncand0 bdf=0x000080 ok=1\n' "$hid"; hid=$((hid+1)); }
     has_fake touchscreen && { printf 'hid%d kind=16 vid=056a pid=0002 bus=2 q=00\n' "$hid"; hid=$((hid+1)); }
     has_fake mouse && { printf 'hid%d kind=2 vid=046d pid=c077 bus=1 q=00\n' "$hid"; hid=$((hid+1)); }
 } > "$W/inputdevs"
+# fake=tpoldconf: the 16-key /etc/touchpad.conf of the first settings writer (Surface, 17.12.), with the unchosen tap2=false
+printf '# /etc/touchpad.conf -- written by settings\ntap=true\ntap2=false\ndrag=true\ncorner=true\nnatural=true\nscroll=true\nmomentum=true\npinch=true\nscrollspeed=89\nswipe3=3\nswipe4=1\ntyping=true\nenabled=true\nedge=false\ndraglock=false\nmouseoff=false\n' > "$W/touchpad.conf"
 printf 'ps2 present=%d irqs=0 polls=0\n' "$(has_fake mouse && echo 1 || echo 0)" > "$W/inputdiag"
 printf 'version 1\nmode s3\ns3 1\nlowpower_s0 0\n' > "$W/sleep"
 # fake=usbnet: a bound USB network adapter (first line as kernel/fs/procfs/pfsys.fi prints it)
@@ -92,6 +98,8 @@ printf 'on\n' > "$W/uitrace"
         echo "/proc/inputdevs=$W/inputdevs@0644"
         echo "/proc/inputdiag=$W/inputdiag@0644"
     fi
+    has_fake wififail && echo "/proc/wlan=$W/wlanfail@0644"
+    has_fake tpoldconf && echo "/etc/touchpad.conf=$W/touchpad.conf@0644"
     has_fake sleep && echo "/proc/sleep=$W/sleep@0644"
     has_fake usbnet && echo "/proc/usbnet=$W/usbnet@0644" && echo "/proc/usb=$W/usb@0644"
     echo "/mnt/"
