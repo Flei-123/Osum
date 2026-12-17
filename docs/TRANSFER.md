@@ -85,7 +85,11 @@ mime_of / mime_name / mime_custom
   Ctrl+V takes `image/png` or the first file of a list
 * screenshot tools: the PNG of the screenshot goes to the clipboard as `image/png`
 * Win+V (`cliphist`): text rows as before, other types as `[mime]` rows; picking a non-text row promotes it
-* Wayland clients (`wl_data.fi`): text, asks for `text/plain` only, so an image offer is never triggered by polling
+* Wayland clients (`wl_data.fi`; pictures in `wl_image.fi`): text as before, plus `image/png` both ways (a source that offers
+  it is mirrored into the clipboard, a clipboard item that holds a PNG is offered to the focused clients; chunked, never blocks).
+  The text polling asks for `text/plain` only, so a picture is never fetched by polling. A source list is 8 types long and
+  `image/png` always keeps a place (Firefox offers many types). Gate: `tools/wayland/input.sh` section 7a.
+* Win+V: a picture row reads `Image (PNG, N KB)`; picking it promotes the entry (no copy of the bytes)
 
 ## Rights
 
@@ -104,8 +108,11 @@ with a mutated copy of the tree each (no adoption, no lazy handover, no release)
   Wayland drag and drop are not built. The slot, the types and the lazy handover are ready for it.
 * The primary selection is set by the fUi text areas and the terminal. The older text area in `wlib.fi` (`K_TEXTAREA`)
   still copies to the clipboard only.
-* Wayland clients see text only (up to 4096 octets); images and file lists stay inside the native programs.
-* `cliphist` shows non-text entries as `[mime]` rows, no thumbnails.
+* Wayland clients see text (up to 4096 octets) and `image/png`; file lists, `text/html`, `image/bmp` and jpeg are not bridged and
+  there is no BMP<->PNG conversion. A picture above 2 MiB is dropped, never cut; an item holds one representation.
+* No X server on Osum (`docs/xremote/linux-gap.md`): Firefox runs on wayd, so the Wayland bridge is the only foreign door.
+* `cliphist` has no thumbnails (needs a PNG decoder in the popup; `lib/pngfit` only encodes).
+* `cliphist` shows other non-text entries as `[mime]` rows.
 * A lazy offer whose owner exits before anybody pasted is lost, except where the program calls `xfer.flush()` at exit
   (the viewer does).
 * Wayland long text (above 192 octets) has no test of its own; `tools/wayland/input.sh` still sends
