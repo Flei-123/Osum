@@ -63,34 +63,45 @@ def parse_messages(body):
             length = int(fields[-1])
         except ValueError:
             length = 0
-        messages.append(fields[:-1])
-        i = j + 1 + length
+        body_start = j + 1
+        i = body_start + length
+        messages.append((fields[:-1], body[body_start:i].decode("utf-8", "replace")))
     return messages
 
 
 def take_job():
+    # Jobs go out one at a time, in order; the next one waits for the `done` of the previous one.
     with lock:
-        job = config.get("job")
-        config["job"] = None
-    return job
+        if config["pending"] or not config["jobs"]:
+            return None
+        config["pending"] = True
+        config["job_id"] += 1
+        return config["job_id"], config["jobs"].pop(0)
+
+
+def job_done():
+    with lock:
+        config["pending"] = False
 
 
 def answer_for(messages):
     out = b""
-    for words in messages:
+    for words, body in messages:
         if not words:
             continue
         if words[0] == "hello":
             out += ("challenge %s 0\n" % NONCE_HEX).encode()
         elif words[0] == "proof":
             out += b"welcome 0\n"
-        elif words[0] == "poll" and config.get("job"):
+        elif words[0] == "poll":
             job = take_job()
             if job:
-                record("JOB-SENT")
-                out += ("job 1 run %s 0\n" % job.encode().hex()).encode()
+                record("JOB-SENT %d" % job[0])
+                out += ("job %d run %s 0\n" % (job[0], job[1].encode().hex())).encode()
         elif words[0] == "done":
+            job_done()
             record("DONE %s" % " ".join(words[1:3]))
+            record("RESULT %s" % body.strip().replace("\n", " | ")[:300])
     return out
 
 
@@ -135,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length) if length else b""
         messages = parse_messages(body)
-        names = ",".join(m[0] for m in messages if m) or "-"
+        names = ",".join(m[0][0] for m in messages if m[0]) or "-"
         if drop_active():
             record("REQ-DROPPED %s" % names)
             self.close_connection = True
@@ -182,12 +193,14 @@ def main():
     parser.add_argument("--log", required=True)
     parser.add_argument("--stall", required=True)
     parser.add_argument("--drop", default="")
-    parser.add_argument("--job", default="")
+    parser.add_argument("--job", action="append", default=[], help="repeatable; handed out one by one")
     args = parser.parse_args()
     config["log"] = args.log
     config["stall"] = args.stall
     config["drop"] = args.drop
-    config["job"] = args.job or None
+    config["jobs"] = list(args.job)
+    config["pending"] = False
+    config["job_id"] = 0
     threading.Thread(target=serve_dns, args=(args.bind,), daemon=True).start()
     server = TlsServer((args.bind, 443), Handler)
     server.daemon_threads = True

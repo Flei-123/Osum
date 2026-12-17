@@ -11,9 +11,16 @@ import tls.clockgate
 import httpget.httpfile
 import httpget.httpsink
 import libc.dns
+import cast.cclock
 
 const CHUNK: usize = 4096
 const POST_MAX: usize = 262144
+
+// Default wall-clock cap for one transfer (`-t <seconds>` overrides it). The per-read socket timeout (20 s) restarts with every byte, so a
+// server that trickles data would otherwise hold the process (and a bridge job) forever.
+const TRANSFER_MAX_MS: u64 = 600000
+
+static mut transfer_deadline_ms: u64 = 0
 
 static mut post_body: u64 = 0
 static mut post_len: usize = 0
@@ -111,6 +118,15 @@ fn reason(out: *mut rt.Buf, r: u32) {
     io.print("fetch: verify REFUSED critical_extension\n")
 }
 
+
+fn transfer_expired() -> bool {
+    return cclock.now_ms() > transfer_deadline_ms
+}
+
+fn report_timeout() -> i32 {
+    io.print("fetch: timed out, the transfer took longer than its time limit\n")
+    return 1
+}
 
 fn status_code(p: u64, n: usize) -> u64 {
     var i: usize = 0
@@ -228,6 +244,7 @@ fn main(start: u64) -> i32 {
     var urllen: usize = 0
     var von: u64 = 0
     var anhaengen: bool = false
+    var max_ms: u64 = TRANSFER_MAX_MS
 
     let argc: usize = rt.arg_count(start)
     var i: usize = 1
@@ -263,6 +280,15 @@ fn main(start: u64) -> i32 {
                 if i < argc && !load_post_body(rt.arg_ptr(start, i)) {
                     return 2
                 }
+            } else if c == 116 as u8 {
+                i = i + 1
+                if i < argc {
+                    let z: u64 = rt.arg_ptr(start, i)
+                    let secs: u64 = parse_dec_u64(z, rt.c_length(z))
+                    if secs > 0 {
+                        max_ms = secs * 1000
+                    }
+                }
             } else if c == 97 as u8 {
                 anhaengen = true
             } else if c == 113 as u8 {
@@ -279,7 +305,7 @@ fn main(start: u64) -> i32 {
         i = i + 1
     }
     if url == 0 {
-        io.print("usage: fetch [-n name] [-r roots] [-o file] [-b von] [-p postfile] [-a] [-v] [-k] <url>\n")
+        io.print("usage: fetch [-n name] [-r roots] [-o file] [-b von] [-t seconds] [-p postfile] [-a] [-v] [-k] <url>\n")
         return 2
     }
 
@@ -363,6 +389,7 @@ fn main(start: u64) -> i32 {
         return 1
     }
     let okt: bool = net.set_timeout(&c, 20000 as u64) catch false
+    transfer_deadline_ms = cclock.now_ms() + max_ms
 
     var dest: httpfile.Dest = httpfile.dest_new(outfile, anhaengen || von > 0)
     dest.restart_on_full = von > 0
@@ -517,19 +544,24 @@ fn over_tls(c: *mut net.Conn, out: *mut rt.Buf, dest: *mut httpfile.Dest,
     }
     var chunk: [u8; 4096] = [0; 4096]
     var rerr: bool = false
-    while true {
+    var late: bool = false
+    while !late {
         let n: usize = tls.tls_read(&t, (&chunk[0]) as u64, CHUNK)
         catch | e | tls.tls_fail_len(out, e, &rerr)
         if rerr || n == 0 {
             break
         }
         httpfile.dest_feed(dest, (&chunk[0]) as u64, n)
+        late = transfer_expired()
     }
     num_line(out, "fetch: records_in ", tls.tls_records_in(&t) as u64)
     num_line(out, "fetch: records_out ", tls.tls_records_out(&t) as u64)
     tls.tls_close(&t)
     tls.tls_free(&t)
     rt.buf_free(&storebuf)
+    if late {
+        return report_timeout()
+    }
     return 0
 }
 
@@ -545,7 +577,8 @@ fn plain(c: *mut net.Conn, out: *mut rt.Buf, dest: *mut httpfile.Dest,
         return 1
     }
     var chunk: [u8; 4096] = [0; 4096]
-    while true {
+    var late: bool = false
+    while !late {
         var rerr: bool = false
         let n: usize = net.read(c, (&chunk[0]) as u64, CHUNK)
         catch fail_len(&rerr)
@@ -553,6 +586,10 @@ fn plain(c: *mut net.Conn, out: *mut rt.Buf, dest: *mut httpfile.Dest,
             break
         }
         httpfile.dest_feed(dest, (&chunk[0]) as u64, n)
+        late = transfer_expired()
+    }
+    if late {
+        return report_timeout()
     }
     return 0
 }
