@@ -148,7 +148,7 @@ class ConvertTests(Base):
         self.assertEqual(len(opk), 1)
         with open(os.path.join(out, opk[0]), "rb") as handle:
             blob = handle.read()
-        for needle in (b"deps=runtime-glibc-debian13", b"lx.files", b"lx.app", b"origin.meta", b"store.meta", b"trust=unsigned"):
+        for needle in (b"deps=runtime-glibc-debian13", b"needs=runtime-glibc-debian13", b"lx.files", b"lx.app", b"origin.meta", b"store.meta", b"trust=unsigned"):
             self.assertIn(needle, blob, needle)
 
     def test_blocked_plan_builds_nothing(self):

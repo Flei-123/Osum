@@ -140,6 +140,21 @@ ls /usr/bin
 ls /usr/share/lx
 ls /apps
 /bin/xfxt procs
+echo ==NEEDS==
+act call store.install name=needapp
+act confirm last
+sleep 40
+opk list
+ls /usr/lib
+ls /usr/share/lx
+/bin/lxapp needapp start
+echo rc=$?
+sleep 3
+/bin/xfxt procs
+/bin/lxapp needapp stop
+rm /usr/share/lx/needrt.installed
+/bin/lxapp needapp start
+echo rc=$?
 echo ==FERTIG==
 EOS
 BASE=(build "$TMPD/g.img" $BLOCKS --v3 --inodes=512 --karten=64 /lib/
@@ -198,13 +213,21 @@ has "$TMPD/p.txt" "proc stubapp" "the app process exists"
 has "$TMPD/p.txt" "proc wayd" "wayd (window server) runs for the app"
 grep -qaE "proc (stubapp|wayd) +uid=0" "$TMPD/p.txt" && bad "app or wayd runs as root" || ok "app and wayd do not run as root"
 grep -qaE "proc stubapp +uid=1000" "$TMPD/p.txt" && ok "the app runs as the session user" || bad "the app does not run as uid 1000"
-part "$G" REMOVED FERTIG > "$TMPD/p.txt"
+part "$G" REMOVED NEEDS > "$TMPD/p.txt"
 has "$TMPD/p.txt" "msg=entfernt" "remove through the store: done"
 hasnot "$TMPD/p.txt" "  stubapp -> " "stubapp is gone from the package list"
 hasnot "$TMPD/p.txt" "stubapp.osp" "/apps/stubapp.osp is gone"
 hasnot "$TMPD/p.txt" "stubapp.installed" "install marker removed"
 hasnot "$TMPD/p.txt" "proc stubapp" "the app process is gone"
 awk '/^==REMOVED==/{f=1} f' "$G" | sed -n '1,40p' | grep -qx "stubapp" && bad "payload binary still under /usr/bin" || ok "payload binary removed from /usr/bin"
+
+echo "== 6. extra runtime named by needs= =="
+part "$G" NEEDS FERTIG > "$TMPD/p.txt"
+has "$TMPD/p.txt" "needrt.installed" "the extra runtime was staged with the app"
+has "$TMPD/p.txt" "needapp.installed" "the app was staged"
+has "$TMPD/p.txt" "needrt.so" "the extra runtime payload is unpacked"
+has "$TMPD/p.txt" "lx: started uid=1000" "the app starts when its runtime is there"
+has "$TMPD/p.txt" "lx: runtime not installed: needrt" "counter-proof: a missing extra runtime is named, no crash"
 
 echo "STORELX: $pass passed, $fail failed"
 [ "$fail" = 0 ] || { echo "-- guest log (tail) --"; grep -av "^fetch:" "$G" | tail -n "${STORELX_TAIL:-300}" | cut -c1-200; }
