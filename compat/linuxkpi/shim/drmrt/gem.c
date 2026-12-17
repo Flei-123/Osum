@@ -189,7 +189,7 @@ static void gem_handle_get(struct drm_gem_object *obj)
 		drm_gem_object_get(obj);
 }
 
-static void gem_handle_put(struct drm_gem_object *obj)
+void drm_gem_object_handle_put_unlocked(struct drm_gem_object *obj)
 {
 	struct drm_device *dev = obj->dev;
 	bool final = false;
@@ -205,12 +205,27 @@ static void gem_handle_put(struct drm_gem_object *obj)
 		drm_gem_object_put(obj);
 }
 
+bool drm_gem_object_handle_get_if_exists_unlocked(struct drm_gem_object *obj)
+{
+	struct drm_device *dev = obj->dev;
+
+	mutex_lock(&dev->object_name_lock);
+	/* Drivers build internal framebuffers on objects that never had a handle: the count can be zero. */
+	if (!obj->handle_count) {
+		mutex_unlock(&dev->object_name_lock);
+		return false;
+	}
+	gem_handle_get(obj);
+	mutex_unlock(&dev->object_name_lock);
+	return true;
+}
+
 static void release_handle(struct drm_gem_object *obj, struct drm_file *file_priv)
 {
 	if (obj->funcs->close)
 		obj->funcs->close(obj, file_priv);
 	drm_vma_node_revoke(&obj->vma_node, file_priv);
-	gem_handle_put(obj);
+	drm_gem_object_handle_put_unlocked(obj);
 }
 
 int drm_gem_handle_delete(struct drm_file *filp, u32 handle)
@@ -268,7 +283,7 @@ err_remove:
 	idr_remove(&file_priv->object_idr, *handlep);
 	spin_unlock(&file_priv->table_lock);
 err_unref:
-	gem_handle_put(obj);
+	drm_gem_object_handle_put_unlocked(obj);
 	return ret;
 }
 
@@ -288,4 +303,33 @@ struct drm_gem_object *drm_gem_object_lookup(struct drm_file *filp, u32 handle)
 		drm_gem_object_get(obj);
 	spin_unlock(&filp->table_lock);
 	return obj;
+}
+
+int drm_gem_dumb_map_offset(struct drm_file *file, struct drm_device *dev, u32 handle, u64 *offset)
+{
+	struct drm_gem_object *obj = drm_gem_object_lookup(file, handle);
+	int ret;
+
+	if (!obj)
+		return -ENOENT;
+	/* Imported objects have no storage here to map. */
+	if (drm_gem_is_imported(obj)) {
+		ret = -EINVAL;
+	} else {
+		ret = drm_gem_create_mmap_offset(obj);
+		if (!ret)
+			*offset = drm_vma_node_offset_addr(&obj->vma_node);
+	}
+	drm_gem_object_put(obj);
+	return ret;
+}
+
+void drm_gem_vm_open(struct vm_area_struct *vma)
+{
+	drm_gem_object_get(vma->vm_private_data);
+}
+
+void drm_gem_vm_close(struct vm_area_struct *vma)
+{
+	drm_gem_object_put(vma->vm_private_data);
 }

@@ -199,7 +199,10 @@ static void test_handles(void)
 {
 	struct drm_gem_object *found;
 	u32 h1, h2, hb;
+	u64 offset;
 
+	drmtest_check(!drm_gem_object_handle_get_if_exists_unlocked(&bo1.base) && bo1.base.handle_count == 0,
+		      "gem: an object without handle takes no handle reference");
 	drmtest_check(drm_gem_handle_create(&file_a, &bo1.base, &h1) == 0 && h1 == 1, "gem: the first handle of a file is 1");
 	drmtest_check(bo1.base.handle_count == 1 && kref_read(&bo1.base.refcount) == 2, "gem: a handle holds one object reference");
 	drmtest_check(opens == 1, "gem: funcs->open ran once");
@@ -221,6 +224,13 @@ static void test_handles(void)
 	open_result = 0;
 	drmtest_check(drm_gem_handle_create(&file_a, &bo3.base, &h2) == 0 && h2 == 3, "gem: the failed handle number was given back");
 
+	drmtest_check(drm_gem_object_handle_get_if_exists_unlocked(&bo1.base) && bo1.base.handle_count == 3, "gem: an object with handles takes one more");
+	drm_gem_object_handle_put_unlocked(&bo1.base);
+	drmtest_check(bo1.base.handle_count == 2, "gem: and gives it back");
+	drmtest_check(drm_gem_dumb_map_offset(&file_a, &dev, h2, &offset) == 0 &&
+		      offset == CORE_OFFSET_BASE + lkpi_drm_gem_core(&bo3.base)->handle * OBJ_BYTES, "gem: dumb_map_offset returns the core's offset");
+	drmtest_check(drm_gem_dumb_map_offset(&file_a, &dev, 99, &offset) == -ENOENT, "gem: dumb_map_offset of an unknown handle is -ENOENT");
+	drmtest_check(kref_read(&bo3.base.refcount) == 2, "gem: dumb_map_offset leaves no reference behind");
 	drmtest_check(drm_gem_handle_delete(&file_a, h1) == 0 && closes == 1, "gem: delete runs funcs->close");
 	drmtest_check(!drm_gem_object_lookup(&file_a, h1) && drm_gem_handle_delete(&file_a, h1) == -EINVAL, "gem: a deleted handle is gone for good");
 	drmtest_check(drm_gem_handle_delete(&file_a, 77) == -EINVAL, "gem: delete of an unknown handle fails");

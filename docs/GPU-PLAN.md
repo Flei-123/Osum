@@ -250,8 +250,10 @@ xe/Arc 110-172 pw; ARM and the own GPU come on top.
 (`drivers/platform/x86/intel_ips.h`, now part of the `drmtree` pin), and the DRM runtime `compat/linuxkpi/shim/drmrt`
 (ww_mutex with the wait-die rules, a queued call_rcu, kv*, bitmap search, irq_work) that is counted as provided for the ladders.
 `undefined` is what remains for the link: mostly time and wait functions, the workqueue, seq_file/debugfs, `dev_name` and
-the DRM log functions, and the GEM API of the kernel core (`drm_gem_object_init`, handles, lookup, `drm_gem_object_free`)
-that the bridge still has to offer under the Linux names. Gate `drmlib` runs `dma-resv.c`, `drm_exec.c`, `lib/xarray.c`,
+the DRM log functions. The GEM API of the kernel core is now offered under the Linux names (r1601, `shim/drmrt/gem.c`:
+`drm_gem_object_init/release/free`, `drm_gem_private_object_init`, handles, lookup, mmap offset, `drm_gem_dumb_map_offset`),
+tested on the host in gate `drmlib` against the real `drm_gem.h`/`drm_file.h`, the unmodified `lib/idr.c`, `lib/radix-tree.c`
+and `drm_vma_manager.c`; still open there: `drm_gem_prime_*`, flink, and the QEMU gate driving it (needs r1602). Gate `drmlib` runs `dma-resv.c`, `drm_exec.c`, `lib/xarray.c`,
 `dma-fence-array.c`, `dma-fence-chain.c`, `buddy.c` next to drm_mm/rbtree/list_sort/dma-fence unmodified on the shim (119 checks,
 25 mutants). Not yet: real `drm_device`/`drm_gem`/`drm_file` headers instead of the Bochs mini headers in `shim/include/drm`.
 

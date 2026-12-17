@@ -25,5 +25,10 @@ and the dma-buf (PRIME) objects; the shim never owns a second table.
 - Job window for a backend's run hook: `k_gc_job_cmd` (command buffer VA and size of the job) and `k_gc_va_ptr` (kernel
   pointer for a GPU VA of the job's VM, 0 = GPU page fault); the core itself never looks at command buffers.
 
-Not done yet: PRIME over the module ABI (see `docs/GPU-PLAN.md`), and mapping the Linux `drm_gem_*` / `drm_gem_prime_*` entry
-points onto this API once the real `drm_gem.h` compiles on the shim (ladder `drmcore`, `tools/lkpidrm`).
+- Linux names: `shim/drmrt/gem.c` offers `drm_gem_object_init/release/free`, `drm_gem_handle_create/delete`, `drm_gem_object_lookup`,
+  `drm_gem_create_mmap_offset` on this bridge, built against the real `drm_gem.h`/`drm_file.h` (`osum/drmgem.h`: `lkpi_drm_gem_bind`).
+  Tested on the host by `drmlib/hosttest/gemtest.c` (gate `drmlib`, mutants of `gem.c`). The QEMU fake driver does not use it: it is
+  built without the Linux tree, `gem.c` needs the real headers.
+
+Not done yet: PRIME over the module ABI (see `docs/GPU-PLAN.md`), `drm_gem_prime_*` and flink on the Linux names, and the real
+`drm_device`/`drm_file` objects of a loaded driver (r1602), which is what lets the QEMU gate drive `gem.c` as well.

@@ -55,7 +55,7 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 168 ] && ok "all 168 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 174 ] && ok "all 174 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -128,9 +128,12 @@ rt_mutant "gem release leaks the core buffer" gem.c 'lkpi_gem_put(gone->core);' 
 rt_mutant "gem lookup takes no reference" gem.c 'if (obj)
 		drm_gem_object_get(obj);' 'if (obj)
 		(void)obj;'
-rt_mutant "gem delete leaves the handle's reference" gem.c '	release_handle(obj, filp);' '	(void)obj;'
+rt_mutant "gem delete leaves the handle's reference" gem.c '	release_handle(obj, filp);' '	if (0)
+		release_handle(obj, filp);'
 rt_mutant "gem failed open keeps the handle reference" gem.c 'err_unref:
-	gem_handle_put(obj);' 'err_unref:
+	drm_gem_object_handle_put_unlocked(obj);' 'err_unref:
 	(void)obj;'
 rt_mutant "gem object_init skips the core buffer" gem.c 'rc = lkpi_gem_create(bridge, bridge_client, size, LKPI_GEM_PLACE_SYSTEM, &core);' 'rc = lkpi_gem_create(bridge, bridge_client, size + PAGE_SIZE, LKPI_GEM_PLACE_SYSTEM, &core);'
+rt_mutant "gem dumb_map_offset keeps its lookup reference" gem.c '	drm_gem_object_put(obj);
+	return ret;' '	return ret;'
 summary_emit "$pass" "$fail" 40

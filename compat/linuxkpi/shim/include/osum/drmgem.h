@@ -21,4 +21,8 @@ u32 lkpi_drm_gem_unbind(void);
 /* The core buffer behind an object made by drm_gem_object_init(); NULL for private objects (no storage of their own). */
 struct lkpi_gem *lkpi_drm_gem_core(struct drm_gem_object *obj);
 
+/* drm_internal.h of the DRM core declares these two, the framebuffer helpers call them; the definitions are in gem.c. */
+bool drm_gem_object_handle_get_if_exists_unlocked(struct drm_gem_object *obj);
+void drm_gem_object_handle_put_unlocked(struct drm_gem_object *obj);
+
 #endif

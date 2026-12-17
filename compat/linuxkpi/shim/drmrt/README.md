@@ -10,9 +10,11 @@ the DRM side and is built like driver units (it includes real DRM-family headers
 | `rcu.c` | `call_rcu`, `synchronize_rcu`, `rcu_barrier`, `lkpi_rcu_flush` | callbacks are queued and run at the next grace-period call, never inside `call_rcu` |
 | `bitmap.c` | `find_next_bit`, `find_next_zero_bit` | plain loops |
 | `irq_work.c` | `irq_work_queue`, `irq_work_sync` | there is no interrupt context to defer into: queued work runs at once |
-| `xarray_rt.c` | `radix_tree_node_cachep`, `radix_tree_node_rcu_free`, `idr_destroy`, `lkpi_xarray_init` | slab cache + zeroed RCU recycle for unmodified `lib/xarray.c`/`lib/idr.c` |
+| `xarray_rt.c` | `lkpi_xarray_init` | starts the unmodified `lib/radix-tree.c` (node cache, preload), which is linked as a tree unit (`LKPI_DRM_RT_TREE_UNITS`): `lib/idr.c` stands on its internals (`idr_get_free`, `__radix_tree_*`) |
+| `cpuhp.c` | `__cpuhp_setup_state` | one CPU that never goes away: no callback ever runs (radix-tree registers a dead-CPU hook) |
+| `gem.c` | `drm_gem_object_init/release/free`, `drm_gem_private_object_init/fini`, `drm_gem_handle_create/delete`, `drm_gem_object_lookup`, `drm_gem_create_mmap_offset(_size)`, `drm_gem_free_mmap_offset` | the Linux GEM API (drm_gem.c is one of the files the core replaces) on the gembridge: a driver calls `lkpi_drm_gem_bind()` once (`osum/drmgem.h`), `drm_gem_object_init()` then makes a core buffer instead of a shmem file and its mmap offset is the core's; the per-file handle table is Linux's `file->object_idr`; no flink, no LRU, no PRIME bookkeeping (the module ABI answers -ENOSYS) |
 
-Hooks are declared in `../include/osum/drmrt.h`. kv*/`kmemdup` come from the shared runtime (`../src/kvmem.c`,
+`gem.c` also needs `../src/drm_gem_bridge.c` (`LKPI_DRM_RT_SHARED`). Hooks are declared in `../include/osum/drmrt.h`. kv*/`kmemdup` come from the shared runtime (`../src/kvmem.c`,
 `LKPI_DRM_RT_SHARED`). The symbols `find_next_bit`, `synchronize_rcu` are also defined by the Wi-Fi runtime, so the two sets are
 never linked into one binary (`LKPI_DRM_RT_UNITS` in `../../flags.sh` is the
 DRM list; `treeprobe.sh` counts these symbols as provided for the DRM ladders).
