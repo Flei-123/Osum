@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # tools/ptrcfg/run.sh -- gate for L-001 (pointer speed, acceleration curve,
-# natural scrolling; kernel/drv/hid/ptrcfg.fi).
+# natural scrolling, pointer size 1..4; kernel/drv/hid/ptrcfg.fi, kernel/gfx/cursor.fi).
 #
 # 1. build the kernel (stage 0)
 # 2. boot it headless with the window manager word; the kernel prints one
@@ -42,15 +42,15 @@ c3=$(grep -a 'case 3 ' "$TMPD/ref.txt" | sed 's/.*x=\([-0-9]*\) y=.*/\1/')
     || bad "counter-probe: accel changes nothing"
 
 echo "== 2. schema =="
-for k in mouse.speed mouse.accel mouse.natural mouse.gestures; do
+for k in mouse.speed mouse.accel mouse.natural mouse.gestures pointer.size; do
     grep -q "^setting $k " etc/settings.schema && ok "$k in settings.schema" || bad "$k missing"
 done
 nk=0
-for k in speed accel natural gestures; do
+for k in speed accel natural gestures pointersize; do
     grep -q "store /etc/mouse.conf $k\$" etc/settings.schema && nk=$((nk+1))
 done
-[ "$nk" = 4 ] \
-    && ok "four keys stored in /etc/mouse.conf (speed accel natural gestures)" || bad "store lines wrong"
+[ "$nk" = 5 ] \
+    && ok "five keys stored in /etc/mouse.conf (speed accel natural gestures pointersize)" || bad "store lines wrong"
 
 echo "== 3. kernel =="
 . tools/lib/firnenv.sh

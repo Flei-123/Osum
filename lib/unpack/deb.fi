@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/unpack/deb.fi -- unpack a .deb held in memory: control fields and the safe extraction of
+// the data tar (xz, zstd, gzip, bzip2 or plain, found by magic through std.tar).
+//
+//     import unpack.deb
+//     var field: rt.Buf = rt.buf_new()
+//     deb.deb_control_field(p, n, "Package", &field) catch |e| ...      // value text, "" when absent
+//     let st: safefs.ExtractStats = deb.deb_extract(p, n, "/tmp/root", safefs.extract_options_default()) catch |e| ...
+//
+// Stateless on purpose: every call opens the `ar` container itself, so no reader outlives a call.
+// The whole deb and the inflated tar are in memory while a call runs (std.tar T1).
+// HONEST
+//   B1 Maintainer scripts are never run; the caller decides what to do with them.
+//   B2 The first `control.tar*` / `data.tar*` member is used, further ones are ignored.
+//   B3 Folded control values keep their line breaks and indent; a caller that wants one line drops the "\n".
+
+import std.rt
+import std.vec
+import std.tar
+import std.safefs
+import unpack.ar
+
+export { deb_member_names, deb_control_field, deb_extract }
+
+const NEWLINE: u8 = 10
+const COLON: u8 = 58
+const SPACE: u8 = 32
+const TAB: u8 = 9
+
+// Index of the first member whose name starts with `prefix` (e.g. "data.tar"), or -1.
+fn find_prefix(r: *mut ar.ArReader, prefix: str) -> i64 {
+    var i: usize = 0
+    while i < ar.ar_count(r) {
+        if ar.ar_name(r, i).starts_with(prefix) {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn open_tar_member(r: *mut ar.ArReader, prefix: str, scratch: *mut rt.Buf) -> ArchiveError!tar.TarReader {
+    let i: i64 = find_prefix(r, prefix)
+    if i < 0 {
+        return ArchiveError::NotArchive
+    }
+    return try tar.tar_open_auto(ar.ar_data(r, i as usize), ar.ar_size(r, i as usize), tar.tar_limits_default(), scratch)
+}
+
+// Appends the member names, one per line, to `out`.
+fn deb_member_names(p: u64, n: usize, out: *mut rt.Buf) -> ArchiveError!usize {
+    var r: ar.ArReader = try ar.ar_open(p, n)
+    var i: usize = 0
+    while i < ar.ar_count(&r) {
+        let name: str = ar.ar_name(&r, i)
+        rt.buf_push_bytes(out, rt.addr_of(name.p), name.n)
+        rt.buf_push(out, NEWLINE)
+        i = i + 1
+    }
+    let count: usize = ar.ar_count(&r)
+    ar.ar_free(&r)
+    return count
+}
+
+fn line_has_key(text: u64, pos: usize, end: usize, key: str) -> bool {
+    if pos + key.n >= end || rt.ld8(text, pos + key.n) != COLON {
+        return false
+    }
+    var j: usize = 0
+    while j < key.n {
+        if rt.ld8(text, pos + j) != rt.ld8(rt.addr_of(key.p), j) {
+            return false
+        }
+        j = j + 1
+    }
+    return true
+}
+
+fn line_end(text: u64, pos: usize, end: usize) -> usize {
+    var e: usize = pos
+    while e < end && rt.ld8(text, e) != NEWLINE {
+        e = e + 1
+    }
+    return e
+}
+
+// Appends the value of control field `key` (first line without leading blanks, continuations after it).
+fn copy_field(text: u64, end: usize, key: str, out: *mut rt.Buf) -> usize {
+    var pos: usize = 0
+    while pos < end {
+        let e: usize = line_end(text, pos, end)
+        if line_has_key(text, pos, end, key) {
+            return copy_value(text, pos + key.n + 1, e, end, out)
+        }
+        pos = e + 1
+    }
+    return 0
+}
+
+fn copy_value(text: u64, from: usize, line_stop: usize, end: usize, out: *mut rt.Buf) -> usize {
+    var start: usize = from
+    while start < line_stop && rt.ld8(text, start) == SPACE {
+        start = start + 1
+    }
+    rt.buf_push_bytes(out, text + start as u64, line_stop - start)
+    var total: usize = line_stop - start
+    var pos: usize = line_stop + 1
+    while pos < end && (rt.ld8(text, pos) == SPACE || rt.ld8(text, pos) == TAB) {
+        let e: usize = line_end(text, pos, end)
+        rt.buf_push(out, NEWLINE)
+        rt.buf_push_bytes(out, text + pos as u64, e - pos)
+        total = total + 1 + e - pos
+        pos = e + 1
+    }
+    return total
+}
+
+// Error plumbing for `catch`: remember the first error, hand back an empty value of the right type.
+fn note_tar(e: ArchiveError, why: *mut ArchiveError, failed: *mut bool) -> tar.TarReader {
+    unsafe {
+        *why = e
+        *failed = true
+        return tar.TarReader { data: 0, n: 0, names: rt.buf_new(), entries: vec_new[tar.TarEntry]() }
+    }
+}
+
+fn note_stats(e: ArchiveError, why: *mut ArchiveError, failed: *mut bool) -> safefs.ExtractStats {
+    unsafe {
+        *why = e
+        *failed = true
+        return safefs.ExtractStats { files: 0, dirs: 0, links: 0, bytes: 0 }
+    }
+}
+
+fn deb_control_field(p: u64, n: usize, key: str, out: *mut rt.Buf) -> ArchiveError!usize {
+    var r: ar.ArReader = try ar.ar_open(p, n)
+    var scratch: rt.Buf = rt.buf_new()
+    var failed: bool = false
+    var why: ArchiveError = ArchiveError::Io
+    var t: tar.TarReader = open_tar_member(&r, "control.tar", &scratch) catch | e | (note_tar(e, &why, &failed))
+    var total: usize = 0
+    let idx: i64 = tar.tar_find(&t, "control")
+    if !failed && idx >= 0 {
+        total = copy_field(tar.tar_entry_data(&t, idx as usize), tar.tar_entry_size(&t, idx as usize) as usize, key, out)
+    }
+    tar.tar_reader_free(&t)
+    rt.buf_free(&scratch)
+    ar.ar_free(&r)
+    if failed {
+        return why
+    }
+    return total
+}
+
+fn deb_extract(p: u64, n: usize, dest: str, opts: safefs.ExtractOptions) -> ArchiveError!safefs.ExtractStats {
+    var r: ar.ArReader = try ar.ar_open(p, n)
+    var scratch: rt.Buf = rt.buf_new()
+    var failed: bool = false
+    var why: ArchiveError = ArchiveError::Io
+    var t: tar.TarReader = open_tar_member(&r, "data.tar", &scratch) catch | e | (note_tar(e, &why, &failed))
+    var st: safefs.ExtractStats = safefs.ExtractStats { files: 0, dirs: 0, links: 0, bytes: 0 }
+    if !failed {
+        st = tar.tar_extract_all(&t, dest, opts) catch | e2 | (note_stats(e2, &why, &failed))
+    }
+    tar.tar_reader_free(&t)
+    rt.buf_free(&scratch)
+    ar.ar_free(&r)
+    if failed {
+        return why
+    }
+    return st
+}

@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/sysext/handlers.fi -- the `defaults` point written into /etc/handlers.conf ("always open <type> with this app").
+//
+// WHY A TAG: handler.fi takes the FIRST matching line, so an extension line goes in front of the shipped ones. Every line
+// written here ends with ` # sysext`; handler.fi reads three words and ignores the rest. A rewrite drops all tagged lines
+// and writes the ACTIVE entries again, so revoke, unregister and uninstall need no code of their own: the registry
+// changes, the file follows. Lines the person or the image wrote (untagged) are copied unchanged.
+// No profile line: importable from the kernel and from host tests. No heap.
+import libc.octets
+import sysext.points
+import sysext.registry
+
+export { rewrite, FAILED, TAG }
+
+const FAILED: u64 = 0xFFFFFFFFFFFFFFFF
+const NEWLINE: u64 = 10
+const DOT: u64 = 46
+const ASCII_UPPER_A: u64 = 65
+const ASCII_UPPER_Z: u64 = 90
+const CASE_BIT: u64 = 32
+
+static mut TAG: [u8; 10] = " # sysext\0"
+static mut word_ext: [u8; 5] = "ext \0"
+static mut apps_dir: [u8; 8] = " /apps/\0"
+static mut start_tail: [u8; 12] = ".osp/start\0\0"
+
+fn put(out: u64, cap: u64, at: u64, s: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while octets.ld8(s, i) != 0 {
+        if n + 1 >= cap {
+            return FAILED
+        }
+        octets.st8(out, n, octets.ld8(s, i))
+        n = n + 1
+        i = i + 1
+    }
+    return n
+}
+
+// Same as put() with ASCII letters lowered: handler.fi lowers the extension it looks up, so a mixed-case key never matches.
+fn put_lower(out: u64, cap: u64, at: u64, s: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while octets.ld8(s, i) != 0 {
+        var c: u64 = octets.ld8(s, i)
+        if c >= ASCII_UPPER_A && c <= ASCII_UPPER_Z {
+            c = c + CASE_BIT
+        }
+        if n + 1 >= cap {
+            return FAILED
+        }
+        octets.st8(out, n, c)
+        n = n + 1
+        i = i + 1
+    }
+    return n
+}
+
+fn put_entry(out: u64, cap: u64, at: u64, i: u64) -> u64 {
+    var n: u64 = put(out, cap, at, (&word_ext[0]) as u64)
+    if n == FAILED { return FAILED }
+    n = put_lower(out, cap, n, registry.entry_key(i))
+    if n == FAILED { return FAILED }
+    n = put(out, cap, n, (&apps_dir[0]) as u64)
+    if n == FAILED { return FAILED }
+    n = put(out, cap, n, registry.entry_app(i))
+    if n == FAILED { return FAILED }
+    n = put(out, cap, n, (&start_tail[0]) as u64)
+    if n == FAILED { return FAILED }
+    n = put(out, cap, n, (&TAG[0]) as u64)
+    if n == FAILED || n + 1 >= cap { return FAILED }
+    octets.st8(out, n, NEWLINE)
+    return n + 1
+}
+
+// A line is ours when its text ends with the tag (CR tolerated).
+fn line_tagged(p: u64, from: u64, to: u64) -> bool {
+    var end: u64 = to
+    if end > from && octets.ld8(p, end - 1) == 13 {
+        end = end - 1
+    }
+    let tag_len: u64 = octets.cstr_len((&TAG[0]) as u64)
+    if end - from < tag_len {
+        return false
+    }
+    var k: u64 = 0
+    while k < tag_len {
+        if octets.ld8(p, end - tag_len + k) != octets.ld8((&TAG[0]) as u64, k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+// Only a file type can be a default here ("scheme" lines stay the image's business).
+fn is_file_type(i: u64) -> bool {
+    return octets.ld8(registry.entry_key(i), 0) == DOT && octets.ld8(registry.entry_key(i), 1) != 0
+}
+
+// Writes the new file text to out[0..cap): the active defaults first, then every untagged line of the old text.
+// Returns its length, FAILED when it does not fit.
+fn rewrite(old: u64, old_n: u64, out: u64, cap: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < registry.MAX_ENTRIES {
+        if registry.entry_state(i) == registry.S_ACTIVE && registry.entry_point(i) == points.X_DEFAULTS && is_file_type(i) {
+            n = put_entry(out, cap, n, i)
+            if n == FAILED { return FAILED }
+        }
+        i = i + 1
+    }
+    var at: u64 = 0
+    while at < old_n {
+        var e: u64 = at
+        while e < old_n && octets.ld8(old, e) != NEWLINE {
+            e = e + 1
+        }
+        var next: u64 = e
+        if e < old_n {
+            next = e + 1
+        }
+        if !line_tagged(old, at, e) {
+            if n + (next - at) + 1 >= cap { return FAILED }
+            var k: u64 = at
+            while k < next {
+                octets.st8(out, n, octets.ld8(old, k))
+                n = n + 1
+                k = k + 1
+            }
+            if e >= old_n && next > at {
+                octets.st8(out, n, NEWLINE) // last line had no newline: keep the file well-formed
+                n = n + 1
+            }
+        }
+        at = next
+    }
+    return n
+}

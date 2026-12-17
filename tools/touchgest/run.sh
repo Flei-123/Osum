@@ -89,6 +89,19 @@ if [ -x "$T/oracle_pan" ]; then
     pass=$((pass+nok))
 fi
 
+"$FIRNC" tools/touchgest/oracle_map.fi -o "$T/oracle_map" 2> "$T/om.err" \
+    && ok "oracle_map (gesture id -> action, four finger tap) builds against lib/touchgest" \
+    || { bad "oracle_map does not build"; head -10 "$T/om.err"; }
+if [ -x "$T/oracle_map" ]; then
+    "$T/oracle_map" > "$T/outm.txt" 2>&1
+    nok=$(grep -c '^OK' "$T/outm.txt")
+    nbad=$(grep -c '^FAIL' "$T/outm.txt")
+    sed -n 's/^FAIL /  FAIL  oracle_map: /p' "$T/outm.txt"
+    [ "$nbad" = 0 ] && ok "oracle_map: no FAIL line" || bad "oracle_map: $nbad FAIL lines"
+    [ "$nok" -ge 30 ] && ok "oracle_map: $nok promises OK (>= 30)" || bad "oracle_map: only $nok OK (< 30)"
+    pass=$((pass+nok))
+fi
+
 # negative controls: break one rule at a time in a copy of the lib
 mutate() { # name sed-expression [oracle] [lib file]
     local name=$1 expr=$2 orc=${3:-tools/touchgest/oracle.fi} lf=${4:-gest.fi}
@@ -190,6 +203,14 @@ mutate pnostale    's/now - p_t\[d\] > STALE_MS/false/' $OP pan.fi
 mutate pnodecay    's/- geom.sdiv(p_v\([xy]\)\[d\] \* (dt as i64), TAU_MS)/- 0/' $OP pan.fi
 mutate pnostop     's/if speed(p_vx\[d\], p_vy\[d\]) < STOP_V {/if false {/' $OP pan.fi
 mutate pnoflingmin 's/speed(p_vx\[d\], p_vy\[d\]) < START_V/false/' $OP pan.fi
+
+OM=tools/touchgest/oracle_map.fi
+mutate mcustomdrop 's/if valid_action(custom) { return custom }/if false { return custom }/' $OM gestmap.fi
+mutate maudiovol   's/if dir == 3 { return gest.A_VOL_UP }/if dir == 3 { return gest.A_VOL_DOWN }/' $OM gestmap.fi
+mutate mfourgid    's/if fingers >= FINGERS_FOUR { return G_SWIPE4 + dir - 1 }//' $OM gestmap.fi
+mutate mzonesmall  's/zone_pct: \[u64; 3\] = \[15, 25, 40\]/zone_pct: [u64; 3] = [25, 25, 25]/' $OM gestmap.fi
+mutate mrestoreok  's/return act < gest.A_COUNT \&\& act != gest.A_RESTORE_DESKTOP/return act < gest.A_COUNT/' $OM gestmap.fi
+mutate mnofourtap  's/emit(EV_CLICK, CLICK_FOUR as i64, 0)/emit(EV_CLICK, 4 as i64, 0)/' $OM
 
 echo "touchgest: $pass promises, $fail errors"
 [ "$fail" = 0 ]

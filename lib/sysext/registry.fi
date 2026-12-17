@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/sysext/registry.fi -- the table of system extensions apps have registered (docs/SYSTEM-EXTENSIONS.md).
+//
+// MODEL. An entry = (point, app, key, label, state). `point` is a row of sysext.points; `key` is what the point needs
+// to tell entries apart (file type for a menu entry or a default, shortcut name, "main" for autostart/tray);
+// `label` is the text the system shows. The registry never trusts a caller: register() is handed the app's CEILING
+// (perm= of its INFO) and its GRANT MASK (what the person allowed) and decides by those two alone.
+// The same decision for every point -- no per-point branch except the table in points.fi.
+// No profile line: importable from the kernel and from host tests. No heap.
+import libc.octets
+import apprights.policy
+import sysext.points
+
+export {
+    MAX_ENTRIES, NAME_BYTES, KEY_BYTES, LABEL_BYTES,
+    R_OK, R_PENDING, R_ASK, R_UNDECLARED, R_BAD, R_FULL, R_LIMIT, R_DUP, R_FORBIDDEN, R_NONE,
+    S_FREE, S_ACTIVE, S_PENDING,
+    reset, count, register, restore, confirm, remove, remove_app, drop_revoked, find, active_count,
+    entry_point, entry_state, entry_app, entry_key, entry_label, result_name,
+}
+
+const MAX_ENTRIES: u64 = 64
+const NAME_BYTES: u64 = 24
+const KEY_BYTES: u64 = 32
+const LABEL_BYTES: u64 = 40
+
+const S_FREE: u64 = 0
+const S_ACTIVE: u64 = 1
+const S_PENDING: u64 = 2 // waits for the system dialog; invisible to every consumer
+
+const R_OK: u64 = 0 // registered and active
+const R_PENDING: u64 = 1 // registered, waits for the person's confirmation (defaults)
+const R_ASK: u64 = 2 // declared in perm= but not granted: the broker shows the grant dialog, then asks again
+const R_UNDECLARED: u64 = 3 // not in perm=: can never be granted, no dialog
+const R_BAD: u64 = 4
+const R_FULL: u64 = 5
+const R_LIMIT: u64 = 6 // the app holds max_per_app() entries of this point already
+const R_DUP: u64 = 7
+const R_FORBIDDEN: u64 = 8 // an app tried to confirm, or to remove another app's entry
+const R_NONE: u64 = 9 // no such entry
+
+static mut st: [u8; 64] = [0 as u8; 64]
+static mut pt: [u8; 64] = [0 as u8; 64]
+static mut app: [u8; 1536] = [0 as u8; 1536]
+static mut key: [u8; 2048] = [0 as u8; 2048]
+static mut label: [u8; 2560] = [0 as u8; 2560]
+
+static mut r_ok: [u8; 3] = "ok\0"
+static mut r_pending: [u8; 8] = "pending\0"
+static mut r_ask: [u8; 4] = "ask\0"
+static mut r_undeclared: [u8; 11] = "undeclared\0"
+static mut r_bad: [u8; 4] = "bad\0"
+static mut r_full: [u8; 5] = "full\0"
+static mut r_limit: [u8; 6] = "limit\0"
+static mut r_dup: [u8; 4] = "dup\0"
+static mut r_forbidden: [u8; 10] = "forbidden\0"
+static mut r_none: [u8; 5] = "none\0"
+
+fn reset() {
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        st[i as usize] = 0 as u8
+        i = i + 1
+    }
+}
+
+fn count() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        if st[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn entry_state(i: u64) -> u64 {
+    if i >= MAX_ENTRIES {
+        return S_FREE
+    }
+    return st[i as usize] as u64
+}
+
+fn entry_point(i: u64) -> u64 {
+    return pt[i as usize] as u64
+}
+
+fn entry_app(i: u64) -> u64 {
+    return ((&app[0]) as u64) + i * NAME_BYTES
+}
+
+fn entry_key(i: u64) -> u64 {
+    return ((&key[0]) as u64) + i * KEY_BYTES
+}
+
+fn entry_label(i: u64) -> u64 {
+    return ((&label[0]) as u64) + i * LABEL_BYTES
+}
+
+fn result_name(r: u64) -> u64 {
+    if r == R_OK {
+        return (&r_ok[0]) as u64
+    }
+    if r == R_PENDING {
+        return (&r_pending[0]) as u64
+    }
+    if r == R_ASK {
+        return (&r_ask[0]) as u64
+    }
+    if r == R_UNDECLARED {
+        return (&r_undeclared[0]) as u64
+    }
+    if r == R_BAD {
+        return (&r_bad[0]) as u64
+    }
+    if r == R_FULL {
+        return (&r_full[0]) as u64
+    }
+    if r == R_LIMIT {
+        return (&r_limit[0]) as u64
+    }
+    if r == R_DUP {
+        return (&r_dup[0]) as u64
+    }
+    if r == R_FORBIDDEN {
+        return (&r_forbidden[0]) as u64
+    }
+    return (&r_none[0]) as u64
+}
+
+// true = at most `cap`-1 octets, no control characters. `spaces` false = a single token (keeps the text file one line per entry).
+fn text_ok(p: u64, cap: u64, spaces: bool) -> bool {
+    var n: u64 = 0
+    while n < cap && octets.ld8(p, n) != 0 {
+        let c: u64 = octets.ld8(p, n)
+        if c < 32 || c == 127 || (c == 32 && !spaces) {
+            return false
+        }
+        n = n + 1
+    }
+    return n > 0 && n < cap
+}
+
+fn copy_to(dst: u64, src: u64, cap: u64) {
+    var i: u64 = 0
+    while i < cap - 1 && octets.ld8(src, i) != 0 {
+        octets.st8(dst, i, octets.ld8(src, i))
+        i = i + 1
+    }
+    octets.st8(dst, i, 0)
+}
+
+fn same(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while i < 64 {
+        let x: u64 = octets.ld8(a, i)
+        if x != octets.ld8(b, i) {
+            return false
+        }
+        if x == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Index of the entry (app, point, key), MAX_ENTRIES when there is none.
+fn find(a: u64, point: u64, k: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        if st[i as usize] != 0 && (pt[i as usize] as u64) == point && same(entry_app(i), a) && same(entry_key(i), k) {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_ENTRIES
+}
+
+fn owned_count(a: u64, point: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        if st[i as usize] != 0 && (pt[i as usize] as u64) == point && same(entry_app(i), a) {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn free_slot() -> u64 {
+    var i: u64 = 0
+    while i < MAX_ENTRIES && st[i as usize] != 0 {
+        i = i + 1
+    }
+    return i
+}
+
+// Active entries of one point (what a consumer -- tray, menu, startup -- may show or run).
+fn active_count(point: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        if st[i as usize] == (S_ACTIVE as u8) && (pt[i as usize] as u64) == point {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// THE decision. `ceiling` = perm= of the app (policy.CEIL_NONE or 0 = declared nothing), `mask` = the person's grants.
+// Order matters: a right that is not declared is refused before anything else, so no dialog can ever grant it.
+fn register(a: u64, point: u64, k: u64, text: u64, ceiling: u64, mask: u64) -> u64 {
+    let right: u64 = points.right_of(point)
+    if right == 0 || !policy.name_ok(a) || !text_ok(k, KEY_BYTES, false) || !text_ok(text, LABEL_BYTES, true) {
+        return R_BAD
+    }
+    if ceiling == policy.CEIL_NONE || (ceiling & right) == 0 {
+        return R_UNDECLARED
+    }
+    if (mask & right) == 0 {
+        return R_ASK
+    }
+    if find(a, point, k) != MAX_ENTRIES {
+        return R_DUP
+    }
+    if owned_count(a, point) >= points.max_per_app(point) {
+        return R_LIMIT
+    }
+    let i: u64 = free_slot()
+    if i >= MAX_ENTRIES {
+        return R_FULL
+    }
+    copy_to(entry_app(i), a, NAME_BYTES)
+    copy_to(entry_key(i), k, KEY_BYTES)
+    copy_to(entry_label(i), text, LABEL_BYTES)
+    pt[i as usize] = point as u8
+    if points.needs_confirm(point) {
+        st[i as usize] = S_PENDING as u8
+        return R_PENDING
+    }
+    st[i as usize] = S_ACTIVE as u8
+    return R_OK
+}
+
+// LOAD from the system-owned file: the entry was decided when it was written, so no right is asked here. The loader
+// calls drop_revoked() afterwards with the current grants, which removes whatever the person has revoked since.
+fn restore(a: u64, point: u64, pending: bool, k: u64, text: u64) -> u64 {
+    if points.right_of(point) == 0 || !policy.name_ok(a) || !text_ok(k, KEY_BYTES, false) || !text_ok(text, LABEL_BYTES, true) {
+        return R_BAD
+    }
+    if find(a, point, k) != MAX_ENTRIES {
+        return R_DUP
+    }
+    let i: u64 = free_slot()
+    if i >= MAX_ENTRIES {
+        return R_FULL
+    }
+    copy_to(entry_app(i), a, NAME_BYTES)
+    copy_to(entry_key(i), k, KEY_BYTES)
+    copy_to(entry_label(i), text, LABEL_BYTES)
+    pt[i as usize] = point as u8
+    st[i as usize] = S_ACTIVE as u8
+    if pending {
+        st[i as usize] = S_PENDING as u8
+    }
+    return R_OK
+}
+
+// Only the person's own tools (empty label) or the system dialog confirm: an "app:<name>" caller never does.
+fn confirm(caller: u64, i: u64) -> u64 {
+    if policy.label_app(caller) != 0 {
+        return R_FORBIDDEN
+    }
+    if entry_state(i) != S_PENDING {
+        return R_NONE
+    }
+    st[i as usize] = S_ACTIVE as u8
+    return R_OK
+}
+
+// An app may remove its own entries; the person's tools (empty label) any.
+fn remove(caller: u64, i: u64) -> u64 {
+    if entry_state(i) == S_FREE {
+        return R_NONE
+    }
+    let who: u64 = policy.label_app(caller)
+    if who != 0 && !same(who, entry_app(i)) {
+        return R_FORBIDDEN
+    }
+    st[i as usize] = 0 as u8
+    return R_OK
+}
+
+// UNINSTALL: drops every entry of the app, pending ones too. Returns how many.
+fn remove_app(a: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        if st[i as usize] != 0 && same(entry_app(i), a) {
+            st[i as usize] = 0 as u8
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// REVOKE: drops the entries of the app whose right is no longer in `mask` (also after the ceiling was lowered).
+fn drop_revoked(a: u64, mask: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_ENTRIES {
+        if st[i as usize] != 0 && same(entry_app(i), a) && (mask & points.right_of(entry_point(i))) == 0 {
+            st[i as usize] = 0 as u8
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}

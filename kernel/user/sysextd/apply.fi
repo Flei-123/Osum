@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/sysextd/apply.fi -- what the system-extension broker DOES: register, unregister, the answers of the
+// person, and the audit line. The decision itself is lib/sysext/registry.register; nothing here decides a right.
+//
+// WHO IS ASKING comes only from the `@client=` line the action broker writes from the KERNEL's label of the sender
+// (never from the request text: the broker drops every `@` line of the caller). `app:<name>` = an app; anything else
+// (`user`, `jarvis`, ...) is not an app and may not register for one.
+profile kernel
+
+import ulib
+import actwire
+import lineout
+import libc.errno
+import libc.kcall
+import libc.octets
+import apprights.policy
+import sysext.points
+import sysext.registry
+import sysext.store
+import sysext.text
+import sysextd.ask
+
+export { reply_ok, reply_err, do_register, do_unregister, do_answer, apply_answers, caller_is_user }
+
+const ORIGIN_RGET: u64 = 3
+const ORIGIN_CGET: u64 = 5
+const AUDIT_CAP: u64 = 240
+const ARG_BYTES: u64 = 48
+const CLIENT_BYTES: u64 = 32
+const APPRIGHTS_ARGV_MAX: u64 = 24
+
+static mut p_audit: [u8; 20] = "/var/log/sysext.log\0"
+static mut p_apprights: [u8; 15] = "/bin/apprights\0"
+static mut empty_label: [u8; 1] = "\0" // no label = the person's own tools (what registry.confirm/remove accept)
+
+fn reply_ok() {
+    var s: [u8; 4] = "ok\n\0"
+    actwire.ob_reset()
+    actwire.ob_str((&s[0 as usize]) as u64)
+}
+
+fn reply_err(code: u64) {
+    var s: [u8; 5] = "err \0"
+    actwire.ob_reset()
+    actwire.ob_str((&s[0 as usize]) as u64)
+    actwire.ob_line(code)
+}
+
+// One line per attempt, refused ones too: the serial line and /var/log/sysext.log.
+fn audit(verb: u64, app: u64, point: u64, key: u64, result: u64) {
+    var line: [u8; 240] = [0 as u8; 240]
+    let lp: u64 = (&line[0 as usize]) as u64
+    let n: u64 = text.audit_line(lp, AUDIT_CAP - 2, verb, app, point, key, result)
+    octets.st8(lp, n, 10)
+    octets.st8(lp, n + 1, 0)
+    ulib.say(lp)
+    let _w: u64 = actwire.append_file((&p_audit[0 as usize]) as u64, lp, n + 1)
+}
+
+fn kv(msg: u64, key: u64, out: u64, cap: u64) -> bool {
+    return actwire.kv_find(msg, key, out, cap)
+}
+
+// The app behind `@client=app:<name>`; false = the caller is not an app.
+fn caller_app(msg: u64, out: u64) -> bool {
+    var k_client: [u8; 8] = "@client\0"
+    var label: [u8; 32] = [0 as u8; 32]
+    let lp: u64 = (&label[0 as usize]) as u64
+    if !kv(msg, (&k_client[0 as usize]) as u64, lp, CLIENT_BYTES) {
+        return false
+    }
+    let app: u64 = policy.label_app(lp)
+    if app == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while octets.ld8(app, i) != 0 && i + 1 < registry.NAME_BYTES {
+        octets.st8(out, i, octets.ld8(app, i))
+        i = i + 1
+    }
+    octets.st8(out, i, 0)
+    return true
+}
+
+fn caller_is_user(msg: u64) -> bool {
+    var k_client: [u8; 8] = "@client\0"
+    var s_user: [u8; 5] = "user\0"
+    var label: [u8; 32] = [0 as u8; 32]
+    let lp: u64 = (&label[0 as usize]) as u64
+    return kv(msg, (&k_client[0 as usize]) as u64, lp, CLIENT_BYTES) && actwire.str_eq(lp, (&s_user[0 as usize]) as u64)
+}
+
+fn mask_of(app: u64) -> u64 {
+    let r: u64 = ulib.sys(kcall.SYS_OSUM_ORIGIN, ORIGIN_RGET, app, 0)
+    if errno.is_error(r) {
+        return 0
+    }
+    return r
+}
+
+fn ceiling_of(app: u64) -> u64 {
+    let r: u64 = ulib.sys(kcall.SYS_OSUM_ORIGIN, ORIGIN_CGET, app, 0)
+    if errno.is_error(r) {
+        return policy.CEIL_NONE
+    }
+    return r
+}
+
+// Point of the request; N_POINTS (which registry.register refuses as R_BAD) when the name is unknown or no consumer reads the point.
+fn point_arg(msg: u64) -> u64 {
+    var k_point: [u8; 6] = "point\0"
+    var name: [u8; 48] = [0 as u8; 48]
+    if !kv(msg, (&k_point[0 as usize]) as u64, (&name[0 as usize]) as u64, ARG_BYTES) {
+        return points.N_POINTS
+    }
+    let point: u64 = points.point_of((&name[0 as usize]) as u64)
+    if point == points.X_HOTKEY {
+        return points.N_POINTS // hotkeyd reads /etc/hotkeys.conf, no consumer reads this registry: refuse instead of storing a dead entry
+    }
+    return point
+}
+
+// Text of an answer for a registry result: `ok`, `pending`, `ask`, ... (registry.result_name is the one table).
+fn reply_result(r: u64) {
+    if r == registry.R_OK || r == registry.R_PENDING {
+        reply_ok()
+        actwire.ob_line(registry.result_name(r))
+        return
+    }
+    reply_err(registry.result_name(r))
+}
+
+// register: point=<point> [key=<key>] [label=<text>]
+fn do_register(msg: u64) {
+    var k_key: [u8; 4] = "key\0"
+    var k_label: [u8; 6] = "label\0"
+    var s_main: [u8; 5] = "main\0"
+    var s_verb: [u8; 9] = "register\0"
+    var e_not_app: [u8; 11] = "not_an_app\0"
+    var app: [u8; 24] = [0 as u8; 24]
+    var key: [u8; 48] = [0 as u8; 48]
+    var label: [u8; 48] = [0 as u8; 48]
+    let ap: u64 = (&app[0 as usize]) as u64
+    let kp: u64 = (&key[0 as usize]) as u64
+    let lp: u64 = (&label[0 as usize]) as u64
+    if !caller_app(msg, ap) {
+        reply_err((&e_not_app[0 as usize]) as u64)
+        return
+    }
+    let point: u64 = point_arg(msg)
+    if !kv(msg, (&k_key[0 as usize]) as u64, kp, ARG_BYTES) {
+        ulib.strcpy(kp, (&s_main[0 as usize]) as u64)
+    }
+    if !kv(msg, (&k_label[0 as usize]) as u64, lp, ARG_BYTES) {
+        ulib.strcpy(lp, ap)
+    }
+    let _bad: u64 = store.load()
+    var r: u64 = registry.register(ap, point, kp, lp, ceiling_of(ap), mask_of(ap))
+    if r == registry.R_ASK && ask.add(ask.K_GRANT, ap, point, kp) == ask.NONE {
+        r = registry.R_FULL
+    }
+    if r == registry.R_PENDING && ask.add(ask.K_CONFIRM, ap, point, kp) == ask.NONE {
+        let _u: u64 = registry.remove((&empty_label[0 as usize]) as u64, registry.find(ap, point, kp))
+        r = registry.R_FULL
+    }
+    if (r == registry.R_OK || r == registry.R_PENDING) && !store.save() {
+        r = registry.R_FULL
+    }
+    audit((&s_verb[0 as usize]) as u64, ap, point, kp, r)
+    reply_result(r)
+}
+
+// unregister: point=<point> [key=<key>] -- an app removes only its own entry.
+fn do_unregister(msg: u64) {
+    var k_key: [u8; 4] = "key\0"
+    var s_main: [u8; 5] = "main\0"
+    var s_verb: [u8; 11] = "unregister\0"
+    var e_not_app: [u8; 11] = "not_an_app\0"
+    var label: [u8; 32] = [0 as u8; 32]
+    var app: [u8; 24] = [0 as u8; 24]
+    var key: [u8; 48] = [0 as u8; 48]
+    let ap: u64 = (&app[0 as usize]) as u64
+    let kp: u64 = (&key[0 as usize]) as u64
+    if !caller_app(msg, ap) {
+        reply_err((&e_not_app[0 as usize]) as u64)
+        return
+    }
+    let point: u64 = point_arg(msg)
+    if !kv(msg, (&k_key[0 as usize]) as u64, kp, ARG_BYTES) {
+        ulib.strcpy(kp, (&s_main[0 as usize]) as u64)
+    }
+    let _bad: u64 = store.load()
+    var r: u64 = registry.R_NONE
+    let i: u64 = registry.find(ap, point, kp)
+    if i < registry.MAX_ENTRIES {
+        // the caller's own label, so registry.remove applies its "own entries only" rule
+        let lab: u64 = (&label[0 as usize]) as u64
+        policy.label_of(ap, lab)
+        r = registry.remove(lab, i)
+    }
+    if r == registry.R_OK && !store.save() {
+        r = registry.R_FULL
+    }
+    audit((&s_verb[0 as usize]) as u64, ap, point, kp, r)
+    reply_result(r)
+}
+
+// answer: no=<n> verdict=<yes|no> -- the person's own answer when no screen shows the dialog.
+fn do_answer(msg: u64) {
+    var k_no: [u8; 3] = "no\0"
+    var k_verdict: [u8; 8] = "verdict\0"
+    var s_yes: [u8; 4] = "yes\0"
+    var e_user: [u8; 10] = "user_only\0"
+    var e_none: [u8; 12] = "no_question\0"
+    var no_text: [u8; 16] = [0 as u8; 16]
+    var verdict: [u8; 8] = [0 as u8; 8]
+    if !caller_is_user(msg) {
+        reply_err((&e_user[0 as usize]) as u64)
+        return
+    }
+    let _a: bool = kv(msg, (&k_no[0 as usize]) as u64, (&no_text[0 as usize]) as u64, 16)
+    let _b: bool = kv(msg, (&k_verdict[0 as usize]) as u64, (&verdict[0 as usize]) as u64, 8)
+    let yes: bool = actwire.str_eq((&verdict[0 as usize]) as u64, (&s_yes[0 as usize]) as u64)
+    if !ask.answer_no(ulib.to_num((&no_text[0 as usize]) as u64), yes) {
+        reply_err((&e_none[0 as usize]) as u64)
+        return
+    }
+    apply_answers()
+    reply_ok()
+}
+
+// ---- answers --------------------------------------------------------------------------------------------------
+
+// Grants `bit` to the app on top of what it holds: runs /bin/apprights (kernel table + /etc/apprights.conf, the same
+// writer as the Settings toggle) so there is ONE place that stores a grant.
+fn grant_right(app: u64, bit: u64) -> bool {
+    var s_set: [u8; 4] = "set\0"
+    var argv: [u64; 24] = [0 as u64; 24]
+    let have: u64 = mask_of(app) | bit
+    argv[0 as usize] = (&p_apprights[0 as usize]) as u64
+    argv[1 as usize] = (&s_set[0 as usize]) as u64
+    argv[2 as usize] = app
+    var n: u64 = 3
+    var b: u64 = 0
+    while b < policy.N_RIGHTS && n < APPRIGHTS_ARGV_MAX {
+        if (have & (1 << b)) != 0 {
+            argv[n as usize] = policy.name_of_bit(1 << b)
+            n = n + 1
+        }
+        b = b + 1
+    }
+    let pid: u64 = ulib.spawn_priv(argv[0 as usize], (&argv[0 as usize]) as u64, n)
+    if ulib.bad(pid) {
+        return false
+    }
+    return ulib.wait_code(pid) == 0
+}
+
+fn apply_grant(s: u64, yes: bool) {
+    var s_verb: [u8; 6] = "grant\0"
+    let app: u64 = ask.app_of(s)
+    let point: u64 = ask.point_of(s)
+    var r: u64 = registry.R_FORBIDDEN
+    if yes && grant_right(app, points.right_of(point)) {
+        r = registry.R_OK
+    }
+    audit((&s_verb[0 as usize]) as u64, app, point, ask.key_of(s), r)
+}
+
+fn apply_confirm(s: u64, yes: bool) {
+    var s_verb: [u8; 8] = "confirm\0"
+    let app: u64 = ask.app_of(s)
+    let point: u64 = ask.point_of(s)
+    let _bad: u64 = store.load()
+    let i: u64 = registry.find(app, point, ask.key_of(s))
+    var r: u64 = registry.R_NONE
+    if i < registry.MAX_ENTRIES {
+        // an empty label = the person: the one caller registry.confirm/remove accept for another app's entry
+        if yes {
+            r = registry.confirm((&empty_label[0 as usize]) as u64, i)
+        } else {
+            r = registry.remove((&empty_label[0 as usize]) as u64, i)
+        }
+        let _ok: bool = store.save()
+    }
+    audit((&s_verb[0 as usize]) as u64, app, point, ask.key_of(s), r)
+}
+
+// Every answered question changes the system once, then its slot is free again.
+fn apply_answers() {
+    var s: u64 = 0
+    while s < ask.Q_MAX {
+        let st: u64 = ask.state_of(s)
+        if st == ask.S_YES || st == ask.S_NO {
+            if ask.kind_of(s) == ask.K_GRANT {
+                apply_grant(s, st == ask.S_YES)
+            } else {
+                apply_confirm(s, st == ask.S_YES)
+            }
+            ask.release(s)
+        }
+        s = s + 1
+    }
+}

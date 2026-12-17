@@ -5,8 +5,9 @@ through ONE path and ends up exactly like a Store app: own package folder, start
 icon, file-type associations, uninstall in Settings, same rights rules, a warning for an unsigned
 source (Android "unknown sources").
 
-Status (17.12.2026, stage 1): host converter + gate done; the on-device dialog and the Linux-root
-runtime are NOT built yet (see "Stage plan"). Nothing here has been run on a device.
+Status (17.12.2026, stage 2a): host converter + gate, the glibc runtime package `runtime-glibc-debian13`,
+guest-side unpack libraries (`lib/unpack`) and a QEMU gate with a real galculator .deb are done. The
+on-device install dialog is NOT built yet (see "Stage plan"). Nothing here has been run on a real device.
 
 ## 1. One install path
 
@@ -38,7 +39,7 @@ Identical to what `tools/linuxapps/lxstore/mkpkgs.py` builds for Store Linux app
 | file | content |
 |---|---|
 | `start` | the launcher program (same as Store Linux apps) |
-| `lx.app` | `exec=`, `proc=`, `check=`, `env=` from the `.desktop` `Exec=` |
+| `lx.app` | `exec=`, `proc=`, `check=`, `env=` from the `.desktop` `Exec=`; `needs=<runtime>` per runtime (see below) |
 | `lx.manifest` + `*.tar.partNNN` | payload tar, split and hashed |
 | `lx.files` | every payload path; uninstall removes exactly these |
 | `store.meta` | name, title, summary, category (from `Categories=`), icon, version, `origin=foreign`, `source=`, `trust=` |
@@ -65,8 +66,12 @@ stage 1). A group no runtime provides blocks the install: "dependency not provid
 
 | runtime | provides | state |
 |---|---|---|
-| `runtime-glibc-debian13` | libc6, glib, gtk3, pango, cairo, ... | planned (today only the Alpine/musl `linuxrt` exists) |
+| `runtime-glibc-debian13` | libc6, glib, gtk3, pango, cairo, fonts, ... | available (built by `tools/foreignapps/runtime`, 105 pinned Debian 13 packages, about 85 MiB payload) |
 | `runtime-wine` | wine64 | planned |
+
+`needs=<runtime>` in `lx.app` makes `stored` stage that runtime's payload before the app's (`stage_needs`) and `lxapp start`
+refuse with `lx: runtime not installed: <name>` when its marker `/usr/share/lx/<name>.installed` is missing. An app with
+`needs=` does not use the musl runtime `linuxrt`; an app without it keeps the old rule.
 
 Until a runtime is `available` the dialog shows it as a warning and `opk` refuses the install through
 the normal `deps=` check (missing dependency), so the user sees what is needed instead of a crash.
@@ -100,7 +105,10 @@ for any app yet (S-010), so "same rules" includes that gap.
 ## 7. Stage plan
 
 1. Host converter + gate (done): `tools/foreignapps/run.sh`.
-2. On device: handler entries for `.deb`/`.appimage` in the file-type registry, `foreigninst` install dialog
-   (fuiscene), guest-side unpack (needs xz/zstd/squashfs readers or a busybox helper in the Linux root),
-   `runtime-glibc-debian13` package, "Install unknown apps" switch, QEMU gate with real galculator.deb and an AppImage.
+2. On device. Done (2a): `runtime-glibc-debian13` package, `needs=` staging, guest-side unpack libraries (`lib/unpack`:
+   ar/.deb, squashfs; xz/zstd/gzip come from the Firn toolchain `compress.*`), QEMU gate `tools/foreignapps/qemu/gate.sh`
+   with the real galculator .deb. Open (2b): handler entries for `.deb`/`.appimage` in the file-type registry,
+   `foreigninst` install dialog (fuiscene), "Install unknown apps" switch, a guest program that runs the conversion
+   on the device (the converter is still Python on the host), AppImage QEMU gate, absolute symlinks in debs
+   (`std.safefs` refuses them: the converter must rewrite them).
 3. `.exe` through `runtime-wine`.

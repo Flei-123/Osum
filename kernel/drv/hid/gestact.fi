@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/drv/hid/gestact.fi -- executes the action a touchpad gesture is mapped to (lib/touchgest/gestmap.fi).
+//
+// The driver (hidin.fi) turns a gesture into an action id and calls `run`; nothing else knows which gesture
+// triggers what. Every action is an existing entry point of the shell: the window server (window switch), a Super+key
+// chord the taskbar already handles (show desktop, task view, quick settings, start), a media hotkey (kbdmedia) or a
+// pointer button. Virtual desktops have no consumer yet: those actions are dropped.
+
+profile kernel
+
+import lib.kstate
+import drv.hid.kbd
+import drv.hid.kbdmedia
+import gfx.gfx
+import touchgest.gest
+
+export { run, desktop_hidden }
+
+const SCAN_EXT: u64 = 0xE0
+const SCAN_SUPER: u64 = 0x5B
+const SCAN_BREAK: u64 = 0x80
+const SCAN_TAB: u64 = 0x0F
+const SCAN_D: u64 = 0x20
+const SCAN_A: u64 = 0x1E
+const BTN_MIDDLE: u64 = 4
+
+static mut hidden: u64 = 0
+
+fn desktop_hidden() -> bool {
+    return hidden != 0
+}
+
+// Super + `scan` as scan codes: the extended Super make, the key make and break, the Super break.
+fn super_chord(state: u64, scan: u64) {
+    kbd.on_code(state, SCAN_EXT)
+    kbd.on_code(state, SCAN_SUPER)
+    if scan != 0 {
+        kbd.on_code(state, scan)
+        kbd.on_code(state, scan | SCAN_BREAK)
+    }
+    kbd.on_code(state, SCAN_EXT)
+    kbd.on_code(state, SCAN_SUPER | SCAN_BREAK)
+}
+
+fn middle_click(state: u64) {
+    gfx.mouse_packet(state, 8 | BTN_MIDDLE, 0, 0, 0, false)
+    gfx.mouse_now(state)
+    gfx.mouse_packet(state, 8, 0, 0, 0, false)
+    gfx.mouse_now(state)
+}
+
+// Show desktop and its undo share one chord (Win+D); `hidden` remembers which of the two the next call is.
+fn show_desktop(state: u64) {
+    if hidden == 0 {
+        hidden = 1
+        super_chord(state, SCAN_D)
+    }
+}
+
+fn restore_desktop(state: u64) {
+    if hidden != 0 {
+        hidden = 0
+        super_chord(state, SCAN_D)
+    }
+}
+
+// With the desktop shown, "task view" brings the windows back first (the same gesture again is the way back).
+fn effective(act: u64) -> u64 {
+    if act == gest.A_TASKVIEW && hidden != 0 { return gest.A_RESTORE_DESKTOP }
+    return act
+}
+
+fn media(state: u64, key: u64) {
+    kbdmedia.post(state, key)
+}
+
+// Returns the action that really ran (for the trace); `fingers` tells the window server how many fingers swiped.
+fn run(state: u64, requested: u64, fingers: u64) -> u64 {
+    let act: u64 = effective(requested)
+    if act == gest.A_NEXT_WIN || act == gest.A_PREV_WIN {
+        let _w: bool = gfx.mouse_gest_action(state, act, fingers)
+    } else if act == gest.A_SHOW_DESKTOP {
+        show_desktop(state)
+    } else if act == gest.A_RESTORE_DESKTOP {
+        restore_desktop(state)
+    } else if act == gest.A_TASKVIEW {
+        super_chord(state, SCAN_TAB)
+    } else if act == gest.A_SEARCH {
+        super_chord(state, 0)
+    } else if act == gest.A_NOTIFY {
+        super_chord(state, SCAN_A)
+    } else if act == gest.A_MIDDLE_CLICK {
+        middle_click(state)
+    } else if act == gest.A_VOL_UP {
+        media(state, kbdmedia.HK_VOLUME_UP)
+    } else if act == gest.A_VOL_DOWN {
+        media(state, kbdmedia.HK_VOLUME_DOWN)
+    } else if act == gest.A_MUTE {
+        media(state, kbdmedia.HK_MUTE)
+    } else if act == gest.A_NEXT_TRACK {
+        media(state, kbdmedia.HK_NEXT_TRACK)
+    } else if act == gest.A_PREV_TRACK {
+        media(state, kbdmedia.HK_PREV_TRACK)
+    } else if act == gest.A_PLAY_PAUSE {
+        media(state, kbdmedia.HK_PLAY_PAUSE)
+    }
+    return act
+}

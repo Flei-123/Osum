@@ -65,8 +65,24 @@ def e2e():
     return "ptrcfg: e2e x=%d y=%d w=%d" % (100 + dx, 100 - dy, p.wheel(1))
 
 
+# Pointer size (kernel/gfx/cursor.fi): side = 24 px * DPI scale * size step, clamped to 96; hotspot = header byte * side / 96.
+RASTER, MAXPX, HW_FIT = 24, 96, 64
+HOTSPOTS = {0: (8, 8), 2: (33, 10)}  # arrow, hand: design-grid hotspot in 1/96 units
+
+
+def pointer(form, uisc, level):
+    g = min(RASTER * uisc * level, MAXPX)
+    hx, hy = HOTSPOTS[form]
+    return "ptrcfg: pointer f=%d uisc=%d level=%d size=%d hx=%d hy=%d hw=%d ink=1" % (
+        form, uisc, level, g, hx * g // 96, hy * g // 96, 1 if g <= HW_FIT else 0)
+
+
 if __name__ == "__main__":
     for i, (sp, ac, nat) in enumerate(CASES):
         print(case(i, sp, ac, nat))
     print(e2e())
     print("ptrcfg: e2e hw=%d" % Ptr(200, 0, 1).wheel(1))
+    for uisc in (1, 2):
+        for level in (1, 2, 3, 4):
+            print(pointer(0, uisc, level))
+            print(pointer(2, uisc, level))

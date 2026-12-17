@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/sysext/store.fi -- /etc/sysext.conf on disk: load into the registry, save it back, and the two hooks that
+// keep it honest (uninstall, revoke). docs/SYSTEM-EXTENSIONS.md section 3.
+//
+// WHY THE FILE IS THE SOURCE OF TRUTH: the broker, the uninstaller, `apprights` and every consumer are separate
+// processes, each with its own copy of the registry module. Every writer therefore does load -> change -> save and
+// every reader loads; nothing keeps entries in memory across requests, so a hook run by another process can never be
+// overwritten by a stale broker copy.
+// No profile line: importable from the kernel, from user programs and from host tests. No heap.
+import libc.errno
+import libc.io
+import libc.octets
+import sysext.handlers
+import sysext.registry
+import sysext.text
+
+export { PATH_BYTES, FILE_CAP, load, save, remove_app_hook, revoke_hook }
+
+const PATH_BYTES: u64 = 17
+const FILE_CAP: u64 = 8192 // 64 entries x ~120 bytes worst case
+
+static mut conf_path: [u8; 17] = "/etc/sysext.conf\0"
+static mut handlers_path: [u8; 19] = "/etc/handlers.conf\0"
+static mut file_buf: [u8; 8192] = [0 as u8; 8192]
+static mut handlers_buf: [u8; 8192] = [0 as u8; 8192]
+
+fn failed(r: u64) -> bool {
+    return errno.is_error(r)
+}
+
+// Replaces the registry by the file (missing file = empty registry). Returns the number of BAD lines, 0 = clean.
+fn load() -> u64 {
+    registry.reset()
+    let fd: u64 = io.open((&conf_path[0]) as u64, 0)
+    if failed(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, (&file_buf[0]) as u64, FILE_CAP - 1)
+    io.close(fd)
+    if failed(n) {
+        return 0
+    }
+    return text.parse((&file_buf[0]) as u64, n)
+}
+
+// Writes the registry to the file, then lets /etc/handlers.conf follow the active `defaults` entries.
+// false = it did not fit or a file could not be written.
+fn save() -> bool {
+    let n: u64 = text.serialize((&file_buf[0]) as u64, FILE_CAP)
+    let fd: u64 = io.create((&conf_path[0]) as u64)
+    if failed(fd) {
+        return false
+    }
+    var ok: bool = true
+    if n > 0 {
+        ok = !failed(io.write_all(fd, (&file_buf[0]) as u64, n))
+    }
+    io.close(fd)
+    return ok && sync_handlers()
+}
+
+// A missing handlers.conf counts as empty. The file is only touched when its text really changes, so the plain
+// "no defaults at all" case never creates or rewrites it.
+fn sync_handlers() -> bool {
+    var old_n: u64 = 0
+    let rfd: u64 = io.open((&handlers_path[0]) as u64, 0)
+    if !failed(rfd) {
+        old_n = io.read_full(rfd, (&file_buf[0]) as u64, FILE_CAP - 1)
+        io.close(rfd)
+        if failed(old_n) {
+            return false
+        }
+    }
+    let n: u64 = handlers.rewrite((&file_buf[0]) as u64, old_n, (&handlers_buf[0]) as u64, FILE_CAP)
+    if n == handlers.FAILED {
+        return false
+    }
+    if same_text((&file_buf[0]) as u64, old_n, (&handlers_buf[0]) as u64, n) {
+        return true
+    }
+    let fd: u64 = io.create((&handlers_path[0]) as u64)
+    if failed(fd) {
+        return false
+    }
+    var ok: bool = true
+    if n > 0 {
+        ok = !failed(io.write_all(fd, (&handlers_buf[0]) as u64, n))
+    }
+    io.close(fd)
+    return ok
+}
+
+fn same_text(a: u64, an: u64, b: u64, bn: u64) -> bool {
+    if an != bn {
+        return false
+    }
+    var i: u64 = 0
+    while i < an {
+        if octets.ld8(a, i) != octets.ld8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// UNINSTALL: every entry of the app goes, pending ones too. Returns the number removed (the file is rewritten only then).
+fn remove_app_hook(app: u64) -> u64 {
+    let _bad: u64 = load()
+    let n: u64 = registry.remove_app(app)
+    if n > 0 && !save() {
+        return 0
+    }
+    return n
+}
+
+// REVOKE: entries whose right is no longer in `mask` go. Same load/change/save as above.
+fn revoke_hook(app: u64, mask: u64) -> u64 {
+    let _bad: u64 = load()
+    let n: u64 = registry.drop_revoked(app, mask)
+    if n > 0 && !save() {
+        return 0
+    }
+    return n
+}

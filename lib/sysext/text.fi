@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/sysext/text.fi -- the text forms of the registry: the system-owned file /etc/sysext.conf and the audit line.
+//
+// File, one entry per line (blank lines and `#` lines are skipped, bad lines are counted, never fatal):
+//     <point> <app> <a|p> <key> <label to the end of the line>
+// `a` = active, `p` = pending confirmation. Only the broker rewrites it (apps cannot: it lives in /etc).
+// No profile line: importable from the kernel and from host tests. No heap.
+import libc.octets
+import sysext.points
+import sysext.registry
+
+export { serialize, parse, audit_line, LINE_MAX }
+
+const LINE_MAX: u64 = 160
+const NEWLINE: u64 = 10
+const SPACE: u64 = 32
+const HASH: u64 = 35
+const TOKEN_MAX: u64 = 40
+
+static mut tok_point: [u8; 40] = [0 as u8; 40]
+static mut tok_app: [u8; 40] = [0 as u8; 40]
+static mut tok_state: [u8; 40] = [0 as u8; 40]
+static mut tok_key: [u8; 40] = [0 as u8; 40]
+static mut tok_label: [u8; 48] = [0 as u8; 48]
+
+// Appends the zero-terminated string `s` at out[at..]; returns the new length, or `cap` when it would not fit.
+fn put(out: u64, cap: u64, at: u64, s: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while octets.ld8(s, i) != 0 {
+        if n + 1 >= cap {
+            return cap
+        }
+        octets.st8(out, n, octets.ld8(s, i))
+        n = n + 1
+        i = i + 1
+    }
+    return n
+}
+
+// Like put() for text an app chose (name, key): control characters and spaces become `?`, so a hostile value cannot
+// forge a second audit line or a fake `result=` field.
+fn put_safe(out: u64, cap: u64, at: u64, s: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while i < TOKEN_MAX && octets.ld8(s, i) != 0 {
+        if n + 1 >= cap {
+            return cap
+        }
+        var c: u64 = octets.ld8(s, i)
+        if c <= SPACE || c == 127 {
+            c = 63
+        }
+        octets.st8(out, n, c)
+        n = n + 1
+        i = i + 1
+    }
+    return n
+}
+
+fn put_char(out: u64, cap: u64, at: u64, c: u64) -> u64 {
+    if at + 1 >= cap {
+        return cap
+    }
+    octets.st8(out, at, c)
+    return at + 1
+}
+
+// Whole registry into out[0..cap); returns the length, 0 when it does not fit.
+fn serialize(out: u64, cap: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < registry.MAX_ENTRIES && n < cap {
+        let s: u64 = registry.entry_state(i)
+        if s != registry.S_FREE {
+            n = put(out, cap, n, points.name_of(registry.entry_point(i)))
+            n = put_char(out, cap, n, SPACE)
+            n = put(out, cap, n, registry.entry_app(i))
+            n = put_char(out, cap, n, SPACE)
+            if s == registry.S_PENDING {
+                n = put_char(out, cap, n, 112)
+            } else {
+                n = put_char(out, cap, n, 97)
+            }
+            n = put_char(out, cap, n, SPACE)
+            n = put(out, cap, n, registry.entry_key(i))
+            n = put_char(out, cap, n, SPACE)
+            n = put(out, cap, n, registry.entry_label(i))
+            n = put_char(out, cap, n, NEWLINE)
+        }
+        i = i + 1
+    }
+    if n >= cap {
+        return 0
+    }
+    octets.st8(out, n, 0)
+    return n
+}
+
+// Copies the token starting at at (up to a space or `end`) into dst; returns the index after it.
+fn take(buf: u64, at: u64, end: u64, dst: u64, cap: u64) -> u64 {
+    var i: u64 = at
+    var n: u64 = 0
+    while i < end && octets.ld8(buf, i) != SPACE {
+        if n + 1 < cap {
+            octets.st8(dst, n, octets.ld8(buf, i))
+            n = n + 1
+        }
+        i = i + 1
+    }
+    octets.st8(dst, n, 0)
+    return i
+}
+
+fn parse_line(buf: u64, at: u64, end: u64) -> bool {
+    var p: u64 = take(buf, at, end, (&tok_point[0]) as u64, TOKEN_MAX)
+    p = take(buf, p + 1, end, (&tok_app[0]) as u64, TOKEN_MAX)
+    p = take(buf, p + 1, end, (&tok_state[0]) as u64, TOKEN_MAX)
+    p = take(buf, p + 1, end, (&tok_key[0]) as u64, TOKEN_MAX)
+    var i: u64 = 0
+    p = p + 1
+    while p < end && i < 47 {
+        octets.st8((&tok_label[0]) as u64, i, octets.ld8(buf, p))
+        i = i + 1
+        p = p + 1
+    }
+    octets.st8((&tok_label[0]) as u64, i, 0)
+    let point: u64 = points.point_of((&tok_point[0]) as u64)
+    if point == points.N_POINTS {
+        return false
+    }
+    let pending: bool = octets.ld8((&tok_state[0]) as u64, 0) == 112
+    return registry.restore((&tok_app[0]) as u64, point, pending, (&tok_key[0]) as u64, (&tok_label[0]) as u64) == registry.R_OK
+}
+
+// Loads `buf[0..len)` into the registry (which is reset first). Returns the number of BAD lines.
+fn parse(buf: u64, len: u64) -> u64 {
+    registry.reset()
+    var bad: u64 = 0
+    var at: u64 = 0
+    while at < len {
+        var e: u64 = at
+        while e < len && octets.ld8(buf, e) != NEWLINE {
+            e = e + 1
+        }
+        if e > at && octets.ld8(buf, at) != HASH {
+            if !parse_line(buf, at, e) {
+                bad = bad + 1
+            }
+        }
+        at = e + 1
+    }
+    return bad
+}
+
+// "sysext <verb> app=<app> point=<point> key=<key> result=<result>" -- one line for the broker's audit log (every attempt,
+// refused ones too). Returns the length; the line has no newline.
+fn audit_line(out: u64, cap: u64, verb: u64, a: u64, point: u64, k: u64, result: u64) -> u64 {
+    var n: u64 = 0
+    n = put(out, cap, n, (&aw_head[0]) as u64)
+    n = put(out, cap, n, verb)
+    n = put(out, cap, n, (&aw_app[0]) as u64)
+    n = put_safe(out, cap, n, a)
+    n = put(out, cap, n, (&aw_point[0]) as u64)
+    if points.valid(point) {
+        n = put(out, cap, n, points.name_of(point))
+    } else {
+        n = put_char(out, cap, n, 63)
+    }
+    n = put(out, cap, n, (&aw_key[0]) as u64)
+    n = put_safe(out, cap, n, k)
+    n = put(out, cap, n, (&aw_result[0]) as u64)
+    n = put(out, cap, n, registry.result_name(result))
+    octets.st8(out, n, 0)
+    return n
+}
+
+static mut aw_head: [u8; 8] = "sysext \0"
+static mut aw_app: [u8; 6] = " app=\0"
+static mut aw_point: [u8; 8] = " point=\0"
+static mut aw_key: [u8; 6] = " key=\0"
+static mut aw_result: [u8; 9] = " result=\0"

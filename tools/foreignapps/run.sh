@@ -12,6 +12,8 @@ FA="python3 -I tools/foreignapps/foreignapp.py"
 
 python3 -I tools/foreignapps/test_foreignapps.py > "$T/unit.txt" 2>&1 && ok "unit tests: $(tail -3 "$T/unit.txt" | head -1)" || { bad "unit tests"; tail -20 "$T/unit.txt"; }
 
+python3 -W ignore -I tools/foreignapps/runtime/test_runtime.py > "$T/rt.txt" 2>&1 && ok "runtime builder tests: $(tail -3 "$T/rt.txt" | head -1)" || { bad "runtime builder tests"; tail -20 "$T/rt.txt"; }
+
 # Counter-proof: with an empty runtime registry the same deb must be blocked (proves the dependency check is real).
 python3 -I - > "$T/mut.txt" 2>&1 <<PY && ok "mutant: empty runtime registry blocks the deb" || { bad "mutant: dependency check does not bite"; cat "$T/mut.txt"; }
 import os, sys, tempfile

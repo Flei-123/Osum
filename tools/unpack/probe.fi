@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/unpack/probe.fi -- host program that drives lib/unpack on real files; the oracle is the
+// matching Debian/squashfs tool (see run.sh).
+//
+//   probe deb-members <file>            member names, one per line
+//   probe deb-field <file> <Key>        control field value
+//   probe deb-extract <file> <dir>      extract the data tar into <dir>
+//   probe sq-list <file> <offset>       "<kind> <mode decimal> <size> <path> [-> target]" per entry
+//   probe sq-cat <file> <offset> <path> file content
+//   probe sq-extract <file> <offset> <dir>
+
+import std.rt
+import std.io
+import std.fs
+import std.safefs
+import unpack.deb
+import unpack.squashfs
+import unpack.sqimage
+
+fn read_whole(path: str, buf: *mut rt.Buf) -> bool {
+    var ok: bool = true
+    fs.read_file(path, buf) catch | e | (note_read(&ok))
+    return ok
+}
+
+fn note_read(ok: *mut bool) -> usize {
+    unsafe {
+        *ok = false
+    }
+    return 0
+}
+
+fn arg(start: u64, i: usize) -> str {
+    unsafe {
+        let p: u64 = rt.arg_ptr(start, i)
+        return str { p: rt.ptr_of(p), n: rt.c_length(p) }
+    }
+}
+
+fn fail(msg: str) -> i32 {
+    io.eprint_line(msg)
+    return 1
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 3 {
+        return fail("usage: probe <command> <file> [arg]")
+    }
+    let cmd: str = arg(start, 1)
+    var data: rt.Buf = rt.buf_new()
+    if !read_whole(arg(start, 2), &data) {
+        return fail("probe: cannot read the file")
+    }
+    var out: rt.Buf = rt.buf_new()
+    var rc: i32 = 0
+    if cmd == "deb-members" {
+        deb.deb_member_names(rt.buf_ptr(&data), rt.buf_len(&data), &out) catch | e | (note_err(&rc))
+    } else if cmd == "deb-field" && rt.arg_count(start) >= 4 {
+        deb.deb_control_field(rt.buf_ptr(&data), rt.buf_len(&data), arg(start, 3), &out) catch | e | (note_err(&rc))
+    } else if cmd == "deb-extract" && rt.arg_count(start) >= 4 {
+        deb.deb_extract(rt.buf_ptr(&data), rt.buf_len(&data), arg(start, 3), safefs.extract_options_default()) catch | e | (note_stats(&rc))
+    } else if cmd == "sq-list" || cmd == "sq-cat" || cmd == "sq-extract" {
+        rc = squash_command(start, cmd, rt.buf_ptr(&data), rt.buf_len(&data), &out)
+    } else {
+        rc = fail("probe: unknown command")
+    }
+    io.print_bytes(rt.buf_ptr(&out), rt.buf_len(&out))
+    return rc
+}
+
+fn note_err(rc: *mut i32) -> usize {
+    unsafe {
+        *rc = 2
+    }
+    return 0
+}
+
+fn note_stats(rc: *mut i32) -> safefs.ExtractStats {
+    unsafe {
+        *rc = 2
+    }
+    return safefs.ExtractStats { files: 0, dirs: 0, links: 0, bytes: 0 }
+}
+
+fn parse_uint(text: str) -> usize {
+    var v: usize = 0
+    var i: usize = 0
+    while i < text.length() {
+        v = v * 10 + (text.chars(i) - 48 as u8) as usize
+        i = i + 1
+    }
+    return v
+}
+
+fn note_sq(rc: *mut i32) -> sqimage.Squashfs {
+    unsafe {
+        *rc = 2
+    }
+    return squashfs.sq_empty()
+}
+
+fn note_len(rc: *mut i32) -> usize {
+    unsafe {
+        *rc = 2
+    }
+    return 0
+}
+
+fn note_extract(rc: *mut i32) -> safefs.ExtractStats {
+    unsafe {
+        *rc = 2
+    }
+    return safefs.ExtractStats { files: 0, dirs: 0, links: 0, bytes: 0 }
+}
+
+fn push_text(b: *mut rt.Buf, t: str) {
+    rt.buf_push_bytes(b, rt.addr_of(t.p), t.n)
+}
+
+fn print_entry(s: *mut sqimage.Squashfs, i: usize, out: *mut rt.Buf) {
+    let name: str = squashfs.sq_name(s, i)
+    let kind: u32 = squashfs.sq_kind(s, i)
+    var line: rt.Buf = rt.buf_new()
+    push_text(&line, kind_word(kind))
+    push_text(&line, " ")
+    rt.buf_push_dec_u64(&line, squashfs.sq_mode(s, i) as u64)
+    push_text(&line, " ")
+    rt.buf_push_dec_u64(&line, squashfs.sq_size(s, i))
+    push_text(&line, " ")
+    push_text(&line, name)
+    if kind == sqimage.SQ_SYMLINK {
+        push_text(&line, " -> ")
+        push_text(&line, squashfs.sq_link(s, i))
+    }
+    rt.buf_push(&line, 10 as u8)
+    rt.buf_push_bytes(out, rt.buf_ptr(&line), rt.buf_len(&line))
+    rt.buf_free(&line)
+}
+
+fn kind_word(kind: u32) -> str {
+    if kind == sqimage.SQ_FILE {
+        return "file"
+    }
+    if kind == sqimage.SQ_DIR {
+        return "dir"
+    }
+    if kind == sqimage.SQ_SYMLINK {
+        return "link"
+    }
+    return "other"
+}
+
+fn squash_command(start: u64, cmd: str, p: u64, n: usize, out: *mut rt.Buf) -> i32 {
+    if rt.arg_count(start) < 4 {
+        return fail("usage: probe sq-... <file> <offset> [arg]")
+    }
+    let off: usize = parse_uint(arg(start, 3))
+    if off >= n {
+        return fail("probe: offset is past the end of the file")
+    }
+    var rc: i32 = 0
+    var s: sqimage.Squashfs = squashfs.sq_open(p + off as u64, n - off) catch | e | (note_sq(&rc))
+    if rc != 0 {
+        return rc
+    }
+    if cmd == "sq-list" {
+        var i: usize = 0
+        while i < squashfs.sq_count(&s) {
+            print_entry(&s, i, out)
+            i = i + 1
+        }
+    } else if cmd == "sq-cat" && rt.arg_count(start) >= 5 {
+        let idx: i64 = squashfs.sq_find(&s, arg(start, 4))
+        if idx < 0 {
+            rc = fail("probe: no such entry")
+        } else {
+            squashfs.sq_read_file(&s, idx as usize, out) catch | e | (note_len(&rc))
+        }
+    } else if cmd == "sq-extract" && rt.arg_count(start) >= 5 {
+        squashfs.sq_extract_all(&s, arg(start, 4), safefs.extract_options_default()) catch | e | (note_extract(&rc))
+    } else {
+        rc = fail("probe: bad arguments")
+    }
+    squashfs.sq_free(&s)
+    return rc
+}

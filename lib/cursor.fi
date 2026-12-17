@@ -12,9 +12,10 @@ export {
 const SHAPE_COUNT: u64 = 17
 const DESIGN_GRID: u64 = 24   // the design grid, in units
 const QUARTER_UNIT: u64 = 96
-const S: u64 = 4
-const MAXPX: u64 = 48
-const MAXS: u64 = 192    // MAXPX * S
+const SS_MAX: u64 = 4     // samples per axis for small pointers
+const MAXPX: u64 = 96     // 4x pointer at 24 px (1x) -> 96 px; larger requests are clamped
+const MAXS: u64 = 192     // side of the supersampled work buffers (hires/near_map)
+const MAP_BYTES: u64 = 27648  // MAXPX * MAXPX * 3, one cached alpha table
 // Header entry per shape: first point (low, high byte; more than 255 points in total), corner count, hotspot x, y.
 const HEADER_STRIDE: u64 = 5
 
@@ -43,7 +44,9 @@ static mut loaded: u64 = 0
 static mut hires: [u8; 36864] = [0 as u8; 36864]
 static mut near_map: [u8; 36864] = [0 as u8; 36864]
 
-static mut alpha_map: [u8; 6912] = [0 as u8; 6912]
+static mut alpha_map: [u8; 27648] = [0 as u8; 27648]
+// Samples per axis of the current build: MAXS / g, so the work buffers stay 192 x 192 for every size (2 at 96 px).
+static mut ss: u64 = SS_MAX
 static mut k_form: u64 = 9999
 static mut k_gr: u64 = 0
 static mut n_builds: u64 = 0
@@ -51,7 +54,7 @@ static mut n_builds: u64 = 0
 // rasterisations of up to 192 x 192 samples with a point-in-polygon test each, in Firn), and it happened at EVERY change of the pointer's
 // shape -- the frame that showed the hand or the text bar over a start-menu item was the slowest frame of the whole menu run. With the
 // copy a shape that was seen once costs about 20 us when it comes back. The pixels are the same bytes.
-static mut kcache: [u8; 117504] = [0 as u8; 117504]   // SHAPE_COUNT * MAXPX * MAXPX * 3
+static mut kcache: [u8; 470016] = [0 as u8; 470016]   // SHAPE_COUNT * MAP_BYTES
 static mut kc_gr: [u64; 17] = [0 as u64; 17]
 
 fn load() {
@@ -73,13 +76,19 @@ fn load() {
     loaded = 1
 }
 
-fn size(uisc: u64) -> u64 {
-    var g: u64 = DESIGN_GRID * uisc
-    if uisc == 0 {
-        g = DESIGN_GRID
+// Pointer side in pixels: design grid * DPI scale (1..4) * user pointer size (1..4), clamped to MAXPX.
+fn size(uisc: u64, level: u64) -> u64 {
+    var scale: u64 = uisc
+    if scale == 0 {
+        scale = 1
     }
+    var steps: u64 = level
+    if steps == 0 {
+        steps = 1
+    }
+    let g: u64 = DESIGN_GRID * scale * steps
     if g > MAXPX {
-        g = MAXPX
+        return MAXPX
     }
     return g
 }
@@ -219,7 +228,7 @@ fn build_map(form: u64, g: u64) {
         return
     }
     if kc_gr[form as usize] == g {
-        let ko: u64 = form * 6912
+        let ko: u64 = form * MAP_BYTES
         let kn: u64 = g * g * 3
         var ki: u64 = 0
         while ki < kn {
@@ -231,7 +240,11 @@ fn build_map(form: u64, g: u64) {
         return
     }
     load()
-    let n: u64 = g * S
+    ss = MAXS / g
+    if ss > SS_MAX {
+        ss = SS_MAX
+    }
+    let n: u64 = g * ss
     let d: i64 = (2 * n) as i64
     var r: u64 = 0
     while r < n {
@@ -306,10 +319,10 @@ fn build_map(form: u64, g: u64) {
             var n2: u64 = 0
             var n1: u64 = 0
             var sy: u64 = 0
-            while sy < S {
+            while sy < ss {
                 var sx: u64 = 0
-                while sx < S {
-                    let v: u64 = hires[(((y * S + sy) * n + x * S + sx))
+                while sx < ss {
+                    let v: u64 = hires[(((y * ss + sy) * n + x * ss + sx))
                         as usize] as u64
                     if v == 3 {
                         n3 = n3 + 1
@@ -323,15 +336,15 @@ fn build_map(form: u64, g: u64) {
                 sy = sy + 1
             }
             let o: u64 = (y * g + x) * 3
-            alpha_map[(o) as usize] = (n3 * 255 / (S * S)) as u8
-            alpha_map[((o + 1)) as usize] = (n2 * 255 / (S * S)) as u8
-            alpha_map[((o + 2)) as usize] = (n1 * 255 / (S * S)) as u8
+            alpha_map[(o) as usize] = (n3 * 255 / (ss * ss)) as u8
+            alpha_map[((o + 1)) as usize] = (n2 * 255 / (ss * ss)) as u8
+            alpha_map[((o + 2)) as usize] = (n1 * 255 / (ss * ss)) as u8
             x = x + 1
         }
         y = y + 1
     }
     {
-        let ko: u64 = form * 6912
+        let ko: u64 = form * MAP_BYTES
         let kn: u64 = g * g * 3
         var ki: u64 = 0
         while ki < kn {

@@ -149,6 +149,7 @@ Unlabelled callers (the person's tools, SYSTEM bundles) are never gated; every g
 | `net` | `netview.view_of` (no grant = view `none`, effective at the next call) | yes | `apprights2` |
 | `fs.home` | `appfs` read/write checks in the VFS entry points | yes, but only for apps with `sandbox=files` | `appfs`, `appsandbox` |
 | `window.float`, `hotkey` | window server / hotkey table | yes (own gates) | `winfloat`, `winfloatlock` |
+| `autostart`, `shell.contextmenu`, `tray`, `defaults` | decision in `lib/sysext` (system extensions, `docs/SYSTEM-EXTENSIONS.md`); the broker that applies them is not wired | **not yet** (bits 13..16 exist, App info shows the toggles, default deny) | `sysext-host`, `apprights-host` |
 | `camera` | none (UVC protocol library, no driver) | no, bit reserved | - |
 | `location`, `contacts`, `phone` | none (no service) | no, bit reserved | - |
 

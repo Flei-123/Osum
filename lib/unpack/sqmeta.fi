@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/unpack/sqmeta.fi -- the low layer of the squashfs 4 reader: superblock, block decompression
+// and the "metadata" tables (inodes, directories, fragments) that are chains of <= 8 KiB blocks.
+//
+// A metadata block starts with a u16: bit 15 set = stored, low 15 bits = compressed size. References
+// into a table are (offset of the block counted from the table start, offset inside the inflated
+// block), so while inflating a table we keep the map block offset -> inflated offset.
+// HONEST
+//   M1 Compressors: gzip (zlib stream), xz and zstd. lzma, lzo and lz4 are `Unsupported`.
+//   M2 Superblock flags are ignored: every block carries its own stored/compressed bit.
+
+import std.rt
+import std.vec
+import std.safefs
+import compress.common
+import compress.auto
+
+export { SqSuper, MetaTable, parse_super, inflate_block, meta_load, meta_free, meta_pos, meta_ptr, meta_len,
+    COMP_GZIP, COMP_XZ, COMP_ZSTD, STORED_BIT, NONE }
+
+const SQ_MAGIC: u32 = 1936814952 // "hsqs"
+const SUPER_LEN: usize = 96
+const COMP_GZIP: u32 = 1
+const COMP_XZ: u32 = 4
+const COMP_ZSTD: u32 = 6
+const META_STORED: u32 = 32768
+const META_MAX: usize = 8192
+const STORED_BIT: u32 = 16777216 // data blocks: bit 24 = stored
+const NONE: u64 = 18446744073709551615
+const BLOCK_LOG_MAX: u32 = 20 // 1 MiB blocks; the format allows 4 KiB .. 1 MiB
+
+struct SqSuper {
+    block_size: u32,
+    block_log: u32,
+    frag_count: u32,
+    comp: u32,
+    root_ref: u64,
+    bytes_used: u64,
+    id_start: u64,
+    xattr_start: u64,
+    inode_start: u64,
+    dir_start: u64,
+    frag_start: u64,
+    lookup_start: u64,
+}
+
+fn parse_super(p: u64, n: usize) -> ArchiveError!SqSuper {
+    if n < SUPER_LEN || common.ld32le(p, 0) != SQ_MAGIC {
+        return ArchiveError::NotArchive
+    }
+    let major: u32 = common.ld16le(p, 28)
+    if major != 4 {
+        return ArchiveError::Unsupported
+    }
+    let block_log: u32 = common.ld16le(p, 22)
+    let block_size: u32 = common.ld32le(p, 12)
+    if block_log < 12 || block_log > BLOCK_LOG_MAX || block_size != (1 as u32) << block_log {
+        return ArchiveError::Corrupt
+    }
+    let comp: u32 = common.ld16le(p, 20)
+    if comp != COMP_GZIP && comp != COMP_XZ && comp != COMP_ZSTD {
+        return ArchiveError::Unsupported
+    }
+    return SqSuper { block_size: block_size, block_log: block_log, frag_count: common.ld32le(p, 16), comp: comp,
+        root_ref: common.ld64le(p, 32), bytes_used: common.ld64le(p, 40), id_start: common.ld64le(p, 48), xattr_start: common.ld64le(p, 56),
+        inode_start: common.ld64le(p, 64), dir_start: common.ld64le(p, 72), frag_start: common.ld64le(p, 80), lookup_start: common.ld64le(p, 88) }
+}
+
+fn comp_kind(comp: u32) -> u32 {
+    if comp == COMP_GZIP {
+        return auto.KIND_ZLIB
+    }
+    if comp == COMP_XZ {
+        return auto.KIND_XZ
+    }
+    return auto.KIND_ZSTD
+}
+
+fn comp_error(e: CompressError) -> ArchiveError {
+    if e == CompressError::Truncated {
+        return ArchiveError::Truncated
+    }
+    if e == CompressError::TooLarge {
+        return ArchiveError::TooLarge
+    }
+    if e == CompressError::Checksum {
+        return ArchiveError::Checksum
+    }
+    if e == CompressError::OutOfMemory {
+        return ArchiveError::OutOfMemory
+    }
+    if e == CompressError::Unsupported {
+        return ArchiveError::Unsupported
+    }
+    return ArchiveError::Corrupt
+}
+
+fn note_comp(e: CompressError, why: *mut ArchiveError, failed: *mut bool) -> usize {
+    unsafe {
+        *why = comp_error(e)
+        *failed = true
+    }
+    return 0
+}
+
+// Appends the inflated block to `out`: `stored` blocks are copied, others go through the compressor.
+fn inflate_block(comp: u32, stored: bool, src: u64, n: usize, max: usize, out: *mut rt.Buf) -> ArchiveError!usize {
+    if n > max && stored {
+        return ArchiveError::Corrupt
+    }
+    if stored {
+        let before: usize = rt.buf_len(out)
+        rt.buf_push_bytes(out, src, n)
+        if rt.buf_len(out) != before + n {
+            return ArchiveError::OutOfMemory // buf_push_bytes drops silently when it cannot grow
+        }
+        return n
+    }
+    var failed: bool = false
+    var why: ArchiveError = ArchiveError::Corrupt
+    let got: usize = auto.decompress_as(comp_kind(comp), src, n, max, out) catch | e | (note_comp(e, &why, &failed))
+    if failed {
+        return why
+    }
+    return got
+}
+
+struct MetaTable {
+    data: rt.Buf, // all blocks inflated one after another
+    comp_offs: Vec[u64], // block offset counted from the table start ...
+    data_offs: Vec[u64], // ... and where its inflated bytes start in `data`
+}
+
+fn meta_free(t: *mut MetaTable) {
+    unsafe {
+        rt.buf_free(&(*t).data)
+        vec_free[u64](&(*t).comp_offs)
+        vec_free[u64](&(*t).data_offs)
+    }
+}
+
+// Inflates the metadata blocks in [start, end) of the image at `p`.
+fn meta_load(p: u64, n: usize, comp: u32, start: u64, end: u64, t: *mut MetaTable) -> ArchiveError!usize {
+    unsafe {
+        (*t).data = rt.buf_new()
+        (*t).comp_offs = vec_new[u64]()
+        (*t).data_offs = vec_new[u64]()
+        if start >= end || end > n as u64 {
+            return ArchiveError::Corrupt
+        }
+        var pos: u64 = start
+        var blocks: usize = 0
+        while pos < end {
+            if pos + 2 > end {
+                return ArchiveError::Truncated
+            }
+            let head: u32 = common.ld16le(p, pos as usize)
+            let size: usize = (head & 32767) as usize
+            if pos + 2 + size as u64 > end {
+                return ArchiveError::Truncated
+            }
+            vec_push[u64](&(*t).comp_offs, pos - start)
+            vec_push[u64](&(*t).data_offs, rt.buf_len(&(*t).data) as u64)
+            try inflate_block(comp, (head & META_STORED) != 0, p + pos + 2, size, META_MAX, &(*t).data)
+            pos = pos + 2 + size as u64
+            blocks = blocks + 1
+        }
+        return blocks
+    }
+}
+
+// Offset in the inflated table of a reference (block offset, offset inside the block), or -1.
+fn meta_pos(t: *mut MetaTable, block_off: u64, inner: u64) -> i64 {
+    unsafe {
+        var i: usize = 0
+        let count: usize = vec_len[u64](&(*t).comp_offs)
+        while i < count {
+            if vec_at[u64](&(*t).comp_offs, i) == block_off {
+                let at: u64 = vec_at[u64](&(*t).data_offs, i) + inner
+                if at >= rt.buf_len(&(*t).data) as u64 {
+                    return -1
+                }
+                return at as i64
+            }
+            i = i + 1
+        }
+        return -1
+    }
+}
+
+fn meta_ptr(t: *mut MetaTable) -> u64 {
+    unsafe {
+        return rt.buf_ptr(&(*t).data)
+    }
+}
+
+fn meta_len(t: *mut MetaTable) -> usize {
+    unsafe {
+        return rt.buf_len(&(*t).data)
+    }
+}
