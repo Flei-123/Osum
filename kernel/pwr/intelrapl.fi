@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Intel RAPL energy counters (the numbers Linux shows as power/energy-pkg, -core and -uncore): package
+// (MSR 0x611), PP0 = CPU cores (0x639) and PP1 = the graphics slice (0x641). Each counter is 32 bits wide
+// and counts in 1/2^ESU joule, ESU being bits 12:8 of MSR_RAPL_POWER_UNIT (0x606; 14 on client parts).
+// Power is the energy delta between two reads, so every caller of average_mw() gets the mean since the
+// previous long-enough window; the first call after arm() covers the time since boot. Idle-power work
+// (RC6, package C-states, fans) is judged by these numbers, not by request counters.
+
+import arch.msr
+import arch.x86_64.apic
+import lib.tscdelta
+
+export { arm, average_mw, D_PKG, D_CORE, D_GT, DOMAINS }
+
+const MSR_RAPL_POWER_UNIT: u64 = 0x606
+const ESU_SHIFT: u64 = 8
+const ESU_MASK: u64 = 0x1F
+// Client parts report ESU = 14 (61 uJ); a much smaller unit means the MSR is emulated, not an energy counter.
+const MIN_ESU: u64 = 10
+const COUNTER_MASK: u64 = 0xFFFFFFFF
+const MILLI: u64 = 1000
+// Shorter windows are dominated by the update period of the counters and the jitter of the first sample.
+const MIN_WINDOW_DIV: u64 = 4
+
+const D_PKG: u64 = 0
+const D_CORE: u64 = 1
+const D_GT: u64 = 2
+const DOMAINS: u64 = 3
+
+// 0 = no usable counter. A 32-bit counter wraps after 2^32 / 2^ESU joule (~65 kJ at ESU 14, over an hour at
+// 15 W), so a window longer than that reads too low; /proc/thermal is meant to be read often.
+static mut esu_shift: u64 = 0
+static mut base_tsc: u64 = 0
+static mut present: u64 = 0
+static mut base_raw: [u64; 3] = [0 as u64; 3]
+static mut last_mw: [u64; 3] = [0 as u64; 3]
+
+fn domain_msr(domain: u64) -> u64 {
+    if domain == D_PKG {
+        return 0x611
+    }
+    if domain == D_CORE {
+        return 0x639
+    }
+    return 0x641
+}
+
+// Remembers the unit and the first samples; leaves the module disabled on CPUs without the MSRs.
+// A missing domain (PP1 on server parts) only clears its own bit.
+fn arm(state: u64) {
+    var unit: u64 = 0
+    var raw: u64 = 0
+    esu_shift = 0
+    present = 0
+    if !msr.rd(state, MSR_RAPL_POWER_UNIT, (&unit) as u64) {
+        return
+    }
+    let shift: u64 = (unit >> ESU_SHIFT) & ESU_MASK
+    if shift < MIN_ESU {
+        return
+    }
+    var d: u64 = 0
+    while d < DOMAINS {
+        if msr.rd(state, domain_msr(d), (&raw) as u64) {
+            base_raw[d as usize] = raw
+            present = present | (1 << d)
+        }
+        d = d + 1
+    }
+    if present == 0 {
+        return
+    }
+    esu_shift = shift
+    base_tsc = apic.tsc()
+}
+
+fn window_done(state: u64, span: u64, hz: u64) {
+    var raw: u64 = 0
+    var d: u64 = 0
+    while d < DOMAINS {
+        if ((present >> d) & 1) != 0 && msr.rd(state, domain_msr(d), (&raw) as u64) {
+            let delta: u64 = (raw -% base_raw[d as usize]) & COUNTER_MASK
+            // mJ first: with ESU 14 mJ stays below 2^28, so mJ * hz fits 64 bits for any TSC rate.
+            let mj: u64 = (delta * MILLI) >> esu_shift
+            last_mw[d as usize] = (mj * hz) / span
+            base_raw[d as usize] = raw
+        }
+        d = d + 1
+    }
+}
+
+// Writes the mean power in mW of the three domains to out[0..3] (PKG, CORE, GT); returns the bit mask of the
+// domains that have a counter (0 = none). A domain without a counter reads 0.
+fn average_mw(state: u64, out: u64) -> u64 {
+    let hz: u64 = apic.tsc_hz(state)
+    if esu_shift == 0 || hz == 0 {
+        return 0
+    }
+    let now: u64 = apic.tsc()
+    let span: u64 = tscdelta.between(base_tsc, now)
+    if span >= hz / MIN_WINDOW_DIV {
+        window_done(state, span, hz)
+        base_tsc = now
+    }
+    var d: u64 = 0
+    while d < DOMAINS {
+        __mmio_write64((out + d * 8) as *mut u64, last_mw[d as usize])
+        d = d + 1
+    }
+    return present
+}
