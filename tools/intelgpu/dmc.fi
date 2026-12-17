@@ -10,8 +10,8 @@ const REG_SLOTS: u64 = 256
 const CSS_BYTES: u64 = 128
 const PKG_BYTES: u64 = 400
 const HDR_BYTES: u64 = 256
-const MAIN_OFF_DW: u64 = 0
-const PIPE_OFF_DW: u64 = 80
+const MAIN_OFF_DW: u64 = 16
+const PIPE_OFF_DW: u64 = 96
 const PROGRAM_DWORDS: u64 = 8
 const PROGRAM_BASE: u64 = 0x80000
 const EVT_OFF: u64 = 0x2A
@@ -85,6 +85,10 @@ fn base_ptr() -> u64 {
     return (&img[0]) as u64
 }
 
+fn main_header() -> u64 {
+    return base_ptr() + CSS_BYTES + PKG_BYTES + MAIN_OFF_DW * 4
+}
+
 // Builds the image; main_id selects the dmc_id of the first package entry (0 = MAIN).
 fn build(main_id: u64, fw_dwords: u64, mmio_addr: u64) {
     var i: u64 = 0
@@ -108,7 +112,7 @@ fn build(main_id: u64, fw_dwords: u64, mmio_addr: u64) {
     octets.st8(pkg + 28, 2, 0x2A)
     octets.st8(pkg + 28, 3, 0x2A)
     put32(pkg + 28 + 4, PIPE_OFF_DW)
-    write_header(b + CSS_BYTES + PKG_BYTES + MAIN_OFF_DW * 4, fw_dwords, PROGRAM_BASE, mmio_addr)
+    write_header(main_header(), fw_dwords, PROGRAM_BASE, mmio_addr)
     write_header(b + CSS_BYTES + PKG_BYTES + PIPE_OFF_DW * 4, 4, 0x90000, 0x92034)
 }
 
@@ -157,6 +161,7 @@ fn test_parse() {
     chk("program base is the header start address", dmc.program_base() == PROGRAM_BASE)
     chk("three MMIO pairs kept", dmc.mmio_count() == 3 && dmc.mmio_addr_at(0) == 0x8F074 && dmc.mmio_data_at(0) == 0x12345)
     chk("package v2: the pipe A entry is not taken as MAIN", dmc.program_base() != 0x90000)
+    chk("MAIN program found through the package entry offset (dwords)", dmc.payload_dwords() == PROGRAM_DWORDS && dmc.version() == 0x10002)
 }
 
 fn test_rejects() {
@@ -171,16 +176,16 @@ fn test_rejects() {
     build(1, PROGRAM_DWORDS, 0x8F074)
     chk("no MAIN entry: R_NO_MAIN", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_NO_MAIN)
     build(0, PROGRAM_DWORDS, 0x8F074)
-    put32(base_ptr() + CSS_BYTES + PKG_BYTES, 0)
+    put32(main_header(), 0)
     chk("bad DMC header signature: R_HEADER", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_HEADER)
     build(0, PROGRAM_DWORDS, 0x12000)
     chk("MMIO address outside the DMC block: R_MMIO", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_MMIO)
     build(0, 0x2000, 0x8F074)
-    chk("program above 0x6000 bytes: R_SIZE", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_SIZE)
+    chk("program above 0x6000 bytes: R_SIZE (file size is not the limit)", dmc.parse(base_ptr(), 0x100000, star(), star()) == dmc.R_SIZE)
     build(0, PROGRAM_DWORDS, 0x8F074)
-    chk("program cut off by the file end: R_SIZE", dmc.parse(base_ptr(), CSS_BYTES + PKG_BYTES + HDR_BYTES + 8, star(), star()) == dmc.R_SIZE)
+    chk("program cut off by the file end: R_SIZE", dmc.parse(base_ptr(), CSS_BYTES + PKG_BYTES + MAIN_OFF_DW * 4 + HDR_BYTES + 8, star(), star()) == dmc.R_SIZE)
     build(0, PROGRAM_DWORDS, 0x8F074)
-    put32(base_ptr() + CSS_BYTES + PKG_BYTES + 20, 0x1000)
+    put32(main_header() + 20, 0x1000)
     chk("program start below the DMC RAM window: R_SIZE", dmc.parse(base_ptr(), image_size(), star(), star()) == dmc.R_SIZE)
 }
 
