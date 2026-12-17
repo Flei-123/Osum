@@ -15,7 +15,7 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 INVENTORY = os.path.join(ROOT, "docs", "gate-inventory.tsv")
-STAGES = os.path.join(ROOT, "tools", "ci", "stages.tsv")
+STAGES = os.environ.get("CI_STAGES") or os.path.join(ROOT, "tools", "ci", "stages.tsv")
 MANIFEST = os.path.join(ROOT, "tools", "qa", "gates.tsv")
 HOST_NEEDS = ("-", "host")
 MAX_MEDIAN_S = 120

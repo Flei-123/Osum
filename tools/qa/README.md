@@ -8,6 +8,8 @@ last-green baseline, red-check against `expected-red.txt`, bisecting, and worktr
   (cwd/fd/argv, incl. `heavy` jobs), it is clean, and HEAD is merged or pushed. Self-test:
   `safe-wt-remove-test.sh`. Call it at the very end of your own run, never from a detached background job
   (incident 10.12. 08:07 UTC: a nohup job removed a worktree a follow-up session was still using).
+- `inventory.py` — gate inventory (runtime, pass rate, flake proxy, last find, dead/duplicate flags) from the existing run
+  history; writes `docs/GATE-INVENTORY.md` + `docs/gate-inventory.tsv`. Feeds `tools/ci/select.py`.
 - `redcheck-test.sh` — self-test of `redcheck.sh`.
 
 Callers: workers, `cron` (`bin/wtclean.sh` is the server-side nightly equivalent). Tests: `safe-wt-remove-test.sh`, `redcheck-test.sh`.
