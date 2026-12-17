@@ -4,7 +4,8 @@
 (`asl/lps0.asl`, compiled `lps0.aml`) with a lid and a `PNP0D80` LPS0 device whose `_DSM` writes `M<fn>`/`I<fn>` to
 the debugcon port 0x402. Three cycles: RTC alarm, power button (`system_powerdown`), key (`sendkey`).
 Checks: mode selection, wake causes, D3 in/out, other core parked and back, LPS0 call order.
-Counter-proofs: `s2nod3` (no D3), `s2nowake` (events ignored -> safety timeout), firmware with S3 keeps mode `s3`.
+Counter-proofs: `s2nod3` (no D3), `s2nowake` (events ignored -> safety timeout), firmware with S3 keeps mode `s3`; case 9: the 30 s safety cap ends a sleep nobody wakes, `s2hold` lifts it (power button still wakes).
+Device trial: `tools/qa/hw_walk/s0ix_trial.py`.
 Surface cases: `asl/pepd.asl` (LPS0 only in `_CID`, like the Surface Laptop 4 PEPD `INT33A1`), `-machine i8042=off`
 (port 0x64 reads 0xFF: no phantom key wake), the real SL4 tables from `tools/acpi/real/surface-laptop-4` (`_S3` only
 inside `If (SS3)` with `SS3 = 0` -> mode `s2idle`; the PEPD `INT33A1` is found as LPS0 device).

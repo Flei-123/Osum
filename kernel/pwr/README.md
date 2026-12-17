@@ -11,8 +11,9 @@ System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` s
   All return the same `s3.R_*` codes.
 - `lps0.fi` finds the LPS0 device by `_HID` or `_CID` `PNP0D80` (`acpi/acpiid.fi`) at boot.
 - `s2idle.fi` cycle: blank screen, LPS0 `_DSM` (`lps0.fi`), devices to D3 (`s2dev.fi`), park other
-  cores (deepest MWAIT), tickless idle until `s2wake.fi` sees a wake source (power button, lid, key,
-  RTC alarm), then reverse order; devices come back through the S3 resume hooks (`s3dev.fi`).
+  cores (deepest MWAIT), idle until `s2wake.fi` sees a wake source (power button, lid, key,
+  RTC alarm), then reverse order. A 2 Hz APIC tick keeps running (re-checks the sources without an SCI,
+  runs the 30 s safety cap; word `s2hold` lifts the cap = real standby); devices come back through the S3 resume hooks (`s3dev.fi`).
 - `s2rec.fi` holds the counters shown in `/proc/sleep` (`fs/procsleep.fi`).
 
 Gates: `s2idle` (this mode, `tools/s2idle/run.sh` + `lid.sh`), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`.
