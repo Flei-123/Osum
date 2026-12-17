@@ -25,7 +25,7 @@ Built-in providers (registration order = tie order): calculator, apps, commands,
 Store, files. `lib/startsearch/merge.fi` asks them in that order and merges; **nothing in `lnfind` knows a provider by name**
 (`lnrows.log_rows` names them only for the serial log the gates parse).
 
-## 2. External providers over the action bus (planned, protocol fixed here)
+## 2. External providers over the action bus (built)
 
 An app becomes a provider by declaring it in INFO and in its `ACTIONS` file (docs/ACTION-BUS.md section 3):
 
@@ -62,7 +62,17 @@ Rules:
 * **Failure is local.** `err ...`, a crash of the provider, a timeout, ids that `metas` does not know, or garbage
   lines drop **only that provider's rows**; the list and the other providers are unaffected. `activate` on an id
   that no longer exists answers `err bad_arg`; the launcher keeps the menu open.
-* Keys of a result row: `id` is opaque and at most 64 octets; title 48, subtitle 64.
+* Keys of a result row: `id` is opaque, at most 63 octets, no TAB; title 47, subtitle 63, icon 31. At most 8 rows per provider, 4 bus providers.
+* **Built as:** `lib/startsearch/busrows.fi` (state machine: WANT/WAIT query, WANT/WAIT metas, DONE, FAILED, SKIPPED; clock
+  passed in) + `busreply.fi` (reply parser and row storage), `kernel/user/launcher/lnbus.fi` (transport: posts the requests
+  without waiting through `actcli.post`, collects replies in the main loop, starts the app on `err app_not_running`),
+  `pvbus.fi` (the provider in the registry), `lnfind.refresh_late` (rebuild keeping the selected row). Serial lines:
+  `launcher: bus provider [<prefix>] slow ms=150`, `... rows=<n>`, `... failed`.
+* **Deadline.** 150 ms marks a provider slow (it is still waited for); 1500 ms (`HARD_MS`) frees its slot as a failure.
+  Three failures in a row = skipped for 30 s. A success resets the count. Replies of an older term are ignored (request id carries the term's epoch).
+* **Rank cap of third-party rows.** Tier of title/subtitle match, never better than "prefix" (so an exact app name or a calculation stays above), no match = "info", kind in-app.
+* **Not built:** `open_full` (the "show all results in the app" row), the provider's own icon name (the row shows the declaring app's icon),
+  the right `search.provide` in the rights table (today `query`/`metas` are `read`, `activate` is `write`, decided by the broker like every call).
 
 Sort key of external rows: tier of the title/subtitle match computed by the launcher (section 3), kind `in-app`.
 The app only returns ids in its own best-first order, which breaks ties.
@@ -88,13 +98,13 @@ Comma separated sources in INFO (read by `appdir`, listed in docs/manifest-v2.md
 | `pages` | yes | the app's pages are searchable: the Settings provider is on while an installed app declares it (Settings does) |
 | `files` | yes | the app browses files: the file name provider is on while an installed app declares it (Explorer does) |
 | `index:<absolute path>` | yes (interim) | static index file, one line `title TAB subtitle TAB argument` (`lib/startsearch/indexline.fi`); a hit starts the app with the argument. Offline fallback for apps that cannot answer live |
-| `bus:<prefix>` | **planned** | the live protocol of section 2 |
+| `bus:<prefix>` | yes | the live protocol of section 2 (`tools/searchbus/run.sh`) |
 
 Store, Editor and Mail add themselves later with `search=bus:<prefix>` and four actions; no launcher change.
 
 ## 5. Other providers
 
-* **Calculator** (`lib/startsearch/calc.fi`, pure, no eval): `+ - * / x : ^ %`, parentheses, `sqrt abs round floor ceil`,
+* **Calculator** (`lib/startsearch/calc.fi` + `calcfmt.fi`, pure, no eval): `+ - * / x : ^ %`, parentheses, `sqrt abs round floor ceil`,
   `15% of 80`, comma or dot as decimal mark. Needs at least one operator or function (a bare `2048` is not a calculation).
   Enter copies the result to the clipboard.
 * **Commands** (`pvcmd.fi`): shut down, restart, lock, sign out, Wi-Fi settings, toggle dark mode; titles and synonyms in
@@ -102,14 +112,13 @@ Store, Editor and Mail add themselves later with `search=bus:<prefix>` and four 
 
 ## 6. What is not built yet
 
-* The bus transport of section 2 (`search=bus:`), its async deadline, the start-on-demand and the test provider app with
-  counter-proofs (timeout, crashing provider, unknown id). Only the in-process interface, the registry, the deadline-free
-  built-in providers and the static `index:` transport exist.
+* `open_full`, provider icons, the `search.provide` right (section 2). No real app declares `search=bus:` yet: Settings and
+  Explorer still answer in-process (`pages`, `files`); moving them to the bus would only add a round trip while the launcher is their only caller.
 * Section headers inside the list (optional wish).
 * QEMU run of the new commands and the calculator row on a device (host tests and compile only).
 
 ## 7. Tests
 
 `bash tools/startsearch/run.sh` (host, seconds): calculator (38 checks), sort key, provider registry + merge (17 checks: order,
-category filter, cap, determinism, index line parser) and "the launcher compiles with every provider registered".
-QEMU: `tools/searchrank/ui.sh` (ranking on the real menu), `startnav`, `startrecent`, `startsmall`, `startctx`, `startheads`, `powermenu`, `startfresh`, `k15`.
+category filter, cap, determinism, index line parser), bus state machine (31 checks: timeout, error, unknown/duplicate ids, stale reply, strikes, rank cap) and "the launcher compiles with every provider registered".
+QEMU: `tools/searchbus/run.sh` (test provider `kernel/user/searchdemo.fi`: start on demand, ghost id, error, hang, slow/late rows, refused activate, undeclared counter-proof), `tools/searchrank/ui.sh` (ranking on the real menu), `startnav`, `startrecent`, `startsmall`, `startctx`, `startheads`, `powermenu`, `startfresh`, `k15`.

@@ -7,7 +7,7 @@ references are `module.name`, cyclic imports are fine).
 - `lnstate`: constants, all shared state and string buffers.
 - `lndebug`: serial debug log helpers.
 - `lnfind`: search, asks the providers (via the registry), merges to ONE list, rebuilds the table.
-- `lnprov`: THE REGISTRY of search providers (one line per provider, order = tie order). `pv*.fi`: the providers (`pvapps`, `pvsettings`, `pvstore`, `pvfiles`, `pvcalc`, `pvcmd`, `pvinapp`), each with `fn provider()`; interface in `lib/startsearch/provider.fi`, protocol in `docs/SEARCH-PROVIDERS.md`.
+- `lnprov`: THE REGISTRY of search providers (one line per provider, order = tie order). `pv*.fi`: the providers (`pvapps`, `pvsettings`, `pvstore`, `pvfiles`, `pvcalc`, `pvcmd`, `pvinapp`, `pvbus`), each with `fn provider()`; interface in `lib/startsearch/provider.fi`, protocol in `docs/SEARCH-PROVIDERS.md`. `lnbus`: transport of `pvbus` (action bus, no waiting, pumped from the main loop).
 - `lnrows`: merged rows -> text blob, icons, serial log. `lnsrcdecl`: which installed apps declare an INFO `search=` source.
 - `lnlaunch`: start an entry, open store hits/settings, close the menu.
 - `lnpins`, `lnctx`, `lnmru`: pinned tiles, tile context menu, recently started programmes.

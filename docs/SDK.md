@@ -48,5 +48,5 @@ the person actually granted (default deny).
 
 Add `search=` to INFO (see docs/SEARCH-PROVIDERS.md): `search=pages` (your pages), `search=files` (file names),
 `search=index:/var/lib/<app>/search.idx` (static index, lines `title TAB subtitle TAB argument`). The live
-`search=bus:<prefix>` protocol (`query`, `metas`, `activate`, optional `open_full` as action-bus actions) is specified there
-and not built yet.
+`search=bus:<prefix>` protocol (`<prefix>.search.query`, `.metas`, `.activate` as action-bus actions; `open_full` is not built)
+is described there; your app must register `a.<prefix>` and ship the manifest. The launcher starts it with `--provider` when it is not running.
