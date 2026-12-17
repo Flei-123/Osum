@@ -74,7 +74,7 @@ grants; `act rights` lists them; every change is journalled and undoable (`setti
 | `settings.sound.*` | 3 | 0 |
 | `settings.store.*` | 3 | 0 |
 | `settings.terminal.*` | 1 | 0 |
-| `settings.touchpad.*` | 16 | 0 |
+| `settings.touchpad.*` | 28 | 0 |
 | `settings.update.*` | 1 | 2 |
 | `settings.wallpaper.*` | 9 | 0 |
 <!-- AREAS:END -->
