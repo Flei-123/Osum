@@ -43,3 +43,4 @@ Coherence probe and compositor hook (`docs/INTEL-GPU.md` 19.7, all default off):
 - `igcompsw.fi` (test word `intelgpucompsw`): software accelerator and the pixel-equality self-test behind gate `tools/intelgpucomp`.
 - `igppgtt.fi` keeps a 36-page table pool, `next_view_va` hands out 2 MiB aligned address space behind the back buffer for second views, `allow_region` tells the audit about them.
 - `igalias.fi` reports why the WC alias of the back buffer does not fit (`back_alias_wanted/front/room`, `docs/INTEL-GPU.md` 19.8).
+- `igrcsdiag.fi`: E4d diagnostics for `igrcs.fi` (pipeline counters before/after the 3D batch with the render well held, pixel census of the render target, ACTHD/IPEHR/EIR after the batch); printed by `viewrcs.fi` as `rcs_st_*`, `rcs_px_changed`, `rcs_3d_*` (`docs/INTEL-GPU.md` 20.5).

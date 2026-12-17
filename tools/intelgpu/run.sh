@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -112,12 +112,12 @@ run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
 run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
-run_oracle rcspool12 tools/intelgpu/rcspool12.fi 35
+run_oracle rcspool12 tools/intelgpu/rcspool12.fi 36
 run_oracle rcsflow12 tools/intelgpu/rcsflow12.fi 24
 run_oracle mocs12 tools/intelgpu/mocs12.fi 25
 run_oracle pipe12 tools/intelgpu/pipe12.fi 15
 run_oracle rcsparse12 tools/intelgpu/rcsparse12.fi 24
-run_oracle rcs3d12 tools/intelgpu/rcs3d12.fi 14
+run_oracle rcs3d12 tools/intelgpu/rcs3d12.fi 19
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -701,6 +701,7 @@ mutate r12p_class_bcs      rcspool12 's/engine.layout_new(engclass.rcs12(),/engi
 mutate r12p_batch_end      rcspool12 's/octets.st32(buf, n \* DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)/octets.st32(buf, n * DWORD, micmd.MI_NOOP)/'
 mutate r12p_store_addr     rcspool12 's/(n + 1) \* DWORD, scratch_va \& 0xffffffff)/(n + 1) * DWORD, (scratch_va + 4) \& 0xffffffff)/'
 mutate r12p_reset_bit      rcspool12 's/return off == engregs.GDRST \&\& value == engregs.GRDOM_RENDER/return off == engregs.GDRST \&\& value == engregs.GRDOM_BLT_GEN11/'
+mutate r12p_l3alloc         rcspool12 's/const L3ALLOC_TGL: u64 = 0x200/const L3ALLOC_TGL: u64 = 0xb0000040/'
 mutate r12p_allow_gt       rcspool12 's/if off == engregs.FORCEWAKE_RENDER {/if off == engregs.FORCEWAKE_GT {/'
 mutate r12p_magic_zero     rcspool12 's/const MAGIC: u64 = 0x5243530a/const MAGIC: u64 = 0/'
 mutate r12p_start_ppgtt    micmd 's/        h = h | MI_BB_PPGTT/        h = h/'
@@ -742,6 +743,10 @@ mutate d3_sample_zero      rcs3d12   '/p = put(b, p, H_SAMPLE_MASK)/{n;s/put(b, 
 mutate d3_ps_invalid       rcs3d12   's/const PS_EXTRA_VALID: u64 = 1 << 31/const PS_EXTRA_VALID: u64 = 0/'
 mutate d3_blend_off        rcs3d12   's/const BLEND_ENTRY_ALPHA_OVER: u64 = (1 << 31)/const BLEND_ENTRY_ALPHA_OVER: u64 = (0 << 31)/'
 mutate d3_rss_format       rcs3d12   's/(192 << 18)/(193 << 18)/'
+mutate d3_stats_clip_off   rcs3d12   's/const CLIP_STATISTICS_ENABLE: u64 = 1 << 10/const CLIP_STATISTICS_ENABLE: u64 = 0/'
+mutate d3_stats_wm_off     rcs3d12   's/const WM_STATISTICS_ENABLE: u64 = 1 << 31/const WM_STATISTICS_ENABLE: u64 = 0/'
+mutate d3_pattern_zero     rcs3d12   's/const SAMPLE_PATTERN_DW8_1X: u64 = 0x00880000/const SAMPLE_PATTERN_DW8_1X: u64 = 0/'
+mutate d3_census_off       rcs3d12   's/if pixel_at(arena_cpu, x, y) != BG_COLOR {/if pixel_at(arena_cpu, x, y) != BG_COLOR \&\& x < 32 {/'
 
 ORACLE=tools/intelgpu/oracle.fi
 

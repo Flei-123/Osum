@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// E4d diagnostics (docs/INTEL-GPU.md section 20.5): what the render engine did around the 3D rectangle batch. Keeps the
+// counter snapshots, the pixel census of the render target and the ring-head registers after the batch, so igrcs.fi stays
+// the orchestration only. Everything is read-only; a failed forcewake simply leaves the capture at zero.
+import libc.octets
+import gpu.intel.engregs
+import gpu.intel.fwake
+import gpu.intel.rcs3d12
+import gpu.intel.rcsstats12
+import drv.gpu.intel.mmio
+
+export {
+    capture_before, capture_after, count_pixels, stat, px_changed, px_first, acthd, ipehr, eir, captured
+}
+
+const QWORD_BYTES: u64 = 8
+
+static mut g_before: [u64; 7] = [0 as u64; 7]
+static mut g_after: [u64; 7] = [0 as u64; 7]
+static mut g_px_changed: u64 = 0
+static mut g_px_first: u64 = 0
+static mut g_acthd: u64 = 0
+static mut g_ipehr: u64 = 0
+static mut g_eir: u64 = 0
+static mut g_captured: u64 = 0
+
+fn stat(slot: u64) -> u64 { return rcsstats12.delta(slot, g_before[slot], g_after[slot]) }
+fn px_changed() -> u64 { return g_px_changed }
+fn px_first() -> u64 { return g_px_first }
+fn acthd() -> u64 { return g_acthd }
+fn ipehr() -> u64 { return g_ipehr }
+fn eir() -> u64 { return g_eir }
+// Number of completed capture pairs (1 per 3D run); 0 means the diagnostics never ran.
+fn captured() -> u64 { return g_captured }
+
+fn read_slots(rd: fn(u64) -> u64, dst: u64) {
+    var slot: u64 = 0
+    while slot < rcsstats12.COUNT {
+        octets.st64(dst, slot * QWORD_BYTES, rd(rcsstats12.offset(slot)))
+        slot = slot + 1
+    }
+}
+
+// Called right before the 3D batch is submitted: counters are not reset by the engine, so the batch's share is a difference.
+// The render well must be awake for the 0x2000..0x3fff reads, otherwise they return stale zeros.
+fn capture_before(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, fw_req: u64, fw_ack: u64) {
+    if fwake.get(rd, wr, us, fw_req, fw_ack) != fwake.W_OK {
+        return
+    }
+    read_slots(rd, (&g_before[0]) as u64)
+    fwake.put(rd, wr, us, fw_req, fw_ack)
+}
+
+// Called after the fence: counters plus the ring registers (last head and error state of the batch).
+fn capture_after(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, fw_req: u64, fw_ack: u64) {
+    if fwake.get(rd, wr, us, fw_req, fw_ack) != fwake.W_OK {
+        return
+    }
+    read_slots(rd, (&g_after[0]) as u64)
+    g_acthd = rd(engregs.RCS_BASE + engregs.RING_ACTHD)
+    g_ipehr = rd(engregs.RCS_BASE + engregs.RING_IPEHR)
+    g_eir = rd(engregs.RCS_BASE + engregs.RING_EIR)
+    g_captured = g_captured + 1
+    fwake.put(rd, wr, us, fw_req, fw_ack)
+}
+
+fn count_pixels(arena_cpu: u64) {
+    g_px_changed = rcs3d12.count_changed(arena_cpu)
+    g_px_first = rcs3d12.first_changed(arena_cpu)
+}

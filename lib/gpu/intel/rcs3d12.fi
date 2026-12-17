@@ -9,7 +9,7 @@ import gpu.intel.pipe12
 import gpu.intel.rcseu12
 
 export {
-    prepare_arena, build_proof_batch, pixel_at, pixels_ok,
+    prepare_arena, build_proof_batch, pixel_at, pixels_ok, count_changed, first_changed,
     ARENA_PAGES, ARENA_BYTES, INST_OFF, DYN_OFF, SURF_OFF, BATCH_OFF, RT_OFF, RT_BYTES,
     RT_W, RT_H, RT_PITCH, BG_COLOR, SOLID_COLOR,
     SAMPLE_BG_X, SAMPLE_BG_Y, SAMPLE_SOLID_X, SAMPLE_SOLID_Y,
@@ -107,6 +107,7 @@ const H_PRIM_REPLICATION: u64 = 0x786c0004
 const H_BTP_VS: u64 = 0x78260000
 const H_BTP_PS: u64 = 0x782a0000
 const H_VF_STATISTICS: u64 = 0x680b0000
+const H_SAMPLE_PATTERN: u64 = 0x791c0007
 const H_VF_SGVS: u64 = 0x784a0000
 const H_VF_SGVS_2: u64 = 0x78560001
 const H_VF_INSTANCING: u64 = 0x78490001
@@ -154,6 +155,17 @@ const CLIP_PERSP_DIV_DIS: u64 = 1 << 9
 const SBE_DW1: u64 = (1 << 29) | (1 << 28) | (1 << 11) | (1 << 5)
 const DEPTH_SURFTYPE_NULL: u64 = (7 << 29) | (1 << 24)
 const STENCIL_SURFTYPE_NULL: u64 = 7 << 29
+
+// Statistics Enable bits: the pipeline counters (IA/CL/PS_INVOCATION_COUNT) only count while the stage asks for it, and the
+// E4d diagnostics read them to tell "nothing rasterized" from "rasterized but not written".
+const VF_STATISTICS_ENABLE: u64 = 1
+const CLIP_STATISTICS_ENABLE: u64 = 1 << 10
+const SF_STATISTICS_ENABLE: u64 = 1 << 10
+const WM_STATISTICS_ENABLE: u64 = 1 << 31
+// 3DSTATE_SAMPLE_PATTERN dword 8: 1x sample 0 at the pixel centre (8/16, 8/16), Mesa INTEL_SAMPLE_POS_1X. BLORP assumes the
+// driver sent it at context init (iris_init_common_context); a context started from zero state never had it.
+const SAMPLE_PATTERN_DW8_1X: u64 = 0x00880000
+const SAMPLE_PATTERN_ZERO_DWORDS: u64 = 7
 
 fn put(buf: u64, at: u64, v: u64) -> u64 {
     octets.st32(buf, at * DWORD, v & LOW32)
@@ -293,6 +305,9 @@ fn emit_raster_and_depth(b: u64, at: u64, mocs: u64) -> u64 {
     p = put(b, p, 0)
     p = put(b, p, ((RT_H - 1) << 16) | (RT_W - 1))
     p = put(b, p, 0)
+    p = put(b, p, H_SAMPLE_PATTERN)
+    p = put_zeros(b, p, SAMPLE_PATTERN_ZERO_DWORDS)
+    p = put(b, p, SAMPLE_PATTERN_DW8_1X)
     p = put(b, p, H_AA_LINE)
     p = put_zeros(b, p, 2)
     p = put(b, p, H_POLY_STIPPLE_OFF)
@@ -349,11 +364,12 @@ fn emit_fixed_pipeline(b: u64, at: u64) -> u64 {
     p = put(b, p, H_3DSTATE_GS)
     p = put_zeros(b, p, 9)
     p = put(b, p, H_3DSTATE_CLIP)
-    p = put(b, p, 0)
+    p = put(b, p, CLIP_STATISTICS_ENABLE)
     p = put(b, p, CLIP_PERSP_DIV_DIS)
     p = put(b, p, 0)
     p = put(b, p, H_3DSTATE_SF)
-    p = put_zeros(b, p, 3)
+    p = put(b, p, SF_STATISTICS_ENABLE)
+    p = put_zeros(b, p, 2)
     p = put(b, p, H_3DSTATE_RASTER)
     p = put(b, p, RASTER_CULL_NONE)
     p = put_zeros(b, p, 3)
@@ -363,7 +379,7 @@ fn emit_fixed_pipeline(b: u64, at: u64) -> u64 {
     p = put(b, p, LOW32)
     p = put(b, p, LOW32)
     p = put(b, p, H_3DSTATE_WM)
-    p = put(b, p, 0)
+    p = put(b, p, WM_STATISTICS_ENABLE)
     p = put(b, p, H_PRIM_REPLICATION)
     p = put_zeros(b, p, 5)
     return p
@@ -379,7 +395,7 @@ fn emit_bindings_and_vf(b: u64, at: u64) -> u64 {
     }
     p = put(b, p, H_BTP_PS)
     p = put(b, p, BT_OFF)
-    p = put(b, p, H_VF_STATISTICS)
+    p = put(b, p, H_VF_STATISTICS | VF_STATISTICS_ENABLE)
     p = put(b, p, H_VF_SGVS)
     p = put(b, p, 0)
     p = put(b, p, H_VF_SGVS_2)
@@ -466,6 +482,40 @@ fn pixel_at(arena_cpu: u64, x: u64, y: u64) -> u64 {
         return 0
     }
     return octets.ld32(arena_cpu + RT_OFF, y * RT_PITCH + x * DWORD)
+}
+
+// Number of render-target pixels that no longer hold the background colour (0 = nothing was drawn at all).
+fn count_changed(arena_cpu: u64) -> u64 {
+    var n: u64 = 0
+    var y: u64 = 0
+    while y < RT_H {
+        var x: u64 = 0
+        while x < RT_W {
+            if pixel_at(arena_cpu, x, y) != BG_COLOR {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+// First non-background pixel in raster order (BG_COLOR when none), shows what the pipeline wrote when it wrote something.
+fn first_changed(arena_cpu: u64) -> u64 {
+    var y: u64 = 0
+    while y < RT_H {
+        var x: u64 = 0
+        while x < RT_W {
+            let v: u64 = pixel_at(arena_cpu, x, y)
+            if v != BG_COLOR {
+                return v
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return BG_COLOR
 }
 
 fn chan_near(got: u64, want: u64) -> bool {

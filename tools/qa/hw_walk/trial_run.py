@@ -17,7 +17,8 @@ import trial_metrics
 DEFAULT_MIN_BUILD = 8803
 DEFAULT_WINDOW_SECONDS = 10
 EXIT_OK, EXIT_FAILED, EXIT_LOCKED = 0, 1, 2
-HEX_DIAG_KEYS = ("rcs_acthd", "rcs_ipehr", "rcs_eir", "rcs_px_bg", "rcs_px_solid", "rcs_px_blend", "rcs_px_blend_bg")
+HEX_DIAG_KEYS = ("rcs_acthd", "rcs_ipehr", "rcs_eir", "rcs_px_bg", "rcs_px_solid", "rcs_px_blend", "rcs_px_blend_bg",
+                 "rcs_px_first", "rcs_3d_acthd", "rcs_3d_ipehr", "rcs_3d_eir", "rcs_l3alloc")
 
 
 class LockBusy(RuntimeError):

@@ -31,11 +31,12 @@ import drv.gpu.intel.igblit
 import drv.gpu.intel.igppgtt
 import drv.gpu.intel.igcrumb
 import drv.gpu.intel.igspin
+import drv.gpu.intel.igrcsdiag
 
 export {
     stage, status, ready, engine_status, submits, seqno, magic, pipe_magic, mocs_ok,
     hangs, resets, strikes, errors, hang_test, hang_cycles, acthd, ipehr, eir,
-    d3_status, px_bg, px_solid, px_blend, px_blend_bg, run_ring,
+    d3_status, d3_pre_status, d3_pre_px_changed, px_bg, px_solid, px_blend, px_blend_bg, run_ring,
     S_OFF, S_NO_BLIT, S_NO_MEM, S_MAP, S_ENGINE, S_BATCH, S_VERIFY, S_OK, S_NO_GEN, S_DISABLED,
     H_OFF, H_RECOVERED, H_NOT_HUNG, H_DEAD, H_AFTER_FAIL,
     D3_OFF, D3_NO_MEM, D3_NO_VA, D3_MAP, D3_PARSE, D3_RUN, D3_PIXELS, D3_OK
@@ -88,6 +89,8 @@ static mut g_acthd: u64 = 0
 static mut g_ipehr: u64 = 0
 static mut g_eir: u64 = 0
 static mut g_d3_status: u64 = 0
+static mut g_d3_pre_status: u64 = 0
+static mut g_d3_pre_px_changed: u64 = 0
 static mut g_px_bg: u64 = 0
 static mut g_px_solid: u64 = 0
 static mut g_px_blend: u64 = 0
@@ -121,6 +124,8 @@ fn acthd() -> u64 { return g_acthd }
 fn ipehr() -> u64 { return g_ipehr }
 fn eir() -> u64 { return g_eir }
 fn d3_status() -> u64 { return g_d3_status }
+fn d3_pre_status() -> u64 { return g_d3_pre_status }
+fn d3_pre_px_changed() -> u64 { return g_d3_pre_px_changed }
 fn px_bg() -> u64 { return g_px_bg }
 fn px_solid() -> u64 { return g_px_solid }
 fn px_blend() -> u64 { return g_px_blend }
@@ -244,46 +249,52 @@ fn hang_trial() {
 }
 
 // E4d proof: renders solid red + alpha-blended cyan rectangles into a dedicated 64x64 PPGTT surface and verifies readback.
-fn run_3d_trial(ks: u64) {
+// Returns a D3_* verdict; the diagnostics module keeps the counters and pixel census of the last run.
+fn run_3d_trial(ks: u64) -> u64 {
     let phys: u64 = mmframe.frame_run(ks, rcs3d12.ARENA_PAGES)
     if phys == 0 {
-        g_d3_status = D3_NO_MEM
-        return
+        return D3_NO_MEM
     }
     let va: u64 = igppgtt.next_view_va(rcs3d12.ARENA_BYTES)
     if va == 0 {
-        g_d3_status = D3_NO_VA
-        return
+        return D3_NO_VA
     }
     if !igppgtt.map_region(va, phys, rcs3d12.ARENA_PAGES, ppgtt.CACHE_UNCACHED) {
-        g_d3_status = D3_MAP
-        return
+        return D3_MAP
     }
     igppgtt.allow_region(phys, rcs3d12.ARENA_PAGES)
     igppgtt.sync_pool()
     let cpu: u64 = mmframe.kva(phys)
     let dwords: u64 = rcs3d12.prepare_arena(cpu, va)
     if dwords == 0 || rcsparse12.walk(cpu + rcs3d12.BATCH_OFF, dwords, rcsparse12.MODE_KERNEL, (&g_walk_res[0]) as u64) != rcsparse12.W_OK {
-        g_d3_status = D3_PARSE
-        return
+        return D3_PARSE
     }
     igflush.settle(cpu, rcs3d12.ARENA_BYTES, true)
     let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
     let words: u64 = rcspool12.start_ring_3d(snippet, va + rcs3d12.BATCH_OFF)
-    if run_ring(snippet, words) != engine.S_OK {
-        g_d3_status = D3_RUN
-        return
+    igrcsdiag.capture_before(mmio.rd, rcs_wr, rcs_us, g_engine.lay.fw_req, g_engine.lay.fw_ack)
+    let r: u64 = run_ring(snippet, words)
+    igrcsdiag.capture_after(mmio.rd, rcs_wr, rcs_us, g_engine.lay.fw_req, g_engine.lay.fw_ack)
+    if r != engine.S_OK {
+        return D3_RUN
     }
     igflush.settle(cpu + rcs3d12.RT_OFF, rcs3d12.RT_BYTES, true)
+    igrcsdiag.count_pixels(cpu)
     g_px_bg = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_BG_X, rcs3d12.SAMPLE_BG_Y)
     g_px_solid = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_SOLID_X, rcs3d12.SAMPLE_SOLID_Y)
     g_px_blend = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_BLEND_X, rcs3d12.SAMPLE_BLEND_Y)
     g_px_blend_bg = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_BLENDBG_X, rcs3d12.SAMPLE_BLENDBG_Y)
     if rcs3d12.pixels_ok(g_px_bg, g_px_solid, g_px_blend, g_px_blend_bg) {
-        g_d3_status = D3_OK
-    } else {
-        g_d3_status = D3_PIXELS
+        return D3_OK
     }
+    return D3_PIXELS
+}
+
+// Two runs on purpose: one on the fresh engine and one after the deliberate hang's render-domain reset, so a silent 3D
+// pipe can be blamed on the reset (registers back at defaults) or on the batch itself.
+fn d3_before_hang(ks: u64) {
+    g_d3_pre_status = run_3d_trial(ks)
+    g_d3_pre_px_changed = igrcsdiag.px_changed()
 }
 
 fn fail(code: u64) {
@@ -345,9 +356,10 @@ fn stage(ks: u64) {
         return
     }
     let _p: u64 = run_pipe_batch()
+    d3_before_hang(ks)
     hang_trial()
     if g_hang_test == H_RECOVERED && ready() {
-        run_3d_trial(ks)
+        g_d3_status = run_3d_trial(ks)
     }
     serial.puts((&s_say[0]) as u64)
     serial.nl()
