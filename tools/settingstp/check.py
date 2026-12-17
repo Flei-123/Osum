@@ -5,10 +5,15 @@ import re, sys
 serial = sys.argv[1]
 raw = open(serial, "rb").read().decode("latin1")
 CTL = re.compile(r"^settings: controls page=(\d+) n=(\d+)$", re.M)
-TP = re.compile(r"^settings: touchpad ((?:\d+,){15}\d+) i=(\d+) ok=(\d)", re.M)
+TP = re.compile(r"^settings: touchpad ((?:\d+,){28}\d+) i=(\d+) ok=(\d)", re.M)
 RECT = re.compile(r"settings: rect name=(\w+) ")
 PAGE = 30
-NAMES = ("tptap", "tptap2", "tpdrag", "tpcorner", "tpnat", "tpscroll", "tpmom", "tppinch", "tpspd", "tpsw3", "tpsw4", "tptyp", "tpon", "tpedge", "tplock", "tpext")
+NAMES = ("tptap", "tptap2", "tpdrag", "tpcorner", "tpscroll", "tpmom", "tppinch", "tpspd", "tptyp", "tpon", "tpedge", "tplock",
+         "tpleave", "tpcur", "tpreset", "tpsens", "tpzone", "tpdir", "tpsw3", "tpsw4", "tptap3", "tptap4",
+         "tpx0", "tpx1", "tpx2", "tpx3", "tpx4", "tpx5", "tprel0", "tprel1")
+# Controls (not navigation) on the page: collapsed at start, everything open at the peak.
+CONTROLS_PEAK = 0
+GREYED_MIN = 0
 
 
 def rows(txt):

@@ -17,14 +17,15 @@ def judge(mouse, tp):
     types, res = schema_types(), []
     keys = dict(re.findall(r'var (k_\w+): \[u8; \d+\] = "([\w.]+)\\0"', mouse))
     calls = re.findall(r"mouse_bus_set\(\(&(k_\w+)\[0 as usize\]\) as u64, \w+, (true|false)\)", mouse)
-    res.append((len(calls) == 7, "mouse_store has 7 typed bus calls (%d)" % len(calls)))
+    res.append((len(calls) == 8, "mouse_store has 8 typed bus calls (%d)" % len(calls)))
     for k, flag in calls:
         want = types.get(keys.get(k, "")) == "bool"
         res.append(((flag == "true") == want, "%s sent as %s" % (keys.get(k), "bool" if want else "number")))
     res.append(("tp_v[(i) as usize], !tp_numeric(i))" in tp, "tp_store sends non-numeric rows as bool"))
     bk = re.search(r'tp_bk: \[u8; \d+\] = "(.*?)\\0\\0"', tp).group(1).split("\\0")
     numeric = [i for i, k in enumerate(bk) if types.get(k) == "int"]
-    res.append((numeric == [8, 9, 10], "tp_numeric rows 8..10 match the int keys in the schema"))
+    # Speed and the two swipe presets, then every option from sens on (zone, taps, custom map, cursor).
+    res.append((numeric == [8, 9, 10] + list(range(16, len(bk))), "tp_numeric rows (speed, swipes, sens..cursor) match the int keys in the schema"))
     return res
 
 
