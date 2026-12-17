@@ -85,7 +85,7 @@ if [ -x "$T/oracle_pan" ]; then
     nbad=$(grep -c '^FAIL' "$T/outp.txt")
     sed -n 's/^FAIL /  FAIL  oracle_pan: /p' "$T/outp.txt"
     [ "$nbad" = 0 ] && ok "oracle_pan: no FAIL line" || bad "oracle_pan: $nbad FAIL lines"
-    [ "$nok" -ge 15 ] && ok "oracle_pan: $nok promises OK (>= 15)" || bad "oracle_pan: only $nok OK (< 15)"
+    [ "$nok" -ge 25 ] && ok "oracle_pan: $nok promises OK (>= 25)" || bad "oracle_pan: only $nok OK (< 25)"
     pass=$((pass+nok))
 fi
 
@@ -183,7 +183,9 @@ mutate pnopan      's/if d_pan_zone\[d\] != 0 \&\& get_opt(dev, O_PAN) != 0 {/if
 mutate pnozone     's/if d_pan_zone\[d\] != 0 \&\&/if/' $OP $LD
 mutate pnopanopt   's/ \&\& get_opt(dev, O_PAN) != 0//' $OP $LD
 mutate pfingcancel 's/if n == 0 { return }$/if false { return }/' $OP $LD
-mutate pnoidle     's/if !moving { d_phase\[d\] = P_IDLE }//' $OP $LD
+mutate pnoidle     's/^    if !moving {$/    if false {/' $OP $LD
+mutate pnoscrollend 's/^    emit(EV_SCROLL_END, 0, 0, 0)$/    d_scrolled[d] = 0/' $OP $LD
+mutate pnoscrollflag 's/^    d_scrolled\[d\] = 1$/    d_scrolled[d] = 0/' $OP $LD
 mutate pnostale    's/now - p_t\[d\] > STALE_MS/false/' $OP pan.fi
 mutate pnodecay    's/- geom.sdiv(p_v\([xy]\)\[d\] \* (dt as i64), TAU_MS)/- 0/' $OP pan.fi
 mutate pnostop     's/if speed(p_vx\[d\], p_vy\[d\]) < STOP_V {/if false {/' $OP pan.fi

@@ -3,8 +3,8 @@
 # tools/touch/run.sh -- gate `touchptr`: a finger hides the pointer, a mouse move brings it back (QEMU, GUI stage held with wmhold).
 # Word `touchinj` replays two fingers (kernel/drv/hid/hidtouchsim.fi) ~1 s into the hold; the monitor moves the mouse once the "hidden" line shows.
 # Finger 0 lands on a window that opted in (F_TOUCH) and arrives as E_TOUCH_*; finger 1 lands on the desktop and stays mouse emulation.
-# A later one-finger flick inside the window (no longer opted in) must scroll like a flick on Windows: wheel notches while the finger moves,
-# more of them after the lift (inertia), and no mouse drag.
+# A later one-finger flick inside the window (no longer opted in) must scroll like a flick on Windows: pixel scroll steps while the finger moves,
+# more of them after the lift (inertia), and no mouse drag (the `scroll=` counter counts those steps).
 # Counter-proofs: no `touchinj` -> pointer never hidden; no mouse move -> hidden but never shown again; a kernel built without the
 # pan rule -> the same flick becomes a mouse drag and scrolls nothing.
 # Usage: bash tools/touch/run.sh      (TOUCHPTR_IMG=<kernel image> skips the build)

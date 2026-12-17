@@ -888,12 +888,32 @@ fn touch_click(state: u64, dev: u64, btn: u64) {
     mouse_report(state, dev, 0, 0, 0, 0, false)
 }
 
-fn touch_wheel(state: u64, dev: u64, r: u64) {
-    gfx.mouse_packet(state, 8, 0, 0, r, true)
-    gfx.mouse_now(state)
-    cadd(state, C_WHEEL, 1)
+// Finger pan / two-finger scroll: the pixels the contact moved, handed to the window server on the same sub-pixel channel as
+// the touchpad (1/16 px), so content sticks to the finger and inertia is smooth instead of whole mouse-wheel notches.
+// Default (touchscreen "natural" off) is direct manipulation: finger down = content down = scroll offset decreases.
+fn touch_scroll(state: u64, gd: u64, dx: i64, dy: i64) {
+    var sx: i64 = 0 - dx
+    var sy: i64 = 0 - dy
+    if direct.get_opt(gd, direct.O_NATURAL) != 0 {
+        sx = dx
+        sy = dy
+    }
+    if direct.get_opt(gd, direct.O_HSCROLL) == 0 {
+        sx = 0
+    }
+    sx = sx * tpcfg.SCROLL_UNIT
+    sy = sy * tpcfg.SCROLL_UNIT
+    if sx == 0 && sy == 0 {
+        return
+    }
+    gfx.mouse_scroll(state, sx, sy)
     cadd(state, C_TSCRL, 1)
-    trace_touch(state, 7, 0, r)
+    trace_touch(state, 7, 0, (sy as u64) & 0xFFFF)
+}
+
+fn touch_scroll_end(state: u64) {
+    gfx.mouse_scroll_end(state)
+    trace_scroll_end(state)
 }
 
 fn touch(state: u64, dev: u64, rid: u64, p: u64, art: u64) -> bool {
@@ -1066,8 +1086,10 @@ fn touch_apply(state: u64, dev: u64, gd: u64) {
             let pp: u64 = tset(state, a as u64, b as u64)
             mouse_report(state, dev, 0, 0, 0, 0, false)
             trace_touch(state, 4, pp, 0)
-        } else if kind == direct.EV_WHEEL {
-            touch_wheel_steps(state, dev, a, b)
+        } else if kind == direct.EV_SCROLL {
+            touch_scroll(state, gd, a, b)
+        } else if kind == direct.EV_SCROLL_END {
+            touch_scroll_end(state)
         } else if kind == direct.EV_PINCH {
             if b != 0 {
                 cadd(state, C_GZOOM, 1)
@@ -1122,29 +1144,6 @@ fn publish_direct(state: u64, kind: u64, a: i64, b: i64, c: i64) {
         hidev.gesture(state, dk, record.G_PINCH, 0, 0, a, b, now)
     } else if kind == direct.EV_SWIPE {
         hidev.gesture(state, dk, record.G_SWIPE, 0, 0, a, b, now)
-    }
-}
-
-fn touch_wheel_steps(state: u64, dev: u64, h: i64, v: i64) {
-    var c: i64 = 0
-    while c < h {
-        hwheel_step(state, 1)
-        c = c + 1
-    }
-    c = 0
-    while c > h {
-        hwheel_step(state, 0 - 1)
-        c = c - 1
-    }
-    c = 0
-    while c < v {
-        touch_wheel(state, dev, 1)
-        c = c + 1
-    }
-    c = 0
-    while c > v {
-        touch_wheel(state, dev, 15)
-        c = c - 1
     }
 }
 

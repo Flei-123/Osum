@@ -7,6 +7,9 @@ import touchgest.direct
 
 static mut n_kind: [i64; 12] = [0; 12]
 static mut s_b: [i64; 12] = [0; 12]
+// Every EV_SCROLL pixel delta (dy), in order, since the last clear().
+static mut sc_dy: [i64; 512] = [0; 512]
+static mut sc_n: i64 = 0
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -24,6 +27,7 @@ fn clear() {
         s_b[i] = 0
         i = i + 1
     }
+    sc_n = 0
 }
 
 fn collect() {
@@ -33,6 +37,10 @@ fn collect() {
         let k: usize = direct.ev_kind(i) as usize
         n_kind[k] = n_kind[k] + 1
         s_b[k] = s_b[k] + direct.ev_b(i)
+        if k as u64 == direct.EV_SCROLL && sc_n < 512 {
+            sc_dy[sc_n as usize] = direct.ev_b(i)
+            sc_n = sc_n + 1
+        }
         i = i + 1
     }
 }
@@ -87,6 +95,42 @@ fn run_ticks_until_idle(from: u64) -> u64 {
     return t
 }
 
+fn abs_i(v: i64) -> i64 {
+    if v < 0 { return 0 - v }
+    return v
+}
+
+fn max_abs_step() -> i64 {
+    var m: i64 = 0
+    var i: i64 = 0
+    while i < sc_n {
+        if abs_i(sc_dy[i as usize]) > m { m = abs_i(sc_dy[i as usize]) }
+        i = i + 1
+    }
+    return m
+}
+
+// Inertia steps may differ by the 1 px the sub-pixel remainder carries over, but must never grow beyond that.
+fn steps_fade() -> bool {
+    var i: i64 = 1
+    while i < sc_n {
+        if abs_i(sc_dy[i as usize]) > abs_i(sc_dy[(i - 1) as usize]) + 1 { return false }
+        if sc_dy[i as usize] > 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn half_sum(from: i64, to: i64) -> i64 {
+    var t: i64 = 0
+    var i: i64 = from
+    while i < to {
+        t = t + abs_i(sc_dy[i as usize])
+        i = i + 1
+    }
+    return t
+}
+
 fn main() -> i32 {
     begin_case(true)
     finger(0, 500, 800)
@@ -135,6 +179,36 @@ fn main() -> i32 {
     clear()
     tick(t2 + 60)
     chk("stopped inertia emits nothing", cnt(direct.EV_WHEEL) == 0)
+
+    // Content follows the finger 1:1 (pixel deltas, no notches), then coasts with fading steps and one end signal.
+    begin_case(true)
+    let t5: u64 = quick_swipe()
+    chk("pan: pixel deltas add up to the finger travel after the slop", sum_b(direct.EV_SCROLL) == 400 - 784)
+    chk("pan: no step bigger than one frame of finger travel, none above a quarter of the screen", max_abs_step() <= 16 && max_abs_step() <= 1664 / 4)
+    chk("pan: no end signal while the finger is down", cnt(direct.EV_SCROLL_END) == 0)
+    lift(t5 + 8)
+    clear()
+    var tf: u64 = t5 + 8
+    while direct.phase(0) == direct.P_FLING && tf < t5 + 6000 {
+        tf = tf + 16
+        tick(tf)
+    }
+    chk("inertia: enough pixel steps to look smooth", sc_n >= 10)
+    chk("inertia: steps only fade (never grow, never reverse)", steps_fade())
+    chk("inertia: first half travels further than the second half", half_sum(0, sc_n / 2) > half_sum(sc_n / 2, sc_n))
+    chk("inertia: one end signal when it dies out", cnt(direct.EV_SCROLL_END) == 1 && direct.phase(0) == direct.P_IDLE)
+
+    begin_case(true)
+    let t6: u64 = quick_swipe()
+    lift(t6 + 200)
+    chk("no inertia: the end signal comes with the lift", cnt(direct.EV_SCROLL_END) == 1)
+
+    begin_case(true)
+    let t7: u64 = quick_swipe()
+    lift(t7 + 8)
+    lift(t7 + 16)
+    finger(t7 + 24, 300, 300)
+    chk("a finger stopping the inertia ends the run once", cnt(direct.EV_SCROLL_END) == 1)
 
     begin_case(true)
     let t3: u64 = quick_swipe()

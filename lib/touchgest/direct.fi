@@ -6,7 +6,7 @@ import touchgest.pan
 
 export {
     MAX_DEV, MAX_CONTACT, MAX_EV,
-    EV_DOWN, EV_TAP, EV_LONG, EV_DRAG_BEGIN, EV_DRAG, EV_DRAG_END, EV_WHEEL, EV_SCROLL, EV_PINCH, EV_SWIPE,
+    EV_DOWN, EV_TAP, EV_LONG, EV_DRAG_BEGIN, EV_DRAG, EV_DRAG_END, EV_WHEEL, EV_SCROLL, EV_PINCH, EV_SWIPE, EV_SCROLL_END,
     P_IDLE, P_DOWN, P_DRAG, P_TWO, P_SCROLL, P_PINCH, P_SWIPE, P_DONE, P_PAN, P_FLING,
     O_ENABLED, O_SLOP_PX, O_LONG_MS, O_DTAP_MS, O_DTAP_PX, O_WHEEL_PX, O_NATURAL, O_PINCH, O_PINCH_STEP_PX,
     O_SWIPE, O_SWIPE_PX, O_HSCROLL, O_PALM_SIZE, O_LONG, O_PAN,
@@ -31,6 +31,8 @@ const EV_WHEEL: u64 = 7
 const EV_SCROLL: u64 = 8
 const EV_PINCH: u64 = 9
 const EV_SWIPE: u64 = 10
+// A scroll run is over (fingers up without inertia, inertia died out, or a new finger stopped it). Never sent without a prior EV_SCROLL.
+const EV_SCROLL_END: u64 = 11
 
 const P_IDLE: u64 = 0
 const P_DOWN: u64 = 1
@@ -85,6 +87,8 @@ static mut d_distl: [i64; 4] = [0; 4]
 static mut d_accx: [i64; 4] = [0; 4]
 static mut d_accy: [i64; 4] = [0; 4]
 static mut d_pacc: [i64; 4] = [0; 4]
+// 1 while an EV_SCROLL run is open, so exactly one EV_SCROLL_END closes it.
+static mut d_scrolled: [u64; 4] = [0; 4]
 static mut d_tap_t: [u64; 4] = [0; 4]
 static mut d_tap_x: [i64; 4] = [0; 4]
 static mut d_tap_y: [i64; 4] = [0; 4]
@@ -112,6 +116,7 @@ fn reset(dev: u64) {
     d_accx[d] = 0
     d_accy[d] = 0
     d_pacc[d] = 0
+    d_scrolled[d] = 0
     d_tap_n[d] = 0
     d_tap_t[d] = 0
     d_pan_zone[d] = 0
@@ -317,6 +322,13 @@ fn finish(dev: u64, now: u64) {
     d_phase[d] = P_IDLE
     d_n[d] = 0
     d_maxn[d] = 0
+    end_scroll(d)
+}
+
+fn end_scroll(d: usize) {
+    if d_scrolled[d] == 0 { return }
+    d_scrolled[d] = 0
+    emit(EV_SCROLL_END, 0, 0, 0)
 }
 
 fn notches(dev: u64, acc: i64) -> i64 {
@@ -330,6 +342,7 @@ fn notches(dev: u64, acc: i64) -> i64 {
 fn scroll_frame(dev: u64, d: usize, dcx: i64, dcy: i64) {
     if dcx == 0 && dcy == 0 { return }
     emit(EV_SCROLL, dcx, dcy, 0)
+    d_scrolled[d] = 1
     var hv: i64 = 0
     var vv: i64 = 0
     if numeric.iabs(dcx) > numeric.iabs(dcy) {
@@ -429,6 +442,7 @@ fn end(dev: u64) {
         if n == 0 { return }
         pan.stop(dev)
         d_phase[d] = P_IDLE
+        end_scroll(d)
     }
     if n == 0 {
         if d_phase[d] != P_IDLE { finish(dev, now) }
@@ -518,7 +532,10 @@ fn pan_frame(dev: u64, d: usize, now: u64) {
 fn fling_tick(dev: u64, d: usize, now: u64) {
     let moving: bool = pan.step(dev, now)
     scroll_frame(dev, d, pan.out_dx(), pan.out_dy())
-    if !moving { d_phase[d] = P_IDLE }
+    if !moving {
+        d_phase[d] = P_IDLE
+        end_scroll(d)
+    }
 }
 
 fn tick(dev: u64, now: u64) -> u64 {
