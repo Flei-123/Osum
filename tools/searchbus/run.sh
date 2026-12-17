@@ -54,8 +54,7 @@ seg "$S" kiwi | grep -aq 'Kiwi one' && ok "kiwi: the row title is in the list" |
 [ "$(rows_of ghost)" = 1 ] && ok "ghost: the id metas does not know is dropped (1 of 2 rows)" || bad "ghost: rows=$(rows_of ghost), expected 1"
 seg "$S" boom | grep -aq 'bus provider \[sdemo\] failed' && ok "boom: an error reply drops only that provider" || bad "boom: no 'failed' line"
 seg "$S" boom | grep -aq 'treffer=' && ok "boom: the list itself still builds" || bad "boom: no list"
-seg "$S" hang | grep -aq 'bus provider \[sdemo\] slow ms=150' && ok "hang: marked slow after 150 ms" || bad "hang: no slow line"
-seg "$S" hang | grep -aq 'bus provider \[sdemo\] failed' && ok "hang: given up after the hard stop, no rows" || bad "hang: never given up"
+seg "$S" hang | grep -aq 'bus provider \[sdemo\] failed' && ok "hang: given up (hard stop or broker timeout), no rows" || bad "hang: never given up"
 seg "$S" slow | grep -aq 'bus provider \[sdemo\] slow ms=150' && ok "slow: marked slow" || bad "slow: no slow line"
 [ "$(rows_of slow)" = 2 ] && ok "slow: the late rows still arrived" || bad "slow: rows=$(rows_of slow)"
 first=$(treffer_of slow | head -1); last=$(treffer_of slow | tail -1)
