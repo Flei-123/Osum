@@ -949,7 +949,7 @@ ARGS+=("/etc/time.conf=$OUT/time.conf" "/etc/ntp.conf=$OUT/ntp.conf")
 # SETBROKER2 (r1279): the pointer and power settings. Both files belong to root and exist from the first
 # boot with the built-in defaults (no change in behaviour); the signed-in person cannot write them, the
 # settings window changes them through /bin/settingsd (settings.set mouse.* / power.*), which runs as root.
-printf '# /etc/mouse.conf -- written by settingsd (keys mouse.*)\nspeed=100\naccel=0\nnatural=false\ngestures=true\n' > "$OUT/mouse.conf"
+printf '# /etc/mouse.conf -- written by settingsd (keys mouse.*)\nspeed=100\naccel=true\nnatural=false\ngestures=true\n' > "$OUT/mouse.conf"
 # W-TPSET2: touchpad defaults like Windows 11 (tap on, two-finger tap = right click, tap-and-drag on, corner off,
 # "down motion scrolls down", momentum on, pinch on, three/four finger swipe = apps + desktop). settingsd rewrites it.
 printf '# /etc/touchpad.conf -- written by settingsd (keys touchpad.*)\ntap=true\ntap2=true\ndrag=true\ncorner=true\nnatural=true\nscrollspeed=100\nmomentum=true\npinch=true\nscroll=true\nswipe3=1\nswipe4=1\ntyping=true\nenabled=true\n' > "$OUT/touchpad.conf"

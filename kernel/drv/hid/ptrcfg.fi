@@ -5,26 +5,32 @@
 // ONE place decides how far the pointer moves for a given device delta.
 // Every device (PS/2, USB mouse, I2C-HID touchpad) ends in
 // `ps2m.apply`, which calls `scale_axis` / `scale_wheel` below -- so the
-// curve is NOT per driver.
+// curve is NOT per driver. Only the device CLASS differs (mouse or
+// touchpad: nominal report rate and resolution, own sub-pixel remainder);
+// the touchpad driver names itself with `set_device` around its packets.
 //
 // The curve (all integer, no floats, exact and reproducible by the
-// reference in tools/ptrcfg/ref.py):
+// reference in tools/ptrcfg/winaccel_ref.py):
 //
 //   mag   = max(|dx|, |dy|) of the packet (counts per report)
-//   gain  = 256                               if accel == 0 or mag <= 1
-//           256 + accel * 8 * (min(mag,32)-1) otherwise   (1/256 units)
+//   gain  = 256                                 if accel is off
+//           lib/ptraccel/winaccel.fi gain_q8    otherwise: Windows "Enhance
+//           pointer precision" ballistics, 1/256 units
 //   out   = (v * speed * gain + remainder) / (100 * 256), truncated
-//           toward zero; the remainder is kept PER AXIS so slow motion
-//           never gets lost (speed 50 and v=1 moves every second packet).
+//           toward zero; the remainder is kept PER AXIS and PER DEVICE CLASS
+//           so slow motion never gets lost (speed 50 and v=1 moves every
+//           second packet).
 //
-// speed is in percent (10..400, default 100), accel is 0..5 (default 0
-// = flat, so every existing gate that measures exact pointer distances
-// is unchanged), natural flips the wheel sign.
+// speed is in percent (10..400, default 100). accel is a switch (the
+// "Enhance pointer precision" checkbox): `accel=true` / any number above 0 =
+// on. A file without the key leaves it OFF, so every gate that measures exact
+// pointer distances is unchanged; the image's /etc/mouse.conf and the settings
+// schema default carry `accel=true` (Windows default). natural flips the wheel sign.
 //
 // Config file /etc/mouse.conf, key=value lines (written by settingsd
 // from the `mouse.*` keys of /etc/settings.schema):
 //   speed=100
-//   accel=0
+//   accel=true
 //   natural=false
 // The kernel reads it once at start (`load`) and re-reads it when its
 // mtime changes (`poll`, idle task, about once a second).
@@ -37,9 +43,10 @@ import lib.kstate.ksio
 import serial
 import fs.fs
 import drv.hid.tpcfg
+import ptraccel.winaccel
 
 export {
-    scale_axis, scale_x, scale_y, scale_wheel, magnitude, set, speed, accel, natural, gestures, pointer_size, set_pointer_size, size_take, fps_on, fps_set, fps_toggle, fps_flush, mon_take, pg_take,
+    scale_axis, scale_x, scale_y, scale_wheel, magnitude, set, set_device, DEV_MOUSE, DEV_PAD, speed, accel, natural, gestures, pointer_size, set_pointer_size, size_take, fps_on, fps_set, fps_toggle, fps_flush, mon_take, pg_take,
     load, poll, selftest, loads, put_signed, P_PATH_LEN
 }
 
@@ -61,10 +68,22 @@ const O_PG: u64 = 0x168
 const O_SIZE: u64 = 0x400 // pointer size step 1..SIZE_MAX (config key `pointersize`, schema key pointer.size)
 const O_SIZEE: u64 = 0x408 // 1 = the size changed since the compositor last looked
 const O_GEST: u64 = 0x140 // r804: touchpad gestures on (config key `gestures`), 0 = off
+const O_PREMX: u64 = 0x410 // touchpad class remainders, same units as O_REMX/O_REMY
+const O_PREMY: u64 = 0x418
+const O_DEV: u64 = 0x420 // device class of the packet being scaled (DEV_*)
+
+const DEV_MOUSE: u64 = 0
+const DEV_PAD: u64 = 1
+// Nominal report rate and resolution per class: the time base of the speed (see winaccel.fi). USB boot mice poll at
+// 125 Hz by default; precision touchpads report at about 100 Hz in the units the pad driver hands over.
+const MOUSE_RATE_HZ: u64 = 125
+const MOUSE_DPI: u64 = 1000
+const PAD_RATE_HZ: u64 = 100
+const PAD_DPI: u64 = 500
 
 const SPEED_MIN: u64 = 10
 const SPEED_MAX: u64 = 400
-const ACCEL_MAX: u64 = 5
+const ACCEL_MAX: u64 = 1
 const SIZE_MAX: u64 = 4
 const DENOM: u64 = 25600 // 100 * 256
 const POLL_EVERY: u64 = 100
@@ -169,6 +188,26 @@ fn set(state: u64, sp: u64, ac: u64, nat: u64) {
     s(state, O_NAT, c)
     s(state, O_REMX, 0)
     s(state, O_REMY, 0)
+    s(state, O_PREMX, 0)
+    s(state, O_PREMY, 0)
+}
+
+// The touchpad driver brackets its packets with DEV_PAD ... DEV_MOUSE; everything else is a mouse.
+fn set_device(state: u64, dev: u64) {
+    s(state, O_DEV, dev)
+}
+
+fn rem_off(state: u64, axis_x: bool) -> u64 {
+    if g(state, O_DEV) == DEV_PAD {
+        if axis_x {
+            return O_PREMX
+        }
+        return O_PREMY
+    }
+    if axis_x {
+        return O_REMX
+    }
+    return O_REMY
 }
 
 fn absu(v: i64) -> u64 {
@@ -190,19 +229,17 @@ fn magnitude(dx: i64, dy: i64) -> u64 {
 }
 
 fn gain(state: u64, mag: u64) -> u64 {
-    let ac: u64 = accel(state)
-    if ac == 0 || mag <= 1 {
-        return 256
+    if accel(state) == 0 {
+        return winaccel.GAIN_ONE
     }
-    var m: u64 = mag
-    if m > 32 {
-        m = 32
+    if g(state, O_DEV) == DEV_PAD {
+        return winaccel.gain_q8(mag, PAD_RATE_HZ, PAD_DPI, winaccel.REF_PPI)
     }
-    return 256 + ac * 8 * (m - 1)
+    return winaccel.gain_q8(mag, MOUSE_RATE_HZ, MOUSE_DPI, winaccel.REF_PPI)
 }
 
-// One axis. `rem_off` is O_REMX or O_REMY.
-fn scale_axis(state: u64, v: i64, mag: u64, rem_off: u64) -> i64 {
+// One axis. `rem_at` is the remainder slot of the axis and device class (`rem_off`).
+fn scale_axis(state: u64, v: i64, mag: u64, rem_at: u64) -> i64 {
     let sp: u64 = speed(state)
     let gn: u64 = gain(state, mag)
     if sp == 100 && gn == 256 {
@@ -216,7 +253,7 @@ fn scale_axis(state: u64, v: i64, mag: u64, rem_off: u64) -> i64 {
     } else {
         total = mv as i64
     }
-    total = total + (g(state, rem_off) as i64)
+    total = total + (g(state, rem_at) as i64)
     var neg: bool = false
     if total < 0 {
         neg = true
@@ -225,19 +262,19 @@ fn scale_axis(state: u64, v: i64, mag: u64, rem_off: u64) -> i64 {
     let q: u64 = at / DENOM
     let r: u64 = at - q * DENOM
     if neg {
-        s(state, rem_off, (0 - (r as i64)) as u64)
+        s(state, rem_at, (0 - (r as i64)) as u64)
         return 0 - (q as i64)
     }
-    s(state, rem_off, r)
+    s(state, rem_at, r)
     return q as i64
 }
 
 fn scale_x(state: u64, dx: i64, dy: i64) -> i64 {
-    return scale_axis(state, dx, magnitude(dx, dy), O_REMX)
+    return scale_axis(state, dx, magnitude(dx, dy), rem_off(state, true))
 }
 
 fn scale_y(state: u64, dx: i64, dy: i64) -> i64 {
-    return scale_axis(state, dy, magnitude(dx, dy), O_REMY)
+    return scale_axis(state, dy, magnitude(dx, dy), rem_off(state, false))
 }
 
 // Wheel step (+1 / -1 / 0); natural scrolling flips it.
@@ -332,6 +369,8 @@ fn parse(state: u64, buf: u64, n: u64) {
             let x: u64 = number(buf, n, v)
             if x != 0xFFFFFFFFFFFFFFFF {
                 ac = x
+            } else {
+                ac = truth(buf, v)
             }
         }
         v = field_at(buf, n, at, (&k_nat[0]) as u64, 7)
@@ -586,22 +625,25 @@ fn put_signed(v: i64) {
     serial.dec(absu(v))
 }
 
-// Feed a fixed sequence of (dx, dy) packets and print the sums.
-fn run_case(state: u64, idx: u64, sp: u64, ac: u64, nat: u64) {
+// Feed a fixed sequence of (dx, dy) packets (scaled by `k`) from device class `dev` and print the sums.
+fn run_case(state: u64, idx: u64, sp: u64, ac: u64, nat: u64, dev: u64, k: u64) {
     var l_case: [u8; 14] = "ptrcfg: case \0"
     var l_sp: [u8; 5] = " sp=\0"
     var l_ac: [u8; 5] = " ac=\0"
+    var l_dev: [u8; 6] = " dev=\0"
+    var l_k: [u8; 4] = " k=\0"
     var l_x: [u8; 4] = " x=\0"
     var l_y: [u8; 4] = " y=\0"
     var l_w: [u8; 4] = " w=\0"
     set(state, sp, ac, nat)
+    set_device(state, dev)
     var sx: i64 = 0
     var sy: i64 = 0
     var i: u64 = 0
     while i < 24 {
         // deterministic pattern: magnitudes 1..24, mixed signs
-        var dx: i64 = ((i % 12) + 1) as i64
-        var dy: i64 = ((i * 5) % 7) as i64
+        var dx: i64 = (((i % 12) + 1) * k) as i64
+        var dy: i64 = (((i * 5) % 7) * k) as i64
         if i % 3 == 1 {
             dx = 0 - dx
         }
@@ -609,17 +651,22 @@ fn run_case(state: u64, idx: u64, sp: u64, ac: u64, nat: u64) {
             dy = 0 - dy
         }
         let mg: u64 = magnitude(dx, dy)
-        sx = sx + scale_axis(state, dx, mg, O_REMX)
-        sy = sy + scale_axis(state, dy, mg, O_REMY)
+        sx = sx + scale_axis(state, dx, mg, rem_off(state, true))
+        sy = sy + scale_axis(state, dy, mg, rem_off(state, false))
         i = i + 1
     }
     let w: i64 = scale_wheel(state, 1)
+    set_device(state, DEV_MOUSE)
     serial.puts((&l_case[0]) as u64)
     serial.dec(idx)
     serial.puts((&l_sp[0]) as u64)
     serial.dec(speed(state))
     serial.puts((&l_ac[0]) as u64)
     serial.dec(accel(state))
+    serial.puts((&l_dev[0]) as u64)
+    serial.dec(dev)
+    serial.puts((&l_k[0]) as u64)
+    serial.dec(k)
     serial.puts((&l_x[0]) as u64)
     put_signed(sx)
     serial.puts((&l_y[0]) as u64)
@@ -630,14 +677,17 @@ fn run_case(state: u64, idx: u64, sp: u64, ac: u64, nat: u64) {
 }
 
 fn selftest(state: u64) {
-    run_case(state, 0, 100, 0, 0)
-    run_case(state, 1, 200, 0, 0)
-    run_case(state, 2, 50, 0, 0)
-    run_case(state, 3, 100, 2, 0)
-    run_case(state, 4, 150, 3, 1)
-    run_case(state, 5, 400, 5, 0)
-    run_case(state, 6, 10, 1, 1)
-    run_case(state, 7, 9999, 99, 0)
+    run_case(state, 0, 100, 0, 0, DEV_MOUSE, 1)
+    run_case(state, 1, 200, 0, 0, DEV_MOUSE, 1)
+    run_case(state, 2, 50, 0, 0, DEV_MOUSE, 1)
+    run_case(state, 3, 100, 1, 0, DEV_MOUSE, 1)
+    run_case(state, 4, 150, 1, 1, DEV_MOUSE, 4)
+    run_case(state, 5, 400, 1, 0, DEV_MOUSE, 12)
+    run_case(state, 6, 10, 1, 1, DEV_MOUSE, 30)
+    run_case(state, 7, 9999, 99, 0, DEV_MOUSE, 30)
+    run_case(state, 8, 100, 1, 0, DEV_PAD, 1)
+    run_case(state, 9, 100, 1, 0, DEV_PAD, 12)
+    run_case(state, 10, 100, 0, 0, DEV_PAD, 12)
     // leave the state at the defaults: the live pointer is not touched
     set(state, 100, 0, 0)
 }

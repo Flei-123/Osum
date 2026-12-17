@@ -1,29 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import winaccel_ref
+
 DENOM = 25600
+# Device classes: nominal (report rate in Hz, resolution in dpi), see kernel/drv/hid/ptrcfg.fi.
+DEVICES = {0: (125, 1000), 1: (100, 500)}
 
 
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
-def gain(accel, mag):
-    if accel == 0 or mag <= 1:
+def gain(accel, mag, dev=0):
+    if accel == 0:
         return 256
-    return 256 + accel * 8 * (min(mag, 32) - 1)
+    rate, dpi = DEVICES[dev]
+    return winaccel_ref.gain_q8(mag, rate, dpi)
 
 
 class Ptr:
-    def __init__(self, speed, accel, nat):
+    def __init__(self, speed, accel, nat, dev=0):
         self.speed = clamp(speed, 10, 400)
-        self.accel = clamp(accel, 0, 5)
+        self.accel = clamp(accel, 0, 1)
         self.nat = 1 if nat else 0
+        self.dev = dev
         self.rem = [0, 0]
 
     def axis(self, v, mag, i):
-        gn = gain(self.accel, mag)
+        gn = gain(self.accel, mag, self.dev)
         if self.speed == 100 and gn == 256:
             return v
         total = v * self.speed * gn + self.rem[i]
@@ -36,12 +44,12 @@ class Ptr:
         return -r if self.nat else r
 
 
-def case(idx, sp, ac, nat):
-    p = Ptr(sp, ac, nat)
+def case(idx, sp, ac, nat, dev, k):
+    p = Ptr(sp, ac, nat, dev)
     sx = sy = 0
     for i in range(24):
-        dx = (i % 12) + 1
-        dy = (i * 5) % 7
+        dx = ((i % 12) + 1) * k
+        dy = ((i * 5) % 7) * k
         if i % 3 == 1:
             dx = -dx
         if i % 4 == 2:
@@ -49,12 +57,21 @@ def case(idx, sp, ac, nat):
         mg = max(abs(dx), abs(dy))
         sx += p.axis(dx, mg, 0)
         sy += p.axis(dy, mg, 1)
-    return "ptrcfg: case %d sp=%d ac=%d x=%d y=%d w=%d" % (
-        idx, p.speed, p.accel, sx, sy, p.wheel(1))
+    return "ptrcfg: case %d sp=%d ac=%d dev=%d k=%d x=%d y=%d w=%d" % (
+        idx, p.speed, p.accel, dev, k, sx, sy, p.wheel(1))
 
 
-CASES = [(100, 0, 0), (200, 0, 0), (50, 0, 0), (100, 2, 0), (150, 3, 1),
-         (400, 5, 0), (10, 1, 1), (9999, 99, 0)]
+# (speed, accel, natural, device class, packet scale k); accel 1 = Enhance pointer precision. Cases 6/7 reach the
+# extrapolated segment beyond the last knee (counts per ms above 40), case 7 also checks the clamps.
+CASES = [(100, 0, 0, 0, 1), (200, 0, 0, 0, 1), (50, 0, 0, 0, 1), (100, 1, 0, 0, 1), (150, 1, 1, 0, 4),
+         (400, 1, 0, 0, 12), (10, 1, 1, 0, 30), (9999, 99, 0, 0, 30), (100, 1, 0, 1, 1), (100, 1, 0, 1, 12),
+         (100, 0, 0, 1, 12)]
+
+
+def e2e_accel(dev, label):
+    # One 20-count packet, speed 100, Enhance pointer precision on: the pointer starts at x=100.
+    p = Ptr(100, 1, 0, dev)
+    return "ptrcfg: e2e %s x=%d" % (label, 100 + p.axis(20, 20, 0))
 
 
 def e2e():
@@ -78,10 +95,12 @@ def pointer(form, uisc, level):
 
 
 if __name__ == "__main__":
-    for i, (sp, ac, nat) in enumerate(CASES):
-        print(case(i, sp, ac, nat))
+    for i, (sp, ac, nat, dev, k) in enumerate(CASES):
+        print(case(i, sp, ac, nat, dev, k))
     print(e2e())
     print("ptrcfg: e2e hw=%d" % Ptr(200, 0, 1).wheel(1))
+    print(e2e_accel(0, "mouse"))
+    print(e2e_accel(1, "pad"))
     for uisc in (1, 2):
         for level in (1, 2, 3, 4):
             print(pointer(0, uisc, level))

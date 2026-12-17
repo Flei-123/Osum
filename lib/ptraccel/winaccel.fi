@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Windows-style pointer ballistics ("Enhance pointer precision"): the published Windows 7+ SmoothMouseXCurve /
+// SmoothMouseYCurve knee points (pointer speed 6/11) turned into an integer gain. Pure arithmetic, no kernel state;
+// kernel/drv/hid/ptrcfg.fi owns the per-device remainders. Oracle: tools/ptrcfg/winaccel_ref.py.
+//
+// Model (the community derivation used for libinput custom curves, written out in docs/INPUT.md):
+//   v     = counts per report * reports per second / 1000 * 1000 / device dpi      (counts per ms, at 1000 dpi)
+//   out   = Y(v) * ppi / 1000                                                      (pixels per ms)
+//   gain  = out / v                                                                (pixels per count)
+// Y(v) is linear between the five knees and extrapolates the last segment beyond the last knee, as Windows does.
+// All values are fixed point; velocities and curve points are 16.16, the result is 1/256 units (256 = 1 px/count).
+// The time base is the device's nominal report rate, not a measured interval: USB reports arrive in bursts and a
+// measured dt would make the speed (and so the gain) jitter, which Windows 7+ avoids the same way (fixed rate).
+
+export { gain_q8, velocity_q16, curve_y_q16, REF_PPI, GAIN_ONE, KNEES }
+
+const GAIN_ONE: u64 = 256
+const KNEES: u64 = 5
+const FRAC_ONE: u64 = 65536
+const REF_DPI: u64 = 1000
+// Display density of the published model (libinput's Windows-curve derivation uses 157 px/inch): the gain scales
+// linearly with it. dispscale picks the UI scale so that logical density stays near 96 on every panel, so there is
+// no per-resolution term: the same hand motion crosses the same fraction of the screen at any resolution.
+const REF_PPI: u64 = 157
+
+// Registry values (16.16): 0x6E15 = 0.43, 0x14000 = 1.25, 0x3DC29 = 3.86, 0x280000 = 40 counts/ms.
+fn knee_x(i: u64) -> u64 {
+    if i == 1 {
+        return 0x6E15
+    }
+    if i == 2 {
+        return 0x14000
+    }
+    if i == 3 {
+        return 0x3DC29
+    }
+    if i == 4 {
+        return 0x280000
+    }
+    return 0
+}
+
+// 0x111FD = 1.070, 0x42400 = 4.141, 0x12FC00 = 18.984, 0x1BBC000 = 443.75 (pixels per ms at the model density).
+fn knee_y(i: u64) -> u64 {
+    if i == 1 {
+        return 0x111FD
+    }
+    if i == 2 {
+        return 0x42400
+    }
+    if i == 3 {
+        return 0x12FC00
+    }
+    if i == 4 {
+        return 0x1BBC000
+    }
+    return 0
+}
+
+// Counts per ms at 1000 dpi in 16.16 for a packet of `mag` counts from a device reporting `rate_hz` times a second.
+fn velocity_q16(mag: u64, rate_hz: u64, dpi: u64) -> u64 {
+    return mag * rate_hz * FRAC_ONE / dpi
+}
+
+// Y(v): piecewise linear through the knees, last segment extended. v and the result are 16.16.
+fn curve_y_q16(v: u64) -> u64 {
+    var seg: u64 = 0
+    while seg < KNEES - 2 && v >= knee_x(seg + 1) {
+        seg = seg + 1
+    }
+    let x0: u64 = knee_x(seg)
+    let x1: u64 = knee_x(seg + 1)
+    let y0: u64 = knee_y(seg)
+    let y1: u64 = knee_y(seg + 1)
+    return y0 + (v - x0) * (y1 - y0) / (x1 - x0)
+}
+
+// Gain in 1/256 units for a packet. A zero packet or a zero density has no gain to speak of: 1.0.
+fn gain_q8(mag: u64, rate_hz: u64, dpi: u64, ppi: u64) -> u64 {
+    if mag == 0 || rate_hz == 0 || dpi == 0 || ppi == 0 {
+        return GAIN_ONE
+    }
+    let v: u64 = velocity_q16(mag, rate_hz, dpi)
+    if v == 0 {
+        return GAIN_ONE
+    }
+    return curve_y_q16(v) * ppi * GAIN_ONE / (v * REF_DPI)
+}

@@ -57,6 +57,32 @@ api.next_gesture()                  // skips raw records, returns the gesture ki
 `O_ENABLED 1`, `O_SLOP_PX 12`, `O_LONG_MS 650`, `O_DTAP_MS 300`, `O_DTAP_PX 32`, `O_WHEEL_PX 40`, `O_NATURAL 0`, `O_PINCH 1`, `O_PINCH_STEP_PX 48`, `O_SWIPE 1`, `O_SWIPE_PX 120`, `O_HSCROLL 1`, `O_PALM_SIZE 0` (off), `O_LONG 1`.
 Touch pad options (`lib/touchgest/gest.fi`) come from `/etc/touchpad.conf` (`tpcfg.fi`) and `/etc/mouse.conf`. There is no config file for the touch screen options yet; the kernel uses the defaults.
 
+## 4b. Pointer ballistics ("Enhance pointer precision")
+
+One place scales every relative pointer delta: `kernel/drv/hid/ptrcfg.fi` (called from `ps2m.apply`, so PS/2 mice, USB mice and
+the touchpad share it). The switch is the setting `mouse.accel` (bool, schema default `true`, label "Enhance pointer precision");
+`/etc/mouse.conf` carries `accel=true|false` (a number above 0 also means on, the old 0..5 slider values keep working as "on").
+A file WITHOUT the key leaves it off, so gates that measure exact pointer distances stay bit-identical; the product image
+(`tools/usbimg/build.sh`) writes `accel=true`. Off = gain 1.0, the exact path of before (`speed` percent still applies).
+
+The curve is `lib/ptraccel/winaccel.fi`: the Windows 7+ SmoothMouseXCurve/SmoothMouseYCurve knee points at pointer speed 6/11
+(X 0, 0.43, 1.25, 3.86, 40 counts/ms; Y 0, 1.07, 4.14, 18.98, 443.75), linear between knees, last segment extended:
+
+    v    = counts per report * report rate / 1000 * (1000 / device dpi)       counts/ms at 1000 dpi
+    gain = Y(v) * ppi / 1000 / v                                              pixels per count, ppi = 157
+
+- Time base = the NOMINAL report rate of the device class (mouse 125 Hz at 1000 dpi, touchpad 100 Hz at 500 dpi), not a measured
+  interval: bursty USB reports would make a measured speed jitter (Windows 7+ uses a fixed rate for the same reason).
+- Display: Windows divides the screen density by the UI scale factor; `dispscale` already picks the scale so the logical density
+  is about the same on every panel, so there is no per-resolution term, only the constant `REF_PPI`. Gain scales linearly with it.
+  The refresh rate plays no part (the speed is per millisecond, not per frame).
+- Per device: the touchpad driver brackets its packets with `ptrcfg.set_device(DEV_PAD)`; the class picks rate/dpi and keeps its
+  own sub-pixel remainder. `touchpad.cursor` (percent, in `hidin.pad_show`) and `mouse.speed` still multiply on top.
+- Slow motion is slower than 1:1 (gain 0.39 at one count per report), fast motion faster (1.7 at 400 counts): at 125 Hz / 1000 dpi
+  the table is gain 0.39 (mag 1-2), 0.50 (8), 0.81 (32), 1.33 (64), 1.58 (127). Constants are NOT tuned on a device yet.
+- Gate: `tools/ptrcfg/run.sh` (curve oracle `tools/ptrcfg/winaccel_oracle.fi` against `winaccel_ref.py`, 4 mutants; kernel case lines
+  and `ptrcfg: e2e mouse|pad` through `ps2m.usb_packet`).
+
 ## 5. Add a quirk (one row)
 
 `lib/touchev/quirk.fi`, table `ROWS`, four numbers per row: bus (0 any, 1 USB, 2 I2C, 3 Bluetooth, 4 virtual), vid, pid (0xFFFF = any), flags. Replace a free row (`0xFF, 0, 0, 0`):
