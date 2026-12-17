@@ -21,6 +21,7 @@ a capability list), Firn services contract v1 (docs/services-contract.md in the 
 | `outputs` | `native`, `web` or both | no | strict: required; default `native`; a `service` has no web output |
 | `perm` | catalogue below | no | ceiling of the app |
 | `service` `actions` `opens` `sandbox` | bus names (<=16 octets, app namespace), ACTIONS file, extensions, `files` | no | unchanged |
+| `search` | start menu search sources, comma separated: `pages`, `files`, `index:<path>` (docs/SEARCH-PROVIDERS.md) | yes (appdir reads it) | unchanged |
 | `web.entry` `web.font` `web.memory` | `<name>.wasm`, `<name>.ttf`, MiB 16..4096 (default 256) | no | only with `outputs` containing `web`; project must hold an SVG icon (`symbol.svg`) |
 | `x-...` | custom | no | kept under `custom` in JSON |
 

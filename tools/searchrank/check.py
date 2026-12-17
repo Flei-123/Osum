@@ -33,7 +33,7 @@ def last_search(lines, query):
         m = re.match(r"launcher: treffer i=(\d+) name=\[(.*)\] exec=\[(.*)\]", line)
         if m:
             apps.append((m.group(2), m.group(3)))
-        m = re.match(r"launcher: best name=\[(.*)\]", line)
+        m = re.match(r"launcher: top name=\[(.*)\]", line)
         if m:
             best = m.group(1)
         m = re.match(r"launcher: setting \[(.*?)\](?: path=\[(.*)\])?$", line)

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/lnrows.fi -- the merged result list as table rows: text blob, icons, serial log
+profile app
+
+import appdir
+import nidx
+import startsearch.merge
+import startsearch.provider
+import launcher.lndebug
+import launcher.lnprov
+import launcher.lnstate
+
+// The blob is NUL-ended; rows past this fill level are dropped (a row is name TAB subtitle NL).
+const ITEMS_LIMIT: u64 = 3800
+const TAB: u64 = 9
+const NEWLINE: u64 = 10
+
+fn append(at: u64, src: u64) -> u64 {
+    var w: u64 = at
+    var j: u64 = 0
+    while (*((src + j) as *mut u8)) != 0 as u8 && w < ITEMS_LIMIT {
+        lnstate.items[(w) as usize] = *((src + j) as *mut u8)
+        w = w + 1
+        j = j + 1
+    }
+    return w
+}
+
+// Fills `lnstate.items` / `lnstate.colors` from the merged rows; returns how many rows fit.
+fn fill() -> u64 {
+    var lp: u64 = 0
+    var row: u64 = 0
+    while row < merge.count() && lp < ITEMS_LIMIT - 200 {
+        let p: provider.Provider = lnprov.at(merge.provider_of(row))
+        let payload: u64 = merge.ref_of(row)
+        lnstate.colors[(row) as usize] = p.icon(payload)
+        lp = append(lp, p.title(payload))
+        lnstate.items[(lp) as usize] = TAB as u8
+        lp = append(lp + 1, p.subtitle(payload))
+        lnstate.items[(lp) as usize] = NEWLINE as u8
+        lp = lp + 1
+        row = row + 1
+    }
+    lnstate.items[(lp) as usize] = 0 as u8
+    return row
+}
+
+fn count_of(prov: u64, rows: u64) -> u64 {
+    var n: u64 = 0
+    var r: u64 = 0
+    while r < rows {
+        if merge.provider_of(r) == prov {
+            n = n + 1
+        }
+        r = r + 1
+    }
+    return n
+}
+
+// One serial line per row. The `treffer` / `file` / `setting` / `store` shapes are what the host gates parse
+// (tools/searchrank/check.py, tools/startmenu): kept as they were, `i` is now the row in the one list.
+fn log_rows(rows: u64) {
+    var s_e: [u8; 21] = "launcher: treffer \0\0\0"
+    var s_f: [u8; 16] = "launcher: file \0"
+    var s_s: [u8; 20] = "launcher: setting [\0"
+    var s_t: [u8; 18] = "launcher: store [\0"
+    var s_r: [u8; 18] = "launcher: row [\0\0\0"
+    var si: [u8; 4] = "i=\0\0"
+    var sn: [u8; 8] = "name=[\0\0"
+    var sx: [u8; 10] = "] exec=[\0\0"
+    var sp: [u8; 8] = " path=[\0"
+    var sz: [u8; 4] = "]\0\0\0"
+    var r: u64 = 0
+    while r < rows {
+        let id: u64 = merge.provider_of(r)
+        let p: provider.Provider = lnprov.at(id)
+        let payload: u64 = merge.ref_of(r)
+        if id == lnprov.P_APPS {
+            lndebug.say((&s_e[0 as usize]) as u64)
+            lndebug.kv((&si[0 as usize]) as u64, r)
+            lndebug.say((&sn[0 as usize]) as u64)
+            lndebug.say(p.title(payload))
+            lndebug.say((&sx[0 as usize]) as u64)
+            lndebug.say(appdir.exec_of(payload))
+        } else if id == lnprov.P_FILES {
+            lndebug.say((&s_f[0 as usize]) as u64)
+            lndebug.kv((&si[0 as usize]) as u64, r)
+            lndebug.say((&sn[0 as usize]) as u64)
+            let _n: u64 = nidx.path_of(payload, (&lnstate.path[0 as usize]) as u64, 250)
+            lndebug.say((&lnstate.path[0 as usize]) as u64)
+        } else if id == lnprov.P_SETTINGS {
+            lndebug.say((&s_s[0 as usize]) as u64)
+            lndebug.say(p.title(payload))
+            lndebug.say((&sz[0 as usize]) as u64)
+            lndebug.say((&sp[0 as usize]) as u64)
+            lndebug.say(p.subtitle(payload))
+        } else if id == lnprov.P_STORE {
+            lndebug.say((&s_t[0 as usize]) as u64)
+            lndebug.say(p.title(payload))
+        } else {
+            lndebug.say((&s_r[0 as usize]) as u64)
+            lndebug.say(p.title(payload))
+        }
+        lndebug.say((&sz[0 as usize]) as u64)
+        lndebug.nl()
+        r = r + 1
+    }
+}

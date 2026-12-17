@@ -43,3 +43,10 @@ the person actually granted (default deny).
 - **`window.float`** (S2 built): a window above the normal ones, layer `L_FLOAT`, never `L_TOP`; without the right `WS_LAYER` returns `E_RIGHTS`, revoking it drops the window back to `L_NORMAL`.
 - **`hotkey`** (S3 built, `docs/HOTKEYS.md`): the helper `hotkeyd` owns the key and calls the app's named bus action (e.g. `jarvismini.toggle`); a line in `/etc/hotkeys.conf` for an app without the right is refused, never bound. Granted by the person like the microphone, NOT in the automatic grant.
 - `min_os` is declared only (the OS has no version number yet).
+
+## Making your app searchable from the start menu
+
+Add `search=` to INFO (see docs/SEARCH-PROVIDERS.md): `search=pages` (your pages), `search=files` (file names),
+`search=index:/var/lib/<app>/search.idx` (static index, lines `title TAB subtitle TAB argument`). The live
+`search=bus:<prefix>` protocol (`query`, `metas`, `activate`, optional `open_full` as action-bus actions) is specified there
+and not built yet.

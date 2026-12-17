@@ -1,0 +1,115 @@
+# Start menu search providers
+
+One search bar finds everything: programmes, Settings pages, files, Store entries, system commands, the
+answer to a calculation, and the content of apps that opt in. Every source is a **provider** behind ONE
+interface; the launcher merges all answers into **one list sorted by relevance** (no best-match card).
+Models: GNOME Shell `SearchProvider2`, KDE KRunner, PowerToys Run, Spotlight.
+
+Status legend: **built** = in main and covered by `tools/startsearch/run.sh` (host) or compiled into the launcher;
+**planned** = specified here, not written (see "What is not built yet").
+
+## 1. The in-process interface (built)
+
+`lib/startsearch/provider.fi`, one struct per source, registered in `kernel/user/launcher/lnprov.fi`:
+
+| callback | meaning |
+|---|---|
+| `cats` | bit mask of the category chips (All, Apps, Documents, Settings, Folders) in which the provider takes part; others are not even asked |
+| `query(term, max) -> n` | keeps up to `n` hits inside the provider |
+| `ref_at(i)` | payload of hit `i` (an opaque number: app index, page id, file index, result id, ...) |
+| `key_at(i)` | sort key of hit `i` (section 3); read right after `query` |
+| `title/subtitle/icon(ref)` | how the row looks |
+| `open(ref)` | Enter / click on the row |
+
+Built-in providers (registration order = tie order): calculator, apps, commands, Settings pages, in-app index,
+Store, files. `lib/startsearch/merge.fi` asks them in that order and merges; **nothing in `lnfind` knows a provider by name**
+(`lnrows.log_rows` names them only for the serial log the gates parse).
+
+## 2. External providers over the action bus (planned, protocol fixed here)
+
+An app becomes a provider by declaring it in INFO and in its `ACTIONS` file (docs/ACTION-BUS.md section 3):
+
+```
+search=bus:notes           INFO: "I answer search requests under the action prefix notes.search"
+```
+```
+action notes.search.query   read  "Result ids for the search words"
+  arg terms string required "The words typed, one string"
+  returns ids string "Result ids, one per line, best first, at most 20"
+action notes.search.metas   read  "Title, subtitle and icon for result ids"
+  arg ids string required "Result ids, one per line"
+  returns metas string "per id one line:  id TAB title TAB subtitle TAB icon"
+action notes.search.activate write "Open one result"
+  arg id string required "A result id from query"
+  arg terms string "The words typed"
+action notes.search.open_full write "Open the app with the search words (optional)"
+  arg terms string required "The words typed"
+```
+
+Rules:
+
+* **Same four calls for every app** (`query`, `metas`, `activate`, optional `open_full`); the launcher has no per-app code.
+  Mirrors `GetInitialResultSet` / `GetResultMetas` / `ActivateResult` / `LaunchSearch`.
+* **Rights.** `query` and `metas` are `read` actions through the broker like every other call: the launcher is
+  the client, the broker checks the user's grants, a sandboxed app receives only the `terms` string and
+  returns ids; it never sees the launcher, other rows or the file index. `activate` / `open_full` are `write`.
+* **Async with a deadline.** The launcher sends `query` to every provider at once and does not wait for the slowest:
+  built-in providers answer synchronously, bus providers get **150 ms** per provider. Rows from a provider that
+  answers later are **appended** to the list when they arrive (the table is rebuilt, the selection stays on the same row).
+  A provider over the deadline is logged (`launcher: provider slow name=... us=...`) and skipped for the term after three strikes.
+* **Running or startable.** `app_not_running` makes the launcher start the app once (hidden, `start` with `--provider`)
+  and retry within the same deadline; an app that cannot be started is skipped and logged.
+* **Failure is local.** `err ...`, a crash of the provider, a timeout, ids that `metas` does not know, or garbage
+  lines drop **only that provider's rows**; the list and the other providers are unaffected. `activate` on an id
+  that no longer exists answers `err bad_arg`; the launcher keeps the menu open.
+* Keys of a result row: `id` is opaque and at most 64 octets; title 48, subtitle 64.
+
+Sort key of external rows: tier of the title/subtitle match computed by the launcher (section 3), kind `in-app`.
+The app only returns ids in its own best-first order, which breaks ties.
+
+## 3. One score for all rows (built)
+
+`lib/startsearch/rowkey.fi`. Smaller sorts first:
+
+    tier (exact < prefix < word start < acronym < substring < keyword < typo < info < fuzzy; fui.searchrank)
+    | kind (calculator, app, command, setting, in-app, store, file)
+    | recent use (startuse count, learned query, newest of the six last started programmes boost)
+
+Tier is the most significant part: an exact Settings page beats a substring programme. The calculator row has key 0
+and is always on top. Equal keys keep provider registration order, then the provider's own hit order, so the same
+term over the same data always gives the same list. Enter starts row 0, Up/Down move through the one list.
+
+## 4. Manifest key `search=`
+
+Comma separated sources in INFO (read by `appdir`, listed in docs/manifest-v2.md):
+
+| source | built | meaning |
+|---|---|---|
+| `pages` | yes | the app's pages are searchable: the Settings provider is on while an installed app declares it (Settings does) |
+| `files` | yes | the app browses files: the file name provider is on while an installed app declares it (Explorer does) |
+| `index:<absolute path>` | yes (interim) | static index file, one line `title TAB subtitle TAB argument` (`lib/startsearch/indexline.fi`); a hit starts the app with the argument. Offline fallback for apps that cannot answer live |
+| `bus:<prefix>` | **planned** | the live protocol of section 2 |
+
+Store, Editor and Mail add themselves later with `search=bus:<prefix>` and four actions; no launcher change.
+
+## 5. Other providers
+
+* **Calculator** (`lib/startsearch/calc.fi`, pure, no eval): `+ - * / x : ^ %`, parentheses, `sqrt abs round floor ceil`,
+  `15% of 80`, comma or dot as decimal mark. Needs at least one operator or function (a bare `2048` is not a calculation).
+  Enter copies the result to the clipboard.
+* **Commands** (`pvcmd.fi`): shut down, restart, lock, sign out, Wi-Fi settings, toggle dark mode; titles and synonyms in
+  `locale/*/messages` under `launcher.cmd.<name>[.keys]`. From three typed letters on. Shut down and restart ask for confirmation as in the power menu.
+
+## 6. What is not built yet
+
+* The bus transport of section 2 (`search=bus:`), its async deadline, the start-on-demand and the test provider app with
+  counter-proofs (timeout, crashing provider, unknown id). Only the in-process interface, the registry, the deadline-free
+  built-in providers and the static `index:` transport exist.
+* Section headers inside the list (optional wish).
+* QEMU run of the new commands and the calculator row on a device (host tests and compile only).
+
+## 7. Tests
+
+`bash tools/startsearch/run.sh` (host, seconds): calculator (38 checks), sort key, provider registry + merge (17 checks: order,
+category filter, cap, determinism, index line parser) and "the launcher compiles with every provider registered".
+QEMU: `tools/searchrank/ui.sh` (ranking on the real menu), `startnav`, `startrecent`, `startsmall`, `startctx`, `startheads`, `powermenu`, `startfresh`, `k15`.

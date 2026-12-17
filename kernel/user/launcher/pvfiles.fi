@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/pvfiles.fi -- search provider: files and folders by name (index nidx; declared as `search=files`)
+profile app
+
+import ulib
+import libc.text
+import nidx
+import uitheme
+import startrank
+import startlearn
+import startsearch.provider
+import startsearch.rowkey
+import launcher.lndebug
+import launcher.lnsrcdecl
+import launcher.lnstate
+
+const MAX_HITS: u64 = 32
+const INDEX_RANK_MAX: u64 = 64
+const PATH_MAX: u64 = 250
+const SLASH: u64 = 47
+
+static mut ranked: [u64; 64] = [0 as u64; 64]
+static mut hits: [u64; 32] = [0 as u64; 32]
+static mut keys: [u64; 32] = [0 as u64; 32]
+static mut count: u64 = 0
+static mut path: [u8; 256] = [0 as u8; 256]
+static mut source: [u8; 6] = "files\0"
+
+// The Documents / Folders chips keep only plain files / only directories.
+fn wanted(f: u64) -> bool {
+    if lnstate.g_cat != lnstate.CAT_DOCS && lnstate.g_cat != lnstate.CAT_FOLDERS {
+        return true
+    }
+    return nidx.is_dir_at(f) == (lnstate.g_cat == lnstate.CAT_FOLDERS)
+}
+
+fn query(term: u64, max: u64) -> u64 {
+    count = 0
+    if lnstate.without_index || text.length(term) == 0 || !lnsrcdecl.declared((&source[0 as usize]) as u64) {
+        return 0
+    }
+    let total: u64 = startrank.rank_files(term, (&ranked[0 as usize]) as u64, INDEX_RANK_MAX)
+    var k: u64 = 0
+    while k < total && count < MAX_HITS {
+        // keys come from startrank's shared table: copy them while it is still ours
+        if wanted(ranked[(k) as usize]) {
+            hits[(count) as usize] = ranked[(k) as usize]
+            keys[(count) as usize] = rowkey.from_rank_key(startrank.key_at(k), rowkey.KIND_FILE)
+            count = count + 1
+        }
+        k = k + 1
+    }
+    return count
+}
+
+fn ref_at(h: u64) -> u64 {
+    return hits[(h) as usize]
+}
+
+fn key_at(h: u64) -> u64 {
+    return keys[(h) as usize]
+}
+
+fn title(f: u64) -> u64 {
+    return nidx.name_at(f)
+}
+
+// The folder the file lives in: the path up to its last slash ("/" for a top level entry).
+fn subtitle(f: u64) -> u64 {
+    let p: u64 = (&path[0 as usize]) as u64
+    let _n: u64 = nidx.path_of(f, p, PATH_MAX)
+    var cut: u64 = 0
+    var i: u64 = 0
+    while (*((p + i) as *mut u8)) != 0 as u8 {
+        if (*((p + i) as *mut u8)) as u64 == SLASH {
+            cut = i
+        }
+        i = i + 1
+    }
+    if cut == 0 {
+        cut = 1
+    }
+    *((p + cut) as *mut u8) = 0 as u8
+    return p
+}
+
+fn icon(f: u64) -> u64 {
+    return uitheme.theme(uitheme.C_TEXT_MUTED)
+}
+
+fn open(f: u64) -> u64 {
+    var s_df: [u8; 22] = "launcher: open file [\0"
+    var s_zu: [u8; 4] = "]\0\0\0"
+    var s_op: [u8; 8] = " pid=\0\0\0"
+    var argv0: [u64; 4] = [0; 4]
+    var file_tok: [u8; 24] = [0 as u8; 24]
+    let _n: u64 = nidx.path_of(f, (&path[0 as usize]) as u64, PATH_MAX)
+    let pid: u64 = ulib.sys(lnstate.SYS_FOPEN, (&path[0 as usize]) as u64, (&argv0[0 as usize]) as u64, 0)
+    startrank.file_token(nidx.name_at(f), (&file_tok[0 as usize]) as u64)
+    startlearn.record((&lnstate.search_field[0 as usize]) as u64, (&file_tok[0 as usize]) as u64)
+    lndebug.say((&s_df[0 as usize]) as u64)
+    lndebug.say((&path[0 as usize]) as u64)
+    lndebug.say((&s_zu[0 as usize]) as u64)
+    lndebug.say((&s_op[0 as usize]) as u64)
+    lndebug.sayn(pid)
+    lndebug.nl()
+    return 0
+}
+
+fn provider() -> provider.Provider {
+    return provider.Provider {
+        cats: provider.cat_bit(lnstate.CAT_ALL) | provider.cat_bit(lnstate.CAT_DOCS) | provider.cat_bit(lnstate.CAT_FOLDERS),
+        query: query, ref_at: ref_at, key_at: key_at,
+        title: title, subtitle: subtitle, icon: icon, open: open
+    }
+}
