@@ -343,6 +343,8 @@ Value H/M/L, effort S/M/L, risk L/M/H. "R" = already on the roadmap (no duplicat
 
 Dependencies: 1 needs 2; 4 needs the file-type registry; 5 needs 4 and 11; 20 needs `runtime-wine`, 1 and 2; 7 needs the outcome of 8; 18 comes before AUDIT-13.
 
+Addendum (drivers incl. GPU/NVIDIA, native-only leaks, per-folder grants + Steam, search providers; roadmap r1845-r1855): `docs/research/DRIVERS-SANDBOX-SEARCH-2026-12.md`.
+
 ## 7. Sources
 
 - Flatpak portals and document portal: https://github.com/flatpak/flatpak/wiki/Portals , https://docs.flatpak.org/en/latest/sandbox-permissions.html , https://blogs.gnome.org/mclasen/2018/07/19/flatpak-a-look-behind-the-portal/
