@@ -1,0 +1,93 @@
+profile kernel
+
+// Eight-dot boot spinner: ONE definition of geometry, fade and anti-aliasing, used by the loader
+// (boot/common/splash.fi) and by the kernel (kernel/gfx/bootsplash.fi). The kernel continues the
+// loader's spinner pixel for pixel, so both sides must compute the same numbers.
+
+export { DOT_COUNT, SUBPIXEL, HALF_REF, RADIUS_REF, unit, unit_sub, center_x16, radius16, dot_x16, dot_y16, age, level, pixel_value, coverage }
+
+const REF_HEIGHT: u64 = 1080
+const HALF_REF: u64 = 16
+const RADIUS_REF: u64 = 3
+const DOT_COUNT: u64 = 8
+const SUBPIXEL: u64 = 16
+const SAMPLE_STEP: u64 = 4
+const SAMPLE_OFFSET: u64 = 2
+const SAMPLE_COUNT: u64 = 16
+const LEVEL_MAX: u64 = 255
+const LEVEL_STEP: u64 = 30
+const BYTE_MASK: u64 = 255
+// One byte per dot, in 1080p reference units, on a ring around (HALF_REF, HALF_REF).
+const DOT_X: u64 = 0x050005101B201B10
+const DOT_Y: u64 = 0x05101B201B100500
+
+fn abs_diff(a: u64, b: u64) -> u64 {
+    if a >= b {
+        return a - b
+    }
+    return b - a
+}
+
+fn unit(height: u64, n: u64) -> u64 {
+    let v: u64 = n * height / REF_HEIGHT
+    if v == 0 {
+        return 1
+    }
+    return v
+}
+
+// Sub-pixel units are scaled from the exact product (not from unit()) so a 1 px rounding step
+// never moves a dot between loader and kernel.
+fn unit_sub(height: u64, n: u64) -> u64 {
+    return n * height * SUBPIXEL / REF_HEIGHT
+}
+
+fn center_x16(width: u64) -> u64 {
+    return width * SUBPIXEL / 2
+}
+
+fn radius16(height: u64) -> u64 {
+    return unit_sub(height, RADIUS_REF)
+}
+
+fn dot_x16(height: u64, center16: u64, i: u64) -> u64 {
+    return center16 + unit_sub(height, (DOT_X >> (i * 8)) & BYTE_MASK) - unit_sub(height, HALF_REF)
+}
+
+fn dot_y16(height: u64, center16: u64, i: u64) -> u64 {
+    return center16 + unit_sub(height, (DOT_Y >> (i * 8)) & BYTE_MASK) - unit_sub(height, HALF_REF)
+}
+
+// Distance (in steps) of dot i behind the head dot; the head is the brightest.
+fn age(head: u64, i: u64) -> u64 {
+    return (head + DOT_COUNT - i) % DOT_COUNT
+}
+
+fn level(dot_age: u64) -> u64 {
+    return LEVEL_MAX - LEVEL_STEP * dot_age
+}
+
+// Grey value of a pixel that `hit` of the SAMPLE_COUNT sub-samples cover, on a black background.
+fn pixel_value(lvl: u64, hit: u64) -> u64 {
+    return lvl * hit / SAMPLE_COUNT
+}
+
+fn coverage(px: u64, py: u64, cx: u64, cy: u64, r: u64) -> u64 {
+    var hit: u64 = 0
+    var sy: u64 = 0
+    while sy < 4 {
+        let y: u64 = py * SUBPIXEL + SAMPLE_OFFSET + sy * SAMPLE_STEP
+        var sx: u64 = 0
+        while sx < 4 {
+            let x: u64 = px * SUBPIXEL + SAMPLE_OFFSET + sx * SAMPLE_STEP
+            let dx: u64 = abs_diff(x, cx)
+            let dy: u64 = abs_diff(y, cy)
+            if dx * dx + dy * dy <= r * r {
+                hit = hit + 1
+            }
+            sx = sx + 1
+        }
+        sy = sy + 1
+    }
+    return hit
+}
