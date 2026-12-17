@@ -34,7 +34,7 @@ import libc.clockapi
 export {
     MAXC, serial_next, client_init, seat_bound, keyboard_new, pointer_new, keyboard_gone, pointer_gone, keyboard_count, keyboard_at,
     keymap_fd, keymap_msg, keymap_msg_len, layout_now, layout_changed, keyboard_ready, sync_focus, on_axis, on_scroll, on_scroll_end,
-    on_focus, on_key, esc_flush, on_ptr, ptr_check, surf_drop, serial_ok, pointer_serial_ok, has_focus, last_serial, keymap_ptr,
+    on_focus, on_key, esc_flush, on_ptr, ptr_check, surf_drop, serial_ok, pointer_serial_ok, button_serial_ok, has_focus, last_serial, keymap_ptr,
     n_keys_sent, n_ptr_sent, n_axis_sent, n_enters, n_leaves, ms_now,
 }
 
@@ -250,6 +250,22 @@ fn has_focus(c: u64) -> bool {
 
 fn pointer_serial_ok(c: u64, serial: u64) -> bool {
     if serial == 0 || serial != i_penter[c as usize] {
+        return false
+    }
+    var k: u64 = 0
+    while k < MAXS {
+        let i: u64 = c * MAXS + k
+        if s_id[i as usize] != 0 && s_pin[i as usize] != 0 {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// A serial of the latest pointer enter or button press while the pointer is on a surface of c (what start_drag asks for).
+fn button_serial_ok(c: u64, serial: u64) -> bool {
+    if serial == 0 || serial < i_penter[c as usize] || serial > i_last[c as usize] {
         return false
     }
     var k: u64 = 0
@@ -546,8 +562,6 @@ fn sync_focus(c: u64, sid: u64, win: u64, buf: u64, len: u64) -> u64 {
 
 // OrientOS key code (the window server's E_KEY value) -> evdev code | modifiers << 16 (1 shift, 2 ctrl, 4 altgr). 0 = none.
 fn evdev_of(cp: u64) -> u64 {
-    var abc: [u8; 26] = [30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
-        49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44]
     // the keys of the window server that are no characters
     if cp == 13 || cp == 10 {
         return 28
@@ -565,7 +579,7 @@ fn evdev_of(cp: u64) -> u64 {
         return 103 // the window server's plain Up arrow (Ctrl+N comes as ESC [ 31 ; 5 ~)
     }
     if cp >= 1 && cp <= 26 {
-        return (abc[(cp - 1) as usize] as u64) | (2 << 16)
+        return letter_code(cp - 1) | (2 << 16)
     }
     if cp == 0x101 {
         return 103
@@ -724,6 +738,17 @@ fn esc_flush(c: u64, buf: u64, len: u64) -> u64 {
     return len
 }
 
+const LETTER_SEQ_BASE: u64 = 60
+// kbd.fi tab_seq 44: Ctrl+Tab / Ctrl+Shift+Tab
+const TAB_SEQ_CYCLE: u64 = 44
+
+// evdev codes of the letters a..z
+fn letter_code(n: u64) -> u64 {
+    var abc: [u8; 26] = [30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+        49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44]
+    return abc[n as usize] as u64
+}
+
 // ESC [ <p1> ; <p2> <final>  ->  evdev code | modifiers << 16 (xterm's modifier parameter: 1 + shift 1 + alt 2 + ctrl 4)
 fn csi_key(final: u64, p1: u64, p2: u64, np: u64) -> u64 {
     var mods: u64 = 0
@@ -782,6 +807,10 @@ fn csi_key(final: u64, p1: u64, p2: u64, np: u64) -> u64 {
             code = 49 // Ctrl+N (14 is the Up arrow)
         } else if p1 == 27 {
             code = 28 // Alt+Enter
+        } else if p1 >= LETTER_SEQ_BASE && p1 <= LETTER_SEQ_BASE + 25 {
+            code = letter_code(p1 - LETTER_SEQ_BASE) // Ctrl+Shift+letter (kbd.fi letter_seq)
+        } else if p1 == TAB_SEQ_CYCLE {
+            code = 15
         }
     }
     if code == 0 {

@@ -48,6 +48,7 @@ export {
     nq_count, nq_client, nq_id, nq_iface, nq_clear,
     fm_count, fm_client, fm_ptr, fm_len, fm_fd, fm_clear,
     sel_kind, n_sets, n_receives, n_mirrors, n_offers, n_lazy_offers, n_lazy_fills,
+    find_src, src_id, src_mime_count, src_mime, src_mime_len, src_actions, src_refuse, dev_of, offer_new, NO_SLOT,
 }
 
 const MAXC: u64 = 16
@@ -77,6 +78,7 @@ static mut sr_gen: [u64; 64] = [0 as u64; 64]
 static mut sr_dead: [u64; 64] = [0 as u64; 64] // 1: no longer usable (replaced / refused)
 static mut sr_cancel: [u64; 64] = [0 as u64; 64] // 1: `cancelled` is still to be sent
 static mut sr_nm: [u64; 64] = [0 as u64; 64]
+static mut sr_actions: [u64; 64] = [0 as u64; 64] // wl_data_source.set_actions mask (drag and drop)
 static mut sr_mlen: [u64; 256] = [0 as u64; 256]
 static mut sr_mime: [u8; 12288] = [0 as u8; 12288] // 64 sources * 4 mime * 48
 
@@ -363,6 +365,7 @@ fn src_free(si: u64) {
     sr_cancel[si as usize] = 0
     sr_dead[si as usize] = 0
     sr_nm[si as usize] = 0
+    sr_actions[si as usize] = 0
 }
 
 // The client is gone (closed, killed, crashed): everything of it goes, and so does the selection it owned.
@@ -423,6 +426,10 @@ fn on_source(c: u64, id: u64, op: u64, argp: u64) {
         if si < NO_SLOT {
             src_free(si)
         }
+        return
+    }
+    if op == wlproto.RQ_WL_DATA_SOURCE_SET_ACTIONS && si < NO_SLOT {
+        sr_actions[si as usize] = wl_msg.rd32(argp)
         return
     }
     if op == wlproto.RQ_WL_DATA_SOURCE_OFFER && si < NO_SLOT {
@@ -548,6 +555,53 @@ fn serve_lazy() {
     settle_lazy_fetch(0)
 }
 
+// ================================================ ACCESS FOR wl_dnd.fi
+fn src_id(si: u64) -> u64 {
+    return sr_id[si as usize]
+}
+
+fn src_mime_count(si: u64) -> u64 {
+    return sr_nm[si as usize]
+}
+
+fn src_mime(si: u64, m: u64) -> u64 {
+    return mime_ptr(si, m)
+}
+
+fn src_mime_len(si: u64, m: u64) -> u64 {
+    return sr_mlen[(si * MM + m) as usize]
+}
+
+fn src_actions(si: u64) -> u64 {
+    return sr_actions[si as usize]
+}
+
+// The source is told `cancelled` in the next round and is not usable any more.
+fn src_refuse(si: u64) {
+    sr_cancel[si as usize] = 1
+    sr_dead[si as usize] = 1
+}
+
+fn dev_of(c: u64) -> u64 {
+    return d_dev[c as usize]
+}
+
+// A new wl_data_offer object of client c that serves the transfer of source si (a drag onto a surface of c).
+fn offer_new(c: u64, si: u64) -> u64 {
+    let oid: u64 = next_off[c as usize]
+    next_off[c as usize] = oid + 1
+    let slot: u64 = c * MO + (of_rr[c as usize] % MO)
+    of_rr[c as usize] = of_rr[c as usize] + 1
+    nq_push(c, oid, wlproto.IF_WL_DATA_OFFER)
+    of_id[slot as usize] = oid
+    of_kind[slot as usize] = SEL_WL
+    of_sc[slot as usize] = si / MS
+    of_sk[slot as usize] = si % MS
+    of_sgen[slot as usize] = sr_gen[si as usize]
+    of_seq[slot as usize] = 0
+    return oid
+}
+
 // wl_data_device: start_drag, set_selection(source, serial), release
 fn on_device(c: u64, id: u64, op: u64, argp: u64) {
     if op == wlproto.RQ_WL_DATA_DEVICE_RELEASE {
@@ -557,12 +611,7 @@ fn on_device(c: u64, id: u64, op: u64, argp: u64) {
         return
     }
     if op == wlproto.RQ_WL_DATA_DEVICE_START_DRAG {
-        // no drag and drop here: the source is told so and does not wait for a drop
-        let si: u64 = find_src(c, wl_msg.rd32(argp))
-        if si < NO_SLOT {
-            sr_cancel[si as usize] = 1
-            sr_dead[si as usize] = 1
-        }
+        // drag and drop lives in wl_dnd.fi; wayd.fi routes this request there
         return
     }
     if op != wlproto.RQ_WL_DATA_DEVICE_SET_SELECTION {
