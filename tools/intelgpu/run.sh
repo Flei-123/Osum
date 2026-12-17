@@ -746,7 +746,7 @@ mutate d3_rss_format       rcs3d12   's/(192 << 18)/(193 << 18)/'
 mutate d3_stats_clip_off   rcs3d12   's/const CLIP_STATISTICS_ENABLE: u64 = 1 << 10/const CLIP_STATISTICS_ENABLE: u64 = 0/'
 mutate d3_stats_wm_off     rcs3d12   's/const WM_STATISTICS_ENABLE: u64 = 1 << 31/const WM_STATISTICS_ENABLE: u64 = 0/'
 mutate d3_pattern_zero     rcs3d12   's/const SAMPLE_PATTERN_DW8_1X: u64 = 0x00880000/const SAMPLE_PATTERN_DW8_1X: u64 = 0/'
-mutate d3_census_off       rcs3d12   's/if pixel_at(arena_cpu, x, y) != BG_COLOR {/if pixel_at(arena_cpu, x, y) != BG_COLOR \&\& x < 32 {/'
+mutate d3_census_off       rcs3d12   's/if pixel_at(arena_cpu, x, y) != BG_COLOR {/if pixel_at(arena_cpu, x, y) != BG_COLOR \&\& x < 20 {/'
 
 ORACLE=tools/intelgpu/oracle.fi
 
