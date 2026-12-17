@@ -39,7 +39,7 @@ import fs.fs
 import drv.hid.tpcfg
 
 export {
-    scale_axis, scale_x, scale_y, scale_wheel, magnitude, set, speed, accel, natural, gestures, fps_on, fps_set, fps_toggle, fps_flush, mon_take, pg_take,
+    scale_axis, scale_x, scale_y, scale_wheel, magnitude, set, speed, accel, natural, gestures, pointer_size, set_pointer_size, size_take, fps_on, fps_set, fps_toggle, fps_flush, mon_take, pg_take,
     load, poll, selftest, loads, put_signed, P_PATH_LEN
 }
 
@@ -58,11 +58,14 @@ const O_FPSD: u64 = 0x150 // FPS-OV: 1 = the switch changed in memory (Ctrl+Alt+
 const O_MON: u64 = 0x158 // MON: developer overlay switch as the file last said it (config key `mon`, schema key debug.mon)
 const O_MONE: u64 = 0x160 // MON: pending edge for the compositor: 0 none, 1 switch off, 2 switch on
 const O_PG: u64 = 0x168
+const O_SIZE: u64 = 0x400 // pointer size step 1..SIZE_MAX (config key `pointersize`, schema key pointer.size)
+const O_SIZEE: u64 = 0x408 // 1 = the size changed since the compositor last looked
 const O_GEST: u64 = 0x140 // r804: touchpad gestures on (config key `gestures`), 0 = off
 
 const SPEED_MIN: u64 = 10
 const SPEED_MAX: u64 = 400
 const ACCEL_MAX: u64 = 5
+const SIZE_MAX: u64 = 4
 const DENOM: u64 = 25600 // 100 * 256
 const POLL_EVERY: u64 = 100
 
@@ -84,6 +87,18 @@ fn speed(state: u64) -> u64 {
 
 fn accel(state: u64) -> u64 {
     return g(state, O_ACCEL)
+}
+
+// Pointer size step; 0 = never set = 1. Out-of-range steps are clamped like the other keys.
+fn pointer_size(state: u64) -> u64 {
+    let v: u64 = g(state, O_SIZE)
+    if v == 0 {
+        return 1
+    }
+    if v > SIZE_MAX {
+        return SIZE_MAX
+    }
+    return v
 }
 
 fn natural(state: u64) -> u64 {
@@ -294,6 +309,8 @@ fn parse(state: u64, buf: u64, n: u64) {
     var k_fps: [u8; 4] = "fps\0"
     var k_mon: [u8; 4] = "mon\0"
     var k_pg: [u8; 11] = "pixelguard\0"
+    var k_size: [u8; 12] = "pointersize\0"
+    var size: u64 = 1
     var pg: u64 = 0
     var fps: u64 = 0
     var mon: u64 = 0
@@ -333,6 +350,13 @@ fn parse(state: u64, buf: u64, n: u64) {
         if v != 0 {
             mon = truth(buf, v)
         }
+        v = field_at(buf, n, at, (&k_size[0]) as u64, 11)
+        if v != 0 {
+            let x: u64 = number(buf, n, v)
+            if x != 0xFFFFFFFFFFFFFFFF {
+                size = x
+            }
+        }
         v = field_at(buf, n, at, (&k_pg[0]) as u64, 10)
         if v != 0 {
             pg = truth(buf, v)
@@ -345,6 +369,7 @@ fn parse(state: u64, buf: u64, n: u64) {
     }
     set(state, sp, ac, nat)
     s(state, O_GEST, gest)
+    set_pointer_size(state, size)
     s(state, O_FPS, fps)
     if mon != g(state, O_MON) {
         s(state, O_MON, mon)
@@ -353,6 +378,23 @@ fn parse(state: u64, buf: u64, n: u64) {
     if pg != (g(state, O_PG) & 1) {
         s(state, O_PG, pg | ((1 + pg) << 4))
     }
+}
+
+fn set_pointer_size(state: u64, step: u64) {
+    let before: u64 = pointer_size(state)
+    s(state, O_SIZE, step)
+    if pointer_size(state) != before {
+        s(state, O_SIZEE, 1)
+    }
+}
+
+// One-shot edge for the compositor: true once after the pointer size changed.
+fn size_take(state: u64) -> bool {
+    if g(state, O_SIZEE) == 0 {
+        return false
+    }
+    s(state, O_SIZEE, 0)
+    return true
 }
 
 fn pg_take(state: u64) -> u64 {

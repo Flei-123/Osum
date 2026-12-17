@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import cursor
+import serial
+import ui.wm.wmbase
+import ui.wm.wmcursor
+import ui.wm.wmlayout
+
+export { size_changed, size_selftest }
+
+const BOOT_STEP_MAX: u64 = 4
+const DPI_SCALE_MAX: u64 = 2
+
+// Called by the compositor when the pointer size setting changed: drop a hardware pointer that no longer fits and repaint
+// the area of the old (up to MAXPX) and the new pointer. A hardware image that still fits reloads through its key
+// (shape, turn, size), see wmcursor.hwcur_move_at.
+fn size_changed(state: u64) {
+    if wmcursor.cur_w(state) > wmcursor.HW_CURSOR_MAX {
+        wmcursor.hw_hide(state)
+    }
+    let mx: i64 = wmlayout.gs(state, wmlayout.S_CURX) as i64
+    let my: i64 = wmlayout.gs(state, wmlayout.S_CURY) as i64
+    let reach: i64 = cursor.MAXPX as i64
+    wmbase.damage(state, mx - reach, my - reach, mx + reach, my + reach)
+}
+
+// True when the built table of `form` at side `g` has at least one covered pixel (a blank table = broken scaling).
+fn has_ink(form: u64, g: u64) -> bool {
+    cursor.build_map(form, g)
+    var i: u64 = 0
+    while i < g * g {
+        if cursor.cover(g, i % g, i / g) != 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn flag(v: bool) -> u64 {
+    if v {
+        return 1
+    }
+    return 0
+}
+
+fn selftest_line(form: u64, uisc: u64, step: u64) {
+    var l_head: [u8; 19] = "ptrcfg: pointer f=\0"
+    var l_uisc: [u8; 7] = " uisc=\0"
+    var l_level: [u8; 8] = " level=\0"
+    var l_size: [u8; 7] = " size=\0"
+    var l_hx: [u8; 5] = " hx=\0"
+    var l_hy: [u8; 5] = " hy=\0"
+    var l_hw: [u8; 5] = " hw=\0"
+    var l_ink: [u8; 6] = " ink=\0"
+    let g: u64 = cursor.size(uisc, step)
+    serial.puts((&l_head[0]) as u64)
+    serial.dec(form)
+    serial.puts((&l_uisc[0]) as u64)
+    serial.dec(uisc)
+    serial.puts((&l_level[0]) as u64)
+    serial.dec(step)
+    serial.puts((&l_size[0]) as u64)
+    serial.dec(g)
+    serial.puts((&l_hx[0]) as u64)
+    serial.dec(cursor.hotspot_x(form, g))
+    serial.puts((&l_hy[0]) as u64)
+    serial.dec(cursor.hotspot_y(form, g))
+    serial.puts((&l_hw[0]) as u64)
+    serial.dec(flag(g <= wmcursor.HW_CURSOR_MAX))
+    serial.puts((&l_ink[0]) as u64)
+    serial.dec(flag(has_ink(form, g)))
+    serial.nl()
+}
+
+// Boot-time proof for the pointer size setting (compared with tools/ptrcfg/ref.py by tools/ptrcfg/run.sh).
+fn size_selftest() {
+    var uisc: u64 = 1
+    while uisc <= DPI_SCALE_MAX {
+        var step: u64 = 1
+        while step <= BOOT_STEP_MAX {
+            selftest_line(cursor.F_ARROW, uisc, step)
+            selftest_line(cursor.F_HAND, uisc, step)
+            step = step + 1
+        }
+        uisc = uisc + 1
+    }
+}
