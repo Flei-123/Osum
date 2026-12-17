@@ -34,7 +34,7 @@ def pointer_box(dirname):
     h, w = diff.shape
     # keep the empty desktop area around the "here" spot: no diagnostics ticker above, no widgets right, no parked pointer left
     keep = np.zeros_like(diff)
-    keep[int(h * 0.5):int(h * 0.85), int(w * 0.5):int(w * 0.8)] = True
+    keep[int(h * 0.4):int(h * 0.85), int(w * 0.3):int(w * 0.8)] = True
     diff &= keep
     ys, xs = np.nonzero(diff)
     if len(xs) == 0:

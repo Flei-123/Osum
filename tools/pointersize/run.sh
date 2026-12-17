@@ -15,13 +15,13 @@ TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
 fails=0
-for level in 1 2 3 4; do
+for level in ${LEVELS:-1 2 3 4}; do
     printf 'speed=100\naccel=0\npointersize=%d\n' "$level" > "$TMPD/mouse$level.conf"
     bash tools/design/eh6.sh "$TMPD/l$level" res=$RES accel=kvm uiscale=$SCALE \
         drehbuch=tools/pointersize/script.txt "xfile=/etc/mouse.conf=$TMPD/mouse$level.conf" > "$TMPD/l$level.log" 2>&1
     echo "== scale $SCALE, step $level =="
     base=""
-    [ "$level" != 1 ] && base="$TMPD/l1"
+    [ "$level" != 1 ] && [ -d "$TMPD/l1" ] && base="$TMPD/l1"
     python3 -I tools/pointersize/check.py "$SCALE" "$level" "$TMPD/l$level" $base || fails=$((fails + 1))
     if [ -n "${KEEP:-}" ]; then mkdir -p "$KEEP/s${SCALE}l$level"; cp "$TMPD/l$level"/*.ppm "$KEEP/s${SCALE}l$level"/ 2>/dev/null; fi
 done
