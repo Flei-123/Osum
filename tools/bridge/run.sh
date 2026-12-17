@@ -693,6 +693,8 @@ lauf_und_miss "$TMPD/nonet.img" "jarvisd -t 20000 -v;exit" "$TMPD/r7.txt" 60
 F="$TMPD/r7.txt"
 hat "$F" "jarvisd: ready" "ohne Netz startet der Dienst trotzdem"
 hat "$F" "jarvisd: no connection" "er sagt, dass da nichts ist"
+grep -qaE "jarvisd: net connect failed to [0-9.]+:[0-9]+ errno [0-9]+" "$F" \
+    && ok "the failed connect names target and errno" || bad "no connect failure line with target and errno"
 hat "$F" "jarvisd: connections 0" "keine einzige Verbindung"
 hat "$F" "service stopped" "und er endet geordnet an seiner Zeitgrenze"
 

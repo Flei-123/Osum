@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.io
+import std.net
+import std.rt
+import jarvisd.jdbase
+
+// Names the reason of a failed bridge connect in the log. std's
+// connect_tcp_timeout drops errno, so a connect that failed fast is probed
+// once more with connect_tcp_err (which keeps it). Imported by jdcmd, so it
+// must not import jdcmd back.
+
+// A slow failure (blackholed SYNs) would make the probe block for minutes,
+// so only a fast failure is probed again.
+const PROBE_MAX_ELAPSED_MS: u64 = 2000
+
+fn probe_errno() -> i64 {
+    var err: i64 = 0
+    var failed: bool = false
+    var c: net.Conn = net.connect_tcp_err(jdbase.k_ip, jdbase.k_port as u16, &err)
+    catch | e | mark_failed(&failed)
+    if !failed {
+        net.close(&c)
+    }
+    return err
+}
+
+fn mark_failed(failed: *mut bool) -> net.Conn {
+    *failed = true
+    return net.Conn { fd: -1, err: 0, peer: 0 as u32, peer_port: 0 as u16 }
+}
+
+fn print_num(v: u64) {
+    var b: rt.Buf = rt.buf_new()
+    rt.buf_push_dec_u64(&b, v)
+    rt.write_everything(1, b.ptr, b.len)
+    rt.buf_free(&b)
+}
+
+fn print_target() {
+    let v: u64 = jdbase.k_ip as u64
+    print_num((v >> 24) & 255)
+    io.print(".")
+    print_num((v >> 16) & 255)
+    io.print(".")
+    print_num((v >> 8) & 255)
+    io.print(".")
+    print_num(v & 255)
+    io.print(":")
+    print_num(jdbase.k_port as u64)
+}
+
+fn print_errno_line(err: i64) {
+    io.print("jarvisd: net connect failed to ")
+    print_target()
+    io.print(" errno ")
+    print_num(err as u64)
+    io.print("\n")
+}
+
+// Plain-TCP path: connect_tcp_err already returned errno.
+fn log_connect_errno(err: i64) {
+    print_errno_line(err)
+}
+
+// elapsed_ms: time the failed connect took.
+fn log_connect_failure(elapsed_ms: u64) {
+    if elapsed_ms > PROBE_MAX_ELAPSED_MS {
+        io.print("jarvisd: net connect failed to ")
+        print_target()
+        io.print(" after ")
+        print_num(elapsed_ms)
+        io.print(" ms (slow, no errno probe)\n")
+        return
+    }
+    print_errno_line(probe_errno())
+}
