@@ -9,19 +9,32 @@ import lib.modes.words_idle
 import gpu.intel.rc6
 import drv.gpu.intel.mmio
 
-export { run, result, residency, off_by_word }
+export { run, stage, result, residency, off_by_word }
 
 static mut g_result: u64 = 0
 static mut g_off_by_word: bool = false
+static mut g_gen_x10: u64 = 0
 
 fn run(ks: u64, gen_x10: u64) {
     g_result = rc6.R_NOT_RUN
+    g_gen_x10 = gen_x10
     g_off_by_word = kstate.mode_on(ks, words_idle.M_NORC6)
     if g_off_by_word {
         return
     }
     mmio.permit_rc6()
     g_result = rc6.enable(mmio.rd, mmio.wr, mmio.us, gen_x10)
+}
+
+// Re-arms RC6 once every other GPU stage has run. On the Surface (TGL, 17.12.2026) the enable done right after
+// bind latched but the GT stayed in RC0 (counter frozen, ~1 W); writing RC6_CONTROL again after boot put it
+// into RC6 at once (wells off, ~50 mW). Engine bring-up and the display stages come in between, so this is
+// the earliest point the late enable can be trusted.
+fn stage(ks: u64) {
+    if g_result != rc6.R_OK {
+        return
+    }
+    g_result = rc6.enable(mmio.rd, mmio.wr, mmio.us, g_gen_x10)
 }
 
 fn result() -> u64 {
