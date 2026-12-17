@@ -10,3 +10,7 @@ Cache attributes (`pat.fi`):
   (`bus/drvhw.fi`, linuxkpi `ioremap_wc`).
 
 Gates: `boot`, `gcbridge` (`tools/drm/gcbridge.sh` checks the WC window carries the PAT bit and the boot line `pat: index 4 WC`).
+
+Interrupt-class counters (`irqstat.fi`): per-CPU counts of TLB shootdown IPIs and fine (hrtimer) ticks, bumped in `trap.fi`
+and shown as the `TLB:` / `FIN:` rows of `/proc/interrupts` (`fs/procfs/pfinterrupts.fi`) next to `LOC:` (`cpu.C_TICKS`, which also
+counts the reschedule kicks because they use the timer vector). Use them to tell what ends an idle core's MWAIT.
