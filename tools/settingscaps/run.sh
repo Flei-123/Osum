@@ -26,10 +26,11 @@ echo "== 2. preview pages: no hardware vs fake=all"
 render() { # <tree> <out> [fake]
     bash "$1/tools/settingspreview/run.sh" $PAGES ${3:+fake=$3} out="$2" > "$2.log" 2>&1
 }
-mkdir -p "$T/bare" "$T/full"
+mkdir -p "$T/bare" "$T/full" "$T/pad"
 render "$ROOT" "$T/bare" nonet || { bad "preview without hardware"; tail -3 "$T/bare.log"; }
 render "$ROOT" "$T/full" all || { bad "preview with fake hardware"; tail -3 "$T/full.log"; }
-if $CHECK "$ROOT" "$T/bare" "$T/full" > "$T/dyn.log" 2>&1; then ok "greyed with reason without hardware, operable with fake hardware"; else bad "preview expectations"; cat "$T/dyn.log"; fi
+render "$ROOT" "$T/pad" touchpad,mouse || { bad "preview with a touchpad only"; tail -3 "$T/pad.log"; }
+if $CHECK "$ROOT" "$T/bare" "$T/full" "$T/pad" > "$T/dyn.log" 2>&1; then ok "greyed with reason without hardware, operable with fake hardware, nothing greyed on a laptop with a touchpad"; else bad "preview expectations"; cat "$T/dyn.log"; fi
 
 echo "== 3. counter-proofs"
 mutant() { # <name> <relative file> <sed expression> -> the static check must go red

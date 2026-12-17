@@ -33,7 +33,7 @@ page repaints forever (`OSUMRUN_BUSY_CAP_MS`). `OSUMRUN_TRACE=1` logs every dama
 - `compare.py <preview.png> <qemu picture> <out-prefix>` -- finds the app window inside a QEMU frame and reports offset, differing share, mean difference; writes a side-by-side and a diff image.
   Measured 2026-12-16 (pages 0, 1, 20, 24 (then the scheme page) at 1280x800, light, grey text): 99.2 to 100 % identical pixels, 0.03 % above tolerance 24 (the mouse cursor and the window's rounded bottom corners, both added by the compositor).
 - `fake=<list>|all` -- hardware the fake kernel reports (default: none, so pages show their "not available" states). Names: `wifi` (an adapter that is connected and sees three more networks: `/proc/wlan`, `/etc/wlan.conf`, network state),
-  `net`, `touchpad`, `touchscreen`, `mouse` (`/proc/inputdevs`, `/proc/inputdiag`), `sleep` (`/proc/sleep` mode s3), `battery`, `lid`, `profile` (power table answers in `src/bus.c`),
+  `net`, `touchpad`, `touchscreen`, `mouse` (`/proc/inputdevs`, `/proc/inputdiag`), `tpoldconf` (alone: the 16-key `/etc/touchpad.conf` with `tap2=false`), `sleep` (`/proc/sleep` mode s3), `battery`, `lid`, `profile` (power table answers in `src/bus.c`),
   `backlight`, `gfx`, `multihead` (display table), `audio`, `mic` (audio table), `usbnet` (`/proc/usbnet`: the USB tethering row of the Network page appears). `tools/settingscaps` renders pages with none and with `all`.
 - `fake=nonet` -- the kernel answers no network query (CAP_NET missing): every net-needing control must be greyed with its reason. Not part of `all`.
 - `text=lcd` -- sub-pixel text as on real hardware; the default `grey` is what a VM (and so the QEMU gate) draws.
