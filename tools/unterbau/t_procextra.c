@@ -70,6 +70,30 @@ static void test_interrupts(void)
     char *loc = strstr(buf, "LOC:");
     long first = loc ? atol(loc + 4) : -1;
     CHECK("interrupts_timer_ticks", loc && first > 0 && strstr(loc, "Local timer interrupts"), "buf=%s", buf);
+    CHECK("interrupts_wake_classes", strstr(buf, "TLB:") && strstr(buf, "FIN:"), "buf=%s", buf);
+}
+
+/* The aggregate `cpu` line is the sum of the per-CPU rows (it used to count only the boot CPU's idle task). */
+static void test_stat_aggregate(void)
+{
+    char buf[2048];
+    int n = slurp("/proc/stat", buf, sizeof buf);
+    long agg_idle = -1, sum_idle = 0, user, nice, sys, idle;
+    int rows = 0;
+    char *line = buf;
+    while (n > 0 && line && *line) {
+        if (!strncmp(line, "cpu ", 4) && sscanf(line + 4, "%ld %ld %ld %ld", &user, &nice, &sys, &idle) == 4)
+            agg_idle = idle;
+        else if (!strncmp(line, "cpu", 3) && sscanf(line, "cpu%*d %ld %ld %ld %ld", &user, &nice, &sys, &idle) == 4) {
+            sum_idle += idle;
+            rows++;
+        }
+        line = strchr(line, '\n');
+        if (line)
+            line++;
+    }
+    long diff = agg_idle > sum_idle ? agg_idle - sum_idle : sum_idle - agg_idle;
+    CHECK("stat_aggregate_is_row_sum", rows >= 1 && agg_idle >= 0 && diff <= 100 * rows, "agg=%ld rows_sum=%ld rows=%d", agg_idle, sum_idle, rows);
 }
 
 static void test_cpu_tree(void)
@@ -135,6 +159,7 @@ int main(void)
     test_timerslack_follows_prctl();
     test_sched();
     test_interrupts();
+    test_stat_aggregate();
     test_cpu_tree();
     test_cpu_tree_consistency();
     test_every_cpu_lists_itself();
