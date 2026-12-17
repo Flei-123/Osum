@@ -36,6 +36,9 @@ for base in "${BASES[@]:1}"; do
     [ -f "$base/osum.mb" ] || fail "baseline $base has no osum.mb"
 done
 git fetch -q origin
+# The store packages of the preinstalled apps are built from this checkout, so it must be the stand being published.
+[ -n "$DRY" ] || [ "$(git rev-parse HEAD)" = "$(git rev-parse "$HP_REF")" ] \
+    || fail "checkout HEAD is not $HP_REF; store packages would not match the system feed"
 [ -n "$NOTES" ] || NOTES="dev feed from $(git rev-parse --short "$HP_REF")"
 LOG=$(mktemp)
 trap 'rm -f "$LOG"' EXIT
@@ -53,6 +56,9 @@ fi
 STAND=$(sed -n 's/^republish-hp: [0-9a-f]* count \([0-9]*\)$/\1/p' "$LOG" | head -1)
 [ -n "$STAND" ] || fail "cannot read the stand number from the output"
 python3 -I tools/ota/verify_feed.py "$FEED_URL" dev --count "$STAND"
+# Store-owned apps are never written by a system update: ship their packages in the same release step.
+bash tools/store/publish-bundles.sh || fail "store bundles not published (the system feed is live already)"
+bash tools/store/check-bundles.sh || fail "a preinstalled app in the store differs from the build of $HP_REF"
 cat <<MSG
 
 publish-dev: stand $STAND is live and verified (signature, hashes, https).
@@ -64,5 +70,6 @@ Every device (HP, Dell, VM; same stand, same files), via bridge/terminal, in thi
   5. /bin/ota system status                   must show stand $STAND
   6. /bin/cat /proc/wlan                      link must be up
   7. /bin/ota confirm
+Store apps (explorer, calc, settings, snip, viewer) follow by themselves: stored runs an update round ~3 min after boot.
 Note: without wlanforce the WLAN never takes the uplink from a living wired or USB card.
 MSG

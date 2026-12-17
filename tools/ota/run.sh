@@ -744,6 +744,15 @@ grep -qaE "^200 (LISTING|VERZEICHNIS) " "$OUT/srv.log" \
     && ok "(f2) the server saw /LISTING and not /dev/LISTING" \
     || bad "(f2) no flat /LISTING request in the server log"
 
+# (f5) the live package feed is flat: channel=test without a /test/ directory must still find the listing
+cp -f "$OUT/basis.img" "$OUT/ziel.img"
+: > "$OUT/srv.log"
+rc=$(lauf kan10g "ota set kanal test;ota search;exit")
+hat "$OUT/kan10g.txt" "ota: version there 2" "(f5) channel=test on a flat feed: ota search reads the flat listing"
+grep -qaE "^200 (LISTING|VERZEICHNIS) " "$OUT/srv.log" \
+    && ok "(f5) the server saw the flat listing after the channel 404" \
+    || bad "(f5) no flat listing request in the server log"
+
 cp -f "$OUT/basis.img" "$OUT/ziel.img"
 rc=$(lauf kan10e "echo keepme > /tmp/keep.txt;ota fetch nosuch-9.opk /tmp/keep.txt;cat /tmp/keep.txt;exit")
 hat "$OUT/kan10e.txt" "keepme" "(f3) a 404 does not overwrite the target file"

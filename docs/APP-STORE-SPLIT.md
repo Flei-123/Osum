@@ -19,9 +19,22 @@
    uninstall button (explorer, settings, calc, snip, viewer).
 
 ## Publishing
-`bash tools/store/publish-bundles.sh [--dry] [--force] [<app> ...]` — bump `version=` in `assets/apps/<app>.osp/INFO`,
-run the command: it builds the package (ELF from `tools/sync/build.sh`, symbol, recipe), adds it to the catalog
-(`store add`) and puts it into the signed feed (`opk-feed-live.sh`). Apps not newer than the live INDEX are skipped.
+`bash tools/store/publish-bundles.sh [--dry] [--force] [<app> ...]` builds every app of `preinstalled.txt` (ELF from
+`tools/sync/build.sh`, symbol, recipe) and packages the ones whose content changed: `build=` in the signed package meta is
+sha256(ELF + INFO + symbol) (`tools/store/bundlelib.sh`), compared with the live package. The package version is the INFO
+`version=` plus the commit count (`1.0.0.8924`), so every change is strictly newer than the last and nobody bumps INFO by hand
+(the old rule "package version == image INFO version" left Settings stale on the Surface). Real publishes need a clean checkout.
+
+**Release rule**: `tools/ota/publish-dev.sh` runs `publish-bundles.sh` right after the system feed is verified and then
+`check-bundles.sh`, which fails the release unless every preinstalled app's live package has `build=` equal to the build of
+`HEAD` (and the INDEX version equals the package version). Gate `tools/storebundles/run.sh` covers the check with
+counter-proofs. Devices pick the packages up through `stored` autoupdate (below), ~3 min after every boot.
+
+**Owner of shared files**: a file belongs to exactly one side. Programs and bundle files (`/bin/<app>`, `/apps/<app>.osp/*`)
+of a preinstalled app: the Store. Shared data the apps read (`/etc/settings.schema`, `/etc/actions.d/*`, locale files,
+fonts/icons): the system image/OTA overlay, never a package, because a package would diverge from what other apps expect.
+Consequence for a change that touches both (new setting key + Settings page): the schema must stay readable by the
+older app (additive keys only), since the system update and the store update arrive minutes apart.
 
 ## System update leaves Store apps alone
 Rule: the system feed (`system/<channel>`, overlay + `syslink` + `sysapp`) changes system parts only. An app of
