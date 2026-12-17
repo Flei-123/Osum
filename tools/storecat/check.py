@@ -50,6 +50,7 @@ NOT_STORE_APPS = {
     "nedit": "internal twin of the editor",
     "linuxrt": "runtime dependency of the Linux apps",
     "mesa-virgl": "GPU runtime of the Linux apps",
+    "runtime-glibc-debian13": "glibc runtime of foreign Linux apps",
     "zip": "command line tool",
     "edit": "command line tool",
     "massren": "command line tool",
@@ -68,7 +69,7 @@ NOT_STORE_APPS = {
 }
 RETIRED_PACKAGES = {"top", "netview", "netmon"}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
-LINUX_RUNTIMES = {"linuxrt", "mesa-virgl"}
+LINUX_RUNTIMES = {"linuxrt", "mesa-virgl", "runtime-glibc-debian13"}
 LAUNCHER_PACKAGES = {"firefox"}
 STORE_CATEGORIES = {"System", "Productivity", "Media", "Internet", "Tools", "Development"}
 
