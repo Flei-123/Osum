@@ -2,6 +2,7 @@
 // Intel Touch Host Controller driver (Surface Laptop 4: 8086:a0d0) as a signed driver-store module.
 // Polling only: the THC raises its interrupts through VT-d with a source id the kernel remap blocks
 // on this platform ("intremap=nosid" problem), so touch reports are drained from a kernel poll hook.
+// The poll rate backs off while the panel is silent (lib/thc/thcpoll.fi) so the CPU can idle.
 // Protocol and register code live in lib/thc, heatmap/contact code in lib/ipts (host oracles:
 // tools/thc/run.sh, tools/ipts/run.sh). Counters and first-event log lines: thcmod/stats.fi.
 
@@ -14,6 +15,7 @@ import thc.thcdma
 import thc.thchid
 import thc.thcipts
 import thc.thcinit
+import thc.thcpoll
 import ipts.iptsheat
 import ipts.iptsdetect
 import thcmod.log
@@ -34,7 +36,10 @@ extern fn k_poll_unreg(tag: u64) -> u64;
 
 const BUILT_FOR: u64 = 1
 const TAG_THC: u64 = 0x54484331
-const POLL_MS_HW: u64 = 8
+// Second slot for the other poll rate: the kernel keeps one interval per tag, so a rate change registers
+// the new tag first and drops the old one (touch never loses its hook if the registration fails).
+const TAG_THC_IDLE: u64 = 0x54484332
+// The sim has no panel to protect: it runs every kernel loop pass until it goes idle.
 const POLL_MS_SIM: u64 = 0
 const PCI_CMD_MEM_BM: u64 = 0x6
 const QEMU_EDU_ID: u64 = 0x11E81234
@@ -47,9 +52,6 @@ const EVENT_CAP: u64 = 16
 const DESCRIPTOR_RETRY_POLLS: u64 = 125
 const DESCRIPTOR_RETRIES: u64 = 5
 const RESTART_MAX: u64 = 3
-// After this many poll calls without an RX frame only every IDLE_DIVIDER-th call looks at the ring.
-const IDLE_AFTER_POLLS: u64 = 250
-const IDLE_DIVIDER: u64 = 5
 struct Fn1u { f: fn(u64) -> u64 }
 
 static mut g_mmio: u64 = 0
@@ -63,7 +65,8 @@ static mut g_restarts: u64 = 0
 static mut g_need_restart: bool = false
 static mut g_polls: u64 = 0
 static mut g_idle_polls: u64 = 0
-static mut g_ltr_idle: bool = false
+static mut g_idle: bool = false
+static mut g_poll_cb: u64 = 0
 static mut g_frames: u64 = 0
 static mut g_events: u64 = 0
 static mut g_logged_sim: bool = false
@@ -134,7 +137,7 @@ fn bring_up_hw() -> u64 {
         return thcinit.E_RING
     }
     rings.reset_received()
-    g_ltr_idle = false
+    g_idle = false
     return thcinit.E_OK
 }
 
@@ -222,24 +225,51 @@ fn process_frame(buf: u64, len: u64) {
     }
 }
 
-// True when this poll call should skip the ring: the controller has been silent for a while, so the
-// register read is done every IDLE_DIVIDER-th call only (a woken panel queues a few frames meanwhile).
-fn skip_idle_poll() -> bool {
-    if g_sim || g_idle_polls < IDLE_AFTER_POLLS {
-        return false
+fn poll_interval_ms(idle: bool) -> u64 {
+    if g_sim && !idle {
+        return POLL_MS_SIM
     }
-    return g_polls % IDLE_DIVIDER != 0
+    return thcpoll.interval_ms(idle)
 }
 
-// While the panel is silent the controller reports its large idle LTR, so the package may reach PC6+ (the active
-// 49 us request was the tightest of the PCH, /proc/pmc 18.12.). The next frame switches back to the active LTR.
-fn follow_ltr(frames_seen: bool) {
-    if g_sim {
+// Moves the poll hook to the rate of the new mode. Registers the new tag before dropping the old one,
+// so a refused registration (no free slot) keeps the hook running at the old rate; the next poll retries.
+fn switch_poll_rate(idle: bool) -> bool {
+    var s_idle: [u8; 24] = "intelthc: poll idle ms=\0"
+    var s_act: [u8; 26] = "intelthc: poll active ms=\0"
+    var new_tag: u64 = TAG_THC
+    var old_tag: u64 = TAG_THC_IDLE
+    if idle {
+        new_tag = TAG_THC_IDLE
+        old_tag = TAG_THC
+    }
+    let ms: u64 = poll_interval_ms(idle)
+    if k_poll_reg(g_poll_cb, new_tag, ms) != 0 {
+        return false
+    }
+    let _u: u64 = k_poll_unreg(old_tag)
+    if idle {
+        say.kv((&s_idle[0]) as u64, ms)
+    } else {
+        say.kv((&s_act[0]) as u64, ms)
+    }
+    say.end()
+    return true
+}
+
+// While the panel is silent the controller reports its large idle LTR (the active 49 us request was the
+// tightest of the PCH, /proc/pmc 18.12.) and the poll hook slows down, so the package may reach PC6+. The
+// next frame switches both back. A refused rate switch leaves the mode unchanged and is retried.
+fn follow_idle() {
+    let want_idle: bool = thcpoll.idle_mode(g_idle_polls)
+    if want_idle == g_idle {
         return
     }
-    let want_idle: bool = !frames_seen && g_idle_polls >= IDLE_AFTER_POLLS
-    if (frames_seen && g_ltr_idle) || (want_idle && !g_ltr_idle) {
-        g_ltr_idle = want_idle
+    if !switch_poll_rate(want_idle) {
+        return
+    }
+    g_idle = want_idle
+    if !g_sim {
         thcinit.set_ltr_idle(g_mmio, want_idle)
     }
 }
@@ -265,20 +295,13 @@ fn collect_flags() {
 
 fn thc_poll(state: u64) -> u64 {
     g_polls = g_polls + 1
-    if skip_idle_poll() {
-        return 0
-    }
     let before: u64 = g_frames
     if !g_sim {
         collect_flags()
     }
     rings.drain(process_frame)
-    if g_frames != before {
-        g_idle_polls = 0
-    } else {
-        g_idle_polls = g_idle_polls + 1
-    }
-    follow_ltr(g_frames != before)
+    g_idle_polls = thcpoll.idle_polls_next(g_idle_polls, g_frames != before)
+    follow_idle()
     if g_sim {
         if !g_logged_sim && g_frames >= sim.FRAMES {
             g_logged_sim = true
@@ -334,7 +357,7 @@ fn module_init(state: u64) -> u64 {
     rings.attach(g_mmio, g_sim)
     log.log_device(vid, did, g_mmio, g_sim)
     let _w: u64 = k_pcicfg_write(4, k_pcicfg_read(4) | PCI_CMD_MEM_BM)
-    var interval: u64 = POLL_MS_HW
+    var interval: u64 = thcpoll.POLL_MS_ACTIVE
     if g_sim {
         interval = POLL_MS_SIM
         if !start_sim() {
@@ -348,7 +371,8 @@ fn module_init(state: u64) -> u64 {
     } else {
         request_descriptor()
     }
-    let prc: u64 = k_poll_reg(fn_addr(thc_poll), TAG_THC, interval)
+    g_poll_cb = fn_addr(thc_poll)
+    let prc: u64 = k_poll_reg(g_poll_cb, TAG_THC, interval)
     if prc != 0 {
         let trc: u64 = k_input_touch(0, 100, 100, 1000, 1000, log.BOUNDS_FLAGS)
         say.kv((&s_pol[0]) as u64, prc)
@@ -367,11 +391,21 @@ fn module_init(state: u64) -> u64 {
     return 0
 }
 
+// Only one of the two tags is registered at a time; the result is the code of the one that was.
+fn unreg_all_polls() -> u64 {
+    let fast: u64 = k_poll_unreg(TAG_THC)
+    let slow: u64 = k_poll_unreg(TAG_THC_IDLE)
+    if fast == 0 || slow == 0 {
+        return 0
+    }
+    return fast
+}
+
 #[export_c]
 fn module_exit(state: u64) -> u64 {
     var s_ex: [u8; 22] = "intelthc: exit unreg=\0"
     var s_p: [u8; 8] = " polls=\0"
-    let urc: u64 = k_poll_unreg(TAG_THC)
+    let urc: u64 = unreg_all_polls()
     if !g_sim && g_mmio != 0 {
         let _s: bool = thcinit.shutdown(g_mmio)
     }

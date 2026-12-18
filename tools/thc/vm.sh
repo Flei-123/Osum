@@ -60,6 +60,8 @@ sleep 1
 cat /proc/inputdiag
 echo ==TOUCHEV==
 touchdemo
+# The sim polls once per kernel tick: 250 silent polls (idle mode) need about 2.5 s.
+sleep 4
 echo ==UNLOAD==
 drvctl unload thcsim
 echo ==END==
@@ -83,6 +85,7 @@ vm_check() {
     has "$f" "intelthc: dispatched frames=11 rc=0 events=3 fingers=11" "11 RX frames drained, none rejected, 3 pen events and 11 finger records decoded"
     has "$f" "intelthc: bounds s=3 x=3 z=3" "k_input_touch rejects bad slot, coordinate and range"
     has "$f" "intelthc: ready" "module initialised and registered the poll hook"
+    has "$f" "intelthc: poll idle ms=40" "silent controller: the poll hook moved to the idle rate (second tag registered, first dropped)"
     has "$f" "drv=thcsim src=store bind=bound" "/proc/drivers lists the package as bound"
     has "$f" "hid keys=0 moves=10 wheels=0 touches=6 reports=10 drops=0" "pen and finger frames reached the input stack (hidin: 3 pen + 7 finger reports)"
     has "$f" "touchdemo: ev t=1 slot=0 dev=1" "finger 1 of the heatmap sequence arrives as DOWN in slot 0 of /proc/touchev"
@@ -99,6 +102,7 @@ vm_check() {
     [ "$(printf '%s\n' "$m" | grep -ac 'intelthc')" = 3 ] && ok "drvctl match: a0d0 (with subsystem 1414:0053), a0d0, a0d1 resolve to intelthc" || bad "drvctl match lines: $m"
     has "$n" "intelthc: poll_reg=1 touch_rc=1" "without the input right poll_reg and k_input_touch are denied"
     has "$n" "hid keys=0 moves=0 wheels=0 touches=0 reports=0 drops=0" "without the input right no event reaches the input stack"
+    hasnot "$n" "intelthc: poll idle" "without the input right no poll rate change is attempted"
     hasnot "$n" "intelthc: ready" "without the input right the module does not claim to be ready"
     has "$n" "touchdemo: events=0" "without the input right /proc/touchev stays empty"
     hasnot "$n" "intelthc: multi n=" "without the input right no multi-finger line is logged"

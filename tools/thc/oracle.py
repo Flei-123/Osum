@@ -49,6 +49,12 @@ def ltr_mode_word(cur, idle):
     return base | 0b1100 if idle else base | 0b0111
 
 
+def poll_model(polls, frame):
+    nxt = 0 if frame else min(polls + 1, 250)
+    idle = 1 if nxt >= 250 else 0
+    return nxt, idle, 40 if idle else 8
+
+
 def spi_word(cur, div, d8, rm, wm):
     mask = (3 << 2) | (7 << 4) | (3 << 18) | (7 << 20) | (1 << 23)
     return (cur & ~mask & 0xFFFFFFFFFFFFFFFF) | (rm << 2) | (div << 4) | (wm << 18) | (div << 20) | (d8 << 23)
@@ -190,6 +196,10 @@ def cases():
     for cur in (0, 0b1101, 0xFFFFFFFF, 0x12345670):
         for idle in (0, 1):
             case("M %d %d" % (cur, idle), "M word=%d" % ltr_mode_word(cur, idle), "ltr mode word cur=%d idle=%d" % (cur, idle))
+    # Idle backoff: 8 ms while frames flow, 40 ms after 250 silent polls (2 s), back to 8 ms on the first frame.
+    for polls, frame in ((0, 0), (1, 0), (248, 0), (249, 0), (250, 0), (251, 0), (5000, 0), (0, 1), (249, 1), (250, 1), (5000, 1)):
+        nxt, idle, ms = poll_model(polls, frame)
+        case("Q %d %d" % (polls, frame), "Q next=%d idle=%d ms=%d" % (nxt, idle, ms), "poll policy silent=%d frame=%d -> idle=%d every %d ms" % (polls, frame, idle, ms))
     for cur, div, d8, rm, wm in ((0, 2, 1, 0, 0), (0xFFFFFFFF, 3, 0, 2, 0), (0x12345678, 7, 1, 1, 0)):
         ok = 1
         hz = 125000000 // (div * (8 if d8 else 1))
