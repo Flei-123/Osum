@@ -12,10 +12,11 @@ import fs.fs
 import mm.mmframe
 import serial
 import gpu.intel.dmc
+import gpu.intel.pwwell
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
 
-export { stage, run, result, wanted, firmware_version, dc_state, dc5_count, dc6_count }
+export { stage, run, result, wanted, firmware_version, dc_state, dc5_count, dc6_count, wells_off, wells_state }
 
 const GEN_TGL: u64 = 120
 const FW_FRAMES: u64 = 6
@@ -25,6 +26,7 @@ const READ_CHUNK: u64 = 4096
 const STEP_ANY: u64 = 0x2A
 
 static mut g_result: u64 = 0
+static mut g_wells_off: u64 = pwwell.R_DEAD
 static mut t_path: [u8; 39] = "/lib/firmware/i915/tgl_dmc_ver2_12.bin\0"
 static mut t_say: [u8; 12] = "igdmc: rc= \0"
 
@@ -50,6 +52,15 @@ fn dc5_count() -> u64 {
 
 fn dc6_count() -> u64 {
     return mmio.rd(dmc.DC6_COUNT)
+}
+
+// Bit n = display power well n (PW1 = 0) reported off after the release; R_DEAD when the register is unreadable or the release did not run.
+fn wells_off() -> u64 {
+    return g_wells_off
+}
+
+fn wells_state() -> u64 {
+    return pwwell.state_bits(mmio.rd)
 }
 
 fn read_file(ks: u64, dst: u64) -> u64 {
@@ -105,6 +116,9 @@ fn load_from(ks: u64, base: u64) -> u64 {
     if !dmc.allow_dc(mmio.rd, mmio.wr) {
         return dmc.R_DC
     }
+    // The DMC enters DC5/DC6 only with every well but PW1 off; the firmware leaves PW2..PW4 requested.
+    mmio.permit_pw()
+    g_wells_off = pwwell.release_unused(mmio.rd, mmio.wr, mmio.us)
     return dmc.R_OK
 }
 

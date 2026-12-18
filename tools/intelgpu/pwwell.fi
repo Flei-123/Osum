@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for gpu.intel.pwwell: dropping the driver requests of PW2..PW5 against a fake request register whose
+// state bits follow the requests (a held well keeps its state on, like PW2 with the DMC awake).
+import std.io
+import gpu.intel.pwwell
+
+const CTL_DRIVER: u64 = 0x45404
+const DEAD: u64 = 0xFFFFFFFF
+// Request bits of PW1..PW5 (2n+1) and their state bits (2n).
+const REQ_PW1: u64 = 0x2
+const REQ_PW2: u64 = 0x8
+const REQ_PW3: u64 = 0x20
+const REQ_PW4: u64 = 0x80
+const REQ_PW5: u64 = 0x200
+const STATE_PW1: u64 = 0x1
+const STATE_PW2: u64 = 0x4
+const STATE_PW3: u64 = 0x10
+const STATE_PW4: u64 = 0x40
+
+static mut g_req: u64 = 0
+static mut g_state: u64 = 0
+static mut g_held: u64 = 0
+static mut g_dead: bool = false
+static mut g_writes: u64 = 0
+static mut g_last_write: u64 = 0
+static mut g_order: [u64; 8] = [0; 8]
+static mut g_order_n: u64 = 0
+static mut g_off_delay: u64 = 0
+static mut g_pending: u64 = 0
+static mut g_us_total: u64 = 0
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+// Firmware state of the Surface: PW1..PW4 requested and on (register read 0xff).
+fn fresh() {
+    g_req = REQ_PW1 | REQ_PW2 | REQ_PW3 | REQ_PW4
+    g_state = STATE_PW1 | STATE_PW2 | STATE_PW3 | STATE_PW4
+    g_held = 0
+    g_dead = false
+    g_writes = 0
+    g_order_n = 0
+    g_off_delay = 0
+    g_pending = 0
+    g_us_total = 0
+}
+
+fn m_rd(off: u64) -> u64 {
+    if g_dead {
+        return DEAD
+    }
+    if g_pending > 0 {
+        g_pending = g_pending - 1
+        if g_pending == 0 {
+            g_state = (g_state & ~0x1FF) | (g_req >> 1) | g_held
+            g_state = g_state & 0x155
+        }
+    }
+    return g_req | g_state
+}
+
+fn m_wr(off: u64, v: u64) -> u64 {
+    if off != CTL_DRIVER || !pwwell.write_ok(off, v) {
+        g_writes = g_writes + 1000
+        return 0
+    }
+    g_writes = g_writes + 1
+    g_last_write = v
+    let removed: u64 = g_req & ~v
+    if g_order_n < 8 {
+        g_order[g_order_n as usize] = removed
+        g_order_n = g_order_n + 1
+    }
+    g_req = v
+    g_pending = g_off_delay + 1
+    return 0
+}
+
+fn m_us(n: u64) -> u64 {
+    g_us_total = g_us_total + n
+    return 0
+}
+
+fn test_release() {
+    fresh()
+    let off: u64 = pwwell.release_unused(m_rd, m_wr, m_us)
+    chk("PW3 and PW4 report off afterwards", (off & 0xC) == 0xC)
+    chk("PW1 stays requested and on", (g_req & REQ_PW1) != 0 && (g_state & STATE_PW1) != 0)
+    chk("three requests are dropped with one write each (PW4, PW3, PW2)", g_writes == 3)
+    chk("the highest well goes first", g_order[0] == REQ_PW4 && g_order[1] == REQ_PW3 && g_order[2] == REQ_PW2)
+    chk("PW2 off too when nothing else holds it", (off & 0x2) != 0)
+    chk("the result tells PW1 is not off", (off & 0x1) == 0)
+}
+
+fn test_held_well() {
+    fresh()
+    g_held = STATE_PW2
+    let off: u64 = pwwell.release_unused(m_rd, m_wr, m_us)
+    chk("a held PW2 stays on and is reported on", (off & 0x2) == 0 && (off & 0xC) == 0xC)
+    chk("a held well does not stop the release of the others", (g_req & (REQ_PW3 | REQ_PW4)) == 0)
+    chk("the wait for a held well is bounded", g_us_total <= 3 * 20 * 100)
+}
+
+fn test_slow_off() {
+    fresh()
+    g_off_delay = 3
+    let off: u64 = pwwell.release_unused(m_rd, m_wr, m_us)
+    chk("a slow well is waited for", (off & 0xE) == 0xE && g_us_total > 0)
+}
+
+fn test_idempotent() {
+    fresh()
+    let a: u64 = pwwell.release_unused(m_rd, m_wr, m_us)
+    let w: u64 = g_writes
+    let b: u64 = pwwell.release_unused(m_rd, m_wr, m_us)
+    chk("a second call writes nothing", g_writes == w && a == b)
+}
+
+fn test_nothing_requested() {
+    fresh()
+    g_req = REQ_PW1
+    g_state = STATE_PW1
+    let off: u64 = pwwell.release_unused(m_rd, m_wr, m_us)
+    chk("without extra requests nothing is written", g_writes == 0 && (off & 0x1E) == 0x1E)
+}
+
+fn test_dead() {
+    fresh()
+    g_dead = true
+    chk("dead MMIO: no write, dead result", pwwell.release_unused(m_rd, m_wr, m_us) == pwwell.R_DEAD && g_writes == 0)
+    chk("dead MMIO: off mask is dead", pwwell.off_mask(m_rd) == pwwell.R_DEAD)
+}
+
+fn test_guard() {
+    chk("guard allows the driver copy with PW1 requested", pwwell.write_ok(CTL_DRIVER, REQ_PW1) && pwwell.write_ok(CTL_DRIVER, REQ_PW1 | REQ_PW2))
+    chk("guard refuses dropping the PW1 request", !pwwell.write_ok(CTL_DRIVER, 0) && !pwwell.write_ok(CTL_DRIVER, REQ_PW2))
+    chk("guard refuses state bits and unknown bits", !pwwell.write_ok(CTL_DRIVER, REQ_PW1 | STATE_PW2) && !pwwell.write_ok(CTL_DRIVER, REQ_PW1 | 0x400))
+    chk("guard refuses the BIOS, KVMR and debug copies", !pwwell.write_ok(0x45400, REQ_PW1) && !pwwell.write_ok(0x45408, REQ_PW1) && !pwwell.write_ok(0x4540C, REQ_PW1))
+    chk("guard refuses the AUX and DDI wells", !pwwell.write_ok(0x45444, 0) && !pwwell.write_ok(0x45454, 0))
+}
+
+fn main() -> i32 {
+    test_release()
+    test_held_well()
+    test_slow_off()
+    test_idempotent()
+    test_nothing_requested()
+    test_dead()
+    test_guard()
+    return 0
+}

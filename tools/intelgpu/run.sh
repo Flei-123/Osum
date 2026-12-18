@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr psrenable cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr psrenable pwwell cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -110,6 +110,7 @@ run_oracle rc6 tools/intelgpu/rc6.fi 24
 run_oracle dmc tools/intelgpu/dmc.fi 32
 run_oracle psrcaps tools/intelgpu/psrcaps.fi 9
 run_oracle psrenable tools/intelgpu/psrenable.fi 37
+run_oracle pwwell tools/intelgpu/pwwell.fi 19
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
@@ -550,6 +551,16 @@ mutate psre_tps3_bit     psrenable 's/DPCD_TPS3_BIT: u64 = 0x40/DPCD_TPS3_BIT: u
 mutate psre_latency_addr psrenable 's/DPCD_SYNC_LATENCY: u64 = 0x2009/DPCD_SYNC_LATENCY: u64 = 0x2008/'
 mutate psre_sink_status  psrenable 's/DPCD_PSR_ERROR_STATUS: u64 = 0x2006/DPCD_PSR_ERROR_STATUS: u64 = 0x2007/'
 mutate psre_open_ctl     psrenable 's/return (value \& ~CTL_ALLOWED) == 0 || (value \& CTL_ENABLE) == 0/return true/'
+
+ORACLE=tools/intelgpu/pwwell.fi
+mutate pw_ctl_addr    pwwell 's/CTL_DRIVER: u64 = 0x45404/CTL_DRIVER: u64 = 0x45400/'
+mutate pw_state_bit   pwwell 's/    return 1 << (well \* 2)/    return 2 << (well * 2)/'
+mutate pw_req_bit     pwwell 's/    return 2 << (well \* 2)/    return 1 << (well * 2)/'
+mutate pw_first_well  pwwell 's/FIRST_RELEASED: u64 = 1/FIRST_RELEASED: u64 = 2/'
+mutate pw_open_guard  pwwell 's/return (value \& req_bit(PW1)) != 0 \&\& (value \& ~REQ_BITS_MASK) == 0/return true/'
+mutate pw_no_wait     pwwell 's/    while polls < OFF_POLLS {/    while polls < 0 {/'
+mutate pw_no_dead     pwwell 's/    if raw == R_DEAD {/    if false {/'
+mutate pw_state_write pwwell 's/var ctl: u64 = raw \& REQ_BITS_MASK/var ctl: u64 = raw/'
 
 ORACLE=tools/intelgpu/gen12.fi
 mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'

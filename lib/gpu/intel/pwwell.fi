@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Display power wells PW2..PW5 on Tiger Lake, after Linux i915 intel_display_power_well.c (hsw_power_well_disable).
+// The DMC only enters DC5/DC6 once every well except PW1 is off (Linux assert_can_enable_dc5: "PG2 not disabled"). The
+// firmware leaves PW2..PW4 requested in the driver copy of the request register; Linux drops them when no display
+// domain needs them. The eDP panel (pipe A, transcoder A, DDI A) lives in PW1, so nothing of ours depends on them.
+// Every write goes through the caller's `wr` (the kernel allow-list is `write_ok` below).
+import gpu.intel.regs
+
+export { release_unused, off_mask, state_bits, write_ok, CTL_DRIVER, CTL_BIOS, WELL_COUNT, FIRST_RELEASED, R_DEAD }
+
+// HSW_PWR_WELL_CTL1..4 = BIOS, driver, KVMR, debug request copies; the well stays on while ANY copy requests it.
+const CTL_BIOS: u64 = 0x45400
+const CTL_DRIVER: u64 = 0x45404
+// Well n owns two bits of the register: 2n = state (read only), 2n+1 = request.
+const WELL_COUNT: u64 = 5
+const PW1: u64 = 0
+const FIRST_RELEASED: u64 = 1
+const REQ_BITS_MASK: u64 = 0x2AA
+const R_DEAD: u64 = regs.MMIO_DEAD
+const OFF_POLLS: u64 = 20
+const OFF_POLL_US: u64 = 100
+
+fn req_bit(well: u64) -> u64 {
+    return 2 << (well * 2)
+}
+
+fn state_bit(well: u64) -> u64 {
+    return 1 << (well * 2)
+}
+
+// Bit n set = well n reports off. PW2 may stay on after its request is gone: the DMC holds it through the BIOS copy
+// while the display engine is awake, and drops it by itself inside DC5.
+fn off_mask(rd: fn(u64) -> u64) -> u64 {
+    let v: u64 = rd(CTL_DRIVER)
+    if v == R_DEAD {
+        return R_DEAD
+    }
+    var mask: u64 = 0
+    var well: u64 = 0
+    while well < WELL_COUNT {
+        if (v & state_bit(well)) == 0 {
+            mask = mask | (1 << well)
+        }
+        well = well + 1
+    }
+    return mask
+}
+
+fn state_bits(rd: fn(u64) -> u64) -> u64 {
+    return rd(CTL_DRIVER)
+}
+
+fn wait_off(rd: fn(u64) -> u64, us: fn(u64) -> u64, well: u64) {
+    var polls: u64 = 0
+    while polls < OFF_POLLS {
+        let v: u64 = rd(CTL_DRIVER)
+        if v == R_DEAD || (v & state_bit(well)) == 0 {
+            return
+        }
+        us(OFF_POLL_US)
+        polls = polls + 1
+    }
+}
+
+// Highest well first: each well sits inside the one below it. PW1 stays requested. Returns off_mask afterwards.
+fn release_unused(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64) -> u64 {
+    let raw: u64 = rd(CTL_DRIVER)
+    if raw == R_DEAD {
+        return R_DEAD
+    }
+    // The state bits are read only and the write guard refuses them: write requests back, nothing else.
+    var ctl: u64 = raw & REQ_BITS_MASK
+    var well: u64 = WELL_COUNT - 1
+    while well >= FIRST_RELEASED {
+        if (ctl & req_bit(well)) != 0 {
+            ctl = ctl & ~req_bit(well)
+            wr(CTL_DRIVER, ctl)
+            wait_off(rd, us, well)
+        }
+        well = well - 1
+    }
+    return off_mask(rd)
+}
+
+// Only requests may be written, and the request of PW1 must stay set.
+fn write_ok(off: u64, value: u64) -> bool {
+    if off != CTL_DRIVER {
+        return false
+    }
+    return (value & req_bit(PW1)) != 0 && (value & ~REQ_BITS_MASK) == 0
+}
