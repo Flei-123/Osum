@@ -56,6 +56,38 @@ def check_esp_flow(cfg):
     else:
         raise AssertionError("a short write must be refused")
     assert broken.files[path] == cfg and not broken.mounted and not broken.unlocked
+    check_unmount_failure(cfg)
+
+
+def check_unmount_failure(cfg):
+    """An ESP that never unmounts must be an error (the edit is not flushed), a flaky one must be retried."""
+    class StuckMount(FakeBridge):
+        refusals = 0
+
+        def run(self, command):
+            if command.startswith("/bin/umount") and self.refusals > 0:
+                self.refusals -= 1
+                return self.reply("umount: cannot unmount\n", 1)
+            return super().run(command)
+
+    saved = trial_esp.UMOUNT_RETRY_SECONDS
+    trial_esp.UMOUNT_RETRY_SECONDS = 0
+    try:
+        flaky = StuckMount({ESP + "/osboot.cfg": cfg})
+        flaky.refusals = trial_esp.UMOUNT_TRIES - 1
+        with contextlib.redirect_stdout(io.StringIO()):
+            trial_esp.change_words(flaky, trial_devices.SURFACE, ("intelgpublit",), ())
+        stuck = StuckMount({ESP + "/osboot.cfg": cfg})
+        stuck.refusals = 100
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                trial_esp.change_words(stuck, trial_devices.SURFACE, ("intelgpublit",), ())
+        except trial_esp.EspNotFlushed:
+            assert not stuck.unlocked
+        else:
+            raise AssertionError("a failed umount must not pass silently")
+    finally:
+        trial_esp.UMOUNT_RETRY_SECONDS = saved
 
 
 class Run:

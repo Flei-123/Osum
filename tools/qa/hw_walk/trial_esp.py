@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Boot-word editing on the ESP of the device under trial (cmdline of the entry `default N` selects)."""
 import base64
+import time
 
 ESP = "/sysesp"
 TRIAL_PREFIX = "intelgpu"
 # Never touched by the trial words: the crash net must stay armed while a trial word runs.
 SAFETY_WORD = "safeauto"
+# The device's FAT write cache is only flushed by a successful umount. A failed one (seen 18.12.: "cannot unmount") silently
+# lost the edit at the following reboot, so it is retried and then treated as an error.
+UMOUNT_TRIES = 4
+UMOUNT_RETRY_SECONDS = 3
 
 
 def edit_cmdline(cfg, add, remove):
@@ -32,6 +37,10 @@ def trial_words_in(cmdline):
     return [w for w in cmdline.split() if w.startswith(TRIAL_PREFIX)]
 
 
+class EspNotFlushed(RuntimeError):
+    """The ESP could not be unmounted: the edit may still sit in the device's write cache, so a reboot would lose it."""
+
+
 class BridgeSilent(RuntimeError):
     """The device did not answer a console command (bridge dead, e.g. Wi-Fi down): the caller may wait and retry."""
 
@@ -41,15 +50,26 @@ def device_text(bridge, command):
     return reply.body if reply.exit_code == 0 else "(exit %s) %s" % (reply.exit_code, reply.body)
 
 
+def unmount_esp(bridge):
+    for attempt in range(UMOUNT_TRIES):
+        if bridge.run("/bin/umount " + ESP).exit_code == 0:
+            return True
+        time.sleep(UMOUNT_RETRY_SECONDS)
+    return False
+
+
 def with_esp(bridge, device, action):
     device_text(bridge, '/bin/sh -c "echo unlock %s > /dev/wlock"' % device.wlock_disk)
     device_text(bridge, "/bin/mount %s %s vfat" % (device.esp_partition, ESP))
     try:
-        return action()
+        result = action()
     finally:
         # Unmount and lock even when the action failed: a mounted, unlocked ESP must never outlive the trial.
-        device_text(bridge, "/bin/umount " + ESP)
+        flushed = unmount_esp(bridge)
         device_text(bridge, '/bin/sh -c "echo lock all > /dev/wlock"')
+    if not flushed:
+        raise EspNotFlushed("umount %s failed %d times; do not reboot, the edit is not on disk" % (ESP, UMOUNT_TRIES))
+    return result
 
 
 def entry_cmdline(cfg):
@@ -99,3 +119,13 @@ def change_words(bridge, device, add, remove):
         device_text(bridge, "/bin/rm /tmp/osboot.new")
         print(device_text(bridge, "/bin/grep cmdline %s/osboot.cfg" % ESP))
     with_esp(bridge, device, action)
+    check_words_on_disk(bridge, device, add, remove)
+
+
+def check_words_on_disk(bridge, device, add, remove):
+    """Remount and read the cmdline back: the only proof that the edit survived the unmount."""
+    words = current_cmdline(bridge, device).split()
+    missing = [w for w in add if w not in words]
+    left = [w for w in remove if w in words]
+    if missing or left:
+        raise EspNotFlushed("osboot.cfg read back without %s / still with %s" % (missing, left))
