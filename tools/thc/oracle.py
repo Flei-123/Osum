@@ -44,6 +44,11 @@ def ltr_word(a, i):
     return 0b1101 | (is_ << 4) | (iv << 7) | (as_ << 17) | (av << 20)
 
 
+def ltr_mode_word(cur, idle):
+    base = cur & ~0b1111
+    return base | 0b1100 if idle else base | 0b0111
+
+
 def spi_word(cur, div, d8, rm, wm):
     mask = (3 << 2) | (7 << 4) | (3 << 18) | (7 << 20) | (1 << 23)
     return (cur & ~mask & 0xFFFFFFFFFFFFFFFF) | (rm << 2) | (div << 4) | (wm << 18) | (div << 20) | (d8 << 23)
@@ -182,6 +187,9 @@ def cases():
 
     for a, i in ((50000, 100000000), (1, 1), (1023, 1024), (2 ** 40, 2 ** 50), (0, 0)):
         case("L %d %d" % (a, i), "L word=%d" % ltr_word(a, i), "ltr word active=%d idle=%d" % (a, i))
+    for cur in (0, 0b1101, 0xFFFFFFFF, 0x12345670):
+        for idle in (0, 1):
+            case("M %d %d" % (cur, idle), "M word=%d" % ltr_mode_word(cur, idle), "ltr mode word cur=%d idle=%d" % (cur, idle))
     for cur, div, d8, rm, wm in ((0, 2, 1, 0, 0), (0xFFFFFFFF, 3, 0, 2, 0), (0x12345678, 7, 1, 1, 0)):
         ok = 1
         hz = 125000000 // (div * (8 if d8 else 1))

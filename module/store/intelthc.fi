@@ -63,6 +63,7 @@ static mut g_restarts: u64 = 0
 static mut g_need_restart: bool = false
 static mut g_polls: u64 = 0
 static mut g_idle_polls: u64 = 0
+static mut g_ltr_idle: bool = false
 static mut g_frames: u64 = 0
 static mut g_events: u64 = 0
 static mut g_logged_sim: bool = false
@@ -133,6 +134,7 @@ fn bring_up_hw() -> u64 {
         return thcinit.E_RING
     }
     rings.reset_received()
+    g_ltr_idle = false
     return thcinit.E_OK
 }
 
@@ -229,6 +231,19 @@ fn skip_idle_poll() -> bool {
     return g_polls % IDLE_DIVIDER != 0
 }
 
+// While the panel is silent the controller reports its large idle LTR, so the package may reach PC6+ (the active
+// 49 us request was the tightest of the PCH, /proc/pmc 18.12.). The next frame switches back to the active LTR.
+fn follow_ltr(frames_seen: bool) {
+    if g_sim {
+        return
+    }
+    let want_idle: bool = !frames_seen && g_idle_polls >= IDLE_AFTER_POLLS
+    if (frames_seen && g_ltr_idle) || (want_idle && !g_ltr_idle) {
+        g_ltr_idle = want_idle
+        thcinit.set_ltr_idle(g_mmio, want_idle)
+    }
+}
+
 fn restart_if_requested() {
     if g_need_restart && g_restarts < RESTART_MAX {
         g_need_restart = false
@@ -263,6 +278,7 @@ fn thc_poll(state: u64) -> u64 {
     } else {
         g_idle_polls = g_idle_polls + 1
     }
+    follow_ltr(g_frames != before)
     if g_sim {
         if !g_logged_sim && g_frames >= sim.FRAMES {
             g_logged_sim = true

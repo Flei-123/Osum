@@ -74,6 +74,7 @@ host_mutants() {
     mutant thcinit.fi 's/RX_STATUS)) \& RX_STATUS_CLEAR/RX_STATUS))/' "rx ack treats every status bit as a flag"
     mutant thcinit.fi 's/    if flags != 0 {/    if false {/' "rx ack never clears the flags"
     mutant thcregs.fi 's/LTR_SCALE_SHIFT_BITS: u64 = 5/LTR_SCALE_SHIFT_BITS: u64 = 4/' "LTR scale step 32 -> 16"
+    mutant thcregs.fi 's/return w | LTR_ENABLE_IDLE | LTR_APPLY/return w | LTR_ENABLE_ACTIVE | LTR_ENABLE_IDLE | LTR_APPLY/' "idle LTR mode keeps the active request"
     mutant thcregs.fi 's/if (rd32(mmio, off) & mask) == val {/if true {/' "wait32 never times out"
     mutant thcregs.fi 's/wr32(mmio, off + 4, v >> 32)/wr32(mmio, off + 4, v \& 0xFFFFFFFF)/' "64-bit write repeats the low dword"
     mutant thcregs.fi 's/| (7 << 20) | (1 << 23)$/| (7 << 20)/' "SPI config mask forgets the clkdiv8 bit"
