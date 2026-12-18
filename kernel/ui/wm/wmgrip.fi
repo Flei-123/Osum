@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The ONE definition of where a window can be resized by its edges (Windows 11 style). The grab zone is an invisible
+// strip OUTSIDE the visible window rectangle (grip_out wide, scaled with the window's UI scale) plus the drawn frame
+// border itself; every point inside the window (title bar, client area) belongs to the content. At the four corners
+// the zone is an L of grip_corner length along both edges. Callers: wmgate.hit (the strip counts as part of the window),
+// wmcursor (resize cursor shape), wminput (press starts the drag), wmgrab (edge masks).
+profile kernel
+
+import gfx.fb
+import ui.wm.wmbase
+import ui.wm.wmgeom
+import ui.wm.wmgripgeom
+import ui.wm.wmlayout
+
+export { mask, in_strip }
+
+// Maximized (also edge-snapped) and full-screen windows have no resize zone at all.
+fn grippable(state: u64, i: u64) -> bool {
+    let flags: u64 = wmlayout.wg(state, i, wmlayout.W_FLAGS)
+    if !wmbase.deko(state, i) && (flags & wmlayout.F_GRIPS) == 0 {
+        return false
+    }
+    if (flags & wmlayout.F_FULL) != 0 {
+        return false
+    }
+    // winfix_aus keeps the old behaviour: a maximized window stays resizable.
+    return (flags & wmlayout.F_MAXIMIZED) == 0 || fb.winfix_aus(state)
+}
+
+// Edge mask for a pointer at screen position (x, y); 0 = content (or no resize zone).
+fn mask(state: u64, i: u64, x: i64, y: i64) -> u64 {
+    if !grippable(state, i) {
+        return 0
+    }
+    // A docked (tiled) window has no outer strip: it would lie on its neighbours. Its drawn frame still moves the divider.
+    var out: i64 = wmgeom.grip_out(state, i) as i64
+    if wmlayout.wg(state, i, wmlayout.W_NODE) != 0 {
+        out = 0
+    }
+    return wmgripgeom.zone(x - wmbase.win_x(state, i), y - wmbase.win_y(state, i),
+        wmbase.outer_w(state, i) as i64, wmbase.outer_h(state, i) as i64,
+        out, wmgeom.grip_corner(state, i) as i64, wmbase.inx(state, i) as i64)
+}
+
+// True when (x, y) lies in the invisible strip outside the window rectangle: the window owns the point for resizing
+// only; it must not be forwarded to the client. The strip stops at the screen edge, so it never reaches off-screen.
+fn in_strip(state: u64, i: u64, x: i64, y: i64) -> bool {
+    let px: i64 = x - wmbase.win_x(state, i)
+    let py: i64 = y - wmbase.win_y(state, i)
+    if px >= 0 && py >= 0 && px < wmbase.outer_w(state, i) as i64 && py < wmbase.outer_h(state, i) as i64 {
+        return false
+    }
+    if x < 0 || y < 0 {
+        return false
+    }
+    let sw: u64 = wmlayout.gs(state, wmlayout.S_SW)
+    let sh: u64 = wmlayout.gs(state, wmlayout.S_SH)
+    if (sw != 0 && x as u64 >= sw) || (sh != 0 && y as u64 >= sh) {
+        return false
+    }
+    return mask(state, i, x, y) != 0
+}

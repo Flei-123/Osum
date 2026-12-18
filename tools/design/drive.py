@@ -1233,7 +1233,7 @@ def main():
             wx, wy, ww, wh, bo, ti = g
             lx = wx
             rx = wx + ww + 2 * bo - 1
-            oy = wy + 1
+            oy = wy  # outermost frame row: always inside the resize zone, whatever the frame width
             uy = wy + ti + wh + bo - 1
             mx = wx + bo + ww // 2
             my = wy + ti + wh // 2
@@ -1266,7 +1266,7 @@ def main():
             wx, wy, ww, wh, bo, ti = g
             lx = wx
             rx = wx + ww + 2 * bo - 1
-            oy = wy + 1
+            oy = wy  # outermost frame row: always inside the resize zone, whatever the frame width
             uy = wy + ti + wh + bo - 1
             mx = wx + bo + ww // 2
             my = wy + ti + wh // 2

@@ -27,6 +27,8 @@ import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmghost
 import ui.wm.wmgrab
+import ui.wm.wmgrip
+import ui.wm.wmgripgeom
 import ui.wm.wmlayout
 import ui.wm.wmresize
 import ui.wm.wmtitle
@@ -147,7 +149,7 @@ fn wheel_out(state: u64, x: u64, y: u64) {
     }
     let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
     let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
-    if lx < 0 || ly < 0 {
+    if lx < 0 || ly < 0 || wmgrip.in_strip(state, i, x as i64, y as i64) {
         return
     }
     input_seen(state)
@@ -182,7 +184,7 @@ fn hwheel_out(state: u64, x: u64, y: u64) {
     }
     let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
     let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
-    if lx < 0 || ly < 0 {
+    if lx < 0 || ly < 0 || wmgrip.in_strip(state, i, x as i64, y as i64) {
         return
     }
     input_seen(state)
@@ -225,7 +227,7 @@ fn scroll_out(state: u64, x: u64, y: u64) {
     if i < wmbase.MAX_WIN && wmgate.input_allowed(state, i) {
         let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
         let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
-        if lx >= 0 && ly >= 0 {
+        if lx >= 0 && ly >= 0 && !wmgrip.in_strip(state, i, x as i64, y as i64) {
             if dy != 0 {
                 input_seen(state)
                 wmevent.ev_push(state, i, wmlayout.E_SCROLL_Y, lx as u64, ly as u64, (dy as u64) & 0xFFFF)
@@ -512,15 +514,15 @@ fn on_mouse_btn(state: u64, btn: u64) {
 
             let offx: i64 = wmlayout.gs(state, wmlayout.S_SZOFFX) as i64
             let offy: i64 = wmlayout.gs(state, wmlayout.S_SZOFFY) as i64
-            if (edges & wmcursor.SZ_R) != 0 {
+            if (edges & wmgripgeom.SZ_R) != 0 {
                 nw = (x - offx) - (wmbase.win_x(state, i) + ix)
-            } else if (edges & wmcursor.SZ_L) != 0 {
+            } else if (edges & wmgripgeom.SZ_L) != 0 {
 
                 nw = ax - (x - offx)
             }
-            if (edges & wmcursor.SZ_B) != 0 {
+            if (edges & wmgripgeom.SZ_B) != 0 {
                 nh = (y - offy) - (wmbase.win_y(state, i) + iy)
-            } else if (edges & wmcursor.SZ_T) != 0 {
+            } else if (edges & wmgripgeom.SZ_T) != 0 {
 
                 nh = ay - ((y - offy) + iy)
             }
@@ -537,21 +539,21 @@ fn on_mouse_btn(state: u64, btn: u64) {
             if nh < minh {
                 nh = minh
             }
-            if (edges & wmcursor.SZ_L) != 0 {
+            if (edges & wmgripgeom.SZ_L) != 0 {
                 nx = ax - nw - ix
             }
-            if (edges & wmcursor.SZ_T) != 0 {
+            if (edges & wmgripgeom.SZ_T) != 0 {
                 ny = ay - nh - iy
             }
 
-            if (edges & wmcursor.SZ_L) != 0 && nx < 0 {
+            if (edges & wmgripgeom.SZ_L) != 0 && nx < 0 {
                 nw = nw + nx
                 nx = 0
                 if nw < minw {
                     nw = minw
                 }
             }
-            if (edges & wmcursor.SZ_T) != 0 && ny < 0 {
+            if (edges & wmgripgeom.SZ_T) != 0 && ny < 0 {
                 nh = nh + ny
                 ny = 0
                 if nh < minh {
@@ -560,7 +562,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
             }
 
             wmresize.queue(state, i, nw as u64, nh as u64, nx, ny,
-                (edges & wmcursor.SZ_L) != 0 || (edges & wmcursor.SZ_T) != 0)
+                (edges & wmgripgeom.SZ_L) != 0 || (edges & wmgripgeom.SZ_T) != 0)
             return
         }
     }
@@ -594,6 +596,8 @@ fn on_mouse_btn(state: u64, btn: u64) {
     let local_x: i64 = x - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
     let local_y: i64 = y - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
     let mit_schmuck: bool = wmbase.deko(state, i)
+    // Pointer in the invisible resize strip: only resizing happens there, the client never sees it.
+    let strip: bool = wmgrip.in_strip(state, i, x, y)
 
     let alt: u64 = wmlayout.gs(state, wmlayout.S_KEYS) & 7
     if btn != alt {
@@ -622,7 +626,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
                     return
                 }
 
-                let edges: u64 = wmcursor.grip_mask(state, i, local_x, local_y)
+                let edges: u64 = wmgrip.mask(state, i, x, y)
                 if edges != 0 {
                     wmgrab.begin_resize(state, i, edges, x, y)
                     return
@@ -642,7 +646,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
 
             }
             if !mit_schmuck && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_GRIPS) != 0 {
-                let edges: u64 = wmcursor.grip_mask(state, i, local_x, local_y)
+                let edges: u64 = wmgrip.mask(state, i, x, y)
                 if edges != 0 {
                     wmgrab.begin_resize(state, i, edges, x, y)
                     return
@@ -661,7 +665,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
         }
 
         if (btn & ps2m.B_RIGHT) != 0 && (alt & ps2m.B_RIGHT) == 0 {
-            if local_x >= 0 && local_y >= 0 {
+            if local_x >= 0 && local_y >= 0 && !strip {
                 wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
                 wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
                     btn | wmgate.mods_of(state))
@@ -669,7 +673,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
             return
         }
         if (btn & ps2m.B_RIGHT) == 0 && (alt & ps2m.B_RIGHT) != 0 {
-            if local_x >= 0 && local_y >= 0 {
+            if local_x >= 0 && local_y >= 0 && !strip {
                 wmevent.ev_push(state, i, wmlayout.E_UP, local_x as u64, local_y as u64,
                     alt)
             }
@@ -677,7 +681,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
         }
 
         if (btn & ps2m.B_MIDDLE) != 0 && (alt & ps2m.B_MIDDLE) == 0 {
-            if local_x >= 0 && local_y >= 0 {
+            if local_x >= 0 && local_y >= 0 && !strip {
                 wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
                 wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
                     btn | wmgate.mods_of(state))
@@ -685,14 +689,14 @@ fn on_mouse_btn(state: u64, btn: u64) {
             return
         }
         if (btn & ps2m.B_MIDDLE) == 0 && (alt & ps2m.B_MIDDLE) != 0 {
-            if local_x >= 0 && local_y >= 0 {
+            if local_x >= 0 && local_y >= 0 && !strip {
                 wmevent.ev_push(state, i, wmlayout.E_UP, local_x as u64, local_y as u64,
                     alt)
             }
             return
         }
     }
-    if local_x >= 0 && local_y >= 0 {
+    if local_x >= 0 && local_y >= 0 && !strip {
         let wid: u64 = wmlayout.wg(state, i, wmlayout.W_ID)
         if wid != wmevent.mv_wid || local_x != mv_lx || local_y != mv_ly || btn != mv_btn {
             wmevent.mv_wid = wid
