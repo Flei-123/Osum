@@ -275,6 +275,8 @@ drive_nav_retry "$TMPD/n" "$ROOT/tools/taskmgr2/nav.txt" "1 4 1 0 1 4 " || bad "
 SN="$TMPD/n/serial.txt"
 num "nav plan targets not found" "$(cnt "$TMPD/n/plan.log" 'TARGET NOT FOUND')" eq 0
 [ "$(pages "$SN")" = "1 4 1 0 1 4 " ] && ok "page sequence click 1, click 4, Alt+Left x3, Alt+Right x3 = 1 4 1 0 1 4" || bad "page sequence '$(pages "$SN")', expected '1 4 1 0 1 4 '"
+NAVY=$(grep -a '^taskmgr: rect id=2 kind=6 x=8 ' "$SN" | sed -E 's/.* y=([0-9]+) .*/\1/' | sort -u | tr '\n' ' ')
+[ "$(echo $NAVY | wc -w)" -eq 1 ] && ok "page list stays at one y on every page (y=$NAVY)" || bad "page list moves between pages (y values: $NAVY)"
 drive_nav_retry "$TMPD/n0" "$ROOT/tools/taskmgr2/nav0.txt" "1 4 " || true
 [ "$(pages "$TMPD/n0/serial.txt")" = "1 4 " ] && ok "counter-proof: plain Left/Right keys change no page (1 4)" || bad "counter-proof: pages '$(pages "$TMPD/n0/serial.txt")', expected '1 4 '"
 echo
