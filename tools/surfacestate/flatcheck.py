@@ -28,6 +28,7 @@ HOVER_DELTA = (3, 40)                               # luma change of a hovered e
 PRESS_EXTRA = 2
 SELECT_TINT = (8, 70)                               # R - G gain of a selected entry (accent hint, not a block)
 SELECT_LUMA_MAX = 45
+RIM_REDNESS = 40                                    # R - G above the tinted body of a pixel that belongs to the accent rim
 CORNER_ERROR_MAX = 2.0                              # summed coverage error of the corner squares per scale step (pixels)
 RECT = re.compile(rb"settings: rect name=(\w+) x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)")
 
@@ -79,7 +80,11 @@ def check_shapes(pics, boxes, scale, sign, rep):
         if full < 1:
             continue                      # reported by hover-brightness
         pic, ref = pics[photo], pics["rest2"]
-        excess, deficit = fm.corner_error(box.inset(inset_px(scale)), lambda x, y: fm.luma_change(pic, ref, x, y, sign), full)
+        body = fm.body_sample(ref, box, scale)
+        # the accent rim of a selected entry lies over the wash: pixels much redder than the tinted body are rim
+        redder = lambda x, y: (ref.at(x, y)[0] - ref.at(x, y)[1]) - (body[0] - body[1]) >= RIM_REDNESS
+        rim = lambda x, y: any(redder(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))   # the rim and its blend pixels
+        excess, deficit = fm.corner_error(box.inset(inset_px(scale)), lambda x, y: fm.luma_change(pic, ref, x, y, sign), full, skip=rim)
         rep.info("%s/%s corner error: excess %.1f, deficit %.1f" % (photo, name, excess, deficit))
         if excess > CORNER_ERROR_MAX * scale:
             rep.fail("corner-ink", "%s/%s: the state paints %.1f px too much at the corners (outside the arc)" % (photo, name, excess))

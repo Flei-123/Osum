@@ -56,7 +56,7 @@ make_tree() { # <name> <file> <sed program> [<file> <sed program>]...
     ( cd "$t" && firnenv_prepare_old_tree . > /dev/null 2>&1 )
 }
 # The paint before the fix: plate radius from the panel token, no own ring, generic list ring after every click.
-OLD_PAINT='s/render.radius_of(c, e) as u64, widget.w_is_focus(e))/fscore.rtok(8), false)/'
+OLD_PAINT='s/fssurface.rest_radius(e), widget.w_is_focus(e))/fscore.rtok(8), false)/'
 RING_ON_CLICK='/    if fsctl.ed_slot_of_node(i) != fsbase.NO_SLOT {/,/^    }/d'
 make_tree oldpaint fsdraw.fi "$OLD_PAINT" fsfocus.fi "$RING_ON_CLICK"
 make_tree ringclick fsfocus.fi "$RING_ON_CLICK"

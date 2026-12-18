@@ -45,7 +45,7 @@ flat_run() { # <name> <scale> <mode> <tree>
     flat_script "$TMPD/$1.txt"
     ( cd "$4" && DESIGNBUILD="$TMPD/$1.build" /root/jarvis/bin/heavy bash tools/design/audit.sh "$TMPD/$1" accel=kvm uitrace=yes \
         halt=420 res=1920x1080 mode="$3" accent=$ACCENT uiscale="$2" drehbuch="$TMPD/$1.txt" > "$TMPD/$1.log" 2>&1 < /dev/null )
-    [ -n "$KEEP" ] && { mkdir -p "$KEEP/$1"; cp "$TMPD/$1"/*.ppm "$KEEP/$1/" 2> /dev/null; }
+    [ -n "$KEEP" ] && { mkdir -p "$KEEP/$1"; cp "$TMPD/$1"/*.ppm "$TMPD/$1/serial.txt" "$KEEP/$1/" 2> /dev/null; }
     return 0
 }
 

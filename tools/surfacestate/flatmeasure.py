@@ -68,13 +68,14 @@ def luma_change(pic, rest, px, py, sign):
     return sign * (m.luma(pic.at(px, py)) - m.luma(rest.at(px, py)))
 
 
-def corner_error(shape, signal, full, right_only=False, expected_of=None):
+def corner_error(shape, signal, full, right_only=False, expected_of=None, skip=None):
     """(excess, deficit) summed over the corner squares: measured coverage = signal / full, expected = ideal coverage.
-    `signal(px, py)` is the change of one pixel, `full` its value on a straight part of the shape."""
+    `signal(px, py)` is the change of one pixel, `full` its value on a straight part of the shape; `skip(px, py)` leaves out pixels
+    another layer covers (the accent rim of a selected entry lies over its hover wash)."""
     excess = deficit = 0.0
     seen = set()
     for px, py in shape.corner_cells(right_only=right_only):
-        if (px, py) in seen:
+        if (px, py) in seen or (skip and skip(px, py)):
             continue
         seen.add((px, py))
         measured = min(max(signal(px, py) / full, 0.0), 1.2)

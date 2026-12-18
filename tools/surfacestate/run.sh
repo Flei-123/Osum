@@ -89,7 +89,7 @@ make_tree() { # <name>
         -e 's/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, r as f64, 1.0, edge)/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, (r \/ 2) as f64, 1.0, edge)/' "$t/$f"
     sed -i 's/h as f64, r as f64, 1.0,$/h as f64, (r \/ 2) as f64, 1.0,/' "$t/$f"
     sed -i 's/fssurface.rest_radius(e), st)/render.radius_of(c, e) as u64, st)/' "$t/kernel/user/fuiscene/fsdraw.fi"
-    sed -i '/fssurface.focus_ring(c, e)/d' "$t/kernel/user/fuiscene/fsdraw.fi"
+    sed -i '/fssurface.focus_ring(e, r)/d' "$t/kernel/user/fuiscene/fsdraw.fi"
     for e in "$f" kernel/user/fuiscene/fsdraw.fi; do
         cmp -s "$ROOT/$e" "$t/$e" && { bad "the counter-proof edit changed nothing in $e"; exit 1; }
     done
