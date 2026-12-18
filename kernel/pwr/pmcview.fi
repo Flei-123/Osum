@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/pmcview.fi -- read-only /proc/pmc: PCH Power Management Controller diagnosis (Linux intel_pmc_core ltr_show).
+//
+// Why: the package stays in PC2/PC3 when any PCH IP reports a small LTR (latency tolerance) or never reports one; the
+// per-IP values below name the blocker. Register map = Tiger Lake PCH-LP (drivers/platform/x86/intel/pmc/cnp.c + tgl.c).
+// Reads only: a read of the PMC MMIO wakes the DMC/PMC briefly, so nothing here polls.
+profile kernel
+
+import lib.kstate
+import lib.procw
+import arch.x86_64.apic
+import libc.regio
+
+export { render }
+
+// PWRMBASE of every Intel PCH since SPT (Linux PMC_BASE_ADDR_DEFAULT); the LPIT-derived address is not parsed here.
+const PMC_BASE: u64 = 0xFE000000
+const OFF_PM_CFG: u64 = 0x1818
+const OFF_SLP_S0: u64 = 0x193C
+const OFF_LTR_IGNORE: u64 = 0x1B0C
+const OFF_PPFEAR: u64 = 0x1D90
+const PPFEAR_DWORDS: u64 = 9
+// PM_CFG bit 22: register reads are disabled by firmware, every counter then reads 0 (Linux pm_read_disable_bit).
+const PM_READ_DISABLE_BIT: u64 = 22
+// SLP_S0 residency tick in microseconds on TGL (Linux TGL_PMC_SLP_S0_RES_COUNTER_STEP).
+const SLP_S0_STEP_US: u64 = 122
+const ALL_ONES: u64 = 0xFFFFFFFF
+const LTR_VALUE_MASK: u64 = 0x3FF
+const LTR_SCALE_SHIFT: u64 = 10
+const LTR_SCALE_MASK: u64 = 7
+const LTR_MAX_SCALE: u64 = 5
+// Per scale step the unit grows by 2^5 = 32 ns multiples (1, 32, 1024, ... ns).
+const LTR_SCALE_BITS: u64 = 5
+const LTR_REQ_BIT: u64 = 15
+const LTR_HALF_SHIFT: u64 = 16
+const LTR_HALF_MASK: u64 = 0xFFFF
+const LTR_ENTRIES: u64 = 25
+// LTR_IGNORE has one bit per IP up to the last entry that can be ignored (Linux TGL_NUM_IP_IGN_ALLOWED = 23).
+const LTR_IGNORE_MAX: u64 = 23
+const NAME_MAX: u64 = 20
+const NEWLINE: u64 = 10
+
+// Entry order matches Linux cnp_ltr_show_map, so the index is the bit in LTR_IGNORE.
+static mut ltr_offsets: [u64; 25] = [0x1B60, 0x1B64, 0x1B68, 0x1B6C, 0x1B70, 0x1B74, 0x1B78, 0x1B7C, 0x1B80, 0x1B84, 0x1BF0, 0x1B8C, 0x1B94, 0x1B98, 0x1B90, 0x1B9C, 0x1BA0, 0x1BA4, 0x1BF8, 0x1BF4, 0x1BFC, 0x1C04, 0x1C08, 0x1B50, 0x1B54]
+static mut ltr_names: [u8; 131] = b"spa\x0aspb\x0asata\x0agbe\x0axhci\x0areserved\x0ame\x0aeva\x0aspc\x0aaz\x0acnv\x0alpss\x0aspd\x0aspe\x0acamera\x0aespi\x0ascc\x0aish\x0aufs\x0aemmc\x0awigig\x0athc0\x0athc1\x0acur_platform\x0acur_system\x0a"
+
+static mut base_va: u64 = 0
+
+fn pmc_reg(off: u64) -> u64 {
+    return regio.read32(base_va + off) & ALL_ONES
+}
+
+fn map_base(state: u64) -> bool {
+    if base_va == 0 {
+        base_va = apic.map_device(state, PMC_BASE)
+    }
+    return base_va != 0
+}
+
+// Value of an LTR half (bits 15 = requirement valid, 12:10 = scale, 9:0 = value) in ns; 0 when not required or invalid.
+fn decode_half(half: u64) -> u64 {
+    if (half & (1 << LTR_REQ_BIT)) == 0 {
+        return 0
+    }
+    let scale: u64 = (half >> LTR_SCALE_SHIFT) & LTR_SCALE_MASK
+    if scale > LTR_MAX_SCALE {
+        return 0
+    }
+    return (half & LTR_VALUE_MASK) << (scale * LTR_SCALE_BITS)
+}
+
+fn put_name(index: u64) {
+    var at: u64 = 0
+    var skip: u64 = index
+    let table: u64 = (&ltr_names[0]) as u64
+    while skip > 0 {
+        while kstate.get8(table + at) != NEWLINE {
+            at = at + 1
+        }
+        at = at + 1
+        skip = skip - 1
+    }
+    var i: u64 = 0
+    while kstate.get8(table + at + i) != NEWLINE && i < NAME_MAX {
+        procw.put_c(kstate.get8(table + at + i))
+        i = i + 1
+    }
+}
+
+fn put_pair(key: u64, v: u64) {
+    procw.put_c(32)
+    procw.put_s(key)
+    procw.put_c(61)
+    procw.put_dec(v)
+}
+
+fn put_hex_pair(key: u64, v: u64, digits: u64) {
+    procw.put_c(32)
+    procw.put_s(key)
+    procw.put_c(61)
+    procw.put_hex(v, digits)
+}
+
+// One line per IP that reports a requirement or is ignored: idle IPs (raw 0) are skipped to keep the reply small.
+fn render_ltr(ignore_mask: u64) -> u64 {
+    var k_ltr: [u8; 5] = "ltr \0"
+    var k_raw: [u8; 4] = "raw\0"
+    var k_snoop: [u8; 6] = "snoop\0"
+    var k_nonsnoop: [u8; 9] = "nonsnoop\0"
+    var k_ign: [u8; 4] = "ign\0"
+    var shown: u64 = 0
+    var index: u64 = 0
+    while index < LTR_ENTRIES {
+        let raw: u64 = pmc_reg(ltr_offsets[index as usize])
+        var ignored: u64 = 0
+        if index < LTR_IGNORE_MAX && (ignore_mask & (1 << index)) != 0 {
+            ignored = 1
+        }
+        if raw != 0 || ignored != 0 {
+            procw.put_s((&k_ltr[0]) as u64)
+            put_name(index)
+            put_hex_pair((&k_raw[0]) as u64, raw, 8)
+            put_pair((&k_snoop[0]) as u64, decode_half(raw & LTR_HALF_MASK))
+            put_pair((&k_nonsnoop[0]) as u64, decode_half((raw >> LTR_HALF_SHIFT) & LTR_HALF_MASK))
+            put_pair((&k_ign[0]) as u64, ignored)
+            procw.put_c(NEWLINE)
+            shown = shown + 1
+        }
+        index = index + 1
+    }
+    return shown
+}
+
+fn render_ppfear() {
+    var k_head: [u8; 7] = "ppfear\0"
+    procw.put_s((&k_head[0]) as u64)
+    var i: u64 = 0
+    while i < PPFEAR_DWORDS {
+        procw.put_c(32)
+        procw.put_hex(pmc_reg(OFF_PPFEAR + i * 4), 8)
+        i = i + 1
+    }
+    procw.put_c(NEWLINE)
+}
+
+fn render_header() {
+    var k_head: [u8; 4] = "pmc\0"
+    var k_slp: [u8; 7] = "slp_s0\0"
+    var k_us: [u8; 7] = "slp_us\0"
+    var k_cfg: [u8; 7] = "pm_cfg\0"
+    var k_off: [u8; 9] = "rd_off\0\0\0"
+    var k_ign: [u8; 11] = "ltr_ignore\0"
+    let cfg: u64 = pmc_reg(OFF_PM_CFG)
+    let slp: u64 = pmc_reg(OFF_SLP_S0)
+    var reads_off: u64 = 0
+    if (cfg & (1 << PM_READ_DISABLE_BIT)) != 0 {
+        reads_off = 1
+    }
+    procw.put_s((&k_head[0]) as u64)
+    put_hex_pair((&k_cfg[0]) as u64, cfg, 8)
+    put_pair((&k_off[0]) as u64, reads_off)
+    put_pair((&k_slp[0]) as u64, slp)
+    put_pair((&k_us[0]) as u64, slp * SLP_S0_STEP_US)
+    put_hex_pair((&k_ign[0]) as u64, pmc_reg(OFF_LTR_IGNORE), 8)
+    procw.put_c(NEWLINE)
+}
+
+fn render(state: u64, out: u64, cap: u64) -> u64 {
+    var k_absent: [u8; 14] = "pmc absent=1\x0a\0"
+    procw.begin(out, cap)
+    if !map_base(state) || pmc_reg(OFF_SLP_S0) == ALL_ONES {
+        procw.put_s((&k_absent[0]) as u64)
+        return procw.used()
+    }
+    render_header()
+    render_ltr(pmc_reg(OFF_LTR_IGNORE))
+    render_ppfear()
+    return procw.used()
+}
