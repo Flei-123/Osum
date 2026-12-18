@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Command line side of the hardware feature registry. The bare boot word of a feature (`intelgpupsron`, ...) stays the
+// manual "on" and is handled by the normal word parser; this file adds what the registry needs on top:
+//   feat=<name>:on|off|auto[,...]  per-feature override (off beats everything, auto enters the arming ladder)
+//   featok=<seconds>               milestone window (default 300 s), shortened by the gates
+//   featfirst                      arm even when the CMOS store was empty (test aid)
+//   featoff                        the whole ladder stays out of the way: no mode bit is touched, nothing is armed
+//   featbomb=<seconds>             probe feature crashes this long after being armed; `featbombhang` hangs instead,
+//                                  `featbombfail` reports a run-time failure every <seconds> instead (no reboot)
+profile kernel
+
+import lib.kstate
+import lib.cmdword
+import diag.feat.featreg
+import diag.feat.featrun
+
+export { parse, parse_bomb, WINDOW_DEFAULT_S, has_first, has_off, bomb_hang, bomb_fail }
+
+const WINDOW_DEFAULT_S: u64 = 300
+const COMMA: u64 = 44
+const COLON: u64 = 58
+const SPACE: u64 = 32
+const NAME_MAX: u64 = 15
+
+static mut w_feat: [u8; 6] = "feat=\0"
+static mut w_ok: [u8; 8] = "featok=\0"
+static mut w_first: [u8; 10] = "featfirst\0"
+static mut w_off: [u8; 8] = "featoff\0"
+static mut w_bomb: [u8; 10] = "featbomb=\0"
+static mut w_hang: [u8; 13] = "featbombhang\0"
+static mut w_bfail: [u8; 13] = "featbombfail\0"
+static mut m_on: [u8; 3] = "on\0"
+static mut m_off: [u8; 4] = "off\0"
+static mut m_auto: [u8; 5] = "auto\0"
+static mut item: [u8; 16] = [0 as u8; 16]
+static mut mode: [u8; 8] = [0 as u8; 8]
+
+fn text_len(w: u64) -> u64 {
+    var n: u64 = 0
+    while kstate.get8(w + n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn has_word(cmd: u64, w: u64) -> bool {
+    return cmdword.find(cmd, w, text_len(w)) != 0
+}
+
+fn has_first(cmd: u64) -> bool {
+    return has_word(cmd, (&w_first[0]) as u64)
+}
+
+fn has_off(cmd: u64) -> bool {
+    return has_word(cmd, (&w_off[0]) as u64)
+}
+
+fn bomb_hang(cmd: u64) -> bool {
+    return has_word(cmd, (&w_hang[0]) as u64)
+}
+
+// Decimal value after `word` (which ends in '='), 0 when absent.
+fn number_after(cmd: u64, word: u64) -> u64 {
+    let at: u64 = cmdword.find(cmd, word, text_len(word))
+    if at == 0 {
+        return 0
+    }
+    var p: u64 = at + text_len(word)
+    var v: u64 = 0
+    while kstate.get8(p) >= 48 && kstate.get8(p) <= 57 {
+        v = v * 10 + (kstate.get8(p) - 48)
+        p = p + 1
+    }
+    return v
+}
+
+fn bomb_fail(cmd: u64) -> bool {
+    return has_word(cmd, (&w_bfail[0]) as u64)
+}
+
+fn parse_bomb(cmd: u64) -> u64 {
+    return number_after(cmd, (&w_bomb[0]) as u64)
+}
+
+fn same(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while kstate.get8(a + i) == kstate.get8(b + i) {
+        if kstate.get8(a + i) == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn mode_value(m: u64) -> u64 {
+    if same(m, (&m_on[0]) as u64) {
+        return featrun.OV_ON
+    }
+    if same(m, (&m_off[0]) as u64) {
+        return featrun.OV_OFF
+    }
+    if same(m, (&m_auto[0]) as u64) {
+        return featrun.OV_AUTO
+    }
+    return featrun.OV_NONE
+}
+
+// Copies the characters from p up to a stop character into dst (cap bytes incl. NUL); returns the pointer past them.
+fn take_until(p: u64, stop: u64, dst: u64, cap: u64) -> u64 {
+    var n: u64 = 0
+    var q: u64 = p
+    while kstate.get8(q) != 0 && kstate.get8(q) != stop && kstate.get8(q) != COMMA && kstate.get8(q) != SPACE {
+        if n + 1 < cap {
+            kstate.set8(dst + n, kstate.get8(q) as u8)
+            n = n + 1
+        }
+        q = q + 1
+    }
+    kstate.set8(dst + n, 0 as u8)
+    return q
+}
+
+fn parse_list(start: u64) -> u64 {
+    var p: u64 = start
+    while kstate.get8(p) != 0 && kstate.get8(p) != SPACE {
+        p = take_until(p, COLON, (&item[0]) as u64, NAME_MAX + 1)
+        var m: u64 = featrun.OV_NONE
+        if kstate.get8(p) == COLON {
+            p = take_until(p + 1, 0, (&mode[0]) as u64, 8)
+            m = mode_value((&mode[0]) as u64)
+        }
+        let idx: u64 = featreg.find((&item[0]) as u64)
+        if idx != featreg.NOT_FOUND && m != featrun.OV_NONE {
+            featrun.set_override(idx, m)
+        }
+        if kstate.get8(p) == COMMA {
+            p = p + 1
+        }
+    }
+    return p
+}
+
+// Every `feat=` list on the line counts. Unknown names and modes are ignored on purpose: an old kernel must boot with
+// a newer command line.
+fn parse_overrides(cmd: u64) {
+    var rest: u64 = cmd
+    var at: u64 = cmdword.find(rest, (&w_feat[0]) as u64, 5)
+    while at != 0 {
+        rest = parse_list(at + 5)
+        at = cmdword.find(rest, (&w_feat[0]) as u64, 5)
+    }
+}
+
+fn parse(cmd: u64) {
+    var s: u64 = number_after(cmd, (&w_ok[0]) as u64)
+    if s == 0 {
+        s = WINDOW_DEFAULT_S
+    }
+    featrun.set_window_ticks(s * 100)
+    parse_overrides(cmd)
+}

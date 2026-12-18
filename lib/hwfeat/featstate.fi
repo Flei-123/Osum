@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Packed per-feature health state of the hardware feature registry (pure functions, no hardware).
+//
+// One u64 holds everything the next boot must know, small enough for 8 RTC CMOS bytes:
+//   bits 4*i .. 4*i+3  feature i: strikes (2 bits, 0..3), confirmed (bit 2), banned (bit 3)
+//   bits 32..35        armed feature + 1 (0 = nothing armed): switched on and not yet confirmed
+//   bit 36             CLEAN: the last shutdown was an orderly one (set by the shutdown path, cleared at boot)
+// Host oracle: tools/hwfeat/oracle.fi.
+
+export {
+    MAX_FEATURES, STRIKE_LIMIT, FLAG_CLEAN, EMPTY, VALID_BITS,
+    strikes, confirmed, banned, armed, clean_flag,
+    set_armed, set_clean, add_strike, confirm, ban, retry,
+    settle_previous, struck_by_previous, pick_next, merge, plausible
+}
+
+const MAX_FEATURES: u64 = 8
+// Two strikes ban a feature for this hardware: one can be a coincidence (power cut, user kill), two cannot.
+const STRIKE_LIMIT: u64 = 2
+const NIBBLE_BITS: u64 = 4
+const NIBBLE_MASK: u64 = 15
+const STRIKE_MASK: u64 = 3
+const CONFIRMED_BIT: u64 = 4
+const BANNED_BIT: u64 = 8
+const ARMED_SHIFT: u64 = 32
+const ARMED_MASK: u64 = 15
+const FLAG_CLEAN: u64 = 1 << 36
+const FEATURE_BITS: u64 = 0xFFFFFFFF
+const ALL_ONES: u64 = 0xFFFFFFFFFFFFFFFF
+const VALID_BITS: u64 = FEATURE_BITS | (ARMED_MASK << ARMED_SHIFT) | FLAG_CLEAN
+const EMPTY: u64 = 0
+
+fn nibble(st: u64, i: u64) -> u64 {
+    if i >= MAX_FEATURES {
+        return 0
+    }
+    return (st >> (i * NIBBLE_BITS)) & NIBBLE_MASK
+}
+
+fn with_nibble(st: u64, i: u64, v: u64) -> u64 {
+    if i >= MAX_FEATURES {
+        return st
+    }
+    let shift: u64 = i * NIBBLE_BITS
+    return (st & ((NIBBLE_MASK << shift) ^ ALL_ONES)) | ((v & NIBBLE_MASK) << shift)
+}
+
+fn strikes(st: u64, i: u64) -> u64 {
+    return nibble(st, i) & STRIKE_MASK
+}
+
+fn confirmed(st: u64, i: u64) -> bool {
+    return (nibble(st, i) & CONFIRMED_BIT) != 0
+}
+
+fn banned(st: u64, i: u64) -> bool {
+    return (nibble(st, i) & BANNED_BIT) != 0
+}
+
+// Feature index + 1 of the armed feature, 0 when none.
+fn armed(st: u64) -> u64 {
+    return (st >> ARMED_SHIFT) & ARMED_MASK
+}
+
+fn clean_flag(st: u64) -> bool {
+    return (st & FLAG_CLEAN) != 0
+}
+
+fn set_armed(st: u64, idx_plus_one: u64) -> u64 {
+    return (st & ((ARMED_MASK << ARMED_SHIFT) ^ ALL_ONES)) | ((idx_plus_one & ARMED_MASK) << ARMED_SHIFT)
+}
+
+fn set_clean(st: u64, on: bool) -> u64 {
+    if on {
+        return st | FLAG_CLEAN
+    }
+    return st & (FLAG_CLEAN ^ ALL_ONES)
+}
+
+// False for words a damaged store can produce: stray high bits, an armed index past the registry, a feature that is
+// banned and confirmed at once.
+fn plausible(st: u64) -> bool {
+    if (st & (VALID_BITS ^ ALL_ONES)) != 0 || armed(st) > MAX_FEATURES {
+        return false
+    }
+    var i: u64 = 0
+    while i < MAX_FEATURES {
+        if confirmed(st, i) && banned(st, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// A strike; the second one bans.
+fn add_strike(st: u64, i: u64) -> u64 {
+    let n: u64 = nibble(st, i)
+    var s: u64 = n & STRIKE_MASK
+    if s < STRIKE_MASK {
+        s = s + 1
+    }
+    var out: u64 = s
+    if s >= STRIKE_LIMIT {
+        out = out | BANNED_BIT
+    } else {
+        out = out | (n & CONFIRMED_BIT)
+    }
+    return with_nibble(st, i, out)
+}
+
+// Milestone reached: strikes are forgiven, the feature stays on from now on, the arming slot is free.
+fn confirm(st: u64, i: u64) -> u64 {
+    if banned(st, i) {
+        return st
+    }
+    var out: u64 = with_nibble(st, i, CONFIRMED_BIT)
+    if armed(out) == i + 1 {
+        out = set_armed(out, 0)
+    }
+    return out
+}
+
+fn ban(st: u64, i: u64) -> u64 {
+    let n: u64 = nibble(st, i)
+    var out: u64 = with_nibble(st, i, (n & STRIKE_MASK) | BANNED_BIT)
+    if armed(out) == i + 1 {
+        out = set_armed(out, 0)
+    }
+    return out
+}
+
+// "Try again" button: forget everything about the feature, it goes through the arming ladder anew.
+fn retry(st: u64, i: u64) -> u64 {
+    var out: u64 = with_nibble(st, i, 0)
+    if armed(out) == i + 1 {
+        out = set_armed(out, 0)
+    }
+    return out
+}
+
+// Index + 1 of the feature the previous boot is blamed for, 0 when nobody. An armed feature that never reached its
+// milestone is only guilty when the boot did not end in an orderly shutdown (a clean shutdown before the milestone is
+// just a short session).
+fn struck_by_previous(st: u64) -> u64 {
+    if armed(st) == 0 || clean_flag(st) {
+        return 0
+    }
+    return armed(st)
+}
+
+// Applies the verdict of the previous boot and frees the arming slot; the clean flag is consumed.
+fn settle_previous(st: u64) -> u64 {
+    let blamed: u64 = struck_by_previous(st)
+    var out: u64 = st
+    if blamed != 0 {
+        out = add_strike(out, blamed - 1)
+    }
+    out = set_armed(out, 0)
+    return set_clean(out, false)
+}
+
+// Lowest feature index in `candidates` (bit mask) that is neither confirmed nor banned; index + 1, 0 when none.
+// One per boot, so a crash has exactly one suspect.
+fn pick_next(st: u64, candidates: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_FEATURES {
+        if ((candidates >> i) & 1) != 0 && !confirmed(st, i) && !banned(st, i) {
+            return i + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// Journal file vs. CMOS: per feature the more pessimistic record wins (max strikes, a ban stays, a confirmation stays
+// unless the other side bans). Armed/clean fields always come from `live`. A "retry" must be saved to the journal at
+// once, otherwise the next merge brings the old ban back.
+fn merge(live: u64, saved: u64) -> u64 {
+    var out: u64 = live & (FEATURE_BITS ^ ALL_ONES)
+    var i: u64 = 0
+    while i < MAX_FEATURES {
+        let a: u64 = nibble(live, i)
+        let b: u64 = nibble(saved, i)
+        var s: u64 = a & STRIKE_MASK
+        if (b & STRIKE_MASK) > s {
+            s = b & STRIKE_MASK
+        }
+        var flags: u64 = (a | b) & (CONFIRMED_BIT | BANNED_BIT)
+        if (flags & BANNED_BIT) != 0 {
+            flags = BANNED_BIT
+        }
+        out = with_nibble(out, i, flags | s)
+        i = i + 1
+    }
+    return out
+}

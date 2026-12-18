@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Text format of the hardware feature journal file (pure functions on plain memory, no file access).
+//
+// Fixed layout, 93 bytes, every field fixed width so a truncated or half-written file can never parse:
+//   osumfeat 1\n
+//   hw <16 hex>\n       hardware id the strikes belong to (a disk moved to other hardware starts clean)
+//   state <16 hex>\n    packed state, see featstate.fi
+//   why <8 hex>\n       last failure reason per feature, one nibble each (R_* below)
+//   seq <8 hex>\n       write counter, newer file wins when two copies exist
+//   sum <8 hex>\n       FNV-1a over everything above
+// Host oracle: tools/hwfeat/oracle.fi.
+
+export {
+    JRN_LEN, R_NONE, R_PANIC, R_WATCHDOG, R_UNCLEAN, R_RUNTIME, R_MANUAL,
+    render, parse, p_hw, p_state, p_why, p_seq, reason_of, with_reason, fnv32
+}
+
+const JRN_LEN: u64 = 93
+const BODY_LEN: u64 = 80
+const FNV_BASIS: u64 = 0x811C9DC5
+const FNV_PRIME: u64 = 0x01000193
+const LOW32: u64 = 0xFFFFFFFF
+const NEWLINE: u64 = 10
+
+const R_NONE: u64 = 0
+const R_PANIC: u64 = 1
+const R_WATCHDOG: u64 = 2
+const R_UNCLEAN: u64 = 3
+const R_RUNTIME: u64 = 4
+const R_MANUAL: u64 = 5
+
+static mut j_hw: u64 = 0
+static mut j_state: u64 = 0
+static mut j_why: u64 = 0
+static mut j_seq: u64 = 0
+
+static mut l_magic: [u8; 12] = "osumfeat 1\n\0"
+static mut l_hw: [u8; 4] = "hw \0"
+static mut l_state: [u8; 7] = "state \0"
+static mut l_why: [u8; 5] = "why \0"
+static mut l_seq: [u8; 5] = "seq \0"
+static mut l_sum: [u8; 5] = "sum \0"
+
+fn p_hw() -> u64 {
+    return j_hw
+}
+
+fn p_state() -> u64 {
+    return j_state
+}
+
+fn p_why() -> u64 {
+    return j_why
+}
+
+fn p_seq() -> u64 {
+    return j_seq
+}
+
+fn reason_of(why: u64, i: u64) -> u64 {
+    return (why >> (i * 4)) & 15
+}
+
+fn with_reason(why: u64, i: u64, r: u64) -> u64 {
+    let shift: u64 = i * 4
+    return (why & ((15 << shift) ^ 0xFFFFFFFFFFFFFFFF)) | ((r & 15) << shift)
+}
+
+fn byte(p: u64) -> u64 {
+    return __mmio_read8(p as *mut u8) as u64
+}
+
+fn fnv32(p: u64, n: u64) -> u64 {
+    var h: u64 = FNV_BASIS
+    var i: u64 = 0
+    while i < n {
+        h = ((h ^ byte(p + i)) * FNV_PRIME) & LOW32
+        i = i + 1
+    }
+    return h
+}
+
+fn hex_char(v: u64) -> u64 {
+    if v < 10 {
+        return 48 + v
+    }
+    return 87 + v
+}
+
+fn put_text(dst: u64, at: u64, s: u64) -> u64 {
+    var i: u64 = 0
+    while byte(s + i) != 0 {
+        __mmio_write8((dst + at + i) as *mut u8, byte(s + i) as u8)
+        i = i + 1
+    }
+    return at + i
+}
+
+fn put_hex(dst: u64, at: u64, v: u64, digits: u64) -> u64 {
+    var i: u64 = 0
+    while i < digits {
+        let nib: u64 = (v >> ((digits - 1 - i) * 4)) & 15
+        __mmio_write8((dst + at + i) as *mut u8, hex_char(nib) as u8)
+        i = i + 1
+    }
+    return at + digits
+}
+
+fn put_nl(dst: u64, at: u64) -> u64 {
+    __mmio_write8((dst + at) as *mut u8, NEWLINE as u8)
+    return at + 1
+}
+
+// Writes the journal into `dst` (at least JRN_LEN bytes), returns the length.
+fn render(dst: u64, hw: u64, state: u64, why: u64, seq: u64) -> u64 {
+    var at: u64 = put_text(dst, 0, (&l_magic[0]) as u64)
+    at = put_text(dst, at, (&l_hw[0]) as u64)
+    at = put_nl(dst, put_hex(dst, at, hw, 16))
+    at = put_text(dst, at, (&l_state[0]) as u64)
+    at = put_nl(dst, put_hex(dst, at, state, 16))
+    at = put_text(dst, at, (&l_why[0]) as u64)
+    at = put_nl(dst, put_hex(dst, at, why, 8))
+    at = put_text(dst, at, (&l_seq[0]) as u64)
+    at = put_nl(dst, put_hex(dst, at, seq & LOW32, 8))
+    at = put_text(dst, at, (&l_sum[0]) as u64)
+    at = put_hex(dst, at, fnv32(dst, BODY_LEN), 8)
+    return put_nl(dst, at)
+}
+
+fn prefix_is(src: u64, at: u64, s: u64) -> bool {
+    var i: u64 = 0
+    while byte(s + i) != 0 {
+        if byte(src + at + i) != byte(s + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn text_len(s: u64) -> u64 {
+    var i: u64 = 0
+    while byte(s + i) != 0 {
+        i = i + 1
+    }
+    return i
+}
+
+// Hex value of `digits` characters at src+at; hex_ok is 0 afterwards when a character was no lowercase hex digit.
+static mut hex_ok: u64 = 0
+
+fn get_hex(src: u64, at: u64, digits: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    hex_ok = 1
+    while i < digits {
+        let c: u64 = byte(src + at + i)
+        var d: u64 = 16
+        if c >= 48 && c <= 57 {
+            d = c - 48
+        }
+        if c >= 97 && c <= 102 {
+            d = c - 87
+        }
+        if d == 16 {
+            hex_ok = 0
+            return 0
+        }
+        v = (v << 4) | d
+        i = i + 1
+    }
+    return v
+}
+
+// Reads one "<label><hex>\n" field; false when the label, the digits or the newline are wrong.
+fn field(src: u64, at: u64, label: u64, digits: u64) -> bool {
+    let ll: u64 = text_len(label)
+    if !prefix_is(src, at, label) {
+        return false
+    }
+    let _v: u64 = get_hex(src, at + ll, digits)
+    if hex_ok == 0 {
+        return false
+    }
+    return byte(src + at + ll + digits) == NEWLINE
+}
+
+fn value_at(src: u64, at: u64, label: u64, digits: u64) -> u64 {
+    return get_hex(src, at + text_len(label), digits)
+}
+
+// Validates and loads a journal image. On false the getters keep their old values (callers must not read them).
+fn parse(src: u64, n: u64) -> bool {
+    if n != JRN_LEN || !prefix_is(src, 0, (&l_magic[0]) as u64) {
+        return false
+    }
+    var at: u64 = text_len((&l_magic[0]) as u64)
+    if !field(src, at, (&l_hw[0]) as u64, 16) {
+        return false
+    }
+    let hw: u64 = value_at(src, at, (&l_hw[0]) as u64, 16)
+    at = at + text_len((&l_hw[0]) as u64) + 17
+    if !field(src, at, (&l_state[0]) as u64, 16) {
+        return false
+    }
+    let state: u64 = value_at(src, at, (&l_state[0]) as u64, 16)
+    at = at + text_len((&l_state[0]) as u64) + 17
+    if !field(src, at, (&l_why[0]) as u64, 8) {
+        return false
+    }
+    let why: u64 = value_at(src, at, (&l_why[0]) as u64, 8)
+    at = at + text_len((&l_why[0]) as u64) + 9
+    if !field(src, at, (&l_seq[0]) as u64, 8) {
+        return false
+    }
+    let seq: u64 = value_at(src, at, (&l_seq[0]) as u64, 8)
+    at = at + text_len((&l_seq[0]) as u64) + 9
+    if !field(src, at, (&l_sum[0]) as u64, 8) || at != BODY_LEN {
+        return false
+    }
+    if value_at(src, at, (&l_sum[0]) as u64, 8) != fnv32(src, BODY_LEN) {
+        return false
+    }
+    j_hw = hw
+    j_state = state
+    j_why = why
+    j_seq = seq
+    return true
+}

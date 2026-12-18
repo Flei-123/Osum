@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Hardware feature ladder (README.md): decides at boot which risky feature gets switched on, blames the armed one for a
+// failed boot, confirms it after the milestone and bans it after two strikes.
+//   boot()     command line stage, before any driver reads its mode bit
+//   tick()     milestone clock (desktop loop and timer tick)
+//   fail()     run-time health check failed (counts as a strike)
+//   shutdown() orderly shutdown: a clean end before the milestone is no strike
+// Everything here touches only statics, the CMOS store and the serial port, so tick()/fail() work from interrupt context.
+// The file journal, notifications and reports need the file system and live in featloop.fi.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import serial
+import klog
+import diag.wdtmark
+import diag.safe
+import hwfeat.featstate
+import hwfeat.featjrn
+import diag.feat.featreg
+import diag.feat.featstore
+import diag.feat.featrun
+import diag.feat.featcmd
+import diag.feat.featinfo
+
+export { boot, tick, fail, gpu_failed, ok_event, shutdown, retry, retry_all, refresh_info, adopt, SRC_GUI, SRC_SYS }
+
+const SRC_GUI: u64 = 0
+const SRC_SYS: u64 = 1
+// A source that stands still this long restarts the milestone window: "stable" means the system kept making progress.
+const STALL_TICKS: u64 = 3000
+const BOMB_FAULT_ADDR: u64 = 0x00007FFFFFFF0000
+
+static mut win_start: u64 = 0
+static mut last_move: u64 = 0
+static mut last_val: [u64; 2] = [0; 2]
+static mut bomb_at: u64 = 0
+static mut bomb_hang_on: u64 = 0
+static mut bomb_fail_on: u64 = 0
+static mut g_state: u64 = 0
+static mut msg: [u8; 96] = [0 as u8; 96]
+
+static mut t_src: [u8; 5] = "feat\0"
+static mut t_pre: [u8; 7] = "feat: \0"
+static mut t_arm: [u8; 8] = "arming \0"
+static mut t_ok: [u8; 4] = "ok \0"
+static mut t_strike: [u8; 8] = "strike \0"
+static mut t_ban: [u8; 8] = "banned \0"
+static mut t_fail: [u8; 14] = "runtime fail \0"
+static mut t_bomb: [u8; 31] = "probe feature fails on purpose\0"
+static mut t_retry: [u8; 7] = "retry \0"
+static mut t_dash: [u8; 2] = "-\0"
+static mut t_armed: [u8; 7] = "armed=\0"
+static mut t_on: [u8; 5] = " on=\0"
+static mut t_banned: [u8; 9] = " banned=\0"
+
+// "feat: <what><name>" on the serial line (gates read it). Serial only: tick() and fail() may run in interrupt context,
+// where the kernel log lock must not be taken.
+fn say(what: u64, name: u64) {
+    var at: u64 = 0
+    var i: u64 = 0
+    while __mmio_read8((what + i) as *mut u8) != 0 as u8 && at < 80 {
+        msg[at as usize] = __mmio_read8((what + i) as *mut u8)
+        at = at + 1
+        i = i + 1
+    }
+    i = 0
+    while __mmio_read8((name + i) as *mut u8) != 0 as u8 && at < 90 {
+        msg[at as usize] = __mmio_read8((name + i) as *mut u8)
+        at = at + 1
+        i = i + 1
+    }
+    msg[at as usize] = 0 as u8
+    serial.puts((&t_pre[0]) as u64)
+    serial.puts((&msg[0]) as u64)
+    serial.nl()
+}
+
+// Boot-time variant that also lands in the kernel log (/var/jarvis/boot.log, `dmesg`).
+fn say_log(state: u64, what: u64, name: u64) {
+    say(what, name)
+    klog.say(state, klog.L_WARN, (&t_src[0]) as u64, (&msg[0]) as u64)
+}
+
+fn reason_of_wdt(prev: u64) -> u64 {
+    if prev == wdtmark.ST_PANIC {
+        return featjrn.R_PANIC
+    }
+    if prev == wdtmark.ST_FREEZE || prev == wdtmark.ST_PLANTED {
+        return featjrn.R_WATCHDOG
+    }
+    return featjrn.R_UNCLEAN
+}
+
+// Verdict about the armed feature of the previous boot; returns the settled state.
+fn settle(state: u64, st: u64, prev: u64) -> u64 {
+    let blamed: u64 = featstate.struck_by_previous(st)
+    let out: u64 = featstate.settle_previous(st)
+    if blamed == 0 {
+        return out
+    }
+    let i: u64 = blamed - 1
+    featrun.set_blamed(blamed)
+    featinfo.set_previous(featreg.name_at(i))
+    featrun.set_why(featjrn.with_reason(featrun.why(), i, reason_of_wdt(prev)))
+    if featstate.banned(out, i) {
+        featrun.add_notice(i)
+        say_log(state, (&t_ban[0]) as u64, featreg.name_at(i))
+    } else {
+        say_log(state, (&t_strike[0]) as u64, featreg.name_at(i))
+    }
+    return out
+}
+
+fn set_bit(state: u64, i: u64, on: bool) {
+    let bit: u64 = featreg.mode_bit(i)
+    if bit == featreg.NO_BIT {
+        return
+    }
+    if on {
+        kstate.mode_add(state, bit)
+    } else {
+        kstate.mode_del(state, bit)
+    }
+}
+
+// Applies override, ban and maturity to feature i; returns the candidate bit when it waits for its arming turn.
+fn decide(state: u64, i: u64, st: u64) -> u64 {
+    let bit: u64 = featreg.mode_bit(i)
+    let ov: u64 = featrun.override_of(i)
+    let manual: bool = bit != featreg.NO_BIT && kstate.mode_on(state, bit)
+    featrun.set_status(i, featrun.S_OFF)
+    if ov == featrun.OV_OFF {
+        set_bit(state, i, false)
+        featrun.set_status(i, featrun.S_FORCED_OFF)
+        return 0
+    }
+    if manual || ov == featrun.OV_ON {
+        set_bit(state, i, true)
+        featrun.set_status(i, featrun.S_MANUAL)
+        return 0
+    }
+    if featstate.banned(st, i) {
+        set_bit(state, i, false)
+        featrun.set_status(i, featrun.S_BANNED)
+        return 0
+    }
+    if featreg.maturity(i) == featreg.MAT_DEFAULT {
+        set_bit(state, i, true)
+        featrun.set_status(i, featrun.S_DEFAULT)
+        return 0
+    }
+    if featreg.maturity(i) != featreg.MAT_AUTO && ov != featrun.OV_AUTO {
+        return 0
+    }
+    if featstate.confirmed(st, i) {
+        set_bit(state, i, true)
+        featrun.set_status(i, featrun.S_CONFIRMED)
+        return 0
+    }
+    featrun.set_status(i, featrun.S_PENDING)
+    return 1 << i
+}
+
+fn add_names(want_status: u64, want_banned: bool) -> bool {
+    var any: bool = false
+    var i: u64 = 0
+    while i < featreg.COUNT {
+        let hit: bool = featrun.status(i) == want_status || (want_banned && featstate.banned(featrun.st(), i))
+        if hit {
+            if any {
+                featinfo.add_char(44)
+            }
+            featinfo.add_text(featreg.name_at(i))
+            any = true
+        }
+        i = i + 1
+    }
+    return any
+}
+
+// "armed=<name|-> on=<names|-> banned=<names|->" for crash reports and /proc/features.
+fn refresh_info() {
+    featinfo.reset()
+    featinfo.add_text((&t_armed[0]) as u64)
+    let a: u64 = featstate.armed(featrun.st())
+    if a == 0 {
+        featinfo.add_text((&t_dash[0]) as u64)
+    } else {
+        featinfo.add_text(featreg.name_at(a - 1))
+    }
+    featinfo.add_text((&t_on[0]) as u64)
+    var any: bool = add_names(featrun.S_CONFIRMED, false)
+    any = add_names(featrun.S_DEFAULT, false) || any
+    any = add_names(featrun.S_MANUAL, false) || any
+    if !any {
+        featinfo.add_text((&t_dash[0]) as u64)
+    }
+    featinfo.add_text((&t_banned[0]) as u64)
+    if !add_names(featrun.S_BANNED, false) {
+        featinfo.add_text((&t_dash[0]) as u64)
+    }
+}
+
+fn arm(state: u64, cmd: u64, st: u64, cand: u64) -> u64 {
+    let pick: u64 = featstate.pick_next(st, cand)
+    if pick == 0 {
+        return st
+    }
+    let i: u64 = pick - 1
+    set_bit(state, i, true)
+    featrun.set_status(i, featrun.S_ARMED)
+    if i == featreg.F_PROBE {
+        let secs: u64 = featcmd.parse_bomb(cmd)
+        if secs != 0 {
+            bomb_at = kstate.get(state, ksproc.TICKS) + secs * 100
+        }
+        if featcmd.bomb_hang(cmd) {
+            bomb_hang_on = 1
+        }
+        if featcmd.bomb_fail(cmd) {
+            bomb_fail_on = 1
+        }
+    }
+    say_log(state, (&t_arm[0]) as u64, featreg.name_at(i))
+    return featstate.set_armed(st, pick)
+}
+
+// Command line stage. Reads the CMOS store (settles the previous boot), applies the registry to the mode bits and arms
+// at most one new feature. An empty or damaged store arms nothing: a lost ban must not be worth another crash.
+fn boot(state: u64, cmd: u64) {
+    if cmd == 0 {
+        return
+    }
+    g_state = state
+    featcmd.parse(cmd)
+    wdtmark.load()
+    let prev: u64 = wdtmark.prev_state()
+    var st: u64 = featstore.load()
+    featrun.set_fresh(!featstore.valid())
+    if featstore.valid() {
+        st = settle(state, st, prev)
+    }
+    let hands_off: bool = safe.is_safe() || featcmd.has_off(cmd)
+    var cand: u64 = 0
+    var i: u64 = 0
+    while i < featreg.COUNT {
+        if hands_off {
+            featrun.set_status(i, featrun.S_OFF)
+        } else {
+            cand = cand | decide(state, i, st)
+        }
+        i = i + 1
+    }
+    if (featstore.valid() || featcmd.has_first(cmd)) && !hands_off {
+        st = arm(state, cmd, st, cand)
+    }
+    featrun.set_st(st)
+    featstore.save(st)
+    featrun.set_dirty(true)
+    refresh_info()
+}
+
+fn confirm(state: u64, i: u64) {
+    featrun.set_st(featstate.confirm(featrun.st(), i))
+    featrun.set_status(i, featrun.S_CONFIRMED)
+    featstore.save(featrun.st())
+    featrun.set_dirty(true)
+    refresh_info()
+    say((&t_ok[0]) as u64, featreg.name_at(i))
+}
+
+const BOMB_REPEAT_TICKS: u64 = 300
+
+// The probe feature fails on purpose: it crashes, hangs, or (featbombfail) reports run-time failures until it is banned.
+fn bomb(state: u64, now: u64) {
+    serial.puts((&t_bomb[0]) as u64)
+    serial.nl()
+    bomb_at = 0
+    if bomb_fail_on != 0 {
+        fail(state, featreg.F_PROBE, featjrn.R_RUNTIME)
+        if !featstate.banned(featrun.st(), featreg.F_PROBE) {
+            bomb_at = now + BOMB_REPEAT_TICKS
+        }
+        return
+    }
+    if bomb_hang_on != 0 {
+        asm("cli")
+        while true {
+            asm("hlt")
+        }
+    }
+    __mmio_write64(BOMB_FAULT_ADDR as *mut u64, 1)
+}
+
+// Called with the progress counter of one source (desktop rounds, syscalls). The armed feature is confirmed after the
+// milestone window of uninterrupted progress.
+fn tick(state: u64, src: u64, progress: u64) {
+    let a: u64 = featstate.armed(featrun.st())
+    if a == 0 || src > SRC_SYS {
+        return
+    }
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if bomb_at != 0 && now >= bomb_at {
+        bomb(state, now)
+    }
+    if featreg.milestone(a - 1) != featreg.MS_STABLE {
+        return
+    }
+    if win_start == 0 || now - last_move > STALL_TICKS {
+        win_start = now
+        last_move = now
+    }
+    if progress != last_val[src as usize] {
+        last_val[src as usize] = progress
+        last_move = now
+    }
+    if now - win_start >= featrun.window_ticks() {
+        confirm(state, a - 1)
+        win_start = 0
+    }
+}
+
+// The feature proved itself by an event (e.g. a complete standby cycle) instead of by time.
+fn ok_event(state: u64, i: u64) {
+    if featstate.armed(featrun.st()) == i + 1 && featreg.milestone(i) == featreg.MS_EVENT {
+        confirm(state, i)
+    }
+}
+
+// Run-time health check failed for feature i: one strike; the second bans it and switches it off at once.
+fn fail(state: u64, i: u64, reason: u64) {
+    if i >= featreg.COUNT || featrun.status(i) == featrun.S_MANUAL || featrun.status(i) == featrun.S_FORCED_OFF {
+        return
+    }
+    let was_banned: bool = featstate.banned(featrun.st(), i)
+    featrun.set_st(featstate.add_strike(featrun.st(), i))
+    featrun.set_why(featjrn.with_reason(featrun.why(), i, reason))
+    if featstate.banned(featrun.st(), i) && !was_banned {
+        featrun.set_st(featstate.ban(featrun.st(), i))
+        set_bit(state, i, false)
+        featrun.set_status(i, featrun.S_BANNED)
+        featrun.add_notice(i)
+    }
+    featstore.save(featrun.st())
+    featrun.set_dirty(true)
+    refresh_info()
+    say((&t_fail[0]) as u64, featreg.name_at(i))
+}
+
+// Orderly shutdown: remembers that the boot ended well, so an armed feature without milestone gets no strike.
+fn shutdown(state: u64) {
+    featrun.set_st(featstate.set_clean(featrun.st(), true))
+    featstore.save(featrun.st())
+    featrun.set_dirty(true)
+}
+
+// "Try again" for one feature: ban and strikes are forgotten, the next boots walk it through the ladder anew.
+fn retry(state: u64, i: u64) {
+    if i >= featreg.COUNT {
+        return
+    }
+    featrun.set_st(featstate.retry(featrun.st(), i))
+    featrun.set_why(featjrn.with_reason(featrun.why(), i, featjrn.R_NONE))
+    featrun.clear_notice(i)
+    featstore.save(featrun.st())
+    featrun.set_dirty(true)
+    refresh_info()
+    say_log(state, (&t_retry[0]) as u64, featreg.name_at(i))
+}
+
+fn retry_all(state: u64) {
+    var i: u64 = 0
+    while i < featreg.COUNT {
+        if featstate.banned(featrun.st(), i) {
+            retry(state, i)
+        }
+        i = i + 1
+    }
+}
+
+// Journal file vs. CMOS (store was empty or lost): takes over bans the CMOS did not know. The mode bits of a feature
+// banned this way were already read by its driver, so the ban shows from the next boot on; the status is corrected now.
+fn adopt(state: u64, merged: u64, file_why: u64) {
+    var i: u64 = 0
+    while i < featreg.COUNT {
+        if featstate.banned(merged, i) && !featstate.banned(featrun.st(), i) && featrun.status(i) != featrun.S_MANUAL {
+            set_bit(state, i, false)
+            featrun.set_status(i, featrun.S_BANNED)
+        }
+        if featjrn.reason_of(featrun.why(), i) == featjrn.R_NONE {
+            featrun.set_why(featjrn.with_reason(featrun.why(), i, featjrn.reason_of(file_why, i)))
+        }
+        i = i + 1
+    }
+    featrun.set_st(merged)
+    featstore.save(merged)
+    featrun.set_dirty(true)
+    refresh_info()
+}
+
+// The GPU fell back (flip or vblank timeout, dead registers, stuck flip). Blame the GPU feature that is under test; with
+// none armed, a confirmed PSR is the first suspect because it is the one that parks the panel link.
+fn gpu_failed() {
+    if g_state == 0 {
+        return
+    }
+    let a: u64 = featstate.armed(featrun.st())
+    if a != 0 && is_gpu_feature(a - 1) {
+        fail(g_state, a - 1, featjrn.R_RUNTIME)
+        return
+    }
+    if featrun.status(featreg.F_PSR) == featrun.S_CONFIRMED {
+        fail(g_state, featreg.F_PSR, featjrn.R_RUNTIME)
+    }
+}
+
+fn is_gpu_feature(i: u64) -> bool {
+    return i == featreg.F_PSR || i == featreg.F_DC || i == featreg.F_VBL
+}

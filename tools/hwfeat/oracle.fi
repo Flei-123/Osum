@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/hwfeat: state transitions and the journal text codec. Prints "  OK" / "  FAIL" lines.
+import std.io
+import hwfeat.featstate
+import hwfeat.featjrn
+
+static mut buf: [u8; 128] = [0; 128]
+static mut passed: u64 = 0
+static mut failed: u64 = 0
+
+fn check(cond: bool, name: str) {
+    if cond {
+        passed = passed + 1
+        io.print("  OK    ")
+    } else {
+        failed = failed + 1
+        io.print("  FAIL  ")
+    }
+    io.print_line(name)
+}
+
+fn buf_addr() -> u64 {
+    return (&buf[0 as usize]) as u64
+}
+
+fn poke(at: u64, v: u64) {
+    buf[at as usize] = (v & 255) as u8
+}
+
+fn peek(at: u64) -> u64 {
+    return buf[at as usize] as u64
+}
+
+fn strikes_and_ban() {
+    var st: u64 = featstate.EMPTY
+    st = featstate.add_strike(st, 2)
+    check(featstate.strikes(st, 2) == 1 && !featstate.banned(st, 2), "one strike does not ban")
+    st = featstate.add_strike(st, 2)
+    check(featstate.banned(st, 2) && featstate.strikes(st, 2) == 2, "second strike bans")
+    check(featstate.strikes(st, 1) == 0 && !featstate.banned(st, 3), "other features untouched")
+    check(featstate.plausible(st), "banned state is plausible")
+    st = featstate.confirm(st, 2)
+    check(featstate.banned(st, 2) && !featstate.confirmed(st, 2), "a banned feature cannot be confirmed")
+    st = featstate.retry(st, 2)
+    check(!featstate.banned(st, 2) && featstate.strikes(st, 2) == 0, "retry clears the ban")
+}
+
+fn confirm_forgives() {
+    var st: u64 = featstate.add_strike(featstate.EMPTY, 4)
+    st = featstate.set_armed(st, 5)
+    st = featstate.confirm(st, 4)
+    check(featstate.confirmed(st, 4) && featstate.strikes(st, 4) == 0, "confirm forgives the strike")
+    check(featstate.armed(st) == 0, "confirm frees the arming slot")
+    st = featstate.add_strike(st, 4)
+    check(featstate.confirmed(st, 4) && featstate.strikes(st, 4) == 1, "a runtime strike keeps a confirmed feature on")
+    st = featstate.add_strike(st, 4)
+    check(featstate.banned(st, 4) && !featstate.confirmed(st, 4), "a second strike bans even a confirmed feature")
+}
+
+fn previous_boot_verdict() {
+    var st: u64 = featstate.set_armed(featstate.EMPTY, 3)
+    check(featstate.struck_by_previous(st) == 3, "armed without clean shutdown is blamed")
+    var after: u64 = featstate.settle_previous(st)
+    check(featstate.strikes(after, 2) == 1 && featstate.armed(after) == 0, "settle: strike for the armed one, slot free")
+    check(featstate.strikes(after, 0) == 0 && featstate.strikes(after, 1) == 0 && featstate.strikes(after, 3) == 0,
+        "settle: only the armed feature gets the strike")
+    st = featstate.set_clean(st, true)
+    check(featstate.struck_by_previous(st) == 0, "clean shutdown before the milestone is no strike")
+    after = featstate.settle_previous(st)
+    check(featstate.strikes(after, 2) == 0 && !featstate.clean_flag(after), "settle after clean: no strike, flag consumed")
+    check(featstate.settle_previous(featstate.EMPTY) == featstate.EMPTY, "nothing armed: state unchanged")
+}
+
+fn one_suspect_ladder() {
+    // Boot 1 and 2 crash with feature 0 armed, boot 3 must arm feature 1.
+    var st: u64 = featstate.EMPTY
+    st = featstate.set_armed(st, featstate.pick_next(st, 0xFF))
+    check(featstate.armed(st) == 1, "boot 1 arms the first candidate")
+    st = featstate.settle_previous(st)
+    st = featstate.set_armed(st, featstate.pick_next(st, 0xFF))
+    check(featstate.armed(st) == 1 && featstate.strikes(st, 0) == 1, "boot 2 arms it again after strike 1")
+    st = featstate.settle_previous(st)
+    check(featstate.banned(st, 0), "boot 3 sees the ban after strike 2")
+    st = featstate.set_armed(st, featstate.pick_next(st, 0xFF))
+    check(featstate.armed(st) == 2 && !featstate.banned(st, 1), "next boot arms the next feature, not the banned one")
+    st = featstate.confirm(st, 1)
+    check(featstate.pick_next(st, 0xFF) == 3, "confirmed features are skipped")
+    check(featstate.pick_next(st, 0x01) == 0, "nothing left when only a banned candidate remains")
+    check(featstate.pick_next(st, 0) == 0, "empty candidate mask arms nothing")
+}
+
+fn merging() {
+    var live: u64 = featstate.add_strike(featstate.EMPTY, 0)
+    var saved: u64 = featstate.ban(featstate.EMPTY, 1)
+    saved = featstate.confirm(saved, 2)
+    saved = featstate.add_strike(saved, 0)
+    saved = featstate.add_strike(saved, 0)
+    let m: u64 = featstate.merge(live, saved)
+    check(featstate.banned(m, 0) && featstate.banned(m, 1) && featstate.confirmed(m, 2), "merge keeps bans and confirmations")
+    live = featstate.set_armed(live, 4)
+    check(featstate.armed(featstate.merge(live, saved)) == 4, "merge keeps the live armed field")
+    check(featstate.plausible(m), "merge result is plausible")
+}
+
+fn implausible_words() {
+    check(!featstate.plausible(1 << 40), "stray high bit rejected")
+    check(!featstate.plausible(featstate.set_armed(0, 9)), "armed index past the registry rejected")
+    check(!featstate.plausible(12), "confirmed and banned at once rejected")
+    check(featstate.plausible(featstate.set_clean(featstate.set_armed(0, 8), true)), "armed + clean flag is plausible")
+}
+
+fn journal_roundtrip() {
+    let n: u64 = featjrn.render(buf_addr(), 0x0123456789ABCDEF, 0x0000000100000044, 0x00000321, 7)
+    check(n == featjrn.JRN_LEN, "render length is fixed")
+    check(featjrn.parse(buf_addr(), n), "rendered journal parses")
+    check(featjrn.p_hw() == 0x0123456789ABCDEF && featjrn.p_state() == 0x0000000100000044, "hw and state round trip")
+    check(featjrn.p_why() == 0x321 && featjrn.p_seq() == 7, "why and seq round trip")
+    check(featjrn.reason_of(featjrn.with_reason(0, 3, featjrn.R_WATCHDOG), 3) == featjrn.R_WATCHDOG, "reason nibble round trip")
+}
+
+fn journal_damage() {
+    let n: u64 = featjrn.render(buf_addr(), 1, 2, 3, 4)
+    var at: u64 = 0
+    var survivors: u64 = 0
+    while at < n {
+        let old: u64 = peek(at)
+        poke(at, old ^ 1)
+        if featjrn.parse(buf_addr(), n) {
+            survivors = survivors + 1
+        }
+        poke(at, old)
+        at = at + 1
+    }
+    check(survivors == 0, "every single flipped byte is rejected")
+    var cut: u64 = 0
+    var accepted: u64 = 0
+    while cut < n {
+        if featjrn.parse(buf_addr(), cut) {
+            accepted = accepted + 1
+        }
+        cut = cut + 1
+    }
+    check(accepted == 0, "every truncation is rejected")
+    check(!featjrn.parse(buf_addr(), n + 1), "a longer file is rejected")
+    var z: u64 = 0
+    while z < n {
+        poke(z, 0)
+        z = z + 1
+    }
+    check(!featjrn.parse(buf_addr(), n), "all-zero file is rejected")
+    let _m: u64 = featjrn.render(buf_addr(), 5, 6, 7, 8)
+    poke(9, 50)
+    check(!featjrn.parse(buf_addr(), n), "wrong version is rejected")
+}
+
+// The gate compares these bytes with tools/hwfeat/journal.py (independent encoder of the same format).
+fn dump_vector() {
+    let n: u64 = featjrn.render(buf_addr(), 0x0123456789ABCDEF, 0x0000000100000044, 0x00000321, 7)
+    io.print_line("RENDER-BEGIN")
+    io.print_bytes(buf_addr(), n as usize)
+    io.print_line("RENDER-END")
+}
+
+fn main() -> i32 {
+    strikes_and_ban()
+    confirm_forgives()
+    previous_boot_verdict()
+    one_suspect_ladder()
+    merging()
+    implausible_words()
+    journal_roundtrip()
+    journal_damage()
+    dump_vector()
+    if failed != 0 {
+        return 1
+    }
+    return 0
+}

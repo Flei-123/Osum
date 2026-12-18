@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Journal file of the hardware feature registry: /var/jarvis/feat.jrn (+ feat.bak = the generation before).
+// Same safety rules as the osboot.cfg writer: the new image goes to feat.new first, is read back and compared, and only
+// then replaces the old file, which stays behind as feat.bak. A power cut leaves at least one complete generation; a
+// half or damaged file never parses (fixed length + checksum, lib/hwfeat/featjrn.fi).
+// The file is the durable copy; the CMOS store (featstore.fi) is what the next boot reads first.
+profile kernel
+
+import lib.kstate
+import fs.fs
+import diag.hwid
+import hwfeat.featjrn
+import diag.feat.featrun
+
+export { restore_read, store, last_failure, J_OK, J_MISSING, J_DAMAGED, J_OTHER_HW, hw_id }
+
+const J_OK: u64 = 1
+const J_MISSING: u64 = 2
+const J_DAMAGED: u64 = 3
+const J_OTHER_HW: u64 = 4
+
+const READ_CAP: u64 = 256
+const FNV64_BASIS: u64 = 0xCBF29CE484222325
+const FNV64_PRIME: u64 = 0x100000001B3
+
+static mut p_dir: [u8; 12] = "/var/jarvis\0"
+static mut p_var: [u8; 5] = "/var\0"
+static mut p_jrn: [u8; 21] = "/var/jarvis/feat.jrn\0"
+static mut p_new: [u8; 21] = "/var/jarvis/feat.new\0"
+static mut p_bak: [u8; 21] = "/var/jarvis/feat.bak\0"
+static mut img: [u8; 128] = [0 as u8; 128]
+static mut back: [u8; 256] = [0 as u8; 256]
+static mut failed_step: u64 = 0
+
+fn hash_field(h: u64, state: u64, which: u64) -> u64 {
+    let p: u64 = hwid.field(state, which)
+    var out: u64 = h
+    var i: u64 = 0
+    while i < hwid.field_len(state, which) {
+        out = (out ^ (kstate.get8(p + i) as u64)) *% FNV64_PRIME
+        i = i + 1
+    }
+    return (out ^ 0xFF) *% FNV64_PRIME
+}
+
+// What the strikes belong to: the board identity from SMBIOS (product, uuid, serials). A disk moved to other hardware
+// does not carry bans over. VMs without SMBIOS data all hash alike, which is fine: they are test machines.
+fn hw_id(state: u64) -> u64 {
+    var h: u64 = FNV64_BASIS
+    h = hash_field(h, state, hwid.F_SYS_PRODUCT)
+    h = hash_field(h, state, hwid.F_UUID)
+    h = hash_field(h, state, hwid.F_SYS_SERIAL)
+    return hash_field(h, state, hwid.F_BOARD_SERIAL)
+}
+
+fn ensure_dir(state: u64) -> bool {
+    if fs.path(state, (&p_dir[0]) as u64) != 0 {
+        return true
+    }
+    if fs.path(state, (&p_var[0]) as u64) == 0 {
+        if fs.create_path(state, (&p_var[0]) as u64, fs.T_DIR) == 0 {
+            return false
+        }
+    }
+    return fs.create_path(state, (&p_dir[0]) as u64, fs.T_DIR) != 0
+}
+
+// Reads `path` into `back`; returns the byte count, 0 when the file is missing.
+fn read_file(state: u64, path: u64) -> u64 {
+    let ino: u64 = fs.path(state, path)
+    if ino == 0 {
+        return 0
+    }
+    return fs.read_at(state, ino, 0, (&back[0]) as u64, READ_CAP)
+}
+
+fn back_equals_image() -> bool {
+    var i: u64 = 0
+    while i < featjrn.JRN_LEN {
+        if back[i as usize] != img[i as usize] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn matches_image(state: u64, path: u64) -> bool {
+    return read_file(state, path) == featjrn.JRN_LEN && back_equals_image()
+}
+
+// Loads feat.jrn, then feat.bak. On J_OK the featjrn getters hold the state; the caller merges it with the CMOS state.
+fn restore_read(state: u64, my_hw: u64) -> u64 {
+    if !fs.ready(state) || !fs.free(state) {
+        return J_MISSING
+    }
+    let fl: u64 = fs.enter(state)
+    var result: u64 = J_MISSING
+    var n: u64 = read_file(state, (&p_jrn[0]) as u64)
+    var found: bool = n != 0
+    var good: bool = n != 0 && featjrn.parse((&back[0]) as u64, n)
+    if !good {
+        n = read_file(state, (&p_bak[0]) as u64)
+        found = found || n != 0
+        good = n != 0 && featjrn.parse((&back[0]) as u64, n)
+    }
+    if good {
+        result = J_OK
+        if featjrn.p_hw() != my_hw {
+            result = J_OTHER_HW
+        }
+    } else if found {
+        result = J_DAMAGED
+    }
+    fs.leave(state, fl)
+    return result
+}
+
+fn write_new(state: u64) -> bool {
+    var ino: u64 = fs.path(state, (&p_new[0]) as u64)
+    if ino == 0 {
+        ino = fs.create_path(state, (&p_new[0]) as u64, fs.T_FILE)
+    }
+    if ino == 0 {
+        return false
+    }
+    let w: u64 = fs.write_at(state, ino, 0, (&img[0]) as u64, featjrn.JRN_LEN)
+    return w == featjrn.JRN_LEN && fs.set_size(state, ino, featjrn.JRN_LEN) && matches_image(state, (&p_new[0]) as u64)
+}
+
+// Swaps feat.new in; the previous feat.jrn becomes feat.bak. Verified by reading the final file again.
+fn publish(state: u64) -> bool {
+    let _gone: bool = fs.unlink_path(state, (&p_bak[0]) as u64)
+    if fs.path(state, (&p_jrn[0]) as u64) != 0 {
+        let _r: u64 = fs.rename_path(state, (&p_jrn[0]) as u64, (&p_bak[0]) as u64)
+    }
+    let _r2: u64 = fs.rename_path(state, (&p_new[0]) as u64, (&p_jrn[0]) as u64)
+    return matches_image(state, (&p_jrn[0]) as u64)
+}
+
+// Step of the last failed store(): 1 file system not ready, 2 directory, 3 new image, 4 swap in; 0 = none.
+fn last_failure() -> u64 {
+    return failed_step
+}
+
+// Writes the journal for the current state. False (and the dirty flag stays set) when the file system is not ready or
+// a step failed; the next flush tries again.
+fn store(state: u64, my_hw: u64) -> bool {
+    failed_step = 1
+    if !fs.ready(state) || !fs.free(state) {
+        return false
+    }
+    let _n: u64 = featjrn.render((&img[0]) as u64, my_hw, featrun.st(), featrun.why(), featrun.bump_seq())
+    let fl: u64 = fs.enter(state)
+    failed_step = 2
+    var ok: bool = ensure_dir(state)
+    if ok {
+        failed_step = 3
+        ok = write_new(state)
+    }
+    if ok {
+        failed_step = 4
+        ok = publish(state)
+    }
+    if ok {
+        failed_step = 0
+    } else {
+        let _gone: bool = fs.unlink_path(state, (&p_new[0]) as u64)
+    }
+    fs.leave(state, fl)
+    return ok
+}

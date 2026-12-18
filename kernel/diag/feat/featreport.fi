@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What the user and the server hear when a hardware feature gets banned: a notification card on the device and a report
+// file in /var/crash (picked up by crashd like every other report, so the maintainers see which feature failed on which
+// hardware). Needs the file system and the notification bus, so it runs from featloop.fi, never from the boot stage.
+profile kernel
+
+import bus.bus
+import diag.crash
+import hwfeat.featstate
+import hwfeat.featjrn
+import diag.feat.featreg
+import diag.feat.featrun
+import diag.feat.featinfo
+
+export { announce }
+
+const NOTE_PRIO: u64 = 1
+const NOTE_CAP: u64 = 120
+
+static mut note: [u8; 128] = [0 as u8; 128]
+static mut t_note_a: [u8; 9] = "Feature \0"
+static mut t_note_b: [u8; 66] = " was turned off for this device after crashes. See /proc/features\0"
+static mut t_title: [u8; 23] = "reason: feature banned\0"
+static mut t_feature: [u8; 10] = "feature: \0"
+static mut t_strikes: [u8; 10] = "strikes: \0"
+static mut t_last: [u8; 15] = "last-failure: \0"
+static mut t_state: [u8; 11] = "features: \0"
+static mut r_panic: [u8; 6] = "panic\0"
+static mut r_watchdog: [u8; 9] = "watchdog\0"
+static mut r_unclean: [u8; 8] = "unclean\0"
+static mut r_runtime: [u8; 8] = "runtime\0"
+static mut r_manual: [u8; 7] = "manual\0"
+static mut r_none: [u8; 5] = "none\0"
+
+fn byte(p: u64) -> u64 {
+    return __mmio_read8(p as *mut u8) as u64
+}
+
+fn reason_text(r: u64) -> u64 {
+    if r == featjrn.R_PANIC {
+        return (&r_panic[0]) as u64
+    }
+    if r == featjrn.R_WATCHDOG {
+        return (&r_watchdog[0]) as u64
+    }
+    if r == featjrn.R_UNCLEAN {
+        return (&r_unclean[0]) as u64
+    }
+    if r == featjrn.R_RUNTIME {
+        return (&r_runtime[0]) as u64
+    }
+    if r == featjrn.R_MANUAL {
+        return (&r_manual[0]) as u64
+    }
+    return (&r_none[0]) as u64
+}
+
+fn append(at: u64, s: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while byte(s + i) != 0 && n < NOTE_CAP {
+        note[n as usize] = byte(s + i) as u8
+        n = n + 1
+        i = i + 1
+    }
+    note[n as usize] = 0 as u8
+    return n
+}
+
+fn post_note(state: u64, i: u64) {
+    var n: u64 = append(0, (&t_note_a[0]) as u64)
+    n = append(n, featreg.name_at(i))
+    n = append(n, (&t_note_b[0]) as u64)
+    let _r: u64 = bus.noti_post(state, 0, NOTE_PRIO, n, (&note[0]) as u64)
+}
+
+fn write_report(state: u64, i: u64) {
+    crash.hang_begin(state, crash.KIND_HANG)
+    crash.p_str((&t_title[0]) as u64)
+    crash.p_nl()
+    crash.p_str((&t_feature[0]) as u64)
+    crash.p_str(featreg.name_at(i))
+    crash.p_nl()
+    crash.p_str((&t_strikes[0]) as u64)
+    crash.p_dec(featstate.strikes(featrun.st(), i))
+    crash.p_nl()
+    crash.p_str((&t_last[0]) as u64)
+    crash.p_str(reason_text(featjrn.reason_of(featrun.why(), i)))
+    crash.p_nl()
+    crash.p_str((&t_state[0]) as u64)
+    crash.p_str(featinfo.text())
+    crash.p_nl()
+    let _w: bool = crash.hang_file(state)
+}
+
+// Tells the user and the server that feature i was banned.
+fn announce(state: u64, i: u64) {
+    post_note(state, i)
+    write_report(state, i)
+}

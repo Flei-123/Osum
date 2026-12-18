@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// File-system side of the hardware feature ladder: restores the journal file after the root is mounted, keeps the file
+// current (dirty flag -> atomic rewrite), announces bans and takes "try again" requests. restore() runs once in
+// bootroot.osum right after the root mount, loop() from the desktop loop, flush() also from the shutdown path.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import fs.fs
+import serial
+import drv.wdt.wdt
+import hwfeat.featstate
+import hwfeat.featjrn
+import diag.feat.featreg
+import diag.feat.featrun
+import diag.feat.featfile
+import diag.feat.featreport
+import diag.feat.feat
+
+export { restore, loop, flush, sync }
+
+// A request file costs one path lookup; looking every two seconds is plenty for a button press.
+const POLL_TICKS: u64 = 200
+const REQUEST_CAP: u64 = 24
+const NAME_CAP: u64 = 16
+
+static mut p_request: [u8; 16] = "/tmp/feat.retry\0"
+static mut t_all: [u8; 4] = "all\0"
+static mut req: [u8; 24] = [0 as u8; 24]
+static mut last_poll: u64 = 0
+static mut failure_said: u64 = 0
+static mut t_jfail: [u8; 36] = "feat: journal write failed at step \0"
+
+fn flush(state: u64) {
+    if !featrun.dirty() {
+        return
+    }
+    if featfile.store(state, featrun.hw()) {
+        featrun.set_dirty(false)
+        return
+    }
+    if failure_said == 0 {
+        failure_said = 1
+        serial.puts((&t_jfail[0]) as u64)
+        serial.dec(featfile.last_failure())
+        serial.nl()
+    }
+}
+
+// Shutdown path: a headless run has no desktop loop, so bans of this boot are announced and the journal written here.
+fn sync(state: u64) {
+    announce_pending(state)
+    flush(state)
+}
+
+fn same_text(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while kstate.get8(a + i) == kstate.get8(b + i) {
+        if kstate.get8(a + i) == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn announce_pending(state: u64) {
+    var i: u64 = 0
+    while i < featreg.COUNT {
+        if (featrun.notice_mask() & (1 << i)) != 0 {
+            featreport.announce(state, i)
+            featrun.clear_notice(i)
+        }
+        i = i + 1
+    }
+}
+
+// A watchdog reset leaves no trace the command line stage could read yet (the watchdog driver starts later), so the
+// reason of the blamed feature is refined here.
+fn refine_reason(state: u64) {
+    let b: u64 = featrun.blamed()
+    if b == 0 || wdt.last_boot() != wdt.LB_WATCHDOG {
+        return
+    }
+    if featjrn.reason_of(featrun.why(), b - 1) == featjrn.R_UNCLEAN {
+        featrun.set_why(featjrn.with_reason(featrun.why(), b - 1, featjrn.R_WATCHDOG))
+    }
+}
+
+// Right after the root mount: read the journal, merge it into the CMOS state, answer a pending "try again" request, tell about new bans,
+// write the file.
+fn restore(state: u64) {
+    featrun.set_hw(featfile.hw_id(state))
+    let res: u64 = featfile.restore_read(state, featrun.hw())
+    featrun.set_journal_state(res)
+    refine_reason(state)
+    if res == featfile.J_OK && featstate.plausible(featjrn.p_state()) {
+        feat.adopt(state, featstate.merge(featrun.st(), featjrn.p_state()), featjrn.p_why())
+    }
+    handle_requests(state)
+    announce_pending(state)
+    featrun.set_dirty(true)
+    flush(state)
+}
+
+// Reads and deletes the "try again" request (/tmp/feat.retry holding a feature name or `all`).
+fn take_request(state: u64) {
+    let ino: u64 = fs.path(state, (&p_request[0]) as u64)
+    if ino == 0 {
+        return
+    }
+    var n: u64 = fs.read_at(state, ino, 0, (&req[0]) as u64, REQUEST_CAP - 1)
+    var end: u64 = 0
+    while end < n && end < NAME_CAP && req[end as usize] != 10 as u8 && req[end as usize] != 0 as u8 {
+        end = end + 1
+    }
+    req[end as usize] = 0 as u8
+    let _gone: bool = fs.unlink_path(state, (&p_request[0]) as u64)
+    if same_text((&req[0]) as u64, (&t_all[0]) as u64) {
+        feat.retry_all(state)
+        return
+    }
+    let idx: u64 = featreg.find((&req[0]) as u64)
+    if idx != featreg.NOT_FOUND {
+        feat.retry(state, idx)
+    }
+}
+
+fn handle_requests(state: u64) {
+    if !fs.ready(state) || !fs.free(state) {
+        return
+    }
+    let fl: u64 = fs.enter(state)
+    take_request(state)
+    fs.leave(state, fl)
+}
+
+fn loop(state: u64) {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if now - last_poll < POLL_TICKS {
+        return
+    }
+    last_poll = now
+    handle_requests(state)
+    announce_pending(state)
+    flush(state)
+}

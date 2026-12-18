@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Registry of the risky hardware features that can switch themselves on (see README.md).
+// One row per feature, parallel tables like kernel/lib/modes/words_*.fi. Adding a feature: one constant, one row in
+// every table, bump COUNT (at most lib/hwfeat/featstate.MAX_FEATURES rows), read the mode bit as usual. The row decides
+// who may switch it on:
+//   MAT_EXPERIMENTAL  only by hand: the boot word (on) or `feat=<name>:auto` (enter the automatic ladder)
+//   MAT_AUTO          the system arms it by itself, one feature per boot, and bans it after two strikes
+//   MAT_DEFAULT       proven, always on; only `feat=<name>:off` or a ban switch it off
+profile kernel
+
+import lib.modes.words_intelgpu
+import lib.modes.words_usb
+import lib.modes.words_sleep
+import lib.modes.words_idle
+import hwfeat.featstate
+
+export {
+    COUNT, NO_BIT, F_PSR, F_DC, F_VBL, F_XHCIRPM, F_S2IDLE, F_PKGNODEMOTE, F_PMCLTRIGN, F_PROBE,
+    MAT_EXPERIMENTAL, MAT_AUTO, MAT_DEFAULT, MS_STABLE, MS_EVENT, NOT_FOUND,
+    name_at, mode_bit, maturity, milestone, find, maturity_name
+}
+
+const COUNT: u64 = 8
+const NO_BIT: u64 = 0
+const NOT_FOUND: u64 = 0xFFFFFFFF
+
+const F_PSR: u64 = 0
+const F_DC: u64 = 1
+const F_VBL: u64 = 2
+const F_XHCIRPM: u64 = 3
+const F_S2IDLE: u64 = 4
+const F_PKGNODEMOTE: u64 = 5
+const F_PMCLTRIGN: u64 = 6
+// Test feature: no hardware word, `featbomb` makes it crash on purpose (gate tools/hwfeat).
+const F_PROBE: u64 = 7
+
+const MAT_EXPERIMENTAL: u64 = 0
+const MAT_AUTO: u64 = 1
+const MAT_DEFAULT: u64 = 2
+
+// MS_STABLE: confirmed after the desktop (or the shell on a headless boot) ran stable for the milestone window.
+// MS_EVENT: confirmed by the feature itself (`feat.ok_event`), e.g. after one complete standby cycle.
+const MS_STABLE: u64 = 0
+const MS_EVENT: u64 = 1
+
+// Rows: psr = panel self refresh (clean on the Surface, psr_on=1), dc = DC5/DC6 display power states (dc5 counted on
+// the Surface), vbl = flip-done interrupt (QEMU gate only), xhcirpm = idle xHCI runtime PM (QEMU gate only).
+// s2idle (real standby) stays manual until the watchdog can catch a sleep hang: it is paused while the machine sleeps.
+// pkgnodemote and pmcltrign were never measured on hardware.
+static mut names: [u8; 54] = "psr\0dc\0vbl\0xhcirpm\0s2idle\0pkgnodemote\0pmcltrign\0probe\0"
+static mut bits: [u64; 8] = [words_intelgpu.M_INTELGPUPSRON, words_intelgpu.M_INTELGPUDC, words_intelgpu.M_INTELGPUVBL,
+    words_usb.M_XHCIRPM, words_sleep.M_S2IDLEON, words_idle.M_PKGNODEMOTE, words_idle.M_PMCLTRIGN, NO_BIT]
+static mut mats: [u64; 8] = [MAT_AUTO, MAT_AUTO, MAT_AUTO, MAT_AUTO, MAT_EXPERIMENTAL, MAT_EXPERIMENTAL,
+    MAT_EXPERIMENTAL, MAT_EXPERIMENTAL]
+static mut miles: [u64; 8] = [MS_STABLE, MS_STABLE, MS_STABLE, MS_STABLE, MS_EVENT, MS_STABLE, MS_STABLE, MS_STABLE]
+
+static mut m_exp: [u8; 13] = "experimental\0"
+static mut m_auto: [u8; 5] = "auto\0"
+static mut m_def: [u8; 8] = "default\0"
+
+// Pointer to the NUL terminated name of feature i.
+fn name_at(i: u64) -> u64 {
+    var at: u64 = 0
+    var seen: u64 = 0
+    while seen < i {
+        if names[at as usize] == 0 as u8 {
+            seen = seen + 1
+        }
+        at = at + 1
+    }
+    return (&names[at as usize]) as u64
+}
+
+fn mode_bit(i: u64) -> u64 {
+    return bits[i as usize]
+}
+
+fn maturity(i: u64) -> u64 {
+    return mats[i as usize]
+}
+
+fn milestone(i: u64) -> u64 {
+    return miles[i as usize]
+}
+
+fn maturity_name(m: u64) -> u64 {
+    if m == MAT_AUTO {
+        return (&m_auto[0]) as u64
+    }
+    if m == MAT_DEFAULT {
+        return (&m_def[0]) as u64
+    }
+    return (&m_exp[0]) as u64
+}
+
+fn byte(p: u64) -> u64 {
+    return __mmio_read8(p as *mut u8) as u64
+}
+
+fn same_text(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while byte(a + i) == byte(b + i) {
+        if byte(a + i) == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Index of the feature called `name` (NUL terminated), NOT_FOUND when unknown.
+fn find(name: u64) -> u64 {
+    var i: u64 = 0
+    while i < COUNT && i < featstate.MAX_FEATURES {
+        if same_text(name_at(i), name) {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
