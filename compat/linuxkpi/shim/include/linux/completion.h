@@ -11,4 +11,7 @@ void complete_all(struct completion *c);
 void wait_for_completion(struct completion *c);
 unsigned long wait_for_completion_timeout(struct completion *c, unsigned long timeout);
 bool completion_done(struct completion *c);
+bool try_wait_for_completion(struct completion *c);
+int wait_for_completion_interruptible(struct completion *c);
+long wait_for_completion_interruptible_timeout(struct completion *c, unsigned long timeout);
 #endif

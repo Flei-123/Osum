@@ -1,4 +1,5 @@
 #include "wifi.h"
+#include "rt_check.h"
 #include <linux/dma-mapping.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
@@ -82,7 +83,7 @@ static void out_num(const char *label, u64 v)
 	out("\n");
 }
 
-static void check(bool ok, const char *what)
+void check(bool ok, const char *what)
 {
 	checks++;
 	if (ok)
@@ -641,6 +642,7 @@ int main_entry(void)
 	sg_paths();
 	devres_paths();
 	firmware_paths();
+	deferred_paths();
 	out_num("checks=", checks);
 	out_num("failures=", failures);
 	return failures ? 1 : 0;

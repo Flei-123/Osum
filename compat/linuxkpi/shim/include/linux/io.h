@@ -145,6 +145,17 @@ struct resource {
 	(struct resource){ .start = (_start), .end = (_start) + (_size) - 1, .flags = (_flags) }
 #define DEFINE_RES_MEM(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_MEM)
 #define DEFINE_RES_IO(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_IO)
+#define IORESOURCE_TYPE_BITS 0x00001f00UL
+static inline resource_size_t resource_size(const struct resource *res) { return res->end - res->start + 1; }
+static inline unsigned long resource_type(const struct resource *res) { return res->flags & IORESOURCE_TYPE_BITS; }
+static inline bool resource_contains(const struct resource *r1, const struct resource *r2)
+{
+	if (resource_type(r1) != resource_type(r2))
+		return false;
+	if ((r1->flags & IORESOURCE_UNSET) || (r2->flags & IORESOURCE_UNSET))
+		return false;
+	return r1->start <= r2->start && r1->end >= r2->end;
+}
 
 extern struct resource ioport_resource;
 extern struct resource iomem_resource;

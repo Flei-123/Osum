@@ -70,7 +70,7 @@ def driver(tree, dirs, ladder, rules):
 def main():
     tree, out = sys.argv[1], sys.argv[2]
     rules = load_exceptions(out)
-    lists = (("drmcore", (drmcore(tree), [])), ("i915", driver(tree, I915_DIRS, "i915", rules)),
+    lists = (("drmcore", split(drmcore(tree), "drmcore", rules)), ("i915", driver(tree, I915_DIRS, "i915", rules)),
              ("amdgpu", driver(tree, AMD_DIRS, "amdgpu", rules)))
     for name, (units, excluded) in lists:
         with open(os.path.join(out, name + ".txt"), "w") as f:

@@ -15,4 +15,9 @@
 #define in_irq() 0
 #define in_serving_softirq() 0
 #define irqs_disabled() 0
+/* A polled interrupt handler runs on the caller's stack and may sleep-free only; nothing here needs to tell them apart. */
+#define in_interrupt() 0
+#define in_softirq() 0
+#define in_atomic() 0
+#define in_task() 1
 #endif

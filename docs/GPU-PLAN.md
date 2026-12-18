@@ -397,7 +397,7 @@ ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one meas
 
 | Rung | Roadmap | Acceptance | State 18.12. |
 |---|---|---|---|
-| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | undefined 654 **[measured]** (see below) |
+| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | undefined 433 **[measured 18.12., was 1066]** (see below) |
 | M2 real `drm_device`/`drm_file`/`drm_gem` headers, QEMU gate on the Linux names | r1921 (r1602, r1902) | `gcbridge` green with a real `drm_device`, PRIME/flink | open: `drm_core/backend/gc_kernel` already parse against the real headers, `drm_kms.c` (109 errors), `drm_vram.c` (45), `drm_fbdev.c` (36) do not **[measured]** |
 | M3 Mesa builds | r1922 | gate `mesaintel`: iris + anv compile and link, every i915 ioctl they issue exists in the pinned 6.12.101 uAPI | green: 154 anv + 63 iris objects, `libvulkan_intel.so` 25 MB with the ICD entry point, 30 ioctls used, 0 missing **[measured]** |
 | M4 i915 package loads in QEMU (fake PCI id) | r1923 | probe log up to the first MMIO access, clean unload | open |
@@ -416,3 +416,20 @@ Ladder numbers (`tools/lkpidrm/ladder.sh`): the i915 ladder now has `units/i915.
 definitions stop counting as missing (1066 -> 750). The rest of the drop (750 -> 654) is real shim code: header inlines/macros
 (`ERR_CAST`, atomics, `PCI_DEVFN`, `MKDEV`, list rcu, `swab*`, uuid/guid ...) and the `drmrt` units `bitmap.c`, `notifier.c`,
 `strlib.c` with host tests (gate `drmlib` 52/0, 230 checks, 17 mutants of the new code).
+
+M1 stage 2 (654 -> 433): (1) Subsystems Osum does not have are left UNSET in `kconfig_drm.h` instead of stubbed
+(`CONFIG_DEBUG_FS`, `DRM_FBDEV_EMULATION`, `DRM_I915_GVT`, `PERF_EVENTS`, `BACKLIGHT_CLASS_DEVICE`, `OF`, `DRM_DISPLAY_DP_AUX_CEC`,
+`DRM_PANEL_BRIDGE`, `HWMON`, `COMPAT`): the real headers then supply their CONFIG=n inlines, the driver code that needs the
+subsystem compiles out as in a Linux build without it, and the Kbuild-guarded units are listed in `units/exceptions.txt`
+(gate `lkpidrm` fails when one is set again). (2) Real Linux units added to `i915.libs`: `drm_writeback.c`, `drm_edid_load.c`,
+`lib/zlib_deflate/*` (error-state compression). (3) Shared runtime written for the polled single stack with host tests on the
+real jiffy clock (`hosttest/rt_deferred_paths.c`, 14 mutants in gate `lkpi80211`): `src/waitq.c` (wait-queue entries and wake
+callbacks, bit/var waits), `src/hrtimer.c` (hrtimers on the jiffy wheel, `hrtimer_forward`), `src/tasklet.c` (tasklets on the
+high-priority work queue, disable/enable/kill rules of kernel/softirq.c), completion/`schedule` additions in `sched.c`.
+(4) Header inlines (`resource_size/contains`, `clamp_val`, `min_array`, `mem_is_zero`, `strtomem_pad`, `kref_put_lock`,
+`refcount_dec_and_lock*`, `atomic_dec_and_lock_irqsave`, `in_interrupt` ...) with 8 more `inlines.c` mutants.
+Remaining groups (433): drm.ko core API the shim must provide over the Osum kernel core (`drm_mode_object_*`, `drm_vblank_*`,
+`drm_syncobj_*`, `drm_ioctl`/`drm_open`/`drm_read`/`drm_poll`, `drm_sysfs_*`, prime/dma-buf: ~110, depends on M2/r1602),
+device model + sysfs (`device_add`, `class_create`, `driver_register`, `kobject_*` ~40), mm/folio/shmem/vmap/pin_user_pages (~90,
+needs the GEM backing design of M6), i2c core + `i2c-algo-bit` (~10), uaccess/seq/random/kasprintf lib (~30), ACPI/PCI bus
+(~25), GMCH GTT for gen2-5 (`intel_gmch_*`, 8), relay for the GuC log (6), kthread worker (6), `__divti3`/`__udivti3` (2).

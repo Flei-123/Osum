@@ -81,7 +81,7 @@ inline_check() { # include-dir out -> exit code of the check binary
         -Wno-unused-parameter "-I$1" compat/linuxkpi/hosttest/inlines.c -o "$2" > "$D/ic.txt" 2>&1 || return 2
     timeout 10 "$2" > /dev/null
 }
-inline_check "$INC" "$D/inl" && ok "header inlines: list_splice/list_rotate_to_front, atomic64, vma/min_not_zero/nsecs_to_jiffies" || bad "header inlines check"
+inline_check "$INC" "$D/inl" && ok "header inlines: list_splice/list_rotate_to_front, atomic64, vma/min_not_zero/nsecs_to_jiffies, resource/clamp/min_array, string helpers, dec_and_lock" || bad "header inlines check"
 inline_mutant() { # name header sed-expression
     local m="$D/im-$1"; rm -rf "$m"; cp -r "$INC" "$m"; sed -i "$3" "$m/$2"
     if cmp -s "$m/$2" "$INC/$2"; then bad "inline mutant $1 did not apply"; return; fi
@@ -94,4 +94,12 @@ inline_mutant cow-ignores-shared linux/mm.h 's/(flags \& (VM_SHARED | VM_MAYWRIT
 inline_mutant bitmap-set-clears linux/bitops.h 's/map\[BIT_WORD(start)\] |= BIT_MASK(start);/map[BIT_WORD(start)] \&= ~BIT_MASK(start);/'
 inline_mutant rwsem-trylock-ignores-writer linux/mutex.h 's/if (sem->count < 0)/if (0)/'
 inline_mutant sema-trylock-inverted linux/semaphore.h 's/if (sem->count == 0)/if (sem->count != 0)/'
+inline_mutant resource-contains-ignores-type linux/io.h 's/if (resource_type(r1) != resource_type(r2))/if (0)/'
+inline_mutant clamp-val-no-upper-bound linux/kernel.h 's/#define clamp_val(val, lo, hi) clamp_t(typeof(val), val, lo, hi)/#define clamp_val(val, lo, hi) clamp_t(typeof(val), val, lo, lo)/'
+inline_mutant min-array-takes-max linux/kernel.h 's/__element = min(__element, __array\[__len\]);/__element = max(__element, __array[__len]);/'
+inline_mutant refcount-not-one-inverted linux/refcount.h 's/{ return atomic_add_unless(&r->refs, -1, 1); }/{ return !atomic_add_unless(\&r->refs, -1, 1); }/'
+inline_mutant kref-put-lock-inverted linux/kref.h 's/if (!refcount_dec_and_lock(&kref->refcount, lock))/if (refcount_dec_and_lock(\&kref->refcount, lock))/'
+inline_mutant atomic-dec-and-lock-inverted linux/spinlock.h 's/if (atomic_dec_and_test(atomic))/if (!atomic_dec_and_test(atomic))/'
+inline_mutant strtomem-without-pad linux/string.h 's/memset((char \*)(dest) + __len, pad, __dest_len - __len);/(void)pad;/'
+inline_mutant mem-is-zero-inverted linux/string.h 's/return !memchr_inv(s, 0, n);/return !!memchr_inv(s, 0, n);/'
 fin

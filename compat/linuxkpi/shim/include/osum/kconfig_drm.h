@@ -11,13 +11,12 @@
 #define CONFIG_MMU 1
 #define CONFIG_PCI 1
 #define CONFIG_PM 1
+#define CONFIG_PRINTK 1
 #define CONFIG_ACPI 1
 #define CONFIG_HZ 250
 #define CONFIG_DRM 1
 #define CONFIG_DRM_PRIVACY_SCREEN 1
 #define CONFIG_DRM_PANEL 1
-#define CONFIG_DRM_PANEL_BRIDGE 1
-#define CONFIG_OF 1
 #define CONFIG_DRM_KMS_HELPER 1
 #define CONFIG_DRM_DISPLAY_HELPER 1
 #define CONFIG_DRM_DISPLAY_DP_HELPER 1
@@ -25,7 +24,6 @@
 #define CONFIG_DRM_DISPLAY_HDCP_HELPER 1
 #define CONFIG_DRM_DISPLAY_DP_TUNNEL 1
 #define CONFIG_DRM_DISPLAY_DP_AUX_CHARDEV 1
-#define CONFIG_DRM_DISPLAY_DP_AUX_CEC 1
 #define CONFIG_DRM_LOAD_EDID_FIRMWARE 1
 #define CONFIG_DRM_BUDDY 1
 #define CONFIG_DRM_TTM 1
@@ -41,7 +39,6 @@
 #define CONFIG_DRM_AMD_DC_SI 1
 #define CONFIG_DRM_AMD_ACP 1
 #define CONFIG_HSA_AMD 1
-#define CONFIG_DRM_I915_GVT 1
 #define CONFIG_DRM_I915_CAPTURE_ERROR 1
 #define CONFIG_DRM_I915_COMPRESS_ERROR 1
 #define CONFIG_DRM_I915_USERPTR 1
@@ -57,18 +54,26 @@
 #define CONFIG_DRM_I915_TIMESLICE_DURATION 1
 #define CONFIG_DRM_AMD_DC_FP 1
 #define CONFIG_DRM_AMD_DC_HDCP 1
-#define CONFIG_BACKLIGHT_CLASS_DEVICE 1
-#define CONFIG_DRM_FBDEV_EMULATION 1
-#define CONFIG_DEBUG_FS 1
-#define CONFIG_COMPAT 1
-#define CONFIG_PERF_EVENTS 1
 #define CONFIG_DRM_I915_DP_TUNNEL 1
 #define CONFIG_DRM_I915_FORCE_PROBE ""
 #define CONFIG_MMU_NOTIFIER 1
 #define CONFIG_DRM_AMD_ISP 1
-#define CONFIG_HWMON 1
 #define CONFIG_HMM_MIRROR 1
 #define CONFIG_HSA_AMD_SVM 1
 #define CONFIG_DEVICE_PRIVATE 1
 #define CONFIG_ZONE_DEVICE 1
+/* Subsystems the Osum kernel does not have. They stay UNSET, so the real headers supply their CONFIG=n inlines and the
+ * driver code that needs them compiles out, exactly as in a Linux build without them (docs/GPU-PLAN.md 16; the set only
+ * shrinks, tools/lkpidrm/run.sh checks it). Add nothing here to hide a missing function: that is what the shim is for.
+ *   CONFIG_DEBUG_FS               no debugfs (the debugfs units are already excluded, units/exceptions.txt)
+ *   CONFIG_DRM_FBDEV_EMULATION    no fbdev console; user space drives KMS directly (Mesa, Wayland)
+ *   CONFIG_DRM_I915_GVT           GVT-g mediated passthrough needs a hypervisor (kvm, vfio, mdev), not a graphics function
+ *   CONFIG_PERF_EVENTS            no perf subsystem (i915 PMU is a profiling counter export)
+ *   CONFIG_BACKLIGHT_CLASS_DEVICE no sysfs backlight class; the panel brightness registers are still programmed by i915
+ *   CONFIG_OF                     x86 platform, no device tree
+ *   CONFIG_DRM_DISPLAY_DP_AUX_CEC no CEC core (HDMI-CEC over DP AUX is a convenience, not a display function)
+ *   CONFIG_DRM_PANEL_BRIDGE       panel bridges are device-tree/SoC glue; PC panels are driven by i915 itself
+ *   CONFIG_HWMON                  no hwmon sysfs class; power/temperature stay readable through the driver
+ *   CONFIG_COMPAT                 64-bit user space only, no 32-bit ioctl layer
+ */
 #endif

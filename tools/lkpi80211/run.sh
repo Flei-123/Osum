@@ -146,6 +146,24 @@ rtmutant sgskip src/sg.c "if ((size_t)skip >= room) {" "if (0) {"
 rtmutant fwleak src/firmware.c "k_frames_free(base, frames);
 		return -ENOENT;" "return -ENOENT;"
 rtmutant devresall src/device.c "if (dev && res->dev != dev) {" "if (0) {"
+# Deferred-execution runtime (waitq.c, hrtimer.c, tasklet.c; checks in hosttest/rt_deferred_paths.c).
+rtmutant hrtforward src/hrtimer.c "timer->node.expires += interval * overruns;" "timer->node.expires += interval * (overruns - 1);"
+rtmutant hrtrelative src/hrtimer.c "(mode & HRTIMER_MODE_REL) ? ktime_get() + tim : tim;" "tim;"
+rtmutant hrtcancel src/hrtimer.c $'unqueued. */\n\treturn del_timer(&timer->tick);' $'unqueued. */\n\treturn 0;'
+rtmutant hrtrestart src/hrtimer.c $'if (again == HRTIMER_RESTART && !timer_pending(&timer->tick))\n\t\thrtimer_arm(timer);' "(void)again;"
+rtmutant hrtselfcancel src/hrtimer.c $'if (timer->running)\n\t\treturn -1;' $'if (0)\n\t\treturn -1;'
+rtmutant taskletdisabled src/tasklet.c "if (atomic_read(&t->count))
+		return; /* tasklet_enable() queues it again */" "if (0)
+		return;"
+rtmutant taskletsched src/tasklet.c "	clear_bit(TASKLET_STATE_SCHED, &t->state);
+	if (t->use_callback)" "	if (t->use_callback)"
+rtmutant taskletkill src/tasklet.c "!atomic_read(&t->count) && cancel_work(&t->run))" "!atomic_read(&t->count) && 0)"
+rtmutant wakenomark src/waitq.c "wq_entry->flags |= WQ_FLAG_WOKEN;" "(void)wq_entry;"
+rtmutant autoremove src/waitq.c $'if (woken)\n\t\tlist_del_init(&wq_entry->entry);' $'if (0)\n\t\tlist_del_init(&wq_entry->entry);'
+rtmutant wakeexclusive src/waitq.c $'if (nr_exclusive && !--nr_exclusive)\n\t\t\tbreak;' $'if (0)\n\t\t\tbreak;'
+rtmutant wokenkeep src/waitq.c $'\twq_entry->flags &= ~WQ_FLAG_WOKEN;\n\treturn timeout;' $'\treturn timeout;'
+rtmutant bitgiveup src/waitq.c "return test_bit(bit, word) ? -EINTR : 0;" "return 0;"
+rtmutant trywait src/sched.c $'bool try_wait_for_completion(struct completion *c)\n{\n\tif (!c->done)\n\t\treturn false;' $'bool try_wait_for_completion(struct completion *c)\n{\n\tif (0)\n\t\treturn false;'
 python3 -I tools/lkpi80211/synccheck.py "$SHIM/include/osum/macplan_ops.h" lib/wlan/macplan.fi > "$T/sync.out" 2>&1 && ok "macplan op numbers in the shim header equal lib/wlan/macplan.fi" || { bad "op numbers differ"; head -5 "$T/sync.out"; }
 wmutant() {
     local name=$1 file=$2 from=$3 to=$4 m="$T/wm-$1"

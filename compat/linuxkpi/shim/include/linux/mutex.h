@@ -21,6 +21,8 @@ struct rw_semaphore { int count; };
 #define mutex_lock_interruptible(m) ({ (m)->locked = 1; 0; })
 /* Without lockdep Linux drops the nesting class too. */
 #define mutex_lock_nested(m, subclass) mutex_lock(m)
+#define mutex_lock_nest_lock(m, nest) mutex_lock(m)
+#define mutex_lock_interruptible_nested(m, subclass) mutex_lock_interruptible(m)
 #define mutex_destroy(m) do { } while (0)
 #define init_rwsem(s) do { (s)->count = 0; } while (0)
 #define down_read(s) do { (s)->count++; } while (0)

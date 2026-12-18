@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_SCHED_H
 #define LKPI_LINUX_SCHED_H
 #include <linux/pid.h>
+#include <linux/preempt.h>
 #include <linux/kernel.h>
 #include <asm/processor.h>
 #include <linux/jiffies.h>
@@ -46,7 +47,13 @@ extern struct task_struct *current;
 #define MAX_SCHEDULE_TIMEOUT 0x7fffffffffffffffL
 void schedule(void);
 long schedule_timeout(long timeout);
+long io_schedule_timeout(long timeout);
+static inline void yield(void) { schedule(); }
+long schedule_timeout_uninterruptible(long timeout);
+int wake_up_process(struct task_struct *p);
 int cond_resched(void);
+/* One CPU, no preemption: no other task is ever waiting for it. */
+static inline int need_resched(void) { return 0; }
 int signal_pending(struct task_struct *task);
 #define set_current_state(s) do { } while (0)
 #define __set_current_state(s) do { } while (0)
@@ -56,8 +63,4 @@ char *__get_task_comm(char *to, size_t len, struct task_struct *tsk);
 /* The one module task (task.c) lives as long as the module: references need no count. */
 static inline struct task_struct *get_task_struct(struct task_struct *t) { return t; }
 static inline void put_task_struct(struct task_struct *t) { (void)t; }
-#define in_interrupt() 0
-#define in_softirq() 0
-#define in_atomic() 0
-#define in_task() 1
 #endif

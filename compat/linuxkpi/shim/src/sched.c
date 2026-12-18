@@ -8,10 +8,11 @@
 
 struct workqueue_struct { int unused; };
 
-static struct workqueue_struct wq_system, wq_long, wq_unbound;
+static struct workqueue_struct wq_system, wq_long, wq_unbound, wq_highpri;
 struct workqueue_struct *system_wq = &wq_system;
 struct workqueue_struct *system_long_wq = &wq_long;
 struct workqueue_struct *system_unbound_wq = &wq_unbound;
+struct workqueue_struct *system_highpri_wq = &wq_highpri;
 
 static struct list_head pending = LIST_HEAD_INIT(pending);
 static struct list_head armed = LIST_HEAD_INIT(armed);
@@ -226,11 +227,6 @@ void lkpi_work_run(void)
 	flush_workqueue(NULL);
 }
 
-void wake_up(wait_queue_head_t *q)
-{
-	(void)q;
-}
-
 long lkpi_wait_slice(wait_queue_head_t *q, long timeout)
 {
 	unsigned long started = jiffies;
@@ -269,6 +265,30 @@ unsigned long wait_for_completion_timeout(struct completion *c, unsigned long ti
 	return left > 0 ? (unsigned long)left : 1;
 }
 
+bool try_wait_for_completion(struct completion *c)
+{
+	if (!c->done)
+		return false;
+	if (c->done != ~0U / 2)
+		c->done--;
+	return true;
+}
+
+/* No signals reach a polled stack; a wait that outlives the shim's budget is reported like an interrupted one. */
+int wait_for_completion_interruptible(struct completion *c)
+{
+	unsigned long until = jiffies + LKPI_WAIT_BUDGET_TICKS;
+
+	while (!c->done && time_before(jiffies, until))
+		lkpi_wait_slice(&c->wait, 1);
+	return try_wait_for_completion(c) ? 0 : -ERESTARTSYS;
+}
+
+long wait_for_completion_interruptible_timeout(struct completion *c, unsigned long timeout)
+{
+	return (long)wait_for_completion_timeout(c, timeout);
+}
+
 void complete(struct completion *c)
 {
 	c->done++;
@@ -294,6 +314,22 @@ long schedule_timeout(long timeout)
 	while (left > 0)
 		left = lkpi_wait_slice(NULL, left);
 	return 0;
+}
+
+/* A task that gives up the CPU can only wait for an interrupt or a tick here: one slice. */
+void schedule(void)
+{
+	lkpi_wait_slice(NULL, 1);
+}
+
+long io_schedule_timeout(long timeout)
+{
+	return schedule_timeout(timeout);
+}
+
+long schedule_timeout_uninterruptible(long timeout)
+{
+	return schedule_timeout(timeout);
 }
 
 int cond_resched(void)

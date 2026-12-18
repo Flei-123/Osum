@@ -34,3 +34,8 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 	(void)state;
 	return 0;
 }
+
+int wake_up_process(struct task_struct *p)
+{
+	return wake_up_state(p, TASK_NORMAL);
+}

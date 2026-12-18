@@ -15,6 +15,8 @@ void test_fence_set(void);
 void test_gem(void);
 void test_rtmisc(void);
 void test_strlib(void);
+void test_uaccess(void);
+void test_i2c(void);
 /* Stand-in scheduler (fencetest.c): runs <fn> once, inside the next schedule_timeout(), as the CPU that signals while a waiter sleeps. */
 void drmtest_on_sleep(void (*fn)(void));
 /* Library WARNs since the last call; a test that provokes one takes it so the end-of-run check stays about surprises. */

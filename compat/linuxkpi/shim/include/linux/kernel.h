@@ -77,6 +77,14 @@ struct seq_file;
 #define typecheck(type, x) ({ type lkpi_tc_a; __typeof__(x) lkpi_tc_b; (void)(&lkpi_tc_a == &lkpi_tc_b); 1; })
 #define clamp_t(t, v, lo, hi) ((t)min_t(t, max_t(t, v, lo), hi))
 #define clamp(v, lo, hi) min(max(v, lo), hi)
+#define clamp_val(val, lo, hi) clamp_t(typeof(val), val, lo, hi)
+#define min_array(array, len) ({ \
+	typeof(&(array)[0]) __array = (array); \
+	typeof(len) __len = (len); \
+	typeof(__array[0] + 0) __element = __array[--__len]; \
+	while (__len--) \
+		__element = min(__element, __array[__len]); \
+	__element; })
 #define swap(a, b) do { __typeof__(a) _t = (a); (a) = (b); (b) = _t; } while (0)
 #define ALIGN(x, a) (((x) + ((__typeof__(x))(a) - 1)) & ~((__typeof__(x))(a) - 1))
 #define ALIGN_DOWN(x, a) ((x) & ~((__typeof__(x))(a) - 1))
@@ -218,6 +226,11 @@ void kfree(const void *ptr);
 #include <linux/math64.h>
 #include <linux/kstrtox.h>
 #include <linux/bitops.h>
+#include <asm/byteorder.h>
+#include <linux/atomic.h> /* READ_ONCE/WRITE_ONCE: real Linux has them in compiler.h, units such as lib/llist.c rely on that */
+#if __has_include(<linux/hex.h>)
+#include <linux/hex.h> /* hex_asc tables; only the DRM ladders stage the real header, lib/hexdump.c defines the table */
+#endif
 
 #include <linux/jump_label.h>
 /* panic.h: taint bit numbers of the Linux ABI. */

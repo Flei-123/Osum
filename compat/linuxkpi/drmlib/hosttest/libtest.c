@@ -18,6 +18,9 @@
 /* A WARN in a Linux library means one of its own invariants broke: the test counts them instead of printing. */
 static int warnings;
 
+/* The shim's jiffy clock (src/time.c) is not linked into the host tests; the retry timeout of i2c.c reads it and nothing here advances it. */
+volatile unsigned long jiffies;
+
 void lkpi_warn_at(const char *file, int line, const char *func)
 {
 	(void)file;
@@ -266,6 +269,8 @@ int harness_main(void)
 	test_gem();
 	test_rtmisc();
 	test_strlib();
+	test_uaccess();
+	test_i2c();
 	check(!warnings, "lib: ", "no library WARN fired during the run");
 	out("lib: result pass=");
 	out_num(passed);

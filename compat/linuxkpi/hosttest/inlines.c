@@ -9,6 +9,11 @@
 #include <linux/semaphore.h>
 #include <linux/bitops.h>
 #include <linux/jiffies.h>
+#include <linux/kref.h>
+#include <linux/refcount.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
+#include <linux/ioport.h>
 
 struct item {
 	int id;
@@ -136,9 +141,151 @@ static int check_locks_and_bits(void)
 	return fails;
 }
 
+// The string helpers below call the runtime (drmrt/strlib.c in the modules); the host check brings the few it needs.
+#define NO_PATTERNS __attribute__((optimize("no-tree-loop-distribute-patterns")))
+NO_PATTERNS size_t strnlen(const char *s, size_t max)
+{
+	size_t n = 0;
+
+	while (n < max && s[n])
+		n++;
+	return n;
+}
+NO_PATTERNS size_t strlen(const char *s)
+{
+	return strnlen(s, (size_t)-1);
+}
+NO_PATTERNS int strncmp(const char *a, const char *b, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		if (a[i] != b[i])
+			return (unsigned char)a[i] - (unsigned char)b[i];
+		if (!a[i])
+			break;
+	}
+	return 0;
+}
+NO_PATTERNS void *memcpy(void *dst, const void *src, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		((char *)dst)[i] = ((const char *)src)[i];
+	return dst;
+}
+NO_PATTERNS void *memset(void *dst, int c, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		((char *)dst)[i] = (char)c;
+	return dst;
+}
+NO_PATTERNS void *memchr_inv(const void *start, int c, size_t bytes)
+{
+	size_t i;
+
+	for (i = 0; i < bytes; i++)
+		if (((const unsigned char *)start)[i] != (unsigned char)c)
+			return (void *)((const char *)start + i);
+	return NULL;
+}
+NO_PATTERNS void *memset64(u64 *dst, u64 value, size_t count)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++)
+		dst[i] = value;
+	return dst;
+}
+
+static int memcmp_bytes(const char *a, const char *b, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (a[i] != b[i])
+			return 1;
+	return 0;
+}
+
+static int released;
+
+static void note_release(struct kref *kref)
+{
+	(void)kref;
+	released++;
+}
+
+static int check_resources_and_clamps(void)
+{
+	struct resource outer = DEFINE_RES_MEM(0x1000, 0x1000), inner = DEFINE_RES_MEM(0x1400, 0x100);
+	struct resource io = DEFINE_RES_IO(0x1400, 0x100), unset = DEFINE_RES_MEM(0x1400, 0x100);
+	int values[3] = { 5, 3, 9 };
+	unsigned char byte = 200;
+	int fails = 0;
+
+	unset.flags |= IORESOURCE_UNSET;
+	fails += resource_size(&outer) != 0x1000;
+	fails += !resource_contains(&outer, &inner) || resource_contains(&inner, &outer);
+	fails += resource_contains(&outer, &io) || resource_contains(&outer, &unset);
+	fails += clamp_val(7, 1, 3) != 3 || clamp_val(-4, 1, 3) != 1 || clamp_val(2, 1, 3) != 2;
+	fails += clamp_val(byte, 10, 100) != 100;
+	fails += min_array(values, 3) != 3;
+	fails += in_interrupt() != 0 || !in_task();
+	return fails;
+}
+
+static int check_string_helpers(void)
+{
+	char name[6];
+	char zeros[4] = { 0 };
+	char dirty[4] = { 0, 0, 1, 0 };
+	void *slots[2];
+	int fails = 0;
+
+	strtomem_pad(name, "abc", 'x');
+	fails += memcmp_bytes(name, "abcxxx", 6);
+	strtomem_pad(name, "longer-than-six", 0);
+	fails += memcmp_bytes(name, "longer", 6);
+	fails += !mem_is_zero(zeros, sizeof(zeros)) || mem_is_zero(dirty, sizeof(dirty));
+	memset_p(slots, slots, 2);
+	fails += slots[0] != (void *)slots || slots[1] != (void *)slots;
+	fails += str_has_prefix("drm_dev", "drm_") != 4 || str_has_prefix("dr", "drm_") != 0;
+	return fails;
+}
+
+static int check_dec_and_lock(void)
+{
+	refcount_t ref = REFCOUNT_INIT(2);
+	struct kref kref = KREF_INIT(2);
+	atomic_t count = ATOMIC_INIT(2);
+	spinlock_t lock;
+	unsigned long flags;
+	int fails = 0;
+
+	spin_lock_init(&lock);
+	fails += refcount_dec_and_lock(&ref, &lock) || lock.locked || refcount_read(&ref) != 1;
+	fails += !refcount_dec_and_lock(&ref, &lock) || !lock.locked || refcount_read(&ref) != 0;
+	spin_unlock(&lock);
+	refcount_set(&ref, 2);
+	fails += refcount_dec_and_lock_irqsave(&ref, &lock, &flags) || lock.locked;
+	fails += !refcount_dec_and_lock_irqsave(&ref, &lock, &flags) || !lock.locked;
+	spin_unlock_irqrestore(&lock, flags);
+	fails += kref_put_lock(&kref, note_release, &lock) || released != 0 || lock.locked;
+	fails += !kref_put_lock(&kref, note_release, &lock) || released != 1 || !lock.locked;
+	spin_unlock(&lock);
+	fails += atomic_dec_and_lock_irqsave(&count, &lock, flags) || lock.locked;
+	fails += !atomic_dec_and_lock_irqsave(&count, &lock, flags) || !lock.locked || atomic_read(&count) != 0;
+	return fails;
+}
+
 void _start(void)
 {
-	int fails = check_lists() + check_atomics() + check_mm() + check_locks_and_bits();
+	int fails = check_lists() + check_atomics() + check_mm() + check_locks_and_bits() +
+		check_resources_and_clamps() + check_string_helpers() + check_dec_and_lock();
 	static const char ok_line[] = "inlines: ok\n";
 	static const char bad_line[] = "inlines: FAIL\n";
 

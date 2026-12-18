@@ -7,7 +7,7 @@ window per cache type), `memtype.c` (x86 memtype helpers for a PAT-only kernel: 
 `LKPI_COMMON_SOURCES` (`flags.sh`) both module sets link and the DRM ladders count as provided: `irq.c` (polled IRQ slots),
 `dma_mem.c` (DMA mapping, pages), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
 IRQ vector, D-states and saved config space, PCIe link caps), `time.c` (jiffies, sleeps and delays; they run timers and,
-outside a hold, work items; kernel clock reads of 0 or going backwards are ignored), `sg.c` (scatterlists, `dma_map_sgtable`), `task.c` (the one module task behind `current`) and `sched.c` (work items, delayed work, timers, completions, `lkpi_work_hold`/`release`, the
+outside a hold, work items; kernel clock reads of 0 or going backwards are ignored), `sg.c` (scatterlists, `dma_map_sgtable`), `task.c` (the one module task behind `current`) and `waitq.c` (wait-queue entries, wake callbacks, bit/var waits), `hrtimer.c` (hrtimers on the jiffy wheel), `tasklet.c` (tasklets on the high-priority work queue) and `sched.c` (work items, delayed work, timers, completions, `schedule`, `lkpi_work_hold`/`release`, the
 softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps), `slab.c` / `kvmem.c` (object caches, DMA pools,
 page orders, kv*/vmalloc/kmemdup on the heap), `device.c` (device names, drvdata, refcount, devres, `dev_printk`),
 `firmware.c` (registered and kernel-served firmware, `request_firmware*`) and `sysfs.c` (kobjects; sysfs, debugfs and

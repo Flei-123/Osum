@@ -17,7 +17,7 @@ UNITS=$(cat compat/linuxkpi/drmlib/units.txt)
 
 tree=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")}
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; summary_emit "$pass" "$fail"; exit 1; }
-sed 's/7fcc95f576bcd1ab25a968c4ecbc8fe7c8439283869985faea562d616821fc40/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+sed 's/7121a0b344e8ae4279371979b80934ad4f07b802a0d6b99e097a8f5042badae8/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
 [ -n "${LKPI_TREE:-}" ] || { LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected" || bad "counter-proof: wrong tree hash accepted"; }
 
 lkpi_flags compat/linuxkpi/shim; lkpi_driver_flags drmcore
@@ -55,7 +55,7 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 230 ] && ok "all 230 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 260 ] && ok "all 260 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -158,4 +158,20 @@ rt_mutant "memset32 writes one word too many" strlib.c 'size_t i;
 
 	for (i = 0; i <= count; i++)
 		dst[i] = value;'
-summary_emit "$pass" "$fail" 52
+rt_mutant "copy_from_user leaves the destination dirty on a refused range" uaccess.c '		memset(to, 0, n);
+		return n;' '		return n;'
+rt_mutant "access_ok accepts a range that wraps around" uaccess.c 'return start && start + size > start;' 'return start != 0;'
+rt_mutant "copy_to_user reports a copy that worked as failed" uaccess.c '	memcpy((void *)to, from, n);
+	return 0;' '	memcpy((void *)to, from, n);
+	return 1;'
+rt_mutant "memdup_user_nul copies one byte too few" uaccess.c 'if (copy_from_user(p, src, len)) {' 'if (copy_from_user(p, src, len - 1)) {'
+rt_mutant "kstrtobool_from_user ignores a failed copy" uaccess.c '	if (copy_from_user(buf, s, count))
+		return -EFAULT;' '	copy_from_user(buf, s, count);'
+rt_mutant "i2c retries one time too few" i2c.c 'attempt <= adap->retries' 'attempt < adap->retries'
+rt_mutant "i2c_transfer does not take the bus lock" i2c.c 'i2c_lock_bus(adap, I2C_LOCK_SEGMENT);' '(void)adap;'
+rt_mutant "i2c ignores max_write_len" i2c.c 'if (max_len && msgs[i].len > max_len)' 'if (0 && max_len && msgs[i].len > max_len)'
+rt_mutant "i2c numbering accepts a taken number" i2c.c '	if (find_adapter(adap->nr))
+		return -EBUSY;' '	if (0)
+		return -EBUSY;'
+rt_mutant "i2c_del_adapter leaves the adapter registered" i2c.c 'list_del_init(&adap->list);' '(void)adap;'
+summary_emit "$pass" "$fail" 62

@@ -13,6 +13,7 @@ struct i2c_algo_bit_data {
 	void (*post_xfer)(struct i2c_adapter *adap);
 	int udelay;
 	int timeout;
+	bool can_do_atomic;
 };
 int i2c_bit_add_bus(struct i2c_adapter *adap);
 extern const struct i2c_algorithm i2c_bit_algo;

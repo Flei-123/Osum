@@ -31,6 +31,9 @@ typedef void (*work_func_t)(struct work_struct *);
 #define DECLARE_DELAYED_WORK(n, f) struct delayed_work n = { .work = { .func = (f) } }
 #define to_delayed_work(w) container_of(w, struct delayed_work, work)
 #define work_pending(w) (!list_empty(&(w)->entry))
+#define delayed_work_pending(w) work_pending(&(w)->work)
+#define destroy_work_on_stack(w) do { } while (0)
+#define destroy_delayed_work_on_stack(w) do { } while (0)
 extern struct workqueue_struct *system_wq;
 extern struct workqueue_struct *system_highpri_wq;
 extern struct workqueue_struct *system_freezable_wq;

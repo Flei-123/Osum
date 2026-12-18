@@ -12,6 +12,9 @@
 #define lockdep_assert_irqs_disabled() do { } while (0)
 #define lockdep_is_held(l) 1
 #define lockdep_set_class(l, k) do { } while (0)
+#define lockdep_set_class_and_name(l, k, n) do { } while (0)
+#define lockdep_set_subclass(l, s) do { } while (0)
+#define might_lock(l) do { } while (0)
 #define lockdep_register_key(k) do { } while (0)
 #define lockdep_unregister_key(k) do { } while (0)
 #define lock_acquire_shared_recursive(l, s, t, n, i) do { } while (0)

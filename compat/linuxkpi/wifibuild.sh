@@ -32,8 +32,9 @@ build_wifi_rt() {
         objs+=("$out.$n.o")
     done
     "$LKPI_CC" "${LKPI_CFLAGS[@]}" -I"$shim/src" -c compat/linuxkpi/hosttest/wifi_rt_harness.c -o "$out.harness.o" || return 1
+    "$LKPI_CC" "${LKPI_CFLAGS[@]}" -I"$shim/src" -Icompat/linuxkpi/hosttest -c compat/linuxkpi/hosttest/rt_deferred_paths.c -o "$out.deferred.o" || return 1
     "$LKPI_CC" "${LKPI_CFLAGS[@]}" -c compat/linuxkpi/hosttest/wifi_heap_stub.c -o "$out.heap.o" || return 1
-    ld -static -nostdlib -e _start -o "$out" "$out.harness.o" "$out.heap.o" "${objs[@]}"
+    ld -static -nostdlib -e _start -o "$out" "$out.harness.o" "$out.deferred.o" "$out.heap.o" "${objs[@]}"
 }
 
 build_heap() {

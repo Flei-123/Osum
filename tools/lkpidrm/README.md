@@ -20,7 +20,7 @@ what that leaves out. The target of the metric is 100 % of the list. Gate `lkpid
 The lists come from `mkunits.py <fetched tree> compat/linuxkpi/units` (rules at the top of the script); regenerate
 after a tree pin bump and review the diff. Row `drmtree` in `compat/linuxkpi/sources.tsv` pins the whole subset
 (include, arch/x86/include, drivers/gpu/drm, drivers/dma-buf, hdmi.c, buddy.c, lib, kernel/locking, and
-`drivers/platform/x86/intel_ips.h`, the one header outside the DRM tree that `i915/gt/intel_rps.c` includes) by one hash.
+`drivers/platform/x86/intel_ips.h`, the one header outside the DRM tree that `i915/gt/intel_rps.c` includes, and `drivers/i2c/algos/i2c-algo-bit.c`, the bit-banging I2C algorithm of the DDC channels) by one hash.
 
 Numbers per ladder (`compat/linuxkpi/units/<name>.ratchet` holds the floor/ceiling):
 - `units_ok`: units that compile. Raise `units_ok_min` when it goes up.

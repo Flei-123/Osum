@@ -39,18 +39,4 @@ struct cec_adapter {
 	struct cec_connector_info conn_info;
 };
 static inline void *cec_get_drvdata(const struct cec_adapter *adap) { return adap->priv; }
-struct cec_adapter *cec_allocate_adapter(const struct cec_adap_ops *ops, void *priv, const char *name, u32 caps, u8 available_las);
-int cec_register_adapter(struct cec_adapter *adap, struct device *parent);
-void cec_unregister_adapter(struct cec_adapter *adap);
-void cec_delete_adapter(struct cec_adapter *adap);
-void cec_s_phys_addr(struct cec_adapter *adap, u16 phys_addr, bool block);
-void cec_s_phys_addr_from_edid(struct cec_adapter *adap, const struct edid *edid);
-void cec_s_conn_info(struct cec_adapter *adap, const struct cec_connector_info *conn_info);
-void cec_transmit_attempt_done_ts(struct cec_adapter *adap, u8 status, ktime_t ts);
-static inline void cec_transmit_attempt_done(struct cec_adapter *adap, u8 status) { cec_transmit_attempt_done_ts(adap, status, ktime_get()); }
-void cec_received_msg_ts(struct cec_adapter *adap, struct cec_msg *msg, ktime_t ts);
-static inline void cec_received_msg(struct cec_adapter *adap, struct cec_msg *msg) { cec_received_msg_ts(adap, msg, ktime_get()); }
-u16 cec_get_edid_phys_addr(const u8 *edid, unsigned int size, unsigned int *offset);
-void cec_phys_addr_invalidate(struct cec_adapter *adap);
-void cec_fill_conn_info_from_drm(struct cec_connector_info *conn_info, const struct drm_connector *connector);
 #endif

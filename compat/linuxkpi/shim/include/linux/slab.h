@@ -14,6 +14,9 @@ void *kmem_cache_alloc(struct kmem_cache *cache, gfp_t flags);
 void *kmem_cache_zalloc(struct kmem_cache *cache, gfp_t flags);
 void kmem_cache_free(struct kmem_cache *cache, void *obj);
 #define kmalloc_array(n, size, flags) kcalloc((n), (size), (flags))
+/* The caller-tracking variants only feed allocation statistics (CONFIG_SLUB_DEBUG): the allocation is a plain kmalloc. */
+#define kmalloc_track_caller(size, flags) kmalloc(size, flags)
+#define kmalloc_node_track_caller(size, flags, node) kmalloc(size, flags)
 #define kzalloc_obj(p, flags) kzalloc(sizeof(*(p)), (flags))
 void *kmemdup(const void *src, size_t len, gfp_t flags);
 char *kstrdup(const char *s, gfp_t gfp);

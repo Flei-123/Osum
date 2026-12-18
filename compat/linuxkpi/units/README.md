@@ -15,3 +15,4 @@ Pinned unit lists and ratchets of the measuring ladders (method: `tools/lkpi8021
   (`last`) the shim include directory.
 - `exceptions.txt`, `<ladder>.excluded`: the justified exclusions of the driver ladders (`i915`, `amdgpu`) and the units they
   remove; everything else of the driver is a unit for every chip generation (`tools/lkpidrm/mkunits.py` derives the lists).
+- `kconfig_drm.h` (shim/include/osum): the Kconfig of the DRM ladders. Subsystems Osum does not have are listed in its comment and stay UNSET (the real headers supply the CONFIG=n inlines); the units Kbuild builds only with them are in `exceptions.txt`. Gate `lkpidrm` fails when a listed subsystem is defined again.

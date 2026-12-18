@@ -29,7 +29,7 @@ renoir_stages() {
 }
 tree=$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; }
-sed 's/7fcc95f576bcd1ab25a968c4ecbc8fe7c8439283869985faea562d616821fc40/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+sed 's/7121a0b344e8ae4279371979b80934ad4f07b802a0d6b99e097a8f5042badae8/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
 LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected (DRM code is never patched)" || bad "counter-proof: wrong tree hash accepted"
 # The pinned lists are exactly what mkunits.py derives from the tree: the whole driver (every chip generation) minus the
 # justified rows of units/exceptions.txt, so a list can neither shrink nor drift unnoticed.
@@ -55,6 +55,16 @@ for ladder in "${LADDERS[@]}"; do
     [ "$n" -le "$(limit $ladder undefined_max)" ] && ok "$ladder ratchet: undefined symbols of compiling units $n <= $(limit $ladder undefined_max)" || bad "$ladder ratchet: undefined symbols $n > $(limit $ladder undefined_max)"
     [ "$ladder" = amdgpu ] && renoir_stages "$D/$ladder.json"
 done
+
+# Subsystems Osum does not have are listed in the kconfig_drm.h comment and must stay unset: defining one again brings
+# back its undefined symbols (and the Kbuild-guarded units that cannot compile without it). The list is the comment itself.
+KCONFIG=compat/linuxkpi/shim/include/osum/kconfig_drm.h
+config_off_names() { sed -n 's/^ \*   \(CONFIG_[A-Z0-9_]*\) .*/\1/p' "$1"; }
+config_off_set() { local n; for n in $(config_off_names "$1"); do grep -q "^#define $n " "$1" && echo "$n"; done; }
+off_count=$(config_off_names "$KCONFIG" | wc -l)
+[ "$off_count" -ge 1 ] && [ -z "$(config_off_set "$KCONFIG")" ] && ok "kconfig: $off_count absent subsystems stay unset" || bad "kconfig: an absent subsystem is set again: $(config_off_set "$KCONFIG")"
+{ cat "$KCONFIG"; echo "#define $(config_off_names "$KCONFIG" | head -1) 1"; } > "$D/kconfig-mutant.h"
+[ -n "$(config_off_set "$D/kconfig-mutant.h")" ] && ok "counter-proof: a re-enabled subsystem is detected" || bad "counter-proof: re-enabled subsystem not detected"
 
 # A shim without a basic header must make the first ladder worse, otherwise the ratchet is blind.
 if [ -z "${LKPIDRM_MEASURE:-}" ]; then
