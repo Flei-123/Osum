@@ -35,13 +35,15 @@ Adding a feature: one constant and one row in each table of `featreg.fi` (at mos
 1. Command line stage (`feat.boot`, after the word parser, before any driver): read the CMOS store (8 bytes, `0x70..0x77`, magic + check byte).
    If the previous boot armed a feature and did not end with an orderly shutdown, that feature gets a strike (reason: panic, watchdog, unclean). The second strike bans it.
 2. Banned features are switched off, `confirmed` and `default` ones on, manual ones left alone. In safe mode nothing is touched.
-3. At most ONE feature that is neither confirmed nor banned is armed (`arming <name>` is written to the store before the driver runs). One suspect per boot.
+3. Right after the watchdog stage (`arm_stage`, `init/stage_power.fi`, before any stage reads a mode bit): at most ONE feature that is neither confirmed nor banned is armed (`arming <name>` is written to the store before the driver runs). One suspect per boot.
+   **Only when the watchdog is armed.** Without it (word `nowdt`, `wdt=off` or `wdt=0`, no TCO chip, chip set-up failed) a hang would not become a reset and the machine would stay dead until somebody holds the power button, so nothing is armed:
+   the serial/boot log says `feat: held back, no watchdog running: <name>`, `/proc/features` shows `arming held_no_watchdog` and the candidate stays `pending` (no strike). Confirmed and manual features are not affected.
 4. Milestone: the desktop (or, headless, the syscall counter) kept moving for `featok` seconds -> `ok <name>`: confirmed for good, strikes forgiven. A clean shutdown before the milestone is no strike.
 5. Run-time checks count as strikes too, without a reboot: `igfallback.trigger` (flip timeout, vblank timeout, dead registers, stuck flip) blames the armed GPU feature (psr/dc/vbl), else a confirmed PSR; `igvbl` reports its permanent fallback (8 flips without interrupt, storm, dead registers) for `vbl`. The second strike bans the feature at once (mode bit off, notification, report); drivers keep their own fallback.
 6. Ban: notification card, crash report `reason: feature banned` in `/var/crash` (crashd uploads it), `/proc/features` shows `status=banned reason=...`. Panic and hang reports carry `features: armed=... on=... banned=...` (`armed-before:` in the watchdog report).
 7. "Try again": `echo <name|all> > /tmp/feat.retry` (read at boot and by the desktop loop every 2 s). The Settings page for this is not built yet.
 
-Hangs become reboots through the existing TCO watchdog (`kernel/drv/wdt`, default 60 s, resets the machine) and the hang detector (`diag/hang.fi`); the next boot sees the unclean end and strikes the armed feature.
+Hangs become reboots through the TCO watchdog (`kernel/drv/wdt`, default 60 s, resets the machine) and the hang detector (`diag/hang.fi`); the next boot sees the unclean end and strikes the armed feature.
 
 ## Storage (deviation from the first sketch)
 

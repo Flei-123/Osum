@@ -43,6 +43,7 @@ wave_one() {
     runvm shortrun short 50 "$BASE feat=$OFF_REAL,dc:off,probe:auto featok=300" &
     runvm hwid short 30 "feat=$OFF_REAL,dc:off,probe:off" &
     runvm failrun std 60 "$BASE feat=$OFF_REAL,dc:off,probe:auto featbomb=3 featbombfail featok=60" &
+    runvm nowdt std 40 "featfirst crashrestart nowdt feat=$OFF_REAL,dc:off,probe:auto featbomb=3 featok=4" &
     wait
     check_panic
     check_hang
@@ -50,6 +51,7 @@ wave_one() {
     check_control
     check_clean_shutdown
     check_runtime_fail
+    check_no_watchdog
 }
 
 arming_lines() { boot_feat "$1" "$2" | grep -c 'arming'; }
@@ -103,6 +105,15 @@ check_runtime_fail() {
     has failrun "feat: strike" && bad "run-time strikes must not be repeated by the next boot" || ok "next boot does not strike again (clean shutdown after the ban)"
     [ "$(field failrun 2 probe banned)" = 1 ] && ok "the ban survives the reboot" || bad "boot 2 banned=$(field failrun 2 probe banned)"
     diskhas failrun "reason: feature banned" && ok "ban wrote a crash report file" || bad "no ban report on disk"
+}
+
+check_no_watchdog() {
+    echo "== e3. no watchdog running: nothing is armed, /proc/features says why =="
+    ! has nowdt "feat: arming" && ok "nowdt: no feature is armed in any boot" || bad "armed without a watchdog: $(boot_feat nowdt 1)"
+    boot_feat nowdt 1 | grep -q '^feat: held back, no watchdog running: probe' && ok "the held candidate is named on the serial line" || bad "boot 1: $(boot_feat nowdt 1)"
+    [ "$(header nowdt 1 arming)" = held_no_watchdog ] && ok "/proc/features: arming held_no_watchdog" || bad "arming: $(header nowdt 1 arming)"
+    [ "$(field nowdt 1 probe status)" = pending ] && [ "$(field nowdt 1 probe strikes)" = 0 ] && ok "probe stays pending, no strike" || bad "probe: $(field nowdt 1 probe status) strikes=$(field nowdt 1 probe strikes)"
+    [ "$(header control 1 arming)" = ready ] && ok "counter-proof: with the watchdog the same words give arming ready" || bad "control arming: $(header control 1 arming)"
 }
 
 check_clean_shutdown() {

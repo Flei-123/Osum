@@ -736,7 +736,7 @@ fi
 # WITHOUT such a medium (QEMU -kernel/-initrd gates that run the installer) needs BOOT_KERNEL_COPY=1.
 BOOTK=()
 [ "${BOOT_KERNEL_COPY:-0}" = 1 ] && BOOTK=("/boot/osum.mb=$OUT/osum.mb")
-BOOT_MENU_ENV=(IMAGE_PROFILE="$IMAGE_PROFILE" BRAND_PRODUCT="$BRAND_PRODUCT" LIVE_ROOT="${LIVE_ROOT:-0}" ROOT_FROM_PART="${ROOT_FROM_PART:-1}")
+BOOT_MENU_ENV=(IMAGE_PROFILE="$IMAGE_PROFILE" BRAND_PRODUCT="$BRAND_PRODUCT" ROOT_FROM_PART="${ROOT_FROM_PART:-1}")
 env "${BOOT_MENU_ENV[@]}" bash tools/usbimg/bootmenu.sh "$OUT/osboot.cfg" || fehler "the boot menu could not be written"
 python3 -I tools/usbimg/diskmenu.py "$OUT/osboot.cfg" "$OUT/osboot-disk.cfg" || fehler "the installed-disk boot menu could not be written"
 bash tools/bootloader/build.sh "$OUT/osboot.efi" > "$OUT/osboot-build.txt" 2>&1 || fehler "osboot build failed"

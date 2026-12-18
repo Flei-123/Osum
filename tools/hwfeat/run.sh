@@ -18,6 +18,7 @@ echo "== lib/hwfeat: oracle, Python cross check, mutants =="
 host_oracle
 host_cross_check
 host_mutants
+host_no_nowdt
 
 if [ "$MODE" = all ]; then
     . tools/hwfeat/vm.sh

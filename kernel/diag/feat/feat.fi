@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Hardware feature ladder (README.md): decides at boot which risky feature gets switched on, blames the armed one for a
 // failed boot, confirms it after the milestone and bans it after two strikes.
-//   boot()     command line stage, before any driver reads its mode bit
+//   boot()     command line stage, before any driver reads its mode bit: settles the last boot, applies bans and confirms
+//   arm_stage() right after the watchdog stage, still before any driver reads a mode bit: arms one feature, but only
+//              when the watchdog is running (a hang is turned into a reset by it; without one the machine stays dead)
 //   tick()     milestone clock (desktop loop and timer tick)
 //   fail()     run-time health check failed (counts as a strike)
 //   shutdown() orderly shutdown: a clean end before the milestone is no strike
@@ -23,7 +25,7 @@ import diag.feat.featrun
 import diag.feat.featcmd
 import diag.feat.featinfo
 
-export { boot, tick, fail, gpu_failed, ok_event, shutdown, retry, retry_all, refresh_info, adopt, SRC_GUI, SRC_SYS }
+export { boot, arm_stage, tick, fail, gpu_failed, ok_event, shutdown, retry, retry_all, refresh_info, adopt, SRC_GUI, SRC_SYS }
 
 const SRC_GUI: u64 = 0
 const SRC_SYS: u64 = 1
@@ -38,6 +40,9 @@ static mut bomb_at: u64 = 0
 static mut bomb_hang_on: u64 = 0
 static mut bomb_fail_on: u64 = 0
 static mut g_state: u64 = 0
+// Handed from boot() to arm_stage(): the command line and the candidates (bit per registry row) waiting for their turn.
+static mut g_cmd: u64 = 0
+static mut g_cand: u64 = 0
 static mut msg: [u8; 96] = [0 as u8; 96]
 
 static mut t_src: [u8; 5] = "feat\0"
@@ -49,6 +54,7 @@ static mut t_ban: [u8; 8] = "banned \0"
 static mut t_fail: [u8; 14] = "runtime fail \0"
 static mut t_bomb: [u8; 31] = "probe feature fails on purpose\0"
 static mut t_retry: [u8; 7] = "retry \0"
+static mut t_held: [u8; 33] = "held back, no watchdog running: \0"
 static mut t_dash: [u8; 2] = "-\0"
 static mut t_armed: [u8; 7] = "armed=\0"
 static mut t_on: [u8; 5] = " on=\0"
@@ -253,8 +259,32 @@ fn boot(state: u64, cmd: u64) {
         i = i + 1
     }
     if (featstore.valid() || featcmd.has_first(cmd)) && !hands_off {
-        st = arm(state, cmd, st, cand)
+        g_cmd = cmd
+        g_cand = cand
     }
+    featrun.set_st(st)
+    featstore.save(st)
+    featrun.set_dirty(true)
+    refresh_info()
+}
+
+// Arming stage. `guarded` = the hardware watchdog is armed: only then can a hang end in a reset and a strike. Without
+// it (word `nowdt`/`wdt=0`, no TCO chip, chip setup failed) the ladder arms nothing and /proc/features says why.
+fn arm_stage(state: u64, guarded: bool) {
+    let cand: u64 = g_cand
+    g_cand = 0
+    var st: u64 = featrun.st()
+    let pick: u64 = featstate.pick_next(st, cand)
+    if pick == 0 {
+        return
+    }
+    if !guarded {
+        featrun.set_arming(featrun.A_NO_WATCHDOG)
+        say_log(state, (&t_held[0]) as u64, featreg.name_at(pick - 1))
+        return
+    }
+    featrun.set_arming(featrun.A_READY)
+    st = arm(state, g_cmd, st, cand)
     featrun.set_st(st)
     featstore.save(st)
     featrun.set_dirty(true)

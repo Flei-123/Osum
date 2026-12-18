@@ -48,3 +48,11 @@ host_mutants() {
     mutant hwfeat/featjrn.fi 's/    if value_at(src, at, (&l_sum\[0\]) as u64, 8) != fnv32(src, BODY_LEN) {/    if false {/' "journal checksum ignored"
     mutant hwfeat/featjrn.fi 's/    if n != JRN_LEN || /    if /' "journal length ignored"
 }
+
+# `nowdt` used to be baked into live-stick boot menus (f63e554a9) and reached an installed HP: no watchdog, so a hang
+# ended in a dead machine. No generator or shipped boot configuration may carry the word again.
+host_no_nowdt() {
+    local hits
+    hits=$(grep -rIlw nowdt tools/usbimg tools/bootconf tools/bootloader assets kernel/user 2>/dev/null)
+    [ -z "$hits" ] && ok "no boot menu generator or shipped boot config carries nowdt" || bad "nowdt in: $hits"
+}

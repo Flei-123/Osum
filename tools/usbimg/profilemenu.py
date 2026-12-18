@@ -45,27 +45,11 @@ def public(entries, product):
     return entries
 
 
-def live_root(entries):
-    def stop_watchdog(words):
-        starts = words[:3] == ["modfs", "osum", "fastboot"] and words[-2:] == ["nofs", "anmeldung"]
-        return add_word(words, "nowdt") if starts else words
-
-    done = False
-    for index, entry in enumerate(entries):
-        changed = menucfg.map_cmdline(entry, stop_watchdog)
-        if changed != entry and not done:
-            entries[index] = changed
-            done = True
-    return entries
-
-
 PROFILES = {"test": test, "public": public}
 
 if __name__ == "__main__":
     path, product, profile = sys.argv[1:4]
     head, entries = menucfg.load(path)
-    if "--live-root" in sys.argv[4:]:
-        entries = live_root(entries)
     if profile in PROFILES:
         entries = PROFILES[profile](entries, product)
     menucfg.save(path, head, entries)

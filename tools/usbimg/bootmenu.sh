@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Writes the boot menu of the stick in osboot.cfg grammar from menu.template.cfg.
 # The reasons for every entry are in docs/STICK-MENUE.md; the file carries no comments.
-#   IMAGE_PROFILE=test|public BRAND_PRODUCT=<name> [LIVE_ROOT=1] [ROOT_FROM_PART=0|1] bash bootmenu.sh <out.cfg>
+#   IMAGE_PROFILE=test|public BRAND_PRODUCT=<name> [ROOT_FROM_PART=0|1] bash bootmenu.sh <out.cfg>
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CFG=${1:?output path}
@@ -17,9 +17,7 @@ cp "$HERE/menu.template.cfg" "$CFG"
 sed -i "s|@BRAND_PRODUCT@|$PRODUCT|g" "$CFG"
 ! grep -q '@BRAND_PRODUCT@' "$CFG" || fail "a placeholder is left in the boot menu"
 
-LIVE_ARGS=()
-[ "${LIVE_ROOT:-0}" = 1 ] && LIVE_ARGS=(--live-root)
-python3 -I "$HERE/profilemenu.py" "$CFG" "$PRODUCT" "$PROFILE" "${LIVE_ARGS[@]}" || fail "the profile boot menu could not be written"
+python3 -I "$HERE/profilemenu.py" "$CFG" "$PRODUCT" "$PROFILE" || fail "the profile boot menu could not be written"
 [ "$PROFILE" = public ] && { grep -qx "entry Install $PRODUCT" "$CFG" || fail "the entry 'Install $PRODUCT' is missing"; }
 [ "$PROFILE" = public ] && { python3 -I "$HERE/release_filter.py" "$CFG" || fail "the release boot menu could not be filtered"; }
 [ "$PROFILE" = test ] && { python3 -I "$HERE/diagentries.py" "$CFG" "$PRODUCT" || fail "the diagnose boot entries could not be written"; }
