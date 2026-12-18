@@ -16,6 +16,7 @@ WIN = re.compile(r"wlib: win id=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+) "
                  r"cx=(\d+) cy=(\d+)")
 RECT = re.compile(r"taskmgr: rect id=(\d+) kind=(\d+) x=(\d+) y=(\d+) "
                   r"w=(\d+) h=(\d+)")
+CTXCOUNT = re.compile(r"taskmgr: ctx n=(\d+)")
 CTXRECT = re.compile(r"taskmgr: ctxrect x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 TAB = re.compile(r"taskmgr: table x=(\d+) y=(\d+) head=(\d+) zh=(\d+)")
 NAV = re.compile(r"taskmgr: nav x=(\d+) y=(\d+) w=(\d+)")
@@ -167,7 +168,7 @@ def main(argv):
         r = None
         for z in lines:
             m = RECT.search(z)
-            if m and m.group(1) == "7":
+            if m and m.group(1) == "7" and m.group(2) == "16":  # entry kind; fuiscene node dumps reuse id 7
                 r = m
         if r is None:
             raise SystemExit("klickplan: no search entry in the capture")
@@ -225,8 +226,10 @@ def main(argv):
             raise SystemExit("klickplan: no context menu in the capture")
         n = int(argv[3])
         mx, my, mw, mh = (int(v) for v in c.groups())
-        rows = max(1, (mh - 8) // 28)
-        print("%d,%d" % (cx + mx + mw // 2, cy + my + 4 + 28 * (n - 1) + 14))
+        # Row height follows from the menu box (4 px padding top and bottom), not a fixed constant.
+        counts = [int(m.group(1)) for m in map(CTXCOUNT.search, lines) if m]
+        row_h = (mh - 8) // max(1, counts[-1] if counts else n)
+        print("%d,%d" % (cx + mx + mw // 2, cy + my + 4 + row_h * (n - 1) + row_h // 2))
         return 0
 
     if was == "knopf":

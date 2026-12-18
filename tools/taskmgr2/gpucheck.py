@@ -3,7 +3,7 @@
 """Checks the GPU details grid of the task manager performance page from its serial report.
 
 Usage: gpucheck.py <serial.txt>      exit 0 = page claims nothing false
-Rules (an all-"--" page without /proc/gpu is accepted): four values (utilization, memory, frames/s, adapter); no value 0; no kernel source = "--" for the
+Rules (an all-"--" page without /proc/gpu is accepted): five values (utilization, memory, frames/s, frame time, adapter); no value 0; no kernel source = "--" for the
 utilization; a framebuffer shows ONE value (no "used / total" ratio, which would read as a full memory);
 the adapter is a real name, not the kernel tag "fb"; the frame rate label says "/s";
 context switches stay "--" without a kernel counter.
@@ -30,10 +30,10 @@ def gpu_stats(lines):
 
 def verdict(got):
     gpu = got.get(4, [])
-    if len(gpu) != 4:
-        return "expected 4 GPU values, got %d" % len(gpu)
-    (_, util), (mem_label, mem), (fps_label, fps), (_, adapter) = gpu
-    if adapter == "--" and mem == "--" and fps == "--" and util == "--":
+    if len(gpu) != 5:
+        return "expected 5 GPU values, got %d" % len(gpu)
+    (_, util), (mem_label, mem), (fps_label, fps), (_, frame_time), (_, adapter) = gpu
+    if adapter == "--" and mem == "--" and fps == "--" and util == "--" and frame_time == "--":
         # The toolbench boots with `noproc`: no /proc/gpu, so the page must say "--" everywhere, never invent a value.
         return switches_verdict(got)
     if any(v.strip() in ZERO for _, v in gpu):
