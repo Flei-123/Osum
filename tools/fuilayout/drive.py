@@ -19,6 +19,12 @@ APP_SETTLE_S = 8
 STOP_TRIES = 10
 STABLE_TRIES = 4
 APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/bin/settings"))
+# Optional apps (`all` on the command line): one tree and one screenshot each.
+MORE_APPS = (("taskmgr", "/bin/taskmgr"), ("disks", "/bin/disks"), ("calc", "/bin/calc"), ("editor", "/bin/editor"),
+             ("pdfview", "/bin/pdfview"), ("viewer", "/bin/viewer"), ("snip", "/bin/snip"), ("camera", "/bin/camera"),
+             ("welcome", "/bin/welcome"), ("vault", "/bin/vault"), ("launcher", "/bin/launcher"), ("charmap", "/bin/charmap"),
+             ("devmgr", "/bin/devmgr"), ("cliphist", "/bin/cliphist"), ("trashbin", "/bin/trashbin"), ("run", "/bin/run"))
+SHOT_DIR = os.environ.get("FUILAYOUT_SHOTS", "")
 
 
 class Vm:
@@ -126,6 +132,12 @@ def save(path, size, app, page, nodes, wins):
                 f.write('%s win%d %d,%d %dx%d %s "%s"\n' % (n["role"], n["win"], n["x"], n["y"], n["w"], n["h"], n["state"] or "-", n["name"]))
 
 
+def snap(vm, size, name):
+    if SHOT_DIR:
+        os.makedirs(SHOT_DIR, exist_ok=True)
+        vm.odbc("shot", os.path.join(SHOT_DIR, "%s-%s.png" % (name, size)), "--format", "png")
+
+
 def slug(text):
     return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-")[:40] or "x"
 
@@ -177,6 +189,7 @@ def collect_settings(vm, outdir, size):
         nodes = wait_window(vm, "Einstellungen")
         if nodes:
             save(os.path.join(outdir, "settings-%s.tree" % slug(uri[len("settings://"):])), size, "settings", uri, nodes, window_ids(nodes))
+            snap(vm, size, "settings-" + slug(uri[len("settings://"):]))
         else:
             print("fuilayout: no settings window for %s at %s" % (uri, size), flush=True)
         stop_app(vm, "settings")
@@ -190,6 +203,7 @@ def collect_app(vm, outdir, size, app, binary):
     wins = window_ids(nodes) - before
     if wins:
         save(os.path.join(outdir, "%s.tree" % app), size, app, "main", nodes, wins)
+        snap(vm, size, app)
     else:
         print("fuilayout: no window for %s at %s" % (app, size), flush=True)
     stop_app(vm, app)
@@ -198,6 +212,9 @@ def collect_app(vm, outdir, size, app, binary):
 def main():
     image, outdir, size = sys.argv[1], sys.argv[2], sys.argv[3]
     only = sys.argv[4].split(",") if len(sys.argv) > 4 else [a for a, _ in APPS]
+    apps = APPS + MORE_APPS if "all" in only else APPS
+    if "all" in only:
+        only = [a for a, _ in apps]
     trees = os.path.join(outdir, size)
     os.makedirs(trees, exist_ok=True)
     vm = boot(image, os.path.join(outdir, "vm-" + size), size)
@@ -205,7 +222,7 @@ def main():
         if not login(vm):
             print("fuilayout: login failed at %s" % size, flush=True)
             return 1
-        for app, binary in APPS:
+        for app, binary in apps:
             if app not in only:
                 continue
             if app == "settings":

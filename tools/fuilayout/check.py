@@ -14,7 +14,9 @@ FLAT_ROLES = {"separator"}
 MIN_OVERLAP_PX = 2
 FOOTER_MIN_Y = 0.85
 FOOTER_MIN_W = 0.8
-HARD_RULES = ("overlap", "zero", "overflow")
+NAV_MAX_X = 0.3
+NAV_ROLES = ("list", "table")
+HARD_RULES = ("overlap", "zero", "overflow", "jump")
 RULES = HARD_RULES + ("clipped",)
 
 
@@ -96,8 +98,33 @@ def check_nodes(nodes):
     return found
 
 
+def nav_rect(nodes):
+    """Leftmost list/table of the first window: the navigation of a multi-page app."""
+    wins = [n for n in nodes if n["role"] == "window"]
+    if not wins:
+        return None
+    win = wins[0]
+    navs = [n for n in nodes if n["win"] == win["win"] and n["role"] in NAV_ROLES and n["x"] < win["w"] * NAV_MAX_X]
+    if not navs:
+        return None
+    nav = min(navs, key=lambda n: (n["x"], -n["h"]))
+    return (nav["x"], nav["y"], nav["w"], nav["h"])
+
+
+def check_jump(pages):
+    """pages: {page: nav rect}. Every page of one app and size must put the nav at the same place."""
+    seen = {}
+    for rect in pages.values():
+        seen[rect] = seen.get(rect, 0) + 1
+    if len(seen) < 2:
+        return {}
+    common = max(seen, key=lambda r: seen[r])
+    return {page: [("jump", "nav list %s instead of %s" % (rect, common))] for page, rect in pages.items() if rect != common}
+
+
 def run_dirs(dirs):
     results = {}
+    navs = {}
     nodes_total = 0
     for d in dirs:
         for path in sorted(glob.glob(os.path.join(d, "*.tree"))):
@@ -105,6 +132,12 @@ def run_dirs(dirs):
             nodes_total += len(nodes)
             key = "%s/%s/%s" % (head["size"], head["app"], head["page"])
             results[key] = check_nodes(nodes)
+            rect = nav_rect(nodes)
+            if rect:
+                navs.setdefault((head["size"], head["app"]), {})[head["page"]] = rect
+    for (size, app), pages in navs.items():
+        for page, found in check_jump(pages).items():
+            results["%s/%s/%s" % (size, app, page)] += found
     return results, nodes_total
 
 
@@ -148,8 +181,8 @@ def report(results, nodes_total, base):
         elif n < allowed:
             print("  SHRUNK  %s: %d < baseline %d (run update)" % (key, n, allowed))
     total = sum(counts[r] for r in HARD_RULES)
-    print("FUILAYOUT: pages=%d nodes=%d overlap=%d zero=%d overflow=%d clipped=%d violations=%d ratchet_failures=%d"
-          % (len(results), nodes_total, counts["overlap"], counts["zero"], counts["overflow"], counts["clipped"], total, bad))
+    print("FUILAYOUT: pages=%d nodes=%d overlap=%d zero=%d overflow=%d jump=%d clipped=%d violations=%d ratchet_failures=%d"
+          % (len(results), nodes_total, counts["overlap"], counts["zero"], counts["overflow"], counts["jump"], counts["clipped"], total, bad))
     return bad
 
 
@@ -159,6 +192,9 @@ def selftest():
     ok = len(check_nodes(parse(good)[1])) == 0
     kinds = sorted({r for r, _ in check_nodes(parse(bad)[1])})
     ok = ok and kinds == ["clipped", "overflow", "overlap", "zero"]
+    steady = {"a": (4, 4, 90, 300), "b": (4, 4, 90, 300)}
+    moved = {"a": (4, 4, 90, 300), "b": (4, 8, 90, 300), "c": (4, 4, 90, 300)}
+    ok = ok and not check_jump(steady) and sorted(check_jump(moved)) == ["b"]
     print("FUILAYOUT selftest: %s" % ("ok" if ok else "FAILED " + str(kinds)))
     return 0 if ok else 1
 
