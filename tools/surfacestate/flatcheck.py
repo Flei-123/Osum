@@ -23,7 +23,7 @@ import measure as m  # noqa: E402
 
 PHOTOS = ("start", "rest", "hover", "selhover", "pressed", "rest2", "sehover", "sefocus")
 HOME, SYSTEM, FIELD = "tab39", "taby", "wdu"        # rect names of the Settings window (settings: rect name=...)
-NAV_RADIUS_PT, FIELD_RADIUS_PT = 6, 3               # radius of an `ftile` node (measured); the fUi field is drawn at 3.3 x scale (3 is the safe bound)
+NAV_RADIUS_PT, FIELD_RADIUS_PT = 4, 3               # r_button of an `ftile` node in EVERY state; the fUi field is drawn at 3.3 x scale (3 is the safe bound)
 HOVER_DELTA = (3, 40)                               # luma change of a hovered entry: subtle but visible, never a block
 PRESS_EXTRA = 2
 SELECT_TINT = (8, 70)                               # R - G gain of a selected entry (accent hint, not a block)

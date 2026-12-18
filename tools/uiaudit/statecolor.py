@@ -3,7 +3,8 @@
 # Static ratchet: hover, pressed, selected and focus are drawn by ONE painter (kernel/user/fuiscene/fssurface.fi,
 # reached from callbacks as `fuiscene.surface_flat` / `fuiscene.surface_body`). Outside fuiscene no file may colour a
 # state itself: no hover/pressed theme colour (T_BTNHI, T_BTNDN), no focus colour (T_FOCUS), no raw read of the hover or
-# pressed bit (TS_HOT, TS_DOWN) and no direct focus ring call.
+# pressed bit (TS_HOT, TS_DOWN), no direct focus ring call and no `render.radius_of` (fUi animates that radius with the
+# state: hover +2, pressed -2; painters of states take `fssurface.rest_radius`).
 # BASELINE lists the files that still do and how many lines; the count may only sink. A lower real count is red too, so
 # the baseline gets lowered together with the fix.
 #   python3 -I tools/uiaudit/statecolor.py <repo-root>      exit 1 when a finding exists
@@ -13,7 +14,7 @@ import re
 import sys
 
 ROOT = sys.argv[1]
-STATE = re.compile(r"T_BTNHI|T_BTNDN|\.T_FOCUS\b|fuiscene\.(?:TS_HOT|TS_DOWN)\b|fuiscene\.focus_ring\(|\bSF_HOT\b|\bSTATE_HOT\b")
+STATE = re.compile(r"T_BTNHI|T_BTNDN|\.T_FOCUS\b|fuiscene\.(?:TS_HOT|TS_DOWN)\b|fuiscene\.focus_ring\(|\bSF_HOT\b|\bSTATE_HOT\b|render\.radius_of\(")
 OWNERS = ("kernel/user/fuiscene/", "kernel/user/fuiscene.fi", "kernel/user/uitheme/", "kernel/user/uitheme.fi")
 
 # file -> (lines, reason). Remove an entry (or lower the count) when the file moves to the shared painter.

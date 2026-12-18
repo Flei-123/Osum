@@ -88,6 +88,7 @@ make_tree() { # <name>
         -e 's/^const SELECT_ALPHA: u64 = .*/const SELECT_ALPHA: u64 = 230/' \
         -e 's/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, r as f64, 1.0, edge)/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, (r \/ 2) as f64, 1.0, edge)/' "$t/$f"
     sed -i 's/h as f64, r as f64, 1.0,$/h as f64, (r \/ 2) as f64, 1.0,/' "$t/$f"
+    sed -i 's/fssurface.rest_radius(e), st)/render.radius_of(c, e) as u64, st)/' "$t/kernel/user/fuiscene/fsdraw.fi"
     sed -i '/fssurface.focus_ring(c, e)/d' "$t/kernel/user/fuiscene/fsdraw.fi"
     for e in "$f" kernel/user/fuiscene/fsdraw.fi; do
         cmp -s "$ROOT/$e" "$t/$e" && { bad "the counter-proof edit changed nothing in $e"; exit 1; }
@@ -146,7 +147,7 @@ for claim in field-ink field-focus; do
     else bad "counter-proof (search field): no '$claim' claim from doctored pictures ($(head -2 "$TMPD/fdoctored.check" | tr '\n' ' '))"; fi
 done
 # Ratchet: the old second ways (own hover wash / tile plate in fuiscene) must not come back; fssurface is the only owner.
-if grep -rnE 'fn (hover_plate|tile_plate)|PLATE_(HOT|DOWN)_A' kernel/user/fuiscene kernel/user/fuiscene.fi > "$TMPD/ratchet.txt"; then
+if grep -rnE 'fn (hover_plate|tile_plate)|PLATE_(HOT|DOWN)_A|render\.radius_of\(' kernel/user/fuiscene kernel/user/fuiscene.fi > "$TMPD/ratchet.txt"; then
     bad "second state painter in fuiscene: $(head -1 "$TMPD/ratchet.txt")"
 else ok "fssurface is the only state painter in fuiscene"; fi
 python3 -I tools/surfacestate/check.py --selftest | tail -1 | grep -q ' 0 failed' && ok "selftest of the measures" || bad "selftest of the measures"
