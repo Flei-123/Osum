@@ -13,6 +13,8 @@ import sys
 
 WIDTH, HEIGHT = 400, 300
 SMALL, SCATTER = 32, 16
+# Three rectangles plus the one self-healing full commit wayd makes every 240 commits (wl_damage.FULL_EVERY), 5 % slack.
+SCATTER_PX_MAX = (3 * SCATTER * SCATTER + WIDTH * HEIGHT / 100) * 1.05
 CULLED_MIN_PX = 500  # of the 1024 px a small commit damages; the rest sits in the corner margin the cull keeps clear
 PHASES = ("full", "small", "scatter")
 
@@ -75,7 +77,7 @@ def check(table, facts):
     verdict("small damage copies only the rectangle (%.0f px)" % small["blit.px"],
             small["blit.px"] <= SMALL * SMALL * 1.5)
     verdict("scattered damage copies only the three rectangles (%.0f px)" % scatter["blit.px"],
-            scatter["blit.px"] <= 3 * SCATTER * SCATTER * 1.5)
+            scatter["blit.px"] <= SCATTER_PX_MAX)
     verdict("one compose per commit (%.2f)" % scatter["blit.composes"], scatter["blit.composes"] <= 1.05)
     verdict("an opaque window over the damage: no desktop or lower window painted (%.0f px culled per commit)"
             % small["comp.culled_px"], small["comp.culled_px"] >= CULLED_MIN_PX)
