@@ -24,6 +24,8 @@ import gfx.vmode
 import ui.wig
 import ui.wm
 import ui.wm.wmpresent
+import ui.wm.wmblitstat
+import sched.time
 import ui.wm.wmthumb
 import lib.modes.words_vgpu
 import sys.sysgui.sysguidisp
@@ -218,6 +220,7 @@ fn do_blit(state: u64, me: u64, i: u64, xy: u64, wh: u64, src: u64, stride: u64)
     let y: u64 = xy & 0xFFFF
     let clip: u64 = wm.blit_clip(state, i, x, y, (wh >> 16) & 0xFFFF, wh & 0xFFFF)
     if clip == 0 {
+        wmblitstat.note_skip()
         return 0
     }
     let bw: u64 = clip >> 16
@@ -225,6 +228,7 @@ fn do_blit(state: u64, me: u64, i: u64, xy: u64, wh: u64, src: u64, stride: u64)
     // Copy under the compose lock: a compose on another CPU (focus change, frame loop) would otherwise show a
     // half-copied window, or rows whose client alpha is not cleared yet (Wayland XRGB = transparent) -> flicker.
     // A lock held too long only costs that guarantee, the copy itself must not fail.
+    let copy_start: u64 = time.tsc()
     let locked: bool = wmpresent.cp_lock(state)
     let copied: bool = blit_rows(state, me, i, x, y, bw, bh, src, stride)
     if locked {
@@ -233,8 +237,11 @@ fn do_blit(state: u64, me: u64, i: u64, xy: u64, wh: u64, src: u64, stride: u64)
     if !copied {
         return cap.err(cap.E_INVALID)
     }
+    wmblitstat.note_copy(bw * bh, copy_start, time.tsc())
     wm.damage_rect(state, i, x, y, bw, bh)
+    let compose_start: u64 = time.tsc()
     wm.compose(state)
+    wmblitstat.note_compose(compose_start, time.tsc())
     return 0
 }
 
