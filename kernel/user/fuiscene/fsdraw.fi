@@ -35,6 +35,7 @@ import fuiscene.fsradtrace
 import fuiscene.fsedpix
 import fuiscene.fsedit
 import fuiscene.fsshape
+import fuiscene.fssurface
 import uikit.uiicon
 import fuiapp.host.hdraw
 
@@ -450,36 +451,11 @@ fn button(parent: usize, text: u64, key: u64) -> usize {
     return i
 }
 
-const PLATE_HOT_A: u64 = 18
-
-const PLATE_DOWN_A: u64 = 36
-
-fn hover_plate(x: u64, y: u64, w: u64, h: u64, r0: u64, st: u64) {
-    if (st & fsbase.TS_OFF) != 0 {
-        return
-    }
-    var a: u64 = 0
-    if (st & fsbase.TS_DOWN) != 0 {
-        a = PLATE_DOWN_A
-    } else if (st & fsbase.TS_HOT) != 0 {
-        a = PLATE_HOT_A
-    }
-    if a == 0 {
-        return
-    }
-    var r: u64 = r0
-    if r * 2 > h {
-        r = h / 2
-    }
-    let col: u32 = (fscore.role_col(fsbase.R_TEXT) & 16777215 as u32) | ((a << 24) as u32)
-    painter.round_rect(render.ctx_painter(fuiapp.ctx()), x as f64, y as f64, w as f64, h as f64, r as f64, col)
-}
-
 fn draw_btn_plate(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fscore.off_canvas(e) {
         return
     }
-    hover_plate(widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
+    fssurface.state_layer(widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
         widget.w_h(e) as u64, render.radius_of(c, e) as u64, fscore.plate_state(e))
 }
 
@@ -564,7 +540,7 @@ fn draw_ibtn(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     widget.w_set_text(e, p, 0 as usize)
     render.draw_widget(c, e)
     widget.w_set_text(e, p, n)
-    hover_plate(widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
+    fssurface.state_layer(widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
         widget.w_h(e) as u64, render.radius_of(c, e) as u64, fscore.plate_state(e))
     let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
     var col: u32 = (*t).text
@@ -631,7 +607,7 @@ fn draw_link(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     let y: u64 = widget.w_y(e) as u64
     let w: u64 = widget.w_w(e) as u64
     let h: u64 = widget.w_h(e) as u64
-    hover_plate(x, y, w, h, render.radius_of(c, e) as u64, fscore.plate_state(e))
+    fssurface.state_layer(x, y, w, h, render.radius_of(c, e) as u64, fscore.plate_state(e))
     fscore.text_role(x + pad, y + h / 2 + fscore.sp(5), fscore.sat_sub(w, 2 * pad), widget.w_text(e), fscore.sp(fsbase.LINK_TEXT), false, fsbase.R_TEXT)
     if widget.w_is_focus(e) {
         render.draw_focus_ring(c, e)
@@ -647,61 +623,41 @@ fn icon_link(parent: usize, cp: u64, label: u64, key: u64, w: u64, h: u64) -> us
     return i
 }
 
-const TS_ON: u64 = 1
+const TS_ON: u64 = fssurface.TS_ON
 
-const TS_FOCUS: u64 = 8
+const TS_FOCUS: u64 = fssurface.TS_FOCUS
 
-fn draw_tilebtn(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+// Tile painters (`cb`) draw content only; the plate and every state change come from fssurface. The node itself is
+// transparent in all states (flat rules), so no generic fill or border can peek out at the corners.
+fn draw_tile_plate(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget, fill: u32) {
     if fscore.off_canvas(e) {
         return
     }
-    let p: u64 = widget.w_text(e)
-    let n: usize = widget.w_text_len(e)
-    widget.w_set_text(e, p, 0 as usize)
-    render.draw_widget(c, e)
-    widget.w_set_text(e, p, n)
-    var st: u64 = 0
-    if widget.w_is_selected(e) {
-        st = st | TS_ON
-    }
-    if widget.w_is_hover(e) {
-        st = st | fsbase.TS_HOT
-    }
-    if widget.w_is_active(e) {
-        st = st | fsbase.TS_DOWN
-    }
-    if widget.w_is_focus(e) {
-        st = st | TS_FOCUS
-    }
-    if widget.w_is_disabled(e) {
-        st = st | fsbase.TS_OFF
-    }
-    fstile.tile_paint(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
-        widget.w_h(e) as u64, st, fscore.rtok(8))
+    let st: u64 = fssurface.state_of(e)
+    let x: u64 = widget.w_x(e) as u64
+    let y: u64 = widget.w_y(e) as u64
+    let w: u64 = widget.w_w(e) as u64
+    let h: u64 = widget.w_h(e) as u64
+    let r: u64 = fscore.rtok(8)
+    fssurface.paint(x, y, w, h, r, st, fill)
+    fstile.tile_paint(ud, x, y, w, h, st, r)
+    fssurface.focus_ring(c, e)
+}
+
+fn draw_tilebtn(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    draw_tile_plate(ud, c, e, (*theme.theme_colors(fuiapp.theme())).button)
+}
+
+fn draw_tilefield(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    draw_tile_plate(ud, c, e, (*theme.theme_colors(fuiapp.theme())).field)
 }
 
 fn draw_glasstile(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fscore.off_canvas(e) {
         return
     }
-    var st: u64 = 0
-    if widget.w_is_selected(e) {
-        st = st | TS_ON
-    }
-    if widget.w_is_hover(e) {
-        st = st | fsbase.TS_HOT
-    }
-    if widget.w_is_active(e) {
-        st = st | fsbase.TS_DOWN
-    }
-    if widget.w_is_focus(e) {
-        st = st | TS_FOCUS
-    }
-    if widget.w_is_disabled(e) {
-        st = st | fsbase.TS_OFF
-    }
     fstile.tile_paint(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
-        widget.w_h(e) as u64, st, fscore.rb_px())
+        widget.w_h(e) as u64, fssurface.state_of(e), fscore.rb_px())
 }
 
 fn flat_tile(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64,
@@ -717,16 +673,30 @@ fn flat_tile(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u
     return i
 }
 
-fn tile(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64,
-    cb: fn(u64, u64, u64, u64, u64, u64)) -> usize {
+fn tile_node(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64,
+    cb: fn(u64, u64, u64, u64, u64, u64), paint: fn(u64, *mut render.Ctx, *mut widget.Widget)) -> usize {
     let i: usize = button(parent, name, key)
     if i != fsbase.NONE {
         scene.node_set_size(fscore.sc(), i, w as f64, h as f64)
         widget.w_set_selected(scene.node_widget(fscore.sc(), i), on)
-        scene.node_set_draw(fscore.sc(), i, fstile.tile_ud(cb, ud), draw_tilebtn)
+        scene.node_set_draw(fscore.sc(), i, fstile.tile_ud(cb, ud), paint)
+        let _c: bool = scene.node_add_class(fscore.sc(), i, fsbase.FLAT_CLS)
+        fscore.ensure_flat_rules()
         fsshape.adopt_panel(i)
     }
     return i
+}
+
+// Plate in the button colour (lists of equal tiles).
+fn tile(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64,
+    cb: fn(u64, u64, u64, u64, u64, u64)) -> usize {
+    return tile_node(parent, key, name, w, h, on, ud, cb, draw_tilebtn)
+}
+
+// Plate in the field colour (readout tiles on the page ground).
+fn tile_field(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64,
+    cb: fn(u64, u64, u64, u64, u64, u64)) -> usize {
+    return tile_node(parent, key, name, w, h, on, ud, cb, draw_tilefield)
 }
 
 fn icon_at(word: u64, x: u64, y: u64, size: u64, txt: u64) {
@@ -796,17 +766,8 @@ fn draw_ftile(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fscore.off_canvas(e) {
         return
     }
-    var st: u64 = 0
-    if widget.w_is_hover(e) {
-        st = st | fsbase.TS_HOT
-    }
-    if widget.w_is_active(e) {
-        st = st | fsbase.TS_DOWN
-    }
-    if widget.w_is_focus(e) {
-        st = st | TS_FOCUS
-    }
-    hover_plate(widget.w_x(e) as u64 + fscore.sp(1), widget.w_y(e) as u64 + fscore.sp(1),
+    let st: u64 = fssurface.state_of(e)
+    fssurface.state_layer(widget.w_x(e) as u64 + fscore.sp(1), widget.w_y(e) as u64 + fscore.sp(1),
         widget.w_w(e) as u64 - 2 * fscore.sp(1), widget.w_h(e) as u64 - 2 * fscore.sp(1),
         render.radius_of(c, e) as u64, st)
     fstile.tile_paint(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
@@ -2521,7 +2482,7 @@ fn draw_c2_flat(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if h < side {
         side = h
     }
-    hover_plate(x + (w - side) / 2, y + (h - side) / 2, side, side, render.radius_of(c, e) as u64,
+    fssurface.state_layer(x + (w - side) / 2, y + (h - side) / 2, side, side, render.radius_of(c, e) as u64,
         fscore.plate_state(e))
     let f: fn(u64, u64, u64, u64, u64) = *fsctl.c2_slot()
     f(ud, x, y, w, h)

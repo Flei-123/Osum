@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one interactive surface: how a card, tile or button body looks in every state.
+//
+// One rounded shape (one radius, one anti-aliased arc) is painted for all states; a state only changes what lies INSIDE
+// that shape, never its outline:
+//   rest      plate fill + 1 px stroke
+//   hover     a wash of the text colour over the whole plate (stroke included), so the plate gets lighter in the dark
+//             theme and darker in the light theme and the corner pixels keep their shape
+//   pressed   the same wash, stronger
+//   selected  a soft accent wash over the fill and the stroke in the accent colour (no solid accent block, no second ring)
+//   focus     fUi's focus ring above everything (render.draw_focus_ring: same node radius, concentric)
+//   disabled  no wash
+// Painters of cards and tiles call `paint` / `state_layer` instead of drawing their own hover, selected or ring colours.
+// Gate: `tools/surfacestate`.
+profile app
+
+import fui.painter
+import fui.render
+import fui.widget
+import fuiapp
+import fuiscene.fsbase
+import fuiscene.fscore
+
+export { paint, state_layer, state_of, focus_ring, HOVER_ALPHA, PRESS_ALPHA, SELECT_ALPHA, TS_ON, TS_FOCUS }
+
+const TS_ON: u64 = 1
+
+const TS_FOCUS: u64 = 8
+
+// Alpha (0..255) of the text-colour wash. 18 is about 7 %, the subtle Windows 11 hover; pressed doubles it.
+const HOVER_ALPHA: u64 = 18
+
+const PRESS_ALPHA: u64 = 36
+
+// Accent wash of a selected plate: strong enough to read as "chosen", weak enough that the normal text stays readable.
+const SELECT_ALPHA: u64 = 44
+
+const OPAQUE: u32 = 4278190080 as u32
+
+// The state bits (TS_*) of a widget, the same set the tile painters receive.
+fn state_of(e: *mut widget.Widget) -> u64 {
+    var st: u64 = 0
+    if widget.w_is_selected(e) {
+        st = st | TS_ON
+    }
+    if widget.w_is_hover(e) {
+        st = st | fsbase.TS_HOT
+    }
+    if widget.w_is_active(e) {
+        st = st | fsbase.TS_DOWN
+    }
+    if widget.w_is_focus(e) {
+        st = st | TS_FOCUS
+    }
+    if widget.w_is_disabled(e) {
+        st = st | fsbase.TS_OFF
+    }
+    return st
+}
+
+// A radius larger than half the short side would round the two arcs into each other.
+fn clamp_radius(w: u64, h: u64, r: u64) -> u64 {
+    var half: u64 = h / 2
+    if w < h {
+        half = w / 2
+    }
+    if r > half {
+        return half
+    }
+    return r
+}
+
+fn wash(x: u64, y: u64, w: u64, h: u64, r: u64, col: u32, alpha: u64) {
+    painter.round_rect(render.ctx_painter(fuiapp.ctx()), x as f64, y as f64, w as f64, h as f64, r as f64,
+        (col & 16777215 as u32) | ((alpha << 24) as u32))
+}
+
+// Hover / pressed wash over the body (and its stroke). Nothing for rest and disabled.
+fn state_layer(x: u64, y: u64, w: u64, h: u64, r: u64, st: u64) {
+    if (st & fsbase.TS_OFF) != 0 {
+        return
+    }
+    var a: u64 = 0
+    if (st & fsbase.TS_DOWN) != 0 {
+        a = PRESS_ALPHA
+    } else if (st & fsbase.TS_HOT) != 0 {
+        a = HOVER_ALPHA
+    }
+    if a == 0 {
+        return
+    }
+    wash(x, y, w, h, clamp_radius(w, h, r), fscore.role_col(fsbase.R_TEXT), a)
+}
+
+// Body of one state: fill, selected accent wash, stroke (accent when selected), hover/pressed wash. The focus ring is NOT
+// part of it: it has to sit above the painter's content, see `focus_ring`.
+fn paint(x: u64, y: u64, w: u64, h: u64, r0: u64, st: u64, fill: u32) {
+    let r: u64 = clamp_radius(w, h, r0)
+    let z: *mut painter.Painter = render.ctx_painter(fuiapp.ctx())
+    painter.round_rect(z, x as f64, y as f64, w as f64, h as f64, r as f64, fill | OPAQUE)
+    var edge: u32 = fscore.role_col(fsbase.R_BORDER)
+    if (st & TS_ON) != 0 {
+        wash(x, y, w, h, r, fscore.role_col(fsbase.R_ACCENT), SELECT_ALPHA)
+        edge = fscore.role_col(fsbase.R_ACCENT)
+    }
+    painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, r as f64, 1.0, edge)
+    state_layer(x, y, w, h, r, st)
+}
+
+// Keyboard focus ring of a node whose own painter drew the body (generic ring is painted under the custom body).
+fn focus_ring(c: *mut render.Ctx, e: *mut widget.Widget) {
+    render.draw_focus_ring(c, e)
+}
