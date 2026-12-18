@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/uiaudit/run.sh -- static UI audit of the Settings sources: word buttons (Back/Forward/Up/Apply), developer values (hex, ratios,
+# tools/uiaudit/run.sh -- static UI audit (layout.py: sidebar+content rows; audit.py: Settings sources): word buttons (Back/Forward/Up/Apply), developer values (hex, ratios,
 # internal names) and doubled controls. Counter-proof: a doctored copy with the old patterns must be red.
 #   bash tools/uiaudit/run.sh
 set -uo pipefail
@@ -24,6 +24,22 @@ fn old_a() {
 X
 python3 -I tools/uiaudit/audit.py "$D" > "$D/old.txt"; orc=$?
 [ $orc -ne 0 ] && [ "$(grep -c FINDING "$D/old.txt")" -ge 4 ] && ok "counter-proof: old patterns are red ($(tail -1 "$D/old.txt"))" || bad "counter-proof stayed green"
+# Layout class: sidebar + content rows must use fuiscene.split (a centred row shifts the shorter block).
+lay=$(python3 -I tools/uiaudit/layout.py .); lrc=$?
+echo "$lay" | grep FINDING
+[ $lrc -eq 0 ] && ok "no centred sidebar+content rows in kernel/user" || bad "layout findings: $(echo "$lay" | tail -1)"
+mkdir -p "$D/lay/kernel/user"
+cat > "$D/lay/kernel/user/old.fi" <<'X'
+fn build() {
+    let top: usize = fuiscene.row(col)
+    let _nv: usize = fuiscene.table_list(top, 1, 100, 200, 1, 0)
+    let cc: usize = fuiscene.column(top)
+}
+X
+python3 -I tools/uiaudit/layout.py "$D/lay" > "$D/lay.txt"; lorc=$?
+[ $lorc -ne 0 ] && ok "counter-proof: centred nav row is red" || bad "layout counter-proof stayed green"
+sed -i 's/fuiscene.row(col)/fuiscene.split(col)/' "$D/lay/kernel/user/old.fi"
+python3 -I tools/uiaudit/layout.py "$D/lay" > /dev/null && ok "counter-proof: split version is green" || bad "split version flagged"
 if [ -n "${UIAUDIT_SHOT:-}" ]; then
     MOCK="${UIAUDIT_MOCK:-/root/jarvis/data/projects_kb/orientos/reports/mockups/hpf-personalization.png}"
     sc=$(python3 -I tools/uiaudit/ssim.py "$UIAUDIT_SHOT" "$MOCK" 20,4,1022,738 --min=0.95); src=$?
