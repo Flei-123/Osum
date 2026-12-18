@@ -22,7 +22,7 @@ PANEL_PT=8; FIELD_PT=4
 region_for() { # <scale>
     case "$1" in 2) echo 376,70,1900,1000 ;; *) echo 208,52,976,626 ;; esac
 }
-printf 'warte 25\nfoto tm\n' > "$TMPD/script.txt"
+printf 'warte 25\nfahre 1800,1000\nwarte 2\nfoto tm\n' > "$TMPD/script.txt"
 EDID150="extra=edid=$(python3 -I tools/fracscale/edid.py 293 165)"
 
 run_case() { # <name> <scale> <mode> <tree> <edid arg or ->
