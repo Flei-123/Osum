@@ -38,6 +38,8 @@ static mut poll_next: u64 = 0
 
 static mut s_line_pick: [u8; 13] = "qsnet: pick=\0"
 
+static mut s_line_deselect: [u8; 16] = "qsnet: deselect\0"
+
 static mut s_line_conn: [u8; 15] = "qsnet: connect\0"
 
 static mut s_line_eap: [u8; 20] = "qsnet: eap connect=\0"
@@ -118,7 +120,7 @@ fn build_panel(list: usize, inner_w: u64) {
     fuiscene.set_gap(blk, qsnbase.CUR_GAP0)
     let w: u64 = inner_w - 2 * qsnbase.CUR_PAD0
     let hr: usize = fuiscene.row(blk)
-    let _h: usize = fuiscene.canvas(hr, qsnbase.K_PHEAD, w, qsnbase.CUR_TILE_H0, qsnfoot.panel_head_paint)
+    let _h: usize = fuiscene.flat_tile(hr, qsnbase.K_PHEAD, (&qsnbase.empty[0 as usize]) as u64, w, qsnbase.CUR_TILE_H0, false, 0, qsnfoot.panel_head_tile)
     if qsnbase.exp_kind == qsnbase.EXP_PW {
         build_password_body(blk, w)
         return
@@ -241,6 +243,7 @@ fn save_and_go(psk: u64, auto: bool) -> bool {
     } else {
         lineout.add_num(1)
         qsnbase.msg_kind = qsnbase.MSG_FAIL
+        qsnrows.drop_new_profile()
     }
     lineout.end_line()
     return ok
@@ -316,7 +319,10 @@ fn connect_saved() -> u64 {
         return 1
     }
     qsnbase.msg_kind = qsnbase.MSG_GOING
-    qsnbase.conn_new = false
+    // First contact with an unknown server certificate: the profile is still new until the join works.
+    if !nxfail.trust_pending() {
+        qsnbase.conn_new = false
+    }
     qsnrows.reveal_target()
     if wlanprofstore.is_active((&qsnbase.conn_ssid[0 as usize]) as u64) {
         qsnlink.report_line((&s_line_known[0 as usize]) as u64)
@@ -355,6 +361,13 @@ fn reopen_login_form() {
     fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
 }
 
+// A click on the header of the open network folds it again, so one network at most is selected.
+fn deselect_target() -> u64 {
+    qsnlink.report_line((&s_line_deselect[0 as usize]) as u64)
+    collapse()
+    return 1
+}
+
 fn forget_target() -> u64 {
     if qsnbase.exp_kind == qsnbase.EXP_NONE {
         return 0
@@ -385,6 +398,7 @@ fn submit_enterprise(password: u64) -> u64 {
         qsnlink.drop_vanished_target()
         return 1
     }
+    qsnbase.conn_new = !wlanprofstore.known((&qsnbase.conn_ssid[0 as usize]) as u64)
     let ok: bool = nxenterprise.submit((&qsnbase.conn_ssid[0 as usize]) as u64, password, auto_checked())
     let _t: u64 = lineout.add_text((&s_line_eap[0 as usize]) as u64)
     if ok {
@@ -399,7 +413,11 @@ fn submit_enterprise(password: u64) -> u64 {
         qsnbase.msg_kind = qsnbase.MSG_GOING
         arm_watch()
     }
-    nxenterprise.disarm()
+    // The login stays parked (user name only) so a failed join can bring the form back filled in.
+    nxenterprise.park()
+    if !ok {
+        qsnrows.show_failure()
+    }
     fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
     qsnrows.reveal_target()
     return 1

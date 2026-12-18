@@ -53,6 +53,12 @@ static mut k_more: [u8; 12] = "qs.net.more\0"
 
 static mut k_refresh: [u8; 15] = "qs.net.refresh\0"
 
+static mut s_line_committed: [u8; 29] = "qsnet: new profile committed\0"
+
+static mut s_line_form_user: [u8; 34] = "qsnet: login form back, user kept\0"
+
+static mut s_line_form_empty: [u8; 35] = "qsnet: login form back, user empty\0"
+
 static mut s_line_dropped: [u8; 27] = "qsnet: new profile dropped\0"
 
 // Waits until the rebuilt pane is tall enough for the target panel, otherwise the clamp of the old content height wins.
@@ -93,6 +99,11 @@ fn watch_connect(now: u64) {
         return
     }
     if qsnlink.linked_to_target() {
+        if qsnbase.conn_new {
+            qsnlink.report_line((&s_line_committed[0 as usize]) as u64)
+        }
+        qsnbase.conn_new = false
+        nxenterprise.disarm()
         qsnbase.conn_deadline = 0
         qsnbase.msg_kind = qsnbase.MSG_NONE
         qsnbase.exp_kind = qsnbase.EXP_NONE
@@ -104,34 +115,62 @@ fn watch_connect(now: u64) {
     qsnbase.conn_deadline = 0
     if !qsnbase.conn_secured {
         qsnbase.msg_kind = qsnbase.MSG_NO_LINK
+        drop_new_profile()
         return
     }
     show_failure()
+}
+
+// A network that never came up must not stay behind as a half-saved profile (like Windows: the
+// profile exists only after a successful join). A network that was already saved stays.
+fn drop_new_profile() {
+    if !qsnbase.conn_new {
+        return
+    }
+    qsnbase.conn_new = false
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    let _f: bool = wlanprofstore.forget((&qsnbase.conn_ssid[0 as usize]) as u64)
+    qsnlink.report_line((&s_line_dropped[0 as usize]) as u64)
 }
 
 // "Wrong password" is said only when the kernel's evidence says so (4-way handshake failed on a
 // passphrase network, MSCHAPv2 E=691); every other reason shows its own text and hint (nxfail).
 fn show_failure() {
     let why: u64 = nxfail.refresh()
-    if why == reason.R_NONE {
+    if why != reason.R_NONE {
+        qsnbase.msg_kind = qsnstbase.MSG_REASON
+        qsnlink.report_line(reason.token(why))
+    } else {
         qsnbase.msg_kind = qsnbase.MSG_FAIL
-        return
     }
-    qsnbase.msg_kind = qsnstbase.MSG_REASON
-    qsnlink.report_line(reason.token(why))
-    if nxfail.trust_pending() {
-        // Keep the saved login: "Connect" now trusts the shown certificate.
+    if why != reason.R_NONE && nxfail.trust_pending() {
+        // Keep the saved login: "Connect" now trusts the shown certificate and joins without asking again.
         qsnbase.exp_kind = qsnbase.EXP_SAVED
         reveal_target()
         return
     }
-    if qsnbase.conn_new {
-        let _f: bool = wlanprofstore.forget((&qsnbase.conn_ssid[0 as usize]) as u64)
-        qsnlink.report_line((&s_line_dropped[0 as usize]) as u64)
+    let was_new: bool = qsnbase.conn_new
+    drop_new_profile()
+    let rank: u64 = qsnlink.rank_of_target()
+    if was_new && rank != qsnbase.NONE_PICK && nxenterprise.handles(rank) {
+        reopen_login_form(rank)
+        return
     }
-    if reason.is_credentials(why, false) && qsnlink.rank_of_target() != qsnbase.NONE_PICK {
+    if reason.is_credentials(why, false) && rank != qsnbase.NONE_PICK {
         open_password_panel()
     }
+}
+
+// Wrong password or failed join of a new 802.1X network: the form comes back, the user name stays,
+// the password entry is empty and focused (the message with the reason sits above it).
+fn reopen_login_form(rank: u64) {
+    nxenterprise.resume(rank)
+    if *(nxenterprise.user_buf() as *mut u8) != 0 as u8 {
+        qsnlink.report_line((&s_line_form_user[0 as usize]) as u64)
+    } else {
+        qsnlink.report_line((&s_line_form_empty[0 as usize]) as u64)
+    }
+    open_password_panel()
 }
 
 fn open_password_panel() {
@@ -139,6 +178,7 @@ fn open_password_panel() {
     qsnbase.auto_sync = true
     qsnbase.auto_init = true
     fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    fuiscene.focus(qsnbase.K_PW)
     reveal_target()
 }
 

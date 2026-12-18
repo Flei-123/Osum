@@ -8,7 +8,7 @@ import welcome_net
 import wlanprof.eaprec
 import wlanprofstore
 
-export { user_buf, anon_buf, handles, arm, disarm, armed, extra_hp, build_fields, is_key, event, user_ok, submit, K_METHOD0, K_USER, K_ANON, K_CA0 }
+export { user_buf, anon_buf, handles, arm, disarm, park, resume, armed, extra_hp, build_fields, is_key, event, user_ok, submit, K_METHOD0, K_USER, K_ANON, K_CA0 }
 
 // 802.1X fields of the expanding Wi-Fi tile (method, user name, anonymous identity, server certificate
 // policy). The password entry, "connect automatically" and the connect button are the tile's own; both
@@ -28,6 +28,7 @@ const ENTRY_H0: u64 = 32
 const LABEL_H0: u64 = 20
 const SEG_H0: u64 = 30
 const GAP0: u64 = 8
+const BUF_MAX: u64 = 72
 
 static mut method: u64 = 0
 static mut ca_policy: u64 = 0
@@ -37,6 +38,7 @@ static mut k_ca_pin: [u8; 18] = "qs.net.eap.ca.pin\0"
 static mut k_ca_system: [u8; 21] = "qs.net.eap.ca.system\0"
 static mut k_ca_none: [u8; 19] = "qs.net.eap.ca.none\0"
 static mut armed_now: bool = false
+static mut parked_now: bool = false
 // Cell i = method value i (eaprec.METHOD_PEAP, METHOD_TTLS, METHOD_AUTO); "Auto" is the default.
 static mut names: [u8; 24] = "PEAP\0\0\0\0TTLS\0\0\0\0Auto\0\0\0\0"
 static mut user_buf_mem: [u8; 72] = [0 as u8; 72]
@@ -61,6 +63,7 @@ fn handles(rank: u64) -> bool {
 // The host arms the fields when the opened tile belongs to an 802.1X network and disarms them on collapse,
 // so `build_fields` adds nothing to the plain password body of a PSK network.
 fn arm(rank: u64) {
+    parked_now = false
     armed_now = handles(rank)
     method = eaprec.METHOD_AUTO
     ca_policy = eaprec.CA_PIN
@@ -81,8 +84,41 @@ fn extra_hp(gap: u64) -> u64 {
 // Called after submit and on collapse: the login must not stay in the entries.
 fn disarm() {
     armed_now = false
+    parked_now = false
     user_buf_mem[0 as usize] = 0 as u8
     anon_buf_mem[0 as usize] = 0 as u8
+    fuiscene.entry_set(K_USER, user_buf())
+    fuiscene.entry_set(K_ANON, anon_buf())
+}
+
+fn keep_text(dst: u64, src: u64) {
+    *(dst as *mut u8) = 0 as u8
+    if src != 0 {
+        let _n: u64 = text.copy_text(dst, src, BUF_MAX)
+    }
+}
+
+// Join started: the entries leave the screen but the typed login stays in the buffers, so a wrong
+// password can reopen the form with the user name still filled in (`unpark`). Cleared by `disarm`/`arm`.
+fn park() {
+    if !armed_now {
+        return
+    }
+    keep_text(user_buf(), fuiscene.entry_text(K_USER))
+    keep_text(anon_buf(), fuiscene.entry_text(K_ANON))
+    armed_now = false
+    parked_now = true
+}
+
+// Shows the login fields again for a network whose join just failed. After `park` the typed login is
+// restored (method, certificate policy and user name are kept); otherwise the fields simply come back.
+fn resume(rank: u64) {
+    if !parked_now {
+        armed_now = handles(rank)
+        return
+    }
+    parked_now = false
+    armed_now = true
     fuiscene.entry_set(K_USER, user_buf())
     fuiscene.entry_set(K_ANON, anon_buf())
 }

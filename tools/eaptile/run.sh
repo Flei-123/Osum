@@ -17,7 +17,7 @@ if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
-HALT_SECONDS=500
+HALT_SECONDS=700
 DISK_BLOCKS=114688
 # qsnet box keys: first network row, password entry, Connect; nxenterprise: TTLS, user name, certificate "do not check".
 KEY_ROW0=60; KEY_PW=41; KEY_CONNECT=42
@@ -53,6 +53,8 @@ write_script() { # <file>
         echo "warteauf 'qsnet: eap connect=[01]' || 30"; echo "warte 1"
         echo "klickauf qsnetkey$KEY_ROW0"; echo "warte 1"; echo "foto saved"
         echo "warteauf 'wlan: auto retry' || 15"
+        # The fake AP never answers 802.1X: after the wait the new profile is dropped and the form returns with the user name.
+        echo "warteauf 'qsnet: login form back' || 90"; echo "warte 1"; echo "foto failed"
         echo "monitor quit"
     } > "$1"
 }
@@ -86,6 +88,8 @@ judge() {
         bad "$label: kernel never left no-conf (wlanctl did not write /etc/wlan.conf)"
         red=$((red+1))
     fi
+    if grep -aq 'qsnet: new profile dropped' "$dir/serial.txt"; then ok "$label: the failed new 802.1X network is not kept as a profile"; else bad "$label: the failed new 802.1X network stayed saved"; red=$((red+1)); fi
+    if grep -aq 'qsnet: login form back, user kept' "$dir/serial.txt"; then ok "$label: the login form returned with the user name still filled in"; else bad "$label: no login form with the kept user name after the failed join"; red=$((red+1)); fi
     local c; c=$(grep -acE 'CRASH|EXCEPTION' "$dir/serial.txt" 2>/dev/null; true)
     [ "${c:-0}" = 0 ] || { bad "$label: crash lines $c"; red=$((red+1)); }
     return $red
@@ -122,6 +126,7 @@ mutant() { # <name> <rel-path-below-kernel/user> <sed expression> <label>
     rm -rf "$mdir"
 }
 [ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant message qsnet/qsnpanel.fi 's/qsnstbase.MSG_EAP_FIELDS/qsnbase.MSG_SHORT/' "the passphrase message for a missing user name"
+[ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant keep qsnet/qsnpanel.fi 's/    qsnbase.conn_new = !wlanprofstore.known(.*/    qsnbase.conn_new = false/' "a failed new network that stays saved"
 [ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant store netexpand/nxenterprise.fi 's/    return wlanprofstore.connect_new_eap(.*/    return true/' "a submit that stores nothing"
 
 echo "EAPTILE: $pass passed, $fail failed"
