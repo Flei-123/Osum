@@ -36,6 +36,8 @@ write_script() { # <file> <scale>
 warte 25
 klick $nav
 warte 3
+klick $nav
+warte 3
 fahre $away
 warte 2
 foto rest
@@ -119,6 +121,10 @@ for claim in corner-ink hover-brightness selected-tint selected-rim focus-ring; 
     if grep -aq "^FAIL $claim" "$TMPD/broken.check"; then ok "counter-proof: the broken painters trip '$claim'"
     else bad "counter-proof: no '$claim' claim from the broken painters ($(head -2 "$TMPD/broken.check" | tr '\n' ' '))"; fi
 done
+# Ratchet: the old second ways (own hover wash / tile plate in fuiscene) must not come back; fssurface is the only owner.
+if grep -rnE 'fn (hover_plate|tile_plate)|PLATE_(HOT|DOWN)_A' kernel/user/fuiscene kernel/user/fuiscene.fi > "$TMPD/ratchet.txt"; then
+    bad "second state painter in fuiscene: $(head -1 "$TMPD/ratchet.txt")"
+else ok "fssurface is the only state painter in fuiscene"; fi
 python3 -I tools/surfacestate/check.py --selftest | tail -1 | grep -q ' 0 failed' && ok "selftest of the measures" || bad "selftest of the measures"
 echo "SURFACESTATE: $pass passed, $fail failed"
 [ "$fail" = 0 ]
