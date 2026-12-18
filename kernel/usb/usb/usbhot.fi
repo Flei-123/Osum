@@ -15,6 +15,7 @@ import usb.usb.usbbind
 import usb.usb.usbdevenum
 import usb.usb.usblink
 import usb.usb.usbwatch
+import usb.usb.xhcipm
 
 const S_PEND: u64 = 0x128
 
@@ -383,6 +384,9 @@ fn hubs_covered(state: u64) -> bool {
 }
 
 fn port_watch(state: u64) {
+    if xhcipm.parked() {
+        return
+    }
     if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
         return
     }
@@ -427,6 +431,9 @@ fn port_watch(state: u64) {
 }
 
 fn silence_check(state: u64) {
+    if xhcipm.parked() {
+        return
+    }
     if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
         return
     }
@@ -477,7 +484,24 @@ fn wachen(state: u64) -> u64 {
     return usbdevenum.g(state, S_WATCHED)
 }
 
+// Runtime PM (opt-in word xhcirpm, usb/xhcipm.fi). True while this controller sleeps in D3hot: every
+// other step of the window must be skipped, its registers read as all ones.
+fn pm_step(state: u64) -> bool {
+    if !xhcipm.enabled(state) {
+        return false
+    }
+    let act: u64 = xhcipm.service(state, retry_pending(state) != 0)
+    if act == xhcipm.ACT_WAKE {
+        let _r: bool = reinit(state)
+        return false
+    }
+    return act == xhcipm.ACT_SKIP
+}
+
 fn hotplug_work(state: u64) {
+    if pm_step(state) {
+        return
+    }
     if usbwin.kcur() == 0 && usbwatch.retry_due(state) {
         let _r: bool = reinit(state)
     }
@@ -543,6 +567,7 @@ fn skip_slow_controller(state: u64, unit: u64) {
 }
 
 fn reinit(state: u64) -> bool {
+    xhcipm.ensure_awake(state)
     let armed: bool = !kstate.mode_on(state, modeadhoc.M_NOUSBIRQ)
     var unit: u64 = usbdevenum.g(state, usbbase.S_CHOICE)
     if usbwin.kcur() != 0 {

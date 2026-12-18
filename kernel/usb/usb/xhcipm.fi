@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// xHCI runtime power management (opt-in boot word `xhcirpm`): a controller without any attached device
+// is halted and put into D3hot after IDLE_TICKS, like Linux xhci-pci runtime PM. Plugging a device in
+// raises PME (ports armed with wake-on-connect), which the PM status bit shows even in D3hot; a probe
+// wake every PROBE_TICKS is the safe fallback when a platform never signals PME. A wake re-initializes
+// the controller through usbhot.reinit (the resume path), so nothing here keeps controller state.
+// Without a PCI PM capability the controller is left untouched. Per window (controller) state.
+// Called from usbhot.pm_step; diagnostics: klog source `xhci pm` (WARN level so the lines reach the serial log). Gate: tools/xhcipm/run.sh.
+
+import bus.pci
+import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.words_usb
+import klog
+import lib.tscwait
+import drv.usb.usbwin
+import drv.usb.xhci
+import usb.usb.usbbase
+import usb.usb.usbdevenum
+
+export { ACT_NONE, ACT_SKIP, ACT_WAKE, enabled, service, parked, ensure_awake }
+
+const ACT_NONE: u64 = 0
+const ACT_SKIP: u64 = 1
+const ACT_WAKE: u64 = 2
+
+const IDLE_TICKS: u64 = 500
+const PROBE_TICKS: u64 = 2000
+const PME_POLL_TICKS: u64 = 10
+const D0_RECOVERY_MS: u64 = 10
+const WAIT_SPIN_LIMIT: u64 = 1000000
+
+// PCI PM capability: PMCSR at +4 holds PowerState (bits 1:0), PME_En (8) and PME_Status (15, write 1 to clear).
+const PM_CSR_OFF: u64 = 4
+const PM_PME_EN: u64 = 1 << 8
+const PM_PME_STATUS: u64 = 1 << 15
+// PORTSC wake-on-connect/disconnect/over-current enables (bits 25..27).
+const PSC_WAKE_ALL: u64 = 0x0E000000
+// Same mask as xhci.fi PSC_KEEP: keeps power, link-write and wake bits, never writes a change bit back (RW1C).
+const PSC_KEEP: u64 = 0x0E00C200
+
+static mut quiet_since: [u64; 4] = [0 as u64; 4]
+static mut parked_at: [u64; 4] = [0 as u64; 4]
+static mut last_pme_poll: [u64; 4] = [0 as u64; 4]
+static mut is_parked: [u64; 4] = [0 as u64; 4]
+static mut no_pm_cap: [u64; 4] = [0 as u64; 4]
+static mut q_src: [u8; 8] = "xhci pm\0"
+static mut l_parked: [u8; 20] = "controller parked: \0"
+static mut l_wake: [u8; 19] = "controller woken: \0"
+static mut l_no_cap: [u8; 34] = "no PCI PM capability, unit left: \0"
+static mut l_stuck: [u8; 33] = "D3hot refused, restarting unit: \0"
+
+fn enabled(state: u64) -> bool {
+    return kstate.mode_on(state, words_usb.M_XHCIRPM) || kstate.mode_on(state, words_usb.M_XHCISIMPM)
+}
+
+fn parked() -> bool {
+    return is_parked[usbwin.kcur() as usize] != 0
+}
+
+fn no_ports_connected(state: u64) -> bool {
+    let n: u64 = xhci.ports(state)
+    var p: u64 = 1
+    while p <= n && p < 64 {
+        if xhci.port_connected(state, p) {
+            return false
+        }
+        p = p + 1
+    }
+    return true
+}
+
+// Nothing may be in flight or attached: no device, no hub, no pending attach, no retry.
+fn controller_quiet(state: u64, retry_open: bool) -> bool {
+    if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 || retry_open {
+        return false
+    }
+    if usbdevenum.g(state, usbbase.S_ATTACHED) != 0 || usbdevenum.g(state, usbbase.S_HUBS) != 0 {
+        return false
+    }
+    return no_ports_connected(state)
+}
+
+fn arm_port_wake(state: u64) {
+    let n: u64 = xhci.ports(state)
+    var p: u64 = 1
+    while p <= n && p < 64 {
+        xhci.portsc_write(state, p, (xhci.portsc(state, p) & PSC_KEEP) | PSC_WAKE_ALL)
+        p = p + 1
+    }
+}
+
+fn pm_csr_off(bdf: u64) -> u64 {
+    let pm: u64 = pci.cap_find(bdf, pci.CAP_PM)
+    if pm == 0 {
+        return 0
+    }
+    return pm + PM_CSR_OFF
+}
+
+// Halts the controller, arms wake and enters D3hot. A controller that stays in D0 afterwards is started again.
+fn park(state: u64, unit: u64, now: u64, retry_open: bool) {
+    let bdf: u64 = xhci.bdf(state)
+    let csr: u64 = pm_csr_off(bdf)
+    // Test word xhcisimpm: QEMU's xHCI has no PM capability, so the gate runs everything but the D3 writes.
+    let simulated: bool = csr == 0 && kstate.mode_on(state, words_usb.M_XHCISIMPM)
+    if csr == 0 && !simulated {
+        no_pm_cap[unit as usize] = 1
+        klog.sayn(state, klog.L_WARN, (&q_src[0]) as u64, (&l_no_cap[0]) as u64, unit)
+        return
+    }
+    if !xhci.halt(state) {
+        quiet_since[unit as usize] = now
+        return
+    }
+    arm_port_wake(state)
+    if !simulated {
+        pci.cfg_write16(bdf, csr, (pci.cfg_read16(bdf, csr) | PM_PME_EN | PM_PME_STATUS))
+        let _d3: bool = pci.set_d3(bdf)
+    }
+    if !simulated && pci.power_state(bdf) != pci.PM_STATE_D3HOT {
+        no_pm_cap[unit as usize] = 1
+        klog.sayn(state, klog.L_WARN, (&q_src[0]) as u64, (&l_stuck[0]) as u64, unit)
+        is_parked[unit as usize] = 1
+        parked_at[unit as usize] = now
+        return
+    }
+    is_parked[unit as usize] = 1
+    parked_at[unit as usize] = now
+    klog.sayn(state, klog.L_WARN, (&q_src[0]) as u64, (&l_parked[0]) as u64, unit)
+}
+
+fn wake_signalled(bdf: u64) -> bool {
+    let csr: u64 = pm_csr_off(bdf)
+    return csr != 0 && (pci.cfg_read16(bdf, csr) & PM_PME_STATUS) != 0
+}
+
+fn power_up(state: u64, unit: u64, bdf: u64) {
+    let csr: u64 = pm_csr_off(bdf)
+    let _d0: bool = pci.force_d0(bdf)
+    if csr != 0 {
+        pci.cfg_write16(bdf, csr, (pci.cfg_read16(bdf, csr) & (~PM_PME_EN)) | PM_PME_STATUS)
+    }
+    // PCI PM spec: 10 ms D3hot -> D0 recovery before the first register access.
+    let deadline: u64 = tscwait.deadline_ms(state, D0_RECOVERY_MS)
+    var spin: u64 = 0
+    while !tscwait.passed(deadline, spin, WAIT_SPIN_LIMIT) {
+        spin = spin + 1
+    }
+    is_parked[unit as usize] = 0
+    klog.sayn(state, klog.L_WARN, (&q_src[0]) as u64, (&l_wake[0]) as u64, unit)
+}
+
+// A resume or a retry may re-initialize a parked controller: it has to be in D0 first.
+fn ensure_awake(state: u64) {
+    let unit: u64 = usbwin.kcur()
+    if is_parked[unit as usize] != 0 {
+        power_up(state, unit, xhci.bdf(state))
+    }
+}
+
+// One step per window and call. ACT_SKIP: controller parked, leave it alone. ACT_WAKE: powered up, the
+// caller must re-initialize it. ACT_NONE: awake, normal work.
+fn service(state: u64, retry_open: bool) -> u64 {
+    let unit: u64 = usbwin.kcur()
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if is_parked[unit as usize] != 0 {
+        let bdf: u64 = xhci.bdf(state)
+        if now - last_pme_poll[unit as usize] < PME_POLL_TICKS {
+            return ACT_SKIP
+        }
+        last_pme_poll[unit as usize] = now
+        if !wake_signalled(bdf) && now - parked_at[unit as usize] < PROBE_TICKS {
+            return ACT_SKIP
+        }
+        power_up(state, unit, bdf)
+        quiet_since[unit as usize] = now
+        return ACT_WAKE
+    }
+    if no_pm_cap[unit as usize] != 0 {
+        return ACT_NONE
+    }
+    if !controller_quiet(state, retry_open) {
+        quiet_since[unit as usize] = now
+        return ACT_NONE
+    }
+    if now - quiet_since[unit as usize] >= IDLE_TICKS {
+        park(state, unit, now, retry_open)
+    }
+    return ACT_NONE
+}

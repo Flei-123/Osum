@@ -14,6 +14,7 @@ store module and in the host oracle.
 | `thcdma.fi` | PRD tables, RX ring head/tail arithmetic, RX frame check, TX message encoding |
 | `thcinit.fi` | bring-up sequence (quiesce, LTR, reset, config over SPI), RX/TX ring register setup, ring head/tail/ack and error-flag helpers |
 | `thchid.fi` | HID report descriptor scan: touch data (every id, up to 8) / mode switch / metadata report ids |
+| `thcpoll.fi` | poll-rate policy (8 ms active, 40 ms after 250 silent polls), pure functions |
 | `thcsim.fi` | synthetic descriptor + IPTS pen report for the QEMU sim mode of the module |
 | `thcipts.fi` | IPTS HID frames -> stylus (MPP 1.0 and 1.51) samples -> drvinput pen events (frame walking: `lib/ipts/iptsframe.fi`) |
 

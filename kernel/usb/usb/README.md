@@ -7,6 +7,7 @@ xHCI device layer: device table (`usbbase`), device bring-up (`usbdevenum` enume
 - `mscstall.fi`: stall tracking. A read failure streak longer than `STALL_MS` declares the stick stalled: reads fail fast (one probe per `PROBE_MS`) and the bound hook draws the notice screen (`block/rootnote.stall_notice`).
 - `usbbind.bot` records the last failed BOT step and code (`last_failed_step`, `last_failed_code`), shown on the notice screen by `block/rootdiag`.
 - `usbuvc.fi` / `usbuvcctx.fi`: UVC camera bind (config walk, bind-time capture) and `retune`, which re-announces the isoc endpoint to the xHC with the chosen alt setting's packet size (docs: `kernel/drv/video/uvc/README.md`); gate `uvcqemu`.
+- `xhcipm.fi`: opt-in runtime PM (boot word `xhcirpm`): an idle controller (no port connected, no device or hub) is halted and parked in D3hot after 5 s; PME or a 20 s probe wakes it and `usbhot.reinit` brings it back. Called from `usbhot.pm_step`; per window state; gate `xhcipm` (docs/INTEL-GPU.md 22.8).
 - Called from `kernel/usb/usb.fi`; gates `usbmscperf`, `mscstall`, `usbfull`.
 
 Hot-plug attach retries: a port keeps retrying a failed enumeration three times before it is parked, thirty times when the last device seen there had the Intel vendor id (the CNVi Bluetooth function re-enumerates after every Wi-Fi reset). Each failed attach logs `usb hot: attach failed, step,rc:` with the failing step and its value.
