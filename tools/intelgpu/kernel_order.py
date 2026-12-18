@@ -11,6 +11,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 DRV = ROOT / "kernel/drv/gpu/intel"
 KGSTAGE = ROOT / "kernel/ui/kgui/kgstage.fi"
 WMCOMPOSE = ROOT / "kernel/ui/wm/wmcompose.fi"
+FBDRAW = ROOT / "kernel/gfx/fb/fbdraw.fi"
+GFX = ROOT / "kernel/gfx/gfx.fi"
+SCHLAF = ROOT / "kernel/sched/schlaf.fi"
 PTE_WRITERS = ("ggtt.map_linear(", "ggtt.map_linear_attr(", "dbuf.setup(")
 INVALIDATE = "ggtt.invalidate("
 
@@ -144,6 +147,18 @@ RULES = [
      "igpsr.engage("),
     ("igback.present drops PSR when a flip had to be rolled back", "igback.fi", "present",
      lambda s: "c == backbuf.C_RETRY && igpsr.engaged()" in s and before(s, "igpsr.engaged()", "igpsr.release(false)"), "igpsr.release(false)"),
+    ("igback.hook releases PSR when the front buffer is about to be written directly", "igback.fi", "hook",
+     lambda s: before(s, "fb.EXT_FRONT_WRITE", "igpsr.release(") and before(s, "igpsr.release(", "return present(state)"),
+     "igpsr.release("),
+    ("fbdraw.write_bytes (/dev/fb) tells the driver before it writes the front buffer", FBDRAW, "write_bytes",
+     lambda s: before(s, "front_write_notice(state)", "copy_words(dst"), "front_write_notice(state)"),
+    ("gfx.panikbild tells the driver before the panic picture is drawn", GFX, "panikbild",
+     lambda s: before(s, "fb.front_write_notice(state)", "kguihook.panikbild("), "fb.front_write_notice(state)"),
+    ("schlaf.fb_pattern_write tells the driver before it writes the front buffer", SCHLAF, "fb_pattern_write",
+     lambda s: before(s, "gfx.fb_front_write_notice(state)", "__mmio_write64("), "gfx.fb_front_write_notice(state)"),
+    ("igdmc.load_from drops the power well requests only after DC5/DC6 are allowed", "igdmc.fi", "load_from",
+     lambda s: before(s, "dmc.allow_dc(", "mmio.permit_pw()") and before(s, "mmio.permit_pw()", "pwwell.release_unused("),
+     "mmio.permit_pw()"),
     ("igpsr.engage arms the write guard before it touches the registers", "igpsr.fi", "engage",
      lambda s: before(s, "mmio.permit_psr()", "psrenable.engage("), "mmio.permit_psr()"),
     ("mmio.engine_write_allowed opens the render allow-list only after permit_render", "mmio.fi", "engine_write_allowed",
