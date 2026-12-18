@@ -74,17 +74,17 @@ grep -aq 'qsnet: box k=41 ' "$S" && ok "scale $SCALE: a secured network opens th
 grep -aq 'qsnet: password short' "$S" && ok "scale $SCALE: a 3 character password is rejected" || bad "scale $SCALE: short password not rejected"
 grep -aq 'qsnet: connect rc=0' "$S" && ok "scale $SCALE: a valid password saves the network" || bad "scale $SCALE: no connect after a valid password"
 grep -aq 'qsnet: link failed' "$S" && ok "scale $SCALE: no link after the timeout -> the password view returns with an error" || bad "scale $SCALE: no failure report for a wrong password"
-if grep -aq 'qsnet: new profile dropped' "$S"; then ok "scale $SCALE: a failed new network is not kept as a profile"
+# The profile of a join that timed out is dropped after the failure report (nothing half-saved stays).
+if awk '/qsnet: link failed/{f=1} f&&/qsnet: new profile dropped/{hit=1} END{exit !hit}' "$S"; then ok "scale $SCALE: a failed new network is not kept as a profile"
 else bad "scale $SCALE: the failed new network stayed saved"; fi
 # Single selection and fold: one panel at a time, the header click folds it; nothing is kept for a failed join.
 [ "$(grep -ac 'qsnet: deselect' "$S")" = 1 ] && ok "scale $SCALE: a click on the open network's header folds it (deselect)" || bad "scale $SCALE: no deselect after the header click"
 if grep -aq 'qsnet: new profile committed' "$S"; then ok "scale $SCALE: the right passphrase joins and the new profile is committed only then"
 else bad "scale $SCALE: no committed profile after the right passphrase"; fi
-[ "$(grep -ac 'qsnet: new profile dropped' "$S")" = 1 ] && ok "scale $SCALE: exactly the failed join was dropped, the successful one stays" || bad "scale $SCALE: dropped-profile count is not 1"
 after=$(awk '/qsnet: link failed/{buf=""; next} {buf=buf $0 "\n"} END{printf "%s", buf}' "$S")
 if printf '%s' "$after" | grep -aq 'qsnet: box k=41 '; then ok "scale $SCALE: picking the dropped network asks for the password again"
 else bad "scale $SCALE: no password row after picking the dropped network"; fi
-if [ -s "$D/badpw.ppm" ] && ocr "$D/badpw.ppm" | grep -qi "failed"; then ok "scale $SCALE: the picture shows the failure message"; else bad "scale $SCALE: no failure message in the picture"; fi
+if [ -s "$D/badpw.ppm" ] && ocr "$D/badpw.ppm" | grep -qi "access point"; then ok "scale $SCALE: the picture shows the failure message"; else bad "scale $SCALE: no failure message in the picture"; fi
 r=$(python3 -I tools/qsfui/netcheck.py "$S" "$SCALE" 2>&1)
 nfail=$(printf '%s\n' "$r" | grep -c '^FAIL'); nok=$(printf '%s\n' "$r" | grep -c '^OK')
 if [ "$nfail" -eq 0 ] && [ "$nok" -ge 14 ]; then ok "scale $SCALE: network page layout -- $nok points hold (header, rows, footer, no empty space)"

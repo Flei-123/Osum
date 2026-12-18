@@ -22,7 +22,7 @@ DISK_BLOCKS=114688
 # qsnet box keys: first network row, password entry, Connect; nxenterprise: TTLS, user name, certificate "do not check".
 KEY_ROW0=60; KEY_PW=41; KEY_CONNECT=42
 SCROLL_NOTCHES=12
-KEY_TTLS=9302; KEY_USER=9303; KEY_CA_NONE=9307
+KEY_TTLS=9302; KEY_USER=9304; KEY_CA_NONE=9308
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
