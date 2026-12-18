@@ -11,11 +11,17 @@ LINE = re.compile(r'^(\w+) win(\d+) (-?\d+),(-?\d+) (\d+)x(\d+) (\S+) "(.*)"$')
 HEADER = re.compile(r"^# size=(\w+) app=(\S+) page=(.*)$")
 CONTAINERS = {"window", "list", "table", "group", "tabpanel", "scroll", "tree", "menu", "toolbar", "listbox"}
 FLAT_ROLES = {"separator"}
+# Sized widgets that the container list above would hide from the edge check (a 660 px table in a 640 px column).
+EDGE_ROLES = {"list", "table"}
 MIN_OVERLAP_PX = 2
 FOOTER_MIN_Y = 0.85
 FOOTER_MIN_W = 0.8
 NAV_MAX_X = 0.3
-NAV_ROLES = ("list", "table")
+NAV_MIN_W = 0.15
+NAV_MIN_STACK = 3
+TOP_BAND = 6
+TOP_SPAN = 40
+NAV_ROLES = ("list", "table", "button")
 HARD_RULES = ("overlap", "zero", "overflow", "jump")
 RULES = HARD_RULES + ("clipped",)
 
@@ -69,6 +75,10 @@ def check_nodes(nodes):
     found = []
     wins = {n["win"]: n for n in nodes if n["role"] == "window"}
     leaves = [n for n in nodes if n["role"] not in CONTAINERS and n["role"] not in FLAT_ROLES]
+    for n in nodes:
+        win = wins.get(n["win"])
+        if n["role"] in EDGE_ROLES and win and n["w"] > 0 and is_overflow(n, win):
+            found.append(("overflow", describe(n)))
     visible = []
     seen = set()
     for n in leaves:
@@ -99,27 +109,53 @@ def check_nodes(nodes):
 
 
 def nav_rect(nodes):
-    """Leftmost list/table of the first window: the navigation of a multi-page app."""
+    """Wide items in the left third of the first window (nav buttons, nav list): the navigation of a multi-page app."""
     wins = [n for n in nodes if n["role"] == "window"]
     if not wins:
         return None
     win = wins[0]
-    navs = [n for n in nodes if n["win"] == win["win"] and n["role"] in NAV_ROLES and n["x"] < win["w"] * NAV_MAX_X]
-    if not navs:
+    items = [n for n in nodes if n["win"] == win["win"] and n["role"] in NAV_ROLES and n["y"] > 0
+             and n["x"] + n["w"] <= win["w"] * NAV_MAX_X and n["w"] >= win["w"] * NAV_MIN_W]
+    if not items:
         return None
-    nav = min(navs, key=lambda n: (n["x"], -n["h"]))
-    return (nav["x"], nav["y"], nav["w"], nav["h"])
+    left = min(n["x"] for n in items)
+    items = [n for n in items if n["x"] == left]
+    # A real navigation is a list/table or a stack of buttons; one or two buttons are page content.
+    if len(items) < NAV_MIN_STACK and not any(n["role"] in ("list", "table") for n in items):
+        return None
+    return tuple(sorted((n["x"], n["y"], n["w"], n["h"]) for n in items))
+
+
+def first_diff(rects, common):
+    for have, want in zip(rects, common):
+        if have != want:
+            return have
+    return rects[len(common):][:1] or common[len(rects):][:1]
 
 
 def check_jump(pages):
-    """pages: {page: nav rect}. Every page of one app and size must put the nav at the same place."""
+    """pages: {page: nav rects}. Every page of one app and size must put the nav at the same place."""
     seen = {}
     for rect in pages.values():
         seen[rect] = seen.get(rect, 0) + 1
     if len(seen) < 2:
         return {}
     common = max(seen, key=lambda r: seen[r])
-    return {page: [("jump", "nav list %s instead of %s" % (rect, common))] for page, rect in pages.items() if rect != common}
+    return {page: [("jump", "nav %s instead of %s" % (first_diff(rect, common), common[:1]))] for page, rect in pages.items() if rect != common}
+
+
+def check_top(nodes):
+    """The content block next to a nav list/table starts at the nav's top edge (a centred row shifts it)."""
+    found = []
+    for win in [n for n in nodes if n["role"] == "window"]:
+        inside = [n for n in nodes if n["win"] == win["win"] and n["role"] != "window" and n["w"] > 0]
+        navs = [n for n in inside if n["role"] in ("list", "table") and n["x"] + n["w"] <= win["w"] * NAV_MAX_X
+                and n["w"] >= win["w"] * NAV_MIN_W]
+        for nav in navs:
+            side = [n for n in inside if n["x"] >= nav["x"] + nav["w"] and nav["y"] - TOP_BAND <= n["y"] < nav["y"] + TOP_SPAN]
+            if side and min(n["y"] for n in side) != nav["y"]:
+                found.append(("jump", "content top %d, nav %s" % (min(n["y"] for n in side), describe(nav))))
+    return found
 
 
 def run_dirs(dirs):
@@ -131,7 +167,7 @@ def run_dirs(dirs):
             head, nodes = parse(open(path, encoding="utf-8", errors="replace").read())
             nodes_total += len(nodes)
             key = "%s/%s/%s" % (head["size"], head["app"], head["page"])
-            results[key] = check_nodes(nodes)
+            results[key] = check_nodes(nodes) + check_top(nodes)
             rect = nav_rect(nodes)
             if rect:
                 navs.setdefault((head["size"], head["app"]), {})[head["page"]] = rect
@@ -188,13 +224,15 @@ def report(results, nodes_total, base):
 
 def selftest():
     good = '# size=mid app=t page=g\nwindow win1 0,0 200x100 enabled "w"\nbutton win1 10,10 50x20 enabled "a"\nbutton win1 70,10 50x20 enabled "b"\n'
-    bad = good + 'label win1 40,12 60x10 enabled "c"\nbutton win1 10,90 50x20 enabled "d"\nbutton win1 5,5 0x20 enabled "e"\nbutton win1 180,40 50x20 enabled "f"\n'
+    bad = good + 'label win1 40,12 60x10 enabled "c"\nbutton win1 10,90 50x20 enabled "d"\nbutton win1 5,5 0x20 enabled "e"\nbutton win1 180,40 50x20 enabled "f"\ntable win1 100,30 150x40 enabled ""\n'
     ok = len(check_nodes(parse(good)[1])) == 0
     kinds = sorted({r for r, _ in check_nodes(parse(bad)[1])})
     ok = ok and kinds == ["clipped", "overflow", "overlap", "zero"]
-    steady = {"a": (4, 4, 90, 300), "b": (4, 4, 90, 300)}
-    moved = {"a": (4, 4, 90, 300), "b": (4, 8, 90, 300), "c": (4, 4, 90, 300)}
+    steady = {"a": ((4, 4, 90, 300),), "b": ((4, 4, 90, 300),)}
+    moved = {"a": ((4, 4, 90, 300),), "b": ((4, 8, 90, 300),), "c": ((4, 4, 90, 300),)}
     ok = ok and not check_jump(steady) and sorted(check_jump(moved)) == ["b"]
+    shifted = '# size=mid app=t page=g\nwindow win1 0,0 800x300 enabled "w"\nlist win1 8,8 200x280 enabled ""\nbutton win1 216,4 80x20 enabled "a"\n'
+    ok = ok and not check_top(parse(shifted.replace("216,4", "216,8"))[1]) and len(check_top(parse(shifted)[1])) == 1
     print("FUILAYOUT selftest: %s" % ("ok" if ok else "FAILED " + str(kinds)))
     return 0 if ok else 1
 

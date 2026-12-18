@@ -11,7 +11,8 @@ ODBC = os.path.join(ROOT, "tools", "odbc", "odbc.py")
 QEMU_SH = os.path.join(ROOT, "tools", "odbc", "qemu.sh")
 TOKEN = os.environ.get("ODB_TOKEN_FILE", "/root/abbilder/odb.token")
 PASSWORD = "startkennwort"
-SIZE_WORDS = {"small": "uiscale=2", "mid": "", "large": "fbres=1920x1080"}
+# hd: the 1024x768 layout at 200 % (windows fit the screen, unlike small where a 900 px window is 1800 px wide)
+SIZE_WORDS = {"small": "uiscale=2", "mid": "", "large": "fbres=1920x1080", "hd": "fbres=2048x1536 uiscale=2"}
 NODE = re.compile(r'^node\.(\d+)=(\w+) win(\d+) (-?\d+),(-?\d+) (\d+)x(\d+) (\S*) "(.*?)"(?: .*)?$')
 WINDOW_POLLS = 12
 MIN_PAGE_NODES = 8
