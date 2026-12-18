@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/pkgcst.fi -- opt-in word `pkgnodemote`: switch off package C-state auto demotion/undemotion in MSR 0xE2.
+//
+// Why: firmware leaves bit 29 (auto demotion) set, so the PCU may refuse PC6+ when it predicts a short residency. Linux
+// intel_idle does not touch it on Tiger Lake, so this is a measurement knob (pkg_c6+ with vs without), not a default.
+profile kernel
+
+import lib.kstate
+import lib.modes.words_idle
+import arch.msr
+import diag.safe
+
+export { apply_here }
+
+const MSR_PKG_CST_CONFIG_CONTROL: u64 = 0xE2
+const CFG_LOCK_BIT: u64 = 15
+const CFG_PKG_AUTO_DEMOTE_BIT: u64 = 29
+const CFG_PKG_UNDEMOTE_BIT: u64 = 30
+
+// Runs on every CPU that applies the power profile: the MSR is per core on this part.
+fn apply_here(state: u64) {
+    if !kstate.mode_on(state, words_idle.M_PKGNODEMOTE) || safe.is_safe() {
+        return
+    }
+    var cfg: u64 = 0
+    if !msr.rd(state, MSR_PKG_CST_CONFIG_CONTROL, (&cfg) as u64) {
+        return
+    }
+    if (cfg & (1 << CFG_LOCK_BIT)) != 0 {
+        return
+    }
+    let off_mask: u64 = (1 << CFG_PKG_AUTO_DEMOTE_BIT) | (1 << CFG_PKG_UNDEMOTE_BIT)
+    if (cfg & off_mask) == 0 {
+        return
+    }
+    msr.wr(state, MSR_PKG_CST_CONFIG_CONTROL, cfg & (~off_mask))
+}
