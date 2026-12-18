@@ -11,6 +11,8 @@ SAFETY_WORD = "safeauto"
 # lost the edit at the following reboot, so it is retried and then treated as an error.
 UMOUNT_TRIES = 4
 UMOUNT_RETRY_SECONDS = 3
+# Next to osboot.cfg on the FAT volume, so the final move stays on one volume. Not read by the boot loader.
+STAGING_NAME = "osboot.nw"
 
 
 def edit_cmdline(cfg, add, remove):
@@ -48,6 +50,34 @@ class BridgeSilent(RuntimeError):
 def device_text(bridge, command):
     reply = bridge.run(command)
     return reply.body if reply.exit_code == 0 else "(exit %s) %s" % (reply.exit_code, reply.body)
+
+
+def run_checked(bridge, command):
+    """Console output of a command that must succeed; a dead bridge is retryable, a failing command is an error."""
+    reply = bridge.run(command)
+    if reply.exit_code is None:
+        raise BridgeSilent("no reply to: " + command)
+    if reply.exit_code != 0:
+        raise RuntimeError("device command failed (exit %s): %s %s" % (reply.exit_code, command, reply.body[:80]))
+    return reply.body
+
+
+def file_digest(bridge, path):
+    return run_checked(bridge, "/bin/shasum " + path).split()[:1]
+
+
+def install_config(bridge, source):
+    """Replace osboot.cfg with `source` so that a failure at any step leaves the old, complete config in place.
+
+    The copy goes to a staging file first and is compared by hash; only then it is moved over the live config. A cut-off
+    copy (cache lost, disk full) is therefore never visible to the boot loader as osboot.cfg.
+    """
+    staged = ESP + "/" + STAGING_NAME
+    run_checked(bridge, "/bin/cp %s %s" % (source, staged))
+    if file_digest(bridge, staged) != file_digest(bridge, source):
+        bridge.run("/bin/rm " + staged)
+        raise RuntimeError("staged osboot.cfg differs from %s; the old config was kept" % source)
+    run_checked(bridge, "/bin/mv %s %s/osboot.cfg" % (staged, ESP))
 
 
 def unmount_esp(bridge):
@@ -106,7 +136,7 @@ def change_words(bridge, device, add, remove):
         new = edit_cmdline(cfg, add, remove)
         if not new.endswith("\n"):
             new += "\n"
-        device_text(bridge, "/bin/cp %s/osboot.cfg %s/osboot.bak" % (ESP, ESP))
+        run_checked(bridge, "/bin/cp %s/osboot.cfg %s/osboot.bak" % (ESP, ESP))
         bridge.job("write", "/tmp/osboot.new", "b64:" + base64.b64encode(new.encode()).decode())
         size = device_text(bridge, "/bin/wc /tmp/osboot.new").split()
         if len(size) < 3 or not size[2].isdigit():
@@ -114,7 +144,7 @@ def change_words(bridge, device, add, remove):
             raise BridgeSilent("no size reply for /tmp/osboot.new: %s" % size)
         if int(size[2]) != len(new.encode()):
             raise RuntimeError("osboot.new has the wrong size: %s" % size)
-        device_text(bridge, "/bin/cp /tmp/osboot.new %s/osboot.cfg" % ESP)
+        install_config(bridge, "/tmp/osboot.new")
         device_text(bridge, '/bin/sh -c "echo 0 > %s/osboot.try"' % ESP)
         device_text(bridge, "/bin/rm /tmp/osboot.new")
         print(device_text(bridge, "/bin/grep cmdline %s/osboot.cfg" % ESP))

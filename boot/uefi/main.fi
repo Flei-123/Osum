@@ -4,6 +4,7 @@ import efi
 import con
 import fsys
 import cfg
+import cfgwarn
 import menu
 import elf32
 import mbinfo
@@ -67,18 +68,6 @@ fn give_up(c: u64) -> u64 {
     con.say(c, (&post[0]) as u64)
     efi.stall(c, GIVE_UP_US)
     return efi.LOAD_ERROR
-}
-
-fn fail_num(c: u64, what: u64, n: u64) -> u64 {
-    var pre: [u8; 16] = "osboot: error: \0"
-    var nl: [u8; 2] = "\n\0"
-    con.reveal(c)
-    con.clear(c)
-    con.say(c, (&pre[0]) as u64)
-    con.say(c, what)
-    con.say_num(c, n)
-    con.say(c, (&nl[0]) as u64)
-    return give_up(c)
 }
 
 fn new_ctx(image: u64, st: u64) -> u64 {
@@ -271,16 +260,19 @@ fn report_location(c: u64) {
     diag.report_location(c)
 }
 
+// osboot.cfg first; when it yields no entry (empty, cut off) the last verified copy osboot.bak takes over.
 fn load_entries(c: u64) -> bool {
     var s_cfgpath: [u8; 12] = "/osboot.cfg\0"
-    var s_badcfg: [u8; 24] = "config is broken, line \0"
     var s_noboot: [u8; 26] = "no boot entries available\0"
     let cbuf: u64 = fsys.load(c, (&s_cfgpath[0]) as u64, 0xFFFFFFFF)
     let cfg_step: u64 = fsys.last_fail_step(c)
     let cfg_status: u64 = fsys.last_status(c)
-    if cbuf != 0 && !cfg.parse(c, cbuf, fsys.last_size(c)) {
-        fail_num(c, (&s_badcfg[0]) as u64, cfg.bad_line())
-        return false
+    if cbuf != 0 {
+        cfg.parse(c, cbuf, fsys.last_size(c))
+        cfgwarn.report_bad_lines(c)
+    }
+    if mem.get64(c + ctx.C_NENT) == 0 && load_backup(c) {
+        return true
     }
     if mem.get64(c + ctx.C_NENT) != 0 {
         return true
@@ -293,6 +285,20 @@ fn load_entries(c: u64) -> bool {
     }
     report_location(c)
     return false
+}
+
+fn load_backup(c: u64) -> bool {
+    cfg.defaults(c)
+    let bbuf: u64 = fsys.load(c, (&cfgwarn.BACKUP_PATH[0]) as u64, 0xFFFFFFFF)
+    if bbuf == 0 {
+        return false
+    }
+    cfg.parse(c, bbuf, fsys.last_size(c))
+    if mem.get64(c + ctx.C_NENT) == 0 {
+        return false
+    }
+    cfgwarn.report_backup_used(c)
+    return true
 }
 
 fn try_index(c: u64, idx: u64) {

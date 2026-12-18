@@ -9,6 +9,7 @@ import bootmsg
 export { choose_shown, choose_forced, choose_fallback }
 
 const TICK_US: u64 = 50000
+const TICKS_PER_SECOND: u64 = 20
 const FALLBACK_TICKS: u64 = 100
 const KEY_UP: u64 = 0x10001
 const KEY_DOWN: u64 = 0x10002
@@ -43,15 +44,17 @@ fn draw(c: u64, sel: u64, left: u64) {
         i = i + 1
     }
     con.say(c, bootmsg.text(c, bootmsg.M_HINT))
-    if left != 0xFFFFFFFF {
+    if left != ctx.TIMEOUT_NEVER {
         con.say(c, bootmsg.text(c, bootmsg.M_BOOTING))
         con.say_num(c, sel + 1)
         con.say(c, bootmsg.text(c, bootmsg.M_IN))
-        con.say_num(c, (left + 19) / 20)
+        con.say_num(c, (left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND)
     }
     con.say(c, bootmsg.text(c, bootmsg.M_SEC))
 }
 
+// The countdown only ever stops for `timeout -1`. Keys other than Enter, digits and a selection-changing arrow are
+// ignored: a stray or stuck key of a laptop keyboard cover once froze the menu for a whole night.
 fn run(c: u64, start: u64, ticks: u64) -> u64 {
     let n: u64 = mem.get64(c + ctx.C_NENT)
     var sel: u64 = start
@@ -68,21 +71,22 @@ fn run(c: u64, start: u64, ticks: u64) -> u64 {
         if k >= 49 && k <= 57 && k - 49 < n {
             return k - 49
         }
-        if k != 0 {
-            left = 0xFFFFFFFF
-            if k == KEY_UP && sel > 0 {
-                sel = sel - 1
-            }
-            if k == KEY_DOWN && sel + 1 < n {
-                sel = sel + 1
-            }
+        let before: u64 = sel
+        if k == KEY_UP && sel > 0 {
+            sel = sel - 1
+        }
+        if k == KEY_DOWN && sel + 1 < n {
+            sel = sel + 1
+        }
+        if sel != before {
+            left = cfg.idle_wait(c, TICKS_PER_SECOND)
             draw(c, sel, left)
-        } else if left != 0xFFFFFFFF {
+        } else if left != ctx.TIMEOUT_NEVER {
             if left == 0 {
                 return sel
             }
             left = left - 1
-            if left % 20 == 0 {
+            if left % TICKS_PER_SECOND == 0 {
                 draw(c, sel, left)
             }
         }
@@ -92,11 +96,11 @@ fn run(c: u64, start: u64, ticks: u64) -> u64 {
 }
 
 fn choose_shown(c: u64, start: u64) -> u64 {
-    return run(c, start, mem.get64(c + ctx.C_TIMEOUT) * 20)
+    return run(c, start, cfg.shown_wait(c, TICKS_PER_SECOND))
 }
 
 fn choose_forced(c: u64, start: u64) -> u64 {
-    return run(c, start, 0xFFFFFFFF)
+    return run(c, start, cfg.idle_wait(c, TICKS_PER_SECOND))
 }
 
 fn choose_fallback(c: u64, sel: u64) -> u64 {

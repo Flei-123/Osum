@@ -5,6 +5,7 @@ import bios
 import con
 import fsys
 import cfg
+import cfgwarn
 import menu
 import elf32
 import tramp
@@ -43,17 +44,6 @@ fn give_up(c: u64) {
     var post: [u8; 24] = "osboot: halting in 5 s\n\0"
     con.say(c, (&post[0]) as u64)
     bios.sleep_ms(5000)
-}
-
-fn fail_num(c: u64, what: u64, n: u64) {
-    var pre: [u8; 16] = "osboot: error: \0"
-    var nl: [u8; 2] = "\n\0"
-    leave_graphics(c)
-    con.say(c, (&pre[0]) as u64)
-    con.say(c, what)
-    con.say_num(c, n)
-    con.say(c, (&nl[0]) as u64)
-    give_up(c)
 }
 
 fn load_modules(c: u64, e: u64, mbi: u64, tp: u64) -> bool {
@@ -204,13 +194,49 @@ fn prepare_memory(c: u64) -> u64 {
     return n
 }
 
+// osboot.cfg first; when it yields no entry (empty, cut off) the last verified copy osboot.bak takes over.
+fn load_entries(c: u64) -> bool {
+    var s_cfgpath: [u8; 12] = "/osboot.cfg\0"
+    var s_nocfg: [u8; 18] = "config not found:\0"
+    var s_noent: [u8; 31] = "no multiboot1 entry in config:\0"
+    cfg.defaults(c)
+    let cbuf: u64 = fsys.load(c, (&s_cfgpath[0]) as u64, 0)
+    if cbuf != 0 {
+        cfg.parse(c, cbuf, fsys.last_size(c))
+        cfgwarn.report_bad_lines(c)
+    }
+    if mem.get64(c + ctx.C_NENT) == 0 && load_backup(c) {
+        return true
+    }
+    if mem.get64(c + ctx.C_NENT) != 0 {
+        return true
+    }
+    if cbuf == 0 {
+        fail(c, (&s_nocfg[0]) as u64, (&s_cfgpath[0]) as u64)
+    } else {
+        fail(c, (&s_noent[0]) as u64, (&s_cfgpath[0]) as u64)
+    }
+    give_up(c)
+    return false
+}
+
+fn load_backup(c: u64) -> bool {
+    cfg.defaults(c)
+    let bbuf: u64 = fsys.load(c, (&cfgwarn.BACKUP_PATH[0]) as u64, 0)
+    if bbuf == 0 {
+        return false
+    }
+    cfg.parse(c, bbuf, fsys.last_size(c))
+    if mem.get64(c + ctx.C_NENT) == 0 {
+        return false
+    }
+    cfgwarn.report_backup_used(c)
+    return true
+}
+
 fn boot(c: u64) {
     var s_banner: [u8; 15] = "osboot (bios)\n\0"
     var s_root: [u8; 29] = "boot volume cannot be opened\0"
-    var s_cfgpath: [u8; 12] = "/osboot.cfg\0"
-    var s_nocfg: [u8; 18] = "config not found:\0"
-    var s_badcfg: [u8; 24] = "config is broken, line \0"
-    var s_noent: [u8; 31] = "no multiboot1 entry in config:\0"
     con.say(c, (&s_banner[0]) as u64)
     let ndesc: u64 = prepare_memory(c)
     if ndesc == 0 {
@@ -221,19 +247,7 @@ fn boot(c: u64) {
         give_up(c)
         return
     }
-    cfg.defaults(c)
-    let cbuf: u64 = fsys.load(c, (&s_cfgpath[0]) as u64, 0)
-    if cbuf != 0 && !cfg.parse(c, cbuf, fsys.last_size(c)) {
-        fail_num(c, (&s_badcfg[0]) as u64, cfg.bad_line())
-        return
-    }
-    if mem.get64(c + ctx.C_NENT) == 0 {
-        if cbuf == 0 {
-            fail(c, (&s_nocfg[0]) as u64, (&s_cfgpath[0]) as u64)
-        } else {
-            fail(c, (&s_noent[0]) as u64, (&s_cfgpath[0]) as u64)
-        }
-        give_up(c)
+    if !load_entries(c) {
         return
     }
     var idx: u64 = pick_entry(c)

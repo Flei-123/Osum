@@ -3,12 +3,47 @@ import ctx
 import bootanim.styles
 import bootmsg
 
-export { defaults, parse, entry, bad_line, number, is_key }
+export { defaults, parse, entry, bad_line, bad_count, number, is_key, shown_wait, idle_wait }
+
+const DASH: u64 = 45
 
 static mut bad: u64 = 0
+static mut bad_lines: u64 = 0
+// Set by an `entry` line that was rejected: its kernel/cmdline/module lines must not land on the previous entry.
+static mut skip_entry: bool = false
 
+// First rejected line (1-based), 0 when the config is clean.
 fn bad_line() -> u64 {
     return bad
+}
+
+fn bad_count() -> u64 {
+    return bad_lines
+}
+
+fn timeout_s(c: u64) -> u64 {
+    return mem.get64(c + ctx.C_TIMEOUT)
+}
+
+// Countdown length of a menu that opens by itself, in `per_second` units; TIMEOUT_NEVER = no countdown.
+fn shown_wait(c: u64, per_second: u64) -> u64 {
+    if timeout_s(c) == ctx.TIMEOUT_NEVER {
+        return ctx.TIMEOUT_NEVER
+    }
+    return timeout_s(c) * per_second
+}
+
+// Countdown after the user opened the menu or touched an arrow key: at least IDLE_TIMEOUT_S, so a stray or stuck key
+// cannot freeze the boot, but a person still has time to read.
+fn idle_wait(c: u64, per_second: u64) -> u64 {
+    var seconds: u64 = timeout_s(c)
+    if seconds == ctx.TIMEOUT_NEVER {
+        return ctx.TIMEOUT_NEVER
+    }
+    if seconds < ctx.IDLE_TIMEOUT_S {
+        seconds = ctx.IDLE_TIMEOUT_S
+    }
+    return seconds * per_second
 }
 
 fn entry(c: u64, i: u64) -> u64 {
@@ -51,6 +86,23 @@ fn resolution(c: u64, p: u64) -> bool {
     return true
 }
 
+// An unreadable value keeps the previous (default) timeout instead of storing garbage.
+fn set_timeout(c: u64, v: u64) -> bool {
+    if mem.get8(v) == DASH && mem.get8(v + 1) == 49 && mem.get8(v + 2) == 0 {
+        mem.set64(c + ctx.C_TIMEOUT, ctx.TIMEOUT_NEVER)
+        return true
+    }
+    var t: u64 = number(v)
+    if t == 0xFFFFFFFF {
+        return false
+    }
+    if t > ctx.MAX_TIMEOUT_S {
+        t = ctx.MAX_TIMEOUT_S
+    }
+    mem.set64(c + ctx.C_TIMEOUT, t)
+    return true
+}
+
 fn apply(c: u64, k: u64, v: u64) -> bool {
     var s_timeout: [u8; 8] = "timeout\0"
     var s_default: [u8; 8] = "default\0"
@@ -68,14 +120,15 @@ fn apply(c: u64, k: u64, v: u64) -> bool {
     var s_lang: [u8; 5] = "lang\0"
     let n: u64 = mem.get64(c + ctx.C_NENT)
     if is_key(k, (&s_timeout[0]) as u64) {
-        let t: u64 = number(v)
-        mem.set64(c + ctx.C_TIMEOUT, t)
-        return t != 0xFFFFFFFF
+        return set_timeout(c, v)
     }
     if is_key(k, (&s_default[0]) as u64) {
         let d: u64 = number(v)
+        if d == 0xFFFFFFFF || d == 0 {
+            return false
+        }
         mem.set64(c + ctx.C_DEFAULT, d)
-        return d != 0xFFFFFFFF && d != 0
+        return true
     }
     if is_key(k, (&s_menu[0]) as u64) {
         if is_key(v, (&s_shown[0]) as u64) {
@@ -106,15 +159,17 @@ fn apply(c: u64, k: u64, v: u64) -> bool {
         return resolution(c, v)
     }
     if is_key(k, (&s_entry[0]) as u64) {
+        skip_entry = true
         if n >= ctx.MAX_ENTRIES || mem.get8(v) == 0 {
             return false
         }
+        skip_entry = false
         mem.zero(entry(c, n), ctx.ENTRY_SIZE)
         mem.set64(entry(c, n) + ctx.E_TITLE, v)
         mem.set64(c + ctx.C_NENT, n + 1)
         return true
     }
-    if n == 0 {
+    if n == 0 || skip_entry {
         return false
     }
     let e: u64 = entry(c, n - 1)
@@ -164,7 +219,7 @@ fn line(c: u64, p: u64) -> bool {
 
 fn defaults(c: u64) {
     mem.set64(c + ctx.C_NENT, 0)
-    mem.set64(c + ctx.C_TIMEOUT, 5)
+    mem.set64(c + ctx.C_TIMEOUT, ctx.DEFAULT_TIMEOUT_S)
     mem.set64(c + ctx.C_DEFAULT, 1)
     mem.set64(c + ctx.C_MENU, 0)
     mem.set64(c + ctx.C_KEYWAIT, 300)
@@ -174,10 +229,41 @@ fn defaults(c: u64) {
     mem.set64(c + ctx.C_LANG, bootmsg.LANG_EN)
 }
 
-fn parse(c: u64, buf: u64, size: u64) -> bool {
+// Entries cut off before their kernel line cannot boot; the rest of the config stays usable.
+fn drop_incomplete_entries(c: u64) {
+    let n: u64 = mem.get64(c + ctx.C_NENT)
+    var kept: u64 = 0
+    var e: u64 = 0
+    while e < n {
+        if mem.get64(entry(c, e) + ctx.E_KERNEL) != 0 {
+            if kept != e {
+                mem.copy(entry(c, kept), entry(c, e), ctx.ENTRY_SIZE)
+            }
+            kept = kept + 1
+        } else {
+            note_bad(0)
+        }
+        e = e + 1
+    }
+    mem.set64(c + ctx.C_NENT, kept)
+}
+
+fn note_bad(line_no: u64) {
+    bad_lines = bad_lines + 1
+    if bad == 0 {
+        bad = line_no
+    }
+}
+
+// Lenient on purpose: a line that cannot be understood (cut off by a lost write, stray bytes) is skipped and counted,
+// never fatal. The caller boots the entries that survived and reports bad_count().
+fn parse(c: u64, buf: u64, size: u64) {
     var start: u64 = 0
     var i: u64 = 0
     var no: u64 = 1
+    bad = 0
+    bad_lines = 0
+    skip_entry = false
     while i <= size {
         let ch: u64 = mem.get8(buf + i)
         if ch == 13 {
@@ -186,25 +272,15 @@ fn parse(c: u64, buf: u64, size: u64) -> bool {
         if ch == 10 || i == size {
             mem.set8(buf + i, 0)
             if !line(c, buf + start) {
-                bad = no
-                return false
+                note_bad(no)
             }
             start = i + 1
             no = no + 1
         }
         i = i + 1
     }
-    let n: u64 = mem.get64(c + ctx.C_NENT)
-    var e: u64 = 0
-    while e < n {
-        if mem.get64(entry(c, e) + ctx.E_KERNEL) == 0 {
-            bad = no
-            return false
-        }
-        e = e + 1
-    }
-    if mem.get64(c + ctx.C_DEFAULT) > n {
+    drop_incomplete_entries(c)
+    if mem.get64(c + ctx.C_DEFAULT) > mem.get64(c + ctx.C_NENT) {
         mem.set64(c + ctx.C_DEFAULT, 1)
     }
-    return true
 }

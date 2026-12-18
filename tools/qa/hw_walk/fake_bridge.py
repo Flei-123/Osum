@@ -6,6 +6,7 @@ new command in the helper fails the selftest until the fake learns it. The ESP i
 unlocked, like on the device.
 """
 import base64
+import hashlib
 
 from bridge import Reply
 
@@ -53,6 +54,14 @@ class FakeBridge:
             self.check_esp(words[2])
             self.files[words[2]] = self.files[words[1]]
             return self.reply()
+        if words[:1] == ["/bin/mv"] and len(words) == 3:
+            self.check_esp(words[1])
+            self.check_esp(words[2])
+            self.files[words[2]] = self.files.pop(words[1])
+            return self.reply()
+        if words[:1] == ["/bin/shasum"] and len(words) == 2:
+            self.check_esp(words[1])
+            return self.reply("%s  %s\n" % (hashlib.sha256(self.files[words[1]].encode()).hexdigest(), words[1]))
         if words[:1] == ["/bin/rm"] and len(words) == 2:
             del self.files[words[1]]
             return self.reply()

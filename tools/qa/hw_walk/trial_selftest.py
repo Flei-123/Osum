@@ -56,7 +56,31 @@ def check_esp_flow(cfg):
     else:
         raise AssertionError("a short write must be refused")
     assert broken.files[path] == cfg and not broken.mounted and not broken.unlocked
+    check_truncated_copy(cfg)
     check_unmount_failure(cfg)
+
+
+def check_truncated_copy(cfg):
+    """A copy that lands cut off on the ESP must never replace the live config, and the staging file must not stay."""
+    class CutCopy(FakeBridge):
+        def run(self, command):
+            reply = super().run(command)
+            if command.startswith("/bin/cp /tmp/osboot.new "):
+                target = command.split()[2]
+                self.files[target] = self.files[target][: len(self.files[target]) // 2]
+            return reply
+
+    path = ESP + "/osboot.cfg"
+    cut = CutCopy({path: cfg})
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            trial_esp.change_words(cut, trial_devices.SURFACE, ("intelgpublit",), ())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a cut-off copy must be refused")
+    assert cut.files[path] == cfg, "the live config must stay untouched"
+    assert ESP + "/" + trial_esp.STAGING_NAME not in cut.files and not cut.mounted and not cut.unlocked
 
 
 def check_unmount_failure(cfg):
