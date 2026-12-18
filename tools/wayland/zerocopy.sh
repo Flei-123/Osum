@@ -11,7 +11,8 @@
 #   - copied pixels per commit follow the damage rectangles (full / 32x32 / three 16x16)
 #   - one compose per commit, however many rectangles the commit copied
 #   - frame callbacks arrive at the 60 Hz vblank pace, none while the window is minimized
-# Counter-proofs: the same client against a wayd whose copy path is patched back (USRC copy), every check must go red.
+# Counter-proofs: the same client against a wayd with the savings patched back (USRC copy, tools/wayland/zcmutant.sh)
+# and against the kernel word `nocull`; the matching checks must go red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -53,7 +54,7 @@ EOS
 # run_guest <tag> <wayd elf> <extra kernel words>: boots, waits for wlzc, leaves $TMPD/<tag>.ser
 run_guest() {
     local tag=$1 wayd=$2 words=${3:-}
-    local A=(build "$TMPD/$tag.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
+    local A=(build "$TMPD/$tag.img" 32768 /lib/ /proc/ "/lib/mono.ttf=assets/osum-mono.ttf"
         "/lib/sans.ttf=assets/osum-sans.ttf" /bin/ /t/ /tmp/ /var/ /var/log/ /etc/ /usr/ /usr/share/ /usr/share/wayd/
         "/bin/wlzc=$TMPD/wlzc" "/t/g.sh=$TMPD/g.sh")
     [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
@@ -88,18 +89,21 @@ while IFS= read -r line; do
     case "$line" in OK*) ok "${line#OK   }" ;; FAIL*) bad "${line#FAIL }" ;; esac
 done < <(python3 -I tools/wayland/zcstat.py "$TMPD/main.ser" check)
 
-echo "== 3. counter-proof: wayd with the savings patched back =="
-CTL="$TMPD/usrc"
-mkdir -p "$CTL" && cp -r kernel/user/. "$CTL/"
-bash tools/wayland/zcmutant.sh "$CTL" > "$TMPD/mut.txt" 2>&1 && ok "mutant applied: $(tr '\n' ' ' < "$TMPD/mut.txt")" || { bad "mutant does not apply"; cat "$TMPD/mut.txt" | sed 's/^/        /'; finish; }
-mkdir -p "$TMPD/binctl"
-USRC="$CTL" bash tools/sync/build.sh "$TMPD/binctl" 0 wayd > "$TMPD/bctl.txt" 2>&1 && ok "mutant wayd builds" || { bad "mutant wayd does not build"; tail -5 "$TMPD/bctl.txt" | sed 's/^/        /'; finish; }
-if run_guest ctl "$TMPD/binctl/wayd.elf" "${ZC_CONTROL_WORDS:-}"; then
-    python3 -I tools/wayland/zcstat.py "$TMPD/ctl.ser" check > "$TMPD/ctl.txt"
-    nfail=$(grep -c '^FAIL' "$TMPD/ctl.txt")
-    sed 's/^/        /' "$TMPD/ctl.txt"
-    [ "$nfail" -ge 4 ] && ok "counter-proof: $nfail checks go red without the savings" || bad "counter-proof: only $nfail checks red"
-else
-    bad "counter-proof run did not finish"
-fi
+# counter_proof <tag> <mutant kind> <extra kernel words> <min red checks>
+counter_proof() {
+    local tag=$1 kind=$2 words=$3 need=$4 dir="$TMPD/usrc-$1"
+    mkdir -p "$dir" "$TMPD/bin-$tag" && cp -r kernel/user/. "$dir/"
+    bash tools/wayland/zcmutant.sh "$dir" "$kind" > "$TMPD/mut-$tag.txt" 2>&1 && ok "mutant $kind applied: $(tr '\n' ' ' < "$TMPD/mut-$tag.txt")" || { bad "mutant $kind does not apply"; sed 's/^/        /' "$TMPD/mut-$tag.txt"; return; }
+    USRC="$dir" bash tools/sync/build.sh "$TMPD/bin-$tag" 0 wayd > "$TMPD/b-$tag.txt" 2>&1 && ok "mutant $kind wayd builds" || { bad "mutant $kind wayd does not build"; tail -5 "$TMPD/b-$tag.txt" | sed 's/^/        /'; return; }
+    if ! run_guest "$tag" "$TMPD/bin-$tag/wayd.elf" "$words"; then bad "counter-proof $kind did not finish"; return; fi
+    python3 -I tools/wayland/zcstat.py "$TMPD/$tag.ser" check > "$TMPD/$tag.txt"
+    local red; red=$(grep -c '^FAIL' "$TMPD/$tag.txt")
+    sed 's/^/        /' "$TMPD/$tag.txt"
+    [ "$red" -ge "$need" ] && ok "counter-proof $kind: $red checks go red" || bad "counter-proof $kind: only $red checks red (need $need)"
+}
+
+echo "== 3. counter-proof A: one bounding box, 1 ms frame pace, hidden windows drawn =="
+counter_proof ctla A "" 3
+echo "== 4. counter-proof B: a compose per band, no occlusion culling (word nocull) =="
+counter_proof ctlb B nocull 2
 finish

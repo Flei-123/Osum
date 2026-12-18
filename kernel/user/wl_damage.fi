@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-export { reset, add, force_full, take_region, pack_all }
+// Per-surface pending damage between two commits. A surface keeps up to MAX_RECTS rectangles (wl_surface.damage /
+// damage_buffer), so two small updates far apart (a spinner and a clock) are copied as two small rectangles instead
+// of their bounding box. take_rects hands them out clipped to the visible geometry.
+export { reset, add, force_full, take_rects, rect_at, take_region, pack_all, MAX_RECTS }
 
 const SLOTS: u64 = 2048
-const NO_DAMAGE: u64 = 0
-const FULL_DAMAGE: u64 = 0xFFFFFFFFFFFFFFFF
+const MAX_RECTS: u64 = 4
+const FULL_COUNT: u64 = 255
+const NO_RECT: u64 = 0xFF
 const COORD_MAX: i64 = 0xFFFF
 const FULL_EVERY: u64 = 240
 const NO_REGION: u64 = 0
+const MERGE_ROUNDS: u64 = 16
 
-static mut pending: [u64; 2048] = [0 as u64; 2048]
+static mut rects: [u64; 8192] = [0 as u64; 8192]
+static mut rect_n: [u64; 2048] = [0 as u64; 2048]
+static mut taken: [u64; 4] = [0 as u64; 4]
 static mut seen_geometry: [u64; 2048] = [0 as u64; 2048]
 static mut sticky_full: [u64; 2048] = [0 as u64; 2048]
 static mut since_full: [u64; 2048] = [0 as u64; 2048]
@@ -45,7 +52,7 @@ fn reset(slot: u64) {
     if slot >= SLOTS {
         return
     }
-    pending[slot as usize] = NO_DAMAGE
+    rect_n[slot as usize] = 0
     seen_geometry[slot as usize] = 0
     sticky_full[slot as usize] = 0
     since_full[slot as usize] = 0
@@ -58,8 +65,110 @@ fn force_full(slot: u64) {
     sticky_full[slot as usize] = 1
 }
 
+
+fn rect_x0(r: u64) -> u64 {
+    return r >> 48
+}
+
+fn rect_y0(r: u64) -> u64 {
+    return (r >> 32) & 0xFFFF
+}
+
+fn rect_x1(r: u64) -> u64 {
+    return (r >> 16) & 0xFFFF
+}
+
+fn rect_y1(r: u64) -> u64 {
+    return r & 0xFFFF
+}
+
+fn rect_area(r: u64) -> u64 {
+    return (rect_x1(r) - rect_x0(r)) * (rect_y1(r) - rect_y0(r))
+}
+
+fn min_u(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_u(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn hull(a: u64, b: u64) -> u64 {
+    return pack(min_u(rect_x0(a), rect_x0(b)), min_u(rect_y0(a), rect_y0(b)),
+        max_u(rect_x1(a), rect_x1(b)), max_u(rect_y1(a), rect_y1(b)))
+}
+
+// Touching rectangles merge too: two copies of neighbouring rows cost more than one bigger copy.
+fn touches(a: u64, b: u64) -> bool {
+    return rect_x0(a) <= rect_x1(b) && rect_x0(b) <= rect_x1(a) && rect_y0(a) <= rect_y1(b) && rect_y0(b) <= rect_y1(a)
+}
+
+fn remove_at(slot: u64, k: u64) {
+    let n: u64 = rect_n[slot as usize]
+    rects[(slot * MAX_RECTS + k) as usize] = rects[(slot * MAX_RECTS + n - 1) as usize]
+    rect_n[slot as usize] = n - 1
+}
+
+fn find_touching(slot: u64, r: u64) -> u64 {
+    var k: u64 = 0
+    while k < rect_n[slot as usize] {
+        if touches(rects[(slot * MAX_RECTS + k) as usize], r) {
+            return k
+        }
+        k = k + 1
+    }
+    return NO_RECT
+}
+
+// The stored rectangle that grows least when `r` joins it.
+fn cheapest_partner(slot: u64, r: u64) -> u64 {
+    var best: u64 = 0
+    var best_cost: u64 = 0xFFFFFFFFFFFFFFFF
+    var k: u64 = 0
+    while k < rect_n[slot as usize] {
+        let old: u64 = rects[(slot * MAX_RECTS + k) as usize]
+        let cost: u64 = rect_area(hull(old, r)) - rect_area(old)
+        if cost < best_cost {
+            best_cost = cost
+            best = k
+        }
+        k = k + 1
+    }
+    return best
+}
+
+// Adds one rectangle to the slot: overlapping/touching ones merge (the union may now touch a third one, so the loop
+// repeats), a full list folds the new rectangle into its cheapest partner. MERGE_ROUNDS only guards against a bug,
+// every round removes one stored rectangle.
+fn store(slot: u64, r0: u64) {
+    var r: u64 = r0
+    var round: u64 = 0
+    while round < MERGE_ROUNDS {
+        round = round + 1
+        var k: u64 = find_touching(slot, r)
+        if k == NO_RECT && rect_n[slot as usize] >= MAX_RECTS {
+            k = cheapest_partner(slot, r)
+        }
+        if k == NO_RECT {
+            rects[(slot * MAX_RECTS + rect_n[slot as usize]) as usize] = r
+            rect_n[slot as usize] = rect_n[slot as usize] + 1
+            return
+        }
+        r = hull(rects[(slot * MAX_RECTS + k) as usize], r)
+        remove_at(slot, k)
+    }
+    rect_n[slot as usize] = FULL_COUNT
+}
+
 fn add(slot: u64, x: u64, y: u64, w: u64, h: u64) {
-    if slot >= SLOTS {
+    if slot >= SLOTS || rect_n[slot as usize] == FULL_COUNT {
         return
     }
     let sx: i64 = s32(x)
@@ -76,45 +185,33 @@ fn add(slot: u64, x: u64, y: u64, w: u64, h: u64) {
     if x1 <= x0 || y1 <= y0 {
         return
     }
-    let old: u64 = pending[slot as usize]
-    if old == FULL_DAMAGE {
-        return
-    }
-    if old == NO_DAMAGE {
-        pending[slot as usize] = pack(x0, y0, x1, y1)
-        return
-    }
-    let ox0: u64 = old >> 48
-    let oy0: u64 = (old >> 32) & 0xFFFF
-    let ox1: u64 = (old >> 16) & 0xFFFF
-    let oy1: u64 = old & 0xFFFF
-    var nx0: u64 = x0
-    var ny0: u64 = y0
-    var nx1: u64 = x1
-    var ny1: u64 = y1
-    if ox0 < nx0 {
-        nx0 = ox0
-    }
-    if oy0 < ny0 {
-        ny0 = oy0
-    }
-    if ox1 > nx1 {
-        nx1 = ox1
-    }
-    if oy1 > ny1 {
-        ny1 = oy1
-    }
-    pending[slot as usize] = pack(nx0, ny0, nx1, ny1)
+    store(slot, pack(x0, y0, x1, y1))
 }
 
-fn take_region(slot: u64, gx: u64, gy: u64, gw: u64, gh: u64, must_full: bool) -> u64 {
+// Clip one pending rectangle to the visible geometry and make it relative to it; 0 = nothing left.
+fn clip_to(r: u64, gx: u64, gy: u64, gw: u64, gh: u64) -> u64 {
+    let x0: u64 = max_u(rect_x0(r), gx)
+    let y0: u64 = max_u(rect_y0(r), gy)
+    let x1: u64 = min_u(rect_x1(r), gx + gw)
+    let y1: u64 = min_u(rect_y1(r), gy + gh)
+    if x1 <= x0 || y1 <= y0 {
+        return NO_REGION
+    }
+    return pack(x0 - gx, y0 - gy, x1 - gx, y1 - gy)
+}
+
+// Takes the pending damage of a committed surface: returns how many rectangles to copy (0 = nothing visible changed),
+// read them with rect_at. A commit without damage, a changed geometry or scale, and every FULL_EVERY-th commit copy
+// the whole surface, so a client that forgets damage heals itself.
+fn take_rects(slot: u64, gx: u64, gy: u64, gw: u64, gh: u64, must_full: bool) -> u64 {
+    taken[0] = pack(0, 0, gw, gh)
     if slot >= SLOTS {
-        return pack(0, 0, gw, gh)
+        return 1
     }
     let geometry: u64 = pack(gx & 0xFFFF, gy & 0xFFFF, gw & 0xFFFF, gh & 0xFFFF)
-    let dmg: u64 = pending[slot as usize]
-    pending[slot as usize] = NO_DAMAGE
-    var full: bool = must_full || dmg == NO_DAMAGE || dmg == FULL_DAMAGE
+    let n: u64 = rect_n[slot as usize]
+    rect_n[slot as usize] = 0
+    var full: bool = must_full || n == 0 || n == FULL_COUNT
     if sticky_full[slot as usize] != 0 || seen_geometry[slot as usize] != geometry {
         full = true
     }
@@ -125,26 +222,36 @@ fn take_region(slot: u64, gx: u64, gy: u64, gw: u64, gh: u64, must_full: bool) -
     seen_geometry[slot as usize] = geometry
     if full {
         since_full[slot as usize] = 0
-        return pack(0, 0, gw, gh)
+        return 1
     }
-    var x0: u64 = dmg >> 48
-    var y0: u64 = (dmg >> 32) & 0xFFFF
-    var x1: u64 = (dmg >> 16) & 0xFFFF
-    var y1: u64 = dmg & 0xFFFF
-    if x0 < gx {
-        x0 = gx
+    var out: u64 = 0
+    var k: u64 = 0
+    while k < n {
+        let r: u64 = clip_to(rects[(slot * MAX_RECTS + k) as usize], gx, gy, gw, gh)
+        if r != NO_REGION {
+            taken[out as usize] = r
+            out = out + 1
+        }
+        k = k + 1
     }
-    if y0 < gy {
-        y0 = gy
-    }
-    if x1 > gx + gw {
-        x1 = gx + gw
-    }
-    if y1 > gy + gh {
-        y1 = gy + gh
-    }
-    if x1 <= x0 || y1 <= y0 {
+    return out
+}
+
+fn rect_at(k: u64) -> u64 {
+    return taken[k as usize]
+}
+
+// Bounding box of the pending damage, for callers that copy one rectangle (child surfaces).
+fn take_region(slot: u64, gx: u64, gy: u64, gw: u64, gh: u64, must_full: bool) -> u64 {
+    let n: u64 = take_rects(slot, gx, gy, gw, gh, must_full)
+    if n == 0 {
         return NO_REGION
     }
-    return pack(x0 - gx, y0 - gy, x1 - gx, y1 - gy)
+    var bounds: u64 = taken[0]
+    var k: u64 = 1
+    while k < n {
+        bounds = hull(bounds, taken[k as usize])
+        k = k + 1
+    }
+    return bounds
 }

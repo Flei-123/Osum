@@ -3,20 +3,23 @@ profile kernel
 
 import libc.clockapi
 
-export { client_init, request, commit, drop_surface, open_gate, take_due, due_time }
+export { SLOTS, STATE_READY, STATE_HELD, client_init, request, commit, drop_surface, open_gate, wait_ms, take_due, due_time, state_at, surface_at, set_hold }
 
 const MAX_CLIENTS: u64 = 16
 const SLOTS: u64 = 16
 const STATE_FREE: u64 = 0
 const STATE_WAIT_COMMIT: u64 = 1
 const STATE_READY: u64 = 2
+const STATE_HELD: u64 = 3
 const MS_PER_TICK: u64 = 10
-const MIN_TICKS_BETWEEN_RELEASES: u64 = 1
+// 60 Hz: the callbacks are the client's cue to render the next frame, a faster cue only makes it draw frames the
+// screen never shows. (wayd has no vblank event; the window server presents at its own pace.)
+const FRAME_INTERVAL_MS: u64 = 16
 
 static mut cb_id: [u64; 256] = [0 as u64; 256]
 static mut cb_surface: [u64; 256] = [0 as u64; 256]
 static mut cb_state: [u64; 256] = [0 as u64; 256]
-static mut last_release: u64 = 0
+static mut last_release_ms: u64 = 0
 
 fn client_init(c: u64) {
     var k: u64 = 0
@@ -63,13 +66,61 @@ fn drop_surface(c: u64, sid: u64) {
     }
 }
 
+fn has_ready() -> bool {
+    var i: u64 = 0
+    while i < MAX_CLIENTS * SLOTS {
+        if cb_state[i as usize] == STATE_READY {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// True once per FRAME_INTERVAL_MS while a committed frame request waits. A closed gate without a waiting request
+// stays untouched, so the first request after an idle spell is answered at once.
 fn open_gate() -> bool {
-    let now: u64 = clockapi.ticks()
-    if now - last_release < MIN_TICKS_BETWEEN_RELEASES {
+    if !has_ready() {
         return false
     }
-    last_release = now
+    let now: u64 = clockapi.mono_ms()
+    if now - last_release_ms < FRAME_INTERVAL_MS {
+        return false
+    }
+    last_release_ms = now
     return true
+}
+
+// Milliseconds until the gate opens for the waiting requests, 0 when none waits (wayd shortens its poll to this).
+fn wait_ms() -> u64 {
+    if !has_ready() {
+        return 0
+    }
+    let since: u64 = clockapi.mono_ms() - last_release_ms
+    if since >= FRAME_INTERVAL_MS {
+        return 1
+    }
+    return FRAME_INTERVAL_MS - since
+}
+
+fn state_at(c: u64, k: u64) -> u64 {
+    return cb_state[(c * SLOTS + k) as usize]
+}
+
+fn surface_at(c: u64, k: u64) -> u64 {
+    return cb_surface[(c * SLOTS + k) as usize]
+}
+
+// A committed request of a hidden window waits as HELD and is answered when the window shows again: the client
+// stops drawing frames nobody sees (a background tab, a minimized Teams call) but is never left waiting for good.
+fn set_hold(c: u64, k: u64, held: bool) {
+    let i: u64 = c * SLOTS + k
+    if held && cb_state[i as usize] == STATE_READY {
+        cb_state[i as usize] = STATE_HELD
+    }
+    if !held && cb_state[i as usize] == STATE_HELD {
+        cb_state[i as usize] = STATE_READY
+    }
 }
 
 fn take_due(c: u64) -> u64 {

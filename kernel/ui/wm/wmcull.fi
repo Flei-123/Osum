@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Occlusion culling for compose_rect: when an opaque window covers the damaged rectangle, the desktop fill and every
+// window below it are never visible, so the compositor starts painting at that window ("direct scan-out" of a
+// maximized client in a software compositor: its rows are copied to the frame buffer once, nothing is drawn under
+// them). Anything that is not a plain copy -- blur, glass, animation, drag, translucency, rounded corners -- is no
+// cover, and the word `nocull` turns the whole thing off (counter-proof of tools/wayland/zerocopy.sh).
+import lib.kstate
+import lib.modes.words_wm
+import ui.ax
+import ui.pixelguard
+import ui.wm.wmanim
+import ui.wm.wmbase
+import ui.wm.wmblur
+import ui.wm.wmchrome
+import ui.wm.wmgate
+import ui.wm.wmgeom
+import ui.wm.wmlayout
+
+export { cover_z, plain_window, culled_rects, culled_px }
+
+const NO_COVER: u64 = 0
+const FULL_ALPHA_PERCENT: u64 = 100
+
+static mut n_culled: u64 = 0
+static mut n_culled_px: u64 = 0
+
+// The window paints its client area as a plain row copy: visible, not animated or dragged, no blur, fully opaque.
+fn plain_window(state: u64, i: u64) -> bool {
+    if i >= wmbase.MAX_WIN {
+        return false
+    }
+    if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & (wmlayout.F_HIDDEN | wmlayout.F_PEEK)) != 0 {
+        return false
+    }
+    if wmlayout.wg(state, i, wmlayout.W_ANK) != 0 || wmanim.drag_paint_on(state, i) || wmblur.blur_will(state, i) {
+        return false
+    }
+    if wmbase.deko(state, i) {
+        return wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, FULL_ALPHA_PERCENT) >= FULL_ALPHA_PERCENT
+    }
+    return wmblur.surface_alpha(state, i) >= FULL_ALPHA_PERCENT
+}
+
+// Same visibility test the painter loop of compose_rect applies.
+fn painted(state: u64, i: u64) -> bool {
+    if i >= wmbase.MAX_WIN {
+        return false
+    }
+    let hidden: u64 = wmlayout.F_HIDDEN | wmlayout.F_TABBED | wmlayout.F_PEEK
+    return (wmlayout.wg(state, i, wmlayout.W_FLAGS) & hidden) == 0 && wmgate.input_allowed(state, i)
+}
+
+// The rectangle lies inside the window's client area, shrunk by a margin so that rounded corners never matter.
+fn covers(state: u64, i: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> bool {
+    let w: u64 = wmlayout.wg(state, i, wmlayout.W_W)
+    let h: u64 = wmlayout.wg(state, i, wmlayout.W_H)
+    if wmlayout.wg(state, i, wmlayout.W_BUF) == 0 || w == 0 || h == 0 {
+        return false
+    }
+    var wx: i64 = wmbase.win_x(state, i)
+    var wy: i64 = wmbase.win_y(state, i)
+    var margin: u64 = wmchrome.nodeco_radius(state, i)
+    if wmbase.deko(state, i) {
+        wx = wx + wmbase.inx(state, i) as i64
+        wy = wy + wmbase.iny(state, i) as i64
+        margin = wmgeom.form(state, wmlayout.FM_RADIUS)
+    }
+    if margin != 0 {
+        margin = margin + 1
+    }
+    let left: i64 = wx + margin as i64
+    let top: i64 = wy + margin as i64
+    let right: i64 = wx + w as i64 - margin as i64
+    let bottom: i64 = wy + h as i64 - margin as i64
+    return left <= x0 as i64 && top <= y0 as i64 && right >= x1 as i64 && bottom >= y1 as i64
+}
+
+// z + 1 of the highest window that fully covers the rectangle with a plain copy; 0 when the whole stack must be
+// painted. The painter starts at that z and skips the desktop fill.
+fn cover_z(state: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> u64 {
+    if kstate.mode_on(state, words_wm.M_NOCULL) || ax.mag(state) || pixelguard.rendering() {
+        return NO_COVER
+    }
+    var z: u64 = wmlayout.gs(state, wmlayout.S_COUNT)
+    while z > 0 {
+        z = z - 1
+        let i: u64 = wmbase.at_z(state, z)
+        if painted(state, i) && plain_window(state, i) && covers(state, i, x0, y0, x1, y1) {
+            n_culled = n_culled +% 1
+            n_culled_px = n_culled_px +% ((x1 - x0) * (y1 - y0))
+            return z + 1
+        }
+    }
+    return NO_COVER
+}
+
+fn culled_rects() -> u64 {
+    return n_culled
+}
+
+fn culled_px() -> u64 {
+    return n_culled_px
+}

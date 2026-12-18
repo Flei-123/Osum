@@ -13,6 +13,7 @@ import sys
 
 WIDTH, HEIGHT = 400, 300
 SMALL, SCATTER = 32, 16
+CULLED_MIN_PX = 500  # of the 1024 px a small commit damages; the rest sits in the corner margin the cull keeps clear
 PHASES = ("full", "small", "scatter")
 
 
@@ -46,9 +47,9 @@ def report(snaps, facts):
         if row is None:
             print("MISSING phase %s" % phase)
             continue
-        print("%-8s blits/commit %.2f  copied px/commit %.0f  composes/commit %.2f  copy us %.1f  compose us %.1f  frame us %.1f"
+        print("%-8s blits/commit %.2f  copied px/commit %.0f  composes/commit %.2f  copy us %.1f  compose us %.1f  frame us %.1f  culled px %.0f"
               % (phase, row["blit.calls"], row["blit.px"], row["blit.composes"], row["blit.copy_us"],
-                 row["blit.compose_us"], row["comp.us"]))
+                 row["blit.compose_us"], row["comp.us"], row["comp.culled_px"]))
     if "paced.frames" in facts and facts.get("paced.ms"):
         print("paced    %d callbacks in %d ms = %.1f per second" % (facts["paced.frames"], facts["paced.ms"],
                                                                   facts["paced.frames"] * 1000.0 / facts["paced.ms"]))
@@ -76,6 +77,8 @@ def check(table, facts):
     verdict("scattered damage copies only the three rectangles (%.0f px)" % scatter["blit.px"],
             scatter["blit.px"] <= 3 * SCATTER * SCATTER * 1.5)
     verdict("one compose per commit (%.2f)" % scatter["blit.composes"], scatter["blit.composes"] <= 1.05)
+    verdict("an opaque window over the damage: no desktop or lower window painted (%.0f px culled per commit)"
+            % small["comp.culled_px"], small["comp.culled_px"] >= CULLED_MIN_PX)
     paced = facts.get("paced.frames", 0) * 1000.0 / max(facts.get("paced.ms", 1), 1)
     verdict("frame callbacks follow the 60 Hz vblank pace (%.1f per second)" % paced, 0 < paced <= 62.0)
     verdict("no frame callback while the window is minimized (%d)" % facts.get("hidden.callbacks", -1),
