@@ -37,6 +37,10 @@ K=${TD_KERNEL:-$T/new.mb}
 [ -z "${TD_KERNEL:-}" ] && build . "$K"
 git worktree add --detach "$T/old" HEAD >/dev/null 2>&1 || { echo "worktree failed"; exit 1; }
 git show "$OLD_BASE:kernel/ui/wm/wminput.fi" > "$T/old/kernel/ui/wm/wminput.fi" || { echo "no $OLD_BASE"; exit 1; }
+# The old file predates the resize zone module (wmgrip): point it at the current edge API.
+sed -i -e 's/wmcursor\.SZ_/wmgripgeom.SZ_/g' \
+    -e 's/wmcursor\.grip_mask(state, i, local_x, local_y)/wmgrip.mask(state, i, x, y)/' \
+    -e 's/^import ui.wm.wmgrab$/import ui.wm.wmgrab\nimport ui.wm.wmgrip\nimport ui.wm.wmgripgeom/' "$T/old/kernel/ui/wm/wminput.fi"
 build "$T/old" "$T/old.mb"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 32768 --v3 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf >/dev/null 2>&1
