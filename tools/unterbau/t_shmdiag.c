@@ -67,8 +67,8 @@ int main(void)
     CHECK("mmap_counted", s1 == s0 + 1 && field("ShmFailErrno:") == map_errno, "count=%ld want=%ld errno=%ld got=%d", s1, s0 + 1, field("ShmFailErrno:"), map_errno);
     for (int i = 0; i < nm; i++) munmap(maps[i], 4096);
 
-    /* Writable MAP_SHARED of a file joins the shared object of that file and takes a mapping-table slot. A read-only MAP_SHARED
-     * falls back to a private snapshot when the table is full (map_file_shared_ro), so it can never fail with ENOMEM. */
+    /* Writable MAP_SHARED of a file joins the shared object of that file and takes a mapping-table slot. Without a live shared
+     * object a read-only MAP_SHARED is a private snapshot that takes no table slot, so the flood must use writable maps. */
     int rf = open("/tmp/shmdiag.dat", O_RDWR | O_CREAT | O_TRUNC, 0644);
     ftruncate(rf, 4096);
     long s2 = field("ShmFailMmap:"), fnm = 0, file_errno = 0;
@@ -77,7 +77,15 @@ int main(void)
         if (maps[fnm] == MAP_FAILED) { file_errno = errno; break; }
     }
     CHECK("file_map_flood_counted", file_errno == ENOMEM && field("ShmFailMmap:") == s2 + 1, "mapped=%ld errno=%ld count=%ld want=%ld", fnm, file_errno, field("ShmFailMmap:"), s2 + 1);
+    /* A shared object of the file is live (the writers above), so a read-only MAP_SHARED must not fall back to a snapshot that would
+     * miss their writes: with the table full it gets the limit. Without a live object it is still a snapshot (never ENOMEM). */
+    int ro = open("/tmp/shmdiag.dat", O_RDONLY);
+    void *ro_map = mmap(0, 4096, PROT_READ, MAP_SHARED, ro, 0);
+    CHECK("ro_shared_full_enomem", ro_map == MAP_FAILED && errno == ENOMEM, "map=%p errno=%d", ro_map, errno);
     for (long i = 0; i < fnm; i++) munmap(maps[i], 4096);
+    ro_map = mmap(0, 4096, PROT_READ, MAP_SHARED, ro, 0);
+    CHECK("ro_shared_snapshot_ok", ro_map != MAP_FAILED, "errno=%d", errno);
+    close(ro);
     close(rf);
     unlink("/tmp/shmdiag.dat");
 

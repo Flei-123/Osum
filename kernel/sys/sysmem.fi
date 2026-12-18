@@ -34,6 +34,7 @@ import sched.signal
 import mm.mmlock
 import fs.unixsock
 import sys.sysconst
+import sys.bighole
 import sys.sysuser
 import sys.sysfd
 import sys.sysfile
@@ -154,7 +155,6 @@ fn big_bottom(state: u64, me: u64) -> u64 {
     return b
 }
 
-// The big region is used up: reuse what munmap freed there (see `hole`).
 // After the address-space lock is released: run the out-of-memory handler if a locked path asked for it.
 fn vm_oom_after(state: u64) {
     if mmlock.vm_oom_take(state) {
@@ -162,9 +162,12 @@ fn vm_oom_after(state: u64) {
     }
 }
 
+// The big region is used up: reuse what munmap freed there (see `hole`, bighole.fi).
 fn big_hole(state: u64, me: u64, top: u64, pages: u64, prot: u64) -> u64 {
-    let h: u64 = hole(state, me, top, procbase.BIG_TOP, pages)
+    let owner: u64 = mem_owner(state, me)
+    let h: u64 = bighole.search(state, me, owner, top, pages)
     if h != 0 && map_run(state, me, h, pages, prot) {
+        bighole.taken(state, owner, h, pages)
         return h
     }
     return sysuser.neg(errno.E_NOMEM)
@@ -743,7 +746,9 @@ fn map_file_shared_ro(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64,
         if i < unixsock.USHM_MAX {
             let skip: u64 = first_pg - (unixsock.shm_file_key(state, i) >> 32)
             r = map_shm_obj_at(state, me, i, false, len, prot, at, skip)
-            if r >= 0xFFFFFFFFFFFFF000 && at == 0 {
+            // Any other refusal falls back to a snapshot. ENOMEM does not: a live shared object exists (a writer), so a snapshot would
+            // silently miss its writes -- the caller gets the limit (full mapping table, no room) as Linux gives it.
+            if r >= 0xFFFFFFFFFFFFF000 && at == 0 && r != sysuser.neg(errno.E_NOMEM) {
                 r = 0
             }
             unixsock.shm_unref(state, i)
@@ -924,22 +929,10 @@ fn map_alloc(state: u64, me: u64, pages: u64, prot: u64) -> u64 {
 // region; after ~120 requests in the VM every mmap failed, reading the root
 // file failed ("no root store"), and the helper was gone for good -- the
 // Dell's "clock runs, mouse moves, but offline". Only asked once the bump
-// region is exhausted, so the normal path costs nothing.
+// region is exhausted, so the normal path costs nothing. The search is
+// `procmap.find_free_run` (per page table, not per page); the big region keeps a hint on top (bighole.fi).
 fn hole(state: u64, me: u64, lo: u64, hi: u64, pages: u64) -> u64 {
-    var run: u64 = 0
-    var p: u64 = lo
-    while p < hi {
-        if procmap.translate(state, me, p) == 0 {
-            run = run + 1
-            if run == pages {
-                return p - (pages - 1) * sysconst.PAGE
-            }
-        } else {
-            run = 0
-        }
-        p = p + sysconst.PAGE
-    }
-    return 0
+    return procmap.find_free_run(state, me, lo, hi, pages)
 }
 
 fn map_run(state: u64, me: u64, base: u64, pages: u64, prot: u64) -> bool {
@@ -1206,6 +1199,7 @@ fn res_clear(state: u64, owner: u64) {
     }
     taskslot.tset(state, owner, taskconst.T_RESNEXT, 0)
     taskslot.tset(state, owner, taskconst.T_LAZY, 0)
+    taskslot.tset(state, owner, taskconst.T_HOLE, 0)
 }
 
 fn res_inherit(state: u64, parent: u64, child: u64) {
@@ -1409,6 +1403,9 @@ fn do_unmap(state: u64, me: u64, addr: u64, len: u64) -> u64 {
     let _released: bool = unixsock.map_release(state, mem_owner(state, me), addr, sysfd.page_up(len))
     let end: u64 = addr + sysfd.page_up(len)
     procrange.release(state, me, addr, end)
+    if in_big {
+        bighole.freed(state, mem_owner(state, me), addr)
+    }
     if in_lazy && addr == lazy_bottom(state, me) {
         var nb: u64 = end
         if nb >= procmap.LAZY_ATOP {

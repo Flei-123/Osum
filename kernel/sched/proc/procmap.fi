@@ -237,39 +237,63 @@ fn page_cached(state: u64, i: u64, addr: u64) -> bool {
 }
 
 fn lazy_find(state: u64, i: u64, pages: u64) -> u64 {
+    return find_free_run(state, i, procbase.LAZY_BASE, LAZY_ATOP, pages)
+}
+
+// First slot of tile `ta` that lies inside [from, to) ...
+fn tile_first_slot(ta: u64, from: u64) -> u64 {
+    if from > ta {
+        return (from - ta) >> 12
+    }
+    return 0
+}
+
+// ... and the slot behind the last one.
+fn tile_end_slot(ta: u64, to: u64) -> u64 {
+    if to < ta + procbase.USER_SPAN {
+        return (to - ta) >> 12
+    }
+    return 512
+}
+
+// The first run of `pages` unused slots (entry 0: not present, not lazy, not swapped) inside [from, to) (page aligned, in the private
+// window), or 0. A missing page table counts as 512 free slots; a present one is skipped with word-wide scans, so the cost is per
+// table and not per page (the per-page `translate` walk this replaced made every mmap on a full address space O(region)).
+fn find_free_run(state: u64, i: u64, from: u64, to: u64, pages: u64) -> u64 {
     var run: u64 = 0
     var start: u64 = 0
-    var tile: u64 = procpt.pd_slot(procbase.LAZY_BASE)
-    let last: u64 = procpt.pd_slot(LAZY_ATOP - 1)
+    var tile: u64 = procpt.pd_slot(from)
+    let last: u64 = procpt.pd_slot(to - 1)
     while tile <= last {
         let ta: u64 = procbase.USER_DATA + tile * procbase.USER_SPAN
+        let end: u64 = tile_end_slot(ta, to)
+        var s: u64 = tile_first_slot(ta, from)
         let pt: u64 = procpt.pt_for(state, i, ta, false)
         if pt == 0 {
             if run == 0 {
-                start = ta
+                start = ta + s * 4096
             }
-            run = run + 512
+            run = run + (end - s)
             if run >= pages {
                 return start
             }
-        } else {
+            s = end
+        }
+        while s < end {
             let tab: u64 = procpt.tab(pt)
-            var s: u64 = 0
-            while s < 512 {
-                let z: u64 = arch.zero_run(tab + s * 8, 512 - s)
-                if z != 0 {
-                    if run == 0 {
-                        start = ta + s * 4096
-                    }
-                    run = run + z
-                    if run >= pages {
-                        return start
-                    }
-                    s = s + z
-                    continue
-                }
+            let z: u64 = arch.zero_run(tab + s * 8, end - s)
+            if z == 0 {
                 run = 0
-                s = s + arch.nonzero_run(tab + s * 8, 512 - s)
+                s = s + arch.nonzero_run(tab + s * 8, end - s)
+            } else {
+                if run == 0 {
+                    start = ta + s * 4096
+                }
+                run = run + z
+                if run >= pages {
+                    return start
+                }
+                s = s + z
             }
         }
         tile = tile + 1

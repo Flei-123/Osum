@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Free-space search for the big mmap region once its bump mark is used up (sysmem.big_hole), with a per-address-space hint so a full or
+// fragmented region is not walked again for every mmap.
+//
+// The hint (task slot T_HOLE of the memory owner, 0 = nothing known) is one word: page address | fail pages (low 12 bits).
+//   - no page in [region bottom, address) is free
+//   - no run of `fail` or more pages is free in [address, BIG_TOP)   (fail 0 = no claim)
+// Every path that frees pages of the region MUST call `freed` (sysmem.do_unmap does); a hint that is too high would turn into a false
+// ENOMEM. A fresh task, exec (sysmem.res_clear) and fork start with 0.
+
+import sched.taskconst
+import sched.taskslot
+import sched.proc.procbase
+import sched.proc.procmap
+import sys.sysconst
+
+const FAIL_MASK: u64 = 0xFFF
+
+fn hint_addr(hint: u64) -> u64 {
+    return hint & ~FAIL_MASK
+}
+
+fn record(state: u64, owner: u64, addr: u64, fail: u64) {
+    taskslot.tset(state, owner, taskconst.T_HOLE, addr | fail)
+}
+
+// The base of `pages` free pages at or above `bottom` (page aligned), or 0. The caller maps them and then calls `taken`.
+fn search(state: u64, me: u64, owner: u64, bottom: u64, pages: u64) -> u64 {
+    let hint: u64 = taskslot.tget(state, owner, taskconst.T_HOLE)
+    let fail: u64 = hint & FAIL_MASK
+    if fail != 0 && pages >= fail {
+        return 0
+    }
+    var from: u64 = bottom
+    if hint_addr(hint) > from {
+        from = hint_addr(hint)
+    }
+    let first: u64 = procmap.find_free_run(state, me, from, procbase.BIG_TOP, 1)
+    if first == 0 {
+        record(state, owner, procbase.BIG_TOP, 0)
+        return 0
+    }
+    var found: u64 = first
+    if pages > 1 {
+        found = procmap.find_free_run(state, me, first, procbase.BIG_TOP, pages)
+    }
+    var new_fail: u64 = fail
+    if found == 0 && pages <= FAIL_MASK && (fail == 0 || pages < fail) {
+        new_fail = pages
+    }
+    record(state, owner, first, new_fail)
+    return found
+}
+
+// `pages` pages at `base`, a result of `search`, are mapped now.
+fn taken(state: u64, owner: u64, base: u64, pages: u64) {
+    let hint: u64 = taskslot.tget(state, owner, taskconst.T_HOLE)
+    if hint_addr(hint) == base {
+        record(state, owner, base + pages * sysconst.PAGE, hint & FAIL_MASK)
+    }
+}
+
+// Pages of the big region starting at `addr` were unmapped: the space below the hint is no longer full, and freed runs may join
+// neighbours into one longer than the recorded failure.
+fn freed(state: u64, owner: u64, addr: u64) {
+    let hint: u64 = taskslot.tget(state, owner, taskconst.T_HOLE)
+    if hint == 0 {
+        return
+    }
+    var low: u64 = hint_addr(hint)
+    if addr < low {
+        low = addr & ~FAIL_MASK
+    }
+    record(state, owner, low, 0)
+}
