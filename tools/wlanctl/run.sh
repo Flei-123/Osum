@@ -27,6 +27,8 @@ echo ==SCAN==
 wlanctl scan
 echo ==BADPSK==
 wlanctl connect OrientFake short
+echo ==NETLOG==
+cat /var/log/net.log
 echo ==BADCOUNT==
 wlanctl connect OrientFake
 echo ==BADEAP==
@@ -51,7 +53,7 @@ echo ==WRONG==
 wlanctl connect OrientFake wrong-password-9
 echo ==END==
 EOS
-bash tools/mkfsfi/mkfs.sh build "$T/a.img" 20000 --v3 /bin/ /t/ /etc/ /proc/ /lib/ /lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ \
+bash tools/mkfsfi/mkfs.sh build "$T/a.img" 20000 --v3 /bin/ /t/ /etc/ /var/ /var/log/ /proc/ /lib/ /lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ \
     /bin/sh="$T/bin/sh.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /bin/sleep="$T/bin/sleep.elf" /bin/wlanctl="$T/bin/wlanctl.elf" \
     "/t/s.sh=$T/s.sh" "$FWPATH=$T/blobs/v7.bin" > "$T/mkfs.txt" 2>&1 || { bad "image"; tail -3 "$T/mkfs.txt"; exit 1; }
 run() { # name words
@@ -73,6 +75,8 @@ has "$T/sec.txt" 'sec=wpa2' "scan shows the security class"
 has "$T/sec.txt" 'seq=' "scan reports the sequence counter"
 sec BADPSK
 has "$T/sec.txt" 'passphrase must be 8..63' "short passphrase refused"
+sec NETLOG
+has "$T/sec.txt" 'wlanctl why=passphrase must be 8..63' "a refused connect leaves its reason in net.log"
 sec BADCOUNT
 has "$T/sec.txt" 'usage: wlanctl connect' "wrong argument count refused"
 sec BADEAP
