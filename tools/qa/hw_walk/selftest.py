@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from bridge import Reply
 from context import Context
+from checks import gpu_engines
 from registry import load_all
 
 CANNED = {
@@ -16,19 +17,33 @@ CANNED = {
     "/bin/cat /proc/inputdevs": "ende 0\ni2c_ctrls=3 i2c_devs=0 i2c_hung=1 i2c_aml=0 hid_devs=0\n",
     "/bin/cat /proc/hotkeys": "ende 0\nevents 3\nunknown 2\nactions 1\n",
     "/bin/cat /etc/jarvis/permissions.conf": "ende 0\ncommand_allowed = /bin/ls\ninput = no\n",
+    "/bin/grep uvc /proc/usb": "ende 0\nuvc: 05c8:080b slot=2 step=streamed why=0 frame=0 640x480 bytes=1340956 err=0\nuvc: 05c8:0396 slot=3 step=busy why=0 bytes=0\n",
+    "/bin/cat /proc/features": ("ende 0\nstore valid\njournal ok\narming ready\n"
+                                "feature psr maturity=auto status=armed strikes=0 confirmed=0 banned=0 reason=none\n"
+                                "feature dc maturity=auto status=pending strikes=0 confirmed=0 banned=0 reason=none\n"
+                                "feature vbl maturity=auto status=banned strikes=2 confirmed=0 banned=1 reason=watchdog\n"),
 }
+# Two reads of the same command (idle window): each entry is the list of answers in order.
+GPU_COUNTERS = "/bin/grep gpu0. /proc/gpu"
+IDLE_GPU = ["ende 0\ngpu0.eng_n 100\ngpu0.eng_render 1\ngpu0.eng_copy 0\ngpu0.eng_video 0\ngpu0.eng_enhance 0\ngpu0.comp_eng_ops 10\ngpu0.comp_eng_fallback 0\n",
+            "ende 0\ngpu0.eng_n 116\ngpu0.eng_render 1\ngpu0.eng_copy 0\ngpu0.eng_video 0\ngpu0.eng_enhance 0\ngpu0.comp_eng_ops 30\ngpu0.comp_eng_fallback 0\n"]
+STUCK_BUSY_GPU = [IDLE_GPU[0], "ende 0\ngpu0.eng_n 116\ngpu0.eng_render 17\ngpu0.eng_copy 16\ngpu0.eng_video 16\ngpu0.eng_enhance 16\ngpu0.comp_eng_ops 30\ngpu0.comp_eng_fallback 4\n"]
 
 
 class FakeBridge:
     device = "fake"
 
-    def __init__(self, leak):
+    def __init__(self, leak, answers=None):
         self.leak = leak
+        self.answers = {k: list(v) for k, v in (answers or {}).items()}
 
     def request(self, method, path, body=None, key="", timeout=40):
         return (403 if key is None or key == "x" * 32 else 200), {}, b""
 
     def run(self, command, timeout=90):
+        if command in self.answers:
+            queue = self.answers[command]
+            return Reply(200, "ok", queue.pop(0) if len(queue) > 1 else queue[0])
         if command in CANNED:
             return Reply(200, "ok", CANNED[command])
         if command.startswith("/bin/cat /etc/") and self.leak:
@@ -42,8 +57,8 @@ class FakeBridge:
         return Reply(200, "failed", "not allowed")
 
 
-def run_group(name, leak=False):
-    ctx = Context(FakeBridge(leak), active=True)
+def run_group(name, leak=False, answers=None):
+    ctx = Context(FakeBridge(leak, answers), active=True)
     group = [g for g in load_all() if g["name"] == name][0]
     return group["fn"](ctx)
 
@@ -66,6 +81,16 @@ def main():
            and [r.status for r in gpu if r.name in ("double buffer flip self-test", "blitter submissions")] == ["FAIL", "FAIL"])
     expect("standby: missing FACS is caught", any(r.name == "FACS found" and r.status == "FAIL" for r in run_group("standby")))
     expect("input: no I2C-HID device is caught", any(r.name.startswith("I2C-HID") and r.status == "FAIL" for r in run_group("input")))
+    gpu_engines.IDLE_WINDOW_SECONDS = 0
+    idle = run_group("gpu_engines", answers={GPU_COUNTERS: IDLE_GPU})
+    expect("gpu_engines: idle engines and no fallback pass", [r.status for r in idle] == ["OK", "OK", "OK"])
+    stuck = run_group("gpu_engines", answers={GPU_COUNTERS: STUCK_BUSY_GPU})
+    expect("gpu_engines: engines stuck at 100 % and a compositor fallback are caught", [r.status for r in stuck] == ["OK", "FAIL", "FAIL"])
+    ladder = run_group("features")
+    expect("features: clean ban is a WARN, the ladder itself passes", not any(r.status == "FAIL" for r in ladder) and any(r.name == "banned: vbl" and r.status == "WARN" for r in ladder))
+    expect("features: missing /proc/features is caught", any(r.status == "FAIL" for r in run_group("features", answers={"/bin/cat /proc/features": ["ende 1\n"]})))
+    cams = run_group("camera")
+    expect("camera: streamed camera passes, the idle IR camera only warns", any(r.name == "at least one camera streamed" and r.status == "OK" for r in cams) and any(r.status == "WARN" for r in cams))
     print("selftest: %d OK / %d FAIL" % (passed, failed))
     return 1 if failed else 0
 

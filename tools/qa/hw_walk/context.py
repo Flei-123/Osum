@@ -19,6 +19,11 @@ class Context:
             self.cache[command] = self.bridge.run(command, self.timeout)
         return self.cache[command]
 
+    def fresh_text(self, command):
+        # Counter deltas need a second read of the same command, so this one bypasses the cache.
+        reply = self.bridge.run(command, self.timeout)
+        return reply.body if reply.done else ""
+
     def text(self, command):
         reply = self.run(command)
         return reply.body if reply.done else ""

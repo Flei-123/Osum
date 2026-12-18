@@ -9,6 +9,7 @@
                                rollback on any failure; run it under setsid (it takes 30 to 60 minutes)
   gpu_trial.py apply LOGFILE   start `ota system apply bg` and poll until the update is staged (run it under setsid)
   gpu_trial.py words add W...  append boot words to the cmdline of the default ESP entry (saves osboot.bak first)
+  gpu_trial.py words remove W...  drop boot words from the cmdline of the default ESP entry (saves osboot.bak first)
   gpu_trial.py words clean     remove the GPU trial words again
   gpu_trial.py read            print the GPU fields; every reply stays below 2 KB (the bridge stalls above that)
   gpu_trial.py reboot
@@ -97,6 +98,8 @@ def main(argv):
         raise SystemExit("device %s is offline" % device.bridge_id)
     if argv[:2] == ["words", "add"]:
         trial_esp.change_words(bridge, device, argv[2:], ())
+    elif argv[:2] == ["words", "remove"]:
+        trial_esp.change_words(bridge, device, (), argv[2:])
     elif argv[:2] == ["words", "clean"]:
         trial_esp.change_words(bridge, device, (), TRIAL_WORDS)
     elif argv[:1] == ["apply"] and len(argv) == 2:
