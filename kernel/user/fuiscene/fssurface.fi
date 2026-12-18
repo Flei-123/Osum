@@ -11,17 +11,20 @@
 //   focus     fUi's focus ring above everything (render.draw_focus_ring: same node radius, concentric)
 //   disabled  no wash
 // Painters of cards and tiles call `paint` / `state_layer` instead of drawing their own hover, selected or ring colours.
-// Gate: `tools/surfacestate`.
+// Callbacks of custom-painted nodes (flat tiles, rows, thumbnails) call `flat` (no body at rest) or `body` (button-colour
+// body) with the state bits they get; they never colour a state themselves.
+// Gate: `tools/surfacestate` (pixels) and its ratchet (no state colour outside fuiscene).
 profile app
 
 import fui.painter
 import fui.render
+import fui.theme
 import fui.widget
 import fuiapp
 import fuiscene.fsbase
 import fuiscene.fscore
 
-export { paint, state_layer, state_of, focus_ring, HOVER_ALPHA, PRESS_ALPHA, SELECT_ALPHA, TS_ON, TS_FOCUS }
+export { paint, flat, body, body_button, state_layer, state_of, focus_ring, HOVER_ALPHA, PRESS_ALPHA, SELECT_ALPHA, TS_ON, TS_FOCUS }
 
 const TS_ON: u64 = 1
 
@@ -110,4 +113,43 @@ fn paint(x: u64, y: u64, w: u64, h: u64, r0: u64, st: u64, fill: u32) {
 // Keyboard focus ring of a node whose own painter drew the body (generic ring is painted under the custom body).
 fn focus_ring(c: *mut render.Ctx, e: *mut widget.Widget) {
     render.draw_focus_ring(c, e)
+}
+
+// Keyboard focus ring of a custom-painted node (it has no widget): the same 2 pt accent ring as `render.draw_focus_ring`,
+// inside the node rect and with the node radius, so it never leaves the clip of the tile.
+fn ring_in(x: u64, y: u64, w: u64, h: u64, r: u64) {
+    let th: *mut theme.Theme = fuiapp.theme()
+    let width: f64 = theme.theme_px(th, (*theme.theme_shape(th)).focus_w) as f64
+    painter.round_ring(render.ctx_painter(fuiapp.ctx()), x as f64, y as f64, w as f64, h as f64,
+        clamp_radius(w, h, r) as f64, width, (*theme.theme_colors(th)).accent | OPAQUE)
+}
+
+fn focus_if(x: u64, y: u64, w: u64, h: u64, r: u64, st: u64) {
+    if (st & TS_FOCUS) != 0 && (st & fsbase.TS_OFF) == 0 {
+        ring_in(x, y, w, h, r)
+    }
+}
+
+// Selected tint + accent rim (when `st` has TS_ON), hover/pressed wash and focus ring over a body the caller already
+// painted (or over the plain ground when there is none).
+fn flat(x: u64, y: u64, w: u64, h: u64, r0: u64, st: u64) {
+    let r: u64 = clamp_radius(w, h, r0)
+    if (st & TS_ON) != 0 {
+        wash(x, y, w, h, r, fscore.role_col(fsbase.R_ACCENT), SELECT_ALPHA)
+        painter.round_ring(render.ctx_painter(fuiapp.ctx()), x as f64, y as f64, w as f64, h as f64, r as f64, 1.0,
+            fscore.role_col(fsbase.R_ACCENT))
+    }
+    state_layer(x, y, w, h, r, st)
+    focus_if(x, y, w, h, r, st)
+}
+
+// `paint` (button-colour or field-colour body with stroke) plus the focus ring, for callbacks that paint their own rect.
+fn body(x: u64, y: u64, w: u64, h: u64, r: u64, st: u64, fill: u32) {
+    paint(x, y, w, h, r, st, fill)
+    focus_if(x, y, w, h, r, st)
+}
+
+// `body` in the button colour of the theme (quick tiles, thumbnails).
+fn body_button(x: u64, y: u64, w: u64, h: u64, r: u64, st: u64) {
+    body(x, y, w, h, r, st, (*theme.theme_colors(fuiapp.theme())).button)
 }

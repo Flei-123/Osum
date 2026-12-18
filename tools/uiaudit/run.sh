@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/uiaudit/run.sh -- static UI audit (layout.py: sidebar+content rows; audit.py: Settings sources): word buttons (Back/Forward/Up/Apply), developer values (hex, ratios,
+# tools/uiaudit/run.sh -- static UI audit (layout.py: sidebar+content rows; statecolor.py: one state painter; audit.py: Settings sources): word buttons (Back/Forward/Up/Apply), developer values (hex, ratios,
 # internal names) and doubled controls. Counter-proof: a doctored copy with the old patterns must be red.
 #   bash tools/uiaudit/run.sh
 set -uo pipefail
@@ -40,6 +40,21 @@ python3 -I tools/uiaudit/layout.py "$D/lay" > "$D/lay.txt"; lorc=$?
 [ $lorc -ne 0 ] && ok "counter-proof: centred nav row is red" || bad "layout counter-proof stayed green"
 sed -i 's/fuiscene.row(col)/fuiscene.split(col)/' "$D/lay/kernel/user/old.fi"
 python3 -I tools/uiaudit/layout.py "$D/lay" > /dev/null && ok "counter-proof: split version is green" || bad "split version flagged"
+# State ratchet: no file outside fuiscene colours hover/pressed/selected/focus itself (statecolor.py, baseline may only sink).
+st=$(python3 -I tools/uiaudit/statecolor.py .); strc=$?
+echo "$st" | grep FINDING
+[ $strc -eq 0 ] && ok "states are coloured by fssurface only ($(echo "$st" | tail -1))" || bad "state colour findings: $(echo "$st" | tail -1)"
+mkdir -p "$D/state/kernel/user"
+cat > "$D/state/kernel/user/old.fi" <<'X'
+fn row_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    if (st & fuiscene.TS_HOT) != 0 {
+        fuiscene.cv_round_rgb(x, y, w, h, 4, uitheme.theme(uitheme.T_BTNHI))
+    }
+    fuiscene.focus_ring(x, y, w, h, 4)
+}
+X
+python3 -I tools/uiaudit/statecolor.py "$D/state" > "$D/state.txt"; strc=$?
+[ $strc -ne 0 ] && grep -q 'old.fi.*colours a state itself' "$D/state.txt" && ok "counter-proof: a private hover colour is red" || bad "state counter-proof stayed green"
 if [ -n "${UIAUDIT_SHOT:-}" ]; then
     MOCK="${UIAUDIT_MOCK:-/root/jarvis/data/projects_kb/orientos/reports/mockups/hpf-personalization.png}"
     sc=$(python3 -I tools/uiaudit/ssim.py "$UIAUDIT_SHOT" "$MOCK" 20,4,1022,738 --min=0.95); src=$?
