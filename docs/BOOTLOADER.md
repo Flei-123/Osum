@@ -20,11 +20,19 @@
   module /root.img
   cmdline modfs osum ...
   ```
-  `default` larger than the entry count falls back to 1 (slot B missing -> slot A).
+  `default` larger than the entry count falls back to 1 (slot B missing -> slot A). `timeout -1` = wait for ever, a missing timeout = 5 s.
 - Handoff: segments are copied into place AFTER ExitBootServices by a trampoline in a low LoaderCode page (own 4 GiB identity map, own GDT, own stack), then long mode -> compat -> paging off -> EFER.LME off -> `jmp entry` with eax=0x2BADB002, ebx=mbi. Reason: under OVMF 0x800000 is ACPI NVS, so the kernel range cannot be allocated before exit (Limine overwrites it too).
 - RSDP: taken from the EFI configuration table and copied into an ACPI-reclaim page below 1 GiB, so the unchanged kernel finds it in the map.
 - Low allocations (mbi, module table, modules, map) are placed from 64 MiB upward (the product kernel sits at 22 MiB and ends near 46 MiB) (the kernel only maps the first GiB and uses windows near 1 GiB, e.g. fb `win=0x3e400000`).
-- Errors (missing/broken config with line number, missing kernel/module, not ELF32, no multiboot header, kernel range not RAM, ExitBootServices failed) are printed. With a single entry the loader returns to the firmware after 5 s; with several entries it opens the menu with a 5 s countdown on the next untried entry (slot fallback) and only returns to the firmware when every entry failed.
+- Errors (missing config / no usable entry, missing kernel/module, not ELF32, no multiboot header, kernel range not RAM, ExitBootServices failed) are printed. With a single entry the loader returns to the firmware after 5 s; with several entries it opens the menu with a 5 s countdown on the next untried entry (slot fallback) and only returns to the firmware when every entry failed.
+
+## Damaged or missing config (18.12.2026)
+- Cause of the night the Surface sat in the menu: a menu countdown stopped at ANY key event (a stray key from the type cover) and then waited for ever; nothing in the config was needed for that.
+- `timeout N` (seconds, max 3600): without the line or with an unreadable value the default 5 s applies. Only `timeout -1` waits for ever. `timeout 0` boots at once (BIOS used to wait for ever on 0).
+- A menu opened by Esc/F8/Shift, or moved with an arrow key that changes the selection, counts down `max(timeout, 30)` s. Other keys are ignored; Enter and digits still choose.
+- Lines the loader cannot read are skipped and counted (`osboot: warning: N unreadable config line(s), first at line L`); entries without a kernel line are dropped; `default` that is missing, not a number or beyond the entry count is 1. UEFI and BIOS share `boot/common/cfg.fi`.
+- No usable entry in `/osboot.cfg` (empty, cut off): the loader reads `/osboot.bak` (`osboot: warning: osboot.cfg has no boot entry, using osboot.bak`). OTA (`oaesp.su_cfg_commit`) moves the old config to `osboot.bak` before the new one is renamed in place; `tools/qa/hw_walk/trial_esp.py` copies it first and installs the new config via `osboot.nw` + hash compare + `mv`, and keeps the old config (and does not reboot) on any failure.
+- Gate: `tools/bootloader/cfgsafe.sh` (OVMF), plus the unreadable-line cases in `run.sh`/`bios.sh`.
 
 ## Default boot: no menu, logo + spinner (r2309)
 - Config keys (all optional): `menu hidden|shown` (default hidden), `keywait <ms>` (key window, default 300, also the minimum logo time), `logo <path>` (default `/osboot.logo`).
@@ -43,7 +51,7 @@
 ## Gate and bench
 - `tools/bootloader/run.sh` also checks the splash at the default mode, 1920x1080 and 1024x768 (logo pixels vs a PIL area-filter reference, edge sharpness with a blocky 2x counter-proof, spinner moved between two dumps) and with a throttled disk (`OSB_DRIVE_OPTS=,throttling.bps-read=3000000`): spinner moved between three dumps taken while the kernel is being read, identical dumps rejected, frame count vs loader time.
 - `tools/bootloader/phases.sh` (RUNS, MARKS): ms from QEMU start to each serial marker, osboot and Limine alternating.
-- `tools/bootloader/run.sh` (STICK_IMG/KERNEL optional, else full stick build): login screen via osboot on OVMF q35+EHCI, i440fx+IDE, q35+NVMe; counter-proofs broken config (line number), missing kernel, missing config (message, return to firmware, no kernel line); `default` beyond the entry count boots entry 1; Limine control stick reaches login without osboot lines.
+- `tools/bootloader/run.sh` (STICK_IMG/KERNEL optional, else full stick build): login screen via osboot on OVMF q35+EHCI, i440fx+IDE, q35+NVMe; counter-proofs unreadable config line (skipped, kernel starts, warning names the line), missing kernel, missing config (message, return to firmware, no kernel line); `default` beyond the entry count boots entry 1; Limine control stick reaches login without osboot lines.
 - `LOADER=osboot bash tools/ovmfboot/run.sh`: the OVMF cases of the ovmfboot gate with osboot (each limine.conf variant converted by mkcfg.py) plus "started by osboot" per UEFI boot; SeaBIOS cases stay on Limine.
 - `tools/bootloader/bench.sh` (RUNS, MACH, BUS, WANT): time from QEMU start to `glogin: rect`, osboot and Limine alternating, both timeout 0.
 - Former hang after `osum: from module` (i440fx+IDE): not the loader. The test stick carried a kernel without the IDE nIEN fix (c2c2b3da); the same stick hangs at the same line with Limine. The kernel reserves mbi page, module table, modules and map by whole frames, so loader data placement is safe.

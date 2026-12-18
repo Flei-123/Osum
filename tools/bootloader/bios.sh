@@ -51,13 +51,18 @@ rm -f "$D/gzonly.base"
 
 python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
 sed '2a bogus value' "$D/single.cfg" > "$D/broken.cfg"
-error_case cbroken "$D/broken.cfg" "config is broken, line 3" "broken config"
+echo "== unreadable config line is skipped, the kernel still starts =="
+bios_with_cfg "$D" cbroken "$D/broken.cfg"
+bios_boot "$D" cbroken "$D/cbroken.base" q35 ide 120 "^smp: cpus"
+rm -f "$D/cbroken.base"
+grep -aq "unreadable config line(s), first at line 3" "$D/cbroken.txt" && ok "broken config: warning names the line" || bad "broken config: warning missing"
+grep -aq "^smp: cpus" "$D/cbroken.txt" && ok "broken config: kernel started" || bad "broken config: kernel not started"
 sed 's#^kernel .*#kernel /missing.mb#' "$D/single.cfg" > "$D/nokern.cfg"
 error_case cnokern "$D/nokern.cfg" "kernel not found: /missing.mb" "missing kernel"
 error_case cnocfg - "config not found: /osboot.cfg" "missing config"
 
 echo "== menu shown: Enter boots the default =="
-python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/menu.cfg" --timeout 0 --menu shown > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/menu.cfg" --timeout -1 --menu shown > /dev/null
 bios_with_cfg "$D" cmenu "$D/menu.cfg"
 bios_start "$D" cmenu "$D/cmenu.base" q35 ide
 if osb_wait_text "$D" cmenu "boot menu" 60; then

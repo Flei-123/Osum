@@ -40,6 +40,17 @@ error_case() {
     grep -aq "^smp: cpus\|osum: " "$t" && bad "$label: kernel started anyway" || ok "$label: kernel not started"
 }
 
+# A line the loader cannot read is reported and skipped; the entry still boots (tools/bootloader/cfgsafe.sh has the rest).
+tolerated_case() {
+    local name=$1 cfg=$2 want=$3 label=$4
+    echo "== $label is skipped, the kernel still starts =="
+    osb_with_cfg "$D" "$name" "$cfg"
+    osb_boot "$D" "$name" "$D/$name.base" q35 ehci 60 "^smp: cpus"
+    rm -f "$D/$name.base"
+    grep -aq "$want" "$D/$name.txt" && ok "$label: warning '$want'" || bad "$label: warning '$want' missing"
+    grep -aq "^smp: cpus" "$D/$name.txt" && ok "$label: kernel started" || bad "$label: kernel not started"
+}
+
 login_case eq35 q35 ehci "OVMF q35 + EHCI stick"
 login_case ex35 q35 xhci "OVMF q35 + xHCI-only stick"
 grep -aq "usb: port=[0-9]* .*driver=msc" "$D/ex35.txt" && ok "xHCI stick: mass storage bound by xHCI" || bad "xHCI stick: xHCI did not bind the stick"
@@ -59,7 +70,7 @@ rm -f "$D/gzonly.base"
 
 python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
 sed '2a bogus value' "$D/single.cfg" > "$D/broken.cfg"
-error_case cbroken "$D/broken.cfg" "config is broken, line 3" "broken config"
+tolerated_case cbroken "$D/broken.cfg" "unreadable config line(s), first at line 3" "unreadable config line"
 sed 's#^kernel .*#kernel /missing.mb#' "$D/single.cfg" > "$D/nokern.cfg"
 error_case cnokern "$D/nokern.cfg" "kernel not found: /missing.mb" "missing kernel"
 
