@@ -128,7 +128,7 @@ def run(argv, device):
     bridge = Bridge(device=device.bridge_id)
     if not bridge.online():
         raise SystemExit("device %s is offline" % device.bridge_id)
-    if trial_device.build_of(trial_esp.device_text(bridge, "/bin/cat /proc/version")) < min_build:
+    if trial_device.build_of(trial_esp.device_text(bridge, "/bin/ota system status")) < min_build:
         raise SystemExit("build below %d: apply the feed first (gpu_trial.py apply LOG)" % min_build)
     owner = "l1ss_trial.py pid %d" % os.getpid()
     trial_run.acquire_lock(device.lock_file, owner)
