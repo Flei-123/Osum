@@ -70,6 +70,8 @@ echo "  INFO  $(grep -a -m1 "^aspm=" "$D/pcie.txt") | $(grep -a -m1 "^d3hot=" "$
 has "$D/pcie.txt" "aspm=" "/proc/pcie reports aspm="
 has "$D/pcie.txt" "d3hot=" "/proc/pcie reports d3hot="
 has "$D/pcie.txt" "noaspm=0" "ASPM policy not disabled by default"
+has "$D/pcie.txt" "l1ss=0 word=0" "L1 substates stay untouched without the word pcil1ss"
+hasnot "$D/pcie.txt" "l1ss link" "no substate link line without the word"
 has "$D/nvme.txt" "apst=" "/proc/nvme reports apst="
 has "$D/nvme.txt" "ready=1" "NVMe still ready with the APST step in init"
 
@@ -81,4 +83,13 @@ has "$D/pcie-off.txt" "aspm=0" "noaspm: no link touched"
 runwm noapst 8 "noapst" "${PM_QEMU[@]}"
 section NVME END "$D/noapst.txt" > "$D/nvme-off.txt"
 has "$D/nvme-off.txt" "apst=3" "noapst: APST left off (state 3)"
+
+echo "== 4. opt-in pcil1ss: one substate line per ASPM link =="
+runwm pcil1ss 8 "pcil1ss" "${PM_QEMU[@]}"
+section PCIE NVME "$D/pcil1ss.txt" > "$D/pcie-l1ss.txt"
+has "$D/pcie-l1ss.txt" "word=1" "pcil1ss: the word is reported"
+LINKS=$(sed -n 's/^aspm=\([0-9]*\).*/\1/p' "$D/pcie-l1ss.txt" | head -1)
+LINES=$(grep -ac "^l1ss link" "$D/pcie-l1ss.txt")
+[ "${LINKS:-x}" = "${LINES:-y}" ] && ok "pcil1ss: $LINES substate line(s) for $LINKS ASPM link(s)" || bad "pcil1ss: $LINES substate lines for ${LINKS:-?} ASPM links"
+echo "  INFO  $(grep -a -m1 "^l1ss link" "$D/pcie-l1ss.txt" || echo 'no link line (QEMU root port has no ASPM link)')"
 finish

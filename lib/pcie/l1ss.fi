@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// PCIe L1 PM Substates (L1.1 / L1.2) register planning for one link: which substates both ends allow, T_POWER_ON,
+// Common_Mode_Restore_Time and LTR_L1.2_THRESHOLD. Port of the rules in Linux drivers/pci/pcie/aspm.c
+// (aspm_l1ss_init, aspm_calc_l12_info, encode_l12_threshold) and PCIe base spec 5.5.3. Pure functions on the two
+// L1SS capability dwords: no config access here, so the kernel module and the host oracle share the same code.
+//
+// Layout of the L1SS extended capability (id 0x1E): +4 capabilities, +8 control 1, +0xC control 2.
+
+export { CAP_ID, REG_CAP, REG_CTL1, REG_CTL2, CTL1_ENABLE_MASK, L12_BITS,
+         enable_bits, common_mode_us, power_on_us, ctl2_value, threshold_us, ctl1_value, ctl1_mask, encode_threshold }
+
+const CAP_ID: u64 = 0x1E
+const REG_CAP: u64 = 4
+const REG_CTL1: u64 = 8
+const REG_CTL2: u64 = 0xC
+
+// Capability bits 0..3 and control 1 enable bits 0..3 share one layout:
+// PCI-PM L1.2, PCI-PM L1.1, ASPM L1.2, ASPM L1.1.
+const CTL1_PCIPM_L12: u64 = 1
+const CTL1_ASPM_L12: u64 = 4
+const CTL1_ENABLE_MASK: u64 = 0xF
+const L12_BITS: u64 = CTL1_PCIPM_L12 | CTL1_ASPM_L12
+
+const CAP_CM_SHIFT: u64 = 8
+const CAP_CM_MASK: u64 = 0xFF
+const CAP_PWRON_SCALE_SHIFT: u64 = 16
+const CAP_PWRON_SCALE_MASK: u64 = 3
+const CAP_PWRON_VALUE_SHIFT: u64 = 19
+const CAP_PWRON_VALUE_MASK: u64 = 0x1F
+
+const CTL1_CM_SHIFT: u64 = 8
+const CTL1_THR_VALUE_SHIFT: u64 = 16
+const CTL1_THR_SCALE_SHIFT: u64 = 29
+const CTL2_PWRON_VALUE_SHIFT: u64 = 3
+const CTL1_CM_MASK: u64 = 0xFF << 8
+const CTL1_THR_MASK: u64 = (0x3FF << 16) | (7 << 29)
+
+// T_POWER_ON scale field: 0 = 2 us, 1 = 10 us, 2 = 100 us, 3 reserved.
+const PWRON_US_SCALE0: u64 = 2
+const PWRON_US_SCALE1: u64 = 10
+const PWRON_US_SCALE2: u64 = 100
+const PWRON_SCALE_RESERVED: u64 = 3
+
+// PCIe r3.1 figures 5-16/5-17: T(POWER_OFF) is at most 2 us and T(L1.2) at least 4 us.
+const THRESHOLD_BASE_US: u64 = 2 + 4
+
+// LTR_L1.2_THRESHOLD: 10 bit value, scale 0..5 = 1 ns, 32 ns, 1024 ns, 32768 ns, 1048576 ns, 33554432 ns.
+const THR_VALUE_BITS: u64 = 10
+const THR_VALUE_MAX: u64 = 0x3FF
+const THR_SCALE_MAX: u64 = 5
+const THR_SCALE_STEP_BITS: u64 = 5
+const NS_PER_US: u64 = 1000
+
+fn power_on_us(cap: u64) -> u64 {
+    let scale: u64 = (cap >> CAP_PWRON_SCALE_SHIFT) & CAP_PWRON_SCALE_MASK
+    let value: u64 = (cap >> CAP_PWRON_VALUE_SHIFT) & CAP_PWRON_VALUE_MASK
+    if scale == 0 {
+        return value * PWRON_US_SCALE0
+    }
+    if scale == 1 {
+        return value * PWRON_US_SCALE1
+    }
+    if scale == 2 {
+        return value * PWRON_US_SCALE2
+    }
+    return 0
+}
+
+fn pwron_reserved(cap: u64) -> bool {
+    return ((cap >> CAP_PWRON_SCALE_SHIFT) & CAP_PWRON_SCALE_MASK) == PWRON_SCALE_RESERVED
+}
+
+fn common_mode_us(parent_cap: u64, child_cap: u64) -> u64 {
+    let p: u64 = (parent_cap >> CAP_CM_SHIFT) & CAP_CM_MASK
+    let c: u64 = (child_cap >> CAP_CM_SHIFT) & CAP_CM_MASK
+    if c > p {
+        return c
+    }
+    return p
+}
+
+// Substates both ends support (control 1 enable bits). L1.2 needs LTR on the whole link: without latency reports
+// the port cannot know when the endpoint tolerates the long exit. A reserved T_POWER_ON scale also rules L1.2 out.
+fn enable_bits(parent_cap: u64, child_cap: u64, ltr_on: bool) -> u64 {
+    var bits: u64 = parent_cap & child_cap & CTL1_ENABLE_MASK
+    if !ltr_on || pwron_reserved(parent_cap) || pwron_reserved(child_cap) {
+        bits = bits & (~L12_BITS)
+    }
+    return bits
+}
+
+// The slower of the two ends decides how long the link needs to power back up.
+fn pwron_source(parent_cap: u64, child_cap: u64) -> u64 {
+    if power_on_us(parent_cap) > power_on_us(child_cap) {
+        return parent_cap
+    }
+    return child_cap
+}
+
+// Control 2: T_POWER_ON scale (bits 1:0) and value (bits 7:3) of the slower end, written to both ends.
+fn ctl2_value(parent_cap: u64, child_cap: u64) -> u64 {
+    let src: u64 = pwron_source(parent_cap, child_cap)
+    let scale: u64 = (src >> CAP_PWRON_SCALE_SHIFT) & CAP_PWRON_SCALE_MASK
+    let value: u64 = (src >> CAP_PWRON_VALUE_SHIFT) & CAP_PWRON_VALUE_MASK
+    return scale | (value << CTL2_PWRON_VALUE_SHIFT)
+}
+
+// Time to go L0 -> L1.2 -> L0: an endpoint must report at least this much latency tolerance (LTR) before the link sleeps.
+fn threshold_us(parent_cap: u64, child_cap: u64) -> u64 {
+    return THRESHOLD_BASE_US + common_mode_us(parent_cap, child_cap) + power_on_us(pwron_source(parent_cap, child_cap))
+}
+
+// (scale << 10) | value with the smallest scale whose 10 bit value holds the time (same cut-offs as Linux).
+fn encode_threshold(us: u64) -> u64 {
+    let ns: u64 = us * NS_PER_US
+    var scale: u64 = 0
+    while scale < THR_SCALE_MAX && ns > (THR_VALUE_MAX << (scale * THR_SCALE_STEP_BITS)) {
+        scale = scale + 1
+    }
+    var value: u64 = ns >> (scale * THR_SCALE_STEP_BITS)
+    if value > THR_VALUE_MAX {
+        value = THR_VALUE_MAX
+    }
+    return (scale << THR_VALUE_BITS) | value
+}
+
+// Control 1 of one end: enables and threshold; only the upstream (parent) end carries Common_Mode_Restore_Time.
+fn ctl1_value(parent_cap: u64, child_cap: u64, ltr_on: bool, is_parent: bool) -> u64 {
+    let enables: u64 = enable_bits(parent_cap, child_cap, ltr_on)
+    if (enables & L12_BITS) == 0 {
+        return enables
+    }
+    let thr: u64 = encode_threshold(threshold_us(parent_cap, child_cap))
+    var v: u64 = enables | ((thr & THR_VALUE_MAX) << CTL1_THR_VALUE_SHIFT) | ((thr >> THR_VALUE_BITS) << CTL1_THR_SCALE_SHIFT)
+    if is_parent {
+        v = v | (common_mode_us(parent_cap, child_cap) << CTL1_CM_SHIFT)
+    }
+    return v
+}
+
+// The bits of control 1 this plan owns: everything else in the register is reserved and must be preserved on write.
+fn ctl1_mask(is_parent: bool) -> u64 {
+    let m: u64 = CTL1_ENABLE_MASK | CTL1_THR_MASK
+    if is_parent {
+        return m | CTL1_CM_MASK
+    }
+    return m
+}

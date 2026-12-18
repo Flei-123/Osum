@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// PCIe L1 PM Substates (L1.1 / L1.2) on the links where bus/pcipm.fi already enabled ASPM L1: ASPM L1 alone parks the
+// link in L1 but keeps its reference clock and PHY power, which holds the SoC in package C2 (Surface Laptop 4 NVMe,
+// docs/INTEL-GPU.md 22.4). The plan (which substates, T_POWER_ON, Common_Mode_Restore_Time, LTR_L1.2_THRESHOLD) comes
+// from lib/pcie/l1ss (Linux aspm.c rules); this file only walks the links and writes the registers.
+// Opt-in with the boot word `pcil1ss`; a failed read-back switches the link's substates off again.
+// Diagnostics: `l1ss=` line and `l1ss link` lines of /proc/pcie.
+
+import lib.kstate
+import lib.procw
+import lib.modes.words_idle
+import bus.pci
+import bus.pcipm
+import pcie.l1ss
+
+export { run, render, programmed }
+
+const MAX_LINKS: u64 = 16
+const EXP_LNKCTL: u64 = 0x10
+const LNKCTL_ASPM_MASK: u64 = 3
+
+const STAT_NONE: u64 = 0
+const STAT_OK: u64 = 1
+const STAT_NO_CAP: u64 = 2
+const STAT_NO_COMMON: u64 = 3
+const STAT_READBACK: u64 = 4
+
+static mut link_port: [u64; 16] = [0 as u64; 16]
+static mut link_stat: [u64; 16] = [0 as u64; 16]
+static mut link_en: [u64; 16] = [0 as u64; 16]
+static mut link_ctl1: [u64; 16] = [0 as u64; 16]
+static mut link_ctl2: [u64; 16] = [0 as u64; 16]
+static mut link_thr: [u64; 16] = [0 as u64; 16]
+static mut link_pcap: [u64; 16] = [0 as u64; 16]
+static mut link_ccap: [u64; 16] = [0 as u64; 16]
+static mut n_links: [u64; 1] = [0]
+static mut n_programmed: [u64; 1] = [0]
+static mut word_on: [u64; 1] = [0]
+
+fn programmed() -> u64 {
+    return n_programmed[0]
+}
+
+// Read-modify-write of control 1: only the fields this plan owns change, reserved bits stay as read.
+fn write_ctl1(bdf: u64, off: u64, mask: u64, value: u64) {
+    let old: u64 = pci.cfg_read32(bdf, off + l1ss.REG_CTL1)
+    pci.cfg_write32(bdf, off + l1ss.REG_CTL1, (old & (~mask)) | value)
+}
+
+fn clear_enables(bdf: u64, off: u64) {
+    write_ctl1(bdf, off, l1ss.CTL1_ENABLE_MASK, 0)
+}
+
+// Spec: the substate enables may only change while ASPM L1 is off at both ends. Returns the old LNKCTL ASPM bits.
+fn aspm_off(bdf: u64) -> u64 {
+    let exp: u64 = pci.cap_find(bdf, pci.CAP_EXPRESS)
+    let ctl: u64 = pci.cfg_read16(bdf, exp + EXP_LNKCTL)
+    pci.cfg_write16(bdf, exp + EXP_LNKCTL, ctl & (~LNKCTL_ASPM_MASK))
+    return ctl & LNKCTL_ASPM_MASK
+}
+
+fn aspm_restore(bdf: u64, aspm: u64) {
+    let exp: u64 = pci.cap_find(bdf, pci.CAP_EXPRESS)
+    let ctl: u64 = pci.cfg_read16(bdf, exp + EXP_LNKCTL)
+    pci.cfg_write16(bdf, exp + EXP_LNKCTL, (ctl & (~LNKCTL_ASPM_MASK)) | aspm)
+}
+
+// Order as in Linux pcie_config_aspm_link: T_POWER_ON and threshold first with all substates off, then enable
+// the parent, then the child; L1 comes back child first (the same order pcipm uses).
+fn write_plan(port: u64, poff: u64, ep: u64, eoff: u64, pcap: u64, ccap: u64, ltr: bool) {
+    let c1p: u64 = l1ss.ctl1_value(pcap, ccap, ltr, true)
+    let c1c: u64 = l1ss.ctl1_value(pcap, ccap, ltr, false)
+    let mp: u64 = l1ss.ctl1_mask(true)
+    let mc: u64 = l1ss.ctl1_mask(false)
+    let c2: u64 = l1ss.ctl2_value(pcap, ccap)
+    clear_enables(ep, eoff)
+    clear_enables(port, poff)
+    pci.cfg_write32(port, poff + l1ss.REG_CTL2, c2)
+    pci.cfg_write32(ep, eoff + l1ss.REG_CTL2, c2)
+    write_ctl1(port, poff, mp, c1p & (~l1ss.CTL1_ENABLE_MASK))
+    write_ctl1(ep, eoff, mc, c1c & (~l1ss.CTL1_ENABLE_MASK))
+    write_ctl1(port, poff, mp, c1p)
+    write_ctl1(ep, eoff, mc, c1c)
+}
+
+fn readback_ok(port: u64, poff: u64, ep: u64, eoff: u64, en: u64) -> bool {
+    let p: u64 = pci.cfg_read32(port, poff + l1ss.REG_CTL1) & l1ss.CTL1_ENABLE_MASK
+    let c: u64 = pci.cfg_read32(ep, eoff + l1ss.REG_CTL1) & l1ss.CTL1_ENABLE_MASK
+    return p == en && c == en
+}
+
+fn program_link(slot: u64, port: u64, ep: u64, ltr: bool) {
+    link_port[slot as usize] = port
+    link_stat[slot as usize] = STAT_NONE
+    let poff: u64 = pci.ext_cap_find(port, l1ss.CAP_ID)
+    let eoff: u64 = pci.ext_cap_find(ep, l1ss.CAP_ID)
+    if poff == 0 || eoff == 0 {
+        link_stat[slot as usize] = STAT_NO_CAP
+        return
+    }
+    let pcap: u64 = pci.cfg_read32(port, poff + l1ss.REG_CAP)
+    let ccap: u64 = pci.cfg_read32(ep, eoff + l1ss.REG_CAP)
+    link_pcap[slot as usize] = pcap
+    link_ccap[slot as usize] = ccap
+    let en: u64 = l1ss.enable_bits(pcap, ccap, ltr)
+    if en == 0 {
+        link_stat[slot as usize] = STAT_NO_COMMON
+        return
+    }
+    let ep_aspm: u64 = aspm_off(ep)
+    let port_aspm: u64 = aspm_off(port)
+    write_plan(port, poff, ep, eoff, pcap, ccap, ltr)
+    let good: bool = readback_ok(port, poff, ep, eoff, en)
+    if !good {
+        clear_enables(ep, eoff)
+        clear_enables(port, poff)
+    }
+    aspm_restore(ep, ep_aspm)
+    aspm_restore(port, port_aspm)
+    link_en[slot as usize] = en
+    link_ctl1[slot as usize] = pci.cfg_read32(port, poff + l1ss.REG_CTL1)
+    link_ctl2[slot as usize] = pci.cfg_read32(port, poff + l1ss.REG_CTL2)
+    link_thr[slot as usize] = l1ss.threshold_us(pcap, ccap)
+    link_stat[slot as usize] = STAT_READBACK
+    if good {
+        link_stat[slot as usize] = STAT_OK
+        n_programmed[0] = n_programmed[0] + 1
+    }
+}
+
+// Call after pcipm.run: the links are the ones that agreed on ASPM L1.
+fn run(state: u64) {
+    n_links[0] = 0
+    n_programmed[0] = 0
+    word_on[0] = 0
+    if !kstate.mode_on(state, words_idle.M_PCIL1SS) {
+        return
+    }
+    word_on[0] = 1
+    var i: u64 = 0
+    while i < pcipm.aspm_chains() && i < MAX_LINKS {
+        program_link(i, pcipm.link_port_at(i), pcipm.link_ep_at(i), pcipm.link_has_ltr(i))
+        n_links[0] = i + 1
+        i = i + 1
+    }
+}
+
+fn put_bdf(bdf: u64) {
+    var sep: [u8; 3] = ":.\0"
+    procw.put_hex(pci.bdf_bus(bdf), 2)
+    procw.put_c(sep[0] as u64)
+    procw.put_hex(pci.bdf_dev(bdf), 2)
+    procw.put_c(sep[1] as u64)
+    procw.put_hex(pci.bdf_fn(bdf), 1)
+}
+
+fn render_link(i: u64) {
+    var k_link: [u8; 11] = "l1ss link \0"
+    var k_stat: [u8; 7] = " stat=\0"
+    var k_en: [u8; 5] = " en=\0"
+    var k_c1: [u8; 7] = " ctl1=\0"
+    var k_c2: [u8; 7] = " ctl2=\0"
+    var k_thr: [u8; 9] = " thr_us=\0"
+    var k_pc: [u8; 7] = " pcap=\0"
+    var k_cc: [u8; 7] = " ccap=\0"
+    procw.put_s((&k_link[0]) as u64)
+    put_bdf(link_port[i as usize])
+    procw.put_s((&k_stat[0]) as u64)
+    procw.put_dec(link_stat[i as usize])
+    procw.put_s((&k_en[0]) as u64)
+    procw.put_hex(link_en[i as usize], 1)
+    procw.put_s((&k_c1[0]) as u64)
+    procw.put_hex(link_ctl1[i as usize], 8)
+    procw.put_s((&k_c2[0]) as u64)
+    procw.put_hex(link_ctl2[i as usize], 8)
+    procw.put_s((&k_thr[0]) as u64)
+    procw.put_dec(link_thr[i as usize])
+    procw.put_s((&k_pc[0]) as u64)
+    procw.put_hex(link_pcap[i as usize], 8)
+    procw.put_s((&k_cc[0]) as u64)
+    procw.put_hex(link_ccap[i as usize], 8)
+    procw.put_c(10)
+}
+
+// stat: 0 untouched, 1 programmed, 2 no L1SS capability, 3 no common substate, 4 read-back mismatch (switched off again).
+fn render() {
+    var k_l1ss: [u8; 6] = "l1ss=\0"
+    var k_word: [u8; 7] = " word=\0"
+    procw.put_s((&k_l1ss[0]) as u64)
+    procw.put_dec(n_programmed[0])
+    procw.put_s((&k_word[0]) as u64)
+    procw.put_dec(word_on[0])
+    procw.put_c(10)
+    var i: u64 = 0
+    while i < n_links[0] {
+        render_link(i)
+        i = i + 1
+    }
+}

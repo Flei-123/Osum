@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/pcie/l1ss. One command per stdin line, decimal fields, one answer line each:
+//   P <parent cap> <child cap> <ltr 0|1>   -> en= c1p= c1c= c2= m1p= m1c= thr_us= cm= on=
+//   T <microseconds>                       -> thr= (encoded scale<<10|value)
+import std.rt
+import oracleio.line
+import pcie.l1ss
+
+fn read_u64(p: u64, len: usize, at: *mut usize) -> u64 {
+    let v: i64 = line.num_field(p, len, at)
+    if v < 0 {
+        return 0
+    }
+    return v as u64
+}
+
+fn field(name: str, v: u64) {
+    line.out_text(name)
+    line.out_num(v)
+    line.out_char(32)
+}
+
+fn plan_cmd(p: u64, len: usize, at: *mut usize) {
+    let pcap: u64 = read_u64(p, len, at)
+    let ccap: u64 = read_u64(p, len, at)
+    let ltr: bool = read_u64(p, len, at) != 0
+    field("en=", l1ss.enable_bits(pcap, ccap, ltr))
+    field("c1p=", l1ss.ctl1_value(pcap, ccap, ltr, true))
+    field("c1c=", l1ss.ctl1_value(pcap, ccap, ltr, false))
+    field("c2=", l1ss.ctl2_value(pcap, ccap))
+    field("m1p=", l1ss.ctl1_mask(true))
+    field("m1c=", l1ss.ctl1_mask(false))
+    field("thr_us=", l1ss.threshold_us(pcap, ccap))
+    field("cm=", l1ss.common_mode_us(pcap, ccap))
+    field("on=", l1ss.power_on_us(pcap))
+}
+
+fn run_line(p: u64, len: usize) {
+    let cmd: u64 = rt.ld8(p, 0) as u64
+    var at: usize = 1
+    if cmd == 80 {
+        plan_cmd(p, len, &at)
+    } else if cmd == 84 {
+        field("thr=", l1ss.encode_threshold(read_u64(p, len, &at)))
+    } else {
+        line.out_text("bad command")
+    }
+    line.out_line()
+}
+
+fn main() -> i32 {
+    if !line.each_line(run_line) {
+        return 1
+    }
+    return 0
+}
