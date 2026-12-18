@@ -23,7 +23,7 @@ codes, certificate problems, DHCP, no-internet each have their own text.
 ## Automatic setup
 - Method `auto` (default): the AP only says "802.1X"; the peer takes whichever of PEAP / TTLS the server proposes and Naks
   anything else listing both. If the server then fails, the reason is `eap-no-method` and the types it asked for are shown.
-  Inner method: PEAP = MSCHAPv2; TTLS = PAP (inside TLS). TTLS-MSCHAPv2 is not implemented yet.
+  Inner method: PEAP = MSCHAPv2; TTLS = PAP (inside TLS). TTLS inner MSCHAPv2: `--inner mschapv2` (wlan.eap `inner mschapv2`); no per-SSID memory of the settled method yet.
 - Server certificate, default = trust on first use with a question: without CA and pin, the handshake runs, user name and
   password are NOT sent, the attempt ends with `cert-unknown` and shows subject / issuer / SHA-256. "Connect" then stores the
   fingerprint for that SSID (`/etc/wlan.profiles`, last field of the `E` line) and reconnects with `--pin`. A later

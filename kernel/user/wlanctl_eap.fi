@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // kernel/user/wlanctl_eap.fi -- `wlanctl connect SSID --eap auto|peap|ttls --user U --password P
-// [--anon A] [--ca PEM] [--domain NAME] [--pin HEX64] [--trust none|first]`: WPA2/WPA3-Enterprise (802.1X).
+// [--anon A] [--ca PEM] [--domain NAME] [--pin HEX64] [--trust none|first]
+// [--inner pap|mschapv2]`: WPA2/WPA3-Enterprise (802.1X).
 // Writes the profile (/etc/wlan.conf: ssid + `eap <method>`) and the credentials for /bin/eapd
 // (/etc/wlan.eap, 0600), rejoins and prints eapd's verdict (/run/eapd.status, incl. the server
 // certificate fingerprint). Without --ca, --pin or --trust the first contact stops before the login
@@ -30,9 +31,10 @@ const O_CA: u64 = 4
 const O_DOMAIN: u64 = 5
 const O_TRUST: u64 = 6
 const O_PIN: u64 = 7
-const O_COUNT: u64 = 8
+const O_INNER: u64 = 8
+const O_COUNT: u64 = 9
 
-static mut OPTS: [u64; 8] = [0 as u64; 8]
+static mut OPTS: [u64; 9] = [0 as u64; 9]
 static mut EAP_TEXT: [u8; 2048] = [0 as u8; 2048]
 static mut EAP_AT: u64 = 0
 static mut STATUS: [u8; 512] = [0 as u8; 512]
@@ -52,6 +54,8 @@ fn option_slot(name: u64) -> u64 {
     var k_domain: [u8; 9] = "--domain\0"
     var k_trust: [u8; 8] = "--trust\0"
     var k_pin: [u8; 6] = "--pin\0"
+    var k_inner: [u8; 8] = "--inner\0"
+    if ulib.streq(name, (&k_inner[0 as usize]) as u64) { return O_INNER }
     if ulib.streq(name, (&k_pin[0 as usize]) as u64) { return O_PIN }
     if ulib.streq(name, (&k_eap[0 as usize]) as u64) { return O_EAP }
     if ulib.streq(name, (&k_user[0 as usize]) as u64) { return O_USER }
@@ -81,7 +85,7 @@ fn parse_options(args: u64) -> bool {
         OPTS[slot as usize] = v
         at = at + 2
     }
-    return OPTS[O_USER as usize] != 0 && OPTS[O_PASSWORD as usize] != 0 && method_ok() && trust_ok()
+    return OPTS[O_USER as usize] != 0 && OPTS[O_PASSWORD as usize] != 0 && method_ok() && trust_ok() && inner_ok()
 }
 
 fn method_ok() -> bool {
@@ -91,6 +95,14 @@ fn method_ok() -> bool {
     let m: u64 = OPTS[O_EAP as usize]
     return ulib.streq(m, (&m_peap[0 as usize]) as u64) || ulib.streq(m, (&m_ttls[0 as usize]) as u64)
         || ulib.streq(m, (&m_auto[0 as usize]) as u64)
+}
+
+// `--inner pap|mschapv2`: TTLS phase 2 method (PEAP ignores it).
+fn inner_ok() -> bool {
+    var i_pap: [u8; 4] = "pap\0"
+    var i_chap: [u8; 9] = "mschapv2\0"
+    let v: u64 = OPTS[O_INNER as usize]
+    return v == 0 || ulib.streq(v, (&i_pap[0 as usize]) as u64) || ulib.streq(v, (&i_chap[0 as usize]) as u64)
 }
 
 // `--trust none`: eapd skips the CA check and the pin. `--trust first`: silent trust on first use.
@@ -147,6 +159,7 @@ fn write_creds() -> u64 {
     var k_domain: [u8; 8] = "domain \0"
     var k_trust: [u8; 7] = "trust \0"
     var k_pin: [u8; 5] = "pin \0"
+    var k_inner: [u8; 7] = "inner \0"
     text_wipe()
     text_line((&k_method[0 as usize]) as u64, O_EAP)
     text_line((&k_identity[0 as usize]) as u64, O_USER)
@@ -156,6 +169,7 @@ fn write_creds() -> u64 {
     text_line((&k_domain[0 as usize]) as u64, O_DOMAIN)
     text_line((&k_trust[0 as usize]) as u64, O_TRUST)
     text_line((&k_pin[0 as usize]) as u64, O_PIN)
+    text_line((&k_inner[0 as usize]) as u64, O_INNER)
     return text_store((&path[0 as usize]) as u64)
 }
 
@@ -197,7 +211,7 @@ fn report_eapd() {
 }
 
 fn cmd_connect_eap(args: u64) -> u64 {
-    var s_use: [u8; 144] = "usage: wlanctl connect SSID --eap auto|peap|ttls --user U --password P [--anon A] [--ca PEM] [--domain NAME] [--pin HEX64] [--trust none|first]\0"
+    var s_use: [u8; 167] = "usage: wlanctl connect SSID --eap auto|peap|ttls --user U --password P [--anon A] [--ca PEM] [--domain NAME] [--pin HEX64] [--trust none|first] [--inner pap|mschapv2]\0"
     var s_bad_ssid: [u8; 40] = "SSID must be 1..32 printable characters\0"
     var s_nodrv: [u8; 17] = "driver not ready\0"
     var s_write: [u8; 40] = "cannot write /etc/wlan.eap or wlan.conf\0"

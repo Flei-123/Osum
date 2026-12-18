@@ -1,6 +1,6 @@
 # lib/eap — 802.1X / EAP (WPA2-Enterprise) peer
 
-Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCHAPv2, TTLS/PAP).
+Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCHAPv2, TTLS/PAP or TTLS/MSCHAPv2).
 
 - `mschapv2.fi` — MS-CHAPv2 peer math (RFC 2759) + MPPE keys / plain EAP-MSCHAPv2 MSK (RFC 3079).
   Uses `lib/crypto/md4.fi`, `sha1.fi`, `des.fi`. Inside PEAP/TTLS the PMK comes from the TLS keying
@@ -13,6 +13,7 @@ Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCH
 - `peap.fi` — PEAPv0 phase 2: compressed inner EAP (Identity, MSCHAPv2) and the closing Result TLV.
   Crypto binding is not sent (optional in hostapd, unknown to FreeRADIUS).
 - `ttls.fi` — TTLSv0 phase 2 PAP: User-Name / User-Password AVPs.
+- `ttlschap.fi` — TTLSv0 phase 2 MSCHAPv2 (RFC 5281 11.2.4): User-Name + MS-CHAP-Challenge + MS-CHAP2-Response AVPs (challenge derived from the TLS PRF "ttls challenge"), verifies the server's MS-CHAP2-Success "S=" (server proof). Chosen with `inner mschapv2` in /etc/wlan.eap (`peer_set_ttls_chap`).
 - `peer.fi` — the state machine (`peer_receive` per EAP packet): Identity (anonymous outer identity),
   Nak to the configured method, TLS 1.2 over `lib/tls/memio.fi`, MSK = TLS PRF "client EAP
   encryption" (PEAP) / "ttls keying material" (TTLS), PMK = MSK[0..32]. EAP-Success counts only after

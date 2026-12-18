@@ -42,6 +42,12 @@ printf 'identity bob\npassword x\n' > "$D/default.eap"
 check "no method line = automatic, no trust line = ask" "$("$D/conf" load "$D/default.eap")" "ok auto bob pin=-"
 printf 'method peap\nidentity bob\npassword x\ntrust anything\n' > "$D/bad.trust"
 check "unknown trust policy refused" "$("$D/conf" load "$D/bad.trust")" "refused"
+printf 'method ttls\nidentity bob\npassword x\ninner mschapv2\n' > "$D/chap.eap"
+check "inner mschapv2 accepted" "$("$D/conf" load "$D/chap.eap")" "ok ttls bob inner=mschapv2 pin=-"
+printf 'method ttls\nidentity bob\npassword x\ninner pap\n' > "$D/pap.eap"
+check "inner pap accepted" "$("$D/conf" load "$D/pap.eap")" "ok ttls bob pin=-"
+printf 'method ttls\nidentity bob\npassword x\ninner chap\n' > "$D/badinner.eap"
+check "unknown inner method refused" "$("$D/conf" load "$D/badinner.eap")" "refused"
 
 # Controls: a broken library copy must turn this gate red (run with CONF_CONTROL=1 set by itself).
 if [ -z "${CONF_CONTROL:-}" ]; then

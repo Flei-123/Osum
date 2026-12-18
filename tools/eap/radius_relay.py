@@ -40,8 +40,8 @@ def start_hostapd(work, certs, port):
     with open(os.path.join(work, "users"), "w", encoding="utf-8") as f:
         f.write(f'"{TTLS_ONLY_OUTER}" TTLS\n')
         f.write('* PEAP,TTLS\n')
-        f.write(f'"{USER}" MSCHAPV2,TTLS-PAP "{PASSWORD}" [2]\n')
-        f.write(f'"{UTF8_USER}" MSCHAPV2,TTLS-PAP "{UTF8_PASSWORD}" [2]\n')
+        f.write(f'"{USER}" MSCHAPV2,TTLS-PAP,TTLS-MSCHAPV2 "{PASSWORD}" [2]\n')
+        f.write(f'"{UTF8_USER}" MSCHAPV2,TTLS-PAP,TTLS-MSCHAPV2 "{UTF8_PASSWORD}" [2]\n')
     with open(os.path.join(work, "clients"), "w") as f:
         f.write(f"127.0.0.1/32 {SECRET.decode()}\n")
     conf = os.path.join(work, "hostapd.conf")
@@ -292,6 +292,9 @@ def main():
         success("PEAP UTF-8 password", "peap", UTF8_USER, UTF8_PASSWORD)
         success("TTLS/PAP: MSK == MS-MPPE keys", "ttls", USER, PASSWORD)
         failure("TTLS wrong password -> rejected", "ttls", USER, "wrong", FAIL_REJECTED)
+        success("TTLS/MSCHAPv2: MSK == MS-MPPE keys", "ttls-mschapv2", USER, PASSWORD)
+        success("TTLS/MSCHAPv2 UTF-8 password", "ttls-mschapv2", UTF8_USER, UTF8_PASSWORD)
+        failure("TTLS/MSCHAPv2 wrong password -> rejected", "ttls-mschapv2", USER, "wrong", FAIL_REJECTED)
         success("PEAP verified against the right CA + name", "peap", USER, PASSWORD, "1", ca,
                 SERVER_NAME)
         failure("PEAP refuses an unknown CA: reason cert-untrusted", "peap", USER, PASSWORD,

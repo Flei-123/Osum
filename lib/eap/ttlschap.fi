@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MPL-2.0
+// EAP-TTLSv0 phase 2 with MSCHAPv2 (RFC 5281 11.2.4, RFC 2548 2.3.1/2.3.2): the client sends User-Name,
+// MS-CHAP-Challenge and MS-CHAP2-Response as AVPs; the server answers with MS-CHAP2-Success ("S=...",
+// which proves it knows the password) or MS-CHAP-Error ("E=691 ...").
+// The 16-octet authenticator challenge and the ident are not sent by the server: both sides derive 17
+// octets from the TLS session (PRF label "ttls challenge", exported by the peer).
+import std.rt
+import std.crypto.random
+import libc.octets
+import eap.mschapv2
+import eap.mschapv2msg
+import eap.peap
+import eap.ttls
+
+export {
+    chap_avps, chap_reply, CHALLENGE_KEY_LEN,
+}
+
+const VENDOR_MICROSOFT: u64 = 311
+const MS_ATTR_CHAP_ERROR: u64 = 2
+const MS_ATTR_CHAP_CHALLENGE: u64 = 11
+const MS_ATTR_CHAP2_RESPONSE: u64 = 25
+const MS_ATTR_CHAP2_SUCCESS: u64 = 26
+const AVP_USER_NAME: u64 = 1
+const AVP_FLAG_VENDOR: u64 = 128
+const AVP_FLAG_MANDATORY: u64 = 64
+const AVP_PLAIN_HEADER: usize = 8
+const AVP_VENDOR_HEADER: usize = 12
+const AVP_LEN_MASK: u64 = 0xFFFFFF
+const CHALLENGE_LEN: usize = 16
+const RESPONSE_VALUE_LEN: usize = 50 // ident + flags + peer challenge + 8 reserved + NT-Response
+const CHAP_MSG_CAP: usize = 300
+const USER_MAX: usize = 253
+
+// Keying material derived from the session: 16 octets challenge + 1 octet ident.
+const CHALLENGE_KEY_LEN: usize = 17
+
+// One Microsoft vendor AVP (M and V flags set), padded to a multiple of 4 octets.
+fn push_ms_avp(out: *mut rt.Buf, attr: u64, p: u64, n: usize) {
+    var head: [u8; 12] = [0; 12]
+    octets.st32_be((&head[0]) as u64, 0, attr)
+    octets.st32_be((&head[0]) as u64, 4, ((AVP_FLAG_VENDOR | AVP_FLAG_MANDATORY) << 24) | (AVP_VENDOR_HEADER + n) as u64)
+    octets.st32_be((&head[0]) as u64, 8, VENDOR_MICROSOFT)
+    rt.buf_push_bytes(out, (&head[0]) as u64, AVP_VENDOR_HEADER)
+    rt.buf_push_bytes(out, p, n)
+    var end: usize = n
+    while end % 4 != 0 {
+        rt.buf_push(out, 0 as u8)
+        end = end + 1
+    }
+}
+
+// Phase 2 request for `chal17` (the 17 derived octets). The state `s` keeps what the Success check needs
+// later (authenticator challenge, peer challenge, NT-Response). False for over-long input or a
+// failing random source.
+fn chap_avps(out: *mut rt.Buf, s: *mut peap.Peap, user: u64, ulen: usize, pw: u64, pwlen: usize,
+    chal17: u64) -> bool {
+    if ulen == 0 || ulen > USER_MAX { return false }
+    octets.copy((&(*s).auth16[0]) as u64, chal17, CHALLENGE_LEN as u64)
+    if !random.random_bytes((&(*s).peer16[0]) as u64, CHALLENGE_LEN) { return false }
+    if !mschapv2.nt_response((&(*s).auth16[0]) as u64, (&(*s).peer16[0]) as u64, user, ulen, pw, pwlen,
+        (&(*s).nt24[0]) as u64) { return false }
+    var value: [u8; 50] = [0; 50]
+    octets.st8((&value[0]) as u64, 0, octets.ld8(chal17, CHALLENGE_LEN as u64))
+    octets.copy((&value[2]) as u64, (&(*s).peer16[0]) as u64, CHALLENGE_LEN as u64)
+    octets.copy((&value[26]) as u64, (&(*s).nt24[0]) as u64, mschapv2.RESPONSE_LEN as u64)
+    ttls.push_avp(out, AVP_USER_NAME, user, ulen, ulen)
+    push_ms_avp(out, MS_ATTR_CHAP_CHALLENGE, (&(*s).auth16[0]) as u64, CHALLENGE_LEN)
+    push_ms_avp(out, MS_ATTR_CHAP2_RESPONSE, (&value[0]) as u64, RESPONSE_VALUE_LEN)
+    octets.zero((&value[0]) as u64, RESPONSE_VALUE_LEN as u64)
+    return true
+}
+
+// The server's MS-CHAP2-Success / MS-CHAP-Error data is "<ident>" + the MSCHAPv2 message text; wrap it
+// as an EAP-MSCHAPv2 Success/Failure request so mschapv2msg does the (constant-time) checks.
+fn wrap_message(op: u64, data: u64, n: usize, msg: u64) -> usize {
+    if n < 1 || n + 3 > CHAP_MSG_CAP { return 0 }
+    let total: usize = n + 3
+    octets.st8(msg, 0, op)
+    octets.st8(msg, 1, octets.ld8(data, 0))
+    octets.st16_be(msg, 2, total as u64)
+    octets.copy(msg + 4, data + 1, (n - 1) as u64)
+    return total
+}
+
+// Handles one Microsoft AVP of the reply; true when it was a verified Success.
+fn chap_avp(s: *mut peap.Peap, attr: u64, data: u64, n: usize, user: u64, ulen: usize,
+    pw: u64, pwlen: usize) -> bool {
+    var msg: [u8; 300] = [0; 300]
+    if attr == MS_ATTR_CHAP_ERROR {
+        let len: usize = wrap_message(mschapv2msg.OP_FAILURE, data, n, (&msg[0]) as u64)
+        if len > 0 { (*s).fail_code = mschapv2msg.failure_code((&msg[0]) as u64, len) }
+        return false
+    }
+    if attr != MS_ATTR_CHAP2_SUCCESS { return false }
+    let len: usize = wrap_message(mschapv2msg.OP_SUCCESS, data, n, (&msg[0]) as u64)
+    if len == 0 { return false }
+    var expect: [u8; 20] = [0; 20]
+    if !mschapv2.authenticator_response(pw, pwlen, (&(*s).nt24[0]) as u64, (&(*s).peer16[0]) as u64,
+        (&(*s).auth16[0]) as u64, user, ulen, (&expect[0]) as u64) { return false }
+    return mschapv2msg.success_ok((&msg[0]) as u64, len, (&expect[0]) as u64)
+}
+
+// Walks the decrypted AVPs of one server message. Sets `chap_ok` on a verified MS-CHAP2-Success and
+// `fail_code` on MS-CHAP-Error. False for malformed AVPs.
+fn chap_reply(s: *mut peap.Peap, p: u64, n: usize, user: u64, ulen: usize, pw: u64, pwlen: usize) -> bool {
+    var at: usize = 0
+    while at + AVP_PLAIN_HEADER <= n {
+        let flags: u64 = octets.ld8(p, (at + 4) as u64)
+        let len: usize = (octets.ld32_be(p, (at + 4) as u64) & AVP_LEN_MASK) as usize
+        var head: usize = AVP_PLAIN_HEADER
+        if (flags & AVP_FLAG_VENDOR) != 0 { head = AVP_VENDOR_HEADER }
+        if len < head || at + len > n { return false }
+        if head == AVP_VENDOR_HEADER && octets.ld32_be(p, (at + 8) as u64) == VENDOR_MICROSOFT {
+            if chap_avp(s, octets.ld32_be(p, at as u64), p + (at + head) as u64, len - head, user, ulen, pw, pwlen) {
+                (*s).chap_ok = true
+            }
+        }
+        at = at + ((len + 3) / 4) * 4
+    }
+    return true
+}

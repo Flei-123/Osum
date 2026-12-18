@@ -16,6 +16,7 @@ import eap.packet
 import eap.tlsframe
 import eap.peap
 import eap.ttls
+import eap.ttlschap
 import eap.certpin
 import eap.certreason
 import eap.certinfo
@@ -24,7 +25,7 @@ import wlanfail.reason
 export {
     Peer, peer_new, peer_free, peer_set_creds, peer_set_server, peer_receive,
     peer_msk, peer_pmk, peer_fail_reason, peer_verify_reason, peer_set_pin, peer_server_pin,
-    peer_set_ask_unknown, peer_server_info, peer_offered, peer_method, METHOD_AUTO,
+    peer_set_ask_unknown, peer_set_ttls_chap, peer_server_info, peer_offered, peer_method, METHOD_AUTO,
     RX_SILENT, RX_SEND, RX_SUCCESS, RX_FAILURE,
     FAIL_NONE, FAIL_TLS, FAIL_PASSWORD, FAIL_SERVER_PROOF, FAIL_PROTOCOL, FAIL_REJECTED, FAIL_UNTRUSTED,
 }
@@ -62,7 +63,8 @@ struct Peer {
     tls_started: bool,
     frame: tlsframe.Frame,
     inner: peap.Peap,
-    pap_sent: bool,
+    pap_sent: bool, // TTLS phase 2 request (PAP or MSCHAPv2) has been written to the tunnel
+    ttls_chap: bool, // TTLS inner method is MSCHAPv2 instead of PAP
     req_id: u64, // id of the request being answered (PEAPv0 inner packets reuse it)
     fail: u64,
     msk: [u8; 64],
@@ -77,7 +79,7 @@ struct Peer {
 fn peer_new(method: u64) -> Peer {
     return Peer { method: method, user: [0; 256], ulen: 0, pw: [0; 256], pwlen: 0,
         anon: [0; 256], anonlen: 0, t: tls.tls_new(), tls_started: false,
-        frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, req_id: 0,
+        frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, ttls_chap: false, req_id: 0,
         fail: FAIL_NONE, msk: [0; 64], have_msk: false, pin: [0; 32], have_pin: false,
         server_pin: [0; 32], have_server_pin: false, verify: false, ask_unknown: false,
         offered: [0; 4], noffered: 0 }
@@ -124,6 +126,11 @@ fn peer_set_server(p: *mut Peer, store: *mut x509.Store, name: u64, nlen: usize,
 fn peer_set_pin(p: *mut Peer, pin32: u64) {
     octets.copy((&(*p).pin[0]) as u64, pin32, certpin.PIN_LEN as u64)
     (*p).have_pin = true
+}
+
+// TTLS inner method: MSCHAPv2 (on) or PAP (off, default). Ignored for PEAP.
+fn peer_set_ttls_chap(p: *mut Peer, on: bool) {
+    (*p).ttls_chap = on
 }
 
 // Fingerprint of the certificate the server presented; false before the handshake got that far.
@@ -236,7 +243,7 @@ fn identity_reply(p: *mut Peer, id: u64, out: u64) -> usize {
 fn tunnel_done(p: *mut Peer) -> bool {
     if !tls.tls_established(&(*p).t) { return false }
     if (*p).method == packet.TYPE_PEAP { return (*p).inner.result_ok }
-    return (*p).pap_sent
+    return (*p).pap_sent && (!(*p).ttls_chap || (*p).inner.chap_ok)
 }
 
 fn on_success(p: *mut Peer) -> u64 {
@@ -334,8 +341,7 @@ fn server_trusted(p: *mut Peer) -> bool {
 fn tunnel(p: *mut Peer) -> bool {
     if (*p).method == packet.TYPE_TTLS && !(*p).pap_sent {
         var avps: rt.Buf = rt.buf_new()
-        let okb: bool = ttls.ttls_pap_avps(&avps, (&(*p).user[0]) as u64, (*p).ulen,
-            (&(*p).pw[0]) as u64, (*p).pwlen)
+        let okb: bool = ttls_request(p, &avps)
         var slot: u32 = 0 as u32
         let okw: bool = okb && (tls.tls_write(&(*p).t, avps.ptr, avps.len)
             catch |e| tls.tls_note_error(&slot, e))
@@ -347,13 +353,32 @@ fn tunnel(p: *mut Peer) -> bool {
     return tunnel_read(p)
 }
 
+// Phase 2 AVPs for the configured TTLS inner method.
+fn ttls_request(p: *mut Peer, avps: *mut rt.Buf) -> bool {
+    if !(*p).ttls_chap {
+        return ttls.ttls_pap_avps(avps, (&(*p).user[0]) as u64, (*p).ulen, (&(*p).pw[0]) as u64, (*p).pwlen)
+    }
+    var label: [u8; 14] = "ttls challenge"
+    var chal: [u8; 17] = [0; 17]
+    if !memio.tls_export_keying(&(*p).t, (&label[0]) as u64, 14, (&chal[0]) as u64,
+        ttlschap.CHALLENGE_KEY_LEN) { return false }
+    return ttlschap.chap_avps(avps, &(*p).inner, (&(*p).user[0]) as u64, (*p).ulen,
+        (&(*p).pw[0]) as u64, (*p).pwlen, (&chal[0]) as u64)
+}
+
 // Decrypts what arrived and answers each inner PEAP message.
 fn tunnel_read(p: *mut Peer) -> bool {
     var buf: [u8; 1024] = [0; 1024]
     var slot: u32 = 0 as u32
     let n: usize = tls.tls_read_noted(&(*p).t, (&buf[0]) as u64, READ_CHUNK, &slot)
     if slot != 0 as u32 { return false }
-    if n == 0 || (*p).method != packet.TYPE_PEAP { return true }
+    if n == 0 { return true }
+    if (*p).method == packet.TYPE_TTLS {
+        if !(*p).ttls_chap { return true }
+        // the server's MS-CHAP2-Success (verified) or MS-CHAP-Error arrives in the tunnel
+        return ttlschap.chap_reply(&(*p).inner, (&buf[0]) as u64, n, (&(*p).user[0]) as u64, (*p).ulen,
+            (&(*p).pw[0]) as u64, (*p).pwlen)
+    }
     var creds: peap.Creds = peap.Creds { user: (&(*p).user[0]) as u64, ulen: (*p).ulen,
         pw: (&(*p).pw[0]) as u64, pwlen: (*p).pwlen }
     var reply: rt.Buf = rt.buf_new()

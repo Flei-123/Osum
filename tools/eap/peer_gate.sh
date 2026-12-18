@@ -36,6 +36,8 @@ mutate result eap/peap.fi 's/answer = RESULT_SUCCESS }/answer = RESULT_FAILURE }
 mutate pwcode eap/ttls.fi 's/^const AVP_USER_PASSWORD: u64 = 2/const AVP_USER_PASSWORD: u64 = 3/'
 mutate earlysuccess eap/peer.fi 's/    if !tunnel_done(p) { return failed(p, FAIL_PROTOCOL) }//'
 mutate fullheader eap/peap.fi 's/rt.buf_push_bytes(out, (\&reply\[packet.HEADER_LEN\]) as u64, rlen - packet.HEADER_LEN)/rt.buf_push_bytes(out, (\&reply[0]) as u64, rlen)/'
+mutate chalabel eap/peer.fi 's/"ttls challenge"/"ttls challengE"/'
+mutate chapattr eap/ttlschap.fi 's/^const MS_ATTR_CHAP2_RESPONSE: u64 = 25/const MS_ATTR_CHAP2_RESPONSE: u64 = 24/'
 mutate label eap/peer.fi 's/"ttls keying material"/"ttls keying materiaL"/'
 mutate nopin eap/peer.fi 's/    if !server_trusted(p) { return false }//'
 mutate noadopt eap/peer.fi 's/^        (\*p).method = kind$/        (*p).method = (*p).method/'

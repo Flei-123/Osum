@@ -3,6 +3,7 @@
 // /etc/wlan.eap (root only, written by the connect dialog), one "key value" per line:
 //   method auto|peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
 //   ca <pem path>      domain <server name>      pin <sha-256 of the server certificate, 64 hex>
+//   inner pap|mschapv2 TTLS phase 2 (default pap; PEAP always uses MSCHAPv2)
 //   trust none|first   none = Windows "do not validate": no CA check, no pin; the login still runs.
 //                      first = silent trust on first use: the first successful connect pins the server
 //                      certificate (`creds_add_pin`), later a different certificate is refused.
@@ -37,6 +38,7 @@ struct Creds {
     pin: [u8; 32], have_pin: bool,
     trust_none: bool,
     trust_first: bool,
+    ttls_chap: bool,
 }
 
 fn creds_new() -> Creds {
@@ -44,7 +46,7 @@ fn creds_new() -> Creds {
         method: peer.METHOD_AUTO,
         identity: [0; 256], identity_len: 0, password: [0; 256], password_len: 0,
         anonymous: [0; 256], anonymous_len: 0, ca: [0; 256], ca_len: 0, domain: [0; 256], domain_len: 0,
-        pin: [0; 32], have_pin: false, trust_none: false, trust_first: false,
+        pin: [0; 32], have_pin: false, trust_none: false, trust_first: false, ttls_chap: false,
     }
 }
 
@@ -119,6 +121,21 @@ fn trust_value(c: *mut Creds, v: u64, n: usize) -> bool {
     return false
 }
 
+// TTLS phase 2 method; an unknown value is refused instead of guessed.
+fn inner_value(c: *mut Creds, v: u64, n: usize) -> bool {
+    var pap: [u8; 4] = "pap\0"
+    var chap: [u8; 9] = "mschapv2\0"
+    if word_is(v, n, (&pap[0]) as u64) {
+        (*c).ttls_chap = false
+        return true
+    }
+    if word_is(v, n, (&chap[0]) as u64) {
+        (*c).ttls_chap = true
+        return true
+    }
+    return false
+}
+
 fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     var k_method: [u8; 7] = "method\0"
     var k_identity: [u8; 9] = "identity\0"
@@ -128,6 +145,7 @@ fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     var k_domain: [u8; 7] = "domain\0"
     var k_pin: [u8; 4] = "pin\0"
     var k_trust: [u8; 6] = "trust\0"
+    var k_inner: [u8; 6] = "inner\0"
     var k: usize = key_at(p, n, (&k_method[0]) as u64)
     if k > 0 { return method_value(c, p + k as u64, n - k) }
     k = key_at(p, n, (&k_identity[0]) as u64)
@@ -147,6 +165,8 @@ fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     }
     k = key_at(p, n, (&k_trust[0]) as u64)
     if k > 0 { return trust_value(c, p + k as u64, n - k) }
+    k = key_at(p, n, (&k_inner[0]) as u64)
+    if k > 0 { return inner_value(c, p + k as u64, n - k) }
     return true // unknown keys are skipped so newer dialogs can add fields
 }
 
