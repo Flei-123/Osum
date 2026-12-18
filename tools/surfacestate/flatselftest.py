@@ -1,56 +1,57 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Self-test of the flat measures on synthetic pictures: a wash that follows the ideal arc is clean; a smaller or a square
-corner (the second, angular outline of the Boss finding) and a smaller hole are caught."""
+"""Self-test of the flat measures on synthetic pictures: a wash that follows the ideal arc is clean; a square or a smaller corner
+(the angular outline of the Boss finding) and a bigger one are caught by the corner error."""
 import os
 import tempfile
 
 import flatmeasure as fm
 import measure as m
 
-GROUND = (30, 30, 34)
-WASH = (45, 45, 49)
+GROUND = 30
+WASH = 44
 SIZE = 70
 BOX = (12, 12, 40, 40)     # x, y, w, h
 RADIUS = 6
 
 
-def synthetic(path, wash_radius, with_wash=True):
-    box = fm.Box(BOX[0], BOX[1], BOX[2], BOX[3], wash_radius)
+def synthetic(path, wash_radius):
+    """Ground grey with a wash whose edge is anti-aliased by the exact coverage of a rounded box of `wash_radius`."""
+    shape = fm.Box(BOX[0], BOX[1], BOX[2], BOX[3], wash_radius)
     rows = []
     for y in range(SIZE):
         for x in range(SIZE):
-            inside = with_wash and box.x0 <= x <= box.x1 and box.y0 <= y <= box.y1 and box.arc_distance(x, y) <= 0
-            rows.append(bytes(WASH if inside else GROUND))
+            v = round(GROUND + (WASH - GROUND) * shape.coverage(x, y))
+            rows.append(bytes((v, v, v)))
     with open(path, "wb") as f:
         f.write(b"P6\n%d %d\n255\n" % (SIZE, SIZE) + b"".join(rows))
 
 
-def case(directory, name, wash_radius):
+def error_of(directory, name, wash_radius):
     synthetic(os.path.join(directory, name + ".ppm"), wash_radius)
-    synthetic(os.path.join(directory, name + "-rest.ppm"), RADIUS, with_wash=False)
-    return m.Pic(os.path.join(directory, name + ".ppm")), m.Pic(os.path.join(directory, name + "-rest.ppm"))
+    pic = m.Pic(os.path.join(directory, name + ".ppm"))
+    flat = m.Pic(os.path.join(directory, "ground.ppm"))
+    shape = fm.Box(BOX[0], BOX[1], BOX[2], BOX[3], RADIUS)
+    return fm.corner_error(shape, lambda x, y: fm.luma_change(pic, flat, x, y, 1), WASH - GROUND)
+
+
+def expect(label, ok):
+    print("  %s  %s" % ("OK  " if ok else "FAIL", label))
+    return 0 if ok else 1
 
 
 def run():
     fails = 0
-    box = fm.Box(BOX[0], BOX[1], BOX[2], BOX[3], RADIUS)
     with tempfile.TemporaryDirectory() as d:
-        pic, rest = case(d, "ideal", RADIUS)
-        got = fm.shape_violations(pic, rest, box)
-        print("  %s  ideal wash: no violation %s" % ("OK  " if got == (0, 0) else "FAIL", got))
-        fails += got != (0, 0)
-        pic, rest = case(d, "square", 0)
-        ink, _ = fm.shape_violations(pic, rest, box)
-        print("  %s  square wash: %d pixels outside the arc" % ("OK  " if ink > 10 else "FAIL", ink))
-        fails += ink <= 10
-        pic, rest = case(d, "small", 2)
-        ink, _ = fm.shape_violations(pic, rest, box)
-        print("  %s  smaller radius: %d pixels outside the arc" % ("OK  " if ink > 4 else "FAIL", ink))
-        fails += ink <= 4
-        pic, rest = case(d, "big", RADIUS + 5)
-        _, hole = fm.shape_violations(pic, rest, box)
-        print("  %s  bigger radius: %d unchanged pixels inside the arc" % ("OK  " if hole >= 3 else "FAIL", hole))
-        fails += hole < 3
+        with open(os.path.join(d, "ground.ppm"), "wb") as f:
+            f.write(b"P6\n%d %d\n255\n" % (SIZE, SIZE) + bytes((GROUND,)) * (SIZE * SIZE * 3))
+        excess, deficit = error_of(d, "ideal", RADIUS)
+        fails += expect("ideal wash: corner error %.1f / %.1f" % (excess, deficit), excess < 0.5 and deficit < 0.5)
+        excess, _ = error_of(d, "square", 0)
+        fails += expect("square wash: %.1f px too much" % excess, excess > 2 * 2.0)
+        excess, _ = error_of(d, "small", RADIUS // 2)
+        fails += expect("smaller radius: %.1f px too much" % excess, excess > 2.0)
+        _, deficit = error_of(d, "big", RADIUS + 5)
+        fails += expect("bigger radius: %.1f px missing" % deficit, deficit > 2.0)
     print("SELFTEST: %d failed" % fails)
     return 1 if fails else 0

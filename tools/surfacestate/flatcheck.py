@@ -12,7 +12,6 @@ Photos (Settings, System page selected by a click, mouse parked away unless note
 Claims (what tools/surfacestate/run.sh expects its counter-proofs to trip): corner-ink, corner-hole, hover-brightness,
 pressed-brightness, selected-tint, selected-rim, field-ink, field-focus. Prints `FAIL <claim>: ...`; exit status 1 on any FAIL.
 """
-import math
 import os
 import re
 import sys
@@ -24,13 +23,13 @@ import measure as m  # noqa: E402
 
 PHOTOS = ("start", "rest", "hover", "selhover", "pressed", "rest2", "sehover", "sefocus")
 HOME, SYSTEM, FIELD = "tab39", "taby", "wdu"        # rect names of the Settings window (settings: rect name=...)
-NAV_RADIUS_PT, FIELD_RADIUS_PT = 6, 4               # fuiscene.rtok(6) of the sidebar entries; theme r_field
+NAV_RADIUS_PT, FIELD_RADIUS_PT = 4, 4               # r_button of the sidebar entries (fuiscene.rb_px), theme r_field
 HOVER_DELTA = (3, 40)                               # luma change of a hovered entry: subtle but visible, never a block
 PRESS_EXTRA = 2
 SELECT_TINT = (8, 70)                               # R - G gain of a selected entry (accent hint, not a block)
 SELECT_LUMA_MAX = 45
+CORNER_ERROR_MAX = 2.0                              # summed coverage error of the corner squares (pixels), ideal ~ 0.5
 RECT = re.compile(rb"settings: rect name=(\w+) x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)")
-RIM_PROBE_ROWS = 2
 
 
 class Report:
@@ -61,23 +60,51 @@ def read_boxes(serial_path, scale):
     return boxes
 
 
-def check_shapes(pics, boxes, rep):
-    cases = (("hover", HOME, "rest2"), ("pressed", HOME, "rest2"), ("selhover", SYSTEM, "rest2"), ("rest", SYSTEM, "start"))
-    for photo, name, ref in cases:
-        ink, hole = fm.shape_violations(pics[photo], pics[ref], boxes[name])
-        if ink or fm.edge_ink(pics[photo], pics[ref], boxes[name]):
-            rep.fail("corner-ink", "%s/%s: changed pixels outside the arc of the entry (%d at the corners)" % (photo, name, ink))
-        if hole:
-            rep.fail("corner-hole", "%s/%s: %d unchanged pixels inside the arc of the entry" % (photo, name, hole))
-    ink, _ = fm.shape_violations(pics["sehover"], pics["rest2"], boxes[FIELD])
-    if ink or fm.edge_ink(pics["sehover"], pics["rest2"], boxes[FIELD]):
-        rep.fail("field-ink", "hovering the search field changes pixels outside its rounded shape (%d at the corners)" % ink)
+def inset_px(scale):
+    """List-row tiles sit sp(1) inside their node (fssurface.ftile_inset)."""
+    return round(scale)
 
 
 def luma_delta(pics, boxes, scale, photo, name, ref):
     a = fm.body_sample(pics[photo], boxes[name], scale)
     b = fm.body_sample(pics[ref], boxes[name], scale)
     return [x - y for x, y in zip(a, b)]
+
+
+def check_shapes(pics, boxes, scale, sign, rep):
+    shape_cases = (("hover", HOME), ("pressed", HOME), ("selhover", SYSTEM))
+    for photo, name in shape_cases:
+        box = boxes[name]
+        full = sign * m.luma(luma_delta(pics, boxes, scale, photo, name, "rest2"))
+        if full < 1:
+            continue                      # reported by hover-brightness
+        pic, ref = pics[photo], pics["rest2"]
+        excess, deficit = fm.corner_error(box.inset(inset_px(scale)), lambda x, y: fm.luma_change(pic, ref, x, y, sign), full)
+        rep.info("%s/%s corner error: excess %.1f, deficit %.1f" % (photo, name, excess, deficit))
+        if excess > CORNER_ERROR_MAX:
+            rep.fail("corner-ink", "%s/%s: the state paints %.1f px too much at the corners (outside the arc)" % (photo, name, excess))
+        if deficit > CORNER_ERROR_MAX:
+            rep.fail("corner-hole", "%s/%s: the state misses %.1f px inside the arc at the corners" % (photo, name, deficit))
+        if fm.edge_ink(pic, ref, box, fm.cursor_box(box)):
+            rep.fail("corner-ink", "%s/%s: changed pixels outside the box of the entry" % (photo, name))
+    check_field_hover(pics, boxes[FIELD], rep)
+
+
+def field_ink(pic, ref, box):
+    """Changed pixels clearly outside the rounded outline of the field (corner squares) or beyond its edges."""
+    mask = fm.cursor_box(box)
+    ink = 0
+    for px, py in set(box.corner_cells(extra=fm.EDGE_MARGIN_PX)):
+        if not (mask[0] <= px <= mask[2] and mask[1] <= py <= mask[3]) and box.arc_distance(px, py) > fm.ARC_SLACK_PX \
+                and fm.changed(pic, ref, px, py):
+            ink += 1
+    return ink + fm.edge_ink(pic, ref, box, mask)
+
+
+def check_field_hover(pics, box, rep):
+    ink = field_ink(pics["sehover"], pics["rest2"], box)
+    if ink:
+        rep.fail("field-ink", "hovering the search field changes %d pixels outside its rounded shape" % ink)
 
 
 def check_hover_press(pics, boxes, scale, sign, rep):
@@ -93,11 +120,11 @@ def check_hover_press(pics, boxes, scale, sign, rep):
         rep.fail("hover-brightness", "a selected entry does not react to hover (%.1f)" % selhover)
 
 
-def rim_range(pic, ref, box):
-    """(min, max) arc distance of the accent pixels a state added in the corner squares."""
-    spread = [box.arc_distance(px, py) for px, py in fm.accent_cells(pic, ref, box)
-              if min(abs(px - box.x0), abs(px - box.x1)) <= box.radius + 2 and min(abs(py - box.y0), abs(py - box.y1)) <= box.radius + 2]
-    return (min(spread), max(spread)) if spread else (0.0, 0.0)
+def ring_expected(outer, thick):
+    """Expected coverage of a rim `thick` px wide on the outline of `outer` (outer shape minus the shape inside it)."""
+    inner = fm.Box(outer.x0 + thick, outer.y0 + thick, outer.x1 - outer.x0 + 1 - 2 * thick, outer.y1 - outer.y0 + 1 - 2 * thick,
+                   max(outer.radius - thick, 0))
+    return lambda px, py: max(outer.coverage(px, py) - inner.coverage(px, py), 0.0)
 
 
 def check_selected(pics, boxes, scale, rep):
@@ -108,21 +135,31 @@ def check_selected(pics, boxes, scale, rep):
         rep.fail("selected-tint", "R-G gain %.1f of the selected entry, wanted %s" % (tint, SELECT_TINT))
     if abs(m.luma(delta)) > SELECT_LUMA_MAX:
         rep.fail("selected-tint", "selected entry luma changes by %.1f" % m.luma(delta))
-    box, pic, ref = boxes[SYSTEM], pics["rest"], pics["start"]
-    mid_x = (box.x0 + box.x1) // 2
-    for k in range(RIM_PROBE_ROWS):
-        if not any(m.reddish(pic.at(mid_x, y)) for y in (box.y0 + k, box.y1 - k)):
-            rep.fail("selected-rim", "no accent rim on the top and bottom edge of the selected entry")
-            break
-    low, high = rim_range(pic, ref, box)
+    check_rim(pics["rest"], pics["start"], boxes[SYSTEM].inset(inset_px(scale)), tint, scale, rep)
+
+
+def check_rim(pic, ref, outer, tint, scale, rep):
     thick = max(1, round(scale))
-    if low < -(thick + 1.2) or high > fm.ARC_SLACK_PX:
-        rep.fail("selected-rim", "the accent rim leaves the arc band (%.1f..%.1f px, thickness %d)" % (low, high, thick))
+    mid_x = (outer.x0 + outer.x1) // 2
+    top = max(fm.accent_gain(pic, ref, mid_x, outer.y0 + k) for k in range(thick + 1))
+    bottom = max(fm.accent_gain(pic, ref, mid_x, outer.y1 - k) for k in range(thick + 1))
+    if min(top, bottom) < tint + fm.CHANGE_TOL * 2:
+        rep.fail("selected-rim", "no accent rim on the top and bottom edge of the selected entry (%.0f / %.0f)" % (top, bottom))
+        return
+    full = min(top, bottom) - tint
+    excess, deficit = fm.corner_error(outer, lambda x, y: fm.accent_gain(pic, ref, x, y) - tint, full, right_only=True,
+                                      expected_of=ring_expected(outer, thick))
+    rep.info("rim corner error: excess %.1f, deficit %.1f" % (excess, deficit))
+    if excess + deficit > fm.CORNER_ERROR_RIM_MAX:
+        rep.fail("selected-rim", "the accent rim leaves the arc band at the corners (error %.1f px)" % (excess + deficit))
 
 
 def check_field_focus(pics, boxes, rep):
     box = boxes[FIELD]
-    cells = fm.accent_cells(pics["sefocus"], pics["rest2"], box)
+    ref, pic = pics["rest2"], pics["sefocus"]
+    cells = [(px, py) for py in range(box.y0 - fm.EDGE_MARGIN_PX, box.y1 + fm.EDGE_MARGIN_PX + 1)
+             for px in range(box.x0 - fm.EDGE_MARGIN_PX, box.x1 + fm.EDGE_MARGIN_PX + 1)
+             if m.reddish(pic.at(px, py)) and not m.reddish(ref.at(px, py))]
     if len(cells) < (box.x1 - box.x0) // 2:
         rep.fail("field-focus", "the focused search field shows no accent line (%d accent pixels)" % len(cells))
         return
@@ -136,7 +173,7 @@ def run(directory, scale, mode):
     pics = {name: m.Pic(os.path.join(directory, name + ".ppm")) for name in PHOTOS}
     boxes = read_boxes(os.path.join(directory, "serial.txt"), scale)
     sign = 1 if mode == "dark" else -1
-    check_shapes(pics, boxes, rep)
+    check_shapes(pics, boxes, scale, sign, rep)
     check_hover_press(pics, boxes, scale, sign, rep)
     check_selected(pics, boxes, scale, rep)
     check_field_focus(pics, boxes, rep)

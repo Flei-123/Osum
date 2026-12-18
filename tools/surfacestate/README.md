@@ -13,6 +13,14 @@ focus were painted by different functions with different radii. Fix: `kernel/use
   inside the ideal arc; hover/pressed shift the body towards the text colour; selected is a tint (R-G gain, no block) with
   one equal rim on all sides inside the arc band; focus ring on every side, concentric. `--selftest` proves the measures.
 - `measure.py`: tile finder and pixel metrics. `selftest.py`: synthetic tiles.
+- Flat surfaces (`flat.sh`, sourced by `run.sh`; `flatcheck.py`, `flatmeasure.py`, `flatselftest.py`): the Settings window at 100 % and
+  200 %, dark and light. Sidebar entries (no body at rest, so every state is judged against the `rest2` picture) keep one arc in
+  hover / pressed / selected / selected+hover: no changed pixel outside the ideal arc (`corner-ink`), none unchanged inside
+  (`corner-hole`), hover/pressed move towards the text colour (`hover-brightness`, `pressed-brightness`), selected is a tint with
+  an accent rim inside the arc band (`selected-tint`, `selected-rim`). The search field (painted by the fUi library, no source
+  mutant possible) is checked for ink outside its rounded shape on hover (`field-ink`) and an accent focus line inside it
+  (`field-focus`); `flatmutate.py` doctors the pictures of a good run to prove both claims go red.
+- The same static ratchet that forbids a second state painter outside fuiscene lives in `tools/uiaudit/statecolor.py`.
 
-Code under test: `kernel/user/fuiscene/{fssurface,fsdraw}.fi`. Related: `tools/cornerring` (window rim, card ring),
+Code under test: `kernel/user/fuiscene/{fssurface,fsdraw}.fi`, the callers of `fuiscene.surface_flat` / `surface_body` (qs, qspower, qsfoot, qsnet, taskthumb, navview, store, settings). Related: `tools/cornerring` (window rim, card ring),
 `tools/cornerink` (no ink outside tile and table shapes).
