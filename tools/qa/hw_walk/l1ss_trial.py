@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""One-command trial of the PCIe L1 PM Substates word `pcil1ss` (kernel/bus/pcil1ss.fi) on the Surface Laptop 4.
+"""One-command trial of the PCIe L1 PM Substates (default on, opt-out word `nopcil1ss`) (kernel/bus/pcil1ss.fi) on the Surface Laptop 4.
 
   l1ss_trial.py [--device surface|hp] run [--min-build N] [--window S] [--keep]
   l1ss_trial.py selftest
 
-Steps: idle baseline (pkg_mw of /proc/thermal, pkg_c* of /proc/cpus, NVMe hashes), word on the ESP, reboot, `l1ss` lines
-of /proc/pcie, NVMe copy + hash loop, klog scan for AER / timeouts, the same idle window again. The word is removed
-and the device rebooted at the end unless --keep (the keep case leaves the word for a longer soak).
+Steps: word `nopcil1ss` on the ESP, reboot, idle baseline (pkg_mw of /proc/thermal, pkg_c* of /proc/cpus, NVMe hashes), word
+removed, reboot, `l1ss` lines of /proc/pcie, NVMe copy + hash loop, klog scan for AER / timeouts, the same idle window again.
+The word is always removed at the end; the device is rebooted unless --keep.
 Run it under setsid (about 12 minutes). Needs the device lock like gpu_trial.py.
 """
 import os
@@ -20,7 +20,7 @@ import trial_esp
 import trial_run
 from bridge import Bridge
 
-WORD = "pcil1ss"
+WORD = "nopcil1ss"  # opt-out word: the baseline runs with it, the trial without
 MIN_BUILD = 8965
 DEFAULT_WINDOW_SECONDS = 120
 SAMPLE_SECONDS = 10
@@ -92,19 +92,25 @@ def judge_l1ss(pcie_text):
     """(name, ok, detail) rows for the l1ss lines of /proc/pcie."""
     head = parse_tokens(pcie_text.splitlines()[0]) if pcie_text.strip() else {}
     links = [parse_tokens(line) for line in pcie_text.splitlines() if line.startswith("l1ss link")]
-    rows = [("word seen", head.get("word") == 1, "word=%s" % head.get("word")),
+    rows = [("opt-out word absent", head.get("off") == 0, "off=%s" % head.get("off")),
             ("a link programmed", head.get("l1ss", 0) >= 1, "l1ss=%s" % head.get("l1ss"))]
     for link in links:
         rows.append(("link read-back ok", link.get("stat") == 1, "stat=%s en=%s ctl1=%s ctl2=%s thr_us=%s" % tuple(link.get(k) for k in ("stat", "en", "ctl1", "ctl2", "thr_us"))))
     return rows
 
 
-def run_trial(bridge, device, window):
-    before = {"power": idle_window(bridge, window), "hashes": hashes(bridge)}
-    print("baseline:", before["power"])
-    trial_esp.change_words(bridge, device, (WORD,), ())
+def reboot_and_wait(bridge):
     trial_device.reboot(bridge)
     print(trial_device.wait_for_device(bridge, trial_device.DEFAULT_WAIT_SECONDS).replace("\n", " | ")[:200])
+
+
+def run_trial(bridge, device, window):
+    trial_esp.change_words(bridge, device, (WORD,), ())
+    reboot_and_wait(bridge)
+    before = {"power": idle_window(bridge, window), "hashes": hashes(bridge)}
+    print("baseline with %s:" % WORD, before["power"])
+    trial_esp.change_words(bridge, device, (), (WORD,))
+    reboot_and_wait(bridge)
     pcie = trial_esp.device_text(bridge, "/bin/grep l1ss /proc/pcie")
     print(pcie)
     ok = True
@@ -118,7 +124,7 @@ def run_trial(bridge, device, window):
     ok = ok and nvme.get("ready") == 1 and not failures and same
     print("klog hits:", klog_hits(bridge))
     after = idle_window(bridge, window)
-    print("with %s:" % WORD, after)
+    print("substates on:", after)
     return ok
 
 
@@ -136,8 +142,8 @@ def run(argv, device):
     try:
         ok = run_trial(bridge, device, window)
     finally:
+        trial_esp.change_words(bridge, device, (), (WORD,))
         if "--keep" not in argv:
-            trial_esp.change_words(bridge, device, (), (WORD,))
             trial_device.reboot(bridge)
         trial_run.release_lock(device.lock_file, owner)
     print("RESULT:", "PASS" if ok else "FAIL")
@@ -145,10 +151,10 @@ def run(argv, device):
 
 
 def selftest():
-    good = "l1ss=1 word=1\nl1ss link 00:06.0 stat=1 en=f ctl1=00a01f0f ctl2=00000140 thr_us=86\n"
+    good = "l1ss=1 off=0\nl1ss link 00:06.0 stat=1 en=f ctl1=00a01f0f ctl2=00000140 thr_us=86\n"
     assert all(passed for _, passed, _ in judge_l1ss(good))
     assert not all(passed for _, passed, _ in judge_l1ss(good.replace("stat=1", "stat=4")))
-    assert not all(passed for _, passed, _ in judge_l1ss("l1ss=0 word=0\n"))
+    assert not all(passed for _, passed, _ in judge_l1ss("l1ss=0 off=1\n"))
     assert parse_tokens("cpu temp_c=40.0 pkg_mw=2463 core_mw=1")["pkg_mw"] == 2463
     print("l1ss_trial selftest ok")
     return 0

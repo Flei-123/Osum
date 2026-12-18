@@ -49,6 +49,12 @@ def main(binary):
     check(f["c2"] == 20 << 3, "T_POWER_ON value 20 scale 0 written to control 2")
     check(((f["c1p"] >> 8) & 0xFF) == 40 and ((f["c1c"] >> 8) & 0xFF) == 0, "common mode restore time only on the parent")
     check(((f["c1p"] >> 29) & 7) == 2 and ((f["c1p"] >> 16) & 0x3FF) == 86000 >> 10, "86 us threshold = 83 * 1024 ns (scale 2)")
+    # 1b. Real values read from the Surface Laptop 4 NVMe link 00:06.0 <-> 01:00.0 (18.12.2026, /proc/pcie l1ss line):
+    # the SSD has no PCI-PM L1.1, so only the ASPM substates 0x5 are enabled; the device read back 0x40713c15 / 0x29 / 116 us.
+    f = fields(run(binary, ["P %d %d 1" % (0x00292D3F, 0x00283C15)])[0])
+    check(f["en"] == 0x5 and f["c2"] == 0x29 and f["thr_us"] == 116 and f["cm"] == 60, "Surface NVMe link: en=0x5 ctl2=0x29 thr_us=116 cm=60")
+    # Bit 4 of control 1 is not owned by the plan (the device keeps it as read), so compare under the plan's mask.
+    check(f["c1p"] == 0x40713C15 & f["m1p"], "Surface NVMe link: owned bits of parent control 1 equal the value read back from the device")
     # 2. Without LTR on the path L1.2 stays off, L1.1 stays on.
     f = fields(run(binary, ["P %d %d 0" % (root, nvme)])[0])
     check(f["en"] == 0b1010 and (f["c1p"] >> 16) == 0, "no LTR: L1.1 only, no threshold")

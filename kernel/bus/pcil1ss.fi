@@ -5,12 +5,14 @@ profile kernel
 // link in L1 but keeps its reference clock and PHY power, which holds the SoC in package C2 (Surface Laptop 4 NVMe,
 // docs/INTEL-GPU.md 22.4). The plan (which substates, T_POWER_ON, Common_Mode_Restore_Time, LTR_L1.2_THRESHOLD) comes
 // from lib/pcie/l1ss (Linux aspm.c rules); this file only walks the links and writes the registers.
-// Opt-in with the boot word `pcil1ss`; a failed read-back switches the link's substates off again.
+// Default on; opt out with the boot word `nopcil1ss`. Safe mode skips it. A failed read-back switches the link's substates
+// off again. Device trial 18.12.2026 (Surface Laptop 4 NVMe): read-back ok, no AER/timeouts, hashes unchanged.
 // Diagnostics: `l1ss=` line and `l1ss link` lines of /proc/pcie.
 
 import lib.kstate
 import lib.procw
 import lib.modes.words_idle
+import diag.safe
 import bus.pci
 import bus.pcipm
 import pcie.l1ss
@@ -37,7 +39,7 @@ static mut link_pcap: [u64; 16] = [0 as u64; 16]
 static mut link_ccap: [u64; 16] = [0 as u64; 16]
 static mut n_links: [u64; 1] = [0]
 static mut n_programmed: [u64; 1] = [0]
-static mut word_on: [u64; 1] = [0]
+static mut word_off: [u64; 1] = [0]
 
 fn programmed() -> u64 {
     return n_programmed[0]
@@ -134,11 +136,11 @@ fn program_link(slot: u64, port: u64, ep: u64, ltr: bool) {
 fn run(state: u64) {
     n_links[0] = 0
     n_programmed[0] = 0
-    word_on[0] = 0
-    if !kstate.mode_on(state, words_idle.M_PCIL1SS) {
+    word_off[0] = 0
+    if kstate.mode_on(state, words_idle.M_NOPCIL1SS) || safe.is_safe() {
+        word_off[0] = 1
         return
     }
-    word_on[0] = 1
     var i: u64 = 0
     while i < pcipm.aspm_chains() && i < MAX_LINKS {
         program_link(i, pcipm.link_port_at(i), pcipm.link_ep_at(i), pcipm.link_has_ltr(i))
@@ -187,11 +189,11 @@ fn render_link(i: u64) {
 // stat: 0 untouched, 1 programmed, 2 no L1SS capability, 3 no common substate, 4 read-back mismatch (switched off again).
 fn render() {
     var k_l1ss: [u8; 6] = "l1ss=\0"
-    var k_word: [u8; 7] = " word=\0"
+    var k_word: [u8; 6] = " off=\0"
     procw.put_s((&k_l1ss[0]) as u64)
     procw.put_dec(n_programmed[0])
     procw.put_s((&k_word[0]) as u64)
-    procw.put_dec(word_on[0])
+    procw.put_dec(word_off[0])
     procw.put_c(10)
     var i: u64 = 0
     while i < n_links[0] {

@@ -444,6 +444,7 @@ Total: 730
 | `nopart` | words_vfs.fi |  |  |
 | `nopcache` | words_vfs.fi |  |  |
 | `nopci` | hw.fi |  |  |
+| `nopcil1ss` | words_idle.fi |  |  |
 | `noperm` | words_proc.fi |  |  |
 | `nophykick` | words_usb.fi |  |  |
 | `nopit` | hw.fi |  |  |
@@ -535,7 +536,6 @@ Total: 730
 | `oldthaw` | words_wach.fi |  |  |
 | `onehc` | words_usb.fi | usbmulti | tethering phone (RNDIS+ADB, 2717:FF88) on the second xHCI: lease+ping, onehc counter-proof; xHCI x2/x3 concurrently (kbd and mouse on different controllers), co |
 | `osum` | words_vfs.fi | osum, installbios, xremote, bootgz |  |
-| `pcil1ss` | words_idle.fi | pcil1ss | host-only: PCIe L1 PM Substates plan (L1.1/L1.2 enables, T_POWER_ON, common mode, LTR_L1.2_THRESHOLD) of lib/pcie/l1ss against an independent Python model + 17  |
 | `pcnoinval` | words_vfs.fi |  |  |
 | `phases` | fbpanel.fi | fps, latency, vboxlag, installguiahci | W-J/W-L input->picture <=16 ms and no gap >33 ms in the active pointer phases (AUDIT_SMP=1 UITRACE=no for one CPU); counter-proof: word nolatfix must be RED |
 | `plugaus` | words_wm.fi |  |  |

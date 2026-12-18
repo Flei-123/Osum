@@ -59,15 +59,13 @@ mkdisk "$TMPD/dA.img"
 NETW="nic nip=10.0.2.15/24 nsvc=0 nwait=0 dhcp"
 NETDEV="-netdev user,id=n0 -device e1000,netdev=n0"
 runq "$TMPD/a0.txt" 120 "$TMPD/dA.img" "$BASE $NETW script=cat /proc/safe;exit" $NETDEV
-runq "$TMPD/a1.txt" 120 "$TMPD/dA.img" "$BASE safe pcil1ss $NETW script=cat /proc/safe;exit" $NETDEV
-runq "$TMPD/a2.txt" 120 "$TMPD/dA.img" "$BASE safe nosafefilter pcil1ss $NETW script=cat /proc/safe;exit" $NETDEV
+runq "$TMPD/a1.txt" 120 "$TMPD/dA.img" "$BASE safe $NETW script=cat /proc/safe;exit" $NETDEV
+runq "$TMPD/a2.txt" 120 "$TMPD/dA.img" "$BASE safe nosafefilter $NETW script=cat /proc/safe;exit" $NETDEV
 nl() { grep -a -v '^stripped=' "$1" | grep -aciE '(^|[^0-9a-z_])e1000([^0-9a-z_]|$)|netsvc|dhcp'; }
 n0=$(nl "$TMPD/a0.txt"); n1=$(nl "$TMPD/a1.txt"); n2=$(nl "$TMPD/a2.txt")
 num "A baseline: network lines present" "$n0" gt 0
 num "A safe: network lines" "$n1" eq 0
 num "A counter-proof nosafefilter: network lines back" "$n2" gt 0
-grep -a '^stripped=' "$TMPD/a1.txt" | grep -aq pcil1ss && ok "A safe strips the PCIe substate word pcil1ss" || bad "A safe left pcil1ss on the command line"
-grep -a '^stripped=' "$TMPD/a2.txt" | grep -aq pcil1ss && bad "A counter-proof nosafefilter: pcil1ss stripped anyway" || ok "A counter-proof nosafefilter keeps pcil1ss"
 grep -aq '^safe=1' "$TMPD/a1.txt" && ok "A /proc/safe says safe=1" || bad "A /proc/safe safe=1 missing"
 grep -aq '^safe=0' "$TMPD/a0.txt" && ok "A baseline /proc/safe says safe=0" || bad "A baseline /proc/safe safe=0 missing"
 grep -aq 'safe: SAFE MODE (command line)' "$TMPD/a1.txt" && ok "A SAFE MODE line on serial" || bad "A SAFE MODE line missing"
