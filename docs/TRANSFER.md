@@ -104,10 +104,14 @@ with a mutated copy of the tree each (no adoption, no lazy handover, no release)
 
 ## Open
 
-* Drag and drop moves paths only (explorer to explorer, editor, terminal); text or image drags between programs and
-  Wayland drag and drop are not built. The slot, the types and the lazy handover are ready for it.
+* Native drag and drop moves paths only (explorer to explorer, editor, terminal); text or image drags between native programs
+  are not built. Wayland clients drag among themselves through `kernel/user/wl_dnd.fi`; the icon surface they hand to
+  `start_drag` is drawn by `kernel/user/wayd/wd_dragicon.fi` (a click-through window in the tooltip layer, which the session
+  user's wayd may use like `L_FLOAT`).
 * The primary selection is set by the fUi text areas and the terminal. The older text area in `wlib.fi` (`K_TEXTAREA`)
   still copies to the clipboard only.
+* A Wayland compositor runs as the session user (uid 1000), not root: every file it makes (`lib/libc/io.fi` `create` gives the
+  mode, 0644) and every layer it sets must work for that user; `tools/wayland/input.sh` runs wayd as uid 1000 for this reason.
 * Wayland clients see text (up to 4096 octets) and `image/png`; file lists, `text/html`, `image/bmp` and jpeg are not bridged and
   there is no BMP<->PNG conversion. A picture above 2 MiB is dropped, never cut; an item holds one representation.
 * No X server on Osum (`docs/xremote/linux-gap.md`): Firefox runs on wayd, so the Wayland bridge is the only foreign door.

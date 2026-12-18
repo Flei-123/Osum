@@ -8,6 +8,7 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
   (`kernel/user/wl_dnd.fi`; `wlin` options `dragsrc`, `dragdst`, `dragtext=`), lock screen, layout switch (gate `waylandinput`, start through `/root/jarvis/bin/heavy`).
 - `wlin.c` + `wlpng.h` -- the test client. `wlpng.h` holds the image/png probes (F1 native set, F2 native get, F3 copy through a
   Wayland source); it is a header because other gates compile `wlin.c` alone.
+- `asuid.c` -- launcher that drops to a user id; `input.sh` runs wayd as the session user, uid 1000 (as xfxd does on a device; `WAYD_UID=0` = root) while the clients stay root. `wlicon.h` -- the drag icon of `wlin` (`dragicon`, section 7d).
 - `popup.sh`, `damage.sh`, `foot.sh` -- popups, damage tracking, the real `foot` terminal.
 - `zerocopy.sh` + `wlzc.c` + `zcstat.py` + `zcmutant.sh` -- what one commit costs between wayd and the scan-out (copied pixels, composes, culled pixels per commit, frame callback pace, no callback while minimized); two counter-proof wayds (gate `wayzerocopy`, `docs/DISPLAY-PATH.md`).
 - `gen.py` / `genkeys.py` -- generate `wlproto.fi` and `wl_keytab.fi`; the gates fail if the committed files differ.

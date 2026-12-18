@@ -19,6 +19,7 @@
  *   badserial   at the first key press: set_selection with a serial that was never given (must be refused: `source cancelled`)
  *   dragtext=T  the text a source of this program sends (copy=TEXT sets it too)
  *   dragsrc     the D key arms a drag: the next button press starts wl_data_device.start_drag with a text source
+ *   dragicon    the drag carries an icon surface (tools/wayland/wlicon.h)
  *   dragdst     a drag that enters accepts text/plain;charset=utf-8 (copy), reads it on drop and calls finish
  *   paste       when a selection arrives: receive it through a pipe and print paste=...  (the pipe is read without blocking, 3 s)
  *   sub         bind wl_subcompositor, make two sub-surfaces of the window (16x16 magenta at (150,70), 16x16 green at (-8,-8) =
@@ -95,7 +96,7 @@ static struct wl_buffer *buf;
 static struct wl_data_source *src;
 static struct wl_data_offer *cur_offer;
 static int configured, done;
-static int do_copy, do_paste, do_bad, no_seat, do_seat2, do_dragsrc, do_dragdst, drag_armed;
+static int do_copy, do_paste, do_bad, no_seat, do_seat2, do_dragsrc, do_dragdst, do_dragicon, drag_armed;
 static struct wl_seat *seat_two;
 static struct wl_keyboard *kb_two;
 static struct wl_pointer *ptr_two;
@@ -441,14 +442,18 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
 {
     say("ptr motion x=%d y=%d", wl_fixed_to_int(x), wl_fixed_to_int(y));
 }
+#include "wlicon.h"
 static void start_text_drag(uint32_t serial)
 {
+    struct wl_surface *icon = do_dragicon ? make_drag_icon() : NULL;
     struct wl_data_source *ds = wl_data_device_manager_create_data_source(ddm);
     wl_data_source_add_listener(ds, &src_l, NULL);
     wl_data_source_offer(ds, "text/plain;charset=utf-8");
     wl_data_source_set_actions(ds, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
-    wl_data_device_start_drag(ddev, ds, surf, NULL, serial);
-    say("dnd start_drag serial=%u", serial);
+    wl_data_device_start_drag(ddev, ds, surf, icon, serial);
+    if (icon)
+        show_drag_icon(icon);
+    say("dnd start_drag serial=%u icon=%d", serial, icon != NULL);
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st)
 {
@@ -760,6 +765,8 @@ int main(int argc, char **argv)
             copy_text = argv[i] + 9;
         } else if (!strcmp(argv[i], "dragsrc")) {
             do_dragsrc = 1;
+        } else if (!strcmp(argv[i], "dragicon")) {
+            do_dragicon = 1;
         } else if (!strcmp(argv[i], "dragdst")) {
             do_dragdst = 1;
         } else if (!strcmp(argv[i], "paste")) {

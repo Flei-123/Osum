@@ -21,6 +21,7 @@ import wayd.wd_trace
 import wayd.wd_errors
 import wayd.wd_xdgnav
 import wayd.wd_popup
+import wayd.wd_dragicon
 import wayd.wd_subtree
 import wayd.wd_paint
 import wayd.wd_subpaint
@@ -101,8 +102,9 @@ fn surface_commit(c: u64, sid: u64) {
     let gw: u64 = wl_popup.field(geo, 2) as u64
     let gh: u64 = wl_popup.field(geo, 3) as u64
     let pop: u64 = wd_xdgnav.popup_of(c, sid)
+    let icon: bool = wd_dragicon.is_icon(c, sid)
     if win == 0 {
-        if wd_objtab.obj_get(c, sid, wd_state.O_C) == 0 {
+        if wd_objtab.obj_get(c, sid, wd_state.O_C) == 0 && !icon {
             let unroled: u64 = wd_wire.ev_begin(c, bid, 0)
             wd_wire.ev_end(c, unroled, 0)
             wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
@@ -116,7 +118,7 @@ fn surface_commit(c: u64, sid: u64) {
         }
         let sw: u64 = ulib.sys(wd_wmcall.WIG_SCREEN, 0, 0, 0)
         let sh: u64 = ulib.sys(wd_wmcall.WIG_SCREEN, 1, 0, 0)
-        if pop == 0 && refit_oversized(c, sid, gw, gh, sw, sh) {
+        if pop == 0 && !icon && refit_oversized(c, sid, gw, gh, sw, sh) {
             let released: u64 = wd_wire.ev_begin(c, bid, 0)
             wd_wire.ev_end(c, released, 0)
             wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
@@ -127,6 +129,10 @@ fn surface_commit(c: u64, sid: u64) {
         var tries: u64 = wd_wmcall.WM_RETRY_TOPLEVEL
         if pop != 0 {
             xy = wd_popup.popup_window_xy(c, pop)
+            opts = wd_wmcall.WO_FRAMELESS | wd_wmcall.WO_NOFOCUS
+            tries = wd_wmcall.WM_RETRY_POPUP
+        } else if icon {
+            xy = wd_dragicon.start_xy()
             opts = wd_wmcall.WO_FRAMELESS | wd_wmcall.WO_NOFOCUS
             tries = wd_wmcall.WM_RETRY_POPUP
         } else {
@@ -161,6 +167,8 @@ fn surface_commit(c: u64, sid: u64) {
         if pop != 0 {
             ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_LAYER, wd_wmcall.L_POPUP)
             wd_trace.dbg_popup(c, win)
+        } else if icon {
+            wd_dragicon.opened(win)
         } else {
             ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_FKEYS, 1)
             wd_trace.dbg_win(c, win)
@@ -193,7 +201,7 @@ fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
     let gw: u64 = wl_popup.field(geo, 2) as u64
     let gh: u64 = wl_popup.field(geo, 3) as u64
     let bid: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
-    let blend: bool = wd_xdgnav.popup_of(c, sid) != 0 && wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
+    let blend: bool = (wd_xdgnav.popup_of(c, sid) != 0 || wd_dragicon.is_icon(c, sid)) && wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
     let kids: bool = wd_subtree.has_subsurfaces(c, sid)
     wd_paint.paint_begin(c, win, sid, blend)
     let rects: u64 = wl_damage.take_rects(wd_subtree.surface_slot(c, sid), gx, gy, gw, gh, blend || kids)
@@ -265,6 +273,11 @@ fn release_frame_callbacks() {
 fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
     if op == wlproto.RQ_WL_SURFACE_ATTACH {
         wd_objtab.obj_set(c, id, wd_state.O_B, wd_wire.rd32(argp))
+        wd_dragicon.on_attach(c, id, argp)
+        return
+    }
+    if op == wlproto.RQ_WL_SURFACE_OFFSET {
+        wd_dragicon.on_offset(c, id, argp)
         return
     }
     if op == wlproto.RQ_WL_SURFACE_DAMAGE || op == wlproto.RQ_WL_SURFACE_DAMAGE_BUFFER {
@@ -298,6 +311,7 @@ fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
         if win != 0 {
             ulib.sys(wd_wmcall.WM_CLOSE, win, 0, 0)
         }
+        wd_dragicon.surface_gone(c, id)
         wl_input.surf_drop(c, id)
         wd_objtab.obj_drop(c, id)
         return

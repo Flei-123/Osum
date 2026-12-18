@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wayd/wd_dragicon.fi -- the icon surface of wl_data_device.start_drag (the ghost under the pointer during a drag).
+//
+// Any Wayland client that drags something (a browser tab, a file, a text selection) hands the compositor a wl_surface with the
+// picture to show next to the pointer. The surface gets no xdg role: it becomes a frameless window in the tooltip layer, which the
+// window manager never hit-tests, so the pointer events still reach the window under the ghost and steer the drag (wl_dnd.fi).
+//
+// The surface origin sits at the pointer plus an offset: every wl_surface.attach(x, y) / offset(x, y) moves the origin by (x, y)
+// (GTK sends the negated hotspot there, so the picture hangs up-left of the pointer tip). follow() runs once per round of wayd,
+// reads the real pointer position (also outside every wayd window) and moves the window; the window is closed when the drag ends.
+//
+//   begin (start_drag request), on_attach / on_offset (surface requests), is_icon + opened (commit), follow (round),
+//   surface_gone, client_gone.
+profile kernel
+
+import ulib
+import wl_dnd
+import wayd.wd_wmcall
+import wayd.wd_wire
+import wayd.wd_state
+import wayd.wd_objtab
+
+export { begin, is_icon, on_attach, on_offset, opened, start_xy, follow, surface_gone, client_gone }
+
+const NONE: u64 = 0
+const WS_MX: u64 = 2
+const WS_MY: u64 = 3
+const XY_NONE: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut ic_c: u64 = 0 // client + 1, 0 = no icon
+static mut ic_sid: u64 = 0
+static mut ic_win: u64 = 0
+static mut ic_dx: i64 = 0
+static mut ic_dy: i64 = 0
+static mut ic_last: u64 = 0xFFFFFFFFFFFFFFFF
+
+fn forget() {
+    ic_c = NONE
+    ic_sid = NONE
+    ic_win = NONE
+    ic_dx = 0
+    ic_dy = 0
+    ic_last = XY_NONE
+}
+
+// Close the window and take it away from the surface object, so that a later wl_surface.destroy does not close a stale handle.
+fn end() {
+    if ic_win != NONE {
+        ulib.sys(wd_wmcall.WM_CLOSE, ic_win, 0, 0)
+        wd_objtab.obj_set(ic_c - 1, ic_sid, wd_state.O_A, 0)
+    }
+    forget()
+}
+
+fn begin(c: u64, sid: u64) {
+    end()
+    if sid == 0 {
+        return
+    }
+    ic_c = c + 1
+    ic_sid = sid
+}
+
+fn is_icon(c: u64, sid: u64) -> bool {
+    return ic_c == c + 1 && ic_sid == sid && sid != 0
+}
+
+// wl_surface.attach(buffer, x, y)
+fn on_attach(c: u64, sid: u64, argp: u64) {
+    if is_icon(c, sid) {
+        ic_dx = ic_dx + wd_wire.s32(wd_wire.rd32(argp + 4))
+        ic_dy = ic_dy + wd_wire.s32(wd_wire.rd32(argp + 8))
+    }
+}
+
+// wl_surface.offset(x, y) (version 5 clients)
+fn on_offset(c: u64, sid: u64, argp: u64) {
+    if is_icon(c, sid) {
+        ic_dx = ic_dx + wd_wire.s32(wd_wire.rd32(argp))
+        ic_dy = ic_dy + wd_wire.s32(wd_wire.rd32(argp + 4))
+    }
+}
+
+// Window origin for the pointer now: x << 16 | y, never left of or above the screen.
+fn start_xy() -> u64 {
+    var x: i64 = (ulib.sys(wd_wmcall.WIG_SCREEN, WS_MX, 0, 0) as i64) + ic_dx
+    var y: i64 = (ulib.sys(wd_wmcall.WIG_SCREEN, WS_MY, 0, 0) as i64) + ic_dy
+    if x < 0 {
+        x = 0
+    }
+    if y < 0 {
+        y = 0
+    }
+    return ((x as u64) << 16) | (y as u64)
+}
+
+// The window of the icon surface exists now.
+fn opened(win: u64) {
+    ic_win = win
+    ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_LAYER, wd_wmcall.L_TIP)
+}
+
+// Once per round: the ghost follows the pointer, and goes with the drag.
+fn follow() {
+    if ic_c == NONE {
+        return
+    }
+    if !wl_dnd.active() {
+        end()
+        return
+    }
+    if ic_win == NONE {
+        return
+    }
+    let xy: u64 = start_xy()
+    if xy != ic_last {
+        ulib.sys(wd_wmcall.WM_MOVE, ic_win, xy, 0)
+        ic_last = xy
+    }
+}
+
+// wl_surface.destroy: the caller closes the window itself.
+fn surface_gone(c: u64, sid: u64) {
+    if is_icon(c, sid) {
+        forget()
+    }
+}
+
+fn client_gone(c: u64) {
+    if ic_c == c + 1 {
+        end()
+    }
+}

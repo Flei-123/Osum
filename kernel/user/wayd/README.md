@@ -9,6 +9,7 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 - `wd_toplevel` – xdg_toplevel requests on the window: move, resize, maximize, minimize (WM_STATE `WS_GRAB`, ...).
 - `wd_ext` – viewporter, decoration objects, text input, cursor shape.
 - `wd_wmcall` – window-server call numbers wayd uses (incl. `WS_FKEYS`: F12 / Ctrl+Shift letters go to Linux clients).
+- `wd_dragicon` – the icon surface of `wl_data_device.start_drag`: a frameless click-through window (tooltip layer) that follows the pointer while the drag runs; gate: section 7d of `tools/wayland/input.sh`.
 - `wd_seat` – pointer/key events -> wl_input / `wl_dnd` (drag and drop between windows); poll timeout is 2 ms for 300 ms after an input event.
 
 Tests/gates: `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox with one bar), `tools/wayland/*.sh`, `tools/foot/*`.

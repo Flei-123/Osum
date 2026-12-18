@@ -20,6 +20,7 @@
 #      it; the counter-proofs: no set_selection -> selection=none, a wrong serial is refused, a client that dies empties the selection
 #      images too (section 7a): image/png through both bridges, a 300000-octet pattern, its FNV-1a hash compared with the host's
 #   7. the locked screen gives and takes nothing
+#   7d. the drag icon: the surface given to start_drag is drawn at the pointer (screenshot in the middle of a drag)
 #   8. the layout switch (Ctrl+Alt+L): every keyboard gets the keymap of the new layout; the keys of the German layout come out right
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -34,7 +35,7 @@ TMPD=${1:-$(mktemp -d)}
 [ -n "${1:-}" ] || trap 'rm -rf "$TMPD"' EXIT
 mkdir -p "$TMPD/bin"
 WLB=${WLBUILD:-/root/wl-build}
-PROGS="sh sleep echo cat ls wayd"
+PROGS="sh sleep echo cat ls chmod wayd"
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
@@ -91,6 +92,13 @@ else
     bad "idle does not build"; head -3 "$TMPD/idle.txt" | sed 's/^/        /'
 fi
 
+if musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -o "$TMPD/asuid" \
+        tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/asuid.c 2>"$TMPD/asuid.txt"; then
+    ok "asuid: starts wayd under the session user id (WAYD_UID, default 1000)"
+else
+    bad "asuid does not build"; head -3 "$TMPD/asuid.txt" | sed 's/^/        /'
+fi
+
 # three programs: C first (slot 0), then A (slot 1), B last -- the newest window has the focus, so B starts with it.
 cat > "$TMPD/g.sh" <<'EOS'
 wayd /tmp/wayland-0 2000000000 &
@@ -100,16 +108,20 @@ wlin /tmp/wayland-0 900 C badserial sub proto frame forms dragdst &
 sleep 5
 wlin /tmp/wayland-0 900 A copy=hello-from-A seat2 cursor=9 badcursor=29 hidecursor &
 sleep 5
-wlin /tmp/wayland-0 900 B paste dragsrc dragtext=hello-from-B &
+wlin /tmp/wayland-0 900 B paste dragsrc dragicon dragtext=hello-from-B &
 sleep 5
 echo ==W-READY==
 sleep 700
 echo ==FERTIG==
 EOS
+# wayd runs as the session user (uid 1000) like on a real system (xfxd); the clients stay root (a native setter is a root program).
+# A root wayd hides permission bugs (files it makes, layers it may set). WAYD_UID=0 runs it as root again.
+WAYD_UID=${WAYD_UID-1000}
+[ "$WAYD_UID" != 0 ] && [ -n "$WAYD_UID" ] && sed -i "s|^wayd /tmp/wayland-0|chmod 777 /tmp\nasuid $WAYD_UID /bin/wayd /tmp/wayland-0|" "$TMPD/g.sh"
 A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
    "/lib/sans.ttf=assets/osum-sans.ttf" /bin/ /t/ /tmp/ /var/ /var/log/ /etc/ /usr/ /usr/share/ /usr/share/wayd/
    "/usr/share/wayd/keymap-us.xkb=$TMPD/km/keymap-us.xkb" "/usr/share/wayd/keymap-de.xkb=$TMPD/km/keymap-de.xkb"
-   "/bin/wlin=$TMPD/wlin" "/bin/idle=$TMPD/idle" "/t/g.sh=$TMPD/g.sh")
+   "/bin/wlin=$TMPD/wlin" "/bin/idle=$TMPD/idle" "/bin/asuid=$TMPD/asuid" "/t/g.sh=$TMPD/g.sh")
 [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && A+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
 # BASE_WAYD=<elf> runs the idle measurement against another wayd (the one before this round: a busy loop) -- with IDLE_ONLY=1
@@ -487,6 +499,38 @@ has "$sc" "dnd text=hello-from-B" "C: received the dragged text through the offe
 has "$sb" "dnd source drop_performed" "B: dnd_drop_performed"
 has "$sb" "dnd source finished" "B: dnd_finished after C called finish"
 hasnot "$sb" "source cancelled" "B: the source was NOT cancelled by a successful drop"
+echo "== 7d. the drag icon: the picture B hands to start_drag hangs at the pointer while the button is held =="
+# the icon is a 32x32 magenta square attached with the offset (-20,-20): it covers the pointer tip and reaches up and to the left
+icon_px() { # ppm x y  -> the colour of that screen pixel
+    python3 - "$1" "$2" "$3" <<'PYEOF'
+import sys
+f = open(sys.argv[1], 'rb').read()
+x, y = int(sys.argv[2]), int(sys.argv[3])
+w, h = int(f.split(None, 4)[1]), int(f.split(None, 4)[2])
+i = len(f) - w * h * 3 + (y * w + x) * 3
+print(tuple(f[i:i + 3]))
+PYEOF
+}
+focusclick B 2
+keys d
+mark
+python3 tools/themestore/click.py "$(gx 2 40),$(gy 2 30)>$(gx 0 40),$(gy 0 30)>$(gx 0 90),$(gy 0 60)" | head -n -3 > "$TMPD/d1.txt"
+python3 tools/wm/monitor.py "$SOCK" "$TMPD/d1.txt" > /dev/null 2>&1
+sleep 3
+printf 'screendump %s\n' "$TMPD/icon.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+sleep 2
+lm=$(since C ${M[C]} | grep -a "dnd motion" | tail -1)
+PX=$(( $(gx 0 0) + $(num "$lm" x) )); PY=$(( $(gy 0 0) + $(num "$lm" y) ))
+note "pointer at screen ($PX,$PY), from the last dnd motion of C: '$lm'"
+has "$(since B ${M[B]})" "dnd start_drag" "B started the drag with an icon surface"
+has "$(icon_px "$TMPD/icon.ppm" $((PX - 10)) $((PY - 10)))" "(255, 0, 255)" "the icon is drawn up-left of the pointer (offset -20,-20 of its attach)"
+hasnot "$(icon_px "$TMPD/icon.ppm" $((PX + 25)) $((PY + 25)))" "(255, 0, 255)" "COUNTER-PROOF: no icon pixels right and below the pointer, beyond the 32x32 square"
+printf 'mouse_button 0\nwarte 2\n' > "$TMPD/d2.txt"
+python3 tools/wm/monitor.py "$SOCK" "$TMPD/d2.txt" > /dev/null 2>&1
+sleep 3
+printf 'screendump %s\n' "$TMPD/icon2.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+sleep 2
+hasnot "$(icon_px "$TMPD/icon2.ppm" $((PX - 10)) $((PY - 10)))" "(255, 0, 255)" "the icon is gone when the drag has ended (button released)"
 # release over the empty desktop: the source is cancelled and nobody is dropped on
 focusclick B 2
 keys d
