@@ -9,7 +9,8 @@ import gpu.intel.dispmap
 import gpu.intel.aux
 
 export {
-    engage, release, state, perf_count, write_ok,
+    engage, release, state, perf_count, sink_status, write_ok,
+    SINK_STATUS_UNREADABLE,
     R_OK, R_LAYOUT, R_DEAD, R_SINK_WRITE, R_SINK_VERIFY, R_SOURCE_LATCH, R_IDLE_TIMEOUT,
     STATE_IDLE, STATE_SRDENT, STATE_NONE,
     CTL_VALUE, DEBUG_MASK, VSC_HEADER_PSR1, SINK_EN_CFG_VALUE, DPCD_PSR_EN_CFG
@@ -74,6 +75,12 @@ const DPCD_TPS3_BIT: u64 = 0x40
 const DPCD_SYNC_LATENCY: u64 = 0x2009
 const SYNC_LATENCY_MASK: u64 = 0xF
 const SYNC_LATENCY_UNKNOWN: u64 = 8
+// DPCD 0x2006 PSR_ERROR_STATUS (bit0 link CRC, bit1 RFB storage, bit2 VSC SDP), 0x2007 event status, 0x2008 PSR_STATUS
+// (bits 2:0: 0 inactive, 1 transition to active, 2 active, 3 active with resync, 4 internal error).
+const DPCD_PSR_ERROR_STATUS: u64 = 0x2006
+const DPCD_PSR_STATUS_BYTES: u64 = 3
+const SINK_STATE_MASK: u64 = 7
+const SINK_STATUS_UNREADABLE: u64 = 0xFFFF
 const IDLE_POLLS: u64 = 50
 const IDLE_POLL_US: u64 = 1000
 
@@ -101,6 +108,15 @@ fn state(rd: fn(u64) -> u64) -> u64 {
 // Frames spent in self refresh since the counter was last cleared (24 bit).
 fn perf_count(rd: fn(u64) -> u64) -> u64 {
     return rd(reg(PSR_PERF_OFFSET)) & PERF_COUNT_MASK
+}
+
+// What the panel itself reports: error bits in bits 15:8, PSR state in bits 2:0, SINK_STATUS_UNREADABLE when the AUX read fails.
+fn sink_status(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64) -> u64 {
+    var b: [u8; 3] = [0 as u8; 3]
+    if aux.native_read(rd, wr, us, DPCD_PSR_ERROR_STATUS, (&b[0]) as u64, DPCD_PSR_STATUS_BYTES) != aux.E_OK {
+        return SINK_STATUS_UNREADABLE
+    }
+    return ((b[0] as u64) << 8) | ((b[2] as u64) & SINK_STATE_MASK)
 }
 
 // Write guard for `mmio.fi`: only the values engage/release use.

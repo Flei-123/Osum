@@ -109,7 +109,7 @@ run_oracle engine12 tools/intelgpu/engine12.fi 151
 run_oracle rc6 tools/intelgpu/rc6.fi 24
 run_oracle dmc tools/intelgpu/dmc.fi 32
 run_oracle psrcaps tools/intelgpu/psrcaps.fi 9
-run_oracle psrenable tools/intelgpu/psrenable.fi 35
+run_oracle psrenable tools/intelgpu/psrenable.fi 37
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
@@ -548,6 +548,7 @@ mutate psre_open_debug   psrenable 's/return value == DEBUG_MASK/return true/'
 mutate psre_idle_polls   psrenable 's/IDLE_POLLS: u64 = 50/IDLE_POLLS: u64 = 5/'
 mutate psre_tps3_bit     psrenable 's/DPCD_TPS3_BIT: u64 = 0x40/DPCD_TPS3_BIT: u64 = 0x20/'
 mutate psre_latency_addr psrenable 's/DPCD_SYNC_LATENCY: u64 = 0x2009/DPCD_SYNC_LATENCY: u64 = 0x2008/'
+mutate psre_sink_status  psrenable 's/DPCD_PSR_ERROR_STATUS: u64 = 0x2006/DPCD_PSR_ERROR_STATUS: u64 = 0x2007/'
 mutate psre_open_ctl     psrenable 's/return (value \& ~CTL_ALLOWED) == 0 || (value \& CTL_ENABLE) == 0/return true/'
 
 ORACLE=tools/intelgpu/gen12.fi
