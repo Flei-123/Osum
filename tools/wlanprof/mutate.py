@@ -21,6 +21,8 @@ MUTANTS = {
     # the configured network gets no head start: any stronger saved network takes the link at once
     "nosticky": ("wlanprof/autopick.fi", "return rssi + ACTIVE_BONUS_DB", "return rssi"),
     # a join in flight is treated like a down link and gets interrupted
+    # a passphrase row for an 802.1X network counts as a usable login (dead-end flyout)
+    "nologin": ("wlanprof/profiles.fi", "return i == NONE || !eaprec.is_eap(i)", "return i == NONE"),
     "ignorestate": ("wlanprof/autopick.fi", "    return LINK_BUSY\n}\n\nfn no_net_rc", "    return LINK_DOWN\n}\n\nfn no_net_rc"),
 }
 
