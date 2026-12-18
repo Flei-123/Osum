@@ -115,7 +115,7 @@ run_oracle psrenable tools/intelgpu/psrenable.fi 37
 run_oracle pwwell tools/intelgpu/pwwell.fi 19
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
-run_oracle engidle tools/intelgpu/engidle.fi 15
+run_oracle engidle tools/intelgpu/engidle.fi 20
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
 run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
 run_oracle rcspool12 tools/intelgpu/rcspool12.fi 36
@@ -540,6 +540,7 @@ mutate eng_gen_split     engidle 's/GEN_ICL: u64 = 110/GEN_ICL: u64 = 120/'
 mutate eng_video_base    engidle 's/VCS0_BASE_GEN11: u64 = 0x1C0000/VCS0_BASE_GEN11: u64 = 0x1C4000/'
 mutate eng_enhance_gen9  engidle 's/VECS0_BASE_GEN9: u64 = 0x1A000/VECS0_BASE_GEN9: u64 = 0x1C000/'
 mutate eng_copy_base     engidle 's/    if engine == ENG_COPY {/    if engine == ENG_RENDER {/'
+mutate eng_rc6_gate      engidle 's/!= RC0 {/== RC0 {/'
 ORACLE=tools/intelgpu/rc6.fi
 mutate rc6_ctl_word      rc6 's/CTL_RC6_ENABLE: u64 = 1 << 18/CTL_RC6_ENABLE: u64 = 1 << 17/'
 mutate rc6_no_fwake      rc6 's/if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {/if false {/'

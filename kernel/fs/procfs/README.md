@@ -7,3 +7,5 @@ Generators for the `/proc` files (one `make_*` / `make` per file, registered in 
 - `pfpower.fi`: idle-entry counters and package C-state / RAPL MSRs in `/proc/cpus` (MSR list: `pwr/idlecpu.fi`).
 
 Tests: `ONLY=t_procextra bash tools/unterbau/run.sh` (stat, interrupts), `tools/pcipm/run.sh` (interrupts columns).
+
+`/proc/gpu` field meanings and units: `docs/PROC-GPU.md`.
