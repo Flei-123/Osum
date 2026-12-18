@@ -20,11 +20,14 @@ STOP_TRIES = 10
 STABLE_TRIES = 4
 APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/bin/settings"))
 # Optional apps (`all` on the command line): one tree and one screenshot each.
-MORE_APPS = (("taskmgr", "/bin/taskmgr"), ("disks", "/bin/disks"), ("calc", "/bin/calc"), ("editor", "/bin/editor"),
-             ("pdfview", "/bin/pdfview"), ("viewer", "/bin/viewer"), ("snip", "/bin/snip"), ("camera", "/bin/camera"),
-             ("welcome", "/bin/welcome"), ("vault", "/bin/vault"), ("launcher", "/bin/launcher"), ("charmap", "/bin/charmap"),
-             ("devmgr", "/bin/devmgr"), ("cliphist", "/bin/cliphist"), ("trashbin", "/bin/trashbin"), ("run", "/bin/run"))
+MORE_APPS = (("taskmgr", "/bin/taskmgr"), ("disks", "/bin/disks"), ("calc", "/bin/calc"), ("nedit", "/bin/nedit"),
+             ("pdfview", "/bin/pdfview"), ("viewer", "/bin/viewer"), ("snipt", "/bin/snipt"), ("camera", "/bin/camera"),
+             ("welcome", "/bin/welcome"), ("vaultui", "/bin/vaultui"), ("launcher", "/bin/launcher"), ("charmap", "/bin/charmap"),
+             ("devmgr", "/bin/devmgr"), ("cliphist", "/bin/cliphist"), ("trashbin", "/bin/trashbin"), ("runbox", "/bin/runbox"), ("freunde", "/bin/freunde"), ("netview", "/bin/netview"))
 SHOT_DIR = os.environ.get("FUILAYOUT_SHOTS", "")
+# Comma list of settings route prefixes (after settings://); the task table of a test image fills up
+# after a few dozen pages, so long runs are split into several boots.
+ROUTE_FILTER = [r for r in os.environ.get("FUILAYOUT_ROUTES", "").split(",") if r]
 
 
 class Vm:
@@ -135,7 +138,7 @@ def save(path, size, app, page, nodes, wins):
 def snap(vm, size, name):
     if SHOT_DIR:
         os.makedirs(SHOT_DIR, exist_ok=True)
-        vm.odbc("shot", os.path.join(SHOT_DIR, "%s-%s.png" % (name, size)), "--format", "png")
+        vm.odbc("shot", os.path.join(SHOT_DIR, "%s-%s.png" % (name, size)), "--format", "png", "--scale", "100")
 
 
 def slug(text):
@@ -149,6 +152,8 @@ def route_uris():
         m = re.match(r"route (settings://\S+) ", line)
         if m:
             uris.append(m.group(1))
+    if ROUTE_FILTER:
+        uris = [u for u in uris if any(u[len("settings://"):].startswith(r) for r in ROUTE_FILTER)]
     return uris
 
 
@@ -212,9 +217,9 @@ def collect_app(vm, outdir, size, app, binary):
 def main():
     image, outdir, size = sys.argv[1], sys.argv[2], sys.argv[3]
     only = sys.argv[4].split(",") if len(sys.argv) > 4 else [a for a, _ in APPS]
-    apps = APPS + MORE_APPS if "all" in only else APPS
+    apps = APPS + MORE_APPS
     if "all" in only:
-        only = [a for a, _ in apps]
+        only = [a for a, _ in MORE_APPS] + [a for a in only if a != "all"]
     trees = os.path.join(outdir, size)
     os.makedirs(trees, exist_ok=True)
     vm = boot(image, os.path.join(outdir, "vm-" + size), size)
