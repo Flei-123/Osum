@@ -484,3 +484,9 @@ Starting point (build 8954, RC6 fixed): GT in RC6 (60 mW), package about 2.3 W, 
 - `psr_sink=3 psr_caps=0x11 psr_setup_us=330`: the LQ150P1JX51 panel supports PSR2 with Y coordinate; `psr_source=0` (nothing enabled, as designed). `dc_state_en=0` until the DMC loads.
 - Idle power in the same boot (no DMC): `pkg_mw=3087 core_mw=1665 gt_mw=58`.
 - Next device step: boot the stage with the fixed build, expect `dmc=0`, then compare `pkg_c6+` counters (they will stay 0 until PSR enables self refresh; see 22.1).
+
+### 22.4 Trial result with the fixed loader (build 09bc2a4e = 8964, 18.12.2026 00:05)
+
+- `gpu_trial.py run --stages dc --skip-apply` PASSED: `dmc=0`, `dmc_version=65538` (1.2), `dc_state_en=2` (DC6 allowed, read back), `psr_sink=3`, `dc5_count=0 dc6_count=0` (expected: the pipe scans out all the time), rollback to default words clean.
+- NOT done: PSR enable (frontbuffer tracking), so the display engine is never idle and DC5/DC6 are not entered; `pkg_c3..c10` stay 0 (idle reading with the default words: `pkg_c2` counts only, `core_c7` counts). Both words stay opt-in; no default.
+- PCIe blocker candidate found in `/proc/pcie`: the NVMe link (root port 00:06.0, device 01:00.0) runs ASPM L1 with LTR, but both ends carry an L1 PM Substates capability (id 0x1e at 0x200 on the port, 0x400 on the SSD) that is not programmed. L1.2 on the NVMe link is the usual precondition for PC6+; next step is an opt-in word that sets `L1SS_CTL1` on both ends after reading the capability registers (T_POWER_ON, LTR L1.2 threshold), with the NVMe as the rollback risk (root file system), so it needs a trial with a safe-boot fallback.
