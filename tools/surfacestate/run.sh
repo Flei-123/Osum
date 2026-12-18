@@ -18,6 +18,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 ACCENT=d64045
 EDID150="edid=$(python3 -I tools/fracscale/edid.py 293 165)"
 PANEL_PT=8
+TILE_W_PT=188   # width of a performance tile node (kernel/user/taskmgr/tkbuild.fi)
 
 # Layout of the Performance page: tile column geometry and click points per UI scale (the 150 % Surface EDID keeps the
 # scale-1 layout, the 200 % window fills the screen).
@@ -45,7 +46,7 @@ fahre $tx,$y0
 warte 2
 foto selhover
 halte $tx,$y3
-warte 1
+warte 2
 foto pressed
 loslassen
 fahre $away
@@ -92,12 +93,13 @@ make_tree() { # <name>
 make_tree broken
 
 verdict() { # <name> <scale> <mode> -> runs check.py, output in $TMPD/<name>.check; returns its status
-    local radius
+    local radius width
     radius=$(grep -a 'fuiscene: table-sel' "$TMPD/$1/serial.txt" 2> /dev/null | tail -1 | sed 's/.*scale_m=\([0-9]*\).*/\1/')
     [ -n "$radius" ] || { echo "no scale line in the serial log" > "$TMPD/$1.check"; return 2; }
+    width=$(python3 -I -c "print(round($TILE_W_PT*$radius/1000))")
     radius=$(python3 -I -c "print(round($PANEL_PT*$radius/1000))")
     read -r _ _ _ _ co ci y0 y1 <<< "$(geometry "$2")"
-    python3 -I tools/surfacestate/check.py "$TMPD/$1" "$2" "$3" "$radius" "$co" "$ci" "$y0" "$y1" > "$TMPD/$1.check" 2>&1
+    python3 -I tools/surfacestate/check.py "$TMPD/$1" "$2" "$3" "$radius" "$width" "$co" "$ci" "$y0" "$y1" > "$TMPD/$1.check" 2>&1
 }
 
 run_case s100d 1 dark "$ROOT" "" &

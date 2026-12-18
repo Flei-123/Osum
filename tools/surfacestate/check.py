@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Surface state check: every state of the task manager's performance tiles has the SAME corner shape.
 
-usage: check.py <dir with rest/hover/selhover/pressed/rest2/focus .ppm> <scale> <dark|light> <radius px> <col_out> <col_in> <y0> <y1>
+usage: check.py <dir with rest/hover/selhover/pressed/rest2/focus .ppm> <scale> <dark|light> <radius px> <width px> <col_out> <col_in> <y0> <y1>
        check.py --selftest
 Tiles (CPU, Memory, Disk, Network, GPU) are found in every picture; the photos show these states:
   rest      CPU selected, the rest normal         hover     Memory hovered
@@ -40,11 +40,11 @@ class Report:
         self.infos.append("INFO %s" % text)
 
 
-def load(directory, radius, col_out, col_in, y0, y1):
+def load(directory, radius, width, col_out, col_in, y0, y1):
     shots = {}
     for name in PHOTOS:
         pic = m.Pic(os.path.join(directory, name + ".ppm"))
-        tiles = m.find_tiles(pic, col_out, col_in, y0, y1, radius)
+        tiles = m.find_tiles(pic, col_out, col_in, y0, y1, radius, width)
         if len(tiles) != len(TILES):
             raise SystemExit("FAIL tiles: %s shows %d tiles, expected %d" % (name, len(tiles), len(TILES)))
         shots[name] = (pic, tiles)
@@ -125,9 +125,9 @@ def check_focus(shots, scale, rep):
     check_rim(pic, tile, scale, "focus", rep, "focus-ring")
 
 
-def run(directory, scale, mode, radius, col_out, col_in, y0, y1):
+def run(directory, scale, mode, radius, width, col_out, col_in, y0, y1):
     rep = Report()
-    shots = load(directory, radius, col_out, col_in, y0, y1)
+    shots = load(directory, radius, width, col_out, col_in, y0, y1)
     sign = 1 if mode == "dark" else -1
     check_shapes(shots, rep)
     check_hover_press(shots, scale, sign, rep)
@@ -142,8 +142,8 @@ def main():
     if sys.argv[1:] == ["--selftest"]:
         import selftest
         return selftest.run()
-    d, scale, mode, radius, col_out, col_in, y0, y1 = sys.argv[1:9]
-    return run(d, float(scale), mode, int(radius), int(col_out), int(col_in), int(y0), int(y1))
+    d, scale, mode, radius, width, col_out, col_in, y0, y1 = sys.argv[1:10]
+    return run(d, float(scale), mode, int(radius), int(width), int(col_out), int(col_in), int(y0), int(y1))
 
 
 if __name__ == "__main__":

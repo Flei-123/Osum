@@ -55,9 +55,10 @@ class Tile:
                 ("bl", self.x0 + r, self.y1 + 1 - r, -1, 1), ("br", self.x1 + 1 - r, self.y1 + 1 - r, 1, 1)]
 
 
-def find_tiles(pic, col_x_out, col_x_in, y_from, y_to, radius):
+def find_tiles(pic, col_x_out, col_x_in, y_from, y_to, radius, width):
     """Tiles of one column: `col_x_in` is a pixel column inside the tiles beside their rim (no text there), `col_x_out` one in
-    the ground just left of them. Rows that differ from the ground at `col_x_in` form a run per tile."""
+    the ground just left of them. Rows that differ from the ground at `col_x_in` form a run per tile. The tile node has a
+    fixed `width` (the light theme's sparkline is as pale as the ground, so the right edge cannot be scanned for)."""
     ground = pic.at(col_x_out, (y_from + y_to) // 2)
     runs, start = [], None
     for y in range(y_from, y_to):
@@ -73,10 +74,7 @@ def find_tiles(pic, col_x_out, col_x_in, y_from, y_to, radius):
         x0 = col_x_out
         while close(pic.at(x0, mid), ground):
             x0 += 1
-        x1 = col_x_in + 1
-        while not close(pic.at(x1, mid), ground) and x1 < pic.w - 1 and x1 < col_x_in + 400:
-            x1 += 1
-        tiles.append(Tile(x0, y0, x1 - 1, y1, radius, ground))
+        tiles.append(Tile(x0, y0, x0 + width - 1, y1, radius, ground))
     return tiles
 
 

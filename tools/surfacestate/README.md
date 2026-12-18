@@ -9,7 +9,7 @@ focus were painted by different functions with different radii. Fix: `kernel/use
 
 - `run.sh [<keep-dir>]`: boots the task manager (Performance page) at 100 %, 150 % (Surface EDID), 200 % dark and 100 % light,
   plus a counter-proof tree with five broken painters, walks the states and checks the pictures.
-- `check.py <dir> <scale> <dark|light> <radius> <col_out> <col_in> <y0> <y1>`: per picture and tile no pixel outside or ground
+- `check.py <dir> <scale> <dark|light> <radius> <width> <col_out> <col_in> <y0> <y1>`: per picture and tile no pixel outside or ground
   inside the ideal arc; hover/pressed shift the body towards the text colour; selected is a tint (R-G gain, no block) with
   one equal rim on all sides inside the arc band; focus ring on every side, concentric. `--selftest` proves the measures.
 - `measure.py`: tile finder and pixel metrics. `selftest.py`: synthetic tiles.
