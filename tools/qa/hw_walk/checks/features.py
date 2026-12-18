@@ -27,7 +27,8 @@ def features(ctx):
     header, rows = parse(ctx.text(COMMAND))
     if not rows:
         return [fail(G, "/proc/features", "no ladder in this build (update the device)")]
-    out = [verdict(G, "state store", header.get("store") in ("valid", "fresh"), "store=%s journal=%s" % (header.get("store"), header.get("journal")))]
+    out = [verdict(G, "state store", header.get("store") in ("valid", "fresh"), "store=%s journal=%s%s" % (
+        header.get("store"), header.get("journal"), " (lost: the CMOS bytes do not survive a reboot here, the ladder cannot arm anything)" if header.get("store") == "lost" else ""))]
     armed = [r["name"] for r in rows if r.get("status") == "armed"]
     out.append(verdict(G, "at most one feature armed", len(armed) <= 1, "armed: %s" % (", ".join(armed) or "none")))
     out.append(verdict(G, "known status words", all(r.get("status") in KNOWN_STATUS for r in rows), " ".join("%s=%s" % (r["name"], r.get("status")) for r in rows)))

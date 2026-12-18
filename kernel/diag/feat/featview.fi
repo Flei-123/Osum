@@ -3,6 +3,7 @@
 // line per registry row with `key=value` words, so scripts and the Settings page parse it the same way:
 //   feature psr maturity=auto status=armed strikes=0 confirmed=0 banned=0 reason=none
 // status: off manual forced_off banned armed confirmed default pending; reason: none panic watchdog unclean runtime manual.
+// store: valid fresh (first boot) lost (empty although a journal exists: the CMOS did not keep it).
 // arming: idle (nothing to arm) ready (watchdog running, one feature armed) held_no_watchdog (candidates waited, no watchdog).
 profile kernel
 
@@ -12,6 +13,7 @@ import hwfeat.featjrn
 import diag.feat.featreg
 import diag.feat.featrun
 import diag.feat.featinfo
+import diag.feat.featfile
 
 export { render }
 
@@ -30,6 +32,7 @@ static mut k_banned: [u8; 9] = " banned=\0"
 static mut k_reason: [u8; 9] = " reason=\0"
 static mut v_valid: [u8; 6] = "valid\0"
 static mut v_fresh: [u8; 6] = "fresh\0"
+static mut v_lost: [u8; 5] = "lost\0"
 static mut j_names: [u8; 43] = "unread\0ok\0missing\0damaged\0other_hw\0\0\0\0\0\0\0\0\0"
 static mut s_names: [u8; 61] = "off\0manual\0forced_off\0banned\0armed\0confirmed\0default\0pending\0"
 static mut a_names: [u8; 28] = "idle\0ready\0held_no_watchdog\0"
@@ -73,12 +76,21 @@ fn render_feature(i: u64) {
     procw.put_c(10)
 }
 
+// A fresh store next to a journal that an earlier boot wrote means the CMOS bytes did not survive the reboot (seen on
+// the HP EliteBook 18.12.2026: three boots in a row): the ladder then never arms anything on this machine.
+fn store_text() -> u64 {
+    if !featrun.fresh() {
+        return (&v_valid[0]) as u64
+    }
+    if featrun.journal_state() == featfile.J_OK {
+        return (&v_lost[0]) as u64
+    }
+    return (&v_fresh[0]) as u64
+}
+
 fn render(state: u64, dst: u64, cap: u64) -> u64 {
     procw.begin(dst, cap)
-    var store: u64 = (&v_valid[0]) as u64
-    if featrun.fresh() {
-        store = (&v_fresh[0]) as u64
-    }
+    let store: u64 = store_text()
     procw.line_text((&k_store[0]) as u64, store)
     procw.line_text((&k_journal[0]) as u64, nth((&j_names[0]) as u64, featrun.journal_state()))
     procw.line_hex((&k_hw[0]) as u64, featrun.hw(), 16)

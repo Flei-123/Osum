@@ -88,6 +88,8 @@ def main():
     expect("gpu_engines: engines stuck at 100 % and a compositor fallback are caught", [r.status for r in stuck] == ["OK", "FAIL", "FAIL"])
     ladder = run_group("features")
     expect("features: clean ban is a WARN, the ladder itself passes", not any(r.status == "FAIL" for r in ladder) and any(r.name == "banned: vbl" and r.status == "WARN" for r in ladder))
+    lost = {"/bin/cat /proc/features": [CANNED["/bin/cat /proc/features"].replace("store valid", "store lost")]}
+    expect("features: a lost CMOS store is caught", any(r.name == "state store" and r.status == "FAIL" for r in run_group("features", answers=lost)))
     expect("features: missing /proc/features is caught", any(r.status == "FAIL" for r in run_group("features", answers={"/bin/cat /proc/features": ["ende 1\n"]})))
     cams = run_group("camera")
     expect("camera: streamed camera passes, the idle IR camera only warns", any(r.name == "at least one camera streamed" and r.status == "OK" for r in cams) and any(r.status == "WARN" for r in cams))
