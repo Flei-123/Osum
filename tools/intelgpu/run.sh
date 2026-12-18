@@ -109,7 +109,7 @@ run_oracle engine12 tools/intelgpu/engine12.fi 151
 run_oracle rc6 tools/intelgpu/rc6.fi 24
 run_oracle dmc tools/intelgpu/dmc.fi 32
 run_oracle psrcaps tools/intelgpu/psrcaps.fi 9
-run_oracle psrenable tools/intelgpu/psrenable.fi 36
+run_oracle psrenable tools/intelgpu/psrenable.fi 35
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
