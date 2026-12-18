@@ -23,12 +23,12 @@ import measure as m  # noqa: E402
 
 PHOTOS = ("start", "rest", "hover", "selhover", "pressed", "rest2", "sehover", "sefocus")
 HOME, SYSTEM, FIELD = "tab39", "taby", "wdu"        # rect names of the Settings window (settings: rect name=...)
-NAV_RADIUS_PT, FIELD_RADIUS_PT = 4, 4               # r_button of the sidebar entries (fuiscene.rb_px), theme r_field
+NAV_RADIUS_PT, FIELD_RADIUS_PT = 6, 3               # radius of an `ftile` node (measured); the fUi field is drawn at 3.3 x scale (3 is the safe bound)
 HOVER_DELTA = (3, 40)                               # luma change of a hovered entry: subtle but visible, never a block
 PRESS_EXTRA = 2
 SELECT_TINT = (8, 70)                               # R - G gain of a selected entry (accent hint, not a block)
 SELECT_LUMA_MAX = 45
-CORNER_ERROR_MAX = 2.0                              # summed coverage error of the corner squares (pixels), ideal ~ 0.5
+CORNER_ERROR_MAX = 2.0                              # summed coverage error of the corner squares per scale step (pixels)
 RECT = re.compile(rb"settings: rect name=(\w+) x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)")
 
 
@@ -81,18 +81,18 @@ def check_shapes(pics, boxes, scale, sign, rep):
         pic, ref = pics[photo], pics["rest2"]
         excess, deficit = fm.corner_error(box.inset(inset_px(scale)), lambda x, y: fm.luma_change(pic, ref, x, y, sign), full)
         rep.info("%s/%s corner error: excess %.1f, deficit %.1f" % (photo, name, excess, deficit))
-        if excess > CORNER_ERROR_MAX:
+        if excess > CORNER_ERROR_MAX * scale:
             rep.fail("corner-ink", "%s/%s: the state paints %.1f px too much at the corners (outside the arc)" % (photo, name, excess))
-        if deficit > CORNER_ERROR_MAX:
+        if deficit > CORNER_ERROR_MAX * scale:
             rep.fail("corner-hole", "%s/%s: the state misses %.1f px inside the arc at the corners" % (photo, name, deficit))
-        if fm.edge_ink(pic, ref, box, fm.cursor_box(box)):
+        if fm.edge_ink(pic, ref, box, fm.cursor_box(box, scale)):
             rep.fail("corner-ink", "%s/%s: changed pixels outside the box of the entry" % (photo, name))
-    check_field_hover(pics, boxes[FIELD], rep)
+    check_field_hover(pics, boxes[FIELD], scale, rep)
 
 
-def field_ink(pic, ref, box):
+def field_ink(pic, ref, box, scale):
     """Changed pixels clearly outside the rounded outline of the field (corner squares) or beyond its edges."""
-    mask = fm.cursor_box(box)
+    mask = fm.cursor_box(box, scale)
     ink = 0
     for px, py in set(box.corner_cells(extra=fm.EDGE_MARGIN_PX)):
         if not (mask[0] <= px <= mask[2] and mask[1] <= py <= mask[3]) and box.arc_distance(px, py) > fm.ARC_SLACK_PX \
@@ -101,8 +101,8 @@ def field_ink(pic, ref, box):
     return ink + fm.edge_ink(pic, ref, box, mask)
 
 
-def check_field_hover(pics, box, rep):
-    ink = field_ink(pics["sehover"], pics["rest2"], box)
+def check_field_hover(pics, box, scale, rep):
+    ink = field_ink(pics["sehover"], pics["rest2"], box, scale)
     if ink:
         rep.fail("field-ink", "hovering the search field changes %d pixels outside its rounded shape" % ink)
 
@@ -150,7 +150,7 @@ def check_rim(pic, ref, outer, tint, scale, rep):
     excess, deficit = fm.corner_error(outer, lambda x, y: fm.accent_gain(pic, ref, x, y) - tint, full, right_only=True,
                                       expected_of=ring_expected(outer, thick))
     rep.info("rim corner error: excess %.1f, deficit %.1f" % (excess, deficit))
-    if excess + deficit > fm.CORNER_ERROR_RIM_MAX:
+    if excess + deficit > fm.CORNER_ERROR_RIM_MAX * scale:
         rep.fail("selected-rim", "the accent rim leaves the arc band at the corners (error %.1f px)" % (excess + deficit))
 
 

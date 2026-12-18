@@ -84,10 +84,11 @@ def corner_error(shape, signal, full, right_only=False, expected_of=None):
     return excess, deficit
 
 
-def cursor_box(box):
-    """Pixels the pointer sprite covers when it sits in the middle of `box`."""
+def cursor_box(box, scale):
+    """Pixels the pointer sprite covers when it sits in the middle of `box` (the sprite grows with the UI scale)."""
     cx, cy = (box.x0 + box.x1) // 2, (box.y0 + box.y1) // 2
-    return cx - CURSOR_LEFT, cy - CURSOR_UP, cx + CURSOR_RIGHT, cy + CURSOR_DOWN
+    return (cx - round(CURSOR_LEFT * scale), cy - round(CURSOR_UP * scale),
+            cx + round(CURSOR_RIGHT * scale), cy + round(CURSOR_DOWN * scale))
 
 
 def edge_ink(pic, rest, box, mask):
