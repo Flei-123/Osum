@@ -57,3 +57,8 @@ Power-off (callers: `sys/sysproc/sysprocid.fi` reboot(RB_POWEROFF), `autooff.fi`
   then SLP_EN, and SLP_EN once more after a short wait. `_PTS(5)` is not run: on the Surface Laptop 4 it only writes
   debug port 80 and calls a TPM stub.
 - Gates: `s5safe` (S5 reached, exit code 0), `sam` (display-off before the S5 write, case `== 2b ==`).
+
+## PC6 diagnosis (night 6)
+- `pmcview.fi`: read-only `/proc/pmc` (PCH PMC at PWRMBASE 0xFE000000: per-IP LTR, LTR_IGNORE, PM_CFG, SLP_S0, PPFEAR). Word `pmcltrign` ignores every LTR (measurement only).
+- `pkgcst.fi`: word `pkgnodemote` clears package C-state auto demotion/undemotion in MSR 0xE2 (measurement only).
+- Gates: `tools/procids`, `tools/bootwords`; device trial: docs/INTEL-GPU.md 22.8.
