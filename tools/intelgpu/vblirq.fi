@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Oracle for gpu.intel.vblirq: a register file with the Linux i915 display interrupt semantics (IMR masks what the
+// IIR latches, IIR is write-1-to-clear, IER selects what reaches the top level, top-level enable gates the line) and
+// the arm / service / disarm sequences of Gen9 (GEN8_MASTER_IRQ) and Gen11+ (GFX_MSTR_IRQ + DISPLAY_INT_CTL).
+import std.io
+import gpu.intel.vblank
+import gpu.intel.flipdone
+import gpu.intel.vblirq
+
+const REG_CAP: u64 = 48
+const LOG_CAP: u64 = 96
+const NOT_FOUND: u64 = 0xffff
+const GEN_TGL: u64 = 120
+const GEN_SKL: u64 = 90
+const PIPE_A: u64 = 0
+const PIPE_B: u64 = 1
+const PIPE_D: u64 = 3
+const FW_IMR: u64 = 0xfffffffe
+const FW_IER: u64 = 0x10
+const GT_PENDING_BIT: u64 = 1
+const BOTH: u64 = 9
+const MASTER_ONLY_ENABLE: u64 = 0x80000000
+
+static mut reg_off: [u64; 48] = [0; 48]
+static mut reg_val: [u64; 48] = [0; 48]
+static mut reg_n: u64 = 0
+static mut log_off: [u64; 96] = [0; 96]
+static mut log_n: u64 = 0
+static mut dead: bool = false
+static mut gt_pending: bool = false
+static mut gen11: bool = false
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn reg_find(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_n {
+        if reg_off[i as usize] == off {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn reg_set(off: u64, v: u64) {
+    var i: u64 = reg_find(off)
+    if i == NOT_FOUND {
+        i = reg_n
+        reg_n = reg_n + 1
+        reg_off[i as usize] = off
+    }
+    reg_val[i as usize] = v & 0xffffffff
+}
+
+fn reg_get(off: u64) -> u64 {
+    let i: u64 = reg_find(off)
+    if i == NOT_FOUND {
+        return 0
+    }
+    return reg_val[i as usize]
+}
+
+fn pipe_pending(p: u64) -> bool {
+    return (reg_get(vblank.pipe_iir(p)) & reg_get(vblank.pipe_ier(p))) != 0
+}
+
+fn any_pipe_pending() -> bool {
+    return pipe_pending(0) || pipe_pending(1) || pipe_pending(2)
+}
+
+fn m_rd(off: u64) -> u64 {
+    if dead {
+        return 0xffffffff
+    }
+    if off == vblank.MASTER_IRQ {
+        var v: u64 = reg_get(off) & vblank.MASTER_ENABLE
+        var p: u64 = 0
+        while p < 3 {
+            if pipe_pending(p) {
+                v = v | vblank.master_pipe_bit(p)
+            }
+            p = p + 1
+        }
+        return v
+    }
+    if off == vblirq.GFX_MSTR_IRQ {
+        var v: u64 = reg_get(off) & vblirq.MSTR_ENABLE
+        if any_pipe_pending() {
+            v = v | vblirq.MSTR_DISPLAY
+        }
+        if gt_pending {
+            v = v | GT_PENDING_BIT
+        }
+        return v
+    }
+    return reg_get(off)
+}
+
+fn is_iir(off: u64) -> bool {
+    return off == vblank.pipe_iir(0) || off == vblank.pipe_iir(1) || off == vblank.pipe_iir(2)
+}
+
+fn m_wr(off: u64, v: u64) -> u64 {
+    if log_n < LOG_CAP {
+        log_off[log_n as usize] = off
+        log_n = log_n + 1
+    }
+    if is_iir(off) {
+        reg_set(off, reg_get(off) & (~v))
+        return 0
+    }
+    if off == vblank.MASTER_IRQ || off == vblirq.GFX_MSTR_IRQ {
+        reg_set(off, v & MASTER_ONLY_ENABLE)
+        return 0
+    }
+    reg_set(off, v)
+    return 0
+}
+
+// What the CPU would see: the top-level chain reaches the interrupt line.
+fn line() -> bool {
+    if gen11 {
+        return (reg_get(vblirq.GFX_MSTR_IRQ) & vblirq.MSTR_ENABLE) != 0
+            && (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) != 0 && any_pipe_pending()
+    }
+    return (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) != 0 && any_pipe_pending()
+}
+
+fn inject(pipe: u64, bits: u64) {
+    reg_set(vblank.pipe_iir(pipe), reg_get(vblank.pipe_iir(pipe)) | (bits & (~reg_get(vblank.pipe_imr(pipe)))))
+}
+
+fn writes_to(off: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < log_n {
+        if log_off[i as usize] == off {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn reset(gen: u64) {
+    reg_n = 0
+    log_n = 0
+    dead = false
+    gt_pending = false
+    gen11 = gen >= vblirq.GEN11_X10
+    var p: u64 = 0
+    while p < 3 {
+        reg_set(vblank.pipe_imr(p), FW_IMR)
+        reg_set(vblank.pipe_ier(p), FW_IER)
+        p = p + 1
+    }
+}
+
+fn test_constants() {
+    chk("const: vblank event bit equals vblank.PIPE_VBLANK", vblirq.EV_VBLANK == vblank.PIPE_VBLANK)
+    chk("const: flip done event bit equals flipdone.FLIP_DONE_BIT", vblirq.EV_FLIP_DONE == flipdone.FLIP_DONE_BIT)
+    chk("const: source mask is exactly vblank + flip done", vblirq.SRC_MASK == (vblank.PIPE_VBLANK | flipdone.FLIP_DONE_BIT))
+    chk("const: GEN11_GFX_MSTR_IRQ is 0x190010", vblirq.GFX_MSTR_IRQ == 0x190010)
+    chk("const: DISPLAY_INT_CTL shares 0x44200 with the Gen9 master", vblank.MASTER_IRQ == 0x44200)
+    chk("const: top level enable is bit 31", vblirq.MSTR_ENABLE == 0x80000000 && vblank.MASTER_ENABLE == 0x80000000)
+    chk("const: display pending is bit 16 of GFX_MSTR_IRQ", vblirq.MSTR_DISPLAY == 0x10000)
+    chk("const: Gen11 starts at gen_x10 110", vblirq.top_is_gen11(110) && !vblirq.top_is_gen11(109))
+}
+
+fn test_arm_args() {
+    reset(GEN_TGL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    chk("arm: gen below 9 refused", vblirq.arm(m_rd, m_wr, 80, PIPE_A, BOTH, &sv) == vblirq.A_ARG)
+    chk("arm: pipe D refused", vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_D, BOTH, &sv) == vblirq.A_ARG)
+    chk("arm: empty source refused", vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_A, 0, &sv) == vblirq.A_ARG)
+    chk("arm: foreign source bit refused", vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_A, 0x10, &sv) == vblirq.A_ARG)
+    chk("arm: refused calls wrote nothing", log_n == 0)
+    chk("disarm: bad pipe refused", vblirq.disarm(m_rd, m_wr, GEN_TGL, PIPE_D, BOTH, &sv) == vblirq.A_ARG)
+}
+
+fn test_arm_gen11() {
+    reset(GEN_TGL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    chk("gen11 arm: ok", vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, &sv) == vblirq.A_OK)
+    chk("gen11 arm: flip done unmasked", (reg_get(vblank.pipe_imr(PIPE_A)) & 8) == 0)
+    chk("gen11 arm: every other IMR bit stays masked", reg_get(vblank.pipe_imr(PIPE_A)) == (FW_IMR & 0xfffffff7))
+    chk("gen11 arm: IER keeps the firmware bits and adds flip done", reg_get(vblank.pipe_ier(PIPE_A)) == (FW_IER | 8))
+    chk("gen11 arm: DISPLAY_INT_CTL enabled", (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) != 0)
+    chk("gen11 arm: GFX_MSTR_IRQ enabled", (reg_get(vblirq.GFX_MSTR_IRQ) & vblirq.MSTR_ENABLE) != 0)
+    chk("gen11 arm: the top level is written last", log_off[(log_n - 1) as usize] == vblirq.GFX_MSTR_IRQ)
+    chk("gen11 arm: the IIR is cleared twice before the unmask", writes_to(vblank.pipe_iir(PIPE_A)) == 2
+        && log_off[0] == vblank.pipe_iir(PIPE_A) && log_off[1] == vblank.pipe_iir(PIPE_A))
+    chk("gen11 arm: other pipes untouched", writes_to(vblank.pipe_imr(PIPE_B)) == 0 && writes_to(vblank.pipe_ier(PIPE_B)) == 0)
+}
+
+fn test_arm_gen9() {
+    reset(GEN_SKL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    chk("gen9 arm: ok", vblirq.arm(m_rd, m_wr, GEN_SKL, PIPE_A, BOTH, &sv) == vblirq.A_OK)
+    chk("gen9 arm: both sources unmasked", (reg_get(vblank.pipe_imr(PIPE_A)) & BOTH) == 0)
+    chk("gen9 arm: GEN8_MASTER_IRQ enabled", (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) != 0)
+    chk("gen9 arm: GFX_MSTR_IRQ never touched", writes_to(vblirq.GFX_MSTR_IRQ) == 0)
+    chk("gen9 arm: the master is written last", log_off[(log_n - 1) as usize] == vblank.MASTER_IRQ)
+}
+
+fn test_delivery_gen11() {
+    reset(GEN_TGL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    inject(PIPE_A, 8)
+    chk("deliver: a masked event is not latched", reg_get(vblank.pipe_iir(PIPE_A)) == 0)
+    vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, &sv)
+    chk("deliver: idle line low after arm", !line())
+    inject(PIPE_A, 1)
+    chk("deliver: vblank stays masked when only flip done is armed", !line())
+    inject(PIPE_A, 8)
+    chk("deliver: flip done raises the line", line())
+    let ev: u64 = vblirq.service(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, true)
+    chk("service: reports flip done only", ev == vblirq.EV_FLIP_DONE)
+    // The firmware leaves vblank unmasked in IMR (0xfffffffe, Surface): that foreign IIR bit must survive our ack.
+    chk("service: acked the flip done bit and left the foreign bit", reg_get(vblank.pipe_iir(PIPE_A)) == 1)
+    chk("service: line low again", !line())
+    chk("service: rearm writes the top level back on", (reg_get(vblirq.GFX_MSTR_IRQ) & vblirq.MSTR_ENABLE) != 0
+        && (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) != 0)
+    inject(PIPE_A, 8)
+    vblirq.service(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, false)
+    chk("service: without rearm the top level stays off", (reg_get(vblirq.GFX_MSTR_IRQ) & vblirq.MSTR_ENABLE) == 0)
+}
+
+fn test_delivery_gen9() {
+    reset(GEN_SKL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    vblirq.arm(m_rd, m_wr, GEN_SKL, PIPE_B, BOTH, &sv)
+    inject(PIPE_B, 1)
+    chk("gen9 deliver: vblank raises the line", line())
+    let ev: u64 = vblirq.service(m_rd, m_wr, GEN_SKL, PIPE_B, BOTH, true)
+    chk("gen9 service: reports vblank", ev == vblirq.EV_VBLANK)
+    chk("gen9 service: IIR acked, line low", reg_get(vblank.pipe_iir(PIPE_B)) == 0 && !line())
+    inject(PIPE_B, 9)
+    chk("gen9 service: both sources in one read", vblirq.service(m_rd, m_wr, GEN_SKL, PIPE_B, BOTH, true) == BOTH)
+    inject(PIPE_B, 1)
+    vblirq.service(m_rd, m_wr, GEN_SKL, PIPE_B, BOTH, false)
+    chk("gen9 service: the master is switched off while reading and stays off without rearm", (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) == 0)
+}
+
+fn test_foreign_and_spurious() {
+    reset(GEN_TGL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, &sv)
+    inject(PIPE_A, 8)
+    gt_pending = true
+    let ev: u64 = vblirq.service(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, true)
+    chk("foreign: ours is still reported", (ev & vblirq.EV_FLIP_DONE) != 0)
+    chk("foreign: a pending GT unit is flagged, not acked", (ev & vblirq.EV_FOREIGN) != 0)
+    gt_pending = false
+    chk("spurious: nothing pending is flagged", vblirq.service(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, true) == vblirq.EV_SPURIOUS)
+    inject(PIPE_A, 8)
+    reg_set(vblank.pipe_ier(PIPE_A), 0)
+    chk("spurious: a latched bit that is not enabled does not count", vblirq.service(m_rd, m_wr, GEN_TGL, PIPE_A, vblirq.EV_FLIP_DONE, true) == vblirq.EV_SPURIOUS)
+    reset(GEN_SKL)
+    vblirq.arm(m_rd, m_wr, GEN_SKL, PIPE_A, BOTH, &sv)
+    inject(PIPE_B, 1)
+    reg_set(vblank.pipe_imr(PIPE_B), 0)
+    reg_set(vblank.pipe_ier(PIPE_B), 1)
+    inject(PIPE_B, 1)
+    chk("gen9 foreign: another pipe pending is flagged", (vblirq.service(m_rd, m_wr, GEN_SKL, PIPE_A, BOTH, true) & vblirq.EV_FOREIGN) != 0)
+}
+
+fn test_dead() {
+    reset(GEN_TGL)
+    dead = true
+    chk("dead: gen11 BAR reads all ones", vblirq.service(m_rd, m_wr, GEN_TGL, PIPE_A, BOTH, true) == vblirq.EV_DEAD)
+    chk("dead: the top level is not written back on", (reg_get(vblirq.GFX_MSTR_IRQ) & vblirq.MSTR_ENABLE) == 0)
+    reset(GEN_SKL)
+    dead = true
+    chk("dead: gen9 BAR reads all ones", vblirq.service(m_rd, m_wr, GEN_SKL, PIPE_A, BOTH, true) == vblirq.EV_DEAD)
+}
+
+fn test_disarm() {
+    reset(GEN_TGL)
+    var sv: vblirq.Saved = vblirq.saved_new()
+    vblirq.arm(m_rd, m_wr, GEN_TGL, PIPE_A, BOTH, &sv)
+    log_n = 0
+    inject(PIPE_A, 8)
+    chk("disarm: ok", vblirq.disarm(m_rd, m_wr, GEN_TGL, PIPE_A, BOTH, &sv) == vblirq.A_OK)
+    chk("disarm: the top level is the first write", log_off[0] == vblirq.GFX_MSTR_IRQ)
+    chk("disarm: IMR back to the firmware value", reg_get(vblank.pipe_imr(PIPE_A)) == FW_IMR)
+    chk("disarm: IER back to the firmware value", reg_get(vblank.pipe_ier(PIPE_A)) == FW_IER)
+    chk("disarm: both top-level enables off", (reg_get(vblirq.GFX_MSTR_IRQ) & vblirq.MSTR_ENABLE) == 0
+        && (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) == 0)
+    chk("disarm: a latched event is cleared", reg_get(vblank.pipe_iir(PIPE_A)) == 0)
+    chk("disarm: line low", !line())
+    reset(GEN_SKL)
+    reg_set(vblank.MASTER_IRQ, vblank.MASTER_ENABLE)
+    vblirq.arm(m_rd, m_wr, GEN_SKL, PIPE_A, BOTH, &sv)
+    vblirq.disarm(m_rd, m_wr, GEN_SKL, PIPE_A, BOTH, &sv)
+    chk("gen9 disarm: a master the firmware left on stays on", (reg_get(vblank.MASTER_IRQ) & vblank.MASTER_ENABLE) != 0)
+}
+
+fn test_write_ok() {
+    chk("allow: pipe A IMR", vblirq.write_ok(0x44404, 0))
+    chk("allow: pipe B IIR", vblirq.write_ok(0x44418, 8))
+    chk("allow: pipe C IER", vblirq.write_ok(0x4442c, 1))
+    chk("allow: master enable", vblirq.write_ok(0x44200, 0x80000000) && vblirq.write_ok(0x44200, 0))
+    chk("allow: GFX_MSTR_IRQ enable and clear", vblirq.write_ok(0x190010, 0x80000000) && vblirq.write_ok(0x190010, 0))
+    chk("deny: master with other bits", !vblirq.write_ok(0x44200, 1) && !vblirq.write_ok(0x190010, 0x10000))
+    chk("deny: pipe D registers", !vblirq.write_ok(0x44434, 0) && !vblirq.write_ok(0x44438, 0))
+    chk("deny: unrelated display register", !vblirq.write_ok(0x7019c, 0))
+    chk("deny: the DE port interrupt block", !vblirq.write_ok(0x44440, 0))
+}
+
+fn main() -> i32 {
+    test_constants()
+    test_arm_args()
+    test_arm_gen11()
+    test_arm_gen9()
+    test_delivery_gen11()
+    test_delivery_gen9()
+    test_foreign_and_spurious()
+    test_dead()
+    test_disarm()
+    test_write_ok()
+    return 0
+}

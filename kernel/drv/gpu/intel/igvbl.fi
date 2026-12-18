@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Opt-in boot word `intelgpuvbl`: the flip wait of the double buffer sleeps for the plane 1 flip-done interrupt (MSI,
+// vector 40) instead of spinning on SURFLIVE. The interrupt sources are only enabled for the length of one flip
+// (begin/end around `igflip` present/commit/restore), so an idle desktop gets no interrupts from the GPU. SURFLIVE stays
+// the truth: the wake-up only replaces the spinning. Policy (misses, storm guard, PSR skip, permanent fallback) is
+// lib gpu.intel.vblwatch, register sequences are lib gpu.intel.vblirq.
+// Rollback: drop the word, boot word `intelgpuoff`, or a safe boot; after MISS_LIMIT flips without an interrupt the
+// driver falls back to the polled wait by itself (vbl_fallbacks in /proc/intelgpu).
+
+import lib.kstate
+import lib.modes.words_intelgpu
+import serial
+import sched.time
+import arch.arch
+import arch.cpu
+import bus.msi
+import gpu.intel.dispmap
+import gpu.intel.vblirq
+import gpu.intel.vblwatch
+import drv.gpu.intel.mmio
+import drv.gpu.intel.probe
+import drv.gpu.intel.igvblank
+import drv.gpu.intel.igpsr
+
+export {
+    stage, wanted, ready, begin, end, pause, irq, status, hits, deliveries, late, foreign, waits, misses, fallbacks,
+    psr_skips, retargets, trip_reason, VECTOR, S_OFF, S_OK, S_NO_FLIP, S_NO_VBLANK, S_NO_MSI, S_NO_CLOCK
+}
+
+// Free slot in the vectors 32..47 that have a handler stub (kernel/arch/x86_64/isr.s); 41..45 belong to disk, USB,
+// audio and network.
+const VECTOR: u64 = 40
+const S_OFF: u64 = 0
+const S_OK: u64 = 1
+const S_NO_FLIP: u64 = 2
+const S_NO_VBLANK: u64 = 3
+const S_NO_MSI: u64 = 4
+const S_NO_CLOCK: u64 = 5
+const MIN_TSC_KHZ: u64 = 1000
+const US_PER_MS: u64 = 1000
+const FLAGS_IF: u64 = 0x200
+
+static mut s_ok: [u8; 41] = "intelgpuvbl: flip-done irq ready, msi 40\0"
+static mut s_fail: [u8; 24] = "intelgpuvbl: not armed \0"
+
+static mut g_status: u64 = 0
+static mut g_ks: u64 = 0
+static mut g_ready: bool = false
+static mut g_armed: bool = false
+static mut g_cpu: u64 = 0
+static mut g_seq: u64 = 0
+static mut g_window_seq: u64 = 0
+static mut g_hits: u64 = 0
+static mut g_deliveries: u64 = 0
+static mut g_late: u64 = 0
+static mut g_foreign: u64 = 0
+static mut g_retargets: u64 = 0
+static mut g_saved: vblirq.Saved = vblirq.Saved { imr: 0, ier: 0, dctl: 0, mstr: 0 }
+static mut g_watch: vblwatch.Watch = vblwatch.Watch { phase: 0, window_irqs: 0, misses: 0, waits: 0, irqs: 0, missed_total: 0,
+    fallbacks: 0, psr_skips: 0, tripped: false, reason: 0 }
+
+// The only source: one interrupt per flip. Plane 1 flip done is bit 3 of DE_PIPE_x IIR on Gen9 and Gen11+.
+fn source() -> u64 {
+    return vblirq.EV_FLIP_DONE
+}
+
+fn wanted(ks: u64) -> bool {
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUVBL)
+}
+
+fn ready() -> bool {
+    return g_ready
+}
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn hits() -> u64 {
+    return g_hits
+}
+
+fn deliveries() -> u64 {
+    return g_deliveries
+}
+
+fn late() -> u64 {
+    return g_late
+}
+
+fn foreign() -> u64 {
+    return g_foreign
+}
+
+fn waits() -> u64 {
+    return g_watch.waits
+}
+
+fn misses() -> u64 {
+    return g_watch.missed_total
+}
+
+fn fallbacks() -> u64 {
+    return g_watch.fallbacks
+}
+
+fn psr_skips() -> u64 {
+    return g_watch.psr_skips
+}
+
+fn retargets() -> u64 {
+    return g_retargets
+}
+
+fn trip_reason() -> u64 {
+    return g_watch.reason
+}
+
+fn say(p: u64) {
+    serial.puts(p)
+    serial.nl()
+}
+
+fn refuse(code: u64) {
+    g_status = code
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(code)
+    serial.nl()
+}
+
+fn clock_ok(ks: u64) -> bool {
+    return time.khz(ks) >= MIN_TSC_KHZ
+}
+
+fn stage(ks: u64) {
+    if !wanted(ks) || !probe.flip_wanted(ks) || probe.result() != probe.R_OK {
+        return
+    }
+    g_ks = ks
+    if igvblank.status() != igvblank.S_OK || dispmap.pipe() == dispmap.PIPE_NONE {
+        refuse(S_NO_VBLANK)
+        return
+    }
+    if !clock_ok(ks) {
+        refuse(S_NO_CLOCK)
+        return
+    }
+    if !msi.arm(ks, probe.bdf_of(), VECTOR) {
+        refuse(S_NO_MSI)
+        return
+    }
+    g_cpu = cpu.here(ks)
+    mmio.permit_vbl()
+    g_ready = true
+    g_status = S_OK
+    say((&s_ok[0]) as u64)
+}
+
+fn seq_now() -> u64 {
+    return arch.atomic_load((&g_seq) as u64)
+}
+
+fn elapsed_us(t0: u64) -> u64 {
+    return time.since(t0) * US_PER_MS / time.khz(g_ks)
+}
+
+fn interrupts_on() -> bool {
+    let flags: u64 = asm("pushfq\npop rax", out("rax"))
+    return (flags & FLAGS_IF) != 0
+}
+
+// cli + recheck + `sti; hlt`: the instruction after sti runs before any interrupt, so a wake-up between the check and
+// the halt cannot be lost. Without IF (a caller inside a cli section) the CPU just pauses like the polled wait.
+fn sleep_once(seq0: u64) {
+    if !interrupts_on() {
+        arch.pause()
+        return
+    }
+    asm("cli")
+    if seq_now() == seq0 {
+        asm("sti\nhlt")
+        return
+    }
+    asm("sti")
+}
+
+fn wait_for_irq(seq0: u64) -> bool {
+    let t0: u64 = time.tsc()
+    while elapsed_us(t0) < vblwatch.IRQ_WAIT_MAX_US {
+        if seq_now() != seq0 {
+            return true
+        }
+        sleep_once(seq0)
+    }
+    return seq_now() != seq0
+}
+
+// Replacement for mmio.us inside the flip wait: sleeps for the first interrupt of the window, afterwards (and when the
+// window is not armed) it is the old spin.
+fn pause(n: u64) -> u64 {
+    if !g_armed || !vblwatch.wants_irq(&g_watch) {
+        return mmio.us(n)
+    }
+    let got: bool = wait_for_irq(g_window_seq)
+    vblwatch.wait_result(&g_watch, got)
+    return 0
+}
+
+fn psr_state() -> u64 {
+    if !igpsr.engaged() {
+        return 0
+    }
+    return igpsr.state()
+}
+
+// The target CPU of the MSI is the one that writes the address; follow the presenter when it moves. Safe here because no
+// source is enabled between two windows.
+fn follow_cpu() {
+    let here: u64 = cpu.here(g_ks)
+    if here == g_cpu {
+        return
+    }
+    msi.retarget(g_ks, probe.bdf_of())
+    g_cpu = here
+    g_retargets = g_retargets + 1
+}
+
+// Open a window: call before the plane SURF write of one flip.
+fn begin() {
+    if !g_ready {
+        return
+    }
+    if !vblwatch.begin(&g_watch, psr_state()) {
+        return
+    }
+    follow_cpu()
+    // The interrupt can land before `pause` runs (flip latched at once); comparing against this snapshot still sees it.
+    g_window_seq = seq_now()
+    g_armed = true
+    if vblirq.arm(mmio.rd, mmio.wr, probe.gen_x10(), dispmap.pipe(), source(), &g_saved) != vblirq.A_OK {
+        g_armed = false
+        vblwatch.trip(&g_watch, vblwatch.T_ARM)
+    }
+}
+
+// Close the window after the flip returned. g_armed drops first, so an interrupt that is still in flight finds the
+// window closed and touches no register.
+fn end() {
+    if !g_ready {
+        return
+    }
+    let was_armed: bool = g_armed
+    g_armed = false
+    if was_armed {
+        vblirq.disarm(mmio.rd, mmio.wr, probe.gen_x10(), dispmap.pipe(), source(), &g_saved)
+    }
+    vblwatch.end(&g_watch)
+}
+
+// Interrupt handler (kernel/arch/x86_64/trap.fi, vector 40). Registers are only touched inside an armed window.
+fn irq(state: u64) {
+    g_deliveries = g_deliveries + 1
+    if !g_armed {
+        g_late = g_late + 1
+        return
+    }
+    let ev: u64 = vblirq.service(mmio.rd, mmio.wr, probe.gen_x10(), dispmap.pipe(), source(), true)
+    if (ev & vblirq.EV_DEAD) != 0 {
+        g_armed = false
+        vblwatch.trip(&g_watch, vblwatch.T_DEAD)
+        return
+    }
+    if (ev & vblirq.EV_FOREIGN) != 0 {
+        g_foreign = g_foreign + 1
+    }
+    if (ev & source()) != 0 {
+        g_hits = g_hits + 1
+        arch.atomic_store((&g_seq) as u64, g_seq + 1)
+    }
+    if vblwatch.on_irq(&g_watch) == vblwatch.W_STORM {
+        g_armed = false
+        vblwatch.trip(&g_watch, vblwatch.T_STORM)
+        vblirq.disarm(mmio.rd, mmio.wr, probe.gen_x10(), dispmap.pipe(), source(), &g_saved)
+    }
+}

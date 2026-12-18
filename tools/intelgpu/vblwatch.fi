@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Oracle for gpu.intel.vblwatch: the policy of the opt-in flip-done interrupt wait (window phases, miss counting,
+// storm guard, PSR skip, permanent fallback).
+import std.io
+import gpu.intel.vblwatch
+
+const PSR_IDLE: u64 = 0
+const PSR_SRDENT_STATE: u64 = 0x40000000
+const PSR_OTHER_STATE: u64 = 0x20000000
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn missed_window(w: *mut vblwatch.Watch) {
+    vblwatch.begin(w, PSR_IDLE)
+    vblwatch.wait_result(w, false)
+    vblwatch.end(w)
+}
+
+fn test_window() {
+    var w: vblwatch.Watch = vblwatch.watch_new()
+    chk("window: idle at start", w.phase == vblwatch.PH_IDLE && !vblwatch.wants_irq(&w))
+    chk("window: begin offers the interrupt wait", vblwatch.begin(&w, PSR_IDLE) && vblwatch.wants_irq(&w))
+    chk("window: counted", w.waits == 1)
+    chk("window: an interrupt is ok", vblwatch.on_irq(&w) == vblwatch.W_OK && w.irqs == 1)
+    vblwatch.wait_result(&w, true)
+    chk("window: after the first interrupt the rest is polled", !vblwatch.wants_irq(&w) && w.phase == vblwatch.PH_PLAIN)
+    chk("window: a hit leaves no miss", w.misses == 0 && w.missed_total == 0)
+    vblwatch.end(&w)
+    chk("window: end returns to idle", w.phase == vblwatch.PH_IDLE)
+    vblwatch.wait_result(&w, false)
+    chk("window: a result outside a window changes nothing", w.misses == 0)
+}
+
+fn test_misses() {
+    var w: vblwatch.Watch = vblwatch.watch_new()
+    var i: u64 = 0
+    while i < vblwatch.MISS_LIMIT - 1 {
+        missed_window(&w)
+        i = i + 1
+    }
+    chk("miss: below the limit the path stays on", !w.tripped && w.misses == vblwatch.MISS_LIMIT - 1)
+    vblwatch.begin(&w, PSR_IDLE)
+    vblwatch.on_irq(&w)
+    vblwatch.wait_result(&w, true)
+    vblwatch.end(&w)
+    chk("miss: one interrupt resets the run", w.misses == 0 && !w.tripped)
+    i = 0
+    while i < vblwatch.MISS_LIMIT {
+        missed_window(&w)
+        i = i + 1
+    }
+    chk("miss: the limit trips for good", w.tripped && w.reason == vblwatch.T_MISSES && w.fallbacks == 1)
+    chk("miss: total counts every miss", w.missed_total == vblwatch.MISS_LIMIT * 2 - 1)
+    chk("miss: a tripped watch refuses new windows", !vblwatch.begin(&w, PSR_IDLE) && !vblwatch.wants_irq(&w))
+    vblwatch.trip(&w, vblwatch.T_STORM)
+    chk("miss: tripping twice counts one fallback and keeps the first reason", w.fallbacks == 1 && w.reason == vblwatch.T_MISSES)
+}
+
+fn test_storm() {
+    var w: vblwatch.Watch = vblwatch.watch_new()
+    vblwatch.begin(&w, PSR_IDLE)
+    var i: u64 = 0
+    var verdict: u64 = vblwatch.W_OK
+    while i < vblwatch.STORM_LIMIT {
+        verdict = vblwatch.on_irq(&w)
+        i = i + 1
+    }
+    chk("storm: the limit itself is still fine", verdict == vblwatch.W_OK)
+    chk("storm: one more is a storm", vblwatch.on_irq(&w) == vblwatch.W_STORM)
+    vblwatch.end(&w)
+    vblwatch.begin(&w, PSR_IDLE)
+    chk("storm: the count restarts with the next window", vblwatch.on_irq(&w) == vblwatch.W_OK && w.window_irqs == 1)
+}
+
+fn test_psr() {
+    var w: vblwatch.Watch = vblwatch.watch_new()
+    chk("psr: SRDENT is self refresh", vblwatch.psr_in_self_refresh(PSR_SRDENT_STATE))
+    chk("psr: idle and other states are not", !vblwatch.psr_in_self_refresh(PSR_IDLE) && !vblwatch.psr_in_self_refresh(PSR_OTHER_STATE))
+    chk("psr: a window in self refresh runs polled", !vblwatch.begin(&w, PSR_SRDENT_STATE) && !vblwatch.wants_irq(&w))
+    chk("psr: the skip is counted, no wait and no miss", w.psr_skips == 1 && w.waits == 0 && w.misses == 0)
+    vblwatch.end(&w)
+    chk("psr: the next window outside self refresh uses the interrupt", vblwatch.begin(&w, PSR_IDLE) && w.waits == 1)
+    chk("psr: skipped windows never trip", !w.tripped)
+}
+
+fn test_timing() {
+    chk("timing: the interrupt wait covers about three frames at 60 Hz (50 ms)", vblwatch.IRQ_WAIT_MAX_US >= 50000 && vblwatch.IRQ_WAIT_MAX_US <= 100000)
+    chk("timing: eight misses before giving up", vblwatch.MISS_LIMIT == 8)
+}
+
+fn main() -> i32 {
+    test_window()
+    test_misses()
+    test_storm()
+    test_psr()
+    test_timing()
+    return 0
+}

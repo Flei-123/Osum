@@ -52,6 +52,11 @@ STAGES = {
                  {"dmc": 0, "psr_engage": 0, "psr_on": 1, "flip_status": 7}, settle_seconds=90,
                  note="PSR1 on top of the DMC (docs/INTEL-GPU.md 22.5): the driver engages after 30 presents, so the fields are read "
                  "settle_seconds after boot. LOOK AT THE PANEL (pointer, typing, window drag must show at once); dc5/dc6 counts, pkg_c6+ and pkg_mw come from the idle window"),
+    "vbl": Stage("vbl", ("intelgpuvbl",), ("vbl_", "flip_status", "fallback_reason"),
+                 {"vbl_irq_status": 1, "flip_status": 7, "vbl_fallbacks": 0}, settle_seconds=90,
+                 note="flip-done interrupt wait (docs/INTEL-GPU.md 23): after 90 s of use vbl_irqs must be > 0 and grow with flip_count, "
+                 "vbl_fallbacks 0, vbl_late/vbl_foreign small. Drag a window for a few seconds first (idle desktops flip ~once a minute). "
+                 "LOOK AT THE PANEL: no flicker, no frozen picture. A fallback is not a failure of the boot, read vbl_fallback_reason"),
 }
 
 DEFAULT_ORDER = ("base", "hang", "coh", "comp_uc", "comp_wb")

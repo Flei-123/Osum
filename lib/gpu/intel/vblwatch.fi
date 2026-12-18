@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Policy for the opt-in flip-done interrupt wait (word intelgpuvbl): when the CPU may sleep for the interrupt, when a
+// missing interrupt counts, and when the driver falls back for good to the polled SURFLIVE wait it had before.
+// One window = one flip: begin -> (wait for the first interrupt) -> end. The latch of SURFLIVE stays the ground truth;
+// the interrupt only replaces the spinning, so a lost one costs latency, never correctness.
+export {
+    Watch, watch_new, begin, wants_irq, on_irq, wait_result, end, trip, psr_in_self_refresh,
+    PH_IDLE, PH_WAIT, PH_PLAIN, T_NONE, T_MISSES, T_STORM, T_DEAD, T_ARM,
+    W_OK, W_STORM, MISS_LIMIT, STORM_LIMIT, IRQ_WAIT_MAX_US, PSR_STATE_SRDENT
+}
+
+const PH_IDLE: u64 = 0
+const PH_WAIT: u64 = 1
+const PH_PLAIN: u64 = 2
+const T_NONE: u64 = 0
+const T_MISSES: u64 = 1
+const T_STORM: u64 = 2
+const T_DEAD: u64 = 3
+const T_ARM: u64 = 4
+const W_OK: u64 = 0
+const W_STORM: u64 = 1
+// Consecutive flips that saw no interrupt before the path is given up (one lost interrupt must not decide).
+const MISS_LIMIT: u64 = 8
+// Interrupts inside one flip window; a flip produces one, so more means a storm from a unit we do not own.
+const STORM_LIMIT: u64 = 16
+// About three frames at 60 Hz: one vblank plus a PSR exit; after that the old polling takes over for this flip.
+const IRQ_WAIT_MAX_US: u64 = 50000
+// EDP_PSR_STATUS state field 2 << 29: the panel refreshes itself, the first flip has to wake the link.
+const PSR_STATE_SRDENT: u64 = 0x40000000
+
+struct Watch {
+    phase: u64,
+    window_irqs: u64,
+    misses: u64,
+    waits: u64,
+    irqs: u64,
+    missed_total: u64,
+    fallbacks: u64,
+    psr_skips: u64,
+    tripped: bool,
+    reason: u64
+}
+
+fn watch_new() -> Watch {
+    return Watch { phase: PH_IDLE, window_irqs: 0, misses: 0, waits: 0, irqs: 0, missed_total: 0, fallbacks: 0,
+        psr_skips: 0, tripped: false, reason: T_NONE }
+}
+
+fn psr_in_self_refresh(psr_state: u64) -> bool {
+    return (psr_state & PSR_STATE_SRDENT) == PSR_STATE_SRDENT
+}
+
+// False when the window must run the polled path: tripped earlier, or the panel is in self refresh (counted).
+fn begin(w: *mut Watch, psr_state: u64) -> bool {
+    (*w).window_irqs = 0
+    (*w).phase = PH_PLAIN
+    if (*w).tripped {
+        return false
+    }
+    if psr_in_self_refresh(psr_state) {
+        (*w).psr_skips = (*w).psr_skips + 1
+        return false
+    }
+    (*w).phase = PH_WAIT
+    (*w).waits = (*w).waits + 1
+    return true
+}
+
+fn wants_irq(w: *mut Watch) -> bool {
+    return (*w).phase == PH_WAIT && !(*w).tripped
+}
+
+fn on_irq(w: *mut Watch) -> u64 {
+    (*w).irqs = (*w).irqs + 1
+    (*w).window_irqs = (*w).window_irqs + 1
+    if (*w).window_irqs > STORM_LIMIT {
+        return W_STORM
+    }
+    return W_OK
+}
+
+// Called once per window when the sleep for the first interrupt ended. Both outcomes switch the rest of the window
+// to the polled wait (a flip raises exactly one interrupt).
+fn wait_result(w: *mut Watch, got_irq: bool) {
+    if (*w).phase != PH_WAIT {
+        return
+    }
+    (*w).phase = PH_PLAIN
+    if got_irq {
+        (*w).misses = 0
+        return
+    }
+    (*w).misses = (*w).misses + 1
+    (*w).missed_total = (*w).missed_total + 1
+    if (*w).misses >= MISS_LIMIT {
+        trip(w, T_MISSES)
+    }
+}
+
+fn trip(w: *mut Watch, reason: u64) {
+    if (*w).tripped {
+        return
+    }
+    (*w).tripped = true
+    (*w).reason = reason
+    (*w).fallbacks = (*w).fallbacks + 1
+}
+
+fn end(w: *mut Watch) {
+    (*w).phase = PH_IDLE
+}

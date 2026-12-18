@@ -12,6 +12,7 @@ PCI/ACPI device discovery and the driver registry.
 
 `/proc/drivers` shows ` binding=<pkg> ms=<n>` on the `store=` line while a package bind is running; klog source `drvstore` records `bind begin`/`bind end`. A failed store bind adds ` rc=<n>` to its `/proc/drivers` line (X_* in `drvstore.fi`, else the module load/init code) and an L_ERROR klog line `bind failed pci id/rc:` (vendor<<16|device, rc); a refused firmware request logs `drvfw` `firmware request failed code:` (FW_* in `drvfw.fi`). Both survive in the persisted klog. PCI devices that want MMIO are forced to D0 before the module runs.
 
+- `msi.fi`: single-vector MSI programming (`arm`, `retarget` to the calling CPU), used by `drv/blk/ahci_irq.fi` (vector 41) and `drv/gpu/intel/igvbl.fi` (vector 40).
 - `pcipm.fi`: boot-time PCIe power management (ASPM L1 + LTR per root/downstream port link, D3hot for allow-listed unclaimed
   Intel devices). Called from `init/stage_bus.fi` after the driver report, shown in `/proc/pcie` (`aspm=`, `d3hot=`),
   opt-out boot word `noaspm`. Gate: `tools/pcipm/run.sh`.

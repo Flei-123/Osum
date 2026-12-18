@@ -82,21 +82,25 @@ if [ -f "$TMPD/new.mb" ] && [ -f "$TMPD/base.mb" ]; then
     boot "$TMPD/new.mb" blitall "intelgpu intelgpuflip intelgpublit"
     boot "$TMPD/new.mb" rcs "intelgpurcs"
     boot "$TMPD/new.mb" rcsall "intelgpu intelgpuflip intelgpuback intelgpublit intelgpurcs"
+    boot "$TMPD/new.mb" vbl "intelgpu intelgpuflip intelgpuback intelgpuvbl"
+    boot "$TMPD/new.mb" vblonly "intelgpuvbl"
     boot "$TMPD/new.mb" off "intelgpuoff intelgpu intelgpuedid intelgpuflip intelgpuback"
-    boot "$TMPD/new.mb" near "intelgpuoffx intelgpux intelgpuedidx intelgpuflipx intelgpumodex intelgpubackx intelgpuddbx intelgpublitx intelgpurcsx"
+    boot "$TMPD/new.mb" near "intelgpuoffx intelgpux intelgpuedidx intelgpuflipx intelgpumodex intelgpubackx intelgpuddbx intelgpublitx intelgpurcsx intelgpuvblx"
     boot "$TMPD/base.mb" oldgpu "intelgpu intelgpuedid"
 
-    for n in plain gpu edid both flip mode p2both back backflip ddb blit blitall rcs rcsall off near oldgpu; do
+    for n in plain gpu edid both flip mode p2both back backflip ddb blit blitall rcs rcsall vbl vblonly off near oldgpu; do
         has "$n" "$DONE_LINE" && ok "$n: boot completes" || bad "$n: boot did not complete"
         has "$n" 'EXCEPTION\|kernel halted\|panic:' && bad "$n: fault line" || ok "$n: no fault line"
     done
     [ "$(count plain "$ANY_LINE")" = 0 ] && ok "no word: no intelgpu line" || bad "no word: intelgpu line printed"
-    for n in gpu edid both flip mode p2both back backflip ddb blit blitall rcs rcsall; do
+    for n in gpu edid both flip mode p2both back backflip ddb blit blitall rcs rcsall vbl; do
         [ "$(count $n "$NO_DEVICE")" = 1 ] && ok "$n: one 'no device' line without hardware" || bad "$n: 'no device' line count $(count $n "$NO_DEVICE")"
         has "$n" '^intelgpu: bound' && bad "$n: bound line without hardware" || ok "$n: no bound line without hardware"
         has "$n" '^intelgpu: edid' && bad "$n: edid line without hardware" || ok "$n: no edid line without hardware"
-        has "$n" '^intelgpuflip:\|^intelgpumode:\|^intelgpuback:\|^intelgpublit:\|^intelgpurcs:\|^intelgpucur:' && bad "$n: phase 2 line without hardware" || ok "$n: no phase 2 line without hardware"
+        has "$n" '^intelgpuflip:\|^intelgpumode:\|^intelgpuback:\|^intelgpublit:\|^intelgpurcs:\|^intelgpucur:\|^intelgpuvbl:' && bad "$n: phase 2 line without hardware" || ok "$n: no phase 2 line without hardware"
     done
+    [ "$(count vblonly "$NO_DEVICE")" = 0 ] && ok "intelgpuvbl alone does not start the driver" || bad "intelgpuvbl alone printed a 'no device' line"
+    [ "$(count vblonly "^intelgpuvbl:")" = 0 ] && ok "intelgpuvbl alone: no vbl line" || bad "intelgpuvbl alone printed a vbl line"
     [ "$(count off "$ANY_LINE")" = 0 ] && ok "intelgpuoff: the driver stays silent even with every other word" || bad "intelgpuoff: intelgpu line printed"
     [ "$(count near "$ANY_LINE")" = 0 ] && ok "near words are not words (whole-word match)" || bad "near words enabled the driver"
     [ "$(count oldgpu "$ANY_LINE")" = 0 ] && ok "counter-proof: kernel without the driver prints no intelgpu line" || bad "counter-proof: old kernel printed an intelgpu line"

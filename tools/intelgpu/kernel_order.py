@@ -13,6 +13,7 @@ KGSTAGE = ROOT / "kernel/ui/kgui/kgstage.fi"
 WMCOMPOSE = ROOT / "kernel/ui/wm/wmcompose.fi"
 FBDRAW = ROOT / "kernel/gfx/fb/fbdraw.fi"
 GFX = ROOT / "kernel/gfx/gfx.fi"
+TRAP = ROOT / "kernel/arch/x86_64/trap.fi"
 SCHLAF = ROOT / "kernel/sched/schlaf.fi"
 PTE_WRITERS = ("ggtt.map_linear(", "ggtt.map_linear_attr(", "dbuf.setup(")
 INVALIDATE = "ggtt.invalidate("
@@ -161,6 +162,40 @@ RULES = [
      "mmio.permit_pw()"),
     ("igpsr.engage arms the write guard before it touches the registers", "igpsr.fi", "engage",
      lambda s: before(s, "mmio.permit_psr()", "psrenable.engage("), "mmio.permit_psr()"),
+    ("igvbl.stage needs a ticking pipe counter before it programs the MSI", "igvbl.fi", "stage",
+     lambda s: before(s, "igvblank.status() != igvblank.S_OK", "msi.arm("), "igvblank.status()"),
+    ("igvbl.stage opens the register allow-list only after the MSI is armed", "igvbl.fi", "stage",
+     lambda s: before(s, "msi.arm(", "mmio.permit_vbl()") and before(s, "mmio.permit_vbl()", "g_ready = true"), "mmio.permit_vbl()"),
+    ("igvbl.begin retargets the MSI before any interrupt source is enabled", "igvbl.fi", "begin",
+     lambda s: before(s, "follow_cpu()", "vblirq.arm("), "follow_cpu()"),
+    ("igvbl.begin opens the window flag before the sources are enabled", "igvbl.fi", "begin",
+     lambda s: before(s, "g_armed = true", "vblirq.arm("), "g_armed = true"),
+    ("igvbl.begin snapshots the interrupt sequence before the sources are enabled", "igvbl.fi", "begin",
+     lambda s: before(s, "g_window_seq = seq_now()", "vblirq.arm("), "g_window_seq = seq_now()"),
+    ("igvbl.pause waits against the snapshot taken at begin", "igvbl.fi", "pause",
+     lambda s: "wait_for_irq(g_window_seq)" in s, "wait_for_irq(g_window_seq)"),
+    ("igvbl.end closes the window flag before it touches the registers", "igvbl.fi", "end",
+     lambda s: before(s, "g_armed = false", "vblirq.disarm("), "g_armed = false"),
+    ("igvbl.irq touches no register outside an armed window", "igvbl.fi", "irq",
+     lambda s: before(s, "if !g_armed {", "vblirq.service("), "if !g_armed {"),
+    ("igvbl.irq disarms the sources on a storm", "igvbl.fi", "irq",
+     lambda s: before(s, "vblwatch.W_STORM", "vblirq.disarm("), "vblirq.disarm("),
+    ("igvbl.pause spins like before when the window is not armed", "igvbl.fi", "pause",
+     lambda s: before(s, "!g_armed", "return mmio.us(n)") and before(s, "return mmio.us(n)", "wait_for_irq("), "return mmio.us(n)"),
+    ("igvbl.sleep_once halts only through the lost-wake-up-safe sti;hlt pair", "igvbl.fi", "sleep_once",
+     lambda s: before(s, "interrupts_on()", 'asm("cli")') and before(s, 'asm("cli")', 'asm("sti\\nhlt")'), 'asm("cli")'),
+    ("igflip.present brackets the flip with the interrupt window", "igflip.fi", "present",
+     lambda s: before(s, "igvbl.begin()", "dbuf.present(") and before(s, "dbuf.present(", "igvbl.end()") and "igvbl.pause" in s, "igvbl.begin()"),
+    ("igflip.commit brackets the flip with the interrupt window", "igflip.fi", "commit",
+     lambda s: before(s, "igvbl.begin()", "backbuf.commit(") and before(s, "backbuf.commit(", "igvbl.end()") and "igvbl.pause" in s, "igvbl.end()"),
+    ("igflip.restore brackets the flip with the interrupt window", "igflip.fi", "restore",
+     lambda s: before(s, "igvbl.begin()", "dbuf.restore_front(") and before(s, "dbuf.restore_front(", "igvbl.end()") and "igvbl.pause" in s, "igvbl.begin()"),
+    ("trap.entry hands the GPU vector to igvbl before the shared device vectors", TRAP, "entry",
+     lambda s: "vector == igvbl.VECTOR" in s and before(s[s.find("vector == igvbl.VECTOR"):], "igvbl.irq(state)", "eoi(state, vector)")
+     and before(s[s.find("vector == igvbl.VECTOR"):], "eoi(state, vector)", "irqshare.device_vector(vector)"),
+     "igvbl.irq(state)"),
+    ("mmio.wr opens the vblank allow-list only after permit_vbl", "mmio.fi", "wr",
+     lambda s: "g_allow_vbl && vblirq.write_ok" in s, "g_allow_vbl"),
     ("mmio.engine_write_allowed opens the render allow-list only after permit_render", "mmio.fi", "engine_write_allowed",
      lambda s: "g_allow_render && rcspool12.engine_write_ok" in s, "g_allow_render"),
     ("mmio.engine_write_allowed opens MOCS writes only after permit_render", "mmio.fi", "engine_write_allowed",

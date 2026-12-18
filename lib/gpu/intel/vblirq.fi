@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Display interrupt hierarchy for pipe vblank / plane 1 flip done, Gen9 and Gen11+ (Tiger Lake).
+// Sequences follow Linux i915: gen8_irq_handler / gen11_irq_handler + gen11_display_irq_handler +
+// gen8_de_irq_handler, and the postinstall/reset order of the DE_PIPE registers.
+//   Gen9:    GEN8_MASTER_IRQ (0x44200): bit 31 enable, bit 16+pipe = pipe interrupt pending.
+//   Gen11+:  GEN11_GFX_MSTR_IRQ (0x190010): bit 31 enable, bit 16 = display pending;
+//            GEN11_DISPLAY_INT_CTL (0x44200): bit 31 enable, bit 16+pipe = pipe pending.
+//   Both:    DE_PIPE_x IMR/IIR/IER at 0x44404/8/c + 0x10 * pipe (shared with gpu.intel.vblank).
+import gpu.intel.vblank
+
+export {
+    arm, disarm, service, write_ok, top_is_gen11, Saved, saved_new,
+    A_OK, A_ARG, EV_VBLANK, EV_FLIP_DONE, EV_FOREIGN, EV_SPURIOUS, EV_DEAD, SRC_MASK,
+    GFX_MSTR_IRQ, MSTR_ENABLE, MSTR_DISPLAY, GEN11_X10, GEN9_X10
+}
+
+const A_OK: u64 = 0
+const A_ARG: u64 = 1
+const SRC_MASK: u64 = 9
+const EV_VBLANK: u64 = 1
+const EV_FLIP_DONE: u64 = 8
+// Outside the DE_PIPE bit range (bits 0..7 of the pipe IIR are the ones this module acks).
+const EV_FOREIGN: u64 = 0x100
+const EV_SPURIOUS: u64 = 0x200
+const EV_DEAD: u64 = 0x400
+const GEN9_X10: u64 = 90
+const GEN11_X10: u64 = 110
+const GFX_MSTR_IRQ: u64 = 0x190010
+const MSTR_ENABLE: u64 = 0x80000000
+const MSTR_DISPLAY: u64 = 0x10000
+const MMIO_DEAD: u64 = 0xffffffff
+const ALL_BITS: u64 = 0xffffffff
+const IIR_CLEAR_WRITES: u64 = 2
+
+struct Saved {
+    imr: u64,
+    ier: u64,
+    dctl: u64,
+    mstr: u64
+}
+
+fn saved_new() -> Saved {
+    return Saved { imr: 0, ier: 0, dctl: 0, mstr: 0 }
+}
+
+fn top_is_gen11(gen_x10: u64) -> bool {
+    return gen_x10 >= GEN11_X10
+}
+
+fn args_ok(gen_x10: u64, pipe: u64, src: u64) -> bool {
+    return gen_x10 >= GEN9_X10 && pipe < vblank.MAX_PIPES && src != 0 && (src & (~SRC_MASK) & ALL_BITS) == 0
+}
+
+// The IIR holds two events deep: Linux writes it twice so a second latched event cannot survive a reset.
+fn clear_iir(wr: fn(u64, u64) -> u64, pipe: u64, bits: u64) {
+    var n: u64 = 0
+    while n < IIR_CLEAR_WRITES {
+        wr(vblank.pipe_iir(pipe), bits)
+        n = n + 1
+    }
+}
+
+// Postinstall order: per-pipe mask and enable first, top-level enable last, so nothing reaches the CPU half configured.
+fn arm(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, gen_x10: u64, pipe: u64, src: u64, sv: *mut Saved) -> u64 {
+    if !args_ok(gen_x10, pipe, src) {
+        return A_ARG
+    }
+    (*sv).imr = rd(vblank.pipe_imr(pipe))
+    (*sv).ier = rd(vblank.pipe_ier(pipe))
+    (*sv).dctl = rd(vblank.MASTER_IRQ)
+    (*sv).mstr = 0
+    clear_iir(wr, pipe, src)
+    wr(vblank.pipe_imr(pipe), (*sv).imr & (~src) & ALL_BITS)
+    wr(vblank.pipe_ier(pipe), (*sv).ier | src)
+    wr(vblank.MASTER_IRQ, vblank.MASTER_ENABLE)
+    if top_is_gen11(gen_x10) {
+        (*sv).mstr = rd(GFX_MSTR_IRQ)
+        wr(GFX_MSTR_IRQ, MSTR_ENABLE)
+    }
+    return A_OK
+}
+
+// Reset order is the reverse: top level off first, then the pipe registers back to what the firmware left.
+fn disarm(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, gen_x10: u64, pipe: u64, src: u64, sv: *mut Saved) -> u64 {
+    if !args_ok(gen_x10, pipe, src) {
+        return A_ARG
+    }
+    if top_is_gen11(gen_x10) {
+        wr(GFX_MSTR_IRQ, (*sv).mstr & MSTR_ENABLE)
+    }
+    wr(vblank.MASTER_IRQ, (*sv).dctl & vblank.MASTER_ENABLE)
+    wr(vblank.pipe_ier(pipe), (*sv).ier)
+    wr(vblank.pipe_imr(pipe), (*sv).imr)
+    clear_iir(wr, pipe, src)
+    return A_OK
+}
+
+// Interrupt handler body. Returns EV_* bits: the acked sources from the pipe IIR, EV_FOREIGN when some other unit
+// is pending that this module does not own, EV_SPURIOUS when nothing of ours was set, EV_DEAD on a dead BAR.
+// `rearm` = the caller is still inside its armed window: the top-level enable is written back like Linux does.
+fn service(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, gen_x10: u64, pipe: u64, src: u64, rearm: bool) -> u64 {
+    if !args_ok(gen_x10, pipe, src) {
+        return EV_SPURIOUS
+    }
+    if top_is_gen11(gen_x10) {
+        return service_gen11(rd, wr, pipe, src, rearm)
+    }
+    return service_gen9(rd, wr, pipe, src, rearm)
+}
+
+fn service_gen9(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, pipe: u64, src: u64, rearm: bool) -> u64 {
+    let raw: u64 = rd(vblank.MASTER_IRQ)
+    if raw == MMIO_DEAD {
+        return EV_DEAD
+    }
+    let ctl: u64 = raw & (~vblank.MASTER_ENABLE) & ALL_BITS
+    if ctl == 0 {
+        return EV_SPURIOUS
+    }
+    wr(vblank.MASTER_IRQ, 0)
+    var ev: u64 = pipe_events(rd, wr, pipe, src, ctl)
+    if (ctl & (~vblank.master_pipe_bit(pipe)) & ALL_BITS) != 0 {
+        ev = ev | EV_FOREIGN
+    }
+    if rearm {
+        wr(vblank.MASTER_IRQ, vblank.MASTER_ENABLE)
+    }
+    return ev
+}
+
+fn service_gen11(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, pipe: u64, src: u64, rearm: bool) -> u64 {
+    wr(GFX_MSTR_IRQ, 0)
+    let raw: u64 = rd(GFX_MSTR_IRQ)
+    if raw == MMIO_DEAD {
+        return EV_DEAD
+    }
+    let ctl: u64 = raw & (~MSTR_ENABLE) & ALL_BITS
+    var ev: u64 = 0
+    if (ctl & MSTR_DISPLAY) == 0 {
+        ev = EV_SPURIOUS
+    } else {
+        ev = display_events(rd, wr, pipe, src)
+    }
+    if (ctl & (~MSTR_DISPLAY) & ALL_BITS) != 0 {
+        ev = ev | EV_FOREIGN
+    }
+    if rearm {
+        wr(GFX_MSTR_IRQ, MSTR_ENABLE)
+    }
+    return ev
+}
+
+// gen11_display_irq_handler: the display control register is switched off while the pipes are read.
+fn display_events(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, pipe: u64, src: u64) -> u64 {
+    let ctl: u64 = rd(vblank.MASTER_IRQ) & (~vblank.MASTER_ENABLE) & ALL_BITS
+    wr(vblank.MASTER_IRQ, 0)
+    let ev: u64 = pipe_events(rd, wr, pipe, src, ctl)
+    wr(vblank.MASTER_IRQ, vblank.MASTER_ENABLE)
+    return ev
+}
+
+// gen8_de_irq_handler: read the pipe IIR, ack exactly what was read (our bits only), report it.
+fn pipe_events(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, pipe: u64, src: u64, ctl: u64) -> u64 {
+    if (ctl & vblank.master_pipe_bit(pipe)) == 0 {
+        return EV_SPURIOUS
+    }
+    let got: u64 = rd(vblank.pipe_iir(pipe)) & src
+    if got == 0 {
+        return EV_SPURIOUS
+    }
+    wr(vblank.pipe_iir(pipe), got)
+    return got
+}
+
+// Write allow-list for gpu_mmio: only the registers this module touches, only for pipes it supports.
+fn write_ok(off: u64, value: u64) -> bool {
+    if off == vblank.MASTER_IRQ || off == GFX_MSTR_IRQ {
+        return (value & (~MSTR_ENABLE) & ALL_BITS) == 0
+    }
+    var pipe: u64 = 0
+    while pipe < vblank.MAX_PIPES {
+        if off == vblank.pipe_imr(pipe) || off == vblank.pipe_ier(pipe) || off == vblank.pipe_iir(pipe) {
+            return true
+        }
+        pipe = pipe + 1
+    }
+    return false
+}

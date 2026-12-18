@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr psrenable pwwell cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr psrenable pwwell cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12 vblirq vblwatch; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -97,6 +97,8 @@ run_oracle() {
 
 run_oracle rcs tools/intelgpu/rcs.fi 36
 run_oracle vblank tools/intelgpu/vblank.fi 33
+run_oracle vblirq tools/intelgpu/vblirq.fi 66
+run_oracle vblwatch tools/intelgpu/vblwatch.fi 25
 run_oracle ppgtt tools/intelgpu/ppgtt.fi 91
 run_oracle display tools/intelgpu/display.fi 140
 run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
@@ -376,6 +378,32 @@ mutate vb_status_bit  vblank 's/PIPE_VBLANK: u64 = 1$/PIPE_VBLANK: u64 = 2/'
 mutate vb_dis_ier     vblank 's/    wr(pipe_ier(pipe), rd(pipe_ier(pipe)) \& (~PIPE_VBLANK) \& ALL_BITS)//'
 mutate vb_pipes       vblank 's/MAX_PIPES: u64 = 3/MAX_PIPES: u64 = 4/'
 mutate vb_ack_noop    vblank 's/^    wr(pipe_iir(pipe), PIPE_VBLANK)\n    return V_OK$/    return V_OK/;/^fn irq_ack/,/^}/{s/    wr(pipe_iir(pipe), PIPE_VBLANK)//}'
+ORACLE=tools/intelgpu/vblirq.fi
+mutate vi_gfx_off     vblirq 's/GFX_MSTR_IRQ: u64 = 0x190010/GFX_MSTR_IRQ: u64 = 0x190014/'
+mutate vi_src_mask    vblirq 's/SRC_MASK: u64 = 9/SRC_MASK: u64 = 1/'
+mutate vi_gen11_bound vblirq 's/GEN11_X10: u64 = 110/GEN11_X10: u64 = 100/'
+mutate vi_iir_once    vblirq 's/IIR_CLEAR_WRITES: u64 = 2/IIR_CLEAR_WRITES: u64 = 1/'
+mutate vi_top_first   vblirq '/^fn arm/,/^}/{s/    wr(GFX_MSTR_IRQ, MSTR_ENABLE)//}'
+mutate vi_imr_clobber vblirq 's/wr(vblank.pipe_imr(pipe), (\*sv).imr \& (~src) \& ALL_BITS)/wr(vblank.pipe_imr(pipe), (~src) \& ALL_BITS)/'
+mutate vi_ier_clobber vblirq 's/wr(vblank.pipe_ier(pipe), (\*sv).ier | src)/wr(vblank.pipe_ier(pipe), src)/'
+mutate vi_imr_restore vblirq 's/wr(vblank.pipe_imr(pipe), (\*sv).imr)/wr(vblank.pipe_imr(pipe), ALL_BITS)/'
+mutate vi_ack_all     vblirq 's/    wr(vblank.pipe_iir(pipe), got)/    wr(vblank.pipe_iir(pipe), ALL_BITS)/'
+mutate vi_got_all     vblirq 's/    let got: u64 = rd(vblank.pipe_iir(pipe)) \& src/    let got: u64 = rd(vblank.pipe_iir(pipe))/'
+mutate vi_no_rearm    vblirq 's/    if rearm {/    if true {/'
+mutate vi_no_foreign  vblirq '/^fn service_gen9/,/^}/{s/        ev = ev | EV_FOREIGN/        ev = ev/}'
+mutate vi_dead        vblirq 's/    if raw == MMIO_DEAD {/    if false {/'
+mutate vi_master_zero vblirq '/^fn service_gen9/,/^}/{s/    wr(vblank.MASTER_IRQ, 0)//}'
+mutate vi_allow_any   vblirq 's/        return (value \& (~MSTR_ENABLE) \& ALL_BITS) == 0/        return true/'
+ORACLE=tools/intelgpu/vblwatch.fi
+mutate vw_miss_limit  vblwatch 's/MISS_LIMIT: u64 = 8/MISS_LIMIT: u64 = 80/'
+mutate vw_storm_edge  vblwatch 's/> STORM_LIMIT {/>= STORM_LIMIT {/'
+mutate vw_no_reset    vblwatch '/^fn wait_result/,/^}/{s/        (\*w).misses = 0//}'
+mutate vw_psr_skip    vblwatch 's/    if psr_in_self_refresh(psr_state) {/    if false {/'
+mutate vw_psr_bit     vblwatch 's/PSR_STATE_SRDENT: u64 = 0x40000000/PSR_STATE_SRDENT: u64 = 0x20000000/'
+mutate vw_tripped     vblwatch '/^fn begin/,/^}/{s/    if (\*w).tripped {/    if false {/}'
+mutate vw_fallbacks   vblwatch 's/    (\*w).fallbacks = (\*w).fallbacks + 1//'
+mutate vw_trip_twice  vblwatch '/^fn trip/,/^}/{s/    if (\*w).tripped {/    if false {/}'
+mutate vw_phase       vblwatch '/^fn wait_result/,/^}/{s/    (\*w).phase = PH_PLAIN/    (*w).phase = PH_WAIT/}'
 ORACLE=tools/intelgpu/ppgtt.fi
 mutate pp_pwt         ppgtt 's/PPAT_UNCACHED: u64 = 0x18/PPAT_UNCACHED: u64 = 0x08/'
 mutate pp_wt          ppgtt 's/PPAT_WT: u64 = 0x10/PPAT_WT: u64 = 0x08/'
