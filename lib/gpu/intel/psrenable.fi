@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Panel self refresh 1 (PSR1) enable/disable on the scanned-out eDP transcoder, in the order of Linux i915
+// intel_psr.c (6.12) for Tiger Lake: VSC SDP header, sink enable (DPCD 0x170), source debug mask, EDP_PSR_CTL.
+// Only plane flips and cursor register writes may change the scanned-out picture while this is on: the hardware
+// exits PSR on display register writes, but graphics-memory writes are masked (MEMUP) and CPU writes are never seen.
+import gpu.intel.regs
+import gpu.intel.bits
+import gpu.intel.dispmap
+import gpu.intel.aux
+
+export {
+    engage, release, state, perf_count, write_ok,
+    R_OK, R_LAYOUT, R_DEAD, R_SINK_WRITE, R_SINK_VERIFY, R_SOURCE_LATCH, R_IDLE_TIMEOUT,
+    STATE_IDLE, STATE_SRDENT, STATE_NONE,
+    CTL_VALUE, DEBUG_MASK, VSC_HEADER_PSR1, SINK_EN_CFG_VALUE, DPCD_PSR_EN_CFG
+}
+
+const R_OK: u64 = 0
+const R_LAYOUT: u64 = 1
+const R_DEAD: u64 = 2
+const R_SINK_WRITE: u64 = 3
+const R_SINK_VERIFY: u64 = 4
+const R_SOURCE_LATCH: u64 = 5
+const R_IDLE_TIMEOUT: u64 = 6
+
+// Offsets inside the transcoder block (0x60000 on transcoder A), from i915 intel_psr_regs.h and i915_reg.h.
+const PSR_CTL_OFFSET: u64 = 0x800
+const PSR_STATUS_OFFSET: u64 = 0x840
+const PSR_PERF_OFFSET: u64 = 0x844
+const PSR_DEBUG_OFFSET: u64 = 0x860
+const DIP_CTL_OFFSET: u64 = 0x200
+const DIP_VSC_DATA_OFFSET: u64 = 0x320
+const DIP_VSC_DWORDS: u64 = 9
+
+const DIP_ENABLE_VSC: u64 = 1 << 20
+const DIP_VSC_SELECT_MASK: u64 = 3 << 25
+const DIP_VSC_HW_DATA_SW_HEADER: u64 = 2 << 25
+// HB0 = 0, HB1 = 0x07 (VSC), HB2 = 2 (PSR revision), HB3 = 8 valid bytes; the hardware fills the PSR state byte.
+const VSC_HEADER_PSR1: u64 = 0x08020700
+
+const STATUS_STATE_MASK: u64 = 7 << 29
+const STATE_IDLE: u64 = 0
+const STATE_SRDENT: u64 = 2 << 29
+const STATE_NONE: u64 = 0xFFFFFFFF
+const PERF_COUNT_MASK: u64 = 0xFFFFFF
+
+// EDP_PSR_CTL: enable, max sleep 0x1f, TP4 0 us (Gen11+), TP1/TP2-TP3 2500 us (i915 "safest params"), CRC, 6 idle frames.
+const CTL_ENABLE: u64 = 1 << 31
+const CTL_MAX_SLEEP_31: u64 = 0x1f << 20
+const CTL_CRC_ENABLE: u64 = 1 << 10
+const CTL_TP2_TP3_TIME_2500: u64 = 2 << 8
+const CTL_TP4_TIME_0: u64 = 3 << 6
+const CTL_TP1_TIME_2500: u64 = 2 << 4
+const CTL_TP_TP1_TP3: u64 = 1 << 11
+const CTL_IDLE_FRAMES_MASK: u64 = 0xF
+const MIN_IDLE_FRAMES: u64 = 6
+const CTL_BASE: u64 = CTL_ENABLE | CTL_MAX_SLEEP_31 | CTL_CRC_ENABLE | CTL_TP2_TP3_TIME_2500 | CTL_TP4_TIME_0 | CTL_TP1_TIME_2500
+const CTL_VALUE: u64 = CTL_BASE | MIN_IDLE_FRAMES
+const CTL_ALLOWED: u64 = CTL_BASE | CTL_TP_TP1_TP3 | CTL_IDLE_FRAMES_MASK
+
+// EDP_PSR_DEBUG: mask HPD, MEMUP (graphics memory writes), LPSP and the max sleep timer like i915 does on eDP.
+const DEBUG_MASK_MAX_SLEEP: u64 = 1 << 28
+const DEBUG_MASK_LPSP: u64 = 1 << 27
+const DEBUG_MASK_MEMUP: u64 = 1 << 26
+const DEBUG_MASK_HPD: u64 = 1 << 25
+const DEBUG_MASK: u64 = DEBUG_MASK_MAX_SLEEP | DEBUG_MASK_LPSP | DEBUG_MASK_MEMUP | DEBUG_MASK_HPD
+
+// DPCD: PSR_EN_CFG 0x170 (enable bit 0, CRC verification bit 2; main link standby bit 1 stays off like i915 on Gen12+),
+// MAX_LANE_COUNT 0x002 (bit 6 = TPS3), SYNCHRONIZATION_LATENCY_IN_SINK 0x2009 (frames, bits 3:0).
+const DPCD_PSR_EN_CFG: u64 = 0x170
+const SINK_EN_CFG_VALUE: u64 = 0x05
+const DPCD_MAX_LANE_COUNT: u64 = 0x002
+const DPCD_TPS3_BIT: u64 = 0x40
+const DPCD_SYNC_LATENCY: u64 = 0x2009
+const SYNC_LATENCY_MASK: u64 = 0xF
+const SYNC_LATENCY_UNKNOWN: u64 = 8
+const IDLE_POLLS: u64 = 50
+const IDLE_POLL_US: u64 = 1000
+
+fn reg(offset: u64) -> u64 {
+    return dispmap.trans_base() + offset
+}
+
+fn ctl_reg() -> u64 {
+    return reg(PSR_CTL_OFFSET)
+}
+
+fn dead(v: u64) -> bool {
+    return v == regs.MMIO_DEAD
+}
+
+// Raw EDP_PSR_STATUS state field, STATE_NONE when the register is unreadable.
+fn state(rd: fn(u64) -> u64) -> u64 {
+    let v: u64 = rd(reg(PSR_STATUS_OFFSET))
+    if dead(v) {
+        return STATE_NONE
+    }
+    return v & STATUS_STATE_MASK
+}
+
+// Frames spent in self refresh since the counter was last cleared (24 bit).
+fn perf_count(rd: fn(u64) -> u64) -> u64 {
+    return rd(reg(PSR_PERF_OFFSET)) & PERF_COUNT_MASK
+}
+
+// Write guard for `mmio.fi`: only the values engage/release use.
+fn write_ok(off: u64, value: u64) -> bool {
+    if !dispmap.active() || dispmap.gen9_layout() {
+        return false
+    }
+    if off == ctl_reg() {
+        return (value & ~CTL_ALLOWED) == 0 || (value & CTL_ENABLE) == 0
+    }
+    if off == reg(PSR_DEBUG_OFFSET) {
+        return value == DEBUG_MASK
+    }
+    if off == reg(DIP_CTL_OFFSET) {
+        return true
+    }
+    return off >= reg(DIP_VSC_DATA_OFFSET) && off < reg(DIP_VSC_DATA_OFFSET) + DIP_VSC_DWORDS * 4
+}
+
+// The VSC SDP carries the PSR revision to the sink; with hardware-filled data bytes the source reports entry/exit itself.
+fn program_vsc(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64) -> bool {
+    let ctl: u64 = rd(reg(DIP_CTL_OFFSET))
+    if dead(ctl) {
+        return false
+    }
+    wr(reg(DIP_CTL_OFFSET), ctl & ~DIP_ENABLE_VSC)
+    var i: u64 = 0
+    while i < DIP_VSC_DWORDS {
+        var word: u64 = 0
+        if i == 0 {
+            word = VSC_HEADER_PSR1
+        }
+        wr(reg(DIP_VSC_DATA_OFFSET) + i * 4, word)
+        i = i + 1
+    }
+    wr(reg(DIP_CTL_OFFSET), (ctl & ~DIP_VSC_SELECT_MASK) | DIP_ENABLE_VSC | DIP_VSC_HW_DATA_SW_HEADER)
+    return true
+}
+
+fn sink_write_byte(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, addr: u64, value: u64) -> bool {
+    var b: [u8; 1] = [0 as u8; 1]
+    b[0] = value as u8
+    return aux.native_write(rd, wr, us, addr, (&b[0]) as u64, 1) == aux.E_OK
+}
+
+fn sink_read_byte(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, addr: u64, dst: *mut u64) -> bool {
+    var b: [u8; 1] = [0 as u8; 1]
+    if aux.native_read(rd, wr, us, addr, (&b[0]) as u64, 1) != aux.E_OK {
+        return false
+    }
+    (*dst) = b[0] as u64
+    return true
+}
+
+// Idle frames after which the hardware enters PSR: at least 6 (DC5/DC6 need it), at least the sink's resync latency + 1.
+fn idle_frames(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64) -> u64 {
+    var latency: u64 = SYNC_LATENCY_UNKNOWN
+    var raw: u64 = 0
+    if sink_read_byte(rd, wr, us, DPCD_SYNC_LATENCY, &raw) {
+        latency = raw & SYNC_LATENCY_MASK
+    }
+    var frames: u64 = MIN_IDLE_FRAMES
+    if latency + 1 > frames {
+        frames = latency + 1
+    }
+    if frames > CTL_IDLE_FRAMES_MASK {
+        frames = CTL_IDLE_FRAMES_MASK
+    }
+    return frames
+}
+
+// Without TPS3 on the sink the link retrains with TPS2 on exit (TP_TP1_TP3 clear).
+fn training_bits(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64) -> u64 {
+    var lanes: u64 = 0
+    if sink_read_byte(rd, wr, us, DPCD_MAX_LANE_COUNT, &lanes) && (lanes & DPCD_TPS3_BIT) != 0 {
+        return CTL_TP_TP1_TP3
+    }
+    return 0
+}
+
+// Order matters: the sink must be armed before the source starts sending PSR entry requests.
+fn engage(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64) -> u64 {
+    if dispmap.gen9_layout() || !dispmap.active() {
+        return R_LAYOUT
+    }
+    if dead(rd(ctl_reg())) {
+        return R_DEAD
+    }
+    let ctl: u64 = CTL_BASE | idle_frames(rd, wr, us) | training_bits(rd, wr, us)
+    if !program_vsc(rd, wr) {
+        return R_DEAD
+    }
+    if !sink_write_byte(rd, wr, us, DPCD_PSR_EN_CFG, SINK_EN_CFG_VALUE) {
+        return R_SINK_WRITE
+    }
+    var cfg: u64 = 0
+    if !sink_read_byte(rd, wr, us, DPCD_PSR_EN_CFG, &cfg) || (cfg & SINK_EN_CFG_VALUE) != SINK_EN_CFG_VALUE {
+        return R_SINK_VERIFY
+    }
+    wr(reg(PSR_DEBUG_OFFSET), DEBUG_MASK)
+    wr(ctl_reg(), ctl)
+    if (rd(ctl_reg()) & CTL_ENABLE) == 0 {
+        sink_write_byte(rd, wr, us, DPCD_PSR_EN_CFG, 0)
+        return R_SOURCE_LATCH
+    }
+    return R_OK
+}
+
+// Source first (wait until the state machine is idle), then the sink, like i915 intel_psr_disable_locked.
+fn release(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64) -> u64 {
+    let ctl: u64 = rd(ctl_reg())
+    if dead(ctl) {
+        return R_DEAD
+    }
+    wr(ctl_reg(), ctl & ~CTL_ENABLE)
+    var result: u64 = R_IDLE_TIMEOUT
+    var polls: u64 = 0
+    while polls < IDLE_POLLS && result != R_OK {
+        if state(rd) == STATE_IDLE {
+            result = R_OK
+        } else {
+            us(IDLE_POLL_US)
+        }
+        polls = polls + 1
+    }
+    if !sink_write_byte(rd, wr, us, DPCD_PSR_EN_CFG, 0) && result == R_OK {
+        return R_SINK_WRITE
+    }
+    return result
+}

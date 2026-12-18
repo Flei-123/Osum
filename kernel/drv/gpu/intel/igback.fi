@@ -11,6 +11,7 @@ import drv.gpu.intel.igflush
 import drv.gpu.intel.igcursor
 import drv.gpu.intel.igfallback
 import drv.gpu.intel.igcrumb
+import drv.gpu.intel.igpsr
 import gpu.intel.steps
 
 export { attach, hook, last, offs }
@@ -62,6 +63,8 @@ fn front_cached(state: u64) -> bool {
 }
 
 fn leave(state: u64, copy: bool, reason: u64) {
+    // PSR must be off before the framebuffer is written directly again: the panel would keep showing its stored frame.
+    igpsr.release(reason == fallback.R_MMIO_DEAD || reason == fallback.R_CURSOR_MMIO)
     igfallback.clear_hook()
     igfallback.trigger(reason)
     let dead: bool = reason == fallback.R_MMIO_DEAD || reason == fallback.R_CURSOR_MMIO
@@ -99,6 +102,13 @@ fn present(state: u64) -> u64 {
     g_last = c
     if c == backbuf.C_PRESENTED && igflip.bb_presented() == RUNNING_PRESENTS {
         igcrumb.step(state, steps.S_RUNNING)
+    }
+    if c == backbuf.C_PRESENTED && igflip.bb_presented() == igpsr.ENGAGE_AFTER_PRESENTS {
+        igpsr.engage(state, probe.gen_x10())
+    }
+    // A flip that timed out while PSR was on may be the panel waking up too slowly: lose PSR, keep the GPU path.
+    if c == backbuf.C_RETRY && igpsr.engaged() {
+        igpsr.release(false)
     }
     if c == backbuf.C_MMIO_DEAD_COPY {
         leave(state, true, fallback.R_MMIO_DEAD)

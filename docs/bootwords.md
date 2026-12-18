@@ -209,6 +209,7 @@ Total: 729
 | `intelgpumode` | words_intelgpu.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
 | `intelgpuoff` | words_intelgpu.fi |  |  |
 | `intelgpupsr` | words_intelgpu.fi |  |  |
+| `intelgpupsron` | words_intelgpu.fi |  |  |
 | `intelgpurcs` | words_intelgpu.fi |  |  |
 | `iommu` | words_iommu.fi | iommu | Intel VT-d translation: edu DMA isolated/blocked, fault log, counter-proof pass-through, off by default |
 | `iommutest` | words_iommu.fi |  |  |

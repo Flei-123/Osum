@@ -1,28 +1,69 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-// Opt-in boot word `intelgpupsr`: reads the eDP sink's panel self refresh capabilities over DP-AUX (DPCD 0x70..0x74).
-// Read only: PSR itself is not enabled yet (the pipe keeps scanning out); the result decides whether it is worth enabling.
-// Reported as psr_* in /proc/intelgpu.
+// Opt-in boot word `intelgpupsr`: reads the eDP sink's panel self refresh capabilities over DP-AUX (DPCD 0x70..0x74),
+// reported as psr_* in /proc/intelgpu. Opt-in word `intelgpupsron` additionally enables PSR1 once the double buffer has
+// presented ENGAGE_AFTER_PRESENTS frames (lib gpu.intel.psrenable). PSR is only safe while every change of the picture
+// is a plane flip or a cursor register write, so the back buffer fallback (`leave` in igback) releases it again.
+// Rollback: drop the word, boot word `intelgpuoff`, or a safe boot.
 
 import lib.kstate
 import lib.modes.words_intelgpu
 import gpu.intel.aux
 import gpu.intel.psr
+import gpu.intel.psrenable
 import drv.gpu.intel.mmio
 
-export { run, status, aux_error, byte_at, wanted, S_NOT_RUN, S_OK, S_AUX_FAIL }
+export {
+    run, status, aux_error, byte_at, wanted, enable_wanted, engage, release, engaged, engage_result, release_result,
+    state, perf_count, ENGAGE_AFTER_PRESENTS, S_NOT_RUN, S_OK, S_AUX_FAIL, E_NOT_TRIED, E_NO_SINK, E_GEN
+}
 
 const S_NOT_RUN: u64 = 0
 const S_OK: u64 = 1
 const S_AUX_FAIL: u64 = 2
 
+// Engage results beyond psrenable.R_*: not tried yet, the sink reports no PSR, not Tiger Lake.
+const E_NOT_TRIED: u64 = 0xFF
+const E_NO_SINK: u64 = 0xFE
+const E_GEN: u64 = 0xFD
+const GEN_TGL: u64 = 120
+// Frames the double buffer must have presented before PSR starts: the desktop is up and the flip path proved itself.
+const ENGAGE_AFTER_PRESENTS: u64 = 120
+
 static mut g_status: u64 = 0
 static mut g_aux_error: u64 = 0
 static mut g_bytes: [u8; 5] = [0 as u8; 5]
+static mut g_engaged: bool = false
+static mut g_engage_result: u64 = E_NOT_TRIED
+static mut g_release_result: u64 = E_NOT_TRIED
+
+fn enable_wanted(ks: u64) -> bool {
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUPSRON)
+}
 
 fn wanted(ks: u64) -> bool {
-    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUPSR)
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUPSR) || enable_wanted(ks)
+}
+
+fn engaged() -> bool {
+    return g_engaged
+}
+
+fn engage_result() -> u64 {
+    return g_engage_result
+}
+
+fn release_result() -> u64 {
+    return g_release_result
+}
+
+fn state() -> u64 {
+    return psrenable.state(mmio.rd)
+}
+
+fn perf_count() -> u64 {
+    return psrenable.perf_count(mmio.rd)
 }
 
 fn status() -> u64 {
@@ -49,4 +90,39 @@ fn run(ks: u64) {
         return
     }
     g_status = S_OK
+}
+
+fn sink_supports_psr() -> bool {
+    return g_status == S_OK && psr.sink_version(g_bytes[0] as u64) != 0
+}
+
+// Called once from the present path; the first result (also a failure) is kept and not retried in this boot.
+fn engage(ks: u64, gen_x10: u64) {
+    if !enable_wanted(ks) || g_engage_result != E_NOT_TRIED {
+        return
+    }
+    if gen_x10 != GEN_TGL {
+        g_engage_result = E_GEN
+        return
+    }
+    if !sink_supports_psr() {
+        g_engage_result = E_NO_SINK
+        return
+    }
+    mmio.permit_psr()
+    g_engage_result = psrenable.engage(mmio.rd, mmio.wr, mmio.us)
+    g_engaged = g_engage_result == psrenable.R_OK
+}
+
+// `mmio_dead`: registers read 0xFFFFFFFF, writing would only add hangs.
+fn release(mmio_dead: bool) {
+    if !g_engaged {
+        return
+    }
+    g_engaged = false
+    if mmio_dead {
+        g_release_result = psrenable.R_DEAD
+        return
+    }
+    g_release_result = psrenable.release(mmio.rd, mmio.wr, mmio.us)
 }

@@ -20,6 +20,7 @@ class Stage:
     fatal: bool = False
     note: str = ""
     available: bool = True
+    settle_seconds: int = 0
 
 
 STAGES = {
@@ -47,6 +48,10 @@ STAGES = {
                 {"dmc": 0},
                 note="display DMC firmware + DC5/DC6 allowed, panel PSR capabilities read only (docs/INTEL-GPU.md 21). "
                 "pkg_c6/c8 and pkg_mw are read from /proc/cpus and /proc/thermal in an idle window, not here"),
+    "psr": Stage("psr", ("intelgpudc", "intelgpupsron"), ("dmc", "dc_state", "dc5_count", "dc6_count", "psr_", "flip_status"),
+                 {"dmc": 0, "psr_engage": 0, "psr_on": 1, "flip_status": 7}, settle_seconds=120,
+                 note="PSR1 on top of the DMC (docs/INTEL-GPU.md 22.5): the driver engages after 120 presents, so the fields are read "
+                 "settle_seconds after boot. LOOK AT THE PANEL (pointer, typing, window drag must show at once); dc5/dc6 counts, pkg_c6+ and pkg_mw come from the idle window"),
 }
 
 DEFAULT_ORDER = ("base", "hang", "coh", "comp_uc", "comp_wb")

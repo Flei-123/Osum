@@ -130,6 +130,8 @@ def run_stage(ctx, stage):
     ctx.say("== stage %s: words [%s] - %s ==" % (stage.name, " ".join(stage.words), stage.note))
     set_words(ctx, stage.words)
     reboot_and_wait(ctx)
+    if stage.settle_seconds:
+        ctx.sleep(stage.settle_seconds)
     fields = trial_measure.read_intelgpu(ctx.bridge, stage.prefixes)
     ctx.say("  fields: " + format_fields(fields))
     window = measure_window(ctx)

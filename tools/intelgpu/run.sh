@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr psrenable cohprobe dmc comppolicy rcspool12 mocs12 pipe12 rcseu12 rcsparse12 rcs3d12 rcsstats12 rcs3dvar12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -109,6 +109,7 @@ run_oracle engine12 tools/intelgpu/engine12.fi 151
 run_oracle rc6 tools/intelgpu/rc6.fi 24
 run_oracle dmc tools/intelgpu/dmc.fi 32
 run_oracle psrcaps tools/intelgpu/psrcaps.fi 9
+run_oracle psrenable tools/intelgpu/psrenable.fi 36
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
@@ -535,6 +536,19 @@ mutate dmc_size_cap      dmc 's/MAX_PAYLOAD_BYTES: u64 = 0x6000/MAX_PAYLOAD_BYTE
 ORACLE=tools/intelgpu/psrcaps.fi
 mutate psr_setup_step    psr 's/SETUP_STEP_US: u64 = 55/SETUP_STEP_US: u64 = 50/'
 mutate psr_y_bit         psr 's/CAPS_Y_COORD: u64 = 1 << 4/CAPS_Y_COORD: u64 = 1 << 5/'
+ORACLE=tools/intelgpu/psrenable.fi
+mutate psre_ctl_enable   psrenable 's/CTL_ENABLE: u64 = 1 << 31/CTL_ENABLE: u64 = 1 << 30/'
+mutate psre_debug_memup  psrenable 's/DEBUG_MASK_MEMUP: u64 = 1 << 26/DEBUG_MASK_MEMUP: u64 = 1 << 24/'
+mutate psre_vsc_header   psrenable 's/VSC_HEADER_PSR1: u64 = 0x08020700/VSC_HEADER_PSR1: u64 = 0x08020000/'
+mutate psre_sink_value   psrenable 's/SINK_EN_CFG_VALUE: u64 = 0x05/SINK_EN_CFG_VALUE: u64 = 0x03/'
+mutate psre_no_verify    psrenable 's/ || (cfg \& SINK_EN_CFG_VALUE) != SINK_EN_CFG_VALUE//'
+mutate psre_no_latch     psrenable 's/if (rd(ctl_reg()) \& CTL_ENABLE) == 0 {/if false {/'
+mutate psre_min_idle     psrenable 's/MIN_IDLE_FRAMES: u64 = 6/MIN_IDLE_FRAMES: u64 = 1/'
+mutate psre_open_debug   psrenable 's/return value == DEBUG_MASK/return true/'
+mutate psre_idle_polls   psrenable 's/IDLE_POLLS: u64 = 50/IDLE_POLLS: u64 = 5/'
+mutate psre_tps3_bit     psrenable 's/DPCD_TPS3_BIT: u64 = 0x40/DPCD_TPS3_BIT: u64 = 0x20/'
+mutate psre_latency_addr psrenable 's/DPCD_SYNC_LATENCY: u64 = 0x2009/DPCD_SYNC_LATENCY: u64 = 0x2008/'
+mutate psre_open_ctl     psrenable 's/return (value \& ~CTL_ALLOWED) == 0 || (value \& CTL_ENABLE) == 0/return true/'
 
 ORACLE=tools/intelgpu/gen12.fi
 mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'

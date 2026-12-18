@@ -28,7 +28,7 @@ import trial_esp
 import trial_run
 from bridge import Bridge
 
-TRIAL_WORDS = ("intelgpublit", "intelgpuddb", "intelgpucoh", "intelgpucomp", "intelgpucompwb", "intelgpurcs", "intelgpudc", "intelgpupsr")
+TRIAL_WORDS = ("intelgpublit", "intelgpuddb", "intelgpucoh", "intelgpucomp", "intelgpucompwb", "intelgpurcs", "intelgpudc", "intelgpupsr", "intelgpupsron")
 READ_PATTERNS = ("blit_", "hang_", "ppgtt_status", "ppgtt_bad", "flip_status", "fallback_reason", "hw_cursor", "cursor_status", "cursor_alloc",
                  "coh_", "comp_", "rcs_", "back_alias", "default=", "dmc", "dc_state", "dc5_count", "dc6_count", "psr_")
 

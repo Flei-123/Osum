@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for gpu.intel.psrenable: the PSR1 enable/release sequence on Tiger Lake against a fake register file
+// and a fake eDP sink behind the AUX channel (native read/write of a DPCD array).
+import std.io
+import gpu.intel.psrenable
+import gpu.intel.dispmap
+import gpu.intel.aux
+
+const AUX_CTL: u64 = 0x64010
+const AUX_DATA: u64 = 0x64014
+const TRANS_A: u64 = 0x60000
+const PSR_CTL: u64 = 0x60800
+const PSR_STATUS: u64 = 0x60840
+const PSR_PERF: u64 = 0x60844
+const PSR_DEBUG: u64 = 0x60860
+const DIP_CTL: u64 = 0x60200
+const VSC_DATA: u64 = 0x60320
+const DIP_AVI_ENABLE: u64 = 1 << 12
+const DIP_VSC_ENABLE: u64 = 1 << 20
+const DIP_VSC_SELECT_HW_DATA: u64 = 2 << 25
+const DPCD_LEN: u64 = 0x3000
+const DPCD_TPS3: u64 = 0x40
+const MAX_REGS: u64 = 64
+const AUX_DONE_STATUS: u64 = 0x40000000
+const AUX_START: u64 = 0x80000000
+const NO_ADDR: u64 = 0xFFFFFF
+
+static mut reg_off: [u64; 64] = [0; 64]
+static mut reg_val: [u64; 64] = [0; 64]
+static mut reg_n: u64 = 0
+static mut dpcd: [u8; 12288] = [0 as u8; 12288]
+static mut seq: u64 = 0
+static mut sink_en_seq: u64 = 0
+static mut ctl_seq: u64 = 0
+static mut writes: u64 = 0
+static mut sink_writes: u64 = 0
+static mut dead: bool = false
+static mut latch_ctl: bool = true
+static mut auto_idle: bool = true
+static mut nack_write: bool = false
+static mut ignore_write: bool = false
+static mut nack_read_addr: u64 = NO_ADDR
+static mut delay_total: u64 = 0
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn slot_of(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_n {
+        if reg_off[i as usize] == off {
+            return i
+        }
+        i = i + 1
+    }
+    reg_off[reg_n as usize] = off
+    reg_val[reg_n as usize] = 0
+    reg_n = reg_n + 1
+    return reg_n - 1
+}
+
+fn peek(off: u64) -> u64 {
+    return reg_val[slot_of(off) as usize]
+}
+
+fn poke(off: u64, v: u64) {
+    reg_val[slot_of(off) as usize] = v
+}
+
+fn tx_byte(i: u64) -> u64 {
+    return (peek(AUX_DATA + (i / 4) * 4) >> ((3 - (i % 4)) * 8)) & 0xff
+}
+
+fn reply(n: u64, first: u64, second: u64) {
+    poke(AUX_DATA, (first << 24) | (second << 16))
+    poke(AUX_CTL, AUX_DONE_STATUS | (n << 20))
+}
+
+// Native write reply is one ACK byte; native read reply is ACK plus the data byte.
+fn sink_dispatch() {
+    let req: u64 = tx_byte(0) >> 4
+    let addr: u64 = ((tx_byte(0) & 0xf) << 16) | (tx_byte(1) << 8) | tx_byte(2)
+    if req == aux.REQ_NATIVE_WRITE {
+        if nack_write {
+            reply(1, 0x10, 0)
+            return
+        }
+        sink_writes = sink_writes + 1
+        if !ignore_write {
+            dpcd[addr as usize] = tx_byte(4) as u8
+        }
+        if addr == psrenable.DPCD_PSR_EN_CFG {
+            seq = seq + 1
+            sink_en_seq = seq
+        }
+        reply(1, 0, 0)
+        return
+    }
+    if addr == nack_read_addr {
+        reply(1, 0x10, 0)
+        return
+    }
+    reply(2, 0, dpcd[addr as usize] as u64)
+}
+
+fn m_rd(off: u64) -> u64 {
+    if dead {
+        return 0xffffffff
+    }
+    return peek(off)
+}
+
+fn m_wr(off: u64, v: u64) -> u64 {
+    if dead {
+        return 0
+    }
+    writes = writes + 1
+    if off == AUX_CTL {
+        if (v & AUX_START) != 0 {
+            sink_dispatch()
+        } else {
+            poke(off, peek(off) ^ (peek(off) & (v & 0x52000000)))
+        }
+        return 0
+    }
+    if off == PSR_CTL {
+        if !latch_ctl {
+            return 0
+        }
+        seq = seq + 1
+        ctl_seq = seq
+        if (v & (1 << 31)) == 0 && auto_idle {
+            poke(PSR_STATUS, 0)
+        }
+    }
+    poke(off, v)
+    return 0
+}
+
+fn m_us(n: u64) -> u64 {
+    delay_total = delay_total + n
+    return 0
+}
+
+fn fresh(tgl: bool) {
+    reg_n = 0
+    seq = 0
+    sink_en_seq = 0
+    ctl_seq = 0
+    writes = 0
+    sink_writes = 0
+    dead = false
+    latch_ctl = true
+    auto_idle = true
+    nack_write = false
+    ignore_write = false
+    nack_read_addr = NO_ADDR
+    delay_total = 0
+    var i: u64 = 0
+    while i < DPCD_LEN {
+        dpcd[i as usize] = 0 as u8
+        i = i + 1
+    }
+    dpcd[2] = DPCD_TPS3 as u8
+    dpcd[0x2009] = 0 as u8
+    poke(DIP_CTL, DIP_AVI_ENABLE)
+    if tgl {
+        dispmap.select_pipe(0)
+    } else {
+        dispmap.select_gen9()
+    }
+}
+
+fn expected_ctl(idle: u64, tps3: bool) -> u64 {
+    var v: u64 = psrenable.CTL_VALUE - 6 + idle
+    if tps3 {
+        v = v | (1 << 11)
+    }
+    return v
+}
+
+fn vsc_tail_zero() -> bool {
+    var i: u64 = 1
+    while i < 9 {
+        if peek(VSC_DATA + i * 4) != 0 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn test_engage_sequence() {
+    fresh(true)
+    let r: u64 = psrenable.engage(m_rd, m_wr, m_us)
+    chk("engage on Tiger Lake succeeds", r == psrenable.R_OK)
+    chk("EDP_PSR_CTL = enable, max sleep 31, CRC, TP times 2500 us, TP3 selected, 6 idle frames", peek(PSR_CTL) == expected_ctl(6, true))
+    chk("EDP_PSR_CTL has no link standby bit", (peek(PSR_CTL) & (1 << 27)) == 0)
+    chk("EDP_PSR_DEBUG masks HPD, MEMUP, LPSP and max sleep", peek(PSR_DEBUG) == psrenable.DEBUG_MASK)
+    chk("sink PSR_EN_CFG = enable + CRC verification, no main link active", dpcd[psrenable.DPCD_PSR_EN_CFG as usize] == 0x05)
+    chk("sink is enabled before the source starts", sink_en_seq != 0 && sink_en_seq < ctl_seq)
+    chk("VSC header word is the PSR1 revision 2 header", peek(VSC_DATA) == psrenable.VSC_HEADER_PSR1)
+    chk("VSC data dwords are zero (hardware fills them)", vsc_tail_zero())
+    chk("DIP control enables VSC with hardware data / software header", (peek(DIP_CTL) & DIP_VSC_ENABLE) != 0 && (peek(DIP_CTL) & (3 << 25)) == DIP_VSC_SELECT_HW_DATA)
+    chk("DIP control keeps the AVI enable the firmware set", (peek(DIP_CTL) & DIP_AVI_ENABLE) != 0)
+}
+
+fn test_idle_frames() {
+    fresh(true)
+    dpcd[0x2009] = 10 as u8
+    psrenable.engage(m_rd, m_wr, m_us)
+    chk("sink resync latency 10 gives 11 idle frames", peek(PSR_CTL) == expected_ctl(11, true))
+    fresh(true)
+    dpcd[0x2009] = 0x1f as u8
+    psrenable.engage(m_rd, m_wr, m_us)
+    chk("only bits 3:0 of the latency count and idle frames cap at 15", peek(PSR_CTL) == expected_ctl(15, true))
+    fresh(true)
+    nack_read_addr = 0x2009
+    psrenable.engage(m_rd, m_wr, m_us)
+    chk("unreadable latency assumes 8 frames, 9 idle frames", peek(PSR_CTL) == expected_ctl(9, true))
+    fresh(true)
+    dpcd[2] = 0 as u8
+    psrenable.engage(m_rd, m_wr, m_us)
+    chk("a sink without TPS3 keeps TP1/TP2 training", peek(PSR_CTL) == expected_ctl(6, false))
+}
+
+fn test_failures() {
+    fresh(false)
+    chk("Gen9 layout is refused", psrenable.engage(m_rd, m_wr, m_us) == psrenable.R_LAYOUT && writes == 0)
+    fresh(true)
+    dead = true
+    chk("dead MMIO is refused without a write", psrenable.engage(m_rd, m_wr, m_us) == psrenable.R_DEAD && writes == 0)
+    fresh(true)
+    nack_write = true
+    let r1: u64 = psrenable.engage(m_rd, m_wr, m_us)
+    chk("a NACKed sink write fails before the source is touched", r1 == psrenable.R_SINK_WRITE && peek(PSR_CTL) == 0 && peek(PSR_DEBUG) == 0)
+    fresh(true)
+    ignore_write = true
+    let r2: u64 = psrenable.engage(m_rd, m_wr, m_us)
+    chk("a sink that does not keep the enable fails verification before the source", r2 == psrenable.R_SINK_VERIFY && peek(PSR_CTL) == 0)
+    fresh(true)
+    latch_ctl = false
+    let r3: u64 = psrenable.engage(m_rd, m_wr, m_us)
+    chk("a source that does not latch the enable fails and the sink is disabled again", r3 == psrenable.R_SOURCE_LATCH && dpcd[psrenable.DPCD_PSR_EN_CFG as usize] == 0)
+}
+
+fn test_release() {
+    fresh(true)
+    psrenable.engage(m_rd, m_wr, m_us)
+    poke(PSR_STATUS, psrenable.STATE_SRDENT)
+    chk("state reads the raw state field", psrenable.state(m_rd) == psrenable.STATE_SRDENT)
+    let r: u64 = psrenable.release(m_rd, m_wr, m_us)
+    chk("release clears the source enable", r == psrenable.R_OK && (peek(PSR_CTL) & (1 << 31)) == 0)
+    chk("release clears the sink enable after the source", dpcd[psrenable.DPCD_PSR_EN_CFG as usize] == 0 && sink_en_seq > ctl_seq)
+    fresh(true)
+    psrenable.engage(m_rd, m_wr, m_us)
+    auto_idle = false
+    poke(PSR_STATUS, psrenable.STATE_SRDENT)
+    let r2: u64 = psrenable.release(m_rd, m_wr, m_us)
+    chk("a state machine that never idles ends in a timeout after 50 ms", r2 == psrenable.R_IDLE_TIMEOUT && delay_total == 50000)
+    chk("the sink is still disabled after the idle timeout", dpcd[psrenable.DPCD_PSR_EN_CFG as usize] == 0)
+    fresh(true)
+    dead = true
+    chk("release on dead MMIO writes nothing", psrenable.release(m_rd, m_wr, m_us) == psrenable.R_DEAD && writes == 0)
+    fresh(true)
+    dead = true
+    chk("state is NONE on dead MMIO", psrenable.state(m_rd) == psrenable.STATE_NONE)
+    fresh(true)
+    poke(PSR_PERF, 0xFF000123)
+    chk("perf counter is 24 bit", psrenable.perf_count(m_rd) == 0x123)
+}
+
+fn test_write_guard() {
+    fresh(true)
+    chk("guard allows the debug mask only", psrenable.write_ok(PSR_DEBUG, psrenable.DEBUG_MASK) && !psrenable.write_ok(PSR_DEBUG, 0))
+    chk("guard allows the enable value", psrenable.write_ok(PSR_CTL, psrenable.CTL_VALUE))
+    chk("guard refuses link standby and unknown control bits", !psrenable.write_ok(PSR_CTL, psrenable.CTL_VALUE | (1 << 27)) && !psrenable.write_ok(PSR_CTL, psrenable.CTL_VALUE | (1 << 15)))
+    chk("guard allows clearing the enable", psrenable.write_ok(PSR_CTL, 0))
+    chk("guard allows the VSC data dwords and DIP control", psrenable.write_ok(VSC_DATA, 1) && psrenable.write_ok(VSC_DATA + 32, 0) && psrenable.write_ok(DIP_CTL, DIP_VSC_ENABLE))
+    chk("guard refuses the dword after the VSC data", !psrenable.write_ok(VSC_DATA + 36, 0))
+    chk("guard refuses PSR2 control and other transcoder registers", !psrenable.write_ok(TRANS_A + 0x900, 0) && !psrenable.write_ok(TRANS_A + 0x400, 0))
+    fresh(false)
+    chk("guard refuses everything on the Gen9 layout", !psrenable.write_ok(0x6f800, 0) && !psrenable.write_ok(PSR_DEBUG, psrenable.DEBUG_MASK))
+}
+
+fn main() -> i32 {
+    test_engage_sequence()
+    test_idle_frames()
+    test_failures()
+    test_release()
+    test_write_guard()
+    return 0
+}
