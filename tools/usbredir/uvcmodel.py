@@ -4,6 +4,8 @@
 # The stream runs as long as the host keeps the alt setting: frames follow each other back to back.
 import struct
 
+import xhcictx
+
 WIDTH = 160
 HEIGHT = 120
 FRAME_BYTES = WIDTH * HEIGHT * 2
@@ -15,9 +17,8 @@ EP_ISO_IN = 0x81
 VS_IF = 1
 ALTS = (128, 512, 1024)
 # HP-like camera (Chicony 05c8:080b): IAD, six alt settings. The usbredir harness did not boot the guest with the
-# high-bandwidth settings of the real camera (wMaxPacketSize 0x0B20 / 0x1380) nor with configurations above ~300 bytes
-# (old and new kernel alike), so those two properties are covered by the host gate (tools/uvc/run.sh) and the
-# `hpbig` variant is opt-in.
+# high-bandwidth settings of the real camera (wMaxPacketSize 0x0B20 / 0x1380); those are covered by the host gate
+# (tools/uvc/run.sh). `hpbig` adds the extension units of the real camera (configuration above 512 bytes).
 ALTS_HP = (0x0080, 0x0100, 0x0200, 0x0300, 0x0380, 0x0400)
 # `hpfat` variant, like the real HP camera: frame 1 announces a 640x480 YUY2 frame buffer (so the largest setting is
 # armed) and PROBE asks for more than any setting carries; the driver must fall back to the computed payload (r1376).
@@ -34,9 +35,10 @@ PROBE_LEN = 26
 PROBE_LEN_15 = 48
 BCD_UVC_10 = 0x0100
 BCD_UVC_15 = 0x0150
-# `surfacehb`: the Surface Laptop 4 camera as measured on the device (r1442): UVC 1.5, the largest setting is the
-# high-bandwidth wMaxPacketSize 0x1350 (848 bytes x 3 transactions per microframe), PROBE answers 2392 bytes.
-ALTS_SURFACE_HB = (0x0080, 0x0200, 0x1350)
+# `surfacehb`: the Surface Laptop 4 camera as measured on the device (r1442): UVC 1.5, PROBE answers 2392 bytes, which the
+# high-bandwidth setting 0x1350 (848 bytes x 3 transactions per microframe) carries; a larger setting (0x1400, 3 x 1024 bytes)
+# exists, so the endpoint context built at configure time does not match the setting the stream selects.
+ALTS_SURFACE_HB = (0x0080, 0x0200, 0x1350, 0x1400)
 SURFACE_PAYLOAD = 2392
 SURFACE_MODES = ('uvc15', 'surfacehb')
 PACKET_GAP_SECS = 0.001
@@ -44,7 +46,10 @@ ISO_INTERVAL = 4
 MAX_BURST = 40
 HASH_SEED = 0xCBF29CE484222325
 HASH_PRIME = 0x100000001B3
-GUID_YUY2 = b'YUY2' + bytes.fromhex('00001000800000aa00389b71')
+GUID_TAIL = bytes.fromhex('00001000800000aa00389b71')
+GUID_YUY2 = b'YUY2' + GUID_TAIL
+# IR sensor format (Chicony 05c8:0396): 8 bit grey, nothing the driver can hand out as YUYV or MJPEG
+GUID_Y8 = b'Y800' + GUID_TAIL
 SEL_PROBE = 0x01
 SEL_COMMIT = 0x02
 REQ_SET_CUR, REQ_GET_CUR, REQ_GET_MIN, REQ_GET_MAX, REQ_GET_DEF = 0x01, 0x81, 0x82, 0x83, 0x87
@@ -86,22 +91,27 @@ def frame_desc(index, w, h, nbytes):
 
 
 def ext_unit(unit_id):
-    # vendor extension unit, 27 bytes: the parser must skip what it does not know
-    return bytes([27, 0x24, 6, unit_id]) + bytes(range(16)) + bytes([4, 1, 1, 3])
+    # vendor extension unit, 27 bytes (GUID, 4 controls, 1 input pin, 3 control bytes): the parser must skip what it does not know
+    return bytes([27, 0x24, 6, unit_id]) + bytes(range(16)) + bytes([4, 1, 1, 3, 0, 0, 0])
 
 
-def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10, alts=None):
+def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10, alts=None, ir=False):
     vc = bytes([13, 0x24, 1]) + u16(bcd) + u16(13) + u32(48000000) + bytes([1, VS_IF])
     if big:
         vc += b''.join(ext_unit(4 + k) for k in range(EXT_UNITS_BIG))
         vc = vc[:5] + u16(len(vc)) + vc[7:]
-    fmt = bytes([27, 0x24, 4, 1, 2]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
-    frm = frame_desc(1, WIDTH, HEIGHT, FAT_BUFFER_BYTES if fat else FRAME_BYTES) + frame_desc(2, 80, 60, frame_bytes(1, 2))
-    mfmt = bytes([11, 0x24, 6, 2, 1, 1, 1, 0, 0, 0, 0])
-    mfrm = bytearray(frame_desc(1, WIDTH, HEIGHT, MJPEG_BYTES))
-    mfrm[2] = 7
-    body = fmt + frm + mfmt + bytes(mfrm)
-    hdr = bytes([14, 0x24, 1, 2]) + u16(14 + len(body)) + bytes([EP_ISO_IN, 0, 3, 0, 0, 0, 1, 0])
+    if ir:
+        # one Y8 format with one frame and no MJPEG: no format the driver can stream
+        fmt = bytes([27, 0x24, 4, 1, 1]) + GUID_Y8 + bytes([8, 1, 0, 0, 0, 0])
+        body = fmt + frame_desc(1, WIDTH, HEIGHT, WIDTH * HEIGHT)
+    else:
+        fmt = bytes([27, 0x24, 4, 1, 2]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
+        frm = frame_desc(1, WIDTH, HEIGHT, FAT_BUFFER_BYTES if fat else FRAME_BYTES) + frame_desc(2, 80, 60, frame_bytes(1, 2))
+        mfmt = bytes([11, 0x24, 6, 2, 1, 1, 1, 0, 0, 0, 0])
+        mfrm = bytearray(frame_desc(1, WIDTH, HEIGHT, MJPEG_BYTES))
+        mfrm[2] = 7
+        body = fmt + frm + mfmt + bytes(mfrm)
+    hdr = bytes([14, 0x24, 1, 1 if ir else 2]) + u16(14 + len(body)) + bytes([EP_ISO_IN, 0, 3, 0, 0, 0, 1, 0])
     # IAD in front of the VC interface: one camera function made of two interfaces
     iad = bytes([8, 11, 0, 2, 0x0E, 3, 0, 0]) if hp else b''
     out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[], pre=iad),
@@ -112,9 +122,12 @@ def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10, alts=None):
 
 
 class UvcModel:
-    def __init__(self, log, mode):
+    def __init__(self, log, mode, monitor=None):
         self.log = log
         self.mode = mode
+        # QEMU monitor socket: when set, the endpoint context the guest built is compared at every stream start
+        self.monitor = monitor
+        self.context_ok = True
         self.violations = 0
         self.probed = None
         self.committed = None
@@ -201,7 +214,27 @@ class UvcModel:
         if alt == 0:
             self.streaming = False
 
+    def check_context(self):
+        # A real xHCI polls the endpoint with the max packet size / burst of its context; a camera streaming another
+        # setting answers with the wrong packet pattern (Transaction Error, Surface 045e:0990). QEMU does not check that.
+        if self.monitor is None:
+            return True
+        wmax = self.alts[self.alt - 1] if 0 < self.alt <= len(self.alts) else 0
+        want = (wmax & 0x7FF, (wmax >> 11) & 3)
+        dci = (EP_ISO_IN & 0xF) * 2 + 1
+        try:
+            found = [(mps, burst) for (_slot, d, mps, burst) in xhcictx.all_isoc_in_contexts(self.monitor) if d == dci]
+        except (OSError, ValueError) as err:
+            self.bad('endpoint context unreadable: %s' % err)
+            return False
+        if want not in found:
+            self.bad('endpoint context %s does not match alt %d (max packet %d, burst %d)' % (found, self.alt, want[0], want[1]))
+            return False
+        self.log('uvc endpoint context matches alt %d (max packet %d, burst %d)' % (self.alt, want[0], want[1]))
+        return True
+
     def iso_start(self):
+        self.context_ok = self.check_context()
         self.streaming = True
         self.fid = 0
         self.pos = 0
@@ -231,7 +264,7 @@ class UvcModel:
         return bytes([2, info]) + chunk
 
     def next_packets(self, now):
-        if not self.streaming:
+        if not self.streaming or not self.context_ok:
             return []
         if self.next_at == 0.0:
             self.next_at = now

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.usbwin
+import drv.usb.xhci
+import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstate
+import drv.video.uvc.uvwin
+import libc.regio
+import uvc.uvc
+import xhciiso.iso
+
+export { retune }
+
+const SLOT_FLAG: u64 = 1
+const SLOT_SPEED_AT: u64 = 20
+const SLOT_SPEED_MASK: u64 = 0xF
+const SLOT_ENTRIES_AT: u64 = 27
+const SLOT_ENTRIES_KEEP: u64 = 0x07FFFFFF // everything but the Context Entries field
+const EP_CTX_COUNT: u64 = 31
+const EP_DW1_AT: u64 = 4
+const EP_MPS_AT: u64 = 16
+const EP_MPS_MASK: u64 = 0xFFFF
+const EP_BURST_AT: u64 = 8
+const EP_BURST_MASK: u64 = 0xFF
+
+// True when the controller's output endpoint context already carries the packet size and burst of `wmax`.
+fn context_matches(state: u64, slot: u64, dci: u64, speed: u64, wmax: u64) -> bool {
+    let dw1: u64 = regio.read32_at(xhci.dev_ep_ctx(state, slot, dci), EP_DW1_AT)
+    return ((dw1 >> EP_MPS_AT) & EP_MPS_MASK) == iso.mps_of(wmax)
+        && ((dw1 >> EP_BURST_AT) & EP_BURST_MASK) == iso.burst_of(speed, wmax, 0)
+}
+
+// Input slot context = the controller's current slot context (route, port, hub data stay as the bind built them), with
+// room for the endpoint we re-announce.
+fn copy_slot(state: u64, slot: u64, dci: u64) {
+    let sc: u64 = xhci.in_slot(state)
+    regio.copy(sc, xhci.dev_slot_ctx(state, slot), xhci.ctx_size(state))
+    var dw0: u64 = regio.read32_at(sc, 0)
+    if ((dw0 >> SLOT_ENTRIES_AT) & 0x1F) < dci {
+        dw0 = (dw0 & SLOT_ENTRIES_KEEP) | (dci << SLOT_ENTRIES_AT)
+        regio.write32_at(sc, 0, dw0)
+    }
+}
+
+// Drop + add of one endpoint in a single Configure Endpoint, like Linux on every alternate setting change.
+fn reconfigure(state: u64, slot: u64, dci: u64, speed: u64, wmax: u64, binterval: u64) -> bool {
+    regio.zero64(xhci.in_control(state), xhci.ctx_size(state))
+    regio.zero64(xhci.in_ep(state, 1), EP_CTX_COUNT * xhci.ctx_size(state))
+    let i: u64 = xhci.isoc_open(state, slot, dci, true, speed, wmax, 0, 0, binterval)
+    if i >= xhci.MAX_EP || !xhci.isoc_fill_ctx(state, slot, dci) {
+        return false
+    }
+    copy_slot(state, slot, dci)
+    let ic: u64 = xhci.in_control(state)
+    regio.write32_at(ic, 0, 1 << dci)
+    regio.write32_at(ic, 4, (1 << dci) | SLOT_FLAG)
+    let cc: u64 = xhci.configure_endpoint(state, slot)
+    xhci.isoc_note_config(state, slot, dci, cc)
+    return cc == xhci.CC_SUCCESS
+}
+
+// The endpoint context is built at configure time for the LARGEST setting of the camera's endpoint (usbuvc.context_setting),
+// before PROBE says which setting a stream needs. xHCI checks every packet against the Max Packet Size / Max Burst of that
+// context, so a camera that streams a smaller setting (Surface 045e:0990: 3 x 848 B in a context for 3 x 1024 B) looks like
+// a stream of short packets inside a microframe (Transaction Error). Every stream start calls this with the setting it is
+// about to select; no-op when the context already matches.
+fn retune(state: u64, alt_ix: u64) -> bool {
+    let rec: u64 = uvgrab.record(state)
+    let slot: u64 = uvstate.g(state, uvstate.S_SLOT)
+    let dci: u64 = uvstate.g(state, uvstate.S_DCI)
+    let wmax: u64 = uvc.alt_wmax(rec, alt_ix)
+    let prev: u64 = uvwin.enter(state)
+    let speed: u64 = (regio.read32_at(xhci.dev_slot_ctx(state, slot), 0) >> SLOT_SPEED_AT) & SLOT_SPEED_MASK
+    var ok: bool = true
+    if !context_matches(state, slot, dci, speed, wmax) {
+        ok = reconfigure(state, slot, dci, speed, wmax, uvc.alt_binterval(rec, alt_ix))
+    }
+    usbwin.restore(state, prev)
+    return ok
+}

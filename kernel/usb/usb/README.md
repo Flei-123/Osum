@@ -6,7 +6,7 @@ xHCI device layer: device table (`usbbase`), device bring-up (`usbdevenum` enume
 - `mscreg.fi`: stick registry shared by all xHCI windows (block index -> owning window + device); every transfer selects the owner window first (`mscreg.enter`).
 - `mscstall.fi`: stall tracking. A read failure streak longer than `STALL_MS` declares the stick stalled: reads fail fast (one probe per `PROBE_MS`) and the bound hook draws the notice screen (`block/rootnote.stall_notice`).
 - `usbbind.bot` records the last failed BOT step and code (`last_failed_step`, `last_failed_code`), shown on the notice screen by `block/rootdiag`.
-- `usbuvc.fi` / `usbuvcctx.fi`: UVC camera bind (config walk, bind-time capture) and `retune`, which re-announces the isoc endpoint to the xHC with the chosen alt setting's packet size (docs: `kernel/drv/video/uvc/README.md`); gate `uvcqemu`.
+- `usbuvc.fi`: UVC camera bind (config walk, judged in a scratch record, endpoint armed; no stream at bind). The stream start and the endpoint retune live in `kernel/drv/video/uvc` (docs: its README); gates `uvcqemu`, `uvcpaths`, `uvcmutant`.
 - `xhcipm.fi`: opt-in runtime PM (boot word `xhcirpm`): an idle controller (no port connected, no device or hub) is halted and parked in D3hot after 5 s; PME or a 20 s probe wakes it and `usbhot.reinit` brings it back. Called from `usbhot.pm_step`; per window state; gate `xhcipm` (docs/INTEL-GPU.md 22.8).
 - Called from `kernel/usb/usb.fi`; gates `usbmscperf`, `mscstall`, `usbfull`.
 

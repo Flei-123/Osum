@@ -3,7 +3,12 @@ profile kernel
 
 import drv.usb.xhci
 import drv.video.uvc.uvcap
+import drv.video.uvc.uvctx
+import drv.video.uvc.uvdiag
 import drv.video.uvc.uvgrab
+import drv.video.uvc.uvhist
+import drv.video.uvc.uvreport
+import drv.video.uvc.uvstat
 import drv.video.uvc.uvstate
 import drv.video.uvc.uvwin
 import lib.kstate
@@ -53,11 +58,19 @@ fn cur_frame(state: u64) -> u64 {
     return uvcap.bg(state, cur, uvcap.B_ADDR)
 }
 
+// The first frame of a stream start turns the camera's bind record to `streamed` (cells only: the pump holds the lock).
+fn note_streamed(state: u64) {
+    let e: u64 = uvdiag.find(state, uvstate.g(state, uvstate.S_SLOT))
+    if e != uvdiag.NO_ENTRY {
+        uvdiag.set_step(state, e, uvdiag.ST_STREAMED)
+    }
+}
+
 fn frame_done(state: u64, asm: u64) {
     let len: u64 = uvc.asm_frame_len(asm)
     let cur: u64 = uvcap.g(state, uvcap.S_CUR)
     if !uvgrab.frame_sane(state, len, cur_frame(state)) {
-        uvcap.s(state, uvcap.S_REJECTED_FR, uvcap.g(state, uvcap.S_REJECTED_FR) + 1)
+        uvstate.s(state, uvstate.S_REJECTED, uvstate.g(state, uvstate.S_REJECTED) + 1)
         return
     }
     if cur == uvcap.NONE {
@@ -71,6 +84,7 @@ fn frame_done(state: u64, asm: u64) {
     uvcap.bs(state, cur, uvcap.B_STATE, uvcap.BS_DONE)
     uvcap.s(state, uvcap.S_SEQ, uvcap.g(state, uvcap.S_SEQ) + 1)
     uvcap.s(state, uvcap.S_DELIVERED, uvcap.g(state, uvcap.S_DELIVERED) + 1)
+    note_streamed(state)
     pick_target(state)
     sched.poll_kick(state)
 }
@@ -174,21 +188,60 @@ fn frame_choice(state: u64) -> u64 {
     return uvgrab.default_frame(uvgrab.record(state))
 }
 
+// Records the failure where /proc/usb, klog and the serial console show it; the reason is in uvstate.S_WHY.
+fn start_failed(state: u64) -> bool {
+    let why: u64 = uvstate.g(state, uvstate.S_WHY)
+    let e: u64 = uvdiag.find(state, uvstate.g(state, uvstate.S_SLOT))
+    uvreport.say_failed(why)
+    if e != uvdiag.NO_ENTRY {
+        uvdiag.set_why(state, e, why)
+        uvreport.report(state, e, uvdiag.ST_FAILED)
+    }
+    return false
+}
+
+// What the stream is about to use, for the bind record (the armed numbers came from the descriptors only).
+fn note_stream(state: u64, alt_ix: u64) {
+    let rec: u64 = uvgrab.record(state)
+    let e: u64 = uvdiag.find(state, uvstate.g(state, uvstate.S_SLOT))
+    uvstate.s(state, uvstate.S_STREAMS, uvstate.g(state, uvstate.S_STREAMS) + 1)
+    uvstat.clear_first(state)
+    uvhist.clear(state)
+    uvstate.s(state, uvstate.S_SHORT, 0)
+    uvstate.s(state, uvstate.S_REJECTED, 0)
+    if e != uvdiag.NO_ENTRY {
+        uvdiag.set_alt(state, e, uvc.alt_num(rec, alt_ix), uvc.alt_wmax(rec, alt_ix), uvc.alt_binterval(rec, alt_ix))
+        uvdiag.set_payload(state, e, uvstate.g(state, uvstate.S_PAYLOAD))
+        uvdiag.set_why(state, e, uvstate.W_OK)
+    }
+}
+
+// The one way a stream starts, for every caller: PROBE/COMMIT the frame, pick the smallest setting that carries the
+// committed payload, re-announce the endpoint for exactly that setting (uvctx.retune), select it, queue the ring.
 fn start_controlled(state: u64) -> bool {
     let ix: u64 = frame_choice(state)
-    if ix == uvc.NO_ALT || !uvgrab.negotiate_frame(state, ix) {
-        return false
+    if ix == uvc.NO_ALT {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_NOFRAME)
+        return start_failed(state)
+    }
+    if !uvgrab.negotiate_frame(state, ix) {
+        return start_failed(state)
     }
     let alt_ix: u64 = uvgrab.choose_alt(state, uvstate.g(state, uvstate.S_PAYLOAD))
     if alt_ix == uvc.NO_ALT {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_BANDWIDTH)
-        return false
+        return start_failed(state)
+    }
+    if !uvctx.retune(state, alt_ix) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_RETUNE)
+        return start_failed(state)
     }
     let alt: u64 = uvc.alt_num(uvgrab.record(state), alt_ix)
     if !uvgrab.set_alt(state, alt) {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
-        return false
+        return start_failed(state)
     }
+    note_stream(state, alt_ix)
     uvcap.s(state, uvcap.S_STALT, alt)
     uvwin.isoc_lencell(state)
     uvc.asm_init(asm_at(state), scratch(state), uvstate.FRAME_CAP)
@@ -197,7 +250,6 @@ fn start_controlled(state: u64) -> bool {
     uvcap.s(state, uvcap.S_SEQ, 0)
     uvcap.s(state, uvcap.S_DELIVERED, 0)
     uvcap.s(state, uvcap.S_OVERRUN, 0)
-    uvcap.s(state, uvcap.S_REJECTED_FR, 0)
     pick_target(state)
     uvcap.s(state, uvcap.S_STREAM, 1)
     refill(state)
@@ -229,6 +281,7 @@ fn stop(state: u64) {
     if streaming(state) {
         uvcap.s(state, uvcap.S_STREAM, 0)
         if uvgrab.attached(state) {
+            uvstat.snapshot(state)
             uvwin.isoc_flush(state)
             let _r: bool = uvgrab.set_alt(state, 0)
         }

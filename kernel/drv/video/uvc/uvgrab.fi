@@ -12,12 +12,9 @@ import mm.mmframe
 import uvc.uvc
 import uvc.uvcbw
 
-export { prepare, cfg_buf, default_frame, attach, detach, attached, record, buf, unplug_slot, negotiate, negotiate_frame, capture, set_alt,
+export { prepare, cfg_buf, scratch_record, default_frame, attach, detach, attached, record, buf, unplug_slot, negotiate_frame, set_alt,
     pkt_cell, queue_slot, choose_alt, take_packet, frame_sane, fnv, WANT_W, WANT_H }
 
-// ~2.3 s per 20000 rounds on the Surface; a camera may send payload headers only for seconds while its sensor warms up.
-const SPIN_LIMIT: u64 = 40000
-const SPIN_US: u64 = 100
 const HASH_SEED: u64 = 0xCBF29CE484222325
 const HASH_PRIME: u64 = 0x100000001B3
 const SET_INTERFACE: u64 = 0x0B
@@ -41,6 +38,10 @@ fn buf(state: u64) -> u64 {
 
 fn record(state: u64) -> u64 {
     return buf(state) + uvstate.REC_OFF
+}
+
+fn scratch_record(state: u64) -> u64 {
+    return buf(state) + uvstate.SCRATCH_REC_OFF
 }
 
 fn cfg_buf(state: u64) -> u64 {
@@ -105,19 +106,8 @@ fn vs_control(state: u64, bmreq: u64, req: u64, sel: u64, len: u64, dst: u64, in
     return r >= 0
 }
 
-// PROBE the wanted format, read the device's answer back, COMMIT exactly that answer.
-// Fails (false, reason in S_WHY) when the answer is unsane or needs more bytes per
-// service interval than the endpoint setting chosen at configure time can carry.
-fn negotiate(state: u64) -> bool {
-    let ix: u64 = default_frame(record(state))
-    if ix == uvc.NO_ALT {
-        uvstate.s(state, uvstate.S_WHY, uvstate.W_NOFRAME)
-        return false
-    }
-    return negotiate_frame(state, ix)
-}
-
-// Same as negotiate for the frame the caller picked (V4L2 S_FMT).
+// PROBE the frame the caller picked (V4L2 S_FMT), read the device's answer back, COMMIT exactly that answer.
+// Fails (false, reason in S_WHY) when the answer is unsane or no setting of the endpoint carries it.
 fn negotiate_frame(state: u64, ix: u64) -> bool {
     let rec: u64 = record(state)
     let ctl: u64 = buf(state) + uvstate.CTL_OFF
@@ -253,18 +243,6 @@ fn frame_sane(state: u64, len: u64, frame: u64) -> bool {
     return false
 }
 
-fn note_frame(state: u64, asm: u64) {
-    let len: u64 = uvc.asm_frame_len(asm)
-    let frame: u64 = buf(state) + uvstate.FRAME_OFF
-    if !frame_sane(state, len, frame) {
-        uvstate.s(state, uvstate.S_REJECTED, uvstate.g(state, uvstate.S_REJECTED) + 1)
-        return
-    }
-    uvstate.s(state, uvstate.S_LEN, len)
-    uvstate.s(state, uvstate.S_HASH, fnv(frame, len))
-    uvstate.s(state, uvstate.S_GOT, uvstate.g(state, uvstate.S_GOT) + 1)
-}
-
 // One completed TD: feed the assembler unless the packet was empty (idle camera) or failed.
 // An erroneous TD (xHCI completion code, see xhci.LEN_ERR) taints the frame it belongs to.
 fn take_packet(state: u64, asm: u64, i: u64) -> bool {
@@ -282,47 +260,4 @@ fn take_packet(state: u64, asm: u64, i: u64) -> bool {
     }
     uvstat.note_first(state, pkt_cell(state, i) + uvstate.PKT_DATA, n)
     return uvc.asm_feed(asm, pkt_cell(state, i) + uvstate.PKT_DATA, n)
-}
-
-// Stream until one whole frame is assembled or the spin limit runs out; then stop the stream.
-fn capture(state: u64) -> bool {
-    let asm: u64 = buf(state) + uvstate.ASM_OFF
-    uvc.asm_init(asm, buf(state) + uvstate.FRAME_OFF, uvstate.FRAME_CAP)
-    uvstate.s(state, uvstate.S_GOT, 0)
-    uvstat.clear_first(state)
-    uvhist.clear(state)
-    if !set_alt(state, uvstate.g(state, uvstate.S_ALT)) {
-        uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
-        return false
-    }
-    uvwin.isoc_lencell(state)
-    var queued: u64 = 0
-    while queued < uvstate.PKT_BUFS && queue_slot(state, queued) {
-        queued = queued + 1
-    }
-    var taken: u64 = 0
-    var spin: u64 = 0
-    while spin < SPIN_LIMIT && uvstate.g(state, uvstate.S_GOT) == 0 {
-        uvwin.drain(state)
-        while taken < queued && (kstate.get(pkt_cell(state, taken), 0) & xhci.LEN_DONE) != 0 {
-            if take_packet(state, asm, taken) {
-                note_frame(state, asm)
-            }
-            if queue_slot(state, taken) {
-                queued = queued + 1
-            }
-            taken = taken + 1
-        }
-        xhci.udelay(state, SPIN_US)
-        spin = spin + 1
-    }
-    uvstat.snapshot(state)
-    uvwin.isoc_flush(state)
-    set_alt(state, 0)
-    uvstate.s(state, uvstate.S_CAPTURES, uvstate.g(state, uvstate.S_CAPTURES) + 1)
-    if uvstate.g(state, uvstate.S_GOT) == 0 {
-        uvstate.s(state, uvstate.S_WHY, uvstate.W_TIMEOUT)
-        return false
-    }
-    return true
 }

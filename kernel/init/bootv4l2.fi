@@ -3,6 +3,8 @@ profile kernel
 
 import drv.video.uvc.uvcap
 import drv.video.uvc.uvgrab
+import drv.video.uvc.uvreport
+import drv.video.uvc.uvstate
 import drv.video.v4l2.v4l2dev
 import drv.video.v4l2.v4l2ioctl
 import drv.video.v4l2.v4l2uapi
@@ -17,7 +19,8 @@ export { run }
 
 // Boot word `uvcstream`: drives the V4L2 layer through v4l2ioctl.run like an application would (kernel buffers
 // instead of user pointers) and prints `v4l2: t<step> <a> <b> <c>` lines for tools/uvc/qemu.sh. Step numbers are
-// listed in tools/uvc/README.md.
+// listed in tools/uvc/README.md. With `uvcgrab=1` it only starts one stream, takes one frame and stops (the camera bind
+// gates read the `usb: uvc frame/failed/isoc` lines of that single stream start).
 const IOC_RW: u64 = 3
 const COLLECT_SPINS: u64 = 400000 // about 45 s of pumping, far above the 60 frames a healthy camera needs
 const PUMP_US: u64 = 100
@@ -39,6 +42,7 @@ static mut got_hash: u64 = 0
 static mut spin_limit: u64 = 0
 static mut w_spins: [u8; 9] = "uvcspins\0"
 static mut w_unplug: [u8; 10] = "uvcunplug\0"
+static mut w_grab: [u8; 8] = "uvcgrab\0"
 
 fn arg() -> u64 {
     octets.zero((&kbuf[0]) as u64, 256)
@@ -290,6 +294,21 @@ fn numeric_bool(b: bool) -> u64 {
     return 0
 }
 
+// One stream start through the V4L2 layer: the frame (or the reason there is none) and the isoc pipe numbers as serial lines.
+fn grab_one(state: u64) {
+    let err: u64 = begin_stream(state)
+    if err == 0 {
+        let _c: u64 = collect(state, 1)
+    }
+    let _e: u64 = end_stream(state)
+    uvreport.say_isoc(state)
+    if got_frames != 0 {
+        uvreport.say_frame(state, got_bytes, got_hash)
+    } else if err == 0 {
+        uvreport.say_failed(uvstate.W_TIMEOUT)
+    }
+}
+
 fn run(state: u64) {
     let open_err: u64 = v4l2dev.open_dev(state)
     rec(1, open_err, 0, 0)
@@ -297,6 +316,11 @@ fn run(state: u64) {
         return
     }
     spin_limit = cmdopt.number(state, (&w_spins[0]) as u64, COLLECT_SPINS)
+    if cmdopt.number(state, (&w_grab[0]) as u64, 0) != 0 {
+        grab_one(state)
+        v4l2dev.release_dev(state)
+        return
+    }
     probe_formats(state)
     let yuyv: u64 = first_format(state, 0)
     probe_sizes(state, yuyv)

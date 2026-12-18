@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload widen errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second [hpbig] v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload widen errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb ircombo second hpbig v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
-#   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
-#   packets: byte count and FNV-1a hash equal the camera's frame; unplug detaches.
+#   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), the endpoint context the guest built matches that setting
+#   (the camera model reads it through the QEMU monitor, tools/usbredir/xhcictx.py, and stops sending otherwise), one complete
+#   160x120 YUY2 frame assembled from isoc IN packets: byte count and FNV-1a hash equal the camera's frame; unplug detaches.
+#   The bind cases boot with `uvcstream uvcgrab=1`: one stream start through the V4L2 layer, one frame, stop (the bind itself never streams).
 # CONTROL RUNS: payload larger than the endpoint (refused), ERR bit on every frame, dropped packets (no frame, bounded
 #   wait), no device (no uvc line).
 #   v4l2 cases (boot word uvcstream, kernel/init/bootv4l2.fi drives the V4L2 ioctl layer): QUERYCAP/ENUM_FMT/
@@ -14,7 +16,8 @@
 #   (bad index, REQBUFS/S_FMT while streaming, wrong ioctl size), unplug during a stream (ENODEV + error poll mask).
 #   second / v4l2second: the camera sits on a SECOND xHCI (r1440; the Surface camera hangs on the PCH controller, the
 #   Thunderbolt one is primary). A keyboard on the first controller keeps it primary; the camera is served by the secondary
-#   window, so its frame shows up twice (election pass + window) and the V4L2 stream runs through the window selection.
+#   window and the stream runs through the window selection.
+#   ircombo: a second function (IR sensor, Y8 only) next to a working camera gets its own state `noformat`, not `busy`.
 #   Counter-proofs: ERR bit / dropped packets deliver no frame, payload above the endpoint refuses STREAMON (ENOSPC).
 # DOES NOT MEASURE: real silicon; QEMU 7.2 has no usb-camera, the gadget is the camera.
 set -uo pipefail
@@ -23,7 +26,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload widen errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
+CASES="${*:-ok bigpayload widen errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb ircombo second hpbig v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -46,8 +49,8 @@ HASH_SMALL=$(model_hash 1 2)
 RESULT_RE='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+)'
 
 run_case() {
-    local name=$1 mode=ok words="" result="$RESULT_RE" profile=uvc
-    local xhcis="-device qemu-xhci,id=x0" redir_bus=""
+    local name=$1 mode=ok words="uvcstream uvcgrab=1" result="$RESULT_RE" profile=uvc
+    local xhcis="-device qemu-xhci,id=x0" redir_bus="" ir_dev="" ir_chardev=""
     case "$name" in
         hpcam) mode=hp; profile=uvc-hp;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
@@ -60,7 +63,9 @@ run_case() {
         surfacehb) mode=surfacehb; profile=uvc-surfacehb;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpbig) mode=hpbig; profile=uvc-hpbig; result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
-        bigpayload|errbit|dropper|widen) mode=$name ;;
+        bigpayload|widen) mode=$name ;;
+        errbit|dropper) mode=$name; words="uvcstream uvcgrab=1 uvcspins=3000" ;;
+        ircombo) ir_dev="-device usb-redir,chardev=r1"; ir_chardev="-chardev socket,id=r1,path=$T/$name.sock2,server=on,wait=off" ;;
         second) xhcis="-device qemu-xhci,id=x0 -device qemu-xhci,id=x1 -device usb-kbd,bus=x0.0 -device usb-mouse,bus=x0.0"
             redir_bus=",bus=x1.0" ;;
         v4l2second) words="uvcstream"; result='v4l2: t31 '
@@ -74,14 +79,18 @@ run_case() {
     esac
     : > "$T/$name.trig"
     [ "$name" = nodev ] || python3 -I tools/usbredir/usbdev.py --sock "$T/$name.sock" --profile "$profile" --uvc "$mode" \
-        --speed 2 --trigger "$T/$name.trig" --unplug "$T/$name.unplug" --log "$T/$name.gadget" --max-secs 100 &
+        --speed 2 --trigger "$T/$name.trig" --unplug "$T/$name.unplug" --log "$T/$name.gadget" --max-secs 100 \
+        --qemu-monitor "$T/$name.mon" &
+    # second camera (IR sensor, Y8 only) next to the first one: it must get its own state, not `busy`
+    [ -n "$ir_dev" ] && python3 -I tools/usbredir/usbdev.py --sock "$T/$name.sock2" --profile uvc-ir --uvc ok \
+        --speed 2 --trigger "$T/$name.trig" --log "$T/$name.gadget2" --max-secs 100 &
     local dev="-device usb-redir,chardev=r0$redir_bus"
     [ "$name" = nodev ] && dev=""
     timeout 110 qemu-system-x86_64 -accel $ACC -kernel "$T/k.img" -m 512 \
         -append "osum nokbd nosched noproc nofs noring3 usb usbpoll usbhold $words" \
         -serial "file:$T/$name.txt" -display none -nic none -no-reboot -S \
         -monitor "unix:$T/$name.mon,server,nowait" $xhcis \
-        -chardev "socket,id=r0,path=$T/$name.sock,server=on,wait=off" $dev \
+        -chardev "socket,id=r0,path=$T/$name.sock,server=on,wait=off" $dev $ir_chardev $ir_dev \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>"$T/$name.qerr" &
     local qp=$!
     bash tools/work/waitfor.sh -t 20 -i 1 file "$T/$name.mon" >/dev/null 2>&1
@@ -140,7 +149,7 @@ for c in $CASES; do
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         gadget "$c" 'uvc stream start alt=2' "smallest sufficient alt setting (2) selected"
         gadget "$c" 'uvc probe fmt=1 frame=1' "PROBE asked for format 1 frame 1"
-        chk "$c" 'usb: uvc isoc: cfgcc=1 lastcc=[0-9]+ badcc=0 epst=1 q=[0-9]+ ev=[1-9][0-9]* bytes=[1-9][0-9]* under=0 miss=0 err=0 ' "isoc diagnosis line: endpoint configured and running, TDs completed without errors"
+        chk "$c" 'usb: uvc isoc: cfgcc=1 lastcc=[0-9]+ badcc=(0|15) epst=1 q=[0-9]+ ev=[1-9][0-9]* bytes=[1-9][0-9]* under=[0-9]+ miss=0 err=0 ' "isoc diagnosis line: endpoint configured and running, no TD error (ring underrun 15 is the idle-rate pump, see README limits)"
         nochk "$c" 'EXCEPTION|panic' "no exception"
         ;;
     esac
@@ -197,24 +206,35 @@ for c in $CASES; do
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     surfacehb)
         # The Surface camera as measured on the device: high-bandwidth setting 0x1350 (3 x 848 bytes per microframe) armed,
-        # PROBE answers 2392 bytes. The device bind ends with why=9 (timeout); QEMU has no microframe timing, so this case
-        # pins the descriptor/endpoint-context side and the diagnosis line.
-        chk "$c" 'usb: uvc bind: id=0x45e pid=0x990 step=7 why=0 cfg=238/238 alts=3 alt=3 wmax=0x1350' "bind record: high-bandwidth setting armed"
+        # PROBE answers 2392 bytes, a larger setting 0x1400 exists. The device ends with why=9 (timeout) when the endpoint
+        # context stays at 0x1400; the camera model reads the context the guest built (tools/usbredir/xhcictx.py) and stops
+        # sending packets when it does not match the setting that streams.
+        chk "$c" 'usb: uvc bind: id=0x45e pid=0x990 step=7 why=0 cfg=254/254 alts=4 alt=3 wmax=0x1350' "bind record: high-bandwidth setting armed (a larger setting 0x1400 exists)"
         chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=2392" "frame bytes and hash equal the camera frame at 2392 byte payload"
-        chk "$c" 'usb: uvc isoc: cfgcc=1 lastcc=[0-9]+ badcc=0 epst=1 ' "isoc diagnosis line: high-bandwidth endpoint configured and running"
+        chk "$c" 'usb: uvc isoc: cfgcc=1 lastcc=[0-9]+ badcc=(0|15) epst=1 ' "isoc diagnosis line: high-bandwidth endpoint configured and running"
         gadget "$c" 'uvc stream start alt=3' "setting 3 (0x1350) streams"
+        gadget "$c" 'uvc endpoint context matches alt 3 (max packet 848, burst 2)' "endpoint context re-announced for the setting that streams, not the largest one (the Surface failure)"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
+    ircombo)
+        # Camera 1 (YUY2 + MJPEG) and camera 2 (IR sensor, Y8 only): the IR function has no usable format and says so (step 5),
+        # it neither takes the camera slot nor reports `busy` for the camera that does stream.
+        chk "$c" 'usb: uvc bind: id=0x46d pid=0x825 step=7 why=0 ' "camera 1 armed"
+        chk "$c" 'usb: uvc bind: id=0x5c8 pid=0x396 step=5 why=0 ' "IR camera: no usable format (own clean state)"
+        nochk "$c" 'pid=0x396 step=1 ' "IR camera is not reported busy"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=512" "camera 1 streams while the IR function is bound"
+        gadget "$c" 'uvc violations=0' "camera 1 model saw 0 protocol violations"
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     second)
         chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=512" "frame bytes and hash equal the camera frame"
-        [ "$(grep -ac 'usb: uvc frame: ' "$T/$c.klar")" -ge 2 ] && ok "camera bound again by the secondary window (two frames)" || bad "camera not served by the secondary window"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     hpbig)
-        # Opt-in (not in the default cases): 598 byte configuration, all settings behind the 512 byte descriptor buffer.
-        # KNOWN: the usbredir harness leaves the guest without any serial output with this descriptor (old kernel too).
-        chk "$c" 'usb: uvc bind: id=0x5c8 pid=0x80b step=7 why=0 cfg=598/598 alts=6 alt=2 wmax=0x100' "bind record: whole 598 byte configuration read"
-        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=256" "frame bytes and hash equal the camera frame" ;;
+        # 637 byte configuration (13 extension units), all alt settings behind the 512 byte descriptor buffer.
+        chk "$c" 'usb: uvc bind: id=0x5c8 pid=0x80b step=7 why=0 cfg=637/637 alts=6 alt=2 wmax=0x100' "bind record: whole 637 byte configuration read"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=256" "frame bytes and hash equal the camera frame"
+        gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     esac
 done
 v4l2_stream_ok() {

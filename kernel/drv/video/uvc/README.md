@@ -2,12 +2,16 @@
 
 USB Video Class camera driver: negotiate a frame format and stream frames over isochronous IN.
 
-- Files: uvdiag.fi (per-camera bind record: step the bind stopped at + the numbers it used; read by `kernel/fs/procfs/pfuvc.fi`), uvstat.fi (what the isoc pipe did during the bind-time capture, see "Isoc diagnosis"), uvstate.fi (state cells in the audio state page 0x700.., buffer layout), uvgrab.fi (buffer, PROBE/COMMIT, packet slots,
-  bind-time capture of one frame, frame sanity check, FNV hash), uvcap.fi (capture state of the streaming half: buffer table, stream flags,
+- Files: uvdiag.fi (per-camera bind record: step the bind or the last stream start stopped at + the numbers it used; read by `kernel/fs/procfs/pfuvc.fi`), uvreport.fi (the serial/klog lines of that record, shared by bind and stream start), uvstat.fi (what the isoc pipe did during the last stream, see "Isoc diagnosis"), uvstate.fi (state cells in the audio state page 0x700.., buffer layout), uvgrab.fi (buffer, PROBE/COMMIT, packet slots,
+  frame sanity check, FNV hash), uvctx.fi (`retune`: endpoint context for the chosen setting), uvwin.fi (every xHCI call in the window of the controller that owns the camera), uvcap.fi (capture state of the streaming half: buffer table, stream flags,
   in the control page of the driver buffer), uvstream.fi (continuous isoc ring: PROBE/COMMIT for the chosen frame, smallest sufficient alt
   setting of the opened endpoint, packet pump, frame assembly into the queued V4L2 buffers, stop/unplug).
-- Caller: kernel/usb/usb/usbuvc.fi (config walk with lib/uvc, endpoint setting choice, bind-time capture of one frame, unplug);
+- Caller: kernel/usb/usb/usbuvc.fi (config walk with lib/uvc, endpoint setting choice, arming the endpoint, unplug; the bind NEVER streams, the camera LED stays off until an application opens the camera);
   class 0E binding lives in usbdev.fi (`wanted`, `driver_for`) and usbbind.fi. The V4L2 layer in `../v4l2` is the only user of uvstream.
+- ONE stream start (`uvstream.start_controlled`, called by V4L2 STREAMON and nobody else): PROBE/COMMIT for the chosen frame (`uvgrab.negotiate_frame`),
+  smallest setting that carries the committed payload (`uvgrab.choose_alt`), `uvctx.retune` (the endpoint context matches exactly that setting),
+  SET_INTERFACE, ring. Every failure goes through `start_failed` (serial `usb: uvc failed: <why>`, bind record step `failed`); the first frame turns the
+  record to `streamed`. Gate `tools/uvc/paths.sh` turns red when a second caller of PROBE/COMMIT, retune or a streaming SET_INTERFACE appears, or the bind streams.
 - Setting choice: the descriptor numbers arm a setting at bind time (usbuvc.fi `pick_setting`), but the xHCI endpoint context is built for the
   LARGEST setting of that endpoint (`context_setting`). PROBE then decides: `uvgrab.fit_payload` moves up to the smallest setting that carries the
   device answer (`uvgrab.choose_alt`, shared with `uvstream`) before it falls back to the computed payload. Without that, a camera whose PROBE answer
@@ -17,10 +21,11 @@ USB Video Class camera driver: negotiate a frame format and stream frames over i
 - Streaming rules: 12 TDs in flight (the endpoint ring has 16 TRBs); `uvstream.pump` runs from the idle loop (`v4l2dev.idle`) and from every
   blocking wait; frames the assembler finishes while no buffer is queued are counted (`S_OVERRUN`) and dropped; a TD with an error code taints
   its frame; a frame must have the exact YUY2 size or valid JPEG markers.
-- Limits (honest): the endpoint is opened at bind time for the default frame (640x480 or the nearest), so only frames whose PROBE payload fits that
-  setting can stream (others: STREAMON fails with ENOSPC); pumping at idle/interrupt rate cannot keep a 16 TRB ring full at 125 us microframes
-  (needs an interrupt-driven refill); no SuperSpeed companion bursts; nothing proven on real silicon (HP 05c8, Surface 045e:0990).
-- Gates: tools/uvc/qemu.sh (usbredir camera model tools/usbredir/uvcmodel.py), tools/uvc/guest.sh, tools/uvc/run.sh (host protocol half).
+- Limits (honest): the endpoint context is built at bind time for the largest setting of the endpoint, so only frames whose PROBE payload fits a setting of
+  that endpoint can stream (others: STREAMON fails with ENOSPC); one camera at a time (global driver state, one `/dev/video0`; a second function gets `busy`,
+  a function without a YUY2/MJPEG format such as an IR sensor gets `noformat`, judged in a scratch record so it never disturbs the streaming camera); pumping at idle/interrupt rate cannot keep a 16 TRB ring full at 125 us microframes
+  (needs an interrupt-driven refill); no SuperSpeed companion bursts; nothing proven on real silicon since this change (HP 05c8, Surface 045e:0990, Lenovo 04f2:b71f: commands in docs/UVC.md).
+- Gates: tools/uvc/qemu.sh (usbredir camera model tools/usbredir/uvcmodel.py; the model reads the endpoint context the guest built and refuses packets that do not match the selected setting), tools/uvc/guest.sh, tools/uvc/run.sh (host protocol half), tools/uvc/paths.sh (one start path), tools/uvc/mutant.sh (counter-proofs).
 
 ## Bind diagnostics (r1355)
 
@@ -29,8 +34,8 @@ Every camera function that reaches the UVC bind gets a record (uvdiag, up to 4).
 - serial `usb: uvc bind: id=0x.. pid=0x.. step=N why=N cfg=<read>/<wire> alts=N alt=N wmax=0x..`
 - klog source `usb-uvc` (`uvc bind id,step+why:`, `uvc cfg read,wire`).
 
-Steps (uvdiag.ST_*): none, busy (another camera owns the single camera slot), nomem, cfgread (full descriptor unreadable), parse (no VS interface /
-frame / IN endpoint), noformat (no YUY2 or MJPEG frame, e.g. Y8/NV12 IR sensor), noalt, armed (endpoint chosen), streamed (bind-time frame ok),
+Steps (uvdiag.ST_*): none, busy (another camera owns the single camera slot; judged after the descriptor, so a camera without a format says `noformat` first), nomem, cfgread (full descriptor unreadable), parse (no VS interface /
+frame / IN endpoint), noformat (no YUY2 or MJPEG frame, e.g. Y8/NV12 IR sensor), noalt, armed (endpoint configured at bind, nothing streamed yet), streamed (a stream start delivered a frame),
 failed (`why` = uvstate W_ code: 4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout, 10 endpoint retune), unplugged.
 `cfg=<read>/<wire>`: bytes read vs wTotalLength; the shared USB descriptor buffer is 512 bytes, `usbuvc.data` re-reads longer descriptors into the driver buffer (CFG_OFF).
 
@@ -55,8 +60,12 @@ sends payload headers only or whether data-bearing TDs fail on the controller. `
 - ` altab= <alt>:<ep>:<bytes per interval> ...`: every alternate setting of the streaming interface as parsed.
 The cells are also fed while V4L2 streams (same `take_packet`). The bind-time capture now runs up to ~4.6 s (SPIN_LIMIT 40000) so a camera whose sensor warms up for seconds is not cut off.
 
-## Endpoint retune (16.12.)
+## Endpoint retune (16.12., one path since 18.12.)
 
 The xHCI endpoint context is built at configure time for the LARGEST setting of the camera's endpoint, before PROBE names the setting the stream needs.
-`kernel/usb/usb/usbuvcctx.fi` (`retune`, called by usbuvc.start between PROBE/COMMIT and the capture) re-announces the endpoint with the wMaxPacketSize of the
-chosen setting (drop + add in one Configure Endpoint, like Linux on every alternate setting change); no-op when the context already matches (QEMU cases with one setting).
+`uvctx.retune` (called by `uvstream.start_controlled`, on every stream start) reads the packet size and burst from the controller's OUTPUT endpoint context and,
+when they differ from the chosen setting, re-announces the endpoint (drop + add in one Configure Endpoint, like Linux on every alternate setting change; slot
+context copied from the output context). No-op when the context already matches. A camera that streams a smaller setting than its context (Surface 045e:0990:
+3 x 848 B in a context for 3 x 1024 B) otherwise looks like short packets inside a microframe (Transaction Error).
+QEMU does not check this; the usbredir camera model does (`tools/usbredir/xhcictx.py` reads the guest's endpoint contexts through the QEMU monitor at every stream start;
+a mismatch is a protocol violation and the model stops sending). Counter-proof: `tools/uvc/mutant.sh` (retune disabled -> cases ok, surfacehb, hpfat, v4l2 go red).

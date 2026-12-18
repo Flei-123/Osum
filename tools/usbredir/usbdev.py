@@ -13,7 +13,8 @@ CAP_STREAMS, CAP_CONNECT_VERSION, CAP_EP_MPS, CAP_IDS64, CAP_BULK32 = 0, 1, 4, 5
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True)
 ap.add_argument('--profile', default='ncm')
-ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper, widen (PROBE asks for the largest setting although the descriptor numbers arm a smaller one; device 04f2:b71f); hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration, hpfat = HP-like with an over-asking PROBE answer, hpslow = hpfat answering SET_INTERFACE late, uvc15 = UVC 1.5 camera taking only 48 byte probe blocks, surfacehb = uvc15 with the high-bandwidth setting 0x1350 armed')
+ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper, widen (PROBE asks for the largest setting although the descriptor numbers arm a smaller one; device 04f2:b71f); hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 637 byte configuration (13 extension units), hpfat = HP-like with an over-asking PROBE answer, hpslow = hpfat answering SET_INTERFACE late, uvc15 = UVC 1.5 camera taking only 48 byte probe blocks, surfacehb = uvc15 with the high-bandwidth setting 0x1350 armed and a larger setting 0x1400 behind it')
+ap.add_argument('--qemu-monitor', default='', help='uvc profile: QEMU monitor socket, the camera model then checks the guest endpoint context against the selected alt setting')
 ap.add_argument('--net-local', type=int, default=0)
 ap.add_argument('--net-remote', type=int, default=0)
 ap.add_argument('--trigger', default='')
@@ -199,6 +200,7 @@ PROFILES['uvc-hp'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1
 PROFILES['uvc-hpbig'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, big=True)])
 PROFILES['uvc-surface'] = dict(kind='uvc', vid=0x045E, pid=0x0990, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, bcd=uvcmodel.BCD_UVC_15)])
 PROFILES['uvc-surfacehb'] = dict(kind='uvc', vid=0x045E, pid=0x0990, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, fat=True, bcd=uvcmodel.BCD_UVC_15, alts=uvcmodel.ALTS_SURFACE_HB)])
+PROFILES['uvc-ir'] = dict(kind='uvc', vid=0x05C8, pid=0x0396, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, ir=True)])
 PROFILES['uvc-hpfat'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, fat=True)])
 PROF = KIND = CFGS = None
 
@@ -259,7 +261,7 @@ from btmodel import BtModel
 CH = Ch336Model(MAC, A.phy_boot, lambda s: log(s), not A.phy_deaf, A.phy_stuck) if PROF['kind'] == 'ch336' else None
 BT = BtModel(lambda s: log(s), A.bt, fw=A.bt_fw) if PROF['kind'] == 'bt' else None
 HID = hidmodel.HidModel(A.profile[4:], log) if PROF['kind'] == 'hid' else None
-UVC = uvcmodel.UvcModel(log, A.uvc) if PROF['kind'] == 'uvc' else None
+UVC = uvcmodel.UvcModel(log, A.uvc, A.qemu_monitor or None) if PROF['kind'] == 'uvc' else None
 VN = None
 if PROF['kind'] == 'ax179':
     VN = Ax179Model(MAC, lambda s: log(s), A.link, A.usb, PROF['multi'])

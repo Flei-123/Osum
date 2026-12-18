@@ -37,7 +37,7 @@ ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 SCRIPT='camsnap test;camsnap 60 default 0 0 /tmp/a.bin;camsnap 10 mjpeg 160 120 /tmp/b.bin;camsnap 10 yuyv 80 60 /tmp/c.bin;exit'
 : > "$T/g.trig"
 python3 -I tools/usbredir/usbdev.py --sock "$T/g.sock" --profile uvc --uvc ok --speed 2 --trigger "$T/g.trig" \
-    --unplug "$T/g.unplug" --log "$T/g.gadget" --max-secs 150 &
+    --unplug "$T/g.unplug" --log "$T/g.gadget" --max-secs 150 --qemu-monitor "$T/g.mon" &
 timeout 200 qemu-system-x86_64 -accel $ACC -kernel "$T/k.mb" -m 512 \
     -append "osum vfs nokbd nosched noproc nofs noring3 usb usbpoll script=$SCRIPT" \
     -serial "file:$T/g.txt" -display none -nic none -no-reboot -S \

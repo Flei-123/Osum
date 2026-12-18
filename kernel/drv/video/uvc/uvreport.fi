@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvdiag
+import drv.video.uvc.uvstat
+import drv.video.uvc.uvstate
+import klog
+import serial
+
+export { report, say_cfg, say_failed, say_frame, say_isoc }
+
+static mut q_uvc: [u8; 8] = "usb-uvc\0"
+static mut m_bind: [u8; 22] = "uvc bind id,step+why:\0"
+static mut m_cfg: [u8; 18] = "uvc cfg read,wire\0"
+
+// Serial and klog lines of the UVC driver: the same facts as the /proc/usb "uvc:" lines, for boots without a shell and for
+// the gates. Shared by the bind (kernel/usb/usb/usbuvc.fi) and the stream start (uvstream.fi).
+
+// One serial line per bind stop: the same facts as /proc/usb "uvc:" lines, for boots without a shell and for the gates.
+fn say_bind(state: u64, e: u64) {
+    var s_h: [u8; 19] = "usb: uvc bind: id=\0"
+    var s_pid: [u8; 6] = " pid=\0"
+    var s_st: [u8; 7] = " step=\0"
+    var s_wh: [u8; 6] = " why=\0"
+    var s_cf: [u8; 6] = " cfg=\0"
+    var s_wi: [u8; 2] = "/\0"
+    var s_al: [u8; 7] = " alts=\0"
+    var s_ax: [u8; 6] = " alt=\0"
+    var s_wm: [u8; 7] = " wmax=\0"
+    serial.puts((&s_h[0]) as u64)
+    serial.hex(uvdiag.id_vid(state, e))
+    serial.puts((&s_pid[0]) as u64)
+    serial.hex(uvdiag.id_pid(state, e))
+    serial.puts((&s_st[0]) as u64)
+    serial.dec(uvdiag.get_step(state, e))
+    serial.puts((&s_wh[0]) as u64)
+    serial.dec(uvdiag.get_why(state, e))
+    serial.puts((&s_cf[0]) as u64)
+    serial.dec(uvdiag.get_cfg_read(state, e))
+    serial.puts((&s_wi[0]) as u64)
+    serial.dec(uvdiag.get_cfg_wire(state, e))
+    serial.puts((&s_al[0]) as u64)
+    serial.dec(uvdiag.get_nalt(state, e))
+    serial.puts((&s_ax[0]) as u64)
+    serial.dec(uvdiag.get_alt(state, e))
+    serial.puts((&s_wm[0]) as u64)
+    serial.hex(uvdiag.get_wmax(state, e))
+    serial.nl()
+}
+
+// Records `step` of a camera where /proc/usb and klog show it, and prints the bind line.
+fn report(state: u64, e: u64, step: u64) {
+    uvdiag.set_step(state, e, step)
+    var level: u64 = klog.L_WARN
+    if step >= uvdiag.ST_ARMED && step != uvdiag.ST_FAILED {
+        level = klog.L_INFO
+    }
+    say_bind(state, e)
+    klog.sayhh(state, level, (&q_uvc[0]) as u64, (&m_bind[0]) as u64,
+        (uvdiag.id_vid(state, e) << 16) | uvdiag.id_pid(state, e), (step << 8) | uvdiag.get_why(state, e))
+}
+
+// Configuration descriptor bytes read vs announced by wTotalLength.
+fn say_cfg(state: u64, read: u64, wire: u64) {
+    klog.sayhh(state, klog.L_INFO, (&q_uvc[0]) as u64, (&m_cfg[0]) as u64, read, wire)
+}
+
+fn say_failed(why: u64) {
+    var s_f: [u8; 18] = "usb: uvc failed: \0"
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(why)
+    serial.nl()
+}
+
+
+// One delivered frame: the frame choice and payload of the stream start plus size and FNV hash of the frame itself.
+fn say_frame(state: u64, bytes: u64, hash: u64) {
+    var s_h: [u8; 17] = "usb: uvc frame: \0"
+    var s_k: [u8; 7] = " kind=\0"
+    var s_b: [u8; 8] = " bytes=\0"
+    var s_x: [u8; 7] = " hash=\0"
+    var s_p: [u8; 10] = " payload=\0"
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_FRAME))
+    serial.puts((&s_k[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_KIND))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(bytes)
+    serial.puts((&s_x[0]) as u64)
+    serial.hex(hash)
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_PAYLOAD))
+    serial.nl()
+}
+
+fn say_kv(label: u64, v: u64) {
+    serial.puts(label)
+    serial.dec(v)
+}
+
+// What the isochronous pipe did during the last stream (uvstat.fi); the same numbers as the `isoc` part of the /proc/usb uvc line.
+fn say_isoc(state: u64) {
+    var s_h: [u8; 16] = "usb: uvc isoc: \0"
+    var s_c: [u8; 7] = "cfgcc=\0"
+    var s_l: [u8; 9] = " lastcc=\0"
+    var s_b: [u8; 8] = " badcc=\0"
+    var s_e: [u8; 7] = " epst=\0"
+    var s_q: [u8; 4] = " q=\0"
+    var s_v: [u8; 5] = " ev=\0"
+    var s_y: [u8; 8] = " bytes=\0"
+    var s_u: [u8; 8] = " under=\0"
+    var s_m: [u8; 7] = " miss=\0"
+    var s_r: [u8; 6] = " err=\0"
+    var s_s: [u8; 8] = " short=\0"
+    var s_j: [u8; 6] = " rej=\0"
+    let cc: u64 = uvstat.g(state, uvstat.X_CC)
+    serial.puts((&s_h[0]) as u64)
+    say_kv((&s_c[0]) as u64, cc & 0xFF)
+    say_kv((&s_l[0]) as u64, (cc >> 8) & 0xFF)
+    say_kv((&s_b[0]) as u64, (cc >> 16) & 0xFF)
+    say_kv((&s_e[0]) as u64, uvstat.g(state, uvstat.X_EPST))
+    say_kv((&s_q[0]) as u64, uvstat.g(state, uvstat.X_QUEUED))
+    say_kv((&s_v[0]) as u64, uvstat.g(state, uvstat.X_EVENTS))
+    say_kv((&s_y[0]) as u64, uvstat.g(state, uvstat.X_BYTES))
+    say_kv((&s_u[0]) as u64, uvstat.g(state, uvstat.X_UNDER))
+    say_kv((&s_m[0]) as u64, uvstat.g(state, uvstat.X_MISSED))
+    say_kv((&s_r[0]) as u64, uvstat.g(state, uvstat.X_ERR))
+    say_kv((&s_s[0]) as u64, uvstate.g(state, uvstate.S_SHORT))
+    say_kv((&s_j[0]) as u64, uvstate.g(state, uvstate.S_REJECTED))
+    serial.nl()
+}
