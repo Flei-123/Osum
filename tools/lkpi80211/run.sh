@@ -163,6 +163,9 @@ rtmutant autoremove src/waitq.c $'if (woken)\n\t\tlist_del_init(&wq_entry->entry
 rtmutant wakeexclusive src/waitq.c $'if (nr_exclusive && !--nr_exclusive)\n\t\t\tbreak;' $'if (0)\n\t\t\tbreak;'
 rtmutant wokenkeep src/waitq.c $'\twq_entry->flags &= ~WQ_FLAG_WOKEN;\n\treturn timeout;' $'\treturn timeout;'
 rtmutant bitgiveup src/waitq.c "return test_bit(bit, word) ? -EINTR : 0;" "return 0;"
+rtmutant randombelow src/random.c "return product >> 32;" "return product;"
+rtmutant rawclock src/time.c $'u64 ktime_get_raw_ns(void)\n{\n\treturn lkpi_time_ns();' $'u64 ktime_get_raw_ns(void)\n{\n\treturn 0;'
+rtmutant msleepint src/time.c $'unsigned long msleep_interruptible(unsigned int msecs)\n{\n\tmsleep(msecs);' $'unsigned long msleep_interruptible(unsigned int msecs)\n{\n\t(void)msecs;'
 rtmutant trywait src/sched.c $'bool try_wait_for_completion(struct completion *c)\n{\n\tif (!c->done)\n\t\treturn false;' $'bool try_wait_for_completion(struct completion *c)\n{\n\tif (0)\n\t\treturn false;'
 python3 -I tools/lkpi80211/synccheck.py "$SHIM/include/osum/macplan_ops.h" lib/wlan/macplan.fi > "$T/sync.out" 2>&1 && ok "macplan op numbers in the shim header equal lib/wlan/macplan.fi" || { bad "op numbers differ"; head -5 "$T/sync.out"; }
 wmutant() {

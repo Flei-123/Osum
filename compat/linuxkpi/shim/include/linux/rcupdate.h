@@ -21,6 +21,12 @@ typedef struct { int unused; } class_rcu_t;
 static inline void class_rcu_destructor(class_rcu_t *guard) { (void)guard; rcu_read_unlock(); }
 static inline class_rcu_t class_rcu_constructor(void) { rcu_read_lock(); return (class_rcu_t){ 0 }; }
 void synchronize_rcu(void);
+void synchronize_rcu_expedited(void);
+unsigned long get_state_synchronize_rcu(void);
+bool poll_state_synchronize_rcu(unsigned long cookie);
+void cond_synchronize_rcu(unsigned long cookie);
+/* CONFIG_DEBUG_OBJECTS_RCU_HEAD is off: the head carries no debug state. */
+static inline void init_rcu_head(struct rcu_head *head) { (void)head; }
 void rcu_barrier(void);
 void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *));
 #define kfree_rcu(p, f) do { synchronize_rcu(); kfree(p); } while (0)

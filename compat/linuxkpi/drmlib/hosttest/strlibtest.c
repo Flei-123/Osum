@@ -5,6 +5,7 @@
 #include <linux/uuid.h>
 #include <linux/bsearch.h>
 #include <linux/errno.h>
+#include <linux/slab.h>
 #include "drmtest.h"
 
 static void test_search_and_copy(void)
@@ -90,8 +91,19 @@ static void test_guid(void)
 		      "uuid_is_valid: shape, length, dash positions, hex digits");
 }
 
+static void test_const_strings(void)
+{
+	const char *text = "driver-name";
+	const char *copy = kstrdup_const(text, GFP_KERNEL);
+
+	drmtest_check(copy && copy != text && strcmp(copy, text) == 0, "kstrdup_const returns a private copy with the same text");
+	kfree_const(copy);
+	drmtest_check(kstrdup_const(NULL, GFP_KERNEL) == NULL, "kstrdup_const of NULL is NULL");
+}
+
 void test_strlib(void)
 {
+	test_const_strings();
 	test_search_and_copy();
 	test_bounded_copies();
 	test_numbers();

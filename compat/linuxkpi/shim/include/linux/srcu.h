@@ -8,6 +8,7 @@ struct srcu_struct { int unused; };
 #define srcu_read_lock(ssp) ((void)(ssp), 0)
 #define srcu_read_unlock(ssp, idx) do { (void)(ssp); (void)(idx); } while (0)
 #define synchronize_srcu(ssp) synchronize_rcu()
+#define synchronize_srcu_expedited(ssp) synchronize_rcu()
 int init_srcu_struct(struct srcu_struct *ssp);
 void cleanup_srcu_struct(struct srcu_struct *ssp);
 #endif

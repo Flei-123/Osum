@@ -3,13 +3,13 @@
 # capabilities, BAR iomap, IRQ vectors, power state, link capabilities), jiffies clock, timers, work items, scatterlists,
 # object caches and kv*/vmalloc on the heap, the device model (names, drvdata, devres), firmware loading and the no-op
 # sysfs/debugfs/seq_file surface.
-LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_power pci_link time sched task waitq hrtimer tasklet sg slab kvmem device sysfs firmware"
+LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_power pci_link time sched task waitq hrtimer tasklet random sg slab kvmem device sysfs firmware"
 LKPI_SHIM_SOURCES="heap heap_pages string printk resource memtype pci drm_core drm_kms drm_vram drm_fbdev drm_backend shim_main"
 LKPI_WIFI_SOURCES="wifi_skb dma_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
-LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_rand wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
+LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
 # The DRM shim plus the shared base runtime.
 LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES drm_gem_bridge bitops $LKPI_COMMON_SOURCES"
-LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem slab kvmem time wifi_rand sched task waitq hrtimer tasklet wifi_net sg wifi_dev device sysfs firmware irq wifi_diag"
+LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem slab kvmem time random sched task waitq hrtimer tasklet wifi_net sg wifi_dev device sysfs firmware irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
 # Shim units of the rtw89 package that include the driver's own headers (state dump, pre-scan channel, debug sink);

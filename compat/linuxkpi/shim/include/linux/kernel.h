@@ -233,6 +233,7 @@ void kfree(const void *ptr);
 #endif
 
 #include <linux/jump_label.h>
+#include <linux/timekeeping.h>
 /* panic.h: taint bit numbers of the Linux ABI. */
 enum lockdep_ok { LOCKDEP_STILL_OK, LOCKDEP_NOW_UNRELIABLE };
 #define TAINT_PROPRIETARY_MODULE 0

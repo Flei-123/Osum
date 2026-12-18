@@ -55,7 +55,7 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 260 ] && ok "all 260 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 268 ] && ok "all 268 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -174,4 +174,7 @@ rt_mutant "i2c numbering accepts a taken number" i2c.c '	if (find_adapter(adap->
 		return -EBUSY;' '	if (0)
 		return -EBUSY;'
 rt_mutant "i2c_del_adapter leaves the adapter registered" i2c.c 'list_del_init(&adap->list);' '(void)adap;'
-summary_emit "$pass" "$fail" 62
+rt_mutant "synchronize_rcu does not count the grace period" rcu.c 'grace_periods_done++;' '(void)grace_periods_done;'
+rt_mutant "poll_state_synchronize_rcu accepts an unfinished cookie" rcu.c 'return grace_periods_done >= cookie;' 'return grace_periods_done + 1 >= cookie;'
+rt_mutant "cond_synchronize_rcu never waits" rcu.c 'if (!poll_state_synchronize_rcu(cookie))' 'if (0)'
+summary_emit "$pass" "$fail" 65

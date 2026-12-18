@@ -52,6 +52,17 @@ char *kstrdup(const char *s, gfp_t gfp)
 	return kmemdup(s, len + 1, gfp);
 }
 
+/* Linux hands back .rodata strings unchanged and frees only heap ones; the shim cannot tell them apart, so it always copies and kfree_const always frees. */
+const char *kstrdup_const(const char *s, gfp_t gfp)
+{
+	return kstrdup(s, gfp);
+}
+
+void kfree_const(const void *x)
+{
+	kfree(x);
+}
+
 void *vmalloc(unsigned long size)
 {
 	return kmalloc(size, GFP_KERNEL);

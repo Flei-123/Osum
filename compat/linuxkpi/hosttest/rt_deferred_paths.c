@@ -8,6 +8,8 @@
 #include <linux/delay.h>
 #include <linux/sched.h>
 #include <linux/wait.h>
+#include <linux/random.h>
+#include <linux/timekeeping.h>
 #include "lkpi_common.h"
 
 #define TICK_NS LKPI_NS_PER_JIFFY
@@ -290,8 +292,58 @@ static void completion_paths(void)
 	check(jiffies > start, "schedule() lets one tick pass");
 }
 
+#define DRAWS 700
+#define BUCKETS 7
+#define MIN_PER_BUCKET 40 /* 100 expected per bucket: a skewed generator misses this by a wide margin */
+#define MSLEEP_MS 8
+
+static void clock_paths(void)
+{
+	u64 before = ktime_get_raw_ns(), local = local_clock();
+	unsigned long start = jiffies;
+
+	lkpi_time_advance_ns(5 * TICK_NS, true);
+	check(ktime_get_raw_ns() - before >= 5 * TICK_NS && local_clock() - local >= 5 * TICK_NS, "the raw clock and local_clock move with the shim clock");
+	check(ktime_get_raw_fast_ns() >= ktime_get_raw_ns() - TICK_NS && (u64)ktime_get_raw() >= before, "the fast raw clock and ktime_get_raw read the same clock");
+	start = jiffies;
+	check(msleep_interruptible(MSLEEP_MS) == 0 && jiffies - start >= MSLEEP_MS * MS_NS / TICK_NS, "msleep_interruptible sleeps to its end and has 0 ms left");
+}
+
+static void random_paths(void)
+{
+	unsigned int seen[BUCKETS] = { 0 }, i, spread_ok = 1, big_seen = 0, nonzero = 0;
+	unsigned char bytes[64] = { 0 };
+	u32 value;
+	u64 big;
+
+	for (i = 0; i < DRAWS; i++) {
+		value = get_random_u32_below(BUCKETS);
+		if (value >= BUCKETS) {
+			spread_ok = 0;
+			break;
+		}
+		seen[value]++;
+	}
+	check(spread_ok, "get_random_u32_below stays below its ceiling");
+	for (i = 0; i < BUCKETS; i++)
+		spread_ok &= seen[i] >= MIN_PER_BUCKET;
+	check(spread_ok, "get_random_u32_below reaches every value about equally often");
+	check(get_random_u32_below(1) == 0 && get_random_u32_below(1) == 0, "get_random_u32_below(1) is always 0");
+	for (i = 0; i < DRAWS; i++) {
+		big = get_random_u64();
+		big_seen |= !!(big >> 32);
+	}
+	check(big_seen, "get_random_u64 fills the upper half too");
+	get_random_bytes(bytes, sizeof(bytes));
+	for (i = 0; i < sizeof(bytes); i++)
+		nonzero += bytes[i] != 0;
+	check(nonzero > sizeof(bytes) / 2, "get_random_bytes fills the whole buffer");
+}
+
 void deferred_paths(void)
 {
+	clock_paths();
+	random_paths();
 	hrtimer_paths();
 	hrtimer_restart_paths();
 	tasklet_paths();

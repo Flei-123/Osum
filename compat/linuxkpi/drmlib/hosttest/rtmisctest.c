@@ -4,6 +4,8 @@
 #include <linux/bitops.h>
 #include <linux/bitmap.h>
 #include <linux/notifier.h>
+#include <linux/rcupdate.h>
+#include <linux/srcu.h>
 #include "drmtest.h"
 
 #define BITS 130 /* two words and a 2-bit tail: the sizes where mask bugs show */
@@ -97,8 +99,40 @@ static void test_notifier(void)
 	drmtest_check(atomic_notifier_chain_unregister(&head, &a) == -ENOENT, "unregistering an unknown block says -ENOENT");
 }
 
+static int rcu_callbacks_run;
+
+static void rcu_note(struct rcu_head *head)
+{
+	(void)head;
+	rcu_callbacks_run++;
+}
+
+static void test_rcu_cookies(void)
+{
+	struct rcu_head head;
+	struct srcu_struct srcu;
+	unsigned long cookie = get_state_synchronize_rcu(), stale;
+
+	drmtest_check(!poll_state_synchronize_rcu(cookie), "a grace period cookie is not complete before a grace period ran");
+	synchronize_rcu();
+	drmtest_check(poll_state_synchronize_rcu(cookie), "a cookie is complete once a grace period ran after it was taken");
+	stale = cookie;
+	rcu_callbacks_run = 0;
+	call_rcu(&head, rcu_note);
+	cond_synchronize_rcu(stale);
+	drmtest_check(rcu_callbacks_run == 0, "cond_synchronize_rcu with a completed cookie waits for nothing");
+	cond_synchronize_rcu(get_state_synchronize_rcu());
+	drmtest_check(rcu_callbacks_run == 1, "cond_synchronize_rcu with a fresh cookie runs a grace period (and the queued callback)");
+	call_rcu(&head, rcu_note);
+	synchronize_rcu_expedited();
+	drmtest_check(rcu_callbacks_run == 2, "synchronize_rcu_expedited is a full grace period");
+	drmtest_check(init_srcu_struct(&srcu) == 0, "init_srcu_struct succeeds");
+	cleanup_srcu_struct(&srcu);
+}
+
 void test_rtmisc(void)
 {
+	test_rcu_cookies();
 	test_bitmap_sets();
 	test_bitmap_regions();
 	test_notifier();

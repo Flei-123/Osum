@@ -153,6 +153,13 @@ void msleep(unsigned int msecs)
 	sleep_servicing_irq((u64)msecs * NSEC_PER_MSEC);
 }
 
+/* No signal can arrive on a polled stack, so the sleep always runs to its end: 0 ms are left. */
+unsigned long msleep_interruptible(unsigned int msecs)
+{
+	msleep(msecs);
+	return 0;
+}
+
 void usleep_range(unsigned long min, unsigned long max)
 {
 	(void)max;
@@ -182,6 +189,27 @@ ktime_t ktime_get_boottime(void)
 ktime_t ktime_get_real(void)
 {
 	return lkpi_time_ns() + LKPI_REAL_EPOCH_SECONDS * NSEC_PER_SEC;
+}
+
+/* The shim clock is never slewed (no NTP), so the raw hardware clock and the monotonic one are the same reading. */
+ktime_t ktime_get_raw(void)
+{
+	return lkpi_time_ns();
+}
+
+u64 ktime_get_raw_ns(void)
+{
+	return lkpi_time_ns();
+}
+
+u64 ktime_get_raw_fast_ns(void)
+{
+	return lkpi_time_ns();
+}
+
+u64 local_clock(void)
+{
+	return lkpi_time_ns();
 }
 
 u64 ktime_get_mono_fast_ns(void)
