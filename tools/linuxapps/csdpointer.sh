@@ -1,4 +1,6 @@
 # Pointer helpers shared by the csdsteps*.sh scripts (sourced). Needs OUT and SOCK from the caller.
+# Caption row geometry comes from the native frame tokens (tools/gtktheme/nativetokens.py), CSD_SCALE_PCT = UI scale (default 100).
+eval "$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/../gtktheme/nativetokens.py" --shell "${CSD_SCALE_PCT:-100}")"
 # CSD_SCREEN_W/CSD_SCREEN_H: guest screen size (the pointer starts at its centre), default 1280x800.
 mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 shot() { mon "screendump $OUT/$1.ppm"; sleep 3; }

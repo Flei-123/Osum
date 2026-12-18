@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""captionbuttons_check.py <outdir> [hover]: Firefox shows Win11 caption buttons (square, flat, 46x32), not grey circles.
+"""captionbuttons_check.py <outdir> [hover]: Firefox shows Win11 caption buttons (square, flat, native frame size), not grey circles.
 
 <outdir>/idle.ppm: each of the three buttons has a glyph and a flat background around it (a circle would leave a
 tone step inside the button rectangle). With `hover`, <outdir>/hover_close.ppm must show the close button fully red
@@ -10,11 +10,16 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "linuxapps"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import csdcheck  # noqa: E402
+import nativetokens  # noqa: E402
 from PIL import Image  # noqa: E402
 
-BUTTON_W = 46
-BUTTON_H = 32
+# Native frame size (tokens), screen px at CSD_SCALE_PCT.
+_NATIVE = nativetokens.native_metrics()
+_SCALE_PCT = int(os.environ.get("CSD_SCALE_PCT", "100"))
+BUTTON_W = _NATIVE["caption_width"] * _SCALE_PCT // 100
+BUTTON_H = _NATIVE["bar_height"] * _SCALE_PCT // 100
 BUTTON_NAMES = ("close", "maximize", "minimize")
 GLYPH_RADIUS = 7          # the 10 px glyph plus anti-aliasing
 RING_INSET = 5            # keeps clear of the window corner and the neighbouring button
@@ -36,10 +41,10 @@ def button_box(window, index):
 
 
 def ring_pixels(img, x0, y0):
-    """Pixels of the button rectangle outside the glyph box and the rim."""
+    """Pixels of the button's left half outside the glyph box and the rim (the pointer rests right of the centre)."""
     cx, cy = x0 + BUTTON_W // 2, y0 + BUTTON_H // 2
     px = img.load()
-    return [px[x, y] for x in range(x0 + RING_INSET, x0 + BUTTON_W - RING_INSET)
+    return [px[x, y] for x in range(x0 + RING_INSET, cx)
             for y in range(y0 + RING_INSET, y0 + BUTTON_H - RING_INSET)
             if abs(x - cx) > GLYPH_RADIUS or abs(y - cy) > GLYPH_RADIUS]
 
@@ -66,8 +71,8 @@ def check_idle(img, window):
 
 
 def corner_samples(x0, y0):
-    """Points near three corners (not the window's rounded top-right one) and the middle edge of a button."""
-    return [(x0 + 3, y0 + 3), (x0 + 3, y0 + BUTTON_H - 4), (x0 + BUTTON_W - 8, y0 + BUTTON_H - 4), (x0 + 3, y0 + BUTTON_H // 2)]
+    """Points near two left corners, the top middle and the left middle of a button (the pointer covers the right/bottom area)."""
+    return [(x0 + 3, y0 + 3), (x0 + 3, y0 + BUTTON_H - 4), (x0 + BUTTON_W // 2, y0 + 2), (x0 + 3, y0 + BUTTON_H // 2)]
 
 
 def check_hover(out, window, idle):

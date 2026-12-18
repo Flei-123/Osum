@@ -6,9 +6,6 @@ OUT=${1:?outdir}
 SOCK=${2:?monitor socket}
 . "$(dirname "$0")/csdpointer.sh"
 DRAG_FROM_LEFT=800      # free tab strip space, right of the tabs
-CAPTION_MID_Y=22        # button row centre below the window top
-MAX_BTN_FROM_RIGHT=60   # Firefox caption buttons: close 22, maximize 60, minimize 97 px left of the right edge
-MIN_BTN_FROM_RIGHT=97
 EDGE_INSET=2
 box idle
 goto $((BX0 + DRAG_FROM_LEFT)) $((BY0 + CAPTION_MID_Y)); press_move_release -30 40; shot moved; box moved

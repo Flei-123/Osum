@@ -2,14 +2,15 @@
 """Verdict for csdbar.sh: one bar, drag, edge resize, maximize and minimize of the client-side-decorated Firefox."""
 import os
 import sys
-from PIL import Image
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gtktheme"))
+import nativetokens  # noqa: E402
+from PIL import Image  # noqa: E402
 
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 
 TOLERANCE = 12
-# Caption button centres left of the window's right edge (close, maximize, minimize) and the glyph box around them.
-BUTTON_FROM_RIGHT = (22, 60, 97)
-BUTTON_CENTRE_Y = 22
+# Caption button centres left of the window's right edge (close, maximize, minimize) and the glyph box around them;
+# geometry = native frame tokens (tools/gtktheme/nativetokens.py), screen px at scale `scale_pct`.
 GLYPH_RADIUS = 7
 MIN_GLYPH_PIXELS = 8
 MIN_DRAG = 20
@@ -50,9 +51,11 @@ def glyph_pixels(img, cx, cy):
     return count
 
 
-def buttons_drawn(img, box):
+def buttons_drawn(img, box, scale_pct=100):
     """True when all three caption buttons show a glyph; the tab-list arrow alone must not pass."""
-    return all(glyph_pixels(img, box[2] - dx, box[1] + BUTTON_CENTRE_Y) >= MIN_GLYPH_PIXELS for dx in BUTTON_FROM_RIGHT)
+    geo = nativetokens.shell_vars(scale_pct)
+    centres = (geo["CLOSE_BTN_FROM_RIGHT"], geo["MAX_BTN_FROM_RIGHT"], geo["MIN_BTN_FROM_RIGHT"])
+    return all(glyph_pixels(img, box[2] - dx, box[1] + geo["CAPTION_MID_Y"]) >= MIN_GLYPH_PIXELS for dx in centres)
 
 
 def launcher_is_csd():
@@ -81,7 +84,7 @@ def main():
         below = imgs["idle"].getpixel((idle[0] + 700, idle[1] + 60))
         res.append(("one bar: strip colour at top", top != below and top[0] > 200))
     if idle:
-        res.append(("close, maximize and minimize buttons drawn", buttons_drawn(imgs["idle"], idle)))
+        res.append(("close, maximize and minimize buttons drawn", buttons_drawn(imgs["idle"], idle, int(os.environ.get("CSD_SCALE_PCT", "100")))))
     if idle and moved:
         res.append(("drag moves window", abs(moved[0] - idle[0]) >= MIN_DRAG or abs(moved[1] - idle[1]) >= MIN_DRAG))
     if moved and resized:
