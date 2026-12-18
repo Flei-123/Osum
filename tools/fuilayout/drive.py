@@ -19,9 +19,10 @@ MIN_PAGE_NODES = 8
 APP_SETTLE_S = 8
 STOP_TRIES = 10
 STABLE_TRIES = 4
-APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/bin/settings"))
+APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/bin/settings"),
+        ("taskmgr", "/bin/taskmgr"), ("disks", "/bin/disks"))
 # Optional apps (`all` on the command line): one tree and one screenshot each.
-MORE_APPS = (("taskmgr", "/bin/taskmgr"), ("disks", "/bin/disks"), ("calc", "/bin/calc"), ("nedit", "/bin/nedit"),
+MORE_APPS = (("calc", "/bin/calc"), ("nedit", "/bin/nedit"),
              ("pdfview", "/bin/pdfview"), ("viewer", "/bin/viewer"), ("snipt", "/bin/snipt"), ("camera", "/bin/camera"),
              ("welcome", "/bin/welcome"), ("vaultui", "/bin/vaultui"), ("launcher", "/bin/launcher"), ("charmap", "/bin/charmap"),
              ("devmgr", "/bin/devmgr"), ("cliphist", "/bin/cliphist"), ("trashbin", "/bin/trashbin"), ("runbox", "/bin/runbox"), ("freunde", "/bin/freunde"), ("netview", "/bin/netview"))
