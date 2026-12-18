@@ -9,6 +9,7 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
 - `wlin.c` + `wlpng.h` -- the test client. `wlpng.h` holds the image/png probes (F1 native set, F2 native get, F3 copy through a
   Wayland source); it is a header because other gates compile `wlin.c` alone.
 - `popup.sh`, `damage.sh`, `foot.sh` -- popups, damage tracking, the real `foot` terminal.
+- `zerocopy.sh` + `wlzc.c` + `zcstat.py` + `zcmutant.sh` -- what one commit costs between wayd and the scan-out (copied pixels, composes, culled pixels per commit, frame callback pace, no callback while minimized); two counter-proof wayds (gate `wayzerocopy`, `docs/DISPLAY-PATH.md`).
 - `gen.py` / `genkeys.py` -- generate `wlproto.fi` and `wl_keytab.fi`; the gates fail if the committed files differ.
 
 Clipboard bridge code: `kernel/user/wl_data.fi` (text, selection state), `wl_image.fi` (image/png streaming), `wl_fd.fi` (poll/close).

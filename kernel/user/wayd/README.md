@@ -13,3 +13,6 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 
 Tests/gates: `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox with one bar), `tools/wayland/*.sh`, `tools/foot/*`.
 - `wd_touchwin.fi` / `wl_touch.fi`: wl_seat touch capability, `get_touch`, wl_touch down/motion/up/frame/cancel from E_TOUCH_*; a window gets `WS_TOUCH` only while its client holds a wl_touch (else the window server keeps emulating the mouse). Ungated at the wire level (compiles; synthetic kernel events in `tools/touch/run.sh`).
+- Display path of one commit (`wd_surface.surface_commit` -> `paint_surface`): damage rectangles (`wl_damage`, up to 4 per surface, merged when they touch)
+  -> one deferred `WM_BLIT` per rectangle/band (`wl_blit.blit_deferred`) -> one compose (`wd_paint.blit_done`). Frame callbacks (`wl_frame`) are released at
+  most every 16 ms and held while the surface's window is hidden (`wd_surface.hold_hidden_callbacks`). Costs per commit: `docs/DISPLAY-PATH.md`, gate `tools/wayland/zerocopy.sh`.
