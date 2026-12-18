@@ -147,7 +147,7 @@ for claim in field-ink field-focus; do
     else bad "counter-proof (search field): no '$claim' claim from doctored pictures ($(head -2 "$TMPD/fdoctored.check" | tr '\n' ' '))"; fi
 done
 # Ratchet: the old second ways (own hover wash / tile plate in fuiscene) must not come back; fssurface is the only owner.
-if grep -rnE 'fn (hover_plate|tile_plate)|PLATE_(HOT|DOWN)_A|render\.radius_of\(' kernel/user/fuiscene kernel/user/fuiscene.fi > "$TMPD/ratchet.txt"; then
+if grep -rnE 'fn (hover_plate|tile_plate)|PLATE_(HOT|DOWN)_A|render\.radius_of\(' kernel/user/fuiscene kernel/user/fuiscene.fi | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' > "$TMPD/ratchet.txt" && [ -s "$TMPD/ratchet.txt" ]; then
     bad "second state painter in fuiscene: $(head -1 "$TMPD/ratchet.txt")"
 else ok "fssurface is the only state painter in fuiscene"; fi
 python3 -I tools/surfacestate/check.py --selftest | tail -1 | grep -q ' 0 failed' && ok "selftest of the measures" || bad "selftest of the measures"
