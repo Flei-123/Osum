@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Corner ink gate: the task manager's KPI tiles and process table show no pixel outside their rounded shape (a generic
 # plate/ring with a smaller radius under the custom plate used to leave one) at 100 %, 150 % (Surface EDID) and 200 %,
-# dark and light, accent d64045 (the Surface's scheme). Counter-proof tree: tiles that do not adopt their radius.
+# dark and light, accent d64045 (the Surface's scheme). Counter-proof tree: a tile rim with another radius than the plate.
 #   bash tools/cornerink/run.sh [<keep-dir>]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -42,13 +42,12 @@ verdict() { # <name> <scale>  (radius px = design points x scale, rounded like f
     python3 -I tools/cornerink/check.py "$ppm" "$(region_for "$2")" "$panel" "$field" 5 > "$TMPD/$1.check" 2>&1 && echo green || echo red
 }
 
-make_tree() { # <name>: the tile does not adopt the panel radius (the old paint)
-    local t="$TMPD/$1"
+make_tree() { # <name>: the selected rim of a tile has half the plate radius (a second arc under the plate shape)
+    local t="$TMPD/$1" f="kernel/user/fuiscene/fssurface.fi"
     git worktree add --detach "$t" HEAD > /dev/null 2>&1 || { bad "cannot create the counter-proof tree $t"; exit 1; }
     TREES="$TREES $t"
-    cp "$ROOT"/kernel/user/fuiscene/*.fi "$t/kernel/user/fuiscene/"
-    sed -i '/fsshape.adopt_panel(i)/d' "$t/kernel/user/fuiscene/fsdraw.fi"
-    cmp -s "$ROOT/kernel/user/fuiscene/fsdraw.fi" "$t/kernel/user/fuiscene/fsdraw.fi" && { bad "the counter-proof edit changed nothing"; exit 1; }
+    sed -i 's/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, r as f64, 1.0, edge)/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, (r \/ 2) as f64, 1.0, edge)/' "$t/$f"
+    cmp -s "$ROOT/$f" "$t/$f" && { bad "the counter-proof edit changed nothing"; exit 1; }
     ( cd "$t" && firnenv_prepare_old_tree . > /dev/null 2>&1 )
 }
 make_tree oldpaint
