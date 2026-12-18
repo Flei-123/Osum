@@ -16,6 +16,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 ACCENT=d64045
+. tools/surfacestate/flat.sh
 EDID150="edid=$(python3 -I tools/fracscale/edid.py 293 165)"
 PANEL_PT=8
 TILE_W_PT=188   # width of a performance tile node (kernel/user/taskmgr/tkbuild.fi)
@@ -86,6 +87,7 @@ make_tree() { # <name>
         -e 's/^const HOVER_ALPHA: u64 = .*/const HOVER_ALPHA: u64 = 0/' \
         -e 's/^const SELECT_ALPHA: u64 = .*/const SELECT_ALPHA: u64 = 230/' \
         -e 's/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, r as f64, 1.0, edge)/painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, (r \/ 2) as f64, 1.0, edge)/' "$t/$f"
+    sed -i 's/h as f64, r as f64, 1.0,$/h as f64, (r \/ 2) as f64, 1.0,/' "$t/$f"
     sed -i '/fssurface.focus_ring(c, e)/d' "$t/kernel/user/fuiscene/fsdraw.fi"
     for e in "$f" kernel/user/fuiscene/fsdraw.fi; do
         cmp -s "$ROOT/$e" "$t/$e" && { bad "the counter-proof edit changed nothing in $e"; exit 1; }
@@ -109,6 +111,11 @@ run_case s150d 1.5 dark "$ROOT" "$EDID150" &
 run_case s200d 2 dark "$ROOT" "" &
 run_case s100l 1 light "$ROOT" "" &
 run_case broken 1 dark "$TMPD/broken" "" &
+flat_run f100d 1 dark "$ROOT" &
+flat_run f200d 2 dark "$ROOT" &
+flat_run f100l 1 light "$ROOT" &
+flat_run f200l 2 light "$ROOT" &
+flat_run fbroken 1 dark "$TMPD/broken" &
 wait
 
 for c in "s100d 1 dark" "s150d 1.5 dark" "s200d 2 dark" "s100l 1 light"; do
@@ -121,10 +128,28 @@ for claim in corner-ink hover-brightness selected-tint selected-rim focus-ring; 
     if grep -aq "^FAIL $claim" "$TMPD/broken.check"; then ok "counter-proof: the broken painters trip '$claim'"
     else bad "counter-proof: no '$claim' claim from the broken painters ($(head -2 "$TMPD/broken.check" | tr '\n' ' '))"; fi
 done
+for c in "f100d 1 dark" "f200d 2 dark" "f100l 1 light" "f200l 2 light"; do
+    set -- $c
+    if flat_verdict "$1" "$2" "$3"; then ok "$1: sidebar entry and search field keep one shape in every state ($(grep -a '^INFO' "$TMPD/$1.check" | tr '\n' ' '))"
+    else bad "$1: $(grep -a '^FAIL\|^INFO' "$TMPD/$1.check" 2> /dev/null | head -3 | tr '\n' ' ')"; fi
+done
+flat_verdict fbroken 1 dark
+for claim in corner-ink hover-brightness selected-tint selected-rim; do
+    if grep -aq "^FAIL $claim" "$TMPD/fbroken.check"; then ok "counter-proof (Settings): the broken painters trip '$claim'"
+    else bad "counter-proof (Settings): no '$claim' claim from the broken painters ($(head -2 "$TMPD/fbroken.check" | tr '\n' ' '))"; fi
+done
+# The search field is painted by the fUi library: no source mutant, so doctor the pictures of the good run instead.
+python3 -I tools/surfacestate/flatmutate.py "$TMPD/f100d" "$TMPD/fdoctored" 1
+python3 -I tools/surfacestate/flatcheck.py "$TMPD/fdoctored" 1 dark > "$TMPD/fdoctored.check" 2>&1
+for claim in field-ink field-focus; do
+    if grep -aq "^FAIL $claim" "$TMPD/fdoctored.check"; then ok "counter-proof (search field): doctored pictures trip '$claim'"
+    else bad "counter-proof (search field): no '$claim' claim from doctored pictures ($(head -2 "$TMPD/fdoctored.check" | tr '\n' ' '))"; fi
+done
 # Ratchet: the old second ways (own hover wash / tile plate in fuiscene) must not come back; fssurface is the only owner.
 if grep -rnE 'fn (hover_plate|tile_plate)|PLATE_(HOT|DOWN)_A' kernel/user/fuiscene kernel/user/fuiscene.fi > "$TMPD/ratchet.txt"; then
     bad "second state painter in fuiscene: $(head -1 "$TMPD/ratchet.txt")"
 else ok "fssurface is the only state painter in fuiscene"; fi
 python3 -I tools/surfacestate/check.py --selftest | tail -1 | grep -q ' 0 failed' && ok "selftest of the measures" || bad "selftest of the measures"
+python3 -I tools/surfacestate/flatcheck.py --selftest | tail -1 | grep -q ' 0 failed' && ok "selftest of the flat measures" || bad "selftest of the flat measures"
 echo "SURFACESTATE: $pass passed, $fail failed"
 [ "$fail" = 0 ]
