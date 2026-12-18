@@ -144,7 +144,7 @@ def check_selected(pics, boxes, scale, rep):
 
 
 def check_rim(pic, ref, outer, tint, scale, rep):
-    thick = max(1, round(scale))
+    thick = 1                              # fUi borders are 1 px at every scale (theme border_w is not scaled)
     mid_x = (outer.x0 + outer.x1) // 2
     top = max(fm.accent_gain(pic, ref, mid_x, outer.y0 + k) for k in range(thick + 1))
     bottom = max(fm.accent_gain(pic, ref, mid_x, outer.y1 - k) for k in range(thick + 1))
