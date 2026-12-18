@@ -8,7 +8,9 @@ the DRM side and is built like driver units (it includes real DRM-family headers
 |---|---|---|
 | `ww_mutex.c` | `ww_mutex_lock/_interruptible/_trylock/unlock`, `__mutex_init` | wait-die of `kernel/locking/ww_mutex.h`: a younger context that holds locks gets `-EDEADLK`, the same context twice `-EALREADY`; a wait is only possible through `lkpi_ww_wait_hook` (the holder "runs" there), without a hook it fails with a WARN instead of hanging |
 | `rcu.c` | `call_rcu`, `synchronize_rcu`, `rcu_barrier`, `lkpi_rcu_flush` | callbacks are queued and run at the next grace-period call, never inside `call_rcu` |
-| `bitmap.c` | `find_next_bit`, `find_next_zero_bit` | plain loops |
+| `bitmap.c` | `find_next_bit`, `find_next_zero_bit`, `bitmap_weight/andnot/intersects/subset/shift_right/from_arr32`, `bitmap_find_free_region/release_region` | plain bit loops; bits above `nbits` are never read or written |
+| `strlib.c` | `strchr/strrchr/strnchr/strcpy/strlcat/strscpy/strsep/strim`, `match_string`, `memchr_inv`, `memset32/64`, `bsearch`, `kstrtoull/ll/ul/int/uint/u32/u16/u8/bool` | follows lib/string.c and lib/kstrtox.c: terminator rules, `-E2BIG`/`-ERANGE`/`-EINVAL`, one trailing newline accepted; the Wi-Fi runtime has its own `memchr_inv`/`bsearch` copies, so the two sets are never linked into one binary |
+| `notifier.c` | `atomic_/blocking_notifier_chain_register/unregister`, `*_call_chain` | one list per head, highest priority first, equal priorities in registration order, a `NOTIFY_STOP_MASK` return ends the walk; no locking (serialized shim) |
 | `irq_work.c` | `irq_work_queue`, `irq_work_sync` | there is no interrupt context to defer into: queued work runs at once |
 | `xarray_rt.c` | `lkpi_xarray_init` | starts the unmodified `lib/radix-tree.c` (node cache, preload), which is linked as a tree unit (`LKPI_DRM_RT_TREE_UNITS`): `lib/idr.c` stands on its internals (`idr_get_free`, `__radix_tree_*`) |
 | `cpuhp.c` | `__cpuhp_setup_state` | one CPU that never goes away: no callback ever runs (radix-tree registers a dead-CPU hook) |

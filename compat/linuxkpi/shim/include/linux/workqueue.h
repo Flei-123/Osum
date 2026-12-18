@@ -22,6 +22,9 @@ typedef void (*work_func_t)(struct work_struct *);
 #define WQ_HIGHPRI 16
 #define INIT_WORK(w, f) do { (w)->func = (f); (w)->data = 0; (w)->wq = NULL; INIT_LIST_HEAD(&(w)->entry); } while (0)
 #define INIT_DELAYED_WORK(d, f) do { INIT_WORK(&(d)->work, f); timer_setup(&(d)->timer, NULL, 0); (d)->wq = NULL; } while (0)
+#define INIT_WORK_ONSTACK(w, f) INIT_WORK(w, f)
+#define INIT_DELAYED_WORK_ONSTACK(d, f) INIT_DELAYED_WORK(d, f)
+#define INIT_RCU_WORK(w, f) INIT_WORK(&(w)->work, f)
 #define __WORK_INITIALIZER(n, f) { .func = (f) }
 #define __DELAYED_WORK_INITIALIZER(n, f, tflags) { .work = __WORK_INITIALIZER((n).work, (f)) }
 #define DECLARE_WORK(n, f) struct work_struct n = { .func = (f) }

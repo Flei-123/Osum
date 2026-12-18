@@ -55,7 +55,7 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 174 ] && ok "all 174 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 230 ] && ok "all 230 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -136,4 +136,26 @@ rt_mutant "gem failed open keeps the handle reference" gem.c 'err_unref:
 rt_mutant "gem object_init skips the core buffer" gem.c 'rc = lkpi_gem_create(bridge, bridge_client, size, LKPI_GEM_PLACE_SYSTEM, &core);' 'rc = lkpi_gem_create(bridge, bridge_client, size + PAGE_SIZE, LKPI_GEM_PLACE_SYSTEM, &core);'
 rt_mutant "gem dumb_map_offset keeps its lookup reference" gem.c '	drm_gem_object_put(obj);
 	return ret;' '	return ret;'
-summary_emit "$pass" "$fail" 40
+rt_mutant "bitmap_weight counts the bit at nbits" bitmap.c 'count += !!(src[BIT_WORD(bit)] & BIT_MASK(bit));' 'count += !!(src[BIT_WORD(bit)] & BIT_MASK(bit)) + (bit + 1 == nbits && !!(src[BIT_WORD(nbits)] & BIT_MASK(nbits)));'
+rt_mutant "bitmap_andnot keeps the bits of the second set" bitmap.c '&& !(src2[BIT_WORD(bit)] & BIT_MASK(bit));' '&& (src2[BIT_WORD(bit)] & BIT_MASK(bit));'
+rt_mutant "bitmap_shift_right ignores the shift" bitmap.c '(src[BIT_WORD(bit + shift)] & BIT_MASK(bit + shift));' '(src[BIT_WORD(bit)] & BIT_MASK(bit));'
+rt_mutant "bitmap_find_free_region hands out regions without marking them" bitmap.c '			bitmap[BIT_WORD(bit)] |= BIT_MASK(bit);
+		return pos;' '			(void)bit;
+		return pos;'
+rt_mutant "notifier chain puts equal priorities in reverse order" notifier.c '(*link)->priority >= nb->priority' '(*link)->priority > nb->priority'
+rt_mutant "notifier chain ignores NOTIFY_STOP" notifier.c 'if (ret & NOTIFY_STOP_MASK)' 'if (0)'
+rt_mutant "kstrtoull wraps instead of -ERANGE" strlib.c 'if (value > (~0ULL - digit) / base)' 'if (0)'
+rt_mutant "kstrtoll refuses LLONG_MIN" strlib.c 'if (magnitude > 1ULL << 63)' 'if (magnitude >= 1ULL << 63)'
+rt_mutant "kstrtobool does not know off" strlib.c "s[1] == 'f' || s[1] == 'F'" "s[1] == 'x'"
+rt_mutant "strlcat reports the truncated length" strlib.c 'return dst_len + strlen(src);' 'return dst_len + src_len;'
+rt_mutant "strsep leaves the cursor after the last token" strlib.c '	*stringp = NULL;
+	return start;' '	*stringp = start;
+	return start;'
+rt_mutant "memset32 writes one word too many" strlib.c 'size_t i;
+
+	for (i = 0; i < count; i++)
+		dst[i] = value;' 'size_t i;
+
+	for (i = 0; i <= count; i++)
+		dst[i] = value;'
+summary_emit "$pass" "$fail" 52

@@ -12,6 +12,19 @@ static inline void list_del(struct list_head *e) { e->next->prev = e->prev; e->p
 static inline void __list_del_entry(struct list_head *e) { e->next->prev = e->prev; e->prev->next = e->next; }
 static inline void list_del_init(struct list_head *e) { list_del(e); }
 static inline int list_empty(const struct list_head *h) { return h->next == h; }
+static inline int list_empty_careful(const struct list_head *h) { return h->next == h && h->next == h->prev; }
+static inline void list_add_rcu(struct list_head *n, struct list_head *head) { __list_add(n, head, head->next); }
+static inline void list_add_tail_rcu(struct list_head *n, struct list_head *head) { __list_add(n, head->prev, head); }
+static inline void list_del_rcu(struct list_head *e) { __list_del_entry(e); e->prev = NULL; }
+static inline size_t list_count_nodes(struct list_head *head)
+{
+	struct list_head *pos;
+	size_t count = 0;
+
+	for (pos = head->next; pos != head; pos = pos->next)
+		count++;
+	return count;
+}
 static inline void list_move_tail(struct list_head *e, struct list_head *head) { list_del(e); list_add_tail(e, head); }
 static inline void list_move(struct list_head *e, struct list_head *head) { list_del(e); list_add(e, head); }
 static inline void list_replace(struct list_head *old, struct list_head *n) { n->next = old->next; n->next->prev = n; n->prev = old->prev; n->prev->next = n; }

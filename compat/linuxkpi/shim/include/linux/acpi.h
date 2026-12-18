@@ -41,6 +41,8 @@ struct acpi_bus_event {
 	u32 data;
 };
 #define ACPI_HANDLE(dev) ((acpi_handle)0)
+struct acpi_device;
+#define ACPI_COMPANION(dev) ((struct acpi_device *)NULL)
 #define ACPI_FREE(ptr) ((void)(ptr))
 
 static inline union acpi_object *acpi_evaluate_dsm(acpi_handle handle, const guid_t *guid, u64 rev, u64 func,

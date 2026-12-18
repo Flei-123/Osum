@@ -9,6 +9,7 @@ Pinned unit lists and ratchets of the measuring ladders (method: `tools/lkpi8021
 - `<driver>.libs` (amdgpu): Linux library units the module links in a real kernel (TTM, drm_sched, dma-fence/resv, drm_mm,
   buddy, suballoc, drm_exec, rbtree/xarray/interval_tree); treeprobe measures them like driver units, so their definitions
   only count together with their own undefined symbols (renoir probe stage includes them, `tools/lkpidrm/renoir-stages.tsv`).
+- `i915.libs`: the library units i915 links through its Kconfig selects (KMS helper, display DP/HDMI/HDCP/DSC helpers, TTM, buddy, dma-fence/resv, sync_file, xarray/idr/rbtree, interval tree); the subset of `drmcore.txt` without the scheduler, gpuvm, exec, shmem/dma/vram GEM helpers (i915 has its own).
 - `rtw89.match`: PCI ids the rtw89 package binds.
 - `drm-hdr.txt`: real headers of the pinned tree the DRM ladders and gate `drmlib` put in front of (`first`) or behind
   (`last`) the shim include directory.

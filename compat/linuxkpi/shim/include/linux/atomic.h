@@ -29,7 +29,21 @@
 #define atomic64_xchg(v, n) __atomic_exchange_n(&(v)->counter, (n), __ATOMIC_SEQ_CST)
 static inline int atomic_dec_if_positive(atomic_t *v) { int c = atomic_read(v) - 1; if (c >= 0) atomic_set(v, c); return c; }
 static inline int atomic_fetch_add_unless(atomic_t *v, int a, int u) { int c = atomic_read(v); if (c != u) atomic_set(v, c + a); return c; }
+static inline bool atomic_add_unless(atomic_t *v, int a, int u) { return atomic_fetch_add_unless(v, a, u) != u; }
 #define smp_mb() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#define atomic_and(i, v) ((void)__atomic_and_fetch(&(v)->counter, (i), __ATOMIC_SEQ_CST))
+#define atomic_or(i, v) ((void)__atomic_or_fetch(&(v)->counter, (i), __ATOMIC_SEQ_CST))
+#define atomic_andnot(i, v) atomic_and(~(i), (v))
+#define atomic_fetch_inc(v) __atomic_fetch_add(&(v)->counter, 1, __ATOMIC_SEQ_CST)
+#define atomic_sub_return(i, v) __atomic_sub_fetch(&(v)->counter, (i), __ATOMIC_SEQ_CST)
+#define atomic_sub_and_test(i, v) (atomic_sub_return((i), (v)) == 0)
+#define atomic_set_release(v, i) __atomic_store_n(&(v)->counter, (i), __ATOMIC_RELEASE)
+/* Like Linux: on failure *old is updated with the current value. */
+#define atomic_try_cmpxchg(v, old, new) __atomic_compare_exchange_n(&(v)->counter, (old), (new), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+#define try_cmpxchg(ptr, old, new) __atomic_compare_exchange_n((ptr), (old), (new), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+#define cmpxchg64(ptr, o, n) cmpxchg((ptr), (o), (n))
+#define xchg(ptr, v) __atomic_exchange_n((ptr), (v), __ATOMIC_SEQ_CST)
+#define smp_store_mb(var, value) do { __atomic_store_n(&(var), (value), __ATOMIC_SEQ_CST); } while (0)
 #define smp_wmb() __atomic_thread_fence(__ATOMIC_RELEASE)
 #define smp_rmb() __atomic_thread_fence(__ATOMIC_ACQUIRE)
 #define smp_load_acquire(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)

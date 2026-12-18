@@ -104,6 +104,24 @@ static inline bool bitmap_full(const unsigned long *src, unsigned int nbits)
 {
 	return find_next_zero_bit(src, nbits, 0) == nbits;
 }
+static inline void __assign_bit(long nr, volatile unsigned long *addr, bool value)
+{
+	if (value)
+		addr[BIT_WORD(nr)] |= BIT_MASK(nr);
+	else
+		addr[BIT_WORD(nr)] &= ~BIT_MASK(nr);
+}
+/* Returns the old value like Linux; the shim is serialized, so no compare-exchange loop. */
+#define set_mask_bits(ptr, mask, bits) ({ typeof(*(ptr)) lkpi_old = *(ptr); \
+	*(ptr) = (lkpi_old & ~(typeof(*(ptr)))(mask)) | (typeof(*(ptr)))(bits); lkpi_old; })
+unsigned int bitmap_weight(const unsigned long *src, unsigned int nbits);
+bool bitmap_andnot(unsigned long *dst, const unsigned long *src1, const unsigned long *src2, unsigned int nbits);
+bool bitmap_intersects(const unsigned long *src1, const unsigned long *src2, unsigned int nbits);
+bool bitmap_subset(const unsigned long *src1, const unsigned long *src2, unsigned int nbits);
+void bitmap_shift_right(unsigned long *dst, const unsigned long *src, unsigned int shift, unsigned int nbits);
+void bitmap_from_arr32(unsigned long *bitmap, const u32 *buf, unsigned int nbits);
+int bitmap_find_free_region(unsigned long *bitmap, unsigned int bits, int order);
+void bitmap_release_region(unsigned long *bitmap, unsigned int pos, int order);
 #define for_each_set_bit(bit, addr, size) \
 	for ((bit) = find_first_bit((addr), (size)); (bit) < (size); (bit) = find_next_bit((addr), (size), (bit) + 1))
 #define for_each_clear_bit(bit, addr, size) \

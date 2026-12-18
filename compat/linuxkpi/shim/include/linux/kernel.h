@@ -33,6 +33,7 @@ struct seq_file;
 #define BUILD_BUG_ON(cond) ((void)sizeof(char[1 - 2 * !!(cond)]))
 #define BUILD_BUG_ON_MSG(cond, msg) BUILD_BUG_ON(cond)
 #define BUILD_BUG_ON_INVALID(e) ((void)(sizeof((long)(e))))
+#define BUILD_BUG_ON_NOT_POWER_OF_2(n) BUILD_BUG_ON(((n) & ((n) - 1)) != 0)
 #define __BUILD_BUG_ON_ZERO_MSG(e, msg, ...) ((int)sizeof(struct { _Static_assert(!(e), msg); }))
 #define BUILD_BUG_ON_ZERO(e, ...) __BUILD_BUG_ON_ZERO_MSG(e, ##__VA_ARGS__, #e " is true")
 #define ____cacheline_aligned __attribute__((aligned(64)))
@@ -64,19 +65,35 @@ struct seq_file;
 #define DIV_ROUND_CLOSEST(x, d) ((((x) < 0) == ((d) < 0)) ? (((x) + ((d) / 2)) / (d)) : (((x) - ((d) / 2)) / (d)))
 #define DIV_ROUND_CLOSEST_ULL(x, d) ({ unsigned long long lkpi_x = (x); unsigned long long lkpi_d = (d); (lkpi_x + lkpi_d / 2) / lkpi_d; })
 #define DIV_ROUND_DOWN_ULL(x, d) ((unsigned long long)(x) / (d))
+#define DIV64_U64_ROUND_UP(ll, d) ({ unsigned long long lkpi_d = (d); ((unsigned long long)(ll) + lkpi_d - 1) / lkpi_d; })
+#define DIV64_U64_ROUND_CLOSEST(dividend, divisor) ({ unsigned long long lkpi_d = (divisor); \
+	((unsigned long long)(dividend) + lkpi_d / 2) / lkpi_d; })
 #define min3(a, b, c) min(min(a, b), c)
+#define max3(a, b, c) max(max(a, b), c)
+#define abs_diff(a, b) ({ __typeof__(a) lkpi_a = (a); __typeof__(b) lkpi_b = (b); lkpi_a > lkpi_b ? lkpi_a - lkpi_b : lkpi_b - lkpi_a; })
+#define mult_frac(x, numer, denom) ({ __typeof__(x) lkpi_q = (x) / (denom); __typeof__(x) lkpi_r = (x) % (denom); \
+	lkpi_q * (numer) + lkpi_r * (numer) / (denom); })
+#define rounddown(x, y) ({ __typeof__(x) lkpi_x = (x); lkpi_x - (lkpi_x % (y)); })
 #define typecheck(type, x) ({ type lkpi_tc_a; __typeof__(x) lkpi_tc_b; (void)(&lkpi_tc_a == &lkpi_tc_b); 1; })
 #define clamp_t(t, v, lo, hi) ((t)min_t(t, max_t(t, v, lo), hi))
 #define clamp(v, lo, hi) min(max(v, lo), hi)
 #define swap(a, b) do { __typeof__(a) _t = (a); (a) = (b); (b) = _t; } while (0)
 #define ALIGN(x, a) (((x) + ((__typeof__(x))(a) - 1)) & ~((__typeof__(x))(a) - 1))
 #define ALIGN_DOWN(x, a) ((x) & ~((__typeof__(x))(a) - 1))
+#define PTR_ALIGN(p, a) ((__typeof__(p))ALIGN((unsigned long)(p), (a)))
+#define U64_C(x) x##ULL
 #define IS_ALIGNED(x, a) (((x) & ((__typeof__(x))(a) - 1)) == 0)
 static inline s32 sign_extend32(u32 value, int index)
 {
 	u8 shift = 31 - index;
 
 	return (s32)(value << shift) >> shift;
+}
+static inline s64 sign_extend64(u64 value, int index)
+{
+	int shift = 63 - index;
+
+	return (s64)(value << shift) >> shift;
 }
 #define PAGE_ALIGN(x) ALIGN(x, PAGE_SIZE)
 
@@ -95,6 +112,14 @@ static inline long PTR_ERR(const void *ptr)
 static inline bool IS_ERR(const void *ptr)
 {
 	return (unsigned long)ptr >= (unsigned long)-MAX_ERRNO;
+}
+
+#define IS_ERR_VALUE(x) ((unsigned long)(void *)(x) >= (unsigned long)-MAX_ERRNO)
+#define IOMEM_ERR_PTR(err) ((void __iomem *)ERR_PTR(err))
+
+static inline void *ERR_CAST(const void *ptr)
+{
+	return (void *)ptr;
 }
 
 #define GFP_KERNEL 0U
@@ -157,6 +182,7 @@ void lkpi_warn_at(const char *file, int line, const char *func);
 		_printk("lkpi: WARNING " fmt, ##__VA_ARGS__); \
 	} \
 	_warned; })
+#define WARN_RATELIMIT(cond, fmt, ...) WARN(cond, fmt, ##__VA_ARGS__)
 #define WARN_ONCE(cond, fmt, ...) ({ \
 	static bool _seen; \
 	int _warned = !!(cond); \
@@ -190,6 +216,7 @@ void kfree(const void *ptr);
 #include <linux/stringify.h>
 #include <linux/random.h>
 #include <linux/math64.h>
+#include <linux/kstrtox.h>
 #include <linux/bitops.h>
 
 #include <linux/jump_label.h>

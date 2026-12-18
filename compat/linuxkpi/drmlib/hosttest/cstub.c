@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// C library leaves the freestanding host binary lacks (hostrt.h only has memset/memcpy): what strlib.c and the guid helpers
+// call. Written plainly on purpose, they are the oracle-free base the string tests stand on.
+#include <linux/types.h>
+
+int memcmp(const void *a, const void *b, size_t count)
+{
+	const unsigned char *x = a, *y = b;
+
+	for (; count; count--, x++, y++)
+		if (*x != *y)
+			return *x - *y;
+	return 0;
+}
+
+size_t strlen(const char *s)
+{
+	size_t len = 0;
+
+	while (s[len])
+		len++;
+	return len;
+}
+
+size_t strnlen(const char *s, size_t max)
+{
+	size_t len = 0;
+
+	while (len < max && s[len])
+		len++;
+	return len;
+}
+
+int strcmp(const char *a, const char *b)
+{
+	for (; *a && *a == *b; a++, b++)
+		;
+	return (unsigned char)*a - (unsigned char)*b;
+}

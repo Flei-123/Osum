@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef LKPI_LINUX_KSTRTOX_H
+#define LKPI_LINUX_KSTRTOX_H
+#include <linux/types.h>
+/* Implemented in shim/drmrt/strlib.c (DRM runtime). */
+int kstrtoull(const char *s, unsigned int base, unsigned long long *res);
+int kstrtoll(const char *s, unsigned int base, long long *res);
+int kstrtoul(const char *s, unsigned int base, unsigned long *res);
+int kstrtoint(const char *s, unsigned int base, int *res);
+int kstrtouint(const char *s, unsigned int base, unsigned int *res);
+int kstrtou32(const char *s, unsigned int base, u32 *res);
+int kstrtou16(const char *s, unsigned int base, u16 *res);
+int kstrtou8(const char *s, unsigned int base, u8 *res);
+int kstrtobool(const char *s, bool *res);
+#endif

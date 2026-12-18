@@ -388,3 +388,31 @@ exports a buffer, and the kernel has no module ioctl dispatch yet (that comes wi
 - Moved out of the group (not GPU): WLAN r465-r473 -> Netz/WLAN; r223 r253 r265 r389 r488 r599 r673 r674 -> UI;
   r425 -> Store; r510 -> Speed; r840 r842 -> Store/OTA.
 - Boss needs: Intel via i915/linuxkpi, AMD test device, Zink exceptions, own-GPU userspace (section 12).
+
+## 16. Mesa route ladder to "a Mesa program draws a triangle on real Intel silicon" (18.12.2026)
+
+Boss decision r1831 / ADR-D2: 3D runs through Linux i915 on linuxkpi plus Mesa (anv, iris, Zink); our own Intel code stays for
+display, blit and compositor. The native 3D items (E2/E3/E4b/E4c/E4d: r28, r1781, r1790, r1812, r1899 and the older Geparkt
+ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one measurable acceptance per rung:
+
+| Rung | Roadmap | Acceptance | State 18.12. |
+|---|---|---|---|
+| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | undefined 654 **[measured]** (see below) |
+| M2 real `drm_device`/`drm_file`/`drm_gem` headers, QEMU gate on the Linux names | r1921 (r1602, r1902) | `gcbridge` green with a real `drm_device`, PRIME/flink | open: `drm_core/backend/gc_kernel` already parse against the real headers, `drm_kms.c` (109 errors), `drm_vram.c` (45), `drm_fbdev.c` (36) do not **[measured]** |
+| M3 Mesa builds | r1922 | gate `mesaintel`: iris + anv compile and link, every i915 ioctl they issue exists in the pinned 6.12.101 uAPI | green: 154 anv + 63 iris objects, `libvulkan_intel.so` 25 MB with the ICD entry point, 30 ioctls used, 0 missing **[measured]** |
+| M4 i915 package loads in QEMU (fake PCI id) | r1923 | probe log up to the first MMIO access, clean unload | open |
+| M5 GETPARAM/QUERY at the device | r1924 | `chipset_id` right on Surface 9a49 / HP 5916, 0 hangs | needs the device |
+| M6 GEM + EXECBUFFER2 | r1925 | `MI_STORE_DWORD_IMM` batch from ring 3 writes its marker, 100 runs, 0 resets | needs the device |
+| M7 the triangle | r1926 | anv/iris renders into a dma-buf, readback within 2/channel at 100 samples vs the CPU reference, `vulkaninfo` says Intel | needs the device |
+| M8 present + Firefox | r1927 | KMS flip, WebRender hardware, `fxscroll` median <= 16 ms, 1 h soak | needs the device |
+
+The i915 ioctls Mesa's Intel drivers issue (what M5-M7 must serve, from `tools/mesa/uapicheck.py`): GETPARAM, QUERY, REG_READ,
+GET_RESET_STATS, GEM_CREATE(_EXT), GEM_MMAP(_OFFSET), GEM_SET_DOMAIN, GEM_SET_CACHING, GEM_SET/GET_TILING, GEM_BUSY, GEM_WAIT,
+GEM_MADVISE, GEM_USERPTR, GEM_GET_APERTURE, GEM_VM_CREATE/DESTROY, GEM_CONTEXT_CREATE(_EXT)/DESTROY/GETPARAM/SETPARAM,
+GEM_EXECBUFFER2(_WR), PERF_OPEN/ADD_CONFIG/REMOVE_CONFIG.
+
+Ladder numbers (`tools/lkpidrm/ladder.sh`): the i915 ladder now has `units/i915.libs`, the library units its Kconfig selects
+(KMS/display helpers, TTM, buddy, dma-fence/resv, xarray ...), like `amdgpu.libs`: 82 more units compile (387/387), and their
+definitions stop counting as missing (1066 -> 750). The rest of the drop (750 -> 654) is real shim code: header inlines/macros
+(`ERR_CAST`, atomics, `PCI_DEVFN`, `MKDEV`, list rcu, `swab*`, uuid/guid ...) and the `drmrt` units `bitmap.c`, `notifier.c`,
+`strlib.c` with host tests (gate `drmlib` 52/0, 230 checks, 17 mutants of the new code).

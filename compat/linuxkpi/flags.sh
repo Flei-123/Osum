@@ -18,7 +18,7 @@ LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
 # DRM runtime (shim/drmrt): generic kernel functions of the DRM libraries and drivers. Built like driver units because they include
 # real DRM-family headers (ww_mutex.h), but with warnings on: it is our code. kv*/kmemdup come from the shared runtime
 # (src/kvmem.c, LKPI_DRM_RT_SHARED), which the drmlib host tests compile next to these units.
-LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work xarray_rt cpuhp gem"
+LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work xarray_rt cpuhp gem notifier strlib"
 LKPI_DRM_RT_SHARED="kvmem drm_gem_bridge"
 # Linux library units that are part of the runtime (unmodified, built like the shim units, counted as provided for the ladders).
 LKPI_DRM_RT_TREE_UNITS="lib/radix-tree.c"

@@ -264,6 +264,8 @@ int harness_main(void)
 	test_xarray();
 	test_fence_set();
 	test_gem();
+	test_rtmisc();
+	test_strlib();
 	check(!warnings, "lib: ", "no library WARN fired during the run");
 	out("lib: result pass=");
 	out_num(passed);

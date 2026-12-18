@@ -31,7 +31,7 @@ prepare_root() {
     tar -xzf "$SOURCES/$ROOTFS" -C "$W/root" || fail "cannot unpack $ROOTFS"
     cp /etc/resolv.conf "$W/root/etc/resolv.conf"
     tar -xJf "$SOURCES/$MESA_TARBALL" -C "$W/root/build" || fail "cannot unpack $MESA_TARBALL"
-    install -m 755 "$HERE/build-inner.sh" "$W/root/build/inner.sh"
+    install -m 755 "$HERE/${MESA_INNER:-build-inner.sh}" "$W/root/build/inner.sh"
 }
 
 run_in_root() {
@@ -54,4 +54,9 @@ hash_ok "$SOURCES/$ROOTFS" "$ROOTFS_SHA256" || fail "$ROOTFS missing or hash dif
 fetch_mesa || fail "cannot fetch $MESA_TARBALL with the pinned hash"
 prepare_root
 run_in_root || fail "build in the Alpine root failed"
+# MESA_REPORT: a probe build (tools/mesa/intelprobe.sh) keeps the report of the inner script instead of packaging.
+if [ -n "${MESA_REPORT:-}" ]; then
+    cp "$W/root/build/report.txt" "$MESA_REPORT" || fail "inner script left no report"
+    exit 0
+fi
 collect

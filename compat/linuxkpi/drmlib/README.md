@@ -32,7 +32,7 @@ through `dma_resv_lock`; `resvtest.c` tests `dma-resv.c`: which fences a usage c
 with an older rival ticket (exactly one extra round, contended object locked first), duplicates; 2 mutants. `xatest.c` runs
 `lib/xarray.c` against a flat model on indices of every tree height (store/load/erase, ordered walk, marks, `xa_alloc`, nodes back
 in the slab); 2 mutants. `fencesettest.c` runs `dma-fence-array.c` (all/any) and `dma-fence-chain.c` (a node is signaled only with
-all earlier ones); 2 mutants. `slabstub.c` is the recycling `kmem_cache` the tests share (the arena never gives memory back).
+all earlier ones); 2 mutants. `rtmisctest.c` tests our own small runtime `shim/drmrt/bitmap.c` (weight, set algebra, shift, region allocation, 32-bit import) and `notifier.c` (priority order, equal priorities in registration order, NOTIFY_STOP) on sizes with a tail (130 bits); 6 mutants. `strlibtest.c` tests `shim/drmrt/strlib.c` (search/copy rules, bounded copies, kstrto* error split and edges, bsearch) and the guid helpers of `linux/uuid.h`; 6 mutants; `cstub.c` supplies the C library leaves a freestanding host binary lacks. `slabstub.c` is the recycling `kmem_cache` the tests share (the arena never gives memory back).
 
 The runtime these units link against is `shim/drmrt` (ww_mutex, rcu, bitmap, irq_work) plus `shim/src/kvmem.c` of the shared runtime, compiled with the units; the test
 adds only what a host binary has to fake: the scheduler stand-in (`fencetest.c`), the slab, `drm_gem_object_free` (the DRM core's), the
