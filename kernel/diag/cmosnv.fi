@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The ONE access path to the RTC CMOS bytes that outlive a hard reset, and the one table that says who owns which byte.
+// Users: diag/wdtmark.fi, diag/safecmos.fi (+ safe.fi), diag/feat/featstore.fi. Nobody else may touch ports 0x70..0x73
+// for storage (the RTC clock readers in sched/time.fi, ipc/uio.fi and pwr/s3rtc.fi only touch registers 0x00..0x0D).
+// Gate: tools/hwfeat (static layout check + QEMU case where the CMOS is wiped between boots).
+//
+// Every boot-time snapshot is taken BEFORE the first write of the boot (write() takes it lazily): that is what the
+// firmware and the previous boot left behind, which is the only way to tell "bytes did not survive the reboot" from
+// "we never wrote them".
+profile kernel
+
+import serial
+import arch.arch
+
+export {
+    read, write, boot_byte, boot_word, BANK_BYTES, FEAT_BASE, FEAT_LEN, WDT_BASE, WDT_LEN, SAFE_BASE, SAFE_LEN
+}
+
+const PORT_INDEX: u64 = 0x70
+const PORT_DATA: u64 = 0x71
+// Second bank of the RTC (0x80..0xFF). Only read for the boot snapshot; nothing is ever stored there.
+const PORT_INDEX_HI: u64 = 0x72
+const PORT_DATA_HI: u64 = 0x73
+const BANK_BYTES: u64 = 128
+const SNAP_BYTES: u64 = 256
+const BYTE_MASK: u64 = 255
+
+// Ownership table, one row per user. Rows must not overlap (tools/hwfeat checks this from the sources).
+const FEAT_BASE: u64 = 0x70
+const FEAT_LEN: u64 = 8
+const WDT_BASE: u64 = 0x78
+const WDT_LEN: u64 = 4
+const SAFE_BASE: u64 = 0x7C
+const SAFE_LEN: u64 = 4
+
+static mut snap: [u8; 256] = [0 as u8; 256]
+static mut snapped: u64 = 0
+
+// The index/data pair must not be split by an interrupt: tick() and fail() of the feature ladder run in interrupt context.
+fn raw_read(index_port: u64, data_port: u64, i: u64) -> u64 {
+    let flags: u64 = arch.irq_save()
+    serial.out8(index_port as u16, i as u8)
+    let v: u64 = serial.in8(data_port as u16) as u64
+    arch.irq_restore(flags)
+    return v
+}
+
+fn take_snapshot() {
+    if snapped != 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < BANK_BYTES {
+        snap[i as usize] = raw_read(PORT_INDEX, PORT_DATA, i) as u8
+        snap[(BANK_BYTES + i) as usize] = raw_read(PORT_INDEX_HI, PORT_DATA_HI, i) as u8
+        i = i + 1
+    }
+    snapped = 1
+}
+
+// Byte `i` (0..127) of the first bank.
+fn read(i: u64) -> u64 {
+    take_snapshot()
+    return raw_read(PORT_INDEX, PORT_DATA, i)
+}
+
+fn write(i: u64, v: u64) {
+    take_snapshot()
+    let flags: u64 = arch.irq_save()
+    serial.out8(PORT_INDEX as u16, i as u8)
+    serial.out8(PORT_DATA as u16, (v & BYTE_MASK) as u8)
+    arch.irq_restore(flags)
+}
+
+// Byte `i` of both banks (0..127 first bank, 128..255 second bank) as it was before this boot wrote anything.
+fn boot_byte(i: u64) -> u64 {
+    take_snapshot()
+    if i >= SNAP_BYTES {
+        return 0
+    }
+    return snap[i as usize] as u64
+}
+
+// Eight snapshot bytes from `base` on as one little-endian word.
+fn boot_word(base: u64) -> u64 {
+    var w: u64 = 0
+    var i: u64 = 0
+    while i < 8 {
+        w = w | (boot_byte(base + i) << (i * 8))
+        i = i + 1
+    }
+    return w
+}

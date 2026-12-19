@@ -1,34 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Early store of the hardware feature state: 8 RTC CMOS bytes, readable before any driver or file system is up and
-// untouched by a hard reset. 0x70..0x77 sit below diag/wdtmark.fi (0x78..0x7B) and diag/safecmos.fi (0x7C..0x7F).
+// Early store of the hardware feature state: 8 RTC CMOS bytes (diag/cmosnv.fi owns the byte table and the port access),
+// readable before any driver or file system is up.
 // Layout: [0] magic, [1..5] packed state (lib/hwfeat/featstate.fi, 37 bits), [6] tag, [7] check byte over 0..6.
 // A reset in the middle of a save leaves a wrong check byte: load() then reports "invalid", never a half state.
 profile kernel
 
-import serial
+import diag.cmosnv
 
 export { load, save, valid }
 
-const CM_BASE: u64 = 0x70
+const CM_BASE: u64 = cmosnv.FEAT_BASE
 const STATE_BYTES: u64 = 5
 const MAGIC: u64 = 0xB7
 const TAG: u64 = 0x3C
 const CHECK_SEED: u64 = 0x6D
-const PORT_INDEX: u64 = 0x70
-const PORT_DATA: u64 = 0x71
 const BYTE_MASK: u64 = 255
 
 static mut loaded_ok: u64 = 0
-
-fn cm_r(i: u64) -> u64 {
-    serial.out8(PORT_INDEX as u16, i as u8)
-    return serial.in8(PORT_DATA as u16) as u64
-}
-
-fn cm_w(i: u64, v: u64) {
-    serial.out8(PORT_INDEX as u16, i as u8)
-    serial.out8(PORT_DATA as u16, (v & BYTE_MASK) as u8)
-}
 
 fn check_of(state: u64) -> u64 {
     var sum: u64 = MAGIC + TAG * 17 + CHECK_SEED
@@ -43,16 +31,16 @@ fn check_of(state: u64) -> u64 {
 // Stored state, or 0 with valid() == false when the bytes are missing or damaged.
 fn load() -> u64 {
     loaded_ok = 0
-    if cm_r(CM_BASE) != MAGIC || cm_r(CM_BASE + 6) != TAG {
+    if cmosnv.read(CM_BASE) != MAGIC || cmosnv.read(CM_BASE + 6) != TAG {
         return 0
     }
     var state: u64 = 0
     var i: u64 = 0
     while i < STATE_BYTES {
-        state = state | (cm_r(CM_BASE + 1 + i) << (i * 8))
+        state = state | (cmosnv.read(CM_BASE + 1 + i) << (i * 8))
         i = i + 1
     }
-    if cm_r(CM_BASE + 7) != check_of(state) {
+    if cmosnv.read(CM_BASE + 7) != check_of(state) {
         return 0
     }
     loaded_ok = 1
@@ -65,14 +53,14 @@ fn valid() -> bool {
 
 // The check byte is first poisoned and written last, so an interrupted save is detected on the next load.
 fn save(state: u64) {
-    cm_w(CM_BASE + 7, check_of(state) ^ BYTE_MASK)
-    cm_w(CM_BASE, MAGIC)
-    cm_w(CM_BASE + 6, TAG)
+    cmosnv.write(CM_BASE + 7, check_of(state) ^ BYTE_MASK)
+    cmosnv.write(CM_BASE, MAGIC)
+    cmosnv.write(CM_BASE + 6, TAG)
     var i: u64 = 0
     while i < STATE_BYTES {
-        cm_w(CM_BASE + 1 + i, state >> (i * 8))
+        cmosnv.write(CM_BASE + 1 + i, state >> (i * 8))
         i = i + 1
     }
-    cm_w(CM_BASE + 7, check_of(state))
+    cmosnv.write(CM_BASE + 7, check_of(state))
     loaded_ok = 1
 }
