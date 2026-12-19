@@ -46,7 +46,7 @@ image() { # name [conf-file]
 }
 run() { # name words
     local n=$1 words=$2
-    timeout 400 qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "$T/k.img" -m 512 \
+    timeout 400 qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "${KIMG:-$T/k.img}" -m 512 \
         -append "osum vfs $words script=sh /t/s.sh;exit" \
         -serial "file:$T/$n.txt" -display none -no-reboot \
         -drive "file=$T/$n.img,format=raw,if=ide,index=0" \
@@ -325,5 +325,25 @@ has "$FWA" 'ip=192.168.77.50 mask=255.255.255.0 gw=192.168.77.1' "fwa: lease aga
 has "$FWA" '==END==' "fwa: system keeps running"
 hasnot "$C" 'wlan: fw dead' "fwa control: no recovery without the assert word"
 hasnot "$C" 'wlan: recover reload' "fwa control: no reload without the assert word"
+echo "-- scm: the first scans miss the saved network (passive 5 GHz pass misses the beacon): one attempt rescans and joins, no failed attempt"
+image scm "$T/good.conf" || bad "image scm"
+run scm "iwlfhtest iwlfhbind fakescanmiss"
+SCM="$T/scm.klar"
+has "$SCM" 'auto=up rc=0 tries=1 ' "scm: joined on the first attempt"
+has "$SCM" 'fakeap: m4 ok' "scm: 4-way handshake completed"
+hasnot "$SCM" 'auto attempt failed' "scm: no failed attempt"
+hasnot "$SCM" 'scan without the saved network' "scm: no scan-miss report"
+echo "-- scmx: counter-proof, single scan per attempt (mutant FIND_SCANS=1): the same fake needs failed attempts and reports the miss"
+mkdir -p "$T/mutlib" && cp -r lib/. "$T/mutlib/"
+sed -i 's/^const FIND_SCANS: u64 = 4$/const FIND_SCANS: u64 = 1/' "$T/mutlib/wlan/join.fi"
+grep -q '^const FIND_SCANS: u64 = 1$' "$T/mutlib/wlan/join.fi" && ok "scmx: mutant applied" || bad "scmx: mutant not applied"
+KERNEL_FIRNLIB="$T/mutlib" ./tools/build-kernel.sh "$T/mk.img" --stufe 0 --testbed > "$T/mk.txt" 2>&1 \
+    && ok "scmx: mutant kernel builds" || { bad "scmx: mutant kernel build"; tail -5 "$T/mk.txt"; }
+image scx "$T/good.conf" || bad "image scx"
+KIMG="$T/mk.img" run scx "iwlfhtest iwlfhbind fakescanmiss"
+SCX="$T/scx.klar"
+has "$SCX" 'auto attempt failed, -rc and state: 102 6' "scmx: single-scan join fails with no-network"
+has "$SCX" 'scan without the saved network' "scmx: the miss is reported with the scan result counts"
+hasnot "$SCX" 'auto=up rc=0 tries=1 ' "scmx: not joined on the first attempt"
 echo "WLANAUTO: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

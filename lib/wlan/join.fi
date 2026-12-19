@@ -43,6 +43,7 @@ const AUTH_TRIES: u64 = 3
 const SCAN_WAIT: u64 = 2000
 const SCAN_WAIT_MS: u64 = 10000
 const SCAN_ATTEMPTS: u64 = 3
+const FIND_SCANS: u64 = 4
 const SCAN_SETTLE: u64 = 60
 const SCAN_TIMEOUT: i64 = -1101
 const RX_ROOM: usize = 2400
@@ -396,14 +397,27 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
     return J_OK
 }
 
-fn join_run(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
-    let r: i64 = join_scan(j, s, g, o)
-    if r < 0 { return r }
+// Index of the wanted SSID in the scan result, or -1.
+fn target_index(j: *mut Join, s: *mut connect.Session) -> i64 {
     var k: usize = 0
     var pick: i64 = -1
     while k < connect.net_count(s) {
         if ssid_equals(s, k, (&(*j).ssid[0]) as u64, (*j).ssid_len) { pick = k as i64 }
         k = k + 1
+    }
+    return pick
+}
+
+// A finished scan that lacks the SSID is not proof that the network is gone: 5 GHz channels are
+// scanned passively and one pass can miss a beacon, so scan again before reporting J_NO_NET.
+fn join_run(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
+    var pick: i64 = -1
+    var round: u64 = 0
+    while pick < 0 && round < FIND_SCANS {
+        let r: i64 = join_scan(j, s, g, o)
+        if r < 0 { return r }
+        pick = target_index(j, s)
+        round = round + 1
     }
     if pick < 0 { return J_NO_NET }
     return join_connect(j, s, g, o, pick as usize)
