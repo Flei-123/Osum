@@ -3,10 +3,10 @@
 # tools/battest/run.sh -- battery time estimate: ONE calculation (lib/power/battest.fi), event-fed from every source.
 #   bash tools/battest/run.sh   (BATTEST_HOST_ONLY=1 skips the kernel-profile compile of the feeders)
 # 1) host test of the estimator (smoothing, CV taper, unsure-after-change)  2) kernel-profile compile of the estimator
-# 5) QEMU stage (BATTEST_KERNEL=<k0.img>, set by tools/battery's kernel or a manual build): a discharging fake battery must read
-#    minutes=0 right after boot (unsure) and the steady-rate value once the estimator has settled (ACPI _BST poll path).
 # 3) structure: nobody else computes a battery time (static ratchet), every source feeds the estimator, SAM/ACPI changes
 #    raise the change event  4) negative control: the old linear formula in a doctored copy must turn the gate red.
+# 5) QEMU stage (BATTEST_KERNEL=<k0.img>, set by tools/battery's kernel or a manual build): a discharging fake battery must read
+#    minutes=0 right after boot (unsure) and the steady-rate value once the estimator has settled (ACPI _BST poll path).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
