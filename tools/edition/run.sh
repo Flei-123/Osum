@@ -100,7 +100,7 @@ has "$T/gaming.txt" "12 /etc/wallpaper" "wallpaper is the gaming recipe (12 byte
 has "$T/gaming.txt" "$STD Gaming " "sysinfo header carries the gaming product"
 has "$T/standard.txt" "edition: ok" "edition set standard succeeds"
 has "$T/standard.txt" "mode=light" "theme.conf is back to the standard mode"
-has "$T/standard.txt" "518412 /etc/wallpaper" "wallpaper is back to the standard picture"
+has "$T/standard.txt" "$(stat -c %s assets/wallpaper-sea.jpg) /etc/wallpaper" "wallpaper is back to the standard picture"
 hasnot "$T/standard.txt" "$STD Gaming " "sysinfo header is back to the standard product"
 if [ "$fail" != 0 ]; then echo "--- guest output:"; tr -d '\r' < "$T/o.klar" | tail -80; fi
 echo "EDITION: $pass passed, $fail failed"
