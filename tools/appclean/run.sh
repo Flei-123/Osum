@@ -66,7 +66,7 @@ mini_in_bundle . && ok "JARVIS Mini lives inside its bundle: removing the app re
 twin_titles . && ok "every Linux twin has an English and German display name naming it as Linux" || bad "Linux twin display name missing"
 settings_filters . && ok "Settings > Apps hides system parts and keeps labelled Linux twins" || bad "Settings > Apps filter missing"
 
-mutant tools/loader/apps.tab '^zip|' 'top|top|1.1.0|x|x|x|konsole|hidden\nzip|'
+mutant tools/loader/apps.tab '^zip|' 'top|top|1.1.0|x|x|x|konsole|runtime\nzip|'
 standalone_gone "$T/m" && bad "counter-proof: a top package row slipped through" || ok "counter-proof: a package row for top is caught"
 mutant "$BUILD" "prog=$MINI_START" "prog=/bin/jarvismini"
 mini_in_bundle "$T/m" && bad "counter-proof: a /bin Mini start slipped through" || ok "counter-proof: Mini started from /bin is caught"

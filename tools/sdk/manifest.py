@@ -11,19 +11,21 @@ SYSTEM_APPS_DIR = os.path.join(ROOT, "assets", "apps")
 
 SCHEMA_ID = "orientos.manifest/2"
 LAUNCHER_LIMIT = 1023
-LAUNCHER_KEYS = ["name", "info", "keys", "revision", "fassung", "net", "exec", "icon", "menu", "hideif", "autostart"]
-KEYS_V1 = ["name", "info", "exec", "icon", "keys", "revision", "fassung", "net", "menu", "hideif", "autostart"]
+LAUNCHER_KEYS = ["name", "info", "keys", "revision", "fassung", "net", "exec", "icon", "role", "hideif", "autostart"]
+KEYS_V1 = ["name", "info", "exec", "icon", "keys", "revision", "fassung", "net", "role", "hideif", "autostart"]
 KEYS_V2 = ["manifest", "id", "version", "author", "license", "min_os", "perm", "service", "actions",
            "opens", "needs", "search", "sandbox", "kind", "outputs", "web.entry", "web.font", "web.memory",
            "task1", "task2", "task3", "notices"]
 REQUIRED = ["name", "info", "manifest", "id", "version"]
-STRICT_REQUIRED = ["kind", "outputs", "author", "license", "revision"]
+STRICT_REQUIRED = ["kind", "role", "outputs", "author", "license", "revision"]
 SPDX_EXPRESSION = re.compile(r"^(LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9.+-]+)( (AND|OR|WITH) [A-Za-z0-9.+-]+)*$")
 
 KINDS = ("gui", "app", "service")
 OUTPUTS = ("native", "web")
 AUTOSTARTS = ("default-on", "default-off", "never")
-MENUS = ("show", "hidden")
+# app = user program; system = shell part (lock screen, start menu, run box); handler = opens a file type;
+# runtime = support payload or test fixture. Everything but app stays out of the start grid, search and Store grid.
+ROLES = ("app", "system", "handler", "runtime")
 NET_MODES = ("real", "filtered", "faked", "none")
 DEFAULT_WEB_ENTRY = "app.wasm"
 DEFAULT_WEB_MEMORY_MIB = 256
@@ -192,8 +194,8 @@ def check_kind_outputs(f, rep, project):
         rep.err(f[web_keys[0]][1], "%s needs outputs to contain web" % web_keys[0])
     if "web" in outs:
         check_web(f, rep, kind, project)
-    if "menu" in f and f["menu"][0] not in MENUS:
-        rep.err(f["menu"][1], "menu: show|hidden")
+    if "role" in f and f["role"][0] not in ROLES:
+        rep.err(f["role"][1], "role: app|system|handler|runtime")
     if "autostart" in f and f["autostart"][0] not in AUTOSTARTS:
         rep.err(f["autostart"][1], "autostart: default-on|default-off|never")
     if "icon" in f and not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", f["icon"][0]):
@@ -338,7 +340,7 @@ def normalize(f):
         "revision": int(revision),
         "kind": kind,
         "outputs": outs,
-        "menu": f.get("menu", "show"),
+        "role": f.get("role", "app"),
         "permissions": perms,
         "services": service_calls(perms),
     }

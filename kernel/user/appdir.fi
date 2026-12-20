@@ -15,7 +15,7 @@ import libc.ascii
 
 export {
     load, count, name_of, info_of, exec_of, icon_of, keys_of, file_of,
-    version_of, icon_load, hidden_of, autostart_of,
+    version_of, icon_load, role_of, listed, autostart_of,
     search, matches, contains, search_of,
     net_of, net_user, view_for, view_word, view_default,
     MAXAPP, SYMBYTES, info_to_lang, fingerprint
@@ -38,7 +38,11 @@ const A_FASS: u64 = 6
 // bundle that says nothing may be overruled by a default one day, and a
 // bundle that says `real` has made a statement.
 const A_NET: u64 = 8
-const A_HIDE: u64 = 9 // INFO `menu=hidden`: not in the list of all programs (still found by a search word)
+const A_ROLE: u64 = 9 // INFO `role=`: stored as ROLE_* (0 = the file does not say = app)
+const ROLE_APP: u64 = 0
+const ROLE_SYSTEM: u64 = 1
+const ROLE_HANDLER: u64 = 2
+const ROLE_RUNTIME: u64 = 3
 const A_AUTO: u64 = 10
 const A_SEARCH: u64 = 11 // INFO `search=`: in-app search sources, comma separated (docs/START-SEARCH.md)
 const A_FIELDS: u64 = 12
@@ -51,6 +55,9 @@ static mut apos: u64 = 0
 static mut zu_lang: u64 = 0
 static mut nokeys: u64 = 0
 static mut empty: [u8; 2] = "\0\0"
+static mut w_app: [u8; 4] = "app\0"
+static mut w_system: [u8; 7] = "system\0"
+static mut w_handler: [u8; 8] = "handler\0"
 static mut symb: [u8; 2155200] = [0 as u8; 2155200] // MAXAPP * SYMBYTES
 
 fn g(i: u64, f: u64) -> u64 {
@@ -137,13 +144,18 @@ fn info_of(i: u64) -> u64 {
     return t
 }
 
-// 1 when the bundle says `menu=hidden` in its INFO
 fn autostart_of(i: u64) -> u64 {
     return or_empty(g(i, A_AUTO))
 }
 
-fn hidden_of(i: u64) -> u64 {
-    return g(i, A_HIDE)
+// THE one visibility test: start grid, search and every list built on them show user apps only. A bundle that
+// names no role is an app (docs/manifest-v2.md `role`).
+fn role_of(i: u64) -> u64 {
+    return g(i, A_ROLE)
+}
+
+fn listed(i: u64) -> bool {
+    return role_of(i) == ROLE_APP
 }
 
 fn exec_of(i: u64) -> u64 {
@@ -222,6 +234,20 @@ fn hex4(c: u64) -> u64 {
     return 16
 }
 
+// An unknown word counts as runtime, so a typo hides the entry instead of listing a non-app (the lint rejects it at build time).
+fn role_from(value: u64, wlen: u64) -> u64 {
+    if field_eq(value, wlen, (&w_app[0 as usize]) as u64) {
+        return ROLE_APP
+    }
+    if field_eq(value, wlen, (&w_system[0 as usize]) as u64) {
+        return ROLE_SYSTEM
+    }
+    if field_eq(value, wlen, (&w_handler[0 as usize]) as u64) {
+        return ROLE_HANDLER
+    }
+    return ROLE_RUNTIME
+}
+
 fn field_eq(p: u64, n: u64, w: u64) -> bool {
     var k: u64 = 0
     while k < n {
@@ -252,7 +278,7 @@ fn one_file(file_path: u64, i: u64) -> bool {
     var f_fass: [u8; 8] = "fassung\0"
     var f_rev: [u8; 9] = "revision\0"
     var f_net: [u8; 4] = "net\0"
-    var f_menu: [u8; 5] = "menu\0"
+    var f_role: [u8; 5] = "role\0"
     var f_autostart: [u8; 10] = "autostart\0"
     var f_hideif: [u8; 7] = "hideif\0"
     var hide_now: bool = false
@@ -306,12 +332,8 @@ fn one_file(file_path: u64, i: u64) -> bool {
                     ap[((i * A_FIELDS + A_SEARCH)) as usize] = put(value, wlen)
                 } else if field_eq(b + at, g2 - at, (&f_autostart[0 as usize]) as u64) {
                     ap[((i * A_FIELDS + A_AUTO)) as usize] = put(value, wlen)
-                } else if field_eq(b + at, g2 - at,
-                    (&f_menu[0 as usize]) as u64) {
-                    // `menu=hidden`: kept out of the list of all programs (the start menu's grid), found by a search word
-                    if wlen >= 6 && (*(value as *mut u8)) == 104 as u8 {
-                        ap[((i * A_FIELDS + A_HIDE)) as usize] = 1
-                    }
+                } else if field_eq(b + at, g2 - at, (&f_role[0 as usize]) as u64) {
+                    ap[((i * A_FIELDS + A_ROLE)) as usize] = role_from(value, wlen)
                 } else if field_eq(b + at, g2 - at,
                     (&f_hideif[0 as usize]) as u64) {
                     // X5: `hideif=<path>`: the bundle is skipped when that file exists (the installer is hidden on an
@@ -649,31 +671,11 @@ fn matches(i: u64, term: u64) -> bool {
     return contains(keys_of(i), term)
 }
 
-fn shadowed(i: u64) -> bool {
-    if g(i, A_HIDE) == 0 {
-        return false
-    }
-    var j: u64 = 0
-    while j < nap {
-        if j != i && g(j, A_HIDE) == 0 && ulib.streq(name_of(i), name_of(j)) {
-            return true
-        }
-        j = j + 1
-    }
-    return false
-}
-
 fn search(term: u64, out: u64, max: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    let all: bool = text.length(term) == 0
     while i < nap && n < max {
-        // the full list (empty search) leaves out the hidden bundles (demo window, the start menu itself)
-        if all && g(i, A_HIDE) != 0 {
-            i = i + 1
-            continue
-        }
-        if matches(i, term) && !shadowed(i) {
+        if listed(i) && matches(i, term) {
             __mmio_write64((out + n * 8) as *mut u64, i)
             n = n + 1
         }

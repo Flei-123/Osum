@@ -14,7 +14,7 @@ rm -rf "$OUT/registry"
 python3 tools/appreg/build.py "$ROOT" "$OUT/registry" || exit 1
 
 n=0
-while IFS='|' read -r paket programm fassung titel info keys art menu; do
+while IFS='|' read -r paket programm fassung titel info keys art role; do
     case "${paket:-}" in ""|\#*) continue ;; esac
     prog="$OUT/bin/$programm"
     if [ ! -x "$prog" ] && [ "$paket" = certus ]; then
@@ -23,14 +23,7 @@ while IFS='|' read -r paket programm fassung titel info keys art menu; do
     fi
     [ -x "$prog" ] || { echo "== $prog is missing -- tools/loader/build.sh builds it"; exit 1; }
 
-    {
-        echo "# /apps/$paket.osp/INFO -- built from tools/loader/apps.tab."
-        echo "name=$titel"
-        echo "info=$info"
-        echo "keys=$keys"
-        echo "revision=${fassung%%.*}"
-        [ "${menu:-}" = hidden ] && echo "menu=hidden"
-    } > "$OUT/info/$paket"
+    python3 -I tools/loader/mkinfo.py "$TAB" "$paket" > "$OUT/info/$paket" || exit 1
 
     cp "$OUT/registry/usr/share/appreg/$paket/symbol" "$OUT/symbole/$paket" || {
         echo "== no registry symbol for $paket"; exit 1; }

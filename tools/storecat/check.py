@@ -1,6 +1,9 @@
 import os
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "appsmenu"))
+import roles as appsroles  # noqa: E402
+
 
 def rows(path, sep):
     out = []
@@ -46,35 +49,18 @@ def package_problems(root, tab):
     return
 
 
-NOT_STORE_APPS = {
-    "nedit": "internal twin of the editor",
-    "linuxrt": "runtime dependency of the Linux apps",
-    "mesa-virgl": "GPU runtime of the Linux apps",
-    "runtime-glibc-debian13": "glibc runtime of foreign Linux apps",
-    "zip": "command line tool",
-    "edit": "command line tool",
-    "massren": "command line tool",
-    "top": "command line tool",
-    "netview": "command line tool",
-    "netmon": "command line tool",
-    "themetest": "test tool",
-    "widgetdemo": "demo tool",
-    "run": "system part",
-    "osk": "system part",
-    "launcher": "system part",
-    "welcome": "system part",
-    "lock": "system part",
-    "widgets": "system part",
-    "installer": "system part",
-}
 RETIRED_PACKAGES = {"top", "netview", "netmon"}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
-LINUX_RUNTIMES = {"linuxrt", "mesa-virgl", "runtime-glibc-debian13"}
 LAUNCHER_PACKAGES = {"firefox"}
 STORE_CATEGORIES = {"System", "Productivity", "Media", "Internet", "Tools", "Development"}
 
 
+def not_store_apps(root):
+    return appsroles.not_in_catalog(root, appsroles.read_roles(root)[0])
+
+
 def catalog_problems(root, tab, view):
+    hidden_names = not_store_apps(root)
     console = {r[0] for r in rows(tab, "|") if len(r) > 6 and r[6] == "konsole"}
     for row in rows(view, "\t"):
         if row[0] != "A":
@@ -82,15 +68,16 @@ def catalog_problems(root, tab, view):
         short = row[1].rsplit(".", 1)[-1]
         if short in console:
             yield "catalog shows console tool %s in the app grid" % short
-        if short in NOT_STORE_APPS:
-            yield "catalog shows %s (%s) in the app grid" % (short, NOT_STORE_APPS[short])
+        if short in hidden_names:
+            yield "catalog shows %s (%s) in the app grid" % (short, hidden_names[short])
 
 
 def linux_app_names(root):
     path = os.path.join(root, LINUX_APPS)
     if not os.path.isfile(path):
         return set()
-    return {r[0] for r in rows(path, "\t")} | LINUX_RUNTIMES | LAUNCHER_PACKAGES
+    runtimes = {n for n, r in appsroles.read_roles(root)[0].items() if r == "runtime"}
+    return {r[0] for r in rows(path, "\t")} | runtimes | LAUNCHER_PACKAGES
 
 
 def linux_app_problems(root):

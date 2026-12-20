@@ -29,7 +29,7 @@ bundle_problem() {
     local b="$1/$2.osp" start
     [ -f "$b/INFO" ] || { echo "no INFO"; return; }
     grep -q '^name=' "$b/INFO" || { echo "INFO has no name="; return; }
-    grep -q '^menu=hidden' "$b/INFO" && { echo "menu=hidden"; return; }
+    grep -q '^role=\(system\|handler\|runtime\)' "$b/INFO" && { echo "role not app"; return; }
     start=$(grep -v '^#' "$b/start.txt" 2>/dev/null | head -1)
     [ -n "$start" ] || { echo "start.txt names no program"; return; }
     [ -f "kernel/user/$(basename "$start").fi" ] || [ "$(basename "$start")" = sh ] || { echo "no source for $start"; return; }
@@ -42,7 +42,7 @@ for app in $MENU_APPS; do
     [ -z "$why" ] && ok "$app: shippable start menu entry" || bad "$app: $why"
 done
 echo "== 1b. counter-proof: a hidden bundle is caught =="
-mkdir -p "$D/apps"; cp -a assets/apps/calc.osp "$D/apps/"; echo "menu=hidden" >> "$D/apps/calc.osp/INFO"
+mkdir -p "$D/apps"; cp -a assets/apps/calc.osp "$D/apps/"; echo "role=system" >> "$D/apps/calc.osp/INFO"
 [ -n "$(bundle_problem "$D/apps" calc)" ] && ok "hidden calc bundle is rejected" || bad "hidden calc bundle was accepted"
 grep -q 'STANDARD_APPS' tools/usbimg/build.sh && ok "build.sh ships STANDARD_APPS" || bad "build.sh does not use STANDARD_APPS"
 

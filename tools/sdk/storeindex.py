@@ -9,7 +9,7 @@ import sys
 from manifest import lint, normalize
 
 INDEX_SCHEMA = "orientos.store-index/2"
-PACKAGE_FIELDS = ("id", "name", "info", "keys", "version", "revision", "kind", "outputs", "menu",
+PACKAGE_FIELDS = ("id", "name", "info", "keys", "version", "revision", "kind", "outputs", "role",
                   "permissions", "services", "icon", "min_os", "needs", "native", "web")
 
 

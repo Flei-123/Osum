@@ -18,6 +18,7 @@ def missing_lines(fields, folder, kind):
         ("author", DEFAULT_AUTHOR),
         ("license", DEFAULT_LICENSE),
         ("kind", kind),
+        ("role", "app"),
         ("outputs", "native"),
     ]
     lines = ["%s=%s" % (k, v) for k, v in wanted if k not in fields]

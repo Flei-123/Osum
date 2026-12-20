@@ -815,7 +815,7 @@ for name in sorted(os.listdir('assets/apps')):
         continue
     base = os.path.join('assets/apps', name)
     first = next((z.strip() for z in open(os.path.join(base, 'start.txt'), encoding='ascii') if z.strip() and not z.startswith('#')), '')
-    hidden = any(z.strip() == 'menu=hidden' for z in open(os.path.join(base, 'INFO'), encoding='ascii'))
+    hidden = any(z.strip() in ('role=system', 'role=handler', 'role=runtime') for z in open(os.path.join(base, 'INFO'), encoding='ascii'))
     if first in progs and not hidden:
         n += 1
 print(n)

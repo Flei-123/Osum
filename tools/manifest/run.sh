@@ -42,7 +42,7 @@ s/^perm=.*/perm=hotkey/|has no web backend
 s/^perm=.*/perm=files.write/|unknown permission 'files.write'
 s/^perm=.*/perm=dialog,dialog/|permission 'dialog' twice
 s/^perm=.*/perm=notify/|has no web backend
-$a menu=maybe|menu: show|hidden
+s/^role=.*/role=maybe/|role: app|system|handler|runtime
 $a icon=../x.svg|icon
 s/^author=.*/author=/|missing or empty key 'author'
 /^kind=/d|missing or empty key 'kind'

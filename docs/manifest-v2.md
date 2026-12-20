@@ -14,9 +14,10 @@ a capability list), Firn services contract v1 (docs/services-contract.md in the 
 | key | rule | launcher | notes |
 |---|---|---|---|
 | `name` `info` `keys` `revision` | name 1..31, info 1..80, keys = search words, revision = whole number per release | yes (first 1023 octets) | `fassung` is the old spelling of `revision`: accepted, refused by `--strict`, rewritten by `osdk migrate` |
-| `exec` `icon` `net` `menu` `hideif` `autostart` (`default-on\|default-off\|never`) | as before; `menu=show\|hidden` | yes | `exec` = JSON `native.entry` (default `start`); `icon` = file in the bundle (`symbol.svg` for web) |
+| `exec` `icon` `net` `hideif` `autostart` (`default-on\|default-off\|never`) | as before | yes | `exec` = JSON `native.entry` (default `start`); `icon` = file in the bundle (`symbol.svg` for web) |
 | `manifest=2` `id` `version` | reverse-DNS id (last part = bundle name), `X.Y.Z` | no | required |
 | `author` `license` `min_os` `needs` | free text, SPDX, `N[.N[.N]]`, `os>=N` / `app:<id>>=N` | no | strict needs non-empty author and license |
+| `role` | what the package is to the user: `app` (default, listed everywhere), `system` (shell part: lock screen, start menu, run box, on-screen keyboard), `handler` (opens a file type, e.g. archives from the Explorer), `runtime` (support payload or test fixture) | yes (appdir reads it) | everything but `app` stays out of the start grid, the search, the Store grid and the task manager app list; replaces `menu=hidden`, one reader (`appdir.listed`) |
 | `kind` | `gui` window on the scene tree, `app` console/daemon, `service` bus service (needs `service=`) | no | strict: required; without it `service=` implies `service`, else `app` |
 | `outputs` | `native`, `web` or both | no | strict: required; default `native`; a `service` has no web output |
 | `perm` | catalogue below | no | ceiling of the app |
@@ -62,7 +63,7 @@ and `fetch` (net).
     osdk.py new <id> [--kind] [--outputs native,web] [--author]
     storeindex.py <dirs|INFO...> [--system] [--opk DIR] [--require-files] [--out F]   store index (orientos.store-index/2)
 
-Store index: sorted packages with the normalized fields (id, name, info, keys, version, revision, kind, outputs, menu,
+Store index: sorted packages with the normalized fields (id, name, info, keys, version, revision, kind, outputs, role,
 permissions, services, native, web) and, with `--opk`, `file{name,sha256,size}` for `<bundle>-<version>.opk`. The signed
 LISTING/VERZEICHNIS (OTA3/OTA2 rows: name version sha size file platform) is unchanged on purpose; the index is
 UNSIGNED and informational until a Boss decision signs it with the listing key (open point).

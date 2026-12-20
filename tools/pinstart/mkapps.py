@@ -12,7 +12,7 @@ import build  # noqa: E402
 COLOR = (255, 0, 255, 255)
 # The store feed still lists twins that apps.tab no longer ships; appreg's alias.tsv maps them onto the real bundle.
 STORE_ONLY_ROWS = {
-    "trash": ["trash", "trashbin", "1.0.0", "Papierkorb", "Gelöschte Dateien ansehen und zurückholen", "papierkorb,trash"],
+    "trash": ["trash", "trashbin", "1.0.0", "Papierkorb", "Gelöschte Dateien ansehen und zurückholen", "papierkorb,trash", "fenster", "app"],
 }
 
 
@@ -32,7 +32,7 @@ def main(argv):
         shutil.rmtree(pkg, ignore_errors=True)
         os.makedirs(os.path.join(pkg, "data"))
         with open(os.path.join(pkg, "INFO"), "w") as f:
-            f.write("name=%s\ninfo=%s\nkeys=%s\nrevision=1\n" % (row[3], row[4], row[5]))
+            f.write("name=%s\ninfo=%s\nkeys=%s\nrevision=1\nrole=%s\n" % (row[3], row[4], row[5], row[7]))
         with open(os.path.join(pkg, "start.txt"), "w") as f:
             f.write("/bin/%s\n" % (os.environ.get("PINSTART_BIN_" + app) or row[1]))
         with open(os.path.join(pkg, "data", "README"), "w") as f:
