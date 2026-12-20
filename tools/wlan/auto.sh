@@ -327,7 +327,7 @@ hasnot "$C" 'wlan: fw dead' "fwa control: no recovery without the assert word"
 hasnot "$C" 'wlan: recover reload' "fwa control: no reload without the assert word"
 echo "-- scm: the first scans miss the saved network (passive 5 GHz pass misses the beacon): one attempt rescans and joins, no failed attempt"
 image scm "$T/good.conf" || bad "image scm"
-run scm "iwlfhtest iwlfhbind fakescanmiss"
+run scm "iwlfhtest iwlfhbind fakescanmiss logdebug"
 SCM="$T/scm.klar"
 has "$SCM" 'auto=up rc=0 tries=1 ' "scm: joined on the first attempt"
 has "$SCM" 'fakeap: m4 ok' "scm: 4-way handshake completed"
@@ -340,7 +340,7 @@ grep -q '^const FIND_SCANS: u64 = 1$' "$T/mutlib/wlan/join.fi" && ok "scmx: muta
 KERNEL_FIRNLIB="$T/mutlib" ./tools/build-kernel.sh "$T/mk.img" --stufe 0 --testbed > "$T/mk.txt" 2>&1 \
     && ok "scmx: mutant kernel builds" || { bad "scmx: mutant kernel build"; tail -5 "$T/mk.txt"; }
 image scx "$T/good.conf" || bad "image scx"
-KIMG="$T/mk.img" run scx "iwlfhtest iwlfhbind fakescanmiss"
+KIMG="$T/mk.img" run scx "iwlfhtest iwlfhbind fakescanmiss logdebug"
 SCX="$T/scx.klar"
 has "$SCX" 'auto attempt failed, -rc and state: 102 6' "scmx: single-scan join fails with no-network"
 has "$SCX" 'scan without the saved network' "scmx: the miss is reported with the scan result counts"
