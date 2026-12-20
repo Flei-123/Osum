@@ -100,7 +100,7 @@ open(out + "/shadow", "w").write("root:%s:0:0:99999:7:::\n" % record)
 PY
     OSUM_ACCEL=kvm bash tools/alltag/build.sh "$dir" kbd=yes uitrace=yes warten=6 res=1280x800 uiscale=1 bloecke=32768 \
         extra="wigapp=/bin/lock wighalt=$LOCK_HALT acpiev" progs="lock theme sh echo ls cat" \
-        xfile=/etc/shadow="$OUT/shadow" xfile=/etc/wallpaper=assets/wallpaper-sea.osym \
+        xfile=/etc/shadow="$OUT/shadow" xfile=/etc/wallpaper=assets/wallpaper-sea.jpg \
         qemu="$qargs" drive="$dir.book" > "$OUT/$name.log" 2>&1
 }
 

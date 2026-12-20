@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/uikit/wpimage.fi -- THE wallpaper loader: desktop, slideshow, lock screen, sign-in screen and the icon window
+// all get their picture here, so every one of them is sharp on every screen size.
+//
+//     wpimage.load(path, target_w, target_h) -> bool   -- then pixels() / width() / height()
+//
+// File kinds (sniffed, not by name): OSWG recipe (lib/wallgen, rendered at the target size, bounded), OSYM (raw B G R A),
+// PNG, baseline JPEG. A picture bigger than the target is shrunk ONCE here with an area filter (wpshrink) until it just
+// covers the target; a smaller one is kept as it is and enlarged by uiwallpaper/backdrop. The result is a buffer owned by
+// this module; the next successful load frees the previous one. A failed load changes nothing.
+profile app
+
+import ulib
+import std.rt
+import libc.io
+import libc.regio
+import libc.memcopy
+import wallgen.wallgen
+import image
+import jpeg
+import uikit.wpshrink
+
+export { load, pixels, width, height, MAX_FILE_BYTES, MAX_SOURCE_PIXELS }
+
+// mmap is lazy: the file buffer only costs what the file really holds.
+const MAX_FILE_BYTES: u64 = 16777216
+// Decoded RGBA of the largest accepted source is 48 MiB; with the shrunk copy the peak stays far below the 90 MiB image budget.
+const MAX_SOURCE_PIXELS: u64 = 12000000
+const OSYM_HEADER_BYTES: u64 = 12
+const PIXEL_BYTES: u64 = 4
+// Recipes are smooth procedural pictures: bounded size keeps the render (about 1 us per pixel on the host) short.
+const RECIPE_MIN_W: u64 = 480
+const RECIPE_MAX_W: u64 = 960
+const RECIPE_ASPECT_W: u64 = 16
+const RECIPE_ASPECT_H: u64 = 9
+
+static mut own_ptr: u64 = 0
+static mut own_bytes: u64 = 0
+static mut own_w: u64 = 0
+static mut own_h: u64 = 0
+
+// Temporaries of one load: the file bytes, and the decoded picture (0 when the pixels sit inside the file, as with OSYM).
+static mut file_ptr: u64 = 0
+static mut file_len: u64 = 0
+static mut dec_ptr: u64 = 0
+static mut dec_bytes: u64 = 0
+static mut src_ptr: u64 = 0
+static mut src_w: u64 = 0
+static mut src_h: u64 = 0
+
+fn pixels() -> u64 {
+    return own_ptr
+}
+
+fn width() -> u64 {
+    return own_w
+}
+
+fn height() -> u64 {
+    return own_h
+}
+
+fn release_temps() {
+    if file_ptr != 0 {
+        rt.heap_free(file_ptr, MAX_FILE_BYTES as usize)
+    }
+    if dec_ptr != 0 {
+        rt.heap_free(dec_ptr, dec_bytes as usize)
+    }
+    file_ptr = 0
+    file_len = 0
+    dec_ptr = 0
+    dec_bytes = 0
+}
+
+fn read_file(path: u64) -> bool {
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    file_ptr = rt.heap_alloc(MAX_FILE_BYTES as usize) as u64
+    if file_ptr == 0 {
+        io.close(fd)
+        return false
+    }
+    var more: bool = true
+    while more {
+        let got: u64 = io.read(fd, file_ptr + file_len, MAX_FILE_BYTES - file_len)
+        if ulib.bad(got) || got == 0 {
+            more = false
+        } else {
+            file_len = file_len + got
+        }
+    }
+    io.close(fd)
+    // A full buffer means the file may have been cut off: refuse it instead of showing half a picture.
+    return file_len >= OSYM_HEADER_BYTES && file_len < MAX_FILE_BYTES
+}
+
+fn dec_alloc(w: u64, h: u64) -> bool {
+    if w == 0 || h == 0 || w * h > MAX_SOURCE_PIXELS {
+        return false
+    }
+    dec_bytes = w * h * PIXEL_BYTES
+    dec_ptr = rt.heap_alloc(dec_bytes as usize) as u64
+    if dec_ptr == 0 {
+        return false
+    }
+    src_ptr = dec_ptr
+    src_w = w
+    src_h = h
+    return true
+}
+
+// The decoders report the size when the output capacity is 0 (error E_BIG with the size set): ask first, then allocate.
+fn decode_png() -> bool {
+    if image.png_read(file_ptr, file_len, 0, 0) || image.err() != image.E_BIG {
+        return false
+    }
+    if !dec_alloc(image.width(), image.height()) {
+        return false
+    }
+    return image.png_read(file_ptr, file_len, dec_ptr, dec_bytes)
+}
+
+fn decode_jpeg() -> bool {
+    if jpeg.jpeg_read(file_ptr, file_len, 0, 0) || jpeg.err() != jpeg.E_BIG {
+        return false
+    }
+    if !dec_alloc(jpeg.width(), jpeg.height()) {
+        return false
+    }
+    return jpeg.jpeg_read(file_ptr, file_len, dec_ptr, dec_bytes)
+}
+
+// OSYM keeps its pixels inside the file buffer: no copy until the final buffer is made.
+fn decode_osym() -> bool {
+    let w: u64 = regio.read32_at(file_ptr, 4)
+    let h: u64 = regio.read32_at(file_ptr, 8)
+    if w == 0 || h == 0 || w * h > MAX_SOURCE_PIXELS {
+        return false
+    }
+    if OSYM_HEADER_BYTES + w * h * PIXEL_BYTES > file_len {
+        return false
+    }
+    src_ptr = file_ptr + OSYM_HEADER_BYTES
+    src_w = w
+    src_h = h
+    return true
+}
+
+fn recipe_width(tw: u64, th: u64) -> u64 {
+    var w: u64 = th * RECIPE_ASPECT_W / RECIPE_ASPECT_H
+    if tw > w {
+        w = tw
+    }
+    if w < RECIPE_MIN_W {
+        return RECIPE_MIN_W
+    }
+    if w > RECIPE_MAX_W {
+        return RECIPE_MAX_W
+    }
+    return w
+}
+
+fn decode_recipe(tw: u64, th: u64) -> bool {
+    let w: u64 = recipe_width(tw, th)
+    let h: u64 = w * RECIPE_ASPECT_H / RECIPE_ASPECT_W
+    if !dec_alloc(w, h) {
+        return false
+    }
+    return wallgen.render(file_ptr, dec_ptr, w, h)
+}
+
+fn is_osym() -> bool {
+    return regio.read32_at(file_ptr, 0) == 0x4D59534F
+}
+
+fn decode(tw: u64, th: u64) -> bool {
+    if wallgen.is_recipe(file_ptr) {
+        return decode_recipe(tw, th)
+    }
+    if is_osym() {
+        return decode_osym()
+    }
+    if image.ist_png(file_ptr, file_len) {
+        return decode_png()
+    }
+    if jpeg.ist_jpeg(file_ptr, file_len) {
+        return decode_jpeg()
+    }
+    return false
+}
+
+fn own_replace(p: u64, bytes: u64, w: u64, h: u64) {
+    if own_ptr != 0 {
+        rt.heap_free(own_ptr, own_bytes as usize)
+    }
+    own_ptr = p
+    own_bytes = bytes
+    own_w = w
+    own_h = h
+}
+
+// Final buffer from the decoded source: shrunk to cover the target, or the decoded buffer itself, or a copy of the OSYM pixels.
+fn finish(tw: u64, th: u64) -> bool {
+    let nw: u64 = wpshrink.cover_w(src_w, src_h, tw, th)
+    let nh: u64 = wpshrink.cover_h(src_w, src_h, tw, th)
+    if nw == src_w && nh == src_h && src_ptr == dec_ptr {
+        own_replace(dec_ptr, dec_bytes, src_w, src_h)
+        dec_ptr = 0
+        return true
+    }
+    let bytes: u64 = nw * nh * PIXEL_BYTES
+    let p: u64 = rt.heap_alloc(bytes as usize) as u64
+    if p == 0 {
+        return false
+    }
+    if nw == src_w && nh == src_h {
+        memcopy.copy(p, src_ptr, bytes)
+    } else {
+        wpshrink.box_scale(src_ptr, src_w, src_h, p, nw, nh)
+    }
+    own_replace(p, bytes, nw, nh)
+    return true
+}
+
+fn load(path: u64, target_w: u64, target_h: u64) -> bool {
+    if target_w == 0 || target_h == 0 {
+        return false
+    }
+    let ok: bool = read_file(path) && decode(target_w, target_h) && finish(target_w, target_h)
+    release_temps()
+    return ok
+}

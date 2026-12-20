@@ -213,7 +213,7 @@ if [ "$startstyle" = list ]; then
     printf 'style=list\n' > "$OUT/startmenu.conf"
     ARGS+=("/etc/startmenu.conf=$OUT/startmenu.conf@0644")
 fi
-WALL=${wallpaper:-assets/wallpaper-sea.osym}
+WALL=${wallpaper:-assets/wallpaper-sea.jpg}
 [ -f "$WALL" ] && ARGS+=("/etc/wallpaper=$WALL@0644")
 if [ -f "$OUT/uitrace" ]; then
     ARGS+=("/etc/uitrace=$OUT/uitrace@0644")

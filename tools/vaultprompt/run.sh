@@ -190,7 +190,7 @@ cwin() { # name secs keys...
     for c in "$@"; do m="$m mon=sendkey\ $c mon=warte\ 1"; done
     eval bash "$B2" "$TMPD/$nm" kbd=yes uitrace=yes lang=en warten=10 \
         extra=\"wigapp=/bin/vaultprompt,reveal,github.com,alice,-,$secs\" progs=\"$CPROGS\" \
-        xfile=/etc/wallpaper=assets/wallpaper-sea.osym $m > "$TMPD/$nm.log" 2>&1
+        xfile=/etc/wallpaper=assets/wallpaper-sea.jpg $m > "$TMPD/$nm.log" 2>&1
 }
 cwin c1 60
 S=$TMPD/c1/serial.txt

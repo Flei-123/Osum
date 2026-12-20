@@ -64,7 +64,7 @@ live() {
         xdir=/proc xdir=/dev xdir=/etc xdir=/apps xdir=/apps/certus.osp \
         "xfile=/apps/certus.osp/start=$CERTUS_ELF@0755" "xfile=/apps/certus.osp/INFO=pakete/certus/INFO" \
         "xfile=/etc/vuihost.script=$TMPD/vuihost.script" \
-        "xfile=/etc/wallpaper=assets/wallpaper-sea.osym" \
+        "xfile=/etc/wallpaper=assets/wallpaper-sea.jpg" \
         "xfile=/etc/handlers.conf=${HC:-etc/handlers.conf}" \
         "qemu=-netdev user,id=n0 -device e1000,netdev=n0,mac=52:54:00:0a:0b:0c" \
         warten=25 > "$TMPD/$nm.log" 2>&1

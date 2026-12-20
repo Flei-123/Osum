@@ -19,7 +19,7 @@ frame() {
 echo "== host: every style renders, moves, ends on the login picture =="
 "$FIRNC" --profile=app --opt-level=release-fast tools/bootanim/render.fi -o "$H_DIR/render" > "$H_DIR/build.log" 2>&1 && ok "renderer builds" || { bad "renderer does not build"; grep -v '^warning' "$H_DIR/build.log" | head; }
 python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$H_DIR/logo" > /dev/null
-ffmpeg -v error -y -i assets/ref/sea-wallpaper.jpg -vf "scale=$W:$H:force_original_aspect_ratio=increase,crop=$W:$H" -pix_fmt bgr0 -f rawvideo "$H_DIR/target"
+ffmpeg -v error -y -i assets/wallpaper-sea.jpg -vf "scale=$W:$H:force_original_aspect_ratio=increase,crop=$W:$H" -pix_fmt bgr0 -f rawvideo "$H_DIR/target"
 for s in $STYLES; do
     frame "$s" 30; frame "$s" 90; frame "$s" 150; frame "$s" 290
     python3 -I tools/bootanim/shots.py moved "$H_DIR/$s-30.raw" "$H_DIR/$s-90.raw" ${W}x$H && ok "$s: picture changes over time" || bad "$s: frozen"
@@ -33,7 +33,7 @@ frame mix 90
 cmp -s "$H_DIR/bogus-90.raw" "$H_DIR/mix-90.raw" && ok "unknown style name falls back to the default (mix)" || bad "unknown style name not mapped to the default"
 
 echo "== host: frame budget at 1920x1080 (release-fast, ${BUDGET_MS} ms) =="
-ffmpeg -v error -y -i assets/ref/sea-wallpaper.jpg -vf "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080" -pix_fmt bgr0 -f rawvideo "$H_DIR/target"
+ffmpeg -v error -y -i assets/wallpaper-sea.jpg -vf "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080" -pix_fmt bgr0 -f rawvideo "$H_DIR/target"
 for s in $STYLES; do
     t0=$(date +%s%N)
     "$H_DIR/render" "$H_DIR/logo" "$H_DIR/target" "$s" 1920 1080 150 $FPS 120 > /dev/null

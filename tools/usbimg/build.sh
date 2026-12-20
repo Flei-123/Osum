@@ -651,9 +651,9 @@ sagen "driver tiers $DRIVER_TIERS"
 # assets/WALLPAPER-SEA.txt): the desktop paints it, the lock screen and the
 # sign-in screen paint it blurred. The user's own picture (settings) replaces
 # the same file. IMAGE_NO_WALLPAPER=1 leaves it out (the gradient of the scheme).
-if [ "${IMAGE_NO_WALLPAPER:-0}" != "1" ] && [ -f assets/wallpaper-sea.osym ]; then
-    ARGS+=("/etc/wallpaper=assets/wallpaper-sea.osym@0644")
-    echo "   wallpaper  assets/wallpaper-sea.osym (the sea)"
+if [ "${IMAGE_NO_WALLPAPER:-0}" != "1" ] && [ -f assets/wallpaper-sea.jpg ]; then
+    ARGS+=("/etc/wallpaper=assets/wallpaper-sea.jpg@0644")
+    echo "   wallpaper  assets/wallpaper-sea.jpg (the sea)"
 fi
 ARGS+=(/etc/wallpapers/)
 for w_ in assets/wallpapers/*.wall; do
@@ -692,7 +692,7 @@ ARGS+=(/etc/editions/ "/etc/editions/index=$OUT/editions/index")
 for e_ in $(cat "$OUT/editions/index"); do
     ARGS+=("/etc/editions/$e_/" "/etc/editions/$e_/edition.conf=$OUT/editions/$e_/edition.conf")
 done
-[ -f assets/wallpaper-sea.osym ] && ARGS+=("/etc/wallpapers/sea.osym=assets/wallpaper-sea.osym@0644")
+[ -f assets/wallpaper-sea.jpg ] && ARGS+=("/etc/wallpapers/sea.jpg=assets/wallpaper-sea.jpg@0644")
 ARGS+=(/etc/netview/)
 for q in $SYMBOLE; do ARGS+=("/etc/netview/$q=$OUT/icons/$q"); done
 ARGS+=(/usr/ /usr/share/ /usr/share/locale/

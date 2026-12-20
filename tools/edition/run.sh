@@ -68,8 +68,8 @@ THEME_DEFAULT=assets/themes/tageslicht.preset
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 40000 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
     /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ /etc/editions/ "/etc/editions/index=$T/ed/index" \
-    /etc/wallpapers/ "/etc/wallpapers/nebula.wall=assets/wallpapers/nebula.wall" "/etc/wallpapers/sea.osym=assets/wallpaper-sea.osym" \
-    "/etc/theme.conf=$THEME_DEFAULT" "/etc/wallpaper=assets/wallpaper-sea.osym" \
+    /etc/wallpapers/ "/etc/wallpapers/nebula.wall=assets/wallpapers/nebula.wall" "/etc/wallpapers/sea.jpg=assets/wallpaper-sea.jpg" \
+    "/etc/theme.conf=$THEME_DEFAULT" "/etc/wallpaper=assets/wallpaper-sea.jpg" \
     "${ARGS[@]}" $(for p in $PROGS; do echo "/bin/$p=$T/bin/$p.elf"; done) \
     "/t/s.sh=$T/s.sh" > "$T/mkfs.txt" 2>&1 || tail -3 "$T/mkfs.txt"
 timeout 300 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$T/k0.img" -m 512 \

@@ -1,0 +1,121 @@
+// expect_exit: 0
+import std.rt
+import uikit.wpshrink
+
+const OPAQUE: u64 = 0xFF000000
+const PIXEL_BYTES: u64 = 4
+
+static mut failures: i32 = 0
+
+fn check(name: str, ok: bool) {
+    if !ok {
+        failures += 1
+        rt.write_everything(1, "  FAIL  ".p as u64, 8)
+        rt.write_everything(1, name.p as u64, name.n)
+        rt.write_everything(1, "\n".p as u64, 1)
+    }
+}
+
+fn alloc_px(w: u64, h: u64) -> u64 {
+    return rt.heap_alloc((w * h * PIXEL_BYTES) as usize) as u64
+}
+
+fn put(p: u64, w: u64, x: u64, y: u64, v: u64) {
+    *((p + (y * w + x) * PIXEL_BYTES) as *mut u32) = v as u32
+}
+
+fn get(p: u64, w: u64, x: u64, y: u64) -> u64 {
+    return (*((p + (y * w + x) * PIXEL_BYTES) as *mut u32)) as u64
+}
+
+fn gray(v: u64) -> u64 {
+    return OPAQUE | (v << 16) | (v << 8) | v
+}
+
+fn test_dims() {
+    // 2000x1000 onto 1000x800: the height limits (ratio 1.25 < 2), the width stays larger than the target
+    check("cover w height-limited", wpshrink.cover_w(2000, 1000, 1000, 800) == 1600)
+    check("cover h height-limited", wpshrink.cover_h(2000, 1000, 1000, 800) == 800)
+    // 2000x1500 onto 1000x300: the width limits (ratio 2 < 5)
+    check("cover w width-limited", wpshrink.cover_w(2000, 1500, 1000, 300) == 1000)
+    check("cover h width-limited", wpshrink.cover_h(2000, 1500, 1000, 300) == 750)
+    // smaller than the target in one side: never shrunk
+    check("small side keeps w", wpshrink.cover_w(1146, 645, 2496, 1664) == 1146)
+    check("small side keeps h", wpshrink.cover_h(1146, 645, 2496, 1664) == 645)
+    check("one side small keeps w", wpshrink.cover_w(3000, 600, 1000, 800) == 3000)
+    // the shrunk picture still covers the target
+    check("covers w", wpshrink.cover_w(3840, 2160, 2496, 1664) >= 2496)
+    check("covers h", wpshrink.cover_h(3840, 2160, 2496, 1664) >= 1664)
+}
+
+fn test_flat() {
+    let src: u64 = alloc_px(64, 48)
+    let dst: u64 = alloc_px(16, 12)
+    var i: u64 = 0
+    while i < 64 * 48 {
+        *((src + i * PIXEL_BYTES) as *mut u32) = gray(77) as u32
+        i = i + 1
+    }
+    wpshrink.box_scale(src, 64, 48, dst, 16, 12)
+    var same: bool = true
+    i = 0
+    while i < 16 * 12 {
+        if (*((dst + i * PIXEL_BYTES) as *mut u32)) as u64 != gray(77) {
+            same = false
+        }
+        i = i + 1
+    }
+    check("flat picture stays flat and opaque", same)
+}
+
+// A 1-pixel black/white chequer shrunk by 2 must become uniform grey: the filter averages, it does not pick a pixel.
+fn test_average() {
+    let src: u64 = alloc_px(32, 32)
+    let dst: u64 = alloc_px(16, 16)
+    var y: u64 = 0
+    while y < 32 {
+        var x: u64 = 0
+        while x < 32 {
+            var v: u64 = 0
+            if (x + y) % 2 == 0 {
+                v = 200
+            }
+            put(src, 32, x, y, gray(v))
+            x = x + 1
+        }
+        y = y + 1
+    }
+    wpshrink.box_scale(src, 32, 32, dst, 16, 16)
+    check("chequer averages to 100", get(dst, 16, 5, 7) == gray(100))
+    check("chequer corner averages to 100", get(dst, 16, 15, 15) == gray(100))
+}
+
+// Odd ratio: every destination pixel owns at least one source pixel and nothing reads outside the source.
+fn test_odd_ratio() {
+    let src: u64 = alloc_px(7, 5)
+    let dst: u64 = alloc_px(3, 2)
+    var i: u64 = 0
+    while i < 35 {
+        *((src + i * PIXEL_BYTES) as *mut u32) = gray(10 + i) as u32
+        i = i + 1
+    }
+    wpshrink.box_scale(src, 7, 5, dst, 3, 2)
+    var ok: bool = true
+    i = 0
+    while i < 6 {
+        let c: u64 = (*((dst + i * PIXEL_BYTES) as *mut u32)) as u64
+        if (c >> 24) != 255 || (c & 255) < 10 || (c & 255) > 44 {
+            ok = false
+        }
+        i = i + 1
+    }
+    check("odd ratio stays in range", ok)
+}
+
+fn main() -> i32 {
+    test_dims()
+    test_flat()
+    test_average()
+    test_odd_ratio()
+    return failures
+}

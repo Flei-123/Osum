@@ -38,7 +38,7 @@ shoot_login() {
     bash "$B" "$OUT/$nm" scheme="$scheme" mode=dark kbd=yes uitrace=yes warten=12 bloecke=32768 \
         extra="wigapp=/bin/$app wighalt=100" progs="$app theme sh echo ls cat" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" passwdfile="$OUT/passwd" \
-        xfile=/etc/wallpaper=assets/wallpaper-sea.osym \
+        xfile=/etc/wallpaper=assets/wallpaper-sea.jpg \
         mon=warte\ 3 mon=sendkey\ a mon=warte\ 1 mon=sendkey\ b mon=warte\ 1 mon=mouse_move\ -4000\ -4000 mon=warte\ 1 \
         > "$OUT/$nm.log" 2>&1
 }
@@ -57,7 +57,7 @@ shoot_vault() {
         "progs=vaultui vaultd vaultctl pinctl vuihost theme" \
         xdir=/proc xdir=/dev xdir=/secrets xdir=/etc/vault \
         "xfile=/etc/vuihost.script=$OUT/vuihost.script" "xfile=/etc/vault/kdf=$OUT/kdf" \
-        "xfile=/etc/wallpaper=assets/wallpaper-sea.osym" \
+        "xfile=/etc/wallpaper=assets/wallpaper-sea.jpg" \
         "qemu=-chardev socket,id=chrtpm,path=$sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0" \
         warten=4 mon=warte\ 6 > "$OUT/$nm.log" 2>&1
 }

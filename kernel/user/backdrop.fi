@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ================================================ r383: THE BACKDROP
 // kernel/user/backdrop.fi -- a wallpaper behind a whole-screen window (lock screen, sign-in screen):
-// `/etc/wallpaper` (the same file the desktop paints, magic OSYM, B G R A, or an OSWG recipe of lib/wallgen),
+// `/etc/wallpaper` (the same file the desktop paints; loaded by uikit/wpimage: recipe, OSYM, PNG or JPEG),
 // blurred once at load, dimmed a little, and scaled to the window "to cover"
-// with a bilinear filter on every frame. The source is small (480 x 270), so
-// a frame is one pass over the window's pixels and no second full-size buffer
-// is needed (the canvas alone is 4 MiB).
+// with a bilinear filter on every frame (a picture that covers the window is shrunk once by the loader).
 //
 //     backdrop.load(path, blur_radius, dim_256)   -- once, after the window is open
 //     (fuiapp.frame_begin then paints the picture instead of the flat colour)
@@ -13,12 +11,10 @@
 // No file, a wrong head or no memory: nothing changes, the flat colour stays.
 profile app
 
-import ulib
 import std.rt
-import libc.io
 import fuiapp
 import fuiapp.host.hcontrol
-import wallgen.wallgen
+import uikit.wpimage
 
 export { load, flat, off, glass_slab, glass_bump }
 
@@ -31,7 +27,6 @@ static mut bd_w: u64 = 0
 static mut bd_h: u64 = 0
 static mut bd_tab: u64 = 0 // per destination column: (x0 << 8) | fraction
 static mut bd_tabw: u64 = 0
-static mut bd_hdr: [u8; 12] = [0 as u8; 12]
 static mut bd_line: u64 = 0
 // W-LOGIN: the finished wallpaper picture of the window, kept once: every later
 // picture (caret blink, a click, the clock) copies it instead of running the
@@ -39,13 +34,6 @@ static mut bd_line: u64 = 0
 static mut bd_cache: u64 = 0
 static mut bd_cw: u64 = 0
 static mut bd_ch: u64 = 0
-
-fn bd_u32(p: u64) -> u64 {
-    return (__mmio_read8((p) as *mut u8) as u64)
-        | ((__mmio_read8((p + 1) as *mut u8) as u64) << 8)
-        | ((__mmio_read8((p + 2) as *mut u8) as u64) << 16)
-        | ((__mmio_read8((p + 3) as *mut u8) as u64) << 24)
-}
 
 // One box-blur pass over rows (stride 4 octets) or columns (stride row
 // length), radius r, per channel, edges clamped. `n` = pixels in the line,
@@ -186,31 +174,21 @@ fn bd_shade(dim: u64) {
     }
 }
 
-fn bd_read_image(fd: u64, h: u64) -> u64 {
-    if bd_hdr[0 as usize] != 79 as u8 || bd_hdr[1 as usize] != 83 as u8
-        || bd_hdr[2 as usize] != 89 as u8 || bd_hdr[3 as usize] != 77 as u8 {
-        io.close(fd)
-        return 0
+// A blurred picture has no detail left to lose: it is loaded small (the blur radius counts in these pixels, and the pass
+// stays cheap). A sharp one (blur 0, the icon window) gets the screen size like the desktop.
+const BLUR_COVER_W: u64 = 640
+const BLUR_COVER_H: u64 = 360
+const LINE_BYTES_MIN: u64 = 1024
+
+fn bd_line_alloc(iw: u64, ih: u64) -> u64 {
+    var n: u64 = LINE_BYTES_MIN
+    if iw > n {
+        n = iw
     }
-    let iw: u64 = bd_u32(h + 4)
-    let ih: u64 = bd_u32(h + 8)
-    if iw < 8 || ih < 8 || iw > 640 || ih > 480 {
-        io.close(fd)
-        return 0
+    if ih > n {
+        n = ih
     }
-    let bytes: u64 = iw * ih * 4
-    let p: u64 = rt.heap_alloc(bytes as usize) as u64
-    if p == 0 {
-        io.close(fd)
-        return 0
-    }
-    let g: u64 = io.read_full(fd, p, bytes)
-    io.close(fd)
-    if ulib.bad(g) || g < bytes {
-        rt.heap_free(p, bytes as usize)
-        return 0
-    }
-    return p
+    return rt.heap_alloc(n as usize) as u64
 }
 
 fn load(path: u64, blur_r: u64, dim: u64) -> bool {
@@ -220,40 +198,22 @@ fn load(path: u64, blur_r: u64, dim: u64) -> bool {
     if s_w == 0 || s_h == 0 || s_px == 0 {
         return false
     }
-    let fd: u64 = io.open(path, 0)
-    if ulib.bad(fd) {
+    var tw: u64 = s_w
+    var th: u64 = s_h
+    if blur_r > 0 {
+        tw = BLUR_COVER_W
+        th = BLUR_COVER_H
+    }
+    if !wpimage.load(path, tw, th) {
         return false
     }
-    let h: u64 = (&bd_hdr[0 as usize]) as u64
-    let n: u64 = io.read_full(fd, h, 12)
-    if ulib.bad(n) || n < 12 {
-        io.close(fd)
-        return false
-    }
-    var p: u64 = 0
-    var iw: u64 = wallgen.WIDTH
-    var ih: u64 = wallgen.HEIGHT
-    if wallgen.is_recipe(h) {
-        io.close(fd)
-        p = rt.heap_alloc((iw * ih * 4) as usize) as u64
-        if p == 0 || !wallgen.render(h, p, iw, ih) {
-            return false
-        }
-    } else {
-        p = bd_read_image(fd, h)
-        iw = bd_u32(h + 4)
-        ih = bd_u32(h + 8)
-        if p == 0 {
-            return false
-        }
-    }
-    let line: u64 = rt.heap_alloc(1024) as u64
+    let line: u64 = bd_line_alloc(wpimage.width(), wpimage.height())
     if line == 0 {
         return false
     }
-    bd_px = p
-    bd_w = iw
-    bd_h = ih
+    bd_px = wpimage.pixels()
+    bd_w = wpimage.width()
+    bd_h = wpimage.height()
     bd_line = line
     bd_blur(blur_r, 2)
     bd_shade(dim)

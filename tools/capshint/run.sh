@@ -38,7 +38,7 @@ SEOF
         bash tools/design/eh6.sh "$OUT/$nm" res=1280x800 accel=kvm tafel=nein mode="$mode" \
         moreprogs="$app" "extra=vfs wigapp=/bin/$app wighalt=100 lang=en" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" \
-        xfile=/etc/wallpaper="$tree/assets/wallpaper-sea.osym" \
+        xfile=/etc/wallpaper="$tree/assets/wallpaper-sea.jpg" \
         drehbuch="$OUT/$nm.txt" > "$OUT/$nm.log" 2>&1)
     rm -rf "$OUT/$nm.build"
 }

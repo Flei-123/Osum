@@ -27,7 +27,7 @@ run_case() { # name app mode [extra xfile...]
     bash tools/alltag/build.sh "$OUT/$nm" mode="$mode" kbd=yes uitrace=yes warten=12 bloecke=32768 \
         extra="wigapp=/bin/$app wighalt=100" progs="$app theme sh echo ls cat" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" passwdfile="$OUT/passwd" \
-        xfile=/etc/wallpaper=assets/wallpaper-sea.osym "$@" \
+        xfile=/etc/wallpaper=assets/wallpaper-sea.jpg "$@" \
         mon=warte\ 3 mon=sendkey\ a mon=warte\ 1 mon=sendkey\ b mon=warte\ 1 mon=sendkey\ c mon=warte\ 1 mon=mouse_move\ -4000\ -4000 mon=warte\ 1 \
         > "$OUT/$nm.log" 2>&1
     [ -s "$OUT/$nm/desktop.ppm" ] || { echo "  FAIL  $nm: no screenshot"; fail=$((fail+1)); return 1; }

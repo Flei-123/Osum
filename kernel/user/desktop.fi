@@ -23,7 +23,7 @@ import fuiglyph
 import fuiscene
 import fuiscene.uipopmenu
 import uikit.uiwallpaper
-import wallgen.wallgen
+import uikit.wpimage
 import wpe.wpeengine
 import msg
 import kbdconf
@@ -37,17 +37,12 @@ export { u_start }
 
 static mut k_title: [u8; 14] = "desktop.title\0"
 
-const IMAGE_MAX_W: u64 = 480
-const IMAGE_MAX_H: u64 = 300
-
 static mut w_h: u64 = 0
 static mut w_shared: u64 = 0 // COMPOSITOR r486: 1 = the window paints from a shared buffer (no WIG_BLIT)
 static mut w_shp: u64 = 0 // r1004: the shared buffer of the window (kept to remake it after a resolution change)
 static mut w_shb: u64 = 0
 static mut sw: u64 = 0
 static mut sh: u64 = 0
-static mut image_bytes: u64 = 0 // size of the mapping behind `image`
-static mut head: [u8; 16] = [0 as u8; 16]
 static mut ev: [u8; 16] = [0 as u8; 16]
 
 static mut s_dbg: u64 = 0
@@ -95,75 +90,12 @@ fn nl() {
     lineout.end_line()
 }
 
-fn u32_at(p: u64) -> u64 {
-    return (__mmio_read8((p) as *mut u8) as u64)
-        | ((__mmio_read8((p + 1) as *mut u8) as u64) << 8)
-        | ((__mmio_read8((p + 2) as *mut u8) as u64) << 16)
-        | ((__mmio_read8((p + 3) as *mut u8) as u64) << 24)
-}
-
-fn image_map(bytes: u64) -> u64 {
-    // reload (desktop context menu): a picture that fits into the old mapping reuses it -- a process has no unmap for these
-    if uiwallpaper.image_ptr() != 0 && bytes <= image_bytes {
-        return uiwallpaper.image_ptr()
-    }
-    let p: u64 = hosthead.map_surface(bytes)
-    if p != 0 {
-        image_bytes = bytes
-    }
-    return p
-}
-
-fn recipe_load(k: u64) -> bool {
-    let p: u64 = image_map(wallgen.WIDTH * wallgen.HEIGHT * 4)
-    if p == 0 || !wallgen.render(k, p, wallgen.WIDTH, wallgen.HEIGHT) {
-        return false
-    }
-    uiwallpaper.set_image(p, wallgen.WIDTH, wallgen.HEIGHT)
-    return true
-}
-
+// The picture comes from the shared loader: shrunk once to cover the real screen, never enlarged ahead of time.
 fn image_load(path: u64) -> bool {
-    let fd: u64 = io.open(path, 0)
-    if ulib.bad(fd) {
+    if !wpimage.load(path, sw, sh) {
         return false
     }
-    let k: u64 = (&head[0 as usize]) as u64
-    let n: u64 = io.read_full(fd, k, 12)
-    if ulib.bad(n) || n < 12 {
-        io.close(fd)
-        return false
-    }
-    if wallgen.is_recipe(k) {
-        io.close(fd)
-        return recipe_load(k)
-    }
-    if head[(0) as usize] != 79 as u8 || head[(1) as usize] != 83 as u8 {
-        io.close(fd)
-        return false
-    }
-    if head[(2) as usize] != 89 as u8 || head[(3) as usize] != 77 as u8 {
-        io.close(fd)
-        return false
-    }
-    let iw: u64 = u32_at(k + 4)
-    let ih: u64 = u32_at(k + 8)
-    if iw == 0 || ih == 0 || iw > IMAGE_MAX_W || ih > IMAGE_MAX_H {
-        io.close(fd)
-        return false
-    }
-    let bytes: u64 = iw * ih * 4
-    let p: u64 = image_map(bytes)
-    if p == 0 {
-        io.close(fd)
-        return false
-    }
-    let g: u64 = io.read_full(fd, p, bytes)
-    io.close(fd)
-    if ulib.bad(g) || g < bytes {
-        return false
-    }
-    uiwallpaper.set_image(p, iw, ih)
+    uiwallpaper.set_image(wpimage.pixels(), wpimage.width(), wpimage.height())
     return true
 }
 
@@ -565,10 +497,14 @@ fn settings_open(page: u64) {
         (&argv[0 as usize]) as u64, argc)
 }
 
-fn wallpaper_reload() {
+fn image_refresh() {
     if !image_load((&p_wall[0 as usize]) as u64) {
         uiwallpaper.clear_image()
     }
+}
+
+fn wallpaper_reload() {
+    image_refresh()
     all_paint()
     widgets_paint()
 }
@@ -727,6 +663,10 @@ fn desk_rebuild() -> bool {
     sw = nw
     sh = nh
     uiwallpaper.set_screen(sw, sh)
+    // the picture was fitted to the old screen: a bigger one needs a new load, or it would be enlarged from a shrunk copy
+    if uiwallpaper.image_ptr() != 0 {
+        image_refresh()
+    }
     hosthead.surf_wide(shp, nw, nh)
     wpeengine.rebind(shp, nw, nh, nhnd)
     all_paint()

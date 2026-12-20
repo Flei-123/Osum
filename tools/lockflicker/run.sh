@@ -61,7 +61,7 @@ for c in ${CASES:-lock-1920x1080-s1 glogin-1920x1080-s1 lock-3440x1440-s2 glogin
     [ $eyeold = 1 ] && xo+=(xfile=/etc/eyeold="$TMPD/old")
     OSUM_ACCEL=$acc bash tools/alltag/build.sh "$TMPD/$c" kbd=yes uitrace=yes warten=6 res="$res" uiscale="$sc" bloecke=32768 \
         extra="wigapp=/bin/$app wighalt=100" progs="$app theme sh echo ls cat" xfile=/etc/shadow="$TMPD/shadow" \
-        xfile=/etc/wallpaper=assets/wallpaper-sea.osym passwdfile="$TMPD/passwd" "${xo[@]}" drive="$TMPD/$c.book" > "$TMPD/$c.log" 2>&1
+        xfile=/etc/wallpaper=assets/wallpaper-sea.jpg passwdfile="$TMPD/passwd" "${xo[@]}" drive="$TMPD/$c.book" > "$TMPD/$c.log" 2>&1
     if [ ! -f "$TMPD/$c/base.ppm" ] || [ ! -f "$TMPD/$c/serial.txt" ]; then bad "case $c: no picture/serial (build or boot failed)"; tail -3 "$TMPD/$c.log"; continue; fi
     python3 -I tools/lockflicker/check.py "$TMPD/$c" "$app" "$W" "$H" "$sc" > "$TMPD/$c.chk" 2>&1; rc=$?
     sed 's/^/        /' "$TMPD/$c.chk"

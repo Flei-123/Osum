@@ -173,7 +173,7 @@ cwin() {
     for c in "$@"; do m="$m mon=sendkey\ $c mon=warte\ 1"; done
     eval bash "$B2" "$TMPD/$nm" kbd=yes uitrace=yes lang=en warten=10 \
         extra=\"bus wigapp=/bin/vaultui\" progs=\"vaultui theme sh echo ls cat\" \
-        xfile=/etc/wallpaper=assets/wallpaper-sea.osym $m > "$TMPD/$nm.log" 2>&1
+        xfile=/etc/wallpaper=assets/wallpaper-sea.jpg $m > "$TMPD/$nm.log" 2>&1
 }
 cwin w1
 S=$TMPD/w1/serial.txt

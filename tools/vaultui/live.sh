@@ -49,7 +49,7 @@ live() {
         "progs=vaultui vaultd vaultctl pinctl vuihost theme" \
         xdir=/proc xdir=/dev xdir=/secrets xdir=/etc/vault \
         "xfile=/etc/vuihost.script=$TMPD/vuihost.script" "xfile=/etc/vault/kdf=$TMPD/kdf" \
-        "xfile=/etc/wallpaper=assets/wallpaper-sea.osym" \
+        "xfile=/etc/wallpaper=assets/wallpaper-sea.jpg" \
         "qemu=-chardev socket,id=chrtpm,path=$sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0" \
         warten=4 "${MON[@]}" > "$TMPD/$nm.log" 2>&1
 }
