@@ -43,9 +43,9 @@
 //      than one that has to be believed. `tools/aesni/run.sh` runs
 //      exactly that (round trip, all three key lengths).
 //
-// The choice is therefore NOT made in this file but by the caller:
-// `aesni.usable()` asks `cpuid`, and whoever does not get it keeps
-// computing as before.
+// The choice is therefore NOT made by the cipher but by the switch below:
+// `enabled()` is `usable()` (asks `cpuid`) plus the kernel's decision via
+// `select`, and whoever does not get it keeps computing as before.
 //
 // ==================================================================
 // WHY `asm` AND NO ASSEMBLER FILE, NO HAND ENCODING
@@ -111,9 +111,10 @@
 //    docs/RUNDE-KRYPTO.md -- but only on the AES-NI path; whoever
 //    falls back keeps computing through the table.
 // E2 NO CCM, NO CMAC, NO KEY WRAP here. This file can do
-//    blocks, nothing else. The modes of operation stay in `aes.fi`.
-//    They could use these blocks; that is a round of its own
-//    and is not claimed here.
+//    blocks, nothing else. The modes of operation stay in `aes.fi`;
+//    CCM and CMAC take their blocks from here through `aes.encrypt_fast`
+//    (a WLAN data frame is ~180 blocks: 3.3 ms on the table version,
+//    which capped the HP at 3.4 Mbit/s). Key wrap stays on the table version.
 // E3 THE 8-BLOCK LOOP IS BUILT FORWARD ONLY (`ctr`-style is not
 //    needed). XTS needs the chaining through the tweak, and that depends
 //    on the previous block -- so interleaving happens in `xts_enc8`,
@@ -122,7 +123,7 @@ import libc.octets
 
 
 export {
-    usable, pclmul_usable,
+    usable, pclmul_usable, select, enabled,
     Enc, Dec, enc_from, dec_from,
     encrypt_block, decrypt_block,
     xts_sector_encrypt, xts_sector_decrypt,
@@ -191,6 +192,26 @@ fn usable() -> bool {
         usable_memo = 2
     }
     return yes
+}
+
+// THE ONE SWITCH for every user of this file (XTS, CCM, CMAC, GCM). The kernel decides once in
+// `kernel/crypto/kaesni.fi` (vector unit enabled, `noaesni` not set); programs that never call
+// `select` get the plain CPU answer. 0 = undecided, 1 = on, 2 = off.
+static mut select_state: u64 = 0
+
+fn select(on: bool) {
+    if on {
+        select_state = 1
+    } else {
+        select_state = 2
+    }
+}
+
+fn enabled() -> bool {
+    if select_state == 2 {
+        return false
+    }
+    return usable()
 }
 
 fn pclmul_usable() -> bool {

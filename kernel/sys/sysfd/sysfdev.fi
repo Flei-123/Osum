@@ -14,6 +14,7 @@ import sched.proc.procfault
 import sched.sched
 import sched.signal
 import sys.sysconst
+import mm.mmlock
 import sys.sysuser
 import sched.taskconst
 import fs.unixsock
@@ -81,7 +82,18 @@ fn do_recvfrom(state: u64, me: u64, fd: u64, buf: u64, want: u64,
     var going: bool = true
     while going {
         let seen: u64 = sched.poll_seq(state)
+        // The bounce page is shared by every task: receive and copy out must not be interleaved with
+        // another task's send or receive (a TLS record of another connection landed in a download).
+        let sfl: u64 = mmlock.scratch_lock(state)
         n = inet.sock_recvfrom(state, si, bounce, len, &a, &port)
+        var copied: bool = true
+        if !errno.is_error(n) && n > 0 {
+            copied = sysuser.copy_out(state, me, buf, bounce, n)
+        }
+        mmlock.scratch_unlock(state, sfl)
+        if !copied {
+            return sysuser.neg(errno.E_FAULT)
+        }
         if !errno.is_error(n) {
             going = false
         } else if n != sysuser.neg(errno.E_AGAIN) {
@@ -94,11 +106,6 @@ fn do_recvfrom(state: u64, me: u64, fd: u64, buf: u64, want: u64,
                 return stop
             }
             let _slept: u64 = sysfdsync.net_wait(state, seen)
-        }
-    }
-    if n > 0 {
-        if !sysuser.copy_out(state, me, buf, bounce, n) {
-            return sysuser.neg(errno.E_FAULT)
         }
     }
     if addr != 0 {

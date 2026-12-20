@@ -147,8 +147,12 @@ fn pipe_write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
 // whose send window is full is not an error; it is a reason to come back
 // in a moment -- and a `write` that returns a SHORT count is what the
 // interface has always allowed.
-fn sock_io(state: u64, me: u64, si: u64, bounce: u64, len: u64, a: u64, port: u64,
+// Sends `len` octets from the user address `buf`. The shared bounce page holds them only for one attempt:
+// copy in and send run under `mmlock.scratch_lock`, a wait for room happens outside of it (another task
+// may use the page meanwhile, so the next attempt copies again).
+fn sock_io(state: u64, me: u64, si: u64, buf: u64, len: u64, a: u64, port: u64,
     to: bool, flags: u64) -> u64 {
+    let bounce: u64 = inet.bounce(state)
     var waited: u64 = 0
     let nb: bool = inet.sock_nonblock(state, si) || (flags & sysconst.MSG_DONTWAIT) != 0
     let sdl: u64 = sysfdsync.sock_deadline(state, si, true)
@@ -158,11 +162,17 @@ fn sock_io(state: u64, me: u64, si: u64, bounce: u64, len: u64, a: u64, port: u6
             return sysuser.neg(errno.E_HOSTUNREACH)
         }
         var n: u64 = 0
+        let sfl: u64 = mmlock.scratch_lock(state)
+        if !sysuser.copy_in(state, me, bounce, buf, len) {
+            mmlock.scratch_unlock(state, sfl)
+            return sysuser.neg(errno.E_FAULT)
+        }
         if to {
             n = inet.sock_sendto(state, si, bounce, len, a, port)
         } else {
             n = inet.sock_send(state, si, bounce, len)
         }
+        mmlock.scratch_unlock(state, sfl)
         if !errno.is_error(n) {
             return n
         }

@@ -70,7 +70,7 @@ import crypto.aesni
 
 
 export { Key, key_new, key_set, encrypt_block, decrypt_block,
-    cmac, cmac_opt, key_wrap, key_unwrap, ccm_encrypt, ccm_decrypt,
+    cmac, key_wrap, key_unwrap, ccm_encrypt, ccm_decrypt,
     BLOCK, MAX_RK }
 
 const BLOCK: usize = 16
@@ -81,6 +81,8 @@ struct Key {
     rk: [u8; 240],
     nr: usize, // number of rounds: 10, 12 or 14
     gesetzt: bool,
+    // Same schedule for the AES-NI instructions, filled by `key_set` while `aesni.enabled()`; only `encrypt_fast` reads it.
+    ni: aesni.Enc,
 }
 
 // ------------------------------------------------------------ S-Box
@@ -157,7 +159,7 @@ fn gmul(a: u64, b: u64) -> u64 {
 }
 
 fn key_new() -> Key {
-    return Key { rk: [0 as u8; 240], nr: 0, gesetzt: false }
+    return Key { rk: [0 as u8; 240], nr: 0, gesetzt: false, ni: aesni.enc_from(0, 0) }
 }
 
 // FIPS 197 5.2, key schedule. `klen` in octets: 16, 24 or 32.
@@ -213,6 +215,10 @@ fn key_set(k: *mut Key, key: u64, klen: usize) -> bool {
         w = w + 1
     }
     (*k).gesetzt = true
+    (*k).ni = aesni.enc_from(0, 0)
+    if aesni.enabled() {
+        (*k).ni = aesni.enc_from((&(*k).rk[0]) as u64, nr)
+    }
     return true
 }
 
@@ -380,6 +386,13 @@ fn decrypt_block(k: *mut Key, inp: u64, out: u64) {
     }
 }
 
+// The block cipher for the modes of operation (CMAC, CCM): AES-NI when `key_set` prepared it, the
+// table version otherwise. `encrypt_block` stays the reference the AES-NI path is measured against.
+fn encrypt_fast(k: *mut Key, inp: u64, out: u64) {
+    if (*k).ni.ok && aesni.encrypt_block(&(*k).ni, inp, out) { return }
+    encrypt_block(k, inp, out)
+}
+
 // ------------------------------------------------- CMAC, RFC 4493
 //
 // The shift left by one bit with 0x87 as the reduction is
@@ -395,18 +408,10 @@ fn shift_left_1(b: *mut [u8; 16]) {
     }
 }
 
-fn cmac_block(k: *mut Key, e: *mut aesni.Enc, ni: bool, inp: u64, out: u64) {
-    if ni {
-        aesni.encrypt_block(e, inp, out)
-    } else {
-        encrypt_block(k, inp, out)
-    }
-}
-
-fn subkey(k: *mut Key, e: *mut aesni.Enc, ni: bool, k1: *mut [u8; 16], k2: *mut [u8; 16]) {
+fn subkey(k: *mut Key, k1: *mut [u8; 16], k2: *mut [u8; 16]) {
     var null: [u8; 16] = [0 as u8; 16]
     var l: [u8; 16] = [0 as u8; 16]
-    cmac_block(k, e, ni, (&null[0]) as u64, (&l[0]) as u64)
+    encrypt_fast(k, (&null[0]) as u64, (&l[0]) as u64)
     var i: usize = 0
     while i < 16 {
         (*k1)[i] = l[i]
@@ -438,23 +443,13 @@ fn subkey(k: *mut Key, e: *mut aesni.Enc, ni: bool, k1: *mut [u8; 16], k2: *mut 
 // message to the first case is the most common mistake and
 // is only caught by the first vector from RFC 4493.
 fn cmac(key: u64, klen: usize, msg: u64, mlen: usize, out: u64) -> bool {
-    return cmac_opt(key, klen, msg, mlen, out, false)
-}
-
-fn cmac_opt(key: u64, klen: usize, msg: u64, mlen: usize, out: u64, fast: bool) -> bool {
     var k: Key = key_new()
     if !key_set(&k, key, klen) {
         return false
     }
-    var e: aesni.Enc = aesni.enc_from(0, 0)
-    var ni: bool = false
-    if fast && aesni.usable() {
-        e = aesni.enc_from((&k.rk[0]) as u64, k.nr)
-        ni = e.ok
-    }
     var k1: [u8; 16] = [0 as u8; 16]
     var k2: [u8; 16] = [0 as u8; 16]
-    subkey(&k, &e, ni, &k1, &k2)
+    subkey(&k, &k1, &k2)
 
     var x: [u8; 16] = [0 as u8; 16]
     var b: [u8; 16] = [0 as u8; 16]
@@ -469,7 +464,7 @@ fn cmac_opt(key: u64, klen: usize, msg: u64, mlen: usize, out: u64, fast: bool) 
             b[i] = x[i] ^ octets.load_byte(msg, n * 16 + i)
             i = i + 1
         }
-        cmac_block(&k, &e, ni, (&b[0]) as u64, (&x[0]) as u64)
+        encrypt_fast(&k, (&b[0]) as u64, (&x[0]) as u64)
         n = n + 1
     }
     // The last block.
@@ -504,7 +499,7 @@ fn cmac_opt(key: u64, klen: usize, msg: u64, mlen: usize, out: u64, fast: bool) 
         b[i] = x[i] ^ last[i]
         i = i + 1
     }
-    cmac_block(&k, &e, ni, (&b[0]) as u64, out)
+    encrypt_fast(&k, (&b[0]) as u64, out)
     return true
 }
 
@@ -715,7 +710,7 @@ fn cbc_schritt(k: *mut Key, x: *mut [u8; 16], blk: *mut [u8; 16]) {
         t[i] = (*x)[i] ^ (*blk)[i]
         i = i + 1
     }
-    encrypt_block(k, (&t[0]) as u64, (&(*x)[0]) as u64)
+    encrypt_fast(k, (&t[0]) as u64, (&(*x)[0]) as u64)
 }
 
 // The check value T over B0, the additional data and the message.
@@ -855,7 +850,7 @@ fn ccm_ctr(k: *mut Key, nonce: u64, nlen: usize, start: u64,
     var blk: u64 = start
     while at < n {
         ccm_a(nonce, nlen, blk, &a)
-        encrypt_block(k, (&a[0]) as u64, (&s[0]) as u64)
+        encrypt_fast(k, (&a[0]) as u64, (&s[0]) as u64)
         var i: usize = 0
         while i < 16 && at + i < n {
             octets.store_byte(dst, at + i, octets.load_byte(src, at + i) ^ s[i])

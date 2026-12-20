@@ -5,6 +5,7 @@ import hmac as pyhmac
 import os
 import subprocess
 import sys
+import time
 
 from rsn_classes import part_rsn_classes
 
@@ -17,6 +18,11 @@ QUICK = ("--quick" in sys.argv or "--schnell" in sys.argv)
 
 pass_n = 0
 fail_n = 0
+
+# Which AES path the oracle runs on: "1" = AES-NI where the CPU has it, "0" = table version.
+AESNI_MODE = "1"
+HOST_HAS_AESNI = any(line.startswith("flags") and " aes " in line + " "
+                     for line in open("/proc/cpuinfo")) if os.path.exists("/proc/cpuinfo") else False
 
 
 def ok(text):
@@ -41,13 +47,13 @@ def equal(name, ist, soll):
 # ------------------------------------------------------------ das Orakel
 
 def orakel(rows):
-    input_text = ("\n".join(rows) + "\n").encode()
+    input_text = ("\n".join(["aesni " + AESNI_MODE] + rows) + "\n").encode()
     p = subprocess.run([ORAKEL], input=input_text, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE)
     if p.returncode != 0:
         bad("the oracle exited with code %d" % p.returncode)
         return ["CRASH"] * len(rows)
-    aus = p.stdout.decode(errors="replace").split("\n")
+    aus = p.stdout.decode(errors="replace").split("\n")[1:]
     while aus and aus[-1] == "":
         aus.pop()
     if len(aus) != len(rows):
@@ -350,6 +356,49 @@ CCMP_VEKTOREN = [
      "1d07"
      "cafd0409bb8bafef"),
 ]
+
+
+def part_aesni_switch():
+    want = "01" if AESNI_MODE == "1" and HOST_HAS_AESNI else "00"
+    equal("the AES-NI switch is in effect only when asked for and the CPU has it", eins("aesni " + AESNI_MODE), want)
+
+
+# Ratchet: a 1500-octet WLAN frame must not cost the 3.3 ms of the table version (the HP sat at 3.4 Mbit/s).
+SPEED_FRAMES = 150
+SPEED_MIN_RATIO = 8
+SPEED_MAX_US_PER_FRAME = 500
+
+
+def time_ccmp_decrypt(mode, row):
+    global AESNI_MODE
+    AESNI_MODE = mode
+    t0 = time.monotonic()
+    answers = orakel([row] * SPEED_FRAMES)
+    dt = time.monotonic() - t0
+    return answers, dt / SPEED_FRAMES * 1e6
+
+
+def part_ccmp_speed():
+    print()
+    print("== 3b. CCMP speed: AES-NI against the table version ==")
+    if not HOST_HAS_AESNI:
+        ok("host CPU has no AES-NI -- speed ratchet skipped")
+        return
+    name, tk, pn, klar, geschuetzt = CCMP_VEKTOREN[0]
+    big = klar + "ab" * 1400
+    frame = eins("ccmpenc %s %s %s" % (tk, pn, big))
+    row = "ccmpdec %s %s" % (tk, frame)
+    fast_answers, fast_us = time_ccmp_decrypt("1", row)
+    slow_answers, slow_us = time_ccmp_decrypt("0", row)
+    equal("both paths decrypt the 1.4 KB frame to the same octets", fast_answers == slow_answers, True)
+    # Decryption clears the protected bit of the frame control field (0x48 -> 0x08).
+    equal("and back to the original", fast_answers[0] == big[:2] + "08" + big[4:], True)
+    print("  INFO  per 1.4 KB frame: AES-NI %.0f us, table version %.0f us" % (fast_us, slow_us))
+    if fast_us <= SPEED_MAX_US_PER_FRAME and slow_us >= SPEED_MIN_RATIO * fast_us:
+        ok("AES-NI path is %.1fx faster and %.0f us per frame (limits: >= %dx, <= %d us)"
+           % (slow_us / fast_us, fast_us, SPEED_MIN_RATIO, SPEED_MAX_US_PER_FRAME))
+    else:
+        bad("CCMP decrypt does not use AES-NI: %.0f us per frame, ratio %.1f" % (fast_us, slow_us / fast_us))
 
 
 def part_ccmp():
@@ -972,8 +1021,15 @@ def main():
         print("  FAIL  %s does not exist -- erst tools/wlan/run.sh" % ORAKEL)
         return 1
     part_sha1()
-    part_aes()
-    part_ccmp()
+    global AESNI_MODE
+    for AESNI_MODE in ("1", "0"):
+        print()
+        print("######## AES path: %s ########" % ("AES-NI where available" if AESNI_MODE == "1" else "table version"))
+        part_aesni_switch()
+        part_aes()
+        part_ccmp()
+    AESNI_MODE = "1"
+    part_ccmp_speed()
     part_capture()
     part_channel()
     part_state_machine()
