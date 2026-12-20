@@ -3,10 +3,11 @@ profile kernel
 
 import lib.procw
 import pwr.batt
+import acpi.acpiev
 import ssam.ssamlink
 import ssam.ssambat
 
-export { reset, due, next_command, accept, reject, render, updates, present, fails }
+export { reset, poke, due, next_command, accept, reject, render, updates, present, fails }
 
 const STEP_STA: u64 = 0
 const STEP_BIX: u64 = 1
@@ -47,6 +48,13 @@ fn reset() {
     }
 }
 
+// A TC_BAT change event: read the battery now, not at the next 5 s poll. Only between cycles; a cycle in flight finishes first.
+fn poke() {
+    if get(B_STEP) == STEP_BST {
+        put(B_NEXT, 0)
+    }
+}
+
 fn updates() -> u64 {
     return get(B_UPDATES)
 }
@@ -66,7 +74,14 @@ fn fail(now: u64) {
 }
 
 fn publish(state: u64) {
-    batt.feed_sam_state(state, get(B_STATE), get(B_RATE), get(B_REMAIN), get(B_VOLT), get(B_AC) != 0)
+    let moved: u64 = batt.feed_sam_state(state, get(B_STATE), get(B_RATE), get(B_REMAIN), get(B_VOLT), get(B_AC) != 0)
+    // Same change word the ACPI path raises, so the taskbar reacts to either source the same way.
+    if (moved & batt.CHG_BATT) != 0 {
+        acpiev.mark(state, acpiev.EV_BATT)
+    }
+    if (moved & batt.CHG_AC) != 0 {
+        acpiev.mark(state, acpiev.EV_AC)
+    }
     put(B_UPDATES, get(B_UPDATES) + 1)
 }
 

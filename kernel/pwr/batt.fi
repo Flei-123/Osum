@@ -4,15 +4,17 @@ import lib.kstate.ksgfx
 import serial
 import acpi.acpi
 import libc.regio
+import power.battest
+import sched.time
 
 export {
-    scan, refresh, fake, feed_sam_info, feed_sam_state, from_sam, present, valid, ac_online, ac_known, percent, minutes,
+    scan, refresh, fake, feed_sam_info, feed_sam_state, feed_estimate, from_sam, present, valid, ac_online, ac_known, percent, minutes,
     value, text_at, why,
     BT_PRESENT, BT_STATE, BT_RATE, BT_REMAIN, BT_VOLT, BT_UNIT,
     BT_DESIGN, BT_FULL, BT_TECH, BT_DVOLT, BT_WARN, BT_LOW,
     BT_AC, BT_ACOK, BT_TABLES, BT_WHY, BT_TZ, BT_TZOK, BT_STA,
     BT_MODEL, BT_SERIAL, BT_TYPE, BT_OEM, BT_NAMES,
-    BT_BIFOK, BT_BSTAT, BT_PSRAT, BT_TMPAT,
+    BT_BIFOK, BT_BSTAT, BT_PSRAT, BT_TMPAT, CHG_BATT, CHG_AC,
     W_OK, W_NORSDP, W_NONAME, W_NOPKG, W_SHORT
 }
 
@@ -42,6 +44,13 @@ const BT_TMPAT: u64 = 176
 
 const BT_FAKED: u64 = 184
 const BT_SAM: u64 = 192
+
+// Time estimator state (lib/power/battest.fi `Est`, 7 words) lives right behind the name strings.
+const BT_EST: u64 = 512
+const NS_PER_MS: u64 = 1000000
+
+const CHG_BATT: u64 = 1
+const CHG_AC: u64 = 2
 
 const BT_NAMES: u64 = 256
 const BT_MODEL: u64 = 0
@@ -114,20 +123,18 @@ fn percent(state: u64) -> u64 {
     return p
 }
 
+fn est(state: u64) -> *mut battest.Est {
+    return (state + ksgfx.BATT_OFF + BT_EST) as *mut battest.Est
+}
+
+// The ONE entry for every battery source (ACPI _BST, SAM, static tables): a sample feeds the time estimate.
+fn feed_estimate(state: u64, bst_state: u64, rate: u64, rem: u64, full: u64) {
+    battest.feed(est(state), time.mono_ns(state) / NS_PER_MS, bst_state, rate, rem, full)
+}
+
+// Minutes left (discharging) or to full (charging); 0 = unknown. Smoothed and CV-tapered in lib/power/battest.fi.
 fn minutes(state: u64) -> u64 {
-    let rate: u64 = g(state, BT_RATE)
-    if rate == 0 || rate == 0xFFFFFFFF {
-        return 0
-    }
-    var amount: u64 = g(state, BT_REMAIN)
-    if (g(state, BT_STATE) & 2) != 0 {
-        let full: u64 = g(state, BT_FULL)
-        if full <= amount {
-            return 0
-        }
-        amount = full -% amount
-    }
-    return (amount * 60) / rate
+    return battest.minutes(est(state))
 }
 
 fn pkglen(p: u64, out_len: u64) -> u64 {
@@ -313,6 +320,7 @@ fn refresh(state: u64) {
                 s(state, BT_TZ, tz)
             }
         }
+        feed_estimate(state, g(state, BT_STATE), g(state, BT_RATE), g(state, BT_REMAIN), g(state, BT_FULL))
         return
     }
     s(state, BT_PRESENT, 0)
@@ -371,7 +379,13 @@ fn feed_sam_info(state: u64, unit: u64, design: u64, full: u64, warn: u64, low: 
     s(state, BT_BIFOK, 1)
 }
 
-fn feed_sam_state(state: u64, bst_state: u64, rate: u64, remain: u64, volt: u64, ac_online: bool) {
+// Returns which user-visible values moved (CHG_BATT: charging state / percent, CHG_AC: mains), so the caller can raise the
+// change event right away instead of waiting for the next poll of a display.
+fn feed_sam_state(state: u64, bst_state: u64, rate: u64, remain: u64, volt: u64, ac_online: bool) -> u64 {
+    let was_present: bool = present(state)
+    let old_state: u64 = g(state, BT_STATE)
+    let old_pct: u64 = percent(state)
+    let old_ac: u64 = g(state, BT_AC)
     s(state, BT_STATE, bst_state)
     s(state, BT_RATE, rate)
     s(state, BT_REMAIN, remain)
@@ -385,6 +399,15 @@ fn feed_sam_state(state: u64, bst_state: u64, rate: u64, remain: u64, volt: u64,
     s(state, BT_PRESENT, 1)
     s(state, BT_WHY, W_SAM)
     s(state, BT_SAM, 1)
+    feed_estimate(state, bst_state, rate, remain, g(state, BT_FULL))
+    var changed: u64 = 0
+    if !was_present || old_state != bst_state || old_pct != percent(state) {
+        changed = changed | CHG_BATT
+    }
+    if !was_present || old_ac != ac {
+        changed = changed | CHG_AC
+    }
+    return changed
 }
 
 fn fake(state: u64) {

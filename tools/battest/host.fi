@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/battest/host.fi -- host test of lib/power/battest.fi (the single battery time estimator). Built by tools/battest/run.sh.
+import std.io
+import power.battest
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+const STEP_MS: u64 = 5000
+const SAM_FULL: u64 = 35870
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn within(v: u64, lo: u64, hi: u64) -> bool {
+    return v >= lo && v <= hi
+}
+
+// Feed `n` identical readings, one every STEP_MS, starting at `*clock`; returns the estimate after the last one.
+fn run_steady(e: *mut battest.Est, clock: *mut u64, n: u64, bst_state: u64, rate: u64, rem: u64, full: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        battest.feed(e, *clock, bst_state, rate, rem, full)
+        *clock = *clock + STEP_MS
+        i = i + 1
+    }
+    return battest.minutes(e)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    var e: battest.Est = battest.Est { mode: 0, samples: 0, ema: 0, cc_peak: 0, last_ms: 0, start_ms: 0, minutes: 0 }
+    var clock: u64 = 100000
+    battest.reset(&e)
+
+    // ---- discharge
+    check(&t, run_steady(&e, &clock, 2, 1, 10000, 20000, 40000) == 0, "discharge: nothing shown right after the change (unsure)")
+    check(&t, within(run_steady(&e, &clock, 10, 1, 10000, 20000, 40000), 119, 121), "discharge: 20000 at 10000/h = 120 min")
+    battest.feed(&e, clock, 1, 30000, 20000, 40000)
+    check(&t, battest.minutes(&e) >= 90, "discharge: one 3x rate spike moves the time by far less than the linear 40 min (smoothed)")
+    clock = clock + STEP_MS
+    check(&t, run_steady(&e, &clock, 1, 1, 0, 20000, 40000) != 0, "discharge: a zero rate keeps the last smoothed estimate")
+    check(&t, run_steady(&e, &clock, 1, 1, battest.SENTINEL, 20000, 40000) != 0, "discharge: the 0xFFFFFFFF rate placeholder is ignored")
+
+    // ---- plugging in: new session, no carry-over
+    check(&t, run_steady(&e, &clock, 1, 2, 20000, 20000, 40000) == 0, "plug-in: the first charging sample shows nothing")
+    // ---- constant-current phase: 20000/h, 50 % of 40000 -> 36 min CC + ~71 min CV taper
+    var cc: u64 = run_steady(&e, &clock, 14, 2, 20000, 20000, 40000)
+    check(&t, within(cc, 100, 112), "charge at 50 %: CC part plus CV taper (~106 min, linear would say 60)")
+    // ---- inside the taper: current fell to 8000/h at 90 % (5 min of samples let the EMA settle), peak 20000 was seen
+    var cv: u64 = run_steady(&e, &clock, 60, 2, 8000, 36000, 40000)
+    check(&t, within(cv, 58, 68), "charge at 90 % in the taper: tau * ln(i / cutoff) (~62 min)")
+    check(&t, run_steady(&e, &clock, 60, 2, 800, 39800, 40000) <= 3, "charge at 99.5 %, current below cutoff: a minute or so")
+
+    // ---- Surface case from the field report: joined mid-taper at 83 %, 12276 mWh/h
+    battest.reset(&e)
+    clock = 500000
+    var surface: u64 = run_steady(&e, &clock, 14, 2, 12276, 29640, SAM_FULL)
+    check(&t, surface >= 45, "Surface 83 % charging: not the linear 30 min (CV taper)")
+
+    // ---- state changes
+    check(&t, run_steady(&e, &clock, 3, 0, 0, SAM_FULL, SAM_FULL) == 0, "full and idle: no time")
+    check(&t, run_steady(&e, &clock, 1, 1, 9000, 29640, SAM_FULL) == 0, "unplug: the estimate starts over (unsure)")
+    battest.reset(&e)
+    clock = 900000
+    check(&t, run_steady(&e, &clock, 14, 1, 1, 1000000, 2000000) == 0, "stuck tiny rate (> 2 days): unknown, not a number")
+    check(&t, run_steady(&e, &clock, 14, 1, 9000, battest.SENTINEL, SAM_FULL) == 0, "unknown remaining capacity: nothing")
+    check(&t, battest.mode_of(1) == battest.MODE_DISCHARGE && battest.mode_of(2) == battest.MODE_CHARGE && battest.mode_of(0) == battest.MODE_NONE, "state bits map to modes")
+
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}

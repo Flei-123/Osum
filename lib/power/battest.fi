@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Battery time estimator: THE one place that turns (state, rate, remaining, full) samples into "minutes left" / "minutes to
+// full". Every source (ACPI _BST, Surface SAM, static tables) feeds `feed`; every display reads `minutes`.
+//  - discharge: remaining / smoothed rate (EMA over the feed samples, so a CPU burst does not make the time jump)
+//  - charge: constant-current phase up to CV_START_PCT, then the constant-voltage taper (current decays exponentially), so
+//    the last 20 % are not promised at the full charging rate
+//  - 0 = unknown: right after a plug/unplug change or while the rate is unusable, nothing is invented
+export {
+    Est, reset, feed, minutes, mode_of,
+    MODE_NONE, MODE_DISCHARGE, MODE_CHARGE,
+    STATE_DISCHARGING, STATE_CHARGING, SENTINEL,
+    CV_START_PCT, CV_CUTOFF_PCT, MIN_SAMPLES, SETTLE_MS
+}
+
+// _BST state bits (same for ACPI and SAM)
+const STATE_DISCHARGING: u64 = 1
+const STATE_CHARGING: u64 = 2
+// firmware placeholder for "unknown" in _BST fields
+const SENTINEL: u64 = 0xFFFFFFFF
+
+const MODE_NONE: u64 = 0
+const MODE_DISCHARGE: u64 = 1
+const MODE_CHARGE: u64 = 2
+
+// EMA time constant; the smoothing weight of one sample is dt / (TAU + dt).
+const EMA_TAU_MS: u64 = 45000
+// Samples closer than this are the same measurement (event + poll burst) and do not move the EMA.
+const MIN_FEED_MS: u64 = 1000
+// Shown only after this many samples and this long after a mode change: the first readings after plugging are transients.
+const MIN_SAMPLES: u64 = 3
+const SETTLE_MS: u64 = 6000
+
+// Li-ion charging: constant current up to ~80 %, then constant voltage while the current decays to a cutoff (~5 % of the
+// constant-current rate) and the charger stops.
+const CV_START_PCT: u64 = 80
+const CV_CUTOFF_PCT: u64 = 5
+// Charge rate assumed when the session started inside the CV phase (no constant-current rate was ever seen): 0.5 C.
+const PRIOR_PEAK_PCT_OF_FULL: u64 = 50
+
+const MINUTES_PER_HOUR: u64 = 60
+// More than two days is a bad reading (stuck rate), not an estimate.
+const MAX_MINUTES: u64 = 2880
+const LN2_X1000: u64 = 693
+
+struct Est {
+    mode: u64,
+    samples: u64,
+    ema: u64,
+    cc_peak: u64,
+    last_ms: u64,
+    start_ms: u64,
+    minutes: u64,
+}
+
+fn reset(e: *mut Est) {
+    (*e).mode = MODE_NONE
+    (*e).samples = 0
+    (*e).ema = 0
+    (*e).cc_peak = 0
+    (*e).last_ms = 0
+    (*e).start_ms = 0
+    (*e).minutes = 0
+}
+
+fn mode_of(bst_state: u64) -> u64 {
+    if (bst_state & STATE_CHARGING) != 0 {
+        return MODE_CHARGE
+    }
+    if (bst_state & STATE_DISCHARGING) != 0 {
+        return MODE_DISCHARGE
+    }
+    return MODE_NONE
+}
+
+fn minutes(e: *mut Est) -> u64 {
+    return (*e).minutes
+}
+
+fn rate_usable(rate: u64) -> bool {
+    return rate != 0 && rate != SENTINEL
+}
+
+fn blend(e: *mut Est, rate: u64, now_ms: u64) {
+    if (*e).samples == 0 {
+        (*e).ema = rate
+        (*e).samples = 1
+        (*e).last_ms = now_ms
+        return
+    }
+    let dt: u64 = now_ms -% (*e).last_ms
+    if now_ms < (*e).last_ms || dt < MIN_FEED_MS {
+        return
+    }
+    if rate >= (*e).ema {
+        (*e).ema = (*e).ema + ((rate - (*e).ema) * dt) / (EMA_TAU_MS + dt)
+    } else {
+        (*e).ema = (*e).ema - (((*e).ema - rate) * dt) / (EMA_TAU_MS + dt)
+    }
+    (*e).samples = (*e).samples + 1
+    (*e).last_ms = now_ms
+}
+
+// ln(r) * 1000 for r = ratio * 1000 >= 1000: log2 from halvings plus a linear mantissa (error < 0.09 in log2, far below the
+// noise of the rate itself).
+fn ln_x1000(ratio_x1000: u64) -> u64 {
+    var halvings: u64 = 0
+    var r: u64 = ratio_x1000
+    while r >= 2000 {
+        r = r / 2
+        halvings = halvings + 1
+    }
+    return ((halvings * 1000 + (r - 1000)) * LN2_X1000) / 1000
+}
+
+// Minutes to push `missing` capacity through a constant-voltage taper that starts at `from_rate` and ends at the cutoff
+// current: i(t) = i0 * exp(-t/tau) with tau = missing / i, time = tau * ln(i / cutoff).
+fn cv_minutes(missing: u64, from_rate: u64, peak: u64) -> u64 {
+    let cutoff: u64 = (peak * CV_CUTOFF_PCT) / 100
+    if cutoff == 0 || from_rate == 0 {
+        return 0
+    }
+    if from_rate <= cutoff {
+        return 1
+    }
+    let tau_x1000: u64 = (missing * MINUTES_PER_HOUR * 1000) / from_rate
+    return (tau_x1000 * ln_x1000((from_rate * 1000) / cutoff)) / 1000000
+}
+
+fn charge_minutes(e: *mut Est, rem: u64, full: u64) -> u64 {
+    if rem >= full {
+        return 0
+    }
+    let knee: u64 = (full * CV_START_PCT) / 100
+    var peak: u64 = (*e).cc_peak
+    if peak < (*e).ema {
+        peak = (*e).ema
+    }
+    if (*e).cc_peak == 0 && rem >= knee {
+        // joined mid-taper: the observed current is already below the constant-current rate
+        let prior: u64 = (full * PRIOR_PEAK_PCT_OF_FULL) / 100
+        if peak < prior {
+            peak = prior
+        }
+    }
+    if rem >= knee {
+        return cv_minutes(full - rem, (*e).ema, peak)
+    }
+    let cc_part: u64 = ((knee - rem) * MINUTES_PER_HOUR) / (*e).ema
+    return cc_part + cv_minutes(full - knee, peak, peak)
+}
+
+fn estimate(e: *mut Est, now_ms: u64, rem: u64, full: u64) -> u64 {
+    if (*e).samples < MIN_SAMPLES || (*e).ema == 0 || now_ms -% (*e).start_ms < SETTLE_MS {
+        return 0
+    }
+    var m: u64 = 0
+    if (*e).mode == MODE_DISCHARGE {
+        m = (rem * MINUTES_PER_HOUR) / (*e).ema
+    } else {
+        m = charge_minutes(e, rem, full)
+    }
+    if m > MAX_MINUTES {
+        return 0
+    }
+    return m
+}
+
+// One reading. A change of charging direction starts a new session (smoothing and the constant-current peak do not carry over).
+fn feed(e: *mut Est, now_ms: u64, bst_state: u64, rate: u64, rem: u64, full: u64) {
+    let mode: u64 = mode_of(bst_state)
+    if mode != (*e).mode {
+        reset(e)
+        (*e).mode = mode
+        (*e).start_ms = now_ms
+    }
+    if mode == MODE_NONE || full == 0 || full == SENTINEL || rem == SENTINEL {
+        (*e).minutes = 0
+        return
+    }
+    if rate_usable(rate) {
+        blend(e, rate, now_ms)
+        let knee: u64 = (full * CV_START_PCT) / 100
+        if mode == MODE_CHARGE && rem < knee && (*e).ema > (*e).cc_peak {
+            (*e).cc_peak = (*e).ema
+        }
+    }
+    (*e).minutes = estimate(e, now_ms, rem, full)
+}
