@@ -79,6 +79,11 @@ def main():
     gpu = run_group("gpu")
     expect("gpu: EDID and pipe pass, failed flip and blit are caught", [r.status for r in gpu if r.name in ("EDID read over DP-AUX", "eDP pipe running")] == ["OK", "OK"]
            and [r.status for r in gpu if r.name in ("double buffer flip self-test", "blitter submissions")] == ["FAIL", "FAIL"])
+    gen12 = {"/bin/cat /proc/intelgpu": [CANNED["/bin/cat /proc/intelgpu"].replace("device=0x5916", "device=0x9a49").replace("gen=95", "gen=120")]}
+    unknown = {"/bin/cat /proc/intelgpu": [CANNED["/bin/cat /proc/intelgpu"].replace("gen=95", "gen=0")]}
+    expect("gpu: a Gen12 device id passes, an unrecognised generation is caught",
+           [r.status for r in run_group("gpu", answers=gen12) if r.name == "device id"] == ["OK"]
+           and [r.status for r in run_group("gpu", answers=unknown) if r.name == "device id"] == ["FAIL"])
     expect("standby: missing FACS is caught", any(r.name == "FACS found" and r.status == "FAIL" for r in run_group("standby")))
     expect("input: no I2C-HID device is caught", any(r.name.startswith("I2C-HID") and r.status == "FAIL" for r in run_group("input")))
     gpu_engines.IDLE_WINDOW_SECONDS = 0

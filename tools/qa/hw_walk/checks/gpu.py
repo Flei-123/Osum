@@ -3,6 +3,7 @@ from registry import group
 from report import fail, info, verdict, warn
 
 G = "gpu"
+MIN_SUPPORTED_GEN = 90  # Gen9 (Skylake/Kaby Lake) is the oldest generation the driver ships for
 FLIP_OK = 7
 BLIT_OK = 7
 
@@ -13,7 +14,7 @@ def gpu(ctx):
     if "intelgpu: off" in text or not text.strip():
         return [warn(G, "intel-gpu driver", "boot word intelgpu not set, nothing to check")]
     kv = merge_tokens(text)
-    out = [verdict(G, "device id", kv.get("device", "").lower().startswith("0x59"), "device=%s gen=%s" % (kv.get("device"), kv.get("gen")))]
+    out = [verdict(G, "device id", kv.get("device", "").lower().startswith("0x") and as_int(kv.get("gen")) >= MIN_SUPPORTED_GEN, "device=%s gen=%s" % (kv.get("device"), kv.get("gen")))]
     out.append(verdict(G, "EDID read over DP-AUX", kv.get("edid_status") == "ok", "status=%s %s %s" % (kv.get("edid_status"), kv.get("mfg"), kv.get("mode"))))
     out.append(verdict(G, "eDP pipe running", kv.get("edp_enabled") == "1" and kv.get("plane_enabled") == "1" and kv.get("panel_on") == "1",
                        "edp=%s plane=%s panel=%s" % (kv.get("edp_enabled"), kv.get("plane_enabled"), kv.get("panel_on"))))
