@@ -16,6 +16,8 @@ python3 tools/appreg/build.py "$ROOT" "$OUT/registry" || exit 1
 n=0
 while IFS='|' read -r paket programm fassung titel info keys art role; do
     case "${paket:-}" in ""|\#*) continue ;; esac
+    # PACKAGES="zip lock": rebuild only these (a republish of single store packages needs no full build)
+    [ -z "${PACKAGES:-}" ] || case " $PACKAGES " in *" $paket "*) ;; *) continue ;; esac
     prog="$OUT/bin/$programm"
     if [ ! -x "$prog" ] && [ "$paket" = certus ]; then
         echo "   certus    skipped (no /bin/certus built)"
