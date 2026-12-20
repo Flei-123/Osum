@@ -7,15 +7,17 @@ import wayd.wd_wmcall
 import wayd.wd_state
 import wayd.wd_objtab
 import wayd.wd_wire
+import wayd.wd_scale
 
-export { send_configure, resize_sync, surface_of_xdg, window_of_surface, popup_of, geom_origin, commit_geometry, str_arg }
+export { send_configure, resize_sync, surface_of_xdg, window_of_surface, popup_of, geom_origin, local_pos, commit_geometry, str_arg }
 
 // xdg_toplevel.configure with the states the client needs to draw itself right (CSD clients pick icons and
-// shadows from them): maximized and activated.
+// shadows from them): maximized and activated. w and h are window pixels; the event carries logical size.
 fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, maximized: bool, activated: bool) {
+    let s: u64 = wd_scale.of_surface(c, surface_of_xdg(c, xs))
     let pt: u64 = wd_wire.ev_begin(c, tl, 0)
-    wd_wire.ev_arg(c, pt, 0, w)
-    wd_wire.ev_arg(c, pt, 1, h)
+    wd_wire.ev_arg(c, pt, 0, wd_scale.to_logical(w, s))
+    wd_wire.ev_arg(c, pt, 1, wd_scale.to_logical(h, s))
     var n: u64 = 0
     if maximized {
         n = n + 1
@@ -109,18 +111,25 @@ fn geom_origin(c: u64, sid: u64, n: u64) -> u64 {
     return wl_popup.field(wd_objtab.obj_get(c, xs, wd_state.O_E), n) as u64
 }
 
+// A window-pixel coordinate (n = 0 x, 1 y) as the surface's logical coordinate, which is what input events carry.
+fn local_pos(c: u64, sid: u64, v: u64, n: u64) -> u64 {
+    return wd_scale.to_logical(v + geom_origin(c, sid, n), wd_scale.of_surface(c, sid))
+}
+
 fn commit_geometry(c: u64, sid: u64, bw: u64, bh: u64) -> u64 {
     let whole: u64 = wl_popup.pack4(0, 0, bw as i64, bh as i64)
     let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
     if xs == 0 {
         return whole
     }
+    // The geometry arrives in logical units; everything after this works in buffer pixels.
     let g: u64 = wd_objtab.obj_get(c, xs, wd_state.O_D)
-    let gx: i64 = wl_popup.field(g, 0)
-    let gy: i64 = wl_popup.field(g, 1)
-    let gw: i64 = wl_popup.field(g, 2)
-    let gh: i64 = wl_popup.field(g, 3)
-    var chosen: u64 = g
+    let s: u64 = wd_scale.of_surface(c, sid)
+    let gx: i64 = wd_scale.to_pixels_signed(wl_popup.field(g, 0), s)
+    let gy: i64 = wd_scale.to_pixels_signed(wl_popup.field(g, 1), s)
+    let gw: i64 = wd_scale.to_pixels_signed(wl_popup.field(g, 2), s)
+    let gh: i64 = wd_scale.to_pixels_signed(wl_popup.field(g, 3), s)
+    var chosen: u64 = wl_popup.pack4(gx, gy, gw, gh)
     if gw <= 0 || gh <= 0 || gx < 0 || gy < 0 || gx + gw > (bw as i64) || gy + gh > (bh as i64) {
         chosen = whole
     }

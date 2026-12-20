@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// The one place where wayd converts between the protocol's logical coordinates and the window server's pixels.
+// A surface with buffer scale S has a buffer of S x its logical size, and the window server shows that buffer 1:1, so
+// pixels = logical * S. Everything inside wayd (windows, damage, geometry origin, blits) is in pixels; only values that
+// cross the wire (requests with sizes/positions, configure and input events) go through here.
+
+import uikit.uiscale
+import wlproto
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+
+export { SCALE_MAX, output_scale, output_bound, surface_created, of_surface, set_surface, to_pixels, to_logical, to_pixels_signed, to_logical_signed }
+
+// Same cap as the system UI scale (uikit/uiscale.fi SCALE_MAX).
+const SCALE_MAX: u64 = 4
+
+const PCT_PER_STEP: u64 = 100
+
+// wl_output.scale is an integer: the system scale in percent (the source fUi uses), rounded up so a client never
+// renders blurrier than the screen. Fractional scales need wp_fractional_scale (roadmap).
+fn output_scale() -> u64 {
+    let _changed: bool = uiscale.refresh()
+    let steps: u64 = (uiscale.pct() + PCT_PER_STEP - 1) / PCT_PER_STEP
+    if steps < 1 {
+        return 1
+    }
+    if steps > SCALE_MAX {
+        return SCALE_MAX
+    }
+    return steps
+}
+
+fn of_surface(c: u64, sid: u64) -> u64 {
+    // Id 0 would match a free object slot.
+    if sid == 0 {
+        return 1
+    }
+    let s: u64 = wd_objtab.scale_get(c, sid)
+    if s == 0 {
+        return 1
+    }
+    return s
+}
+
+fn set_surface(c: u64, sid: u64, s: u64) -> bool {
+    if s < 1 || s > SCALE_MAX {
+        return false
+    }
+    wd_objtab.scale_set(c, sid, s)
+    return true
+}
+
+fn to_pixels(v: u64, s: u64) -> u64 {
+    return v * s
+}
+
+fn to_logical(v: u64, s: u64) -> u64 {
+    return v / s
+}
+
+fn to_pixels_signed(v: i64, s: u64) -> i64 {
+    return v * (s as i64)
+}
+
+fn to_logical_signed(v: i64, s: u64) -> i64 {
+    return v / (s as i64)
+}
+
+// wl_output.scale + done for a new output binding (v2+), then wl_surface.enter for the surfaces that already exist: clients
+// (GTK/Firefox) learn a surface's scale only from the outputs it entered.
+fn output_bound(c: u64, out: u64, version: u64) {
+    wd_state.c_output[c as usize] = out
+    if version >= 2 {
+        let ps: u64 = wd_wire.ev_begin(c, out, wlproto.EV_WL_OUTPUT_SCALE)
+        wd_wire.ev_arg(c, ps, 0, output_scale())
+        wd_wire.ev_end(c, ps, 1)
+        let pd: u64 = wd_wire.ev_begin(c, out, wlproto.EV_WL_OUTPUT_DONE)
+        wd_wire.ev_end(c, pd, 0)
+    }
+    var o: u64 = 0
+    while o < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, o)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SURFACE {
+            surface_created(c, wd_state.objs[(b + wd_state.O_ID) as usize])
+        }
+        o = o + 1
+    }
+}
+
+fn surface_created(c: u64, sid: u64) {
+    let out: u64 = wd_state.c_output[c as usize]
+    if out == 0 {
+        return
+    }
+    let p: u64 = wd_wire.ev_begin(c, sid, wlproto.EV_WL_SURFACE_ENTER)
+    wd_wire.ev_arg(c, p, 0, out)
+    wd_wire.ev_end(c, p, 1)
+}
