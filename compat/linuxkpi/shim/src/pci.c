@@ -43,16 +43,35 @@ static bool id_matches(const struct pci_device_id *id, const struct pci_dev *dev
 	return !((id->class ^ dev->class) & id->class_mask);
 }
 
-static const struct pci_device_id *find_id(const struct pci_driver *driver,
-					   const struct pci_dev *dev)
+const struct pci_device_id *pci_match_id(const struct pci_device_id *ids, struct pci_dev *dev)
 {
-	const struct pci_device_id *id = driver->id_table;
+	const struct pci_device_id *id = ids;
 
+	if (!dev)
+		return NULL;
 	for (; id && (id->vendor || id->subvendor || id->class_mask); id++) {
 		if (id_matches(id, dev))
 			return id;
 	}
 	return NULL;
+}
+
+static const struct pci_device_id *find_id(const struct pci_driver *driver,
+					   const struct pci_dev *dev)
+{
+	return pci_match_id(driver->id_table, (struct pci_dev *)dev);
+}
+
+int pci_dev_present(const struct pci_device_id *ids)
+{
+	return attached && pci_match_id(ids, &device) != NULL;
+}
+
+struct pci_dev *pci_get_class(unsigned int class, struct pci_dev *from)
+{
+	if (!attached || from)
+		return NULL;
+	return device.class == class ? &device : NULL;
 }
 
 static struct pci_bus root_bus;

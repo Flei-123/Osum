@@ -261,6 +261,25 @@ resource_size_t pcibios_align_resource(void *data, const struct resource *res, r
 #define PCI_BRIDGE_RESOURCE_NUM 4
 #endif
 struct resource *pci_bus_resource_n(const struct pci_bus *bus, int n);
+int pci_bus_read_config_byte(struct pci_bus *bus, unsigned int devfn, int where, u8 *val);
+int pci_bus_read_config_word(struct pci_bus *bus, unsigned int devfn, int where, u16 *val);
+int pci_bus_write_config_byte(struct pci_bus *bus, unsigned int devfn, int where, u8 val);
+void __iomem *pci_iomap_range(struct pci_dev *dev, int bar, unsigned long offset, unsigned long max_len);
+void pci_disable_msi(struct pci_dev *dev);
+void pci_d3cold_disable(struct pci_dev *dev);
+void pci_d3cold_enable(struct pci_dev *dev);
+const struct pci_device_id *pci_match_id(const struct pci_device_id *ids, struct pci_dev *dev);
+int pci_dev_present(const struct pci_device_id *ids);
+struct pci_dev *pci_get_class(unsigned int class, struct pci_dev *from);
+u32 pci_rebar_get_possible_sizes(struct pci_dev *pdev, int bar);
+int pci_resize_resource(struct pci_dev *dev, int resno, int size);
+void pci_release_resource(struct pci_dev *dev, int resno);
+int pci_bus_alloc_resource(struct pci_bus *bus, struct resource *res, resource_size_t size, resource_size_t align,
+			   resource_size_t min, unsigned long type_mask,
+			   resource_size_t (*alignf)(void *, const struct resource *, resource_size_t, resource_size_t),
+			   void *alignf_data);
+void pci_assign_unassigned_bus_resources(struct pci_bus *bus);
+resource_size_t pcibios_align_resource(void *data, const struct resource *res, resource_size_t size, resource_size_t align);
 #define __pci_bus_for_each_res0(bus, res, ...) \
 	for (unsigned int __b = 0; (res = pci_bus_resource_n(bus, __b)) || __b < PCI_BRIDGE_RESOURCE_NUM; __b++)
 #define __pci_bus_for_each_res1(bus, res, __b) \

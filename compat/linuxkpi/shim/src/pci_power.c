@@ -66,6 +66,18 @@ int pci_load_saved_state(struct pci_dev *dev, struct pci_saved_state *state)
 	return 0;
 }
 
+void pci_d3cold_disable(struct pci_dev *dev)
+{
+	if (dev)
+		dev->bridge_d3 = 0;
+}
+
+void pci_d3cold_enable(struct pci_dev *dev)
+{
+	if (dev)
+		dev->bridge_d3 = 1;
+}
+
 int pci_set_power_state(struct pci_dev *dev, pci_power_t state)
 {
 	int pm = pci_find_capability(dev, LKPI_PCI_CAP_ID_PM);

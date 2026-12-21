@@ -172,6 +172,30 @@ bool pci_pme_capable(struct pci_dev *dev, pci_power_t state)
 	return false;
 }
 
+int pci_bus_read_config_byte(struct pci_bus *bus, unsigned int devfn, int where, u8 *val)
+{
+	(void)bus; (void)devfn;
+	return pci_read_config_byte(NULL, where, val);
+}
+
+int pci_bus_read_config_word(struct pci_bus *bus, unsigned int devfn, int where, u16 *val)
+{
+	(void)bus; (void)devfn;
+	return pci_read_config_word(NULL, where, val);
+}
+
+int pci_bus_write_config_byte(struct pci_bus *bus, unsigned int devfn, int where, u8 val)
+{
+	(void)bus; (void)devfn;
+	return pci_write_config_byte(NULL, where, val);
+}
+
+void pci_disable_msi(struct pci_dev *dev)
+{
+	if (dev)
+		dev->msi_enabled = 0;
+}
+
 int pci_enable_msi(struct pci_dev *dev)
 {
 	(void)dev;
@@ -265,19 +289,25 @@ int pci_request_regions(struct pci_dev *dev, const char *name)
 	return 0;
 }
 
-void __iomem *pci_iomap(struct pci_dev *dev, int bar, unsigned long max_len)
+void __iomem *pci_iomap_range(struct pci_dev *dev, int bar, unsigned long offset, unsigned long max_len)
 {
 	u64 length = pci_resource_len(dev, bar);
 	void __iomem *mapped;
 
-	if (bar < 0 || bar >= PCI_NUM_RESOURCES || !length)
+	if (bar < 0 || bar >= PCI_NUM_RESOURCES || !length || offset >= length)
 		return NULL;
+	length -= offset;
 	if (max_len && max_len < length)
 		length = max_len;
-	mapped = (void __iomem *)k_ioremap(pci_resource_start(dev, bar), length);
+	mapped = (void __iomem *)k_ioremap(pci_resource_start(dev, bar) + offset, length);
 	if (mapped)
 		lkpi_mmio_note_mapping((u64)(unsigned long)mapped);
 	return mapped;
+}
+
+void __iomem *pci_iomap(struct pci_dev *dev, int bar, unsigned long max_len)
+{
+	return pci_iomap_range(dev, bar, 0, max_len);
 }
 
 void pci_iounmap(struct pci_dev *dev, void __iomem *addr)
