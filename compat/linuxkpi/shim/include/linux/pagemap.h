@@ -6,7 +6,9 @@
 #include <linux/highmem.h>
 #include <linux/uaccess.h>
 /* No page-cache address spaces in the shim: return the standard movable user allocation flags. */
-static inline gfp_t mapping_gfp_mask(struct address_space *mapping) { (void)mapping; return GFP_HIGHUSER_MOVABLE; }
+gfp_t mapping_gfp_mask(struct address_space *mapping);
+gfp_t mapping_gfp_constraint(struct address_space *mapping, gfp_t gfp_mask);
+struct page *find_lock_page(struct address_space *mapping, unsigned long offset);
 void mapping_set_gfp_mask(struct address_space *mapping, gfp_t mask);
 void mapping_set_unevictable(struct address_space *mapping);
 void mapping_clear_unevictable(struct address_space *mapping);

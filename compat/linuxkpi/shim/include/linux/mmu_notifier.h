@@ -50,4 +50,10 @@ struct mmu_notifier_range {
 	void *owner;
 };
 static inline void mmu_notifier_synchronize(void) {}
+int mmu_interval_notifier_insert(struct mmu_interval_notifier *interval_sub, struct mm_struct *mm,
+				 unsigned long start, unsigned long length, const struct mmu_interval_notifier_ops *ops);
+void mmu_interval_notifier_remove(struct mmu_interval_notifier *interval_sub);
+unsigned long mmu_interval_read_begin(struct mmu_interval_notifier *interval_sub);
+bool mmu_interval_read_retry(struct mmu_interval_notifier *interval_sub, unsigned long seq);
+void mmu_interval_set_seq(struct mmu_interval_notifier *interval_sub, unsigned long cur_seq);
 #endif

@@ -42,6 +42,23 @@ void *kmalloc(size_t size, gfp_t flags)
 	return kzalloc(size, flags);
 }
 
+void *lkpi_alloc_aligned(size_t size, size_t align)
+{
+	size_t aligned;
+	void *p;
+
+	if (align < 16)
+		align = 16;
+	aligned = ((size_t)(unsigned long)(hostrt_arena + hostrt_used) + align - 1) & ~(align - 1);
+	size = (size + 15) & ~15UL;
+	if (aligned - (size_t)(unsigned long)hostrt_arena + size > HOSTRT_ARENA_BYTES)
+		return NULL;
+	hostrt_used = aligned - (size_t)(unsigned long)hostrt_arena + size;
+	p = (void *)aligned;
+	allocs_live++;
+	return memset(p, 0, size);
+}
+
 /* The bump arena keeps no sizes: the copy may read past the old block, which stays inside the arena and is ignored by callers. */
 void *krealloc(void *ptr, size_t size, gfp_t flags)
 {
@@ -273,6 +290,7 @@ int harness_main(void)
 	test_workers();
 	test_arch();
 	test_files();
+	test_mm();
 	test_uaccess();
 	test_i2c();
 	check(!warnings, "lib: ", "no library WARN fired during the run");

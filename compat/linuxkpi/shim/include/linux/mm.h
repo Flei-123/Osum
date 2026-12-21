@@ -15,8 +15,17 @@
 #include <linux/sysinfo.h>
 #endif
 struct address_space;
-struct page { void *zone_device_data; struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct list_head lru; };
+struct page { void *zone_device_data; struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct page *head; unsigned int order; struct list_head lru; };
+struct folio { struct page page; };
 struct page *alloc_pages(gfp_t gfp, unsigned int order);
+struct page *alloc_pages_node(int nid, gfp_t gfp, unsigned int order);
+unsigned long __get_free_page(gfp_t gfp);
+void free_page(unsigned long addr);
+struct page *virt_to_page(const void *addr);
+struct page *pfn_to_page(unsigned long pfn);
+unsigned long page_to_pfn(const struct page *page);
+phys_addr_t page_to_phys(const struct page *page);
+struct page *nth_page(struct page *page, int n);
 void __free_pages(struct page *page, unsigned int order);
 void *page_address(const struct page *page);
 void get_page(struct page *page);
@@ -162,7 +171,6 @@ struct vma_iterator {
 #define VMA_ITERATOR(name, _mm, _start) struct vma_iterator name = { .mm = _mm, .addr = _start }
 struct vm_area_struct *vma_next(struct vma_iterator *vmi);
 #define for_each_vma_range(__vmi, __vma, __end) while (((__vma) = vma_next(&(__vmi))) != NULL && (__vma)->vm_start < (__end))
-struct folio;
 struct folio_batch {
 	unsigned char nr;
 	unsigned char i;
@@ -184,4 +192,61 @@ enum {
 	FOLL_INTERRUPTIBLE = 1 << 11,
 	FOLL_HONOR_NUMA_FAULT = 1 << 12,
 };
+
+struct folio *folio_alloc(gfp_t gfp, unsigned int order);
+void folio_put(struct folio *folio);
+void *folio_address(const struct folio *folio);
+long folio_nr_pages(const struct folio *folio);
+unsigned long folio_pfn(const struct folio *folio);
+struct folio *page_folio(struct page *page);
+struct folio *virt_to_folio(const void *addr);
+size_t offset_in_folio(const struct folio *folio, const void *p);
+void folio_batch_init(struct folio_batch *fbatch);
+unsigned int folio_batch_count(struct folio_batch *fbatch);
+unsigned int folio_batch_space(struct folio_batch *fbatch);
+unsigned int folio_batch_add(struct folio_batch *fbatch, struct folio *folio);
+void __folio_batch_release(struct folio_batch *fbatch);
+void folio_batch_release(struct folio_batch *fbatch);
+void folio_mark_accessed(struct folio *folio);
+void folio_mark_dirty(struct folio *folio);
+void SetPageReclaim(struct page *page);
+void ClearPageReclaim(struct page *page);
+bool PageWriteback(struct page *page);
+int clear_page_dirty_for_io(struct page *page);
+bool page_mapped(struct page *page);
+bool trylock_page(struct page *page);
+void unlock_page(struct page *page);
+void check_move_unevictable_folios(struct folio_batch *fbatch);
+void pagefault_disable(void);
+void pagefault_enable(void);
+void *kmap_local_folio(struct folio *folio, size_t offset);
+void memcpy_from_page(char *to, struct page *page, size_t offset, size_t len);
+void memcpy_to_page(struct page *page, size_t offset, const char *from, size_t len);
+void memcpy_to_folio(struct folio *folio, size_t offset, const char *from, size_t len);
+unsigned long totalram_pages(void);
+struct sysinfo;
+void si_meminfo(struct sysinfo *val);
+long get_nr_swap_pages(void);
+struct notifier_block;
+int register_oom_notifier(struct notifier_block *nb);
+int unregister_oom_notifier(struct notifier_block *nb);
+int register_vmap_purge_notifier(struct notifier_block *nb);
+int unregister_vmap_purge_notifier(struct notifier_block *nb);
+pgprot_t vm_get_page_prot(unsigned long vm_flags);
+pte_t pfn_pte(unsigned long pfn, pgprot_t pgprot);
+pte_t pte_mkspecial(pte_t pte);
+void set_pte_at(struct mm_struct *mm, unsigned long addr, pte_t *ptep, pte_t pte);
+void flush_cache_range(struct vm_area_struct *vma, unsigned long start, unsigned long end);
+typedef int (*pte_fn_t)(pte_t *pte, unsigned long addr, void *data);
+int apply_to_page_range(struct mm_struct *mm, unsigned long address, unsigned long size, pte_fn_t fn, void *data);
+void zap_vma_ptes(struct vm_area_struct *vma, unsigned long address, unsigned long size);
+struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr);
+struct vma_iterator;
+struct vm_area_struct *vma_next(struct vma_iterator *vmi);
+void vma_set_file(struct vm_area_struct *vma, struct file *file);
+unsigned long vm_mmap(struct file *file, unsigned long addr, unsigned long len, unsigned long prot, unsigned long flag, unsigned long offset);
+int mmap_write_lock_killable(struct mm_struct *mm);
+void mmap_write_unlock(struct mm_struct *mm);
+int pin_user_pages_fast(unsigned long start, int nr_pages, unsigned int gup_flags, struct page **pages);
+void unpin_user_pages(struct page **pages, unsigned long npages);
 #endif
