@@ -25,6 +25,8 @@ import pwr.s2rec
 import pwr.lps0
 import pwr.pwr
 import pwr.power
+import sched.sched
+import arch.cpu
 
 export { select, suspend, stage, stage_smp, name, low_power_s0, MODE_NONE, MODE_S3, MODE_S2IDLE, MODE_SCREEN_OFF }
 
@@ -87,10 +89,41 @@ fn name(mode: u64) -> u64 {
     return ((&names[0]) as u64) + at
 }
 
-fn suspend(state: u64, wake_secs: u64) -> u64 {
+// The sleep entry saves the context of the CPU it runs on and the firmware resumes on the boot
+// core, and `park_all` parks every core but 0: the caller must be on core 0. A ring-3 caller (the
+// standby program) is scheduled on any core, so it is pinned to core 0 for the sleep first.
+const BOOT_CORE: u64 = 0
+const MOVE_YIELDS: u64 = 500
+
+fn move_to_boot_core(state: u64, me: u64) -> bool {
+    sched.set_affinity(state, me, BOOT_CORE)
+    var tries: u64 = 0
+    while cpu.here(state) != BOOT_CORE && tries < MOVE_YIELDS {
+        sched.yield_now(state)
+        tries = tries + 1
+    }
+    return cpu.here(state) == BOOT_CORE
+}
+
+fn sleep_here(state: u64, wake_secs: u64) -> u64 {
     power.sleep_begin()
     let r: u64 = suspend_in(state, wake_secs)
     power.sleep_end(apic.tsc())
+    return r
+}
+
+fn suspend(state: u64, wake_secs: u64) -> u64 {
+    if cpu.here(state) == BOOT_CORE {
+        return sleep_here(state, wake_secs)
+    }
+    let me: u64 = sched.current(state)
+    let affinity: u64 = sched.affinity(state, me)
+    if !move_to_boot_core(state, me) {
+        sched.set_affinity(state, me, affinity)
+        return s3.R_PARK
+    }
+    let r: u64 = sleep_here(state, wake_secs)
+    sched.set_affinity(state, me, affinity)
     return r
 }
 
