@@ -20,6 +20,7 @@ void test_workers(void);
 void test_arch(void);
 void test_files(void);
 void test_mm(void);
+void test_dmabuf(void);
 void test_uaccess(void);
 void test_i2c(void);
 /* Stand-in scheduler (fencetest.c): runs <fn> once, inside the next schedule_timeout(), as the CPU that signals while a waiter sleeps. */
