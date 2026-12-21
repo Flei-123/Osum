@@ -55,6 +55,26 @@ grep -q SYSTEM "$TMPD/o1/mkfs.lines" && bad "SYSTEM marker in a third-party bund
 printf 'x' > "$TMPD/hello/src/rpc.fi"; out=$($O build "$TMPD/hello" --out "$TMPD/o3" 2>&1); echo "$out" | grep -qF "shadows an SDK module" && ok "src file shadowing an SDK module refused" || bad "shadowing accepted"
 rm "$TMPD/hello/src/rpc.fi"
 
+echo "== 2b. wasm projects (osdk new --kind wasm, build, publish draft) =="
+$O new org.example.wnotes --kind wasm --dir "$TMPD/wn" >/dev/null && $O check "$TMPD/wn" >/dev/null && ok "wasm template passes the lint (outputs=web, web.entry)" || bad "wasm template refused"
+grep -q '^outputs=web' "$TMPD/wn/INFO" && grep -q '^web.entry=wnotes.wasm' "$TMPD/wn/INFO" && ok "wasm INFO: outputs=web, web.entry" || bad "wasm INFO keys"
+if [ -n "${FIRN_REPO:-}" ] && [ -x "$FIRN_REPO/compiler/target/release/firnc" ]; then
+    $O build "$TMPD/wn" --out "$TMPD/w1" > "$TMPD/w1.txt" 2>&1 && ok "wasm project builds a .opk: $(tail -2 "$TMPD/w1.txt" | head -1 | cut -c1-80)" || { bad "wasm build"; cat "$TMPD/w1.txt"; }
+    [ -f "$TMPD/w1/feed/wnotes-0.1.0.opk" ] && [ -f "$TMPD/w1/feed/wnotes-0.1.0.opk.sig" ] && ok ".opk + dev signature written" || bad ".opk missing"
+    grep -q '^sandbox=files' "$TMPD/w1/apps/wnotes.osp/INFO" && grep -q '^net=none' "$TMPD/w1/apps/wnotes.osp/INFO" && ok "bundle INFO: confined, no net" || bad "bundle INFO"
+    $O publish "$TMPD/wn" --out "$TMPD/w2" > "$TMPD/w2.txt" 2>&1 && grep -q '"status": "draft' "$TMPD/w2/publish-draft.json" && ok "publish writes a draft only" || bad "publish draft"
+    python3 -I - "$TMPD/w1/apps/wnotes.osp/app.wasm" "$FIRN_REPO/tools/wasm/app_abi_imports.txt" "$TMPD" <<'PYT' && ok "control: an ABI list without a needed import rejects the app" || bad "control: shortened ABI list accepted"
+import sys; sys.path.insert(0, "tools/sdk"); import wasmapp
+wasm, lst, tmp = sys.argv[1:4]
+short = tmp + "/short.list"
+open(short, "w").write("".join(l for l in open(lst) if not l.endswith("env.firn_web_store_set\n")))
+assert wasmapp.abi_violations(wasm, lst) == []
+assert wasmapp.abi_violations(wasm, short) == ["env.firn_web_store_set"]
+PYT
+else
+    echo "  SKIP  wasm build (set FIRN_REPO to a built Firn checkout)"
+fi
+
 echo "== 3. guest =="
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "SDK: skipped guest, qemu missing"; echo "SDK: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit; }
 mkdir -p "$TMPD/bin"

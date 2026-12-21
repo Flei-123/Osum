@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import brand
 import firnenv
 import migrate
+import wasmapp
 from manifest import PERMS, csv, short_of, lint, normalize, page
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,8 +107,13 @@ def cmd_new(args):
     extra = ""
     if args.kind == "service":
         extra = "service=%s" % short
+    if args.kind == "wasm":
+        # A wasm app is a gui app whose output is the web target; `storage` is the right its template uses.
+        perm = args.perm or "storage"
+        extra = "web.entry=%s.wasm\nweb.memory=64" % short
+        args.outputs = "web"
     sub = {"PRODUCT": brand.PRODUCT, "ID": app_id, "SHORT": short, "NAME": name, "PERM": perm, "EXTRA": extra,
-           "KIND": args.kind, "OUTPUTS": args.outputs, "AUTHOR": args.author}
+           "KIND": "gui" if args.kind == "wasm" else args.kind, "OUTPUTS": args.outputs, "AUTHOR": args.author}
     os.makedirs(os.path.join(d, "src"))
     for src, dst in (("INFO.in", "INFO"), ("README.md.in", "README.md"),
                      ("main-%s.fi.in" % args.kind, os.path.join("src", "main.fi"))):
@@ -121,6 +127,8 @@ def cmd_new(args):
         print("osdk: the template produced a refused manifest: " + "; ".join(rep.errors))
         return 1
     print("osdk: created %s (%s, kind %s)" % (d, app_id, args.kind))
+    if args.kind == "wasm":
+        print("osdk: next: python3 tools/sdk/osdk.py run %s --web --firn <Firn checkout>" % d)
     return 0
 
 
@@ -154,6 +162,8 @@ def cmd_build(args):
             print("error: " + e)
         print("osdk: build stopped, the manifest is refused")
         return 1
+    if wasmapp.is_wasm_project(proj):
+        return cmd_build_wasm(args, proj)
     short = short_of(f["id"])
     firnc = firnenv.firnc_path(ROOT)
     if not os.access(firnc, os.X_OK):
@@ -240,6 +250,46 @@ def cmd_build(args):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def cmd_build_wasm(args, proj):
+    tc = wasmapp.Toolchain.find(args.firn)
+    out = os.path.abspath(args.out)
+    opk = wasmapp.build_bundle(proj, out, tc, args.start_elf)
+    if not opk:
+        return 1
+    print("osdk: built %s -> %s" % (os.path.basename(opk), os.path.dirname(opk)))
+    if not args.start_elf:
+        print("osdk: note: no --start-elf (the wasmhost ELF); the store adds the bundle start entry")
+    return 0
+
+
+def cmd_run(args):
+    if not args.web:
+        print("osdk: run needs --web (the browser preview)")
+        return 1
+    proj = os.path.abspath(args.path)
+    if not wasmapp.is_wasm_project(proj):
+        print("osdk: %s is not a wasm project (osdk new --kind wasm)" % proj)
+        return 1
+    w, h = (int(v) for v in args.size.split("x"))
+    wasmapp.run_web(proj, wasmapp.Toolchain.find(args.firn), args.port, (w, h))
+    return 0
+
+
+def cmd_publish(args):
+    proj = os.path.abspath(args.path)
+    if not wasmapp.is_wasm_project(proj):
+        print("osdk: publish is for wasm projects (osdk new --kind wasm)")
+        return 1
+    tc = wasmapp.Toolchain.find(args.firn)
+    out = os.path.abspath(args.out)
+    opk = wasmapp.build_bundle(proj, out, tc)
+    if not opk:
+        return 1
+    print("osdk: draft written: %s" % wasmapp.publish_draft(proj, out, tc, opk))
+    print("osdk: nothing was uploaded and nothing was signed with a store key")
+    return 0
+
+
 def cmd_perms(_):
     for k, (level, call, text) in PERMS.items():
         print("%-16s %-9s %-15s %s" % (k, level, call or "-", text))
@@ -251,7 +301,7 @@ def main(argv):
     sp = ap.add_subparsers(dest="cmd", required=True)
     a = sp.add_parser("new")
     a.add_argument("id")
-    a.add_argument("--kind", choices=["app", "service", "gui"], default="app")
+    a.add_argument("--kind", choices=["app", "service", "gui", "wasm"], default="app")
     a.add_argument("--dir")
     a.add_argument("--name")
     a.add_argument("--perm")
@@ -276,7 +326,21 @@ def main(argv):
     a = sp.add_parser("build")
     a.add_argument("path")
     a.add_argument("--out", required=True)
+    a.add_argument("--firn", help="Firn checkout for wasm projects (default: $FIRN_REPO)")
+    a.add_argument("--start-elf", help="wasm projects: wasmhost ELF to ship as the bundle start entry")
     a.set_defaults(fn=cmd_build)
+    a = sp.add_parser("run")
+    a.add_argument("path")
+    a.add_argument("--web", action="store_true")
+    a.add_argument("--port", type=int, default=8000)
+    a.add_argument("--size", default="360x240")
+    a.add_argument("--firn")
+    a.set_defaults(fn=cmd_run)
+    a = sp.add_parser("publish")
+    a.add_argument("path")
+    a.add_argument("--out", required=True)
+    a.add_argument("--firn")
+    a.set_defaults(fn=cmd_publish)
     a = sp.add_parser("perms")
     a.set_defaults(fn=cmd_perms)
     args = ap.parse_args(argv[1:])
