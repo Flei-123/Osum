@@ -35,7 +35,7 @@ export {
     wake, udelay, prep_blob, trampoline_base, mode_nosmp, P_CPU, P_FLAG, P_PORT,
     frueh_start,
     wache_brueche,
-    park_all, unpark_all,
+    park_all, unpark_all, park_missed, park_busy,
     M_NOSMP, M_NOLOCK, M_SMPLONG, M_NOLOCKALL,
     M_FSRACE, M_FSBLIND
 }
@@ -1349,6 +1349,34 @@ fn kick_for_park(state: u64, n: u64) {
     }
 }
 
+static mut park_miss_mask: u64 = 0
+static mut park_busy_mask: u64 = 0
+
+// Cores that missed the park deadline (bit = core index) and, among them, the ones still running a
+// task instead of idling: the real device has no serial line, /proc/s3 is the only evidence.
+fn note_park_misses(state: u64, n: u64) {
+    park_miss_mask = 0
+    park_busy_mask = 0
+    var k: u64 = 1
+    while k < n && k < 64 {
+        if cpu.get(state, k, cpu.C_PARKREQ) != 0 && cpu.get(state, k, cpu.C_PARKED) == 0 {
+            park_miss_mask = park_miss_mask | (1 << k)
+            if cpu.get(state, k, cpu.C_CUR) != cpu.get(state, k, cpu.C_IDLE) {
+                park_busy_mask = park_busy_mask | (1 << k)
+            }
+        }
+        k = k + 1
+    }
+}
+
+fn park_missed() -> u64 {
+    return park_miss_mask
+}
+
+fn park_busy() -> u64 {
+    return park_busy_mask
+}
+
 fn park_all(state: u64) -> bool {
     let n: u64 = cpu.count(state)
     cpu.gs_disarm(state)
@@ -1384,6 +1412,7 @@ fn park_all(state: u64) -> bool {
         }
     }
     if !all {
+        note_park_misses(state, n)
         unpark_all(state)
         return false
     }
