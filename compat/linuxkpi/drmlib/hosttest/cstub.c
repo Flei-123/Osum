@@ -37,3 +37,12 @@ int strcmp(const char *a, const char *b)
 		;
 	return (unsigned char)*a - (unsigned char)*b;
 }
+
+/* Fixed entropy: all ones, so a test sees exactly which bits guid_gen() forces. */
+void get_random_bytes(void *buf, size_t len)
+{
+	unsigned char *out = buf;
+
+	while (len--)
+		*out++ = 0xff;
+}

@@ -269,6 +269,8 @@ int harness_main(void)
 	test_gem();
 	test_rtmisc();
 	test_strlib();
+	test_scan();
+	test_workers();
 	test_uaccess();
 	test_i2c();
 	check(!warnings, "lib: ", "no library WARN fired during the run");

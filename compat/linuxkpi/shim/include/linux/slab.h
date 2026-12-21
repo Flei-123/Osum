@@ -19,6 +19,10 @@ void kmem_cache_free(struct kmem_cache *cache, void *obj);
 #define kmalloc_node_track_caller(size, flags, node) kmalloc(size, flags)
 #define kzalloc_obj(p, flags) kzalloc(sizeof(*(p)), (flags))
 void *kmemdup(const void *src, size_t len, gfp_t flags);
+static inline void *kmemdup_array(const void *src, size_t count, size_t element_size, gfp_t flags)
+{
+	return kmemdup(src, array_size(count, element_size), flags);
+}
 char *kstrdup(const char *s, gfp_t gfp);
 const char *kstrdup_const(const char *s, gfp_t gfp);
 void kfree_const(const void *x);

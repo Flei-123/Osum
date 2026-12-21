@@ -138,12 +138,24 @@ void lkpi_work_release(void)
 		work_hold--;
 }
 
+static struct work_struct *running_work;
+
 static void run_work(struct work_struct *work)
 {
+	struct work_struct *outer = running_work;
+
 	unlink(&work->entry);
 	lkpi_work_hold();
+	running_work = work;
 	work->func(work);
+	running_work = outer;
 	lkpi_work_release();
+}
+
+/* Non-NULL only while a work item of the shim queue runs (drivers use it to tell "inside my own worker" from "outside"). */
+struct work_struct *current_work(void)
+{
+	return running_work;
 }
 
 bool flush_work(struct work_struct *work)

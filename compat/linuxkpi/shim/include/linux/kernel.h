@@ -152,6 +152,9 @@ void print_hex_dump(const char *level, const char *prefix_str, int prefix_type, 
 struct va_format { const char *fmt; va_list *va; };
 int _printk(const char *fmt, ...) __printf(1, 2);
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list args);
+int vscnprintf(char *buf, size_t size, const char *fmt, va_list args);
+int vsscanf(const char *buf, const char *fmt, va_list args);
+int sscanf(const char *buf, const char *fmt, ...) __attribute__((format(scanf, 2, 3)));
 int snprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 int scnprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 int sprintf(char *buf, const char *fmt, ...) __printf(2, 3);
@@ -160,6 +163,7 @@ void dump_stack(void);
 #define printk(fmt, ...) _printk(fmt, ##__VA_ARGS__)
 #define pr_err(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define pr_warn(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
+#define pr_notice(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define pr_info(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define no_printk(fmt, ...) do { if (0) _printk(fmt, ##__VA_ARGS__); } while (0)
 #define pr_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
@@ -220,6 +224,7 @@ void *kzalloc(size_t size, gfp_t flags);
 void *kcalloc(size_t count, size_t size, gfp_t flags);
 void *krealloc(void *ptr, size_t size, gfp_t flags);
 void kfree(const void *ptr);
+size_t ksize(const void *ptr);
 
 #include <linux/stringify.h>
 #include <linux/random.h>
@@ -234,6 +239,8 @@ void kfree(const void *ptr);
 
 #include <linux/jump_label.h>
 #include <linux/timekeeping.h>
+/* Real kernel.h users get memcpy/str* through other headers; string.h needs kernel.h first, so it comes last. */
+#include <linux/string.h>
 /* panic.h: taint bit numbers of the Linux ABI. */
 enum lockdep_ok { LOCKDEP_STILL_OK, LOCKDEP_NOW_UNRELIABLE };
 #define TAINT_PROPRIETARY_MODULE 0

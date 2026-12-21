@@ -9,6 +9,8 @@
 		    (b) & 0xff, ((b) >> 8) & 0xff, (c) & 0xff, ((c) >> 8) & 0xff, \
 		    (d0), (d1), (d2), (d3), (d4), (d5), (d6), (d7) }})
 
+/* Random version 4 GUID (drmrt/strlib.c). */
+void guid_gen(guid_t *lu);
 static inline void guid_copy(guid_t *dst, const guid_t *src) { __builtin_memcpy(dst, src, sizeof(guid_t)); }
 static inline bool guid_equal(const guid_t *a, const guid_t *b) { return __builtin_memcmp(a, b, sizeof(guid_t)) == 0; }
 static inline bool guid_is_null(const guid_t *guid)

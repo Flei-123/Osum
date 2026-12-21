@@ -285,17 +285,26 @@ int snprintf(char *buf, size_t size, const char *fmt, ...)
 	return length;
 }
 
+/* Like vsnprintf, but returns the characters actually stored (without the terminator), never the would-be length. */
+int vscnprintf(char *buf, size_t size, const char *fmt, va_list args)
+{
+	int length;
+
+	if (!size)
+		return 0;
+	length = vsnprintf(buf, size, fmt, args);
+	return length < (int)size ? length : (int)size - 1;
+}
+
 int scnprintf(char *buf, size_t size, const char *fmt, ...)
 {
 	va_list args;
 	int length;
 
-	if (!size)
-		return 0;
 	va_start(args, fmt);
-	length = vsnprintf(buf, size, fmt, args);
+	length = vscnprintf(buf, size, fmt, args);
 	va_end(args);
-	return length < (int)size ? length : (int)size - 1;
+	return length;
 }
 
 int sprintf(char *buf, const char *fmt, ...)

@@ -146,6 +146,12 @@ void *kcalloc(size_t count, size_t size, gfp_t flags)
 	return kzalloc(count * size, flags);
 }
 
+/* Usable bytes of an allocation: the block rounds the request up to BLOCK_ALIGN, drivers may use all of it. */
+size_t ksize(const void *ptr)
+{
+	return ptr ? ((const struct block *)ptr - 1)->size - sizeof(struct block) : 0;
+}
+
 void *krealloc(void *ptr, size_t size, gfp_t flags)
 {
 	size_t old;
@@ -157,7 +163,7 @@ void *krealloc(void *ptr, size_t size, gfp_t flags)
 		kfree(ptr);
 		return NULL;
 	}
-	old = ((struct block *)ptr - 1)->size - sizeof(struct block);
+	old = ksize(ptr);
 	if (size <= old)
 		return ptr;
 	fresh = kmalloc(size, flags);

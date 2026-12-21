@@ -105,6 +105,21 @@ char *devm_kasprintf(struct device *dev, gfp_t gfp, const char *fmt, ...)
 }
 
 
+/* A deferred probe is routine, anything else is an error: the message is only printed for the latter. Returns err. */
+int dev_err_probe(const struct device *dev, int err, const char *fmt, ...)
+{
+	char line[DEV_PRINTK_LINE];
+	va_list args;
+
+	if (err == -EPROBE_DEFER)
+		return err;
+	va_start(args, fmt);
+	vsnprintf(line, sizeof(line), fmt, args);
+	va_end(args);
+	dev_printk(KERN_ERR, dev, "error %d: %s", err, line);
+	return err;
+}
+
 void dev_printk(const char *level, const struct device *dev, const char *fmt, ...)
 {
 	char line[DEV_PRINTK_LINE];

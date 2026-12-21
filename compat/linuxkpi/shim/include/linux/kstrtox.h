@@ -12,4 +12,8 @@ int kstrtou32(const char *s, unsigned int base, u32 *res);
 int kstrtou16(const char *s, unsigned int base, u16 *res);
 int kstrtou8(const char *s, unsigned int base, u8 *res);
 int kstrtobool(const char *s, bool *res);
+unsigned long long simple_strtoull(const char *cp, char **endp, unsigned int base);
+unsigned long simple_strtoul(const char *cp, char **endp, unsigned int base);
+long simple_strtol(const char *cp, char **endp, unsigned int base);
+long long simple_strtoll(const char *cp, char **endp, unsigned int base);
 #endif

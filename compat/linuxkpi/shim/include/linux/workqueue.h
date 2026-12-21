@@ -58,9 +58,11 @@ bool flush_work(struct work_struct *work);
 bool flush_delayed_work(struct delayed_work *dwork);
 void flush_workqueue(struct workqueue_struct *wq);
 static inline void drain_workqueue(struct workqueue_struct *wq) { flush_workqueue(wq); }
+struct work_struct *current_work(void);
 struct rcu_work {
 	struct work_struct work;
 	struct rcu_head rcu;
 	struct workqueue_struct *wq;
 };
+bool queue_rcu_work(struct workqueue_struct *wq, struct rcu_work *rwork);
 #endif

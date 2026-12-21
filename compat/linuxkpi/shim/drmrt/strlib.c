@@ -6,6 +6,8 @@
 #include <linux/kernel.h>
 #include <linux/ctype.h>
 #include <linux/errno.h>
+#include <linux/random.h>
+#include <linux/uuid.h>
 
 char *strchr(const char *s, int c)
 {
@@ -269,4 +271,70 @@ int kstrtobool(const char *s, bool *res)
 	default:
 		return -EINVAL;
 	}
+}
+
+/* Radix prefix rules of lib/vsprintf.c: "0x" selects 16 for base 0/16, a leading "0" selects 8, otherwise 10. */
+static unsigned int parse_radix_prefix(const char **cp, unsigned int base)
+{
+	const char *s = *cp;
+
+	if (base == 0 || base == 16) {
+		if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && isxdigit((unsigned char)s[2])) {
+			*cp = s + 2;
+			return 16;
+		}
+		if (base == 16)
+			return 16;
+	}
+	return base ? base : (s[0] == '0' ? 8 : 10);
+}
+
+/* Unlike kstrto*, parses a leading number and reports where it stopped; no overflow or garbage error. */
+unsigned long long simple_strtoull(const char *cp, char **endp, unsigned int base)
+{
+	unsigned long long result = 0;
+
+	base = parse_radix_prefix(&cp, base);
+	for (;;) {
+		unsigned int digit;
+
+		if (isdigit((unsigned char)*cp))
+			digit = *cp - '0';
+		else if (isxdigit((unsigned char)*cp))
+			digit = (*cp | 0x20) - 'a' + 10;
+		else
+			break;
+		if (digit >= base)
+			break;
+		result = result * base + digit;
+		cp++;
+	}
+	if (endp)
+		*endp = (char *)cp;
+	return result;
+}
+
+unsigned long simple_strtoul(const char *cp, char **endp, unsigned int base)
+{
+	return simple_strtoull(cp, endp, base);
+}
+
+long long simple_strtoll(const char *cp, char **endp, unsigned int base)
+{
+	if (*cp == '-')
+		return -(long long)simple_strtoull(cp + 1, endp, base);
+	return simple_strtoull(cp, endp, base);
+}
+
+long simple_strtol(const char *cp, char **endp, unsigned int base)
+{
+	return simple_strtoll(cp, endp, base);
+}
+
+/* RFC 4122 version 4 / variant 1 marker bits, as generate_random_guid() sets them. */
+void guid_gen(guid_t *lu)
+{
+	get_random_bytes(lu, sizeof(*lu));
+	lu->b[7] = (lu->b[7] & 0x0F) | 0x40;
+	lu->b[8] = (lu->b[8] & 0x3F) | 0x80;
 }

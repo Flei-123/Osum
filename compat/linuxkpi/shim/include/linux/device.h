@@ -158,6 +158,8 @@ int devm_device_add_group(struct device *dev, const struct attribute_group *grp)
 #define dev_info(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_info_once(dev, fmt, ...) dev_info(dev, fmt, ##__VA_ARGS__)
 #define dev_notice(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
+#define dev_notice_ratelimited(dev, fmt, ...) dev_notice(dev, fmt, ##__VA_ARGS__)
+int dev_err_probe(const struct device *dev, int err, const char *fmt, ...) __printf(3, 4);
 #define dev_warn_once(dev, fmt, ...) dev_warn(dev, fmt, ##__VA_ARGS__)
 #define kobj_to_dev(k) container_of(k, struct device, kobj)
 #define dev_dbg(dev, fmt, ...) no_printk(fmt, ##__VA_ARGS__)
