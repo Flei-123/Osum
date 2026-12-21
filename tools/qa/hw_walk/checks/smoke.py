@@ -27,6 +27,8 @@ BOOTLOG_CMD = "/bin/cat /var/jarvis/boot.log"
 HWINV_CMD = "/bin/hwinv"
 DRIVERS_CMD = "/bin/cat /proc/drivers"
 DRVFEED_CMD = "/bin/drvfeed list"
+DRVFEED_REFRESH_CMD = "/bin/drvfeed refresh"
+NO_CATALOG = "no catalog loaded"
 BOOT_TS_RE = re.compile(r"^\[\s*(\d+)\]")
 
 
@@ -78,10 +80,24 @@ def _wlan_rssi(wlan_tail, wlan_head):
     return None
 
 
+def _drvfeed_list(ctx):
+    """`drvfeed list`; without a loaded catalog every device reads as "missing", so fetch it once first."""
+    text = ctx.text(DRVFEED_CMD)
+    if NO_CATALOG in text and ctx.active:
+        ctx.bridge.run(DRVFEED_REFRESH_CMD, max(ctx.timeout, 90))
+        reply = ctx.bridge.run(DRVFEED_CMD, ctx.timeout)
+        text = reply.body if reply.done else text
+    return text
+
+
 def _driver_offer_lines(ctx, metrics):
     """Driverless devices: which have a matching store package (offer) and which have none (gap)."""
-    offers, gaps = driver_offers(ctx.text(DRVFEED_CMD))
-    metrics["driver_offers"] = {"offers": offers, "gaps": gaps}
+    text = _drvfeed_list(ctx)
+    if NO_CATALOG in text:
+        metrics["driver_offers"] = {"catalog": False}
+        return [warn(G, "driver catalog", "not loaded (offline?), driverless devices cannot be matched")]
+    offers, gaps = driver_offers(text)
+    metrics["driver_offers"] = {"catalog": True, "offers": offers, "gaps": gaps}
     lines = [info(G, "driverless device offers", "%d with store package, %d without" % (len(offers), len(gaps)))]
     for row in offers:
         lines.append(info(G, "offer " + row["id"], "pkg=%s state=%s" % (row["pkg"], row["state"])))
