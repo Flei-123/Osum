@@ -3,7 +3,7 @@
 #define LKPI_LINUX_SEQ_FILE_H
 #include <linux/kernel.h>
 #include <linux/fs.h>
-struct seq_file { void *private; };
+struct seq_file { void *private; size_t size; };
 void seq_printf(struct seq_file *m, const char *fmt, ...);
 void seq_puts(struct seq_file *m, const char *s);
 void seq_putc(struct seq_file *m, char c);
