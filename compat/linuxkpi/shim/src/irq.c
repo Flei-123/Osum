@@ -1,5 +1,6 @@
 #include "lkpi_common.h"
 #include <linux/interrupt.h>
+#include <linux/irq.h>
 
 #define LKPI_IRQ_MAX 16
 
@@ -94,9 +95,122 @@ void enable_irq(unsigned int irq)
 	(void)irq;
 }
 
+int request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev)
+{
+	return request_threaded_irq(irq, handler, NULL, flags, name, dev);
+}
+
 void synchronize_irq(unsigned int irq)
 {
 	(void)irq;
+}
+
+void synchronize_hardirq(unsigned int irq)
+{
+	synchronize_irq(irq);
+}
+
+#define LKPI_IRQ_DESC_BASE 256U
+#define LKPI_IRQ_DESC_MAX 32U
+
+struct irq_desc {
+	unsigned int irq;
+	bool used;
+	const struct irq_chip *chip;
+	irq_flow_handler_t handle_irq;
+	void *chip_data;
+	const char *name;
+};
+
+static struct irq_desc irq_descs[LKPI_IRQ_DESC_MAX];
+
+static struct irq_desc *lookup_desc(unsigned int irq)
+{
+	if (irq < LKPI_IRQ_DESC_BASE || irq >= LKPI_IRQ_DESC_BASE + LKPI_IRQ_DESC_MAX)
+		return NULL;
+	if (!irq_descs[irq - LKPI_IRQ_DESC_BASE].used)
+		return NULL;
+	return &irq_descs[irq - LKPI_IRQ_DESC_BASE];
+}
+
+int irq_alloc_desc(int node)
+{
+	unsigned int i;
+
+	(void)node;
+	for (i = 0; i < LKPI_IRQ_DESC_MAX; i++) {
+		if (irq_descs[i].used)
+			continue;
+		memset(&irq_descs[i], 0, sizeof(irq_descs[i]));
+		irq_descs[i].used = true;
+		irq_descs[i].irq = LKPI_IRQ_DESC_BASE + i;
+		return (int)irq_descs[i].irq;
+	}
+	return -ENOSPC;
+}
+
+void irq_free_desc(unsigned int irq)
+{
+	struct irq_desc *desc = lookup_desc(irq);
+
+	if (desc)
+		desc->used = false;
+}
+
+void irq_set_chip_and_handler_name(unsigned int irq, const struct irq_chip *chip, irq_flow_handler_t handle, const char *name)
+{
+	struct irq_desc *desc = lookup_desc(irq);
+
+	if (!desc)
+		return;
+	desc->chip = chip;
+	desc->handle_irq = handle;
+	desc->name = name;
+}
+
+int irq_set_chip_data(unsigned int irq, void *data)
+{
+	struct irq_desc *desc = lookup_desc(irq);
+
+	if (!desc)
+		return -EINVAL;
+	desc->chip_data = data;
+	return 0;
+}
+
+void handle_simple_irq(struct irq_desc *desc)
+{
+	unsigned int i;
+
+	if (!desc)
+		return;
+	for (i = 0; i < LKPI_IRQ_MAX; i++) {
+		struct irq_slot slot = slots[i];
+		irqreturn_t result = IRQ_WAKE_THREAD;
+
+		if (!slot.used || slot.irq != desc->irq)
+			continue;
+		if (slot.handler)
+			result = slot.handler(slot.irq, slot.dev_id);
+		if (result == IRQ_WAKE_THREAD && slot.thread_fn)
+			slot.thread_fn(slot.irq, slot.dev_id);
+	}
+}
+
+int generic_handle_irq(unsigned int irq)
+{
+	struct irq_desc *desc = lookup_desc(irq);
+
+	if (!desc)
+		return -EINVAL;
+	if (desc->handle_irq)
+		desc->handle_irq(desc);
+	return 0;
+}
+
+int generic_handle_irq_safe(unsigned int irq)
+{
+	return generic_handle_irq(irq);
 }
 
 int irq_set_affinity_hint(unsigned int irq, const void *mask)

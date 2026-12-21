@@ -18,5 +18,12 @@ struct irq_chip {
 };
 typedef unsigned long irq_hw_number_t;
 struct irq_desc;
+typedef void (*irq_flow_handler_t)(struct irq_desc *desc);
 void handle_simple_irq(struct irq_desc *desc);
+int irq_alloc_desc(int node);
+void irq_free_desc(unsigned int irq);
+void irq_set_chip_and_handler_name(unsigned int irq, const struct irq_chip *chip, irq_flow_handler_t handle, const char *name);
+int irq_set_chip_data(unsigned int irq, void *data);
+int generic_handle_irq(unsigned int irq);
+int generic_handle_irq_safe(unsigned int irq);
 #endif

@@ -38,6 +38,8 @@ void tasklet_unlock_wait(struct tasklet_struct *t);
 void tasklet_unlock_spin_wait(struct tasklet_struct *t);
 static inline void tasklet_disable(struct tasklet_struct *t) { tasklet_disable_nosync(t); tasklet_unlock_wait(t); }
 int request_threaded_irq(unsigned int irq, irq_handler_t handler, irq_handler_t thread_fn, unsigned long flags, const char *name, void *dev);
+int request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev);
+void synchronize_hardirq(unsigned int irq);
 void free_irq(unsigned int irq, void *dev);
 void disable_irq(unsigned int irq);
 void enable_irq(unsigned int irq);
