@@ -18,6 +18,9 @@ gate `tools/sdk/gui.sh`; see the window without a VM: docs/HOST-PREVIEW.md). `bu
 `DIR/apps/<short>.osp/{INFO,symbol,data/}` and `DIR/mkfs.lines` (arguments for tools/osum/mkfs.py).
 No SYSTEM marker: a third-party app is labelled by the kernel.
 
+WASM apps (one `.wasm` for browsers and OrientOS, no OrientOS needed to develop): `osdk.py new <id> --kind wasm`, `run <project> --web`,
+`build`, `publish` (draft only): docs/APP-DEV-QUICKSTART.md.
+
 Full spec: docs/manifest-v2.md (kind, outputs, web.*, service-mapped permissions, `--strict`, `migrate`, schema).
 
 ## Manifest v2 = the INFO file (same file the launcher reads)

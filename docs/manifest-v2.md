@@ -53,7 +53,8 @@ and `fetch` (net).
   `<link rel="application" type="application/wasm" href=".." data-font="..">` plus
   `<meta name="firn-capabilities" content="services,fetch">`. The meta tag is the Firn proposal "capability `services`,
   contract v1.1", NOT agreed with Certus yet; a page without capabilities has exactly the v1 imports. Building the
-  `.wasm` (`firnc --target=wasm32-browser`) is not done by `osdk` yet.
+  `.wasm` (`firnc --target=wasm32-browser`) is `osdk.py build` for projects made with `osdk.py new --kind wasm`
+  (docs/APP-DEV-QUICKSTART.md).
 
 ## Tools
 
