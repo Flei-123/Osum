@@ -28,4 +28,8 @@ static inline int of_property_read_string(const struct device_node *np, const ch
 static inline int of_property_count_elems_of_size(const struct device_node *np, const char *propname, int elem_size) { (void)np; (void)propname; (void)elem_size; return -ENOSYS; }
 static inline int of_device_is_compatible(const struct device_node *device, const char *compat) { (void)device; (void)compat; return 0; }
 static inline int of_alias_get_id(struct device_node *np, const char *stem) { (void)np; (void)stem; return -ENODEV; }
+#define of_fwnode_handle(node) ((struct fwnode_handle *)NULL)
+static inline int of_node_check_flag(const struct device_node *n, unsigned long flag) { (void)n; (void)flag; return 0; }
+static inline void of_node_clear_flag(struct device_node *n, unsigned long flag) { (void)n; (void)flag; }
+static inline struct device_node *of_parse_phandle(const struct device_node *np, const char *phandle_name, int index) { (void)np; (void)phandle_name; (void)index; return NULL; }
 #endif

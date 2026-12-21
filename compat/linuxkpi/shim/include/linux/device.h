@@ -179,5 +179,7 @@ int dev_err_probe(const struct device *dev, int err, const char *fmt, ...) __pri
 struct notifier_block;
 int bus_register_notifier(const struct bus_type *bus, struct notifier_block *nb);
 int bus_unregister_notifier(const struct bus_type *bus, struct notifier_block *nb);
+#include <linux/of.h>
+static inline struct device *bus_find_device_by_of_node(const struct bus_type *bus, const struct device_node *np) { (void)bus; (void)np; return NULL; }
 #include <linux/pm.h>
 #endif

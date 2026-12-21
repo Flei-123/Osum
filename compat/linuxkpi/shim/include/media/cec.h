@@ -39,4 +39,9 @@ struct cec_adapter {
 	struct cec_connector_info conn_info;
 };
 static inline void *cec_get_drvdata(const struct cec_adapter *adap) { return adap->priv; }
+static inline void cec_fill_conn_info_from_drm(struct cec_connector_info *conn_info, const struct drm_connector *connector)
+{
+	(void)connector;
+	__builtin_memset(conn_info, 0, sizeof(*conn_info));
+}
 #endif

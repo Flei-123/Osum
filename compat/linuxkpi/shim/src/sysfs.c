@@ -6,6 +6,8 @@
 #include <linux/device.h>
 #include <linux/sysfs.h>
 #include <linux/debugfs.h>
+#include <linux/relay.h>
+#include <linux/sysctl.h>
 #include <linux/seq_file.h>
 #include <linux/suspend.h>
 #include <linux/slab.h>
@@ -203,6 +205,38 @@ void debugfs_create_file_size(const char *name, umode_t mode, struct dentry *par
 void debugfs_create_atomic_t(const char *name, umode_t mode, struct dentry *parent, atomic_t *value)
 {
 	debugfs_create_file(name, mode, parent, value, NULL);
+}
+
+void debugfs_create_bool(const char *name, umode_t mode, struct dentry *parent, bool *value)
+{
+	debugfs_create_file(name, mode, parent, value, NULL);
+}
+
+struct dentry *debugfs_create_file_unsafe(const char *name, umode_t mode, struct dentry *parent, void *data,
+					  const struct file_operations *fops)
+{
+	return debugfs_create_file(name, mode, parent, data, fops);
+}
+
+const struct file_operations relay_file_operations = { .owner = THIS_MODULE };
+
+const int sysctl_vals[] = { 0, 1, 2, 3, 4, 100, 200, 1000, 3000, INT_MAX, 65535, -1 };
+
+int proc_dointvec_minmax(const struct ctl_table *ctl, int write, void *buffer, size_t *lenp, loff_t *ppos)
+{
+	(void)ctl; (void)write; (void)buffer; (void)lenp; (void)ppos;
+	return -ENODEV;
+}
+
+struct ctl_table_header *register_sysctl(const char *path, struct ctl_table *table)
+{
+	(void)path; (void)table;
+	return NULL;
+}
+
+void unregister_sysctl_table(struct ctl_table_header *header)
+{
+	(void)header;
 }
 
 void debugfs_remove(struct dentry *dentry) { (void)dentry; }

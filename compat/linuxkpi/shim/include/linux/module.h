@@ -9,6 +9,9 @@ struct module;
 #define try_module_get(m) ((void)(m), 1)
 static inline void module_put(struct module *m) { (void)m; }
 #define request_module_nowait(fmt, ...) 0
+/* No dynamic cross-module symbol lookup (CONFIG_MODULES=n): optional hooks like Intel IPS are absent. */
+#define symbol_get(x) NULL
+#define symbol_put(x) do { } while (0)
 
 #define LKPI_NOOP_DECL _Static_assert(1, "module metadata")
 #define module_param(name, type, perm) LKPI_NOOP_DECL

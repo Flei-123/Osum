@@ -27,6 +27,9 @@ struct dentry *debugfs_create_file(const char *name, umode_t mode, struct dentry
 void debugfs_create_file_size(const char *name, umode_t mode, struct dentry *parent, void *data,
 			      const struct file_operations *fops, loff_t file_size);
 void debugfs_create_atomic_t(const char *name, umode_t mode, struct dentry *parent, atomic_t *value);
+void debugfs_create_bool(const char *name, umode_t mode, struct dentry *parent, bool *value);
+struct dentry *debugfs_create_file_unsafe(const char *name, umode_t mode, struct dentry *parent, void *data,
+					  const struct file_operations *fops);
 void debugfs_remove(struct dentry *dentry);
 #define DEFINE_SIMPLE_ATTRIBUTE(__fops, __get, __set, __fmt) DEFINE_DEBUGFS_ATTRIBUTE(__fops, __get, __set, __fmt)
 #endif
