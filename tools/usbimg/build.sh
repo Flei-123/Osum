@@ -524,8 +524,8 @@ source=$STORE/aktuell
 interval=3600
 auto=true
 timeout=120
+channel=dev
 EOFOTA
-    [ "${HP_STICK:-0}" = 1 ] && echo "channel=dev" >> "$OUT/ota.conf"
 fi
 sagen "ota.conf    source=$(grep -a "^source=\|^quelle="  "$OUT/ota.conf" | head -1 | cut -d= -f2-)"
 

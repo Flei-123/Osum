@@ -77,6 +77,16 @@ class Bridge:
         self.device = item.get("device_id") or item.get("kennung")
         return item
 
+    def online_devices(self):
+        items = [
+            d for d in self.devices()
+            if (d.get("connected") or d.get("verbunden"))
+            and not d.get("blocked")
+            and d.get("paired", True)
+        ]
+        items.sort(key=lambda d: d.get("last_seen_s") if d.get("last_seen_s") is not None else d.get("zuletzt_gesehen_s") or 1e9)
+        return [d.get("device_id") or d.get("kennung") for d in items if d.get("device_id") or d.get("kennung")]
+
     def online(self):
         for d in self.devices():
             if (d.get("device_id") or d.get("kennung")) == self.device:

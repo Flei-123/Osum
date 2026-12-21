@@ -7,6 +7,8 @@ class Context:
         self.active = active
         self.timeout = timeout
         self.cache = {}
+        self.metrics = {}
+        self.inventory = None
 
     def prefetch(self, commands, workers=4):
         todo = [c for c in dict.fromkeys(commands) if c not in self.cache]

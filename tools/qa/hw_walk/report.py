@@ -53,7 +53,24 @@ class Report:
         return "%d OK / %d FAIL / %d WARN / %d INFO in %.0f s" % (
             self.count(OK), self.count(FAIL), self.count(WARN), self.count(INFO), time.time() - self.started)
 
-    def write(self, outdir):
+    def as_dict(self, stamp=None, metrics=None, inventory=None):
+        data = dict(
+            device=self.device,
+            time=stamp or time.strftime("%Y-%m-%d %H:%M:%S"),
+            summary=self.summary(),
+            ok=self.count(OK),
+            fail=self.count(FAIL),
+            warn=self.count(WARN),
+            info=self.count(INFO),
+            results=[r.as_dict() for r in self.results],
+        )
+        if metrics:
+            data["metrics"] = metrics
+        if inventory:
+            data["inventory"] = inventory
+        return data
+
+    def write(self, outdir, metrics=None, inventory=None):
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         lines = ["# hw_walk %s (%s)" % (self.device, stamp), "", "- result: **%s**" % self.summary(), ""]
         group = None
@@ -64,6 +81,7 @@ class Report:
             lines.append("- %s **%s**: %s" % (r.status, r.name, r.detail))
         with open(outdir + "/protocol.md", "w") as f:
             f.write("\n".join(lines) + "\n")
+        payload = self.as_dict(stamp=stamp, metrics=metrics, inventory=inventory)
         with open(outdir + "/protocol.json", "w") as f:
-            json.dump(dict(device=self.device, time=stamp, summary=self.summary(),
-                           results=[r.as_dict() for r in self.results]), f, indent=1)
+            json.dump(payload, f, indent=1)
+        return payload

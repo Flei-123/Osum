@@ -65,5 +65,20 @@ python3 -I "$LG" record "$RESULTS" "$COMMIT"
     grep -E '^(==|gates:|   (NEW|PREEXISTING|SKIP))' "$LOG" | head -300
     echo '```'
 } > "$REPORT"
-rm -f "$RESULTS" "$LOG"
+HW_JSON=$REPORTS/${STAMP}_hw-smoke.json
+HW_LOG=$(mktemp)
+HW_INV=$REPORTS/hwinv
+if [[ -r /srv/bruecke/verwalter.key ]]; then
+    python3 -E -s tools/qa/hw_walk/main.py --all-online --groups smoke --timeout 240 --allow-offline \
+        --inventory-dir "$HW_INV" --json-out "$HW_JSON" > "$HW_LOG" 2>&1 || true
+    {
+        echo "## Hardware smoke (online devices)"
+        echo "- json: $HW_JSON"
+        echo "- inventory: $HW_INV"
+        echo "```"
+        grep -E "^(device |OK|FAIL|WARN|INFO|hw_walk:)" "$HW_LOG" | head -120
+        echo "```"
+    } >> "$REPORT"
+fi
+rm -f "$RESULTS" "$LOG" "$HW_LOG"
 echo "report: $REPORT"
