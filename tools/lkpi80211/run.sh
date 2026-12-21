@@ -115,8 +115,7 @@ rtmutant nestedwork src/sched.c "	if (work_hold)
 		return;
 	flush_workqueue(NULL);" "	flush_workqueue(NULL);"
 rtmutant itemhold src/sched.c "	lkpi_work_hold();
-	work->func(work);
-	lkpi_work_release();" "	work->func(work);"
+	running_work = work;" "	running_work = work;"
 rtmutant virtualwait src/time.c "while (last - start < ns && stalled" "while (0 && last - start < ns && stalled"
 rtmutant delayearly src/sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
@@ -141,7 +140,7 @@ rtmutant attrleak src/dma_mem.c "	(void)attrs;
 	dma_free_coherent(dev, size, cpu_addr, handle);" "	(void)attrs;"
 rtmutant resourcecut src/dma_mem.c "return (dma_addr_t)phys_addr;" "return (dma_addr_t)(u32)phys_addr;"
 rtmutant bootstate src/task.c "enum system_states system_state = SYSTEM_RUNNING;" "enum system_states system_state = SYSTEM_BOOTING;"
-rtmutant pageref src/dma_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
+rtmutant pageref src/dma_mem.c "if (--head->refcount.counter > 0)" "if (--head->refcount.counter > 5)"
 rtmutant sgskip src/sg.c "if ((size_t)skip >= room) {" "if (0) {"
 rtmutant fwleak src/firmware.c "k_frames_free(base, frames);
 		return -ENOENT;" "return -ENOENT;"
