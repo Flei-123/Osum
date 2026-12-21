@@ -14,6 +14,9 @@ static inline int pm_generic_runtime_resume(struct device *dev) { (void)dev; ret
 static inline int pm_runtime_get_sync(struct device *dev) { (void)dev; return 1; }
 static inline int pm_runtime_resume_and_get(struct device *dev) { (void)dev; return 0; }
 static inline int pm_runtime_get_if_in_use(struct device *dev) { (void)dev; return 1; }
+static inline int pm_runtime_get_if_active(struct device *dev) { (void)dev; return 1; }
+static inline void pm_runtime_dont_use_autosuspend(struct device *dev) { (void)dev; }
+static inline void pm_runtime_no_callbacks(struct device *dev) { (void)dev; }
 static inline void pm_runtime_get_noresume(struct device *dev) { (void)dev; }
 static inline void pm_runtime_put_noidle(struct device *dev) { (void)dev; }
 static inline int pm_runtime_put(struct device *dev) { (void)dev; return 0; }

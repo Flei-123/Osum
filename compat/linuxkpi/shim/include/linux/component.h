@@ -6,6 +6,7 @@ struct component_ops { int (*bind)(struct device *comp, struct device *master, v
 struct component_master_ops { int (*bind)(struct device *master); void (*unbind)(struct device *master); };
 struct component_match;
 int component_add(struct device *dev, const struct component_ops *ops);
+int component_add_typed(struct device *dev, const struct component_ops *ops, int subcomponent);
 void component_del(struct device *dev, const struct component_ops *ops);
 int component_bind_all(struct device *master, void *master_data);
 void component_unbind_all(struct device *master, void *master_data);

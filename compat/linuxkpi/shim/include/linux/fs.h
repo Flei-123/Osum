@@ -122,6 +122,8 @@ struct file_system_type {
 	struct file_system_type *next;
 };
 int simple_open(struct inode *inode, struct file *file);
+int register_chrdev(unsigned int major, const char *name, const struct file_operations *fops);
+void unregister_chrdev(unsigned int major, const char *name);
 struct folio;
 struct page;
 struct writeback_control;

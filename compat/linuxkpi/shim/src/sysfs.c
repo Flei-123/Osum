@@ -219,6 +219,42 @@ struct dentry *debugfs_create_file_unsafe(const char *name, umode_t mode, struct
 }
 
 const struct file_operations relay_file_operations = { .owner = THIS_MODULE };
+const char power_group_name[] = "power";
+
+struct kobject *kobject_create_and_add(const char *name, struct kobject *parent)
+{
+	struct kobject *kobj = kzalloc(sizeof(*kobj), GFP_KERNEL);
+
+	if (!kobj)
+		return NULL;
+	kobj->name = name;
+	kobj->parent = parent;
+	kref_init(&kobj->kref);
+	return kobj;
+}
+
+int sysfs_create_files(struct kobject *kobj, const struct attribute *const *ptr)
+{
+	(void)kobj; (void)ptr;
+	return 0;
+}
+
+int sysfs_merge_group(struct kobject *kobj, const struct attribute_group *grp)
+{
+	(void)kobj; (void)grp;
+	return 0;
+}
+
+int device_create_bin_file(struct device *dev, const struct bin_attribute *attr)
+{
+	(void)dev; (void)attr;
+	return 0;
+}
+
+void device_remove_bin_file(struct device *dev, const struct bin_attribute *attr)
+{
+	(void)dev; (void)attr;
+}
 
 const int sysctl_vals[] = { 0, 1, 2, 3, 4, 100, 200, 1000, 3000, INT_MAX, 65535, -1 };
 

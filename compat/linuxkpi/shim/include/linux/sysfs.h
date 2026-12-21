@@ -72,4 +72,7 @@ ssize_t sysfs_bin_attr_simple_read(struct file *file, struct kobject *kobj, stru
 }
 #define BIN_ATTR_SIMPLE_RO(_name) struct bin_attribute bin_attr_##_name = __BIN_ATTR_SIMPLE_RO(_name, 0444)
 #define BIN_ATTR_SIMPLE_ADMIN_RO(_name) struct bin_attribute bin_attr_##_name = __BIN_ATTR_SIMPLE_RO(_name, 0400)
+static inline void sysfs_attr_init(struct attribute *attr) { (void)attr; }
+int sysfs_create_files(struct kobject *kobj, const struct attribute *const *ptr);
+int sysfs_merge_group(struct kobject *kobj, const struct attribute_group *grp);
 #endif
