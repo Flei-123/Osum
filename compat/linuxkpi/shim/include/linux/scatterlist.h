@@ -7,6 +7,15 @@ struct sg_table { struct scatterlist *sgl; unsigned int nents; unsigned int orig
 void sg_init_table(struct scatterlist *sgl, unsigned int nents);
 void sg_chain(struct scatterlist *prv, unsigned int prv_nents, struct scatterlist *sgl);
 void sg_set_page(struct scatterlist *sg, struct page *page, unsigned int len, unsigned int offset);
+void sg_assign_page(struct scatterlist *sg, struct page *page);
+void sg_mark_end(struct scatterlist *sg);
+void *sg_virt(struct scatterlist *sg);
+struct folio;
+void sg_set_folio(struct scatterlist *sg, struct folio *folio, size_t len, size_t offset);
+int sg_alloc_table(struct sg_table *table, unsigned int nents, gfp_t gfp_mask);
+void sg_free_table(struct sg_table *table);
+int sg_alloc_table_from_pages_segment(struct sg_table *sgt, struct page **pages, unsigned int n_pages,
+				      unsigned int offset, unsigned long size, unsigned int max_segment, gfp_t gfp_mask);
 struct scatterlist *sg_next(struct scatterlist *sg);
 int sg_nents(struct scatterlist *sg);
 size_t sg_pcopy_from_buffer(struct scatterlist *sgl, unsigned int nents, const void *buf, size_t buflen, loff_t skip);
