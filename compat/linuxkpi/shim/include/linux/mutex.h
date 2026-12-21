@@ -5,6 +5,7 @@
 #include <linux/cleanup.h>
 #include <linux/atomic.h>
 #include <linux/list.h>
+#include <linux/lockdep.h>
 #include <asm/current.h>
 #include <linux/lockdep_types.h>
 struct mutex { int locked; };

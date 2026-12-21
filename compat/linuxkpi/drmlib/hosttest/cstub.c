@@ -141,3 +141,9 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 		buf[pos < size ? pos : size - 1] = '\0';
 	return (int)pos;
 }
+
+#include <linux/wait.h>
+void __wake_up(struct wait_queue_head *wq_head, unsigned int mode, int nr, void *key)
+{
+	(void)wq_head; (void)mode; (void)nr; (void)key;
+}

@@ -62,7 +62,13 @@ struct seq_file;
 #define _RET_IP_ ((unsigned long)__builtin_return_address(0))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
 #define DIV_ROUND_UP_ULL(n, d) DIV_ROUND_UP((unsigned long long)(n), (d))
-#define DIV_ROUND_CLOSEST(x, d) ((((x) < 0) == ((d) < 0)) ? (((x) + ((d) / 2)) / (d)) : (((x) - ((d) / 2)) / (d)))
+#define DIV_ROUND_CLOSEST(x, divisor) ({ \
+	typeof(x) __x = (x); \
+	typeof(divisor) __d = (divisor); \
+	(((typeof(x))-1) > 0 || ((typeof(divisor))-1) > 0 || (__x) > 0) ? \
+		(((__x) + ((__d) / 2)) / (__d)) : \
+		(((__x) - ((__d) / 2)) / (__d)); \
+})
 #define DIV_ROUND_CLOSEST_ULL(x, d) ({ unsigned long long lkpi_x = (x); unsigned long long lkpi_d = (d); (lkpi_x + lkpi_d / 2) / lkpi_d; })
 #define DIV_ROUND_DOWN_ULL(x, d) ((unsigned long long)(x) / (d))
 #define DIV64_U64_ROUND_UP(ll, d) ({ unsigned long long lkpi_d = (d); ((unsigned long long)(ll) + lkpi_d - 1) / lkpi_d; })

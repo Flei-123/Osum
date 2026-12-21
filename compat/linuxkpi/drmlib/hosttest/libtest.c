@@ -292,6 +292,7 @@ int harness_main(void)
 	test_files();
 	test_mm();
 	test_dmabuf();
+	test_drmcore();
 	test_uaccess();
 	test_i2c();
 	check(!warnings, "lib: ", "no library WARN fired during the run");
