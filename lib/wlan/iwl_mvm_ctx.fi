@@ -4,13 +4,19 @@ import wlan.iwl_le
 import libc.octets
 
 export {
-    CMD_MAC_CONTEXT, CMD_BINDING_CONTEXT, CTXT_ADD, CTXT_MODIFY, CTXT_REMOVE, CTXT_INVALID, MAC_TYPE_BSS_STA,
-    MAC_CMD_LEN, BINDING_CMD_LEN, AC_COUNT,
-    mvm_id_color, mvm_mac_ctx, mvm_mac_ac, mvm_mac_sta, mvm_binding
+    CMD_MAC_CONTEXT, CMD_BINDING_CONTEXT, CMD_TIME_QUOTA, CMD_POWER_TABLE, CMD_MAC_PM_POWER,
+    CTXT_ADD, CTXT_MODIFY, CTXT_REMOVE, CTXT_INVALID, MAC_TYPE_BSS_STA,
+    MAC_CMD_LEN, BINDING_CMD_LEN, QUOTA_V1_LEN, QUOTA_V2_LEN, POWER_DEV_LEN, POWER_MAC_LEN,
+    QUOTA_MAX, POWER_KEEP_ALIVE_SEC, AC_COUNT,
+    mvm_id_color, mvm_mac_ctx, mvm_mac_ac, mvm_mac_sta, mvm_binding,
+    mvm_time_quota, mvm_power_device, mvm_power_mac
 }
 
 const CMD_MAC_CONTEXT: u64 = 0x28
 const CMD_BINDING_CONTEXT: u64 = 0x2B
+const CMD_TIME_QUOTA: u64 = 0x2C
+const CMD_POWER_TABLE: u64 = 0x77
+const CMD_MAC_PM_POWER: u64 = 0xA9
 
 const CTXT_ADD: u64 = 1
 const CTXT_MODIFY: u64 = 2
@@ -24,6 +30,13 @@ const MAC_COMMON_LEN: u64 = 100
 const MAC_UNION_LEN: u64 = 48
 const MAC_CMD_LEN: u64 = iwl_buf.HDR + MAC_COMMON_LEN + MAC_UNION_LEN
 const BINDING_CMD_LEN: u64 = iwl_buf.HDR + 24
+const MAX_BINDINGS: u64 = 4
+const QUOTA_MAX: u64 = 128
+const QUOTA_V1_LEN: u64 = iwl_buf.HDR + 48
+const QUOTA_V2_LEN: u64 = iwl_buf.HDR + 64
+const POWER_DEV_LEN: u64 = iwl_buf.HDR + 4
+const POWER_MAC_LEN: u64 = iwl_buf.HDR + 40
+const POWER_KEEP_ALIVE_SEC: u64 = 25
 
 fn mvm_id_color(id: u64, color: u64) -> u64 { return (id & 0xFF) | ((color & 0xFF) << 8) }
 
@@ -90,4 +103,46 @@ fn mvm_binding(a: u64, qid: u64, slot: u64, id_color: u64, action: u64, mac0: u6
     octets.st32(a, h + 16, mac2)
     octets.st32(a, h + 20, phy_id_color)
     return BINDING_CMD_LEN
+}
+
+// TIME_QUOTA_CMD (0x2C): allocates radio airtime to the associated binding (Linux iwl_mvm_update_quotas).
+// v1 (48 B) when API_QUOTA_LOW_LATENCY is absent (8265 fw 36); v2 (64 B) adds a 4 B low_latency field per entry.
+fn mvm_time_quota(a: u64, qid: u64, slot: u64, bind_id_color: u64, quota: u64, low_latency_api: bool) -> u64 {
+    let h: u64 = iwl_buf.HDR
+    var stride: u64 = 12
+    var total: u64 = QUOTA_V1_LEN
+    if low_latency_api {
+        stride = 16
+        total = QUOTA_V2_LEN
+    }
+    octets.zero(a, total)
+    iwl_buf.hdr(a, CMD_TIME_QUOTA, qid, slot)
+    octets.st32(a, h, bind_id_color)
+    octets.st32(a, h + 4, quota)
+    var i: u64 = 1
+    while i < MAX_BINDINGS {
+        octets.st32(a, h + i * stride, CTXT_INVALID)
+        i = i + 1
+    }
+    return total
+}
+
+// POWER_TABLE_CMD (0x77, struct iwl_device_power_cmd): flags=0 disables device power save (CAM).
+fn mvm_power_device(a: u64, qid: u64, slot: u64, flags: u64) -> u64 {
+    let h: u64 = iwl_buf.HDR
+    octets.zero(a, POWER_DEV_LEN)
+    iwl_buf.hdr(a, CMD_POWER_TABLE, qid, slot)
+    octets.st16(a, h, flags)
+    return POWER_DEV_LEN
+}
+
+// MAC_PM_POWER_TABLE (0xA9, struct iwl_mac_power_cmd): flags=0 disables MAC power save (CAM); keep_alive is mandatory.
+fn mvm_power_mac(a: u64, qid: u64, slot: u64, id_color: u64, flags: u64, keep_alive_sec: u64) -> u64 {
+    let h: u64 = iwl_buf.HDR
+    octets.zero(a, POWER_MAC_LEN)
+    iwl_buf.hdr(a, CMD_MAC_PM_POWER, qid, slot)
+    octets.st32(a, h, id_color)
+    octets.st16(a, h + 4, flags)
+    octets.st16(a, h + 6, keep_alive_sec)
+    return POWER_MAC_LEN
 }

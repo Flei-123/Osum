@@ -9,16 +9,17 @@ import wlan.iwl_mvm_txq
 import wlan.iwl_buf
 import libc.octets
 
-const NOTIF_FRAMES: u64 = 24
+const RB0_FRAMES: u64 = 48
+const RB1_FRAMES: u64 = 24
 const FRAME_STRIDE: u64 = 64
 const CMD_NOTIF: u64 = 0x77
 const CMD_TX_DATA: u64 = 0x1C
-const RESTOCK_TARGET: u64 = 248
+const RESTOCK_TARGET: u64 = 0
 const RX_FRAME_BIT: u64 = 0x8000
 
 // 256 receive buffers of 4096 octets, the layout rb_addr() expects.
 static mut ro_rb: [u8; 1048576] = [0; 1048576]
-static mut ro_notif: [u8; 65536] = [0; 65536]
+static mut ro_notif: [u8; 262144] = [0; 262144]
 // Receive status block; with the raw ring the closed index comes from the frames themselves.
 static mut ro_stts: [u8; 64] = [0; 64]
 static mut ro_probe: [u8; 4096] = [0; 4096]
@@ -44,19 +45,29 @@ fn main() -> i32 {
     c.rx_on = 1
     c.dq_on = 1
     c.dwr = 1
-    // restock() returns early when the write pointer already matches, so the probe is never touched.
+    // Start at rxr=1 with rx_wptr=0 so advancing rxr 1->2 keeps restock target=0 without MMIO on the mock probe.
+    c.rxr = 1
     c.rx_wptr = RESTOCK_TARGET
+    put_frame(rb, 0, CMD_NOTIF, RX_FRAME_BIT)
+    let rb1: u64 = rb + 4096
     var k: u64 = 0
-    while k < NOTIF_FRAMES {
-        put_frame(rb, k, CMD_NOTIF, RX_FRAME_BIT)
+    while k < RB0_FRAMES {
+        put_frame(rb1, k, CMD_NOTIF, RX_FRAME_BIT)
         k = k + 1
     }
-    put_frame(rb, NOTIF_FRAMES, CMD_TX_DATA, iwl_mvm_txq.DATA_QUEUE << 8)
+    let rb2: u64 = rb + 8192
+    k = 0
+    while k < RB1_FRAMES {
+        put_frame(rb2, k, CMD_NOTIF, RX_FRAME_BIT)
+        k = k + 1
+    }
+    put_frame(rb2, RB1_FRAMES, CMD_TX_DATA, iwl_mvm_txq.DATA_QUEUE << 8)
     let p: *mut iwl_probe.Probe = (&ro_probe[0]) as u64 as *mut iwl_probe.Probe
     var out: [u8; 4096] = [0; 4096]
     let n: i64 = iwl_cmdq.cq_poll(&c, p, (&out[0]) as u64, 4096)
     show("R first_frame=", n as u64)
     show("R queued=", c.nh - c.nt)
+    show("R nt=", c.nt)
     show("R blocked=", iwl_cmdq.cq_dq_blocked(&c))
     show("R scanned=", iwl_cmdq.cq_dq_scanned(&c))
     show("R reclaimed=", iwl_cmdq.cq_dq_reclaimed(&c))

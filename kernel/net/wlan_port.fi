@@ -2,9 +2,15 @@ profile kernel
 
 import sync.atomic
 import sync.irqlock
+import sched.sched
 import net.wlan_net
 
-export { rx_take_on, rx_recycle_on, tx_room_on, tx_frame_on, tx_take, tx_untake, rx_offer, set_link }
+export { rx_take_on, rx_recycle_on, tx_room_on, tx_frame_on, tx_take, tx_untake, rx_offer, set_link, set_task }
+
+// Task slot + 1 of K_WLAN; woken immediately when the stack enqueues a TX frame (mirrors inetcard.wake).
+static mut wp_task: u64 = 0
+
+fn set_task(t: u64) { wp_task = t }
 
 fn rx_take_on(state: u64, u: u64, frame: *mut u64, slot: *mut u64) -> u64 {
     let f: u64 = irqlock.enter(state, atomic.L_WLQ)
@@ -30,6 +36,9 @@ fn tx_frame_on(state: u64, u: u64, src: u64, n: u64) -> bool {
     let f: u64 = irqlock.enter(state, atomic.L_WLQ)
     let ok: bool = wlan_net.tx_frame_on(state, u, src, n)
     irqlock.leave(state, atomic.L_WLQ, f)
+    if ok && wp_task != 0 {
+        sched.wake_sleeper(state, wp_task - 1)
+    }
     return ok
 }
 

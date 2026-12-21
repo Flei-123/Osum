@@ -44,5 +44,9 @@ mut 's/    (\*o).lq_sent = true/    (*o).lq_sent = false/' "LQ_CMD marks the sta
 mut 's/    (\*o).rssi_fresh = false/    (*o).rssi_fresh = true/' "one PHY notification serves several frames" iwl_ops.fi
 mut 's/    if (\*o).rssi_fresh {$/    if true {/' "frame without a PHY notification keeps an older RSSI" iwl_ops.fi
 mut 's/    while k < 2 {$/    while k < 3 {/' "third energy field counts as a chain: weak frames floor at its value" iwl_ops.fi
+mut 's/let q: i64 = quota_cmd(o)/let q: i64 = 0/' "association omits TIME_QUOTA_CMD" iwl_ops.fi
+mut 's/let pd: i64 = power_device_cmd(o)/let pd: i64 = 0/' "association omits POWER_TABLE_CMD" iwl_ops.fi
+mut 's/let pm: i64 = power_mac_cmd(o)/let pm: i64 = 0/' "association omits MAC_PM_POWER_TABLE" iwl_ops.fi
+mut 's/mvm_rx_chain(PHY_RX_VALID, 1, 2)/mvm_rx_chain(PHY_RX_VALID, 1, 1)/' "PHY_CONTEXT falls back to 1 active RX chain" iwl_ops.fi
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

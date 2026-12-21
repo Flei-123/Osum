@@ -3,6 +3,7 @@ profile kernel
 
 import lib.kstate
 import sched.sched
+import sched.time
 import net.wlan_auto
 import net.wlan_reload
 import net.wlan_rfkill
@@ -18,6 +19,8 @@ import diag.hw
 export { task_body, wired, last_ip, prefix_of, lease_of, LEASE_IP, LEASE_MASK, LEASE_GW, LEASE_DNS }
 
 const YIELD_TURNS: u64 = 64
+const ACTIVE_POLL_NS: u64 = 1000000
+const ACTIVE_HOLD_NS: u64 = 500000000
 
 const LEASE_IP: u64 = 0
 const LEASE_MASK: u64 = 1
@@ -110,7 +113,9 @@ fn unwire(state: u64) {
 }
 
 fn task_body(state: u64, index: u64) {
+    wlan_port.set_task(index + 1)
     var idle: u64 = 0
+    var active_until: u64 = 0
     while true {
         wlan_reload.service(state)
         wlan_rfkill.watch(state)
@@ -123,13 +128,22 @@ fn task_body(state: u64, index: u64) {
         } else if wlan_auto.task_step(state) {
             if wl_wired == 0 { wire(state) }
             let w: u64 = wlan_auto.pump(state)
+            if wlan_net.rx_queued() != 0 {
+                inet.wake(state)
+            }
             if w != 0 {
                 idle = 0
+                active_until = time.mono_ns(state) + ACTIVE_HOLD_NS
                 sched.yield_now(state)
             } else {
                 idle = idle + 1
                 if idle > YIELD_TURNS {
-                    sched.sleep_ticks(state, 1)
+                    let now: u64 = time.mono_ns(state)
+                    if now < active_until {
+                        sched.sleep_fine(state, now + ACTIVE_POLL_NS)
+                    } else {
+                        sched.sleep_ticks(state, 1)
+                    }
                 } else {
                     sched.yield_now(state)
                 }

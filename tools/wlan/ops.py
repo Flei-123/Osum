@@ -82,7 +82,7 @@ def check_seq(hw):
     c = c[1:]
     ok(aux[4 + 16] == 1 and le(aux, 4 + 4, 4) == 4 and le(aux, 4 + 2, 2) == 0xFFFF and le(aux, 4 + 40, 4) == 2, "ADD_STA aux station: id 1, MAC index 4, all TIDs off, queue 1")
     phy_add, mac_add, bind, scfg, sta, mac_mod, tev, scan, phy_mod = c[:9]
-    ok(le(phy_add, 4 + 4, 4) == 1 and phy_add[4 + 17] == 1 and phy_add[4 + 16] == 1 and len(phy_add) == 4 + 36, "PHY_CONTEXT add, v1 layout 36 octets, 2.4 GHz channel 1")
+    ok(le(phy_add, 4 + 4, 4) == 1 and phy_add[4 + 17] == 1 and phy_add[4 + 16] == 1 and len(phy_add) == 4 + 36 and le(phy_add, 4 + 24, 4) == 0x2406, "PHY_CONTEXT add, v1 layout 36 octets, 2.4 GHz channel 1, 2x2 active RX chains")
     ok(le(phy_mod, 4 + 4, 4) == 2 and phy_mod[4 + 17] == 6 and phy_mod[4 + 16] == 1, "PHY_CONTEXT modify channel 6 2.4 GHz")
     ok(le(mac_add, 4 + 8, 4) == 5 and mac_add[4 + 16:4 + 22] == MAC, "MAC_CONTEXT add: BSS station, own address")
     ok(mac_mod[4 + 24:4 + 30] == BSSID and le(mac_mod, 4 + 4, 4) == 2, "MAC_CONTEXT modify carries the BSSID")
@@ -202,8 +202,14 @@ def check_lq():
         c = cmds(out)
         ids = [x[0] for x in c]
         name = "wllq on" if on else "wllq off"
-        want = [0x18, 0x28] + ([0x4E] if on else []) + [0x1C, 0x1C, 0x1C]
+        want = [0x18, 0x28, 0x2C, 0x77, 0xA9] + ([0x4E] if on else []) + [0x1C, 0x1C, 0x1C]
         ok(ids == want, "%s: command ids %s" % (name, " ".join("%02x" % i for i in ids)))
+        qta = [x for x in c if x[0] == 0x2C][0]
+        pwrd = [x for x in c if x[0] == 0x77][0]
+        pwrm = [x for x in c if x[0] == 0xA9][0]
+        ok(len(qta) == 4 + 48 and le(qta, 4, 4) == 0 and le(qta, 8, 4) == 128 and le(qta, 16, 4) == 0xFFFFFFFF, "%s: TIME_QUOTA_CMD v1 grants 128 TU to binding 0" % name)
+        ok(len(pwrd) == 4 + 4 and le(pwrd, 4, 4) == 0, "%s: POWER_TABLE_CMD disables device power save (CAM)" % name)
+        ok(len(pwrm) == 4 + 40 and le(pwrm, 4, 4) == 0 and le(pwrm, 8, 2) == 0 and le(pwrm, 10, 2) == 25, "%s: MAC_PM_POWER_TABLE disables MAC power save with 25s keep-alive" % name)
         tx = [x for x in c if x[0] == 0x1C]
         ok(len(tx) == 3, "%s: three data frames sent" % name)
         if on:

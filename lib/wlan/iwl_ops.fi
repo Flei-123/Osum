@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import wlan.device
 import wlan.ccmp
+import crypto.aes
 import wlan.frame
 import wlan.iwl_buf
 import wlan.iwl_dtim
@@ -107,6 +108,7 @@ struct Mvm {
     slot: u64,
     hw_crypto: bool,
     ptk: [u8; 16],
+    ptk_key: aes.Key,
     tx_pn: u64,
     ctx_ready: bool,
     peer_added: bool,
@@ -146,7 +148,7 @@ fn mvm_new() -> Mvm {
     var o: Mvm = Mvm {
         tr: Transport { submit: dead_submit, poll: dead_poll },
         tctx: 0, mac: [0; 6], bssid: [0; 6], channel: 1,
-        cmd_queue: 0, tx_queue: 2, slot: 0, hw_crypto: false, ptk: [0; 16], tx_pn: 0,
+        cmd_queue: 0, tx_queue: 2, slot: 0, hw_crypto: false, ptk: [0; 16], ptk_key: aes.key_new(), tx_pn: 0,
         ctx_ready: false, peer_added: false, lq_sent: false, ptk_set: false, queue_msk: iwl_mvm_txq.QUEUE_MSK_LEGACY,
         scan_state: 0, scan_uid: 0, scan_status: 0,
         rssi: 0, rssi_fresh: false, rssi_frame: RSSI_UNKNOWN, rx_channel: 0, cmds: 0, keys_sent: 0,
@@ -261,7 +263,8 @@ fn band_of(channel: u64) -> u64 {
 }
 
 fn phy_cmd(o: *mut Mvm, action: u64, channel: u64) -> i64 {
-    let rx: u64 = iwl_mvm.mvm_rx_chain(PHY_RX_VALID, 1, 1)
+    // 2 active RX chains match the 2x2 antenna mask (PHY_RX_VALID=3), like Linux iwl_mvm_phy_ctxt_set_rxchain.
+    let rx: u64 = iwl_mvm.mvm_rx_chain(PHY_RX_VALID, 1, 2)
     var n: u64 = 0
     if iwl_fwcaps.caps_quirk(ops_caps(o), iwl_fwcaps.Q_OLD_PHY) {
         n = iwl_mvm.mvm_phy_ctx_wide(cmd_addr(o), (*o).cmd_queue, next_slot(o),
@@ -292,16 +295,20 @@ fn mac_filter(o: *mut Mvm) -> u64 {
 
 fn mac_cmd(o: *mut Mvm, action: u64, assoc: bool, aid: u64) -> i64 {
     let a: u64 = cmd_addr(o)
+    var is_assoc: u64 = 0
+    var short_slot: u64 = 0
+    if assoc {
+        is_assoc = 1
+        short_slot = 1
+    }
     let n: u64 = iwl_mvm_ctx.mvm_mac_ctx(a, (*o).cmd_queue, next_slot(o),
         iwl_mvm_ctx.mvm_id_color(MAC_ID, 0), action, iwl_mvm_ctx.MAC_TYPE_BSS_STA, 0,
-        mac_addr(o), bssid_addr(o), 0xF, 0xFF, 0, 0, 0, mac_filter(o), 1)
+        mac_addr(o), bssid_addr(o), 0xF, 0xFF, 0, 0, short_slot, mac_filter(o), 1)
     iwl_mvm_ctx.mvm_mac_ac(a, 0, 15, 1023, 3, 2, 0)
     iwl_mvm_ctx.mvm_mac_ac(a, 1, 15, 1023, 7, 3, 0)
     iwl_mvm_ctx.mvm_mac_ac(a, 2, 7, 15, 2, 1, 3008)
     iwl_mvm_ctx.mvm_mac_ac(a, 3, 3, 7, 2, 0, 1504)
-    var is_assoc: u64 = 0
-    if assoc { is_assoc = 1 }
-    if assoc && quirk_on(o, iwl_fwcaps.Q_DTIM) && iwl_dtim.dtim_have(&(*o).dtim) {
+    if assoc && iwl_dtim.dtim_have(&(*o).dtim) {
         iwl_mvm_ctx.mvm_mac_sta(a, is_assoc, iwl_dtim.dtim_time(&(*o).dtim), iwl_dtim.dtim_tsf(&(*o).dtim),
             iwl_dtim.dtim_bi(&(*o).dtim), iwl_dtim.dtim_interval(&(*o).dtim), 0, 0, aid, iwl_dtim.dtim_arrive(&(*o).dtim))
     } else {
@@ -529,6 +536,24 @@ fn ops_peer_add(o: *mut Mvm, bssid: u64) -> i64 {
     return session_cmd(o)
 }
 
+fn quota_cmd(o: *mut Mvm) -> i64 {
+    let n: u64 = iwl_mvm_ctx.mvm_time_quota(cmd_addr(o), (*o).cmd_queue, next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(BIND_ID, 0), iwl_mvm_ctx.QUOTA_MAX,
+        iwl_fwcaps.caps_quota_ll(ops_caps(o)))
+    return submit(o, n)
+}
+
+fn power_device_cmd(o: *mut Mvm) -> i64 {
+    let n: u64 = iwl_mvm_ctx.mvm_power_device(cmd_addr(o), (*o).cmd_queue, next_slot(o), 0)
+    return submit(o, n)
+}
+
+fn power_mac_cmd(o: *mut Mvm) -> i64 {
+    let n: u64 = iwl_mvm_ctx.mvm_power_mac(cmd_addr(o), (*o).cmd_queue, next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(MAC_ID, 0), 0, iwl_mvm_ctx.POWER_KEEP_ALIVE_SEC)
+    return submit(o, n)
+}
+
 fn ops_associated(o: *mut Mvm, aid: u64) -> i64 {
     if !(*o).peer_added { return E_OPS_STATE }
     (*o).aid = aid
@@ -539,6 +564,13 @@ fn ops_associated(o: *mut Mvm, aid: u64) -> i64 {
     if r < 0 { return r }
     let m: i64 = mac_cmd(o, iwl_mvm_ctx.CTXT_MODIFY, true, aid)
     if m < 0 { return m }
+    // Grant 100% radio quota to the binding and force CAM (power save off), matching Linux mac80211 assoc.
+    let q: i64 = quota_cmd(o)
+    if q < 0 { return q }
+    let pd: i64 = power_device_cmd(o)
+    if pd < 0 { return pd }
+    let pm: i64 = power_mac_cmd(o)
+    if pm < 0 { return pm }
     return lq_send(o)
 }
 
@@ -601,14 +633,17 @@ fn store_gtk(o: *mut Mvm, id: u64, key: u64) {
 fn sw_decrypt(o: *mut Mvm, out: u64, bytes: u64, room: usize) -> i64 {
     let hli: i64 = frame.header_len(out, bytes as usize)
     if hli <= 0 || bytes < (hli as u64) + 4 { return -1 }
-    let keyid: u64 = (octets.ld8(out, hli as u64 + 3) >> 6) & 3
-    var tk: u64 = (&(*o).ptk[0]) as u64
-    if (octets.ld8(out, 4) & 1) != 0 {
-        if ((*o).gtk_mask & (1 << keyid)) == 0 { return -1 }
-        tk = (&(*o).gtk[(keyid * 16) as usize]) as u64
-    }
     let scratch: u64 = rx_addr(o)
-    let n: i64 = ccmp.unprotect(tk, out, bytes as usize, scratch, RX_BUF)
+    var n: i64 = -1
+    if (octets.ld8(out, 4) & 1) != 0 {
+        let keyid: u64 = (octets.ld8(out, hli as u64 + 3) >> 6) & 3
+        if ((*o).gtk_mask & (1 << keyid)) == 0 { return -1 }
+        n = ccmp.unprotect((&(*o).gtk[(keyid * 16) as usize]) as u64, out, bytes as usize, scratch, RX_BUF)
+    } else if (*o).ptk_key.gesetzt {
+        n = ccmp.unprotect_key(&(*o).ptk_key, out, bytes as usize, scratch, RX_BUF)
+    } else {
+        n = ccmp.unprotect((&(*o).ptk[0]) as u64, out, bytes as usize, scratch, RX_BUF)
+    }
     if n <= 0 || (n as usize) > room { return -1 }
     octets.copy(out, scratch, n as u64)
     return n
@@ -618,6 +653,7 @@ fn o_key(ctx: u64, art: u64, id: u64, key: u64, len: usize) -> i64 {
     let o: *mut Mvm = ctx as *mut Mvm
     if art == device.KEY_OFF {
         (*o).ptk_set = false
+        (*o).ptk_key = aes.key_new()
         (*o).tx_pn = 0
         (*o).grp_pass = false
         (*o).gtk_mask = 0
@@ -631,6 +667,9 @@ fn o_key(ctx: u64, art: u64, id: u64, key: u64, len: usize) -> i64 {
         while k < 16 && len >= 16 {
             (*o).ptk[k] = *((key + k as u64) as *mut u8)
             k = k + 1
+        }
+        if len >= 16 {
+            let _ok: bool = aes.key_set(&(*o).ptk_key, (&(*o).ptk[0]) as u64, 16)
         }
     }
     if art == device.KEY_GTK && len >= 16 { store_gtk(o, id, key) }

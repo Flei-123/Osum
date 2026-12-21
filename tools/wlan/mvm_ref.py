@@ -54,5 +54,13 @@ assert len(out['aux']) == 4 + 48
 out['dqa'] = struct.pack('<BBHHBB', 0x00, 5, 12, 4, 0, 0) + struct.pack('<I', 0)
 out['lq'] = hdr(0x4e, 0, 13) + struct.pack('<BBHBBBB4BHBBI', 0, 0, 0, 2, 0, 1, 3, 0, 0, 0, 0, 4000, 3, 63, 0) + struct.pack('<16I', *([0x400D] * 16)) + struct.pack('<I', 0)
 assert len(out['lq']) == 4 + 88
-for k in ['lq', 'aux', 'dqa', 'nvm', 'phy', 'pc3', 'sfc', 'btc', 'ant', 'ctx', 'ctw', 'sta', 'key', 'gkey', 'mac', 'bnd', 'scf', 'srq', 'sr7', 'sab', 'tx', 'txo', 'bcb', 'wtx']:
+out['qta1'] = hdr(0x2c, 0, 18) + struct.pack('<III', 2 | (1 << 8), 128, 0) + struct.pack('<III', 0xffffffff, 0, 0) * 3
+assert len(out['qta1']) == 4 + 48
+out['qta2'] = hdr(0x2c, 0, 19) + struct.pack('<IIII', 2 | (1 << 8), 128, 0, 0) + struct.pack('<IIII', 0xffffffff, 0, 0, 0) * 3
+assert len(out['qta2']) == 4 + 64
+out['pwrd'] = hdr(0x77, 0, 20) + struct.pack('<HH', 0, 0)
+assert len(out['pwrd']) == 4 + 4
+out['pwrm'] = hdr(0xa9, 0, 21) + struct.pack('<IHH', 1 | (2 << 8), 0, 25) + bytes(32)
+assert len(out['pwrm']) == 4 + 40
+for k in ['lq', 'aux', 'dqa', 'nvm', 'phy', 'pc3', 'sfc', 'btc', 'ant', 'ctx', 'ctw', 'sta', 'key', 'gkey', 'mac', 'bnd', 'qta1', 'qta2', 'pwrd', 'pwrm', 'scf', 'srq', 'sr7', 'sab', 'tx', 'txo', 'bcb', 'wtx']:
     print(k, out[k].hex())

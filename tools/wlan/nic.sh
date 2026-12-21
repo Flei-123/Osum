@@ -22,7 +22,8 @@ echo "RESULT pass=$pass fail=$fail"; exit 1; fi
 python3 -I tools/wlan/nic.py "$D/nic" > "$D/out"; grep -v '^  OK' "$D/out"
 pass=$((pass+$(grep -c '^  OK' "$D/out"))); fail=$((fail+$(grep -c '^  FAIL' "$D/out")))
 EXPECT_RECLAIM="R first_frame=4
-R queued=15
+R queued=63
+R nt=1
 R blocked=1
 R scanned=1
 R reclaimed=1
@@ -59,5 +60,6 @@ rmut() { # sed-expr description (file lib/wlan/iwl_cmdq.fi)
 }
 rmut 's/^        if is_data_tx_resp(pkt) {$/        if false {/' "reclaim scan finds no TX response"
 rmut '/^            note_stall(c)$/d' "no scan when the notification queue pauses the drain"
+rmut 's/if j == (\*c).nt {/if false {/' "head pop shifts entire notification ring instead of advancing nt"
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

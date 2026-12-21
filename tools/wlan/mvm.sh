@@ -48,6 +48,11 @@ mut 's/const OFF_STA_TYPE: u64 = 35/const OFF_STA_TYPE: u64 = 33/' "ADD_STA v10 
 mut 's/const STA_LEN_V8: u64 = 48/const STA_LEN_V8: u64 = 52/' "ADD_STA v10 length" iwl_mvm_sta.fi
 mut 's/const DATA_PATH_GROUP: u64 = 5/const DATA_PATH_GROUP: u64 = 1/' "DQA_ENABLE group" iwl_mvm_txq.fi
 mut 's/octets.st16(a, h + 52, pm_timeout)/octets.st16(a, h + 54, pm_timeout)/' "TX_CMD pm_frame_timeout offset" iwl_mvm_tx.fi
+mut 's/const CMD_TIME_QUOTA: u64 = 0x2C/const CMD_TIME_QUOTA: u64 = 0x2D/' "TIME_QUOTA command id" iwl_mvm_ctx.fi
+mut 's/const QUOTA_V1_LEN: u64 = iwl_buf.HDR + 48/const QUOTA_V1_LEN: u64 = iwl_buf.HDR + 64/' "TIME_QUOTA v1 length" iwl_mvm_ctx.fi
+mut 's/const CMD_POWER_TABLE: u64 = 0x77/const CMD_POWER_TABLE: u64 = 0x78/' "POWER_TABLE command id" iwl_mvm_ctx.fi
+mut 's/const CMD_MAC_PM_POWER: u64 = 0xA9/const CMD_MAC_PM_POWER: u64 = 0xAA/' "MAC_PM_POWER_TABLE command id" iwl_mvm_ctx.fi
+mut 's/octets.st16(a, h + 6, keep_alive_sec)/octets.st16(a, h + 4, keep_alive_sec)/' "MAC_PM_POWER_TABLE keep_alive offset" iwl_mvm_ctx.fi
 mut 's/const OFFLOAD_PAD: u64 = 0x2000/const OFFLOAD_PAD: u64 = 0x4000/' "TX_CMD offload_assist PAD bit" iwl_mvm_tx.fi
 mut 's/const PM_FRAME_ASSOC: u64 = 3/const PM_FRAME_ASSOC: u64 = 2/' "pm_frame_timeout for association requests" iwl_mvm_tx.fi
 mut 's/if st == SUBTYPE_ACTION { return 0 }/if st == SUBTYPE_ACTION { return 2 }/' "pm_frame_timeout for action frames" iwl_mvm_tx.fi
