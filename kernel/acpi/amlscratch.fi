@@ -3,6 +3,7 @@ profile kernel
 
 import acpi.amlns
 import acpi.amlev
+import acpi.amlkept
 
 export { begin, finish }
 
@@ -15,13 +16,18 @@ export { begin, finish }
 // drops what the previous one took, but only if nothing else has been
 // allocated since (same heap top) and the evaluation neither created nodes
 // nor persisted a value.
+//
+// Whatever cannot be given back is booked per node in `amlkept` (see /proc/acpi `aml_kept:`).
 
 static mut begin_mark: u64 = 0
 static mut begin_nodes: u64 = 0
 static mut begin_persist: u64 = 0
+static mut begin_node: u64 = 0
 static mut armed_end: u64 = 0 // heap top after the last transient evaluation, 0 = nothing to drop
 static mut armed_mark: u64 = 0
 static mut armed_arena: u64 = 0
+static mut armed_node: u64 = 0
+static mut last_end: u64 = 0 // heap top when the last evaluation ended, 0 = none yet
 
 fn reclaim(state: u64) {
     if armed_end == 0 {
@@ -33,25 +39,41 @@ fn reclaim(state: u64) {
         && begin_persist == amlev.persist_count(state)
     if untouched {
         amlns.heap_reset(state, armed_mark)
+    } else {
+        amlkept.note_kept(armed_node, armed_end -% armed_mark)
     }
     armed_end = 0
 }
 
+// Heap taken between two public evaluations (event methods, walks) belongs to no node.
+fn book_outside(state: u64) {
+    let top: u64 = amlns.heap_mark(state)
+    if last_end != 0 && top > last_end {
+        amlkept.note_outside(top - last_end)
+    }
+}
+
 // Call right after taking the evaluation guard.
-fn begin(state: u64) {
+fn begin(state: u64, node: u64) {
+    book_outside(state) // before `reclaim` moves the heap top
     reclaim(state)
+    begin_node = node
     begin_mark = amlns.heap_mark(state)
     begin_nodes = amlns.nodes(state)
     begin_persist = amlev.persist_count(state)
+    amlkept.note_eval(node)
 }
 
 // Call right before releasing the guard.
 fn finish(state: u64) {
     armed_end = 0
+    last_end = amlns.heap_mark(state)
     if amlns.nodes(state) != begin_nodes || amlev.persist_count(state) != begin_persist {
+        amlkept.note_kept(begin_node, last_end -% begin_mark)
         return
     }
     armed_mark = begin_mark
     armed_arena = amlns.arena(state)
     armed_end = amlns.heap_mark(state)
+    armed_node = begin_node
 }

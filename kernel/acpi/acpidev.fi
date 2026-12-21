@@ -5,6 +5,7 @@ import acpi.amlns
 import acpi.amlobj
 import acpi.aml
 import acpi.amlfail
+import acpi.amlkept
 import lib.procw
 import acpi.scidiag
 import libc.regio
@@ -416,6 +417,30 @@ fn hold_line(state: u64, out: u64, at: u64, cap: u64) -> u64 {
     return put(out, p, cap, 10)
 }
 
+// Heap that polled evaluations keep for good, per `Parent.Node` (see amlkept): a repeating
+// method with growing bytes is a leak. `outside` = heap taken between two public evaluations.
+fn kept_lines(state: u64, out: u64, at: u64, cap: u64) -> u64 {
+    var l_head: [u8; 11] = "aml_kept: \0"
+    var l_ev: [u8; 8] = " evals=\0"
+    var l_by: [u8; 8] = " bytes=\0"
+    var l_out: [u8; 20] = "aml_kept_outside: \0\0"
+    var p: u64 = at
+    var i: u64 = 0
+    while i < amlkept.count() && p + 80 < cap {
+        let node: u64 = amlkept.node_at(i)
+        p = put_cstr(out, p, cap, (&l_head[0]) as u64)
+        p = put_seg(out, p, cap, amlns.node_name(state, amlns.node_parent(state, node)))
+        p = put(out, p, cap, 46)
+        p = put_seg(out, p, cap, amlns.node_name(state, node))
+        p = put_kv(out, p, cap, (&l_ev[0]) as u64, amlkept.evals_at(i))
+        p = put_kv(out, p, cap, (&l_by[0]) as u64, amlkept.bytes_at(i))
+        p = put(out, p, cap, 10)
+        i = i + 1
+    }
+    p = put_kv(out, p, cap, (&l_out[0]) as u64, amlkept.outside())
+    return put(out, p, cap, 10)
+}
+
 fn put_hex(out: u64, at: u64, cap: u64, v: u64, digits: u64) -> u64 {
     var p: u64 = at
     var k: u64 = digits
@@ -566,6 +591,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var p: u64 = rsdp_line(state, out, 0, cap)
     p = tables_line(state, out, p, cap)
     p = hold_line(state, out, p, cap)
+    p = kept_lines(state, out, p, cap)
     p = fail_lines(state, out, p, cap)
     p = devices(state, out, p, cap)
     p = sci_lines(out, p, cap)

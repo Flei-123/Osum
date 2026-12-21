@@ -1334,6 +1334,21 @@ fn park_here(state: u64, index: u64) {
     }
 }
 
+// A core asleep in its idle state only looks at C_PARKREQ after it wakes. Without a kick it waits for
+// its own next timer interrupt, which a deep C-state or a tickless idle can delay beyond the park
+// deadline; the same X_PEND + timer IPI wakes it as in `schedrun.kick_one`.
+fn kick_for_park(state: u64, n: u64) {
+    var k: u64 = 1
+    while k < n {
+        if cpu.get(state, k, cpu.C_PARKREQ) != 0 {
+            cpu.x_set(state, k, cpu.X_PEND, 1)
+            atomic.barrier()
+            apic.ipi_lean(state, cpu.apic_id(state, k), apic.VEC_TIMER | 0x4000)
+        }
+        k = k + 1
+    }
+}
+
 fn park_all(state: u64) -> bool {
     let n: u64 = cpu.count(state)
     cpu.gs_disarm(state)
@@ -1351,6 +1366,7 @@ fn park_all(state: u64) -> bool {
         return true
     }
     atomic.barrier()
+    kick_for_park(state, n)
     var waited: u64 = 0
     var all: bool = false
     while waited < 3000 && !all {
