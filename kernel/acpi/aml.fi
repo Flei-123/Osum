@@ -54,6 +54,7 @@ import acpi.amlscratch
 import acpi.amlev
 import acpi.amlfail
 import acpi.amlskip
+import acpi.amlmod
 import acpi.amlfield
 import acpi.amlsys
 import sync.atomic
@@ -469,12 +470,18 @@ fn load_leaf(state: u64, scope: u64, p: u64, end: u64) -> u64 {
         let node: u64 = amlns.walk(state, scope, p + 1, (&out[0]) as u64)
         return out[0] + 2
     }
+    if c == 0xA0 && amlmod.running() {
+        return module_if(state, scope, p, end)
+    }
     if c == 0xA0 || c == 0xA1 || c == 0xA2 {
         let ln: u64 = amlns.pkglen(p + 1, (&out[0]) as u64)
         let e: u64 = p + 1 + ln
         if e > end {
             amlns.err_set(state, amlns.ERR_TRUNC)
             return 0
+        }
+        if c == 0xA0 {
+            amlmod.add(scope, p, end)
         }
         return e
     }
@@ -571,8 +578,21 @@ fn load_leaf(state: u64, scope: u64, p: u64, end: u64) -> u64 {
             }
             return q
         }
-        amlns.err_set(state, amlns.ERR_OPCODE)
-        return 0
+        return unknown_term(state, scope, p)
+    }
+    return unknown_term(state, scope, p)
+}
+
+// A term the loader does not declare. In table code that is an error; in a taken module-level
+// body it is a statement (Store, method call, ...) that is skipped, not executed: running firmware
+// code at boot against hardware regions is a step beyond what the namespace needs.
+fn unknown_term(state: u64, scope: u64, p: u64) -> u64 {
+    if amlmod.running() {
+        let q: u64 = amlskip.term(state, scope, p)
+        if q > p {
+            amlmod.stat_skipped()
+            return q
+        }
     }
     amlns.err_set(state, amlns.ERR_OPCODE)
     return 0
@@ -639,6 +659,97 @@ fn load_list(state: u64, scope: u64, p: u64, end: u64) {
         }
         i = q
     }
+}
+
+// ============================================================
+// MODULE-LEVEL CODE: `If`/`Else` outside any method (see amlmod.fi)
+// ============================================================
+
+// Evaluate the predicate of the `If` at `p` in `scope`. A predicate that fails to evaluate (missing
+// name, unreadable region) counts as false, like a failed ACPICA predicate.
+fn module_predicate(state: u64, scope: u64, q: u64, out: u64) -> u64 {
+    let mark: u64 = amlns.heap_mark(state)
+    let nmark: u64 = amlns.nodes(state)
+    let pmark: u64 = amlev.persist_count(state)
+    let f: u64 = amlev.frame_new(state)
+    if f == 0 {
+        return 0
+    }
+    amlev.frame_scope_set(f, scope)
+    amlev.budget_set(state, BUDGET)
+    var pr: [u64; 3] = [0 as u64; 3]
+    var j: u64 = amlev.ev(state, f, q, (&pr[0]) as u64)
+    var taken: u64 = 0
+    if j != 0 && amlns.err(state) == amlns.ERR_OK {
+        amlev.deref(state, (&pr[0]) as u64)
+        if amlobj.truth((&pr[0]) as u64) {
+            taken = 1
+        }
+    }
+    if amlns.err(state) != amlns.ERR_OK {
+        amlmod.stat_bad()
+        amlns.err_clear(state)
+        j = 0
+    }
+    if amlns.nodes(state) == nmark && amlev.persist_count(state) == pmark {
+        amlns.heap_reset(state, mark)
+    }
+    regio.write64(out, taken)
+    return j
+}
+
+// Run the `If` at `p` (and the `Else` right behind it): the predicate by the interpreter, the taken
+// body by the declarative loader. Returns the position behind the whole construct, 0 on error.
+fn module_if(state: u64, scope: u64, p: u64, end: u64) -> u64 {
+    var out: [u64; 1] = [0 as u64; 1]
+    let ln: u64 = amlns.pkglen(p + 1, (&out[0]) as u64)
+    let e: u64 = p + 1 + ln
+    if e > end {
+        amlns.err_set(state, amlns.ERR_TRUNC)
+        return 0
+    }
+    var taken: [u64; 1] = [0 as u64; 1]
+    let j: u64 = module_predicate(state, scope, out[0], (&taken[0]) as u64)
+    var after: u64 = e
+    var else_body: u64 = 0
+    var else_end: u64 = 0
+    if e < end && kstate.get8(e) == 0xA1 {
+        var eo: [u64; 1] = [0 as u64; 1]
+        let eln: u64 = amlns.pkglen(e + 1, (&eo[0]) as u64)
+        after = e + 1 + eln
+        if after > end {
+            amlns.err_set(state, amlns.ERR_TRUNC)
+            return 0
+        }
+        else_body = eo[0]
+        else_end = after
+    }
+    if taken[0] != 0 && j != 0 {
+        amlmod.stat_taken()
+        load_list(state, scope, j, e)
+    } else {
+        amlmod.stat_dropped()
+        if else_body != 0 {
+            load_list(state, scope, else_body, else_end)
+        }
+    }
+    return after
+}
+
+// After ALL tables are loaded: execute the queued module-level terms in table order. One bad term
+// must not fail the whole namespace, so errors are counted and cleared per entry.
+fn run_module_code(state: u64) {
+    amlmod.begin_run()
+    var i: u64 = 0
+    while i < amlmod.count() {
+        let r: u64 = module_if(state, amlmod.scope_at(i), amlmod.pos_at(i), amlmod.end_at(i))
+        if r == 0 || amlns.err(state) != amlns.ERR_OK {
+            amlmod.stat_bad()
+            amlns.err_clear(state)
+        }
+        i = i + 1
+    }
+    amlmod.end_run()
 }
 
 // ============================================================
@@ -1005,7 +1116,30 @@ fn hold_report(state: u64) {
     serial.puts((&s_skip[0]) as u64)
     serial.dec(amlfail.fallback_count())
     serial.nl()
+    hold_report_modcode()
     amlfail.report_serial()
+}
+
+fn hold_report_modcode() {
+    var s_head: [u8; 13] = "amlmod: if=\0\0"
+    var s_taken: [u8; 8] = " taken=\0"
+    var s_drop: [u8; 10] = " dropped=\0"
+    var s_skip: [u8; 10] = " skipped=\0"
+    var s_bad: [u8; 6] = " bad=\0"
+    var s_over: [u8; 7] = " over=\0"
+    serial.puts((&s_head[0]) as u64)
+    serial.dec(amlmod.count())
+    serial.puts((&s_taken[0]) as u64)
+    serial.dec(amlmod.stats_taken())
+    serial.puts((&s_drop[0]) as u64)
+    serial.dec(amlmod.stats_dropped())
+    serial.puts((&s_skip[0]) as u64)
+    serial.dec(amlmod.stats_skipped())
+    serial.puts((&s_bad[0]) as u64)
+    serial.dec(amlmod.stats_bad())
+    serial.puts((&s_over[0]) as u64)
+    serial.dec(amlmod.overflow())
+    serial.nl()
 }
 
 fn hold_err() -> u64 {
@@ -1022,6 +1156,7 @@ fn load_all(state: u64, loud: bool) {
     let n: u64 = acpi.table_count(state)
     var i: u64 = 0
     var done: u64 = 0
+    amlmod.reset()
     while i < n {
         let t: u64 = acpi.table_at(state, i)
         if t != 0 {
@@ -1063,6 +1198,9 @@ fn load_all(state: u64, loud: bool) {
     s(state, A_TABLES, done)
     if done == 0 {
         amlns.err_set(state, amlns.ERR_NODSDT)
+    }
+    if amlns.err(state) == amlns.ERR_OK {
+        run_module_code(state)
     }
 }
 

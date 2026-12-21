@@ -1,8 +1,8 @@
 ACPI_MEM=4096 qrun "$K" plain "osum acpiev noring3 nofs"
 base_nodes=$(val "$(line plain '^aml: tables=')" nodes)
 
-declare -A WANT_NODES=([hp-827d]=5216 [surface-laptop-4]=4573 [amd-server]=3130)
-declare -A WANT_DEFER=([hp-827d]=11 [surface-laptop-4]=7 [amd-server]=1)
+declare -A WANT_NODES=([hp-827d]=5309 [surface-laptop-4]=4818 [amd-server]=3130)
+declare -A WANT_DEFER=([hp-827d]=11 [surface-laptop-4]=9 [amd-server]=1)
 declare -A FULL_KINDS=(
     [hp-827d]="_STA _CRS _BIF _BIX _BST _PSR _BCL _BQC _PRW _EJ0 _WAK _E__"
     [surface-laptop-4]="_STA _CRS _PRS _BCL _BQC _PRW _PTS _WAK _EJ0 _E__"

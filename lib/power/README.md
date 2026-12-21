@@ -7,7 +7,6 @@ Shared, host-testable power-management helpers used by both the kernel and userl
 - `blstore.fi`: backlight persistence format and settle tracker.
 - `lowbatt.fi`: low-battery warning thresholds.
 - `battest.fi`: THE battery time estimator (EMA-smoothed rate, CV-taper charge model, unknown right after a plug change); fed by `kernel/pwr/batt.fi` `feed_estimate`, read through `PG_BATMINUTES`.
-- `s3acpi.fi`: S3 ACPI sleep state helpers.
 - `hibimg.fi`, `standbylayout.fi`: hibernate/standby image layout.
 
 Tests/Gates: `tools/battest/run.sh`, `tools/power/run.sh` (`tools/power/host.fi`), `tools/acpicst/run.sh`, `tools/idlepower/run.sh`.

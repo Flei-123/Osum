@@ -3,7 +3,7 @@
 # its heap back: the namespace heap after 300 rounds equals the heap after the first one. A path that
 # keeps its result (package/buffer) fills the 1 MiB heap in minutes on real hardware.
 asl_build tools/acpi/asl/thermal.asl "$D/thermal" || { printf '  FAIL  thermal ssdt build\n'; echo fail >> "$RESULTS"; exit 0; }
-sed 's/@FULL@/5000/g; s/@STATE@/1/; s/@RATE@/0x200/; s/@REM@/2500/; s/@VOLT@/0x2A30/' tools/battery/asl/plain.asl > "$D/bat.asl"
+sed 's/@FULL@/5000/g; s/@STATE@/1/; s/@RATE@/0x200/; s/@REM@/2500/; s/@VOLT@/0x2A30/; s/Method (_BST, 0, NotSerialized)/Name (POLL, Zero)\n            Method (_BST, 0, NotSerialized)/; s/Return (Package (0x04)/POLL = (POLL + One)\n                Return (Package (0x04)/' tools/battery/asl/plain.asl > "$D/bat.asl"
 asl_build "$D/bat.asl" "$D/bat" || { printf '  FAIL  battery ssdt build\n'; echo fail >> "$RESULTS"; exit 0; }
 TAB=(-acpitable "file=$D/thermal.aml" -acpitable "file=$D/bat.aml")
 

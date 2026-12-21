@@ -19,6 +19,7 @@ import arch.x86_64.smp
 import pwr.s3dev
 import pwr.s3rec
 import pwr.s3rtc
+import pwr.pwr
 import sched.time
 import libc.regio
 
@@ -417,9 +418,19 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
     }
     s3dev.prepare(state)
     time.suspend_mark(state)
+    if !kstate.mode_on(state, words_sleep.M_S3NOBILD) {
+        pwr.blank_standby(state)
+    }
     asm("cli")
     vbe_save(buf)
     kbc_save(buf)
+    // Switch to kernel CR3 (< 4 GiB) before s3_save: s3_prot32 loads CR3 with a 32-bit movl,
+    // which would lose the upper bits of a ring-3 PML4 above 4 GiB on machines with >4 GiB RAM.
+    let saved_cr3: u64 = asm("mov rax, cr3", out("rax"))
+    let kpml4: u64 = kstate.get(state, ksmem.KPML4)
+    if kpml4 != 0 && saved_cr3 != kpml4 {
+        asm("mov cr3, rdi", in("rdi") kpml4, clobber("memory"))
+    }
     var rc: u64 = 0
     let save: u64 = vec(state, 4)
     asm("call rax", in("rax") save, in("rdi") ctx, out("rax") & rc,
@@ -435,10 +446,19 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
             asm("pause")
             spin = spin + 1
         }
+        if kpml4 != 0 && saved_cr3 != kpml4 {
+            asm("mov cr3, rdi", in("rdi") saved_cr3, clobber("memory"))
+        }
         serial.puts((&s_ng[0]) as u64)
         serial.nl()
         s3rtc.disarm(fadt)
+        if !kstate.mode_on(state, words_sleep.M_S3NOBILD) {
+            pwr.unblank(state)
+        }
         return false
+    }
+    if kpml4 != 0 && saved_cr3 != kpml4 {
+        asm("mov cr3, rdi", in("rdi") saved_cr3, clobber("memory"))
     }
 
     serial.init()
@@ -504,7 +524,7 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
     }
     if !kstate.mode_on(state, words_sleep.M_S3NOBILD) {
         image = vbe_restore(buf)
-        if image != 0 && gfx.ready(state) {
+        if gfx.ready(state) {
             gfx.dirty_all(state)
             gfx.flush(state)
         }
@@ -585,6 +605,9 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
         serial.nl()
     }
     s3dev.resume(state, kstate.mode_on(state, words_sleep.M_S3LOSS))
+    if !kstate.mode_on(state, words_sleep.M_S3NOBILD) {
+        pwr.unblank(state)
+    }
     return true
 }
 

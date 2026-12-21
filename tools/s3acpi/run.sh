@@ -19,143 +19,14 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 has() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hasnot() { grep -qaF "$2" "$1" && bad "$3 -- '$2' present" || ok "$3"; }
 
-for w in iasl python3; do
+for w in python3; do
     command -v "$w" >/dev/null 2>&1 || { echo "S3ACPI: skipped, $w missing"; exit 0; }
 done
 
-echo "== 1. host test on real DSDT/SSDT corpora + synthetic AML =="
-mkdir -p "$T/aml"
-cat > "$T/aml/ssdt_base.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "BASE", 1) { Name (SS3, One) }
-EOF
-cat > "$T/aml/ssdt_s3.asl" <<'EOF'
-DefinitionBlock ("", "SSDT", 2, "TEST", "S3TBL", 1) {
-    External (SS3, IntObj)
-    If (SS3) { Name (_S3, Package (0x04) { 0x05, 0x03, Zero, Zero }) }
-}
-EOF
-cat > "$T/aml/prefixes.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "PREF", 2) {
-    Name (_S3, Package (0x02) { 0x0105, 0x00010002 })
-    Name (_S4, Package (0x02) { 0x0000000100000006, 0x04 })
-    Name (_S5, Package (0x01) { 0x07 })
-}
-EOF
-cat > "$T/aml/varpkg.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "VPKG", 2) {
-    Name (PKGN, 0x02)
-    Name (_S3, Package (PKGN) { 0x05, 0x01 })
-}
-EOF
-cat > "$T/aml/rooted_sb.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "RTSB", 2) {
-    Scope (\_SB) { Name (\_S3, Package (0x02) { 0x04, 0x02 }) }
-}
-EOF
-cat > "$T/aml/sb_fallback.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "SBFB", 2) {
-    Scope (\_SB) { Name (_S3, Package (0x02) { 0x03, 0x01 }) }
-}
-EOF
-cat > "$T/aml/ifelse.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "IFEL", 2) {
-    Name (MODS, One)
-    Name (FLG0, Zero)
-    If ((MODS == Zero)) {
-        Name (_S1, Package (0x02) { One, One })
-    } Else {
-        If ((!FLG0 && (MODS || FLG0))) {
-            Name (_S3, Package (0x02) { 0x06, 0x02 })
-        }
-    }
-}
-EOF
-cat > "$T/aml/meth_inner.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "MINN", 2) {
-    Method (DUMM, 0, Serialized) {
-        Name (_S3, Package (0x02) { 0x02, 0x02 })
-        Return (Zero)
-    }
-}
-EOF
-cat > "$T/aml/meth_ret.asl" <<'EOF'
-DefinitionBlock ("", "DSDT", 2, "TEST", "MRET", 2) {
-    Method (_S3, 0, NotSerialized) {
-        Return (Package (0x02) { 0x05, 0x04 })
-    }
-}
-EOF
+command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "S3ACPI: skipped, qemu missing"; exit 0; }
+command -v iasl >/dev/null 2>&1 || { echo "S3ACPI: skipped, iasl missing"; exit 0; }
 
-asl_ok=1
-for f in "$T/aml"/*.asl; do
-    if ! iasl -f -p "${f%.asl}" "$f" >/dev/null 2>&1 || [ ! -s "${f%.asl}.aml" ]; then
-        bad "iasl failed on $(basename "$f")"
-        asl_ok=0
-    fi
-done
-[ "$asl_ok" = 1 ] && ok "synthetic ASL tables compiled"
-
-if FIRNLIB="$HERE/lib" "$FIRNC" --profile=app tools/s3acpi/host.fi -o "$T/host" > "$T/host.build" 2>&1; then
-    "$T/host" tools/acpi/real "$T/aml" > "$T/host.out" 2>&1
-    hrc=$?
-    n1=$(grep -c '^OK' "$T/host.out" || true)
-    n2=$(grep -c '^FAIL' "$T/host.out" || true)
-    grep '^FAIL' "$T/host.out" | head -15
-    if [ "$hrc" = 0 ] && [ "$n2" = 0 ] && [ "$n1" -ge 33 ]; then
-        ok "host.fi: $n1 checks OK, 0 FAIL"
-        pass=$((pass + n1))
-    else
-        bad "host.fi ($n1 ok, $n2 fail)"
-    fi
-else
-    bad "host.fi build failed"
-    head -15 "$T/host.build"
-fi
-
-printf 'profile kernel\nimport power.s3acpi\nexport { probe }\nfn probe() -> bool {\n    s3acpi.reset()\n    var a: u64 = 0\n    var b: u64 = 0\n    return s3acpi.find_s3((&a) as u64, (&b) as u64)\n}\n' > "$T/kprobe.fi"
-if FIRNLIB="$HERE/lib" "$FIRNC" --profile=kernel -c "$T/kprobe.fi" -o "$T/kprobe.o" > "$T/kp.err" 2>&1; then
-    ok "lib/power/s3acpi.fi compiles in profile kernel"
-else
-    bad "lib/power/s3acpi.fi failed in profile kernel"
-    head -10 "$T/kp.err"
-fi
-
-if [ -z "${S3ACPI_NOMUT:-}" ]; then
-    echo "== 2. mutations (counter-proofs on lib/power/s3acpi.fi) =="
-    mut() {
-        rm -rf "$T/lib-mut"; mkdir -p "$T/lib-mut/power"
-        for d in lib/*; do
-            [ "$(basename "$d")" = power ] || ln -sfn "$HERE/$d" "$T/lib-mut/$(basename "$d")"
-        done
-        for f in lib/power/*.fi; do cp "$f" "$T/lib-mut/power/"; done
-        sed -i "$2" "$T/lib-mut/power/s3acpi.fi"
-        cmp -s lib/power/s3acpi.fi "$T/lib-mut/power/s3acpi.fi" && { bad "mutation ($1) did not alter s3acpi.fi"; return; }
-        if FIRNLIB="$T/lib-mut" "$FIRNC" --profile=app tools/s3acpi/host.fi -o "$T/mhost" 2>/dev/null; then
-            local m
-            m=$("$T/mhost" tools/acpi/real "$T/aml" 2>&1 | grep -c '^FAIL' || true)
-            [ "$m" -gt 0 ] && ok "mutation ($1) -> $m red checks" || bad "mutation ($1) stayed green"
-        else
-            bad "mutation ($1) failed to compile"
-        fi
-    }
-    mut "skip module-level If (old HP bug)" 's/else if c == 0xA0 {/else if c == 0xA0 \&\& false {/'
-    mut "ignore If predicate truth (Surface bug)" 's/if pv\[0\] != 0 {/if true {/'
-    mut "ignore SSDT tables" 's/if sig != SEG_DSDT \&\& sig != SEG_SSDT {/if sig != SEG_DSDT {/'
-    mut "drop VarPackageOp 0x13" 's/if c != 0x12 \&\& c != 0x13 {/if c != 0x12 {/'
-    mut "drop Scope descent" 's/if c == 0x10 {/if c == 0x10 \&\& false {/'
-    mut "drop _SB fallback" 's/if s_sb_ok\[n as usize\] != 0 {/if false {/'
-    mut "invert checksum check" 's/return (s \& 0xFF) == 0/return (s \& 0xFF) != 0/'
-    mut "drop Else branch" 's/if last_if == IF_FALSE {/if false {/'
-fi
-
-if ! command -v qemu-system-x86_64 >/dev/null 2>&1 || [ -n "${S3ACPI_HOST_ONLY:-}" ]; then
-    echo
-    echo "S3ACPI: $pass passed, $fail failed"
-    [ "$fail" -eq 0 ]
-    exit $?
-fi
-
-echo "== 3. QEMU replay of real corpora + old-code counter-proof =="
+echo "== 1. QEMU replay of real corpora + old-code counter-proof =="
 NEW_K="${1:-}"
 OLD_K="${2:-${S3ACPI_OLD:-}}"
 if [ -z "$NEW_K" ]; then
@@ -170,10 +41,11 @@ if [ -z "$OLD_K" ]; then
         [ -e "$HERE/$e" ] && ln -sfn "$HERE/$e" "$T/oldtree/$e"
     done
     cp -a kernel "$T/oldtree/kernel"
-    sed -i -e 's/s3acpi\.find_s3((&a) as u64, (&b) as u64)/false/' \
-        -e 's/static mut why_nos3: \[u8; 29\] = "S3 not supported by firmware\\0"/static mut why_nos3: [u8; 7] = "no _S3\\0"/' \
-        "$T/oldtree/kernel/sched/susp.fi"
-    cmp -s kernel/sched/susp.fi "$T/oldtree/kernel/sched/susp.fi" && { bad "counter-proof susp.fi not altered"; exit 1; }
+    # Counter-proof: pre-fix loader (no module-level If) AND pre-fix Name store (always allocates/persists).
+    sed -i 's/amlmod\.add(scope, p, end)/amlmod.stat_bad()/' "$T/oldtree/kernel/acpi/aml.fi"
+    cmp -s kernel/acpi/aml.fi "$T/oldtree/kernel/acpi/aml.fi" && { bad "counter-proof aml.fi not altered"; exit 1; }
+    sed -i 's/let slot: u64 = amlns.node_b(state, node)/let slot: u64 = 0/' "$T/oldtree/kernel/acpi/amlev.fi"
+    cmp -s kernel/acpi/amlev.fi "$T/oldtree/kernel/acpi/amlev.fi" && { bad "counter-proof amlev.fi not altered"; exit 1; }
     OLD_K="$T/old.mb"
     ( cd "$T/oldtree" && bash tools/build-kernel.sh "$OLD_K" --stufe 0 > "$T/bold.txt" 2>&1 ) \
         && ok "counter-proof kernel (pre-fix lookup) built" \
@@ -240,7 +112,105 @@ has "$T/amd-new.txt" "why 5" "amd-server: /proc/s3 reports why=5"
 has "$T/amd-new.txt" "why_text S3 not supported by firmware" "amd-server: /proc/s3 why_text is 'S3 not supported by firmware'"
 has "$T/amd-new.txt" "s3: S3 not supported by firmware" "amd-server: serial logs 'S3 not supported by firmware'"
 
-echo "== 4. standby wish without firmware S3 falls back to screen-off (reply 5) =="
+echo "== 2. QEMU replay of synthetic module-level If/Else tables (QEMU DSDT without _S3) =="
+mkdir -p "$T/asl"
+cat > "$T/asl/else_taken.asl" <<'EOF'
+DefinitionBlock ("", "SSDT", 2, "TEST", "ELSE", 1) {
+    Name (MODS, One)
+    Name (FLG0, Zero)
+    If ((MODS == Zero)) {
+        Name (_S3, Package (0x02) { 0x01, 0x01 })
+    } Else {
+        If ((!FLG0 && (MODS || FLG0))) {
+            Name (_S3, Package (0x02) { 0x06, 0x02 })
+        }
+    }
+}
+EOF
+cat > "$T/asl/false_no_else.asl" <<'EOF'
+DefinitionBlock ("", "SSDT", 2, "TEST", "FALS", 1) {
+    Name (MODS, Zero)
+    If (MODS) { Name (_S3, Package (0x02) { 0x05, 0x05 }) }
+}
+EOF
+cat > "$T/asl/later_table_a.asl" <<'EOF'
+DefinitionBlock ("", "SSDT", 2, "TEST", "LATA", 1) {
+    External (SS3X, IntObj)
+    Scope (\_SB) { If (SS3X) { Name (\_S3, Package (0x02) { 0x04, 0x02 }) } }
+}
+EOF
+cat > "$T/asl/later_table_b.asl" <<'EOF'
+DefinitionBlock ("", "SSDT", 2, "TEST", "LATB", 1) { Name (SS3X, One) }
+EOF
+cat > "$T/asl/stmt_in_body.asl" <<'EOF'
+DefinitionBlock ("", "SSDT", 2, "TEST", "STMT", 1) {
+    Name (FLG1, Zero)
+    Method (CHK0, 0, NotSerialized) { Return (One) }
+    If (CHK0 ()) {
+        FLG1 = 0x07
+        Name (_S3, Package (0x02) { 0x03, 0x01 })
+    }
+}
+EOF
+for f in "$T/asl"/*.asl; do
+    iasl -f -p "${f%.asl}" "$f" >/dev/null 2>&1 && [ -s "${f%.asl}.aml" ] || bad "iasl failed on $(basename "$f")"
+done
+
+replay_tables() { # tag kernel aml...
+    local tag=$1 kern=$2; shift 2
+    local args=() f
+    for f in "$@"; do args+=(-acpitable "file=$f"); done
+    cp "$T/proc.img" "$T/d-$tag.img"
+    timeout 180 $QEMU_X86 -kernel "$kern" -m 1024 \
+        -global PIIX4_PM.disable_s3=1 "${args[@]}" \
+        -append "osum vfs initsh nokbd nosched nofs noring3 script=echo ==S3==;cat /proc/s3;echo ==DONE==;exit" \
+        -serial "file:$T/$tag.ser" -display none -no-reboot \
+        -drive "file=$T/d-$tag.img,format=raw,if=ide,index=0" \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
+    tr -d '\r\000' < "$T/$tag.ser" > "$T/$tag.txt"
+}
+
+replay_tables syn-else "$NEW_K" "$T/asl/else_taken.aml"
+has "$T/syn-else.txt" "slp_typ_a 6" "Else + nested If: _S3 declared by the taken inner body"
+replay_tables syn-false "$NEW_K" "$T/asl/false_no_else.aml"
+has "$T/syn-false.txt" "s3 0" "false If without Else: no _S3"
+replay_tables syn-later "$NEW_K" "$T/asl/later_table_a.aml" "$T/asl/later_table_b.aml"
+has "$T/syn-later.txt" "slp_typ_a 4" "predicate Name lives in a LATER table: body runs after all tables are loaded"
+replay_tables syn-stmt "$NEW_K" "$T/asl/stmt_in_body.aml"
+has "$T/syn-stmt.txt" "slp_typ_a 3" "method-call predicate, statement before the declaration is skipped"
+replay_tables syn-old "$OLD_K" "$T/asl/else_taken.aml"
+has "$T/syn-old.txt" "s3 0" "counter-proof loader (no module-level If) misses the synthetic _S3"
+
+echo "== 2b. QEMU amlsoak on real hp-827d tables (300 polls, 0-byte heap leak) =="
+run_soak() { # tag kernel mach
+    local tag=$1 kern=$2 mach=$3
+    local cdir="$T/corp-$mach"
+    local args=() f
+    for f in "$cdir"/*.aml; do args+=(-acpitable "file=$f"); done
+    timeout 60 $QEMU_X86 -kernel "$kern" -m 1024 "${args[@]}"         -append "osum acpiev amlsoak evwait noring3 nofs"         -serial "file:$T/$tag.ser" -display none -no-reboot         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 || true
+    tr -d '\r\000' < "$T/$tag.ser" > "$T/$tag.txt"
+}
+check_soak_line() { # file want_equal label
+    local line h0 h1
+    line=$(grep -m1 '^amlsoak: ' "$1" || true)
+    h0=$(echo "$line" | sed -n 's/.*heap0=\([0-9]*\).*/\1/p')
+    h1=$(echo "$line" | sed -n 's/.*heap1=\([0-9]*\).*/\1/p')
+    if [ -z "$h0" ] || [ -z "$h1" ]; then
+        bad "$3 -- no amlsoak line"
+        return
+    fi
+    if [ "$2" = 1 ]; then
+        [ "$h0" = "$h1" ] && ok "$3 (heap0=$h0 == heap1=$h1)" || bad "$3 -- heap grew ($h0 -> $h1)"
+    else
+        [ "$h1" -gt "$h0" ] && ok "$3 (heap leaked $h0 -> $h1)" || bad "$3 -- heap did not grow ($h0 -> $h1)"
+    fi
+}
+run_soak hp-soak-new "$NEW_K" hp-827d
+check_soak_line "$T/hp-soak-new.txt" 1 "hp-827d amlsoak (new): 300 polls leak 0 bytes"
+run_soak hp-soak-old "$OLD_K" hp-827d
+check_soak_line "$T/hp-soak-old.txt" 0 "hp-827d amlsoak (old counter-proof): pre-fix Name store exhausts heap"
+
+echo "== 3. standby wish without firmware S3 falls back to screen-off (reply 5) =="
 B4="$T/b4"
 mkdir -p "$B4"
 if ALLTAGBUILD="$B4/bd" bash tools/alltag/build.sh "$B4/o" desk=no accel=kvm shot=no script=exit \
