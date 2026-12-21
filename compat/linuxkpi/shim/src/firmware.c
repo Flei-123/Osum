@@ -115,6 +115,11 @@ int request_firmware(const struct firmware **fw, const char *name, struct device
 	return rc;
 }
 
+int request_firmware_direct(const struct firmware **fw, const char *name, struct device *dev)
+{
+	return firmware_request_nowarn(fw, name, dev);
+}
+
 void release_firmware(const struct firmware *fw)
 {
 	kfree(fw);

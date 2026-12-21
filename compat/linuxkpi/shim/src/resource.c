@@ -122,3 +122,38 @@ void iounmap(volatile void __iomem *addr)
 {
 	(void)addr;
 }
+
+int release_resource(struct resource *old)
+{
+	unsigned int i;
+
+	if (!old)
+		return 0;
+	for (i = 0; i < CLAIM_MAX; i++) {
+		if (claims[i].used && &claims[i].res == old) {
+			claims[i].used = false;
+			return 0;
+		}
+	}
+	return 0;
+}
+
+struct resource *devm_request_mem_region(struct device *dev, resource_size_t start, resource_size_t n, const char *name)
+{
+	(void)dev;
+	return __request_region(&iomem_resource, start, n, name, 0);
+}
+
+void *memremap(resource_size_t offset, size_t size, unsigned long flags)
+{
+	if (flags & MEMREMAP_WC)
+		return (void *)ioremap_wc(offset, size);
+	if (flags & MEMREMAP_WB)
+		return (void *)ioremap_cache(offset, size);
+	return (void *)ioremap(offset, size);
+}
+
+void memunmap(void *addr)
+{
+	iounmap((volatile void __iomem *)addr);
+}

@@ -12,6 +12,7 @@ const char *dmi_get_system_info(int field);
 int dmi_check_system(const struct dmi_system_id *list);
 const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list);
 bool dmi_match(enum dmi_field f, const char *str);
+void lkpi_dmi_set_field(enum dmi_field field, const char *value);
 struct dmi_header {
 	u8 type;
 	u8 length;

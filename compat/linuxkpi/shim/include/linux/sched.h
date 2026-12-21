@@ -52,6 +52,10 @@ static inline void yield(void) { schedule(); }
 long schedule_timeout_uninterruptible(long timeout);
 int wake_up_process(struct task_struct *p);
 int cond_resched(void);
+int cond_resched_lock(spinlock_t *lock);
+void sched_set_fifo(struct task_struct *p);
+static inline bool current_is_kswapd(void) { return false; }
+int signal_pending_state(unsigned int state, struct task_struct *p);
 /* One CPU, no preemption: no other task is ever waiting for it. */
 static inline int need_resched(void) { return 0; }
 int signal_pending(struct task_struct *task);

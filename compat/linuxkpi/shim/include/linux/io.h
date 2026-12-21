@@ -75,6 +75,11 @@ static inline void writew(u16 value, volatile void __iomem *addr)
 	*(volatile u16 *)addr = value;
 }
 
+static inline u8 ioread8(const volatile void __iomem *addr) { return readb(addr); }
+static inline u16 ioread16(const volatile void __iomem *addr) { return readw(addr); }
+static inline u32 ioread32(const volatile void __iomem *addr) { return readl(addr); }
+static inline u64 ioread64(const volatile void __iomem *addr) { return readq(addr); }
+static inline void iowrite32(u32 value, volatile void __iomem *addr) { writel(value, addr); }
 static inline void writeq(u64 value, volatile void __iomem *addr)
 {
 	if (lkpi_is_fake_mmio(addr)) {
@@ -182,6 +187,8 @@ struct resource *__request_region(struct resource *parent, resource_size_t start
 				  resource_size_t count, const char *name, int flags);
 void __release_region(struct resource *parent, resource_size_t start,
 		      resource_size_t count);
+int release_resource(struct resource *old);
+struct resource *devm_request_mem_region(struct device *dev, resource_size_t start, resource_size_t n, const char *name);
 
 #define request_region(start, count, name) \
 	__request_region(&ioport_resource, (start), (count), (name), 0)

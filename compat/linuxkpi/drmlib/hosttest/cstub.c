@@ -31,6 +31,13 @@ size_t strnlen(const char *s, size_t max)
 	return len;
 }
 
+int strncmp(const char *a, const char *b, size_t n)
+{
+	for (; n && *a && *a == *b; a++, b++, n--)
+		;
+	return n ? (unsigned char)*a - (unsigned char)*b : 0;
+}
+
 int strcmp(const char *a, const char *b)
 {
 	for (; *a && *a == *b; a++, b++)

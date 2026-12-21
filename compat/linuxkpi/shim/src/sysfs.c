@@ -244,6 +244,20 @@ void debugfs_remove(struct dentry *dentry) { (void)dentry; }
 // seq_file only backs debugfs files, which never open here: the writers have no buffer to fill.
 void seq_printf(struct seq_file *m, const char *fmt, ...) { (void)m; (void)fmt; }
 void seq_puts(struct seq_file *m, const char *s) { (void)m; (void)s; }
+void seq_putc(struct seq_file *m, char c) { (void)m; (void)c; }
+void seq_write(struct seq_file *seq, const void *data, size_t len) { (void)seq; (void)data; (void)len; }
+
+int single_open(struct file *file, int (*show)(struct seq_file *, void *), void *data)
+{
+	(void)file; (void)show; (void)data;
+	return -ENODEV;
+}
+
+int single_release(struct inode *inode, struct file *file)
+{
+	(void)inode; (void)file;
+	return 0;
+}
 
 ssize_t seq_read(struct file *file, char __user *buf, size_t size, loff_t *ppos)
 {

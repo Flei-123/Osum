@@ -10,4 +10,8 @@ pid_t pid_vnr(struct pid *pid);
 struct pid *get_pid(struct pid *pid);
 void put_pid(struct pid *pid);
 pid_t pid_nr(struct pid *pid);
+struct task_struct;
+struct task_struct *pid_task(struct pid *pid, enum pid_type type);
+pid_t task_pid_nr(struct task_struct *tsk);
+pid_t task_pid_vnr(struct task_struct *tsk);
 #endif

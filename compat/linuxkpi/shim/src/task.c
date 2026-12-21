@@ -27,6 +27,63 @@ int signal_pending(struct task_struct *task)
 	return 0;
 }
 
+int signal_pending_state(unsigned int state, struct task_struct *p)
+{
+	(void)state;
+	return signal_pending(p);
+}
+
+int cond_resched_lock(spinlock_t *lock)
+{
+	(void)lock;
+	return 0;
+}
+
+void sched_set_fifo(struct task_struct *p)
+{
+	(void)p;
+}
+
+/* Single-task shim: a pid handle simply points back to the owning task_struct. */
+struct pid {
+	struct task_struct *task;
+};
+
+static struct pid module_pid = { .task = &module_task };
+
+struct pid *get_task_pid(struct task_struct *task, enum pid_type type)
+{
+	(void)task;
+	(void)type;
+	return &module_pid;
+}
+
+void put_pid(struct pid *pid)
+{
+	(void)pid;
+}
+
+pid_t pid_nr(struct pid *pid)
+{
+	return (pid && pid->task) ? pid->task->pid : 0;
+}
+
+struct task_struct *pid_task(struct pid *pid, enum pid_type type)
+{
+	(void)type;
+	return pid ? pid->task : NULL;
+}
+
+pid_t task_pid_nr(struct task_struct *tsk)
+{
+	return tsk ? tsk->pid : 0;
+}
+
+pid_t task_pid_vnr(struct task_struct *tsk)
+{
+	return task_pid_nr(tsk);
+}
+
 /* Nobody sleeps on a wait queue here (waits poll their condition), so there is never a task to wake. */
 int wake_up_state(struct task_struct *p, unsigned int state)
 {
