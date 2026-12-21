@@ -76,4 +76,15 @@ typedef u64 acpi_integer;
 #if __has_include(<acpi/acrestyp.h>)
 #include <acpi/acrestyp.h>
 #endif
+struct fwnode_handle;
+struct notifier_block;
+int acpi_dev_get_resources(struct acpi_device *adev, struct list_head *list,
+			   int (*preproc)(struct acpi_resource *, void *), void *preproc_data);
+void acpi_dev_free_resource_list(struct list_head *list);
+acpi_handle acpi_device_handle(struct acpi_device *adev);
+struct acpi_device *acpi_find_child_device(struct acpi_device *parent, u64 address, bool check_children);
+struct fwnode_handle *acpi_fwnode_handle(struct acpi_device *adev);
+acpi_status acpi_get_handle(acpi_handle parent, const char *pathname, acpi_handle *ret_handle);
+int register_acpi_notifier(struct notifier_block *nb);
+int unregister_acpi_notifier(struct notifier_block *nb);
 #endif

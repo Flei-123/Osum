@@ -83,6 +83,10 @@ struct i2c_driver {
 };
 #ifndef I2C_CLASS_HWMON
 #define I2C_CLASS_HWMON (1 << 0)
+struct acpi_resource;
+struct acpi_resource_i2c_serialbus;
+bool i2c_acpi_get_i2c_resource(struct acpi_resource *ares, struct acpi_resource_i2c_serialbus **i2c);
+struct i2c_adapter *i2c_acpi_find_adapter_by_handle(void *handle);
 #endif
 #ifndef I2C_CLASS_SPD
 #define I2C_CLASS_SPD (1 << 7)
