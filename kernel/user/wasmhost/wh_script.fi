@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Headless input script (`--input=`): the gates drive an app without a window the same way a page would be driven.
+// Commands are separated by ';':  click:x,y  text:abc  key:Enter  frame
+// Every command is followed by one frame, so a click and the typing after it see each other's effects.
+
+import wh_cli
+import wh_dispatch
+import wh_imports
+
+export { run }
+
+const SEMICOLON: u8 = 59
+const FRAME_STEP_MS: u64 = 16
+
+fn arg_end(p: u64) -> u64 {
+    var q: u64 = p
+    while *(q as *mut u8) != 0 as u8 && *(q as *mut u8) != SEMICOLON {
+        q = q + 1
+    }
+    return q
+}
+
+fn click(h: *mut wh_imports.Host, x: u64, y: u64) {
+    let _move: u64 = wh_dispatch.host_pointer(h, 0 as u32, x as f64, y as f64, 0 as u32)
+    let _down: u64 = wh_dispatch.host_pointer(h, 1 as u32, x as f64, y as f64, 1 as u32)
+    let _up: u64 = wh_dispatch.host_pointer(h, 2 as u32, x as f64, y as f64, 0 as u32)
+}
+
+fn key(h: *mut wh_imports.Host, name: u64, n: usize) {
+    let _down: u64 = wh_dispatch.host_key(h, 1 as u32, name, n, 0 as u32)
+    let _up: u64 = wh_dispatch.host_key(h, 0 as u32, name, n, 0 as u32)
+}
+
+// One command; false = unknown or malformed (the gate must fail instead of silently skipping input).
+fn step(h: *mut wh_imports.Host, p: u64, end: u64) -> bool {
+    var v: u64 = wh_cli.cstr_prefix(p, "click:")
+    if v != 0 {
+        var x: u64 = 0
+        var y: u64 = 0
+        if !wh_cli.parse_pair(v, 44 as u8, &x, &y) { return false }
+        click(h, x, y)
+        return true
+    }
+    v = wh_cli.cstr_prefix(p, "text:")
+    if v != 0 {
+        return wh_dispatch.host_text(h, v, (end - v) as usize) != 0
+    }
+    v = wh_cli.cstr_prefix(p, "key:")
+    if v != 0 && end > v {
+        key(h, v, (end - v) as usize)
+        return true
+    }
+    return wh_cli.cstr_prefix(p, "frame") != 0 && end == p + 5
+}
+
+fn run(h: *mut wh_imports.Host, script: u64, start_ms: u64) -> bool {
+    var p: u64 = script
+    var now: u64 = start_ms
+    while *(p as *mut u8) != 0 as u8 {
+        let end: u64 = arg_end(p)
+        if !step(h, p, end) {
+            wh_cli.log_str("wasmhost: bad input command\n")
+            return false
+        }
+        now = now + FRAME_STEP_MS
+        let _frame: u64 = wh_dispatch.host_frame(h, now as f64)
+        p = end
+        if *(p as *mut u8) == SEMICOLON {
+            p = p + 1
+        }
+    }
+    return true
+}

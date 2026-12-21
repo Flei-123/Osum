@@ -22,6 +22,7 @@ fuel/breath interruption, and 8 GiB + 64 KiB PROT_NONE guard-region linear memor
 - `wh_sig.fi` — Shared WASM signature builder and byte-slice matcher.
 - `wh_gl.fi` / `wh_gl_draw.fi` / `wh_gl_imports.fi` — `firn_gl_*` WebGL2-to-OrientOS GPU/fUi rasterizer bridge.
 - `wh_imports.fi` / `wh_dispatch.fi` — `firn.*` and `env.firn_web_*` host imports, capability gates, memory cap, fuel limit, export dispatch, and PPM capture.
+- `wh_script.fi` — Headless input script (`--input='click:x,y;text:abc;key:Enter;frame'`, one frame after each command; an unknown command fails the run). Same syntax as the node host `apphost.mjs` of the Firn repo, so one script drives both hosts.
 - `wh_win.fi` — Thin OrientOS native window adapter (`host` window/canvas/events/DPI scale/dark theme/clipboard).
 - `build.sh` — Stages `/root/certus-ui/lib/wasm/`, Certus `rt`/`std`, OrientOS `host`, and `wasmhost/*.fi` into `wasmhost.elf`.
 
