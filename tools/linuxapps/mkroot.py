@@ -9,12 +9,25 @@
   --files  a list of absolute guest paths (e.g. from `straceset.py --files`); each existing path is taken with its
            symlink chain (link kept as `path->target`, the real file is taken too)
   --tree   take a whole directory tree
+  --libs-of  take a shared library and everything it needs (DT_NEEDED closure, searched in /usr/lib and /lib)
   --skip   leave this path out
 Output: one spec per line, parents first: `/dir/@755`, `/f=<host>@mode`, `/l->target`. Hostile paths are not followed
 outside <rootdir>. Prints a size summary.
 """
 import os
+import subprocess
 import sys
+
+LIB_DIRS = ('/usr/lib', '/lib')
+
+
+def needed_sonames(path):
+    out = subprocess.run(['readelf', '-d', path], capture_output=True, text=True, check=False).stdout
+    names = []
+    for line in out.splitlines():
+        if '(NEEDED)' in line and '[' in line:
+            names.append(line.split('[', 1)[1].split(']', 1)[0])
+    return names
 
 
 def main(argv):
@@ -23,7 +36,7 @@ def main(argv):
         return 2
     root = os.path.realpath(argv[0])
     out = argv[1]
-    lists, trees, skips, extra = [], [], set(), []
+    lists, trees, skips, extra, libs_of = [], [], set(), [], []
     base = False
     i = 2
     while i < len(argv):
@@ -32,6 +45,8 @@ def main(argv):
             lists.append(argv[i + 1]); i += 2
         elif a == '--tree':
             trees.append(argv[i + 1]); i += 2
+        elif a == '--libs-of':
+            libs_of.append(argv[i + 1]); i += 2
         elif a == '--skip':
             skips.add(os.path.normpath(argv[i + 1])); i += 2
         elif a == '--probe':
@@ -71,6 +86,20 @@ def main(argv):
         elif os.path.isfile(h):
             want[p] = ('f', h)
 
+    def add_with_needed(p, seen):
+        # Libraries a program only dlopen()s (Firefox -> libavcodec for H.264) never show up in an strace of
+        # `--version`; take them with their whole DT_NEEDED closure instead.
+        add(p)
+        h = os.path.realpath(host(p))
+        if h in seen or not os.path.isfile(h):
+            return
+        seen.add(h)
+        for soname in needed_sonames(h):
+            for d in LIB_DIRS:
+                if os.path.lexists(host(d + '/' + soname)):
+                    add_with_needed(d + '/' + soname, seen)
+                    break
+
     def add_tree(p):
         add(p)
         h = host(p)
@@ -90,6 +119,9 @@ def main(argv):
                 add_tree('/lib/' + n)
     for t in trees:
         add_tree(t)
+    needed_seen = set()
+    for lib in libs_of:
+        add_with_needed(lib, needed_seen)
     for lf in lists:
         for l in open(lf, errors='replace'):
             l = l.strip()

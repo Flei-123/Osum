@@ -24,6 +24,6 @@ timeout 50 strace -f -qq -o fxver.strace -s 80 ./bwfx.sh /usr/bin/firefox --vers
 timeout 100 strace -f -qq -o fxshot.strace -s 80 ./bwfx.sh /usr/bin/firefox --headless --screenshot /tmp/x.png --profile /tmp/p about:blank
 for n in fxver fxshot; do python3 -I "$HERE/straceset.py" $n.strace --after /usr/bin/firefox --files $n.files --top 30 > $n.summary.txt; done
 python3 -I "$HERE/mkroot.py" fx-root fxrun/spec.txt --base --files fxver.files --files fxshot.files --tree /usr/lib/firefox --tree /usr/share/fonts \
-  --tree /usr/share/fontconfig --tree /usr/share/icu --tree /usr/share/X11/xkb --tree /usr/share/glib-2.0 --tree /var/cache/fontconfig \
+  --libs-of /usr/lib/libavcodec.so.62 --tree /usr/share/fontconfig --tree /usr/share/icu --tree /usr/share/X11/xkb --tree /usr/share/glib-2.0 --tree /var/cache/fontconfig \
   --skip /usr/lib/libLLVM.so.22.1 --skip /usr/lib/libgallium-26.1.6.so
 bash "$HERE/prep-pixbuf.sh" "$WD"
