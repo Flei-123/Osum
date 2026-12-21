@@ -245,7 +245,7 @@ void debugfs_remove(struct dentry *dentry) { (void)dentry; }
 void seq_printf(struct seq_file *m, const char *fmt, ...) { (void)m; (void)fmt; }
 void seq_puts(struct seq_file *m, const char *s) { (void)m; (void)s; }
 void seq_putc(struct seq_file *m, char c) { (void)m; (void)c; }
-void seq_write(struct seq_file *seq, const void *data, size_t len) { (void)seq; (void)data; (void)len; }
+int seq_write(struct seq_file *seq, const void *data, size_t len) { (void)seq; (void)data; (void)len; return 0; }
 
 int single_open(struct file *file, int (*show)(struct seq_file *, void *), void *data)
 {

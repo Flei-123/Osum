@@ -7,7 +7,7 @@ struct seq_file { void *private; };
 void seq_printf(struct seq_file *m, const char *fmt, ...);
 void seq_puts(struct seq_file *m, const char *s);
 void seq_putc(struct seq_file *m, char c);
-void seq_write(struct seq_file *seq, const void *data, size_t len);
+int seq_write(struct seq_file *seq, const void *data, size_t len);
 int single_open(struct file *file, int (*show)(struct seq_file *, void *), void *data);
 int single_release(struct inode *inode, struct file *file);
 ssize_t seq_read(struct file *file, char __user *buf, size_t size, loff_t *ppos);

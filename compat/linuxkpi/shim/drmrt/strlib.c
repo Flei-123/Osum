@@ -1,3 +1,4 @@
+#include <linux/seq_buf.h>
 // SPDX-License-Identifier: GPL-2.0-only
 // String and number helpers the DRM drivers call (module parameters, debugfs writes, VBT/EDID names). Behaviour follows
 // lib/string.c and lib/kstrtox.c where callers depend on it: terminator handling of strchr, the -E2BIG/-ERANGE/-EINVAL
@@ -337,4 +338,24 @@ void guid_gen(guid_t *lu)
 	get_random_bytes(lu, sizeof(*lu));
 	lu->b[7] = (lu->b[7] & 0x0F) | 0x40;
 	lu->b[8] = (lu->b[8] & 0x3F) | 0x80;
+}
+
+int seq_buf_printf(struct seq_buf *s, const char *fmt, ...)
+{
+	va_list ap;
+	int ret;
+
+	if (!s || !s->buffer || s->len >= s->size)
+		return -1;
+	va_start(ap, fmt);
+	ret = vsnprintf(s->buffer + s->len, s->size - s->len, fmt, ap);
+	va_end(ap);
+	if (ret < 0)
+		return -1;
+	if ((size_t)ret >= s->size - s->len) {
+		s->len = s->size;
+		return -1;
+	}
+	s->len += (size_t)ret;
+	return 0;
 }

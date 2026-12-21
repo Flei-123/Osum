@@ -24,6 +24,7 @@ struct poll_table_struct;
 struct vm_area_struct;
 struct address_space;
 struct dentry;
+struct path;
 struct fasync_struct;
 struct file;
 struct kiocb { struct file *ki_filp; loff_t ki_pos; };

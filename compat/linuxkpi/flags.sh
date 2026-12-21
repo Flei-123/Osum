@@ -21,7 +21,7 @@ LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
 LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work xarray_rt cpuhp gem notifier strlib uaccess i2c workers sscanf int128 arch_x86 pci_extra acpi_rt"
 LKPI_DRM_RT_SHARED="kvmem drm_gem_bridge memtype"
 # Linux library units that are part of the runtime (unmodified, built like the shim units, counted as provided for the ladders).
-LKPI_DRM_RT_TREE_UNITS="lib/radix-tree.c lib/bitrev.c lib/ratelimit.c lib/seq_buf.c"
+LKPI_DRM_RT_TREE_UNITS="lib/radix-tree.c lib/bitrev.c lib/ratelimit.c"
 LKPI_DRM_RT_FLAGS=(-D__KERNEL__ -DKBUILD_MODNAME=\"drmrt\" -include osum/kconfig_drm.h)
 LKPI_CC="${CC:-gcc-12}"
 command -v "$LKPI_CC" >/dev/null 2>&1 || LKPI_CC=gcc
