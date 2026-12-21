@@ -68,6 +68,27 @@ def parse_drivers_devices(text):
     return devices
 
 
+def parse_drvfeed_list(text):
+    """Parse `/bin/drvfeed list` rows: `dev <bus> <id> drv=<d> state=<s> [pkg=<p> ver=<v> tier=<t> size=<n>]`."""
+    rows = []
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 3 or parts[0] != "dev":
+            continue
+        kv = dict(tok.split("=", 1) for tok in parts[3:] if "=" in tok)
+        rows.append({"bus": parts[1], "id": _strip_hex(parts[2]), "driver": kv.get("drv", "none"),
+                     "state": kv.get("state", "missing"), "pkg": kv.get("pkg", "")})
+    return rows
+
+
+def driver_offers(drvfeed_text):
+    """Split feed rows of driverless devices into offers (a store package matches) and gaps (none does)."""
+    unbound = [r for r in parse_drvfeed_list(drvfeed_text) if r["driver"] in ("", "none", "-")]
+    offers = [r for r in unbound if r["state"] in ("available", "pending", "blocked") and r["pkg"]]
+    gaps = [r for r in unbound if r["state"] == "missing" or not r["pkg"]]
+    return offers, gaps
+
+
 def summarize_inventory(device_id, hwinv_text, drivers_text):
     """Build a structured inventory summary highlighting unbound PCI/USB devices."""
     summary = parse_hwinv(hwinv_text)

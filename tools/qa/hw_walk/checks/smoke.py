@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from hwinv import parse_hwinv, summarize_inventory
+from hwinv import driver_offers, parse_hwinv, summarize_inventory
 from kv import as_int, merge_tokens
 from registry import group
 from report import fail, info, ok, verdict, warn
@@ -26,6 +26,7 @@ WLAN_TAIL_CMD = "/bin/tail -n 25 /proc/wlan"
 BOOTLOG_CMD = "/bin/cat /var/jarvis/boot.log"
 HWINV_CMD = "/bin/hwinv"
 DRIVERS_CMD = "/bin/cat /proc/drivers"
+DRVFEED_CMD = "/bin/drvfeed list"
 BOOT_TS_RE = re.compile(r"^\[\s*(\d+)\]")
 
 
@@ -77,11 +78,23 @@ def _wlan_rssi(wlan_tail, wlan_head):
     return None
 
 
+def _driver_offer_lines(ctx, metrics):
+    """Driverless devices: which have a matching store package (offer) and which have none (gap)."""
+    offers, gaps = driver_offers(ctx.text(DRVFEED_CMD))
+    metrics["driver_offers"] = {"offers": offers, "gaps": gaps}
+    lines = [info(G, "driverless device offers", "%d with store package, %d without" % (len(offers), len(gaps)))]
+    for row in offers:
+        lines.append(info(G, "offer " + row["id"], "pkg=%s state=%s" % (row["pkg"], row["state"])))
+    for row in gaps:
+        lines.append(warn(G, "no package " + row["id"], "%s device has no driver and no store package" % row["bus"]))
+    return lines
+
+
 @group(
     G,
     # Note: DL_CMD (~16.3 MB) is intentionally NOT in prefetch so it does not compete with
     # quick /proc reads on the single-threaded device bridge and gets a generous timeout.
-    commands=[BAT_CMD, GPU_CMD, WLAN_HEAD_CMD, WLAN_TAIL_CMD, BOOTLOG_CMD, XFX_CMD, HTTPS_CMD, HWINV_CMD, DRIVERS_CMD],
+    commands=[BAT_CMD, GPU_CMD, WLAN_HEAD_CMD, WLAN_TAIL_CMD, BOOTLOG_CMD, XFX_CMD, HTTPS_CMD, HWINV_CMD, DRIVERS_CMD, DRVFEED_CMD],
 )
 def smoke(ctx):
     out = []
@@ -198,4 +211,5 @@ def smoke(ctx):
                     "pci=%d/%d unbound, usb=%d/%d unbound" % (
                         inv["counts"]["pci_unbound"], inv["counts"]["pci_total"],
                         inv["counts"]["usb_unbound"], inv["counts"]["usb_total"])))
+    out.extend(_driver_offer_lines(ctx, metrics))
     return out

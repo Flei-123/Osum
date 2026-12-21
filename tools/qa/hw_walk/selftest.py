@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from bridge import Reply
 from context import Context
+from hwinv import driver_offers
 from checks import gpu_engines
 from registry import load_all
 
@@ -98,6 +99,13 @@ def main():
     expect("features: missing /proc/features is caught", any(r.status == "FAIL" for r in run_group("features", answers={"/bin/cat /proc/features": ["ende 1\n"]})))
     cams = run_group("camera")
     expect("camera: streamed camera passes, the idle IR camera only warns", any(r.name == "at least one camera streamed" and r.status == "OK" for r in cams) and any(r.status == "WARN" for r in cams))
+    feed = ("dev pci 8086:9d3d drv=xhci state=installed pkg=x\n"
+            "dev pci 8086:9d61 drv=none state=available pkg=drv-intelthc ver=2 tier=stable size=9\n"
+            "dev usb 05c8:080b drv=none state=missing\ndrvfeed: ok\n")
+    offers, gaps = driver_offers(feed)
+    expect("driver offers: a driverless device with a catalog match is offered, one without is a gap, bound ones are ignored",
+           [o["pkg"] for o in offers] == ["drv-intelthc"] and [g["id"] for g in gaps] == ["05c8:080b"])
+    expect("driver offers: an empty feed yields nothing", driver_offers("") == ([], []))
     print("selftest: %d OK / %d FAIL" % (passed, failed))
     return 1 if failed else 0
 
