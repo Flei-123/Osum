@@ -34,6 +34,7 @@ static void test_dup_and_bool(void)
 {
 	char text[] = "hello", *dup;
 	bool value = false;
+	int number = 0;
 
 	dup = memdup_user_nul(text, 3);
 	drmtest_check(!IS_ERR(dup) && dup[0] == 'h' && dup[2] == 'l' && dup[3] == '\0', "memdup_user_nul copies and terminates");
@@ -44,6 +45,10 @@ static void test_dup_and_bool(void)
 	drmtest_check(kstrtobool_from_user("off", 3, &value) == 0 && !value, "kstrtobool_from_user reads 'off'");
 	drmtest_check(kstrtobool_from_user("zz", 2, &value) == -EINVAL, "kstrtobool_from_user refuses garbage");
 	drmtest_check(kstrtobool_from_user(NULL, 2, &value) == -EFAULT, "kstrtobool_from_user of an unreadable buffer is -EFAULT");
+	drmtest_check(kstrtoint_from_user("-42\n", 4, 10, &number) == 0 && number == -42, "kstrtoint_from_user reads a negative decimal");
+	drmtest_check(kstrtoint_from_user("0x10", 4, 0, &number) == 0 && number == 16, "kstrtoint_from_user honours base 0");
+	drmtest_check(kstrtoint_from_user("12ab", 4, 10, &number) == -EINVAL, "kstrtoint_from_user refuses garbage");
+	drmtest_check(kstrtoint_from_user(NULL, 2, 10, &number) == -EFAULT, "kstrtoint_from_user of an unreadable buffer is -EFAULT");
 }
 
 void test_uaccess(void)

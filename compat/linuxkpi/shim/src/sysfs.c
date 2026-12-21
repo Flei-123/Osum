@@ -289,6 +289,12 @@ int single_open(struct file *file, int (*show)(struct seq_file *, void *), void 
 	return -ENODEV;
 }
 
+int single_open_size(struct file *file, int (*show)(struct seq_file *, void *), void *data, size_t size)
+{
+	(void)file; (void)show; (void)data; (void)size;
+	return -ENODEV;
+}
+
 int single_release(struct inode *inode, struct file *file)
 {
 	(void)inode; (void)file;

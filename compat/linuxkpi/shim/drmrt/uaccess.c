@@ -8,6 +8,7 @@
 #include <linux/kstrtox.h>
 
 #define BOOL_FROM_USER_MAX 16 /* lib/kstrtox.c: kstrtobool_from_user reads at most 15 characters */
+#define INT_FROM_USER_MAX 21 /* lib/kstrtox.c: kstrto*_from_user reads at most 20 characters (a 64-bit decimal) */
 
 int lkpi_access_ok(const void __user *addr, unsigned long size)
 {
@@ -75,4 +76,15 @@ int kstrtobool_from_user(const char __user *s, size_t count, bool *res)
 		return -EFAULT;
 	buf[count] = '\0';
 	return kstrtobool(buf, res);
+}
+
+int kstrtoint_from_user(const char __user *s, size_t count, unsigned int base, int *res)
+{
+	char buf[INT_FROM_USER_MAX];
+
+	count = min(count, sizeof(buf) - 1);
+	if (copy_from_user(buf, s, count))
+		return -EFAULT;
+	buf[count] = '\0';
+	return kstrtoint(buf, base, res);
 }

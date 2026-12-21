@@ -397,7 +397,7 @@ ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one meas
 
 | Rung | Roadmap | Acceptance | State 18.12. |
 |---|---|---|---|
-| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | undefined 433 **[measured 18.12., was 1066]** (see below) |
+| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | undefined 0 **[measured 21.12., 376/376 units, 0 headers missing, was 1066]**; the link gate (host link of the whole driver with 0 undefined) is still missing (see below) |
 | M2 real `drm_device`/`drm_file`/`drm_gem` headers, QEMU gate on the Linux names | r1921 (r1602, r1902) | `gcbridge` green with a real `drm_device`, PRIME/flink | open: `drm_core/backend/gc_kernel` already parse against the real headers, `drm_kms.c` (109 errors), `drm_vram.c` (45), `drm_fbdev.c` (36) do not **[measured]** |
 | M3 Mesa builds | r1922 | gate `mesaintel`: iris + anv compile and link, every i915 ioctl they issue exists in the pinned 6.12.101 uAPI | green: 154 anv + 63 iris objects, `libvulkan_intel.so` 25 MB with the ICD entry point, 30 ioctls used, 0 missing **[measured]** |
 | M4 i915 package loads in QEMU (fake PCI id) | r1923 | probe log up to the first MMIO access, clean unload | open |
@@ -428,8 +428,17 @@ callbacks, bit/var waits), `src/hrtimer.c` (hrtimers on the jiffy wheel, `hrtime
 high-priority work queue, disable/enable/kill rules of kernel/softirq.c), completion/`schedule` additions in `sched.c`.
 (4) Header inlines (`resource_size/contains`, `clamp_val`, `min_array`, `mem_is_zero`, `strtomem_pad`, `kref_put_lock`,
 `refcount_dec_and_lock*`, `atomic_dec_and_lock_irqsave`, `in_interrupt` ...) with 8 more `inlines.c` mutants.
-Remaining groups (433): drm.ko core API the shim must provide over the Osum kernel core (`drm_mode_object_*`, `drm_vblank_*`,
+Groups still open at stage 2 (433; all of them are implemented now, see stage 3): drm.ko core API the shim must provide over the Osum kernel core (`drm_mode_object_*`, `drm_vblank_*`,
 `drm_syncobj_*`, `drm_ioctl`/`drm_open`/`drm_read`/`drm_poll`, `drm_sysfs_*`, prime/dma-buf: ~110, depends on M2/r1602),
 device model + sysfs (`device_add`, `class_create`, `driver_register`, `kobject_*` ~40), mm/folio/shmem/vmap/pin_user_pages (~90,
 needs the GEM backing design of M6), i2c core + `i2c-algo-bit` (~10), uaccess/seq/random/kasprintf lib (~30), ACPI/PCI bus
 (~25), GMCH GTT for gen2-5 (`intel_gmch_*`, 8), relay for the GuC log (6), kthread worker (6), `__divti3`/`__udivti3` (2).
+
+
+M1 stage 3 (433 -> 0, measured 21.12.): the groups above are real runtime code in `compat/linuxkpi/shim/drmrt` (each with host tests and
+mutants in gate `drmlib`, 67/0): workers/sscanf/int128, PCI config/iomap/rebar and the GMCH fallback, ACPI resource queries,
+request_irq with a virtual irq_desc, sg tables and `dma_map_sg`, device/class/bus/component/platform model, files/anon_inode,
+multi-order pages/folios/shmem/vmap, dma-buf, and the DRM core (mode objects, vblank, syncobj, device/file/event/PRIME). The
+`CONFIG=n` header inlines cover relay, debugfs, CEC, OF. `single_open_size` and `kstrtoint_from_user` closed the last two. Ratchet
+`units/i915.ratchet` is now 376 / 0 / 0. "undefined 0" means the units compile and every symbol they need is defined by the shim or by
+the ladder's own units; it does not yet prove the host link (M1 link gate) or any behaviour on silicon. Next: the M1 link gate, then M2.

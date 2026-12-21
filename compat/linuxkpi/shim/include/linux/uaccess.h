@@ -12,6 +12,7 @@ unsigned long __copy_to_user_inatomic(void __user *to, const void *from, unsigne
 unsigned long copy_from_user_inatomic_nontemporal(void *to, const void __user *from, unsigned long n);
 void *memdup_user_nul(const void __user *src, size_t len);
 int kstrtobool_from_user(const char __user *s, size_t count, bool *res);
+int kstrtoint_from_user(const char __user *s, size_t count, unsigned int base, int *res);
 #define access_ok(addr, size) lkpi_access_ok((const void __user *)(addr), (size))
 /* No LAM/TBI on the x86_64 targets: user pointers carry no tag bits. */
 #define untagged_addr(addr) (addr)

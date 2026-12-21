@@ -167,6 +167,12 @@ rt_mutant "copy_to_user reports a copy that worked as failed" uaccess.c '	memcpy
 rt_mutant "memdup_user_nul copies one byte too few" uaccess.c 'if (copy_from_user(p, src, len)) {' 'if (copy_from_user(p, src, len - 1)) {'
 rt_mutant "kstrtobool_from_user ignores a failed copy" uaccess.c '	if (copy_from_user(buf, s, count))
 		return -EFAULT;' '	copy_from_user(buf, s, count);'
+rt_mutant "kstrtoint_from_user ignores a failed copy" uaccess.c '	if (copy_from_user(buf, s, count))
+		return -EFAULT;
+	buf[count] = '"'"'\0'"'"';
+	return kstrtoint' '	copy_from_user(buf, s, count);
+	buf[count] = '"'"'\0'"'"';
+	return kstrtoint'
 rt_mutant "i2c retries one time too few" i2c.c 'attempt <= adap->retries' 'attempt < adap->retries'
 rt_mutant "i2c_transfer does not take the bus lock" i2c.c 'i2c_lock_bus(adap, I2C_LOCK_SEGMENT);' '(void)adap;'
 rt_mutant "i2c ignores max_write_len" i2c.c 'if (max_len && msgs[i].len > max_len)' 'if (0 && max_len && msgs[i].len > max_len)'
@@ -177,4 +183,4 @@ rt_mutant "i2c_del_adapter leaves the adapter registered" i2c.c 'list_del_init(&
 rt_mutant "synchronize_rcu does not count the grace period" rcu.c 'grace_periods_done++;' '(void)grace_periods_done;'
 rt_mutant "poll_state_synchronize_rcu accepts an unfinished cookie" rcu.c 'return grace_periods_done >= cookie;' 'return grace_periods_done + 1 >= cookie;'
 rt_mutant "cond_synchronize_rcu never waits" rcu.c 'if (!poll_state_synchronize_rcu(cookie))' 'if (0)'
-summary_emit "$pass" "$fail" 65
+summary_emit "$pass" "$fail" 67
