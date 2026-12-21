@@ -19,11 +19,12 @@ u32 pci_rebar_get_possible_sizes(struct pci_dev *pdev, int bar)
 	return 0;
 }
 
-int pci_resize_resource(struct pci_dev *dev, int resno, int size)
+int pci_resize_resource(struct pci_dev *dev, int resno, int size, int exclude_bars)
 {
 	(void)dev;
 	(void)resno;
 	(void)size;
+	(void)exclude_bars;
 	return -EOPNOTSUPP;
 }
 

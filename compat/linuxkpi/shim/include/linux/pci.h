@@ -272,7 +272,7 @@ const struct pci_device_id *pci_match_id(const struct pci_device_id *ids, struct
 int pci_dev_present(const struct pci_device_id *ids);
 struct pci_dev *pci_get_class(unsigned int class, struct pci_dev *from);
 u32 pci_rebar_get_possible_sizes(struct pci_dev *pdev, int bar);
-int pci_resize_resource(struct pci_dev *dev, int resno, int size);
+int pci_resize_resource(struct pci_dev *dev, int resno, int size, int exclude_bars);
 void pci_release_resource(struct pci_dev *dev, int resno);
 int pci_bus_alloc_resource(struct pci_bus *bus, struct resource *res, resource_size_t size, resource_size_t align,
 			   resource_size_t min, unsigned long type_mask,
