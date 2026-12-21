@@ -53,3 +53,91 @@ void get_random_bytes(void *buf, size_t len)
 	while (len--)
 		*out++ = 0xff;
 }
+
+#include <linux/stdarg.h>
+
+static void emit_ch(char *buf, size_t size, size_t *pos, char c)
+{
+	if (*pos + 1 < size)
+		buf[*pos] = c;
+	(*pos)++;
+}
+
+static void emit_uint(char *buf, size_t size, size_t *pos, unsigned long long v, unsigned int base)
+{
+	static const char hex[] = "0123456789abcdef";
+	char tmp[32];
+	int n = 0;
+
+	if (!v)
+		tmp[n++] = '0';
+	while (v) {
+		tmp[n++] = hex[v % base];
+		v /= base;
+	}
+	while (n--)
+		emit_ch(buf, size, pos, tmp[n]);
+}
+
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
+{
+	size_t pos = 0;
+
+	while (*fmt) {
+		int l = 0;
+
+		if (*fmt != '%') {
+			emit_ch(buf, size, &pos, *fmt++);
+			continue;
+		}
+		fmt++;
+		while (*fmt == 'l') {
+			l++;
+			fmt++;
+		}
+		switch (*fmt) {
+		case 's': {
+			const char *s = va_arg(ap, const char *);
+
+			if (!s)
+				s = "(null)";
+			while (*s)
+				emit_ch(buf, size, &pos, *s++);
+			break;
+		}
+		case 'd': {
+			long long v = l >= 2 ? va_arg(ap, long long) : l == 1 ? va_arg(ap, long) : va_arg(ap, int);
+
+			if (v < 0) {
+				emit_ch(buf, size, &pos, '-');
+				emit_uint(buf, size, &pos, (unsigned long long)(0 - (unsigned long long)v), 10);
+			} else {
+				emit_uint(buf, size, &pos, (unsigned long long)v, 10);
+			}
+			break;
+		}
+		case 'u':
+		case 'x': {
+			unsigned long long v = l >= 2 ? va_arg(ap, unsigned long long) : l == 1 ? va_arg(ap, unsigned long) : va_arg(ap, unsigned int);
+
+			emit_uint(buf, size, &pos, v, *fmt == 'x' ? 16 : 10);
+			break;
+		}
+		case 'c':
+			emit_ch(buf, size, &pos, (char)va_arg(ap, int));
+			break;
+		case '%':
+			emit_ch(buf, size, &pos, '%');
+			break;
+		default:
+			if (*fmt)
+				emit_ch(buf, size, &pos, *fmt);
+			break;
+		}
+		if (*fmt)
+			fmt++;
+	}
+	if (size)
+		buf[pos < size ? pos : size - 1] = '\0';
+	return (int)pos;
+}

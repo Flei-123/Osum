@@ -28,11 +28,12 @@ struct path;
 struct fasync_struct;
 struct file;
 struct kiocb { struct file *ki_filp; loff_t ki_pos; };
-struct iov_iter { size_t count; };
+struct iov_iter { size_t count; void *buf; size_t pos; };
 static inline size_t iov_iter_count(const struct iov_iter *i) { return i->count; }
 static inline void iov_iter_truncate(struct iov_iter *i, u64 count) { if (i->count > count) i->count = count; }
 size_t copy_to_iter(const void *addr, size_t bytes, struct iov_iter *i);
 size_t copy_from_iter(void *addr, size_t bytes, struct iov_iter *i);
+bool copy_from_iter_full(void *addr, size_t bytes, struct iov_iter *i);
 struct inode { unsigned long i_ino; umode_t i_mode; dev_t i_rdev; loff_t i_size; struct address_space *i_mapping; void *i_private; };
 struct file {
 	const struct file_operations *f_op;
@@ -108,6 +109,10 @@ loff_t default_llseek(struct file *file, loff_t offset, int whence);
 loff_t noop_llseek(struct file *file, loff_t offset, int whence);
 loff_t no_llseek(struct file *file, loff_t offset, int whence);
 loff_t generic_file_llseek(struct file *file, loff_t offset, int whence);
+loff_t fixed_size_llseek(struct file *file, loff_t offset, int whence, loff_t size);
+int call_mmap(struct file *file, struct vm_area_struct *vma);
+struct vfsmount;
+void kern_unmount(struct vfsmount *mnt);
 int fasync_helper(int fd, struct file *filp, int on, struct fasync_struct **fapp);
 void kill_fasync(struct fasync_struct **fp, int sig, int band);
 struct file *filp_open(const char *name, int flags, umode_t mode);

@@ -37,6 +37,7 @@
 #define CAP_CHECKPOINT_RESTORE 40
 #endif
 bool capable(int cap);
+bool perfmon_capable(void);
 struct mm_struct;
 struct task_struct { struct mm_struct *mm; struct mm_struct *active_mm; int exit_code; int pid; int tgid; unsigned int flags; char comm[TASK_COMM_LEN]; struct task_struct *group_leader; };
 extern struct task_struct *current;

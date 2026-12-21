@@ -4,6 +4,7 @@
 #include <linux/fs.h>
 struct file *fget(unsigned int fd);
 struct file *get_file(struct file *f);
+struct file *get_file_active(struct file **f);
 void fput(struct file *f);
 int get_unused_fd_flags(unsigned int flags);
 void put_unused_fd(unsigned int fd);
