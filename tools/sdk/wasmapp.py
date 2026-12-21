@@ -192,12 +192,16 @@ def build_bundle(project, out, tc, start_elf=None):
     feed = os.path.join(out, "feed")
     os.makedirs(feed, exist_ok=True)
     pkg = [sys.executable, os.path.join(ROOT, "tools", "pkg", "pkg.py")]
+    steps = []
     if not os.path.exists(seed):
-        subprocess.run(pkg + ["keygen", seed], check=True, capture_output=True)
-    p = subprocess.run(pkg + ["convert", "bundle", bundle, "--feed", feed, "--seed", seed], capture_output=True, text=True)
-    if p.returncode:
-        print(p.stdout + p.stderr)
-        return None
+        steps.append(pkg + ["keygen", seed])
+    steps.append(pkg + ["convert", "bundle", bundle, "--feed", feed, "--seed", seed])
+    for step in steps:
+        p = subprocess.run(step, capture_output=True, text=True)
+        if p.returncode:
+            print(p.stdout + p.stderr)
+            print("osdk: packaging failed (%s)" % step[2])
+            return None
     return p.stdout.strip().splitlines()[-1]
 
 
