@@ -1,0 +1,195 @@
+// Sweeps a write or flush fault over every point of two journal transactions and
+// of the replay, reboots, and checks what the journal promised:
+//   * a transaction is on disk completely or not at all,
+//   * one that was reported committed is on disk.
+// Copied next to the real fs/ofsj.fi by run.sh; fake/ supplies the rest.
+profile app
+
+import std.io
+import std.rt
+import block.blk
+import mm.mmframe
+import fs.ofsj
+
+const JSTART: u64 = 16
+const JBLOCKS: u64 = 522
+const STATE_BYTES: usize = 65536
+
+// Not adjacent, so that every block is a checkpoint write of its own.
+const TX1_FIRST: u64 = 600
+const TX1_BLOCKS: u64 = 4
+const TX2_FIRST: u64 = 700
+const TX2_BLOCKS: u64 = 2
+const TX3_FIRST: u64 = 800
+const TAG1: u64 = 0x1111111111111111
+const TAG2: u64 = 0x2222222222222222
+const TAG3: u64 = 0x3333333333333333
+
+static mut state_mem: [u8; 65536] = [0 as u8; 65536]
+static mut buf: [u8; 512] = [0 as u8; 512]
+static mut runs: u64 = 0
+static mut partial: u64 = 0
+static mut lost: u64 = 0
+static mut stuck: u64 = 0
+
+struct Plan { staged: u64, lazy: u64, cut: u64, fault: u64, at: u64, replay_fault: u64, replay_at: u64 }
+
+fn state() -> u64 {
+    return (&state_mem[0]) as u64
+}
+
+// A boot: fresh kernel memory, then the mount's order replay -> setup.
+fn mount() {
+    var i: usize = 0
+    while i < STATE_BYTES {
+        state_mem[i] = 0 as u8
+        i = i + 1
+    }
+    ofsj.disable(state())
+    let _n: u64 = ofsj.replay(state(), JSTART, JBLOCKS)
+    let _on: bool = ofsj.setup(state(), JSTART, JBLOCKS)
+}
+
+fn transaction(first: u64, count: u64, tag: u64, lazy: u64) -> bool {
+    ofsj.begin(state())
+    var ok: bool = true
+    var i: u64 = 0
+    while i < count {
+        blk.poke_tag((&buf[0]) as u64, tag)
+        if !ofsj.write(state(), first + i * 2, (&buf[0]) as u64) {
+            ok = false
+        }
+        i = i + 1
+    }
+    if lazy != 0 {
+        if !ofsj.commit_lazy(state()) {
+            ok = false
+        }
+        if !ofsj.flush_pending(state()) {
+            ok = false
+        }
+    } else if !ofsj.commit(state()) {
+        ok = false
+    }
+    return ok
+}
+
+fn on_disk(first: u64, count: u64, tag: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < count {
+        if blk.peek(first + i * 2) == tag {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn check(first: u64, count: u64, tag: u64, promised: bool) {
+    let n: u64 = on_disk(first, count, tag)
+    if n != 0 && n != count {
+        partial = partial + 1
+    } else if promised && n != count {
+        lost = lost + 1
+    }
+}
+
+fn reboot(cut: u64) {
+    if cut != 0 {
+        blk.power_cut()
+    }
+}
+
+fn run(p: &Plan) {
+    runs = runs + 1
+    blk.reset()
+    mmframe.set_staging(p.staged)
+    mount()
+    blk.inject(p.fault, p.at)
+    let ok1: bool = transaction(TX1_FIRST, TX1_BLOCKS, TAG1, p.lazy)
+    let ok2: bool = transaction(TX2_FIRST, TX2_BLOCKS, TAG2, p.lazy)
+    reboot(p.cut)
+    if p.replay_fault != blk.FAULT_NONE {
+        blk.inject(p.replay_fault, p.replay_at)
+        mount()
+        // What a system does after a mount: keep writing.
+        let _ignored: bool = transaction(TX3_FIRST, 1, TAG3, p.lazy)
+        reboot(p.cut)
+    }
+    blk.inject(blk.FAULT_NONE, 0)
+    mount()
+    check(TX1_FIRST, TX1_BLOCKS, TAG1, ok1)
+    check(TX2_FIRST, TX2_BLOCKS, TAG2, ok2)
+    // With a healthy disk the volume must be writable again.
+    if !transaction(TX3_FIRST, 1, TAG3, p.lazy) || on_disk(TX3_FIRST, 1, TAG3) != 1 {
+        stuck = stuck + 1
+    }
+}
+
+// Upper bound for the calls of one kind in one plan; beyond it nothing fires.
+const POINTS: u64 = 40
+
+fn sweep(p: inout Plan) {
+    var fault: u64 = blk.FAULT_WRITE_ONCE
+    while fault <= blk.FAULT_FLUSH_ONCE {
+        var at: u64 = 1
+        while at <= POINTS {
+            p.fault = fault
+            p.at = at
+            run(p)
+            at = at + 1
+        }
+        fault = fault + 1
+    }
+}
+
+// A first fault leaves a committed journal behind, a second one hits its replay.
+fn sweep_replay(p: inout Plan) {
+    var at: u64 = 1
+    while at <= POINTS / 2 {
+        var again: u64 = 1
+        while again <= POINTS / 2 {
+            p.fault = blk.FAULT_WRITE_DEAD
+            p.at = at
+            p.replay_fault = blk.FAULT_WRITE_DEAD
+            p.replay_at = again
+            run(p)
+            p.replay_fault = blk.FAULT_FLUSH_ONCE
+            run(p)
+            again = again + 1
+        }
+        at = at + 1
+    }
+    p.replay_fault = blk.FAULT_NONE
+}
+
+fn line(name: str, v: u64) {
+    var f = io.fmt_text(io.fmt_new(), name.p as u64, name.n)
+    f = io.fmt_number(f, v as i64)
+    io.fmt_print(f)
+    io.new_line()
+}
+
+fn main() -> i32 {
+    var p: Plan = Plan { staged: 0, lazy: 0, cut: 0, fault: 0, at: 0, replay_fault: 0, replay_at: 0 }
+    for staged in 0..2 {
+        for lazy in 0..2 {
+            for cut in 0..2 {
+                p.staged = staged as u64
+                p.lazy = lazy as u64
+                p.cut = cut as u64
+                sweep(inout p)
+                sweep_replay(inout p)
+            }
+        }
+    }
+    line("jfault: runs = ", runs)
+    line("jfault: partial = ", partial)
+    line("jfault: lost = ", lost)
+    line("jfault: stuck = ", stuck)
+    if partial + lost + stuck != 0 {
+        return 1
+    }
+    return 0
+}

@@ -1,0 +1,154 @@
+// Fake disk with a volatile write cache and injectable faults. `cache` is what
+// reads see, `media` is what survives a power cut.
+profile app
+
+export {
+    S_SECTORS, read, write, write_run, write_blocks, read_stream_span, flush, lost_mark, lost_since,
+    reset, inject, power_cut, ops, peek, poke_tag,
+    FAULT_NONE, FAULT_WRITE_ONCE, FAULT_WRITE_DEAD, FAULT_WRITE_DEFERRED, FAULT_FLUSH_ONCE
+}
+
+const BS: u64 = 512
+const S_SECTORS: u64 = 8
+const SECTORS: u64 = 1024
+
+const FAULT_NONE: u64 = 0
+// One write call fails, the device works again afterwards.
+const FAULT_WRITE_ONCE: u64 = 1
+// Every write call from this one on fails (dead link, ATA timeout).
+const FAULT_WRITE_DEAD: u64 = 2
+// Write-behind loss: the write is acknowledged, the next flush reports it.
+const FAULT_WRITE_DEFERRED: u64 = 3
+// One flush fails and the drive drops what it had cached.
+const FAULT_FLUSH_ONCE: u64 = 4
+
+static mut cache: [u8; 524288] = [0 as u8; 524288]
+static mut media: [u8; 524288] = [0 as u8; 524288]
+static mut kind: u64 = 0
+static mut at: u64 = 0
+static mut writes: u64 = 0
+static mut flushes: u64 = 0
+static mut lost: u64 = 0
+static mut deferred: u64 = 0
+
+fn addr_cache(lba: u64) -> u64 {
+    return (&cache[0]) as u64 + lba * BS
+}
+
+fn addr_media(lba: u64) -> u64 {
+    return (&media[0]) as u64 + lba * BS
+}
+
+fn copy(from: u64, to: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        *((to + i) as *mut u64) = *((from + i) as *mut u64)
+        i = i + 8
+    }
+}
+
+fn reset() {
+    var i: u64 = 0
+    while i < SECTORS * BS {
+        *((addr_cache(0) + i) as *mut u64) = 0
+        *((addr_media(0) + i) as *mut u64) = 0
+        i = i + 8
+    }
+    inject(FAULT_NONE, 0)
+    lost = 0
+    deferred = 0
+}
+
+// Arms fault `k` for the n-th write (or flush) call counted from now, 1-based.
+fn inject(k: u64, n: u64) {
+    kind = k
+    at = n
+    writes = 0
+    flushes = 0
+}
+
+// Write calls (or flush calls) seen since the last inject().
+fn ops(k: u64) -> u64 {
+    if k == FAULT_FLUSH_ONCE {
+        return flushes
+    }
+    return writes
+}
+
+fn power_cut() {
+    copy(addr_media(0), addr_cache(0), SECTORS * BS)
+    deferred = 0
+}
+
+fn peek(lba: u64) -> u64 {
+    return *(addr_cache(lba) as *mut u64)
+}
+
+fn poke_tag(buf: u64, tag: u64) {
+    var i: u64 = 0
+    while i < BS {
+        *((buf + i) as *mut u64) = tag
+        i = i + 8
+    }
+}
+
+fn read(state: u64, lba: u64, dst: u64) -> bool {
+    if lba >= SECTORS {
+        return false
+    }
+    copy(addr_cache(lba), dst, BS)
+    return true
+}
+
+fn read_stream_span(state: u64, lba: u64, dst: u64, span: u64) -> bool {
+    return read(state, lba, dst)
+}
+
+// How many of the n sectors reach the cache; `ok` is what the caller is told.
+fn write_run(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    writes = writes + 1
+    var done: u64 = n
+    var ok: bool = true
+    if (kind == FAULT_WRITE_ONCE && writes == at) || (kind == FAULT_WRITE_DEAD && writes >= at) {
+        done = n / 2
+        ok = false
+    }
+    if kind == FAULT_WRITE_DEFERRED && writes == at {
+        done = n / 2
+        lost = lost + 1
+        deferred = 1
+    }
+    copy(src, addr_cache(lba), done * BS)
+    return ok
+}
+
+fn write(state: u64, lba: u64, src: u64) -> bool {
+    return write_run(state, lba, src, 1)
+}
+
+fn write_blocks(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    return write_run(state, lba, src, n)
+}
+
+fn flush(state: u64) -> bool {
+    flushes = flushes + 1
+    if kind == FAULT_FLUSH_ONCE && flushes == at {
+        lost = lost + 1
+        power_cut()
+        return false
+    }
+    copy(addr_cache(0), addr_media(0), SECTORS * BS)
+    if deferred != 0 {
+        deferred = 0
+        return false
+    }
+    return true
+}
+
+fn lost_mark() -> u64 {
+    return lost
+}
+
+fn lost_since(mark: u64) -> bool {
+    return lost != mark
+}
