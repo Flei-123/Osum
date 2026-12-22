@@ -101,7 +101,9 @@ printf 'root:x:0:\ntester:x:1000:\n' > "$T/group"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautoapps=nein\n' > "$T/store.conf"
 printf 'dryfirst jarvis\n' > "$T/policy"
 printf 'source=https://10.0.2.2:%s\nname=ota.test\nabstand=3600\nauto=nein\nfrist=15\n' "$PORT" > "$T/ota.conf"
-printf '[global]\nindex-url = https://10.0.2.2:%s/simple/\n' "$GIT_PORT" > "$T/pip.conf"
+# pip needs a host name: its TLS stack refuses an index addressed by a bare IP.
+printf '127.0.0.1 localhost\n10.0.2.2 ota.test\n' > "$T/hosts"
+printf '[global]\nindex-url = https://ota.test:%s/simple/\n' "$GIT_PORT" > "$T/pip.conf"
 sed "s/__GIT_PORT__/$GIT_PORT/" tools/devpkgs/gate/guest-work.sh > "$T/work.sh"
 printf 'cd\ngit --version\nexit\n' > "$T/old.sh"
 SPEC=(/lib/ /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf
@@ -111,7 +113,7 @@ for p in $PROGS fetch; do SPEC+=("/bin/$p=$T/bin/$p.elf"); done
 SPEC+=(/usr/bin/env@/bin/env "/bin/oldsh=$T/oldsh.elf" "/bin/wayd=$T/bin/xfxstub.elf" "/bin/setsess=$T/setsess"
     "/etc/passwd=$T/passwd" "/etc/group=$T/group" /etc/actions.d/store.actions=etc/actions.d/store.actions
     "/etc/orientbus/policy=$T/policy" "/etc/store.conf=$T/store.conf" "/etc/ota.conf=$T/ota.conf"
-    "/etc/pip.conf=$T/pip.conf" "/etc/ssl/roots.pem=$T/certs/ca.pem" "/system/schluessel.pub=$T/key/oeffentlich.key"
+    "/etc/pip.conf=$T/pip.conf" "/etc/hosts=$T/hosts" "/etc/ssl/roots.pem=$T/certs/ca.pem" "/system/schluessel.pub=$T/key/oeffentlich.key"
     "/srv/devnode-1.0.0.tgz=$T/fixtures/devnode-1.0.0.tgz" "/t/work.sh=$T/work.sh" "/t/old.sh=$T/old.sh"
     /t/s.sh=tools/devpkgs/gate/guest-install.sh)
 bash tools/mkfsfi/mkfs.sh build "$T/disk.img" "$BLOCKS" --v3 "--inodes=$INODES" "${SPEC[@]}" > "$T/mkfs.log" 2>&1 \
