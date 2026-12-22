@@ -14,6 +14,8 @@
 #define WASM_PAGE (65536UL)
 #define RES_6G    ((size_t)6ULL << 30)
 #define LIN_4G    ((size_t)4ULL << 30)
+/* Without gap reuse every round moves the bump pointer by 6 GiB: 96 rounds pass the 512 GiB user space. */
+#define CHURN     96
 
 static sigjmp_buf g_jmp;
 static volatile sig_atomic_t g_in_probe = 0;
@@ -54,6 +56,54 @@ static int faults_write(volatile unsigned char *p) {
 static void report(const char *name, int ok, const char *detail) {
     printf("WASMRES %s %s %s\n", name, ok ? "PASS" : "FAIL", detail ? detail : "");
     fflush(stdout);
+}
+
+#define GiB ((size_t)1 << 30)
+#define PAGE_4K ((size_t)4096)
+
+static unsigned char *reserve(size_t len) {
+    return mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+}
+
+/* What Chromium/V8 do at start: probe a sandbox bigger than the 512 GiB user space (must fail cleanly), take a smaller one,
+ * then several more pools, and commit pages above the first 64 GiB. */
+static void chromium_reservations(void) {
+    errno = 0;
+    int refused = reserve(1380 * GiB) == MAP_FAILED && errno == ENOMEM;
+    report("sandbox_probe_enomem", refused, refused ? "ok" : "oversized reservation was not refused");
+
+    size_t len[] = {132 * GiB, 32 * GiB, 16 * GiB, 48 * GiB};
+    unsigned char *r[4];
+    int all = 1, committed = 1;
+    for (int i = 0; i < 4; i++) {
+        r[i] = reserve(len[i]);
+        if (r[i] == MAP_FAILED) all = 0;
+    }
+    report("chromium_reserve_228g", all, all ? "ok" : "mmap failed");
+    for (int i = 0; all && i < 4; i++) {
+        unsigned char *last = r[i] + len[i] - PAGE_4K;
+        if (mprotect(last, PAGE_4K, PROT_READ | PROT_WRITE) != 0) { committed = 0; break; }
+        last[7] = (unsigned char)(i + 1);
+        if (last[7] != (unsigned char)(i + 1)) committed = 0;
+    }
+    report("commit_above_64g", all && committed, "last page of every pool");
+    for (int i = 0; i < 4; i++) if (r[i] != MAP_FAILED) munmap(r[i], len[i]);
+}
+
+/* V8 gives pages back with MAP_FIXED|PROT_NONE (also over pages never committed) and madvise on reserved ranges. */
+static void decommit_and_advise(void) {
+    unsigned char *base = reserve(16 * GiB);
+    if (base == MAP_FAILED) { report("decommit_fixed", 0, "reserve failed"); return; }
+    int ok = mprotect(base, 2 * WASM_PAGE, PROT_READ | PROT_WRITE) == 0;
+    if (ok) base[0] = 0x5A;
+    void *again = mmap(base, 2 * WASM_PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    ok = ok && again == base && faults_read(base);
+    ok = ok && mprotect(base, WASM_PAGE, PROT_READ | PROT_WRITE) == 0 && base[0] == 0;
+    ok = ok && mmap(base + GiB, 8 * GiB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == base + GiB;
+    report("decommit_fixed", ok, ok ? "ok" : "decommit failed");
+    int adv = madvise(base + 4 * GiB, 2 * WASM_PAGE, MADV_DONTNEED) == 0 && madvise(base, 2 * GiB, MADV_DONTNEED) == 0;
+    report("madvise_reserved", adv, adv ? "ok" : "madvise on a reservation failed");
+    munmap(base, 16 * GiB);
 }
 
 int main(void) {
@@ -131,7 +181,7 @@ int main(void) {
     int ovf_ok = (rc == -1 && errno == ENOMEM);
     report("overflow_rejected", ovf_ok, ovf_ok ? "ok" : "overflow not rejected");
 
-    /* Strict non-LIFO churn: alloc A, alloc B (anchor), unmap A, then cycle 12 x (2 x 6 GiB) while B stays pinned. */
+    /* Strict non-LIFO churn: alloc A, alloc B (anchor), unmap A, then cycle CHURN x (2 x 6 GiB) while B stays pinned. */
     int reuse_ok = 1;
     unsigned char *a0 = mmap(NULL, RES_6G, PROT_NONE,
                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -141,7 +191,7 @@ int main(void) {
         reuse_ok = 0;
     } else {
         munmap(a0, RES_6G);
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < CHURN; i++) {
             unsigned char *c = mmap(NULL, RES_6G, PROT_NONE,
                                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
             unsigned char *d = mmap(NULL, RES_6G, PROT_NONE,
@@ -169,10 +219,12 @@ int main(void) {
         }
         munmap(b0, RES_6G);
     }
-    report("nonlifo_reuse_12x", reuse_ok, reuse_ok ? "ok" : "reuse failed");
+    report("nonlifo_reuse", reuse_ok, reuse_ok ? "ok" : "reuse failed");
 
     int unmap_ok = (munmap(base, RES_6G) == 0);
     report("unmap_clean", unmap_ok, unmap_ok ? "ok" : "munmap failed");
+    chromium_reservations();
+    decommit_and_advise();
     printf("WASMRES-DONE\n");
     fflush(stdout);
     return 0;

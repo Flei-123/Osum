@@ -62,7 +62,8 @@ fi
 echo "== fixed kernel =="
 run_vm fix "$D/k-fix.img"
 grep -a "^WASMRES " "$D/klar-fix.txt" | sed 's/^/    /' || true
-CHECKS="reserve_6g commit_initial guard_faults grow_incremental reguard_none overflow_rejected nonlifo_reuse_12x unmap_clean"
+CHECKS="reserve_6g commit_initial guard_faults grow_incremental reguard_none overflow_rejected nonlifo_reuse unmap_clean
+        sandbox_probe_enomem chromium_reserve_228g commit_above_64g decommit_fixed madvise_reserved"
 for c in $CHECKS; do
     v=$(verdict "$D/klar-fix.txt" "$c")
     if [ "$v" = PASS ]; then ok "fix.$c"; else bad "fix.$c ($v)"; fi
@@ -83,13 +84,17 @@ import sys
 p, mode = sys.argv[1], sys.argv[2]
 s = open(p).read()
 if mode == "nogap":
-    old = "    let gap: u64 = res_find_gap(state, owner, len, win_top)\n    if gap != 0 {\n        return res_place(state, owner, gap, len)\n    }"
+    old = "    let gap: u64 = res_find_gap(state, owner, len, procbase.LAZY_TOP)\n    if gap != 0 {\n        return res_place(state, owner, gap, len)\n    }"
     assert old in s, "nogap target missing"
     s = s.replace(old, "    // mutant: gap reuse disabled", 1)
 elif mode == "nocommit":
     old = "        return res_protect(state, me, addr, pages, prot)"
     assert old in s, "nocommit target missing"
     s = s.replace(old, "        return sysuser.neg(errno.E_NOMEM)", 1)
+elif mode == "nodecommit":
+    old = "        return decommit_reserved(state, me, addr, pages)\n"
+    assert old in s, "nodecommit target missing"
+    s = s.replace(old, "        return sysuser.neg(errno.E_NOMEM)\n", 1)
 open(p, "w").write(s)
 PY
         ! cmp -s "$ROOT/kernel/sys/sysmem.fi" "$mt/kernel/sys/sysmem.fi" || return 1
@@ -99,8 +104,8 @@ PY
     echo "== counter-proof 1: no gap reuse =="
     if build_mutant nogap nogap; then
         run_vm nogap "$D/k-nogap.img"
-        v=$(verdict "$D/klar-nogap.txt" nonlifo_reuse_12x)
-        if [ "$v" = FAIL ]; then ok "counter.nogap nonlifo_reuse_12x=FAIL"; else bad "counter.nogap nonlifo_reuse_12x=$v"; fi
+        v=$(verdict "$D/klar-nogap.txt" nonlifo_reuse)
+        if [ "$v" = FAIL ]; then ok "counter.nogap nonlifo_reuse=FAIL"; else bad "counter.nogap nonlifo_reuse=$v"; fi
     else
         bad "counter.nogap kernel build"
         tail -10 "$D/k-nogap.log"
@@ -114,6 +119,16 @@ PY
     else
         bad "counter.nocommit kernel build"
         tail -10 "$D/k-nocommit.log"
+    fi
+
+    echo "== counter-proof 3: no decommit path =="
+    if build_mutant nodecommit nodecommit; then
+        run_vm nodecommit "$D/k-nodecommit.img"
+        v=$(verdict "$D/klar-nodecommit.txt" decommit_fixed)
+        if [ "$v" = FAIL ]; then ok "counter.nodecommit decommit_fixed=FAIL"; else bad "counter.nodecommit decommit_fixed=$v"; fi
+    else
+        bad "counter.nodecommit kernel build"
+        tail -10 "$D/k-nodecommit.log"
     fi
 fi
 
