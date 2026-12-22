@@ -5,7 +5,6 @@ REPO=${OSUM_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/osum}
 REPORTS=${QA_REPORT_DIR:-/root/jarvis/data/projects_kb/orientos/reports}
 EXTRA=${NIGHTLY_EXTRA:-}
 JOBS=${NIGHTLY_JOBS:-4}
-QA=$(cd "$(dirname "$0")" && pwd)
 exec 9> /run/osum-nightly.lock
 flock -n 9 || { echo "nightly already running"; exit 0; }
 git -C "$REPO" fetch -q origin || { echo "fetch failed"; exit 1; }
@@ -15,6 +14,8 @@ cleanup() { git -C "$REPO" worktree remove --force "$WT" > /dev/null 2>&1; rm -r
 trap cleanup EXIT
 git -C "$REPO" worktree add -q --detach "$WT" "$COMMIT" || exit 1
 cd "$WT" || exit 1
+# helpers come from the tested commit: the checkout that holds the installed entry point lags behind main
+QA=$WT/tools/qa
 GATES=${NIGHTLY_ONLY:-$(awk -F"\t" 'NR>1 && $2=="nightly" {print $1}' tools/qa/gates.tsv | paste -sd, -)}
 [[ -n $EXTRA ]] && GATES="$GATES,$EXTRA"
 GUI_WD=${GUIAPPS_WD:-/root/abbilder/lapps}
@@ -57,8 +58,8 @@ python3 -I "$LG" record "$RESULTS" "$COMMIT"
             echo "- $gate: red, no earlier green known (no bisect)"
             continue
         fi
-        echo "- $gate: NEW red since last green ${good:0:9}, bisect:"
-        bash "$QA/bisect-gate.sh" "$gate" "$good" "$COMMIT" 2>&1 | grep -E 'is the first bad commit|^commit|^    ' | head -8 | sed 's/^/  /'
+        echo "- $gate: NEW red since last green ${good:0:9}:"
+        bash "$QA/bisect-gate.sh" "$gate" "$good" "$COMMIT" 2>&1 | tail -5 | sed 's/^/  /'
     done < "$RESULTS"
     echo "## Gate log"
     echo '```'
