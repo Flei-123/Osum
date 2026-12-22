@@ -285,5 +285,21 @@ meta_line=$(bash tools/mkfsfi/mkfs.sh meta "$TMPD/v2a.img" 2>/dev/null | head -1
     || bad "the default of mkfs has shifted"
 
 echo
+echo "== 8. a bad sector under a checkpoint: read-only, then replayed =="
+# Sector 1 is the first allocation bitmap block: every write to it fails.
+printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "1"\nonce = "off"\n' > "$TMPD/bad.cfg"
+cp --sparse=always "$TMPD/j.img" "$TMPD/bad.img"
+lauf "blkdebug:$TMPD/bad.cfg:$TMPD/bad.img" \
+    "nogroup script=mkdir /tmp/first;mkdir /tmp/second;exit" "$TMPD/bad1.txt" 600
+num "the journal aborts on the failed checkpoint" \
+    "$(tr -d '\000' < "$TMPD/bad1.txt" | grep -ca 'journal aborted')" eq 1
+num "later changes are refused" \
+    "$(tr -d '\000' < "$TMPD/bad1.txt" | grep -ca 'cannot create /tmp/second')" ge 1
+lauf "$TMPD/bad.img" "script=fsck /dev/hda;exit" "$TMPD/bad2.txt" 600
+num "the next mount replays the kept journal" \
+    "$(tr -d '\000' < "$TMPD/bad2.txt" | grep -a '^ofsj: nachgetragen=' | tr -dc '0-9')" gt 0
+num "and the file system is consistent" "$(val "$TMPD/bad2.txt" fsck errors)" eq 0
+
+echo
 echo "FSROBUST: $pass bestanden, $fail gescheitert"
 [ "$fail" -eq 0 ]
