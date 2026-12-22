@@ -1,8 +1,10 @@
 #define TNAME "mapfixed"
 #include "t.h"
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #ifndef MAP_FIXED_NOREPLACE
@@ -18,6 +20,23 @@
 static void *reserve(unsigned long addr, unsigned long len)
 {
     return mmap((void *)addr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+}
+
+/* A descriptor argument is a C int: Linux ignores the upper half of the register (Chromium leaves ones there). */
+static int dirty_fd_works(int fd)
+{
+    long dirty = (long)(0xffffffff00000000UL | (unsigned)fd);
+    char byte;
+    long m = syscall(SYS_mmap, 0, PG, PROT_READ, MAP_PRIVATE, dirty, 0);
+    if (m == -1) return 0;
+    munmap((void *)m, PG);
+    return syscall(SYS_lseek, dirty, 0, SEEK_SET) == 0 && syscall(SYS_read, dirty, &byte, 1) == 1;
+}
+
+/* With a second thread the descriptor table is shared and looked up on another kernel path. */
+static void *dirty_fd_thread(void *arg)
+{
+    return (void *)(long)dirty_fd_works((int)(long)arg);
 }
 
 int main(void)
@@ -99,6 +118,11 @@ int main(void)
         CHECKC("big_shared_ro_attach", br != MAP_FAILED);
         if (br != MAP_FAILED) CHECK("big_shared_ro_sees_write", br[big - 1] == 0x77 && br[250 * PG] == 0x66, "bytes");
     }
+    CHECK("fd_upper_bits_single", dirty_fd_works(bfd), "errno=%d", errno);
+    pthread_t t;
+    void *threaded = 0;
+    if (pthread_create(&t, 0, dirty_fd_thread, (void *)(long)bfd) == 0) pthread_join(t, &threaded);
+    CHECK("fd_upper_bits_threaded", threaded != 0, "errno=%d", errno);
     unlink(PATH);
     return 0;
 }
