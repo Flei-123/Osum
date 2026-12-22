@@ -899,12 +899,110 @@ fn ev_poll(state: u64, me: u64, of: u64, kind: u64) -> u64 {
         }
         return 0
     }
-    // epoll: readable while at least one watched descriptor is ready (an epoll inside an epoll is refused at EPOLL_CTL_ADD)
-    var bad: u64 = 0
-    if ev_ep_scan(state, me, of, 0, 1, false, &bad) != 0 {
+    // epoll: readable while at least one watched descriptor is ready (nested up to EP_MAX_DEPTH)
+    if ev_ep_ready(state, me, of, 0) {
         return POLLIN
     }
     return 0
+}
+
+const EP_MAX_DEPTH: u64 = 5
+
+// Non-destructive readiness check for an epoll (used by poll() and by outer epolls).
+fn ev_ep_ready(state: u64, me: u64, ofep: u64, depth: u64) -> bool {
+    if depth >= EP_MAX_DEPTH {
+        return false
+    }
+    let fr: u64 = file.open_off(state, ofep)
+    let seq: u64 = sched.poll_seq(state) & 0xFFFFFFFF
+    var i: u64 = 0
+    while i < evfd.EP_MAX {
+        if evfd.ep_used(fr, i) {
+            let w: u64 = evfd.ep_of(fr, i)
+            if sysuser.of_of(state, me, evfd.ep_fd(fr, i)) != w {
+                evfd.ep_drop_slot(fr, i)
+            } else {
+                let ev: u64 = evfd.ep_events(fr, i)
+                let live: u64 = ev & 0x3FFFFFFF
+                if !((ev & evfd.EPOLLONESHOT) != 0 && live == 0) {
+                    var rdy: u64 = 0
+                    if file.open_kind(state, w) == file.K_EPOLL {
+                        if ev_ep_ready(state, me, w, depth + 1) {
+                            rdy = POLLIN
+                        }
+                    } else {
+                        rdy = poll_of(state, me, w)
+                    }
+                    if (rdy & POLLNVAL) != 0 {
+                        evfd.ep_drop_slot(fr, i)
+                    } else {
+                        var got: u64 = rdy & (live | POLLERR | POLLHUP)
+                        if (live & evfd.EPOLLRDHUP) != 0 && (rdy & POLLHUP) != 0 {
+                            got = got | evfd.EPOLLRDHUP
+                        }
+                        var fresh: u64 = got
+                        if (ev & evfd.EPOLLET) != 0 {
+                            let last: u64 = evfd.ep_last(fr, i)
+                            fresh = got & (0xFFFFFFFF -% (last & 0xFFFFFFFF))
+                            if (last / 4294967296) != seq {
+                                fresh = got
+                            }
+                        }
+                        if fresh != 0 {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn ev_ep_reaches(state: u64, me: u64, root: u64, target: u64, depth: u64) -> bool {
+    if root == target {
+        return true
+    }
+    if depth >= EP_MAX_DEPTH {
+        return false
+    }
+    let fr: u64 = file.open_off(state, root)
+    var i: u64 = 0
+    while i < evfd.EP_MAX {
+        if evfd.ep_used(fr, i) {
+            let w: u64 = evfd.ep_of(fr, i)
+            if sysuser.of_of(state, me, evfd.ep_fd(fr, i)) == w && file.open_kind(state, w) == file.K_EPOLL {
+                if ev_ep_reaches(state, me, w, target, depth + 1) {
+                    return true
+                }
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn ev_ep_depth(state: u64, me: u64, ofep: u64, depth: u64) -> u64 {
+    if depth >= EP_MAX_DEPTH {
+        return EP_MAX_DEPTH
+    }
+    let fr: u64 = file.open_off(state, ofep)
+    var best: u64 = 0
+    var i: u64 = 0
+    while i < evfd.EP_MAX {
+        if evfd.ep_used(fr, i) {
+            let w: u64 = evfd.ep_of(fr, i)
+            if sysuser.of_of(state, me, evfd.ep_fd(fr, i)) == w && file.open_kind(state, w) == file.K_EPOLL {
+                let d: u64 = 1 + ev_ep_depth(state, me, w, depth + 1)
+                if d > best {
+                    best = d
+                }
+            }
+        }
+        i = i + 1
+    }
+    return best
 }
 
 // ---------------------------------------------------------------- epoll
@@ -989,8 +1087,13 @@ fn do_epoll_ctl(state: u64, me: u64, epfd: u64, op: u64, fd: u64, evp: u64) -> u
         return sysuser.neg(errno.E_INVAL)
     }
     let wk: u64 = file.open_kind(state, w)
-    if wk == file.K_EPOLL {
-        return sysuser.neg(errno.E_INVAL)
+    if wk == file.K_EPOLL && op == evfd.EP_ADD {
+        if ev_ep_reaches(state, me, w, ofep, 0) {
+            return sysuser.neg(errno.E_LOOP)
+        }
+        if ev_ep_depth(state, me, w, 0) + 1 >= EP_MAX_DEPTH {
+            return sysuser.neg(errno.E_INVAL)
+        }
     }
     // ordinary files and directories are always ready: epoll refuses them (EPERM), as Linux does
     if wk == file.K_FILE || wk == file.K_DIR || wk == file.K_VFILE || wk == file.K_VDIR {

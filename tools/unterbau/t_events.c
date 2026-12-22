@@ -90,6 +90,31 @@ int main(void)
         long t0 = now_ms(); r = epoll_wait(ep, out, 4, 3000); long dt = now_ms() - t0;
         CHECK("epoll_blocks_until_event", r == 1 && dt >= 30 && dt < 2500, "r=%d after %ld ms", r, dt);
         waitpid(k, 0, 0);
+        /* nested epoll (used by Electron/libuv NodeBindingsLinux): inner epoll watched by outer epoll */
+        int ep_in = epoll_create1(EPOLL_CLOEXEC);
+        int ep_out = epoll_create1(EPOLL_CLOEXEC);
+        int np[2]; (void)!pipe(np);
+        if (ep_in >= 0 && ep_out >= 0) {
+            struct epoll_event nev = { .events = EPOLLIN, .data.u32 = 11 };
+            errno = 0; CHECKC("epoll_nested_add", epoll_ctl(ep_out, EPOLL_CTL_ADD, ep_in, &nev) == 0);
+            struct epoll_event pev = { .events = EPOLLIN, .data.u32 = 22 };
+            (void)epoll_ctl(ep_in, EPOLL_CTL_ADD, np[0], &pev);
+            r = epoll_wait(ep_out, out, 4, 20);
+            CHECK("epoll_nested_idle", r == 0, "r=%d", r);
+            (void)!write(np[1], "x", 1);
+            r = epoll_wait(ep_out, out, 4, 500);
+            CHECK("epoll_nested_ready", r == 1 && out[0].data.u32 == 11 && (out[0].events & EPOLLIN), "r=%d data=%u", r, out[0].data.u32);
+            r = epoll_wait(ep_in, out, 4, 500);
+            CHECK("epoll_nested_inner", r == 1 && out[0].data.u32 == 22, "r=%d", r);
+            char nc; (void)!read(np[0], &nc, 1);
+            errno = 0; r = epoll_ctl(ep_in, EPOLL_CTL_ADD, ep_out, &nev);
+            CHECK("epoll_nested_cycle_eloop", r == -1 && errno == ELOOP, "r=%d errno=%d", r, errno);
+            errno = 0; r = epoll_ctl(ep_out, EPOLL_CTL_ADD, ep_out, &nev);
+            CHECK("epoll_nested_self_einval", r == -1 && errno == EINVAL, "r=%d errno=%d", r, errno);
+        }
+        if (ep_in >= 0) close(ep_in);
+        if (ep_out >= 0) close(ep_out);
+        close(np[0]); close(np[1]);
     }
 
     /* ---- eventfd */
