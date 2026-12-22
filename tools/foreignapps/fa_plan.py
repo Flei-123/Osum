@@ -16,6 +16,7 @@ NAME_RE = re.compile(r"[^a-z0-9._+-]")
 PROC_NAME_MAX = 8
 DEFAULT_ICON_KEY = "run"  # registry icon until raster/svg icons are converted to symbols
 TRUST_UNSIGNED = "unsigned"  # stage 1: every locally converted package
+SESSION_ENV = ["XDG_SESSION_TYPE=wayland"]  # toolkits (Chromium ozone "auto", GTK) pick their backend from it
 
 
 def sha256_file(path):
@@ -43,15 +44,21 @@ def detect_kind(path):
     raise ValueError("unrecognized file (not a .deb and not an AppImage type 2): %s" % path)
 
 
-def read_desktop(stage):
-    """First .desktop under usr/share/applications, else one at the tree root (AppImage)."""
+def read_desktop(stage, app=""):
+    """The menu entry of the app: under usr/share/applications, else at the tree root (AppImage).
+
+    Packages ship helper entries too (URL handlers with NoDisplay=true); those only win when
+    nothing visible exists. Among visible entries the one that runs <app> is preferred."""
     for base in (os.path.join(stage, "usr/share/applications"), stage):
         if not os.path.isdir(base):
             continue
+        entries = []
         for fname in sorted(os.listdir(base)):
             if fname.endswith(".desktop"):
                 with open(os.path.join(base, fname), encoding="utf-8", errors="replace") as handle:
-                    return fa_desktop.parse(handle.read())
+                    entries.append(fa_desktop.parse(handle.read()))
+        if entries:
+            return fa_desktop.pick(entries, app)
     return {}
 
 
@@ -123,12 +130,12 @@ def _inspect_deb(path, stage, runtimes, plan):
             plan["warnings"].append("runtime %s is %s, not installed on this system" % (rt, runtimes[rt]["state"]))
     if deb.scripts:
         plan["warnings"].append("maintainer scripts are not run: %s" % ", ".join(deb.scripts))
-    entry = read_desktop(stage)
+    entry = read_desktop(stage, plan["name"])
     if not entry:
         plan["blocked"].append("no .desktop entry: nothing to put in the start menu")
         entry = {}
     _desktop_fields(plan, stage, entry, plan["name"], None)
-    plan["env"] = ["GDK_BACKEND=wayland"] if "libgtk-3-0" in str(ctl.get("Depends", "")) else []
+    plan["env"] = SESSION_ENV + (["GDK_BACKEND=wayland"] if "libgtk-3-0" in str(ctl.get("Depends", "")) else [])
 
 
 def _inspect_appimage(path, stage, runtimes, plan):
@@ -145,4 +152,4 @@ def _inspect_appimage(path, stage, runtimes, plan):
     plan["warnings"].append("runtime %s is %s, not installed on this system" % (
         fa_runtime.APPIMAGE_RUNTIME, runtimes[fa_runtime.APPIMAGE_RUNTIME]["state"]))
     _desktop_fields(plan, stage, entry, plan["name"], "%s/%s/AppRun" % (APP_ROOT, plan["name"]))
-    plan["env"] = []
+    plan["env"] = list(SESSION_ENV)

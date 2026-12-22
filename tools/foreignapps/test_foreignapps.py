@@ -94,6 +94,30 @@ class DebTests(Base):
         self.assertTrue(any("postinst" in w for w in plan["warnings"]))
 
 
+    def test_hidden_helper_entry_does_not_win(self):
+        hidden = "[Desktop Entry]\nName=Fix URL Handler\nExec=fixapp --open-url %U\nNoDisplay=true\n"
+        shown = "[Desktop Entry]\nName=Fix\nExec=fixapp %F\n"
+        stage = self.path("pick")
+        fixtures.write(os.path.join(stage, "usr/share/applications/a.UrlHandler.desktop"), hidden)
+        fixtures.write(os.path.join(stage, "usr/share/applications/b.desktop"), shown)
+        self.assertEqual(fa_plan.read_desktop(stage, "fixapp")["Name"], "Fix")
+
+    def test_foreign_app_runs_in_a_wayland_session(self):
+        plan, _ = self.inspect(fixtures.make_deb(self.path("w.deb")))
+        self.assertIn("XDG_SESSION_TYPE=wayland", plan["env"])
+
+
+class RuntimeRegistryTests(unittest.TestCase):
+    def test_every_provided_name_is_in_the_runtime_lock(self):
+        """A name the registry promises but the pinned runtime lacks would pass the plan and crash at start."""
+        lock = os.path.join(HERE, "runtime", "runtime-glibc-debian13.lock")
+        with open(lock, encoding="utf-8") as handle:
+            locked = {line.split("\t")[0] for line in handle if not line.startswith("#")}
+        provided = fa_runtime.load()["runtime-glibc-debian13"]["provides"]
+        missing = sorted(n for n in provided if n not in locked and n + "t64" not in locked)
+        self.assertEqual(missing, [])
+
+
 class AppImageTests(Base):
     def test_plan_relocates_into_own_folder(self):
         plan, stage = self.inspect(fixtures.make_appimage(self.path("Hello.AppImage")))

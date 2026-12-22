@@ -24,6 +24,19 @@ def parse(text):
     return entry
 
 
+def is_visible(entry):
+    return entry.get("NoDisplay") != "true" and entry.get("Hidden") != "true"
+
+
+def pick(entries, app):
+    visible = [e for e in entries if is_visible(e)] or entries
+    for entry in visible:
+        words = exec_command(entry).split()
+        if words and os.path.basename(words[0]) == app:
+            return entry
+    return visible[0]
+
+
 def category(entry):
     cats = [c for c in entry.get("Categories", "").split(";") if c]
     for wanted, store in CATEGORY_MAP:
