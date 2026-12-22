@@ -4,6 +4,7 @@ Goal: a change is checked in minutes, not hours. The server is not the bottlenec
 
 ## Rules
 
+0. The loop for one program: edit -> `bash tools/qa/gates.sh --changed --run` (checked) -> `bash tools/devpush/push.sh <program> --device <id>` (on the device, app restarted). No feed, no reboot. Kernel changes still go through `tools/ota/publish-dev.sh` + `ota apply` + reboot.
 1. Iterate with the quick tier of the changed area only: `bash tools/qa/gates.sh --changed --run` (default level quick, 8 gates in parallel). Run a single gate directly while you are fixing it.
 2. Start independent heavy work in parallel: several `/root/jarvis/bin/heavy ...` calls at once, never one after the other. Gates of one `gates.sh` run already overlap (`--jobs`, default 8).
 3. Do not poll once a minute. Start the run with `setsid nohup`, then wait on the process (`wait`, or one `sleep 60`-`sleep 120` between checks, and only read the tail of the log).
@@ -13,12 +14,20 @@ Goal: a change is checked in minutes, not hours. The server is not the bottlenec
 7. A gate that boots several VMs starts them side by side (see `tools/sam/run.sh`).
 8. Clean up: `mktemp -d` + `trap`, remove your worktree and branch after the merge.
 
+## What the quick tier runs for a code change
+
+- `smoke`: one boot; desktop, Settings and terminal open, no panic or user fault. `smoke-guiapps-mousepad` and `smoke-qa-check` stay mandatory.
+- `smoke-desktop`, `smoke-k15`, `smoke-ps2`, `update`, `settingsman`, `wd` are level `full`: run them with `--merge` before the merge.
+- A change inside one app pulls no kernel, driver or WLAN gate (`tools/qa/appscope.py`, gate `qaselect`).
+- A known red gets no counter run on old main (gate `qacounter`).
+
 ## Commands
 
 | Need | Command |
 |---|---|
 | gates for my diff, quick | `bash tools/qa/gates.sh --changed --run > log 2>&1` |
 | explicit gates | `bash tools/qa/gates.sh --changed --only a,b --run` |
+| one program onto a device | `bash tools/devpush/push.sh <program> --device <id>` (`--rollback` undoes it; developer mode only) |
 | before the merge | `bash tools/qa/gates.sh --changed --merge --run` |
 | no counter run | `--counter off` (`all` = start the old-main run together with every gate) |
 | gate wall times | `bash tools/qa/gates.sh --times` |
