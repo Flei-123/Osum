@@ -94,6 +94,11 @@ int main(void)
         _exit(0);
     }
     waitpid(u, NULL, 0);
+    /* Console standard streams must carry matching open access modes (libuv checks F_GETFL on tty fds). */
+    int fl0 = fcntl(0, F_GETFL), fl1 = fcntl(1, F_GETFL), fl2 = fcntl(2, F_GETFL);
+    CHECK("console_fl_stdin", fl0 >= 0 && (fl0 & O_ACCMODE) != O_WRONLY, "fl0=%#x", fl0);
+    CHECK("console_fl_stdout", fl1 >= 0 && (fl1 & O_ACCMODE) != O_RDONLY, "fl1=%#x", fl1);
+    CHECK("console_fl_stderr", fl2 >= 0 && (fl2 & O_ACCMODE) != O_RDONLY, "fl2=%#x", fl2);
     /* vfork + exit/exec: musl vfork() is the vfork syscall; busybox xargs/timeout use it */
     pid_t p = vfork();
     if (p == 0) _exit(7);
