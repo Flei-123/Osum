@@ -5,23 +5,53 @@ import fs.file
 import fs.unixsock
 import ipc.perm
 import lib.errno
+import sched.proc.procfault
 import sched.taskconst
 import sched.taskslot
+import sys.sysconst
 import sys.sysfd
 import sys.sysuser
 
 export {
-    stamp, getopt, SO_PEERCRED, SO_PEERPIDFD
+    stamp, getopt, setopt_passcred, getopt_passcred,
+    CmsgScan, RecvCtl, send_cmsg_scan, stamp_send, recv_cred, cmsg_align8,
+    SO_PASSCRED, SO_PEERCRED, SO_PEERPIDFD, SCM_RIGHTS, SCM_CREDENTIALS
 }
 
+const SO_PASSCRED: u64 = 16
 const SO_PEERCRED: u64 = 17
 const SO_PEERPIDFD: u64 = 77
+const SCM_RIGHTS: u64 = 1
+const SCM_CREDENTIALS: u64 = 2
+const CMSG_HDR_BYTES: u64 = 16
 const UCRED_BYTES: u64 = 12
+const CMSG_CRED_LEN: u64 = CMSG_HDR_BYTES + UCRED_BYTES
+const CMSG_CRED_SPACE: u64 = 32
+const MSG_CTRUNC_FLAG: u64 = 8
 const PIDFD_BYTES: u64 = 4
 const FIELD_BYTES: u64 = 4
 const NOBODY: u64 = 65534
 const GID_SHIFT: u64 = 32
 const ID_MASK: u64 = 0xFFFFFFFF
+
+struct CmsgScan {
+    fds_at: u64,
+    nfds: u64,
+    has_cred: u64,
+    cpid: u64,
+    cug: u64
+}
+
+struct RecvCtl {
+    ctl: u64,
+    ctllen: u64,
+    used: u64,
+    flags: u64
+}
+
+fn cmsg_align8(n: u64) -> u64 {
+    return (n + 7) & 0xFFFFFFFFFFFFFFF8
+}
 
 fn task_pid(state: u64, me: u64) -> u64 {
     let g: u64 = taskslot.tget(state, me, taskconst.T_TGID)
@@ -93,6 +123,123 @@ fn pidfd(state: u64, me: u64, pid: u64, val: u64, lenp: u64, room: u64) -> u64 {
     sysfd.cx_put(state, me, fd, true)
     if !sysuser.put32(state, me, val, fd) || !sysuser.put32(state, me, lenp, PIDFD_BYTES) {
         return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+fn setopt_passcred(state: u64, me: u64, ui: u64, val: u64, optlen: u64) -> u64 {
+    if optlen < FIELD_BYTES {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, val, FIELD_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    unixsock.sock_set_passcred(state, ui, sysuser.get32(state, me, val) != 0)
+    return 0
+}
+
+fn getopt_passcred(state: u64, me: u64, ui: u64, val: u64, lenp: u64, room: u64) -> u64 {
+    if room < FIELD_BYTES {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    var on: u64 = 0
+    if unixsock.sock_passcred(state, ui) {
+        on = 1
+    }
+    if !sysuser.put32(state, me, val, on) || !sysuser.put32(state, me, lenp, FIELD_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+fn send_cmsg_scan(state: u64, me: u64, ctl: u64, ctllen: u64, out: *mut CmsgScan) -> u64 {
+    out.fds_at = 0
+    out.nfds = 0
+    out.has_cred = 0
+    out.cpid = 0
+    out.cug = 0
+    if ctl == 0 || ctllen < CMSG_HDR_BYTES {
+        return 0
+    }
+    if !procfault.user_ok(state, me, ctl, ctllen) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var off: u64 = 0
+    while off + CMSG_HDR_BYTES <= ctllen {
+        let clen: u64 = sysuser.get64u(state, me, ctl + off)
+        if clen < CMSG_HDR_BYTES || clen > ctllen - off {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        let level: u64 = sysuser.get32(state, me, ctl + off + 8)
+        let ctype: u64 = sysuser.get32(state, me, ctl + off + 12)
+        if level == sysconst.SOL_SOCKET && ctype == SCM_RIGHTS {
+            let nfds: u64 = (clen - CMSG_HDR_BYTES) / FIELD_BYTES
+            if nfds > unixsock.SCM_MAX_FD {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            var chk: u64 = 0
+            while chk < nfds {
+                if sysuser.of_of(state, me, sysuser.get32(state, me, ctl + off + CMSG_HDR_BYTES + chk * FIELD_BYTES)) >= file.MAX_OPEN {
+                    return sysuser.neg(errno.E_BADF)
+                }
+                chk = chk + 1
+            }
+            out.fds_at = ctl + off + CMSG_HDR_BYTES
+            out.nfds = nfds
+        } else if level == sysconst.SOL_SOCKET && ctype == SCM_CREDENTIALS {
+            if clen < CMSG_CRED_LEN {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            let pid: u64 = sysuser.get32(state, me, ctl + off + CMSG_HDR_BYTES)
+            let uid: u64 = sysuser.get32(state, me, ctl + off + CMSG_HDR_BYTES + 4)
+            let gid: u64 = sysuser.get32(state, me, ctl + off + CMSG_HDR_BYTES + 8)
+            let my_uid: u64 = perm.euid(state, me)
+            if my_uid != 0 && (pid != task_pid(state, me) || uid != my_uid || gid != perm.egid(state, me)) {
+                return sysuser.neg(errno.E_PERM)
+            }
+            out.has_cred = 1
+            out.cpid = pid
+            out.cug = uid | (gid << GID_SHIFT)
+        }
+        let step: u64 = cmsg_align8(clen)
+        if step > ctllen - off {
+            break
+        }
+        off = off + step
+    }
+    return 0
+}
+
+fn stamp_send(state: u64, me: u64, si: u64, scan: *CmsgScan) {
+    if scan.has_cred != 0 {
+        unixsock.push_cred(state, si, scan.cpid, scan.cug, true)
+    } else {
+        let ug: u64 = perm.euid(state, me) | (perm.egid(state, me) << GID_SHIFT)
+        unixsock.push_cred(state, si, task_pid(state, me), ug, false)
+    }
+}
+
+fn recv_cred(state: u64, me: u64, si: u64, peeking: bool, rc: *mut RecvCtl) -> u64 {
+    if !unixsock.sock_passcred(state, si) {
+        return 0
+    }
+    var pid: u64 = 0
+    var ug: u64 = 0
+    unixsock.take_cred(state, si, peeking, &pid, &ug)
+    if rc.ctl == 0 || rc.ctllen < CMSG_CRED_LEN {
+        rc.flags = rc.flags | MSG_CTRUNC_FLAG
+        return 0
+    }
+    if !sysuser.put64(state, me, rc.ctl, CMSG_CRED_LEN)
+        || !sysuser.put32(state, me, rc.ctl + 8, sysconst.SOL_SOCKET)
+        || !sysuser.put32(state, me, rc.ctl + 12, SCM_CREDENTIALS)
+        || !put_cred(state, me, rc.ctl + CMSG_HDR_BYTES, pid, ug, UCRED_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if rc.ctllen >= CMSG_CRED_SPACE {
+        rc.used = CMSG_CRED_SPACE
+    } else {
+        rc.used = CMSG_CRED_LEN
     }
     return 0
 }

@@ -3,6 +3,7 @@
 import lib.errno
 import fs.file
 import net.inet
+import ipc.perm
 import lib.kstate.ksproc
 import lib.kstate
 import mm.mmlock
@@ -10,6 +11,8 @@ import sys.pipeio
 import sched.proc.procfault
 import sched.sched
 import sched.signal
+import sched.taskconst
+import sched.taskslot
 import sys.sysconst
 import sys.sysuser
 import fs.unixsock
@@ -205,10 +208,22 @@ fn sock_wait_error(state: u64, me: u64, deadline: u64) -> u64 {
 // r721: the bounce buffer WL_SCRATCH is ONE page for the whole machine; two cores in sendmsg/recvmsg/read/write on sockets used it at the
 // same time and mixed their octets. The pair (copy in + send) / (receive + copy out) now runs under `mmlock.scratch_lock`.
 // A failed copy comes back as -EFAULT (the marker value); everything else is what `send_bytes` / `recv_bytes` said.
+fn stamp_peer_cred(state: u64, me: u64, dst: u64) {
+    var pid: u64 = taskslot.tget(state, me, taskconst.T_TGID)
+    if pid == 0 {
+        pid = taskslot.tget(state, me, taskconst.T_PID)
+    }
+    let ug: u64 = perm.euid(state, me) | (perm.egid(state, me) << 32)
+    unixsock.push_cred_to(state, dst, pid, ug, false)
+}
+
 fn stream_put(state: u64, me: u64, si: u64, src: u64, n: u64) -> u64 {
     let p: u64 = unixsock.send_peer(state, si)
     if p >= unixsock.USOCK_MAX {
         return sysuser.neg(errno.E_PIPE)
+    }
+    if n != 0 {
+        stamp_peer_cred(state, me, p)
     }
     var done: u64 = 0
     while done < n {
@@ -342,6 +357,7 @@ fn wl_send(state: u64, me: u64, si: u64, src: u64, n: u64, dg: bool) -> u64 {
     }
     var r: u64 = sysuser.neg(errno.E_FAULT)
     if sysuser.copy_in(state, me, state + sysconst.WL_SCRATCH, src, n) {
+        stamp_peer_cred(state, me, unixsock.sock_peer(state, si))
         r = unixsock.send_dgram(state, si, sysconst.WL_SCRATCH, n)
     }
     mmlock.scratch_unlock(state, fl)

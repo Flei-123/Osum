@@ -10,8 +10,14 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 
+#ifndef SO_PASSCRED
+#define SO_PASSCRED 16
+#endif
 #ifndef SO_PEERCRED
 #define SO_PEERCRED 17
+#endif
+#ifndef SCM_CREDENTIALS
+#define SCM_CREDENTIALS 2
 #endif
 #ifndef SO_PEERPIDFD
 #define SO_PEERPIDFD 77
@@ -301,6 +307,96 @@ static void nonblock_check(void)
     close(sv[1]);
 }
 
+static void passcred_check(void)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return;
+    int on = 1, got = -1;
+    socklen_t gl = sizeof got;
+    CHECKC("passcred_set", setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof on) == 0);
+    CHECK("passcred_get", getsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &got, &gl) == 0 && got == 1 && gl == 4, "got=%d gl=%u", got, (unsigned)gl);
+
+    /* Forked child sends over inherited socketpair; receiver must see child PID (Chromium zygote pattern) plus SCM_RIGHTS. */
+    pid_t k = fork();
+    if (k == 0) {
+        close(sv[0]);
+        int pfd[2];
+        if (pipe(pfd) != 0) _exit(2);
+        char byte = 0x5a;
+        struct iovec iov = { &byte, 1 };
+        char cbuf[CMSG_SPACE(sizeof(int))];
+        memset(cbuf, 0, sizeof cbuf);
+        struct msghdr sm;
+        memset(&sm, 0, sizeof sm);
+        sm.msg_iov = &iov; sm.msg_iovlen = 1;
+        sm.msg_control = cbuf; sm.msg_controllen = sizeof cbuf;
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&sm);
+        cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cm), &pfd[0], sizeof(int));
+        ssize_t w = sendmsg(sv[1], &sm, 0);
+        close(pfd[0]); close(pfd[1]); close(sv[1]);
+        _exit(w == 1 ? 0 : 3);
+    }
+    char rb = 0;
+    struct iovec riov = { &rb, 1 };
+    char rbuf[128];
+    memset(rbuf, 0, sizeof rbuf);
+    struct msghdr rm;
+    memset(&rm, 0, sizeof rm);
+    rm.msg_iov = &riov; rm.msg_iovlen = 1;
+    rm.msg_control = rbuf; rm.msg_controllen = sizeof rbuf;
+    ssize_t n = recvmsg(sv[0], &rm, 0);
+    int st = 0;
+    waitpid(k, &st, 0);
+    struct cred gotc = { -1, 99999, 99999 };
+    int got_cred = 0, got_fd = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&rm); c; c = CMSG_NXTHDR(&rm, c)) {
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS && c->cmsg_len >= CMSG_LEN(sizeof gotc)) {
+            memcpy(&gotc, CMSG_DATA(c), sizeof gotc);
+            got_cred = 1;
+        } else if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && c->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            memcpy(&got_fd, CMSG_DATA(c), sizeof(int));
+        }
+    }
+    CHECK("passcred_child_pid", n == 1 && rb == 0x5a && got_cred && gotc.pid == (int)k, "n=%zd cred=%d pid=%d want=%d", n, got_cred, gotc.pid, (int)k);
+    CHECK("passcred_child_ids", got_cred && gotc.uid == geteuid() && gotc.gid == getegid(), "uid=%u gid=%u", gotc.uid, gotc.gid);
+    CHECK("passcred_with_rights", got_fd >= 0, "fd=%d", got_fd);
+    if (got_fd >= 0) close(got_fd);
+
+    /* Short control buffer must set MSG_CTRUNC without crashing. */
+    if (send(sv[1], "z", 1, 0) == 1) {
+        char tiny[16];
+        memset(&rm, 0, sizeof rm);
+        rm.msg_iov = &riov; rm.msg_iovlen = 1;
+        rm.msg_control = tiny; rm.msg_controllen = sizeof tiny;
+        n = recvmsg(sv[0], &rm, 0);
+        CHECK("passcred_ctrunc", n == 1 && (rm.msg_flags & MSG_CTRUNC) != 0, "n=%zd flags=%d", n, rm.msg_flags);
+    }
+    close(sv[0]); close(sv[1]);
+
+    /* Stream socket also delivers sender credentials with SO_PASSCRED. */
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+        setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof on);
+        if (write(sv[1], "q", 1) == 1) {
+            memset(rbuf, 0, sizeof rbuf);
+            memset(&rm, 0, sizeof rm);
+            rm.msg_iov = &riov; rm.msg_iovlen = 1;
+            rm.msg_control = rbuf; rm.msg_controllen = sizeof rbuf;
+            n = recvmsg(sv[0], &rm, 0);
+            struct cred sc = { -1, 99999, 99999 };
+            int ok = 0;
+            for (struct cmsghdr *c = CMSG_FIRSTHDR(&rm); c; c = CMSG_NXTHDR(&rm, c)) {
+                if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS && c->cmsg_len >= CMSG_LEN(sizeof sc)) {
+                    memcpy(&sc, CMSG_DATA(c), sizeof sc);
+                    ok = 1;
+                }
+            }
+            CHECK("passcred_stream", n == 1 && ok && sc.pid == (int)getpid(), "n=%zd ok=%d pid=%d", n, ok, sc.pid);
+        }
+        close(sv[0]); close(sv[1]);
+    }
+}
+
 int main(void)
 {
     pair_check();
@@ -313,5 +409,6 @@ int main(void)
     thread_spawn_check();
     bwrap_like_check();
     nonblock_check();
+    passcred_check();
     return 0;
 }

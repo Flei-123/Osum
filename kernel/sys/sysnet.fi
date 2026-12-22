@@ -698,6 +698,9 @@ fn timeval_ticks(state: u64, me: u64, val: u64, optlen: u64) -> u64 {
 }
 
 fn usock_setsockopt(state: u64, me: u64, usi: u64, level: u64, name: u64, val: u64, optlen: u64) -> u64 {
+    if level == 1 && name == sockpeer.SO_PASSCRED {
+        return sockpeer.setopt_passcred(state, me, usi, val, optlen)
+    }
     if level == 1 && (name == 20 || name == 21 || name == 66 || name == 67) {
         let ticks: u64 = timeval_ticks(state, me, val, optlen)
         if errno.is_error(ticks) {
@@ -845,6 +848,9 @@ fn do_getsockopt(state: u64, me: u64, fd: u64, level: u64, name: u64,
             return sysuser.neg(errno.E_FAULT)
         }
         return 0
+    }
+    if level == 1 && name == sockpeer.SO_PASSCRED && ui < unixsock.USOCK_MAX {
+        return sockpeer.getopt_passcred(state, me, ui, val, lenp, room)
     }
     if level == 1 && (name == sockpeer.SO_PEERCRED || name == sockpeer.SO_PEERPIDFD) && ui < unixsock.USOCK_MAX {
         return sockpeer.getopt(state, me, ui, name, val, lenp, room)
@@ -1653,57 +1659,40 @@ fn do_sendmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
     let iovlen: u64 = sysuser.get64u(state, me, mh + sysconst.MH_IOVLEN)
     let ctl: u64 = sysuser.get64u(state, me, mh + MH_CONTROL)
     let ctllen: u64 = sysuser.get64u(state, me, mh + sysconst.MH_CONTROLLEN)
-    var passed: u64 = 0
-    if ctl != 0 && ctllen >= 16 {
-        if !procfault.user_ok(state, me, ctl, ctllen) {
-            return sysuser.neg(errno.E_FAULT)
+    var scan: sockpeer.CmsgScan = sockpeer.CmsgScan { fds_at: 0, nfds: 0, has_cred: 0, cpid: 0, cug: 0 }
+    let sc_err: u64 = sockpeer.send_cmsg_scan(state, me, ctl, ctllen, &scan)
+    if sc_err != 0 {
+        return sc_err
+    }
+    if scan.nfds != 0 {
+        // All-or-nothing: wait for fd queue room before pushing the first descriptor.
+        let fd_deadline: u64 = sysfd.usock_deadline(state, si, true)
+        while unixsock.fd_room(state, si) < scan.nfds {
+            let seen: u64 = sched.poll_seq(state)
+            if unixsock.write_closed(state, si) {
+                return sysuser.neg(unixsock.write_error(state, si))
+            }
+            if nonblock {
+                return sysuser.neg(errno.E_AGAIN)
+            }
+            let stop: u64 = sysfd.sock_wait_error(state, me, fd_deadline)
+            if stop != 0 {
+                return stop
+            }
+            let _slept: u64 = sysfd.net_wait(state, seen)
         }
-        let clen: u64 = sysuser.get64u(state, me, ctl)
-        let level: u64 = sysuser.get32(state, me, ctl + 8)
-        let ctype: u64 = sysuser.get32(state, me, ctl + 12)
-        if level == sysconst.SOL_SOCKET && ctype == SCM_RIGHTS && clen >= 16
-            && clen <= ctllen {
-            let nfds: u64 = (clen - 16) / 4
-            if nfds > unixsock.SCM_MAX_FD {
-                return sysuser.neg(errno.E_INVAL)
+        var k: u64 = 0
+        while k < scan.nfds {
+            let sfd: u64 = sysuser.get32(state, me, scan.fds_at + k * 4)
+            let sof: u64 = fdscope.use(state, me, sfd, 0)
+            let pr: u64 = unixsock.push_fd(state, si, sof)
+            if pr != 0 {
+                return sysuser.neg(pr)
             }
-            // All-or-nothing: validate every descriptor and wait for queue room BEFORE pushing the first
-            // (a half-pushed message retried by the caller would duplicate descriptors).
-            var chk: u64 = 0
-            while chk < nfds {
-                if sysuser.of_of(state, me, sysuser.get32(state, me, ctl + 16 + chk * 4)) >= file.MAX_OPEN {
-                    return sysuser.neg(errno.E_BADF)
-                }
-                chk = chk + 1
-            }
-            let fd_deadline: u64 = sysfd.usock_deadline(state, si, true)
-            while unixsock.fd_room(state, si) < nfds {
-                let seen: u64 = sched.poll_seq(state)
-                if unixsock.write_closed(state, si) {
-                    return sysuser.neg(unixsock.write_error(state, si))
-                }
-                if nonblock {
-                    return sysuser.neg(errno.E_AGAIN)
-                }
-                let stop: u64 = sysfd.sock_wait_error(state, me, fd_deadline)
-                if stop != 0 {
-                    return stop
-                }
-                let _slept: u64 = sysfd.net_wait(state, seen)
-            }
-            var k: u64 = 0
-            while k < nfds {
-                let sfd: u64 = sysuser.get32(state, me, ctl + 16 + k * 4)
-                let sof: u64 = fdscope.use(state, me, sfd, 0)
-                let pr: u64 = unixsock.push_fd(state, si, sof)
-                if pr != 0 {
-                    return sysuser.neg(pr)
-                }
-                passed = passed + 1
-                k = k + 1
-            }
+            k = k + 1
         }
     }
+    sockpeer.stamp_send(state, me, si, &scan)
     var sent: u64 = 0
     var v: u64 = 0
     while v < iovlen {
@@ -1778,25 +1767,10 @@ fn sendmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
     }
     let ctl: u64 = sysuser.get64u(state, me, mh + MH_CONTROL)
     let ctllen: u64 = sysuser.get64u(state, me, mh + sysconst.MH_CONTROLLEN)
-    var nfds: u64 = 0
-    if ctl != 0 && ctllen >= 16 {
-        if !procfault.user_ok(state, me, ctl, ctllen) {
-            return sysuser.neg(errno.E_FAULT)
-        }
-        let clen: u64 = sysuser.get64u(state, me, ctl)
-        if sysuser.get32(state, me, ctl + 8) == sysconst.SOL_SOCKET && sysuser.get32(state, me, ctl + 12) == SCM_RIGHTS && clen >= 16 && clen <= ctllen {
-            nfds = (clen - 16) / 4
-            if nfds > unixsock.SCM_MAX_FD {
-                return sysuser.neg(errno.E_INVAL)
-            }
-            var chk: u64 = 0
-            while chk < nfds {
-                if sysuser.of_of(state, me, sysuser.get32(state, me, ctl + 16 + chk * 4)) >= file.MAX_OPEN {
-                    return sysuser.neg(errno.E_BADF)
-                }
-                chk = chk + 1
-            }
-        }
+    var scan: sockpeer.CmsgScan = sockpeer.CmsgScan { fds_at: 0, nfds: 0, has_cred: 0, cpid: 0, cug: 0 }
+    let sc_err: u64 = sockpeer.send_cmsg_scan(state, me, ctl, ctllen, &scan)
+    if sc_err != 0 {
+        return sc_err
     }
     let nonblock: bool = frame_nonblock(state, me, fd, flags)
     let send_deadline: u64 = sysfd.usock_deadline(state, si, true)
@@ -1805,7 +1779,7 @@ fn sendmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
         if unixsock.write_closed(state, si) {
             return sysuser.neg(unixsock.write_error(state, si))
         }
-        if unixsock.dgram_room(state, unixsock.sock_peer(state, si)) >= total && unixsock.fd_room(state, si) >= nfds {
+        if unixsock.dgram_room(state, unixsock.sock_peer(state, si)) >= total && unixsock.fd_room(state, si) >= scan.nfds {
             let fl: u64 = mmlock.scratch_lock(state)
             var ok: bool = true
             var off: u64 = 0
@@ -1823,10 +1797,11 @@ fn sendmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
                 return sysuser.neg(errno.E_FAULT)
             }
             var k: u64 = 0
-            while k < nfds {
-                unixsock.push_fd(state, si, fdscope.use(state, me, sysuser.get32(state, me, ctl + 16 + k * 4), 0))
+            while k < scan.nfds {
+                unixsock.push_fd(state, si, fdscope.use(state, me, sysuser.get32(state, me, scan.fds_at + k * 4), 0))
                 k = k + 1
             }
+            sockpeer.stamp_send(state, me, si, &scan)
             let w: u64 = unixsock.send_dgram(state, si, sysconst.WL_SCRATCH, total)
             mmlock.scratch_unlock(state, fl)
             if errno.is_error(w) {
@@ -1888,11 +1863,21 @@ fn recvmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
     if ctl != 0 && ctllen != 0 && !procfault.user_ok(state, me, ctl, ctllen) {
         return sysuser.neg(errno.E_FAULT)
     }
-    var room: u64 = 0
-    if ctl != 0 && ctllen >= 20 {
-        room = (ctllen - 16) / 4
+    var rc: sockpeer.RecvCtl = sockpeer.RecvCtl { ctl: ctl, ctllen: ctllen, used: 0, flags: 0 }
+    let cr_err: u64 = sockpeer.recv_cred(state, me, si, peeking, &rc)
+    if cr_err != 0 {
+        return cr_err
     }
-    var rflags: u64 = 0
+    let fctl: u64 = ctl + rc.used
+    var frem: u64 = 0
+    if ctl != 0 && ctllen > rc.used {
+        frem = ctllen - rc.used
+    }
+    var room: u64 = 0
+    if ctl != 0 && frem >= 20 {
+        room = (frem - 16) / 4
+    }
+    var rflags: u64 = rc.flags
     var n: u64 = 0
     while !peeking && unixsock.fd_at_head(state, si) {
         let sof: u64 = unixsock.pop_fd(state, si)
@@ -1907,7 +1892,7 @@ fn recvmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
                 if (flags & MSG_CMSG_CLOEXEC) != 0 {
                     sysfd.cx_put(state, me, nfd, true)
                 }
-                if sysuser.put32(state, me, ctl + 16 + n * 4, nfd) {
+                if sysuser.put32(state, me, fctl + 16 + n * 4, nfd) {
                     n = n + 1
                     kept = true
                 }
@@ -1918,12 +1903,17 @@ fn recvmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
             rflags = rflags | MSG_CTRUNC_FLAG
         }
     }
-    var ctlout: u64 = 0
+    var ctlout: u64 = rc.used
     if n != 0 {
-        ctlout = 16 + n * 4
-        if !sysuser.put64(state, me, ctl, ctlout) || !sysuser.put32(state, me, ctl + 8, sysconst.SOL_SOCKET) || !sysuser.put32(state, me, ctl + 12, SCM_RIGHTS) {
+        let flen: u64 = 16 + n * 4
+        if !sysuser.put64(state, me, fctl, flen) || !sysuser.put32(state, me, fctl + 8, sysconst.SOL_SOCKET) || !sysuser.put32(state, me, fctl + 12, SCM_RIGHTS) {
             return sysuser.neg(errno.E_FAULT)
         }
+        var fspace: u64 = sockpeer.cmsg_align8(flen)
+        if fspace > frem {
+            fspace = frem
+        }
+        ctlout = rc.used + fspace
     }
     if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, ctlout) {
         return sysuser.neg(errno.E_FAULT)
@@ -1968,7 +1958,17 @@ fn recvmsg_frame(state: u64, me: u64, fd: u64, si: u64, mh: u64, flags: u64) -> 
 const MSG_PEEK_FLAG: u64 = 2
 
 fn recvmsg_peek(state: u64, me: u64, si: u64, mh: u64, iov: u64, iovlen: u64) -> u64 {
-    if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, 0) || !sysuser.put32(state, me, mh + sysconst.MH_FLAGS, 0) {
+    let ctl: u64 = sysuser.get64u(state, me, mh + MH_CONTROL)
+    let ctllen: u64 = sysuser.get64u(state, me, mh + sysconst.MH_CONTROLLEN)
+    if ctl != 0 && ctllen != 0 && !procfault.user_ok(state, me, ctl, ctllen) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var rc: sockpeer.RecvCtl = sockpeer.RecvCtl { ctl: ctl, ctllen: ctllen, used: 0, flags: 0 }
+    let cr_err: u64 = sockpeer.recv_cred(state, me, si, true, &rc)
+    if cr_err != 0 {
+        return cr_err
+    }
+    if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, rc.used) || !sysuser.put32(state, me, mh + sysconst.MH_FLAGS, rc.flags) {
         return sysuser.neg(errno.E_FAULT)
     }
     var got: u64 = 0
@@ -2035,17 +2035,26 @@ fn do_recvmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
         return recvmsg_peek(state, me, si, mh, iov, iovlen)
     }
     let avail: u64 = unixsock.waiting(state, si)
-    var ctlout: u64 = 0
-    var rflags: u64 = 0
     let ctl: u64 = sysuser.get64u(state, me, mh + MH_CONTROL)
     let ctllen: u64 = sysuser.get64u(state, me, mh + sysconst.MH_CONTROLLEN)
     if ctl != 0 && ctllen != 0 && !procfault.user_ok(state, me, ctl, ctllen) {
         return sysuser.neg(errno.E_FAULT)
     }
-    var room: u64 = 0
-    if ctl != 0 && ctllen >= 20 {
-        room = (ctllen - 16) / 4
+    var rc: sockpeer.RecvCtl = sockpeer.RecvCtl { ctl: ctl, ctllen: ctllen, used: 0, flags: 0 }
+    let cr_err: u64 = sockpeer.recv_cred(state, me, si, false, &rc)
+    if cr_err != 0 {
+        return cr_err
     }
+    let fctl: u64 = ctl + rc.used
+    var frem: u64 = 0
+    if ctl != 0 && ctllen > rc.used {
+        frem = ctllen - rc.used
+    }
+    var room: u64 = 0
+    if ctl != 0 && frem >= 20 {
+        room = (frem - 16) / 4
+    }
+    var rflags: u64 = rc.flags
     var n: u64 = 0
     while unixsock.fd_deliverable(state, si) {
         let sof: u64 = unixsock.pop_fd(state, si)
@@ -2060,7 +2069,7 @@ fn do_recvmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
                 if (flags & MSG_CMSG_CLOEXEC) != 0 {
                     sysfd.cx_put(state, me, nfd, true)
                 }
-                if sysuser.put32(state, me, ctl + 16 + n * 4, nfd) {
+                if sysuser.put32(state, me, fctl + 16 + n * 4, nfd) {
                     n = n + 1
                     kept = true
                 }
@@ -2069,15 +2078,21 @@ fn do_recvmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
         if !kept {
             file.open_unref(state, sof)
             if ctl != 0 {
-                rflags = MSG_CTRUNC_FLAG
+                rflags = rflags | MSG_CTRUNC_FLAG
             }
         }
     }
+    var ctlout: u64 = rc.used
     if n != 0 {
-        ctlout = 16 + n * 4
-        if !sysuser.put64(state, me, ctl, ctlout) || !sysuser.put32(state, me, ctl + 8, sysconst.SOL_SOCKET) || !sysuser.put32(state, me, ctl + 12, SCM_RIGHTS) {
+        let flen: u64 = 16 + n * 4
+        if !sysuser.put64(state, me, fctl, flen) || !sysuser.put32(state, me, fctl + 8, sysconst.SOL_SOCKET) || !sysuser.put32(state, me, fctl + 12, SCM_RIGHTS) {
             return sysuser.neg(errno.E_FAULT)
         }
+        var fspace: u64 = sockpeer.cmsg_align8(flen)
+        if fspace > frem {
+            fspace = frem
+        }
+        ctlout = rc.used + fspace
     }
     if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, ctlout) {
         return sysuser.neg(errno.E_FAULT)
