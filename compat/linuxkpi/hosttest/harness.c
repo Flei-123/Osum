@@ -481,13 +481,15 @@ u64 k_drm_fd(u64 op, u64 a, u64 b)
 u64 k_display_claim(u64 state, const char *driver)
 {
 	(void)state;
-	printf("harness: display claimed by %s\n", driver);
+	k_puts("harness: display claimed by ");
+	k_puts(driver);
+	k_puts("\n");
 	return 1;
 }
 
 u64 k_display_release(void)
 {
-	printf("harness: display released\n");
+	k_puts("harness: display released\n");
 	return 0;
 }
 

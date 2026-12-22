@@ -57,7 +57,8 @@ BUILD=${AA_BUILD:-$TMPD/build}
 export DESIGNBUILD="$BUILD"
 export EH_MKFS_EXTRA="/proc/"
 export OSUM_RTC="base=2026-10-11T11:00:00,clock=vm"
-PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
+# `term` is here because the scene types "terminal": the four parallel runs would each build it into the shared directory.
+PROGS="desktop taskbar settings launcher explorer netview taskmgr edit term sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 SCENE="$ROOT/tools/aacorner/scene.txt"
 OSD_W=232
 OSD_H=56
