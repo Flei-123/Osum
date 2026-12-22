@@ -7,8 +7,8 @@ import subprocess
 import sys
 
 MAX_SECTIONS = 64
-MAX_IMAGE = 0x200000
-MAX_FILE = 0x200000
+MAX_IMAGE = 0x800000
+MAX_FILE = 0x800000
 FILE_OVERHEAD = 128
 MAX_ALIGN = 4096
 MAX_EXPORT_NAME = 63
@@ -153,8 +153,15 @@ def ksym_names(path):
 
 
 def text_violations(path):
-    result = subprocess.run(["objdump", "-d", "-w", "--no-show-raw-insn", path], capture_output=True, text=True, check=True)
-    return sum(1 for line in result.stdout.splitlines() if FORBIDDEN_INSN.search(line))
+    """Counts instructions that would destroy the caller's registers. A function that calls kernel_fpu_begin() saves the vector ones."""
+    result = subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn", path], capture_output=True, text=True, check=True)
+    count = 0
+    for body in re.split(r"^[0-9a-f]+ <", result.stdout, flags=re.M):
+        saves_fpu = "R_X86_64_PLT32\tkernel_fpu_begin" in body or "R_X86_64_PC32\tkernel_fpu_begin" in body
+        for match in FORBIDDEN_INSN.finditer(body):
+            if match.group(1) is None or not saves_fpu:
+                count += 1
+    return count
 
 
 def check_object(obj, label, allowed_undefined, fails):

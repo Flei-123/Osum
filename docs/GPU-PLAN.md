@@ -400,12 +400,12 @@ Boss decision r1831 / ADR-D2: 3D runs through Linux i915 on linuxkpi plus Mesa (
 display, blit and compositor. The native 3D items (E2/E3/E4b/E4c/E4d: r28, r1781, r1790, r1812, r1899 and the older Geparkt
 ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one measurable acceptance per rung:
 
-| Rung | Roadmap | Acceptance | State 18.12. |
+| Rung | Roadmap | Acceptance | State 22.12. |
 |---|---|---|---|
 | M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | done 22.12.: 377/377 units, 0 headers missing, 0 undefined; gate `lkpidrmlink` links 451 objects with 0 undefined and 0 duplicate symbols **[measured]** |
 | M2 real `drm_device`/`drm_file`/`drm_gem` headers, QEMU gate on the Linux names | r1921 (r1602, r1902) | `gcbridge` green with a real `drm_device`, PRIME/flink | done 22.12.: the shim has no DRM structure of its own, bochs and the gcbridge driver run on the unmodified Linux DRM core (section 3.2); 40 checks on files, handles, flink, PRIME, syncobj and vblank in QEMU and on the host **[measured]** |
 | M3 Mesa builds | r1922 | gate `mesaintel`: iris + anv compile and link, every i915 ioctl they issue exists in the pinned 6.12.101 uAPI | green: 154 anv + 63 iris objects, `libvulkan_intel.so` 25 MB with the ICD entry point, 30 ioctls used, 0 missing **[measured]** |
-| M4 i915 package loads in QEMU (fake PCI id) | r1923 | probe log up to the first MMIO access, clean unload | open |
+| M4 i915 package loads in QEMU (fake PCI id) | r1923 | probe log up to the first MMIO access, clean unload | done 22.12.: gate `lkpii915load`: the unmodified driver (3.8 MB package) loads, reports `Found KABYLAKE/ULT (device ID 5916)`, reads its first register at BAR0+0x78000 (QEMU trace), stops, undoes everything (0 frames left on the host harness), loads again **[measured]** |
 | M5 GETPARAM/QUERY at the device | r1924 | `chipset_id` right on Surface 9a49 / HP 5916, 0 hangs | needs the device |
 | M6 GEM + EXECBUFFER2 | r1925 | `MI_STORE_DWORD_IMM` batch from ring 3 writes its marker, 100 runs, 0 resets | needs the device |
 | M7 the triangle | r1926 | anv/iris renders into a dma-buf, readback within 2/channel at 100 samples vs the CPU reference, `vulkaninfo` says Intel | needs the device |
@@ -453,3 +453,9 @@ entries), 2 symbols only the shim itself needed, an initcall nobody ran (the MIP
 (`kasprintf`, `vmalloc_to_page` returned `int`, so pointers lost their upper half). DRM units are now compiled with implicit declarations as errors
 (amdgpu still without: more than 100 left). Running bochs and the fake GPU driver on the real core then showed that `get_device`/`put_device` did not count and
 that `devm_*` releases never ran at unload.
+
+M4 (22.12.): the kernel module loader takes files and images up to 8 MiB now (was 2 MiB; i915 is 3.8 MB as a file, 2.3 MB loaded). `kernel_fpu_begin/end` save
+and restore the vector registers of the calling task, and `closure.py` accepts vector instructions only in functions that call it. QEMU has no Intel GPU: the package
+is built with `LKPI_TEST_PCI_ID` and binds the `edu` device. What M5 needs first: on the host harness, with a register window that is large enough, the probe ends at
+`bridge device not found`. i915 reads the host bridge 00:00.0 (GMCH control, MCHBAR), but a module only sees the PCI function it is bound to, so
+the module ABI needs a read-only config window of the host bridge for display drivers.

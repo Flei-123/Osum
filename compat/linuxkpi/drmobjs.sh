@@ -47,7 +47,9 @@ lkpi_drm_runtime_objs() {
 
 # lkpi_cc_drvmain <out.o> <entry>: module entry of a driver whose module_init()/module_exit() functions are <entry>_init/_exit.
 lkpi_cc_drvmain() {
-	"$LKPI_CC" "${LKPI_CFLAGS[@]}" "-DLKPI_DRIVER_INIT=lkpi_init_$2_init" "-DLKPI_DRIVER_EXIT=lkpi_exit_$2_exit" \
+	local test_id=()
+	[ -z "${LKPI_TEST_PCI_ID:-}" ] || test_id=("-DLKPI_TEST_PCI_ID=$LKPI_TEST_PCI_ID")
+	"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${test_id[@]}" "-DLKPI_DRIVER_INIT=lkpi_init_$2_init" "-DLKPI_DRIVER_EXIT=lkpi_exit_$2_exit" \
 		-c "$LKPI_SET_SHIM/driver/drvmain.c" -o "$1"
 }
 

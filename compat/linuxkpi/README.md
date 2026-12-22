@@ -6,10 +6,10 @@ fetched by `fetch.sh`, never patched in the repo) run on a small C shim and load
 - `shim/`: headers (`include/`), runtime (`src/`), DRM-library runtime (`drmrt/`: ww_mutex, rcu, kv*, bitmap, irq_work; README there), per-driver glue (`driver/`). Wi-Fi: `src/wifi_*.c`; DRM:
   the unmodified Linux DRM core on `drmrt/`, `src/drm_gem_bridge.c` (buffers of the generic GPU core), `src/drm_gc_kernel.c` (that core through the module ABI).
   There is no DRM structure of our own; gate `lkpidrmlink` keeps it that way.
-- `drmobjs.sh`: compiles and links DRM module sets (base module, driver, mutants, host harness). `build.sh <out> [bochs|fakegc]`: base module
+- `drmobjs.sh`: compiles and links DRM module sets (base module, driver, mutants, host harness). `build.sh <out> [bochs|fakegc|i915]`: base module
   `linuxkpi` plus one driver.
 - `units/`: pinned unit lists and ratchets of the measuring ladders; `treeprobe.{sh,py}` measures, `flags.sh` has the
-  compile flags per driver. Gates: `lkpi80211w4`, `lkpirtw89` (Wi-Fi, `tools/lkpi80211`), `lkpidrm`, `lkpidrmlink` (`tools/lkpidrm`).
+  compile flags per driver. Gates: `lkpi80211w4`, `lkpirtw89` (Wi-Fi, `tools/lkpi80211`), `lkpidrm`, `lkpidrmlink`, `lkpii915load` (`tools/lkpidrm`).
 - `hosttest/harness.c` + `fake_gc.c`: the kernel's module ABI on the host, runs the real base and driver modules.
 - `hosttest/`, `gembridge/`, `drmlib/`: freestanding host tests (no QEMU), see the READMEs there. Gates `linuxkpi`
   (via `hostbuild.sh`), `gembridge`, `drmlib`.

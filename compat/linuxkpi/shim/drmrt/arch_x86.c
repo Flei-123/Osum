@@ -46,12 +46,24 @@ int wbinvd_on_all_cpus(void)
 	return 0;
 }
 
+/*
+ * Module code runs on the stack of whatever task called it, and nobody saved that task's vector registers. One save area is
+ * enough: the shim is serialized, and Linux forbids nesting too.
+ */
+static u8 fpu_state[512] __aligned(16);
+static bool fpu_in_use;
+
 void kernel_fpu_begin(void)
 {
+	WARN_ON(fpu_in_use);
+	fpu_in_use = true;
+	__asm__ volatile("fxsave %0" : "=m" (fpu_state));
 }
 
 void kernel_fpu_end(void)
 {
+	__asm__ volatile("fxrstor %0" :: "m" (fpu_state));
+	fpu_in_use = false;
 }
 
 static struct new_utsname osum_utsname = {

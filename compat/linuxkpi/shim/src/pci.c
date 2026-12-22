@@ -129,6 +129,14 @@ int lkpi_pci_attach(u64 state)
 	return dev_set_name(&device.dev, "%s", pci_name(&device));
 }
 
+void lkpi_pci_test_id(u16 vendor, u16 id, u32 class_code)
+{
+	_printk("lkpi: TEST ID %04x:%04x stands in for %04x:%04x\n", device.vendor, device.device, vendor, id);
+	device.vendor = vendor;
+	device.device = id;
+	device.class = class_code;
+}
+
 int lkpi_pci_probe_status(void)
 {
 	return probe_status;

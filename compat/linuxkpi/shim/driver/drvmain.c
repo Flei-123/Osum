@@ -15,6 +15,10 @@ int lkpi_module_init(u64 state)
 
 	if (rc)
 		return rc;
+#ifdef LKPI_TEST_PCI_ID
+	/* Test package: a QEMU device stands in for hardware QEMU does not have. */
+	lkpi_pci_test_id(LKPI_TEST_PCI_ID);
+#endif
 	rc = LKPI_DRIVER_INIT();
 	if (rc)
 		return rc;
