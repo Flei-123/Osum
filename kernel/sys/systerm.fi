@@ -26,7 +26,7 @@ import sys.sysuser
 import sys.fowner
 
 export {
-    conout, console_read, do_ioctl, do_openpty, open_ptmx, open_pts, pty_master_gone, tty_of, tty_read
+    conout, console_read, controlling_tty, do_ioctl, do_openpty, open_ptmx, open_pts, pty_master_gone, tty_of, tty_read, tty_read_nb
 }
 
 //     er: treffetaskmgr: start bww=7=i5=3 n2ame= [bTerhmin=al5] ...
@@ -78,6 +78,18 @@ fn conout(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
 
 fn tty_of(state: u64, me: u64) -> u64 {
     let t: u64 = taskslot.tget(state, me, taskconst.T_TTY)
+    if t == 0 || t == taskconst.TTY_NONE {
+        return tty.console()
+    }
+    return t - 1
+}
+
+// Controlling terminal for /dev/tty: returns tty.MAX_TTY after setsid() or TIOCNOTTY.
+fn controlling_tty(state: u64, me: u64) -> u64 {
+    let t: u64 = taskslot.tget(state, me, taskconst.T_TTY)
+    if t == taskconst.TTY_NONE {
+        return tty.MAX_TTY
+    }
     if t == 0 {
         return tty.console()
     }
@@ -153,6 +165,10 @@ fn console_read(state: u64, me: u64, buf: u64, len: u64) -> u64 {
 }
 
 fn tty_read(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
+    return tty_read_nb(state, me, t, buf, len, false)
+}
+
+fn tty_read_nb(state: u64, me: u64, t: u64, buf: u64, len: u64, nonblock: bool) -> u64 {
     if !tty.valid(state, t) {
         return sysuser.neg(errno.E_NOTTY)
     }
@@ -178,6 +194,9 @@ fn tty_read(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
             if n != 0 {
                 return n
             }
+            if nonblock {
+                return sysuser.neg(errno.E_AGAIN)
+            }
             if signal.interrupted(state, me) {
                 return sysuser.neg(errno.E_INTR)
             }
@@ -195,6 +214,9 @@ fn tty_read(state: u64, me: u64, t: u64, buf: u64, len: u64) -> u64 {
     }
     if pty_master_gone(state, t) {
         return 0
+    }
+    if nonblock {
+        return sysuser.neg(errno.E_AGAIN)
     }
     if t == tty.console() && kstate.mode_on(state, words_sched.M_NOKBD) {
         return 0
@@ -287,7 +309,7 @@ fn do_ioctl(state: u64, me: u64, fd: u64, req_raw: u64, arg: u64) -> u64 {
         return 0
     }
     if t < tty.MAX_TTY && req == tty.TIOCNOTTY {
-        taskslot.tset(state, me, taskconst.T_TTY, 0)
+        taskslot.tset(state, me, taskconst.T_TTY, taskconst.TTY_NONE)
         return 0
     }
     if t < tty.MAX_TTY && req == tty.TIOCGSID {

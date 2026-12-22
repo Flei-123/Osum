@@ -157,6 +157,43 @@ int main(void)
     n = rd_wait(m, b, sizeof b, 2000);
     CHECK("dev_tty_is_the_slave", n >= 5 && memcmp(b, "ctty!", 5) == 0, "master read %zd '%.8s'", n, b);
 
+    /* O_NONBLOCK on empty pty master and slave must return EAGAIN at once (libuv / node-pty rely on it) */
+    {
+        int mfl = fcntl(m, F_GETFL);
+        fcntl(m, F_SETFL, mfl | O_NONBLOCK);
+        char nb_buf[8];
+        errno = 0; ssize_t nr = read(m, nb_buf, sizeof nb_buf);
+        CHECK("master_nonblock_eagain", nr == -1 && errno == EAGAIN, "nr=%zd errno=%d", nr, errno);
+        fcntl(m, F_SETFL, mfl);
+
+        int sfl = fcntl(s, F_GETFL);
+        fcntl(s, F_SETFL, sfl | O_NONBLOCK);
+        errno = 0; nr = read(s, nb_buf, sizeof nb_buf);
+        CHECK("slave_nonblock_eagain", nr == -1 && errno == EAGAIN, "nr=%zd errno=%d", nr, errno);
+        fcntl(s, F_SETFL, sfl);
+    }
+
+    /* after setsid() without TIOCSCTTY, /dev/tty must fail with ENXIO (detached shells must not attach to console) */
+    {
+        pid_t dpid = fork();
+        if (dpid == 0) {
+            int ok = 0;
+            if (setsid() > 0) {
+                errno = 0;
+                int dt = open("/dev/tty", O_RDWR);
+                if (dt == -1 && errno == ENXIO)
+                    ok = 1;
+                if (dt >= 0)
+                    close(dt);
+            }
+            _exit(ok ? 0 : 4);
+        }
+        int dst = -1;
+        if (dpid > 0)
+            waitpid(dpid, &dst, 0);
+        CHECK("dev_tty_enxio_after_setsid", dpid > 0 && WIFEXITED(dst) && WEXITSTATUS(dst) == 0, "status 0x%x", dst);
+    }
+
     /* musl openpty() goes the same road in one call */
     int om = -1, os = -1;
     errno = 0;
