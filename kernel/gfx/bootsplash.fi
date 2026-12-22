@@ -36,7 +36,9 @@ const S_SURFACE_FRAMES: u64 = 13
 const S_READY: u64 = 14
 const S_WAIT_SINCE: u64 = 15
 const S_ENDED: u64 = 16
-const SLOTS: u64 = 17
+const S_STEP_TSC: u64 = 17
+const S_PAUSE_MAX: u64 = 18
+const SLOTS: u64 = 19
 
 const PHASE_ARMED: u64 = 0
 const PHASE_RUNNING: u64 = 1
@@ -54,7 +56,7 @@ const HANDOVER_TIMEOUT_TICKS: u64 = 1000
 // Flushes of other cores that were under way at the handover are done long before the surface is freed.
 const SURFACE_RETIRE_TICKS: u64 = 100
 
-static mut slots: [u64; 17] = [0 as u64; 17]
+static mut slots: [u64; 19] = [0 as u64; 19]
 
 fn get(i: u64) -> u64 {
     return slots[i as usize]
@@ -91,6 +93,8 @@ fn parse(state: u64, cmd: u64) {
     put(S_CENTER_PX, cmdword.number(cmd, (&w_bsc[0]) as u64, WORD_LEN))
     put(S_FRAMES, cmdword.number(cmd, (&w_bsf[0]) as u64, WORD_LEN) + 1)
     put(S_LOADER_TSC, cmdword.number(cmd, (&w_bst[0]) as u64, WORD_LEN))
+    // The loader's last frame starts the first pause, so the handover counts as one.
+    put(S_STEP_TSC, get(S_LOADER_TSC))
     put(S_PHASE, PHASE_ARMED)
     if cmdword.number(cmd, (&w_bsk[0]) as u64, WORD_LEN) != 0 {
         put(S_PHASE, PHASE_KEPT)
@@ -186,6 +190,30 @@ fn step(state: u64) {
     }
     fb.overlay_done(state, get(S_BOX_X), get(S_BOX_Y), side, side)
     put(S_FRAMES, get(S_FRAMES) + 1)
+    note_pause()
+}
+
+// TSC, not ticks: a stretch with interrupts off must show up as the pause the user sees.
+fn note_pause() {
+    let now: u64 = time.tsc()
+    if get(S_STEP_TSC) != 0 {
+        let pause: u64 = tscdelta.between(get(S_STEP_TSC), now)
+        if pause > get(S_PAUSE_MAX) {
+            put(S_PAUSE_MAX, pause)
+        }
+    }
+    put(S_STEP_TSC, now)
+}
+
+fn report_pause(state: u64) {
+    let khz: u64 = apic.tsc_hz(state) / MS_PER_S
+    if khz == 0 || get(S_PAUSE_MAX) == 0 {
+        return
+    }
+    var s_pause: [u8; 42] = "fb: boot splash longest spinner pause ms \0"
+    serial.puts((&s_pause[0]) as u64)
+    serial.dec(get(S_PAUSE_MAX) / khz)
+    serial.nl()
 }
 
 // Measured against the loader's last frame (TSC is one counter across ExitBootServices).
@@ -205,21 +233,24 @@ fn begin(state: u64, now: u64) {
         stop(state)
         return
     }
-    put(S_PHASE, PHASE_RUNNING)
     put(S_LAST, now)
     put(S_BEGIN, now)
+    if get(S_PHASE) == PHASE_KEPT {
+        return
+    }
+    put(S_PHASE, PHASE_RUNNING)
     step(state)
     report_gap(state)
 }
 
-// Driven by the graphics stage (first frame) and the timer bottom half.
+// Driven by the graphics stage (first frame) and the timer bottom half. A kept loader scene gets no animation
+// but still needs the slow-boot diagnostics, or a hung boot would show a still picture and nothing else.
 fn tick(state: u64) {
-    let phase: u64 = get(S_PHASE)
-    if (phase != PHASE_ARMED && phase != PHASE_RUNNING) || !fb.ready(state) {
+    if !showing() || !fb.ready(state) {
         return
     }
     let now: u64 = kstate.get(state, ksproc.TICKS)
-    if phase == PHASE_ARMED {
+    if get(S_BEGIN) == 0 {
         begin(state, now)
         return
     }
@@ -227,7 +258,9 @@ fn tick(state: u64) {
         return
     }
     put(S_LAST, now)
-    step(state)
+    if get(S_PHASE) == PHASE_RUNNING {
+        step(state)
+    }
     if splashdiag.due(state, get(S_BEGIN)) {
         splashdiag.draw(state, get(S_BOX_Y) + get(S_SIDE))
     }
@@ -277,6 +310,7 @@ fn frame_start(state: u64) -> bool {
     serial.puts((&s_over[0]) as u64)
     serial.dec(get(S_READY))
     serial.nl()
+    report_pause(state)
     return true
 }
 

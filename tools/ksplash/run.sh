@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Loader to desktop in one picture: the loader's logo stays on the screen while the kernel boots, only the spinner
 # moves, then the desktop replaces it. KSPLASH_KERNEL / KSPLASH_STICK reuse a built kernel or stick image;
-# KSPLASH_KEEP=<dir> keeps the recorded frames, KSPLASH_ONLY="default scene diag ramback off" picks cases.
+# KSPLASH_KEEP=<dir> keeps the recorded frames, KSPLASH_ONLY="default scene diag scenediag ramback off" picks cases.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand-env.sh
@@ -26,6 +26,8 @@ fi
 THROTTLE=${KSPLASH_THROTTLE:-1500000}
 # Loader frame to first kernel frame; QEMU on a loaded host measures 0.3 to 1.0 s. A handoff bug reads as tens of seconds.
 GAP_MAX_MS=${KSPLASH_GAP_MAX_MS:-5000}
+# Longest stall of the spinner while the kernel owns it; same host-load allowance as the handover gap.
+PAUSE_MAX_MS=${KSPLASH_PAUSE_MAX_MS:-5000}
 # Where the loader puts the spinner, permille of the screen height (bsy= in the kernel command line).
 SPINNER_PERMILLE=602
 osb_prepare "$D" || { echo "ksplash: prepare failed"; exit 1; }
@@ -70,6 +72,10 @@ case_default() {
     gap=$(grep -aoE "first frame, ms after the loader frame [0-9]+" "$D/default.txt" | head -1 | tr -dc '0-9')
     echo "    kernel first frame ${gap:-?} ms after the last loader frame (limit $GAP_MAX_MS)"
     [ -n "$gap" ] && [ "$gap" -le "$GAP_MAX_MS" ] && ok "default: first kernel frame within $GAP_MAX_MS ms" || bad "default: gap loader/kernel frame missing or too long (${gap:-?} ms)"
+    local pause
+    pause=$(grep -aoE "longest spinner pause ms [0-9]+" "$D/default.txt" | head -1 | tr -dc '0-9')
+    echo "    longest kernel spinner pause ${pause:-?} ms (limit $PAUSE_MAX_MS)"
+    [ -n "$pause" ] && [ "$pause" -le "$PAUSE_MAX_MS" ] && ok "default: spinner never pauses longer than $PAUSE_MAX_MS ms" || bad "default: spinner pause missing or too long (${pause:-?} ms)"
 }
 
 case_scene() {
@@ -85,6 +91,14 @@ case_diag() {
     sed 's/^/    /' "$D/diag.verdict"
     grep -q "^diag=True" "$D/diag.verdict" && ok "diag: stick diagnostics appear and the splash stays" || bad "diag: diagnostics missing or splash wiped"
     grep -aq "boot splash handed over, screen ready: 1" "$D/diag.txt" && ok "diag: the splash lasts until the first screen" || bad "diag: handover missing or only by timeout"
+}
+
+# A kept loader scene is not animated, but a stuck boot must still show its diagnostics over it.
+case_scenediag() {
+    record scenediag mix " bsydiag=500" || return
+    python3 tools/ksplash/check.py diag "$D/scenediag.frames" > "$D/scenediag.verdict"
+    sed 's/^/    /' "$D/scenediag.verdict"
+    grep -q "^diag=True" "$D/scenediag.verdict" && ok "scenediag: stick diagnostics appear over the kept loader scene" || bad "scenediag: no diagnostics over the loader scene"
 }
 
 # External back buffer (ramback, stand-in for Intel igback): flips stay withheld until handover, then present cleanly.
@@ -104,6 +118,7 @@ case_off() {
 wanted default && case_default
 wanted scene && case_scene
 wanted diag && case_diag
+wanted scenediag && case_scenediag
 wanted ramback && case_ramback
 wanted off && case_off
 echo "ksplash: $pass ok, $fail fail"
