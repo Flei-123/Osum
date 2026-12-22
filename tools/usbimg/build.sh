@@ -172,7 +172,7 @@ sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 PROGS_GIVEN=${PROGS:-}
 . tools/usbimg/stdapps.sh
 PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
-taskmgr installer dualcli locate edit nedit trashbin sh echo ls cat ps uname date df mkdir rm cp mv \
+taskmgr installer dualcli locate edit nedit trashbin sh env echo ls cat ps uname date df mkdir rm cp mv \
 grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
@@ -696,7 +696,8 @@ done
 ARGS+=(/etc/netview/)
 for q in $SYMBOLE; do ARGS+=("/etc/netview/$q=$OUT/icons/$q"); done
 # `#!/usr/bin/env python3`: the second name of /bin/env (also in tools/ota/overlay-extras.txt for updated devices).
-ARGS+=(/usr/ /usr/bin/ "/usr/bin/env@/bin/env")
+# Smaller test images pass their own PROGS without env and get no dangling link.
+case " $PROGS " in *" env "*) ARGS+=(/usr/ /usr/bin/ "/usr/bin/env@/bin/env") ;; esac
 ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/en/ "/usr/share/locale/en/messages=$RENDERED/locale/en/messages"
        /usr/share/locale/de/ "/usr/share/locale/de/messages=$RENDERED/locale/de/messages")

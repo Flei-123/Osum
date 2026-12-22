@@ -27,6 +27,8 @@ ratchet() {
         case " $BIN_PREFIX_ALLOWED " in *" $file "*) ;; *) new="$new $file" ;; esac
     done
     [ -z "$new" ] && ok "ratchet: no command starter prefixes /bin/ by hand" || bad "ratchet: new /bin/ prefix in$new (use cmdsearch)"
+    grep -qE '^taskmgr .* env ' tools/usbimg/build.sh && ok "ratchet: the default image ships env for #!/usr/bin/env" \
+        || bad "ratchet: env is missing in the default PROGS of tools/usbimg/build.sh"
     ! grep -rqaE 'SYS_SETENV|SYS_OSUM_SETENV' kernel lib && ok "ratchet: no global environment syscall" || bad "ratchet: SETENV is back"
 }
 
