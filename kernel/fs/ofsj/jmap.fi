@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Hash index from home block to slot of the open transaction. Entries are never
+// deleted: one is live only while its slot still names that block.
+profile kernel
+
+import fs.ofsj.jstate
+
+export { NONE, find, map_insert }
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const MAP_ENTRIES: u64 = 1024
+const MAP_MASK: u64 = 1023
+const MAP_SHIFT: u64 = 54
+const MAP_MUL: u64 = 0x9E3779B97F4A7C15
+const SLOT_SHIFT: u64 = 48
+const LBA_MASK: u64 = 0xFFFFFFFFFFFF
+
+static mut g_map: [u64; 1024] = [0 as u64; 1024]
+
+fn map_start(lba: u64) -> u64 {
+    return ((lba *% MAP_MUL) >> MAP_SHIFT) & MAP_MASK
+}
+
+fn map_live_slot(state: u64, e: u64) -> u64 {
+    if e == 0 {
+        return NONE
+    }
+    let slot: u64 = (e >> SLOT_SHIFT) - 1
+    if slot >= jstate.g(state, jstate.J_COUNT) || jstate.tgt(state, slot) != (e & LBA_MASK) {
+        return NONE
+    }
+    return slot
+}
+
+fn find(state: u64, lba: u64) -> u64 {
+    var p: u64 = map_start(lba)
+    var probes: u64 = 0
+    while probes < MAP_ENTRIES {
+        let e: u64 = g_map[p as usize]
+        let slot: u64 = map_live_slot(state, e)
+        if slot == NONE {
+            return NONE
+        }
+        if (e & LBA_MASK) == lba {
+            return slot
+        }
+        p = (p + 1) & MAP_MASK
+        probes = probes + 1
+    }
+    return NONE
+}
+
+fn map_insert(state: u64, lba: u64, slot: u64) {
+    var p: u64 = map_start(lba)
+    var probes: u64 = 0
+    while probes < MAP_ENTRIES {
+        if map_live_slot(state, g_map[p as usize]) == NONE {
+            g_map[p as usize] = ((slot + 1) << SLOT_SHIFT) | lba
+            return
+        }
+        p = (p + 1) & MAP_MASK
+        probes = probes + 1
+    }
+}

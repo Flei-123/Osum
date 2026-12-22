@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Mount-time replay of a committed transaction. A record that does not match its
+// body is discarded; anything that could not be read or written keeps the journal
+// untouched and aborts it, so the next mount can try again.
+profile kernel
+
+import block.blk
+import libc.regio
+import fs.ofsj.jstate
+import fs.ofsj.jcommit
+
+export { run }
+
+const R_VALID: u64 = 0
+const R_STALE: u64 = 1
+const R_UNREADABLE: u64 = 2
+
+fn check_head(state: u64, seq: u64, n: u64) -> u64 {
+    let at: u64 = jstate.scratch(state)
+    if !blk.read(state, jstate.head_blk(state), at) {
+        return R_UNREADABLE
+    }
+    if regio.read64(at + jstate.H_MAGIC) != jstate.HEAD_MAGIC || regio.read64(at + jstate.H_SEQ) != seq || regio.read64(at + jstate.H_COUNT) != n {
+        return R_STALE
+    }
+    return R_VALID
+}
+
+fn load_targets(state: u64, n: u64) -> bool {
+    var k: u64 = 0
+    while k * 64 < n {
+        if !blk.read(state, jstate.tgt_blk(state, k), jstate.scratch(state)) {
+            return false
+        }
+        var j: u64 = 0
+        while j < 64 && k * 64 + j < n {
+            jstate.tgt_set(state, k * 64 + j, regio.read64(jstate.scratch(state) + j * 8))
+            j = j + 1
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn check_sum(state: u64, seq: u64, n: u64, sum: u64) -> u64 {
+    var check: u64 = jstate.mix(jstate.mix(jstate.FNV_OFF, seq), n)
+    var i: u64 = 0
+    while i < n {
+        if !blk.read(state, jstate.pay_blk(state, i), jstate.scratch2(state)) {
+            return R_UNREADABLE
+        }
+        check = jstate.mix(jstate.mix(check, jstate.tgt(state, i)), jstate.block_hash(jstate.scratch2(state)))
+        i = i + 1
+    }
+    if check != sum {
+        return R_STALE
+    }
+    return R_VALID
+}
+
+fn check_body(state: u64, seq: u64, n: u64, sum: u64) -> u64 {
+    if n == 0 || n > jstate.MAX_SLOTS {
+        return R_STALE
+    }
+    let head: u64 = check_head(state, seq, n)
+    if head != R_VALID {
+        return head
+    }
+    if !load_targets(state, n) {
+        return R_UNREADABLE
+    }
+    return check_sum(state, seq, n, sum)
+}
+
+fn apply(state: u64, n: u64) -> bool {
+    let mark: u64 = blk.lost_mark()
+    var i: u64 = 0
+    while i < n {
+        if !blk.read(state, jstate.pay_blk(state, i), jstate.scratch2(state)) {
+            return false
+        }
+        if !blk.write(state, jstate.tgt(state, i), jstate.scratch2(state)) {
+            return false
+        }
+        i = i + 1
+    }
+    let flushed: bool = blk.flush(state)
+    return flushed && !blk.lost_since(mark)
+}
+
+fn discard(state: u64) {
+    if !jcommit.release(state) {
+        jstate.abort_journal(state)
+    }
+}
+
+// Number of blocks replayed; 0 if there was nothing to do or it failed.
+fn run(state: u64) -> u64 {
+    let at: u64 = jstate.scratch(state)
+    if !blk.read(state, jstate.commit_blk(state), at) {
+        jstate.abort_journal(state)
+        return 0
+    }
+    if regio.read64(at + jstate.H_MAGIC) != jstate.COMMIT_MAGIC {
+        return 0
+    }
+    let seq: u64 = regio.read64(at + jstate.H_SEQ)
+    let n: u64 = regio.read64(at + jstate.H_COUNT)
+    let sum: u64 = regio.read64(at + jstate.H_SUM)
+    let body: u64 = check_body(state, seq, n, sum)
+    if body == R_STALE {
+        discard(state)
+        return 0
+    }
+    if body == R_UNREADABLE || !apply(state, n) {
+        jstate.abort_journal(state)
+        return 0
+    }
+    discard(state)
+    jstate.s(state, jstate.J_REPLAY, jstate.g(state, jstate.J_REPLAY) + 1)
+    jstate.s(state, jstate.J_RBLOCKS, n)
+    jstate.s(state, jstate.J_SEQ, seq)
+    return n
+}

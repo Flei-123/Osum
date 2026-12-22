@@ -21,6 +21,7 @@ import block.blk.blkata
 import block.blk.blkcache
 import block.blk.blkdma
 import block.blk.blkflush
+import block.blk.blklost
 import block.blk.blkshare
 import block.blk.blkstream
 import block.blk.blkwbio
@@ -55,9 +56,19 @@ fn flush(state: u64) -> bool {
     return ok
 }
 
+// True only if everything handed to the device so far is durable: the parked
+// sector, the write-behind table and the drive's own cache.
 fn flush_held(state: u64) -> bool {
-    let _lazy: bool = blkflush.lazy_settle_held()
-    blkflush.wb_flush(state)
+    let lazy_ok: bool = blkflush.lazy_settle_held()
+    let table_ok: bool = blkflush.wb_flush(state)
+    let device_ok: bool = flush_device(state)
+    if !device_ok {
+        blklost.note()
+    }
+    return lazy_ok && table_ok && device_ok
+}
+
+fn flush_device(state: u64) -> bool {
     // w-disklag: AHCI writes are no longer flushed one by one; the
     // barriers (journal commit, sync, shutdown) arrive here.
     if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_AHCI {

@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One transaction through the journal: body, commit record, checkpoint, release.
+// Every step must be confirmed durable before the next one may destroy what it
+// would be rebuilt from (the rule of jbd2); a device error aborts the journal.
+profile kernel
+
+import block.blk
+import libc.regio
+import libc.octets
+import fs.ofsj.jstate
+
+export { start_tx, commit_tx, release }
+
+// Taken at the first block of a transaction, not at commit: blocks beyond the
+// staging buffer reach the journal (and can get lost) long before. One is
+// enough, a volume is only swapped out with no transaction open.
+static mut g_tx_mark: [u64; 1] = [0 as u64; 1]
+
+fn start_tx() {
+    g_tx_mark[0] = blk.lost_mark()
+}
+
+// True if nothing handed to the device since `mark` was dropped on the way.
+fn confirmed(state: u64, mark: u64) -> bool {
+    let flushed: bool = blk.flush(state)
+    return flushed && !blk.lost_since(mark)
+}
+
+fn staged_count(state: u64, n: u64) -> u64 {
+    if jstate.g(state, jstate.J_STG) == 0 {
+        return 0
+    }
+    if n > jstate.stg_cap(state) {
+        return jstate.stg_cap(state)
+    }
+    return n
+}
+
+fn put_head(at: u64, seq: u64, n: u64) {
+    regio.write64(at + jstate.H_MAGIC, jstate.HEAD_MAGIC)
+    regio.write64(at + jstate.H_SEQ, seq)
+    regio.write64(at + jstate.H_COUNT, n)
+}
+
+// Everything staged in one run: header, target list and payload are contiguous.
+fn write_staged_body(state: u64, n: u64, seq: u64) -> bool {
+    let h: u64 = jstate.hdr(state)
+    jstate.zero_words(h, jstate.HDR_BLOCKS * jstate.BS)
+    put_head(h, seq, n)
+    var q: u64 = 0
+    while q < n {
+        regio.write64(h + jstate.BS + q * 8, jstate.tgt(state, q))
+        q = q + 1
+    }
+    jstate.s(state, jstate.J_STGRUNS, jstate.g(state, jstate.J_STGRUNS) + 1)
+    return blk.write_run(state, jstate.head_blk(state), h, jstate.HDR_BLOCKS + n)
+}
+
+// The blocks beyond the staging buffer are in the journal already.
+fn write_split_body(state: u64, n: u64, m: u64, seq: u64) -> bool {
+    if m > 0 {
+        jstate.s(state, jstate.J_STGRUNS, jstate.g(state, jstate.J_STGRUNS) + 1)
+        if !blk.write_run(state, jstate.pay_blk(state, 0), jstate.stg(state, 0), m) {
+            return false
+        }
+    }
+    var k: u64 = 0
+    while k * 64 < n {
+        octets.zero(jstate.scratch(state), jstate.BS)
+        var j: u64 = 0
+        while j < 64 && k * 64 + j < n {
+            regio.write64(jstate.scratch(state) + j * 8, jstate.tgt(state, k * 64 + j))
+            j = j + 1
+        }
+        if !blk.write(state, jstate.tgt_blk(state, k), jstate.scratch(state)) {
+            return false
+        }
+        k = k + 1
+    }
+    octets.zero(jstate.scratch(state), jstate.BS)
+    put_head(jstate.scratch(state), seq, n)
+    return blk.write(state, jstate.head_blk(state), jstate.scratch(state))
+}
+
+fn write_commit(state: u64, n: u64, m: u64, seq: u64) -> bool {
+    var i: u64 = 0
+    while i < m {
+        jstate.hsh_set(state, i, jstate.block_hash(jstate.stg(state, i)))
+        i = i + 1
+    }
+    var sum: u64 = jstate.mix(jstate.mix(jstate.FNV_OFF, seq), n)
+    i = 0
+    while i < n {
+        sum = jstate.mix(jstate.mix(sum, jstate.tgt(state, i)), jstate.hsh(state, i))
+        i = i + 1
+    }
+    let at: u64 = jstate.scratch(state)
+    octets.zero(at, jstate.BS)
+    regio.write64(at + jstate.H_MAGIC, jstate.COMMIT_MAGIC)
+    regio.write64(at + jstate.H_SEQ, seq)
+    regio.write64(at + jstate.H_COUNT, n)
+    regio.write64(at + jstate.H_SUM, sum)
+    return blk.write(state, jstate.commit_blk(state), at)
+}
+
+// Copies the committed blocks to their home locations.
+fn checkpoint(state: u64, n: u64, m: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if i < m {
+            var e: u64 = i + 1
+            while e < m && jstate.tgt(state, e) == jstate.tgt(state, e - 1) + 1 {
+                e = e + 1
+            }
+            jstate.s(state, jstate.J_STGRUNS, jstate.g(state, jstate.J_STGRUNS) + 1)
+            if !blk.write_run(state, jstate.tgt(state, i), jstate.stg(state, i), e - i) {
+                return false
+            }
+            i = e
+        } else {
+            if !blk.read(state, jstate.pay_blk(state, i), jstate.scratch2(state)) {
+                return false
+            }
+            if !blk.write(state, jstate.tgt(state, i), jstate.scratch2(state)) {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+// Drops the commit record. Only after this may the journal area be reused.
+fn release(state: u64) -> bool {
+    let mark: u64 = blk.lost_mark()
+    octets.zero(jstate.scratch(state), jstate.BS)
+    if !blk.write(state, jstate.commit_blk(state), jstate.scratch(state)) {
+        return false
+    }
+    return confirmed(state, mark)
+}
+
+// False if the transaction is not known to be on the disk. True means it is,
+// even if releasing the record failed afterwards (the journal aborts then).
+fn commit_tx(state: u64, n: u64) -> bool {
+    let mark: u64 = g_tx_mark[0]
+    let seq: u64 = jstate.g(state, jstate.J_SEQ) + 1
+    jstate.s(state, jstate.J_SEQ, seq)
+    let m: u64 = staged_count(state, n)
+    var body: bool = false
+    if m == n {
+        body = write_staged_body(state, n, seq)
+    } else {
+        body = write_split_body(state, n, m, seq)
+    }
+    if !body || !write_commit(state, n, m, seq) || !confirmed(state, mark) {
+        jstate.abort_journal(state)
+        return false
+    }
+    jstate.s(state, jstate.J_TX, jstate.g(state, jstate.J_TX) + 1)
+    if !checkpoint(state, n, m) || !confirmed(state, mark) {
+        jstate.abort_journal(state)
+        return false
+    }
+    if !release(state) {
+        jstate.abort_journal(state)
+    }
+    return true
+}

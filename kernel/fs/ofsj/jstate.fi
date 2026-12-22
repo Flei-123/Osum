@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// On-disk layout of the OFS journal, its in-memory state and the abort flag.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksfs
+import mm.mmframe
+import libc.regio
+import arch.arch
+import serial
+
+export {
+    BS, HEAD_MAGIC, COMMIT_MAGIC, MAX_SLOTS, TGT_BLOCKS, HDR_BLOCKS, BLOCKS_NEEDED,
+    H_MAGIC, H_SEQ, H_COUNT, H_SUM,
+    J_ON, J_START, J_BLOCKS, J_DEPTH, J_COUNT, J_SEQ, J_FULL, J_OFFBIT, J_TX, J_REPLAY, J_RBLOCKS,
+    J_CHUNKS, J_WRITES, J_HITS, J_STG, J_STGCAP, J_STGRUNS, J_ABORT,
+    g, s, tgt, tgt_set, hsh, hsh_set, stg_cap, stg, copy_block, stage_init, hdr, zero_words,
+    FNV_OFF, mix, block_hash, head_blk, tgt_blk, pay_blk, commit_blk, scratch, scratch2,
+    aborted, abort_journal
+}
+
+const BS: u64 = 512
+
+const HEAD_MAGIC: u64 = 0x444145484A53464F
+const COMMIT_MAGIC: u64 = 0x4D4D4F434A53464F
+
+const MAX_SLOTS: u64 = 512
+const TGT_BLOCKS: u64 = 8
+const HDR_BLOCKS: u64 = 9
+const BLOCKS_NEEDED: u64 = 522
+
+const H_MAGIC: u64 = 0
+const H_SEQ: u64 = 8
+const H_COUNT: u64 = 16
+const H_SUM: u64 = 24
+
+const J_ON: u64 = 0
+const J_START: u64 = 8
+const J_BLOCKS: u64 = 16
+const J_DEPTH: u64 = 24
+const J_COUNT: u64 = 32
+const J_SEQ: u64 = 40
+const J_FULL: u64 = 48
+const J_OFFBIT: u64 = 56
+const J_TX: u64 = 64
+const J_REPLAY: u64 = 72
+const J_RBLOCKS: u64 = 80
+const J_CHUNKS: u64 = 88
+const J_WRITES: u64 = 96
+const J_HITS: u64 = 104
+const J_STG: u64 = 112
+const J_STGCAP: u64 = 120
+const J_STGRUNS: u64 = 128
+// Set after a device error: the volume is read-only until it is mounted again.
+const J_ABORT: u64 = 136
+
+const TGT_OFF: u64 = 0x1000
+const HSH_OFF: u64 = 0x2000
+
+#[inline]
+fn g(state: u64, off: u64) -> u64 {
+    return kstate.get(state, ksfs.JR_OFF + off)
+}
+
+fn s(state: u64, off: u64, v: u64) {
+    kstate.set(state, ksfs.JR_OFF + off, v)
+}
+
+fn tgt(state: u64, i: u64) -> u64 {
+    return kstate.get(state, ksfs.JR_OFF + TGT_OFF + i * 8)
+}
+
+fn tgt_set(state: u64, i: u64, v: u64) {
+    kstate.set(state, ksfs.JR_OFF + TGT_OFF + i * 8, v)
+}
+
+fn hsh(state: u64, i: u64) -> u64 {
+    return kstate.get(state, ksfs.JR_OFF + HSH_OFF + i * 8)
+}
+
+fn hsh_set(state: u64, i: u64, v: u64) {
+    kstate.set(state, ksfs.JR_OFF + HSH_OFF + i * 8, v)
+}
+
+fn stg_cap(state: u64) -> u64 {
+    return g(state, J_STGCAP)
+}
+
+fn stg(state: u64, i: u64) -> u64 {
+    return g(state, J_STG) + i * BS
+}
+
+fn copy_block(from: u64, to: u64) {
+    arch.copy_words(to, from, BS / 8)
+}
+
+fn stage_init(state: u64) {
+    if g(state, J_STG) != 0 {
+        return
+    }
+    var frames: u64 = 64
+    var base: u64 = mmframe.frame_run(state, frames + 2)
+    if base == 0 {
+        frames = 8
+        base = mmframe.frame_run(state, frames + 2)
+    }
+    if base == 0 {
+        return
+    }
+    s(state, J_STGCAP, frames * mmframe.FRAME_SIZE / BS)
+    s(state, J_STG, base + HDR_BLOCKS * BS)
+}
+
+fn hdr(state: u64) -> u64 {
+    return g(state, J_STG) - HDR_BLOCKS * BS
+}
+
+fn zero_words(p: u64, n: u64) {
+    var i: u64 = 0
+    while i < n / 8 {
+        regio.write64(p + i * 8, 0)
+        i = i + 1
+    }
+}
+
+const FNV_OFF: u64 = 0xCBF29CE484222325
+const FNV_PRIME: u64 = 0x100000001B3
+
+fn mix(h: u64, v: u64) -> u64 {
+    return (h ^ v) *% FNV_PRIME
+}
+
+fn block_hash(p: u64) -> u64 {
+    var h: u64 = FNV_OFF
+    var i: u64 = 0
+    while i < BS / 8 {
+        h = mix(h, regio.read64(p + i * 8))
+        i = i + 1
+    }
+    return h
+}
+
+fn head_blk(state: u64) -> u64 {
+    return g(state, J_START)
+}
+
+fn tgt_blk(state: u64, k: u64) -> u64 {
+    return g(state, J_START) + 1 + k
+}
+
+fn pay_blk(state: u64, i: u64) -> u64 {
+    return g(state, J_START) + 1 + TGT_BLOCKS + i
+}
+
+fn commit_blk(state: u64) -> u64 {
+    return g(state, J_START) + 1 + TGT_BLOCKS + MAX_SLOTS
+}
+
+fn scratch(state: u64) -> u64 {
+    return state + ksfs.JR_OFF + 0x800
+}
+
+fn scratch2(state: u64) -> u64 {
+    return state + ksfs.JR_OFF + 0xA00
+}
+
+fn aborted(state: u64) -> bool {
+    return g(state, J_ABORT) != 0
+}
+
+// Read-only from here on. Whatever the journal area holds is what replay needs
+// at the next mount, so neither it nor a home block may be written again.
+fn abort_journal(state: u64) {
+    if !aborted(state) {
+        var msg: [u8; 59] = "ofsj: journal aborted on a device error, volume read-only\n\0"
+        serial.puts((&msg[0]) as u64)
+    }
+    s(state, J_ABORT, 1)
+    s(state, J_COUNT, 0)
+    s(state, J_FULL, 0)
+}

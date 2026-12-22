@@ -45,5 +45,34 @@ else
     sed 's/^/        /' "$D/real.txt"
 fi
 
+# Counter-proof: putting any of the old shortcuts back must turn the sweep red.
+mutant() {
+    local name=$1 file=$2 from=$3 to=$4
+    local tree="$D/m$((pass+fail))"
+    assemble "$tree"
+    python3 -I -c 'import sys
+p, a, b = sys.argv[1:4]
+s = open(p, encoding="latin-1").read()
+sys.exit(1) if a not in s else open(p, "w", encoding="latin-1").write(s.replace(a, b, 1))' \
+        "$tree/fs/ofsj/$file" "$from" "$to" \
+        || { bad "mutant '$name': pattern gone from $file, update the counter-proof"; return; }
+    sweep "$tree" > "$tree/out.txt" 2>&1
+    if [ $? -eq 1 ]; then
+        ok "mutant '$name' is caught: $(tr '\n' ' ' < "$tree/out.txt")"
+    else
+        bad "mutant '$name' is NOT caught"
+        sed 's/^/        /' "$tree/out.txt" | head -12
+    fi
+}
+
+mutant "journal reused after a failed checkpoint" jstate.fi \
+    'return g(state, J_ABORT) != 0' 'return false'
+mutant "flush result ignored" jcommit.fi \
+    'return flushed && !blk.lost_since(mark)' 'return true'
+mutant "write-behind losses ignored" jcommit.fi \
+    'return flushed && !blk.lost_since(mark)' 'return flushed'
+mutant "failed replay discards the journal" jreplay.fi \
+    '|| !apply(state, n) {' '|| (!apply(state, n) && false) {'
+
 echo "JFAULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -5,13 +5,13 @@ import lib.kstate
 import lib.kstate.ksfs
 import lib.kstate.ksproc
 import block.blk
-import mm.mmframe
-import libc.regio
-import libc.octets
 import diag.cmdopt
-import arch.arch
 import fs.iattr
 import fs.dirindex
+import fs.ofsj.jstate
+import fs.ofsj.jmap
+import fs.ofsj.jcommit
+import fs.ofsj.jreplay
 
 export {
     setup, disable, enabled, begin, commit, abort, write, read, read_stream, read_stream_span,
@@ -23,38 +23,17 @@ export {
     HEAD_MAGIC, COMMIT_MAGIC, MAX_SLOTS, BLOCKS_NEEDED
 }
 
-const BS: u64 = 512
-
-const HEAD_MAGIC: u64 = 0x444145484A53464F
-const COMMIT_MAGIC: u64 = 0x4D4D4F434A53464F
-
-const MAX_SLOTS: u64 = 512
-const TGT_BLOCKS: u64 = 8
-const HDR_BLOCKS: u64 = 9
-const BLOCKS_NEEDED: u64 = 522
-
-const H_MAGIC: u64 = 0
-const H_SEQ: u64 = 8
-const H_COUNT: u64 = 16
-const H_SUM: u64 = 24
-
-const J_ON: u64 = 0
-const J_START: u64 = 8
-const J_BLOCKS: u64 = 16
-const J_DEPTH: u64 = 24
-const J_COUNT: u64 = 32
-const J_SEQ: u64 = 40
-const J_FULL: u64 = 48
-const J_OFFBIT: u64 = 56
-const J_TX: u64 = 64
-const J_REPLAY: u64 = 72
-const J_RBLOCKS: u64 = 80
-const J_CHUNKS: u64 = 88
-const J_WRITES: u64 = 96
-const J_HITS: u64 = 104
-const J_STG: u64 = 112
-const J_STGCAP: u64 = 120
-const J_STGRUNS: u64 = 128
+const J_TX: u64 = jstate.J_TX
+const J_REPLAY: u64 = jstate.J_REPLAY
+const J_RBLOCKS: u64 = jstate.J_RBLOCKS
+const J_CHUNKS: u64 = jstate.J_CHUNKS
+const J_WRITES: u64 = jstate.J_WRITES
+const J_HITS: u64 = jstate.J_HITS
+const J_STGRUNS: u64 = jstate.J_STGRUNS
+const HEAD_MAGIC: u64 = jstate.HEAD_MAGIC
+const COMMIT_MAGIC: u64 = jstate.COMMIT_MAGIC
+const MAX_SLOTS: u64 = jstate.MAX_SLOTS
+const BLOCKS_NEEDED: u64 = jstate.BLOCKS_NEEDED
 
 const GROUP_MAX_TICKS: u64 = 100
 const GROUP_IDLE_TICKS: u64 = 25
@@ -69,27 +48,6 @@ static mut g_since: [u64; 1] = [0 as u64; 1]
 static mut g_mode: [u64; 1] = [0 as u64; 1]
 static mut g_stats: [u64; 2] = [0 as u64; 2]
 static mut g_held: [u64; 3] = [0 as u64; 3]
-
-const MAP_ENTRIES: u64 = 1024
-const MAP_MASK: u64 = 1023
-const MAP_SHIFT: u64 = 54
-const MAP_MUL: u64 = 0x9E3779B97F4A7C15
-const SLOT_SHIFT: u64 = 48
-const LBA_MASK: u64 = 0xFFFFFFFFFFFF
-
-static mut g_map: [u64; 1024] = [0 as u64; 1024]
-
-const TGT_OFF: u64 = 0x1000
-const HSH_OFF: u64 = 0x2000
-
-#[inline]
-fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, ksfs.JR_OFF + off)
-}
-
-fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, ksfs.JR_OFF + off, v)
-}
 
 #[inline]
 fn held_drop() {
@@ -108,106 +66,8 @@ fn held(state: u64, lba: u64) -> bool {
     return g_held[0] == state && g_held[1] == lba && g_held[2] == dirindex.volume(state)
 }
 
-fn counter(state: u64, welcher: u64) -> u64 {
-    return g(state, welcher)
-}
-
-fn tgt(state: u64, i: u64) -> u64 {
-    return kstate.get(state, ksfs.JR_OFF + TGT_OFF + i * 8)
-}
-
-fn tgt_set(state: u64, i: u64, v: u64) {
-    kstate.set(state, ksfs.JR_OFF + TGT_OFF + i * 8, v)
-}
-
-fn hsh(state: u64, i: u64) -> u64 {
-    return kstate.get(state, ksfs.JR_OFF + HSH_OFF + i * 8)
-}
-
-fn hsh_set(state: u64, i: u64, v: u64) {
-    kstate.set(state, ksfs.JR_OFF + HSH_OFF + i * 8, v)
-}
-
-fn stg_cap(state: u64) -> u64 {
-    return g(state, J_STGCAP)
-}
-
-fn stg(state: u64, i: u64) -> u64 {
-    return g(state, J_STG) + i * BS
-}
-
-fn copy_block(from: u64, to: u64) {
-    arch.copy_words(to, from, BS / 8)
-}
-
-fn stage_init(state: u64) {
-    if g(state, J_STG) != 0 {
-        return
-    }
-    var frames: u64 = 64
-    var base: u64 = mmframe.frame_run(state, frames + 2)
-    if base == 0 {
-        frames = 8
-        base = mmframe.frame_run(state, frames + 2)
-    }
-    if base == 0 {
-        return
-    }
-    s(state, J_STGCAP, frames * mmframe.FRAME_SIZE / BS)
-    s(state, J_STG, base + HDR_BLOCKS * BS)
-}
-
-fn hdr(state: u64) -> u64 {
-    return g(state, J_STG) - HDR_BLOCKS * BS
-}
-
-fn zero_words(p: u64, n: u64) {
-    var i: u64 = 0
-    while i < n / 8 {
-        regio.write64(p + i * 8, 0)
-        i = i + 1
-    }
-}
-
-const FNV_OFF: u64 = 0xCBF29CE484222325
-const FNV_PRIME: u64 = 0x100000001B3
-
-fn mix(h: u64, v: u64) -> u64 {
-    return (h ^ v) *% FNV_PRIME
-}
-
-fn block_hash(p: u64) -> u64 {
-    var h: u64 = FNV_OFF
-    var i: u64 = 0
-    while i < BS / 8 {
-        h = mix(h, regio.read64(p + i * 8))
-        i = i + 1
-    }
-    return h
-}
-
-fn head_blk(state: u64) -> u64 {
-    return g(state, J_START)
-}
-
-fn tgt_blk(state: u64, k: u64) -> u64 {
-    return g(state, J_START) + 1 + k
-}
-
-fn pay_blk(state: u64, i: u64) -> u64 {
-    return g(state, J_START) + 1 + TGT_BLOCKS + i
-}
-
-fn commit_blk(state: u64) -> u64 {
-    return g(state, J_START) + 1 + TGT_BLOCKS + MAX_SLOTS
-}
-
-fn scratch(state: u64) -> u64 {
-    return state + ksfs.JR_OFF + 0x800
-}
-
-fn scratch2(state: u64) -> u64 {
-    return state + ksfs.JR_OFF + 0xA00
+fn counter(state: u64, which: u64) -> u64 {
+    return jstate.g(state, which)
 }
 
 fn needed() -> u64 {
@@ -216,15 +76,15 @@ fn needed() -> u64 {
 
 #[inline]
 fn enabled(state: u64) -> bool {
-    return g(state, J_ON) == 1
+    return jstate.g(state, jstate.J_ON) == 1
 }
 
 fn slots(state: u64) -> u64 {
-    return g(state, J_COUNT)
+    return jstate.g(state, jstate.J_COUNT)
 }
 
 fn room(state: u64) -> u64 {
-    let n: u64 = g(state, J_COUNT)
+    let n: u64 = jstate.g(state, jstate.J_COUNT)
     if n >= MAX_SLOTS {
         return 0
     }
@@ -236,30 +96,32 @@ fn disable(state: u64) {
     iattr.flush()
     let _flushed: bool = flush_pending(state)
     g_pending[0] = 0
-    s(state, J_ON, 0)
-    s(state, J_DEPTH, 0)
-    s(state, J_COUNT, 0)
-    s(state, J_FULL, 0)
+    jstate.s(state, jstate.J_ON, 0)
+    jstate.s(state, jstate.J_DEPTH, 0)
+    jstate.s(state, jstate.J_COUNT, 0)
+    jstate.s(state, jstate.J_FULL, 0)
+    // A new mount or format starts over; a journal that is still intact gets replayed.
+    jstate.s(state, jstate.J_ABORT, 0)
 }
 
 fn setup(state: u64, jstart: u64, jblocks: u64) -> bool {
     held_drop()
-    s(state, J_DEPTH, 0)
-    s(state, J_COUNT, 0)
-    s(state, J_FULL, 0)
-    s(state, J_ON, 0)
+    jstate.s(state, jstate.J_DEPTH, 0)
+    jstate.s(state, jstate.J_COUNT, 0)
+    jstate.s(state, jstate.J_FULL, 0)
+    jstate.s(state, jstate.J_ON, 0)
     if jstart == 0 || jblocks < BLOCKS_NEEDED {
         return false
     }
     if kstate.mode_on(state, ksfs.O_NOJRNL) {
-        s(state, J_START, jstart)
-        s(state, J_BLOCKS, jblocks)
+        jstate.s(state, jstate.J_START, jstart)
+        jstate.s(state, jstate.J_BLOCKS, jblocks)
         return false
     }
-    s(state, J_START, jstart)
-    s(state, J_BLOCKS, jblocks)
-    s(state, J_ON, 1)
-    stage_init(state)
+    jstate.s(state, jstate.J_START, jstart)
+    jstate.s(state, jstate.J_BLOCKS, jblocks)
+    jstate.s(state, jstate.J_ON, 1)
+    jstate.stage_init(state)
     g_pending[0] = 0
     g_mode[0] = group_mode(state)
     return true
@@ -274,7 +136,7 @@ fn group_mode(state: u64) -> u64 {
 }
 
 fn group_on(state: u64) -> bool {
-    return g_mode[0] == MODE_ON && g(state, J_STG) != 0
+    return g_mode[0] == MODE_ON && jstate.g(state, jstate.J_STG) != 0
 }
 
 fn group_counter(which: u64) -> u64 {
@@ -290,18 +152,18 @@ fn age(state: u64) -> u64 {
 }
 
 fn soft_limit(state: u64) -> u64 {
-    return stg_cap(state) / 8 * 7
+    return jstate.stg_cap(state) / 8 * 7
 }
 
 fn settle(state: u64) {
     if g_pending[0] != 0 {
-        if g(state, J_COUNT) > soft_limit(state) || age(state) >= GROUP_MAX_TICKS {
+        if jstate.g(state, jstate.J_COUNT) > soft_limit(state) || age(state) >= GROUP_MAX_TICKS {
             let _ok: bool = persist(state)
         }
     }
     if g_pending[0] == 0 {
-        s(state, J_COUNT, 0)
-        s(state, J_FULL, 0)
+        jstate.s(state, jstate.J_COUNT, 0)
+        jstate.s(state, jstate.J_FULL, 0)
     }
 }
 
@@ -309,59 +171,11 @@ fn begin(state: u64) {
     if !enabled(state) {
         return
     }
-    let d: u64 = g(state, J_DEPTH)
+    let d: u64 = jstate.g(state, jstate.J_DEPTH)
     if d == 0 {
         settle(state)
     }
-    s(state, J_DEPTH, d + 1)
-}
-
-const KEIN: u64 = 0xFFFFFFFFFFFFFFFF
-
-fn map_start(lba: u64) -> u64 {
-    return ((lba *% MAP_MUL) >> MAP_SHIFT) & MAP_MASK
-}
-
-fn map_live_slot(state: u64, e: u64) -> u64 {
-    if e == 0 {
-        return KEIN
-    }
-    let slot: u64 = (e >> SLOT_SHIFT) - 1
-    if slot >= g(state, J_COUNT) || tgt(state, slot) != (e & LBA_MASK) {
-        return KEIN
-    }
-    return slot
-}
-
-fn find(state: u64, lba: u64) -> u64 {
-    var p: u64 = map_start(lba)
-    var probes: u64 = 0
-    while probes < MAP_ENTRIES {
-        let e: u64 = g_map[p as usize]
-        let slot: u64 = map_live_slot(state, e)
-        if slot == KEIN {
-            return KEIN
-        }
-        if (e & LBA_MASK) == lba {
-            return slot
-        }
-        p = (p + 1) & MAP_MASK
-        probes = probes + 1
-    }
-    return KEIN
-}
-
-fn map_insert(state: u64, lba: u64, slot: u64) {
-    var p: u64 = map_start(lba)
-    var probes: u64 = 0
-    while probes < MAP_ENTRIES {
-        if map_live_slot(state, g_map[p as usize]) == KEIN {
-            g_map[p as usize] = ((slot + 1) << SLOT_SHIFT) | lba
-            return
-        }
-        p = (p + 1) & MAP_MASK
-        probes = probes + 1
-    }
+    jstate.s(state, jstate.J_DEPTH, d + 1)
 }
 
 fn write(state: u64, lba: u64, src: u64) -> bool {
@@ -376,41 +190,51 @@ fn write(state: u64, lba: u64, src: u64) -> bool {
 
 fn write_block(state: u64, lba: u64, src: u64) -> bool {
     iattr.drop(state, lba)
-    if !enabled(state) || g(state, J_DEPTH) == 0 {
-        return blk.write(state, lba, src)
-    }
-    s(state, J_WRITES, g(state, J_WRITES) + 1)
-    var i: u64 = find(state, lba)
-    if i == KEIN {
-        let n: u64 = g(state, J_COUNT)
-        if n >= MAX_SLOTS {
-            s(state, J_FULL, 1)
-            return false
-        }
-        i = n
-        tgt_set(state, i, lba)
-        s(state, J_COUNT, n + 1)
-        map_insert(state, lba, i)
-    } else {
-        s(state, J_HITS, g(state, J_HITS) + 1)
-    }
-    if g(state, J_STG) != 0 && i < stg_cap(state) {
-        copy_block(src, stg(state, i))
-        return true
-    }
-    if !blk.write(state, pay_blk(state, i), src) {
-        s(state, J_FULL, 1)
+    if jstate.aborted(state) {
         return false
     }
-    hsh_set(state, i, block_hash(src))
+    if !enabled(state) || jstate.g(state, jstate.J_DEPTH) == 0 {
+        return blk.write(state, lba, src)
+    }
+    jstate.s(state, J_WRITES, jstate.g(state, J_WRITES) + 1)
+    var i: u64 = jmap.find(state, lba)
+    if i == jmap.NONE {
+        let n: u64 = jstate.g(state, jstate.J_COUNT)
+        if n >= MAX_SLOTS {
+            jstate.s(state, jstate.J_FULL, 1)
+            return false
+        }
+        if n == 0 {
+            jcommit.start_tx()
+        }
+        i = n
+        jstate.tgt_set(state, i, lba)
+        jstate.s(state, jstate.J_COUNT, n + 1)
+        jmap.map_insert(state, lba, i)
+    } else {
+        jstate.s(state, J_HITS, jstate.g(state, J_HITS) + 1)
+    }
+    if jstate.g(state, jstate.J_STG) != 0 && i < jstate.stg_cap(state) {
+        jstate.copy_block(src, jstate.stg(state, i))
+        return true
+    }
+    if !blk.write(state, jstate.pay_blk(state, i), src) {
+        jstate.abort_journal(state)
+        g_pending[0] = 0
+        return false
+    }
+    jstate.hsh_set(state, i, jstate.block_hash(src))
     return true
 }
 
 fn write_blocks(state: u64, lba: u64, src: u64, n: u64) -> bool {
+    if jstate.aborted(state) {
+        return false
+    }
     var i: u64 = 0
-    if enabled(state) && g(state, J_DEPTH) != 0 {
+    if enabled(state) && jstate.g(state, jstate.J_DEPTH) != 0 {
         while i < n {
-            if !write(state, lba + i, src + i * BS) {
+            if !write(state, lba + i, src + i * jstate.BS) {
                 return false
             }
             i = i + 1
@@ -425,14 +249,14 @@ fn read(state: u64, lba: u64, dst: u64) -> bool {
     if dst == state + ksfs.FS_INODE_BUF {
         held_drop()
     }
-    if enabled(state) && g(state, J_DEPTH) != 0 {
-        let i: u64 = find(state, lba)
-        if i != KEIN {
-            if g(state, J_STG) != 0 && i < stg_cap(state) {
-                copy_block(stg(state, i), dst)
+    if enabled(state) && jstate.g(state, jstate.J_DEPTH) != 0 {
+        let i: u64 = jmap.find(state, lba)
+        if i != jmap.NONE {
+            if jstate.g(state, jstate.J_STG) != 0 && i < jstate.stg_cap(state) {
+                jstate.copy_block(jstate.stg(state, i), dst)
                 return true
             }
-            return blk.read(state, pay_blk(state, i), dst)
+            return blk.read(state, jstate.pay_blk(state, i), dst)
         }
     }
     return blk.read(state, lba, dst)
@@ -443,14 +267,14 @@ fn read_stream(state: u64, lba: u64, dst: u64) -> bool {
 }
 
 fn read_stream_span(state: u64, lba: u64, dst: u64, span: u64) -> bool {
-    if enabled(state) && g(state, J_DEPTH) != 0 {
-        let i: u64 = find(state, lba)
-        if i != KEIN {
-            if g(state, J_STG) != 0 && i < stg_cap(state) {
-                copy_block(stg(state, i), dst)
+    if enabled(state) && jstate.g(state, jstate.J_DEPTH) != 0 {
+        let i: u64 = jmap.find(state, lba)
+        if i != jmap.NONE {
+            if jstate.g(state, jstate.J_STG) != 0 && i < jstate.stg_cap(state) {
+                jstate.copy_block(jstate.stg(state, i), dst)
                 return true
             }
-            return blk.read(state, pay_blk(state, i), dst)
+            return blk.read(state, jstate.pay_blk(state, i), dst)
         }
     }
     return blk.read_stream_span(state, lba, dst, span)
@@ -459,13 +283,13 @@ fn read_stream_span(state: u64, lba: u64, dst: u64, span: u64) -> bool {
 fn abort(state: u64) {
     held_drop()
     iattr.flush()
-    let d: u64 = g(state, J_DEPTH)
+    let d: u64 = jstate.g(state, jstate.J_DEPTH)
     if d > 0 {
-        s(state, J_DEPTH, d - 1)
+        jstate.s(state, jstate.J_DEPTH, d - 1)
     }
-    if g(state, J_DEPTH) == 0 {
-        s(state, J_COUNT, 0)
-        s(state, J_FULL, 0)
+    if jstate.g(state, jstate.J_DEPTH) == 0 {
+        jstate.s(state, jstate.J_COUNT, 0)
+        jstate.s(state, jstate.J_FULL, 0)
     }
 }
 
@@ -473,12 +297,12 @@ fn commit(state: u64) -> bool {
     if !enabled(state) {
         return true
     }
-    let d: u64 = g(state, J_DEPTH)
+    let d: u64 = jstate.g(state, jstate.J_DEPTH)
     if d > 1 {
-        s(state, J_DEPTH, d - 1)
+        jstate.s(state, jstate.J_DEPTH, d - 1)
         return true
     }
-    s(state, J_DEPTH, 0)
+    jstate.s(state, jstate.J_DEPTH, 0)
     return persist(state)
 }
 
@@ -486,16 +310,16 @@ fn commit_lazy(state: u64) -> bool {
     if !enabled(state) {
         return true
     }
-    let d: u64 = g(state, J_DEPTH)
+    let d: u64 = jstate.g(state, jstate.J_DEPTH)
     if d > 1 {
-        s(state, J_DEPTH, d - 1)
+        jstate.s(state, jstate.J_DEPTH, d - 1)
         return true
     }
-    s(state, J_DEPTH, 0)
-    if !group_on(state) || g(state, J_FULL) == 1 {
+    jstate.s(state, jstate.J_DEPTH, 0)
+    if !group_on(state) || jstate.g(state, jstate.J_FULL) == 1 || jstate.aborted(state) {
         return persist(state)
     }
-    if g(state, J_COUNT) == 0 {
+    if jstate.g(state, jstate.J_COUNT) == 0 {
         return true
     }
     if g_pending[0] == 0 {
@@ -506,8 +330,12 @@ fn commit_lazy(state: u64) -> bool {
     return true
 }
 
+// Also the answer to "did everything reach the disk": never after an abort.
 fn flush_pending(state: u64) -> bool {
-    if g_pending[0] == 0 || g(state, J_DEPTH) != 0 {
+    if jstate.aborted(state) {
+        return false
+    }
+    if g_pending[0] == 0 || jstate.g(state, jstate.J_DEPTH) != 0 {
         return true
     }
     return persist(state)
@@ -522,127 +350,26 @@ fn persist(state: u64) -> bool {
     }
     if !ok {
         held_drop()
-        s(state, J_COUNT, 0)
-        s(state, J_FULL, 0)
+        jstate.s(state, jstate.J_COUNT, 0)
+        jstate.s(state, jstate.J_FULL, 0)
     }
     return ok
 }
 
 fn persist_run(state: u64) -> bool {
-    let n: u64 = g(state, J_COUNT)
+    if jstate.aborted(state) {
+        return false
+    }
+    let n: u64 = jstate.g(state, jstate.J_COUNT)
     if n == 0 {
         return true
     }
-    if g(state, J_FULL) == 1 {
-        s(state, J_COUNT, 0)
-        s(state, J_FULL, 0)
+    // An overfull transaction is dropped as a whole, never written in part.
+    if jstate.g(state, jstate.J_FULL) == 1 || !jcommit.commit_tx(state, n) {
         return false
     }
-    let seq: u64 = g(state, J_SEQ) + 1
-    s(state, J_SEQ, seq)
-
-    var m: u64 = 0
-    if g(state, J_STG) != 0 {
-        m = n
-        if m > stg_cap(state) {
-            m = stg_cap(state)
-        }
-    }
-    if m > 0 && m == n {
-        let h: u64 = hdr(state)
-        zero_words(h, HDR_BLOCKS * BS)
-        regio.write64(h + H_MAGIC, HEAD_MAGIC)
-        regio.write64(h + H_SEQ, seq)
-        regio.write64(h + H_COUNT, n)
-        var q: u64 = 0
-        while q < n {
-            regio.write64(h + BS + q * 8, tgt(state, q))
-            q = q + 1
-        }
-        s(state, J_STGRUNS, g(state, J_STGRUNS) + 1)
-        if !blk.write_run(state, head_blk(state), h, HDR_BLOCKS + n) {
-            return false
-        }
-    } else {
-        if m > 0 {
-            s(state, J_STGRUNS, g(state, J_STGRUNS) + 1)
-            if !blk.write_run(state, pay_blk(state, 0), stg(state, 0), m) {
-                return false
-            }
-        }
-        var k: u64 = 0
-        while k * 64 < n {
-            octets.zero(scratch(state), BS)
-            var j: u64 = 0
-            while j < 64 && k * 64 + j < n {
-                regio.write64(scratch(state) + j * 8, tgt(state, k * 64 + j))
-                j = j + 1
-            }
-            if !blk.write(state, tgt_blk(state, k), scratch(state)) {
-                return false
-            }
-            k = k + 1
-        }
-        octets.zero(scratch(state), BS)
-        regio.write64(scratch(state) + H_MAGIC, HEAD_MAGIC)
-        regio.write64(scratch(state) + H_SEQ, seq)
-        regio.write64(scratch(state) + H_COUNT, n)
-        if !blk.write(state, head_blk(state), scratch(state)) {
-            return false
-        }
-    }
-    var sum: u64 = FNV_OFF
-    sum = mix(sum, seq)
-    sum = mix(sum, n)
-    var i: u64 = 0
-    while i < m {
-        hsh_set(state, i, block_hash(stg(state, i)))
-        i = i + 1
-    }
-    i = 0
-    while i < n {
-        sum = mix(sum, tgt(state, i))
-        sum = mix(sum, hsh(state, i))
-        i = i + 1
-    }
-    octets.zero(scratch(state), BS)
-    regio.write64(scratch(state) + H_MAGIC, COMMIT_MAGIC)
-    regio.write64(scratch(state) + H_SEQ, seq)
-    regio.write64(scratch(state) + H_COUNT, n)
-    regio.write64(scratch(state) + H_SUM, sum)
-    if !blk.write(state, commit_blk(state), scratch(state)) {
-        return false
-    }
-    blk.flush(state)
-    s(state, J_TX, g(state, J_TX) + 1)
-
-    i = 0
-    while i < n {
-        if i < m {
-            var e: u64 = i + 1
-            while e < m && tgt(state, e) == tgt(state, e - 1) + 1 {
-                e = e + 1
-            }
-            s(state, J_STGRUNS, g(state, J_STGRUNS) + 1)
-            if !blk.write_run(state, tgt(state, i), stg(state, i), e - i) {
-                return false
-            }
-            i = e
-        } else {
-            if !blk.read(state, pay_blk(state, i), scratch2(state)) {
-                return false
-            }
-            if !blk.write(state, tgt(state, i), scratch2(state)) {
-                return false
-            }
-            i = i + 1
-        }
-    }
-    blk.flush(state)
-    octets.zero(scratch(state), BS)
-    blk.write(state, commit_blk(state), scratch(state))
-    s(state, J_COUNT, 0)
-    s(state, J_FULL, 0)
+    jstate.s(state, jstate.J_COUNT, 0)
+    jstate.s(state, jstate.J_FULL, 0)
     return true
 }
 
@@ -650,10 +377,10 @@ fn chunk(state: u64) -> bool {
     if !enabled(state) {
         return true
     }
-    if g(state, J_DEPTH) != 1 {
+    if jstate.g(state, jstate.J_DEPTH) != 1 {
         return true
     }
-    s(state, J_CHUNKS, g(state, J_CHUNKS) + 1)
+    jstate.s(state, J_CHUNKS, jstate.g(state, J_CHUNKS) + 1)
     let ok: bool = commit(state)
     begin(state)
     return ok
@@ -665,94 +392,18 @@ fn replay(state: u64, jstart: u64, jblocks: u64) -> u64 {
     if jstart == 0 || jblocks < BLOCKS_NEEDED {
         return 0
     }
-    s(state, J_START, jstart)
-    s(state, J_BLOCKS, jblocks)
-    if !blk.read(state, commit_blk(state), scratch(state)) {
-        return 0
-    }
-    if regio.read64(scratch(state) + H_MAGIC) != COMMIT_MAGIC {
-        return 0
-    }
-    let seq: u64 = regio.read64(scratch(state) + H_SEQ)
-    let n: u64 = regio.read64(scratch(state) + H_COUNT)
-    let sum: u64 = regio.read64(scratch(state) + H_SUM)
-    if n == 0 || n > MAX_SLOTS {
-        delete(state)
-        return 0
-    }
-    if !blk.read(state, head_blk(state), scratch(state)) {
-        return 0
-    }
-    if regio.read64(scratch(state) + H_MAGIC) != HEAD_MAGIC {
-        delete(state)
-        return 0
-    }
-    if regio.read64(scratch(state) + H_SEQ) != seq {
-        delete(state)
-        return 0
-    }
-    if regio.read64(scratch(state) + H_COUNT) != n {
-        delete(state)
-        return 0
-    }
-    var k: u64 = 0
-    while k * 64 < n {
-        if !blk.read(state, tgt_blk(state, k), scratch(state)) {
-            return 0
-        }
-        var j: u64 = 0
-        while j < 64 && k * 64 + j < n {
-            tgt_set(state, k * 64 + j, regio.read64(scratch(state) + j * 8))
-            j = j + 1
-        }
-        k = k + 1
-    }
-    var check: u64 = FNV_OFF
-    check = mix(check, seq)
-    check = mix(check, n)
-    var i: u64 = 0
-    while i < n {
-        if !blk.read(state, pay_blk(state, i), scratch2(state)) {
-            return 0
-        }
-        check = mix(check, tgt(state, i))
-        check = mix(check, block_hash(scratch2(state)))
-        i = i + 1
-    }
-    if check != sum {
-        delete(state)
-        return 0
-    }
-    i = 0
-    while i < n {
-        if !blk.read(state, pay_blk(state, i), scratch2(state)) {
-            return 0
-        }
-        if !blk.write(state, tgt(state, i), scratch2(state)) {
-            return 0
-        }
-        i = i + 1
-    }
-    blk.flush(state)
-    delete(state)
-    s(state, J_REPLAY, g(state, J_REPLAY) + 1)
-    s(state, J_RBLOCKS, n)
-    s(state, J_SEQ, seq)
-    return n
+    jstate.s(state, jstate.J_START, jstart)
+    jstate.s(state, jstate.J_BLOCKS, jblocks)
+    return jreplay.run(state)
 }
 
-fn clear(state: u64, jstart: u64, jblocks: u64) {
+// Forgets the old journal content (format). False if that did not reach the disk.
+fn clear(state: u64, jstart: u64, jblocks: u64) -> bool {
     held_drop()
     if jstart == 0 || jblocks < BLOCKS_NEEDED {
-        return
+        return true
     }
-    s(state, J_START, jstart)
-    s(state, J_BLOCKS, jblocks)
-    delete(state)
-}
-
-fn delete(state: u64) {
-    octets.zero(scratch(state), BS)
-    blk.write(state, commit_blk(state), scratch(state))
-    blk.flush(state)
+    jstate.s(state, jstate.J_START, jstart)
+    jstate.s(state, jstate.J_BLOCKS, jblocks)
+    return jcommit.release(state)
 }

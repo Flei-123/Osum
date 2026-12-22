@@ -11,6 +11,7 @@ Block layer bodies (RAM disk, ATA/AHCI/NVMe devices, sector cache, write-back, r
 - `blkcache`: cache allocation, expansion, hit/miss counters.
 - `blkflush`: lazy settle/touch, write-back flush and ordering.
 - `blkserve`: serving reads from cache, device reads (ahci/ata/nvme), flush.
+- `blklost`: counter of acknowledged writes that never reached the device.
 - `blkread` / `blkwrite`: public read/write paths (plain, crypt, mounted, raw, runs).
 
 Callers: file systems and drivers through the wrappers in `blk.fi`. Gates: `fsck`, `fsrobust`, `ahci`, `nvmeinit`, `diskfault`.

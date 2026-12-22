@@ -17,7 +17,8 @@ const FAULT_NONE: u64 = 0
 const FAULT_WRITE_ONCE: u64 = 1
 // Every write call from this one on fails (dead link, ATA timeout).
 const FAULT_WRITE_DEAD: u64 = 2
-// Write-behind loss: the write is acknowledged, the next flush reports it.
+// Write-behind loss: the write is acknowledged and dropped by a background
+// flush nobody looked at, so only the loss counter knows.
 const FAULT_WRITE_DEFERRED: u64 = 3
 // One flush fails and the drive drops what it had cached.
 const FAULT_FLUSH_ONCE: u64 = 4
@@ -29,7 +30,6 @@ static mut at: u64 = 0
 static mut writes: u64 = 0
 static mut flushes: u64 = 0
 static mut lost: u64 = 0
-static mut deferred: u64 = 0
 
 fn addr_cache(lba: u64) -> u64 {
     return (&cache[0]) as u64 + lba * BS
@@ -56,7 +56,6 @@ fn reset() {
     }
     inject(FAULT_NONE, 0)
     lost = 0
-    deferred = 0
 }
 
 // Arms fault `k` for the n-th write (or flush) call counted from now, 1-based.
@@ -77,7 +76,6 @@ fn ops(k: u64) -> u64 {
 
 fn power_cut() {
     copy(addr_media(0), addr_cache(0), SECTORS * BS)
-    deferred = 0
 }
 
 fn peek(lba: u64) -> u64 {
@@ -116,7 +114,6 @@ fn write_run(state: u64, lba: u64, src: u64, n: u64) -> bool {
     if kind == FAULT_WRITE_DEFERRED && writes == at {
         done = n / 2
         lost = lost + 1
-        deferred = 1
     }
     copy(src, addr_cache(lba), done * BS)
     return ok
@@ -138,10 +135,6 @@ fn flush(state: u64) -> bool {
         return false
     }
     copy(addr_cache(0), addr_media(0), SECTORS * BS)
-    if deferred != 0 {
-        deferred = 0
-        return false
-    }
     return true
 }
 
