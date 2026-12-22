@@ -893,6 +893,16 @@ class Fahrer:
                 return None
             ex = int(sp.group(n + 2)) - 10
             return (o[0] + ex, o[1] + int(m.group(2)) + 14, 0, 0)
+        if name.startswith("fplace"):
+            # Row N of the navigation pane (0 = Start). A plain launch opens Start, which has no file table, so a
+            # script picks a folder here before it asks for `ftab`.
+            m = last_2(r"explorer: rect id=24 kind=5 x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+            z = last_2(r"explorer: rows x=\d+ base=\d+ zh=(\d+)")
+            o = self.window("explorer")
+            if m is None or z is None or o is None:
+                return None
+            zh = int(z.group(1))
+            return (o[0] + int(m.group(1)), o[1] + int(m.group(2)) + int(name[6:]) * zh, int(m.group(3)), zh)
         if name in ("ftab", "fbaum"):
             art = 6 if name == "ftab" else 5
             m = last_2(r"explorer: rect id=\d+ kind=%d "
