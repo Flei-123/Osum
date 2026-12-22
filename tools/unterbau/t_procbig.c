@@ -112,6 +112,7 @@ int main(void)
     }
     if (d) closedir(d);
     CHECK("task_dir_count", entries == THREADS + 1, "entries=%d want %d", entries, THREADS + 1);
+    { struct stat ts; int r = stat(path, &ts); CHECK("task_dir_nlink", r == 0 && ts.st_nlink == (nlink_t)(2 + THREADS + 1), "r=%d nlink=%lu want %d", r, (unsigned long)ts.st_nlink, 2 + THREADS + 1); }
     CHECK("task_dir_lists_all", self_found && found[0] && found[1] && found[2], "self=%d t0=%d t1=%d t2=%d", self_found, found[0], found[1], found[2]);
     int good_stat = 1, good_status = 1, good_comm = 1;
     for (int i = 0; i < THREADS; i++) {

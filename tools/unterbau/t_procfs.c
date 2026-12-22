@@ -89,6 +89,7 @@ int main(void)
     { struct stat cg; errno = 0; CHECKC("sys_fs_cgroup_dir", stat("/sys/fs/cgroup", &cg) == 0 && S_ISDIR(cg.st_mode)); }
     { char tp[64]; snprintf(tp, sizeof tp, "/proc/self/task/%d/stat", (int)getpid()); errno = 0; n = slurp(tp, b, sizeof b); CHECKC("proc_task_self_stat", n > 0 && atoi(b) == (int)getpid()); }
     { DIR *d = opendir("/proc/self/task"); int found = 0; struct dirent *e; while (d && (e = readdir(d))) if (atoi(e->d_name) == (int)getpid()) found = 1; if (d) closedir(d); errno = 0; CHECKC("proc_task_lists_self", found); }
+    { int pfd = open("/proc", O_RDONLY | O_DIRECTORY); struct stat ts; int r = pfd >= 0 ? fstatat(pfd, "self/task/", &ts, 0) : -1; if (pfd >= 0) close(pfd); CHECK("proc_task_nlink_single", r == 0 && ts.st_nlink == 3, "r=%d nlink=%lu errno=%d", r, (unsigned long)ts.st_nlink, errno); }
     {
         /* /sys cache view must say what the CPU says: leaf 4 (Intel) or 0x8000001D (AMD, TOPOEXT); no cache info = no index0 (nothing invented) */
         unsigned ma = 0, ea = 0, eb = 0, ec = 0, ed = 0, xa = 0, xc = 0, lf = 0;
