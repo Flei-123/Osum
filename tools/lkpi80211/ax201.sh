@@ -131,7 +131,7 @@ hasnot "$D/qu.klar" "iwl: hw_rev" "qu: native iwl never probed the AX201"
 for name in iwlwifi-Qu-b0-hr-b0-77.ucode iwlwifi-Qu-c0-hr-b0-77.ucode iwlwifi-QuZ-a0-hr-b0-77.ucode; do
     has "$D/qu.klar" "drvstore: fw ok $name" "qu: kernel served $name"
 done
-has "$D/qu.klar" "lkpi: iwl firmware 3 of 3 pinned files served" "qu: module holds the full firmware set"
+has "$D/qu.klar" "lkpi: firmware 3 of 3 pinned files served" "qu: module holds the full firmware set"
 has "$D/qu.klar" "lkpi: Intel(R) Wireless WiFi driver for Linux" "qu: real iwlwifi initialised"
 hasre "$D/qu.klar" 'drvstore: bind lkpi-iwlwifi -> [0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f] 8086:a0f0' "qu: store binds lkpi-iwlwifi to the AX201"
 bind_at=$(grep -an 'drvstore: bind lkpi-iwlwifi' "$D/qu.klar" | head -1 | cut -d: -f1)
