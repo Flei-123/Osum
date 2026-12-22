@@ -112,3 +112,10 @@ for any app yet (S-010), so "same rules" includes that gap.
    on the device (the converter is still Python on the host), AppImage QEMU gate, absolute symlinks in debs
    (`std.safefs` refuses them: the converter must rewrite them).
 3. `.exe` through `runtime-wine`.
+
+## 8. Electron apps (VSCodium)
+
+VSCodium 1.143.17232 runs for a normal user in QEMU (gate `tools/vscodium/run.sh`: terminal pty, shell
+environment, open folder, edit + save, git), and its `.deb` converts with `runtime-glibc-debian13`. Not shippable
+yet: Chromium's sandbox does not start (`tools/vscodium/README.md`), so the test passes `--no-sandbox`; the
+converted package has not been installed through a launcher on OrientOS (stage 2b is missing).
