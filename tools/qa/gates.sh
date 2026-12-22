@@ -147,8 +147,14 @@ run_command() { # gate tree logfile -> exit code of the gate
     else (cd "$2" && bash -c "$cmd") > "$3" 2>&1; fi
 }
 
+known_red() { # gate: 0 when the last-green record says it was red on the base already
+    python3 -I $QA/lastgreen.py preexisting "$1" "$BASE" > /dev/null
+}
+
 run_counter() { # gate: the same gate on old main; recorded in $OUT/<gate>.old.rc
     local g=$1 script
+    # The verdict never reads the counter run of a known red, so running it only burns a second gate slot.
+    known_red "$g" && return 0
     script=$(redcheck_key "$g")
     ensure_old_tree || { echo "no old-main worktree" > "$OUT/$g.old.log"; return 0; }
     if [[ ! -f $OLD_TREE/tools/$script.sh ]]; then
