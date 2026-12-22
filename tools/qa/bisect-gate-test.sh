@@ -3,7 +3,9 @@
 # tools/qa/bisect-gate-test.sh -- self-test of bisect-gate.sh with the real gates.sh on a throwaway repo.
 set -uo pipefail
 QA=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+. "$QA/../lib/summary.sh"
+summary_begin QABISECT
+T=$(mktemp -d); trap 'rm -rf "$T"; summary_guard' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -40,5 +42,4 @@ grep -q "demo broke" "$T/red/demo.log" 2>/dev/null && ok "the log of a red gate 
 skipped=$(commit c6 'exit 125')
 verdict "a skipped gate is inconclusive" "inconclusive" "$good" "$skipped"
 
-echo "bisect-gate self-test: $pass passed, $fail failed"
-[[ $fail -eq 0 ]]
+summary_emit "$pass" "$fail" 5

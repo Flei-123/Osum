@@ -3,7 +3,9 @@
 # tools/qa/gates-jobs-test.sh -- gates.sh --jobs N runs at most N gates at once, red ones included.
 set -uo pipefail
 QA=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+. "$QA/../lib/summary.sh"
+summary_begin QAJOBS
+T=$(mktemp -d); trap 'rm -rf "$T"; summary_guard' EXIT
 LIMIT=2; GATE_COUNT=8
 export GATES_HEAVY=$T/no-heavy GATES_TIMES=$T/times.tsv GATES_LASTGREEN=$T/lastgreen.tsv
 
@@ -26,9 +28,8 @@ peak=$(sort -n "$T/seen" | tail -1)
 started=$(wc -l < "$T/seen")
 if [[ $started -eq $GATE_COUNT && $peak -le $LIMIT ]]; then
     echo "  OK    $started gates ran, at most $peak at once (limit $LIMIT)"
-    echo "gates-jobs self-test: 1 passed, 0 failed"
+    summary_emit 1 0
 else
     echo "  FAIL  $started of $GATE_COUNT gates ran, $peak at once (limit $LIMIT)"
-    echo "gates-jobs self-test: 0 passed, 1 failed"
-    exit 1
+    summary_emit 0 1
 fi
