@@ -28,7 +28,7 @@ def installed_targets(device, program):
 def upload(device, program, payload):
     """Puts `payload` into the stage directory and proves it arrived unchanged."""
     folder = stage_dir(program)
-    device.sh("mkdir -p " + folder)
+    device.make_dirs(folder)
     parts = []
     for offset in range(0, len(payload), CHUNK_BYTES):
         name = "part%02d" % len(parts)
@@ -100,6 +100,7 @@ def push(device, program, payload, log=print, sleep=time.sleep):
     for path in paths:
         place(device, staged, path)
         log("replaced " + path)
+    device.sh("rm " + staged)
     if restart(device, program, paths, running, sleep):
         log("restarted %d instance(s)" % len(running) if running else "not running, the next start uses the new build")
         return

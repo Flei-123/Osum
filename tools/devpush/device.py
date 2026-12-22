@@ -32,6 +32,14 @@ class BridgeDevice:
     def dev_mode_active(self):
         return "Dev mode: ACTIVE" in self.sh("jarvisctl dev")
 
+    def make_dirs(self, path):
+        # WHY: the device `mkdir` has no -p and would create a folder of that name.
+        parts = path.strip("/").split("/")
+        for depth in range(1, len(parts) + 1):
+            level = "/" + "/".join(parts[:depth])
+            if not self.exists(level):
+                self.sh("mkdir " + level)
+
     def exists(self, path):
         return self.sh("ls -l %s >/dev/null 2>&1 && echo yes || echo no" % path).strip() == "yes"
 

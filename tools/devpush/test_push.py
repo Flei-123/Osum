@@ -27,6 +27,9 @@ class FakeDevice:
     def dev_mode_active(self):
         return self.dev_mode
 
+    def make_dirs(self, path):
+        pass
+
     def exists(self, path):
         return path in self.files
 
@@ -53,6 +56,8 @@ class FakeDevice:
             self.files[words[2]] = self.files[words[1]]
             if "mv" in words:
                 self.files[words[-1]] = self.files.pop(words[2])
+        elif words[0] == "rm":
+            del self.files[words[1]]
         elif words[0] == "kill":
             del self.tasks[int(words[1])]
         elif words[-1] == "&":
@@ -107,6 +112,14 @@ class PushTest(unittest.TestCase):
         with self.assertRaises(DeviceError):
             push(device, b"new")
         self.assertEqual(device.files[APP], b"old-app")
+
+    def test_folders_are_made_level_by_level(self):
+        made = []
+        device = BridgeDevice(None)
+        device.exists = lambda path: path == "/var"
+        device.sh = made.append
+        device.make_dirs("/var/devpush/calc")
+        self.assertEqual(made, ["mkdir /var/devpush", "mkdir /var/devpush/calc"])
 
     def test_quotes_never_reach_the_device_shell(self):
         with self.assertRaises(DeviceError):
