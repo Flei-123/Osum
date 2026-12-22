@@ -4,10 +4,8 @@
 #include <asm/fpu/api.h>
 #include <asm/processor.h>
 #include <asm/tsc.h>
-#include <drm/intel/i915_drm.h>
 #include <drm/ttm/ttm_caching.h>
 #include <linux/dmi.h>
-#include <linux/ioport.h>
 #include <linux/kernel.h>
 #include <linux/pgtable.h>
 #include <linux/string.h>
@@ -24,11 +22,6 @@ struct cpuinfo_x86 boot_cpu_data = {
 
 unsigned int tsc_khz = 2000000;
 int oops_in_progress;
-
-/* Empty stolen resource by default: early boot does not reserve BIOS stolen separately, i915 falls back to BDSM. */
-struct resource intel_graphics_stolen_res = {
-	.name = "Graphics Stolen Memory",
-};
 
 bool pat_enabled(void)
 {

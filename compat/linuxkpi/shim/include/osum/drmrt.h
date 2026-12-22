@@ -20,4 +20,7 @@ int lkpi_kms_client_attach(void);
 int lkpi_drm_files_attach(void);
 void lkpi_drm_files_detach(void);
 
+/* Fills intel_graphics_stolen_res for an Intel VGA function; does nothing for any other (intel_stolen.c). */
+void lkpi_intel_stolen_reserve(void);
+
 #endif

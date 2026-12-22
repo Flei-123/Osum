@@ -3,9 +3,9 @@
 # Gate lkpii915load: the unmodified i915 driver as a signed store package, loaded, probed and unloaded, on the host harness and in
 # QEMU. QEMU has no Intel GPU, so the package is built with a test id: the driver binds the "edu" device and sees a Kaby Lake
 # (8086:5916). It runs its real probe up to the first register read (the GVT-g check at BAR0+0x78000) and stops soon after: in QEMU
-# because the edu BAR is smaller than the register window. On the host (16 MiB BAR) it passes the host bridge (read through the
-# chipset window) and stops at the GGTT mapping; without the window it stops at "bridge device not found". Then it must undo
-# everything. QEMU's own trace is the witness for the register read, the q35 chipset ids for the kernel's window.
+# because the edu BAR is smaller than the register window. On the host (16 MiB BAR, KBL config space) the probe runs to the end:
+# host bridge through the chipset window, stolen memory and GGTT from the GPU's GMCH control; without the window it stops at
+# "bridge device not found", with a zero GMCH control at the GGTT mapping. Unload undoes everything. QEMU's own trace is the witness for the register read, the q35 chipset ids for the kernel's window.
 # Env: KERNEL=<prebuilt .mb>, LOAD_KEEP=<dir> (keep the logs).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -28,7 +28,8 @@ TEST_ID=0x8086,0x5916,0x030000
 VGPU_CHECK=78000
 FOUND="Found KABYLAKE/ULT (device ID 5916)"
 STOP="failed to map registers"
-HOST_STOP="Failed to map the ggtt page table"
+GGTT_FAIL="Failed to map the ggtt page table"
+STOLEN="Intel graphics stolen memory: 32 MiB at 0x7c000000"
 NO_BRIDGE="bridge device not found"
 ENOMEM=-12
 # What QEMU's q35 board has at 00:00.0 and 00:1f.0.
@@ -44,12 +45,17 @@ lkpi_link_harness "$D/m/linuxkpi.o" "$D/m/i915_drv.o" "$D/harness" > "$D/hc.txt"
 timeout 60 "$D/harness" ok > "$D/r-host.txt" 2>&1
 has "$D/r-host.txt" "$FOUND" "host: i915 identifies the chip"
 hasnot "$D/r-host.txt" "$NO_BRIDGE" "host: i915 reads the host bridge through the chipset window"
-has "$D/r-host.txt" "$HOST_STOP" "host: probe gets past the bridge to the GGTT mapping"
-has "$D/r-host.txt" "i915: probe failed $ENOMEM" "host: probe ends there"
+has "$D/r-host.txt" "$STOLEN" "host: stolen memory comes from the GPU's GMCH control and BSM"
+has "$D/r-host.txt" "Initialized i915" "host: the probe runs to the end"
 has "$D/r-host.txt" "harness: exit ok open=0 freedenied=0" "host: every frame returned after unload"
-hasnot "$D/r-host.txt" "lkpi: WARNING" "host: Linux complains about nothing on the way out"
+# The registers are fake, so i915 warns about hardware that does not answer; a warning from the shim itself is a shim fault
+# (a modeset lock taken twice on the one stack spins forever).
+hasnot "$D/r-host.txt" "lkpi: WARNING drmrt/" "host: the shim complains about nothing"
 timeout 60 "$D/harness" ok nochipset > "$D/r-nochipset.txt" 2>&1
 has "$D/r-nochipset.txt" "$NO_BRIDGE" "counter-proof: without the chipset window i915 finds no host bridge"
+timeout 60 "$D/harness" ok nogmch > "$D/r-nogmch.txt" 2>&1
+has "$D/r-nogmch.txt" "$GGTT_FAIL" "counter-proof: a zero GMCH control gives no GGTT"
+hasnot "$D/r-nogmch.txt" "graphics stolen memory" "counter-proof: and no stolen memory"
 lkpi_cc_drvmain "$D/drv/drvmain.o" i915 && ld -r -o "$D/noid.o" "$D/drv"/*.o && lkpi_link_harness "$D/m/linuxkpi.o" "$D/noid.o" "$D/noid" > "$D/hc.txt" 2>&1 || bad "driver without the test id does not link"
 timeout 60 "$D/noid" ok > "$D/r-noid.txt" 2>&1
 grep -qF "no matching device 1234:1111" "$D/r-noid.txt" && ! grep -qF "$FOUND" "$D/r-noid.txt" && ok "counter-proof: without the test id i915 does not bind" || bad "counter-proof: driver without the test id"

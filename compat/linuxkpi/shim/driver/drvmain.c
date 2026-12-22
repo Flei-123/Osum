@@ -39,6 +39,7 @@ int lkpi_module_init(u64 state)
 #endif
 	lkpi_pci_chipset_window(read_chipset);
 	report_chipset();
+	lkpi_intel_stolen_reserve();
 	rc = LKPI_DRIVER_INIT();
 	if (rc)
 		return rc;

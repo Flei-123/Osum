@@ -55,7 +55,7 @@ set of compile functions that the ladders, this gate, `drmlib` and the module bu
 
 `load.sh` (gate `lkpii915load`, QEMU + host harness): the unmodified i915 as a signed store package. QEMU has no Intel GPU, so the package is built with a
 test id (`LKPI_TEST_PCI_ID`, `compat/linuxkpi/build.sh`) and the `edu` device stands in for a Kaby Lake. Checked: chip identified, first register read seen in the
-QEMU trace, clean way out of the failed probe, second load. `LOAD_KEEP=<dir>` keeps the logs, `KERNEL=<file.mb>` skips the kernel build.
+QEMU trace, clean way out of the failed probe, second load; on the host the whole probe (stolen memory, GGTT, KMS client) and unload. `LOAD_KEEP=<dir>` keeps the logs, `KERNEL=<file.mb>` skips the kernel build.
 
 Header search order: real DRM headers first (the shim has no `drm/` headers), then the shim, then
 user-ABI headers from the tree. Nothing in the tree is patched; a header the shim lacks is a measured gap, never a silent fallback.

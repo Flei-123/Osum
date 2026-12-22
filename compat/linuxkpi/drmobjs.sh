@@ -81,7 +81,8 @@ lkpi_link_harness() {
 	objcopy --redefine-sym module_init=shim_module_init --redefine-sym module_exit=shim_module_exit "$1" "$3.kpi.o"
 	objcopy --redefine-sym module_init=driver_module_init --redefine-sym module_exit=driver_module_exit "$2" "$3.drv.o"
 	"$LKPI_CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror "-I$inc" \
-		compat/linuxkpi/hosttest/harness.c compat/linuxkpi/hosttest/fake_gc.c "$3.kpi.o" "$3.drv.o" -o "$3"
+		compat/linuxkpi/hosttest/harness.c compat/linuxkpi/hosttest/fake_gc.c \
+		compat/linuxkpi/hosttest/fake_ports.c "$3.kpi.o" "$3.drv.o" -o "$3"
 }
 
 # lkpi_drm_tree <work-dir>: prints the path of the verified pinned tree (LKPI_TREE: one the caller already has).

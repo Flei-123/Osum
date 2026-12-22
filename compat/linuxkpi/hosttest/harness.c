@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <osum/osum_if.h>
 #include "fake_gc.h"
+#include "fake_ports.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -24,6 +25,9 @@ pgprot_t pgprot_noncached(pgprot_t prot);
 #define VRAM_BYTES (16ULL << 20)
 #define GUARD_BYTES (64ULL << 10)
 #define REG_BYTES 4096ULL
+/* A Kaby Lake GPU's config space: 8 MiB GGTT, 32 MiB stolen memory at the base BSM names (bit 0 is its lock). */
+#define KBL_GMCH_CTRL 0x01c0ULL
+#define KBL_BSM 0x7c000001ULL
 #define STATE_BYTES (OSUM_CTX_OFFSET + 256)
 #define POOL_FRAMES 8192ULL
 #define MAX_RUNS 64
@@ -97,6 +101,8 @@ static u64 pool_next;
 static u64 command_reg;
 /* "nochipset" as second argument: a kernel that refuses the chipset window (counter-proof). */
 static u64 platform_present = 1;
+/* "nogmch": a GPU whose GMCH control and BSM read zero, so it has neither a GGTT nor stolen memory (counter-proof). */
+static u64 gmch_present = 1;
 static u64 ioremap_denied;
 static u64 ioremap_attr_calls[3];
 static u64 frames_denied;
@@ -226,6 +232,10 @@ u64 k_pcicfg_read(u64 offset)
 		return command_reg;
 	if (offset == 8)
 		return 0x03800000ULL | cur->revision;
+	if (offset == 0x50)
+		return gmch_present ? KBL_GMCH_CTRL : 0;
+	if (offset == 0x5c)
+		return gmch_present ? KBL_BSM : 0;
 	return 0;
 }
 
@@ -439,7 +449,7 @@ u64 k_shm_frame(u64 state, u64 shm, u64 index)
 }
 
 /* The kernel's /dev/dri routing is exercised in QEMU (gate drmfiles); on the host no system call is ever being served. */
-u64 k_drm_files_register(const void *ops)
+u64 k_drm_files_register(const struct osum_drm_files *ops)
 {
 	(void)ops;
 	return 0;
@@ -695,7 +705,9 @@ void harness_main(u64 *sp)
 	for (i = 0; i < sizeof(variants) / sizeof(variants[0]); i++) {
 		if (str_eq(argv[1], variants[i].name)) {
 			reset_state();
+			fake_ports_install();
 			platform_present = !(argc > 2 && str_eq(argv[2], "nochipset"));
+			gmch_present = !(argc > 2 && str_eq(argv[2], "nogmch"));
 			run_variant(&variants[i]);
 			sys_exit(0);
 		}
