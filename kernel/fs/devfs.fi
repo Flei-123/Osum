@@ -28,7 +28,8 @@ import drv.video.v4l2.v4l2dev
 export { ops, node_root, link_shm, LINK_PERM, LINK_NOENT, LINK_EXIST, LINK_MLINK, D_TTY, D_FB, D_CONSOLE, is_tty, is_fb, rdev_of, is_ptmx, pts_slot, shm_slot, full_path_in_shm, is_shm_tree, is_shm_root, shm_node, is_sink, zero_fill, D_NULL, D_ZERO }
 
 const SHM_SLOTS: u64 = 2
-const SHM_ALIAS_DELTA: u64 = 0x400
+// Name slot 0 of every shm object, then slot 1 (a hard link): USHM_MAX * SHMN_SLOT apart.
+const SHM_ALIAS_DELTA: u64 = 0x8000
 const LINK_PERM: u64 = 1
 const LINK_NOENT: u64 = 2
 const LINK_EXIST: u64 = 3
@@ -110,10 +111,10 @@ fn shm_node(i: u64) -> u64 {
 }
 
 fn shm_slot(node: u64) -> u64 {
-    if node >= SHM_BASE && node < SHM_BASE + unixsock.USHM_PAGED {
+    if node >= SHM_BASE && node < SHM_BASE + unixsock.USHM_MAX {
         return node - SHM_BASE
     }
-    return unixsock.USHM_PAGED
+    return unixsock.USHM_MAX
 }
 
 fn shm_name_addr(state: u64, i: u64) -> u64 {
@@ -132,7 +133,7 @@ fn shm_slot_addr(state: u64, i: u64, slot: u64) -> u64 {
 }
 
 fn shm_slot_set(state: u64, i: u64, slot: u64) -> bool {
-    return i < unixsock.USHM_PAGED && kstate.get8(shm_slot_addr(state, i, slot)) != 0 && unixsock.shm_used(state, i) != 0
+    return i < unixsock.USHM_MAX && kstate.get8(shm_slot_addr(state, i, slot)) != 0 && unixsock.shm_used(state, i) != 0
 }
 
 fn shm_named(state: u64, i: u64) -> bool {
@@ -141,13 +142,13 @@ fn shm_named(state: u64, i: u64) -> bool {
 
 fn shm_find(state: u64, name: u64) -> u64 {
     var i: u64 = 0
-    while i < unixsock.USHM_PAGED {
+    while i < unixsock.USHM_MAX {
         if shm_slot_of(state, i, name) < SHM_SLOTS {
             return i
         }
         i = i + 1
     }
-    return unixsock.USHM_PAGED
+    return unixsock.USHM_MAX
 }
 
 fn shm_slot_of(state: u64, i: u64, name: u64) -> u64 {
@@ -214,10 +215,10 @@ fn link_shm(state: u64, from: u64, to: u64) -> u64 {
         return LINK_PERM
     }
     let i: u64 = shm_find(state, src)
-    if i >= unixsock.USHM_PAGED {
+    if i >= unixsock.USHM_MAX {
         return LINK_NOENT
     }
-    if shm_find(state, dst) < unixsock.USHM_PAGED {
+    if shm_find(state, dst) < unixsock.USHM_MAX {
         return LINK_EXIST
     }
     let slot: u64 = shm_free_slot(state, i)
@@ -450,7 +451,7 @@ fn d_lookup(state: u64, m: u64, path: u64) -> u64 {
             return D_SHM
         }
         let si: u64 = shm_find(state, shm_n)
-        if si >= unixsock.USHM_PAGED {
+        if si >= unixsock.USHM_MAX {
             return 0
         }
         return SHM_BASE + si
@@ -552,7 +553,7 @@ fn shm_readdir(state: u64, index: u64, out: u64) -> u64 {
     }
     var want: u64 = index - 2
     var i: u64 = 0
-    while i < unixsock.USHM_PAGED {
+    while i < unixsock.USHM_MAX {
         var slot: u64 = 0
         while slot < SHM_SLOTS {
             if shm_slot_set(state, i, slot) {
@@ -627,7 +628,7 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         if node == D_ROOT || node == D_PTS || node == D_SHM || node == devdri.D_DRI {
             return vfsops.N_DIR
         }
-        if shm_slot(node) < unixsock.USHM_PAGED {
+        if shm_slot(node) < unixsock.USHM_MAX {
             return vfsops.N_FILE
         }
         if pts_slot(node) < tty.MAX_TTY {
@@ -645,7 +646,7 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         if is_block(node) {
             return blk.blocks_on(state, block_of(node)) * BS
         }
-        if shm_slot(node) < unixsock.USHM_PAGED {
+        if shm_slot(node) < unixsock.USHM_MAX {
             return unixsock.shm_size(state, shm_slot(node))
         }
         return 0
@@ -669,7 +670,7 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         if node == D_ROOT || node == D_PTS {
             return 493
         }
-        if shm_slot(node) < unixsock.USHM_PAGED {
+        if shm_slot(node) < unixsock.USHM_MAX {
             return 438
         }
         if node == D_NULL || node == D_ZERO || node == D_FULL || node == D_TTY
@@ -1070,8 +1071,8 @@ fn d_create(state: u64, m: u64, path: u64, art: u64) -> u64 {
     if !shm_plain_name(nm) {
         return 0
     }
-    let i: u64 = unixsock.shm_new(state)
-    if i >= unixsock.USHM_PAGED {
+    let i: u64 = unixsock.shm_new_any(state)
+    if i >= unixsock.USHM_MAX {
         return 0
     }
     shm_copy_name(state, i, 0, nm)
@@ -1086,7 +1087,7 @@ fn d_unlink(state: u64, m: u64, path: u64) -> u64 {
         return 1
     }
     let i: u64 = shm_find(state, nm)
-    if i >= unixsock.USHM_PAGED {
+    if i >= unixsock.USHM_MAX {
         return 2
     }
     kstate.set8(shm_slot_addr(state, i, shm_slot_of(state, i, nm)), 0 as u8)
