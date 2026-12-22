@@ -36,6 +36,7 @@ SMP_t_loopboot=${SMP_t_loopboot:-4}
 SMP_t_vforkedge=${SMP_t_vforkedge:-2}
 SMP_t_lostwrite=${SMP_t_lostwrite:-4}
 SMP_t_sockfree=${SMP_t_sockfree:-4}
+SMP_t_createrace=${SMP_t_createrace:-4}
 SMP_t_sockshare=${SMP_t_sockshare:-4}
 SMP_t_shmclose=${SMP_t_shmclose:-4}
 SMP_t_fdclose=${SMP_t_fdclose:-4}
