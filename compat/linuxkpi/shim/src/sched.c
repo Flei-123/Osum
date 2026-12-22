@@ -353,6 +353,7 @@ long schedule_timeout_uninterruptible(long timeout)
 
 int cond_resched(void)
 {
+	lkpi_time_poll();
 	return 0;
 }
 

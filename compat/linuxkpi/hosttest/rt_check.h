@@ -6,4 +6,7 @@
 void check(bool ok, const char *what);
 /* rt_deferred_paths.c: wait queues, hrtimers, tasklets, completions on the real sched.c/time.c. */
 void deferred_paths(void);
+/* rt_poll_paths.c: busy waits and delays. rt_clock_step: what each kernel clock read adds (0 = the clock stands). */
+void poll_paths(void);
+void rt_clock_step(unsigned long long ns);
 #endif

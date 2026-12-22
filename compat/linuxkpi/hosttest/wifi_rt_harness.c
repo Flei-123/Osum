@@ -94,6 +94,11 @@ void check(bool ok, const char *what)
 	out("\n");
 }
 
+void rt_clock_step(unsigned long long ns)
+{
+	clock_step_ns = ns;
+}
+
 /* The shim treats a kernel clock read of 0 as invalid, so the fake clock starts one second in. */
 u64 k_clock_ns(void)
 {
@@ -414,15 +419,15 @@ static void time_paths(void)
 	unsigned long j0;
 
 	before = ktime_get_ns();
-	fake_clock_ns = before + 50 * TEST_NS_PER_MS;
-	check(ktime_get_ns() == fake_clock_ns, "kernel clock ahead of shim time wins");
+	fake_clock_ns = before + 50 * TEST_NS_PER_MS - TEST_CLOCK_START_NS;
+	check(ktime_get_ns() == fake_clock_ns + TEST_CLOCK_START_NS, "kernel clock ahead of shim time wins");
 	check(ktime_get_boottime_ns() == ktime_get_ns(), "boottime equals monotonic");
 	check(ktime_get_real_seconds() > LKPI_REAL_EPOCH_SECONDS_MIN, "real time sits on top of the epoch base");
 	j0 = jiffies;
-	fake_clock_ns = ktime_get_ns() + 40 * TEST_NS_PER_MS;
+	fake_clock_ns = ktime_get_ns() + 40 * TEST_NS_PER_MS - TEST_CLOCK_START_NS;
 	msleep(1);
 	check(jiffies >= j0 + TEST_ABSORBED_JIFFIES, "sleep absorbs elapsed kernel time into jiffies");
-	check(ktime_get_ns() >= fake_clock_ns, "shim time has caught up with the kernel clock");
+	check(ktime_get_ns() >= fake_clock_ns + TEST_CLOCK_START_NS, "shim time has caught up with the kernel clock");
 	j0 = jiffies;
 	udelay(1);
 	check(jiffies == j0, "short delay stays below one jiffy");
@@ -540,7 +545,7 @@ static void poll_tick_paths(void)
 	for (i = 0; i < TEST_POLL_ROUNDS; i++)
 		lkpi_time_tick();
 	check(jiffies == j0, "polling ticks never run jiffies ahead of a stopped kernel clock");
-	fake_clock_ns = ktime_get_ns() + TEST_CATCHUP_JIFFIES * LKPI_NS_PER_JIFFY;
+	fake_clock_ns = ktime_get_ns() + TEST_CATCHUP_JIFFIES * LKPI_NS_PER_JIFFY - TEST_CLOCK_START_NS;
 	lkpi_time_tick();
 	check(jiffies >= j0 + TEST_CATCHUP_JIFFIES - 1 && jiffies <= j0 + TEST_CATCHUP_JIFFIES + 1,
 	      "a polling tick catches jiffies up with the kernel clock and no further");
@@ -643,6 +648,7 @@ int main_entry(void)
 	devres_paths();
 	firmware_paths();
 	deferred_paths();
+	poll_paths();
 	out_num("checks=", checks);
 	out_num("failures=", failures);
 	return failures ? 1 : 0;

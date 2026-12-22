@@ -44,6 +44,10 @@ void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);
 void lkpi_work_hold(void);
 void lkpi_work_release(void);
+/* Counts held ww_mutexes (drmrt/ww_mutex.c). While one is held, a delay (msleep, usleep_range, yield) starts no work item: the item
+ * would want the same modeset lock, and on one stack the sleeping holder cannot resume to drop it. Waits for a completion
+ * still run work, since that is what completes them. */
+void lkpi_delay_locks_add(int delta);
 void lkpi_time_advance_ns(u64 ns, bool sleeping);
 void lkpi_time_sleep_ns(u64 ns);
 void lkpi_time_tick(void);

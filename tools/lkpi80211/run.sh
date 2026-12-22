@@ -132,7 +132,9 @@ rtmutant sleepdefaultactive src/irq.c "slots[i].active = false;
 rtmutant cancelnoop src/sched.c "	unlink(&work->entry);
 	return was_pending;" "	return was_pending;"
 rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout" "timeout"
-rtmutant timeoutzero src/sched.c "	while (left > 0)
+rtmutant delaylocked src/time.c "bool holds_work = delay_locks != 0;" "bool holds_work = false;"
+rtmutant relaxnopoll src/time.c $'void lkpi_time_poll(void)\n{\n\tlkpi_time_advance_ns(0, false);' $'void lkpi_time_poll(void)\n{'
+rtmutant timeoutzero src/sched.c "	while (left > 0 && !lkpi_task_woken)
 		left = lkpi_wait_slice(NULL, left);" "	(void)left;"
 rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
 rtmutant clockzero src/time.c "if (!now || now < kernel_clock_good_ns) {" "if (0) {"
@@ -163,7 +165,7 @@ rtmutant wakeexclusive src/waitq.c $'if (nr_exclusive && !--nr_exclusive)\n\t\t\
 rtmutant wokenkeep src/waitq.c $'\twq_entry->flags &= ~WQ_FLAG_WOKEN;\n\treturn timeout;' $'\treturn timeout;'
 rtmutant bitgiveup src/waitq.c "return test_bit(bit, word) ? -EINTR : 0;" "return 0;"
 rtmutant randombelow src/random.c "return product >> 32;" "return product;"
-rtmutant rawclock src/time.c $'u64 ktime_get_raw_ns(void)\n{\n\treturn lkpi_time_ns();' $'u64 ktime_get_raw_ns(void)\n{\n\treturn 0;'
+rtmutant rawclock src/time.c $'u64 ktime_get_raw_ns(void)\n{\n\treturn monotonic_ns();' $'u64 ktime_get_raw_ns(void)\n{\n\treturn 0;'
 rtmutant msleepint src/time.c $'unsigned long msleep_interruptible(unsigned int msecs)\n{\n\tmsleep(msecs);' $'unsigned long msleep_interruptible(unsigned int msecs)\n{\n\t(void)msecs;'
 rtmutant trywait src/sched.c $'bool try_wait_for_completion(struct completion *c)\n{\n\tif (!c->done)\n\t\treturn false;' $'bool try_wait_for_completion(struct completion *c)\n{\n\tif (0)\n\t\treturn false;'
 python3 -I tools/lkpi80211/synccheck.py "$SHIM/include/osum/macplan_ops.h" lib/wlan/macplan.fi > "$T/sync.out" 2>&1 && ok "macplan op numbers in the shim header equal lib/wlan/macplan.fi" || { bad "op numbers differ"; head -5 "$T/sync.out"; }

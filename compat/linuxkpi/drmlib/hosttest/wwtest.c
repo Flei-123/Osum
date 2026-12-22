@@ -6,9 +6,18 @@
 #include "drmtest.h"
 
 static struct dma_resv res_a, res_b, res_c;
+/* The shim clock's side (time.c is not part of this harness): it counts held mutexes to keep work items off the stack. */
+static int reported_held;
 static struct ww_acquire_ctx older, younger;
 static int hook_runs;
 static struct dma_resv *hook_unlocks;
+
+void lkpi_delay_locks_add(int delta);
+
+void lkpi_delay_locks_add(int delta)
+{
+	reported_held += delta;
+}
 
 static void holder_finishes(void)
 {
@@ -43,6 +52,7 @@ static void test_context_bookkeeping(void)
 	drmtest_check(dma_resv_lock(&res_a, &older) == 0 && older.acquired == 1, "ww_mutex: a context counts the locks it holds");
 	drmtest_check(dma_resv_lock(&res_a, &older) == -EALREADY, "ww_mutex: locking again under the same context is -EALREADY");
 	drmtest_check(dma_resv_lock(&res_b, &older) == 0 && older.acquired == 2, "ww_mutex: the second lock counts too");
+	drmtest_check(reported_held == 2, "ww_mutex: the clock hears of every held mutex");
 	dma_resv_unlock(&res_a);
 	drmtest_check(older.acquired == 1, "ww_mutex: unlock gives the count back");
 	dma_resv_unlock(&res_b);
@@ -102,6 +112,7 @@ void test_ww_mutex(void)
 	test_older_waits();
 	test_no_locks_never_dies();
 	test_wait_without_holder_progress();
+	drmtest_check(reported_held == 0, "ww_mutex: every mutex reported as held was given back");
 	ww_acquire_fini(&younger);
 	ww_acquire_fini(&older);
 }

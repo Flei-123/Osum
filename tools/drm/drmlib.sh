@@ -108,6 +108,7 @@ mutant "fence array counts every member in any-mode" drivers/dma-buf/dma-fence-a
 mutant "fence chain ignores an unsignaled fence" drivers/dma-buf/dma-fence-chain.c 'if (!dma_fence_is_signaled(f)) {' 'if (0) {'
 rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'if (ctx && ctx->acquired && holder_is_older(lock, ctx))' 'if (ctx && ctx->acquired && holder_is_older(lock, ctx) && 0)'
 rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acquired++;' '(void)ctx;'
+rt_mutant "ww_mutex does not report held mutexes to the clock" ww_mutex.c 'lkpi_delay_locks_add(1);' '(void)0;'
 rt_mutant "ww_mutex accepts the same context twice" ww_mutex.c 'if (ctx && lock->ctx == ctx)' 'if (0)'
 mutant "radix-tree rcu free leaks nodes" lib/radix-tree.c 'kmem_cache_free(radix_tree_node_cachep, node);' '(void)node;'
 mutant "idr_destroy leaks tree nodes" lib/radix-tree.c 'radix_tree_free_nodes(node);' '(void)node;'

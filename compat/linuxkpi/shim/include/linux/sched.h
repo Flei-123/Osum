@@ -50,7 +50,8 @@ static inline struct pid *task_tgid(struct task_struct *task) { return get_task_
 void schedule(void);
 long schedule_timeout(long timeout);
 long io_schedule_timeout(long timeout);
-static inline void yield(void) { schedule(); }
+/* Gives up the CPU without waiting for anything: a delay, not a wait (time.c). */
+void yield(void);
 long schedule_timeout_uninterruptible(long timeout);
 int wake_up_process(struct task_struct *p);
 int cond_resched(void);

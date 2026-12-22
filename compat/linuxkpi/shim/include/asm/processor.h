@@ -22,8 +22,9 @@ struct cpuinfo_x86 { struct cpuinfo_topology topo; union { struct { u8 x86_model
 extern struct cpuinfo_x86 boot_cpu_data;
 /* The shim models one CPU: every logical CPU reads the boot CPU's data. */
 #define cpu_data(cpu) boot_cpu_data
-/* PAUSE: tells the CPU this is a spin-wait loop. */
-#define cpu_relax() __asm__ volatile("pause" ::: "memory")
+void lkpi_time_poll(void);
+/* PAUSE: tells the CPU this is a spin-wait loop. The poll lets a jiffies deadline in that loop expire (time.c). */
+#define cpu_relax() do { __asm__ volatile("pause" ::: "memory"); lkpi_time_poll(); } while (0)
 #define static_cpu_has(feature) boot_cpu_has(feature)
 #define X86_FEATURE_CLFLUSH 19
 #define X86_FEATURE_PAT 16

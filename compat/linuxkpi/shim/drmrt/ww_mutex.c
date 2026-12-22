@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ww_mutex of the serialized shim runtime: the wait-die rules of kernel/locking/ww_mutex.h (the older context waits, a
 // younger one that already holds locks gets -EDEADLK, the same context twice gets -EALREADY) on the shim's flag mutex.
+#include "../src/lkpi_common.h"
 #include <linux/ww_mutex.h>
 #include <linux/errno.h>
 #include <osum/drmrt.h>
@@ -26,6 +27,7 @@ static bool holder_is_older(const struct ww_mutex *lock, const struct ww_acquire
 static void take(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 {
 	lock->base.locked = 1;
+	lkpi_delay_locks_add(1);
 	if (ctx) {
 		lock->ctx = ctx;
 		ctx->acquired++;
@@ -80,6 +82,8 @@ int ww_mutex_trylock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 
 void ww_mutex_unlock(struct ww_mutex *lock)
 {
+	if (lock->base.locked)
+		lkpi_delay_locks_add(-1);
 	if (lock->ctx) {
 		if (lock->ctx->acquired)
 			lock->ctx->acquired--;
