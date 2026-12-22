@@ -13,6 +13,8 @@ import sys.sysuser
 import sys.sysnet
 import sched.proc.procfault
 import sched.proc.procspace
+import sched.proc.procmap
+import mm.mmlock
 import libc.regio
 
 export {
@@ -352,12 +354,33 @@ fn unshare_range(state: u64, tracee: u64, addr: u64) -> bool {
         && procspace.unshare_anon(state, tracee, addr + WORD_BYTES - 1)
 }
 
+// A breakpoint goes into read-only text, which every other kernel write refuses (PAGE_WRITE). The caller
+// has made the page private (unshare_range), so it may be written past its protection bits.
+fn poke_protected(state: u64, tracee: u64, addr: u64, data: u64) -> bool {
+    var i: u64 = 0
+    while i < WORD_BYTES {
+        let irq: u64 = mmlock.mm_lock(state)
+        let phys: u64 = procmap.translate(state, tracee, addr + i)
+        let writable: bool = phys != 0 && !procmap.cow_pending(state, tracee, addr + i)
+        if writable {
+            kstate.set8(phys, ((data >> (i * 8)) & 255) as u8)
+        }
+        mmlock.mm_unlock(state, irq)
+        if !writable {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
 fn poke_word(state: u64, tracee: u64, addr: u64, data: u64) -> u64 {
     if !unshare_range(state, tracee, addr) {
         return fail(errno.E_IO)
     }
     var word: u64 = data
-    if !sysuser.copy_out(state, tracee, addr, (&word) as u64, WORD_BYTES) {
+    if !sysuser.copy_out(state, tracee, addr, (&word) as u64, WORD_BYTES)
+        && !poke_protected(state, tracee, addr, data) {
         return fail(errno.E_IO)
     }
     return 0
