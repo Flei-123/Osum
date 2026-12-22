@@ -69,6 +69,10 @@ int main(void)
     sigaction(SIGILL, &sa, 0);
     got = 0; if (sigsetjmp(jb, 1) == 0) { __asm__ volatile("ud2"); }
     CHECK("sigill_ud2", got == SIGILL, "SIGILL not delivered (got %d)", got);
+    /* int3 is how Chromium's CHECK and debuggers trap: SIGTRAP, not SIGSEGV */
+    sigaction(SIGTRAP, &sa, 0);
+    got = 0; if (sigsetjmp(jb, 1) == 0) { __asm__ volatile("int3"); }
+    CHECK("sigtrap_int3", got == SIGTRAP, "SIGTRAP not delivered (got %d)", got);
 
     /* alternate stack: needed to handle stack overflow */
     stack_t ss = { .ss_sp = altstk, .ss_size = sizeof altstk, .ss_flags = 0 };

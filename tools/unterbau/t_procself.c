@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <elf.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 
 extern char **environ;
 
@@ -72,12 +74,46 @@ static void test_io_mounts_rollup(void)
     CHECK("rollup_rss", slurp("/proc/self/smaps_rollup", buf, sizeof buf) > 0 && strstr(buf, "[rollup]") && strstr(buf, "Rss:"), "buf=%s", buf);
 }
 
-int main(void)
+/* /proc/self/exe and /proc/self/cwd: calls that follow links reach the target (Chromium
+ * re-executes itself this way), readlink and lstat still see the link. */
+#define REEXEC_ARG "--reexec"
+#define REEXEC_STATUS 42
+
+static void test_self_links(void)
 {
+    char path[512] = { 0 }, magic[4] = { 0 };
+    struct stat st, lst;
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    CHECK("exe_readlink", n > 0 && path[0] == '/', "n=%zd errno=%d", n, errno);
+    CHECK("exe_lstat_is_link", lstat("/proc/self/exe", &lst) == 0 && S_ISLNK(lst.st_mode), "mode=%o", lst.st_mode);
+    CHECK("exe_stat_follows", stat("/proc/self/exe", &st) == 0 && S_ISREG(st.st_mode), "mode=%o errno=%d", st.st_mode, errno);
+    CHECK("exe_access_follows", access("/proc/self/exe", X_OK) == 0, "errno=%d", errno);
+    int fd = open("/proc/self/exe", O_RDONLY);
+    CHECK("exe_open_follows", fd >= 0 && read(fd, magic, 4) == 4 && !memcmp(magic, ELFMAG, 4), "fd=%d errno=%d", fd, errno);
+    if (fd >= 0)
+        close(fd);
+    CHECK("cwd_stat_follows", stat("/proc/self/cwd", &st) == 0 && S_ISDIR(st.st_mode), "mode=%o errno=%d", st.st_mode, errno);
+
+    int status = 0;
+    pid_t child = fork();
+    if (child == 0) {
+        char *args[] = { path, REEXEC_ARG, 0 };
+        execv("/proc/self/exe", args);
+        _exit(errno);
+    }
+    waitpid(child, &status, 0);
+    CHECK("exe_reexec", WIFEXITED(status) && WEXITSTATUS(status) == REEXEC_STATUS, "status=0x%x", status);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], REEXEC_ARG))
+        return REEXEC_STATUS;
     alarm(60);
     test_environ();
     test_comm_statm();
     test_auxv();
     test_io_mounts_rollup();
+    test_self_links();
     return 0;
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import lib.kstate
+import ipc.uio
 
 export {
-    NONE, target_fd
+    NONE, target_fd, follow_task_link
 }
 
 const NONE: u64 = 65535
@@ -77,4 +78,34 @@ fn target_fd(buf: u64, len: u64) -> u64 {
         return number_after(buf, len, 14)
     }
     return NONE
+}
+
+// /proc/self/exe and /proc/self/cwd are links that calls which follow links have to
+// resolve themselves: procfs is not walked like a disk file system. Chromium re-executes
+// itself through /proc/self/exe. Replaces the name in `buf` with the target (already
+// resolved, so no cwd or chroot prefix may be added again) and returns its length, or 0.
+fn follow_task_link(state: u64, t: u64, buf: u64, len: u64) -> u64 {
+    var exe_t: [u8; 14] = "/proc/self/exe"
+    var cwd_t: [u8; 14] = "/proc/self/cwd"
+    let is_exe: bool = equals(buf, len, (&exe_t[0]) as u64, 14)
+    if !is_exe && !equals(buf, len, (&cwd_t[0]) as u64, 14) {
+        return 0
+    }
+    var n: u64 = 0
+    if is_exe {
+        n = uio.exe_len(state, t)
+    } else {
+        n = uio.cwd_len(state, t)
+    }
+    var i: u64 = 0
+    while i < n {
+        if is_exe {
+            kstate.set8(buf + i, uio.exe_at(state, t, i) as u8)
+        } else {
+            kstate.set8(buf + i, uio.cwd_at(state, t, i) as u8)
+        }
+        i = i + 1
+    }
+    kstate.set8(buf + n, 0 as u8)
+    return n
 }
