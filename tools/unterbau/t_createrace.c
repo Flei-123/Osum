@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 
 #define THREADS 4
-#define ROUNDS 150
+#define ROUNDS 600
 #define BASE "/tmp/createrace"
 
 static pthread_barrier_t gate;
@@ -18,10 +18,13 @@ static void *racer(void *arg)
 {
     (void)arg;
     for (int i = 0; i < ROUNDS; i++) {
-        char dir[64], file[64];
-        snprintf(dir, sizeof dir, BASE "/d%d", i);
+        char top[64], dir[96], file[64];
+        snprintf(top, sizeof top, BASE "/r%d", i);
+        snprintf(dir, sizeof dir, BASE "/r%d/User", i);
         snprintf(file, sizeof file, BASE "/f%d", i);
         pthread_barrier_wait(&gate);
+        if (mkdir(top, 0755) != 0 && errno != EEXIST)
+            __atomic_store_n(&wrong_mkdir, errno, __ATOMIC_SEQ_CST);
         if (mkdir(dir, 0755) == 0)
             __atomic_add_fetch(&made[i], 1, __ATOMIC_SEQ_CST);
         else if (errno != EEXIST)
