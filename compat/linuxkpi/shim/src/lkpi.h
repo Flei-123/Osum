@@ -19,6 +19,12 @@ int lkpi_pci_attach(u64 state);
 u64 lkpi_kernel_state(void);
 void lkpi_mmio_note_mapping(u64 virt);
 int lkpi_probe_or_teardown(void (*teardown)(u64 state), u64 state);
+/* Hooks of the DRM entry: asked around the probe of a display-class function (claim returns 0 or -errno). */
+struct lkpi_display_hooks {
+	int (*claim)(const char *driver);
+	void (*release)(void);
+};
+void lkpi_pci_display_hooks(const struct lkpi_display_hooks *hooks);
 /* Test packages: the attached function shows the driver this id. */
 void lkpi_pci_test_id(u16 vendor, u16 id, u32 class_code);
 

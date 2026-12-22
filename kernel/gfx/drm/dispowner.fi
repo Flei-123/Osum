@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Who produces the boot display (/proc/gpu owner=). A Linux driver module claims it before its probe programs the
+// pipes; the native driver then lets go. The name counts only while that module's KMS backend paints: after a failed
+// probe or modeset the kernel keeps drawing into the scan-out buffer itself.
+profile kernel
+
+import lib.ksym
+import gfx.drm.kmsreg
+
+export { init, set_native, claim_c, release_c, name }
+
+const NAME_CAP: u64 = 16
+
+static mut owner_name: [u8; 16] = [0 as u8; 16]
+static mut kernel_name: [u8; 7] = "kernel\0"
+// fn(state) -> u64: 1 when the native driver no longer touches the display hardware.
+static mut native_release: u64 = 0
+
+fn set_native(release: u64) {
+    native_release = release
+}
+
+fn claim_c(state: u64, driver: u64) -> u64 {
+    if native_release != 0 {
+        let release: fn(u64) -> u64 = native_release as fn(u64) -> u64
+        if release(state) == 0 {
+            return 0
+        }
+    }
+    var i: u64 = 0
+    while i + 1 < NAME_CAP && __mmio_read8((driver + i) as *mut u8) != 0 as u8 {
+        owner_name[i as usize] = __mmio_read8((driver + i) as *mut u8)
+        i = i + 1
+    }
+    owner_name[i as usize] = 0
+    return 1
+}
+
+fn release_c() -> u64 {
+    owner_name[0] = 0
+    return 0
+}
+
+fn name(state: u64) -> u64 {
+    if owner_name[0] != 0 && kmsreg.ready(state) {
+        return (&owner_name[0]) as u64
+    }
+    return (&kernel_name[0]) as u64
+}
+
+fn init() {
+    ksym.hw_set(ksym.H_DISPLAY_CLAIM, ksym.addr_2u(claim_c))
+    ksym.hw_set(ksym.H_DISPLAY_RELEASE, ksym.addr_0u(release_c))
+}

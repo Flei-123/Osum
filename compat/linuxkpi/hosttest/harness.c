@@ -477,6 +477,20 @@ u64 k_drm_fd(u64 op, u64 a, u64 b)
 	return 0;
 }
 
+/* No native display driver on the host: every claim succeeds. */
+u64 k_display_claim(u64 state, const char *driver)
+{
+	(void)state;
+	printf("harness: display claimed by %s\n", driver);
+	return 1;
+}
+
+u64 k_display_release(void)
+{
+	printf("harness: display released\n");
+	return 0;
+}
+
 static u64 kms_call1(u64 fn, u64 a)
 {
 	return ((u64 (*)(u64))fn)(a);

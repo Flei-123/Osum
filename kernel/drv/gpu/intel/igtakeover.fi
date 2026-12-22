@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Hands the display of the native Intel driver to a Linux driver module (gfx/drm/dispowner): the scan-out goes back to
+// the firmware framebuffer and stays on the plain kernel path until reboot, whether the module's probe works or not.
+profile kernel
+
+import gfx.drm.dispowner
+import gpu.intel.dbuf
+import gpu.intel.fallback
+import drv.gpu.intel.probe
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igcursor
+import drv.gpu.intel.igblit
+import drv.gpu.intel.igrcs
+import drv.gpu.intel.igfallback
+
+export { stage, stand_down }
+
+fn stand_down(state: u64) -> u64 {
+    if probe.result() != probe.R_OK {
+        return 1
+    }
+    // The engines own GGTT ranges and rings that nobody stops yet; the module's driver would pull them away.
+    if igblit.ready() || igrcs.ready() {
+        return 0
+    }
+    // The cursor runs without the back buffer too, where no fallback hook is set.
+    igcursor.shutdown_on_fallback(false)
+    igfallback.trigger_with_state(state, fallback.R_TAKEOVER)
+    // The back buffer was copied to the front; the plane may still scan the back one.
+    if igflip.restore() != dbuf.D_OK {
+        return 0
+    }
+    return 1
+}
+
+fn stage(state: u64) {
+    dispowner.set_native(stand_down as u64)
+}

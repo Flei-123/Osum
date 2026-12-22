@@ -30,6 +30,9 @@ static struct pci_driver *bound_driver;
 static bool attached;
 static bool probed;
 static int probe_status = -ENODEV;
+static const struct lkpi_display_hooks *display_hooks;
+/* Set while the bound driver holds the display claim. */
+static bool display_claimed;
 
 static bool id_matches(const struct pci_device_id *id, const struct pci_dev *dev)
 {
@@ -145,6 +148,35 @@ int lkpi_probe_or_teardown(void (*teardown)(u64 state), u64 state)
 	return rc;
 }
 
+void lkpi_pci_display_hooks(const struct lkpi_display_hooks *hooks)
+{
+	display_hooks = hooks;
+}
+
+static void release_display(void)
+{
+	if (display_claimed)
+		display_hooks->release();
+	display_claimed = false;
+}
+
+/* The kernel's own scan-out has to let go of the pipes before a display driver programs them. */
+static int probe_device(struct pci_driver *driver, const struct pci_device_id *id)
+{
+	int rc;
+
+	if (display_hooks && (device.class >> 16) == PCI_BASE_CLASS_DISPLAY) {
+		rc = display_hooks->claim(driver->name);
+		if (rc)
+			return rc;
+		display_claimed = true;
+	}
+	rc = driver->probe(&device, id);
+	if (rc)
+		release_display();
+	return rc;
+}
+
 int __pci_register_driver(struct pci_driver *driver, struct module *owner, const char *name)
 {
 	const struct pci_device_id *id;
@@ -160,7 +192,7 @@ int __pci_register_driver(struct pci_driver *driver, struct module *owner, const
 		return 0;
 	}
 	bound_driver = driver;
-	probe_status = driver->probe(&device, id);
+	probe_status = probe_device(driver, id);
 	probed = probe_status == 0;
 	if (!probed) {
 		_printk("lkpi: %s: probe failed %d\n", driver->name, probe_status);
@@ -175,6 +207,7 @@ void pci_unregister_driver(struct pci_driver *driver)
 		return;
 	if (probed && driver->remove)
 		driver->remove(&device);
+	release_display();
 	lkpi_devres_release(&device.dev);
 	probed = false;
 	bound_driver = NULL;

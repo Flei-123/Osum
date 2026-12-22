@@ -26,7 +26,8 @@
 	k_kms_register k_kms_unregister k_shm_frame \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
-	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd
+	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd \
+	k_display_claim k_display_release
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -63,6 +64,9 @@ unsigned long long k_kms_register(const struct osum_kms_ops *ops);
 void k_kms_unregister(unsigned long long tag);
 unsigned long long k_shm_frame(unsigned long long state, unsigned long long shm,
 			       unsigned long long index);
+/* A driver is about to program the display pipes: 1 when the kernel's native driver let go of them, 0 when it cannot. */
+unsigned long long k_display_claim(unsigned long long state, const char *driver);
+unsigned long long k_display_release(void);
 
 /* Generic GPU core (kernel/gfx/drm/gpucore/gcbridge.fi). The gem calls return 0 or a POSITIVE errno; the handle and id
  * outputs are 64-bit words the kernel writes through the given addresses. */

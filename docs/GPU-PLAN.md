@@ -459,3 +459,19 @@ and restore the vector registers of the calling task, and `closure.py` accepts v
 is built with `LKPI_TEST_PCI_ID` and binds the `edu` device. What M5 needs first: on the host harness, with a register window that is large enough, the probe ends at
 `bridge device not found`. i915 reads the host bridge 00:00.0 (GMCH control, MCHBAR), but a module only sees the PCI function it is bound to, so
 the module ABI needs a read-only config window of the host bridge for display drivers.
+
+Ahead of M5 (22.12., QEMU and host only, no silicon):
+
+- `/dev/dri` of a driver module goes through the kernel's DRM core (`kernel/gfx/drm/modfile`): ioctl, mmap, read, poll, PRIME and
+  syncobj fds; gate `drmfiles` with the fake GPU driver.
+- Stolen memory is reserved from the host bridge as Linux's early quirk does; on the host harness the i915 probe now gets past
+  the GGTT mapping into GT and display init.
+- A failed probe runs the driver's `module_exit` before `module_init` returns (the kernel frees the image right after).
+- Package `lkpi-i915` for 8086:5916 with the pinned KBL DMC (`compat/linuxkpi/i915pkg.sh`); firmware is loaded from
+  `/lib/firmware`, so installing it on a machine needs the driver feed.
+- Display handover: before the probe of a display function the module claims the display (`kernel/gfx/drm/dispowner.fi`), the
+  native Intel driver puts the plane back on the firmware framebuffer (`drv/gpu/intel/igtakeover.fi`) and refuses while its own
+  engines run. `/proc/gpu` `owner=` names the driver only while its KMS backend paints, else `kernel`. Gate `drm`. Not covered:
+  the native stand-down on silicon, a probe that fails after it has already rewritten GGTT or plane registers, and giving the
+  display back to the native driver (needs a reboot).
+

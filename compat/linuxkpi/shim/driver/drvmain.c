@@ -21,6 +21,26 @@ static unsigned long long read_chipset(unsigned long long devfn, unsigned long l
 	return k_platcfg_read(devfn, offset);
 }
 
+static int claim_display(const char *driver)
+{
+	int rc = k_display_claim(lkpi_kernel_state(), driver) ? 0 : -EBUSY;
+
+	_printk("lkpi: display claim for %s %s\n", driver, rc ? "refused" : "granted");
+	return rc;
+}
+
+static void release_display(void)
+{
+	(void)k_display_release();
+	_printk("lkpi: display released\n");
+}
+
+/* Only this entry names the display calls, so the Wi-Fi base module does not import them. */
+static const struct lkpi_display_hooks display_hooks = {
+	.claim = claim_display,
+	.release = release_display,
+};
+
 /* One line in the kernel log: which chipset the driver gets to read, so a log from a real machine names the PCH. */
 static void report_chipset(void)
 {
@@ -50,6 +70,7 @@ int lkpi_module_init(u64 state)
 	lkpi_pci_test_id(LKPI_TEST_PCI_ID);
 #endif
 	lkpi_pci_chipset_window(read_chipset);
+	lkpi_pci_display_hooks(&display_hooks);
 	report_chipset();
 	lkpi_intel_stolen_reserve();
 	serve_firmware();
