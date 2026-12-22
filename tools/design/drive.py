@@ -68,16 +68,32 @@ class Fahrer:
         self.x, self.y = 0, 0
         self.corner()
 
+    PROMPT = b"(qemu) "
+    # WHY: the monitor connect banner ends with one prompt; every sent line earns one more.
+    unanswered = 1
+
+    def send(self, text):
+        self.s.sendall(text.encode())
+        self.unanswered += text.count("\n")
+
     def clear(self):
+        """Reads until the monitor has prompted once per sent line, so those commands have finished on return.
+        Waiting for silence instead cost 0.4 s per key press and dominated every pixel gate."""
         try:
-            self.s.settimeout(0.4)
+            self.s.settimeout(1.0)
             end = time.time() + 3.0
-            while time.time() < end:
-                if not self.s.recv(65536):
+            tail = b""
+            while self.unanswered > 0 and time.time() < end:
+                chunk = self.s.recv(65536)
+                if not chunk:
                     break
+                data = tail + chunk
+                self.unanswered -= data.count(self.PROMPT)
+                tail = data[1 - len(self.PROMPT):]
         except OSError:
             pass
         finally:
+            self.unanswered = 0
             self.s.settimeout(5.0)
 
     fast = False
@@ -85,7 +101,7 @@ class Fahrer:
 
     def cmd(self, line):
         try:
-            self.s.sendall((line + "\n").encode())
+            self.send(line + "\n")
         except OSError as e:
             raise SystemExit("monitor write failed (%s): %s" % (e, line))
         if self.fast and line.startswith("mouse_"):
@@ -395,11 +411,11 @@ class Fahrer:
             cmds.append("mouse_button 0")
         if pace_ms > 0:
             for c in cmds:
-                self.s.sendall((c + "\n").encode())
+                self.send(c + "\n")
                 if c.startswith("screendump") or c.startswith("mouse_button"):
                     time.sleep(pace_ms / 1000.0)
         else:
-            self.s.sendall(("\n".join(cmds) + "\n").encode())
+            self.send("\n".join(cmds) + "\n")
         bis = time.time() + deadline
         for pth in paths:
             last_2, ruhig = -1, 0
