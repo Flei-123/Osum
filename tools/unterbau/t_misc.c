@@ -12,6 +12,8 @@
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <sys/times.h>
+#include <sys/mman.h>
+#include <sys/statfs.h>
 #include <sys/utsname.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -144,6 +146,21 @@ int main(void)
     rl.rlim_cur = 1024; getrlimit(RLIMIT_NOFILE, &rl); errno = 0;
     CHECKC("setrlimit_nofile", setrlimit(RLIMIT_NOFILE, &rl) == 0);
     struct sysinfo si; errno = 0; CHECKC("sysinfo", sysinfo(&si) == 0);
+    {
+        /* Kernel write to a PROT_READ user page must fail with EFAULT (Chromium ProtectedMemory verifies with getrlimit). */
+        void *ro = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (ro != MAP_FAILED) {
+            *(char *)ro = 1;
+            mprotect(ro, 4096, PROT_READ);
+            errno = 0; CHECK("getrlimit_ro_efault", getrlimit(RLIMIT_NPROC, (struct rlimit *)ro) == -1 && errno == EFAULT, "errno=%d", errno);
+            errno = 0; CHECK("sysinfo_ro_efault", sysinfo((struct sysinfo *)ro) == -1 && errno == EFAULT, "errno=%d", errno);
+            errno = 0; CHECK("getrusage_ro_efault", getrusage(RUSAGE_SELF, (struct rusage *)ro) == -1 && errno == EFAULT, "errno=%d", errno);
+            /* musl statfs() zeros *buf before trapping into the kernel, so invoke SYS_statfs directly. */
+            errno = 0; CHECK("statfs_ro_efault", syscall(SYS_statfs, "/tmp", ro) == -1 && errno == EFAULT, "errno=%d", errno);
+            errno = 0; CHECK("uname_ro_efault", uname((struct utsname *)ro) == -1 && errno == EFAULT, "errno=%d", errno);
+            munmap(ro, 4096);
+        }
+    }
     struct utsname un; CHECKC("uname", uname(&un) == 0);
 
     char cwd[200]; errno = 0; CHECKC("getcwd", getcwd(cwd, sizeof cwd) != 0);
