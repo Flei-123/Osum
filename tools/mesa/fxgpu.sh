@@ -39,6 +39,8 @@ env GUI=1 DONE=FX-END MEM=${MEM:-3072} BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-700}
     /root/jarvis/bin/heavy bash tools/linuxapps/run.sh "$WD" "$BOOT" "$OUT" > "$OUT/run.log" 2>&1
 S=$OUT/ser.clean
 [ -s "$S" ] || { bad "no serial output"; summary_emit "$pass" "$fail" 1; exit 1; }
+grep -aq 'vgpu: control ring used without' "$S" && bad "a control ring sender skipped the vgpu lock"
+grep -aq 'vgpu: resize failed' "$S" && bad "the virtio-gpu driver switched itself off during a resize"
 lm=$(sed -n 's/^FXLM //p' "$S" | head -n1)
 [ "$lm" = "$EXPECT_LM" ] && ok "Firefox layer manager is '$lm'" || bad "Firefox layer manager is '$lm', expected '$EXPECT_LM'"
 commits=$(grep -ac 'wayd-trace dmpx' "$S")

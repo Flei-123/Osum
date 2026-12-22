@@ -160,6 +160,7 @@ if [ -s "$T/main.vg0.ppm" ]; then
 else bad "no screendump before resize"; fi
 grep -aq '^vgpuhw: panel=1024x768' "$M" && ok "kernel followed the host: panel 1024x768" || bad "kernel did not reach 1024x768"
 grep -aq '^vgpu: hw rsz=[1-9][0-9]* rszerr=0 ' "$M" && ok "vgpu.resize ran (rsz>=1, rszerr=0)" || bad "vgpu.resize counters wrong: $(grep -a '^vgpu: hw' "$M" | tail -1)"
+grep -aq 'vgpu: control ring used without' "$M" && bad "a control ring sender skipped the vgpu lock" || ok "resize and pointer upload held the vgpu lock"
 if [ -s "$T/main.vg1.ppm" ]; then
     S1=$(ppm_size "$T/main.vg1.ppm")
     [ "$S1" = "1024x768" ] && ok "screendump of the virtio-gpu head is 1024x768 after the host resize" || bad "dump size after resize $S1"

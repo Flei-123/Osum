@@ -10,6 +10,8 @@ import libc.regio
 import lib.tscwait
 import lib.modes.words_vgpu
 import drv.gpu.vgpu.vgpubase
+import serial
+import sync.vgpulock
 
 const VGPU_OFF: u64 = 0xF2000
 
@@ -406,7 +408,21 @@ fn num_capsets(state: u64) -> u64 {
     return regio.read32_at(kstate.get(state, s(vgpubase.S_DEVCFG)), G_NUM_CAPSETS)
 }
 
+static mut unlocked_reported: u64 = 0
+
+// The control ring and its command buffer are shared: once the driver is ready every sender holds the
+// vgpu lock, or two tasks overwrite each other's command. Gates fail on this line.
+fn check_locked(state: u64) {
+    if unlocked_reported != 0 || !usable(state) || vgpulock.held(state) {
+        return
+    }
+    unlocked_reported = 1
+    var text: [u8; 48] = "vgpu: control ring used without the vgpu lock\n\0\0"
+    serial.puts((&text[0]) as u64)
+}
+
 fn run_chain(state: u64, erwartet: u64) -> bool {
+    check_locked(state)
     let r: u64 = kstate.get(state, s(vgpubase.S_RING))
     let avail: u64 = r + AVAIL_OFF
     let used: u64 = r + USED_OFF
@@ -450,6 +466,7 @@ fn run_chain(state: u64, erwartet: u64) -> bool {
 }
 
 fn command_pair(state: u64, length1: u64, length2: u64) -> bool {
+    check_locked(state)
     let r: u64 = kstate.get(state, s(vgpubase.S_RING))
     let desc: u64 = r + DESC_OFF
     let avail: u64 = r + AVAIL_OFF

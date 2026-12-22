@@ -62,16 +62,28 @@ fn resize(state: u64, w: u64, h: u64) -> bool {
         kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
         return false
     }
-    // present() skips while the driver is not ready: nothing runs against the half-built resource
-    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 0)
+    if !rebuild(state, w, h, back, bytes) {
+        // fb falls back to the firmware framebuffer copy; say so, or the GPU vanishes without a trace
+        kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
+        kstate.set(state, vgpucmd.s(vgpubase.S_READY), 0)
+        var text: [u8; 39] = "vgpu: resize failed, driver is off\n\0\0\0\0"
+        serial.puts((&text[0]) as u64)
+        return false
+    }
+    kstate.add(state, vgpucmd.s(vgpubase.S_RESIZES), 1)
+    return true
+}
+
+// Caller holds the vgpu lock, so nobody sees the half-built resource. S_READY stays set: it says that the
+// device works (DRM and sysfs read it), not that the scanout is finished.
+fn rebuild(state: u64, w: u64, h: u64, back: u64, bytes: u64) -> bool {
     let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
     vgpucmd.header(cmd, CMD_RESOURCE_UNREF)
     regio.write32_at(cmd, 24, vgpubase.RES_ID)
     regio.write32_at(cmd, 28, 0)
     let _un: bool = vgpucmd.command(state, 32, vgpubase.RESP_OK_NODATA)
     if !vgpucursor.resource_create(state, w, h) || !vgpucursor.attach_backing(state, back, bytes) || !vgpucmd.set_scanout(state, w, h) {
-        kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
-        return false // driver stays off: fb falls back to the firmware framebuffer copy
+        return false
     }
     var hd: u64 = 1
     while hd < vgpubase.OUT_MAX {
@@ -88,13 +100,7 @@ fn resize(state: u64, w: u64, h: u64) -> bool {
     kstate.set(state, vgpucmd.s(vgpubase.S_SH), h)
     kstate.set(state, vgpucmd.s(S_BACK), back)
     kstate.set(state, vgpucmd.s(S_BACKBYTES), bytes)
-    if !vgpucursor.transfer(state, 0, 0, w, h, 0) || !vgpucursor.resource_flush(state, 0, 0, w, h) {
-        kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
-        return false
-    }
-    kstate.add(state, vgpucmd.s(vgpubase.S_RESIZES), 1)
-    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 1)
-    return true
+    return vgpucursor.transfer(state, 0, 0, w, h, 0) && vgpucursor.resource_flush(state, 0, 0, w, h)
 }
 
 fn say_hw(state: u64) {
