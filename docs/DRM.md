@@ -7,7 +7,7 @@ with the standard ioctls. No second DRM implementation.
 ## 1. What already exists (read 15.11., not built in this round)
 | Part | Where | State |
 |---|---|---|
-| linuxkpi shim, kernel-internal DRM for the driver | `compat/linuxkpi/shim/src/drm_core.c` (dev alloc/register/put), `drm_kms.c` (connector, modes, simple pipe, atomic check/commit, EDID), `drm_vram.c` (8 VRAM GEM objects, fb_create, XRGB/BGRX), `drm_fbdev.c` (in-module boot client: dumb buffer, fb, commit, paints 4-colour test picture), `pci.c`, `heap.c`, `printk.c`, `resource.c`, `string.c` (1543 lines C) | works for unmodified `bochs.c` (Linux 6.12.101, fetched + sha256-pinned, never in repo) |
+| linuxkpi shim, kernel-internal DRM for the driver | the unmodified Linux 6.12.101 DRM core (`LKPI_DRM_CORE_NAMES` in `compat/linuxkpi/flags.sh`) on `compat/linuxkpi/shim/drmrt`; `drmrt/kms_client.c` is the in-kernel client that sets the mode, paints the test card and serves the kernel backend; `src/{pci,heap,printk,resource,string}.c` | works for unmodified `bochs.c` (never in the repo, sha256-pinned); no DRM structure of our own since 22.12.2026 (gate `lkpidrmlink`) |
 | Shim to kernel seam | `compat/linuxkpi/shim/include/osum/osum_if.h`: `k_abi k_puts k_pcicfg_read k_pcicfg_write k_pcibar k_ioremap k_frames k_frames_free` | NO display/KMS export: the picture is painted by the shim itself, the kernel never sees the shim's framebuffer |
 | Build / package / gates | `compat/linuxkpi/{fetch.sh,sources.tsv,build.sh,closure.py,pack.sh,hostbuild.sh,hosttest/,run.sh,gate.sh}`; tiers `native`/`compat` (`docs/DRIVER-TIERS.md`, `tools/tiers/run.sh`) | `run.sh`: QEMU bochs-display, tiers native+compat, screendump pixel-exact, unload/reload, counter-proofs |
 | Display class (output only) | `kernel/gfx/displayclass.fi` `DisplayOps` (ready, present, panic_present, frames, vram, hw_cursor; kinds FB/VGPU/VMSVGA) | used by `gfx.fi`; no modes, no buffers, no clients |
@@ -40,7 +40,7 @@ Module layout `kernel/gfx/drm/` (built, repo licence GPL-2.0-only until the Boss
 | `kmsgfx.fi` | backend for every display `gfx` drives (vmode/bochs, virtio-gpu, vmsvga): scanout = copy GEM rows into `gfx.fb_draw_at` + `dirty_all` + `flush`; first scanout turns the console echo off, `release` restores it. Registered lazily at the first DRM open |
 | later: `prime.fi`, `syncobj.fi`, `syncfile.fi` | PRIME fd<->handle (dma-buf as shm fd), syncobj binary + timeline, sync_file |
 
-Shim reuse (no second DRM): add kernel exports `k_kms_register(ops)` / `k_kms_unregister` to `osum_if.h` + `kernel/lib/ksym.fi`. The shim's `drm_dev_register` registers its `drm_device` as a `KmsOps` backend whose dumb_create/fb_create/atomic_commit are the existing `drm_vram.c`/`drm_kms.c` functions; `drm_fbdev.c` stays the boot client only when no userspace master exists. Native backends (`kmsgfx`, later true per-driver KMS for vgpu/vmsvga/intel) register the same struct.
+Shim reuse (no second DRM): `k_kms_register(ops)` / `k_kms_unregister` (`osum_if.h`, `kernel/lib/ksym.fi`). After a driver's probe the module entry calls `lkpi_kms_client_attach()` (`shim/drmrt/kms_client.c`): a `drm_client` on the first KMS device creates and commits one XRGB8888 buffer and registers itself as the `KmsOps` backend. Native backends (`kmsgfx`, later true per-driver KMS for vgpu/vmsvga/intel) register the same struct.
 
 ### uAPI struct layouts (x86_64, from Linux include/uapi/drm, byte offsets)
 - `drm_version` (0x00, 64): ints major 0, minor 4, patch 8; name_len 16, name 24, date_len 32, date 40, desc_len 48, desc 56.

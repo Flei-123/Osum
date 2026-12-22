@@ -7,7 +7,7 @@ numbers per ladder. Gate `lkpidrm` (`ladder.sh [drmcore|i915|amdgpu]`, minutes, 
 
 | Ladder | Units (`compat/linuxkpi/units/<name>.txt`) |
 |---|---|
-| `drmcore` | the helper layer compiled unmodified: dma-buf fences/resv/sync_file, xarray, idr, rbtree, list_sort, drm_mm, buddy (`drivers/gpu/buddy.c`), drm_exec, drm_gpuvm, scheduler, TTM, KMS helpers, display (DP/HDMI/HDCP/DSC), hdmi.c; NOT the 11 files the kernel core replaces (GPU plan 3.2) |
+| `drmcore` | the helper layer compiled unmodified: dma-buf fences/resv/sync_file, xarray, idr, rbtree, list_sort, drm_mm, buddy (`drivers/gpu/buddy.c`), drm_exec, drm_gpuvm, scheduler, TTM, KMS helpers, display (DP/HDMI/HDCP/DSC), hdmi.c; NOT the DRM core files, which are part of the shim runtime (`LKPI_DRM_CORE_NAMES`, GPU plan 3.2) |
 | `i915` | the whole i915 driver of the pinned tree for every chip generation (gen2 to Xe_LPD+, display, GT, GuC/HuC, PXP, GVT-g) except `units/exceptions.txt` |
 | `amdgpu` | the whole amdgpu module for every ASIC (SI to RDNA3/4, GC/SDMA/PSP/SMU/DCN of all generations, display, power, KFD, ACP) except `units/exceptions.txt` |
 
@@ -28,8 +28,8 @@ Numbers per ladder (`compat/linuxkpi/units/<name>.ratchet` holds the floor/ceili
   (`units/drm-hdr.txt`: include/drm, uapi, dma-fence, dma-resv, ww_mutex, xarray, rbtree ...). Every other generic
   kernel header has to come from the shim, so this is the work list for new shim headers (JSON `headers_missing`).
 - `undefined`: symbols the compiling units need that neither they nor the DRM shim define (`undefined_by` names
-  the unit): the work list for shim functions. The shim here is the bochs DRM sources, `bitops`, and the DRM runtime
-  `compat/linuxkpi/shim/drmrt` (`LKPI_DRM_RT_UNITS`, built against the real headers). Symbols a ladder gets from another
+  the unit): the work list for shim functions. The shim here is the DRM base (`LKPI_DRM_BASE_SOURCES`), the DRM runtime
+  `compat/linuxkpi/shim/drmrt` (`LKPI_DRM_RT_UNITS`) and the unmodified Linux DRM core (`LKPI_DRM_CORE_NAMES`). Symbols a ladder gets from another
   ladder's units (`dma_fence_release`, `drm_printf`, `rb_next`, ...) still count as undefined for it: the three lists are
   measured separately, so a symbol is only gone from the work list when the shim or its own units define it. Counted over the compiling units only, so it can rise when units_ok rises.
 
@@ -43,7 +43,15 @@ IH, PSP), `smu` (swsmu SMU12) and `dcn21` (display core for DCN 2.1): the shim w
 `--stages` it groups the whole ladder. The gate checks the stage totals against `renoir_<stage>_undefined_max` in
 `amdgpu.ratchet` (only falls; a new symbol in `amdgpu_device.c` must trip it, counter-proof).
 
-Header search order: real DRM headers first (the shim's own `drm/` headers are bochs-only), then the shim, then
+## Link gate
+
+`link.sh` (gate `lkpidrmlink`, minutes): the ladder compares symbol names per unit, the linker sees the whole set. It links every i915 unit, the
+libraries (`units/i915.libs`), the Linux DRM core, the shim and both module entries into one image: 0 undefined, 0 defined twice, every Linux
+initcall called by a module entry, no DRM structure or `drm/` header of our own in the shim. Counter-proofs: a dropped initcall, a missing runtime
+unit, a second `drm_gem_object_init`, a `drm_device` in the shim. `LKPI_LINK_KEEP=<dir>` keeps the objects. `compat/linuxkpi/drmobjs.sh` has the one
+set of compile functions that the ladders, this gate, `drmlib` and the module builds share.
+
+Header search order: real DRM headers first (the shim has no `drm/` headers), then the shim, then
 user-ABI headers from the tree. Nothing in the tree is patched; a header the shim lacks is a measured gap, never a silent fallback.
 
 ## Dev loop (a minute per round instead of a full run)

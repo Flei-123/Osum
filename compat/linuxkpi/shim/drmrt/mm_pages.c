@@ -49,13 +49,6 @@ struct folio *virt_to_folio(const void *addr)
 	return page_folio(virt_to_page(addr));
 }
 
-size_t offset_in_folio(const struct folio *folio, const void *p)
-{
-	if (!folio || !p)
-		return 0;
-	return (size_t)((const u8 *)p - (const u8 *)folio_address(folio));
-}
-
 void folio_batch_init(struct folio_batch *fbatch)
 {
 	if (fbatch)

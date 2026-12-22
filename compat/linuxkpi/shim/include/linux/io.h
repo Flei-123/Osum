@@ -2,6 +2,7 @@
 #define LKPI_LINUX_IO_H
 
 #include <linux/kernel.h>
+#include <linux/preempt.h>
 
 extern unsigned long lkpi_fake_mmio_base;
 u32 lkpi_fake_mmio_read(unsigned long offset);

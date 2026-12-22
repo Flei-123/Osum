@@ -34,4 +34,5 @@ static inline void memset_p(void **p, void *v, size_t n) { memset64((u64 *)p, (u
 void *memchr(const void *s, int c, size_t n);
 #define memset_after(obj, v, member) memset((u8 *)(obj) + __builtin_offsetof(__typeof__(*(obj)), member) + sizeof((obj)->member), (v), sizeof(*(obj)) - __builtin_offsetof(__typeof__(*(obj)), member) - sizeof((obj)->member))
 #define memset_startat(obj, v, member) memset((u8 *)(obj) + __builtin_offsetof(__typeof__(*(obj)), member), (v), sizeof(*(obj)) - __builtin_offsetof(__typeof__(*(obj)), member))
+char *strchrnul(const char *s, int c);
 #endif

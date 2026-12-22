@@ -18,6 +18,8 @@ typedef u32 dev_t;
 #define MAJOR(dev) ((unsigned int)((dev) >> MINORBITS))
 #define MINOR(dev) ((unsigned int)((dev) & MINORMASK))
 #define MKDEV(major, minor) (((major) << MINORBITS) | (minor))
+/* The 16-bit dev_t of the old stat ABI, which a few DRM ioctls still encode minors with. */
+static inline u16 old_encode_dev(dev_t dev) { return (u16)((MAJOR(dev) << 8) | MINOR(dev)); }
 struct module;
 struct seq_file;
 struct poll_table_struct;
@@ -84,6 +86,7 @@ struct file_operations {
 #define O_WRONLY 01
 #define O_RDWR 02
 #define O_CREAT 0100
+#define O_EXCL 0200
 #define O_TRUNC 01000
 #define O_APPEND 02000
 #endif
@@ -104,6 +107,7 @@ struct file_operations {
 #define i_size_read(i) ((i)->i_size)
 #define fops_get(f) (f)
 #define fops_put(f) do { } while (0)
+#define replace_fops(f, fops) do { (f)->f_op = (fops); } while (0)
 long compat_ptr_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 loff_t default_llseek(struct file *file, loff_t offset, int whence);
 loff_t noop_llseek(struct file *file, loff_t offset, int whence);
@@ -111,8 +115,6 @@ loff_t no_llseek(struct file *file, loff_t offset, int whence);
 loff_t generic_file_llseek(struct file *file, loff_t offset, int whence);
 loff_t fixed_size_llseek(struct file *file, loff_t offset, int whence, loff_t size);
 int call_mmap(struct file *file, struct vm_area_struct *vma);
-struct vfsmount;
-void kern_unmount(struct vfsmount *mnt);
 int fasync_helper(int fd, struct file *filp, int on, struct fasync_struct **fapp);
 void kill_fasync(struct fasync_struct **fp, int sig, int band);
 struct file *filp_open(const char *name, int flags, umode_t mode);
@@ -120,12 +122,21 @@ int filp_close(struct file *filp, void *id);
 #ifndef SB_KERNMOUNT
 #define SB_KERNMOUNT (1UL << 22)
 #endif
+struct super_block;
+struct fs_context;
 struct file_system_type {
 	const char *name;
 	int fs_flags;
+	int (*init_fs_context)(struct fs_context *fc);
+	void (*kill_sb)(struct super_block *sb);
 	struct module *owner;
 	struct file_system_type *next;
 };
+struct file_system_type *get_fs_type(const char *name);
+void kill_anon_super(struct super_block *sb);
+struct inode *alloc_anon_inode(struct super_block *sb);
+void iput(struct inode *inode);
+struct file *file_clone_open(struct file *file);
 int simple_open(struct inode *inode, struct file *file);
 int register_chrdev(unsigned int major, const char *name, const struct file_operations *fops);
 void unregister_chrdev(unsigned int major, const char *name);

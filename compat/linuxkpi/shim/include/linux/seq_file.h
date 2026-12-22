@@ -3,7 +3,7 @@
 #define LKPI_LINUX_SEQ_FILE_H
 #include <linux/kernel.h>
 #include <linux/fs.h>
-struct seq_file { void *private; size_t size; };
+struct seq_file { void *private; size_t size; size_t count; };
 void seq_printf(struct seq_file *m, const char *fmt, ...);
 void seq_puts(struct seq_file *m, const char *s);
 void seq_putc(struct seq_file *m, char c);
@@ -38,4 +38,5 @@ static const struct file_operations __name ## _fops = { \
 	.llseek = seq_lseek, \
 	.release = single_release, \
 }
+static inline bool seq_has_overflowed(struct seq_file *m) { return m->count == m->size; }
 #endif

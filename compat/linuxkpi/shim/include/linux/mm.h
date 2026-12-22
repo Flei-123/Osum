@@ -86,6 +86,7 @@ struct vm_area_struct {
 struct vm_fault { struct vm_area_struct *vma; unsigned int flags; unsigned long pgoff; unsigned long address; struct page *page; };
 static inline unsigned long vma_pages(const struct vm_area_struct *vma) { return (vma->vm_end - vma->vm_start) >> PAGE_SHIFT; }
 static inline void vm_flags_set(struct vm_area_struct *vma, unsigned long flags) { vma->vm_flags |= flags; }
+static inline void vm_flags_mod(struct vm_area_struct *vma, unsigned long set, unsigned long clear) { vma->vm_flags = (vma->vm_flags | set) & ~clear; }
 static inline void vm_flags_clear(struct vm_area_struct *vma, unsigned long flags) { vma->vm_flags &= ~flags; }
 /* No high memory on x86_64; init_on_free is a boot option the shim does not have (CONFIG_INIT_ON_FREE_DEFAULT_ON=n). */
 #define PageHighMem(page) 0
@@ -109,6 +110,7 @@ static inline void mmput(struct mm_struct *mm) { (void)mm; }
 static inline struct vm_area_struct *vma_lookup(struct mm_struct *mm, unsigned long addr) { (void)mm; (void)addr; return NULL; }
 static inline void unmap_mapping_range(struct address_space *mapping, loff_t const holebegin, loff_t const holelen, int even_cows) { (void)mapping; (void)holebegin; (void)holelen; (void)even_cows; }
 static inline vm_fault_t vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn, pgprot_t pgprot) { (void)vma; (void)addr; (void)pfn; (void)pgprot; return VM_FAULT_SIGBUS; }
+static inline vm_fault_t vmf_insert_pfn(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn) { return vmf_insert_pfn_prot(vma, addr, pfn, vma->vm_page_prot); }
 struct vm_operations_struct {
 	void (*open)(struct vm_area_struct *area);
 	void (*close)(struct vm_area_struct *area);
@@ -200,7 +202,9 @@ long folio_nr_pages(const struct folio *folio);
 unsigned long folio_pfn(const struct folio *folio);
 struct folio *page_folio(struct page *page);
 struct folio *virt_to_folio(const void *addr);
-size_t offset_in_folio(const struct folio *folio, const void *p);
+/* A macro as in Linux: callers pass file offsets as well as pointers. */
+#define offset_in_folio(folio, p) ((unsigned long)(p) & (((size_t)folio_nr_pages(folio) << PAGE_SHIFT) - 1))
+static inline struct page *folio_file_page(struct folio *folio, unsigned long index) { return &folio->page + (index & (unsigned long)(folio_nr_pages(folio) - 1)); }
 void folio_batch_init(struct folio_batch *fbatch);
 unsigned int folio_batch_count(struct folio_batch *fbatch);
 unsigned int folio_batch_space(struct folio_batch *fbatch);
@@ -217,8 +221,7 @@ bool page_mapped(struct page *page);
 bool trylock_page(struct page *page);
 void unlock_page(struct page *page);
 void check_move_unevictable_folios(struct folio_batch *fbatch);
-void pagefault_disable(void);
-void pagefault_enable(void);
+struct page *vmalloc_to_page(const void *addr);
 void *kmap_local_folio(struct folio *folio, size_t offset);
 void memcpy_from_page(char *to, struct page *page, size_t offset, size_t len);
 void memcpy_to_page(struct page *page, size_t offset, const char *from, size_t len);

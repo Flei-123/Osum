@@ -111,12 +111,17 @@ exposed as an Osum driver-private ioctl family in the `DRM_COMMAND_BASE` range s
 
 Honest limit: for linuxkpi drivers the vendor ioctls run **inside the Linux driver**, because Mesa's
 anv/radv/NVK speak exactly those. The core still owns everything a second process or the compositor can
-see (handles, dma-buf, fences, KMS), so wmd, wayd, Firefox and Task Manager see one model. The Linux DRM
-files that would duplicate the core (`drm_file.c drm_ioctl.c drm_gem.c drm_prime.c drm_syncobj.c drm_drv.c
-drm_vblank.c drm_mode_config.c drm_mode_object.c drm_auth.c drm_lease.c`, 12056 lines **[measured]**) are
-**not compiled**; the shim provides their API on top of `kernel/gfx/drm`. Pure helper libraries are
-compiled unmodified (table in section 5). This refines `docs/LINUXKPI-PLAN.md` section 7, which planned to
-compile the whole Linux DRM core.
+see (handles, dma-buf, fences, KMS), so wmd, wayd, Firefox and Task Manager see one model.
+
+**Changed 22.12.2026 (M2):** the Linux DRM core (`drm_drv.c drm_file.c drm_ioctl.c drm_auth.c drm_lease.c drm_gem.c drm_prime.c
+drm_syncobj.c drm_vblank.c drm_mode_config.c drm_mode_object.c` plus `drm_client*.c drm_sysfs.c drm_pci.c`) **is compiled unmodified**
+into the base module `linuxkpi`, as `docs/LINUXKPI-PLAN.md` section 7 first planned. This section used to say the shim re-implements
+those 11 files. The measurement against it: 7 of the 11 compiled at once, the rest needed small shim headers, while the re-implementation
+had a `drm_device` layout of its own for bochs and dummies behind real names (`drm_ioctl` always -ENOTTY, `drm_is_current_master` always
+true), so i915 would have linked and then failed. What stays with the kernel's core: the storage of buffers (a GEM object can be backed by a
+generic-core buffer, `shim/drmrt/gem.c`), the display (`shim/drmrt/kms_client.c`, an in-kernel DRM client that serves `KmsOps`) and the
+file descriptors of user processes. Open: a driver's PRIME/syncobj descriptors live inside the module; handing them to another process
+goes through the core and is part of M6/M8. Gate `lkpidrmlink` turns red when the shim defines a DRM structure or function of its own again.
 
 ## 4. How others do it (research)
 
@@ -397,8 +402,8 @@ ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one meas
 
 | Rung | Roadmap | Acceptance | State 18.12. |
 |---|---|---|---|
-| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | undefined 0 **[measured 21.12., 376/376 units, 0 headers missing, was 1066]**; the link gate (host link of the whole driver with 0 undefined) is still missing (see below) |
-| M2 real `drm_device`/`drm_file`/`drm_gem` headers, QEMU gate on the Linux names | r1921 (r1602, r1902) | `gcbridge` green with a real `drm_device`, PRIME/flink | open: `drm_core/backend/gc_kernel` already parse against the real headers, `drm_kms.c` (109 errors), `drm_vram.c` (45), `drm_fbdev.c` (36) do not **[measured]** |
+| M1 i915 compiles and links on the host | r1920 | `lkpidrm` i915 undefined 1066 -> 0, then a link gate with 0 undefined | done 22.12.: 377/377 units, 0 headers missing, 0 undefined; gate `lkpidrmlink` links 451 objects with 0 undefined and 0 duplicate symbols **[measured]** |
+| M2 real `drm_device`/`drm_file`/`drm_gem` headers, QEMU gate on the Linux names | r1921 (r1602, r1902) | `gcbridge` green with a real `drm_device`, PRIME/flink | done 22.12.: the shim has no DRM structure of its own, bochs and the gcbridge driver run on the unmodified Linux DRM core (section 3.2); 40 checks on files, handles, flink, PRIME, syncobj and vblank in QEMU and on the host **[measured]** |
 | M3 Mesa builds | r1922 | gate `mesaintel`: iris + anv compile and link, every i915 ioctl they issue exists in the pinned 6.12.101 uAPI | green: 154 anv + 63 iris objects, `libvulkan_intel.so` 25 MB with the ICD entry point, 30 ioctls used, 0 missing **[measured]** |
 | M4 i915 package loads in QEMU (fake PCI id) | r1923 | probe log up to the first MMIO access, clean unload | open |
 | M5 GETPARAM/QUERY at the device | r1924 | `chipset_id` right on Surface 9a49 / HP 5916, 0 hangs | needs the device |
@@ -441,4 +446,10 @@ request_irq with a virtual irq_desc, sg tables and `dma_map_sg`, device/class/bu
 multi-order pages/folios/shmem/vmap, dma-buf, and the DRM core (mode objects, vblank, syncobj, device/file/event/PRIME). The
 `CONFIG=n` header inlines cover relay, debugfs, CEC, OF. `single_open_size` and `kstrtoint_from_user` closed the last two. Ratchet
 `units/i915.ratchet` is now 376 / 0 / 0. "undefined 0" means the units compile and every symbol they need is defined by the shim or by
-the ladder's own units; it does not yet prove the host link (M1 link gate) or any behaviour on silicon. Next: the M1 link gate, then M2.
+the ladder's own units; it does not prove any behaviour on silicon.
+
+M1 link gate and M2 (22.12.): linking the set found what a per-unit symbol list cannot see: 20 symbols defined twice (18 `drm_*`, the two module
+entries), 2 symbols only the shim itself needed, an initcall nobody ran (the MIPI DSI bus was never registered), implicit declarations that `-w` hid
+(`kasprintf`, `vmalloc_to_page` returned `int`, so pointers lost their upper half). DRM units are now compiled with implicit declarations as errors
+(amdgpu still without: more than 100 left). Running bochs and the fake GPU driver on the real core then showed that `get_device`/`put_device` did not count and
+that `devm_*` releases never ran at unload.

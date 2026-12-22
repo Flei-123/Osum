@@ -24,11 +24,13 @@ extern struct cpuinfo_x86 boot_cpu_data;
 #define cpu_data(cpu) boot_cpu_data
 /* PAUSE: tells the CPU this is a spin-wait loop. */
 #define cpu_relax() __asm__ volatile("pause" ::: "memory")
-bool boot_cpu_has(unsigned int feature);
 #define static_cpu_has(feature) boot_cpu_has(feature)
 #define X86_FEATURE_CLFLUSH 19
 #define X86_FEATURE_PAT 16
 #define X86_FEATURE_XMM4_1 51
 #define X86_FEATURE_XMM4_2 52
+/* CLFLUSH and PAT only. The SSE4 copy loops (drm_cache.c, i915_memcpy.c) would clobber the user's FPU state, which the kernel does
+ * not save around module calls; as an inline the compiler can prove those loops dead, and the module check (closure.py) sees it. */
+static inline bool boot_cpu_has(unsigned int feature) { return feature == X86_FEATURE_CLFLUSH || feature == X86_FEATURE_PAT; }
 #define X86_FEATURE_HYPERVISOR 63
 #endif

@@ -58,6 +58,11 @@ struct pid *get_task_pid(struct task_struct *task, enum pid_type type)
 	return &module_pid;
 }
 
+struct pid *get_pid(struct pid *pid)
+{
+	return pid;
+}
+
 void put_pid(struct pid *pid)
 {
 	(void)pid;

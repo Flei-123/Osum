@@ -51,6 +51,17 @@ static inline union acpi_object *acpi_evaluate_dsm(acpi_handle handle, const gui
 	(void)handle; (void)guid; (void)rev; (void)func; (void)argv4;
 	return NULL;
 }
+static inline union acpi_object *acpi_evaluate_dsm_typed(acpi_handle handle, const guid_t *guid, u64 rev, u64 func,
+							 union acpi_object *argv4, u32 type)
+{
+	(void)type;
+	return acpi_evaluate_dsm(handle, guid, rev, func, argv4);
+}
+static inline bool acpi_check_dsm(acpi_handle handle, const guid_t *guid, u64 rev, u64 funcs)
+{
+	(void)handle; (void)guid; (void)rev; (void)funcs;
+	return false;
+}
 #ifndef AE_NOT_FOUND
 #define AE_NOT_FOUND 0x0005
 #endif
@@ -87,4 +98,12 @@ struct fwnode_handle *acpi_fwnode_handle(struct acpi_device *adev);
 acpi_status acpi_get_handle(acpi_handle parent, const char *pathname, acpi_handle *ret_handle);
 int register_acpi_notifier(struct notifier_block *nb);
 int unregister_acpi_notifier(struct notifier_block *nb);
+struct acpi_buffer;
+static inline acpi_status acpi_get_name(acpi_handle handle, u32 name_type, struct acpi_buffer *ret_path) { (void)handle; (void)name_type; (void)ret_path; return AE_NOT_FOUND; }
+/* No ACPI companion is ever attached to a device here, so there is no glue table to register with. */
+struct device;
+struct acpi_bus_type { const char *name; bool (*match)(struct device *dev); struct acpi_device *(*find_companion)(struct device *dev); };
+static inline int register_acpi_bus_type(struct acpi_bus_type *type) { (void)type; return 0; }
+static inline int unregister_acpi_bus_type(struct acpi_bus_type *type) { (void)type; return 0; }
+#define to_acpi_device_node(fwnode) ((void)(fwnode), (struct acpi_device *)NULL)
 #endif

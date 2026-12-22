@@ -13,15 +13,12 @@ fin() { [ -n "${LKPI_KEEP:-}" ] && cp "$D"/r-*.txt "$LKPI_KEEP"/ 2>/dev/null; ec
 CC="$LKPI_CC"
 INC=compat/linuxkpi/shim/include
 HDR=$INC/osum/osum_if.h
+. compat/linuxkpi/drmobjs.sh
 B="$D/b"
-bash compat/linuxkpi/build.sh "$B" > "$D/build.txt" 2>&1 && ok "shim and driver build, closure ok, modules signed" || { bad "build"; tail -5 "$D/build.txt"; fin; }
-link_harness() {
-    objcopy --redefine-sym module_init=shim_module_init --redefine-sym module_exit=shim_module_exit "$1" "$3.kpi.o"
-    "$CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror "-I$INC" \
-        compat/linuxkpi/hosttest/harness.c "$3.kpi.o" "$D/h_drv.o" -o "$2" > "$D/hc.txt" 2>&1
-}
-objcopy --redefine-sym module_init=driver_module_init --redefine-sym module_exit=driver_module_exit "$B/bochs_drv.o" "$D/h_drv.o"
-link_harness "$B/linuxkpi.o" "$D/harness" "$D/h_main" && ok "harness links against the unmodified shim and driver objects" || { bad "harness build"; tail -5 "$D/hc.txt"; fin; }
+export LKPI_TREE; LKPI_TREE=$(lkpi_drm_tree "$D" 2> "$D/fetch.txt") || { bad "fetch drmtree"; tail -3 "$D/fetch.txt"; fin; }
+LKPI_BASE_OBJS="$D/base" bash compat/linuxkpi/build.sh "$B" > "$D/build.txt" 2>&1 && ok "shim and driver build, closure ok, modules signed" || { bad "build"; tail -5 "$D/build.txt"; fin; }
+lkpi_drm_setup bochs compat/linuxkpi/shim "$LKPI_TREE" "$D/stage"
+lkpi_link_harness "$B/linuxkpi.o" "$B/bochs_drv.o" "$D/harness" > "$D/hc.txt" 2>&1 && ok "harness links against the unmodified shim and driver objects" || { bad "harness build"; tail -5 "$D/hc.txt"; fin; }
 for v in ok rev1 badid bar0small bar0min badvendor abi2; do timeout 60 "$D/harness" $v > "$D/r-$v.txt" 2>&1; done
 GOOD="xres=1024 yres=768 bpp=32 enable=65 vwidth=1024 vheight=4096 xoff=0 yoff=0"
 NONE="xres=0 yres=0 bpp=0 enable=0 vwidth=0 vheight=0 xoff=0 yoff=0"
@@ -50,31 +47,27 @@ objcopy "${args[@]}" "$B/linuxkpi.o" "$D/m3.o"; cl "$D/m3.o"; mutant too-many-se
 long=$(printf 'x%.0s' $(seq 1 70))
 objcopy --redefine-sym "lkpi_heap_release=$long" "$B/linuxkpi.o" "$D/m4.o"; cl "$D/m4.o"; mutant long-export-name "export name longer than 63"
 sed 's/k_frames_free/k_frames_gone/g' "$HDR" > "$D/bad_if.h"; cl "" "" "$D/bad_if.h"; mutant kernel-symbol-not-in-ksym "k_frames_gone is not in the kernel symbol table"
+# shim_mutant <name> <file below shim/> <sed expression> <variant> <line the intact shim prints>: the harness must no longer print the line.
 shim_mutant() {
-    local name=$1 file=$2 expr=$3 variant=$4 good=$5 m="$D/sm-$1" n objs=()
-    rm -rf "$m"; cp -r compat/linuxkpi/shim "$m"
-    sed -i "$expr" "$m/src/$file"
-    if cmp -s "$m/src/$file" "compat/linuxkpi/shim/src/$file"; then bad "shim mutant $name did not apply"; return; fi
-    lkpi_flags "$m"
-    for n in $LKPI_SHIM_SOURCES; do
-        "$CC" "${LKPI_CFLAGS[@]}" -c "$m/src/$n.c" -o "$m/$n.o" > "$D/sm.txt" 2>&1 || { bad "shim mutant $name does not compile"; tail -3 "$D/sm.txt"; return; }
-        objs+=("$m/$n.o")
-    done
-    ld -r -o "$m/kpi.o" "${objs[@]}"
-    link_harness "$m/kpi.o" "$m/harness" "$m/h" || { bad "shim mutant $name does not link"; tail -3 "$D/hc.txt"; return; }
+    local name=$1 variant=$4 good=$5 m="$D/sm-$1"
+    lkpi_drm_mutant "$m" "$D/base" "$2" "$3" > "$D/sm.txt" 2>&1 || { bad "shim mutant $name does not build"; tail -3 "$D/sm.txt"; return; }
+    lkpi_drm_link_base "$m/objs" "$m/kpi.o"
+    lkpi_link_harness "$m/kpi.o" "$B/bochs_drv.o" "$m/harness" > "$D/hc.txt" 2>&1 || { bad "shim mutant $name does not link"; tail -3 "$D/hc.txt"; return; }
     timeout 60 "$m/harness" "$variant" > "$m/r.txt" 2>&1
     grep -qF -- "$good" "$m/r.txt" && bad "shim mutant $name still passes the harness" || ok "shim mutant $name caught by the harness"
+    rm -rf "$m"
 }
-shim_mutant broken-paint drm_fbdev.c 's/color = x < fb->width \/ 2 ? COLOR_TL : COLOR_TR;/color = x < fb->width \/ 2 ? COLOR_TR : COLOR_TL;/' ok "pixbad=0 guard=0 found=1 modeset=1"
-shim_mutant broken-scanout-copy drm_backend.c 's/cols \* BYTES_PER_PIXEL))/cols))/' ok "fullbad=0 small=1 smallbad=0"
-shim_mutant backend-not-registered drm_core.c 's/^\tlkpi_backend_register(dev);//' ok "harness: kms ok registered=1"
-shim_mutant backend-left-registered drm_core.c 's/^\tlkpi_backend_unregister(dev);//' ok "harness: kms-exit ok registered=0"
-shim_mutant removed-abi-check-init shim_main.c 's/k_abi() != OSUM_ABI/0/' abi2 "shim_rc=-38"
-shim_mutant removed-abi-check-probe pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "drv_rc=-38"
-shim_mutant ioremap-attr-dropped resource.c 's/return ioremap_attr(phys, size, OSUM_IOREMAP_WC);/return ioremap_attr(phys, size, OSUM_IOREMAP_UC);/' ok "harness: memtype ok wc=1 wcmap=1"
-shim_mutant ioremap-cache-ignores-attr resource.c 's/if (m->attr == attr \&\& phys/if (phys/' ok "harness: memtype ok wc=1 wcmap=1"
-shim_mutant pgprot-wc-uncached memtype.c 's/with_cache_bits(prot, LKPI_PGPROT_WC)/with_cache_bits(prot, LKPI_PGPROT_UC)/' ok "protwc=111"
-shim_mutant heap-release-leak heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0"
+shim_mutant broken-paint drmrt/kms_client.c 's/return x < kms->width \/ 2 ? COLOR_TL : COLOR_TR;/return x < kms->width \/ 2 ? COLOR_TR : COLOR_TL;/' ok "pixbad=0 guard=0 found=1 modeset=1"
+shim_mutant broken-scanout-copy drmrt/kms_client.c 's/cols \* BYTES_PER_PIXEL))/cols))/' ok "fullbad=0 small=1 smallbad=0"
+shim_mutant backend-not-registered drmrt/kms_client.c 's/kms->registered = k_kms_register(&ops) != 0;/kms->registered = ops.tag == 0;/' ok "harness: kms ok registered=1"
+shim_mutant backend-left-registered drmrt/kms_client.c 's/^\tif (kms->registered)/\tif (0)/' ok "harness: kms-exit ok registered=0"
+shim_mutant client-maps-before-commit drmrt/kms_client.c 's/^\tret = drm_client_modeset_commit(&kms->client);/\tret = drm_client_buffer_vmap(kms->buffer, \&map) ? : drm_client_modeset_commit(\&kms->client);/' ok "pixbad=0 guard=0 found=1 modeset=1"
+shim_mutant removed-abi-check-init src/shim_main.c 's/k_abi() != OSUM_ABI/0/' abi2 "shim_rc=-38"
+shim_mutant removed-abi-check-probe src/pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "drv_rc=-38"
+shim_mutant ioremap-attr-dropped src/resource.c 's/return ioremap_attr(phys, size, OSUM_IOREMAP_WC);/return ioremap_attr(phys, size, OSUM_IOREMAP_UC);/' ok "harness: memtype ok wc=1 wcmap=1"
+shim_mutant ioremap-cache-ignores-attr src/resource.c 's/if (m->attr == attr \&\& phys/if (phys/' ok "harness: memtype ok wc=1 wcmap=1"
+shim_mutant pgprot-wc-uncached src/memtype.c 's/with_cache_bits(prot, LKPI_PGPROT_WC)/with_cache_bits(prot, LKPI_PGPROT_UC)/' ok "protwc=111"
+shim_mutant heap-release-leak src/heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0"
 # Header inlines (list splice/rotate, atomic64, vma/mm helpers): the check passes on the real headers, every mutant must fail it.
 inline_check() { # include-dir out -> exit code of the check binary
     "$CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror \

@@ -3,6 +3,7 @@
 #define LKPI_LINUX_SHMEM_FS_H
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/pagemap.h>
 /* Shmem-backed pageable memory: the generic GPU core owns the pages, so these resolve into core buffer objects. */
 struct vfsmount;
 struct file *shmem_file_setup(const char *name, loff_t size, unsigned long flags);

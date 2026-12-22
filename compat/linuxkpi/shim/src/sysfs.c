@@ -165,6 +165,26 @@ void sysfs_remove_bin_file(struct kobject *kobj, const struct bin_attribute *att
 int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp) { (void)kobj; (void)grp; return 0; }
 void sysfs_remove_group(struct kobject *kobj, const struct attribute_group *grp) { (void)kobj; (void)grp; }
 
+void sysfs_remove_link(struct kobject *kobj, const char *name)
+{
+	(void)kobj;
+	(void)name;
+}
+
+/* Equal, except that either string may end in one newline (what a shell echo writes). */
+bool sysfs_streq(const char *s1, const char *s2)
+{
+	while (*s1 && *s1 == *s2) {
+		s1++;
+		s2++;
+	}
+	if (*s1 == *s2)
+		return true;
+	if (!*s1 && *s2 == '\n' && !s2[1])
+		return true;
+	return *s1 == '\n' && !s1[1] && !*s2;
+}
+
 int sysfs_create_link(struct kobject *kobj, struct kobject *target, const char *name)
 {
 	(void)kobj;

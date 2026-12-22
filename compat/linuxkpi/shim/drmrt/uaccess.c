@@ -53,6 +53,28 @@ unsigned long copy_from_user_inatomic_nontemporal(void *to, const void __user *f
 	return copy_from_user(to, from, n);
 }
 
+void *memdup_user(const void __user *src, size_t len)
+{
+	void *p = kmalloc(len, GFP_KERNEL);
+
+	if (!p)
+		return ERR_PTR(-ENOMEM);
+	if (copy_from_user(p, src, len)) {
+		kfree(p);
+		return ERR_PTR(-EFAULT);
+	}
+	return p;
+}
+
+void *memdup_array_user(const void __user *src, size_t n, size_t size)
+{
+	size_t bytes;
+
+	if (check_mul_overflow(n, size, &bytes))
+		return ERR_PTR(-EOVERFLOW);
+	return memdup_user(src, bytes);
+}
+
 void *memdup_user_nul(const void __user *src, size_t len)
 {
 	char *p = kmalloc(len + 1, GFP_KERNEL);

@@ -42,9 +42,12 @@ static inline struct llist_node *llist_del_all(struct llist_head *head)
 	return __atomic_exchange_n(&head->first, NULL, __ATOMIC_ACQUIRE);
 }
 #define llist_for_each_safe(pos, n, node) for ((pos) = (node); (pos) && ((n) = (pos)->next, true); (pos) = (n))
+/* The end of the list is "container_of(NULL)": compared as an integer, because the compiler takes the address of a member as never NULL. */
+#define member_address_is_nonnull(ptr, member) ((uintptr_t)(ptr) + offsetof(typeof(*(ptr)), member) != 0)
 #define llist_for_each_entry(pos, node, member) \
-	for ((pos) = llist_entry((node), __typeof__(*(pos)), member); &(pos)->member != NULL; (pos) = llist_entry((pos)->member.next, __typeof__(*(pos)), member))
+	for ((pos) = llist_entry((node), __typeof__(*(pos)), member); member_address_is_nonnull(pos, member); (pos) = llist_entry((pos)->member.next, __typeof__(*(pos)), member))
 #define llist_for_each_entry_safe(pos, n, node, member) \
 	for ((pos) = llist_entry((node), __typeof__(*(pos)), member); \
-	     &(pos)->member != NULL && ((n) = llist_entry((pos)->member.next, __typeof__(*(pos)), member), true); (pos) = (n))
+	     member_address_is_nonnull(pos, member) && ((n) = llist_entry((pos)->member.next, __typeof__(*(pos)), member), true); (pos) = (n))
+bool llist_add_batch(struct llist_node *new_first, struct llist_node *new_last, struct llist_head *head);
 #endif

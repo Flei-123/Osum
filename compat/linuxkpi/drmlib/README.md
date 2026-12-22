@@ -38,7 +38,8 @@ The runtime these units link against is `shim/drmrt` (ww_mutex, rcu, bitmap, irq
 adds only what a host binary has to fake: the scheduler stand-in (`fencetest.c`), the slab, `drm_gem_object_free` (the DRM core's), the
 two radix-tree.c pieces xarray.c leans on (`radix_tree_node_cachep`, `radix_tree_node_rcu_free`).
 
-`drm_syncobj.c` is deliberately not here: the kernel core provides syncobj (`CORE_DUPLICATES` in `tools/lkpidrm/mkunits.py`), the
-containers it is made of (array, chain) are tested instead.
+The DRM core itself (device, files, GEM, PRIME, syncobj, vblank) is not linked here: it needs the whole base module and is tested through a
+driver on it (gate `gcbridge`, `../gembridge/qemu/drmcheck.c`). The gate compiles every object once; a mutant compiles only the changed file
+and replaces that object in the link.
 
 Next units: the scheduler and `drm_gpuvm.c` once the thread/workqueue shim exists (see `docs/GPU-PLAN.md` section 5, roadmap r1413).

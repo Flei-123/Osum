@@ -32,4 +32,7 @@ static inline int of_alias_get_id(struct device_node *np, const char *stem) { (v
 static inline int of_node_check_flag(const struct device_node *n, unsigned long flag) { (void)n; (void)flag; return 0; }
 static inline void of_node_clear_flag(struct device_node *n, unsigned long flag) { (void)n; (void)flag; }
 static inline struct device_node *of_parse_phandle(const struct device_node *np, const char *phandle_name, int index) { (void)np; (void)phandle_name; (void)index; return NULL; }
+static inline bool of_property_present(const struct device_node *np, const char *propname) { return of_property_read_bool(np, propname); }
+static inline int of_node_test_and_set_flag(struct device_node *n, unsigned long flag) { (void)n; (void)flag; return 0; }
+static inline struct device_node *of_get_next_available_child(const struct device_node *node, struct device_node *prev) { (void)node; (void)prev; return NULL; }
 #endif

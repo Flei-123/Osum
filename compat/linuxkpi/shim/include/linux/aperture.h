@@ -4,7 +4,9 @@
 #include <linux/types.h>
 struct pci_dev;
 struct platform_device;
-/* Boot framebuffer hand-over: the DRM driver takes the aperture from whoever scans out the firmware framebuffer. */
-int aperture_remove_conflicting_devices(resource_size_t base, resource_size_t size, const char *name);
-int aperture_remove_conflicting_pci_devices(struct pci_dev *pdev, const char *name);
+/* CONFIG_APERTURE_HELPERS=n: no Linux framebuffer driver can own the aperture. The kernel's own boot scan-out is taken over
+ * later, when the driver registers as KMS backend (k_kms_register). */
+static inline int devm_aperture_acquire_for_platform_device(struct platform_device *pdev, resource_size_t base, resource_size_t size) { (void)pdev; (void)base; (void)size; return 0; }
+static inline int aperture_remove_conflicting_devices(resource_size_t base, resource_size_t size, const char *name) { (void)base; (void)size; (void)name; return 0; }
+static inline int aperture_remove_conflicting_pci_devices(struct pci_dev *pdev, const char *name) { (void)pdev; (void)name; return 0; }
 #endif

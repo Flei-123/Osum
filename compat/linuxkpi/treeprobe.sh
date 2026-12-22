@@ -6,6 +6,7 @@ DRIVER="${1:?usage: treeprobe.sh <driver> <report.json>}"
 JSON="${2:?usage: treeprobe.sh <driver> <report.json>}"
 SHIM="${LKPI_SHIM:-compat/linuxkpi/shim}"
 . compat/linuxkpi/flags.sh
+. compat/linuxkpi/drmobjs.sh
 . tools/lib/tmpdir.sh
 W=$(mktemp -d)
 osum_tmp_guard "" "$W"
@@ -16,31 +17,29 @@ lkpi_driver_flags "$DRIVER"
 TREE=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh "$(lkpi_source_row "$DRIVER")" "$W/fetch")}
 case "$DRIVER" in drmcore|i915|amdgpu) lkpi_stage_drm_headers "$TREE" "$W/stage" ;; esac
 lkpi_tree_flags "$DRIVER" "$TREE" "$W/stage"
+# LKPI_KEEP_OBJS: keep the compiled objects in <dir>/shim and <dir>/units, so the link gate links exactly what the ladder measured.
+OBJ=${LKPI_KEEP_OBJS:-$W/obj}
+mkdir -p "$OBJ/shim" "$OBJ/units"
 shim_args=()
-# Symbols the shim defines are "provided" for the undefined-symbol closure: the Wi-Fi module set for the Wi-Fi drivers,
-# the DRM shim for the DRM ladders.
-case "$DRIVER" in drmcore|i915|amdgpu) closure_sources=$LKPI_DRM_CLOSURE_SOURCES ;; *) closure_sources=$LKPI_WIFI_MODULE_SOURCES ;; esac
-for name in $closure_sources; do
-	"$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$SHIM/src/$name.c" -o "$W/$name.o"
-	shim_args+=(--shim-obj "$W/$name.o")
-done
+# Symbols the shim defines are "provided" for the undefined-symbol closure.
+case "$DRIVER" in iwlwifi|rtw89)
+	for name in $LKPI_WIFI_MODULE_SOURCES; do
+		"$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$SHIM/src/$name.c" -o "$OBJ/shim/$name.o"
+		shim_args+=(--shim-obj "$OBJ/shim/$name.o")
+	done ;;
+esac
 # rtw89_debug() and its mask live in a shim unit that needs the driver's headers; the closure must see them as provided.
 if [ "$DRIVER" = rtw89 ]; then
 	for unit in $LKPI_RTW89_SHIM_UNITS; do
-		"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE" -c "$SHIM/driver/$unit.c" -o "$W/$unit.o"
-		shim_args+=(--shim-obj "$W/$unit.o")
+		"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE" -c "$SHIM/driver/$unit.c" -o "$OBJ/shim/$unit.o"
+		shim_args+=(--shim-obj "$OBJ/shim/$unit.o")
 	done
 fi
-# The DRM runtime (ww_mutex, kv*, rcu) provides symbols to the DRM ladders; it is built against the same real headers as the units.
+# The DRM runtime and the Linux DRM core provide symbols to the DRM ladders.
 case "$DRIVER" in drmcore|i915|amdgpu)
-	for unit in $LKPI_DRM_RT_UNITS; do
-		"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -c "$SHIM/drmrt/$unit.c" -o "$W/rt_$unit.o"
-		shim_args+=(--shim-obj "$W/rt_$unit.o")
-	done
-	for unit in $LKPI_DRM_RT_TREE_UNITS; do
-		"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE/lib" -I"$TREE" -c "$TREE/$unit" -o "$W/tree_$(basename "$unit" .c).o"
-		shim_args+=(--shim-obj "$W/tree_$(basename "$unit" .c).o")
-	done ;;
+	LKPI_SET_SHIM=$SHIM; LKPI_SET_TREE=$TREE
+	lkpi_drm_runtime_objs "$OBJ/shim"
+	for obj in "$OBJ/shim"/*.o; do shim_args+=(--shim-obj "$obj"); done ;;
 esac
 # <driver>.libs: Linux library units the driver module links in a real kernel (Kconfig selects); they are measured like
 # driver units, so their definitions count only together with their own undefined symbols.
@@ -49,4 +48,4 @@ unit_args=(--units "compat/linuxkpi/units/$DRIVER.txt")
 flag_args=()
 for f in "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
 python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" "${unit_args[@]}" --cc "$LKPI_CC" \
-	--jobs "${LKPI_JOBS:-4}" --json "$JSON" "${flag_args[@]}" "${shim_args[@]}"
+	--jobs "${LKPI_JOBS:-4}" --json "$JSON" --obj-dir "$OBJ/units" "${flag_args[@]}" "${shim_args[@]}"

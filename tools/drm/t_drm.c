@@ -12,6 +12,9 @@
 
 #define IOWR(nr, sz) ((3u << 30) | ((unsigned)(sz) << 16) | (0x64u << 8) | (nr))
 
+#define DISPLAY_WAIT_MS 10000
+#define DISPLAY_POLL_MS 100
+
 struct version { int major, minor, patch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
 struct get_cap { uint64_t cap, value; };
 struct card_res { uint64_t fb, crtc, conn, enc; uint32_t nfb, ncrtc, nconn, nenc, minw, maxw, minh, maxh; };
@@ -33,6 +36,16 @@ static void paint(uint32_t *px, uint32_t w, uint32_t h, uint32_t pitch)
 }
 
 static int open_card(const char *path) { return open(path, O_RDWR | O_CLOEXEC); }
+
+/* Compat drivers are bound a moment after boot, when programs already run. Goes on without a display: the checks then report it. */
+static void wait_for_display(int fd)
+{
+    for (int i = 0; i < DISPLAY_WAIT_MS / DISPLAY_POLL_MS; i++) {
+        struct card_res r = {0};
+        if (ioctl(fd, IOWR(0xA0, sizeof r), &r) == 0) return;
+        usleep(DISPLAY_POLL_MS * 1000);
+    }
+}
 
 static void check_nodes(void)
 {
@@ -115,6 +128,7 @@ int main(int argc, char **argv)
     int fd = open_card("/dev/dri/card0");
     CHECKC("open_card0", fd >= 0, "x");
     if (fd < 0) return 1;
+    wait_for_display(fd);
     show(fd, skip_set);
     check_render_and_reap();
     printf("\nDRM_HOLD\n");

@@ -32,8 +32,8 @@ int __popcountdi2(long long x)
 }
 
 /* module_init()/module_exit() of buddy.c are aliases the shim names like this: they create and drop the block slab. */
-extern int lkpi_driver_init(void);
-extern void lkpi_driver_exit(void);
+extern int lkpi_init_gpu_buddy_module_init(void);
+extern void lkpi_exit_gpu_buddy_module_exit(void);
 
 static u32 rng = 777;
 
@@ -227,14 +227,14 @@ void test_buddy(void)
 	long slab_before = drmtest_slab_live();
 	int i;
 
-	drmtest_check(lkpi_driver_init() == 0, "drm_buddy creates its block slab");
+	drmtest_check(lkpi_init_gpu_buddy_module_init() == 0, "drm_buddy creates its block slab");
 	drmtest_check(gpu_buddy_init(&mm, TOTAL_BYTES, CHUNK) == 0 && mm.n_roots == 6 && mm.avail == TOTAL_BYTES,
 		      "drm_buddy splits a 1000-page space into 6 roots");
 	test_random();
 	test_merge_and_exhaustion();
 	test_argument_checks();
 	gpu_buddy_fini(&mm);
-	lkpi_driver_exit();
+	lkpi_exit_gpu_buddy_module_exit();
 	for (i = 0; i < LIVE_MAX; i++)
 		allocs[i].live = false;
 	drmtest_check(drmtest_slab_live() == slab_before, "drm_buddy returned every block to the slab on fini");

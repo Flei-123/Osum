@@ -7,4 +7,8 @@
 #define EXPORT_SYMBOL_NS_GPL(sym, ns)
 #define EXPORT_SYMBOL_IF_KUNIT(sym)
 #define EXPORT_SYMBOL_IF_IWLWIFI_KUNIT(sym)
+#define EXPORT_TRACEPOINT_SYMBOL(name)
+#define EXPORT_TRACEPOINT_SYMBOL_GPL(name)
+#define EXPORT_PER_CPU_SYMBOL(name)
+#define EXPORT_PER_CPU_SYMBOL_GPL(name)
 #endif

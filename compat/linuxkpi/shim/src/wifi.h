@@ -156,6 +156,5 @@ void lkpi_napi_run(void);
 int lkpi_firmware_register(const char *name, const void *data, size_t size);
 void lkpi_firmware_clear(void);
 int lkpi_firmware_load(const char *name, const unsigned char *hash, size_t cap);
-void lkpi_devres_release(struct device *dev);
 
 #endif

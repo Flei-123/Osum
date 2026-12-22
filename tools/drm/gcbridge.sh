@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Gate gcbridge (QEMU): the generic GPU core driven by a linuxkpi DRM driver module instead of the native refgpu.
-# The fake driver (compat/linuxkpi/gembridge/qemu/fakegc.c) binds a QEMU pci-testdev, registers as the core's backend,
-# owns a buffer through the GEM bridge and executes jobs; the whole tools/drm/t_gpucore.c suite then runs against it.
+# The fake driver (compat/linuxkpi/gembridge/qemu) is a drm_device on the unmodified Linux DRM core. It binds a QEMU pci-testdev,
+# registers as the core's backend and executes jobs; the whole tools/drm/t_gpucore.c suite then runs against it. At probe it uses
+# its own device like two programs would (files, handles, flink, PRIME, sync objects, vblank): that part also runs on the host,
+# where broken variants of the shim must fail it.
 # Env: KERNEL=<prebuilt .mb>, GCB_MUTANT=0 (skip the mutant kernel), GCB_KEEP=<dir> (keep the serial logs).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -11,6 +13,8 @@ firnenv_need_firnc1
 . tools/lib/mutant.sh
 . tools/lib/qemu.sh
 . tools/lib/summary.sh; summary_begin GCBRIDGE-GATE
+. compat/linuxkpi/flags.sh
+. compat/linuxkpi/drmobjs.sh
 ROOT=$(pwd)
 D=$(mktemp -d)
 TREES=()
@@ -24,6 +28,7 @@ fin() {
     summary_emit "$pass" "$fail"; exit $?
 }
 CPU=(); [ "$OSUM_QEMU_ACCEL" = kvm ] && CPU=(-cpu host)
+DRM_CHECKS=40
 CHECKS=$(cat tools/drm/gpucore-checks.txt)
 PROGS="sh cat echo drvctl sleep"
 BUILD=compat/linuxkpi/gembridge/qemu/build.sh
@@ -33,8 +38,40 @@ build_kernel() {
     (cd "$tree" && bash tools/build-kernel.sh "$out" --stufe 0) > "$out.txt" 2>&1
 }
 
-bash $BUILD "$D/pkg" > "$D/build.txt" 2>&1 && ok "fake driver builds against the shim, closure ok, modules signed" || { bad "fake driver"; tail -5 "$D/build.txt"; fin; }
+export LKPI_TREE; LKPI_TREE=$(lkpi_drm_tree "$D" 2> "$D/fetch.txt") || { bad "fetch drmtree"; tail -3 "$D/fetch.txt"; fin; }
+LKPI_BASE_OBJS="$D/base" bash $BUILD "$D/pkg" > "$D/build.txt" 2>&1 && ok "fake driver builds against the shim, closure ok, modules signed" || { bad "fake driver"; tail -5 "$D/build.txt"; fin; }
 PKG="$D/pkg/pkg/lkpi-fakegc"
+
+# drm_checks <log> <who>: every self-check of the driver on its drm_device ran and passed, and Linux itself complained about nothing.
+drm_checks() {
+    local good; good=$(grep -ao "lkpi: drmcheck [a-z_]* ok$" "$1" | sort -u | wc -l)
+    [ "$good" = $DRM_CHECKS ] && ! grep -qa "drmcheck .* FAIL\|lkpi: WARNING" "$1" && ok "$2: $good checks on the real drm_device (handles, flink, PRIME, syncobj, vblank)" \
+        || { bad "$2: $good of $DRM_CHECKS drm_device checks"; grep -a "drmcheck .* FAIL\|lkpi: WARNING" "$1" | head -5; }
+}
+host_clean() { grep -qF "gc backend removed, 0 buffers leaked" "$1" && grep -qF "gcbackend=0 gcbuffers=0" "$1" && grep -qF "harness: exit gc open=0 freedenied=0" "$1"; }
+lkpi_drm_setup fakegc compat/linuxkpi/shim "$LKPI_TREE" "$D/stage"
+lkpi_link_harness "$D/pkg/linuxkpi.o" "$D/pkg/fakegc_drv.o" "$D/harness" > "$D/hc.txt" 2>&1 || { bad "host harness"; tail -5 "$D/hc.txt"; fin; }
+timeout 60 "$D/harness" gc > "$D/host.txt" 2>&1
+drm_checks "$D/host.txt" "host"
+host_clean "$D/host.txt" && ok "host: unload gives back every core buffer and frame" || bad "host: unload is not clean"
+timeout 60 "$D/harness" gcrefused > "$D/refused.txt" 2>&1
+grep -qF "lkpi: gc backend registration failed -16" "$D/refused.txt" && grep -qF "gcbackend=0 gcbuffers=0" "$D/refused.txt" && ! grep -qF "lkpi: WARNING" "$D/refused.txt" \
+    && ok "host: a refused registration undoes the whole probe" || bad "host: refused registration"
+# host_mutant <name> <file below shim/> <sed expression>: one rule of the shim is broken; the checks or the unload must show it.
+host_mutant() {
+    local m="$D/hm"
+    lkpi_drm_mutant "$m" "$D/base" "$2" "$3" > "$D/hm.txt" 2>&1 && lkpi_drm_link_base "$m/objs" "$m/kpi.o" \
+        && lkpi_link_harness "$m/kpi.o" "$D/pkg/fakegc_drv.o" "$m/harness" >> "$D/hm.txt" 2>&1 || { bad "host mutant '$1' does not build"; tail -3 "$D/hm.txt"; return; }
+    timeout 60 "$m/harness" gc > "$m/r.txt" 2>&1
+    if host_clean "$m/r.txt" && ! grep -qa "drmcheck .* FAIL\|lkpi: WARNING" "$m/r.txt"; then bad "host mutant '$1' passes"; else ok "counter-proof: host mutant '$1' is caught"; fi
+}
+host_mutant "release leaks the core buffer" drmrt/gem.c 's/lkpi_gem_put(gone->core);/(void)gone;/'
+host_mutant "mmap offset ignores the core" drmrt/gem.c 's/= offset >> PAGE_SHIFT;/= 1;/'
+host_mutant "map_dumb keeps its reference" drmrt/gem.c '/^int lkpi_drm_gem_dumb_map_offset/,$s/^\tdrm_gem_object_put(obj);//'
+host_mutant "closing a descriptor keeps the file" drmrt/files.c '/^int close_fd/,/^}/s/^\tfput(file);/\t(void)file;/'
+host_mutant "dma-buf release forgets the exporter" drmrt/dmabuf.c 's/^\t\tdmabuf->ops->release(dmabuf);/\t\t(void)dmabuf;/'
+host_mutant "devm releases do not run at unload" src/pci.c 's/^\tlkpi_devres_release(&device.dev);//'
+
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/p.txt" 2>&1 && ok "programs build" || { bad "programs"; head -5 "$D/p.txt"; fin; }
 musl-gcc -static -O2 -DGC_BACKEND_LKPI -o "$D/bin/t_gpucore" tools/drm/t_gpucore.c 2> "$D/cc.txt" && ok "test program builds (LKPI expectations)" || { bad "test program"; head -5 "$D/cc.txt"; fin; }
@@ -93,6 +130,7 @@ has new "lkpi: gc wc window mapped" && ok "new: ioremap_wc of the BAR mapped" ||
 has new "pat: index 4 WC" && ok "new: PAT entry 4 programmed as WC at boot" || bad "new: no PAT WC line at boot"
 wcline=$(section new KLOG TEST | grep -a "ioremap attr, window cache bits" | tail -1)
 case "$wcline" in *"bits:0x1 0x1000"*) ok "new: WC request got a real WC window ($wcline)" ;; *) bad "new: window cache bits: '$wcline'" ;; esac
+drm_checks "$D/new.klar" "new"
 has new "lkpi: gc backend registered, ring bo handle" && ok "new: driver registered as backend and owns a core buffer through the bridge" || bad "new: no registration line"
 for t in $CHECKS; do
     passes new TEST UNLOAD "$t" && ok "new: $t" || bad "new: $t: $(verdict new TEST UNLOAD "$t" || true)"

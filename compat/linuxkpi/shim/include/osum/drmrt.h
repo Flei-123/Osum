@@ -12,4 +12,7 @@ void lkpi_rcu_flush(void);
 /* Creates radix_tree_node_cachep once so lib/xarray.c and lib/idr.c can allocate tree nodes. */
 int lkpi_xarray_init(void);
 
+/* Makes the first registered KMS device the kernel's display (kms_client.c). -ENODEV when no driver registered one. */
+int lkpi_kms_client_attach(void);
+
 #endif

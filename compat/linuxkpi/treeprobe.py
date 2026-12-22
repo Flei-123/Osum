@@ -65,9 +65,7 @@ def nm_names(path, undefined):
     return names
 
 
-def closure(cc, flags, tree, ok_units, shim_objs, jobs):
-    work = tempfile.mkdtemp(prefix="lkpi-obj-")
-
+def closure(cc, flags, tree, ok_units, shim_objs, jobs, work):
     def scan(unit):
         obj = os.path.join(work, unit.replace("/", "_") + ".o")
         rc, _ = compile_unit(cc, flags, tree, unit, [], obj)
@@ -88,7 +86,6 @@ def closure(cc, flags, tree, ok_units, shim_objs, jobs):
     provided = set()
     for obj in shim_objs:
         provided |= nm_names(obj, False)
-    subprocess.run(["rm", "-rf", work])
     missing = sorted(undef - defined - provided)
     return missing, {name: users[name] for name in missing}
 
@@ -102,6 +99,7 @@ def main():
     ap.add_argument("--shim-obj", action="append", default=[])
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--json", required=True)
+    ap.add_argument("--obj-dir", required=True)
     args = ap.parse_args()
     units = []
     for path in args.units:
@@ -114,7 +112,7 @@ def main():
         per_unit[unit] = {"state": state, "header": header, "errors": errors}
     ok_units = [u for u in units if per_unit[u]["state"] == "ok"]
     headers = discover_headers(args.cc, args.flag, args.tree, units, args.jobs)
-    undefined, undefined_by = closure(args.cc, args.flag, args.tree, ok_units, args.shim_obj, args.jobs)
+    undefined, undefined_by = closure(args.cc, args.flag, args.tree, ok_units, args.shim_obj, args.jobs, args.obj_dir)
     report = {"units": len(units), "units_ok": len(ok_units), "headers_missing": headers,
               "undefined": undefined, "undefined_by": undefined_by, "complete": len(ok_units) == len(units), "per_unit": per_unit}
     json.dump(report, open(args.json, "w"), indent=1, sort_keys=True)

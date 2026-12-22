@@ -10,52 +10,41 @@ D=$(mktemp -d); osum_tmp_guard "" "$D"; trap 'rm -rf "$D"; summary_guard' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-cached="${LINUXKPI_CACHE:-/root/lkpi-src/dl612}/linux-6.12.101.tar.xz"
-[ -z "${LINUXKPI_TARBALL:-}" ] && [ -f "$cached" ] && export LINUXKPI_TARBALL="$cached"
 . compat/linuxkpi/flags.sh
+. compat/linuxkpi/drmobjs.sh
 UNITS=$(cat compat/linuxkpi/drmlib/units.txt)
 
-tree=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")}
+tree=$(lkpi_drm_tree "$D" 2> "$D/f.err")
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; summary_emit "$pass" "$fail"; exit 1; }
 sed 's/7121a0b344e8ae4279371979b80934ad4f07b802a0d6b99e097a8f5042badae8/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
 [ -n "${LKPI_TREE:-}" ] || { LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected" || bad "counter-proof: wrong tree hash accepted"; }
 
-lkpi_flags compat/linuxkpi/shim; lkpi_driver_flags drmcore
-lkpi_stage_drm_headers "$tree" "$D/stage"; lkpi_tree_flags drmcore "$tree" "$D/stage"
-unit_cc() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$(dirname "$1")" -I"$tree/lib" -I"$tree" -c "$1" -o "$2"; }
-
-# build <dir with the unit sources> <binary>: units from <dir>, test compiled with warnings on
-build() {
-    local src=$1 bin=$2 u objs=()
-    for u in $UNITS; do
-        mkdir -p "$D/o/$(dirname "$u")"
-        unit_cc "$src/$u" "$D/o/$u.o" > "$D/cc.txt" 2>&1 || { echo "unit $u: $(grep -m1 error "$D/cc.txt")"; return 1; }
-        objs+=("$D/o/$u.o")
-    done
-    local rt rt_src="${RT_SRC:-compat/linuxkpi/shim/drmrt}"
-    for rt in $LKPI_DRM_RT_UNITS; do
-        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -O1 -c "$rt_src/$rt.c" -o "$D/rt-$rt.o" > "$D/cc.txt" 2>&1 || { echo "runtime $rt: $(grep -m1 error "$D/cc.txt")"; return 1; }
-        objs+=("$D/rt-$rt.o")
-    done
-    for rt in $LKPI_DRM_RT_SHARED; do
-        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -O1 -c "compat/linuxkpi/shim/src/$rt.c" -o "$D/rt-$rt.o" > "$D/cc.txt" 2>&1 || { echo "runtime $rt: $(grep -m1 error "$D/cc.txt")"; return 1; }
-        objs+=("$D/rt-$rt.o")
-    done
-    local t tests=()
-    for t in compat/linuxkpi/drmlib/hosttest/*.c; do
-        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" -D__KERNEL__ -include osum/kconfig_drm.h "${LKPI_TREE_FLAGS[@]}" \
-            -Wno-error=implicit-function-declaration -O1 -c \
-            "$t" -o "$D/test-$(basename "$t" .c).o" > "$D/cc.txt" 2>&1 || { echo "test $t: $(grep -m1 error "$D/cc.txt")"; return 1; }
-        tests+=("$D/test-$(basename "$t" .c).o")
-    done
-    "$LKPI_CC" -static -nostdlib -no-pie -o "$bin" "${tests[@]}" "${objs[@]}" > "$D/ld.txt" 2>&1 || { echo "link: $(grep -o -E '(undefined reference|multiple definition) (to|of) .*' "$D/ld.txt" | sort -u | head -8 | tr '\n' ' ')"; return 1; }
+lkpi_drm_setup drmcore compat/linuxkpi/shim "$tree" "$D/stage"
+TESTS=$(basename -s .c compat/linuxkpi/drmlib/hosttest/*.c)
+lkpi_cc_test() {
+    "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" -D__KERNEL__ -include osum/kconfig_drm.h "${LKPI_TREE_FLAGS[@]}" \
+        -O1 -c "compat/linuxkpi/drmlib/hosttest/$1.c" -o "$2"
 }
 
-if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link with the test"; else bad "build: $msg"; summary_emit "$pass" "$fail"; exit 1; fi
+# link <binary> [replacement objects...]: the tests plus an archive of the runtime and the Linux units. From an archive the linker takes
+# only what the tests reach; a replacement object comes first, so the archive's version of the same file is left out.
+link() {
+    local bin=$1; shift
+    "$LKPI_CC" -static -nostdlib -no-pie -o "$bin" "$D"/obj/test_*.o "$@" "$D/lib.a" > "$D/ld.txt" 2>&1 \
+        || { echo "link: $(grep -o -E '(undefined reference|multiple definition) (to|of) .*' "$D/ld.txt" | sort -u | head -8 | tr '\n' ' ')"; return 1; }
+}
+build() {
+    # shellcheck disable=SC2086 # word lists
+    { lkpi_objs unit "$D/obj" $UNITS && lkpi_objs rt "$D/obj" $LKPI_DRM_RT_UNITS && lkpi_objs base "$D/obj" $LKPI_DRMLIB_BASE && lkpi_objs test "$D/obj" $TESTS; } \
+        > "$D/cc.txt" 2>&1 || { grep -m3 -E "error|does not compile" "$D/cc.txt"; return 1; }
+    ar rcs "$D/lib.a" "$D"/obj/unit_*.o "$D"/obj/rt_*.o "$D"/obj/base_*.o && link "$D/lib.bin"
+}
+
+if msg=$(build); then ok "units compile unmodified and link with the test"; else bad "build: $msg"; summary_emit "$pass" "$fail"; exit 1; fi
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 268 ] && ok "all 268 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 325 ] && ok "all 325 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -76,21 +65,22 @@ verdict() {
     ( ulimit -f 4096; timeout 20 "$bin" > "$D/mt.out" 2>&1 ) 2>/dev/null && bad "mutant $name: the test still passes" || ok "counter-proof: mutant '$name' is caught ($(grep -c FAIL "$D/mt.out") failing checks)"
 }
 
-# mutant <name> <unit> <old> <new>: the tree is copied (only the touched file), one rule is broken in the copy, the test must notice.
+# mutant <name> <unit> <old> <new>: one rule is broken in a copy of the Linux file, only that file is compiled again, the test must notice.
 mutant() {
-    local name=$1 unit=$2
-    rm -rf "$D/mt"; mkdir -p "$D/mt/$(dirname "$unit")"
-    patch_file "$tree/$unit" "$D/mt/$unit" "$3" "$4" || { bad "mutant $name: pattern not found, the gate is stale"; return; }
-    for u in $UNITS; do [ -e "$D/mt/$u" ] || { mkdir -p "$D/mt/$(dirname "$u")"; ln -s "$tree/$u" "$D/mt/$u"; }; done
-    if msg=$(build "$D/mt" "$D/mt.bin"); then verdict "$name" "$D/mt.bin"; else bad "mutant $name does not build: $msg"; fi
+    local name=$1 unit=$2 m="$D/mt"
+    rm -rf "$m"; mkdir -p "$m/$(dirname "$unit")"
+    patch_file "$tree/$unit" "$m/$unit" "$3" "$4" || { bad "mutant $name: pattern not found, the gate is stale"; return; }
+    lkpi_cc_unit "$unit" "$m/mutant.o" "$m/$unit" > "$D/cc.txt" 2>&1 || { bad "mutant $name does not compile: $(grep -m1 error "$D/cc.txt")"; return; }
+    if msg=$(link "$m/bin" "$m/mutant.o"); then verdict "$name" "$m/bin"; else bad "mutant $name: $msg"; fi
 }
 
-# rt_mutant <name> <file of shim/drmrt> <old> <new>: the same for our own runtime, against the unmodified tree units.
+# rt_mutant <name> <file of shim/drmrt> <old> <new>: the same for our own runtime.
 rt_mutant() {
-    local name=$1 file=$2
-    rm -rf "$D/mt-rt"; cp -r compat/linuxkpi/shim/drmrt "$D/mt-rt"
-    patch_file "compat/linuxkpi/shim/drmrt/$file" "$D/mt-rt/$file" "$3" "$4" || { bad "mutant $name: pattern not found, the gate is stale"; return; }
-    if msg=$(RT_SRC="$D/mt-rt" build "$tree" "$D/mt.bin"); then verdict "$name" "$D/mt.bin"; else bad "mutant $name does not build: $msg"; fi
+    local name=$1 file=$2 m="$D/mt"
+    rm -rf "$m"; mkdir -p "$m"; cp -r compat/linuxkpi/shim "$m/shim"
+    patch_file "compat/linuxkpi/shim/drmrt/$file" "$m/shim/drmrt/$file" "$3" "$4" || { bad "mutant $name: pattern not found, the gate is stale"; return; }
+    LKPI_SET_SHIM="$m/shim" lkpi_cc_rt "${file%.c}" "$m/mutant.o" > "$D/cc.txt" 2>&1 || { bad "mutant $name does not compile: $(grep -m1 error "$D/cc.txt")"; return; }
+    if msg=$(link "$m/bin" "$m/mutant.o"); then verdict "$name" "$m/bin"; else bad "mutant $name: $msg"; fi
 }
 mutant "drm_mm ignores the alignment" drivers/gpu/drm/drm_mm.c 'if (alignment <= 1)' 'if (1)'
 mutant "drm_mm reserve skips the bounds check" drivers/gpu/drm/drm_mm.c 'if (adj_start > node->start || adj_end < end)' 'if (0)'
@@ -121,21 +111,6 @@ rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acqu
 rt_mutant "ww_mutex accepts the same context twice" ww_mutex.c 'if (ctx && lock->ctx == ctx)' 'if (0)'
 mutant "radix-tree rcu free leaks nodes" lib/radix-tree.c 'kmem_cache_free(radix_tree_node_cachep, node);' '(void)node;'
 mutant "idr_destroy leaks tree nodes" lib/radix-tree.c 'radix_tree_free_nodes(node);' '(void)node;'
-rt_mutant "gem delete forgets funcs->close" gem.c 'obj->funcs->close(obj, file_priv);' '(void)file_priv;'
-rt_mutant "gem handle holds no object reference" gem.c 'if (obj->handle_count++ == 0)' 'if (obj->handle_count++ == 99)'
-rt_mutant "gem mmap offset ignores the core" gem.c 'set_core_offset(obj, offset, size);' 'set_core_offset(obj, 0, size);'
-rt_mutant "gem release leaks the core buffer" gem.c 'lkpi_gem_put(gone->core);' '(void)gone;'
-rt_mutant "gem lookup takes no reference" gem.c 'if (obj)
-		drm_gem_object_get(obj);' 'if (obj)
-		(void)obj;'
-rt_mutant "gem delete leaves the handle's reference" gem.c '	release_handle(obj, filp);' '	if (0)
-		release_handle(obj, filp);'
-rt_mutant "gem failed open keeps the handle reference" gem.c 'err_unref:
-	drm_gem_object_handle_put_unlocked(obj);' 'err_unref:
-	(void)obj;'
-rt_mutant "gem object_init skips the core buffer" gem.c 'rc = lkpi_gem_create(bridge, bridge_client, size, LKPI_GEM_PLACE_SYSTEM, &core);' 'rc = lkpi_gem_create(bridge, bridge_client, size + PAGE_SIZE, LKPI_GEM_PLACE_SYSTEM, &core);'
-rt_mutant "gem dumb_map_offset keeps its lookup reference" gem.c '	drm_gem_object_put(obj);
-	return ret;' '	return ret;'
 rt_mutant "bitmap_weight counts the bit at nbits" bitmap.c 'count += !!(src[BIT_WORD(bit)] & BIT_MASK(bit));' 'count += !!(src[BIT_WORD(bit)] & BIT_MASK(bit)) + (bit + 1 == nbits && !!(src[BIT_WORD(nbits)] & BIT_MASK(nbits)));'
 rt_mutant "bitmap_andnot keeps the bits of the second set" bitmap.c '&& !(src2[BIT_WORD(bit)] & BIT_MASK(bit));' '&& (src2[BIT_WORD(bit)] & BIT_MASK(bit));'
 rt_mutant "bitmap_shift_right ignores the shift" bitmap.c '(src[BIT_WORD(bit + shift)] & BIT_MASK(bit + shift));' '(src[BIT_WORD(bit)] & BIT_MASK(bit));'
@@ -164,7 +139,15 @@ rt_mutant "access_ok accepts a range that wraps around" uaccess.c 'return start 
 rt_mutant "copy_to_user reports a copy that worked as failed" uaccess.c '	memcpy((void *)to, from, n);
 	return 0;' '	memcpy((void *)to, from, n);
 	return 1;'
-rt_mutant "memdup_user_nul copies one byte too few" uaccess.c 'if (copy_from_user(p, src, len)) {' 'if (copy_from_user(p, src, len - 1)) {'
+rt_mutant "memdup_user_nul copies one byte too few" uaccess.c '(len + 1, GFP_KERNEL);
+
+	if (!p)
+		return ERR_PTR(-ENOMEM);
+	if (copy_from_user(p, src, len)) {' '(len + 1, GFP_KERNEL);
+
+	if (!p)
+		return ERR_PTR(-ENOMEM);
+	if (copy_from_user(p, src, len - 1)) {'
 rt_mutant "kstrtobool_from_user ignores a failed copy" uaccess.c '	if (copy_from_user(buf, s, count))
 		return -EFAULT;' '	copy_from_user(buf, s, count);'
 rt_mutant "kstrtoint_from_user ignores a failed copy" uaccess.c '	if (copy_from_user(buf, s, count))
@@ -183,4 +166,4 @@ rt_mutant "i2c_del_adapter leaves the adapter registered" i2c.c 'list_del_init(&
 rt_mutant "synchronize_rcu does not count the grace period" rcu.c 'grace_periods_done++;' '(void)grace_periods_done;'
 rt_mutant "poll_state_synchronize_rcu accepts an unfinished cookie" rcu.c 'return grace_periods_done >= cookie;' 'return grace_periods_done + 1 >= cookie;'
 rt_mutant "cond_synchronize_rcu never waits" rcu.c 'if (!poll_state_synchronize_rcu(cookie))' 'if (0)'
-summary_emit "$pass" "$fail" 67
+summary_emit "$pass" "$fail" 57

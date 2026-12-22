@@ -1,9 +1,6 @@
 #include "lkpi.h"
 
-int lkpi_shim_init(u64 state) __asm__("module_init");
-void lkpi_shim_exit(u64 state) __asm__("module_exit");
-
-int lkpi_shim_init(u64 state)
+int lkpi_shim_start(u64 state)
 {
 	(void)state;
 	if (k_abi() != OSUM_ABI) {
@@ -14,7 +11,7 @@ int lkpi_shim_init(u64 state)
 	return 0;
 }
 
-void lkpi_shim_exit(u64 state)
+void lkpi_shim_stop(u64 state)
 {
 	(void)state;
 	lkpi_heap_release();

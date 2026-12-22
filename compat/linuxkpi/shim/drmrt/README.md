@@ -28,16 +28,15 @@ the DRM side and is built like driver units (it includes real DRM-family headers
 | `shmem.c` | `shmem_file_setup*`, `shmem_read_mapping_page_gfp`, `shmem_read_folio_gfp`, `find_lock_page`, `mapping_*` | real page-backed shmem store attached to `anon_inode` files; frees pages on release/`fput` |
 | `vmap.c` | `vmap`, `vmap_pfn`, `vunmap`, `shrinker_*`, `register_*_notifier`, `totalram_pages`, `si_meminfo`, `set_pages_*`, `mmu_interval_*`, user-VMA hooks | direct pointer for contiguous pages, staged buffer for scattered pages; userptr/mmap hooks report `-EOPNOTSUPP` |
 | `dmabuf.c` | `dma_buf_export`, `dma_buf_fd`, `dma_buf_get`, `dma_buf_put`, `dma_buf_attach/detach`, `dma_buf_map/unmap_attachment`, `dma_buf_begin/end_cpu_access` | real dma-buf lifecycle backed by `files.c` anon_inode + `dma_resv` |
-| `drm_mode_obj.c` | `__drm_mode_object_add/find`, `drm_mode_object_*`, `drm_object_*_property`, `drm_mode_obj_*`, `drm_mode_config_cleanup` | IDR-backed mode object table and property get/set |
-| `drm_vblank.c` | `drm_vblank_init/get/put/count`, `drm_crtc_vblank_*`, `drm_crtc_handle_vblank`, `drm_crtc_arm/send_vblank_event`, `drm_calc_timestamping_constants` | per-CRTC vblank state machine, refcount and event delivery |
-| `drm_syncobj.c` | `drm_syncobj_create/free/find/replace_fence/add_point` | binary & timeline dma_fence syncobj containers in `file->syncobj_idr` |
-| `drm_core_rt.c` | `__devm_drm_dev_alloc`, `drm_dev_get`, `drm_class`, `drm_open/read/poll/ioctl/release_noglobal`, `drm_event_*`, `drm_lease_*`, `drm_client_dev_*`, `drm_sysfs_*`, `drm_gem_dmabuf_*`, `drm_gem_vmap_unlocked` | DRM core device/file/event/sysfs/PRIME glue |
-| `gem.c` | `drm_gem_object_init/release/free`, `drm_gem_private_object_init/fini`, `drm_gem_handle_create/delete`, `drm_gem_object_lookup`, `drm_gem_create_mmap_offset(_size)`, `drm_gem_free_mmap_offset` | the Linux GEM API (drm_gem.c is one of the files the core replaces) on the gembridge: a driver calls `lkpi_drm_gem_bind()` once (`osum/drmgem.h`), `drm_gem_object_init()` then makes a core buffer instead of a shmem file and its mmap offset is the core's; the per-file handle table is Linux's `file->object_idr`; no flink, no LRU, no PRIME bookkeeping (the module ABI answers -ENOSYS) |
+| `gem.c` | `lkpi_drm_gem_bind/unbind`, `lkpi_drm_gem_object_init/release`, `lkpi_drm_gem_dumb_map_offset`, `lkpi_drm_gem_core` | GEM objects stored in buffers of the generic GPU core (`osum/drmgem.h`); everything else about GEM is the unmodified `drm_gem.c` |
+| `pseudo_fs.c` | `init_pseudo`, `simple_pin_fs`, `alloc_anon_inode`, `iput`, `kern_unmount` | the DRM pseudo file system is only the source of anonymous inodes |
+| `kms_client.c` | `lkpi_kms_client_attach` | an in-kernel DRM client (the API fbdev emulation uses) lights up the first KMS device and serves the kernel's display backend (`k_kms_register`) |
+| `drm_main.c` | module entry of the base module `linuxkpi` for DRM drivers | starts the runtime, then the init functions of the Linux modules linked into it, in Linux order |
 
-`gem.c` also needs `../src/drm_gem_bridge.c` (`LKPI_DRM_RT_SHARED`). Hooks are declared in `../include/osum/drmrt.h`. kv*/`kmemdup` come from the shared runtime (`../src/kvmem.c`,
-`LKPI_DRM_RT_SHARED`). The symbols `find_next_bit`, `synchronize_rcu` are also defined by the Wi-Fi runtime, so the two sets are
-never linked into one binary (`LKPI_DRM_RT_UNITS` in `../../flags.sh` is the
-DRM list; `treeprobe.sh` counts these symbols as provided for the DRM ladders).
+The Linux DRM core (`LKPI_DRM_CORE_NAMES` in `../../flags.sh`: drv, file, ioctl, auth, lease, gem, prime, syncobj, vblank, mode_config, ...) is compiled
+unmodified next to these files; never add a function or structure of it here. Hooks are declared in `../include/osum/drmrt.h`. kv*/`kmemdup` come from
+the shared runtime (`../src/kvmem.c`). `find_next_bit`, `synchronize_rcu` are also defined by the Wi-Fi runtime, so the two sets are never linked into one
+binary (`LKPI_DRM_RT_UNITS` is the DRM list).
 
-Tests: gate `drmlib` (`tools/drm/drmlib.sh`, `../../drmlib/hosttest/wwtest.c` and the library tests that sit on top of it) with
-mutants of `ww_mutex.c`. Callers: the drmlib host test now, the i915/amdgpu modules later.
+Tests: gate `drmlib` (`tools/drm/drmlib.sh`, `../../drmlib/hosttest`, mutants per file), gate `linuxkpi` (bochs with `kms_client.c`), gate `gcbridge`
+(`gem.c`, `files.c`, `dmabuf.c` under the Linux core). Callers: the base module of every DRM driver (`../../build.sh`).

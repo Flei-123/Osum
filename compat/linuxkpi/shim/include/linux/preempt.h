@@ -20,4 +20,6 @@
 #define in_softirq() 0
 #define in_atomic() 0
 #define in_task() 1
+void pagefault_disable(void);
+void pagefault_enable(void);
 #endif

@@ -105,14 +105,31 @@ int devm_add_action_or_reset(struct device *dev, void (*action)(void *), void *d
 	return 0;
 }
 
+/* Only devices that went through device_initialize() are counted; the module's PCI function is embedded and outlives every user. */
 struct device *get_device(struct device *dev)
 {
+	if (dev && dev->kobj.state_initialized)
+		kref_get(&dev->kobj.kref);
 	return dev;
+}
+
+static void device_release(struct kref *kref)
+{
+	struct device *dev = container_of(kref, struct device, kobj.kref);
+
+	dev->kobj.state_initialized = 0;
+	if (dev->release)
+		dev->release(dev);
+	else if (dev->type && dev->type->release)
+		dev->type->release(dev);
+	else if (dev->class && dev->class->dev_release)
+		dev->class->dev_release(dev);
 }
 
 void put_device(struct device *dev)
 {
-	(void)dev;
+	if (dev && dev->kobj.state_initialized)
+		kref_put(&dev->kobj.kref, device_release);
 }
 
 const char *dev_driver_string(const struct device *dev)

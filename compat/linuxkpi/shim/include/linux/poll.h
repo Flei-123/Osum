@@ -23,4 +23,5 @@ static inline void poll_wait(struct file *filp, wait_queue_head_t *wait_address,
 	if (p && p->_qproc && wait_address)
 		p->_qproc(filp, wait_address, p);
 }
+#define wake_up_interruptible_poll(q, m) wake_up_interruptible(q)
 #endif

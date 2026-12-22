@@ -88,7 +88,17 @@ struct class {
 	const char *name;
 	const struct attribute_group **dev_groups;
 	void (*dev_release)(struct device *dev);
+	char *(*devnode)(const struct device *dev, umode_t *mode);
 };
+struct class_attribute {
+	struct attribute attr;
+	ssize_t (*show)(const struct class *cls, const struct class_attribute *attr, char *buf);
+	ssize_t (*store)(const struct class *cls, const struct class_attribute *attr, const char *buf, size_t count);
+};
+struct class_attribute_string { struct class_attribute attr; char *str; };
+#define CLASS_ATTR_STRING(_name, _mode, _str) struct class_attribute_string class_attr_##_name = { { .attr = { .name = #_name, .mode = _mode } }, _str }
+static inline int class_create_file(const struct class *cls, const struct class_attribute *attr) { (void)cls; (void)attr; return 0; }
+static inline void class_remove_file(const struct class *cls, const struct class_attribute *attr) { (void)cls; (void)attr; }
 struct iommu_group;
 struct dev_pm_info {
 	atomic_t usage_count;
@@ -155,6 +165,7 @@ int device_create_bin_file(struct device *dev, const struct bin_attribute *attr)
 void device_remove_bin_file(struct device *dev, const struct bin_attribute *attr);
 struct class *class_create(const char *name);
 void class_destroy(const struct class *cls);
+int bus_register(const struct bus_type *bus);
 void bus_unregister(const struct bus_type *bus);
 int driver_register(struct device_driver *drv);
 void driver_unregister(struct device_driver *drv);
@@ -162,11 +173,13 @@ int dev_pm_domain_attach(struct device *dev, bool power_on);
 void dev_pm_domain_detach(struct device *dev, bool power_off);
 int add_uevent_var(struct kobj_uevent_env *env, const char *format, ...) __printf(2, 3);
 const char *dev_name(const struct device *dev);
+static inline bool device_is_registered(const struct device *dev) { return dev->kobj.state_in_sysfs; }
 struct device *get_device(struct device *dev);
 void put_device(struct device *dev);
 void device_release_driver(struct device *dev);
 int device_reprobe(struct device *dev);
 void *devm_kzalloc(struct device *dev, size_t size, gfp_t gfp);
+static inline void *devm_kmalloc(struct device *dev, size_t size, gfp_t gfp) { return devm_kzalloc(dev, size, gfp); }
 char *devm_kasprintf(struct device *dev, gfp_t gfp, const char *fmt, ...) __printf(3, 4);
 void *dev_get_drvdata(const struct device *dev);
 void dev_set_drvdata(struct device *dev, void *data);
@@ -209,4 +222,9 @@ int bus_unregister_notifier(const struct bus_type *bus, struct notifier_block *n
 #include <linux/of.h>
 static inline struct device *bus_find_device_by_of_node(const struct bus_type *bus, const struct device_node *np) { (void)bus; (void)np; return NULL; }
 #include <linux/pm.h>
+#define module_driver(__driver, __register, __unregister, ...) \
+static int __driver##_init(void) { return __register(&(__driver), ##__VA_ARGS__); } \
+module_init(__driver##_init); \
+static void __driver##_exit(void) { __unregister(&(__driver), ##__VA_ARGS__); } \
+module_exit(__driver##_exit)
 #endif

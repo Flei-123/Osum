@@ -11,7 +11,14 @@
 static struct drm_gem_object objects[OBJECTS];
 static int freed;
 
-/* drm_gem_object_put() ends in the shim's drm_gem_object_free() and from there in funcs->free: the test counts the calls. */
+/* Stands in for the DRM core, which is not linked here (it runs in the gate gcbridge): the last drm_gem_object_put() ends in funcs->free. */
+void drm_gem_object_free(struct kref *kref)
+{
+	struct drm_gem_object *obj = container_of(kref, struct drm_gem_object, refcount);
+
+	obj->funcs->free(obj);
+}
+
 static void count_free(struct drm_gem_object *obj)
 {
 	(void)obj;

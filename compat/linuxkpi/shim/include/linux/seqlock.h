@@ -29,4 +29,8 @@ static inline int raw_seqcount_begin(const seqcount_t *s) { return raw_read_seqc
 static inline unsigned int seqprop_sequence(const seqcount_t *s) { return READ_ONCE(s->sequence); }
 static inline void write_seqcount_invalidate(seqcount_t *s) { smp_wmb(); s->sequence += 2; }
 #define seqlock_init(sl) do { seqcount_init(&(sl)->seqcount); spin_lock_init(&(sl)->lock); } while (0)
+static inline unsigned int read_seqbegin(const seqlock_t *sl) { return read_seqcount_begin(&sl->seqcount); }
+static inline unsigned int read_seqretry(const seqlock_t *sl, unsigned int start) { return read_seqcount_retry(&sl->seqcount, start); }
+static inline void write_seqlock(seqlock_t *sl) { spin_lock(&sl->lock); write_seqcount_begin(&sl->seqcount); }
+static inline void write_sequnlock(seqlock_t *sl) { write_seqcount_end(&sl->seqcount); spin_unlock(&sl->lock); }
 #endif

@@ -5,6 +5,8 @@
 #include <linux/mutex.h>
 #include <linux/lockdep_types.h>
 #define lockdep_assert(cond) ((void)(cond))
+#define lockdep_assert_once(cond) ((void)(cond))
+#define lockdep_assert_none_held_once() do { } while (0)
 #define lockdep_assert_held(l) ((void)(l))
 #define lockdep_assert_held_once(l) ((void)(l))
 #define lockdep_assert_not_held(l) ((void)(l))

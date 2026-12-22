@@ -62,6 +62,8 @@ int sysfs_create_file(struct kobject *kobj, const struct attribute *attr);
 void sysfs_remove_file(struct kobject *kobj, const struct attribute *attr);
 int sysfs_create_bin_file(struct kobject *kobj, const struct bin_attribute *attr);
 void sysfs_remove_bin_file(struct kobject *kobj, const struct bin_attribute *attr);
+void sysfs_remove_link(struct kobject *kobj, const char *name);
+bool sysfs_streq(const char *s1, const char *s2);
 int sysfs_create_link(struct kobject *kobj, struct kobject *target, const char *name);
 extern const struct sysfs_ops kobj_sysfs_ops;
 #define BIN_ATTR(_name, _mode, _read, _write, _size) struct bin_attribute bin_attr_##_name = __BIN_ATTR(_name, _mode, _read, _write, _size)

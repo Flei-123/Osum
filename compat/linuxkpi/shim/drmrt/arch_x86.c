@@ -30,12 +30,6 @@ struct resource intel_graphics_stolen_res = {
 	.name = "Graphics Stolen Memory",
 };
 
-/* Report CLFLUSH + PAT, keep XMM4_1/4_2 off so i915_memcpy uses integer paths and never clobbers user FPU state. */
-bool boot_cpu_has(unsigned int feature)
-{
-	return feature == X86_FEATURE_CLFLUSH || feature == X86_FEATURE_PAT;
-}
-
 bool pat_enabled(void)
 {
 	return true;

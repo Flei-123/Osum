@@ -54,6 +54,7 @@ void device_initialize(struct device *dev)
 	if (!dev)
 		return;
 	kref_init(&dev->kobj.kref);
+	dev->kobj.state_initialized = 1;
 }
 
 int device_add(struct device *dev)
@@ -71,6 +72,7 @@ int device_add(struct device *dev)
 			dev_reg[i].dev = dev;
 			dev_reg[i].used = true;
 			dev_reg[i].owned = false;
+			dev->kobj.state_in_sysfs = 1;
 			return 0;
 		}
 	}
@@ -83,6 +85,7 @@ void device_del(struct device *dev)
 
 	if (!dev)
 		return;
+	dev->kobj.state_in_sysfs = 0;
 	for (i = 0; i < DEV_REG_MAX; i++) {
 		if (dev_reg[i].used && dev_reg[i].dev == dev)
 			dev_reg[i].used = false;
@@ -100,8 +103,7 @@ void device_unregister(struct device *dev)
 	if (!dev)
 		return;
 	device_del(dev);
-	if (dev->release)
-		dev->release(dev);
+	put_device(dev);
 }
 
 struct device *device_create(const struct class *cls, struct device *parent, dev_t devt, void *drvdata, const char *fmt, ...)
@@ -195,6 +197,14 @@ void class_destroy(const struct class *cls)
 {
 	if (cls && !IS_ERR(cls))
 		kfree(cls);
+}
+
+const struct bus_type platform_bus_type = { .name = "platform" };
+
+/* PCI devices are probed by the driver module itself, so a bus only has to exist as an identity for its child devices. */
+int bus_register(const struct bus_type *bus)
+{
+	return bus && bus->name ? 0 : -EINVAL;
 }
 
 void bus_unregister(const struct bus_type *bus)

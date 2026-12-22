@@ -1,4 +1,5 @@
 #include "lkpi.h"
+#include "lkpi_common.h"
 
 #define PCI_COMMAND 4
 #define PCI_COMMAND_IO 0x1U
@@ -125,7 +126,7 @@ int lkpi_pci_attach(u64 state)
 	attached = true;
 	probed = false;
 	probe_status = -ENODEV;
-	return 0;
+	return dev_set_name(&device.dev, "%s", pci_name(&device));
 }
 
 int lkpi_pci_probe_status(void)
@@ -150,8 +151,10 @@ int __pci_register_driver(struct pci_driver *driver, struct module *owner, const
 	bound_driver = driver;
 	probe_status = driver->probe(&device, id);
 	probed = probe_status == 0;
-	if (!probed)
+	if (!probed) {
 		_printk("lkpi: %s: probe failed %d\n", driver->name, probe_status);
+		lkpi_devres_release(&device.dev);
+	}
 	return 0;
 }
 
@@ -161,6 +164,7 @@ void pci_unregister_driver(struct pci_driver *driver)
 		return;
 	if (probed && driver->remove)
 		driver->remove(&device);
+	lkpi_devres_release(&device.dev);
 	probed = false;
 	bound_driver = NULL;
 	probe_status = -ENODEV;

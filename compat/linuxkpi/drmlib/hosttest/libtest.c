@@ -283,7 +283,6 @@ int harness_main(void)
 	test_exec();
 	test_xarray();
 	test_fence_set();
-	test_gem();
 	test_rtmisc();
 	test_strlib();
 	test_scan();
@@ -292,7 +291,6 @@ int harness_main(void)
 	test_files();
 	test_mm();
 	test_dmabuf();
-	test_drmcore();
 	test_uaccess();
 	test_i2c();
 	check(!warnings, "lib: ", "no library WARN fired during the run");

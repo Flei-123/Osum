@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <osum/osum_if.h>
+#include "fake_gc.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -25,7 +26,7 @@ pgprot_t pgprot_noncached(pgprot_t prot);
 #define REG_BYTES 4096ULL
 #define STATE_BYTES (OSUM_CTX_OFFSET + 256)
 #define POOL_FRAMES 8192ULL
-#define MAX_RUNS 8
+#define MAX_RUNS 64
 #define MAX_RUN_FRAMES 1024ULL
 #define LOG_BYTES 65536
 #define GUARD_BYTE 0xA5
@@ -53,6 +54,8 @@ pgprot_t pgprot_noncached(pgprot_t prot);
 #define HW_OK 0ULL
 #define HW_RANGE 3ULL
 #define CMD_MASK 0x407ULL
+#define BOCHS_DEVICE 0x1111
+#define TESTDEV_DEVICE 0x0005
 
 struct variant {
 	const char *name;
@@ -61,16 +64,20 @@ struct variant {
 	u64 revision;
 	u16 dispi_id;
 	u64 bar0_reported;
+	u16 device;
+	enum fake_gc_mode gc;
 };
 
 static const struct variant variants[] = {
-	{ "ok", 1, 0x1234, 2, 0xB0C5, VRAM_BYTES },
-	{ "rev1", 1, 0x1234, 1, 0xB0C5, VRAM_BYTES },
-	{ "badid", 1, 0x1234, 2, 0x1234, VRAM_BYTES },
-	{ "bar0small", 1, 0x1234, 2, 0xB0C5, 2ULL << 20 },
-	{ "bar0min", 1, 0x1234, 2, 0xB0C5, 4ULL << 20 },
-	{ "badvendor", 1, 0x1AF4, 2, 0xB0C5, VRAM_BYTES },
-	{ "abi2", 2, 0x1234, 2, 0xB0C5, VRAM_BYTES },
+	{ "ok", 1, 0x1234, 2, 0xB0C5, VRAM_BYTES, BOCHS_DEVICE, FAKE_GC_ABSENT },
+	{ "rev1", 1, 0x1234, 1, 0xB0C5, VRAM_BYTES, BOCHS_DEVICE, FAKE_GC_ABSENT },
+	{ "badid", 1, 0x1234, 2, 0x1234, VRAM_BYTES, BOCHS_DEVICE, FAKE_GC_ABSENT },
+	{ "bar0small", 1, 0x1234, 2, 0xB0C5, 2ULL << 20, BOCHS_DEVICE, FAKE_GC_ABSENT },
+	{ "bar0min", 1, 0x1234, 2, 0xB0C5, 4ULL << 20, BOCHS_DEVICE, FAKE_GC_ABSENT },
+	{ "badvendor", 1, 0x1AF4, 2, 0xB0C5, VRAM_BYTES, BOCHS_DEVICE, FAKE_GC_ABSENT },
+	{ "gc", 1, 0x1B36, 0, 0, VRAM_BYTES, TESTDEV_DEVICE, FAKE_GC_ACCEPTS },
+	{ "gcrefused", 1, 0x1B36, 0, 0, VRAM_BYTES, TESTDEV_DEVICE, FAKE_GC_REFUSES_BACKEND },
+	{ "abi2", 2, 0x1234, 2, 0xB0C5, VRAM_BYTES, BOCHS_DEVICE, FAKE_GC_ABSENT },
 };
 
 struct run {
@@ -212,7 +219,7 @@ u64 k_pcicfg_read(u64 offset)
 	if (offset >= 256 || (offset & 3))
 		return 0xFFFFFFFFULL;
 	if (offset == 0)
-		return cur->vendor | (0x1111ULL << 16);
+		return cur->vendor | ((u64)cur->device << 16);
 	if (offset == 4)
 		return command_reg;
 	if (offset == 8)
@@ -246,6 +253,16 @@ u64 k_pcibar(u64 index, u64 *info)
 
 u64 k_clock_ns(void)
 {
+	return 0;
+}
+
+/* This machine has no firmware store. */
+u64 k_fwreq(const char *name, const u8 *hash, u64 dst, u64 cap)
+{
+	(void)name;
+	(void)hash;
+	(void)dst;
+	(void)cap;
 	return 0;
 }
 
@@ -520,7 +537,8 @@ static void setup(void)
 	*(volatile u32 *)(reg_area + QEXT_SIZE) = 8;
 	*(volatile u32 *)(reg_area + QEXT_ENDIAN) = 0;
 	ctx_set(OSUM_CTX_VENDOR, cur->vendor);
-	ctx_set(OSUM_CTX_DEVICE, 0x1111);
+	ctx_set(OSUM_CTX_DEVICE, cur->device);
+	fake_gc_reset(cur->gc);
 	ctx_set(OSUM_CTX_SUBSYSTEM, 0x11001af4ULL);
 	ctx_set(OSUM_CTX_CLASS, 0x0380);
 	ctx_set(OSUM_CTX_PROGIF, 0);
@@ -572,6 +590,8 @@ static void run_variant(const struct variant *v)
 	out("harness: kms-exit ");
 	out(v->name);
 	kv("registered", kms_registered);
+	kv("gcbackend", fake_gc_backend_registered());
+	kv("gcbuffers", (s64)fake_gc_live_buffers());
 	out("\n");
 	shim_module_exit(state);
 	out("harness: exit ");

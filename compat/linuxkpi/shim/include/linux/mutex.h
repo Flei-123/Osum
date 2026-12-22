@@ -40,4 +40,15 @@ static inline int down_read_trylock(struct rw_semaphore *sem)
 /* Serialized single-stack shim: there is never a competing waiter on a rwsem. */
 static inline int rwsem_is_contended(struct rw_semaphore *sem) { (void)sem; return 0; }
 DEFINE_GUARD(mutex, struct mutex *, mutex_lock(_T), mutex_unlock(_T))
+/* kernel/locking/mutex.c: true with the mutex held exactly when the count reached zero. */
+static inline int atomic_dec_and_mutex_lock(atomic_t *cnt, struct mutex *lock)
+{
+	if (atomic_add_unless(cnt, -1, 1))
+		return 0;
+	mutex_lock(lock);
+	if (atomic_dec_and_test(cnt))
+		return 1;
+	mutex_unlock(lock);
+	return 0;
+}
 #endif

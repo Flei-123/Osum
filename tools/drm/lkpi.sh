@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 export FIRNLIB="${FIRNLIB:-$(pwd)/lib}"
 . tools/lib/firnenv.sh
 . tools/lib/tmpdir.sh
+. compat/linuxkpi/flags.sh
+. compat/linuxkpi/drmobjs.sh
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$*"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$*"; }
@@ -16,7 +18,8 @@ QEMU=${QEMU_X86:-qemu-system-x86_64}
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 SCREEN="python3 -I compat/linuxkpi/hosttest/screen.py"
 B="$D/b"
-bash compat/linuxkpi/build.sh "$B" > "$D/build.txt" 2>&1 && ok "shim and bochs driver build" || { bad "build"; tail -5 "$D/build.txt"; fin; }
+export LKPI_TREE; LKPI_TREE=$(lkpi_drm_tree "$D" 2> "$D/fetch.txt") || { bad "fetch drmtree"; tail -3 "$D/fetch.txt"; fin; }
+LKPI_BASE_OBJS="$D/base" bash compat/linuxkpi/build.sh "$B" > "$D/build.txt" 2>&1 && ok "shim and bochs driver build" || { bad "build"; tail -5 "$D/build.txt"; fin; }
 if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.img"; ok "kernel supplied"; else
     bash tools/build-kernel.sh "$D/k.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; fin; }
 fi
@@ -26,19 +29,15 @@ bash tools/sync/build.sh "$D/bin" 0 sh > "$D/p.txt" 2>&1 && ok "shell builds" ||
 PKG=$(bash compat/linuxkpi/pack.sh bochs "$B/linuxkpi.omod" "$B/bochs_drv.omod" "$D/pk" 2> "$D/pack.txt")
 [ -d "$PKG" ] && ok "store package built" || { bad "package"; fin; }
 nobackend_pkg() {
-    local m="$D/sm" n objs=()
-    . compat/linuxkpi/flags.sh
-    cp -r compat/linuxkpi/shim "$m"
-    sed -i 's/^\tlkpi_backend_register(dev);//' "$m/src/drm_core.c"
-    lkpi_flags "$m"
-    for n in $LKPI_SHIM_SOURCES; do
-        "$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$m/src/$n.c" -o "$m/$n.o" || return 1
-        objs+=("$m/$n.o")
-    done
-    ld -r -o "$m/linuxkpi.o" "${objs[@]}" || return 1
+    local m="$D/sm"
+    lkpi_drm_setup bochs compat/linuxkpi/shim "$LKPI_TREE" "$D/stage"
+    lkpi_drm_mutant "$m" "$D/base" drmrt/kms_client.c 's/kms->registered = k_kms_register(&ops) != 0;/kms->registered = ops.tag == 0;/' || return 1
+    lkpi_drm_link_base "$m/objs" "$m/linuxkpi.o" || return 1
     python3 -I tools/module/mkomod.py build "$m/linuxkpi.o" "$m/linuxkpi.omod" --name linuxkpi --abi 1 > /dev/null || return 1
     bash compat/linuxkpi/pack.sh bochs "$m/linuxkpi.omod" "$B/bochs_drv.omod" "$D/pk-nb"
 }
+# The preferred mode in the EDID of QEMU's bochs-display.
+MODE=1280x800
 PKG_NB=$(nobackend_pkg 2> "$D/nb.txt" | tail -1)
 [ -d "$PKG_NB" ] && ok "counter-proof package built (shim without backend registration)" || { bad "counter-proof package"; tail -3 "$D/nb.txt"; fin; }
 printf 'tiers=native+compat\n' > "$D/conf-both"
@@ -95,14 +94,14 @@ for v in linux native tier; do
     q=$(python3 -I tools/drm/quadrants.py "$D/$v.ppm" alt 2>&1)
     case "$q" in "quadrants ok"*) ok "$v: screendump shows the four colour quadrants ($q)" ;; *) bad "$v: screendump: $q" ;; esac
 done
-has "$D/linux.klar" "lkpi: modeset 1024x768 ok" "linux: Linux bochs driver set the mode through the shim"
+has "$D/linux.klar" "lkpi: modeset $MODE ok" "linux: Linux bochs driver set the mode through the shim"
 has "$D/linux.klar" "lkpi: kms backend registered" "linux: shim registered its kms backend"
 has "$D/linux.klar" "lkpi: kms op stack aligned=1" "linux: kms ops run on a 16-byte aligned stack"
-has "$D/linux.klar" "DRM_MODE 1024x768" "linux: /dev/dri reports the Linux driver's mode"
+has "$D/linux.klar" "DRM_MODE $MODE" "linux: /dev/dri reports the Linux driver's mode"
 hasnot "$D/native.klar" "lkpi: kms backend registered" "native counter-proof: no Linux backend without the package"
 hasnot "$D/tier.klar" "lkpi: kms backend registered" "tier counter-proof: tiers=native keeps the package out"
 has "$D/tier.klar" "drvstore: pkg lkpi-bochs rejected 26" "tier counter-proof: compat package rejected by tier policy"
-has "$D/nobackend.klar" "lkpi: modeset 1024x768 ok" "nobackend counter-proof: Linux driver still binds and sets its mode"
+has "$D/nobackend.klar" "lkpi: modeset $MODE ok" "nobackend counter-proof: Linux driver still binds and sets its mode"
 hasnot "$D/nobackend.klar" "lkpi: kms backend registered" "nobackend counter-proof: no kms backend registered"
 q=$(python3 -I tools/drm/quadrants.py "$D/nobackend.ppm" alt 2>&1)
 case "$q" in "quadrants ok"*) bad "nobackend counter-proof: picture shown without a backend" ;; *) ok "nobackend counter-proof: /dev/dri shows no picture" ;; esac

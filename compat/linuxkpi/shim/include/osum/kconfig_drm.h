@@ -4,6 +4,8 @@
 #include <linux/kconfig.h>
 /* kbuild force-includes compiler_types.h; some DRM headers (drm_atomic_uapi.h) use __must_check before any include. */
 #include <linux/compiler_types.h>
+/* Units that export symbols reach export.h through header chains the shim does not have. */
+#include <linux/export.h>
 /* Default x86-64 desktop configuration of the DRM ladders (drmcore, i915, amdgpu), not a product configuration. */
 #define CONFIG_X86 1
 #define CONFIG_X86_64 1

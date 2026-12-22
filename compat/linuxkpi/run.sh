@@ -49,6 +49,8 @@ echo ==END==
 EOS
 {
     echo ==RUN==
+    # Compat packages are bound a few seconds after boot; until then drvctl answers busy.
+    echo sleep 10
     echo drvctl unload lkpi-bochs
     for i in 1 2 3 4 5 6 7 8 9 10; do
         echo drvctl load lkpi-bochs
@@ -91,8 +93,10 @@ runvm() {
     fi
     wait $pid
     tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
-    [ -s "$D/$name.ppm" ] && $SCREEN verify "$D/$name.ppm" "${VW:-1024}" "${VH:-768}" > "$D/$name.screen" 2>&1
+    [ -s "$D/$name.ppm" ] && $SCREEN verify "$D/$name.ppm" "${VW:-1280}" "${VH:-800}" > "$D/$name.screen" 2>&1
 }
+# The preferred mode in the EDID of QEMU's bochs-display; Linux takes that one when the VRAM allows it.
+MODE=1280x800
 DEV="-vga none -device bochs-display"
 DEV_SMALL="-vga none -device bochs-display,vgamem=4194304"
 mkimg ok "$D/conf-both" "$D/show.sh" "$PK_OK"
@@ -115,16 +119,16 @@ for v in ok cycle sym native nodev small; do
 done
 has "$D/ok.klar" "lkpi: shim ready" "ok: shim module initialised"
 has "$D/ok.klar" "[drm] Found bochs VGA, ID 0xb0c5." "ok: unmodified bochs driver probed the device"
-has "$D/ok.klar" "lkpi: modeset 1024x768 ok" "ok: mode set through the shim"
+has "$D/ok.klar" "lkpi: modeset $MODE ok" "ok: mode set through the shim"
 hasre "$D/ok.klar" "${BIND}ok" "ok: store bound lkpi-bochs to the display"
-has "$D/ok.screen" "screen: 1024x768 exact=1 other=0" "ok: screen shows the pattern pixel-exact"
+has "$D/ok.screen" "screen: $MODE exact=1 other=0" "ok: screen shows the pattern pixel-exact"
 has "$D/small.klar" "lkpi: modeset 800x600 ok" "small: 4 MiB VRAM gets 800x600"
-hasnot "$D/small.klar" "lkpi: modeset 1024x768" "small: never 1024x768 on 4 MiB VRAM"
+hasnot "$D/small.klar" "lkpi: modeset $MODE" "small: never $MODE on 4 MiB VRAM"
 hasre "$D/small.klar" "${BIND}ok" "small: store bound lkpi-bochs to the display"
 has "$D/small.screen" "screen: 800x600 exact=1 other=0" "small: screen shows the pattern pixel-exact"
 RECL='drvstore: frames reclaimed lkpi-bochs '
 [ "$(count "$D/cycle.klar" "$RECL")" = 11 ] && ok "cycle: every unload reports its reclaimed runs (11 of 11)" || bad "cycle: reclaim lines $(count "$D/cycle.klar" "$RECL") of 11"
-[ "$(count "$D/cycle.klar" "lkpi: modeset 1024x768 ok")" = 11 ] && ok "cycle: mode set after boot and after each of 10 reloads" || bad "cycle: mode set count $(count "$D/cycle.klar" "lkpi: modeset 1024x768 ok") of 11"
+[ "$(count "$D/cycle.klar" "lkpi: modeset $MODE ok")" = 11 ] && ok "cycle: mode set after boot and after each of 10 reloads" || bad "cycle: mode set count $(count "$D/cycle.klar" "lkpi: modeset $MODE ok") of 11"
 runs=$(grep -ao "${RECL}[0-9]*" "$D/cycle.klar" | sed "s/.* //" | sort -u | tr '\n' ' ')
 case "$runs" in [1-9]*" ") [ "$(echo $runs | wc -w)" = 1 ] && ok "cycle: same non-zero run count every cycle ($runs)" || bad "cycle: run counts differ ($runs)";; *) bad "cycle: reclaimed run counts '$runs'";; esac
 hasnot "$D/cycle.klar" "fail:" "cycle: no bind failure in any cycle"

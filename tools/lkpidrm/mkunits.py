@@ -10,8 +10,8 @@ import re
 import sys
 
 DRM = "drivers/gpu/drm"
-# Linux files that duplicate the kernel's own DRM core (docs/GPU-PLAN.md 3.2): the shim provides their API instead.
-CORE_DUPLICATES = {"file", "ioctl", "gem", "prime", "syncobj", "drv", "vblank", "mode_config", "mode_object", "auth", "lease"}
+# The Linux DRM core itself: compiled as part of the shim runtime (LKPI_DRM_CORE_NAMES in flags.sh), so every ladder counts it as provided.
+RUNTIME_UNITS = {"file", "ioctl", "gem", "prime", "syncobj", "drv", "vblank", "mode_config", "mode_object", "auth", "lease"}
 # Not part of the helper layer: sysfs/debugfs/console glue, legacy UAPI, userspace-ABI compat.
 SKIPPED_HELPERS = re.compile(r"drm_(sysfs|debugfs|debugfs_crc|ioc32|pci|agpsupport|trace_points|draw)\.c$|drm_(client|fb|fbdev|panic|legacy)")
 # Every AMD driver directory that is linked into amdgpu.ko; no chip generation is filtered out (Boss decision 11.12.2026:
@@ -52,7 +52,7 @@ def sources(tree, root, recursive):
 
 def drmcore(tree):
     top = [u for u in sources(tree, DRM, False)
-           if os.path.basename(u)[4:-2] not in CORE_DUPLICATES and not SKIPPED_HELPERS.search(u) and os.path.basename(u).startswith("drm_")]
+           if os.path.basename(u)[4:-2] not in RUNTIME_UNITS and not SKIPPED_HELPERS.search(u) and os.path.basename(u).startswith("drm_")]
     fences = ["drivers/dma-buf/" + n for n in ("dma-fence.c", "dma-fence-array.c", "dma-fence-chain.c", "dma-fence-unwrap.c", "dma-resv.c", "sync_file.c")]
     libs = ["lib/" + n for n in ("xarray.c", "idr.c", "rbtree.c", "list_sort.c")]
     # The buddy allocator lives outside drivers/gpu/drm in this tree (drm_buddy.c is only its printing wrapper).

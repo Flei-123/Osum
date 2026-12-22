@@ -164,6 +164,9 @@ int sscanf(const char *buf, const char *fmt, ...) __attribute__((format(scanf, 2
 int snprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 int scnprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 int sprintf(char *buf, const char *fmt, ...) __printf(2, 3);
+char *kvasprintf(gfp_t gfp, const char *fmt, va_list args);
+char *kasprintf(gfp_t gfp, const char *fmt, ...) __printf(2, 3);
+int hex_dump_to_buffer(const void *buf, size_t len, int rowsize, int groupsize, char *linebuf, size_t linebuflen, bool ascii);
 void dump_stack(void);
 
 #define printk(fmt, ...) _printk(fmt, ##__VA_ARGS__)
@@ -176,6 +179,9 @@ void dump_stack(void);
 #define pr_warn_ratelimited(fmt, ...) pr_warn(fmt, ##__VA_ARGS__)
 #define printk_ratelimit() 1
 #define printk_once(fmt, ...) ({ static bool _lkpi_once; int _r = 0; if (!_lkpi_once) { _lkpi_once = true; _r = _printk(fmt, ##__VA_ARGS__); } _r; })
+#define pr_warn_once(fmt, ...) printk_once("lkpi: " fmt, ##__VA_ARGS__)
+/* The console is written directly, there is no lock to defer around. */
+#define printk_deferred(fmt, ...) _printk(fmt, ##__VA_ARGS__)
 
 extern int oops_in_progress;
 void lkpi_warn_at(const char *file, int line, const char *func);
@@ -244,6 +250,7 @@ size_t ksize(const void *ptr);
 #endif
 
 #include <linux/jump_label.h>
+#define might_fault() do { } while (0)
 #include <linux/timekeeping.h>
 /* Real kernel.h users get memcpy/str* through other headers; string.h needs kernel.h first, so it comes last. */
 #include <linux/string.h>

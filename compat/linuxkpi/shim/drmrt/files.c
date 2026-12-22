@@ -72,6 +72,18 @@ void fd_install(unsigned int fd, struct file *file)
 	fd_table[fd].reserved = false;
 }
 
+int close_fd(unsigned int fd)
+{
+	struct file *file;
+
+	if (fd >= LKPI_FD_MAX || !fd_table[fd].file)
+		return -EBADF;
+	file = fd_table[fd].file;
+	fd_table[fd].file = NULL;
+	fput(file);
+	return 0;
+}
+
 int anon_inode_getfd(const char *name, const struct file_operations *fops, void *priv, int flags)
 {
 	struct file *file;
@@ -132,6 +144,23 @@ void fput(struct file *f)
 		kfree(alloc);
 }
 
+struct file *file_clone_open(struct file *file)
+{
+	struct file *clone = anon_inode_getfile("clone", file->f_op, NULL, (int)file->f_flags);
+	int ret;
+
+	if (IS_ERR(clone))
+		return clone;
+	*clone->f_inode = *file->f_inode;
+	ret = file->f_op->open ? file->f_op->open(clone->f_inode, clone) : 0;
+	if (!ret)
+		return clone;
+	/* Never opened: release() must not run. */
+	clone->f_op = NULL;
+	fput(clone);
+	return ERR_PTR(ret);
+}
+
 struct fd fdget(unsigned int fd)
 {
 	struct file *f = fget(fd);
@@ -190,11 +219,6 @@ int call_mmap(struct file *file, struct vm_area_struct *vma)
 	if (!file || !file->f_op || !file->f_op->mmap)
 		return -ENODEV;
 	return file->f_op->mmap(file, vma);
-}
-
-void kern_unmount(struct vfsmount *mnt)
-{
-	kfree(mnt);
 }
 
 size_t copy_to_iter(const void *addr, size_t bytes, struct iov_iter *i)

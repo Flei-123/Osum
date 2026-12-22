@@ -28,6 +28,8 @@ typedef struct { int locked; } rwlock_t;
 #define spin_trylock_irq(l) spin_trylock(l)
 #define spin_trylock_bh(l) spin_trylock(l)
 #define spin_trylock(l) ((l)->locked ? 0 : ((l)->locked = 1))
+#define spin_trylock_irqsave(l, f) ({ (f) = 0; spin_trylock(l); })
+#define raw_spin_trylock_irqsave(l, f) spin_trylock_irqsave(l, f)
 #define spin_is_locked(l) ((l)->locked)
 #define assert_spin_locked(l) ((void)(l))
 #define raw_spin_lock_irqsave(l, f) spin_lock_irqsave(l, f)

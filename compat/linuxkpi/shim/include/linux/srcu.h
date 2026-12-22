@@ -5,6 +5,7 @@
 /* Sleepable RCU degenerates to plain RCU on one CPU: the read side is a marker, the grace period is synchronize_rcu(). */
 struct srcu_struct { int unused; };
 #define DEFINE_SRCU(name) struct srcu_struct name
+#define DEFINE_STATIC_SRCU(name) static struct srcu_struct name
 #define srcu_read_lock(ssp) ((void)(ssp), 0)
 #define srcu_read_unlock(ssp, idx) do { (void)(ssp); (void)(idx); } while (0)
 #define synchronize_srcu(ssp) synchronize_rcu()

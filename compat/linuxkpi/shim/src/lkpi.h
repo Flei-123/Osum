@@ -3,7 +3,6 @@
 
 #include <linux/kernel.h>
 #include <linux/pci.h>
-#include <drm/drm_core.h>
 #include <osum/osum_if.h>
 
 void lkpi_heap_release(void);
@@ -21,15 +20,8 @@ u64 lkpi_kernel_state(void);
 void lkpi_mmio_note_mapping(u64 virt);
 int lkpi_pci_probe_status(void);
 
-void *lkpi_vram_map(void);
-int lkpi_vram_create_object(struct drm_device *dev, size_t size,
-			    struct drm_gem_vram_object **out, u32 *handle);
-void lkpi_vram_destroy_object(struct drm_gem_vram_object *gbo);
-void lkpi_vram_release(struct drm_device *dev);
-void lkpi_kms_release(struct drm_device *dev);
-void lkpi_fbdev_release(struct drm_device *dev);
-bool lkpi_fbdev_target(u8 **base, u32 *width, u32 *height, u32 *pitch);
-void lkpi_backend_register(struct drm_device *dev);
-void lkpi_backend_unregister(struct drm_device *dev);
+/* Start and end of a base module: ABI check, release of the heap. */
+int lkpi_shim_start(u64 state);
+void lkpi_shim_stop(u64 state);
 
 #endif

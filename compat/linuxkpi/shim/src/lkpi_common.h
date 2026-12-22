@@ -13,6 +13,8 @@ void *lkpi_alloc_aligned(size_t size, size_t align);
 struct page *lkpi_virt_to_page(const void *addr);
 size_t lkpi_heap_used(void);
 void *lkpi_devres_alloc(struct device *dev, size_t size, void (*release)(void *payload));
+/* What the driver core does after remove() and after a failed probe(): runs the devm_* releases of <dev>, newest first. */
+void lkpi_devres_release(struct device *dev);
 void lkpi_irq_poll(void);
 bool lkpi_irq_poll_active(void);
 

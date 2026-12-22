@@ -14,6 +14,19 @@
 struct page;
 void *dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *handle, gfp_t gfp);
 void dma_free_coherent(struct device *dev, size_t size, void *cpu_addr, dma_addr_t handle);
+/* x86 is DMA coherent and Linux ignores DMA_ATTR_WRITE_COMBINE there, so these are the coherent allocator as well. */
+static inline void *dma_alloc_noncoherent(struct device *dev, size_t size, dma_addr_t *handle, enum dma_data_direction dir, gfp_t gfp) { (void)dir; return dma_alloc_coherent(dev, size, handle, gfp); }
+static inline void dma_free_noncoherent(struct device *dev, size_t size, void *vaddr, dma_addr_t handle, enum dma_data_direction dir) { (void)dir; dma_free_coherent(dev, size, vaddr, handle); }
+static inline void *dma_alloc_wc(struct device *dev, size_t size, dma_addr_t *handle, gfp_t gfp) { return dma_alloc_coherent(dev, size, handle, gfp); }
+static inline void dma_free_wc(struct device *dev, size_t size, void *cpu_addr, dma_addr_t handle) { dma_free_coherent(dev, size, cpu_addr, handle); }
+struct sg_table;
+struct vm_area_struct;
+struct page;
+int dma_get_sgtable_attrs(struct device *dev, struct sg_table *sgt, void *cpu_addr, dma_addr_t handle, size_t size, unsigned long attrs);
+#define dma_get_sgtable(d, t, v, h, s) dma_get_sgtable_attrs(d, t, v, h, s, 0)
+int dma_mmap_attrs(struct device *dev, struct vm_area_struct *vma, void *cpu_addr, dma_addr_t handle, size_t size, unsigned long attrs);
+#define dma_mmap_wc(d, v, c, h, s) dma_mmap_attrs(d, v, c, h, s, DMA_ATTR_WRITE_COMBINE)
+int dma_mmap_pages(struct device *dev, struct vm_area_struct *vma, size_t size, struct page *page);
 void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *handle, gfp_t gfp, unsigned long attrs);
 void dma_free_attrs(struct device *dev, size_t size, void *cpu_addr, dma_addr_t handle, unsigned long attrs);
 dma_addr_t dma_map_resource(struct device *dev, phys_addr_t phys_addr, size_t size, enum dma_data_direction dir,
@@ -30,6 +43,7 @@ int dma_mapping_error(struct device *dev, dma_addr_t addr);
 int dma_set_mask(struct device *dev, u64 mask);
 int dma_set_coherent_mask(struct device *dev, u64 mask);
 int dma_set_mask_and_coherent(struct device *dev, u64 mask);
+static inline int dma_coerce_mask_and_coherent(struct device *dev, u64 mask) { return dma_set_mask_and_coherent(dev, mask); }
 bool dma_addressing_limited(struct device *dev);
 int dma_set_max_seg_size(struct device *dev, unsigned int size);
 void dma_sync_single_for_cpu(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir);

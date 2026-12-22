@@ -146,6 +146,27 @@ void dma_buf_unmap_attachment(struct dma_buf_attachment *attach, struct sg_table
 	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
 }
 
+struct sg_table *dma_buf_map_attachment_unlocked(struct dma_buf_attachment *attach, enum dma_data_direction direction)
+{
+	struct sg_table *sgt;
+
+	if (!attach || !attach->dmabuf)
+		return ERR_PTR(-EINVAL);
+	dma_resv_lock(attach->dmabuf->resv, NULL);
+	sgt = dma_buf_map_attachment(attach, direction);
+	dma_resv_unlock(attach->dmabuf->resv);
+	return sgt;
+}
+
+void dma_buf_unmap_attachment_unlocked(struct dma_buf_attachment *attach, struct sg_table *sg_table, enum dma_data_direction direction)
+{
+	if (!attach || !attach->dmabuf || !sg_table)
+		return;
+	dma_resv_lock(attach->dmabuf->resv, NULL);
+	dma_buf_unmap_attachment(attach, sg_table, direction);
+	dma_resv_unlock(attach->dmabuf->resv);
+}
+
 int dma_buf_begin_cpu_access(struct dma_buf *dmabuf, enum dma_data_direction direction)
 {
 	if (!dmabuf)

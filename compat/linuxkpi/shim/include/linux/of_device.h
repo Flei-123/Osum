@@ -8,4 +8,5 @@ struct device_driver;
 struct kobj_uevent_env;
 static inline int of_driver_match_device(struct device *dev, const struct device_driver *drv) { (void)dev; (void)drv; return 0; }
 static inline int of_device_uevent_modalias(const struct device *dev, struct kobj_uevent_env *env) { (void)dev; (void)env; return -ENODEV; }
+static inline ssize_t of_device_modalias(struct device *dev, char *str, ssize_t len) { (void)dev; (void)str; (void)len; return -ENODEV; }
 #endif

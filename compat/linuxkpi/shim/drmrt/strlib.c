@@ -18,6 +18,13 @@ char *strchr(const char *s, int c)
 	return (char *)s;
 }
 
+char *strchrnul(const char *s, int c)
+{
+	while (*s && *s != (char)c)
+		s++;
+	return (char *)s;
+}
+
 char *strrchr(const char *s, int c)
 {
 	const char *last = NULL;

@@ -91,4 +91,12 @@ struct i2c_adapter *i2c_acpi_find_adapter_by_handle(void *handle);
 #ifndef I2C_CLASS_SPD
 #define I2C_CLASS_SPD (1 << 7)
 #endif
+int i2c_register_driver(struct module *owner, struct i2c_driver *driver);
+void i2c_del_driver(struct i2c_driver *driver);
+struct i2c_client *i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info);
+void i2c_unregister_device(struct i2c_client *client);
+#ifndef to_i2c_driver
+#define to_i2c_driver(d) container_of_const(d, struct i2c_driver, driver)
+#endif
+static inline bool i2c_client_has_driver(struct i2c_client *client) { return !IS_ERR_OR_NULL(client) && client->dev.driver; }
 #endif

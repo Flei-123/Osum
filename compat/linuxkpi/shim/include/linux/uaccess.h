@@ -10,6 +10,9 @@ int lkpi_access_ok(const void __user *addr, unsigned long size);
 unsigned long __copy_from_user_inatomic(void *to, const void __user *from, unsigned long n);
 unsigned long __copy_to_user_inatomic(void __user *to, const void *from, unsigned long n);
 unsigned long copy_from_user_inatomic_nontemporal(void *to, const void __user *from, unsigned long n);
+#include <linux/highuid.h>
+void *memdup_user(const void __user *src, size_t len);
+void *memdup_array_user(const void __user *src, size_t n, size_t size);
 void *memdup_user_nul(const void __user *src, size_t len);
 int kstrtobool_from_user(const char __user *s, size_t count, bool *res);
 int kstrtoint_from_user(const char __user *s, size_t count, unsigned int base, int *res);
