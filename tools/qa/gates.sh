@@ -22,6 +22,7 @@
 # parallel (--jobs); a NEW red gate is re-run on the merge-base (old main) while the other gates still run
 # (--counter red, default); --counter all starts the old-main run together with every gate; off = never.
 # Red on old main too = PREEXISTING, not a new red.
+# GATES_RED_LOGS=DIR keeps the full log of every red gate (the rest of $OUT is removed).
 # --run first runs the English new-code guard (tools/english/count.py --diff BASE, ENG-3): German in an added line stops everything (exit 1).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -210,6 +211,7 @@ for g in "${SEL[@]}"; do
     if [[ $status == red ]] && ! python3 -I $QA/lastgreen.py preexisting "$g" "$BASE" && ! red_on_old_main "$g"; then new_total=$((new_total + 1)); fi
     [[ -n ${GATES_RESULTS:-} ]] && printf '%s\t%s\n' "$g" "$status" >> "$GATES_RESULTS"
     tail -2 "$OUT/$g.log" | sed 's/^/   | /'
+    [[ $status == red && -n ${GATES_RED_LOGS:-} ]] && mkdir -p "$GATES_RED_LOGS" && cp "$OUT/$g.log" "$GATES_RED_LOGS/$g.log"
 done
 echo "gates: ${#SEL[@]} selected, $skipped skipped, $new_total with NEW red"
 [[ $new_total -eq 0 ]]

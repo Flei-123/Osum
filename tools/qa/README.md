@@ -14,6 +14,7 @@ last-green baseline, red-check against `expected-red.txt`, bisecting, and worktr
 - `bisect-gate.sh GATE GOOD [BAD]` — blames a commit only for a red that repeats on BAD and is green on GOOD.
   It reads the gate's verdict, not the exit code of `gates.sh` (a commit is always "preexisting red" against
   itself). Self-test: `bisect-gate-test.sh` (gate `qabisect`).
-- `nightly.sh` — run by `systemd/` from `origin/main`; its helpers come from the tested commit.
+- `nightly.sh` — run by `systemd/` from `origin/main`; its helpers come from the tested commit. Full logs of red gates stay
+  in `<reports>/<stamp>_nightly-logs/` (`GATES_RED_LOGS`) for two weeks.
 
 Callers: workers, `cron` (`bin/wtclean.sh` is the server-side nightly equivalent). Tests: `safe-wt-remove-test.sh`, `redcheck-test.sh`.

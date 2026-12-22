@@ -34,6 +34,9 @@ verdict "a lasting red is traced to the commit that broke it" \
     "first bad commit: $(git log -1 --format=%h "$breaker") c3 breaks demo" "$good" "$head_red"
 verdict "a red that does not repeat blames nobody" "not reproducible" "$good" "$good"
 verdict "a red on the last green commit too blames nobody" "no code cause" "$breaker" "$head_red"
+GATES_RED_LOGS=$T/red GATES_RESULTS=$T/results bash "$QA/gates.sh" --root "$OSUM_REPO" --changed --only demo --run \
+    --counter off --base HEAD > /dev/null 2>&1
+grep -q "demo broke" "$T/red/demo.log" 2>/dev/null && ok "the log of a red gate is kept" || bad "no log of the red gate"
 skipped=$(commit c6 'exit 125')
 verdict "a skipped gate is inconclusive" "inconclusive" "$good" "$skipped"
 

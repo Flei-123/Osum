@@ -28,8 +28,11 @@ if [[ ! -e $WINE_WD ]]; then
 fi
 RESULTS=$(mktemp)
 LOG=$(mktemp)
-GATES_RESULTS=$RESULTS bash tools/qa/gates.sh --changed --only "$GATES" --run --jobs "$JOBS" --base HEAD > "$LOG" 2>&1
 STAMP=$(date -u +%Y%m%d-%H%M%S)
+# a flaky red can only be diagnosed from its log, so red logs outlive the run for two weeks
+RED_LOGS=$REPORTS/${STAMP}_nightly-logs
+find "$REPORTS" -maxdepth 1 -type d -name '*_nightly-logs' -mtime +14 -exec rm -rf {} + 2>/dev/null
+GATES_RED_LOGS=$RED_LOGS GATES_RESULTS=$RESULTS bash tools/qa/gates.sh --changed --only "$GATES" --run --jobs "$JOBS" --base HEAD > "$LOG" 2>&1
 REPORT=$REPORTS/${STAMP}_nightly-gates.md
 mkdir -p "$REPORTS"
 LG=$QA/lastgreen.py
@@ -45,6 +48,7 @@ python3 -I "$LG" record "$RESULTS" "$COMMIT"
 {
     echo "# Nightly gates $STAMP"
     echo "- main: $COMMIT"
+    echo "- logs of red gates: $RED_LOGS"
     echo "- gates run: $(wc -l < "$RESULTS") (green $(grep -c 'green$' "$RESULTS"), red $(grep -c 'red$' "$RESULTS"))"
     echo "## Red gates"
     while IFS=$'\t' read -r gate status; do
