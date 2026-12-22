@@ -26,7 +26,7 @@
 	k_kms_register k_kms_unregister k_shm_frame \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
-	k_ioremap_attr k_platcfg_read
+	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -91,6 +91,45 @@ void k_gc_unregister(unsigned long long tag);
 unsigned long long k_gc_job_cmd(unsigned long long core, unsigned long long job, unsigned long long *cmd_va,
 				unsigned long long *cmd_dwords);
 unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, unsigned long long va);
+
+/*
+ * A DRM driver module that serves /dev/dri itself (kernel/gfx/drm/modfile): every open file, dma-buf, syncobj and sync file of
+ * the driver is a struct file of the module, the kernel holds one reference per descriptor and calls back through "op".
+ * op(code, file, a, b, c) returns a value or a negative errno.
+ */
+#define OSUM_DRMF_OPEN 1ULL    /* a = 1 for the render node; returns the struct file */
+#define OSUM_DRMF_RELEASE 2ULL
+#define OSUM_DRMF_IOCTL 3ULL   /* a = command, b = user argument */
+#define OSUM_DRMF_MMAP 4ULL    /* a = offset, b = bytes, c = struct osum_drm_map */
+#define OSUM_DRMF_READ 5ULL    /* a = user buffer, b = bytes */
+#define OSUM_DRMF_POLL 6ULL
+#define OSUM_DRMF_UNMAP 7ULL   /* file = the cookie of an OSUM_DRM_MAP_PAGES answer */
+
+struct osum_drm_files {
+	unsigned long long op;
+	unsigned long long tag;
+};
+
+#define OSUM_DRM_MAP_CORE 1ULL  /* a buffer of the generic core: value = its mmap offset */
+#define OSUM_DRM_MAP_PAGES 2ULL /* contiguous pages: value = physical address; stays valid until OSUM_DRMF_UNMAP */
+struct osum_drm_map {
+	unsigned long long kind;
+	unsigned long long value;
+	unsigned long long pages;
+	unsigned long long cookie;
+};
+
+/* 1 on success, 0 when refused (the generic core has a driver backend, or another module serves the nodes). */
+unsigned long long k_drm_files_register(const struct osum_drm_files *ops);
+void k_drm_files_unregister(unsigned long long tag);
+/* 0 copied, 1 fault, 2 no system call is being served. */
+unsigned long long k_drm_uaccess(unsigned long long to, unsigned long long from, unsigned long long n, unsigned long long to_user);
+#define OSUM_DRM_FD_IN_USER 0ULL
+#define OSUM_DRM_FD_RESERVE 1ULL /* a = open flags; returns a descriptor */
+#define OSUM_DRM_FD_BIND 2ULL    /* a = descriptor, b = struct file */
+#define OSUM_DRM_FD_DROP 3ULL    /* a = reserved descriptor */
+#define OSUM_DRM_FD_TOKEN 4ULL   /* a = descriptor; returns the struct file or 0 */
+unsigned long long k_drm_fd(unsigned long long op, unsigned long long a, unsigned long long b);
 
 #define OSUM_WIFI_HW_RESET 1ULL
 #define OSUM_WIFI_HW_TX 2ULL

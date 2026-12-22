@@ -24,6 +24,8 @@ void *lkpi_devres_alloc(struct device *dev, size_t size, void (*release)(void *p
 /* What the driver core does after remove() and after a failed probe(): runs the devm_* releases of <dev>, newest first. */
 void lkpi_devres_release(struct device *dev);
 void lkpi_irq_poll(void);
+/* Set by wake_up_state() for the running task, read by schedule_timeout(). */
+extern bool lkpi_task_woken;
 bool lkpi_irq_poll_active(void);
 
 /* Polled-IRQ counters (irq.c); the Wi-Fi diag line prints them. */

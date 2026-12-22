@@ -176,14 +176,24 @@ unsigned long round_jiffies_relative(unsigned long j)
 	return round_jiffies(jiffies + j) - jiffies;
 }
 
+/* Linux's CLOCK_MONOTONIC is the kernel's: user space passes absolute deadlines (DRM_IOCTL_SYNCOBJ_WAIT), so ktime_get()
+ * must not count from the module's first clock read as the jiffies do. */
+static u64 monotonic_ns(void)
+{
+	u64 elapsed = lkpi_time_ns();
+
+	/* lkpi_time_ns() takes the base on its first read: add it afterwards. */
+	return elapsed + kernel_clock_base_ns;
+}
+
 ktime_t ktime_get(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 ktime_t ktime_get_boottime(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 ktime_t ktime_get_real(void)
@@ -194,17 +204,17 @@ ktime_t ktime_get_real(void)
 /* The shim clock is never slewed (no NTP), so the raw hardware clock and the monotonic one are the same reading. */
 ktime_t ktime_get_raw(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 u64 ktime_get_raw_ns(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 u64 ktime_get_raw_fast_ns(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 u64 local_clock(void)
@@ -219,12 +229,12 @@ u64 ktime_get_mono_fast_ns(void)
 
 u64 ktime_get_ns(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 u64 ktime_get_boottime_ns(void)
 {
-	return lkpi_time_ns();
+	return monotonic_ns();
 }
 
 u64 ktime_get_real_ns(void)
@@ -239,7 +249,7 @@ time64_t ktime_get_real_seconds(void)
 
 time64_t ktime_get_boottime_seconds(void)
 {
-	return lkpi_time_ns() / NSEC_PER_SEC;
+	return monotonic_ns() / NSEC_PER_SEC;
 }
 
 struct timespec64 ns_to_timespec64(s64 nsec)
@@ -256,5 +266,5 @@ void ktime_get_real_ts64(struct timespec64 *ts)
 
 void ktime_get_boottime_ts64(struct timespec64 *ts)
 {
-	*ts = ns_to_timespec64(lkpi_time_ns());
+	*ts = ns_to_timespec64(monotonic_ns());
 }

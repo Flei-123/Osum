@@ -438,6 +438,35 @@ u64 k_shm_frame(u64 state, u64 shm, u64 index)
 	return (u64)kms_source + index * PAGE;
 }
 
+/* The kernel's /dev/dri routing is exercised in QEMU (gate drmfiles); on the host no system call is ever being served. */
+u64 k_drm_files_register(const void *ops)
+{
+	(void)ops;
+	return 0;
+}
+
+void k_drm_files_unregister(u64 tag)
+{
+	(void)tag;
+}
+
+u64 k_drm_uaccess(u64 to, u64 from, u64 n, u64 to_user)
+{
+	(void)to;
+	(void)from;
+	(void)n;
+	(void)to_user;
+	return 2;
+}
+
+u64 k_drm_fd(u64 op, u64 a, u64 b)
+{
+	(void)op;
+	(void)a;
+	(void)b;
+	return 0;
+}
+
 static u64 kms_call1(u64 fn, u64 a)
 {
 	return ((u64 (*)(u64))fn)(a);

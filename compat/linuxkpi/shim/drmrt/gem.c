@@ -2,7 +2,9 @@
 // GEM objects whose storage is a buffer of the generic GPU core (GPU plan 3.2). Everything else about GEM (handles, names, PRIME)
 // is the unmodified drm_gem.c / drm_prime.c; what Linux has no notion of is an object another kernel component owns.
 #include <linux/slab.h>
+#include <drm/drm_device.h>
 #include <drm/drm_gem.h>
+#include <drm/drm_mm.h>
 #include <drm/drm_vma_manager.h>
 #include <osum/drmgem.h>
 #include <osum/gembridge.h>
@@ -48,6 +50,16 @@ struct lkpi_gem *lkpi_drm_gem_core(struct drm_gem_object *obj)
 	return NULL;
 }
 
+struct drm_gem_object *lkpi_drm_gem_at_offset(u64 offset)
+{
+	struct core_link *link;
+
+	for (link = links; link; link = link->next)
+		if (drm_vma_node_offset_addr(&link->obj->vma_node) == offset)
+			return link->obj;
+	return NULL;
+}
+
 static int link_core(struct drm_gem_object *obj, struct lkpi_gem *core)
 {
 	struct core_link *link = kzalloc(sizeof(*link), GFP_KERNEL);
@@ -76,9 +88,11 @@ static void unlink_core(struct drm_gem_object *obj)
 	}
 }
 
-/* The core hands out the mmap offset, so the node carries that one and is never entered in the device's offset manager. */
+/* The core hands out the mmap offset (the gc ioctls map by it). It is reserved in the device's offset manager, so the manager
+ * never gives the same offset to an object of the driver's own. */
 static int take_core_offset(struct drm_gem_object *obj, struct lkpi_gem *core)
 {
+	struct drm_vma_offset_manager *manager = obj->dev->vma_offset_manager;
 	u64 offset;
 	int rc = lkpi_gem_mmap_offset(core, &offset);
 
@@ -86,7 +100,10 @@ static int take_core_offset(struct drm_gem_object *obj, struct lkpi_gem *core)
 		return rc;
 	obj->vma_node.vm_node.start = offset >> PAGE_SHIFT;
 	obj->vma_node.vm_node.size = obj->size >> PAGE_SHIFT;
-	return 0;
+	write_lock(&manager->vm_lock);
+	rc = drm_mm_reserve_node(&manager->vm_addr_space_mm, &obj->vma_node.vm_node);
+	write_unlock(&manager->vm_lock);
+	return rc;
 }
 
 int lkpi_drm_gem_object_init(struct drm_device *dev, struct drm_gem_object *obj, size_t size)

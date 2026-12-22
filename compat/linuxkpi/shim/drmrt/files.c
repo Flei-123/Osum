@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Reference-counted anonymous files, per-module fd table, llseek, iov_iter copies and capability checks for DRM.
+// Reference-counted anonymous files, descriptors, llseek, iov_iter copies and capability checks for DRM. A descriptor is the
+// calling process's while its system call is served (osum/usercall.h), else one of the module's own table (in-kernel users).
 #include <linux/anon_inodes.h>
 #include <linux/errno.h>
 #include <linux/file.h>
@@ -7,6 +8,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <osum/usercall.h>
 
 #define LKPI_FD_BASE 3
 #define LKPI_FD_MAX 256
@@ -48,7 +50,8 @@ int get_unused_fd_flags(unsigned int flags)
 {
 	unsigned int i;
 
-	(void)flags;
+	if (lkpi_user_context())
+		return lkpi_user_fd_reserve(flags);
 	for (i = LKPI_FD_BASE; i < LKPI_FD_MAX; i++) {
 		if (!fd_table[i].reserved && !fd_table[i].file) {
 			fd_table[i].reserved = true;
@@ -60,12 +63,22 @@ int get_unused_fd_flags(unsigned int flags)
 
 void put_unused_fd(unsigned int fd)
 {
+	if (lkpi_user_context()) {
+		lkpi_user_fd_drop(fd);
+		return;
+	}
 	if (fd < LKPI_FD_MAX && fd_table[fd].reserved && !fd_table[fd].file)
 		fd_table[fd].reserved = false;
 }
 
 void fd_install(unsigned int fd, struct file *file)
 {
+	if (lkpi_user_context()) {
+		/* The descriptor takes the caller's reference; without one (closed meanwhile) the file goes. */
+		if (lkpi_user_fd_bind(fd, file))
+			fput(file);
+		return;
+	}
 	if (fd >= LKPI_FD_MAX)
 		return;
 	fd_table[fd].file = file;
@@ -119,6 +132,12 @@ struct file *get_file_active(struct file **f)
 
 struct file *fget(unsigned int fd)
 {
+	struct file *file;
+
+	if (lkpi_user_context()) {
+		file = lkpi_user_fd_file(fd);
+		return file ? get_file(file) : NULL;
+	}
 	if (fd >= LKPI_FD_MAX || !fd_table[fd].file)
 		return NULL;
 	return get_file(fd_table[fd].file);

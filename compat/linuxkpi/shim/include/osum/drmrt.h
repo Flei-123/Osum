@@ -15,4 +15,9 @@ int lkpi_xarray_init(void);
 /* Makes the first registered KMS device the kernel's display (kms_client.c). -ENODEV when no driver registered one. */
 int lkpi_kms_client_attach(void);
 
+/* Lets the first registered render device serve /dev/dri (file_ops.c). -ENODEV without one, -EBUSY when the kernel refuses
+ * (the generic core has a driver backend, or another module serves the nodes). */
+int lkpi_drm_files_attach(void);
+void lkpi_drm_files_detach(void);
+
 #endif

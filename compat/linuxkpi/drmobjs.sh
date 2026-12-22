@@ -17,7 +17,7 @@ lkpi_drm_setup() {
 lkpi_cc_base() { "$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$LKPI_SET_SHIM/src/$1.c" -o "$2"; }
 lkpi_cc_rt() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -c "$LKPI_SET_SHIM/drmrt/$1.c" -o "$2"; }
 # Drivers of our own that are written against the real DRM headers (gembridge/qemu); <name> is a path in the repository without .c.
-lkpi_cc_own() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" -DLKPI_MULTI_INIT "${LKPI_TREE_FLAGS[@]}" -c "$1.c" -o "$2"; }
+lkpi_cc_own() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" -DLKPI_MULTI_INIT ${LKPI_OWN_DEFS:-} "${LKPI_TREE_FLAGS[@]}" -c "$1.c" -o "$2"; }
 # lkpi_cc_unit <unit> <out.o> [source]: <source> is a changed copy of the unit (mutants); it sees the same headers.
 lkpi_cc_unit() {
 	"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$LKPI_INC" \

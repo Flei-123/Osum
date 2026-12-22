@@ -32,7 +32,7 @@ static const struct drm_gem_object_funcs fakegc_bo_funcs = {
 	.free = fakegc_bo_free,
 };
 
-static struct drm_gem_object *fakegc_bo_create(struct drm_device *dev, size_t size)
+struct drm_gem_object *fakegc_bo_create(struct drm_device *dev, size_t size)
 {
 	struct drm_gem_object *obj = kzalloc(sizeof(*obj), GFP_KERNEL);
 	int rc;
@@ -66,7 +66,25 @@ static int fakegc_dumb_create(struct drm_file *file, struct drm_device *dev, str
 
 DEFINE_DRM_GEM_FOPS(fakegc_fops);
 
-static const struct drm_driver fakegc_drm = {
+static int backend_register(void)
+{
+#ifdef FAKEGC_UAPI
+	return 0;
+#else
+	return fakegc_engine_register();
+#endif
+}
+
+static void backend_unregister(void)
+{
+#ifdef FAKEGC_UAPI
+	fakegc_uapi_stop();
+#else
+	fakegc_engine_unregister();
+#endif
+}
+
+static struct drm_driver fakegc_drm = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER | DRIVER_SYNCOBJ,
 	.dumb_create = fakegc_dumb_create,
 	.dumb_map_offset = lkpi_drm_gem_dumb_map_offset,
@@ -121,7 +139,7 @@ static int fakegc_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	rc = drm_dev_register(&gc->drm, 0);
 	if (rc)
 		goto fail_core;
-	rc = fakegc_engine_register();
+	rc = backend_register();
 	if (rc)
 		goto fail_dev;
 	pci_set_drvdata(pdev, gc);
@@ -142,7 +160,7 @@ static void fakegc_remove(struct pci_dev *pdev)
 {
 	struct fakegc *gc = pci_get_drvdata(pdev);
 
-	fakegc_engine_unregister();
+	backend_unregister();
 	drm_dev_unregister(&gc->drm);
 	drm_gem_object_put(gc->ring);
 	_printk("lkpi: gc backend removed, %u buffers leaked\n", core_exit(gc));
@@ -162,6 +180,10 @@ static struct pci_driver fakegc_pci = {
 
 static int fakegc_init(void)
 {
+#ifdef FAKEGC_UAPI
+	fakegc_drm.ioctls = fakegc_uapi_ioctls;
+	fakegc_drm.num_ioctls = (int)fakegc_uapi_ioctl_count;
+#endif
 	return pci_register_driver(&fakegc_pci);
 }
 

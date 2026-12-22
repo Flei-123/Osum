@@ -89,11 +89,15 @@ pid_t task_pid_vnr(struct task_struct *tsk)
 	return task_pid_nr(tsk);
 }
 
-/* Nobody sleeps on a wait queue here (waits poll their condition), so there is never a task to wake. */
+/* One flow of control: the only task that can sleep is the running one, and only work, a timer or an interrupt served inside
+ * its wait slice can wake it (schedule_timeout() in sched.c then returns early, as dma_fence_default_wait() needs). */
+bool lkpi_task_woken;
+
 int wake_up_state(struct task_struct *p, unsigned int state)
 {
-	(void)p;
 	(void)state;
+	if (p == current)
+		lkpi_task_woken = true;
 	return 0;
 }
 

@@ -109,7 +109,8 @@ static inline bool mmget_not_zero(struct mm_struct *mm) { (void)mm; return false
 static inline void mmput(struct mm_struct *mm) { (void)mm; }
 static inline struct vm_area_struct *vma_lookup(struct mm_struct *mm, unsigned long addr) { (void)mm; (void)addr; return NULL; }
 static inline void unmap_mapping_range(struct address_space *mapping, loff_t const holebegin, loff_t const holelen, int even_cows) { (void)mapping; (void)holebegin; (void)holelen; (void)even_cows; }
-static inline vm_fault_t vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn, pgprot_t pgprot) { (void)vma; (void)addr; (void)pfn; (void)pgprot; return VM_FAULT_SIGBUS; }
+/* Records the pages of a mapping the kernel builds afterwards (drmrt/map_capture.c). */
+vm_fault_t vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn, pgprot_t pgprot);
 static inline vm_fault_t vmf_insert_pfn(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn) { return vmf_insert_pfn_prot(vma, addr, pfn, vma->vm_page_prot); }
 struct vm_operations_struct {
 	void (*open)(struct vm_area_struct *area);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Entry of a DRM driver module on the base module: binds the PCI function, runs the driver's module_init() and gives the display
-// of a KMS driver to the kernel. The build names the driver's init/exit pair (LKPI_DRIVER_INIT/EXIT, see linux/module.h).
+// Entry of a DRM driver module on the base module: binds the PCI function, runs the driver's module_init(), gives the display
+// of a KMS driver to the kernel and /dev/dri to a render driver. The build names the driver's init/exit pair (LKPI_DRIVER_INIT/EXIT, see linux/module.h).
 #include "../src/lkpi.h"
 #include "../src/lkpi_common.h"
 #include <linux/pci.h>
@@ -44,13 +44,16 @@ int lkpi_module_init(u64 state)
 		return rc;
 	rc = lkpi_pci_probe_status();
 	/* A driver without a display (or without a usable mode) still serves its other functions. */
-	if (!rc)
+	if (!rc) {
 		(void)lkpi_kms_client_attach();
+		(void)lkpi_drm_files_attach();
+	}
 	return rc;
 }
 
 void lkpi_module_exit(u64 state)
 {
 	(void)state;
+	lkpi_drm_files_detach();
 	LKPI_DRIVER_EXIT();
 }

@@ -318,14 +318,16 @@ bool completion_done(struct completion *c)
 	return c->done != 0;
 }
 
-/* MAX_SCHEDULE_TIMEOUT means "until woken"; nobody wakes a polled stack, so it gets the shim's wait budget. */
+/* Returns the ticks left when woken early, else 0. MAX_SCHEDULE_TIMEOUT means "until woken"; a wake that never comes is
+ * cut at the shim's wait budget. */
 long schedule_timeout(long timeout)
 {
 	long left = timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout;
 
-	while (left > 0)
+	lkpi_task_woken = false;
+	while (left > 0 && !lkpi_task_woken)
 		left = lkpi_wait_slice(NULL, left);
-	return 0;
+	return lkpi_task_woken ? left : 0;
 }
 
 /* A task that gives up the CPU can only wait for an interrupt or a tick here: one slice. */
@@ -339,9 +341,14 @@ long io_schedule_timeout(long timeout)
 	return schedule_timeout(timeout);
 }
 
+/* Used as a delay: the whole time, whatever wakes. */
 long schedule_timeout_uninterruptible(long timeout)
 {
-	return schedule_timeout(timeout);
+	long left = timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout;
+
+	while (left > 0)
+		left = lkpi_wait_slice(NULL, left);
+	return 0;
 }
 
 int cond_resched(void)

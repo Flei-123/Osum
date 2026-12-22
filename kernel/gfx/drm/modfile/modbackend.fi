@@ -3,6 +3,7 @@ profile kernel
 
 import lib.ccells
 import lib.errno
+import bus.drvfw
 
 export {
     OP_OPEN, OP_RELEASE, OP_IOCTL, OP_MMAP, OP_READ, OP_POLL, OP_UNMAP, register, unregister, present, call,
@@ -23,6 +24,9 @@ const CELL_OWNER: u64 = 0x44524D46
 
 static mut entry: u64 = 0
 static mut entry_tag: u64 = 0
+// The driver context of the registration: kernel services (frames, MMIO, firmware) are granted to a bound driver only.
+static mut entry_state: u64 = 0
+static mut entry_record: u64 = 0
 // Driver-store record (+1) of the module being loaded right now, and of the one that registered: unload must know it.
 static mut loading_record: u64 = 0
 static mut provider_record: u64 = 0
@@ -50,6 +54,8 @@ fn register(code: u64, tag: u64) -> bool {
     }
     entry = cell
     entry_tag = tag
+    entry_state = drvfw.bound_state()
+    entry_record = drvfw.bound_rec()
     provider_record = loading_record
     return true
 }
@@ -60,6 +66,8 @@ fn unregister(tag: u64) -> bool {
     }
     entry = 0
     entry_tag = 0
+    entry_state = 0
+    entry_record = 0
     provider_record = 0
     ccells.release(CELL_OWNER)
     return true
@@ -72,5 +80,10 @@ fn call(op: u64, file: u64, a: u64, b: u64, c: u64) -> u64 {
         return errno.neg(errno.E_NODEV)
     }
     let run: fn(u64, u64, u64, u64, u64) -> u64 = entry as fn(u64, u64, u64, u64, u64) -> u64
-    return run(op, file, a, b, c)
+    let saved_state: u64 = drvfw.bound_state()
+    let saved_record: u64 = drvfw.bound_rec()
+    drvfw.set_context(entry_state, entry_record)
+    let result: u64 = run(op, file, a, b, c)
+    drvfw.set_context(saved_state, saved_record)
+    return result
 }

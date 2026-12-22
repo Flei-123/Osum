@@ -5,7 +5,7 @@
 # the base module, of the driver here).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-OUT="${1:?usage: build.sh <output-dir> [bochs|fakegc|i915]}"
+OUT="${1:?usage: build.sh <output-dir> [bochs|fakegc|fakeuapi|i915]}"
 DRIVER="${2:-bochs}"
 SHIM="${LKPI_SHIM:-compat/linuxkpi/shim}"
 . compat/linuxkpi/flags.sh
@@ -14,14 +14,17 @@ SHIM="${LKPI_SHIM:-compat/linuxkpi/shim}"
 W=$(mktemp -d)
 osum_tmp_guard "" "$W"
 mkdir -p "$OUT"
+# The ladder names the header set and flags of a driver; the two fake drivers share one.
+LADDER=$DRIVER
 case "$DRIVER" in
 	i915) kind=unit; units=$(grep . compat/linuxkpi/units/i915.txt); entry=i915 ;;
 	bochs) kind=unit; units=$LKPI_BOCHS_UNITS; entry=bochs_pci_driver ;;
 	fakegc) kind=own; units=$LKPI_FAKEGC_SOURCES; entry=fakegc ;;
+	fakeuapi) kind=own; units="$LKPI_FAKEGC_SOURCES compat/linuxkpi/gembridge/qemu/uapi"; entry=fakegc; LKPI_OWN_DEFS=-DFAKEGC_UAPI; LADDER=fakegc ;;
 	*) echo "build: unknown driver $DRIVER" >&2; exit 2 ;;
 esac
 TREE=$(lkpi_drm_tree "$W")
-lkpi_drm_setup "$DRIVER" "$SHIM" "$TREE" "$W/stage"
+lkpi_drm_setup "$LADDER" "$SHIM" "$TREE" "$W/stage"
 BASE=${LKPI_BASE_OBJS:-$W/base}
 lkpi_drm_base_objs "$BASE"
 lkpi_drm_link_base "$BASE" "$OUT/linuxkpi.o"

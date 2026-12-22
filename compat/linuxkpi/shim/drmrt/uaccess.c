@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// User-memory access of the DRM drivers. Module ioctls reach the driver with the argument already in the module's address
-// space (the module ABI copies it in), so "user" memory is plain memory here; what is kept from Linux is the contract:
-// the return value is the number of bytes NOT copied, an unreadable range copies nothing and clears the destination.
+// User-memory access of the DRM drivers. While a system call of a process is being served the kernel does the copy and checks
+// the range against that process (osum/usercall.h); without one (probe, in-kernel clients, host tests) "user" memory is plain
+// memory. The Linux contract holds either way: the return value is the number of bytes NOT copied, an unreadable range copies
+// nothing and clears the destination.
 #include <linux/uaccess.h>
 #include <linux/err.h>
 #include <linux/slab.h>
 #include <linux/kstrtox.h>
+#include <osum/usercall.h>
 
 #define BOOL_FROM_USER_MAX 16 /* lib/kstrtox.c: kstrtobool_from_user reads at most 15 characters */
 #define INT_FROM_USER_MAX 21 /* lib/kstrtox.c: kstrto*_from_user reads at most 20 characters (a 64-bit decimal) */
@@ -21,19 +23,25 @@ int lkpi_access_ok(const void __user *addr, unsigned long size)
 
 unsigned long copy_from_user(void *to, const void __user *from, unsigned long n)
 {
-	if (!lkpi_access_ok(from, n)) {
+	int copied = lkpi_access_ok(from, n) ? lkpi_user_copy(to, (const void *)from, n, 0) : LKPI_USER_FAULT;
+
+	if (copied == LKPI_USER_FAULT) {
 		memset(to, 0, n);
 		return n;
 	}
-	memcpy(to, (const void *)from, n);
+	if (copied == LKPI_NO_USER)
+		memcpy(to, (const void *)from, n);
 	return 0;
 }
 
 unsigned long copy_to_user(void __user *to, const void *from, unsigned long n)
 {
-	if (!lkpi_access_ok(to, n))
+	int copied = lkpi_access_ok(to, n) ? lkpi_user_copy((void *)to, from, n, 1) : LKPI_USER_FAULT;
+
+	if (copied == LKPI_USER_FAULT)
 		return n;
-	memcpy((void *)to, from, n);
+	if (copied == LKPI_NO_USER)
+		memcpy((void *)to, from, n);
 	return 0;
 }
 

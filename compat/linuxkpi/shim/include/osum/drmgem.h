@@ -29,5 +29,7 @@ int lkpi_drm_gem_dumb_map_offset(struct drm_file *file, struct drm_device *dev, 
 
 /* The core buffer behind an object made by lkpi_drm_gem_object_init(); NULL for any other object. */
 struct lkpi_gem *lkpi_drm_gem_core(struct drm_gem_object *obj);
+/* The object whose core mmap offset this is, NULL when none. No reference is taken. */
+struct drm_gem_object *lkpi_drm_gem_at_offset(u64 offset);
 
 #endif
