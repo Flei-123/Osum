@@ -67,6 +67,7 @@ check_direct() {
 case_default() {
     record default "" "" || return
     check_direct default
+    [ "$(grep -ac "first frame, ms after the loader frame" "$D/default.txt")" = 1 ] && ok "default: the splash starts once" || bad "default: the splash started again (or never)"
     grep -q "^moving=True" "$D/default.judge" && ok "default: spinner moves on the loader picture" || bad "default: spinner frozen"
     local gap
     gap=$(grep -aoE "first frame, ms after the loader frame [0-9]+" "$D/default.txt" | head -1 | tr -dc '0-9')
