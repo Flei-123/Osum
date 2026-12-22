@@ -69,7 +69,7 @@ int harness_main(void)
 	struct lkpi_gem *obj = NULL;
 	struct osum_gc_backend backend = { .run = 0x1000, .reset = 0x2000, .vendor = VENDOR_ID, .device = 1, .va_bits = 40, .engines = 3, .tag = BACKEND_TAG };
 	u64 offset = 0;
-	int fd = -1, rc;
+	int rc;
 
 	lkpi_gem_dev_init(&dev, &lkpi_gc_kernel_ops, (void *)CORE_COOKIE);
 	rc = lkpi_gem_create(&dev, CLIENT, 8192, LKPI_GEM_PLACE_SYSTEM, &obj);
@@ -79,7 +79,6 @@ int harness_main(void)
 	check(obj && obj->handle == HANDLE && obj->id == HANDLE + 1, "kernel: ", "the 64-bit outputs become the handle and the identity");
 	check(obj && lkpi_gem_mmap_offset(obj, &offset) == 0 && offset == MMAP_OFFSET && kernel.mmap_handle == HANDLE,
 	      "kernel: ", "the mmap offset of the right handle comes back");
-	check(obj && lkpi_gem_prime_export(obj, &fd) == -ENOSYS, "kernel: ", "PRIME export is refused until the kernel side exports it");
 	lkpi_gem_put(obj);
 	check(kernel.closes == 1 && kernel.close_client == CLIENT && kernel.close_handle == HANDLE, "kernel: ", "the last put closes the core handle once");
 

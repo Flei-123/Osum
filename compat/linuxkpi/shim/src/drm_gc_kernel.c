@@ -31,33 +31,10 @@ static int gem_mmap_offset(void *core, u32 client, u32 handle, u64 *offset)
 	return to_errno(k_gc_gem_mmap_offset(client, handle, offset));
 }
 
-/* PRIME needs a file descriptor table entry of the calling client; the kernel side does not export it yet. */
-static int prime_export(void *core, u32 client, u32 handle, int *fd)
-{
-	(void)core;
-	(void)client;
-	(void)handle;
-	(void)fd;
-	return -ENOSYS;
-}
-
-static int prime_import(void *core, u32 client, int fd, u32 *handle, u64 *id, u64 *size)
-{
-	(void)core;
-	(void)client;
-	(void)fd;
-	(void)handle;
-	(void)id;
-	(void)size;
-	return -ENOSYS;
-}
-
 const struct lkpi_gc_ops lkpi_gc_kernel_ops = {
 	.gem_create = gem_create,
 	.gem_close = gem_close,
 	.gem_mmap_offset = gem_mmap_offset,
-	.prime_export = prime_export,
-	.prime_import = prime_import,
 };
 
 int lkpi_gc_backend_register(const struct osum_gc_backend *backend)

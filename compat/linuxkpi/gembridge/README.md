@@ -1,20 +1,19 @@
 # gembridge
 
 Shim-side bridge that makes a Linux `drm_gem_object` a view of one buffer object of the generic GPU core
-(`kernel/gfx/drm/gpucore`, GPU plan v3 section 3.2: "GEM handle table: core"). The kernel keeps the handle table
-and the dma-buf (PRIME) objects; the shim never owns a second table.
+(`kernel/gfx/drm/gpucore`, GPU plan v3 section 3.2: "GEM handle table: core"). The kernel keeps the handle table;
+the shim never owns a second one. PRIME and sync objects are the unmodified `drm_prime.c`/`drm_syncobj.c`, their
+descriptors reach other processes through `/dev/dri` routing (`shim/drmrt/file_ops.c`, gate `drmfiles`).
 
-- `shim/include/osum/gembridge.h`: `struct lkpi_gc_ops` (what the kernel provides: create, close, mmap offset,
-  PRIME export/import) and the object API (`lkpi_gem_create/get/put`, `lkpi_gem_prime_export/unexport/import`).
-- `shim/src/drm_gem_bridge.c`: reference counting (the last put closes the core handle), one dma-buf per object,
-  PRIME import of an own export returns the object the shim already knows, leak count at driver exit.
-- `hosttest.c`: freestanding host test against a fake core (no QEMU). Gate: `tools/drm/gembridge.sh` (7 mutants,
+- `shim/include/osum/gembridge.h`: `struct lkpi_gc_ops` (what the kernel provides: create, close, mmap offset) and
+  the object API (`lkpi_gem_create/get/put`).
+- `shim/src/drm_gem_bridge.c`: reference counting (the last put closes the core handle), leak count at driver exit.
+- `hosttest.c`: freestanding host test against a fake core (no QEMU). Gate: `tools/drm/gembridge.sh` (3 mutants,
   each must be caught).
 
 - `shim/src/drm_gc_kernel.c`: `lkpi_gc_kernel_ops`, the `lkpi_gc_ops` that talk to the kernel's generic core through the
   module ABI (`k_gc_gem_create/close/mmap_offset`; the kernel returns positive errnos and 64-bit outputs, the adapter
   negates and narrows), plus `lkpi_gc_backend_register/unregister` (a DRM driver module becomes the backend of the core).
-  PRIME export/import return -ENOSYS: the kernel side does not export them yet.
 - `kerneltest.c`: host test of that adapter against a fake kernel that mirrors `gcbridge.fi` (same gate, 3 more mutants).
 - Kernel side: `kernel/gfx/drm/gpucore/gcbridge.fi` (hooks in `kernel/lib/ksym.fi`, init in `kernel/bus/drvstore.fi`).
 
@@ -29,6 +28,3 @@ and the dma-buf (PRIME) objects; the shim never owns a second table.
 
 - `shim/drmrt/gem.c` (`osum/drmgem.h`): `lkpi_drm_gem_object_init/release` make a Linux `drm_gem_object` whose storage is a core buffer. Handles,
   names and PRIME are the unmodified `drm_gem.c`/`drm_prime.c`.
-
-Not done yet: PRIME descriptors across the module ABI (`k_gc_*` has no export/import, see `docs/GPU-PLAN.md` M6): a dma-buf of a driver lives inside
-its module, another process cannot receive it.

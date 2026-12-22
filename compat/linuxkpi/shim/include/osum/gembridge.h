@@ -10,17 +10,14 @@
 #define LKPI_GEM_PLACE_KNOWN (LKPI_GEM_PLACE_SYSTEM | LKPI_GEM_PLACE_VRAM)
 
 /*
- * The generic GPU core as a linuxkpi driver sees it. The kernel owns the handle table and the dma-buf
- * (PRIME) objects; a Linux drm_gem_object is only a shim-side view of one core buffer object. Every op
- * returns 0 or a negative errno. "id" is the core's global buffer identity: two handles of the same
- * buffer carry the same id, so an import of our own export finds the object it already knows.
+ * The generic GPU core as a linuxkpi driver sees it: the kernel owns the handle table, a Linux drm_gem_object is only a
+ * shim-side view of one core buffer object. PRIME is not here: it is the Linux drm_prime.c, and its descriptors reach other
+ * processes through the /dev/dri routing (drmrt/file_ops.c). Every op returns 0 or a negative errno.
  */
 struct lkpi_gc_ops {
 	int (*gem_create)(void *core, u32 client, u64 size, u32 placement, u32 *handle, u64 *id);
 	int (*gem_close)(void *core, u32 client, u32 handle);
 	int (*gem_mmap_offset)(void *core, u32 client, u32 handle, u64 *offset);
-	int (*prime_export)(void *core, u32 client, u32 handle, int *fd);
-	int (*prime_import)(void *core, u32 client, int fd, u32 *handle, u64 *id, u64 *size);
 };
 
 struct lkpi_gem;
@@ -41,9 +38,6 @@ struct lkpi_gem {
 	u32 handle;
 	u32 placement;
 	u32 refs;
-	int export_fd;
-	bool exported;
-	bool imported;
 };
 
 /* The kernel's generic GPU core behind the module ABI (drm_gc_kernel.c); pass it to lkpi_gem_dev_init() with core = state. */
@@ -61,9 +55,5 @@ int lkpi_gem_create(struct lkpi_gem_dev *dev, u32 client, u64 size, u32 placemen
 struct lkpi_gem *lkpi_gem_get(struct lkpi_gem *obj);
 void lkpi_gem_put(struct lkpi_gem *obj);
 int lkpi_gem_mmap_offset(struct lkpi_gem *obj, u64 *offset);
-int lkpi_gem_prime_export(struct lkpi_gem *obj, int *fd);
-/* The importer closed the dma-buf: drops the reference the export held. */
-void lkpi_gem_prime_unexport(struct lkpi_gem *obj);
-int lkpi_gem_prime_import(struct lkpi_gem_dev *dev, u32 client, int fd, struct lkpi_gem **out);
 
 #endif

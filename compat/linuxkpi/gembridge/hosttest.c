@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Host test of the GEM bridge against a fake generic core (no QEMU): handle lifetime, PRIME export/import identity, leaks.
+// Host test of the GEM bridge against a fake generic core (no QEMU): handle lifetime, mmap offsets, leaks.
 #include <osum/gembridge.h>
 #include "../hosttest/hostrt.h"
 
 #define MAX_HANDLES 32
 #define MAX_BOS 16
 #define PAGE_BYTES 4096ULL
-#define FD_BASE 100
 #define BO_ID_BASE 1000ULL
 #define MMAP_BASE 0x100000ULL
 #define MMAP_STRIDE 0x10000ULL
@@ -20,7 +19,6 @@ struct fake_handle {
 
 struct fake_bo {
 	u64 size;
-	bool exported;
 };
 
 static struct {
@@ -29,7 +27,6 @@ static struct {
 	int nbos;
 	int creates;
 	int closes;
-	int exports;
 	int bad_closes;
 	bool fail_create;
 } core;
@@ -84,34 +81,8 @@ static int fake_mmap(void *c, u32 client, u32 handle, u64 *offset)
 	return 0;
 }
 
-static int fake_export(void *c, u32 client, u32 handle, int *fd)
-{
-	int bo;
-
-	(void)c;
-	if (!handle || handle > MAX_HANDLES || !core.handles[handle - 1].used || core.handles[handle - 1].client != client)
-		return -ENOENT;
-	bo = core.handles[handle - 1].bo;
-	core.bos[bo].exported = true;
-	core.exports++;
-	*fd = FD_BASE + bo;
-	return 0;
-}
-
-static int fake_import(void *c, u32 client, int fd, u32 *handle, u64 *id, u64 *size)
-{
-	int bo = fd - FD_BASE;
-
-	(void)c;
-	if (bo < 0 || bo >= core.nbos || !core.bos[bo].exported)
-		return -ENOENT;
-	*id = BO_ID_BASE + bo;
-	*size = core.bos[bo].size;
-	return new_handle(client, bo, handle);
-}
-
 static const struct lkpi_gc_ops fake_ops = {
-	fake_create, fake_close, fake_mmap, fake_export, fake_import,
+	fake_create, fake_close, fake_mmap,
 };
 
 static int open_handles(void)
@@ -138,7 +109,7 @@ static void test_init_and_create(struct lkpi_gem_dev *dev)
 	struct lkpi_gem *obj = NULL;
 	struct lkpi_gem_dev other;
 
-	partial.prime_import = NULL;
+	partial.gem_mmap_offset = NULL;
 	gb_check(lkpi_gem_dev_init(&other, &partial, &core) == -EINVAL, "init refuses an incomplete ops table");
 	gb_check(lkpi_gem_create(dev, 1, 0, LKPI_GEM_PLACE_SYSTEM, &obj) == -EINVAL, "create refuses size 0");
 	gb_check(lkpi_gem_create(dev, 1, 4096, 0, &obj) == -EINVAL, "create refuses no placement");
@@ -168,30 +139,6 @@ static void test_refcount_and_mmap(struct lkpi_gem_dev *dev)
 	gb_check(core.closes == 1 && dev->live == 0 && open_handles() == 0 && core.bad_closes == 0, "the last put closes the core handle exactly once");
 }
 
-static void test_prime(struct lkpi_gem_dev *dev)
-{
-	struct lkpi_gem *obj = NULL, *same = NULL, *foreign = NULL, *again = NULL, *other_client = NULL;
-	int fd = -1, fd2 = -1;
-
-	reset_core(dev);
-	lkpi_gem_create(dev, 3, 4096, LKPI_GEM_PLACE_SYSTEM, &obj);
-	gb_check(lkpi_gem_prime_export(obj, &fd) == 0 && fd == FD_BASE && obj->refs == 2, "export takes one reference for the dma-buf");
-	gb_check(lkpi_gem_prime_export(obj, &fd2) == 0 && fd2 == fd && core.exports == 1 && obj->refs == 2, "a second export reuses the dma-buf");
-	gb_check(lkpi_gem_prime_import(dev, 3, fd, &same) == 0 && same == obj && obj->refs == 3, "importing our own export returns the same object");
-	gb_check(open_handles() == 1, "the duplicate core handle of that import is closed again");
-	gb_check(lkpi_gem_prime_import(dev, 3, 77, &foreign) == -ENOENT && dev->live == 1, "import of an unknown fd fails cleanly");
-	gb_check(lkpi_gem_prime_import(dev, 4, fd, &other_client) == 0 && other_client != obj && other_client->imported &&
-	      other_client->size == 4096 && dev->live == 2, "another client gets its own imported view");
-	gb_check(lkpi_gem_prime_import(dev, 4, fd, &again) == 0 && again == other_client, "a repeated import finds that view");
-	lkpi_gem_put(again);
-	lkpi_gem_put(other_client);
-	lkpi_gem_put(same);
-	lkpi_gem_put(obj);
-	gb_check(dev->live == 1 && obj->exported, "the export keeps the object alive after every other put");
-	lkpi_gem_prime_unexport(obj);
-	gb_check(dev->live == 0 && open_handles() == 0 && core.bad_closes == 0, "closing the dma-buf releases the object");
-}
-
 static void test_exit(struct lkpi_gem_dev *dev)
 {
 	struct lkpi_gem *obj = NULL;
@@ -212,7 +159,6 @@ int harness_main(void)
 	reset_core(&dev);
 	test_init_and_create(&dev);
 	test_refcount_and_mmap(&dev);
-	test_prime(&dev);
 	test_exit(&dev);
 	out("gembridge: result pass=");
 	out_num(passed);
