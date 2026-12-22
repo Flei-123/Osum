@@ -21,7 +21,7 @@ static u32 cfg_dword(const struct pci_dev *dev, unsigned int offset)
 {
 	offset &= ~PCI_DWORD_MASK;
 	if (lkpi_pci_is_platform(dev))
-		return (u32)k_platcfg_read(dev->devfn, offset);
+		return lkpi_pci_platform_dword(dev->devfn, offset);
 	return (u32)k_pcicfg_read(offset);
 }
 

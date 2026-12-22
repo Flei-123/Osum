@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* The PCI functions a module can see: the one it is bound to (full config access through k_pcicfg_*) and the chipset functions a
- * display driver reads but never owns (k_platcfg_read, read only). Every lookup of "another" device goes through this file. */
+/* The PCI functions a module can see: the one it is bound to (full config access through k_pcicfg_*) and, for a module that opts
+ * in, the chipset functions a display driver reads but never owns. Every lookup of "another" device goes through this file.
+ * The reader is handed in instead of linking k_platcfg_read here: this file is part of every module set, and a kernel symbol
+ * named here would keep Wi-Fi modules from loading on a kernel that does not have it. */
 #include "lkpi_common.h"
 #include <linux/pci.h>
-#include <osum/osum_if.h>
 
 #define CFG_ID 0x00
 #define CFG_CLASS_REV 0x08
@@ -19,10 +20,16 @@ static const unsigned int platform_devfn[] = { PCI_DEVFN(0x00, 0), PCI_DEVFN(0x1
 static struct pci_dev *bound_function;
 static struct pci_dev platform[PLATFORM_COUNT];
 static struct pci_bus platform_bus;
+static lkpi_chipset_read_t chipset_read;
+
+u32 lkpi_pci_platform_dword(unsigned int devfn, unsigned int offset)
+{
+	return chipset_read ? (u32)chipset_read(devfn, offset) : ~0U;
+}
 
 static void read_platform_function(struct pci_dev *dev, unsigned int devfn)
 {
-	u32 id = (u32)k_platcfg_read(devfn, CFG_ID);
+	u32 id = lkpi_pci_platform_dword(devfn, CFG_ID);
 	u32 class_rev, subsystem;
 
 	memset(dev, 0, sizeof(*dev));
@@ -32,21 +39,34 @@ static void read_platform_function(struct pci_dev *dev, unsigned int devfn)
 	dev->device = (u16)(id >> 16);
 	if (dev->vendor == ABSENT_VENDOR)
 		return;
-	class_rev = (u32)k_platcfg_read(devfn, CFG_CLASS_REV);
-	subsystem = (u32)k_platcfg_read(devfn, CFG_SUBSYSTEM);
+	class_rev = lkpi_pci_platform_dword(devfn, CFG_CLASS_REV);
+	subsystem = lkpi_pci_platform_dword(devfn, CFG_SUBSYSTEM);
 	dev->class = class_rev >> 8;
 	dev->revision = (u8)class_rev;
 	dev->subsystem_vendor = (u16)subsystem;
 	dev->subsystem_device = (u16)(subsystem >> 16);
 }
 
-void lkpi_pci_platform_attach(struct pci_dev *bound)
+static void scan_platform(void)
 {
 	unsigned int i;
 
-	bound_function = bound;
 	for (i = 0; i < PLATFORM_COUNT; i++)
 		read_platform_function(&platform[i], platform_devfn[i]);
+}
+
+/* A new binding starts without a window: the previous reader may live in a module that is gone by now. */
+void lkpi_pci_platform_attach(struct pci_dev *bound)
+{
+	bound_function = bound;
+	chipset_read = NULL;
+	scan_platform();
+}
+
+void lkpi_pci_chipset_window(lkpi_chipset_read_t read)
+{
+	chipset_read = read;
+	scan_platform();
 }
 
 bool lkpi_pci_is_platform(const struct pci_dev *dev)

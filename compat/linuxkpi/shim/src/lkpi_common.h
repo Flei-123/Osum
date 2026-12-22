@@ -10,8 +10,11 @@ struct page;
 struct pci_dev;
 
 /* pci_platform.c: the bound function and the read-only chipset functions that pci_get_* can find. */
+typedef unsigned long long (*lkpi_chipset_read_t)(unsigned long long devfn, unsigned long long offset);
 void lkpi_pci_platform_attach(struct pci_dev *bound);
+void lkpi_pci_chipset_window(lkpi_chipset_read_t read);
 bool lkpi_pci_is_platform(const struct pci_dev *dev);
+u32 lkpi_pci_platform_dword(unsigned int devfn, unsigned int offset);
 
 void lkpi_mmio_note_mapping(u64 virt);
 void *lkpi_alloc_aligned(size_t size, size_t align);

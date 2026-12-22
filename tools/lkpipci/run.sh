@@ -60,7 +60,9 @@ mutant capwalk pci_dev.c "pos = (header >> 8) & 0xfcU;" "pos = 0;"
 mutant bridgewrite pci_dev.c "if (lkpi_pci_is_platform(dev))
 		return -EPERM;" "if (0)
 		return -EPERM;"
-mutant bridgeread pci_dev.c "return (u32)k_platcfg_read(dev->devfn, offset);" "return (u32)k_pcicfg_read(offset);"
+mutant bridgeread pci_dev.c "return lkpi_pci_platform_dword(dev->devfn, offset);" "return (u32)k_pcicfg_read(offset);"
+mutant stalewindow pci_platform.c "	chipset_read = NULL;
+" ""
 
 echo "LKPIPCI: $pass passed, $fail failed"
 [ "$fail" = 0 ]

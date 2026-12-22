@@ -215,13 +215,15 @@ static void test_chipset_window(struct pci_dev *dev)
 	dev->bus = &bus;
 	dev->devfn = PCI_DEVFN(2, 0);
 	lkpi_pci_platform_attach(dev);
+	pc_check(!pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0, 0)), "without an opted-in window there is no host bridge");
+	lkpi_pci_chipset_window(k_platcfg_read);
 	bridge = pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0, 0));
 	pc_check(bridge && bridge != dev && bridge->device == 0x5904, "host bridge 00.0 is found");
 	if (!bridge)
 		return;
 	pc_check(!pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0x1f, 0)), "an absent chipset function is not found");
 	isa_present = 1;
-	lkpi_pci_platform_attach(dev);
+	lkpi_pci_chipset_window(k_platcfg_read);
 	pc_check(pci_get_class(ISA_BRIDGE_CLASS, NULL) && pci_get_class(ISA_BRIDGE_CLASS, NULL)->device == 0x9d4e,
 		 "the ISA bridge is found by class (PCH detection)");
 	pc_check(!pci_get_class(ISA_BRIDGE_CLASS, pci_get_class(ISA_BRIDGE_CLASS, NULL)), "the class walk ends");
@@ -236,6 +238,8 @@ static void test_chipset_window(struct pci_dev *dev)
 	pc_check(half == 0x5904, "bus accessors reach the addressed function");
 	pc_check(pci_bus_read_config_word(&bus, PCI_DEVFN(4, 0), 0, &half) == -ENODEV && half == 0xffff,
 		 "bus accessors never answer for an unknown function");
+	lkpi_pci_platform_attach(dev);
+	pc_check(!pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0, 0)), "a new binding does not inherit the previous window");
 }
 
 int harness_main(void)

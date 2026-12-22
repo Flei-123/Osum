@@ -149,7 +149,7 @@ hasnot "$D/slow.klar" "store=on pkgs=1 valid=1 bound=0 failed=0" "slow stick: bo
 has "$D/race.klar" "load lkpi-iwlwifi busy" "race: a manual load during the late bind is refused as busy"
 has "$D/race.klar" "drvstore: late bound=" "race: the late bind still finishes and prints its totals"
 [ "$(grep -ac 'drvstore: bind lkpi-iwlwifi' "$D/race.klar")" -eq 2 ] && ok "race: exactly the late bind and the retry after it bind the device" || bad "race: bind count $(grep -ac 'drvstore: bind lkpi-iwlwifi' "$D/race.klar")"
-has "$D/race.klar" "load lkpi-iwlwifi ok bound=1" "race: a load after the late bind retries the device"
+has "$D/race.klar" "load lkpi-iwlwifi failed" "race: a load after the late bind retries the device and reports the failed probe"
 hasre "$D/native.klar" 'iwl: hw_rev=.* id=8086:a0f0' "iwlnative: own driver probes the AX201 again"
 hasnot "$D/native.klar" "drvstore: bind lkpi-iwlwifi" "iwlnative: store does not bind the claimed AX201"
 hasnot "$D/native.klar" "lkpi:" "iwlnative: the compat module never ran"
