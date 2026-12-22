@@ -357,6 +357,19 @@ fn mremap_anon_shared(state: u64, me: u64, old_addr: u64, oldp: u64, new_len: u6
     return r
 }
 
+// MAP_FIXED | PROT_NONE over a reservation gives committed pages back and leaves the address range reserved (V8 decommit).
+// Nothing is mapped afterwards, so there is nothing to protect and no size limit beyond the reservation itself.
+fn decommit_reserved(state: u64, me: u64, addr: u64, pages: u64) -> u64 {
+    if (addr & (sysconst.PAGE - 1)) != 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !res_covers(state, mem_owner(state, me), addr, pages * sysconst.PAGE) {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    procrange.release(state, me, addr, addr + pages * sysconst.PAGE)
+    return addr
+}
+
 fn map_anon(state: u64, me: u64, addr: u64, len: u64, prot: u64, flags: u64) -> u64 {
     let pages: u64 = sysfd.page_up(len) / sysconst.PAGE
     // TOCTOU audit K-02: a length near 2^64 rounds to 0 pages (page_up wraps); a zero-page mapping is no mapping
@@ -365,12 +378,12 @@ fn map_anon(state: u64, me: u64, addr: u64, len: u64, prot: u64, flags: u64) -> 
     }
     // RUNDE LIMITS3: a big PROT_NONE | MAP_NORESERVE mapping is a RESERVATION (JS engines, allocators): address space only, no frame.
     let fixed: bool = is_fixed(flags)
+    if prot == 0 && fixed && addr >= RES_BASE {
+        return decommit_reserved(state, me, addr, pages)
+    }
     if prot == 0 && !fixed && len >= RES_MIN && len <= RES_MAX {
-        if pages > LAZY_RESERVE_PAGES {
-            return res_add(state, mem_owner(state, me), sysfd.page_up(len), RES_TOP)
-        }
-        let rr: u64 = res_add(state, mem_owner(state, me), sysfd.page_up(len), procbase.LAZY_TOP)
-        if rr < 0xFFFFFFFFFFFFF000 {
+        let rr: u64 = res_add(state, mem_owner(state, me), sysfd.page_up(len))
+        if rr < 0xFFFFFFFFFFFFF000 || pages > LAZY_RESERVE_PAGES {
             return rr
         }
         return lazy_alloc(state, me, pages, prot)
@@ -444,7 +457,7 @@ fn fixed_range_errno(state: u64, me: u64, addr: u64, len: u64) -> u64 {
     if (addr & (sysconst.PAGE - 1)) != 0 || pages == 0 {
         return errno.E_INVAL
     }
-    if pages > PAGES_PER_FIXED_MAX {
+    if pages > RES_MAX / sysconst.PAGE {
         return errno.E_NOMEM
     }
     let end: u64 = addr +% pages * sysconst.PAGE
@@ -1171,9 +1184,8 @@ fn map_fd(state: u64, me: u64, fd: u64, len: u64, prot: u64,
 
 // ------------------------------------------------------------ RUNDE LIMITS3: PROT_NONE reservations
 const RES_BASE: u64 = 0x200000000
-const RES_TOP: u64 = 0x700000000000
 const RES_MIN: u64 = 0x4000000 // 64 MiB: smaller ones stay ordinary (eager) mappings
-const RES_MAX: u64 = 0x400000000
+const RES_MAX: u64 = 0x4000000000 // 256 GiB: V8 probes for bigger sandboxes and falls back on ENOMEM
 const RES_SLOTS: u64 = 14
 const LAZY_MIN_PAGES: u64 = 256
 const LAZY_RESERVE_PAGES: u64 = 524288
@@ -1273,32 +1285,21 @@ fn res_place(state: u64, owner: u64, addr: u64, len: u64) -> u64 {
     return addr
 }
 
-fn res_add(state: u64, owner: u64, len: u64, top: u64) -> u64 {
+// Reservations stay below LAZY_TOP: only there can mprotect/MAP_FIXED commit pages later. A range that does not fit is
+// refused now instead of failing at commit time.
+fn res_add(state: u64, owner: u64, len: u64) -> u64 {
     var next: u64 = taskslot.tget(state, owner, taskconst.T_RESNEXT)
     if next < RES_BASE {
         next = RES_BASE
     }
-    // Keep reservations inside [RES_BASE, LAZY_TOP) whenever a gap fits so
-    // incremental mprotect(RW) commits (WASM 4 GiB + 2 GiB guard) stay inside
-    // the demand-paged window instead of leaking above LAZY_TOP on non-LIFO unmap.
-    var win_top: u64 = top
-    if win_top > procbase.LAZY_TOP {
-        win_top = procbase.LAZY_TOP
-    }
-    if next +% len >= next && next + len <= win_top {
+    if next +% len >= next && next + len <= procbase.LAZY_TOP {
         return res_place(state, owner, next, len)
     }
-    let gap: u64 = res_find_gap(state, owner, len, win_top)
+    let gap: u64 = res_find_gap(state, owner, len, procbase.LAZY_TOP)
     if gap != 0 {
         return res_place(state, owner, gap, len)
     }
-    if next < procbase.LAZY_TOP {
-        next = procbase.LAZY_TOP
-    }
-    if next +% len < next || next + len > top {
-        return sysuser.neg(errno.E_NOMEM)
-    }
-    return res_place(state, owner, next, len)
+    return sysuser.neg(errno.E_NOMEM)
 }
 
 fn res_covers(state: u64, owner: u64, addr: u64, len: u64) -> bool {
@@ -1464,7 +1465,7 @@ fn do_mprotect(state: u64, me: u64, addr: u64, len: u64, prot: u64) -> u64 {
     if (prot & (~7)) != 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    if len > 0x400000000 {
+    if len > RES_MAX {
         return sysuser.neg(errno.E_NOMEM)
     }
     let plen: u64 = sysfd.page_up(len)
@@ -1611,11 +1612,13 @@ fn do_madvise(state: u64, me: u64, addr: u64, len: u64, advice: u64) -> u64 {
     if len == 0 {
         return 0
     }
-    if len > 0x400000000 {
+    if len > RES_MAX {
         return sysuser.neg(errno.E_NOMEM)
     }
     let pages: u64 = sysfd.page_up(len) / sysconst.PAGE
-    if !procrange.all_mapped(state, me, addr, pages) {
+    // A reservation is a mapping even where no page is committed yet (Linux: advice on PROT_NONE memory succeeds).
+    let reserved: bool = addr >= RES_BASE && res_covers(state, mem_owner(state, me), addr, pages * sysconst.PAGE)
+    if !reserved && !procrange.all_mapped(state, me, addr, pages) {
         return sysuser.neg(errno.E_NOMEM)
     }
     if advice == 4 {
