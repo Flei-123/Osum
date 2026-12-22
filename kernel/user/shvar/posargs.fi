@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Positional parameters ($0, $1, ...) of the script and of running functions.
+// The strings live on a stack: a function call pushes its own set and
+// `restore` drops it again.
+profile kernel
+
+export { MAX_POS, Frame, set, get, count, clear, shift, save, restore }
+
+const MAX_POS: u64 = 64
+const ARENA: u64 = 32768
+
+struct Frame {
+    top: u64,
+    used: u64,
+}
+
+static mut arena: [u8; 32768] = [0 as u8; 32768]
+static mut top: u64 = 0
+static mut offset: [u64; 64] = [0 as u64; 64]
+static mut used: u64 = 0
+
+fn count() -> u64 {
+    return used
+}
+
+fn get(k: u64) -> u64 {
+    if k >= used {
+        return 0
+    }
+    return (&arena[0 as usize]) as u64 + offset[k as usize]
+}
+
+// Sets parameter `k` (at most one past the last). False when it does not fit.
+fn set(k: u64, p: u64) -> bool {
+    if k >= MAX_POS || k > used {
+        return false
+    }
+    var n: u64 = 0
+    while *((p + n) as *mut u8) != 0 as u8 {
+        n = n + 1
+    }
+    if top + n + 1 > ARENA {
+        return false
+    }
+    var i: u64 = 0
+    while i <= n {
+        arena[(top + i) as usize] = *((p + i) as *mut u8)
+        i = i + 1
+    }
+    offset[k as usize] = top
+    top = top + n + 1
+    if k == used {
+        used = used + 1
+    }
+    return true
+}
+
+// Starts an empty set on top of the current one.
+fn clear() {
+    used = 0
+}
+
+// `shift`: $0 stays, $2 becomes $1.
+fn shift() {
+    if used < 2 {
+        return
+    }
+    var k: u64 = 1
+    while k + 1 < used {
+        offset[k as usize] = offset[(k + 1) as usize]
+        k = k + 1
+    }
+    used = used - 1
+}
+
+// `offsets` receives the table of the caller (MAX_POS words).
+fn save(offsets: u64) -> Frame {
+    var k: u64 = 0
+    while k < used {
+        *((offsets + k * 8) as *mut u64) = offset[k as usize]
+        k = k + 1
+    }
+    return Frame { top: top, used: used }
+}
+
+fn restore(offsets: u64, f: Frame) {
+    var k: u64 = 0
+    while k < f.used {
+        offset[k as usize] = *((offsets + k * 8) as *mut u64)
+        k = k + 1
+    }
+    used = f.used
+    top = f.top
+}

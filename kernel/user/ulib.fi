@@ -32,7 +32,7 @@ export {
     bad, eput, esay_line, strcpy, strncpy, strcat, strneq, find,
     to_num, cmp, pad, is_dir, wait_code,     rd_init, rd_byte, rd_line, RD_SIZE, EOF,
     IN, OUT, ERR,
-    env_count, env_at, env_get, set_env, SYS_SETENV, SYS_MOUNT, ENV_OFF,
+    env_count, env_at, env_get, set_env, env_clear, env_add, SYS_MOUNT, ENV_OFF,
     SYS_VMOUNT, SYS_UMOUNT2, SYS_RENAME, SYS_MNTSTAT,
     MS_USED, MS_TYPE, MS_DEV, MS_FIRST, MS_BLOCKS, MS_FLAGS, MS_OPENS,
     MS_COUNT, MS_PATHLEN, MS_PATHCH, MNT_RDONLY,
@@ -100,7 +100,6 @@ const SYS_EXECAS: u64 = 1005
 const SYS_SYSINFO: u64 = 1002
 const SYS_PSTAT: u64 = 1003
 const SYS_KILL: u64 = 1004
-const SYS_SETENV: u64 = 1400
 const SYS_MOUNT: u64 = 1401
 
 const SYS_LINK: u64 = 86
@@ -783,8 +782,41 @@ fn env_get(args: u64, name: u64) -> u64 {
     return 0
 }
 
-fn set_env(buf: u64, len: u64) -> u64 {
-    return sys(SYS_SETENV, buf, len, 0)
+// The environment lives in the process's own argument page (a count, then
+// pointers, NULL terminated). Whatever stands there is inherited by the programs
+// this process starts, so the strings have to stay valid until then.
+const ENV_SLOTS: u64 = 254
+
+fn env_clear() {
+    *((ARGS_BASE + ENV_OFF) as *mut u64) = 0
+    *((ARGS_BASE + ENV_OFF + 8) as *mut u64) = 0
+}
+
+fn env_add(entry: u64) -> bool {
+    let n: u64 = env_count(ARGS_BASE)
+    if n >= ENV_SLOTS {
+        return false
+    }
+    *((ARGS_BASE + ENV_OFF + 8 + n * 8) as *mut u64) = entry
+    *((ARGS_BASE + ENV_OFF + 16 + n * 8) as *mut u64) = 0
+    *((ARGS_BASE + ENV_OFF) as *mut u64) = n + 1
+    return true
+}
+
+// Replaces the environment with the NUL terminated strings in `buf`.
+fn set_env(buf: u64, len: u64) -> bool {
+    env_clear()
+    var at: u64 = 0
+    while at < len {
+        if !env_add(buf + at) {
+            return false
+        }
+        while at < len && *((buf + at) as *mut u8) != 0 as u8 {
+            at = at + 1
+        }
+        at = at + 1
+    }
+    return true
 }
 
 const SYS_BUS: u64 = 1960

@@ -115,6 +115,8 @@ def recipe_text(fields, files, needs):
              "info=%s" % fields["summary"], "keys=%s" % fields["keys"], "handle=konsole"]
     if needs:
         lines.append("deps=%s" % ",".join(needs))
+    if fields.get("role"):
+        lines.append("role=%s" % fields["role"])
     lines += ["datei=%s %s" % (name, path) for name, path in files]
     return "\n".join(lines) + "\n"
 

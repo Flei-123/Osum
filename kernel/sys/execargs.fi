@@ -11,16 +11,19 @@ import sys.sysuser
 import libc.regio
 
 export {
-    fetch, fetch_n, release, buf, argc, WORDS
+    fetch, fetch_n, fetch_env, release, buf, argc, WORDS
 }
 
-const WORDS: u64 = 3
+const WORDS: u64 = 5
 const W_BUF: u64 = 0
 const W_ARGC: u64 = 1
 const W_BIG: u64 = 2
+const W_FRAMES: u64 = 3
+const W_CAP: u64 = 4
 const WORD_BYTES: u64 = 8
 const UNTIL_NULL: u64 = 0xFFFFFFFFFFFFFFFF
 const BIG_FRAMES: u64 = procbase.EXEC_TOTAL_MAX / mmframe.FRAME_SIZE
+const ENV_FRAMES: u64 = 4
 
 fn buf(st: u64) -> u64 {
     return regio.read64_at(st, W_BUF * WORD_BYTES)
@@ -30,27 +33,39 @@ fn argc(st: u64) -> u64 {
     return regio.read64_at(st, W_ARGC * WORD_BYTES)
 }
 
+fn word(st: u64, w: u64) -> u64 {
+    return regio.read64_at(st, w * WORD_BYTES)
+}
+
+fn set_word(st: u64, w: u64, v: u64) {
+    regio.write64_at(st, w * WORD_BYTES, v)
+}
+
 fn release(state: u64, st: u64) {
-    let big: u64 = regio.read64_at(st, W_BIG * WORD_BYTES)
-    if big != 0 {
-        mmframe.frame_free_run(state, big, BIG_FRAMES)
-        regio.write64_at(st, W_BIG * WORD_BYTES, 0)
+    let own: u64 = word(st, W_BIG)
+    if own != 0 {
+        mmframe.frame_free_run(state, own, word(st, W_FRAMES))
+        set_word(st, W_BIG, 0)
     }
 }
 
-fn grow(state: u64, st: u64, used: u64) -> bool {
-    let big: u64 = mmframe.frame_run(state, BIG_FRAMES)
-    if big == 0 {
+// Moves the strings read so far into a frame run of `frames` pages of its own.
+fn grow(state: u64, st: u64, used: u64, frames: u64) -> bool {
+    let run: u64 = mmframe.frame_run(state, frames)
+    if run == 0 {
         return false
     }
     let small: u64 = buf(st)
     var i: u64 = 0
     while i < used {
-        kstate.set8(big + i, kstate.get8(small + i) as u8)
+        kstate.set8(run + i, kstate.get8(small + i) as u8)
         i = i + 1
     }
-    regio.write64_at(st, W_BUF * WORD_BYTES, big)
-    regio.write64_at(st, W_BIG * WORD_BYTES, big)
+    release(state, st)
+    set_word(st, W_BUF, run)
+    set_word(st, W_BIG, run)
+    set_word(st, W_FRAMES, frames)
+    set_word(st, W_CAP, frames * mmframe.FRAME_SIZE)
     return true
 }
 
@@ -74,18 +89,15 @@ fn arg_room(cap: u64, at: u64) -> u64 {
 
 fn fetch_one(state: u64, me: u64, st: u64, p: u64, at: u64) -> u64 {
     let too_long: u64 = sysuser.neg(errno.E_NAMETOOLONG)
-    var cap: u64 = ksproc.EARG_MAX
-    if regio.read64_at(st, W_BIG * WORD_BYTES) != 0 {
-        cap = procbase.EXEC_TOTAL_MAX
-    }
+    var cap: u64 = word(st, W_CAP)
     var n: u64 = sysuser.fetch_name(state, me, p, buf(st) + at, arg_room(cap, at))
     if n != too_long {
         return n
     }
-    if cap == procbase.EXEC_TOTAL_MAX {
+    if cap >= procbase.EXEC_TOTAL_MAX {
         return sysuser.neg(errno.E_2BIG)
     }
-    if !grow(state, st, at) {
+    if !grow(state, st, at, BIG_FRAMES) {
         return sysuser.neg(errno.E_NOMEM)
     }
     n = sysuser.fetch_name(state, me, p, buf(st) + at, arg_room(procbase.EXEC_TOTAL_MAX, at))
@@ -95,16 +107,21 @@ fn fetch_one(state: u64, me: u64, st: u64, p: u64, at: u64) -> u64 {
     return n
 }
 
-fn gather(state: u64, me: u64, argv: u64, st: u64, declared: u64) -> u64 {
-    regio.write64_at(st, W_BUF * WORD_BYTES, cpu.earg_buf(state))
-    regio.write64_at(st, W_ARGC * WORD_BYTES, 0)
-    regio.write64_at(st, W_BIG * WORD_BYTES, 0)
+fn start(st: u64, at: u64, cap: u64) {
+    set_word(st, W_BUF, at)
+    set_word(st, W_ARGC, 0)
+    set_word(st, W_BIG, 0)
+    set_word(st, W_FRAMES, 0)
+    set_word(st, W_CAP, cap)
+}
+
+fn gather(state: u64, me: u64, argv: u64, st: u64, declared: u64, max: u64) -> u64 {
     if (argv == 0 && declared == UNTIL_NULL) || declared == 0 {
         return 0
     }
     var at: u64 = 0
     var count: u64 = 0
-    while count <= procbase.MAX_EXEC_ARGS {
+    while count <= max {
         if count == declared {
             regio.write64_at(st, W_ARGC * WORD_BYTES, count)
             return 0
@@ -117,7 +134,7 @@ fn gather(state: u64, me: u64, argv: u64, st: u64, declared: u64) -> u64 {
             regio.write64_at(st, W_ARGC * WORD_BYTES, count)
             return 0
         }
-        if count == procbase.MAX_EXEC_ARGS {
+        if count == max {
             return too_big(state, st)
         }
         let n: u64 = fetch_one(state, me, st, p, at)
@@ -131,9 +148,21 @@ fn gather(state: u64, me: u64, argv: u64, st: u64, declared: u64) -> u64 {
 }
 
 fn fetch(state: u64, me: u64, argv: u64, st: u64) -> u64 {
-    return gather(state, me, argv, st, UNTIL_NULL)
+    start(st, cpu.earg_buf(state), ksproc.EARG_MAX)
+    return gather(state, me, argv, st, UNTIL_NULL, procbase.MAX_EXEC_ARGS)
 }
 
 fn fetch_n(state: u64, me: u64, argv: u64, declared: u64, st: u64) -> u64 {
-    return gather(state, me, argv, st, declared)
+    start(st, cpu.earg_buf(state), ksproc.EARG_MAX)
+    return gather(state, me, argv, st, declared, procbase.MAX_EXEC_ARGS)
+}
+
+// The environment is held next to the arguments, so it needs a buffer of its
+// own: the per-CPU one is taken.
+fn fetch_env(state: u64, me: u64, envp: u64, max: u64, st: u64) -> u64 {
+    start(st, 0, 0)
+    if !grow(state, st, 0, ENV_FRAMES) {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    return gather(state, me, envp, st, UNTIL_NULL, max)
 }

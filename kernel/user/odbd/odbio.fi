@@ -9,6 +9,7 @@ import product
 import sha
 import libc.text
 import ulib
+import cmdsearch
 import libc.clockapi
 import odbd.odbbase
 import libc.regio
@@ -101,12 +102,6 @@ static mut S_ARG: [u8; 4] = "arg\0"
 
 fn s_arg() -> u64 {
     return (&S_ARG[0 as usize]) as u64
-}
-
-static mut S_BINDIR: [u8; 6] = "/bin/\0"
-
-fn s_bindir() -> u64 {
-    return (&S_BINDIR[0 as usize]) as u64
 }
 
 static mut S_CMD: [u8; 4] = "cmd\0"
@@ -2122,7 +2117,7 @@ fn has_slash(p: u64, n: u64) -> bool {
 }
 
 fn cmd_exec(id: u64, tp: u64, tl: u64) {
-    // `arg` (repeated): argv without a shell. Program names without a slash are looked up in /bin/.
+    // `arg` (repeated): argv without a shell. Program names without a slash are searched in PATH.
     var nargs: u64 = 0
     var apos: u64 = 0
     var more: bool = true
@@ -2131,22 +2126,12 @@ fn cmd_exec(id: u64, tp: u64, tl: u64) {
         if odbbase.g_vlen == odbbase.NONE {
             more = false
         } else {
-            var need: u64 = odbbase.g_vlen + 1
-            var isbin: bool = false
-            if nargs == 0 && !has_slash(av, odbbase.g_vlen) {
-                need = need + 5
-                isbin = true
-            }
-            if apos + need > 2048 {
+            if apos + odbbase.g_vlen + 1 > 2048 {
                 reply_err(id, s_earg(), s_needcmd())
                 return
             }
             let base: u64 = (&argb[0 as usize]) as u64
             argv_ptrs[nargs as usize] = base + apos
-            if isbin {
-                copy_bytes(base + apos, s_bindir(), 5)
-                apos = apos + 5
-            }
             copy_bytes(base + apos, av, odbbase.g_vlen)
             regio.write8(base + apos + odbbase.g_vlen, 0)
             apos = apos + odbbase.g_vlen + 1
@@ -2245,7 +2230,12 @@ fn cmd_exec(id: u64, tp: u64, tl: u64) {
         io.close(errr)
         io.close(errw)
         if nargs > 0 {
-            ulib.sys(59, argv_ptrs[0 as usize], (&argv_ptrs[0 as usize]) as u64, 0)
+            var found: [u8; 512] = [0 as u8; 512]
+            var program: u64 = (&found[0 as usize]) as u64
+            if !cmdsearch.resolve(argv_ptrs[0 as usize], 0, program) {
+                program = argv_ptrs[0 as usize]
+            }
+            ulib.sys(59, program, (&argv_ptrs[0 as usize]) as u64, 0)
             proc.leave(127)
         }
         var argv: [u64; 4] = [0 as u64; 4]

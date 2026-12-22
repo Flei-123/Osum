@@ -695,6 +695,8 @@ done
 [ -f assets/wallpaper-sea.jpg ] && ARGS+=("/etc/wallpapers/sea.jpg=assets/wallpaper-sea.jpg@0644")
 ARGS+=(/etc/netview/)
 for q in $SYMBOLE; do ARGS+=("/etc/netview/$q=$OUT/icons/$q"); done
+# `#!/usr/bin/env python3`: the second name of /bin/env (also in tools/ota/overlay-extras.txt for updated devices).
+ARGS+=(/usr/ /usr/bin/ "/usr/bin/env@/bin/env")
 ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/en/ "/usr/share/locale/en/messages=$RENDERED/locale/en/messages"
        /usr/share/locale/de/ "/usr/share/locale/de/messages=$RENDERED/locale/de/messages")

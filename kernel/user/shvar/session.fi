@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The variables a shell starts with: what it inherited, plus HOME and the
+// user's PATH when nobody upstream knew the user (console, services, terminal).
+profile kernel
+
+import ulib
+import pw
+import stdenv.stdenv
+import shvar.varstore
+
+export { prepare }
+
+const SYS_GETUID: u64 = 102
+const HOME_CAP: u64 = 120
+
+static mut s_home: [u8; 5] = "HOME\0"
+static mut s_path: [u8; 5] = "PATH\0"
+static mut home: [u8; 120] = [0 as u8; 120]
+static mut user: [u8; 64] = [0 as u8; 64]
+static mut path: [u8; 512] = [0 as u8; 512]
+
+fn home_name() -> u64 {
+    return (&s_home[0 as usize]) as u64
+}
+
+fn path_name() -> u64 {
+    return (&s_path[0 as usize]) as u64
+}
+
+fn set_home() -> bool {
+    let uid: u64 = ulib.sys(SYS_GETUID, 0, 0, 0)
+    let name: u64 = (&user[0 as usize]) as u64
+    let dir: u64 = (&home[0 as usize]) as u64
+    if ulib.bad(uid) || !pw.name_of_uid(uid, name, 64) || !pw.home_of_name(name, dir, HOME_CAP) {
+        return true
+    }
+    return varstore.set(home_name(), dir) && varstore.mark_export(home_name())
+}
+
+// Puts `~/.local/bin` in front, but only while PATH is still the standard one:
+// a PATH somebody chose stays as it is.
+fn set_path() -> bool {
+    let have: u64 = varstore.get(path_name())
+    if have != 0 && !ulib.streq(have, stdenv.system_path()) {
+        return true
+    }
+    var value: u64 = stdenv.system_path()
+    let mine: u64 = (&path[0 as usize]) as u64
+    if stdenv.user_path(varstore.get(home_name()), mine, 512) {
+        value = mine
+    }
+    return varstore.set(path_name(), value) && varstore.mark_export(path_name())
+}
+
+// False when something did not fit into the variable table.
+fn prepare(args: u64) -> bool {
+    var complete: bool = varstore.import_env(args)
+    if varstore.get(home_name()) == 0 {
+        complete = set_home() && complete
+    }
+    return set_path() && complete
+}

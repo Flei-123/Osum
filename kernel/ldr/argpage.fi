@@ -1,56 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import lib.kstate
-import lib.kstate.ksio
-import lib.kstate.ksproc
 import arch.arch
 import sched.proc.procbase
 import sched.proc.procfault
 import sched.proc.procmap
 import sched.proc.procspace
 import ldr.elfstack
+import ldr.execenv
 import libc.regio
 
 export {
-    write
+    write, ENV_PTRS
 }
 
 const PAGE: u64 = 4096
 const STR_OFF: u64 = 544
 const ENV_OFF: u64 = 2048
-const ENV_MAXN: u64 = 16
-const ENV_STR: u64 = 2192
 
-fn write_env(state: u64, frame: u64) {
-    let n0: u64 = kstate.get(state, ksio.K11_OFF + ksproc.ENV_N)
-    var n: u64 = n0
-    if n > ENV_MAXN {
-        n = ENV_MAXN
-    }
-    regio.write64(frame + ENV_OFF, n)
-    var src: u64 = state + ksio.K11_OFF + ksproc.ENV_BUF
-    var at: u64 = ENV_STR
-    var k: u64 = 0
-    while k < n {
-        regio.write64(frame + ENV_OFF + 8 + k * 8, procspace.ARGS_BASE + at)
-        var going: bool = true
-        while going {
-            if at >= PAGE - 1 {
-                regio.write64(frame + ENV_OFF, k)
-                return
-            }
-            let c: u64 = kstate.get8(src)
-            kstate.set8(frame + at, c as u8)
-            at = at + 1
-            src = src + 1
-            if c == 0 {
-                going = false
-            }
-        }
-        k = k + 1
-    }
-    regio.write64(frame + ENV_OFF + 8 + n * 8, 0)
-}
+// Offset of the env pointer array on the argument page; a native program that
+// starts another one passes it on by pointing at it (`ENV_PTRS`).
+const ENV_PTRS: u64 = procspace.ARGS_BASE + ENV_OFF + 8
 
 fn args_frame(state: u64, t: u64) -> u64 {
     if procmap.page_free(state, t, procspace.ARGS_BASE) {
@@ -144,6 +114,57 @@ fn write_spill(state: u64, t: u64, frame: u64, args: u64, argc: u64, total: u64)
     return base
 }
 
+// The environment: count and pointers on the argument page, the strings behind
+// the pointer table or, when they do not fit, in pages of their own below
+// `top`. A lossy start (Linux ELF) gets its real environment from `elfstack`;
+// there the pages below belong to the ELF stack, so the copy is cut instead.
+fn write_env(state: u64, t: u64, frame: u64, top: u64, lossy: bool) -> u64 {
+    var n: u64 = execenv.count()
+    let src: u64 = execenv.strings()
+    let str_off: u64 = ENV_OFF + 8 + (n + 1) * 8
+    let total: u64 = elfstack.strings_len(src, n)
+    let in_page: bool = str_off + total <= PAGE
+    var base: u64 = procspace.ARGS_BASE + str_off
+    var new_top: u64 = top
+    if !in_page && !lossy {
+        let pages: u64 = (total + PAGE - 1) / PAGE
+        base = top - pages * PAGE
+        if !map_spill(state, t, base, pages) {
+            return 0
+        }
+        new_top = base
+    }
+    var at: u64 = 0
+    var k: u64 = 0
+    while k < n {
+        let len: u64 = elfstack.strings_len(src + at, 1)
+        if lossy && !in_page && str_off + at + len > PAGE {
+            n = k
+        } else {
+            copy_out(state, t, base + at, src + at, len)
+            regio.write64(frame + ENV_OFF + 8 + k * 8, base + at)
+            at = at + len
+            k = k + 1
+        }
+    }
+    regio.write64(frame + ENV_OFF, n)
+    regio.write64(frame + ENV_OFF + 8 + n * 8, 0)
+    return new_top
+}
+
+fn copy_out(state: u64, t: u64, to: u64, from: u64, len: u64) {
+    var page_frame: u64 = 0
+    var i: u64 = 0
+    while i < len {
+        let at: u64 = to + i
+        if page_frame == 0 || at % PAGE == 0 {
+            page_frame = procfault.own_frame(state, t, at - at % PAGE)
+        }
+        kstate.set8(page_frame + at % PAGE, kstate.get8(from + i) as u8)
+        i = i + 1
+    }
+}
+
 fn write(state: u64, t: u64, args: u64, argc_all: u64, lossy: bool) -> u64 {
     var argc: u64 = argc_all
     if argc > procbase.MAX_ARGS && lossy {
@@ -172,6 +193,5 @@ fn write(state: u64, t: u64, args: u64, argc_all: u64, lossy: bool) -> u64 {
             return 0
         }
     }
-    write_env(state, frame)
-    return top
+    return write_env(state, t, frame, top, lossy)
 }

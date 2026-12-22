@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one way a program is started by name: POSIX search of PATH, then the
+// commands app bundles bring along (`/apps/<package>.osp`). Shell, `env`,
+// `which`, `xargs` and the run dialog all come through here.
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.text
+import stdenv.stdenv
+import stdenv.pathlist
+
+export { exec, resolve, failure_status, PATH_CAP }
+
+const PATH_CAP: u64 = 512
+const REGISTRY_NAME_MAX: u64 = 30
+const NOT_FOUND_STATUS: u64 = 127
+const CANNOT_RUN_STATUS: u64 = 126
+
+static mut tried: [u8; 512] = [0 as u8; 512]
+
+static mut CMD_JARVISCTL: [u8; 10] = "jarvisctl\0"
+static mut PKG_JARVISD: [u8; 8] = "jarvisd\0"
+
+// The package that ships a command whose name differs from its own.
+fn owner(cmd: u64) -> u64 {
+    if ulib.streq(cmd, (&CMD_JARVISCTL[0]) as u64) {
+        return (&PKG_JARVISD[0]) as u64
+    }
+    return cmd
+}
+
+fn candidate_buf() -> u64 {
+    return (&tried[0 as usize]) as u64
+}
+
+// Where an app bundle keeps `cmd`: first its bin directory, then `start`.
+fn bundle_candidate(cmd: u64, step: u64) -> bool {
+    var p_apps: [u8; 7] = "/apps/\0"
+    var p_bin: [u8; 10] = ".osp/bin/\0"
+    var p_start: [u8; 11] = ".osp/start\0"
+    let len: u64 = text.length(cmd)
+    if len == 0 || len > REGISTRY_NAME_MAX || step > 1 {
+        return false
+    }
+    let out: u64 = candidate_buf()
+    var at: u64 = ulib.strcpy(out, (&p_apps[0 as usize]) as u64)
+    at = at + ulib.strcpy(out + at, owner(cmd))
+    if step == 0 {
+        at = at + ulib.strcpy(out + at, (&p_bin[0 as usize]) as u64)
+        let _n: u64 = ulib.strcpy(out + at, cmd)
+        return true
+    }
+    let _n: u64 = ulib.strcpy(out + at, (&p_start[0 as usize]) as u64)
+    return true
+}
+
+fn spawn(path: u64, argv: u64, argc: u64) -> u64 {
+    return ulib.sys(ulib.SYS_EXEC, path, argv, argc)
+}
+
+fn missing(r: u64) -> bool {
+    let e: u64 = errno.negated(r)
+    return e == errno.E_NOENT || e == errno.E_NOTDIR
+}
+
+fn denied(r: u64) -> bool {
+    return ulib.bad(r) && errno.negated(r) == errno.E_ACCES
+}
+
+// The list to walk: `path`, else this process's PATH, else the standard one.
+fn search_list(path: u64) -> u64 {
+    var s_path: [u8; 5] = "PATH\0"
+    var list: u64 = path
+    if list == 0 {
+        list = ulib.env_get(ulib.ARGS_BASE, (&s_path[0 as usize]) as u64)
+    }
+    if list == 0 {
+        list = stdenv.system_path()
+    }
+    return list
+}
+
+// Starts `cmd`. `path` is the PATH value (0: this process's own). Returns the pid,
+// or the error: a name with a slash is never searched; "not found" moves on,
+// "permission denied" is remembered and reported if nothing else runs.
+fn exec(cmd: u64, argv: u64, argc: u64, path: u64) -> u64 {
+    if pathlist.has_slash(cmd) {
+        return spawn(cmd, argv, argc)
+    }
+    let list: u64 = search_list(path)
+    var refused: bool = false
+    var pos: u64 = 0
+    while pos != pathlist.DONE {
+        pos = pathlist.candidate(list, pos, cmd, candidate_buf(), PATH_CAP)
+        let r: u64 = spawn(candidate_buf(), argv, argc)
+        if !ulib.bad(r) || (!missing(r) && !denied(r)) {
+            return r
+        }
+        refused = refused || denied(r)
+    }
+    var step: u64 = 0
+    while bundle_candidate(cmd, step) {
+        let r: u64 = spawn(candidate_buf(), argv, argc)
+        if !ulib.bad(r) || !missing(r) {
+            return r
+        }
+        step = step + 1
+    }
+    if refused {
+        return errno.negated(errno.E_ACCES)
+    }
+    return errno.negated(errno.E_NOENT)
+}
+
+fn is_file(p: u64) -> bool {
+    return !ulib.bad(io.size_of(p)) && !ulib.is_dir(p)
+}
+
+fn keep(out: u64) -> bool {
+    let _n: u64 = ulib.strcpy(out, candidate_buf())
+    return true
+}
+
+// The file `cmd` stands for, written to `out` (PATH_CAP bytes); for `which`.
+fn resolve(cmd: u64, path: u64, out: u64) -> bool {
+    if pathlist.has_slash(cmd) {
+        if !is_file(cmd) {
+            return false
+        }
+        let _n: u64 = ulib.strncpy(out, cmd, PATH_CAP)
+        return true
+    }
+    let list: u64 = search_list(path)
+    var pos: u64 = 0
+    while pos != pathlist.DONE {
+        pos = pathlist.candidate(list, pos, cmd, candidate_buf(), PATH_CAP)
+        if is_file(candidate_buf()) {
+            return keep(out)
+        }
+    }
+    var step: u64 = 0
+    while bundle_candidate(cmd, step) {
+        if is_file(candidate_buf()) {
+            return keep(out)
+        }
+        step = step + 1
+    }
+    return false
+}
+
+// The shell's exit status for a command that could not be started.
+fn failure_status(r: u64) -> u64 {
+    if errno.negated(r) == errno.E_NOENT {
+        return NOT_FOUND_STATUS
+    }
+    return CANNOT_RUN_STATUS
+}

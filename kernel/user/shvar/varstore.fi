@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Shell variables: "NAME=value" strings packed back to back in one arena, so an
+// exported entry can be handed to a child as it stands. Changing a variable
+// removes the old string and appends the new one.
+profile kernel
+
+import ulib
+
+export { MAX_VARS, import_env, set, set_entry, get, mark_export, unset, count, entry_at, exported_at, publish }
+
+const MAX_VARS: u64 = 254
+const ARENA: u64 = 65536
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const EQUALS: u8 = 61
+
+static mut arena: [u8; 65536] = [0 as u8; 65536]
+static mut used: u64 = 0
+static mut offset: [u64; 254] = [0 as u64; 254]
+static mut exported: [u64; 254] = [0 as u64; 254]
+static mut vars: u64 = 0
+
+fn base() -> u64 {
+    return (&arena[0 as usize]) as u64
+}
+
+fn byte_at(p: u64) -> u8 {
+    return *(p as *mut u8)
+}
+
+fn name_length(s: u64) -> u64 {
+    var n: u64 = 0
+    while byte_at(s + n) != 0 as u8 && byte_at(s + n) != EQUALS {
+        n = n + 1
+    }
+    return n
+}
+
+fn text_length(s: u64) -> u64 {
+    var n: u64 = 0
+    while byte_at(s + n) != 0 as u8 {
+        n = n + 1
+    }
+    return n
+}
+
+fn entry_at(i: u64) -> u64 {
+    return base() + offset[i as usize]
+}
+
+fn exported_at(i: u64) -> bool {
+    return exported[i as usize] == 1
+}
+
+fn count() -> u64 {
+    return vars
+}
+
+fn same_name(a: u64, b: u64, len: u64) -> bool {
+    var i: u64 = 0
+    while i < len {
+        if byte_at(a + i) != byte_at(b + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return byte_at(a + len) == EQUALS
+}
+
+fn find(name: u64, len: u64) -> u64 {
+    var i: u64 = 0
+    while i < vars {
+        if same_name(entry_at(i), name, len) {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn get(name: u64) -> u64 {
+    let len: u64 = name_length(name)
+    let i: u64 = find(name, len)
+    if i == NONE {
+        return 0
+    }
+    return entry_at(i) + len + 1
+}
+
+// Closes the gap the string of variable `i` leaves in the arena.
+fn drop_text(i: u64) {
+    let from: u64 = offset[i as usize]
+    let size: u64 = text_length(entry_at(i)) + 1
+    var k: u64 = from
+    while k + size < used {
+        arena[k as usize] = arena[(k + size) as usize]
+        k = k + 1
+    }
+    used = used - size
+    var v: u64 = 0
+    while v < vars {
+        if offset[v as usize] > from {
+            offset[v as usize] = offset[v as usize] - size
+        }
+        v = v + 1
+    }
+}
+
+fn remove(i: u64) {
+    drop_text(i)
+    var k: u64 = i
+    while k + 1 < vars {
+        offset[k as usize] = offset[(k + 1) as usize]
+        exported[k as usize] = exported[(k + 1) as usize]
+        k = k + 1
+    }
+    vars = vars - 1
+}
+
+fn append_text(p: u64, len: u64) {
+    var k: u64 = 0
+    while k < len {
+        arena[(used + k) as usize] = byte_at(p + k)
+        k = k + 1
+    }
+    used = used + len
+}
+
+// `value` may point into the arena (`A=$A`), so it is staged before the old
+// string is removed.
+static mut staging: [u8; 65536] = [0 as u8; 65536]
+
+// False when the table is full: nothing is changed then.
+fn set_parts(name: u64, len: u64, value: u64) -> bool {
+    let value_len: u64 = text_length(value)
+    let size: u64 = len + value_len + 2
+    var i: u64 = find(name, len)
+    var freed: u64 = 0
+    var keep_export: u64 = 0
+    if i != NONE {
+        freed = text_length(entry_at(i)) + 1
+        keep_export = exported[i as usize]
+    }
+    if used - freed + size > ARENA || (i == NONE && vars >= MAX_VARS) {
+        return false
+    }
+    let st: u64 = (&staging[0 as usize]) as u64
+    var k: u64 = 0
+    while k < len {
+        staging[k as usize] = byte_at(name + k)
+        k = k + 1
+    }
+    staging[len as usize] = EQUALS
+    k = 0
+    while k <= value_len {
+        staging[(len + 1 + k) as usize] = byte_at(value + k)
+        k = k + 1
+    }
+    if i != NONE {
+        remove(i)
+    }
+    offset[vars as usize] = used
+    exported[vars as usize] = keep_export
+    vars = vars + 1
+    append_text(st, size)
+    return true
+}
+
+fn set(name: u64, value: u64) -> bool {
+    return set_parts(name, name_length(name), value)
+}
+
+// A "NAME=value" word.
+fn set_entry(entry: u64) -> bool {
+    let len: u64 = name_length(entry)
+    return set_parts(entry, len, entry + len + 1)
+}
+
+fn mark_export(name: u64) -> bool {
+    var i: u64 = find(name, name_length(name))
+    var s_empty: [u8; 1] = "\0"
+    if i == NONE {
+        if !set(name, (&s_empty[0 as usize]) as u64) {
+            return false
+        }
+        i = find(name, name_length(name))
+    }
+    exported[i as usize] = 1
+    return true
+}
+
+fn unset(name: u64) {
+    let i: u64 = find(name, name_length(name))
+    if i != NONE {
+        remove(i)
+    }
+}
+
+// Takes over the environment the shell was started with.
+fn import_env(args: u64) -> bool {
+    var complete: bool = true
+    var i: u64 = 0
+    while i < ulib.env_count(args) {
+        let e: u64 = ulib.env_at(args, i)
+        if byte_at(e + name_length(e)) == EQUALS {
+            if set_entry(e) {
+                complete = mark_export(e) && complete
+            } else {
+                complete = false
+            }
+        }
+        i = i + 1
+    }
+    return complete
+}
+
+fn overridden(entry: u64, words: u64, n: u64) -> bool {
+    let len: u64 = name_length(entry)
+    var k: u64 = 0
+    while k < n {
+        let w: u64 = *((words + k * 8) as *mut u64)
+        if name_length(w) == len && same_name(w, entry, len) {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// Puts the exported variables, plus the `NAME=value` prefix words of one
+// command, into the environment the next program inherits.
+fn publish(words: u64, n: u64) -> bool {
+    ulib.env_clear()
+    var i: u64 = 0
+    while i < vars {
+        if exported_at(i) && !overridden(entry_at(i), words, n) {
+            if !ulib.env_add(entry_at(i)) {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    var k: u64 = 0
+    while k < n {
+        if !ulib.env_add(*((words + k * 8) as *mut u64)) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}

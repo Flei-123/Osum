@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The environment of a new identity. `su`, `login` and the graphical sign-in
+// call this when they switch users, so the programs they start see that user's
+// HOME, USER, LOGNAME and PATH instead of the ones of who started them.
+profile kernel
+
+import ulib
+import stdenv.stdenv
+
+export { become }
+
+const ENTRY_CAP: u64 = 512
+const KEPT_MAX: u64 = 254
+const NAMES: u64 = 4
+
+static mut s_home: [u8; 6] = "HOME=\0"
+static mut s_user: [u8; 6] = "USER=\0"
+static mut s_logname: [u8; 9] = "LOGNAME=\0"
+static mut s_path: [u8; 6] = "PATH=\0"
+static mut e_home: [u8; 512] = [0 as u8; 512]
+static mut e_user: [u8; 512] = [0 as u8; 512]
+static mut e_logname: [u8; 512] = [0 as u8; 512]
+static mut e_path: [u8; 512] = [0 as u8; 512]
+static mut kept: [u64; 254] = [0 as u64; 254]
+
+fn key(i: u64) -> u64 {
+    if i == 0 {
+        return (&s_home[0 as usize]) as u64
+    }
+    if i == 1 {
+        return (&s_user[0 as usize]) as u64
+    }
+    if i == 2 {
+        return (&s_logname[0 as usize]) as u64
+    }
+    return (&s_path[0 as usize]) as u64
+}
+
+fn replaced(entry: u64) -> bool {
+    var i: u64 = 0
+    while i < NAMES {
+        var k: u64 = 0
+        while *((key(i) + k) as *mut u8) != 0 as u8 && *((entry + k) as *mut u8) == *((key(i) + k) as *mut u8) {
+            k = k + 1
+        }
+        if *((key(i) + k) as *mut u8) == 0 as u8 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn compose(out: u64, name: u64, value: u64) -> bool {
+    var n: u64 = 0
+    while *((value + n) as *mut u8) != 0 as u8 {
+        n = n + 1
+    }
+    if n + 16 >= ENTRY_CAP {
+        return false
+    }
+    let at: u64 = ulib.strcpy(out, name)
+    let _n: u64 = ulib.strcpy(out + at, value)
+    return true
+}
+
+fn add_path(home: u64) -> bool {
+    let out: u64 = (&e_path[0 as usize]) as u64
+    let at: u64 = ulib.strcpy(out, key(3))
+    if !stdenv.user_path(home, out + at, ENTRY_CAP - at) {
+        let _n: u64 = ulib.strcpy(out + at, stdenv.system_path())
+    }
+    return ulib.env_add(out)
+}
+
+// False when a value did not fit; the caller keeps what it could set.
+fn become(name: u64, home: u64) -> bool {
+    var count: u64 = 0
+    var i: u64 = 0
+    while i < ulib.env_count(ulib.ARGS_BASE) && count < KEPT_MAX {
+        let e: u64 = ulib.env_at(ulib.ARGS_BASE, i)
+        if !replaced(e) {
+            kept[count as usize] = e
+            count = count + 1
+        }
+        i = i + 1
+    }
+    ulib.env_clear()
+    var fits: bool = true
+    i = 0
+    while i < count {
+        fits = ulib.env_add(kept[i as usize]) && fits
+        i = i + 1
+    }
+    let h: u64 = (&e_home[0 as usize]) as u64
+    let u: u64 = (&e_user[0 as usize]) as u64
+    let l: u64 = (&e_logname[0 as usize]) as u64
+    fits = compose(h, key(0), home) && ulib.env_add(h) && fits
+    fits = compose(u, key(1), name) && ulib.env_add(u) && fits
+    fits = compose(l, key(2), name) && ulib.env_add(l) && fits
+    return add_path(home) && fits
+}
