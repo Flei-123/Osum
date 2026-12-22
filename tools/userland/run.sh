@@ -342,6 +342,7 @@ $X
 xhello y
 t=0
 f=1
+PATH=/usr/local/bin:/usr/bin:/bin
 X=hello
 banana
 apple
@@ -465,10 +466,11 @@ echo x >
 echo ok1
 cd
 pwd
-echo a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a
-echo ok2
 SCRIPT
-printf 'echo ' >> "$TMPD/t8.sh"
+# More words than the shell takes for one command (MAX_ARGS in kernel/user/sh.fi).
+printf 'echo' >> "$TMPD/t8.sh"
+for i in $(seq 1 260); do printf ' a' >> "$TMPD/t8.sh"; done
+printf '\necho ok2\necho ' >> "$TMPD/t8.sh"
 for i in $(seq 1 40); do printf 'AAAAA' >> "$TMPD/t8.sh"; done
 printf '\n' >> "$TMPD/t8.sh"
 cat >> "$TMPD/t8.sh" <<'SCRIPT'
