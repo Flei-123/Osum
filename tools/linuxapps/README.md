@@ -2,6 +2,8 @@
 
 Gates that run Linux apps (Firefox, htop, ffmpeg ...) in the Osum guest under QEMU. Entry point: `gate.sh <workdir> <outdir>`
 (stages F3..F9, expected results in `expected-red.txt`); each stage has a `*.sh` driver and a `*check*.py` verdict.
+`run.sh` builds the disk image; a gate's `BLOCKS` is a floor, `imagesize.py` grows it with the content
+(test: `imagesize-test.sh`, gate `imagesize`).
 
 - F9 caption buttons (`csdbar.sh`, verdict `csdcheck.py`): Firefox draws its own title strip with minimize/maximize/close.
   The pointer scripts `csdsteps.sh` (drag, edge resize, maximize and minimize by button), `csdsteps2.sh` (double click maximizes

@@ -6,7 +6,7 @@
 #   /root/jarvis/bin/heavy bash tools/linuxapps/run.sh <workdir> <guest-script> [outdir]
 #
 # <guest-script> is run by Alpine's busybox init as the sysinit line (/etc/fx.sh); everything it prints goes to the serial log.
-# Env: KERNEL=<k0.img|osum.mb> (default: builds stufe 0), MEM (MiB, 3072), TMO (s, 600), BLOCKS (512-byte blocks, 900000), DRIVE (ide|ahci|nvme),
+# Env: KERNEL=<k0.img|osum.mb> (default: builds stufe 0), MEM (MiB, 3072), TMO (s, 600), BLOCKS (512-byte blocks, at least; 900000, grows with the content), DRIVE (ide|ahci|nvme),
 #      KARGS (default "osum vfs nokbd nosched noproc nofs fremdtrace"), SMP (1), DONE (marker the guest prints at the end, FX-END),
 #      SPEC (an existing mkroot spec; default <workdir>/fxrun/spec.txt), KEEP=1 (keep the disk image),
 #      GUI=1 (replace busybox sh/sleep/echo/cat/ls by the Osum programs, add wayd, fonts and keymaps: the guest script is then an Osum-sh script),
@@ -57,6 +57,8 @@ fi
 for e in ${EXTRA:-}; do echo "$e" >> "$OUT/spec.txt"; done
 ulimit -s 65536
 mapfile -t SP < "$OUT/spec.txt"
+BLOCKS=$(python3 -I tools/linuxapps/imagesize.py "$OUT/spec.txt" "$BLOCKS" "/etc/fx.sh=$OUT/fx.sh@755") \
+    || { echo "LINUXAPPS: cannot size the disk image"; exit 1; }
 bash tools/mkfsfi/mkfs.sh build "$OUT/disk.img" "$BLOCKS" --v3 --inodes=${INODES:-4096} "${SP[@]}" "/etc/fx.sh=$OUT/fx.sh@755" "/etc/inittab=$OUT/inittab" > "$OUT/mkfs.log" 2>&1 \
     || { echo "LINUXAPPS: mkfs failed"; tail -5 "$OUT/mkfs.log"; exit 1; }
 echo "LINUXAPPS: disk $(stat -c%s "$OUT/disk.img") bytes, kernel $KERNEL"
