@@ -2,6 +2,7 @@
 """The guest file tree of one package: unpacking, pruning and what maintainer scripts would have done."""
 import os
 import shutil
+import struct
 import subprocess
 
 # The guest keeps a real /bin and /lib of its own, so everything Debian has there moves below usr/.
@@ -14,6 +15,10 @@ RESERVED = ("usr/bin/env",)
 CA_DIR = "usr/share/ca-certificates"
 CA_BUNDLE = "etc/ssl/certs/ca-certificates.crt"
 MARKER_DIR = "usr/share/devpkgs"
+# The product kernel places fixed address (non-PIE) programs in a window that ends at 16 MiB.
+FIXED_WINDOW_END = 0x1000000
+ELF_EXEC = 2
+PT_LOAD = 1
 
 
 def extract(deb, stage):
@@ -65,6 +70,25 @@ def link(stage, rel, target):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _remove(path)
     os.symlink(target, path)
+
+
+def _fixed_image_end(path):
+    """Highest address of a fixed address ELF program, 0 for everything else."""
+    with open(path, "rb") as handle:
+        header = handle.read(64)
+        if len(header) < 64 or header[:4] != b"\x7fELF" or struct.unpack_from("<H", header, 16)[0] != ELF_EXEC:
+            return 0
+        handle.seek(struct.unpack_from("<Q", header, 32)[0])
+        segments = [struct.unpack("<IIQQQQQQ", handle.read(56)) for _ in range(struct.unpack_from("<H", header, 56)[0])]
+    return max((s[3] + s[6] for s in segments if s[0] == PT_LOAD), default=0)
+
+
+def check_loadable(stage):
+    """Fails the build if a package ships a program the kernel would refuse to load."""
+    for rel in files(stage):
+        path = os.path.join(stage, rel)
+        if not os.path.islink(path) and os.path.isfile(path) and _fixed_image_end(path) > FIXED_WINDOW_END:
+            raise SystemExit("devpkgs: %s is a fixed address program above the 16 MiB window" % rel)
 
 
 def ca_certificates(stage):

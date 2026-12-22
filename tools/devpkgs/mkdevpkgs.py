@@ -50,7 +50,8 @@ def stage_package(name, pinned, cache, work):
     for row in pinned:
         tree.extract(fetch.fetch_verified(row.filename, row.sha256, cache), stage)
     tree.normalize(stage)
-    setup.run(name, stage)
+    setup.run(name, stage, cache, {row.deb: row.version for row in pinned})
+    tree.check_loadable(stage)
     listing = "".join("%s %s\n" % (row.deb, row.version) for row in pinned)
     tree.write_file(stage, "%s/%s" % (tree.MARKER_DIR, name), listing or VERSION + "\n")
     return stage
