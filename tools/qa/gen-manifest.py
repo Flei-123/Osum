@@ -33,7 +33,7 @@ GATE_AREAS = {
     "apps": "k11 k13 k16 k18 account actionbus presence social store update ota install usbimg stick init logind svclog multiuser "
             "clip2 print handle async entry loader",
     "net": "net keepalive netzplus netzui netview netmon hwnet tunnel sshd wlan sync poll ebpf sockmax",
-    "fs": "ofs3 fsrobust fremdfs k14 disks storage mem oom hardening",
+    "fs": "ofs3 fsrobust jfault fremdfs k14 disks storage mem oom hardening",
     "core": "smp multicore execsmp elfsmp kernel osum core freestanding guard kvm hv pci ahci aml arm metal metal2 caps boot "
             "mem oom zreap time vsync suspend",
     "drv": "hid hidpunkte hidweg hotplug hda s3 s3dev s3smp powermon power gpu3d k17 aesni avx",
@@ -43,9 +43,9 @@ GATE_AREAS = {
 }
 NIGHTLY = set("ota install usbimg fsrobust hv design themestore actionbus vault sync wmplug metal wlan netview k15 k11 k17 "
               "suspend bridge server store stick kvm smp multicore s3smp".split())
-HOSTONLY = set("english hardening overview progsize softui tokens update xtstafel region".split())
+HOSTONLY = set("english hardening jfault overview progsize softui tokens update xtstafel region".split())
 NETLOCK = set("account actionbus aml bridge ebpf hwnet install net netmon netview netzplus netzui poll print rtl sshd tunnel".split())
-QUICK_REP = set("tokens softui aacorner wm kernel userland posix pci net ofs3 krypto hid k13 midline lockscene".split())
+QUICK_REP = set("tokens softui aacorner wm kernel userland posix pci net ofs3 jfault krypto hid k13 midline lockscene".split())
 
 
 def gates():

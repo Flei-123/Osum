@@ -13,5 +13,5 @@ Rule: the journal area is reused only after the checkpoint is confirmed
 error aborts the journal: the volume is read-only until the next mount, which
 replays it.
 
-Gates: `jfault` (`tools/fsrobust/fault`, host sweep of write/flush faults),
+Gates: `jfault` (`tools/jfault`, host sweep of write/flush faults),
 `fsrobust` (QEMU kills and a bad sector).

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Journal fault sweep: the real kernel/fs/ofsj*.fi against a fake disk whose
 # writes and flushes fail on demand (no QEMU, a few seconds).
-#   bash tools/fsrobust/fault/run.sh
+#   bash tools/jfault/run.sh
 set -uo pipefail
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../.."
 
 . tools/lib/firnenv.sh
 export FIRNLIB="$PWD/lib"
@@ -15,8 +15,8 @@ trap 'rm -rf "$D"' EXIT
 assemble() {
     local tree=$1
     mkdir -p "$tree/fs" "$tree/lib/kstate"
-    cp -r tools/fsrobust/fault/fake/. "$tree/"
-    cp tools/fsrobust/fault/oracle.fi "$tree/"
+    cp -r tools/jfault/fake/. "$tree/"
+    cp tools/jfault/oracle.fi "$tree/"
     cp kernel/fs/ofsj.fi "$tree/fs/"
     [ -d kernel/fs/ofsj ] && cp -r kernel/fs/ofsj "$tree/fs/"
     cp kernel/lib/kstate/ksfs.fi kernel/lib/kstate/ksproc.fi "$tree/lib/kstate/"
