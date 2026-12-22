@@ -57,6 +57,7 @@ KW_t_sockfree=${KW_t_sockfree:-smpfrueh}
 KW_t_sockshare=${KW_t_sockshare:-smpfrueh}
 KW_t_shmclose=${KW_t_shmclose:-smpfrueh}
 KW_t_fdclose=${KW_t_fdclose:-smpfrueh}
+KW_t_createrace=${KW_t_createrace:-smpfrueh}
 KW_t_epollhup=${KW_t_epollhup:-smpfrueh}
 KW_t_usockdata=${KW_t_usockdata:-smpfrueh}
 KW_t_pollwake=${KW_t_pollwake:-smpfrueh}

@@ -10,8 +10,9 @@ WD=${1:-${VSCODIUM_WD:-/root/abbilder/vscodium-gate}}
 ENV_LIMIT_MS=10000
 READY_WAIT_S=40
 [ -r "$WD/spec.txt" ] || { echo "VSCODIUM: no $WD/spec.txt, run $HERE/prep.sh $WD"; exit 1; }
-OUT=$(mktemp -d)
-trap 'summary_guard; [ -n "${KEEP:-}" ] || rm -rf "$OUT"' EXIT
+OUT=${VSCODIUM_OUT:-$(mktemp -d)}
+mkdir -p "$OUT"
+trap 'summary_guard; [ -n "${VSCODIUM_OUT:-}" ] || rm -rf "$OUT"' EXIT
 . tools/lib/summary.sh
 summary_begin VSCODIUM
 pass=0; fail=0
@@ -22,10 +23,10 @@ seen() { grep -qaF -- "$1" "$SER" 2>/dev/null; }
 check() { if seen "$1"; then ok "$2"; else bad "$2 -- '$1' missing"; fi; }
 window_after_start() { awk '/VSC start up=/ { s = 1 } s && /wayd: window / { found = 1 } END { exit !found }' "$SER" 2>/dev/null; }
 
-EXTRA="/etc/vsc-session.sh=$HERE/guest/session.sh@755 /etc/vsc-pty.js=$HERE/guest/pty.js@644 /etc/vsc-env.js=$HERE/guest/env.js@644" \
+EXTRA="/etc/vsc-boot.sh=$HERE/guest/boot.sh@755 /etc/vsc-session.sh=$HERE/guest/session.sh@755 /etc/vsc-pty.js=$HERE/guest/pty.js@644 /etc/vsc-env.js=$HERE/guest/env.js@644" \
     SPEC=$WD/spec.txt GUI=1 DONE=FX-END DRIVE=ahci BLOCKS=3000000 INODES=40000 MEM=${MEM:-4096} SMP=${SMP:-4} TMO=${TMO:-600} \
     KARGS="gfx disp wm wmdauer wmshell osum vfs bus script=sh /etc/fx.sh;exit" \
-    bash tools/linuxapps/run.sh "$WD" "$HERE/guest/boot.sh" "$OUT" > "$OUT/run.log" 2>&1 &
+    bash tools/linuxapps/run.sh "$WD" "$HERE/guest/start.sh" "$OUT" > "$OUT/run.log" 2>&1 &
 RUNNER=$!
 
 while kill -0 "$RUNNER" 2>/dev/null && ! window_after_start; do sleep 2; done

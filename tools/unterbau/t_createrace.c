@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 
 #define THREADS 4
-#define ROUNDS 600
+#define ROUNDS 200 /* about 3 inodes a round, the test image has a few thousand */
 #define BASE "/tmp/createrace"
 
 static pthread_barrier_t gate;

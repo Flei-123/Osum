@@ -6,8 +6,11 @@ FLAGS="--no-sandbox --disable-gpu --ozone-platform=wayland --disable-workspace-t
 up() { busybox cut -d' ' -f1 /proc/uptime; }
 cd /home/dev/proj
 git init -q && git add a.txt && git -c user.name=dev -c user.email=dev@example.org commit -qm init && echo "VSC git ok"
-ELECTRON_RUN_AS_NODE=1 $CODE /etc/vsc-pty.js
-ELECTRON_RUN_AS_NODE=1 $CODE /etc/vsc-env.js
+# through a file: console.log right before process.exit() is lost on the console
+for probe in pty env; do
+    ELECTRON_RUN_AS_NODE=1 $CODE /etc/vsc-$probe.js > /tmp/vsc-$probe.log 2>&1
+    busybox cat /tmp/vsc-$probe.log
+done
 WAYLAND_DISPLAY=/tmp/no-server busybox timeout 20 $CODE $FLAGS --user-data-dir=/tmp/vsc-negative /home/dev/proj > /tmp/neg.log 2>&1
 echo "VSC negative done"
 echo "VSC start up=$(up) $(busybox grep MemAvailable /proc/meminfo)"

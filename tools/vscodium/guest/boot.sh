@@ -7,4 +7,3 @@ busybox chown -R 1000:1000 /home/dev /run/user/1000
 busybox chmod 700 /run/user/1000
 busybox chmod 777 /tmp /tmp/wayland-0
 busybox su dev -c "bash /etc/vsc-session.sh"
-echo FX-END
