@@ -1,84 +1,99 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
+# Loader to desktop in one picture: the loader's logo stays on the screen while the kernel boots, only the spinner
+# moves, then the desktop replaces it. KSPLASH_KERNEL / KSPLASH_STICK reuse a built kernel or stick image;
+# KSPLASH_KEEP=<dir> keeps the recorded frames, KSPLASH_ONLY="default scene diag off" picks cases.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand-env.sh
 . tools/bootloader/lib.sh
 D=$(mktemp -d)
-trap '[ -n "${KSPLASH_KEEP:-}" ] && cp "$D"/*.ppm "$D"/*.txt "$KSPLASH_KEEP"/ 2>/dev/null; for f in "$D"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$D"' EXIT
+keep_frames() {
+    [ -n "${KSPLASH_KEEP:-}" ] || return 0
+    mkdir -p "$KSPLASH_KEEP" && cp -r "$D"/*.frames "$D"/*.txt "$KSPLASH_KEEP"/ 2>/dev/null
+}
+trap 'keep_frames; for f in "$D"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$D"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-export STICK_IMG=${KSPLASH_STICK:-/root/abbilder/lenovo-hwsnap-20261202/osum-usb.img}
-export KERNEL=${KSPLASH_KERNEL:?KSPLASH_KERNEL=<osum.mb>}
+export STICK_IMG=${KSPLASH_STICK:-}
+export KERNEL=${KSPLASH_KERNEL:-}
+if [ -z "$KERNEL" ]; then
+    export KERNEL=$D/osum.mb
+    bash tools/build-kernel.sh "$KERNEL" --stufe 0 > "$D/kernel.txt" 2>&1 || { tail -5 "$D/kernel.txt"; echo "ksplash: kernel build failed"; exit 1; }
+fi
+# Slows the disk so the loader animates long enough to be seen.
 THROTTLE=${KSPLASH_THROTTLE:-1500000}
-HANDOFF_SHIFT=60
-GAP_MAX_MS=${KSPLASH_GAP_MAX_MS:-1000}
+# Loader frame to first kernel frame; QEMU on a loaded host measures 0.3 to 1.0 s. A handoff bug reads as tens of seconds.
+GAP_MAX_MS=${KSPLASH_GAP_MAX_MS:-5000}
+# Where the loader puts the spinner, permille of the screen height (bsy= in the kernel command line).
+SPINNER_PERMILLE=602
 osb_prepare "$D" || { echo "ksplash: prepare failed"; exit 1; }
 
-# One continuous animation: the first kernel frame continues the loader's ring (same box, same dots),
-# touches nothing else (no clear, no layout jump) and follows the loader frame within GAP_MAX_MS.
-check_handoff() {
-    local name=$1 permille=$2 have=$3 gap
-    if [ "$have" != 1 ]; then
-        bad "$name: no loader frame captured before the kernel took over"
-        return
-    fi
-    python3 -I tools/ksplash/check.py layout "$permille" "$D/${name}L.ppm" "$D/${name}1.ppm" | head -2
-    python3 -I tools/ksplash/check.py layout "$permille" "$D/${name}L.ppm" "$D/${name}1.ppm" | grep -q "layout=True" && ok "$name: kernel frame continues the loader ring, no clear or jump" || bad "$name: layout jump or clear between loader and kernel frame"
-    python3 -I tools/ksplash/check.py layout $((permille + HANDOFF_SHIFT)) "$D/${name}L.ppm" "$D/${name}1.ppm" | grep -q "layout=True" && bad "$name: counter-proof: shifted box accepted as the same layout" || ok "$name: counter-proof: shifted box rejected"
-    gap=$(grep -aoE "first frame, ms after the loader frame [0-9]+" "$D/$name.txt" | head -1 | tr -dc '0-9')
-    echo "    kernel first frame ${gap:-?} ms after the last loader frame (limit $GAP_MAX_MS)"
-    [ -n "$gap" ] && [ "$gap" -le "$GAP_MAX_MS" ] && ok "$name: first kernel frame within $GAP_MAX_MS ms of the loader frame" || bad "$name: gap loader/kernel frame missing or too long (${gap:-?} ms)"
-}
-
-run_case() {
-    local name=$1 anim=$2 extra=$3 expect=$4
-    case " ${KSPLASH_ONLY:-$name} " in *" $name "*) ;; *) return ;; esac
-    local token="^fb: boot splash keeps screen at"
-    [ "$expect" = moving ] || token="^fb: nat="
+# Records one boot from the kernel's first line to the desktop; leaves the verdict in $D/$name.judge.
+record() {
+    local name=$1 anim=$2 extra=$3 secs=${4:-150}
     sed "s/^\(cmdline .*\)$/\1$extra/" "$D/stick.cfg" > "$D/$name.src"
     python3 tools/bootloader/mkcfg.py "$D/$name.src" "$D/$name.cfg" --timeout 0 --logo /osboot.logo ${anim:+--anim $anim} > /dev/null
     osb_with_cfg "$D" "$name" "$D/$name.cfg"
     OSB_DRIVE_OPTS=",throttling.bps-read=$THROTTLE" osb_start "$D" "$name" "$D/$name.base" q35 ehci
-    # The loader prints its frame count right before it hands over; the screen still shows its last frame.
-    local have_loader_shot=0
-    if osb_wait_text "$D" "$name" "osboot: frames" 150; then
-        osb_hmp "$D" "$name" "screendump $D/${name}L.ppm" 0.1
-        grep -aq "^fb: boot splash keeps" "$D/$name.txt" || have_loader_shot=1
-    fi
-    if ! osb_wait_text "$D" "$name" "$token" 150; then
-        bad "$name: kernel did not reach the framebuffer stage"
+    # The kernel has printed, but its graphics stage has not run yet: the screen still is the loader's.
+    if ! osb_wait_text "$D" "$name" "^firn kernel" 150; then
+        bad "$name: kernel did not start"
         osb_stop "$D" "$name"
-        return
+        return 1
     fi
-    local i
-    for i in 1 2 3 4 5; do osb_hmp "$D" "$name" "screendump $D/$name$i.ppm" 0.1; done
-    local permille
-    permille=$(grep -aoE "^fb: boot splash keeps screen at [0-9]+" "$D/$name.txt" | head -1 | tr -dc '0-9')
-    [ -n "$permille" ] && ok "$name: kernel keeps the loader screen for the splash" || { [ "$expect" = moving ] && bad "$name: no bootsplash start line"; }
-    permille=${permille:-500}
-    local list="$D/${name}1.ppm,$D/${name}2.ppm,$D/${name}3.ppm,$D/${name}4.ppm,$D/${name}5.ppm"
-    local out
-    out=$(python3 -I tools/ksplash/check.py "$permille" ${list//,/ } 2>&1)
-    echo "    $out" | head -2
-    if [ "$expect" = moving ]; then
-        grep -q "moving=True" <<<"$out" && ok "$name: kernel spinner moves between screendumps" || bad "$name: kernel spinner frozen"
-        grep -q "clean=True" <<<"$out" && ok "$name: nothing outside the spinner box changes" || bad "$name: pixels outside the spinner box changed"
-        check_handoff "$name" "$permille" "$have_loader_shot"
-    elif [ "$expect" = kept ]; then
-        # The picture changes later when the desktop appears, so judge the handoff words, not the pixels.
-        grep -aq " bsk=1" "$D/$name.txt" && ! grep -aq " bsc=" "$D/$name.txt" && ok "$name: loader scene is kept, no spinner position handed over" || bad "$name: scene handoff words wrong"
-        grep -aq "first frame, ms after the loader frame" "$D/$name.txt" && bad "$name: kernel animated over a loader scene" || ok "$name: kernel adds no second animation over a loader scene"
-    else
-        grep -q "moving=True" <<<"$out" && bad "$name: counter-proof: spinner moved without the bsy word" || ok "$name: counter-proof: no kernel spinner without the bsy word"
-    fi
+    mkdir -p "$D/$name.frames"
+    python3 tools/ksplash/check.py capture "$D/$name.mon" "$D/$name.txt" "$SPINNER_PERMILLE" "$D/$name.frames" "$secs" | sed 's/^/    /'
     osb_stop "$D" "$name"
+    rm -f "$D/$name.base"
+    python3 tools/ksplash/check.py judge "$D/$name.frames" > "$D/$name.judge"
+    sed 's/^/    /' "$D/$name.judge"
 }
 
-run_case spin spinner "" moving
-run_case default "" "" moving
-run_case scene mix "" kept
-run_case off spinner " bsy=0" frozen
+wanted() {
+    case " ${KSPLASH_ONLY:-$1} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+check_direct() {
+    local name=$1
+    grep -q "^direct=True" "$D/$name.judge" && ok "$name: logo stays until the desktop, no wipe or black frame" || bad "$name: screen wiped or changed between loader and desktop"
+    grep -aq "boot splash handed over, client painted: 1" "$D/$name.txt" && ok "$name: handed over by the desktop's first full paint" || bad "$name: handover missing or only by timeout"
+}
+
+case_default() {
+    record default "" "" || return
+    check_direct default
+    grep -q "^moving=True" "$D/default.judge" && ok "default: spinner moves on the loader picture" || bad "default: spinner frozen"
+    local gap
+    gap=$(grep -aoE "first frame, ms after the loader frame [0-9]+" "$D/default.txt" | head -1 | tr -dc '0-9')
+    echo "    kernel first frame ${gap:-?} ms after the last loader frame (limit $GAP_MAX_MS)"
+    [ -n "$gap" ] && [ "$gap" -le "$GAP_MAX_MS" ] && ok "default: first kernel frame within $GAP_MAX_MS ms" || bad "default: gap loader/kernel frame missing or too long (${gap:-?} ms)"
+}
+
+case_scene() {
+    record scene mix "" || return
+    check_direct scene
+    grep -aq " bsk=1" "$D/scene.txt" && ! grep -aq "first frame, ms after the loader frame" "$D/scene.txt" && ok "scene: kernel keeps the loader scene and adds no second animation" || bad "scene: kernel animated over a loader scene"
+}
+
+# A stuck boot shows its stick diagnostics below the spinner; the logo stays.
+case_diag() {
+    record diag "" " bsydiag=500" || return
+    python3 tools/ksplash/check.py diag "$D/diag.frames" | sed 's/^/    /' | grep -q "diag=True" && ok "diag: stick diagnostics appear and the logo stays" || bad "diag: diagnostics missing or logo wiped"
+}
+
+# Counter-proof: without the handoff word the kernel clears the screen, and the judge has to say so.
+case_off() {
+    # No handover happens here, so the recording runs for the whole time limit.
+    record off spinner " bsy=0" 60 || return
+    grep -q "^direct=False" "$D/off.judge" && ok "off: counter-proof: a cleared screen is rejected" || bad "off: counter-proof: a cleared screen was accepted"
+}
+
+wanted default && case_default
+wanted scene && case_scene
+wanted diag && case_diag
+wanted off && case_off
 echo "ksplash: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

@@ -12,6 +12,7 @@ import lib.modes.words_vmsvga
 import lib.modes.words_wm
 import arch.x86_64.pat
 import gfx.fb.fbbase
+import gfx.fb.fbhold
 import libc.numeric
 import libc.regio
 import arch.x86_64.pdmirror
@@ -624,8 +625,9 @@ fn bytes(state: u64) -> u64 {
     return kstate.get(state, fbbase.FB_OFF + fbbase.S_BYTES)
 }
 
+// The visible panel: drivers copy and scan out what the user sees, not the surface drawing goes to.
 fn addr(state: u64) -> u64 {
-    return kstate.get(state, fbbase.FB_OFF + fbbase.S_ADDR)
+    return fbhold.panel(state)
 }
 
 fn phys(state: u64) -> u64 {
@@ -843,8 +845,9 @@ fn ext_call(state: u64, op: u64) -> u64 {
     return hook(state, op)
 }
 
+// An external back buffer scans out on its own, so it stays unused while the boot splash holds the panel.
 fn ext_attached(state: u64) -> bool {
-    return kstate.get(state, fbbase.FB_OFF + S_EXT) != 0
+    return kstate.get(state, fbbase.FB_OFF + S_EXT) != 0 && !fbhold.held()
 }
 
 // Direct front-buffer writers call this first: with an external back buffer attached the panel is only guaranteed to show
@@ -856,7 +859,7 @@ fn front_write_notice(state: u64) {
 }
 
 fn ext_attach(state: u64, hook: u64) -> bool {
-    if hook == 0 || ext_attached(state) || kstate.get(state, fbbase.FB_OFF + S_FLIP) != 0 {
+    if hook == 0 || kstate.get(state, fbbase.FB_OFF + S_EXT) != 0 || kstate.get(state, fbbase.FB_OFF + S_FLIP) != 0 {
         return false
     }
     if kstate.get(state, fbbase.FB_OFF + fbbase.S_STRIPE) != 0 {
@@ -1553,6 +1556,10 @@ fn set_vgpu(state: u64, an: bool) {
         v = 1
     }
     kstate.set(state, fbbase.FB_OFF + S_VGPU, v)
+    // virtio-gpu shows its own resource, not the panel the splash holds.
+    if an && fbhold.release(state) {
+        dirty_all(state)
+    }
 }
 
 fn on_vgpu(state: u64) -> bool {

@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import arch.arch
+import lib.kstate
+import gfx.fb.fbbase
+import gfx.fb.fbdraw
+import gfx.fb.fbflush
+import gfx.fb.fbhold
+import gfx.fb.fbpanel
+
+// Writes that stay visible while the panel is held (fbhold), and the way out of the hold. The boot spinner is
+// the only painter: it works in panel coordinates, so no self test that rotates or scales can move it.
+
+export { pixel, done, release }
+
+// The colour is a grey level packed by fbdraw.rgb, so the channel order of the panel does not matter.
+fn pixel(state: u64, x: u64, y: u64, color: u64) {
+    if !fbhold.held() {
+        fbdraw.pixel(state, x, y, color)
+        return
+    }
+    let p: u64 = fbhold.panel(state) +% y *% fbpanel.panel_pitch(state) +% x *% 4
+    __mmio_write32(p as *mut u32, color as u32)
+}
+
+fn done(state: u64, x: u64, y: u64, w: u64, h: u64) {
+    if !fbhold.held() {
+        fbflush.flush_rect(state, x, y, w, h)
+        return
+    }
+    arch.barrier_write()
+    fbdraw.nachspuelen(state)
+}
+
+// Reading video memory back is slow, so only callers that do not repaint everything ask to keep the picture.
+fn copy_panel_to_back(state: u64) {
+    let back: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_BACK)
+    let pitch: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_PITCH)
+    if back == 0 || pitch != fbpanel.panel_pitch(state) {
+        return
+    }
+    fbdraw.copy_words(back, fbhold.panel(state), pitch *% fbdraw.height(state) / 8)
+}
+
+fn release(state: u64, keep_picture: bool) {
+    if !fbhold.held() {
+        return
+    }
+    if keep_picture {
+        copy_panel_to_back(state)
+    }
+    if fbhold.release(state) {
+        fbdraw.dirty_all(state)
+    }
+}

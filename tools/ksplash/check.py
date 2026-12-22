@@ -1,107 +1,154 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+"""Records and judges the screen from the loader picture to the desktop.
+
+capture <monitor-socket> <serial-log> <permille> <outdir> <timeout-s>
+judge <outdir>
+diag <outdir>
+"""
+import glob
+import os
+import socket
 import sys
-from PIL import Image
+import time
+
+from PIL import Image, ImageChops
 
 REF_HEIGHT = 1080
 SPIN_HALF_REF = 16
 DOT_RADIUS_REF = 3
 PERMILLE = 1000
-CHANGED_MIN = 20
-DISTINCT_MIN = 3
-PAIRS_MIN = 2
-OUTSIDE_DIFF_MAX = 0
 LIT_MIN = 20
-SCENE_LIT_MIN_PERCENT = 20
+# The logo is several thousand pixels; an empty screen above the spinner has none.
+LOGO_LIT_MIN = 500
+# Share of pixels that may differ between two looks at the finished desktop (clock, widgets arriving).
+DESKTOP_DIFF_MAX = 0.25
+# A few diagnostic text rows light far more pixels than this.
+TEXT_LIT_MIN = 300
+SPINNER_STATES_MIN = 3
+# The permille the kernel also logs rounds the exact centre row by up to a pixel.
+MASK_MARGIN = 2
+# The kernel logs the handover; a few more looks catch a late black frame.
+SETTLE_S = 4
+DONE_MARK = b"fb: boot splash handed over"
+MONITOR_WAIT_S = 0.15
 
 
-def unit(height, n):
-    return max(1, n * height // REF_HEIGHT)
-
-
-def box(width, height, permille):
-    half = unit(height, SPIN_HALF_REF)
-    pad = unit(height, DOT_RADIUS_REF) + 1
-    cx = width // 2
-    cy = height * permille // PERMILLE
+def spinner_box(width, height, permille):
+    half = max(1, SPIN_HALF_REF * height // REF_HEIGHT)
+    pad = max(1, DOT_RADIUS_REF * height // REF_HEIGHT) + 1 + MASK_MARGIN
+    cx, cy = width // 2, height * permille // PERMILLE
     return cx - half - pad, cy - half - pad, cx + half + pad, cy + half + pad
 
 
-def changed(a, b, region):
-    crop_a = a.crop(region).tobytes()
-    crop_b = b.crop(region).tobytes()
-    return sum(1 for i in range(0, len(crop_a), 3) if crop_a[i:i + 3] != crop_b[i:i + 3])
+def masked(img, box):
+    """The frame without its spinner: everything that must not change while the splash is up."""
+    out = img.copy()
+    out.paste((0, 0, 0), box)
+    return out
 
 
-def outside_changed(a, b, region):
-    x0, y0, x1, y1 = region
-    count = 0
-    pa, pb = a.load(), b.load()
-    for y in range(0, a.height, 4):
-        for x in range(0, a.width, 4):
-            if x0 <= x < x1 and y0 <= y < y1:
-                continue
-            if pa[x, y] != pb[x, y]:
-                count += 1
-    return count
+class Monitor:
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(path)
+        self.sock.settimeout(5)
+
+    def screendump(self, path):
+        if os.path.exists(path):
+            os.remove(path)
+        self.sock.sendall(("screendump %s\n" % path).encode())
+        time.sleep(MONITOR_WAIT_S)
+        try:
+            self.sock.recv(65536)
+            return Image.open(path).convert("RGB")
+        except (OSError, SyntaxError, ValueError):
+            return None
 
 
-def lit_bbox(img, region):
-    """Bounding box of the lit pixels inside region (the eight dots), or None."""
-    crop = img.crop(region)
-    px = crop.load()
-    xs, ys = [], []
-    for y in range(crop.height):
-        for x in range(crop.width):
-            if max(px[x, y]) > LIT_MIN:
-                xs.append(x)
-                ys.append(y)
-    if not xs:
-        return None
-    return min(xs), min(ys), max(xs), max(ys)
+def serial_has(path, mark):
+    with open(path, "rb") as log:
+        return mark in log.read()
 
 
-def same_layout(permille, loader_path, kernel_path):
-    """Loader frame vs first kernel frame: same ring, nothing else touched (no clear, no jump)."""
-    loader = Image.open(loader_path).convert("RGB")
-    kernel = Image.open(kernel_path).convert("RGB")
-    region = box(loader.width, loader.height, permille)
-    ring_l, ring_k = lit_bbox(loader, region), lit_bbox(kernel, region)
-    outside = outside_changed(loader, kernel, region)
-    print("ring loader %s kernel %s outside %d" % (ring_l, ring_k, outside))
-    return ring_l is not None and ring_l == ring_k and outside <= OUTSIDE_DIFF_MAX
+def capture(monitor_path, serial, permille, outdir, timeout):
+    """Saves every frame that differs from the previous one outside the spinner box."""
+    monitor = Monitor(monitor_path)
+    end, settle_end = time.time() + timeout, None
+    previous, first, saved, spinners = None, None, 0, set()
+    while time.time() < end and (settle_end is None or time.time() < settle_end):
+        img = monitor.screendump(outdir + "/current.ppm")
+        if settle_end is None and serial_has(serial, DONE_MARK):
+            settle_end = time.time() + SETTLE_S
+        if img is None:
+            continue
+        box = spinner_box(img.width, img.height, permille)
+        rest = masked(img, box).tobytes()
+        if first is None:
+            first = rest
+        if rest == first:
+            spinners.add(img.crop(box).tobytes())
+        if rest != previous:
+            previous = rest
+            img.save("%s/state%03d.ppm" % (outdir, saved))
+            saved += 1
+    with open(outdir + "/meta.txt", "w") as meta:
+        meta.write("%d %d\n" % (permille, len(spinners)))
+    print("states %d, spinner phases on the loader picture %d" % (saved, len(spinners)))
 
 
-def lit_percent(path):
-    """Share of non-dark pixels: a kept loader scene is lit, a cleared screen is black."""
-    img = Image.open(path).convert("RGB")
-    px = img.load()
-    total = img.width * img.height
-    lit = sum(1 for y in range(0, img.height, 2) for x in range(0, img.width, 2) if max(px[x, y]) > LIT_MIN)
-    return 100 * lit * 4 // total
+def differing_share(a, b):
+    if a.size != b.size:
+        return 1.0
+    gray = ImageChops.difference(a, b).convert("L")
+    return 1.0 - gray.histogram()[0] / (a.width * a.height)
 
 
-def main(permille, paths):
-    shots = [Image.open(p).convert("RGB") for p in paths]
-    region = box(shots[0].width, shots[0].height, permille)
-    diffs = [changed(a, b, region) for a, b in zip(shots, shots[1:])]
-    distinct = len({s.crop(region).tobytes() for s in shots})
-    outside = [outside_changed(a, b, region) for a, b in zip(shots, shots[1:])]
-    print("box %s changed %s distinct %d outside %s" % (region, diffs, distinct, outside))
-    moving = distinct >= DISTINCT_MIN and sum(1 for d in diffs if d >= CHANGED_MIN) >= PAIRS_MIN
-    clean = all(o <= OUTSIDE_DIFF_MAX for o in outside)
-    return moving, clean
+def lit_count(img, region):
+    return sum(img.crop(region).convert("L").histogram()[LIT_MIN + 1:])
+
+
+def logo_present(img, box):
+    return lit_count(img, (0, 0, img.width, box[1])) >= LOGO_LIT_MIN
+
+
+def load_states(outdir):
+    with open(outdir + "/meta.txt") as meta:
+        permille, phases = (int(v) for v in meta.read().split())
+    states = [Image.open(p).convert("RGB") for p in sorted(glob.glob(outdir + "/state*.ppm"))]
+    return states, phases, spinner_box(states[0].width, states[0].height, permille)
+
+
+def judge(outdir):
+    """Loader picture, then the desktop, and nothing else in between or after."""
+    states, phases, box = load_states(outdir)
+    if len(states) < 2:
+        print("direct=False: only %d screen states" % len(states))
+        return False
+    logo = logo_present(states[0], box)
+    final = states[-1]
+    strays = [i for i, s in enumerate(states[1:], 1) if differing_share(s, final) > DESKTOP_DIFF_MAX]
+    direct = logo and not strays and differing_share(states[0], final) > DESKTOP_DIFF_MAX
+    print("direct=%s logo=%s stray states %s of %d" % (direct, logo, strays[:8], len(states)))
+    print("moving=%s (%d spinner phases)" % (phases >= SPINNER_STATES_MIN, phases))
+    return direct
+
+
+def diagnostics(outdir):
+    """Some frame keeps everything above the spinner and shows text below it."""
+    states, _, box = load_states(outdir)
+    above = (0, 0, states[0].width, box[1])
+    below = (0, box[3], states[0].width, states[0].height)
+    logo = states[0].crop(above).tobytes()
+    shown = logo_present(states[0], box) and any(
+        s.crop(above).tobytes() == logo and lit_count(s, below) >= TEXT_LIT_MIN for s in states[1:])
+    print("diag=%s" % shown)
+    return shown
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "lit":
-        pct = lit_percent(sys.argv[2])
-        print("lit=%d%%" % pct)
-        sys.exit(0 if pct >= SCENE_LIT_MIN_PERCENT else 1)
-    if sys.argv[1] == "layout":
-        ok = same_layout(int(sys.argv[2]), sys.argv[3], sys.argv[4])
-        print("layout=%s" % ok)
-        sys.exit(0 if ok else 1)
-    moving, clean = main(int(sys.argv[1]), sys.argv[2:])
-    print("moving=%s clean=%s" % (moving, clean))
-    sys.exit(0 if moving else 1)
+    if sys.argv[1] == "capture":
+        capture(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], int(sys.argv[6]))
+    else:
+        verdict = {"judge": judge, "diag": diagnostics}[sys.argv[1]]
+        sys.exit(0 if verdict(sys.argv[2]) else 1)

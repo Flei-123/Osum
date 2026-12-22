@@ -4,21 +4,21 @@ profile kernel
 import serial
 import bootanim.spinner
 import gfx.fb
-import gfx.fb.fbdraw
 import gfx.splashdiag
+import lib.cmdword
 import lib.kstate
 import lib.kstate.ksproc
 import lib.tscdelta
+import mm.mmframe
 import sched.time
 import arch.x86_64.apic
-import ui.wm.wmbase
 
-export { parse, tick, stop, armed, permille, state_of, frames }
+export { parse, showing, permille, reserve_surface, tick, desktop_painted, frame_start, stop }
 
-// Continues the loader's spinner (lib/bootanim/spinner.fi, same maths) on the loader's black
-// background. The loader hands over `bsy` (centre row as permille, also "keep the screen"), `bsc`
-// (exact centre row), `bsf` (last loader frame) and `bst` (its TSC); `bsk` keeps the picture of a
-// loader scene that the kernel cannot animate.
+// Continues the loader's spinner (lib/bootanim/spinner.fi, same maths) on the loader's picture, which stays
+// on the panel (fb hold) until the desktop has a full frame. The loader hands over `bsy` (centre row as
+// permille, also "keep the screen"), `bsc` (exact centre row), `bsf` (last loader frame) and `bst` (its TSC);
+// `bsk` keeps the picture of a loader scene that the kernel cannot animate.
 const S_PERMILLE: u64 = 0
 const S_PHASE: u64 = 1
 const S_LAST: u64 = 2
@@ -26,13 +26,17 @@ const S_FRAMES: u64 = 3
 const S_BOX_X: u64 = 4
 const S_BOX_Y: u64 = 5
 const S_SIDE: u64 = 6
-const S_CENTER_X: u64 = 7
-const S_CENTER_Y: u64 = 8
-const S_HEIGHT: u64 = 9
-const S_BEGIN: u64 = 10
-const S_CENTER_PX: u64 = 11
-const S_LOADER_TSC: u64 = 12
-const SLOTS: u64 = 13
+const S_CENTER_Y: u64 = 7
+const S_HEIGHT: u64 = 8
+const S_BEGIN: u64 = 9
+const S_CENTER_PX: u64 = 10
+const S_LOADER_TSC: u64 = 11
+const S_SURFACE: u64 = 12
+const S_SURFACE_FRAMES: u64 = 13
+const S_PAINTED: u64 = 14
+const S_WAIT_SINCE: u64 = 15
+const S_ENDED: u64 = 16
+const SLOTS: u64 = 17
 
 const PHASE_ARMED: u64 = 0
 const PHASE_RUNNING: u64 = 1
@@ -43,9 +47,14 @@ const PHASE_KEPT: u64 = 4
 const STEP_TICKS: u64 = 8
 const BOX_MAX_SIDE: u64 = 200
 const PERMILLE_MAX: u64 = 1000
+const WORD_LEN: u64 = 4
 const MS_PER_S: u64 = 1000
+// The window manager runs but no client ever covers the screen (test setups): give up the splash after 10 s.
+const HANDOVER_TIMEOUT_TICKS: u64 = 1000
+// Flushes of other cores that were under way at the handover are done long before the surface is freed.
+const SURFACE_RETIRE_TICKS: u64 = 100
 
-static mut slots: [u64; 13] = [0 as u64; 13]
+static mut slots: [u64; 17] = [0 as u64; 17]
 
 fn get(i: u64) -> u64 {
     return slots[i as usize]
@@ -55,21 +64,15 @@ fn put(i: u64, v: u64) {
     slots[i as usize] = v
 }
 
-fn state_of() -> u64 {
-    return get(S_PHASE)
-}
-
 fn permille() -> u64 {
     return get(S_PERMILLE)
 }
 
-fn armed() -> bool {
+// True while the loader's picture is what the user has to see.
+fn showing() -> bool {
     let phase: u64 = get(S_PHASE)
-    return (phase == PHASE_ARMED || phase == PHASE_KEPT) && get(S_PERMILLE) != 0
-}
-
-fn frames() -> u64 {
-    return get(S_FRAMES)
+    let live: bool = phase == PHASE_ARMED || phase == PHASE_RUNNING || phase == PHASE_KEPT
+    return live && get(S_PERMILLE) != 0
 }
 
 fn parse(state: u64, cmd: u64) {
@@ -79,34 +82,49 @@ fn parse(state: u64, cmd: u64) {
     var w_bsf: [u8; 5] = "bsf=\0"
     var w_bst: [u8; 5] = "bst=\0"
     var w_bsk: [u8; 5] = "bsk=\0"
-    let v: u64 = fbdraw.num_after(state, cmd, (&w_bsy[0]) as u64, 4)
+    let v: u64 = cmdword.number(cmd, (&w_bsy[0]) as u64, WORD_LEN)
     if v == 0 || v > PERMILLE_MAX {
         put(S_PHASE, PHASE_OFF)
         return
     }
     put(S_PERMILLE, v)
-    put(S_CENTER_PX, fbdraw.num_after(state, cmd, (&w_bsc[0]) as u64, 4))
-    put(S_FRAMES, fbdraw.num_after(state, cmd, (&w_bsf[0]) as u64, 4) + 1)
-    put(S_LOADER_TSC, fbdraw.num_after(state, cmd, (&w_bst[0]) as u64, 4))
+    put(S_CENTER_PX, cmdword.number(cmd, (&w_bsc[0]) as u64, WORD_LEN))
+    put(S_FRAMES, cmdword.number(cmd, (&w_bsf[0]) as u64, WORD_LEN) + 1)
+    put(S_LOADER_TSC, cmdword.number(cmd, (&w_bst[0]) as u64, WORD_LEN))
     put(S_PHASE, PHASE_ARMED)
-    if fbdraw.num_after(state, cmd, (&w_bsk[0]) as u64, 4) != 0 {
+    if cmdword.number(cmd, (&w_bsk[0]) as u64, WORD_LEN) != 0 {
         put(S_PHASE, PHASE_KEPT)
     }
 }
 
-// The area under the spinner is black (the loader fills the screen and draws the logo above it).
-fn erase(state: u64) {
-    let side: u64 = get(S_SIDE)
-    let black: u64 = fb.rgb(state, 0, 0, 0)
-    var j: u64 = 0
-    while j < side {
-        var i: u64 = 0
-        while i < side {
-            fb.pixel(state, get(S_BOX_X) + i, get(S_BOX_Y) + j, black)
-            i = i + 1
-        }
-        j = j + 1
+// The RAM surface the fb layer draws into instead of the panel; called before fb.init, again if the mode
+// shrinks and fb.init is retried. Without memory the splash still runs, only the picture is not protected.
+fn reserve_surface(state: u64, frames: u64) {
+    if !showing() {
+        return
     }
+    if get(S_SURFACE_FRAMES) < frames {
+        free_surface(state)
+        let base: u64 = mmframe.frame_run(state, frames)
+        if base == 0 {
+            var s_none: [u8; 55] = "fb: boot splash: no memory, the panel is not protected\0"
+            serial.puts((&s_none[0]) as u64)
+            serial.nl()
+            return
+        }
+        put(S_SURFACE, base)
+        put(S_SURFACE_FRAMES, frames)
+    }
+    fb.hold_offer(get(S_SURFACE), get(S_SURFACE_FRAMES) * mmframe.FRAME_SIZE)
+}
+
+fn free_surface(state: u64) {
+    if get(S_SURFACE) == 0 {
+        return
+    }
+    mmframe.frame_free_run(state, get(S_SURFACE), get(S_SURFACE_FRAMES))
+    put(S_SURFACE, 0)
+    put(S_SURFACE_FRAMES, 0)
 }
 
 fn setup_geometry(state: u64) -> bool {
@@ -126,7 +144,6 @@ fn setup_geometry(state: u64) -> bool {
     if cy < half + pad || cy + half + pad > height {
         return false
     }
-    put(S_CENTER_X, cx)
     put(S_CENTER_Y, cy)
     put(S_SIDE, side)
     put(S_BOX_X, cx - half - pad)
@@ -134,46 +151,40 @@ fn setup_geometry(state: u64) -> bool {
     return true
 }
 
-fn draw_dot(state: u64, cx: u64, cy: u64, r: u64, level: u64) {
-    let y0: u64 = (cy - r) / spinner.SUBPIXEL
-    let y1: u64 = (cy + r) / spinner.SUBPIXEL + 1
-    let x0: u64 = (cx - r) / spinner.SUBPIXEL
-    let x1: u64 = (cx + r) / spinner.SUBPIXEL + 1
-    var py: u64 = y0
-    while py <= y1 {
-        var px: u64 = x0
-        while px <= x1 {
-            let hit: u64 = spinner.coverage(px, py, cx, cy, r)
-            if hit != 0 {
-                let v: u64 = spinner.pixel_value(level, hit)
-                fb.pixel(state, px, py, fb.rgb(state, v, v, v))
-            }
-            px = px + 1
-        }
-        py = py + 1
-    }
-}
-
-fn draw_dots(state: u64, head: u64) {
+// Grey value of one pixel of the box; everything that is not a dot is the loader's black.
+fn grey_at(state: u64, head: u64, px: u64, py: u64) -> u64 {
     let height: u64 = get(S_HEIGHT)
     let cx: u64 = spinner.center_x16(fb.width(state))
     let cy: u64 = get(S_CENTER_Y) * spinner.SUBPIXEL
+    let r: u64 = spinner.radius16(height)
     var i: u64 = 0
     while i < spinner.DOT_COUNT {
-        let level: u64 = spinner.level(spinner.age(head, i))
-        draw_dot(state, spinner.dot_x16(height, cx, i), spinner.dot_y16(height, cy, i), spinner.radius16(height), level)
+        let hit: u64 = spinner.coverage(px, py, spinner.dot_x16(height, cx, i), spinner.dot_y16(height, cy, i), r)
+        if hit != 0 {
+            return spinner.pixel_value(spinner.level(spinner.age(head, i)), hit)
+        }
         i = i + 1
     }
+    return 0
 }
 
-fn present(state: u64) {
-    fb.flush_rect(state, get(S_BOX_X), get(S_BOX_Y), get(S_SIDE), get(S_SIDE))
-}
-
+// Every pixel of the box is written once per frame, so there is no erased state to flicker.
 fn step(state: u64) {
-    erase(state)
-    draw_dots(state, get(S_FRAMES) % spinner.DOT_COUNT)
-    present(state)
+    let head: u64 = get(S_FRAMES) % spinner.DOT_COUNT
+    let side: u64 = get(S_SIDE)
+    var j: u64 = 0
+    while j < side {
+        var i: u64 = 0
+        while i < side {
+            let x: u64 = get(S_BOX_X) + i
+            let y: u64 = get(S_BOX_Y) + j
+            let v: u64 = grey_at(state, head, x, y)
+            fb.overlay_pixel(state, x, y, fb.rgb(state, v, v, v))
+            i = i + 1
+        }
+        j = j + 1
+    }
+    fb.overlay_done(state, get(S_BOX_X), get(S_BOX_Y), side, side)
     put(S_FRAMES, get(S_FRAMES) + 1)
 }
 
@@ -191,7 +202,7 @@ fn report_gap(state: u64) {
 
 fn begin(state: u64, now: u64) {
     if !setup_geometry(state) {
-        put(S_PHASE, PHASE_OFF)
+        stop(state)
         return
     }
     put(S_PHASE, PHASE_RUNNING)
@@ -201,24 +212,16 @@ fn begin(state: u64, now: u64) {
     report_gap(state)
 }
 
-fn stop(state: u64) {
-    if get(S_PHASE) == PHASE_RUNNING {
-        erase(state)
-        present(state)
-    }
-    put(S_PHASE, PHASE_STOPPED)
+// Gives the panel back outside the handover. As long as the window manager has not composed anything, the
+// draw surface takes over the loader picture first; afterwards it already holds the newer frames.
+fn reveal(state: u64) {
+    fb.hold_release(state, get(S_WAIT_SINCE) == 0)
 }
 
+// Driven by the graphics stage (first frame) and the timer bottom half.
 fn tick(state: u64) {
     let phase: u64 = get(S_PHASE)
-    if phase == PHASE_STOPPED || phase == PHASE_OFF || phase == PHASE_KEPT {
-        return
-    }
-    if !fb.ready(state) {
-        return
-    }
-    if wmbase.ready(state) {
-        stop(state)
+    if (phase != PHASE_ARMED && phase != PHASE_RUNNING) || !fb.ready(state) {
         return
     }
     let now: u64 = kstate.get(state, ksproc.TICKS)
@@ -232,6 +235,64 @@ fn tick(state: u64) {
     put(S_LAST, now)
     step(state)
     if splashdiag.due(state, get(S_BEGIN)) {
+        // A boot this slow needs its diagnostics on the screen.
+        reveal(state)
         splashdiag.draw(state, get(S_BOX_Y) + get(S_SIDE))
     }
+}
+
+// A client has drawn a window that covers the whole screen (login or desktop).
+fn desktop_painted() {
+    put(S_PAINTED, 1)
+}
+
+fn retire_surface(state: u64) {
+    if get(S_SURFACE) != 0 && kstate.get(state, ksproc.TICKS) - get(S_ENDED) >= SURFACE_RETIRE_TICKS {
+        free_surface(state)
+    }
+}
+
+fn handover_due(state: u64) -> bool {
+    if get(S_PAINTED) != 0 {
+        return true
+    }
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if get(S_WAIT_SINCE) == 0 {
+        put(S_WAIT_SINCE, now)
+    }
+    return now - get(S_WAIT_SINCE) >= HANDOVER_TIMEOUT_TICKS
+}
+
+fn end(state: u64) {
+    put(S_PHASE, PHASE_STOPPED)
+    put(S_ENDED, kstate.get(state, ksproc.TICKS))
+}
+
+// The window manager calls this before it composes a frame. True means: this frame replaces the splash, so
+// repaint everything. Going straight from the loader picture to the finished frame leaves no black one.
+fn frame_start(state: u64) -> bool {
+    if !showing() {
+        retire_surface(state)
+        return false
+    }
+    if !handover_due(state) {
+        return false
+    }
+    end(state)
+    fb.hold_release(state, false)
+    var s_over: [u8; 46] = "fb: boot splash handed over, client painted: \0"
+    serial.puts((&s_over[0]) as u64)
+    serial.dec(get(S_PAINTED))
+    serial.nl()
+    return true
+}
+
+// Anything else that needs the screen (panic, rescue notice, boot without a desktop) ends the splash and
+// keeps its picture until it draws over it.
+fn stop(state: u64) {
+    if showing() {
+        end(state)
+    }
+    put(S_PHASE, PHASE_STOPPED)
+    reveal(state)
 }
