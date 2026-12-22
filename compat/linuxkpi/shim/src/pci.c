@@ -131,9 +131,18 @@ void lkpi_pci_test_id(u16 vendor, u16 id, u32 class_code)
 	device.class = class_code;
 }
 
-int lkpi_pci_probe_status(void)
+/*
+ * A failing module_init makes the kernel free the module image without calling module_exit. Whatever the driver has
+ * registered by then (PCI driver, work, hooks) would point into freed memory, so it has to go before the error returns.
+ */
+int lkpi_probe_or_teardown(void (*teardown)(u64 state), u64 state)
 {
-	return probe_status;
+	/* teardown unregisters the PCI driver, which resets probe_status. */
+	int rc = probe_status;
+
+	if (rc)
+		teardown(state);
+	return rc;
 }
 
 int __pci_register_driver(struct pci_driver *driver, struct module *owner, const char *name)

@@ -103,15 +103,36 @@ for t in version_render getparam_vendor gem_mmap_core_buffer gem_mmap_page_buffe
     passes bare "$t" && bad "counter-proof: $t passes without the driver" || ok "counter-proof: $t is red without the driver"
 done
 
+# mutant_package <dir> <file below shim/> <sed expression> <driver module>: the package with a changed base module.
+mutant_package() {
+    lkpi_drm_setup fakegc compat/linuxkpi/shim "$LKPI_TREE" "$D/stage"
+    lkpi_drm_mutant "$1" "$D/base" "$2" "$3" > "$1.txt" 2>&1 && lkpi_drm_link_base "$1/objs" "$1/linuxkpi.o" \
+        && python3 -I tools/module/mkomod.py build "$1/linuxkpi.o" "$1/linuxkpi.omod" --name linuxkpi --abi 1 >> "$1.txt" 2>&1 \
+        && python3 -I tools/drvstore/mkpkg.py build "$1/pkg" --name lkpi-fakeuapi --module "$4" \
+            --requires "$1/linuxkpi.omod" --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma --match "pci 1b36:0005" >> "$1.txt" 2>&1
+}
+
+# A failed probe must still run the driver's module_exit: the kernel frees the image right after module_init fails.
+probe_fail_gate() {
+    local drv="$D/pkg-fail/fakeuapi_drv.omod" m="$D/m-noteardown" exit_line="lkpi: gc driver exit"
+    LKPI_OWN_DEFS=-DFAKEGC_PROBE_FAILS LKPI_BASE_OBJS="$D/base" LKPI_DRV_OBJS="$D/drv-fail" bash $BUILD "$D/pkg-fail" fakeuapi \
+        > "$D/build-fail.txt" 2>&1 || { bad "package with a failing probe"; tail -5 "$D/build-fail.txt"; return; }
+    printf 'sleep 10\necho ==KLOG==\ncat /proc/klog\necho ==END==\n' > "$D/fail.sh"
+    runvm probefail "$D/fail.sh" "$D/pkg-fail/pkg/lkpi-fakeuapi"
+    has probefail "EXCEPTION" && bad "kernel exception after a failed probe" || ok "no kernel exception after a failed probe"
+    has probefail "lkpi: fakegc: probe failed" && has probefail "$exit_line" && ok "a failed probe runs the driver's exit" \
+        || bad "a failed probe left the driver registered"
+    mutant_package "$m" src/pci.c 's/^\t\tteardown(state);/\t\t(void)teardown;/' "$drv" || { bad "teardown mutant does not build"; tail -3 "$m.txt"; return; }
+    runvm noteardown "$D/fail.sh" "$m/pkg/lkpi-fakeuapi"
+    has noteardown "lkpi: fakegc: probe failed" && ! has noteardown "$exit_line" \
+        && ok "counter-proof: without the teardown the driver's exit never runs" || bad "teardown mutant still runs the exit"
+}
+probe_fail_gate
+
 # mutant <name> <file below shim/> <sed expression> <check that must turn red>
 mutant() {
     local m="$D/m-$4"
-    lkpi_drm_setup fakegc compat/linuxkpi/shim "$LKPI_TREE" "$D/stage"
-    lkpi_drm_mutant "$m" "$D/base" "$2" "$3" > "$m.txt" 2>&1 && lkpi_drm_link_base "$m/objs" "$m/linuxkpi.o" \
-        && python3 -I tools/module/mkomod.py build "$m/linuxkpi.o" "$m/linuxkpi.omod" --name linuxkpi --abi 1 >> "$m.txt" 2>&1 \
-        && python3 -I tools/drvstore/mkpkg.py build "$m/pkg" --name lkpi-fakeuapi --module "$D/pkg/fakeuapi_drv.omod" \
-            --requires "$m/linuxkpi.omod" --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma --match "pci 1b36:0005" >> "$m.txt" 2>&1 \
-        || { bad "mutant '$1' does not build"; tail -3 "$m.txt"; return; }
+    mutant_package "$m" "$2" "$3" "$D/pkg/fakeuapi_drv.omod" || { bad "mutant '$1' does not build"; tail -3 "$m.txt"; return; }
     runvm "m-$4" "$D/mutant.sh" "$m/pkg/lkpi-fakeuapi"
     has "m-$4" "lkpi: /dev/dri served by fakegc" || { bad "mutant '$1': the driver did not load"; return; }
     passes "m-$4" "$4" && bad "mutant '$1' passes $4" || ok "counter-proof: mutant '$1' turns $4 red"

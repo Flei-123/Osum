@@ -133,6 +133,10 @@ static int fakegc_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	if (IS_ERR(gc))
 		return (int)PTR_ERR(gc);
+#ifdef FAKEGC_PROBE_FAILS
+	/* Gate drmfiles: the module teardown after a failed probe. */
+	return -EIO;
+#endif
 	rc = core_init(gc);
 	if (rc)
 		return rc;
@@ -189,6 +193,8 @@ static int fakegc_init(void)
 
 static void fakegc_exit(void)
 {
+	/* Gate drmfiles reads this line to see that a failed probe still tears the module down. */
+	_printk("lkpi: gc driver exit\n");
 	pci_unregister_driver(&fakegc_pci);
 }
 

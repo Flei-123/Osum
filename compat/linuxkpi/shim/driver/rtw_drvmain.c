@@ -25,7 +25,7 @@ int lkpi_module_init(u64 state)
 		lkpi_firmware_clear();
 		return rc;
 	}
-	rc = lkpi_pci_probe_status();
+	rc = lkpi_probe_or_teardown(lkpi_module_exit, state);
 	if (rc)
 		return rc;
 	rtw_diag_install();

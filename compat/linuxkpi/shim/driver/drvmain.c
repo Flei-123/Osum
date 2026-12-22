@@ -43,13 +43,13 @@ int lkpi_module_init(u64 state)
 	rc = LKPI_DRIVER_INIT();
 	if (rc)
 		return rc;
-	rc = lkpi_pci_probe_status();
+	rc = lkpi_probe_or_teardown(lkpi_module_exit, state);
+	if (rc)
+		return rc;
 	/* A driver without a display (or without a usable mode) still serves its other functions. */
-	if (!rc) {
-		(void)lkpi_kms_client_attach();
-		(void)lkpi_drm_files_attach();
-	}
-	return rc;
+	(void)lkpi_kms_client_attach();
+	(void)lkpi_drm_files_attach();
+	return 0;
 }
 
 void lkpi_module_exit(u64 state)

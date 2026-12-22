@@ -18,7 +18,7 @@ size_t lkpi_heap_used(void);
 int lkpi_pci_attach(u64 state);
 u64 lkpi_kernel_state(void);
 void lkpi_mmio_note_mapping(u64 virt);
-int lkpi_pci_probe_status(void);
+int lkpi_probe_or_teardown(void (*teardown)(u64 state), u64 state);
 /* Test packages: the attached function shows the driver this id. */
 void lkpi_pci_test_id(u16 vendor, u16 id, u32 class_code);
 

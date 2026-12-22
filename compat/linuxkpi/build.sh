@@ -20,7 +20,7 @@ case "$DRIVER" in
 	i915) kind=unit; units=$(grep . compat/linuxkpi/units/i915.txt); entry=i915 ;;
 	bochs) kind=unit; units=$LKPI_BOCHS_UNITS; entry=bochs_pci_driver ;;
 	fakegc) kind=own; units=$LKPI_FAKEGC_SOURCES; entry=fakegc ;;
-	fakeuapi) kind=own; units="$LKPI_FAKEGC_SOURCES compat/linuxkpi/gembridge/qemu/uapi"; entry=fakegc; LKPI_OWN_DEFS=-DFAKEGC_UAPI; LADDER=fakegc ;;
+	fakeuapi) kind=own; units="$LKPI_FAKEGC_SOURCES compat/linuxkpi/gembridge/qemu/uapi"; entry=fakegc; LKPI_OWN_DEFS="-DFAKEGC_UAPI ${LKPI_OWN_DEFS:-}"; LADDER=fakegc ;;
 	*) echo "build: unknown driver $DRIVER" >&2; exit 2 ;;
 esac
 TREE=$(lkpi_drm_tree "$W")

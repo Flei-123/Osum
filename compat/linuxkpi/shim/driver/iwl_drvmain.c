@@ -44,15 +44,17 @@ int lkpi_module_init(u64 state)
 	if (rc)
 		return rc;
 	rc = lkpi_init_iwl_drv_init();
-	if (rc)
+	if (rc) {
+		lkpi_firmware_clear();
 		return rc;
+	}
 	rc = lkpi_init_iwl_mvm_init();
 	if (rc) {
 		lkpi_exit_iwl_drv_exit();
 		lkpi_firmware_clear();
 		return rc;
 	}
-	rc = lkpi_pci_probe_status();
+	rc = lkpi_probe_or_teardown(lkpi_module_exit, state);
 	if (rc)
 		return rc;
 #ifdef LKPI_IWL_PUMP
