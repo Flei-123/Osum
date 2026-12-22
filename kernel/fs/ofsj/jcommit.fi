@@ -130,18 +130,20 @@ fn checkpoint(state: u64, n: u64, m: u64) -> bool {
     return true
 }
 
-// Drops the commit record. Only after this may the journal area be reused.
+fn drop_record(state: u64) -> bool {
+    octets.zero(jstate.scratch(state), jstate.BS)
+    return blk.write(state, jstate.commit_blk(state), jstate.scratch(state))
+}
+
+// drop_record, durable: for format and replay, whose following writes bypass the
+// journal and must not meet the old record again.
 fn release(state: u64) -> bool {
     let mark: u64 = blk.lost_mark()
-    octets.zero(jstate.scratch(state), jstate.BS)
-    if !blk.write(state, jstate.commit_blk(state), jstate.scratch(state)) {
-        return false
-    }
-    return confirmed(state, mark)
+    return drop_record(state) && confirmed(state, mark)
 }
 
 // False if the transaction is not known to be on the disk. True means it is,
-// even if releasing the record failed afterwards (the journal aborts then).
+// even if dropping the record failed afterwards (the journal aborts then).
 fn commit_tx(state: u64, n: u64) -> bool {
     let mark: u64 = g_tx_mark[0]
     let seq: u64 = jstate.g(state, jstate.J_SEQ) + 1
@@ -162,7 +164,8 @@ fn commit_tx(state: u64, n: u64) -> bool {
         jstate.abort_journal(state)
         return false
     }
-    if !release(state) {
+    // Not flushed: replaying a checkpointed transaction again changes nothing.
+    if !drop_record(state) {
         jstate.abort_journal(state)
     }
     return true
