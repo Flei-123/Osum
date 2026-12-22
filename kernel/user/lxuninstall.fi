@@ -6,12 +6,14 @@ import xfxpath
 
 export { remove_payload }
 
-const LIST_CAP: u64 = 262144
+const CHUNK_CAP: u64 = 4096
 const PATH_CAP: u64 = 400
 const NEWLINE: u8 = 10
 const SLASH: u8 = 47
 const MIN_DIR_DEPTH: u64 = 3
-static mut list_buf: [u8; 262144] = [0 as u8; 262144]
+static mut chunk_buf: [u8; 4096] = [0 as u8; 4096]
+static mut line_buf: [u8; 400] = [0 as u8; 400]
+static mut line_len: u64 = 0
 static mut path_buf: [u8; 400] = [0 as u8; 400]
 static mut s_apps: [u8; 7] = "/apps/\0"
 static mut s_files: [u8; 14] = ".osp/lx.files\0"
@@ -51,23 +53,19 @@ fn drop_empty_parents(len_in: u64) {
     }
 }
 
-fn remove_entry(line: u64, line_len: u64) -> u64 {
-    if line_len == 0 || line_len + 2 > PATH_CAP {
-        return 0
+fn remove_entry(line: u64, len: u64) {
+    if len == 0 || len + 2 > PATH_CAP {
+        return
     }
     put(0, SLASH)
     var i: u64 = 0
-    while i < line_len {
+    while i < len {
         put(1 + i, *((line + i) as *mut u8))
         i = i + 1
     }
-    put(1 + line_len, 0 as u8)
-    var removed: u64 = 0
-    if !ulib.bad(ulib.sys(ulib.SYS_UNLINK, (&path_buf[0 as usize]) as u64, 0, 0)) {
-        removed = 1
-    }
-    drop_empty_parents(1 + line_len)
-    return removed
+    put(1 + len, 0 as u8)
+    ulib.sys(ulib.SYS_UNLINK, (&path_buf[0 as usize]) as u64, 0, 0)
+    drop_empty_parents(1 + len)
 }
 
 fn list_path(name: u64) -> u64 {
@@ -77,23 +75,52 @@ fn list_path(name: u64) -> u64 {
     return (&path_buf[0 as usize]) as u64
 }
 
+fn feed(c: u8) {
+    if c != NEWLINE {
+        if line_len < PATH_CAP {
+            line_buf[line_len as usize] = c
+        }
+        line_len = line_len + 1
+        return
+    }
+    remove_entry((&line_buf[0 as usize]) as u64, line_len)
+    line_len = 0
+}
+
+// Streamed: a toolchain package lists far more paths than a fixed buffer holds.
+fn remove_listed(fd: u64) -> bool {
+    line_len = 0
+    while true {
+        let n: u64 = ulib.sys(ulib.SYS_READ, fd, (&chunk_buf[0 as usize]) as u64, CHUNK_CAP)
+        if ulib.bad(n) {
+            return false
+        }
+        if n == 0 {
+            feed(NEWLINE)
+            return true
+        }
+        var i: u64 = 0
+        while i < n {
+            feed(chunk_buf[i as usize])
+            i = i + 1
+        }
+    }
+    return true
+}
+
 fn remove_payload(name: u64) -> u64 {
     var e_list: [u8; 28] = "lx: no lx.files for package\0"
-    let got: u64 = xfxio.read_text(list_path(name), (&list_buf[0 as usize]) as u64, LIST_CAP)
-    if got == ulib.EOF {
+    var e_read: [u8; 25] = "lx: cannot read lx.files\0"
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, list_path(name), 0, 0)
+    if ulib.bad(fd) {
         xfxio.msg((&e_list[0 as usize]) as u64)
         return 1
     }
-    var removed: u64 = 0
-    var start: u64 = 0
-    var i: u64 = 0
-    while i <= got {
-        let c: u8 = list_buf[i as usize]
-        if c == NEWLINE || c == 0 as u8 {
-            removed = removed + remove_entry((&list_buf[0 as usize]) as u64 + start, i - start)
-            start = i + 1
-        }
-        i = i + 1
+    let complete: bool = remove_listed(fd)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if !complete {
+        xfxio.msg((&e_read[0 as usize]) as u64)
+        return 1
     }
     ulib.sys(ulib.SYS_UNLINK, xfxpath.p_mark(), 0, 0)
     ulib.sys(ulib.SYS_UNLINK, xfxpath.p_tar(), 0, 0)
