@@ -3,8 +3,8 @@
 # Gate `devpkgs`: the developer packages are installed through the real store path, then a plain login shell
 # clones over https, builds with make, uses a venv and pushes. The old /bin/-only shell must fail at that.
 #
-# DEVPKGS_PKGS=<dir>   reuse already built dev-*.opk + parts instead of building them
-# DEVPKGS_FEED=<dir>   store feed that holds the linuxrt and runtime-glibc packages
+# DEVPKGS_PKGS=<dir>   reuse already built dev-*.opk, runtime-*.opk + parts instead of building them
+# DEVPKGS_FEED=<dir>   store feed that holds the linuxrt package (the glibc runtime is built from this tree)
 # DEVPKGS_KEEP=<dir>   keep serial log and server logs there
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -63,14 +63,16 @@ bash tools/build-kernel.sh "$T/k0.img" --stufe 0 > "$T/kernel.log" 2>&1 || die "
 ok "kernel and programs"
 
 echo "== 2. signed package source =="
-cp "$FEED"/linuxrt-1.opk "$FEED"/runtime-glibc-debian13-1.opk "$T/feed/"
-for archive in "$FEED"/linuxrt.tar.part* "$FEED"/runtime-glibc-debian13.tar.part*; do
+cp "$FEED"/linuxrt-1.opk "$T/feed/"
+for archive in "$FEED"/linuxrt.tar.part*; do
     ln -s "$archive" "$T/feed/"
 done
 if [ -n "${DEVPKGS_PKGS:-}" ]; then
-    cp "$DEVPKGS_PKGS"/dev-*.opk "$T/feed/"
-    for archive in "$DEVPKGS_PKGS"/dev-*.tar.part*; do ln -s "$(realpath "$archive")" "$T/feed/"; done
+    cp "$DEVPKGS_PKGS"/dev-*.opk "$DEVPKGS_PKGS"/runtime-*.opk "$T/feed/"
+    for archive in "$DEVPKGS_PKGS"/{dev,runtime}-*.tar.part*; do ln -s "$(realpath "$archive")" "$T/feed/"; done
 else
+    python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$T/feed" --launcher "$T/bin/lxapp.elf" \
+        > "$T/runtime.log" 2>&1 || die "runtime build" "$T/runtime.log"
     python3 -I tools/devpkgs/mkdevpkgs.py build --out "$T/feed" --launcher "$T/bin/lxapp.elf" > "$T/pkgs.log" 2>&1 \
         || die "package build" "$T/pkgs.log"
 fi

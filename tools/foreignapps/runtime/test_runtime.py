@@ -77,9 +77,16 @@ class StageTests(unittest.TestCase):
         self.put("usr/share/locale/de/LC_MESSAGES/x.mo")
         stage.normalize(self.root)
         self.assertTrue(os.path.exists(os.path.join(self.root, "usr/lib/x86_64-linux-gnu/libz.so.1")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "lib/x86_64-linux-gnu")))
         self.assertFalse(os.path.exists(os.path.join(self.root, "usr/share/doc")))
         self.assertFalse(os.path.exists(os.path.join(self.root, "usr/share/locale")))
+
+    def test_old_multiarch_path_stays_resolvable(self):
+        self.put("lib/x86_64-linux-gnu/libc.so.6")
+        stage.normalize(self.root)
+        old = os.path.join(self.root, "lib/x86_64-linux-gnu")
+        self.assertEqual(os.readlink(old), "../usr/lib/x86_64-linux-gnu")
+        self.assertTrue(os.path.exists(os.path.join(old, "libc.so.6")))
+        self.assertIn("lib/x86_64-linux-gnu", stage.file_list(self.root))
 
     def test_loader_becomes_a_real_file_at_lib64(self):
         self.put("usr/lib/x86_64-linux-gnu/" + stage.LOADER, b"ELF")

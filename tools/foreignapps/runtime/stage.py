@@ -37,6 +37,7 @@ def normalize(stage):
         if os.path.isdir(src) and not os.path.islink(src):
             _merge(src, os.path.join(stage, new))
             shutil.rmtree(src)
+    link_old_paths(stage)
     for rel in PRUNE:
         shutil.rmtree(os.path.join(stage, rel), ignore_errors=True)
         if os.path.isfile(os.path.join(stage, rel)):
@@ -45,6 +46,15 @@ def normalize(stage):
         path = os.path.join(stage, lib)
         if os.path.islink(path):
             os.unlink(path)
+
+
+def link_old_paths(stage):
+    """Debian linker scripts (libc.so) and compiler search paths keep naming the pre-usr-merge directory."""
+    for old, new in MOVES:
+        if os.path.isdir(os.path.join(stage, new)):
+            path = os.path.join(stage, old)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(os.path.relpath(new, os.path.dirname(old)), path)
 
 
 def place_loader(stage):

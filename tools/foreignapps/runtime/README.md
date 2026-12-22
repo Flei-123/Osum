@@ -8,5 +8,6 @@ Builds `runtime-glibc-debian13`, the shared glibc runtime that converted .deb/Ap
 - `mkruntime.py build --out DIR --launcher FILE [--key KEY]`: downloads the locked .debs (hash must match), unpacks them
   (`stage.py`: usr-merge paths under `usr/`, docs/locales pruned, real loader file at `/lib64/ld-linux-x86-64.so.2`),
   generates glib schemas and the MIME cache (`post.py`), and builds the opk plus payload parts with `mkpkgs`.
-- Layout in the guest: `/usr/lib/x86_64-linux-gnu` (libs), `/lib64` (loader), `/etc/fonts`, `/usr/share/{fonts,glib-2.0,mime,icons}`.
+- Layout in the guest: `/usr/lib/x86_64-linux-gnu` (libs), `/lib64` (loader), `/lib/x86_64-linux-gnu` (link to the libs,
+  for linker scripts that name the old directory), `/etc/fonts`, `/usr/share/{fonts,glib-2.0,mime,icons}`.
 - Test: `python3 -I tools/foreignapps/runtime/test_runtime.py`; the full flow runs in `tools/foreignapps/qemu/gate.sh`.
