@@ -50,6 +50,7 @@ import fs.syncall
 import sys.sysconst
 import sys.sysuser
 import sys.sysfd
+import sys.sysfd.sysfdbase
 import sys.sysdents
 import sys.sysfifo
 
@@ -1681,6 +1682,13 @@ fn do_jrnl(state: u64, me: u64, from: u64, dst: u64, max: u64) -> u64 {
 }
 // COMPOSITOR S3: an OrientOS flag. The object is ONE run of frames, so the window server can compose from what the client paints into it
 const MFD_FRAMES: u64 = 0x40000000
+// The flags of Linux that change nothing here (close-on-exec is applied). Anything else is
+// EINVAL: programs probe with a bad value and abort when the call succeeds (Chromium Mojo).
+const MFD_CLOEXEC: u64 = 1
+const MFD_ALLOW_SEALING: u64 = 2
+const MFD_NOEXEC_SEAL: u64 = 8
+const MFD_EXEC: u64 = 16
+const MFD_KNOWN: u64 = MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC | MFD_FRAMES
 
 // ---------------------------------------------------------- fallocate()
 fn do_fallocate(state: u64, me: u64, fd: u64, mode: u64, off: u64,
@@ -1708,6 +1716,9 @@ fn do_fallocate(state: u64, me: u64, fd: u64, mode: u64, off: u64,
 // ------------------------------------------------------- memfd_create()
 
 fn do_memfd(state: u64, me: u64, name: u64, flags: u64) -> u64 {
+    if (flags & 0xFFFFFFFF & (0xFFFFFFFF -% MFD_KNOWN)) != 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
     if name != 0 && !procfault.user_ok(state, me, name, 1) {
         return sysuser.neg(errno.E_FAULT)
     }
@@ -1732,7 +1743,11 @@ fn do_memfd(state: u64, me: u64, name: u64, flags: u64) -> u64 {
         return sysuser.neg(errno.E_MFILE)
     }
     file.fd_set(state, me, fd, of)
-    return fd
+    var cloexec: u64 = 0
+    if (flags & MFD_CLOEXEC) != 0 {
+        cloexec = sysfdbase.UB_O_CLOEXEC
+    }
+    return sysfd.cx_result(state, me, fd, cloexec)
 }
 
 // chroot(2) (W-MG3), built on the container jail (`ctr`): the root of a jail is a STRING put in front of every absolute path

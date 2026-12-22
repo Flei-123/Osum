@@ -3,10 +3,29 @@
 #define TNAME "cloexec"
 #include "t.h"
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+
+/* Flags: a descriptor-making call must refuse a bad flag word (Chromium probes memfd_create
+ * with all bits set and aborts when that succeeds) and must honour close-on-exec. */
+static void test_fd_flags(void)
+{
+    int fd = (int)syscall(SYS_memfd_create, "flags", ~0U);
+    CHECK("memfd_bad_flags_einval", fd == -1 && errno == EINVAL, "fd=%d errno=%d", fd, errno);
+    fd = (int)syscall(SYS_memfd_create, "flags", 1 /* MFD_CLOEXEC */);
+    CHECK("memfd_cloexec", fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC), "fd=%d errno=%d", fd, errno);
+    int p[2] = { -1, -1 };
+    long r = syscall(SYS_pipe2, p, 0x40000000);
+    CHECK("pipe2_bad_flags_einval", r == -1 && errno == EINVAL, "r=%ld errno=%d", r, errno);
+    r = syscall(SYS_dup3, fd, 100, 0x40000000);
+    CHECK("dup3_bad_flags_einval", r == -1 && errno == EINVAL, "r=%ld errno=%d", r, errno);
+    if (fd >= 0)
+        close(fd);
+}
 
 int main(void)
 {
+    test_fd_flags();
     int keep = -1;   /* one descriptor >= 64 WITHOUT the flag: must survive the exec */
     int hi[3] = { -1, -1, -1 }, nhi = 0, opened = 0;
     for (int i = 0; i < 100; i++) {
