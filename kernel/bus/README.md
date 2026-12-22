@@ -6,7 +6,7 @@ PCI/ACPI device discovery and the driver registry.
 - `lpssid.fi` Intel LPSS I2C PCI ids; shared by `drvreg` (lpss-i2c row) and `i2chid` so SPI flash/PMT (class 0x0C80/0x1180) are never claimed as I2C.
 - `pciassign.fi` gives Intel Tiger Lake LPSS functions (I2C, UART) a BAR0 when firmware left it at 0 (Surface Laptop Go); runs first in the device stage so `i2chid` and `sam` see the address.
 - `drvreg.fi`, `drvdev.fi`, `drvclass.fi` builtin driver rows and `/proc/drivers`; `claim_pci` adds a row at run time (`sam-uart`).
-- `drvstore.fi`, `drvlate.fi`, `drvinf.fi`, `drvfw.fi`, `drvhw.fi`, `drvinput.fi` driver store, package binding, hardware KSYMs, and rights-checked input/poll hooks.
+- `drvstore.fi`, `drvlate.fi`, `drvinf.fi`, `drvfw.fi`, `drvhw.fi`, `drvinput.fi` driver store, package binding, hardware KSYMs, and rights-checked input/poll hooks. A module reaches the config space of its own function only, plus a read-only view of the host bridge and ISA bridge (`drvhw.platcfg_read`).
 - `drvreason.fi` names the package status codes shown in `/proc/drivers`.
 - Gates: `drvstore`, `tiers`, `classes`, `devmgr`, `sam`.
 
