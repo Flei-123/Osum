@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.ksym
+import gfx.drm.gpucore.gcbridge
+import gfx.drm.modfile.modbackend
+import gfx.drm.modfile.modio
+import gfx.drm.modfile.moduser
+
+export { init }
+
+// C entry points of the module ABI (compat/linuxkpi/shim/include/osum/osum_if.h k_drm_*).
+const TABLE_OP: u64 = 0
+const TABLE_TAG: u64 = 1
+const WORD_BYTES: u64 = 8
+
+fn word(table: u64, index: u64) -> u64 {
+    return __mmio_read64((table + index * WORD_BYTES) as *mut u64)
+}
+
+// Refused while a driver serves the generic GPU core: there the core's own ioctls own /dev/dri.
+fn register_c(table: u64) -> u64 {
+    if table == 0 || gcbridge.active() || !modbackend.register(word(table, TABLE_OP), word(table, TABLE_TAG)) {
+        return 0
+    }
+    return 1
+}
+
+fn unregister_c(tag: u64) {
+    if modbackend.unregister(tag) {
+        modio.forget_all()
+    }
+}
+
+fn uaccess_c(to: u64, from: u64, n: u64, to_user: u64) -> u64 {
+    return moduser.copy(to, from, n, to_user)
+}
+
+fn fd_c(op: u64, a: u64, b: u64) -> u64 {
+    return moduser.fd_op(op, a, b)
+}
+
+fn init() {
+    ksym.hw_set(ksym.H_DRM_FILES_REGISTER, ksym.addr_1u(register_c))
+    ksym.hw_set(ksym.H_DRM_FILES_UNREGISTER, ksym.addr_1v(unregister_c))
+    ksym.hw_set(ksym.H_DRM_UACCESS, ksym.addr_4u(uaccess_c))
+    ksym.hw_set(ksym.H_DRM_FD, ksym.addr_3u(fd_c))
+}

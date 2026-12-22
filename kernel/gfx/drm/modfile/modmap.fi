@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fs.unixsock
+import gfx.drm.modfile.modbackend
+
+export { wrap, mapped, reap, live, forget_all }
+
+const MAX_RUNS: u64 = 64
+
+// Module pages in a user mapping. The kernel maps them through a shm object that does not own the frames; the module keeps
+// the buffer alive until the last mapping is gone (the object is down to our own reference), then OP_UNMAP drops it.
+static mut obj: [u64; 64] = [0 as u64; 64]
+static mut cookie: [u64; 64] = [0 as u64; 64]
+static mut used: [u64; 64] = [0 as u64; 64]
+// Set between wrap() and mapped(): a mapping in progress has not taken its reference yet.
+static mut pending: [u64; 64] = [0 as u64; 64]
+
+fn free_slot() -> u64 {
+    var i: u64 = 0
+    while i < MAX_RUNS {
+        if used[i as usize] == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_RUNS
+}
+
+// shm object over `pages` contiguous frames at `phys`, unixsock.USHM_MAX when there is no room.
+fn wrap(state: u64, phys: u64, pages: u64, handle: u64) -> u64 {
+    let slot: u64 = free_slot()
+    if slot == MAX_RUNS {
+        return unixsock.USHM_MAX
+    }
+    let shm: u64 = unixsock.shm_wrap(state, phys, pages, 0)
+    if shm >= unixsock.USHM_MAX {
+        return shm
+    }
+    // shm_wrap pins the object for good (two references); this one stays ours alone.
+    unixsock.shm_unref(state, shm)
+    obj[slot as usize] = shm
+    cookie[slot as usize] = handle
+    used[slot as usize] = 1
+    pending[slot as usize] = 1
+    return shm
+}
+
+// The caller is done with mapping `shm`, whether it worked or not.
+fn mapped(shm: u64) {
+    var i: u64 = 0
+    while i < MAX_RUNS {
+        if used[i as usize] != 0 && obj[i as usize] == shm {
+            pending[i as usize] = 0
+        }
+        i = i + 1
+    }
+}
+
+fn reap(state: u64) {
+    var i: u64 = 0
+    while i < MAX_RUNS {
+        if used[i as usize] != 0 && pending[i as usize] == 0 && unixsock.shm_refs(state, obj[i as usize]) == 1 {
+            unixsock.shm_unref(state, obj[i as usize])
+            used[i as usize] = 0
+            let _r: u64 = modbackend.call(modbackend.OP_UNMAP, cookie[i as usize], 0, 0, 0)
+        }
+        i = i + 1
+    }
+}
+
+fn live() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_RUNS {
+        if used[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// After the driver is gone nothing may ask it to unmap (unload is refused while a mapping exists).
+fn forget_all() {
+    var i: u64 = 0
+    while i < MAX_RUNS {
+        used[i as usize] = 0
+        i = i + 1
+    }
+}

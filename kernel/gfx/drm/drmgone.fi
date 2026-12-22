@@ -3,24 +3,40 @@ profile kernel
 
 import sync.atomic
 
-export { MAX_CLIENTS, mark, take, mark_sync, take_sync }
+export { MAX_CLIENTS, MOD_BASE, MAX_MOD_FILES, mark, take, mark_sync, take_sync }
 
 const MAX_CLIENTS: u64 = 16
+// The "inode" of a K_DRM open file is a client of the core (1..MAX_CLIENTS) or a file of a driver module (modfile.modfd).
+const MOD_BASE: u64 = 0x100
+const MAX_MOD_FILES: u64 = 64
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
 
-static mut gone: [u64; 16] = [0 as u64; 16]
+static mut gone: [u64; 80] = [0 as u64; 80]
 static mut sync_gone: [u64; 64] = [0 as u64; 64]
 
-fn mark(client: u64) {
-    if client >= 1 && client <= MAX_CLIENTS {
-        atomic.store((&gone[(client - 1) as usize]) as u64, 1)
+fn cell(id: u64) -> u64 {
+    if id >= 1 && id <= MAX_CLIENTS {
+        return id - 1
+    }
+    if id >= MOD_BASE && id < MOD_BASE + MAX_MOD_FILES {
+        return MAX_CLIENTS + id - MOD_BASE
+    }
+    return NONE
+}
+
+fn mark(id: u64) {
+    let i: u64 = cell(id)
+    if i != NONE {
+        atomic.store((&gone[i as usize]) as u64, 1)
     }
 }
 
-fn take(client: u64) -> bool {
-    if client < 1 || client > MAX_CLIENTS {
+fn take(id: u64) -> bool {
+    let i: u64 = cell(id)
+    if i == NONE {
         return false
     }
-    let p: u64 = (&gone[(client - 1) as usize]) as u64
+    let p: u64 = (&gone[i as usize]) as u64
     return atomic.cas(p, 1, 0) == 1
 }
 

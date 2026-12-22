@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import lib.kstate
+import lib.kstate.ksproc
+import sync.fslock
+import sched.sched
+import sched.signal
+import sched.proc.procfault
+import sys.sysconst
+import sys.sysuser
+import fs.file
+import fs.unixsock
+import gfx.drm.drmtick
+import gfx.drm.drmvblank
+import gfx.drm.modfile.modbackend
+import gfx.drm.modfile.modfd
+import gfx.drm.modfile.modmap
+import gfx.drm.modfile.moduser
+
+export { serves, open, reap, busy, forget_all, ioctl, read, poll_bits, mmap, mapped }
+
+const POLLIN: u64 = 1
+const POLLOUT: u64 = 4
+// Module timers and work only run while the module is called, so a sleeping poller or reader looks again this often.
+const RECHECK_NS: u64 = 1000000
+// Linux-internal restart codes never reach user space.
+const ERR_RESTARTSYS: u64 = 512
+const ERR_RESTART_BLOCK: u64 = 516
+// OP_MMAP answers: a buffer of the core's GEM table (value = its mmap offset) or contiguous pages (value = address).
+const MAP_CORE: u64 = 1
+const MAP_PAGES: u64 = 2
+const MAP_WORDS: u64 = 4
+
+static mut map_answer: [u64; 4] = [0 as u64; 4]
+
+// True for the ids this folder handles; everything else is a client of the core.
+fn serves(id: u64) -> bool {
+    return modfd.is_id(id)
+}
+
+fn reap(state: u64) {
+    modmap.reap(state)
+    modfd.reap()
+}
+
+// A file or a mapping of the driver is still in use: it must not be unloaded.
+fn busy(state: u64) -> bool {
+    let fl: u64 = fslock.enter(state)
+    reap(state)
+    let used: bool = modfd.live() != 0 || modmap.live() != 0
+    fslock.leave(state, fl)
+    return used
+}
+
+fn forget_all() {
+    modfd.forget_all()
+    modmap.forget_all()
+}
+
+// open() of /dev/dri/card0 or renderD128; 0 = the driver refused or the table is full.
+fn open(state: u64, render_node: bool) -> u64 {
+    reap(state)
+    var render: u64 = 0
+    if render_node {
+        render = 1
+    }
+    let token: u64 = modbackend.call(modbackend.OP_OPEN, 0, render, 0, 0)
+    if errno.is_error(token) {
+        return 0
+    }
+    let id: u64 = modfd.alloc(token)
+    if id == 0 {
+        let _r: u64 = modbackend.call(modbackend.OP_RELEASE, token, 0, 0, 0)
+    }
+    return id
+}
+
+fn result(r: u64) -> u64 {
+    if errno.is_error(r) {
+        let code: u64 = 0 -% r
+        if code >= ERR_RESTARTSYS && code <= ERR_RESTART_BLOCK {
+            return errno.neg(errno.E_INTR)
+        }
+    }
+    return r
+}
+
+// One operation on the file behind `id` for process `me`, under the fs lock.
+fn call_for(state: u64, me: u64, op: u64, id: u64, a: u64, b: u64, c: u64) -> u64 {
+    let fl: u64 = fslock.enter(state)
+    reap(state)
+    let token: u64 = modfd.token_of(id)
+    var r: u64 = errno.neg(errno.E_NODEV)
+    if token != 0 {
+        let previous: u64 = moduser.enter(state, me)
+        r = modbackend.call(op, token, a, b, c)
+        moduser.leave(previous)
+    }
+    fslock.leave(state, fl)
+    return result(r)
+}
+
+fn ioctl(state: u64, me: u64, id: u64, req: u64, arg: u64) -> u64 {
+    return call_for(state, me, modbackend.OP_IOCTL, id, req, arg, 0)
+}
+
+fn recheck_tick(state: u64) -> u64 {
+    return drmvblank.wake_tick(state, drmvblank.now_ns(state) + RECHECK_NS)
+}
+
+fn read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if !procfault.user_ok(state, me, buf, len) {
+        return errno.neg(errno.E_FAULT)
+    }
+    let id: u64 = file.open_ino(state, of)
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        let r: u64 = call_for(state, me, modbackend.OP_READ, id, buf, len, 0)
+        if r != errno.neg(errno.E_AGAIN) || (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+            return r
+        }
+        if signal.interrupted(state, me) {
+            return errno.neg(errno.E_INTR)
+        }
+        sched.poll_sleep(state, seen, recheck_tick(state))
+    }
+    return errno.neg(errno.E_AGAIN)
+}
+
+fn poll_bits(state: u64, id: u64) -> u64 {
+    let fl: u64 = fslock.enter(state)
+    let token: u64 = modfd.token_of(id)
+    var mask: u64 = 0
+    if token != 0 {
+        mask = modbackend.call(modbackend.OP_POLL, token, 0, 0, 0)
+    }
+    fslock.leave(state, fl)
+    if errno.is_error(mask) {
+        return 0
+    }
+    if (mask & POLLIN) == 0 {
+        drmtick.arm(drmvblank.now_ns(state) + RECHECK_NS)
+    }
+    return mask & (POLLIN | POLLOUT)
+}
+
+fn answer(index: u64) -> u64 {
+    return map_answer[index as usize]
+}
+
+fn backing(state: u64, me: u64, id: u64, off: u64, len: u64, core_shm: fn(u64, u64) -> u64) -> u64 {
+    var i: u64 = 0
+    while i < MAP_WORDS {
+        map_answer[i as usize] = 0
+        i = i + 1
+    }
+    if call_for(state, me, modbackend.OP_MMAP, id, off, len, (&map_answer[0]) as u64) != 0 {
+        return unixsock.USHM_MAX
+    }
+    if answer(0) == MAP_CORE {
+        return core_shm(answer(1), len)
+    }
+    if answer(0) != MAP_PAGES {
+        return unixsock.USHM_MAX
+    }
+    let shm: u64 = modmap.wrap(state, answer(1), answer(2), answer(3))
+    if shm >= unixsock.USHM_MAX {
+        let _r: u64 = modbackend.call(modbackend.OP_UNMAP, answer(3), 0, 0, 0)
+    }
+    return shm
+}
+
+// shm object that backs `len` bytes at `off` of the file, unixsock.USHM_MAX when there is none. A caller that got one
+// hands it to mapped() once the mapping is made (or has failed). `core_shm` resolves a buffer of the core's table.
+fn mmap(state: u64, me: u64, id: u64, off: u64, len: u64, core_shm: fn(u64, u64) -> u64) -> u64 {
+    // map_answer is shared: the lock covers the call and the reading of it.
+    let fl: u64 = fslock.enter(state)
+    let shm: u64 = backing(state, me, id, off, len, core_shm)
+    fslock.leave(state, fl)
+    return shm
+}
+
+fn mapped(shm: u64) {
+    modmap.mapped(shm)
+}

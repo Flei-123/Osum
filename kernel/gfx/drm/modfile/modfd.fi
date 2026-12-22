@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.drm.drmgone
+import gfx.drm.modfile.modbackend
+
+export { is_id, alloc, forget, token_of, set_token, live, reap, forget_all }
+
+// Files of the module (card, render, dma-buf, syncobj, sync file). Each is a K_DRM open file whose "inode" is an id from
+// drmgone.MOD_BASE up; the token is the module's struct file, the kernel holds exactly one reference to it.
+static mut used: [u64; 64] = [0 as u64; 64]
+static mut token: [u64; 64] = [0 as u64; 64]
+
+fn is_id(id: u64) -> bool {
+    return id >= drmgone.MOD_BASE && id < drmgone.MOD_BASE + drmgone.MAX_MOD_FILES
+}
+
+fn slot(id: u64) -> u64 {
+    return id - drmgone.MOD_BASE
+}
+
+// New file id, 0 when the table is full. A token of 0 is a reserved descriptor whose file is not there yet.
+fn alloc(file: u64) -> u64 {
+    var i: u64 = 0
+    while i < drmgone.MAX_MOD_FILES {
+        if used[i as usize] == 0 {
+            used[i as usize] = 1
+            token[i as usize] = file
+            return drmgone.MOD_BASE + i
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// Frees an id that never became a file.
+fn forget(id: u64) {
+    if is_id(id) {
+        used[slot(id) as usize] = 0
+        token[slot(id) as usize] = 0
+    }
+}
+
+fn token_of(id: u64) -> u64 {
+    if !is_id(id) || used[slot(id) as usize] == 0 {
+        return 0
+    }
+    return token[slot(id) as usize]
+}
+
+fn set_token(id: u64, file: u64) {
+    if is_id(id) && used[slot(id) as usize] != 0 {
+        token[slot(id) as usize] = file
+    }
+}
+
+fn live() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < drmgone.MAX_MOD_FILES {
+        if used[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// Releases the files whose last descriptor is gone (drmgone.mark, set from the close path without any lock).
+fn reap() {
+    var i: u64 = 0
+    while i < drmgone.MAX_MOD_FILES {
+        if drmgone.take(drmgone.MOD_BASE + i) && used[i as usize] != 0 {
+            let file: u64 = token[i as usize]
+            used[i as usize] = 0
+            token[i as usize] = 0
+            if file != 0 {
+                let _r: u64 = modbackend.call(modbackend.OP_RELEASE, file, 0, 0, 0)
+            }
+        }
+        i = i + 1
+    }
+}
+
+// The driver is gone: descriptors stay, their files do not.
+fn forget_all() {
+    var i: u64 = 0
+    while i < drmgone.MAX_MOD_FILES {
+        token[i as usize] = 0
+        i = i + 1
+    }
+}

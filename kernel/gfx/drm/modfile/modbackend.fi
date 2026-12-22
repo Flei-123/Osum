@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.ccells
+import lib.errno
+
+export {
+    OP_OPEN, OP_RELEASE, OP_IOCTL, OP_MMAP, OP_READ, OP_POLL, OP_UNMAP, register, unregister, present, call,
+    provider, set_loading
+}
+
+// Operations of the one C entry a DRM module registers (compat/linuxkpi/shim/include/osum/osum_if.h OSUM_DRMF_*).
+const OP_OPEN: u64 = 1
+const OP_RELEASE: u64 = 2
+const OP_IOCTL: u64 = 3
+const OP_MMAP: u64 = 4
+const OP_READ: u64 = 5
+const OP_POLL: u64 = 6
+const OP_UNMAP: u64 = 7
+
+// Cells of the entry are owned by this module (lib.ccells), so a reload does not use them up.
+const CELL_OWNER: u64 = 0x44524D46
+
+static mut entry: u64 = 0
+static mut entry_tag: u64 = 0
+// Driver-store record (+1) of the module being loaded right now, and of the one that registered: unload must know it.
+static mut loading_record: u64 = 0
+static mut provider_record: u64 = 0
+
+fn set_loading(record: u64) {
+    loading_record = record
+}
+
+fn provider() -> u64 {
+    return provider_record
+}
+
+fn present() -> bool {
+    return entry != 0
+}
+
+// One driver serves /dev/dri; 0 = refused.
+fn register(code: u64, tag: u64) -> bool {
+    if entry != 0 {
+        return false
+    }
+    let cell: u64 = ccells.from_c_for(CELL_OWNER, code)
+    if cell == 0 {
+        return false
+    }
+    entry = cell
+    entry_tag = tag
+    provider_record = loading_record
+    return true
+}
+
+fn unregister(tag: u64) -> bool {
+    if entry == 0 || entry_tag != tag {
+        return false
+    }
+    entry = 0
+    entry_tag = 0
+    provider_record = 0
+    ccells.release(CELL_OWNER)
+    return true
+}
+
+// Result of the module (a value or a negative errno); ENODEV once the driver is gone. Callers hold the fs lock, which is
+// what serializes the module: the shim has one flow of control.
+fn call(op: u64, file: u64, a: u64, b: u64, c: u64) -> u64 {
+    if entry == 0 {
+        return errno.neg(errno.E_NODEV)
+    }
+    let run: fn(u64, u64, u64, u64, u64) -> u64 = entry as fn(u64, u64, u64, u64, u64) -> u64
+    return run(op, file, a, b, c)
+}

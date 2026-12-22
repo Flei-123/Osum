@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import fs.file
+import sys.sysconst
+import sys.sysuser
+import sys.sysfd.sysfdbase
+import sys.sysfd.sysfdctx
+import gfx.drm.modfile.modfd
+
+export { enter, leave, copy, fd_op }
+
+// What the module asks of the calling process while it serves a system call: user memory and descriptors.
+const COPY_OK: u64 = 0
+const COPY_FAULT: u64 = 1
+const COPY_NO_USER: u64 = 2
+
+const FD_IN_USER: u64 = 0
+const FD_RESERVE: u64 = 1
+const FD_BIND: u64 = 2
+const FD_DROP: u64 = 3
+const FD_TOKEN: u64 = 4
+
+static mut user_task: u64 = 0
+static mut user_state: u64 = 0
+
+// The process a module call runs for (callers hold the fs lock). Returns the previous value for leave().
+fn enter(state: u64, me: u64) -> u64 {
+    let previous: u64 = user_task
+    user_task = me + 1
+    user_state = state
+    return previous
+}
+
+fn leave(previous: u64) {
+    user_task = previous
+}
+
+// Without a process (probe, in-kernel KMS client) the module's pointers are kernel memory and it copies itself. With
+// one, every "user" pointer is checked against that process: a kernel address from ring 3 faults.
+fn copy(to: u64, from: u64, n: u64, to_user: u64) -> u64 {
+    if user_task == 0 {
+        return COPY_NO_USER
+    }
+    var ok: bool = false
+    if to_user != 0 {
+        ok = sysuser.copy_out(user_state, user_task - 1, to, from, n)
+    } else {
+        ok = sysuser.copy_in(user_state, user_task - 1, to, from, n)
+    }
+    if ok {
+        return COPY_OK
+    }
+    return COPY_FAULT
+}
+
+// Descriptor number for a module file that is installed later; negative errno on failure.
+fn reserve(state: u64, me: u64, flags: u64) -> u64 {
+    let id: u64 = modfd.alloc(0)
+    if id == 0 {
+        return errno.neg(errno.E_NFILE)
+    }
+    let of: u64 = file.open_alloc(state, file.K_DRM, id, sysconst.O_RDWR)
+    if of >= file.MAX_OPEN {
+        modfd.forget(id)
+        return errno.neg(errno.E_NFILE)
+    }
+    let fd: u64 = file.fd_alloc(state, me, 0)
+    if fd >= file.MAX_FD {
+        file.open_unref(state, of)
+        return errno.neg(errno.E_MFILE)
+    }
+    file.fd_set(state, me, fd, of)
+    sysfdctx.cx_put(state, me, fd, (flags & sysfdbase.UB_O_CLOEXEC) != 0)
+    return fd
+}
+
+// Module file id behind a descriptor, 0 when it is anything else.
+fn id_of(state: u64, me: u64, fd: u64) -> u64 {
+    let of: u64 = sysuser.of_of(state, me, fd)
+    if of >= file.MAX_OPEN || file.open_kind(state, of) != file.K_DRM {
+        return 0
+    }
+    let id: u64 = file.open_ino(state, of)
+    if !modfd.is_id(id) {
+        return 0
+    }
+    return id
+}
+
+fn bind(state: u64, me: u64, fd: u64, token: u64) -> u64 {
+    let id: u64 = id_of(state, me, fd)
+    if id == 0 || modfd.token_of(id) != 0 {
+        return errno.neg(errno.E_BADF)
+    }
+    modfd.set_token(id, token)
+    return 0
+}
+
+// Undoes reserve(): only a descriptor that never got its file.
+fn drop(state: u64, me: u64, fd: u64) -> u64 {
+    let id: u64 = id_of(state, me, fd)
+    if id == 0 || modfd.token_of(id) != 0 {
+        return errno.neg(errno.E_BADF)
+    }
+    let of: u64 = file.fd_take(state, me, fd)
+    if of < file.MAX_OPEN {
+        file.open_unref(state, of)
+    }
+    return 0
+}
+
+fn fd_op(op: u64, a: u64, b: u64) -> u64 {
+    if op == FD_IN_USER {
+        if user_task != 0 {
+            return 1
+        }
+        return 0
+    }
+    if user_task == 0 {
+        return errno.neg(errno.E_BADF)
+    }
+    let state: u64 = user_state
+    let me: u64 = user_task - 1
+    if op == FD_RESERVE {
+        return reserve(state, me, a)
+    }
+    if op == FD_BIND {
+        return bind(state, me, a, b)
+    }
+    if op == FD_DROP {
+        return drop(state, me, a)
+    }
+    if op == FD_TOKEN {
+        return modfd.token_of(id_of(state, me, a))
+    }
+    return errno.neg(errno.E_INVAL)
+}
