@@ -38,7 +38,7 @@
 #
 #   4. THE SETTINGS ARE REALLY CLICKED. The drop-down on the page
 #      "Darstellung" is opened with a click, the row "right" is taken
-#      with a click, "Apply" is pressed -- and then the taskbar,
+#      with a click (it applies at once) -- and then the taskbar,
 #      a different process, moves. Nothing is passed between them but
 #      /etc/taskbar.conf.
 #
@@ -49,6 +49,7 @@
 #      not a measurement.
 #
 # Usage:  bash tools/desktop/run.sh [--shots <dir>]
+#         A gate run must leave the tree clean; `--shots docs/shots/taskbar` refreshes the committed pictures.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -57,7 +58,7 @@ export FIRNLIB="$ROOT/lib"
 TMPD=$(mktemp -d)
 [ -n "${DESKTOP_KEEP:-}" ] && echo "workdir $TMPD" || trap 'rm -rf "$TMPD"' EXIT
 
-SHOTS="docs/shots/taskbar"
+SHOTS="$TMPD/shots"
 while [ $# -gt 0 ]; do
     case "$1" in
         --shots) SHOTS=$2; shift 2 ;;
@@ -100,7 +101,10 @@ SCREEN_W=800
 SCREEN_H=600
 
 echo "== 1. building: the kernel out of both compilers, and the programs =="
-for s in 0 1; do
+# The second compiler proves itself before a merge; the quick iteration only needs the system to run.
+STAGES="0 1"
+[ -n "${DESKTOP_QUICK:-}" ] && STAGES="0"
+for s in $STAGES; do
     if bash tools/build-kernel.sh "$TMPD/k$s.mb" --stufe "$s" > "$TMPD/b$s.log" 2>&1; then
         ok "firnc$s: kernel built ($(stat -c%s "$TMPD/k$s.mb") octets)"
     else
@@ -132,8 +136,10 @@ build_progs() { # stage
 }
 build_progs 0 && ok "firnc0: $(echo $PROGS | wc -w) programs built, /bin/taskbar is $(stat -c%s "$TMPD/taskbar0.elf") octets" \
     || bad "firnc0: the programs do not build"
-build_progs 1 && ok "firnc1: the same ones out of the compiler written in Firn" \
-    || bad "firnc1: the programs do not build"
+if [ -z "${DESKTOP_QUICK:-}" ]; then
+    build_progs 1 && ok "firnc1: the same ones out of the compiler written in Firn" \
+        || bad "firnc1: the programs do not build"
+fi
 
 # THE BAR IS A PROGRAM IN RING 3. Not a claim -- the kernel image does
 # not carry a single one of its symbols.
@@ -565,9 +571,8 @@ echo "== 8. the settings write the same file, and the bar follows =="
 # those the second pass works out where to press:
 #
 #   the chooser   the middle of the `edge` rectangle
-#   row 3         the drop-down opens directly under the chooser at the
-#                 x/y the program reports when it opens, `rh` per row
-#   Apply         the middle of the `apply` rectangle
+#   row 3         the drop-down opens directly under the chooser; rows are
+#                 ROW_PT high (kernel/user/fuiscene/fspopgeo.fi)
 #
 # All of it inside the window, whose inner origin is x+2, y+22 -- the
 # border and the title bar the SERVER draws, which is why a window
@@ -606,43 +611,40 @@ if [ -z "$WH" ] || [ -z "$EAX" ]; then
     grep -a 'settings: rect' "$P" | sed 's/^/        /' | head -8
 else
     ok "the settings report where their taskbar widgets are (edge $EAX,$EAY)"
-    # A WIDGET OUTSIDE ITS WINDOW IS DRAWN NOWHERE, NOT DRAWN WRONG.
-    #
-    # `wlib` lays a widget out at the position the box gives it and does
-    # not clamp it. If the page is taller than the window, the last
-    # controls are simply placed past the bottom edge: no error, no
-    # warning, nothing on the screen, and no way to click them. Round
-    # LOOK put two more controls on the Darstellung page and pushed
-    # Apply out that way, and the only symptom was six assertions in
-    # this section failing for what looked like an unrelated reason.
-    #
-    # The inner height of a window is its height minus the border and
-    # the title bar the server draws (2 + 22).
+    # A widget the window cannot show and cannot scroll to is drawn nowhere and cannot be clicked. The settings page
+    # scrolls (`settings: layout ... scroll=1 content=C view=V`), so the reach is the window plus the scroll range.
+    # The inner height of a window is its height minus the border and the title bar the server draws (2 + 22).
     INNER=$((WH - 24))
+    LAYOUT=$(grep -a 'settings: layout .*scroll=1 ' "$P" | tail -1)
+    CONTENT=$(printf '%s' "$LAYOUT" | grep -oE ' content=[0-9]+' | sed 's/.*=//')
+    VIEW=$(printf '%s' "$LAYOUT" | grep -oE ' view=[0-9]+' | sed 's/.*=//')
+    REACH=$INNER
+    [ -n "$CONTENT" ] && [ -n "$VIEW" ] && [ "$CONTENT" -gt "$VIEW" ] && REACH=$((INNER + CONTENT - VIEW))
     OVER=0
     while read -r nm ry rh; do
         [ "$nm" = win ] && continue
         [ -z "$ry" ] && continue
-        [ $((ry + rh)) -gt "$INNER" ] && {
-            echo "        outside: $nm ends at $((ry + rh)), the window is $INNER high"
+        [ $((ry + rh)) -gt "$REACH" ] && {
+            echo "        outside: $nm ends at $((ry + rh)), the page reaches $REACH"
             OVER=$((OVER + 1)); }
     done < <(grep -a 'settings: rect name=' "$P" \
              | grep -oE 'name=[a-z]+ x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+' \
              | sed -E 's/name=([a-z]+) x=[0-9]+ y=([0-9]+) w=[0-9]+ h=([0-9]+)/\1 \2 \3/' \
              | sort -u)
-    num "every reported widget is INSIDE its window (a widget outside it cannot be clicked)" \
-        "$OVER" eq 0
+    num "every reported widget can be reached (inside the window or its scroll range)" "$OVER" eq 0
+    WY=$(rect win y)
+    num "the chooser that gets clicked is visible without scrolling" $((EAY + EH)) le "$((${WY:-0} + WH))"
     CX=$((EAX + EW / 2)); CY=$((EAY + EH / 2))
     # the menu opens at the chooser's own x and directly under it
     MX=$EAX; MY=$((EAY + EH))
-    # r389: the drop-down is the scene host's popup now (`fuiscene.menu_open`): it opens
-    # 2 points under the chooser, rows are POP_ROW = 28 points high (x the interface scale,
-    # 1 here) and the first row starts 4 points inside the popup. The program prints these
-    # numbers when it opens the menu (`settings: menu open ... rh=`), but the clicks have to
-    # be planned before it is open, so they are computed.
-    RH=28
+    # The drop-down is the scene host's popup: 2 points under the chooser. The clicks are planned before it opens,
+    # so row height and padding come from the popup's own constants, not from a copy that goes stale.
+    POPGEO=kernel/user/fuiscene/fspopgeo.fi
+    RH=$(sed -nE 's/^const ROW_PT: u64 = ([0-9]+).*/\1/p' "$POPGEO")
+    PAD=$(sed -nE 's/^const PAD_PT: u64 = ([0-9]+).*/\1/p' "$POPGEO")
+    [ -n "$RH" ] && [ -n "$PAD" ] || bad "ROW_PT / PAD_PT are not in $POPGEO any more"
     # row 3 is "right": bottom, top, left, right
-    RX=$((MX + 20)); RY=$((MY + 2 + 4 + 3 * RH + RH / 2))
+    RX=$((MX + 20)); RY=$((MY + 2 + PAD + 3 * RH + RH / 2))
     python3 - "$CX" "$CY" "$RX" "$RY" > "$TMPD/mon-set" <<'PYEOF'
 import sys
 def go(x, y):
@@ -666,7 +668,7 @@ PYEOF
     has "$L" "settings: menu open" "the click opened the drop-down"
     r=$(grep -a 'settings: menu took ' "$L" | tail -1 | grep -oE 'row=[0-9]+' | sed 's/.*=//')
     same "and the row that was clicked is 'right'" "3" "$r"
-    has "$L" "settings: taskbar edge=right" "'Uebernehmen' wrote edge=right"
+    has "$L" "settings: taskbar edge=right" "picking the row wrote edge=right"
     wr=$(grep -a 'settings: taskbar ' "$L" | tail -1 | grep -oE 'wrote=[0-9]+' | sed 's/.*=//')
     num "and it really wrote a file" "$wr" ge 1
     ename=$(grep -a 'taskbar: conf ' "$L" | tail -1 | grep -oE 'ename=[a-z]+' | sed 's/.*=//')

@@ -975,9 +975,6 @@ bash tools/mkfsfi/mkfs.sh "${GARGS[@]}" > "$TMPD/gmkfs.txt" 2>&1 \
     || { bad "mkfs.py failed"; head -3 "$TMPD/gmkfs.txt"; }
 GN=$(bash tools/mkfsfi/mkfs.sh list "$TMPD/gross.img" | tail -n +2 | wc -l)
 num "this many names the image carries in total" "$GN" ge 4000
-BOOT_MADE=$(grep -cE '^static mut p_[a-z]+: \[u8; [0-9]+\] = "/var' kernel/diag/hangslot.fi)
-num "names the kernel creates by itself at every boot (hangslot)" "$BOOT_MADE" ge 1
-GWANT=$((GN + BOOT_MADE))
 
 gross() {
     local name=$1 zeile=$2
@@ -994,6 +991,10 @@ gfeld() { grep -a "$2" "$1" | tail -1 | grep -oE "(^| )$3=[0-9]+" | tail -1 | se
 
 gross gkupfer "locate -m kupfer"
 num "the kernel exits cleanly" "$RC" eq 21
+# The kernel creates files of its own while it boots (hang slot, feature journal, ...), so the truth for the name
+# build is the disk after the boot, not the image that went in and not a list copied from the kernel sources.
+GWANT=$(bash tools/mkfsfi/mkfs.sh list "$TMPD/g-gkupfer.img" | tail -n +2 | wc -l)
+num "the boot adds names of its own and loses none of the image" "$GWANT" ge "$GN"
 GB_N=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'n')
 GB_S=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'records')
 GB_C=$(gfeld "$TMPD/gkupfer.txt" 'locate: build' 'calls')
