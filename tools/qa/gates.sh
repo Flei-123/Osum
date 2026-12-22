@@ -185,9 +185,11 @@ run_one() { # gate
     return 0
 }
 for g in "${SEL[@]}"; do
-    while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n 2>/dev/null || break; done
+    # wait -n hands on the exit code of the finished job: a failed job must not lift the limit
+    while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n 2>/dev/null || true; done
     run_one "$g" &
-    [[ $COUNTER == all ]] && run_counter "$g" &
+    # "test && job &" would start a job that just fails when the test is false
+    if [[ $COUNTER == all ]]; then run_counter "$g" & fi
 done
 wait
 
