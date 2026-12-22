@@ -15,7 +15,7 @@ import arch.x86_64.pat
 import klog
 
 export {
-    init, clock_ns, mmio_fake, mmio_rd, mmio_wr, pcicfg_read, pcicfg_write, pcibar, ioremap, ioremap_attr, frames, frames_free, mark, reclaim_window, reclaim_owner, granted,
+    init, clock_ns, mmio_fake, mmio_rd, mmio_wr, pcicfg_read, pcicfg_write, platcfg_read, pcibar, ioremap, ioremap_attr, frames, frames_free, mark, reclaim_window, reclaim_owner, granted,
     HW_OK, HW_DENIED, HW_NOCTX, HW_RANGE, MAX_RUNS, MAX_FRAMES, RIGHT_INPUT
 }
 
@@ -39,6 +39,11 @@ const CFG_SAFE_FROM: u64 = 0x40
 const CFG_SIZE: u64 = 256
 const BAR_COUNT: u64 = 6
 
+// Functions of the chipset a display driver reads but never owns (bus 0 devfn): host bridge 00.0 (GMCH control, MCHBAR),
+// ISA bridge 1f.0 (which PCH drives the panel).
+const HOST_BRIDGE_DEVFN: u64 = 0x00
+const ISA_BRIDGE_DEVFN: u64 = 0xF8
+
 const MAX_RUNS: u64 = 256
 const MAX_FRAMES: u64 = 1024
 
@@ -53,6 +58,7 @@ fn init() {
     ksym.hw_set(ksym.H_PCICFG_READ, ksym.addr_1u(pcicfg_read))
     ksym.hw_set(ksym.H_PCICFG_WRITE, ksym.addr_2u(pcicfg_write))
     ksym.hw_set(ksym.H_PCIBAR, ksym.addr_2u(pcibar))
+    ksym.hw_set(ksym.H_PLATCFG_READ, ksym.addr_2u(platcfg_read))
     ksym.hw_set(ksym.H_IOREMAP, ksym.addr_2u(ioremap))
     ksym.hw_set(ksym.H_IOREMAP_ATTR, ksym.addr_3u(ioremap_attr))
     ksym.hw_set(ksym.H_FRAMES, ksym.addr_1u(frames))
@@ -125,6 +131,18 @@ fn pcicfg_read(off: u64) -> u64 {
         return 0xFFFFFFFF
     }
     return pci.cfg_read32(bound_bdf(state), off)
+}
+
+// Read only on purpose: a module owns its bound function, never the chipset. Anything not listed reads as absent.
+fn platcfg_read(devfn: u64, off: u64) -> u64 {
+    let state: u64 = drvfw.bound_state()
+    if state == 0 || !allowed(RIGHT_PCICFG) || off >= CFG_SIZE || (off & 3) != 0 {
+        return 0xFFFFFFFF
+    }
+    if devfn != HOST_BRIDGE_DEVFN && devfn != ISA_BRIDGE_DEVFN {
+        return 0xFFFFFFFF
+    }
+    return pci.cfg_read32(devfn, off)
 }
 
 fn pcicfg_write(off: u64, value: u64) -> u64 {

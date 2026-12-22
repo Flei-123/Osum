@@ -95,6 +95,8 @@ static const struct variant *cur;
 static struct run runs[MAX_RUNS];
 static u64 pool_next;
 static u64 command_reg;
+/* "nochipset" as second argument: a kernel that refuses the chipset window (counter-proof). */
+static u64 platform_present = 1;
 static u64 ioremap_denied;
 static u64 ioremap_attr_calls[3];
 static u64 frames_denied;
@@ -233,6 +235,30 @@ void k_pcicfg_write(u64 offset, u64 value)
 		command_reg = (command_reg & ~CMD_MASK) | (value & CMD_MASK);
 }
 
+/* Kaby Lake host bridge 00.0 with MCHBAR enabled, Sunrise Point LP ISA bridge 1f.0. */
+u64 k_platcfg_read(u64 devfn, u64 offset)
+{
+	if (!platform_present || offset >= 256 || (offset & 3))
+		return 0xFFFFFFFFULL;
+	if (devfn == 0x00) {
+		if (offset == 0x00)
+			return 0x59048086ULL;
+		if (offset == 0x08)
+			return 0x06000002ULL;
+		if (offset == 0x48)
+			return 0xfed10001ULL;
+		return 0;
+	}
+	if (devfn == 0xf8) {
+		if (offset == 0x00)
+			return 0x9d4e8086ULL;
+		if (offset == 0x08)
+			return 0x06010021ULL;
+		return 0;
+	}
+	return 0xFFFFFFFFULL;
+}
+
 u64 k_pcibar(u64 index, u64 *info)
 {
 	if (index >= OSUM_BAR_COUNT)
@@ -251,9 +277,13 @@ u64 k_pcibar(u64 index, u64 *info)
 	return HW_OK;
 }
 
+/* Moves on every read: a clock that stands still keeps a driver's atomic poll loop (forcewake ack) from ever timing out. */
 u64 k_clock_ns(void)
 {
-	return 0;
+	static u64 now;
+
+	now += 1000000ULL;
+	return now;
 }
 
 /* This machine has no firmware store. */
@@ -636,6 +666,7 @@ void harness_main(u64 *sp)
 	for (i = 0; i < sizeof(variants) / sizeof(variants[0]); i++) {
 		if (str_eq(argv[1], variants[i].name)) {
 			reset_state();
+			platform_present = !(argc > 2 && str_eq(argv[2], "nochipset"));
 			run_variant(&variants[i]);
 			sys_exit(0);
 		}

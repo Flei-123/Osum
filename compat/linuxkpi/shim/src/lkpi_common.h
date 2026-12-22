@@ -7,6 +7,11 @@
 
 struct device;
 struct page;
+struct pci_dev;
+
+/* pci_platform.c: the bound function and the read-only chipset functions that pci_get_* can find. */
+void lkpi_pci_platform_attach(struct pci_dev *bound);
+bool lkpi_pci_is_platform(const struct pci_dev *dev);
 
 void lkpi_mmio_note_mapping(u64 virt);
 void *lkpi_alloc_aligned(size_t size, size_t align);

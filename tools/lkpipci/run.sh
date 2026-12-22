@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Gate lkpipci: host test of the shared linuxkpi PCI runtime (pci_dev.c, pci_power.c, pci_link.c) plus mutants.
+# Gate lkpipci: host test of the shared linuxkpi PCI runtime (pci_dev.c, pci_platform.c, pci_power.c, pci_link.c) plus mutants.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . compat/linuxkpi/flags.sh
@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "OK    $1"; }
 bad() { fail=$((fail+1)); echo "FAIL  $1"; }
-PCI_SOURCES="pci_dev pci_power pci_link"
+PCI_SOURCES="pci_dev pci_platform pci_power pci_link"
 # A mutated settle loop may spin forever on a stalled clock; the time limit counts that as rejected.
 MUTANT_SECONDS=10
 
@@ -57,6 +57,10 @@ mutant linkenc pci_link.c "{ 0, 2000, 4000," "{ 0, 2500, 5000,"
 mutant lnkwidth pci_link.c "#define LKPI_PCI_EXP_LNKSTA_NLW_SHIFT 4" "#define LKPI_PCI_EXP_LNKSTA_NLW_SHIFT 3"
 mutant aspm pci_link.c "return ctrl & PCI_EXP_LNKCTL_ASPMC;" "return false;"
 mutant capwalk pci_dev.c "pos = (header >> 8) & 0xfcU;" "pos = 0;"
+mutant bridgewrite pci_dev.c "if (lkpi_pci_is_platform(dev))
+		return -EPERM;" "if (0)
+		return -EPERM;"
+mutant bridgeread pci_dev.c "return (u32)k_platcfg_read(dev->devfn, offset);" "return (u32)k_pcicfg_read(offset);"
 
 echo "LKPIPCI: $pass passed, $fail failed"
 [ "$fail" = 0 ]

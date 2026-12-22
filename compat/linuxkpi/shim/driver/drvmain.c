@@ -2,12 +2,23 @@
 // Entry of a DRM driver module on the base module: binds the PCI function, runs the driver's module_init() and gives the display
 // of a KMS driver to the kernel. The build names the driver's init/exit pair (LKPI_DRIVER_INIT/EXIT, see linux/module.h).
 #include "../src/lkpi.h"
+#include <linux/pci.h>
 #include <osum/drmrt.h>
 
 int LKPI_DRIVER_INIT(void);
 void LKPI_DRIVER_EXIT(void);
 int lkpi_module_init(u64 state) __asm__("module_init");
 void lkpi_module_exit(u64 state) __asm__("module_exit");
+
+/* One line in the kernel log: which chipset the driver gets to read, so a log from a real machine names the PCH. */
+static void report_chipset(void)
+{
+	struct pci_dev *host = pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0, 0));
+	struct pci_dev *isa = pci_get_class(PCI_CLASS_BRIDGE_ISA << 8, NULL);
+
+	_printk("lkpi: chipset host bridge %04x:%04x, isa bridge %04x:%04x\n", host ? host->vendor : 0, host ? host->device : 0,
+		isa ? isa->vendor : 0, isa ? isa->device : 0);
+}
 
 int lkpi_module_init(u64 state)
 {
@@ -19,6 +30,7 @@ int lkpi_module_init(u64 state)
 	/* Test package: a QEMU device stands in for hardware QEMU does not have. */
 	lkpi_pci_test_id(LKPI_TEST_PCI_ID);
 #endif
+	report_chipset();
 	rc = LKPI_DRIVER_INIT();
 	if (rc)
 		return rc;

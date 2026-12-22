@@ -26,12 +26,14 @@
 	k_kms_register k_kms_unregister k_shm_frame \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
-	k_ioremap_attr
+	k_ioremap_attr k_platcfg_read
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
 unsigned long long k_pcicfg_read(unsigned long long offset);
 void k_pcicfg_write(unsigned long long offset, unsigned long long value);
+/* Read-only config space of a chipset function on bus 0 (host bridge 00.0, ISA bridge 1f.0); all ones for anything else. */
+unsigned long long k_platcfg_read(unsigned long long devfn, unsigned long long offset);
 unsigned long long k_pcibar(unsigned long long index, unsigned long long *out);
 unsigned long long k_ioremap(unsigned long long phys, unsigned long long size);
 /* Cache attribute of k_ioremap_attr (kernel arch/x86_64/pat.fi). WC/WB fall back to UC when the CPU's PAT has no such entry. */

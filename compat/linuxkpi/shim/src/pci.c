@@ -68,13 +68,6 @@ int pci_dev_present(const struct pci_device_id *ids)
 	return attached && pci_match_id(ids, &device) != NULL;
 }
 
-struct pci_dev *pci_get_class(unsigned int class, struct pci_dev *from)
-{
-	if (!attached || from)
-		return NULL;
-	return device.class == class ? &device : NULL;
-}
-
 static struct pci_bus root_bus;
 
 /* The kernel state word the module was started with: the generic GPU core is addressed through it. */
@@ -123,6 +116,7 @@ int lkpi_pci_attach(u64 state)
 		if (bar[2] & OSUM_BAR_PREFETCH)
 			res->flags |= IORESOURCE_PREFETCH;
 	}
+	lkpi_pci_platform_attach(&device);
 	attached = true;
 	probed = false;
 	probe_status = -ENODEV;

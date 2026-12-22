@@ -3,7 +3,7 @@
 # capabilities, BAR iomap, IRQ vectors, power state, link capabilities), jiffies clock, timers, work items, scatterlists,
 # object caches and kv*/vmalloc on the heap, the device model (names, drvdata, devres), firmware loading and the no-op
 # sysfs/debugfs/seq_file surface.
-LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_power pci_link time sched task waitq hrtimer tasklet random sg slab kvmem device sysfs firmware"
+LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_platform pci_power pci_link time sched task waitq hrtimer tasklet random sg slab kvmem device sysfs firmware"
 LKPI_WIFI_SOURCES="wifi_skb dma_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
 LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main wifi_main"
 # What a DRM module set links besides drmrt and the Linux DRM core: module entry, heap, PCI, the GEM bridge, the shared base runtime.

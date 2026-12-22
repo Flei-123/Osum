@@ -3,8 +3,8 @@
 #include <linux/slab.h>
 #include <osum/osum_if.h>
 
-/* Power state, saved config space and device presence of the one bound PCI function (config access goes through
- * k_pcicfg_*, which only ever reaches that function). */
+/* Power state, saved config space and device presence of the bound PCI function (config access goes through pci_dev.c,
+ * which refuses writes to the chipset functions of pci_platform.c). */
 
 #define LKPI_PCI_CAP_ID_PM 0x01
 #define LKPI_PCI_PM_CTRL 4
@@ -157,15 +157,7 @@ void pci_unmap_rom(struct pci_dev *pdev, void __iomem *rom)
 	(void)rom;
 }
 
-/* A module sees only the function it is bound to; lookups of other functions find nothing. */
-struct pci_dev *pci_get_domain_bus_and_slot(int domain, unsigned int bus, unsigned int devfn)
-{
-	(void)domain;
-	(void)bus;
-	(void)devfn;
-	return NULL;
-}
-
+/* Base-class walks (ACPI helpers of amdgpu) find nothing; lookups by address or class live in pci_platform.c. */
 struct pci_dev *pci_get_base_class(unsigned int class, struct pci_dev *from)
 {
 	(void)class;

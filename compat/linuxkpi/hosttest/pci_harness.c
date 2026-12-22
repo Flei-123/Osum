@@ -24,11 +24,18 @@
 #define LNKCTL_ASPM_L1 0x2U
 #define FAKE_CLOCK_STEP_NS 1000000ULL
 #define PM_D3_DELAY_NS 10000000ULL
+#define HOST_BRIDGE_ID 0x59048086U
+#define HOST_BRIDGE_MCHBAR 0x48
+#define HOST_BRIDGE_MCHBAR_VALUE 0xfed10001U
+#define ISA_BRIDGE_ID 0x9d4e8086U
+#define ISA_BRIDGE_CLASS_REV 0x06010021U
+#define ISA_BRIDGE_CLASS 0x060100U
 
 static u32 cfg[CFG_DWORDS];
 static unsigned int write_log[WRITE_LOG_MAX];
 static unsigned int writes;
 static unsigned long long fake_clock;
+static int isa_present;
 
 unsigned long long k_pcicfg_read(unsigned long long offset)
 {
@@ -43,6 +50,23 @@ void k_pcicfg_write(unsigned long long offset, unsigned long long value)
 	if (writes < WRITE_LOG_MAX)
 		write_log[writes] = (unsigned int)offset;
 	writes++;
+}
+
+/* Chipset window: a host bridge and (switchable) an ISA bridge answer, everything else reads as absent. */
+unsigned long long k_platcfg_read(unsigned long long devfn, unsigned long long offset)
+{
+	if (offset >= CFG_BYTES)
+		return 0xffffffffULL;
+	if (devfn == PCI_DEVFN(0x1f, 0) && isa_present) {
+		if (offset == 0)
+			return ISA_BRIDGE_ID;
+		return offset == 8 ? ISA_BRIDGE_CLASS_REV : 0;
+	}
+	if (devfn != 0)
+		return 0xffffffffULL;
+	if (offset == 0)
+		return HOST_BRIDGE_ID;
+	return offset == HOST_BRIDGE_MCHBAR ? HOST_BRIDGE_MCHBAR_VALUE : 0;
 }
 
 unsigned long long k_clock_ns(void)
@@ -180,6 +204,40 @@ static void test_link(struct pci_dev *dev)
 	pc_check(pcie_aspm_enabled(dev), "ASPM L1 enabled");
 }
 
+static void test_chipset_window(struct pci_dev *dev)
+{
+	struct pci_bus bus = { .number = 0 };
+	struct pci_dev *bridge;
+	u32 word = 0;
+	u16 half = 0;
+
+	reset_cfg();
+	dev->bus = &bus;
+	dev->devfn = PCI_DEVFN(2, 0);
+	lkpi_pci_platform_attach(dev);
+	bridge = pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0, 0));
+	pc_check(bridge && bridge != dev && bridge->device == 0x5904, "host bridge 00.0 is found");
+	if (!bridge)
+		return;
+	pc_check(!pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0x1f, 0)), "an absent chipset function is not found");
+	isa_present = 1;
+	lkpi_pci_platform_attach(dev);
+	pc_check(pci_get_class(ISA_BRIDGE_CLASS, NULL) && pci_get_class(ISA_BRIDGE_CLASS, NULL)->device == 0x9d4e,
+		 "the ISA bridge is found by class (PCH detection)");
+	pc_check(!pci_get_class(ISA_BRIDGE_CLASS, pci_get_class(ISA_BRIDGE_CLASS, NULL)), "the class walk ends");
+	pc_check(pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(2, 0)) == dev, "the bound function is found by address");
+	pci_read_config_dword(bridge, HOST_BRIDGE_MCHBAR, &word);
+	pc_check(word == HOST_BRIDGE_MCHBAR_VALUE, "reads go to the host bridge");
+	pc_check(pci_write_config_dword(bridge, HOST_BRIDGE_MCHBAR, 0) == -EPERM && writes == 0,
+		 "writes to the host bridge are refused");
+	pci_set_master(bridge);
+	pc_check(writes == 0, "bus mastering is never set on the host bridge");
+	pci_bus_read_config_word(&bus, PCI_DEVFN(0, 0), 2, &half);
+	pc_check(half == 0x5904, "bus accessors reach the addressed function");
+	pc_check(pci_bus_read_config_word(&bus, PCI_DEVFN(4, 0), 0, &half) == -ENODEV && half == 0xffff,
+		 "bus accessors never answer for an unknown function");
+}
+
 int harness_main(void)
 {
 	static struct pci_dev dev;
@@ -189,6 +247,7 @@ int harness_main(void)
 	test_saved_state(&dev);
 	test_presence(&dev);
 	test_link(&dev);
+	test_chipset_window(&dev);
 	out("pci: result pass=");
 	out_num(passed);
 	out(" fail=");
