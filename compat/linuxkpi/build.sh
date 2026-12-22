@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Builds the DRM base module and one Linux DRM driver on it, both checked and signed: <out>/linuxkpi.{o,omod}, <out>/<driver>_drv.{o,omod}.
 # Env: LKPI_TEST_PCI_ID=<vendor>,<device>,<class> (test packages only: the driver sees this id instead of the bound function's), LKPI_SHIM (shim directory), LKPI_TREE (tree the caller already verified), LKPI_BASE_OBJS, LKPI_DRV_OBJS (keep the objects of
-# the base module, of the driver here).
+# the base module, of the driver here), LKPI_FW_FILES (firmware the module pins; <driver>_drv.fw lists name:sha256 for mkpkg).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="${1:?usage: build.sh <output-dir> [bochs|fakegc|fakeuapi|i915]}"
@@ -31,6 +31,11 @@ lkpi_drm_link_base "$BASE" "$OUT/linuxkpi.o"
 # shellcheck disable=SC2086 # a word list
 DRV=${LKPI_DRV_OBJS:-$W/drv}
 lkpi_objs $kind "$DRV" $units
+if [ -n "${LKPI_FW_FILES:-}" ]; then
+	# shellcheck disable=SC2086 # a word list
+	bash compat/linuxkpi/fwpins.sh "$W/lkpi_fw_table.h" $LKPI_FW_FILES > "$OUT/${DRIVER}_drv.fw"
+	export LKPI_FW_INC="$W"
+fi
 lkpi_cc_drvmain "$DRV/drvmain.o" "$entry"
 ld -r -o "$OUT/${DRIVER}_drv.o" "$DRV"/*.o
 python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --ksym kernel/lib/ksym.fi \

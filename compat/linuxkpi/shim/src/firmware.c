@@ -2,6 +2,7 @@
 // Firmware registry of the shared runtime: blobs the kernel served (k_fwreq, sha256-pinned) or the module embedded,
 // looked up by basename because drivers ask with their Linux path ("amdgpu/renoir_dmcub.bin").
 #include "lkpi_common.h"
+#include "fw_pins.h"
 #include <linux/firmware.h>
 #include <linux/workqueue.h>
 #include <linux/slab.h>
@@ -61,6 +62,25 @@ int lkpi_firmware_load(const char *name, const unsigned char *hash, size_t cap)
 	}
 	fw_registry[fw_count - 1].frames = frames;
 	return 0;
+}
+
+/* Fails only when the store served nothing: drivers probe several blob versions and live with one. */
+int lkpi_firmware_load_pins(const struct lkpi_fw_pin *pins, unsigned int count)
+{
+	unsigned int i;
+	unsigned int loaded = 0;
+	int rc = -ENOENT;
+
+	for (i = 0; i < count; i++) {
+		int one = lkpi_firmware_load(pins[i].name, pins[i].hash, pins[i].cap);
+
+		if (one)
+			rc = one;
+		else
+			loaded++;
+	}
+	_printk("lkpi: firmware %u of %u pinned files served\n", loaded, count);
+	return loaded ? 0 : rc;
 }
 
 void lkpi_firmware_clear(void)

@@ -153,8 +153,6 @@ bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_tx_assign_seq(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_apcaps_apply(struct lkpi_wifi_hw *w);
 void lkpi_napi_run(void);
-int lkpi_firmware_register(const char *name, const void *data, size_t size);
-void lkpi_firmware_clear(void);
-int lkpi_firmware_load(const char *name, const unsigned char *hash, size_t cap);
+#include "fw_pins.h"
 
 #endif

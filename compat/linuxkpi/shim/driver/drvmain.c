@@ -3,8 +3,12 @@
 // of a KMS driver to the kernel and /dev/dri to a render driver. The build names the driver's init/exit pair (LKPI_DRIVER_INIT/EXIT, see linux/module.h).
 #include "../src/lkpi.h"
 #include "../src/lkpi_common.h"
+#include "../src/fw_pins.h"
 #include <linux/pci.h>
 #include <osum/drmrt.h>
+#ifdef LKPI_FIRMWARE_PINS
+#include "lkpi_fw_table.h"
+#endif
 
 int LKPI_DRIVER_INIT(void);
 void LKPI_DRIVER_EXIT(void);
@@ -27,6 +31,14 @@ static void report_chipset(void)
 		isa ? isa->vendor : 0, isa ? isa->device : 0);
 }
 
+static void serve_firmware(void)
+{
+#ifdef LKPI_FIRMWARE_PINS
+	/* A missing blob is not fatal: the driver decides what works without it, as on Linux. */
+	(void)lkpi_firmware_load_pins(lkpi_fw_pins, ARRAY_SIZE(lkpi_fw_pins));
+#endif
+}
+
 int lkpi_module_init(u64 state)
 {
 	int rc = lkpi_pci_attach(state);
@@ -40,9 +52,12 @@ int lkpi_module_init(u64 state)
 	lkpi_pci_chipset_window(read_chipset);
 	report_chipset();
 	lkpi_intel_stolen_reserve();
+	serve_firmware();
 	rc = LKPI_DRIVER_INIT();
-	if (rc)
+	if (rc) {
+		lkpi_firmware_clear();
 		return rc;
+	}
 	rc = lkpi_probe_or_teardown(lkpi_module_exit, state);
 	if (rc)
 		return rc;
@@ -57,4 +72,5 @@ void lkpi_module_exit(u64 state)
 	(void)state;
 	lkpi_drm_files_detach();
 	LKPI_DRIVER_EXIT();
+	lkpi_firmware_clear();
 }

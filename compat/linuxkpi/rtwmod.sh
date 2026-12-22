@@ -15,17 +15,8 @@ lkpi_driver_flags "$DRIVER"
 TREE=$(bash compat/linuxkpi/fetch.sh "$DRIVER" "$W/fetch")
 mkdir -p "$OUT"
 FW_FILE="${RTW_FW_FILE:-$(bash compat/linuxkpi/fetch.sh fw-rtw8852b "$W/fw")}"
-FW_NAME=$(basename "$FW_FILE")
-FW_HASH=$(sha256sum "$FW_FILE" | cut -d' ' -f1)
-FW_SIZE=$(stat -c %s "$FW_FILE")
 mkdir -p "$W/fwinc"
-python3 -I - "$W/fwinc/rtw_fwinfo.h" "$FW_NAME" "$FW_HASH" "$FW_SIZE" <<'PY'
-import sys
-path, name, digest, size = sys.argv[1:5]
-cap = (int(size) + 0xFFFFF) & ~0xFFFFF
-body = ", ".join("0x" + digest[i:i + 2] for i in range(0, 64, 2))
-open(path, "w").write('#define RTW_FW_NAME "%s"\n#define RTW_FW_CAP %d\nstatic const unsigned char rtw_fw_hash[32] = { %s };\n' % (name, cap, body))
-PY
+bash compat/linuxkpi/fwpins.sh "$W/fwinc/lkpi_fw_table.h" "$FW_FILE" > "$OUT/rtw89.fw"
 shim_objs=(); drv_objs=()
 for name in $LKPI_WIFI_MODULE_SOURCES; do
 	"$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$SHIM/src/$name.c" -o "$W/shim_$name.o"
@@ -57,4 +48,3 @@ python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --
 	"$OUT/linuxkpiwifi.o" "$OUT/rtw89.o"
 python3 -I tools/module/mkomod.py build "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
 python3 -I tools/module/mkomod.py build "$OUT/rtw89.o" "$OUT/rtw89.omod" --name rtw89 --abi 1
-printf '%s:%s\n' "$FW_NAME" "$FW_HASH" > "$OUT/rtw89.fw"

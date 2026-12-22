@@ -2,7 +2,7 @@
 #include "../src/wifi.h"
 #include "rtw_diag.h"
 #include "rtw_scan.h"
-#include "rtw_fwinfo.h"
+#include "lkpi_fw_table.h"
 
 #define RTW_PUMP_ROUNDS 3000
 
@@ -17,7 +17,7 @@ int lkpi_module_init(u64 state)
 
 	if (rc)
 		return rc;
-	rc = lkpi_firmware_load(RTW_FW_NAME, rtw_fw_hash, RTW_FW_CAP);
+	rc = lkpi_firmware_load_pins(lkpi_fw_pins, ARRAY_SIZE(lkpi_fw_pins));
 	if (rc)
 		return rc;
 	rc = lkpi_init_rtw89_8852be_driver_init();

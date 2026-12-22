@@ -15,25 +15,15 @@ lkpi_driver_flags "$DRIVER"
 TREE=$(bash compat/linuxkpi/fetch.sh "$DRIVER" "$W/fetch")
 mkdir -p "$OUT"
 FW_ROWS="${IWL_FW_ROWS:-fw-iwlwifi-8265}"
-FW_PINS=()
+fw_files=()
 for row in $FW_ROWS; do
 	if [ -n "${IWL_FW_FILE:-}" ]; then fw_file="$IWL_FW_FILE"; else fw_file=$(bash compat/linuxkpi/fetch.sh "$row" "$W/fw-$row"); fi
 	mkdir -p "$OUT/fw"
 	cp "$fw_file" "$OUT/fw/"
-	FW_PINS+=("$(basename "$fw_file"):$(sha256sum "$fw_file" | cut -d' ' -f1):$(stat -c %s "$fw_file")")
+	fw_files+=("$fw_file")
 done
 mkdir -p "$W/fwinc"
-python3 -I - "$W/fwinc/iwl_fwinfo.h" "${FW_PINS[@]}" <<'PY'
-import sys
-path = sys.argv[1]
-entries = []
-for pin in sys.argv[2:]:
-    name, digest, size = pin.split(":")
-    cap = (int(size) + 0xFFFFF) & ~0xFFFFF
-    body = ", ".join("0x" + digest[i:i + 2] for i in range(0, 64, 2))
-    entries.append('\t{ "%s", %d, { %s } },' % (name, cap, body))
-open(path, "w").write("struct iwl_fw_pin {\n\tconst char *name;\n\tunsigned long cap;\n\tunsigned char hash[32];\n};\nstatic const struct iwl_fw_pin iwl_fw_pins[] = {\n%s\n};\n" % "\n".join(entries))
-PY
+bash compat/linuxkpi/fwpins.sh "$W/fwinc/lkpi_fw_table.h" "${fw_files[@]}" > "$OUT/iwlwifi.fw"
 shim_objs=(); drv_objs=()
 DEBUG_FLAGS=()
 PUMP_FLAGS=()
@@ -70,4 +60,3 @@ python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --
 	"$OUT/linuxkpiwifi.o" "$OUT/iwlwifi.o"
 python3 -I tools/module/mkomod.py build "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
 python3 -I tools/module/mkomod.py build "$OUT/iwlwifi.o" "$OUT/iwlwifi.omod" --name iwlwifi --abi 1
-for pin in "${FW_PINS[@]}"; do IFS=: read -r fw_name fw_hash _ <<<"$pin"; printf '%s:%s\n' "$fw_name" "$fw_hash"; done > "$OUT/iwlwifi.fw"

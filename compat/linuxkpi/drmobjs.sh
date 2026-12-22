@@ -49,7 +49,9 @@ lkpi_drm_runtime_objs() {
 lkpi_cc_drvmain() {
 	local test_id=()
 	[ -z "${LKPI_TEST_PCI_ID:-}" ] || test_id=("-DLKPI_TEST_PCI_ID=$LKPI_TEST_PCI_ID")
-	"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${test_id[@]}" "-DLKPI_DRIVER_INIT=lkpi_init_$2_init" "-DLKPI_DRIVER_EXIT=lkpi_exit_$2_exit" \
+	local fw=()
+	[ -z "${LKPI_FW_INC:-}" ] || fw=(-DLKPI_FIRMWARE_PINS "-I$LKPI_FW_INC")
+	"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${test_id[@]}" "${fw[@]}" "-DLKPI_DRIVER_INIT=lkpi_init_$2_init" "-DLKPI_DRIVER_EXIT=lkpi_exit_$2_exit" \
 		-c "$LKPI_SET_SHIM/driver/drvmain.c" -o "$1"
 }
 
