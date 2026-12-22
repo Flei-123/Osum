@@ -6,6 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
 . tools/lib/firnenv.sh
+. tools/stdenv/oldshell.sh
 export FIRNLIB="$(pwd)/lib"
 
 PROGS="sh env cat echo grep wc head which xargs su sleep"
@@ -144,20 +145,7 @@ else
 fi
 
 echo "== 4. counter-proof: the old lookup (/bin/ only) =="
-cp -r kernel/user "$T/old-user"
-python3 -I - "$T/old-user/cmdsearch.fi" <<'PY' && ok "mutant applied" || bad "mutant does not apply"
-import sys
-path = sys.argv[1]
-text = open(path).read()
-anchor, result = "static mut tried:", "        list = stdenv.system_path()\n    }\n    return list\n"
-if anchor not in text or result not in text:
-    sys.exit(1)
-text = text.replace(anchor, 'static mut OLD_BIN: [u8; 5] = "/bin\\0"\n' + anchor, 1)
-text = text.replace(result, "        list = stdenv.system_path()\n    }\n    return (&OLD_BIN[0 as usize]) as u64\n", 1)
-open(path, "w").write(text)
-PY
-"$FIRNC" -c "$T/old-user/sh.fi" -o "$T/old.o" > "$T/old.log" 2>&1 \
-    && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$T/bin/sh.elf" "$T/bin/crt.o" "$T/old.o" >> "$T/old.log" 2>&1 \
+build_old_shell "$T" "$T/bin/crt.o" "$T/bin/sh.elf" > "$T/old.log" 2>&1 \
     && ok "old shell builds" || { bad "old shell build"; head -5 "$T/old.log"; }
 image "$T/disk.img" && run_guest "$T/old.txt"
 transcript "$T/old.txt" > "$T/old.got"
