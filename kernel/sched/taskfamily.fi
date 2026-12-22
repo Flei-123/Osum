@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Parent and child are relations between PROCESSES (thread groups), not between tasks: T_PARENT of a new task
+// holds the slot of the creating process' group leader, so every thread of a process sees the same children
+// (node-pty forks on one thread and waits for the child on another).
+
+import lib.kstate
+import lib.kstate.ksproc
+import sched.taskconst
+import sched.taskslot
+
+export { process_of, parent_of, is_child }
+
+// Slot of the group leader of task `t`; `t` itself for a process, a kernel task or a leader that is gone.
+fn process_of(state: u64, t: u64) -> u64 {
+    let group: u64 = taskslot.tget(state, t, taskconst.T_TGID)
+    if group == 0 || group == taskslot.tget(state, t, taskconst.T_PID) {
+        return t
+    }
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
+            && taskslot.tget(state, i, taskconst.T_PID) == group {
+            return i
+        }
+        i = i + 1
+    }
+    return t
+}
+
+// Slot of the parent of the process that task `t` belongs to.
+fn parent_of(state: u64, t: u64) -> u64 {
+    return taskslot.tget(state, process_of(state, t), taskconst.T_PARENT)
+}
+
+// Is `child` waitable for process `proc` (a process_of() result)? The process' own threads carry its leader in
+// T_PARENT too, but wait4 never reports them; threads of a dead group that fell to init are reaped by init.
+fn is_child(state: u64, child: u64, proc: u64) -> bool {
+    if taskslot.tget(state, child, taskconst.T_PARENT) != proc {
+        return false
+    }
+    let group: u64 = taskslot.tget(state, child, taskconst.T_TGID)
+    return group == 0 || group != taskslot.tget(state, proc, taskconst.T_TGID)
+        || group == taskslot.tget(state, child, taskconst.T_PID)
+}
