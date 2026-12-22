@@ -20,7 +20,7 @@ D=$(mktemp -d); osum_tmp_guard "" "$D"; trap 'rm -rf "$D"; summary_guard' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-fin() { [ -z "${LOAD_KEEP:-}" ] || { mkdir -p "$LOAD_KEEP" && cp "$D"/*.klar "$D"/*.trace "$D"/r-*.txt "$LOAD_KEEP"/ 2>/dev/null; }; summary_emit "$pass" "$fail" 20; exit $?; }
+fin() { [ -z "${LOAD_KEEP:-}" ] || { mkdir -p "$LOAD_KEEP" && cp "$D"/*.klar "$D"/*.trace "$D"/r-*.txt "$LOAD_KEEP"/ 2>/dev/null; }; summary_emit "$pass" "$fail" 22; exit $?; }
 has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there" || ok "$3"; }
 SHIM=compat/linuxkpi/shim
@@ -84,4 +84,6 @@ head -1 "$D/edu.trace" | grep -qi "addr 0x[0-9a-f]*$VGPU_CHECK .*size" && ok "vm
 has "$D/vm.klar" "$STOP" "vm: probe stops at the 2 MiB register window (the edu BAR has 1 MiB)"
 hasnot "$D/vm.klar" "lkpi: WARNING" "vm: Linux complains about nothing on the way out"
 [ "$(grep -aoF "$FOUND" "$D/vm.klar" | wc -l)" -ge 2 ] && ok "vm: a second load runs the whole probe again" || bad "vm: the package cannot be loaded again"
+has "$D/vm.klar" "load lkpi-i915 failed" "vm: drvctl reports the failed probe as a failed load"
+hasnot "$D/vm.klar" "load lkpi-i915 ok" "vm: no success answer for a probe that failed"
 fin
