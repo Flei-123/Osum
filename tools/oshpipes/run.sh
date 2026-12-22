@@ -232,10 +232,10 @@ check_case t3 "&&, ||, background jobs, background pipelines, wait"
 check_case t4 "a command that lives in another package's bin directory (jarvisctl in jarvisd) is found"
 
 mutant() {
-    local name=$1 label=$2 pattern=$3 replacement=$4 case=$5
-    local msrc="$TMPD/user/sh-$name.fi" rc
-    [ -d "$TMPD/user" ] || cp -r kernel/user "$TMPD/user"
-    python3 -I - "$pattern" "$replacement" kernel/user/sh.fi "$msrc" <<'PY' || { bad "$label: mutation does not apply"; return; }
+    local name=$1 label=$2 pattern=$3 replacement=$4 case=$5 file=${6:-sh.fi}
+    local dir="$TMPD/user-$name" rc
+    cp -r kernel/user "$dir"
+    python3 -I - "$pattern" "$replacement" "kernel/user/$file" "$dir/$file" <<'PY' || { bad "$label: mutation does not apply"; return; }
 import sys
 pattern, replacement, source, out = sys.argv[1:5]
 text = open(source).read()
@@ -243,7 +243,7 @@ if pattern not in text:
     sys.exit(1)
 open(out, "w").write(text.replace(pattern, replacement, 1))
 PY
-    build_prog "sh-$name" "$msrc" "$TMPD/sh-$name.elf" \
+    build_prog "sh-$name" "$dir/sh.fi" "$TMPD/sh-$name.elf" \
         || { bad "$label: mutant does not build"; head -4 "$TMPD/e-sh-$name" | sed 's/^/        /'; return; }
     build_image "$TMPD/mut.img" "$TMPD/sh-$name.elf" || { bad "$label: mutant image failed"; return; }
     run_case "$MUTANT_TIMEOUT" "$TMPD/k.mb" "$TMPD/mut.img" "mut-$name" "sh /t/$case.sh;exit"
@@ -276,7 +276,7 @@ mutant noand "&& treated as ;" \
     "skip = (sep == K_AND && status != 0) ||" "skip = false ||" t3
 
 mutant nopkgowner "package commands looked up only under their own name" \
-    "shpkg.owner(cmd)" "cmd" t4
+    "owner(cmd))" "cmd)" t4 cmdsearch.fi
 
 echo "OSHPIPES: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

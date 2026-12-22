@@ -46,6 +46,9 @@ static mut line: [u8; 4096] = [0 as u8; 4096]
 static mut words: [u8; 32768] = [0 as u8; 32768]
 static mut tok_kind: [u64; 512] = [0 as u64; 512]
 static mut tok_at: [u64; 512] = [0 as u64; 512]
+// 1: the word was (partly) quoted, so `for` must not split it at blanks.
+static mut tok_quoted: [u64; 512] = [0 as u64; 512]
+static mut quoted: u64 = 0
 static mut ntok: u64 = 0
 static mut wat: u64 = 0
 static mut word_start: u64 = 0
@@ -323,6 +326,7 @@ fn push_tok(kind: u64, at: u64) {
     }
     tok_kind[ntok as usize] = kind
     tok_at[ntok as usize] = at
+    tok_quoted[ntok as usize] = quoted
     ntok = ntok + 1
 }
 
@@ -548,6 +552,7 @@ fn tokenize() -> bool {
             i = lex_err(i)
         } else {
             word_start = wat
+            quoted = 0
             var bare_all: bool = false
             i = tilde(i)
             var open: bool = true
@@ -556,6 +561,7 @@ fn tokenize() -> bool {
                 if is_break(d) {
                     open = false
                 } else if d == 39 {
+                    quoted = 1
                     i = i + 1
                     while ch(i) != 39 && ch(i) != 0 {
                         put_word(ch(i))
@@ -567,6 +573,7 @@ fn tokenize() -> bool {
                     }
                     i = i + 1
                 } else if d == 34 {
+                    quoted = 1
                     i = i + 1
                     while ch(i) != 34 && ch(i) != 0 {
                         if ch(i) == 92 {
@@ -595,6 +602,8 @@ fn tokenize() -> bool {
                     }
                     i = i + 1
                 } else if is_all_at(i) {
+                    // Unquoted `$@` outside quotes keeps one word per parameter here too.
+                    quoted = 1
                     bare_all = posargs.count() < 2
                     put_all(true)
                     i = i + 2
@@ -1935,7 +1944,7 @@ fn do_for(i: u64, to: u64) -> u64 {
         var going: bool = true
         while going {
             let c: u64 = (*((p + j) as *mut u8)) as u64
-            if c == 0 || c == 32 || c == 9 {
+            if c == 0 || ((c == 32 || c == 9) && tok_quoted[k as usize] == 0) {
                 if any && n < FORMAX && used + 1 < FORBUF {
                     buf[(used) as usize] = 0 as u8
                     used = used + 1
