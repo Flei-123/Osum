@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Loader to desktop in one picture: the loader's logo stays on the screen while the kernel boots, only the spinner
 # moves, then the desktop replaces it. KSPLASH_KERNEL / KSPLASH_STICK reuse a built kernel or stick image;
-# KSPLASH_KEEP=<dir> keeps the recorded frames, KSPLASH_ONLY="default scene diag off" picks cases.
+# KSPLASH_KEEP=<dir> keeps the recorded frames, KSPLASH_ONLY="default scene diag ramback off" picks cases.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand-env.sh
@@ -59,7 +59,7 @@ wanted() {
 check_direct() {
     local name=$1
     grep -q "^direct=True" "$D/$name.judge" && ok "$name: logo stays until the desktop, no wipe or black frame" || bad "$name: screen wiped or changed between loader and desktop"
-    grep -aq "boot splash handed over, client painted: 1" "$D/$name.txt" && ok "$name: handed over by the desktop's first full paint" || bad "$name: handover missing or only by timeout"
+    grep -aq "boot splash handed over, screen ready: 1" "$D/$name.txt" && ok "$name: handed over when the first screen reported ready" || bad "$name: handover missing or only by timeout"
 }
 
 case_default() {
@@ -78,10 +78,20 @@ case_scene() {
     grep -aq " bsk=1" "$D/scene.txt" && ! grep -aq "first frame, ms after the loader frame" "$D/scene.txt" && ok "scene: kernel keeps the loader scene and adds no second animation" || bad "scene: kernel animated over a loader scene"
 }
 
-# A stuck boot shows its stick diagnostics below the spinner; the logo stays.
+# A stuck boot shows its stick diagnostics below the spinner; the splash stays until the desktop.
 case_diag() {
     record diag "" " bsydiag=500" || return
-    python3 tools/ksplash/check.py diag "$D/diag.frames" | sed 's/^/    /' | grep -q "diag=True" && ok "diag: stick diagnostics appear and the logo stays" || bad "diag: diagnostics missing or logo wiped"
+    python3 tools/ksplash/check.py diag "$D/diag.frames" > "$D/diag.verdict"
+    sed 's/^/    /' "$D/diag.verdict"
+    grep -q "^diag=True" "$D/diag.verdict" && ok "diag: stick diagnostics appear and the splash stays" || bad "diag: diagnostics missing or splash wiped"
+    grep -aq "boot splash handed over, screen ready: 1" "$D/diag.txt" && ok "diag: the splash lasts until the first screen" || bad "diag: handover missing or only by timeout"
+}
+
+# External back buffer (ramback, stand-in for Intel igback): flips stay withheld until handover, then present cleanly.
+case_ramback() {
+    record ramback "" " ramback" || return
+    check_direct ramback
+    grep -aq "^ramback: ok" "$D/ramback.txt" && grep -aq "ramback: presented=" "$D/ramback.txt"         && ! grep -aq "^ramback: no present" "$D/ramback.txt"         && ok "ramback: external back buffer presents after handover without watchdog fallback"         || bad "ramback: external back buffer missing, idle or fell back"
 }
 
 # Counter-proof: without the handoff word the kernel clears the screen, and the judge has to say so.
@@ -94,6 +104,7 @@ case_off() {
 wanted default && case_default
 wanted scene && case_scene
 wanted diag && case_diag
+wanted ramback && case_ramback
 wanted off && case_off
 echo "ksplash: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

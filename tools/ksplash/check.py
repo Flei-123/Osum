@@ -135,15 +135,18 @@ def judge(outdir):
 
 
 def diagnostics(outdir):
-    """Some frame keeps everything above the spinner and shows text below it."""
+    """Text appears below the spinner while everything above it stays, until the desktop replaces both."""
     states, _, box = load_states(outdir)
     above = (0, 0, states[0].width, box[1])
     below = (0, box[3], states[0].width, states[0].height)
     logo = states[0].crop(above).tobytes()
+    final = states[-1]
     shown = logo_present(states[0], box) and any(
         s.crop(above).tobytes() == logo and lit_count(s, below) >= TEXT_LIT_MIN for s in states[1:])
-    print("diag=%s" % shown)
-    return shown
+    strays = [i for i, s in enumerate(states[1:], 1)
+              if s.crop(above).tobytes() != logo and differing_share(s, final) > DESKTOP_DIFF_MAX]
+    print("diag=%s text=%s stray states %s of %d" % (shown and not strays, shown, strays[:8], len(states)))
+    return shown and not strays
 
 
 if __name__ == "__main__":
