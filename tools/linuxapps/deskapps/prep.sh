@@ -14,6 +14,8 @@ SET=$REPO/tools/linuxapps/lxstore/sets/libreoffice.tsv
 mkdir -p "$WD/run"
 glibc_root_alpine "$WD/root"
 glibc_root_runtime "$WD" "$WD/root"
+# The guest runs under QEMU user networking, whose resolver is not the one of this host.
+echo "nameserver 10.0.2.3" > "$WD/root/etc/resolv.conf"
 if [ -z "${DESKAPPS_NO_OFFICE:-}" ]; then
     python3 -I "$REPO/tools/linuxapps/lxstore/debset.py" stage "$SET" "$WD/office" --cache "$WD/debcache"
     cp -a "$WD/office/." "$WD/root/"

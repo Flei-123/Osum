@@ -36,10 +36,12 @@ time_window() {
     if more_windows_than "$before"; then after=$((SECONDS - started)); fi
     echo "$1 window_after_s=$after" >> "$SHOTS/timing.txt"
 }
-# A per-app steps file drives the app (dialogs, save, reopen); without one, two keys are typed.
+# A steps file (per app, else default.steps) drives the app: dialogs, save, reopen. Without one, two keys are typed.
 drive() {
-    if [ -n "$STEPS_DIR" ] && [ -r "$STEPS_DIR/$1.steps" ]; then
-        sed "s#@SHOT@#$SHOTS/$1#g" "$STEPS_DIR/$1.steps" > "$SHOTS/$1.steps"
+    local file="$STEPS_DIR/$1.steps"
+    [ -r "$file" ] || file="$STEPS_DIR/default.steps"
+    if [ -n "$STEPS_DIR" ] && [ -r "$file" ]; then
+        sed "s#@SHOT@#$SHOTS/$1#g;s#@NAME@#$1#g" "$file" > "$SHOTS/$1.steps"
         python3 -I "$HERE/sendkeys.py" "$SOCK" --file "$SHOTS/$1.steps"
     else
         for key in h i; do mon "sendkey $key"; sleep 1; done
