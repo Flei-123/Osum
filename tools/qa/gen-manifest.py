@@ -33,9 +33,9 @@ GATE_AREAS = {
     "apps": "k11 k13 k16 k18 account actionbus presence social store update ota install usbimg stick init logind svclog multiuser "
             "clip2 print handle async entry loader",
     "net": "net keepalive netzplus netzui netview netmon hwnet tunnel sshd wlan sync poll ebpf sockmax",
-    "fs": "ofs3 fsrobust jfault fremdfs k14 disks storage mem oom hardening",
+    "fs": "ofs3 fsrobust fsstall jfault fremdfs k14 disks storage mem oom hardening",
     "core": "smp multicore execsmp elfsmp kernel osum core freestanding guard kvm hv pci ahci aml arm metal metal2 caps boot "
-            "mem oom zreap time vsync suspend",
+            "mem oom zreap time vsync suspend fsstall",
     "drv": "hid hidpunkte hidweg hotplug hda s3 s3dev s3smp powermon power gpu3d k17 aesni avx",
     "libc": "posix unix userland dynlader module operation protocol systembus struktur e2e",
     "crypto": "krypto argon vault xtstafel geraetekey codec pdf",

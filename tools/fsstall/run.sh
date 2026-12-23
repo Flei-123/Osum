@@ -8,7 +8,8 @@
 #
 # usage: bash tools/fsstall/run.sh        (run it through /root/jarvis/bin/heavy)
 #        KERNEL=<k.mb> measures an already built kernel; SECS, WRITERS, IOPS,
-#        BPS shape the load.
+#        BPS shape the load; LIMIT_*_MS are the latency bounds.
+# Counter-proof: KERNEL=<kernel of a main without the fair L_FS> turns it red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
@@ -19,6 +20,10 @@ WRITERS=${WRITERS:-3}
 FILE_MIB=${FILE_MIB:-8}
 IOPS=${IOPS:-200}
 BPS=${BPS:-4194304}
+LIMIT_BEAT_MS=${LIMIT_BEAT_MS:-1500}
+LIMIT_LS_MS=${LIMIT_LS_MS:-1500}
+LIMIT_EXEC_MS=${LIMIT_EXEC_MS:-2000}
+LIMIT_WRITE_MS=${LIMIT_WRITE_MS:-2500}
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
 
@@ -49,8 +54,34 @@ timeout $((SECS * 4 + 180)) $QEMU_X86 -machine q35 -cpu max -m 512 -smp 4 -kerne
     -drive "file=$D/root.img,format=raw,if=none,id=d0,throttling.iops-total=$IOPS,throttling.bps-total=$BPS" \
     -device ahci,id=a0 -device ide-hd,drive=d0,bus=a0.0 \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
-rc=$?
 sed -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' -e 's/\r//g' "$D/serial.txt" > "$D/serial.clean"
-echo "qemu rc=$rc"
-grep -a "^fsstall:\|^fslock\.\|lock: stuck\|panic" "$D/serial.clean"
+grep -a "^fsstall:\|^fslock\." "$D/serial.clean"
 [ -n "${KEEP_LOG:-}" ] && cp "$D/serial.clean" "$KEEP_LOG"
+
+pass=0
+fail=0
+ok() { echo "  ok   $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
+# Worst latency of one role; the writers report one line each.
+bounded() {
+    local worst
+    worst=$(grep -a "^fsstall: $1 max_ms=" "$D/serial.clean" | sed 's/.*max_ms=\([0-9]*\).*/\1/' | sort -n | tail -1)
+    if [ -n "$worst" ] && [ "$worst" -le "$2" ]; then
+        ok "$1 is bounded by $2 ms"
+    else
+        bad "$1 took ${worst:-no result} ms, limit $2 ms"
+    fi
+}
+
+if grep -qa "^fsstall: done" "$D/serial.clean" && ! grep -qa "^fsstall: .* failed" "$D/serial.clean"; then
+    ok "load and probes ran to the end"
+else
+    bad "load or probes did not finish"
+fi
+if grep -qa "lock: stuck\|panic" "$D/serial.clean"; then bad "kernel reports a stuck lock or panic"; else ok "no stuck lock, no panic"; fi
+bounded heartbeat "$LIMIT_BEAT_MS"
+bounded ls "$LIMIT_LS_MS"
+bounded exec "$LIMIT_EXEC_MS"
+bounded write "$LIMIT_WRITE_MS"
+echo "FSSTALL: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]
