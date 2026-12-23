@@ -80,6 +80,20 @@ int main(void)
     CHECK("mkdir_twice_eexist", r != 0 && errno == EEXIST, "r %d errno %d %s", r, errno, strerror(errno));
     errno = 0; r = mkdir("/tmp/fo/nodir2/sub", 0777);
     CHECK("mkdir_in_missing_dir_enoent", r != 0 && errno == ENOENT, "r %d errno %d %s", r, errno, strerror(errno));
+    /* Mode bits gate existing files only: a new 0444 file is writable through the creating fd.
+     * Checked as a normal user, root would pass anyway. */
+    mkdir("/tmp/fo/pub", 0777); chmod("/tmp/fo/pub", 0777);
+    pid_t u = fork();
+    if (u == 0) {
+        setgid(1000); setuid(1000);
+        errno = 0; fd = open("/tmp/fo/pub/obj", O_RDWR | O_CREAT | O_EXCL, 0444);
+        CHECKC("user_create_excl_0444", fd >= 0);
+        if (fd >= 0) { errno = 0; CHECKC("user_write_0444_fd", write(fd, "x", 1) == 1); close(fd); }
+        errno = 0; fd = open("/tmp/fo/pub/obj", O_WRONLY);
+        CHECK("user_reopen_0444_denied", fd < 0 && errno == EACCES, "fd %d errno %d", fd, errno);
+        _exit(0);
+    }
+    waitpid(u, NULL, 0);
     /* vfork + exit/exec: musl vfork() is the vfork syscall; busybox xargs/timeout use it */
     pid_t p = vfork();
     if (p == 0) _exit(7);
