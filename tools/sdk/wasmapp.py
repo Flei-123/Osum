@@ -130,8 +130,13 @@ def abi_violations(wasm, abi_list):
 
 
 def project_info(project):
+    return project_info_file(os.path.join(project, "INFO"))
+
+
+def project_info_file(path):
+    """`key=value` lines of an INFO-style file."""
     fields = {}
-    for line in open(os.path.join(project, "INFO"), encoding="utf-8"):
+    for line in open(path, encoding="utf-8"):
         if "=" in line and not line.startswith("#"):
             key, value = line.rstrip("\n").split("=", 1)
             fields[key.strip()] = value.strip()
@@ -178,6 +183,20 @@ def bundle_info(project, fields):
     return "\n".join(out) + "\n"
 
 
+def write_symbol(project, bundle):
+    """The launcher reads `symbol` (rastered pictures), never the SVG: render it here as the image build does."""
+    svg = os.path.join(project, "symbol.svg")
+    if not os.path.isfile(svg):
+        print("osdk: %s has no symbol.svg (the app icon)" % project)
+        return False
+    sys.path.insert(0, os.path.join(ROOT, "tools", "svg"))
+    import mkapps
+    with open(os.path.join(bundle, "symbol"), "wb") as f:
+        f.write(mkapps.symbol_file(svg))
+    shutil.copyfile(svg, os.path.join(bundle, "symbol.svg"))
+    return True
+
+
 def build_bundle(project, out, tc):
     """Writes <out>/apps/<short>.osp (INFO, app.wasm, symbol) and a signed dev .opk in <out>/feed. No `start`
     entry: the package manager links it to the system's wasmhost on install."""
@@ -188,9 +207,8 @@ def build_bundle(project, out, tc):
     if not build_wasm(project, tc, os.path.join(bundle, "app.wasm")):
         return None
     open(os.path.join(bundle, "INFO"), "w", encoding="utf-8").write(bundle_info(project, fields))
-    for name in ("symbol.txt", "symbol.svg"):
-        if os.path.exists(os.path.join(project, name)):
-            shutil.copyfile(os.path.join(project, name), os.path.join(bundle, name))
+    if not write_symbol(project, bundle):
+        return None
     seed = os.path.join(out, "dev.seed")
     feed = os.path.join(out, "feed")
     os.makedirs(feed, exist_ok=True)

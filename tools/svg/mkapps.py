@@ -4,9 +4,12 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keyline
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "k15"))
+import symjoin
 
 SIZE = 72
 ROW_SIZES = (44, 64)
@@ -19,6 +22,15 @@ def raster_osym(svg, size, out):
     img = Image.open(io.BytesIO(png)).convert("RGBA")
     with open(out, "wb") as f:
         f.write(b"OSYM" + size.to_bytes(4, "little") * 2 + img.tobytes("raw", "BGRA"))
+
+
+def symbol_file(svg):
+    """The octets of an app's `symbol` file: the SIZE picture joined with the row sizes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        raster_osym(svg, SIZE, os.path.join(tmp, "symbol.osym"))
+        for size in ROW_SIZES:
+            raster_osym(svg, size, os.path.join(tmp, "symbol%d.osym" % size))
+        return symjoin.joined(tmp)
 
 
 def write_normalized(src, dst, encoding):

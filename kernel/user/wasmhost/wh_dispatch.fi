@@ -31,12 +31,22 @@ fn host_call_start(h: *mut wh_imports.Host) -> u64 {
     return e
 }
 
-fn host_load_font(h: *mut wh_imports.Host, font_p: u64, font_n: usize) -> bool {
-    if (*h).f_alloc == 0 || (*h).f_font == 0 || font_n == 0 { return false }
+// Octets the guest takes ownership of (font, committed text) live in a firn_web_alloc block: the guest frees it.
+// Returns the guest address, 0 on failure.
+fn give_octets(h: *mut wh_imports.Host, src: u64, n: usize) -> u64 {
+    if (*h).f_alloc == 0 || n == 0 { return 0 }
     var e: u64 = 0
-    let dst: u64 = call_w(h, (*h).f_alloc, font_n as u64, 0, 0, 0, &e) & 0xFFFFFFFF
-    if e != 0 || dst == 0 || !wh_imports.in_mem(h, dst, font_n as u64) { return false }
-    rt.mem_copy(wh_imports.mem_ptr(h, dst), font_p, font_n)
+    let dst: u64 = call_w(h, (*h).f_alloc, n as u64, 0, 0, 0, &e) & 0xFFFFFFFF
+    if e != 0 || dst == 0 || !wh_imports.in_mem(h, dst, n as u64) { return 0 }
+    rt.mem_copy(wh_imports.mem_ptr(h, dst), src, n)
+    return dst
+}
+
+fn host_load_font(h: *mut wh_imports.Host, font_p: u64, font_n: usize) -> bool {
+    if (*h).f_font == 0 { return false }
+    let dst: u64 = give_octets(h, font_p, font_n)
+    if dst == 0 { return false }
+    var e: u64 = 0
     let ok: u64 = call_w(h, (*h).f_font, dst, font_n as u64, 0, 0, &e)
     return e == 0 && ok != 0
 }
@@ -91,13 +101,13 @@ fn host_key(h: *mut wh_imports.Host, down: u32, key_p: u64, key_n: usize, mods: 
     return call_w(h, (*h).f_key, down as u64, dst, key_n as u64, mods as u64, &e)
 }
 
-// Committed text (what a browser delivers as an `input` event); copied through the guest scratch buffer like keys.
+// Committed text (what a browser delivers as an `input` event). Never the key scratch buffer: firn_web_text frees
+// its octets, and freeing the scratch page let the guest's allocator hand it out again (random heap corruption).
 fn host_text(h: *mut wh_imports.Host, text_p: u64, text_n: usize) -> u64 {
-    if (*h).f_text == 0 || (*h).f_scratch == 0 || text_n == 0 || text_n > 128 { return 0 }
+    if (*h).f_text == 0 { return 0 }
+    let dst: u64 = give_octets(h, text_p, text_n)
+    if dst == 0 { return 0 }
     var e: u64 = 0
-    let dst: u64 = call_w(h, (*h).f_scratch, 0, 0, 0, 0, &e) & 0xFFFFFFFF
-    if e != 0 || !wh_imports.in_mem(h, dst, text_n as u64) { return 0 }
-    rt.mem_copy(wh_imports.mem_ptr(h, dst), text_p, text_n)
     let r: u64 = call_w(h, (*h).f_text, dst, text_n as u64, 0, 0, &e)
     if e != 0 { return 0 }
     return 1

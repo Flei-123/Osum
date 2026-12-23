@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// src/main.fi -- Tally (com.fleitec.tally): named counters, one .wasm for the browser and OrientOS.
+// Window and input only; the counters live in tally.fi. Every change is saved at once.
+import fui.app
+import fui.editor
+import fui.vlist
+import appkit.texts
+import services.svc
+import services.svcstore
+import std.rt
+import tally
+
+const DE: str = __include_str("locale/de.opmsg")
+const EN: str = __include_str("locale/en.opmsg")
+const STORE_KEY: str = "counters"
+const WINDOW_W: usize = 360
+const WINDOW_H: usize = 460
+const LIST_W: usize = 328
+const LIST_H: usize = 250
+// Rows a finger can hit.
+const TOUCH_ROW_H: usize = 40
+const NAME_W: usize = 210
+const NO_ROW: usize = 18446744073709551615
+
+static mut NAME: usize = 0
+static mut LIST: usize = 0
+static mut STATUS: usize = 0
+// Deleting cannot be undone: the first press only arms this row, the second one removes it.
+static mut ARMED: usize = NO_ROW
+
+fn status(a: *mut app.App, text: str) {
+    app.set_text(a, STATUS, text)
+}
+
+fn save(a: *mut app.App) {
+    var data: rt.Buf = rt.buf_new()
+    tally.encode(&data)
+    if svcstore.set(STORE_KEY, rt.buf_str(&data)) != svc.OK {
+        status(a, texts.tr("save-failed"))
+    }
+    rt.buf_free(&data)
+}
+
+fn load(a: *mut app.App) {
+    var data: rt.Buf = rt.buf_new()
+    let result: i32 = svcstore.get(STORE_KEY, &data)
+    if result == svc.OK && !tally.decode(rt.buf_str(&data)) {
+        status(a, texts.tr("load-failed"))
+    }
+    rt.buf_free(&data)
+}
+
+fn row(ud: u64, i: usize, r: *mut vlist.VRow) {
+    let name: str = tally.name_of(i)
+    rt.mem_copy((&(*r).text[0]) as u64, name.p as u64, name.length())
+    (*r).n = name.length()
+    var value: rt.Buf = rt.buf_new()
+    tally.push_value(&value, tally.value_of(i))
+    rt.mem_copy((&(*r).detail[0]) as u64, rt.buf_ptr(&value), rt.buf_len(&value))
+    (*r).dn = rt.buf_len(&value)
+    rt.buf_free(&value)
+}
+
+fn show(a: *mut app.App, selected: usize) {
+    app.vlist_set_count(a, LIST, tally.count())
+    if selected < tally.count() {
+        app.vlist_select(a, LIST, selected)
+    }
+    if tally.count() == 0 {
+        status(a, texts.tr("empty"))
+    }
+}
+
+// The chosen row, or NONE after telling the person to choose one.
+fn chosen_row(a: *mut app.App) -> usize {
+    ARMED = NO_ROW
+    let i: usize = app.vlist_selected(a, LIST)
+    if i >= tally.count() {
+        status(a, texts.tr("pick"))
+        return NO_ROW
+    }
+    status(a, " ")
+    return i
+}
+
+fn changed(a: *mut app.App) {
+    app.vlist_changed(a, LIST)
+    save(a)
+}
+
+fn add_counter(a: *mut app.App) {
+    ARMED = NO_ROW
+    let text: str = app.text(a, NAME)
+    if tally.count() >= tally.MAX_ITEMS {
+        status(a, texts.tr("full"))
+        return
+    }
+    if !tally.add(text) {
+        return
+    }
+    app.set_text(a, NAME, "")
+    status(a, " ")
+    show(a, tally.count() - 1)
+    save(a)
+}
+
+fn step(a: *mut app.App, delta: i64) {
+    let i: usize = chosen_row(a)
+    if i != NO_ROW {
+        tally.bump(i, delta)
+        changed(a)
+    }
+}
+
+fn plus(a: *mut app.App) {
+    step(a, 1 as i64)
+}
+
+fn minus(a: *mut app.App) {
+    step(a, 0 as i64 - 1 as i64)
+}
+
+fn reset(a: *mut app.App) {
+    let i: usize = chosen_row(a)
+    if i != NO_ROW {
+        tally.zero(i)
+        changed(a)
+    }
+}
+
+fn delete_counter(a: *mut app.App) {
+    let armed: usize = ARMED
+    let i: usize = chosen_row(a)
+    if i == NO_ROW {
+        return
+    }
+    if armed != i {
+        ARMED = i
+        status(a, texts.tr1("confirm-delete", "name", tally.name_of(i)))
+        return
+    }
+    status(a, texts.tr1("deleted", "name", tally.name_of(i)))
+    tally.remove(i)
+    var next: usize = i
+    if next >= tally.count() && next > 0 {
+        next = next - 1
+    }
+    show(a, next)
+    save(a)
+}
+
+fn activate(a: *mut app.App, id: usize, i: usize) {
+    step(a, 1 as i64)
+}
+
+fn key(a: *mut app.App, code: u32, mods: u32) -> bool {
+    if code == editor.KEY_ENTER && app.focused_field(a) == NAME {
+        add_counter(a)
+        return true
+    }
+    if code == editor.KEY_DELETE && app.focused_field(a) != NAME {
+        delete_counter(a)
+        return true
+    }
+    return false
+}
+
+fn character(ud: u64, ch: u32, mods: u32) -> bool {
+    let a: *mut app.App = ud as *mut app.App
+    if app.focused_field(a) == NAME {
+        return false
+    }
+    if ch == 43 as u32 {
+        plus(a)
+        return true
+    }
+    if ch == 45 as u32 {
+        minus(a)
+        return true
+    }
+    return false
+}
+
+fn no_key(ud: u64, code: u32, mods: u32) -> bool {
+    return false
+}
+
+fn build(a: *mut app.App) {
+    app.row(a)
+    NAME = app.entry(a, __str_copy(texts.tr("name-hint")))
+    app.set_width(a, NAME, NAME_W)
+    app.button(a, __str_copy(texts.tr("add")), add_counter)
+    app.end(a)
+    LIST = app.vlist_new(a, __str_copy(texts.tr("title")), LIST_W, LIST_H, 0, row, 0)
+    app.vlist_set_row_pt(a, LIST, TOUCH_ROW_H)
+    app.vlist_on_activate(a, LIST, activate)
+    app.row(a)
+    app.button(a, "-1", minus)
+    app.button(a, "+1", plus)
+    app.end(a)
+    app.row(a)
+    app.button(a, __str_copy(texts.tr("reset")), reset)
+    app.button(a, __str_copy(texts.tr("delete")), delete_counter)
+    app.end(a)
+    STATUS = app.label(a, " ", 0)
+}
+
+fn main() -> i32 {
+    // The app name keys the private storage (localStorage in a browser, /data/tally on OrientOS).
+    let named: i32 = svc.set_app("tally")
+    let de: bool = texts.tr_register("de", DE)
+    let en: bool = texts.tr_register("en", EN)
+    let selected: bool = texts.tr_select("")
+    let a: *mut app.App = app.window(__str_copy(texts.tr("title")), WINDOW_W, WINDOW_H)
+    build(a)
+    app.on_key(a, key)
+    app.set_keys(a, a as u64, no_key, character)
+    load(a)
+    show(a, 0)
+    return app.run(a)
+}

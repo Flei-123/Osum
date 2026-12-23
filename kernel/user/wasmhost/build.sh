@@ -50,7 +50,7 @@ fi
 rm -rf "$BUILD/libc" "$BUILD/host" "$BUILD/uitheme"
 cp -r "$ROOT/lib/libc" "$BUILD/libc"
 cp "$ROOT/lib/icons.fi" "$ROOT/lib/utf8.fi" "$ROOT/kernel/user/uikit/uishape.fi" "$BUILD/"
-cp "$ROOT/kernel/user/ulib.fi" "$BUILD/"
+cp "$ROOT/kernel/user/ulib.fi" "$ROOT/kernel/user/msg.fi" "$BUILD/"
 cp -r "$ROOT/kernel/user/fuiapp/host" "$ROOT/kernel/user/uitheme" "$BUILD/"
 for sub in window layout event axtree; do
     mv "$BUILD/host/$sub"/*.fi "$BUILD/host/" && rm -rf "$BUILD/host/$sub"
@@ -65,7 +65,7 @@ sed -i -E 's/^import fuiapp\.(host(\.[a-z]+)?)$/import \1/' "$BUILD"/host/*.fi
 python3 - "$ROOT" "$BUILD" <<'PYEOF'
 import os, re, shutil, sys
 root, bau = sys.argv[1], sys.argv[2]
-todo = ['host', 'ulib', 'hoststart', 'svcclip']
+todo = ['host', 'ulib', 'hoststart', 'svcclip', 'msg']
 seen = set(todo)
 MOVED = os.environ['MOVED_MODULES'].split()
 def sources(name):

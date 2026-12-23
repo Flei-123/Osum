@@ -1,0 +1,37 @@
+# pakete/wasm: the own WASM apps of the Store
+
+One folder per app. Each is a Firn/fUi program that becomes ONE `.wasm`, the same file in a browser page and on
+OrientOS (`/bin/wasmhost`, shipped in the image and OTA feed). `tally/` is the example to copy.
+
+## A new app
+
+1. `python3 tools/sdk/osdk.py new com.fleitec.<short> --kind wasm --dir pakete/wasm/<short>`
+2. Write it like `tally/`:
+   - `INFO` (manifest v2; `perm=` only what the app uses), `symbol.svg` (own icon), `store.info` (texts DE+EN)
+   - `src/main.fi` window and input, further `src/*.fi` logic without UI, `src/*_test.fi` its tests
+   - `src/locale/{de,en}.opmsg`, used through `appkit.texts`
+   - `screens`: window size and the input script that fills the app (`tools/wasmapp/README.md`)
+3. `FIRN_REPO=<firn> WASMAPP_OUT=/tmp/shots bash tools/wasmapp/check.sh pakete/wasm/<short>`, then LOOK at
+   `/tmp/shots/<short>/screens/sheet.png`. Green checks do not say the app looks right.
+4. Browser preview: `FIRN_REPO=<firn> python3 tools/sdk/osdk.py run pakete/wasm/<short> --web`
+
+`FIRN_REPO` needs Firn with `firn_web_lang` in `tools/wasm/app_abi_imports.txt` (2b6c91f0d or newer).
+
+## Quality list
+
+| Demand | Checked by |
+|---|---|
+| fUi widgets and the design tokens, no own colours or drawn buttons | review |
+| light + dark, 100 / 150 / 200 % | check.sh (12 screenshots) + your eyes |
+| DE + EN, the same keys in both catalogs | check.sh |
+| mouse and keyboard: every action reachable by both | `screens` script + review |
+| touch: targets at least 40 pt high (`vlist_set_row_pt`), nothing needs hover or right click | review, try in a phone browser |
+| saves through `services.svcstore`, state is there after a restart | check.sh |
+| minimal rights in `INFO` | check.sh (only rights wasmhost knows) + review |
+| own icon, store texts, one screenshot | check.sh + review |
+| logic has tests | check.sh |
+
+## Fill a gap where it belongs
+
+Missing in fUi or the SDK: add it there (Firn `lib/`), never work around it in the app. What `/bin/wasmhost`
+cannot do yet (audio, touch scrolling, roadmap r1814) belongs in the roadmap, not in an app.
