@@ -1,6 +1,6 @@
 # Linux apps on OrientOS: matrix
 
-Measured 22.11.2026 in QEMU KVM (1 vCPU, wayd, Alpine 3.24 musl root, ArtCraft glibc releases). Gates: `tools/linuxapps/guiapps-gate.sh` (GUI), `tools/linuxapps/artcraft-gate.sh` (ArtCraft), `tools/linuxapps/apps-gate.sh` (CLI tools), `tools/linuxapps/gate.sh` (Firefox).
+Measured in QEMU KVM (1 vCPU, wayd); each section names its date and guest root. Gates: `tools/linuxapps/guiapps-gate.sh` (GUI), `tools/linuxapps/deskapps/gate.sh` (LibreOffice and Craft apps with file dialogs), `tools/linuxapps/lxstore/gate/run.sh` (store install/removal), `tools/linuxapps/artcraft-gate.sh` (Craft command line tools), `tools/linuxapps/apps-gate.sh` (CLI tools), `tools/linuxapps/gate.sh` (Firefox).
 
 Columns: starts / window visible (wayd window line) / input (typed keys change the window) / cause / effort.
 
@@ -33,6 +33,7 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 | EffectCraft | 0.27.0 | yes | yes | yes | yes | 252 | usable |
 | FigCraft | 0.21.0 | yes | no | not reached | not reached | 184 | starts (start screen) |
 | FilmCraft | 0.21.1 | yes | yes | yes | yes | 154 | usable |
+| GridCraft | 0.20.0 | yes | yes | yes | yes (file written and found) | 234 | usable |
 | LightCraft | 0.23.0 | yes | yes | not reached | not reached | 401 | starts (welcome wizard) |
 | MaterialCraft | 0.5.0 | yes | yes | yes | not reached | 476 | usable |
 | PdfCraft | 0.23.2 | yes | yes | yes | not reached | 321 | usable |
@@ -42,6 +43,19 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 | TextureCraft | 0.7.4 | yes | no | yes | not reached | 297 | usable (3D paint on llvmpipe, painting not tested) |
 | VectorCraft | 0.27.0 | yes | yes | yes | not reached | 261 | usable |
 | WordCraft | 0.21.0 | yes | no | yes | not reached | 132 | usable (start screen) |
+| Craft Launcher | 0.21.1 | yes | mouse | - | - | not measured | usable with network: installed AniCraft from GitHub and opened it; without network it aborts (`free(): invalid pointer`, rc 134) |
+
+## LibreOffice 25.2.3 (Debian 13, gtk3 backend)
+
+Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times are upper bounds). "Start" = seconds until the window appears. The GTK file dialog of LibreOffice is used, not the OrientOS picker.
+
+| program | start s | type | save | reopen, close | RAM MB | state |
+|---|---|---|---|---|---|---|
+| Writer | 65 | yes | `.odt` yes; `.docx`: crash after "Confirm File Format" | not verified in the guest | 322 | usable for `.odt`, broken for save as `.docx` |
+| Calc | 29 (after Writer) | yes | `.ods` yes, open dialog lists files | not verified in the guest | 102 (after Writer) | usable |
+| Impress | no window | - | - | - | - | broken: SEGV before the window |
+
+Both crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
 
 ### Trademark terms (read 23.12.2026, redistribution)
 
@@ -60,7 +74,9 @@ What this means for our packages: they carry the unmodified official `.deb` payl
 
 ## Store packages
 
-Generic packaging toolchain (r431, host part done): registry `tools/linuxapps/store-apps.tsv` (foot, mousepad, galculator, zathura, mpv; category and icon key from `tools/svg/apps.tsv`), builder `tools/linuxapps/lxstore/mkpkgs.py` (apk closure from a prepared Alpine root, shared packages go into the `linuxrt` opk, each app gets a small opk with `braucht=linuxrt`, store.meta, symbol, payload parts + manifest), gate `tools/linuxapps/lxstore/run.sh` 10/0. Measured payload (raw): linuxrt 54 MB, foot 5, mousepad 16, galculator 1, zathura 13, mpv 382 MB. On-device launcher: `lxapp <name> install|get|start|stop|status` (`kernel/user/lxapp.fi`, reads `/apps/<name>.osp/lx.app` and `lx.manifest`, reuses the xfx modules through `xfxpath.select_app`; `stored` stages the runtime and the app payload after `opk`). Gate `tools/lxapp/run.sh` 36/0 (stub app, parts, sha, runtime dependency, session user). Open: signing + feed publish + catalog entries, mpv (382 MB) left out, removal of the extracted payload.
+Two builders under `tools/linuxapps/lxstore/`, both with a small opk per app and a shared runtime opk:
 
+* `mkpkgs.py`: musl apps from a prepared Alpine root (`store-apps.tsv`: foot, mousepad, galculator, zathura, mpv; shared libraries in `linuxrt`).
+* `mkdebpkgs.py`: glibc apps (`deb-apps.tsv`: LibreOffice and the Craft apps) on `runtime-glibc-debian13`, from pinned Debian sets (`sets/`) or unmodified upstream `.deb` releases.
 
-Only Firefox has a store package (`tools/xfx/mkstore.py`, `xfx` is hard wired to firefox). A generic Linux-app package (shared runtime opk + one small opk per app, category and icon from the registry) is roadmap r431.
+Gates: `lxstore/run.sh` (host) and `lxstore/gate/run.sh` (`lxdebstore`, QEMU). On-device launcher: `lxapp <name> install|get|start|stop|status` (`kernel/user/lxapp.fi`). Nothing from these builders is published to the live store.

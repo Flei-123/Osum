@@ -48,6 +48,10 @@ mkdir -p "$T/bin" "$T/src" "$T/feed" "$T/key" "$T/km"
 cp -r kernel/user/. "$T/src/"
 cp tools/xfx/*.fi "$T/src/"
 USRC="$T/src" bash tools/sync/build.sh "$T/bin" 0 $PROGS xfxt > "$T/progs.log" 2>&1 || die "programs" "$T/progs.log"
+# `ota` downloads through /bin/fetch, which is not part of the user-program build.
+"$FIRNC" -c --profile=app -o "$T/fetch.o" kernel/app/fetch.fi > "$T/fetch.log" 2>&1 \
+    && ld -T kernel/user/user.ld -o "$T/bin/fetch.elf" "$T/fetch.o" >> "$T/fetch.log" 2>&1 || die "fetch" "$T/fetch.log"
+strip --strip-all "$T/bin/fetch.elf"
 musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -o "$T/setsess" \
     tools/foreign/start.s tools/foreign/osum_main.c tools/actionbus/setsess.c > "$T/setsess.log" 2>&1 || die "setsess" "$T/setsess.log"
 python3 tools/wayland/genkeys.py --keymaps "$T/km" > "$T/keys.log" 2>&1 || die "keymaps" "$T/keys.log"
@@ -79,7 +83,7 @@ SPEC=(/lib/ /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.tt
     /bin/ /t/ /tmp/@1777 /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/
     /users/ /users/tester/@700:1000:1000 /var/ /var/log/ /run/ /usr/ /usr/bin/ /usr/share/ /usr/share/wayd/
     "/usr/share/wayd/keymap-us.xkb=$T/km/keymap-us.xkb" "/usr/share/wayd/keymap-de.xkb=$T/km/keymap-de.xkb")
-for p in $PROGS xfxt; do SPEC+=("/bin/$p=$T/bin/$p.elf"); done
+for p in $PROGS xfxt fetch; do SPEC+=("/bin/$p=$T/bin/$p.elf"); done
 SPEC+=("/bin/setsess=$T/setsess" "/etc/passwd=$T/passwd" "/etc/group=$T/group"
     /etc/actions.d/store.actions=etc/actions.d/store.actions "/etc/orientbus/policy=$T/policy"
     "/etc/store.conf=$T/store.conf" "/etc/ota.conf=$T/ota.conf" "/etc/ssl/roots.pem=$T/certs/ca.pem"
