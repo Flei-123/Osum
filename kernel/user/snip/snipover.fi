@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Full-screen picker over the frozen screen: rectangle, window or full screen.
+
+import fuiapp.hosthead
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiscene
+import libc.memcopy
+import libc.numeric
+import libc.text
+import msg
+import ulib
+import snip.snipargs
+import snip.snipcap
+import snip.sniplog
+import snip.snipwins
+
+export { run, PICK_RECT, PICK_CANCEL, PICK_FAILED }
+
+const PICK_RECT: u64 = 1
+const PICK_CANCEL: u64 = 2
+const PICK_FAILED: u64 = 3
+
+const EV_KEY: u64 = 1
+const EV_DOWN: u64 = 2
+const EV_UP: u64 = 3
+const EV_MOVE: u64 = 4
+const KEY_ESC: u64 = 27
+
+const BAR_W: u64 = 572
+const K_RECT: u64 = 1
+const K_WINDOW: u64 = 2
+const K_FULL: u64 = 3
+const K_CLOSE: u64 = 4
+// Fixed contrast colours: they sit on a frozen picture of any brightness, not on a theme surface.
+const FRAME_RGB: u64 = 0xFFFFFF
+const LABEL_RGB: u64 = 0x000000
+// Smaller drags are treated as a stray click.
+const MIN_DRAG: u64 = 4
+
+static mut mode: u64 = 0
+static mut outcome: u64 = 0
+static mut dirty: bool = false
+static mut dragging: bool = false
+static mut has_sel: bool = false
+static mut ax: u64 = 0
+static mut ay: u64 = 0
+static mut cx: u64 = 0
+static mut cy: u64 = 0
+static mut sel_x: u64 = 0
+static mut sel_y: u64 = 0
+static mut sel_w: u64 = 0
+static mut sel_h: u64 = 0
+static mut bar_node: usize = 0
+static mut dim_px: u64 = 0
+static mut size_text: [u8; 32] = [0 as u8; 32]
+
+static mut k_rect: [u8; 10] = "snip.rect\0"
+static mut k_win: [u8; 12] = "snip.window\0"
+static mut k_full: [u8; 10] = "snip.full\0"
+static mut k_close: [u8; 11] = "snip.close\0"
+static mut k_title: [u8; 11] = "snip.title\0"
+static mut h_rect: [u8; 15] = "snip.hint.rect\0"
+static mut h_win: [u8; 17] = "snip.hint.window\0"
+static mut h_full: [u8; 15] = "snip.hint.full\0"
+static mut APP_ID: [u8; 5] = "snip\0"
+static mut T_READY: [u8; 12] = "snip: ready\0"
+static mut T_NOSURFACE: [u8; 18] = "snip: no surface\0\0"
+static mut T_MODE: [u8; 12] = "snip: mode \0"
+
+fn bar_label(i: u64) -> u64 {
+    if i == 0 {
+        return msg.get((&k_rect[0 as usize]) as u64)
+    }
+    if i == 1 {
+        return msg.get((&k_win[0 as usize]) as u64)
+    }
+    if i == 2 {
+        return msg.get((&k_full[0 as usize]) as u64)
+    }
+    return msg.get((&k_close[0 as usize]) as u64)
+}
+
+fn hint() -> u64 {
+    if mode == snipargs.MODE_WINDOW {
+        return msg.get((&h_win[0 as usize]) as u64)
+    }
+    if mode == snipargs.MODE_FULL {
+        return msg.get((&h_full[0 as usize]) as u64)
+    }
+    return msg.get((&h_rect[0 as usize]) as u64)
+}
+
+fn build() {
+    let root: usize = fuiscene.root()
+    fuiscene.set_pad(root, 14)
+    let top: usize = fuiscene.row(root)
+    var pad_left: u64 = 0
+    if fuiscene.width() > BAR_W + 28 {
+        pad_left = (fuiscene.width() - BAR_W) / 2 - 14
+    }
+    let _sp: usize = fuiscene.space(top, pad_left, 0)
+    let card: usize = fuiscene.card(top)
+    bar_node = card
+    fuiscene.set_pad(card, 10)
+    fuiscene.set_gap(card, 8)
+    let line: usize = fuiscene.row(card)
+    fuiscene.set_gap(line, 8)
+    var i: u64 = 0
+    while i < 4 {
+        var b: usize = 0
+        if i < 3 && mode == i {
+            b = fuiscene.button_main(line, bar_label(i), K_RECT + i)
+        } else {
+            b = fuiscene.button(line, bar_label(i), K_RECT + i)
+        }
+        fuiscene.set_size(b, 132, 36)
+        i = i + 1
+    }
+    let _l: usize = fuiscene.label(card, hint())
+}
+
+// Half-bright copy of the frozen screen, two pixels per step.
+fn make_dim() -> bool {
+    let total: u64 = snipcap.screen_w() * snipcap.screen_h()
+    let src: u64 = snipcap.frame()
+    let p: u64 = hosthead.map_surface(total * 4)
+    if ulib.bad(p) || p == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while i < total / 2 {
+        let v: u64 = __mmio_read64((src + i * 8) as *mut u64)
+        __mmio_write64((p + i * 8) as *mut u64, ((v >> 1) & 0x7F7F7F7F7F7F7F7F) | 0xFF000000FF000000)
+        i = i + 1
+    }
+    if (total & 1) != 0 {
+        let last: u64 = (total - 1) * 4
+        let v: u64 = __mmio_read32((src + last) as *mut u32) as u64
+        __mmio_write32((p + last) as *mut u32, (((v >> 1) & 0x7F7F7F7F) | snipcap.OPAQUE) as u32)
+    }
+    dim_px = p
+    return true
+}
+
+fn size_label(w: u64, h: u64) -> u64 {
+    var z: [u8; 24] = [0 as u8; 24]
+    var sep: [u8; 4] = " x \0"
+    let t: u64 = (&size_text[0 as usize]) as u64
+    let n1: u64 = text.digits(w, (&z[0 as usize]) as u64, true)
+    z[n1 as usize] = 0 as u8
+    ulib.strcpy(t, (&z[0 as usize]) as u64)
+    ulib.strcat(t, (&sep[0 as usize]) as u64)
+    let n2: u64 = text.digits(h, (&z[0 as usize]) as u64, true)
+    z[n2 as usize] = 0 as u8
+    ulib.strcat(t, (&z[0 as usize]) as u64)
+    return t
+}
+
+// Copies pixels [a, b) of row y from the screen picture `src` into the window canvas.
+fn put_run(dst: u64, src: u64, cw: u64, y: u64, a: u64, b: u64) {
+    if b > a {
+        memcopy.copy(dst + (y * cw + a) * 4, src + (y * snipcap.screen_w() + a) * 4, (b - a) * 4)
+    }
+}
+
+// Same, but leaves the toolbar card untouched.
+fn put_span(dst: u64, src: u64, cw: u64, y: u64, x0: u64, x1: u64) {
+    if x1 <= x0 {
+        return
+    }
+    let bx: u64 = fuiscene.node_x(bar_node)
+    let by: u64 = fuiscene.node_y(bar_node)
+    if y >= by && y < by + fuiscene.node_h(bar_node) {
+        put_run(dst, src, cw, y, x0, numeric.umin(x1, bx))
+        put_run(dst, src, cw, y, numeric.umax(x0, bx + fuiscene.node_w(bar_node)), x1)
+    } else {
+        put_run(dst, src, cw, y, x0, x1)
+    }
+}
+
+fn draw_selection(dst: u64, cw: u64, rows: u64) {
+    let sw: u64 = snipcap.screen_w()
+    let sh: u64 = snipcap.screen_h()
+    var y: u64 = sel_y
+    while y < sel_y + sel_h && y < rows {
+        put_span(dst, snipcap.frame(), cw, y, sel_x, numeric.umin(sel_x + sel_w, sw))
+        y = y + 1
+    }
+    fuiscene.cv_rgb(sel_x, sel_y, sel_w, 2, FRAME_RGB)
+    fuiscene.cv_rgb(sel_x, numeric.umin(sel_y + sel_h, sh) - 2, sel_w, 2, FRAME_RGB)
+    fuiscene.cv_rgb(sel_x, sel_y, 2, sel_h, FRAME_RGB)
+    fuiscene.cv_rgb(numeric.umin(sel_x + sel_w, sw) - 2, sel_y, 2, sel_h, FRAME_RGB)
+    let lw: u64 = fuiscene.sp(96)
+    let lh: u64 = fuiscene.sp(26)
+    var ly: u64 = sel_y + sel_h + 6
+    if ly + lh > sh {
+        ly = sel_y + 6
+    }
+    fuiscene.cv_round_a(sel_x, ly, lw, lh, fuiscene.rtok(6), LABEL_RGB, 200)
+    fuiscene.cv_text_rgb(sel_x + 8, ly + fuiscene.sp(18), lw, size_label(sel_w, sel_h), fuiscene.sp(14), false, FRAME_RGB)
+}
+
+fn overlay() {
+    let dst: u64 = fuiscene.canvas_px()
+    let cw: u64 = fuiscene.canvas_w()
+    if dst == 0 || cw != snipcap.screen_w() || dim_px == 0 {
+        return
+    }
+    let rows: u64 = numeric.umin(fuiscene.canvas_h(), snipcap.screen_h())
+    var y: u64 = 0
+    while y < rows {
+        put_span(dst, dim_px, cw, y, 0, snipcap.screen_w())
+        y = y + 1
+    }
+    if has_sel && sel_w > 0 && sel_h > 0 {
+        draw_selection(dst, cw, rows)
+    }
+}
+
+fn in_bar(x: u64, y: u64) -> bool {
+    let bx: u64 = fuiscene.node_x(bar_node)
+    let by: u64 = fuiscene.node_y(bar_node)
+    return x >= bx && y >= by && x < bx + fuiscene.node_w(bar_node) && y < by + fuiscene.node_h(bar_node)
+}
+
+fn select_drag() {
+    sel_x = numeric.umin(ax, cx)
+    sel_y = numeric.umin(ay, cy)
+    sel_w = numeric.umax(ax, cx) - sel_x
+    sel_h = numeric.umax(ay, cy) - sel_y
+    has_sel = true
+}
+
+fn hover_window(x: u64, y: u64) {
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: 0, h: 0 }
+    if !snipwins.window_at(x, y, fuiscene.win_id(), &r) {
+        dirty = dirty || has_sel
+        has_sel = false
+        return
+    }
+    if !has_sel || sel_x != r.x || sel_y != r.y || sel_w != r.w || sel_h != r.h {
+        sel_x = r.x
+        sel_y = r.y
+        sel_w = r.w
+        sel_h = r.h
+        has_sel = true
+        dirty = true
+    }
+}
+
+fn drag_event(kind: u64, x: u64, y: u64) {
+    if kind == EV_DOWN {
+        dragging = true
+        ax = x
+        ay = y
+        cx = x
+        cy = y
+        has_sel = false
+        dirty = true
+    } else if dragging && (kind == EV_MOVE || kind == EV_UP) {
+        cx = x
+        cy = y
+        select_drag()
+        dirty = true
+        if kind == EV_UP {
+            dragging = false
+            if sel_w >= MIN_DRAG && sel_h >= MIN_DRAG {
+                outcome = PICK_RECT
+            } else {
+                has_sel = false
+            }
+        }
+    }
+}
+
+fn pointer_event(kind: u64, x: u64, y: u64) {
+    if mode == snipargs.MODE_WINDOW {
+        if kind == EV_MOVE {
+            hover_window(x, y)
+        } else if kind == EV_DOWN && has_sel {
+            outcome = PICK_RECT
+        }
+    } else if mode == snipargs.MODE_RECT {
+        drag_event(kind, x, y)
+    }
+}
+
+fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
+    if kind == EV_KEY {
+        if key == KEY_ESC {
+            outcome = PICK_CANCEL
+            fuiscene.raw_take()
+        }
+        return
+    }
+    if (kind != EV_DOWN && kind != EV_UP && kind != EV_MOVE) || (in_bar(x, y) && !dragging) {
+        return
+    }
+    fuiscene.raw_take()
+    pointer_event(kind, x, y)
+}
+
+fn choose(key: u64) {
+    if key == K_RECT || key == K_WINDOW {
+        mode = key - K_RECT
+        has_sel = false
+        dragging = false
+        dirty = true
+        sniplog.say_pair((&T_MODE[0 as usize]) as u64, mode)
+    } else if key == K_FULL {
+        sel_x = 0
+        sel_y = 0
+        sel_w = snipcap.screen_w()
+        sel_h = snipcap.screen_h()
+        has_sel = true
+        outcome = PICK_RECT
+    } else if key == K_CLOSE {
+        outcome = PICK_CANCEL
+    }
+}
+
+fn open_window() -> bool {
+    let title: u64 = msg.get((&k_title[0 as usize]) as u64)
+    let sw: u64 = snipcap.screen_w()
+    let sh: u64 = snipcap.screen_h()
+    if fuiscene.open_plain(0, 0, sw, sh, title, hostwinp.L_TOP, build) {
+        return true
+    }
+    return fuiscene.open_plain(0, 0, sw, sh, title, hostwinp.L_NORMAL, build)
+}
+
+fn loop_until_picked() {
+    var first: bool = true
+    while fuiscene.alive() && outcome == 0 {
+        let key: u64 = fuiscene.pump()
+        if first {
+            first = false
+            fuiscene.focus_canvas()
+            sniplog.say((&T_READY[0 as usize]) as u64)
+        }
+        choose(key)
+        if dirty {
+            dirty = false
+            fuiscene.refresh()
+        }
+    }
+}
+
+// Lets the user pick a rectangle of the screen frozen by snipcap.grab().
+fn run(start_mode: u64, out: *mut snipcap.Rect) -> u64 {
+    mode = start_mode
+    if !make_dim() || !open_window() {
+        sniplog.say((&T_NOSURFACE[0 as usize]) as u64)
+        return PICK_FAILED
+    }
+    fuiscene.set_app((&APP_ID[0 as usize]) as u64)
+    let _k: u64 = hostwin.win_state(fuiscene.handle(), hostwinp.WS_KEYS, 1)
+    fuiscene.set_raw(raw)
+    fuiscene.set_overlay(overlay)
+    loop_until_picked()
+    fuiscene.hide(true)
+    if outcome != PICK_RECT || !has_sel {
+        return PICK_CANCEL
+    }
+    *out = snipcap.Rect { x: sel_x, y: sel_y, w: sel_w, h: sel_h }
+    return PICK_RECT
+}

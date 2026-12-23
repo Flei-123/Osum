@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Pointer gestures on the picture become operations. A finger and a pen arrive as the same pointer;
+// the pen adds its pressure (fuiapp.hostpen).
+
+import fuiapp.hostpen
+import fuiscene
+import snip.snipdoc
+import snip.snipstyle
+
+export { pointer, take_text_request, place_text, cancel, IGNORED, CHANGED, WANTS_TEXT }
+
+const IGNORED: u64 = 0
+const CHANGED: u64 = 1
+const WANTS_TEXT: u64 = 2
+
+const EV_DOWN: u64 = 2
+const EV_UP: u64 = 3
+const EV_MOVE: u64 = 4
+
+static mut s_dragging: bool = false
+static mut s_text_x: u64 = 0
+static mut s_text_y: u64 = 0
+
+fn cancel() {
+    s_dragging = false
+    snipdoc.discard()
+}
+
+fn add(x: u64, y: u64) {
+    var p: u64 = 0
+    if snipstyle.tool() == snipdoc.KIND_PEN {
+        hostpen.sample()
+        p = hostpen.pressure()
+    }
+    snipdoc.add_point(x, y, p)
+}
+
+fn start(x: u64, y: u64) -> u64 {
+    let kind: u64 = snipstyle.tool()
+    if kind == snipdoc.KIND_TEXT {
+        s_text_x = x
+        s_text_y = y
+        return WANTS_TEXT
+    }
+    if !snipdoc.begin(kind, snipstyle.color(), snipstyle.width()) {
+        return IGNORED
+    }
+    add(x, y)
+    if kind == snipdoc.KIND_NUMBER {
+        snipdoc.commit()
+        return CHANGED
+    }
+    s_dragging = true
+    return CHANGED
+}
+
+// One pointer event in window coordinates, `key` = the picture widget.
+fn pointer(kind: u64, x: u64, y: u64, key: u64) -> u64 {
+    var px: u64 = 0
+    var py: u64 = 0
+    let inside: bool = fuiscene.image_point(key, x, y, &px, &py)
+    if kind == EV_DOWN && inside {
+        return start(px, py)
+    }
+    if !s_dragging || (kind != EV_MOVE && kind != EV_UP) {
+        return IGNORED
+    }
+    add(px, py)
+    if kind == EV_UP {
+        s_dragging = false
+        snipdoc.commit()
+    }
+    return CHANGED
+}
+
+fn take_text_request(x: *mut u64, y: *mut u64) {
+    *x = s_text_x
+    *y = s_text_y
+}
+
+// Puts `text` where the text tool was clicked.
+fn place_text(text: u64) {
+    if __mmio_read8(text as *mut u8) == 0 as u8 {
+        return
+    }
+    if snipdoc.begin(snipdoc.KIND_TEXT, snipstyle.color(), snipstyle.width()) {
+        snipdoc.add_point(s_text_x, s_text_y, 0)
+        snipdoc.set_text(text)
+        snipdoc.commit()
+    }
+}

@@ -14,6 +14,11 @@ const STEP_FRAME: u64 = 1
 const STEP_END: u64 = 2
 const STEP_ERROR: u64 = 3
 
+const OPEN_OK: u64 = 0
+const OPEN_UNREADABLE: u64 = 1
+const OPEN_UNSUPPORTED: u64 = 2
+const OPEN_DAMAGED: u64 = 3
+
 static mut annexb: [u8; 1048576] = [0 as u8; 1048576]
 static mut headers: [u8; 65536] = [0 as u8; 65536]
 static mut argb: [u8; 3686400] = [0 as u8; 3686400]
@@ -24,24 +29,45 @@ static mut m_open: bool = false
 static mut m_next: u64 = 0
 static mut m_cur: u64 = 0
 static mut m_headers: u64 = 0
+static mut m_open_error: u64 = 0
+
+fn media_open_error() -> u64 { return m_open_error }
+
+fn media_has_video() -> bool { return m_open }
+
+fn readable(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) { return false }
+    let got: u64 = ulib.sys(ulib.SYS_READ, fd, (&hex[(0) as usize]) as u64, 8)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return !ulib.bad(got)
+}
+
+fn open_failed(reason: u64) -> bool {
+    m_open_error = reason
+    return false
+}
 
 fn media_open(path: u64) -> bool {
     if m_open {
         mp4.mp4_close()
         m_open = false
     }
-    if !mp4.mp4_open(path) { return false }
+    m_open_error = OPEN_OK
+    if !readable(path) { return open_failed(OPEN_UNREADABLE) }
+    if !mp4.mp4_open(path) { return open_failed(OPEN_DAMAGED) }
     if !mp4.mp4_has(mp4.TRK_VIDEO) {
         mp4.mp4_close()
-        return false
+        return open_failed(OPEN_UNSUPPORTED)
     }
     m_headers = mp4.mp4_headers_annexb((&headers[(0) as usize]) as u64, HEADERS_CAP)
     if m_headers == 0 {
         mp4.mp4_close()
-        return false
+        return open_failed(OPEN_UNSUPPORTED)
     }
     m_open = true
-    return media_restart(0)
+    if !media_restart(0) { return open_failed(OPEN_DAMAGED) }
+    return true
 }
 
 fn media_close() {

@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The small preview after a capture, in the corner above the taskbar. The picture is already saved and
+// on the clipboard, so letting the preview time out loses nothing.
+
+import fuiscene
+import libc.clockapi
+import libc.text
+import msg
+import ulib
+import snip.snipcap
+import snip.snipfile
+import snip.snipplace
+import snip.sniplog
+
+export { show, DONE, EDIT }
+
+const DONE: u64 = 0
+const EDIT: u64 = 1
+
+const K_IMG: u64 = 1
+const K_EDIT: u64 = 2
+const K_COPY: u64 = 3
+const K_SAVE_AS: u64 = 4
+
+const PEEK_W: u64 = 420
+const PEEK_H: u64 = 320
+// Without any pointer or key activity the preview goes away.
+const IDLE_MS: u64 = 8000
+
+const EV_KEY: u64 = 1
+const KEY_ESC: u64 = 27
+const DIALOG_OK: u64 = 1
+
+static mut s_px: u64 = 0
+static mut s_w: u64 = 0
+static mut s_h: u64 = 0
+static mut s_path: u64 = 0
+static mut s_touched: bool = false
+static mut s_closed: bool = false
+
+static mut T_TITLE: [u8; 11] = "snip.title\0"
+static mut T_APP: [u8; 5] = "snip\0"
+static mut T_EDIT: [u8; 10] = "snip.edit\0"
+static mut T_COPY: [u8; 10] = "snip.copy\0"
+static mut T_SAVE_AS: [u8; 13] = "snip.save_as\0"
+static mut T_PATH_ASK: [u8; 14] = "snip.path.ask\0"
+static mut T_OK: [u8; 8] = "snip.ok\0"
+static mut T_CANCEL: [u8; 12] = "snip.cancel\0"
+static mut T_UP: [u8; 20] = "snip: preview ready\0"
+static mut T_GONE: [u8; 21] = "snip: preview closed\0"
+
+fn word(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn button(bar: usize, label: u64, key: u64, main: bool) {
+    var b: usize = 0
+    if main {
+        b = fuiscene.button_main(bar, word(label), key)
+    } else {
+        b = fuiscene.button(bar, word(label), key)
+    }
+    fuiscene.set_size(b, 124, 34)
+    fuiscene.compact(b)
+}
+
+fn build() {
+    let col: usize = fuiscene.root()
+    fuiscene.set_gap(col, 8)
+    let _b: usize = fuiscene.image(col, K_IMG, fuiscene.width() - 2 * 12, fuiscene.height() - 64)
+    let bar: usize = fuiscene.row(col)
+    fuiscene.set_gap(bar, 8)
+    button(bar, (&T_EDIT[0 as usize]) as u64, K_EDIT, true)
+    button(bar, (&T_COPY[0 as usize]) as u64, K_COPY, false)
+    button(bar, (&T_SAVE_AS[0 as usize]) as u64, K_SAVE_AS, false)
+    fuiscene.image_set(K_IMG, s_px, s_w, s_h)
+    fuiscene.image_fit(K_IMG)
+}
+
+fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
+    s_touched = true
+    if kind == EV_KEY && key == KEY_ESC && !fuiscene.dialog_is_open() {
+        s_closed = true
+        fuiscene.raw_take()
+    }
+}
+
+fn save_as() {
+    fuiscene.dialog_entry(word((&T_SAVE_AS[0 as usize]) as u64), word((&T_PATH_ASK[0 as usize]) as u64), s_path, word((&T_OK[0 as usize]) as u64), word((&T_CANCEL[0 as usize]) as u64))
+}
+
+// Writes a second copy where the user asked for it.
+fn dialog_done() {
+    if fuiscene.dialog_result() != DIALOG_OK {
+        return
+    }
+    let typed: u64 = fuiscene.dialog_entry_text()
+    if text.length(typed) == 0 || ulib.streq(typed, s_path) {
+        return
+    }
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: s_w, h: s_h }
+    let _p: u64 = snipfile.deliver(s_px, &r, typed)
+    s_closed = true
+}
+
+fn open_window() -> bool {
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: 0, h: 0 }
+    snipplace.bottom_right(PEEK_W, PEEK_H, 16, 72, &r)
+    if !fuiscene.open(r.x, r.y, r.w, r.h, word((&T_TITLE[0 as usize]) as u64), build) {
+        return false
+    }
+    fuiscene.set_app((&T_APP[0 as usize]) as u64)
+    fuiscene.set_raw(raw)
+    return true
+}
+
+fn wait_choice() -> u64 {
+    var idle_since: u64 = clockapi.mono_ms()
+    while fuiscene.alive() && !s_closed {
+        let id: u64 = fuiscene.pump()
+        if id == K_EDIT {
+            return EDIT
+        }
+        if id == K_COPY {
+            snipfile.copy(s_path)
+            return DONE
+        }
+        if id == K_SAVE_AS {
+            save_as()
+        } else if id == fuiscene.KEY_DIALOG {
+            dialog_done()
+        }
+        if s_touched || fuiscene.dialog_is_open() {
+            s_touched = false
+            idle_since = clockapi.mono_ms()
+        } else if clockapi.mono_ms() - idle_since > IDLE_MS {
+            return DONE
+        }
+    }
+    return DONE
+}
+
+// `px` (w x h) is the picture, `path` where it has been saved.
+fn show(px: u64, w: u64, h: u64, path: u64) -> u64 {
+    s_px = px
+    s_w = w
+    s_h = h
+    s_path = path
+    if !open_window() {
+        return DONE
+    }
+    let _k: u64 = fuiscene.pump()
+    sniplog.say((&T_UP[0 as usize]) as u64)
+    let choice: u64 = wait_choice()
+    if choice == EDIT {
+        // The editor opens its own window in this process.
+        fuiscene.hide(true)
+    } else {
+        fuiscene.close()
+    }
+    sniplog.say((&T_GONE[0 as usize]) as u64)
+    return choice
+}
