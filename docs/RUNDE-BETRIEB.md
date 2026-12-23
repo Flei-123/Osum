@@ -59,7 +59,7 @@ nicht angefasst.
 | `tools/operation/dnsvergleich.py` | 174 | `/bin/host` gegen `dig`, 20 Namen |
 | `tools/operation/run.sh` | 471 | der Läufer |
 | `tools/operation/vorbereiten.sh` | 107 | Pakete, Zertifikate, Bund, vier Auslieferungen, Abbild, Platte |
-| `tools/operation/crt-wirt.s` | 76 | zwei Zeilen Unterschied: dasselbe Programm auf dem Wirt |
+| `tools/k11/hostcrt.s` | – | gemeinsamer Startcode für Programme auf dem Wirt |
 | `tools/operation/wirt.sh` · `dimensions.py` | 20 · 64 | Bauhelfer |
 
 Geändert:
@@ -93,7 +93,7 @@ und Osums Systemaufrufe tragen **Linux' Nummern** (Runde K4). Deshalb
 läuft `/bin/host` nicht nur auf Osum, sondern auch direkt auf dem Wirt —
 mit **derselben Binärdatei aus demselben Quelltext**, übersetzt vom
 selben `firnc`. Der einzige Unterschied sind zwei Zeilen Startcode
-(`tools/operation/crt-wirt.s`): Osums Lader übergibt den Argumentblock in
+(`tools/k11/hostcrt.s`): Osums Lader übergibt den Argumentblock in
 `rdi`, Linux legt ihn auf den Stapel.
 
 Das ist kein Trick, sondern das, was die Messung dieser Runde erst
