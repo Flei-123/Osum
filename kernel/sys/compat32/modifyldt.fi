@@ -14,7 +14,7 @@ import sched.sched
 import sched.taskconst
 import sched.taskslot
 import sync.atomic
-import sync.tlbserve
+import sync.irqlock
 import sys.sysmem
 import sys.sysuser
 
@@ -30,20 +30,6 @@ const FUNC_WRITE: u64 = 0x11
 const DESC_BYTES: u64 = 16
 // What Linux clears and returns for the default LDT of a 64-bit process.
 const DEFAULT_LDT_BYTES: u64 = 128
-
-// Guards slot allocation and table writes. Holders never wait for another CPU.
-static mut slot_lock: [u64; 1] = [0 as u64; 1]
-
-fn lock(state: u64) {
-    let word: u64 = (&slot_lock[0 as usize]) as u64
-    while atomic.cas(word, 0, 1) != 0 {
-        tlbserve.serve(state)
-    }
-}
-
-fn unlock() {
-    atomic.store((&slot_lock[0 as usize]) as u64, 0)
-}
 
 fn alive(state: u64, t: u64) -> bool {
     let st: u64 = taskslot.tget(state, t, taskconst.T_STATE)
@@ -92,18 +78,19 @@ fn fork_copy(state: u64, child: u64) -> bool {
     if old == 0 {
         return true
     }
-    lock(state)
+    let flags: u64 = irqlock.enter(state, atomic.L_LDT)
     let slot: u64 = free_slot(state)
     if slot != 0 {
         ldt.copy(old - 1, slot - 1)
         segstate.set_ldt(child, slot)
     }
-    unlock()
+    irqlock.leave(state, atomic.L_LDT, flags)
     return slot != 0
 }
 
 fn write_entry(state: u64, me: u64, index: u64, descriptor: u64) -> bool {
-    lock(state)
+    // L_LDT guards slot allocation and table writes.
+    let flags: u64 = irqlock.enter(state, atomic.L_LDT)
     var slot: u64 = segstate.ldt_of(me)
     if slot == 0 {
         slot = free_slot(state)
@@ -114,7 +101,7 @@ fn write_entry(state: u64, me: u64, index: u64, descriptor: u64) -> bool {
     if slot != 0 {
         ldt.set_entry(slot - 1, index, descriptor)
     }
-    unlock()
+    irqlock.leave(state, atomic.L_LDT, flags)
     return slot != 0
 }
 

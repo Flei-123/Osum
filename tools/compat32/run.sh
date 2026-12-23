@@ -22,13 +22,13 @@ trap '[ -n "${KEEP:-}" ] || rm -rf "$D"; summary_guard' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$*"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$*"; }
-QEMU=${QEMU_X86:-qemu-system-x86_64}
-KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-[ -z "${NOKVM:-}" ] || KVM=()
+. tools/lib/qemu.sh
+QEMU=$QEMU_X86
+KVM=(); [ "$OSUM_QEMU_ACCEL" != kvm ] || KVM=(-cpu host)
 TMO=${TMO:-180}
 
 skip() { summary_note "skipped ($1)"; exit 0; }
-for t in musl-gcc "$QEMU"; do command -v "$t" >/dev/null 2>&1 || skip "$t missing"; done
+for t in musl-gcc ${QEMU%% *}; do command -v "$t" >/dev/null 2>&1 || skip "$t missing"; done
 LDREAL=$(readlink -f "${LDSO:-/lib/ld-musl-x86_64.so.1}" 2>/dev/null || true)
 [ -r "$LDREAL" ] || LDREAL=/usr/lib/x86_64-linux-musl/libc.so
 [ -r "$LDREAL" ] || skip "no musl libc.so"
