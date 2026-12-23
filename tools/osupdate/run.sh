@@ -795,7 +795,8 @@ dienst "$OUT/feed-app" && ok "feed up" || bad "feed does not start"
 rc=$(lauf p1 "shasum /bin/sleep;cat /proc/version;ota system apply;gateapp hello1;shasum /bin/sleep;cat /system/apps.rev;cat /system/SYSVERSION;ls /system/old;ota system apply;exit")
 sed -n '/^osum\$ ota system apply/,$p' "$OUT/p1.txt" > "$OUT/p1.after"
 SLEEP_BEFORE=$(sed -n '/^osum\$ shasum \/bin\/sleep/,/^osum\$ cat \/proc/p' "$OUT/p1.txt" | grep -aoE '[0-9a-f]{64}' | head -1)
-hat "$OUT/p1.txt" " abi 1" "/proc/version reports the kernel ABI"
+KERNEL_ABI=$(bash tools/store/kernel-abi.sh)
+hat "$OUT/p1.txt" " abi $KERNEL_ABI" "/proc/version reports the kernel ABI"
 hat "$OUT/p1.after" "ota: app files staged: 1" "delta: only the changed app is staged (the byte-identical one is skipped)"
 hat "$OUT/p1.after" "system: apps updated" "apply reports the apps updated, no restart"
 line_has "$OUT/p1.after" "hello1" "the new app runs in the SAME boot"
@@ -825,13 +826,14 @@ dienst_aus
 
 echo "-- 19c. ABI too new / wrong signature / wrong hash: refused, nothing installed"
 fresh_disk
-mkfeed "$OUT/feed-abi"; puba "$OUT/feed-abi" gateapp "$OUT/app-good" 1 --abi 2
+ABI_NEWER=$(( $(bash tools/store/kernel-abi.sh) + 1 ))
+mkfeed "$OUT/feed-abi"; puba "$OUT/feed-abi" gateapp "$OUT/app-good" 1 --abi "$ABI_NEWER"
 mkfeed "$OUT/feed-sig"; puba "$OUT/feed-sig" gateapp "$OUT/app-good" 1 --bad-sig
 mkfeed "$OUT/feed-hash"; puba "$OUT/feed-hash" gateapp "$OUT/app-good" 1 --bad-hash
-dienst "$OUT/feed-abi" && ok "feed up (ABI 2)" || bad "feed does not start"
+dienst "$OUT/feed-abi" && ok "feed up (ABI $ABI_NEWER)" || bad "feed does not start"
 rc=$(lauf a1 "ota system apply;cat /system/apps.rev;gateapp hello4;exit")
 sed -n '/^osum\$ ota system apply/,$p' "$OUT/a1.txt" > "$OUT/a1.after"
-hat "$OUT/a1.after" "needs kernel ABI 2" "counter-proof: incompatible ABI named"
+hat "$OUT/a1.after" "needs kernel ABI $ABI_NEWER" "counter-proof: incompatible ABI named"
 hat "$OUT/a1.after" "no app could be installed" "counter-proof: update refused"
 line_hasnot "$OUT/a1.after" "hello4" "counter-proof: the app was not installed"
 dienst "$OUT/feed-sig" && ok "feed up (bad signature)" || bad "feed does not start"

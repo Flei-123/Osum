@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// WASM app packages (an app.wasm at the package root) all run on one shared host, /bin/wasmhost. The package
+// carries no native code: its `start` entry is a symlink to the host, created in the /apps view, so a host
+// update reaches every app and the kernel still labels the process app:<name> from the bundle path.
+
+import libc.io
+import ulib
+import opk.opkabi
+import opk.opkarch
+import opk.opkbase
+import opk.opkfile
+
+export { prepare, link_start }
+
+static mut P_HOST: [u8; 14] = "/bin/wasmhost\0"
+static mut N_WASM: [u8; 9] = "app.wasm\0"
+static mut N_START: [u8; 6] = "start\0"
+static mut N_INFO: [u8; 5] = "INFO\0"
+static mut N_AOT: [u8; 4] = "aot\0"
+static mut A_PRECOMPILE: [u8; 13] = "--precompile\0"
+static mut A_MANIFEST: [u8; 12] = "--manifest=\0"
+static mut A_CACHE: [u8; 13] = "--cache-dir=\0"
+static mut E_OWN_START: [u8; 63] = "opk: a WebAssembly package must not ship its own start entry: \0"
+static mut E_NO_HOST: [u8; 63] = "opk: needs a system update, this app needs /bin/wasmhost: pkg \0"
+static mut E_AOT: [u8; 56] = "opk: note: precompile failed, the app compiles at start\0"
+
+fn member(out: u64, dir: u64, name: u64) {
+    ulib.strcpy(out, dir)
+    opkfile.slash(out)
+    ulib.strcat(out, name)
+}
+
+fn has(dir: u64, name: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    member((&path[0 as usize]) as u64, dir, name)
+    return opkfile.da((&path[0 as usize]) as u64)
+}
+
+fn option(out: u64, flag: u64, dir: u64, name: u64) {
+    ulib.strcpy(out, flag)
+    ulib.strcat(out, dir)
+    opkfile.slash(out)
+    ulib.strcat(out, name)
+}
+
+// The cache goes into the package's own store directory: the /apps view is rebuilt by every install, so a
+// cache written into the view would be thrown away. The view links these files like any other member.
+fn precompile(dir: u64) -> bool {
+    var wasm: [u8; 256] = [0 as u8; 256]
+    var manifest: [u8; 280] = [0 as u8; 280]
+    var cache: [u8; 280] = [0 as u8; 280]
+    var argv: [u64; 5] = [0 as u64; 5]
+    member((&wasm[0 as usize]) as u64, dir, (&N_WASM[0 as usize]) as u64)
+    option((&manifest[0 as usize]) as u64, (&A_MANIFEST[0 as usize]) as u64, dir, (&N_INFO[0 as usize]) as u64)
+    option((&cache[0 as usize]) as u64, (&A_CACHE[0 as usize]) as u64, dir, (&N_AOT[0 as usize]) as u64)
+    argv[0] = (&P_HOST[0 as usize]) as u64
+    argv[1] = (&wasm[0 as usize]) as u64
+    argv[2] = (&A_PRECOMPILE[0 as usize]) as u64
+    argv[3] = (&manifest[0 as usize]) as u64
+    argv[4] = (&cache[0 as usize]) as u64
+    let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_HOST[0 as usize]) as u64, (&argv[0 as usize]) as u64, 5)
+    if ulib.bad(pid) {
+        return false
+    }
+    return ulib.wait_code(pid) == 0
+}
+
+// Called after the package content is in the store and before the /apps view switches to it.
+// 0 = go on (also for every non-WASM package); EXIT_NEEDS_SYSTEM = this system has no host, refuse.
+fn prepare(hex: u64, name: u64) -> u64 {
+    var dir: [u8; 256] = [0 as u8; 256]
+    let d: u64 = (&dir[0 as usize]) as u64
+    opkarch.store_path(d, hex, 0)
+    if !has(d, (&N_WASM[0 as usize]) as u64) {
+        return 0
+    }
+    if has(d, (&N_START[0 as usize]) as u64) {
+        return opkfile.err((&E_OWN_START[0 as usize]) as u64, name)
+    }
+    if !opkfile.da((&P_HOST[0 as usize]) as u64) {
+        let _e: u64 = opkfile.err((&E_NO_HOST[0 as usize]) as u64, name)
+        return opkabi.EXIT_NEEDS_SYSTEM
+    }
+    // A failed precompile is not fatal: the host compiles at start.
+    if !precompile(d) {
+        let _w: u64 = opkfile.err((&E_AOT[0 as usize]) as u64, 0)
+    }
+    return 0
+}
+
+// Called for every bundle the /apps view is rebuilt from.
+fn link_start(view: u64) {
+    if !has(view, (&N_WASM[0 as usize]) as u64) {
+        return
+    }
+    var start: [u8; 256] = [0 as u8; 256]
+    member((&start[0 as usize]) as u64, view, (&N_START[0 as usize]) as u64)
+    let _l: u64 = io.symlink((&P_HOST[0 as usize]) as u64, (&start[0 as usize]) as u64)
+}

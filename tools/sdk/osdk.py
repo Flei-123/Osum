@@ -253,12 +253,10 @@ def cmd_build(args):
 def cmd_build_wasm(args, proj):
     tc = wasmapp.Toolchain.find(args.firn)
     out = os.path.abspath(args.out)
-    opk = wasmapp.build_bundle(proj, out, tc, args.start_elf)
+    opk = wasmapp.build_bundle(proj, out, tc)
     if not opk:
         return 1
     print("osdk: built %s -> %s" % (os.path.basename(opk), os.path.dirname(opk)))
-    if not args.start_elf:
-        print("osdk: note: no --start-elf (the wasmhost ELF); the store adds the bundle start entry")
     return 0
 
 
@@ -327,7 +325,6 @@ def main(argv):
     a.add_argument("path")
     a.add_argument("--out", required=True)
     a.add_argument("--firn", help="Firn checkout for wasm projects (default: $FIRN_REPO)")
-    a.add_argument("--start-elf", help="wasm projects: wasmhost ELF to ship as the bundle start entry")
     a.set_defaults(fn=cmd_build)
     a = sp.add_parser("run")
     a.add_argument("path")

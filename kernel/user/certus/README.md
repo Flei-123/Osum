@@ -6,7 +6,7 @@ Stages the Certus browser (a separate repo, `/root/certus-ui`) and compiles it i
 
     CERTUS_REPO=<certus tree> /root/jarvis/bin/heavy bash kernel/user/certus/build.sh [out.elf]
 
-Callers: `tools/loader/build.sh` (gate image), `tools/store/builders/certus.sh` (store package), `tools/certus/ensure.sh`
+Callers: `tools/loader/build.sh` (gate image), `tools/store/builders/certus.sh` (store package), `tools/lib/extprog.sh certus`
 (build cache for the desktop images). A cold build takes about a minute.
 
 ## What the build does

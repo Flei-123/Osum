@@ -177,7 +177,7 @@ grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term shasum noise \
-orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snipt osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
+orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snipt osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd wasmhost"}
 PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$([ "$UNIVERSAL" = 1 ] && echo universal || echo "$IMAGE_PROFILE")")}
 for preset_ in $PRESET_PACKAGES; do
     case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac
@@ -262,22 +262,32 @@ build_prog() {
 }
 built_list=""
 CERTUS_REAL=${CERTUS:-}
-if [ -z "$CERTUS_REAL" ] && [ "${CERTUS_BUILD:-1}" = 1 ] && [[ " $PROGS " == *" certus "* ]]; then
-    CERTUS_REAL=$(bash tools/certus/ensure.sh 2>"$OUT/certus.ensure.log")
-fi
 [ -n "$CERTUS_REAL" ] && [ ! -s "$CERTUS_REAL" ] && { echo "== NOTE: CERTUS=$CERTUS_REAL is empty or missing -- the placeholder is used" >&2; CERTUS_REAL=""; }
-[ -n "$CERTUS_REAL" ] && sagen "browser     certus $(stat -c%s "$CERTUS_REAL") Oktette aus $CERTUS_REAL"
-if [ -n "$CERTUS_REAL" ] && [ -z "${FS_BLOCKS_SET:-}" ]; then
-    FS_BLOCKS=$(( FS_BLOCKS + ($(stat -c%s "$CERTUS_REAL") + 511) / 512 + 4096 ))
-fi
+# Programs with their own recipe (kernel/user/<name>/build.sh, see tools/lib/extprog.sh). Without the recipe's
+# inputs only a program with a placeholder source (certus) may be replaced by it; any other one must not be
+# silently absent from the image and the OTA feed (that is how /bin/wasmhost went missing).
+external_elf() {
+    local p=$1
+    if [ "$p" = certus ]; then
+        [ -n "$CERTUS_REAL" ] && { printf '%s\n' "$CERTUS_REAL"; return; }
+        [ "${CERTUS_BUILD:-1}" = 1 ] || return
+    fi
+    bash tools/lib/extprog.sh "$p" 2>"$OUT/$p.ensure.log"
+}
 for p in $PROGS; do
+    if [ -f "kernel/user/$p/build.sh" ]; then
+        elf=$(external_elf "$p")
+        if [ -n "$elf" ]; then
+            cp "$elf" "$OUT/$p.elf"
+            sagen "external    $p $(stat -c%s "$elf") Oktette aus $elf"
+            [ -n "${FS_BLOCKS_SET:-}" ] || FS_BLOCKS=$(( FS_BLOCKS + ($(stat -c%s "$elf") + 511) / 512 + 4096 ))
+            built_list="$built_list $p"
+            continue
+        fi
+        [ -f "kernel/user/$p.fi" ] || { tail -10 "$OUT/$p.ensure.log" >&2; fehler "$p cannot be built (kernel/user/$p/build.sh)"; }
+    fi
     [ -f "kernel/user/$p.fi" ] || continue
     rm -f "$OUT/$p.fail"
-    if [ "$p" = certus ] && [ -n "$CERTUS_REAL" ]; then
-        cp "$CERTUS_REAL" "$OUT/certus.elf"
-        built_list="$built_list $p"
-        continue
-    fi
     while [ "$(jobs -rp | wc -l)" -ge "$((BUILD_JOBS + 1))" ]; do wait -n; done
     build_prog "$p" &
     JOB_PIDS+=($!)

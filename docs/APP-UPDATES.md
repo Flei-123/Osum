@@ -15,7 +15,7 @@ without a kernel update, without a reboot and without a new image.
   number a device could compare.
 
 ## 2. Design
-- **Kernel ABI number**: `version.app_abi()` (`kernel/lib/version.fi`, now 1), shown as ` abi N` at the end of
+- **Kernel ABI number**: `version.app_abi()` (`kernel/lib/version.fi`, now 2), shown as ` abi N` at the end of
   `/proc/version`. A kernel without the field counts as ABI 1. Bump it when a kernel change breaks existing apps
   (syscall removed/changed, bus action semantics) or when apps start to need a new call.
 - **Manifest line** (inside the signed list, additive; old clients ignore it):

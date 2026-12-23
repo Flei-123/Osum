@@ -14,7 +14,7 @@ Gate and helpers for the Certus browser on OrientOS.
 - `uiold.sh` counter-run of section 10, sourced after `ui_gate`: the same click / maximise / one-bar checks against
   an older Certus tree (`CERTUS_OLD_REPO`, default: `CERTUS_OLD_REV` unpacked from `CERTUS_REPO`); they must FAIL
   there. `CERTUS_NO_OLD=1` skips it.
-- `pixel.py`, `color.py` pixel statistics of the page dumps; `ensure.sh` build cache; `package.sh` store package;
+- `pixel.py`, `color.py` pixel statistics of the page dumps; build cache: `tools/lib/extprog.sh certus`; `package.sh` store package;
   `linuxprobe.sh` the old Linux binary probe.
 
 Build recipe of the ELF: `kernel/user/certus/README.md`; support trees: `tools/osum/` in the Certus repo.

@@ -119,8 +119,9 @@ python osum/tools/sdk/osdk.py publish notizen --out out2     # baut dasselbe und
   (`storage`, `net`, `clipboard.read`, `clipboard.write`, `gpu`).
 - `publish` ist ein **Entwurf**: nichts wird hochgeladen, nichts mit einem Store-Schlüssel signiert. Das Ergebnis (Paket, sha256, Importliste, Rechte)
   geht an die Store-Prüfer; sie signieren nach der Prüfung.
-- Das Bündel braucht auf OrientOS einen `start`-Eintrag (die wasmhost-ELF); ohne OrientOS kannst du ihn nicht erzeugen. `build --start-elf <elf>` legt ihn bei,
-  sonst ergänzt ihn der Store (noch offen, siehe Grenzen).
+- Das Paket enthält **keinen** `start`-Eintrag und keinen Maschinencode: `opk` legt beim Installieren `start` als Verweis auf `/bin/wasmhost` an und
+  übersetzt die `.wasm` für diese CPU. Ein WASM-Paket mit eigenem `start` wird abgelehnt.
+- Jedes WASM-Paket trägt `abi=2` (erster Stand mit wasmhost): ein älteres OrientOS meldet "needs a system update", statt eine App zu installieren, die nicht startet.
 
 ## 5. Grenzen
 

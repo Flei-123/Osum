@@ -20,6 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 EXE = ".exe" if os.name == "nt" else ""
 POLL_SECONDS = 0.4
+# First kernel app ABI (kernel/lib/version.fi) that ships /bin/wasmhost and hosts WASM packages in `opk`. Stamped
+# into every WASM package so an older system refuses it instead of installing an app that cannot start.
+WASM_MIN_ABI = 2
 # Rights of a wasm bundle that wasmhost knows (kernel/user/wasmhost/wh_manifest.fi apply_perm); the osdk "implicit"
 # service rights (files.open, dialog, ...) need no entry there.
 WASMHOST_PERMS = ("storage", "net", "clipboard.read", "clipboard.write", "gpu")
@@ -168,14 +171,16 @@ def bundle_info(project, fields):
         if l.startswith("perm="):
             l = "perm=" + ",".join(perms)
         out.append(l)
-    for key, default in (("net", "real" if "net" in perms else "none"), ("sandbox", "files")):
+    out = [l for l in out if not l.startswith("abi=")]
+    for key, default in (("net", "real" if "net" in perms else "none"), ("sandbox", "files"), ("abi", str(WASM_MIN_ABI))):
         if key not in fields:
             out.append("%s=%s" % (key, default))
     return "\n".join(out) + "\n"
 
 
-def build_bundle(project, out, tc, start_elf=None):
-    """Writes <out>/apps/<short>.osp (INFO, app.wasm, symbol[, start]) and a signed dev .opk in <out>/feed."""
+def build_bundle(project, out, tc):
+    """Writes <out>/apps/<short>.osp (INFO, app.wasm, symbol) and a signed dev .opk in <out>/feed. No `start`
+    entry: the package manager links it to the system's wasmhost on install."""
     fields = project_info(project)
     short = fields["id"].rsplit(".", 1)[-1]
     bundle = os.path.join(out, "apps", short + ".osp")
@@ -186,8 +191,6 @@ def build_bundle(project, out, tc, start_elf=None):
     for name in ("symbol.txt", "symbol.svg"):
         if os.path.exists(os.path.join(project, name)):
             shutil.copyfile(os.path.join(project, name), os.path.join(bundle, name))
-    if start_elf:
-        shutil.copyfile(start_elf, os.path.join(bundle, "start"))
     seed = os.path.join(out, "dev.seed")
     feed = os.path.join(out, "feed")
     os.makedirs(feed, exist_ok=True)
