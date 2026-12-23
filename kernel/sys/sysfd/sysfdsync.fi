@@ -17,6 +17,7 @@ import fs.tmpmark
 import fs.unixsock
 import fs.wbscope
 import sys.sysfd.sysfdclose
+import sys.sysfd.sysfdsplit
 
 const SA_BYTES: u64 = 16
 
@@ -34,18 +35,20 @@ fn writev_staged(state: u64, me: u64, of: u64, iov: u64, n: u64) -> u64 {
     }
     let total: u64 = sysfdclose.iov_bytes(state, me, iov, n)
     if total <= sysconst.MAX_IO {
-        return writev_gather(state, me, of, iov, n)
+        return writev_gather(state, me, of, iov, n, 0, 0)
     }
     let flags: u64 = wbscope.begin_data_locked(state, total)
-    let r: u64 = writev_gather(state, me, of, iov, n)
+    let r: u64 = writev_gather(state, me, of, iov, n, flags, total)
     if !wbscope.end_data_locked(state, flags) {
         return sysuser.neg(errno.E_IO)
     }
     return r
 }
 
-fn writev_gather(state: u64, me: u64, of: u64, iov: u64, n: u64) -> u64 {
-    let bounce: u64 = sysuser.blockb(state)
+// `split_total` is the size of a write that holds the file system lock and may
+// offer it to others between two commits; 0 for a write that does not hold it.
+fn writev_gather(state: u64, me: u64, of: u64, iov: u64, n: u64, flags: u64, split_total: u64) -> u64 {
+    var bounce: u64 = sysuser.blockb(state)
     var total: u64 = 0
     var fill: u64 = 0
     var fault: bool = false
@@ -71,6 +74,13 @@ fn writev_gather(state: u64, me: u64, of: u64, iov: u64, n: u64) -> u64 {
                     }
                     total = total + r
                     fill = 0
+                    if total < split_total {
+                        if !sysfdsplit.between_chunks(state, of, flags, split_total - total) {
+                            return sysuser.neg(errno.E_IO)
+                        }
+                        // The task may run on another CPU now.
+                        bounce = sysuser.blockb(state)
+                    }
                 }
             }
         }
