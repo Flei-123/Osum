@@ -25,15 +25,18 @@ SKIP_PREFIXES = ("var/cache", "var/lib", "lib/apk", "etc/apk", "usr/include", "u
 REGISTRY = os.path.join(ROOT, "tools", "linuxapps", "store-apps.tsv")
 ICON_REGISTRY = os.path.join(ROOT, "tools", "svg", "apps.tsv")
 APP_COLUMNS = ("name", "title", "summary", "category", "icon", "keys", "command", "env")
+DEB_COLUMNS = APP_COLUMNS + ("source",)
 
 
-def read_registry(path=REGISTRY):
+def read_registry(path=REGISTRY, columns=APP_COLUMNS):
     apps = []
-    for line in open(path, encoding="utf-8"):
+    with open(path, encoding="utf-8") as handle:
+        rows = handle.readlines()
+    for line in rows:
         if line.strip() and not line.startswith("#"):
             fields = line.rstrip("\n").split("\t")
-            fields += [""] * (len(APP_COLUMNS) - len(fields))
-            apps.append(dict(zip(APP_COLUMNS, fields)))
+            fields += [""] * (len(columns) - len(fields))
+            apps.append(dict(zip(columns, fields)))
     return apps
 
 
@@ -129,10 +132,12 @@ def meta_text(fields):
     return "".join("%s=%s\n" % (k, fields[k]) for k in ("name", "title", "summary", "category", "icon", "version"))
 
 
-def app_config(app):
+def app_config(app, needs=()):
     command = app["command"].split()[0]
-    lines = ["exec=%s" % app["command"], "proc=%s" % command[:PROC_NAME_MAX], "check=%s/%s" % (BIN_DIR, command)]
+    lines = ["exec=%s" % app["command"], "proc=%s" % os.path.basename(command)[:PROC_NAME_MAX],
+             "check=%s" % os.path.join(BIN_DIR, command)]
     lines += ["env=%s" % item for item in app["env"].split() if item]
+    lines += ["needs=%s" % name for name in needs]
     return "\n".join(lines) + "\n"
 
 

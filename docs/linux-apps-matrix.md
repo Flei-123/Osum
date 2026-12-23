@@ -21,14 +21,33 @@ Columns: starts / window visible (wayd window line) / input (typed keys change t
 
 ## ArtCraft (storytold, MIT OR Apache-2.0, name/logo trademarked)
 
-| app | version | starts | window | input | note |
-|---|---|---|---|---|---|
-| gridcraft-cli / wordcraft-cli / deckcraft-cli | 0.19.1 / 0.18.1 / 0.18.1 | yes | - | - | 13/13 steps rc=0 (xlsx, docx, pdf, deckcraft) |
-| gridcraft | 0.19.1 | yes | yes | yes (typed text, 1799 px diff) | egui/wgpu GL on Mesa llvmpipe |
-| artcraft-launcher | 0.19.2 | yes | yes | not tested | dark UI, check uses distinct colors (`--dark`) |
-| wordcraft, deckcraft | 0.18.1 | yes (start screen, earlier run) | yes | not tested | not part of this run |
+Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, software GL (Mesa llvmpipe), current upstream `.deb` releases. None of the apps tested so far needs a GPU. "input" = typed keys change the window on the screen the app starts with; "no" there means that screen has no text field. "open"/"save" = the OrientOS file dialog appeared through rfd's zenity fallback after ctrl-o / ctrl-s. RAM = drop of MemAvailable while the app runs.
 
-Blockers for a store package: glibc + ld.so runtime (Debian libs now), Mesa swrast (~150 MB), fonts, file dialog (rfd needs a portal), trademark.
+| app | version | starts, draws | input | open | save | RAM MB | state |
+|---|---|---|---|---|---|---|---|
+| AniCraft | 0.3.0 | yes | yes | yes | yes | 221 | usable |
+| CADCraft | 0.22.1 | yes | yes | yes | yes | 165 | usable |
+| Craft Anything | 0.7.0 | yes | no | not reached | not reached | 125 | starts (setup wizard) |
+| DeckCraft | 0.20.0 | yes | yes | yes | not reached | 109 | usable |
+| DesignCraft | 0.23.0 | yes | no | not reached | yes | 142 | usable |
+| EffectCraft | 0.27.0 | yes | yes | yes | yes | 252 | usable |
+| FigCraft | 0.21.0 | yes | no | not reached | not reached | 184 | starts (start screen) |
+| FilmCraft | 0.21.1 | yes | yes | yes | yes | 154 | usable |
+| LightCraft | 0.23.0 | yes | yes | not reached | not reached | 401 | starts (welcome wizard) |
+| MaterialCraft | 0.5.0 | yes | yes | yes | not reached | 476 | usable |
+| PdfCraft | 0.23.2 | yes | yes | yes | not reached | 321 | usable |
+| PhotoCraft | 0.24.6 | yes | yes | yes | not reached | 238 | usable (reports "switched to CPU rendering") |
+| SoundCraft | 0.21.0 | yes | yes | yes | yes | 148 | usable (own dialogs, "Browse" opens the picker; no sound tested) |
+| StencilCraft | 0.1.0 | yes | yes | not reached | not reached | 126 | broken: panics after input, exit 101 (`ui-contract/src/runtime/memory.rs:840`, inside the app) |
+| TextureCraft | 0.7.4 | yes | no | yes | not reached | 297 | usable (3D paint on llvmpipe, painting not tested) |
+| VectorCraft | 0.27.0 | yes | yes | yes | not reached | 261 | usable |
+| WordCraft | 0.21.0 | yes | no | yes | not reached | 132 | usable (start screen) |
+
+### Trademark terms (read 23.12.2026, redistribution)
+
+The code is MIT OR Apache-2.0; the "ArtCraft" name, wordmark and "A" mark are not. `NOTICE` of the launcher: "They are NOT open source and are NOT covered by the MIT or Apache-2.0 license above." The brand licence shipped with the apps (`docs/brand/LICENSE-brand.txt`, quoted from the AniCraft copy) permits the marks only "as part of copies of this repository" and "within AniCraft itself, its documentation and its official builds", and requires that "Neither the marks nor the ArtCraft name appear in the name, logo, icon, domain, social media handle, app-store listing, advertising or marketing of anything other than AniCraft." For forks: "you must remove the ArtCraft Marks from it (or replace them with your own) and must not call it ArtCraft or present it as an ArtCraft product."
+
+What this means for our packages: they carry the unmodified official `.deb` payload (marks stay inside the app), and titles, summaries and icons of the store entries never use the name or the mark (the launcher is listed as "Craft Launcher"; `lxstore/test_debpkgs.py` enforces it). Publishing to the live store still needs the owner's decision.
 
 ## Other
 

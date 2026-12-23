@@ -7,13 +7,31 @@ REGISTRY = os.path.join(HERE, "runtimes.tsv")
 APPIMAGE_RUNTIME = "runtime-glibc-debian13"  # AppImages bundle libs but need the host libc
 
 
+LOCK_PREFIX = "lock:"
+# Debian's 64-bit time_t transition renamed libraries; older .debs still depend on the old name.
+TIME64_SUFFIX = "t64"
+
+
+def locked_names(lock):
+    with open(lock, encoding="utf-8") as handle:
+        names = {line.split("\t")[0] for line in handle if line.strip() and not line.startswith("#")}
+    return names | {name[:-len(TIME64_SUFFIX)] for name in names if name.endswith(TIME64_SUFFIX)}
+
+
+def provided_names(column, base):
+    if column.startswith(LOCK_PREFIX):
+        return locked_names(os.path.join(base, column[len(LOCK_PREFIX):]))
+    return set(filter(None, column.split(",")))
+
+
 def load(path=REGISTRY):
     runtimes = {}
     with open(path, encoding="utf-8") as handle:
         for line in handle:
             if line.strip() and not line.startswith("#"):
                 name, libc, state, provides = (line.rstrip("\n").split("\t") + [""] * 4)[:4]
-                runtimes[name] = {"libc": libc, "state": state, "provides": set(filter(None, provides.split(",")))}
+                runtimes[name] = {"libc": libc, "state": state,
+                                  "provides": provided_names(provides, os.path.dirname(os.path.abspath(path)))}
     return runtimes
 
 
