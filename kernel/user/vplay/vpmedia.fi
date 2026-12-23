@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The open media file as the player sees it: one timeline of items, whether it has a picture or only sound.
 
-import ulib
-import codec.h264
-import codec.mp4
+profile app
+
+import std.rt
 import sha
-
-const ANNEXB_CAP: u64 = 1048576
-const HEADERS_CAP: u64 = 65536
-const ARGB_CAP: u64 = 3686400
+import media.input
+import media.demux
+import media.audio.sniff
+import media.audio.source
+import vplay.vpfile
+import vplay.vpsound
+import vplay.vpvideo
 
 const STEP_NONE: u64 = 0
 const STEP_FRAME: u64 = 1
@@ -19,142 +23,173 @@ const OPEN_UNREADABLE: u64 = 1
 const OPEN_UNSUPPORTED: u64 = 2
 const OPEN_DAMAGED: u64 = 3
 
-static mut annexb: [u8; 1048576] = [0 as u8; 1048576]
-static mut headers: [u8; 65536] = [0 as u8; 65536]
-static mut argb: [u8; 3686400] = [0 as u8; 3686400]
+// A sound-only file has no frames; the player walks it in fixed ticks and shows a plain picture.
+const TICK_MS: u64 = 100
+const BLANK_WIDTH: u64 = 320
+const BLANK_HEIGHT: u64 = 180
+const BLANK_PIXEL: u32 = 0xFF000000
+
+// size_of cannot name a type of another module, hence the wrapper.
+struct Container { dm: demux.Demux }
+
+static mut m_demux: u64 = 0
+static mut m_blank: u64 = 0
+static mut m_open: bool = false
+static mut m_video: bool = false
+static mut m_open_error: u64 = 0
+static mut m_tick: u64 = 0
+static mut m_cur_tick: u64 = 0
+
 static mut digest: [u8; 32] = [0 as u8; 32]
 static mut hex: [u8; 72] = [0 as u8; 72]
 
-static mut m_open: bool = false
-static mut m_next: u64 = 0
-static mut m_cur: u64 = 0
-static mut m_headers: u64 = 0
-static mut m_open_error: u64 = 0
+fn container() -> *mut demux.Demux {
+    if m_demux == 0 {
+        m_demux = source.src_new[Container]()
+        (*(m_demux as *mut Container)).dm = demux.demux_new()
+    }
+    return &(*(m_demux as *mut Container)).dm
+}
+
+fn media_close() {
+    vpsound.sound_close()
+    vpvideo.video_close()
+    demux.demux_free(container())
+    vpfile.file_close()
+    m_open = false
+    m_video = false
+}
 
 fn media_open_error() -> u64 { return m_open_error }
 
-fn media_has_video() -> bool { return m_open }
-
-fn readable(path: u64) -> bool {
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
-    if ulib.bad(fd) { return false }
-    let got: u64 = ulib.sys(ulib.SYS_READ, fd, (&hex[(0) as usize]) as u64, 8)
-    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    return !ulib.bad(got)
-}
+fn media_has_video() -> bool { return m_open && m_video }
 
 fn open_failed(reason: u64) -> bool {
+    media_close()
     m_open_error = reason
     return false
 }
 
+fn open_container() -> u64 {
+    let dm: *mut demux.Demux = container()
+    let t: i32 = demux.demux_find_track(dm, demux.TK_VIDEO)
+    let has_sound: bool = vpsound.sound_open_track(dm)
+    if t < 0 {
+        if has_sound { return OPEN_OK }
+        return OPEN_UNSUPPORTED
+    }
+    let code: u64 = vpvideo.video_open(dm, t)
+    if code == vpvideo.VIDEO_OK {
+        m_video = true
+        return OPEN_OK
+    }
+    return code
+}
+
+fn looks_like_container() -> bool {
+    var head: [u8; 8] = [0 as u8; 8]
+    let at: u64 = (&head[0 as usize]) as u64
+    if !vpfile.read_at(vpfile.file_input().ctx, 0, at, 8) { return false }
+    // "ftyp" at offset 4, or the EBML magic of Matroska.
+    return rt.ld32(at, 1) == 0x70797466 || rt.ld32(at, 0) == 0xA3DF451A
+}
+
+// Bytes that match an audio format or a container but cannot be opened are damaged, everything else is unknown.
+fn open_plain_audio() -> u64 {
+    if vpsound.sound_open_file() { return OPEN_OK }
+    let at: u64 = vpfile.file_map()
+    if at != 0 && sniff.sniff_format(at, vpfile.file_size() as usize) != source.FMT_UNKNOWN { return OPEN_DAMAGED }
+    if vpfile.file_size() >= 8 && looks_like_container() { return OPEN_DAMAGED }
+    return OPEN_UNSUPPORTED
+}
+
 fn media_open(path: u64) -> bool {
-    if m_open {
-        mp4.mp4_close()
-        m_open = false
-    }
+    media_close()
     m_open_error = OPEN_OK
-    if !readable(path) { return open_failed(OPEN_UNREADABLE) }
-    if !mp4.mp4_open(path) { return open_failed(OPEN_DAMAGED) }
-    if !mp4.mp4_has(mp4.TRK_VIDEO) {
-        mp4.mp4_close()
-        return open_failed(OPEN_UNSUPPORTED)
-    }
-    m_headers = mp4.mp4_headers_annexb((&headers[(0) as usize]) as u64, HEADERS_CAP)
-    if m_headers == 0 {
-        mp4.mp4_close()
-        return open_failed(OPEN_UNSUPPORTED)
-    }
+    if !vpfile.file_open(path) { return open_failed(OPEN_UNREADABLE) }
+    var src: input.Input = vpfile.file_input()
+    var code: u64 = 0
+    if demux.demux_open_input(container(), &src) == 0 { code = open_container() } else { code = open_plain_audio() }
+    if code != OPEN_OK { return open_failed(code) }
+    m_tick = 0
+    m_cur_tick = 0
     m_open = true
-    if !media_restart(0) { return open_failed(OPEN_DAMAGED) }
     return true
 }
 
-fn media_close() {
-    if m_open {
-        mp4.mp4_close()
-        m_open = false
-    }
+fn media_width() -> u64 {
+    if m_video { return vpvideo.video_width() }
+    return BLANK_WIDTH
 }
 
-fn media_restart(at: u64) -> bool {
-    h264.h264_open((&headers[(0) as usize]) as u64, m_headers)
-    let _h: bool = h264.h264_next()
-    if h264.h264_err() != 0 { return false }
-    m_next = at
-    m_cur = at
-    return true
+fn media_height() -> u64 {
+    if m_video { return vpvideo.video_height() }
+    return BLANK_HEIGHT
 }
 
-fn media_width() -> u64 { return h264.h264_width() }
+fn media_duration_ms() -> u64 {
+    if !m_open { return 0 }
+    if m_video { return vpvideo.video_duration_ms() }
+    return vpsound.sound_duration_ms()
+}
 
-fn media_height() -> u64 { return h264.h264_height() }
+fn media_items() -> u64 {
+    if m_video { return vpvideo.video_items() }
+    return media_duration_ms() / TICK_MS + 1
+}
 
-fn media_items() -> u64 { return mp4.mp4_items(mp4.TRK_VIDEO) }
+fn media_cur() -> u64 {
+    if m_video { return vpvideo.video_cur() }
+    return m_cur_tick
+}
 
-fn media_duration_ms() -> u64 { return mp4.mp4_duration_ms(mp4.TRK_VIDEO) }
+fn media_item_ms(i: u64) -> u64 {
+    if m_video { return vpvideo.video_item_ms(i) }
+    return i * TICK_MS
+}
 
-fn media_cur() -> u64 { return m_cur }
-
-fn media_cur_ms() -> u64 { return mp4.mp4_item_ms(mp4.TRK_VIDEO, m_cur) }
-
-fn media_item_ms(i: u64) -> u64 { return mp4.mp4_item_ms(mp4.TRK_VIDEO, i) }
-
-fn media_err() -> u64 { return h264.h264_err() }
+fn media_cur_ms() -> u64 { return media_item_ms(media_cur()) }
 
 fn media_step() -> u64 {
-    let n: u64 = mp4.mp4_items(mp4.TRK_VIDEO)
-    if m_next >= n { return STEP_END }
-    let buf: u64 = (&annexb[(0) as usize]) as u64
-    let len: u64 = mp4.mp4_sample_annexb(m_next, buf, ANNEXB_CAP)
-    if len == 0 { return STEP_ERROR }
-    h264.h264_continue(buf, len)
-    let got: bool = h264.h264_next()
-    if h264.h264_err() != 0 { return STEP_ERROR }
-    m_cur = m_next
-    m_next = m_next + 1
-    if got { return STEP_FRAME }
-    return STEP_NONE
+    if !m_open { return STEP_END }
+    if m_video { return vpvideo.video_step() }
+    if m_tick >= media_items() { return STEP_END }
+    m_cur_tick = m_tick
+    m_tick = m_tick + 1
+    return STEP_FRAME
 }
 
 fn media_index_at(ms: u64) -> u64 {
-    let n: u64 = mp4.mp4_items(mp4.TRK_VIDEO)
-    var i: u64 = 0
-    var best: u64 = 0
-    while i < n {
-        if mp4.mp4_item_ms(mp4.TRK_VIDEO, i) > ms { break }
-        best = i
-        i = i + 1
-    }
-    return best
-}
-
-fn media_key_before(i: u64) -> u64 {
-    var k: u64 = i
-    while k > 0 {
-        if mp4.mp4_item_key(mp4.TRK_VIDEO, k) { return k }
-        k = k - 1
-    }
-    return 0
+    if m_video { return vpvideo.video_index_at(ms) }
+    var i: u64 = ms / TICK_MS
+    if i >= media_items() { i = media_items() - 1 }
+    return i
 }
 
 fn media_seek_to(target: u64) -> bool {
-    let key: u64 = media_key_before(target)
-    if !media_restart(key) { return false }
-    var guard: u64 = 0
-    while guard <= target - key + 2 {
-        let r: u64 = media_step()
-        if r == STEP_ERROR || r == STEP_END { return false }
-        if r == STEP_FRAME && m_cur >= target { return true }
-        guard = guard + 1
+    if !m_open { return false }
+    if m_video { return vpvideo.video_seek(target) }
+    m_cur_tick = target
+    m_tick = target + 1
+    return true
+}
+
+fn blank_picture() -> u64 {
+    if m_blank == 0 {
+        m_blank = rt.heap_alloc((BLANK_WIDTH * BLANK_HEIGHT * 4) as usize)
+        var i: u64 = 0
+        while m_blank != 0 && i < BLANK_WIDTH * BLANK_HEIGHT {
+            rt.st32(m_blank, i as usize, BLANK_PIXEL)
+            i = i + 1
+        }
     }
-    return false
+    return m_blank
 }
 
 fn media_convert() -> u64 {
-    let out: u64 = (&argb[(0) as usize]) as u64
-    if !h264.h264_to_rgb(h264.h264_cur_slot(), out, ARGB_CAP) { return 0 }
-    return out
+    if !m_open { return 0 }
+    if m_video { return vpvideo.video_convert() }
+    return blank_picture()
 }
 
 fn media_argb_hash(out: u64) -> u64 {

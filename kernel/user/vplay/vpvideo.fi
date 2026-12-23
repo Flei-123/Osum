@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The video track of the open file: decoder, display-order timeline and ARGB frames.
+
+profile app
+
+import std.rt
+import media.input
+import media.demux
+import media.audio.source
+import media.video.vidops
+import media.video.vidmulti
+import vplay.vpfile
+
+const MAX_WIDTH: u64 = 4096
+const MAX_HEIGHT: u64 = 2304
+
+const STEP_FRAME: u64 = 1
+const STEP_END: u64 = 2
+const STEP_ERROR: u64 = 3
+
+const VIDEO_OK: u64 = 0
+const VIDEO_UNSUPPORTED: u64 = 2
+const VIDEO_DAMAGED: u64 = 3
+
+struct Video {
+    ops: vidops.VideoOps,
+    h: u64,
+    open: bool,
+    width: u64,
+    height: u64,
+    duration_ms: u64,
+    // Presentation times in microseconds, sorted: item i is the i-th frame on screen, not in the file.
+    pts: u64,
+    count: u64,
+    cur: u64,
+    frame: u64,
+}
+
+static mut g_video: u64 = 0
+
+fn video() -> *mut Video {
+    if g_video == 0 {
+        g_video = source.src_new[Video]()
+        let v: *mut Video = g_video as *mut Video
+        (*v).ops = vidops.vo_none()
+        (*v).open = false
+        (*v).h = 0
+        (*v).pts = 0
+        (*v).frame = 0
+        (*v).count = 0
+    }
+    return g_video as *mut Video
+}
+
+fn video_close() {
+    let v: *mut Video = video()
+    if (*v).h != 0 {
+        (*v).ops.close((*v).h)
+        (*v).ops.destroy((*v).h)
+        (*v).h = 0
+    }
+    if (*v).pts != 0 {
+        rt.heap_free((*v).pts, ((*v).count * 8) as usize)
+        (*v).pts = 0
+    }
+    if (*v).frame != 0 {
+        rt.heap_free((*v).frame, ((*v).width * (*v).height * 4) as usize)
+        (*v).frame = 0
+    }
+    (*v).count = 0
+    (*v).open = false
+}
+
+fn time_at(i: u64) -> i64 { return *(((*video()).pts + i * 8) as *mut i64) }
+
+fn time_put(i: u64, t: i64) { *(((*video()).pts + i * 8) as *mut i64) = t }
+
+// Shell sort: the table is nearly sorted already, and a damaged file cannot make it quadratic.
+fn sort_times(n: u64) {
+    var gap: u64 = 1
+    while gap < n / 3 { gap = gap * 3 + 1 }
+    while gap > 0 {
+        var i: u64 = gap
+        while i < n {
+            let t: i64 = time_at(i)
+            var j: u64 = i
+            while j >= gap && time_at(j - gap) > t {
+                time_put(j, time_at(j - gap))
+                j = j - gap
+            }
+            time_put(j, t)
+            i = i + 1
+        }
+        gap = gap / 3
+    }
+}
+
+fn build_timeline(dm: *mut demux.Demux, t: i32) -> bool {
+    let v: *mut Video = video()
+    let n: u64 = demux.demux_nsamples(dm, t) as u64
+    if n == 0 { return false }
+    (*v).pts = rt.heap_alloc((n * 8) as usize)
+    if (*v).pts == 0 { return false }
+    (*v).count = n
+    var i: u64 = 0
+    while i < n {
+        time_put(i, demux.demux_sample_pts_us(dm, t, i as usize))
+        i = i + 1
+    }
+    sort_times(n)
+    (*v).duration_ms = (demux.demux_track_duration_us(dm, t) / 1000) as u64
+    return true
+}
+
+// Index of the last item shown at or before time t.
+fn item_at_us(t: i64) -> u64 {
+    var lo: u64 = 0
+    var hi: u64 = (*video()).count
+    while hi - lo > 1 {
+        let mid: u64 = (lo + hi) / 2
+        if time_at(mid) <= t { lo = mid } else { hi = mid }
+    }
+    return lo
+}
+
+fn open_decoder(codec: i32) -> u64 {
+    let v: *mut Video = video()
+    (*v).ops = vidmulti.ops_for(codec)
+    (*v).h = (*v).ops.create()
+    if (*v).h == 0 { return VIDEO_UNSUPPORTED }
+    var src: input.Input = vpfile.file_input()
+    let rc: i32 = (*v).ops.open((*v).h, &src)
+    if rc == vidops.VO_ERR_UNSUPPORTED { return VIDEO_UNSUPPORTED }
+    if rc != vidops.VO_OK { return VIDEO_DAMAGED }
+    (*v).width = (*v).ops.width((*v).h) as u64
+    (*v).height = (*v).ops.height((*v).h) as u64
+    if (*v).width == 0 || (*v).height == 0 { return VIDEO_DAMAGED }
+    if (*v).width > MAX_WIDTH || (*v).height > MAX_HEIGHT { return VIDEO_UNSUPPORTED }
+    return VIDEO_OK
+}
+
+// Decodes the next frame without converting it, so frames that are dropped or skipped stay cheap.
+fn video_step() -> u64 {
+    let v: *mut Video = video()
+    var pts: i64 = 0
+    let rc: i32 = (*v).ops.next_frame((*v).h, 0 as u64, &pts)
+    if rc == vidops.VO_END { return STEP_END }
+    if rc < 0 { return STEP_ERROR }
+    (*v).cur = item_at_us(pts)
+    return STEP_FRAME
+}
+
+fn start_over() {
+    let v: *mut Video = video()
+    let _at: i64 = (*v).ops.seek((*v).h, time_at(0))
+    (*v).cur = 0
+}
+
+// The first frame is decoded once here so a broken stream is reported at open, not as a black window.
+fn video_open(dm: *mut demux.Demux, t: i32) -> u64 {
+    video_close()
+    let v: *mut Video = video()
+    let code: u64 = open_decoder(demux.demux_track_codec(dm, t))
+    if code != VIDEO_OK { return code }
+    (*v).frame = rt.heap_alloc(((*v).width * (*v).height * 4) as usize)
+    if (*v).frame == 0 { return VIDEO_UNSUPPORTED }
+    if !build_timeline(dm, t) || video_step() != STEP_FRAME { return VIDEO_DAMAGED }
+    start_over()
+    (*v).open = true
+    return VIDEO_OK
+}
+
+fn video_is_open() -> bool { return (*video()).open }
+
+fn video_width() -> u64 { return (*video()).width }
+
+fn video_height() -> u64 { return (*video()).height }
+
+fn video_items() -> u64 { return (*video()).count }
+
+fn video_duration_ms() -> u64 { return (*video()).duration_ms }
+
+fn video_cur() -> u64 { return (*video()).cur }
+
+fn video_item_ms(i: u64) -> u64 {
+    var at: u64 = i
+    if at >= (*video()).count { at = (*video()).count - 1 }
+    let t: i64 = time_at(at)
+    if t < 0 { return 0 }
+    return (t as u64) / 1000
+}
+
+fn video_index_at(ms: u64) -> u64 {
+    return item_at_us((ms as i64) * 1000 + 999)
+}
+
+// Decodes forward from the keyframe before item `target`.
+fn video_seek(target: u64) -> bool {
+    let v: *mut Video = video()
+    if target >= (*v).count { return false }
+    let want: i64 = time_at(target)
+    let _key: i64 = (*v).ops.seek((*v).h, want)
+    var guard: u64 = 0
+    var got: bool = false
+    while guard <= (*v).count + 2 {
+        let r: u64 = video_step()
+        if r == STEP_ERROR { return false }
+        if r == STEP_END { return got }
+        got = true
+        if time_at((*v).cur) >= want { return true }
+        guard = guard + 1
+    }
+    return false
+}
+
+// The decoders write RGBA bytes; the window system wants ARGB words, so red and blue trade places.
+fn swap_red_blue(at: u64, pixels: u64) {
+    var i: u64 = 0
+    while i < pixels {
+        let v: u32 = rt.ld32(at, i as usize)
+        rt.st32(at, i as usize, (v & 0xFF00FF00) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF))
+        i = i + 1
+    }
+}
+
+// The last decoded frame as ARGB, 0 if there is none.
+fn video_convert() -> u64 {
+    let v: *mut Video = video()
+    if !(*v).open || (*v).ops.convert((*v).h, (*v).frame) != vidops.VO_OK { return 0 }
+    swap_red_blue((*v).frame, (*v).width * (*v).height)
+    return (*v).frame
+}
