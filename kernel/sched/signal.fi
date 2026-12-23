@@ -1075,12 +1075,10 @@ fn do_sigpending(state: u64, task: u64, out: u64) -> u64 {
     return 0
 }
 
+// As in Linux the frame is whatever stands at the stack pointer: handlers nest and siglongjmp abandons
+// frames, so there is no one address to remember. Selectors and flags are forced below, never taken over.
 fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     let base: u64 = __mmio_read64((frame + F_RSP) as *mut u64)
-    let noted: u64 = taskslot.tget(state, task, taskconst.T_SIGRET)
-    if noted == 0 || base != noted {
-        return neg(errno.E_FAULT)
-    }
     if !procfault.user_ok(state, task, base, SF_BYTES) {
         return neg(errno.E_FAULT)
     }
@@ -1106,7 +1104,8 @@ fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     taskslot.tset(state, task, taskconst.T_SIGMASK,
         peek64(state, task, base + SF_MASK)
         & (0xFFFFFFFFFFFFFFFF -% (bit(SIGKILL) | bit(SIGSTOP))))
-    taskslot.tset(state, task, taskconst.T_SIGRET, 0)
+    // `sigaltstack` tells from this whether a handler still runs on the alternate stack.
+    taskslot.tset(state, task, taskconst.T_SIGRET, __mmio_read64((c + C_RSP) as *mut u64))
     ptrace.note_frame(task, c, ptrace.LAYOUT_TRAP)
     if ptstate.traced(task) && ptrace.stops_enter(task) {
         notify_tracer(state, task, 0)

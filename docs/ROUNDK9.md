@@ -124,6 +124,11 @@ bauen und sich cs und rflags aussuchen — und cs mit zwei Nullbits im
 Rueckgabewort ist Ring 0. Selektoren und Flaggen werden ohnehin neu
 gesetzt statt uebernommen.
 
+Update (December 2026): the third check is gone. With one remembered address a
+second signal inside a handler made the outer `sigreturn` fail, and the
+selectors and flags are forced anyway, so the address protected nothing.
+Gate: `tools/unterbau/t_signest.c`.
+
 ### Eine Behandlungsroutine ist eine Adresse
 
 Stufe 0 von Firn kann die Adresse einer eigenen Funktion nicht nennen
