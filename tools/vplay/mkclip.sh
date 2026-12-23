@@ -20,3 +20,9 @@ ffmpeg -y -v error -f lavfi -i "testsrc2=size=176x144:rate=10" \
     -c:a aac -b:a 128k -ar 44100 -ac 2 -t 20 "$OUT/clip_aac.mp4" 2>>"$OUT/clip.log"
 ffmpeg -y -v error -i "$OUT/clip_aac.mp4" -an -f rawvideo -pix_fmt yuv420p "$OUT/clip_aac.yuv"
 ffmpeg -y -v error -ignore_editlist 1 -i "$OUT/clip_aac.mp4" -vn -f s16le -ac 2 "$OUT/clip_aac.ref"
+ffmpeg -y -v error -i "$OUT/clip_aac.mp4" -c copy "$OUT/clip_aac.mkv"
+ffmpeg -y -v error -f lavfi -i "testsrc2=size=176x144:rate=10" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+    -c:v libvpx-vp9 -deadline realtime -pix_fmt yuv420p -g 10 -b:v 200k \
+    -c:a libopus -ac 2 -t 20 "$OUT/clip.webm" 2>>"$OUT/clip.log"
+ffmpeg -y -v error -i "$OUT/clip.webm" -an -f rawvideo -pix_fmt yuv420p "$OUT/clip_webm.yuv"
