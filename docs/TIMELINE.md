@@ -123,7 +123,7 @@ proves the **order** of the steps, not the disk. r2028 must repeat it with a har
 
 ## 7. Measurements and choice
 
-All **[host]**: Linux, ext4, Node 18, load average 90 to 190, 23.12.2026. Octets and call counts are exact. Times are rough; CPU time is
+All **[host]**: Linux, ext4, Node 18, load average 90 to 194, 23.12.2026. Octets and call counts are exact. Times are rough; CPU time is
 steadier than wall time. **Nothing was measured inside OrientOS.**
 
 **Assumed hour of work**, 266 saves in a 110 MiB home: text document 60 KiB (30 saves), office file 1.6 MiB with pictures (12), 12 source
@@ -137,8 +137,10 @@ one 25 MiB download. The applications write 163 MiB themselves.
 | B: event, fixed 4 KiB | 80.9 | 641.7 | 266 | 16.8 |
 | B2: B with deflate | 68.4 | 641.7 | 266 | 31.1 |
 | C: event, content-defined 16 KiB, deflate | 55.9 | 641.7 | 266 | 24.0 |
-| C2: C with 8 KiB | @C2@ |
+| C2: C with 8 KiB | 51.5 | 641.7 | 266 | 27.2 |
 | **D: C2 with the capture intervals of section 3** | **50.1** | **265.7** | **219** | **13.5** |
+
+The real `bstore` would have refused this home (more than 64 MiB of different data); the prototype of A leaves that limit out.
 
 **Choice: D.** Compared with A it writes 24 times less, reads 133 times less and does not depend on the size of the home. Content-defined
 cuts win because office files shift everything behind an edit. Of the 50 MiB, 40 are the photos and the download, which do not compress;
@@ -148,8 +150,11 @@ the editing itself costs about 10 MiB per hour.
   hour and app (12 snapshots of 35 KiB). Previews are an estimate: 60 pictures of 20 KiB, 1.2 MiB per hour.
 - **Extra writes:** 50 MiB on top of 163 MiB, about 31 %. OFS writes data twice (journal), so on the disk that is about 104 MiB instead of
   50. **Calculated** from docs/OFS-JOURNAL.md section 6, not measured.
-- **Jump:** 5, 30 and 60 minutes back changed 13, 21 and 23 files in 1.7, 1.1 and 0.7 s; forward 3.6, 1.4 and **67.7 s**. The last value is from a
-  moment of heavy load on the shared disk (@JUMP@).
+- **Jump:** 5, 30 and 60 minutes back and forward again changed 13, 21 and 23 files (up to about 65 MiB). Of twelve jumps in two runs
+  eleven took 0.7 to 21 s, one took **67.7 s**. The spread does not follow the number of files and the shared disk was overloaded, so this is
+  **no usable duration**.
+  Goal for r2028: under 3 s for such a jump on an idle SSD, measured in OrientOS. The prototype syncs every file on its own; writing all
+  temporary files first and syncing once is the obvious saving.
 
 **Consequence for "the system hangs under heavy writing":** the timeline adds load to exactly that path. It must not be enabled on a
 device before that fix has landed, and r2028 has to measure write load and save latency in OrientOS with the timeline on and off.
