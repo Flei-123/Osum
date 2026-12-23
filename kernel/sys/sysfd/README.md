@@ -11,7 +11,8 @@ export block and one-line wrappers; the bodies live here.
 - `sysfdctx`: context bits, ftruncate, pipe creation, unix-socket read/write scopes.
 - `sysfdev`: event/netlink/recvfrom reads.
 - `sysfdwrite`: write paths (checked, stream, steps) and sendto.
+- `sysfdsplit`: when a large write may give up the file system lock between two chunks.
 - `sysfdopen`: `do_open`, named/VFS opens, fanotify reads.
 - `sysfdio`: positional/vector read and write.
 
-Callers: the syscall table in `kernel/sys/sys.fi` and friends via the wrappers. Gates: `posix`, `handle`, `unterbau`, `fdrace`, `readvfile`.
+Callers: the syscall table in `kernel/sys/sys.fi` and friends via the wrappers. Gates: `posix`, `handle`, `unterbau`, `fdrace`, `readvfile`, `fsstall`.
