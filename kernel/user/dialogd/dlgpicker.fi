@@ -14,7 +14,7 @@ import services.dlgproto
 import services.dlgreply
 import dialogd.dlgdir
 
-export { run, content_ptr, content_len, chosen_name }
+export { run, run_path, chosen_path, content_ptr, content_len, chosen_name }
 
 const K_LIST: u64 = 1
 const K_ACT: u64 = 2
@@ -48,6 +48,10 @@ static mut g_input: u64 = 0
 static mut g_answer: u64 = 0
 static mut g_done: bool = false
 static mut g_table_h: u64 = 230
+// Path mode (foreign apps): the caller gets the chosen path and does its own file I/O.
+static mut g_path_only: bool = false
+static mut g_folder: bool = false
+static mut picked_path: [u8; 320] = [0 as u8; 320]
 
 static mut k_open: [u8; 16] = "dialogd.openbtn\0"
 static mut k_save: [u8; 16] = "dialogd.savebtn\0"
@@ -73,6 +77,10 @@ fn content_len() -> u64 {
 
 fn chosen_name() -> u64 {
     return (&picked[0 as usize]) as u64
+}
+
+fn chosen_path() -> u64 {
+    return (&picked_path[0 as usize]) as u64
 }
 
 fn cell_of(row: u64, col: u64) -> u64 {
@@ -147,7 +155,30 @@ fn remember_name(name: u64) {
     octets.copy(chosen_name(), name, text.length(name))
 }
 
+fn commit_path(path: u64) {
+    let n: u64 = text.length(path)
+    if n >= 320 {
+        finish(dlgproto.ANSWER_FAILED)
+        return
+    }
+    octets.zero(chosen_path(), 320)
+    octets.copy(chosen_path(), path, n)
+    finish(dlgproto.ANSWER_OK)
+}
+
+fn commit_folder(row: u64) {
+    if row != dlgdir.NONE_ROW && dlgdir.is_dir(row) && !dlgdir.is_up(row) {
+        commit_path(dlgdir.path_of(row))
+    } else {
+        commit_path(dlgdir.cur_dir())
+    }
+}
+
 fn commit_open(row: u64) {
+    if g_path_only {
+        commit_path(dlgdir.path_of(row))
+        return
+    }
     if !read_into_buffer(dlgdir.path_of(row)) {
         finish(dlgproto.ANSWER_FAILED)
         return
@@ -201,6 +232,10 @@ fn commit_save() {
     if !replace_allowed(p) {
         return
     }
+    if g_path_only {
+        commit_path(p)
+        return
+    }
     if !read_into_buffer(g_input) || !write_target(p) {
         finish(dlgproto.ANSWER_FAILED)
         return
@@ -222,6 +257,10 @@ fn activate(row: u64) {
 fn on_action() {
     if is_save() {
         commit_save()
+        return
+    }
+    if g_folder {
+        commit_folder(selected())
         return
     }
     activate(selected())
@@ -306,10 +345,29 @@ fn run(mode: u64, title: u64, hint: u64, accept: u64, input_path: u64) -> u64 {
     g_input = input_path
     g_answer = dlgproto.ANSWER_CANCEL
     g_done = false
-    g_table_h = TABLE_H
+    g_path_only = false
+    g_folder = false
     content_n = 0
     dlgdir.start(accept)
-    if !fuiscene.open(WIN_X, WIN_Y, WIN_W, window_h(), title, build) {
+    return show()
+}
+
+// `start_dir` and `name` only prefill; `folder` picks a directory instead of a file.
+fn run_path(mode: u64, title: u64, accept: u64, start_dir: u64, name: u64, folder: bool) -> u64 {
+    g_mode = mode
+    g_title = title
+    g_hint = name
+    g_answer = dlgproto.ANSWER_CANCEL
+    g_done = false
+    g_path_only = true
+    g_folder = folder
+    dlgdir.start_in(accept, start_dir)
+    return show()
+}
+
+fn show() -> u64 {
+    g_table_h = TABLE_H
+    if !fuiscene.open(WIN_X, WIN_Y, WIN_W, window_h(), g_title, build) {
         return dlgproto.ANSWER_FAILED
     }
     var first: bool = true
