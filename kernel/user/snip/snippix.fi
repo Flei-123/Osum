@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The two annotations that change pixels instead of drawing on top: pixelate and crop.
+// Pictures are XRGB words, tightly packed.
+
+import snip.snipcap
+
+export { Canvas, pixelate, move_region }
+
+struct Canvas { px: u64, w: u64, h: u64 }
+
+// Block edge as a part of the picture's longer side, so that text stays unreadable at any resolution.
+const BLOCKS_ALONG: u64 = 110
+const MIN_BLOCK: u64 = 10
+
+fn get(c: &Canvas, x: u64, y: u64) -> u64 {
+    return (__mmio_read32(((*c).px + (y * (*c).w + x) * 4) as *mut u32)) as u64
+}
+
+fn put(c: &Canvas, x: u64, y: u64, color: u64) {
+    __mmio_write32(((*c).px + (y * (*c).w + x) * 4) as *mut u32, color as u32)
+}
+
+fn lower(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn block_size(c: &Canvas) -> u64 {
+    var side: u64 = (*c).w
+    if (*c).h > side {
+        side = (*c).h
+    }
+    if side / BLOCKS_ALONG > MIN_BLOCK {
+        return side / BLOCKS_ALONG
+    }
+    return MIN_BLOCK
+}
+
+// Paints one block with the average colour of its pixels (right/bottom are exclusive).
+fn average_block(c: &Canvas, left: u64, top: u64, right: u64, bottom: u64) {
+    var r: u64 = 0
+    var g: u64 = 0
+    var b: u64 = 0
+    var y: u64 = top
+    while y < bottom {
+        var x: u64 = left
+        while x < right {
+            let v: u64 = get(c, x, y)
+            r = r + ((v >> 16) & 255)
+            g = g + ((v >> 8) & 255)
+            b = b + (v & 255)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    let n: u64 = (right - left) * (bottom - top)
+    let color: u64 = snipcap.OPAQUE | ((r / n) << 16) | ((g / n) << 8) | (b / n)
+    y = top
+    while y < bottom {
+        var x: u64 = left
+        while x < right {
+            put(c, x, y, color)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// Pixelates the rectangle with corners (x0,y0) and (x1,y1), both included; the caller keeps them inside.
+fn pixelate(c: &Canvas, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let block: u64 = block_size(c)
+    var y: u64 = y0
+    while y <= y1 {
+        var x: u64 = x0
+        while x <= x1 {
+            average_block(c, x, y, lower(x + block, x1 + 1), lower(y + block, y1 + 1))
+            x = x + block
+        }
+        y = y + block
+    }
+}
+
+// Crops in place to the w x h rectangle at (x, y). Safe because every destination pixel
+// lies at or before its source pixel.
+fn move_region(c: *mut Canvas, x: u64, y: u64, w: u64, h: u64) {
+    var row: u64 = 0
+    while row < h {
+        var col: u64 = 0
+        while col < w {
+            __mmio_write32(((*c).px + (row * w + col) * 4) as *mut u32, get(c, x + col, y + row) as u32)
+            col = col + 1
+        }
+        row = row + 1
+    }
+    (*c).w = w
+    (*c).h = h
+}

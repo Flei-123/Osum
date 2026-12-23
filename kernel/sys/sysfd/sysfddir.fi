@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sched.ctr
+import fs.file
+import fs.fs
+import lib.kstate
+import mm.mmframe
+import fs.vfs
+import sys.sysuser
+import ipc.uio
+
+// The second half of the path frame is scratch space; a path is at most `uio.PATH_MAX` < 2048 bytes.
+const SPARE_OFF: u64 = 2048
+
+// A directory descriptor remembers the absolute path it was opened with (in a frame of its own, address in OF_X1; freed by
+// `file.open_teardown`). Inside a chroot / container the jail prefix is cut off, like for the working directory.
+fn dirpath_remember(state: u64, me: u64, of: u64, path: u64) {
+    let fr: u64 = mmframe.frame_alloc(state)
+    if fr == 0 {
+        return
+    }
+    let skip: u64 = ctr.prefix_len(state, me, path)
+    var n: u64 = 0
+    while n < uio.PATH_MAX && kstate.get8(path + skip + n) != 0 {
+        kstate.set8(fr + n, kstate.get8(path + skip + n) as u8)
+        n = n + 1
+    }
+    if n == 0 {
+        kstate.set8(fr, 47 as u8)
+        n = 1
+    }
+    kstate.set8(fr + n, 0 as u8)
+    // a jailed path already left `ctr.jail` without dot components
+    if skip == 0 {
+        drop_dot_components(state, fr, n)
+    }
+    file.open_set_x1(state, of, fr)
+}
+
+// The stored path must not depend on a child staying alive: "a/b/.." breaks once `b` is removed (fts, `rm -rf`).
+// A textual fold is wrong behind a symlink ("link/.."), so it only counts when it still names the same directory.
+fn drop_dot_components(state: u64, fr: u64, n: u64) {
+    let folded: u64 = fr + SPARE_OFF
+    sysuser.kcopy_word(folded, fr, n + 1)
+    let m: u64 = ctr.fold(folded, n)
+    if m < n && same_dir(state, fr, folded) {
+        sysuser.kcopy_word(fr, folded, m + 1)
+    }
+}
+
+fn same_dir(state: u64, a: u64, b: u64) -> bool {
+    if vfs.ready(state) {
+        let m: u64 = vfs.mount_for(state, a)
+        if m < vfs.MAX_MNT {
+            if vfs.mount_for(state, b) != m {
+                return false
+            }
+            let node: u64 = vfs.node_for(state, m, a)
+            return node != 0 && node == vfs.node_for(state, m, b)
+        }
+    }
+    let ino: u64 = fs.path(state, a)
+    return ino != 0 && ino == fs.path(state, b)
+}

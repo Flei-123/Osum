@@ -30,13 +30,6 @@ preset_payload_apps() {
     esac
 }
 
-# helpers in /bin that only make sense next to the package
-preset_helper_progs() {
-    case "$1" in
-        jarvismini) echo "snip" ;;
-    esac
-}
-
 preset_helper_apps() {
     case "$1" in
         jarvismini) echo "jmlink" ;;

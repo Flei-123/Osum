@@ -215,7 +215,7 @@ echo "== 6. das Ausschnittwerkzeug =="
 bash "$B" "$OUT/snip" desk=no warten=11 \
     extra="wigapp=/bin/snip,-v,2,-o,/schnipsel.png" \
     progs="snip viewer theme sh echo ls cat" > "$OUT/snip.log" 2>&1
-hat "$OUT/snip/serial.txt" "snip: saved /schnipsel.png w=1280 h=800" \
+hat "$OUT/snip/serial.txt" "snip: saved /schnipsel.png x=0 y=0 w=1280 h=800" \
     "der Gast hat den ganzen Schirm aufgenommen und geschrieben"
 bash tools/mkfsfi/mkfs.sh cat "$OUT/snip/disk.img" /schnipsel.png \
     > "$OUT/schnipsel.png" 2>/dev/null
@@ -414,7 +414,7 @@ schuss trashbin /bin/trashbin 70,70 \
 schuss viewer /bin/viewer,/b/probe.png 60,50 \
     xdir=/b xfile=/b/probe.png="$OUT/probe.png" \
     xfile=/b/voll.jpg="$OUT/voll.jpg" xfile=/b/probe.bmp="$OUT/probe.bmp"
-schuss snip /bin/snip 50,40
+schuss snip /bin/snip,-e 50,40
 schuss lock /bin/lock 0,0 xfile=/etc/shadow="$OUT/shadow"
 
 # ------------------------------------------------------- 10. die Regeln
