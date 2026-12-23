@@ -1,8 +1,9 @@
 # tools/minecraft
 
 What Minecraft Java needs from the system, tested without an account and without the game itself:
-Mojang's own Java runtime and LWJGL libraries for the latest release draw into an SDL window with
-OpenGL 3.3, open an OpenAL device and receive keyboard and mouse input.
+Mojang's own Java runtime and LWJGL libraries for the latest release run the Java probes of the
+`linuxcompat` gate (the glibc side), then draw into an SDL window with OpenGL 3.3, open an OpenAL
+device and receive keyboard and mouse input.
 
 Run: `/root/jarvis/bin/heavy bash tools/minecraft/run.sh <workdir outside the repo>` (needs network).
 
@@ -15,5 +16,5 @@ Run: `/root/jarvis/bin/heavy bash tools/minecraft/run.sh <workdir outside the re
 | `guest-boot.sh`, `guest.sh` | guest side: start `wayd`, then the probe |
 | `watch.sh`, `judge.py` | screenshot and synthetic input, pixel check |
 
-Nothing downloaded from Mojang is committed or published. The Java probes for plain OpenJDK live in
-`tools/linuxapps` (gate `linuxcompat`).
+Nothing downloaded from Mojang is committed or published. The Java probes live in `tools/linuxapps`
+(gate `linuxcompat`, plain OpenJDK on musl).
