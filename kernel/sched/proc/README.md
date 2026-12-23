@@ -10,4 +10,4 @@ Rules for every change to a live page table entry:
 - A new frame behind a present entry goes through `procspace.install_frame` (read-only, TLB shootdown, then writable).
 - A frame is freed only after no CPU can still hold a translation to it.
 
-Tests: `tools/unterbau` (`t_cowflush`, `t_cowfork`, `t_cowprivate`, `t_lostwrite`, `t_mmaprace`, `t_tlbshoot`).
+Tests: `tools/unterbau` (`t_cowflush`, `t_forkintact`, `t_cowfork`, `t_cowprivate`, `t_lostwrite`, `t_mmaprace`, `t_tlbshoot`).
