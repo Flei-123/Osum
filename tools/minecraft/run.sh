@@ -15,9 +15,11 @@ mkdir -p "$WD" "$OUT"
 fail() { echo "MINECRAFT FAIL: $*"; exit 1; }
 
 python3 -I $HERE/fetch_mojang.py "$WD/mojang" || fail "download from Mojang"
-rm -rf "$WD/root" && mkdir -p "$WD/root/opt/probe/classes" "$WD/root/opt/probe/lc/java"
+rm -rf "$WD/root" "$WD/glibc" && mkdir -p "$WD/root/opt/probe/classes" "$WD/root/opt/probe/lc/java"
 tar -xzf "$ALPINE" -C "$WD/root" || fail "alpine root"
-python3 -I $HERE/glibc_tree.py "$WD/root" --cache "$CACHE" > "$OUT/tree.log" 2>&1 || fail "glibc tree (see $OUT/tree.log)"
+# built apart and laid over: the tree build prunes /var and friends, which the Alpine root needs
+python3 -I $HERE/glibc_tree.py "$WD/glibc" --cache "$CACHE" > "$OUT/tree.log" 2>&1 || fail "glibc tree (see $OUT/tree.log)"
+cp -a -n "$WD/glibc/." "$WD/root/" || fail "glibc overlay"
 cp -a "$WD/mojang/jre" "$WD/mojang/libraries" "$WD/root/opt/probe/"
 CP=$(printf '%s:' "$WD"/mojang/libraries/*.jar)
 javac --release 17 -cp "$CP" -d "$WD/root/opt/probe/classes" $HERE/WindowProbe.java || fail "javac"
@@ -36,11 +38,5 @@ EXTRA="/etc/probe.sh=$PWD/$HERE/guest.sh@755 /etc/apps-lib.sh=$PWD/tools/linuxap
     KARGS="gfx disp wm wmdauer wmshell osum vfs bus script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" $HERE/guest-boot.sh "$OUT/run" > "$OUT/run.log" 2>&1
 grep -aE '^(PROBE|APPS-RESULT|APPS-OUT)' "$OUT/run/ser.clean"
-python3 -I $HERE/judge.py "$OUT/window.ppm" || fail "window colours not on screen"
-for want in "PROBE window ok" "PROBE sound ok" "PROBE input keys=[1-9]"; do
-    grep -aq "$want" "$OUT/run/ser.clean" || fail "missing: $want"
-done
-green=$(grep -ac '^APPS-RESULT java-.* ok' "$OUT/run/ser.clean")
-want=$(grep -c '^t java-' "$OUT/java-probes.sh")
-[ "$green" = "$want" ] || fail "java probes on glibc: $green of $want green"
-echo "MINECRAFT PASS: window probe, $green java probes"
+python3 -I $HERE/judge.py "$OUT/run/ser.clean" "$OUT/window.ppm" "$OUT/java-probes.sh" $HERE/expected-red.txt || fail "verdict"
+echo "MINECRAFT PASS"
