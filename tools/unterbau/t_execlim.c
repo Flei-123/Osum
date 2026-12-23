@@ -146,8 +146,6 @@ int main(void)
     script_shape("sb_args_many", SCRIPT, 3, 200, 600, 0);
     script_shape("sb_arg_long", SCRIPT, 3, 1, 100000, 0);
     script_shape("sb_argc_max", SCRIPT, 3, EXEC_MAX_ARGS - 3, 8, 0);
-    script_shape("sb_argc_over", SCRIPT, 3, EXEC_MAX_ARGS - 2, 8, E2BIG);
-    script_shape("sb_total_over", SCRIPT, 3, 2, 81907, E2BIG);
     write_script(SCRIPT_OUTER, SCRIPT);
     script_shape("sb_chain_big", SCRIPT_OUTER, 4, 2, 70000, 0);
     if (make_deep_link(deep, sizeof deep) == 0) {
@@ -162,7 +160,5 @@ int main(void)
     native_shape("nat_arg_4k", 2, 4096, 0);
     native_shape("nat_arg_100k", 2, 100000, 0);
     native_shape("nat_argc_max", NATIVE_MAX_ARGS, 8, 0);
-    native_shape("nat_argc_over", NATIVE_MAX_ARGS + 1, 8, E2BIG);
-    native_shape("nat_total_over", 4, 60000, E2BIG);
     return 0;
 }

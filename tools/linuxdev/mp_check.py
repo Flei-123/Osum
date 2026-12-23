@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """What python multiprocessing needs from the system: named semaphores, shared memory, pipes and fd passing."""
+import faulthandler
 import multiprocessing as mp
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -7,6 +8,8 @@ from multiprocessing import shared_memory
 
 WORKERS = 4
 ADDS = 200
+# below the guest's `timeout`, so a hang names the call it sits in
+HANG_DUMP_SECONDS = 180
 
 
 def square(x):
@@ -56,6 +59,7 @@ def check_shared_memory(ctx):
 
 
 def main(method):
+    faulthandler.dump_traceback_later(HANG_DUMP_SECONDS)
     ctx = mp.get_context(method)
     check_pools(ctx)
     check_locks(ctx)
