@@ -20,6 +20,9 @@ export {
 const SEEK_STEP_MS: u64 = 10000
 const WALLCHECK_MS: u64 = 500
 const WAIT_SLEEP_MS: u64 = 1
+// A slow repaint (large window) can make one turn longer than a frame. Skipping only one late frame per turn
+// would then never catch up, so a turn keeps skipping for this long.
+const CATCH_UP_MS: u64 = 100
 
 const ST_PAUSED: u64 = 0
 const ST_PLAYING: u64 = 1
@@ -201,20 +204,29 @@ fn decode_next() {
     }
 }
 
-fn present_pending() {
+// True when the frame was too late and has been skipped.
+fn present_pending() -> bool {
     let now: u64 = vpclock.clock_now()
     let d: u64 = vpclock.sync_decide(s_pending_ms, now, s_nosync)
     if d == vpclock.DECISION_WAIT {
         clockapi.sleep_ms(WAIT_SLEEP_MS)
-        return
+        return false
     }
     s_pending = false
     if d == vpclock.DECISION_DROP {
         s_dropped = s_dropped + 1
         vptrace.say_frame((&t_drop[0 as usize]) as u64, s_pending_i, s_pending_ms, now, 0)
-        return
+        return true
     }
     present(s_pending_i, s_pending_ms)
+    return false
+}
+
+// Feed sound, decode and show what is due; true when a late frame was skipped.
+fn advance() -> bool {
+    vpaudio.audio_feed()
+    if !s_pending && !s_video_end { decode_next() }
+    return s_pending && present_pending()
 }
 
 fn finish_if_done() {
@@ -235,9 +247,9 @@ fn wallcheck() {
 // One turn of the main loop: feed sound, decode and show what is due.
 fn tick() {
     if !s_loaded || s_failed || s_state != ST_PLAYING { return }
-    vpaudio.audio_feed()
-    if !s_pending && !s_video_end { decode_next() }
-    if s_pending { present_pending() }
+    let started: u64 = fuiapp.now_ms()
+    var late: bool = advance()
+    while late && fuiapp.now_ms() - started < CATCH_UP_MS { late = advance() }
     finish_if_done()
     if s_stall_ms > 0 {
         clockapi.sleep_ms(s_stall_ms)

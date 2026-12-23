@@ -32,8 +32,9 @@ check("space pauses and resumes", after("vplay: state paused", r"vplay: state pl
 check("volume keys and mute", after("vplay: volume=90", r"vplay: volume=0"))
 check("tempo keys change the speed", after("vplay: speed=1250", r"vplay: speed=1000"))
 check("arrow keys seek", len(re.findall(r"vplay: seek ms=", serial)) >= 3)
-check("F enters fullscreen over the whole screen",
-      after("vplay: view full", r"wm: voll id=\d+ an=1 x=0 y=0 w=%d h=%d" % (SCREEN_W, SCREEN_H)))
+# The kernel logs the resize inside the syscall, so its line comes before the player's own.
+check("F enters fullscreen over the whole screen", "vplay: view full" in serial and
+      re.search(r"wm: voll id=\d+ an=1 x=0 y=0 w=%d h=%d" % (SCREEN_W, SCREEN_H), serial) is not None)
 check("controls hide while playing fullscreen", after("vplay: view full", r"vplay: bar off"))
 check("picture fills the screen with hidden controls", (SCREEN_W, SCREEN_H) in image_rects())
 check("pointer movement brings the controls back", after("vplay: bar off", r"vplay: bar on"))
