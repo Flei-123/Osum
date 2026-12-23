@@ -31,6 +31,9 @@ done
 
 RAM_MB=4096
 SMP=2
+# Generous on purpose: on a loaded host one boot takes about a minute, and every case boots twice.
+BOOT_WAIT_S=180
+QEMU_LIFE_S=$((BOOT_WAIT_S * 2 + 30))
 
 echo "== build =="
 bash tools/bootloader/build-bios.sh "$TMPD/bios" > "$TMPD/bios-build.txt" 2>&1 \
@@ -74,7 +77,7 @@ wait_lines() {
 
 start() { # <tag>
     LOG="$TMPD/$1.txt"; SOCK="$TMPD/$1.sock"; rm -f "$LOG" "$SOCK"
-    timeout 200 $QEMU_X86 -m "$RAM_MB" -smp "$SMP" -drive "file=$TMPD/$1.img,format=raw,if=ide,index=0" \
+    timeout "$QEMU_LIFE_S" $QEMU_X86 -m "$RAM_MB" -smp "$SMP" -drive "file=$TMPD/$1.img,format=raw,if=ide,index=0" \
         -drive "file=$INST/ziel.img,format=raw,if=ide,index=1,snapshot=on" \
         -serial "file:$LOG" -display none -vga std -monitor "unix:$SOCK,server,nowait" >/dev/null 2>&1 &
     PID=$!
@@ -88,12 +91,12 @@ VERDICT='standby: previous sleep'
 echo "== A. clean cycle from core $((SMP - 1)) =="
 disk "$TMPD/a.img" "sleepfrom=1" "$SCRIPT"
 start a
-wait_lines "$LOG" '^after-rtc' 1 90
+wait_lines "$LOG" '^after-rtc' 1 "$BOOT_WAIT_S"
 num "A the caller started on core 1" "$(grep -ac '^sleep: test caller on core 1' "$LOG")" eq 1
 num "A standby came back with rc=0" "$(grep -ac 'standby: back, rc=0' "$LOG")" eq 1
 num "A no exception" "$(grep -ac 'EXCEPTION' "$LOG")" eq 0
 reset_machine
-wait_lines "$LOG" '^standby: rtc wake in sec=' 2 90
+wait_lines "$LOG" '^standby: rtc wake in sec=' 2 "$BOOT_WAIT_S"
 num "A second boot reached the shell" "$(grep -ac '^standby: rtc wake in sec=' "$LOG")" ge 2
 num "A a sleep that returned leaves no verdict" "$(grep -ac "$VERDICT" "$LOG")" eq 0
 num "A /proc/s3 after the reset: prev_phase 0" "$(grep -ac '^prev_phase 0' "$LOG")" ge 2
@@ -104,9 +107,10 @@ kill_in_sleep() {
     disk "$TMPD/$1.img" "crashhalt $2" "$SCRIPT"
     start "$1"
     case $2 in
-        *sleepfail=*) wait_lines "$LOG" 'EXCEPTION' 1 90; sleep 3; reset_machine ;;
+        *sleepfail=*) wait_lines "$LOG" 'EXCEPTION' 1 "$BOOT_WAIT_S"; sleep 3; reset_machine ;;
     esac
-    wait_lines "$LOG" '^standby: rtc wake in sec=' 2 90
+    wait_lines "$LOG" '^standby: rtc wake in sec=' 2 "$BOOT_WAIT_S" \
+        || bad "$1: the next boot did not reach the shell in ${BOOT_WAIT_S}s"
     stop
 }
 # The serial exception dump says `rip=0x195d346`, the filed report `rip 0x000000000195d346`.
