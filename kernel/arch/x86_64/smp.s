@@ -110,6 +110,14 @@ ap_prot32:
 
     .code64
 ap_long64:
+    /* Null data selectors like the boot processor (boot.s): segstate.fi
+     * takes a loaded FS or GS selector as a user task's own segment. The GS
+     * base is set by MSR later. */
+    xorl %eax, %eax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movl $AP_PARAM, %eax
     cmpq $PARK_CPU, P_CPU(%rax)
     je ap_park

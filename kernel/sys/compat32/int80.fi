@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The i386 system call gate `int $0x80`: number in eax, arguments in ebx, ecx, edx, result in eax.
+// Like Linux it works from 64-bit code too (Wine calls set_thread_area and modify_ldt that way).
+// The table below is the whole i386 ABI so far; a new call is one more line in `dispatch`.
+
+import serial
+import lib.errno
+import libc.regio
+import sched.sched
+import sched.taskconst
+import sched.taskslot
+import sys.compat32.modifyldt
+import sys.compat32.threadarea
+
+export { entry }
+
+// Offsets in the trap frame `isr_common` builds.
+const T_RBX: u64 = 88
+const T_RDX: u64 = 96
+const T_RCX: u64 = 104
+const T_RAX: u64 = 112
+
+const NR_MODIFY_LDT: u64 = 123
+const NR_SET_THREAD_AREA: u64 = 243
+const NR_GET_THREAD_AREA: u64 = 244
+
+const LOGGED_NUMBERS: u64 = 512
+
+static mut logged: [u64; 8] = [0 as u64; 8]
+
+fn argument(frame: u64, off: u64) -> u64 {
+    return regio.read64_at(frame, off) & 0xFFFFFFFF
+}
+
+// One line per unknown number, so a program that needs more says what.
+fn log_unknown(nr: u64) {
+    var bit: u64 = nr
+    if bit >= LOGGED_NUMBERS {
+        bit = LOGGED_NUMBERS - 1
+    }
+    let word: u64 = logged[(bit / 64) as usize]
+    if (word & (1 << (bit % 64))) != 0 {
+        return
+    }
+    logged[(bit / 64) as usize] = word | (1 << (bit % 64))
+    var s: [u8; 33] = "int80: unsupported i386 syscall \0"
+    serial.puts((&s[0 as usize]) as u64)
+    serial.dec(nr)
+    serial.nl()
+}
+
+fn dispatch(state: u64, me: u64, nr: u64, frame: u64) -> u64 {
+    let a0: u64 = argument(frame, T_RBX)
+    let a1: u64 = argument(frame, T_RCX)
+    let a2: u64 = argument(frame, T_RDX)
+    if nr == NR_MODIFY_LDT {
+        return modifyldt.modify_ldt(state, me, a0, a1, a2)
+    }
+    if nr == NR_SET_THREAD_AREA {
+        return threadarea.set_area(state, me, a0)
+    }
+    if nr == NR_GET_THREAD_AREA {
+        return threadarea.get_area(state, me, a0)
+    }
+    log_unknown(nr)
+    return errno.neg(errno.E_NOSYS)
+}
+
+fn entry(state: u64, frame: u64) {
+    let me: u64 = sched.current(state)
+    var result: u64 = errno.neg(errno.E_NOSYS)
+    // Seccomp filters are only evaluated for the x86-64 ABI. Running an i386 call of a filtered
+    // process would walk around its sandbox, so it gets nothing.
+    if taskslot.tget(state, me, taskconst.T_SECCOMP) == 0 {
+        result = dispatch(state, me, argument(frame, T_RAX), frame)
+    }
+    regio.write64_at(frame, T_RAX, result)
+}

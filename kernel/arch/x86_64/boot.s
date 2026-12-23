@@ -144,14 +144,20 @@ long_mode:
     .align 16
     .globl gdt64
 gdt64:
+    /* The layout of selectors.fi (16 entries). The user selectors are the
+     * Linux ones; SYSRET expects them in this order. */
     .quad 0                             /* 0x00 null */
     .quad 0x00AF9A000000FFFF            /* 0x08 kernel code64 */
     .quad 0x00CF92000000FFFF            /* 0x10 kernel data */
-    .quad 0x00CFFA000000FFFF            /* 0x18 user code32 (STAR base) */
-    .quad 0x00CFF2000000FFFF            /* 0x20 user data, DPL 3 */
-    .quad 0x00AFFA000000FFFF            /* 0x28 user code64, DPL 3 */
-    .quad 0                             /* 0x30 TSS low, written by Firn */
-    .quad 0                             /* 0x38 TSS high, written by Firn */
+    .quad 0                             /* 0x18 unused */
+    .quad 0x00CFFA000000FFFF            /* 0x20 user code32 (0x23, STAR base) */
+    .quad 0x00CFF2000000FFFF            /* 0x28 user data (0x2B) */
+    .quad 0x00AFFA000000FFFF            /* 0x30 user code64 (0x33) */
+    .quad 0                             /* 0x38 unused */
+    .quad 0, 0                          /* 0x40 TSS, written by Firn */
+    .quad 0, 0                          /* 0x50 LDT, written by segstate.fi */
+    .quad 0, 0, 0                       /* 0x60 TLS slots, per task */
+    .quad 0                             /* 0x78 unused */
 gdt64_end:
     .globl gdt64_pointer
 gdt64_pointer:

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import libc.clockabi
+import arch.x86_64.segstate
 import sched.ctr
 import lib.errno
 import fs.file
@@ -20,6 +21,7 @@ import sched.randwait
 import tz.rules
 import sched.sched
 import sched.signal
+import sys.compat32.modifyldt
 import sys.sysconst
 import sys.sysfd
 import sys.sysmem
@@ -255,6 +257,7 @@ fn do_clone(state: u64, me: u64, frame: u64, flags: u64, stack_top: u64,
         sysfd.cx_copy(state, me, faden)
     }
     sched.fpu_inherit(state, me, faden)
+    segstate.inherit(me, faden)
     signal.inherit(state, me, faden)
     taskslot.tset(state, faden, taskconst.T_CWD,
         taskslot.tget(state, me, taskconst.T_CWD))
@@ -275,6 +278,7 @@ fn do_clone(state: u64, me: u64, frame: u64, flags: u64, stack_top: u64,
     }
     taskslot.tset(state, faden, taskconst.T_GSBASE, taskslot.tget(state, me, taskconst.T_GSBASE))
     if (flags & CLONE_SETTLS) != 0 {
+        segstate.clear_fs(faden)
         taskslot.tset(state, faden, taskconst.T_FSBASE, tls)
     }
     let new_tid: u64 = taskslot.tget(state, faden, taskconst.T_PID)
@@ -320,6 +324,7 @@ fn do_vfork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
     file.inherit_task(state, me, child)
     sysfd.cx_copy(state, me, child)
     sched.fpu_inherit(state, me, child)
+    segstate.inherit(me, child)
     signal.inherit(state, me, child)
     taskslot.tset(state, child, taskconst.T_CWD, taskslot.tget(state, me, taskconst.T_CWD))
     uio.adopt(state, me, child)
@@ -372,6 +377,12 @@ fn do_fork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
         return sysuser.neg(errno.E_NOMEM)
     }
     if !proclow.fork_link(state, me, child) {
+        procswap.discard(state, child)
+        sched.irq_restore(flags)
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    segstate.inherit(me, child)
+    if !modifyldt.fork_copy(state, child) {
         procswap.discard(state, child)
         sched.irq_restore(flags)
         return sysuser.neg(errno.E_NOMEM)

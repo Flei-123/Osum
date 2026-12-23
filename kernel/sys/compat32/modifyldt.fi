@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// modify_ldt (64-bit number 154, i386 number 123) and the ownership of the LDT pool slots.
+//
+// An LDT belongs to an address space: every task of it names the same slot. A slot is free when no
+// live task names it, so exit and exec need no release hook.
+
+import lib.errno
+import lib.kstate.ksproc
+import arch.cpu
+import arch.x86_64.ldt
+import arch.x86_64.segstate
+import arch.x86_64.userdesc
+import sched.sched
+import sched.taskconst
+import sched.taskslot
+import sync.atomic
+import sync.irqlock
+import sys.sysmem
+import sys.sysuser
+
+export { handles, modify_ldt, fork_copy }
+
+// The x86-64 number; `int80.fi` has the i386 one.
+const SYS_MODIFY_LDT: u64 = 154
+
+const FUNC_READ: u64 = 0
+const FUNC_WRITE_OLD: u64 = 1
+const FUNC_READ_DEFAULT: u64 = 2
+const FUNC_WRITE: u64 = 0x11
+const DESC_BYTES: u64 = 16
+// What Linux clears and returns for the default LDT of a 64-bit process.
+const DEFAULT_LDT_BYTES: u64 = 128
+
+fn alive(state: u64, t: u64) -> bool {
+    let st: u64 = taskslot.tget(state, t, taskconst.T_STATE)
+    return st != taskconst.S_FREE && st != taskconst.S_ZOMBIE
+}
+
+fn in_use(state: u64, slot_plus_one: u64) -> bool {
+    var t: u64 = 1
+    while t < ksproc.MAX_TASKS {
+        if segstate.ldt_of(t) == slot_plus_one && alive(state, t) {
+            return true
+        }
+        t = t + 1
+    }
+    return false
+}
+
+// Slot + 1 of an empty table nobody uses, 0 when the pool is full. Called with the lock held.
+fn free_slot(state: u64) -> u64 {
+    var s: u64 = 1
+    while s <= ldt.SLOTS {
+        if !in_use(state, s) {
+            ldt.clear(s - 1)
+            return s
+        }
+        s = s + 1
+    }
+    return 0
+}
+
+// Every task of `me`'s address space, the ones already running included.
+fn assign(state: u64, me: u64, slot_plus_one: u64) {
+    let owner: u64 = sysmem.mem_owner(state, me)
+    var t: u64 = 1
+    while t < ksproc.MAX_TASKS {
+        if alive(state, t) && (t == me || sysmem.mem_owner(state, t) == owner) {
+            segstate.set_ldt(t, slot_plus_one)
+        }
+        t = t + 1
+    }
+}
+
+// fork: the child gets its own copy of the table `segstate.inherit` left it sharing.
+fn fork_copy(state: u64, child: u64) -> bool {
+    let old: u64 = segstate.ldt_of(child)
+    if old == 0 {
+        return true
+    }
+    let flags: u64 = irqlock.enter(state, atomic.L_LDT)
+    let slot: u64 = free_slot(state)
+    if slot != 0 {
+        ldt.copy(old - 1, slot - 1)
+        segstate.set_ldt(child, slot)
+    }
+    irqlock.leave(state, atomic.L_LDT, flags)
+    return slot != 0
+}
+
+fn write_entry(state: u64, me: u64, index: u64, descriptor: u64) -> bool {
+    // L_LDT guards slot allocation and table writes.
+    let flags: u64 = irqlock.enter(state, atomic.L_LDT)
+    var slot: u64 = segstate.ldt_of(me)
+    if slot == 0 {
+        slot = free_slot(state)
+        if slot != 0 {
+            assign(state, me, slot)
+        }
+    }
+    if slot != 0 {
+        ldt.set_entry(slot - 1, index, descriptor)
+    }
+    irqlock.leave(state, atomic.L_LDT, flags)
+    return slot != 0
+}
+
+fn write(state: u64, me: u64, ptr: u64, count: u64, oldmode: bool) -> u64 {
+    if count != DESC_BYTES {
+        return errno.neg(errno.E_INVAL)
+    }
+    var d: [u64; 2] = [0 as u64; 2]
+    if !sysuser.copy_in(state, me, (&d[0 as usize]) as u64, ptr, DESC_BYTES) {
+        return errno.neg(errno.E_FAULT)
+    }
+    let index: u64 = d[0 as usize] & 0xFFFFFFFF
+    let base: u64 = d[0 as usize] >> 32
+    let limit: u64 = d[1 as usize] & 0xFFFFFFFF
+    var flags: u64 = d[1 as usize] >> 32
+    if index >= ldt.ENTRIES {
+        return errno.neg(errno.E_INVAL)
+    }
+    let verdict: u64 = userdesc.ldt_verdict(base, limit, flags, oldmode)
+    if verdict == userdesc.VERDICT_REJECT {
+        return errno.neg(errno.E_INVAL)
+    }
+    if oldmode {
+        flags = flags & ~userdesc.F_USEABLE
+    }
+    var descriptor: u64 = 0
+    if verdict == userdesc.VERDICT_INSTALL {
+        descriptor = userdesc.encode(base, limit, flags)
+    }
+    if !write_entry(state, me, index, descriptor) {
+        return errno.neg(errno.E_NOMEM)
+    }
+    segstate.refresh(state, cpu.here(state), me)
+    sched.fsbase_apply(state, me)
+    return 0
+}
+
+fn read(state: u64, me: u64, ptr: u64, count: u64) -> u64 {
+    let slot: u64 = segstate.ldt_of(me)
+    if slot == 0 {
+        return 0
+    }
+    var n: u64 = ldt.ENTRIES * 8
+    if count < n {
+        n = count
+    }
+    if !sysuser.copy_out(state, me, ptr, ldt.base(slot - 1), n) {
+        return errno.neg(errno.E_FAULT)
+    }
+    return n
+}
+
+fn read_default(state: u64, me: u64, ptr: u64, count: u64) -> u64 {
+    var zero: [u64; 16] = [0 as u64; 16]
+    var n: u64 = DEFAULT_LDT_BYTES
+    if count < n {
+        n = count
+    }
+    if !sysuser.copy_out(state, me, ptr, (&zero[0 as usize]) as u64, n) {
+        return errno.neg(errno.E_FAULT)
+    }
+    return n
+}
+
+fn handles(number: u64) -> bool {
+    return number == SYS_MODIFY_LDT
+}
+
+fn modify_ldt(state: u64, me: u64, func: u64, ptr: u64, count: u64) -> u64 {
+    if func == FUNC_READ {
+        return read(state, me, ptr, count)
+    }
+    if func == FUNC_WRITE_OLD {
+        return write(state, me, ptr, count, true)
+    }
+    if func == FUNC_READ_DEFAULT {
+        return read_default(state, me, ptr, count)
+    }
+    if func == FUNC_WRITE {
+        return write(state, me, ptr, count, false)
+    }
+    return errno.neg(errno.E_NOSYS)
+}

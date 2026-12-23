@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// set_thread_area / get_thread_area: the three GDT TLS slots of a task.
+
+import lib.errno
+import arch.cpu
+import arch.x86_64.segstate
+import arch.x86_64.selectors
+import arch.x86_64.userdesc
+import sched.sched
+import sys.sysuser
+
+export { set_area, get_area }
+
+// `struct user_desc`: entry_number, base_addr, limit, flags (32 bits each).
+const DESC_BYTES: u64 = 16
+// entry_number -1: the kernel picks a free slot and writes it back.
+const ANY_ENTRY: u64 = 0xFFFFFFFF
+
+fn is_slot(entry: u64) -> bool {
+    return entry >= selectors.TLS_FIRST && entry < selectors.TLS_FIRST + selectors.TLS_COUNT
+}
+
+fn free_entry(task: u64) -> u64 {
+    var i: u64 = 0
+    while i < selectors.TLS_COUNT {
+        if segstate.tls(task, i) == 0 {
+            return selectors.TLS_FIRST + i
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn set_area(state: u64, me: u64, ptr: u64) -> u64 {
+    var d: [u64; 2] = [0 as u64; 2]
+    if !sysuser.copy_in(state, me, (&d[0 as usize]) as u64, ptr, DESC_BYTES) {
+        return errno.neg(errno.E_FAULT)
+    }
+    var entry: u64 = d[0 as usize] & 0xFFFFFFFF
+    let base: u64 = d[0 as usize] >> 32
+    let limit: u64 = d[1 as usize] & 0xFFFFFFFF
+    let flags: u64 = d[1 as usize] >> 32
+    let verdict: u64 = userdesc.tls_verdict(base, limit, flags)
+    if verdict == userdesc.VERDICT_REJECT {
+        return errno.neg(errno.E_INVAL)
+    }
+    if entry == ANY_ENTRY {
+        entry = free_entry(me)
+        if entry == 0 {
+            return errno.neg(errno.E_SRCH)
+        }
+        if !sysuser.put32(state, me, ptr, entry) {
+            return errno.neg(errno.E_FAULT)
+        }
+    }
+    if !is_slot(entry) {
+        return errno.neg(errno.E_INVAL)
+    }
+    var descriptor: u64 = 0
+    if verdict == userdesc.VERDICT_INSTALL {
+        descriptor = userdesc.encode(base, limit, flags)
+    }
+    segstate.set_tls(me, entry - selectors.TLS_FIRST, descriptor)
+    segstate.refresh(state, cpu.here(state), me)
+    sched.fsbase_apply(state, me)
+    return 0
+}
+
+fn get_area(state: u64, me: u64, ptr: u64) -> u64 {
+    var d: [u64; 2] = [0 as u64; 2]
+    if !sysuser.copy_in(state, me, (&d[0 as usize]) as u64, ptr, DESC_BYTES) {
+        return errno.neg(errno.E_FAULT)
+    }
+    let entry: u64 = d[0 as usize] & 0xFFFFFFFF
+    if !is_slot(entry) {
+        return errno.neg(errno.E_INVAL)
+    }
+    let descriptor: u64 = segstate.tls(me, entry - selectors.TLS_FIRST)
+    d[0 as usize] = entry | (userdesc.base_of(descriptor) << 32)
+    d[1 as usize] = userdesc.limit_of(descriptor) | (userdesc.flags_of(descriptor) << 32)
+    if !sysuser.copy_out(state, me, ptr, (&d[0 as usize]) as u64, DESC_BYTES) {
+        return errno.neg(errno.E_FAULT)
+    }
+    return 0
+}

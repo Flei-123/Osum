@@ -21,6 +21,7 @@
 import serial
 import lib.kstate
 import lib.kstate.ksmem
+import arch.x86_64.selectors
 
 export {
     DF_STACK_BYTES, NMI_STACK_BYTES, nmi_flat, build, tss_install, pic_remap, pic_mask, pic_eoi, pit_init,
@@ -34,6 +35,8 @@ const BREAKPOINT_VECTOR: u64 = 3
 const NMI_STACK_BYTES: u64 = 32768
 const DF_STACK_BYTES: u64 = 49152
 const V_NMI_FLAT: u64 = 77
+const V_INT80: u64 = 82
+const INT80_VECTOR: u64 = 0x80
 
 // ------------------------------------------------------------- the IDT
 
@@ -80,6 +83,8 @@ fn build(state: u64, vectors: u64) -> u64 {
         }
         v = v + 1
     }
+    // `int $0x80`, the i386 system call gate: the one vector ring 3 may raise.
+    gate(idt, INT80_VECTOR, __mmio_read64((vectors + V_INT80 * 8) as *mut u64), 0, 3)
     // The descriptor for `lidt`: 2 octets of limit, 8 octets of base.
     let idtr: u64 = state + ksmem.IDTR
     __mmio_write16(idtr as *mut u16, (256 * 16 - 1) as u16)
@@ -96,7 +101,7 @@ fn nmi_flat(state: u64) {
         __mmio_read64((vectors + V_NMI_FLAT * 8) as *mut u64), 0, 0)
 }
 
-// Writes the TSS descriptor into the GDT (slot 0x30, see boot.s), fills
+// Writes the TSS descriptor into the GDT (selectors.TSS_SEL), fills
 // the TSS and loads it. `rsp0` is the stack the processor switches to
 // when an interrupt arrives in ring 3; `ist1` the one for #DF.
 fn tss_install(gdt: u64, tss: u64, rsp0: u64, ist1: u64, gsbase: u64) {
@@ -121,9 +126,9 @@ fn tss_install(gdt: u64, tss: u64, rsp0: u64, ist1: u64, gsbase: u64) {
     low = low | (0x89 << 40) // present, available 64-bit TSS
     low = low | (((limit >> 16) & 0xF) << 48)
     low = low | (((tss >> 24) & 0xFF) << 56)
-    __mmio_write64((gdt + 0x30) as *mut u64, low)
-    __mmio_write64((gdt + 0x38) as *mut u64, tss >> 32)
-    asm("ltr ax", in("ax") 0x30 as u16)
+    __mmio_write64((gdt + selectors.TSS_SEL) as *mut u64, low)
+    __mmio_write64((gdt + selectors.TSS_SEL + 8) as *mut u64, tss >> 32)
+    asm("ltr ax", in("ax") selectors.TSS_SEL as u16)
 }
 
 // ------------------------------------------------------------- the PICs
