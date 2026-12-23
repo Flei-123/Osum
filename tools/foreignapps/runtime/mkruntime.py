@@ -31,7 +31,7 @@ LOCK = os.path.join(HERE, NAME + ".lock")
 SEEDS = os.path.join(HERE, "seeds.tsv")
 CONFIG = "kind=runtime\nproc=glibcrt\ncheck=/lib64/%s\n" % stage.LOADER  # check= is the file lxapp tests for presence
 FIELDS = {"name": NAME, "title": "Linux glibc runtime", "summary": "Debian 13 glibc, GTK 3 and fonts for foreign Linux apps",
-          "keys": "linux,runtime,glibc,debian", "category": "System", "icon": "terminal", "version": "1.0.1"}
+          "keys": "linux,runtime,glibc,debian", "category": "System", "icon": "terminal", "version": "1.0.2"}
 
 
 def read_seeds():
