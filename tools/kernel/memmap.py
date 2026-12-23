@@ -546,7 +546,10 @@ def main():
 
     mode_words = value(files["kstate.fi"], "MODE_WORDS")
     modes = {}
-    for file in ("modeadhoc.fi", "kmain.fi"):
+    # Mode words live in the words_*.fi modules next to modeadhoc.fi.
+    words = sorted(f for _, _, names in os.walk(kdir) for f in names
+                   if f.startswith("words_") and f.endswith(".fi"))
+    for file in ["modeadhoc.fi", "kmain.fi"] + words:
         path = find_fi(kdir, file)
         if path is None:
             continue

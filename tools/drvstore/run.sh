@@ -15,7 +15,7 @@ D=$(mktemp -d); [ -z "${DRVSTORE_KEEP:-}" ] && trap 'rm -rf "$D"' EXIT
 . tools/lib/firnenv.sh
 bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m.txt" 2>&1 && ok "edudemo module builds and is signed" || { bad "module"; tail -5 "$D/m.txt"; echo "DRVSTORE: $pass passed, $fail failed"; exit 1; }
 bash tools/module/build.sh "$D/fwdemo.omod" --source module/store/fwdemo.fi > "$D/mf.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -5 "$D/mf.txt"; }
-PROGS="sh cat echo drvctl"
+PROGS="sh cat echo drvctl sleep"
 mkdir -p "$D/bin" "$D/pk"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; echo "DRVSTORE: $pass passed, $fail failed"; exit 1; }
 ./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; echo "DRVSTORE: $pass passed, $fail failed"; exit 1; }
@@ -48,13 +48,17 @@ mkimg() {
         $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) \
         "/t/s.sh=$D/s.sh" "$@" > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
 }
-runvm() {
+vm() {
     local name=$1; local words=$2; shift 2
     timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$D/k0.img" -m 512 \
         -append "osum vfs $words script=sh ${SCRIPT:-/t/s.sh};exit" \
         -serial "file:$D/o-$name.txt" -display none -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" >/dev/null 2>&1
+}
+runvm() {
+    local name=$1
+    vm "$@"
     tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
 }
 mkimg all $FILES
@@ -516,5 +520,6 @@ has "$D/rm2.klar" "load mousedemo ok bound=1" "counter-proof mouse slot: built-i
 hasnot "$D/rm2.klar" "slot attach 0 ok" "counter-proof mouse slot: built-in ps2m kernel does not re-init the controller"
 hasnot "$D/rm2.klar" "mousedemo: init" "counter-proof mouse slot: module init op not called on a built-in ps2m kernel"
 . tools/drvstore/atomic.part.sh
+. tools/drvstore/guard.part.sh
 echo "DRVSTORE: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

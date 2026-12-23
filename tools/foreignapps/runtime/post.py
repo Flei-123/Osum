@@ -1,10 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Generated data that Debian maintainer scripts would create; the guest never runs those scripts."""
 import os
+import shutil
 import subprocess
 
 SCHEMA_DIR = "usr/share/glib-2.0/schemas"
 MIME_DIR = "usr/share/mime"
+# (shipped template, live config) pairs a postinst copies with ucf; LibreOffice aborts without main.xcd.
+CONFIG_TEMPLATES = (("usr/lib/libreoffice/share/.registry", "etc/libreoffice/registry"),)
+
+
+def install_config_templates(stage):
+    for source, target in CONFIG_TEMPLATES:
+        path = os.path.join(stage, source)
+        if os.path.isdir(path):
+            shutil.copytree(path, os.path.join(stage, target), dirs_exist_ok=True)
 
 
 def compile_schemas(stage):

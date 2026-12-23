@@ -1,6 +1,6 @@
 # Linux apps on OrientOS: matrix
 
-Measured 22.11.2026 in QEMU KVM (1 vCPU, wayd, Alpine 3.24 musl root, ArtCraft glibc releases). Gates: `tools/linuxapps/guiapps-gate.sh` (GUI), `tools/linuxapps/artcraft-gate.sh` (ArtCraft), `tools/linuxapps/apps-gate.sh` (CLI tools), `tools/linuxapps/gate.sh` (Firefox).
+Measured in QEMU KVM (1 vCPU, wayd); each section names its date and guest root. Gates: `tools/linuxapps/guiapps-gate.sh` (GUI), `tools/linuxapps/deskapps/gate.sh` (LibreOffice and Craft apps with file dialogs), `tools/linuxapps/lxstore/gate/run.sh` (store install/removal), `tools/linuxapps/artcraft-gate.sh` (Craft command line tools), `tools/linuxapps/apps-gate.sh` (CLI tools), `tools/linuxapps/gate.sh` (Firefox).
 
 Columns: starts / window visible (wayd window line) / input (typed keys change the window) / cause / effort.
 
@@ -21,14 +21,49 @@ Columns: starts / window visible (wayd window line) / input (typed keys change t
 
 ## ArtCraft (storytold, MIT OR Apache-2.0, name/logo trademarked)
 
-| app | version | starts | window | input | note |
-|---|---|---|---|---|---|
-| gridcraft-cli / wordcraft-cli / deckcraft-cli | 0.19.1 / 0.18.1 / 0.18.1 | yes | - | - | 13/13 steps rc=0 (xlsx, docx, pdf, deckcraft) |
-| gridcraft | 0.19.1 | yes | yes | yes (typed text, 1799 px diff) | egui/wgpu GL on Mesa llvmpipe |
-| artcraft-launcher | 0.19.2 | yes | yes | not tested | dark UI, check uses distinct colors (`--dark`) |
-| wordcraft, deckcraft | 0.18.1 | yes (start screen, earlier run) | yes | not tested | not part of this run |
+Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, software GL (Mesa llvmpipe), current upstream `.deb` releases. None of the apps tested so far needs a GPU. "input" = typed keys change the window on the screen the app starts with; "no" there means that screen has no text field. "open"/"save" = the OrientOS file dialog appeared through rfd's zenity fallback after ctrl-o / ctrl-s. RAM = drop of MemAvailable while the app runs.
 
-Blockers for a store package: glibc + ld.so runtime (Debian libs now), Mesa swrast (~150 MB), fonts, file dialog (rfd needs a portal), trademark.
+| app | version | starts, draws | input | open | save | RAM MB | state |
+|---|---|---|---|---|---|---|---|
+| AniCraft | 0.3.0 | yes | yes | yes | yes | 221 | usable |
+| CADCraft | 0.22.1 | yes | yes | yes | yes | 165 | usable |
+| Craft Anything | 0.7.0 | yes | no | not reached | not reached | 125 | starts (setup wizard) |
+| DeckCraft | 0.20.0 | yes | yes | yes | not reached | 109 | usable |
+| DesignCraft | 0.23.0 | yes | no | not reached | yes | 142 | usable |
+| EffectCraft | 0.27.0 | yes | yes | yes | yes | 252 | usable |
+| FigCraft | 0.21.0 | yes | no | not reached | not reached | 184 | starts (start screen) |
+| FilmCraft | 0.21.1 | yes | yes | yes | yes | 154 | usable |
+| GridCraft | 0.20.0 | yes | yes | yes | yes (file written and found) | 234 | usable |
+| LightCraft | 0.23.0 | yes | yes | not reached | not reached | 401 | starts (welcome wizard) |
+| MaterialCraft | 0.5.0 | yes | yes | yes | not reached | 476 | usable |
+| PdfCraft | 0.23.2 | yes | yes | yes | not reached | 321 | usable |
+| PhotoCraft | 0.24.6 | yes | yes | yes | not reached | 238 | usable (reports "switched to CPU rendering") |
+| SoundCraft | 0.21.0 | yes | yes | yes | yes | 148 | usable (own dialogs, "Browse" opens the picker; no sound tested) |
+| StencilCraft | 0.1.0 | yes | yes | not reached | not reached | 126 | broken: panics after input, exit 101 (`ui-contract/src/runtime/memory.rs:840`, inside the app) |
+| TextureCraft | 0.7.4 | yes | no | yes | not reached | 297 | usable (3D paint on llvmpipe, painting not tested) |
+| VectorCraft | 0.27.0 | yes | yes | yes | not reached | 261 | usable |
+| WordCraft | 0.21.0 | yes | no | yes | not reached | 132 | usable (start screen) |
+| Craft Launcher | 0.21.1 | yes | mouse | - | - | not measured | usable with network: installed AniCraft from GitHub and opened it; without network it aborts (`free(): invalid pointer`, rc 134) |
+
+## LibreOffice 25.2.3 (Debian 13, gtk3 backend)
+
+Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times are upper bounds). "Start" = seconds until the window appears (two runs for Writer). The GTK file dialog of LibreOffice is used, not the OrientOS picker.
+
+| program | start s | type | save | reopen, close | RAM MB | state |
+|---|---|---|---|---|---|---|
+| Writer | 46-65 | yes | `.odt` yes; `.docx`: crash after "Confirm File Format" | not verified in the guest | 322 | usable for `.odt`, broken for save as `.docx` |
+| Calc | 29 (after Writer) | yes | `.ods` yes, open dialog lists files | not verified in the guest | 102 (after Writer) | usable |
+| Impress | no window | - | - | - | - | broken: SEGV before the window |
+
+Start is not reliable: in a third run at a host load above 150, Writer aborted with an uncaught `RuntimeException` before its window and Calc showed no window within 220 s. Writer started in the two other runs, Calc in one of two.
+
+Both SEGV crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
+
+### Trademark terms (read 23.12.2026, redistribution)
+
+The code is MIT OR Apache-2.0; the "ArtCraft" name, wordmark and "A" mark are not. `NOTICE` of the launcher: "They are NOT open source and are NOT covered by the MIT or Apache-2.0 license above." The brand licence shipped with the apps (`docs/brand/LICENSE-brand.txt`, quoted from the AniCraft copy) permits the marks only "as part of copies of this repository" and "within AniCraft itself, its documentation and its official builds", and requires that "Neither the marks nor the ArtCraft name appear in the name, logo, icon, domain, social media handle, app-store listing, advertising or marketing of anything other than AniCraft." For forks: "you must remove the ArtCraft Marks from it (or replace them with your own) and must not call it ArtCraft or present it as an ArtCraft product."
+
+What this means for our packages: they carry the unmodified official `.deb` payload (marks stay inside the app), and titles, summaries and icons of the store entries never use the name or the mark (the launcher is listed as "Craft Launcher"; `lxstore/test_debpkgs.py` enforces it). Publishing to the live store still needs the owner's decision.
 
 ## Other
 
@@ -41,7 +76,9 @@ Blockers for a store package: glibc + ld.so runtime (Debian libs now), Mesa swra
 
 ## Store packages
 
-Generic packaging toolchain (r431, host part done): registry `tools/linuxapps/store-apps.tsv` (foot, mousepad, galculator, zathura, mpv; category and icon key from `tools/svg/apps.tsv`), builder `tools/linuxapps/lxstore/mkpkgs.py` (apk closure from a prepared Alpine root, shared packages go into the `linuxrt` opk, each app gets a small opk with `braucht=linuxrt`, store.meta, symbol, payload parts + manifest), gate `tools/linuxapps/lxstore/run.sh` 10/0. Measured payload (raw): linuxrt 54 MB, foot 5, mousepad 16, galculator 1, zathura 13, mpv 382 MB. On-device launcher: `lxapp <name> install|get|start|stop|status` (`kernel/user/lxapp.fi`, reads `/apps/<name>.osp/lx.app` and `lx.manifest`, reuses the xfx modules through `xfxpath.select_app`; `stored` stages the runtime and the app payload after `opk`). Gate `tools/lxapp/run.sh` 36/0 (stub app, parts, sha, runtime dependency, session user). Open: signing + feed publish + catalog entries, mpv (382 MB) left out, removal of the extracted payload.
+Two builders under `tools/linuxapps/lxstore/`, both with a small opk per app and a shared runtime opk:
 
+* `mkpkgs.py`: musl apps from a prepared Alpine root (`store-apps.tsv`: foot, mousepad, galculator, zathura, mpv; shared libraries in `linuxrt`).
+* `mkdebpkgs.py`: glibc apps (`deb-apps.tsv`: LibreOffice and the Craft apps) on `runtime-glibc-debian13`, from pinned Debian sets (`sets/`) or unmodified upstream `.deb` releases.
 
-Only Firefox has a store package (`tools/xfx/mkstore.py`, `xfx` is hard wired to firefox). A generic Linux-app package (shared runtime opk + one small opk per app, category and icon from the registry) is roadmap r431.
+Gates: `lxstore/run.sh` (host, 13/0) and `lxstore/gate/run.sh` (`lxdebstore`, QEMU, 17/0 on 23.12.2026: GridCraft and LibreOffice install with the runtime, keep running, stop and are removed, the runtime survives; that guest has no window manager, windows are proven by `deskapps`, 3/0). On-device launcher: `lxapp <name> install|get|start|stop|status` (`kernel/user/lxapp.fi`). Nothing from these builders is published to the live store.

@@ -17,7 +17,8 @@ iff=collections.defaultdict(collections.Counter)
 for r in rows:
     t,c,rip,csv,rfl,cr3=r[:6]
     x=int(rip,16); n=look(x)
-    by[c][n if int(csv,16)!=0x2b else 'USER:%s'%hex(x>>20)]+=1
+    # 0x33 / 0x23: the 64-bit and 32-bit user code selectors (kernel/arch/x86_64/selectors.fi).
+    by[c][n if int(csv,16) not in (0x23,0x33) else 'USER:%s'%hex(x>>20)]+=1
     cs[c][csv]+=1
     iff[c]['IF1' if int(rfl,16)&0x200 else 'IF0']+=1
 for c in sorted(by):

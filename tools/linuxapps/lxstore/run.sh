@@ -14,6 +14,9 @@ python3 -I tools/linuxapps/lxstore/test_plan.py > "$T/unit.txt" 2>&1 && ok "clos
 
 python3 -I tools/linuxapps/lxstore/check_icons.py > "$T/reg.txt" 2>&1 && ok "registry: every icon key is in tools/svg/apps.tsv and resolves to a bundle" || { bad "registry icons"; cat "$T/reg.txt"; }
 
+python3 -I tools/linuxapps/lxstore/check_icons.py tools/linuxapps/deb-apps.tsv > "$T/debreg.txt" 2>&1 && ok "deb app registry: every icon resolves" || { bad "deb registry icons"; cat "$T/debreg.txt"; }
+python3 -I tools/linuxapps/lxstore/test_debpkgs.py > "$T/deb.txt" 2>&1 && ok "deb app packages: licences, runtime paths, config, registry" || { bad "deb package unit test"; tail -15 "$T/deb.txt"; }
+
 cp tools/linuxapps/store-apps.tsv "$T/bad.tsv"
 sed -i 's/\tterminal\t/\tno-such-icon\t/' "$T/bad.tsv"
 python3 -I tools/linuxapps/lxstore/check_icons.py "$T/bad.tsv" > "$T/mut.txt" 2>&1 && bad "mutant: unknown icon key not caught" || { grep -q 'not in the icon registry' "$T/mut.txt" && ok "mutant: unknown icon key is caught" || { bad "mutant: wrong message"; cat "$T/mut.txt"; }; }

@@ -6,6 +6,7 @@ import lib.kstate.ksproc
 import lib.modes.words_sched
 import mm.mmframe
 import sched.sched
+import arch.x86_64.selectors
 
 export { setup, setup_here, gs_set, gs_base, run, handle,
     map_user, map_user_pt, unmap_user }
@@ -13,7 +14,12 @@ export { setup, setup_here, gs_set, gs_base, run, handle,
 const MSR_EFER: u64 = 0xC0000080
 const MSR_STAR: u64 = 0xC0000081
 const MSR_LSTAR: u64 = 0xC0000082
+const MSR_CSTAR: u64 = 0xC0000083
 const MSR_SFMASK: u64 = 0xC0000084
+const MSR_SYSENTER_CS: u64 = 0x174
+// RFLAGS cleared on `syscall`: TF, IF, DF, IOPL, NT, AC. Any of them left to ring 3 reaches kernel code.
+const SYSCALL_FLAG_MASK: u64 = 0x47700
+const V_CSTAR: u64 = 81
 const MSR_GS_BASE: u64 = 0xC0000101
 
 const V_SYSCALL: u64 = 48
@@ -55,9 +61,12 @@ fn cpu_has_nx() -> bool {
 }
 
 fn setup_here(state: u64, cpubase: u64) {
-    wrmsr(MSR_STAR, (0x1B << 48) | (0x08 << 32))
+    wrmsr(MSR_STAR, (selectors.USER32_CS << 48) | (selectors.KERNEL_CS << 32))
     wrmsr(MSR_LSTAR, vector(state, V_SYSCALL))
-    wrmsr(MSR_SFMASK, 0x200)
+    wrmsr(MSR_CSTAR, vector(state, V_CSTAR))
+    wrmsr(MSR_SFMASK, SYSCALL_FLAG_MASK)
+    // SYSENTER is not offered: a null code segment makes it fault, whatever firmware left here.
+    wrmsr(MSR_SYSENTER_CS, 0)
     var efer: u64 = rdmsr(MSR_EFER) | 1
     if cpu_has_nx() {
         efer = efer | 0x800

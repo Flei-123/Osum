@@ -29,11 +29,14 @@ def download(url, dest):
 
 
 def fetch_verified(filename, sha256, cache_dir):
-    """Return the cached path of one .deb; a wrong hash is deleted and raises ValueError."""
+    """Return the cached path of one .deb; a wrong hash is deleted and raises ValueError.
+
+    filename is a pool path of the Debian mirror, or a full URL for packages from outside of it.
+    """
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, os.path.basename(filename))
     if not os.path.exists(path):
-        download(MIRROR + filename, path)
+        download(filename if "://" in filename else MIRROR + filename, path)
     actual = sha256_file(path)
     if actual != sha256:
         os.unlink(path)

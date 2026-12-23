@@ -108,14 +108,12 @@ class DebTests(Base):
 
 
 class RuntimeRegistryTests(unittest.TestCase):
-    def test_every_provided_name_is_in_the_runtime_lock(self):
-        """A name the registry promises but the pinned runtime lacks would pass the plan and crash at start."""
-        lock = os.path.join(HERE, "runtime", "runtime-glibc-debian13.lock")
-        with open(lock, encoding="utf-8") as handle:
-            locked = {line.split("\t")[0] for line in handle if not line.startswith("#")}
+    def test_glibc_runtime_provides_what_its_lock_pins(self):
+        """Derived from the lock, so the registry cannot promise a package the runtime lacks."""
         provided = fa_runtime.load()["runtime-glibc-debian13"]["provides"]
-        missing = sorted(n for n in provided if n not in locked and n + "t64" not in locked)
-        self.assertEqual(missing, [])
+        for name in ("libc6", "libgtk-3-0t64", "libgtk-3-0", "libegl1", "libxkbcommon0"):
+            self.assertIn(name, provided)
+        self.assertNotIn("libreoffice-core", provided)
 
 
 class AppImageTests(Base):

@@ -32,7 +32,7 @@ RUNNER=$!
 while kill -0 "$RUNNER" 2>/dev/null && ! window_after_start; do sleep 2; done
 if window_after_start; then
     sleep "$READY_WAIT_S"
-    python3 -I "$HERE/sendkeys.py" "$OUT/mon.sock" key ctrl-p wait 2 type a.txt wait 2 key ret wait 5 \
+    python3 -I tools/linuxapps/sendkeys.py "$OUT/mon.sock" key ctrl-p wait 2 type a.txt wait 2 key ret wait 5 \
         key end wait 1 type ' saved' wait 2 key ctrl-s
 fi
 wait "$RUNNER"

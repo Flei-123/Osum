@@ -18,12 +18,8 @@ OUT_DIR = os.path.join(ROOT, "assets", "gtktheme")
 TEMPLATE_DIR = os.path.dirname(os.path.abspath(__file__))
 CLOSE_RED = "c42b1c"
 WHITE = "ffffff"
-# Caption buttons: square corners, 10 px line glyphs; bar height, button width, radius and font follow the native frame.
+# Caption buttons: square corners, 10 px line glyphs; button width, GTK bar height, radius and font follow the native frame.
 GLYPH_SIZE = 10
-# Firefox tab = strip height minus this margin on both sides (matches --tab-block-margin below).
-TAB_BLOCK_MARGIN = 2
-# Firefox toolbar icon size; the tab-strip buttons get just enough padding to fit the strip (default 8 px padding = 32 px).
-TOOLBAR_ICON_PX = 16
 # Hover/pressed overlay strength (percent of the text colour); Win11 uses a similar light veil.
 HOVER_PERCENT = 14
 ACTIVE_PERCENT = 22
@@ -86,12 +82,9 @@ def render(template, roles, dark_roles=None):
     for name, value in values.items():
         css = css.replace("{{%s}}" % name, "#" + value)
     native = nativetokens.native_metrics()
-    css = css.replace("{{caption_width}}", str(native["caption_width"])).replace("{{caption_height}}", str(native["bar_height"]))
+    css = css.replace("{{caption_width}}", str(native["caption_width"]))
     css = css.replace("{{bar_height}}", str(native["bar_height"])).replace("{{window_radius}}", str(native["window_radius"]))
     css = css.replace("{{title_font}}", str(native["title_font"]))
-    tab_height = native["bar_height"] - 2 * TAB_BLOCK_MARGIN
-    css = css.replace("{{strip_button_padding}}", str(max(0, (tab_height - TOOLBAR_ICON_PX) // 2)))
-    css = css.replace("{{tab_height}}", str(native["bar_height"] - 2 * TAB_BLOCK_MARGIN)).replace("{{tab_margin}}", str(TAB_BLOCK_MARGIN))
     css = css.replace("{{glyph_size}}", str(GLYPH_SIZE))
     css = css.replace("{{hover_pct}}", str(HOVER_PERCENT)).replace("{{active_pct}}", str(ACTIVE_PERCENT))
     for name, path in GLYPHS.items():

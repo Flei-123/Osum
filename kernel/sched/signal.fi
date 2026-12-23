@@ -1,4 +1,5 @@
 
+import arch.x86_64.selectors
 import serial
 import lib.kstate
 import lib.kstate.ksmem
@@ -145,8 +146,11 @@ const F_RSP: u64 = 120
 const V_TRAMP: u64 = 67
 const V_IRET: u64 = 68
 
-const USER_CS: u64 = 0x2B
-const USER_SS: u64 = 0x23
+// Linux `REG_CSGSFS` in the ucontext: cs in bits 0..15, ss in bits 48..63. A handler may change both
+// (Wine switches between 32-bit and 64-bit code that way), sigreturn loads them with RPL 3 forced.
+const GREG_CSGSFS: u64 = 18
+const RPL_USER: u64 = 3
+const RFLAGS_TF_DF_RF: u64 = 0x10500
 
 fn vector(state: u64, i: u64) -> u64 {
     return __mmio_read64((kstate.get(state, ksmem.VECTORS) + i * 8) as *mut u64)
@@ -739,7 +743,9 @@ fn deliver(state: u64, task: u64, sig: u64, ctx: u64, restart_nr: u64) -> bool {
         poke64(state, task, ucb + 40 + gi * 8, __mmio_read64((ctx + greg_off(gi)) as *mut u64))
         gi = gi + 1
     }
-    poke64(state, task, ucb + 40 + 18 * 8, 0x33)
+    let cs: u64 = __mmio_read64((ctx + C_CS) as *mut u64)
+    let ss: u64 = __mmio_read64((ctx + C_SS) as *mut u64)
+    poke64(state, task, ucb + 40 + GREG_CSGSFS * 8, (cs & 0xFFFF) | ((ss & 0xFFFF) << 48))
     poke64(state, task, ucb + 40 + 19 * 8, errw & 0xFFFF)
     poke64(state, task, ucb + 40 + 20 * 8, __mmio_read64((ctx + C_VECTOR) as *mut u64))
     poke64(state, task, ucb + 40 + 22 * 8, addr)
@@ -747,6 +753,11 @@ fn deliver(state: u64, task: u64, sig: u64, ctx: u64, restart_nr: u64) -> bool {
         taskslot.tset(state, task, taskconst.T_KILLCODE, 0)
     }
     __mmio_write64((ctx + C_RIP) as *mut u64, h)
+    // The handler is 64-bit code even when the signal interrupted compat mode.
+    __mmio_write64((ctx + C_CS) as *mut u64, selectors.USER64_CS)
+    __mmio_write64((ctx + C_SS) as *mut u64, selectors.USER_DS)
+    __mmio_write64((ctx + C_RFLAGS) as *mut u64,
+        __mmio_read64((ctx + C_RFLAGS) as *mut u64) & ~RFLAGS_TF_DF_RF)
     __mmio_write64((ctx + C_RSP) as *mut u64, ret)
     __mmio_write64((ctx + C_RDI) as *mut u64, sig)
     __mmio_write64((ctx + C_RSI) as *mut u64, base + SF_INFO)
@@ -908,10 +919,10 @@ fn load_ctx(frame: u64, c: u64) {
     __mmio_write64((c + C_RDX) as *mut u64, __mmio_read64((frame + F_RDX) as *mut u64))
     __mmio_write64((c + C_RAX) as *mut u64, __mmio_read64((frame + F_RAX) as *mut u64))
     __mmio_write64((c + C_RIP) as *mut u64, __mmio_read64((frame + F_RIP) as *mut u64))
-    __mmio_write64((c + C_CS) as *mut u64, USER_CS)
+    __mmio_write64((c + C_CS) as *mut u64, selectors.USER64_CS)
     __mmio_write64((c + C_RFLAGS) as *mut u64, __mmio_read64((frame + F_RFLAGS) as *mut u64))
     __mmio_write64((c + C_RSP) as *mut u64, __mmio_read64((frame + F_RSP) as *mut u64))
-    __mmio_write64((c + C_SS) as *mut u64, USER_SS)
+    __mmio_write64((c + C_SS) as *mut u64, selectors.USER_DS)
 }
 
 fn restart_number(number: u64, frame: u64) -> u64 {
@@ -1075,6 +1086,17 @@ fn do_sigpending(state: u64, task: u64, out: u64) -> u64 {
     return 0
 }
 
+fn restore_segments(state: u64, task: u64, base: u64, c: u64) {
+    let segs: u64 = peek64(state, task, base + SF_UC + 40 + GREG_CSGSFS * 8)
+    var ss: u64 = segs >> 48
+    // Like Linux: a handler that wrote only CS gets the flat stack segment back, not a fault.
+    if (ss & ~RPL_USER) == 0 {
+        ss = selectors.USER_DS
+    }
+    __mmio_write64((c + C_CS) as *mut u64, (segs & 0xFFFF) | RPL_USER)
+    __mmio_write64((c + C_SS) as *mut u64, ss | RPL_USER)
+}
+
 fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     let base: u64 = __mmio_read64((frame + F_RSP) as *mut u64)
     let noted: u64 = taskslot.tget(state, task, taskconst.T_SIGRET)
@@ -1101,8 +1123,7 @@ fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     }
     let fl: u64 = __mmio_read64((c + C_RFLAGS) as *mut u64)
     __mmio_write64((c + C_RFLAGS) as *mut u64, (fl & 0x00000CD5) | 0x202)
-    __mmio_write64((c + C_CS) as *mut u64, USER_CS)
-    __mmio_write64((c + C_SS) as *mut u64, USER_SS)
+    restore_segments(state, task, base, c)
     taskslot.tset(state, task, taskconst.T_SIGMASK,
         peek64(state, task, base + SF_MASK)
         & (0xFFFFFFFFFFFFFFFF -% (bit(SIGKILL) | bit(SIGSTOP))))
