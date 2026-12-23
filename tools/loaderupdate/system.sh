@@ -92,6 +92,13 @@ lu_system_cases() {
     out_has brkboot "LU-BOOTED" "broken loader: system boots"
     lu_loaders_are "$D/next.efi" "broken loader never taken over"
 
+    echo "-- osboot.logo lost: the migration path must not overwrite a capable loader"
+    lu_fresh
+    mdel -i "$ZIEL@@$ESP_OFF" ::osboot.logo
+    lu_run nologo "ota system loader osboot;echo LU-DONE;exit"
+    out_has nologo "loader: osboot installed" "missing pieces completed"
+    lu_loaders_are "$D/installed.efi" "capable loader untouched without logo"
+
     echo "-- installed loader without probation support"
     lu_fresh
     lu_put_loaders "$D/legacy.efi"
