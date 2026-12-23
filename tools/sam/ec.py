@@ -151,7 +151,7 @@ class Ec:
             entry, offset, length, _ = struct.unpack_from("<BIIB", data, 0)
             out.append(self.reply(rqid, tc, tid, iid, cid, self.descriptor(iid, entry, offset, length)))
         elif tc == ref.TC_HID and cid == 3:
-            out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
+            pass  # SET_FEATURE: the real EC only acknowledges it, there is no response
         elif tc == ref.TC_REG and cid == 1:
             self.enabled.add(data[4])
             if self.started is None:

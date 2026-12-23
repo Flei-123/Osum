@@ -6,7 +6,7 @@ export {
     LINK_BYTES, REQ_IDLE, REQ_WAIT, REQ_DONE, REQ_FAIL, EV_DATA_MAX,
     C_FRAMES, C_BADCRC, C_ACK_TX, C_NAK_TX, C_ACK_RX, C_NAK_RX, C_RETRY, C_TIMEOUT,
     C_EVENTS, C_RESPONSES, C_DROPPED, C_RESYNC, C_DUP,
-    init, feed, feed_all, request, req_state, req_clear, rsp_ptr, rsp_len,
+    init, feed, feed_all, request, command, req_state, req_clear, rsp_ptr, rsp_len,
     tick, tx_len, tx_take, ev_avail, ev_tc, ev_tid, ev_iid, ev_cid, ev_len, ev_data, ev_drop,
     counter
 }
@@ -29,6 +29,7 @@ const L_LAST_OK: u64 = 0x60
 const L_EV_HEAD: u64 = 0x68
 const L_EV_TAIL: u64 = 0x70
 const L_PEND_LEN: u64 = 0x78
+const L_NO_RSP: u64 = 0xF0
 const L_COUNTERS: u64 = 0x80
 
 const C_FRAMES: u64 = 0
@@ -148,6 +149,7 @@ fn request(l: u64, tc: u64, tid: u64, iid: u64, cid: u64, payload: u64, plen: u6
     s(l, L_PEND_SEQ, seq)
     s(l, L_PEND_RQID, rqid)
     s(l, L_PEND_LEN, n)
+    s(l, L_NO_RSP, 0)
     s(l, L_ACKED, 0)
     s(l, L_TRIES, 1)
     s(l, L_SENT_AT, now)
@@ -155,6 +157,16 @@ fn request(l: u64, tc: u64, tid: u64, iid: u64, cid: u64, payload: u64, plen: u6
     s(l, L_REQ, REQ_WAIT)
     if !tx_queue(l, l + PFR_BASE, n) {
         s(l, L_REQ, REQ_FAIL)
+    }
+    return rqid
+}
+
+// A request the EC never answers (Linux sends it with flags 0, e.g. HID SET_FEATURE): the ACK completes it. Waiting
+// for a response instead costs the full response timeout every time.
+fn command(l: u64, tc: u64, tid: u64, iid: u64, cid: u64, payload: u64, plen: u64, now: u64) -> u64 {
+    let rqid: u64 = request(l, tc, tid, iid, cid, payload, plen, now)
+    if rqid != 0 {
+        s(l, L_NO_RSP, 1)
     }
     return rqid
 }
@@ -293,6 +305,9 @@ fn handle_frame(l: u64, kind: u64, seq: u64, p: u64, n: u64, now: u64) {
         bump(l, C_ACK_RX)
         if g(l, L_REQ) == REQ_WAIT && seq == g(l, L_PEND_SEQ) {
             s(l, L_ACKED, 1)
+            if g(l, L_NO_RSP) != 0 {
+                s(l, L_REQ, REQ_DONE)
+            }
         }
         return
     }

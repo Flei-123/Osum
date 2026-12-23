@@ -1,39 +1,58 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import arch.x86_64.apic
+import bus.pci
 import lib.kstate
 import lib.kstate.kssec
 import init.initstage
+import init.stepwatch
 import fs.procfs.pfproc
 
 export { append }
 
-const MIN_MS: u64 = 10
+const MIN_MS: u64 = 1
 
 fn append(state: u64, at: u64) -> u64 {
-    var l_step: [u8; 10] = "bootstep \0"
+    var l_source: [u8; 18] = "boot.timer_source\0"
     let khz: u64 = kstate.get(state, kssec.TIME_KHZ)
     if khz == 0 {
         return at
     }
-    var p: u64 = at
+    // Which reference calibrated the timer (1 = PIT): anything else on a PC means the PIT wait ran into its limit.
+    var p: u64 = pfproc.w_str(state, at, (&l_source[0]) as u64)
+    p = pfproc.w_ch(state, p, 32)
+    p = pfproc.w_num(state, p, kstate.get(state, pci.K2_SCALARS + apic.S_CLK))
+    p = pfproc.w_nl(state, p)
     var stage: u64 = 0
     while stage < initstage.S_COUNT {
         var i: u64 = 0
         while i < initstage.count(stage) {
-            let ms: u64 = initstage.step_cycles_of(stage, i) / khz
-            if ms >= MIN_MS {
-                p = pfproc.w_str(state, p, (&l_step[0]) as u64)
-                p = pfproc.w_num(state, p, stage)
-                p = pfproc.w_ch(state, p, 46)
-                p = pfproc.w_num(state, p, i)
-                p = pfproc.w_ch(state, p, 32)
-                p = pfproc.w_num(state, p, ms)
-                p = pfproc.w_nl(state, p)
-            }
+            p = step_line(state, p, stage, i, khz)
             i = i + 1
         }
         stage = stage + 1
     }
     return p
+}
+
+// "bootstep <stage>.<index> <ms> <function>"; steps below one millisecond are left out.
+fn step_line(state: u64, at: u64, stage: u64, i: u64, khz: u64) -> u64 {
+    var l_step: [u8; 10] = "bootstep \0"
+    let ms: u64 = initstage.step_cycles_of(stage, i) / khz
+    if ms < MIN_MS {
+        return at
+    }
+    var p: u64 = pfproc.w_str(state, at, (&l_step[0]) as u64)
+    p = pfproc.w_num(state, p, stage)
+    p = pfproc.w_ch(state, p, 46)
+    p = pfproc.w_num(state, p, i)
+    p = pfproc.w_ch(state, p, 32)
+    p = pfproc.w_num(state, p, ms)
+    let name: u64 = stepwatch.name_of(initstage.step_address(stage, i))
+    if name != 0 {
+        p = pfproc.w_ch(state, p, 32)
+        p = pfproc.w_str(state, p, name)
+    }
+    return pfproc.w_nl(state, p)
 }

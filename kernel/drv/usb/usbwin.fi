@@ -6,11 +6,11 @@ import mm.mmframe
 import libc.regio
 
 export {
-    MAX_CTL, WIN_OFF, WIN_BYTES, at, cur, kcur, set_secondary, secondary, select, restore, setup, open, count, is_open, first_free
+    MAX_CTL, WIN_OFF, WIN_BYTES, at, cur, kcur, set_primary, is_primary, select, restore, setup, open, count, is_open, first_free
 }
 
 // Per-controller arrays in xhci, usbhot and usbbind are sized by hand to this value: raise them together.
-// Controllers beyond it are reported by usbbind.stage_more, not served.
+// Controllers beyond it are reported by usb.usb.usbstart, not served.
 const MAX_CTL: u64 = 4
 const WIN_OFF: u64 = 0x50000
 const WIN_BYTES: u64 = 0x8000
@@ -21,7 +21,7 @@ static mut win_delta: [u64; 64] = [0 as u64; 64]
 static mut win_cur: [u64; 64] = [0 as u64; 64]
 static mut win_base: [u64; 4] = [0 as u64; 4]
 static mut win_used: [u64; 4] = [0 as u64; 4]
-static mut win_secondary: [u64; 4] = [0 as u64; 4]
+static mut win_primary: u64 = 0
 static mut win_state: u64 = 0
 
 fn setup(state: u64) {
@@ -111,16 +111,20 @@ fn first_free() -> u64 {
     return MAX_CTL
 }
 
-fn set_secondary(k: u64, v: bool) {
-    if k >= MAX_CTL {
-        return
-    }
-    win_secondary[k as usize] = 0
-    if v {
-        win_secondary[k as usize] = 1
+// Code that never selects a window runs against the primary one, so every CPU starts out on it (including
+// CPUs that come online later).
+fn set_primary(state: u64, k: u64) {
+    let _p: u64 = select(state, k)
+    let me: u64 = cpu_slot(state)
+    win_primary = win_cur[me as usize]
+    var i: u64 = 0
+    while i < MAX_CPU {
+        win_cur[i as usize] = win_cur[me as usize]
+        win_delta[i as usize] = win_delta[me as usize]
+        i = i + 1
     }
 }
 
-fn secondary() -> bool {
-    return win_secondary[kcur() as usize] != 0
+fn is_primary() -> bool {
+    return kcur() == win_primary
 }
