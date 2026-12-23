@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/userprog.sh
 ULD=kernel/user/user.ld
 PROGS="sh echo cat ls play"
 
@@ -22,11 +23,8 @@ bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/build.txt" 2>&1 \
     || { echo "the kernel does not build:"; tail -30 "$TMPD/build.txt"; exit 1; }
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
 for p in $PROGS; do
-    "$FIRNC" -o "$TMPD/$p.o" "kernel/user/$p.fi" > "$TMPD/$p.log" 2>&1 || {
-        echo "$p does not compile"; tail -20 "$TMPD/$p.log"; exit 1; }
-    ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start \
-        -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2> >(grep -vE \
-        'GNU-stack|deprecated|RWX' >&2) || { echo "$p does not link"; exit 1; }
+    up_build "$FIRNC" "$p" "$TMPD/$p.o" "$TMPD/$p.elf" "$TMPD/crt.o" "$ULD" 0 "$TMPD/$p.log" || {
+        echo "$p does not build"; tail -20 "$TMPD/$p.log"; exit 1; }
 done
 bash tools/hda/mkmedia.sh "$TMPD/m" > "$TMPD/media.txt" 2>&1
 SPEC="/bin/"
@@ -53,7 +51,7 @@ timeout 600 $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 -smp "$SMP" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 echo "  Rueckgabe: $?"
 echo "-- was /bin/play says ------------------------------------------"
-sed -n '/art:/,$p' "$TMPD/out.txt" | sed 's/^/  /' | head -40
+sed -n '/kind:/,$p' "$TMPD/out.txt" | sed 's/^/  /' | head -40
 echo "-- what came out of the device --------------------------------------"
 if [ -s "$TMPD/out.wav" ]; then
     python3 tools/hda/wavcheck.py "$TMPD/out.wav" --hz 440 --rate 48000 2>&1 | sed 's/^/  /'

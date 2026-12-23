@@ -7,6 +7,9 @@ import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import refhash  # noqa: E402 -- the one definition of the player's colour conversion
+
 out, yuv_path = sys.argv[1], sys.argv[2]
 counter = len(sys.argv) > 3 and sys.argv[3] == "nosync"
 WIDTH, HEIGHT, FRAMES, FRAME_MS = 176, 144, 200, 100
@@ -24,28 +27,11 @@ def say(good, msg):
     print(("  OK    " if good else "  FAIL  ") + msg)
 
 
-def trunc_div(a, b):
-    return np.where(a >= 0, a // b, -((-a) // b))
-
-
 def reference_hashes():
     raw = np.fromfile(yuv_path, dtype=np.uint8)
-    frame_size = WIDTH * HEIGHT * 3 // 2
-    hashes = []
-    for i in range(len(raw) // frame_size):
-        f = raw[i * frame_size:(i + 1) * frame_size]
-        y = f[:WIDTH * HEIGHT].reshape(HEIGHT, WIDTH).astype(np.int64)
-        cw, ch = WIDTH // 2, HEIGHT // 2
-        u = f[WIDTH * HEIGHT:WIDTH * HEIGHT + cw * ch].reshape(ch, cw).astype(np.int64)
-        v = f[WIDTH * HEIGHT + cw * ch:].reshape(ch, cw).astype(np.int64)
-        cb = np.repeat(np.repeat(u, 2, 0), 2, 1) - 128
-        cr = np.repeat(np.repeat(v, 2, 0), 2, 1) - 128
-        r = np.clip(y + trunc_div(91881 * cr, 65536), 0, 255)
-        g = np.clip(y - trunc_div(22554 * cb + 46802 * cr, 65536), 0, 255)
-        b = np.clip(y + trunc_div(116130 * cb, 65536), 0, 255)
-        bgra = np.stack([b, g, r, np.full_like(b, 255)], axis=2).astype(np.uint8)
-        hashes.append(hashlib.sha256(bgra.tobytes()).hexdigest())
-    return hashes
+    size = WIDTH * HEIGHT * 3 // 2
+    return [hashlib.sha256(refhash.to_argb(raw[i:i + size], WIDTH, HEIGHT, refhash.BT601).tobytes()).hexdigest()
+            for i in range(0, len(raw) - size + 1, size)]
 
 
 def load_ppm(path):
