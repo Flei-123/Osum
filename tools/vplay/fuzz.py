@@ -33,7 +33,7 @@ def mutate(data, rng):
         at = rng.randrange(max(1, min(len(out), 4096) - 4))
         out[at:at + 4] = rng.choice([b"\xff\xff\xff\xff", b"\x7f\xff\xff\xff", b"\0\0\0\0", b"\0\0\0\x01"])
     else:  # keep the magic, randomise the rest
-        keep = rng.randrange(4, 64)
+        keep = min(rng.randrange(4, 64), len(out))  # subtitle inputs can be shorter than a header
         out[keep:] = rng.randbytes(len(out) - keep)
     return bytes(out)
 
