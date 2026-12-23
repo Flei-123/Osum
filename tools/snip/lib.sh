@@ -7,6 +7,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 num() { local name=$1 val=$2 op=$3 want=$4
     if [ -z "${val:-}" ]; then bad "$name: no number (want $op $want)"; return; fi
+    # cmp_png reports a broken comparison as -1/-2; that must never satisfy an "lt" probe.
+    case $val in -*) bad "$name: comparison failed ($val)"; return ;; esac
     if [ "$val" -"$op" "$want" ] 2>/dev/null; then ok "$name: $val"
     else bad "$name: $val, want $op $want"; fi
 }
@@ -96,7 +98,7 @@ toolbar_commands() {
     for i in 1 2 3 4 5 6 7 8 9 10 11 12; do BAR+=("mouse_move -120 -120"); done
     BAR+=("warte 1")
     for i in 1 2 3 4 5; do BAR+=("mouse_move 100 0"); done
-    BAR+=("mouse_move 70 42" "warte 1" "mouse_button 1" "mouse_button 0" "warte 3")
+    BAR+=("mouse_move 0 42" "warte 1" "mouse_button 1" "mouse_button 0" "warte 3")
     BAR+=("mouse_move 140 0" "warte 1" "mouse_button 1" "mouse_button 0" "warte 14")
 }
 
@@ -110,4 +112,21 @@ pen_commands() { # screendump
     PEN+=("warte 1" "mouse_button 1" "warte 1")
     for i in 1 2; do PEN+=("mouse_move 100 0" "warte 0.4"); done
     PEN+=("mouse_button 0" "warte 4" "screendump $1" "sendkey ctrl-s" "warte 8")
+}
+
+# build_mutant <name> <file below kernel/user> <old> <new>: a snip with one edit, in $OUT/<name>.bin/snip.elf.
+# Boot it with run_cli ... progs="$NOSNIP" xfile="$(mutant_xfile <name>)": the image must not hold the real one too.
+NOSNIP="sh echo ls cat theme"
+mutant_xfile() { echo "/bin/snip=$OUT/$1.bin/snip.elf@0755"; }
+build_mutant() {
+    local src="$OUT/$1.src" bin="$OUT/$1.bin"
+    mkdir -p "$src" "$bin"
+    cp -as "$ROOT/kernel/user/"* "$src/"
+    rm -f "$src/$2"
+    python3 -c 'import sys
+source = open(sys.argv[1]).read()
+assert sys.argv[3] in source
+open(sys.argv[2], "w").write(source.replace(sys.argv[3], sys.argv[4], 1))' \
+        "$ROOT/kernel/user/$2" "$src/$2" "$3" "$4" || return 1
+    USRC="$src" bash tools/sync/build.sh "$bin" 0 snip > "$OUT/$1.build.log" 2>&1
 }
