@@ -1,0 +1,104 @@
+// Loader update on probation: the installed loader stays in place and starts the staged one
+// itself, counted, until `ota` has seen a healthy boot through it (lib/osboot/trialproto.fi).
+import mem
+import ctx
+import efi
+import con
+import fsys
+import mbcore
+import bootdev
+import chain
+import trycount
+import osboot.trialproto
+
+export { running, offer, append_word }
+
+const BS_SET_WATCHDOG: u64 = 256
+// Firmware resets a candidate that hangs before ExitBootServices; long enough for a slow disk.
+const WATCHDOG_S: u64 = 180
+const WATCHDOG_CODE: u64 = 0x10000
+const IMG_DEVICE: u64 = 24
+const IMG_OPTIONS_SIZE: u64 = 48
+const IMG_OPTIONS: u64 = 56
+
+// True when this image was started as the candidate.
+fn running(c: u64) -> bool {
+    let image: u64 = bootdev.loaded_image(c, mem.get64(c + ctx.C_IMG))
+    if image == 0 || mem.get32(image + IMG_OPTIONS_SIZE) != trialproto.MARKER_LEN {
+        return false
+    }
+    let options: u64 = mem.get64(image + IMG_OPTIONS)
+    if options == 0 {
+        return false
+    }
+    let marker: u64 = (&trialproto.MARKER[0 as usize]) as u64
+    var i: u64 = 0
+    while i < trialproto.MARKER_LEN {
+        if mem.get8(options + i) != mem.get8(marker + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn set_watchdog(c: u64, seconds: u64) {
+    efi.call4(efi.bs_fn(c, BS_SET_WATCHDOG), seconds, WATCHDOG_CODE, 0, 0)
+}
+
+// Only returns when the candidate could not be loaded or gave control back.
+fn start(c: u64) {
+    let own: u64 = bootdev.loaded_image(c, mem.get64(c + ctx.C_IMG))
+    if own == 0 {
+        return
+    }
+    let image: u64 = chain.load(c, mem.get64(own + IMG_DEVICE), (&trialproto.CANDIDATE[0 as usize]) as u64)
+    if image == 0 {
+        return
+    }
+    let other: u64 = bootdev.loaded_image(c, image)
+    if other == 0 {
+        return
+    }
+    mem.set32(other + IMG_OPTIONS_SIZE, trialproto.MARKER_LEN)
+    mem.set64(other + IMG_OPTIONS, (&trialproto.MARKER[0 as usize]) as u64)
+    set_watchdog(c, WATCHDOG_S)
+    chain.launch(c, image)
+    set_watchdog(c, 0)
+}
+
+// Starts the staged loader when one is armed and has tries left; returns when this loader boots.
+fn offer(c: u64) {
+    var s_bad: [u8; 50] = "osboot: new loader failed, keeping the installed\n\0"
+    var s_try: [u8; 27] = "osboot: trying new loader \0"
+    var nl: [u8; 2] = "\n\0"
+    let counter: u64 = (&trialproto.COUNTER[0 as usize]) as u64
+    // Only from our own volume: a volume fallback must not run another disk's candidate.
+    if running(c) || mem.get64(c + ctx.C_ROOT) != mem.get64(c + ctx.C_PRIMARY_ROOT) {
+        return
+    }
+    if !fsys.stat(c, counter) || !fsys.stat(c, (&trialproto.CANDIDATE[0 as usize]) as u64) {
+        return
+    }
+    let tries: u64 = trycount.read_at(c, counter)
+    if tries >= trialproto.LIMIT {
+        con.say(c, (&s_bad[0]) as u64)
+        return
+    }
+    // An uncounted start could repeat for ever.
+    if !trycount.write_at(c, counter, tries + 1) {
+        return
+    }
+    con.say(c, (&s_try[0]) as u64)
+    con.say_num(c, tries + 1)
+    con.say(c, (&nl[0]) as u64)
+    start(c)
+    trycount.write_at(c, counter, trialproto.LIMIT)
+    con.say(c, (&s_bad[0]) as u64)
+}
+
+fn append_word(c: u64, mbi: u64) {
+    if running(c) {
+        mbcore.append_cmdline(mbi, (&trialproto.CMDLINE_WORD[0 as usize]) as u64)
+    }
+}

@@ -1,112 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The boot loader on the ESP. An installed osboot is never overwritten with an unproven one:
+// the shipped loader is staged as a candidate, the installed one starts it (boot/uefi/candidate.fi),
+// and only a confirmed boot through it takes it over. The ESP must be open (oaesp.su_esp_open).
 profile kernel
 
 import ulib
 import product
 import ota.otacmd
+import ota.espfile
+import ota.espmount
+import osboot.trialproto
 
-export { switch_to_osboot, is_osboot, copy, status, usage, R_NOOP, R_DONE, R_FAIL }
+export { is_osboot, status, usage, prepare_trial, offer, install, confirm, R_NOOP, R_DONE, R_FAIL }
 
 const R_NOOP: u64 = 0
 const R_DONE: u64 = 1
 const R_FAIL: u64 = 2
 
 const LOADER_DIRS: u64 = 3
+const PATH_LEN: u64 = 96
 
 static mut P_EFI_ROOT: [u8; 13] = "/sysesp/EFI/\0"
-
 static mut D_BOOT: [u8; 5] = "BOOT\0"
-
 static mut D_LEGACY: [u8; 9] = "orientos\0"
-
 static mut L_LDR: [u8; 14] = "/BOOTX64.EFI\0\0"
-
-static mut L_NEW: [u8; 12] = "/BOOTX64.NW\0"
+// The loader that was replaced, startable from a firmware "boot from file" menu.
+static mut L_PREV: [u8; 14] = "/PREVIOUS.EFI\0"
 
 static mut P_LDR: [u8; 96] = [0 as u8; 96]
-
-static mut P_LDR_NEW: [u8; 96] = [0 as u8; 96]
+static mut P_PREV: [u8; 96] = [0 as u8; 96]
+static mut P_CAND: [u8; 96] = [0 as u8; 96]
+static mut P_TRIES: [u8; 96] = [0 as u8; 96]
 
 static mut P_LIM_DIR: [u8; 19] = "/sysesp/EFI/limine\0"
-
 static mut P_LIM_LDR: [u8; 31] = "/sysesp/EFI/limine/BOOTX64.EFI\0"
-
 static mut P_CFG: [u8; 19] = "/sysesp/osboot.cfg\0"
-
 static mut P_LOGO: [u8; 20] = "/sysesp/osboot.logo\0"
-
 static mut P_SRC_LDR: [u8; 29] = "/usr/share/osboot/osboot.efi\0"
-
 static mut P_SRC_CFG: [u8; 29] = "/usr/share/osboot/osboot.cfg\0"
-
 static mut P_SRC_LOGO: [u8; 30] = "/usr/share/osboot/osboot.logo\0"
 
+static mut ZERO_TRIES: [u8; 3] = "0\n\0"
+
 static mut S_NO_SOURCE: [u8; 47] = "loader: osboot files missing, loader unchanged\0"
-
 static mut S_FAILED: [u8; 40] = "loader: switch failed, loader unchanged\0"
-
+static mut S_CONFIRM_FAIL: [u8; 55] = "loader: switch failed, the next confirmed boot retries\0"
 static mut S_SWITCHED: [u8; 25] = "loader: osboot installed\0"
-
 static mut S_REFRESHED: [u8; 23] = "loader: osboot updated\0"
-
+static mut S_STAGED: [u8; 53] = "loader: new osboot staged, the next restart tries it\0"
+static mut S_KEPT: [u8; 98] = "loader: installed osboot kept, no automatic fallback possible (by hand: ota system loader osboot)\0"
+static mut S_UNPROTECTED: [u8; 79] = "loader: replaced without automatic fallback, previous one kept as PREVIOUS.EFI\0"
+static mut S_REJECTED: [u8; 70] = "loader: new osboot never reached a confirmed boot, installed one kept\0"
+static mut S_PROBATION: [u8; 49] = "loader: new osboot on probation, starts so far: \0"
 static mut S_ALREADY: [u8; 22] = "loader: osboot active\0"
-
 static mut S_NOT_OSBOOT: [u8; 26] = "loader: osboot not active\0"
-
 static mut S_USAGE: [u8; 34] = "ota system loader osboot | status\0"
 
-
-fn copy(src: u64, dst: u64, buf: u64, cap: u64) -> bool {
-    let a: u64 = ulib.sys(ulib.SYS_OPEN, src, 0, 0)
-    if ulib.bad(a) {
-        return false
-    }
-    let b: u64 = ulib.sys(ulib.SYS_OPEN, dst, ulib.O_MAKE, 0)
-    if ulib.bad(b) {
-        ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
-        return false
-    }
-    var good: bool = true
-    var going: bool = true
-    while going {
-        let r: u64 = ulib.sys(ulib.SYS_READ, a, buf, cap)
-        if ulib.bad(r) {
-            good = false
-            going = false
-        } else if r == 0 {
-            going = false
-        } else {
-            var o: u64 = 0
-            while o < r && good {
-                let w: u64 = ulib.sys(ulib.SYS_WRITE, b, buf + o, r - o)
-                if ulib.bad(w) || w == 0 {
-                    good = false
-                } else {
-                    o = o + w
-                }
-            }
-            if !good {
-                going = false
-            }
-        }
-    }
-    ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
-    ulib.sys(ulib.SYS_CLOSE, b, 0, 0)
-    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    return good
-}
-
-static mut BUF: [u8; 8192] = [0 as u8; 8192]
-
-fn copy_checked(src: u64, dst: u64) -> bool {
-    let want: u64 = otacmd.size(src)
-    if want == 0 {
-        return false
-    }
-    if !copy(src, dst, (&BUF[0 as usize]) as u64, 8192) {
-        return false
-    }
-    return otacmd.size(dst) == want
+fn say_line(s: u64) {
+    ulib.say(s)
+    ulib.nl()
 }
 
 fn loader_dir(i: u64) -> u64 {
@@ -119,43 +71,131 @@ fn loader_dir(i: u64) -> u64 {
     return (&D_LEGACY[0 as usize]) as u64
 }
 
-fn build_path(out: u64, dir: u64, leaf: u64) {
+fn build_path(out: u64, i: u64, leaf: u64) -> u64 {
     var w: u64 = ulib.strcpy(out, (&P_EFI_ROOT[0 as usize]) as u64)
-    w = w + ulib.strcpy(out + w, dir)
+    w = w + ulib.strcpy(out + w, loader_dir(i))
     ulib.strcpy(out + w, leaf)
+    return out
 }
 
-fn loader_present(i: u64) -> bool {
-    build_path((&P_LDR[0 as usize]) as u64, loader_dir(i), (&L_LDR[0 as usize]) as u64)
-    return otacmd.size((&P_LDR[0 as usize]) as u64) > 0
+fn loader_at(i: u64) -> u64 {
+    return build_path((&P_LDR[0 as usize]) as u64, i, (&L_LDR[0 as usize]) as u64)
 }
 
-fn replace_loader_at(i: u64, src: u64) -> bool {
-    let nw: u64 = (&P_LDR_NEW[0 as usize]) as u64
-    let ldr: u64 = (&P_LDR[0 as usize]) as u64
-    build_path(ldr, loader_dir(i), (&L_LDR[0 as usize]) as u64)
-    build_path(nw, loader_dir(i), (&L_NEW[0 as usize]) as u64)
-    otacmd.remove(nw)
-    if !copy_checked(src, nw) {
-        otacmd.remove(nw)
+fn present(i: u64) -> bool {
+    return otacmd.size(loader_at(i)) > 0
+}
+
+fn esp_file(out: u64, name: u64) -> u64 {
+    let w: u64 = ulib.strcpy(out, (&espmount.POINT[0 as usize]) as u64)
+    ulib.strcpy(out + w, name)
+    return out
+}
+
+fn candidate_path() -> u64 {
+    return esp_file((&P_CAND[0 as usize]) as u64, (&trialproto.CANDIDATE[0 as usize]) as u64)
+}
+
+fn counter_path() -> u64 {
+    return esp_file((&P_TRIES[0 as usize]) as u64, (&trialproto.COUNTER[0 as usize]) as u64)
+}
+
+fn shipped() -> u64 {
+    return (&P_SRC_LDR[0 as usize]) as u64
+}
+
+// Counted starts of the candidate; 0 when none is armed.
+fn tries() -> u64 {
+    var b: [u8; 4] = [0 as u8; 4]
+    let n: u64 = otacmd.file_read(counter_path(), (&b[0 as usize]) as u64, 1)
+    if n != 1 || b[0 as usize] < 48 as u8 || b[0 as usize] > 57 as u8 {
+        return 0
+    }
+    return (b[0 as usize] - 48 as u8) as u64
+}
+
+fn armed() -> bool {
+    return otacmd.size(counter_path()) != 0
+}
+
+// True when the loader file knows the probation protocol.
+fn knows_trial(path: u64) -> bool {
+    var chunk: [u8; 512] = [0 as u8; 512]
+    let at: u64 = (&chunk[0 as usize]) as u64
+    let marker: u64 = (&trialproto.MARKER[0 as usize]) as u64
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
         return false
     }
-    otacmd.remove(ldr)
-    let rr: u64 = ulib.sys(ulib.SYS_RENAME, nw, ldr, 0)
-    if ulib.bad(rr) {
-        if !copy_checked(nw, ldr) {
-            return false
+    var hit: u64 = 0
+    var going: bool = true
+    while going && hit < trialproto.MARKER_LEN {
+        let r: u64 = ulib.sys(ulib.SYS_READ, fd, at, 512)
+        going = !ulib.bad(r) && r != 0
+        var i: u64 = 0
+        while going && i < r && hit < trialproto.MARKER_LEN {
+            if otacmd.g8(at + i) == otacmd.g8(marker + hit) {
+                hit = hit + 1
+            } else if otacmd.g8(at + i) == otacmd.g8(marker) {
+                hit = 1
+            } else {
+                hit = 0
+            }
+            i = i + 1
         }
-        otacmd.remove(nw)
     }
-    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    return true
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return hit == trialproto.MARKER_LEN
 }
 
-fn replace_loader(src: u64) -> bool {
+// Every loader the firmware could start must be able to try a candidate.
+fn installed_knows_trial() -> bool {
+    var i: u64 = 0
+    var any: bool = false
+    while i < LOADER_DIRS {
+        if present(i) {
+            if !knows_trial(loader_at(i)) {
+                return false
+            }
+            any = true
+        }
+        i = i + 1
+    }
+    return any
+}
+
+fn shipped_differs() -> bool {
+    if otacmd.size(shipped()) == 0 {
+        return false
+    }
     var i: u64 = 0
     while i < LOADER_DIRS {
-        if (i == 0 || loader_present(i)) && !replace_loader_at(i, src) {
+        if present(i) && !espfile.same_content(shipped(), loader_at(i)) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn replace_at(i: u64, src: u64) -> bool {
+    if present(i) {
+        if espfile.same_content(src, loader_at(i)) {
+            return true
+        }
+        let prev: u64 = build_path((&P_PREV[0 as usize]) as u64, i, (&L_PREV[0 as usize]) as u64)
+        if !espfile.place(loader_at(i), prev) {
+            return false
+        }
+    }
+    return espfile.place(src, loader_at(i))
+}
+
+// The firmware default path (EFI/BOOT) always, the other two only where an install put a loader.
+fn replace_all(src: u64) -> bool {
+    var i: u64 = 0
+    while i < LOADER_DIRS {
+        if (i == 0 || present(i)) && !replace_at(i, src) {
             return false
         }
         i = i + 1
@@ -163,9 +203,24 @@ fn replace_loader(src: u64) -> bool {
     return true
 }
 
-fn say_line(s: u64) {
-    ulib.say(s)
-    ulib.nl()
+fn withdraw() {
+    if armed() {
+        otacmd.remove(counter_path())
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    }
+}
+
+// Disarmed while the candidate is written; the counter file arms it last.
+fn stage() -> u64 {
+    withdraw()
+    if !espfile.place(shipped(), candidate_path())
+        || !otacmd.file_write(counter_path(), (&ZERO_TRIES[0 as usize]) as u64, 2) {
+        say_line((&S_FAILED[0 as usize]) as u64)
+        return R_FAIL
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    say_line((&S_STAGED[0 as usize]) as u64)
+    return R_DONE
 }
 
 fn is_osboot() -> bool {
@@ -177,72 +232,103 @@ fn retire_limine_fallback() {
     ulib.sys(ulib.SYS_RMDIR, (&P_LIM_DIR[0 as usize]) as u64, 0, 0)
 }
 
-const DIGEST_LEN: u64 = 32
-
-static mut DIGEST_SHIPPED: [u8; 32] = [0 as u8; 32]
-
-static mut DIGEST_INSTALLED: [u8; 32] = [0 as u8; 32]
-
-// True when the osboot.efi shipped with the system differs from the one on the ESP. An installed
-// loader was never refreshed, so loader fixes (trial counting) did not reach existing installs.
-fn loader_stale() -> bool {
-    let shipped: u64 = (&P_SRC_LDR[0 as usize]) as u64
-    let installed: u64 = (&P_LDR[0 as usize]) as u64
-    build_path(installed, loader_dir(0), (&L_LDR[0 as usize]) as u64)
-    let want: u64 = otacmd.size(shipped)
-    if want == 0 || otacmd.size(installed) == 0 {
-        return false
-    }
-    if otacmd.size(installed) != want {
-        return true
-    }
-    let a: u64 = (&DIGEST_SHIPPED[0 as usize]) as u64
-    let b: u64 = (&DIGEST_INSTALLED[0 as usize]) as u64
-    if !otacmd.hash_file(shipped, a) || !otacmd.hash_file(installed, b) {
-        return false
-    }
-    var i: u64 = 0
-    while i < DIGEST_LEN {
-        if otacmd.g8(a + i) != otacmd.g8(b + i) {
-            return true
-        }
-        i = i + 1
-    }
-    return false
+fn fail_install() -> u64 {
+    say_line((&S_FAILED[0 as usize]) as u64)
+    return R_FAIL
 }
 
-fn switch_to_osboot() -> u64 {
-    if is_osboot() {
-        retire_limine_fallback()
-        if loader_stale() && replace_loader((&P_SRC_LDR[0 as usize]) as u64) {
-            say_line((&S_REFRESHED[0 as usize]) as u64)
-            return R_DONE
-        }
-        return R_NOOP
-    }
-    let src: u64 = (&P_SRC_LDR[0 as usize]) as u64
-    if otacmd.size(src) == 0 || otacmd.size((&P_SRC_LOGO[0 as usize]) as u64) == 0
+// Moves a pre-osboot install over. There is no earlier osboot that could try a candidate.
+fn install_first() -> u64 {
+    if otacmd.size(shipped()) == 0 || otacmd.size((&P_SRC_LOGO[0 as usize]) as u64) == 0
         || otacmd.size((&P_SRC_CFG[0 as usize]) as u64) == 0 {
         say_line((&S_NO_SOURCE[0 as usize]) as u64)
         return R_FAIL
     }
     if otacmd.size((&P_CFG[0 as usize]) as u64) == 0
-        && !copy_checked((&P_SRC_CFG[0 as usize]) as u64, (&P_CFG[0 as usize]) as u64) {
+        && !espfile.copy_checked((&P_SRC_CFG[0 as usize]) as u64, (&P_CFG[0 as usize]) as u64) {
         otacmd.remove((&P_CFG[0 as usize]) as u64)
-        say_line((&S_FAILED[0 as usize]) as u64)
-        return R_FAIL
+        return fail_install()
     }
-    if !replace_loader(src) {
-        say_line((&S_FAILED[0 as usize]) as u64)
-        return R_FAIL
+    if !replace_all(shipped()) {
+        return fail_install()
     }
-    if !copy_checked((&P_SRC_LOGO[0 as usize]) as u64, (&P_LOGO[0 as usize]) as u64) {
+    if !espfile.copy_checked((&P_SRC_LOGO[0 as usize]) as u64, (&P_LOGO[0 as usize]) as u64) {
         otacmd.remove((&P_LOGO[0 as usize]) as u64)
-        say_line((&S_FAILED[0 as usize]) as u64)
-        return R_FAIL
+        return fail_install()
     }
     retire_limine_fallback()
     say_line((&S_SWITCHED[0 as usize]) as u64)
+    return R_DONE
+}
+
+// Before a kernel trial: the ESP needs osboot (it counts the tries). A loader on probation is
+// withdrawn, so a failing kernel is not blamed on it; `offer` stages it again after the confirm.
+fn prepare_trial() -> u64 {
+    if !is_osboot() {
+        return install_first()
+    }
+    retire_limine_fallback()
+    withdraw()
+    return R_NOOP
+}
+
+// Automatic path after an update: stages the shipped loader when that can be undone.
+fn offer() -> u64 {
+    if !is_osboot() {
+        return R_NOOP
+    }
+    retire_limine_fallback()
+    if !shipped_differs() {
+        return R_NOOP
+    }
+    if !knows_trial(shipped()) || !installed_knows_trial() {
+        say_line((&S_KEPT[0 as usize]) as u64)
+        return R_NOOP
+    }
+    if armed() && espfile.same_content(shipped(), candidate_path()) {
+        if tries() >= trialproto.LIMIT {
+            say_line((&S_REJECTED[0 as usize]) as u64)
+        }
+        return R_NOOP
+    }
+    return stage()
+}
+
+// `ota system loader osboot`: a person asked for it, so a rejected candidate is tried again and a
+// loader without probation support is replaced directly.
+fn install() -> u64 {
+    if !is_osboot() {
+        return install_first()
+    }
+    retire_limine_fallback()
+    if !shipped_differs() {
+        return R_NOOP
+    }
+    if knows_trial(shipped()) && installed_knows_trial() {
+        return stage()
+    }
+    withdraw()
+    if !replace_all(shipped()) {
+        return fail_install()
+    }
+    say_line((&S_UNPROTECTED[0 as usize]) as u64)
+    say_line((&S_REFRESHED[0 as usize]) as u64)
+    return R_DONE
+}
+
+// The running system was started through the candidate and is healthy: take it over.
+fn confirm() -> u64 {
+    // 0 = staged after this boot, so it is not the loader that is running.
+    if tries() == 0 || otacmd.size(candidate_path()) == 0 {
+        return R_NOOP
+    }
+    if !replace_all(candidate_path()) {
+        say_line((&S_CONFIRM_FAIL[0 as usize]) as u64)
+        return R_FAIL
+    }
+    withdraw()
+    otacmd.remove(candidate_path())
+    say_line((&S_REFRESHED[0 as usize]) as u64)
     return R_DONE
 }
 
@@ -251,6 +337,9 @@ fn status() {
         say_line((&S_ALREADY[0 as usize]) as u64)
     } else {
         say_line((&S_NOT_OSBOOT[0 as usize]) as u64)
+    }
+    if armed() {
+        otacmd.sagn((&S_PROBATION[0 as usize]) as u64, tries())
     }
 }
 

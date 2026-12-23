@@ -7,6 +7,11 @@ loader in `boot/common`. Built by `tools/bootloader/build.sh`.
   another volume only when ours has no `/osboot.cfg`), read `/osboot.cfg`, register the
   firmware boot entry, look for an installation (stick) and Windows, pick an entry (hidden
   splash path or menu), load kernel + modules, ExitBootServices, hand off.
+- `candidate.fi` — loader update on probation: `ota` stages `/loader.nxt` + `/loader.try`; the
+  installed loader starts it (at most 2 counted tries, 180 s firmware watchdog) before it reads its
+  own config, and boots itself when the candidate does not load, returns or was never confirmed.
+  A boot through the candidate carries `ldr=next`. Contract: `lib/osboot/trialproto.fi`; gate
+  `tools/loaderupdate`.
 - `bootentry.fi` — Boot#### "OrientOS" + BootOrder (once, idempotent); from an internal ESP
   for the running osboot, never for USB/optical media. `nvvar.fi` (UEFI variables),
   `devpath.fi` (device-path helpers).

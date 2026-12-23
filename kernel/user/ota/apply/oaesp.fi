@@ -10,7 +10,8 @@ import libc.kcall
 import ota.kpublish
 import ota.otabase
 import ota.otacmd
-import ota.otaloader
+import ota.espfile
+import ota.espmount
 import ota.otatrial
 import libc.regio
 import sha
@@ -44,8 +45,6 @@ fn bridge_answered() -> bool {
     return stamp != 0 && stamp <= clockapi.uptime_sec()
 }
 
-static mut P_SU_MNT: [u8; 8] = "/sysesp\0"
-
 static mut P_SU_LIMINE: [u8; 20] = "/sysesp/limine.conf\0"
 
 static mut P_SU_NEW: [u8; 18] = "/sysesp/osboot.nw\0"
@@ -70,8 +69,6 @@ static mut D_SU_HDA1: [u8; 10] = "/dev/hda1\0"
 static mut D_SU_SDA1: [u8; 10] = "/dev/sda1\0"
 
 static mut D_SU_NVME: [u8; 11] = "/dev/nvme0\0"
-
-static mut T_SU_VFAT: [u8; 5] = "vfat\0"
 
 static mut W_SU_ERPG: [u8; 5] = "gen=\0"
 
@@ -111,10 +108,8 @@ const ESP_MOUNT_RETRY_MS: u64 = 2000
 fn su_esp_try(dev: u64) -> bool {
     var attempt: u64 = 0
     while attempt < ESP_MOUNT_TRIES {
-        ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
-        let m: u64 = kcall.sys4(ulib.SYS_VMOUNT, dev, (&P_SU_MNT[0 as usize]) as u64,
-            (&T_SU_VFAT[0 as usize]) as u64, 0)
-        if !ulib.bad(m) {
+        espmount.unmount()
+        if espmount.mount(dev) {
             ulib.strcpy((&oabase.P_SU_DEV[0 as usize]) as u64, dev)
             return su_esp_has_conf()
         }
@@ -129,19 +124,19 @@ fn su_esp_has_conf() -> bool {
     if otacmd.size((&oabase.P_SU_CONF[0 as usize]) as u64) != 0 || otacmd.size((&P_SU_LIMINE[0 as usize]) as u64) != 0 {
         return true
     }
-    ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    espmount.unmount()
     return false
 }
 
 // IDE (hda) and AHCI (sda) boot disks carry the ESP as partition 1; NVMe is looked up in the GPT.
 fn su_paths_set(dir: u64) {
-    var w: u64 = ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64, (&P_SU_MNT[0 as usize]) as u64)
+    var w: u64 = ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64, (&espmount.POINT[0 as usize]) as u64)
     w = w + ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64 + w, dir)
     ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64 + w, (&S_SU_LEAF_A[0 as usize]) as u64)
-    var v: u64 = ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64, (&P_SU_MNT[0 as usize]) as u64)
+    var v: u64 = ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64, (&espmount.POINT[0 as usize]) as u64)
     v = v + ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64 + v, dir)
     ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64 + v, (&S_SU_LEAF_B[0 as usize]) as u64)
-    var x: u64 = ulib.strcpy((&P_SU_KN[0 as usize]) as u64, (&P_SU_MNT[0 as usize]) as u64)
+    var x: u64 = ulib.strcpy((&P_SU_KN[0 as usize]) as u64, (&espmount.POINT[0 as usize]) as u64)
     x = x + ulib.strcpy((&P_SU_KN[0 as usize]) as u64 + x, dir)
     ulib.strcpy((&P_SU_KN[0 as usize]) as u64 + x, (&S_SU_LEAF_N[0 as usize]) as u64)
 }
@@ -161,7 +156,7 @@ fn su_paths_resolve() {
 }
 
 fn su_esp_open() -> bool {
-    ulib.sys(ulib.SYS_MKDIR, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    ulib.sys(ulib.SYS_MKDIR, (&espmount.POINT[0 as usize]) as u64, 0, 0)
     // order matters: mounting /dev/hda1 on a machine without an IDE disk stalls for minutes
     let ok: bool = su_esp_try((&D_SU_SDA1[0 as usize]) as u64)
         || su_esp_try(su_nvme_esp_dev())
@@ -185,7 +180,7 @@ fn su_nvme_esp_dev() -> u64 {
 
 fn su_esp_close() {
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    espmount.unmount()
     if su_esp_unlocked {
         wunlock.lock((&oabase.P_SU_DEV[0 as usize]) as u64)
         su_esp_unlocked = false
@@ -315,7 +310,7 @@ fn su_conf_unarm() -> bool {
 
 fn su_copy(src: u64, dst: u64) -> bool {
     kpublish.drop_gz(dst)
-    return otaloader.copy(src, dst, (&SU_BIG[0 as usize]) as u64, 32768)
+    return espfile.copy(src, dst, (&SU_BIG[0 as usize]) as u64, 32768)
 }
 
 fn su_swap_kernel_a(want_hex: u64) -> bool {
@@ -340,7 +335,6 @@ fn su_swap_kernel_a(want_hex: u64) -> bool {
         otacmd.remove(staged)
         return false
     }
-    otacmd.remove(slot_a)
     if ulib.bad(ulib.sys(ulib.SYS_RENAME, staged, slot_a, 0)) {
         return false
     }

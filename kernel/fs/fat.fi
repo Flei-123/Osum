@@ -1072,22 +1072,27 @@ fn f_read__inner(state: u64, m: u64, node: u64, off: u64, dst: u64,
 
 // -------------------------------------------------------- write
 
+// Points the short entry at (lba, off) to a chain and size: one sector write.
+fn entry_write(state: u64, m: u64, lba: u64, off: u64, clus: u64, size: u64) -> bool {
+    if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
+        return false
+    }
+    let e: u64 = buf(state, DIRBUF) + off
+    octets.put16(e + 22, fat_time(state))
+    octets.put16(e + 24, fat_date(state))
+    octets.put16(e + 20, (clus >> 16) & 0xFFFF)
+    octets.put16(e + 26, clus & 0xFFFF)
+    octets.put32(e + 28, size)
+    return wr(state, m, lba, buf(state, DIRBUF))
+}
+
 fn entry_update(state: u64, m: u64, node: u64) -> bool {
     let lba: u64 = nget(state, node, N_DLBA)
     if lba == 0 {
         return true
     }
-    if !fatio.read(state, m, lba, buf(state, DIRBUF)) {
-        return false
-    }
-    let e: u64 = buf(state, DIRBUF) + (nget(state, node, N_DOFF) & DOFF_MASK)
-    let c: u64 = nget(state, node, N_CLUS)
-    octets.put16(e + 22, fat_time(state))
-    octets.put16(e + 24, fat_date(state))
-    octets.put16(e + 20, (c >> 16) & 0xFFFF)
-    octets.put16(e + 26, c & 0xFFFF)
-    octets.put32(e + 28, nget(state, node, N_SIZE))
-    return wr(state, m, lba, buf(state, DIRBUF))
+    return entry_write(state, m, lba, nget(state, node, N_DOFF) & DOFF_MASK,
+        nget(state, node, N_CLUS), nget(state, node, N_SIZE))
 }
 
 fn f_write(state: u64, m: u64, node: u64, off: u64, src: u64,
@@ -1938,8 +1943,9 @@ fn f_rename__inner(state: u64, m: u64, from: u64, to: u64) -> u64 {
     if node == 0 {
         return 2
     }
-    if dir_find(state, m, cb, (&b[0]) as u64) != 0 {
-        return 17 // EEXIST
+    let over: u64 = dir_find(state, m, cb, (&b[0]) as u64)
+    if over != 0 {
+        return rename_over(state, m, ca, (&a[0]) as u64, node, over)
     }
     let clus: u64 = nget(state, node, N_CLUS)
     let size: u64 = nget(state, node, N_SIZE)
@@ -1952,6 +1958,52 @@ fn f_rename__inner(state: u64, m: u64, from: u64, to: u64) -> u64 {
     if !dir_remove(state, m, ca, (&a[0]) as u64, false) {
         return 5
     }
+    return 0
+}
+
+// Everything written so far reaches the medium before anything written later.
+fn barrier(state: u64, m: u64) -> bool {
+    return fat_flush(state, m) && blk.flush_on(state, mnt.dev(state, m))
+}
+
+// rename(2) onto an existing file. The name switches in ONE directory sector write, so a power
+// cut leaves it with either the complete old or the complete new content (the boot loader update
+// relies on this). Whatever else is interrupted only leaks clusters, never shares them.
+fn rename_over(state: u64, m: u64, from_dir: u64, from_name: u64, node: u64, over: u64) -> u64 {
+    if node == over {
+        return 0
+    }
+    if ((nget(state, node, N_ATTR) | nget(state, over, N_ATTR)) & A_DIR) != 0 {
+        return 17 // EEXIST
+    }
+    let lba: u64 = nget(state, over, N_DLBA)
+    let off: u64 = nget(state, over, N_DOFF) & DOFF_MASK
+    let old_clus: u64 = nget(state, over, N_CLUS)
+    let clus: u64 = nget(state, node, N_CLUS)
+    let size: u64 = nget(state, node, N_SIZE)
+    if !barrier(state, m) {
+        return 5
+    }
+    // An open handle keeps the replaced content until its last close (like unlink).
+    let old_held: bool = node_detach(state, over)
+    if !old_held {
+        pcache.drop_node(state, m, over)
+        octets.zero(nd(state, over), NODE_BYTES)
+    }
+    let w: u64 = nget(state, node, N_DOFF)
+    nset(state, node, N_DLBA, lba)
+    nset(state, node, N_DOFF, (w - (w & DOFF_MASK)) + off)
+    // The source name goes first: two names on one chain would let an unlink free live data.
+    if !dir_remove(state, m, from_dir, from_name, false) || !barrier(state, m) {
+        return 5
+    }
+    if !entry_write(state, m, lba, off, clus, size) || !barrier(state, m) {
+        return 5
+    }
+    if old_clus >= 2 && !old_held {
+        chain_free(state, m, old_clus)
+    }
+    mark_dirty(state, m)
     return 0
 }
 

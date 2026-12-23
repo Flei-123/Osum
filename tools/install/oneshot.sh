@@ -118,6 +118,13 @@ else
     else
         DISKARGS=(-drive "file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw,if=ide,index=0")
     fi
+    # DISK_WRITE_LOG=<file>: record every disk write (dm-log-writes format) for power-cut replays
+    if [ -n "${DISK_WRITE_LOG:-}" ]; then
+        : > "$DISK_WRITE_LOG"
+        DISKARGS=(-device ich9-ahci,id=ahci0
+                  -drive "if=none,id=hd0,driver=blklogwrites,file.driver=file,file.filename=$OUT/ziel.img,log.driver=file,log.filename=$DISK_WRITE_LOG"
+                  -device ide-hd,drive=hd0,bus=ahci0.0)
+    fi
     ARGS=(-machine pc -cpu "$CPU" -m "$MEM" -display none -no-reboot "${RTCARGS[@]}"
           -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF"
           -serial "file:$OUT/$NAME.txt"
