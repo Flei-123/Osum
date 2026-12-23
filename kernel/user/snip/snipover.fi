@@ -1,27 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
-// Full-screen picker over the frozen screen: rectangle, window or full screen.
+// Full-screen picker over the frozen screen: rectangle, window, full screen or one colour.
 
 import fuiapp.hosthead
 import fuiapp.hostwin
 import fuiapp.hostwinp
 import fuiscene
 import libc.memcopy
+import lineout
 import libc.numeric
 import libc.text
 import msg
 import ulib
 import snip.snipargs
 import snip.snipcap
+import snip.snipcolor
+import snip.snipfile
 import snip.sniplog
 import snip.snipwins
 
-export { run, PICK_RECT, PICK_CANCEL, PICK_FAILED }
+export { run, PICK_RECT, PICK_CANCEL, PICK_FAILED, PICK_COLOR }
 
 const PICK_RECT: u64 = 1
 const PICK_CANCEL: u64 = 2
 const PICK_FAILED: u64 = 3
+const PICK_COLOR: u64 = 4
 
 const EV_KEY: u64 = 1
 const EV_DOWN: u64 = 2
@@ -29,11 +33,15 @@ const EV_UP: u64 = 3
 const EV_MOVE: u64 = 4
 const KEY_ESC: u64 = 27
 
-const BAR_W: u64 = 572
+const BAR_BUTTONS: u64 = 5
+const BUTTON_W: u64 = 132
+// Card padding, gaps between the buttons and the margin to the screen edges.
+const BAR_EXTRA: u64 = 80
 const K_RECT: u64 = 1
 const K_WINDOW: u64 = 2
 const K_FULL: u64 = 3
-const K_CLOSE: u64 = 4
+const K_COLOR: u64 = 4
+const K_CLOSE: u64 = 5
 // Fixed contrast colours: they sit on a frozen picture of any brightness, not on a theme surface.
 const FRAME_RGB: u64 = 0xFFFFFF
 const LABEL_RGB: u64 = 0x000000
@@ -49,6 +57,7 @@ static mut ax: u64 = 0
 static mut ay: u64 = 0
 static mut cx: u64 = 0
 static mut cy: u64 = 0
+static mut pointer_seen: bool = false
 static mut sel_x: u64 = 0
 static mut sel_y: u64 = 0
 static mut sel_w: u64 = 0
@@ -60,15 +69,20 @@ static mut size_text: [u8; 32] = [0 as u8; 32]
 static mut k_rect: [u8; 10] = "snip.rect\0"
 static mut k_win: [u8; 12] = "snip.window\0"
 static mut k_full: [u8; 10] = "snip.full\0"
+static mut k_color: [u8; 11] = "snip.color\0"
 static mut k_close: [u8; 11] = "snip.close\0"
 static mut k_title: [u8; 11] = "snip.title\0"
 static mut h_rect: [u8; 15] = "snip.hint.rect\0"
 static mut h_win: [u8; 17] = "snip.hint.window\0"
 static mut h_full: [u8; 15] = "snip.hint.full\0"
+static mut h_color: [u8; 16] = "snip.hint.color\0"
 static mut APP_ID: [u8; 5] = "snip\0"
 static mut T_READY: [u8; 12] = "snip: ready\0"
 static mut T_NOSURFACE: [u8; 18] = "snip: no surface\0\0"
 static mut T_MODE: [u8; 12] = "snip: mode \0"
+static mut T_COLOR: [u8; 13] = "snip: color \0"
+static mut T_AT_X: [u8; 4] = " x=\0"
+static mut T_AT_Y: [u8; 4] = " y=\0"
 
 fn bar_label(i: u64) -> u64 {
     if i == 0 {
@@ -80,6 +94,9 @@ fn bar_label(i: u64) -> u64 {
     if i == 2 {
         return msg.get((&k_full[0 as usize]) as u64)
     }
+    if i == 3 {
+        return msg.get((&k_color[0 as usize]) as u64)
+    }
     return msg.get((&k_close[0 as usize]) as u64)
 }
 
@@ -90,6 +107,9 @@ fn hint() -> u64 {
     if mode == snipargs.MODE_FULL {
         return msg.get((&h_full[0 as usize]) as u64)
     }
+    if mode == snipargs.MODE_COLOR {
+        return msg.get((&h_color[0 as usize]) as u64)
+    }
     return msg.get((&h_rect[0 as usize]) as u64)
 }
 
@@ -97,9 +117,14 @@ fn build() {
     let root: usize = fuiscene.root()
     fuiscene.set_pad(root, 14)
     let top: usize = fuiscene.row(root)
+    var button_w: u64 = BUTTON_W
+    if fuiscene.width() < BAR_BUTTONS * BUTTON_W + BAR_EXTRA {
+        button_w = (fuiscene.width() - BAR_EXTRA) / BAR_BUTTONS
+    }
+    let bar_w: u64 = BAR_BUTTONS * button_w + BAR_EXTRA - 28
     var pad_left: u64 = 0
-    if fuiscene.width() > BAR_W + 28 {
-        pad_left = (fuiscene.width() - BAR_W) / 2 - 14
+    if fuiscene.width() > bar_w + 28 {
+        pad_left = (fuiscene.width() - bar_w) / 2 - 14
     }
     let _sp: usize = fuiscene.space(top, pad_left, 0)
     let card: usize = fuiscene.card(top)
@@ -109,14 +134,15 @@ fn build() {
     let line: usize = fuiscene.row(card)
     fuiscene.set_gap(line, 8)
     var i: u64 = 0
-    while i < 4 {
+    while i < BAR_BUTTONS {
         var b: usize = 0
-        if i < 3 && mode == i {
+        if i + 1 < BAR_BUTTONS && mode == i {
             b = fuiscene.button_main(line, bar_label(i), K_RECT + i)
         } else {
             b = fuiscene.button(line, bar_label(i), K_RECT + i)
         }
-        fuiscene.set_size(b, 132, 36)
+        fuiscene.set_size(b, button_w, 36)
+        fuiscene.compact(b)
         i = i + 1
     }
     let _l: usize = fuiscene.label(card, hint())
@@ -210,10 +236,18 @@ fn overlay() {
         return
     }
     let rows: u64 = numeric.umin(fuiscene.canvas_h(), snipcap.screen_h())
+    // The pipette shows the picture undimmed so that the colours under the pointer are the real ones.
+    var back: u64 = dim_px
+    if mode == snipargs.MODE_COLOR {
+        back = snipcap.frame()
+    }
     var y: u64 = 0
     while y < rows {
-        put_span(dst, dim_px, cw, y, 0, snipcap.screen_w())
+        put_span(dst, back, cw, y, 0, snipcap.screen_w())
         y = y + 1
+    }
+    if mode == snipargs.MODE_COLOR && pointer_seen {
+        snipcolor.draw_readout(cx, cy)
     }
     if has_sel && sel_w > 0 && sel_h > 0 {
         draw_selection(dst, cw, rows)
@@ -276,8 +310,24 @@ fn drag_event(kind: u64, x: u64, y: u64) {
     }
 }
 
+// Picks on release, so a finger can slide to the exact pixel first.
+fn color_event(kind: u64, x: u64, y: u64) {
+    cx = x
+    cy = y
+    pointer_seen = true
+    dirty = true
+    if kind == EV_DOWN {
+        dragging = true
+    } else if kind == EV_UP && dragging {
+        dragging = false
+        outcome = PICK_COLOR
+    }
+}
+
 fn pointer_event(kind: u64, x: u64, y: u64) {
-    if mode == snipargs.MODE_WINDOW {
+    if mode == snipargs.MODE_COLOR {
+        color_event(kind, x, y)
+    } else if mode == snipargs.MODE_WINDOW {
         if kind == EV_MOVE {
             hover_window(x, y)
         } else if kind == EV_DOWN && has_sel {
@@ -304,8 +354,12 @@ fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
 }
 
 fn choose(key: u64) {
-    if key == K_RECT || key == K_WINDOW {
-        mode = key - K_RECT
+    if key == K_RECT || key == K_WINDOW || key == K_COLOR {
+        if key == K_COLOR {
+            mode = snipargs.MODE_COLOR
+        } else {
+            mode = key - K_RECT
+        }
         has_sel = false
         dragging = false
         dirty = true
@@ -349,7 +403,20 @@ fn loop_until_picked() {
     }
 }
 
-// Lets the user pick a rectangle of the screen frozen by snipcap.grab().
+fn take_color() {
+    let hex: u64 = snipcolor.hex_text(snipcolor.pixel(cx, cy))
+    lineout.add_text((&T_COLOR[0 as usize]) as u64)
+    lineout.add_text(hex)
+    lineout.add_text((&T_AT_X[0 as usize]) as u64)
+    lineout.add_num(cx)
+    lineout.add_text((&T_AT_Y[0 as usize]) as u64)
+    lineout.add_num(cy)
+    lineout.end_line()
+    snipfile.deliver_color(hex)
+}
+
+// Lets the user pick a rectangle of the screen frozen by snipcap.grab(), or one colour of it
+// (PICK_COLOR, already handed to the clipboard).
 fn run(start_mode: u64, out: *mut snipcap.Rect) -> u64 {
     mode = start_mode
     if !make_dim() || !open_window() {
@@ -357,11 +424,16 @@ fn run(start_mode: u64, out: *mut snipcap.Rect) -> u64 {
         return PICK_FAILED
     }
     fuiscene.set_app((&APP_ID[0 as usize]) as u64)
+    let _f: bool = fuiscene.set_finger_drag(true)
     let _k: u64 = hostwin.win_state(fuiscene.handle(), hostwinp.WS_KEYS, 1)
     fuiscene.set_raw(raw)
     fuiscene.set_overlay(overlay)
     loop_until_picked()
     fuiscene.hide(true)
+    if outcome == PICK_COLOR {
+        take_color()
+        return PICK_COLOR
+    }
     if outcome != PICK_RECT || !has_sel {
         return PICK_CANCEL
     }
