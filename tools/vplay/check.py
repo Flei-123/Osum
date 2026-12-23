@@ -86,7 +86,10 @@ for i, pts, sha in shows:
 say(len(first_pass) >= MIN_SHOWN, "first pass showed %d of %d frames (at least %d)" % (len(first_pass), FRAMES, MIN_SHOWN))
 bad = [(i, sha) for i, pts, sha in shows if sha != ref[i]]
 say(shows and not bad, "all %d shown frames equal the ffmpeg reference by SHA-256%s" % (len(shows), "" if not bad else " (first wrong: i=%d)" % bad[0][0]))
-say(all(pts == i * FRAME_MS for i, pts, sha in shows), "frame times are i * %d ms" % FRAME_MS)
+# Matroska and WebM may start the picture a few ms late (the sound's encoder delay moves the file's zero).
+start = min((pts - i * FRAME_MS for i, pts, sha in shows), default=0)
+say(0 <= start < FRAME_MS and all(pts == start + i * FRAME_MS for i, pts, sha in shows),
+    "frame times are %d + i * %d ms" % (start, FRAME_MS))
 say(drifts and worst <= MAX_DRIFT_MS, "audio clock vs frame time: worst drift %d ms (limit %d)" % (worst, MAX_DRIFT_MS))
 say(any(s == "audio" for s in re.findall(r"vplay: show .* src=(\w+)", "\n".join(lines))),
     "the audio device is the clock (src=audio)")
@@ -98,7 +101,8 @@ say(len(walls) >= 3 and wdiff <= MAX_DRIFT_MS, "audio position follows the wall 
 seeks = [re.match(r"vplay: seek ms=(\d+) idx=(\d+)(?: sha=([0-9a-f]+))?", l) for l in lines if l.startswith("vplay: seek")]
 seeks = [m for m in seeks if m]
 say(len(seeks) >= 5, "seek lines: %d (initial, restart, slider, -1 s, +1 s)" % len(seeks))
-bad_idx = [m.group(0) for m in seeks if int(m.group(2)) != min(int(m.group(1)), FRAMES * FRAME_MS - 1) // FRAME_MS]
+bad_idx = [m.group(0) for m in seeks
+           if int(m.group(2)) != max(min(int(m.group(1)), FRAMES * FRAME_MS - 1) - start, 0) // FRAME_MS]
 say(seeks and not bad_idx, "every seek lands on the frame at that time%s" % ("" if not bad_idx else ": " + bad_idx[0]))
 bad_sha = [m.group(0) for m in seeks if m.group(3) != ref[int(m.group(2))]]
 say(seeks and not bad_sha, "every seek frame (decoded from the keyframe before it) equals the reference%s" % ("" if not bad_sha else ": " + bad_sha[0]))
