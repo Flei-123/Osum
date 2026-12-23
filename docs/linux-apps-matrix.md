@@ -21,14 +21,20 @@ Columns: starts / window visible (wayd window line) / input (typed keys change t
 
 ## ArtCraft (storytold, MIT OR Apache-2.0, name/logo trademarked)
 
-| app | version | starts | window | input | note |
-|---|---|---|---|---|---|
-| gridcraft-cli / wordcraft-cli / deckcraft-cli | 0.19.1 / 0.18.1 / 0.18.1 | yes | - | - | 13/13 steps rc=0 (xlsx, docx, pdf, deckcraft) |
-| gridcraft | 0.19.1 | yes | yes | yes (typed text, 1799 px diff) | egui/wgpu GL on Mesa llvmpipe |
-| artcraft-launcher | 0.19.2 | yes | yes | not tested | dark UI, check uses distinct colors (`--dark`) |
-| wordcraft, deckcraft | 0.18.1 | yes (start screen, earlier run) | yes | not tested | not part of this run |
+Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, software GL (Mesa llvmpipe), current upstream `.deb` releases. None of the apps tested so far needs a GPU. "input" = typed keys change the window on the screen the app starts with; "no" there means that screen has no text field. "open"/"save" = the OrientOS file dialog appeared through rfd's zenity fallback after ctrl-o / ctrl-s. RAM = drop of MemAvailable while the app runs.
 
-Blockers for a store package: glibc + ld.so runtime (Debian libs now), Mesa swrast (~150 MB), fonts, file dialog (rfd needs a portal), trademark.
+| app | version | starts, draws | input | open | save | RAM MB | state |
+|---|---|---|---|---|---|---|---|
+| AniCraft | 0.3.0 | yes | yes | yes | yes | 221 | usable |
+| CADCraft | 0.22.1 | yes | yes | yes | yes | 165 | usable |
+| Craft Anything | 0.7.0 | yes | no | not reached | not reached | 125 | starts (setup wizard) |
+| DeckCraft | 0.20.0 | yes | yes | yes | not reached | 109 | usable |
+| DesignCraft | 0.23.0 | yes | no | not reached | yes | 142 | usable |
+| EffectCraft | 0.27.0 | yes | yes | yes | yes | 252 | usable |
+| FigCraft | 0.21.0 | yes | no | not reached | not reached | 184 | starts (start screen) |
+| FilmCraft | 0.21.1 | yes | yes | yes | yes | 154 | usable |
+| LightCraft | 0.23.0 | yes | yes | not reached | not reached | 401 | starts (welcome wizard) |
+| MaterialCraft | 0.5.0 | yes | yes | yes | not reached | 476 | usable |
 
 ### Trademark terms (read 23.12.2026, redistribution)
 
