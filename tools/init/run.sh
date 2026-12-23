@@ -153,6 +153,9 @@ svc status
 echo --WAISE--
 k13t waise
 sleep 1
+echo --ALIAS--
+/usr/bin/env
+echo alias-rc=$?
 echo ==END==
 SCRIPT
 
@@ -166,7 +169,8 @@ SCRIPT
 SPEC=""
 for p in $NEU $BASIS; do SPEC="$SPEC /bin/$p=$TMPD/${p}0.elf@755:0:0"; done
 DIRS="/bin/ /etc/ /run/ /var/ /var/log/@755:0:0 /t/"
-DATA="/t/dienste.sh=$TMPD/dienste.sh@644:0:0 /t/kurz.sh=$TMPD/kurz.sh@644:0:0"
+# /bin/env stands in with `true`: the image has no /usr/bin, init has to create the second name.
+DATA="/t/dienste.sh=$TMPD/dienste.sh@644:0:0 /t/kurz.sh=$TMPD/kurz.sh@644:0:0 /bin/env=$TMPD/true0.elf@755:0:0"
 
 bau() { # abbild ziel-datei
     bash tools/mkfsfi/mkfs.sh build "$1" $BLOCKS $DIRS $SPEC $DATA \
@@ -219,6 +223,7 @@ is "und der Kern sagt es auch" "$(val "$F" 'init=[0-9]+')" "1"
 has "$F" "init: root=1" "init hat die Wurzel nachgeprueft und sie steht"
 has "$F" "init: target=konsole" "das Ziel kommt aus /etc/ziel"
 has "$F" "init: dienste=10" "init liest /etc/inittab und findet zehn Dienste"
+has "$F" "alias-rc=0" "init gives /bin/env its second name /usr/bin/env"
 hasnot "$F" "init: I am not process 1" "init IST der Prozess 1"
 
 echo "-- 3a. respawn: the service that comes back"

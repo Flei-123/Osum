@@ -7,3 +7,7 @@ variables, `/usr/bin/env` shebang scripts and `~/.profile`.
 Entry point: `run.sh` (needs QEMU). It also fails the build when a command
 starter prefixes `/bin/` by hand again or the global environment syscall
 returns. The counter-proof rebuilds the shell with the old `/bin/`-only lookup.
+
+`/usr/bin/env` on a real system is made by `init` at every boot
+(`kernel/user/basealias.fi`, checked by gate `init`); the image builder and the
+OTA overlay must not add it, and the ratchet here keeps it that way.
