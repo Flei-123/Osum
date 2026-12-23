@@ -13,6 +13,7 @@ both through `sniplaunch.fi`; the app bundle `assets/apps/snip.osp`; the shell. 
 | `snippath` | screenshot file names (also used by jarvismini) |
 | `sniplaunch` | how other programs start the tool |
 | `snipover` | full-screen picker (rectangle, window, full screen, pipette) |
+| `snipoverbar` | the picker's toolbar card |
 | `snipcolor` | pipette: pixel of the frozen screen as `#RRGGBB` and the read-out at the pointer |
 | `snippin` | a picture pinned on top (`fuiscene.set_float`) |
 | `snippeek` | small preview after a capture: edit, copy, pin, save as |
