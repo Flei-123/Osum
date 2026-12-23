@@ -31,6 +31,13 @@ OrientOS (`/bin/wasmhost`, shipped in the image and OTA feed). `tally/` is the e
 | own icon, store texts, one screenshot | check.sh + review |
 | logic has tests | check.sh |
 
+## Publishing
+
+Publish an app live only once the OTA feed carries `/bin/wasmhost` (kernel app ABI 2); before that a device cannot
+start it (packages say `abi=2`, so older systems refuse them). `tools/store/opk-feed-live.sh <out>/feed/<app>.opk`
+puts the package into the signed device feed. The catalog entry (`apps.tsv`) with the texts of `store.info` has no
+helper yet.
+
 ## Fill a gap where it belongs
 
 Missing in fUi or the SDK: add it there (Firn `lib/`), never work around it in the app. What `/bin/wasmhost`
