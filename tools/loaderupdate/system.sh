@@ -69,7 +69,7 @@ lu_system_cases() {
     gleich "candidate on the ESP is the shipped loader" "$(esp_sha loader.nxt)" "$(sha "$D/next.efi")"
     cp --sparse=always "$ZIEL" "$D/staged.img"
 
-    lu_run unhealthy "ota set healthy 2;ota set frist 3;ota boot nirgends;exit"
+    lu_run unhealthy "ota set healthy 2;ota set frist 3;ota boot nirgends;cat /var/log/ota.log;exit"
     out_has unhealthy "osboot: trying new loader 1" "probation boot goes through the candidate"
     out_has unhealthy "new loader not confirmed" "unhealthy start: not taken over"
     lu_loaders_are "$D/installed.efi" "unhealthy start keeps the installed loader"

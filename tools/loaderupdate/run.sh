@@ -1,6 +1,6 @@
 #!/bin/bash
 # loaderupdate gate: a boot loader update can always be undone (r1987).
-# QEMU + OVMF. LU_SECS="2 3 4 5" picks sections (1 = build always runs). KEEP=1 keeps the work dir.
+# QEMU + OVMF. LU_SECS="2 3 4 5" picks sections (1 = build always runs).
 # OLD_REF = the tree used for the old loader and the old ota in the counter-proofs.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -14,8 +14,9 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 gleich() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$2', expected '$3'"; fi; }
 want() { [ -z "${LU_SECS:-}" ] && return 0; case " $LU_SECS " in *" $1 "*) return 0 ;; esac; return 1; }
-D=$(mktemp -d "${TMPDIR:-/tmp}/loaderupdate.XXXXXX")
-[ -n "${KEEP:-}" ] || trap 'rm -rf "$D"' EXIT
+# LU_DIR=<dir> keeps and reuses a work directory (debugging single cases)
+if [ -n "${LU_DIR:-}" ]; then D=$LU_DIR; mkdir -p "$D"
+else D=$(mktemp -d "${TMPDIR:-/tmp}/loaderupdate.XXXXXX"); trap 'rm -rf "$D"' EXIT; fi
 . tools/loaderupdate/fixtures.sh
 . tools/loaderupdate/chain.sh
 . tools/loaderupdate/system.sh
