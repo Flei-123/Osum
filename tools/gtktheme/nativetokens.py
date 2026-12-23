@@ -8,6 +8,10 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Firefox's own tab strip (36 px tab + 2 x 4 px margin), the same height as its address bar row. The caption buttons
+# inside it stretch to this height, so it is not the native title bar height.
+FIREFOX_STRIP_H = 44
+
 WMGEOM = os.path.join(ROOT, "kernel", "ui", "wm", "wmgeom.fi")
 WMLAYOUT = os.path.join(ROOT, "kernel", "ui", "wm", "wmlayout.fi")
 TOKENS = os.path.join(ROOT, "lib", "fui", "tokens.fi")
@@ -31,11 +35,12 @@ def native_metrics():
 
 
 def shell_vars(scale_pct):
-    """Caption row geometry in screen px for pointer scripts: centre row below the window top, button centres from the right edge."""
+    """Firefox caption geometry in screen px for pointer scripts: centre row below the window top, button centres from
+    the right edge. `scale_pct` is the client's scale (wayd rounds the UI scale up to a whole output scale)."""
     m = native_metrics()
     half_button = m["caption_width"] * scale_pct // 200
     return {
-        "CAPTION_MID_Y": m["bar_height"] * scale_pct // 200,
+        "CAPTION_MID_Y": FIREFOX_STRIP_H * scale_pct // 200,
         "CLOSE_BTN_FROM_RIGHT": half_button,
         "MAX_BTN_FROM_RIGHT": 3 * half_button,
         "MIN_BTN_FROM_RIGHT": 5 * half_button,
