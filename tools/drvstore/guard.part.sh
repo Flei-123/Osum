@@ -52,6 +52,13 @@ gkill() {
     tr -cd '\11\12\15\40-\176' < "$D/o-$2.txt" > "$D/$2.klar"
 }
 
+# ratchet: no second way to run driver code from disk past the guard (bootmods.fi is the loader's own test,
+# behind an explicit boot word, not a package)
+loaders=$(grep -rla 'module\.load(' kernel --include=*.fi | grep -v '^kernel/ldr/' | sort | tr '\n' ' ')
+[ "$loaders" = "kernel/bus/drvloose.fi kernel/bus/drvstore.fi kernel/init/bootmods.fi " ] && ok "guard: no new module load path" || bad "guard: new module load path, route it through drvguard: $loaders"
+calls="$(grep -ac 'module\.load(' kernel/bus/drvstore.fi) $(grep -ac 'module\.load(' kernel/bus/drvloose.fi) $(grep -ac 'bind_run(' kernel/bus/drvstore.fi)"
+[ "$calls" = "2 1 2" ] && ok "guard: loads sit behind bind_pci and drvloose only" || bad "guard: load/bind call sites changed ($calls, expected 2 1 2)"
+
 # 1) a driver that hangs inside the bind, next to a healthy one that returned moments before
 gpkg gset-hang edudemo --name edudemo --match "pci 1b36:0005" --rights mmio
 gpkg gset-hang edudemo --name lowrank --match "pci 1234:11e8" --rank 1 --rights mmio
