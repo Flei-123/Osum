@@ -13,7 +13,13 @@ cp "$PKGS"/*.opk "$T/stand/"
 for part in "$LIVE_ROOT"/aktuell/*.tar.part[0-9][0-9][0-9] "$PKGS"/*.tar.part[0-9][0-9][0-9]; do
     [ -f "$part" ] && cp "$part" "$T/stand/"
 done
-if [ "${2:-}" = "--live" ]; then OUT=$LIVE_ROOT; else OUT=$T/out; mkdir -p "$OUT"; cp "$LIVE_ROOT/register.json" "$OUT/"; fi
+if [ "${2:-}" = "--live" ]; then
+    OUT=$LIVE_ROOT
+else
+    OUT=$T/out; mkdir -p "$OUT"; cp "$LIVE_ROOT/register.json" "$OUT/"
+    # publish.py links the signed catalog view from the parent of the feed root; without it the dry run is always red.
+    cp "$LIVE_ROOT"/../apps.tsv "$LIVE_ROOT"/../apps.tsv.sig "$T/"
+fi
 export OSUM_SIGN_PASS="$(head -1 "$PASS_FILE")" OSUM_ERSATZ_PASS="$(tail -1 "$PASS_FILE")"
 python3 -I tools/ota/publish.py "$OUT" --stand "$T/stand" --bund "$BUND" --notiz "${STAGE_NOTE:-Linux apps}" < /dev/null
 STORECAT_FEED="$OUT/aktuell" bash tools/storecat/run.sh

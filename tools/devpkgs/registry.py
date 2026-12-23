@@ -37,6 +37,11 @@ def read_registry(path=SEEDS):
     return packages, excluded
 
 
+def store_package_names(path=SEEDS):
+    """Every package this folder publishes to the Store, the collection included."""
+    return {p.name for p in read_registry(path)[0]} | {META}
+
+
 def runtime_members():
     """Debian packages the glibc runtime already ships; no dev package repeats them."""
     lock = os.path.join(RUNTIME_DIR, RUNTIME + ".lock")

@@ -36,6 +36,10 @@ if [ -f "$FEED/INDEX" ]; then
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/rt.txt" && bad "mutant: linuxrt in catalog not caught" || { grep -q 'catalog shows linuxrt' "$T/rt.txt" && ok "mutant: linuxrt in catalog is caught" || bad "mutant: wrong message"; }
     printf 'A\tcom.fleitec.zip\tZip\tZip\ttools\n' >> "$T/feed2/apps.tsv"
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/zip.txt" && bad "mutant: zip in catalog not caught" || { grep -q 'catalog shows zip' "$T/zip.txt" && ok "mutant: zip in catalog is caught" || bad "mutant: wrong message"; }
+    mkdir -p "$T/feed4"; cp "$FEED/INDEX" "$T/feed4/INDEX"; [ -f "$FEED/apps.tsv" ] && cp "$FEED/apps.tsv" "$T/feed4/apps.tsv"
+    printf 'dev-all\t1.0.0\t0\t1\tdev-all-1.opk\tx86_64\n' >> "$T/feed4/INDEX"
+    $CHECK "$ROOT" tools/loader/apps.tab "$T/feed4" > "$T/devpkg.txt"
+    grep -q 'feed package dev-all' "$T/devpkg.txt" && { bad "developer package dev-all rejected"; cat "$T/devpkg.txt"; } || ok "developer package dev-all in INDEX is accepted"
     mkdir -p "$T/feed3"; cp "$FEED/INDEX" "$T/feed3/INDEX"; cp "$FEED/apps.tsv" "$T/feed3/apps.tsv"
     sed -i 's/^certus\t[^\t]*/certus\t0.0.1/' "$T/feed3/INDEX"
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed3" > "$T/ver.txt" && bad "mutant: INDEX older than the catalog version not caught" || { grep -q 'INDEX has certus 0.0.1' "$T/ver.txt" && ok "mutant: INDEX older than the catalog version is caught" || bad "mutant: wrong message"; }

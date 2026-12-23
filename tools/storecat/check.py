@@ -3,6 +3,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "appsmenu"))
 import roles as appsroles  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "devpkgs"))
+import registry as devpkgs  # noqa: E402
 
 
 def rows(path, sep):
@@ -106,6 +108,7 @@ def catalog_package_names(feed):
 
 def feed_problems(tab, feed, root=""):
     packages = {r[0] for r in rows(tab, "|")} | linux_app_names(root) | catalog_package_names(feed)
+    packages |= devpkgs.store_package_names()  # store-only: no apps.tab row
     index = [r[0] for r in rows(os.path.join(feed, "INDEX"), "\t")]
     for name in index:
         if name not in packages and name not in RETIRED_PACKAGES:
