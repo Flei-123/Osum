@@ -21,19 +21,16 @@ has "$OUT/hi_ov/serial.txt" "snip: ready" "2496x1664: overlay opened cleanly"
 has "$OUT/hi_ov/serial.txt" "snip: cancel" "2496x1664: Esc cancelled cleanly"
 
 # Counter-probe: a capture clamped to 8192 bytes per row must corrupt everything past x=2048.
-mkdir -p "$OUT/mutsrc" "$OUT/mutbin"
-cp -as "$ROOT/kernel/user/"* "$OUT/mutsrc/"
-rm -f "$OUT/mutsrc/snip/snipcap.fi"
-python3 - "$ROOT/kernel/user/snip/snipcap.fi" "$OUT/mutsrc/snip/snipcap.fi" <<'PY'
-import sys
-src = open(sys.argv[1]).read()
-mark = "    var ok: bool = true\n    var row: u64 = 0\n"
-assert mark in src
-open(sys.argv[2], "w").write(src.replace(mark, "    if n > 8192 {\n        n = 8192\n    }\n" + mark))
-PY
-if USRC="$OUT/mutsrc" bash tools/sync/build.sh "$OUT/mutbin" 0 snip > "$OUT/mutbuild.log" 2>&1; then
+ROWS='    var ok: bool = true
+    var row: u64 = 0
+'
+if build_mutant clamp snip/snipcap.fi "$ROWS" "    if n > 8192 {
+        n = 8192
+    }
+$ROWS"; then
     run_cli "$OUT/hi_mut" "/bin/snip,-g,2048,200,400,200,-o,/mut.png" res=2496x1664 uiscale=2 \
-        xfile="/bin/snip=$OUT/mutbin/snip.elf@0755"
+        progs="$NOSNIP" xfile="$(mutant_xfile clamp)"
+    has "$OUT/hi_mut/serial.txt" "snip: saved /mut.png" "COUNTER-PROBE: the mutant ran and saved"
     guest_png "$OUT/hi_mut" /mut.png
     M=$(cmp_png "$OUT/hi_mut.png" "$OUT/hi_mut/desktop.ppm" 2048 200 400 200)
     num "COUNTER-PROBE: 8192-byte line mutant fails past x=2048 (promille < 900)" "$M" lt 900
