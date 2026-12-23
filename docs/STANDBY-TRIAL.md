@@ -1,8 +1,9 @@
 # Standby (S3) trial on the HP laptop
 
 One supervised trial, with a person next to the machine. Standby has **not** been proven to work on this
-device: the known crash (a page fault on the firmware's wake vector, in the FACS above the first GiB) is fixed and
-reproduced in QEMU, everything after the sleep entry is unverified on the hardware.
+device. One crash that fits the HP's symptom (a page fault on the firmware's wake vector, in the FACS above
+the first GiB, from a ring-3 `standby`) was reproduced in QEMU and fixed. That it is the crash the HP hit is
+not proven, and nothing after the sleep entry is verified on the hardware.
 
 ## Before
 
