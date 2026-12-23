@@ -41,6 +41,8 @@ const SOCK_STREAM: u64 = 1
 const SOCK_SEQPACKET: u64 = 5
 const SOCK_CLOEXEC: u64 = 524288 // 0o2000000
 const IPPROTO_ICMP: u64 = 1
+const SO_PROTOCOL: u64 = 38
+const SO_DOMAIN: u64 = 39
 const IPPROTO_TCP: u64 = 6
 const IPPROTO_UDP: u64 = 17
 
@@ -797,6 +799,28 @@ fn do_setsockopt(state: u64, me: u64, fd: u64, level: u64,
     return inet.sock_ka_set(state, si, which, v)
 }
 
+// What a socket was made with. A runtime that adopts an inherited descriptor (python's
+// `socket(fileno=fd)`, used by the multiprocessing forkserver) asks for this.
+fn socket_origin(state: u64, si: u64, ui: u64, name: u64) -> u64 {
+    if ui < unixsock.USOCK_MAX {
+        if name == SO_DOMAIN {
+            return sysconst.AF_UNIX
+        }
+        return 0
+    }
+    if name == SO_DOMAIN {
+        return sysconst.AF_INET
+    }
+    let kind: u64 = inet.sock_kind(state, si)
+    if kind == inet.SK_TCP {
+        return IPPROTO_TCP
+    }
+    if kind == inet.SK_UDP {
+        return IPPROTO_UDP
+    }
+    return IPPROTO_ICMP
+}
+
 // ROUND STONES2: getsockopt(2). curl asks SO_ERROR after every non-blocking
 // connect (poll says writable, SO_ERROR says whether it worked); without the
 // call the answer was -ENOSYS and curl reported "could not connect". Values
@@ -858,7 +882,12 @@ fn do_getsockopt(state: u64, me: u64, fd: u64, level: u64, name: u64,
     var v: u64 = 0
     var known: bool = false
     if level == 1 {
-        // SOL_SOCKET: 2 REUSEADDR, 3 TYPE, 4 ERROR, 7 SNDBUF, 8 RCVBUF, 9 KEEPALIVE, 30 ACCEPTCONN
+        // SOL_SOCKET: 2 REUSEADDR, 3 TYPE, 4 ERROR, 7 SNDBUF, 8 RCVBUF, 9 KEEPALIVE, 30 ACCEPTCONN,
+        // 38 PROTOCOL, 39 DOMAIN
+        if name == SO_PROTOCOL || name == SO_DOMAIN {
+            known = true
+            v = socket_origin(state, si, ui, name)
+        }
         if name == 2 || name == 30 {
             known = true
         }
