@@ -27,8 +27,12 @@ ratchet() {
         case " $BIN_PREFIX_ALLOWED " in *" $file "*) ;; *) new="$new $file" ;; esac
     done
     [ -z "$new" ] && ok "ratchet: no command starter prefixes /bin/ by hand" || bad "ratchet: new /bin/ prefix in$new (use cmdsearch)"
-    grep -qE '^taskmgr .* env ' tools/usbimg/build.sh && ok "ratchet: the default image ships env for #!/usr/bin/env" \
-        || bad "ratchet: env is missing in the default PROGS of tools/usbimg/build.sh"
+    local tool missing=""
+    for tool in env which xargs; do
+        grep -qE "^taskmgr .* $tool " tools/usbimg/build.sh || missing="$missing $tool"
+    done
+    [ -z "$missing" ] && ok "ratchet: the default image ships env, which and xargs" \
+        || bad "ratchet: missing in the default PROGS of tools/usbimg/build.sh:$missing"
     ! grep -qs 'usr/bin/env@\|^/usr/bin/env ' tools/usbimg/build.sh tools/ota/overlay-extras.txt \
         && ok "ratchet: /usr/bin/env comes from init alone (kernel/user/basealias.fi), not from image or OTA" \
         || bad "ratchet: a second way to make /usr/bin/env is back"

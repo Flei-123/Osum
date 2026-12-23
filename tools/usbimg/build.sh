@@ -172,7 +172,7 @@ sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 PROGS_GIVEN=${PROGS:-}
 . tools/usbimg/stdapps.sh
 PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
-taskmgr installer dualcli locate edit nedit trashbin sh env echo ls cat ps uname date df mkdir rm cp mv \
+taskmgr installer dualcli locate edit nedit trashbin sh env which xargs echo ls cat ps uname date df mkdir rm cp mv \
 grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \

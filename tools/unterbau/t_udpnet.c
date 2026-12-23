@@ -34,6 +34,12 @@ static int answered(int fd, int ms)
     return (int)n;
 }
 
+static int writable_now(int fd)
+{
+    struct pollfd p = { fd, POLLOUT, 0 };
+    return poll(&p, 1, 0) == 1 && (p.revents & POLLOUT);
+}
+
 int main(void)
 {
     struct sockaddr_in dst = resolver();
@@ -43,6 +49,8 @@ int main(void)
     int a = socket(AF_INET, SOCK_DGRAM, 0);
     CHECKC("socket", a >= 0);
     if (a < 0) return 0;
+    /* glibc's resolver waits for POLLOUT before it sends; a datagram socket is always writable. */
+    CHECKC("fresh_pollout", writable_now(a));
     memset(&me, 0, sizeof me);
     me.sin_family = AF_INET;
     errno = 0;
@@ -60,6 +68,7 @@ int main(void)
     int b = socket(AF_INET, SOCK_DGRAM, 0);
     errno = 0;
     CHECKC("connect", connect(b, (struct sockaddr *)&dst, sizeof dst) == 0);
+    CHECKC("connected_pollout", writable_now(b));
     struct sockaddr_in peer;
     socklen_t pl = sizeof peer;
     memset(&peer, 0, sizeof peer);
