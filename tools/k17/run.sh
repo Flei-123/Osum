@@ -21,7 +21,10 @@ PROGS="sh cat echo ls cp rm mkdir wc grep head true false ps mount umount k17"
 
 TMPD=$(mktemp -d)
 K_KSTATE="$TMPD/kstate_all.fi"
-cat kernel/lib/kstate/*.fi kernel/lib/modes/modeadhoc.fi > "$K_KSTATE"
+cat kernel/lib/kstate/*.fi kernel/lib/modes/*.fi > "$K_KSTATE"
+# The call numbers moved into the sys/ submodules.
+K_SYS="$TMPD/sys_all.fi"
+cat kernel/sys/sys.fi kernel/sys/sys/*.fi > "$K_SYS"
 trap '[ -n "${K17_KEEP:-}" ] && cp -a "$TMPD" "$K17_KEEP"; rm -rf "$TMPD"' EXIT
 
 pass=0
@@ -94,8 +97,8 @@ done
 echo "== 1. the numbers, the vectors and the map of kdata =="
 
 for n in 1701 1702; do
-    grep -qE "= $n( |$)" "$K_SYS" && ok "the call number $n is in $K_SYS" \
-        || bad "the call number $n is missing from $K_SYS"
+    grep -qE "= $n( |$)" "$K_SYS" && ok "the call number $n is in the kernel sys modules" \
+        || bad "the call number $n is missing from the kernel sys modules"
 done
 stat_nr=$(number_in "$K_SYS" "SYS_OSUM_USBSTAT")
 pull_nr=$(number_in "$K_SYS" "SYS_OSUM_USBPULL")
