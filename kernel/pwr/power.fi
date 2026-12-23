@@ -8,6 +8,7 @@ import serial
 import libc.regio
 import pwr.mwaitcaps
 import arch.arch
+import arch.x86_64.apic
 
 export { shutdown, halt_forever, halting, mark_halting, sleep_begin, sleep_end, sleeping, woke_tsc, acpi_off, acpi_reset, off_reason,
          reset_reason, s5_values, EXIT_OK, EXIT_TRAP }
@@ -267,11 +268,16 @@ fn reset_via_fadt(state: u64, fadt: u64) {
     if space == GAS_IO && addr > MAX_PORT {
         return
     }
-    if space == GAS_MEM && !acpi.readable(state, addr, 1) {
-        return
-    }
     if space != GAS_IO && space != GAS_MEM {
         return
+    }
+    // Reboot runs in the caller's address space, a memory register needs a view every space reaches.
+    var view: u64 = 0
+    if space == GAS_MEM {
+        view = apic.shared_view(state, addr)
+        if view == 0 {
+            return
+        }
     }
     kstate.set(state, ksmem.K13_OFF + kssec.U_RESET, 1)
     serial.puts((&s_r1[0]) as u64)
@@ -282,7 +288,7 @@ fn reset_via_fadt(state: u64, fadt: u64) {
     if space == GAS_IO {
         out8(addr, val)
     } else {
-        kstate.set8(addr, val as u8)
+        kstate.set8(view, val as u8)
     }
     short_wait()
 }

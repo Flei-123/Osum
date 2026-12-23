@@ -34,6 +34,7 @@ import pwr.s2wake
 import pwr.lps0
 import pwr.pwr
 import pwr.mwaitcaps
+import pwr.sleepphase
 import libc.numeric
 
 export { suspend, msr_probe }
@@ -144,11 +145,13 @@ fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
     s2rec.add(s2rec.ATTEMPTS, 1)
     s2rec.set(s2rec.SPURIOUS, 0)
     let rtc_on: bool = wake_secs != 0 && s3rtc.arm(fadt, wake_secs)
+    sleepphase.mark(sleepphase.PREPARE)
     s3dev.prepare(state)
     time.suspend_mark(state)
     pwr.blank_standby(state)
     lps0.probe(state)
     lps0.enter(state)
+    sleepphase.mark(sleepphase.ENTER)
     var d3: u64 = 0
     if !kstate.mode_on(state, words_sleep.M_S2NOD3) {
         d3 = s2dev.enter(state)
@@ -170,6 +173,7 @@ fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
     let why: u64 = idle_until_wake(state, deaf)
     let t1: u64 = apic.tsc()
     let _restored: u64 = apic.s3_restore(state, timer_buf)
+    sleepphase.mark(sleepphase.PLATFORM)
     s2rec.set(s2rec.PC6_DELTA, msr_or_zero(state, MSR_PKG_C6) - pc6)
     s2rec.set(s2rec.PC10_DELTA, msr_or_zero(state, MSR_PKG_C10) - pc10)
     s3rtc.disarm(fadt)
@@ -185,6 +189,7 @@ fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
     }
     s2rec.set(s2rec.DURATION_MS, ms)
     let _slept: u64 = time.resume_fix(state)
+    sleepphase.mark(sleepphase.DEVICES)
     s3dev.resume(state, false)
     pwr.unblank(state)
     mmframe.frame_free_run(state, timer_buf, TIMER_SAVE_FRAMES)
@@ -250,6 +255,7 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
     }
     if multi {
         var s_back: [u8; 5] = "back\0"
+        sleepphase.mark(sleepphase.CORES)
         let up: u64 = smp.unpark_all(state)
         log_cores((&s_back[0]) as u64, up)
         if res == s3.R_OK_S3 && up != cores {
