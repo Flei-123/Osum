@@ -99,8 +99,8 @@ num "A a sleep that returned leaves no verdict" "$(grep -ac "$VERDICT" "$LOG")" 
 num "A /proc/s3 after the reset: prev_phase 0" "$(grep -ac '^prev_phase 0' "$LOG")" ge 2
 stop
 
-# die <tag> <words>: boot, sleep, die, reset when the death does not do it itself, wait for the next boot.
-die() {
+# kill_in_sleep <tag> <words>: boot, sleep, crash, reset if the crash does not reset on its own, await the next boot.
+kill_in_sleep() {
     disk "$TMPD/$1.img" "crashhalt $2" "$SCRIPT"
     start "$1"
     case $2 in
@@ -114,7 +114,7 @@ rip_of() { tr -d '\r' | grep -aoE '(^| )rip[ =]+0x[0-9a-fA-F]+' | head -1 | grep
 
 echo "== B. forced panic per phase, then reset =="
 for p in 2 4 6 8 9; do
-    die "p$p" "sleepfail=$p"
+    kill_in_sleep "p$p" "sleepfail=$p"
     first=$(sed -n '/^\*\*\* EXCEPTION/,$p' "$LOG" | rip_of) # earlier user faults print a rip too
     num "B phase $p: panic in the next boot's verdict" \
         "$(grep -ac "$VERDICT ended in a panic, last phase $p " "$LOG")" eq 1
@@ -127,7 +127,7 @@ done
 
 echo "== C. forced triple fault: no panic text, the phase and the log survive =="
 for p in 4 5; do
-    die "r$p" "sleepreset=$p"
+    kill_in_sleep "r$p" "sleepreset=$p"
     num "C phase $p: verdict 'did not return'" "$(grep -ac "$VERDICT did not return, last phase $p " "$LOG")" eq 1
     num "C phase $p: filed report names the phase" "$(grep -ac "^standby phase: $p " "$LOG")" ge 1
     num "C phase $p: filed report is the one of the sleeping kernel" \
@@ -135,7 +135,7 @@ for p in 4 5; do
 done
 
 echo "== D. counter-proof nosleeprec =="
-die off "nosleeprec sleepreset=4"
+kill_in_sleep off "nosleeprec sleepreset=4"
 num "D the machine died and booted again" "$(grep -ac '^standby: rtc wake in sec=' "$LOG")" ge 2
 num "D no verdict without the record" "$(grep -ac "$VERDICT" "$LOG")" eq 0
 num "D no filed report" "$(grep -ac '^standby phase: ' "$LOG")" eq 0
