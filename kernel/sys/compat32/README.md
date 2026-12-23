@@ -8,7 +8,7 @@ System calls for 32-bit x86 user code.
 - `modifyldt.fi`: modify_ldt (also 64-bit number 154) and the LDT pool slots.
 
 Callers: `arch/x86_64/trap.fi` (vector 0x80), `sys/syscompat.fi` (154), `sys/sysproc/sysprocfork.fi` (`fork_copy`). The task life cycle hooks of
-`segstate.fi` are in `sched/sched/schedacct.fi` (switch), `sched/proc/procwire.fi` (slot reuse),
+`segstate.fi` are in `sched/sched/schedacct.fi` (switch), `sched/sched/schedtask.fi` (slot reuse),
 `sys/sysproc` (fork, clone, exec, arch_prctl) and `sched/signal.fi` (CS/SS around handlers).
 The hardware side is in `arch/x86_64`: `selectors.fi`, `userdesc.fi` (the only place user input becomes a
 descriptor), `ldt.fi`, `segstate.fi`, `compat.s`.
