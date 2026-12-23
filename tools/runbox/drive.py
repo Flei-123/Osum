@@ -56,7 +56,7 @@ def main():
         type_text(q, "nope")
         pos = len(ad.serial_text(ser))
         q.tap("ret")
-        _, m = ad.wait_for(ser, r"runbox: fail /bin/nope", pos, 25)
+        _, m = ad.wait_for(ser, r"runbox: fail nope", pos, 25)
         facts.append(f"fail_nope={1 if m else 0}")
         time.sleep(1.0)
         q.tap("esc")
@@ -88,7 +88,7 @@ def main():
         facts.append(f"exec_echo_again={1 if m else 0}")
         time.sleep(1.0)
     t = ad.serial_text(ser)
-    facts.append(f"exec_nope={1 if 'runbox: exec /bin/nope' in t else 0}")
+    facts.append(f"exec_nope={1 if 'runbox: exec nope' in t else 0}")
     open(out + "/scenes.txt", "w").write("\n".join(facts) + "\n")
     print("\n".join(facts))
     return 0

@@ -3,8 +3,8 @@
 # tools/runbox/run.sh -- Win+R opens the Run dialog (/bin/runbox), Enter starts what was typed (W1c).
 # One desktop boot (QEMU usb-kbd, keys via QMP, every step waits for its serial line), then the serial lines:
 #   Win+R           -> "taskbar: hk start /apps/run.osp/start" + "runbox: ready"
-#   echo hi + Enter -> "runbox: exec /bin/echo pid=N" (a name without a slash is looked up in /bin)
-#   Win+R again, a name that does not exist + Enter -> "runbox: fail /bin/<name>" (the window stays), Esc closes it
+#   echo hi + Enter -> "runbox: exec /bin/echo pid=N" (a name without a slash is searched on PATH)
+#   Win+R again, a name that does not exist + Enter -> "runbox: fail <name>" (as typed, the window stays), Esc closes it
 # COUNTER-PROBE: the tree before the dialog (Win+R opens the start menu): no "runbox:" line at all.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -41,9 +41,9 @@ has "$S" "hk: super+r" "Win+R latched"
 has "$S" "taskbar: hk start /apps/run.osp/start" "Win+R starts the run bundle"
 N=$(grep -ac '^runbox: ready' "$S")
 [ "$N" -ge 2 ] && ok "the dialog opened twice ($N)" || bad "dialog opened $N times, want 2"
-has "$S" "runbox: exec /bin/echo pid=" "echo hi + Enter starts /bin/echo (name looked up in /bin)"
-has "$S" "runbox: fail /bin/nope" "unknown name: fail line, window stays"
-hasnt "$S" "runbox: exec /bin/nope" "unknown name is not started"
+has "$S" "runbox: exec /bin/echo pid=" "echo hi + Enter starts /bin/echo (name found on PATH)"
+has "$S" "runbox: fail nope" "unknown name: fail line, window stays"
+hasnt "$S" "runbox: exec nope" "unknown name is not started"
 
 # X1 history (r997): the command that started is saved, Up/Down walk through the file, the failed one is not in it
 has "$S" "runbox: history n=0" "first dialog: no history yet"
