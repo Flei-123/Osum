@@ -119,6 +119,13 @@ fn create_cap(state: u64, prog: u64, rights: u64, prio: u64) -> u64 {
 }
 
 fn page_drop(state: u64, i: u64, addr: u64) -> bool {
+    mmlock.demand_lock(state)
+    let dropped: bool = page_drop_locked(state, i, addr)
+    mmlock.demand_unlock(state)
+    return dropped
+}
+
+fn page_drop_locked(state: u64, i: u64, addr: u64) -> bool {
     let s: u64 = procpt.pt_slot(addr)
     if s >= 512 {
         return false
@@ -175,6 +182,17 @@ fn is_anon_cow(e: u64) -> bool {
     return (e & (procbase.PAGE_PRESENT | procbase.PAGE_COW | procbase.PAGE_SHARED)) == (procbase.PAGE_PRESENT | procbase.PAGE_COW)
 }
 
+// Break-before-make: replaces the frame behind the live entry `e`. The new frame goes in without write rights, every CPU
+// of the space drops the old translation, and only then may `ne` make it writable. The other order lets a sibling write the
+// new frame while a third CPU still reads the old one (which a fork child may meanwhile own and overwrite).
+// Caller holds demand_lock; the old frame must not be released before this returns.
+fn install_frame(state: u64, i: u64, pt: u64, s: u64, e: u64, ne: u64) {
+    let frozen: u64 = (e & (~(procbase.ADDR_MASK | procbase.PAGE_WRITE))) | (ne & procbase.ADDR_MASK)
+    procpt.write_entry(pt, s, frozen)
+    tlb_flush_shared(state, i, tlbstat.SITE_COW_WRITE)
+    procpt.write_entry(pt, s, ne)
+}
+
 fn break_anon_cow(state: u64, i: u64, pt: u64, s: u64, e: u64) -> u64 {
     let frame: u64 = e & procbase.ADDR_MASK
     var ne: u64 = e & (~(procbase.PAGE_COW | procbase.PAGE_COWW))
@@ -192,10 +210,9 @@ fn break_anon_cow(state: u64, i: u64, pt: u64, s: u64, e: u64) -> u64 {
     }
     procswap.copy_frame_words(mmframe.kva(f), mmframe.kva(frame))
     ne = (ne & (~procbase.ADDR_MASK)) | f
-    procpt.write_entry(pt, s, ne)
+    install_frame(state, i, pt, s, e, ne)
     frameref.note_copy()
     if frameref.put(frame) {
-        tlb_flush_shared(state, i, tlbstat.SITE_COW_WRITE)
         mmframe.frame_free(state, frame)
     }
     return ne
@@ -218,7 +235,7 @@ fn unshare_page(state: u64, i: u64, pt: u64, s: u64, e: u64) -> u64 {
     if (e & procbase.PAGE_COWW) != 0 {
         ne = ne | procbase.PAGE_WRITE
     }
-    procpt.write_entry(pt, s, ne)
+    install_frame(state, i, pt, s, e, ne)
     return ne
 }
 
@@ -228,15 +245,14 @@ fn unshare_cached(state: u64, i: u64, addr: u64) -> bool {
     if s >= 512 || pt == 0 {
         return true
     }
+    mmlock.demand_lock(state)
     let e: u64 = procpt.read_entry(pt, s)
-    if (e & (procbase.PAGE_PRESENT | procbase.PAGE_PCACHE)) != (procbase.PAGE_PRESENT | procbase.PAGE_PCACHE) {
-        return true
+    var ok: bool = true
+    if (e & (procbase.PAGE_PRESENT | procbase.PAGE_PCACHE)) == (procbase.PAGE_PRESENT | procbase.PAGE_PCACHE) {
+        ok = unshare_page(state, i, pt, s, e) != 0
     }
-    if unshare_page(state, i, pt, s, e) == 0 {
-        return false
-    }
-    tlb_flush_shared(state, i, tlbstat.SITE_UNSHARE_CACHED)
-    return true
+    mmlock.demand_unlock(state)
+    return ok
 }
 
 fn unshare_anon(state: u64, i: u64, addr: u64) -> bool {
@@ -247,15 +263,11 @@ fn unshare_anon(state: u64, i: u64, addr: u64) -> bool {
     }
     mmlock.demand_lock(state)
     let e: u64 = procpt.read_entry(pt, s)
-    let shared: bool = is_anon_cow(e)
     var ok: bool = true
-    if shared {
+    if is_anon_cow(e) {
         ok = break_anon_cow(state, i, pt, s, e) != 0
     }
     mmlock.demand_unlock(state)
-    if shared && ok {
-        tlb_flush_shared(state, i, tlbstat.SITE_UNSHARE_ANON)
-    }
     return ok
 }
 
@@ -300,8 +312,9 @@ fn cow_write(state: u64, i: u64, addr: u64) -> bool {
         }
     }
     mmlock.demand_unlock(state)
+    // A frame change was already shot down by install_frame; here only rights widened, so a stale entry elsewhere just faults.
     if ok {
-        tlb_flush_shared(state, i, tlbstat.SITE_COW_WRITE)
+        tlb_flush_if_current(state, i, tlbstat.SITE_COW_WRITE)
     }
     return ok
 }
