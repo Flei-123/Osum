@@ -22,6 +22,7 @@ import vplay.vpinput
 import vplay.vpopen
 import vplay.vpresume
 import vplay.vpsession
+import vplay.vpsound
 import vplay.vptime
 import vplay.vptrace
 
@@ -32,11 +33,16 @@ const WIN_Y: u64 = 80
 const WIN_W: u64 = 640
 const WIN_H: u64 = 480
 const NOTICE_CAP: u64 = 96
+// vpmedia.media_open_error codes.
+const OPEN_UNREADABLE: u64 = 1
+const OPEN_UNSUPPORTED: u64 = 2
 
 static mut k_app: [u8; 6] = "vplay\0"
 static mut k_title: [u8; 12] = "vplay.title\0"
 static mut k_missing: [u8; 14] = "vplay.missing\0"
-static mut k_error: [u8; 12] = "vplay.error\0"
+static mut k_unreadable: [u8; 17] = "vplay.unreadable\0"
+static mut k_unsupported: [u8; 18] = "vplay.unsupported\0"
+static mut k_damaged: [u8; 14] = "vplay.damaged\0"
 static mut k_resumed: [u8; 14] = "vplay.resumed\0"
 static mut arg_trace: [u8; 3] = "-t\0"
 static mut arg_nosync: [u8; 3] = "-n\0"
@@ -81,6 +87,14 @@ fn open_failed(message_key: u64) {
     vphome.set_error(message_key)
 }
 
+// The words for why the engine refused a file (vpmedia.media_open_error).
+fn open_error_key() -> u64 {
+    let reason: u64 = vpmedia.media_open_error()
+    if reason == OPEN_UNREADABLE { return (&k_unreadable[0 as usize]) as u64 }
+    if reason == OPEN_UNSUPPORTED { return (&k_unsupported[0 as usize]) as u64 }
+    return (&k_damaged[0 as usize]) as u64
+}
+
 fn open_path(path: u64) {
     let _n: u64 = text.copy_text(picked_ptr(), path, vpopen.PATH_CAP)
     close_file()
@@ -89,7 +103,7 @@ fn open_path(path: u64) {
     if !vpopen.exists(path_ptr()) {
         open_failed((&k_missing[0 as usize]) as u64)
     } else if !vpplay.load(path_ptr()) {
-        open_failed((&k_error[0 as usize]) as u64)
+        open_failed(open_error_key())
     } else {
         vphome.clear_error()
         vpopen.note_recent(path_ptr())
@@ -131,6 +145,20 @@ fn start_file() {
     vpui.sync()
 }
 
+// Loudness and tempo; true = the action was one of these.
+fn run_sound(action: u64) -> bool {
+    if action == vpkeys.A_VOL_UP || action == vpkeys.A_VOL_DOWN {
+        vpsound.step_volume(action == vpkeys.A_VOL_UP)
+    } else if action == vpkeys.A_MUTE {
+        vpsound.toggle_mute()
+    } else if action == vpkeys.A_FASTER || action == vpkeys.A_SLOWER {
+        vpsound.step_speed(action == vpkeys.A_FASTER)
+    } else {
+        return false
+    }
+    return true
+}
+
 fn run(action: u64) {
     if action == vpkeys.A_OPEN {
         open_dialog()
@@ -141,6 +169,7 @@ fn run(action: u64) {
         return
     }
     if action == vpkeys.A_NONE || !vpplay.loaded() { return }
+    if run_sound(action) { return }
     if action == vpkeys.A_TOGGLE {
         vpplay.toggle()
     } else if action == vpkeys.A_PLAY {
@@ -165,6 +194,7 @@ fn action_of(key: u64) -> u64 {
     if key == vpkeys.K_FULL { return vpkeys.A_FULL }
     if key == vpkeys.K_MINI { return vpkeys.A_MINI }
     if key == vpkeys.K_OPEN { return vpkeys.A_OPEN }
+    if key == vpkeys.K_MUTE { return vpkeys.A_MUTE }
     return vpkeys.A_NONE
 }
 
@@ -177,6 +207,13 @@ fn handle_widget(key: u64) {
     } else if key >= vpkeys.K_RECENT0 && vphome.row_path(key - vpkeys.K_RECENT0) != 0 {
         s_want_play = true
         open_path(vphome.row_path(key - vpkeys.K_RECENT0))
+    } else if key == vpkeys.K_SPEED {
+        vpsound.open_speed_menu(vpui.speed_node())
+    } else if key == fuiscene.KEY_POPUP {
+        vpsound.pick_speed()
+    } else if key == vpkeys.K_VOL {
+        let percent: i64 = vpui.volume_target()
+        if percent >= 0 { vpsound.set_volume(percent as u64) }
     } else if key == vpkeys.K_SEEK {
         let permille: i64 = vpui.slider_target()
         if permille >= 0 { vpplay.seek_to_permille(permille as u64) }
