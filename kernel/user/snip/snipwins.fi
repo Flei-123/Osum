@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Window rectangles from the window server, clipped to the screen.
+
+import fuiapp.hostwinp
+import ulib
+import uikit.uisys
+import snip.snipcap
+
+export { window_at, front_window }
+
+const LIST_MAX: u64 = 16
+
+fn field(entry: u64, at: u64) -> u64 {
+    return __mmio_read64((entry + at) as *mut u64)
+}
+
+fn clip_to_screen(r: *mut snipcap.Rect) {
+    if (*r).x + (*r).w > snipcap.screen_w() {
+        (*r).w = snipcap.screen_w() - (*r).x
+    }
+    if (*r).y + (*r).h > snipcap.screen_h() {
+        (*r).h = snipcap.screen_h() - (*r).y
+    }
+}
+
+fn contains(r: &snipcap.Rect, x: u64, y: u64) -> bool {
+    return x >= (*r).x && y >= (*r).y && x < (*r).x + (*r).w && y < (*r).y + (*r).h
+}
+
+// The list is ordered bottom to top, so the last match is the topmost one.
+// `any` ignores the point and takes the topmost visible window.
+fn pick(x: u64, y: u64, any: bool, skip: u64, out: *mut snipcap.Rect) -> bool {
+    var list: [u8; 2048] = [0 as u8; 2048]
+    let lp: u64 = (&list[0 as usize]) as u64
+    let n: u64 = uisys.sys3w(hostwinp.WM_LIST, lp, LIST_MAX, 0)
+    if ulib.bad(n) || n == 0 {
+        return false
+    }
+    var found: bool = false
+    var i: u64 = 0
+    while i < n && i < LIST_MAX {
+        let e: u64 = lp + i * hostwinp.WL_BYTES
+        var r: snipcap.Rect = snipcap.Rect { x: field(e, hostwinp.WL_X), y: field(e, hostwinp.WL_Y), w: field(e, hostwinp.WL_W), h: field(e, hostwinp.WL_H) }
+        let hidden: bool = (field(e, hostwinp.WL_FLAGS) & hostwinp.F_HIDDEN) != 0
+        if field(e, hostwinp.WL_ID) != skip && !hidden && r.w > 0 && r.h > 0 && (any || contains(&r, x, y)) {
+            *out = r
+            found = true
+        }
+        i = i + 1
+    }
+    if found {
+        clip_to_screen(out)
+    }
+    return found
+}
+
+fn window_at(x: u64, y: u64, skip: u64, out: *mut snipcap.Rect) -> bool {
+    return pick(x, y, false, skip, out)
+}
+
+fn front_window(skip: u64, out: *mut snipcap.Rect) -> bool {
+    return pick(0, 0, true, skip, out)
+}

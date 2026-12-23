@@ -8,7 +8,7 @@ pass=0; fail=0
 ok() { echo "  OK    $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail+1)); }
 
-PROCESS_ALIASES="xfx freeviewer-host runbox snipt vaultui"
+PROCESS_ALIASES="xfx freeviewer-host runbox vaultui"
 ROLES="python3 -I tools/appsmenu/roles.py"
 
 # 1. every manifest source names a role, the sources agree, the Store tables follow them

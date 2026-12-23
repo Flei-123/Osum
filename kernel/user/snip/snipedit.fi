@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Editor window: capture, mark up the selected rectangle of the picture, save.
+
+import fuiscene
+import libc.clockapi
+import libc.text
+import msg
+import ulib
+import snip.snipcap
+import snip.snipfile
+import snip.sniplog
+import snip.snippix
+import snip.snipwins
+
+export { run }
+
+const K_IMG: u64 = 1
+const K_NEW: u64 = 2
+const K_WINDOW: u64 = 3
+const K_CROP: u64 = 4
+const K_DELAY: u64 = 5
+const K_RECT: u64 = 6
+const K_ARROW: u64 = 7
+const K_PIXEL: u64 = 8
+const K_SAVE: u64 = 9
+const K_PEN: u64 = 10
+const K_MARKER: u64 = 11
+
+const ANNOTATION_COLOR: u64 = 0xFFE02020
+const STROKE_WIDTH: u64 = 3
+const DELAY_ENTRIES: u64 = 4
+
+static mut canvas: snippix.Canvas = snippix.Canvas { px: 0, w: 0, h: 0, color: 0, width: 0 }
+static mut header: [u8; 192] = [0 as u8; 192]
+static mut delay_sel: u64 = 0
+
+static mut T_TITLE: [u8; 11] = "snip.title\0"
+static mut T_APP: [u8; 5] = "snip\0"
+static mut T_NEW: [u8; 10] = "snip.full\0"
+static mut T_WINDOW: [u8; 12] = "snip.window\0"
+static mut T_CROP: [u8; 12] = "snip.region\0"
+static mut T_RECT: [u8; 10] = "snip.rect\0"
+static mut T_ARROW: [u8; 11] = "snip.arrow\0"
+static mut T_PIXEL: [u8; 14] = "snip.pixelate\0"
+static mut T_SAVE: [u8; 10] = "snip.save\0"
+static mut T_PEN: [u8; 9] = "snip.pen\0"
+static mut T_MARKER: [u8; 12] = "snip.marker\0"
+static mut T_HINT: [u8; 16] = "snip.hint.ready\0"
+static mut T_SAVED: [u8; 11] = "snip.saved\0"
+static mut T_FAILED: [u8; 12] = "snip.failed\0"
+static mut T_DELAYS: [u8; 16] = "0 s\01 s\03 s\05 s\0"
+static mut T_TIMES: [u8; 5] = " x \0\0"
+static mut T_READY: [u8; 19] = "snip: editor ready\0"
+static mut T_NOSURFACE: [u8; 17] = "snip: no surface\0"
+static mut T_NOMEM: [u8; 20] = "snip: out of memory\0"
+
+fn word(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn append_number(p: u64, v: u64) {
+    var z: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
+    z[n as usize] = 0 as u8
+    ulib.strcat(p, (&z[0 as usize]) as u64)
+}
+
+// Header line: the message, then the picture size.
+fn show_header(message: u64) {
+    let h: u64 = (&header[0 as usize]) as u64
+    ulib.strncpy(h, message, 100)
+    if canvas.w > 0 {
+        var gap: [u8; 3] = "  \0"
+        ulib.strcat(h, (&gap[0 as usize]) as u64)
+        append_number(h, canvas.w)
+        ulib.strcat(h, (&T_TIMES[0 as usize]) as u64)
+        append_number(h, canvas.h)
+    }
+    fuiscene.refresh()
+}
+
+fn show_picture() {
+    fuiscene.image_set(K_IMG, canvas.px, canvas.w, canvas.h)
+    fuiscene.image_fit(K_IMG)
+    fuiscene.image_tool(K_IMG, true)
+}
+
+fn delay_seconds() -> u64 {
+    if delay_sel == 1 {
+        return 1
+    }
+    if delay_sel == 2 {
+        return 3
+    }
+    if delay_sel == 3 {
+        return 5
+    }
+    return 0
+}
+
+fn delay_text(i: u64) -> u64 {
+    return (&T_DELAYS[(i * 4) as usize]) as u64
+}
+
+fn take(r: &snipcap.Rect) -> bool {
+    let px: u64 = snipcap.crop(r)
+    if px == 0 {
+        return false
+    }
+    canvas.px = px
+    canvas.w = (*r).w
+    canvas.h = (*r).h
+    return true
+}
+
+// Hides the editor, waits, freezes the screen and takes the whole of it or the front window.
+fn recapture(window: bool) {
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: 0, h: 0 }
+    if window && !snipwins.front_window(fuiscene.handle(), &r) {
+        return
+    }
+    fuiscene.hide(true)
+    // The window server needs a moment to repaint what was under the editor.
+    let _s: u64 = clockapi.sleep_ms(400 + delay_seconds() * 1000)
+    let grabbed: bool = snipcap.grab()
+    fuiscene.hide(false)
+    if !window {
+        r = snipcap.Rect { x: 0, y: 0, w: snipcap.screen_w(), h: snipcap.screen_h() }
+    }
+    if grabbed && take(&r) {
+        show_picture()
+    }
+    show_header(word((&T_HINT[0 as usize]) as u64))
+}
+
+fn button(bar: usize, label: u64, key: u64, width: u64) {
+    let b: usize = fuiscene.button(bar, word(label), key)
+    fuiscene.set_size(b, width, 36)
+    fuiscene.compact(b)
+}
+
+fn build() {
+    let col: usize = fuiscene.root()
+    let _k: usize = fuiscene.label(col, (&header[0 as usize]) as u64)
+    let _b: usize = fuiscene.image(col, K_IMG, 744, 424)
+    let top: usize = fuiscene.row(col)
+    fuiscene.set_gap(top, 8)
+    button(top, (&T_NEW[0 as usize]) as u64, K_NEW, 112)
+    button(top, (&T_WINDOW[0 as usize]) as u64, K_WINDOW, 100)
+    button(top, (&T_CROP[0 as usize]) as u64, K_CROP, 120)
+    let delay: usize = fuiscene.choice(top, delay_text(delay_sel), K_DELAY)
+    fuiscene.set_size(delay, 96, 36)
+    let tools: usize = fuiscene.row(col)
+    fuiscene.set_gap(tools, 8)
+    button(tools, (&T_RECT[0 as usize]) as u64, K_RECT, 112)
+    button(tools, (&T_ARROW[0 as usize]) as u64, K_ARROW, 88)
+    button(tools, (&T_PIXEL[0 as usize]) as u64, K_PIXEL, 120)
+    button(tools, (&T_PEN[0 as usize]) as u64, K_PEN, 80)
+    button(tools, (&T_MARKER[0 as usize]) as u64, K_MARKER, 104)
+    let save: usize = fuiscene.button_main(tools, word((&T_SAVE[0 as usize]) as u64), K_SAVE)
+    fuiscene.set_size(save, 112, 36)
+    fuiscene.compact(save)
+}
+
+fn has_selection() -> bool {
+    return canvas.w > 0 && fuiscene.image_sel_present(K_IMG)
+}
+
+fn crop_to_selection() {
+    let x: u64 = fuiscene.image_sel_x0(K_IMG)
+    let y: u64 = fuiscene.image_sel_y0(K_IMG)
+    let w: u64 = fuiscene.image_sel_x1(K_IMG) - x + 1
+    let h: u64 = fuiscene.image_sel_y1(K_IMG) - y + 1
+    snippix.move_region(&canvas, x, y, w, h)
+    fuiscene.image_sel_clear(K_IMG)
+}
+
+fn apply_tool(id: u64) {
+    let x0: u64 = fuiscene.image_sel_x0(K_IMG)
+    let y0: u64 = fuiscene.image_sel_y0(K_IMG)
+    let x1: u64 = fuiscene.image_sel_x1(K_IMG)
+    let y1: u64 = fuiscene.image_sel_y1(K_IMG)
+    if id == K_RECT {
+        snippix.frame_rect(&canvas, x0 as i64, y0 as i64, x1 as i64, y1 as i64)
+    } else if id == K_ARROW {
+        snippix.arrow(&canvas, x0 as i64, y0 as i64, x1 as i64, y1 as i64)
+    } else if id == K_PEN {
+        snippix.line(&canvas, x0 as i64, y0 as i64, x1 as i64, y1 as i64)
+    } else if id == K_MARKER {
+        snippix.highlight(&canvas, x0, y0, x1, y1)
+    } else {
+        snippix.pixelate(&canvas, x0, y0, x1, y1)
+    }
+    fuiscene.image_sel_clear(K_IMG)
+    fuiscene.refresh()
+}
+
+fn save() {
+    if canvas.w == 0 {
+        return
+    }
+    var where: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: canvas.w, h: canvas.h }
+    let path: u64 = snipfile.deliver(canvas.px, &where, 0)
+    if path == 0 {
+        show_header(word((&T_FAILED[0 as usize]) as u64))
+        return
+    }
+    var t: [u8; 256] = [0 as u8; 256]
+    ulib.strcpy((&t[0 as usize]) as u64, word((&T_SAVED[0 as usize]) as u64))
+    ulib.strcat((&t[0 as usize]) as u64, path)
+    show_header((&t[0 as usize]) as u64)
+}
+
+fn delay_menu(id: u64) {
+    if id == K_DELAY {
+        let ci: usize = fuiscene.node_of_key(K_DELAY)
+        fuiscene.menu_open(fuiscene.node_x(ci), fuiscene.node_y(ci) + fuiscene.node_h(ci) + 2, 96, delay_text(0), DELAY_ENTRIES)
+        return
+    }
+    let pick: u64 = fuiscene.menu_pick()
+    if pick >= 1 && pick <= DELAY_ENTRIES {
+        delay_sel = pick - 1
+        fuiscene.refresh()
+    }
+}
+
+fn dispatch(id: u64) {
+    if id == K_DELAY || id == fuiscene.KEY_POPUP {
+        delay_menu(id)
+    } else if id == K_NEW || id == K_WINDOW {
+        recapture(id == K_WINDOW)
+    } else if id == K_SAVE {
+        save()
+    } else if id == K_CROP && has_selection() {
+        crop_to_selection()
+        show_picture()
+        show_header(word((&T_HINT[0 as usize]) as u64))
+    } else if (id == K_RECT || id == K_ARROW || id == K_PIXEL || id == K_PEN || id == K_MARKER) && has_selection() {
+        apply_tool(id)
+    }
+}
+
+fn run(delay: u64) -> u64 {
+    if !snipcap.init() || !snipfile.ensure_buffers() {
+        sniplog.say((&T_NOMEM[0 as usize]) as u64)
+        return 1
+    }
+    canvas.color = ANNOTATION_COLOR
+    canvas.width = STROKE_WIDTH
+    // Start with what was on screen when the editor was asked for.
+    let _s: u64 = clockapi.sleep_ms(delay * 1000)
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: snipcap.screen_w(), h: snipcap.screen_h() }
+    let grabbed: bool = snipcap.grab() && take(&r)
+    ulib.strcpy((&header[0 as usize]) as u64, word((&T_HINT[0 as usize]) as u64))
+    if !fuiscene.open(50, 40, 760, 560, word((&T_TITLE[0 as usize]) as u64), build) {
+        sniplog.say((&T_NOSURFACE[0 as usize]) as u64)
+        return 1
+    }
+    fuiscene.set_app((&T_APP[0 as usize]) as u64)
+    let _k: u64 = fuiscene.pump()
+    fuiscene.image_tool(K_IMG, true)
+    if grabbed {
+        show_picture()
+    }
+    sniplog.say((&T_READY[0 as usize]) as u64)
+    while fuiscene.alive() {
+        dispatch(fuiscene.pump())
+    }
+    return 0
+}

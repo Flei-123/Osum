@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The one way a capture leaves the tool: PNG file, clipboard entry, notification.
+
+import fuiapp.hosthead
+import fuiapp.svcclip
+import image
+import libc.io
+import libc.text
+import lineout
+import msg
+import tools
+import ulib
+import xfer
+import snip.snipcap
+import snip.sniplog
+import snip.snippath
+
+export { deliver, ensure_buffers }
+
+const RAW_CAP: u64 = 65536
+const PACK_CAP: u64 = 98304
+
+static mut s_raw: u64 = 0
+static mut s_pack: u64 = 0
+static mut clip_buf: [u8; 288] = [0 as u8; 288]
+static mut toast_buf: [u8; 320] = [0 as u8; 320]
+
+static mut T_SAVED: [u8; 13] = "snip: saved \0"
+static mut T_FAILED: [u8; 19] = "snip: save failed \0"
+static mut T_CLIP: [u8; 17] = "snip: clip typ=\0\0"
+static mut T_TOAST: [u8; 14] = "snip: toast: \0"
+// Clipboard protocol word for "path of a picture" when the bus cannot take the file itself.
+static mut T_IMAGE_PREFIX: [u8; 6] = "bild:\0"
+static mut K_TOAST: [u8; 11] = "snip.toast\0"
+static mut T_SEP: [u8; 3] = ": \0"
+
+fn ensure_buffers() -> bool {
+    if s_raw == 0 {
+        s_raw = hosthead.map_surface(RAW_CAP)
+        s_pack = hosthead.map_surface(PACK_CAP)
+    }
+    return !ulib.bad(s_raw) && !ulib.bad(s_pack) && s_raw != 0 && s_pack != 0
+}
+
+fn write_png(path: u64, px: u64, w: u64, h: u64) -> bool {
+    if !ensure_buffers() {
+        return false
+    }
+    let fd: u64 = tools.openw(path)
+    if ulib.bad(fd) {
+        return false
+    }
+    let ok: bool = image.png_file(fd, px, w, h, s_raw, RAW_CAP, s_pack, PACK_CAP)
+    // Flush before close: a screenshot taken right before a shutdown or a VM stop must not lose its last blocks.
+    io.fsync(fd)
+    io.close(fd)
+    return ok
+}
+
+fn say_line(prefix: u64, rest: u64) {
+    lineout.add_text(prefix)
+    sniplog.say(rest)
+}
+
+fn clipboard_put(path: u64) {
+    if ulib.bad(xfer.set_file(xfer.SEL_CLIPBOARD, xfer.MIME_PNG, path)) {
+        let c: u64 = (&clip_buf[0 as usize]) as u64
+        ulib.strcpy(c, (&T_IMAGE_PREFIX[0 as usize]) as u64)
+        ulib.strcat(c, path)
+        let _r: u64 = svcclip.clip_put_typ(svcclip.BT_IMAGE | svcclip.BT_TEXT, c, text.length(c))
+    }
+    sniplog.say_pair((&T_CLIP[0 as usize]) as u64, svcclip.clip_hist_typ(0))
+}
+
+fn post_notice(path: u64) {
+    let t: u64 = (&toast_buf[0 as usize]) as u64
+    ulib.strcpy(t, msg.get((&K_TOAST[0 as usize]) as u64))
+    ulib.strcat(t, (&T_SEP[0 as usize]) as u64)
+    ulib.strcat(t, path)
+    let _r: u64 = ulib.noti_post(1, t, text.length(t))
+    say_line((&T_TOAST[0 as usize]) as u64, t)
+}
+
+fn say_saved(path: u64, where: &snipcap.Rect) {
+    var s_x: [u8; 4] = " x=\0"
+    var s_y: [u8; 4] = " y=\0"
+    var s_w: [u8; 4] = " w=\0"
+    var s_h: [u8; 4] = " h=\0"
+    lineout.add_text((&T_SAVED[0 as usize]) as u64)
+    lineout.add_text(path)
+    lineout.add_text((&s_x[0 as usize]) as u64)
+    lineout.add_num((*where).x)
+    lineout.add_text((&s_y[0 as usize]) as u64)
+    lineout.add_num((*where).y)
+    lineout.add_text((&s_w[0 as usize]) as u64)
+    lineout.add_num((*where).w)
+    lineout.add_text((&s_h[0 as usize]) as u64)
+    lineout.add_num((*where).h)
+    lineout.end_line()
+}
+
+// Saves the picture `px` (where.w x where.h) to `out`, or to the next free screenshot name.
+// `where` is the screen rectangle it came from (log and gates). Returns the path, 0 on failure.
+fn deliver(px: u64, where: &snipcap.Rect, out: u64) -> u64 {
+    var path: u64 = out
+    if path == 0 {
+        path = snippath.next_path()
+    }
+    if px == 0 || !write_png(path, px, (*where).w, (*where).h) {
+        say_line((&T_FAILED[0 as usize]) as u64, path)
+        return 0
+    }
+    clipboard_put(path)
+    post_notice(path)
+    say_saved(path, where)
+    return path
+}

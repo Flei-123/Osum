@@ -22,7 +22,7 @@ APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/b
         ("taskmgr", "/bin/taskmgr"), ("disks", "/bin/disks"))
 # Optional apps (`all` on the command line): one tree and one screenshot each.
 MORE_APPS = (("calc", "/bin/calc"), ("nedit", "/bin/nedit"),
-             ("pdfview", "/bin/pdfview"), ("viewer", "/bin/viewer"), ("snipt", "/bin/snipt"), ("camera", "/bin/camera"),
+             ("pdfview", "/bin/pdfview"), ("viewer", "/bin/viewer"), ("snip", "/bin/snip -e"), ("camera", "/bin/camera"),
              ("welcome", "/bin/welcome"), ("vaultui", "/bin/vaultui"), ("launcher", "/bin/launcher"), ("charmap", "/bin/charmap"),
              ("devmgr", "/bin/devmgr"), ("cliphist", "/bin/cliphist"), ("trashbin", "/bin/trashbin"), ("runbox", "/bin/runbox"), ("freunde", "/bin/freunde"), ("netview", "/bin/netview"))
 SHOT_DIR = os.environ.get("FUILAYOUT_SHOTS", "")

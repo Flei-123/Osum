@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Command line of /bin/snip and of the app bundle (both start the same program).
+//   (none) | -r        region overlay (-r: sent by Win+Shift+S)
+//   -m window|full     overlay starting in that mode
+//   -q                 whole screen, no window
+//   -a window          front window, no window of our own
+//   -g x y w h         that rectangle
+//   -o file.png        save there (implies no window)
+//   -v seconds         delay before the capture
+//   -e                 editor
+
+import ulib
+
+export { Request, parse, MODE_RECT, MODE_WINDOW, MODE_FULL, CAPTURE_OVERLAY, CAPTURE_SCREEN, CAPTURE_WINDOW, CAPTURE_REGION, CAPTURE_EDITOR }
+
+const MODE_RECT: u64 = 0
+const MODE_WINDOW: u64 = 1
+const MODE_FULL: u64 = 2
+
+const CAPTURE_OVERLAY: u64 = 0
+const CAPTURE_SCREEN: u64 = 1
+const CAPTURE_WINDOW: u64 = 2
+const CAPTURE_REGION: u64 = 3
+const CAPTURE_EDITOR: u64 = 4
+
+struct Request { capture: u64, mode: u64, delay: u64, out: u64, x: u64, y: u64, w: u64, h: u64 }
+
+static mut F_OUT: [u8; 3] = "-o\0"
+static mut F_QUICK: [u8; 3] = "-q\0"
+static mut F_REGION: [u8; 3] = "-r\0"
+static mut F_GEOMETRY: [u8; 3] = "-g\0"
+static mut F_DELAY: [u8; 3] = "-v\0"
+static mut F_MODE: [u8; 3] = "-m\0"
+static mut F_WHOLE: [u8; 3] = "-a\0"
+static mut F_EDIT: [u8; 3] = "-e\0"
+static mut W_WINDOW: [u8; 7] = "window\0"
+static mut W_FULL: [u8; 5] = "full\0"
+
+fn is(p: u64, word: u64) -> bool {
+    return ulib.streq(p, word)
+}
+
+fn set_mode(req: *mut Request, value: u64) {
+    if is(value, (&W_WINDOW[0 as usize]) as u64) {
+        (*req).mode = MODE_WINDOW
+    } else if is(value, (&W_FULL[0 as usize]) as u64) {
+        (*req).mode = MODE_FULL
+    }
+}
+
+fn set_geometry(req: *mut Request, args: u64, at: u64) {
+    (*req).x = ulib.to_num(ulib.arg_at(args, at))
+    (*req).y = ulib.to_num(ulib.arg_at(args, at + 1))
+    (*req).w = ulib.to_num(ulib.arg_at(args, at + 2))
+    (*req).h = ulib.to_num(ulib.arg_at(args, at + 3))
+    (*req).capture = CAPTURE_REGION
+}
+
+// Returns how many arguments the option at `at` used, 0 for an unknown or incomplete one.
+fn option(req: *mut Request, args: u64, at: u64, argc: u64) -> u64 {
+    let p: u64 = ulib.arg_at(args, at)
+    let has_value: bool = at + 1 < argc
+    if is(p, (&F_QUICK[0 as usize]) as u64) {
+        if (*req).capture == CAPTURE_OVERLAY {
+            (*req).capture = CAPTURE_SCREEN
+        }
+        return 1
+    }
+    if is(p, (&F_REGION[0 as usize]) as u64) {
+        return 1
+    }
+    if is(p, (&F_EDIT[0 as usize]) as u64) {
+        (*req).capture = CAPTURE_EDITOR
+        return 1
+    }
+    if is(p, (&F_GEOMETRY[0 as usize]) as u64) && at + 4 < argc {
+        set_geometry(req, args, at + 1)
+        return 5
+    }
+    if !has_value {
+        return 0
+    }
+    let value: u64 = ulib.arg_at(args, at + 1)
+    if is(p, (&F_OUT[0 as usize]) as u64) {
+        (*req).out = value
+    } else if is(p, (&F_DELAY[0 as usize]) as u64) {
+        (*req).delay = ulib.to_num(value)
+    } else if is(p, (&F_MODE[0 as usize]) as u64) {
+        set_mode(req, value)
+    } else if is(p, (&F_WHOLE[0 as usize]) as u64) && is(value, (&W_WINDOW[0 as usize]) as u64) {
+        (*req).capture = CAPTURE_WINDOW
+    } else {
+        return 0
+    }
+    return 2
+}
+
+// False = unknown or incomplete option.
+fn parse(args: u64, req: *mut Request) -> bool {
+    let argc: u64 = ulib.arg_count(args)
+    var at: u64 = 1
+    while at < argc {
+        let used: u64 = option(req, args, at, argc)
+        if used == 0 {
+            return false
+        }
+        at = at + used
+    }
+    // A target file means "no window", unless an explicit capture kind was asked for.
+    if (*req).out != 0 && (*req).capture == CAPTURE_OVERLAY {
+        (*req).capture = CAPTURE_SCREEN
+    }
+    return true
+}

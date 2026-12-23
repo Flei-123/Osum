@@ -1,20 +1,26 @@
-# SNIP -- screenshot tool (L-008 / r762)
+# Snipping tool (L-008 / r762, unified in r2032)
 
-Program: `kernel/user/snip.fi` (`/bin/snip`). Gate: `tools/snip/run.sh`.
+One program, `/bin/snip` (sources: `kernel/user/snip/`, see its README). Gate: `tools/snip/run.sh`.
 
 | Want | How |
 |---|---|
-| Whole screen -> file + clipboard | `Print` key (taskbar runs `snip -q`) |
-| Region picker | `Win+Shift+S` (taskbar runs `snip -r`): frozen picture, drag a rectangle, `Sichern` |
-| Window / full screen / delay | GUI buttons `Fenster`, `Vollbild`, delay chooser; CLI `-a fenster`, `-v <sec>` |
-| Exact region, no GUI | `snip -g x y w h -o file.png` |
-| Editor | `Ausschnitt` (crop), `Rechteck`, `Pfeil`, `Stift`, `Marker`, `Verpixeln` |
+| Region, window or full screen | `Win+Shift+S` or the app: frozen dimmed picture, drag / click a window / "Full screen"; `Esc` cancels |
+| Whole screen at once | `Print` key |
+| Without any window | `snip -q`, `snip -a window`, `snip -g x y w h`; `-o file.png`; `-v seconds` delay |
+| Editor | `snip -e`: capture again, crop, rectangle, arrow, pen, marker, pixelate, save |
 
-Files: `~/Pictures/Screenshots/Screenshot-N.png` (known folder) (PNG via `kernel/user/image.fi` png_write, stored deflate).
+Every capture ends the same way: PNG in `~/Pictures/Screenshots/Screenshot-N.png` (or `-o`), clipboard
+entry (picture file, or `bild:<path>` when the bus cannot take it) and a notification.
 
-Clipboard: the bus gets type `BT_IMAGE|BT_TEXT`; payload = `bild:<path>` (the clipboard holds 4 KiB, a PNG does not fit).
-A real pixel clipboard needs a bigger bus slot (open).
+Launching: the taskbar and jarvismini start `/apps/snip.osp/start`, the file the Store replaces on updates.
 
-Print key: `kbd.fi` latches E0 37 as HK_KEY=336; taskbar `hotkey_step` reads it like Super+letter.
+## Updating devices that still have `/bin/snipt`
 
-Open: freeform select, free-hand pen (the pen draws a line between the selection corners), true dimmed overlay window.
+`snip` is a Store app, so a system update never writes `/bin/snip` while `/apps/snip.osp` exists. That is
+harmless here: old image bundles keep pointing at `/bin/snipt` until the Store package arrives, the old
+program accepts `-q`, and the new one accepts `-r`, so both orders (system first, Store first) work.
+`/bin/snip` on such a device stays at its old version until a reinstall.
+
+## Permissions
+
+The only capture is reading `/dev/fb` (`snipcap.fi`); the kernel decides who may open it.
