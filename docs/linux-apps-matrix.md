@@ -39,6 +39,9 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 | PhotoCraft | 0.24.6 | yes | yes | yes | not reached | 238 | usable (reports "switched to CPU rendering") |
 | SoundCraft | 0.21.0 | yes | yes | yes | yes | 148 | usable (own dialogs, "Browse" opens the picker; no sound tested) |
 | StencilCraft | 0.1.0 | yes | yes | not reached | not reached | 126 | broken: panics after input, exit 101 (`ui-contract/src/runtime/memory.rs:840`, inside the app) |
+| TextureCraft | 0.7.4 | yes | no | yes | not reached | 297 | usable (3D paint on llvmpipe, painting not tested) |
+| VectorCraft | 0.27.0 | yes | yes | yes | not reached | 261 | usable |
+| WordCraft | 0.21.0 | yes | no | yes | not reached | 132 | usable (start screen) |
 
 ### Trademark terms (read 23.12.2026, redistribution)
 
