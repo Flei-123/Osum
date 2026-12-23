@@ -14,7 +14,7 @@ import mkpkgs
 import post
 
 LINK_DIR = "usr/lib/x86_64-linux-gnu"
-CONTENT = {"usr/bin/demo": "#!/bin/sh\n", "usr/share/doc/demo/LICENSE-MIT": "MIT\n",
+CONTENT = {"usr/bin/demo": "#!/bin/sh\n", "usr/share/doc/demo/LICENSE-APACHE": "Apache\n",
            "usr/share/doc/demo/README.md": "readme\n", LINK_DIR + "/libdemo.so": "so\n"}
 
 
@@ -42,7 +42,7 @@ class DebAppTest(unittest.TestCase):
             os.makedirs(root)
             # The verified cache entry stands in for the download.
             mkdebpkgs.stage_app(app, root, work)
-            self.assertTrue(os.path.isfile(os.path.join(root, "usr/share/licenses/demo/demo/LICENSE-MIT")))
+            self.assertTrue(os.path.isfile(os.path.join(root, "usr/share/licenses/demo/demo/LICENSE-APACHE")))
             self.assertFalse(os.path.exists(os.path.join(root, "usr/share/doc")))
             self.assertFalse(os.path.lexists(os.path.join(root, "lib")))
 
