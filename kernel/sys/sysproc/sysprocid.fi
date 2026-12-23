@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import ldr.argregion
 import sched.ctr
 import lib.errno
 import arch.x86_64.guard
@@ -11,11 +12,8 @@ import net.netview
 import ipc.perm
 import pwr.power
 import pwr.poweroff
-import sched.proc.procbase
 import sched.proc.procfault
-import sched.proc.procmap
 import sched.proc.procpt
-import sched.proc.procspace
 import sched.randseed
 import pwr.s3
 import diag.safe
@@ -104,37 +102,20 @@ fn do_pstat(state: u64, me: u64, index: u64, field: u64) -> u64 {
             || taskslot.tget(state, index, taskconst.T_KIND) != taskconst.K_USER {
             return 0
         }
-        guard.stac(state)
-        let cmd: u64 = sysprocspawn.pstat_cmd(state, index, field - uio.P_CMD0)
-        guard.clac(state)
-        return cmd
+        return sysprocspawn.pstat_cmd(state, index, field - uio.P_CMD0)
     }
     return uio.pstat(state, index, field)
 }
 
-// ROADMAP-7 (r191): the basename of argv[0], eight octets of it. Read
-// from the task's own argument page the way /proc/<pid>/cmdline reads it
-// (procfs.make_cmdline): the page at procspace.ARGS_BASE holds argc, then the
-// pointers, then the strings -- all inside that one page.
+// The basename of argv[0], eight octets of it, from the range /proc/<pid>/cmdline reads.
 fn pstat_name(state: u64, t: u64, second: bool) -> u64 {
-    let frame: u64 = procmap.translate(state, t, procspace.ARGS_BASE)
-    if frame == 0 {
-        return 0
-    }
-    let argc: u64 = __mmio_read64(frame as *mut u64)
-    if argc == 0 || argc > procbase.MAX_ARGS {
-        return 0
-    }
-    let ptr: u64 = __mmio_read64((frame + 8) as *mut u64)
-    if ptr < procspace.ARGS_BASE || ptr >= procspace.ARGS_BASE + 4096 {
-        return 0
-    }
-    let s0: u64 = frame + (ptr - procspace.ARGS_BASE)
-    let lim: u64 = frame + 4096
+    var argv0: [u8; 256] = [0 as u8; 256]
+    let s0: u64 = (&argv0[0]) as u64
+    let got: u64 = argregion.read(state, t, argregion.ARGS, 0, s0, 255)
     // the basename: after the last '/'
     var at: u64 = s0
     var base: u64 = s0
-    while at < lim && kstate.get8(at) != 0 {
+    while at < s0 + got && kstate.get8(at) != 0 {
         if kstate.get8(at) == 47 {
             base = at + 1
         }
@@ -146,15 +127,9 @@ fn pstat_name(state: u64, t: u64, second: bool) -> u64 {
     }
     var v: u64 = 0
     var k: u64 = 0
-    var going: bool = from < at
-    while going && k < 8 {
-        let q: u64 = from + k
-        if q >= at {
-            going = false
-        } else {
-            v = v | (kstate.get8(q) << (k * 8))
-            k = k + 1
-        }
+    while k < 8 && from + k < at {
+        v = v | (kstate.get8(from + k) << (k * 8))
+        k = k + 1
     }
     return v
 }

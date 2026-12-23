@@ -457,11 +457,23 @@ fn arg_count(args: u64) -> u64 {
     return *((args) as *mut u64)
 }
 
-fn arg_at(args: u64, i: u64) -> u64 {
-    if i >= arg_count(args) {
+// Pointer slots that fit on the argument page (`procbase.NATIVE_INLINE_SLOTS`).
+const INLINE_SLOTS: u64 = 254
+
+// A longer list keeps its table elsewhere and the first slot holds its address (`ldr/argpage.fi`).
+fn pointer_at(slots: u64, count: u64, i: u64) -> u64 {
+    if i >= count {
         return 0
     }
-    return *((args + 8 + i * 8) as *mut u64)
+    var table: u64 = slots
+    if count > INLINE_SLOTS {
+        table = *(slots as *mut u64)
+    }
+    return *((table + i * 8) as *mut u64)
+}
+
+fn arg_at(args: u64, i: u64) -> u64 {
+    return pointer_at(args + 8, arg_count(args), i)
 }
 
 fn spawn_user(path: u64, argv: u64, argc: u64) -> u64 {
@@ -763,10 +775,7 @@ fn env_count(args: u64) -> u64 {
 }
 
 fn env_at(args: u64, i: u64) -> u64 {
-    if i >= env_count(args) {
-        return 0
-    }
-    return *((args + ENV_OFF + 8 + i * 8) as *mut u64)
+    return pointer_at(args + ENV_OFF + 8, env_count(args), i)
 }
 
 fn env_get(args: u64, name: u64) -> u64 {
@@ -785,8 +794,6 @@ fn env_get(args: u64, name: u64) -> u64 {
 // The environment lives in the process's own argument page (a count, then
 // pointers, NULL terminated). Whatever stands there is inherited by the programs
 // this process starts, so the strings have to stay valid until then.
-const ENV_SLOTS: u64 = 254
-
 fn env_clear() {
     *((ARGS_BASE + ENV_OFF) as *mut u64) = 0
     *((ARGS_BASE + ENV_OFF + 8) as *mut u64) = 0
@@ -794,7 +801,7 @@ fn env_clear() {
 
 fn env_add(entry: u64) -> bool {
     let n: u64 = env_count(ARGS_BASE)
-    if n >= ENV_SLOTS {
+    if n >= INLINE_SLOTS {
         return false
     }
     *((ARGS_BASE + ENV_OFF + 8 + n * 8) as *mut u64) = entry

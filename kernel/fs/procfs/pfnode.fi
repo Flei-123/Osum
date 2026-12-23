@@ -4,6 +4,7 @@ profile kernel
 import fs.procfs.pfmapsres
 import acpi.acpidev
 import fs.pathseg
+import ldr.argregion
 import acpi.acpidump
 import ldr.bootkern
 import sync.atomic
@@ -442,9 +443,6 @@ fn build(state: u64, n: u64) -> u64 {
         }
         if sub == F_STAT {
             return pfproc.make_pstat(state, slot)
-        }
-        if sub == F_CMDLINE {
-            return pfproc.make_cmdline(state, slot)
         }
         if sub == F_MAPS {
             return pfproc.make_maps(state, slot)
@@ -1316,6 +1314,9 @@ fn p_attr(state: u64, m: u64, n: u64, what: u64) -> u64 {
         if art == K_GLOBAL && pfproc.n_sub(n) == G_WLANTRACE {
             return wltrace.size(state)
         }
+        if args_region(n) != NO_REGION {
+            return argregion.length(pfproc.n_slot(n), args_region(n))
+        }
         let flags: u64 = lock(state)
         if is_maps(n) {
             let total: u64 = maps_size(state, n)
@@ -1741,6 +1742,26 @@ fn sfs_build(state: u64, sub: u64) -> u64 {
     return 0
 }
 
+const NO_REGION: u64 = 0xFFFFFFFFFFFFFFFF
+
+// The files that are a range of the task's own memory instead of rendered text.
+fn args_region(n: u64) -> u64 {
+    if pfproc.n_art(n) != K_PIDFILE {
+        return NO_REGION
+    }
+    let sub: u64 = pfproc.n_sub(n)
+    if sub == F_CMDLINE {
+        return argregion.ARGS
+    }
+    if sub == pfreg.ENVIRON_SUB {
+        return argregion.ENV
+    }
+    if sub == pfreg.AUXV_SUB {
+        return argregion.AUXV
+    }
+    return NO_REGION
+}
+
 fn is_maps(n: u64) -> bool {
     return pfproc.n_art(n) == K_PIDFILE && (pfproc.n_sub(n) == F_MAPS || pfproc.n_sub(n) == pfreg.SMAPS_SUB)
 }
@@ -1799,6 +1820,15 @@ fn p_read(state: u64, m: u64, n: u64, off: u64, dst: u64, len: u64) -> u64 {
         return wltrace.read(state, off, dst, len)
     }
     let flags: u64 = lock(state)
+    let region: u64 = args_region(n)
+    if region != NO_REGION {
+        var got: u64 = 0
+        if pfproc.alive(state, pfproc.n_slot(n)) {
+            got = argregion.read(state, pfproc.n_slot(n), region, off, dst, len)
+        }
+        unlock(state, flags)
+        return got
+    }
     if is_maps(n) {
         let got: u64 = maps_read(state, n, off, dst, len)
         unlock(state, flags)

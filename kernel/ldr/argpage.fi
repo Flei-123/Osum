@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The argument page of a native program: argc and argv[] at the start, the environment count and envp[]
+// at `ENV_OFF`. Lists longer than `NATIVE_INLINE_SLOTS` keep their table in pages below `ARGS_BASE` and the
+// first pointer slot holds its address (`ulib.arg_at` / `ulib.env_at` read it the same way).
 
 import lib.kstate
 import arch.arch
@@ -6,21 +9,24 @@ import sched.proc.procbase
 import sched.proc.procfault
 import sched.proc.procmap
 import sched.proc.procspace
-import ldr.elfstack
+import ldr.argregion
 import ldr.execenv
+import ldr.taskcopy
 import libc.regio
 
 export {
-    write, ENV_PTRS
+    write, ENV_PTRS, ENV_COUNT
 }
 
 const PAGE: u64 = 4096
+const WORD: u64 = 8
 const STR_OFF: u64 = 544
 const ENV_OFF: u64 = 2048
 
-// Offset of the env pointer array on the argument page; a native program that
-// starts another one passes it on by pointing at it (`ENV_PTRS`).
-const ENV_PTRS: u64 = procspace.ARGS_BASE + ENV_OFF + 8
+// The env count and pointer array on the argument page; a native program that starts
+// another one passes its environment on from there.
+const ENV_COUNT: u64 = procspace.ARGS_BASE + ENV_OFF
+const ENV_PTRS: u64 = ENV_COUNT + 8
 
 fn args_frame(state: u64, t: u64) -> u64 {
     if procmap.page_free(state, t, procspace.ARGS_BASE) {
@@ -32,7 +38,7 @@ fn args_frame(state: u64, t: u64) -> u64 {
     if frame == 0 {
         return 0
     }
-    arch.fill_words(frame, 0, PAGE / 8)
+    arch.fill_words(frame, 0, PAGE / WORD)
     return frame
 }
 
@@ -67,131 +73,127 @@ fn write_in_page(frame: u64, args: u64, argc: u64, lossy: bool) -> bool {
     return true
 }
 
-fn map_spill(state: u64, t: u64, base: u64, pages: u64) -> bool {
-    var i: u64 = 0
-    while i < pages {
-        let at: u64 = base + i * PAGE
+fn map_spill(state: u64, t: u64, base: u64, bytes: u64) -> bool {
+    var at: u64 = base
+    while at < base + bytes {
         if !procmap.page_free(state, t, at) {
             return false
         }
         if procmap.map_page_zero(state, t, at, true, false) == 0 {
             return false
         }
-        i = i + 1
+        at = at + PAGE
     }
     return true
 }
 
-fn write_spill(state: u64, t: u64, frame: u64, args: u64, argc: u64, total: u64) -> u64 {
-    let pages: u64 = (total + PAGE - 1) / PAGE
-    let base: u64 = procspace.ARGS_BASE - pages * PAGE
-    if !map_spill(state, t, base, pages) {
+// Strings (and, for a long list, their pointer table) in pages of their own below `top`, the pointers
+// reachable from `slots` on the argument page. Returns the new top, 0 on failure.
+fn write_list(state: u64, t: u64, top: u64, slots: u64, src: u64, count: u64, region: u64) -> u64 {
+    let total: u64 = taskcopy.strings_len(src, count)
+    var table_bytes: u64 = 0
+    if count > procbase.NATIVE_INLINE_SLOTS {
+        table_bytes = (count + 1) * WORD
+    }
+    let pages: u64 = (table_bytes + total + PAGE - 1) / PAGE
+    let base: u64 = top - pages * PAGE
+    if !map_spill(state, t, base, pages * PAGE) {
         return 0
     }
-    regio.write64(frame, argc)
-    var off: u64 = 0
-    var src: u64 = args
-    var k: u64 = 0
-    var page_frame: u64 = 0
-    while k < argc {
-        regio.write64(frame + 8 + k * 8, base + off)
-        var going: bool = true
-        while going {
-            if off % PAGE == 0 {
-                page_frame = procfault.own_frame(state, t, base + off)
-            }
-            let c: u64 = kstate.get8(src)
-            kstate.set8(page_frame + off % PAGE, c as u8)
-            off = off + 1
-            src = src + 1
-            if c == 0 {
-                going = false
-            }
+    var table: u64 = slots
+    if table_bytes != 0 {
+        table = base
+        if !taskcopy.put64(state, t, slots, table) {
+            return 0
         }
-        k = k + 1
     }
-    regio.write64(frame + 8 + argc * 8, 0)
+    let strings: u64 = base + table_bytes
+    if !taskcopy.put(state, t, strings, src, total)
+        || taskcopy.put_vector(state, t, table, src, count, strings) == 0 {
+        return 0
+    }
+    argregion.set(t, region, strings, strings + total)
     return base
 }
 
-// The environment: count and pointers on the argument page, the strings behind
-// the pointer table or, when they do not fit, in pages of their own below
-// `top`. A lossy start (Linux ELF) gets its real environment from `elfstack`;
-// there the pages below belong to the ELF stack, so the copy is cut instead.
-fn write_env(state: u64, t: u64, frame: u64, top: u64, lossy: bool) -> u64 {
-    var n: u64 = execenv.count()
+// The environment of a native program: the pointers on the argument page, the strings
+// behind them or, when they do not fit, in pages of their own below `top`.
+fn write_env(state: u64, t: u64, frame: u64, top: u64) -> u64 {
+    let n: u64 = execenv.count()
     let src: u64 = execenv.strings()
-    let str_off: u64 = ENV_OFF + 8 + (n + 1) * 8
-    let total: u64 = elfstack.strings_len(src, n)
-    let in_page: bool = str_off + total <= PAGE
-    var base: u64 = procspace.ARGS_BASE + str_off
-    var new_top: u64 = top
-    if !in_page && !lossy {
-        let pages: u64 = (total + PAGE - 1) / PAGE
-        base = top - pages * PAGE
-        if !map_spill(state, t, base, pages) {
-            return 0
-        }
-        new_top = base
+    regio.write64(frame + ENV_OFF, n)
+    let str_off: u64 = ENV_OFF + 8 + (n + 1) * WORD
+    let total: u64 = taskcopy.strings_len(src, n)
+    if str_off + total > PAGE {
+        return write_list(state, t, top, ENV_PTRS, src, n, argregion.ENV)
     }
+    let strings: u64 = procspace.ARGS_BASE + str_off
+    if !taskcopy.put(state, t, strings, src, total)
+        || taskcopy.put_vector(state, t, ENV_PTRS, src, n, strings) == 0 {
+        return 0
+    }
+    argregion.set(t, argregion.ENV, strings, strings + total)
+    return top
+}
+
+// A Linux ELF start gets its real arguments from `elfstack`; the page only keeps what fits, for old
+// binaries that read it. The pages below belong to the ELF stack there.
+fn write_env_lossy(state: u64, t: u64, frame: u64, top: u64) -> u64 {
+    var n: u64 = execenv.count()
+    if n > procbase.NATIVE_INLINE_SLOTS {
+        n = procbase.NATIVE_INLINE_SLOTS
+    }
+    let src: u64 = execenv.strings()
+    let str_off: u64 = ENV_OFF + 8 + (n + 1) * WORD
     var at: u64 = 0
     var k: u64 = 0
     while k < n {
-        let len: u64 = elfstack.strings_len(src + at, 1)
-        if lossy && !in_page && str_off + at + len > PAGE {
+        let len: u64 = taskcopy.strings_len(src + at, 1)
+        if str_off + at + len > PAGE {
             n = k
         } else {
-            copy_out(state, t, base + at, src + at, len)
-            regio.write64(frame + ENV_OFF + 8 + k * 8, base + at)
+            if !taskcopy.put(state, t, procspace.ARGS_BASE + str_off + at, src + at, len) {
+                return 0
+            }
+            regio.write64(frame + ENV_OFF + 8 + k * 8, procspace.ARGS_BASE + str_off + at)
             at = at + len
             k = k + 1
         }
     }
     regio.write64(frame + ENV_OFF, n)
     regio.write64(frame + ENV_OFF + 8 + n * 8, 0)
-    return new_top
+    return top
 }
 
-fn copy_out(state: u64, t: u64, to: u64, from: u64, len: u64) {
-    var page_frame: u64 = 0
-    var i: u64 = 0
-    while i < len {
-        let at: u64 = to + i
-        if page_frame == 0 || at % PAGE == 0 {
-            page_frame = procfault.own_frame(state, t, at - at % PAGE)
-        }
-        kstate.set8(page_frame + at % PAGE, kstate.get8(from + i) as u8)
-        i = i + 1
-    }
-}
-
+// Returns the top of the initial stack, 0 on failure.
 fn write(state: u64, t: u64, args: u64, argc_all: u64, lossy: bool) -> u64 {
     var argc: u64 = argc_all
     if argc > procbase.MAX_ARGS && lossy {
         argc = procbase.MAX_ARGS
     }
-    if argc > procbase.MAX_NATIVE_ARGS {
-        return 0
-    }
     let frame: u64 = args_frame(state, t)
     if frame == 0 {
         return 0
     }
-    let total: u64 = elfstack.strings_len(args, argc)
-    var top: u64 = procspace.ARGS_BASE
-    if argc <= procbase.MAX_ARGS && STR_OFF + total < ENV_OFF {
-        if !write_in_page(frame, args, argc, lossy) {
-            return 0
-        }
-    } else if lossy {
+    if lossy {
         if !write_in_page(frame, args, argc, true) {
             return 0
         }
+        return write_env_lossy(state, t, frame, procspace.ARGS_BASE)
+    }
+    var top: u64 = procspace.ARGS_BASE
+    let total: u64 = taskcopy.strings_len(args, argc)
+    if argc <= procbase.MAX_ARGS && STR_OFF + total < ENV_OFF {
+        if !write_in_page(frame, args, argc, false) {
+            return 0
+        }
+        argregion.set(t, argregion.ARGS, procspace.ARGS_BASE + STR_OFF, procspace.ARGS_BASE + STR_OFF + total)
     } else {
-        top = write_spill(state, t, frame, args, argc, total)
+        regio.write64(frame, argc)
+        top = write_list(state, t, top, procspace.ARGS_BASE + WORD, args, argc, argregion.ARGS)
         if top == 0 {
             return 0
         }
     }
-    return write_env(state, t, frame, top, lossy)
+    return write_env(state, t, frame, top)
 }
