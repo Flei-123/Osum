@@ -33,7 +33,12 @@ out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o fo
 out += b"trailer<</Root 1 0 R/Size 6>>\nstartxref\n%d\n%%%%EOF\n" % xref
 open(sys.argv[1], "wb").write(out)
 PY
-EXTRA="/etc/guiapps.sh=$PWD/tools/linuxapps/guest-guiapps.sh@755 /etc/guiapps.conf=$PWD/$CONF@644 /usr/share/guiapps/@755 /usr/share/guiapps/sample.pdf=$OUT/sample.pdf@644" \
+# The dialogs of OrientOS (file picker, zenity) would show bare message keys without the catalogues.
+MESSAGES="/usr/share/locale/@755"
+for lang in en de; do
+    MESSAGES="$MESSAGES /usr/share/locale/$lang/@755 /usr/share/locale/$lang/messages=$PWD/locale/$lang/messages@644"
+done
+EXTRA="/etc/guiapps.sh=$PWD/tools/linuxapps/guest-guiapps.sh@755 /etc/guiapps.conf=$PWD/$CONF@644 /usr/share/guiapps/@755 /usr/share/guiapps/sample.pdf=$OUT/sample.pdf@644 $MESSAGES" \
     SPEC=${SPEC:-$WD/run/spec.txt} GUI=1 GUI_EXTRA="settingsd apprights orientbus zenity" BLOCKS=${BLOCKS:-4800000} INODES=${INODES:-40000} TMO=${TMO:-2400} MEM=${MEM:-3072} DONE=FX-END \
     KARGS="gfx disp wm wmdauer wmshell osum vfs bus fremdtrace ${GUIAPPS_KARGS:-} script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" tools/linuxapps/guest-guiapps-boot.sh "$OUT/run" > "$OUT/run.log" 2>&1

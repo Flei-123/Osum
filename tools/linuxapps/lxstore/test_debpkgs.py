@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mkdebpkgs
 import mkpkgs
+import post
 
 LINK_DIR = "usr/lib/x86_64-linux-gnu"
 CONTENT = {"usr/bin/demo": "#!/bin/sh\n", "usr/share/doc/demo/LICENSE-MIT": "MIT\n",
@@ -44,6 +45,15 @@ class DebAppTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(root, "usr/share/licenses/demo/demo/LICENSE-MIT")))
             self.assertFalse(os.path.exists(os.path.join(root, "usr/share/doc")))
             self.assertFalse(os.path.lexists(os.path.join(root, "lib")))
+
+    def test_postinst_config_templates_reach_etc(self):
+        with tempfile.TemporaryDirectory() as root:
+            template = os.path.join(root, "usr/lib/libreoffice/share/.registry/main.xcd")
+            os.makedirs(os.path.dirname(template))
+            with open(template, "w", encoding="utf-8") as handle:
+                handle.write("<registry/>")
+            post.install_config_templates(root)
+            self.assertTrue(os.path.isfile(os.path.join(root, "etc/libreoffice/registry/main.xcd")))
 
     def test_config_names_the_runtime_and_checks_the_real_binary(self):
         app = {"command": "/usr/lib/office/soffice.bin --nologo", "env": "A=1"}

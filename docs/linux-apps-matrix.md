@@ -30,6 +30,12 @@ Columns: starts / window visible (wayd window line) / input (typed keys change t
 
 Blockers for a store package: glibc + ld.so runtime (Debian libs now), Mesa swrast (~150 MB), fonts, file dialog (rfd needs a portal), trademark.
 
+### Trademark terms (read 23.12.2026, redistribution)
+
+The code is MIT OR Apache-2.0; the "ArtCraft" name, wordmark and "A" mark are not. `NOTICE` of the launcher: "They are NOT open source and are NOT covered by the MIT or Apache-2.0 license above." The brand licence shipped with the apps (`docs/brand/LICENSE-brand.txt`, quoted from the AniCraft copy) permits the marks only "as part of copies of this repository" and "within AniCraft itself, its documentation and its official builds", and requires that "Neither the marks nor the ArtCraft name appear in the name, logo, icon, domain, social media handle, app-store listing, advertising or marketing of anything other than AniCraft." For forks: "you must remove the ArtCraft Marks from it (or replace them with your own) and must not call it ArtCraft or present it as an ArtCraft product."
+
+What this means for our packages: they carry the unmodified official `.deb` payload (marks stay inside the app), and titles, summaries and icons of the store entries never use the name or the mark (the launcher is listed as "Craft Launcher"; `lxstore/test_debpkgs.py` enforces it). Publishing to the live store still needs the owner's decision.
+
 ## Other
 
 | app | state | evidence |

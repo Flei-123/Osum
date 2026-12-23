@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "foreignapps", "runtime"))
 import debindex
 import fetch
 import mkruntime
+import post
 import stage
 
 DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "osum-runtime-glibc")
@@ -47,6 +48,7 @@ def extract_set(seeds, root, cache):
     os.makedirs(root, exist_ok=True)
     for _name, _version, filename, sha, _size in read_lock(seeds):
         stage.extract(fetch.fetch_verified(filename, sha, cache), root)
+    post.install_config_templates(root)
 
 
 def stage_set(seeds, root, cache):
