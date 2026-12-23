@@ -146,9 +146,12 @@ isr_segfault:
 /* The same from the NMI path, which runs on the IST stack: the fault may
  * switch tasks, so move to the task's kernel stack first (empty, because the
  * NMI came from ring 3). Nine words: rbx, rax and the seven of the frame.
+ * A ring 0 target is a kernel bug and is reported where it stands.
  */
 .Liret_fault_nmi:
     take_iret_frame
+    testb $3, 40(%rsp)
+    jz .Liret_resume
     swapgs
     movq %gs:CPU_KSTACK, %rax
     swapgs
