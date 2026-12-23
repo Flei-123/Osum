@@ -12,6 +12,7 @@ import sched.taskslot
 import sched.proc.procfault
 import sched.proc.procmap
 import lib.errno
+import lib.intarg
 import arch.cpu
 import sched.ctr
 import arch.x86_64.guard
@@ -30,7 +31,7 @@ export {
     do_sigaction, do_sigprocmask, do_sigreturn, do_kill, do_pause,
     do_setpgid, do_getpgid, do_setsid, do_alarm, do_sigpending,
     do_setitimer, do_getitimer, do_sigaltstack, do_sigsuspend, mask_swap, mask_swap_end, do_sigtimedwait,
-    exiting, stopped_count, handler_of, say_name, signal_of, lethal,
+    child_dead, stopped_count, handler_of, say_name, signal_of, lethal,
     SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE,
     SIGKILL, SIGUSR1, SIGSEGV, SIGUSR2, SIGPIPE, SIGALRM, SIGTERM,
     SIGCHLD, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
@@ -482,8 +483,19 @@ fn send(state: u64, task: u64, sig: u64) -> bool {
     return send_task(state, task, sig)
 }
 
+// Called by the scheduler once the last thread of `task`'s process is a zombie, whatever ended it.
+fn child_dead(state: u64, task: u64) {
+    let proc: u64 = taskfamily.process_of(state, task)
+    let last: u64 = taskslot.tget(state, proc, taskconst.T_SIGLAST)
+    if (last & 256) != 0 {
+        notify_parent(state, task, sigchldinfo.CLD_KILLED, last & 127)
+    } else {
+        notify_parent(state, task, sigchldinfo.CLD_EXITED, taskslot.tget(state, proc, taskconst.T_EXIT))
+    }
+}
+
 // Tells the parent PROCESS about `task`'s process (never about a single thread).
-fn exiting(state: u64, task: u64, cld_code: u64, status: u64) {
+fn notify_parent(state: u64, task: u64, cld_code: u64, status: u64) {
     let proc: u64 = taskfamily.process_of(state, task)
     let p: u64 = taskslot.tget(state, proc, taskconst.T_PARENT)
     if p >= ksproc.MAX_TASKS || p == proc {
@@ -779,7 +791,7 @@ fn do_default(state: u64, task: u64, sig: u64) -> bool {
     if what == D_STOP {
         taskslot.tset(state, task, taskconst.T_STOPSIG, sig)
         kstate.add(state, ksproc.SIG_STOPS, 1)
-        exiting(state, task, sigchldinfo.CLD_STOPPED, sig)
+        notify_parent(state, task, sigchldinfo.CLD_STOPPED, sig)
         sched.wake_pid(state, taskslot.tget(state, task, taskconst.T_PID))
         sched.stop_sleep(state, bit(SIGCONT))
         return true
@@ -804,11 +816,6 @@ fn do_default(state: u64, task: u64, sig: u64) -> bool {
     kstate.add(state, ksproc.KILLED, 1)
     if !sched.kill_requested(state, task) {
         sched.kill_group(state, task, 128 + sig)
-    }
-    if forced_plain {
-        exiting(state, task, sigchldinfo.CLD_EXITED, taskslot.tget(state, task, taskconst.T_KILLCODE))
-    } else {
-        exiting(state, task, sigchldinfo.CLD_KILLED, sig)
     }
     var code: u64 = 128 + sig
     let forced: u64 = taskslot.tget(state, task, taskconst.T_KILLCODE)
@@ -1097,12 +1104,10 @@ fn restore_segments(state: u64, task: u64, base: u64, c: u64) {
     __mmio_write64((c + C_SS) as *mut u64, ss | RPL_USER)
 }
 
+// As in Linux the frame is whatever stands at the stack pointer: handlers nest and siglongjmp abandons
+// frames, so there is no one address to remember. Flags are forced and both selectors get user privilege.
 fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     let base: u64 = __mmio_read64((frame + F_RSP) as *mut u64)
-    let noted: u64 = taskslot.tget(state, task, taskconst.T_SIGRET)
-    if noted == 0 || base != noted {
-        return neg(errno.E_FAULT)
-    }
     if !procfault.user_ok(state, task, base, SF_BYTES) {
         return neg(errno.E_FAULT)
     }
@@ -1127,7 +1132,8 @@ fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     taskslot.tset(state, task, taskconst.T_SIGMASK,
         peek64(state, task, base + SF_MASK)
         & (0xFFFFFFFFFFFFFFFF -% (bit(SIGKILL) | bit(SIGSTOP))))
-    taskslot.tset(state, task, taskconst.T_SIGRET, 0)
+    // `sigaltstack` tells from this whether a handler still runs on the alternate stack.
+    taskslot.tset(state, task, taskconst.T_SIGRET, __mmio_read64((c + C_RSP) as *mut u64))
     ptrace.note_frame(task, c, ptrace.LAYOUT_TRAP)
     if ptstate.traced(task) && ptrace.stops_enter(task) {
         notify_tracer(state, task, 0)
@@ -1139,10 +1145,11 @@ fn do_sigreturn(state: u64, task: u64, frame: u64) -> u64 {
     return 0
 }
 
-fn do_kill(state: u64, task: u64, pid: u64, sig: u64) -> u64 {
+fn do_kill(state: u64, task: u64, pid_arg: u64, sig: u64) -> u64 {
     if sig >= NSIG {
         return neg(errno.E_INVAL)
     }
+    let pid: u64 = intarg.signed(pid_arg)
     if (pid & 0x8000000000000000) == 0 && pid != 0 {
         let z: u64 = sched.find_pid(state, pid)
         if z < ksproc.MAX_TASKS {

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Writes into the memory of a task that is being built (argument page, initial stack). The pages must be
+// mapped; each one is made private before the write.
+profile kernel
+
+import arch.arch
+import lib.kstate
+import sched.proc.procfault
+
+export { put, put64, put_vector, strings_len }
+
+const PAGE: u64 = 4096
+const WORD: u64 = 8
+
+fn put(state: u64, t: u64, to: u64, from: u64, len: u64) -> bool {
+    var done: u64 = 0
+    while done < len {
+        let at: u64 = to + done
+        let off: u64 = at & (PAGE - 1)
+        let frame: u64 = procfault.own_frame(state, t, at - off)
+        if frame == 0 {
+            return false
+        }
+        var span: u64 = PAGE - off
+        if span > len - done {
+            span = len - done
+        }
+        arch.copy_octets(frame + off, from + done, span)
+        done = done + span
+    }
+    return true
+}
+
+// `to` must be 8-byte aligned, so the word cannot straddle a page.
+fn put64(state: u64, t: u64, to: u64, value: u64) -> bool {
+    let off: u64 = to & (PAGE - 1)
+    let frame: u64 = procfault.own_frame(state, t, to - off)
+    if frame == 0 {
+        return false
+    }
+    __mmio_write64((frame + off) as *mut u64, value)
+    return true
+}
+
+// Bytes taken by `count` NUL terminated strings standing back to back.
+fn strings_len(src: u64, count: u64) -> u64 {
+    var total: u64 = 0
+    var k: u64 = 0
+    while k < count {
+        while kstate.get8(src + total) != 0 {
+            total = total + 1
+        }
+        total = total + 1
+        k = k + 1
+    }
+    return total
+}
+
+// The NULL terminated pointer array for the strings at `src`, which the program sees at `user`.
+// Returns the address behind the array, 0 on failure.
+fn put_vector(state: u64, t: u64, at: u64, src: u64, count: u64, user: u64) -> u64 {
+    var off: u64 = 0
+    var k: u64 = 0
+    while k < count {
+        if !put64(state, t, at + k * WORD, user + off) {
+            return 0
+        }
+        off = off + strings_len(src + off, 1)
+        k = k + 1
+    }
+    if !put64(state, t, at + count * WORD, 0) {
+        return 0
+    }
+    return at + (count + 1) * WORD
+}

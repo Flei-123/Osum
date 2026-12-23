@@ -1,159 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-import arch.x86_64.guard
-import ldr.aslr
 import lib.kstate
 import lib.kstate.ksmem
-import sched.proc.procbase
-import sched.proc.procmap
-import sched.proc.procspace
 import sched.taskconst
 import sched.taskslot
 import fs.procfs.pfproc
 import fs.procfs.pfwrite
 
-export { make_environ, make_auxv, make_comm, make_statm, make_smaps_rollup, make_oom_score, make_oom_score_adj, make_io, make_personality, make_mounts }
+export { make_comm, make_statm, make_smaps_rollup, make_oom_score, make_oom_score_adj, make_io, make_personality, make_mounts }
 
 const PAGE: u64 = 4096
 const PAGE_KB: u64 = 4
-const WORD: u64 = 8
-const ENV_MAX: u64 = 256
-const AUX_MAX: u64 = 64
-const BAD: u64 = 0xFFFFFFFFFFFFFFFF
-const AT_NULL: u64 = 0
-const AT_PAGESZ: u64 = 6
 const OOM_MAX: u64 = 1000
 const ROLLUP_COLUMN: u64 = 73
 const USER_WINDOW_LOW: u64 = 0x1000
 const USER_WINDOW_HIGH: u64 = 0x53600000
 const COMM_LEN: u64 = 15
 const COMM_HALF: u64 = 8
-const STACK_LOW: u64 = procspace.ARGS_BASE - aslr.STACK_SPAN
-
-fn word(frame: u64, slot: u64) -> u64 {
-    return __mmio_read64((frame + slot * WORD) as *mut u64)
-}
-
-fn in_page(ptr: u64) -> bool {
-    return ptr >= STACK_LOW && ptr < procspace.ARGS_BASE
-}
-
-fn init_frame(state: u64, t: u64) -> u64 {
-    return procmap.translate(state, t, taskslot.tget(state, t, taskconst.T_USTACK))
-}
-
-fn stack_byte(state: u64, t: u64, addr: u64) -> u64 {
-    let page: u64 = procmap.translate(state, t, addr & 0xFFFFFFFFFFFFF000)
-    if page == 0 {
-        return 0
-    }
-    return kstate.get8(page + (addr & 0xFFF))
-}
-
-fn env_slot(frame: u64) -> u64 {
-    let argc: u64 = word(frame, 0)
-    if argc == 0 || argc > procbase.MAX_EXEC_ARGS || (argc + 2) * WORD >= PAGE {
-        return 0
-    }
-    var k: u64 = 0
-    while k < argc {
-        if !in_page(word(frame, 1 + k)) {
-            return 0
-        }
-        k = k + 1
-    }
-    if word(frame, 1 + argc) != 0 {
-        return 0
-    }
-    return argc + 2
-}
-
-fn env_count(frame: u64, first: u64) -> u64 {
-    var n: u64 = 0
-    while n < ENV_MAX && (first + n) * WORD < PAGE {
-        let v: u64 = word(frame, first + n)
-        if v == 0 {
-            return n
-        }
-        if !in_page(v) {
-            return BAD
-        }
-        n = n + 1
-    }
-    return BAD
-}
-
-fn aux_pairs(frame: u64, first: u64) -> u64 {
-    var n: u64 = 0
-    var seen_page: bool = false
-    while n < AUX_MAX && (first + n * 2 + 1) * WORD < PAGE {
-        let key: u64 = word(frame, first + n * 2)
-        let value: u64 = word(frame, first + n * 2 + 1)
-        if key == AT_PAGESZ && value == PAGE {
-            seen_page = true
-        }
-        n = n + 1
-        if key == AT_NULL {
-            if seen_page {
-                return n
-            }
-            return 0
-        }
-    }
-    return 0
-}
-
-fn make_environ(state: u64, t: u64) -> u64 {
-    let frame: u64 = init_frame(state, t)
-    if frame == 0 {
-        return 0
-    }
-    var p: u64 = 0
-    guard.stac(state)
-    let first: u64 = env_slot(frame)
-    var envc: u64 = BAD
-    if first != 0 {
-        envc = env_count(frame, first)
-    }
-    var k: u64 = 0
-    while envc != BAD && k < envc {
-        var at: u64 = word(frame, first + k)
-        while in_page(at) && stack_byte(state, t, at) != 0 {
-            p = pfproc.w_ch(state, p, stack_byte(state, t, at))
-            at = at + 1
-        }
-        p = pfproc.w_ch(state, p, 0)
-        k = k + 1
-    }
-    guard.clac(state)
-    return p
-}
-
-fn make_auxv(state: u64, t: u64) -> u64 {
-    let frame: u64 = init_frame(state, t)
-    if frame == 0 {
-        return 0
-    }
-    var p: u64 = 0
-    guard.stac(state)
-    let first: u64 = env_slot(frame)
-    var envc: u64 = BAD
-    if first != 0 {
-        envc = env_count(frame, first)
-    }
-    if envc != BAD {
-        let aux_first: u64 = first + envc + 1
-        let pairs: u64 = aux_pairs(frame, aux_first)
-        var i: u64 = 0
-        while i < pairs * 2 {
-            p = pfwrite.w_le64(state, p, word(frame, aux_first + i))
-            i = i + 1
-        }
-    }
-    guard.clac(state)
-    return p
-}
 
 fn make_comm(state: u64, t: u64) -> u64 {
     var kind: [u8; 12] = [0 as u8; 12]
