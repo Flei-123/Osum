@@ -1175,10 +1175,13 @@ dienst_aus
 only_slot_a
 # the apply of an older ota could not refresh the loader: the ESP still holds the pre-fix one
 esp_put "$OUT/osboot-base.efi" EFI/BOOT/BOOTX64.EFI
-gleich "fixture: the ESP loader is stale" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$(sha256sum "$OUT/osboot-base.efi" | cut -d' ' -f1)"
+BASE_SHA=$(sha256sum "$OUT/osboot-base.efi" | cut -d' ' -f1)
+SHIPPED_SHA=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
+gleich "fixture: the ESP loader is stale" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$BASE_SHA"
 gleich "fixture: the config still says default 2" "$(conf_default | head -1)" "2"
 rc=$(lauf z2 "ota system confirm;ota system status;exit" keep)
-gleich "not-tried boot installs the shipped loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)"
+gleich "not-tried boot keeps the installed loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$BASE_SHA"
+gleich "not-tried boot stages the shipped loader for probation" "$(esp_sha loader.nxt)" "$SHIPPED_SHA"
 gleich "loader skipped the trial: the OLD kernel runs" "$(commit_of "$OUT/z2.txt")" "$OLD"
 hat "$OUT/z2.txt" "not tried), update kept" "not-tried boot is reported"
 hatnicht "$OUT/z2.txt" "update dropped" "not-tried boot does not drop the update"
@@ -1189,6 +1192,8 @@ rc=$(lauf z3 "ota system status;ota system confirm;cat /system/SYSVERSION;exit" 
 gleich "next boot tries slot B: the NEW kernel runs" "$(commit_of "$OUT/z3.txt")" "$NEW"
 hat "$OUT/z3.txt" "system: new kernel confirmed and promoted to slot A" "the kept update is promoted"
 hat "$OUT/z3.txt" "00000200" "SYSVERSION 200"
+hat "$OUT/z3.txt" "osboot: trying new loader 1" "that boot goes through the new loader"
+gleich "the confirmed boot takes the new loader over" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$SHIPPED_SHA"
 echo "-- 28b. counter-proof: osboot counted a try, the old kernel runs anyway -> dropped"
 fresh_disk
 dienst "$OUT/feed-good" || bad "feed does not start"
