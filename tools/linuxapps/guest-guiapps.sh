@@ -1,6 +1,6 @@
 busybox mkdir /tmp/guiapps.lock || exit 0
 echo "GUIAPP start"
-export HOME=/root XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=/tmp/wayland-0 FONTCONFIG_FILE=/etc/fonts/fonts.conf GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_DATA_DIRS=/usr/share
+export PATH=/usr/bin:/bin HOME=/root XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=/tmp/wayland-0 FONTCONFIG_FILE=/etc/fonts/fonts.conf GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_DATA_DIRS=/usr/share
 busybox mkdir -p /root /tmp/xdg
 IMG=$(busybox find /usr/share/icons/Adwaita -name '*.png' | busybox head -1)
 echo "GUIAPP base"
