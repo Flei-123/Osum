@@ -46,4 +46,7 @@ check("media key reaches the player through the session",
       re.search(r"tbmedia: transport=340 sent=1", serial) is not None
       and after("tbmedia: transport=340", r"vplay: session cmd=4"))
 check("media key pauses", after("vplay: session cmd=4", r"vplay: state paused"))
+drifts = [int(d) for d in re.findall(r"vplay: show i=\d+ pts=\d+ clock=\d+ drift=(-?\d+)", serial)]
+check("frames are shown and stay with the clock (%d frames)" % len(drifts),
+      len(drifts) > 100 and sorted(abs(d) for d in drifts)[len(drifts) * 95 // 100] <= 150)
 check("no crash", "user fault" not in serial and "panic" not in serial.lower())
