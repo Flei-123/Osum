@@ -457,7 +457,7 @@ leave_user:
  * THE COUNTER-CHECK is the branch: when the kernel answers system call 1
  * with something other than zero, the program executes `hlt`. That
  * instruction is allowed in ring 0 and forbidden in ring 3 -- if a #GP
- * with cs=0x2b arrives afterwards, the processor really was in ring 3.
+ * with cs=0x33 (selectors.USER64_CS) arrives afterwards, the processor really was in ring 3.
  * Without such a probe, "we were in ring 3" would be a claim.
  */
     .section .utext, "ax"

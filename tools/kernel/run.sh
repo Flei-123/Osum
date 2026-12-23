@@ -391,8 +391,9 @@ if [ -f "$TMPD/k0.mb" ]; then
     grep -qE '^\*\*\* EXCEPTION 13 #GP' "$TMPD/ring3.txt" \
         && ok "ring 3 counter-check: 'hlt' in the user program yields #GP" \
         || { bad "ring 3 counter-check: no #GP"; tail -4 "$TMPD/ring3.txt" | sed 's/^/        /'; }
-    grep -qE '^  rip=0x[0-9a-f]+  cs=0x2b' "$TMPD/ring3.txt" \
-        && ok "ring 3 counter-check: cs=0x2b -- the processor really was in ring 3" \
+    # 0x33 = selectors.USER64_CS, the Linux value for 64-bit user code.
+    grep -qE '^  rip=0x[0-9a-f]+  cs=0x33' "$TMPD/ring3.txt" \
+        && ok "ring 3 counter-check: cs=0x33 -- the processor really was in ring 3" \
         || { bad "ring 3 counter-check: the fault did not come out of ring 3"; grep '  rip=' "$TMPD/ring3.txt" | sed 's/^/        /'; }
 fi
 
