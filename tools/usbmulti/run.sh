@@ -74,11 +74,11 @@ ek=$(ehkeys eh_onehc); ek=${ek:-0}
 [ "$ek" -ge 3 ] && bad "onehc ehci kbd@e2 still works (keys=$ek)" || ok "onehc ehci kbd@e2 is not served (keys=$ek)"
 grep -aq 'selftest lba=0  ok=1' "$T/eh_msc_onehc.txt" && bad "onehc ehci stick@e2 still works" || ok "onehc ehci stick@e2 is not served"
 echo "== two xHCI controllers, keyboard and mouse on the first, stick on the second (r1440)"
-# The election pass binds the stick once; the second bind comes from the secondary window that serves it for good.
+# Each controller is brought up once, so the stick binds exactly once: a second bind means a second bring-up.
 n=$(grep -ac 'driver=msc' "$T/xh_msc.txt")
-[ "$n" -ge 2 ] && ok "xhci stick@c2 bound by the secondary window ($n msc binds)" || bad "xhci stick@c2 not bound by the secondary window ($n msc binds)"
+[ "$n" -eq 1 ] && ok "xhci stick@c2 bound once ($n msc binds)" || bad "xhci stick@c2 not bound exactly once ($n msc binds)"
 n=$(grep -ac 'driver=msc' "$T/xh_msc_onehc.txt")
-[ "$n" -ge 2 ] && bad "onehc xhci stick@c2 still served ($n msc binds)" || ok "onehc xhci stick@c2 is not served ($n msc binds)"
+[ "$n" -eq 0 ] && ok "onehc xhci stick@c2 is not served" || bad "onehc xhci stick@c2 still served ($n msc binds)"
 echo "== two OHCI controllers, keyboard and mouse on different ones"
 chk "ohci kbd@o1 mouse@o2: keys" oh_ab keys 3
 chk "ohci kbd@o1 mouse@o2: moves" oh_ab moves 3

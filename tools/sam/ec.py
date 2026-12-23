@@ -20,6 +20,7 @@ LATE_TOUCHPAD_S = 3.5
 TC_BAT = 2
 CID_DISPLAY_OFF = 0x15
 CID_DISPLAY_ON = 0x16
+CID_SAM_EVENT_ENABLE = 0x0B
 BAT_DESIGN = 50000
 BAT_FULL = 40000
 BAT_REMAIN = 30000
@@ -140,6 +141,8 @@ class Ec:
             out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
         elif tc == ref.TC_SAM and cid == CID_DISPLAY_OFF:
             self.display_on = False
+            out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
+        elif tc == ref.TC_SAM and cid == CID_SAM_EVENT_ENABLE:
             out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
         elif tc == TC_BAT:
             data_out = self.battery(cid)
