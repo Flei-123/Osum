@@ -121,6 +121,16 @@ hasnot "$D/r1.klar" "edudemo: ven" "norecord: the module never ran"
 has "$D/r1.klar" "drv=edudemo src=store bind=failed rc=28" "norecord: /proc/drivers shows the refused bind"
 has "$D/r1.klar" "==END==" "norecord: the system comes up"
 
+# 4b) a leftover record that cannot be filed as a lock (a file sits where locked/ belongs): bind nothing
+: > "$D/empty"
+gimg gblind gset-ok /var/lib/ /var/lib/drvguard/ /var/lib/drvguard/binding/ "/var/lib/drvguard/binding/edudemo=$D/empty" "/var/lib/drvguard/locked=$D/deny"
+gboot gblind b1 list
+has "$D/b1.klar" "drvguard: not bound, attempt cannot be recorded edudemo" "blind: the unfiled record stops the bind"
+hasnot "$D/b1.klar" "edudemo: ven" "blind: the module never ran"
+has "$D/b1.klar" "==END==" "blind: the system comes up"
+gboot gblind b2 list
+hasnot "$D/b2.klar" "edudemo: ven" "blind: still not bound on the next boot"
+
 # 5) app driver modules (drvloose) use the same guard
 gimg gloose /apps/ /apps/guard.osp/ /apps/guard.osp/lib/ "/apps/guard.osp/lib/auxdemo.omod=$D/hangdemo.omod"
 gkill gloose l1 list "$HUNG"

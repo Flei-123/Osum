@@ -34,6 +34,8 @@ const MSG_CAP: u64 = 120
 const NOTE_PRIO: u64 = 1
 
 static mut judged: u64 = 0
+// Set when an old record could not be filed as a lock: binding anything would retry the culprit unnoticed.
+static mut blind: u64 = 0
 static mut last_passed: u64 = 0
 static mut settling: u64 = 0
 static mut klog_src: [u8; 9] = "drvguard\0"
@@ -115,18 +117,13 @@ fn entry(state: u64, kind: u64, nth: u64, out: u64) -> bool {
     return false
 }
 
-fn move_all(state: u64, from: u64, to: u64) -> bool {
+fn move_all(state: u64, from: u64, to: u64) {
     var name: [u8; 24] = [0 as u8; 24]
-    var moved: bool = false
     while entry(state, from, 0, (&name[0]) as u64) {
         if !move_marker(state, from, to, (&name[0]) as u64) {
-            var m_stuck: [u8; 31] = "cannot move the attempt record\0"
-            klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_stuck[0]) as u64)
-            return moved
+            return
         }
-        moved = true
     }
-    return moved
 }
 
 fn drop_all(state: u64, kind: u64) -> bool {
@@ -145,22 +142,30 @@ fn commit(state: u64) -> bool {
     return syncall.sync_all(state)
 }
 
+fn leftover(state: u64, kind: u64) -> bool {
+    var name: [u8; 24] = [0 as u8; 24]
+    return entry(state, kind, 0, (&name[0]) as u64)
+}
+
 // Once per boot, before the first bind: whatever the last boot left behind tells who to blame.
 fn judge(state: u64) {
     judged = 1
-    var name: [u8; 24] = [0 as u8; 24]
-    var changed: bool = false
-    if entry(state, M_BINDING, 0, (&name[0]) as u64) {
+    if !leftover(state, M_BINDING) && !leftover(state, M_UNPROVEN) {
+        return
+    }
+    make_dirs(state)
+    if leftover(state, M_BINDING) {
         // The machine died inside a bind: that one is the culprit, the ones that had returned are not.
-        changed = move_all(state, M_BINDING, M_LOCKED)
+        move_all(state, M_BINDING, M_LOCKED)
         let _cleared: bool = drop_all(state, M_UNPROVEN)
     } else {
         // It died after the binds returned: any of the unproven ones may be it.
-        changed = move_all(state, M_UNPROVEN, M_LOCKED)
+        move_all(state, M_UNPROVEN, M_LOCKED)
     }
-    if changed && !commit(state) {
-        var m_lost: [u8; 26] = "lock record not on disk\0\0\0"
-        klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_lost[0]) as u64)
+    if leftover(state, M_BINDING) || leftover(state, M_UNPROVEN) || !commit(state) {
+        blind = 1
+        var m_blind: [u8; 46] = "cannot file the lock, no driver package binds\0"
+        klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_blind[0]) as u64)
     }
 }
 
@@ -196,10 +201,12 @@ fn record_attempt(state: u64, name: u64) -> bool {
 
 // False = the attempt is not durably recorded, so no driver code may run: an unrecorded hang would loop forever.
 fn arm(state: u64, name: u64) -> bool {
-    if record_attempt(state, name) && commit(state) {
-        return true
+    if blind == 0 {
+        if record_attempt(state, name) && commit(state) {
+            return true
+        }
+        let _undo: bool = drop_marker(state, M_BINDING, name)
     }
-    let _undo: bool = drop_marker(state, M_BINDING, name)
     say_name(state, name, false)
     return false
 }
