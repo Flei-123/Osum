@@ -149,11 +149,12 @@ def main():
             out = args[3]
             sized = re.fullmatch(r"\(&(\w+)\[0\]\) as u64", out)
             if sized:
-                decl = re.search(r"static mut %s: \[u8; (\d+)\]" % sized.group(1), text)
-                if decl and int(decl.group(1)) >= cap:
-                    good("%s static %s %s >= cap %d" % (where, sized.group(1), decl.group(1), cap))
+                # A local stack buffer is as valid as a static one; the nearest declaration wins.
+                decls = re.findall(r"(?:static mut|var) %s: \[u8; (\d+)\]" % sized.group(1), text[:match.start()])
+                if decls and int(decls[-1]) >= cap:
+                    good("%s buffer %s %s >= cap %d" % (where, sized.group(1), decls[-1], cap))
                 else:
-                    fail("%s static %s too small for cap %d" % (where, sized.group(1), cap))
+                    fail("%s buffer %s too small for cap %d" % (where, sized.group(1), cap))
                 continue
             expr = out
             if re.fullmatch(r"\w+", out):
