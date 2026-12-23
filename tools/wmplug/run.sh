@@ -98,13 +98,16 @@ grep -qE '^regel[[:space:]].*timeout=500([[:space:]]|$)' etc/wmplug.conf \
     || bad "etc/wmplug.autostart missing"
 
 #
+# The desktop binary alone passed the format-2 file limit; 32768 blocks no longer
+# hold it next to the other programs.
+DISK_BLOCKS=65536
 printf 'on\n' > "$TMPD/uitrace"
 abbild() { # name  [autostart-zeile ...]
     local nm=$1; shift
     : > "$TMPD/auto-$nm.txt"
     local z
     for z in "$@"; do printf '%s\n' "$z" >> "$TMPD/auto-$nm.txt"; done
-    local A=(build "$TMPD/disk-$nm.img" 32768 /lib/
+    local A=(build "$TMPD/disk-$nm.img" "$DISK_BLOCKS" /lib/
         "/lib/mono.ttf=assets/osum-mono.ttf"
         "/lib/sans.ttf=assets/osum-sans.ttf" /bin/)
     local p n
