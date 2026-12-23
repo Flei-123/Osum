@@ -47,15 +47,17 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 
 ## LibreOffice 25.2.3 (Debian 13, gtk3 backend)
 
-Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times are upper bounds). "Start" = seconds until the window appears. The GTK file dialog of LibreOffice is used, not the OrientOS picker.
+Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times are upper bounds). "Start" = seconds until the window appears (two runs for Writer). The GTK file dialog of LibreOffice is used, not the OrientOS picker.
 
 | program | start s | type | save | reopen, close | RAM MB | state |
 |---|---|---|---|---|---|---|
-| Writer | 65 | yes | `.odt` yes; `.docx`: crash after "Confirm File Format" | not verified in the guest | 322 | usable for `.odt`, broken for save as `.docx` |
+| Writer | 46-65 | yes | `.odt` yes; `.docx`: crash after "Confirm File Format" | not verified in the guest | 322 | usable for `.odt`, broken for save as `.docx` |
 | Calc | 29 (after Writer) | yes | `.ods` yes, open dialog lists files | not verified in the guest | 102 (after Writer) | usable |
 | Impress | no window | - | - | - | - | broken: SEGV before the window |
 
-Both crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
+Start is not reliable: in a third run at a host load above 150, Writer aborted with an uncaught `RuntimeException` before its window and Calc showed no window within 220 s. Writer started in the two other runs, Calc in one of two.
+
+Both SEGV crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
 
 ### Trademark terms (read 23.12.2026, redistribution)
 
@@ -79,4 +81,4 @@ Two builders under `tools/linuxapps/lxstore/`, both with a small opk per app and
 * `mkpkgs.py`: musl apps from a prepared Alpine root (`store-apps.tsv`: foot, mousepad, galculator, zathura, mpv; shared libraries in `linuxrt`).
 * `mkdebpkgs.py`: glibc apps (`deb-apps.tsv`: LibreOffice and the Craft apps) on `runtime-glibc-debian13`, from pinned Debian sets (`sets/`) or unmodified upstream `.deb` releases.
 
-Gates: `lxstore/run.sh` (host) and `lxstore/gate/run.sh` (`lxdebstore`, QEMU). On-device launcher: `lxapp <name> install|get|start|stop|status` (`kernel/user/lxapp.fi`). Nothing from these builders is published to the live store.
+Gates: `lxstore/run.sh` (host, 13/0) and `lxstore/gate/run.sh` (`lxdebstore`, QEMU, 17/0 on 23.12.2026: GridCraft and LibreOffice install with the runtime, keep running, stop and are removed, the runtime survives; that guest has no window manager, windows are proven by `deskapps`, 3/0). On-device launcher: `lxapp <name> install|get|start|stop|status` (`kernel/user/lxapp.fi`). Nothing from these builders is published to the live store.
