@@ -23,6 +23,11 @@ ffmpeg -nostdin -y -v error -f lavfi -i "testsrc2=size=320x180:rate=10" -f lavfi
     || { echo "  FAIL  clip"; summary_emit 0 1 0; exit 1; }
 
 {
+    if grep -nE '"([^"\\]|\\[^0])*"\.p as u64' kernel/user/vplay/*.fi > "$D/open.log"; then
+        echo "  FAIL  a text without a terminator reaches the player's text helpers"; head -5 "$D/open.log"
+    else
+        echo "  OK    every literal handed to a text helper is terminated"
+    fi
     if "$FIRNC" --profile=app tools/vplaysubs/subprobe.fi -o "$D/subprobe" > "$D/probe.log" 2>&1; then
         echo "  OK    the subtitle reader builds for the host"
         if python3 -I tools/vplay/fuzz.py "$D/subprobe" "$D/fuzz" 400 "$D/embedded.srt" "$D/media/zz.en.srt" "$D/media/zz.srt" > "$D/fuzz.log" 2>&1; then
