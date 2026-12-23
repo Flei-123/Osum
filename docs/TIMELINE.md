@@ -97,7 +97,7 @@ the state is complete:
 A snapshot is valid only for the same module hash. After an app update the data files return, the memory does not, and the UI says so.
 Limit 256 MiB of memory per app. Threads (shared memory) are refused in the first version.
 
-**[host]** `notebook.wasm` in Node: 20.4 MiB memory; first snapshot 0.60 MiB, the next one 35 KiB (160 pages); copy 37 to 82 ms, restore 37 to 49 ms. All 10 frames after the jump had the
+**[host]** `notebook.wasm` in Node: 20.4 MiB memory; first snapshot 0.60 MiB, the next one 35 KiB (160 pages); copy and restore 37 to 119 ms each, depending on the load. All 10 frames after the jump had the
 hashes of the first run, and "Now" came back exactly. Counter-proof: without a restore the frames differ. Software drawing only.
 
 **Found on the way:** in this app, typing `abc` and then Backspace traps with "memory access out of bounds". It also happens in the unmodified
