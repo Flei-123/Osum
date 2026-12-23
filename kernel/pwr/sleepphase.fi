@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/sleepphase.fi -- where in suspend/resume the machine is, kept in CMOS so that it survives the
+// reset that usually ends a standby crash (diag/wdtmark.fi record, state ST_SLEEP, info = phase).
+//
+// Callers: pwr/s3.fi and pwr/s2idle.fi mark their steps, pwr/sleepreport.fi opens and closes a sleep,
+// drv/wdt/wdt.fi stamps the phase into a panic. Leaf module on purpose: diag/crash.fi reads it while panicking.
+//
+// Test words: `sleepfail=N` panics and `sleepreset=N` triple-faults right after phase N is recorded,
+// `sleepfrom=N` makes the caller start the sleep on core N, `nosleeprec` records nothing (counter-proof).
+profile kernel
+
+import lib.kstate
+import diag.cmdopt
+import diag.wdtmark
+
+export {
+    begin, end, mark, fire, active, disk_usable, previous, previous_panicked, name, test_core,
+    NONE, PARK, PREPARE, SAVE, ENTER, WAKE, CPU, PLATFORM, PCI, DEVICES, CORES, NO_CORE
+}
+
+const NONE: u64 = 0
+const PARK: u64 = 1
+const PREPARE: u64 = 2
+const SAVE: u64 = 3
+const ENTER: u64 = 4
+// Written by the wake blob itself (arch/x86_64/smp.s, s3_wake): proof that the firmware jumped to our vector.
+const WAKE: u64 = 5
+const CPU: u64 = 6
+const PLATFORM: u64 = 7
+const PCI: u64 = 8
+const DEVICES: u64 = 9
+const CORES: u64 = 10
+
+const NO_CORE: u64 = 255
+
+static mut in_sleep: u64 = 0
+static mut recording: u64 = 0
+static mut current: u64 = 0
+static mut saved: u64 = 0
+static mut fail_at: u64 = 0
+static mut reset_at: u64 = 0
+
+static mut n_none: [u8; 5] = "none\0"
+static mut n_park: [u8; 11] = "park cores\0"
+static mut n_prepare: [u8; 16] = "prepare devices\0"
+static mut n_save: [u8; 11] = "save state\0"
+static mut n_enter: [u8; 15] = "entering sleep\0"
+static mut n_wake: [u8; 16] = "woke: wake blob\0"
+static mut n_cpu: [u8; 19] = "woke: cpu restored\0"
+static mut n_platform: [u8; 18] = "platform restored\0"
+static mut n_pci: [u8; 13] = "pci restored\0"
+static mut n_devices: [u8; 15] = "resume devices\0"
+static mut n_cores: [u8; 14] = "restart cores\0"
+
+fn name(p: u64) -> u64 {
+    if p == PARK { return (&n_park[0]) as u64 }
+    if p == PREPARE { return (&n_prepare[0]) as u64 }
+    if p == SAVE { return (&n_save[0]) as u64 }
+    if p == ENTER { return (&n_enter[0]) as u64 }
+    if p == WAKE { return (&n_wake[0]) as u64 }
+    if p == CPU { return (&n_cpu[0]) as u64 }
+    if p == PLATFORM { return (&n_platform[0]) as u64 }
+    if p == PCI { return (&n_pci[0]) as u64 }
+    if p == DEVICES { return (&n_devices[0]) as u64 }
+    if p == CORES { return (&n_cores[0]) as u64 }
+    return (&n_none[0]) as u64
+}
+
+fn read_test_words(state: u64) {
+    var w_fail: [u8; 10] = "sleepfail\0"
+    var w_reset: [u8; 11] = "sleepreset\0"
+    fail_at = cmdopt.number(state, (&w_fail[0]) as u64, NONE)
+    reset_at = cmdopt.number(state, (&w_reset[0]) as u64, NONE)
+}
+
+// Opens a sleep. False with `nosleeprec`: the test hooks still fire, nothing is recorded.
+fn begin(state: u64) -> bool {
+    var w_off: [u8; 11] = "nosleeprec\0"
+    read_test_words(state)
+    in_sleep = 1
+    current = NONE
+    recording = 0
+    if cmdopt.has(state, (&w_off[0]) as u64) {
+        return false
+    }
+    saved = wdtmark.snapshot()
+    recording = 1
+    return true
+}
+
+// Closes a sleep the machine came out of: the CMOS record is what it was before.
+fn end() {
+    if recording != 0 {
+        wdtmark.restore(saved)
+    }
+    in_sleep = 0
+    recording = 0
+    current = NONE
+}
+
+// Zero-limit IDT plus a breakpoint: the CPU cannot deliver it and resets, like any triple fault.
+fn triple_fault() {
+    var idtr: [u64; 2] = [0 as u64; 2]
+    asm("lidt [rax]\nint3", in("rax") (&idtr[0]) as u64, clobber("memory"))
+}
+
+fn fire(p: u64) {
+    if in_sleep == 0 || p == NONE {
+        return
+    }
+    if p == fail_at {
+        asm("ud2")
+    }
+    if p == reset_at {
+        triple_fault()
+    }
+}
+
+// The step the machine enters now. CMOS is cheap to write and not flash.
+fn mark(p: u64) {
+    if in_sleep == 0 {
+        return
+    }
+    current = p
+    if recording != 0 {
+        wdtmark.mark(wdtmark.ST_SLEEP, p)
+    }
+    fire(p)
+}
+
+// The recorded phase of the running sleep, NONE outside of one.
+fn active() -> u64 {
+    if recording == 0 {
+        return NONE
+    }
+    return current
+}
+
+// Between entering the sleep and the drivers being back, a disk write hangs or faults.
+fn disk_usable() -> bool {
+    return current < ENTER || current >= CORES
+}
+
+// Phase in which the previous boot died, NONE if it did not die in a sleep.
+fn previous() -> u64 {
+    let st: u64 = wdtmark.prev_state()
+    if st != wdtmark.ST_SLEEP && st != wdtmark.ST_PANIC {
+        return NONE
+    }
+    let p: u64 = wdtmark.prev_info()
+    if p > CORES {
+        return NONE
+    }
+    return p
+}
+
+fn previous_panicked() -> bool {
+    return wdtmark.prev_state() == wdtmark.ST_PANIC
+}
+
+// Test word `sleepfrom=N`: the core the caller shall sit on before the sleep path moves it to the boot core.
+fn test_core(state: u64) -> u64 {
+    var w_from: [u8; 10] = "sleepfrom\0"
+    return cmdopt.number(state, (&w_from[0]) as u64, NO_CORE)
+}

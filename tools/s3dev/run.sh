@@ -116,7 +116,7 @@ lauf() {
         sleep 0.4
         echo 'sendkey a' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         for i in $(seq 1 300); do
-            n=$(grep -ac 's3: smp zyklus=' "$L" 2>/dev/null)
+            n=$(grep -ac 's3: smp cycle=' "$L" 2>/dev/null)
             [ "${n:-0}" -ge "$c" ] && break
             kill -0 "$pid" 2>/dev/null || break
             sleep 0.2
@@ -142,7 +142,7 @@ num "USB: a key typed after the wake-up arrived" "$(keys_ok "$L")" eq "$CYCLES"
 num "network: the card came back, link up" "$(cnt "$L" 's3: dev net da=1 resume=1 link=1')" eq "$CYCLES"
 num "network: it receives again (ARP reply from the gateway)" "$(rx_ok "$L")" eq "$CYCLES"
 num "audio: the controller and the codec graph are set up again" "$(cnt "$L" 's3: dev hda da=1 resume=1')" eq "$CYCLES"
-num "every sleep returned rc=0" "$(cnt "$L" 's3: smp zyklus=[0-9] rc=0')" eq "$CYCLES"
+num "every sleep returned rc=0" "$(cnt "$L" 's3: smp cycle=[0-9] rc=0')" eq "$CYCLES"
 num "return code of the machine (isa-debug-exit)" "$RC" eq 21
 
 if [ "${S3DEV_ONLY:-}" != "tsc" ] && [ -n "${S3DEV_ONLY1:-}" ]; then echo "S3DEV: $pass OK, $fail FAIL (only machine 1)"; exit 0; fi
@@ -152,7 +152,7 @@ L="$TMPD/l-deva.txt"
 num "the VM really slept" "$(echo "$STATES" | tr '|' '\n' | grep -ac suspended)" eq "$CYCLES"
 num "AHCI: resume ok" "$(cnt "$L" 's3: dev ahci da=1 resume=1')" eq "$CYCLES"
 num "AHCI: the first sectors read back with the same checksum" "$(cnt "$L" 's3: dev ahci da=1 resume=1 same=1')" eq "$CYCLES"
-num "every sleep returned rc=0" "$(cnt "$L" 's3: smp zyklus=[0-9] rc=0')" eq "$CYCLES"
+num "every sleep returned rc=0" "$(cnt "$L" 's3: smp cycle=[0-9] rc=0')" eq "$CYCLES"
 
 echo "== 3. counter-check s3nohooks: the same reset, no resume hooks =="
 lauf nohooks "$TMPD/h.img" 1
@@ -178,7 +178,7 @@ num "no panic" "$(cnt "$L" 'panic')" eq 0
 num "NVMe: the first sectors read back with the same checksum" "$(cnt "$L" 's3: dev nvme da=1 resume=1 same=1')" eq "$CYCLES"
 num "network: the card came back, link up" "$(cnt "$L" 's3: dev net da=1 resume=1 link=1')" eq "$CYCLES"
 num "network: it receives again (ARP reply from the gateway)" "$(rx_ok "$L")" eq "$CYCLES"
-num "every sleep returned rc=0" "$(cnt "$L" 's3: smp zyklus=[0-9] rc=0')" eq "$CYCLES"
+num "every sleep returned rc=0" "$(cnt "$L" 's3: smp cycle=[0-9] rc=0')" eq "$CYCLES"
 num "return code of the machine (isa-debug-exit)" "$RC" eq 21
 
 fi
@@ -194,7 +194,7 @@ num "USB: controller came back" "$(cnt "$L" 's3: dev usb da=1 resume=1')" eq "$C
 num "usbnet: the card is there and ready after every resume" "$(cnt "$L" 's3: dev usbnet da=1 resume=1')" eq "$CYCLES"
 num "usbnet: the card was attached again after every wake-up" "$(cnt "$L" 'nethot: usbnet attached')" eq "$CYCLES"
 num "no panic" "$(cnt "$L" 'panic')" eq 0
-num "every sleep returned rc=0" "$(cnt "$L" 's3: smp zyklus=[0-9] rc=0')" eq "$CYCLES"
+num "every sleep returned rc=0" "$(cnt "$L" 's3: smp cycle=[0-9] rc=0')" eq "$CYCLES"
 num "return code of the machine (isa-debug-exit)" "$RC" eq 21
 echo "== 5b. counter-check s3nohooks with the same machine: no re-attach =="
 mkimg "$TMPD/k" "$TMPD/uh.img" "$WORDS nvme usbpoll s3nohooks" || bad "boot disk (usbnet nohooks)"

@@ -72,7 +72,7 @@ lauf() {
         sleep 2   # a real sleep of a few seconds, so the clock has something to catch up
         echo system_wakeup | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         for i in $(seq 1 100); do
-            n=$(grep -ac 's3: kern nach' "$L" 2>/dev/null)
+            n=$(grep -ac 's3: core after' "$L" 2>/dev/null)
             [ "${n:-0}" -ge $((c * smp)) ] && break
             kill -0 "$pid" 2>/dev/null || break
             sleep 0.2
@@ -82,9 +82,9 @@ lauf() {
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; RC=$?
 }
 
-# field of the c-th 's3: kern <tag> <core> ...' line
+# field of the c-th 's3: core <tag> <core> ...' line
 core_val() { # log tag cycle core key
-    tr -d '\r' < "$1" | grep -a "^s3: kern $2 $4 " | sed -n "$3p" | grep -oE " $5=[0-9]+" | head -1 | sed 's/.*=//'
+    tr -d '\r' < "$1" | grep -a "^s3: core $2 $4 " | sed -n "$3p" | grep -oE " $5=[0-9]+" | head -1 | sed 's/.*=//'
 }
 
 for smp in 2 4; do
@@ -95,14 +95,14 @@ for smp in 2 4; do
     num "kernel parked the other cores (online=1)" "$(grep -ac 's3: cores parked online=1' "$L")" eq "$CYCLES"
     num "kernel brought them back (online=$smp)" "$(grep -ac "s3: cores back online=$smp\$" "$L")" eq "$CYCLES"
     num "no refusal (cores not parked)" "$(grep -ac 's3: cores not parked' "$L")" eq 0
-    num "every sleep returned rc=0" "$(grep -ac 's3: smp zyklus=[0-9] rc=0' "$L")" eq "$CYCLES"
+    num "every sleep returned rc=0" "$(grep -ac 's3: smp cycle=[0-9] rc=0' "$L")" eq "$CYCLES"
     allgrow=1; detail=""
     for c in $(seq 1 "$CYCLES"); do
         for k in $(seq 0 $((smp-1))); do
-            tv=$(core_val "$L" vor "$c" "$k" ticks); tn=$(core_val "$L" nach "$c" "$k" ticks)
-            iv=$(core_val "$L" vor "$c" "$k" idle); in_=$(core_val "$L" nach "$c" "$k" idle)
-            sv=$(core_val "$L" vor "$c" "$k" sw); sn=$(core_val "$L" nach "$c" "$k" sw)
-            on=$(core_val "$L" nach "$c" "$k" online)
+            tv=$(core_val "$L" before "$c" "$k" ticks); tn=$(core_val "$L" after "$c" "$k" ticks)
+            iv=$(core_val "$L" before "$c" "$k" idle); in_=$(core_val "$L" after "$c" "$k" idle)
+            sv=$(core_val "$L" before "$c" "$k" sw); sn=$(core_val "$L" after "$c" "$k" sw)
+            on=$(core_val "$L" after "$c" "$k" online)
             # the boot core's idle counter stays 0 (it runs the kernel, not an idle loop) -- its ticks must grow
             idleok=1; [ "$k" != 0 ] && { [ -z "$iv" ] || [ -z "$in_" ] || [ "$in_" -le "$iv" ]; } && idleok=0
             minup=$AP_MIN_TICKS; [ "$k" = 0 ] && minup=$BSP_MIN_TICKS
@@ -114,7 +114,7 @@ for smp in 2 4; do
         done
     done
     for k in $(seq 1 $((smp-1))); do
-        t1=$(core_val "$L" vor 1 "$k" ticks); t3=$(core_val "$L" nach "$CYCLES" "$k" ticks)
+        t1=$(core_val "$L" before 1 "$k" ticks); t3=$(core_val "$L" after "$CYCLES" "$k" ticks)
         { [ -n "$t1" ] && [ -n "$t3" ] && [ "$t3" -ge $((t1 + AP_TOTAL_PER_CYCLE * CYCLES)) ]; } || { allgrow=0; detail="$detail [core $k total ticks $t1->$t3]"; }
     done
     [ "$allgrow" = 1 ] && ok "every core runs after each wake-up (boot core >= $BSP_MIN_TICKS ticks, idle cores >= $AP_MIN_TICKS ticks at their 10 Hz halted rate, idle turns grew, all online, total growth over all cycles)" \
@@ -130,10 +130,10 @@ echo "== 3. counter-check s3nostart: cores parked and NOT started again =="
 lauf "nostart" "$TMPD/n.img" 2 1
 L="$TMPD/l-nostart.txt"
 num "slept" "$(echo "$STATES" | tr '|' '\n' | grep -ac suspended)" ge 1
-tv=$(core_val "$L" vor 1 1 ticks); tn=$(core_val "$L" nach 1 1 ticks)
+tv=$(core_val "$L" before 1 1 ticks); tn=$(core_val "$L" after 1 1 ticks)
 if [ -n "$tn" ] && [ -n "$tv" ] && [ "$tn" -lt $((tv + AP_MIN_TICKS + 1)) ]; then ok "the check catches it: core 1 did not tick ($tv -> $tn)"
 else bad "counter-check: core 1 ticks $tv -> $tn (expected no growth)"; fi
-on=$(core_val "$L" nach 1 1 online)
+on=$(core_val "$L" after 1 1 online)
 [ "$on" = 0 ] && ok "and it is still reported offline" || bad "core 1 online=$on after s3nostart (expected 0)"
 
 echo

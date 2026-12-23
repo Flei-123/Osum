@@ -20,6 +20,8 @@ import pwr.s3dev
 import pwr.s3rec
 import pwr.s3rtc
 import pwr.pwr
+import pwr.sleepphase
+import pwr.acpisleep
 import sched.time
 import libc.regio
 
@@ -416,12 +418,15 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
         }
         s3rec.set(s3rec.RTC_ARMED, 1)
     }
+    sleepphase.mark(sleepphase.PREPARE)
     s3dev.prepare(state)
+    acpisleep.prepare(state)
     time.suspend_mark(state)
     if !kstate.mode_on(state, words_sleep.M_S3NOBILD) {
         pwr.blank_standby(state)
     }
     asm("cli")
+    sleepphase.mark(sleepphase.SAVE)
     vbe_save(buf)
     kbc_save(buf)
     // Switch to kernel CR3 (< 4 GiB) before s3_save: s3_prot32 loads CR3 with a 32-bit movl,
@@ -436,6 +441,7 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
     asm("call rax", in("rax") save, in("rdi") ctx, out("rax") & rc,
         clobber("memory"))
     if rc == 0 {
+        sleepphase.mark(sleepphase.ENTER)
         asm("wbinvd")
         clear_wak(evta)
         clear_wak(evtb)
@@ -462,6 +468,8 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
     }
 
     serial.init()
+    sleepphase.fire(sleepphase.WAKE)
+    sleepphase.mark(sleepphase.CPU)
     let t1: u64 = apic.tsc()
     let wake_sts: u64 = arch.dev_in16((evta & 0xFFFF) as u16) as u64
     s3rec.set(s3rec.WAKE_STS, wake_sts)
@@ -505,6 +513,7 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
     serial.puts((&s_us[0]) as u64)
     serial.nl()
 
+    sleepphase.mark(sleepphase.PLATFORM)
     let lost: u64 = pci_lost(state, buf + 0x1000, npci)
     let pci_bad: u64 = pci_restore(state, buf + 0x1000, npci)
     s3rec.set(s3rec.PCI_LOST, lost)
@@ -517,6 +526,7 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
     serial.dec(pci_bad)
     serial.nl()
 
+    sleepphase.mark(sleepphase.PCI)
     var image: u64 = 0
     let dispi_after: u64 = dispi_rd(4)
     if gfx.ready(state) {
@@ -604,7 +614,9 @@ fn cycle(state: u64, nr: u64, broken: bool, buf: u64, frame: u64, wake_secs: u64
         serial.puts((&s_ms[0]) as u64)
         serial.nl()
     }
+    sleepphase.mark(sleepphase.DEVICES)
     s3dev.resume(state, kstate.mode_on(state, words_sleep.M_S3LOSS))
+    acpisleep.finish(state)
     if !kstate.mode_on(state, words_sleep.M_S3NOBILD) {
         pwr.unblank(state)
     }
@@ -620,7 +632,7 @@ const R_PARK: u64 = 5
 const R_RESUME: u64 = 6
 
 fn cores_report(state: u64, tag: u64) {
-    var s_k: [u8; 11] = "s3: kern \0\0"
+    var s_k: [u8; 11] = "s3: core \0\0"
     var s_on: [u8; 9] = " online=\0"
     var s_ti: [u8; 8] = " ticks=\0"
     var s_id: [u8; 7] = " idle=\0"
@@ -671,8 +683,8 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
         mmframe.frame_free_run(state, buf, BUF_FRAMES)
         return R_NOMEM_S3
     }
-    var s_vor: [u8; 5] = "vor\0\0"
-    var s_nach: [u8; 7] = "nach\0\0\0"
+    var s_before: [u8; 7] = "before\0"
+    var s_after: [u8; 6] = "after\0"
     var s_pk: [u8; 26] = "s3: cores parked online=\0\0"
     var s_pn: [u8; 24] = "s3: cores not parked\0\0\0\0"
     var s_wk: [u8; 24] = "s3: cores back online=\0\0"
@@ -680,7 +692,7 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
     let cores: u64 = cpu.count(state)
     s3rec.set(s3rec.CORES_BEFORE, cpu.online_count(state))
     if multi {
-        cores_report(state, (&s_vor[0]) as u64)
+        cores_report(state, (&s_before[0]) as u64)
         if !smp.park_all(state) {
             serial.puts((&s_pn[0]) as u64)
             serial.nl()
@@ -705,6 +717,7 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
         res = R_OK_S3
     }
     if multi {
+        sleepphase.mark(sleepphase.CORES)
         var up: u64 = cpu.online_count(state)
         if !kstate.mode_on(state, words_sleep.M_S3NOSTART) {
             up = smp.unpark_all(state)
@@ -725,7 +738,7 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
             asm("pause")
             w = w + 1
         }
-        cores_report(state, (&s_nach[0]) as u64)
+        cores_report(state, (&s_after[0]) as u64)
     }
     s3rec.set(s3rec.CORES_AFTER, cpu.online_count(state))
     s3rec.set(s3rec.RESULT, res + 1)
@@ -817,7 +830,7 @@ fn stage_smp(state: u64) {
     if !kstate.mode_on(state, words_sleep.M_S3SMP) {
         return
     }
-    var s_z: [u8; 17] = "s3: smp zyklus=\0\0"
+    var s_z: [u8; 15] = "s3: smp cycle=\0"
     var s_r: [u8; 6] = " rc=\0\0"
     var wake_secs: u64 = 0
     if kstate.mode_on(state, modeadhoc.M_S3RTC) {

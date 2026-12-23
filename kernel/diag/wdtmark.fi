@@ -1,43 +1,68 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Four CMOS bytes that say how the machine was doing when it was last alive: magic, state, info, checksum.
 profile kernel
 
 import diag.cmosnv
 
-export { load, mark, prev_state, prev_info, ST_NONE, ST_CLEAN, ST_ARMED, ST_FREEZE, ST_PLANTED, ST_PANIC }
+export { load, mark, snapshot, restore, prev_state, prev_info, ST_NONE, ST_CLEAN, ST_ARMED, ST_FREEZE, ST_PLANTED, ST_PANIC, ST_SLEEP }
 
 const CM_MAGIC: u64 = cmosnv.WDT_BASE
 const CM_STATE: u64 = cmosnv.WDT_BASE + 1
 const CM_INFO: u64 = cmosnv.WDT_BASE + 2
 const CM_CHECK: u64 = cmosnv.WDT_BASE + 3
 const MAGIC: u64 = 0x5C
+const BYTE: u64 = 255
+const NO_RECORD: u64 = 0x10000
 
 const ST_NONE: u64 = 255
 const ST_CLEAN: u64 = 0
 const ST_ARMED: u64 = 1
 const ST_FREEZE: u64 = 2
 const ST_PLANTED: u64 = 3
+// info = the sleep phase of pwr/sleepphase.fi, 0 for a panic outside of a sleep.
 const ST_PANIC: u64 = 4
+// In a standby; info = sleep phase. arch/x86_64/smp.s (s3_wake) writes this record too.
+const ST_SLEEP: u64 = 5
 
 static mut p_state: u64 = 255
 static mut p_info: u64 = 0
 
+// Repeated as an immediate in arch/x86_64/smp.s (WAKE_CHECK).
 fn check_of(st: u64, info: u64) -> u64 {
-    return (MAGIC + st * 5 + info * 3 + 0x21) & 255
+    return (MAGIC + st * 5 + info * 3 + 0x21) & BYTE
+}
+
+// The stored record as (state << 8 | info), NO_RECORD if there is no valid one.
+fn record() -> u64 {
+    if cmosnv.read(CM_MAGIC) != MAGIC {
+        return NO_RECORD
+    }
+    let st: u64 = cmosnv.read(CM_STATE)
+    let info: u64 = cmosnv.read(CM_INFO)
+    if cmosnv.read(CM_CHECK) != check_of(st, info) || st > ST_SLEEP {
+        return NO_RECORD
+    }
+    return (st << 8) | info
 }
 
 fn load() {
     p_state = ST_NONE
     p_info = 0
-    if cmosnv.read(CM_MAGIC) != MAGIC {
+    let rec: u64 = record()
+    if rec == NO_RECORD {
         return
     }
-    let st: u64 = cmosnv.read(CM_STATE)
-    let info: u64 = cmosnv.read(CM_INFO)
-    if cmosnv.read(CM_CHECK) != check_of(st, info) || st > ST_PANIC {
-        return
+    p_state = rec >> 8
+    p_info = rec & BYTE
+}
+
+// What restore() takes back; an invalid record restores as clean.
+fn snapshot() -> u64 {
+    let rec: u64 = record()
+    if rec == NO_RECORD {
+        return ST_CLEAN << 8
     }
-    p_state = st
-    p_info = info
+    return rec
 }
 
 fn prev_state() -> u64 {
@@ -53,4 +78,8 @@ fn mark(st: u64, info: u64) {
     cmosnv.write(CM_STATE, st)
     cmosnv.write(CM_INFO, info)
     cmosnv.write(CM_CHECK, check_of(st, info))
+}
+
+fn restore(rec: u64) {
+    mark(rec >> 8, rec & BYTE)
 }
