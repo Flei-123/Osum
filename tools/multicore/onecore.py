@@ -7,16 +7,17 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 
 BUFFER = re.compile(
-    r"state\s*\+\s*kstate\.("
+    # Offsets live in kstate or one of its region modules (ksfs, ksio, ...).
+    r"state\s*\+\s*ks\w+\.("
     r"NAME_OFF|BLOCK_OFF|EARG_OFF|FS_OFF|OFS3_OFF|LOAD_OFF|CONSOLE_OFF"
     r")")
 
-LOCK = re.compile(r"\benter\(state\)|\bfs\.enter\(|atomic\.lock_take\("
+LOCK = re.compile(r"\benter\(state\)|\block_only\(state\)|\bfs\.enter\(|atomic\.lock_take\("
                     r"|serial\.zeile_an\("
                     r"|stage_on\(|stage_if_|table_on\(|stage_of\(")
 
 BASISZUGRIFF = re.compile(
-    r"fn (\w+)\(state: u64\) -> u64 \{\s*\n\s*return state \+ kstate\.(\w+_OFF)")
+    r"fn (\w+)\(state: u64\) -> u64 \{\s*\n\s*return state \+ ks\w+\.(\w+_OFF)")
 def buffer2(zugriff):
     return re.compile(r"\b%s\(state\)\s*\+\s*([A-Z][A-Z0-9_]*)" % zugriff)
 
@@ -113,6 +114,11 @@ def main(argv):
             print("   %-24s %-22s %s" % (k, f, ",".join(p)))
             print("      %s" % MITWISSEN[(k, f)])
         print()
+    if not locked and not open_2:
+        # No summary line at all, so the gate turns red instead of counting 0.
+        print("onecore: no shared-buffer use found, the patterns are outdated",
+              file=sys.stderr)
+        return 1
     dat_open = sorted(set(k for k, _, _ in open_2))
     print("single core locked=%d open=%d cowitness=%d files=%s"
           % (len(locked), len(open_2), len(mitwissen),
