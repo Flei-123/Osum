@@ -16,7 +16,15 @@ System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` s
   runs the 30 s safety cap; word `s2hold` lifts the cap = real standby); devices come back through the S3 resume hooks (`s3dev.fi`).
 - `s2rec.fi` holds the counters shown in `/proc/sleep` (`fs/procsleep.fi`).
 
-Gates: `s2idle` (this mode, `tools/s2idle/run.sh` + `lid.sh`), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`.
+- `acpisleep.fi` runs the firmware hooks `\_PTS` / `\_WAK` around S3.
+- A death inside a sleep is found at the next boot (`sleepmode.recorded` wraps both modes): `sleepphase.fi` keeps the
+  step in CMOS (also written by the wake blob, `arch/x86_64/smp.s`), `sleepreport.fi` puts the sleeping kernel's log
+  into the RAM bands of `diag/crash.fi` and prints the verdict. Read it in `/proc/s3` (`prev_phase`, `prev_panic`)
+  and `/var/crash/<n>.txt`. While drivers are quiesced a panic report stays in RAM and is filed by the next boot.
+  A power cycle loses the RAM bands; only the CMOS phase is left then. Test words: see `sleepphase.fi`.
+
+Gates: `s2idle` (this mode, `tools/s2idle/run.sh` + `lid.sh`), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`,
+`sleeprec` (the record).
 
 Idle states (ACPI `_CST`):
 - `cstparse.fi` reads `_CST` at the `S_POWER` init stage (`init/stage_power.fi`); `cpuvendor.fi` holds the CPUID
