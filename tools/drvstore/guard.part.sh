@@ -10,9 +10,17 @@ gpkg() {
     mkdir -p "$D/$set"
     python3 tools/drvstore/mkpkg.py build "$D/$set" --module "$D/$module.omod" "$@" > /dev/null
 }
-# image name, then package sets or mkfs entries
+gscript() { printf '%s\n' "${@:2}" > "$D/g-$1.sh"; }
+gscript list "echo ==G==" "cat /proc/drivers" "drvctl list" "echo ==END=="
+gscript retry "echo ==G==" "drvctl retry hangdemo" "drvctl retry edudemo" "echo ==END=="
+gscript unlock "echo ==G==" "drvctl load edudemo" "drvctl retry edudemo" "cat /proc/drivers" "echo ==END=="
+gscript up "echo ==UP==" "sleep 300"
+gscript settle "echo ==UP==" "sleep 45" "echo ==SETTLED==" "sleep 300"
+gscript loose "echo ==G==" "drvctl retry auxdemo" "echo ==END=="
+
+# image name, then package sets or mkfs entries; every guest script is on board
 gimg() {
-    local img=$1 files="" p f; shift
+    local img=$1 files="" a p f; shift
     for a in "$@"; do
         case $a in
             /*) files="$files $a" ;;
@@ -22,42 +30,27 @@ gimg() {
                done ;;
         esac
     done
-    mkimg "$img" $files "/t/g.sh=$D/g-list.sh"
+    for f in list retry unlock up settle loose; do files="$files /t/g-$f.sh=$D/g-$f.sh"; done
+    mkimg "$img" $files
 }
-gscript() { printf '%s\n' "${@:2}" > "$D/g-$1.sh"; }
-# run $2 works on the disk of image $1 with guest script $3; the disk is carried over to the next run
-gdisk() {
-    bash tools/mkfsfi/mkfs.sh put "$D/d-$1.img" /t/g.sh "$D/g-$3.sh" > "$D/put-$2.txt" 2>&1 || bad "script for run $2"
-    cp "$D/d-$1.img" "$D/d-$2.img"
-}
-gdone() {
-    cp "$D/d-$2.img" "$D/d-$1.img"
-    tr -cd '\11\12\15\40-\176' < "$D/o-$2.txt" > "$D/$2.klar"
-}
-# boot to the orderly shutdown at the end of the guest script
+# one boot of the disk of image $1 as run $2 with guest script $3, to the orderly shutdown at its end
 gboot() {
-    gdisk "$@"
-    SCRIPT=/t/g.sh runvm "$2" "" $GUARD_EDU
-    gdone "$1" "$2"
+    cp "$D/d-$1.img" "$D/d-$2.img"
+    SCRIPT="/t/g-$3.sh" runvm "$2" "" $GUARD_EDU
+    cp "$D/d-$2.img" "$D/d-$1.img"
 }
 # like gboot, but pull the plug as soon as the serial log shows $4
 gkill() {
-    gdisk "$1" "$2" "$3"
+    cp "$D/d-$1.img" "$D/d-$2.img"
     : > "$D/o-$2.txt"
-    SCRIPT=/t/g.sh vm "$2" "" $GUARD_EDU &
+    SCRIPT="/t/g-$3.sh" vm "$2" "" $GUARD_EDU &
     local pid=$!
     while kill -0 $pid 2>/dev/null && ! grep -qaF -- "$4" "$D/o-$2.txt"; do sleep 0.2; done
     kill $pid 2>/dev/null
     wait $pid 2>/dev/null
-    gdone "$1" "$2"
+    cp "$D/d-$2.img" "$D/d-$1.img"
+    tr -cd '\11\12\15\40-\176' < "$D/o-$2.txt" > "$D/$2.klar"
 }
-
-gscript list "echo ==G==" "cat /proc/drivers" "drvctl list" "echo ==END=="
-gscript retry "echo ==G==" "drvctl retry hangdemo" "drvctl retry edudemo" "echo ==END=="
-gscript unlock "echo ==G==" "drvctl load edudemo" "drvctl retry edudemo" "cat /proc/drivers" "echo ==END=="
-gscript up "echo ==UP==" "sleep 300"
-gscript settle "echo ==UP==" "sleep 45" "echo ==SETTLED==" "sleep 300"
-gscript loose "echo ==G==" "drvctl retry auxdemo" "echo ==END=="
 
 # 1) a driver that hangs inside the bind, next to a healthy one that returned moments before
 gpkg gset-hang edudemo --name edudemo --match "pci 1b36:0005" --rights mmio
@@ -118,7 +111,7 @@ gimg gnorec gset-ok /var/lib/ "/var/lib/drvguard=$D/deny"
 gboot gnorec r1 list
 has "$D/r1.klar" "drvguard: not bound, attempt cannot be recorded edudemo" "norecord: refusal is logged"
 hasnot "$D/r1.klar" "edudemo: ven" "norecord: the module never ran"
-has "$D/r1.klar" "attempt-not-recorded" "norecord: /proc/drivers names the reason"
+has "$D/r1.klar" "drv=edudemo src=store bind=failed rc=28" "norecord: /proc/drivers shows the refused bind"
 has "$D/r1.klar" "==END==" "norecord: the system comes up"
 
 # 5) app driver modules (drvloose) use the same guard
@@ -131,7 +124,7 @@ has "$D/l2.klar" "drvguard: locked after a hang, drvctl retry allows auxdemo" "l
 has "$D/l2.klar" "load auxdemo released" "loose: retry releases it"
 
 # counter-proof: a kernel that records nothing loops forever
-mkdir -p "$D/mut" && cp -a tools lib kernel assets boot firn.toolchain "$D/mut/" 2>/dev/null
+mkdir -p "$D/mut" && cp -a tools lib kernel assets boot editions firn.toolchain "$D/mut/" 2>/dev/null
 ln -s "$PWD/vendor" "$D/mut/vendor"
 sed -i 's/if record_attempt(state, name) \&\& commit(state) {/if true {/' "$D/mut/kernel/bus/drvguard.fi"
 if ! grep -q 'if true {' "$D/mut/kernel/bus/drvguard.fi"; then
