@@ -114,8 +114,8 @@ lauf "$TMPD/neu.mb" "osum nokbd" "$TMPD/1neu.txt" \
 rc=$?
 [ "$rc" -eq 21 ] && ok "the new kernel reaches the end (21)" \
                  || bad "the new kernel ends with $rc instead of 21"
-hat "$TMPD/1neu.txt" "rootsel: nvme -- WURZEL" \
-    "DER NEUE KERN nimmt den NVMe-Riegel als Wurzel"
+hat "$TMPD/1neu.txt" "rootsel: nvme -- ROOT" \
+    "the new kernel takes the NVMe stick as root"
 hat "$TMPD/1neu.txt" "osum: mount=1" "und haengt sie ein"
 hat "$TMPD/1neu.txt" "sh:1" "und /bin/sh liegt darin"
 hat "$TMPD/1neu.txt" "osum: sh exit=0" "und die Shell laeuft und endet sauber"
@@ -133,8 +133,8 @@ lauf "$TMPD/neu.mb" "osum nokbd" "$TMPD/2.txt" \
     -device "ide-hd,drive=d1,bus=a0.0"
 hat "$TMPD/2.txt" "rootsel: nvme -- no root on it" \
     "die LEERE NVMe-Platte wird abgelehnt, obwohl sie zuerst drankommt"
-hat "$TMPD/2.txt" "rootsel: ahci -- WURZEL" \
-    "und die AHCI-Platte mit dem System gewinnt"
+hat "$TMPD/2.txt" "rootsel: ahci -- ROOT" \
+    "and the AHCI disk holding the system wins"
 hat "$TMPD/2.txt" "osum: mount=1" "eingehaengt"
 
 # =====================================================================
@@ -164,7 +164,7 @@ hat "$TMPD/4.txt" "1000:0060" "und mit SEINEN NUMMERN genannt"
 hat "$TMPD/4.txt" "MegaRAID" "und mit seinem NAMEN"
 hat "$TMPD/4.txt" 'set BIOS "SATA Mode" to AHCI' \
     "und es steht daneben, was zu tun ist"
-hat "$TMPD/4.txt" "SD/eMMC-Regler" "der SD-Regler ebenfalls"
+hat "$TMPD/4.txt" "SD/eMMC controller" "the SD controller too"
 hat "$TMPD/4.txt" "blkdev: reihenfolge: nvme > ahci > ide" \
     "und die Reihenfolge, in der gesucht wird, steht in EINER Zeile"
 
@@ -221,9 +221,10 @@ else
     bad "the scan codes are wrong -- expected: $ERWARTET"
     grep -a 'ehci: codes' "$TMPD/6.txt" | sed 's/^/        /'
 fi
-p=$(wert "$TMPD/6.txt" 'polls=[0-9]+')
+# Anchored to the EHCI summary: other HID drivers print their own "polls=" later.
+p=$(wert "$TMPD/6.txt" 'reports=[0-9]+  polls=[0-9]+')
 [ "${p:-0}" -ge 500 ] && ok "the endpoint was polled $p times (no vector of its own)" \
-                      || bad "zu wenige Abfragen: ${p:-0}"
+                      || bad "too few polls: ${p:-0}"
 
 # =====================================================================
 echo "== 6b. TWO devices on the same controller -- keyboard AND stick =="

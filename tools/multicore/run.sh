@@ -75,7 +75,8 @@ for l in s.split("\n"):
 if cur: funcs[cur]=body
 m=re.search(r"^export \{(.*?)^\}", s, re.S|re.M)
 exp=set(t.strip() for t in re.split(r"[,\s]+", m.group(1)) if re.match(r"^[a-zA-Z_]\w*$", t.strip()))
-def enter(f): return "enter(state)" in "\n".join(funcs.get(f,[]))
+# lock_only takes the same L_FS lock as enter, just without a journal transaction.
+def enter(f): return any(w in "\n".join(funcs.get(f,[])) for w in ("enter(state)", "lock_only(state)"))
 def roh(f):
     return bool(re.search(r"buf_(in|dt|bm|sb|ib|i2)\(|ofsj\.(read|write)\(|blk\.(read|write)\(",
                           "\n".join(funcs.get(f,[]))))
@@ -236,7 +237,7 @@ if [ "$(w_exc $L)" -ge 1 ]; then
 else
     bad "without the latch NOTHING happens -- then section 8 does not measure the latch"
 fi
-grep -qa 'ART 3' $L && ok "and in a task of kind 3 (K_USER, so ring 3)" \
+grep -qa 'KIND 3' $L && ok "and in a task of kind 3 (K_USER, so ring 3)" \
     || bad "the break hits no ring 3 task -- then it is a different bug"
 
 echo
@@ -281,7 +282,7 @@ echo
 echo "== 12. ROUND MERGE-6: the remaining single-core leftovers, counted at the source =="
 #
 EK_SOLL=${EK_SOLL:-67}
-ek=$(python3 tools/multicore/onecore.py | sed -n 's/.*offen=\([0-9]*\).*/\1/p')
+ek=$(python3 tools/multicore/onecore.py | sed -n 's/.* open=\([0-9]*\).*/\1/p')
 if [ -n "$ek" ] && [ "$ek" -le "$EK_SOLL" ] 2>/dev/null; then
     ok "functions with a data-page buffer without a lock word: $ek (contract: at most $EK_SOLL)"
 else
