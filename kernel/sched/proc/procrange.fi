@@ -16,6 +16,8 @@ import sched.proc.procspace
 fn release_slots(state: u64, pt: u64, from: u64, to: u64) -> u64 {
     var freed: u64 = 0
     var s: u64 = from
+    // demand_lock first: a fault on another CPU must not rewrite an entry between our read and our clear.
+    mmlock.demand_lock(state)
     let flags: u64 = mmlock.mm_lock(state)
     var frame_flags: u64 = mmframe.lock(state)
     while s < to {
@@ -47,6 +49,7 @@ fn release_slots(state: u64, pt: u64, from: u64, to: u64) -> u64 {
     }
     mmframe.unlock(state, frame_flags)
     mmlock.mm_unlock(state, flags)
+    mmlock.demand_unlock(state)
     return freed
 }
 
@@ -307,9 +310,26 @@ fn commit_run(state: u64, i: u64, base: u64, pages: u64, readable: bool, writabl
     return 0
 }
 
+// Holding demand_lock across the tile keeps fork from turning a page into a shared one between the check and the zeroing
+// (the child would then read zeroes).
+fn zero_tile(state: u64, i: u64, pt: u64, from: u64, to: u64) {
+    mmlock.demand_lock(state)
+    var k: u64 = from
+    while k < to {
+        var e: u64 = procpt.read_entry(pt, k)
+        if procspace.is_anon_cow(e) {
+            e = procspace.break_anon_cow(state, i, pt, k, e)
+        }
+        if (e & procbase.PAGE_PRESENT) != 0 && (e & procbase.PAGE_SHARED) == 0 {
+            procpt.zero_frame(e & procbase.ADDR_MASK)
+        }
+        k = k + 1
+    }
+    mmlock.demand_unlock(state)
+}
+
 fn zero_run(state: u64, i: u64, base: u64, pages: u64) {
     let end: u64 = base + pages * 4096
-    var moved: bool = false
     var a: u64 = base
     while a < end {
         var pt: u64 = 0
@@ -317,26 +337,8 @@ fn zero_run(state: u64, i: u64, base: u64, pages: u64) {
             pt = procpt.pt_for(state, i, a, false)
         }
         if pt != 0 {
-            let last: u64 = tile_slots(a, end)
-            var k: u64 = procpt.pt_slot(a)
-            while k < last {
-                let e: u64 = procpt.read_entry(pt, k)
-                var z: u64 = e
-                if procspace.is_anon_cow(e) {
-                    mmlock.demand_lock(state)
-                    z = procspace.break_anon_cow(state, i, pt, k, procpt.read_entry(pt, k))
-                    mmlock.demand_unlock(state)
-                    moved = true
-                }
-                if (z & procbase.PAGE_PRESENT) != 0 && (z & procbase.PAGE_SHARED) == 0 {
-                    procpt.zero_frame(z & procbase.ADDR_MASK)
-                }
-                k = k + 1
-            }
+            zero_tile(state, i, pt, procpt.pt_slot(a), tile_slots(a, end))
         }
         a = tile_next(a)
-    }
-    if moved {
-        procspace.tlb_flush_shared(state, i, tlbstat.SITE_RANGE_MOVE)
     }
 }
