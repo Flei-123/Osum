@@ -13,7 +13,7 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 - `wd_scale` – the one place for the system UI scale: `wl_output.scale` (ceil of `uikit/uiscale.fi` percent), `wl_surface.enter`, per-surface buffer scale and the logical <-> pixel conversion. Inside wayd everything is in pixels; requests with sizes/positions (damage, window geometry, positioner, subsurface offset, drag icon offset) and events (configure, popup configure, pointer/touch coordinates) convert at the wire. Gate: `tools/wayland/scale.sh` (`wayscale`). Fractional scales (150 %, 175 %) are rounded up until `wp_fractional_scale_v1` exists (see report 20261220-114513).
 - `wd_seat` – pointer/key events -> wl_input / `wl_dnd` (drag and drop between windows); poll timeout is 2 ms for 300 ms after an input event.
 
-Tests/gates: `tools/deco/run.sh` (one title bar per window), `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox), `tools/wayland/*.sh`, `tools/foot/*`.
+Tests/gates: `tools/winframe/run.sh` (one title bar per window), `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox), `tools/wayland/*.sh`, `tools/foot/*`.
 - `wd_touchwin.fi` / `wl_touch.fi`: wl_seat touch capability, `get_touch`, wl_touch down/motion/up/frame/cancel from E_TOUCH_*; a window gets `WS_TOUCH` only while its client holds a wl_touch (else the window server keeps emulating the mouse). Ungated at the wire level (compiles; synthetic kernel events in `tools/touch/run.sh`).
 - Display path of one commit (`wd_surface.surface_commit` -> `paint_surface`): damage rectangles (`wl_damage`, up to 4 per surface, merged when they touch)
   -> one deferred `WM_BLIT` per rectangle/band (`wl_blit.blit_deferred`) -> one compose (`wd_paint.blit_done`). Frame callbacks (`wl_frame`) are released at

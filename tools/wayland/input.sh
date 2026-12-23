@@ -235,8 +235,8 @@ if [ -n "$FC" ] && [ "$FC" -ge 5 ] && [ "$FC" -le 400 ]; then
 else
     bad "wlin[C]: frame loop cycles='$FC' ('$FL')"
 fi
-has "$(L C | grep -a 'proto:')" "proto: viewport ok deco-mode=2" "wlin[C]: wp_viewporter (get_viewport, set_source/destination) accepted; xdg-decoration answers server_side (2) although the client asked client_side"
-has "$(L C | grep -a 'kdedeco:')" "kdedeco: modes=1 last=2 err=0" "wlin[C]: org_kde_kwin_server_decoration answers server side exactly once and stays silent on request_mode (no request/mode loop)"
+has "$(L C | grep -a 'proto:')" "proto: viewport ok deco-mode=1" "wlin[C]: wp_viewporter (get_viewport, set_source/destination) accepted; xdg-decoration grants the client_side mode (1) the client asked for"
+has "$(L C | grep -a 'kdedeco:')" "kdedeco: modes=2 last=1 err=0" "wlin[C]: org_kde_kwin_server_decoration answers the requested client mode once and stays silent on repeats (no request/mode loop)"
 printf 'screendump %s\n' "$TMPD/sub.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 sleep 3
 CX=$(gx 0 0); CY=$(gy 0 0)
