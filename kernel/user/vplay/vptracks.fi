@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The sound tracks of the open film and the switch between them.
+
+profile app
+
+import media.demux
+import vplay.vpmedia
+import vplay.vpaudio
+import vplay.vpplay
+import vplay.vplang
+import vplay.vptrace
+
+export { MAX_AUDIO, open, count, label, current, choose }
+
+const MAX_AUDIO: u64 = 8
+const LABEL_CAP: u64 = 48
+
+static mut s_track: [i32; 8] = [0; 8]
+static mut s_label: [u8; 384] = [0 as u8; 384]
+static mut s_count: u64 = 0
+static mut s_current: u64 = 0
+static mut t_audio: [u8; 20] = "vplay: audio track=\0"
+
+fn count() -> u64 { return s_count }
+
+fn current() -> u64 { return s_current }
+
+fn label(i: u64) -> u64 {
+    if i >= s_count { return 0 }
+    return (&s_label[(i * LABEL_CAP) as usize]) as u64
+}
+
+// Call after a file was opened.
+fn open() {
+    s_count = 0
+    s_current = 0
+    let at: u64 = vpmedia.media_demux()
+    if at == 0 { return }
+    let dm: *mut demux.Demux = at as *mut demux.Demux
+    var t: i32 = 0
+    while t < demux.demux_ntracks(dm) && s_count < MAX_AUDIO {
+        if demux.demux_track_kind(dm, t) == demux.TK_AUDIO {
+            s_track[s_count as usize] = t
+            if t == vpmedia.media_audio_track() { s_current = s_count }
+            vplang.put_track(dm, t, s_count + 1, (&s_label[(s_count * LABEL_CAP) as usize]) as u64, LABEL_CAP)
+            s_count = s_count + 1
+        }
+        t = t + 1
+    }
+}
+
+// The stream restarts at the same place, so picture and sound stay together.
+fn choose(i: u64) -> bool {
+    if i >= s_count { return false }
+    if i == s_current { return true }
+    let at: u64 = vpplay.position_ms()
+    vpaudio.audio_stop()
+    let ok: bool = vpmedia.media_select_audio(s_track[i as usize])
+    if ok {
+        s_current = i
+        vptrace.say_value((&t_audio[0 as usize]) as u64, i)
+    }
+    vpplay.seek_ms(at)
+    return ok
+}

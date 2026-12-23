@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Draws the current cue over the lower part of the picture: theme text on a theme surface, so it stays
+// readable over any frame in the light and the dark scheme.
+
+profile app
+
+import fuiscene
+import vplay.vpkeys
+
+export { draw }
+
+const MAX_LINES: u64 = 4
+const LINE_CAP: u64 = 256
+const MIN_SIZE_PT: u64 = 14
+const MAX_SIZE_PT: u64 = 34
+// Text size follows the picture height, within the two limits above.
+const HEIGHT_PER_LINE: u64 = 18
+const PAD_PT: u64 = 10
+const RADIUS_PT: u64 = 6
+const BOTTOM_PT: u64 = 12
+
+static mut s_line: [u8; 1024] = [0 as u8; 1024]
+static mut s_lines: u64 = 0
+
+struct Box { left: u64, top: u64, width: u64, height: u64 }
+
+fn byte_at(p: u64) -> u8 { return __mmio_read8(p as *mut u8) }
+
+fn line_at(i: u64) -> u64 { return (&s_line[(i * LINE_CAP) as usize]) as u64 }
+
+fn width_of(p: u64, size: u64) -> u64 {
+    // Bold glyphs run slightly wider than the regular face that is measured.
+    return fuiscene.text_width(p, size) * 110 / 100
+}
+
+fn put(line: u64, at: u64, c: u8) { __mmio_write8((line_at(line) + at) as *mut u8, c) }
+
+fn copy(line: u64, at: u64, src: u64, n: u64) -> u64 {
+    var len: u64 = at
+    var k: u64 = 0
+    while k < n && len + 1 < LINE_CAP {
+        put(line, len, byte_at(src + k))
+        len = len + 1
+        k = k + 1
+    }
+    put(line, len, 0)
+    return len
+}
+
+fn word_len(p: u64) -> u64 {
+    var n: u64 = 0
+    while byte_at(p + n) != 0 && byte_at(p + n) != ' ' as u8 && byte_at(p + n) != '\n' as u8 { n = n + 1 }
+    return n
+}
+
+// Fills the lines from the cue: breaks at '\n' and, when a line gets wider than `max`, between words.
+fn wrap(cue: u64, size: u64, max: u64) {
+    var p: u64 = cue
+    var len: u64 = 0
+    s_lines = 0
+    while byte_at(p) != 0 && s_lines < MAX_LINES {
+        let n: u64 = word_len(p)
+        var space: u64 = 0
+        if len > 0 { space = copy(s_lines, len, " ".p as u64, 1) - len }
+        var grown: u64 = copy(s_lines, len + space, p, n)
+        if len > 0 && width_of(line_at(s_lines), size) > max {
+            put(s_lines, len, 0)
+            s_lines = s_lines + 1
+            len = 0
+            if s_lines >= MAX_LINES { return }
+            grown = copy(s_lines, 0, p, n)
+        }
+        len = grown
+        p = p + n
+        if byte_at(p) == '\n' as u8 {
+            s_lines = s_lines + 1
+            len = 0
+        }
+        if byte_at(p) != 0 { p = p + 1 }
+    }
+    if len > 0 && s_lines < MAX_LINES { s_lines = s_lines + 1 }
+}
+
+fn picture_box() -> Box {
+    let g: u64 = fuiscene.key_geom(vpkeys.K_IMG)
+    return Box { left: g >> 48, top: (g >> 32) & 65535, width: (g >> 16) & 65535, height: g & 65535 }
+}
+
+fn text_size(height: u64) -> u64 {
+    var size: u64 = height / HEIGHT_PER_LINE
+    if size < fuiscene.sp(MIN_SIZE_PT) { size = fuiscene.sp(MIN_SIZE_PT) }
+    if size > fuiscene.sp(MAX_SIZE_PT) { size = fuiscene.sp(MAX_SIZE_PT) }
+    return size
+}
+
+fn widest(size: u64) -> u64 {
+    var w: u64 = 0
+    var i: u64 = 0
+    while i < s_lines {
+        let line: u64 = width_of(line_at(i), size)
+        if line > w { w = line }
+        i = i + 1
+    }
+    return w
+}
+
+fn paint_lines(area: Box, size: u64) {
+    let pad: u64 = fuiscene.sp(PAD_PT)
+    let line_h: u64 = size + size / 3
+    let plate_h: u64 = s_lines * line_h + pad
+    var plate_w: u64 = widest(size) + 2 * pad
+    if plate_w > area.width { plate_w = area.width }
+    var bottom: u64 = area.top + area.height
+    if bottom < area.top + plate_h + fuiscene.sp(BOTTOM_PT) { return }
+    let top: u64 = bottom - plate_h - fuiscene.sp(BOTTOM_PT)
+    fuiscene.cv_round(area.left + (area.width - plate_w) / 2, top, plate_w, plate_h, fuiscene.sp(RADIUS_PT), fuiscene.R_SURFACE)
+    var i: u64 = 0
+    while i < s_lines {
+        var w: u64 = width_of(line_at(i), size)
+        if w > area.width { w = area.width }
+        let base: u64 = top + pad / 2 + i * line_h + size
+        fuiscene.text_role(area.left + (area.width - w) / 2, base, w, line_at(i), size, true, fuiscene.R_TEXT)
+        i = i + 1
+    }
+}
+
+fn draw(cue: u64) {
+    let area: Box = picture_box()
+    if area.width <= 4 * fuiscene.sp(PAD_PT) || area.height == 0 { return }
+    let size: u64 = text_size(area.height)
+    wrap(cue, size, area.width - 4 * fuiscene.sp(PAD_PT))
+    if s_lines > 0 { paint_lines(area, size) }
+}

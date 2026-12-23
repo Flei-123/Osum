@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Menu labels of sound and subtitle tracks: the language in the user's own words, else the title or a number.
+
+profile app
+
+import msg
+import libc.text
+import media.demux
+
+export { put_name, put_track, append }
+
+const CODE_CAP: u64 = 4
+
+// "<code> <code> ...:<message key>": every tag a container may use for one language.
+static mut k_track: [u8; 19] = "vplay.track_number\0"
+static mut l_de: [u8; 27] = "de ger deu:vplay.lang.de\0\0\0"
+static mut l_en: [u8; 23] = "en eng:vplay.lang.en\0\0\0"
+static mut l_fr: [u8; 27] = "fr fre fra:vplay.lang.fr\0\0\0"
+static mut l_es: [u8; 23] = "es spa:vplay.lang.es\0\0\0"
+static mut l_it: [u8; 23] = "it ita:vplay.lang.it\0\0\0"
+static mut l_tr: [u8; 23] = "tr tur:vplay.lang.tr\0\0\0"
+static mut l_ru: [u8; 23] = "ru rus:vplay.lang.ru\0\0\0"
+static mut l_ja: [u8; 23] = "ja jpn:vplay.lang.ja\0\0\0"
+static mut l_zh: [u8; 27] = "zh chi zho:vplay.lang.zh\0\0\0"
+static mut l_pt: [u8; 23] = "pt por:vplay.lang.pt\0\0\0"
+static mut l_pl: [u8; 23] = "pl pol:vplay.lang.pl\0\0\0"
+
+fn byte_at(p: u64) -> u8 { return __mmio_read8(p as *mut u8) }
+
+fn put_byte(p: u64, c: u8) { __mmio_write8(p as *mut u8, c) }
+
+fn lower(c: u8) -> u8 {
+    if c >= 'A' as u8 && c <= 'Z' as u8 { return c + 32 }
+    return c
+}
+
+fn row(i: u64) -> u64 {
+    if i == 0 { return (&l_de[0 as usize]) as u64 }
+    if i == 1 { return (&l_en[0 as usize]) as u64 }
+    if i == 2 { return (&l_fr[0 as usize]) as u64 }
+    if i == 3 { return (&l_es[0 as usize]) as u64 }
+    if i == 4 { return (&l_it[0 as usize]) as u64 }
+    if i == 5 { return (&l_tr[0 as usize]) as u64 }
+    if i == 6 { return (&l_ru[0 as usize]) as u64 }
+    if i == 7 { return (&l_ja[0 as usize]) as u64 }
+    if i == 8 { return (&l_zh[0 as usize]) as u64 }
+    if i == 9 { return (&l_pt[0 as usize]) as u64 }
+    if i == 10 { return (&l_pl[0 as usize]) as u64 }
+    return 0
+}
+
+// The primary tag of "de-AT", lowercased; its length, 0 when there is none.
+fn primary(tag: u64, out: u64) -> u64 {
+    var n: u64 = 0
+    while n + 1 < CODE_CAP && byte_at(tag + n) != 0 && byte_at(tag + n) != '-' as u8 && byte_at(tag + n) != '_' as u8 {
+        put_byte(out + n, lower(byte_at(tag + n)))
+        n = n + 1
+    }
+    put_byte(out + n, 0)
+    return n
+}
+
+// The message key of the row that lists `code`, 0 when none does.
+fn key_in(entry: u64, code: u64, len: u64) -> u64 {
+    var p: u64 = entry
+    var matched: bool = false
+    while byte_at(p) != ':' as u8 {
+        var k: u64 = 0
+        while k < len && byte_at(p + k) == byte_at(code + k) { k = k + 1 }
+        let ends: bool = byte_at(p + k) == ' ' as u8 || byte_at(p + k) == ':' as u8
+        if k == len && ends { matched = true }
+        while byte_at(p) != ' ' as u8 && byte_at(p) != ':' as u8 { p = p + 1 }
+        if byte_at(p) == ' ' as u8 { p = p + 1 }
+    }
+    if matched { return p + 1 }
+    return 0
+}
+
+// Appends `src` at offset `at`, cut to cap - 1 bytes, and returns the new length.
+fn append(dst: u64, at: u64, cap: u64, src: u64) -> u64 {
+    var n: u64 = at
+    var k: u64 = 0
+    while n + 1 < cap && byte_at(src + k) != 0 {
+        put_byte(dst + n, byte_at(src + k))
+        n = n + 1
+        k = k + 1
+    }
+    put_byte(dst + n, 0)
+    return n
+}
+
+// Writes the language of `tag` at `out`; an unknown tag is shown as written. Returns 0 for no tag or "und".
+fn put_name(tag: u64, out: u64, cap: u64) -> u64 {
+    var code: [u8; 4] = [0 as u8; 4]
+    let at: u64 = (&code[0 as usize]) as u64
+    let len: u64 = primary(tag, at)
+    var und: [u8; 4] = "und\0"
+    if len == 0 || text.equal(at, (&und[0 as usize]) as u64) {
+        put_byte(out, 0)
+        return 0
+    }
+    var i: u64 = 0
+    while row(i) != 0 {
+        let key: u64 = key_in(row(i), at, len)
+        if key != 0 { return append(out, 0, cap, msg.get(key)) }
+        i = i + 1
+    }
+    return append(out, 0, cap, tag)
+}
+
+fn numbered(out: u64, cap: u64, ordinal: u64) {
+    var at: u64 = append(out, 0, cap, msg.get((&k_track[0 as usize]) as u64))
+    at = append(out, at, cap, " ".p as u64)
+    var digits: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(ordinal, (&digits[0 as usize]) as u64, false)
+    digits[n as usize] = 0 as u8
+    let _d: u64 = append(out, at, cap, (&digits[0 as usize]) as u64)
+}
+
+// "German", "English (Commentary)", or "Track 2" when the file says nothing about it.
+fn put_track(dm: *mut demux.Demux, t: i32, ordinal: u64, out: u64, cap: u64) {
+    var at: u64 = put_name(demux.demux_track_lang(dm, t), out, cap)
+    let title: u64 = demux.demux_track_name(dm, t)
+    if at == 0 {
+        if byte_at(title) != 0 {
+            let _t: u64 = append(out, 0, cap, title)
+        } else {
+            numbered(out, cap, ordinal)
+        }
+        return
+    }
+    if byte_at(title) == 0 { return }
+    at = append(out, at, cap, " (".p as u64)
+    at = append(out, at, cap, title)
+    let _c: u64 = append(out, at, cap, ")".p as u64)
+}
