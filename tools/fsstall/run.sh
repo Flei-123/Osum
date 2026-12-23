@@ -14,6 +14,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
 . tools/lib/qemu.sh
+. tools/lib/summary.sh; summary_begin FSSTALL
 export FIRNLIB="$PWD/lib"
 SECS=${SECS:-20}
 WRITERS=${WRITERS:-3}
@@ -25,7 +26,8 @@ LIMIT_LS_MS=${LIMIT_LS_MS:-1500}
 LIMIT_EXEC_MS=${LIMIT_EXEC_MS:-2000}
 LIMIT_WRITE_MS=${LIMIT_WRITE_MS:-2500}
 D=$(mktemp -d)
-trap 'rm -rf "$D"' EXIT
+trap 'summary_guard; rm -rf "$D"; summary_exit_status || exit 1' EXIT
+trap 'exit 1' HUP INT TERM
 
 if [ -n "${KERNEL:-}" ]; then
     cp "$KERNEL" "$D/k.mb"
@@ -83,5 +85,4 @@ bounded heartbeat "$LIMIT_BEAT_MS"
 bounded ls "$LIMIT_LS_MS"
 bounded exec "$LIMIT_EXEC_MS"
 bounded write "$LIMIT_WRITE_MS"
-echo "FSSTALL: $pass passed, $fail failed"
-[ "$fail" -eq 0 ]
+summary_emit "$pass" "$fail" 6
