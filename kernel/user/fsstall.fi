@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Load generator and latency probe for tools/fsstall: several writers keep the
+// file system busy while three probes measure how long ordinary work is held up.
+profile kernel
+
+import ulib
+import lineout
+import libc.text
+import libc.clockapi
+
+export { u_start }
+
+const CHUNK: u64 = 262144
+const FSYNC_EVERY: u64 = 1048576
+const MAX_WRITERS: u64 = 8
+const SYS_FSYNC: u64 = 74
+const SYS_GETDENTS64: u64 = 217
+const BEAT_NAP_MS: u64 = 10
+const PROBE_NAP_MS: u64 = 20
+
+static mut DATA: [u8; 262144] = [0 as u8; 262144]
+static mut DIRBUF: [u8; 4096] = [0 as u8; 4096]
+static mut ARGV: [u64; 8] = [0 as u64; 8]
+static mut NUM1: [u8; 24] = [0 as u8; 24]
+static mut NUM2: [u8; 24] = [0 as u8; 24]
+static mut NUM3: [u8; 24] = [0 as u8; 24]
+static mut PATH: [u8; 32] = [0 as u8; 32]
+
+static mut SELF: [u8; 13] = "/bin/fsstall\0"
+static mut A0: [u8; 8] = "fsstall\0"
+static mut R_RUN: [u8; 4] = "run\0"
+static mut R_WRITE: [u8; 6] = "write\0"
+static mut R_BEAT: [u8; 5] = "beat\0"
+static mut R_LS: [u8; 3] = "ls\0"
+static mut R_EXEC: [u8; 5] = "exec\0"
+static mut R_NOP: [u8; 4] = "nop\0"
+static mut D_LS: [u8; 5] = "/etc\0"
+static mut D_LOAD: [u8; 6] = "/load\0"
+static mut D_FILE: [u8; 8] = "/load/w\0"
+static mut M_HEAD: [u8; 10] = "fsstall: \0"
+static mut M_MAX: [u8; 9] = " max_ms=\0"
+static mut M_OPS: [u8; 6] = " ops=\0"
+static mut M_FAIL: [u8; 9] = " failed \0"
+static mut M_DONE: [u8; 14] = "fsstall: done\0"
+static mut M_USE: [u8; 48] = "usage: fsstall run <secs> <writers> <file-mib>\n\0"
+static mut N_WRITE: [u8; 6] = "write\0"
+static mut N_FSYNC: [u8; 6] = "fsync\0"
+static mut N_BEAT: [u8; 10] = "heartbeat\0"
+static mut N_LS: [u8; 3] = "ls\0"
+static mut N_EXEC: [u8; 5] = "exec\0"
+
+// One process records at most these; each role fills its own cells.
+const S_WRITE: u64 = 0
+const S_FSYNC: u64 = 1
+const S_BEAT: u64 = 2
+const S_LS: u64 = 3
+const S_EXEC: u64 = 4
+
+static mut WORST: [u64; 5] = [0 as u64; 5]
+static mut OPS: [u64; 5] = [0 as u64; 5]
+
+fn report(name: u64, i: u64) {
+    lineout.add_text((&M_HEAD[0 as usize]) as u64)
+    lineout.add_text(name)
+    lineout.add_text((&M_MAX[0 as usize]) as u64)
+    lineout.add_unum(WORST[i as usize])
+    lineout.add_text((&M_OPS[0 as usize]) as u64)
+    lineout.add_unum(OPS[i as usize])
+    lineout.end_line()
+}
+
+fn fail(name: u64) -> u64 {
+    lineout.add_text((&M_HEAD[0 as usize]) as u64)
+    lineout.add_text(name)
+    lineout.add_text((&M_FAIL[0 as usize]) as u64)
+    lineout.end_line()
+    return 1
+}
+
+fn count(i: u64, start: u64) {
+    let spent: u64 = clockapi.mono_ms() - start
+    OPS[i as usize] = OPS[i as usize] + 1
+    if spent > WORST[i as usize] {
+        WORST[i as usize] = spent
+    }
+}
+
+fn file_path(n: u64) -> u64 {
+    let p: u64 = (&PATH[0 as usize]) as u64
+    let digits: u64 = (&NUM3[0 as usize]) as u64
+    ulib.strcpy(p, (&D_FILE[0 as usize]) as u64)
+    let _n: u64 = text.digits(n, digits, false)
+    ulib.strcat(p, digits)
+    return p
+}
+
+fn write_file(path: u64, bytes: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 420)
+    if ulib.bad(fd) {
+        return false
+    }
+    var done: u64 = 0
+    var ok: bool = true
+    while ok && done < bytes {
+        var start: u64 = clockapi.mono_ms()
+        let n: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&DATA[0 as usize]) as u64, CHUNK)
+        count(S_WRITE, start)
+        ok = !ulib.bad(n) && n != 0
+        if ok {
+            done = done + n
+            if done % FSYNC_EVERY == 0 {
+                start = clockapi.mono_ms()
+                ok = !ulib.bad(ulib.sys(SYS_FSYNC, fd, 0, 0))
+                count(S_FSYNC, start)
+            }
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return ok
+}
+
+fn writer(n: u64, end: u64, bytes: u64) -> u64 {
+    let path: u64 = file_path(n)
+    var ok: bool = true
+    while ok && clockapi.mono_ms() < end {
+        ok = write_file(path, bytes)
+    }
+    report((&N_WRITE[0 as usize]) as u64, S_WRITE)
+    report((&N_FSYNC[0 as usize]) as u64, S_FSYNC)
+    if !ok {
+        return fail((&N_WRITE[0 as usize]) as u64)
+    }
+    return 0
+}
+
+// The gap between two wakeups, not the nap itself: a CPU that takes no timer
+// ticks shows up here although this process never touches the file system.
+fn beat(end: u64) -> u64 {
+    var last: u64 = clockapi.mono_ms()
+    while last < end {
+        let _r: u64 = clockapi.sleep_ms(BEAT_NAP_MS)
+        count(S_BEAT, last)
+        last = clockapi.mono_ms()
+    }
+    report((&N_BEAT[0 as usize]) as u64, S_BEAT)
+    return 0
+}
+
+fn list_dir(dir: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dir, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    var n: u64 = 1
+    while !ulib.bad(n) && n != 0 {
+        n = ulib.sys(SYS_GETDENTS64, fd, (&DIRBUF[0 as usize]) as u64, 4096)
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return !ulib.bad(n)
+}
+
+fn ls_probe(end: u64) -> u64 {
+    var ok: bool = true
+    while ok && clockapi.mono_ms() < end {
+        let start: u64 = clockapi.mono_ms()
+        ok = list_dir((&D_LS[0 as usize]) as u64)
+        count(S_LS, start)
+        let _r: u64 = clockapi.sleep_ms(PROBE_NAP_MS)
+    }
+    report((&N_LS[0 as usize]) as u64, S_LS)
+    if !ok {
+        return fail((&N_LS[0 as usize]) as u64)
+    }
+    return 0
+}
+
+fn exec_probe(end: u64) -> u64 {
+    var ok: bool = true
+    ARGV[0 as usize] = (&A0[0 as usize]) as u64
+    ARGV[1 as usize] = (&R_NOP[0 as usize]) as u64
+    while ok && clockapi.mono_ms() < end {
+        let start: u64 = clockapi.mono_ms()
+        let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&SELF[0 as usize]) as u64, (&ARGV[0 as usize]) as u64, 2)
+        ok = !ulib.bad(pid) && ulib.wait_code(pid) == 0
+        count(S_EXEC, start)
+        let _r: u64 = clockapi.sleep_ms(PROBE_NAP_MS)
+    }
+    report((&N_EXEC[0 as usize]) as u64, S_EXEC)
+    if !ok {
+        return fail((&N_EXEC[0 as usize]) as u64)
+    }
+    return 0
+}
+
+fn spawn_role(role: u64, n: u64, end: u64, bytes: u64) -> u64 {
+    let _a: u64 = text.digits(n, (&NUM1[0 as usize]) as u64, false)
+    let _b: u64 = text.digits(end, (&NUM2[0 as usize]) as u64, false)
+    let _c: u64 = text.digits(bytes, (&NUM3[0 as usize]) as u64, false)
+    ARGV[0 as usize] = (&A0[0 as usize]) as u64
+    ARGV[1 as usize] = role
+    ARGV[2 as usize] = (&NUM1[0 as usize]) as u64
+    ARGV[3 as usize] = (&NUM2[0 as usize]) as u64
+    ARGV[4 as usize] = (&NUM3[0 as usize]) as u64
+    return ulib.sys(ulib.SYS_EXEC, (&SELF[0 as usize]) as u64, (&ARGV[0 as usize]) as u64, 5)
+}
+
+fn run(secs: u64, writers: u64, mib: u64) -> u64 {
+    var pids: [u64; 11] = [0 as u64; 11]
+    ulib.sys(ulib.SYS_MKDIR, (&D_LOAD[0 as usize]) as u64, 493, 0)
+    let end: u64 = clockapi.mono_ms() + secs * 1000
+    var n: u64 = 0
+    pids[0] = spawn_role((&R_BEAT[0 as usize]) as u64, 0, end, 0)
+    pids[1] = spawn_role((&R_LS[0 as usize]) as u64, 0, end, 0)
+    pids[2] = spawn_role((&R_EXEC[0 as usize]) as u64, 0, end, 0)
+    while n < writers && n < MAX_WRITERS {
+        pids[(3 + n) as usize] = spawn_role((&R_WRITE[0 as usize]) as u64, n, end, mib * 1048576)
+        n = n + 1
+    }
+    var rc: u64 = 0
+    var k: u64 = 0
+    while k < 3 + n {
+        if ulib.bad(pids[k as usize]) || ulib.wait_code(pids[k as usize]) != 0 {
+            rc = 1
+        }
+        k = k + 1
+    }
+    lineout.add_text((&M_DONE[0 as usize]) as u64)
+    lineout.end_line()
+    return rc
+}
+
+fn u_start(args: u64) -> u64 {
+    let argc: u64 = ulib.arg_count(args)
+    if argc < 2 {
+        lineout.add_text((&M_USE[0 as usize]) as u64)
+        return 1
+    }
+    let cmd: u64 = ulib.arg_at(args, 1)
+    if ulib.streq(cmd, (&R_NOP[0 as usize]) as u64) {
+        return 0
+    }
+    if argc < 5 {
+        lineout.add_text((&M_USE[0 as usize]) as u64)
+        return 1
+    }
+    let a: u64 = ulib.to_num(ulib.arg_at(args, 2))
+    let b: u64 = ulib.to_num(ulib.arg_at(args, 3))
+    let c: u64 = ulib.to_num(ulib.arg_at(args, 4))
+    if ulib.streq(cmd, (&R_WRITE[0 as usize]) as u64) {
+        return writer(a, b, c)
+    }
+    if ulib.streq(cmd, (&R_BEAT[0 as usize]) as u64) {
+        return beat(b)
+    }
+    if ulib.streq(cmd, (&R_LS[0 as usize]) as u64) {
+        return ls_probe(b)
+    }
+    if ulib.streq(cmd, (&R_EXEC[0 as usize]) as u64) {
+        return exec_probe(b)
+    }
+    if ulib.streq(cmd, (&R_RUN[0 as usize]) as u64) {
+        return run(a, b, c)
+    }
+    lineout.add_text((&M_USE[0 as usize]) as u64)
+    return 1
+}

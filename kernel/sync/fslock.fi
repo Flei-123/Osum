@@ -5,11 +5,25 @@ import lib.kstate
 import sync.atomic
 import sync.fslockstat
 import arch.cpu
+import arch.arch
+import sched.time
 
-export { enter, leave, mine, take, try_take, give, nested, save_irq, restore_irq }
+export { enter, leave, mine, take, try_take, give, nested, save_irq, restore_irq, overdue, breathe }
 
 const NESTED: u64 = 0x8000000000000000
 const IF_BIT: u64 = 0x200
+
+// A long operation that holds the lock for more than this gives it up at its
+// next step boundary, so waiters and the timer tick of its CPU get a turn.
+const HOLD_BUDGET_MS: u64 = 10
+
+// take() hands the lock out in arrival order. Without that a writer that drops
+// the lock between two steps takes it straight back, and the waiters, spinning
+// with interrupts off, starve for seconds. try_take() does not queue (idle
+// flush, block guard): it may slip in and is then waited for.
+static mut next_ticket: u64 = 0
+static mut serving: u64 = 0
+static mut holder_queued: u64 = 0
 
 #[inline]
 fn task_id(state: u64) -> u64 {
@@ -32,7 +46,14 @@ fn mine(state: u64) -> bool {
 }
 
 fn take(state: u64) {
+    if atomic.off(state, atomic.L_FS) {
+        fslockstat.begin()
+        return
+    }
+    let ticket: u64 = atomic.fetch_add((&next_ticket) as u64, 1)
+    atomic.lock_queue(state, atomic.L_FS, (&serving) as u64, ticket)
     atomic.lock_take(state, atomic.L_FS, task_id(state))
+    holder_queued = 1
     fslockstat.begin()
 }
 
@@ -46,7 +67,29 @@ fn try_take(state: u64) -> bool {
 
 fn give(state: u64) {
     fslockstat.end()
+    // Read and clear before the owner word is released: it guards this flag.
+    let queued: bool = holder_queued != 0
+    holder_queued = 0
     atomic.lock_give(state, atomic.L_FS)
+    if queued {
+        let _old: u64 = atomic.fetch_add((&serving) as u64, 1)
+    }
+}
+
+// Only meaningful for the holder.
+fn overdue(state: u64) -> bool {
+    let since: u64 = fslockstat.open_since()
+    let khz: u64 = time.khz(state)
+    return since != 0 && khz != 0 && time.tsc() -% since >= khz * HOLD_BUDGET_MS
+}
+
+// Lets a pending interrupt in during a long system call. The caller must not
+// hold any lock, and the scheduler may move it to another CPU here, so it must
+// not keep pointers into per-CPU buffers across this call.
+fn breathe() {
+    if !arch.irq_are_on() {
+        asm("sti\nnop\ncli")
+    }
 }
 
 #[inline]

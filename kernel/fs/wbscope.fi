@@ -4,7 +4,7 @@ import block.blk
 import fs.ofsj
 import sync.fslock
 
-export { begin, begin_data, begin_data_sized, begin_data_locked, end_data_locked, mark_struct, finish, barrier, mark_pre, order_create, mark_freed, before_alloc }
+export { begin, begin_data, begin_data_sized, begin_data_locked, step_data_locked, end_data_locked, mark_struct, finish, barrier, mark_pre, order_create, mark_freed, before_alloc }
 
 fn begin(state: u64) -> bool {
     if ofsj.enabled(state) {
@@ -89,6 +89,22 @@ fn begin_data_locked(state: u64, bytes: u64) -> u64 {
     let flags: u64 = fslock.enter(state)
     begin_data_sized(state, bytes)
     return flags
+}
+
+// Between two self-contained steps of a write that holds the lock: when the hold
+// has lasted long enough, write out what is pending and queue up again behind
+// everybody who is waiting. Only the outermost holder can do that. The caller
+// must have advanced the file position first and must fetch per-CPU buffers anew.
+fn step_data_locked(state: u64, flags: u64, bytes: u64) -> bool {
+    if fslock.nested(flags) || !fslock.overdue(state) {
+        return true
+    }
+    let ok: bool = blk.wb_end(state)
+    fslock.give(state)
+    fslock.breathe()
+    fslock.take(state)
+    begin_data_sized(state, bytes)
+    return ok
 }
 
 fn end_data_locked(state: u64, flags: u64) -> bool {
