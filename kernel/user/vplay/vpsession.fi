@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Media session of the player: media keys and the quick settings card reach it through the action bus
+// (mediapub.fi). Announces only changes and polls for commands a few times a second.
+
+profile app
+
+import msg
+import mediapub
+import vplay.vpkeys
+import vplay.vptrace
+
+export { init, opened, update, poll, end }
+
+const POLL_MS: u64 = 250
+
+const SHOWN_NOTHING: u64 = 0
+const SHOWN_PAUSED: u64 = 1
+const SHOWN_PLAYING: u64 = 2
+
+static mut k_name: [u8; 12] = "vplay.title\0"
+static mut t_cmd: [u8; 20] = "vplay: session cmd=\0"
+static mut s_shown: u64 = 0
+static mut s_poll_at: u64 = 0
+
+fn init() {
+    mediapub.set_app(msg.get((&k_name[0 as usize]) as u64))
+}
+
+// A new file: its name becomes the title with the next update.
+fn opened(path: u64) {
+    mediapub.set_title_from_path(path)
+    s_shown = SHOWN_NOTHING
+}
+
+fn update(loaded: bool, playing: bool) {
+    var want: u64 = SHOWN_NOTHING
+    if loaded && playing {
+        want = SHOWN_PLAYING
+    } else if loaded {
+        want = SHOWN_PAUSED
+    }
+    if want == s_shown { return }
+    s_shown = want
+    if want == SHOWN_NOTHING {
+        mediapub.end()
+    } else {
+        mediapub.publish(want == SHOWN_PLAYING)
+    }
+}
+
+fn action_of(command: u64) -> u64 {
+    if command == mediapub.CMD_PLAY { return vpkeys.A_PLAY }
+    if command == mediapub.CMD_PAUSE || command == mediapub.CMD_STOP { return vpkeys.A_PAUSE }
+    if command == mediapub.CMD_TOGGLE { return vpkeys.A_TOGGLE }
+    return vpkeys.A_NONE
+}
+
+// The action the person asked for on the card or with a media key, A_NONE when there is none.
+fn poll(now: u64) -> u64 {
+    if s_shown == SHOWN_NOTHING || now - s_poll_at < POLL_MS { return vpkeys.A_NONE }
+    s_poll_at = now
+    let command: u64 = mediapub.poll()
+    if command != mediapub.CMD_NONE {
+        vptrace.say_value((&t_cmd[0 as usize]) as u64, command)
+    }
+    return action_of(command)
+}
+
+fn end() {
+    update(false, false)
+}

@@ -69,8 +69,8 @@ eq "flick is not a mouse drag" 0 "$(gain mouse start end drag)"
 echo "== 5. counter-proof: kernel without the pan rule"
 NOPAN="$TMPD/lib-nopan"; mkdir -p "$NOPAN/touchgest"
 for d in lib/*; do [ "$(basename "$d")" = touchgest ] || ln -s "$PWD/$d" "$NOPAN/$(basename "$d")"; done
+cp lib/touchgest/*.fi "$NOPAN/touchgest/"
 sed 's/if d_pan_zone\[d\] != 0 \&\& get_opt(dev, O_PAN) != 0 {/if false {/' lib/touchgest/direct.fi > "$NOPAN/touchgest/direct.fi"
-cp lib/touchgest/pan.fi lib/touchgest/geom.fi lib/touchgest/gest.fi "$NOPAN/touchgest/"
 if cmp -s lib/touchgest/direct.fi "$NOPAN/touchgest/direct.fi"; then echo "  FAIL  control: the mutation did not change direct.fi"; FAIL=$((FAIL+1)); fi
 KERNEL_FIRNLIB="$NOPAN" ./tools/build-kernel.sh "$TMPD/nopan.mb" > /dev/null || { echo "nopan build failed"; exit 1; }
 REAL_IMG=$IMG; IMG="$TMPD/nopan.mb"

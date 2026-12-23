@@ -8,6 +8,8 @@ One program, `/bin/snip` (sources: `kernel/user/snip/`, see its README). Gate: `
 | Whole screen at once | `Print` key |
 | Without any window | `snip -q`, `snip -a window`, `snip -g x y w h`; `-o file.png`; `-v seconds` delay |
 | Editor | "Edit" in the preview, or `snip -e` |
+| Colour value of a pixel | "Colour" in the overlay, or `snip -m color`: `#RRGGBB` goes to the clipboard |
+| Keep a capture on screen | "Pin" in the preview or the editor, or `snip -t` |
 
 Every capture ends the same way: PNG in `~/Pictures/Screenshots/Screenshot-N.png` (or `-o`), clipboard
 entry (picture file, or `bild:<path>` when the bus cannot take it) and a notification.
@@ -15,12 +17,16 @@ entry (picture file, or `bild:<path>` when the bus cannot take it) and a notific
 ## Preview and editor
 
 After `Win+Shift+S`, the app or `Print` a small preview appears above the taskbar: **Edit**, **Copy**,
-**Save as**. It goes away after 8 s without input; the file and the clipboard entry already exist.
+**Pin**, **Save as**. It goes away after 8 s without input; the file and the clipboard entry already exist.
 
 Editor tools: freehand pen (pen pressure from `/proc/touchev` changes the width), marker, arrow, rectangle,
 text, numbered steps, pixelate, crop; six inks, three widths, undo/redo (`Ctrl+Z` / `Ctrl+Y`), capture again,
 copy (`Ctrl+C`), save (`Ctrl+S`, overwrites the file it was opened from), save as. Mouse, touch and pen use the
 same pointer path.
+
+A pinned picture is an ordinary window on the floating layer (`window.float`); `Esc` or the title bar closes it.
+If the right is missing the window stays in the normal layer and a notification says so. The pipette shows the
+frozen screen undimmed and picks on release, so a finger can slide to the exact pixel.
 
 Launching: the taskbar and jarvismini start `/apps/snip.osp/start`, the file the Store replaces on updates.
 

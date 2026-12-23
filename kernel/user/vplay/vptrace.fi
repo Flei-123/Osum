@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Serial lines the gates (tools/vplay, tools/vplayui) read. Their format is a test interface: keep it stable.
+
+profile app
+
+import ulib
+import lineout
+import fuiapp
+import fuiscene
+import fuiapp.host.window.hwtext
+import vplay.vpmedia
+import vplay.vpaudio
+import vplay.vpclock
+import vplay.vpkeys
+
+export {
+    set_on, on, say_line, say_value, say_rects, say_state, say_frame, say_seek, say_open,
+    say_audio_stat, say_wallcheck, say_summary,
+}
+
+static mut s_on: bool = false
+
+fn set_on(v: bool) {
+    s_on = v
+}
+
+fn on() -> bool {
+    return s_on
+}
+
+fn say(p: u64) { lineout.add_text(p) }
+
+fn say_num(v: u64) { lineout.add_num(v) }
+
+fn say_signed(a: u64, b: u64) {
+    if a >= b {
+        lineout.add_num(a - b)
+        return
+    }
+    var minus: [u8; 2] = "-\0"
+    lineout.add_text((&minus[0 as usize]) as u64)
+    lineout.add_num(b - a)
+}
+
+fn say_line(p: u64) {
+    say(p)
+    lineout.end_line()
+}
+
+// "<label><number>", e.g. "vplay: resume ms=" 4000.
+fn say_value(label: u64, v: u64) {
+    say(label)
+    say_num(v)
+    lineout.end_line()
+}
+
+fn say_rect(name: u64, key: u64) {
+    let g: u64 = fuiscene.key_geom(key)
+    if g == 0 { return }
+    var s_a: [u8; 19] = "vplay: rect name=\0\0"
+    var s_x: [u8; 4] = " x=\0"
+    var s_y: [u8; 4] = " y=\0"
+    var s_w: [u8; 4] = " w=\0"
+    var s_h: [u8; 4] = " h=\0"
+    var s_ax: [u8; 5] = " ax=\0"
+    var s_ay: [u8; 5] = " ay=\0"
+    let x: u64 = g >> 48
+    let y: u64 = (g >> 32) & 65535
+    let w0: u64 = fuiapp.win()
+    say((&s_a[0 as usize]) as u64)
+    say(name)
+    say((&s_x[0 as usize]) as u64)
+    say_num(x)
+    say((&s_y[0 as usize]) as u64)
+    say_num(y)
+    say((&s_w[0 as usize]) as u64)
+    say_num((g >> 16) & 65535)
+    say((&s_h[0 as usize]) as u64)
+    say_num(g & 65535)
+    say((&s_ax[0 as usize]) as u64)
+    say_num(hwtext.win_cx(w0) + x)
+    say((&s_ay[0 as usize]) as u64)
+    say_num(hwtext.win_cy(w0) + y)
+    lineout.end_line()
+}
+
+fn say_rects() {
+    var n_img: [u8; 6] = "image\0"
+    var n_play: [u8; 5] = "play\0"
+    var n_back: [u8; 5] = "back\0"
+    var n_fwd: [u8; 4] = "fwd\0"
+    var n_seek: [u8; 5] = "seek\0"
+    var n_full: [u8; 5] = "full\0"
+    var n_mini: [u8; 5] = "mini\0"
+    var n_open: [u8; 5] = "open\0"
+    var n_recent: [u8; 8] = "recent0\0"
+    var n_mute: [u8; 5] = "mute\0"
+    var n_vol: [u8; 7] = "volume\0"
+    var n_speed: [u8; 6] = "speed\0"
+    say_rect((&n_img[0 as usize]) as u64, vpkeys.K_IMG)
+    say_rect((&n_play[0 as usize]) as u64, vpkeys.K_PLAY)
+    say_rect((&n_back[0 as usize]) as u64, vpkeys.K_BACK)
+    say_rect((&n_fwd[0 as usize]) as u64, vpkeys.K_FWD)
+    say_rect((&n_seek[0 as usize]) as u64, vpkeys.K_SEEK)
+    say_rect((&n_full[0 as usize]) as u64, vpkeys.K_FULL)
+    say_rect((&n_mini[0 as usize]) as u64, vpkeys.K_MINI)
+    say_rect((&n_open[0 as usize]) as u64, vpkeys.K_OPEN)
+    say_rect((&n_mute[0 as usize]) as u64, vpkeys.K_MUTE)
+    say_rect((&n_vol[0 as usize]) as u64, vpkeys.K_VOL)
+    say_rect((&n_speed[0 as usize]) as u64, vpkeys.K_SPEED)
+    say_rect((&n_recent[0 as usize]) as u64, vpkeys.K_RECENT0)
+}
+
+fn say_state(playing: bool, ended: bool) {
+    var s_p: [u8; 15] = "vplay: state \0\0"
+    var s_play: [u8; 8] = "playing\0"
+    var s_paus: [u8; 7] = "paused\0"
+    var s_end: [u8; 6] = "ended\0"
+    say((&s_p[0 as usize]) as u64)
+    if playing {
+        say((&s_play[0 as usize]) as u64)
+    } else if ended {
+        say((&s_end[0 as usize]) as u64)
+    } else {
+        say((&s_paus[0 as usize]) as u64)
+    }
+    lineout.end_line()
+}
+
+fn say_frame(tag: u64, i: u64, pts: u64, now: u64, hash: u64) {
+    var s_i: [u8; 4] = " i=\0"
+    var s_pts: [u8; 6] = " pts=\0"
+    var s_clk: [u8; 8] = " clock=\0"
+    var s_dr: [u8; 8] = " drift=\0"
+    var s_sha: [u8; 6] = " sha=\0"
+    var s_src: [u8; 6] = " src=\0"
+    var s_au: [u8; 6] = "audio\0"
+    var s_wa: [u8; 5] = "wall\0"
+    say(tag)
+    say((&s_i[0 as usize]) as u64)
+    say_num(i)
+    say((&s_pts[0 as usize]) as u64)
+    say_num(pts)
+    say((&s_clk[0 as usize]) as u64)
+    say_num(now)
+    say((&s_dr[0 as usize]) as u64)
+    say_signed(now, pts)
+    say((&s_src[0 as usize]) as u64)
+    if vpclock.clock_audio() { say((&s_au[0 as usize]) as u64) } else { say((&s_wa[0 as usize]) as u64) }
+    if hash != 0 {
+        say((&s_sha[0 as usize]) as u64)
+        say(hash)
+    }
+    lineout.end_line()
+}
+
+fn say_seek(ms: u64, idx: u64, hash: u64) {
+    var s_sk: [u8; 16] = "vplay: seek ms=\0"
+    var s_at: [u8; 6] = " idx=\0"
+    var s_sha: [u8; 6] = " sha=\0"
+    say((&s_sk[0 as usize]) as u64)
+    say_num(ms)
+    say((&s_at[0 as usize]) as u64)
+    say_num(idx)
+    if hash != 0 {
+        say((&s_sha[0 as usize]) as u64)
+        say(hash)
+    }
+    lineout.end_line()
+}
+
+fn say_open() {
+    var s_op: [u8; 13] = "vplay: open \0"
+    var s_fr: [u8; 9] = " frames=\0"
+    var s_du: [u8; 6] = " dur=\0"
+    var s_au: [u8; 8] = " audio=\0"
+    var s_wh: [u8; 3] = "w=\0"
+    var s_hh: [u8; 4] = " h=\0"
+    say((&s_op[0 as usize]) as u64)
+    say((&s_wh[0 as usize]) as u64)
+    say_num(vpmedia.media_width())
+    say((&s_hh[0 as usize]) as u64)
+    say_num(vpmedia.media_height())
+    say((&s_fr[0 as usize]) as u64)
+    say_num(vpmedia.media_items())
+    say((&s_du[0 as usize]) as u64)
+    say_num(vpmedia.media_duration_ms())
+    say((&s_au[0 as usize]) as u64)
+    if vpaudio.audio_available() { say_num(1) } else { say_num(0) }
+    lineout.end_line()
+}
+
+fn say_audio_stat() {
+    var s_st: [u8; 22] = "vplay: audiostat n=\0\0\0"
+    var s_cr: [u8; 8] = " cross=\0"
+    var s_pk: [u8; 7] = " peak=\0"
+    var s_er: [u8; 6] = " bad=\0"
+    var s_sm: [u8; 6] = " sum=\0"
+    var s_ld: [u8; 7] = " lead=\0"
+    if !s_on || vpaudio.audio_stat_frames() == 0 { return }
+    say((&s_st[0 as usize]) as u64)
+    say_num(vpaudio.audio_stat_frames())
+    say((&s_cr[0 as usize]) as u64)
+    say_num(vpaudio.audio_stat_cross())
+    say((&s_pk[0 as usize]) as u64)
+    say_num(vpaudio.audio_stat_peak())
+    say((&s_er[0 as usize]) as u64)
+    say_num(vpaudio.audio_stat_errors())
+    say((&s_sm[0 as usize]) as u64)
+    say_num(vpaudio.audio_stat_sum())
+    say((&s_ld[0 as usize]) as u64)
+    say_num(vpaudio.audio_stat_lead())
+    lineout.end_line()
+}
+
+fn say_wallcheck() {
+    var s_wc: [u8; 23] = "vplay: wallcheck wall=\0"
+    var s_ac: [u8; 9] = " aclock=\0"
+    say((&s_wc[0 as usize]) as u64)
+    say_num(vpclock.clock_wall_pos())
+    say((&s_ac[0 as usize]) as u64)
+    say_num(vpclock.clock_now())
+    lineout.end_line()
+}
+
+fn say_summary(shown: u64, dropped: u64) {
+    var s_sum: [u8; 15] = "vplay: summary\0"
+    var s_sh: [u8; 8] = " shown=\0"
+    var s_dr: [u8; 10] = " dropped=\0"
+    say((&s_sum[0 as usize]) as u64)
+    say((&s_sh[0 as usize]) as u64)
+    say_num(shown)
+    say((&s_dr[0 as usize]) as u64)
+    say_num(dropped)
+    lineout.end_line()
+}

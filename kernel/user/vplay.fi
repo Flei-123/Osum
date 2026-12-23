@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Video player: argument parsing, the main loop and the routing of every input to one action.
+// The parts live in kernel/user/vplay/ (see its README).
 
 profile app
 
@@ -8,557 +10,307 @@ import fuiscene
 import fuiapp
 import msg
 import libc.text
-import libc.regio
-import libc.clockapi
 import vplay.vpmedia
 import vplay.vpaudio
 import vplay.vpclock
-import vplay.vpbar
-import fuiapp.host.window.hwtext
+import vplay.vpkeys
+import vplay.vpplay
+import vplay.vpui
+import vplay.vphome
+import vplay.vpview
+import vplay.vpinput
+import vplay.vpopen
+import vplay.vpresume
+import vplay.vpsession
+import vplay.vpsound
+import vplay.vptime
+import vplay.vptrace
 
-const K_IMG: u64 = 9001
-const K_PLAY: u64 = 9002
-const K_BACK: u64 = 9003
-const K_FWD: u64 = 9004
-const K_SEEK: u64 = 9005
-
-const SEEK_STEP_MS: u64 = 10000
-const VIDEO_BACKDROP: u64 = 0x000000
-const SKIP_SIZE: u64 = 44
-const PLAY_SIZE: u64 = 52
-const MIN_VIDEO_W: u64 = 160
-const MIN_VIDEO_H: u64 = 120
-const CHROME_W: u64 = 24
-const CHROME_H: u64 = 120
 const UI_TICK_MS: u64 = 200
-const WALLCHECK_MS: u64 = 500
-const WAIT_SLEEP_MS: u64 = 1
-
-const ST_PAUSED: u64 = 0
-const ST_PLAYING: u64 = 1
-const ST_ENDED: u64 = 2
+const SAVE_MS: u64 = 5000
+const WIN_X: u64 = 120
+const WIN_Y: u64 = 80
+const WIN_W: u64 = 640
+const WIN_H: u64 = 480
+const NOTICE_CAP: u64 = 96
+// vpmedia.media_open_error codes.
+const OPEN_UNREADABLE: u64 = 1
+const OPEN_UNSUPPORTED: u64 = 2
 
 static mut k_app: [u8; 6] = "vplay\0"
 static mut k_title: [u8; 12] = "vplay.title\0"
-static mut k_play: [u8; 11] = "vplay.play\0"
-static mut k_pause: [u8; 12] = "vplay.pause\0"
-static mut k_back: [u8; 11] = "vplay.back\0"
-static mut k_fwd: [u8; 10] = "vplay.fwd\0"
-static mut k_none: [u8; 11] = "vplay.none\0"
-static mut k_error: [u8; 12] = "vplay.error\0"
-static mut t_show: [u8; 12] = "vplay: show\0"
-static mut t_drop: [u8; 12] = "vplay: drop\0"
+static mut k_missing: [u8; 14] = "vplay.missing\0"
+static mut k_unreadable: [u8; 17] = "vplay.unreadable\0"
+static mut k_unsupported: [u8; 18] = "vplay.unsupported\0"
+static mut k_damaged: [u8; 14] = "vplay.damaged\0"
+static mut k_resumed: [u8; 14] = "vplay.resumed\0"
 static mut arg_trace: [u8; 3] = "-t\0"
 static mut arg_nosync: [u8; 3] = "-n\0"
 static mut arg_paused: [u8; 3] = "-p\0"
 static mut arg_quiet: [u8; 3] = "-q\0"
 static mut arg_gap: [u8; 3] = "-g\0"
 static mut arg_stall: [u8; 3] = "-w\0"
+static mut t_resume: [u8; 18] = "vplay: resume ms=\0"
+static mut t_ready: [u8; 13] = "vplay: ready\0"
 
-static mut s_time: [u8; 40] = [0 as u8; 40]
-static mut s_total: [u8; 20] = [0 as u8; 20]
-static mut s_status: [u8; 96] = [0 as u8; 96]
-
-static mut s_state: u64 = 0
-static mut s_loaded: bool = false
-static mut s_failed: bool = false
-static mut s_trace: bool = false
-static mut s_nosync: bool = false
-static mut s_stall_ms: u64 = 0
-static mut s_pending: bool = false
-static mut s_pending_i: u64 = 0
-static mut s_pending_ms: u64 = 0
-static mut s_video_end: bool = false
-static mut s_slider_set: i64 = 0
+static mut s_path: [u8; 320] = [0 as u8; 320]
+static mut s_picked: [u8; 320] = [0 as u8; 320]
+// Set after a load: the first frame is shown once the new window contents exist.
+static mut s_start_due: bool = false
+static mut s_want_play: bool = true
 static mut s_ui_at: u64 = 0
-static mut s_wall_at: u64 = 0
-static mut s_rep_b: u64 = 0
-static mut s_shown: u64 = 0
-static mut s_dropped: u64 = 0
-static mut s_cur_ms: u64 = 0
-static mut s_cur_idx: u64 = 0
+static mut s_saved_at: u64 = 0
+static mut s_builds: u64 = 0
 
-fn say(p: u64) { lineout.add_text(p) }
-
-fn say_num(v: u64) { lineout.add_num(v) }
-
-fn say_signed(a: u64, b: u64) {
-    if a >= b {
-        lineout.add_num(a - b)
-        return
-    }
-    var minus: [u8; 2] = "-\0"
-    lineout.add_text((&minus[0 as usize]) as u64)
-    lineout.add_num(b - a)
+fn path_ptr() -> u64 {
+    return (&s_path[0 as usize]) as u64
 }
 
-fn put_digits(v: u64, at: u64) -> u64 {
-    return text.digits(v, (&s_time[0 as usize]) as u64 + at, true)
+fn picked_ptr() -> u64 {
+    return (&s_picked[0 as usize]) as u64
 }
 
-fn put_char(c: u8, at: u64) -> u64 {
-    s_time[at as usize] = c
-    return at + 1
-}
-
-fn put_clock(ms: u64, at: u64) -> u64 {
-    let total: u64 = ms / 1000
-    var p: u64 = at
-    p = p + put_digits(total / 60, p)
-    p = put_char(58 as u8, p)
-    if total % 60 < 10 { p = put_char(48 as u8, p) }
-    p = p + put_digits(total % 60, p)
-    return p
-}
-
-fn time_text(pos_ms: u64, dur_ms: u64) {
-    let q: u64 = put_clock(dur_ms, 0)
-    s_time[q as usize] = 0 as u8
-    let _c: u64 = ulib.strncpy((&s_total[0 as usize]) as u64, (&s_time[0 as usize]) as u64, 19)
-    let p: u64 = put_clock(pos_ms, 0)
-    s_time[p as usize] = 0 as u8
-}
-
-fn status_copy(key: u64) {
-    regio.write8((&s_status[0 as usize]) as u64, 0)
-    let src: u64 = msg.get(key)
-    var i: u64 = 0
-    while i < 94 {
-        let c: u8 = __mmio_read8((src + i) as *mut u8)
-        s_status[i as usize] = c
-        if c == 0 as u8 { return }
-        i = i + 1
-    }
-    s_status[94] = 0 as u8
-}
-
-fn state_text() -> u64 {
-    if s_state == ST_PLAYING { return (&k_pause[0 as usize]) as u64 }
-    return (&k_play[0 as usize]) as u64
-}
-
-fn build() {
-    let col: usize = fuiscene.root()
-    fuiscene.set_gap(col, 6)
-    var w: u64 = MIN_VIDEO_W
-    var h: u64 = MIN_VIDEO_H
-    if fuiscene.width() > w + CHROME_W { w = fuiscene.width() - CHROME_W }
-    if fuiscene.height() > h + CHROME_H { h = fuiscene.height() - CHROME_H }
-    let im: usize = fuiscene.image(col, K_IMG, w, h)
-    fuiscene.image_backdrop(K_IMG, VIDEO_BACKDROP)
-    fuiscene.set_grow(im, 1)
-    build_seek_row(col)
-    build_control_row(col)
-    if !s_loaded || s_failed {
-        let _s: usize = fuiscene.label_muted(col, (&s_status[0 as usize]) as u64)
+fn save_position() {
+    if vpplay.loaded() {
+        vpresume.remember(path_ptr(), vpplay.position_ms(), vpplay.duration_ms())
     }
 }
 
-fn build_seek_row(col: usize) {
-    let row: usize = fuiscene.row(col)
-    fuiscene.set_gap(row, 10)
-    let _a: usize = fuiscene.label(row, (&s_time[0 as usize]) as u64)
-    let sl: usize = fuiscene.slider(row, K_SEEK, 240, s_slider_set)
-    fuiscene.set_grow(sl, 1)
-    let _b: usize = fuiscene.label(row, (&s_total[0 as usize]) as u64)
+fn close_file() {
+    save_position()
+    vpsession.end()
+    vpplay.close()
 }
 
-fn build_control_row(col: usize) {
-    let row: usize = fuiscene.row(col)
-    fuiscene.set_gap(row, 12)
-    let left: usize = fuiscene.space(row, 1, 1)
-    fuiscene.set_grow(left, 1)
-    vpbar.set_playing(s_state == ST_PLAYING)
-    let _b: usize = fuiscene.flat_tile(row, K_BACK, msg.get((&k_back[0 as usize]) as u64), SKIP_SIZE, SKIP_SIZE, false, vpbar.UD_BACK, vpbar.draw)
-    let _p: usize = fuiscene.flat_tile(row, K_PLAY, msg.get(state_text()), PLAY_SIZE, PLAY_SIZE, false, vpbar.UD_PLAY, vpbar.draw)
-    let _f: usize = fuiscene.flat_tile(row, K_FWD, msg.get((&k_fwd[0 as usize]) as u64), SKIP_SIZE, SKIP_SIZE, false, vpbar.UD_FWD, vpbar.draw)
-    let right: usize = fuiscene.space(row, 1, 1)
-    fuiscene.set_grow(right, 1)
+fn open_failed(message_key: u64) {
+    vpview.leave()
+    vphome.set_error(message_key)
 }
 
-fn say_rect(name: u64, key: u64) {
-    let g: u64 = fuiscene.key_geom(key)
-    if g == 0 { return }
-    var s_a: [u8; 19] = "vplay: rect name=\0\0"
-    var s_x: [u8; 4] = " x=\0"
-    var s_y: [u8; 4] = " y=\0"
-    var s_w: [u8; 4] = " w=\0"
-    var s_h: [u8; 4] = " h=\0"
-    var s_ax: [u8; 5] = " ax=\0"
-    var s_ay: [u8; 5] = " ay=\0"
-    let x: u64 = g >> 48
-    let y: u64 = (g >> 32) & 65535
-    let w0: u64 = fuiapp.win()
-    say((&s_a[0 as usize]) as u64)
-    say(name)
-    say((&s_x[0 as usize]) as u64)
-    say_num(x)
-    say((&s_y[0 as usize]) as u64)
-    say_num(y)
-    say((&s_w[0 as usize]) as u64)
-    say_num((g >> 16) & 65535)
-    say((&s_h[0 as usize]) as u64)
-    say_num(g & 65535)
-    say((&s_ax[0 as usize]) as u64)
-    say_num(hwtext.win_cx(w0) + x)
-    say((&s_ay[0 as usize]) as u64)
-    say_num(hwtext.win_cy(w0) + y)
-    lineout.end_line()
+// The words for why the engine refused a file (vpmedia.media_open_error).
+fn open_error_key() -> u64 {
+    let reason: u64 = vpmedia.media_open_error()
+    if reason == OPEN_UNREADABLE { return (&k_unreadable[0 as usize]) as u64 }
+    if reason == OPEN_UNSUPPORTED { return (&k_unsupported[0 as usize]) as u64 }
+    return (&k_damaged[0 as usize]) as u64
 }
 
-fn say_rects() {
-    var n_img: [u8; 6] = "image\0"
-    var n_play: [u8; 5] = "play\0"
-    var n_back: [u8; 5] = "back\0"
-    var n_fwd: [u8; 4] = "fwd\0"
-    var n_seek: [u8; 5] = "seek\0"
-    say_rect((&n_img[0 as usize]) as u64, K_IMG)
-    say_rect((&n_play[0 as usize]) as u64, K_PLAY)
-    say_rect((&n_back[0 as usize]) as u64, K_BACK)
-    say_rect((&n_fwd[0 as usize]) as u64, K_FWD)
-    say_rect((&n_seek[0 as usize]) as u64, K_SEEK)
-}
-
-fn say_state() {
-    var s_p: [u8; 15] = "vplay: state \0\0"
-    var s_play: [u8; 8] = "playing\0"
-    var s_paus: [u8; 7] = "paused\0"
-    var s_end: [u8; 6] = "ended\0"
-    say((&s_p[0 as usize]) as u64)
-    if s_state == ST_PLAYING {
-        say((&s_play[0 as usize]) as u64)
-    } else if s_state == ST_ENDED {
-        say((&s_end[0 as usize]) as u64)
+fn open_path(path: u64) {
+    let _n: u64 = text.copy_text(picked_ptr(), path, vpopen.PATH_CAP)
+    close_file()
+    let _m: u64 = text.copy_text(path_ptr(), picked_ptr(), vpopen.PATH_CAP)
+    fuiscene.refresh()
+    if !vpopen.exists(path_ptr()) {
+        open_failed((&k_missing[0 as usize]) as u64)
+    } else if !vpplay.load(path_ptr()) {
+        open_failed(open_error_key())
     } else {
-        say((&s_paus[0 as usize]) as u64)
+        vphome.clear_error()
+        vpopen.note_recent(path_ptr())
+        vpsession.opened(path_ptr())
+        s_start_due = true
     }
-    lineout.end_line()
 }
 
-fn say_frame(tag: u64, i: u64, pts: u64, now: u64, hash: u64) {
-    var s_i: [u8; 4] = " i=\0"
-    var s_pts: [u8; 6] = " pts=\0"
-    var s_clk: [u8; 8] = " clock=\0"
-    var s_dr: [u8; 8] = " drift=\0"
-    var s_sha: [u8; 6] = " sha=\0"
-    var s_src: [u8; 6] = " src=\0"
-    var s_au: [u8; 6] = "audio\0"
-    var s_wa: [u8; 5] = "wall\0"
-    say(tag)
-    say((&s_i[0 as usize]) as u64)
-    say_num(i)
-    say((&s_pts[0 as usize]) as u64)
-    say_num(pts)
-    say((&s_clk[0 as usize]) as u64)
-    say_num(now)
-    say((&s_dr[0 as usize]) as u64)
-    say_signed(now, pts)
-    say((&s_src[0 as usize]) as u64)
-    if vpclock.clock_audio() { say((&s_au[0 as usize]) as u64) } else { say((&s_wa[0 as usize]) as u64) }
-    if hash != 0 {
-        say((&s_sha[0 as usize]) as u64)
-        say(hash)
+fn open_dialog() {
+    let was_playing: bool = vpplay.playing()
+    vpplay.pause()
+    vpview.leave()
+    if vpopen.ask(picked_ptr()) {
+        s_want_play = true
+        open_path(picked_ptr())
+    } else if was_playing {
+        vpplay.play()
     }
-    lineout.end_line()
 }
 
-fn present_frame(i: u64, pts: u64, tag: u64) -> bool {
-    let px: u64 = vpmedia.media_convert()
-    if px == 0 { return false }
-    fuiscene.image_set(K_IMG, px, vpmedia.media_width(), vpmedia.media_height())
-    fuiscene.image_fill(K_IMG)
-    s_cur_ms = pts
-    s_cur_idx = i
-    var hash: u64 = 0
-    if s_trace { hash = vpmedia.media_argb_hash(px) }
-    say_frame(tag, i, pts, vpclock.clock_now(), hash)
+fn say_resumed(at_ms: u64) {
+    var line: [u8; 96] = [0 as u8; 96]
+    let dst: u64 = (&line[0 as usize]) as u64
+    var n: u64 = text.copy_text(dst, msg.get((&k_resumed[0 as usize]) as u64), NOTICE_CAP - 24)
+    line[n as usize] = ' ' as u8
+    n = n + 1
+    let _len: u64 = vptime.put(at_ms, dst + n)
+    vpview.notify(dst)
+    vptrace.say_value((&t_resume[0 as usize]) as u64, at_ms)
+}
+
+// The first frame of a new file, at the saved place if there is one.
+fn start_file() {
+    s_start_due = false
+    let at_ms: u64 = vpresume.lookup(path_ptr())
+    vpplay.seek_ms(at_ms)
+    if at_ms > 0 { say_resumed(at_ms) }
+    if s_want_play { vpplay.play() }
+    vpui.sync()
+}
+
+// Loudness and tempo; true = the action was one of these.
+fn run_sound(action: u64) -> bool {
+    if action == vpkeys.A_VOL_UP || action == vpkeys.A_VOL_DOWN {
+        vpsound.step_volume(action == vpkeys.A_VOL_UP)
+    } else if action == vpkeys.A_MUTE {
+        vpsound.toggle_mute()
+    } else if action == vpkeys.A_FASTER || action == vpkeys.A_SLOWER {
+        vpsound.step_speed(action == vpkeys.A_FASTER)
+    } else {
+        return false
+    }
     return true
 }
 
-fn set_state(st: u64) {
-    if st == s_state { return }
-    s_state = st
-    say_state()
-    fuiscene.refresh()
-}
-
-fn start_playing() {
-    if s_state == ST_ENDED {
-        seek_ms(0)
-    }
-    vpclock.clock_start(s_cur_ms)
-    set_state(ST_PLAYING)
-}
-
-fn pause_playing() {
-    vpclock.clock_stop(s_cur_ms)
-    set_state(ST_PAUSED)
-}
-
-fn seek_ms(ms: u64) {
-    var s_sk: [u8; 16] = "vplay: seek ms=\0"
-    var s_at: [u8; 6] = " idx=\0"
-    var s_sha: [u8; 6] = " sha=\0"
-    var target: u64 = ms
-    let dur: u64 = vpmedia.media_duration_ms()
-    if dur > 0 && target >= dur { target = dur - 1 }
-    let idx: u64 = vpmedia.media_index_at(target)
-    s_pending = false
-    s_video_end = false
-    if !vpmedia.media_seek_to(idx) {
-        s_failed = true
-        status_copy((&k_error[0 as usize]) as u64)
-        fuiscene.refresh()
+fn run(action: u64) {
+    if action == vpkeys.A_OPEN {
+        open_dialog()
         return
     }
-    let pts: u64 = vpmedia.media_item_ms(idx)
-    let px: u64 = vpmedia.media_convert()
-    if px != 0 {
-        fuiscene.image_set(K_IMG, px, vpmedia.media_width(), vpmedia.media_height())
-        fuiscene.image_fill(K_IMG)
+    if action == vpkeys.A_ESCAPE {
+        vpview.leave()
+        return
     }
-    s_cur_ms = pts
-    s_cur_idx = idx
-    say((&s_sk[0 as usize]) as u64)
-    say_num(ms)
-    say((&s_at[0 as usize]) as u64)
-    say_num(idx)
-    if s_trace && px != 0 {
-        say((&s_sha[0 as usize]) as u64)
-        say(vpmedia.media_argb_hash(px))
+    if action == vpkeys.A_NONE || !vpplay.loaded() { return }
+    if run_sound(action) { return }
+    if action == vpkeys.A_TOGGLE {
+        vpplay.toggle()
+    } else if action == vpkeys.A_PLAY {
+        vpplay.play()
+    } else if action == vpkeys.A_PAUSE {
+        vpplay.pause()
+    } else if action == vpkeys.A_BACK || action == vpkeys.A_FWD {
+        vpplay.seek_relative(action == vpkeys.A_FWD)
+    } else if action == vpkeys.A_FULL {
+        vpview.toggle_full()
+    } else if action == vpkeys.A_MINI {
+        vpview.toggle_mini()
     }
-    lineout.end_line()
-    if s_state == ST_PLAYING {
-        vpclock.clock_start(pts)
+    if !vpplay.playing() { save_position() }
+    vpui.sync()
+}
+
+fn action_of(key: u64) -> u64 {
+    if key == vpkeys.K_PLAY { return vpkeys.A_TOGGLE }
+    if key == vpkeys.K_BACK { return vpkeys.A_BACK }
+    if key == vpkeys.K_FWD { return vpkeys.A_FWD }
+    if key == vpkeys.K_FULL { return vpkeys.A_FULL }
+    if key == vpkeys.K_MINI { return vpkeys.A_MINI }
+    if key == vpkeys.K_OPEN { return vpkeys.A_OPEN }
+    if key == vpkeys.K_MUTE { return vpkeys.A_MUTE }
+    return vpkeys.A_NONE
+}
+
+fn handle_widget(key: u64) {
+    if key == fuiscene.KEY_DROP {
+        if vpopen.take_drop(picked_ptr()) {
+            s_want_play = true
+            open_path(picked_ptr())
+        }
+    } else if key >= vpkeys.K_RECENT0 && vphome.row_path(key - vpkeys.K_RECENT0) != 0 {
+        s_want_play = true
+        open_path(vphome.row_path(key - vpkeys.K_RECENT0))
+    } else if key == vpkeys.K_SPEED {
+        vpsound.open_speed_menu(vpui.speed_node())
+    } else if key == fuiscene.KEY_POPUP {
+        vpsound.pick_speed()
+    } else if key == vpkeys.K_VOL {
+        let percent: i64 = vpui.volume_target()
+        if percent >= 0 { vpsound.set_volume(percent as u64) }
+    } else if key == vpkeys.K_SEEK {
+        let permille: i64 = vpui.slider_target()
+        if permille >= 0 { vpplay.seek_to_permille(permille as u64) }
     } else {
-        vpclock.clock_stop(pts)
-        if s_state == ST_ENDED { s_state = ST_PAUSED }
-    }
-    ui_update()
-}
-
-fn ui_update() {
-    let dur: u64 = vpmedia.media_duration_ms()
-    time_text(s_cur_ms, dur)
-    if dur > 0 {
-        s_slider_set = (s_cur_ms * 1000 / dur) as i64
-        fuiscene.set_value(K_SEEK, s_slider_set)
-    }
-    fuiscene.refresh()
-}
-
-fn step_playback() {
-    if !s_pending && !s_video_end {
-        let r: u64 = vpmedia.media_step()
-        if r == vpmedia.STEP_FRAME {
-            s_pending = true
-            s_pending_i = vpmedia.media_cur()
-            s_pending_ms = vpmedia.media_item_ms(s_pending_i)
-        } else if r == vpmedia.STEP_END {
-            s_video_end = true
-        } else if r == vpmedia.STEP_ERROR {
-            s_video_end = true
-            s_failed = true
-            status_copy((&k_error[0 as usize]) as u64)
-            fuiscene.refresh()
-        }
-    }
-    if s_pending {
-        let now: u64 = vpclock.clock_now()
-        let d: u64 = vpclock.sync_decide(s_pending_ms, now, s_nosync)
-        if d == vpclock.DECISION_WAIT {
-            clockapi.sleep_ms(WAIT_SLEEP_MS)
-        } else if d == vpclock.DECISION_DROP {
-            s_pending = false
-            s_dropped = s_dropped + 1
-            say_frame((&t_drop[0 as usize]) as u64, s_pending_i, s_pending_ms, now, 0)
-        } else {
-            s_pending = false
-            if present_frame(s_pending_i, s_pending_ms, (&t_show[0 as usize]) as u64) {
-                s_shown = s_shown + 1
-            }
-        }
-    }
-    if s_video_end && !s_pending && (!vpclock.clock_audio() || vpaudio.audio_done()) {
-        vpclock.clock_stop(s_cur_ms)
-        set_state(ST_ENDED)
-        say_audio_stat()
-        ui_update()
+        run(action_of(key))
     }
 }
 
-fn say_audio_stat() {
-    var s_st: [u8; 22] = "vplay: audiostat n=\0\0\0"
-    var s_cr: [u8; 8] = " cross=\0"
-    var s_pk: [u8; 7] = " peak=\0"
-    var s_er: [u8; 6] = " bad=\0"
-    var s_sm: [u8; 6] = " sum=\0"
-    var s_ld: [u8; 7] = " lead=\0"
-    if !s_trace || vpaudio.audio_stat_frames() == 0 { return }
-    say((&s_st[0 as usize]) as u64)
-    say_num(vpaudio.audio_stat_frames())
-    say((&s_cr[0 as usize]) as u64)
-    say_num(vpaudio.audio_stat_cross())
-    say((&s_pk[0 as usize]) as u64)
-    say_num(vpaudio.audio_stat_peak())
-    say((&s_er[0 as usize]) as u64)
-    say_num(vpaudio.audio_stat_errors())
-    say((&s_sm[0 as usize]) as u64)
-    say_num(vpaudio.audio_stat_sum())
-    say((&s_ld[0 as usize]) as u64)
-    say_num(vpaudio.audio_stat_lead())
-    lineout.end_line()
-}
-
-fn tick_ui() {
-    var s_wc: [u8; 23] = "vplay: wallcheck wall=\0"
-    var s_ac: [u8; 9] = " aclock=\0"
-    let now: u64 = fuiapp.now_ms()
+fn periodic(now: u64) {
+    if !vpplay.loaded() { return }
     if now - s_ui_at >= UI_TICK_MS {
         s_ui_at = now
-        ui_update()
+        vpui.sync()
     }
-    if s_trace && s_state == ST_PLAYING && vpclock.clock_audio() && now - s_wall_at >= WALLCHECK_MS {
-        s_wall_at = now
-        say((&s_wc[0 as usize]) as u64)
-        say_num(vpclock.clock_wall_pos())
-        say((&s_ac[0 as usize]) as u64)
-        say_num(vpclock.clock_now())
-        lineout.end_line()
+    if vpplay.playing() && now - s_saved_at >= SAVE_MS {
+        s_saved_at = now
+        save_position()
     }
 }
 
-fn handle_key(key: u64) {
-    if key == K_PLAY {
-        if s_state == ST_PLAYING { pause_playing() } else { start_playing() }
-        fuiscene.refresh()
-    } else if key == K_BACK {
-        if s_cur_ms > SEEK_STEP_MS { seek_ms(s_cur_ms - SEEK_STEP_MS) } else { seek_ms(0) }
-    } else if key == K_FWD {
-        seek_ms(s_cur_ms + SEEK_STEP_MS)
-    } else if key == K_SEEK {
-        let v: i64 = fuiscene.value_of(K_SEEK)
-        let moved: i64 = v - s_slider_set
-        if moved > 4 || moved < -4 {
-            let dur: u64 = vpmedia.media_duration_ms()
-            let target: u64 = (v as u64) * dur / 1000
-            if vpmedia.media_index_at(target) != s_cur_idx { seek_ms(target) }
-        }
+// One turn of the main loop after the window has handled its events.
+fn turn(key: u64) {
+    if s_start_due && fuiscene.key_geom(vpkeys.K_IMG) != 0 {
+        start_file()
     }
+    if fuiscene.builds() != s_builds {
+        s_builds = fuiscene.builds()
+        vptrace.say_rects()
+    }
+    handle_widget(key)
+    run(vpinput.take())
+    let now: u64 = fuiapp.now_ms()
+    run(vpsession.poll(now))
+    vpplay.tick()
+    vpsession.update(vpplay.loaded() && !vpplay.failed(), vpplay.playing())
+    vpview.tick(now, vpplay.playing())
+    periodic(now)
 }
 
 fn parse_args(args: u64) -> u64 {
     var path: u64 = 0
+    var nosync: bool = false
+    var stall_ms: u64 = 0
     var i: u64 = 1
     let n: u64 = ulib.arg_count(args)
     while i < n {
         let a: u64 = ulib.arg_at(args, i)
         if ulib.streq(a, (&arg_trace[0 as usize]) as u64) {
-            s_trace = true
+            vptrace.set_on(true)
         } else if ulib.streq(a, (&arg_nosync[0 as usize]) as u64) {
-            s_nosync = true
+            nosync = true
         } else if ulib.streq(a, (&arg_quiet[0 as usize]) as u64) {
             vpaudio.audio_disable()
         } else if ulib.streq(a, (&arg_gap[0 as usize]) as u64) {
             vpaudio.audio_no_gapless()
         } else if ulib.streq(a, (&arg_paused[0 as usize]) as u64) {
-            s_state = ST_PAUSED
+            s_want_play = false
         } else if ulib.streq(a, (&arg_stall[0 as usize]) as u64) && i + 1 < n {
             i = i + 1
-            s_stall_ms = ulib.to_num(ulib.arg_at(args, i))
+            stall_ms = ulib.to_num(ulib.arg_at(args, i))
         } else if path == 0 {
             path = a
         }
         i = i + 1
     }
+    vpplay.set_options(nosync, stall_ms)
     return path
-}
-
-fn load(path: u64) -> bool {
-    var s_op: [u8; 13] = "vplay: open \0"
-    var s_fr: [u8; 9] = " frames=\0"
-    var s_du: [u8; 6] = " dur=\0"
-    var s_au: [u8; 8] = " audio=\0"
-    var s_wh: [u8; 3] = "w=\0"
-    var s_hh: [u8; 4] = " h=\0"
-    if path == 0 { return false }
-    if !vpmedia.media_open(path) { return false }
-    say((&s_op[0 as usize]) as u64)
-    say((&s_wh[0 as usize]) as u64)
-    say_num(vpmedia.media_width())
-    say((&s_hh[0 as usize]) as u64)
-    say_num(vpmedia.media_height())
-    say((&s_fr[0 as usize]) as u64)
-    say_num(vpmedia.media_items())
-    say((&s_du[0 as usize]) as u64)
-    say_num(vpmedia.media_duration_ms())
-    say((&s_au[0 as usize]) as u64)
-    if vpaudio.audio_available() { say_num(1) } else { say_num(0) }
-    lineout.end_line()
-    return true
 }
 
 fn u_start(args: u64) -> u64 {
     var s_bad: [u8; 20] = "vplay: no surface\0\0\0"
-    var s_go: [u8; 13] = "vplay: ready\0"
-    var s_sum: [u8; 15] = "vplay: summary\0"
-    var s_sh: [u8; 8] = " shown=\0"
-    var s_dr: [u8; 10] = " dropped=\0"
     let _mi: u64 = msg.init()
-    s_state = ST_PLAYING
     let path: u64 = parse_args(args)
-    s_loaded = load(path)
-    s_failed = !s_loaded
-    if s_failed {
-        status_copy((&k_none[0 as usize]) as u64)
-    }
-    time_text(0, vpmedia.media_duration_ms())
+    vpopen.init()
+    vpsession.init()
     fuiscene.track_title((&k_title[0 as usize]) as u64)
-    if !fuiscene.open(120, 80, 640, 480, msg.get((&k_title[0 as usize]) as u64), build) {
-        say((&s_bad[0 as usize]) as u64)
-        lineout.end_line()
+    if !fuiscene.open(WIN_X, WIN_Y, WIN_W, WIN_H, msg.get((&k_title[0 as usize]) as u64), vpui.build) {
+        vptrace.say_line((&s_bad[0 as usize]) as u64)
         return 1
     }
     fuiscene.set_app((&k_app[0 as usize]) as u64)
-    let want_play: bool = s_state == ST_PLAYING
-    s_state = ST_PAUSED
+    fuiscene.drop_accept(true)
+    vpinput.init()
+    if path != 0 { open_path(path) }
     var first: bool = true
     while fuiscene.alive() {
         let key: u64 = fuiscene.pump()
         if first {
             first = false
-            say_rects()
-            say((&s_go[0 as usize]) as u64)
-            lineout.end_line()
-            if s_loaded {
-                seek_ms(0)
-                if want_play { start_playing() }
-            }
+            s_builds = fuiscene.builds()
+            vptrace.say_rects()
+            vptrace.say_line((&t_ready[0 as usize]) as u64)
         }
-        if fuiscene.builds() != s_rep_b {
-            s_rep_b = fuiscene.builds()
-            say_rects()
-        }
-        if s_loaded && !s_failed {
-            handle_key(key)
-            if s_state == ST_PLAYING {
-                vpaudio.audio_feed()
-                step_playback()
-                if s_stall_ms > 0 {
-                    clockapi.sleep_ms(s_stall_ms)
-                }
-            }
-            tick_ui()
-        }
+        turn(key)
     }
-    say((&s_sum[0 as usize]) as u64)
-    say((&s_sh[0 as usize]) as u64)
-    say_num(s_shown)
-    say((&s_dr[0 as usize]) as u64)
-    say_num(s_dropped)
-    lineout.end_line()
-    vpclock.clock_stop(s_cur_ms)
-    vpmedia.media_close()
+    vptrace.say_summary(vpplay.shown_count(), vpplay.dropped_count())
+    close_file()
     return 0
 }
 

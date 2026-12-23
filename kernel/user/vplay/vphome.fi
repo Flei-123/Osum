@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The screen without a video: open button, drop hint, the last error and the recently watched files.
+
+profile app
+
+import fuiscene
+import fui.ds_tokens
+import fui.ds_tokens_prim
+import msg
+import libc.text
+import vplay.vpkeys
+import vplay.vpopen
+import vplay.vpresume
+import vplay.vptime
+
+export { build, set_error, clear_error, row_path }
+
+const RECENT_MAX: u64 = 5
+const LABEL_CAP: u64 = 96
+const NAME_SHOWN: u64 = 56
+const SLASH: u64 = 47
+
+static mut s_error: u64 = 0
+static mut s_rows: u64 = 0
+static mut s_paths: [u8; 1600] = [0 as u8; 1600]
+static mut s_labels: [u8; 480] = [0 as u8; 480]
+static mut s_one: [u8; 320] = [0 as u8; 320]
+static mut k_title: [u8; 12] = "vplay.title\0"
+static mut k_open: [u8; 11] = "vplay.open\0"
+static mut k_hint: [u8; 16] = "vplay.drop_hint\0"
+static mut k_recent: [u8; 13] = "vplay.recent\0"
+static mut t_sep: [u8; 5] = "  - \0"
+
+fn set_error(message_key: u64) {
+    s_error = message_key
+    fuiscene.refresh()
+}
+
+fn clear_error() {
+    s_error = 0
+}
+
+// The path behind recent row `i` as last drawn, 0 = no such row.
+fn row_path(i: u64) -> u64 {
+    if i >= s_rows { return 0 }
+    return (&s_paths[0 as usize]) as u64 + i * vpopen.PATH_CAP
+}
+
+fn label_ptr(i: u64) -> u64 {
+    return (&s_labels[0 as usize]) as u64 + i * LABEL_CAP
+}
+
+fn base_name(path: u64) -> u64 {
+    var at: u64 = text.length(path)
+    while at > 0 && __mmio_read8((path + at - 1) as *mut u8) != SLASH as u8 {
+        at = at - 1
+    }
+    return path + at
+}
+
+// "name  - 12:34" for a video with a saved position. Names are cut at a byte count that fits the card.
+fn make_label(i: u64) {
+    let path: u64 = row_path(i)
+    let dst: u64 = label_ptr(i)
+    var n: u64 = text.copy_text(dst, base_name(path), NAME_SHOWN)
+    let at_ms: u64 = vpresume.lookup(path)
+    if at_ms == 0 { return }
+    n = n + text.copy_text(dst + n, (&t_sep[0 as usize]) as u64, 5)
+    let _len: u64 = vptime.put(at_ms, dst + n)
+}
+
+// Files that were deleted or moved since are left out.
+fn collect() {
+    s_rows = 0
+    let count: u64 = vpopen.recent_count()
+    let one: u64 = (&s_one[0 as usize]) as u64
+    var i: u64 = 0
+    while i < count && s_rows < RECENT_MAX {
+        if vpopen.recent_path(i, one) && vpopen.exists(one) {
+            s_rows = s_rows + 1
+            let _n: u64 = text.copy_text(row_path(s_rows - 1), one, vpopen.PATH_CAP)
+            make_label(s_rows - 1)
+        }
+        i = i + 1
+    }
+}
+
+// In a row, so the button keeps its own width instead of stretching across the card.
+fn open_button(col: usize) {
+    let row: usize = fuiscene.row(col)
+    let _b: usize = fuiscene.button_main(row, msg.get((&k_open[0 as usize]) as u64), vpkeys.K_OPEN)
+    let rest: usize = fuiscene.space(row, 1, 1)
+    fuiscene.set_grow(rest, 1)
+}
+
+fn recent_list(col: usize) {
+    collect()
+    if s_rows == 0 { return }
+    let _h: usize = fuiscene.label_muted(col, msg.get((&k_recent[0 as usize]) as u64))
+    var i: u64 = 0
+    while i < s_rows {
+        let b: usize = fuiscene.button(col, label_ptr(i), vpkeys.K_RECENT0 + i)
+        fuiscene.flat(b)
+        i = i + 1
+    }
+}
+
+fn build(col: usize) {
+    fuiscene.set_gap(col, 10)
+    fuiscene.set_pad(col, fuiscene.sp(ds_tokens_prim.space_px(ds_tokens.SP_L) as u64))
+    let _t: usize = fuiscene.label_heading(col, msg.get((&k_title[0 as usize]) as u64))
+    let _h: usize = fuiscene.label_muted(col, msg.get((&k_hint[0 as usize]) as u64))
+    if s_error != 0 {
+        let _e: usize = fuiscene.label_error(col, msg.get(s_error))
+    }
+    open_button(col)
+    recent_list(col)
+}
