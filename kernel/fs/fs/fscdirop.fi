@@ -227,6 +227,30 @@ fn child_nofollow(state: u64, dir: u64, path: u64) -> u64 {
 
 fn resolve(state: u64, p: u64, follow_last: bool) -> u64 {
     let flags: u64 = fscgeom.enter(state)
+    let ino: u64 = walk(state, p, follow_last)
+    fscgeom.leave(state, flags)
+    return ino
+}
+
+// The path of an existing file with every link replaced and no `.`/`..` (what Linux reports for
+// /proc/self/exe and getcwd). Copies it to `out` and returns its length; 0 = not there or too long.
+fn real_path(state: u64, p: u64, out: u64, cap: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    var len: u64 = 0
+    if walk(state, p, true) != 0 {
+        // `walk` leaves the path with all links substituted in p_work, so folding `..` textually is exact.
+        let w: u64 = fscentry.p_work(state)
+        let folded: u64 = ctr.fold(w, fscentry.strlen(w))
+        if folded < cap {
+            len = fscentry.strcopy(w, out, cap)
+        }
+    }
+    fscgeom.leave(state, flags)
+    return len
+}
+
+// Caller holds the fs lock (p_work, p_name and p_link are shared scratch).
+fn walk(state: u64, p: u64, follow_last: bool) -> u64 {
     let w: u64 = fscentry.p_work(state)
     fscentry.strcopy(p, w, fscbase.PATHBUF)
     let nl: u64 = fscgeom.name_len(state)
@@ -285,7 +309,6 @@ fn resolve(state: u64, p: u64, follow_last: bool) -> u64 {
             }
         }
     }
-    fscgeom.leave(state, flags)
     return ergebnis
 }
 
