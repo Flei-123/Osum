@@ -279,6 +279,7 @@ esp_has osum.mb.gz && ok "precondition: stale osum.mb.gz planted next to slot A 
 head -c 98304 "$OUT/img-old/osum.mb" > "$OUT/partial.nw"
 esp_put "$OUT/partial.nw" osum.nw
 esp_has osum.nw && ok "precondition: partial osum.nw (interrupted copy) planted next to slot A" || bad "could not plant the partial osum.nw"
+LDR_BEFORE=$(esp_sha EFI/BOOT/BOOTX64.EFI)
 rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;cat /etc/osversion;ls /system/old;ls /system;exit" keep)
 hat "$OUT/g3.txt" "system: overlay committed" "confirm commits the overlay"
 hatnicht "$OUT/g3.txt" "SYSOVL" "journal removed"
@@ -295,7 +296,12 @@ gleich "boot default back to 1" "$(conf_default)" "1"
 hat "$OUT/g3.txt" "00000200" "SYSVERSION is 200 (00000200)"
 hat "$OUT/g3.txt" "GateOS build 200 ($NEW)" "promotion rewrites /etc/osversion (product kept, build + commit new)"
 hat "$OUT/g3.txt" "system: no update pending" "nothing pending any more"
-rc=$(lauf g4 "cat /users/gate.txt;ota system search;exit" keep)
+hat "$OUT/g3.txt" "loader: new osboot staged, the next restart tries it" "promotion stages the shipped loader for probation"
+gleich "installed loader untouched by the update" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_BEFORE"
+rc=$(lauf g4 "cat /users/gate.txt;ota system search;ota confirm;exit" keep)
+hat "$OUT/g4.txt" "osboot: trying new loader 1" "next restart goes through the candidate"
+hat "$OUT/g4.txt" "loader: osboot updated" "confirmed boot takes the new loader over"
+gleich "the ESP loader is now the shipped one" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)"
 gleich "next boot (slot A)" "$(commit_of "$OUT/g4.txt")" "$NEW"
 hat "$OUT/g4.txt" "$SEED" "user file survived the update"
 hat "$OUT/g4.txt" "system: up to date" "search now says up to date"
