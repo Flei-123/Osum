@@ -45,6 +45,7 @@ SMP_t_epollhup=${SMP_t_epollhup:-4}
 SMP_t_usockdata=${SMP_t_usockdata:-4}
 SMP_t_pollwake=${SMP_t_pollwake:-4}
 SMP_t_execfilerace=${SMP_t_execfilerace:-4}
+SMP_t_sigreap=${SMP_t_sigreap:-4}
 KW_t_sharedanon=${KW_t_sharedanon:-smpfrueh}
 UB_MEM_t_shmhigh=${UB_MEM_t_shmhigh:-3072}
 UB_MEM_t_lazyhigh=${UB_MEM_t_lazyhigh:-3072}
@@ -62,6 +63,7 @@ KW_t_epollhup=${KW_t_epollhup:-smpfrueh}
 KW_t_usockdata=${KW_t_usockdata:-smpfrueh}
 KW_t_pollwake=${KW_t_pollwake:-smpfrueh}
 KW_t_execfilerace=${KW_t_execfilerace:-smpfrueh}
+KW_t_sigreap=${KW_t_sigreap:-smpfrueh}
 TMO=${TMO:-150}
 export FIRNLIB="$ROOT/lib"
 
