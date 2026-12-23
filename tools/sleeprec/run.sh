@@ -36,7 +36,7 @@ echo "== build =="
 bash tools/bootloader/build-bios.sh "$TMPD/bios" > "$TMPD/bios-build.txt" 2>&1 \
     || { bad "osboot BIOS build"; tail -5 "$TMPD/bios-build.txt"; finish; }
 INST="$TMPD/inst"; mkdir -p "$INST"
-OUT="$INST" PROGS="sh echo cat ls sleep sync standby" APPS="" bash tools/install/build.sh "$INST" > "$TMPD/inst.txt" 2>&1 \
+OUT="$INST" PROGS="sh echo cat ls sleep sync standby crash" APPS="" bash tools/install/build.sh "$INST" > "$TMPD/inst.txt" 2>&1 \
     || { bad "root image"; tail -12 "$TMPD/inst.txt"; finish; }
 CRC=$(cat "$INST/quelle.crc")
 ok "kernel and root image"
@@ -44,7 +44,8 @@ ok "kernel and root image"
 # disk <img> <extra kernel words> <shell script>
 disk() {
     local img=$1 esp="$TMPD/esp.img"
-    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\nmodule /quelle.img\ncmdline osum vfs modfs modcrc=%s nokbd noring3 nofs %s script=%s\n' \
+    # smpfrueh: the script runs before the SMP boot stage, and a caller on core 1 needs core 1.
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\nmodule /quelle.img\ncmdline osum vfs modfs modcrc=%s nokbd noring3 nofs smpfrueh %s script=%s\n' \
         "$CRC" "$2" "$3" > "$TMPD/osboot.cfg"
     rm -f "$img" "$esp"
     dd if=/dev/zero of="$img" bs=1M count=0 seek=64 status=none
@@ -61,9 +62,10 @@ disk() {
 
 # wait_lines <log> <extended regex> <count> <seconds>
 wait_lines() {
-    local i
+    local i n
     for i in $(seq 1 $(($4 * 5))); do
-        [ "$(grep -aEc "$2" "$1" 2>/dev/null)" -ge "$3" ] && return 0
+        n=$(grep -aEc "$2" "$1" 2>/dev/null) # empty until QEMU has created the log
+        [ "${n:-0}" -ge "$3" ] && return 0
         kill -0 "$PID" 2>/dev/null || return 1
         sleep 0.2
     done
@@ -80,7 +82,7 @@ start() { # <tag>
 stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
 reset_machine() { echo system_reset | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; }
 
-SCRIPT='cat /proc/s3;cat /var/crash/1.txt;standby --rtc 4;echo after-rtc;sleep 60;exit'
+SCRIPT='cat /proc/s3;crash -l;standby --rtc 4;echo after-rtc;sleep 60;exit'
 VERDICT='standby: previous sleep'
 
 echo "== A. clean cycle from core $((SMP - 1)) =="
@@ -107,17 +109,18 @@ die() {
     wait_lines "$LOG" '^standby: rtc wake in sec=' 2 90
     stop
 }
-rip_of() { tr -d '\r' | grep -aoE '(^| )rip +0x[0-9a-fA-F]+' | head -1 | grep -oE '0x[0-9a-fA-F]+'; }
+# The serial exception dump says `rip=0x195d346`, the filed report `rip 0x000000000195d346`.
+rip_of() { tr -d '\r' | grep -aoE '(^| )rip[ =]+0x[0-9a-fA-F]+' | head -1 | grep -oE '0x[0-9a-fA-F]+' | sed -E 's/^0x0*/0x/'; }
 
 echo "== B. forced panic per phase, then reset =="
 for p in 2 4 6 8 9; do
     die "p$p" "sleepfail=$p"
-    first=$(rip_of < "$LOG")
+    first=$(sed -n '/^\*\*\* EXCEPTION/,$p' "$LOG" | rip_of) # earlier user faults print a rip too
     num "B phase $p: panic in the next boot's verdict" \
         "$(grep -ac "$VERDICT ended in a panic, last phase $p " "$LOG")" eq 1
     num "B phase $p: the report names the phase" "$(grep -ac "^standby phase: $p " "$LOG")" ge 1
     num "B phase $p: /proc/s3 prev_phase" "$(grep -ac "^prev_phase $p\b" "$LOG")" eq 1
-    filed=$(sed -n '/^prev_phase /,$p' "$LOG" | rip_of)
+    filed=$(sed -n '/^-- the latest report/,$p' "$LOG" | rip_of)
     if [ -n "$first" ] && [ "$first" = "$filed" ]; then ok "B phase $p: filed report holds the panic address $first"
     else bad "B phase $p: address at the panic '$first', in /var/crash '$filed'"; fi
 done
