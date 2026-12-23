@@ -16,7 +16,7 @@ import arch.x86_64.ldt
 
 export {
     reset, inherit, switch, refresh, exec_reset, fs_live, gs_live, drop_fs, drop_gs,
-    tls, set_tls, ldt_of, set_ldt, reload_lost_ldt
+    tls, set_tls, ldt_of, set_ldt, reload_lost_ldt, clear_fs
 }
 
 const V_SEG_LOAD: u64 = 83
@@ -106,10 +106,11 @@ fn reset(task: u64) {
     }
 }
 
-// fork and clone: `parent` is the running task, so its selectors are in the CPU. The LDT is the
-// caller's business (shared for threads, copied for processes).
+// fork and clone: `parent` is the running task, so its selectors are in the CPU. The child names the
+// parent's LDT, which is right for threads; `modifyldt.fork_copy` gives a new process its own.
 fn inherit(parent: u64, child: u64) {
     sel_tab[child as usize] = live()
+    ldt_tab[child as usize] = ldt_tab[parent as usize]
     var i: u64 = 0
     while i < selectors.TLS_COUNT {
         set_tls(child, i, tls(parent, i))
@@ -129,11 +130,20 @@ fn exec_reset(state: u64, me: u64, task: u64) {
 }
 
 fn fs_live() -> bool {
-    return ((live() >> FS_SHIFT) & 0xFFFF) != 0
+    var v: u64 = 0
+    asm("mov eax, fs", out("rax") & v)
+    return v != 0
 }
 
 fn gs_live() -> bool {
-    return (live() >> GS_SHIFT) != 0
+    var v: u64 = 0
+    asm("mov eax, gs", out("rax") & v)
+    return v != 0
+}
+
+// CLONE_SETTLS gives the child a base of its own, so it must not keep the parent's FS selector.
+fn clear_fs(child: u64) {
+    sel_tab[child as usize] = sel_tab[child as usize] & ~(0xFFFF << FS_SHIFT)
 }
 
 // arch_prctl sets a base of its own; a loaded selector would override it at the next switch.
