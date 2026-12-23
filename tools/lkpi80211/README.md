@@ -5,7 +5,7 @@ Gates for the linuxkpi-802.11 shim (`compat/linuxkpi`, plan and status in `docs/
 | Script | Gate | What it checks |
 |---|---|---|
 | `run.sh` | `lkpi80211` | op planner, mac80211 object layer and shim runtime on the host (fake driver, mutants); a zero kernel clock read must not move the shim clock, one op must start a pending driver restart, `drvhw.clock_ns` must not use the bound module context |
-| `qemu.sh` | none, run by hand | fake radio module through the shim in QEMU: scan, auth, WPA2, DHCP, ping; counter-proofs |
+| `qemu.sh` | `lkpilink` | fake radio module through the shim in QEMU: scan, auth, WPA2, DHCP, ping; counter-proofs; link state in `/proc/wlan` (radio line, `conn` line with SSID and signal, the driver's own MAC) and immediate leave after a failed join |
 | `unload.sh` | `lkpiunload` | `drvctl unload` of a Wi-Fi package with a live link must not crash, ten unload/load cycles must all rebind the radio (C-entry-point cells released); counter-proofs on kernels without either fix |
 | `iwl.sh`, `ax201.sh`, `w4.sh` | `lkpiiwl`, `lkpiax201`, `lkpi80211w4` | iwlwifi (AX201 / 8265) builds, pins and QEMU probes, tree probe; `iwl.sh` also runs the AP's group rekey through the real driver (word `fakerekey`: handshake, MIC check, ping after the new key; green on the old shim too, see docs section 10) and restarts the driver after the firmware error of the bad-join VM (`restart attempt N rc 0`) |
 | `iwlswap.sh` | `lkpiiwlswap` | hot swap of the REAL iwlwifi package on the fake NIC with a live link: unload + load, then unload + remove + install + load; kernel alive, no "a command is already active", ping after every step |

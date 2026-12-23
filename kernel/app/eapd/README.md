@@ -6,6 +6,8 @@ Modules of the 802.1X supplicant daemon `/bin/eapd` (entry point `kernel/app/eap
   `method peap|ttls`, `identity`, `password`, `anonymous`, `ca` (PEM path; present = server certificate is
   validated), `domain` (server name), `pin` (SHA-256 of the server certificate). `creds_add_pin` appends the pin.
 - `eapstatus.fi` — writes `/run/eapd.status`.
+- `eaptrace.fi` — packet trace of the current attempt (`/run/eap.trace`) and of the last failed one
+  (`/var/log/eap-failed.trace`), with time and SSID; never names, passwords or keys (format: `lib/eap/trace.fi`).
 
 Flow: the kernel join (`lib/wlan/join_eap.fi`) calls the hook `kernel/net/wlan_eaprelay.fi`, which parks the
 EAP request; eapd polls `SYS_OSUM_EAPGET` (1323), runs `lib/eap/peer.fi` and answers with `SYS_OSUM_EAPPUT`

@@ -5,7 +5,7 @@
 // host-tested by tools/wlanfail; the token itself is decoded by reason.from_token.
 import wlanfail.reason
 
-export { proc_reason, proc_status, EapView, eap_view_new, eap_parse, VIEW_TEXT_CAP, PIN_HEX_LEN }
+export { proc_reason, proc_status, proc_conn, ProcConn, proc_conn_new, SSID_CAP, EapView, eap_view_new, eap_parse, VIEW_TEXT_CAP, PIN_HEX_LEN }
 
 const VIEW_TEXT_CAP: usize = 64
 const PIN_HEX_LEN: usize = 64
@@ -61,11 +61,46 @@ fn number_at(t: u64, from: usize, n: usize) -> u64 {
     return v
 }
 
+fn matches_at(t: u64, at: usize, n: usize, word: u64, word_len: usize) -> bool {
+    var j: usize = 0
+    while j < word_len && at + j < n && byte(t, at + j) == byte(word, j) { j = j + 1 }
+    return j == word_len
+}
+
+// Offset just after `prefix` on the first line that starts with it, or n.
+fn line_after(t: u64, n: usize, prefix: u64, prefix_len: usize) -> usize {
+    var i: usize = 0
+    while i + prefix_len <= n {
+        if (i == 0 || byte(t, i - 1) == CHAR_NL) && matches_at(t, i, n, prefix, prefix_len) { return i + prefix_len }
+        i = i + 1
+    }
+    return n
+}
+
+fn line_end(t: u64, n: usize, from: usize) -> usize {
+    var e: usize = from
+    while e < n && byte(t, e) != CHAR_NL { e = e + 1 }
+    return e
+}
+
+// The failure keys live on the `auto=` line only: the SSID on the `conn` line is foreign text and must not
+// be able to forge a reason.
+fn auto_value(t: u64, n: usize, key: u64, key_len: usize, len: *mut usize) -> usize {
+    *len = 0
+    var k_auto: [u8; 6] = "auto=\0"
+    let at: usize = line_after(t, n, (&k_auto[0]) as u64, 5)
+    if at >= n { return n }
+    let end: usize = line_end(t, n, at)
+    let value: usize = find_value(t, end, at, key, key_len, len)
+    if value >= end { return n }
+    return value
+}
+
 // `fail=<token>` in the /proc/wlan text; R_NONE when there is none (linked, or nothing failed yet).
 fn proc_reason(t: u64, n: usize) -> u64 {
     var key: [u8; 5] = "fail\0"
     var len: usize = 0
-    let at: usize = find_value(t, n, 0, (&key[0]) as u64, 4, &len)
+    let at: usize = auto_value(t, n, (&key[0]) as u64, 4, &len)
     if at >= n { return reason.R_NONE }
     return reason.from_token(t + at as u64, len as u64)
 }
@@ -74,7 +109,7 @@ fn proc_reason(t: u64, n: usize) -> u64 {
 fn proc_status(t: u64, n: usize) -> u64 {
     var key: [u8; 7] = "status\0"
     var len: usize = 0
-    let at: usize = find_value(t, n, 0, (&key[0]) as u64, 6, &len)
+    let at: usize = auto_value(t, n, (&key[0]) as u64, 6, &len)
     if at >= n { return 0 }
     return number_at(t, at, n)
 }
@@ -88,6 +123,41 @@ fn copy_value(dst: u64, cap: usize, t: u64, at: usize, len: usize) -> usize {
         i = i + 1
     }
     return k
+}
+
+const SSID_CAP: usize = 32
+
+// The `conn [rssi=-<dBm>] ssid=<name>` line of /proc/wlan: the network being joined or joined, the same
+// for every Wi-Fi driver. The name is last because it may contain spaces and `=`.
+struct ProcConn { ssid: [u8; 33], ssid_len: usize, rssi: i64 } // rssi 0 = not measured
+
+fn proc_conn_new() -> ProcConn {
+    return ProcConn { ssid: [0; 33], ssid_len: 0, rssi: 0 }
+}
+
+// False when there is no connection line.
+fn proc_conn(t: u64, n: usize, v: *mut ProcConn) -> bool {
+    *v = proc_conn_new()
+    var k_conn: [u8; 6] = "conn \0"
+    let at: usize = line_after(t, n, (&k_conn[0]) as u64, 5)
+    if at >= n { return false }
+    let end: usize = line_end(t, n, at)
+    let line: u64 = t + at as u64
+    let size: usize = end - at
+    var len: usize = 0
+    var k_rssi: [u8; 5] = "rssi\0"
+    let r: usize = find_value(line, size, 0, (&k_rssi[0]) as u64, 4, &len)
+    if r < size && byte(line, r) == CHAR_DASH { (*v).rssi = 0 - number_at(line, r + 1, size) as i64 }
+    var k_ssid: [u8; 6] = "ssid=\0"
+    var i: usize = 0
+    while i + 5 <= size {
+        if matches_at(line, i, size, (&k_ssid[0]) as u64, 5) {
+            (*v).ssid_len = copy_value((&(*v).ssid[0]) as u64, SSID_CAP, line, i + 5, size - i - 5)
+            return true
+        }
+        i = i + 1
+    }
+    return false
 }
 
 // Parses /run/eapd.status text; false for an empty or unrecognizable file.

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/eap/mschapv2.fi -- MS-CHAPv2 peer computations (RFC 2759 section 8) and the MPPE keys
 // derived from them (RFC 3079 section 3). Pure functions, all buffers with the caller.
-// Challenges are 16 octets, the NT-Response 24, password hashes 16. `user` is the name WITHOUT
-// a "DOMAIN\" prefix (RFC 2759 8.2); passwords are UTF-8 and are hashed as UTF-16LE.
+// Challenges are 16 octets, the NT-Response 24, password hashes 16. `user` is the name as typed: a
+// "DOMAIN\" prefix stays out of the challenge hash (RFC 2759 8.2), as server and Windows do it.
+// Passwords are UTF-8 and are hashed as UTF-16LE.
 
 import std.rt
 import crypto.md4
@@ -15,6 +16,7 @@ export {
     CHALLENGE_LEN, RESPONSE_LEN, HASH_LEN, MSK_LEN, PASSWORD_MAX
 }
 
+const BACKSLASH: u8 = 92
 const CHALLENGE_LEN: usize = 16
 const RESPONSE_LEN: usize = 24
 const HASH_LEN: usize = 16
@@ -95,12 +97,23 @@ fn nt_password_hash(pw: u64, n: usize, out16: u64) -> bool {
     return true
 }
 
+// Offset of the account name: behind the first backslash, 0 without a domain.
+fn account_at(user: u64, ulen: usize) -> usize {
+    var i: usize = 0
+    while i < ulen {
+        if rt.ld8(user, i) == BACKSLASH { return i + 1 }
+        i = i + 1
+    }
+    return 0
+}
+
 fn challenge_hash(peer16: u64, auth16: u64, user: u64, ulen: usize, out8: u64) {
     var s: sha1.Sha1 = sha1.sha1_new()
     var d: [u8; 20] = [0; 20]
     sha1.sha1_update(&s, peer16, CHALLENGE_LEN)
     sha1.sha1_update(&s, auth16, CHALLENGE_LEN)
-    sha1.sha1_update(&s, user, ulen)
+    let skip: usize = account_at(user, ulen)
+    sha1.sha1_update(&s, user + skip as u64, ulen - skip)
     sha1.sha1_final(&s, (&d[0]) as u64)
     rt.mem_copy(out8, (&d[0]) as u64, 8)
 }
