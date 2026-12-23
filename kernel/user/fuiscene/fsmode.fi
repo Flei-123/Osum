@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Window modes of the running fuiscene window: fullscreen, floating on top, hidden pointer.
+
+profile app
+
+import fuiapp
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiapp.host.window.hwcore
+import uikit.uiglyph
+import cursor
+import fuiscene.fsbase
+import libc.errno
+
+export { set_fullscreen, is_fullscreen, set_float, place_bottom_right, position, move_to, pointer_hidden, pointer_shape }
+
+static mut s_ptr_hidden: bool = false
+
+fn handle() -> u64 {
+    return hwcore.handle(fuiapp.win())
+}
+
+fn set_state(option: u64, value: u64) -> bool {
+    let h: u64 = handle()
+    return h != 0 && !errno.failed(hostwin.win_state(h, option, value))
+}
+
+fn set_fullscreen(on: bool) -> bool {
+    var value: u64 = 0
+    if on { value = 1 }
+    return set_state(hostwinp.WS_FULLSCREEN, value)
+}
+
+// The window manager's own fullscreen shortcut changes this too, so ask instead of remembering.
+fn is_fullscreen() -> bool {
+    let h: u64 = handle()
+    return h != 0 && hostwin.win_info(h, hostwinp.WI_FULLSCREEN) == 1
+}
+
+// L_FLOAT needs the right `window.float` for labelled apps: false means the person has not granted it.
+fn set_float(on: bool) -> bool {
+    var layer: u64 = hostwinp.L_NORMAL
+    if on { layer = hostwinp.L_FLOAT }
+    return set_state(hostwinp.WS_LAYER, layer)
+}
+
+// Frame position as x << 32 | y, to restore it later with `move_to`.
+fn position() -> u64 {
+    let hd: u64 = handle()
+    if hd == 0 { return 0 }
+    return (hostwin.win_info(hd, hostwinp.WI_X) << 32) | hostwin.win_info(hd, hostwinp.WI_Y)
+}
+
+fn move_to(at: u64) -> bool {
+    let hd: u64 = handle()
+    return hd != 0 && !errno.failed(hostwin.win_move(hd, at >> 32, at & 0xFFFFFFFF))
+}
+
+fn place_bottom_right(w: u64, h: u64, margin: u64) -> bool {
+    let hd: u64 = handle()
+    if hd == 0 { return false }
+    let right: u64 = hostwin.win_info(hd, hostwinp.WI_WORKX) + hostwin.win_info(hd, hostwinp.WI_WORKW)
+    let bottom: u64 = hostwin.win_info(hd, hostwinp.WI_WORKY) + hostwin.win_info(hd, hostwinp.WI_WORKH)
+    if right < w + margin || bottom < h + margin { return false }
+    return move_to(((right - w - margin) << 32) | (bottom - h - margin))
+}
+
+// Filter for the shape the scene picks on pointer moves, so a hidden pointer stays hidden.
+fn pointer_shape(shape: u64) -> u64 {
+    if s_ptr_hidden { return cursor.F_NONE }
+    return shape
+}
+
+fn pointer_hidden(on: bool) {
+    if on == s_ptr_hidden { return }
+    s_ptr_hidden = on
+    // The server applies the shape to whatever window lies under the pointer, so only touch it while the pointer is ours.
+    if !fsbase.hov_in { return }
+    if on {
+        uiglyph.cursor_shape(cursor.F_NONE)
+    } else {
+        uiglyph.cursor_shape(cursor.F_ARROW)
+    }
+}

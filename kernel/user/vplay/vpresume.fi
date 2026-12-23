@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where each video was left: lines "<milliseconds> <path>" in /var/recent/vplay.pos, newest first.
+// The file is foreign data (hand edits, truncation): every line is bounds-checked while it is read.
+
+profile app
+
+import libc.io
+import libc.text
+import ulib
+
+export { lookup, remember }
+
+const ENTRY_MAX: u64 = 16
+const PATH_MAX: u64 = 320
+const LIST_CAP: u64 = 4096
+const NEWLINE: u64 = 10
+const SPACE: u64 = 32
+const ZERO: u64 = 48
+const DIGITS_MAX: u64 = 12
+// Below this the start of a video is as good as the saved place.
+const MIN_POSITION_MS: u64 = 3000
+// Closer to the end than this counts as watched.
+const END_MARGIN_MS: u64 = 3000
+
+static mut dir_path: [u8; 12] = "/var/recent\0"
+static mut file_path: [u8; 22] = "/var/recent/vplay.pos\0"
+static mut list: [u8; 4096] = [0 as u8; 4096]
+static mut out: [u8; 4096] = [0 as u8; 4096]
+
+fn byte(p: u64) -> u64 {
+    return __mmio_read8(p as *mut u8) as u64
+}
+
+fn list_ptr() -> u64 {
+    return (&list[0 as usize]) as u64
+}
+
+fn load() -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&file_path[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) { return 0 }
+    let n: u64 = io.read_full(fd, list_ptr(), LIST_CAP - 1)
+    io.close(fd)
+    if ulib.bad(n) { return 0 }
+    return n
+}
+
+fn line_end(at: u64, n: u64) -> u64 {
+    var end: u64 = at
+    while end < n && byte(list_ptr() + end) != NEWLINE {
+        end = end + 1
+    }
+    return end
+}
+
+// Position of the path inside the line (after the number and one space), 0 = not a valid line.
+fn path_start(at: u64, end: u64) -> u64 {
+    var i: u64 = at
+    while i < end && i - at < DIGITS_MAX && byte(list_ptr() + i) >= ZERO && byte(list_ptr() + i) <= ZERO + 9 {
+        i = i + 1
+    }
+    if i == at || i + 1 >= end || byte(list_ptr() + i) != SPACE { return 0 }
+    return i + 1
+}
+
+fn number(at: u64, end: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = at
+    while i < end {
+        v = v * 10 + byte(list_ptr() + i) - ZERO
+        i = i + 1
+    }
+    return v
+}
+
+fn path_is(from: u64, end: u64, path: u64) -> bool {
+    var k: u64 = 0
+    while from + k < end {
+        if byte(list_ptr() + from + k) != byte(path + k) { return false }
+        k = k + 1
+    }
+    return byte(path + k) == 0
+}
+
+// The saved position of `path`, 0 = none.
+fn lookup(path: u64) -> u64 {
+    let n: u64 = load()
+    var at: u64 = 0
+    while at < n {
+        let end: u64 = line_end(at, n)
+        let from: u64 = path_start(at, end)
+        if from != 0 && path_is(from, end, path) {
+            return number(at, from - 1)
+        }
+        at = end + 1
+    }
+    return 0
+}
+
+fn append(at: u64, src: u64, len: u64) -> u64 {
+    var k: u64 = 0
+    while k < len {
+        __mmio_write8(((&out[0 as usize]) as u64 + at + k) as *mut u8, byte(src + k) as u8)
+        k = k + 1
+    }
+    return at + len
+}
+
+fn append_byte(at: u64, c: u64) -> u64 {
+    out[at as usize] = c as u8
+    return at + 1
+}
+
+fn append_entry(at: u64, ms: u64, path: u64, len: u64) -> u64 {
+    var digits: [u8; 24] = [0 as u8; 24]
+    let d: u64 = (&digits[0 as usize]) as u64
+    var w: u64 = append(at, d, text.digits(ms, d, false))
+    w = append_byte(w, SPACE)
+    w = append(w, path, len)
+    return append_byte(w, NEWLINE)
+}
+
+// Every other entry after the new first one, oldest dropped.
+fn keep_others(start: u64, n: u64, path: u64, have: u64) -> u64 {
+    var w: u64 = start
+    var kept: u64 = have
+    var at: u64 = 0
+    while at < n && kept < ENTRY_MAX {
+        let end: u64 = line_end(at, n)
+        let from: u64 = path_start(at, end)
+        if from != 0 && !path_is(from, end, path) && w + (end - at) + 1 < LIST_CAP {
+            w = append(w, list_ptr() + at, end - at)
+            w = append_byte(w, NEWLINE)
+            kept = kept + 1
+        }
+        at = end + 1
+    }
+    return w
+}
+
+fn store(w: u64) {
+    let _made: u64 = ulib.sys(ulib.SYS_MKDIR, (&dir_path[0 as usize]) as u64, 493, 0)
+    let fd: u64 = io.create((&file_path[0 as usize]) as u64)
+    if ulib.bad(fd) { return }
+    let _wrote: u64 = io.write_all(fd, (&out[0 as usize]) as u64, w)
+    io.close(fd)
+}
+
+// Saves where `path` stands; near the start or the end the old entry is dropped instead.
+fn remember(path: u64, ms: u64, duration_ms: u64) {
+    let len: u64 = text.length(path)
+    if len == 0 || len >= PATH_MAX || text.find(path, NEWLINE) != len { return }
+    let n: u64 = load()
+    var w: u64 = 0
+    var have: u64 = 0
+    if ms >= MIN_POSITION_MS && ms + END_MARGIN_MS < duration_ms {
+        w = append_entry(0, ms, path, len)
+        have = 1
+    }
+    store(keep_others(w, n, path, have))
+}

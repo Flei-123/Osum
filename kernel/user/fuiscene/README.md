@@ -3,6 +3,7 @@
 Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `plat.fuiwirt`.
 
 - `fsrun.fi` event pump, layout/paint lifecycle, discrete wheel handling (`host_set_overscroll(false)`: wheel notches never bounce), sub-pixel touchpad scroll (`EV_SCROLL_X`/`EV_SCROLL_Y`), and `EV_SCROLL_END` handling.
+- `fsmode.fi` window modes of the running window: fullscreen (`set_fullscreen`/`is_fullscreen`, server `WS_FULLSCREEN`), floating on top (`set_float`, layer `L_FLOAT`), bottom-right placement, hidden pointer. Gate: `tools/vplayui`.
 - `fswin.fi` window open/close and `pump_all`/`pump_win` (window table `fsrunbase.w_n`).
 - `fsctl.fi` scrollable panes (`viewport_set_wheel_overscroll(true)`, `pane_scroll` via `viewport_drag`, immediate `pane_scroll_end` spring release), dialogs, and editor hooks.
 - `fsdlgtext.fi` how many lines a message dialog needs for its text (wraps at word boundaries, up to 4 lines) and the extra height `fsctl.dlg_h` adds.

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A player's side of the media session on the action bus (docs/media/session.md): announce what
+// plays, fetch the commands the person sent (media keys, quick settings card), end the session.
+// The reading side is mediacli.fi.
+
+profile kernel
+
+import actwire
+import actcli
+import libc.octets
+
+export { set_title_from_path, set_app, publish, poll, end, CMD_NONE, CMD_PAUSE, CMD_PLAY, CMD_STOP, CMD_TOGGLE }
+
+const CMD_NONE: u64 = 0
+const CMD_PAUSE: u64 = 1
+const CMD_PLAY: u64 = 2
+const CMD_STOP: u64 = 3
+const CMD_TOGGLE: u64 = 4
+
+const TITLE_MAX: u64 = 95
+const APP_MAX: u64 = 31
+const SEND_TICKS: u64 = 20
+const SLASH: u64 = 47
+
+static mut L_END: [u8; 15] = "call media.end\0"
+static mut L_PUBLISH: [u8; 19] = "call media.publish\0"
+static mut L_POLL: [u8; 16] = "call media.poll\0"
+static mut K_TITLE: [u8; 6] = "title\0"
+static mut K_STATE: [u8; 6] = "state\0"
+static mut K_APP: [u8; 4] = "app\0"
+static mut K_PREV: [u8; 9] = "can_prev\0"
+static mut K_NEXT: [u8; 9] = "can_next\0"
+static mut K_CMD: [u8; 4] = "cmd\0"
+static mut V_PLAYING: [u8; 8] = "playing\0"
+static mut V_PAUSED: [u8; 7] = "paused\0"
+static mut V_NO: [u8; 2] = "0\0"
+static mut W_STOP: [u8; 5] = "stop\0"
+static mut W_PAUSE: [u8; 6] = "pause\0"
+static mut W_PLAY: [u8; 5] = "play\0"
+static mut W_TOGGLE: [u8; 7] = "toggle\0"
+
+static mut s_title: [u8; 96] = [0 as u8; 96]
+static mut s_app: [u8; 32] = [0 as u8; 32]
+static mut s_live: bool = false
+
+fn title_ptr() -> u64 {
+    return (&s_title[0 as usize]) as u64
+}
+
+fn app_ptr() -> u64 {
+    return (&s_app[0 as usize]) as u64
+}
+
+fn copy_capped(dst: u64, src: u64, max: u64) {
+    var n: u64 = 0
+    while octets.ld8(src, n) != 0 && n < max {
+        octets.st8(dst, n, octets.ld8(src, n))
+        n = n + 1
+    }
+    octets.st8(dst, n, 0)
+}
+
+// The title of a file session is the file name.
+fn set_title_from_path(path: u64) {
+    var at: u64 = 0
+    var base: u64 = 0
+    while octets.ld8(path, at) != 0 {
+        if octets.ld8(path, at) == SLASH {
+            base = at + 1
+        }
+        at = at + 1
+    }
+    copy_capped(title_ptr(), path + base, TITLE_MAX)
+}
+
+// Display name; the server only honours it for programs without an app label.
+fn set_app(name: u64) {
+    copy_capped(app_ptr(), name, APP_MAX)
+}
+
+fn publish(playing: bool) {
+    var state: u64 = (&V_PAUSED[0 as usize]) as u64
+    if playing {
+        state = (&V_PLAYING[0 as usize]) as u64
+    }
+    actcli.req((&L_PUBLISH[0 as usize]) as u64)
+    actcli.arg((&K_TITLE[0 as usize]) as u64, title_ptr())
+    actcli.arg((&K_STATE[0 as usize]) as u64, state)
+    if s_app[0 as usize] != 0 as u8 {
+        actcli.arg((&K_APP[0 as usize]) as u64, app_ptr())
+    }
+    actcli.arg((&K_PREV[0 as usize]) as u64, (&V_NO[0 as usize]) as u64)
+    actcli.arg((&K_NEXT[0 as usize]) as u64, (&V_NO[0 as usize]) as u64)
+    let _rc: u64 = actcli.send(SEND_TICKS)
+    s_live = true
+}
+
+fn word_is(cmd: u64, word: u64) -> bool {
+    return actwire.str_eq(cmd, word)
+}
+
+// The command waiting for this session (CMD_*). Reading it takes it.
+fn poll() -> u64 {
+    var cmd: [u8; 16] = [0 as u8; 16]
+    let cp: u64 = (&cmd[0 as usize]) as u64
+    actcli.req((&L_POLL[0 as usize]) as u64)
+    if actcli.send(SEND_TICKS) != actcli.R_OK || !actcli.field((&K_CMD[0 as usize]) as u64, cp, 16) {
+        return CMD_NONE
+    }
+    if word_is(cp, (&W_STOP[0 as usize]) as u64) { return CMD_STOP }
+    if word_is(cp, (&W_PAUSE[0 as usize]) as u64) { return CMD_PAUSE }
+    if word_is(cp, (&W_PLAY[0 as usize]) as u64) { return CMD_PLAY }
+    if word_is(cp, (&W_TOGGLE[0 as usize]) as u64) { return CMD_TOGGLE }
+    return CMD_NONE
+}
+
+fn end() {
+    if !s_live {
+        return
+    }
+    s_live = false
+    actcli.req((&L_END[0 as usize]) as u64)
+    let _rc: u64 = actcli.send(SEND_TICKS)
+}
