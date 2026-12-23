@@ -7,10 +7,20 @@ One program, `/bin/snip` (sources: `kernel/user/snip/`, see its README). Gate: `
 | Region, window or full screen | `Win+Shift+S` or the app: frozen dimmed picture, drag / click a window / "Full screen"; `Esc` cancels |
 | Whole screen at once | `Print` key |
 | Without any window | `snip -q`, `snip -a window`, `snip -g x y w h`; `-o file.png`; `-v seconds` delay |
-| Editor | `snip -e`: capture again, crop, rectangle, arrow, pen, marker, pixelate, save |
+| Editor | "Edit" in the preview, or `snip -e` |
 
 Every capture ends the same way: PNG in `~/Pictures/Screenshots/Screenshot-N.png` (or `-o`), clipboard
 entry (picture file, or `bild:<path>` when the bus cannot take it) and a notification.
+
+## Preview and editor
+
+After `Win+Shift+S`, the app or `Print` a small preview appears above the taskbar: **Edit**, **Copy**,
+**Save as**. It goes away after 8 s without input; the file and the clipboard entry already exist.
+
+Editor tools: freehand pen (pen pressure from `/proc/touchev` changes the width), marker, arrow, rectangle,
+text, numbered steps, pixelate, crop; six inks, three widths, undo/redo (`Ctrl+Z` / `Ctrl+Y`), capture again,
+copy (`Ctrl+C`), save (`Ctrl+S`, overwrites the file it was opened from), save as. Mouse, touch and pen use the
+same pointer path.
 
 Launching: the taskbar and jarvismini start `/apps/snip.osp/start`, the file the Store replaces on updates.
 
@@ -18,7 +28,7 @@ Launching: the taskbar and jarvismini start `/apps/snip.osp/start`, the file the
 
 `snip` is a Store app, so a system update never writes `/bin/snip` while `/apps/snip.osp` exists. That is
 harmless here: old image bundles keep pointing at `/bin/snipt` until the Store package arrives, the old
-program accepts `-q`, and the new one accepts `-r`, so both orders (system first, Store first) work.
+program accepts `-q` (and ignores `-p`), and the new one accepts `-r`, so both orders (system first, Store first) work.
 `/bin/snip` on such a device stays at its old version until a reinstall.
 
 ## Permissions

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Pen state next to the pointer events. The window server delivers a pen as an ordinary pointer
+// (no pressure), so programs that care read the kernel's touch ring here.
+
+import libc.io
+import libc.errno
+import touchev.api
+import touchev.record
+
+export { sample, pressure }
+
+const SNAP_MAX: u64 = 3088
+
+static mut snap: [u8; 3088] = [0 as u8; 3088]
+static mut s_pressure: u64 = 0
+static mut s_path: [u8; 14] = "/proc/touchev\0"
+
+// Raw pressure of the pen touching the screen, 0 = no pen contact (mouse, finger, pen hovering).
+fn pressure() -> u64 {
+    return s_pressure
+}
+
+fn read_ring() -> u64 {
+    let fd: u64 = io.open((&s_path[0 as usize]) as u64, 0)
+    if errno.is_error(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, (&snap[0 as usize]) as u64, SNAP_MAX)
+    io.close(fd)
+    if errno.is_error(n) {
+        return 0
+    }
+    return n
+}
+
+// Reads the ring; the newest pen record decides. Call once per pointer event.
+fn sample() {
+    let n: u64 = read_ring()
+    s_pressure = 0
+    if n == 0 || !api.open() || !api.refill_from((&snap[0 as usize]) as u64, n) {
+        return
+    }
+    while api.poll() {
+        if api.ev_device() == record.D_PEN {
+            s_pressure = 0
+            if api.ev_type() != record.T_UP && (api.ev_flags() & record.F_HOVER) == 0 {
+                s_pressure = api.ev_pressure()
+            }
+        }
+    }
+}

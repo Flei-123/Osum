@@ -50,6 +50,8 @@ has "$S" "hk: print" "driver latched the Print key"
 has "$S" "snip: saved $SHOT x=0 y=0 w=$SW h=$SH" "full screen saved in Screenshots"
 image_bit "$S"
 has "$S" "snip: toast:" "notification posted"
+has "$S" "snip: preview ready" "small preview after the capture"
+has "$S" "snip: preview closed" "the preview goes away by itself"
 guest_png "$OUT/print" "$SHOT"
 G=$(cmp_png "$OUT/print.png" "$OUT/print/desktop.ppm" 0 0 $SW $SH)
 num "PNG pixels equal to the screendump (promille)" "$G" ge 950
@@ -95,7 +97,7 @@ has "$S" "snip: mode 1" "Window button switched the mode"
 has "$S" "snip: saved $SHOT x=0 y=0 w=$SW h=$SH" "Full button captured the whole screen"
 
 echo
-echo "== 7. command line: rectangle, bad rectangle, editor =="
+echo "== 7. command line: rectangle, bad rectangle =="
 run_cli "$OUT/geo" "/bin/snip,-g,100,50,320,200,-o,/r.png"
 has "$OUT/geo/serial.txt" "snip: saved /r.png x=100 y=50 w=320 h=200" "exactly the rectangle"
 guest_png "$OUT/geo" /r.png
@@ -104,11 +106,23 @@ num "region pixels equal to the host crop (promille)" "$G" ge 900
 run_cli "$OUT/bad" "/bin/snip,-g,1200,50,320,200,-o,/bad.png"
 has "$OUT/bad/serial.txt" "snip: bad region" "out-of-range region refused"
 hasnt "$OUT/bad/serial.txt" "snip: saved" "nothing saved for the bad region"
-run_cli "$OUT/edit" "/bin/snip,-e"
-has "$OUT/edit/serial.txt" "snip: editor ready" "editor window opens"
+echo
+echo "== 8. editor: a pen stroke shows on screen and in the file =="
+pen_commands "$OUT/edit.ppm"
+EDIT_MONS=()
+for c in "${PEN[@]}"; do EDIT_MONS+=("mon=$c"); done
+run_cli "$OUT/edit" "/bin/snip,-e" kbd=yes warten=3 extra="wigapp=/bin/snip,-e wighalt=120" "${EDIT_MONS[@]}"
+S="$OUT/edit/serial.txt"
+has "$S" "snip: editor ready" "editor window opens"
+has "$S" "snip: editor op 1" "the drag became one stroke"
+num "red ink on screen (picture area)" "$(count_px "$OUT/edit.ppm" red 250 200 750 450)" ge 300
+guest_png "$OUT/edit" "$SHOT"
+num "red ink in the saved file" "$(count_px "$OUT/edit.png" red 0 0 $SW $SH)" ge 600
+# The offscreen drawing must give the window its canvas back, or the editor paints into the picture.
+num "no window chrome in the saved file (light pixels)" "$(count_px "$OUT/edit.png" light 0 0 $SW $SH)" le 2000
 
 echo
-echo "== 8. 2496x1664 at scale 2, and the line-clamp counter-probe =="
+echo "== 9. 2496x1664 at scale 2, and the line-clamp counter-probe =="
 . tools/snip/hidpi.sh
 
 echo

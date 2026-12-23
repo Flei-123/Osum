@@ -33,6 +33,22 @@ print(same * 1000 // (w * h))
 PY
 }
 
+# pixels of a kind (red = the pen ink, light = window chrome) inside a box of an image; -1 = unreadable
+count_px() { # file kind x y w h
+python3 -W ignore - "$@" <<'PY'
+import sys
+from PIL import Image
+try:
+    x, y, w, h = map(int, sys.argv[3:7])
+    im = Image.open(sys.argv[1]).convert("RGB").crop((x, y, x + w, y + h))
+except Exception:
+    print(-1); sys.exit(0)
+test = {"red": lambda p: p[0] > 180 and p[1] < 90 and p[2] < 90,
+        "light": lambda p: min(p) > 225}[sys.argv[2]]
+print(sum(1 for p in im.getdata() if test(p)))
+PY
+}
+
 # field x|y|w|h of the first "snip: saved" line
 field() { grep -a 'snip: saved' "$1" | head -1 | sed -n "s/.* $2=\([0-9]*\).*/\1/p"; }
 
@@ -82,4 +98,16 @@ toolbar_commands() {
     for i in 1 2 3 4 5; do BAR+=("mouse_move 100 0"); done
     BAR+=("mouse_move 70 42" "warte 1" "mouse_button 1" "mouse_button 0" "warte 3")
     BAR+=("mouse_move 140 0" "warte 1" "mouse_button 1" "mouse_button 0" "warte 14")
+}
+
+# fills PEN: in the editor, draw one horizontal pen stroke, then Ctrl+S
+pen_commands() { # screendump
+    local i
+    PEN=("warte 8")
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do PEN+=("mouse_move -120 -120"); done
+    PEN+=("warte 1")
+    for i in 1 2 3; do PEN+=("mouse_move 100 100"); done
+    PEN+=("warte 1" "mouse_button 1" "warte 1")
+    for i in 1 2; do PEN+=("mouse_move 100 0" "warte 0.4"); done
+    PEN+=("mouse_button 0" "warte 4" "screendump $1" "sendkey ctrl-s" "warte 8")
 }
