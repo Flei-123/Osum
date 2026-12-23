@@ -78,6 +78,7 @@ static void test_io_mounts_rollup(void)
  * re-executes itself this way), readlink and lstat still see the link. */
 #define REEXEC_ARG "--reexec"
 #define REEXEC_STATUS 42
+#define SELFEXE_ARG "--selfexe"
 
 static void test_self_links(void)
 {
@@ -105,15 +106,52 @@ static void test_self_links(void)
     CHECK("exe_reexec", WIFEXITED(status) && WEXITSTATUS(status) == REEXEC_STATUS, "status=0x%x", status);
 }
 
+/* A program started through a symlink chain must report its real file (musl derives $ORIGIN
+ * from it: java via /usr/bin/java), and getcwd must report the real directory. */
+static int report_selfexe(const char *expected)
+{
+    char path[512] = { 0 };
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    return n > 0 && !strcmp(path, expected) ? REEXEC_STATUS : 1;
+}
+
+static void test_symlink_paths(void)
+{
+    char self[512] = { 0 }, cwd[512] = { 0 };
+    int status = 0;
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    unlink("/tmp/ps.link1");
+    unlink("/tmp/ps.link2");
+    unlink("/tmp/ps.dirlink");
+    rmdir("/tmp/ps.dir");
+    int made = n > 0 && !symlink(self, "/tmp/ps.link1") && !symlink("ps.link1", "/tmp/ps.link2")
+        && !mkdir("/tmp/ps.dir", 0755) && !symlink("ps.dir", "/tmp/ps.dirlink");
+    CHECK("symlinks_made", made, "errno=%d", errno);
+
+    pid_t child = fork();
+    if (child == 0) {
+        execl("/tmp/ps.link2", "ps.link2", SELFEXE_ARG, self, (char *)0);
+        _exit(errno);
+    }
+    waitpid(child, &status, 0);
+    CHECK("exe_via_symlink_is_real", WIFEXITED(status) && WEXITSTATUS(status) == REEXEC_STATUS, "status=0x%x", status);
+
+    CHECK("cwd_via_symlink_is_real", !chdir("/tmp/ps.dirlink") && getcwd(cwd, sizeof cwd) && !strcmp(cwd, "/tmp/ps.dir"), "cwd=%s errno=%d", cwd, errno);
+    CHECK("cwd_back", !chdir("/"), "errno=%d", errno);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], REEXEC_ARG))
         return REEXEC_STATUS;
+    if (argc > 2 && !strcmp(argv[1], SELFEXE_ARG))
+        return report_selfexe(argv[2]);
     alarm(60);
     test_environ();
     test_comm_statm();
     test_auxv();
     test_io_mounts_rollup();
     test_self_links();
+    test_symlink_paths();
     return 0;
 }

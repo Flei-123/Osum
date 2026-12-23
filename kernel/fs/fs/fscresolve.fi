@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Path resolution: walks a path through directories and symbolic links.
+
+import sched.ctr
+import lib.kstate
+import sched.sched
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscwritescan
+import fs.fs.fscentry
+import fs.fs.fscgeom
+import fs.fs.fscread
+
+const MAX_HOPS: u64 = 8
+
+fn resolve(state: u64, p: u64, follow_last: bool) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    let ino: u64 = walk(state, p, follow_last)
+    fscgeom.leave(state, flags)
+    return ino
+}
+
+// The path of an existing file with every link replaced and no `.`/`..` (what Linux reports for
+// /proc/self/exe and getcwd). Copies it to `out` and returns its length; 0 = not there or too long.
+fn real_path(state: u64, p: u64, out: u64, cap: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    var len: u64 = 0
+    if walk(state, p, true) != 0 {
+        // `walk` leaves the path with all links substituted in p_work, so folding `..` textually is exact.
+        let w: u64 = fscentry.p_work(state)
+        let folded: u64 = ctr.fold(w, fscentry.strlen(w))
+        if folded < cap {
+            len = fscentry.strcopy(w, out, cap)
+        }
+    }
+    fscgeom.leave(state, flags)
+    return len
+}
+
+// Caller holds the fs lock (p_work, p_name and p_link are shared scratch).
+fn walk(state: u64, p: u64, follow_last: bool) -> u64 {
+    let w: u64 = fscentry.p_work(state)
+    fscentry.strcopy(p, w, fscbase.PATHBUF)
+    let nl: u64 = fscgeom.name_len(state)
+    var ino: u64 = fscgeom.root(state)
+    var i: u64 = 0
+    var spruenge: u64 = 0
+    var going: bool = true
+    var ergebnis: u64 = 0
+    while going {
+        while kstate.get8(w + i) == 47 {
+            i = i + 1
+        }
+        if kstate.get8(w + i) == 0 {
+            going = false
+            ergebnis = ino
+        } else {
+            let von: u64 = i
+            var n: u64 = 0
+            while kstate.get8(w + i) != 0 && kstate.get8(w + i) != 47 {
+                if n + 1 < nl {
+                    kstate.set8(fscentry.p_name(state) + n, kstate.get8(w + i) as u8)
+                    n = n + 1
+                }
+                i = i + 1
+            }
+            kstate.set8(fscentry.p_name(state) + n, 0 as u8)
+            if fscattr.inode_type(state, ino) != fscbase.T_DIR {
+                going = false
+            } else {
+                let naechst: u64 = fscwritescan.dir_find(state, ino, fscentry.p_name(state))
+                if naechst == 0 {
+                    going = false
+                } else {
+                    var j: u64 = i
+                    while kstate.get8(w + j) == 47 {
+                        j = j + 1
+                    }
+                    let mehr: bool = kstate.get8(w + j) != 0
+                    if fscattr.inode_type(state, naechst) == fscbase.T_LINK
+                        && (mehr || follow_last) && fscgeom.follows_symlinks(state) {
+                        if spruenge >= MAX_HOPS {
+                            going = false // ELOOP
+                        } else {
+                            spruenge = spruenge + 1
+                            if !seq(state, w, von, i, naechst) {
+                                going = false
+                            } else {
+                                ino = fscgeom.root(state)
+                                i = 0
+                            }
+                        }
+                    } else {
+                        ino = naechst
+                    }
+                }
+            }
+        }
+    }
+    return ergebnis
+}
+
+fn seq(state: u64, w: u64, von: u64, bis: u64, link: u64) -> bool {
+    let target: u64 = fscentry.p_link(state)
+    let n: u64 = fscattr.inode_get(state, link, fscbase.I_SIZE)
+    if n == 0 || n >= fscbase.PATHBUF {
+        return false
+    }
+    if fscread.read_at(state, link, 0, target, n) != n {
+        return false
+    }
+    kstate.set8(target + n, 0 as u8)
+    let b: u64 = fscentry.p_build(state)
+    var at: u64 = 0
+    // W-MG3 (chroot): a jailed task resolves symlink targets from ITS root. `w` starts with the jail root (it went through
+    // `ctr.jail`), the target is folded inside the jail (so `..` stops at the root) and the root goes in front again.
+    let jt: u64 = sched.current(state)
+    let jrl: u64 = ctr.prefix_len(state, jt, w)
+    if jrl > 0 && von > jrl && jrl + n + von + 4 < fscbase.PATHBUF {
+        var q: u64 = 0
+        while q < jrl {
+            kstate.set8(b + q, kstate.get8(w + q) as u8)
+            q = q + 1
+        }
+        var m: u64 = 0
+        if kstate.get8(target) != 47 {
+            while jrl + m < von {
+                kstate.set8(b + jrl + m, kstate.get8(w + jrl + m) as u8)
+                m = m + 1
+            }
+        }
+        var z: u64 = 0
+        while z < n {
+            kstate.set8(b + jrl + m + z, kstate.get8(target + z) as u8)
+            z = z + 1
+        }
+        m = m + n
+        if m == 0 || kstate.get8(b + jrl) != 47 {
+            // not reachable for a valid path; keep the fold's precondition (leading slash)
+            return false
+        }
+        let fl: u64 = ctr.fold(b + jrl, m)
+        at = jrl + fl
+        var rest2: u64 = bis
+        if kstate.get8(w + rest2) != 0 {
+            if kstate.get8(b + at - 1) != 47 {
+                kstate.set8(b + at, 47 as u8)
+                at = at + 1
+            }
+            while kstate.get8(w + rest2) == 47 {
+                rest2 = rest2 + 1
+            }
+            while kstate.get8(w + rest2) != 0 && at + 1 < fscbase.PATHBUF {
+                kstate.set8(b + at, kstate.get8(w + rest2) as u8)
+                at = at + 1
+                rest2 = rest2 + 1
+            }
+        }
+        kstate.set8(b + at, 0 as u8)
+        fscentry.strcopy(b, w, fscbase.PATHBUF)
+        return true
+    }
+    if kstate.get8(target) != 47 {
+        var k: u64 = 0
+        while k < von && at + 1 < fscbase.PATHBUF {
+            kstate.set8(b + at, kstate.get8(w + k) as u8)
+            at = at + 1
+            k = k + 1
+        }
+    }
+    var k2: u64 = 0
+    while k2 < n && at + 1 < fscbase.PATHBUF {
+        kstate.set8(b + at, kstate.get8(target + k2) as u8)
+        at = at + 1
+        k2 = k2 + 1
+    }
+    var rest: u64 = bis
+    if kstate.get8(w + rest) != 0 {
+        if at + 1 < fscbase.PATHBUF && kstate.get8(b + at - 1) != 47 {
+            kstate.set8(b + at, 47 as u8)
+            at = at + 1
+        }
+        while kstate.get8(w + rest) == 47 {
+            rest = rest + 1
+        }
+        while kstate.get8(w + rest) != 0 && at + 1 < fscbase.PATHBUF {
+            kstate.set8(b + at, kstate.get8(w + rest) as u8)
+            at = at + 1
+            rest = rest + 1
+        }
+    }
+    kstate.set8(b + at, 0 as u8)
+    fscentry.strcopy(b, w, fscbase.PATHBUF)
+    return true
+}

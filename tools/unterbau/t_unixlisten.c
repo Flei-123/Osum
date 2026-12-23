@@ -137,6 +137,32 @@ static void backlog_full(void)
     unlink(path);
 }
 
+// Programs decode the address accept() hands back (Go refuses the connection on a zero family).
+static void accept_names_the_peer(void)
+{
+    const char *path = "/tmp/ul-peer";
+    int l = listener(SOCK_STREAM, path, 4);
+    CHECKC("peer_listen", l >= 0);
+    if (l < 0) return;
+    int c = dial(SOCK_STREAM, path, 0);
+    struct sockaddr_un from;
+    socklen_t len = sizeof from;
+    memset(&from, 0x55, sizeof from);
+    int a = accept(l, (struct sockaddr *)&from, &len);
+    CHECK("accept_address_unnamed_peer", a >= 0 && len == sizeof(sa_family_t) && from.sun_family == AF_UNIX, "a=%d len=%u family=%u", a, len, from.sun_family);
+    close(a);
+    close(c);
+    c = dial(SOCK_STREAM, path, 0);
+    close(c);
+    len = sizeof from;
+    memset(&from, 0x55, sizeof from);
+    a = accept(l, (struct sockaddr *)&from, &len);
+    CHECK("accept_address_closed_peer", a >= 0 && len == sizeof(sa_family_t) && from.sun_family == AF_UNIX, "a=%d len=%u family=%u", a, len, from.sun_family);
+    close(a);
+    close(l);
+    unlink(path);
+}
+
 static void accept4_flag_call(void)
 {
     const char *path = "/tmp/ul-a4";
@@ -301,6 +327,7 @@ int main(void)
     backlog_full();
     nonblocking_accept();
     accept4_flag_call();
+    accept_names_the_peer();
     type_mismatch_and_close();
     connect_state_errors();
     many_sequential();
