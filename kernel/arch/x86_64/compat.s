@@ -98,7 +98,7 @@ isr_segfault:
     jnz isr_common
     pushq %rax
     on_fault_at iret_irq, .Liret_fault
-    on_fault_at iret_nmi, .Liret_fault
+    on_fault_at iret_nmi, .Liret_fault_nmi
     on_fault_at iret_context, .Liret_fault
     on_fault_at iret_syscall, .Liret_fault
     on_fault_at .Lseg_ds, .Lat_ds
@@ -121,7 +121,7 @@ isr_segfault:
  * was reading still lies where the faulting rsp points; copy it over the
  * ring 0 frame and fall into the common stub as if ring 3 had faulted.
  */
-.Liret_fault:
+    .macro take_iret_frame
     pushq %rbx
     movq 56(%rsp), %rax
     movq 0(%rax), %rbx
@@ -134,6 +134,28 @@ isr_segfault:
     movq %rbx, 56(%rsp)             /* rsp */
     movq 32(%rax), %rbx
     movq %rbx, 64(%rsp)             /* ss */
+    .endm
+
+.Liret_fault:
+    take_iret_frame
+.Liret_resume:
     popq %rbx
     popq %rax
     jmp isr_common
+
+/* The same from the NMI path, which runs on the IST stack: the fault may
+ * switch tasks, so move to the task's kernel stack first (empty, because the
+ * NMI came from ring 3). Nine words: rbx, rax and the seven of the frame.
+ */
+.Liret_fault_nmi:
+    take_iret_frame
+    swapgs
+    movq %gs:CPU_KSTACK, %rax
+    swapgs
+    subq $72, %rax
+    .irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64
+    movq \off(%rsp), %rbx
+    movq %rbx, \off(%rax)
+    .endr
+    movq %rax, %rsp
+    jmp .Liret_resume
