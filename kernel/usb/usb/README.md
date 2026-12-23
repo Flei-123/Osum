@@ -1,6 +1,6 @@
 # kernel/usb/usb
 
-xHCI device layer: device table (`usbbase`), device bring-up (`usbdevenum` enumeration/endpoints, `usbdevclass` per-class start, `usbdevbase` shared consts), enumeration and class binding (`usbbind`), hot-plug (`usbhot`, `usbgone`, `usbwatch`, `usblink`), and the mass-storage read path.
+xHCI device layer: controller bring-up (`usbstart`), device table (`usbbase`), device bring-up (`usbdevenum` enumeration/endpoints, `usbdevclass` per-class start, `usbdevbase` shared consts), enumeration and class binding (`usbbind`), hot-plug (`usbhot`, `usbgone`, `usbwatch`, `usblink`), and the mass-storage read path.
 
 - `mscrun.fi`: multi-sector stick reads through a bounce buffer. Run length steps 64 -> 16 -> 1 sectors when a command fails or is slow (sticky); boot word `nomscrun` pins one command per sector.
 - `mscreg.fi`: stick registry shared by all xHCI windows (block index -> owning window + device); every transfer selects the owner window first (`mscreg.enter`).
@@ -14,6 +14,6 @@ Hot-plug attach retries: a port keeps retrying a failed enumeration three times 
 
 A port that keeps failing is parked for good (`usbhot` `fail_streak`, twice the retry limit): the streak survives the port bouncing itself, and the port stays driverless (`port driverless, unplug it to try again`) until it was empty for `PARK_RELEASE_TICKS`. Parked ports are skipped by the periodic rescan, so a camera that can never enumerate costs no wake-ups.
 
-Resume: `usbhot.reinit` runs every controller under `xhcibudget` (4 s of TSC time with interrupts off); a controller that overruns is logged (`controller too slow after resume, unit:`), a secondary window is switched off until the next resume.
+Resume: `usbhot.reinit` runs every controller under `xhcibudget` (4 s of TSC time with interrupts off); a controller that overruns is logged (`controller too slow after resume, unit:`), a window other than the primary is switched off until the next resume.
 
-Secondary xHCI windows serve HID, hub, Bluetooth, USB network, mass storage and UVC cameras (`usbbase.secondary_capable`); USB audio stays on the primary (its state lives in drv/snd). Gates `usbmulti`, `uvcqemu` (cases `second`, `v4l2second`).
+Controller bring-up (`usbstart`): every xHCI controller is initialised and enumerated exactly once per boot, each in its own register window (`drv/usb/usbwin`); every driver binds on any of them and records its owner window (usbnet, btusb, uvc, mscreg, USB audio). The primary is picked from the results afterwards: it only is the window for code that never selects one (`/proc`, `usbwatch`). Gates `usbonce`, `usbmulti`, `hidpunkte`, `uvcqemu` (cases `second`, `v4l2second`).

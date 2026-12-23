@@ -14,6 +14,7 @@ import usb.usb.usbbase
 import usb.usb.usbbind
 import usb.usb.usbdevenum
 import usb.usb.usblink
+import usb.usb.usbstart
 import usb.usb.usbwatch
 import usb.usb.xhcipm
 
@@ -393,7 +394,7 @@ fn port_watch(state: u64) {
     if kstate.mode_on(state, modeadhoc.M_USBSAFE) {
         return
     }
-    if usbwin.kcur() == 0 && usbwatch.check(state) {
+    if usbwin.is_primary() && usbwatch.check(state) {
         return
     }
     let n: u64 = xhci.ports(state)
@@ -502,7 +503,7 @@ fn hotplug_work(state: u64) {
     if pm_step(state) {
         return
     }
-    if usbwin.kcur() == 0 && usbwatch.retry_due(state) {
+    if usbwin.is_primary() && usbwatch.retry_due(state) {
         let _r: bool = reinit(state)
     }
     if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
@@ -547,7 +548,7 @@ fn hotplug_work(state: u64) {
 fn resume(state: u64) -> bool {
     // A window that was skipped as dead on an earlier resume gets another chance; the primary has no such
     // retry because usbwatch owns its recovery.
-    if !usbdevenum.ready(state) && usbwin.kcur() == 0 {
+    if !usbdevenum.ready(state) && usbwin.is_primary() {
         return false
     }
     return reinit(state)
@@ -558,7 +559,7 @@ fn resume(state: u64) -> bool {
 // really gone.
 fn skip_slow_controller(state: u64, unit: u64) {
     klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_resume_slow[0]) as u64, unit)
-    if usbwin.kcur() == 0 {
+    if usbwin.is_primary() {
         xhci.set_dead(0)
         return
     }
@@ -569,17 +570,14 @@ fn skip_slow_controller(state: u64, unit: u64) {
 fn reinit(state: u64) -> bool {
     xhcipm.ensure_awake(state)
     let armed: bool = !kstate.mode_on(state, modeadhoc.M_NOUSBIRQ)
-    var unit: u64 = usbdevenum.g(state, usbbase.S_CHOICE)
-    if usbwin.kcur() != 0 {
-        unit = xhci.unit(state)
-    }
+    let unit: u64 = xhci.unit(state)
     xhcibudget.begin(state, RESUME_BUDGET_MS)
-    let _p: u64 = usbbind.versuch(state, unit, armed)
+    let _p: u64 = usbstart.bring_up(state, unit, armed)
     if xhcibudget.end() {
         skip_slow_controller(state, unit)
     }
     let ok: bool = usbdevenum.ready(state)
-    if usbwin.kcur() == 0 {
+    if usbwin.is_primary() {
         usbwatch.reinit_done(state, ok)
     }
     return ok

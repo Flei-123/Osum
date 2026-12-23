@@ -5,7 +5,7 @@
 # The phone model is the usbredir gadget `xiaomi-rndis` (2717:FF88, iface 0 RNDIS E0/01/03, iface 2 ADB FF/42/01),
 # plugged into the second controller; a boot keyboard on the first makes that one the primary.
 # MEASURES: driver rndis bound, link up, DHCP lease and ping over the second controller.
-# COUNTER-PROOF: word `onehc` (only the primary controller) gets no rndis and no lease.
+# COUNTER-PROOF: word `onehc` (only the first controller is brought up) gets no rndis and no lease.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$PWD/lib"
@@ -66,8 +66,7 @@ chk "driver rndis bound" 'driver=rndis'
 chk "DHCP lease over RNDIS" 'dhcp: ack ip=192.168.42.'
 chk "ping reply from the phone side" "octets from $GW"
 grep -aq 'usb: rndis failed' "$M" && bad "rndis bring-up reported failure" || ok "rndis bring-up without failure"
-echo "== counter-proof (word onehc = old behaviour: secondary controller not served)"
-# The primary election probes every controller once, so a transient driver=rndis line is expected here.
+echo "== counter-proof (word onehc = the second controller is never brought up)"
 grep -aq 'dhcp: ack ip=' "$O" && bad "onehc: lease without the secondary controller" || ok "onehc: no lease"
 grep -aq "octets from $GW" "$O" && bad "onehc: ping answered" || ok "onehc: no ping reply"
 echo "USBMULTI-TETHER: $pass passed, $fail failed"

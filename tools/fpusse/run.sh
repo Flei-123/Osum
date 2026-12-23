@@ -77,12 +77,12 @@ else
     sed 's/^/        /' "$TMPD/elf.out" | head -n 12
 fi
 
-echo "== 2. QEMU boot: hw_scan/iwl probe with SSE enabled before graphics =="
+echo "== 2. QEMU boot: hw_scan and wlan_probe with SSE enabled before graphics =="
 rc=0
 run_qemu "$TMPD/k.img" "$BASIS fakewlan fakequ iwlnative" "$TMPD/iwl.log" \
     -cpu max -device edu || rc=$?
 eq "boot exit code (fakewlan fakequ iwlnative)" "$rc" 21
-has "$TMPD/iwl.log" "iwl: hw_rev=" "hw_scan probed the AX201 testbed device"
+has "$TMPD/iwl.log" "iwl: hw_rev=" "wlan_probe found the AX201 testbed device"
 hasnot "$TMPD/iwl.log" "*** EXCEPTION 6" "no #UD (EXCEPTION 6) during boot"
 hasnot "$TMPD/iwl.log" "*** EXCEPTION" "no kernel exception during boot"
 check_cr4_bits "$TMPD/iwl.log" 0x600 0x600 "CR4 has OSFXSR and OSXMMEXCPT set"

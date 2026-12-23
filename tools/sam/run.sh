@@ -109,6 +109,8 @@ has "$D/ok.klar" "==DIAG==" "script ran"
 SAMLINE=$(diagline ok "sam state")
 echo "  INFO  $SAMLINE"
 case "$SAMLINE" in "sam state=6 present=1"*) ok "inputdiag: sam state 6 present";; *) bad "inputdiag sam line: $SAMLINE";; esac
+# A request that waits for a response the EC never sends costs 1.5 s of boot each.
+case "$SAMLINE " in *" timeout=0 "*) ok "no request ran into its response timeout";; *) bad "request timeouts during setup: $SAMLINE";; esac
 HID=$(diagline ok "hid keys")
 KEYS=$(echo "$HID" | sed -n 's/.*keys=\([0-9]*\).*/\1/p')
 MOVES=$(echo "$HID" | sed -n 's/.*moves=\([0-9]*\).*/\1/p')
