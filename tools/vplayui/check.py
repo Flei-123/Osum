@@ -5,6 +5,7 @@ import re
 import sys
 
 SCREEN_W, SCREEN_H = 1280, 800
+TASKBAR_H = 40
 out = sys.argv[1]
 with open(out + "/serial.txt", "rb") as handle:
     serial = handle.read().decode("latin1")
@@ -40,6 +41,16 @@ check("picture fills the screen with hidden controls", (SCREEN_W, SCREEN_H) in i
 check("pointer movement brings the controls back", after("vplay: bar off", r"vplay: bar on"))
 check("Esc leaves fullscreen", after("vplay: view full", r"wm: voll id=\d+ an=0"))
 check("P makes a small window", after("vplay: view mini", r"vplay: rect name=image x=\d+ y=\d+ w=[1-9]\d\d h="))
+def mini_bottom():
+    """Lowest edge of the controls as last reported while the window was small."""
+    start = serial.find("vplay: view mini")
+    stop = serial.find("vplay: view normal", start)
+    rects = re.findall(r"vplay: rect name=(\w+) x=\d+ y=\d+ w=\d+ h=(\d+) ax=\d+ ay=(\d+)", serial[start:stop])
+    last = {name: int(y) + int(h) for name, h, y in rects}
+    return max(last.values()) if start >= 0 and last else SCREEN_H
+
+
+check("mini window lies above the taskbar", mini_bottom() <= SCREEN_H - TASKBAR_H)
 check("mini window returns to normal", after("vplay: view mini", r"vplay: view normal"))
 resume = re.search(r"vplay: resume ms=(\d+)", serial)
 check("reopening resumes at the saved place", resume is not None and int(resume.group(1)) >= 3000)
@@ -47,6 +58,8 @@ check("media key reaches the player through the session",
       re.search(r"tbmedia: transport=340 sent=1", serial) is not None
       and after("tbmedia: transport=340", r"vplay: session cmd=4"))
 check("media key pauses", after("vplay: session cmd=4", r"vplay: state paused"))
+# Three opens: the dialog, the recent list and the dropped file.
+check("a file dragged from the explorer opens", serial.count("vplay: open w=") >= 3)
 drifts = [int(d) for d in re.findall(r"vplay: show i=\d+ pts=\d+ clock=\d+ drift=(-?\d+)", serial)]
 check("frames are shown and stay with the clock (%d frames)" % len(drifts),
       len(drifts) > 100 and sorted(abs(d) for d in drifts)[len(drifts) * 95 // 100] <= 150)
