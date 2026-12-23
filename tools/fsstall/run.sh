@@ -9,7 +9,7 @@
 # usage: bash tools/fsstall/run.sh        (run it through /root/jarvis/bin/heavy)
 #        KERNEL=<k.mb> measures an already built kernel; SECS, WRITERS, IOPS,
 #        BPS shape the load; LIMIT_*_MS are the latency bounds.
-# Counter-proof: KERNEL=<kernel of a main without the fair L_FS> turns it red.
+# Red at the moment, see README.md in this folder.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
