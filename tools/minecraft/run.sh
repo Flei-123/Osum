@@ -7,27 +7,29 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=tools/minecraft
+. tools/lib/summary.sh
+summary_begin MINECRAFT
 WD=$(realpath -m "${1:?workdir}")
 OUT=$(realpath -m "${2:-$WD/out}")
 ALPINE=${ALPINE_ROOTFS:-/root/fremdquellen/alpine-minirootfs-3.24.2-x86_64.tar.gz}
 CACHE=${MC_CACHE:-$HOME/.cache/osum-runtime-glibc}
 mkdir -p "$WD" "$OUT"
-fail() { echo "MINECRAFT FAIL: $*"; exit 1; }
+die() { echo "  FAIL  $*"; summary_emit 0 1; exit 1; }
 
-python3 -I $HERE/fetch_mojang.py "$WD/mojang" || fail "download from Mojang"
+python3 -I $HERE/fetch_mojang.py "$WD/mojang" || die "download from Mojang"
 rm -rf "$WD/root" "$WD/glibc" && mkdir -p "$WD/root/opt/probe/classes" "$WD/root/opt/probe/lc/java"
-tar -xzf "$ALPINE" -C "$WD/root" || fail "alpine root"
+tar -xzf "$ALPINE" -C "$WD/root" || die "alpine root"
 # built apart and laid over: the tree build prunes /var and friends, which the Alpine root needs
-python3 -I $HERE/glibc_tree.py "$WD/glibc" --cache "$CACHE" > "$OUT/tree.log" 2>&1 || fail "glibc tree (see $OUT/tree.log)"
-cp -a -n "$WD/glibc/." "$WD/root/" || fail "glibc overlay"
+python3 -I $HERE/glibc_tree.py "$WD/glibc" --cache "$CACHE" > "$OUT/tree.log" 2>&1 || die "glibc tree (see $OUT/tree.log)"
+cp -a -n "$WD/glibc/." "$WD/root/" || die "glibc overlay"
 cp -a "$WD/mojang/jre" "$WD/mojang/libraries" "$WD/root/opt/probe/"
 CP=$(printf '%s:' "$WD"/mojang/libraries/*.jar)
-javac --release 17 -cp "$CP" -d "$WD/root/opt/probe/classes" $HERE/WindowProbe.java || fail "javac"
-javac --release 17 -d "$WD/root/opt/probe/lc/java" tools/linuxapps/linuxcompat/Compat.java || fail "javac Compat"
+javac --release 17 -cp "$CP" -d "$WD/root/opt/probe/classes" $HERE/WindowProbe.java || die "javac"
+javac --release 17 -d "$WD/root/opt/probe/lc/java" tools/linuxapps/linuxcompat/Compat.java || die "javac Compat"
 # the same Java probe lines as the musl run, so both libcs are judged by one list
 { echo 'LC=/opt/probe/lc'; grep -E '^(JAVA=|APP_TMO=|t java-)' tools/linuxapps/guest-linuxcompat.sh; } > "$OUT/java-probes.sh"
 python3 -I tools/linuxapps/mkroot.py "$WD/root" "$WD/spec.txt" --base \
-    --tree /usr --tree /lib64 --tree /opt --tree /etc > "$OUT/mkroot.log" 2>&1 || fail "mkroot"
+    --tree /usr --tree /lib64 --tree /opt --tree /etc > "$OUT/mkroot.log" 2>&1 || die "mkroot"
 
 rm -f "$OUT/run/ser.txt" "$OUT"/*.ppm
 bash $HERE/watch.sh "$OUT/run" "$OUT" &
@@ -38,5 +40,5 @@ EXTRA="/etc/probe.sh=$PWD/$HERE/guest.sh@755 /etc/apps-lib.sh=$PWD/tools/linuxap
     KARGS="gfx disp wm wmdauer wmshell osum vfs bus script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" $HERE/guest-boot.sh "$OUT/run" > "$OUT/run.log" 2>&1
 grep -aE '^(PROBE|APPS-RESULT|APPS-OUT)' "$OUT/run/ser.clean"
-python3 -I $HERE/judge.py "$OUT/run/ser.clean" "$OUT/window.ppm" "$OUT/java-probes.sh" $HERE/expected-red.txt || fail "verdict"
-echo "MINECRAFT PASS"
+python3 -I $HERE/judge.py "$OUT/run/ser.clean" "$OUT/window.ppm" "$OUT/java-probes.sh" $HERE/expected-red.txt || die "verdict"
+summary_emit 1 0
