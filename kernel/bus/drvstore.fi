@@ -18,6 +18,7 @@ import gfx.drm.modfile.modbackend
 import gfx.drm.modfile.modio
 import net.lkwifi
 import bus.drvloose
+import bus.drvguard
 import bus.drvlog
 import arch.x86_64.apic
 import fs.fs
@@ -38,7 +39,8 @@ export {
     pkg_rec, pkg_origin, pkg_app, bind_total, bind_pkg, bind_id, bind_result, bind_code,
     find_bind, unload_test, unload_pkg, load_pkg, last_loaded, last_refs, UL_OK, UL_NONE, UL_IDLE, UL_BUSY, UL_LOADED, UL_NODEV, UL_FAILED, best_pci, best_usb, best_acpi, bound_count, failed_count,
     CTX_OFF, ST_OK, ST_BANNED, X_SIG, X_ABI, X_NOMODULE, X_NOFILE, X_DENY,
-    BR_NONE, BR_BOUND, BR_FAILED, BR_RELEASED, NONE, slot_owner, slot_of, X_DUP, X_SLOTBUSY, testmode_on, pkg_unsigned, compat_allowed, pkg_tier, X_TIER, X_NOREQ, pkg_provider
+    BR_NONE, BR_BOUND, BR_FAILED, BR_RELEASED, NONE, slot_owner, slot_of, X_DUP, X_SLOTBUSY, testmode_on, pkg_unsigned, compat_allowed, pkg_tier, X_TIER, X_NOREQ, pkg_provider,
+    pkg_locked, retry_pkg, UL_LOCKED, UL_NOTLOCKED, UL_RELEASED,
 }
 
 const MAXPKG: u64 = 16
@@ -61,6 +63,8 @@ const M_FIELDS: u64 = 11
 
 const ST_OK: u64 = 0
 const ST_BANNED: u64 = 30
+// M_BANNED values: 0 = free, 1 = deny list or fault, BAN_LOCKED = drvguard holds it after a hang.
+const BAN_LOCKED: u64 = 2
 const X_SIG: u64 = 20
 const X_ABI: u64 = 21
 const X_NOMODULE: u64 = 22
@@ -69,6 +73,7 @@ const X_DENY: u64 = 24
 const X_DUP: u64 = 25
 const X_TIER: u64 = 26
 const X_NOREQ: u64 = 27
+const X_NORECORD: u64 = 28
 const X_SLOTBUSY: u64 = 40
 const MAXAPP: u64 = 8
 const APP_BYTES: u64 = 24
@@ -86,6 +91,9 @@ const UL_LOADED: u64 = 4
 const UL_NODEV: u64 = 5
 // Every device the package claims refused to bind (module load or the driver's probe failed).
 const UL_FAILED: u64 = 6
+const UL_LOCKED: u64 = 7
+const UL_NOTLOCKED: u64 = 8
+const UL_RELEASED: u64 = 9
 
 const B_KIND: u64 = 0
 const B_ID: u64 = 1
@@ -202,6 +210,10 @@ fn pkg_bound(i: u64) -> u64 {
 
 fn pkg_banned(i: u64) -> bool {
     return mf(i, M_BANNED) != 0
+}
+
+fn pkg_locked(i: u64) -> bool {
+    return mf(i, M_BANNED) == BAN_LOCKED
 }
 
 fn pkg_dir(i: u64) -> u64 {
@@ -536,6 +548,10 @@ fn scan_one(state: u64, origin: u64, name: u64) {
     }
     mset(i, M_VALID, 1)
     mset(i, M_UNSIGNED, last_unsigned)
+    if drvguard.locked(state, pkg_name(i)) {
+        mset(i, M_BANNED, BAN_LOCKED)
+        drvguard.say_locked(state, pkg_name(i))
+    }
 }
 
 fn apply_deny(state: u64) {
@@ -920,7 +936,18 @@ fn finish_unload(state: u64, p: u64) {
     serial.nl()
 }
 
+// Every package bind goes through here, at boot, late and by drvctl: no driver code without a record on disk.
 fn bind_pci(state: u64, p: u64, idx: u64) -> bool {
+    if !drvguard.arm(state, pkg_name(p)) {
+        add_bind(1, idx, p, BR_FAILED, X_NORECORD)
+        return false
+    }
+    let bound: bool = bind_run(state, p, idx)
+    drvguard.passed(state, pkg_name(p))
+    return bound
+}
+
+fn bind_run(state: u64, p: u64, idx: u64) -> bool {
     var s_pre: [u8; 16] = "drvstore: bind \0"
     var s_arrow: [u8; 5] = " -> \0"
     var s_ok: [u8; 3] = "ok\0"
@@ -1135,6 +1162,7 @@ fn report(state: u64) {
     var s_ok: [u8; 3] = "ok\0"
     var s_bad: [u8; 10] = "rejected \0"
     var s_ban: [u8; 8] = " banned\0"
+    var s_lock: [u8; 8] = " locked\0"
     var s_unsigned: [u8; 11] = " unsigned\0\0"
     var s_fb: [u8; 11] = " fallback\0\0"
     var s_app: [u8; 6] = " app=\0"
@@ -1166,7 +1194,9 @@ fn report(state: u64) {
         serial.put(32 as u8)
         if mf(p, M_VALID) == 1 {
             serial.puts((&s_ok[0]) as u64)
-            if mf(p, M_BANNED) != 0 {
+            if pkg_locked(p) {
+                serial.puts((&s_lock[0]) as u64)
+            } else if pkg_banned(p) {
                 serial.puts((&s_ban[0]) as u64)
             }
             if mf(p, M_UNSIGNED) == 1 {
@@ -1264,7 +1294,10 @@ fn load_pkg_locked(state: u64, name: u64) -> u64 {
     if p == NONE {
         return UL_NONE
     }
-    if mf(p, M_BANNED) != 0 {
+    if pkg_locked(p) {
+        return UL_LOCKED
+    }
+    if pkg_banned(p) {
         return UL_NONE
     }
     if mf(p, M_LOADK) != NO_LOAD && mf(p, M_BOUND) > 0 {
@@ -1292,6 +1325,37 @@ fn load_pkg_locked(state: u64, name: u64) -> u64 {
         return UL_FAILED
     }
     return UL_OK
+}
+
+// The deliberate second try after a hang: drop the lock, then bind like `load` does.
+fn retry_pkg(state: u64, name: u64) -> u64 {
+    if !gate_take() {
+        return UL_BUSY
+    }
+    let rc: u64 = retry_locked(state, name)
+    gate_give()
+    return rc
+}
+
+fn retry_locked(state: u64, name: u64) -> u64 {
+    if !drvguard.release(state, name) {
+        return UL_NOTLOCKED
+    }
+    let p: u64 = find_pkg(name)
+    if p == NONE {
+        // An app module: it has no package entry and loads with the next boot.
+        return UL_RELEASED
+    }
+    if pkg_locked(p) {
+        mset(p, M_BANNED, 0)
+        apply_deny(state)
+    }
+    let rc: u64 = load_pkg_locked(state, name)
+    if rc == UL_NODEV {
+        // A substitute driver holds the device right now: the next boot gives this one its turn.
+        return UL_RELEASED
+    }
+    return rc
 }
 
 fn unload_pkg(state: u64, name: u64) -> u64 {
@@ -1416,6 +1480,7 @@ fn init(state: u64) {
         module.init(state)
         modsym.attach(state)
     }
+    drvguard.judge(state)
     scan(state)
     bind_all(state, false)
     drvloose.run(state, (&app_names[0]) as u64, napps, APP_BYTES, (&deny_buf[0]) as u64, deny_len)
