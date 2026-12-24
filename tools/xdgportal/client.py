@@ -107,6 +107,14 @@ def test_notifications(client):
     check(True, "CloseNotification is accepted")
 
 
+def test_portal_notification(client):
+    note = {"title": GLib.Variant("s", "From GLib"), "body": GLib.Variant("s", "portal"),
+            "priority": GLib.Variant("s", "normal")}
+    client.portal("Notification", "AddNotification", GLib.Variant("(sa{sv})", ("id1", note)))
+    client.portal("Notification", "RemoveNotification", GLib.Variant("(s)", ("id1",)))
+    check(True, "the portal Notification interface is served")
+
+
 def test_settings(client):
     everything = client.portal("Settings", "ReadAll", GLib.Variant("(as)", ([],)))[0]
     check("color-scheme" in everything.get("org.freedesktop.appearance", {}), "ReadAll has the colour scheme", everything)
@@ -131,6 +139,7 @@ def main():
     client = Client(sys.argv[1])
     test_chooser(client, sys.argv[2])
     test_notifications(client)
+    test_portal_notification(client)
     test_settings(client)
     test_errors(client)
     return 1 if failed else 0

@@ -59,5 +59,6 @@ timeout 60 python3 -I tools/xdgportal/client.py "unix:path=$T/bus" "$T/picker.lo
 pass=$((pass + $(grep -c '^  OK' "$T/client.log")))
 fail=$((fail + $(grep -c '^  FAIL' "$T/client.log")))
 grep -q '^portald: notification: Hello: World$' "$T/portald.log" && ok "Notify posts 'summary: body' to the system ring" || bad "no notification line: $(cat "$T/portald.log")"
+grep -q '^portald: notification: From GLib: portal$' "$T/portald.log" && ok "AddNotification posts title and body to the same ring" || bad "no portal notification line"
 kill -0 "$SERVICE_PID" 2>/dev/null && ok "portald survived the whole run" || bad "portald died: $(tail -3 "$T/portald.log")"
 summary_emit "$pass" "$fail"

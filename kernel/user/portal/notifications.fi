@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// org.freedesktop.Notifications onto the system's notification ring (toast + clock flyout).
+// org.freedesktop.Notifications and the portal Notification interface (GLib uses it with GTK_USE_PORTAL) onto the
+// system's notification ring (toast + clock flyout).
 profile app
 
 import std.rt
@@ -9,9 +10,10 @@ import libc.text
 import dbus.wire
 import dbus.message
 import dbus.conn
+import portal.request
 import portal.log
 
-export { handle }
+export { handle, handle_portal }
 
 const PRIORITY_NORMAL: u64 = 1
 // The ring truncates longer text itself, but not on a character boundary.
@@ -106,6 +108,55 @@ fn server_information(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.B
     wire.put_string(out, (&version[0 as usize]) as u64)
     wire.put_string(out, (&spec[0 as usize]) as u64)
     conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+// AddNotification(id s, notification a{sv})
+fn add_notification(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var signature: [u8; 7] = "sa{sv}\0"
+    if (*m).signature == 0 || !text.equal((*m).signature, (&signature[0 as usize]) as u64) {
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&signature[0 as usize]) as u64)
+        return
+    }
+    var k_title: [u8; 6] = "title\0"
+    var k_body: [u8; 5] = "body\0"
+    var empty: [u8; 1] = "\0"
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let _id: u64 = wire.read_string(&r)
+    var title: u64 = (&empty[0 as usize]) as u64
+    var body: u64 = 0
+    let end: u64 = wire.array_bounds(&r, (*m).signature + 2)
+    var key: u64 = 0
+    var value: u64 = 0
+    while request.next_option(&r, end, &key, &value) {
+        if text.equal(key, (&k_title[0 as usize]) as u64) && octets.ld8(value, 0) == 's' as u64 {
+            title = wire.read_string(&r)
+        } else if text.equal(key, (&k_body[0 as usize]) as u64) && octets.ld8(value, 0) == 's' as u64 {
+            body = wire.read_string(&r)
+        } else {
+            let _next: u64 = wire.skip_value(&r, value)
+        }
+    }
+    if r.failed {
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&signature[0 as usize]) as u64)
+        return
+    }
+    post((&empty[0 as usize]) as u64, title, body)
+    rt.buf_clear(out)
+    conn.reply(c, m, 0, out)
+}
+
+fn handle_portal(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) -> bool {
+    var m_add: [u8; 16] = "AddNotification\0"
+    var m_remove: [u8; 19] = "RemoveNotification\0"
+    if text.equal((*m).member, (&m_add[0 as usize]) as u64) {
+        add_notification(c, m, out)
+    } else if text.equal((*m).member, (&m_remove[0 as usize]) as u64) {
+        rt.buf_clear(out)
+        conn.reply(c, m, 0, out)
+    } else {
+        return false
+    }
+    return true
 }
 
 // Returns false for a member this interface does not have.

@@ -5,7 +5,7 @@ The interfaces of `/bin/portald` (`kernel/user/portald.fi` holds the main loop a
 | module | serves | backed by |
 |---|---|---|
 | `filechooser.fi` (+ `filters.fi`) | portal FileChooser, Request.Close | `/bin/zenity`, i.e. the dialogd picker |
-| `notifications.fi` | org.freedesktop.Notifications | the system notification ring |
+| `notifications.fi` | org.freedesktop.Notifications, portal Notification | the system notification ring |
 | `settings.fi` | portal Settings (colour scheme) | `/etc/theme.conf` via `xfxtheme` |
 | `openuri.fi` | portal OpenURI | `/etc/handlers.conf` via `handler` |
 | `properties.fi` | interface versions | - |
