@@ -13,7 +13,7 @@ import net.wlan_addba
 import net.wlan_rekey
 import fs.procfs.pfproc
 
-export { write }
+export { write, write_conn, write_radio }
 
 fn label(state: u64, at: u64, s: u64, v: u64) -> u64 {
     let p: u64 = pfproc.w_str(state, at, s)
@@ -26,6 +26,48 @@ fn label_ip(state: u64, at: u64, s: u64, v: u64) -> u64 {
 }
 
 const DHCP_DNS1: u64 = 4
+const CHAR_FIRST_PRINTABLE: u8 = 32
+const CHAR_DEL: u8 = 127
+
+// `conn [rssi=-<dBm>] ssid=<name>` (lib/wlanfail/view.fi parses it): one line for every Wi-Fi driver.
+// The name comes from the air or a config file, so control octets must not start a new line.
+fn write_conn(state: u64, at: u64) -> u64 {
+    var l_conn: [u8; 5] = "conn\0"
+    var l_rssi: [u8; 8] = " rssi=-\0"
+    var l_ssid: [u8; 7] = " ssid=\0"
+    if !wlan_auto.conn_active() { return at }
+    var p: u64 = pfproc.w_str(state, at, (&l_conn[0]) as u64)
+    let rssi: i64 = wlan_auto.conn_rssi()
+    if rssi < 0 { p = label(state, p, (&l_rssi[0]) as u64, (0 - rssi) as u64) }
+    p = pfproc.w_str(state, p, (&l_ssid[0]) as u64)
+    var name: [u8; 32] = [0 as u8; 32]
+    let n: usize = wlan_auto.conn_ssid((&name[0]) as u64)
+    var i: usize = 0
+    while i < n {
+        var c: u8 = name[i]
+        if c < CHAR_FIRST_PRINTABLE || c == CHAR_DEL { c = 63 as u8 }
+        p = pfproc.w_ch(state, p, c as u64)
+        i = i + 1
+    }
+    return pfproc.w_nl(state, p)
+}
+
+// Device line of a radio driven by a module; the native iwl driver lists its PCI functions itself.
+// The text must not name the compat layer: the tiers gate keeps that out of the native tree.
+fn write_radio(state: u64, at: u64) -> u64 {
+    var l_radio: [u8; 19] = "module radio mac=\0\0"
+    var p: u64 = pfproc.w_str(state, at, (&l_radio[0]) as u64)
+    let m: u64 = wlan_auto.mac_ptr()
+    var packed: u64 = 0
+    var i: u64 = 0
+    while i < 6 {
+        let octet: u8 = *((m + i) as *mut u8)
+        packed = packed | ((octet as u64) << (i * 8))
+        i = i + 1
+    }
+    p = pfproc.w_mac_packed(state, p, packed)
+    return pfproc.w_nl(state, p)
+}
 
 fn active_dns(state: u64) -> u64 {
     if netdev.kind_on(state, netdev.uplink(state)) == netdev.KIND_WLAN {

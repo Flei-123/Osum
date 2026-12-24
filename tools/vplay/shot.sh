@@ -8,7 +8,7 @@ UISCALE=${4:-1}
 SCENE_FILE=${5:-}
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
-PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify vplay"
+PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify vplay runbox"
 SCENE="${SCENE_FILE:-$(dirname "$0")/scene.txt}"
 if [ "$MODE" = stall ]; then sed 's/^tippe vplay -t /tippe vplay -t -w 2000 /' "$SCENE" > "$TMPD/scene.txt"; SCENE="$TMPD/scene.txt"; fi
 if [ "$MODE" = mute ]; then sed 's/^tippe vplay -t /tippe vplay -t -q /' "$SCENE" > "$TMPD/scene.txt"; SCENE="$TMPD/scene.txt"; fi

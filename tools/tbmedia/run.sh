@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/tbmedia/run.sh -- volume keys end to end: QEMU sendkey (PS/2 E0 30 / E0 2E / E0 20) -> kernel hotkey latch -> taskbar tbmedia -> mixer. heavy bash tools/tbmedia/run.sh
+# tools/tbmedia/run.sh -- volume keys end to end: QEMU sendkey (PS/2 E0 30 / E0 2E / E0 20), and play/next/previous (E0 22 / 19 / 10) reach the shell -> kernel hotkey latch -> taskbar tbmedia -> mixer. heavy bash tools/tbmedia/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 D=$(mktemp -d)
@@ -29,6 +29,12 @@ warte 2
 taste audiomute
 warte 2
 taste audiomute
+warte 2
+taste audioplay
+warte 2
+taste audionext
+warte 2
+taste audioprev
 warte 3
 SCRIPT
 
@@ -54,6 +60,8 @@ eq "volume up lifts mute" 0 "$(field muted "${L[5]}")"
 eq "volume up after mute" $((v1 - 0)) "$(field vol "${L[5]}")"
 eq "mute on again" 1 "$(field muted "${L[6]}")"
 eq "mute off" 0 "$(field muted "${L[7]}")"
+# No player runs here, so the shell reports sent=0; that the three keys arrive at all is the point.
+eq "transport keys" "340 341 342" "$(grep -a '^tbmedia: transport=' "$D/with/serial.txt" | sed -E 's/.*transport=([0-9]+).*/\1/' | tr '\n' ' ' | sed 's/ $//')"
 
 echo "== counter-proof: no audio device, keys must not touch the mixer"
 mapfile -t N < <(run_case without nein)

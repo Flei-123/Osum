@@ -10,7 +10,7 @@ import wlanfail.reason
 
 export {
     Auto, auto_new, auto_attempt, auto_due, auto_state, auto_rc, auto_reason, auto_status, auto_tries, auto_wait_until,
-    auto_driver_wait, auto_kick, auto_pmk_chunk_set, auto_pmk_steps, auto_rx_seen, auto_link_check, auto_link_lost, auto_losses, auto_reconnects, auto_lease, auto_conf, auto_name, auto_up,
+    auto_driver_wait, auto_kick, auto_pmk_chunk_set, auto_pmk_steps, auto_rx_seen, auto_link_check, auto_link_lost, auto_losses, auto_reconnects, auto_lease, auto_conf, auto_name, auto_up, auto_ssid, auto_rssi, auto_rssi_note,
     AS_WAIT_DRIVER, AS_NO_CONF, AS_BAD_CONF, AS_JOINING, AS_DHCP, AS_UP, AS_RETRY, AS_PMK, PMK_CHUNK_DEFAULT,
     LC_OK, LC_PROBE, LC_LOST, LINK_QUIET, LINK_PROBE_WAIT, LINK_PROBE_TRIES, E_LINK_LOST,
     BACKOFF_MIN, BACKOFF_MAX
@@ -59,7 +59,10 @@ struct Auto {
     losses: u64,
     reconnects: u64,
     lease: dhcp_link.Lease,
-    conf: wlanconf.Conf
+    conf: wlanconf.Conf,
+    // Network of the running or established link (the parsed conf is wiped right after the join starts).
+    ssid: [u8; 32], ssid_len: usize,
+    rssi: i64 // dBm of the established link, 0 = not measured
 }
 
 fn auto_new() -> Auto {
@@ -67,7 +70,7 @@ fn auto_new() -> Auto {
         state: AS_WAIT_DRIVER, last_rc: 0, fail_reason: 0, fail_status: 0, tries: 0, wait_until: 0, step: 0,
         pmk_chunk: PMK_CHUNK_DEFAULT, pmk_steps: 0,
         rx_at: 0, probe_at: 0, probing: false, probes: 0, losses: 0, reconnects: 0,
-        lease: dhcp_link.lease_new(), conf: wlanconf.conf_new()
+        lease: dhcp_link.lease_new(), conf: wlanconf.conf_new(), ssid: [0; 32], ssid_len: 0, rssi: 0
     }
     return a
 }
@@ -81,6 +84,28 @@ fn auto_wait_until(a: *mut Auto) -> u64 { return (*a).wait_until }
 fn auto_up(a: *mut Auto) -> bool { return (*a).state == AS_UP }
 fn auto_lease(a: *mut Auto) -> *mut dhcp_link.Lease { return &(*a).lease }
 fn auto_conf(a: *mut Auto) -> *mut wlanconf.Conf { return &(*a).conf }
+fn auto_rssi(a: *mut Auto) -> i64 { return (*a).rssi }
+fn auto_rssi_note(a: *mut Auto, dbm: i64) { (*a).rssi = dbm }
+
+// SSID of the link being set up or established; returns its length.
+fn auto_ssid(a: *mut Auto, dst: u64) -> usize {
+    var i: usize = 0
+    while i < (*a).ssid_len {
+        *((dst + i as u64) as *mut u8) = (*a).ssid[i]
+        i = i + 1
+    }
+    return (*a).ssid_len
+}
+
+fn remember_ssid(a: *mut Auto) {
+    var i: usize = 0
+    while i < (*a).conf.ssid_len && i < 32 {
+        (*a).ssid[i] = (*a).conf.ssid[i]
+        i = i + 1
+    }
+    (*a).ssid_len = i
+    (*a).rssi = 0
+}
 
 fn auto_pmk_chunk_set(a: *mut Auto, n: u64) {
     if n == 0 { (*a).pmk_chunk = PMK_CHUNK_DEFAULT } else { (*a).pmk_chunk = n }
@@ -180,6 +205,13 @@ fn pmk_run(a: *mut Auto, idle: fn(u64) -> u64, idle_ctx: u64) -> i64 {
     return 0
 }
 
+// A failed attempt leaves the network at once. A station left half joined makes the next scan look like
+// an interface restart, and the delayed teardown crashed the AX201 firmware (TX flush timeout).
+fn abandon(a: *mut Auto, s: *mut connect.Session, g: *mut device.Device, rc: i64, now: u64) -> i64 {
+    connect.trennen(s, g)
+    return fail(a, AS_RETRY, rc, now)
+}
+
 #[allow_escape]
 fn auto_attempt(a: *mut Auto, buf: u64, len: usize, j: *mut join.Join, s: *mut connect.Session,
     g: *mut device.Device, o: *mut iwl_ops.Mvm, idle: fn(u64) -> u64, idle_ctx: u64,
@@ -200,6 +232,7 @@ fn auto_attempt(a: *mut Auto, buf: u64, len: usize, j: *mut join.Join, s: *mut c
         wlanconf.conf_clear(&(*a).conf)
         return fail(a, AS_BAD_CONF, wlanconf.E_CONF_PMK, now)
     }
+    remember_ssid(a)
     wlanconf.conf_clear(&(*a).conf)
     (*a).state = AS_JOINING
     join.join_idle_set(j, idle_ctx, idle)
@@ -207,7 +240,7 @@ fn auto_attempt(a: *mut Auto, buf: u64, len: usize, j: *mut join.Join, s: *mut c
     if jr != 0 {
         (*a).fail_reason = joinreason.from_join(jr, join.join_eap_reason(j))
         (*a).fail_status = join.join_last_status(j)
-        return fail(a, AS_RETRY, jr, now)
+        return abandon(a, s, g, jr, now)
     }
     (*a).state = AS_DHCP
     (*a).lease = dhcp_link.lease_new()
@@ -215,7 +248,7 @@ fn auto_attempt(a: *mut Auto, buf: u64, len: usize, j: *mut join.Join, s: *mut c
     if dr != 0 {
         (*a).fail_reason = joinreason.from_dhcp()
         (*a).fail_status = 0
-        return fail(a, AS_RETRY, dr, now)
+        return abandon(a, s, g, dr, now)
     }
     (*a).fail_reason = reason.R_NONE
     (*a).fail_status = 0

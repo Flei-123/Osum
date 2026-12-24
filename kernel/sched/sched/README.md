@@ -8,7 +8,7 @@ Scheduler bodies. `kernel/sched/sched.fi` keeps the export block, the file heade
 - `schedacct`: budgets, FPU state, counters, task entry.
 - `schedrun`: tick, schedule, run-queue and kick helpers.
 - `schedpoll`: idle wait, input notes, poll sleep/kick, ptrace parking.
-- `schedexit`: exit, zombies, groups, kill.
+- `schedexit`: exit, zombies, groups, kill. `become_zombie` is the only way into `S_ZOMBIE`: it wakes waiters and reports a dead process (hook `process_dead` -> `signal.child_dead`, SIGCHLD).
 - `scheddump`: task dump.
 
 Gates: `posix`, `handle`, `unterbau`, `multicore`.

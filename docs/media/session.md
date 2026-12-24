@@ -14,7 +14,7 @@ Status: provider, manifest, client module, quick settings card (kernel/user/qsme
 `media.publish title= state=playing|paused|stopped [artist= cover= app= can_prev= can_next=]`, `media.end`, `media.current`, `media.poll`, `media.control cmd=play|pause|toggle|next|prev|stop [owner=]`, `media.stat`.
 
 ## Players
-- Osum: only the CLI `/bin/play` exists (no GUI player, no pause). Hook: publish at start, poll between audio blocks.
+- Osum: the CLI `/bin/play` (publish at start, poll between audio blocks) and the Video Player `/bin/vplay` (publish on play/pause, poll every 250 ms). Both use `kernel/user/mediapub.fi`.
 - Certus (Web Media Session API): not in this repo. Certus maps `navigator.mediaSession.metadata` + `playbackState` to `media.publish`, and `setActionHandler` for play/pause/previoustrack/nexttrack to `media.poll` (about every 250 ms while a session exists). Uses the same frames as `kernel/user/actcli.fi`.
 
 ## Client module

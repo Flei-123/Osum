@@ -11,7 +11,7 @@ import drv.net.wlan.wlanbed
 import net.wlan_say
 import sync.atomic
 
-export { init, register_c, unregister_c, ready, attach, default_mac, release_owner }
+export { init, register_c, unregister_c, ready, attach, hw_mac, release_owner }
 
 const W_READY: u64 = 0
 const W_TX: u64 = 1
@@ -26,7 +26,12 @@ const W_RSSI: u64 = 9
 const W_KEY_DATA: u64 = 10
 const W_RX_DECRYPTED: u64 = 11
 const W_TAG: u64 = 12
+const W_PERM_ADDR: u64 = 13
 const WORDS: u64 = 13
+const WORDS_MAX: u64 = 14
+// Driver packages are updated apart from the kernel: only a table tagged like this has word 13.
+const TAG_WITH_PERM_ADDR: u64 = 0x6c6b776a
+const MULTICAST_BIT: u64 = 1
 const FIRST_FN: u64 = 1
 const LAST_FN: u64 = 11
 const WORD_BYTES: u64 = 8
@@ -34,7 +39,7 @@ const LK_GONE: i64 = -19
 const DRAIN_SPINS: u64 = 20000000
 const PLAN_WORDS: u64 = 64
 
-static mut lk_words: [u64; 13] = [0 as u64; 13]
+static mut lk_words: [u64; 14] = [0 as u64; 14]
 static mut lk_plan_mem: [u64; 64] = [0 as u64; 64]
 static mut lk_on: u64 = 0
 static mut lk_busy: u64 = 0
@@ -82,6 +87,21 @@ fn default_mac(dst: u64) {
     *((dst + 3) as *mut u8) = 0x50 as u8
     *((dst + 4) as *mut u8) = 0x49 as u8
     *((dst + 5) as *mut u8) = 0x01 as u8
+}
+
+// The card's own address; the fixed locally administered one only for a driver that reports none.
+fn hw_mac(dst: u64) {
+    var packed: u64 = 0
+    if lk_on != 0 && word(W_PERM_ADDR) != 0 { packed = call0(W_PERM_ADDR) as u64 }
+    if packed == 0 || (packed as i64) < 0 || (packed & MULTICAST_BIT) != 0 {
+        default_mac(dst)
+        return
+    }
+    var i: u64 = 0
+    while i < 6 {
+        *((dst + i) as *mut u8) = ((packed >> (i * 8)) & 0xFF) as u8
+        i = i + 1
+    }
 }
 
 fn run_plan() -> i64 {
@@ -170,11 +190,19 @@ fn board_lifecycle(ctx: u64, ev: u64, arg: u64) -> i64 {
 fn attach(g: *mut device.Device) -> bool {
     if lk_on == 0 { return false }
     lk_dev = g as u64
-    default_mac((&lk_mac[0]) as u64)
+    hw_mac((&lk_mac[0]) as u64)
     device.addr_set(g, (&lk_mac[0]) as u64)
     let ok: bool = device.board_set(g, 0, board_send, board_receive, board_channel, board_key, false)
     device.lifecycle_set(g, board_lifecycle)
     return ok
+}
+
+fn take_perm_addr(table: u64, owner: u64) -> bool {
+    if lk_words[W_TAG as usize] != TAG_WITH_PERM_ADDR { return true }
+    let w: u64 = __mmio_read64((table + W_PERM_ADDR * WORD_BYTES) as *mut u64)
+    if ccells.from_c_for(owner, w) == 0 { return false }
+    lk_words[W_PERM_ADDR as usize] = w
+    return true
 }
 
 fn register_c(table: u64) -> u64 {
@@ -190,6 +218,10 @@ fn register_c(table: u64) -> u64 {
         }
         lk_words[i as usize] = w
         i = i + 1
+    }
+    if !take_perm_addr(table, owner) {
+        ccells.release(owner)
+        return 0
     }
     *plan_of() = macplan.plan_new()
     lk_state = drvfw.bound_state()
@@ -212,7 +244,7 @@ fn drop_table() -> bool {
         return false
     }
     var i: u64 = 0
-    while i < WORDS {
+    while i < WORDS_MAX {
         lk_words[i as usize] = 0
         i = i + 1
     }

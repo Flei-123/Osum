@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Media time: taken from the sound while it plays, otherwise from the monotonic clock scaled by the tempo.
+
+profile app
 
 import ulib
 import vplay.vpaudio
@@ -11,6 +14,7 @@ const DECISION_DROP: u64 = 2
 static mut c_running: bool = false
 static mut c_base_ms: u64 = 0
 static mut c_wall0: u64 = 0
+static mut c_tempo: u64 = 1000
 
 fn wall_ms() -> u64 {
     var ts: [u8; 16] = [0 as u8; 16]
@@ -21,9 +25,14 @@ fn wall_ms() -> u64 {
     return s * 1000 + ns / 1000000
 }
 
-fn clock_start(pos_ms: u64) -> bool {
+fn anchor(pos_ms: u64) {
     c_base_ms = pos_ms
     c_wall0 = wall_ms()
+    c_tempo = vpaudio.audio_tempo()
+}
+
+fn clock_start(pos_ms: u64) -> bool {
+    anchor(pos_ms)
     c_running = true
     return vpaudio.audio_start(pos_ms)
 }
@@ -38,20 +47,28 @@ fn clock_running() -> bool { return c_running }
 
 fn clock_audio() -> bool { return vpaudio.audio_active() }
 
+// A tempo change rebases the clock here, so time already played keeps its old tempo.
 fn clock_wall_pos() -> u64 {
     if !c_running { return c_base_ms }
-    return c_base_ms + (wall_ms() - c_wall0)
+    let pos: u64 = c_base_ms + (wall_ms() - c_wall0) * c_tempo / 1000
+    if c_tempo != vpaudio.audio_tempo() { anchor(pos) }
+    return pos
 }
 
 fn clock_now() -> u64 {
     if !c_running { return c_base_ms }
-    if vpaudio.audio_active() { return vpaudio.audio_clock_ms() }
+    if vpaudio.audio_active() {
+        // A sound track shorter than the picture hands over to the wall clock instead of freezing the video.
+        if !vpaudio.audio_done() { return vpaudio.audio_clock_ms() }
+        anchor(vpaudio.audio_clock_ms())
+        vpaudio.audio_stop()
+    }
     return clock_wall_pos()
 }
 
 fn sync_decide(pts_ms: u64, now_ms: u64, nosync: bool) -> u64 {
     if nosync { return DECISION_SHOW }
     if pts_ms > now_ms { return DECISION_WAIT }
-    if now_ms - pts_ms > LATE_MS { return DECISION_DROP }
+    if now_ms - pts_ms > LATE_MS * c_tempo / 1000 { return DECISION_DROP }
     return DECISION_SHOW
 }

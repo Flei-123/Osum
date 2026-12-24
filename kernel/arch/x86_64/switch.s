@@ -99,6 +99,13 @@ task_guard:
     .globl enter_user_task
 enter_user_task:
     movq %rdi, %rcx                 /* sysret takes the rip out of rcx */
+    /* A non-canonical ELF entry must not reach SYSRET (ring 0 fault on
+     * Intel); 0 faults in the program instead. */
+    movq %rcx, %r11
+    shrq $47, %r11
+    jz 1f
+    xorl %ecx, %ecx
+1:
     movq $0x202, %r11               /* rflags: reserved bit + IF */
     movq %rsi, %rsp                 /* the user stack */
     movq %rdx, %rdi                 /* argument 0 for the user program */

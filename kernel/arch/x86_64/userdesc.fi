@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Linux `struct user_desc` (modify_ldt, set_thread_area): validation and segment descriptor encoding.
+//
+// Security invariant: every descriptor built here has S = 1 (code or data, never a system segment or
+// gate), DPL = 3 and L = 0 (never a 64-bit code segment). Nothing the caller passes can change that,
+// and no other code turns user input into a descriptor. `tools/compat32/t_c32sec.c` sweeps all flag
+// values and reads the installed entries back.
+
+export {
+    F_SEG32, F_CONTENTS, F_RO, F_PAGES, F_NOT_PRESENT, F_USEABLE,
+    VERDICT_REJECT, VERDICT_CLEAR, VERDICT_INSTALL,
+    encode, tls_verdict, ldt_verdict, base_of, limit_of, flags_of
+}
+
+const F_SEG32: u64 = 1
+const F_CONTENTS: u64 = 6
+const F_RO: u64 = 8
+const F_PAGES: u64 = 16
+const F_NOT_PRESENT: u64 = 32
+const F_USEABLE: u64 = 64
+
+const VERDICT_REJECT: u64 = 0
+const VERDICT_CLEAR: u64 = 1
+const VERDICT_INSTALL: u64 = 2
+
+const CONTENTS_CONFORMING: u64 = 3
+const CONTENTS_CODE: u64 = 2
+
+// Access byte: accessed (so the CPU never writes to the table), S = 1, DPL = 3.
+const ACCESS_USER: u64 = 0x71
+const ACCESS_PRESENT: u64 = 0x80
+
+fn contents_of(flags: u64) -> u64 {
+    return (flags & F_CONTENTS) >> 1
+}
+
+fn has(flags: u64, bit: u64) -> bool {
+    return (flags & bit) != 0
+}
+
+fn encode(base: u64, limit: u64, flags: u64) -> u64 {
+    var access: u64 = ACCESS_USER | (contents_of(flags) << 2)
+    if !has(flags, F_RO) {
+        access = access | 2
+    }
+    if !has(flags, F_NOT_PRESENT) {
+        access = access | ACCESS_PRESENT
+    }
+    var gran: u64 = 0
+    if has(flags, F_USEABLE) {
+        gran = gran | 1
+    }
+    if has(flags, F_SEG32) {
+        gran = gran | 4
+    }
+    if has(flags, F_PAGES) {
+        gran = gran | 8
+    }
+    var d: u64 = limit & 0xFFFF
+    d = d | ((base & 0xFFFFFF) << 16)
+    d = d | (access << 40)
+    d = d | (((limit >> 16) & 0xF) << 48)
+    d = d | (gran << 52)
+    d = d | (((base >> 24) & 0xFF) << 56)
+    return d
+}
+
+// Linux LDT_empty: the value glibc and Wine pass to delete an entry.
+fn is_empty(base: u64, limit: u64, flags: u64) -> bool {
+    return base == 0 && limit == 0 && (flags & 0x7F) == (F_RO | F_NOT_PRESENT)
+}
+
+// Linux tls_desc_okay: a TLS slot holds a present 32-bit data segment or nothing.
+fn tls_verdict(base: u64, limit: u64, flags: u64) -> u64 {
+    if is_empty(base, limit, flags) || (base == 0 && limit == 0 && (flags & 0x7F) == 0) {
+        return VERDICT_CLEAR
+    }
+    if !has(flags, F_SEG32) || contents_of(flags) >= CONTENTS_CODE || has(flags, F_NOT_PRESENT) {
+        return VERDICT_REJECT
+    }
+    return VERDICT_INSTALL
+}
+
+// Linux write_ldt. 16-bit segments are refused: IRET to a 16-bit stack segment leaks kernel stack
+// address bits (the reason Linux needs espfix64), and nothing here runs 16-bit programs.
+fn ldt_verdict(base: u64, limit: u64, flags: u64, oldmode: bool) -> u64 {
+    if contents_of(flags) == CONTENTS_CONFORMING && (oldmode || !has(flags, F_NOT_PRESENT)) {
+        return VERDICT_REJECT
+    }
+    if (oldmode && base == 0 && limit == 0) || is_empty(base, limit, flags) {
+        return VERDICT_CLEAR
+    }
+    if !has(flags, F_SEG32) {
+        return VERDICT_REJECT
+    }
+    return VERDICT_INSTALL
+}
+
+fn base_of(d: u64) -> u64 {
+    return ((d >> 16) & 0xFFFFFF) | (((d >> 56) & 0xFF) << 24)
+}
+
+fn limit_of(d: u64) -> u64 {
+    return (d & 0xFFFF) | (((d >> 48) & 0xF) << 16)
+}
+
+// The inverse of `encode` for get_thread_area; an empty slot reads back as Linux's empty user_desc.
+fn flags_of(d: u64) -> u64 {
+    var f: u64 = ((d >> 42) & 3) << 1
+    if ((d >> 54) & 1) != 0 {
+        f = f | F_SEG32
+    }
+    if ((d >> 41) & 1) == 0 {
+        f = f | F_RO
+    }
+    if ((d >> 55) & 1) != 0 {
+        f = f | F_PAGES
+    }
+    if ((d >> 47) & 1) == 0 {
+        f = f | F_NOT_PRESENT
+    }
+    if ((d >> 52) & 1) != 0 {
+        f = f | F_USEABLE
+    }
+    return f
+}

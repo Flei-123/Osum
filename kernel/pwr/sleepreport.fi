@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/sleepreport.fi -- the standby half of the one crash record (diag/crash.fi).
+//
+// begin: a report goes into the reserved RAM bands before the sleep, so that a triple fault or hang, which
+// write nothing themselves, still leave the version, the time and the log of the sleeping kernel. A panic
+// overwrites it with the panic report. end: the machine came out of the sleep, the record is dropped.
+// boot: the verdict about the previous boot (called by drv/wdt/wdt.fi boot_report).
+profile kernel
+
+import serial
+import klog
+import diag.crash
+import pwr.sleepphase
+
+export { begin, end, boot }
+
+static mut k_source: [u8; 8] = "standby\0"
+static mut s_record: [u8; 57] = "standby: the machine slept and wrote no other report yet\0"
+static mut s_died: [u8; 39] = "standby: previous sleep did not return\0"
+static mut s_panic: [u8; 35] = "standby: previous sleep ended in a\0"
+static mut s_panic_tail: [u8; 7] = " panic\0"
+static mut s_phase: [u8; 14] = ", last phase \0"
+
+fn begin(state: u64) {
+    if !sleepphase.begin(state) {
+        return
+    }
+    crash.hang_begin(state, crash.KIND_SLEEP)
+    crash.p_str((&s_record[0]) as u64)
+    crash.p_nl()
+    let _n: u64 = crash.hang_store(state)
+}
+
+fn end() {
+    crash.forget(crash.KIND_SLEEP)
+    sleepphase.end()
+}
+
+fn say_verdict(state: u64, p: u64) {
+    if sleepphase.previous_panicked() {
+        serial.puts((&s_panic[0]) as u64)
+        serial.puts((&s_panic_tail[0]) as u64)
+    } else {
+        serial.puts((&s_died[0]) as u64)
+    }
+    serial.puts((&s_phase[0]) as u64)
+    serial.dec(p)
+    serial.put(32 as u8)
+    serial.puts(sleepphase.name(p))
+    serial.nl()
+    klog.sayn(state, klog.L_WARN, (&k_source[0]) as u64, (&s_died[0]) as u64, p)
+}
+
+fn boot(state: u64) {
+    let p: u64 = sleepphase.previous()
+    if p == sleepphase.NONE {
+        return
+    }
+    say_verdict(state, p)
+    if crash.rescued() {
+        return
+    }
+    // Nothing in the RAM bands (power cycle, or the panic report already reached the disk): file the CMOS phase.
+    crash.hang_begin(state, crash.KIND_HANG)
+    crash.p_str((&s_died[0]) as u64)
+    crash.p_nl()
+    crash.p_phase(p)
+    let _ok: bool = crash.hang_file(state)
+}

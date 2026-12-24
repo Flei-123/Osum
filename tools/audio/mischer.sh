@@ -8,6 +8,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/userprog.sh
 ULD=kernel/user/user.ld
 PROGS="sh echo cat ls play"
 OUT=${1:-/root/ton2-mischer}
@@ -29,10 +30,8 @@ bash tools/build-kernel.sh "$OUT/k.mb" > "$OUT/build.txt" 2>&1 \
     || { echo "the kernel does not build:"; tail -20 "$OUT/build.txt"; exit 1; }
 as --64 -o "$OUT/crt.o" kernel/user/crt.s 2>/dev/null
 for p in $PROGS; do
-    "$FIRNC" -o "$OUT/$p.o" "kernel/user/$p.fi" > "$OUT/$p.log" 2>&1 \
-        || { echo "$p does not compile"; tail -20 "$OUT/$p.log"; exit 1; }
-    ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start -o "$OUT/$p.elf" \
-        "$OUT/crt.o" "$OUT/$p.o" 2>/dev/null || { echo "$p does not link"; exit 1; }
+    up_build "$FIRNC" "$p" "$OUT/$p.o" "$OUT/$p.elf" "$OUT/crt.o" "$ULD" 0 "$OUT/$p.log" \
+        || { echo "$p does not build"; tail -20 "$OUT/$p.log"; exit 1; }
 done
 bash tools/hda/mkmedia.sh "$OUT/m" > "$OUT/media.txt" 2>&1
 SPEC="/bin/"; for p in $PROGS; do SPEC="$SPEC /bin/$p=$OUT/$p.elf"; done
@@ -119,7 +118,7 @@ lauf clip "/bin/play /a5.wav &;/bin/play /b5.wav"
 pruef clip --bis-ms 1800
 num "die Ausgabe steht FLACH bei 32767" "$(w clip max)" ge 32000
 num "und kippt NICHT ans andere Ende"   "$(w clip min)" le -32000
-cl=$(grep -aoE 'begrenzt: *[0-9]+' "$OUT/clip.txt" | tail -1 | grep -oE '[0-9]+$')
+cl=$(grep -aoE 'clipped: *[0-9]+' "$OUT/clip.txt" | tail -1 | grep -oE '[0-9]+$')
 echo "    (der Kern meldet begrenzte Abtastwerte: ${cl:-?})"
 
 echo
@@ -159,7 +158,7 @@ kf=$(grep -oE 'tone_max=[0-9]+' "$OUT/klangf.txt" | grep -oE '[0-9]+$')
 kg=$(grep -oE 'tone_floor=[0-9]+' "$OUT/klangf.txt" | grep -oE '[0-9]+$')
 num "der Hinweiston (880 Hz) ist im Stueck zu finden" "${kf:-0}" ge 300
 num "und daneben ist bei 880 Hz nichts"               "${kg:-999}" le 20
-sy=$(grep -aoE 'systemklaenge: *[0-9]+' "$OUT/$n.txt" | tail -1 | grep -oE '[0-9]+$')
+sy=$(grep -aoE 'system_sounds: *[0-9]+' "$OUT/$n.txt" | tail -1 | grep -oE '[0-9]+$')
 num "der Systemklang ging WIRKLICH durch den Mischer" "${sy:-0}" ge 1
 
 echo

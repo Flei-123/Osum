@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Reads the argument and environment vectors of an `exec` out of the caller into kernel buffers. Both share
+// one budget as in Linux: `EXEC_ARG_MAX` bytes for the file name, the strings and one pointer each, and
+// `EXEC_STR_MAX` for a single string. E2BIG is returned for nothing else.
 
-import lib.kstate
 import lib.kstate.ksproc
 import lib.errno
+import arch.arch
 import arch.cpu
 import mm.mmframe
 import sched.proc.procbase
@@ -14,23 +17,22 @@ export {
     fetch, fetch_n, fetch_env, release, buf, argc, WORDS
 }
 
-const WORDS: u64 = 5
+const WORDS: u64 = 6
 const W_BUF: u64 = 0
 const W_ARGC: u64 = 1
 const W_BIG: u64 = 2
 const W_FRAMES: u64 = 3
 const W_CAP: u64 = 4
+const W_CHARGED: u64 = 5 // bytes of the budget used up so far
 const WORD_BYTES: u64 = 8
 const UNTIL_NULL: u64 = 0xFFFFFFFFFFFFFFFF
-const BIG_FRAMES: u64 = procbase.EXEC_TOTAL_MAX / mmframe.FRAME_SIZE
-const ENV_FRAMES: u64 = 4
 
 fn buf(st: u64) -> u64 {
-    return regio.read64_at(st, W_BUF * WORD_BYTES)
+    return word(st, W_BUF)
 }
 
 fn argc(st: u64) -> u64 {
-    return regio.read64_at(st, W_ARGC * WORD_BYTES)
+    return word(st, W_ARGC)
 }
 
 fn word(st: u64, w: u64) -> u64 {
@@ -55,12 +57,7 @@ fn grow(state: u64, st: u64, used: u64, frames: u64) -> bool {
     if run == 0 {
         return false
     }
-    let small: u64 = buf(st)
-    var i: u64 = 0
-    while i < used {
-        kstate.set8(run + i, kstate.get8(small + i) as u8)
-        i = i + 1
-    }
+    arch.copy_octets(run, buf(st), used)
     release(state, st)
     set_word(st, W_BUF, run)
     set_word(st, W_BIG, run)
@@ -69,100 +66,92 @@ fn grow(state: u64, st: u64, used: u64, frames: u64) -> bool {
     return true
 }
 
-fn too_big(state: u64, st: u64) -> u64 {
-    release(state, st)
-    return sysuser.neg(errno.E_2BIG)
-}
-
 fn fail(state: u64, st: u64, e: u64) -> u64 {
     release(state, st)
     return e
 }
 
-fn arg_room(cap: u64, at: u64) -> u64 {
-    let room: u64 = cap - at
+fn string_room(st: u64, at: u64) -> u64 {
+    let room: u64 = word(st, W_CAP) - at
     if room > procbase.EXEC_STR_MAX {
         return procbase.EXEC_STR_MAX
     }
     return room
 }
 
+// Copies one string to `at`, doubling the buffer while the string does not fit for lack of room.
 fn fetch_one(state: u64, me: u64, st: u64, p: u64, at: u64) -> u64 {
     let too_long: u64 = sysuser.neg(errno.E_NAMETOOLONG)
-    var cap: u64 = word(st, W_CAP)
-    var n: u64 = sysuser.fetch_name(state, me, p, buf(st) + at, arg_room(cap, at))
-    if n != too_long {
-        return n
+    var n: u64 = sysuser.fetch_name(state, me, p, buf(st) + at, string_room(st, at))
+    while n == too_long && string_room(st, at) < procbase.EXEC_STR_MAX && word(st, W_CAP) < procbase.EXEC_ARG_MAX {
+        if !grow(state, st, at, word(st, W_CAP) * 2 / mmframe.FRAME_SIZE) {
+            return sysuser.neg(errno.E_NOMEM)
+        }
+        n = sysuser.fetch_name(state, me, p, buf(st) + at, string_room(st, at))
     }
-    if cap >= procbase.EXEC_TOTAL_MAX {
-        return sysuser.neg(errno.E_2BIG)
-    }
-    if !grow(state, st, at, BIG_FRAMES) {
-        return sysuser.neg(errno.E_NOMEM)
-    }
-    n = sysuser.fetch_name(state, me, p, buf(st) + at, arg_room(procbase.EXEC_TOTAL_MAX, at))
     if n == too_long {
         return sysuser.neg(errno.E_2BIG)
     }
     return n
 }
 
-fn start(st: u64, at: u64, cap: u64) {
+fn start(st: u64, at: u64, cap: u64, charged: u64) {
     set_word(st, W_BUF, at)
     set_word(st, W_ARGC, 0)
     set_word(st, W_BIG, 0)
     set_word(st, W_FRAMES, 0)
     set_word(st, W_CAP, cap)
+    set_word(st, W_CHARGED, charged)
 }
 
-fn gather(state: u64, me: u64, argv: u64, st: u64, declared: u64, max: u64) -> u64 {
-    if (argv == 0 && declared == UNTIL_NULL) || declared == 0 {
+// `declared` entries, or with `UNTIL_NULL` all of them up to the NULL pointer.
+fn gather(state: u64, me: u64, vector: u64, st: u64, declared: u64) -> u64 {
+    if (vector == 0 && declared == UNTIL_NULL) || declared == 0 {
         return 0
     }
     var at: u64 = 0
     var count: u64 = 0
-    while count <= max {
-        if count == declared {
-            regio.write64_at(st, W_ARGC * WORD_BYTES, count)
-            return 0
-        }
-        if !procfault.user_ok(state, me, argv + count * WORD_BYTES, WORD_BYTES) {
+    var charged: u64 = word(st, W_CHARGED)
+    while count != declared {
+        if !procfault.user_ok(state, me, vector + count * WORD_BYTES, WORD_BYTES) {
             return fail(state, st, sysuser.neg(errno.E_FAULT))
         }
-        let p: u64 = sysuser.user_word(state, me, argv + count * WORD_BYTES)
+        let p: u64 = sysuser.user_word(state, me, vector + count * WORD_BYTES)
         if p == 0 && declared == UNTIL_NULL {
-            regio.write64_at(st, W_ARGC * WORD_BYTES, count)
-            return 0
-        }
-        if count == max {
-            return too_big(state, st)
+            break
         }
         let n: u64 = fetch_one(state, me, st, p, at)
         if errno.is_error(n) {
             return fail(state, st, n)
         }
+        charged = charged + n + 1 + WORD_BYTES
+        if charged > procbase.EXEC_ARG_MAX {
+            return fail(state, st, sysuser.neg(errno.E_2BIG))
+        }
         at = at + n + 1
         count = count + 1
     }
-    return too_big(state, st)
+    set_word(st, W_ARGC, count)
+    set_word(st, W_CHARGED, charged)
+    return 0
 }
 
-fn fetch(state: u64, me: u64, argv: u64, st: u64) -> u64 {
-    start(st, cpu.earg_buf(state), ksproc.EARG_MAX)
-    return gather(state, me, argv, st, UNTIL_NULL, procbase.MAX_EXEC_ARGS)
+fn fetch(state: u64, me: u64, argv: u64, path_len: u64, st: u64) -> u64 {
+    start(st, cpu.earg_buf(state), ksproc.EARG_MAX, path_len + 1)
+    return gather(state, me, argv, st, UNTIL_NULL)
 }
 
-fn fetch_n(state: u64, me: u64, argv: u64, declared: u64, st: u64) -> u64 {
-    start(st, cpu.earg_buf(state), ksproc.EARG_MAX)
-    return gather(state, me, argv, st, declared, procbase.MAX_EXEC_ARGS)
+fn fetch_n(state: u64, me: u64, argv: u64, declared: u64, path_len: u64, st: u64) -> u64 {
+    start(st, cpu.earg_buf(state), ksproc.EARG_MAX, path_len + 1)
+    return gather(state, me, argv, st, declared)
 }
 
-// The environment is held next to the arguments, so it needs a buffer of its
-// own: the per-CPU one is taken.
-fn fetch_env(state: u64, me: u64, envp: u64, max: u64, st: u64) -> u64 {
-    start(st, 0, 0)
-    if !grow(state, st, 0, ENV_FRAMES) {
+// The environment is held next to the arguments, so it needs a buffer of its own; it continues
+// the budget `args` has used.
+fn fetch_env(state: u64, me: u64, envp: u64, args: u64, st: u64) -> u64 {
+    start(st, 0, 0, word(args, W_CHARGED))
+    if !grow(state, st, 0, 1) {
         return sysuser.neg(errno.E_NOMEM)
     }
-    return gather(state, me, envp, st, UNTIL_NULL, max)
+    return gather(state, me, envp, st, UNTIL_NULL)
 }

@@ -36,6 +36,7 @@ profile kernel
 
 import ulib
 import nv
+import libc.clockapi
 import libc.kcall
 import libc.net
 import libc.stdio
@@ -46,6 +47,8 @@ export { u_start }
 
 const CLOCK_MONOTONIC: u64 = 1
 const CAP: u64 = 2048
+const DNS_TRIES: u64 = 200
+const DNS_STEP_MS: u64 = 10
 
 fn now_us() -> u64 {
     var ts: [u64; 2] = [0 as u64; 2]
@@ -293,7 +296,9 @@ fn status_of(p: u64, n: u64) -> u64 {
 // view has to answer one.
 fn dns_probe(server: u64, buf: u64) -> u64 {
     var q: [u8; 64] = [0 as u8; 64]
-    let fd: u64 = net.udp_socket()
+    // Nonblocking: on the real view nobody may answer, and a blocking read
+    // without a timeout would never return.
+    let fd: u64 = net.socket(net.AF_INET, net.SOCK_DGRAM | net.SOCK_NONBLOCK, 0)
     if net.failed(fd) {
         return 0
     }
@@ -324,8 +329,7 @@ fn dns_probe(server: u64, buf: u64) -> u64 {
         net.close(fd)
         return 0
     }
-    var from: u64 = 0
-    let r: u64 = net.recvfrom_ip(fd, buf, 512, &from)
+    let r: u64 = recv_answer(fd, buf)
     net.close(fd)
     if net.failed(r) || r < 16 {
         return 0
@@ -336,6 +340,18 @@ fn dns_probe(server: u64, buf: u64) -> u64 {
     }
     return (octets.ld8(buf, r - 4) << 24) | (octets.ld8(buf, r - 3) << 16)
         | (octets.ld8(buf, r - 2) << 8) | octets.ld8(buf, r - 1)
+}
+
+fn recv_answer(fd: u64, buf: u64) -> u64 {
+    var from: u64 = 0
+    var r: u64 = net.recvfrom_ip(fd, buf, 512, &from)
+    var tries: u64 = 0
+    while net.failed(r) && tries < DNS_TRIES {
+        let _slept: u64 = clockapi.sleep_ms(DNS_STEP_MS)
+        r = net.recvfrom_ip(fd, buf, 512, &from)
+        tries = tries + 1
+    }
+    return r
 }
 
 fn put_label(p: u64, at: u64, text: u64) -> u64 {

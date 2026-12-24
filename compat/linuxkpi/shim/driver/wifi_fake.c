@@ -143,6 +143,9 @@ static const struct ieee80211_ops fake_ops = {
 	.set_key = fake_set_key,
 };
 
+/* A real card has its own address; tools/lkpi80211/qemu.sh checks that the stack uses it. */
+static const u8 fake_perm_addr[ETH_ALEN] = { 0x02, 0x66, 0x61, 0x6b, 0x65, 0x07 };
+
 static void fake_poll(struct ieee80211_hw *hw)
 {
 	struct fake_priv *priv = hw->priv;
@@ -169,6 +172,7 @@ int lkpi_wifi_fake_init(void)
 	fake_hw = ieee80211_alloc_hw(sizeof(struct fake_priv), &fake_ops);
 	if (!fake_hw)
 		return -12;
+	SET_IEEE80211_PERM_ADDR(fake_hw, fake_perm_addr);
 	rc = ieee80211_register_hw(fake_hw);
 	if (!rc)
 		rc = lkpi_wifi_glue_attach(fake_hw, fake_poll);

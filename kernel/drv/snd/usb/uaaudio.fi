@@ -5,6 +5,7 @@ import drv.snd.audioclass
 import drv.snd.usb.uastate
 import drv.snd.usb.uactl
 import drv.snd.usb.uapump
+import drv.usb.usbwin
 import mm.mmframe
 import uac.uac
 import libc.regio
@@ -13,6 +14,12 @@ export { ops, prepare, rate_controllable, attach, detach, unplug_slot, record, a
 
 const TAG: u64 = 0x75616431
 const FRAMES_PER_SECOND: u64 = 1000
+
+// The audio core calls in from outside the USB service: every path that talks to the controller selects the
+// owner's window first and restores the returned one.
+fn enter(state: u64) -> u64 {
+    return usbwin.select(state, uastate.g(state, uastate.S_CTL))
+}
 
 fn record(state: u64) -> u64 {
     return uastate.g(state, uastate.S_BUF) + uastate.REC_OFF
@@ -53,6 +60,7 @@ fn attach(state: u64, slot: u64, dci: u64, iface: u64, alt: u64, altix: u64, mps
     }
     regio.zero(uastate.g(state, uastate.S_BUF), uastate.RING_OCTETS)
     uapump.reset_stream(state)
+    uastate.s(state, uastate.S_CTL, usbwin.cur(state))
     uastate.s(state, uastate.S_SLOT, slot)
     uastate.s(state, uastate.S_DCI, dci)
     uastate.s(state, uastate.S_IFACE, iface)
@@ -75,7 +83,9 @@ fn detach(state: u64) {
 }
 
 fn unplug_slot(state: u64, slot: u64) -> bool {
-    if !attached(state) || uastate.g(state, uastate.S_SLOT) != slot {
+    // Slot numbers repeat across controllers.
+    if !attached(state) || uastate.g(state, uastate.S_SLOT) != slot
+        || uastate.g(state, uastate.S_CTL) != usbwin.cur(state) {
         return false
     }
     detach(state)
@@ -173,8 +183,13 @@ fn op_set_rate(state: u64, hz: u64) -> bool {
     if hz == uastate.g(state, uastate.S_RATE) {
         return true
     }
-    if rate_controllable(state) && !uactl.set_rate_ep(state, hz) {
-        return false
+    if rate_controllable(state) {
+        let prev: u64 = enter(state)
+        let ok: bool = uactl.set_rate_ep(state, hz)
+        usbwin.restore(state, prev)
+        if !ok {
+            return false
+        }
     }
     uastate.s(state, uastate.S_RATE, hz)
     return true
@@ -187,7 +202,9 @@ fn op_set_volume(state: u64, pct: u64) {
     }
     uastate.s(state, uastate.S_VOL, v)
     if attached(state) {
+        let prev: u64 = enter(state)
         uactl.set_volume(state, v)
+        usbwin.restore(state, prev)
     }
 }
 
@@ -198,7 +215,9 @@ fn op_set_muted(state: u64, on: bool) {
     }
     uastate.s(state, uastate.S_MUTE, m)
     if attached(state) {
+        let prev: u64 = enter(state)
         uactl.set_mute(state, on)
+        usbwin.restore(state, prev)
     }
 }
 

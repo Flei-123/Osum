@@ -104,15 +104,25 @@ fn exit_task(state: u64, code: u64) {
     taskslot.tset(state, cur, taskconst.T_END, kstate.get(state, ksproc.TICKS))
     lock_gone(state, cur)
     schedpoll.ptrace_gone(state, cur)
-    taskslot.tset(state, cur, taskconst.T_STATE, taskconst.S_ZOMBIE)
-    reparent(state, cur)
-    schedpoll.wake_pid(state, taskslot.tget(state, cur, taskconst.T_PID))
-    schedpoll.wake_pid(state, group_of(state, cur))
-    wake_vfork_owner(state, cur)
+    become_zombie(state, cur)
     schedrun.schedule_locked(state)
     schedtask.irq_restore(flags)
     while true {
         asm("hlt")
+    }
+}
+
+// The one place a task turns into a zombie, so everybody hears of it in the right order: state first, news
+// second. A waiter on another CPU that is told earlier finds nothing to reap. Caller holds L_SCHED.
+fn become_zombie(state: u64, i: u64) {
+    taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_ZOMBIE)
+    reparent(state, i)
+    schedpoll.wake_pid(state, taskslot.tget(state, i, taskconst.T_PID))
+    schedpoll.wake_pid(state, group_of(state, i))
+    wake_vfork_owner(state, i)
+    // A process is dead with its last thread; until then there is nothing to wait for.
+    if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER && !group_live(state, i) {
+        prochooks.process_dead(state, i)
     }
 }
 
@@ -152,11 +162,7 @@ fn kill_other(state: u64, i: u64, pid: u64, code: u64) -> u64 {
     taskslot.tset(state, i, taskconst.T_END, kstate.get(state, ksproc.TICKS))
     lock_gone(state, i)
     schedpoll.ptrace_gone(state, i)
-    taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_ZOMBIE)
-    reparent(state, i)
-    schedpoll.wake_pid(state, pid)
-    schedpoll.wake_pid(state, group_of(state, i))
-    wake_vfork_owner(state, i)
+    become_zombie(state, i)
     atomic.lock_give(state, atomic.L_SCHED)
     schedtask.irq_restore(flags)
     release_before_zombie(state, i)

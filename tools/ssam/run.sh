@@ -91,6 +91,7 @@ mutate rqid_skip      ssamwire.fi 's/    if n <= EVENT_RQID_MAX {/    if false {
 mutate source_id      ssamwire.fi 's/octets.st8(dst, 11, TID_HOST)/octets.st8(dst, 11, TID_SAM)/'
 mutate dup_check      ssamlink.fi 's/if g(l, L_LAST_OK) != 0 \&\& g(l, L_LAST_SEQ) == seq {/if false {/'
 mutate ack_seq        ssamlink.fi 's/queue_ack(l, seq)/queue_ack(l, 0)/'
+mutate command_ack    ssamlink.fi 's/if g(l, L_NO_RSP) != 0 {/if false {/'
 mutate payload_crc    ssamlink.fi 's/if ssamwire.crc16(buf + ssamwire.FRAME_HDR_LEN, len) != octets.ld16(buf, ssamwire.FRAME_HDR_LEN + len) {/if false {/'
 mutate header_crc     ssamlink.fi 's/if ssamwire.crc16(buf + 2, 4) != octets.ld16(buf, 6) {/if false {/'
 mutate nak_on_crc     ssamlink.fi 's/            queue_nak(l)//'

@@ -51,44 +51,48 @@ fn flush(state: u64) -> bool {
     if g == blkguard.G_REFUSE {
         return false
     }
-    let ok: bool = flush_held(state)
+    let ok: bool = flush_held(state, kstate.get(state, ksfs.DISK_DEV))
     blkguard.leave(state, g)
     return ok
 }
 
 // True only if everything handed to the device so far is durable: the parked
 // sector, the write-behind table and the drive's own cache.
-fn flush_held(state: u64) -> bool {
+fn flush_held(state: u64, dev: u64) -> bool {
     let lazy_ok: bool = blkflush.lazy_settle_held()
     let table_ok: bool = blkflush.wb_flush(state)
-    let device_ok: bool = flush_device(state)
+    let device_ok: bool = flush_device(state, dev)
     if !device_ok {
         blklost.note()
     }
     return lazy_ok && table_ok && device_ok
 }
 
-fn flush_device(state: u64) -> bool {
+fn flush_device(state: u64, dev: u64) -> bool {
     // w-disklag: AHCI writes are no longer flushed one by one; the
     // barriers (journal commit, sync, shutdown) arrive here.
-    if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_AHCI {
+    if dev == blkshare.DEV_AHCI {
         blkshare.v_dev_flushes = blkshare.v_dev_flushes + 1
         return ahci.flush(state)
     }
-    if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_NVME {
+    if dev == blkshare.DEV_NVME {
         if blkdma.nocacheflush(state) {
             return true
         }
         blkshare.v_dev_flushes = blkshare.v_dev_flushes + 1
         return nvme.flush(state)
     }
-    if blkata.is_usb(kstate.get(state, ksfs.DISK_DEV)) {
-        return mscbind.sync_at(state, blkata.usb_slot(kstate.get(state, ksfs.DISK_DEV)))
+    if blkata.is_usb(dev) {
+        return mscbind.sync_at(state, blkata.usb_slot(dev))
     }
-    if kstate.get(state, ksfs.DISK_DEV) != blkshare.DEV_ATA {
+    if dev != blkshare.DEV_ATA && dev != blkshare.DEV_ATA1 {
         return true
     }
-    serial.out8(blkshare.ATA_DRIVE, 0xE0 as u8)
+    var drive: u8 = 0xE0 as u8
+    if dev == blkshare.DEV_ATA1 {
+        drive = 0xF0 as u8
+    }
+    serial.out8(blkshare.ATA_DRIVE, drive)
     serial.io_wait()
     serial.out8(blkshare.ATA_CMD, ATA_FLUSH)
     serial.io_wait()
@@ -109,7 +113,7 @@ fn flush_on_held(state: u64, dev: u64) -> bool {
     if blkata.is_usb(dev) {
         return mscbind.sync_at(state, blkata.usb_slot(dev))
     }
-    return flush(state)
+    return flush_held(state, dev)
 }
 
 fn probe_ata1(state: u64, n: u64) -> bool {

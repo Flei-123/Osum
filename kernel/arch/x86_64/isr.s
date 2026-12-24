@@ -52,6 +52,15 @@ isr\num:
     jmp isr_common
     .endm
 
+/* #NP, #SS, #GP: may be a fault of the kernel's own IRET or segment load
+ * (compat.s), which has to be caught before any Firn code runs. */
+    .macro isr_seg num
+    .globl isr\num
+isr\num:
+    pushq $\num
+    jmp isr_segfault
+    .endm
+
     isr_plain 0                 /* #DE divide error */
     isr_plain 1
 
@@ -75,9 +84,9 @@ isr2_flat:
     isr_code  8                 /* #DF double fault */
     isr_plain 9
     isr_code  10
-    isr_code  11
-    isr_code  12                /* #SS stack fault */
-    isr_code  13                /* #GP general protection */
+    isr_seg   11                /* #NP segment not present */
+    isr_seg   12                /* #SS stack fault */
+    isr_seg   13                /* #GP general protection */
     isr_code  14                /* #PF page fault */
     isr_plain 15
     isr_plain 16
@@ -145,6 +154,7 @@ isr_paranoid:
     swapgs
     movl $1, %r12d
 1:
+    cld                             /* interrupt gates keep the user's DF */
     movq %rsp, %rdi
     movq $kdata, %rsi
     movq %rsp, %rbx
@@ -171,6 +181,8 @@ isr_paranoid:
     popq %rcx
     popq %rax
     addq $16, %rsp
+    .globl iret_nmi
+iret_nmi:
     iretq
 
 isr_common:
@@ -194,6 +206,7 @@ isr_common:
     pushq %r14
     pushq %r15
 
+    cld                             /* interrupt gates keep the user's DF */
     movq %rsp, %rdi                 /* the frame */
     movq $kdata, %rsi               /* the kernel data area */
     movq %rsp, %rbx                 /* rbx is saved, so it may be used */
@@ -223,6 +236,8 @@ isr_common:
     jz 1f
     swapgs
 1:
+    .globl iret_irq
+iret_irq:
     iretq
 
 isr_return_in_nmi:
@@ -370,10 +385,29 @@ user_return:
     popq %rdi
     popq %rax
     popq %rcx                       /* the rip `sysret` returns to */
+    /* A signal handler or ptrace can put any value here. Intel's SYSRET
+     * faults in ring 0 on a non-canonical rip, with the user's rsp already
+     * loaded (CVE-2012-0217), so those leave through IRET instead. */
+    movq %rcx, %r11
+    shrq $47, %r11
+    jnz sysret_by_iret
     popq %r11                       /* the flags it puts back */
     popq %rsp                       /* the user stack */
     swapgs
     sysretq
+
+/* Stack: rflags, user rsp. Build an IRET frame below them. */
+sysret_by_iret:
+    pushq $0x2B                     /* selectors.USER_DS */
+    pushq 16(%rsp)                  /* user rsp */
+    pushq 16(%rsp)                  /* rflags */
+    pushq $0x33                     /* selectors.USER64_CS */
+    pushq %rcx
+    movq 40(%rsp), %r11
+    swapgs
+    .globl iret_syscall
+iret_syscall:
+    iretq
 
 /* ------------------------------------------------- ring 3 and back ---
  *
@@ -423,7 +457,7 @@ leave_user:
  * THE COUNTER-CHECK is the branch: when the kernel answers system call 1
  * with something other than zero, the program executes `hlt`. That
  * instruction is allowed in ring 0 and forbidden in ring 3 -- if a #GP
- * with cs=0x2b arrives afterwards, the processor really was in ring 3.
+ * with cs=0x33 (selectors.USER64_CS) arrives afterwards, the processor really was in ring 3.
  * Without such a probe, "we were in ring 3" would be a claim.
  */
     .section .utext, "ax"
@@ -454,7 +488,12 @@ sigreturn_tramp:
     .globl user_iret
 user_iret:
     cli
-    movq %rdi, %rsp
+    movq %rdi, %rsi
+    subq $176, %rsp                 /* signal.C_WORDS * 8 */
+    movq %rsp, %rdi
+    movl $22, %ecx
+    cld
+    rep movsq
     popq %r15
     popq %r14
     popq %r13
@@ -475,8 +514,13 @@ user_iret:
     jz 1f
     swapgs
 1:
+    .globl iret_context
+iret_context:
     iretq
 
+    .include "kernel/arch/x86_64/compat.s"
+
+    .section .text
     .globl msr_read_safe
 msr_read_safe:
     pushfq
@@ -631,6 +675,11 @@ vectors:
     .quad panic_note                /* 78: diag/panicnote.fi */
     .quad step_run                  /* 79: init/stepwatch.fi */
     .quad step_abort                /* 80: init/stepwatch.fi */
+
+    /* 32-bit user code (compat.s). */
+    .quad cstar_entry               /* 81: arch/x86_64/user.fi */
+    .quad isr128                    /* 82: arch/x86_64/idt.fi */
+    .quad seg_load                  /* 83: arch/x86_64/segstate.fi */
 
     .section .bss, "aw", @nobits
     .align 8

@@ -15,3 +15,12 @@ q openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "
 printf 'subjectAltName=DNS:radius.htl.test\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > ext
 q openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out server.pem \
     -days 30 -extfile ext
+# A long chain for the fragmentation case: intermediate CA and a server certificate with many names.
+q openssl req -newkey rsa:4096 -nodes -keyout inter.key -out inter.csr -subj "/CN=HTL Gate Intermediate CA"
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n' > inter.ext
+q openssl x509 -req -in inter.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out inter.pem -days 30 -extfile inter.ext
+names="DNS:radius.htl.test"
+for i in $(seq 1 150); do names="$names,DNS:radius-node-$i.campus.htl.test"; done
+printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$names" > big.ext
+q openssl x509 -req -in server.csr -CA inter.pem -CAkey inter.key -CAcreateserial -out big.pem -days 30 -extfile big.ext
+cat big.pem inter.pem > chain.pem

@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The "sound and subtitles" popup: builds its rows from the two lists and runs the picked one.
+
+profile app
+
+import fuiscene
+import fui.ds_tokens
+import fui.ds_tokens_prim
+import uikit.menuicons
+import msg
+import vplay.vptracks
+import vplay.vpsubs
+import vplay.vplang
+import vplay.vpkeys
+import vplay.vpview
+
+export { open, forget, is_open_request, pick, run_key, RESULT_NONE, RESULT_OPEN_FILE, RESULT_FAILED }
+
+const RESULT_NONE: u64 = 0
+const RESULT_OPEN_FILE: u64 = 1
+const RESULT_FAILED: u64 = 2
+
+const MENU_W_PT: u64 = 240
+const MAX_ROWS: u64 = 24
+const ROW_CAP: u64 = 64
+const ROWS_BYTES: u64 = 1536
+
+const DO_NOTHING: u64 = 0
+const DO_AUDIO: u64 = 1
+const DO_SUBS: u64 = 2
+const DO_OPEN: u64 = 3
+
+static mut s_rows: [u8; 1536] = [0 as u8; 1536]
+static mut s_len: u64 = 0
+static mut s_count: u64 = 0
+static mut s_do: [u64; 24] = [0; 24]
+static mut s_arg: [u64; 24] = [0; 24]
+static mut s_mine: bool = false
+static mut k_sound: [u8; 17] = "vplay.menu_sound\0"
+static mut k_subs: [u8; 16] = "vplay.menu_subs\0"
+static mut k_off: [u8; 15] = "vplay.subs_off\0"
+static mut k_open: [u8; 16] = "vplay.subs_open\0"
+
+fn put(c: u64) {
+    if s_len + 1 < ROWS_BYTES {
+        s_rows[s_len as usize] = c as u8
+        s_len = s_len + 1
+    }
+}
+
+// One row: optional prefix marks, then at most ROW_CAP - 1 bytes of label.
+fn row(label: u64, heading: bool, checked: bool, action: u64, arg: u64) {
+    if s_count >= MAX_ROWS || s_len + ROW_CAP + 4 >= ROWS_BYTES { return }
+    if heading { put(menuicons.MARK_HEADING) }
+    if checked {
+        put(menuicons.MARK_ICON)
+        put(menuicons.ICON_ID_BASE + menuicons.CHECK)
+    }
+    s_len = vplang.append((&s_rows[0 as usize]) as u64, s_len, s_len + ROW_CAP, label) + 1
+    s_do[s_count as usize] = action
+    s_arg[s_count as usize] = arg
+    s_count = s_count + 1
+}
+
+fn text_of(k: u64) -> u64 { return msg.get(k) }
+
+fn sound_section() {
+    if vptracks.count() < 2 { return }
+    row(text_of((&k_sound[0 as usize]) as u64), true, false, DO_NOTHING, 0)
+    var i: u64 = 0
+    while i < vptracks.count() {
+        row(vptracks.label(i), false, i == vptracks.current(), DO_AUDIO, i)
+        i = i + 1
+    }
+}
+
+fn subtitle_section() {
+    row(text_of((&k_subs[0 as usize]) as u64), true, false, DO_NOTHING, 0)
+    row(text_of((&k_off[0 as usize]) as u64), false, vpsubs.selected() == vpsubs.NONE, DO_SUBS, vpsubs.NONE)
+    var i: u64 = 0
+    while i < vpsubs.count() {
+        row(vpsubs.label(i), false, i == vpsubs.selected(), DO_SUBS, i)
+        i = i + 1
+    }
+    row(text_of((&k_open[0 as usize]) as u64), false, false, DO_OPEN, 0)
+}
+
+fn open(anchor: usize) {
+    s_len = 0
+    s_count = 0
+    sound_section()
+    subtitle_section()
+    s_mine = true
+    fuiscene.menu_open_above(anchor, fuiscene.sp(ds_tokens_prim.space_px(ds_tokens.SP_XS) as u64), fuiscene.sp(MENU_W_PT), (&s_rows[0 as usize]) as u64, s_count)
+}
+
+// Another popup is about to open: a later pick is not ours.
+fn forget() { s_mine = false }
+
+fn is_open_request() -> bool { return s_mine }
+
+// Call on fuiscene.KEY_POPUP while this menu is the open one.
+fn pick() -> u64 {
+    let picked: u64 = fuiscene.menu_pick()
+    if picked == 0 || picked > s_count { return RESULT_NONE }
+    s_mine = false
+    let at: u64 = picked - 1
+    let action: u64 = s_do[at as usize]
+    let arg: u64 = s_arg[at as usize]
+    if action == DO_OPEN { return RESULT_OPEN_FILE }
+    if action == DO_AUDIO && !vptracks.choose(arg) { return RESULT_FAILED }
+    if action == DO_SUBS && !vpsubs.choose(arg) { return RESULT_FAILED }
+    return RESULT_NONE
+}
+
+fn next_audio() {
+    if vptracks.count() < 2 { return }
+    let i: u64 = (vptracks.current() + 1) % vptracks.count()
+    if vptracks.choose(i) { vpview.notify(vptracks.label(i)) }
+}
+
+// Off, then each source in turn, then off again.
+fn next_subs() {
+    var i: u64 = 0
+    if vpsubs.selected() != vpsubs.NONE { i = vpsubs.selected() + 1 }
+    // A broken source must not block the ones behind it.
+    while i < vpsubs.count() {
+        if vpsubs.choose(i) {
+            vpview.notify(vpsubs.label(i))
+            return
+        }
+        i = i + 1
+    }
+    let _off: bool = vpsubs.choose(vpsubs.NONE)
+    vpview.notify(msg.get((&k_off[0 as usize]) as u64))
+}
+
+// The keyboard way to the same two lists; true when the action was one of them.
+fn run_key(action: u64) -> bool {
+    if action == vpkeys.A_NEXT_AUDIO {
+        next_audio()
+    } else if action == vpkeys.A_NEXT_SUBS {
+        next_subs()
+    } else {
+        return false
+    }
+    fuiscene.refresh()
+    return true
+}

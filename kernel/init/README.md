@@ -4,6 +4,10 @@ Purpose: kernel boot sequence. `stages.fi` registers the steps of each stage (`s
 
 Step watchdog: `initstage.run` calls every step through `stepwatch.guarded` (`step_run` in `kernel/arch/x86_64/isr.s`). `initstage.add` gives stages 0-3 and 5-9 a 45 s limit, `add_timed` sets another one (`NO_LIMIT` for steps that run by design). Sub-steps in `bootroot.osum` between the root mount and the first spawn run through `stepwatch.sub` (40 s). The boot CPU timer tick (`trap.fi`) redirects an over-limit step to `step_abort`, which returns to the caller; locks the step held stay held.
 
+Boot timing: `/proc/bench` lists every step that took at least 1 ms as `bootstep <stage>.<index> <ms> <function>`
+(`fs/procfs/pfstep.fi`), plus `boot.timer_source` (1 = PIT, 2 = ACPI PM, 3 = CPUID, 4 = HPET). The klog clock starts
+at `time.init` (stage 0) and the tick count only when a timer runs, so only these step times cover the early stages.
+
 Probe words: `stepspin`, `subspin`, `nostepwatch` (`stepprobe.fi`).
 
 Tests: `tools/stepwatch` (watchdog), `tools/splashdiag` (diagnosis strip).

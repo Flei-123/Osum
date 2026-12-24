@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/settingswifi/failtext.sh -- gate: the Settings Wi-Fi page names why the last join failed (host preview, no QEMU).
-#   bash tools/settingswifi/failtext.sh     (counter-proof: SETTINGSWIFI_OLD=<ref>, default origin/main; SETTINGSWIFI_NOCP=1 skips it)
+#   bash tools/settingswifi/failtext.sh     (counter-proof: SETTINGSWIFI_OLD=<ref>, default: the tree
+#   before the feature; SETTINGSWIFI_NOCP=1 skips it)
 # fake=wififail: /proc/wlan says `fail=eap-no-method`; page 22 must show the catalogue text of that token (the same locale entry
-# the quick settings flyout uses), not "Not connected. Pick a network." A page without a failure must keep the idle text.
+# the quick settings flyout uses), not "Not connected. Pick a network." A page without a failure marks the network of the
+# `conn` line as connected.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -24,10 +26,14 @@ shows() { # <tree> <fake> <text> <out>
 
 if shows "$ROOT" wififail "$WANT" "$T/a"; then ok "failed join: the status line carries the reason text"; else bad "reason text missing"; fi
 if shows "$ROOT" wififail "$IDLE" "$T/b"; then bad "failed join still shows the idle text"; else ok "failed join: idle text is gone"; fi
-if shows "$ROOT" wifi "$IDLE" "$T/c" || shows "$ROOT" wifi "Connected" "$T/d"; then ok "no failure: normal status text"; else bad "normal status text changed"; fi
+if shows "$ROOT" wifi "Connected, secured" "$T/c"; then ok "no failure: the joined network reads as connected"; else bad "joined network not shown as connected"; fi
+# The page follows the kernel's `conn` line, not /etc/wlan.conf: saved but not joined must not read as connected.
+if shows "$ROOT" wifi,wifisaved "Saved, secured" "$T/d" && ! grep -qF "t=Connected, secured" "$T/d/page-22.log"; then ok "saved but not joined is not connected"; else bad "saved network reads as connected"; fi
 
 if [ "${SETTINGSWIFI_NOCP:-0}" != 1 ]; then
-    REF=${SETTINGSWIFI_OLD:-origin/main}
+    # A fixed point in history: a moving ref such as origin/main contains the feature as soon as it is merged.
+    ADDED=$(git log --diff-filter=A --format=%H -- kernel/user/settings/setwififail.fi | tail -n 1)
+    REF=${SETTINGSWIFI_OLD:-$ADDED^}
     OLD="$T/tree"
     git worktree add --detach "$OLD" "$REF" > /dev/null 2>&1
     rm -rf "$OLD/tools/settingspreview" && cp -r tools/settingspreview "$OLD/tools/settingspreview"

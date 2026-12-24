@@ -4,6 +4,15 @@
 _start:
     xorq %rbp, %rbp
     movq %rsp, %rdi
+    /* Linux keeps argv inline at any length. ulib reads OrientOS's argument page, where more
+       than 254 entries (NATIVE_INLINE_SLOTS) mean slot 0 holds the table address. */
+    cmpq $254, (%rsp)
+    jbe 3f
+    leaq 8(%rsp), %rax
+    pushq %rax
+    pushq 8(%rsp)
+    movq %rsp, %rdi
+3:
     andq $-16, %rsp
     call USER_ENTRY
     movq %rax, %rdi

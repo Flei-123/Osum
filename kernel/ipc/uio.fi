@@ -1,4 +1,5 @@
 
+import ldr.argregion
 import lib.kstate
 import lib.kstate.ksfs
 import lib.kstate.ksmem
@@ -13,7 +14,7 @@ import sched.time
 import sched.ctr
 
 export {
-    reset, adopt, exe_set, exe_len, exe_at, exe_copy, interp_set, interp_len, interp_at, interp_copy, set_atbase, atbase, set_atbase2, next_base,
+    reset, adopt, exe_set, exe_len, exe_at, exe_copy, interp_set, interp_len, interp_at, image_copy, set_atbase, atbase, set_atbase2, next_base,
     resolve, chdir_to, cwd_len, cwd_at, sysinfo, pstat, kill_pid,
     SLOT, CWD_MAX, PATH_MAX,
     I_TICKS, I_UPTIME, I_FRAMES_FREE, I_FRAMES_ALL, I_BLOCKS, I_BFREE,
@@ -115,19 +116,29 @@ fn exe_clear(state: u64, t: u64) {
     }
     kstate.set8(exe_addr(state, t), 0 as u8)
     kstate.set8(exe_addr(state, t) + EXE_HALF, 0 as u8)
+    argregion.clear(t)
 }
 
+// Linux reports the link-free path here; dynamic loaders derive $ORIGIN from it, so a program
+// started through a symlink (/usr/bin/java) must still find the libraries next to its real file.
 fn exe_set(state: u64, t: u64, path: u64) {
     if t >= ksproc.MAX_TASKS {
         return
     }
     let a: u64 = exe_addr(state, t)
+    if fs.real_path(state, path, a, EXE_HALF) == 0 {
+        put_name(a, path)
+    }
+}
+
+// One half of an exe slot; longer names are cut.
+fn put_name(dst: u64, src: u64) {
     var i: u64 = 0
-    while i + 1 < EXE_HALF && kstate.get8(path + i) != 0 {
-        kstate.set8(a + i, kstate.get8(path + i) as u8)
+    while i + 1 < EXE_HALF && kstate.get8(src + i) != 0 {
+        kstate.set8(dst + i, kstate.get8(src + i) as u8)
         i = i + 1
     }
-    kstate.set8(a + i, 0 as u8)
+    kstate.set8(dst + i, 0 as u8)
 }
 
 fn exe_len(state: u64, t: u64) -> u64 {
@@ -153,8 +164,8 @@ fn exe_copy(state: u64, from: u64, to: u64) {
     if from >= ksproc.MAX_TASKS || to >= ksproc.MAX_TASKS {
         return
     }
-    exe_set(state, to, exe_addr(state, from))
-    interp_copy(state, from, to)
+    put_name(exe_addr(state, to), exe_addr(state, from))
+    image_copy(state, from, to)
 }
 
 fn interp_set(state: u64, t: u64, path: u64) {
@@ -162,14 +173,11 @@ fn interp_set(state: u64, t: u64, path: u64) {
         return
     }
     let a: u64 = exe_addr(state, t) + EXE_HALF
-    var i: u64 = 0
-    if path != 0 {
-        while i + 1 < EXE_HALF && kstate.get8(path + i) != 0 {
-            kstate.set8(a + i, kstate.get8(path + i) as u8)
-            i = i + 1
-        }
+    if path == 0 {
+        kstate.set8(a, 0 as u8)
+    } else {
+        put_name(a, path)
     }
-    kstate.set8(a + i, 0 as u8)
 }
 
 fn interp_len(state: u64, t: u64) -> u64 {
@@ -191,11 +199,13 @@ fn interp_at(state: u64, t: u64, i: u64) -> u64 {
     return kstate.get8(exe_addr(state, t) + EXE_HALF + i)
 }
 
-fn interp_copy(state: u64, from: u64, to: u64) {
+// What /proc reports about the loaded image follows it: on fork, on clone and when `exec` moves it.
+fn image_copy(state: u64, from: u64, to: u64) {
     if from >= ksproc.MAX_TASKS || to >= ksproc.MAX_TASKS {
         return
     }
     interp_set(state, to, exe_addr(state, from) + EXE_HALF)
+    argregion.copy(from, to)
 }
 
 fn adopt(state: u64, parent: u64, child: u64) {
@@ -298,6 +308,8 @@ fn chdir_to(state: u64, t: u64, buf: u64) -> u64 {
     if fs.inode_type(state, ino) != fs.T_DIR {
         return err(E_NOTDIR)
     }
+    // getcwd reports the link-free path, as on Linux.
+    fs.real_path(state, buf, buf, PATH_MAX)
     let c: u64 = cwd_addr(state, t)
     var comp: [u8; 264] = [0 as u8; 264]
     var at: u64 = 0

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The decoded sound of the open file as s16 stereo: picks the source, maps channels and applies the tempo.
+
+profile app
+
+import std.rt
+import media.demux
+import media.audio.source
+import media.audio.sniff
+import media.audio.all
+import media.audio.track_src
+import media.audio.stretch
+import vplay.vpfile
+
+const CHUNK: usize = 1024
+const MAX_CH: u32 = 8
+const TEMPO_NORMAL: u64 = 1000
+
+struct Sound {
+    src: source.AudioSource,
+    reg: source.Registry,
+    st: stretch.Stretch,
+    open: bool,
+    from_track: bool,
+    stretching: bool,
+    drained: bool,
+}
+
+static mut g_sound: u64 = 0
+static mut g_gapless: bool = true
+// Interleaved f32: up to MAX_CH source channels in, stereo between source, stretcher and s16.
+static mut f_in: [u8; 32768] = [0 as u8; 32768]
+static mut f_mix: [u8; 8192] = [0 as u8; 8192]
+
+fn sound() -> *mut Sound {
+    if g_sound == 0 {
+        g_sound = source.src_new[Sound]()
+        let s: *mut Sound = g_sound as *mut Sound
+        (*s).src = source.source_new()
+        (*s).reg = source.registry_new()
+        all.register_all(&(*s).reg)
+        (*s).st = stretch.stretch_new(2, 48000, TEMPO_NORMAL as u32)
+        (*s).open = false
+        (*s).stretching = false
+    }
+    return g_sound as *mut Sound
+}
+
+// Keeps the encoder delay in the output, for measuring what trimming it saves.
+fn sound_no_gapless() { g_gapless = false }
+
+fn sound_ready() -> bool { return (*sound()).open }
+
+fn sound_close() {
+    let s: *mut Sound = sound()
+    if (*s).open {
+        source.source_close(&(*s).src)
+        (*s).open = false
+    }
+    stretch.stretch_reset(&(*s).st)
+}
+
+fn accept() -> bool {
+    let s: *mut Sound = sound()
+    let info: source.AudioInfo = source.source_info(&(*s).src)
+    if info.channels == 0 || info.channels > MAX_CH || info.rate == 0 {
+        source.source_close(&(*s).src)
+        return false
+    }
+    (*s).open = true
+    (*s).drained = false
+    return true
+}
+
+// One audio track of a container; the demuxer must outlive the sound.
+fn sound_open_track(dm: *mut demux.Demux, t: i32) -> bool {
+    sound_close()
+    let s: *mut Sound = sound()
+    if t < 0 || !track_src.track_open(dm, t, g_gapless, &(*s).src) { return false }
+    (*s).from_track = true
+    return accept()
+}
+
+// A file that is nothing but audio (MP3, FLAC, WAV, Ogg, ADTS).
+fn sound_open_file() -> bool {
+    sound_close()
+    let at: u64 = vpfile.file_map()
+    let size: usize = vpfile.file_size() as usize
+    if at == 0 || sniff.sniff_format(at, size) == source.FMT_UNKNOWN { return false }
+    let s: *mut Sound = sound()
+    if !source.source_open(&(*s).reg, sniff.sniff_format(at, size), at, size, &(*s).src) { return false }
+    (*s).from_track = false
+    return accept()
+}
+
+fn sound_rate() -> u64 { return source.source_info(&(*sound()).src).rate as u64 }
+
+fn sound_format() -> str { return source.format_name(source.source_info(&(*sound()).src).format) }
+
+fn sound_channels() -> u64 { return source.source_info(&(*sound()).src).channels as u64 }
+
+fn sound_frames() -> u64 { return source.source_info(&(*sound()).src).frames }
+
+fn sound_duration_ms() -> u64 { return source.source_info(&(*sound()).src).duration_ms }
+
+fn sound_errors() -> u64 {
+    let s: *mut Sound = sound()
+    if !(*s).open || !(*s).from_track { return 0 }
+    return track_src.track_errors(&(*s).src)
+}
+
+fn sound_start(ms: u64, tempo: u64) -> bool {
+    let s: *mut Sound = sound()
+    if !(*s).open { return false }
+    stretch.stretch_free(&(*s).st)
+    (*s).st = stretch.stretch_new(2, sound_rate() as u32, tempo as u32)
+    (*s).stretching = tempo != TEMPO_NORMAL
+    (*s).drained = false
+    var frame: u64 = ms * sound_rate() / 1000
+    let total: u64 = source.source_info(&(*s).src).frames
+    if total > 0 && frame > total { frame = total }
+    return source.source_seek(&(*s).src, frame)
+}
+
+fn f32_at(base: u64, i: usize) -> f32 { return *((base + (i * 4) as u64) as *mut f32) }
+
+fn f32_put(base: u64, i: usize, v: f32) { *((base + (i * 4) as u64) as *mut f32) = v }
+
+// Reads up to one chunk into f_mix as stereo; surround sources keep their front pair.
+fn read_stereo(max: usize) -> usize {
+    let s: *mut Sound = sound()
+    let ch: usize = source.source_info(&(*s).src).channels as usize
+    let src: u64 = (&f_in[0 as usize]) as u64
+    let dst: u64 = (&f_mix[0 as usize]) as u64
+    let got: i64 = source.source_read_f32(&(*s).src, src, max)
+    if got <= 0 { return 0 }
+    var right: usize = 0
+    if ch > 1 { right = 1 }
+    var i: usize = 0
+    while i < (got as usize) {
+        f32_put(dst, i * 2, f32_at(src, i * ch))
+        f32_put(dst, i * 2 + 1, f32_at(src, i * ch + right))
+        i = i + 1
+    }
+    return got as usize
+}
+
+fn read_stretched(max: usize) -> usize {
+    let s: *mut Sound = sound()
+    let mix: u64 = (&f_mix[0 as usize]) as u64
+    while true {
+        let ready: usize = stretch.stretch_pull(&(*s).st, mix, max)
+        if ready > 0 { return ready }
+        if (*s).drained { return 0 }
+        let got: usize = read_stereo(CHUNK)
+        if got == 0 {
+            stretch.stretch_finish(&(*s).st)
+            (*s).drained = true
+        } else {
+            stretch.stretch_push(&(*s).st, mix, got)
+        }
+    }
+    return 0
+}
+
+// Up to `max` (at most CHUNK) s16 stereo frames at dst; 0 means the sound is over.
+fn sound_read(dst: u64, max: usize) -> usize {
+    let s: *mut Sound = sound()
+    if !(*s).open { return 0 }
+    var want: usize = max
+    if want > CHUNK { want = CHUNK }
+    var got: usize = 0
+    if (*s).stretching { got = read_stretched(want) } else { got = read_stereo(want) }
+    let mix: u64 = (&f_mix[0 as usize]) as u64
+    var i: usize = 0
+    while i < got * 2 {
+        let v: u64 = source.sample_s16(f32_at(mix, i)) as u64
+        __mmio_write8((dst + (i * 2) as u64) as *mut u8, (v & 0xFF) as u8)
+        __mmio_write8((dst + (i * 2 + 1) as u64) as *mut u8, ((v >> 8) & 0xFF) as u8)
+        i = i + 1
+    }
+    return got
+}

@@ -31,12 +31,12 @@ LOCK = os.path.join(HERE, NAME + ".lock")
 SEEDS = os.path.join(HERE, "seeds.tsv")
 CONFIG = "kind=runtime\nproc=glibcrt\ncheck=/lib64/%s\n" % stage.LOADER  # check= is the file lxapp tests for presence
 FIELDS = {"name": NAME, "title": "Linux glibc runtime", "summary": "Debian 13 glibc, GTK 3 and fonts for foreign Linux apps",
-          "keys": "linux,runtime,glibc,debian", "category": "System", "icon": "terminal", "version": "1.0.1"}
+          "keys": "linux,runtime,glibc,debian", "category": "System", "icon": "terminal", "version": "1.0.2"}
 
 
-def read_seeds():
+def read_seeds(path=SEEDS):
     seeds, excluded = [], set()
-    for line in open(SEEDS, encoding="utf-8"):
+    for line in open(path, encoding="utf-8"):
         if line.strip() and not line.startswith("#"):
             kind, name = line.split()[:2]
             if kind == "seed":
@@ -67,10 +67,10 @@ def write_lock(cache):
     print("lock: %d packages -> %s" % (len(lines) - 1, LOCK))
 
 
-def read_lock():
-    rows = [l.rstrip("\n").split("\t") for l in open(LOCK, encoding="utf-8") if l.strip() and not l.startswith("#")]
+def read_lock(path=LOCK):
+    rows = [l.rstrip("\n").split("\t") for l in open(path, encoding="utf-8") if l.strip() and not l.startswith("#")]
     if not rows:
-        raise SystemExit("mkruntime: empty lock file " + LOCK)
+        raise SystemExit("mkruntime: empty lock file " + path)
     return rows
 
 

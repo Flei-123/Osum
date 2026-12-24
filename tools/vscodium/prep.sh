@@ -7,7 +7,7 @@ set -euo pipefail
 WD=$(realpath -m "${1:?usage: prep.sh <workdir>}")
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-ALPINE_TAR=${ALPINE_TAR:-/root/fremdquellen/alpine-minirootfs-3.24.2-x86_64.tar.gz}
+. "$REPO/tools/linuxapps/glibcroot.sh"
 CODIUM_VERSION=1.143.17232
 CODIUM_SHA256=$(cut -d' ' -f1 "$HERE/codium.sha256")
 CODIUM_DEB=${CODIUM_DEB:-$WD/dl/codium_${CODIUM_VERSION}_amd64.deb}
@@ -21,23 +21,10 @@ fetch_codium() {
 }
 
 build_root() {
-    mkdir -p "$WD/root"
-    tar -xzf "$ALPINE_TAR" -C "$WD/root"
-    cp /etc/resolv.conf "$WD/root/etc/resolv.conf"
+    glibc_root_alpine "$WD/root"
     timeout 900 chroot "$WD/root" /sbin/apk add --no-cache bash git > "$WD/apk.log" 2>&1 || { tail -3 "$WD/apk.log"; return 1; }
     echo "dev:x:$DEV_UID:$DEV_UID:Developer:/home/dev:/bin/bash" >> "$WD/root/etc/passwd"
     echo "dev:x:$DEV_UID:" >> "$WD/root/etc/group"
-}
-
-add_runtime() {
-    mkdir -p "$WD/runtime" "$WD/debcache"
-    python3 -I - "$REPO" "$WD" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1] + "/tools/foreignapps/runtime")
-import mkruntime
-mkruntime.build_stage(sys.argv[2] + "/debcache", sys.argv[2] + "/runtime")
-PY
-    cp -a "$WD/runtime/." "$WD/root/"
 }
 
 [ -e "$WD/root" ] && { echo "prep: $WD/root exists already, remove it first" >&2; exit 1; }
@@ -45,8 +32,7 @@ mkdir -p "$WD"
 fetch_codium
 echo "$CODIUM_SHA256  $CODIUM_DEB" | sha256sum -c --quiet
 build_root
-add_runtime
+glibc_root_runtime "$WD" "$WD/root"
 dpkg-deb -x "$CODIUM_DEB" "$WD/root"
-python3 -I "$REPO/tools/linuxapps/mkroot.py" "$WD/root" "$WD/spec.txt" --base --tree /usr/share --tree /usr/lib \
-    --tree /usr/libexec --tree /usr/lib64 --tree /lib64
+glibc_root_spec "$WD/root" "$WD/spec.txt"
 echo "prep: $WD/spec.txt ready"

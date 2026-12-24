@@ -22,6 +22,7 @@ import fs.statsane
 import fs.statxconv
 import ldr.elf
 import lib.errno
+import lib.intarg
 import fs.file
 import fs.devdri
 import fs.devvideo
@@ -100,7 +101,6 @@ const ST_INO: u64 = 8
 const ST_NLINK: u64 = 16
 const ST_MODE: u64 = 24 // 32 bit
 const ST_UID: u64 = 28 // 32 bit
-const ID32_MASK: u64 = 4294967295
 const ST_GID: u64 = 32 // 32 bit
 const ST_RDEV: u64 = 40
 const ST_SIZE: u64 = 48
@@ -1449,16 +1449,9 @@ fn chmod_ino(state: u64, me: u64, ino: u64, mode: u64) -> u64 {
     return 0
 }
 
-fn id_arg(v: u64) -> u64 {
-    if (v & ID32_MASK) == ID32_MASK {
-        return 0 -% 1
-    }
-    return v & ID32_MASK
-}
-
 fn chown_ino(state: u64, me: u64, ino: u64, uid_arg: u64, gid_arg: u64) -> u64 {
-    let uid: u64 = id_arg(uid_arg)
-    let gid: u64 = id_arg(gid_arg)
+    let uid: u64 = intarg.id(uid_arg)
+    let gid: u64 = intarg.id(gid_arg)
     let root: bool = perm.is_root(state, me)
     if uid != (0 -% 1) && !root {
         kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
@@ -1779,15 +1772,13 @@ fn do_chroot(state: u64, me: u64, name: u64) -> u64 {
     if fs.inode_type(state, ino) != fs.T_DIR {
         return sysuser.neg(errno.E_NOTDIR)
     }
-    // fold `.`/`..` so that no `..` can sit inside the stored root, then drop trailing slashes
-    var n: u64 = len
-    if n == 0 || kstate.get8(buf) != 47 {
+    if len == 0 || kstate.get8(buf) != 47 {
         return sysuser.neg(errno.E_INVAL)
     }
-    n = ctr.fold(buf, n)
-    while n > 1 && kstate.get8(buf + n - 1) == 47 {
-        n = n - 1
-        kstate.set8(buf + n, 0 as u8)
+    // Store the link-free root: `chdir_to` records link-free paths and must find this prefix in them.
+    let n: u64 = fs.real_path(state, buf, buf, sysconst.MAX_NAME)
+    if n == 0 {
+        return sysuser.neg(errno.E_NAMETOOLONG)
     }
     if n <= 1 {
         return 0 // chroot("/") of a host task: nothing to do

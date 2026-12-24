@@ -22,6 +22,8 @@ import arch.x86_64.apic
 import pwr.s3
 import pwr.s2idle
 import pwr.s2rec
+import pwr.sleepphase
+import pwr.sleepreport
 import pwr.lps0
 import pwr.pwr
 import pwr.power
@@ -97,14 +99,14 @@ const BOOT_CORE: u64 = 0
 const MOVE_TICKS: u64 = 1
 const MOVE_TRIES: u64 = 100
 
-fn move_to_boot_core(state: u64, me: u64) -> bool {
-    sched.set_affinity(state, me, BOOT_CORE)
+fn move_to_core(state: u64, me: u64, core: u64) -> bool {
+    sched.set_affinity(state, me, core)
     var tries: u64 = 0
-    while cpu.here(state) != BOOT_CORE && tries < MOVE_TRIES {
+    while cpu.here(state) != core && tries < MOVE_TRIES {
         sched.sleep_ticks(state, MOVE_TICKS)
         tries = tries + 1
     }
-    return cpu.here(state) == BOOT_CORE
+    return cpu.here(state) == core
 }
 
 fn sleep_here(state: u64, wake_secs: u64) -> u64 {
@@ -115,24 +117,42 @@ fn sleep_here(state: u64, wake_secs: u64) -> u64 {
 }
 
 fn suspend(state: u64, wake_secs: u64) -> u64 {
-    if cpu.here(state) == BOOT_CORE {
-        return sleep_here(state, wake_secs)
-    }
     let me: u64 = sched.current(state)
     let affinity: u64 = sched.affinity(state, me)
-    if !move_to_boot_core(state, me) {
-        sched.set_affinity(state, me, affinity)
-        return s3.R_PARK
+    let from: u64 = sleepphase.test_core(state)
+    if from != sleepphase.NO_CORE {
+        let _on: bool = move_to_core(state, me, from)
+        var s_on: [u8; 28] = "sleep: test caller on core \0"
+        serial.puts((&s_on[0]) as u64)
+        serial.dec(cpu.here(state))
+        serial.nl()
     }
-    let r: u64 = sleep_here(state, wake_secs)
+    var r: u64 = s3.R_PARK
+    if cpu.here(state) == BOOT_CORE || move_to_core(state, me, BOOT_CORE) {
+        r = sleep_here(state, wake_secs)
+    }
     sched.set_affinity(state, me, affinity)
+    return r
+}
+
+// Every real sleep runs inside the standby record, so a death in it is found at the next boot.
+fn recorded(state: u64, mode: u64, wake_secs: u64) -> u64 {
+    sleepreport.begin(state)
+    sleepphase.mark(sleepphase.PARK)
+    var r: u64 = 0
+    if mode == MODE_S3 {
+        r = s3.suspend(state, wake_secs)
+    } else {
+        r = s2idle.suspend(state, wake_secs)
+    }
+    sleepreport.end()
     return r
 }
 
 // The test bed sleeps without mode selection, but the hang detector still has to know about the sleep.
 fn marked_s2idle(state: u64, wake_secs: u64) -> u64 {
     power.sleep_begin()
-    let r: u64 = s2idle.suspend(state, wake_secs)
+    let r: u64 = recorded(state, MODE_S2IDLE, wake_secs)
     power.sleep_end(apic.tsc())
     return r
 }
@@ -141,10 +161,10 @@ fn suspend_in(state: u64, wake_secs: u64) -> u64 {
     let mode: u64 = select(state)
     s2rec.set(s2rec.LAST_MODE, mode)
     if mode == MODE_S3 {
-        return s3.suspend(state, wake_secs)
+        return recorded(state, mode, wake_secs)
     }
     if mode == MODE_S2IDLE {
-        let r: u64 = s2idle.suspend(state, wake_secs)
+        let r: u64 = recorded(state, mode, wake_secs)
         if r == s3.R_PARK || r == s3.R_SMP || r == s3.R_NOS3 {
             screen_off(state)
         }

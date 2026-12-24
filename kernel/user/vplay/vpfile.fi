@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one open media file: read by ranges for containers, mapped for audio formats that need a flat image.
+
+profile app
+
+import ulib
+import libc.kcall
+import media.input
+
+const SYS_PREAD: u64 = 17
+const SEEK_END: u64 = 2
+const PROT_READ: u64 = 1
+const MAP_PRIVATE: u64 = 2
+
+static mut f_fd: u64 = 0
+static mut f_open: bool = false
+static mut f_size: u64 = 0
+static mut f_map: u64 = 0
+
+fn file_close() {
+    if f_map != 0 {
+        kcall.sys2(kcall.SYS_MUNMAP, f_map, f_size)
+        f_map = 0
+    }
+    if f_open {
+        ulib.sys(ulib.SYS_CLOSE, f_fd, 0, 0)
+        f_open = false
+    }
+}
+
+fn read_at(ctx: u64, off: u64, dst: u64, n: usize) -> bool {
+    var done: u64 = 0
+    while done < (n as u64) {
+        let got: u64 = kcall.sys4(SYS_PREAD, ctx, dst + done, (n as u64) - done, off + done)
+        if got == 0 || ulib.bad(got) { return false }
+        done = done + got
+    }
+    return true
+}
+
+// False for anything that cannot be read as a non-empty file (missing, no permission, directory).
+fn file_open(path: u64) -> bool {
+    file_close()
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) { return false }
+    f_fd = fd
+    f_open = true
+    f_size = ulib.sys(ulib.SYS_SEEK, fd, 0, SEEK_END)
+    var probe: [u8; 1] = [0 as u8; 1]
+    if ulib.bad(f_size) || f_size == 0 || !read_at(fd, 0, (&probe[0 as usize]) as u64, 1) {
+        file_close()
+        return false
+    }
+    return true
+}
+
+fn file_size() -> u64 { return f_size }
+
+fn file_input() -> input.Input {
+    return input.input_reader(f_fd, f_size, read_at)
+}
+
+// Demand paged on the root file system; 0 if the file cannot be mapped.
+fn file_map() -> u64 {
+    if f_map != 0 { return f_map }
+    let at: u64 = kcall.map_fd(f_size, PROT_READ, MAP_PRIVATE, f_fd, 0)
+    if ulib.bad(at) { return 0 }
+    f_map = at
+    return f_map
+}

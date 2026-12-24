@@ -20,6 +20,7 @@ LATE_TOUCHPAD_S = 3.5
 TC_BAT = 2
 CID_DISPLAY_OFF = 0x15
 CID_DISPLAY_ON = 0x16
+CID_SAM_EVENT_ENABLE = 0x0B
 BAT_DESIGN = 50000
 BAT_FULL = 40000
 BAT_REMAIN = 30000
@@ -141,6 +142,8 @@ class Ec:
         elif tc == ref.TC_SAM and cid == CID_DISPLAY_OFF:
             self.display_on = False
             out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
+        elif tc == ref.TC_SAM and cid == CID_SAM_EVENT_ENABLE:
+            out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
         elif tc == TC_BAT:
             data_out = self.battery(cid)
             if data_out is not None:
@@ -151,7 +154,7 @@ class Ec:
             entry, offset, length, _ = struct.unpack_from("<BIIB", data, 0)
             out.append(self.reply(rqid, tc, tid, iid, cid, self.descriptor(iid, entry, offset, length)))
         elif tc == ref.TC_HID and cid == 3:
-            out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
+            pass  # SET_FEATURE: the real EC only acknowledges it, there is no response
         elif tc == ref.TC_REG and cid == 1:
             self.enabled.add(data[4])
             if self.started is None:

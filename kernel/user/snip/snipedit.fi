@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Editor window: the picture with its annotations, the controls (snipbar) and the dialogs.
+
+import fuiapp.hosthead
+import fuiscene
+import libc.clockapi
+import libc.memcopy
+import libc.text
+import msg
+import ulib
+import snip.snipbar
+import snip.snipcap
+import snip.snipdoc
+import snip.snipfile
+import snip.snipgesture
+import snip.sniplog
+import snip.snippath
+import snip.snippin
+import snip.snippix
+import snip.snipstyle
+import snip.snipink
+import snip.snipplace
+import snip.snipstatus
+import snip.snipwins
+
+export { run, run_on }
+
+const K_IMG: u64 = 1
+const WINDOW_W: u64 = 1000
+const WINDOW_H: u64 = 720
+
+const EV_KEY: u64 = 1
+const EV_DOWN: u64 = 2
+const EV_UP: u64 = 3
+const EV_MOVE: u64 = 4
+const KEY_ESC: u64 = 27
+const KEY_CTRL_C: u64 = 3
+const KEY_CTRL_S: u64 = 19
+const KEY_CTRL_Y: u64 = 25
+const KEY_CTRL_Z: u64 = 26
+
+const ASK_NONE: u64 = 0
+const ASK_TEXT: u64 = 1
+const ASK_PATH: u64 = 2
+const DIALOG_OK: u64 = 1
+const DELAY_ENTRIES: u64 = 4
+
+static mut base: snippix.Canvas = snippix.Canvas { px: 0, w: 0, h: 0 }
+static mut view: snippix.Canvas = snippix.Canvas { px: 0, w: 0, h: 0 }
+static mut file: [u8; 256] = [0 as u8; 256]
+static mut delay_sel: u64 = 0
+static mut asking: u64 = 0
+static mut stale: bool = true
+static mut pinning: bool = false
+static mut shortcut: u64 = 0
+static mut shown_w: u64 = 0
+static mut shown_h: u64 = 0
+
+static mut T_TITLE: [u8; 11] = "snip.title\0"
+static mut T_APP: [u8; 5] = "snip\0"
+static mut T_TEXT: [u8; 10] = "snip.text\0"
+static mut T_TEXT_ASK: [u8; 14] = "snip.text.ask\0"
+static mut T_SAVE_AS: [u8; 13] = "snip.save_as\0"
+static mut T_PATH_ASK: [u8; 14] = "snip.path.ask\0"
+static mut T_OK: [u8; 8] = "snip.ok\0"
+static mut T_CANCEL: [u8; 12] = "snip.cancel\0"
+static mut T_EMPTY: [u8; 1] = "\0"
+static mut T_READY: [u8; 19] = "snip: editor ready\0"
+static mut T_STROKE: [u8; 17] = "snip: editor op \0"
+static mut T_UNDONE: [u8; 19] = "snip: editor undo \0"
+static mut T_NOSURFACE: [u8; 17] = "snip: no surface\0"
+static mut T_NOMEM: [u8; 20] = "snip: out of memory\0"
+
+fn word(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn path_now() -> u64 {
+    return (&file[0 as usize]) as u64
+}
+
+fn alloc_buffers() -> bool {
+    let bytes: u64 = snipcap.screen_w() * snipcap.screen_h() * 4
+    base.px = hosthead.map_surface(bytes)
+    view.px = hosthead.map_surface(bytes)
+    return !ulib.bad(base.px) && !ulib.bad(view.px) && base.px != 0 && view.px != 0
+}
+
+// A new picture: the annotations of the old one are gone.
+fn load(px: u64, w: u64, h: u64) {
+    memcopy.copy(base.px, px, w * h * 4)
+    base.w = w
+    base.h = h
+    snipdoc.reset()
+    stale = true
+}
+
+fn redraw() {
+    stale = false
+    if base.w == 0 || !snipink.render(&base, &view) {
+        return
+    }
+    fuiscene.image_set(K_IMG, view.px, view.w, view.h)
+    if view.w != shown_w || view.h != shown_h {
+        shown_w = view.w
+        shown_h = view.h
+        fuiscene.image_fit(K_IMG)
+        snipstatus.picture(view.w, view.h)
+    }
+    fuiscene.refresh()
+}
+
+fn build() {
+    let col: usize = fuiscene.root()
+    fuiscene.set_gap(col, 6)
+    let _k: usize = fuiscene.label(col, snipstatus.line())
+    snipbar.tool_row(col)
+    snipbar.ink_row(col)
+    let _b: usize = fuiscene.image(col, K_IMG, fuiscene.width() - 2 * 12, fuiscene.height() - 164)
+    snipbar.action_row(col, delay_sel)
+    if base.w != 0 {
+        fuiscene.image_set(K_IMG, view.px, view.w, view.h)
+        fuiscene.image_fit(K_IMG)
+    }
+}
+
+fn delay_seconds() -> u64 {
+    if delay_sel == 2 {
+        return 3
+    }
+    if delay_sel == 3 {
+        return 5
+    }
+    return delay_sel
+}
+
+// Hides the editor, waits, freezes the screen and takes the whole of it or the front window.
+fn recapture(window: bool) {
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: snipcap.screen_w(), h: snipcap.screen_h() }
+    if window && !snipwins.front_window(fuiscene.handle(), &r) {
+        return
+    }
+    fuiscene.hide(true)
+    // The window server needs a moment to repaint what was under the editor.
+    let _s: u64 = clockapi.sleep_ms(400 + delay_seconds() * 1000)
+    let grabbed: bool = snipcap.grab()
+    fuiscene.hide(false)
+    if !grabbed {
+        return
+    }
+    let px: u64 = snipcap.crop(&r)
+    if px != 0 {
+        load(px, r.w, r.h)
+        // A new picture gets its own file.
+        file[0] = 0 as u8
+    }
+}
+
+fn save_to(out: u64) {
+    var where: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: view.w, h: view.h }
+    let saved: u64 = snipfile.deliver(view.px, &where, out)
+    if saved == 0 {
+        snipstatus.failed()
+        return
+    }
+    if saved != path_now() {
+        ulib.strncpy(path_now(), saved, 255)
+    }
+    snipstatus.saved(saved)
+}
+
+fn save() {
+    if file[0] == 0 as u8 {
+        save_to(0)
+    } else {
+        save_to(path_now())
+    }
+}
+
+// The clipboard takes a file, so copying saves first.
+fn copy() {
+    save()
+    snipstatus.copied()
+}
+
+fn ask_path() {
+    var suggestion: u64 = path_now()
+    if file[0] == 0 as u8 {
+        suggestion = snippath.next_path()
+    }
+    asking = ASK_PATH
+    fuiscene.dialog_entry(word((&T_SAVE_AS[0 as usize]) as u64), word((&T_PATH_ASK[0 as usize]) as u64), suggestion, word((&T_OK[0 as usize]) as u64), word((&T_CANCEL[0 as usize]) as u64))
+}
+
+fn ask_text() {
+    asking = ASK_TEXT
+    fuiscene.dialog_entry(word((&T_TEXT[0 as usize]) as u64), word((&T_TEXT_ASK[0 as usize]) as u64), (&T_EMPTY[0 as usize]) as u64, word((&T_OK[0 as usize]) as u64), word((&T_CANCEL[0 as usize]) as u64))
+}
+
+fn dialog_done() {
+    let was: u64 = asking
+    asking = ASK_NONE
+    if fuiscene.dialog_result() != DIALOG_OK {
+        return
+    }
+    let typed: u64 = fuiscene.dialog_entry_text()
+    if was == ASK_TEXT {
+        snipgesture.place_text(typed)
+        sniplog.say_pair((&T_STROKE[0 as usize]) as u64, snipdoc.visible())
+        stale = true
+    } else if was == ASK_PATH && text.length(typed) > 0 {
+        save_to(snippath.resolve(typed))
+    }
+}
+
+fn history(forward: bool) {
+    var done: bool = false
+    if forward {
+        done = snipdoc.redo()
+    } else {
+        done = snipdoc.undo()
+    }
+    if done {
+        sniplog.say_pair((&T_UNDONE[0 as usize]) as u64, snipdoc.visible())
+        stale = true
+    }
+}
+
+fn delay_menu(id: u64) {
+    if id == snipbar.K_DELAY {
+        let ci: usize = fuiscene.node_of_key(snipbar.K_DELAY)
+        fuiscene.menu_open(fuiscene.node_x(ci), fuiscene.node_y(ci) + fuiscene.node_h(ci) + 2, 96, snipbar.delay_text(0), DELAY_ENTRIES)
+        return
+    }
+    let pick: u64 = fuiscene.menu_pick()
+    if pick >= 1 && pick <= DELAY_ENTRIES {
+        delay_sel = pick - 1
+        fuiscene.refresh()
+    }
+}
+
+fn style_key(id: u64) -> bool {
+    if id > snipbar.K_TOOL && id <= snipbar.K_TOOL + snipdoc.KIND_CROP {
+        snipstyle.set_tool(id - snipbar.K_TOOL)
+    } else if id >= snipbar.K_COLOR && id < snipbar.K_COLOR + snipstyle.COLOR_COUNT {
+        snipstyle.set_color(id - snipbar.K_COLOR)
+    } else if id >= snipbar.K_WIDTH && id < snipbar.K_WIDTH + snipstyle.WIDTH_COUNT {
+        snipstyle.set_width(id - snipbar.K_WIDTH)
+    } else {
+        return false
+    }
+    fuiscene.refresh()
+    return true
+}
+
+fn dispatch(id: u64) {
+    if id == fuiscene.KEY_DIALOG {
+        dialog_done()
+    } else if id == snipbar.K_DELAY || id == fuiscene.KEY_POPUP {
+        delay_menu(id)
+    } else if id == snipbar.K_UNDO || id == snipbar.K_REDO {
+        history(id == snipbar.K_REDO)
+    } else if id == snipbar.K_NEW || id == snipbar.K_WINDOW {
+        recapture(id == snipbar.K_WINDOW)
+    } else if id == snipbar.K_SAVE {
+        save()
+    } else if id == snipbar.K_COPY {
+        copy()
+    } else if id == snipbar.K_SAVE_AS {
+        ask_path()
+    } else if id == snipbar.K_PIN {
+        save()
+        pinning = true
+    } else {
+        let _used: bool = style_key(id)
+    }
+}
+
+fn gesture(kind: u64, x: u64, y: u64) {
+    let result: u64 = snipgesture.pointer(kind, x, y, K_IMG)
+    if result == snipgesture.IGNORED {
+        return
+    }
+    fuiscene.raw_take()
+    if result == snipgesture.WANTS_TEXT {
+        ask_text()
+        return
+    }
+    stale = true
+    if kind == EV_UP {
+        sniplog.say_pair((&T_STROKE[0 as usize]) as u64, snipdoc.visible())
+    }
+}
+
+fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
+    if fuiscene.dialog_is_open() || fuiscene.menu_is_open() {
+        return
+    }
+    if kind == EV_KEY {
+        if key == KEY_CTRL_Z || key == KEY_CTRL_Y || key == KEY_CTRL_S || key == KEY_CTRL_C {
+            shortcut = key
+            fuiscene.raw_take()
+        } else if key == KEY_ESC && snipdoc.pending() {
+            snipgesture.cancel()
+            stale = true
+            fuiscene.raw_take()
+        }
+    } else if kind == EV_DOWN || kind == EV_MOVE || kind == EV_UP {
+        gesture(kind, x, y)
+    }
+}
+
+fn run_shortcut() {
+    let key: u64 = shortcut
+    shortcut = 0
+    if key == KEY_CTRL_Z || key == KEY_CTRL_Y {
+        history(key == KEY_CTRL_Y)
+    } else if key == KEY_CTRL_S {
+        save()
+    } else if key == KEY_CTRL_C {
+        copy()
+    }
+}
+
+fn open_window() -> bool {
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: 0, h: 0 }
+    snipplace.top_center(WINDOW_W, WINDOW_H, 24, 80, 24, &r)
+    if !fuiscene.open(r.x, r.y, r.w, r.h, word((&T_TITLE[0 as usize]) as u64), build) {
+        sniplog.say((&T_NOSURFACE[0 as usize]) as u64)
+        return false
+    }
+    fuiscene.set_app((&T_APP[0 as usize]) as u64)
+    let _f: bool = fuiscene.set_finger_drag(true)
+    fuiscene.set_raw(raw)
+    return true
+}
+
+fn event_loop() {
+    while fuiscene.alive() && !pinning {
+        dispatch(fuiscene.pump())
+        if shortcut != 0 {
+            run_shortcut()
+        }
+        if stale {
+            redraw()
+        }
+    }
+}
+
+// Edits the picture `px` (w x h, XRGB) that was saved as `path` (0 = not saved yet).
+fn run_on(px: u64, w: u64, h: u64, path: u64) -> u64 {
+    if !alloc_buffers() {
+        sniplog.say((&T_NOMEM[0 as usize]) as u64)
+        return 1
+    }
+    load(px, w, h)
+    if path != 0 {
+        ulib.strncpy(path_now(), path, 255)
+    }
+    view.w = w
+    view.h = h
+    memcopy.copy(view.px, base.px, w * h * 4)
+    snipstatus.picture(w, h)
+    if !open_window() {
+        return 1
+    }
+    let _k: u64 = fuiscene.pump()
+    redraw()
+    sniplog.say((&T_READY[0 as usize]) as u64)
+    event_loop()
+    if pinning {
+        // The pinned window replaces the editor in this process.
+        fuiscene.hide(true)
+        return snippin.run(view.px, view.w, view.h)
+    }
+    return 0
+}
+
+// `snip -e`: captures the screen as it is and edits that.
+fn run(delay: u64) -> u64 {
+    if !snipcap.init() || !snipfile.ensure_buffers() {
+        sniplog.say((&T_NOMEM[0 as usize]) as u64)
+        return 1
+    }
+    let _s: u64 = clockapi.sleep_ms(delay * 1000)
+    var r: snipcap.Rect = snipcap.Rect { x: 0, y: 0, w: snipcap.screen_w(), h: snipcap.screen_h() }
+    var px: u64 = 0
+    if snipcap.grab() {
+        px = snipcap.crop(&r)
+    }
+    if px == 0 {
+        sniplog.say((&T_NOMEM[0 as usize]) as u64)
+        return 1
+    }
+    return run_on(px, r.w, r.h, 0)
+}

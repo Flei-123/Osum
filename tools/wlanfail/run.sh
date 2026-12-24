@@ -17,12 +17,12 @@ checks() {
     t() { if [ "$1" = "$2" ]; then p=$((p+1)); else f=$((f+1)); [ -n "${VERBOSE:-}" ] && echo "  FAIL  $3: got '$1' want '$2'" >&2; fi; }
     # the token table round-trips and is unique
     local seen=""
-    for n in $(seq 0 26); do
+    for n in $(seq 0 27); do
         tok=$($o token $n)
         t "$([ "$n" = 0 ] && echo 0 || $o from "$tok")" "$n" "token $n round-trips"
         seen="$seen $tok"
     done
-    t "$(echo $seen | tr ' ' '\n' | sort -u | wc -l)" 27 "27 distinct tokens"
+    t "$(echo $seen | tr ' ' '\n' | sort -u | wc -l)" 28 "28 distinct tokens"
     t "$($o token 99)" internal "unknown reason value prints as internal"
     t "$($o from "")" 0 "empty text is no reason"
     # values the EAP peer's FAIL_* codes already used
@@ -30,6 +30,7 @@ checks() {
     t "$($o token 10)" cert-unknown "reason 10 = first contact"
     t "$($o token 2)" eap-password "reason 2 = MSCHAPv2 691"
     t "$($o token 6)" cert-pin-mismatch "reason 6 = pin mismatch"
+    t "$($o token 27)" eap-identity "reason 27 = refused at the outer identity"
     # MSCHAPv2 E= codes
     t "$($o mschap 691)" 2 "E=691 wrong user or password"
     t "$($o mschap 648)" 7 "E=648 password expired"
@@ -51,6 +52,7 @@ checks() {
     t "$($o join 117 0)" 5 "EAP failed without a cause"
     t "$($o join 117 6)" 6 "EAP failed with the supplicant's cause (pin mismatch)"
     t "$($o join 117 2)" 2 "EAP failed with 691"
+    t "$($o join 117 27)" 27 "EAP refused right after the identity"
     t "$($o join 104 0)" 25 "internal join errors are internal"
     # server certificate verdicts: 2 expired, 3 not yet, 4 name, 5 unknown issuer, 7 not CA, 11 clock, 1 parse
     t "$($o x509 2)" 13 "expired"
@@ -64,7 +66,7 @@ checks() {
     t "$($o cred 2 1)" 1 "691 is evidence"
     t "$($o cred 22 0)" 1 "failed 4-way handshake on a PSK network is evidence"
     t "$($o cred 22 1)" 0 "failed 4-way handshake on an enterprise network is not"
-    for n in 1 5 6 9 10 11 12 13 14 15 17 18 19 20 21 23 24 25 26; do
+    for n in 1 5 6 9 10 11 12 13 14 15 17 18 19 20 21 23 24 25 26 27; do
         t "$($o cred $n 0)" 0 "reason $n is not a wrong password"
     done
     # readers
@@ -73,6 +75,11 @@ checks() {
     t "$($o proc 'auto=retry rc=-1 fail=eap-password')" "2 0" "proc: token at the end of the line"
     t "$($o proc 'auto=retry rc=-1 failx=eap-password')" "0 0" "proc: only the exact key counts"
     t "$($o proc 'auto=retry rc=-1 xfail=eap-password')" "0 0" "proc: a longer key ending in fail does not count"
+    t "$($o proc $'auto=up rc=0\nconn ssid=x fail=eap-password status=9\n')" "0 0" "proc: the SSID cannot forge a reason"
+    t "$($o link $'auto=up rc=0\nconn rssi=-62 ssid=HTL inn 5=x\nstack wired=1\n')" "rssi=-62 ssid=HTL inn 5=x" "conn: signal and a name with spaces"
+    t "$($o link 'conn ssid=OrientFake')" "rssi=0 ssid=OrientFake" "conn: signal not measured"
+    t "$($o link $'auto=off rc=0\nxconn ssid=a\n')" none "conn: only a line that starts with conn"
+    t "$($o link 'conn ssid=0123456789012345678901234567890123456789')" "rssi=0 ssid=01234567890123456789012345678901" "conn: name capped at 32 bytes"
     PIN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     t "$($o eap "failed cert-unknown server=$PIN"$'\n'"subject=radius.htl.test"$'\n'"issuer=HTL CA"$'\n'"valid=1700000000-1800000000"$'\n'"offered=4,25")" \
         "10 ok=0 pin=$PIN subject=radius.htl.test issuer=HTL valid=1700000000-1800000000 method=0 offered=4,25" "eapd.status: certificate details"
@@ -105,6 +112,8 @@ mutate eapcause wlan/joinreason.fi 's/if eap_reason != reason.R_NONE { return ea
 mutate tokenorder wlanfail/reason.fi 's/none\\0eap-tls\\0/none\\0eap-tlS\\0/'
 mutate clock eap/certreason.fi 's/verdict == x509.V_NOT_YET || verdict == x509.V_CLOCK/verdict == x509.V_NOT_YET/'
 mutate procexact wlanfail/view.fi 's/(i == 0 || byte(t, i - 1) == CHAR_SPACE/(true || byte(t, i - 1) == CHAR_SPACE/'
+mutate connsign wlanfail/view.fi 's/(\*v).rssi = 0 - number_at(line, r + 1, size) as i64/(*v).rssi = number_at(line, r + 1, size) as i64/'
+mutate autoline wlanfail/view.fi 's/find_value(t, end, at, key, key_len, len)/find_value(t, n, at, key, key_len, len)/; s/if value >= end { return n }/if value >= n { return n }/'
 mutate pinlen wlanfail/view.fi 's/len == PIN_HEX_LEN {/len > 0 {/'
 echo "wlanfail: $((p+0)) checks, controls $ok ok, $bad bad"
 [ "$bad" -eq 0 ]

@@ -13,8 +13,8 @@ import arch.x86_64.pat
 
 export {
     present, init, active, hz, id,
-    eoi, timer_start, timer_rate, timer_fast, timer_ns, timer_ns_sooner, timer_stop, map_device, device_mapped, map_range, map_range_attr, window_claim, window_point, window_slots, lapic_phys,
-    tsc_gegen_pm, win_pde, pde_at, pde_cache_bits,
+    eoi, timer_start, timer_rate, timer_fast, timer_ns, timer_ns_sooner, timer_stop, map_device, shared_view, device_mapped, map_range, map_range_attr, window_claim, window_point, window_slots, lapic_phys,
+    tsc_from_pm, win_pde, pde_at, pde_cache_bits,
     route, mask_gsi, ioapic_entries, gsi_entry, pic_off,
     timer_running, timer_diag, pit_route, nosrc, cpuid_max, c15_eax, c15_ebx, c15_ecx, c16_eax,
     S_CLK, S_HPET, S_PMPORT, S_PMBITS, S_NOSRC,
@@ -160,6 +160,15 @@ fn map_device(state: u64, phys: u64) -> u64 {
         i = i + 1
     }
     return 0
+}
+
+// An address for a physical structure (at most one 2 MiB block) that every address space reaches: the
+// identity map below the window region is shared by all of them, anything higher needs a window.
+fn shared_view(state: u64, phys: u64) -> u64 {
+    if phys < WIN_VIRT {
+        return phys
+    }
+    return map_device(state, phys)
 }
 
 fn map_range(state: u64, phys: u64, size: u64) -> u64 {
@@ -351,15 +360,24 @@ fn pit_arm() {
     serial.out8(0x42 as u16, ((counts >> 8) & 0xFF) as u8)
 }
 
+// Calibration waits are bounded in time, never in a number of device reads: with a clock-gated 8254 (Tiger Lake
+// laptops) the PIT never fires and one port read can take microseconds, so millions of reads are tens of seconds.
+// The limit is twice the window, counted at the fastest TSC cal_done accepts.
+const CAL_WINDOW_MS: u64 = 10
+const TSC_CEILING_PER_MS: u64 = 10000000
+
+fn cal_overdue(t0: u64, window_ms: u64) -> bool {
+    return tscdelta.between(t0, tsc()) > 2 * window_ms * TSC_CEILING_PER_MS
+}
+
 fn pit_wait() -> bool {
-    var guard: u64 = 0
-    while guard < 2000000 {
-        if (serial.in8(0x61 as u16) as u64 & 0x20) != 0 {
-            return true
+    let t0: u64 = tsc()
+    while (serial.in8(0x61 as u16) as u64 & 0x20) == 0 {
+        if cal_overdue(t0, CAL_WINDOW_MS) {
+            return false
         }
-        guard = guard + 1
     }
-    return false
+    return true
 }
 
 static mut cal_t: [u64; 8] = [0 as u64; 8]
@@ -584,27 +602,25 @@ fn cal_pm(state: u64, base: u64) -> u64 {
     if bits != 32 {
         bits = 24
     }
-    let maske: u64 = (1 << bits) - 1
-    let spanne: u64 = PM_HZ / 100
+    let mask: u64 = (1 << bits) - 1
+    let span: u64 = PM_HZ / 100
     regio.write32_at(base, R_TIMER_INIT, 0xFFFFFFFF)
     let a0: u64 = pm_read(port, bits)
     let t0: u64 = tsc()
-    var vergangen: u64 = 0
-    var wache: u64 = 0
-    while vergangen < spanne && wache < 20000000 {
+    var passed: u64 = 0
+    while passed < span && !cal_overdue(t0, CAL_WINDOW_MS) {
         let a: u64 = pm_read(port, bits)
-        vergangen = (a + (maske + 1) - a0) & maske
-        wache = wache + 1
+        passed = (a + (mask + 1) - a0) & mask
     }
     let left: u64 = regio.read32_at(base, R_TIMER_CUR)
     let t1: u64 = tsc()
     regio.write32_at(base, R_TIMER_INIT, 0)
-    if vergangen < spanne || t1 <= t0 || left > 0xFFFFFFFF {
+    if passed < span || t1 <= t0 || left > 0xFFFFFFFF {
         return 0
     }
     let elapsed: u64 = 0xFFFFFFFF - left
-    return cal_done(state, (elapsed * PM_HZ) / vergangen,
-        (tscdelta.between(t0, t1) * PM_HZ) / vergangen)
+    return cal_done(state, (elapsed * PM_HZ) / passed,
+        (tscdelta.between(t0, t1) * PM_HZ) / passed)
 }
 
 fn cal_cpuid(state: u64) -> u64 {
@@ -643,25 +659,23 @@ fn cal_hpet(state: u64, base: u64) -> u64 {
     }
     let cfg: u64 = __mmio_read32((h + 0x10) as *mut u32) as u64
     __mmio_write32((h + 0x10) as *mut u32, ((cfg | 1) & 0xFFFFFFFF) as u32)
-    let spanne: u64 = 10000000000000 / period
+    let span: u64 = 10000000000000 / period
     regio.write32_at(base, R_TIMER_INIT, 0xFFFFFFFF)
     let a0: u64 = __mmio_read32((h + 0xF0) as *mut u32) as u64
     let t0: u64 = tsc()
-    var vergangen: u64 = 0
-    var wache: u64 = 0
-    while vergangen < spanne && wache < 20000000 {
+    var passed: u64 = 0
+    while passed < span && !cal_overdue(t0, CAL_WINDOW_MS) {
         let a: u64 = __mmio_read32((h + 0xF0) as *mut u32) as u64
-        vergangen = (a + 0x100000000 - a0) & 0xFFFFFFFF
-        wache = wache + 1
+        passed = (a + 0x100000000 - a0) & 0xFFFFFFFF
     }
     let left: u64 = regio.read32_at(base, R_TIMER_CUR)
     let t1: u64 = tsc()
     regio.write32_at(base, R_TIMER_INIT, 0)
     __mmio_write32((h + 0x10) as *mut u32, (cfg & 0xFFFFFFFF) as u32)
-    if vergangen < spanne || t1 <= t0 || left > 0xFFFFFFFF {
+    if passed < span || t1 <= t0 || left > 0xFFFFFFFF {
         return 0
     }
-    let ns: u64 = (vergangen * period) / 1000000
+    let ns: u64 = (passed * period) / 1000000
     if ns == 0 {
         return 0
     }
@@ -684,27 +698,25 @@ fn pm_read(port: u64, bits: u64) -> u64 {
     return v & 0xFFFFFF
 }
 
-fn tsc_gegen_pm(port: u64, bits: u64, span_div: u64) -> u64 {
+fn tsc_from_pm(port: u64, bits: u64, span_div: u64) -> u64 {
     if port == 0 {
         return 0
     }
-    let maske: u64 = (1 << bits) - 1
-    let spanne: u64 = PM_HZ / span_div
+    let mask: u64 = (1 << bits) - 1
+    let span: u64 = PM_HZ / span_div
     let a0: u64 = pm_read(port, bits)
     let t0: u64 = tsc()
-    var wache: u64 = 0
-    var vergangen: u64 = 0
-    while vergangen < spanne && wache < 200000000 {
+    var passed: u64 = 0
+    while passed < span && !cal_overdue(t0, 1000 / span_div) {
         let a: u64 = pm_read(port, bits)
-        vergangen = (a + (maske + 1) - a0) & maske
-        wache = wache + 1
+        passed = (a + (mask + 1) - a0) & mask
     }
     let t1: u64 = tsc()
-    if vergangen < spanne || t1 <= t0 {
+    if passed < span || t1 <= t0 {
         return 0
     }
-    return (tscdelta.between(t0, t1) / vergangen) * PM_HZ
-        + ((tscdelta.between(t0, t1) % vergangen) * PM_HZ) / vergangen
+    return (tscdelta.between(t0, t1) / passed) * PM_HZ
+        + ((tscdelta.between(t0, t1) % passed) * PM_HZ) / passed
 }
 
 fn tsc() -> u64 {

@@ -53,6 +53,9 @@ import net.netdev
 import net.inet
 import acpi.acpiev
 import arch.cpu
+import arch.x86_64.segstate
+import arch.x86_64.selectors
+import sys.compat32.int80
 import sync.tlbserve
 import sched.rand
 import sched.time
@@ -113,6 +116,8 @@ const VEC_MOUSE: u64 = 46
 // has nothing to deliver: a spurious interrupt gets NO end-of-interrupt,
 // because the controller never began one.
 const VEC_NVME: u64 = 44
+// `int $0x80`, the i386 system call gate (the DPL 3 gate idt.fi builds).
+const VEC_INT80: u64 = 0x80
 // ROUND K8: the network card reports on 45, over MSI-X or over its pin
 // through the I/O APIC -- the same two paths the disk has, and the same
 // stub out of `isr.s`. The handler does nothing but acknowledge and
@@ -122,6 +127,8 @@ const VEC_XHCI: u64 = 43
 const VEC_AUDIO: u64 = 42
 const VEC_SPURIOUS: u64 = 47
 const GP_VECTOR: u64 = 13
+// #NP, #SS and #GP (11..13) are what a bad or not yet loaded selector raises.
+const NP_VECTOR: u64 = 11
 const NM_VECTOR: u64 = 7
 
 fn device_irq(state: u64, vector: u64) {
@@ -230,6 +237,9 @@ fn entry(frame: u64, state: u64) {
                 }
             }
         }
+        if lost_ldt(frame, state) {
+            return
+        }
         if user_fault(frame, state) {
             let cur: u64 = sched.current(state)
             let sig: u64 = signal.signal_of(vector)
@@ -246,6 +256,11 @@ fn entry(frame: u64, state: u64) {
         }
         report(frame, state, vector)
         // does not return
+    }
+    if vector == VEC_INT80 {
+        int80.entry(state, frame)
+        signal.check_trap(state, sched.current(state), frame)
+        return
     }
     if vector == tlbserve.VEC_TLB {
         irqstat.note(state, irqstat.K_TLB)
@@ -404,6 +419,14 @@ fn user_fault(frame: u64, state: u64) -> bool {
     }
     let cur: u64 = sched.current(state)
     return taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_USER
+}
+
+fn lost_ldt(frame: u64, state: u64) -> bool {
+    let vector: u64 = regio.read64_at(frame, F_VECTOR)
+    if vector < NP_VECTOR || vector > GP_VECTOR || !user_fault(frame, state) {
+        return false
+    }
+    return segstate.reload_lost_ldt(state, cpu.here(state), sched.current(state))
 }
 
 fn report_user(frame: u64, state: u64, vector: u64, cur: u64, dies: bool) {

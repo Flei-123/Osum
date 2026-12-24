@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The user segment state of every task: DS/ES/FS/GS selectors, the three GDT TLS slots and the LDT.
+//
+// Rules:
+//   * The kernel never loads these registers for itself, so between context switches the CPU holds the
+//     current task's values and only `switch` has to save and restore them.
+//   * A plain 64-bit task has all of this zero; its switch costs four segment register reads.
+//   * A nonzero FS or GS selector owns the segment base (it comes from the descriptor). `fsbase_apply`
+//     must write the base MSR only while the selector is zero.
+
+import lib.kstate
+import lib.kstate.ksmem
+import arch.cpu
+import arch.x86_64.selectors
+import arch.x86_64.ldt
+
+export {
+    reset, inherit, switch, refresh, exec_reset, fs_live, gs_live, drop_fs, drop_gs,
+    tls, set_tls, ldt_of, set_ldt, reload_lost_ldt, clear_fs
+}
+
+const V_SEG_LOAD: u64 = 83
+
+// Sized for ksproc.MAX_TASKS and ksproc.MAX_CPUS.
+static mut sel_tab: [u64; 512] = [0 as u64; 512]
+static mut tls_tab: [u64; 1536] = [0 as u64; 1536]
+static mut ldt_tab: [u64; 512] = [0 as u64; 512]
+static mut cpu_loaded: [u64; 8] = [0 as u64; 8]
+
+const FS_SHIFT: u64 = 32
+const GS_SHIFT: u64 = 48
+
+fn live() -> u64 {
+    var v: u64 = 0
+    asm("mov eax, gs\nshl rax, 16\nmov ax, fs\nshl rax, 16\nmov ax, es\nshl rax, 16\nmov ax, ds", out("rax") & v)
+    return v
+}
+
+fn load(state: u64, packed: u64) {
+    let at: u64 = __mmio_read64((kstate.get(state, ksmem.VECTORS) + V_SEG_LOAD * 8) as *mut u64)
+    var used: u64 = 0
+    asm("call rax", in("rax") at, in("rdi") packed, out("rax") & used, clobber("memory"))
+}
+
+fn gdt_of(state: u64, me: u64) -> u64 {
+    if me == 0 {
+        return kstate.get(state, ksmem.GDT)
+    }
+    return cpu.get(state, me, cpu.C_GDT)
+}
+
+// Puts a task's TLS slots and LDT into this CPU's GDT and LDTR.
+fn put(state: u64, me: u64, task: u64) {
+    let gdt: u64 = gdt_of(state, me)
+    var used: u64 = 0
+    var i: u64 = 0
+    while i < selectors.TLS_COUNT {
+        let d: u64 = tls(task, i)
+        __mmio_write64((gdt + (selectors.TLS_FIRST + i) * 8) as *mut u64, d)
+        used = used | d
+        i = i + 1
+    }
+    let slot: u64 = ldt_tab[task as usize]
+    var selector: u64 = 0
+    if slot != 0 {
+        __mmio_write64((gdt + selectors.LDT_SEL) as *mut u64, ldt.system_low(slot - 1))
+        __mmio_write64((gdt + selectors.LDT_SEL + 8) as *mut u64, ldt.system_high(slot - 1))
+        selector = selectors.LDT_SEL
+    }
+    asm("lldt ax", in("ax") selector as u16, clobber("memory"))
+    cpu_loaded[me as usize] = used | slot
+}
+
+// Called with interrupts off, before the base MSRs of `to` are applied.
+fn switch(state: u64, me: u64, from: u64, to: u64) {
+    let now: u64 = live()
+    sel_tab[from as usize] = now
+    let need: u64 = tls(to, 0) | tls(to, 1) | tls(to, 2) | ldt_tab[to as usize] | cpu_loaded[me as usize]
+    if need != 0 {
+        put(state, me, to)
+    }
+    let want: u64 = sel_tab[to as usize]
+    if (now | want) != 0 {
+        load(state, want)
+    }
+}
+
+// The current task changed its own TLS slots or LDT: make the CPU see it, including the hidden bases.
+// The caller applies the base MSRs afterwards.
+fn refresh(state: u64, me: u64, task: u64) {
+    put(state, me, task)
+    let now: u64 = live()
+    if now != 0 {
+        load(state, now)
+    }
+}
+
+// A task slot is (re)used.
+fn reset(task: u64) {
+    sel_tab[task as usize] = 0
+    ldt_tab[task as usize] = 0
+    var i: u64 = 0
+    while i < selectors.TLS_COUNT {
+        set_tls(task, i, 0)
+        i = i + 1
+    }
+}
+
+// fork and clone: `parent` is the running task, so its selectors are in the CPU. The child names the
+// parent's LDT, which is right for threads; `modifyldt.fork_copy` gives a new process its own.
+fn inherit(parent: u64, child: u64) {
+    sel_tab[child as usize] = live()
+    ldt_tab[child as usize] = ldt_tab[parent as usize]
+    var i: u64 = 0
+    while i < selectors.TLS_COUNT {
+        set_tls(child, i, tls(parent, i))
+        i = i + 1
+    }
+}
+
+// execve: the new image starts with null selectors and no TLS or LDT.
+fn exec_reset(state: u64, me: u64, task: u64) {
+    reset(task)
+    if cpu_loaded[me as usize] != 0 {
+        put(state, me, task)
+    }
+    if live() != 0 {
+        load(state, 0)
+    }
+}
+
+fn fs_live() -> bool {
+    return ((live() >> FS_SHIFT) & 0xFFFF) != 0
+}
+
+fn gs_live() -> bool {
+    return (live() >> GS_SHIFT) != 0
+}
+
+// CLONE_SETTLS gives the child a base of its own, so it must not keep the parent's FS selector.
+fn clear_fs(child: u64) {
+    sel_tab[child as usize] = sel_tab[child as usize] & ~(0xFFFF << FS_SHIFT)
+}
+
+// arch_prctl sets a base of its own; a loaded selector would override it at the next switch.
+fn drop_fs(state: u64) {
+    if fs_live() {
+        load(state, live() & ~(0xFFFF << FS_SHIFT))
+    }
+}
+
+fn drop_gs(state: u64) {
+    if gs_live() {
+        load(state, live() & ~(0xFFFF << GS_SHIFT))
+    }
+}
+
+fn tls(task: u64, i: u64) -> u64 {
+    return tls_tab[(task * selectors.TLS_COUNT + i) as usize]
+}
+
+fn set_tls(task: u64, i: u64, descriptor: u64) {
+    tls_tab[(task * selectors.TLS_COUNT + i) as usize] = descriptor
+}
+
+// Pool slot + 1, 0 = the task has no LDT.
+fn ldt_of(task: u64) -> u64 {
+    return ldt_tab[task as usize]
+}
+
+fn set_ldt(task: u64, slot_plus_one: u64) {
+    ldt_tab[task as usize] = slot_plus_one
+}
+
+// Another thread installed the process's first LDT while this one was running (or S3 cleared LDTR):
+// the first use of an LDT selector faults. Loads the LDT and says whether to retry the instruction.
+fn reload_lost_ldt(state: u64, me: u64, task: u64) -> bool {
+    if ldt_tab[task as usize] == 0 {
+        return false
+    }
+    var current: u64 = 0
+    asm("xor eax, eax\nsldt ax", out("rax") & current)
+    if current != 0 {
+        return false
+    }
+    put(state, me, task)
+    return true
+}

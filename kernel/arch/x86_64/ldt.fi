@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The pool of local descriptor tables. Static, so a stale LDTR can never point into freed memory.
+// Which task uses which table is `segstate`'s business; what may be written is `userdesc`'s.
+
+export { SLOTS, ENTRIES, base, entry, set_entry, clear, copy, system_low, system_high }
+
+const SLOTS: u64 = 8
+const ENTRIES: u64 = 1024
+
+static mut pool: [u64; 8192] = [0 as u64; 8192]
+
+// Present LDT descriptor, DPL 0.
+const TYPE_LDT: u64 = 0x82
+
+fn base(slot: u64) -> u64 {
+    return ((&pool[0 as usize]) as u64) + slot * ENTRIES * 8
+}
+
+fn entry(slot: u64, index: u64) -> u64 {
+    return __mmio_read64((base(slot) + index * 8) as *mut u64)
+}
+
+fn set_entry(slot: u64, index: u64, descriptor: u64) {
+    __mmio_write64((base(slot) + index * 8) as *mut u64, descriptor)
+}
+
+fn clear(slot: u64) {
+    var i: u64 = 0
+    while i < ENTRIES {
+        set_entry(slot, i, 0)
+        i = i + 1
+    }
+}
+
+fn copy(from: u64, to: u64) {
+    var i: u64 = 0
+    while i < ENTRIES {
+        set_entry(to, i, entry(from, i))
+        i = i + 1
+    }
+}
+
+// The 16-byte system descriptor the GDT needs for `lldt`.
+fn system_low(slot: u64) -> u64 {
+    let b: u64 = base(slot)
+    var d: u64 = ENTRIES * 8 - 1
+    d = d | ((b & 0xFFFFFF) << 16)
+    d = d | (TYPE_LDT << 40)
+    return d | (((b >> 24) & 0xFF) << 56)
+}
+
+fn system_high(slot: u64) -> u64 {
+    return base(slot) >> 32
+}

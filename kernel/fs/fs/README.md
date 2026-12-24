@@ -16,6 +16,7 @@ by responsibility. Pure move, no behaviour change. Layer order = import order
 | `fscread` | read paths, size changes, overwrite |
 | `fscwritescan` | write paths, directory scan/index/lookup, entry iteration |
 | `fscdirop` | directory add/remove/rename-in-place, child lookup |
+| `fscresolve` | path walk with symbolic links (also inside a chroot), link-free real path |
 | `fscpath` | path resolution, create/unlink/symlink/readlink, replace checks |
 | `fscops` | rename, link, format, journal start |
 | `fscmount` | mount and scan |

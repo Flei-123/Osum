@@ -36,7 +36,9 @@ printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\n
 printf 'flat\n' > "$W/setflat"
 printf 'virtio-gpu\n' > "$W/gpu"
 # fake=wifi: an adapter that is connected to HomeNet-5G and sees three more networks (format: lib/wlan/scanfmt.fi)
-printf 'driver=bound iwlwifi\nip=192.168.1.23\nnet HomeNet-5G ch=36 sec=wpa2 rssi=-48\nnet Office ch=6 sec=wpa2 rssi=-58\nnet Fritz-Box-72 ch=11 sec=wpa3 rssi=-67\nnet Cafe Guest ch=1 sec=open rssi=-74\n' > "$W/wlan"
+printf 'driver=bound iwlwifi\nconn rssi=-48 ssid=HomeNet-5G\nip=192.168.1.23\nnet HomeNet-5G ch=36 sec=wpa2 rssi=-48\nnet Office ch=6 sec=wpa2 rssi=-58\nnet Fritz-Box-72 ch=11 sec=wpa3 rssi=-67\nnet Cafe Guest ch=1 sec=open rssi=-74\n' > "$W/wlan"
+# fake=wifi,wifisaved: same scan and saved network, but the kernel reports no connection (no `conn` line)
+grep -v '^conn ' "$W/wlan" > "$W/wlansaved"
 printf 'ssid=HomeNet-5G\npsk=correct-horse-battery\n' > "$W/wlan.conf"
 # fake=wififail (instead of wifi): bound adapter, no link, the kernel names why the last attempt failed (lib/wlanfail/reason.fi)
 printf 'auto=1 rc=-5 tries=3 driver=bound fail=eap-no-method status=0\nnet Office ch=6 sec=wpa2-eap rssi=-58\n' > "$W/wlanfail"
@@ -102,6 +104,7 @@ printf 'on\n' > "$W/uitrace"
         echo "/proc/inputdiag=$W/inputdiag@0644"
     fi
     has_fake wififail && echo "/proc/wlan=$W/wlanfail@0644"
+    has_fake wifisaved && echo "/proc/wlan=$W/wlansaved@0644"
     has_fake tpoldconf && echo "/etc/touchpad.conf=$W/touchpad.conf@0644"
     has_fake moldconf && echo "/etc/mouse.conf=$W/mouse-old.conf@0644"
     has_fake mfalseconf && echo "/etc/mouse.conf=$W/mouse-false.conf@0644"

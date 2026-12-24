@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/app/eapd/eaptrace.fi -- where the EAP trace (lib/eap/trace.fi) of the running and of the last
+// failed login can be read on the device: /run/eap.trace and /var/log/eap-failed.trace (the latter
+// survives a reboot). Both hold time, network name and packet lines, never a user name or password.
+profile app
+
+import std.rt
+import std.io
+import tz.tz
+import eap.packet
+import eap.trace
+import wlanfail.view
+import wlanfail.reason
+
+export { Attempt, attempt_new, attempt_begin, attempt_packet, attempt_verdict }
+
+const SECS_PER_DAY: u64 = 86400
+const SYS_CLOCK_GETTIME: i64 = 228
+
+struct Attempt {
+    tracer: trace.Trace,
+    text: rt.Buf,
+    open: bool, // header written, no verdict yet
+    past_identity: bool // something beyond the identity exchange happened
+}
+
+fn attempt_new() -> Attempt {
+    return Attempt { tracer: trace.trace_new(), text: rt.buf_new(), open: false, past_identity: false }
+}
+
+fn put(out: *mut rt.Buf, s: str) {
+    rt.buf_push_bytes(out, s.p as u64, s.n)
+}
+
+// Decimal, zero padded to at least `width` digits.
+fn put_num(out: *mut rt.Buf, v: u64, width: u64) {
+    var narrower: u64 = 0
+    if width > 1 { narrower = width - 1 }
+    if v >= 10 || width > 1 { put_num(out, v / 10, narrower) }
+    rt.buf_push(out, (48 + v % 10) as u8)
+}
+
+// "2026-12-23 08:07:12 UTC"
+fn put_time(out: *mut rt.Buf, unix: u64) {
+    let date: tz.Date = tz.date_of_days(unix / SECS_PER_DAY)
+    let secs: u64 = unix % SECS_PER_DAY
+    put_num(out, date.year, 4)
+    put(out, "-")
+    put_num(out, date.month, 2)
+    put(out, "-")
+    put_num(out, date.day, 2)
+    put(out, " ")
+    put_num(out, secs / 3600, 2)
+    put(out, ":")
+    put_num(out, secs / 60 % 60, 2)
+    put(out, ":")
+    put_num(out, secs % 60, 2)
+    put(out, " UTC")
+}
+
+fn now_unix() -> u64 {
+    var ts: [i64; 2] = [0; 2]
+    syscall(SYS_CLOCK_GETTIME, 0, (&ts[0]) as i64, 0, 0, 0, 0)
+    return ts[0] as u64
+}
+
+// The network the kernel is joining right now, from the `conn` line of /proc/wlan.
+fn put_ssid(out: *mut rt.Buf) {
+    var path: [u8; 11] = "/proc/wlan\0"
+    var proc_text: rt.Buf = rt.buf_new()
+    var conn: view.ProcConn = view.proc_conn_new()
+    if rt.read_file((&path[0]) as u64, &proc_text) && view.proc_conn(proc_text.ptr, proc_text.len, &conn) {
+        rt.buf_push_bytes(out, (&conn.ssid[0]) as u64, conn.ssid_len)
+    } else {
+        put(out, "?")
+    }
+    rt.buf_free(&proc_text)
+}
+
+fn save(path: u64, a: *mut Attempt) {
+    if !rt.write_file(path, (*a).text.ptr, (*a).text.len) {
+        io.eprint_line("eapd: cannot write the EAP trace")
+    }
+}
+
+fn save_current(a: *mut Attempt) {
+    var path: [u8; 15] = "/run/eap.trace\0"
+    save((&path[0]) as u64, a)
+}
+
+fn save_failed(a: *mut Attempt) {
+    var path: [u8; 26] = "/var/log/eap-failed.trace\0"
+    save((&path[0]) as u64, a)
+}
+
+// Called for every Identity request. A repeated one right after the first (the access point asks on its
+// own and again after EAPOL-Start) continues the same attempt. `method` is the configured EAP type.
+fn attempt_begin(a: *mut Attempt, method: u64) {
+    if (*a).open && !(*a).past_identity { return }
+    // The previous attempt never got a verdict: the server stopped answering.
+    if (*a).open {
+        put(&(*a).text, "result: no answer from the server\n")
+        save_failed(a)
+    }
+    rt.buf_clear(&(*a).text)
+    trace.trace_reset(&(*a).tracer)
+    (*a).open = true
+    (*a).past_identity = false
+    put(&(*a).text, "eap attempt time=")
+    put_time(&(*a).text, now_unix())
+    put(&(*a).text, " method=")
+    if method == packet.TYPE_PEAP { put(&(*a).text, "peap") }
+    else if method == packet.TYPE_TTLS { put(&(*a).text, "ttls") }
+    else { put(&(*a).text, "auto") }
+    put(&(*a).text, " ssid=")
+    put_ssid(&(*a).text)
+    put(&(*a).text, "\n")
+}
+
+fn attempt_packet(a: *mut Attempt, sent: bool, pkt: u64, n: usize) {
+    if !(*a).open { return }
+    var h: packet.Header = packet.header_new()
+    if packet.parse(&h, pkt, n) && h.kind != 0 && h.kind != packet.TYPE_IDENTITY { (*a).past_identity = true }
+    trace.trace_packet(&(*a).tracer, &(*a).text, sent, pkt, n)
+    save_current(a)
+}
+
+// `why` is a wlanfail.reason; R_NONE = logged in.
+fn attempt_verdict(a: *mut Attempt, why: u64) {
+    if !(*a).open { return }
+    (*a).open = false
+    put(&(*a).text, "result: ")
+    if why == reason.R_NONE {
+        put(&(*a).text, "ok\n")
+    } else {
+        put(&(*a).text, "failed ")
+        rt.buf_push_bytes(&(*a).text, reason.token(why), reason.token_len(why) as usize)
+        put(&(*a).text, "\n")
+        save_failed(a)
+    }
+    save_current(a)
+}

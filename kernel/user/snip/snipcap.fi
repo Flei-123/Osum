@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The one screen capture of the snipping tool: /dev/fb into an XRGB picture.
+// Opening /dev/fb is where the kernel decides who may see the screen; nothing here goes around it.
+
+import fuiapp.hosthead
+import fuiapp.hoststart
+import libc.io
+import libc.memcopy
+import ulib
+
+export { Rect, OPAQUE, init, grab, frame, screen_w, screen_h, crop, fits }
+
+const SYS_DISPGET: u64 = 1810
+const DG_PITCH: u64 = 30
+const DG_BPP: u64 = 31
+// Floor of the scanline buffer: 8192 pixels at 32 bpp (grows for wider displays).
+const MIN_LINE_BYTES: u64 = 32768
+const OPAQUE: u64 = 255 << 24
+
+struct Rect { x: u64, y: u64, w: u64, h: u64 }
+
+static mut s_w: u64 = 0
+static mut s_h: u64 = 0
+static mut s_pitch: u64 = 0
+static mut s_bpp: u64 = 4
+static mut s_frame: u64 = 0
+static mut s_cut: u64 = 0
+static mut s_line: u64 = 0
+static mut s_line_cap: u64 = 0
+static mut fb_path: [u8; 8] = "/dev/fb\0"
+
+fn screen_w() -> u64 {
+    return s_w
+}
+
+fn screen_h() -> u64 {
+    return s_h
+}
+
+fn frame() -> u64 {
+    return s_frame
+}
+
+fn map(bytes: u64) -> u64 {
+    let p: u64 = hosthead.map_surface(bytes)
+    if ulib.bad(p) {
+        return 0
+    }
+    return p
+}
+
+fn read_mode() {
+    s_w = hosthead.screen_w()
+    s_h = hosthead.screen_h()
+    s_pitch = ulib.sys(SYS_DISPGET, DG_PITCH, 0, 0)
+    s_bpp = ulib.sys(SYS_DISPGET, DG_BPP, 0, 0) / 8
+    if ulib.bad(s_pitch) || s_pitch == 0 {
+        s_pitch = s_w * 4
+    }
+    if ulib.bad(s_bpp) || s_bpp == 0 || s_bpp > 4 {
+        s_bpp = 4
+    }
+}
+
+// Buffers are sized from the real mode: a fixed size made every capture fail above ~1.1 M pixels.
+fn init() -> bool {
+    if s_frame != 0 {
+        return true
+    }
+    if !hoststart.start(false) {
+        return false
+    }
+    read_mode()
+    let bytes: u64 = s_w * s_h * 4
+    s_line_cap = s_w * s_bpp
+    if s_line_cap < MIN_LINE_BYTES {
+        s_line_cap = MIN_LINE_BYTES
+    }
+    s_frame = map(bytes)
+    s_cut = map(bytes)
+    s_line = map(s_line_cap)
+    return s_frame != 0 && s_cut != 0 && s_line != 0
+}
+
+fn convert_row(row: u64, bytes: u64) {
+    var c: u64 = 0
+    while c < s_w && c * s_bpp + s_bpp <= bytes {
+        let s: u64 = s_line + c * s_bpp
+        let b: u64 = (*((s) as *mut u8)) as u64
+        let g: u64 = (*((s + 1) as *mut u8)) as u64
+        let r: u64 = (*((s + 2) as *mut u8)) as u64
+        __mmio_write32((s_frame + (row * s_w + c) * 4) as *mut u32, (OPAQUE | (r << 16) | (g << 8) | b) as u32)
+        c = c + 1
+    }
+}
+
+// Freezes the whole screen into the frame buffer.
+fn grab() -> bool {
+    if s_line == 0 {
+        return false
+    }
+    let fd: u64 = io.open((&fb_path[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    var n: u64 = s_w * s_bpp
+    if n > s_line_cap {
+        n = s_line_cap
+    }
+    var ok: bool = true
+    var row: u64 = 0
+    while row < s_h && ok {
+        if ulib.bad(io.seek(fd, row * s_pitch, 0)) || ulib.bad(io.read_full(fd, s_line, n)) {
+            ok = false
+        } else {
+            convert_row(row, n)
+        }
+        row = row + 1
+    }
+    io.close(fd)
+    return ok
+}
+
+fn fits(r: &Rect) -> bool {
+    return (*r).w > 0 && (*r).h > 0 && (*r).x + (*r).w <= s_w && (*r).y + (*r).h <= s_h
+}
+
+// Copies a rectangle of the frozen screen into the cut buffer (tightly packed XRGB). 0 = out of range.
+// The buffer is reused by the next crop, so callers may draw into it until then.
+fn crop(r: &Rect) -> u64 {
+    if !fits(r) {
+        return 0
+    }
+    var row: u64 = 0
+    while row < (*r).h {
+        memcopy.copy(s_cut + row * (*r).w * 4, s_frame + (((*r).y + row) * s_w + (*r).x) * 4, (*r).w * 4)
+        row = row + 1
+    }
+    return s_cut
+}

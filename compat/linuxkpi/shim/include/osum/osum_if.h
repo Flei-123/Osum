@@ -155,6 +155,7 @@ struct osum_wifi_ops {
 	unsigned long long key_data;
 	unsigned long long rx_decrypted;
 	unsigned long long tag;
+	unsigned long long perm_addr; /* appended after tag; announced by the tag value */
 };
 
 unsigned long long k_wifi_register(const struct osum_wifi_ops *ops);

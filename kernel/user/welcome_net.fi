@@ -6,9 +6,10 @@ import libc.text
 import netui.netui
 import wlanprofstore
 import wlanprof.scanline
+import wlanfail.view
 
 export {
-    refresh, probe, link_state, blob, ssid_at, needs_password, needs_eap, seed_fake,
+    refresh, probe, link_state, blob, ssid_at, needs_password, needs_eap, seed_fake, current_ssid, current_rssi,
     LINK_NO_DRIVER, LINK_IDLE, LINK_UP
 }
 
@@ -28,11 +29,13 @@ static mut word_saved: [u8; 8] = "Saved\0\0\0"
 // Same word in every UI language (Windows and Android show it untranslated too).
 static mut word_enterprise: [u8; 11] = "Enterprise\0"
 static mut link: u64 = 0
+static mut raw_len: u64 = 0
 
 fn read_proc() -> u64 {
     let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&p_proc[0 as usize]) as u64, 0, 0)
     if ulib.bad(fd) {
         raw[0 as usize] = 0 as u8
+        raw_len = 0
         return 0
     }
     var n: u64 = 0
@@ -47,6 +50,7 @@ fn read_proc() -> u64 {
     }
     ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
     raw[(n) as usize] = 0 as u8
+    raw_len = n
     return n
 }
 
@@ -228,6 +232,28 @@ fn link_of(n: u64) -> u64 {
         i = i + 1
     }
     return state
+}
+
+// The network the Wi-Fi driver is joining or joined, as of the last `probe` / `refresh`. This is the
+// live link (the `conn` line), not the saved configuration. False: no connection, `dst` empty.
+fn current_ssid(dst: u64, cap: u64) -> bool {
+    var conn: view.ProcConn = view.proc_conn_new()
+    *(dst as *mut u8) = 0 as u8
+    if !view.proc_conn((&raw[0 as usize]) as u64, raw_len as usize, &conn) { return false }
+    var i: u64 = 0
+    while i < conn.ssid_len as u64 && i + 1 < cap {
+        *((dst + i) as *mut u8) = conn.ssid[i as usize]
+        i = i + 1
+    }
+    *((dst + i) as *mut u8) = 0 as u8
+    return true
+}
+
+// Signal of the established link in dBm, 0 = none or not measured.
+fn current_rssi() -> i64 {
+    var conn: view.ProcConn = view.proc_conn_new()
+    if !view.proc_conn((&raw[0 as usize]) as u64, raw_len as usize, &conn) { return 0 }
+    return conn.rssi
 }
 
 fn probe() -> u64 {

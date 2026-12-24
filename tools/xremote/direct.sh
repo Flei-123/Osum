@@ -14,7 +14,8 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 WD=${XR_WD:-/root/fxhp}
 XRTOOLS=${XR_TOOLS:-/root/jarvis/data/orientos-xremote}
-HOSTBIN=${XR_HOST:-$XRTOOLS/freeviewer-host}
+# system/ holds the shipped build; the host next to it predates --state-file.
+HOSTBIN=${XR_HOST:-$XRTOOLS/system/freeviewer-host}
 VIEWER=${XR_PERF_VIEWER:-$XRTOOLS/freeviewer-perf}
 RELAYDIR=${XR_RELAY:-/root/projects/freeviewer/relay}
 NODEPATH=${XR_LIBS:-/root/jarvis/node_modules}

@@ -3,6 +3,7 @@
 import sync.atomic
 import arch.cpu
 import arch.x86_64.fpu
+import arch.x86_64.segstate
 import sched.hrt
 import lib.kstate.ksmem
 import lib.kstate.ksproc
@@ -271,6 +272,7 @@ fn switch_to(state: u64, from: u64, to: u64) {
     }
     set_kernel_stack(state, taskslot.tget(state, to, taskconst.T_KTOP))
     fpu.switch(state, me, fpu_area(state, from), fpu_area(state, to))
+    segstate.switch(state, me, from, to)
     fsbase_apply(state, to)
     asm("call rax", in("rax") schedcpu.vector(state, V_SWITCH),
         in("rdi") taskslot.task_at(state, from) + taskconst.T_RSP,
@@ -281,9 +283,13 @@ fn fsbase_apply(state: u64, i: u64) {
     if i >= ksproc.MAX_TASKS {
         return
     }
-    let b: u64 = taskslot.tget(state, i, taskconst.T_FSBASE)
-    msr.wr(state, MSR_FS_BASE, b)
-    msr.wr(state, MSR_KERNEL_GS_BASE, taskslot.tget(state, i, taskconst.T_GSBASE))
+    // A loaded selector owns its base (from the descriptor); writing the MSR would override it.
+    if !segstate.fs_live() {
+        msr.wr(state, MSR_FS_BASE, taskslot.tget(state, i, taskconst.T_FSBASE))
+    }
+    if !segstate.gs_live() {
+        msr.wr(state, MSR_KERNEL_GS_BASE, taskslot.tget(state, i, taskconst.T_GSBASE))
+    }
 }
 
 const MSR_FS_BASE: u64 = 0xC0000100

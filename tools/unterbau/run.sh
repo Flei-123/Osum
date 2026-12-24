@@ -35,6 +35,8 @@ SMP_t_nopie_stress=${SMP_t_nopie_stress:-4}
 SMP_t_loopboot=${SMP_t_loopboot:-4}
 SMP_t_vforkedge=${SMP_t_vforkedge:-2}
 SMP_t_lostwrite=${SMP_t_lostwrite:-4}
+SMP_t_cowflush=${SMP_t_cowflush:-4}
+SMP_t_forkintact=${SMP_t_forkintact:-4}
 SMP_t_sockfree=${SMP_t_sockfree:-4}
 SMP_t_createrace=${SMP_t_createrace:-4}
 SMP_t_sockshare=${SMP_t_sockshare:-4}
@@ -43,8 +45,10 @@ SMP_t_fdclose=${SMP_t_fdclose:-4}
 SMP_t_sharedanon=${SMP_t_sharedanon:-4}
 SMP_t_epollhup=${SMP_t_epollhup:-4}
 SMP_t_usockdata=${SMP_t_usockdata:-4}
+SMP_t_eofrace=${SMP_t_eofrace:-4}
 SMP_t_pollwake=${SMP_t_pollwake:-4}
 SMP_t_execfilerace=${SMP_t_execfilerace:-4}
+SMP_t_sigreap=${SMP_t_sigreap:-4}
 KW_t_sharedanon=${KW_t_sharedanon:-smpfrueh}
 UB_MEM_t_shmhigh=${UB_MEM_t_shmhigh:-3072}
 UB_MEM_t_lazyhigh=${UB_MEM_t_lazyhigh:-3072}
@@ -53,6 +57,8 @@ KW_t_kstackhigh=${KW_t_kstackhigh:-lowhogtight}
 KW_t_lazyhigh=${KW_t_lazyhigh:-lowhogtight}
 KW_t_shmhigh=${KW_t_shmhigh:-lowhogtight}
 KW_t_lostwrite=${KW_t_lostwrite:-smpfrueh}
+KW_t_cowflush=${KW_t_cowflush:-smpfrueh}
+KW_t_forkintact=${KW_t_forkintact:-smpfrueh}
 KW_t_sockfree=${KW_t_sockfree:-smpfrueh}
 KW_t_sockshare=${KW_t_sockshare:-smpfrueh}
 KW_t_shmclose=${KW_t_shmclose:-smpfrueh}
@@ -60,8 +66,10 @@ KW_t_fdclose=${KW_t_fdclose:-smpfrueh}
 KW_t_createrace=${KW_t_createrace:-smpfrueh}
 KW_t_epollhup=${KW_t_epollhup:-smpfrueh}
 KW_t_usockdata=${KW_t_usockdata:-smpfrueh}
+KW_t_eofrace=${KW_t_eofrace:-smpfrueh}
 KW_t_pollwake=${KW_t_pollwake:-smpfrueh}
 KW_t_execfilerace=${KW_t_execfilerace:-smpfrueh}
+KW_t_sigreap=${KW_t_sigreap:-smpfrueh}
 TMO=${TMO:-150}
 export FIRNLIB="$ROOT/lib"
 
@@ -164,7 +172,7 @@ pinned_counter_proofs() {
 run_all() { # run_all <kernel> <disk> <tag>
     for t in $TESTS; do
         local ka="" na=""
-        case "$t" in t_events|t_udpnet|t_netlink|t_tcploop) ka="nic nip=10.0.2.15/24 ngw=10.0.2.2"; na="-netdev user,id=n0 -device virtio-net-pci,netdev=n0";; t_wakelat|t_pollmulti|t_nbsock|t_procnet|t_ioctl) ka="nic nip=10.0.2.15/24 ngw=10.0.2.2"; na="-netdev user,id=n0,guestfwd=tcp:10.0.2.100:7777-cmd:cat -device virtio-net-pci,netdev=n0";; esac
+        case "$t" in t_events|t_udpnet|t_netlink|t_tcploop|t_sockorigin) ka="nic nip=10.0.2.15/24 ngw=10.0.2.2"; na="-netdev user,id=n0 -device virtio-net-pci,netdev=n0";; t_wakelat|t_pollmulti|t_nbsock|t_procnet|t_ioctl) ka="nic nip=10.0.2.15/24 ngw=10.0.2.2"; na="-netdev user,id=n0,guestfwd=tcp:10.0.2.100:7777-cmd:cat -device virtio-net-pci,netdev=n0";; esac
         local t0=$SECONDS tv="TMO_$t" sv="SMP_$t" mv="UB_MEM_$t" kv="KW_$t"
         UB_MEM=${!mv:-${UB_MEM:-512}} SMP=${!sv:-$SMP} TMO=${!tv:-$TMO} KARGS="$ka ${!kv:-} ${KARGS_EXTRA:-}" NETARGS="$na" boot "$1" "$2" "/bin/$t" "$D/$3-$t.ser"; rc=$?
         local el=$((SECONDS-t0))

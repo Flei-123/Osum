@@ -66,6 +66,7 @@ struct Peer {
     pap_sent: bool, // TTLS phase 2 request (PAP or MSCHAPv2) has been written to the tunnel
     ttls_chap: bool, // TTLS inner method is MSCHAPv2 instead of PAP
     req_id: u64, // id of the request being answered (PEAPv0 inner packets reuse it)
+    identity_sent: bool,
     fail: u64,
     msk: [u8; 64],
     have_msk: bool,
@@ -79,7 +80,7 @@ struct Peer {
 fn peer_new(method: u64) -> Peer {
     return Peer { method: method, user: [0; 256], ulen: 0, pw: [0; 256], pwlen: 0,
         anon: [0; 256], anonlen: 0, t: tls.tls_new(), tls_started: false,
-        frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, ttls_chap: false, req_id: 0,
+        frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, ttls_chap: false, req_id: 0, identity_sent: false,
         fail: FAIL_NONE, msk: [0; 64], have_msk: false, pin: [0; 32], have_pin: false,
         server_pin: [0; 32], have_server_pin: false, verify: false, ask_unknown: false,
         offered: [0; 4], noffered: 0 }
@@ -234,6 +235,7 @@ fn nak_reply(p: *mut Peer, asked: u64, id: u64, out: u64) -> usize {
 }
 
 fn identity_reply(p: *mut Peer, id: u64, out: u64) -> usize {
+    (*p).identity_sent = true
     if (*p).anonlen > 0 {
         return packet.build_identity(id, (&(*p).anon[0]) as u64, (*p).anonlen, out, PACKET_CAP)
     }
@@ -263,8 +265,18 @@ fn on_success(p: *mut Peer) -> u64 {
 
 fn on_failure(p: *mut Peer) -> u64 {
     if (*p).inner.fail_code != 0 { return failed(p, reason.from_mschapv2((*p).inner.fail_code)) }
-    if (*p).noffered > 0 && !(*p).tls_started { return failed(p, reason.R_EAP_NO_METHOD) }
+    if !(*p).tls_started { return failed(p, refused_before_method(p)) }
+    // Broken off inside the handshake: nothing about the account was looked at yet.
+    if !tls.tls_established(&(*p).t) { return failed(p, FAIL_TLS) }
     return failed(p, FAIL_REJECTED)
+}
+
+// EAP-Failure before any method started: either the server wanted a method we lack, or it refused the
+// outer identity (or the station) right away, before it could check a password.
+fn refused_before_method(p: *mut Peer) -> u64 {
+    if (*p).noffered > 0 { return reason.R_EAP_NO_METHOD }
+    if (*p).identity_sent { return reason.R_EAP_IDENTITY }
+    return FAIL_REJECTED
 }
 
 // PEAP/TTLS request -> response packet; 0 = abort.

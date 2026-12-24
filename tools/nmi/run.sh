@@ -68,7 +68,8 @@ wait
 boots() { grep -ac '^wdt: \(armed\|off\|absent\|failed\)' "$D/$1.klar"; }
 has() { grep -qa -- "$2" "$D/$1.klar"; }
 hhas() { grep -qa -- "$2" "$D/$1.hang"; }
-cpu0() { awk '/^cpu 0: task=/{f=1} /^cpu [1-9]: task=|^-- /{f=0} f' "$D/$1.hang"; }
+cpu_dump() { awk -v head="^cpu $2: task=" '$0 ~ head {f=1; print; next} /^cpu [0-9]+: task=|^-- /{f=0} f' "$D/$1.hang"; }
+cpu0() { cpu_dump "$1" 0; }
 report_checks() {
     local n=$1 reason=$2 sym=$3
     [ -s "$D/$n.hang" ] && ok "$n: /var/crash/*-hang.txt written on the next boot" || { bad "$n: no hang file ($(boots $n) boots; $(grep -a '^hang:\|crash:' "$D/$n.klar" | head -4 | tr '\n' '|'))"; return; }
@@ -104,7 +105,9 @@ echo "== e. soft lockup: syscall spins with irqs on =="
 has soft "wdt: planted spin" && ok "soft: spin planted" || bad "soft: not planted"
 has soft "^hang: detected reason=\(soft\|stall\)" && ok "soft: logged ($(grep -a -m1 '^hang: detected' "$D/soft.klar"))" || bad "soft: not logged"
 [ -s "$D/soft.hang" ] && ok "soft: hang file after the watchdog reset" || bad "soft: no hang file ($(boots soft) boots)"
-cpu0 soft | grep -qaE 'rip: (wdt\.sys_hook|apic\.tsc)\+0x' && ok "soft: rip in the spin or its interrupt tick read" || bad "soft: rip $(cpu0 soft | grep -a -m1 'rip:')"
+# The planted spin is a syscall of the shell: the scheduler picks its CPU, so read the one the detector named.
+culprit=$(grep -a -m1 -o '^hang: detected reason=[a-z-]* cpu=[0-9]*' "$D/soft.klar" | grep -o '[0-9]*$')
+cpu_dump soft "${culprit:-0}" | grep -qaE 'rip: (wdt\.sys_hook|apic\.tsc)\+0x' && ok "soft: rip in the spin or its interrupt tick read" || bad "soft: cpu ${culprit:-?} rip $(cpu_dump soft "${culprit:-0}" | grep -a -m1 'rip:')"
 hhas soft "irqs=on" && ok "soft: irqs=on recorded" || bad "soft: irq state"
 echo "== f. counter-proof nonmi: same deadlock, no handler =="
 has nonmi "hang: off by word nonmi" && ok "nonmi: logger off" || bad "nonmi: not off"

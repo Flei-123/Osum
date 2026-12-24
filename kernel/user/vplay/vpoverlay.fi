@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Everything painted over the window contents: the subtitle of the moment and the seek preview.
+
+profile app
+
+import fuiscene
+import vplay.vpplay
+import vplay.vpsubs
+import vplay.vpsubdraw
+import vplay.vpthumb
+import vplay.vptrace
+
+export { install, tick }
+
+static mut s_shown: u64 = 0
+
+fn draw() {
+    if !vpplay.loaded() { return }
+    let cue: u64 = vpsubs.cue_at(vpplay.position_ms())
+    if cue != 0 { vpsubdraw.draw(cue) }
+    vpthumb.draw()
+}
+
+fn install() {
+    fuiscene.set_overlay(draw)
+}
+
+// FNV-1a over the cue text, 0 for no cue: enough to notice that another line is due.
+fn fingerprint(p: u64) -> u64 {
+    if p == 0 { return 0 }
+    var h: u64 = 14695981039346656037
+    var i: u64 = 0
+    while __mmio_read8((p + i) as *mut u8) != 0 as u8 {
+        h = (h ^ (__mmio_read8((p + i) as *mut u8) as u64)) *% 1099511628211
+        i = i + 1
+    }
+    return h
+}
+
+// Repaints when the line on screen or the preview changed; a paused picture does not repaint by itself.
+fn tick(now: u64) {
+    var changed: bool = vpthumb.tick(now)
+    if vpplay.loaded() {
+        let cue: u64 = vpsubs.cue_at(vpplay.position_ms())
+        let seen: u64 = fingerprint(cue)
+        if seen != s_shown {
+            s_shown = seen
+            vptrace.say_cue(cue)
+            changed = true
+        }
+    }
+    if changed { fuiscene.repaint_now() }
+}

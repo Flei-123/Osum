@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where each task's image keeps its argument strings, environment strings and auxiliary vector (Linux
+// mm->arg_start, env_start, saved_auxv). The loader records the ranges; /proc reads them straight out of the
+// task's memory, so a program that rewrites its own argv is seen the way Linux shows it.
+profile kernel
+
+import arch.arch
+import arch.x86_64.guard
+import lib.kstate.ksproc
+import sched.proc.procmap
+
+export { ARGS, ENV, AUXV, set, start, length, copy, clear, read }
+
+const PAGE: u64 = 4096
+const ARGS: u64 = 0
+const ENV: u64 = 1
+const AUXV: u64 = 2
+const REGIONS: u64 = 3
+const PAIR: u64 = 2
+const SLOT: u64 = REGIONS * PAIR
+
+static mut ranges: [u64; 3072] = [0 as u64; 3072] // MAX_TASKS * SLOT
+
+fn set(t: u64, region: u64, from: u64, to: u64) {
+    if t >= ksproc.MAX_TASKS {
+        return
+    }
+    ranges[(t * SLOT + region * PAIR) as usize] = from
+    ranges[(t * SLOT + region * PAIR + 1) as usize] = to
+}
+
+fn start(t: u64, region: u64) -> u64 {
+    if t >= ksproc.MAX_TASKS {
+        return 0
+    }
+    return ranges[(t * SLOT + region * PAIR) as usize]
+}
+
+fn length(t: u64, region: u64) -> u64 {
+    if t >= ksproc.MAX_TASKS {
+        return 0
+    }
+    return ranges[(t * SLOT + region * PAIR + 1) as usize] - start(t, region)
+}
+
+fn copy(from: u64, to: u64) {
+    var region: u64 = 0
+    while region < REGIONS {
+        set(to, region, start(from, region), start(from, region) + length(from, region))
+        region = region + 1
+    }
+}
+
+fn clear(t: u64) {
+    var region: u64 = 0
+    while region < REGIONS {
+        set(t, region, 0, 0)
+        region = region + 1
+    }
+}
+
+// The bytes of a region from offset `off` on, as /proc/<pid>/cmdline, environ and auxv serve them.
+fn read(state: u64, t: u64, region: u64, off: u64, dst: u64, len: u64) -> u64 {
+    let total: u64 = length(t, region)
+    if off >= total {
+        return 0
+    }
+    var want: u64 = total - off
+    if want > len {
+        want = len
+    }
+    guard.stac(state)
+    let got: u64 = copy_from(state, t, start(t, region) + off, dst, want)
+    guard.clac(state)
+    return got
+}
+
+// Copies out of the memory of task `t`; stops at the first page that is not there.
+fn copy_from(state: u64, t: u64, from: u64, dst: u64, len: u64) -> u64 {
+    var done: u64 = 0
+    while done < len {
+        let at: u64 = from + done
+        let off: u64 = at & (PAGE - 1)
+        let frame: u64 = procmap.translate(state, t, at - off)
+        if frame == 0 {
+            return done
+        }
+        var span: u64 = PAGE - off
+        if span > len - done {
+            span = len - done
+        }
+        arch.copy_octets(dst + done, frame + off, span)
+        done = done + span
+    }
+    return done
+}

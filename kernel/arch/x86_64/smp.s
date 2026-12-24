@@ -110,6 +110,14 @@ ap_prot32:
 
     .code64
 ap_long64:
+    /* Null data selectors like the boot processor (boot.s): segstate.fi
+     * takes a loaded FS or GS selector as a user task's own segment. The GS
+     * base is set by MSR later. */
+    xorl %eax, %eax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movl $AP_PARAM, %eax
     cmpq $PARK_CPU, P_CPU(%rax)
     je ap_park
@@ -257,6 +265,16 @@ smp_vectors:
  */
 
     .set WAKE_BASE, 0x8000
+    /* mirrors of diag/cmosnv.fi (WDT_BASE), diag/wdtmark.fi (ST_SLEEP, check_of)
+     * and pwr/sleepphase.fi (WAKE) */
+    .set CMOS_INDEX, 0x70
+    .set CMOS_DATA, 0x71
+    .set CMOS_WDT_STATE, 0x79
+    .set CMOS_WDT_INFO, 0x7A
+    .set CMOS_WDT_CHECK, 0x7B
+    .set WDT_ST_SLEEP, 5
+    .set SLEEP_PHASE_WAKE, 5
+    .set WAKE_CHECK, (0x5C + WDT_ST_SLEEP * 5 + SLEEP_PHASE_WAKE * 3 + 0x21) & 0xFF
     .set WAKE_CTX,  0x8C00
 
     /* context layout -- pwr/s3.fi reads the same offsets */
@@ -402,6 +420,22 @@ s3_wake:
     movw %ax, %es
     movw %ax, %ss
     movl $1, WAKE_CTX + C_STAGE
+    /* Standby record (diag/wdtmark.fi): the firmware reached our vector. Only
+     * over a record that says "in a standby", so test cycles stay silent. */
+    movb $CMOS_WDT_STATE, %al
+    outb %al, $CMOS_INDEX
+    inb  $CMOS_DATA, %al
+    cmpb $WDT_ST_SLEEP, %al
+    jne  1f
+    movb $CMOS_WDT_INFO, %al
+    outb %al, $CMOS_INDEX
+    movb $SLEEP_PHASE_WAKE, %al
+    outb %al, $CMOS_DATA
+    movb $CMOS_WDT_CHECK, %al
+    outb %al, $CMOS_INDEX
+    movb $WAKE_CHECK, %al
+    outb %al, $CMOS_DATA
+1:
     lgdtl S3ABS_GDTPTR
     movl %cr0, %eax
     orl  $1, %eax

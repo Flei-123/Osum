@@ -2,6 +2,7 @@
 
 import sched.ctr
 import ldr.elf
+import ldr.argregion
 import ldr.execenv
 import sys.sysproc.execenvfetch
 import lib.errno
@@ -18,7 +19,6 @@ import ipc.perm
 import ipc.appfs
 import sched.proc.procbase
 import sched.proc.procfault
-import sched.proc.procmap
 import sched.proc.procspace
 import sched.proc.procswap
 import sched.sched
@@ -141,9 +141,6 @@ fn do_exec(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
-    if argc > procbase.MAX_EXEC_ARGS {
-        return sysuser.neg(errno.E_2BIG)
-    }
     let name: u64 = sysuser.nameb(state)
     let len: u64 = sysuser.fetch_path(state, me, path, name, sysconst.MAX_NAME)
     if errno.is_error(len) {
@@ -155,16 +152,16 @@ fn do_exec(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
     if !appfs.read_ok(state, me, name) {
         return sysuser.neg(errno.E_ACCES)
     }
-    var arg_state: [u64; 5] = [0 as u64; 5]
+    var arg_state: [u64; 6] = [0 as u64; 6]
     let ast: u64 = (&arg_state[0]) as u64
-    let fetched: u64 = execargs.fetch_n(state, me, argv, argc, ast)
+    let fetched: u64 = execargs.fetch_n(state, me, argv, argc, len, ast)
     if errno.is_error(fetched) {
         return fetched
     }
     let abuf: u64 = execargs.buf(ast)
-    var env_state: [u64; 5] = [0 as u64; 5]
+    var env_state: [u64; 6] = [0 as u64; 6]
     let est: u64 = (&env_state[0]) as u64
-    let env_fetched: u64 = execenvfetch.fetch(state, me, 0, est)
+    let env_fetched: u64 = execenvfetch.fetch(state, me, 0, ast, est)
     if errno.is_error(env_fetched) {
         execargs.release(state, ast)
         return env_fetched
@@ -181,7 +178,7 @@ fn do_exec(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
     }
     let lk: u64 = elf.lock_enter(state)
     execenv.stage(execargs.buf(est), execargs.argc(est))
-    let t: u64 = elf.build(state, name, abuf, argc, 2)
+    let t: u64 = elf.build(state, name, abuf, execargs.argc(ast), 2)
     execenv.clear()
     spawn_reason = elf.last_reason(state)
     elf.lock_leave(state, lk)
@@ -319,41 +316,21 @@ fn do_setprio(state: u64, me: u64, pid: u64, prio: u64) -> u64 {
 // argv[0], argv[1] .. joined by one blank, read from the task's argument page like pstat_name. A task
 // without arguments, or whose page is not mapped, has none (0).
 fn pstat_cmd(state: u64, t: u64, word: u64) -> u64 {
-    let frame: u64 = procmap.translate(state, t, procspace.ARGS_BASE)
-    if frame == 0 {
-        return 0
-    }
-    let argc: u64 = __mmio_read64(frame as *mut u64)
-    if argc == 0 || argc > procbase.MAX_ARGS {
-        return 0
-    }
+    var bytes: [u8; 8] = [0 as u8; 8]
+    let at: u64 = (&bytes[0]) as u64
     let from: u64 = word * 8
-    let upto: u64 = from + 8
-    let lim: u64 = frame + 4096
+    let got: u64 = argregion.read(state, t, argregion.ARGS, from, at, 8)
+    let total: u64 = argregion.length(t, argregion.ARGS)
     var v: u64 = 0
-    var pos: u64 = 0
-    var a: u64 = 0
-    while a < argc && pos < upto {
-        let ptr: u64 = __mmio_read64((frame + 8 + a * 8) as *mut u64)
-        if ptr < procspace.ARGS_BASE || ptr >= procspace.ARGS_BASE + 4096 {
-            a = argc
-        } else {
-            var at: u64 = frame + (ptr - procspace.ARGS_BASE)
-            while at < lim && kstate.get8(at) != 0 && pos < upto {
-                if pos >= from {
-                    v = v | (kstate.get8(at) << ((pos - from) * 8))
-                }
-                pos = pos + 1
-                at = at + 1
-            }
-            if a + 1 < argc && pos < upto {
-                if pos >= from {
-                    v = v | (32 << ((pos - from) * 8))
-                }
-                pos = pos + 1
-            }
-            a = a + 1
+    var k: u64 = 0
+    while k < got {
+        var c: u64 = kstate.get8(at + k)
+        // The NUL between two words reads as a space, the last one ends the line.
+        if c == 0 && from + k + 1 < total {
+            c = 32
         }
+        v = v | (c << (k * 8))
+        k = k + 1
     }
     return v
 }

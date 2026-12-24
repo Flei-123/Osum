@@ -18,6 +18,7 @@ import wlan.join
 import wlan.join_eap
 import wlan.dhcp_link
 import wlan.autojoin
+import wlan.macsel
 import wlan.iwl_pwr
 import wlan.iwl_probe
 import wlan.scanfmt
@@ -37,7 +38,7 @@ import drv.net.wlan.iwl.iwl_heldmac
 
 export {
     start, task_step, mac_ptr, pump, is_up, bind, unbind, driver_ready, state_code, rc_get, tries_get, name_copy,
-    lease_ip, lease_mask, lease_gateway, lease_dns, losses_get, reconnects_get, echo_get, txfull_get, amsdu_get, driver_bound, attach_held, scan_text, scan_count, STATE_NONE,
+    lease_ip, lease_mask, lease_gateway, lease_dns, module_radio, conn_active, conn_ssid, conn_rssi, losses_get, reconnects_get, echo_get, txfull_get, amsdu_get, driver_bound, attach_held, scan_text, scan_count, STATE_NONE,
     scan_request, rejoin_request, scan_seq_get, scan_rc_get, diag_text, radio_set, radio_off, quirks_refresh,
     fw_dead, recover_begin, reason_get, status_get
 }
@@ -162,7 +163,7 @@ fn attach_module(state: u64) -> bool {
     if wa_bound != 0 { return true }
     if !lkwifi.ready() { return false }
     if !alloc_objects(state) { return false }
-    lkwifi.default_mac(mac_ptr())
+    lkwifi.hw_mac(mac_ptr())
     let o: *mut iwl_ops.Mvm = mvm_of()
     *o = iwl_ops.mvm_new()
     let g: *mut device.Device = device_of()
@@ -379,7 +380,29 @@ fn attempt(state: u64) {
     if rc == join.J_NO_NET { wlan_say.scan_miss(state, session_of()) }
 }
 
-fn diag_text(dst: u64, cap: u64) -> u64 { return wlan_diag.render(dst, cap, mvm_of(), xctx_of()) }
+// The counters belong to the native iwl driver; with a linuxkpi radio they would all read as zero.
+fn diag_text(dst: u64, cap: u64) -> u64 {
+    if module_radio() { return 0 }
+    return wlan_diag.render(dst, cap, mvm_of(), xctx_of())
+}
+
+fn module_radio() -> bool { return wa_lk != 0 }
+
+// The connection of whichever driver is bound: being set up (joining, DHCP) or up.
+fn conn_active() -> bool {
+    let code: u64 = state_code()
+    return code == autojoin.AS_JOINING || code == autojoin.AS_DHCP || code == autojoin.AS_UP
+}
+
+fn conn_ssid(dst: u64) -> usize {
+    if wa_obj == 0 { return 0 }
+    return autojoin.auto_ssid(auto_of(), dst)
+}
+
+fn conn_rssi() -> i64 {
+    if wa_obj == 0 || !autojoin.auto_up(auto_of()) { return 0 }
+    return autojoin.auto_rssi(auto_of())
+}
 fn scan_count() -> u64 { return wa_scan_n }
 fn scan_seq_get() -> u64 { return wa_scan_seq }
 fn scan_rc_get() -> i64 { return wa_scan_rc }
@@ -471,6 +494,8 @@ fn log_link(msg: u64) {
 }
 
 fn link_watch(state: u64) {
+    // Sampled here, on the Wi-Fi task: /proc readers must not call into the driver themselves.
+    autojoin.auto_rssi_note(auto_of(), macsel.rssi((wa_dev) as *mut device.Device, (wa_mvm) as *mut iwl_ops.Mvm))
     if kstate.mode_on(state, words_wlan.M_WLANNOLOSS) || kstate.mode_on(state, words_iwl.M_IWLOLDLOSS) || lease_gateway() == 0 { return }
     let r: u64 = autojoin.auto_link_check(auto_of(), wa_now)
     if r == autojoin.LC_PROBE {

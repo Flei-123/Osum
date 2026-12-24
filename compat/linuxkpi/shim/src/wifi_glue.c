@@ -7,7 +7,8 @@
 #define GLUE_SCAN_DONE 2
 #define GLUE_SCAN_ABORTED 3
 #define GLUE_RSSI_DEFAULT (-55LL)
-#define GLUE_TAG 0x6c6b7769ULL
+/* The tag also tells the kernel how long the ops table is: this value = it ends with perm_addr. */
+#define GLUE_TAG 0x6c6b776aULL
 #define GLUE_DIAG_TICK_NS (2ULL * NSEC_PER_SEC)
 
 struct glue {
@@ -205,6 +206,26 @@ static long long glue_addr_set(u64 addr)
 	return 0;
 }
 
+/*
+ * The card's own address (SET_IEEE80211_PERM_ADDR), octet 0 in the low bits; 0 = the driver set none.
+ * Every station needs its own: the access point and the RADIUS server tell clients apart by it.
+ */
+static long long glue_perm_addr(void)
+{
+	long long packed = 0;
+	const u8 *addr;
+	int i;
+
+	if (!glue)
+		return 0;
+	addr = glue->hw->wiphy->perm_addr;
+	if (!is_valid_ether_addr(addr))
+		return 0;
+	for (i = ETH_ALEN - 1; i >= 0; i--)
+		packed = packed << 8 | addr[i];
+	return packed;
+}
+
 static long long glue_aid_set(u64 aid)
 {
 	if (!glue)
@@ -253,6 +274,7 @@ static const struct osum_wifi_ops table = {
 	.key_data = (u64)glue_key_data,
 	.rx_decrypted = (u64)glue_rx_decrypted,
 	.tag = GLUE_TAG,
+	.perm_addr = (u64)glue_perm_addr,
 };
 
 int lkpi_wifi_glue_attach(struct ieee80211_hw *hw, void (*poll)(struct ieee80211_hw *hw))
