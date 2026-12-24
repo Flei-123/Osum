@@ -53,7 +53,9 @@ struct Play {
     carry: [u8; 128],
     carry_n: u64,
     written: u64,
-    outstanding: u64,
+    // Bytes asked for and not yet received, in frames. Mirrors libpulse's own counter and therefore goes
+    // negative when a client writes more than asked; clamping it desynchronises both sides and stalls SDL.
+    outstanding: i64,
     name: [u8; 64],
 }
 
@@ -234,9 +236,7 @@ fn send_stream_event(i: usize, command: u32, offset: u64, with_offset: bool) {
 fn stage_frame(i: usize, src: u64) {
     let p: *mut Play = at(i)
     (*p).written = (*p).written + 1
-    if (*p).outstanding > 0 {
-        (*p).outstanding = (*p).outstanding - 1
-    }
+    (*p).outstanding = (*p).outstanding - 1
     if (*p).count >= (*p).max_frames {
         if !(*p).overflowed {
             (*p).overflowed = true
@@ -305,11 +305,13 @@ fn push(i: usize) {
 
 fn request_more(i: usize, have: u64) {
     let p: *mut Play = at(i)
-    if have + (*p).outstanding + (*p).min_request > (*p).target {
+    let missing: i64 = (*p).target as i64 - have as i64 - (*p).outstanding
+    // While prebuffering nothing drains, so even a request below the minimum has to go out.
+    if missing <= 0 || (missing < (*p).min_request as i64 && !(*p).prebuffering) {
         return
     }
-    let n: u64 = (*p).target - have - (*p).outstanding
-    (*p).outstanding = (*p).outstanding + n
+    let n: u64 = missing as u64
+    (*p).outstanding = (*p).outstanding + missing
     pawrite.w_begin()
     pawrite.w_u32(paconst.CMD_REQUEST)
     pawrite.w_u32(paconst.NO_INDEX)
@@ -381,7 +383,6 @@ fn flush_data(i: usize) {
     (*p).head = 0 as u64
     (*p).count = 0 as u64
     (*p).carry_n = 0 as u64
-    (*p).outstanding = 0 as u64
     (*p).started = false
     (*p).prebuffering = (*p).prebuf > 0
     let volume: u64 = paaudio.stream_volume((*p).slot)
