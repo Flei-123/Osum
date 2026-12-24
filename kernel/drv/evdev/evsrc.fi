@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The built-in input sources as evdev devices: the merged keyboard (tap on kbd.on_code, scan code set 1) and the
+// merged relative pointer (tap on ps2m.apply). devsync creates them when the hardware is there.
+profile kernel
+
+import drv.evdev.evdev
+
+export { keyboard, pointer, make_keyboard, make_pointer, scancode, motion }
+
+const BUS_I8042: u64 = 0x11
+const BUS_VIRTUAL: u64 = 0x06
+const KEY_LAST_PLAIN: u64 = 0x58 // set 1 codes up to F12 equal the Linux key codes
+const BTN_LEFT: u64 = 0x110
+const REL_X: u64 = 0
+const REL_Y: u64 = 1
+const REL_HWHEEL: u64 = 6
+const REL_WHEEL: u64 = 8
+
+static mut kbd_dev: u64 = 0
+static mut ptr_dev: u64 = 0
+static mut ext: u64 = 0
+static mut ptr_buttons: u64 = 0
+
+static mut n_kbd: [u8; 29] = "AT Translated Set 2 keyboard\0"
+static mut n_ptr: [u8; 17] = "OrientOS pointer\0"
+
+fn keyboard() -> u64 {
+    return kbd_dev
+}
+
+fn pointer() -> u64 {
+    return ptr_dev
+}
+
+// Linux key code of an E0-prefixed set 1 code (0 = not a key).
+fn extended(c: u64) -> u64 {
+    if c == 0x1C {
+        return 96
+    } else if c == 0x1D {
+        return 97
+    } else if c == 0x35 {
+        return 98
+    } else if c == 0x38 {
+        return 100
+    } else if c >= 0x47 && c <= 0x49 {
+        return 102 + (c - 0x47)
+    } else if c == 0x4B {
+        return 105
+    } else if c == 0x4D {
+        return 106
+    } else if c >= 0x4F && c <= 0x53 {
+        return 107 + (c - 0x4F)
+    } else if c == 0x5B || c == 0x5C {
+        return 125 + (c - 0x5B)
+    } else if c == 0x5D {
+        return 127
+    }
+    return 0
+}
+
+fn make_keyboard() {
+    if kbd_dev != 0 {
+        return
+    }
+    let d: u64 = evdev.create()
+    if d == 0 {
+        return
+    }
+    evdev.set_name(d, (&n_kbd[0]) as u64)
+    evdev.id_set(d, evdev.I_BUS, BUS_I8042)
+    evdev.id_set(d, evdev.I_VENDOR, 1)
+    evdev.id_set(d, evdev.I_PRODUCT, 1)
+    var c: u64 = 1
+    while c <= KEY_LAST_PLAIN {
+        evdev.set_bit(d, evdev.EV_KEY, c)
+        c = c + 1
+    }
+    c = 0
+    while c < 0x80 {
+        if extended(c) != 0 {
+            evdev.set_bit(d, evdev.EV_KEY, extended(c))
+        }
+        c = c + 1
+    }
+    evdev.set_bit(d, evdev.EV_SYN, evdev.EV_KEY)
+    evdev.publish(d)
+    kbd_dev = d
+}
+
+fn make_pointer() {
+    if ptr_dev != 0 {
+        return
+    }
+    let d: u64 = evdev.create()
+    if d == 0 {
+        return
+    }
+    evdev.set_name(d, (&n_ptr[0]) as u64)
+    evdev.id_set(d, evdev.I_BUS, BUS_VIRTUAL)
+    var b: u64 = 0
+    while b < 3 {
+        evdev.set_bit(d, evdev.EV_KEY, BTN_LEFT + b)
+        b = b + 1
+    }
+    evdev.set_bit(d, evdev.EV_REL, REL_X)
+    evdev.set_bit(d, evdev.EV_REL, REL_Y)
+    evdev.set_bit(d, evdev.EV_REL, REL_WHEEL)
+    evdev.set_bit(d, evdev.EV_REL, REL_HWHEEL)
+    evdev.set_bit(d, evdev.EV_SYN, evdev.EV_KEY)
+    evdev.set_bit(d, evdev.EV_SYN, evdev.EV_REL)
+    evdev.publish(d)
+    ptr_dev = d
+}
+
+fn scancode(state: u64, code: u64) {
+    if kbd_dev == 0 {
+        return
+    }
+    if code == 0xE0 {
+        ext = 1
+        return
+    }
+    let was_ext: u64 = ext
+    ext = 0
+    let low: u64 = code & 0x7F
+    var key: u64 = 0
+    if was_ext != 0 {
+        key = extended(low)
+    } else if low <= KEY_LAST_PLAIN {
+        key = low
+    }
+    if key == 0 {
+        return
+    }
+    var value: u64 = 1
+    if (code & 0x80) != 0 {
+        value = 0
+    } else if evdev.state_word(kbd_dev, key / 64) & (1 << (key & 63)) != 0 {
+        value = 2
+    }
+    evdev.emit(state, kbd_dev, evdev.EV_KEY, key, value)
+    evdev.sync_report(state, kbd_dev)
+}
+
+// One pointer packet: deltas in device direction (y down), the three buttons as bits, wheel steps (up positive).
+fn motion(state: u64, dx: i64, dy: i64, buttons: u64, wheel: i64) {
+    if ptr_dev == 0 {
+        return
+    }
+    var changed: bool = false
+    if dx != 0 {
+        evdev.emit(state, ptr_dev, evdev.EV_REL, REL_X, dx as u64)
+        changed = true
+    }
+    if dy != 0 {
+        evdev.emit(state, ptr_dev, evdev.EV_REL, REL_Y, dy as u64)
+        changed = true
+    }
+    if wheel != 0 {
+        evdev.emit(state, ptr_dev, evdev.EV_REL, REL_WHEEL, wheel as u64)
+        changed = true
+    }
+    var b: u64 = 0
+    while b < 3 {
+        if ((buttons ^ ptr_buttons) & (1 << b)) != 0 {
+            evdev.emit(state, ptr_dev, evdev.EV_KEY, BTN_LEFT + b, (buttons >> b) & 1)
+            changed = true
+        }
+        b = b + 1
+    }
+    ptr_buttons = buttons
+    if changed {
+        evdev.sync_report(state, ptr_dev)
+    }
+}

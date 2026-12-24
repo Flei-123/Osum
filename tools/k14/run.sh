@@ -244,7 +244,7 @@ hat "$H" "k14: root=1" "die Wurzel ist ein Eintrag der Einhaengetafel"
 hat "$H" "part: mbr=1" "die MBR-Tafel wurde gelesen"
 hat "$H" "fat: spc=1" "der FAT32-Kopf wurde angenommen"
 
-sagt "$H" mount_count 5 "fuenf Dateisysteme sind eingehaengt (vier wie bisher plus /sys)"
+sagt "$H" mount_count 6 "six file systems are mounted (/sys and /run/udev included)"
 sagt "$H" root_type 1 "auf / liegt OFS"
 sagt "$H" proc_type 2 "auf /proc liegt procfs"
 sagt "$H" dev_type 3 "auf /dev liegt devfs"
@@ -268,7 +268,7 @@ sagt "$H" back_is_err 0 "und sie ist wieder da"
 # AB-003 (docs/ACTION-BUS.md 5.2): the `Origin:` line (kernel/sched/origin.fi) is part of status. Since the UNTERBAU round status also
 # carries Threads/Vm*/ctxt lines: 14 lines in total (control run on main 7b760f08 gave 14 as well).
 sagt "$H" status_lines 14 "/proc/<pid>/status has fourteen lines (incl. Origin)"
-sagt "$H" mounts_lines 5 "/proc/mounts hat eine Zeile je Einhaengung"
+sagt "$H" mounts_lines 6 "/proc/mounts has one line per mount"
 sagt "$H" maps_grew 1 "/proc/<pid>/maps waechst mit einer neuen Abbildung"
 sagt "$H" cmdline_len 4 "/proc/<pid>/cmdline ist 'k14' plus Null"
 sagt "$H" null_read 0 "/dev/null liest null Oktette"
@@ -391,7 +391,7 @@ fi
 
 rc=$(lauf nopart "$TMPD/k0.mb" "$TMPD/root.img" "$MBR" \
     "osum nokbd vfs nopart script=mount")
-hat "$TMPD/nopart.txt" "k14: mounts=4" "GEGENPROBE nopart: nur vier Einhaengungen (mit /sys)"
+hat "$TMPD/nopart.txt" "k14: mounts=5" "counter-proof nopart: one mount fewer"
 hat_nicht "$TMPD/nopart.txt" "on /mnt type vfat" \
     "GEGENPROBE nopart: ohne Partitionstafel wird kein FAT32 gefunden"
 
@@ -405,7 +405,7 @@ hat "$TMPD/freigabe.txt" "hallo aus linux" "und der Prozess hat davon wirklich g
 rc=$(lauf keineplatte "$TMPD/k0.mb" "$TMPD/root.img" "" \
     "osum nokbd vfs script=mount")
 num "ohne zweite Platte laeuft der Kernel weiter (21)" "$rc" eq 21
-hat "$TMPD/keineplatte.txt" "k14: mounts=4" "ohne zweite Platte: vier Einhaengungen (mit /sys)"
+hat "$TMPD/keineplatte.txt" "k14: mounts=5" "without a second disk: one mount fewer"
 
 # ------------------------------------------------ 8. die Gegenproben
 
@@ -427,9 +427,9 @@ hat "$TMPD/novfs.txt" "osum: bin" "GEGENPROBE novfs: OFS traegt weiter das Userl
 for w in noprocfs nodevfs nofat; do
     rc=$(lauf "$w" "$TMPD/k0.mb" "$TMPD/root.img" "$MBR" \
         "osum nokbd vfs $w script=mount")
-    # /sys hangs on procfs: without /proc it is gone as well (two fewer), otherwise one fewer than the five
-    want=4; [ "$w" = noprocfs ] && want=3
-    hat "$TMPD/$w.txt" "k14: mounts=$want" "GEGENPROBE $w: weniger Einhaengungen"
+    # /sys and /run/udev hang on procfs: without /proc they are gone as well (three fewer), otherwise one fewer
+    want=5; [ "$w" = noprocfs ] && want=3
+    hat "$TMPD/$w.txt" "k14: mounts=$want" "counter-proof $w: fewer mounts"
 done
 hat_nicht "$TMPD/noprocfs.txt" "on /proc type proc" "GEGENPROBE noprocfs: kein /proc"
 hat_nicht "$TMPD/nodevfs.txt" "on /dev type devfs" "GEGENPROBE nodevfs: kein /dev"

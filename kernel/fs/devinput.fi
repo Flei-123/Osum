@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The input nodes of /dev: input/eventN, uinput and hidrawN. Keyboards and pointers are root-only; a gamepad belongs
+// to whoever plays (Linux grants that with udev's `uaccess` tag).
+profile kernel
+
+import lib.kstate
+import drv.evdev.evdev
+import drv.evdev.evclass
+import drv.hid.hidraw
+
+export { D_INPUT, D_UINPUT, D_HIDRAW, owns, is_node, is_event, is_hidraw, device_of, lookup, rdev, mode, root_count, root_entry, readdir }
+
+const D_INPUT: u64 = 4200 // the directory; event node of evdev device N is D_INPUT + N
+const D_UINPUT: u64 = 4300
+const D_HIDRAW: u64 = 4400 // node of hidraw device N is D_HIDRAW + N
+const RDEV_HIDRAW0: u64 = 0xF300 // major 243, minor 0
+const FIXED_ROOT_ENTRIES: u64 = 2
+const RDEV_EVENT0: u64 = 0x0D40 // major 13, minor 64
+const RDEV_UINPUT: u64 = 0x0ADF // major 10, minor 223
+const MODE_DIR: u64 = 493 // 0755
+const MODE_PRIVATE: u64 = 432 // 0660
+const MODE_SEAT: u64 = 438 // 0666
+
+static mut n_input: [u8; 6] = "input\0"
+static mut n_uinput: [u8; 7] = "uinput\0"
+static mut n_event: [u8; 6] = "event\0"
+static mut n_hidraw: [u8; 7] = "hidraw\0"
+
+fn is_event(node: u64) -> bool {
+    return node > D_INPUT && node <= D_INPUT + evdev.MAX_DEV && evdev.live(node - D_INPUT)
+}
+
+fn is_hidraw(node: u64) -> bool {
+    return node > D_HIDRAW && node <= D_HIDRAW + hidraw.MAX_DEV && hidraw.live(node - D_HIDRAW)
+}
+
+// The evdev or hidraw device behind a node.
+fn device_of(node: u64) -> u64 {
+    if node > D_HIDRAW {
+        return node - D_HIDRAW
+    }
+    return node - D_INPUT
+}
+
+// Character device nodes.
+fn is_node(node: u64) -> bool {
+    return node == D_UINPUT || is_event(node) || is_hidraw(node)
+}
+
+fn owns(node: u64) -> bool {
+    return node == D_INPUT || is_node(node)
+}
+
+// The rest of `p` after `prefix`, or 0 when it does not start so.
+fn after(p: u64, prefix: u64) -> u64 {
+    var i: u64 = 0
+    while kstate.get8(prefix + i) != 0 {
+        if kstate.get8(p + i) != kstate.get8(prefix + i) {
+            return 0
+        }
+        i = i + 1
+    }
+    return p + i
+}
+
+// "<prefix><number>" with number < limit: the number + 1, else 0.
+fn numbered(p: u64, prefix: u64, limit: u64) -> u64 {
+    var q: u64 = after(p, prefix)
+    if q == 0 || kstate.get8(q) == 0 {
+        return 0
+    }
+    var v: u64 = 0
+    while kstate.get8(q) >= 48 && kstate.get8(q) <= 57 && v < limit {
+        v = v * 10 + (kstate.get8(q) - 48)
+        q = q + 1
+    }
+    if kstate.get8(q) != 0 || v >= limit {
+        return 0
+    }
+    return v + 1
+}
+
+// `p` is the path below /dev.
+fn lookup(p: u64) -> u64 {
+    let u: u64 = after(p, (&n_uinput[0]) as u64)
+    if u != 0 && kstate.get8(u) == 0 {
+        return D_UINPUT
+    }
+    let h: u64 = numbered(p, (&n_hidraw[0]) as u64, hidraw.MAX_DEV)
+    if h != 0 && hidraw.live(h) {
+        return D_HIDRAW + h
+    }
+    let rest: u64 = after(p, (&n_input[0]) as u64)
+    if rest == 0 {
+        return 0
+    }
+    if kstate.get8(rest) == 0 {
+        return D_INPUT
+    }
+    if kstate.get8(rest) != 47 {
+        return 0
+    }
+    let e: u64 = numbered(rest + 1, (&n_event[0]) as u64, evdev.MAX_DEV)
+    if e != 0 && is_event(D_INPUT + e) {
+        return D_INPUT + e
+    }
+    return 0
+}
+
+fn rdev(node: u64) -> u64 {
+    if node == D_UINPUT {
+        return RDEV_UINPUT
+    }
+    if is_event(node) {
+        return RDEV_EVENT0 + device_of(node) - 1
+    }
+    if is_hidraw(node) {
+        return RDEV_HIDRAW0 + device_of(node) - 1
+    }
+    return 0
+}
+
+fn mode(node: u64) -> u64 {
+    if node == D_INPUT {
+        return MODE_DIR
+    }
+    if is_event(node) && evclass.is_joystick(device_of(node)) {
+        return MODE_SEAT
+    }
+    if is_hidraw(node) && hidraw.is_pad(device_of(node)) {
+        return MODE_SEAT
+    }
+    return MODE_PRIVATE
+}
+
+fn copy(out: u64, s: u64) -> u64 {
+    var i: u64 = 0
+    while kstate.get8(s + i) != 0 {
+        kstate.set8(out + i, kstate.get8(s + i) as u8)
+        i = i + 1
+    }
+    kstate.set8(out + i, 0 as u8)
+    return out + i
+}
+
+// "<prefix><n>" for n < 100.
+fn write_numbered(out: u64, prefix: u64, n: u64) {
+    var at: u64 = copy(out, prefix)
+    if n >= 10 {
+        kstate.set8(at, (48 + n / 10) as u8)
+        at = at + 1
+    }
+    kstate.set8(at, (48 + n % 10) as u8)
+    kstate.set8(at + 1, 0 as u8)
+}
+
+// How many entries this module adds to the /dev listing.
+fn root_count() -> u64 {
+    var n: u64 = FIXED_ROOT_ENTRIES
+    var h: u64 = 1
+    while h <= hidraw.MAX_DEV {
+        if hidraw.live(h) {
+            n = n + 1
+        }
+        h = h + 1
+    }
+    return n
+}
+
+// Entry `k` of those: "input", "uinput", then the hidraw nodes.
+fn root_entry(k: u64, out: u64) -> u64 {
+    if k == 0 {
+        let _a: u64 = copy(out, (&n_input[0]) as u64)
+        return D_INPUT
+    }
+    if k == 1 {
+        let _b: u64 = copy(out, (&n_uinput[0]) as u64)
+        return D_UINPUT
+    }
+    var seen: u64 = FIXED_ROOT_ENTRIES
+    var h: u64 = 1
+    while h <= hidraw.MAX_DEV {
+        if hidraw.live(h) {
+            if seen == k {
+                write_numbered(out, (&n_hidraw[0]) as u64, h - 1)
+                return D_HIDRAW + h
+            }
+            seen = seen + 1
+        }
+        h = h + 1
+    }
+    return 0
+}
+
+fn readdir(index: u64, out: u64) -> u64 {
+    if index < 2 {
+        kstate.set8(out, 46 as u8)
+        kstate.set8(out + 1, 46 as u8)
+        kstate.set8(out + 1 + index, 0 as u8)
+        return D_INPUT
+    }
+    var seen: u64 = 0
+    var d: u64 = 1
+    while d <= evdev.MAX_DEV {
+        if evdev.live(d) {
+            if seen == index - 2 {
+                write_numbered(out, (&n_event[0]) as u64, d - 1)
+                return D_INPUT + d
+            }
+            seen = seen + 1
+        }
+        d = d + 1
+    }
+    return 0
+}

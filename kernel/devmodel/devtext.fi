@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Buffer writer for device texts. One property list feeds three formats (sysfs `uevent`, netlink message, udev
+// database), so the line prefix and the separator are set per buffer. Callers hold the device model lock.
+profile kernel
+
+import lib.kstate
+
+export { begin, used, overflowed, ch, put, num, hex, hex_upper, eol, key, prop, prop_num, set_prefix }
+
+static mut base: u64 = 0
+static mut room: u64 = 0
+static mut len: u64 = 0
+static mut sep: u64 = 10
+static mut prefix: u64 = 0
+
+fn begin(at: u64, cap: u64, separator: u64) {
+    base = at
+    room = cap
+    len = 0
+    sep = separator
+    prefix = 0
+}
+
+// `text` is written before every key ("E:" in the udev database).
+fn set_prefix(text: u64) {
+    prefix = text
+}
+
+fn used() -> u64 {
+    if len > room {
+        return room
+    }
+    return len
+}
+
+fn overflowed() -> bool {
+    return len > room
+}
+
+fn ch(c: u64) {
+    if len < room {
+        kstate.set8(base + len, (c & 0xFF) as u8)
+    }
+    len = len + 1
+}
+
+fn put(s: u64) {
+    var i: u64 = 0
+    while kstate.get8(s + i) != 0 {
+        ch(kstate.get8(s + i))
+        i = i + 1
+    }
+}
+
+fn num(v: u64) {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var x: u64 = v
+    while x > 0 || n == 0 {
+        digits[n as usize] = ((x % 10) + 48) as u8
+        x = x / 10
+        n = n + 1
+    }
+    while n > 0 {
+        n = n - 1
+        ch(digits[n as usize] as u64)
+    }
+}
+
+// `v` as `width` lower-case hex digits; width 0 = as many as needed.
+fn hex(v: u64, width: u64) {
+    hex_from(v, width, 87)
+}
+
+fn hex_upper(v: u64, width: u64) {
+    hex_from(v, width, 55)
+}
+
+// `letters` + digit value is the character for digits above 9.
+fn hex_from(v: u64, width: u64, letters: u64) {
+    var n: u64 = width
+    if n == 0 {
+        n = 1
+        while n < 16 && (v >> (n * 4)) != 0 {
+            n = n + 1
+        }
+    }
+    while n > 0 {
+        n = n - 1
+        let d: u64 = (v >> (n * 4)) & 15
+        if d < 10 {
+            ch(d + 48)
+        } else {
+            ch(d + letters)
+        }
+    }
+}
+
+fn eol() {
+    ch(sep)
+}
+
+// "KEY=" (the value follows, then eol()).
+fn key(name: u64) {
+    if prefix != 0 {
+        put(prefix)
+    }
+    put(name)
+    ch(61)
+}
+
+fn prop(name: u64, value: u64) {
+    key(name)
+    put(value)
+    eol()
+}
+
+fn prop_num(name: u64, value: u64) {
+    key(name)
+    num(value)
+    eol()
+}

@@ -7,6 +7,7 @@ Input drivers: PS/2, USB HID report path, I2C-HID touchpads, and input configura
 - `ptrcfg.fi` reads `/etc/mouse.conf` (pointer speed, "Enhance pointer precision" = Windows-style ballistics from `lib/ptraccel/winaccel.fi` per device class mouse/touchpad, see docs/INPUT.md 4b, `mouse.natural` for discrete mouse wheels, `pointersize` 1..4 for the pointer image size).
 - `ps2m.fi` / `ps2m-aus.fi` PS/2 mouse driver and discrete wheel path (`wheel`, `hwheel`).
 - `hidin.fi` HID report consumer: feeds `lib/touchgest/gest.fi`, translates touchpad scroll to sub-pixel `1/16 px` deltas (`gfx.mouse_scroll` / `gfx.mouse_scroll_end`), keeps raw-pad fallback when gestures are off.
+- `hidraw.fi` raw report descriptor and input reports of generic USB HID devices behind `/dev/hidraw*` (system calls: `sys/sysinput.fi`, `sys/syshidraw.fi`). Gate: `tools/devmodel`.
 - `i2chid.fi`, `i2camd.fi`, `amdgpio.fi` I2C-HID host, AMD DesignWare ACPI walk, and pinctrl-amd attention sampling.
 - `i2chid/i2chid_scan.fi` walks the namespace for PNP0C50 nodes; when none is present on an AMD CPU it reads the absent nodes too (`aml_force_absent`, shown as `forced=1`) and runs each node's `_PS0` first (`dps0=`). `amldiag.fi` keeps the per-node diagnostics for `/proc/inputdevs`.
 - Gates: `tools/hid`, `tools/hidwheel`, `tools/ptrcfg`, `tools/sam`, `tools/i2csim`, `tools/i2camd`, `tools/touchsim`. Real-hardware dump: `docs/hwsnap.md`. HP touch screen (WCOM481A, `_DSM` descriptor register 0) is covered by `tools/touchhp` against the real HP DSDT.

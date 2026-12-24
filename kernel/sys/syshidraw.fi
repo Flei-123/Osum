@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The HIDIOC* requests of /dev/hidraw* (core: drv/hid/hidraw; open, read and poll are in sys/sysinput.fi).
+// Output and feature reports are not sent to the device.
+profile kernel
+
+import lib.errno
+import lib.kstate
+import sys.sysuser
+import sys.ioctlreply
+import drv.hid.hidraw
+import devmodel.devtext
+
+export { ioctl }
+
+const GRDESCSIZE: u64 = 1
+const GRDESC: u64 = 2
+const GRAWINFO: u64 = 3
+const GRAWNAME: u64 = 4
+const GRAWPHYS: u64 = 5
+const BUS_USB: u64 = 3
+const E_NOTTY: u64 = 25
+
+static mut v_name_head: [u8; 5] = "HID \0"
+static mut v_phys: [u8; 4] = "usb\0"
+static mut text: [u8; 32] = [0 as u8; 32]
+
+fn descriptor_size(state: u64, me: u64, d: u64, arg: u64) -> u64 {
+    if !sysuser.put32(state, me, arg, hidraw.desc_len(d)) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+// struct hidraw_report_descriptor: u32 size (in), u8 value[4096] (out)
+fn descriptor(state: u64, me: u64, d: u64, arg: u64) -> u64 {
+    var n: u64 = sysuser.get32(state, me, arg)
+    if n > hidraw.desc_len(d) {
+        n = hidraw.desc_len(d)
+    }
+    if n != 0 && !sysuser.copy_out(state, me, arg + 4, hidraw.desc(d), n) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+fn raw_info(state: u64, me: u64, d: u64, arg: u64, size: u64) -> u64 {
+    var info: [u64; 1] = [0 as u64; 1]
+    let at: u64 = (&info[0]) as u64
+    ioctlreply.put32(at, BUS_USB)
+    ioctlreply.put16(at + 4, hidraw.vendor(d))
+    ioctlreply.put16(at + 6, hidraw.product(d))
+    let r: u64 = ioctlreply.reply(state, me, arg, at, 8, size)
+    if errno.is_error(r) {
+        return r
+    }
+    return 0
+}
+
+fn raw_name(d: u64) -> u64 {
+    let out: u64 = (&text[0]) as u64
+    devtext.begin(out, 31, 0)
+    devtext.put((&v_name_head[0]) as u64)
+    devtext.hex(hidraw.vendor(d), 4)
+    devtext.ch(58)
+    devtext.hex(hidraw.product(d), 4)
+    devtext.eol()
+    return out
+}
+
+fn ioctl(state: u64, me: u64, c: u64, nr: u64, arg: u64, size: u64) -> u64 {
+    let d: u64 = hidraw.client_dev(c)
+    if hidraw.gone(c) {
+        return sysuser.neg(errno.E_NODEV)
+    }
+    if nr == GRDESCSIZE {
+        return descriptor_size(state, me, d, arg)
+    }
+    if nr == GRDESC {
+        return descriptor(state, me, d, arg)
+    }
+    if nr == GRAWINFO {
+        return raw_info(state, me, d, arg, size)
+    }
+    if nr == GRAWNAME {
+        let s: u64 = raw_name(d)
+        return ioctlreply.reply(state, me, arg, s, ioctlreply.text_length(s), size)
+    }
+    if nr == GRAWPHYS {
+        let p: u64 = (&v_phys[0]) as u64
+        return ioctlreply.reply(state, me, arg, p, ioctlreply.text_length(p), size)
+    }
+    return sysuser.neg(E_NOTTY)
+}

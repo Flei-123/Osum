@@ -64,7 +64,7 @@ mutate allow-all policy.fi "    let app: u64 = label_app(label)
 mutate no-ceiling-check policy.fi "        if ((mask & P_ALL) & (P_ALL - ceils[s as usize])) != 0 {
             return E_CEIL
         }" ""
-mutate float-not-in-all policy.fi "const P_ALL: u64 = 131071" "const P_ALL: u64 = 2047"
+mutate float-not-in-all policy.fi "const P_ALL: u64 = 262143" "const P_ALL: u64 = 2047"
 mutate float-in-safe policy.fi "const P_SAFE: u64 = 244" "const P_SAFE: u64 = 2292"
 mutate float-name-lost policy.fi "    while i < N_RIGHTS {
         if eq(name, name_at(i)) {" "    while i < 11 {
@@ -73,12 +73,14 @@ mutate hotkey-in-safe policy.fi "const P_SAFE: u64 = 244" "const P_SAFE: u64 = 4
 mutate hotkey-name-lost policy.fi "    while i < N_RIGHTS {
         if eq(name, name_at(i)) {" "    while i < 12 {
         if eq(name, name_at(i)) {"
-mutate hotkey-not-in-all policy.fi "const P_ALL: u64 = 131071" "const P_ALL: u64 = 4095"
+mutate hotkey-not-in-all policy.fi "const P_ALL: u64 = 262143" "const P_ALL: u64 = 4095"
 mutate ext-in-safe policy.fi "const P_SAFE: u64 = 244" "const P_SAFE: u64 = 8436"
 mutate ext-name-lost policy.fi "    while i < N_RIGHTS {
         if eq(name, name_at(i)) {" "    while i < 13 {
         if eq(name, name_at(i)) {"
-mutate ext-not-in-all policy.fi "const P_ALL: u64 = 131071" "const P_ALL: u64 = 8191"
+mutate ext-not-in-all policy.fi "const P_ALL: u64 = 262143" "const P_ALL: u64 = 8191"
+mutate input-in-safe policy.fi "const P_SAFE: u64 = 244" "const P_SAFE: u64 = 131316"
+mutate input-not-in-all policy.fi "const P_ALL: u64 = 262143" "const P_ALL: u64 = 131071"
 mutate ceiling-no-clamp policy.fi "    masks[s as usize] = masks[s as usize] & ceils[s as usize]" "    masks[s as usize] = masks[s as usize]"
 mutate ceiling-ignored policy.fi "    return ceils[s as usize]
 }

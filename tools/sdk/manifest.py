@@ -52,6 +52,7 @@ PERMS = {
     "shell.contextmenu": (DECLARED, None, "the app may add entries to the Explorer/desktop right-click menu for the file types it names"),
     "tray": (DECLARED, None, "the app may show one status icon in the taskbar tray"),
     "defaults": (ENFORCED, None, "the app may ASK to become the default for a file type; the person confirms in a system dialog, never silently"),
+    "input": (ENFORCED, None, "read raw keyboards and mice and create virtual input devices (/dev/input, /dev/uinput); gamepads need no right"),
     "files.open": (IMPLICIT, "file.open", "open files through the picker; the app gets name and content, never a path"),
     "files.save": (IMPLICIT, "file.save", "save a file through the picker; the app gives name, type and content, never a path"),
     "dialog": (IMPLICIT, "dialog", "message and confirm dialogs owned by the system"),

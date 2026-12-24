@@ -9,28 +9,39 @@ LOADER = "ld-linux-x86-64.so.2"
 GUEST_DIRS = ["/lib64/", "/usr/lib/x86_64-linux-gnu/", "/opt/", "/usr/share/", "/usr/share/vulkan/", "/usr/share/vulkan/icd.d/"]
 
 
-def find_host(name):
-    for directory in LIB_DIRS:
+def find_host(name, runpath=()):
+    for directory in list(runpath) + LIB_DIRS:
         path = os.path.join(directory, name)
         if os.path.exists(path):
             return os.path.realpath(path)
     return None
 
 
+def dynamic_values(out, tag):
+    return [line.split("[")[1].split("]")[0] for line in out.splitlines() if tag in line]
+
+
 def needed(path):
+    """(library name, the RUNPATH of the object asking for it)"""
     out = subprocess.run(["readelf", "-d", path], capture_output=True, text=True).stdout
-    return [line.split("[")[1].split("]")[0] for line in out.splitlines() if "NEEDED" in line]
+    origin = os.path.dirname(path)
+    runpath = tuple(
+        directory.replace("$ORIGIN", origin)
+        for value in dynamic_values(out, "PATH)")
+        for directory in value.split(":")
+    )
+    return [(name, runpath) for name in dynamic_values(out, "(NEEDED)")]
 
 
 def closure(seeds):
     seen = {}
-    queue = list(seeds)
+    queue = [(seed, ()) for seed in seeds]
     while queue:
-        item = queue.pop()
+        item, runpath = queue.pop()
         name = os.path.basename(item)
         if name in seen:
             continue
-        real = item if os.path.isabs(item) else find_host(item)
+        real = item if os.path.isabs(item) else find_host(item, runpath)
         if not real:
             print("glibcspec: missing " + item, file=sys.stderr)
             continue
