@@ -21,10 +21,7 @@ WIN_UP="FAKE BOOTMGFW STARTED"
 
 # build_old <ref> <out.efi>: osboot from an older tree for the counter-proofs.
 build_old() {
-    mkdir "$D/base"
-    git archive "$1" boot | tar -x -C "$D/base"
-    bash tools/bootloader/build.sh "$2" "$D/base" > "$D/old-build.txt" 2>&1 || { tail -3 "$D/old-build.txt"; exit 1; }
-    rm -rf "$D/base"
+    bash tools/bootloader/build-ref.sh "$1" "$2" > "$D/old-build.txt" 2>&1 || { tail -3 "$D/old-build.txt"; exit 1; }
 }
 
 bash tools/bootloader/build.sh "$D/NEW.EFI" > "$D/build.txt" 2>&1 || { cat "$D/build.txt"; exit 1; }

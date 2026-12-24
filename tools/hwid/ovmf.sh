@@ -25,9 +25,7 @@ if [ -z "$KERNEL" ]; then
     KERNEL=$D/osum.mb
 fi
 bash tools/bootloader/build.sh "$D/NEW.EFI" > "$D/build.txt" 2>&1 || { cat "$D/build.txt"; exit 1; }
-mkdir "$D/base"
-git archive "$BASE_REF" boot | tar -x -C "$D/base"
-bash tools/bootloader/build.sh "$D/OLD.EFI" "$D/base" > "$D/old-build.txt" 2>&1 || { tail -3 "$D/old-build.txt"; exit 1; }
+bash tools/bootloader/build-ref.sh "$BASE_REF" "$D/OLD.EFI" > "$D/old-build.txt" 2>&1 || { tail -3 "$D/old-build.txt"; exit 1; }
 
 # esp <name> <efi>: one ESP with the loader at the removable-media path and the kernel at the root.
 esp() {

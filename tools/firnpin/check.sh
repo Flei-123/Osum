@@ -42,4 +42,12 @@ while IFS= read -r rel; do
     fi
 done < <(git -C "$ROOT" ls-files lib | grep '\.fi$' | sed 's#^lib/##')
 
-summary_emit "$pass" "$fail" 10
+# The kernel build does not cover the boot loaders, so a pin bump can break them unnoticed.
+LOADERS=$(mktemp -d)
+bash "$ROOT/tools/bootloader/build.sh" "$LOADERS/uefi.efi" > "$LOADERS/uefi.txt" 2>&1 \
+    && ok "UEFI boot loader builds" || { tail -8 "$LOADERS/uefi.txt"; bad "UEFI boot loader does not build"; }
+bash "$ROOT/tools/bootloader/build-bios.sh" "$LOADERS/bios" > "$LOADERS/bios.txt" 2>&1 \
+    && ok "BIOS boot loader builds" || { tail -8 "$LOADERS/bios.txt"; bad "BIOS boot loader does not build"; }
+rm -rf "$LOADERS"
+
+summary_emit "$pass" "$fail" 12

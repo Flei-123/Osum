@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# build-ref.sh <git-ref> <BOOTX64.EFI>: osboot of an older commit for counter-proofs.
+# Built with the Firn version that commit pinned: a newer compiler may reject its sources.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+REF=${1:?usage: build-ref.sh <git-ref> <BOOTX64.EFI>}
+OUT=$(realpath -m "${2:?usage: build-ref.sh <git-ref> <BOOTX64.EFI>}")
+TREE=$(mktemp -d)
+trap 'rm -rf "$TREE"' EXIT
+git -C "$ROOT" archive "$REF" boot lib firn.toolchain | tar -x -C "$TREE"
+mkdir -p "$TREE/tools/bootloader" "$TREE/tools/lib"
+cp "$ROOT/tools/bootloader/build.sh" "$TREE/tools/bootloader/"
+cp "$ROOT/tools/lib/firnenv.sh" "$TREE/tools/lib/"
+unset FIRNC FIRNC1 FIRN_VERSION
+cd "$TREE"
+bash tools/bootloader/build.sh "$OUT"
