@@ -67,6 +67,7 @@ void SDL_Quit(void);
 #define SYS_OSUM_ORIGIN 1990
 #define ORIGIN_SET 1
 #define PAD_NAME "OrientOS test pad"
+#define APP_LABEL "app:padtest"
 #define QEMU_TABLET_VENDOR 0x0627
 
 static void report(const char *check, int ok, const char *fmt, const char *detail) {
@@ -202,8 +203,8 @@ static struct udev_monitor *watch(struct udev *u, const char *subsys) {
 static int open_as(const char *path, int app_label) {
     pid_t p = fork();
     if (p == 0) {
-        if (app_label) { if (syscall(SYS_OSUM_ORIGIN, ORIGIN_SET, "app:padtest", 0) != 0) _exit(200); }
-        else if (setuid(1000) != 0) _exit(201);
+        if (app_label) { if (syscall(SYS_OSUM_ORIGIN, ORIGIN_SET, APP_LABEL, sizeof APP_LABEL - 1) != 0) _exit(200); }
+        else if (setgid(1000) != 0 || setuid(1000) != 0) _exit(201);
         int fd = open(path, O_RDONLY | O_NONBLOCK);
         _exit(fd < 0 ? errno : 0);
     }
