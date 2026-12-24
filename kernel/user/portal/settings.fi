@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.portal.Settings: the appearance namespace (light or dark), from the same theme setting the rest of
+// the desktop follows.
+profile app
+
+import std.rt
+import libc.octets
+import libc.text
+import dbus.wire
+import dbus.message
+import dbus.conn
+import xfxtheme
+
+export { handle, poll_change }
+
+const SCHEME_NO_PREFERENCE: u64 = 0
+const SCHEME_DARK: u64 = 1
+const SCHEME_LIGHT: u64 = 2
+const UNKNOWN_SCHEME: u64 = 0xFFFFFFFF
+
+static mut announced: u64 = 0xFFFFFFFF
+static mut NAMESPACE: [u8; 27] = "org.freedesktop.appearance\0"
+static mut KEY: [u8; 13] = "color-scheme\0"
+static mut E_MISSING: [u8; 38] = "org.freedesktop.portal.Error.NotFound\0"
+
+fn color_scheme() -> u64 {
+    let mode: u64 = xfxtheme.mode()
+    if mode == xfxtheme.MODE_DARK {
+        return SCHEME_DARK
+    }
+    if mode == xfxtheme.MODE_LIGHT {
+        return SCHEME_LIGHT
+    }
+    return SCHEME_NO_PREFERENCE
+}
+
+// A requested namespace matches literally or with a trailing "*"; an empty list asks for all.
+fn wanted(r: *mut wire.Reader, signature: u64) -> bool {
+    let end: u64 = wire.array_bounds(r, signature + 1)
+    var any: bool = false
+    var match_found: bool = false
+    while !(*r).failed && (*r).at < end {
+        let pattern: u64 = wire.read_string(r)
+        if pattern == 0 {
+            return false
+        }
+        any = true
+        let n: u64 = text.length(pattern)
+        let ns: u64 = (&NAMESPACE[0 as usize]) as u64
+        if n == 0 || text.equal(pattern, ns) || (octets.ld8(pattern, n - 1) == '*' as u64 && text.equal_n(pattern, ns, n - 1)) {
+            match_found = true
+        }
+    }
+    return !any || match_found
+}
+
+// ReadAll(namespaces as) -> a{sa{sv}}
+fn read_all(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var sig: [u8; 10] = "a{sa{sv}}\0"
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let include: bool = (*m).signature != 0 && wanted(&r, (*m).signature)
+    rt.buf_clear(out)
+    var outer_at: u64 = 0
+    let outer: u64 = wire.array_begin(out, 8, &outer_at)
+    if include {
+        wire.pad(out, 8)
+        wire.put_string(out, (&NAMESPACE[0 as usize]) as u64)
+        var inner_at: u64 = 0
+        let inner: u64 = wire.array_begin(out, 8, &inner_at)
+        wire.pad(out, 8)
+        wire.put_string(out, (&KEY[0 as usize]) as u64)
+        wire.variant_u32(out, color_scheme())
+        wire.array_end(out, inner_at, inner)
+    }
+    wire.array_end(out, outer_at, outer)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+// Read wraps the value in two variants (a historic quirk of the specification), ReadOne in one.
+fn read_one(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, nested: bool) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let ns: u64 = wire.read_string(&r)
+    let key: u64 = wire.read_string(&r)
+    if r.failed || !text.equal(ns, (&NAMESPACE[0 as usize]) as u64) || !text.equal(key, (&KEY[0 as usize]) as u64) {
+        conn.reply_error(c, m, (&E_MISSING[0 as usize]) as u64, (&E_MISSING[0 as usize]) as u64)
+        return
+    }
+    var sig: [u8; 2] = "v\0"
+    rt.buf_clear(out)
+    if nested {
+        wire.put_signature(out, (&sig[0 as usize]) as u64)
+    }
+    wire.variant_u32(out, color_scheme())
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) -> bool {
+    var m_all: [u8; 8] = "ReadAll\0"
+    var m_read: [u8; 5] = "Read\0"
+    var m_one: [u8; 8] = "ReadOne\0"
+    if text.equal((*m).member, (&m_all[0 as usize]) as u64) {
+        read_all(c, m, out)
+    } else if text.equal((*m).member, (&m_read[0 as usize]) as u64) {
+        read_one(c, m, out, true)
+    } else if text.equal((*m).member, (&m_one[0 as usize]) as u64) {
+        read_one(c, m, out, false)
+    } else {
+        return false
+    }
+    return true
+}
+
+// Emits SettingChanged when the theme moved since the last look.
+fn poll_change(c: *mut conn.Conn, out: *mut rt.Buf) {
+    let now: u64 = color_scheme()
+    let before: u64 = announced
+    announced = now
+    if before == UNKNOWN_SCHEME || before == now {
+        return
+    }
+    var path: [u8; 32] = "/org/freedesktop/portal/desktop\0"
+    var iface: [u8; 32] = "org.freedesktop.portal.Settings\0"
+    var member: [u8; 15] = "SettingChanged\0"
+    var sig: [u8; 4] = "ssv\0"
+    rt.buf_clear(out)
+    wire.put_string(out, (&NAMESPACE[0 as usize]) as u64)
+    wire.put_string(out, (&KEY[0 as usize]) as u64)
+    wire.variant_u32(out, now)
+    conn.signal(c, 0, (&path[0 as usize]) as u64, (&iface[0 as usize]) as u64, (&member[0 as usize]) as u64, (&sig[0 as usize]) as u64, out)
+}

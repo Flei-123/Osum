@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// D-Bus message header: parse a received message, build an outgoing one.
+profile app
+
+import std.rt
+import libc.octets
+import dbus.wire
+
+export { Message, Header, frame_length, parse, build, header, KIND_CALL, KIND_RETURN, KIND_ERROR, KIND_SIGNAL, FLAG_NO_REPLY, FIXED_BYTES, MAX_MESSAGE }
+
+const KIND_CALL: u64 = 1
+const KIND_RETURN: u64 = 2
+const KIND_ERROR: u64 = 3
+const KIND_SIGNAL: u64 = 4
+const FLAG_NO_REPLY: u64 = 1
+const FIXED_BYTES: u64 = 16
+// Larger messages are a protocol error for this service (the specification allows 128 MiB, no caller needs it).
+const MAX_MESSAGE: u64 = 1048576
+
+const LITTLE_ENDIAN: u64 = 'l' as u64
+const PROTOCOL_VERSION: u64 = 1
+const FIELD_PATH: u64 = 1
+const FIELD_INTERFACE: u64 = 2
+const FIELD_MEMBER: u64 = 3
+const FIELD_ERROR_NAME: u64 = 4
+const FIELD_REPLY_SERIAL: u64 = 5
+const FIELD_DESTINATION: u64 = 6
+const FIELD_SENDER: u64 = 7
+const FIELD_SIGNATURE: u64 = 8
+
+// String fields are addresses of NUL-terminated text, 0 = absent.
+struct Message {
+    kind: u64,
+    flags: u64,
+    serial: u64,
+    reply_serial: u64,
+    path: u64,
+    interface: u64,
+    member: u64,
+    error_name: u64,
+    destination: u64,
+    sender: u64,
+    signature: u64,
+    body: u64,
+    body_len: u64,
+}
+
+struct Header {
+    kind: u64,
+    serial: u64,
+    reply_serial: u64,
+    path: u64,
+    interface: u64,
+    member: u64,
+    error_name: u64,
+    destination: u64,
+    signature: u64,
+}
+
+fn header(kind: u64) -> Header {
+    return Header { kind: kind, serial: 0, reply_serial: 0, path: 0, interface: 0, member: 0, error_name: 0, destination: 0, signature: 0 }
+}
+
+fn round8(v: u64) -> u64 {
+    return (v + 7) / 8 * 8
+}
+
+// Total length of the message that starts at `p` once FIXED_BYTES are there; 0 = not a message we accept.
+fn frame_length(p: u64) -> u64 {
+    if octets.ld8(p, 0) != LITTLE_ENDIAN || octets.ld8(p, 3) != PROTOCOL_VERSION {
+        return 0
+    }
+    var r: wire.Reader = wire.reader(p, FIXED_BYTES)
+    r.at = 4
+    let body_len: u64 = wire.read_u32(&r)
+    r.at = 12
+    let fields_len: u64 = wire.read_u32(&r)
+    let total: u64 = FIXED_BYTES + round8(fields_len) + body_len
+    return if total > MAX_MESSAGE { 0 } else { total }
+}
+
+fn take_field(m: *mut Message, r: *mut wire.Reader, code: u64) {
+    let sig: u64 = wire.read_signature(r)
+    if sig == 0 {
+        return
+    }
+    if code == FIELD_REPLY_SERIAL {
+        (*m).reply_serial = wire.read_u32(r)
+    } else if code == FIELD_SIGNATURE {
+        (*m).signature = wire.read_signature(r)
+    } else if code == FIELD_PATH {
+        (*m).path = wire.read_string(r)
+    } else if code == FIELD_INTERFACE {
+        (*m).interface = wire.read_string(r)
+    } else if code == FIELD_MEMBER {
+        (*m).member = wire.read_string(r)
+    } else if code == FIELD_ERROR_NAME {
+        (*m).error_name = wire.read_string(r)
+    } else if code == FIELD_DESTINATION {
+        (*m).destination = wire.read_string(r)
+    } else if code == FIELD_SENDER {
+        (*m).sender = wire.read_string(r)
+    } else {
+        let _next: u64 = wire.skip_value(r, sig)
+    }
+}
+
+// `p`/`n` must hold exactly one message as sized by frame_length.
+fn parse(p: u64, n: u64, m: *mut Message) -> bool {
+    var r: wire.Reader = wire.reader(p, n)
+    let _endian: u64 = wire.read_byte(&r)
+    (*m).kind = wire.read_byte(&r)
+    (*m).flags = wire.read_byte(&r)
+    let _version: u64 = wire.read_byte(&r)
+    (*m).body_len = wire.read_u32(&r)
+    (*m).serial = wire.read_u32(&r)
+    let fields_end: u64 = wire.read_u32(&r) + r.at
+    while !r.failed && r.at < fields_end {
+        wire.align_read(&r, 8)
+        let code: u64 = wire.read_byte(&r)
+        take_field(m, &r, code)
+    }
+    wire.align_read(&r, 8)
+    (*m).body = p + r.at
+    return !r.failed && (*m).body_len <= n - r.at
+}
+
+fn put_field(b: *mut rt.Buf, code: u64, type_code: u64, value: u64) {
+    if value == 0 {
+        return
+    }
+    wire.pad(b, 8)
+    wire.put_byte(b, code)
+    var sig: [u8; 2] = [0 as u8; 2]
+    sig[0] = type_code as u8
+    wire.put_signature(b, (&sig[0 as usize]) as u64)
+    if type_code == 'g' as u64 {
+        wire.put_signature(b, value)
+    } else {
+        wire.put_string(b, value)
+    }
+}
+
+fn put_reply_serial(b: *mut rt.Buf, value: u64) {
+    if value == 0 {
+        return
+    }
+    var sig: [u8; 2] = "u\0"
+    wire.pad(b, 8)
+    wire.put_byte(b, FIELD_REPLY_SERIAL)
+    wire.put_signature(b, (&sig[0 as usize]) as u64)
+    wire.put_u32(b, value)
+}
+
+// Writes header `h` and the already marshalled `body` into `out`.
+fn build(out: *mut rt.Buf, h: *mut Header, body: *mut rt.Buf) {
+    rt.buf_clear(out)
+    wire.put_byte(out, LITTLE_ENDIAN)
+    wire.put_byte(out, (*h).kind)
+    wire.put_byte(out, 0)
+    wire.put_byte(out, PROTOCOL_VERSION)
+    wire.put_u32(out, rt.buf_len(body) as u64)
+    wire.put_u32(out, (*h).serial)
+    var length_at: u64 = 0
+    let start: u64 = wire.array_begin(out, 8, &length_at)
+    put_field(out, FIELD_PATH, 'o' as u64, (*h).path)
+    put_field(out, FIELD_INTERFACE, 's' as u64, (*h).interface)
+    put_field(out, FIELD_MEMBER, 's' as u64, (*h).member)
+    put_field(out, FIELD_ERROR_NAME, 's' as u64, (*h).error_name)
+    put_reply_serial(out, (*h).reply_serial)
+    put_field(out, FIELD_DESTINATION, 's' as u64, (*h).destination)
+    put_field(out, FIELD_SIGNATURE, 'g' as u64, (*h).signature)
+    wire.array_end(out, length_at, start)
+    wire.pad(out, 8)
+    rt.buf_push_bytes(out, rt.buf_ptr(body), rt.buf_len(body))
+}
