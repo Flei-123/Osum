@@ -1,4 +1,5 @@
 
+import sched.rlimit
 import drv.evdev.evgone
 import lib.kstate
 import lib.kstate.ksfs
@@ -49,7 +50,7 @@ export {
     open_mnt, open_set_mnt, open_settle, open_owner, open_set_owner,
     fd_handle, fd_rights, fd_may, fd_arg, fd_check, fd_set_rights, fd_pass,
     rights_of_open,
-    MAX_FD, MAX_OPEN, MAX_PIPES, PIPE_CAP, CON_IN, CON_OUT, CON_ERR, open_count, open_cap
+    MAX_FD, MAX_OPEN, MAX_PIPES, PIPE_CAP, CON_IN, CON_OUT, CON_ERR, open_count, open_cap, fd_limit
 }
 
 const OF_BYTES: u64 = 64
@@ -369,21 +370,29 @@ fn fd_alloc(state: u64, task0: u64, from: u64) -> u64 {
         return MAX_FD
     }
     let task: u64 = owner(state, task0)
+    let limit: u64 = fd_limit(task0)
     let flags: u64 = fdlock.enter(state)
     var fd: u64 = from
-    while fd < MAX_FD && slot_get(task, fd) != 0 {
+    while fd < limit && slot_get(task, fd) != 0 {
         fd = fd + 1
     }
-    if fd < MAX_FD {
-        if fdspace.fd_ensure(state, task, fd) {
-            slot_set(task, fd, FD_RESERVED)
-            high_raise(state, task, fd + 1)
-        } else {
-            fd = MAX_FD
-        }
+    if fd < limit && fdspace.fd_ensure(state, task, fd) {
+        slot_set(task, fd, FD_RESERVED)
+        high_raise(state, task, fd + 1)
+    } else {
+        fd = MAX_FD
     }
     fdlock.leave(state, flags)
     return fd
+}
+
+// Descriptor numbers a task may use: its RLIMIT_NOFILE.
+fn fd_limit(task: u64) -> u64 {
+    let limit: u64 = rlimit.soft(task, rlimit.NOFILE)
+    if limit > MAX_FD {
+        return MAX_FD
+    }
+    return limit
 }
 
 fn init_task(state: u64, task: u64) {

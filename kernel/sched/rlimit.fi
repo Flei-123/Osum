@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Resource limits (Linux numbering): the one place that knows the defaults, the values a process set, and who inherits them.
+// A task keeps them in its extension record: a mask of the resources it set, then one (soft, hard) pair per resource.
+
+import lib.kstate
+import lib.kstate.ksproc
+import sched.taskconst
+import sched.taskext
+import sched.taskfamily
+import sched.taskslot
+import sched.proc.procbase
+
+export { RESOURCES, STACK, CORE, NPROC, NOFILE, MEMLOCK, SIGPENDING, MSGQUEUE, INFINITY, soft, hard, set, inherit }
+
+const RESOURCES: u64 = 16
+const STACK: u64 = 3
+const CORE: u64 = 4
+const NPROC: u64 = 6
+const NOFILE: u64 = 7
+const MEMLOCK: u64 = 8
+const SIGPENDING: u64 = 11
+const MSGQUEUE: u64 = 12
+const INFINITY: u64 = 0xFFFFFFFFFFFFFFFF
+
+// Linux starts processes with 1024 descriptors and lets them raise that to the hard limit.
+const NOFILE_SOFT: u64 = 1024
+const MEMLOCK_BYTES: u64 = 65536
+const SIGPENDING_MAX: u64 = 1024
+const MSGQUEUE_BYTES: u64 = 819200
+
+fn pair(task: u64, res: u64) -> u64 {
+    return taskext.RLIMITS + 8 + res * 16
+}
+
+fn is_set(task: u64, res: u64) -> bool {
+    return (taskext.get(task, taskext.RLIMITS) & (1 << res)) != 0
+}
+
+fn default_hard(res: u64) -> u64 {
+    if res == CORE {
+        return 0
+    }
+    if res == NPROC {
+        return ksproc.MAX_TASKS
+    }
+    if res == NOFILE {
+        return ksproc.MAX_FD
+    }
+    if res == MEMLOCK {
+        return MEMLOCK_BYTES
+    }
+    if res == SIGPENDING {
+        return SIGPENDING_MAX
+    }
+    if res == MSGQUEUE {
+        return MSGQUEUE_BYTES
+    }
+    return INFINITY
+}
+
+fn default_soft(res: u64) -> u64 {
+    if res == STACK {
+        return procbase.STACK_RLIMIT
+    }
+    if res == NOFILE {
+        return NOFILE_SOFT
+    }
+    return default_hard(res)
+}
+
+fn soft(task: u64, res: u64) -> u64 {
+    if is_set(task, res) {
+        return taskext.get(task, pair(task, res))
+    }
+    return default_soft(res)
+}
+
+fn hard(task: u64, res: u64) -> u64 {
+    if is_set(task, res) {
+        return taskext.get(task, pair(task, res) + 8)
+    }
+    return default_hard(res)
+}
+
+fn set_task(task: u64, res: u64, cur: u64, max: u64) {
+    taskext.set(task, pair(task, res), cur)
+    taskext.set(task, pair(task, res) + 8, max)
+    taskext.set(task, taskext.RLIMITS, taskext.get(task, taskext.RLIMITS) | (1 << res))
+}
+
+// Limits belong to the process: every thread of it gets the new value.
+fn set(state: u64, me: u64, res: u64, cur: u64, max: u64) {
+    let process: u64 = taskfamily.process_of(state, me)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var t: u64 = 0
+    while t < n {
+        if taskslot.tget(state, t, taskconst.T_STATE) != taskconst.S_FREE && taskfamily.process_of(state, t) == process {
+            set_task(t, res, cur, max)
+        }
+        t = t + 1
+    }
+}
+
+// A new task starts with its creator's limits; this also wipes what the previous owner of the slot left behind.
+fn inherit(child: u64, parent: u64) {
+    var o: u64 = 0
+    while o < 8 + RESOURCES * 16 {
+        taskext.set(child, taskext.RLIMITS + o, taskext.get(parent, taskext.RLIMITS + o))
+        o = o + 8
+    }
+}
