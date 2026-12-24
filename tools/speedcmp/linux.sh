@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 . tools/speedcmp/common.sh
 OUT=${1:?outdir}; BENCH=${2:?bench binary}; IMG=${3:?debian qcow2}
 LINUX_DRIVE=${LINUX_DRIVE:-ahci}
+# Extra boot words, e.g. mitigations=off: Osum has no Spectre mitigations, so the default run is not like for like.
+LINUX_WORDS=${LINUX_WORDS:-}
 mkdir -p "$OUT"
 LIBC=$(resolve_musl_libc) || { echo "linux: no musl libc.so" >&2; exit 1; }
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -52,7 +54,7 @@ drive_args "$LINUX_DRIVE" "$W/root.ext4" ,snapshot=on || exit 1
 CPU_FAIL=0
 for i in $(seq 1 "$SPEED_RUNS"); do
     timeout "$SPEED_BOOT_TIMEOUT" qemu-system-x86_64 "${SPEED_KVM[@]}" -smp "$SPEED_SMP" -m "$SPEED_MEM" -kernel "$W/vmlinuz" -initrd "$W/initrd" \
-        -append "root=$DRIVE_ROOT rw rootfstype=ext4 console=ttyS0 quiet panic=1 init=/usr/bin/speedinit" \
+        -append "root=$DRIVE_ROOT rw rootfstype=ext4 console=ttyS0 quiet panic=1 init=/usr/bin/speedinit${LINUX_WORDS:+ $LINUX_WORDS}" \
         "${DRIVE_ARGS[@]}" -display none -no-reboot -nographic -serial "file:$OUT/linux-$i.raw" -monitor none -net none > /dev/null 2>&1
     echo "linux run $i rc=$?" >&2
     grep -a '^S ' "$OUT/linux-$i.raw" | tr -d '\r' > "$OUT/linux-$i.txt"
