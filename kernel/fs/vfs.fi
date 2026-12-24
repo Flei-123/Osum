@@ -25,7 +25,7 @@ export {
     init, ready, mount_root, mount_at, umount_path, umount_index,
     mount_for, node_for, node_from_hit, node_for_nofollow, node_for_nofollow_in, node_for_in, resolve, ops_of,
     v_readdir, v_attr, v_read, v_write, v_create, v_unlink, v_rename,
-    v_trunc, can, rdonly, root_node, type_of, all_mode,
+    v_trunc, can, rdonly, root_node, type_of, pseudo_magic, all_mode,
     MAX_MNT, cache_words, cache_shrink, caches_up, page_cached
 }
 
@@ -35,6 +35,9 @@ const WRITE_THROUGH_MAX: u64 = 262144
 const PCACHE_LOW_FRAMES: u64 = 4096
 const PCACHE_SHRINK_BATCH: u64 = 64
 const PCACHE_LOW_RESERVE: u64 = 512
+const SYSFS_MAGIC: u64 = 0x62656572
+const PROC_MAGIC: u64 = 0x9FA0
+const TMPFS_MAGIC: u64 = 0x01021994
 
 fn ops_of(t: u64) -> vfsops.Ops {
     if t == vfsops.FS_PROC && fsreg.proc_installed() {
@@ -203,6 +206,21 @@ fn namespace_changed(state: u64) {
 
 fn type_of(state: u64, m: u64) -> u64 {
     return mnt.fstype(state, m)
+}
+
+// Linux f_type of the kernel-generated trees (0: an ordinary mount). libudev refuses a /sys path without SYSFS_MAGIC.
+fn pseudo_magic(state: u64, m: u64) -> u64 {
+    if m >= MAX_MNT || mnt.fstype(state, m) != vfsops.FS_PROC {
+        return 0
+    }
+    let dev: u64 = mnt.dev(state, m)
+    if dev == 1 {
+        return SYSFS_MAGIC
+    }
+    if dev == 2 {
+        return TMPFS_MAGIC
+    }
+    return PROC_MAGIC
 }
 
 fn root_node(state: u64, m: u64) -> u64 {
@@ -662,6 +680,8 @@ fn mount_at(state: u64, fstype: u64, dev: u64, first: u64, blocks: u64,
         r = fsreg.proc_node_root(state)
         if dev == 1 {
             r = fsreg.proc_sfs_root(state)
+        } else if dev == 2 {
+            r = fsreg.proc_udev_root(state)
         }
     } else if fstype == vfsops.FS_DEV {
         r = fsreg.dev_node_root(state)

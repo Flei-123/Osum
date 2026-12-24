@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Reconciles the registry with the hardware and the virtual input devices: whatever a source reports and is not
+// registered gets added (and announced), whatever nobody reports any more is announced and removed. Boot,
+// USB hotplug and uinput call sync(); this file is the only place that knows where devices come from.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import arch.cpu
+import sync.atomic
+import sched.sched
+import devmodel.devtext
+import devmodel.devreg
+import devmodel.devattr
+import devmodel.devattr_bus
+import devmodel.devattr_class
+import devmodel.devuevent
+import bus.pci
+import usb.usb.usbbase
+import usb.usb.usbdevenum
+import drv.gpu.vgpu.vgpu
+import drv.evdev.evdev
+import drv.evdev.evsrc
+import drv.evdev.evgone
+import drv.evdev.uinput
+import drv.hid.ps2m
+import net.netdev
+import net.netlink
+import block.blk
+import acpi.acpiev
+import acpi.acpibl
+import pwr.pwr
+import diag.hwid
+
+export { enter, leave, boot, refresh, sync, idle, EVENT_KEY }
+
+const EVENT_KEY: u64 = 0x100000000 // marks an eventN record among the input keys
+const REFRESH_TICKS: u64 = 100
+
+const CLASS_SERIAL_BUS: u64 = 0x0C
+const SUB_USB_HC: u64 = 0x03
+const CLASS_MULTIMEDIA: u64 = 0x04
+const SUB_HDA: u64 = 0x03
+const CLASS_DISPLAY: u64 = 3
+const SUB_VGA: u64 = 0
+const SUB_OTHER_DISPLAY: u64 = 0x80
+const ANY_PROGIF: u64 = 0x100
+const DRM_MAJOR: u64 = 226
+const DRM_RENDER_MINOR: u64 = 128
+const INPUT_MAJOR: u64 = 13
+const EVENT_MINOR_BASE: u64 = 64
+const MISC_MAJOR: u64 = 10
+const UINPUT_MINOR: u64 = 223
+
+static mut name_buf: [u8; 32] = [0 as u8; 32]
+static mut dev_buf: [u8; 32] = [0 as u8; 32]
+static mut booted: u64 = 0
+static mut last_tick: u64 = 0
+
+static mut n_card: [u8; 6] = "card0\0"
+static mut n_render: [u8; 11] = "renderD128\0"
+static mut n_dri_card: [u8; 10] = "dri/card0\0"
+static mut n_dri_render: [u8; 15] = "dri/renderD128\0"
+static mut n_lo: [u8; 3] = "lo\0"
+static mut n_eth: [u8; 5] = "eth0\0"
+static mut n_hda: [u8; 4] = "hda\0"
+static mut n_hdb: [u8; 4] = "hdb\0"
+static mut n_ram: [u8; 5] = "ram0\0"
+static mut n_nvme: [u8; 6] = "nvme0\0"
+static mut n_usb: [u8; 5] = "usb0\0"
+static mut n_sda: [u8; 4] = "sda\0"
+static mut n_bat: [u8; 5] = "BAT0\0"
+static mut n_ac: [u8; 3] = "AC\0"
+static mut n_backlight: [u8; 12] = "acpi_video0\0"
+static mut n_hwmon: [u8; 7] = "hwmon0\0"
+static mut n_dmi: [u8; 3] = "id\0"
+static mut n_uinput: [u8; 7] = "uinput\0"
+static mut n_input: [u8; 6] = "input\0"
+static mut n_event: [u8; 6] = "event\0"
+static mut n_event_dev: [u8; 12] = "input/event\0"
+static mut n_empty: [u8; 1] = "\0"
+
+fn enter(state: u64) -> u64 {
+    let flags: u64 = sched.irq_save()
+    atomic.lock_take(state, atomic.L_PROC, cpu.here(state))
+    return flags
+}
+
+fn leave(state: u64, flags: u64) {
+    atomic.lock_give(state, atomic.L_PROC)
+    sched.irq_restore(flags)
+}
+
+fn name() -> u64 {
+    return (&name_buf[0]) as u64
+}
+
+// prefix + decimal number, e.g. "event" 3
+fn numbered(out: u64, prefix: u64, n: u64) -> u64 {
+    devtext.begin(out, 31, 0)
+    devtext.str(prefix)
+    devtext.num(n)
+    devtext.eol()
+    return out
+}
+
+// Marks the record as still there, or registers and announces it.
+fn present(state: u64, s: u64, parent: u64, k: u64, nm: u64, devname: u64, ma: u64, mi: u64, a: u64) -> u64 {
+    let have: u64 = devreg.find(s, k)
+    if have != 0 {
+        devreg.set_seen(have, true)
+        return have
+    }
+    let d: u64 = devreg.add(s, parent, k, nm, devname, ma, mi, a)
+    if d != 0 {
+        devattr.populate(state, d)
+        devuevent.announce(state, devuevent.ACT_ADD, d)
+    }
+    return d
+}
+
+fn virtual_device(state: u64, s: u64, k: u64, nm: u64, a: u64) -> u64 {
+    return present(state, s, 0, k, nm, (&n_empty[0]) as u64, 0, 0, a)
+}
+
+fn pci_name(state: u64, i: u64) -> u64 {
+    let bdf: u64 = pci.get(state, i, pci.E_BDF)
+    devtext.begin(name(), 31, 0)
+    devtext.hex(0, 4)
+    devtext.ch(58)
+    devtext.hex(pci.bdf_bus(bdf), 2)
+    devtext.ch(58)
+    devtext.hex(pci.bdf_dev(bdf), 2)
+    devtext.ch(46)
+    devtext.hex(pci.bdf_fn(bdf), 1)
+    devtext.eol()
+    return name()
+}
+
+fn sync_pci(state: u64) {
+    var i: u64 = 0
+    while i < pci.count(state) && i < pci.MAX_DEV {
+        let key: u64 = pci.get(state, i, pci.E_BDF) + 1
+        let nm: u64 = pci_name(state, i)
+        let _d: u64 = present(state, devreg.SUB_PCI, 0, key, nm, (&n_empty[0]) as u64, 0, 0, i)
+        i = i + 1
+    }
+}
+
+// The registry record of the first PCI function of this class (0 = none).
+fn pci_record(state: u64, class: u64, sub: u64, progif: u64) -> u64 {
+    let i: u64 = pci.find_class(state, class, sub, progif)
+    if i >= pci.MAX_DEV {
+        return 0
+    }
+    return devreg.find(devreg.SUB_PCI, pci.get(state, i, pci.E_BDF) + 1)
+}
+
+fn usb_used(state: u64, i: u64) -> bool {
+    return usbdevenum.dg(state, i, usbbase.D_USED) != 0 && usbdevenum.dg(state, i, usbbase.D_VID) != 0
+}
+
+// The first table entry of the same physical device (composite devices take one entry per interface).
+fn usb_first(state: u64, i: u64) -> u64 {
+    var k: u64 = 0
+    while k < i {
+        if usb_used(state, k) && usbdevenum.dg(state, k, usbbase.D_SLOT) == usbdevenum.dg(state, i, usbbase.D_SLOT) {
+            return k
+        }
+        k = k + 1
+    }
+    return i
+}
+
+// "1-<root port>[.<hub port>...]", as Linux names a device by where it is plugged.
+fn usb_path(state: u64, i: u64) {
+    devtext.ch(49)
+    devtext.ch(45)
+    devtext.num(usbdevenum.dg(state, i, usbbase.D_PORT))
+    var route: u64 = usbdevenum.dg(state, i, usbbase.D_ROUTE)
+    while route != 0 {
+        devtext.ch(46)
+        devtext.num(route & 15)
+        route = route >> 4
+    }
+}
+
+fn usb_entry(state: u64, i: u64, controller: u64) {
+    let first: u64 = usb_first(state, i)
+    devtext.begin(name(), 31, 0)
+    usb_path(state, first)
+    devtext.eol()
+    let slot: u64 = usbdevenum.dg(state, i, usbbase.D_SLOT)
+    let dev: u64 = present(state, devreg.SUB_USB, controller, slot, name(), (&n_empty[0]) as u64, 0, 0, first)
+    if dev == 0 {
+        return
+    }
+    devtext.begin(name(), 31, 0)
+    usb_path(state, first)
+    devtext.ch(58)
+    devtext.ch(49)
+    devtext.ch(46)
+    devtext.num(usbdevenum.dg(state, i, usbbase.D_IFACE))
+    devtext.eol()
+    let _if: u64 = present(state, devreg.SUB_USB, dev, devattr_bus.USB_INTERFACE_KEY + i, name(), (&n_empty[0]) as u64, 0, 0, i)
+}
+
+fn sync_usb(state: u64) {
+    let controller: u64 = pci_record(state, CLASS_SERIAL_BUS, SUB_USB_HC, ANY_PROGIF)
+    var i: u64 = 0
+    while i < usbbase.MAX_DEV {
+        if usb_used(state, i) {
+            usb_entry(state, i, controller)
+        }
+        i = i + 1
+    }
+}
+
+fn display_pci(state: u64) -> u64 {
+    var i: u64 = pci.MAX_DEV
+    if vgpu.usable(state) {
+        i = pci.find_bdf(state, vgpu.bdf(state))
+    }
+    if i >= pci.MAX_DEV {
+        i = pci.find_class(state, CLASS_DISPLAY, SUB_VGA, ANY_PROGIF)
+    }
+    if i >= pci.MAX_DEV {
+        i = pci.find_class(state, CLASS_DISPLAY, SUB_OTHER_DISPLAY, ANY_PROGIF)
+    }
+    if i >= pci.MAX_DEV {
+        return 0
+    }
+    return devreg.find(devreg.SUB_PCI, pci.get(state, i, pci.E_BDF) + 1)
+}
+
+fn sync_drm(state: u64) {
+    let card: u64 = display_pci(state)
+    if card == 0 {
+        return
+    }
+    let _c: u64 = present(state, devreg.SUB_DRM, card, 1, (&n_card[0]) as u64, (&n_dri_card[0]) as u64, DRM_MAJOR, 0, 0)
+    let _r: u64 = present(state, devreg.SUB_DRM, card, 2, (&n_render[0]) as u64, (&n_dri_render[0]) as u64, DRM_MAJOR, DRM_RENDER_MINOR, 0)
+}
+
+fn sync_net(state: u64) {
+    let _l: u64 = virtual_device(state, devreg.SUB_NET, 1, (&n_lo[0]) as u64, netlink.IF_INDEX)
+    if netdev.present(state) {
+        let _e: u64 = virtual_device(state, devreg.SUB_NET, 2, (&n_eth[0]) as u64, netlink.IF_INDEX)
+    }
+}
+
+// Block numbers as Linux assigns them; devfs reports the same for stat().
+fn disk(state: u64, dev: u64, nm: u64, ma: u64, mi: u64) {
+    if blk.blocks_on(state, dev) == 0 {
+        return
+    }
+    let _d: u64 = present(state, devreg.SUB_BLOCK, 0, dev + 1, nm, nm, ma, mi, dev)
+}
+
+fn sync_block(state: u64) {
+    disk(state, blk.DEV_ATA, (&n_hda[0]) as u64, 3, 0)
+    disk(state, blk.DEV_ATA1, (&n_hdb[0]) as u64, 3, 64)
+    disk(state, blk.DEV_RAM, (&n_ram[0]) as u64, 1, 0)
+    disk(state, blk.DEV_NVME, (&n_nvme[0]) as u64, 259, 0)
+    disk(state, blk.DEV_USB, (&n_usb[0]) as u64, 8, 16)
+    disk(state, blk.DEV_AHCI, (&n_sda[0]) as u64, 8, 0)
+}
+
+fn sync_platform(state: u64) {
+    let hda: u64 = pci_record(state, CLASS_MULTIMEDIA, SUB_HDA, ANY_PROGIF)
+    if hda != 0 {
+        let _s: u64 = present(state, devreg.SUB_SOUND, hda, 1, (&n_card[0]) as u64, (&n_empty[0]) as u64, 0, 0, 0)
+    }
+    if acpiev.batt_present(state) {
+        let _b: u64 = virtual_device(state, devreg.SUB_POWER, 1, (&n_bat[0]) as u64, devattr_class.POWER_BATTERY)
+        let _a: u64 = virtual_device(state, devreg.SUB_POWER, 2, (&n_ac[0]) as u64, devattr_class.POWER_MAINS)
+    }
+    if acpibl.present() {
+        let _l: u64 = virtual_device(state, devreg.SUB_BACKLIGHT, 1, (&n_backlight[0]) as u64, 0)
+    }
+    if pwr.temp_ok(state) {
+        let _h: u64 = virtual_device(state, devreg.SUB_HWMON, 1, (&n_hwmon[0]) as u64, 0)
+    }
+    if hwid.ok(state) {
+        let _d: u64 = virtual_device(state, devreg.SUB_DMI, 1, (&n_dmi[0]) as u64, 0)
+    }
+}
+
+fn input_device(state: u64, e: u64) {
+    let key: u64 = (evdev.gen(e) << 8) | e
+    let parent: u64 = virtual_device(state, devreg.SUB_INPUT, key, numbered(name(), (&n_input[0]) as u64, evdev.serial(e)), e)
+    if parent == 0 {
+        return
+    }
+    let nm: u64 = numbered(name(), (&n_event[0]) as u64, e - 1)
+    let devname: u64 = numbered((&dev_buf[0]) as u64, (&n_event_dev[0]) as u64, e - 1)
+    let _v: u64 = present(state, devreg.SUB_INPUT, parent, key | EVENT_KEY, nm, devname, INPUT_MAJOR, EVENT_MINOR_BASE + e - 1, e)
+}
+
+fn sync_input(state: u64) {
+    evsrc.make_keyboard()
+    if ps2m.present(state) {
+        evsrc.make_pointer()
+    }
+    var e: u64 = 1
+    while e <= evdev.MAX_DEV {
+        if evdev.live(e) {
+            input_device(state, e)
+        }
+        e = e + 1
+    }
+    let _u: u64 = present(state, devreg.SUB_MISC, 0, 1, (&n_uinput[0]) as u64, (&n_uinput[0]) as u64, MISC_MAJOR, UINPUT_MINOR, 0)
+}
+
+fn has_child(d: u64) -> bool {
+    var c: u64 = 1
+    while c <= devreg.MAX_DEV {
+        if devreg.used(c) && devreg.parent_of(c) == d {
+            return true
+        }
+        c = c + 1
+    }
+    return false
+}
+
+// Children first, so every remove event still has its parent path.
+fn drop_unseen(state: u64) {
+    var again: bool = true
+    while again {
+        again = false
+        var d: u64 = 1
+        while d <= devreg.MAX_DEV {
+            if devreg.used(d) && !devreg.seen(d) && !has_child(d) {
+                devuevent.announce(state, devuevent.ACT_REMOVE, d)
+                devreg.remove(d)
+                again = true
+            }
+            d = d + 1
+        }
+    }
+}
+
+fn reconcile(state: u64) {
+    var d: u64 = 1
+    while d <= devreg.MAX_DEV {
+        if devreg.used(d) {
+            devreg.set_seen(d, false)
+        }
+        d = d + 1
+    }
+    sync_pci(state)
+    sync_usb(state)
+    sync_drm(state)
+    sync_net(state)
+    sync_block(state)
+    sync_platform(state)
+    sync_input(state)
+    drop_unseen(state)
+}
+
+// Takes the lock itself; wakes pollers of uevent sockets after releasing it.
+fn sync(state: u64) {
+    if booted == 0 {
+        return
+    }
+    let before: u64 = devreg.seqnum()
+    let flags: u64 = enter(state)
+    reconcile(state)
+    leave(state, flags)
+    if devreg.seqnum() != before {
+        sched.poll_kick(state)
+    }
+}
+
+// Once, after the drivers are up and before user space: the initial population.
+fn boot(state: u64) {
+    let flags: u64 = enter(state)
+    devreg.init()
+    booted = 1
+    reconcile(state)
+    leave(state, flags)
+}
+
+// For state that changes without telling anybody (battery, a disk that appeared): at most once a second.
+fn refresh(state: u64) {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if booted != 0 && now - last_tick >= REFRESH_TICKS {
+        last_tick = now
+        sync(state)
+    }
+}
+
+// From the idle loop: releases what closed descriptors left behind (see drv/evdev/evgone.fi).
+fn idle(state: u64) {
+    let readers: u64 = evgone.take_clients()
+    let builders: u64 = evgone.take_uinputs()
+    if readers == 0 && builders == 0 {
+        return
+    }
+    var h: u64 = 1
+    while h < 64 {
+        if (readers & (1 << h)) != 0 {
+            evdev.close(state, h)
+        }
+        if (builders & (1 << h)) != 0 {
+            uinput.close(state, h)
+        }
+        h = h + 1
+    }
+    sync(state)
+}

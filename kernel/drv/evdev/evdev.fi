@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Linux evdev core: input devices (capability bitmaps, current state) and one event ring per open descriptor.
+// Producers run in interrupt and task context on any CPU, so every entry point takes the same irq-safe lock.
+// User memory is not touched here (sys/sysinput.fi does that).
+profile kernel
+
+import lib.kstate
+import mm.mmframe
+import sync.atomic
+import sched.sched
+import sched.time
+
+export {
+    MAX_DEV, EVENT_BYTES, NAME_MAX,
+    EV_SYN, EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_SW, EV_LED, EV_FF, B_PROP, WORDS,
+    I_BUS, I_VENDOR, I_PRODUCT, I_VERSION,
+    create, destroy, publish, live, gen, name_of, set_name, id_get, id_set, serial,
+    set_bit, has_bit, word, abs_get, abs_set, state_word,
+    emit, sync_report, open, close, pending, take, grab, revoke, set_clock, client_dev, gone
+}
+
+const MAX_DEV: u64 = 16
+const MAX_CLIENT: u64 = 24
+const NAME_MAX: u64 = 80
+const WORDS: u64 = 12 // 768 bits: KEY_MAX is 0x2ff
+
+const EV_SYN: u64 = 0
+const EV_KEY: u64 = 1
+const EV_REL: u64 = 2
+const EV_ABS: u64 = 3
+const EV_MSC: u64 = 4
+const EV_SW: u64 = 5
+const EV_LED: u64 = 0x11
+const EV_FF: u64 = 0x15
+const B_PROP: u64 = 0x1F // pseudo type: the INPUT_PROP_* bitmap
+const SYN_DROPPED: u64 = 3
+
+const I_BUS: u64 = 0
+const I_VENDOR: u64 = 1
+const I_PRODUCT: u64 = 2
+const I_VERSION: u64 = 3
+
+const EVENT_BYTES: u64 = 24
+const RING_HEAD: u64 = 64
+const RING_SLOTS: u64 = 168 // (4096 - RING_HEAD) / EVENT_BYTES
+const ABS_AXES: u64 = 64
+const ABS_FIELDS: u64 = 6 // value, minimum, maximum, fuzz, flat, resolution
+const BITMAPS: u64 = 9
+
+const D_FREE: u64 = 0
+const D_SETUP: u64 = 1
+const D_LIVE: u64 = 2
+
+static mut d_state: [u64; 16] = [0 as u64; 16]
+static mut d_gen: [u64; 16] = [0 as u64; 16]
+static mut d_serial: [u64; 16] = [0 as u64; 16]
+static mut d_grab: [u64; 16] = [0 as u64; 16]
+static mut d_id: [u64; 64] = [0 as u64; 64]
+static mut d_name: [u8; 1280] = [0 as u8; 1280]
+static mut d_bits: [u64; 1728] = [0 as u64; 1728]
+static mut d_down: [u64; 192] = [0 as u64; 192]
+static mut d_abs: [u64; 6144] = [0 as u64; 6144]
+static mut c_dev: [u64; 24] = [0 as u64; 24]
+static mut c_gen: [u64; 24] = [0 as u64; 24]
+static mut c_ring: [u64; 24] = [0 as u64; 24]
+static mut c_head: [u64; 24] = [0 as u64; 24]
+static mut c_tail: [u64; 24] = [0 as u64; 24]
+static mut c_mono: [u64; 24] = [0 as u64; 24]
+static mut c_revoked: [u64; 24] = [0 as u64; 24]
+static mut lock_word: u64 = 0
+static mut serial_next: u64 = 0
+
+fn get64(p: u64) -> u64 {
+    return __mmio_read64(p as *mut u64)
+}
+
+fn set64(p: u64, v: u64) {
+    __mmio_write64(p as *mut u64, v)
+}
+
+fn enter() -> u64 {
+    let flags: u64 = sched.irq_save()
+    while atomic.cas((&lock_word) as u64, 0, 1) != 0 {
+        atomic.pause()
+    }
+    return flags
+}
+
+fn leave(flags: u64) {
+    atomic.store((&lock_word) as u64, 0)
+    sched.irq_restore(flags)
+}
+
+// Device numbers are 1-based; 0 means "no device".
+fn valid(d: u64) -> bool {
+    return d != 0 && d <= MAX_DEV && d_state[(d - 1) as usize] != D_FREE
+}
+
+fn live(d: u64) -> bool {
+    return d != 0 && d <= MAX_DEV && d_state[(d - 1) as usize] == D_LIVE
+}
+
+fn gen(d: u64) -> u64 {
+    return d_gen[(d - 1) as usize]
+}
+
+// Grows with every created device: names /sys/.../inputN, which must not be reused after a replug.
+fn serial(d: u64) -> u64 {
+    return d_serial[(d - 1) as usize]
+}
+
+fn name_of(d: u64) -> u64 {
+    return (&d_name[0]) as u64 + (d - 1) * NAME_MAX
+}
+
+fn set_name(d: u64, s: u64) {
+    let out: u64 = name_of(d)
+    var i: u64 = 0
+    while i + 1 < NAME_MAX && kstate.get8(s + i) != 0 {
+        kstate.set8(out + i, kstate.get8(s + i) as u8)
+        i = i + 1
+    }
+    kstate.set8(out + i, 0 as u8)
+}
+
+fn id_get(d: u64, which: u64) -> u64 {
+    return d_id[((d - 1) * 4 + which) as usize]
+}
+
+fn id_set(d: u64, which: u64, v: u64) {
+    d_id[((d - 1) * 4 + which) as usize] = v & 0xFFFF
+}
+
+fn map_of(ev: u64) -> u64 {
+    if ev <= EV_SW {
+        return ev
+    }
+    if ev == EV_LED {
+        return 6
+    }
+    if ev == EV_FF {
+        return 7
+    }
+    if ev == B_PROP {
+        return 8
+    }
+    return BITMAPS
+}
+
+fn word(d: u64, ev: u64, w: u64) -> u64 {
+    let m: u64 = map_of(ev)
+    if m >= BITMAPS || w >= WORDS {
+        return 0
+    }
+    return d_bits[(((d - 1) * BITMAPS + m) * WORDS + w) as usize]
+}
+
+fn has_bit(d: u64, ev: u64, code: u64) -> bool {
+    return (word(d, ev, code / 64) & (1 << (code & 63))) != 0
+}
+
+fn set_bit(d: u64, ev: u64, code: u64) {
+    let m: u64 = map_of(ev)
+    if !valid(d) || m >= BITMAPS || code >= WORDS * 64 {
+        return
+    }
+    let at: usize = (((d - 1) * BITMAPS + m) * WORDS + code / 64) as usize
+    d_bits[at] = d_bits[at] | (1 << (code & 63))
+}
+
+// Keys and switches currently held (EVIOCGKEY).
+fn state_word(d: u64, w: u64) -> u64 {
+    if w >= WORDS {
+        return 0
+    }
+    return d_down[((d - 1) * WORDS + w) as usize]
+}
+
+fn abs_at(d: u64, axis: u64, field: u64) -> usize {
+    return (((d - 1) * ABS_AXES + axis) * ABS_FIELDS + field) as usize
+}
+
+fn abs_get(d: u64, axis: u64, field: u64) -> u64 {
+    if axis >= ABS_AXES || field >= ABS_FIELDS {
+        return 0
+    }
+    return d_abs[abs_at(d, axis, field)]
+}
+
+// Values are 32-bit two's complement, as in struct input_absinfo.
+fn abs_set(d: u64, axis: u64, field: u64, v: u64) {
+    if axis < ABS_AXES && field < ABS_FIELDS {
+        d_abs[abs_at(d, axis, field)] = v & 0xFFFFFFFF
+    }
+}
+
+fn wipe(d: u64) {
+    var i: u64 = 0
+    while i < BITMAPS * WORDS {
+        d_bits[((d - 1) * BITMAPS * WORDS + i) as usize] = 0
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS {
+        d_down[((d - 1) * WORDS + i) as usize] = 0
+        i = i + 1
+    }
+    i = 0
+    while i < ABS_AXES * ABS_FIELDS {
+        d_abs[((d - 1) * ABS_AXES * ABS_FIELDS + i) as usize] = 0
+        i = i + 1
+    }
+    i = 0
+    while i < 4 {
+        id_set(d, i, 0)
+        i = i + 1
+    }
+    kstate.set8(name_of(d), 0 as u8)
+}
+
+// A device under construction: it is not visible before publish().
+fn create() -> u64 {
+    let flags: u64 = enter()
+    var d: u64 = 1
+    while d <= MAX_DEV && d_state[(d - 1) as usize] != D_FREE {
+        d = d + 1
+    }
+    if d <= MAX_DEV {
+        d_state[(d - 1) as usize] = D_SETUP
+        d_gen[(d - 1) as usize] = d_gen[(d - 1) as usize] + 1
+        d_grab[(d - 1) as usize] = 0
+        wipe(d)
+    } else {
+        d = 0
+    }
+    leave(flags)
+    return d
+}
+
+fn publish(d: u64) {
+    if valid(d) {
+        d_serial[(d - 1) as usize] = serial_next
+        serial_next = serial_next + 1
+        set_bit(d, EV_SYN, EV_SYN)
+        d_state[(d - 1) as usize] = D_LIVE
+    }
+}
+
+fn destroy(state: u64, d: u64) {
+    let flags: u64 = enter()
+    if valid(d) {
+        d_state[(d - 1) as usize] = D_FREE
+    }
+    leave(flags)
+    sched.poll_kick(state)
+}
+
+fn client_ok(c: u64) -> bool {
+    return c != 0 && c <= MAX_CLIENT && c_ring[(c - 1) as usize] != 0
+}
+
+fn client_dev(c: u64) -> u64 {
+    if !client_ok(c) {
+        return 0
+    }
+    return c_dev[(c - 1) as usize]
+}
+
+// The device was unplugged or the descriptor revoked: reads fail with ENODEV.
+fn gone(c: u64) -> bool {
+    if !client_ok(c) {
+        return true
+    }
+    let d: u64 = c_dev[(c - 1) as usize]
+    return !live(d) || gen(d) != c_gen[(c - 1) as usize] || c_revoked[(c - 1) as usize] != 0
+}
+
+fn open(state: u64, d: u64) -> u64 {
+    if !live(d) {
+        return 0
+    }
+    let frame: u64 = mmframe.frame_alloc(state)
+    if frame == 0 {
+        return 0
+    }
+    let flags: u64 = enter()
+    var c: u64 = 1
+    while c <= MAX_CLIENT && c_ring[(c - 1) as usize] != 0 {
+        c = c + 1
+    }
+    if c <= MAX_CLIENT {
+        let i: usize = (c - 1) as usize
+        c_ring[i] = frame
+        c_dev[i] = d
+        c_gen[i] = gen(d)
+        c_head[i] = 0
+        c_tail[i] = 0
+        c_mono[i] = 0
+        c_revoked[i] = 0
+    }
+    leave(flags)
+    if c > MAX_CLIENT {
+        mmframe.frame_free(state, mmframe.phys(frame))
+        return 0
+    }
+    return c
+}
+
+fn close(state: u64, c: u64) {
+    if !client_ok(c) {
+        return
+    }
+    let flags: u64 = enter()
+    let i: usize = (c - 1) as usize
+    let frame: u64 = c_ring[i]
+    let d: u64 = c_dev[i]
+    c_ring[i] = 0
+    if d != 0 && d_grab[(d - 1) as usize] == c {
+        d_grab[(d - 1) as usize] = 0
+    }
+    leave(flags)
+    mmframe.frame_free(state, mmframe.phys(frame))
+}
+
+fn grab(c: u64, on: bool) -> bool {
+    let d: u64 = client_dev(c)
+    if d == 0 {
+        return false
+    }
+    let flags: u64 = enter()
+    let i: usize = (d - 1) as usize
+    var ok: bool = false
+    if on && (d_grab[i] == 0 || d_grab[i] == c) {
+        d_grab[i] = c
+        ok = true
+    } else if !on && d_grab[i] == c {
+        d_grab[i] = 0
+        ok = true
+    }
+    leave(flags)
+    return ok
+}
+
+fn revoke(c: u64) {
+    if client_ok(c) {
+        c_revoked[(c - 1) as usize] = 1
+    }
+}
+
+fn set_clock(c: u64, monotonic: bool) {
+    if client_ok(c) {
+        c_mono[(c - 1) as usize] = 0
+        if monotonic {
+            c_mono[(c - 1) as usize] = 1
+        }
+    }
+}
+
+fn put_event(i: usize, slot: u64, ns: u64, ev: u64, code: u64, value: u64) {
+    let p: u64 = c_ring[i] + RING_HEAD + slot * EVENT_BYTES
+    set64(p, ns / 1000000000)
+    set64(p + 8, (ns % 1000000000) / 1000)
+    set64(p + 16, (ev & 0xFFFF) | ((code & 0xFFFF) << 16) | ((value & 0xFFFFFFFF) << 32))
+}
+
+// A full ring loses its backlog and reports SYN_DROPPED, so the reader re-reads the device state.
+fn push(state: u64, i: usize, ev: u64, code: u64, value: u64) {
+    var ns: u64 = 0
+    if c_mono[i] != 0 {
+        ns = time.mono_ns(state)
+    } else {
+        ns = time.real_ns(state)
+    }
+    if c_tail[i] - c_head[i] >= RING_SLOTS {
+        c_head[i] = c_tail[i]
+        put_event(i, c_tail[i] % RING_SLOTS, ns, EV_SYN, SYN_DROPPED, 0)
+        c_tail[i] = c_tail[i] + 1
+    }
+    put_event(i, c_tail[i] % RING_SLOTS, ns, ev, code, value)
+    c_tail[i] = c_tail[i] + 1
+}
+
+fn remember(d: u64, ev: u64, code: u64, value: u64) {
+    if ev == EV_KEY && code < WORDS * 64 {
+        let at: usize = ((d - 1) * WORDS + code / 64) as usize
+        if value != 0 {
+            d_down[at] = d_down[at] | (1 << (code & 63))
+        } else {
+            d_down[at] = d_down[at] & ~(1 << (code & 63))
+        }
+    }
+    if ev == EV_ABS {
+        abs_set(d, code, 0, value)
+    }
+}
+
+fn emit(state: u64, d: u64, ev: u64, code: u64, value: u64) {
+    if !live(d) {
+        return
+    }
+    let flags: u64 = enter()
+    remember(d, ev, code, value)
+    let holder: u64 = d_grab[(d - 1) as usize]
+    var c: u64 = 1
+    while c <= MAX_CLIENT {
+        let i: usize = (c - 1) as usize
+        if c_ring[i] != 0 && c_dev[i] == d && c_gen[i] == gen(d) && c_revoked[i] == 0 && (holder == 0 || holder == c) {
+            push(state, i, ev, code, value)
+        }
+        c = c + 1
+    }
+    leave(flags)
+    if ev == EV_SYN {
+        sched.poll_kick(state)
+    }
+}
+
+fn sync_report(state: u64, d: u64) {
+    emit(state, d, EV_SYN, 0, 0)
+}
+
+fn pending(c: u64) -> bool {
+    return client_ok(c) && c_head[(c - 1) as usize] != c_tail[(c - 1) as usize]
+}
+
+// Copies the oldest event into `out` (EVENT_BYTES) and drops it. False when there is none.
+fn take(c: u64, out: u64) -> bool {
+    if !client_ok(c) {
+        return false
+    }
+    let flags: u64 = enter()
+    let i: usize = (c - 1) as usize
+    let got: bool = c_head[i] != c_tail[i]
+    if got {
+        let p: u64 = c_ring[i] + RING_HEAD + (c_head[i] % RING_SLOTS) * EVENT_BYTES
+        set64(out, get64(p))
+        set64(out + 8, get64(p + 8))
+        set64(out + 16, get64(p + 16))
+        c_head[i] = c_head[i] + 1
+    }
+    leave(flags)
+    return got
+}

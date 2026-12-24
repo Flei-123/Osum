@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Announces a device event on NETLINK_KOBJECT_UEVENT in both formats: group 1 as the kernel sends it, group 2
+// as udevd would (libudev monitors listen there, and there is no udevd). Caller holds the device model lock and
+// calls before the device leaves the registry.
+profile kernel
+
+import lib.kstate
+import devmodel.devtree
+import devmodel.devtext
+import devmodel.devreg
+import devmodel.devattr
+import net.netlink
+
+export { ACT_ADD, ACT_REMOVE, announce }
+
+const ACT_ADD: u64 = 1
+const ACT_REMOVE: u64 = 2
+const GROUP_KERNEL: u64 = 1
+const GROUP_UDEV: u64 = 2
+const MSG_MAX: u64 = 1536
+// struct udev_monitor_netlink_header: "libudev\0", magic, header size, properties offset/length, 4 filter words
+const HEADER_BYTES: u64 = 40
+const MAGIC_BYTES: u64 = 0xCEFACEFE // 0xfeedcafe big endian, read as a little-endian word
+
+static mut msg: [u8; 1536] = [0 as u8; 1536]
+static mut v_add: [u8; 4] = "add\0"
+static mut v_remove: [u8; 7] = "remove\0"
+static mut v_magic: [u8; 8] = "libudev\0"
+static mut p_action: [u8; 7] = "ACTION\0"
+static mut p_devpath: [u8; 8] = "DEVPATH\0"
+static mut p_subsystem: [u8; 10] = "SUBSYSTEM\0"
+static mut p_seqnum: [u8; 7] = "SEQNUM\0"
+static mut p_usec: [u8; 17] = "USEC_INITIALIZED\0"
+
+fn action_name(action: u64) -> u64 {
+    if action == ACT_ADD {
+        return (&v_add[0]) as u64
+    }
+    return (&v_remove[0]) as u64
+}
+
+fn common(state: u64, action: u64, d: u64) {
+    devtext.prop((&p_action[0]) as u64, action_name(action))
+    devtext.key((&p_devpath[0]) as u64)
+    devreg.write_devpath(d)
+    devtext.eol()
+    devtext.prop((&p_subsystem[0]) as u64, devreg.subsys_name(devreg.subsys(d)))
+    devattr.uevent_props(state, d)
+}
+
+fn put32(at: u64, v: u64) {
+    var i: u64 = 0
+    while i < 4 {
+        kstate.set8(at + i, ((v >> (i * 8)) & 0xFF) as u8)
+        i = i + 1
+    }
+}
+
+fn send_kernel(state: u64, action: u64, d: u64, seq: u64) {
+    let at: u64 = (&msg[0]) as u64
+    devtext.begin(at, MSG_MAX, 0)
+    devtext.str(action_name(action))
+    devtext.ch(64)
+    devreg.write_devpath(d)
+    devtext.eol()
+    common(state, action, d)
+    devtext.prop_num((&p_seqnum[0]) as u64, seq)
+    if !devtext.overflowed() {
+        netlink.nl_publish(state, GROUP_KERNEL, at, devtext.used())
+    }
+}
+
+fn send_udev(state: u64, action: u64, d: u64, seq: u64) {
+    let at: u64 = (&msg[0]) as u64
+    devtext.begin(at + HEADER_BYTES, MSG_MAX - HEADER_BYTES, 0)
+    common(state, action, d)
+    devattr.udev_props(d)
+    devtext.prop_num((&p_usec[0]) as u64, d)
+    devtext.prop_num((&p_seqnum[0]) as u64, seq)
+    if devattr.tagged(d) {
+        devattr.tag_props()
+    }
+    if devtext.overflowed() {
+        return
+    }
+    let len: u64 = devtext.used()
+    var i: u64 = 0
+    while i < 8 {
+        kstate.set8(at + i, kstate.get8((&v_magic[0]) as u64 + i) as u8)
+        i = i + 1
+    }
+    put32(at + 8, MAGIC_BYTES)
+    put32(at + 12, HEADER_BYTES)
+    put32(at + 16, HEADER_BYTES)
+    put32(at + 20, len)
+    // filter hashes stay 0: subscribers' socket filters are not run, libudev filters the properties itself
+    put32(at + 24, 0)
+    put32(at + 28, 0)
+    put32(at + 32, 0)
+    put32(at + 36, 0)
+    netlink.nl_publish(state, GROUP_UDEV, at, HEADER_BYTES + len)
+}
+
+fn announce(state: u64, action: u64, d: u64) {
+    let seq: u64 = devreg.next_seqnum()
+    send_kernel(state, action, d, seq)
+    send_udev(state, action, d, seq)
+}

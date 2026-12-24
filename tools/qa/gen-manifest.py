@@ -19,7 +19,7 @@ AREAS = {
     "core":   ["kernel/arch/*", "kernel/sched/*", "kernel/mm/*", "kernel/sync/*", "kernel/ipc/*", "kernel/core.fi",
                "kernel/kmain.fi", "kernel/init/*", "kernel/kcore.fi", "kernel/tasks.fi", "kernel/klog.fi", "kernel/serial.fi", "kernel/lib/*",
                "firn.toolchain", "tools/lib/firnenv.sh"],
-    "drv":    ["kernel/drv/*", "kernel/usb/*", "kernel/pwr/*", "kernel/acpi/*"],
+    "drv":    ["kernel/drv/*", "kernel/devmodel/*", "kernel/usb/*", "kernel/pwr/*", "kernel/acpi/*"],
     "libc":   ["lib/libc/*", "kernel/sys/*", "kernel/ldr/*", "lib/std/*"],
     "crypto": ["kernel/crypto/*", "lib/crypto/*", "lib/codec/*", "lib/ssh/*"],
     "bridge": ["etc/jarvis/*", "assets/jarvis/*", "kernel/bus/*", "kernel/app/*"],
@@ -33,11 +33,11 @@ GATE_AREAS = {
     "apps": "k11 k13 k16 k18 account actionbus presence social store update ota install usbimg stick init logind svclog multiuser "
             "clip2 print handle async entry loader",
     "net": "net keepalive netzplus netzui netview netmon hwnet tunnel sshd wlan sync poll ebpf sockmax",
-    "fs": "ofs3 fsrobust jfault fremdfs k14 disks storage mem oom hardening",
+    "fs": "ofs3 fsrobust jfault fremdfs k14 disks storage mem oom hardening devmodel",
     "core": "smp multicore execsmp elfsmp kernel osum core freestanding guard kvm hv pci ahci aml arm metal metal2 caps boot "
             "mem oom zreap time vsync suspend",
-    "drv": "hid hidpunkte hidweg hotplug hda s3 s3dev s3smp sleeprec powermon power gpu3d k17 aesni avx",
-    "libc": "posix unix userland dynlader module operation protocol systembus struktur e2e",
+    "drv": "devmodel hid hidpunkte hidweg hotplug hda s3 s3dev s3smp sleeprec powermon power gpu3d k17 aesni avx",
+    "libc": "posix unix userland dynlader module operation protocol systembus struktur e2e devmodel",
     "crypto": "krypto argon vault xtstafel geraetekey codec pdf",
     "bridge": "bridge server",
 }

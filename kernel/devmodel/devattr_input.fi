@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Files and properties of input devices: inputN carries the capabilities, its child eventN the device node.
+// `arg` is the evdev device number for both.
+profile kernel
+
+import lib.kstate
+import devmodel.devtree
+import devmodel.devtext
+import devmodel.devreg
+import drv.evdev.evdev
+import drv.evdev.evclass
+
+export { CODE_FIRST, CODE_LAST, populate, render, props, udev_props, joystick }
+
+const CODE_FIRST: u64 = 100
+const CODE_LAST: u64 = 129
+
+const IN_NAME: u64 = 100
+const IN_PHYS: u64 = 101
+const IN_UNIQ: u64 = 102
+const IN_PROPERTIES: u64 = 103
+const IN_ID: u64 = 105 // .. +3: bustype, vendor, product, version
+const IN_CAP: u64 = 110 // .. +7: ev, key, rel, abs, msc, sw, led, ff
+const IN_MODALIAS: u64 = 120
+
+static mut f_name: [u8; 5] = "name\0"
+static mut f_phys: [u8; 5] = "phys\0"
+static mut f_uniq: [u8; 5] = "uniq\0"
+static mut f_properties: [u8; 11] = "properties\0"
+static mut f_modalias: [u8; 9] = "modalias\0"
+static mut f_id: [u8; 3] = "id\0"
+static mut f_caps: [u8; 13] = "capabilities\0"
+static mut f_bustype: [u8; 8] = "bustype\0"
+static mut f_vendor: [u8; 7] = "vendor\0"
+static mut f_product: [u8; 8] = "product\0"
+static mut f_version: [u8; 8] = "version\0"
+static mut f_ev: [u8; 3] = "ev\0"
+static mut f_key: [u8; 4] = "key\0"
+static mut f_rel: [u8; 4] = "rel\0"
+static mut f_abs: [u8; 4] = "abs\0"
+static mut f_msc: [u8; 4] = "msc\0"
+static mut f_sw: [u8; 3] = "sw\0"
+static mut f_led: [u8; 4] = "led\0"
+static mut f_ff: [u8; 3] = "ff\0"
+
+static mut p_product: [u8; 8] = "PRODUCT\0"
+static mut p_name: [u8; 5] = "NAME\0"
+static mut p_ev: [u8; 3] = "EV\0"
+static mut p_key: [u8; 4] = "KEY\0"
+static mut p_rel: [u8; 4] = "REL\0"
+static mut p_abs: [u8; 4] = "ABS\0"
+static mut p_one: [u8; 2] = "1\0"
+static mut p_input: [u8; 9] = "ID_INPUT\0"
+static mut p_joystick: [u8; 18] = "ID_INPUT_JOYSTICK\0"
+static mut p_keyboard: [u8; 18] = "ID_INPUT_KEYBOARD\0"
+static mut p_key_dev: [u8; 13] = "ID_INPUT_KEY\0"
+static mut p_mouse: [u8; 15] = "ID_INPUT_MOUSE\0"
+
+fn file(at: u64, name: u64, what: u64, d: u64) {
+    let _n: u64 = devtree.file(at, name, what, d)
+}
+
+// Only inputN has attribute files (it is the one without a device number).
+fn populate(d: u64) {
+    if devreg.major(d) != 0 {
+        return
+    }
+    let at: u64 = devreg.node(d)
+    file(at, (&f_name[0]) as u64, IN_NAME, d)
+    file(at, (&f_phys[0]) as u64, IN_PHYS, d)
+    file(at, (&f_uniq[0]) as u64, IN_UNIQ, d)
+    file(at, (&f_properties[0]) as u64, IN_PROPERTIES, d)
+    file(at, (&f_modalias[0]) as u64, IN_MODALIAS, d)
+    let id: u64 = devtree.dir(at, (&f_id[0]) as u64)
+    file(id, (&f_bustype[0]) as u64, IN_ID, d)
+    file(id, (&f_vendor[0]) as u64, IN_ID + 1, d)
+    file(id, (&f_product[0]) as u64, IN_ID + 2, d)
+    file(id, (&f_version[0]) as u64, IN_ID + 3, d)
+    let cap: u64 = devtree.dir(at, (&f_caps[0]) as u64)
+    file(cap, (&f_ev[0]) as u64, IN_CAP, d)
+    file(cap, (&f_key[0]) as u64, IN_CAP + 1, d)
+    file(cap, (&f_rel[0]) as u64, IN_CAP + 2, d)
+    file(cap, (&f_abs[0]) as u64, IN_CAP + 3, d)
+    file(cap, (&f_msc[0]) as u64, IN_CAP + 4, d)
+    file(cap, (&f_sw[0]) as u64, IN_CAP + 5, d)
+    file(cap, (&f_led[0]) as u64, IN_CAP + 6, d)
+    file(cap, (&f_ff[0]) as u64, IN_CAP + 7, d)
+}
+
+fn cap_type(k: u64) -> u64 {
+    if k == 6 {
+        return evdev.EV_LED
+    }
+    if k == 7 {
+        return evdev.EV_FF
+    }
+    return k
+}
+
+// The kernel's bitmap format: hex words separated by blanks, highest first, leading zero words left out.
+fn bitmap(e: u64, ev: u64) {
+    var w: u64 = evdev.WORDS - 1
+    while w > 0 && evdev.word(e, ev, w) == 0 {
+        w = w - 1
+    }
+    var more: bool = true
+    while more {
+        devtext.hex(evdev.word(e, ev, w), 0)
+        more = w > 0
+        if more {
+            devtext.ch(32)
+            w = w - 1
+        }
+    }
+}
+
+fn render(d: u64, what: u64) {
+    let e: u64 = devreg.arg(d)
+    if what == IN_NAME {
+        devtext.str(evdev.name_of(e))
+    } else if what == IN_PROPERTIES {
+        bitmap(e, evdev.B_PROP)
+    } else if what >= IN_ID && what < IN_ID + 4 {
+        devtext.hex(evdev.id_get(e, what - IN_ID), 4)
+    } else if what >= IN_CAP && what < IN_CAP + 8 {
+        bitmap(e, cap_type(what - IN_CAP))
+    }
+    devtext.eol()
+}
+
+fn cap_prop(name: u64, e: u64, ev: u64) {
+    devtext.key(name)
+    bitmap(e, ev)
+    devtext.eol()
+}
+
+fn props(d: u64) {
+    if devreg.major(d) != 0 {
+        return
+    }
+    let e: u64 = devreg.arg(d)
+    devtext.key((&p_product[0]) as u64)
+    var i: u64 = 0
+    while i < 4 {
+        if i != 0 {
+            devtext.ch(47)
+        }
+        devtext.hex(evdev.id_get(e, i), 0)
+        i = i + 1
+    }
+    devtext.eol()
+    devtext.key((&p_name[0]) as u64)
+    devtext.ch(34)
+    devtext.str(evdev.name_of(e))
+    devtext.ch(34)
+    devtext.eol()
+    cap_prop((&p_ev[0]) as u64, e, evdev.EV_SYN)
+    cap_prop((&p_key[0]) as u64, e, evdev.EV_KEY)
+    cap_prop((&p_rel[0]) as u64, e, evdev.EV_REL)
+    cap_prop((&p_abs[0]) as u64, e, evdev.EV_ABS)
+}
+
+fn joystick(d: u64) -> bool {
+    return evclass.is_joystick(devreg.arg(d))
+}
+
+fn udev_props(d: u64) {
+    let e: u64 = devreg.arg(d)
+    let one: u64 = (&p_one[0]) as u64
+    devtext.prop((&p_input[0]) as u64, one)
+    if evclass.is_joystick(e) {
+        devtext.prop((&p_joystick[0]) as u64, one)
+    }
+    if evclass.is_keyboard(e) {
+        devtext.prop((&p_keyboard[0]) as u64, one)
+    }
+    if evclass.has_keys(e) {
+        devtext.prop((&p_key_dev[0]) as u64, one)
+    }
+    if evclass.is_mouse(e) {
+        devtext.prop((&p_mouse[0]) as u64, one)
+    }
+}

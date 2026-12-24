@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The file system view of the device tree: the device parts of /sys and all of /run/udev. Nothing here knows a
+// device class -- names and contents come from devmodel. A node handle is (tree node, generation).
+profile kernel
+
+import lib.kstate
+import fs.vfsops
+import fs.pathseg
+import fs.procfs.pfproc
+import devmodel.devtree
+import devmodel.devtext
+import devmodel.devreg
+import devmodel.devattr
+import devmodel.devsync
+
+export { ART, render, readdir, attr, child_named, name, top_count, top_nth, top_child, devices_dir, udev_root, udev_lookup }
+
+const ART: u64 = 13
+const MODE_DIR: u64 = 365
+const MODE_FILE: u64 = 292
+const MODE_LINK: u64 = 511
+const TEXT_MAX: u64 = 4096
+
+static mut text: [u8; 4096] = [0 as u8; 4096]
+static mut s_devices: [u8; 8] = "devices\0"
+static mut s_up: [u8; 4] = "../\0"
+
+fn handle(n: u64) -> u64 {
+    if n == 0 {
+        return 0
+    }
+    return pfproc.node(ART, n, devtree.gen(n))
+}
+
+// The tree node of a handle, 0 when the device it belonged to is gone.
+fn tree(h: u64) -> u64 {
+    let n: u64 = pfproc.n_slot(h)
+    if !devtree.alive(n, pfproc.n_sub(h)) {
+        return 0
+    }
+    return n
+}
+
+fn udev_root() -> u64 {
+    return handle(devtree.ROOT_UDEV)
+}
+
+// The /sys/devices directory: listed next to the static devices/system, not as a child of /sys.
+fn devices_dir() -> u64 {
+    return devtree.child(devtree.ROOT_SYS, (&s_devices[0]) as u64)
+}
+
+// The children of /sys (below = 0) or of /sys/devices (below = 1) that the tree contributes.
+fn top_dir(below: u64) -> u64 {
+    if below != 0 {
+        return devices_dir()
+    }
+    return devtree.ROOT_SYS
+}
+
+fn top_count(below: u64) -> u64 {
+    let n: u64 = devtree.count(top_dir(below))
+    if below == 0 && devices_dir() != 0 {
+        return n - 1
+    }
+    return n
+}
+
+fn top_nth(below: u64, index: u64) -> u64 {
+    var c: u64 = devtree.nth(top_dir(below), 0)
+    var k: u64 = 0
+    var seen: u64 = 0
+    while c != 0 {
+        if c != devices_dir() {
+            if seen == index {
+                return handle(c)
+            }
+            seen = seen + 1
+        }
+        k = k + 1
+        c = devtree.nth(top_dir(below), k)
+    }
+    return 0
+}
+
+fn top_child(below: u64, seg: u64) -> u64 {
+    return handle(devtree.child(top_dir(below), seg))
+}
+
+fn child_named(h: u64, seg: u64) -> u64 {
+    let n: u64 = tree(h)
+    if n == 0 || devtree.kind(n) != devtree.K_DIR {
+        return 0
+    }
+    return handle(devtree.child(n, seg))
+}
+
+fn udev_lookup(state: u64, path: u64) -> u64 {
+    var seg: [u8; 32] = [0 as u8; 32]
+    var cur: u64 = udev_root()
+    var at: u64 = 0
+    devsync.refresh(state)
+    while cur != 0 {
+        at = pathseg.segment(path, at, (&seg[0]) as u64, 32)
+        if seg[0] == 0 as u8 {
+            return cur
+        }
+        cur = child_named(cur, (&seg[0]) as u64)
+    }
+    return 0
+}
+
+fn name(h: u64, out: u64) {
+    let n: u64 = tree(h)
+    var i: u64 = 0
+    if n != 0 {
+        let s: u64 = devtree.name_of(n)
+        while kstate.get8(s + i) != 0 {
+            kstate.set8(out + i, kstate.get8(s + i) as u8)
+            i = i + 1
+        }
+    }
+    kstate.set8(out + i, 0 as u8)
+}
+
+fn readdir(dir: u64, index: u64, out: u64) -> u64 {
+    let n: u64 = tree(dir)
+    if n == 0 {
+        return 0
+    }
+    let c: u64 = handle(devtree.nth(n, index))
+    if c != 0 {
+        name(c, out)
+    }
+    return c
+}
+
+// The link text: up from the link's directory to the root, then down to the target.
+fn link_text(n: u64) {
+    var up: u64 = devtree.depth(devtree.parent(n))
+    while up > 0 {
+        devtext.str((&s_up[0]) as u64)
+        up = up - 1
+    }
+    devtree.write_path(devtree.code(n))
+}
+
+// Content of a file or link into the procfs window; returns the length. The caller holds L_PROC, which also
+// protects the device model.
+fn render(state: u64, h: u64) -> u64 {
+    let n: u64 = tree(h)
+    if n == 0 || devtree.kind(n) == devtree.K_DIR {
+        return 0
+    }
+    devtext.begin((&text[0]) as u64, TEXT_MAX, 10)
+    if devtree.kind(n) == devtree.K_LINK {
+        link_text(n)
+    } else if devreg.used(devtree.owner(n)) {
+        devattr.file(state, devtree.owner(n), devtree.code(n))
+    }
+    var p: u64 = 0
+    var i: u64 = 0
+    while i < devtext.used() {
+        p = pfproc.w_ch(state, p, text[i as usize] as u64)
+        i = i + 1
+    }
+    return p
+}
+
+// `length` is what render() returned for a file.
+fn attr(h: u64, what: u64, length: u64) -> u64 {
+    let n: u64 = tree(h)
+    if n == 0 {
+        return 0
+    }
+    let k: u64 = devtree.kind(n)
+    if what == vfsops.A_TYPE {
+        if k == devtree.K_DIR {
+            return vfsops.N_DIR
+        }
+        if k == devtree.K_LINK {
+            return vfsops.N_LNK
+        }
+        return vfsops.N_FILE
+    }
+    if what == vfsops.A_SIZE {
+        if k == devtree.K_DIR {
+            return 0
+        }
+        return length
+    }
+    if what == vfsops.A_MODE {
+        if k == devtree.K_DIR {
+            return MODE_DIR
+        }
+        if k == devtree.K_LINK {
+            return MODE_LINK
+        }
+        return MODE_FILE
+    }
+    if what == vfsops.A_NLINK {
+        if k == devtree.K_DIR {
+            return 2
+        }
+        return 1
+    }
+    if what == vfsops.A_BLKSIZE {
+        return 4096
+    }
+    return 0
+}

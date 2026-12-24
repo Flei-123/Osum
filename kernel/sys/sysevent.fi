@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys.sysinput
 import sys.fdscope
 import lib.kstate
 import lib.kstate.ksio
@@ -34,7 +35,7 @@ import drv.video.v4l2.v4l2dev
 import gfx.drm.drmsync
 
 export {
-    ev_put_ts, ev_ticks, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
+    ev_put_ts, ev_ticks, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_setsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
 }
 
 const POLLIN: u64 = 1
@@ -97,6 +98,9 @@ fn poll_of(state: u64, me: u64, of: u64) -> u64 {
     }
     if kind == file.K_V4L {
         return v4l2dev.poll_bits(state)
+    }
+    if kind == file.K_EVDEV || kind == file.K_UINPUT {
+        return sysinput.poll(state, of)
     }
     if kind == file.K_SYNC {
         if drmsync.ready(file.open_ino(state, of), 0) {
@@ -1456,14 +1460,14 @@ fn do_nlsocket(state: u64, me: u64, kind: u64, protocol: u64) -> u64 {
     if base != 3 && base != sysconst.SOCK_DGRAM {
         return sysuser.neg(errno.E_PROTONOSUPPORT)
     }
-    if protocol != netlink.NETLINK_ROUTE {
+    if protocol != netlink.NETLINK_ROUTE && protocol != netlink.NETLINK_KOBJECT_UEVENT {
         return sysuser.neg(errno.E_PROTONOSUPPORT)
     }
     let fd: u64 = file.fd_alloc(state, me, 0)
     if fd >= file.MAX_FD {
         return sysuser.neg(errno.E_MFILE)
     }
-    let of: u64 = netlink.nl_new(state, kind & sysconst.SOCK_NONBLOCK)
+    let of: u64 = netlink.nl_new(state, kind & sysconst.SOCK_NONBLOCK, protocol)
     if of >= file.MAX_OPEN {
         file.fd_free(state, me, fd)
         return sysuser.neg(errno.E_NFILE)
@@ -1518,6 +1522,9 @@ fn nl_recvmsg(state: u64, me: u64, of: u64, mh: u64, flags: u64) -> u64 {
         return sysuser.neg(errno.E_MSGSIZE)
     }
     let fr: u64 = file.open_off(state, of)
+    if netlink.nl_take_overrun(fr) {
+        return sysuser.neg(netlink.E_NOBUFS)
+    }
     let rl: u64 = netlink.nl_head_len(fr)
     let src: u64 = netlink.nl_head_ptr(fr)
     var got: u64 = 0
@@ -1544,19 +1551,20 @@ fn nl_recvmsg(state: u64, me: u64, of: u64, mh: u64, flags: u64) -> u64 {
     let np: u64 = sysuser.get64u(state, me, mh)
     if np != 0 {
         let room: u64 = sysuser.get32(state, me, mh + 8)
-        if !sysfd.nl_name_out(state, me, np, room, 0) {
+        if !sysfd.nl_name_out(state, me, np, room, 0, netlink.nl_head_group(fr)) {
             return sysuser.neg(errno.E_FAULT)
         }
         if !sysuser.put32(state, me, mh + 8, sysconst.NL_SA_BYTES) {
             return sysuser.neg(errno.E_FAULT)
         }
     }
-    if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, 0) {
+    let ctl: u64 = nl_put_credentials(state, me, fr, mh)
+    if ctl == NL_CTL_FAULT {
         return sysuser.neg(errno.E_FAULT)
     }
-    var mf: u64 = 0
+    var mf: u64 = ctl
     if got < rl {
-        mf = sysconst.NL_MSG_TRUNC
+        mf = mf | sysconst.NL_MSG_TRUNC
     }
     if !sysuser.put32(state, me, mh + sysconst.MH_FLAGS, mf) {
         return sysuser.neg(errno.E_FAULT)
@@ -1568,6 +1576,47 @@ fn nl_recvmsg(state: u64, me: u64, of: u64, mh: u64, flags: u64) -> u64 {
         return rl
     }
     return got
+}
+
+const NL_CTL_FAULT: u64 = 1
+const MH_CONTROL_AT: u64 = 32 // struct msghdr.msg_control
+const NL_MSG_CTRUNC: u64 = 8
+const NL_CRED_LEN: u64 = 28 // cmsghdr (16) + struct ucred (12)
+const NL_CRED_SPACE: u64 = 32
+const NL_SOL_SOCKET: u64 = 1
+const NL_SCM_CREDENTIALS: u64 = 2
+
+// libudev drops an event without SCM_CREDENTIALS of uid 0. Returns the msg_flags bits to add, or NL_CTL_FAULT.
+fn nl_put_credentials(state: u64, me: u64, fr: u64, mh: u64) -> u64 {
+    var written: u64 = 0
+    var mf: u64 = 0
+    if netlink.nl_passcred(fr) {
+        let at: u64 = sysuser.get64u(state, me, mh + MH_CONTROL_AT)
+        if at == 0 || sysuser.get64u(state, me, mh + sysconst.MH_CONTROLLEN) < NL_CRED_SPACE {
+            mf = NL_MSG_CTRUNC
+        } else if !sysuser.put64(state, me, at, NL_CRED_LEN)
+            || !sysuser.put64(state, me, at + 8, NL_SOL_SOCKET | (NL_SCM_CREDENTIALS << 32))
+            || !sysuser.put64(state, me, at + 16, 0) || !sysuser.put64(state, me, at + 24, 0) {
+            return NL_CTL_FAULT
+        } else {
+            written = NL_CRED_SPACE
+        }
+    }
+    if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, written) {
+        return NL_CTL_FAULT
+    }
+    return mf
+}
+
+// Only SO_PASSCRED changes behaviour; buffer sizes and filters are accepted (libudev filters again itself).
+fn nl_setsockopt(state: u64, me: u64, of: u64, level: u64, name: u64, val: u64, optlen: u64) -> u64 {
+    if level == NL_SOL_SOCKET && name == 16 {
+        if optlen < 4 || !procfault.user_ok(state, me, val, 4) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        netlink.nl_set_passcred(file.open_off(state, of), sysuser.get32(state, me, val))
+    }
+    return 0
 }
 
 // bind: the port id. 0 means "give me one": the pid of the caller, as Linux does for the first socket of a process. Groups (multicast) are
@@ -1590,6 +1639,8 @@ fn nl_bind(state: u64, me: u64, of: u64, addr: u64, len: u64) -> u64 {
         pid = taskslot.tget(state, me, taskconst.T_PID)
     }
     netlink.nl_set_pid(file.open_off(state, of), pid)
+    let groups: u64 = (kstate.get8(bo + 8) as u64) | ((kstate.get8(bo + 9) as u64) << 8)
+    netlink.nl_set_groups(file.open_off(state, of), groups)
     return 0
 }
 
@@ -1608,7 +1659,7 @@ fn nl_sockname(state: u64, me: u64, of: u64, addr: u64, lenp: u64, peer: bool) -
     if !peer {
         pid = netlink.nl_pid(file.open_off(state, of))
     }
-    if !sysfd.nl_name_out(state, me, addr, room, pid) {
+    if !sysfd.nl_name_out(state, me, addr, room, pid, 0) {
         return sysuser.neg(errno.E_FAULT)
     }
     if lenp != 0 {

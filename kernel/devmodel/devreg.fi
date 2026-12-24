@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// THE device registry. A device is added here once; its /sys directory, class/bus/dev links and udev database
+// entry are derived from that record. Sources (devsync, uinput) add and remove, devattr describes.
+// Callers hold the device model lock.
+profile kernel
+
+import lib.kstate
+import devmodel.devtree
+import devmodel.devtext
+
+export {
+    SUB_PCI, SUB_USB, SUB_INPUT, SUB_SOUND, SUB_BLOCK, SUB_NET, SUB_DRM, SUB_POWER, SUB_BACKLIGHT,
+    SUB_HWMON, SUB_DMI, SUB_HIDRAW, SUB_MISC, DB_FILE, MAX_DEV,
+    init, add, remove, find, used, subsys, key, parent_of, node, major, minor, arg, name_of, devname_of,
+    seqnum, next_seqnum, subsys_name, is_bus, is_block, seen, set_seen, write_devpath, write_db_id, db_node
+}
+
+const SUB_PCI: u64 = 1
+const SUB_USB: u64 = 2
+const SUB_INPUT: u64 = 3
+const SUB_SOUND: u64 = 4
+const SUB_BLOCK: u64 = 5
+const SUB_NET: u64 = 6
+const SUB_DRM: u64 = 7
+const SUB_POWER: u64 = 8
+const SUB_BACKLIGHT: u64 = 9
+const SUB_HWMON: u64 = 10
+const SUB_DMI: u64 = 11
+const SUB_HIDRAW: u64 = 12
+const SUB_MISC: u64 = 13
+
+// File codes owned by the registry itself; devattr starts its own codes above DB_FILE.
+const UEVENT_FILE: u64 = 1
+const DEV_FILE: u64 = 2
+const DB_FILE: u64 = 3
+
+const MAX_DEV: u64 = 128
+const NAME_MAX: u64 = 32
+
+static mut r_sub: [u64; 128] = [0 as u64; 128]
+static mut r_key: [u64; 128] = [0 as u64; 128]
+static mut r_parent: [u64; 128] = [0 as u64; 128]
+static mut r_node: [u64; 128] = [0 as u64; 128]
+static mut r_db: [u64; 128] = [0 as u64; 128]
+static mut r_major: [u64; 128] = [0 as u64; 128]
+static mut r_minor: [u64; 128] = [0 as u64; 128]
+static mut r_arg: [u64; 128] = [0 as u64; 128]
+static mut r_seen: [u64; 128] = [0 as u64; 128]
+static mut r_names: [u8; 4096] = [0 as u8; 4096]
+static mut r_devnames: [u8; 4096] = [0 as u8; 4096]
+static mut seq: u64 = 0
+
+static mut s_pci: [u8; 4] = "pci\0"
+static mut s_usb: [u8; 4] = "usb\0"
+static mut s_input: [u8; 6] = "input\0"
+static mut s_sound: [u8; 6] = "sound\0"
+static mut s_block: [u8; 6] = "block\0"
+static mut s_net: [u8; 4] = "net\0"
+static mut s_drm: [u8; 4] = "drm\0"
+static mut s_power: [u8; 13] = "power_supply\0"
+static mut s_backlight: [u8; 10] = "backlight\0"
+static mut s_hwmon: [u8; 6] = "hwmon\0"
+static mut s_dmi: [u8; 4] = "dmi\0"
+static mut s_hidraw: [u8; 7] = "hidraw\0"
+static mut s_misc: [u8; 5] = "misc\0"
+
+static mut s_bus: [u8; 4] = "bus\0"
+static mut s_class: [u8; 6] = "class\0"
+static mut s_dev: [u8; 4] = "dev\0"
+static mut s_char: [u8; 5] = "char\0"
+static mut s_devices: [u8; 8] = "devices\0"
+static mut s_virtual: [u8; 8] = "virtual\0"
+static mut s_subsystem: [u8; 10] = "subsystem\0"
+static mut s_device: [u8; 7] = "device\0"
+static mut s_uevent: [u8; 7] = "uevent\0"
+static mut s_data: [u8; 5] = "data\0"
+static mut s_control: [u8; 8] = "control\0"
+static mut s_host: [u8; 11] = "pci0000:00\0"
+static mut scratch: [u8; 64] = [0 as u8; 64]
+
+fn subsys_name(s: u64) -> u64 {
+    if s == SUB_PCI {
+        return (&s_pci[0]) as u64
+    } else if s == SUB_USB {
+        return (&s_usb[0]) as u64
+    } else if s == SUB_INPUT {
+        return (&s_input[0]) as u64
+    } else if s == SUB_SOUND {
+        return (&s_sound[0]) as u64
+    } else if s == SUB_BLOCK {
+        return (&s_block[0]) as u64
+    } else if s == SUB_NET {
+        return (&s_net[0]) as u64
+    } else if s == SUB_DRM {
+        return (&s_drm[0]) as u64
+    } else if s == SUB_POWER {
+        return (&s_power[0]) as u64
+    } else if s == SUB_BACKLIGHT {
+        return (&s_backlight[0]) as u64
+    } else if s == SUB_HWMON {
+        return (&s_hwmon[0]) as u64
+    } else if s == SUB_DMI {
+        return (&s_dmi[0]) as u64
+    } else if s == SUB_HIDRAW {
+        return (&s_hidraw[0]) as u64
+    }
+    return (&s_misc[0]) as u64
+}
+
+fn is_bus(s: u64) -> bool {
+    return s == SUB_PCI || s == SUB_USB
+}
+
+fn is_block(s: u64) -> bool {
+    return s == SUB_BLOCK
+}
+
+// The fixed skeleton: these directories exist even with no device in them, as on Linux.
+fn init() {
+    devtree.init()
+    let bus: u64 = devtree.sysdir((&s_bus[0]) as u64)
+    let cls: u64 = devtree.sysdir((&s_class[0]) as u64)
+    let dev: u64 = devtree.sysdir((&s_dev[0]) as u64)
+    let _c: u64 = devtree.dir(dev, (&s_char[0]) as u64)
+    let _b: u64 = devtree.dir(dev, (&s_block[0]) as u64)
+    let devs: u64 = devtree.sysdir((&s_devices[0]) as u64)
+    let _v: u64 = devtree.dir(devs, (&s_virtual[0]) as u64)
+    let _k: u64 = devtree.sysdir((&s_block[0]) as u64)
+    var s: u64 = SUB_PCI
+    while s <= SUB_MISC {
+        if is_bus(s) {
+            let b: u64 = devtree.dir(bus, subsys_name(s))
+            let _d: u64 = devtree.dir(b, (&s_devices_bus[0]) as u64)
+            let _r: u64 = devtree.dir(b, (&s_drivers[0]) as u64)
+        } else {
+            let _x: u64 = devtree.dir(cls, subsys_name(s))
+        }
+        s = s + 1
+    }
+    let _db: u64 = devtree.dir(devtree.ROOT_UDEV, (&s_data[0]) as u64)
+    // libudev only listens for udevd's events while this file exists.
+    let _ct: u64 = devtree.file(devtree.ROOT_UDEV, (&s_control[0]) as u64, 0, 0)
+}
+
+static mut s_devices_bus: [u8; 8] = "devices\0"
+static mut s_drivers: [u8; 8] = "drivers\0"
+
+fn used(d: u64) -> bool {
+    return d != 0 && d <= MAX_DEV && r_sub[(d - 1) as usize] != 0
+}
+
+fn subsys(d: u64) -> u64 {
+    return r_sub[(d - 1) as usize]
+}
+
+fn key(d: u64) -> u64 {
+    return r_key[(d - 1) as usize]
+}
+
+fn parent_of(d: u64) -> u64 {
+    return r_parent[(d - 1) as usize]
+}
+
+fn node(d: u64) -> u64 {
+    return r_node[(d - 1) as usize]
+}
+
+fn db_node(d: u64) -> u64 {
+    return r_db[(d - 1) as usize]
+}
+
+fn major(d: u64) -> u64 {
+    return r_major[(d - 1) as usize]
+}
+
+fn minor(d: u64) -> u64 {
+    return r_minor[(d - 1) as usize]
+}
+
+fn arg(d: u64) -> u64 {
+    return r_arg[(d - 1) as usize]
+}
+
+fn name_of(d: u64) -> u64 {
+    return (&r_names[0]) as u64 + (d - 1) * NAME_MAX
+}
+
+fn devname_of(d: u64) -> u64 {
+    return (&r_devnames[0]) as u64 + (d - 1) * NAME_MAX
+}
+
+fn seen(d: u64) -> bool {
+    return r_seen[(d - 1) as usize] != 0
+}
+
+fn set_seen(d: u64, v: bool) {
+    r_seen[(d - 1) as usize] = 0
+    if v {
+        r_seen[(d - 1) as usize] = 1
+    }
+}
+
+fn seqnum() -> u64 {
+    return seq
+}
+
+fn next_seqnum() -> u64 {
+    seq = seq + 1
+    return seq
+}
+
+fn find(s: u64, k: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_DEV {
+        if r_sub[i as usize] == s && r_key[i as usize] == k {
+            return i + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn copy_name(out: u64, s: u64) {
+    var i: u64 = 0
+    while i + 1 < NAME_MAX && kstate.get8(s + i) != 0 {
+        kstate.set8(out + i, kstate.get8(s + i) as u8)
+        i = i + 1
+    }
+    kstate.set8(out + i, 0 as u8)
+}
+
+// Where the device's own directory goes: below its parent (class devices get a `<class>/` level between, unless the
+// parent is of the same class), below the PCI host bridge, or below devices/virtual/<class>.
+fn home_of(s: u64, parent: u64, name: u64) -> u64 {
+    if parent != 0 {
+        if is_bus(s) || subsys(parent) == s {
+            return node(parent)
+        }
+        return devtree.dir(node(parent), subsys_name(s))
+    }
+    let devs: u64 = devtree.sysdir((&s_devices[0]) as u64)
+    if s == SUB_PCI {
+        // "0000:BB:DD.F": the bus digits name the host bridge directory
+        kstate.set8((&s_host[0]) as u64 + 8, kstate.get8(name + 5) as u8)
+        kstate.set8((&s_host[0]) as u64 + 9, kstate.get8(name + 6) as u8)
+        return devtree.dir(devs, (&s_host[0]) as u64)
+    }
+    let virt: u64 = devtree.dir(devs, (&s_virtual[0]) as u64)
+    return devtree.dir(virt, subsys_name(s))
+}
+
+// "<major>:<minor>" into the scratch name.
+fn dev_number(ma: u64, mi: u64) -> u64 {
+    let out: u64 = (&scratch[0]) as u64
+    devtext.begin(out, 63, 0)
+    devtext.num(ma)
+    devtext.ch(58)
+    devtext.num(mi)
+    devtext.eol()
+    return out
+}
+
+fn link_up(d: u64) {
+    let s: u64 = subsys(d)
+    let here: u64 = node(d)
+    let name: u64 = name_of(d)
+    var listing: u64 = 0
+    var home: u64 = 0
+    if is_bus(s) {
+        home = devtree.child(devtree.sysdir((&s_bus[0]) as u64), subsys_name(s))
+        listing = devtree.child(home, (&s_devices_bus[0]) as u64)
+    } else {
+        home = devtree.child(devtree.sysdir((&s_class[0]) as u64), subsys_name(s))
+        listing = home
+    }
+    let _s: u64 = devtree.link(here, (&s_subsystem[0]) as u64, home)
+    let _l: u64 = devtree.link(listing, name, here)
+    let p: u64 = parent_of(d)
+    if p != 0 && subsys(p) != s {
+        let _p: u64 = devtree.link(here, (&s_device[0]) as u64, node(p))
+    }
+    if is_block(s) && (p == 0 || subsys(p) != s) {
+        let _k: u64 = devtree.link(devtree.sysdir((&s_block[0]) as u64), name, here)
+    }
+    if major(d) != 0 {
+        var kind_dir: u64 = (&s_char[0]) as u64
+        if is_block(s) {
+            kind_dir = (&s_block[0]) as u64
+        }
+        let numbers: u64 = devtree.child(devtree.sysdir((&s_dev[0]) as u64), kind_dir)
+        let _n: u64 = devtree.link(numbers, dev_number(major(d), minor(d)), here)
+    }
+}
+
+// The udev database file name: "c13:64", "b8:0", "n1" (net, by ifindex = arg) or "+subsystem:name".
+fn write_db_id(d: u64) {
+    let s: u64 = subsys(d)
+    if major(d) != 0 {
+        if is_block(s) {
+            devtext.ch(98)
+        } else {
+            devtext.ch(99)
+        }
+        devtext.num(major(d))
+        devtext.ch(58)
+        devtext.num(minor(d))
+    } else if s == SUB_NET {
+        devtext.ch(110)
+        devtext.num(arg(d))
+    } else {
+        devtext.ch(43)
+        devtext.str(subsys_name(s))
+        devtext.ch(58)
+        devtext.str(name_of(d))
+    }
+}
+
+fn add(s: u64, parent: u64, k: u64, name: u64, devname: u64, ma: u64, mi: u64, a: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_DEV && r_sub[i as usize] != 0 {
+        i = i + 1
+    }
+    if i >= MAX_DEV {
+        return 0
+    }
+    let d: u64 = i + 1
+    copy_name(name_of(d), name)
+    copy_name(devname_of(d), devname)
+    let here: u64 = devtree.dir(home_of(s, parent, name), name_of(d))
+    if here == 0 {
+        return 0
+    }
+    r_sub[i as usize] = s
+    r_key[i as usize] = k
+    r_parent[i as usize] = parent
+    r_node[i as usize] = here
+    r_major[i as usize] = ma
+    r_minor[i as usize] = mi
+    r_arg[i as usize] = a
+    r_seen[i as usize] = 1
+    let _u: u64 = devtree.file(here, (&s_uevent[0]) as u64, UEVENT_FILE, d)
+    if ma != 0 {
+        let _v: u64 = devtree.file(here, (&s_dev[0]) as u64, DEV_FILE, d)
+    }
+    link_up(d)
+    let id: u64 = (&scratch[0]) as u64
+    devtext.begin(id, 63, 0)
+    write_db_id(d)
+    devtext.eol()
+    r_db[i as usize] = devtree.file(devtree.child(devtree.ROOT_UDEV, (&s_data[0]) as u64), id, DB_FILE, d)
+    return d
+}
+
+// Removes every link that points at (or into) the leaving directory.
+fn drop_links(gone: u64) {
+    var n: u64 = 3
+    while n < devtree.NODE_MAX {
+        if devtree.kind(n) == devtree.K_LINK && devtree.code(n) == gone {
+            devtree.remove(n)
+        }
+        n = n + 1
+    }
+}
+
+// Children leave before their parent. The caller announces the removal before calling this.
+fn remove(d: u64) {
+    if !used(d) {
+        return
+    }
+    let here: u64 = node(d)
+    drop_links(here)
+    // two net devices may report the same ifindex and then share one database file
+    if devtree.owner(db_node(d)) == d {
+        devtree.remove(db_node(d))
+    }
+    let home: u64 = devtree.parent(here)
+    devtree.remove(here)
+    // an empty "<class>/" level made for this device goes with it
+    if devtree.count(home) == 0 && parent_of(d) != 0 && home != node(parent_of(d)) {
+        devtree.remove(home)
+    }
+    r_sub[(d - 1) as usize] = 0
+}
+
+// DEVPATH as the kernel reports it: the directory below /sys, with a leading slash.
+fn write_devpath(d: u64) {
+    devtext.ch(47)
+    devtree.write_path(node(d))
+}

@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Node pool behind /sys and /run/udev: directories, generated files and symlinks. The nodes of a device are made
+// and removed by devreg; nothing else adds device entries. Node 0 means "none".
+profile kernel
+
+import lib.kstate
+import devmodel.devtext
+
+export {
+    K_FREE, K_DIR, K_FILE, K_LINK, ROOT_SYS, ROOT_UDEV, NODE_MAX,
+    init, dir, file, link, remove, child, nth, count, parent, kind, name_of, code, owner, gen, alive, depth,
+    write_path, sysdir
+}
+
+const K_FREE: u64 = 0
+const K_DIR: u64 = 1
+const K_FILE: u64 = 2
+const K_LINK: u64 = 3
+
+const ROOT_SYS: u64 = 1
+const ROOT_UDEV: u64 = 2
+
+const NODE_MAX: u64 = 3072
+const NAME_MAX: u64 = 32
+const DEPTH_MAX: u64 = 16
+
+static mut t_parent: [u16; 3072] = [0 as u16; 3072]
+static mut t_first: [u16; 3072] = [0 as u16; 3072]
+static mut t_next: [u16; 3072] = [0 as u16; 3072]
+static mut t_code: [u16; 3072] = [0 as u16; 3072]
+static mut t_owner: [u16; 3072] = [0 as u16; 3072]
+static mut t_kind: [u8; 3072] = [0 as u8; 3072]
+static mut t_gen: [u8; 3072] = [0 as u8; 3072]
+static mut t_names: [u8; 98304] = [0 as u8; 98304]
+static mut ready: u64 = 0
+static mut hint: u64 = 3
+
+fn name_of(n: u64) -> u64 {
+    return (&t_names[0]) as u64 + n * NAME_MAX
+}
+
+fn parent(n: u64) -> u64 {
+    return t_parent[n as usize] as u64
+}
+
+fn kind(n: u64) -> u64 {
+    return t_kind[n as usize] as u64
+}
+
+// K_FILE: attribute code. K_LINK: target node.
+fn code(n: u64) -> u64 {
+    return t_code[n as usize] as u64
+}
+
+fn owner(n: u64) -> u64 {
+    return t_owner[n as usize] as u64
+}
+
+fn gen(n: u64) -> u64 {
+    return t_gen[n as usize] as u64
+}
+
+// An open descriptor keeps (node, generation); after an unplug the slot may hold something else.
+fn alive(n: u64, g: u64) -> bool {
+    return n != 0 && n < NODE_MAX && kind(n) != K_FREE && gen(n) == g
+}
+
+fn set_name(n: u64, s: u64) {
+    let out: u64 = name_of(n)
+    var i: u64 = 0
+    while i + 1 < NAME_MAX && kstate.get8(s + i) != 0 {
+        kstate.set8(out + i, kstate.get8(s + i) as u8)
+        i = i + 1
+    }
+    kstate.set8(out + i, 0 as u8)
+}
+
+fn name_is(n: u64, s: u64) -> bool {
+    let have: u64 = name_of(n)
+    var i: u64 = 0
+    while kstate.get8(have + i) != 0 && kstate.get8(have + i) == kstate.get8(s + i) {
+        i = i + 1
+    }
+    return kstate.get8(have + i) == kstate.get8(s + i)
+}
+
+fn init() {
+    if ready != 0 {
+        return
+    }
+    ready = 1
+    var empty: [u8; 1] = "\0"
+    t_kind[1] = K_DIR as u8
+    t_kind[2] = K_DIR as u8
+    set_name(ROOT_SYS, (&empty[0]) as u64)
+    set_name(ROOT_UDEV, (&empty[0]) as u64)
+}
+
+fn take() -> u64 {
+    var tried: u64 = 0
+    while tried < NODE_MAX {
+        if hint >= NODE_MAX {
+            hint = 3
+        }
+        if kind(hint) == K_FREE {
+            return hint
+        }
+        hint = hint + 1
+        tried = tried + 1
+    }
+    return 0
+}
+
+fn child(p: u64, s: u64) -> u64 {
+    var c: u64 = t_first[p as usize] as u64
+    while c != 0 {
+        if name_is(c, s) {
+            return c
+        }
+        c = t_next[c as usize] as u64
+    }
+    return 0
+}
+
+fn nth(p: u64, index: u64) -> u64 {
+    var c: u64 = t_first[p as usize] as u64
+    var i: u64 = 0
+    while c != 0 && i < index {
+        c = t_next[c as usize] as u64
+        i = i + 1
+    }
+    return c
+}
+
+fn count(p: u64) -> u64 {
+    var c: u64 = t_first[p as usize] as u64
+    var i: u64 = 0
+    while c != 0 {
+        c = t_next[c as usize] as u64
+        i = i + 1
+    }
+    return i
+}
+
+// Finds `s` below `p` or makes it. Returns 0 when `p` is 0 or the pool is full.
+fn make(p: u64, s: u64, k: u64, what: u64, dev: u64) -> u64 {
+    if p == 0 {
+        return 0
+    }
+    let have: u64 = child(p, s)
+    if have != 0 {
+        return have
+    }
+    let n: u64 = take()
+    if n == 0 {
+        return 0
+    }
+    t_kind[n as usize] = k as u8
+    t_code[n as usize] = what as u16
+    t_owner[n as usize] = dev as u16
+    t_parent[n as usize] = p as u16
+    t_first[n as usize] = 0 as u16
+    t_next[n as usize] = 0 as u16
+    set_name(n, s)
+    var last: u64 = t_first[p as usize] as u64
+    if last == 0 {
+        t_first[p as usize] = n as u16
+        return n
+    }
+    while t_next[last as usize] != 0 as u16 {
+        last = t_next[last as usize] as u64
+    }
+    t_next[last as usize] = n as u16
+    return n
+}
+
+fn dir(p: u64, s: u64) -> u64 {
+    return make(p, s, K_DIR, 0, 0)
+}
+
+// A directory below the /sys root, e.g. sysdir("class") -- the second level is added with dir().
+fn sysdir(s: u64) -> u64 {
+    return dir(ROOT_SYS, s)
+}
+
+fn file(p: u64, s: u64, what: u64, dev: u64) -> u64 {
+    return make(p, s, K_FILE, what, dev)
+}
+
+fn link(p: u64, s: u64, target: u64) -> u64 {
+    if target == 0 {
+        return 0
+    }
+    return make(p, s, K_LINK, target, 0)
+}
+
+fn unhook(n: u64) {
+    let p: u64 = parent(n)
+    var c: u64 = t_first[p as usize] as u64
+    if c == n {
+        t_first[p as usize] = t_next[n as usize]
+        return
+    }
+    while c != 0 {
+        if t_next[c as usize] as u64 == n {
+            t_next[c as usize] = t_next[n as usize]
+            return
+        }
+        c = t_next[c as usize] as u64
+    }
+}
+
+// Removes a node and everything below it (leaves first, without recursion: the kernel stack is small).
+fn remove(n: u64) {
+    if n <= ROOT_UDEV || kind(n) == K_FREE {
+        return
+    }
+    var at: u64 = n
+    var done: bool = false
+    while !done {
+        while t_first[at as usize] != 0 as u16 {
+            at = t_first[at as usize] as u64
+        }
+        let up: u64 = parent(at)
+        unhook(at)
+        t_kind[at as usize] = K_FREE as u8
+        t_gen[at as usize] = t_gen[at as usize] +% (1 as u8)
+        done = at == n
+        at = up
+    }
+}
+
+// Number of directories between `n` and its root (the root itself is 0).
+fn depth(n: u64) -> u64 {
+    var d: u64 = 0
+    var at: u64 = n
+    while at > ROOT_UDEV && d < DEPTH_MAX {
+        at = parent(at)
+        d = d + 1
+    }
+    return d
+}
+
+// Writes the names from below the root down to `n`, joined by '/', into the current devtext buffer.
+fn write_path(n: u64) {
+    var chain: [u16; 16] = [0 as u16; 16]
+    var d: u64 = 0
+    var at: u64 = n
+    while at > ROOT_UDEV && d < DEPTH_MAX {
+        chain[d as usize] = at as u16
+        at = parent(at)
+        d = d + 1
+    }
+    var first: bool = true
+    while d > 0 {
+        d = d - 1
+        if !first {
+            devtext.ch(47)
+        }
+        first = false
+        devtext.str(name_of(chain[d as usize] as u64))
+    }
+}

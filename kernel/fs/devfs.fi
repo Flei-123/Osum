@@ -23,11 +23,13 @@ import fs.procbt
 import diag.tpmdev
 import fs.devdri
 import fs.devvideo
+import fs.devinput
 import drv.video.v4l2.v4l2dev
 
 export { ops, node_root, link_shm, LINK_PERM, LINK_NOENT, LINK_EXIST, LINK_MLINK, D_TTY, D_FB, D_CONSOLE, is_tty, is_fb, rdev_of, is_ptmx, pts_slot, shm_slot, full_path_in_shm, is_shm_tree, is_shm_root, shm_node, is_sink, zero_fill, D_NULL, D_ZERO }
 
 const SHM_SLOTS: u64 = 2
+const INPUT_ENTRIES: u64 = 2
 // Name slot 0 of every shm object, then slot 1 (a hard link): USHM_MAX * SHMN_SLOT apart.
 const SHM_ALIAS_DELTA: u64 = 0x8000
 const LINK_PERM: u64 = 1
@@ -404,6 +406,26 @@ fn block_of(node: u64) -> u64 {
     return 99
 }
 
+// Linux major:minor of the disks, the same numbers /sys/dev/block uses (devmodel/devsync.fi).
+fn block_rdev(node: u64) -> u64 {
+    if node == D_HDA {
+        return 0x300
+    }
+    if node == D_HDB {
+        return 0x340
+    }
+    if node == D_RAM0 {
+        return 0x100
+    }
+    if node == D_NVME0 {
+        return 0x10300
+    }
+    if node == D_USB0 {
+        return 0x810
+    }
+    return 0x800
+}
+
 fn is_block(node: u64) -> bool {
     return block_of(node) != 99
 }
@@ -421,6 +443,10 @@ fn d_lookup(state: u64, m: u64, path: u64) -> u64 {
     let dri: u64 = devdri.lookup(p)
     if dri != 0 {
         return dri
+    }
+    let input: u64 = devinput.lookup(p)
+    if input != 0 {
+        return input
     }
     if devvideo.lookup(p) != 0 {
         if v4l2dev.present(state) {
@@ -586,6 +612,9 @@ fn d_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     if dir == devdri.D_DRI {
         return devdri.readdir(index, out)
     }
+    if dir == devinput.D_INPUT {
+        return devinput.readdir(index, out)
+    }
     if dir != D_ROOT {
         return 0
     }
@@ -606,6 +635,11 @@ fn d_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     if node >= D_WLOCK {
         node = D_FULL + node - D_WLOCK
         if node > D_KMSG {
+            // behind the fixed nodes: the input entries, then the graphics and video ones
+            if node - D_KMSG <= INPUT_ENTRIES {
+                return devinput.root_entry(node - D_KMSG - 1, out)
+            }
+            node = node - INPUT_ENTRIES
             let dri: u64 = devdri.root_entry(node - D_KMSG - 1, out)
             if dri != 0 || !v4l2dev.present(state) {
                 return dri
@@ -625,7 +659,7 @@ fn d_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
 fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
     tick(state)
     if what == vfsops.A_TYPE {
-        if node == D_ROOT || node == D_PTS || node == D_SHM || node == devdri.D_DRI {
+        if node == D_ROOT || node == D_PTS || node == D_SHM || node == devdri.D_DRI || node == devinput.D_INPUT {
             return vfsops.N_DIR
         }
         if shm_slot(node) < unixsock.USHM_MAX {
@@ -637,7 +671,7 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         if is_block(node) {
             return vfsops.N_BLK
         }
-        if devdri.is_node(node) || devvideo.is_node(node) || (node >= 1 && node <= D_LAST) {
+        if devdri.is_node(node) || devvideo.is_node(node) || devinput.is_node(node) || (node >= 1 && node <= D_LAST) {
             return vfsops.N_CHR
         }
         return vfsops.N_NONE
@@ -652,6 +686,9 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         return 0
     }
     if what == vfsops.A_MODE {
+        if devinput.owns(node) {
+            return devinput.mode(node)
+        }
         if devdri.owns(node) {
             return devdri.mode(node)
         }
@@ -691,6 +728,12 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         }
         if devvideo.is_node(node) {
             return devvideo.rdev(node)
+        }
+        if devinput.owns(node) {
+            return devinput.rdev(node)
+        }
+        if is_block(node) {
+            return block_rdev(node)
         }
         return rdev_of(node)
     }

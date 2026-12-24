@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The system calls on /dev/input/event* and /dev/uinput (core: drv/evdev). File modes are checked by the open
+// path; on top of that a labelled app needs the `input` right for anything that is not a joystick.
+profile kernel
+
+import lib.errno
+import lib.kstate
+import fs.file
+import fs.devinput
+import ipc.perm
+import sched.sched
+import sched.signal
+import sched.origin
+import sched.taskconst
+import apprights.policy
+import sys.sysuser
+import sys.sysconst
+import drv.evdev.evdev
+import drv.evdev.evclass
+import drv.evdev.evgone
+import drv.evdev.uinput
+import devmodel.devsync
+
+export { open, read, write, ioctl, poll, rdev }
+
+const POLLIN: u64 = 1
+const POLLOUT: u64 = 4
+const POLLERR: u64 = 8
+const POLLHUP: u64 = 16
+
+const IOC_WRITE: u64 = 1
+const IOC_TYPE_EVDEV: u64 = 0x45 // 'E'
+const IOC_TYPE_UINPUT: u64 = 0x55 // 'U'
+const EV_VERSION: u64 = 0x010001
+const UINPUT_VERSION: u64 = 5
+const E_NOTTY: u64 = 25
+const REPLY_MAX: u64 = 512
+const WRITE_MAX: u64 = 4080 // 170 input_events, fits the bounce block
+
+fn fail(e: u64) -> u64 {
+    return sysuser.neg(e)
+}
+
+fn gated(state: u64, me: u64) -> bool {
+    return !policy.label_allows(origin.at(state, me), policy.P_INPUT)
+}
+
+fn attach(state: u64, me: u64, kind: u64, handle: u64, flags: u64) -> u64 {
+    let of: u64 = file.open_alloc(state, kind, handle, flags)
+    if of >= file.MAX_OPEN {
+        return file.MAX_FD
+    }
+    let fd: u64 = file.fd_alloc(state, me, 0)
+    if fd >= file.MAX_FD {
+        file.open_unref(state, of)
+        return file.MAX_FD
+    }
+    file.fd_set(state, me, fd, of)
+    return fd
+}
+
+// `node` is a devfs node of fs/devinput.
+fn open(state: u64, me: u64, node: u64, flags: u64) -> u64 {
+    devsync.idle(state)
+    let is_builder: bool = node == devinput.D_UINPUT
+    var d: u64 = 0
+    if !is_builder {
+        d = devinput.device_of(node)
+    }
+    if gated(state, me) && (is_builder || !evclass.is_joystick(d)) {
+        return fail(errno.E_ACCES)
+    }
+    var handle: u64 = 0
+    var kind: u64 = file.K_EVDEV
+    if is_builder {
+        kind = file.K_UINPUT
+        handle = uinput.open()
+    } else {
+        handle = evdev.open(state, d)
+    }
+    if handle == 0 {
+        return fail(errno.E_NOMEM)
+    }
+    let fd: u64 = attach(state, me, kind, handle, flags)
+    if fd >= file.MAX_FD {
+        // no file took the handle over: give it back (the idle loop releases it)
+        if is_builder {
+            evgone.uinput(handle)
+        } else {
+            evgone.client(handle)
+        }
+        return fail(errno.E_MFILE)
+    }
+    return fd
+}
+
+fn nonblock(state: u64, of: u64) -> bool {
+    return (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0
+}
+
+// 0 = an event is there, else the errno.
+fn wait_event(state: u64, me: u64, of: u64, c: u64) -> u64 {
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        if evdev.gone(c) {
+            return errno.E_NODEV
+        }
+        if evdev.pending(c) {
+            return 0
+        }
+        if nonblock(state, of) {
+            return errno.E_AGAIN
+        }
+        if signal.interrupted(state, me) {
+            return errno.E_INTR
+        }
+        sched.poll_sleep(state, seen, taskconst.POLL_FOREVER)
+    }
+    return errno.E_AGAIN
+}
+
+fn read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if file.open_kind(state, of) == file.K_UINPUT {
+        // nothing is ever queued for the owner (no force feedback)
+        return fail(errno.E_AGAIN)
+    }
+    let c: u64 = file.open_ino(state, of)
+    if len < evdev.EVENT_BYTES {
+        return fail(errno.E_INVAL)
+    }
+    let w: u64 = wait_event(state, me, of, c)
+    if w != 0 {
+        return fail(w)
+    }
+    var event: [u64; 3] = [0 as u64; 3]
+    let at: u64 = (&event[0]) as u64
+    var done: u64 = 0
+    while done + evdev.EVENT_BYTES <= len && evdev.take(c, at) {
+        if !sysuser.copy_out(state, me, buf + done, at, evdev.EVENT_BYTES) {
+            return fail(errno.E_FAULT)
+        }
+        done = done + evdev.EVENT_BYTES
+    }
+    return done
+}
+
+fn write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    // writes to an event node set LEDs or force feedback: there is neither
+    if file.open_kind(state, of) == file.K_EVDEV {
+        return len
+    }
+    let u: u64 = file.open_ino(state, of)
+    var n: u64 = len
+    if n > WRITE_MAX {
+        n = WRITE_MAX
+    }
+    let kb: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, kb, buf, n) {
+        return fail(errno.E_FAULT)
+    }
+    if n == uinput.LEGACY_BYTES && uinput.legacy_setup(u, kb) {
+        return n
+    }
+    let used: u64 = uinput.write_events(state, u, kb, n)
+    if used == 0 {
+        return fail(errno.E_INVAL)
+    }
+    return used
+}
+
+fn poll(state: u64, of: u64) -> u64 {
+    if file.open_kind(state, of) == file.K_UINPUT {
+        return POLLOUT
+    }
+    let c: u64 = file.open_ino(state, of)
+    if evdev.gone(c) {
+        return POLLERR | POLLHUP
+    }
+    if evdev.pending(c) {
+        return POLLIN | POLLOUT
+    }
+    return POLLOUT
+}
+
+// st_rdev of an open input descriptor.
+fn rdev(state: u64, of: u64) -> u64 {
+    if file.open_kind(state, of) == file.K_UINPUT {
+        return devinput.rdev(devinput.D_UINPUT)
+    }
+    return devinput.rdev(devinput.D_INPUT + evdev.client_dev(file.open_ino(state, of)))
+}
+
+// Copies `len` octets of the reply (cut to the size in the request) and returns that count.
+fn reply(state: u64, me: u64, arg: u64, at: u64, len: u64, size: u64) -> u64 {
+    var n: u64 = len
+    if size < n {
+        n = size
+    }
+    if n != 0 && !sysuser.copy_out(state, me, arg, at, n) {
+        return fail(errno.E_FAULT)
+    }
+    return n
+}
+
+fn put16(at: u64, v: u64) {
+    kstate.set8(at, (v & 0xFF) as u8)
+    kstate.set8(at + 1, ((v >> 8) & 0xFF) as u8)
+}
+
+fn put32(at: u64, v: u64) {
+    put16(at, v & 0xFFFF)
+    put16(at + 2, (v >> 16) & 0xFFFF)
+}
+
+fn clear(at: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        kstate.set8(at + i, 0 as u8)
+        i = i + 1
+    }
+}
+
+// The bitmap of one event type (ev = EV_SYN asks for the list of types); key states come from the device state.
+fn bitmap(d: u64, ev: u64, held: bool, at: u64) -> u64 {
+    var w: u64 = 0
+    while w < evdev.WORDS {
+        var v: u64 = 0
+        if !held {
+            v = evdev.word(d, ev, w)
+        } else if ev == evdev.EV_KEY {
+            v = evdev.state_word(d, w)
+        }
+        put32(at + w * 8, v & 0xFFFFFFFF)
+        put32(at + w * 8 + 4, v >> 32)
+        w = w + 1
+    }
+    return evdev.WORDS * 8
+}
+
+fn text_length(s: u64) -> u64 {
+    var n: u64 = 0
+    while kstate.get8(s + n) != 0 {
+        n = n + 1
+    }
+    return n + 1
+}
+
+fn get_abs(state: u64, me: u64, d: u64, axis: u64, arg: u64, size: u64) -> u64 {
+    var info: [u64; 3] = [0 as u64; 3]
+    let at: u64 = (&info[0]) as u64
+    var f: u64 = 0
+    while f < 6 {
+        put32(at + f * 4, evdev.abs_get(d, axis, f))
+        f = f + 1
+    }
+    let r: u64 = reply(state, me, arg, at, 24, size)
+    if errno.is_error(r) {
+        return r
+    }
+    return 0
+}
+
+fn evdev_get(state: u64, me: u64, d: u64, nr: u64, arg: u64, size: u64) -> u64 {
+    var out: [u64; 64] = [0 as u64; 64]
+    let at: u64 = (&out[0]) as u64
+    if nr == 0x01 {
+        put32(at, EV_VERSION)
+        return reply(state, me, arg, at, 4, size)
+    }
+    if nr == 0x02 {
+        var i: u64 = 0
+        while i < 4 {
+            put16(at + i * 2, evdev.id_get(d, i))
+            i = i + 1
+        }
+        return reply(state, me, arg, at, 8, size)
+    }
+    if nr == 0x03 {
+        put32(at, 250)
+        put32(at + 4, 33)
+        return reply(state, me, arg, at, 8, size)
+    }
+    if nr == 0x06 {
+        return reply(state, me, arg, evdev.name_of(d), text_length(evdev.name_of(d)), size)
+    }
+    if nr == 0x07 || nr == 0x08 {
+        return fail(errno.E_NOENT)
+    }
+    if nr == 0x09 {
+        return reply(state, me, arg, at, bitmap(d, evdev.B_PROP, false, at), size)
+    }
+    if nr >= 0x18 && nr <= 0x1B {
+        var ev: u64 = evdev.EV_KEY
+        if nr == 0x19 {
+            ev = evdev.EV_LED
+        } else if nr == 0x1A {
+            ev = evdev.EV_MSC
+        } else if nr == 0x1B {
+            ev = evdev.EV_SW
+        }
+        return reply(state, me, arg, at, bitmap(d, ev, true, at), size)
+    }
+    if nr >= 0x20 && nr < 0x40 {
+        return reply(state, me, arg, at, bitmap(d, nr - 0x20, false, at), size)
+    }
+    if nr >= 0x40 && nr < 0x80 {
+        return get_abs(state, me, d, nr - 0x40, arg, size)
+    }
+    if nr == 0x84 {
+        // number of force feedback effects
+        return reply(state, me, arg, at, 4, size)
+    }
+    return fail(errno.E_INVAL)
+}
+
+fn evdev_set(state: u64, me: u64, c: u64, nr: u64, arg: u64) -> u64 {
+    if nr == 0x90 {
+        // EVIOCGRAB and EVIOCREVOKE take the value itself, not a pointer
+        if !evdev.grab(c, arg != 0) {
+            return fail(errno.E_BUSY)
+        }
+        return 0
+    }
+    if nr == 0x91 {
+        evdev.revoke(c)
+        return 0
+    }
+    if nr == 0xA0 {
+        evdev.set_clock(c, sysuser.get32(state, me, arg) == 1)
+        return 0
+    }
+    // repeat rate and event masks are accepted and have no effect
+    if nr == 0x03 || nr == 0x93 {
+        return 0
+    }
+    return fail(errno.E_INVAL)
+}
+
+fn evdev_ioctl(state: u64, me: u64, of: u64, req: u64, arg: u64) -> u64 {
+    let c: u64 = file.open_ino(state, of)
+    if evdev.gone(c) {
+        return fail(errno.E_NODEV)
+    }
+    let nr: u64 = req & 0xFF
+    if ((req >> 30) & IOC_WRITE) != 0 {
+        return evdev_set(state, me, c, nr, arg)
+    }
+    return evdev_get(state, me, evdev.client_dev(c), nr, arg, (req >> 16) & 0x3FFF)
+}
+
+// UI_SET_*BIT (nr 100..) take the code itself as the argument.
+fn set_bit_request(u: u64, nr: u64, arg: u64) -> u64 {
+    var ev: u64 = evdev.EV_SYN
+    if nr == 101 {
+        ev = evdev.EV_KEY
+    } else if nr == 102 {
+        ev = evdev.EV_REL
+    } else if nr == 103 {
+        ev = evdev.EV_ABS
+    } else if nr == 104 {
+        ev = evdev.EV_MSC
+    } else if nr == 105 {
+        ev = evdev.EV_LED
+    } else if nr == 107 {
+        ev = evdev.EV_FF
+    } else if nr == 109 {
+        ev = evdev.EV_SW
+    } else if nr == 110 {
+        ev = evdev.B_PROP
+    } else if nr != 100 {
+        return 0
+    }
+    if !uinput.set_bit(u, ev, arg) {
+        return fail(errno.E_INVAL)
+    }
+    return 0
+}
+
+fn sysname(state: u64, me: u64, u: u64, arg: u64, size: u64) -> u64 {
+    let d: u64 = uinput.device(u)
+    if !evdev.live(d) {
+        return fail(errno.E_NOENT)
+    }
+    var out: [u8; 24] = [0 as u8; 24]
+    let at: u64 = (&out[0]) as u64
+    var word: [u8; 6] = "input\0"
+    var n: u64 = 0
+    while n < 5 {
+        out[n as usize] = word[n as usize]
+        n = n + 1
+    }
+    let serial: u64 = evdev.serial(d)
+    if serial >= 100 {
+        out[n as usize] = (48 + (serial / 100) % 10) as u8
+        n = n + 1
+    }
+    if serial >= 10 {
+        out[n as usize] = (48 + (serial / 10) % 10) as u8
+        n = n + 1
+    }
+    out[n as usize] = (48 + serial % 10) as u8
+    return reply(state, me, arg, at, n + 2, size)
+}
+
+// Copies the request structure into the bounce block and hands it to `what` (3 = dev setup, 4 = abs setup).
+fn setup_request(state: u64, me: u64, u: u64, what: u64, arg: u64) -> u64 {
+    var n: u64 = uinput.SETUP_BYTES
+    if what == 4 {
+        n = uinput.ABS_SETUP_BYTES
+    }
+    let kb: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, kb, arg, n) {
+        return fail(errno.E_FAULT)
+    }
+    var ok: bool = false
+    if what == 4 {
+        ok = uinput.abs_setup(u, kb)
+    } else {
+        ok = uinput.setup(u, kb)
+    }
+    if !ok {
+        return fail(errno.E_INVAL)
+    }
+    return 0
+}
+
+fn uinput_ioctl(state: u64, me: u64, of: u64, req: u64, arg: u64) -> u64 {
+    let u: u64 = file.open_ino(state, of)
+    let nr: u64 = req & 0xFF
+    if nr == 1 {
+        if !uinput.create(u) {
+            return fail(errno.E_INVAL)
+        }
+        devsync.sync(state)
+        return 0
+    }
+    if nr == 2 {
+        if !uinput.destroy(state, u) {
+            return fail(errno.E_NOMEM)
+        }
+        devsync.sync(state)
+        return 0
+    }
+    if nr == 3 || nr == 4 {
+        return setup_request(state, me, u, nr, arg)
+    }
+    if nr == 44 {
+        return sysname(state, me, u, arg, (req >> 16) & 0x3FFF)
+    }
+    if nr == 45 {
+        if !sysuser.put32(state, me, arg, UINPUT_VERSION) {
+            return fail(errno.E_FAULT)
+        }
+        return 0
+    }
+    if nr == 108 {
+        return 0
+    }
+    return set_bit_request(u, nr, arg)
+}
+
+fn ioctl(state: u64, me: u64, of: u64, req: u64, arg: u64) -> u64 {
+    let group: u64 = (req >> 8) & 0xFF
+    if file.open_kind(state, of) == file.K_EVDEV && group == IOC_TYPE_EVDEV {
+        return evdev_ioctl(state, me, of, req, arg)
+    }
+    if file.open_kind(state, of) == file.K_UINPUT && group == IOC_TYPE_UINPUT {
+        return uinput_ioctl(state, me, of, req, arg)
+    }
+    return fail(E_NOTTY)
+}
