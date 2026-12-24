@@ -5,14 +5,16 @@
 #   bash tools/qsbattery/run.sh      (QSBATTERY_OUT=<dir> keeps the pictures and the serial log)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/summary.sh
+summary_begin QSBATTERY
 TMPD=$(mktemp -d)
-trap 'rm -rf "$TMPD"' EXIT
+trap 'rm -rf "$TMPD"; summary_guard' EXIT
 export DESIGNBUILD="$TMPD/build"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-finish() { echo "QSBATTERY: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit; }
-command -v iasl >/dev/null 2>&1 || { echo "QSBATTERY: skipped (iasl missing)"; exit 0; }
+finish() { summary_emit "$pass" "$fail"; exit; }
+command -v iasl >/dev/null 2>&1 || { summary_note "skipped (iasl missing)"; exit 0; }
 
 cp tools/qsbattery/drain.asl "$TMPD/"
 ( cd "$TMPD" && iasl drain.asl > iasl.log 2>&1 ) || { bad "drain.asl does not compile"; finish; }

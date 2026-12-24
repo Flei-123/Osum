@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/shell/battery.fi -- THE battery reading of every display (taskbar and its tooltip, quick settings, lock screen).
-// The kernel is the source; a display calls poll() on its own clock and repaints when it returns true. Text and
-// symbol of one display come from the same reading, so they never disagree.
+// The kernel is the source; a display calls poll() on its own clock and repaints when the returned stamp differs from
+// the one it painted. Each display keeps its own stamp: taskbar and quick settings share one process, so a "changed
+// since the last read" answer would go to whoever reads first.
 import shell.hwcaps
 import libc.errno
 
@@ -9,6 +10,10 @@ export { poll, present, percent, charging, on_mains, pretend }
 
 const PERCENT_MAX: u64 = 100
 const STATE_CHARGING_BIT: u64 = 2
+// the stamp: percentage in the low byte, one bit per flag above it
+const STAMP_PRESENT: u64 = 256
+const STAMP_CHARGING: u64 = 512
+const STAMP_MAINS: u64 = 1024
 
 static mut s_present: bool = false
 static mut s_percent: u64 = 0
@@ -32,8 +37,8 @@ fn value(field: u64) -> u64 {
     return v
 }
 
-// True when anything a display shows has changed.
-fn poll() -> bool {
+// Reads now. The result differs whenever something a display shows differs.
+fn poll() -> u64 {
     var here: bool = s_demo != 0
     var pct: u64 = 0
     var chg: bool = false
@@ -51,12 +56,21 @@ fn poll() -> bool {
         chg = (value(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0
         mains = value(hwcaps.PG_AC) != 0
     }
-    let changed: bool = here != s_present || pct != s_percent || chg != s_charging || mains != s_mains
     s_present = here
     s_percent = pct
     s_charging = chg
     s_mains = mains
-    return changed
+    var stamp: u64 = pct
+    if here {
+        stamp = stamp | STAMP_PRESENT
+    }
+    if chg {
+        stamp = stamp | STAMP_CHARGING
+    }
+    if mains {
+        stamp = stamp | STAMP_MAINS
+    }
+    return stamp
 }
 
 fn present() -> bool {
