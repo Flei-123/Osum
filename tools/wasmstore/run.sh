@@ -59,11 +59,12 @@ fi
 printf 'lang=de\n' > "$D/locale.conf"
 image() { # <disk> [extra mkfs entries...]     (the disk carries every script; the boot picks one)
     local disk=$1; shift
-    local -a files=(/bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ /data/ /etc/ /system/ /store/ /apps/ /users/ /dsrc/)
+    local -a files=(/bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ /var/log/ /data/ /etc/ /system/ /store/ /apps/ /users/ /dsrc/)
     local p f
     for p in sh echo ls cat opk; do files+=("/bin/$p=$D/bin/$p.elf"); done
     for f in "$D"/dsrc/*; do files+=("/dsrc/$(basename "$f")=$f"); done
     # --v3 like the shipped image (tools/usbimg/build.sh): the bundle start entry is a symlink, which needs OFS v3.
+    # /var/log/ holds the action audit: orientbus refuses every writing action (store.refresh) without it.
     bash tools/mkfsfi/mkfs.sh build "$disk" 64000 --v3 --inodes=512 "${files[@]}" "/system/schluessel.pub=$D/key/oeffentlich.key" \
         "/lib/sans.ttf=$FONT" "/etc/locale.conf=$D/locale.conf" \
         "/t/first.sh=$D/first.sh" "/t/second.sh=$D/second.sh" "/t/bare.sh=$D/bare.sh" "$@" > "$D/mkfs.log" 2>&1 \
