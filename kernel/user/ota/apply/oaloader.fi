@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// When the update flows touch the loader (rules: ota/otaloader.fi). These open the ESP themselves.
+profile kernel
+
+import ulib
+import libc.clockapi
+import ota.otabase
+import ota.otacmd
+import ota.otaloader
+import ota.otalog
+import ota.apply.oabase
+import ota.apply.oaesp
+import ota.apply.oafiles
+import osboot.trialproto
+
+export { offer_shipped, confirm_boot, confirm_when_healthy }
+
+const CMDLINE_CAP: u64 = 1024
+const DEFAULT_HEALTHY_S: u64 = 60
+const DEFAULT_TIMEOUT_S: u64 = 120
+
+static mut P_CMDLINE: [u8; 14] = "/proc/cmdline\0"
+static mut CMDLINE: [u8; 1024] = [0 as u8; 1024]
+static mut S_UNHEALTHY: [u8; 51] = "ota: start not healthy, new loader not confirmed: \0"
+
+fn booted_candidate() -> bool {
+    let buf: u64 = (&CMDLINE[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&P_CMDLINE[0 as usize]) as u64, buf, CMDLINE_CAP - 1)
+    if n == 0xFFFFFFFFFFFFFFFF {
+        return false
+    }
+    CMDLINE[n as usize] = 0 as u8
+    return ulib.find(buf, (&trialproto.CMDLINE_WORD[0 as usize]) as u64) != oabase.NOTFOUND
+}
+
+fn offer_shipped() {
+    if oaesp.su_esp_open() {
+        otaloader.offer()
+        oaesp.su_esp_close()
+    }
+}
+
+fn confirm_boot() {
+    if booted_candidate() && oaesp.su_esp_open() {
+        otaloader.confirm()
+        oaesp.su_esp_close()
+    }
+}
+
+// A boot without a kernel trial has to prove healthy too before a new loader is taken over.
+fn confirm_when_healthy(extra: u64) {
+    if !booted_candidate() {
+        return
+    }
+    let healthy: u64 = otacmd.conf_num((&otabase.K_HEALTHY[0 as usize]) as u64, DEFAULT_HEALTHY_S)
+    var timeout: u64 = otacmd.conf_num((&otabase.K_TIMEOUT[0 as usize]) as u64, DEFAULT_TIMEOUT_S)
+    if timeout <= healthy {
+        timeout = healthy + DEFAULT_HEALTHY_S
+    }
+    var why: u64 = 0
+    var s: u64 = 0
+    while s < timeout {
+        clockapi.sleep_ms(1000)
+        s = s + 1
+        if s >= healthy {
+            why = oafiles.unhealthy_reason(extra)
+            if why == 0 {
+                confirm_boot()
+                return
+            }
+        }
+    }
+    otalog.line_with((&S_UNHEALTHY[0 as usize]) as u64, why)
+}

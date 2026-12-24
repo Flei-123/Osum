@@ -4,6 +4,8 @@ OSB_OFF=$((2048*512))
 OSB_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OSB_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 OSB_KVM=(); [ -w /dev/kvm ] && OSB_KVM=(-accel kvm -cpu host)
+# Last tree whose osboot knows no probation protocol: gates use it as the loader of an old install.
+OSB_PRE_PROBATION_REF=c25572acb
 
 osb_prepare() {
     local dir=$1

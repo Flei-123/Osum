@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Commands on an existing stream: cork, drain, flush, trigger, latency, buffer attributes, name, delete.
+import paconst
+import paconn
+import paplay
+import parec
+import paaudio
+import pasys
+import paread
+import pawrite
+
+export { handle }
+
+const USEC_PER_SEC: u64 = 1000000
+
+fn cork(conn: usize, tag: u32) {
+    let i: usize = paplay.find_channel(conn, paread.r_u32())
+    let on: bool = paread.r_bool()
+    if i >= paplay.MAX_PLAY {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    paplay.cork(i, on)
+    paconn.ack(conn, tag)
+}
+
+fn cork_record(conn: usize, tag: u32) {
+    let i: usize = parec.find_channel(conn, paread.r_u32())
+    let on: bool = paread.r_bool()
+    if i >= parec.MAX_REC {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    parec.cork(i, on)
+    paconn.ack(conn, tag)
+}
+
+fn flush_record(conn: usize, tag: u32) {
+    let i: usize = parec.find_channel(conn, paread.r_u32())
+    if i >= parec.MAX_REC {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    parec.restart(i)
+    paconn.ack(conn, tag)
+}
+
+fn delete(conn: usize, tag: u32, recording: bool) {
+    let channel: u32 = paread.r_u32()
+    if recording {
+        let r: usize = parec.find_channel(conn, channel)
+        if r >= parec.MAX_REC {
+            paconn.no_entity(conn, tag)
+            return
+        }
+        parec.release(r)
+    } else {
+        let i: usize = paplay.find_channel(conn, channel)
+        if i >= paplay.MAX_PLAY {
+            paconn.no_entity(conn, tag)
+            return
+        }
+        paplay.release(i)
+    }
+    paconn.ack(conn, tag)
+}
+
+// Drain, flush, trigger and prebuf all take only the stream number.
+fn simple(conn: usize, tag: u32, command: u32) {
+    let i: usize = paplay.find_channel(conn, paread.r_u32())
+    if i >= paplay.MAX_PLAY {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    if command == paconst.CMD_DRAIN_PLAYBACK_STREAM {
+        paplay.drain(i, tag)
+        return
+    }
+    if command == paconst.CMD_FLUSH_PLAYBACK_STREAM {
+        paplay.flush_data(i)
+    } else if command == paconst.CMD_TRIGGER_PLAYBACK_STREAM {
+        paplay.trigger(i)
+    } else {
+        paplay.prebuffer_again(i)
+    }
+    paconn.ack(conn, tag)
+}
+
+// Timestamps echo the client's and add ours, so it can tell how old the answer is.
+fn latency_times() {
+    var now: [u64; 2] = [0 as u64; 2]
+    paread.r_timeval()
+    let sec: u64 = paread.timeval_sec()
+    let usec: u64 = paread.timeval_usec()
+    pasys.realtime((&now[0 as usize]) as u64)
+    pawrite.w_timeval(sec, usec)
+    pawrite.w_timeval(now[0 as usize], now[1 as usize])
+}
+
+fn playback_latency(conn: usize, tag: u32) {
+    let i: usize = paplay.find_channel(conn, paread.r_u32())
+    if i >= paplay.MAX_PLAY {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    let p: *mut paplay.Play = paplay.at(i)
+    let behind: u64 = paplay.queued(i)
+    var read_frames: u64 = 0
+    if (*p).written > behind {
+        read_frames = (*p).written - behind
+    }
+    paconn.reply_begin(tag)
+    pawrite.w_usec(paaudio.device_latency_us())
+    pawrite.w_usec(0 as u64)
+    pawrite.w_bool(paplay.playing(i))
+    latency_times()
+    pawrite.w_s64((*p).written * (*p).frame_bytes)
+    pawrite.w_s64(read_frames * (*p).frame_bytes)
+    let c: *mut paconn.Conn = paconn.at(conn)
+    if (*c).version >= 13 {
+        var missed: u64 = 0
+        if (*p).underrun {
+            missed = 1 as u64
+        }
+        pawrite.w_u64(missed)
+        pawrite.w_u64(read_frames * (*p).frame_bytes)
+    }
+    paconn.reply_send(conn)
+}
+
+fn record_latency(conn: usize, tag: u32) {
+    let i: usize = parec.find_channel(conn, paread.r_u32())
+    if i >= parec.MAX_REC {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    let r: *mut parec.Rec = parec.at(i)
+    paconn.reply_begin(tag)
+    pawrite.w_usec(0 as u64)
+    pawrite.w_usec(paaudio.device_latency_us())
+    pawrite.w_bool(!(*r).corked)
+    latency_times()
+    pawrite.w_s64((*r).sent)
+    pawrite.w_s64((*r).sent)
+    paconn.reply_send(conn)
+}
+
+fn buffer_attr(conn: usize, tag: u32) {
+    let i: usize = paplay.find_channel(conn, paread.r_u32())
+    if i >= paplay.MAX_PLAY {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    let max_length: u64 = paread.r_u32() as u64
+    let target: u64 = paread.r_u32() as u64
+    let prebuf: u64 = paread.r_u32() as u64
+    let min_request: u64 = paread.r_u32() as u64
+    paplay.set_attr(i, max_length, target, prebuf, min_request)
+    let p: *mut paplay.Play = paplay.at(i)
+    let fb: u64 = (*p).frame_bytes
+    paconn.reply_begin(tag)
+    pawrite.w_u32(((*p).max_frames * fb) as u32)
+    pawrite.w_u32(((*p).target * fb) as u32)
+    pawrite.w_u32(((*p).prebuf * fb) as u32)
+    pawrite.w_u32(((*p).min_request * fb) as u32)
+    let c: *mut paconn.Conn = paconn.at(conn)
+    if (*c).version >= 13 {
+        pawrite.w_usec((*p).target * USEC_PER_SEC / (*p).rate)
+    }
+    paconn.reply_send(conn)
+}
+
+fn record_attr(conn: usize, tag: u32) {
+    let i: usize = parec.find_channel(conn, paread.r_u32())
+    if i >= parec.MAX_REC {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    paread.r_u32()
+    let size: u64 = parec.set_fragment(i, paread.r_u32() as u64)
+    let r: *mut parec.Rec = parec.at(i)
+    paconn.reply_begin(tag)
+    pawrite.w_u32((size * 2) as u32)
+    pawrite.w_u32(size as u32)
+    let c: *mut paconn.Conn = paconn.at(conn)
+    if (*c).version >= 13 {
+        pawrite.w_usec(size / (*r).frame_bytes * USEC_PER_SEC / (*r).rate)
+    }
+    paconn.reply_send(conn)
+}
+
+fn set_name(conn: usize, tag: u32) {
+    let i: usize = paplay.find_channel(conn, paread.r_u32())
+    let name: u64 = paread.r_str()
+    if i >= paplay.MAX_PLAY {
+        paconn.no_entity(conn, tag)
+        return
+    }
+    if name != 0 {
+        paplay.set_name(i, name)
+    }
+    paconn.ack(conn, tag)
+}
+
+// Returns false when `command` is none of the stream commands.
+fn handle(conn: usize, command: u32, tag: u32) -> bool {
+    if command == paconst.CMD_DRAIN_PLAYBACK_STREAM || command == paconst.CMD_FLUSH_PLAYBACK_STREAM
+        || command == paconst.CMD_TRIGGER_PLAYBACK_STREAM || command == paconst.CMD_PREBUF_PLAYBACK_STREAM {
+        simple(conn, tag, command)
+    } else if command == paconst.CMD_CORK_PLAYBACK_STREAM {
+        cork(conn, tag)
+    } else if command == paconst.CMD_CORK_RECORD_STREAM {
+        cork_record(conn, tag)
+    } else if command == paconst.CMD_FLUSH_RECORD_STREAM {
+        flush_record(conn, tag)
+    } else if command == paconst.CMD_DELETE_PLAYBACK_STREAM {
+        delete(conn, tag, false)
+    } else if command == paconst.CMD_DELETE_RECORD_STREAM {
+        delete(conn, tag, true)
+    } else if command == paconst.CMD_GET_PLAYBACK_LATENCY {
+        playback_latency(conn, tag)
+    } else if command == paconst.CMD_GET_RECORD_LATENCY {
+        record_latency(conn, tag)
+    } else if command == paconst.CMD_SET_PLAYBACK_BUFFER_ATTR {
+        buffer_attr(conn, tag)
+    } else if command == paconst.CMD_SET_RECORD_BUFFER_ATTR {
+        record_attr(conn, tag)
+    } else if command == paconst.CMD_SET_PLAYBACK_STREAM_NAME {
+        set_name(conn, tag)
+    } else {
+        return false
+    }
+    return true
+}

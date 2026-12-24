@@ -11,7 +11,7 @@ Run: `/root/jarvis/bin/heavy bash tools/minecraft/run.sh <workdir outside the re
 |---|---|
 | `run.sh` | host side: download, build the guest root, boot QEMU, verdict |
 | `fetch_mojang.py` | Java runtime and LWJGL from Mojang's public manifests, SHA-1 checked |
-| `glibc_tree.py`, `gl-seeds.tsv` | shared glibc runtime plus Mesa OpenGL/EGL |
+| `gl-seeds.tsv` | Mesa OpenGL/EGL on top of the shared glibc runtime (`../foreignapps/runtime/tree.py`) |
 | `WindowProbe.java` | the probe program, prints `PROBE ...` lines |
 | `guest-boot.sh`, `guest.sh` | guest side: start `wayd`, then the probe |
 | `watch.sh`, `judge.py` | screenshot and synthetic input; verdict |

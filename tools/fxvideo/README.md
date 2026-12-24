@@ -8,4 +8,4 @@ Gate: real Firefox plays an H.264 (High profile) MP4 in the Osum guest under QEM
 - `guest.sh`: guest script (headless Firefox + a `<video>` page that prints `FXV ...` lines).
 - Cause it guards: the bundle file list comes from an strace of `firefox --version`, which never touches dlopen'ed libraries. `tools/linuxapps/mkroot.py --libs-of`
   adds a library plus its DT_NEEDED closure; `prep-firefox.sh` uses it for libavcodec. An old workdir needs the delta appended (or a new prep).
-- Related: `tools/fxaudio` (WebAudio through the libasound shim), `tools/linuxapps`.
+- Related: `tools/fxaudio` (WebAudio through libpulse and `/bin/pulsed`), `tools/linuxapps`.
