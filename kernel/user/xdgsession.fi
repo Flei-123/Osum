@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one way Linux apps get their desktop bus: the reference dbus-daemon of the glibc runtime (system bus as root,
+// session bus as the user), portald behind it, and the environment that points apps at both. Both launchers
+// (lxrun, xfxrun) call `start`. Without the runtime there is no daemon and the app runs without a bus, as before.
+profile kernel
+
+import ulib
+import libc.text
+import libc.clockapi
+import xfxio
+import xfxproc
+
+export { start }
+
+const SYS_SOCKET: u64 = 41
+const SYS_CONNECT: u64 = 42
+const SYS_CHMOD: u64 = 90
+const SYS_GETRANDOM: u64 = 318
+const AF_UNIX: u64 = 1
+const SOCK_STREAM: u64 = 1
+const SOCKADDR_CAP: u64 = 110
+const DIR_MODE: u64 = 493
+const PATH_CAP: u64 = 96
+const WAIT_POLLS: u64 = 50
+const WAIT_POLL_MS: u64 = 100
+const ID_BYTES: u64 = 16
+
+static mut P_DAEMON: [u8; 21] = "/usr/bin/dbus-daemon\0"
+static mut P_PORTALD: [u8; 13] = "/bin/portald\0"
+static mut P_SYSTEM_DIR: [u8; 10] = "/run/dbus\0"
+static mut P_SYSTEM_BUS: [u8; 28] = "/run/dbus/system_bus_socket\0"
+static mut P_MACHINE_ID: [u8; 16] = "/etc/machine-id\0"
+static mut N_PORTALD: [u8; 8] = "portald\0"
+
+// Static: the strings stay in the environment (`ulib.set_env`) and argument vectors after this frame is gone.
+static mut bus_path: [u8; 96] = [0 as u8; 96]
+static mut pid_path: [u8; 96] = [0 as u8; 96]
+static mut address_arg: [u8; 112] = [0 as u8; 112]
+static mut address_env: [u8; 128] = [0 as u8; 128]
+
+fn join(out: u64, a: u64, b: u64) {
+    ulib.strcpy(out, a)
+    ulib.strcat(out, b)
+}
+
+fn listening(path: u64) -> bool {
+    var address: [u8; 110] = [0 as u8; 110]
+    let a: u64 = (&address[0 as usize]) as u64
+    address[0 as usize] = AF_UNIX as u8
+    let n: u64 = text.length(path)
+    ulib.strncpy(a + 2, path, SOCKADDR_CAP - 2)
+    let fd: u64 = ulib.sys(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let up: bool = !ulib.bad(ulib.sys(SYS_CONNECT, fd, a, n + 3))
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return up
+}
+
+fn wait_listening(path: u64) -> bool {
+    var i: u64 = 0
+    while i < WAIT_POLLS {
+        if listening(path) {
+            return true
+        }
+        clockapi.sleep_ms(WAIT_POLL_MS)
+        i = i + 1
+    }
+    return false
+}
+
+// D-Bus clients ask for the machine id; it is per installation, so no package can carry it.
+fn ensure_machine_id() {
+    if xfxio.exists((&P_MACHINE_ID[0 as usize]) as u64) {
+        return
+    }
+    var raw: [u8; 16] = [0 as u8; 16]
+    var line: [u8; 34] = [0 as u8; 34]
+    var digits: [u8; 17] = "0123456789abcdef\0"
+    if ulib.sys(SYS_GETRANDOM, (&raw[0 as usize]) as u64, ID_BYTES, 0) != ID_BYTES {
+        return
+    }
+    var i: u64 = 0
+    while i < ID_BYTES {
+        let v: u64 = raw[i as usize] as u64
+        line[(i * 2) as usize] = digits[(v >> 4) as usize]
+        line[(i * 2 + 1) as usize] = digits[(v & 15) as usize]
+        i = i + 1
+    }
+    line[32] = 10 as u8
+    xfxio.write_text((&P_MACHINE_ID[0 as usize]) as u64, (&line[0 as usize]) as u64, ulib.O_MAKE)
+}
+
+fn start_system_bus() {
+    var a_name: [u8; 12] = "dbus-daemon\0"
+    var a_conf: [u8; 47] = "--config-file=/etc/dbus-1/orientos-system.conf\0"
+    var a_fg: [u8; 9] = "--nofork\0"
+    var a_nopid: [u8; 12] = "--nopidfile\0"
+    var argv: [u64; 4] = [0 as u64; 4]
+    if listening((&P_SYSTEM_BUS[0 as usize]) as u64) {
+        return
+    }
+    ulib.sys(ulib.SYS_MKDIR, (&P_SYSTEM_DIR[0 as usize]) as u64, DIR_MODE, 0)
+    ulib.sys(SYS_CHMOD, (&P_SYSTEM_DIR[0 as usize]) as u64, DIR_MODE, 0)
+    argv[0] = (&a_name[0 as usize]) as u64
+    argv[1] = (&a_conf[0 as usize]) as u64
+    argv[2] = (&a_fg[0 as usize]) as u64
+    argv[3] = (&a_nopid[0 as usize]) as u64
+    ulib.spawn_priv((&P_DAEMON[0 as usize]) as u64, (&argv[0 as usize]) as u64, 4)
+}
+
+fn start_session_bus() -> bool {
+    var a_name: [u8; 12] = "dbus-daemon\0"
+    var a_session: [u8; 10] = "--session\0"
+    var a_fg: [u8; 9] = "--nofork\0"
+    var a_nopid: [u8; 12] = "--nopidfile\0"
+    var argv: [u64; 5] = [0 as u64; 5]
+    let path: u64 = (&bus_path[0 as usize]) as u64
+    if listening(path) {
+        return true
+    }
+    argv[0] = (&a_name[0 as usize]) as u64
+    argv[1] = (&a_session[0 as usize]) as u64
+    argv[2] = (&address_arg[0 as usize]) as u64
+    argv[3] = (&a_fg[0 as usize]) as u64
+    argv[4] = (&a_nopid[0 as usize]) as u64
+    ulib.spawn_user((&P_DAEMON[0 as usize]) as u64, (&argv[0 as usize]) as u64, 5)
+    return wait_listening(path)
+}
+
+fn start_portal(uid: u64, home: u64) {
+    var a_name: [u8; 8] = "portald\0"
+    var argv: [u64; 3] = [0 as u64; 3]
+    let record: u64 = (&pid_path[0 as usize]) as u64
+    if xfxproc.proc_ok(xfxio.pid_field(record, 0), (&N_PORTALD[0 as usize]) as u64) {
+        return
+    }
+    argv[0] = (&a_name[0 as usize]) as u64
+    argv[1] = (&bus_path[0 as usize]) as u64
+    argv[2] = home
+    let pid: u64 = ulib.spawn_user((&P_PORTALD[0 as usize]) as u64, (&argv[0 as usize]) as u64, 3)
+    if !ulib.bad(pid) {
+        xfxio.store_pid(record, pid, uid)
+    }
+}
+
+fn add_variables(env: u64, at: u64) -> u64 {
+    var k_address: [u8; 26] = "DBUS_SESSION_BUS_ADDRESS=\0"
+    var v_portal: [u8; 17] = "GTK_USE_PORTAL=1\0"
+    var v_desktop: [u8; 29] = "XDG_CURRENT_DESKTOP=OrientOS\0"
+    let out: u64 = (&address_env[0 as usize]) as u64
+    var k_unix: [u8; 11] = "unix:path=\0"
+    join(out, (&k_address[0 as usize]) as u64, (&k_unix[0 as usize]) as u64)
+    ulib.strcat(out, (&bus_path[0 as usize]) as u64)
+    var next: u64 = xfxio.env_put(env, at, out)
+    next = xfxio.env_put(env, next, (&v_portal[0 as usize]) as u64)
+    return xfxio.env_put(env, next, (&v_desktop[0 as usize]) as u64)
+}
+
+// Brings up both buses and portald for `uid` (runtime directory `rd`) and appends the bus variables to the
+// environment `env`; returns its new length (unchanged when there is no bus).
+fn start(env: u64, at: u64, uid: u64, rd: u64, home: u64) -> u64 {
+    if !xfxio.exists((&P_DAEMON[0 as usize]) as u64) {
+        return at
+    }
+    var k_bus: [u8; 5] = "/bus\0"
+    var k_pid: [u8; 13] = "/portald.pid\0"
+    var k_address: [u8; 21] = "--address=unix:path=\0"
+    join((&bus_path[0 as usize]) as u64, rd, (&k_bus[0 as usize]) as u64)
+    join((&pid_path[0 as usize]) as u64, rd, (&k_pid[0 as usize]) as u64)
+    join((&address_arg[0 as usize]) as u64, (&k_address[0 as usize]) as u64, (&bus_path[0 as usize]) as u64)
+    ensure_machine_id()
+    let next: u64 = add_variables(env, at)
+    ulib.set_env(env, next)
+    start_system_bus()
+    if !start_session_bus() {
+        var failed: [u8; 34] = "xdg: the session bus did not come\0"
+        xfxio.msg((&failed[0 as usize]) as u64)
+        return at
+    }
+    start_portal(uid, home)
+    return next
+}
