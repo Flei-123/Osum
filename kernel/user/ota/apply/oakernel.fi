@@ -14,6 +14,7 @@ import libc.text
 import ulib
 import ota.apply.oabase
 import ota.apply.oaesp
+import ota.apply.oaloader
 import ota.apply.oafetch
 import ota.apply.oafiles
 import ota.apply.oaoverlay
@@ -29,6 +30,8 @@ fn cmd_bestaetigen() -> u64 {
     if rc == 0 {
         otacmd.stand_write((&otabase.W_PH_IDLE[0 as usize]) as u64)
     }
+    // Before su_finish: it may stage the next candidate over the one that just booted.
+    oaloader.confirm_boot()
     su_finish(false)
     return rc
 }
@@ -242,16 +245,6 @@ fn su_apps_apply() -> u64 {
     return su_apps_install(picked)
 }
 
-// The loader that skipped the trial is stale (apply ran in an older ota that could not refresh it),
-// so it would skip it again: install the shipped one now, the next restart then tries slot B.
-fn refresh_stale_loader() {
-    if !oaesp.su_esp_open() {
-        return
-    }
-    otaloader.switch_to_osboot()
-    oaesp.su_esp_close()
-}
-
 // The old kernel runs, but osboot never counted a try of slot B and the config still names it:
 // the loader was not asked for the trial (a menu choice, another loader path), so the update
 // is neither lost nor failed. A try that died is counted by osboot before the kernel loads.
@@ -346,7 +339,7 @@ fn su_finish(lost_only: bool) -> u64 {
             }
         }
         if promote {
-            otaloader.switch_to_osboot()
+            otaloader.offer()
         }
         oaesp.su_esp_close()
     }
@@ -365,7 +358,8 @@ fn su_finish(lost_only: bool) -> u64 {
     // A promotion that only failed halfway (power cut, full ESP) keeps the pending
     // note: slot B still runs and the next confirm retries.
     if !running && !flipped && trial_never_tried() {
-        refresh_stale_loader()
+        // The installed loader skipped the trial: the shipped one may not.
+        oaloader.offer_shipped()
         otalog.verdict((&S_SU_UNTRIED[0 as usize]) as u64)
         return 0
     }

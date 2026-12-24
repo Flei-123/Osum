@@ -4,7 +4,7 @@ import efi
 import fsys
 import con
 
-export { read_count, write_count, guard, LIMIT }
+export { read_count, write_count, read_at, write_at, guard, LIMIT }
 
 const LIMIT: u64 = 2
 const OPEN_READ: u64 = 1
@@ -16,17 +16,27 @@ const FILE_FLUSH: u64 = 80
 const MAX_DIGIT: u64 = 9
 const COUNT_FILE_LEN: u64 = 2
 
-fn open_file(c: u64, mode: u64) -> u64 {
-    var path: [u8; 13] = "/osboot.try\0\0"
+static mut KERNEL_TRIES: [u8; 12] = "/osboot.try\0"
+
+fn open_file(c: u64, path: u64, mode: u64) -> u64 {
     let root: u64 = mem.get64(c + ctx.C_ROOT)
-    if efi.call5(mem.get64(root + 8), root, efi.out_addr(c, 0), fsys.wide_path(c, (&path[0]) as u64), mode, 0) != 0 {
+    if efi.call5(mem.get64(root + 8), root, efi.out_addr(c, 0), fsys.wide_path(c, path), mode, 0) != 0 {
         return 0
     }
     return efi.out(c, 0)
 }
 
 fn read_count(c: u64) -> u64 {
-    let f: u64 = open_file(c, OPEN_READ)
+    return read_at(c, (&KERNEL_TRIES[0 as usize]) as u64)
+}
+
+fn write_count(c: u64, n: u64) -> bool {
+    return write_at(c, (&KERNEL_TRIES[0 as usize]) as u64, n)
+}
+
+// One-digit counter files; missing or unreadable reads as 0.
+fn read_at(c: u64, path: u64) -> u64 {
+    let f: u64 = open_file(c, path, OPEN_READ)
     if f == 0 {
         return 0
     }
@@ -43,8 +53,8 @@ fn read_count(c: u64) -> u64 {
     return n
 }
 
-fn write_count(c: u64, n: u64) -> bool {
-    let f: u64 = open_file(c, OPEN_RW_CREATE)
+fn write_at(c: u64, path: u64, n: u64) -> bool {
+    let f: u64 = open_file(c, path, OPEN_RW_CREATE)
     if f == 0 {
         return false
     }
@@ -56,8 +66,8 @@ fn write_count(c: u64, n: u64) -> bool {
     mem.set8(buf, 48 + v)
     mem.set8(buf + 1, 10)
     mem.set64(efi.out_addr(c, 1), COUNT_FILE_LEN)
-    let ok: bool = efi.call3(mem.get64(f + FILE_WRITE), f, efi.out_addr(c, 1), buf) == 0
-    efi.call1(mem.get64(f + FILE_FLUSH), f)
+    var ok: bool = efi.call3(mem.get64(f + FILE_WRITE), f, efi.out_addr(c, 1), buf) == 0
+    ok = efi.call1(mem.get64(f + FILE_FLUSH), f) == 0 && ok
     efi.call1(mem.get64(f + FILE_CLOSE), f)
     return ok
 }
