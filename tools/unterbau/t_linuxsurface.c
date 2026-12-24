@@ -177,6 +177,61 @@ P(l_rlimit_nofile) {
     while (n < 200 && open("/dev/null", O_RDONLY) >= 0) n++;
     if (n < 64 && errno == EMFILE) PASS(name); else GAP(name, "opened %d, errno=%d", n, errno);
 }
+#define WAITV_PER_THREAD 128
+#define WAITV_THREADS 12
+/* All threads queue at once, more addresses than the old system-wide pool of 1024; a queued waiter times out. */
+static void *waitv_until_timeout(void *unused) {
+    static __thread uint32_t words[WAITV_PER_THREAD];
+    struct { uint64_t val, addr; uint32_t fl, r; } w[WAITV_PER_THREAD];
+    for (int i = 0; i < WAITV_PER_THREAD; i++) w[i] = (typeof(w[0])){0, (uintptr_t)&words[i], 2 | 128, 0};
+    struct timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_sec += 2;
+    long r = syscall(449, w, WAITV_PER_THREAD, 0, &until, CLOCK_MONOTONIC);
+    return (void *)(uintptr_t)(r == -1 && errno == ETIMEDOUT);
+}
+P(l_waitv_waiters) {
+    pthread_t t[WAITV_THREADS];
+    int started = 0, queued = 0;
+    while (started < WAITV_THREADS && pthread_create(&t[started], 0, waitv_until_timeout, 0) == 0) started++;
+    for (int i = 0; i < started; i++) { void *ok = 0; pthread_join(t[i], &ok); queued += ok != 0; }
+    NEED(queued, WAITV_THREADS);
+}
+#define UNIX_NAMES 300
+static socklen_t abstract_name(struct sockaddr_un *a, int i) {
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    return offsetof(struct sockaddr_un, sun_path) + 1 + sprintf(a->sun_path + 1, "lx3-name-%d", i);
+}
+/* One accepted connection per listener; both address reads must answer and closing must not touch any bound name. */
+static int meet_once(int listener, int i, int *named) {
+    struct sockaddr_un a, got = {0};
+    socklen_t len = abstract_name(&a, i), got_len = sizeof got;
+    int c = socket(AF_UNIX, SOCK_STREAM, 0), ok = 0;
+    if (connect(c, (void *)&a, len) == 0) {
+        int s = accept(listener, (void *)&got, &got_len);
+        got_len = sizeof got;
+        ok = s >= 0 && getsockname(s, (void *)&got, &got_len) == 0;
+        *named += ok && got_len == len && memcmp(&got, &a, len) == 0;
+        close(s);
+    }
+    close(c);
+    return ok;
+}
+P(l_unix_names) {
+    static int l[UNIX_NAMES];
+    int bound = 0, met = 0, named = 0;
+    for (; bound < UNIX_NAMES; bound++) {
+        struct sockaddr_un a;
+        socklen_t len = abstract_name(&a, bound);
+        l[bound] = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (bind(l[bound], (void *)&a, len) || listen(l[bound], 4)) break;
+    }
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < bound; i++) met += meet_once(l[i], i, &named);
+    if (bound == UNIX_NAMES && met == 2 * bound && named == 2 * bound) PASS(name);
+    else GAP(name, "bound %d met %d named %d, errno=%d", bound, met, named, errno);
+}
 P(l_pipes) { int n = 0, f[2]; while (n < 240 && pipe(f) == 0) n++; NEED(n, 240); }
 P(l_pipe_size) { int f[2]; if (pipe(f)) { RES(0); return; } int r = fcntl(f[1], 1031, 1 << 20); NEED(r, 1 << 20); }
 P(l_inotify_watches) {
@@ -376,7 +431,7 @@ static const struct np plain[] = {
     N(s_landlock), N(s_seccomp_notif), N(s_perf), N(s_bpf), N(s_ptrace_syscall), N(s_ptrace_seize), N(s_vm_readv), N(s_core_flag), N(s_timer_thread_cpu), N(s_pidfd_poll), N(s_waitid_pidfd),
     N(y_ptpeer), N(y_mq), N(y_keyctl),
     N(l_cpus), N(l_groups), N(l_name_120), N(l_name_255), N(l_path_3000), N(l_inotify_longpath), N(l_inotify_longname), N(l_inotify_watches), N(l_ptimers), N(l_vmas), N(l_file_5g),
-    N(l_unix_dgram_64k), N(l_unix_seq_64k), N(l_pipe_size), N(l_epoll), N(l_epoll_1000), N(l_unix_socks), N(l_udp_socks), N(l_tcp_socks), N(l_tcp_conns), N(l_rlimit_nofile), N(l_pipes), N(l_fds), N(l_threads), N(l_procs),
+    N(l_unix_dgram_64k), N(l_unix_seq_64k), N(l_pipe_size), N(l_epoll), N(l_epoll_1000), N(l_unix_socks), N(l_udp_socks), N(l_tcp_socks), N(l_tcp_conns), N(l_rlimit_nofile), N(l_waitv_waiters), N(l_unix_names), N(l_pipes), N(l_fds), N(l_threads), N(l_procs),
 };
 
 struct ev { const char *n; long f; };
