@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// zwp_primary_selection: the text a user has just marked, pasted with the middle button. Client to client only (the
+// descriptor of `receive` goes to the owner); native programs do not see it. Offered to the client with the keyboard
+// focus, like the clipboard in wl_data.fi, whose object ids and descriptor queue it shares.
+profile kernel
+
+import wlproto
+import wl_msg
+import wl_input
+import wl_data
+import wl_fd
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+
+export { client_init, client_gone, on_manager, on_source, on_device, on_offer, emit }
+
+const MAX_CLIENTS: u64 = 16
+const SOURCES: u64 = 2 // per client; a new mark replaces the old source
+const OFFERS: u64 = 2 // per client
+const MIMES: u64 = 6
+const MIME_LEN: u64 = 48
+const NONE: u64 = 0xFFFF
+// Room an announcement needs in the send buffer: the offer, one event per mime type, the selection.
+const EMIT_RESERVE: u64 = 512
+
+static mut source_id: [u64; 32] = [0 as u64; 32]
+static mut source_count: [u64; 32] = [0 as u64; 32]
+static mut source_mime_len: [u64; 192] = [0 as u64; 192]
+static mut source_mime: [u8; 9216] = [0 as u8; 9216]
+static mut device: [u64; 16] = [0 as u64; 16]
+static mut offer_id: [u64; 32] = [0 as u64; 32]
+static mut offer_generation: [u64; 32] = [0 as u64; 32]
+static mut offer_next: [u64; 16] = [0 as u64; 16]
+static mut sent_generation: [u64; 16] = [0 as u64; 16]
+static mut had_focus: [u64; 16] = [0 as u64; 16]
+// The owning source; a new generation per change makes older offers dead.
+static mut owner: u64 = 0xFFFF
+static mut generation: u64 = 1
+
+fn mime_at(source: u64, m: u64) -> u64 {
+    return (&source_mime[((source * MIMES + m) * MIME_LEN) as usize]) as u64
+}
+
+fn client_init(c: u64) {
+    device[c as usize] = 0
+    sent_generation[c as usize] = 0
+    had_focus[c as usize] = 0
+    var k: u64 = 0
+    while k < SOURCES {
+        source_id[(c * SOURCES + k) as usize] = 0
+        k = k + 1
+    }
+    k = 0
+    while k < OFFERS {
+        offer_id[(c * OFFERS + k) as usize] = 0
+        k = k + 1
+    }
+}
+
+fn set_owner(source: u64) {
+    owner = source
+    generation = generation + 1
+}
+
+fn client_gone(c: u64) {
+    if owner != NONE && owner / SOURCES == c {
+        set_owner(NONE)
+    }
+    client_init(c)
+}
+
+fn find_source(c: u64, id: u64) -> u64 {
+    var k: u64 = 0
+    while k < SOURCES {
+        if source_id[(c * SOURCES + k) as usize] == id {
+            return c * SOURCES + k
+        }
+        k = k + 1
+    }
+    return NONE
+}
+
+fn create_source(c: u64, id: u64) {
+    var at: u64 = find_source(c, 0)
+    if at == NONE {
+        at = c * SOURCES
+    }
+    if at == owner {
+        set_owner(NONE)
+    }
+    source_id[at as usize] = id
+    source_count[at as usize] = 0
+}
+
+fn on_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    let nid: u64 = wd_wire.rd32(argp)
+    var iface: u64 = wlproto.IF_ZWP_PRIMARY_SELECTION_DEVICE_V1
+    if op == wlproto.RQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_CREATE_SOURCE {
+        iface = wlproto.IF_ZWP_PRIMARY_SELECTION_SOURCE_V1
+    }
+    if wd_objtab.obj_new(c, nid, iface) >= wd_state.MAX_OBJ {
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    if iface == wlproto.IF_ZWP_PRIMARY_SELECTION_SOURCE_V1 {
+        create_source(c, nid)
+    } else {
+        device[c as usize] = nid
+        sent_generation[c as usize] = 0
+    }
+}
+
+fn add_mime(source: u64, text: u64, with_zero: u64) {
+    let m: u64 = source_count[source as usize]
+    if with_zero == 0 || m >= MIMES {
+        return
+    }
+    var n: u64 = with_zero - 1
+    if n > MIME_LEN - 1 {
+        n = MIME_LEN - 1
+    }
+    let out: u64 = mime_at(source, m)
+    var k: u64 = 0
+    while k < n {
+        __mmio_write8((out + k) as *mut u8, __mmio_read8((text + k) as *mut u8))
+        k = k + 1
+    }
+    __mmio_write8((out + n) as *mut u8, 0 as u8)
+    source_mime_len[(source * MIMES + m) as usize] = n
+    source_count[source as usize] = m + 1
+}
+
+fn on_source(c: u64, id: u64, op: u64, argp: u64) {
+    let source: u64 = find_source(c, id)
+    if op == wlproto.RQ_ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER {
+        if source != NONE {
+            add_mime(source, argp + 4, wd_wire.rd32(argp))
+        }
+        return
+    }
+    if source != NONE {
+        if source == owner {
+            set_owner(NONE)
+        }
+        source_id[source as usize] = 0
+    }
+    wd_objtab.obj_drop(c, id)
+}
+
+fn cancel(source: u64) {
+    let c: u64 = source / SOURCES
+    let id: u64 = source_id[source as usize]
+    if id == 0 || wd_state.c_used[c as usize] == 0 || wd_state.c_outlen[c as usize] + EMIT_RESERVE > wd_state.OUT_CAP {
+        return
+    }
+    let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ZWP_PRIMARY_SELECTION_SOURCE_V1_CANCELLED)
+    wd_wire.ev_end(c, p, 0)
+}
+
+fn set_selection(c: u64, argp: u64) {
+    let id: u64 = wd_wire.rd32(argp)
+    var source: u64 = NONE
+    if id != 0 {
+        source = find_source(c, id)
+    }
+    // A stale serial or a locked screen: ignored, the source is told so.
+    if wl_data.locked() || !wl_input.serial_ok(c, wd_wire.rd32(argp + 4)) {
+        if source != NONE {
+            cancel(source)
+        }
+        return
+    }
+    // Only the owner clears what it owns.
+    if id == 0 && (owner == NONE || owner / SOURCES != c) {
+        return
+    }
+    if owner != NONE && owner != source {
+        cancel(owner)
+    }
+    set_owner(source)
+}
+
+fn on_device(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION {
+        set_selection(c, argp)
+        return
+    }
+    if device[c as usize] == id {
+        device[c as usize] = 0
+    }
+    wd_objtab.obj_drop(c, id)
+}
+
+fn offered_mime(source: u64, text: u64, with_zero: u64) -> u64 {
+    var m: u64 = 0
+    while m < source_count[source as usize] {
+        let n: u64 = source_mime_len[(source * MIMES + m) as usize]
+        var k: u64 = 0
+        while k < n && __mmio_read8((text + k) as *mut u8) == __mmio_read8((mime_at(source, m) + k) as *mut u8) {
+            k = k + 1
+        }
+        if k == n && with_zero == n + 1 {
+            return m
+        }
+        m = m + 1
+    }
+    return NONE
+}
+
+fn offer_is_current(c: u64, id: u64) -> bool {
+    var k: u64 = 0
+    while k < OFFERS {
+        let at: u64 = c * OFFERS + k
+        if offer_id[at as usize] == id {
+            return offer_generation[at as usize] == generation
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// The descriptor goes to the owner with `send`; anything that cannot be served closes it (an empty paste).
+fn receive(c: u64, id: u64, argp: u64, fd: u64) {
+    let length: u64 = wd_wire.rd32(argp)
+    var m: u64 = NONE
+    if fd != 0 && owner != NONE && offer_is_current(c, id) && !wl_data.locked() {
+        m = offered_mime(owner, argp + 4, length)
+    }
+    if m == NONE {
+        wl_fd.close_fd(fd)
+        return
+    }
+    wl_data.queue_send(owner / SOURCES, source_id[owner as usize], wlproto.EV_ZWP_PRIMARY_SELECTION_SOURCE_V1_SEND, mime_at(owner, m), source_mime_len[(owner * MIMES + m) as usize], fd)
+}
+
+fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
+    if op == wlproto.RQ_ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE {
+        receive(c, id, argp, fd)
+        return
+    }
+    wd_objtab.obj_drop(c, id)
+}
+
+fn send_object(c: u64, id: u64, op: u64, object: u64) {
+    let p: u64 = wd_wire.ev_begin(c, id, op)
+    wd_wire.ev_arg(c, p, 0, object)
+    wd_wire.ev_end(c, p, 1)
+}
+
+fn send_mime(c: u64, offer: u64, source: u64, m: u64) {
+    wd_state.c_outlen[c as usize] = wl_msg.begin(wd_objtab.out_base(c), wd_state.c_outlen[c as usize], offer, wlproto.EV_ZWP_PRIMARY_SELECTION_OFFER_V1_OFFER)
+    wl_msg.text(mime_at(source, m), source_mime_len[(source * MIMES + m) as usize])
+    wd_state.c_outlen[c as usize] = wl_msg.end()
+}
+
+fn announce(c: u64) {
+    let dev: u64 = device[c as usize]
+    let selection_op: u64 = wlproto.EV_ZWP_PRIMARY_SELECTION_DEVICE_V1_SELECTION
+    if owner == NONE {
+        send_object(c, dev, selection_op, 0)
+        return
+    }
+    let id: u64 = wl_data.server_id(c)
+    let slot: u64 = c * OFFERS + (offer_next[c as usize] % OFFERS)
+    offer_next[c as usize] = offer_next[c as usize] + 1
+    offer_id[slot as usize] = id
+    offer_generation[slot as usize] = generation
+    wd_objtab.obj_new(c, id, wlproto.IF_ZWP_PRIMARY_SELECTION_OFFER_V1)
+    send_object(c, dev, wlproto.EV_ZWP_PRIMARY_SELECTION_DEVICE_V1_DATA_OFFER, id)
+    var m: u64 = 0
+    while m < source_count[owner as usize] {
+        send_mime(c, id, owner, m)
+        m = m + 1
+    }
+    send_object(c, dev, selection_op, id)
+}
+
+// Once per round and client: tell the focused client about a selection it has not seen.
+fn emit(c: u64) {
+    var focused: u64 = 0
+    if wl_input.has_focus(c) && !wl_data.locked() {
+        focused = 1
+    }
+    let gained: bool = focused == 1 && had_focus[c as usize] == 0
+    had_focus[c as usize] = focused
+    if focused == 0 || device[c as usize] == 0 || wd_state.c_outlen[c as usize] + EMIT_RESERVE > wd_state.OUT_CAP {
+        return
+    }
+    if !gained && sent_generation[c as usize] == generation {
+        return
+    }
+    sent_generation[c as usize] = generation
+    announce(c)
+}

@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// xdg_activation_v1: a client passes a token along and the surface named with it comes back from being minimised.
+// Raising and focusing an already visible window is not possible: the window server grants that to the task bar only.
+profile kernel
+
+import ulib
+import libc.text
+import wlproto
+import wl_msg
+import wl_input
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_subtree
+
+export { on_manager, on_token }
+
+const TOKENS: u64 = 16
+const TOKEN_CAP: u64 = 32
+const PREFIX_LEN: u64 = 5
+
+static mut s_prefix: [u8; 6] = "wayd-\0"
+// Serial numbers of the tokens committed with a valid input serial and not used yet (0 = free).
+static mut issued: [u64; 16] = [0 as u64; 16]
+static mut last_token: u64 = 0
+
+fn send_done(c: u64, id: u64, serial: u64) {
+    var token: [u8; 32] = [0 as u8; 32]
+    let at: u64 = (&token[0 as usize]) as u64
+    ulib.strcpy(at, (&s_prefix[0 as usize]) as u64)
+    let digits: u64 = text.digits(serial, at + PREFIX_LEN, true)
+    wd_state.c_outlen[c as usize] = wl_msg.begin(wd_objtab.out_base(c), wd_state.c_outlen[c as usize], id, wlproto.EV_XDG_ACTIVATION_TOKEN_V1_DONE)
+    wl_msg.text(at, PREFIX_LEN + digits)
+    wd_state.c_outlen[c as usize] = wl_msg.end()
+}
+
+// The number behind "wayd-", 0 for anything this server did not write.
+fn token_number(text_at: u64, with_zero: u64) -> u64 {
+    if with_zero <= PREFIX_LEN + 1 || with_zero > TOKEN_CAP || !ulib.strneq(text_at, (&s_prefix[0 as usize]) as u64, PREFIX_LEN) {
+        return 0
+    }
+    var value: u64 = 0
+    var k: u64 = PREFIX_LEN
+    while k < with_zero - 1 {
+        let digit: u64 = __mmio_read8((text_at + k) as *mut u8) as u64
+        if digit < 48 || digit > 57 {
+            return 0
+        }
+        value = value * 10 + (digit - 48)
+        k = k + 1
+    }
+    return value
+}
+
+fn take(serial: u64) -> bool {
+    var k: u64 = 0
+    while k < TOKENS {
+        if serial != 0 && issued[k as usize] == serial {
+            issued[k as usize] = 0
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn activate(c: u64, argp: u64) {
+    let length: u64 = wd_wire.rd32(argp)
+    let padded: u64 = (length + 3) & 0xFFFFFFFC
+    let sid: u64 = wd_wire.rd32(argp + 4 + padded)
+    if !take(token_number(argp + 4, length)) || wd_objtab.obj_iface(c, sid) != wlproto.IF_WL_SURFACE {
+        return
+    }
+    let win: u64 = wd_subtree.root_window(c, sid)
+    if win != 0 && ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 1 {
+        ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_HIDDEN, 0)
+    }
+}
+
+fn on_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_XDG_ACTIVATION_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_XDG_ACTIVATION_V1_ACTIVATE {
+        activate(c, argp)
+        return
+    }
+    if wd_objtab.obj_new(c, wd_wire.rd32(argp), wlproto.IF_XDG_ACTIVATION_TOKEN_V1) >= wd_state.MAX_OBJ {
+        wd_errors.send_error(c, id, 0)
+    }
+}
+
+// The token object remembers in O_A whether its input serial was genuine; only such tokens activate anything.
+fn commit(c: u64, id: u64) {
+    last_token = last_token + 1
+    if wd_objtab.obj_get(c, id, wd_state.O_A) != 0 {
+        issued[(last_token % TOKENS) as usize] = last_token
+    }
+    send_done(c, id, last_token)
+}
+
+fn on_token(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_XDG_ACTIVATION_TOKEN_V1_SET_SERIAL {
+        if wl_input.serial_ok(c, wd_wire.rd32(argp)) {
+            wd_objtab.obj_set(c, id, wd_state.O_A, 1)
+        }
+        return
+    }
+    if op == wlproto.RQ_XDG_ACTIVATION_TOKEN_V1_COMMIT {
+        commit(c, id)
+        return
+    }
+    if op == wlproto.RQ_XDG_ACTIVATION_TOKEN_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+    }
+}
