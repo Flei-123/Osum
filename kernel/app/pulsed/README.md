@@ -11,7 +11,7 @@ Entry point: `kernel/app/pulsed.fi` (socket, poll loop). Started by init (`SYSTE
 | file | job |
 |---|---|
 | `paconst.fi` | protocol numbers |
-| `pawire.fi` | tagstruct reader and writer |
+| `paread.fi`, `pawrite.fi` | tagstruct reader and writer |
 | `paconn.fi` | connections, framing, output queue, replies, subscribe events |
 | `pacmd.fi` | handshake and command dispatch |
 | `pacreate.fi` | create playback / record stream |
@@ -19,6 +19,7 @@ Entry point: `kernel/app/pulsed.fi` (socket, poll loop). Started by init (`SYSTE
 | `paquery.fi`, `painfo.fi` | introspection, device volume |
 | `paspec.fi` | sample spec / format list of a request |
 | `paplay.fi`, `parec.fi` | playback and record streams |
+| `pabuffer.fi` | granted buffer attributes (latency) |
 | `paconv.fi`, `pavol.fi` | sample format conversion, cubic volume mapping |
 | `paaudio.fi` | Osum audio calls (faked by the host test) |
 | `pasys.fi` | Linux system calls |

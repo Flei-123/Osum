@@ -4,10 +4,11 @@
 // to the kernel up to the latency the client asked for.
 import std.rt
 import paconst
+import pabuffer
 import paconn
 import paconv
 import paaudio
-import pawire
+import pawrite
 
 export {
     Play, MAX_PLAY, create, at, used, release, release_conn, find_channel, find_index, data, pump, pump_all,
@@ -17,14 +18,7 @@ export {
 
 // The kernel mixer has eight streams.
 const MAX_PLAY: usize = 8
-const STAGE_FRAMES: u64 = 65536
-const MAX_TARGET_FRAMES: u64 = 32768
 const STEREO_BYTES: u64 = 4
-const DEFAULT_TARGET_MS: u64 = 250
-const MIN_TARGET_MS: u64 = 20
-const MIN_REQUEST_MS: u64 = 5
-const UNSET: u64 = 4294967295
-const MS_PER_SEC: u64 = 1000
 // The kernel keeps up to one resampler window unplayed until more data arrives.
 const DRAIN_TAIL_FRAMES: u64 = 128
 const NAME_BYTES: u64 = 64
@@ -127,7 +121,7 @@ fn create(conn: usize, format: u64, channels: u64, map: u64, rate: u64, corked: 
     (*p).slot = slot as u64
     (*p).capacity = paaudio.stream_space(slot as u64)
     (*p).corked = corked
-    (*p).stage = rt.heap_alloc((STAGE_FRAMES * STEREO_BYTES) as usize)
+    (*p).stage = rt.heap_alloc((pabuffer.STAGE_FRAMES * STEREO_BYTES) as usize)
     rt.mem_copy((&(*p).map[0 as usize]) as u64, map, channels as usize)
     paconn.broadcast(paconst.MASK_SINK_INPUT, paconst.EVENT_SINK_INPUT | paconst.EVENT_NEW, (*p).index)
     return i as i64
@@ -139,7 +133,7 @@ fn release(i: usize) {
     }
     let p: *mut Play = at(i)
     paaudio.stream_close((*p).slot)
-    rt.heap_free((*p).stage, (STAGE_FRAMES * STEREO_BYTES) as usize)
+    rt.heap_free((*p).stage, (pabuffer.STAGE_FRAMES * STEREO_BYTES) as usize)
     (*p).used = false
     paconn.broadcast(paconst.MASK_SINK_INPUT, paconst.EVENT_SINK_INPUT | paconst.EVENT_REMOVE, (*p).index)
 }
@@ -194,40 +188,15 @@ fn set_name(i: usize, name: u64) {
     (*p).name[k as usize] = 0 as u8
 }
 
-fn frames_of(value: u64, frame: u64, fallback: u64) -> u64 {
-    if value == UNSET {
-        return fallback
-    }
-    return value / frame
-}
-
-fn clamp(v: u64, low: u64, high: u64) -> u64 {
-    if v < low {
-        return low
-    }
-    if v > high {
-        return high
-    }
-    return v
-}
-
-// Buffer attributes arrive in client bytes; 0xFFFFFFFF means "server decides".
 fn set_attr(i: usize, max_length: u64, target: u64, prebuf: u64, min_request: u64) {
     let p: *mut Play = at(i)
-    let fb: u64 = (*p).frame_bytes
-    let low: u64 = (*p).rate * MIN_TARGET_MS / MS_PER_SEC
-    let step: u64 = (*p).rate * MIN_REQUEST_MS / MS_PER_SEC
-    (*p).max_frames = clamp(frames_of(max_length, fb, STAGE_FRAMES), low * 2, STAGE_FRAMES)
-    let wanted: u64 = frames_of(target, fb, (*p).rate * DEFAULT_TARGET_MS / MS_PER_SEC)
-    var cap: u64 = (*p).max_frames
-    if cap > MAX_TARGET_FRAMES {
-        cap = MAX_TARGET_FRAMES
-    }
-    (*p).target = clamp(wanted, low, cap)
-    (*p).min_request = clamp(frames_of(min_request, fb, (*p).target / 4), step, (*p).target / 2)
-    let room: u64 = (*p).target - (*p).min_request
-    (*p).prebuf = clamp(frames_of(prebuf, fb, room), 0 as u64, room)
-    (*p).prebuffering = (*p).prebuf > 0
+    var grant: pabuffer.Grant = pabuffer.Grant { max_frames: 0 as u64, target: 0 as u64, prebuf: 0 as u64, min_request: 0 as u64 }
+    pabuffer.negotiate((*p).rate, (*p).frame_bytes, max_length, target, prebuf, min_request, &grant)
+    (*p).max_frames = grant.max_frames
+    (*p).target = grant.target
+    (*p).prebuf = grant.prebuf
+    (*p).min_request = grant.min_request
+    (*p).prebuffering = grant.prebuf > 0
 }
 
 fn kernel_queued(i: usize) -> u64 {
@@ -251,12 +220,12 @@ fn playing(i: usize) -> bool {
 
 fn send_stream_event(i: usize, command: u32, offset: u64, with_offset: bool) {
     let p: *mut Play = at(i)
-    pawire.w_begin()
-    pawire.w_u32(command)
-    pawire.w_u32(paconst.NO_INDEX)
-    pawire.w_u32(i as u32)
+    pawrite.w_begin()
+    pawrite.w_u32(command)
+    pawrite.w_u32(paconst.NO_INDEX)
+    pawrite.w_u32(i as u32)
     if with_offset {
-        pawire.w_s64(offset)
+        pawrite.w_s64(offset)
     }
     paconn.send_control((*p).conn as usize)
 }
@@ -276,7 +245,7 @@ fn stage_frame(i: usize, src: u64) {
         return
     }
     (*p).overflowed = false
-    let at_frame: u64 = ((*p).head + (*p).count) % STAGE_FRAMES
+    let at_frame: u64 = ((*p).head + (*p).count) % pabuffer.STAGE_FRAMES
     paconv.to_stereo((*p).format, (*p).channels, (&(*p).map[0 as usize]) as u64, src,
         (*p).stage + at_frame * STEREO_BYTES)
     (*p).count = (*p).count + 1
@@ -316,14 +285,14 @@ fn push(i: usize) {
         if n > (*p).count {
             n = (*p).count
         }
-        if n > STAGE_FRAMES - (*p).head {
-            n = STAGE_FRAMES - (*p).head
+        if n > pabuffer.STAGE_FRAMES - (*p).head {
+            n = pabuffer.STAGE_FRAMES - (*p).head
         }
         let got: i64 = paaudio.stream_send((*p).slot, (*p).stage + (*p).head * STEREO_BYTES, n)
         if got <= 0 {
             return
         }
-        (*p).head = ((*p).head + got as u64) % STAGE_FRAMES
+        (*p).head = ((*p).head + got as u64) % pabuffer.STAGE_FRAMES
         (*p).count = (*p).count - got as u64
         in_kernel = in_kernel + got as u64
         if !(*p).started {
@@ -341,11 +310,11 @@ fn request_more(i: usize, have: u64) {
     }
     let n: u64 = (*p).target - have - (*p).outstanding
     (*p).outstanding = (*p).outstanding + n
-    pawire.w_begin()
-    pawire.w_u32(paconst.CMD_REQUEST)
-    pawire.w_u32(paconst.NO_INDEX)
-    pawire.w_u32(i as u32)
-    pawire.w_u32((n * (*p).frame_bytes) as u32)
+    pawrite.w_begin()
+    pawrite.w_u32(paconst.CMD_REQUEST)
+    pawrite.w_u32(paconst.NO_INDEX)
+    pawrite.w_u32(i as u32)
+    pawrite.w_u32((n * (*p).frame_bytes) as u32)
     paconn.send_control((*p).conn as usize)
 }
 

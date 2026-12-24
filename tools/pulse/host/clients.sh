@@ -5,8 +5,10 @@ export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/blas:/usr/lib/x86_64-linux-gnu/
 RAW="--raw --format=s16le --rate=48000 --channels=2"
 step() {
     name=$1; shift
-    timeout 40 "$@" > /tmp/$name.out 2>&1
-    echo "STEP $name rc=$?"
+    begin=$(date +%s)
+    # -k: SDL turns SIGTERM into a quit event, so a hung SDL program only dies on SIGKILL.
+    timeout -k 5 40 "$@" > /tmp/$name.out 2>&1
+    echo "STEP $name rc=$? s=$(($(date +%s) - begin))"
     head -40 /tmp/$name.out | sed "s/^/OUT $name: /"
 }
 step noserver pacat $RAW t440.raw

@@ -38,11 +38,11 @@ $FIRNC --profile=app "$D/app/pulsed.fi" -o "$D/io/pulsed" > "$D/build.log" 2>&1 
 python3 -I $HERE/tones.py make "$D/io" || die "tone files"
 cp $HERE/host/clients.sh "$D/io/"
 gcc -O2 -Wall -o "$D/io/sdlplay" $HERE/sdlplay.c -ldl -lm || die "sdlplay"
-timeout 200 bwrap --ro-bind "$ROOTFS/usr" /usr --ro-bind "$ROOTFS/etc" /etc --symlink usr/lib /lib \
+timeout 600 bwrap --ro-bind "$ROOTFS/usr" /usr --ro-bind "$ROOTFS/etc" /etc --symlink usr/lib /lib \
     --symlink usr/lib64 /lib64 --symlink usr/bin /bin --proc /proc --dev /dev --tmpfs /run --dir /var \
     --symlink /run /var/run --tmpfs /tmp --bind "$D/io" /io --bind "$D/io/fake" /tmp/fake --unshare-all --die-with-parent \
     sh /io/clients.sh > "$D/clients.log" 2>&1
-grep -v '^ ' "$D/clients.log" | head -80
+grep -v '^ ' "$D/clients.log" | head -200
 [ -n "${KEEP_LOG:-}" ] && cp "$D/clients.log" "$D/io/fake/events" "$(dirname "$KEEP_LOG")/" 2>/dev/null
 python3 -I $HERE/host/judge.py "$D/clients.log" "$D/io" > "$D/judge.txt"
 cat "$D/judge.txt"

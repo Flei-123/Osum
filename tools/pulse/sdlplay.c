@@ -24,6 +24,7 @@ struct spec {
 int main(int argc, char **argv)
 {
     int hz = argc > 1 ? atoi(argv[1]) : 550;
+    setvbuf(stdout, NULL, _IOLBF, 0); // a hung run is killed: its progress lines must already be out
     void *sdl = dlopen("libSDL3.so.0", RTLD_NOW);
     if (!sdl) {
         printf("sdlplay: %s\n", dlerror());
@@ -63,5 +64,6 @@ int main(int argc, char **argv)
     delay(300);
     printf("sdlplay: done queued=%d\n", queued(stream));
     quit();
+    printf("sdlplay: quit\n");
     return 0;
 }
