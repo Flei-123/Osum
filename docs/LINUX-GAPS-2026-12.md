@@ -63,7 +63,7 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | Device model: sysfs classes, uevent netlink, `/run/udev` | only `/sys/class/net` and drm | libudev users: PipeWire, SDL, libinput, Mesa device lookup |
 | evdev `/dev/input/event*`, hidraw, uinput | absent, also on both laptops | gamepads, SDL, Steam Input, remote control tools |
 | `/dev/snd` or a PulseAudio/PipeWire socket | only our `libasound` shim | every glibc app that plays sound |
-| D-Bus session/system bus with portals, Notifications, Secret Service | absent; own `orientbus` only | file dialogs of GTK/Qt/Electron, notifications, saved passwords, screen sharing |
+| Secret Service and screen-sharing portals (buses, FileChooser, OpenURI, Settings and Notifications are served since r2094, `kernel/user/portal`) | absent | saved passwords (r2108), screen sharing |
 | X11 | absent | Steam, many commercial and older apps |
 | GPU: dma-buf, syncobj, Mesa on i915 | i915 port builds, never ran on hardware | 3D, Blender, games, video decoding |
 | Page cache + dentry cache in the kernel, sleeping file system lock | absent (`L_FS` spins) | everything under disk load (r445, r202) |
