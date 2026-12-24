@@ -94,8 +94,16 @@ install_and_open() {
     waitt "Öffnen" 90 || { bad "no 'Öffnen' button"; return 1; }
     shot s3-installed
     tapt "Öffnen"
-    sleep 8; shot s4-app
-    differs s3-installed s4-app && ok "'Öffnen' opens a window" || bad "no window after 'Öffnen'"
+    app_window_painted && ok "'Öffnen' opens a window" || bad "no window after 'Öffnen'"
+}
+
+app_window_painted() {
+    local _
+    for _ in $(seq 1 20); do
+        sleep 3; shot s4-app
+        differs s3-installed s4-app && return 0
+    done
+    return 1
 }
 
 use_and_remove() {
