@@ -4,7 +4,7 @@ import lib.kstate
 import lib.kstate.ksfs
 import arch.arch
 
-export { MISS, KIND_TYPE_MASK, KIND_MODE_SHIFT, which_of, get, put, put_pointers, direct_get, perm_get, attr_get, attr_get_stable, kind_get, drop, drop_range, flush, leaf_hold, leaf_valid, leaf_drop }
+export { MISS, KIND_TYPE_MASK, KIND_MODE_SHIFT, which_of, get, put, direct_get, perm_get, attr_get, attr_get_stable, kind_get, drop, drop_range, flush, leaf_hold, leaf_valid, leaf_drop }
 
 const MISS: u64 = 0xFFFFFFFFFFFFFFFF
 const KIND_TYPE_MASK: u64 = 0xFF
@@ -17,6 +17,7 @@ const DIRECT_WORDS: u64 = 8
 const DIRECT_WHICH: u64 = 8
 const INDIRECT_WHICH: u64 = 16
 const INDIRECT_WORDS: u64 = 3
+const NLINK_WHICH: u64 = 19
 const F_DIRECT: u64 = 24
 const F_INDIRECT: u64 = 112
 const SLOT_AT: u64 = 2
@@ -29,6 +30,7 @@ const LINE_SHIFT: u64 = 55
 const VOLUME_MUL: u64 = 1000003
 const F_TYPE: u64 = 0
 const F_SIZE: u64 = 8
+const F_NLINK: u64 = 16
 const F_MODE: u64 = 88
 const F_UID: u64 = 96
 const F_GID: u64 = 104
@@ -68,6 +70,9 @@ fn which_of(field: u64) -> u64 {
     }
     if field == F_SIZE {
         return 1
+    }
+    if field == F_NLINK {
+        return NLINK_WHICH
     }
     if field == F_MODE {
         return 2
@@ -149,6 +154,7 @@ fn attr_get(state: u64, lba: u64, idx: u64, out: u64) -> bool {
     *((out + 40) as *mut u64) = cells[(at + 5) as usize]
     *((out + 48) as *mut u64) = cells[(at + 6) as usize]
     *((out + 56) as *mut u64) = cells[(at + 7) as usize]
+    *((out + 64) as *mut u64) = cells[(at + NLINK_WHICH) as usize]
     return true
 }
 
@@ -164,8 +170,9 @@ fn kind_get(state: u64, lba: u64, idx: u64) -> u64 {
     return (cells[(at + 2) as usize] << KIND_MODE_SHIFT) | (cells[at as usize] & KIND_TYPE_MASK)
 }
 
-fn put(state: u64, lba: u64, idx: u64, kind: u64, size: u64, mode: u64, uid: u64, gid: u64,
-    mtime: u64, ctime: u64, atime: u64) {
+// Cache one inode as it lies at `src`. `timed`: the volume stores timestamps (OFS v3). The whole slot changes under one
+// sequence flip, so a lock-free reader never pairs new attributes with old pointers or an old link count.
+fn put(state: u64, lba: u64, idx: u64, src: u64, timed: bool) {
     if idx >= SLOTS {
         return
     }
@@ -183,16 +190,39 @@ fn put(state: u64, lba: u64, idx: u64, kind: u64, size: u64, mode: u64, uid: u64
         cells[(base + 1) as usize] = 0
     }
     let at: u64 = base + SLOT_AT + idx * SLOT_WORDS
-    cells[at as usize] = kind
-    cells[(at + 1) as usize] = size
-    cells[(at + 2) as usize] = mode
-    cells[(at + 3) as usize] = uid
-    cells[(at + 4) as usize] = gid
+    put_attr_words(at, src, timed)
+    var i: u64 = 0
+    while i < DIRECT_WORDS {
+        cells[(at + DIRECT_WHICH + i) as usize] = kstate.get(src, F_DIRECT + i * 8)
+        i = i + 1
+    }
+    i = 0
+    while i < INDIRECT_WORDS {
+        cells[(at + INDIRECT_WHICH + i) as usize] = kstate.get(src, F_INDIRECT + i * 8)
+        i = i + 1
+    }
+    cells[(at + NLINK_WHICH) as usize] = kstate.get(src, F_NLINK)
+    cells[(base + 1) as usize] = cells[(base + 1) as usize] | (1 << idx)
+    seq_flip()
+}
+
+fn put_attr_words(at: u64, src: u64, timed: bool) {
+    cells[at as usize] = kstate.get(src, F_TYPE)
+    cells[(at + 1) as usize] = kstate.get(src, F_SIZE)
+    cells[(at + 2) as usize] = kstate.get(src, F_MODE)
+    cells[(at + 3) as usize] = kstate.get(src, F_UID)
+    cells[(at + 4) as usize] = kstate.get(src, F_GID)
+    var mtime: u64 = 0
+    var ctime: u64 = 0
+    var atime: u64 = 0
+    if timed {
+        mtime = kstate.get(src, F_MTIME)
+        ctime = kstate.get(src, F_CTIME)
+        atime = kstate.get(src, F_ATIME)
+    }
     cells[(at + 5) as usize] = mtime
     cells[(at + 6) as usize] = ctime
     cells[(at + 7) as usize] = atime
-    cells[(base + 1) as usize] = cells[(base + 1) as usize] | (1 << idx)
-    seq_flip()
 }
 
 fn direct_get(state: u64, lba: u64, idx: u64, count: u64, out: u64) -> bool {
@@ -210,25 +240,6 @@ fn direct_get(state: u64, lba: u64, idx: u64, count: u64, out: u64) -> bool {
         i = i + 1
     }
     return true
-}
-
-fn put_pointers(lba: u64, idx: u64, src: u64) {
-    if idx >= SLOTS {
-        return
-    }
-    let at: u64 = line_of(lba) * LINE_WORDS + SLOT_AT + idx * SLOT_WORDS
-    seq_flip()
-    var i: u64 = 0
-    while i < DIRECT_WORDS {
-        cells[(at + DIRECT_WHICH + i) as usize] = kstate.get(src, F_DIRECT + i * 8)
-        i = i + 1
-    }
-    i = 0
-    while i < INDIRECT_WORDS {
-        cells[(at + INDIRECT_WHICH + i) as usize] = kstate.get(src, F_INDIRECT + i * 8)
-        i = i + 1
-    }
-    seq_flip()
 }
 
 static mut leaf_held: u64 = 0

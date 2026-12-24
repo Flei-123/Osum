@@ -3,19 +3,25 @@ import lib.kstate.ksproc
 import lib.modes.words_boot
 import lib.modes.words_idle
 import sched.time
+import sync.atomic
 import arch.cpu
 import arch.x86_64.apic
 
 export {
     FINE_MAX_NS, IDLE_SLOW_MULT, deadline_after, set_wake, wake_of, expired, due, pending_any, clear_pending, arm_here, partial,
     mark_full, rate_here, relax_here, fine_enabled, ticks_for, set_next, retune_here, idle_slow_here, long_idle_here,
-    set_input_hot, cpu0_quiet_tick, clear_cpu0_quiet_tick
+    set_input_hot, cpu0_quiet_tick, clear_cpu0_quiet_tick, timer_arm, timer_due, timer_clear
 }
 
 const FINE_MAX_NS: u64 = 60000000
 const FAST_DIVIDER: u64 = 10
 const PARTIAL_PERCENT: u64 = 80
 const MIN_PERIOD_NS: u64 = 40000
+// Floor between two interrupts for kernel timers. Expirations are counted from the clock, so it loses none of them.
+const TIMER_MIN_GAP_NS: u64 = 200000
+// A timer this near makes the arming CPU program its interrupt; further ones are picked up again by a full tick. Twice the
+// longest idle tick.
+const TIMER_HORIZON_NS: u64 = 200000000
 const MAX_CPUS: u64 = ksproc.MAX_CPUS
 const MAX_SLOTS: u64 = ksproc.MAX_TASKS
 const IDLE_SLOW_AFTER: u64 = 3
@@ -24,6 +30,8 @@ const IDLE_SLOW_MULT: u64 = 10
 static mut wake_ns: [u64; 512] = [0 as u64; 512]
 static mut pending: u64 = 0
 static mut next_ns: u64 = 0
+// Earliest deadline of a timerfd, POSIX timer or itimer (mono ns), 0 = none.
+static mut timer_next: u64 = 0
 static mut fast_cpu: [u64; 8] = [0 as u64; 8]
 static mut last_full: [u64; 8] = [0 as u64; 8]
 static mut slowed: [u64; 8] = [0 as u64; 8]
@@ -63,8 +71,46 @@ fn set_next(ns: u64) {
     next_ns = ns
 }
 
+// Lowers the kernel timer deadline; 0 = nothing to arm. Call with interrupts off: it programs this CPU's APIC.
+fn timer_arm(state: u64, ns: u64) {
+    if ns == 0 {
+        return
+    }
+    let now: u64 = time.mono_ns(state)
+    var want: u64 = ns
+    if want < now + TIMER_MIN_GAP_NS {
+        want = now + TIMER_MIN_GAP_NS
+    }
+    let cell: u64 = (&timer_next) as u64
+    var cur: u64 = atomic.load(cell)
+    while cur == 0 || want < cur {
+        if atomic.cas(cell, cur, want) == cur {
+            cur = want
+        } else {
+            cur = atomic.load(cell)
+        }
+    }
+    if want - now <= TIMER_HORIZON_NS && fine_enabled(state) {
+        arm_here(state)
+    }
+}
+
+fn timer_due(state: u64) -> bool {
+    let at: u64 = atomic.load((&timer_next) as u64)
+    return at != 0 && time.mono_ns(state) >= at
+}
+
+// Before a scan of all timers, which arms the remaining deadlines again.
+fn timer_clear() {
+    atomic.store((&timer_next) as u64, 0)
+}
+
 fn period_for_cap(state: u64, cap: u64) -> u64 {
-    let target: u64 = next_ns
+    var target: u64 = next_ns
+    let timer: u64 = timer_next
+    if timer != 0 && (target == 0 || timer < target) {
+        target = timer
+    }
     if target == 0 {
         return cap
     }
@@ -128,7 +174,7 @@ fn due(i: u64, now_ns: u64) -> bool {
 }
 
 fn pending_any() -> bool {
-    return pending != 0
+    return pending != 0 || timer_next != 0
 }
 
 fn clear_pending() {
