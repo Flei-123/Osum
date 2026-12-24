@@ -33,7 +33,9 @@ def evaluate(expr, limits):
 
 
 def check_const(text, name, expr):
-    return re.search(r"^const %s: u64 = (?:ks[a-z]+|kstate)\.%s\s*$" % (name, expr), text, re.M) is not None
+    factor, _, limit = expr.rpartition("*")
+    scale = factor + " \\* " if factor else ""
+    return re.search(r"^const %s: u64 = %s(?:ks[a-z]+|kstate)\.%s\s*$" % (name, scale, limit), text, re.M) is not None
 
 
 def check_array(text, name, expected):
@@ -51,7 +53,7 @@ def check_file(path, rows, limits, problems):
     for _, kind, name, expr in rows:
         covered.add(name)
         if kind == "const" and not check_const(text, name, expr):
-            problems.append("%s: const %s must be 'ks<group>.%s'" % (path, name, expr))
+            problems.append("%s: const %s must follow %s from kstate" % (path, name, expr))
         if kind == "array":
             error = check_array(text, name, evaluate(expr, limits))
             if error:

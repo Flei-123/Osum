@@ -33,20 +33,20 @@ sed -i 's/^const SLOTS: u64 = ksproc.MAX_TASKS/const SLOTS: u64 = 256/' "$scratc
 expect_fail "ptstate SLOTS back at 256 is caught" "ptstate.fi: const SLOTS"
 
 fresh_copy
-sed -i 's/\[u64; 9216\] = \[0 as u64; 9216\]/[u64; 4608] = [0 as u64; 4608]/' "$scratch/t/kernel/sched/ptstate.fi"
-expect_fail "ptstate table at 256 tasks is caught" "array table has 4608"
+sed -i 's/^const POOL_MAX: u64 = 2 \* ksproc.MAX_TASKS/const POOL_MAX: u64 = 1024/' "$scratch/t/kernel/sched/futexpool.fi"
+expect_fail "a futex_waitv pool that ignores MAX_TASKS is caught" "futexpool.fi: const POOL_MAX"
 
 fresh_copy
 sed -i 's/^const MAX_CPUS: u64 = ksproc.MAX_CPUS/const MAX_CPUS: u64 = 8/' "$scratch/t/kernel/mm/framedefer.fi"
 expect_fail "an independent MAX_CPUS literal is caught" "framedefer.fi: const MAX_CPUS"
 
 fresh_copy
-sed -i 's/^static mut armed: \[u64; 512\] = \[0 as u64; 512\]/static mut armed: [u64; 256] = [0 as u64; 256]/' "$scratch/t/kernel/sched/sigsysinfo.fi"
-expect_fail "a short per-task array is caught" "array armed has 256"
+printf 'static mut armed: [u64; 512] = [0 as u64; 512]\n' >> "$scratch/t/kernel/sched/sigsysinfo.fi"
+expect_fail "a static per-task table coming back is caught" "array armed\\[512\\] is not in tables.tsv"
 
 fresh_copy
-sed -i 's/^const MAX_TASKS: u64 = 512/const MAX_TASKS: u64 = 1024/' "$scratch/t/kernel/lib/"kstate/*.fi
-expect_fail "raising MAX_TASKS without the tables is caught" "MAX_TASKS"
+sed -i 's/^const MAX_CPUS: u64 = 8/const MAX_CPUS: u64 = 16/' "$scratch/t/kernel/lib/"kstate/*.fi
+expect_fail "raising MAX_CPUS without the tables is caught" "MAX_CPUS"
 
 fresh_copy
 printf 'static mut extra_wake: [u64; 512] = [0 as u64; 512]\n' >> "$scratch/t/kernel/sched/hrt.fi"
