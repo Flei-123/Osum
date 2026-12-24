@@ -69,6 +69,8 @@ for f in ptrcfg.fi tpcfg.fi inputclass.fi; do
     cp -f "$(find_kernel_file $f)" "$TMP/k/drv/hid/$f" || exit 1
 done
 cp -f "$(find_kernel_file fs-off.fi)" "$TMP/k/fs/fs.fi" || exit 1
+mkdir -p "$TMP/k/drv/evdev"
+cp -f "$(find_kernel_file evsrc-off.fi)" "$TMP/k/drv/evdev/evsrc.fi" || exit 1
 mkdir -p "$TMP/k/bus"
 cp -f "$(find_kernel_file drvnull.fi)" "$TMP/k/bus/drvnull.fi" || exit 1
 
