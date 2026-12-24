@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The preview above the seek bar while the pointer rests on it: the time and, for films, the key frame
+// there. It decodes with its own decoder, so playback is not moved.
+
+profile app
+
+import std.rt
+import fuiscene
+import media.demux
+import vplay.vpmedia
+import vplay.vpframes
+import vplay.vpkeys
+import vplay.vptime
+import vplay.vptrace
+
+export { close, hover, leave, tick, draw }
+
+const BOX_W_PT: u64 = 160
+const BOX_H_PT: u64 = 90
+const PAD_PT: u64 = 6
+const LABEL_PT: u64 = 12
+const RADIUS_PT: u64 = 8
+const REACH_PT: u64 = 6
+// The pointer has to rest this long before a frame is decoded, so sweeping across stays fluid.
+const REST_MS: u64 = 120
+
+// size_of cannot name a type of another module, hence the wrapper.
+struct Decoder { pic: vpframes.Picture }
+
+static mut s_decoder: u64 = 0
+static mut s_failed: bool = false
+static mut s_hover: bool = false
+static mut s_dirty: bool = false
+static mut s_x: u64 = 0
+static mut s_ms: u64 = 0
+static mut s_moved_at: u64 = 0
+static mut s_pending: bool = false
+static mut s_key_us: i64 = -1
+static mut s_thumb: u64 = 0
+static mut s_thumb_cap: u64 = 0
+static mut s_tw: u64 = 0
+static mut s_th: u64 = 0
+
+fn picture() -> *mut vpframes.Picture {
+    if s_decoder == 0 {
+        s_decoder = rt.heap_alloc(size_of[Decoder]())
+        (*(s_decoder as *mut Decoder)).pic = vpframes.picture_none()
+    }
+    return &(*(s_decoder as *mut Decoder)).pic
+}
+
+// Forget everything about the current file.
+fn close() {
+    vpframes.picture_close(picture())
+    s_failed = false
+    s_hover = false
+    s_pending = false
+    s_key_us = -1
+    s_tw = 0
+    s_th = 0
+}
+
+fn leave() {
+    if !s_hover { return }
+    s_hover = false
+    s_pending = false
+    s_dirty = true
+}
+
+// The pointer is at x, y; `duration` is the length of the file.
+fn hover(x: u64, y: u64, duration: u64, now: u64) {
+    let g: u64 = fuiscene.key_geom(vpkeys.K_SEEK)
+    let left: u64 = g >> 48
+    let top: u64 = (g >> 32) & 65535
+    let width: u64 = (g >> 16) & 65535
+    let height: u64 = g & 65535
+    let reach: u64 = fuiscene.sp(REACH_PT)
+    if width == 0 || duration == 0 || x < left || x >= left + width || y + reach < top || y >= top + height + reach {
+        leave()
+        return
+    }
+    if s_hover && x == s_x { return }
+    s_hover = true
+    s_dirty = true
+    s_pending = true
+    s_x = x
+    s_ms = (x - left) * duration / width
+    s_moved_at = now
+}
+
+fn thumb_size(w: u64, h: u64) {
+    let box_w: u64 = fuiscene.sp(BOX_W_PT)
+    let box_h: u64 = fuiscene.sp(BOX_H_PT)
+    s_tw = box_w
+    s_th = h * box_w / w
+    if s_th > box_h {
+        s_th = box_h
+        s_tw = w * box_h / h
+    }
+    if s_tw == 0 { s_tw = 1 }
+    if s_th == 0 { s_th = 1 }
+}
+
+// Average of four source pixels per target pixel: cheap and without the sparkle of picking one.
+fn sample(src: u64, w: u64, x0: u64, y0: u64, dx: u64, dy: u64) -> u32 {
+    var r: u32 = 0
+    var g: u32 = 0
+    var b: u32 = 0
+    var k: u64 = 0
+    while k < 4 {
+        let px: u32 = rt.ld32(src, ((y0 + (k / 2) * dy) * w + x0 + (k % 2) * dx) as usize)
+        r = r + ((px >> 16) & 0xFF)
+        g = g + ((px >> 8) & 0xFF)
+        b = b + (px & 0xFF)
+        k = k + 1
+    }
+    return 0xFF000000 | ((r / 4) << 16) | ((g / 4) << 8) | (b / 4)
+}
+
+fn shrink(src: u64, w: u64, h: u64) -> bool {
+    thumb_size(w, h)
+    if s_thumb == 0 {
+        s_thumb_cap = fuiscene.sp(BOX_W_PT) * fuiscene.sp(BOX_H_PT)
+        s_thumb = rt.heap_alloc((s_thumb_cap * 4) as usize)
+    }
+    if s_thumb == 0 || s_tw * s_th > s_thumb_cap { return false }
+    var y: u64 = 0
+    while y < s_th {
+        var x: u64 = 0
+        while x < s_tw {
+            let px: u32 = sample(src, w, x * w / s_tw, y * h / s_th, w / s_tw / 2, h / s_th / 2)
+            rt.st32(s_thumb, (y * s_tw + x) as usize, px)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return true
+}
+
+fn open_decoder(dm: *mut demux.Demux, t: i32) -> bool {
+    if s_failed { return false }
+    if (*picture()).h != 0 { return true }
+    s_failed = vpframes.picture_open(picture(), demux.demux_track_codec(dm, t)) != vpframes.PICTURE_OK
+    return !s_failed
+}
+
+// Decodes the key frame at or before the hovered time; false when the file has no picture to show.
+fn decode() -> bool {
+    if !vpmedia.media_has_video() { return false }
+    let dm: *mut demux.Demux = vpmedia.media_demux() as *mut demux.Demux
+    let t: i32 = demux.demux_find_track(dm, demux.TK_VIDEO)
+    let at: usize = demux.demux_seek_sync(dm, t, (s_ms as i64) * 1000)
+    let key_us: i64 = demux.demux_sample_pts_us(dm, t, at)
+    if key_us == s_key_us && s_tw != 0 { return true }
+    if !open_decoder(dm, t) { return false }
+    vpframes.picture_seek(picture(), key_us)
+    var pts: i64 = 0
+    if vpframes.picture_next(picture(), &pts) < 0 { return false }
+    let argb: u64 = vpframes.picture_argb(picture())
+    if argb == 0 || !shrink(argb, (*picture()).width, (*picture()).height) { return false }
+    s_key_us = key_us
+    return true
+}
+
+// True when the preview changed and the window has to be painted again.
+fn tick(now: u64) -> bool {
+    if s_hover && s_pending && now - s_moved_at >= REST_MS {
+        s_pending = false
+        s_dirty = true
+        if !decode() { s_tw = 0 }
+        vptrace.say_preview(s_ms, s_key_us, s_thumb, s_tw * s_th)
+    }
+    let changed: bool = s_dirty
+    s_dirty = false
+    return changed
+}
+
+fn draw() {
+    let g: u64 = fuiscene.key_geom(vpkeys.K_SEEK)
+    if !s_hover || g == 0 { return }
+    var text: [u8; 24] = [0 as u8; 24]
+    let at: u64 = (&text[0 as usize]) as u64
+    let _n: u64 = vptime.put(s_ms, at)
+    let pad: u64 = fuiscene.sp(PAD_PT)
+    let size: u64 = fuiscene.sp(LABEL_PT)
+    let label_w: u64 = fuiscene.text_width(at, size)
+    var inner: u64 = label_w
+    var picture_h: u64 = 0
+    // While the pointer keeps moving the last frame stays up with the new time.
+    if s_tw != 0 && vpmedia.media_has_video() {
+        inner = s_tw
+        picture_h = s_th + pad
+    }
+    let w: u64 = inner + 2 * pad
+    let h: u64 = picture_h + size + 2 * pad
+    let top: u64 = (g >> 32) & 65535
+    var x: u64 = 0
+    if s_x > w / 2 { x = s_x - w / 2 }
+    if x + w > fuiscene.width() { x = fuiscene.width() - w }
+    if top < h + pad { return }
+    let y: u64 = top - h - pad
+    fuiscene.cv_round(x, y, w, h, fuiscene.sp(RADIUS_PT), fuiscene.R_SURFACE)
+    fuiscene.cv_ring(x, y, w, h, fuiscene.sp(RADIUS_PT), fuiscene.R_BORDER)
+    if picture_h != 0 { fuiscene.cv_image(s_thumb, s_tw, s_th, x + pad, y + pad, s_tw, s_th) }
+    fuiscene.text_role(x + (w - label_w) / 2, y + pad + picture_h + size, label_w + 2, at, size, false, fuiscene.R_TEXT)
+}

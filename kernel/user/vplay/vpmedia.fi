@@ -36,6 +36,8 @@ static mut m_demux: u64 = 0
 static mut m_blank: u64 = 0
 static mut m_open: bool = false
 static mut m_video: bool = false
+static mut m_container: bool = false
+static mut m_audio_track: i32 = 0
 static mut m_open_error: u64 = 0
 static mut m_tick: u64 = 0
 static mut m_cur_tick: u64 = 0
@@ -58,11 +60,32 @@ fn media_close() {
     vpfile.file_close()
     m_open = false
     m_video = false
+    m_container = false
 }
 
 fn media_open_error() -> u64 { return m_open_error }
 
 fn media_has_video() -> bool { return m_open && m_video }
+
+// The demuxer of the open container for track lists and packets, 0 for a plain audio file.
+fn media_demux() -> u64 {
+    if !m_open || !m_container { return 0 }
+    return container() as u64
+}
+
+// The audio track that is being played.
+fn media_audio_track() -> i32 { return m_audio_track }
+
+// Switches to another audio track of the container; the previous one comes back if it cannot be read.
+fn media_select_audio(t: i32) -> bool {
+    if media_demux() == 0 { return false }
+    if !vpdecode.sound_open_track(container(), t) {
+        let _back: bool = vpdecode.sound_open_track(container(), m_audio_track)
+        return false
+    }
+    m_audio_track = t
+    return true
+}
 
 fn open_failed(reason: u64) -> bool {
     media_close()
@@ -73,7 +96,8 @@ fn open_failed(reason: u64) -> bool {
 fn open_container() -> u64 {
     let dm: *mut demux.Demux = container()
     let t: i32 = demux.demux_find_track(dm, demux.TK_VIDEO)
-    let has_sound: bool = vpdecode.sound_open_track(dm)
+    m_audio_track = demux.demux_find_track(dm, demux.TK_AUDIO)
+    let has_sound: bool = vpdecode.sound_open_track(dm, m_audio_track)
     if t < 0 {
         if has_sound { return OPEN_OK }
         return OPEN_UNSUPPORTED
@@ -109,7 +133,8 @@ fn media_open(path: u64) -> bool {
     if !vpfile.file_open(path) { return open_failed(OPEN_UNREADABLE) }
     var src: input.Input = vpfile.file_input()
     var code: u64 = 0
-    if demux.demux_open_input(container(), &src) == 0 { code = open_container() } else { code = open_plain_audio() }
+    m_container = demux.demux_open_input(container(), &src) == 0
+    if m_container { code = open_container() } else { code = open_plain_audio() }
     if code != OPEN_OK { return open_failed(code) }
     m_tick = 0
     m_cur_tick = 0

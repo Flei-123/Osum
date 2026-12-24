@@ -25,6 +25,11 @@ import vplay.vpsession
 import vplay.vpsound
 import vplay.vptime
 import vplay.vptrace
+import vplay.vpsubs
+import vplay.vptracks
+import vplay.vpmenu
+import vplay.vpthumb
+import vplay.vpoverlay
 
 const UI_TICK_MS: u64 = 200
 const SAVE_MS: u64 = 5000
@@ -44,6 +49,8 @@ static mut k_unreadable: [u8; 17] = "vplay.unreadable\0"
 static mut k_unsupported: [u8; 18] = "vplay.unsupported\0"
 static mut k_damaged: [u8; 14] = "vplay.damaged\0"
 static mut k_resumed: [u8; 14] = "vplay.resumed\0"
+static mut k_bad_subs: [u8; 15] = "vplay.subs_bad\0"
+static mut k_bad_audio: [u8; 16] = "vplay.audio_bad\0"
 static mut arg_trace: [u8; 3] = "-t\0"
 static mut arg_nosync: [u8; 3] = "-n\0"
 static mut arg_paused: [u8; 3] = "-p\0"
@@ -52,6 +59,7 @@ static mut arg_gap: [u8; 3] = "-g\0"
 static mut arg_stall: [u8; 3] = "-w\0"
 static mut t_resume: [u8; 18] = "vplay: resume ms=\0"
 static mut t_ready: [u8; 13] = "vplay: ready\0"
+static mut t_bad_subs: [u8; 23] = "vplay: subs unreadable\0"
 
 static mut s_path: [u8; 320] = [0 as u8; 320]
 static mut s_picked: [u8; 320] = [0 as u8; 320]
@@ -79,6 +87,9 @@ fn save_position() {
 fn close_file() {
     save_position()
     vpsession.end()
+    // Both read through the open file, so they go first.
+    vpthumb.close()
+    vpsubs.close()
     vpplay.close()
 }
 
@@ -107,9 +118,38 @@ fn open_path(path: u64) {
     } else {
         vphome.clear_error()
         vpopen.note_recent(path_ptr())
+        vptracks.open()
+        vpsubs.open(path_ptr())
         vpsession.opened(path_ptr())
         s_start_due = true
     }
+}
+
+fn notify_key(k: u64) {
+    vpview.notify(msg.get(k))
+}
+
+// A subtitle file picked or dropped while a film is open.
+fn add_subtitles(path: u64) {
+    if !vpsubs.add_file(path) {
+        vptrace.say_line((&t_bad_subs[0 as usize]) as u64)
+        notify_key((&k_bad_subs[0 as usize]) as u64)
+    }
+    fuiscene.refresh()
+}
+
+fn pick_track_row() {
+    let result: u64 = vpmenu.pick()
+    if result == vpmenu.RESULT_FAILED {
+        notify_key((&k_bad_audio[0 as usize]) as u64)
+    } else if result == vpmenu.RESULT_OPEN_FILE {
+        let was_playing: bool = vpplay.playing()
+        vpplay.pause()
+        vpview.leave()
+        if vpopen.ask_subtitle(picked_ptr()) { add_subtitles(picked_ptr()) }
+        if was_playing { vpplay.play() }
+    }
+    fuiscene.refresh()
 }
 
 fn open_dialog() {
@@ -169,7 +209,7 @@ fn run(action: u64) {
         return
     }
     if action == vpkeys.A_NONE || !vpplay.loaded() { return }
-    if run_sound(action) { return }
+    if run_sound(action) || vpmenu.run_key(action) { return }
     if action == vpkeys.A_TOGGLE {
         vpplay.toggle()
     } else if action == vpkeys.A_PLAY {
@@ -201,16 +241,23 @@ fn action_of(key: u64) -> u64 {
 fn handle_widget(key: u64) {
     if key == fuiscene.KEY_DROP {
         if vpopen.take_drop(picked_ptr()) {
-            s_want_play = true
-            open_path(picked_ptr())
+            if vpplay.loaded() && vpsubs.is_subtitle_path(picked_ptr()) {
+                add_subtitles(picked_ptr())
+            } else {
+                s_want_play = true
+                open_path(picked_ptr())
+            }
         }
     } else if key >= vpkeys.K_RECENT0 && vphome.row_path(key - vpkeys.K_RECENT0) != 0 {
         s_want_play = true
         open_path(vphome.row_path(key - vpkeys.K_RECENT0))
     } else if key == vpkeys.K_SPEED {
+        vpmenu.forget()
         vpsound.open_speed_menu(vpui.speed_node())
+    } else if key == vpkeys.K_TRACKS {
+        vpmenu.open(vpui.tracks_node())
     } else if key == fuiscene.KEY_POPUP {
-        vpsound.pick_speed()
+        if vpmenu.is_open_request() { pick_track_row() } else { vpsound.pick_speed() }
     } else if key == vpkeys.K_VOL {
         let percent: i64 = vpui.volume_target()
         if percent >= 0 { vpsound.set_volume(percent as u64) }
@@ -248,6 +295,7 @@ fn turn(key: u64) {
     let now: u64 = fuiapp.now_ms()
     run(vpsession.poll(now))
     vpplay.tick()
+    vpoverlay.tick(now)
     vpsession.update(vpplay.loaded() && !vpplay.failed(), vpplay.playing())
     vpview.tick(now, vpplay.playing())
     periodic(now)
@@ -297,6 +345,7 @@ fn u_start(args: u64) -> u64 {
     fuiscene.set_app((&k_app[0 as usize]) as u64)
     fuiscene.drop_accept(true)
     vpinput.init()
+    vpoverlay.install()
     if path != 0 { open_path(path) }
     var first: bool = true
     while fuiscene.alive() {

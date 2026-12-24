@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One video decoder over the open file and its ARGB frame. Playback and the seek preview each own one,
+// so looking ahead never moves the position of the picture on screen.
+
+profile app
+
+import std.rt
+import media.input
+import media.video.vidops
+import media.video.vidmulti
+import vplay.vpfile
+
+export {
+    Picture, picture_none, picture_open, picture_close, picture_next, picture_seek, picture_argb,
+    PICTURE_OK, PICTURE_UNSUPPORTED, PICTURE_DAMAGED,
+}
+
+const MAX_WIDTH: u64 = 4096
+const MAX_HEIGHT: u64 = 2304
+
+const PICTURE_OK: u64 = 0
+const PICTURE_UNSUPPORTED: u64 = 2
+const PICTURE_DAMAGED: u64 = 3
+
+struct Picture {
+    ops: vidops.VideoOps,
+    h: u64,
+    width: u64,
+    height: u64,
+    frame: u64,
+}
+
+fn picture_none() -> Picture {
+    return Picture { ops: vidops.vo_none(), h: 0, width: 0, height: 0, frame: 0 }
+}
+
+fn picture_close(p: *mut Picture) {
+    if (*p).h != 0 {
+        (*p).ops.close((*p).h)
+        (*p).ops.destroy((*p).h)
+        (*p).h = 0
+    }
+    if (*p).frame != 0 {
+        rt.heap_free((*p).frame, ((*p).width * (*p).height * 4) as usize)
+        (*p).frame = 0
+    }
+}
+
+fn picture_open(p: *mut Picture, codec: i32) -> u64 {
+    picture_close(p)
+    (*p).ops = vidmulti.ops_for(codec)
+    (*p).h = (*p).ops.create()
+    if (*p).h == 0 { return PICTURE_UNSUPPORTED }
+    var src: input.Input = vpfile.file_input()
+    let rc: i32 = (*p).ops.open((*p).h, &src)
+    if rc == vidops.VO_ERR_UNSUPPORTED { return PICTURE_UNSUPPORTED }
+    if rc != vidops.VO_OK { return PICTURE_DAMAGED }
+    (*p).width = (*p).ops.width((*p).h) as u64
+    (*p).height = (*p).ops.height((*p).h) as u64
+    if (*p).width == 0 || (*p).height == 0 { return PICTURE_DAMAGED }
+    if (*p).width > MAX_WIDTH || (*p).height > MAX_HEIGHT { return PICTURE_UNSUPPORTED }
+    (*p).frame = rt.heap_alloc(((*p).width * (*p).height * 4) as usize)
+    if (*p).frame == 0 { return PICTURE_UNSUPPORTED }
+    return PICTURE_OK
+}
+
+// Decodes the next frame without converting it, so frames that are dropped or skipped stay cheap.
+fn picture_next(p: *mut Picture, pts_us: *mut i64) -> i32 {
+    return (*p).ops.next_frame((*p).h, 0 as u64, pts_us)
+}
+
+// Goes back to the key frame at or before `us`.
+fn picture_seek(p: *mut Picture, us: i64) {
+    let _at: i64 = (*p).ops.seek((*p).h, us)
+}
+
+// The decoders write RGBA bytes; the window system wants ARGB words, so red and blue trade places.
+fn swap_red_blue(at: u64, pixels: u64) {
+    var i: u64 = 0
+    while i < pixels {
+        let v: u32 = rt.ld32(at, i as usize)
+        rt.st32(at, i as usize, (v & 0xFF00FF00) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF))
+        i = i + 1
+    }
+}
+
+// The last decoded frame as ARGB, 0 if there is none.
+fn picture_argb(p: *mut Picture) -> u64 {
+    if (*p).h == 0 || (*p).frame == 0 || (*p).ops.convert((*p).h, (*p).frame) != vidops.VO_OK { return 0 }
+    swap_red_blue((*p).frame, (*p).width * (*p).height)
+    return (*p).frame
+}
