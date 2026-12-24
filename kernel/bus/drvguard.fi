@@ -5,6 +5,8 @@ profile kernel
 // again on every boot, so each attempt is on disk BEFORE driver code runs:
 //   binding/<name>   the bind has not returned
 //   unproven/<name>  it returned, but the machine has not survived SETTLE_TICKS or shut down in order yet
+//   suspect/<name>   one start ended before that; it binds once more, a second such start in a row locks it.
+//                    Power cuts look the same as crashes, and a lock can take away the only network adapter.
 //   locked/<name>    never bound automatically again until `drvctl retry <name>`
 // Markers are empty files moved by rename: atomic, no data block needed (still works on a full disk) and the
 // whole file name budget stays with the package name. A bind also has a deadline (diag/bindwatch): the marker alone
@@ -26,6 +28,7 @@ export { judge, locked, arm, passed, condemn, release, confirm, announce, say_lo
 const M_BINDING: u64 = 0
 const M_UNPROVEN: u64 = 1
 const M_LOCKED: u64 = 2
+const M_SUSPECT: u64 = 3
 const SETTLE_TICKS: u64 = 3000
 const POLL_TICKS: u64 = 100
 const NAME_CAP: u64 = 24
@@ -47,6 +50,7 @@ static mut p_root: [u8; 18] = "/var/lib/drvguard\0"
 static mut p_binding: [u8; 26] = "/var/lib/drvguard/binding\0"
 static mut p_unproven: [u8; 27] = "/var/lib/drvguard/unproven\0"
 static mut p_locked: [u8; 25] = "/var/lib/drvguard/locked\0"
+static mut p_suspect: [u8; 26] = "/var/lib/drvguard/suspect\0"
 
 fn dir_of(kind: u64) -> u64 {
     if kind == M_BINDING {
@@ -54,6 +58,9 @@ fn dir_of(kind: u64) -> u64 {
     }
     if kind == M_UNPROVEN {
         return (&p_unproven[0]) as u64
+    }
+    if kind == M_SUSPECT {
+        return (&p_suspect[0]) as u64
     }
     return (&p_locked[0]) as u64
 }
@@ -149,6 +156,27 @@ fn leftover(state: u64, kind: u64) -> bool {
     return entry(state, kind, 0, (&name[0]) as u64)
 }
 
+// The last start died after these binds had returned: a first time is only a strike, a second one locks.
+fn judge_unproven(state: u64) {
+    var name: [u8; 24] = [0 as u8; 24]
+    let p: u64 = (&name[0]) as u64
+    while entry(state, M_UNPROVEN, 0, p) {
+        let second: bool = has_marker(state, M_SUSPECT, p)
+        var verdict: u64 = M_SUSPECT
+        if second {
+            verdict = M_LOCKED
+        }
+        if !move_marker(state, M_UNPROVEN, verdict, p) {
+            return
+        }
+        if second {
+            let _spent: bool = drop_marker(state, M_SUSPECT, p)
+        } else {
+            say_suspect(state, p)
+        }
+    }
+}
+
 // Once per boot, before the first bind: whatever the last boot left behind tells who to blame.
 fn judge(state: u64) {
     judged = 1
@@ -160,9 +188,9 @@ fn judge(state: u64) {
         // The machine died inside a bind: that one is the culprit, the ones that had returned are not.
         move_all(state, M_BINDING, M_LOCKED)
         let _cleared: bool = drop_all(state, M_UNPROVEN)
+        let _innocent: bool = drop_all(state, M_SUSPECT)
     } else {
-        // It died after the binds returned: any of the unproven ones may be it.
-        move_all(state, M_UNPROVEN, M_LOCKED)
+        judge_unproven(state)
     }
     if leftover(state, M_BINDING) || leftover(state, M_UNPROVEN) || !commit(state) {
         blind = 1
@@ -176,10 +204,10 @@ fn locked(state: u64, name: u64) -> bool {
 }
 
 fn make_dirs(state: u64) {
-    var dirs: [u64; 6] = [(&p_var[0]) as u64, (&p_lib[0]) as u64, (&p_root[0]) as u64,
-        dir_of(M_BINDING), dir_of(M_UNPROVEN), dir_of(M_LOCKED)]
+    var dirs: [u64; 7] = [(&p_var[0]) as u64, (&p_lib[0]) as u64, (&p_root[0]) as u64,
+        dir_of(M_BINDING), dir_of(M_UNPROVEN), dir_of(M_SUSPECT), dir_of(M_LOCKED)]
     var i: u64 = 0
-    while i < 6 {
+    while i < 7 {
         if fs.path(state, dirs[i as usize]) == 0 {
             let _made: u64 = fs.create_path(state, dirs[i as usize], fs.T_DIR)
         }
@@ -253,7 +281,9 @@ fn confirm(state: u64) {
     if judged == 0 {
         return
     }
-    if drop_all(state, M_UNPROVEN) && !commit(state) {
+    let proven: bool = drop_all(state, M_UNPROVEN)
+    let cleared: bool = drop_all(state, M_SUSPECT)
+    if (proven || cleared) && !commit(state) {
         var m_keep: [u8; 30] = "confirmation not on disk\0\0\0\0\0\0"
         klog.say(state, klog.L_WARN, (&klog_src[0]) as u64, (&m_keep[0]) as u64)
     }
@@ -273,6 +303,14 @@ fn release(state: u64, name: u64) -> bool {
         return false
     }
     return drop_marker(state, M_LOCKED, name) && commit(state)
+}
+
+fn say_suspect(state: u64, name: u64) {
+    var head: [u8; 47] = "last start ended early, one more try allowed: \0"
+    var msg: [u8; 120] = [0 as u8; 120]
+    let n: u64 = put((&msg[0]) as u64, 0, (&head[0]) as u64, MSG_CAP)
+    let _end: u64 = put((&msg[0]) as u64, n, name, MSG_CAP)
+    klog.say(state, klog.L_WARN, (&klog_src[0]) as u64, (&msg[0]) as u64)
 }
 
 fn say_name(state: u64, name: u64, is_lock: bool) {

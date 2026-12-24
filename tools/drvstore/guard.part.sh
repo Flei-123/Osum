@@ -89,13 +89,19 @@ gboot ghang h5 list
 has "$D/h5.klar" "drvstore: pkg hangdemo ok locked" "guard: it hangs again and is locked again"
 has "$D/h5.klar" "==END==" "guard: the boot after that comes up"
 
-# 2) power lost after the bind returned but before the settle time: locked, released by retry at run time
+# 2) power lost after the bind returned but before the settle time: one strike, the second in a row locks (a laptop
+# switched off right after the start must not lose its Wi-Fi driver); released by retry at run time
 gpkg gset-ok edudemo --name edudemo --match "pci 1234:11e8" --rights mmio
 gimg gplug gset-ok
 gkill gplug u1 up "==UP=="
 has "$D/u1.klar" "drvstore: bound=1 failed=0" "plug: bound before the power cut"
+gboot gplug u1b list
+has "$D/u1b.klar" "drvstore: bound=1 failed=0" "plug: one power cut does not lock the driver"
+gkill gplug u1c up "==UP=="
+gkill gplug u1d up "==UP=="
+has "$D/u1d.klar" "drvstore: bound=1 failed=0" "plug: an orderly start in between clears the strike"
 gboot gplug u2 unlock
-has "$D/u2.klar" "drvstore: pkg edudemo ok locked" "plug: an unproven bind counts as a failure"
+has "$D/u2.klar" "drvstore: pkg edudemo ok locked" "plug: the second early end in a row locks"
 has "$D/u2.klar" "load edudemo locked" "plug: plain load does not override the lock"
 has "$D/u2.klar" "load edudemo ok bound=1" "plug: retry releases and binds at once"
 hasnot "$D/u2.klar" "pkg edudemo locked after-hang" "plug: lock gone after retry"
