@@ -41,9 +41,6 @@ sleep 2
 step getvol pactl list sink-inputs
 wait $vol
 echo "PULSE step volplay rc=$?"
-timeout 3 parec --raw --format=s16le --rate=16000 --channels=1 > /tmp/rec.raw 2> /tmp/rec.out
-echo "PULSE step record rc=$? bytes=$(wc -c < /tmp/rec.raw)"
-head -5 /tmp/rec.out | sed "s/^/PULSE record: /"
 step after pactl list short sink-inputs
 kill $watch
 sed "s/^/PULSE server: /" /tmp/pulsed.out | head -20
