@@ -111,7 +111,7 @@ static void global(void *d, struct wl_registry *registry, uint32_t id, const cha
     TAKE(compositor, wl_compositor, 4);
     TAKE(shm, wl_shm, 1);
     TAKE(seat, wl_seat, 5);
-    TAKE(output, wl_output, 2);
+    TAKE(output, wl_output, 4);
     TAKE(wm_base, xdg_wm_base, 1);
     TAKE(xdg_outputs, zxdg_output_manager_v1, 2);
     TAKE(presentation, wp_presentation, 1);
@@ -135,7 +135,10 @@ static void geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t
                      const char *make, const char *model, int32_t transform) {}
 static void mode_done(void *d, struct wl_output *o) {}
 static void output_scale(void *d, struct wl_output *o, int32_t factor) {}
-static const struct wl_output_listener screen_l = { geometry, mode, mode_done, output_scale };
+static void screen_name(void *d, struct wl_output *o, const char *name) { say("output wl-name=%s", name); }
+static void screen_description(void *d, struct wl_output *o, const char *text) {}
+static const struct wl_output_listener screen_l = { geometry, mode, mode_done, output_scale, screen_name,
+                                                    screen_description };
 
 static int output_done;
 static void out_position(void *d, struct zxdg_output_v1 *o, int32_t x, int32_t y) { say("output position=%d,%d", x, y); }

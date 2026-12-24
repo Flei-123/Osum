@@ -122,6 +122,7 @@ else
     bad "xdg-output: logical size at scale 2 ($size)"
 fi
 expect "wlprot[A] output name=wayd-0" "xdg-output: name"
+expect "wlprot[A] output wl-name=wayd-0" "wl_output v4: name (xwayland-satellite requires it)"
 expect "wlprot[A] fractional preferred=240" "fractional-scale: 200 % is 240/120"
 grep -qE "^wlprot\[A\] presentation clock=1 presented=1 refresh=[1-9][0-9]* monotonic=1$" <<< "$LINES_SEEN" \
     && ok "presentation-time: presented with a monotonic time and a refresh interval" || bad "presentation-time: presented"

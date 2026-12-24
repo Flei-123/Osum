@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one output: what a wl_output binding is told, and zxdg_output_manager_v1 with the screen in logical coordinates
+// (Xwayland and toolkits lay windows out with it).
+profile kernel
+
+import wlproto
+import wl_msg
+import libc.text
+import product
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_scale
+
+export { on_bound, on_manager, on_xdg_output }
+
+// wl_output.mode flags: current | preferred.
+const MODE_FLAGS: u64 = 3
+const REFRESH_MHZ: u64 = 60000
+// The physical size is not known to wayd; a plausible one keeps toolkits from computing an absurd DPI.
+const WIDTH_MM: u64 = 300
+const HEIGHT_MM: u64 = 200
+// From this version on a client is told the output's name, and xwayland-satellite cannot do without it.
+const NAME_SINCE: u64 = 4
+
+static mut s_name: [u8; 7] = "wayd-0\0"
+static mut s_model: [u8; 5] = "wayd\0"
+
+fn send_text(c: u64, id: u64, op: u64, text: u64, length: u64) {
+    wd_state.c_outlen[c as usize] = wl_msg.begin(wd_objtab.out_base(c), wd_state.c_outlen[c as usize], id, op)
+    wl_msg.text(text, length)
+    wd_state.c_outlen[c as usize] = wl_msg.end()
+}
+
+fn send_pair(c: u64, id: u64, op: u64, a: u64, b: u64) {
+    let p: u64 = wd_wire.ev_begin(c, id, op)
+    wd_wire.ev_arg(c, p, 0, a)
+    wd_wire.ev_arg(c, p, 1, b)
+    wd_wire.ev_end(c, p, 2)
+}
+
+// geometry, mode and (v4) name; wd_scale.output_bound closes the batch with scale and done.
+fn on_bound(c: u64, id: u64, version: u64) {
+    wd_state.c_outlen[c as usize] = wl_msg.begin(wd_objtab.out_base(c), wd_state.c_outlen[c as usize], id, wlproto.EV_WL_OUTPUT_GEOMETRY)
+    wl_msg.arg(0)
+    wl_msg.arg(0)
+    wl_msg.arg(WIDTH_MM)
+    wl_msg.arg(HEIGHT_MM)
+    wl_msg.arg(0)
+    wl_msg.text(product.product(), text.length(product.product()))
+    wl_msg.text((&s_model[0 as usize]) as u64, 4)
+    wl_msg.arg(0)
+    wd_state.c_outlen[c as usize] = wl_msg.end()
+    let mode: u64 = wd_wire.ev_begin(c, id, wlproto.EV_WL_OUTPUT_MODE)
+    wd_wire.ev_arg(c, mode, 0, MODE_FLAGS)
+    wd_wire.ev_arg(c, mode, 1, wd_wmcall.screen_width())
+    wd_wire.ev_arg(c, mode, 2, wd_wmcall.screen_height())
+    wd_wire.ev_arg(c, mode, 3, REFRESH_MHZ)
+    wd_wire.ev_end(c, mode, 4)
+    if version >= NAME_SINCE {
+        send_text(c, id, wlproto.EV_WL_OUTPUT_NAME, (&s_name[0 as usize]) as u64, 6)
+    }
+    wd_scale.output_bound(c, id, version)
+}
+
+fn describe(c: u64, id: u64) {
+    let percent: u64 = wd_scale.system_percent()
+    send_pair(c, id, wlproto.EV_ZXDG_OUTPUT_V1_LOGICAL_POSITION, 0, 0)
+    send_pair(c, id, wlproto.EV_ZXDG_OUTPUT_V1_LOGICAL_SIZE, wd_scale.to_logical(wd_wmcall.screen_width(), percent), wd_scale.to_logical(wd_wmcall.screen_height(), percent))
+    send_text(c, id, wlproto.EV_ZXDG_OUTPUT_V1_NAME, (&s_name[0 as usize]) as u64, 6)
+    let done: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ZXDG_OUTPUT_V1_DONE)
+    wd_wire.ev_end(c, done, 0)
+}
+
+fn on_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZXDG_OUTPUT_MANAGER_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    let nid: u64 = wd_wire.rd32(argp)
+    if wd_objtab.obj_new(c, nid, wlproto.IF_ZXDG_OUTPUT_V1) >= wd_state.MAX_OBJ {
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    describe(c, nid)
+}
+
+// The only request is destroy.
+fn on_xdg_output(c: u64, id: u64) {
+    wd_objtab.obj_drop(c, id)
+}

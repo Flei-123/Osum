@@ -19,7 +19,7 @@ case "$kind" in
 A)
     patch_line wl_damage.fi 's/^const MAX_RECTS: u64 = 4$/const MAX_RECTS: u64 = 1/' '^const MAX_RECTS: u64 = 1$'
     patch_line wl_frame.fi 's/^const FRAME_INTERVAL_MS: u64 = 16$/const FRAME_INTERVAL_MS: u64 = 1/' '^const FRAME_INTERVAL_MS: u64 = 1$'
-    patch_line wayd/wd_surface.fi 's/return ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 1/return ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 77/' 'WI_HIDDEN, 0) == 77'
+    patch_line wayd/wd_present.fi 's/return ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 1/return ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 77/' 'WI_HIDDEN, 0) == 77'
     ;;
 B)
     patch_line wayd/wd_paint.fi 's/wl_blit.blit_deferred(/wl_blit.blit(/' 'wl_blit.blit(win, x0, y0, x1 - x0'

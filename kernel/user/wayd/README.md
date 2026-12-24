@@ -14,7 +14,8 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
   announce the display through `kernel/user/x11env.fi`. Gate: `tools/x11/`.
 - `wd_present` – when a frame reached the screen: releases `wl_surface.frame` callbacks and answers
   `wp_presentation` (clock = monotonic); both are held while the window is hidden.
-- `wd_xdgoutput` – `zxdg_output_manager_v1`: logical position and size of the one output.
+- `wd_output` – the one output: `wl_output` (with its name from version 4 on) and `zxdg_output_manager_v1` (logical
+  position and size).
 - `wd_fracscale` – `wp_fractional_scale_v1`: the system percent in 120ths; `wd_scale` converts.
 - `wd_activation` – `xdg_activation_v1`: a token carrying a genuine input serial restores a minimised window. It
   cannot raise or focus (the window server gives that to the taskbar only).
