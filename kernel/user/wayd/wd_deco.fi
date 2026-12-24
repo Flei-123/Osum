@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Window decoration: who draws the title bar follows from what the client negotiates, never from its name.
+//   zxdg_decoration_manager_v1       the mode set by set_mode; without set_mode we prefer server side
+//   org_kde_kwin_server_decoration   the mode asked for by request_mode (GTK3); before that server side
+//   neither object                   client side, which is the xdg-shell default
+// A decoration object keeps its target in O_A (xdg: the xdg_toplevel, KDE: the wl_surface) and the mode last sent in O_B.
+// The result reaches the window at the next commit, as the protocols ask; the toplevel's O_C remembers what was applied.
+profile kernel
+
+import ulib
+import wlproto
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+
+export { on_deco_manager, on_deco, on_kde_deco_manager, on_kde_deco, client_draws, sync_window }
+
+// zxdg_toplevel_decoration_v1.mode
+const XDG_MODE_CLIENT_SIDE: u64 = 1
+
+const XDG_MODE_SERVER_SIDE: u64 = 2
+
+// org_kde_kwin_server_decoration.mode: 0 none, 1 client, 2 server (= KDE_DECORATION_SERVER, the announced default)
+const KDE_MODE_MAX: u64 = 2
+
+// values of the toplevel's O_C; 0 means nothing has been applied yet
+const APPLIED_SERVER: u64 = 1
+
+const APPLIED_CLIENT: u64 = 2
+
+fn find_deco(c: u64, iface: u64, target: u64) -> u64 {
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == iface
+            && wd_state.objs[(b + wd_state.O_A) as usize] == target {
+            return wd_state.objs[(b + wd_state.O_ID) as usize]
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn toplevel_of(c: u64, sid: u64) -> u64 {
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return 0
+    }
+    return wd_objtab.obj_get(c, xs, wd_state.O_B)
+}
+
+fn client_draws(c: u64, sid: u64) -> bool {
+    let xdg: u64 = find_deco(c, wlproto.IF_ZXDG_TOPLEVEL_DECORATION_V1, toplevel_of(c, sid))
+    if xdg != 0 {
+        return wd_objtab.obj_get(c, xdg, wd_state.O_B) == XDG_MODE_CLIENT_SIDE
+    }
+    let kde: u64 = find_deco(c, wlproto.IF_ORG_KDE_KWIN_SERVER_DECORATION, sid)
+    if kde != 0 {
+        return wd_objtab.obj_get(c, kde, wd_state.O_B) != wd_state.KDE_DECORATION_SERVER
+    }
+    return true
+}
+
+// A client-side window has no server frame, but still needs the server's resize edges.
+fn sync_window(c: u64, sid: u64, win: u64) {
+    let tl: u64 = toplevel_of(c, sid)
+    if tl == 0 {
+        return
+    }
+    var wanted: u64 = APPLIED_SERVER
+    if client_draws(c, sid) {
+        wanted = APPLIED_CLIENT
+    }
+    if wd_objtab.obj_get(c, tl, wd_state.O_C) == wanted {
+        return
+    }
+    var framed: u64 = 1
+    var grips: u64 = 0
+    if wanted == APPLIED_CLIENT {
+        framed = 0
+        grips = 1
+    }
+    ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_DECO, framed)
+    ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_GRIPS, grips)
+    wd_objtab.obj_set(c, tl, wd_state.O_C, wanted)
+}
+
+fn send_xdg_mode(c: u64, id: u64, mode: u64) {
+    wd_objtab.obj_set(c, id, wd_state.O_B, mode)
+    let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE)
+    wd_wire.ev_arg(c, p, 0, mode)
+    wd_wire.ev_end(c, p, 1)
+}
+
+fn send_kde_mode(c: u64, id: u64, mode: u64) {
+    wd_objtab.obj_set(c, id, wd_state.O_B, mode)
+    let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ORG_KDE_KWIN_SERVER_DECORATION_MODE)
+    wd_wire.ev_arg(c, p, 0, mode)
+    wd_wire.ev_end(c, p, 1)
+}
+
+fn on_deco_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZXDG_DECORATION_MANAGER_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_ZXDG_DECORATION_MANAGER_V1_GET_TOPLEVEL_DECORATION {
+        let nid: u64 = wd_wire.rd32(argp)
+        let top: u64 = wd_wire.rd32(argp + 4)
+        if wd_objtab.obj_iface(c, top) != wlproto.IF_XDG_TOPLEVEL {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        if wd_objtab.obj_new(c, nid, wlproto.IF_ZXDG_TOPLEVEL_DECORATION_V1) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_objtab.obj_set(c, nid, wd_state.O_A, top)
+        send_xdg_mode(c, nid, XDG_MODE_SERVER_SIDE)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_deco(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZXDG_TOPLEVEL_DECORATION_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE {
+        let mode: u64 = wd_wire.rd32(argp)
+        if mode != XDG_MODE_CLIENT_SIDE && mode != XDG_MODE_SERVER_SIDE {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        send_xdg_mode(c, id, mode)
+        return
+    }
+    if op == wlproto.RQ_ZXDG_TOPLEVEL_DECORATION_V1_UNSET_MODE {
+        send_xdg_mode(c, id, XDG_MODE_SERVER_SIDE)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_kde_deco_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_CREATE {
+        let nid: u64 = wd_wire.rd32(argp)
+        if wd_objtab.obj_new(c, nid, wlproto.IF_ORG_KDE_KWIN_SERVER_DECORATION) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_objtab.obj_set(c, nid, wd_state.O_A, wd_wire.rd32(argp + 4))
+        send_kde_mode(c, nid, wd_state.KDE_DECORATION_SERVER)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_kde_deco(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ORG_KDE_KWIN_SERVER_DECORATION_RELEASE {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_ORG_KDE_KWIN_SERVER_DECORATION_REQUEST_MODE {
+        // Answer only a change: repeating the mode made GTK request it again, forever (036a64c7c).
+        let mode: u64 = wd_wire.rd32(argp)
+        if mode <= KDE_MODE_MAX && mode != wd_objtab.obj_get(c, id, wd_state.O_B) {
+            send_kde_mode(c, id, mode)
+        }
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
