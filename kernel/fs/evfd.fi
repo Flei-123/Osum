@@ -8,17 +8,19 @@
 //
 // WHERE THE STATE LIVES. No new table in kdata: the open-file entry (64 octets, file.fi) has the words for it.
 //   eventfd   OF_OFF = counter (updated with compare-and-swap), OF_X1 = 1 for EFD_SEMAPHORE
-//   timerfd   OF_OFF = first expiry (tick, 0 = disarmed), OF_MNT = interval (ticks), OF_X1 = expirations read, OF_X2 = expirations announced
+//   timerfd   OF_OFF = first expiry (monotonic ns, 0 = disarmed), OF_MNT = interval (ns), OF_X1 = expirations read, OF_X2 = expirations announced,
+//             OF_INO = clock id
 //   signalfd  OF_OFF = mask of the signals it takes
 //   epoll     OF_OFF = one frame: 64 octets header + EP_MAX watches of 48 octets
-//   inotify   OF_OFF = one frame: header, IN_WMAX watches, a ring of IN_QMAX events of 32 octets
+//   inotify   OF_OFF = one frame: header, IN_WMAX watches, a byte ring of variable-length events
 //
-// TIME. The timer runs at 100 Hz (one tick = 10 ms). A timerfd computes its expirations from the tick counter ON DEMAND (first expiry,
-// interval, now), so nothing has to be updated at every tick; `tick` only wakes pollers when the number of expirations grew.
+// TIME. A timerfd computes its expirations from the monotonic clock ON DEMAND (first expiry, interval, now), so nothing has to be
+// updated at every tick; `tick` only wakes pollers when the number of expirations grew, and arms the hrt deadline for the next one.
 profile kernel
 
 import lib.kstate
 import lib.kstate.ksproc
+import sched.hrt
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -30,12 +32,12 @@ import libc.regio
 
 export {
     efd_new, efd_take, efd_add, efd_poll, sfd_fill,
-    pidfd_new, pidfd_pid, pidfd_gone, tfd_new, tfd_set, tfd_total, tfd_unread, tfd_take, tfd_next, tfd_left, tfd_interval, tick,
+    pidfd_new, pidfd_pid, pidfd_gone, tfd_new, tfd_clock, tfd_set, tfd_total, tfd_unread, tfd_take, tfd_next, tfd_left, tfd_interval, tick,
     sfd_new, sfd_mask, sfd_set_mask, sfd_take, sfd_ready,
     ep_new, ep_find, ep_add, ep_mod, ep_del, ep_used, ep_fd, ep_of, ep_events, ep_data, ep_last,
     ep_set_events, ep_set_last, ep_drop_slot, ep_count,
     in_new, in_add, in_rm, in_wd_of, in_push, in_pop_size, in_pop, in_ready, in_match,
-    EP_MAX, IN_WMAX, IN_QMAX, IN_NAMEMAX, IN_EVSIZE, IN_PATHMAX,
+    EP_MAX, IN_WMAX, IN_PATHMAX,
     EP_ADD, EP_DEL, EP_MOD, EPOLLET, EPOLLONESHOT, EPOLLRDHUP, EPOLLIN, EPOLLOUT, EPOLLERR, EPOLLHUP, EPOLLPRI,
     TICK_MS
 }
@@ -131,18 +133,25 @@ fn sfd_fill(dst: u64, sig: u64) {
 
 // ======================================================================= timerfd
 
-fn tfd_new(state: u64, flags: u64) -> u64 {
-    let of: u64 = file.open_alloc(state, file.K_TIMER, 0, 2 | (flags & 2048))
+fn tfd_new(state: u64, clock: u64, flags: u64) -> u64 {
+    let of: u64 = file.open_alloc(state, file.K_TIMER, clock, 2 | (flags & 2048))
     return of
 }
 
-// Arm (first > 0) or disarm (first = 0). Both are TICK numbers. The counters restart.
+fn tfd_clock(state: u64, of: u64) -> u64 {
+    return file.open_ino(state, of)
+}
+
+// Arm (first > 0) or disarm (first = 0). `first` is a monotonic instant, both are nanoseconds. The counters restart.
 fn tfd_set(state: u64, of: u64, first: u64, interval: u64) {
     file.open_set_off(state, of, 0)
     file.open_set_mnt(state, of, interval)
     file.open_set_x1(state, of, 0)
     file.open_set_x2(state, of, 0)
     file.open_set_off(state, of, first)
+    let irq: u64 = sched.irq_save()
+    hrt.timer_arm(state, first)
+    sched.irq_restore(irq)
     sched.poll_kick(state)
 }
 
@@ -179,7 +188,7 @@ fn tfd_take(state: u64, of: u64, now: u64) -> u64 {
     return t - r
 }
 
-// The tick of the next expiry that is not yet reached; 0 = the timer will not expire again (disarmed, or a one-shot that fired).
+// The instant of the next expiry that is not yet reached; 0 = the timer will not expire again (disarmed, or a one-shot that fired).
 fn tfd_next(state: u64, of: u64, now: u64) -> u64 {
     let first: u64 = file.open_off(state, of)
     if first == 0 {
@@ -195,7 +204,7 @@ fn tfd_next(state: u64, of: u64, now: u64) -> u64 {
     return first + tfd_total(state, of, now) * iv
 }
 
-// Ticks until the next expiry (0 = disarmed or expired one-shot).
+// Nanoseconds until the next expiry (0 = disarmed or expired one-shot).
 fn tfd_left(state: u64, of: u64, now: u64) -> u64 {
     let n: u64 = tfd_next(state, of, now)
     if n == 0 || n <= now {
@@ -208,9 +217,9 @@ fn tfd_interval(state: u64, of: u64) -> u64 {
     return file.open_mnt(state, of)
 }
 
-// Called from the timer interrupt, every tick: wake the pollers when some timerfd has more expirations than it announced.
-fn tick(state: u64) {
-    let now: u64 = kstate.get(state, ksproc.TICKS)
+// Called from the timer interrupt (ktimer): wake the pollers when some timerfd has more expirations than it announced, or a
+// pidfd's process ended. True = pollers were woken.
+fn tick(state: u64, now: u64) -> bool {
     var i: u64 = 3
     var kick: bool = false
     while i < file.MAX_OPEN {
@@ -220,6 +229,7 @@ fn tick(state: u64) {
                 file.open_set_x2(state, i, t)
                 kick = true
             }
+            hrt.timer_arm(state, tfd_next(state, i, now))
         }
         if file.open_kind(state, i) == file.K_PIDFD && file.open_x2(state, i) == 0 && pidfd_gone(state, i) {
             file.open_set_x2(state, i, 1)
@@ -230,6 +240,7 @@ fn tick(state: u64) {
     if kick {
         sched.poll_kick(state)
     }
+    return kick
 }
 
 // ======================================================================= pidfd
@@ -446,19 +457,20 @@ fn ep_drop_slot(fr: u64, i: u64) {
 
 // ======================================================================= inotify
 //
-// Frame layout: +0 next watch descriptor, +8 queue head, +16 queue tail, +24 overflow flag.
+// Frame layout: +0 next watch descriptor, +8 queue head, +16 queue tail (octets, ever growing), +24 overflow flag.
 //   watches: IN_WMAX x 80 octets from +64: +0 wd (0 = free), +8 mask, +16 path length, +24 path (up to 56 octets)
-//   queue:   IN_QMAX x 32 octets from +64 + IN_WMAX * 80: wd(4) mask(4) cookie(4) namelen(4, padded to 16) name(16)
+//   queue:   IN_QBYTES octets from +64 + IN_WMAX * 80: wd(4) mask(4) cookie(4) namelen(4) name(namelen, a multiple of 16)
+//            Records are multiples of 16 and so is the ring, so a 16-octet header never wraps; a name may.
 // A watch names a DIRECTORY or a file by its absolute path; events come from the file system calls of sys.fi (create, delete, move, write).
 
 const IN_WMAX: u64 = 24
 const IN_WENT: u64 = 80
 const IN_PATHMAX: u64 = 56
-const IN_QMAX: u64 = 40
-const IN_EVSIZE: u64 = 32
-const IN_NAMEMAX: u64 = 16
+const IN_HDR: u64 = 16
+const IN_NAMEMAX: u64 = 255
 const IN_WOFF: u64 = 64
 const IN_QOFF: u64 = 1984 // 64 + 24 * 80
+const IN_QBYTES: u64 = 2112 // the rest of the frame
 
 fn in_new(state: u64, flags: u64) -> u64 {
     let frame: u64 = mmframe.frame_alloc_high_first(state)
@@ -562,42 +574,47 @@ fn in_match(fr: u64, i: u64, path: u64, len: u64) -> u64 {
     return regio.read64(w + 8)
 }
 
-fn in_q(fr: u64, i: u64) -> u64 {
-    return fr + IN_QOFF + i * IN_EVSIZE
+// Address of the ring octet at the ever-growing position `at`.
+fn in_q(fr: u64, at: u64) -> u64 {
+    return fr + IN_QOFF + at % IN_QBYTES
+}
+
+// The name field of an event: NUL included and padded to a multiple of the header size, as Linux does it; 0 = no name.
+fn in_name_room(nlen: u64) -> u64 {
+    if nlen == 0 {
+        return 0
+    }
+    return (nlen + IN_HDR) / IN_HDR * IN_HDR
 }
 
 // Queue an event (name may be 0 / len 0). A full queue sets the overflow flag and drops the event.
 fn in_push(state: u64, fr: u64, wd: u64, mask: u64, cookie: u64, name: u64, nlen: u64) {
     let head: u64 = regio.read64(fr + 8)
     let tail: u64 = regio.read64(fr + 16)
-    if tail - head >= IN_QMAX {
+    var n: u64 = nlen
+    if n > IN_NAMEMAX {
+        n = IN_NAMEMAX
+    }
+    let room: u64 = in_name_room(n)
+    if tail - head + IN_HDR + room > IN_QBYTES {
         regio.write64(fr + 24, 1)
         return
     }
-    let q: u64 = in_q(fr, tail % IN_QMAX)
+    let q: u64 = in_q(fr, tail)
     regio.write32(q, wd)
     regio.write32(q + 4, mask)
     regio.write32(q + 8, cookie)
-    var n: u64 = nlen
-    if n > IN_NAMEMAX - 1 {
-        n = IN_NAMEMAX - 1
-    }
+    regio.write32(q + 12, room)
     var o: u64 = 0
-    while o < IN_NAMEMAX {
-        regio.write8(q + 16 + o, 0)
+    while o < room {
+        var c: u64 = 0
+        if o < n {
+            c = regio.read8(name + o)
+        }
+        regio.write8(in_q(fr, tail + IN_HDR + o), c)
         o = o + 1
     }
-    o = 0
-    while o < n {
-        regio.write8(q + 16 + o, regio.read8(name + o))
-        o = o + 1
-    }
-    var padded: u64 = 0
-    if nlen != 0 {
-        padded = IN_NAMEMAX
-    }
-    regio.write32(q + 12, padded)
-    regio.write64(fr + 16, tail + 1)
+    regio.write64(fr + 16, tail + IN_HDR + room)
     sched.poll_kick(state)
 }
 
@@ -605,28 +622,27 @@ fn in_ready(fr: u64) -> bool {
     return regio.read64(fr + 16) != regio.read64(fr + 8)
 }
 
-// The size of the next event as read(2) returns it: 16 + padded name length. 0 = queue empty.
+// The size of the next event as read(2) returns it: header + padded name length. 0 = queue empty.
 fn in_pop_size(fr: u64) -> u64 {
     let head: u64 = regio.read64(fr + 8)
     if head == regio.read64(fr + 16) {
         return 0
     }
-    return 16 + regio.read32(in_q(fr, head % IN_QMAX) + 12)
+    return IN_HDR + regio.read32(in_q(fr, head) + 12)
 }
 
 // Copy the next event (header + name) to kernel address `dst` and remove it. Returns its size, 0 = empty.
 fn in_pop(fr: u64, dst: u64) -> u64 {
-    let head: u64 = regio.read64(fr + 8)
-    if head == regio.read64(fr + 16) {
+    let size: u64 = in_pop_size(fr)
+    if size == 0 {
         return 0
     }
-    let q: u64 = in_q(fr, head % IN_QMAX)
-    let nl: u64 = regio.read32(q + 12)
+    let head: u64 = regio.read64(fr + 8)
     var o: u64 = 0
-    while o < 16 + nl {
-        regio.write8(dst + o, regio.read8(q + o))
+    while o < size {
+        regio.write8(dst + o, regio.read8(in_q(fr, head + o)))
         o = o + 1
     }
-    regio.write64(fr + 8, head + 1)
-    return 16 + nl
+    regio.write64(fr + 8, head + size)
+    return size
 }

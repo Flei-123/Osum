@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one place where the time events of the process API fire: timerfd, POSIX timers and alarm/setitimer (plus the pidfd
+// readiness that rides the timerfd scan). Runs on every full tick, and between ticks when the hrt deadline is due.
+profile kernel
+
+import fs.evfd
+import sched.hrt
+import sched.ptimer
+import sched.signal
+import sched.time
+import sync.atomic
+
+export {
+    expire, expire_due
+}
+
+// One CPU scans at a time, so nothing fires twice. A deadline armed during the scan survives: timer_arm only lowers it.
+static mut busy: u64 = 0
+
+// True = something fired and may have woken a task.
+fn expire(state: u64) -> bool {
+    let flag: u64 = (&busy) as u64
+    if atomic.cas(flag, 0, 1) != 0 {
+        return false
+    }
+    hrt.timer_clear()
+    let now: u64 = time.mono_ns(state)
+    let kicked: bool = evfd.tick(state, now)
+    let posted: bool = ptimer.tick(state, now)
+    let alarms: u64 = signal.alarm_check(state, now)
+    atomic.store(flag, 0)
+    return kicked || posted || alarms != 0
+}
+
+fn expire_due(state: u64) -> bool {
+    return hrt.timer_due(state) && expire(state)
+}

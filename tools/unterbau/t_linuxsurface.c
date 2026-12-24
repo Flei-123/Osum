@@ -77,6 +77,7 @@ P(p_clone_fs) {
     if (chdir("/") != 0) { FAIL(name, "chdir"); return; }
     pid_t p = syscall(SYS_clone, CLONE_FS | SIGCHLD, 0, 0, 0, 0);
     if (p == 0) { (void)!chdir("/tmp"); _exit(0); }
+    if (p < 0) { RES(0); return; }
     waitpid(p, 0, 0);
     char b[256] = "";
     (void)!getcwd(b, sizeof b);
@@ -85,6 +86,7 @@ P(p_clone_fs) {
 P(p_clone_files) {
     pid_t p = syscall(SYS_clone, CLONE_FILES | SIGCHLD, 0, 0, 0, 0);
     if (p == 0) { dup2(1, 77); _exit(0); }
+    if (p < 0) { RES(0); return; }
     waitpid(p, 0, 0);
     if (fcntl(77, F_GETFD) >= 0) PASS(name); else GAP(name, "fd table not shared");
 }
