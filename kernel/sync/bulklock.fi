@@ -29,6 +29,7 @@ const SLOT_MASK: u64 = 0xFFFF
 // Both are task words: (pid << PID_SHIFT) | (task slot + 1), 0 = nobody.
 static mut g_owner: u64 = 0
 static mut g_next_up: u64 = 0 // the waiter that gets the next turn
+static mut g_depth: u64 = 0 // nested takes of the owner
 
 fn my_word(state: u64) -> u64 {
     let t: u64 = sched.current(state)
@@ -82,9 +83,14 @@ fn nap(state: u64) {
     }
 }
 
-// Does nothing for a caller that already holds the fs lock: it must not sleep.
+// Nested takes are counted; every one needs its leave. Does nothing for a caller
+// that holds the fs lock but not this one: it must not sleep.
 fn enter(state: u64) {
-    if fslock.mine(state) || owned_by_me(state) {
+    if owned_by_me(state) {
+        g_depth = g_depth + 1
+        return
+    }
+    if fslock.mine(state) {
         return
     }
     let me: u64 = my_word(state)
@@ -96,10 +102,15 @@ fn enter(state: u64) {
         nap(state)
     }
     let _served: u64 = atomic.cas((&g_next_up) as u64, me, 0)
+    g_depth = 1
 }
 
 fn leave(state: u64) {
-    if owned_by_me(state) {
+    if !owned_by_me(state) {
+        return
+    }
+    g_depth = g_depth - 1
+    if g_depth == 0 {
         atomic.store((&g_owner) as u64, 0)
     }
 }
