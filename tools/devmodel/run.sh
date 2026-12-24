@@ -17,18 +17,21 @@ export FIRNLIB="$PWD/lib"
 HERE=tools/devmodel
 D=${DEVMODEL_OUT:-$(mktemp -d)}
 mkdir -p "$D/bin" "$D/lib"
-[ -n "${KEEP:-}" ] || trap 'rm -rf "$D"' EXIT
+cleanup() { [ -n "${KEEP:-}" ] || rm -rf "$D"; summary_guard; summary_exit_status || exit 1; }
+trap cleanup EXIT
+. tools/lib/summary.sh; summary_begin DEVMODEL
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$*"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$*"; }
-QEMU=${QEMU_X86:-qemu-system-x86_64}
-command -v "$QEMU" >/dev/null || { echo "DEVMODEL: skipped, no qemu"; exit 0; }
-KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm)
+skip() { summary_note "skipped, $1"; exit 0; }
+. tools/lib/qemu.sh
+command -v "${QEMU_X86%% *}" >/dev/null || skip "no qemu"
+QEMU=$QEMU_X86 KVM=() # read by boot() of tools/unterbau/image.sh
 
 UDEV_LIB=/usr/lib/x86_64-linux-gnu/libudev.so.1
 SDL_LIB=/usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0
 MUSL_LDSO=$(readlink -f /lib/ld-musl-x86_64.so.1 2>/dev/null)
-{ [ -r "$UDEV_LIB" ] && [ -r "$SDL_LIB" ] && [ -r "$MUSL_LDSO" ]; } || { echo "DEVMODEL: skipped, host libraries missing"; exit 0; }
+{ [ -r "$UDEV_LIB" ] && [ -r "$SDL_LIB" ] && [ -r "$MUSL_LDSO" ]; } || skip "host libraries missing"
 
 echo "== 1. one registry: no hand-written class entries =="
 [ ! -e kernel/fs/procfs/pfsysdrm.fi ] && ok "no separate drm sysfs module" || bad "kernel/fs/procfs/pfsysdrm.fi is back"
@@ -81,5 +84,4 @@ for name in $(grep -v '^#' "$HERE/required.txt"); do
 done
 grep -q 'panic\|#PF\|#GP\|#UD' "$D/serial.clean" && bad "panic or exception in the serial log" || ok "no panic"
 if [ "$fail" != 0 ]; then tail -40 "$D/serial.clean"; cat "$D/monitor.txt"; fi
-echo "DEVMODEL: $pass passed, $fail failed"
-[ "$fail" = 0 ]
+summary_emit "$pass" "$fail"

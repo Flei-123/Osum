@@ -3,9 +3,9 @@
 // descriptor. The USB driver attaches, feeds and detaches; user memory is not touched here (sys/sysinput.fi).
 profile kernel
 
+import sync.irqlock
 import lib.kstate
 import mm.mmframe
-import sync.atomic
 import sched.sched
 
 export {
@@ -36,19 +36,6 @@ static mut c_head: [u64; 16] = [0 as u64; 16]
 static mut c_tail: [u64; 16] = [0 as u64; 16]
 static mut lock_word: u64 = 0
 static mut serial_next: u64 = 0
-
-fn enter() -> u64 {
-    let flags: u64 = sched.irq_save()
-    while atomic.cas((&lock_word) as u64, 0, 1) != 0 {
-        atomic.pause()
-    }
-    return flags
-}
-
-fn leave(flags: u64) {
-    atomic.store((&lock_word) as u64, 0)
-    sched.irq_restore(flags)
-}
 
 // Device numbers are 1-based (hidraw0 is 1); 0 means "no device".
 fn live(d: u64) -> bool {
@@ -116,7 +103,7 @@ fn detach_range(first: u64, count: u64) {
 // `owner` names the USB table entry; `desc_at` stays valid as long as the device is attached.
 fn attach(owner: u64, desc_at: u64, n: u64, vid: u64, pid: u64, pad: bool) {
     detach(owner)
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     var d: u64 = 1
     while d <= MAX_DEV && d_live[(d - 1) as usize] != 0 {
         d = d + 1
@@ -137,7 +124,7 @@ fn attach(owner: u64, desc_at: u64, n: u64, vid: u64, pid: u64, pad: bool) {
         }
         d_live[i] = 1
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
 }
 
 fn copy(to: u64, from: u64, n: u64) {
@@ -169,7 +156,7 @@ fn feed(state: u64, owner: u64, report: u64, len: u64) {
         n = REPORT_MAX
     }
     var woke: bool = false
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     var c: u64 = 0
     while c < MAX_CLIENT {
         let i: usize = c as usize
@@ -179,7 +166,7 @@ fn feed(state: u64, owner: u64, report: u64, len: u64) {
         }
         c = c + 1
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     if woke {
         sched.poll_kick(state)
     }
@@ -209,7 +196,7 @@ fn open(state: u64, d: u64) -> u64 {
     if frame == 0 {
         return 0
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     var c: u64 = 1
     while c <= MAX_CLIENT && c_ring[(c - 1) as usize] != 0 {
         c = c + 1
@@ -222,7 +209,7 @@ fn open(state: u64, d: u64) -> u64 {
         c_head[i] = 0
         c_tail[i] = 0
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     if c > MAX_CLIENT {
         mmframe.frame_free(state, mmframe.phys(frame))
         return 0
@@ -234,10 +221,10 @@ fn close(state: u64, c: u64) {
     if !client_ok(c) {
         return
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     let frame: u64 = c_ring[(c - 1) as usize]
     c_ring[(c - 1) as usize] = 0
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     mmframe.frame_free(state, mmframe.phys(frame))
 }
 
@@ -250,7 +237,7 @@ fn take(c: u64, out: u64) -> u64 {
     if !client_ok(c) {
         return 0
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     let i: usize = (c - 1) as usize
     var n: u64 = 0
     if c_head[i] != c_tail[i] {
@@ -259,6 +246,6 @@ fn take(c: u64, out: u64) -> u64 {
         copy(out, p + 8, n)
         c_head[i] = c_head[i] + 1
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     return n
 }

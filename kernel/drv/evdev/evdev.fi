@@ -4,9 +4,10 @@
 // User memory is not touched here (sys/sysinput.fi does that).
 profile kernel
 
+import libc.regio
+import sync.irqlock
 import lib.kstate
 import mm.mmframe
-import sync.atomic
 import sched.sched
 import sched.time
 
@@ -69,27 +70,6 @@ static mut c_mono: [u64; 24] = [0 as u64; 24]
 static mut c_revoked: [u64; 24] = [0 as u64; 24]
 static mut lock_word: u64 = 0
 static mut serial_next: u64 = 0
-
-fn get64(p: u64) -> u64 {
-    return __mmio_read64(p as *mut u64)
-}
-
-fn set64(p: u64, v: u64) {
-    __mmio_write64(p as *mut u64, v)
-}
-
-fn enter() -> u64 {
-    let flags: u64 = sched.irq_save()
-    while atomic.cas((&lock_word) as u64, 0, 1) != 0 {
-        atomic.pause()
-    }
-    return flags
-}
-
-fn leave(flags: u64) {
-    atomic.store((&lock_word) as u64, 0)
-    sched.irq_restore(flags)
-}
 
 // Device numbers are 1-based; 0 means "no device".
 fn valid(d: u64) -> bool {
@@ -220,7 +200,7 @@ fn wipe(d: u64) {
 
 // A device under construction: it is not visible before publish().
 fn create() -> u64 {
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     var d: u64 = 1
     while d <= MAX_DEV && d_state[(d - 1) as usize] != D_FREE {
         d = d + 1
@@ -233,7 +213,7 @@ fn create() -> u64 {
     } else {
         d = 0
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     return d
 }
 
@@ -247,11 +227,11 @@ fn publish(d: u64) {
 }
 
 fn destroy(state: u64, d: u64) {
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     if valid(d) {
         d_state[(d - 1) as usize] = D_FREE
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     sched.poll_kick(state)
 }
 
@@ -283,7 +263,7 @@ fn open(state: u64, d: u64) -> u64 {
     if frame == 0 {
         return 0
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     var c: u64 = 1
     while c <= MAX_CLIENT && c_ring[(c - 1) as usize] != 0 {
         c = c + 1
@@ -298,7 +278,7 @@ fn open(state: u64, d: u64) -> u64 {
         c_mono[i] = 0
         c_revoked[i] = 0
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     if c > MAX_CLIENT {
         mmframe.frame_free(state, mmframe.phys(frame))
         return 0
@@ -310,7 +290,7 @@ fn close(state: u64, c: u64) {
     if !client_ok(c) {
         return
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     let i: usize = (c - 1) as usize
     let frame: u64 = c_ring[i]
     let d: u64 = c_dev[i]
@@ -318,7 +298,7 @@ fn close(state: u64, c: u64) {
     if d != 0 && d_grab[(d - 1) as usize] == c {
         d_grab[(d - 1) as usize] = 0
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     mmframe.frame_free(state, mmframe.phys(frame))
 }
 
@@ -327,7 +307,7 @@ fn grab(c: u64, on: bool) -> bool {
     if d == 0 {
         return false
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     let i: usize = (d - 1) as usize
     var ok: bool = false
     if on && (d_grab[i] == 0 || d_grab[i] == c) {
@@ -337,7 +317,7 @@ fn grab(c: u64, on: bool) -> bool {
         d_grab[i] = 0
         ok = true
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     return ok
 }
 
@@ -358,9 +338,9 @@ fn set_clock(c: u64, monotonic: bool) {
 
 fn put_event(i: usize, slot: u64, ns: u64, ev: u64, code: u64, value: u64) {
     let p: u64 = c_ring[i] + RING_HEAD + slot * EVENT_BYTES
-    set64(p, ns / 1000000000)
-    set64(p + 8, (ns % 1000000000) / 1000)
-    set64(p + 16, (ev & 0xFFFF) | ((code & 0xFFFF) << 16) | ((value & 0xFFFFFFFF) << 32))
+    regio.write64(p, ns / 1000000000)
+    regio.write64(p + 8, (ns % 1000000000) / 1000)
+    regio.write64(p + 16, (ev & 0xFFFF) | ((code & 0xFFFF) << 16) | ((value & 0xFFFFFFFF) << 32))
 }
 
 // A full ring loses its backlog and reports SYN_DROPPED, so the reader re-reads the device state.
@@ -398,7 +378,7 @@ fn emit(state: u64, d: u64, ev: u64, code: u64, value: u64) {
     if !live(d) {
         return
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     remember(d, ev, code, value)
     let holder: u64 = d_grab[(d - 1) as usize]
     var c: u64 = 1
@@ -409,7 +389,7 @@ fn emit(state: u64, d: u64, ev: u64, code: u64, value: u64) {
         }
         c = c + 1
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     if ev == EV_SYN {
         sched.poll_kick(state)
     }
@@ -428,16 +408,16 @@ fn take(c: u64, out: u64) -> bool {
     if !client_ok(c) {
         return false
     }
-    let flags: u64 = enter()
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
     let i: usize = (c - 1) as usize
     let got: bool = c_head[i] != c_tail[i]
     if got {
         let p: u64 = c_ring[i] + RING_HEAD + (c_head[i] % RING_SLOTS) * EVENT_BYTES
-        set64(out, get64(p))
-        set64(out + 8, get64(p + 8))
-        set64(out + 16, get64(p + 16))
+        regio.write64(out, regio.read64(p))
+        regio.write64(out + 8, regio.read64(p + 8))
+        regio.write64(out + 16, regio.read64(p + 16))
         c_head[i] = c_head[i] + 1
     }
-    leave(flags)
+    irqlock.leave_word((&lock_word) as u64, flags)
     return got
 }

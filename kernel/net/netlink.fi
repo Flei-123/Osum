@@ -22,6 +22,7 @@
 // there is less than REPLY_MAX room, instead of cutting a reply in half).
 profile kernel
 
+import sync.irqlock
 import lib.kstate
 import mm.mmframe
 import net.inet
@@ -29,8 +30,6 @@ import fs.file
 import libc.regio
 import net.nlparse
 import net.netdev
-import sync.atomic
-import sched.sched
 
 export {
     nl_new, nl_pid, nl_set_pid, nl_pending, nl_head_len, nl_head_ptr, nl_pop, nl_request,
@@ -181,7 +180,7 @@ fn nl_head_ptr(fr: u64) -> u64 {
 
 // Drop the first datagram.
 fn nl_pop(fr: u64) {
-    let flags: u64 = queue_enter()
+    let flags: u64 = irqlock.enter_word((&queue_lock) as u64)
     if nl_pending(fr) {
         let n: u64 = nl_head_len(fr)
         regio.write64(fr, regio.read64(fr) + 8 + ((n + 7) & 0xFFFFFFF8))
@@ -190,24 +189,11 @@ fn nl_pop(fr: u64) {
             regio.write64(fr + 8, 0)
         }
     }
-    queue_leave(flags)
+    irqlock.leave_word((&queue_lock) as u64, flags)
 }
 
 // Multicast delivery comes from other tasks than the reader, so queue index changes are locked.
 static mut queue_lock: u64 = 0
-
-fn queue_enter() -> u64 {
-    let flags: u64 = sched.irq_save()
-    while atomic.cas((&queue_lock) as u64, 0, 1) != 0 {
-        atomic.pause()
-    }
-    return flags
-}
-
-fn queue_leave(flags: u64) {
-    atomic.store((&queue_lock) as u64, 0)
-    sched.irq_restore(flags)
-}
 
 fn nl_protocol(fr: u64) -> u64 {
     return regio.read64(fr + H_PROTOCOL)
@@ -243,7 +229,7 @@ fn nl_take_overrun(fr: u64) -> bool {
 }
 
 fn enqueue(fr: u64, group: u64, src: u64, len: u64) {
-    let flags: u64 = queue_enter()
+    let flags: u64 = irqlock.enter_word((&queue_lock) as u64)
     if regio.read64(fr) == regio.read64(fr + 8) {
         regio.write64(fr, 0)
         regio.write64(fr + 8, 0)
@@ -260,7 +246,7 @@ fn enqueue(fr: u64, group: u64, src: u64, len: u64) {
         regio.write64(fr + DATA + w, len | (group << 32))
         regio.write64(fr + 8, w + 8 + ((len + 7) & 0xFFFFFFF8))
     }
-    queue_leave(flags)
+    irqlock.leave_word((&queue_lock) as u64, flags)
 }
 
 // A kernel object event for every uevent socket that joined `group`.
