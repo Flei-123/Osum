@@ -9,7 +9,7 @@ ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 [ -f "$OSB_CODE" ] && [ -f "$OSB_VARS" ] || { echo "ROBUST: OVMF firmware missing"; exit 1; }
 D=$(mktemp -d /root/abbilder/osbootrobust.XXXXXX)
-trap 'git worktree remove --force "$D/oldsrc" 2>/dev/null; rm -rf "$D"' EXIT
+trap 'rm -rf "$D"' EXIT
 osb_prepare "$D" || { echo "ROBUST: prepare failed"; exit 1; }
 LOGIN="glogin: rect"
 
@@ -51,8 +51,7 @@ osb_stop "$D" twodisk
 
 echo "== counter-proof: old osboot on the same two disks =="
 # Pinned to the commit before the volume fallback (dab9dfa31); origin/main already has the fix, so it cannot serve as counter-proof.
-git worktree add --detach "$D/oldsrc" "${OLD_REF:-b11014370}" > /dev/null 2>&1
-bash tools/bootloader/build.sh "$D/old.efi" "$D/oldsrc" > /dev/null 2>&1 || bad "old osboot build failed"
+bash tools/bootloader/build-ref.sh "${OLD_REF:-b11014370}" "$D/old.efi" > /dev/null 2>&1 || bad "old osboot build failed"
 mcopy -i "$D/other.img" -o "$D/old.efi" ::/EFI/BOOT/BOOTX64.EFI
 osb_start "$D" oldtwo "$D/stick.img" q35 ehci
 osb_wait_text "$D" oldtwo "returning to firmware" 120 && ok "old osboot: gives up on the disk without a config" || bad "old osboot: did not fail"

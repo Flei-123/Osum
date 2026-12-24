@@ -11,7 +11,7 @@ ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 [ -f "$OSB_CODE" ] && [ -f "$OSB_VARS" ] || { echo "CFGSAFE: OVMF firmware missing"; exit 1; }
 D=$(mktemp -d /root/abbilder/osbootcfgsafe.XXXXXX)
-trap 'git worktree remove --force "$D/oldsrc" 2>/dev/null; rm -rf "$D"' EXIT
+trap 'rm -rf "$D"' EXIT
 osb_prepare "$D" || { echo "CFGSAFE: prepare failed"; exit 1; }
 LOGIN="glogin: rect"
 MENU="Boot entries"
@@ -84,8 +84,7 @@ osb_stop "$D" forever
 rm -f "$D/forever.base"
 
 echo "== counter-proof: osboot before the fix ($OLD_REF) =="
-git worktree add --detach "$D/oldsrc" "$OLD_REF" > /dev/null 2>&1
-bash tools/bootloader/build.sh "$D/old.efi" "$D/oldsrc" > /dev/null 2>&1 || bad "old osboot build failed"
+bash tools/bootloader/build-ref.sh "$OLD_REF" "$D/old.efi" > /dev/null 2>&1 || bad "old osboot build failed"
 stuck_case oldkey "$D/shown.cfg" "$D/old.efi" 40 "a ctrl shift" "old osboot: a stray key freezes the countdown"
 stuck_case oldcut "$D/cut-tail.cfg" "$D/old.efi" 40 "" "old osboot: cut-off config line is fatal"
 stuck_case oldempty "$D/empty.cfg" "$D/old.efi" 40 "" "old osboot: empty config, no entry"

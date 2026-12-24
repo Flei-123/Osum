@@ -21,7 +21,7 @@ lu_old_tree() { # ref
 lu_loaders() {
     bash tools/bootloader/build.sh "$D/installed.efi" > "$D/installed.log" 2>&1 || return 1
     { cat "$D/installed.efi"; head -c 4096 /dev/zero; } > "$D/next.efi"
-    bash tools/bootloader/build.sh "$D/legacy.efi" "$D/old" > "$D/legacy.log" 2>&1 || return 1
+    bash tools/bootloader/build-ref.sh "$OLD_REF" "$D/legacy.efi" > "$D/legacy.log" 2>&1 || return 1
     { printf '%s\0' "$MARKER"; head -c 65536 /dev/urandom; } > "$D/broken.efi"
     lu_stub reset && lu_stub hang
 }
