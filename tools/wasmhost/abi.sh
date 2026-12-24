@@ -113,7 +113,8 @@ $RUN --data-dir=/tmp/d2 --input='tap:1,2'
 echo ==ALL-DONE==
 SCRIPT_END
 
-bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 64000 \
+# --v3 like the shipped image: OFS v2 cuts file names at 23 octets, shorter than an AOT cache entry name.
+bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 64000 --v3 \
     /bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ /data/ /etc/ \
     /bin/sh="$D/bin/sh.elf" /bin/echo="$D/bin/echo.elf" /bin/ls="$D/bin/ls.elf" /bin/cat="$D/bin/cat.elf" \
     /bin/wasmhost="$D/wasmhost.elf" /lib/sans.ttf="$FONT" \

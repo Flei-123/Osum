@@ -54,7 +54,8 @@ EOT
     echo "echo ==DONE=="
 } > "$D/test.sh"
 
-bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 /bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ \
+# --v3 like the shipped image: OFS v2 cuts file names at 23 octets, shorter than an AOT cache entry name.
+bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 --v3 /bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ \
     /bin/sh="$D/bin/sh.elf" /bin/echo="$D/bin/echo.elf" /bin/ls="$D/bin/ls.elf" /bin/cat="$D/bin/cat.elf" \
     /bin/calcbench_native="$D/bin/calcbench_native.elf" /bin/wasmhost="$D/wasmhost.elf" \
     /t/calcbench.wasm="$D/calcbench.wasm" /t/bench.info="$D/bench.info" /t/test.sh="$D/test.sh" \

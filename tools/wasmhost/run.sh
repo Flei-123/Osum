@@ -168,7 +168,8 @@ ls /apps/swapapp.osp/aot
 echo ==ALL-DONE==
 EOS
 
-bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 \
+# --v3 like the shipped image: OFS v2 cuts file names at 23 octets, shorter than an AOT cache entry name.
+bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 --v3 \
     /bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ /apps/ /apps/wprobe.osp/ /data/ /system/ /etc/ \
     /apps/wprobe.osp/INFO="$D/bundle.info" /apps/wprobe.osp/app.wasm="$D/probes/storage_probe.wasm" \
     /apps/wprobe.osp/start="$D/wasmhost.elf" /bin/apprights="$D/bin/apprights.elf" \
