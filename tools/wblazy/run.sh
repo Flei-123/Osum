@@ -76,7 +76,8 @@ barrier() {
 }
 
 echo "== 2. barriers (kill -9) =="
-barrier sync "" "wbw /tmp/a B 1;sync;echo MARK;sleep 30;exit" 0.3 "$HASH_B" "sync(2) persists the overwrite before kill -9"
+# sync is killed right at MARK, so the idle flush cannot stand in for sync(2).
+barrier sync "" "wbw /tmp/a B 1;sync;echo MARK;sleep 30;exit" 0 "$HASH_B" "sync(2) persists the overwrite before kill -9"
 barrier exit "" "wbw /tmp/a B 1;exit" none "$HASH_B" "script end (shutdown path) persists the overwrite"
 barrier idle "" "wbw /tmp/a B 1;echo MARK;sleep 30;exit" 4 "$HASH_B" "idle flush persists the overwrite within 4 s"
 barrier nolazy nowblazy "wbw /tmp/a B 1;echo MARK;sleep 30;exit" 0.1 "$HASH_B" "counter-proof nowblazy: overwrite on disk right after the write"

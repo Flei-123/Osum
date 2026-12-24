@@ -53,7 +53,9 @@ scenario() {
 }
 
 echo "== barriers =="
-[ "$(scenario sync "" "touch /tmp/a;sync;echo MARK;sleep 30;exit" 0.3)" = 1 ] && ok "sync(2) persists the group before kill -9" || bad "file lost after sync + kill -9"
+# The sync case is killed right at MARK: any later, the idle flush could write the
+# change out and hide a sync(2) that did nothing.
+[ "$(scenario sync "" "touch /tmp/a;sync;echo MARK;sleep 30;exit" 0)" = 1 ] && ok "sync(2) persists the group before kill -9" || bad "file lost after sync + kill -9"
 [ "$(scenario exit "" "touch /tmp/a;exit" none)" = 1 ] && ok "script end (shutdown path) persists the group" || bad "file lost after graceful shutdown"
 [ "$(scenario idle "" "touch /tmp/a;echo MARK;sleep 30;exit" 3)" = 1 ] && ok "idle flush persists the group within 3 s" || bad "file lost after 3 s idle + kill -9"
 [ "$(scenario nogroup nogroup "touch /tmp/a;echo MARK;sleep 30;exit" 0.1)" = 1 ] && ok "counter-proof nogroup: per-op commit survives kill -9 right away" || bad "nogroup lost the file"
