@@ -86,6 +86,8 @@ import lib.kstate
 import lib.kstate.ksnet
 import lib.kstate.ksproc
 import lib.kstate.kswin
+import mm.kwindow
+import net.inet.inetbase
 import lib.kstate.kssec
 import sched.taskconst
 import sched.taskslot
@@ -120,7 +122,7 @@ export {
 //
 //   0x0000..0x007F  the scalars of this round
 //   0x0080..0x0C7F  thirty-two task records of 96 octets
-//   (the socket records moved to ksnet.NMSOCK_OFF)
+//   (the socket records moved to kswin.NMSOCK)
 //   0x1280..0x1FFF  twenty-four PROGRAM records of 144 octets
 //   0x2000..         the frame the classifier bench builds
 //
@@ -135,7 +137,7 @@ export {
 // `tools/netmon/run.sh` counts the rows and fails if there is one for a
 // socket that was never opened.
 //
-// The socket records live in `ksnet.NMSOCK_OFF`, one per `inet.SOCK_MAX` slot. The
+// The socket records live in `kswin.NMSOCK`, one per `inet.SOCK_MAX` slot. The
 // number is not repeated as a constant that could drift: `sock_open`
 // refuses an index it does not have room for, and `inet.fi` is the only
 // caller.
@@ -158,7 +160,11 @@ const SCAL: u64 = 0x0000
 const TASKS: u64 = 0x0080 // start of the program records; the task records live in kswin.NMTASK
 const TBYTES: u64 = ksproc.NMTASK_BYTES
 const SBYTES: u64 = 96 // TWELVE fields of eight octets, and not eleven
-const NSOCK: u64 = 128
+const NSOCK: u64 = inetbase.SOCK_MAX
+const NSOCK_STEP: u64 = 128
+
+// Socket records below this index exist.
+static mut rec_top: u64 = 0
 const PROGS: u64 = TASKS
 const PBYTES: u64 = 152 // six counters, a flag, a name, six watermarks, refused opens
 const NPROG: u64 = 24
@@ -258,7 +264,18 @@ fn tat(t: u64) -> u64 {
 }
 
 fn sat(i: u64) -> u64 {
-    return ksnet.NMSOCK_OFF + i * SBYTES
+    return kswin.rel(kswin.NMSOCK + i * SBYTES)
+}
+
+fn rec_reach(state: u64, i: u64) -> bool {
+    while i >= rec_top {
+        let top: u64 = kwindow.grow_table(state, kswin.NMSOCK, SBYTES, rec_top, NSOCK_STEP, NSOCK)
+        if top == rec_top {
+            return false
+        }
+        rec_top = top
+    }
+    return true
 }
 
 fn pat(i: u64) -> u64 {
@@ -628,14 +645,14 @@ fn name_copy(state: u64, t: u64, out: u64) -> u64 {
 // ---------------------------------------------------- the socket record
 
 fn sget(state: u64, i: u64, field: u64) -> u64 {
-    if i >= NSOCK || field >= S_FIELDS {
+    if i >= rec_top || field >= S_FIELDS {
         return 0
     }
     return kstate.get(state, sat(i) + field * 8)
 }
 
 fn sset(state: u64, i: u64, field: u64, v: u64) {
-    if i >= NSOCK || field >= S_FIELDS {
+    if i >= rec_top || field >= S_FIELDS {
         return
     }
     kstate.set(state, sat(i) + field * 8, v)
@@ -661,7 +678,7 @@ fn sock_owner(state: u64, i: u64) -> u64 {
 // the lock, and clearing here would throw them away. The clearing
 // happens in `inet.sock_new`, where the slot is taken.
 fn sock_open(state: u64, i: u64, t: u64, pid: u64, kind: u64) {
-    if i >= NSOCK {
+    if !rec_reach(state, i) {
         return
     }
     sset(state, i, S_USE, 1)
@@ -672,7 +689,7 @@ fn sock_open(state: u64, i: u64, t: u64, pid: u64, kind: u64) {
 }
 
 fn sock_gone(state: u64, i: u64) {
-    if i >= NSOCK {
+    if i >= rec_top {
         return
     }
     var k: u64 = 0
@@ -689,7 +706,7 @@ fn sock_gone(state: u64, i: u64) {
 // AR-2b: payload octets are also booked to the APP that owns the socket (label app:<name>). Independent of `on`:
 // the per-app page must not depend on the netmon boot switch.
 fn app_book(state: u64, i: u64, n: u64, field: u64) {
-    if n == 0 || i >= NSOCK {
+    if n == 0 || i >= rec_top {
         return
     }
     let t: u64 = sock_owner(state, i)
@@ -704,7 +721,7 @@ fn app_book(state: u64, i: u64, n: u64, field: u64) {
 
 fn pay_out(state: u64, i: u64, n: u64) {
     app_book(state, i, n, policy.A_TX)
-    if !on(state) || n == 0 || i >= NSOCK {
+    if !on(state) || n == 0 || i >= rec_top {
         return
     }
     kstate.add(state, sat(i) + S_TXPAY * 8, n)
@@ -716,7 +733,7 @@ fn pay_out(state: u64, i: u64, n: u64) {
 
 fn pay_in(state: u64, i: u64, n: u64) {
     app_book(state, i, n, policy.A_RX)
-    if !on(state) || n == 0 || i >= NSOCK {
+    if !on(state) || n == 0 || i >= rec_top {
         return
     }
     kstate.add(state, sat(i) + S_RXPAY * 8, n)
@@ -808,7 +825,7 @@ fn find_sock(state: u64, port: u64, kind: u64) -> u64 {
     if kind == K_ICMP {
         var found: u64 = NSOCK
         var i: u64 = 0
-        while i < NSOCK {
+        while i < rec_top {
             if sget(state, i, S_USE) != 0 && sget(state, i, S_KIND) == K_ICMP {
                 if found < NSOCK {
                     return NSOCK
@@ -823,7 +840,7 @@ fn find_sock(state: u64, port: u64, kind: u64) -> u64 {
         return NSOCK
     }
     var i: u64 = 0
-    while i < NSOCK {
+    while i < rec_top {
         let a: u64 = sat(i)
         if kstate.get(state, a + S_USE * 8) != 0
             && kstate.get(state, a + S_KIND * 8) == kind
@@ -934,7 +951,7 @@ fn bench(state: u64, n: u64, matching: bool) -> u64 {
     var slot: u64 = NSOCK
     if matching {
         slot = 0
-        while slot < NSOCK && sget(state, slot, S_USE) != 0 {
+        while slot < rec_top && sget(state, slot, S_USE) != 0 {
             slot = slot + 1
         }
         if slot < NSOCK {

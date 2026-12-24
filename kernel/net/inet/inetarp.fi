@@ -3,6 +3,8 @@
 import lib.errno
 import lib.kstate.ksnet
 import lib.kstate
+import lib.kstate.kswin
+import mm.kwindow
 import net.netdev
 import net.netmon
 import net.wire
@@ -14,6 +16,7 @@ const S_ARPN: u64 = 0x370
 const S_ECHOES: u64 = 0x378
 
 const SOCK_BYTES: u64 = 32
+const SOCK_STEP: u64 = 128
 
 const ARP_MAX: u64 = 16
 
@@ -68,7 +71,7 @@ fn hw_for(state: u64, target: u64) -> u64 {
 fn stale_count(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < inetbase.SOCK_MAX {
+    while i < sock_top() {
         if sock_stale(state, i) {
             n = n + 1
         }
@@ -78,7 +81,7 @@ fn stale_count(state: u64) -> u64 {
 }
 
 fn sock_stale(state: u64, i: u64) -> bool {
-    if i >= inetbase.SOCK_MAX {
+    if i >= sock_top() {
         return false
     }
     let raw: u64 = kstate.get(state, so_at(i) + inetbase.SO_H)
@@ -372,7 +375,28 @@ fn icmp_take(state: u64, dst: u64, cap: u64, from: *mut u64) -> u64 {
 }
 
 fn so_at(i: u64) -> u64 {
-    return ksnet.INETSOCK_OFF + i * SOCK_BYTES
+    return kswin.rel(kswin.INSOCK + i * SOCK_BYTES)
+}
+
+// Records below this index exist; nothing above it may be read.
+static mut socks_top: u64 = 0
+
+fn sock_top() -> u64 {
+    return socks_top
+}
+
+fn grow_socks(state: u64) -> bool {
+    var i: u64 = socks_top
+    let top: u64 = kwindow.grow_table(state, kswin.INSOCK, SOCK_BYTES, i, SOCK_STEP, inetbase.SOCK_MAX)
+    if top == i {
+        return false
+    }
+    while i < top {
+        kstate.set(state, so_at(i) + inetbase.SO_H, inetbase.NOHANDLE)
+        i = i + 1
+    }
+    socks_top = top
+    return true
 }
 
 fn lport_of(state: u64, i: u64) -> u64 {
