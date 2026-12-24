@@ -3,13 +3,13 @@
 # THE check of a WASM app, the same for every app: folder quality, logic tests (native), build with the app ABI check,
 # and the Node host run (light+dark x 100/150/200 % x DE+EN, persistence) with screenshots. No image, no QEMU.
 # Usage: bash tools/wasmapp/check.sh [app-dir...]     (default: every app in pakete/wasm/)
-#        FIRN_REPO=<firn checkout>   WASMAPP_OUT=<dir>  keeps packages and screenshots there (look at sheet.png)
+#        Firn: the pinned one (tools/lib/firnweb.sh).   WASMAPP_OUT=<dir>  keeps packages and screenshots there (look at sheet.png)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 . tools/lib/summary.sh
 summary_begin WASMAPPS
-FIRN_REPO=${FIRN_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/firn}
+FIRN_REPO=$(bash tools/lib/firnweb.sh) || exit 1
 FIRNC=${WASMAPP_FIRNC:-$FIRN_REPO/compiler/target/release/firnc}
 FONT=$ROOT/assets/osum-sans.ttf
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/wasmapps.XXXXXX")
@@ -27,6 +27,27 @@ counted() {
     local red; red=$(grep -c '^  FAIL ' "$WORK/step.log")
     [ "$status" != 0 ] && [ "$red" = 0 ] && red=1 && echo "  FAIL  $2 ended with status $status"
     fail=$((fail + red))
+}
+
+# The device's manifest parser, built for the host: a package that /bin/wasmhost would reject must fail here.
+refused_lines() { # <INFO file>
+    cp "$1" "$WORK/parser/INFO"
+    (cd "$WORK/parser" && ./manifest_check)
+}
+
+manifest_gate() {
+    echo "== wasmhost manifest parser =="
+    mkdir -p "$WORK/parser"
+    cp kernel/user/wasmhost/wh_manifest.fi tools/wasmapp/manifest_check.fi "$WORK/parser/"
+    if ! (cd "$WORK/parser" && FIRNLIB="$FIRN_REPO/lib" "$FIRNC" --profile=app manifest_check.fi -o manifest_check) > "$WORK/parser.log" 2>&1; then
+        bad "parser build"; tail -15 "$WORK/parser.log"; return 1
+    fi
+    python3 tools/wasmapp/sdk_keys.py > "$WORK/keys.info"
+    refused_lines "$WORK/keys.info" > "$WORK/keys.log" && ok "wasmhost accepts every manifest key the SDK knows" \
+        || { bad "SDK keys that wasmhost refuses"; cat "$WORK/keys.log"; }
+    printf 'fs=1\nperm=fs.home\n' > "$WORK/bad.info"
+    [ "$(refused_lines "$WORK/bad.info" | grep -c '^wasmhost refuses:')" = 2 ] \
+        && ok "control: an unknown key and a host permission are refused" || bad "control: the parser accepts too much"
 }
 
 logic_tests() {
@@ -52,6 +73,8 @@ check_app() {
         bad "package build"; tail -15 "$WORK/build.log"; return
     fi
     ok "package builds, imports are inside the app ABI"
+    refused_lines "$OUT/$name"/apps/*.osp/INFO > "$WORK/info.log" && ok "wasmhost accepts the packaged INFO" \
+        || { bad "wasmhost rejects the packaged INFO"; cat "$WORK/info.log"; }
     [ -f "$app/screens" ] || { bad "no screens file (window size and input script)"; return; }
     counted python3 tools/wasmapp/screens.py --wasm "$OUT/$name"/apps/*.osp/app.wasm --screens "$app/screens" \
         --firn "$FIRN_REPO" --font "$FONT" --out "$OUT/$name/screens"
@@ -60,6 +83,7 @@ check_app() {
 if [ $# = 0 ]; then
     set -- pakete/wasm/*/
 fi
+manifest_gate || { summary_emit "$pass" "$fail" 1; summary_exit_status; exit 1; }
 for app in "$@"; do
     check_app "${app%/}"
 done

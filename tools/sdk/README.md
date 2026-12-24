@@ -7,4 +7,4 @@ The app SDK host tool `osdk` (docs/SDK.md, docs/manifest-v2.md, docs/APP-DEV-QUI
 - `wasmapp.py` — wasm projects (`new --kind wasm`): browser preview with reload (`run --web`), build to a bundle + dev-signed `.opk`,
   app ABI check against Firn's `tools/wasm/app_abi_imports.txt`, publish draft. Needs a Firn checkout (`FIRN_REPO` or `--firn`).
 - `template/` — project templates (`main-app|gui|service|wasm.fi.in`, `INFO.in`, symbols).
-- `run.sh`, `gui.sh` — gates (`bash tools/sdk/run.sh`; set `FIRN_REPO` to include the wasm section 2b).
+- `run.sh`, `gui.sh` — gates (`bash tools/sdk/run.sh`; wasm section 2b uses the pinned Firn, `tools/lib/firnweb.sh`).

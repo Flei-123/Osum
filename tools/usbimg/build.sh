@@ -279,7 +279,7 @@ for p in $PROGS; do
         elf=$(external_elf "$p")
         if [ -n "$elf" ]; then
             cp "$elf" "$OUT/$p.elf"
-            sagen "external    $p $(stat -c%s "$elf") Oktette aus $elf"
+            sagen "external    $p $(stat -c%s "$elf") bytes from $elf"
             [ -n "${FS_BLOCKS_SET:-}" ] || FS_BLOCKS=$(( FS_BLOCKS + ($(stat -c%s "$elf") + 511) / 512 + 4096 ))
             built_list="$built_list $p"
             continue

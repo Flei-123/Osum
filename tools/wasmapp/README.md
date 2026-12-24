@@ -1,12 +1,13 @@
 # wasmapp: the one check of every WASM app
 
 `bash tools/wasmapp/check.sh [app-dir...]` (default: all of `pakete/wasm/`), host only, about a minute per app.
-Gate `wasmapps` in `tools/qa/gates.tsv`. `FIRN_REPO` = Firn checkout (compiler, lib, Node host),
+Gate `wasmapps` in `tools/qa/gates.tsv`. Firn is the pinned one (`tools/lib/firnweb.sh`),
 `WASMAPP_OUT=<dir>` keeps the packages and screenshots.
 
 | File | Job |
 |---|---|
 | `check.sh` | runs the steps below for every app |
+| `manifest_check.fi`, `sdk_keys.py` | the parser of `/bin/wasmhost` built for the host: accepts the SDK keys and each packaged `INFO` |
 | `meta.py` | folder quality: rights, icon, store texts, both catalogs |
 | `screens.py` | Node host: theme x scale x language, persistence, PNGs and `sheet.png` |
 

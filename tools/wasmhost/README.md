@@ -12,9 +12,9 @@ QEMU end-to-end gate for OrientOS `wasmhost` (Etappe 1 + Etappe 2):
 
 ## Entry point
 
-`abi.sh` (gate `wasmabi`): ONE app ABI. The same Firn-built `notebook.wasm` runs in the node host (Firn `tools/wasm/apphost.mjs`) and in `/bin/wasmhost` under QEMU with the same `--input=` script; every stage (empty, typed, saved, restart) must give the same frame sha256. Needs a Firn checkout (`FIRN_REPO`, default the main checkout).
+`abi.sh` (gate `wasmabi`): ONE app ABI. The same Firn-built `notebook.wasm` runs in the node host (Firn `tools/wasm/apphost.mjs`) and in `/bin/wasmhost` under QEMU with the same `--input=` script; every stage (empty, typed, saved, restart) must give the same frame sha256. Firn is the pinned one (`tools/lib/firnweb.sh`).
 
-    FIRN_REPO=<firn> /root/jarvis/bin/heavy bash tools/wasmhost/abi.sh
+    /root/jarvis/bin/heavy bash tools/wasmhost/abi.sh
 
 `run.sh` (gate `wasmhost`):
 

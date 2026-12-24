@@ -7,7 +7,7 @@
 # folder), keys (Tab after typed text: traps if a host lends the key buffer to firn_web_text, which frees it). Also: every name of Firn's tools/wasm/app_abi_imports.txt is bound by wasmhost (static) and the imports of
 # the notebook and of gallery9 are inside the list.
 # Controls: another font changes the node hash; an unlisted name is not bound; a bad input command fails the run.
-# Usage: /root/jarvis/bin/heavy bash tools/wasmhost/abi.sh      (FIRN_REPO=<firn checkout>, WASMHOST_KERNEL=<k0.img>)
+# Usage: /root/jarvis/bin/heavy bash tools/wasmhost/abi.sh      (WASMHOST_KERNEL=<k0.img>)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -18,7 +18,7 @@ ROOT=$(pwd)
 summary_begin WASMABI
 trap summary_guard EXIT
 
-FIRN_REPO=${FIRN_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/firn}
+FIRN_REPO=$(bash tools/lib/firnweb.sh) || exit 1
 NOTEBOOK_WASM=${NOTEBOOK_WASM:-$FIRN_REPO/demos/webapp/notebook.wasm}
 GALLERY_WASM=${GALLERY_WASM:-$FIRN_REPO/demos/webdemo/gallery9.wasm}
 APP_LIST=$FIRN_REPO/tools/wasm/app_abi_imports.txt

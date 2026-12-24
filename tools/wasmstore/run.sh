@@ -3,7 +3,7 @@
 # A WASM package on a real guest: signed .opk -> `opk install` (the same code the Store's `stored` runs) -> start
 # through the bundle -> data survives a reboot -> remove. Counter-probe: an image without /bin/wasmhost must refuse
 # the install instead of leaving an app that cannot start. The app is pakete/wasm/tally.
-# Usage: /root/jarvis/bin/heavy bash tools/wasmstore/run.sh    (FIRN_REPO=<firn checkout>, WASMSTORE_KERNEL=<k0.img>)
+# Usage: /root/jarvis/bin/heavy bash tools/wasmstore/run.sh    (WASMSTORE_KERNEL=<k0.img>)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -14,7 +14,7 @@ ROOT=$(pwd)
 summary_begin WASMSTORE
 D=$(mktemp -d)
 trap 'rm -rf "$D"; summary_guard' EXIT
-FIRN_REPO=${FIRN_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/firn}
+FIRN_REPO=$(bash tools/lib/firnweb.sh) || exit 1
 APP=pakete/wasm/tally
 FONT=assets/osum-sans.ttf
 BOOT_SECONDS=900

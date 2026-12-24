@@ -1,6 +1,6 @@
 # wasmstore: a WASM package on a real guest
 
-`/root/jarvis/bin/heavy bash tools/wasmstore/run.sh`, gate `wasmstore`. Needs `FIRN_REPO` (the app is built there).
+`/root/jarvis/bin/heavy bash tools/wasmstore/run.sh`, gate `wasmstore`. The app is built with the pinned Firn (`tools/lib/firnweb.sh`).
 The app is `pakete/wasm/tally`; the source is signed with a key made for the run, never the store key.
 
 | File | Job |
