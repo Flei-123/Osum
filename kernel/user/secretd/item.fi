@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One stored secret and its text form on the way to and from vaultd ("label=<hex>" lines, see docs/vault/vaultd.md).
+profile app
+
+import std.rt
+import libc.octets
+import vaultd.vdwire
+
+export { Item, new, release, parse, put_line }
+
+struct Item {
+    created: u64,
+    modified: u64,
+    label: rt.Buf,
+    attributes: rt.Buf,
+    mime: rt.Buf,
+    secret: rt.Buf,
+}
+
+fn new() -> Item {
+    return Item { created: 0, modified: 0, label: rt.buf_new(), attributes: rt.buf_new(), mime: rt.buf_new(), secret: rt.buf_new() }
+}
+
+fn wipe(b: *mut rt.Buf) {
+    if rt.buf_len(b) > 0 {
+        octets.zero(rt.buf_ptr(b), rt.buf_len(b) as u64)
+    }
+    rt.buf_free(b)
+}
+
+fn release(item: *mut Item) {
+    wipe(&(*item).label)
+    wipe(&(*item).attributes)
+    wipe(&(*item).mime)
+    wipe(&(*item).secret)
+}
+
+// Label and content type continue as C text, hence the closing NUL that is not part of the value.
+fn text_field(from: str, key: str, out: *mut rt.Buf) -> bool {
+    let good: bool = vdwire.hex_get(from, key, out)
+    rt.buf_push(out, 0 as u8)
+    return good
+}
+
+fn parse(from: str, item: *mut Item) -> bool {
+    (*item).created = vdwire.num_get(from, "created", 0)
+    (*item).modified = vdwire.num_get(from, "modified", 0)
+    return text_field(from, "label", &(*item).label) && text_field(from, "mime", &(*item).mime)
+        && vdwire.hex_get(from, "attrs", &(*item).attributes) && vdwire.hex_get(from, "secret", &(*item).secret)
+}
+
+fn put_line(out: *mut rt.Buf, key: str, p: u64, n: u64) {
+    vdwire.put_text(out, key)
+    rt.buf_push(out, '=' as u8)
+    vdwire.put_hex(out, p, n as usize)
+    vdwire.nl(out)
+}

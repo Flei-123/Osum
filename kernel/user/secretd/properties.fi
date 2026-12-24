@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.DBus.Properties for the service, the collection and the items.
+profile app
+
+import std.rt
+import libc.text
+import dbus.conn
+import dbus.message
+import dbus.wire
+import secretd.attributes
+import secretd.item
+import secretd.names
+import secretd.replies
+import secretd.vault
+
+export { handle }
+
+// Get wants one bare variant, GetAll every "{sv}" entry; the property lists below serve both.
+struct Sink {
+    out: *mut rt.Buf,
+    wanted: u64,
+    found: bool,
+}
+
+fn opens(s: *mut Sink, name: str) -> bool {
+    if (*s).wanted != 0 {
+        let hit: bool = names.is((*s).wanted, name)
+        (*s).found = (*s).found || hit
+        return hit
+    }
+    wire.pad((*s).out, 8)
+    wire.put_string((*s).out, name.p as u64)
+    return true
+}
+
+fn put_time(s: *mut Sink, name: str, unix_ms: u64) {
+    if opens(s, name) {
+        wire.put_signature((*s).out, "t\0".p as u64)
+        wire.put_u64((*s).out, unix_ms / 1000)
+    }
+}
+
+fn put_text(s: *mut Sink, name: str, value: u64) {
+    if opens(s, name) {
+        wire.variant_string((*s).out, value)
+    }
+}
+
+fn put_bool(s: *mut Sink, name: str, value: bool) {
+    if opens(s, name) {
+        wire.variant_bool((*s).out, value)
+    }
+}
+
+fn service_properties(s: *mut Sink) -> u64 {
+    if opens(s, "Collections\0") {
+        var at: u64 = 0
+        wire.put_signature((*s).out, "ao\0".p as u64)
+        let start: u64 = wire.array_begin((*s).out, 4, &at)
+        wire.put_string((*s).out, names.COLLECTION_PATH.p as u64)
+        wire.array_end((*s).out, at, start)
+    }
+    return vault.OK
+}
+
+// Without a question to the person: a locked vault shows an empty, locked collection.
+fn collection_properties(s: *mut Sink, owner: u64) -> u64 {
+    var all: rt.Buf = rt.buf_new()
+    var ids: rt.Buf = rt.buf_new()
+    let code: u64 = vault.find(owner, &all, &ids)
+    if opens(s, "Items\0") {
+        wire.put_signature((*s).out, "ao\0".p as u64)
+        replies.put_paths((*s).out, &ids)
+    }
+    put_text(s, "Label\0", "Login\0".p as u64)
+    put_bool(s, "Locked\0", code == vault.LOCKED)
+    put_time(s, "Created\0", 0)
+    put_time(s, "Modified\0", 0)
+    rt.buf_free(&ids)
+    rt.buf_free(&all)
+    return if code == vault.LOCKED { vault.OK } else { code }
+}
+
+fn item_properties(s: *mut Sink, owner: u64, id: u64) -> u64 {
+    var it: item.Item = item.new()
+    let code: u64 = vault.load(owner, id, &it)
+    if code == vault.OK || code == vault.LOCKED {
+        put_bool(s, "Locked\0", code == vault.LOCKED)
+        if opens(s, "Attributes\0") {
+            wire.put_signature((*s).out, "a{ss}\0".p as u64)
+            attributes.write((*s).out, &it.attributes)
+        }
+        put_text(s, "Label\0", if rt.buf_len(&it.label) > 0 { rt.buf_ptr(&it.label) } else { "\0".p as u64 })
+        put_time(s, "Created\0", it.created)
+        put_time(s, "Modified\0", it.modified)
+    }
+    item.release(&it)
+    return if code == vault.LOCKED { vault.OK } else { code }
+}
+
+fn collect(s: *mut Sink, m: *mut message.Message, interface: u64, owner: u64) -> u64 {
+    if names.is(interface, names.SERVICE) && names.is((*m).path, names.ROOT_PATH) {
+        return service_properties(s)
+    }
+    if names.is(interface, names.COLLECTION) && names.is_collection((*m).path) {
+        return collection_properties(s, owner)
+    }
+    let id: u64 = names.item_id((*m).path)
+    if names.is(interface, names.ITEM) && id != 0 {
+        return item_properties(s, owner, id)
+    }
+    return vault.OK
+}
+
+fn get_all(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let interface: u64 = wire.read_string(&r)
+    var at: u64 = 0
+    rt.buf_clear(out)
+    let start: u64 = wire.array_begin(out, 8, &at)
+    var s: Sink = Sink { out: out, wanted: 0, found: false }
+    let code: u64 = collect(&s, m, interface, owner)
+    wire.array_end(out, at, start)
+    if code == vault.OK {
+        conn.reply(c, m, "a{sv}\0".p as u64, out)
+    } else {
+        replies.fail(c, m, code)
+    }
+}
+
+fn get(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let interface: u64 = wire.read_string(&r)
+    let name: u64 = wire.read_string(&r)
+    if name == 0 {
+        replies.invalid(c, m)
+        return
+    }
+    rt.buf_clear(out)
+    var s: Sink = Sink { out: out, wanted: name, found: false }
+    let code: u64 = collect(&s, m, interface, owner)
+    if code != vault.OK {
+        replies.fail(c, m, code)
+    } else if !s.found {
+        replies.invalid(c, m)
+    } else {
+        conn.reply(c, m, "v\0".p as u64, out)
+    }
+}
+
+// Label and Attributes of an item are the only writable properties.
+fn set(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let interface: u64 = wire.read_string(&r)
+    let name: u64 = wire.read_string(&r)
+    let sig: u64 = wire.read_signature(&r)
+    let id: u64 = names.item_id((*m).path)
+    var fields: rt.Buf = rt.buf_new()
+    var pairs: rt.Buf = rt.buf_new()
+    if names.is(name, "Label\0") && names.is(sig, "s\0") {
+        let label: u64 = wire.read_string(&r)
+        if label != 0 {
+            item.put_line(&fields, "label", label, text.length(label))
+        }
+    } else if names.is(name, "Attributes\0") && names.is(sig, "a{ss}\0") && attributes.read(&r, &pairs) {
+        item.put_line(&fields, "attrs", rt.buf_ptr(&pairs), rt.buf_len(&pairs) as u64)
+    }
+    if id == 0 || r.failed || !names.is(interface, names.ITEM) || rt.buf_len(&fields) == 0 {
+        replies.invalid(c, m)
+    } else {
+        var same: rt.Buf = rt.buf_new()
+        let code: u64 = vault.store(owner, id, false, &fields, &same)
+        if code == vault.OK {
+            replies.empty(c, m, out)
+        } else {
+            replies.fail(c, m, code)
+        }
+        rt.buf_free(&same)
+    }
+    rt.buf_free(&pairs)
+    rt.buf_free(&fields)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) -> bool {
+    if names.is((*m).member, "GetAll\0") {
+        get_all(c, m, out, owner)
+    } else if names.is((*m).member, "Get\0") {
+        get(c, m, out, owner)
+    } else if names.is((*m).member, "Set\0") {
+        set(c, m, out, owner)
+    } else {
+        return false
+    }
+    return true
+}

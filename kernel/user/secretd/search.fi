@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Finding items. A locked vault asks the person first: an app that heard "nothing found" would make a new key and
+// lose what it had encrypted with the old one. Without any vault there is nothing to find, so nobody is asked.
+profile app
+
+import std.rt
+import libc.clockapi
+import libc.text
+import secretd.vault
+
+export { run }
+
+const QUIET_TICKS: u64 = 3000
+
+static mut declined_owner: [u8; 32] = [0 as u8; 32]
+static mut declined_at: u64 = 0
+
+// After a "no" the same app gets the same answer for a while instead of a new window for each of its retries.
+fn declined_just_now(owner: u64) -> bool {
+    return declined_at != 0 && clockapi.ticks() - declined_at < QUIET_TICKS && text.equal(owner, (&declined_owner[0 as usize]) as u64)
+}
+
+fn remember_declined(owner: u64) {
+    let _n: u64 = text.copy_text((&declined_owner[0 as usize]) as u64, owner, 32)
+    declined_at = clockapi.ticks()
+}
+
+fn run(owner: u64, attributes: *mut rt.Buf, ids: *mut rt.Buf) -> u64 {
+    var code: u64 = vault.find(owner, attributes, ids)
+    if code != vault.LOCKED {
+        return code
+    }
+    if vault.state_is("none\0") {
+        return vault.OK
+    }
+    if declined_just_now(owner) {
+        return vault.LOCKED
+    }
+    code = vault.unlock(owner)
+    if code != vault.OK {
+        remember_declined(owner)
+        return code
+    }
+    return vault.find(owner, attributes, ids)
+}

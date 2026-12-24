@@ -47,7 +47,6 @@ static mut M_CLOSE: [u8; 6] = "Close\0"
 static mut M_PING: [u8; 5] = "Ping\0"
 static mut PICKER: [u8; 12] = "/bin/zenity\0"
 static mut E_METHOD: [u8; 41] = "org.freedesktop.DBus.Error.UnknownMethod\0"
-static mut N_BUS: [u8; 21] = "org.freedesktop.DBus\0"
 static mut M_OWNER: [u8; 17] = "NameOwnerChanged\0"
 // arg2='' limits the rule to names that disappear.
 static mut R_GONE: [u8; 78] = "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''\0"
@@ -97,7 +96,7 @@ fn route(m: *mut message.Message) -> bool {
 
 // Without both names the service would answer only half of what apps expect, so that is fatal.
 fn check_name(m: *mut message.Message) -> bool {
-    if (*m).reply_serial != name_serials[0] && (*m).reply_serial != name_serials[1] {
+    if !conn.from_bus(m) || (*m).reply_serial != name_serials[0] && (*m).reply_serial != name_serials[1] {
         return true
     }
     var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
@@ -106,8 +105,7 @@ fn check_name(m: *mut message.Message) -> bool {
 
 // Only the bus may announce this; any client can send a signal of the same name directly.
 fn owner_changed(m: *mut message.Message) {
-    if (*m).sender == 0 || (*m).member == 0 || !text.equal((*m).sender, (&N_BUS[0 as usize]) as u64)
-        || !text.equal((*m).member, (&M_OWNER[0 as usize]) as u64) {
+    if !conn.from_bus(m) || (*m).member == 0 || !text.equal((*m).member, (&M_OWNER[0 as usize]) as u64) {
         return
     }
     var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
@@ -132,18 +130,6 @@ fn dispatch(m: *mut message.Message) -> bool {
         conn.reply_error(&bus, m, (&E_METHOD[0 as usize]) as u64, (*m).member)
     }
     return true
-}
-
-fn drain() -> bool {
-    var m: message.Message = message.Message { kind: 0, flags: 0, serial: 0, reply_serial: 0, path: 0, interface: 0, member: 0, error_name: 0, destination: 0, sender: 0, signature: 0, body: 0, body_len: 0 }
-    var broken: bool = false
-    var alive: bool = true
-    while alive && conn.next(&bus, &m, &broken) {
-        alive = dispatch(&m)
-        conn.consume(&bus)
-        m = message.Message { kind: 0, flags: 0, serial: 0, reply_serial: 0, path: 0, interface: 0, member: 0, error_name: 0, destination: 0, sender: 0, signature: 0, body: 0, body_len: 0 }
-    }
-    return alive && !broken
 }
 
 // One turn: the bus socket plus the pipes of open dialogs, and a tick for theme changes.
@@ -175,7 +161,7 @@ fn turn() -> bool {
     if !io.poll_ready(set, 0, POLL_IN | POLL_HANG_UP) {
         return true
     }
-    return conn.fill(&bus) && drain()
+    return conn.turn(&bus, dispatch)
 }
 
 fn u_start(args: u64) -> u64 {

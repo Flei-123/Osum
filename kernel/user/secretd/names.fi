@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Object paths and interface names of org.freedesktop.secrets, and the translation between item ids and paths.
+profile app
+
+import std.rt
+import libc.octets
+import libc.text
+import dbus.wire
+
+export { is, SERVICE, COLLECTION, ITEM, PROMPT, SESSION, PROPERTIES, PEER, ROOT_PATH, COLLECTION_PATH, SESSION_PATH, NO_OBJECT, BUS_NAME, ID_DIGITS, is_collection, item_id, item_path, prompt_path, prompt_number }
+
+// Every constant ends in a NUL so that its address works where the D-Bus code wants C text.
+const BUS_NAME: str = "org.freedesktop.secrets\0"
+const SERVICE: str = "org.freedesktop.Secret.Service\0"
+const COLLECTION: str = "org.freedesktop.Secret.Collection\0"
+const ITEM: str = "org.freedesktop.Secret.Item\0"
+const PROMPT: str = "org.freedesktop.Secret.Prompt\0"
+const SESSION: str = "org.freedesktop.Secret.Session\0"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties\0"
+const PEER: str = "org.freedesktop.DBus.Peer\0"
+const ROOT_PATH: str = "/org/freedesktop/secrets\0"
+const COLLECTION_PATH: str = "/org/freedesktop/secrets/collection/login\0"
+const ALIAS_PATH: str = "/org/freedesktop/secrets/aliases/default\0"
+const SESSION_PATH: str = "/org/freedesktop/secrets/session/plain\0"
+const PROMPT_PREFIX: str = "/org/freedesktop/secrets/prompt/p\0"
+const NO_OBJECT: str = "/\0"
+const ID_DIGITS: u64 = 32
+const PROMPT_DIGITS_MAX: u64 = 9
+
+fn is(value: u64, name: str) -> bool {
+    return value != 0 && text.equal(value, name.p as u64)
+}
+
+fn is_collection(path: u64) -> bool {
+    return is(path, COLLECTION_PATH) || is(path, ALIAS_PATH)
+}
+
+fn is_hex(c: u64) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+}
+
+// The 32 hex digits at the end of an item path, 0 when the path is no item.
+fn item_id(path: u64) -> u64 {
+    let lead: u64 = COLLECTION_PATH.n as u64 - 1
+    if path == 0 || !text.equal_n(path, COLLECTION_PATH.p as u64, lead) || octets.ld8(path, lead) != '/' as u64 {
+        return 0
+    }
+    let id: u64 = path + lead + 1
+    var n: u64 = 0
+    while is_hex(octets.ld8(id, n)) {
+        n = n + 1
+    }
+    return if n == ID_DIGITS && octets.ld8(id, n) == 0 { id } else { 0 }
+}
+
+fn item_path(out: *mut rt.Buf, id: u64) {
+    var path: [u8; 96] = [0 as u8; 96]
+    let p: u64 = (&path[0 as usize]) as u64
+    let lead: u64 = COLLECTION_PATH.n as u64 - 1
+    octets.copy(p, COLLECTION_PATH.p as u64, lead)
+    octets.st8(p, lead, '/' as u64)
+    octets.copy(p + lead + 1, id, ID_DIGITS)
+    wire.put_string(out, p)
+}
+
+fn prompt_path(out: *mut rt.Buf, number: u64) {
+    var path: [u8; 96] = [0 as u8; 96]
+    let p: u64 = (&path[0 as usize]) as u64
+    let lead: u64 = PROMPT_PREFIX.n as u64 - 1
+    octets.copy(p, PROMPT_PREFIX.p as u64, lead)
+    let _n: u64 = text.digits(number, p + lead, true)
+    wire.put_string(out, p)
+}
+
+fn prompt_number(path: u64) -> u64 {
+    let lead: u64 = PROMPT_PREFIX.n as u64 - 1
+    if path == 0 || !text.equal_n(path, PROMPT_PREFIX.p as u64, lead) {
+        return 0
+    }
+    var v: u64 = 0
+    var i: u64 = 0
+    while octets.ld8(path, lead + i) >= 48 && octets.ld8(path, lead + i) <= 57 && i < PROMPT_DIGITS_MAX {
+        v = v * 10 + octets.ld8(path, lead + i) - 48
+        i = i + 1
+    }
+    return if octets.ld8(path, lead + i) == 0 { v } else { 0 }
+}

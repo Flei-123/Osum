@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The session bus of Linux apps: the reference dbus-daemon, run as the user on a socket in the user's own directory.
+// secretd learns from this daemon who is calling, so it must be the one started here: its pid is kept in a file only
+// root can write, and every later start compares it with the process that really listens on the socket.
+profile kernel
+
+import ulib
+import libc.clockapi
+import libc.kcall
+import libc.text
+import xfxio
+
+export { daemon_path, listening, running_pid, start }
+
+const SYS_SOCKET: u64 = 41
+const SYS_CONNECT: u64 = 42
+const AF_UNIX: u64 = 1
+const SOCK_STREAM: u64 = 1
+const SOCKADDR_CAP: u64 = 110
+const SOL_SOCKET: u64 = 1
+const SO_PEERCRED: u64 = 17
+const NOBODY_LISTENS: u64 = 0
+const SIGKILL: u64 = 9
+const WAIT_POLLS: u64 = 50
+const WAIT_POLL_MS: u64 = 100
+
+static mut P_DAEMON: [u8; 21] = "/usr/bin/dbus-daemon\0"
+static mut P_CONFIG: [u8; 22] = "/run/session-bus.conf\0"
+// Unlike the stock session.conf this one starts no services: an app could place a service file in the user's
+// directories (or change the start environment), and its code would then run under the bus daemon's own identity.
+static mut CONFIG: [u8; 373] = "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\n<type>session</type>\n<keep_umask/>\n<listen>unix:tmpdir=/tmp</listen>\n<auth>EXTERNAL</auth>\n<policy context=\"default\">\n<allow send_destination=\"*\"/>\n<allow receive_sender=\"*\"/>\n<allow own=\"*\"/>\n</policy>\n</busconfig>\n\0"
+
+static mut RECORD_LEAD: [u8; 18] = "/run/session-bus.\0"
+static mut A_ADDRESS: [u8; 21] = "--address=unix:path=\0"
+static mut A_NAME: [u8; 12] = "dbus-daemon\0"
+static mut A_CONFIG: [u8; 36] = "--config-file=/run/session-bus.conf\0"
+static mut A_FOREGROUND: [u8; 9] = "--nofork\0"
+static mut A_NO_PIDFILE: [u8; 12] = "--nopidfile\0"
+
+// Static: the argument vector outlives the frame that fills it.
+static mut record_path: [u8; 48] = [0 as u8; 48]
+static mut address_arg: [u8; 112] = [0 as u8; 112]
+
+fn daemon_path() -> u64 {
+    return (&P_DAEMON[0 as usize]) as u64
+}
+
+// Connects once and returns the pid that listens there.
+fn listener_pid(path: u64) -> u64 {
+    var address: [u8; 110] = [0 as u8; 110]
+    var cred: [u32; 3] = [0 as u32; 3]
+    var size: [u32; 1] = [12 as u32; 1]
+    let a: u64 = (&address[0 as usize]) as u64
+    address[0 as usize] = AF_UNIX as u8
+    ulib.strncpy(a + 2, path, SOCKADDR_CAP - 2)
+    let fd: u64 = ulib.sys(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0)
+    if ulib.bad(fd) {
+        return NOBODY_LISTENS
+    }
+    var pid: u64 = NOBODY_LISTENS
+    if !ulib.bad(ulib.sys(SYS_CONNECT, fd, a, text.length(path) + 3))
+        && !ulib.bad(kcall.sys5(kcall.SYS_GETSOCKOPT, fd, SOL_SOCKET, SO_PEERCRED, (&cred[0 as usize]) as u64, (&size[0 as usize]) as u64)) {
+        pid = cred[0] as u64
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return pid
+}
+
+fn listening(path: u64) -> bool {
+    return listener_pid(path) != NOBODY_LISTENS
+}
+
+fn record_of(uid: u64) -> u64 {
+    var digits: [u8; 24] = [0 as u8; 24]
+    let p: u64 = (&record_path[0 as usize]) as u64
+    xfxio.num_text(uid, (&digits[0 as usize]) as u64)
+    ulib.strcpy(p, (&RECORD_LEAD[0 as usize]) as u64)
+    ulib.strcat(p, (&digits[0 as usize]) as u64)
+    return p
+}
+
+// The daemon started here for `uid` if it still serves the socket `path`, else 0.
+fn running_pid(uid: u64, path: u64) -> u64 {
+    let known: u64 = xfxio.pid_field(record_of(uid), 0)
+    return if known != 0 && listener_pid(path) == known { known } else { 0 }
+}
+
+fn spawn_daemon(path: u64) -> u64 {
+    var argv: [u64; 5] = [0 as u64; 5]
+    let address: u64 = (&address_arg[0 as usize]) as u64
+    ulib.strcpy(address, (&A_ADDRESS[0 as usize]) as u64)
+    ulib.strcat(address, path)
+    argv[0] = (&A_NAME[0 as usize]) as u64
+    argv[1] = (&A_CONFIG[0 as usize]) as u64
+    argv[2] = address
+    argv[3] = (&A_FOREGROUND[0 as usize]) as u64
+    argv[4] = (&A_NO_PIDFILE[0 as usize]) as u64
+    return ulib.spawn_user((&P_DAEMON[0 as usize]) as u64, (&argv[0 as usize]) as u64, 5)
+}
+
+// Starts a fresh daemon for `uid` on `path`; returns its pid, 0 when it did not come up. Whatever sat there goes.
+fn start(uid: u64, path: u64) -> u64 {
+    let old: u64 = xfxio.pid_field(record_of(uid), 0)
+    if old != 0 {
+        ulib.sys(ulib.SYS_KILL, old, SIGKILL, 0)
+    }
+    ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
+    if !xfxio.write_text((&P_CONFIG[0 as usize]) as u64, (&CONFIG[0 as usize]) as u64, ulib.O_MAKE) {
+        return 0
+    }
+    let pid: u64 = spawn_daemon(path)
+    if ulib.bad(pid) {
+        return 0
+    }
+    xfxio.store_pid(record_of(uid), pid, uid)
+    var i: u64 = 0
+    while i < WAIT_POLLS {
+        if listener_pid(path) == pid {
+            return pid
+        }
+        clockapi.sleep_ms(WAIT_POLL_MS)
+        i = i + 1
+    }
+    return 0
+}

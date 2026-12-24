@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.Secret.Collection: the calling app's own items, shown to it as the login collection.
+profile app
+
+import std.rt
+import libc.text
+import dbus.conn
+import dbus.message
+import dbus.wire
+import secretd.attributes
+import secretd.item
+import secretd.names
+import secretd.replies
+import secretd.search
+import secretd.vault
+
+export { handle, read_secret }
+
+const P_LABEL: str = "org.freedesktop.Secret.Item.Label\0"
+const P_ATTRIBUTES: str = "org.freedesktop.Secret.Item.Attributes\0"
+
+fn search_items(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    var wanted: rt.Buf = rt.buf_new()
+    var ids: rt.Buf = rt.buf_new()
+    let good: bool = attributes.read(&r, &wanted)
+    let code: u64 = if good { search.run(owner, &wanted, &ids) } else { vault.FAILED }
+    if !good {
+        replies.invalid(c, m)
+    } else if code != vault.OK {
+        replies.fail(c, m, code)
+    } else {
+        rt.buf_clear(out)
+        replies.put_paths(out, &ids)
+        conn.reply(c, m, "ao\0".p as u64, out)
+    }
+    rt.buf_free(&wanted)
+    rt.buf_free(&ids)
+}
+
+// The a{sv} argument of CreateItem as vault fields; unknown properties are skipped.
+fn read_properties(r: *mut wire.Reader, fields: *mut rt.Buf) {
+    let end: u64 = wire.array_bounds(r, "{sv}\0".p as u64)
+    while !(*r).failed && (*r).at < end {
+        wire.align_read(r, 8)
+        let name: u64 = wire.read_string(r)
+        let sig: u64 = wire.read_signature(r)
+        if names.is(name, P_LABEL) && names.is(sig, "s\0") {
+            let label: u64 = wire.read_string(r)
+            if label != 0 {
+                item.put_line(fields, "label", label, text.length(label))
+            }
+        } else if names.is(name, P_ATTRIBUTES) && names.is(sig, "a{ss}\0") {
+            var pairs: rt.Buf = rt.buf_new()
+            let _good: bool = attributes.read(r, &pairs)
+            item.put_line(fields, "attrs", rt.buf_ptr(&pairs), rt.buf_len(&pairs) as u64)
+            rt.buf_free(&pairs)
+        } else if sig != 0 {
+            let _next: u64 = wire.skip_value(r, sig)
+        }
+    }
+}
+
+// The struct (oayays) as vault fields.
+fn read_secret(r: *mut wire.Reader, fields: *mut rt.Buf) -> bool {
+    var n: u64 = 0
+    wire.align_read(r, 8)
+    let _session: u64 = wire.read_string(r)
+    let _parameters: u64 = wire.read_bytes(r, &n)
+    let value: u64 = wire.read_bytes(r, &n)
+    let mime: u64 = wire.read_string(r)
+    if (*r).failed {
+        return false
+    }
+    item.put_line(fields, "secret", value, n)
+    item.put_line(fields, "mime", mime, text.length(mime))
+    return true
+}
+
+fn create_item(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    var fields: rt.Buf = rt.buf_new()
+    var id: rt.Buf = rt.buf_new()
+    read_properties(&r, &fields)
+    let good: bool = read_secret(&r, &fields)
+    let replace: bool = wire.read_u32(&r) == 1
+    let code: u64 = if good && !r.failed { vault.store(owner, 0, replace, &fields, &id) } else { vault.FAILED }
+    if !good || r.failed {
+        replies.invalid(c, m)
+    } else if code != vault.OK || rt.buf_len(&id) as u64 != names.ID_DIGITS {
+        replies.fail(c, m, code)
+    } else {
+        rt.buf_clear(out)
+        names.item_path(out, rt.buf_ptr(&id))
+        wire.put_string(out, names.NO_OBJECT.p as u64)
+        conn.reply(c, m, "oo\0".p as u64, out)
+    }
+    vault.free_buffer(&fields)
+    rt.buf_free(&id)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) -> bool {
+    if !names.is_collection((*m).path) {
+        return false
+    }
+    if names.is((*m).member, "SearchItems\0") {
+        search_items(c, m, out, owner)
+    } else if names.is((*m).member, "CreateItem\0") {
+        create_item(c, m, out, owner)
+    } else if names.is((*m).member, "Delete\0") {
+        replies.unsupported(c, m)
+    } else {
+        return false
+    }
+    return true
+}

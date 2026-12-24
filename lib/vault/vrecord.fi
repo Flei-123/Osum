@@ -6,7 +6,7 @@ import vault.vcodes
 export { validate, is_known, field, get_uint, has_key, record_end, id_ptr, rec_type,
     rec_modified, rec_created, is_deleted, is_live, text_eq, bytes_eq_at,
     ID_LEN, K_ID, K_TYPE, K_CREATED, K_MODIFIED, K_DELETED, T_LOGIN, T_PASSKEY,
-    T_NOTE, T_META, K_TITLE, K_ORIGINS, K_USERNAME, K_PASSWORD, K_NOTES,
+    T_NOTE, T_APPSECRET, T_META, K_OWNER, K_ATTRS, K_SECRET, K_MIME, MAX_SECRET, MAX_ATTRS, K_TITLE, K_ORIGINS, K_USERNAME, K_PASSWORD, K_NOTES,
     K_TOTP, K_PW_CHANGED, K_RP_ID, K_RP_NAME, K_USER_HANDLE, K_USER_NAME,
     K_DISPLAY_NAME, K_CRED_ID, K_ALG, K_PRIV, K_PUB, K_SIGN_COUNT, K_FLAGS,
     K_UV_POLICY, K_CRED_PROTECT, K_LAST_USED, K_ORIGIN, K_SCHEMA, K_DEVICE,
@@ -24,6 +24,7 @@ const K_DELETED: u64 = 4
 const T_LOGIN: u64 = 1
 const T_PASSKEY: u64 = 2
 const T_NOTE: u64 = 3
+const T_APPSECRET: u64 = 4
 const T_META: u64 = 9
 
 const K_TITLE: u64 = 10
@@ -49,6 +50,14 @@ const K_UV_POLICY: u64 = 31
 const K_CRED_PROTECT: u64 = 32
 const K_LAST_USED: u64 = 33
 const K_ORIGIN: u64 = 34
+
+const K_OWNER: u64 = 35
+const K_ATTRS: u64 = 36
+const K_SECRET: u64 = 37
+const K_MIME: u64 = 38
+const MAX_SECRET: u64 = 16384
+const MAX_ATTRS: u64 = 4096
+const MAX_LABEL: u64 = 31
 
 const K_SCHEMA: u64 = 40
 const K_DEVICE: u64 = 41
@@ -126,6 +135,11 @@ fn init_table() {
     add_row(T_PASSKEY, K_ORIGIN, F_TEXT, 0, 512, 0)
     add_row(T_NOTE, K_TITLE, F_TEXT, 0, 1024, 0)
     add_row(T_NOTE, K_NOTES, F_TEXT, 0, 65536, 0)
+    add_row(T_APPSECRET, K_TITLE, F_TEXT, 0, 1024, 0)
+    add_row(T_APPSECRET, K_OWNER, F_TEXT, 1, MAX_LABEL, 1)
+    add_row(T_APPSECRET, K_ATTRS, F_BYTES, 0, MAX_ATTRS, 1)
+    add_row(T_APPSECRET, K_SECRET, F_BYTES, 0, MAX_SECRET, 1)
+    add_row(T_APPSECRET, K_MIME, F_TEXT, 0, 128, 0)
     add_row(T_META, K_SCHEMA, F_UINT, 1, 65535, 1)
     add_row(T_META, K_DEVICE, F_BYTES, 1, 32, 0)
     add_row(T_META, K_LAST_EXPORT, F_UINT, 0, MAX_TIME, 0)
@@ -293,6 +307,22 @@ fn check_passkey(p: u64, n: usize, pos: usize) -> bool {
     return true
 }
 
+fn check_appsecret(p: u64, n: usize, pos: usize) -> bool {
+    var it: cborread.Item = cborread.item_zero()
+    if !field(p, n, pos, K_ATTRS, &it) {
+        return false
+    }
+    var zeros: usize = 0
+    var i: usize = 0
+    while i < it.len {
+        if rt.ld8(it.ptr, i) == 0 as u8 {
+            zeros = zeros + 1
+        }
+        i = i + 1
+    }
+    return zeros % 2 == 0 && (it.len == 0 || rt.ld8(it.ptr, it.len - 1) == 0 as u8)
+}
+
 fn check_meta(p: u64, n: usize, pos: usize) -> bool {
     var it: cborread.Item = cborread.item_zero()
     if !field(p, n, pos, K_ID, &it) {
@@ -364,6 +394,9 @@ fn validate(p: u64, n: usize, pos: usize) -> i32 {
     }
     if !deleted {
         if t == T_PASSKEY && !check_passkey(p, n, pos) {
+            return vcodes.VR_E_SCHEMA
+        }
+        if t == T_APPSECRET && !check_appsecret(p, n, pos) {
             return vcodes.VR_E_SCHEMA
         }
         if t == T_META && !check_meta(p, n, pos) {

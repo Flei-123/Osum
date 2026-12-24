@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// /proc/<pid>/fdinfo: one text file per open descriptor. libdbus (1.16) learns the pid behind a pidfd only from here.
+profile kernel
+
+import lib.kstate
+import fs.evfd
+import fs.file
+import fs.pathseg
+import fs.procfs.pfnum
+import fs.procfs.pfproc
+import fs.procfs.pfsys
+
+export { K_DIR, K_ENTRY, dir_node, nth_open, lookup, render }
+
+const K_DIR: u64 = 14
+const K_ENTRY: u64 = 15
+const NAME_MAX: u64 = 24
+const OCTAL_DIGITS_MAX: u64 = 22
+const TAB: u64 = 9
+const ZERO: u64 = 48
+
+fn dir_node(slot: u64) -> u64 {
+    return pfproc.node(K_DIR, slot, 0)
+}
+
+fn is_open(state: u64, slot: u64, fd: u64) -> bool {
+    return fd < file.MAX_FD && file.fd_of(state, slot, fd) < file.MAX_OPEN
+}
+
+// The descriptor behind directory entry `index`, its name in `out`; file.MAX_FD past the last one.
+fn nth_open(state: u64, slot: u64, index: u64, out: u64) -> u64 {
+    var seen: u64 = 0
+    var fd: u64 = 0
+    while fd < file.MAX_FD {
+        if is_open(state, slot, fd) {
+            if seen == index {
+                pfnum.num_name(state, fd, out)
+                return fd
+            }
+            seen = seen + 1
+        }
+        fd = fd + 1
+    }
+    return fd
+}
+
+fn lookup(state: u64, path: u64, at: u64, slot: u64) -> u64 {
+    var seg: [u8; 24] = [0 as u8; 24]
+    pathseg.segment(path, at, (&seg[0]) as u64, NAME_MAX)
+    if kstate.get8((&seg[0]) as u64) == 0 {
+        return dir_node(slot)
+    }
+    let fd: u64 = pfsys.to_num((&seg[0]) as u64)
+    if !is_open(state, slot, fd) {
+        return 0
+    }
+    return pfproc.node(K_ENTRY, slot, fd)
+}
+
+// With a leading zero, as Linux prints the open flags.
+fn w_octal(state: u64, at: u64, v: u64) -> u64 {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var x: u64 = v
+    while x > 0 && n < OCTAL_DIGITS_MAX {
+        digits[n as usize] = (ZERO + (x & 7)) as u8
+        x = x >> 3
+        n = n + 1
+    }
+    var p: u64 = pfproc.w_ch(state, at, ZERO)
+    while n > 0 {
+        n = n - 1
+        p = pfproc.w_ch(state, p, digits[n as usize] as u64)
+    }
+    return p
+}
+
+fn w_key(state: u64, at: u64, key: u64) -> u64 {
+    return pfproc.w_ch(state, pfproc.w_str(state, at, key), TAB)
+}
+
+// "-1" once the process is gone: a stale number must not pass for a living process.
+fn w_pid(state: u64, at: u64, key: u64, of: u64) -> u64 {
+    var gone: [u8; 3] = "-1\0"
+    let p: u64 = w_key(state, at, key)
+    if evfd.pidfd_gone(state, of) {
+        return pfproc.w_nl(state, pfproc.w_str(state, p, (&gone[0]) as u64))
+    }
+    return pfproc.w_nl(state, pfproc.w_num(state, p, evfd.pidfd_pid(state, of)))
+}
+
+fn render(state: u64, slot: u64, fd: u64) -> u64 {
+    var k_pos: [u8; 5] = "pos:\0"
+    var k_flags: [u8; 7] = "flags:\0"
+    var k_pid: [u8; 5] = "Pid:\0"
+    var k_nspid: [u8; 7] = "NSpid:\0"
+    if !is_open(state, slot, fd) {
+        return 0
+    }
+    let of: u64 = file.fd_of(state, slot, fd)
+    let kind: u64 = file.open_kind(state, of)
+    // Only a file keeps its position in this field; the other kinds use it for their own purposes.
+    let pos: u64 = if kind == file.K_FILE { file.open_off(state, of) } else { 0 }
+    var p: u64 = pfproc.w_nl(state, pfproc.w_num(state, w_key(state, 0, (&k_pos[0]) as u64), pos))
+    p = pfproc.w_nl(state, w_octal(state, w_key(state, p, (&k_flags[0]) as u64), file.open_flags(state, of)))
+    if kind == file.K_PIDFD {
+        p = w_pid(state, p, (&k_pid[0]) as u64, of)
+        p = w_pid(state, p, (&k_nspid[0]) as u64, of)
+    }
+    return p
+}

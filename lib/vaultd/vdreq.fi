@@ -9,6 +9,8 @@ import vaultd.vdrate
 import vaultd.vdreply
 import vaultd.vdops
 import vaultd.vdpinslot
+import vaultd.vdapp
+import vaultd.vdbroker
 
 export { handle, REQ_MAX }
 
@@ -38,13 +40,15 @@ fn state_word(st: u64) -> str {
     return "none"
 }
 
-fn op_status(d: *mut vdctx.Daemon, sp: *mut vdsess.Session, dir: str, out: *mut rt.Buf) {
+fn op_status(d: *mut vdctx.Daemon, sp: *mut vdsess.Session, dir: str, class: u64, out: *mut rt.Buf) {
     let st: u64 = vdsess.vault_status(sp, dir)
     vdreply.ok(out)
     vdwire.put_kv(out, "state", state_word(st))
     var slot: bool = false
     if st == vdsess.S_OPEN {
-        vdops.op_status_counts(sp, out)
+        if class == vdpolicy.CL_USER || class == vdpolicy.CL_CERTUS {
+            vdops.op_status_counts(sp, out)
+        }
         slot = vdpinslot.open_has_slot(sp)
     }
     if st == vdsess.S_LOCKED {
@@ -175,11 +179,6 @@ fn needs_open(op: u64) -> bool {
 
 fn run_op(d: *mut vdctx.Daemon, sp: *mut vdsess.Session, user: str, op: u64, req: str,
     c: *mut vdctx.Ctx, confirm: fn(u64, u64, u64, u64) -> u64, out: *mut rt.Buf) {
-    let dir: str = vdsess.user_dir((*d).root, user)
-    if op == vdpolicy.OP_STATUS {
-        op_status(d, sp, dir, out)
-        return
-    }
     if op == vdpolicy.OP_CREATE {
         op_create(d, sp, user, req, c, out)
         return
@@ -249,8 +248,24 @@ fn handle(d: *mut vdctx.Daemon, c: *mut vdctx.Ctx, uid: u64, label: str, req: st
         vdreply.fail(out, "denied")
         return
     }
+    var owner: rt.Buf = rt.buf_new()
+    var requester: str = label
+    if vdbroker.is_app_op(op) {
+        if !vdwire.text_get(req, "owner", &owner) || !vdapp.owner_ok(rt.buf_str(&owner)) {
+            rt.buf_free(&owner)
+            vdreply.fail(out, "arg")
+            return
+        }
+        requester = rt.buf_str(&owner)
+    }
+    serve(d, c, uid, class, op, requester, req, out, confirm)
+    rt.buf_free(&owner)
+}
+
+fn serve(d: *mut vdctx.Daemon, c: *mut vdctx.Ctx, uid: u64, class: u64, op: u64, requester: str, req: str,
+    out: *mut rt.Buf, confirm: fn(u64, u64, u64, u64) -> u64) {
     if vdpolicy.is_secret(op)
-        && !vdrate.limiter_take(&(*d).lim, vdrate.key_of(uid, label), (*c).ticks) {
+        && !vdrate.limiter_take(&(*d).lim, vdrate.key_of(uid, requester), (*c).ticks) {
         vdreply.fail(out, "rate")
         return
     }
@@ -261,6 +276,14 @@ fn handle(d: *mut vdctx.Daemon, c: *mut vdctx.Ctx, uid: u64, label: str, req: st
     }
     var name: rt.Buf = rt.buf_new()
     vdctx.user_name(uid, &name)
-    run_op(d, &(*d).users[at].s, rt.buf_str(&name), op, req, c, confirm, out)
+    let sp: *mut vdsess.Session = &(*d).users[at].s
+    let user: str = rt.buf_str(&name)
+    if op == vdpolicy.OP_STATUS {
+        op_status(d, sp, vdsess.user_dir((*d).root, user), class, out)
+    } else if vdbroker.is_app_op(op) {
+        vdbroker.run(d, sp, user, requester, op, req, c, out)
+    } else {
+        run_op(d, sp, user, op, req, c, confirm, out)
+    }
     rt.buf_free(&name)
 }

@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.Secret.Item. A foreign or unknown id is the same "no such object": vaultd checks the owner.
+profile app
+
+import std.rt
+import dbus.conn
+import dbus.message
+import dbus.wire
+import secretd.collection
+import secretd.item
+import secretd.names
+import secretd.replies
+import secretd.vault
+
+export { handle }
+
+fn get_secret(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64, id: u64) {
+    var it: item.Item = item.new()
+    let code: u64 = vault.load(owner, id, &it)
+    if code == vault.OK {
+        rt.buf_clear(out)
+        replies.secret(out, &it)
+        conn.reply(c, m, "(oayays)\0".p as u64, out)
+    } else {
+        replies.fail(c, m, code)
+    }
+    item.release(&it)
+}
+
+fn set_secret(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64, id: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    var fields: rt.Buf = rt.buf_new()
+    var same: rt.Buf = rt.buf_new()
+    let good: bool = collection.read_secret(&r, &fields)
+    let code: u64 = if good { vault.store(owner, id, false, &fields, &same) } else { vault.FAILED }
+    if !good {
+        replies.invalid(c, m)
+    } else if code != vault.OK {
+        replies.fail(c, m, code)
+    } else {
+        replies.empty(c, m, out)
+    }
+    vault.free_buffer(&fields)
+    rt.buf_free(&same)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) -> bool {
+    let id: u64 = names.item_id((*m).path)
+    if id == 0 {
+        return false
+    }
+    if names.is((*m).member, "GetSecret\0") {
+        get_secret(c, m, out, owner, id)
+    } else if names.is((*m).member, "SetSecret\0") {
+        set_secret(c, m, out, owner, id)
+    } else if names.is((*m).member, "Delete\0") {
+        let code: u64 = vault.remove(owner, id)
+        if code == vault.OK {
+            replies.paths(c, m, out, names.NO_OBJECT.p as u64, 0)
+        } else {
+            replies.fail(c, m, code)
+        }
+    } else {
+        return false
+    }
+    return true
+}

@@ -11,7 +11,7 @@ import libc.text
 import dbus.wire
 import dbus.message
 
-export { Conn, open, fill, next, consume, call, reply, reply_error, signal, hello, add_match, request_name }
+export { Conn, open, turn, from_bus, peer_pid, bus_query, call, reply, reply_error, signal, hello, add_match, request_name }
 
 const AF_UNIX: u64 = 1
 const SOCK_STREAM: u64 = 1
@@ -21,6 +21,10 @@ const READ_CHUNK: u64 = 4096
 const LINE_CAP: u64 = 256
 const NEWLINE: u64 = 10
 const NAME_FLAG_DO_NOT_QUEUE: u64 = 4
+
+const SOL_SOCKET: u64 = 1
+const SO_PEERCRED: u64 = 17
+const UCRED_BYTES: u64 = 12
 
 struct Conn {
     fd: u64,
@@ -159,6 +163,37 @@ fn consume(c: *mut Conn) {
     (*c).frame = 0
 }
 
+// Reads once and hands every complete message to `handler`; false = the bus is gone or the handler gave up.
+fn turn(c: *mut Conn, handler: fn(*mut message.Message) -> bool) -> bool {
+    if !fill(c) {
+        return false
+    }
+    var m: message.Message = message.empty()
+    var broken: bool = false
+    var alive: bool = true
+    while alive && next(c, &m, &broken) {
+        alive = handler(&m)
+        consume(c)
+        m = message.empty()
+    }
+    return alive && !broken
+}
+
+// The bus itself fills in the sender, so no other client can pass for it.
+fn from_bus(m: *mut message.Message) -> bool {
+    var name: [u8; 21] = "org.freedesktop.DBus\0"
+    return (*m).sender != 0 && text.equal((*m).sender, (&name[0 as usize]) as u64)
+}
+
+// The process that listens at the other end, as the kernel recorded it; 0 = unknown.
+fn peer_pid(c: *mut Conn) -> u64 {
+    var cred: [u32; 3] = [0 as u32; 3]
+    var size: [u32; 1] = [12 as u32; 1]
+    let at: u64 = (&cred[0 as usize]) as u64
+    let r: u64 = errno.check(kcall.sys5(kcall.SYS_GETSOCKOPT, (*c).fd, SOL_SOCKET, SO_PEERCRED, at, (&size[0 as usize]) as u64))
+    return if errno.failed(r) || size[0] as u64 != UCRED_BYTES { 0 } else { cred[0] as u64 }
+}
+
 fn transmit(c: *mut Conn, h: *mut message.Header, body: *mut rt.Buf) -> u64 {
     (*c).serial = (*c).serial + 1
     (*h).serial = (*c).serial
@@ -232,10 +267,15 @@ fn hello(c: *mut Conn) -> u64 {
 // Asks the bus to route signals matching `rule` to this connection.
 fn add_match(c: *mut Conn, rule: u64) {
     var member: [u8; 9] = "AddMatch\0"
+    let _serial: u64 = bus_query(c, (&member[0 as usize]) as u64, rule)
+}
+
+// A method of the bus with one string argument; returns the serial of the call.
+fn bus_query(c: *mut Conn, member: u64, argument: u64) -> u64 {
     var sig: [u8; 2] = "s\0"
     rt.buf_clear(&(*c).scratch)
-    wire.put_string(&(*c).scratch, rule)
-    let _serial: u64 = bus_call(c, (&member[0 as usize]) as u64, (&sig[0 as usize]) as u64, &(*c).scratch)
+    wire.put_string(&(*c).scratch, argument)
+    return bus_call(c, member, (&sig[0 as usize]) as u64, &(*c).scratch)
 }
 
 fn request_name(c: *mut Conn, name: u64) -> u64 {

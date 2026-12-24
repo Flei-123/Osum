@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The origin label of a foreign (Linux ABI) program: "compat:<short name>.<16 hex digits>".
+// The digits are a hash of the program's resolved path. The short name is only there for people; the hash is what
+// makes two programs with the same file name different identities (vaultd keeps app secrets per label).
+profile kernel
+
+import crypto.blake2s
+import fs.fs
+import lib.kstate
+import libc.octets
+
+export { write }
+
+const PREFIX_LEN: u64 = 7
+const NAME_SHOWN: u64 = 7
+const HASH_BYTES: u64 = 8
+const PATH_CAP: u64 = 256
+const UNDERSCORE: u64 = 95
+const DOT: u64 = 46
+const SLASH: u64 = 47
+
+fn is_name_char(c: u64) -> bool {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == UNDERSCORE
+}
+
+fn hex_digit(v: u64) -> u64 {
+    return if v < 10 { 48 + v } else { 87 + v }
+}
+
+fn base_name(path: u64) -> u64 {
+    var base: u64 = path
+    var i: u64 = 0
+    while kstate.get8(path + i) != 0 {
+        if kstate.get8(path + i) == SLASH {
+            base = path + i + 1
+        }
+        i = i + 1
+    }
+    return base
+}
+
+// `out` holds origin.LEN octets: 7 + 7 + 1 + 16 and the zero.
+fn put(out: u64, resolved: u64) {
+    var prefix: [u8; 8] = "compat:\0"
+    var n: u64 = 0
+    while n < PREFIX_LEN {
+        kstate.set8(out + n, prefix[n as usize])
+        n = n + 1
+    }
+    let base: u64 = base_name(resolved)
+    var i: u64 = 0
+    while i < NAME_SHOWN && kstate.get8(base + i) != 0 {
+        let c: u64 = kstate.get8(base + i)
+        kstate.set8(out + n, (if is_name_char(c) { c } else { UNDERSCORE }) as u8)
+        n = n + 1
+        i = i + 1
+    }
+    kstate.set8(out + n, DOT as u8)
+    n = n + 1
+    // Not SHA-256: its SHA-NI path would clobber the XMM registers of the program that called spawn.
+    var digest: [u8; 32] = [0 as u8; 32]
+    let _done: bool = blake2s.blake2s(resolved, octets.cstr_len(resolved) as usize, (&digest[0]) as u64)
+    i = 0
+    while i < HASH_BYTES {
+        let b: u64 = digest[i as usize] as u64
+        kstate.set8(out + n, hex_digit(b >> 4) as u8)
+        kstate.set8(out + n + 1, hex_digit(b & 15) as u8)
+        n = n + 2
+        i = i + 1
+    }
+    kstate.set8(out + n, 0 as u8)
+}
+
+// Links are resolved first, so every way to start a program gives the same label.
+fn write(state: u64, path: u64, out: u64) {
+    var resolved: [u8; 256] = [0 as u8; 256]
+    let r: u64 = (&resolved[0]) as u64
+    if fs.real_path(state, path, r, PATH_CAP) == 0 {
+        put(out, path)
+    } else {
+        put(out, r)
+    }
+}

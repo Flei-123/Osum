@@ -1,0 +1,311 @@
+import std.rt
+import std.testkit
+import vaultd.vdask
+import vaultd.vdctx
+import vaultd.vdwire
+import req_helper
+
+const UID: u64 = 1000
+const BROKER: str = "service:secrets"
+const APP_A: str = "compat:chat.0011223344556677"
+const APP_B: str = "compat:chat.8899aabbccddeeff"
+
+static mut prompts: u64 = 0
+static mut answer: u64 = 0
+static mut typed: [u8; 32] = [0 as u8; 32]
+static mut typed_n: usize = 0
+
+fn set_typed(s: str) {
+    typed_n = s.n
+    rt.mem_copy((&typed[0]) as u64, s.p as u64, s.n)
+}
+
+fn fake_prompt(owner: u64, owner_n: u64, kind: u64, secret_out: u64) -> u64 {
+    prompts = prompts + 1
+    let out: *mut rt.Buf = secret_out as *mut rt.Buf
+    rt.buf_push_bytes(out, (&typed[0]) as u64, typed_n)
+    return answer
+}
+
+fn app_rq(op: str, owner: str) -> req_helper.Rq {
+    var r: req_helper.Rq = req_helper.rq_new(op)
+    req_helper.rq_txt(&r, "owner", owner)
+    return r
+}
+
+fn as_broker(d: *mut vdctx.Daemon, r: *mut req_helper.Rq, out: *mut rt.Buf) {
+    req_helper.rq_send(d, UID, BROKER, r, req_helper.tick(1), out)
+}
+
+fn upload(d: *mut vdctx.Daemon, owner: str, text: str) {
+    var out: rt.Buf = rt.buf_new()
+    var at: usize = 0
+    while at == 0 || at < text.n {
+        var n: usize = text.n - at
+        if n > 700 {
+            n = 700
+        }
+        var r: req_helper.Rq = app_rq("apppart", owner)
+        vdwire.put_num(&r.b, "at", at as u64)
+        req_helper.rq_hex(&r, "data", str { p: (text.p as u64 + at as u64) as *u8, n: n })
+        as_broker(d, &r, &out)
+        testkit.assert_true(req_helper.ok_of(&out), "part accepted")
+        at = at + n
+    }
+}
+
+fn hex_line(b: *mut rt.Buf, key: str, value: str) {
+    vdwire.put_text(b, key)
+    rt.buf_push(b, 61 as u8)
+    vdwire.put_hex(b, value.p as u64, value.n)
+    vdwire.nl(b)
+}
+
+fn put(d: *mut vdctx.Daemon, owner: str, attrs: str, secret: str, replace: str, id: *mut rt.Buf, out: *mut rt.Buf) {
+    var text: rt.Buf = rt.buf_new()
+    hex_line(&text, "label", "Token")
+    hex_line(&text, "attrs", attrs)
+    hex_line(&text, "secret", secret)
+    upload(d, owner, rt.buf_str(&text))
+    var r: req_helper.Rq = app_rq("appput", owner)
+    req_helper.rq_txt(&r, "replace", replace)
+    as_broker(d, &r, out)
+    rt.buf_clear(id)
+    vdwire.text_get(rt.buf_str(out), "id", id)
+}
+
+fn find(d: *mut vdctx.Daemon, owner: str, attrs: str, out: *mut rt.Buf) {
+    var text: rt.Buf = rt.buf_new()
+    hex_line(&text, "attrs", attrs)
+    upload(d, owner, rt.buf_str(&text))
+    var r: req_helper.Rq = app_rq("appfind", owner)
+    as_broker(d, &r, out)
+}
+
+fn by_id(d: *mut vdctx.Daemon, op: str, owner: str, id: *mut rt.Buf, out: *mut rt.Buf) {
+    var r: req_helper.Rq = app_rq(op, owner)
+    req_helper.rq_txt(&r, "id", rt.buf_str(id))
+    as_broker(d, &r, out)
+}
+
+fn read_all(d: *mut vdctx.Daemon, owner: str, id: *mut rt.Buf, text: *mut rt.Buf) {
+    var total: u64 = 1
+    while (rt.buf_len(text) as u64) < total {
+        var out: rt.Buf = rt.buf_new()
+        var r: req_helper.Rq = app_rq("appread", owner)
+        req_helper.rq_txt(&r, "id", rt.buf_str(id))
+        vdwire.put_num(&r.b, "from", rt.buf_len(text) as u64)
+        as_broker(d, &r, &out)
+        testkit.assert_true(req_helper.ok_of(&out), "page read")
+        total = vdwire.num_get(rt.buf_str(&out), "total", 0)
+        testkit.assert_true(vdwire.hex_get(rt.buf_str(&out), "data", text), "page data")
+    }
+}
+
+fn open_vault(d: *mut vdctx.Daemon, out: *mut rt.Buf) {
+    vdctx.set_prompt(d, fake_prompt)
+    req_helper.create(d, UID, out)
+    testkit.assert_true(req_helper.ok_of(out), "vault created")
+}
+
+fn run_an_app_keeps_and_reads_its_own_items(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    var id: rt.Buf = rt.buf_new()
+    put(&d, APP_A, "app\0chat\0", "first", "1", &id, &out)
+    testkit.assert_true(req_helper.ok_of(&out), "stored")
+    find(&d, APP_A, "app\0chat\0", &out)
+    testkit.assert_true(req_helper.contains2(&out, rt.buf_str(&id)), "found")
+    var text: rt.Buf = rt.buf_new()
+    read_all(&d, APP_A, &id, &text)
+    testkit.assert_true(req_helper.contains2(&text, "secret=6669727374"), "secret comes back")
+    var again: rt.Buf = rt.buf_new()
+    put(&d, APP_A, "app\0chat\0", "second", "1", &again, &out)
+    testkit.assert_eq_str(rt.buf_str(&again), rt.buf_str(&id))
+    put(&d, APP_A, "app\0chat\0", "third", "0", &again, &out)
+    testkit.assert_true(rt.buf_str(&again) != rt.buf_str(&id), "without replace a new item")
+    by_id(&d, "appdelete", APP_A, &id, &out)
+    testkit.assert_true(req_helper.ok_of(&out), "deleted")
+    by_id(&d, "appread", APP_A, &id, &out)
+    testkit.assert_true(req_helper.err_is(&out, "notfound"), "gone")
+}
+
+#[test]
+fn an_app_keeps_and_reads_its_own_items() {
+    testkit.with_dir(run_an_app_keeps_and_reads_its_own_items, 0)
+}
+
+fn run_a_long_secret_survives_the_paging(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    var secret: rt.Buf = rt.buf_new()
+    var hex: rt.Buf = rt.buf_new()
+    var i: usize = 0
+    while i < 16384 {
+        rt.buf_push(&secret, (i % 251) as u8)
+        i = i + 1
+    }
+    vdwire.put_hex(&hex, rt.buf_ptr(&secret), rt.buf_len(&secret))
+    var id: rt.Buf = rt.buf_new()
+    put(&d, APP_A, "", rt.buf_str(&secret), "0", &id, &out)
+    testkit.assert_true(req_helper.ok_of(&out), "16 KiB stored")
+    var text: rt.Buf = rt.buf_new()
+    read_all(&d, APP_A, &id, &text)
+    testkit.assert_true(req_helper.contains2(&text, rt.buf_str(&hex)), "16 KiB read back")
+}
+
+#[test]
+fn a_long_secret_survives_the_paging() {
+    testkit.with_dir(run_a_long_secret_survives_the_paging, 0)
+}
+
+fn run_another_app_gets_nothing(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    var id: rt.Buf = rt.buf_new()
+    var other: rt.Buf = rt.buf_new()
+    put(&d, APP_A, "app\0chat\0", "a-secret", "1", &id, &out)
+    find(&d, APP_B, "app\0chat\0", &out)
+    testkit.assert_true(!req_helper.contains2(&out, "item="), "B finds nothing with A's attributes")
+    find(&d, APP_B, "", &out)
+    testkit.assert_true(!req_helper.contains2(&out, "item="), "B finds nothing at all")
+    by_id(&d, "appread", APP_B, &id, &out)
+    testkit.assert_true(req_helper.err_is(&out, "notfound"), "B cannot read A's id")
+    by_id(&d, "appdelete", APP_B, &id, &out)
+    testkit.assert_true(req_helper.err_is(&out, "notfound"), "B cannot delete A's id")
+    by_id(&d, "appput", APP_B, &id, &out)
+    testkit.assert_true(req_helper.err_is(&out, "notfound"), "B cannot change A's id")
+    put(&d, APP_B, "app\0chat\0", "b-secret", "1", &other, &out)
+    testkit.assert_true(rt.buf_str(&other) != rt.buf_str(&id), "replace never takes A's item")
+    var text: rt.Buf = rt.buf_new()
+    read_all(&d, APP_A, &id, &text)
+    testkit.assert_true(req_helper.contains2(&text, "secret=612d736563726574"), "A's secret is untouched")
+}
+
+#[test]
+fn another_app_gets_nothing() {
+    testkit.with_dir(run_another_app_gets_nothing, 0)
+}
+
+fn run_the_broker_reaches_nothing_else(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    req_helper.put_login(&d, UID, "Bank", "https://bank.example", "alice", "alice-pass", &out)
+    let ops: [str; 7] = ["list", "find", "put", "delete", "reveal", "passwd", "recovery"]
+    var i: usize = 0
+    while i < 7 {
+        var r: req_helper.Rq = req_helper.rq_new(ops[i])
+        as_broker(&d, &r, &out)
+        testkit.assert_true(req_helper.err_is(&out, "denied"), ops[i])
+        i = i + 1
+    }
+    find(&d, APP_A, "", &out)
+    testkit.assert_true(!req_helper.contains2(&out, "item="), "a login is no app item")
+}
+
+#[test]
+fn the_broker_reaches_nothing_else() {
+    testkit.with_dir(run_the_broker_reaches_nothing_else, 0)
+}
+
+fn run_only_the_broker_may_name_an_owner(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    let labels: [str; 5] = ["", "app:certus", APP_A, "jarvis", "service:other"]
+    var i: usize = 0
+    while i < 5 {
+        var r: req_helper.Rq = app_rq("appfind", APP_A)
+        req_helper.rq_send(&d, UID, labels[i], &r, req_helper.tick(1), &out)
+        testkit.assert_true(req_helper.err_is(&out, "denied"), labels[i])
+        i = i + 1
+    }
+    var bad: req_helper.Rq = app_rq("appfind", "jarvis")
+    as_broker(&d, &bad, &out)
+    testkit.assert_true(req_helper.err_is(&out, "arg"), "only app labels own items")
+}
+
+#[test]
+fn only_the_broker_may_name_an_owner() {
+    testkit.with_dir(run_only_the_broker_may_name_an_owner, 0)
+}
+
+fn run_a_foreign_caller_sees_no_counts(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    let labels: [str; 2] = [APP_A, BROKER]
+    var i: usize = 0
+    while i < 2 {
+        var r: req_helper.Rq = req_helper.rq_new("status")
+        req_helper.rq_send(&d, UID, labels[i], &r, req_helper.tick(1), &out)
+        testkit.assert_true(req_helper.contains2(&out, "state=open"), "state")
+        testkit.assert_true(!req_helper.contains2(&out, "logins=") && !req_helper.contains2(&out, "passkeys=")
+            && !req_helper.contains2(&out, "revision="), "no counts")
+        i = i + 1
+    }
+}
+
+#[test]
+fn a_foreign_caller_sees_no_counts() {
+    testkit.with_dir(run_a_foreign_caller_sees_no_counts, 0)
+}
+
+fn run_a_locked_vault_gives_nothing_and_asks_once(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    var id: rt.Buf = rt.buf_new()
+    put(&d, APP_A, "app\0chat\0", "a-secret", "1", &id, &out)
+    req_helper.simple(&d, UID, "", "lock", &out)
+    by_id(&d, "appread", APP_A, &id, &out)
+    testkit.assert_true(req_helper.err_is(&out, "locked"), "read while locked")
+    prompts = 0
+    answer = vdask.ANSWER_DENY
+    var r1: req_helper.Rq = app_rq("appunlock", APP_A)
+    as_broker(&d, &r1, &out)
+    testkit.assert_true(req_helper.err_is(&out, "declined"), "cancelled")
+    testkit.assert_eq_i64(prompts as i64, 1)
+    by_id(&d, "appread", APP_A, &id, &out)
+    testkit.assert_true(req_helper.err_is(&out, "locked"), "still locked after a cancel")
+    answer = vdask.ANSWER_ALLOW
+    set_typed("wrong password")
+    var r2: req_helper.Rq = app_rq("appunlock", APP_A)
+    as_broker(&d, &r2, &out)
+    testkit.assert_true(!req_helper.ok_of(&out), "wrong password")
+    testkit.assert_eq_i64(prompts as i64, 4)
+}
+
+#[test]
+fn a_locked_vault_gives_nothing_and_asks_once() {
+    testkit.with_dir(run_a_locked_vault_gives_nothing_and_asks_once, 0)
+}
+
+fn run_the_right_password_opens_it(root: str, ctx: u64) {
+    var d: vdctx.Daemon = req_helper.daemon(root)
+    var out: rt.Buf = rt.buf_new()
+    open_vault(&d, &out)
+    var id: rt.Buf = rt.buf_new()
+    put(&d, APP_A, "app\0chat\0", "a-secret", "1", &id, &out)
+    req_helper.simple(&d, UID, "", "lock", &out)
+    prompts = 0
+    answer = vdask.ANSWER_ALLOW
+    set_typed("correct horse")
+    var r: req_helper.Rq = app_rq("appunlock", APP_A)
+    as_broker(&d, &r, &out)
+    testkit.assert_true(req_helper.ok_of(&out), "unlocked")
+    by_id(&d, "appread", APP_A, &id, &out)
+    testkit.assert_true(req_helper.ok_of(&out), "read after the unlock")
+    var again: req_helper.Rq = app_rq("appunlock", APP_B)
+    as_broker(&d, &again, &out)
+    testkit.assert_eq_i64(prompts as i64, 1)
+}
+
+#[test]
+fn the_right_password_opens_it() {
+    testkit.with_dir(run_the_right_password_opens_it, 0)
+}

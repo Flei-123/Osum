@@ -4,6 +4,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
@@ -48,6 +49,35 @@ static void pair_check(void)
     CHECK("pair_short_buffer_truncates", r == 0 && l == 4 && c.pid == getpid(), "r=%d l=%u pid=%d errno=%d", r, (unsigned)l, c.pid, errno);
     close(sv[0]);
     close(sv[1]);
+}
+
+// The value of the "Pid:" line of a descriptor in /proc/self/fdinfo; -2 = no such file or line.
+static int fdinfo_pid(int fd)
+{
+    char name[64], line[128];
+    int pid = -2;
+    snprintf(name, sizeof name, "/proc/self/fdinfo/%d", fd);
+    FILE *f = fopen(name, "r");
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, "Pid:", 4)) pid = atoi(line + 4);
+    if (f) fclose(f);
+    return pid;
+}
+
+static void fdinfo_check(void)
+{
+    int sv[2];
+    int ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
+    CHECK("fdinfo_no_pid_line", ok && fdinfo_pid(sv[0]) == -2, "pid=%d", ok ? fdinfo_pid(sv[0]) : 0);
+    if (ok) close(sv[0]), close(sv[1]);
+    pid_t child = fork();
+    if (child == 0) for (;;) pause();
+    int pfd = syscall(SYS_pidfd_open, child, 0);
+    CHECK("fdinfo_pid", pfd >= 0 && fdinfo_pid(pfd) == child, "pid=%d child=%d", fdinfo_pid(pfd), child);
+    kill(child, SIGKILL);
+    waitpid(child, 0, 0);
+    CHECK("fdinfo_pid_gone", fdinfo_pid(pfd) == -1, "pid=%d", fdinfo_pid(pfd));
+    if (pfd >= 0) close(pfd);
 }
 
 static void listener_check(void)
@@ -400,6 +430,7 @@ static void passcred_check(void)
 int main(void)
 {
     pair_check();
+    fdinfo_check();
     listener_check();
     fork_check();
     eof_check();

@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+import std.rt
+import vaultd.vdapp
+import vaultd.vdask
+import vaultd.vdctx
+import vaultd.vdhooks
+import vaultd.vdpinslot
+import vaultd.vdpolicy
+import vaultd.vdreply
+import vaultd.vdsess
+
+export { is_app_op, run, TRIES_MAX }
+
+const TRIES_MAX: u64 = 3
+const PIN_LEN_MIN: usize = 4
+const PASSWORD_LEN_MIN: usize = 8
+
+fn is_app_op(op: u64) -> bool {
+    return op >= vdpolicy.OP_APPPART && op <= vdpolicy.OP_APPUNLOCK
+}
+
+fn looks_like_pin(secret: str) -> bool {
+    var i: usize = 0
+    while i < secret.n {
+        let c: u8 = rt.ld8(secret.p as u64, i)
+        if c < 48 as u8 || c > 57 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return secret.n >= PIN_LEN_MIN && secret.n < PASSWORD_LEN_MIN
+}
+
+fn open_with(d: *mut vdctx.Daemon, sp: *mut vdsess.Session, user: str, secret: str, create: bool,
+    c: *mut vdctx.Ctx) -> i32 {
+    let p: u64 = secret.p as u64
+    if create {
+        return vdsess.create_vault(sp, (*d).root, user, p, secret.n, &(*d).kdf, (*c).now_s)
+    }
+    if looks_like_pin(secret) && (*d).hooks.tpm_ready && vdpinslot.locked_has_slot(vdsess.user_dir((*d).root, user)) {
+        return vdpinslot.unlock_pin(sp, &(*d).hooks, (*d).root, user, p, secret.n, (*c).now_s, false)
+    }
+    return vdsess.unlock_pw(sp, (*d).root, user, p, secret.n, &(*d).kdf, (*c).now_s, (*c).now_ms, false)
+}
+
+fn op_unlock(d: *mut vdctx.Daemon, sp: *mut vdsess.Session, user: str, owner: str, c: *mut vdctx.Ctx,
+    out: *mut rt.Buf) {
+    let state: u64 = vdsess.vault_status(sp, vdsess.user_dir((*d).root, user))
+    if state == vdsess.S_OPEN {
+        vdreply.ok(out)
+        return
+    }
+    let create: bool = state == vdsess.S_NONE
+    var kind: u64 = if create { vdhooks.ASK_CREATE } else { vdhooks.ASK_UNLOCK }
+    var tries: u64 = 0
+    var rc: i32 = vdsess.R_BAD
+    while tries < TRIES_MAX && (rc == vdsess.R_BAD || rc == vdsess.R_SHORT) {
+        var secret: rt.Buf = rt.buf_new()
+        let answer: u64 = (*d).hooks.ask_secret(owner.p as u64, owner.n as u64, kind, (&secret) as u64)
+        if answer == vdask.ANSWER_ALLOW {
+            rc = open_with(d, sp, user, rt.buf_str(&secret), create, c)
+        }
+        vdsess.wipe_buf(&secret)
+        if answer != vdask.ANSWER_ALLOW {
+            vdreply.fail(out, vdask.deny_code(answer))
+            return
+        }
+        kind = if create { vdhooks.ASK_CREATE_AGAIN } else { vdhooks.ASK_UNLOCK_AGAIN }
+        tries = tries + 1
+    }
+    if rc != vdsess.R_OK {
+        vdreply.fail_rc(out, rc, (*sp).wait)
+        return
+    }
+    vdreply.ok(out)
+}
+
+fn run(d: *mut vdctx.Daemon, sp: *mut vdsess.Session, user: str, owner: str, op: u64, req: str,
+    c: *mut vdctx.Ctx, out: *mut rt.Buf) {
+    if op == vdpolicy.OP_APPUNLOCK {
+        op_unlock(d, sp, user, owner, c, out)
+        return
+    }
+    if (*sp).open == 0 {
+        vdreply.fail(out, "locked")
+        return
+    }
+    if op == vdpolicy.OP_APPPART {
+        vdapp.op_part(sp, req, out)
+    }
+    if op == vdpolicy.OP_APPFIND {
+        vdapp.op_find(sp, owner, req, out)
+    }
+    if op == vdpolicy.OP_APPREAD {
+        vdapp.op_read(sp, owner, req, out)
+    }
+    if op == vdpolicy.OP_APPPUT {
+        vdapp.op_put(sp, (*d).root, user, owner, req, (*c).now_ms, out)
+    }
+    if op == vdpolicy.OP_APPDELETE {
+        vdapp.op_delete(sp, (*d).root, user, owner, req, (*c).now_ms, out)
+    }
+}

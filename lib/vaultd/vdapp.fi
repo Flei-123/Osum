@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MPL-2.0
+import std.rt
+import vault.vappsec
+import vault.vcodes
+import vault.vlayout
+import vault.vrand
+import vault.vrecord
+import vault.vstore
+import vaultd.vdreply
+import vaultd.vdsess
+import vaultd.vdwire
+
+export { op_part, op_find, op_read, op_put, op_delete, owner_ok, UPLOAD_MAX, ITEMS_MAX }
+
+const UPLOAD_MAX: usize = 65536
+const ITEMS_MAX: usize = 512
+const READ_BYTES: usize = 500
+const OWNER_COMPAT: str = "compat:"
+const OWNER_APP: str = "app:"
+
+fn starts_with(s: str, head: str) -> bool {
+    return s.n > head.n && rt.mem_eq(s.p as u64, head.p as u64, head.n)
+}
+
+fn owner_ok(owner: str) -> bool {
+    return starts_with(owner, OWNER_COMPAT) || starts_with(owner, OWNER_APP)
+}
+
+fn op_part(s: *mut vdsess.Session, req: str, out: *mut rt.Buf) {
+    let at: usize = vdwire.num_get(req, "at", 0) as usize
+    if at == 0 {
+        vdsess.wipe_upload(s)
+    }
+    if at != rt.buf_len(&(*s).upload) {
+        vdreply.fail(out, "arg")
+        return
+    }
+    if !vdwire.hex_get(req, "data", &(*s).upload) {
+        vdsess.wipe_upload(s)
+        vdreply.fail(out, "arg")
+        return
+    }
+    if rt.buf_len(&(*s).upload) > UPLOAD_MAX {
+        vdsess.wipe_upload(s)
+        vdreply.fail(out, "limit")
+        return
+    }
+    vdreply.ok(out)
+}
+
+fn op_find(s: *mut vdsess.Session, owner: str, req: str, out: *mut rt.Buf) {
+    var query: rt.Buf = rt.buf_new()
+    var it: vstore.It = vstore.it_zero()
+    let asked: str = rt.buf_str(&(*s).upload)
+    if !vdwire.hex_get(asked, "attrs", &query)
+        || !vstore.it_open(vdsess.store_ptr(s), vdsess.store_len(s), &it) {
+        vdreply.fail(out, "arg")
+    } else {
+        list_items(&it, owner, rt.buf_str(&query), vdwire.num_get(req, "from", 0), out)
+    }
+    vdsess.wipe_upload(s)
+    vdsess.wipe_buf(&query)
+}
+
+fn list_items(it: *mut vstore.It, owner: str, query: str, from: u64, out: *mut rt.Buf) {
+    var index: u64 = 0
+    vdreply.ok(out)
+    while vappsec.find_owned(it, owner, query) {
+        if index >= from {
+            if rt.buf_len(out) > vdreply.REPLY_SOFT_MAX {
+                vdwire.put_num(out, "next", index)
+                return
+            }
+            vdwire.put_text(out, "item=")
+            vdreply.id_hex(out, (*it).p, (*it).n, (*it).start)
+            vdwire.nl(out)
+        }
+        index = index + 1
+    }
+}
+
+fn put_field(out: *mut rt.Buf, key: str, value: str) {
+    vdwire.put_text(out, key)
+    rt.buf_push(out, 61 as u8)
+    vdwire.put_hex(out, value.p as u64, value.n)
+    vdwire.nl(out)
+}
+
+fn find_own(s: *mut vdsess.Session, owner: str, req: str, pos: *mut usize) -> bool {
+    var id: rt.Buf = rt.buf_new()
+    let found: bool = vdwire.hex_get(req, "id", &id) && rt.buf_len(&id) == vrecord.ID_LEN
+        && vappsec.owned(vdsess.store_ptr(s), vdsess.store_len(s), rt.buf_ptr(&id), owner, pos)
+    rt.buf_free(&id)
+    return found
+}
+
+fn item_text(item: *mut vappsec.AppSecret, text: *mut rt.Buf) {
+    vdwire.put_num(text, "created", (*item).created)
+    vdwire.put_num(text, "modified", (*item).modified)
+    put_field(text, "label", (*item).label)
+    put_field(text, "attrs", (*item).attrs)
+    put_field(text, "mime", (*item).mime)
+    put_field(text, "secret", (*item).secret)
+}
+
+fn op_read(s: *mut vdsess.Session, owner: str, req: str, out: *mut rt.Buf) {
+    var pos: usize = 0
+    if !find_own(s, owner, req, &pos) {
+        vdreply.fail(out, "notfound")
+        return
+    }
+    var item: vappsec.AppSecret = vappsec.load(vdsess.store_ptr(s), vdsess.store_len(s), pos)
+    var text: rt.Buf = rt.buf_new()
+    item_text(&item, &text)
+    let total: usize = rt.buf_len(&text)
+    let from: usize = vdwire.num_get(req, "from", 0) as usize
+    vdreply.ok(out)
+    vdwire.put_num(out, "total", total as u64)
+    if from < total {
+        let left: usize = total - from
+        vdwire.put_text(out, "data=")
+        vdwire.put_hex(out, rt.buf_ptr(&text) + from as u64, (if left > READ_BYTES { READ_BYTES } else { left }))
+        vdwire.nl(out)
+    }
+    vdsess.wipe_buf(&text)
+}
+
+struct Field {
+    given: bool,
+    value: rt.Buf,
+}
+
+struct Fields {
+    label: Field,
+    attrs: Field,
+    mime: Field,
+    secret: Field,
+}
+
+fn field_new() -> Field {
+    return Field { given: false, value: rt.buf_new() }
+}
+
+fn decode(text: str, key: str, f: *mut Field) -> bool {
+    (*f).given = vdwire.value_range_has(text, key)
+    return !(*f).given || vdwire.hex_get(text, key, &(*f).value)
+}
+
+fn decode_all(text: str, f: *mut Fields) -> bool {
+    return decode(text, "label", &(*f).label) && decode(text, "attrs", &(*f).attrs)
+        && decode(text, "mime", &(*f).mime) && decode(text, "secret", &(*f).secret)
+}
+
+fn overlay(f: *mut Field, value: *mut str) {
+    if (*f).given {
+        *value = rt.buf_str(&(*f).value)
+    }
+}
+
+fn wipe_all(f: *mut Fields) {
+    vdsess.wipe_buf(&(*f).label.value)
+    vdsess.wipe_buf(&(*f).attrs.value)
+    vdsess.wipe_buf(&(*f).mime.value)
+    vdsess.wipe_buf(&(*f).secret.value)
+}
+
+fn same_attrs(s: *mut vdsess.Session, owner: str, attrs: str, pos: *mut usize) -> bool {
+    var it: vstore.It = vstore.it_zero()
+    if !vstore.it_open(vdsess.store_ptr(s), vdsess.store_len(s), &it) {
+        return false
+    }
+    while vappsec.find_owned(&it, owner, attrs) {
+        let item: vappsec.AppSecret = vappsec.load(it.p, it.n, it.start)
+        if item.attrs.n == attrs.n {
+            *pos = it.start
+            return true
+        }
+    }
+    return false
+}
+
+fn store_item(s: *mut vdsess.Session, root: str, user: str, item: *mut vappsec.AppSecret, now_s: u64,
+    out: *mut rt.Buf) {
+    var rec: rt.Buf = rt.buf_new()
+    var next: rt.Buf = rt.buf_new()
+    var id: [u8; 16] = [0; 16]
+    rt.mem_copy((&id[0]) as u64, (*item).id, vrecord.ID_LEN)
+    var rc: i32 = vappsec.appsecret_new(&rec, item)
+    if rc == vcodes.VR_OK {
+        rc = vstore.store_put(vdsess.store_ptr(s), vdsess.store_len(s), rt.buf_ptr(&rec), rt.buf_len(&rec), &next)
+    }
+    if rc != vcodes.VR_OK {
+        vdreply.fail_store(out, rc)
+    } else {
+        let src: i32 = vdsess.save_store(s, root, user, &next, now_s)
+        if src != vdsess.R_OK {
+            vdreply.fail_rc(out, src, 0)
+        } else {
+            vdreply.ok(out)
+            vdwire.put_text(out, "id=")
+            vdwire.put_hex(out, (&id[0]) as u64, vrecord.ID_LEN)
+            vdwire.nl(out)
+        }
+    }
+    vdsess.wipe_buf(&rec)
+    vdsess.wipe_buf(&next)
+}
+
+fn choose_item(s: *mut vdsess.Session, owner: str, req: str, attrs: str, item: *mut vappsec.AppSecret) -> str {
+    var pos: usize = 0
+    if vdwire.value_range_has(req, "id") {
+        if !find_own(s, owner, req, &pos) {
+            return "notfound"
+        }
+        *item = vappsec.load(vdsess.store_ptr(s), vdsess.store_len(s), pos)
+        return ""
+    }
+    if vdwire.num_get(req, "replace", 0) == 1 && same_attrs(s, owner, attrs, &pos) {
+        *item = vappsec.load(vdsess.store_ptr(s), vdsess.store_len(s), pos)
+        return ""
+    }
+    if vappsec.count_owned(vdsess.store_ptr(s), vdsess.store_len(s), owner) >= ITEMS_MAX {
+        return "limit"
+    }
+    return ""
+}
+
+fn op_put(s: *mut vdsess.Session, root: str, user: str, owner: str, req: str, now_ms: u64, out: *mut rt.Buf) {
+    var f: Fields = Fields { label: field_new(), attrs: field_new(), mime: field_new(), secret: field_new() }
+    var fresh: [u8; 16] = [0; 16]
+    var refused: str = ""
+    var item: vappsec.AppSecret = vappsec.appsecret_zero()
+    item.id = (&fresh[0]) as u64
+    item.created = now_ms
+    if !decode_all(rt.buf_str(&(*s).upload), &f) || !vrand.fill((&fresh[0]) as u64, vrecord.ID_LEN) {
+        refused = "arg"
+    } else {
+        refused = choose_item(s, owner, req, rt.buf_str(&f.attrs.value), &item)
+    }
+    if refused.n > 0 {
+        vdreply.fail(out, refused)
+    } else {
+        overlay(&f.label, &item.label)
+        overlay(&f.attrs, &item.attrs)
+        overlay(&f.mime, &item.mime)
+        overlay(&f.secret, &item.secret)
+        item.owner = owner
+        item.modified = vstore.store_next_modified(vdsess.store_ptr(s), vdsess.store_len(s), item.id, now_ms)
+        store_item(s, root, user, &item, now_ms / 1000, out)
+    }
+    vdsess.wipe_upload(s)
+    wipe_all(&f)
+}
+
+fn op_delete(s: *mut vdsess.Session, root: str, user: str, owner: str, req: str, now_ms: u64, out: *mut rt.Buf) {
+    var pos: usize = 0
+    if !find_own(s, owner, req, &pos) {
+        vdreply.fail(out, "notfound")
+        return
+    }
+    let p: u64 = vdsess.store_ptr(s)
+    let n: usize = vdsess.store_len(s)
+    var next: rt.Buf = rt.buf_new()
+    let rc: i32 = vstore.store_delete(p, n, vrecord.id_ptr(p, n, pos), now_ms, &next)
+    if rc != vcodes.VR_OK {
+        vdreply.fail_store(out, rc)
+    } else {
+        let src: i32 = vdsess.save_store(s, root, user, &next, now_ms / 1000)
+        if src != vdsess.R_OK {
+            vdreply.fail_rc(out, src, 0)
+        } else {
+            vdreply.ok(out)
+        }
+    }
+    vdsess.wipe_buf(&next)
+}

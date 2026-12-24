@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MPL-2.0
+import std.rt
+import std.cborread
+import vault.rwriter
+import vault.vbuild
+import vault.vrecord
+import vault.vstore
+
+export { AppSecret, appsecret_zero, appsecret_new, attrs_match, owned, find_owned, count_owned, load }
+
+struct AppSecret {
+    id: u64,
+    created: u64,
+    modified: u64,
+    owner: str,
+    label: str,
+    attrs: str,
+    mime: str,
+    secret: str,
+}
+
+fn appsecret_zero() -> AppSecret {
+    return AppSecret { id: 0, created: 0, modified: 0, owner: "", label: "", attrs: "", mime: "", secret: "" }
+}
+
+fn appsecret_new(out: *mut rt.Buf, s: *mut AppSecret) -> i32 {
+    var w: rwriter.RW = rwriter.rw_new()
+    vbuild.common(&w, (*s).id, vrecord.T_APPSECRET, (*s).created, (*s).modified)
+    vbuild.opt_text(&w, vrecord.K_TITLE, (*s).label)
+    rwriter.rw_text(&w, vrecord.K_OWNER, (*s).owner.p as u64, (*s).owner.n)
+    rwriter.rw_bytes(&w, vrecord.K_ATTRS, (*s).attrs.p as u64, (*s).attrs.n)
+    rwriter.rw_bytes(&w, vrecord.K_SECRET, (*s).secret.p as u64, (*s).secret.n)
+    vbuild.opt_text(&w, vrecord.K_MIME, (*s).mime)
+    let rc: i32 = rwriter.rw_finish(&w, out)
+    rwriter.rw_free(&w)
+    return rc
+}
+
+fn span(p: u64, n: usize) -> str {
+    return str { p: p as *u8, n: n }
+}
+
+fn field_str(p: u64, n: usize, pos: usize, key: u64) -> str {
+    var it: cborread.Item = cborread.item_zero()
+    if !vrecord.field(p, n, pos, key, &it) || (it.kind != cborread.K_TEXT && it.kind != cborread.K_BYTES) {
+        return ""
+    }
+    return span(it.ptr, it.len)
+}
+
+fn load(p: u64, n: usize, pos: usize) -> AppSecret {
+    return AppSecret { id: vrecord.id_ptr(p, n, pos), created: vrecord.rec_created(p, n, pos),
+        modified: vrecord.rec_modified(p, n, pos), owner: field_str(p, n, pos, vrecord.K_OWNER),
+        label: field_str(p, n, pos, vrecord.K_TITLE), attrs: field_str(p, n, pos, vrecord.K_ATTRS),
+        mime: field_str(p, n, pos, vrecord.K_MIME), secret: field_str(p, n, pos, vrecord.K_SECRET) }
+}
+
+fn zero_at(s: str, from: usize) -> usize {
+    var i: usize = from
+    while i < s.n && rt.ld8(s.p as u64, i) != 0 as u8 {
+        i = i + 1
+    }
+    return i
+}
+
+fn pair_end(s: str, at: usize) -> usize {
+    let name: usize = zero_at(s, at)
+    if name >= s.n {
+        return 0
+    }
+    let value: usize = zero_at(s, name + 1)
+    return if value >= s.n { 0 } else { value + 1 }
+}
+
+fn has_pair(all: str, want: str) -> bool {
+    var at: usize = 0
+    while at < all.n {
+        let e: usize = pair_end(all, at)
+        if e == 0 {
+            return false
+        }
+        if span(all.p as u64 + at as u64, e - at) == want {
+            return true
+        }
+        at = e
+    }
+    return false
+}
+
+fn attrs_match(all: str, query: str) -> bool {
+    var at: usize = 0
+    while at < query.n {
+        let e: usize = pair_end(query, at)
+        if e == 0 || !has_pair(all, span(query.p as u64 + at as u64, e - at)) {
+            return false
+        }
+        at = e
+    }
+    return true
+}
+
+fn is_owned(p: u64, n: usize, pos: usize, owner: str) -> bool {
+    return owner.n > 0 && vrecord.rec_type(p, n, pos) == vrecord.T_APPSECRET && vrecord.is_live(p, n, pos)
+        && field_str(p, n, pos, vrecord.K_OWNER) == owner
+}
+
+fn owned(p: u64, n: usize, id: u64, owner: str, pos: *mut usize) -> bool {
+    var start: usize = 0
+    var end: usize = 0
+    if !vstore.store_find(p, n, id, &start, &end) || !is_owned(p, n, start, owner) {
+        return false
+    }
+    *pos = start
+    return true
+}
+
+fn find_owned(it: *mut vstore.It, owner: str, query: str) -> bool {
+    while vstore.it_next(it) {
+        if is_owned((*it).p, (*it).n, (*it).start, owner)
+            && attrs_match(field_str((*it).p, (*it).n, (*it).start, vrecord.K_ATTRS), query) {
+            return true
+        }
+    }
+    return false
+}
+
+fn count_owned(p: u64, n: usize, owner: str) -> usize {
+    var it: vstore.It = vstore.it_zero()
+    var c: usize = 0
+    if !vstore.it_open(p, n, &it) {
+        return 0
+    }
+    while find_owned(&it, owner, "") {
+        c = c + 1
+    }
+    return c
+}

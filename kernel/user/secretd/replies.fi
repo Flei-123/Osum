@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The answers every interface shares: errors by vault result, object path lists, the secret struct.
+profile app
+
+import std.rt
+import dbus.conn
+import dbus.message
+import dbus.wire
+import secretd.item
+import secretd.names
+import secretd.vault
+
+export { fail, invalid, unsupported, no_object, empty, paths, put_paths, secret }
+
+fn fail(c: *mut conn.Conn, m: *mut message.Message, code: u64) {
+    var name: str = "org.freedesktop.DBus.Error.Failed\0"
+    var detail: str = "the vault did not answer\0"
+    if code == vault.LOCKED || code == vault.DECLINED {
+        name = "org.freedesktop.Secret.Error.IsLocked\0"
+        detail = "the vault is locked\0"
+    } else if code == vault.NOT_FOUND {
+        name = "org.freedesktop.Secret.Error.NoSuchObject\0"
+        detail = "no such item\0"
+    } else if code == vault.LIMIT {
+        name = "org.freedesktop.DBus.Error.LimitsExceeded\0"
+        detail = "too large or too many items\0"
+    }
+    conn.reply_error(c, m, name.p as u64, detail.p as u64)
+}
+
+fn invalid(c: *mut conn.Conn, m: *mut message.Message) {
+    conn.reply_error(c, m, "org.freedesktop.DBus.Error.InvalidArgs\0".p as u64, (*m).member)
+}
+
+fn unsupported(c: *mut conn.Conn, m: *mut message.Message) {
+    conn.reply_error(c, m, "org.freedesktop.DBus.Error.NotSupported\0".p as u64, (*m).member)
+}
+
+fn no_object(c: *mut conn.Conn, m: *mut message.Message) {
+    fail(c, m, vault.NOT_FOUND)
+}
+
+fn empty(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    rt.buf_clear(out)
+    conn.reply(c, m, 0, out)
+}
+
+// One or two object paths as the whole answer.
+fn paths(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, first: u64, second: u64) {
+    rt.buf_clear(out)
+    wire.put_string(out, first)
+    if second != 0 {
+        wire.put_string(out, second)
+    }
+    conn.reply(c, m, (if second != 0 { "oo\0" } else { "o\0" }).p as u64, out)
+}
+
+// An "ao" value from the ids vault.find returns.
+fn put_paths(out: *mut rt.Buf, ids: *mut rt.Buf) {
+    var at: u64 = 0
+    let start: u64 = wire.array_begin(out, 4, &at)
+    var i: u64 = 0
+    while i < rt.buf_len(ids) as u64 {
+        names.item_path(out, rt.buf_ptr(ids) + i)
+        i = i + names.ID_DIGITS
+    }
+    wire.array_end(out, at, start)
+}
+
+// The struct (oayays): session, no cipher parameters, value, content type.
+fn secret(out: *mut rt.Buf, it: *mut item.Item) {
+    wire.pad(out, 8)
+    wire.put_string(out, names.SESSION_PATH.p as u64)
+    wire.put_u32(out, 0)
+    wire.put_bytes(out, rt.buf_ptr(&(*it).secret), rt.buf_len(&(*it).secret) as u64)
+    wire.put_string(out, if rt.buf_len(&(*it).mime) > 1 { rt.buf_ptr(&(*it).mime) } else { "text/plain\0".p as u64 })
+}

@@ -283,3 +283,56 @@ Gates (each build order names its own; all heavy runs through `/root/jarvis/bin/
 - **Not done:** no GUI unlock window with a PIN field yet (only `vaultctl unlock pin=-`); HP TPM (IFX SLB9670) not measured.
 - **QEMU gate:** `tools/vaultd/tpm.sh` (swtpm `tpm-tis`: enroll, PIN unlock, wrong PIN, stale PIN refused by the TPM, old PIN, drop, non-root cannot open the device; boot without TPM as counter-proof).
 - **Tests:** `tools/vaultd/run.sh` (`vd_pin` mock, `vd_tpm_sw` against swtpm, skipped without swtpm), `tools/tpm/seal.sh` (swtpm: seal/unseal, wrong auth, DA lockout).
+
+## 8c. App secrets: the Secret Service for Linux apps (r2108, built)
+
+Linux programs keep their own passwords and keys through `org.freedesktop.secrets` (libsecret, Chromium and Electron
+`safeStorage`). They land in the same vault file as everything else, but in a compartment of their own.
+
+**Record.** `appsecret` (type 4, `lib/vault/vappsec.fi`): owner label, label, attributes (`name\0value\0` pairs, at most
+4 KiB), content type, secret (at most 16 KiB). The schema version stays 1: older readers accept and keep unknown types, so
+old vault files open unchanged and an older system does not lose the new records. At most 512 items per owner. No login
+operation sees the type, and no app operation sees any other type.
+
+**Trust chain.** app → dbus-daemon → `secretd` → vaultd. Identity is the kernel's origin label, never a name, an
+attribute or a D-Bus header:
+
+| step | what makes it hold |
+|---|---|
+| every Linux program has a label | `kernel/sched/foreignlabel.fi`: an image that gets the System V start stack is foreign and becomes `compat:<short name>.<16 hex>` at exec; the digits hash the resolved path. Before, a Linux program started from a terminal counted as the user and read every login. `compat:` is not subject to `policy.label_allows`, so sound, clipboard, windows and notifications are unchanged. |
+| no program borrows another's identity | `perm.may_inspect`: tracing, `process_vm_*` and `pidfd_getfd` need the same label or an unlabelled caller |
+| the bus tells the truth about its callers | `sessionbus.fi` starts the daemon, keeps its pid in a root-owned file and `secretd` compares it with the peer of its own connection. The bus starts no services: a service file in the user's directory would run under the daemon's label. |
+| `secretd` is who it says | it labels itself `service:secrets`. Only an unlabelled process can take a label, so no Linux program can. portald does not do this job because it starts helper programs, which would inherit the label. |
+| `secretd` asks per call | `GetConnectionUnixProcessID` for each message, answers accepted only from the bus itself; then the kernel label of that pid (pids are never reused) |
+| vaultd trusts it with one thing | class BROKER: only the operations below. Status shows neither BROKER nor a labelled caller any number of entries. |
+
+**Operations** (BROKER only, all with `owner=<label>`; hex values). Requests are at most 2047 octets, so long values
+travel in parts:
+
+| op | fields | answer |
+|---|---|---|
+| `apppart` | `at`, `data` | collects the text of the next request (`label=`, `attrs=`, `mime=`, `secret=` lines) |
+| `appfind` | `from` | `item=<id>` lines whose attributes contain the uploaded `attrs`; `next` when there are more |
+| `appread` | `id`, `from` | `total` and a window `data` of the item's text |
+| `appput` | `id` or `replace` | stores the uploaded fields; `replace=1` takes the owner's item with exactly these attributes |
+| `appdelete` | `id` | |
+| `appunlock` | | asks the person (`vaultprompt unlock`), three tries within one deadline; creates the vault when there is none |
+
+An id of another owner answers `notfound`, the same as an unknown one.
+
+**Locked vault.** Storing fails with `IsLocked`; libsecret then runs the unlock prompt and tries again. Searching asks the
+person itself, because "nothing found" would make Chromium create a new key and lose what the old one encrypted. A
+cancelled prompt is `IsLocked`, never an empty result. After a "no" the same app is not asked again for 30 s. After
+unlocking there is no question per read. The password goes from the prompt to vaultd through a pipe, never through an
+argument or a log line.
+
+**Limits, stated openly**
+- Programs started from a Linux shell share that shell's label and therefore its compartment.
+- The identity is the program's path: a moved or renamed program is a new app and does not see its old items.
+- A same-uid program can delete the bus socket or kill the service and catch what an app newly sends. Stored items stay
+  out of its reach, because vaultd never talks to it.
+- An unlabelled native program of the user counts as the user (as before).
+- Code injected into an app at its start (for example through `LD_PRELOAD` in the user's profile) is that app.
+- Not served: encrypted D-Bus sessions (the bus is a local socket), further collections, change signals.
+
+Gates: `foreignorigin` (`tools/secretservice/origin.sh`), `secretservice` (`tools/secretservice/qemu.sh`), `vaultlib`, `vaultd`.

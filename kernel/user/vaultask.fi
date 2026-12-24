@@ -1,25 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
+import std.rt
 import ulib
 import libc.kcall
 import actwire
 import vaultd.vdask
+import vaultd.vdhooks
 import libc.clockapi
+import libc.errno
+import libc.io
 import libc.octets
 
-export { configure, set_requester, ask }
+export { configure, set_requester, ask, ask_secret }
 
 const DEFAULT_SECS: u64 = 60
 const SLACK_TICKS: u64 = 500
 const POLL_MS: u64 = 50
 const TEXT_MAX: u64 = 100
 const ARGC: u64 = 6
+const ARGC_UNLOCK: u64 = 5
+const STDOUT: u64 = 1
+const SECRET_CAP: u64 = 256
 
 static mut default_path: [u8; 17] = "/bin/vaultprompt\0"
 static mut custom_path: [u8; 64] = [0 as u8; 64]
 static mut use_custom: bool = false
 static mut secs: u64 = 60
+static mut a_unlock: [u8; 7] = "unlock\0"
+static mut a_kind: [u8; 2] = "0\0"
+static mut ask_started: u64 = 0
 static mut a_reveal: [u8; 7] = "reveal\0"
 static mut a_origin: [u8; 112] = [0 as u8; 112]
 static mut a_user: [u8; 112] = [0 as u8; 112]
@@ -86,9 +96,9 @@ fn set_requester(p: u64, n: u64) {
     a_from[(l) as usize] = 0 as u8
 }
 
-fn put_secs() {
+fn put_secs(value: u64) {
     var digits: [u8; 12] = [0 as u8; 12]
-    var v: u64 = secs
+    var v: u64 = value
     var n: u64 = 0
     if v == 0 {
         digits[0 as usize] = 48 as u8
@@ -124,27 +134,18 @@ fn decode(st: u64) -> u64 {
     return vdask.ANSWER_DENY
 }
 
-fn ask(op: u64, ol: u64, up: u64, ul: u64) -> u64 {
-    if !use_custom && ulib.session_owner() == 0 {
-        return vdask.ANSWER_NO_UI
-    }
-    copy_clean((&a_origin[0 as usize]) as u64, op, ol)
-    copy_clean((&a_user[0 as usize]) as u64, up, ul)
-    put_secs()
-    var path: u64 = (&default_path[0 as usize]) as u64
+fn prompt_path() -> u64 {
     if use_custom {
-        path = (&custom_path[0 as usize]) as u64
+        return (&custom_path[0 as usize]) as u64
     }
-    argv[0 as usize] = path
-    argv[1 as usize] = (&a_reveal[0 as usize]) as u64
-    argv[2 as usize] = (&a_origin[0 as usize]) as u64
-    argv[3 as usize] = (&a_user[0 as usize]) as u64
-    argv[4 as usize] = (&a_from[0 as usize]) as u64
-    argv[5 as usize] = (&a_secs[0 as usize]) as u64
-    let pid: u64 = ulib.spawn_priv(path, (&argv[0 as usize]) as u64, ARGC)
-    if ulib.bad(pid) {
-        return vdask.ANSWER_NO_UI
-    }
+    return (&default_path[0 as usize]) as u64
+}
+
+fn nobody_to_ask() -> bool {
+    return !use_custom && ulib.session_owner() == 0
+}
+
+fn wait_answer(pid: u64) -> u64 {
     let sp: u64 = (&status[0 as usize]) as u64
     let t0: u64 = clockapi.ticks()
     while true {
@@ -164,4 +165,90 @@ fn ask(op: u64, ol: u64, up: u64, ul: u64) -> u64 {
         let _s: u64 = clockapi.sleep_ms(POLL_MS)
     }
     return vdask.ANSWER_DENY
+}
+
+fn ask(op: u64, ol: u64, up: u64, ul: u64) -> u64 {
+    if nobody_to_ask() {
+        return vdask.ANSWER_NO_UI
+    }
+    copy_clean((&a_origin[0 as usize]) as u64, op, ol)
+    copy_clean((&a_user[0 as usize]) as u64, up, ul)
+    put_secs(secs)
+    argv[0 as usize] = prompt_path()
+    argv[1 as usize] = (&a_reveal[0 as usize]) as u64
+    argv[2 as usize] = (&a_origin[0 as usize]) as u64
+    argv[3 as usize] = (&a_user[0 as usize]) as u64
+    argv[4 as usize] = (&a_from[0 as usize]) as u64
+    argv[5 as usize] = (&a_secs[0 as usize]) as u64
+    let pid: u64 = ulib.spawn_priv(argv[0 as usize], (&argv[0 as usize]) as u64, ARGC)
+    if ulib.bad(pid) {
+        return vdask.ANSWER_NO_UI
+    }
+    return wait_answer(pid)
+}
+
+// Every retry of one request shares one deadline, so a client never waits longer than for a single question.
+fn seconds_for(kind: u64) -> u64 {
+    if kind == vdhooks.ASK_UNLOCK || kind == vdhooks.ASK_CREATE {
+        ask_started = clockapi.ticks()
+    }
+    let used: u64 = (clockapi.ticks() - ask_started) / 100
+    return if used >= secs { 0 } else { secs - used }
+}
+
+// spawn passes on only the standard descriptors, so the pipe takes the place of stdout while the prompt starts.
+fn spawn_piped(argc: u64, read_end: *mut u64) -> u64 {
+    var ends: [u32; 2] = [0 as u32; 2]
+    let made: u64 = io.pipe((&ends[0 as usize]) as u64)
+    if errno.failed(made) {
+        return made
+    }
+    let kept: u64 = io.dup(STDOUT)
+    let _t: u64 = io.dup2(ends[1] as u64, STDOUT)
+    let pid: u64 = ulib.spawn_priv(argv[0 as usize], (&argv[0 as usize]) as u64, argc)
+    let _b: u64 = io.dup2(kept, STDOUT)
+    let _k: u64 = io.close(kept)
+    let _w: u64 = io.close(ends[1] as u64)
+    *read_end = ends[0] as u64
+    return pid
+}
+
+fn read_secret(fd: u64, out: *mut rt.Buf) {
+    var chunk: [u8; 256] = [0 as u8; 256]
+    let p: u64 = (&chunk[0 as usize]) as u64
+    let n: u64 = io.read(fd, p, SECRET_CAP)
+    if !errno.failed(n) {
+        rt.buf_push_bytes(out, p, n as usize)
+    }
+    octets.zero(p, SECRET_CAP)
+}
+
+fn ask_secret(owner: u64, owner_n: u64, kind: u64, secret_out: u64) -> u64 {
+    if nobody_to_ask() {
+        return vdask.ANSWER_NO_UI
+    }
+    let left: u64 = seconds_for(kind)
+    if left == 0 {
+        return vdask.ANSWER_TIMEOUT
+    }
+    set_requester(owner, owner_n)
+    put_secs(left)
+    a_kind[0 as usize] = (48 + kind) as u8
+    argv[0 as usize] = prompt_path()
+    argv[1 as usize] = (&a_unlock[0 as usize]) as u64
+    argv[2 as usize] = (&a_kind[0 as usize]) as u64
+    argv[3 as usize] = (&a_from[0 as usize]) as u64
+    argv[4 as usize] = (&a_secs[0 as usize]) as u64
+    var fd: u64 = 0
+    let pid: u64 = spawn_piped(ARGC_UNLOCK, &fd)
+    if ulib.bad(pid) {
+        let _f: u64 = io.close(fd)
+        return vdask.ANSWER_NO_UI
+    }
+    let answer: u64 = wait_answer(pid)
+    if answer == vdask.ANSWER_ALLOW {
+        read_secret(fd, secret_out as *mut rt.Buf)
+    }
+    let _c: u64 = io.close(fd)
+    return answer
 }

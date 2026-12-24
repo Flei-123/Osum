@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.Secret.Service. There is one collection; it cannot be created, renamed or locked by an app.
+profile app
+
+import std.rt
+import dbus.conn
+import dbus.message
+import dbus.wire
+import secretd.attributes
+import secretd.item
+import secretd.names
+import secretd.prompts
+import secretd.replies
+import secretd.search
+import secretd.vault
+
+export { handle }
+
+// Only "plain": the bus is a local socket, and who may read it is decided by the kernel's label rules.
+fn open_session(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    if !names.is(wire.read_string(&r), "plain\0") {
+        replies.unsupported(c, m)
+        return
+    }
+    rt.buf_clear(out)
+    wire.variant_string(out, "\0".p as u64)
+    wire.put_string(out, names.SESSION_PATH.p as u64)
+    conn.reply(c, m, "vo\0".p as u64, out)
+}
+
+fn search_items(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    var wanted: rt.Buf = rt.buf_new()
+    var ids: rt.Buf = rt.buf_new()
+    if !attributes.read(&r, &wanted) {
+        replies.invalid(c, m)
+    } else {
+        let code: u64 = search.run(owner, &wanted, &ids)
+        if code != vault.OK {
+            replies.fail(c, m, code)
+        } else {
+            rt.buf_clear(out)
+            replies.put_paths(out, &ids)
+            wire.put_u32(out, 0)
+            conn.reply(c, m, "aoao\0".p as u64, out)
+        }
+    }
+    rt.buf_free(&wanted)
+    rt.buf_free(&ids)
+}
+
+// Copies the "ao" argument; false = malformed.
+fn read_objects(m: *mut message.Message, list: *mut rt.Buf) -> bool {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let end: u64 = wire.array_bounds(&r, "o\0".p as u64)
+    var at: u64 = 0
+    let start: u64 = wire.array_begin(list, 4, &at)
+    while !r.failed && r.at < end {
+        let path: u64 = wire.read_string(&r)
+        if !r.failed {
+            wire.put_string(list, path)
+        }
+    }
+    wire.array_end(list, at, start)
+    return !r.failed
+}
+
+fn unlock(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var wanted: rt.Buf = rt.buf_new()
+    if !read_objects(m, &wanted) {
+        replies.invalid(c, m)
+    } else if vault.state_is("open\0") {
+        rt.buf_clear(out)
+        rt.buf_push_bytes(out, rt.buf_ptr(&wanted), rt.buf_len(&wanted))
+        wire.put_string(out, names.NO_OBJECT.p as u64)
+        conn.reply(c, m, "aoo\0".p as u64, out)
+    } else {
+        rt.buf_clear(out)
+        wire.put_u32(out, 0)
+        names.prompt_path(out, prompts.create(m, &wanted))
+        conn.reply(c, m, "aoo\0".p as u64, out)
+    }
+    rt.buf_free(&wanted)
+}
+
+// Nothing gets locked: the vault serves the whole system, and one app must not close it for the others.
+fn lock(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    rt.buf_clear(out)
+    wire.put_u32(out, 0)
+    wire.put_string(out, names.NO_OBJECT.p as u64)
+    conn.reply(c, m, "aoo\0".p as u64, out)
+}
+
+fn put_secret_of(out: *mut rt.Buf, owner: u64, path: u64) -> u64 {
+    let id: u64 = names.item_id(path)
+    var it: item.Item = item.new()
+    let code: u64 = if id == 0 { vault.NOT_FOUND } else { vault.load(owner, id, &it) }
+    if code == vault.OK {
+        wire.pad(out, 8)
+        wire.put_string(out, path)
+        replies.secret(out, &it)
+    }
+    item.release(&it)
+    return code
+}
+
+fn get_secrets(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let end: u64 = wire.array_bounds(&r, "o\0".p as u64)
+    rt.buf_clear(out)
+    var at: u64 = 0
+    let start: u64 = wire.array_begin(out, 8, &at)
+    var code: u64 = vault.OK
+    while !r.failed && r.at < end && (code == vault.OK || code == vault.NOT_FOUND) {
+        let path: u64 = wire.read_string(&r)
+        if !r.failed {
+            code = put_secret_of(out, owner, path)
+        }
+    }
+    wire.array_end(out, at, start)
+    if r.failed {
+        replies.invalid(c, m)
+    } else if code != vault.OK && code != vault.NOT_FOUND {
+        replies.fail(c, m, code)
+    } else {
+        conn.reply(c, m, "a{o(oayays)}\0".p as u64, out)
+    }
+}
+
+fn read_alias(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let name: u64 = wire.read_string(&r)
+    let known: bool = names.is(name, "default\0") || names.is(name, "login\0")
+    replies.paths(c, m, out, (if known { names.COLLECTION_PATH } else { names.NO_OBJECT }).p as u64, 0)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) -> bool {
+    let member: u64 = (*m).member
+    if names.is(member, "OpenSession\0") {
+        open_session(c, m, out)
+    } else if names.is(member, "SearchItems\0") {
+        search_items(c, m, out, owner)
+    } else if names.is(member, "GetSecrets\0") {
+        get_secrets(c, m, out, owner)
+    } else if names.is(member, "Unlock\0") {
+        unlock(c, m, out)
+    } else if names.is(member, "Lock\0") {
+        lock(c, m, out)
+    } else if names.is(member, "ReadAlias\0") {
+        read_alias(c, m, out)
+    } else if names.is(member, "CreateCollection\0") {
+        replies.paths(c, m, out, names.COLLECTION_PATH.p as u64, names.NO_OBJECT.p as u64)
+    } else if names.is(member, "SetAlias\0") {
+        replies.unsupported(c, m)
+    } else {
+        return false
+    }
+    return true
+}

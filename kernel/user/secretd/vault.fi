@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The app-secret requests of vaultd. The owner label always comes from callers.fi, never from a message.
+profile app
+
+import std.rt
+import libc.octets
+import actwire
+import vaultcall
+import vaultd.vdwire
+import secretd.item
+import secretd.names
+
+export { OK, LOCKED, NOT_FOUND, LIMIT, DECLINED, FAILED, state_is, find, load, store, remove, unlock, upload, free_buffer }
+
+const OK: u64 = 0
+const LOCKED: u64 = 1
+const NOT_FOUND: u64 = 2
+const LIMIT: u64 = 3
+const DECLINED: u64 = 4
+const FAILED: u64 = 5
+// Half of vaultd's request limit (2047 octets), because the text travels as hex, less room for the other lines.
+const PART_BYTES: usize = 900
+
+fn has_error(code: str) -> bool {
+    return vaultcall.reply_has("err\0".p as u64, code.p as u64)
+}
+
+fn outcome() -> u64 {
+    if has_error("locked\0") {
+        return LOCKED
+    }
+    if has_error("notfound\0") {
+        return NOT_FOUND
+    }
+    if has_error("limit\0") {
+        return LIMIT
+    }
+    if has_error("declined\0") || has_error("timeout\0") || has_error("noprompt\0") {
+        return DECLINED
+    }
+    return FAILED
+}
+
+fn begin(op: str, owner: u64) {
+    vaultcall.begin(op.p as u64)
+    actwire.ob_str("owner=\0".p as u64)
+    actwire.ob_str(owner)
+    actwire.ob_ch(10)
+}
+
+fn finish() -> u64 {
+    let r: u64 = vaultcall.exchange()
+    octets.zero(actwire.ob_ptr(), actwire.ob_len())
+    actwire.ob_reset()
+    if r == vaultcall.R_OK {
+        return OK
+    }
+    return if r == vaultcall.R_NOBUS { FAILED } else { outcome() }
+}
+
+fn answer() -> str {
+    let p: u64 = vaultcall.reply()
+    return str { p: p as *u8, n: octets.cstr_len(p) as usize }
+}
+
+fn free_buffer(b: *mut rt.Buf) {
+    if rt.buf_len(b) > 0 {
+        octets.zero(rt.buf_ptr(b), rt.buf_len(b) as u64)
+    }
+    rt.buf_free(b)
+}
+
+fn put_id(id: u64) {
+    actwire.ob_str("id=\0".p as u64)
+    actwire.ob_n(id, names.ID_DIGITS)
+    actwire.ob_ch(10)
+}
+
+fn state_is(state: str) -> bool {
+    vaultcall.begin("status\0".p as u64)
+    return finish() == OK && vaultcall.reply_has("state\0".p as u64, state.p as u64)
+}
+
+fn upload(owner: u64, text: *mut rt.Buf) -> u64 {
+    let total: usize = rt.buf_len(text)
+    var at: usize = 0
+    var code: u64 = OK
+    while code == OK && at < total {
+        let n: usize = if total - at > PART_BYTES { PART_BYTES } else { total - at }
+        begin("apppart\0", owner)
+        vaultcall.put_num("at\0".p as u64, at as u64)
+        vaultcall.put_hex("data\0".p as u64, rt.buf_ptr(text) + at as u64, n as u64)
+        code = finish()
+        at = at + n
+    }
+    return code
+}
+
+// Appends the ids of one reply page ("item=<32 hex digits>" lines) to `ids`.
+fn take_ids(ids: *mut rt.Buf) {
+    let page: str = answer()
+    let lead: str = "item="
+    var at: usize = 0
+    while at + lead.n + names.ID_DIGITS as usize <= page.n {
+        let line: u64 = page.p as u64 + at as u64
+        if rt.mem_eq(line, lead.p as u64, lead.n) {
+            rt.buf_push_bytes(ids, line + lead.n as u64, names.ID_DIGITS as usize)
+        }
+        while at < page.n && octets.ld8(page.p as u64, at as u64) != 10 {
+            at = at + 1
+        }
+        at = at + 1
+    }
+}
+
+// The ids of the owner's items that carry all of `attributes`, 32 hex digits each.
+fn find(owner: u64, attributes: *mut rt.Buf, ids: *mut rt.Buf) -> u64 {
+    var query: rt.Buf = rt.buf_new()
+    item.put_line(&query, "attrs", rt.buf_ptr(attributes), rt.buf_len(attributes) as u64)
+    var from: u64 = 0
+    var code: u64 = OK
+    var more: bool = true
+    while more {
+        code = upload(owner, &query)
+        if code == OK {
+            begin("appfind\0", owner)
+            vaultcall.put_num("from\0".p as u64, from)
+            code = finish()
+        }
+        if code == OK {
+            take_ids(ids)
+        }
+        from = vaultcall.reply_num("next\0".p as u64, 0)
+        more = code == OK && from != 0
+    }
+    rt.buf_free(&query)
+    return code
+}
+
+fn load(owner: u64, id: u64, out: *mut item.Item) -> u64 {
+    var text: rt.Buf = rt.buf_new()
+    var total: u64 = 1
+    var code: u64 = OK
+    while code == OK && (rt.buf_len(&text) as u64) < total {
+        begin("appread\0", owner)
+        put_id(id)
+        vaultcall.put_num("from\0".p as u64, rt.buf_len(&text) as u64)
+        code = finish()
+        if code == OK {
+            total = vdwire.num_get(answer(), "total", 0)
+            let before: usize = rt.buf_len(&text)
+            if !vdwire.hex_get(answer(), "data", &text) || rt.buf_len(&text) == before {
+                code = FAILED
+            }
+        }
+        octets.zero(vaultcall.reply(), octets.cstr_len(vaultcall.reply()))
+    }
+    if code == OK && !item.parse(rt.buf_str(&text), out) {
+        code = FAILED
+    }
+    free_buffer(&text)
+    return code
+}
+
+// Stores the uploaded fields: into item `id`, or as a new one (`id` = 0), or over the one with the same attributes.
+fn store(owner: u64, id: u64, replace: bool, fields: *mut rt.Buf, out_id: *mut rt.Buf) -> u64 {
+    let sent: u64 = upload(owner, fields)
+    if sent != OK {
+        return sent
+    }
+    begin("appput\0", owner)
+    if id != 0 {
+        put_id(id)
+    }
+    vaultcall.put_num("replace\0".p as u64, if replace { 1 } else { 0 })
+    let code: u64 = finish()
+    if code == OK {
+        let _has: bool = vdwire.text_get(answer(), "id", out_id)
+    }
+    return code
+}
+
+fn remove(owner: u64, id: u64) -> u64 {
+    begin("appdelete\0", owner)
+    put_id(id)
+    return finish()
+}
+
+// Blocks until the person answered the prompt (or its time ran out).
+fn unlock(owner: u64) -> u64 {
+    begin("appunlock\0", owner)
+    return finish()
+}

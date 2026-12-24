@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Who is calling? A held call waits until the bus has told the pid of its sender; the kernel then names the program
+// behind that pid. Nothing the caller writes itself is ever asked. Pids are never used twice, so there is no stale one.
+profile app
+
+import std.rt
+import libc.text
+import actwire
+import dbus.conn
+import dbus.message
+import dbus.wire
+
+export { hold, resolve, LABEL_CAP }
+
+const HELD_MAX: u64 = 64
+const LABEL_CAP: u64 = 32
+
+static mut serials: [u64; 64] = [0 as u64; 64]
+static mut frames: [rt.Buf; 64] = [rt.Buf { ptr: 0, len: 0, cap: 0 }; 64]
+
+fn slot_of(serial: u64) -> u64 {
+    var i: u64 = 0
+    while i < HELD_MAX && serials[i as usize] != serial {
+        i = i + 1
+    }
+    return i
+}
+
+// Keeps a copy of the current message; false = too many calls are waiting.
+fn hold(c: *mut conn.Conn, m: *mut message.Message) -> bool {
+    let slot: u64 = slot_of(0)
+    if slot == HELD_MAX {
+        return false
+    }
+    let serial: u64 = conn.bus_query(c, "GetConnectionUnixProcessID\0".p as u64, (*m).sender)
+    if serial == 0 {
+        return false
+    }
+    serials[slot as usize] = serial
+    frames[slot as usize] = rt.buf_new()
+    rt.buf_push_bytes(&frames[slot as usize], rt.buf_ptr(&(*c).input), (*c).frame as usize)
+    return true
+}
+
+fn is_app(label: u64) -> bool {
+    return text.equal_n(label, "compat:\0".p as u64, 7) || text.equal_n(label, "app:\0".p as u64, 4)
+}
+
+// For the bus's answer `m`: hands out the call it belongs to and the caller's label (empty = not an app).
+// False = no call waits for this answer.
+fn resolve(m: *mut message.Message, frame: *mut rt.Buf, label: u64) -> bool {
+    let slot: u64 = slot_of((*m).reply_serial)
+    if (*m).reply_serial == 0 || slot == HELD_MAX || !conn.from_bus(m) {
+        return false
+    }
+    serials[slot as usize] = 0
+    rt.buf_push_bytes(frame, rt.buf_ptr(&frames[slot as usize]), rt.buf_len(&frames[slot as usize]))
+    rt.buf_free(&frames[slot as usize])
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let pid: u64 = if (*m).kind == message.KIND_RETURN { wire.read_u32(&r) } else { 0 }
+    if pid == 0 || r.failed || actwire.origin_of(pid, label) == actwire.NONE || !is_app(label) {
+        *(label as *mut u8) = 0 as u8
+    }
+    return true
+}

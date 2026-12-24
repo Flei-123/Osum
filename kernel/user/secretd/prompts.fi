@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.Secret.Prompt: the unlock question an app runs after Service.Unlock.
+profile app
+
+import std.rt
+import libc.text
+import dbus.conn
+import dbus.message
+import dbus.wire
+import secretd.names
+import secretd.replies
+import secretd.vault
+
+export { create, handle }
+
+const PROMPTS_MAX: u64 = 16
+
+static mut numbers: [u64; 16] = [0 as u64; 16]
+static mut askers: [rt.Buf; 16] = [rt.Buf { ptr: 0, len: 0, cap: 0 }; 16]
+static mut objects: [rt.Buf; 16] = [rt.Buf { ptr: 0, len: 0, cap: 0 }; 16]
+static mut last_number: u64 = 0
+
+fn drop_prompt(slot: u64) {
+    numbers[slot as usize] = 0
+    rt.buf_free(&askers[slot as usize])
+    rt.buf_free(&objects[slot as usize])
+}
+
+// A new prompt for the sender of `m`; `wanted` is the marshalled "ao" of what it wants unlocked. The oldest one goes
+// when all slots are taken.
+fn create(m: *mut message.Message, wanted: *mut rt.Buf) -> u64 {
+    last_number = last_number + 1
+    let slot: u64 = last_number % PROMPTS_MAX
+    drop_prompt(slot)
+    numbers[slot as usize] = last_number
+    askers[slot as usize] = rt.buf_new()
+    objects[slot as usize] = rt.buf_new()
+    rt.buf_push_bytes(&askers[slot as usize], (*m).sender, (text.length((*m).sender) + 1) as usize)
+    rt.buf_push_bytes(&objects[slot as usize], rt.buf_ptr(wanted), rt.buf_len(wanted))
+    return last_number
+}
+
+// The variant starts at octet 4 with "ao", so its array lands on octet 8, aligned as it was in `objects`.
+fn completed(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, slot: u64, dismissed: bool) {
+    rt.buf_clear(out)
+    wire.put_u32(out, if dismissed { 1 } else { 0 })
+    wire.put_signature(out, "ao\0".p as u64)
+    if dismissed {
+        wire.put_u32(out, 0)
+    } else {
+        rt.buf_push_bytes(out, rt.buf_ptr(&objects[slot as usize]), rt.buf_len(&objects[slot as usize]))
+    }
+    conn.signal(c, (*m).sender, (*m).path, names.PROMPT.p as u64, "Completed\0".p as u64, "bv\0".p as u64, out)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, owner: u64) -> bool {
+    let number: u64 = names.prompt_number((*m).path)
+    let slot: u64 = number % PROMPTS_MAX
+    let start: bool = names.is((*m).member, "Prompt\0")
+    if !start && !names.is((*m).member, "Dismiss\0") {
+        return false
+    }
+    if number == 0 || numbers[slot as usize] != number || !text.equal(rt.buf_ptr(&askers[slot as usize]), (*m).sender) {
+        replies.no_object(c, m)
+        return true
+    }
+    // The answer goes out before the question: a D-Bus call times out while a person is still typing.
+    replies.empty(c, m, out)
+    let opened: bool = start && vault.unlock(owner) == vault.OK
+    completed(c, m, out, slot, !opened)
+    drop_prompt(slot)
+    return true
+}
