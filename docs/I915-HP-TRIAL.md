@@ -9,7 +9,7 @@ here publishes anything.
 |---|---|---|
 | package installed, not loaded | never binds by itself (`bind=manual`), a reboot is always clean | yes |
 | probe is slow but healthy (over 10 s, under the bind deadline) | nothing: no restart, the driver binds | yes (`slow`, 15 s) |
-| probe never returns (CPU alive) | bind deadline, 45 s on the HP (three quarters of the armed 60 s TCO watchdog, which a bind on CPU 0 starves; 90 s without watchdog; boot word `nmibind=<s>`), checked from the profiling NMI because a `drvctl load` runs with interrupts off (the 30 s abort of `ldr/modcall` needs the tick): restart, report `bind` | yes (`hang` with `nmibind=10`; `watchdog` on q35 with `wdt=36`) |
+| probe never returns (CPU alive) | bind deadline, 45 s on the HP (three quarters of the armed 60 s TCO watchdog, which a bind on CPU 0 starves; 90 s without watchdog; boot word `nmibind=<s>`), checked from the profiling NMI because a `drvctl load` runs with interrupts off (the 30 s abort of `ldr/modcall` needs the tick): restart, report `bind` | yes (`hang` with `nmibind=30`; `watchdog` on q35 with `wdt=36`) |
 | CPU stops dead | hard-lockup detector of another CPU after 10 s: restart, report (TCO watchdog behind it) | hard-lockup yes, TCO: `tools/wdt` |
 | probe fails after taking the display over | package locked, restart after 5 s | yes (scanout moved away on standard VGA) |
 | next start | package `locked`, firmware picture, bridge helper signs in | yes |

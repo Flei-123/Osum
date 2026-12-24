@@ -32,6 +32,8 @@ QPORT=$(( 23000 + ($$ % 300) * 2 )); BPORT=$(( QPORT + 1 ))
 HOST_IP=10.9.0.1; GUEST_IP=10.9.0.2
 QEMU_S=200
 TRIAL_MS=150000; BACK_MS=45000; COUNTER_MS=60000
+# Generous on purpose: the fake bridge (python in a network namespace) took over ten seconds to start at load 140.
+BRIDGE_START_S=60
 PEER=""; BRPID=""; QPID=""
 CPU=(); [ "$OSUM_QEMU_ACCEL" = kvm ] && CPU=(-cpu host)
 
@@ -125,20 +127,22 @@ wait_count() {
 }
 
 # boot <name> <disk> <cpus> <kernel words> <helper ms> <job>...: the guest signs in to a fresh fake bridge and runs
-# the jobs; a restart ends QEMU (-no-reboot). MACHINE picks another chipset than the default one without watchdog.
+# the jobs; a restart ends QEMU (-no-reboot). MACHINE=q35 gives the guest the HP's kind of TCO watchdog; the default
+# chipset has none. QEMU lets it reset only with noreboot=false (see tools/wdt).
 boot() {
-    local name=$1 disk=$2 smp=$3 words=$4 ms=$5 job args=()
+    local name=$1 disk=$2 smp=$3 words=$4 ms=$5 job args=() chipset=(-machine pc)
     shift 5
     for job in "$@"; do args+=(--job "$job"); done
+    [ "${MACHINE:-}" != q35 ] || chipset=(-machine q35 -global ICH9-LPC.noreboot=false -watchdog-action reset)
     QPID=""
     [ -z "$PEER" ] || { kill "$PEER" 2>/dev/null; wait "$PEER" 2>/dev/null; }
     : > "$D/peer-$name.log"
     ip netns exec "$NS" python3 tools/bridgerecon/fakebridge.py --cert "$D/certs/good.pem" --key "$D/certs/good.key" \
         --bind "$HOST_IP" --log "$D/peer-$name.log" --stall "$D/stall" "${args[@]}" > "$D/peer-$name.out" 2>&1 &
     PEER=$!
-    wait_count "$D/peer-$name.log" READY 1 10 || { bad "$name: fake bridge did not start"; fin; }
+    wait_count "$D/peer-$name.log" READY 1 $BRIDGE_START_S || { bad "$name: fake bridge did not start"; fin; }
     : > "$D/$name.ser"
-    timeout $QEMU_S $QEMU_X86 "${CPU[@]}" -machine "${MACHINE:-pc}" -smp "$smp" -m 512 -kernel "$D/br/k.mb" \
+    timeout $QEMU_S $QEMU_X86 "${CPU[@]}" "${chipset[@]}" -smp "$smp" -m 512 -kernel "$D/br/k.mb" \
         -append "osum vfs $words gfx nocursor nokbd nosched nofs noring3 nic nip=$GUEST_IP/24 ngw=$HOST_IP nsvc=0 nwait=0 script=jarvisd -v -t $ms;exit" \
         -serial "file:$D/$name.ser" -display none -no-reboot -vga std -device pci-testdev \
         -drive "file=$disk,format=raw,if=ide,index=0" \
@@ -176,7 +180,7 @@ trial() {
     wait "$QPID"; rc=$?
     # QEMU also ends when the script of the guest finishes: only the reset line proves an unattended restart.
     [ $rc -ne 124 ] && grep -qaF "hang: resetting the box" "$D/$c-a.ser" \
-        && ok "$c: the machine restarted by itself" || bad "$c: no restart within $QEMU_S s"
+        && ok "$c: the machine restarted by itself" || bad "$c: the hang detector did not restart it (qemu rc=$rc)"
     has "$D/$c-a.ser" "hang: detected reason=$reason cpu=" "$c: the restart cause is $reason"
 }
 
@@ -197,7 +201,8 @@ back() {
         || bad "$c: no crash report with reason $reason"
 }
 
-trial hang disphang 1 "nmibind=10" bind
+# The screendump of the dead screen has to land before the restart, which a loaded host cannot do in ten seconds.
+trial hang disphang 1 "nmibind=30" bind
 back hang disphang bind
 # q35 has the TCO watchdog the HP has. One CPU: the bind starves it, and the deadline has to come first on its own.
 MACHINE=q35 trial watchdog disphang 1 "wdt=36" bind
