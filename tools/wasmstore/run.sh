@@ -63,7 +63,8 @@ image() { # <disk> [extra mkfs entries...]     (the disk carries every script; t
     local p f
     for p in sh echo ls cat opk; do files+=("/bin/$p=$D/bin/$p.elf"); done
     for f in "$D"/dsrc/*; do files+=("/dsrc/$(basename "$f")=$f"); done
-    bash tools/mkfsfi/mkfs.sh build "$disk" 64000 "${files[@]}" "/system/schluessel.pub=$D/key/oeffentlich.key" \
+    # --v3 like the shipped image (tools/usbimg/build.sh): the bundle start entry is a symlink, which needs OFS v3.
+    bash tools/mkfsfi/mkfs.sh build "$disk" 64000 --v3 --inodes=512 "${files[@]}" "/system/schluessel.pub=$D/key/oeffentlich.key" \
         "/lib/sans.ttf=$FONT" "/etc/locale.conf=$D/locale.conf" \
         "/t/first.sh=$D/first.sh" "/t/second.sh=$D/second.sh" "/t/bare.sh=$D/bare.sh" "$@" > "$D/mkfs.log" 2>&1 \
         || die "disk image" "$D/mkfs.log"

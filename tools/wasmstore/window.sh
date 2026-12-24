@@ -10,9 +10,11 @@ MODE=dark
 RES=1024x768
 SOCK=$D/mon.sock
 MARK=1
+# stored fetches the catalog with `ota`; without it the window lists nothing and the server sees no request.
+WINDOW_PROGS="sleep mkdir orientbus stored store ota apprights"
 
 window_programs() {
-    bash tools/sync/build.sh "$D/bin" 0 sleep mkdir orientbus stored store > "$D/wprog.log" 2>&1 \
+    bash tools/sync/build.sh "$D/bin" 0 $WINDOW_PROGS > "$D/wprog.log" 2>&1 \
         || die "window programs" "$D/wprog.log"
     "$FIRNC" -c --profile=app -o "$D/fetch.o" kernel/app/fetch.fi > "$D/fetch.log" 2>&1 \
         && ld -T kernel/user/user.ld -o "$D/bin/fetch.elf" "$D/fetch.o" >> "$D/fetch.log" 2>&1 \
@@ -54,7 +56,7 @@ window_image() {
         "/etc/ssl/roots.pem=$D/certs/ca.pem" "/etc/uitrace=$D/locale.conf" "/etc/theme.conf=$D/theme.conf"
         "/t/window.sh=$D/window.sh")
     local p
-    for p in sleep mkdir orientbus stored store; do extra+=("/bin/$p=$D/bin/$p.elf"); done
+    for p in $WINDOW_PROGS; do extra+=("/bin/$p=$D/bin/$p.elf"); done
     for p in icons bold; do [ -f "assets/osum-$p.ttf" ] && extra+=("/lib/$p.ttf=assets/osum-$p.ttf"); done
     [ -f assets/osum-sans-bold.ttf ] && extra+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
     image "$D/window.img" "${extra[@]}"
