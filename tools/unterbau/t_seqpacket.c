@@ -139,8 +139,9 @@ int main(void)
     CHECK("send_3000", r == 3000, "r=%d errno=%d", r, errno);
     r = recv_msg(sv[1], buf, sizeof buf, NULL, &mf, 0);
     CHECK("recv_3000", r == 3000, "r=%d", r);
+    static char huge[300000]; /* past the socket buffer: no kernel takes it as one message */
     errno = 0;
-    r = send_msg(sv[0], buf, 4096, -1);
+    r = send_msg(sv[0], huge, sizeof huge, -1);
     CHECK("too_big_emsgsize", r < 0 && errno == EMSGSIZE, "r=%d errno=%d", r, errno);
 
     struct pollfd pf = { sv[1], POLLIN, 0 };
