@@ -2,14 +2,18 @@ echo "TO start"
 export HOME=/root
 mkdir -p /root /tmp
 PEER=10.0.2.2
-count_rows() { n=0; while read a b c d rest; do n=$((n + 1)); done < /proc/net/tcp; echo $((n - 1)); }
+# Only the rows have a colon. A shell read loop costs one traced poll per byte and outlasts the run on a full table.
+count_rows() { grep -c : /proc/net/tcp; }
 pids=""
 i=0
+# One silent fifo keeps every nc's stdin open: one process per connection, opened in bursts (the table has 1024 slots).
+mkfifo /tmp/hold
+exec 9<> /tmp/hold
 while [ $i -lt @CONNS@ ]; do
-    sleep 600 | nc $PEER @PORT@ > /dev/null 2>&1 &
+    nc $PEER @PORT@ <&9 > /dev/null 2>&1 &
     pids="$pids $!"
     i=$((i + 1))
-    sleep 1
+    [ $((i % 32)) -eq 0 ] && sleep 1
 done
 sleep 3
 echo "TO-OPEN rows=$(count_rows)"

@@ -37,7 +37,7 @@ python3 tools/tcporphan/peer.py silent "$PORT" & PIDS+=($!)
 ) & PIDS+=($!)
 sed -e "s/@PORT@/$PORT/g" -e "s/@CONNS@/$CONNS/g" tools/tcporphan/guest.sh > "$T/guest.sh"
 grep -E '/@755$|^/(bin|sbin)/|^/usr/(bin|sbin)/[a-z0-9_.-]*->/bin/busybox|^/lib/(ld-musl|libc\.musl)' "$WD/fxrun/spec.txt" > "$T/wd/fxrun/spec.txt"
-KERNEL=${KERNEL:-} DONE=TO-END TMO=${TO_TMO:-600} MEM=512 \
+KERNEL=${KERNEL:-} DONE=TO-END TMO=${TO_TMO:-600} MEM=2048 \
     KARGS="osum vfs nokbd nosched noproc nofs fremdtrace gfx nic nip=10.0.2.15/24 ngw=10.0.2.2 $WORD" \
     QEMU_EXTRA="-monitor unix:$MONSOCK,server,nowait -vga std -netdev user,id=n0 -device virtio-net-pci,netdev=n0,mac=52:54:00:5b:1d:0a" \
     SPEC="$T/wd/fxrun/spec.txt" bash tools/linuxapps/run.sh "$WD" "$T/guest.sh" "$OUT" > "$T/linuxapps.log" 2>&1
