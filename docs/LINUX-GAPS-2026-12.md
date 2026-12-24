@@ -62,7 +62,7 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | cgroup v2 + bridge/veth/netfilter | absent | Docker, Podman, systemd |
 | Device model: sysfs classes, uevent netlink, `/run/udev` | only `/sys/class/net` and drm | libudev users: PipeWire, SDL, libinput, Mesa device lookup |
 | evdev `/dev/input/event*`, hidraw, uinput | absent, also on both laptops | gamepads, SDL, Steam Input, remote control tools |
-| `/dev/snd` or a PulseAudio/PipeWire socket | only our `libasound` shim | every glibc app that plays sound |
+| `/dev/snd` (the PulseAudio socket exists: `/bin/pulsed`, r2097) | no ALSA device; ALSA programs need the `alsa-pulse` plugin | programs that open the hardware directly |
 | Secret Service and screen-sharing portals (buses, FileChooser, OpenURI, Settings and Notifications are served since r2094, `kernel/user/portal`) | absent | saved passwords (r2108), screen sharing |
 | X11 | absent | Steam, many commercial and older apps |
 | GPU: dma-buf, syncobj, Mesa on i915 | i915 port builds, never ran on hardware | 3D, Blender, games, video decoding |
