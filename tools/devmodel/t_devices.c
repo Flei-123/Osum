@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/hidraw.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <poll.h>
@@ -41,6 +42,7 @@ const char *udev_device_get_action(struct udev_device *);
 const char *udev_device_get_sysname(struct udev_device *);
 const char *udev_device_get_sysattr_value(struct udev_device *, const char *);
 dev_t udev_device_get_devnum(struct udev_device *);
+struct udev_device *udev_device_get_parent_with_subsystem_devtype(struct udev_device *, const char *, const char *);
 struct udev_monitor *udev_monitor_new_from_netlink(struct udev *, const char *);
 int udev_monitor_filter_add_match_subsystem_devtype(struct udev_monitor *, const char *, const char *);
 int udev_monitor_enable_receiving(struct udev_monitor *);
@@ -65,6 +67,7 @@ void SDL_Quit(void);
 #define SYS_OSUM_ORIGIN 1990
 #define ORIGIN_SET 1
 #define PAD_NAME "OrientOS test pad"
+#define QEMU_TABLET_VENDOR 0x0627
 
 static void report(const char *check, int ok, const char *fmt, const char *detail) {
     printf("T devices.%s %s ", check, ok ? "PASS" : "FAIL");
@@ -252,6 +255,38 @@ static void gamepad(struct udev *u) {
     SDL_Quit();
 }
 
+// The raw HID side of the QEMU USB tablet; the gate presses its button while this waits for a report.
+static void hidraw_tablet(struct udev *u) {
+    struct udev_device *d = find(u, "hidraw", "hidraw", NULL);
+    struct udev_device *hid = d ? udev_device_get_parent_with_subsystem_devtype(d, "hid", NULL) : NULL;
+    const char *id = hid ? udev_device_get_property_value(hid, "HID_ID") : NULL;
+    check("hidraw_enum", d && node_matches(d, S_IFCHR) && id, nz(id));
+    const char *node = d ? udev_device_get_devnode(d) : NULL;
+    int fd = node ? open(node, O_RDWR | O_NONBLOCK) : -1;
+    if (fd < 0) { check("hidraw_ioctls", 0, "no node"); return; }
+    struct hidraw_devinfo info = { 0 };
+    struct hidraw_report_descriptor desc = { 0 };
+    int size = 0;
+    int ok = ioctl(fd, HIDIOCGRDESCSIZE, &size) == 0 && size > 0 && size <= HID_MAX_DESCRIPTOR_SIZE;
+    desc.size = ok ? (uint32_t)size : 0;
+    ok = ok && ioctl(fd, HIDIOCGRDESC, &desc) == 0 && desc.value[0] == 0x05;
+    ok = ok && ioctl(fd, HIDIOCGRAWINFO, &info) == 0 && info.vendor == QEMU_TABLET_VENDOR;
+    char detail[64];
+    snprintf(detail, sizeof detail, "desc=%d vendor=%04x", size, (unsigned)(uint16_t)info.vendor);
+    check("hidraw_ioctls", ok, detail);
+    int user = open_as(node, 0);
+    snprintf(detail, sizeof detail, "errno=%d", user);
+    check("hidraw_rights", user == EACCES, detail);
+    printf("T devices.hidraw_waiting PASS -\n");
+    fflush(stdout);
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    unsigned char report[64];
+    ssize_t n = poll(&p, 1, 30000) > 0 ? read(fd, report, sizeof report) : -1;
+    snprintf(detail, sizeof detail, "bytes=%zd", n);
+    check("hidraw_report", n > 0, detail);
+    close(fd);
+}
+
 // The gate plugs a USB keyboard and pulls it again while this waits.
 static void usb_hotplug(struct udev *u) {
     struct udev_monitor *m = watch(u, "usb");
@@ -272,6 +307,7 @@ int main(void) {
     if (!u) { check("udev_new", 0, "NULL"); return 1; }
     enumeration(u);
     gamepad(u);
+    hidraw_tablet(u);
     usb_hotplug(u);
     printf("T devices.end PASS -\n");
     return 0;

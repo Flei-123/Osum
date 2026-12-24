@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Files and uevent properties of the buses: PCI functions (`arg` = PCI table index) and USB devices and
-// interfaces (`arg` = USB device table index).
+// interfaces (`arg` = controller * table size + USB device table index).
 profile kernel
 
 import devmodel.devtree
@@ -9,12 +9,14 @@ import devmodel.devreg
 import bus.pci
 import usb.usb.usbbase
 import usb.usb.usbdevenum
+import drv.usb.usbwin
 
 export { CODE_FIRST, CODE_LAST, USB_INTERFACE_KEY, populate, render, props }
 
 const CODE_FIRST: u64 = 10
 const CODE_LAST: u64 = 39
-const USB_INTERFACE_KEY: u64 = 0x100 // keys below are USB devices (slot), above interfaces
+const USB_INTERFACE_KEY: u64 = 0x100 // low key half below: USB device (slot), above: interface
+const KEY_LOW: u64 = 0xFFFF         // high half: the controller
 
 const PCI_VENDOR: u64 = 10
 const PCI_DEVICE: u64 = 11
@@ -89,8 +91,21 @@ fn pci_class24(state: u64, d: u64) -> u64 {
     return (pci_of(state, d, pci.E_CLASS) << 16) | (pci_of(state, d, pci.E_SUBCLASS) << 8) | (pci_of(state, d, pci.E_PROGIF) & 0xFF)
 }
 
+// The device tables live in per-controller register windows.
 fn usb_of(state: u64, d: u64, field: u64) -> u64 {
-    return usbdevenum.dg(state, devreg.arg(d), field)
+    let at: u64 = devreg.arg(d)
+    let prev: u64 = usbwin.select(state, at / usbbase.MAX_DEV)
+    let v: u64 = usbdevenum.dg(state, at % usbbase.MAX_DEV, field)
+    usbwin.restore(state, prev)
+    return v
+}
+
+fn is_interface(d: u64) -> bool {
+    return (devreg.key(d) & KEY_LOW) >= USB_INTERFACE_KEY
+}
+
+fn bus_number(d: u64) -> u64 {
+    return devreg.arg(d) / usbbase.MAX_DEV + 1
 }
 
 fn populate_pci(state: u64, d: u64, at: u64) {
@@ -109,7 +124,7 @@ fn populate_pci(state: u64, d: u64, at: u64) {
 }
 
 fn populate_usb(d: u64, at: u64) {
-    if devreg.key(d) >= USB_INTERFACE_KEY {
+    if is_interface(d) {
         file(at, (&f_iclass[0]) as u64, USB_CLASS, d)
         file(at, (&f_isub[0]) as u64, USB_SUBCLASS, d)
         file(at, (&f_iproto[0]) as u64, USB_PROTOCOL, d)
@@ -220,7 +235,7 @@ fn render(state: u64, d: u64, what: u64) {
     } else if what == USB_BCD {
         plain_hex(0, 4)
     } else if what == USB_BUSNUM {
-        number(1)
+        number(bus_number(d))
     } else if what == USB_DEVNUM {
         number(usb_of(state, d, usbbase.D_SLOT))
     } else if what == USB_SPEED {
@@ -264,7 +279,7 @@ fn props(state: u64, d: u64) {
         devtext.prop((&p_pci_slot[0]) as u64, devreg.name_of(d))
         return
     }
-    let iface: bool = devreg.key(d) >= USB_INTERFACE_KEY
+    let iface: bool = is_interface(d)
     var kind: u64 = (&p_usb_device[0]) as u64
     if iface {
         kind = (&p_usb_interface[0]) as u64

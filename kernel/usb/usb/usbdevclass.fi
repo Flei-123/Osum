@@ -8,6 +8,7 @@ import drv.usb.chdiag
 import drv.hid.hidin
 import drv.hid.hidmode
 import drv.hid.hidrep
+import drv.hid.hidraw
 import touchev.inmode
 import drv.hid.inreg
 import lib.kstate
@@ -792,7 +793,14 @@ fn hid_descriptor(state: u64, d: u64, slot: u64, iface: u64) -> bool {
     hidrep.say(state, h)
     let _q: u64 = inreg.register(h, quirk.B_USB, usbdevenum.dg(state, d, usbbase.D_VID), usbdevenum.dg(state, d, usbbase.D_PID))
     hid_set_modes(state, d, slot, iface)
+    let pad: bool = (hidrep.kind(state, h) & hidrep.K_PAD) != 0 && (hidrep.kind(state, h) & hidrep.K_KBD) == 0
+    hidraw.attach(hid_owner(usbwin.cur(state), d), dst, n, usbdevenum.dg(state, d, usbbase.D_VID), usbdevenum.dg(state, d, usbbase.D_PID), pad)
     return true
+}
+
+// Names a USB table entry across controllers (drv/hid/hidraw).
+fn hid_owner(controller: u64, d: u64) -> u64 {
+    return controller * usbbase.MAX_DEV + d
 }
 
 fn hid_set_modes(state: u64, d: u64, slot: u64, iface: u64) {
@@ -969,6 +977,7 @@ fn service_seq_jumps() -> u64 {
 
 fn deliver(state: u64, d: u64) {
     if usbdevenum.dg(state, d, usbbase.D_GENERIC) == 1 {
+        hidraw.feed(state, hid_owner(usbwin.cur(state), d), report_buf(state, d), usbdevenum.dg(state, d, usbdevbase.D_INTLEN))
         hidin.report(state, hid_slot(state, d), report_buf(state, d), usbdevenum.dg(state, d, usbdevbase.D_INTLEN))
         return
     }
@@ -1051,6 +1060,7 @@ fn hid_slot(state: u64, d: u64) -> u64 {
 }
 
 fn hid_slot_free(d: u64) {
+    hidraw.detach(hid_owner(usbwin.kcur(), d))
     let tag: u64 = hid_tag(d)
     var p: u64 = 0
     while p < HID_POOL {
@@ -1062,6 +1072,7 @@ fn hid_slot_free(d: u64) {
 }
 
 fn hid_slots_reset() {
+    hidraw.detach_range(hid_owner(usbwin.kcur(), 0), usbbase.MAX_DEV)
     var p: u64 = 0
     while p < HID_POOL {
         if hid_pool[p as usize] != 0 && (hid_pool[p as usize] - 1) / HID_TAG_STRIDE == usbwin.kcur() {

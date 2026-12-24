@@ -14,6 +14,7 @@ import devmodel.devreg
 import devmodel.devattr
 import devmodel.devattr_bus
 import devmodel.devattr_class
+import devmodel.devattr_hid
 import devmodel.devuevent
 import bus.pci
 import usb.usb.usbbase
@@ -24,6 +25,9 @@ import drv.evdev.evsrc
 import drv.evdev.evgone
 import drv.evdev.uinput
 import drv.hid.ps2m
+import drv.hid.hidraw
+import drv.usb.usbwin
+import drv.usb.xhci
 import net.netdev
 import net.netlink
 import block.blk
@@ -37,8 +41,6 @@ export { enter, leave, boot, refresh, sync, idle, EVENT_KEY }
 const EVENT_KEY: u64 = 0x100000000 // marks an eventN record among the input keys
 const REFRESH_TICKS: u64 = 100
 
-const CLASS_SERIAL_BUS: u64 = 0x0C
-const SUB_USB_HC: u64 = 0x03
 const CLASS_MULTIMEDIA: u64 = 0x04
 const SUB_HDA: u64 = 0x03
 const CLASS_DISPLAY: u64 = 3
@@ -76,6 +78,7 @@ static mut n_hwmon: [u8; 7] = "hwmon0\0"
 static mut n_dmi: [u8; 3] = "id\0"
 static mut n_uinput: [u8; 7] = "uinput\0"
 static mut n_input: [u8; 6] = "input\0"
+static mut n_hidraw: [u8; 7] = "hidraw\0"
 static mut n_event: [u8; 6] = "event\0"
 static mut n_event_dev: [u8; 12] = "input/event\0"
 static mut n_empty: [u8; 1] = "\0"
@@ -172,9 +175,9 @@ fn usb_first(state: u64, i: u64) -> u64 {
     return i
 }
 
-// "1-<root port>[.<hub port>...]", as Linux names a device by where it is plugged.
+// "<bus>-<root port>[.<hub port>...]", as Linux names a device by where it is plugged.
 fn usb_path(state: u64, i: u64) {
-    devtext.ch(49)
+    devtext.num(usbwin.cur(state) + 1)
     devtext.ch(45)
     devtext.num(usbdevenum.dg(state, i, usbbase.D_PORT))
     var route: u64 = usbdevenum.dg(state, i, usbbase.D_ROUTE)
@@ -185,13 +188,18 @@ fn usb_path(state: u64, i: u64) {
     }
 }
 
+fn usb_key(k: u64, low: u64) -> u64 {
+    return (k << 16) | low
+}
+
 fn usb_entry(state: u64, i: u64, controller: u64) {
+    let k: u64 = usbwin.cur(state)
     let first: u64 = usb_first(state, i)
     devtext.begin(name(), 31, 0)
     usb_path(state, first)
     devtext.eol()
     let slot: u64 = usbdevenum.dg(state, i, usbbase.D_SLOT)
-    let dev: u64 = present(state, devreg.SUB_USB, controller, slot, name(), (&n_empty[0]) as u64, 0, 0, first)
+    let dev: u64 = present(state, devreg.SUB_USB, controller, usb_key(k, slot), name(), (&n_empty[0]) as u64, 0, 0, k * usbbase.MAX_DEV + first)
     if dev == 0 {
         return
     }
@@ -202,17 +210,62 @@ fn usb_entry(state: u64, i: u64, controller: u64) {
     devtext.ch(46)
     devtext.num(usbdevenum.dg(state, i, usbbase.D_IFACE))
     devtext.eol()
-    let _if: u64 = present(state, devreg.SUB_USB, dev, devattr_bus.USB_INTERFACE_KEY + i, name(), (&n_empty[0]) as u64, 0, 0, i)
+    let _if: u64 = present(state, devreg.SUB_USB, dev, usb_key(k, devattr_bus.USB_INTERFACE_KEY + i), name(), (&n_empty[0]) as u64, 0, 0, k * usbbase.MAX_DEV + i)
 }
 
-fn sync_usb(state: u64) {
-    let controller: u64 = pci_record(state, CLASS_SERIAL_BUS, SUB_USB_HC, ANY_PROGIF)
+// The devices of the controller whose register window is selected.
+fn sync_controller(state: u64) {
+    let at: u64 = pci.find_bdf(state, xhci.bdf(state))
+    var controller: u64 = 0
+    if at < pci.MAX_DEV {
+        controller = devreg.find(devreg.SUB_PCI, pci.get(state, at, pci.E_BDF) + 1)
+    }
     var i: u64 = 0
     while i < usbbase.MAX_DEV {
         if usb_used(state, i) {
             usb_entry(state, i, controller)
         }
         i = i + 1
+    }
+}
+
+fn sync_usb(state: u64) {
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if k == 0 || usbwin.is_open(k) {
+            let _p: u64 = usbwin.select(state, k)
+            sync_controller(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
+}
+
+// A raw HID device: the `hid` bus record below its USB interface, and hidrawN below that.
+fn hid_entry(state: u64, h: u64) {
+    let owner: u64 = hidraw.owner_of(h)
+    let iface: u64 = devreg.find(devreg.SUB_USB,
+        usb_key(owner / usbbase.MAX_DEV, devattr_bus.USB_INTERFACE_KEY + owner % usbbase.MAX_DEV))
+    if iface == 0 {
+        return
+    }
+    devattr_hid.name_into(name(), h)
+    let hid: u64 = present(state, devreg.SUB_HID, iface, hidraw.serial(h), name(), (&n_empty[0]) as u64, 0, 0, h)
+    if hid == 0 {
+        return
+    }
+    let nm: u64 = numbered(name(), (&n_hidraw[0]) as u64, h - 1)
+    let _n: u64 = present(state, devreg.SUB_HIDRAW, hid, hidraw.serial(h), nm, nm, devattr_hid.HIDRAW_MAJOR, h - 1, h)
+}
+
+fn sync_hid(state: u64) {
+    var h: u64 = 1
+    while h <= hidraw.MAX_DEV {
+        if hidraw.live(h) {
+            hid_entry(state, h)
+        }
+        h = h + 1
     }
 }
 
@@ -350,6 +403,7 @@ fn reconcile(state: u64) {
     }
     sync_pci(state)
     sync_usb(state)
+    sync_hid(state)
     sync_drm(state)
     sync_net(state)
     sync_block(state)
@@ -394,7 +448,8 @@ fn refresh(state: u64) {
 fn idle(state: u64) {
     let readers: u64 = evgone.take_clients()
     let builders: u64 = evgone.take_uinputs()
-    if readers == 0 && builders == 0 {
+    let raws: u64 = evgone.take_hidraws()
+    if readers == 0 && builders == 0 && raws == 0 {
         return
     }
     var h: u64 = 1
@@ -404,6 +459,9 @@ fn idle(state: u64) {
         }
         if (builders & (1 << h)) != 0 {
             uinput.close(state, h)
+        }
+        if (raws & (1 << h)) != 0 {
+            hidraw.close(state, h)
         }
         h = h + 1
     }

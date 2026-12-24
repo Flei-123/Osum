@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The system calls on /dev/input/event* and /dev/uinput (core: drv/evdev). File modes are checked by the open
+// The system calls on /dev/input/event*, /dev/uinput and /dev/hidraw* (cores: drv/evdev, drv/hid/hidraw). File modes are checked by the open
 // path; on top of that a labelled app needs the `input` right for anything that is not a joystick.
 profile kernel
 
@@ -15,6 +15,9 @@ import sched.taskconst
 import apprights.policy
 import sys.sysuser
 import sys.sysconst
+import sys.ioctlreply
+import sys.syshidraw
+import drv.hid.hidraw
 import drv.evdev.evdev
 import drv.evdev.evclass
 import drv.evdev.evgone
@@ -31,6 +34,7 @@ const POLLHUP: u64 = 16
 const IOC_WRITE: u64 = 1
 const IOC_TYPE_EVDEV: u64 = 0x45 // 'E'
 const IOC_TYPE_UINPUT: u64 = 0x55 // 'U'
+const IOC_TYPE_HIDRAW: u64 = 0x48 // 'H'
 const EV_VERSION: u64 = 0x010001
 const UINPUT_VERSION: u64 = 5
 const E_NOTTY: u64 = 25
@@ -67,7 +71,12 @@ fn open(state: u64, me: u64, node: u64, flags: u64) -> u64 {
     if !is_builder {
         d = devinput.device_of(node)
     }
-    if gated(state, me) && (is_builder || !evclass.is_joystick(d)) {
+    let is_raw: bool = devinput.is_hidraw(node)
+    var shared: bool = !is_builder && evclass.is_joystick(d)
+    if is_raw {
+        shared = hidraw.is_pad(d)
+    }
+    if gated(state, me) && !shared {
         return fail(errno.E_ACCES)
     }
     var handle: u64 = 0
@@ -75,6 +84,9 @@ fn open(state: u64, me: u64, node: u64, flags: u64) -> u64 {
     if is_builder {
         kind = file.K_UINPUT
         handle = uinput.open()
+    } else if is_raw {
+        kind = file.K_HIDRAW
+        handle = hidraw.open(state, d)
     } else {
         handle = evdev.open(state, d)
     }
@@ -84,14 +96,35 @@ fn open(state: u64, me: u64, node: u64, flags: u64) -> u64 {
     let fd: u64 = attach(state, me, kind, handle, flags)
     if fd >= file.MAX_FD {
         // no file took the handle over: give it back (the idle loop releases it)
-        if is_builder {
-            evgone.uinput(handle)
-        } else {
-            evgone.client(handle)
-        }
+        give_back(kind, handle)
         return fail(errno.E_MFILE)
     }
     return fd
+}
+
+fn give_back(kind: u64, handle: u64) {
+    if kind == file.K_UINPUT {
+        evgone.uinput(handle)
+    } else if kind == file.K_HIDRAW {
+        evgone.hidraw(handle)
+    } else {
+        evgone.client(handle)
+    }
+}
+
+// Is the device behind an open reader gone, and has it something to read?
+fn gone(kind: u64, c: u64) -> bool {
+    if kind == file.K_HIDRAW {
+        return hidraw.gone(c)
+    }
+    return evdev.gone(c)
+}
+
+fn pending(kind: u64, c: u64) -> bool {
+    if kind == file.K_HIDRAW {
+        return hidraw.pending(c)
+    }
+    return evdev.pending(c)
 }
 
 fn nonblock(state: u64, of: u64) -> bool {
@@ -100,12 +133,13 @@ fn nonblock(state: u64, of: u64) -> bool {
 
 // 0 = an event is there, else the errno.
 fn wait_event(state: u64, me: u64, of: u64, c: u64) -> u64 {
+    let kind: u64 = file.open_kind(state, of)
     while true {
         let seen: u64 = sched.poll_seq(state)
-        if evdev.gone(c) {
+        if gone(kind, c) {
             return errno.E_NODEV
         }
-        if evdev.pending(c) {
+        if pending(kind, c) {
             return 0
         }
         if nonblock(state, of) {
@@ -119,7 +153,29 @@ fn wait_event(state: u64, me: u64, of: u64, c: u64) -> u64 {
     return errno.E_AGAIN
 }
 
+// One report per read, cut to the buffer.
+fn read_report(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    let c: u64 = file.open_ino(state, of)
+    let w: u64 = wait_event(state, me, of, c)
+    if w != 0 {
+        return fail(w)
+    }
+    var report: [u64; 8] = [0 as u64; 8]
+    let at: u64 = (&report[0]) as u64
+    var n: u64 = hidraw.take(c, at)
+    if len < n {
+        n = len
+    }
+    if !sysuser.copy_out(state, me, buf, at, n) {
+        return fail(errno.E_FAULT)
+    }
+    return n
+}
+
 fn read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if file.open_kind(state, of) == file.K_HIDRAW {
+        return read_report(state, me, of, buf, len)
+    }
     if file.open_kind(state, of) == file.K_UINPUT {
         // nothing is ever queued for the owner (no force feedback)
         return fail(errno.E_AGAIN)
@@ -149,6 +205,10 @@ fn write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
     if file.open_kind(state, of) == file.K_EVDEV {
         return len
     }
+    if file.open_kind(state, of) == file.K_HIDRAW {
+        // output reports are not sent
+        return fail(errno.E_INVAL)
+    }
     let u: u64 = file.open_ino(state, of)
     var n: u64 = len
     if n > WRITE_MAX {
@@ -169,14 +229,15 @@ fn write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
 }
 
 fn poll(state: u64, of: u64) -> u64 {
-    if file.open_kind(state, of) == file.K_UINPUT {
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_UINPUT {
         return POLLOUT
     }
     let c: u64 = file.open_ino(state, of)
-    if evdev.gone(c) {
+    if gone(kind, c) {
         return POLLERR | POLLHUP
     }
-    if evdev.pending(c) {
+    if pending(kind, c) {
         return POLLIN | POLLOUT
     }
     return POLLOUT
@@ -187,29 +248,10 @@ fn rdev(state: u64, of: u64) -> u64 {
     if file.open_kind(state, of) == file.K_UINPUT {
         return devinput.rdev(devinput.D_UINPUT)
     }
+    if file.open_kind(state, of) == file.K_HIDRAW {
+        return devinput.rdev(devinput.D_HIDRAW + hidraw.client_dev(file.open_ino(state, of)))
+    }
     return devinput.rdev(devinput.D_INPUT + evdev.client_dev(file.open_ino(state, of)))
-}
-
-// Copies `len` octets of the reply (cut to the size in the request) and returns that count.
-fn reply(state: u64, me: u64, arg: u64, at: u64, len: u64, size: u64) -> u64 {
-    var n: u64 = len
-    if size < n {
-        n = size
-    }
-    if n != 0 && !sysuser.copy_out(state, me, arg, at, n) {
-        return fail(errno.E_FAULT)
-    }
-    return n
-}
-
-fn put16(at: u64, v: u64) {
-    kstate.set8(at, (v & 0xFF) as u8)
-    kstate.set8(at + 1, ((v >> 8) & 0xFF) as u8)
-}
-
-fn put32(at: u64, v: u64) {
-    put16(at, v & 0xFFFF)
-    put16(at + 2, (v >> 16) & 0xFFFF)
 }
 
 fn clear(at: u64, n: u64) {
@@ -230,19 +272,11 @@ fn bitmap(d: u64, ev: u64, held: bool, at: u64) -> u64 {
         } else if ev == evdev.EV_KEY {
             v = evdev.state_word(d, w)
         }
-        put32(at + w * 8, v & 0xFFFFFFFF)
-        put32(at + w * 8 + 4, v >> 32)
+        ioctlreply.put32(at + w * 8, v & 0xFFFFFFFF)
+        ioctlreply.put32(at + w * 8 + 4, v >> 32)
         w = w + 1
     }
     return evdev.WORDS * 8
-}
-
-fn text_length(s: u64) -> u64 {
-    var n: u64 = 0
-    while kstate.get8(s + n) != 0 {
-        n = n + 1
-    }
-    return n + 1
 }
 
 fn get_abs(state: u64, me: u64, d: u64, axis: u64, arg: u64, size: u64) -> u64 {
@@ -250,10 +284,10 @@ fn get_abs(state: u64, me: u64, d: u64, axis: u64, arg: u64, size: u64) -> u64 {
     let at: u64 = (&info[0]) as u64
     var f: u64 = 0
     while f < 6 {
-        put32(at + f * 4, evdev.abs_get(d, axis, f))
+        ioctlreply.put32(at + f * 4, evdev.abs_get(d, axis, f))
         f = f + 1
     }
-    let r: u64 = reply(state, me, arg, at, 24, size)
+    let r: u64 = ioctlreply.reply(state, me, arg, at, 24, size)
     if errno.is_error(r) {
         return r
     }
@@ -264,30 +298,30 @@ fn evdev_get(state: u64, me: u64, d: u64, nr: u64, arg: u64, size: u64) -> u64 {
     var out: [u64; 64] = [0 as u64; 64]
     let at: u64 = (&out[0]) as u64
     if nr == 0x01 {
-        put32(at, EV_VERSION)
-        return reply(state, me, arg, at, 4, size)
+        ioctlreply.put32(at, EV_VERSION)
+        return ioctlreply.reply(state, me, arg, at, 4, size)
     }
     if nr == 0x02 {
         var i: u64 = 0
         while i < 4 {
-            put16(at + i * 2, evdev.id_get(d, i))
+            ioctlreply.put16(at + i * 2, evdev.id_get(d, i))
             i = i + 1
         }
-        return reply(state, me, arg, at, 8, size)
+        return ioctlreply.reply(state, me, arg, at, 8, size)
     }
     if nr == 0x03 {
-        put32(at, 250)
-        put32(at + 4, 33)
-        return reply(state, me, arg, at, 8, size)
+        ioctlreply.put32(at, 250)
+        ioctlreply.put32(at + 4, 33)
+        return ioctlreply.reply(state, me, arg, at, 8, size)
     }
     if nr == 0x06 {
-        return reply(state, me, arg, evdev.name_of(d), text_length(evdev.name_of(d)), size)
+        return ioctlreply.reply(state, me, arg, evdev.name_of(d), ioctlreply.text_length(evdev.name_of(d)), size)
     }
     if nr == 0x07 || nr == 0x08 {
         return fail(errno.E_NOENT)
     }
     if nr == 0x09 {
-        return reply(state, me, arg, at, bitmap(d, evdev.B_PROP, false, at), size)
+        return ioctlreply.reply(state, me, arg, at, bitmap(d, evdev.B_PROP, false, at), size)
     }
     if nr >= 0x18 && nr <= 0x1B {
         var ev: u64 = evdev.EV_KEY
@@ -298,17 +332,17 @@ fn evdev_get(state: u64, me: u64, d: u64, nr: u64, arg: u64, size: u64) -> u64 {
         } else if nr == 0x1B {
             ev = evdev.EV_SW
         }
-        return reply(state, me, arg, at, bitmap(d, ev, true, at), size)
+        return ioctlreply.reply(state, me, arg, at, bitmap(d, ev, true, at), size)
     }
     if nr >= 0x20 && nr < 0x40 {
-        return reply(state, me, arg, at, bitmap(d, nr - 0x20, false, at), size)
+        return ioctlreply.reply(state, me, arg, at, bitmap(d, nr - 0x20, false, at), size)
     }
     if nr >= 0x40 && nr < 0x80 {
         return get_abs(state, me, d, nr - 0x40, arg, size)
     }
     if nr == 0x84 {
         // number of force feedback effects
-        return reply(state, me, arg, at, 4, size)
+        return ioctlreply.reply(state, me, arg, at, 4, size)
     }
     return fail(errno.E_INVAL)
 }
@@ -399,7 +433,7 @@ fn sysname(state: u64, me: u64, u: u64, arg: u64, size: u64) -> u64 {
         n = n + 1
     }
     out[n as usize] = (48 + serial % 10) as u8
-    return reply(state, me, arg, at, n + 2, size)
+    return ioctlreply.reply(state, me, arg, at, n + 2, size)
 }
 
 // Copies the request structure into the bounce block and hands it to `what` (3 = dev setup, 4 = abs setup).
@@ -466,6 +500,9 @@ fn ioctl(state: u64, me: u64, of: u64, req: u64, arg: u64) -> u64 {
     }
     if file.open_kind(state, of) == file.K_UINPUT && group == IOC_TYPE_UINPUT {
         return uinput_ioctl(state, me, of, req, arg)
+    }
+    if file.open_kind(state, of) == file.K_HIDRAW && group == IOC_TYPE_HIDRAW {
+        return syshidraw.ioctl(state, me, file.open_ino(state, of), req & 0xFF, arg, (req >> 16) & 0x3FFF)
     }
     return fail(E_NOTTY)
 }

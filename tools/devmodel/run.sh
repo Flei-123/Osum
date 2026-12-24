@@ -5,7 +5,7 @@
 #   /root/jarvis/bin/heavy bash tools/devmodel/run.sh [KERNEL_IMG]
 #
 # One boot with the host's glibc, libudev.so.1 and libSDL2: enumeration, uinput gamepad (SDL), who may open which
-# input node, and a USB keyboard plugged and pulled through the QEMU monitor. required.txt lists the checks that must
+# input node, hidraw on a USB tablet, and a USB keyboard plugged and pulled through the QEMU monitor. required.txt lists the checks that must
 # PASS; the source checks keep the hand-written sysfs entries from coming back. KEEP=1 keeps the serial log.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -52,6 +52,11 @@ UB_BLOCKS=${UB_BLOCKS:-196608} build_image . "$D" || { tail -5 "$D/mkfs.txt"; ex
 
 echo "== 3. boot =="
 cat > "$D/plan" <<'PLAN'
+aufzeile devices.hidraw_waiting
+warte 1
+monitor mouse_button 1
+warte 1
+monitor mouse_button 0
 aufzeile devices.usb_waiting
 monitor device_add usb-kbd,id=plugged,bus=x0.0
 aufzeile devices.usb_listed
@@ -59,7 +64,7 @@ monitor device_del plugged
 PLAN
 # nethotwait: without a desktop loop this word lets the kernel's wait loop service USB hot plug
 SMP=${SMP:-4} TMO=${TMO:-240} UB_MEM=${UB_MEM:-1024} KARGS="usb nethotwait smpfrueh" \
-    NETARGS="-device qemu-xhci,id=x0 -monitor unix:$D/mon,server,nowait" \
+    NETARGS="-device qemu-xhci,id=x0 -device usb-tablet,bus=x0.0 -monitor unix:$D/mon,server,nowait" \
     boot "$KIMG" "$D/disk.img" t_devices "$D/serial.txt" &
 QPID=$!
 python3 -I tools/hotplug/monitor.py "$D/mon" "$D/serial.txt" "$D/plan" > "$D/monitor.txt" 2>&1
