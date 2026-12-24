@@ -4,10 +4,10 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 
 - `wd_dispatch` – routes a request to the handler of its interface.
 - `wd_surface`, `wd_xdgnav`, `wd_popup`, `wd_subtree` – surfaces, xdg_surface/toplevel/popup, window creation in the wm.
-- `wd_csd` – decoration policy: which `app_id`s draw their own title strip (client side) – everything else gets our
-  server title bar. Also feeds `zxdg_toplevel_decoration_v1` and `org_kde_kwin_server_decoration`.
+- `wd_deco` – who draws the title bar, from the protocol only (no app list): `zxdg_toplevel_decoration_v1.set_mode`,
+  `org_kde_kwin_server_decoration.request_mode`, and client side when a window negotiates neither. Applied at commit.
 - `wd_toplevel` – xdg_toplevel requests on the window: move, resize, maximize, minimize (WM_STATE `WS_GRAB`, ...).
-- `wd_ext` – viewporter, decoration objects, text input, cursor shape.
+- `wd_ext` – viewporter, text input, cursor shape.
 - `wd_listen` – the listening unix socket (Wayland socket and X11 socket).
 - `wd_x11` – X11 apps on demand: holds the socket of display `:0` and starts `xwayland-satellite` (Xwayland's window
   manager, an ordinary client of ours) at the first X connection; off when `runtime-x11` is not installed. The launchers
@@ -24,7 +24,7 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 - `wd_scale` – the one place for the system UI scale: `wl_output.scale` (ceil of `uikit/uiscale.fi` percent), `wl_surface.enter`, per-surface buffer scale and the logical <-> pixel conversion. Inside wayd everything is in pixels; requests with sizes/positions (damage, window geometry, positioner, subsurface offset, drag icon offset) and events (configure, popup configure, pointer/touch coordinates) convert at the wire. Gate: `tools/wayland/scale.sh` (`wayscale`). Fractional scales (150 %, 175 %) are rounded up in `wl_output.scale`; clients that take part in `wp_fractional_scale_v1` render at the exact percent.
 - `wd_seat` – pointer/key events -> wl_input / `wl_dnd` (drag and drop between windows); poll timeout is 2 ms for 300 ms after an input event.
 
-Tests/gates: `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox with one bar), `tools/wayland/*.sh`, `tools/foot/*`.
+Tests/gates: `tools/winframe/run.sh` (one title bar per window), `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox), `tools/wayland/*.sh`, `tools/foot/*`.
 - `wd_touchwin.fi` / `wl_touch.fi`: wl_seat touch capability, `get_touch`, wl_touch down/motion/up/frame/cancel from E_TOUCH_*; a window gets `WS_TOUCH` only while its client holds a wl_touch (else the window server keeps emulating the mouse). Ungated at the wire level (compiles; synthetic kernel events in `tools/touch/run.sh`).
 - Display path of one commit (`wd_surface.surface_commit` -> `paint_surface`): damage rectangles (`wl_damage`, up to 4 per surface, merged when they touch)
   -> one deferred `WM_BLIT` per rectangle/band (`wl_blit.blit_deferred`) -> one compose (`wd_paint.blit_done`). Frame callbacks (`wl_frame`, `wd_present`) are released at
