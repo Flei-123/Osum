@@ -106,7 +106,7 @@ hat "$S" "viewer: art=gif w=160 h=120" \
     "das grosse GIF (Woerterbuchloeschung) wird gelesen"
 
 hat "$S" "viewer: file k-kurz.gif" "die abgeschnittene Datei wurde versucht"
-hat "$S" "geht nicht" "und abgelehnt, mit einem Grund"
+hat "$S" "viewer: failed: " "und abgelehnt, mit einem Grund"
 hat_nicht "$S" "art=gif w=4000" "die erlogene Groesse wird nicht geglaubt"
 
 echo
