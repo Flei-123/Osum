@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// D-Bus marshalling (little-endian only: libdbus and GDBus send native order). Alignment counts from the start of
+// the buffer, which equals the message alignment because every header block and body starts on 8.
+profile app
+
+import std.rt
+import libc.text
+import libc.octets
+
+export { Reader, reader, align_read, read_byte, read_u32, read_string, read_signature, skip_value, array_bounds }
+export { pad, put_byte, put_u32, put_string, put_signature, patch_u32, array_begin, array_end, variant_u32, variant_bool, variant_string }
+
+const MAX_DEPTH: u64 = 16
+
+struct Reader {
+    p: u64,
+    n: u64,
+    at: u64,
+    failed: bool,
+}
+
+fn reader(p: u64, n: u64) -> Reader {
+    return Reader { p: p, n: n, at: 0, failed: false }
+}
+
+fn align_read(r: *mut Reader, to: u64) {
+    (*r).at = ((*r).at + to - 1) / to * to
+    if (*r).at > (*r).n {
+        (*r).failed = true
+        (*r).at = (*r).n
+    }
+}
+
+// Returns false (and marks the reader) when fewer than `need` bytes are left, so peers cannot push us out of bounds.
+fn has(r: *mut Reader, need: u64) -> bool {
+    if (*r).failed || need > (*r).n - (*r).at {
+        (*r).failed = true
+        return false
+    }
+    return true
+}
+
+fn read_byte(r: *mut Reader) -> u64 {
+    if !has(r, 1) {
+        return 0
+    }
+    let v: u64 = octets.ld8((*r).p, (*r).at)
+    (*r).at = (*r).at + 1
+    return v
+}
+
+fn read_u32(r: *mut Reader) -> u64 {
+    align_read(r, 4)
+    if !has(r, 4) {
+        return 0
+    }
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < 4 {
+        v = v | (octets.ld8((*r).p, (*r).at + i) << (8 * i))
+        i = i + 1
+    }
+    (*r).at = (*r).at + 4
+    return v
+}
+
+// Text of `len` bytes plus its NUL; returns the address inside the buffer (0 on failure).
+fn read_text(r: *mut Reader, len: u64) -> u64 {
+    if len >= (*r).n || !has(r, len + 1) || octets.ld8((*r).p, (*r).at + len) != 0 {
+        (*r).failed = true
+        return 0
+    }
+    let p: u64 = (*r).p + (*r).at
+    (*r).at = (*r).at + len + 1
+    return p
+}
+
+fn read_string(r: *mut Reader) -> u64 {
+    let len: u64 = read_u32(r)
+    return read_text(r, len)
+}
+
+fn read_signature(r: *mut Reader) -> u64 {
+    let len: u64 = read_byte(r)
+    return read_text(r, len)
+}
+
+fn alignment_of(code: u64) -> u64 {
+    if code == 'y' as u64 || code == 'g' as u64 || code == 'v' as u64 {
+        return 1
+    }
+    if code == 'n' as u64 || code == 'q' as u64 {
+        return 2
+    }
+    if code == 'x' as u64 || code == 't' as u64 || code == 'd' as u64 || code == '(' as u64 || code == '{' as u64 {
+        return 8
+    }
+    return 4
+}
+
+fn fixed_size(code: u64) -> u64 {
+    if code == 'y' as u64 {
+        return 1
+    }
+    if code == 'n' as u64 || code == 'q' as u64 {
+        return 2
+    }
+    if code == 'b' as u64 || code == 'i' as u64 || code == 'u' as u64 || code == 'h' as u64 {
+        return 4
+    }
+    if code == 'x' as u64 || code == 't' as u64 || code == 'd' as u64 {
+        return 8
+    }
+    return 0
+}
+
+// Address just past the single complete type that starts at `sig`.
+fn type_end(sig: u64) -> u64 {
+    var at: u64 = sig
+    while octets.ld8(at, 0) == 'a' as u64 {
+        at = at + 1
+    }
+    let first: u64 = octets.ld8(at, 0)
+    if first != '(' as u64 && first != '{' as u64 {
+        return if first == 0 { at } else { at + 1 }
+    }
+    var depth: u64 = 0
+    while octets.ld8(at, 0) != 0 {
+        let c: u64 = octets.ld8(at, 0)
+        at = at + 1
+        if c == '(' as u64 || c == '{' as u64 {
+            depth = depth + 1
+        }
+        if c == ')' as u64 || c == '}' as u64 {
+            depth = depth - 1
+            if depth == 0 {
+                return at
+            }
+        }
+    }
+    return at
+}
+
+// Reads the length of an array whose element type starts at `element`; returns the offset where it ends.
+fn array_bounds(r: *mut Reader, element: u64) -> u64 {
+    let len: u64 = read_u32(r)
+    align_read(r, alignment_of(octets.ld8(element, 0)))
+    if !has(r, len) {
+        return (*r).at
+    }
+    return (*r).at + len
+}
+
+fn skip_fields(r: *mut Reader, sig: u64, depth: u64) {
+    align_read(r, 8)
+    var at: u64 = sig + 1
+    while !(*r).failed && octets.ld8(at, 0) != ')' as u64 && octets.ld8(at, 0) != '}' as u64 && octets.ld8(at, 0) != 0 {
+        skip_at(r, at, depth)
+        at = type_end(at)
+    }
+}
+
+fn skip_at(r: *mut Reader, sig: u64, depth: u64) {
+    let code: u64 = octets.ld8(sig, 0)
+    if depth >= MAX_DEPTH || code == 0 {
+        (*r).failed = true
+        return
+    }
+    if code == 's' as u64 || code == 'o' as u64 {
+        let _s: u64 = read_string(r)
+    } else if code == 'g' as u64 {
+        let _g: u64 = read_signature(r)
+    } else if code == 'v' as u64 {
+        let inner: u64 = read_signature(r)
+        if inner != 0 {
+            skip_at(r, inner, depth + 1)
+        }
+    } else if code == 'a' as u64 {
+        (*r).at = array_bounds(r, sig + 1)
+    } else if code == '(' as u64 || code == '{' as u64 {
+        skip_fields(r, sig, depth + 1)
+    } else {
+        let size: u64 = fixed_size(code)
+        align_read(r, alignment_of(code))
+        if size == 0 || !has(r, size) {
+            (*r).failed = true
+        } else {
+            (*r).at = (*r).at + size
+        }
+    }
+}
+
+// Skips one complete value of the type that starts at `sig` and returns the address of the next type.
+fn skip_value(r: *mut Reader, sig: u64) -> u64 {
+    skip_at(r, sig, 0)
+    return type_end(sig)
+}
+
+fn pad(b: *mut rt.Buf, to: u64) {
+    while (rt.buf_len(b) as u64) % to != 0 {
+        rt.buf_push(b, 0 as u8)
+    }
+}
+
+fn put_byte(b: *mut rt.Buf, v: u64) {
+    rt.buf_push(b, (v & 255) as u8)
+}
+
+fn put_u32(b: *mut rt.Buf, v: u64) {
+    pad(b, 4)
+    var i: u64 = 0
+    while i < 4 {
+        put_byte(b, v >> (8 * i))
+        i = i + 1
+    }
+}
+
+fn put_string(b: *mut rt.Buf, s: u64) {
+    let n: u64 = text.length(s)
+    put_u32(b, n)
+    rt.buf_push_bytes(b, s, (n + 1) as usize)
+}
+
+fn put_signature(b: *mut rt.Buf, s: u64) {
+    let n: u64 = text.length(s)
+    put_byte(b, n)
+    rt.buf_push_bytes(b, s, (n + 1) as usize)
+}
+
+fn patch_u32(b: *mut rt.Buf, at: u64, v: u64) {
+    var i: u64 = 0
+    while i < 4 {
+        octets.st8(rt.buf_ptr(b), at + i, (v >> (8 * i)) & 255)
+        i = i + 1
+    }
+}
+
+// The array length excludes the padding before the first element, so the element start is remembered separately.
+fn array_begin(b: *mut rt.Buf, element_alignment: u64, length_at: *mut u64) -> u64 {
+    put_u32(b, 0)
+    *length_at = rt.buf_len(b) as u64 - 4
+    pad(b, element_alignment)
+    return rt.buf_len(b) as u64
+}
+
+fn array_end(b: *mut rt.Buf, length_at: u64, start: u64) {
+    patch_u32(b, length_at, rt.buf_len(b) as u64 - start)
+}
+
+fn variant_u32(b: *mut rt.Buf, v: u64) {
+    var sig: [u8; 2] = "u\0"
+    put_signature(b, (&sig[0 as usize]) as u64)
+    put_u32(b, v)
+}
+
+fn variant_bool(b: *mut rt.Buf, v: bool) {
+    var sig: [u8; 2] = "b\0"
+    put_signature(b, (&sig[0 as usize]) as u64)
+    put_u32(b, if v { 1 } else { 0 })
+}
+
+fn variant_string(b: *mut rt.Buf, s: u64) {
+    var sig: [u8; 2] = "s\0"
+    put_signature(b, (&sig[0 as usize]) as u64)
+    put_string(b, s)
+}

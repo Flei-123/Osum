@@ -31,7 +31,7 @@ LOCK = os.path.join(HERE, NAME + ".lock")
 SEEDS = os.path.join(HERE, "seeds.tsv")
 CONFIG = "kind=runtime\nproc=glibcrt\ncheck=/lib64/%s\n" % stage.LOADER  # check= is the file lxapp tests for presence
 FIELDS = {"name": NAME, "title": "Linux glibc runtime", "summary": "Debian 13 glibc, GTK 3 and fonts for foreign Linux apps",
-          "keys": "linux,runtime,glibc,debian", "category": "System", "icon": "terminal", "version": "1.0.2"}
+          "keys": "linux,runtime,glibc,debian", "category": "System", "icon": "terminal", "version": "1.0.3"}
 
 
 def read_seeds(path=SEEDS):
@@ -43,6 +43,10 @@ def read_seeds(path=SEEDS):
                 seeds.append(name)
             else:
                 excluded.add(name)
+    # An exclusion silently wins in the closure, which once shipped a runtime without the daemon its seed names.
+    both = sorted(excluded.intersection(seeds))
+    if both:
+        raise ValueError("seeds.tsv lists packages as seed and exclude: %s" % ", ".join(both))
     return seeds, excluded
 
 

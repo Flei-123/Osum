@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Turns the portal filters `a(sa(us))` / `(sa(us))` into the picker's "--file-filter=f | *.a *.b". The picker only
+// knows extensions: a MIME type or any other glob in the set means "show everything".
+profile app
+
+import libc.octets
+import libc.text
+import dbus.wire
+
+export { take }
+
+const CAP: u64 = 256
+const GLOB_RULE: u64 = 0
+
+struct Collect {
+    at: u64,
+    open: bool,
+}
+
+fn begin(out: u64, c: *mut Collect) {
+    var lead: [u8; 18] = "--file-filter=f |\0"
+    octets.copy(out, (&lead[0 as usize]) as u64, 18)
+    (*c).at = 17
+}
+
+// Accepts "*.ext" only.
+fn add_pattern(out: u64, c: *mut Collect, kind: u64, pattern: u64) {
+    let n: u64 = text.length(pattern)
+    let extension: bool = kind == GLOB_RULE && n > 2 && octets.ld8(pattern, 0) == '*' as u64 && octets.ld8(pattern, 1) == '.' as u64
+    if !extension || (*c).at + n + 2 > CAP {
+        (*c).open = true
+        return
+    }
+    octets.st8(out, (*c).at, ' ' as u64)
+    octets.copy(out + (*c).at + 1, pattern, n + 1)
+    (*c).at = (*c).at + n + 1
+}
+
+// One filter `(s a(us))`.
+fn read_filter(r: *mut wire.Reader, out: u64, c: *mut Collect) {
+    wire.align_read(r, 8)
+    let _name: u64 = wire.read_string(r)
+    var element: [u8; 5] = "(us)\0"
+    let end: u64 = wire.array_bounds(r, (&element[0 as usize]) as u64)
+    while !(*r).failed && (*r).at < end {
+        wire.align_read(r, 8)
+        let kind: u64 = wire.read_u32(r)
+        let pattern: u64 = wire.read_string(r)
+        if pattern != 0 {
+            add_pattern(out, c, kind, pattern)
+        }
+    }
+}
+
+// Consumes `filters` / `current_filter` options. `out` keeps "" (no filter) unless every pattern is an extension;
+// `current_filter` wins over the list, otherwise the list's first entry is preselected.
+fn take(r: *mut wire.Reader, key: u64, signature: u64, out: u64) -> bool {
+    var k_list: [u8; 8] = "filters\0"
+    var k_current: [u8; 15] = "current_filter\0"
+    let current: bool = text.equal(key, (&k_current[0 as usize]) as u64)
+    let list: bool = text.equal(key, (&k_list[0 as usize]) as u64)
+    if !current && !list {
+        return false
+    }
+    let keep: bool = list && octets.ld8(out, 0) != 0
+    var scratch: [u8; 256] = [0 as u8; 256]
+    let target: u64 = if keep { (&scratch[0 as usize]) as u64 } else { out }
+    var c: Collect = Collect { at: 0, open: false }
+    begin(target, &c)
+    if current {
+        read_filter(r, target, &c)
+    } else {
+        let end: u64 = wire.array_bounds(r, signature + 1)
+        if (*r).at < end {
+            read_filter(r, target, &c)
+        }
+        (*r).at = end
+    }
+    if c.open || c.at <= 17 {
+        octets.st8(target, 0, 0)
+    }
+    return true
+}

@@ -43,7 +43,7 @@ GATE_AREAS = {
 }
 NIGHTLY = set("ota install usbimg fsrobust hv design themestore actionbus vault sync wmplug metal wlan netview k15 k11 k17 "
               "suspend bridge server store stick kvm smp multicore s3smp".split())
-HOSTONLY = set("english hardening jfault overview progsize softui tokens update xtstafel region".split())
+HOSTONLY = set("english hardening jfault overview progsize softui tokens update xtstafel region xdgportal".split())
 NETLOCK = set("account actionbus aml bridge ebpf hwnet install net netmon netview netzplus netzui poll print rtl sshd tunnel".split())
 QUICK_REP = set("tokens softui aacorner wm kernel userland posix pci net ofs3 jfault krypto hid k13 midline lockscene".split())
 

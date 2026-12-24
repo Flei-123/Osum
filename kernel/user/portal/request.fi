@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The portal request protocol: a call answers with a handle at a path the caller can predict, the result follows as
+// a Response signal on that path. Also the `a{sv}` option walk every portal method needs.
+profile app
+
+import std.rt
+import libc.octets
+import libc.text
+import dbus.wire
+import dbus.message
+import dbus.conn
+
+export { PATH_CAP, SENDER_CAP, make_path, send_handle, respond, next_option, RESPONSE_SUCCESS, RESPONSE_CANCELLED }
+
+const PATH_CAP: u64 = 192
+const SENDER_CAP: u64 = 64
+const TOKEN_CAP: u64 = 64
+const RESPONSE_SUCCESS: u64 = 0
+const RESPONSE_CANCELLED: u64 = 1
+
+static mut PREFIX: [u8; 41] = "/org/freedesktop/portal/desktop/request/\0"
+static mut IFACE_REQUEST: [u8; 31] = "org.freedesktop.portal.Request\0"
+static mut M_RESPONSE: [u8; 9] = "Response\0"
+
+fn append(out: u64, at: u64, s: u64) -> u64 {
+    let n: u64 = text.length(s)
+    if at + n + 1 > PATH_CAP {
+        return at
+    }
+    octets.copy(out + at, s, n)
+    octets.st8(out, at + n, 0)
+    return at + n
+}
+
+// A path element may only hold [A-Za-z0-9_]; anything else would make the signal unsendable.
+fn element_ok(s: u64) -> bool {
+    var i: u64 = 0
+    while octets.ld8(s, i) != 0 {
+        let c: u64 = octets.ld8(s, i)
+        let word: bool = (c >= 'a' as u64 && c <= 'z' as u64) || (c >= 'A' as u64 && c <= 'Z' as u64) || (c >= '0' as u64 && c <= '9' as u64) || c == '_' as u64
+        if !word {
+            return false
+        }
+        i = i + 1
+    }
+    return i > 0 && i < TOKEN_CAP
+}
+
+// ".../request/SENDER/TOKEN" with SENDER = the unique name without ':' and with '_' for '.'.
+fn make_path(out: u64, sender: u64, token: u64, serial: u64) -> bool {
+    var element: [u8; 64] = [0 as u8; 64]
+    let e: u64 = (&element[0 as usize]) as u64
+    let n: u64 = text.length(sender)
+    if n < 2 || n >= SENDER_CAP {
+        return false
+    }
+    var i: u64 = 1
+    while i < n {
+        let c: u64 = octets.ld8(sender, i)
+        octets.st8(e, i - 1, if c == '.' as u64 { '_' as u64 } else { c })
+        i = i + 1
+    }
+    var fallback: [u8; 26] = [0 as u8; 26]
+    var use_token: u64 = token
+    if token == 0 || !element_ok(token) {
+        let f: u64 = (&fallback[0 as usize]) as u64
+        octets.st8(f, 0, 't' as u64)
+        let _d: u64 = text.digits(serial, f + 1, false)
+        use_token = f
+    }
+    var slash: [u8; 2] = "/\0"
+    var at: u64 = append(out, 0, (&PREFIX[0 as usize]) as u64)
+    at = append(out, at, e)
+    at = append(out, at, (&slash[0 as usize]) as u64)
+    let end: u64 = append(out, at, use_token)
+    return end > at
+}
+
+fn send_handle(c: *mut conn.Conn, m: *mut message.Message, path: u64, body: *mut rt.Buf) {
+    var sig: [u8; 2] = "o\0"
+    rt.buf_clear(body)
+    wire.put_string(body, path)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, body)
+}
+
+// Response(u response, a{sv} results); `uri` (0 = none) becomes results["uris"] = [uri].
+fn respond(c: *mut conn.Conn, destination: u64, path: u64, response: u64, uri: u64, body: *mut rt.Buf) {
+    var response_sig: [u8; 7] = "ua{sv}\0"
+    var key: [u8; 5] = "uris\0"
+    var list_sig: [u8; 3] = "as\0"
+    rt.buf_clear(body)
+    wire.put_u32(body, response)
+    var dict_at: u64 = 0
+    let dict: u64 = wire.array_begin(body, 8, &dict_at)
+    if uri != 0 {
+        wire.pad(body, 8)
+        wire.put_string(body, (&key[0 as usize]) as u64)
+        wire.put_signature(body, (&list_sig[0 as usize]) as u64)
+        var list_at: u64 = 0
+        let list: u64 = wire.array_begin(body, 4, &list_at)
+        wire.put_string(body, uri)
+        wire.array_end(body, list_at, list)
+    }
+    wire.array_end(body, dict_at, dict)
+    conn.signal(c, destination, path, (&IFACE_REQUEST[0 as usize]) as u64, (&M_RESPONSE[0 as usize]) as u64, (&response_sig[0 as usize]) as u64, body)
+}
+
+// Walks an `a{sv}`: fills key and value signature and leaves the reader on the value. The caller reads or skips it.
+fn next_option(r: *mut wire.Reader, end: u64, key: *mut u64, signature: *mut u64) -> bool {
+    if (*r).failed || (*r).at >= end {
+        return false
+    }
+    wire.align_read(r, 8)
+    *key = wire.read_string(r)
+    *signature = wire.read_signature(r)
+    return !(*r).failed
+}
