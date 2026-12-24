@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Copy-on-write sharing for runs of page table entries: what fork and exit do
+// for every anonymous page of a large mapping, in one loop instead of a call
+// chain per page. Entries that need more than the share count end the run.
+
+import mm.frameref
+import sched.proc.procbase
+
+export { share_run, drop_run }
+
+// Maps the leading private user pages of `src` into `dst` as copy-on-write and
+// returns their number. An occupied destination entry ends the run.
+fn share_run(src: u64, dst: u64, count: u64) -> u64 {
+    let mask: u64 = procbase.PAGE_PRESENT | procbase.PAGE_USER | procbase.PAGE_SHARED | procbase.PAGE_PCACHE
+    let left: u64 = share_loop(src, dst, count, frameref.counts(), frameref.counted_frames(), mask)
+    frameref.add_live(count - left)
+    return count - left
+}
+
+// Gives up this space's reference on the leading copy-on-write pages that still
+// have another owner and returns their number.
+fn drop_run(entries: u64, count: u64) -> u64 {
+    let mask: u64 = procbase.PAGE_PRESENT | procbase.PAGE_SHARED | procbase.PAGE_COW
+    let left: u64 = drop_loop(entries, count, frameref.counts(), frameref.counted_frames(), mask)
+    frameref.sub_live(count - left)
+    return count - left
+}
+
+// The loop hard-codes the entry bits: 5 = PRESENT|USER, bit 1 = WRITE,
+// bit 54 = COW, bit 55 = COWW. `shl 12; shr 24` turns an entry into its frame
+// number. 250 is frameref's share limit; cmpxchg because other CPUs drop
+// references of the same frames without our locks.
+#[arch(x86_64)]
+fn share_loop(src: u64, dst: u64, count: u64, table: u64, frames: u64, mask: u64) -> u64 {
+    return asm("1:\ntest rcx, rcx\njz 9f\nmov r11, [rdi]\nmov rax, r11\nand rax, r10\ncmp rax, 5\njne 9f\ntest qword ptr [rsi], 1\njnz 9f\nshl r11, 12\nshr r11, 24\ncmp r11, r9\njae 9f\nadd r11, r8\nmovzx eax, byte ptr [r11]\n2:\ncmp al, 250\njae 9f\nlea edx, [rax+1]\nlock cmpxchg byte ptr [r11], dl\njnz 2b\nmov rax, [rdi]\nmov r11, rax\nand r11, 2\nshl r11, 54\nbtr rax, 1\nbts rax, 54\nor rax, r11\nmov [rdi], rax\nmov [rsi], rax\nadd rdi, 8\nadd rsi, 8\ndec rcx\njmp 1b\n9:\nmov rax, rcx",
+        out("rax"), in("rdi") src, in("rsi") dst, in("rcx") count, in("r8") table, in("r9") frames, in("r10") mask,
+        clobber("rdi"), clobber("rsi"), clobber("rcx"), clobber("rdx"), clobber("r11"), clobber("memory"))
+}
+
+#[arch(x86_64)]
+fn drop_loop(entries: u64, count: u64, table: u64, frames: u64, mask: u64) -> u64 {
+    return asm("1:\ntest rcx, rcx\njz 9f\nmov r11, [rdi]\nmov rax, r11\nand rax, r10\nbtr rax, 54\njnc 9f\ncmp rax, 1\njne 9f\nshl r11, 12\nshr r11, 24\ncmp r11, r9\njae 9f\nadd r11, r8\nmovzx eax, byte ptr [r11]\n2:\ntest al, al\njz 9f\nlea edx, [rax-1]\nlock cmpxchg byte ptr [r11], dl\njnz 2b\nadd rdi, 8\ndec rcx\njmp 1b\n9:\nmov rax, rcx",
+        out("rax"), in("rdi") entries, in("rcx") count, in("r8") table, in("r9") frames, in("r10") mask,
+        clobber("rdi"), clobber("rcx"), clobber("rdx"), clobber("r11"), clobber("memory"))
+}
+
+// Elsewhere every entry takes the per-page path.
+#[arch(aarch64)]
+fn share_loop(src: u64, dst: u64, count: u64, table: u64, frames: u64, mask: u64) -> u64 {
+    return count
+}
+
+#[arch(aarch64)]
+fn drop_loop(entries: u64, count: u64, table: u64, frames: u64, mask: u64) -> u64 {
+    return count
+}

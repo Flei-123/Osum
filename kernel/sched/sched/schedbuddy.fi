@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Wake hand-off: when a task blocks or exits, the task it woke last runs next
+// on the rest of its time slice. Without this every wait, pipe or futex
+// exchange waits for one full round of the CPU-bound tasks. The pair shares
+// one slice and ticks keep draining it, so it cannot starve anyone.
+
+import arch.cpu
+import lib.kstate.ksproc
+import sched.taskconst
+import sched.taskslot
+import sched.sched.schedcpu
+
+const CPUS: u64 = 8
+
+// Slot + 1 per CPU; 0 means none. Written under no lock: a lost or stale
+// buddy only changes which runnable task goes first.
+static mut buddy: [u64; 8] = [0 as u64; 8]
+static mut slice_left: [u64; 8] = [0 as u64; 8]
+
+fn note_wake(state: u64, woken: u64) {
+    let me: u64 = cpu.here(state)
+    if me < CPUS && woken != schedcpu.current(state) {
+        buddy[me as usize] = woken + 1
+    }
+}
+
+fn eligible(state: u64, i: u64, me: u64) -> bool {
+    return i < ksproc.MAX_TASKS && taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_READY
+        && taskslot.tget(state, i, taskconst.T_KIND) != taskconst.K_IDLE
+        && schedcpu.may_run(state, i, me) && schedcpu.ring3_allowed(state, i, me)
+}
+
+// The task to hand the CPU to when `cur` gives it up by blocking or exiting,
+// or MAX_TASKS. A preempted or yielding task is still S_RUN and hands nothing on.
+fn take(state: u64, cur: u64, me: u64) -> u64 {
+    if me >= CPUS || taskslot.tget(state, cur, taskconst.T_STATE) == taskconst.S_RUN {
+        return ksproc.MAX_TASKS
+    }
+    let next: u64 = buddy[me as usize] -% 1
+    buddy[me as usize] = 0
+    if next == cur || !eligible(state, next, me) {
+        return ksproc.MAX_TASKS
+    }
+    let left: u64 = taskslot.tget(state, cur, taskconst.T_BUDGET)
+    if left > 1 {
+        slice_left[me as usize] = left
+    } else {
+        slice_left[me as usize] = 1
+    }
+    return next
+}
+
+// The slice of the task about to run: its own, or what the hand-off left.
+fn budget(me: u64, full: u64) -> u64 {
+    if me >= CPUS {
+        return full
+    }
+    let left: u64 = slice_left[me as usize]
+    slice_left[me as usize] = 0
+    if left != 0 && left < full {
+        return left
+    }
+    return full
+}

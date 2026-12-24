@@ -9,6 +9,7 @@ import arch.arch
 import libc.regio
 
 export {
+    frame_free_list_inner,
     FRAME_SIZE,
     REACH_FRAMES,
     bit_clear,
@@ -412,28 +413,44 @@ fn frame_free(state: u64, addr: u64) {
     unlock(state, flags)
 }
 
+#[allow_escape]
 fn frame_free_inner(state: u64, addr: u64) {
-    let f: u64 = addr / FRAME_SIZE
-    if f >= __mmio_read64((state + ksmem.BITMAP_FRAMES) as *mut u64) {
-        return
-    }
-    let at: u64 = __mmio_read64((state + ksmem.BITMAP) as *mut u64) + f / 8
-    let byte: u64 = __mmio_read8(at as *mut u8) as u64
-    let mask: u64 = (1 as u64) << (f % 8)
-    if (byte & mask) == 0 {
-        return
-    }
-    __mmio_write8(at as *mut u8, (byte ^ mask) as u8)
-    let free_at: u64 = state + ksmem.FRAMES_FREE
-    __mmio_write64(free_at as *mut u64, __mmio_read64(free_at as *mut u64) + 1)
-    if f < REACH_FRAMES {
-        let hint_at: u64 = state + ksmem.FRAME_HINT
-        if f < __mmio_read64(hint_at as *mut u64) {
-            __mmio_write64(hint_at as *mut u64, f)
+    var one: u64 = addr
+    frame_free_list_inner(state, (&one) as u64, 1)
+}
+
+// Frees the `n` frame addresses at `list`; counter and search hints are written
+// once, so that tearing down a large mapping does not pay for them per page.
+fn frame_free_list_inner(state: u64, list: u64, n: u64) {
+    let frames: u64 = __mmio_read64((state + ksmem.BITMAP_FRAMES) as *mut u64)
+    let bitmap: u64 = __mmio_read64((state + ksmem.BITMAP) as *mut u64)
+    let hint_at: u64 = state + ksmem.FRAME_HINT
+    var low: u64 = __mmio_read64(hint_at as *mut u64)
+    var freed: u64 = 0
+    var k: u64 = 0
+    while k < n {
+        let f: u64 = __mmio_read64((list + k * 8) as *mut u64) / FRAME_SIZE
+        if f < frames {
+            let at: u64 = bitmap + f / 8
+            let byte: u64 = __mmio_read8(at as *mut u8) as u64
+            let mask: u64 = (1 as u64) << (f % 8)
+            if (byte & mask) != 0 {
+                __mmio_write8(at as *mut u8, (byte ^ mask) as u8)
+                freed = freed + 1
+                if f < REACH_FRAMES {
+                    if f < low {
+                        low = f
+                    }
+                } else if f < high_hint {
+                    high_hint = f
+                }
+            }
         }
-    } else if f < high_hint {
-        high_hint = f
+        k = k + 1
     }
+    __mmio_write64(hint_at as *mut u64, low)
+    let free_at: u64 = state + ksmem.FRAMES_FREE
+    __mmio_write64(free_at as *mut u64, __mmio_read64(free_at as *mut u64) + freed)
 }
 
 fn reserve_frame(state: u64, addr: u64) -> bool {

@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Runs over page table entries. Address-space operations visit every entry of
+// a large mapping, so one function call per entry dominates their cost.
+
+profile kernel
+
+export { rewrite_run, any_run, take_run }
+
+// Rewrites the leading words with (w & mask) == value (value must lie inside
+// mask) to (w & keep) | set and returns their number. Not atomic: callers hold
+// the locks that keep software writers away, as a single-entry update would.
+#[arch(x86_64)]
+fn rewrite_run(p: u64, mask: u64, value: u64, keep: u64, set: u64, words: u64) -> u64 {
+    return asm("xor eax, eax\n1:\nlea r11, [rax+4]\ncmp r11, rcx\nja 2f\nmov rsi, [rdi+rax*8]\nxor rsi, r8\nmov r11, [rdi+rax*8+8]\nxor r11, r8\nor rsi, r11\nmov r11, [rdi+rax*8+16]\nxor r11, r8\nor rsi, r11\nmov r11, [rdi+rax*8+24]\nxor r11, r8\nor rsi, r11\ntest rsi, rdx\njnz 2f\nmov rsi, [rdi+rax*8]\nand rsi, r9\nor rsi, r10\nmov [rdi+rax*8], rsi\nmov rsi, [rdi+rax*8+8]\nand rsi, r9\nor rsi, r10\nmov [rdi+rax*8+8], rsi\nmov rsi, [rdi+rax*8+16]\nand rsi, r9\nor rsi, r10\nmov [rdi+rax*8+16], rsi\nmov rsi, [rdi+rax*8+24]\nand rsi, r9\nor rsi, r10\nmov [rdi+rax*8+24], rsi\nadd rax, 4\njmp 1b\n2:\ncmp rax, rcx\njae 3f\nmov rsi, [rdi+rax*8]\nmov r11, rsi\nxor r11, r8\ntest r11, rdx\njnz 3f\nand rsi, r9\nor rsi, r10\nmov [rdi+rax*8], rsi\ninc rax\njmp 2b\n3:",
+        out("rax"), in("rdi") p, in("rcx") words, in("rdx") mask, in("r8") value, in("r9") keep, in("r10") set,
+        clobber("rsi"), clobber("r11"), clobber("memory"))
+}
+
+#[arch(aarch64)]
+fn rewrite_run(p: u64, mask: u64, value: u64, keep: u64, set: u64, words: u64) -> u64 {
+    var i: u64 = 0
+    while i < words && (__mmio_read64((p + i * 8) as *mut u64) & mask) == value {
+        __mmio_write64((p + i * 8) as *mut u64, (__mmio_read64((p + i * 8) as *mut u64) & keep) | set)
+        i = i + 1
+    }
+    return i
+}
+
+// Number of leading words that have at least one bit of mask set.
+#[arch(x86_64)]
+fn any_run(p: u64, mask: u64, words: u64) -> u64 {
+    return asm("xor eax, eax\n1:\ncmp rax, rcx\njae 2f\ntest qword ptr [rdi+rax*8], rdx\njz 2f\ninc rax\njmp 1b\n2:",
+        out("rax"), in("rdi") p, in("rcx") words, in("rdx") mask, clobber("memory"))
+}
+
+#[arch(aarch64)]
+fn any_run(p: u64, mask: u64, words: u64) -> u64 {
+    var i: u64 = 0
+    while i < words && (__mmio_read64((p + i * 8) as *mut u64) & mask) != (0 as u64) {
+        i = i + 1
+    }
+    return i
+}
+
+// Moves the leading entries with (w & mask) == value out of the table: stores
+// w & keep to dst and zeroes the entry. Returns their number.
+#[arch(x86_64)]
+fn take_run(p: u64, mask: u64, value: u64, keep: u64, dst: u64, words: u64) -> u64 {
+    return asm("xor eax, eax\n1:\ncmp rax, rcx\njae 2f\nmov rsi, [rdi+rax*8]\nmov r11, rsi\nand r11, rdx\ncmp r11, r8\njne 2f\nand rsi, r9\nmov [r10+rax*8], rsi\nmov qword ptr [rdi+rax*8], 0\ninc rax\njmp 1b\n2:",
+        out("rax"), in("rdi") p, in("rcx") words, in("rdx") mask, in("r8") value, in("r9") keep, in("r10") dst,
+        clobber("rsi"), clobber("r11"), clobber("memory"))
+}
+
+#[arch(aarch64)]
+fn take_run(p: u64, mask: u64, value: u64, keep: u64, dst: u64, words: u64) -> u64 {
+    var i: u64 = 0
+    while i < words && (__mmio_read64((p + i * 8) as *mut u64) & mask) == value {
+        __mmio_write64((dst + i * 8) as *mut u64, __mmio_read64((p + i * 8) as *mut u64) & keep)
+        __mmio_write64((p + i * 8) as *mut u64, 0)
+        i = i + 1
+    }
+    return i
+}
