@@ -4,7 +4,8 @@
 # (specs from tools/linuxapps/prep-firefox.sh or tools/vscodium/prep.sh). Result: <outdir>/img/osum-usb.img
 #   /root/jarvis/bin/heavy bash tools/appdesktop/build.sh <out> <wd>/fxrun/spec.txt <vsc-wd>/spec.txt
 set -euo pipefail
-OUT=$(realpath -m "${1:?usage: build.sh <outdir> <app spec>...}")
+: "${1:?usage: build.sh <outdir> <app spec>...}"
+OUT=$(realpath -m "$1")
 shift
 SPECS=()
 for s in "$@"; do SPECS+=("$(realpath "$s")"); done

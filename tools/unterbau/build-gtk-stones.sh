@@ -9,7 +9,8 @@
 #        libpng libjpeg-turbo libtiff gdk-pixbuf graphene libepoxy gtk4.  Sources: /root/fremdquellen (SHA256SUMS.txt is checked).
 # Needs: musl-gcc, meson (or python3 venv + pip), ninja, cmake, nasm, bison, gperf, make, pkg-config.
 set -euo pipefail
-OUT=$(realpath -m "${1:?usage: build-gtk-stones.sh <outdir> [workdir]}")
+: "${1:?usage: build-gtk-stones.sh <outdir> [workdir]}"
+OUT=$(realpath -m "$1")
 W=${2:-$(mktemp -d)}
 [ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$W"' EXIT
 SRC=${FREMDQUELLEN:-/root/fremdquellen}

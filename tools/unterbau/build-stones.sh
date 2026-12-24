@@ -10,7 +10,8 @@
 # Sources: busybox from /root/fremdquellen, the rest is downloaded (python.org, curl.se, kernel.org, github zlib).
 # Needs: musl-gcc, make, xz, curl. Workdir is removed at the end unless KEEP_WORK=1.
 set -euo pipefail
-OUT=$(realpath -m "${1:?usage: build-stones.sh <outdir> [workdir]}")
+: "${1:?usage: build-stones.sh <outdir> [workdir]}"
+OUT=$(realpath -m "$1")
 W=${2:-$(mktemp -d)}
 [ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$W"' EXIT
 mkdir -p "$OUT/lib/ext" "$W"/{dl,x,prefix}

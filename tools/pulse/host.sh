@@ -11,7 +11,8 @@ HERE=tools/pulse
 . tools/lib/summary.sh
 summary_begin PULSEHOST
 export FIRNLIB="$PWD/lib"
-WD=$(realpath -m "${1:?workdir}")
+: "${1:?workdir}"
+WD=$(realpath -m "$1")
 CACHE=${PULSE_CACHE:-$HOME/.cache/osum-runtime-glibc}
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 mkdir -p "$WD"

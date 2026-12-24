@@ -4,7 +4,8 @@
 # glibc runtime + the pinned LibreOffice set (unless DESKAPPS_NO_OFFICE=1) + the given .deb files.
 # <workdir>/run/spec.txt is what tools/linuxapps/guiapps-gate.sh boots.
 set -euo pipefail
-WD=$(realpath -m "${1:?usage: prep.sh <workdir> [app.deb]...}")
+: "${1:?usage: prep.sh <workdir> [app.deb]...}"
+WD=$(realpath -m "$1")
 shift
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 SET=$REPO/tools/linuxapps/lxstore/sets/libreoffice.tsv

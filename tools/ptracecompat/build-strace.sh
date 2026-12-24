@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 SRC=${1:?usage: build-strace.sh <strace.tar.xz> <outdir>}
-OUT=$(realpath -m "${2:?outdir}")
+: "${2:?outdir}"
+OUT=$(realpath -m "$2")
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 K=$W/khdr
