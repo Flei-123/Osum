@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Load generator and latency probe for tools/fsstall: several writers keep the
 // file system busy while three probes measure how long ordinary work is held up.
+// With `keep`, a fourth process flushes small files and reports each one, so the
+// host can demand them after a hard kill (tools/fsstall/durable.py).
 profile kernel
 
 import ulib
@@ -17,8 +19,12 @@ const SYS_FSYNC: u64 = 74
 const SYS_GETDENTS64: u64 = 217
 const BEAT_NAP_MS: u64 = 10
 const PROBE_NAP_MS: u64 = 20
+// Size and pattern of the kept files; tools/fsstall/durable.py computes the same.
+const KEEP_BYTES: u64 = 65536
+const KEEP_MAX: u64 = 200
 
 static mut DATA: [u8; 262144] = [0 as u8; 262144]
+static mut KEEP: [u8; 65536] = [0 as u8; 65536]
 static mut DIRBUF: [u8; 4096] = [0 as u8; 4096]
 static mut ARGV: [u64; 8] = [0 as u64; 8]
 static mut NUM1: [u8; 24] = [0 as u8; 24]
@@ -37,13 +43,16 @@ static mut R_NOP: [u8; 4] = "nop\0"
 static mut D_LS: [u8; 5] = "/etc\0"
 static mut D_LOAD: [u8; 6] = "/load\0"
 static mut D_FILE: [u8; 8] = "/load/w\0"
+static mut D_KEEP: [u8; 8] = "/load/k\0"
+static mut R_KEEP: [u8; 5] = "keep\0"
+static mut M_KEPT: [u8; 15] = "fsstall: kept \0"
 static mut M_HEAD: [u8; 10] = "fsstall: \0"
 static mut M_MAX: [u8; 9] = " max_ms=\0"
 static mut M_OPS: [u8; 6] = " ops=\0"
 static mut M_FAIL: [u8; 9] = " failed \0"
 static mut M_DONE: [u8; 14] = "fsstall: done\0"
 static mut M_START: [u8; 22] = "fsstall: load started\0"
-static mut M_USE: [u8; 48] = "usage: fsstall run <secs> <writers> <file-mib>\n\0"
+static mut M_USE: [u8; 55] = "usage: fsstall run <secs> <writers> <file-mib> [keep]\n\0"
 static mut N_WRITE: [u8; 6] = "write\0"
 static mut N_FSYNC: [u8; 6] = "fsync\0"
 static mut N_SYNC: [u8; 5] = "sync\0"
@@ -87,10 +96,10 @@ fn count(i: u64, start: u64) {
     }
 }
 
-fn file_path(n: u64) -> u64 {
+fn numbered_path(prefix: u64, n: u64) -> u64 {
     let p: u64 = (&PATH[0 as usize]) as u64
     let digits: u64 = (&NUM3[0 as usize]) as u64
-    ulib.strcpy(p, (&D_FILE[0 as usize]) as u64)
+    ulib.strcpy(p, prefix)
     let _n: u64 = text.digits(n, digits, false)
     ulib.strcat(p, digits)
     return p
@@ -124,7 +133,7 @@ fn write_file(path: u64, bytes: u64, flush_call: u64) -> bool {
 // The first writer flushes with sync(2), as the OTA applier does; the others
 // use fsync(2).
 fn writer(n: u64, end: u64, bytes: u64) -> u64 {
-    let path: u64 = file_path(n)
+    let path: u64 = numbered_path((&D_FILE[0 as usize]) as u64, n)
     var flush_call: u64 = SYS_FSYNC
     var flush_name: u64 = (&N_FSYNC[0 as usize]) as u64
     if n == 0 {
@@ -139,6 +148,49 @@ fn writer(n: u64, end: u64, bytes: u64) -> u64 {
     report(flush_name, S_FSYNC)
     if !ok {
         return fail((&N_WRITE[0 as usize]) as u64)
+    }
+    return 0
+}
+
+// Odd files are flushed with fsync(2), even ones with sync(2).
+fn keep_file(k: u64) -> bool {
+    var i: u64 = 0
+    while i < KEEP_BYTES {
+        KEEP[i as usize] = ((k * 131 + i * 7) & 255) as u8
+        i = i + 1
+    }
+    let path: u64 = numbered_path((&D_KEEP[0 as usize]) as u64, k)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 420)
+    if ulib.bad(fd) {
+        return false
+    }
+    var flush_call: u64 = SYS_FSYNC
+    if (k & 1) == 0 {
+        flush_call = ulib.SYS_SYNC
+    }
+    let n: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&KEEP[0 as usize]) as u64, KEEP_BYTES)
+    let ok: bool = n == KEEP_BYTES && !ulib.bad(ulib.sys(flush_call, fd, 0, 0))
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return ok
+}
+
+// A file is reported only after its flush returned: from then on it has to
+// survive a kill at any moment.
+fn keeper(end: u64) -> u64 {
+    var k: u64 = 1
+    var ok: bool = true
+    while ok && k <= KEEP_MAX && clockapi.mono_ms() < end {
+        ok = keep_file(k)
+        if ok {
+            lineout.add_text((&M_KEPT[0 as usize]) as u64)
+            lineout.add_unum(k)
+            lineout.end_line()
+            k = k + 1
+        }
+        let _r: u64 = clockapi.sleep_ms(PROBE_NAP_MS)
+    }
+    if !ok {
+        return fail((&R_KEEP[0 as usize]) as u64)
     }
     return 0
 }
@@ -214,23 +266,28 @@ fn spawn_role(role: u64, n: u64, end: u64, bytes: u64) -> u64 {
     return ulib.sys(ulib.SYS_EXEC, (&SELF[0 as usize]) as u64, (&ARGV[0 as usize]) as u64, 5)
 }
 
-fn run(secs: u64, writers: u64, mib: u64) -> u64 {
-    var pids: [u64; 11] = [0 as u64; 11]
+fn run(secs: u64, writers: u64, mib: u64, keep: bool) -> u64 {
+    var pids: [u64; 12] = [0 as u64; 12]
     ulib.sys(ulib.SYS_MKDIR, (&D_LOAD[0 as usize]) as u64, 493, 0)
     let end: u64 = clockapi.mono_ms() + secs * 1000
     var n: u64 = 0
     pids[0] = spawn_role((&R_BEAT[0 as usize]) as u64, 0, end, 0)
     pids[1] = spawn_role((&R_LS[0 as usize]) as u64, 0, end, 0)
     pids[2] = spawn_role((&R_EXEC[0 as usize]) as u64, 0, end, 0)
+    var roles: u64 = 3
+    if keep {
+        pids[3] = spawn_role((&R_KEEP[0 as usize]) as u64, 0, end, 0)
+        roles = 4
+    }
     while n < writers && n < MAX_WRITERS {
-        pids[(3 + n) as usize] = spawn_role((&R_WRITE[0 as usize]) as u64, n, end, mib * 1048576)
+        pids[(roles + n) as usize] = spawn_role((&R_WRITE[0 as usize]) as u64, n, end, mib * 1048576)
         n = n + 1
     }
     lineout.add_text((&M_START[0 as usize]) as u64)
     lineout.end_line()
     var rc: u64 = 0
     var k: u64 = 0
-    while k < 3 + n {
+    while k < roles + n {
         if ulib.bad(pids[k as usize]) || ulib.wait_code(pids[k as usize]) != 0 {
             rc = 1
         }
@@ -270,8 +327,11 @@ fn u_start(args: u64) -> u64 {
     if ulib.streq(cmd, (&R_EXEC[0 as usize]) as u64) {
         return exec_probe(b)
     }
+    if ulib.streq(cmd, (&R_KEEP[0 as usize]) as u64) {
+        return keeper(b)
+    }
     if ulib.streq(cmd, (&R_RUN[0 as usize]) as u64) {
-        return run(a, b, c)
+        return run(a, b, c, argc > 5 && ulib.streq(ulib.arg_at(args, 5), (&R_KEEP[0 as usize]) as u64))
     }
     lineout.add_text((&M_USE[0 as usize]) as u64)
     return 1

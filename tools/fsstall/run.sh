@@ -4,13 +4,14 @@
 #
 # Four cores, a throttled AHCI disk, several processes writing and fsyncing
 # large files. Meanwhile a heartbeat that never touches the file system, a
-# directory listing and an exec are timed (kernel/user/fsstall.fi). Afterwards
-# the same load is killed hard and the remounted file system is checked.
+# directory listing and an exec are timed and counted (kernel/user/fsstall.fi).
+# Afterwards the same load is killed hard: the remounted file system has to be
+# consistent and every file reported as flushed has to be there.
 #
 # usage: bash tools/fsstall/run.sh        (run it through /root/jarvis/bin/heavy)
 #        KERNEL=<k.mb> measures an already built kernel; SECS, WRITERS, IOPS,
-#        BPS, CACHE shape the load; LIMIT_*_MS are the latency bounds; CRASHES
-#        is the number of kills.
+#        BPS, CACHE shape the load; LIMIT_*_MS are the latency bounds, MIN_*_OPS
+#        the probe rounds expected in SECS; CRASHES is the number of kills.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
@@ -27,10 +28,18 @@ BPS=${BPS:-4194304}
 # would measure the host disk instead of the kernel.
 CACHE=${CACHE:-unsafe}
 CRASHES=${CRASHES:-3}
-LIMIT_BEAT_MS=${LIMIT_BEAT_MS:-1500}
-LIMIT_LS_MS=${LIMIT_LS_MS:-1500}
-LIMIT_EXEC_MS=${LIMIT_EXEC_MS:-2000}
-LIMIT_WRITE_MS=${LIMIT_WRITE_MS:-2500}
+# Without the bulk lock every core ends up spinning on the fs lock: ls and exec
+# then take 2.6 to 15 s. With it they stay below 1.7 s on a loaded host.
+LIMIT_BEAT_MS=${LIMIT_BEAT_MS:-2000}
+LIMIT_LS_MS=${LIMIT_LS_MS:-2500}
+LIMIT_EXEC_MS=${LIMIT_EXEC_MS:-2500}
+LIMIT_WRITE_MS=${LIMIT_WRITE_MS:-3000}
+# How often the probes came round is the clearest sign of a mute system. In 20 s
+# the spinning kernel managed about 60 beats and 10 ls/exec, the sleeping one
+# more than 1200 and 50.
+MIN_BEAT_OPS=${MIN_BEAT_OPS:-$((SECS * 20))}
+MIN_LS_OPS=${MIN_LS_OPS:-$((SECS * 5 / 4))}
+MIN_EXEC_OPS=${MIN_EXEC_OPS:-$((SECS * 5 / 4))}
 D=$(mktemp -d)
 trap 'summary_guard; rm -rf "$D"; summary_exit_status || exit 1' EXIT
 trap 'exit 1' HUP INT TERM
@@ -91,13 +100,36 @@ bounded() {
     fi
 }
 
+# Probe rounds of one role.
+rounds_at_least() {
+    local got
+    got=$(grep -a "^fsstall: $1 max_ms=" "$D/serial.clean" | sed 's/.*ops=\([0-9]*\).*/\1/' | head -1)
+    if [ -n "$got" ] && [ "$got" -ge "$2" ]; then
+        ok "$1 came round $got times (at least $2)"
+    else
+        bad "$1 came round ${got:-no} times, at least $2 expected"
+    fi
+}
+
+# Returns as soon as one more file is reported. A kill right then leaves a flush
+# that only claimed to be done no time to catch up.
+kill_after_next_report() {
+    local seen
+    seen=$(grep -ac "fsstall: kept" "$1")
+    for _ in $(seq 1 500); do
+        [ "$(grep -ac "fsstall: kept" "$1")" -gt "$seen" ] && return
+        kill -0 "$2" 2>/dev/null || return
+        sleep 0.01
+    done
+}
+
 # SIGKILL in the middle of the load, mount again (journal replay) and let the
-# host check the structure. cache=directsync, or the host page cache would
-# survive the kill and nothing would be tested.
+# host check structure and flushed files. cache=directsync, or the host page
+# cache would survive the kill and nothing would be tested.
 crash_once() {
     local img="$D/crash-$1.img" log="$D/crash-$1.txt" pid
     cp --sparse=always "$D/pristine.img" "$img"
-    qemu_args "$img" "$log" ",cache=directsync" "fsstall run 120 $WRITERS $FILE_MIB;exit"
+    qemu_args "$img" "$log" ",cache=directsync" "fsstall run 120 $WRITERS $FILE_MIB keep;exit"
     $QEMU_X86 "${QEMU_ARGS[@]}" > /dev/null 2>&1 &
     pid=$!
     for _ in $(seq 1 600); do
@@ -106,15 +138,17 @@ crash_once() {
         sleep 0.1
     done
     sleep "$((1 + RANDOM % 5)).$((RANDOM % 10))"
+    kill_after_next_report "$log" "$pid"
     kill -9 "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
     qemu_args "$img" "$log.remount" ",cache=directsync" "exit"
     timeout 300 $QEMU_X86 "${QEMU_ARGS[@]}" > /dev/null 2>&1
     if grep -qa "fsstall: load started" "$log" && grep -qa "osum: mount=1" "$log.remount" \
-        && python3 tools/fsrobust/check.py struktur "$img" > "$log.check" 2>&1; then
-        ok "crash $1 under load: the remounted file system is consistent"
+        && python3 tools/fsrobust/check.py struktur "$img" > "$log.check" 2>&1 \
+        && python3 -I tools/fsstall/durable.py "$img" "$log" >> "$log.check" 2>&1; then
+        ok "crash $1 under load: consistent, $(grep -a "^durable:" "$log.check")"
     else
-        bad "crash $1 under load: $(grep -a "BEFUND\|INFO" "$log.check" 2>/dev/null | head -3 | tr '\n' ' ')"
+        bad "crash $1 under load: $(grep -a "BEFUND\|INFO\|durable:\|LOST" "$log.check" 2>/dev/null | head -3 | tr '\n' ' ')"
     fi
 }
 
@@ -136,5 +170,8 @@ bounded heartbeat "$LIMIT_BEAT_MS"
 bounded ls "$LIMIT_LS_MS"
 bounded exec "$LIMIT_EXEC_MS"
 bounded write "$LIMIT_WRITE_MS"
+rounds_at_least heartbeat "$MIN_BEAT_OPS"
+rounds_at_least ls "$MIN_LS_OPS"
+rounds_at_least exec "$MIN_EXEC_OPS"
 for n in $(seq 1 "$CRASHES"); do crash_once "$n"; done
-summary_emit "$pass" "$fail" $((7 + CRASHES))
+summary_emit "$pass" "$fail" $((10 + CRASHES))
