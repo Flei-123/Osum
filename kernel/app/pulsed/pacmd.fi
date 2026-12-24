@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One control packet: command number, tag, parameters. Handshake here, the rest goes to the module that owns it.
+import paconst
+import paconn
+import pacreate
+import paquery
+import pastream
+import pawire
+
+export { packet }
+
+const NAME_BYTES: u64 = 64
+
+fn copy_name(dst: u64, src: u64) {
+    var i: u64 = 0
+    while i + 1 < NAME_BYTES && *((src + i) as *mut u8) != 0 as u8 {
+        *((dst + i) as *mut u8) = *((src + i) as *mut u8)
+        i = i + 1
+    }
+    *((dst + i) as *mut u8) = 0 as u8
+}
+
+// The cookie is not checked: the socket is local and the kernel tells us who the peer is.
+fn auth(conn: usize, tag: u32) {
+    let c: *mut paconn.Conn = paconn.at(conn)
+    let offered: u32 = pawire.r_u32() & paconst.VERSION_MASK
+    pawire.r_arbitrary()
+    if pawire.r_bad() {
+        paconn.reply_error(conn, tag, paconst.ERR_PROTOCOL)
+        return
+    }
+    if offered < paconst.MIN_PROTOCOL {
+        paconn.reply_error(conn, tag, paconst.ERR_VERSION)
+        return
+    }
+    (*c).version = offered
+    if offered > paconst.SERVER_PROTOCOL {
+        (*c).version = paconst.SERVER_PROTOCOL
+    }
+    (*c).authed = true
+    paconn.reply_begin(tag)
+    pawire.w_u32(paconst.SERVER_PROTOCOL)
+    paconn.reply_send(conn)
+}
+
+fn is_app_name(key: u64) -> bool {
+    let want: str = "application.name"
+    var i: usize = 0
+    while i < want.length() {
+        if *((key + i as u64) as *mut u8) != want.chars(i) {
+            return false
+        }
+        i = i + 1
+    }
+    return *((key + i as u64) as *mut u8) == 0 as u8
+}
+
+fn client_name(conn: usize, tag: u32) {
+    let c: *mut paconn.Conn = paconn.at(conn)
+    pawire.r_proplist()
+    while pawire.r_prop() {
+        if is_app_name(pawire.prop_key()) {
+            copy_name((&(*c).name[0 as usize]) as u64, pawire.prop_value())
+        }
+    }
+    paconn.reply_begin(tag)
+    pawire.w_u32(conn as u32)
+    paconn.reply_send(conn)
+}
+
+// Accepted without effect: there is nothing to choose between and no stored property list.
+fn accepted(command: u32) -> bool {
+    return command == paconst.CMD_UPDATE_CLIENT_PROPLIST || command == paconst.CMD_UPDATE_PLAYBACK_PROPLIST
+        || command == paconst.CMD_UPDATE_RECORD_PROPLIST || command == paconst.CMD_REMOVE_CLIENT_PROPLIST
+        || command == paconst.CMD_REMOVE_PLAYBACK_PROPLIST || command == paconst.CMD_REMOVE_RECORD_PROPLIST
+        || command == paconst.CMD_SET_DEFAULT_SINK || command == paconst.CMD_SET_DEFAULT_SOURCE
+        || command == paconst.CMD_SET_RECORD_STREAM_NAME
+}
+
+fn dispatch(conn: usize, command: u32, tag: u32) {
+    if command == paconst.CMD_SET_CLIENT_NAME {
+        client_name(conn, tag)
+    } else if command == paconst.CMD_CREATE_PLAYBACK_STREAM {
+        pacreate.playback(conn, tag)
+    } else if command == paconst.CMD_CREATE_RECORD_STREAM {
+        pacreate.record(conn, tag)
+    } else if accepted(command) {
+        paconn.ack(conn, tag)
+    } else if command == paconst.CMD_STAT {
+        paconn.reply_begin(tag)
+        var i: u64 = 0
+        while i < 5 {
+            pawire.w_u32(0)
+            i = i + 1
+        }
+        paconn.reply_send(conn)
+    } else if command == paconst.CMD_EXTENSION {
+        paconn.reply_error(conn, tag, paconst.ERR_NOEXTENSION)
+    } else if !pastream.handle(conn, command, tag) && !paquery.handle(conn, command, tag) {
+        paconn.reply_error(conn, tag, paconst.ERR_NOTSUPPORTED)
+    }
+}
+
+// Handles one control packet; false means the client spoke nonsense and has to go.
+fn packet(conn: usize, ptr: u64, n: u64) -> bool {
+    pawire.r_begin(ptr, n)
+    let command: u32 = pawire.r_u32()
+    let tag: u32 = pawire.r_u32()
+    if pawire.r_bad() {
+        return false
+    }
+    let c: *mut paconn.Conn = paconn.at(conn)
+    if command == paconst.CMD_AUTH {
+        auth(conn, tag)
+    } else if !(*c).authed {
+        paconn.reply_error(conn, tag, paconst.ERR_ACCESS)
+    } else {
+        dispatch(conn, command, tag)
+    }
+    return true
+}

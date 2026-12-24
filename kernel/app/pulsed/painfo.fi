@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The entries of the introspection replies: server, the one sink, the one source, sink inputs and clients. Each
+// writer appends to the reply under construction; the field order is fixed by protocol version 32.
+import paconst
+import paconn
+import paplay
+import pasys
+import pavol
+import pawire
+
+export {
+    SINK_NAME, SOURCE_NAME, server, sink, source, sink_input, client,
+    format_info, device_map,
+}
+
+const SINK_NAME: str = "orientos.output"
+const SOURCE_NAME: str = "orientos.microphone"
+const PERCENT: u64 = 100
+const SINK_FLAGS: u64 = 6
+const STATE_RUNNING: u64 = 0
+const VOLUME_STEPS: u64 = 65537
+const USEC_PER_SEC: u64 = 1000000
+
+static mut stereo_map: [u8; 2] = [1 as u8, 2 as u8]
+
+fn device_map() -> u64 {
+    return (&stereo_map[0 as usize]) as u64
+}
+
+// A PCM format info with the properties libpulse needs to accept it; `name` may be 0.
+fn format_info(sample_format: u64, rate: u64, channels: u64) {
+    pawire.w_format_info_begin(paconst.ENCODING_PCM)
+    pawire.w_proplist_begin()
+    if sample_format != 0 {
+        pawire.w_prop_cstr("format.sample_format", sample_format)
+    }
+    if rate != 0 {
+        var digits: [u8; 24] = [0 as u8; 24]
+        decimal(rate, (&digits[0 as usize]) as u64)
+        pawire.w_prop_cstr("format.rate", (&digits[0 as usize]) as u64)
+        var channel_digits: [u8; 24] = [0 as u8; 24]
+        decimal(channels, (&channel_digits[0 as usize]) as u64)
+        pawire.w_prop_cstr("format.channels", (&channel_digits[0 as usize]) as u64)
+    }
+    pawire.w_proplist_end()
+}
+
+fn decimal(value: u64, out: u64) {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var n: usize = 0
+    var v: u64 = value
+    while n == 0 || v > 0 {
+        digits[n] = (48 + v % 10) as u8
+        v = v / 10
+        n = n + 1
+    }
+    var k: u64 = 0
+    while n > 0 {
+        n = n - 1
+        *((out + k) as *mut u8) = digits[n]
+        k = k + 1
+    }
+    *((out + k) as *mut u8) = 0 as u8
+}
+
+fn server() {
+    pawire.w_text("pulseaudio")
+    pawire.w_text("17.0")
+    pawire.w_text("orientos")
+    pawire.w_text("orientos")
+    pawire.w_sample_spec(paconst.FMT_S16LE, paconst.DEVICE_CHANNELS, paconst.DEVICE_RATE)
+    pawire.w_text(SINK_NAME)
+    pawire.w_text(SOURCE_NAME)
+    pawire.w_u32(1)
+    pawire.w_channel_map(device_map(), paconst.DEVICE_CHANNELS)
+}
+
+// The fields both devices share after the name and description.
+fn device_body(volume: u64, muted: bool) {
+    pawire.w_sample_spec(paconst.FMT_S16LE, paconst.DEVICE_CHANNELS, paconst.DEVICE_RATE)
+    pawire.w_channel_map(device_map(), paconst.DEVICE_CHANNELS)
+    pawire.w_u32(paconst.NO_INDEX)
+    pawire.w_cvolume(paconst.DEVICE_CHANNELS, volume)
+    pawire.w_bool(muted)
+}
+
+fn device_tail() {
+    pawire.w_text("orientos")
+    pawire.w_u32(SINK_FLAGS as u32)
+    pawire.w_proplist_begin()
+    pawire.w_prop_text("device.class", "sound")
+    pawire.w_proplist_end()
+    pawire.w_usec(pasys.device_latency_us())
+    pawire.w_volume(paconst.VOLUME_NORM)
+    pawire.w_u32(STATE_RUNNING as u32)
+    pawire.w_u32(VOLUME_STEPS as u32)
+    pawire.w_u32(paconst.NO_INDEX)
+    pawire.w_u32(0)
+    pawire.w_null_str()
+    pawire.w_u8(1 as u64)
+    format_info(0 as u64, 0 as u64, 0 as u64)
+}
+
+fn sink() {
+    pawire.w_u32(0)
+    pawire.w_text(SINK_NAME)
+    pawire.w_text("OrientOS output")
+    device_body(pavol.from_percent(pasys.master_volume()), pasys.master_muted())
+    pawire.w_u32(paconst.NO_INDEX)
+    pawire.w_null_str()
+    pawire.w_usec(pasys.device_latency_us())
+    device_tail()
+}
+
+fn source() {
+    pawire.w_u32(0)
+    pawire.w_text(SOURCE_NAME)
+    pawire.w_text("OrientOS microphone")
+    device_body(paconst.VOLUME_NORM, pasys.mic_muted())
+    pawire.w_u32(paconst.NO_INDEX)
+    pawire.w_null_str()
+    pawire.w_usec(0 as u64)
+    device_tail()
+}
+
+fn sink_input(i: usize) {
+    let p: *mut paplay.Play = paplay.at(i)
+    pawire.w_u32((*p).index)
+    pawire.w_cstr((&(*p).name[0 as usize]) as u64)
+    pawire.w_u32(paconst.NO_INDEX)
+    pawire.w_u32((*p).conn as u32)
+    pawire.w_u32(0)
+    pawire.w_sample_spec((*p).format, (*p).channels, (*p).rate)
+    pawire.w_channel_map((&(*p).map[0 as usize]) as u64, (*p).channels)
+    pawire.w_cvolume((*p).channels, pavol.from_percent(pasys.stream_volume((*p).slot)))
+    pawire.w_usec(paplay.queued(i) * USEC_PER_SEC / (*p).rate)
+    pawire.w_usec(pasys.device_latency_us())
+    pawire.w_text("orientos")
+    pawire.w_text("orientos")
+    pawire.w_bool(pasys.stream_muted((*p).slot))
+    pawire.w_proplist_begin()
+    pawire.w_prop_cstr("media.name", (&(*p).name[0 as usize]) as u64)
+    pawire.w_proplist_end()
+    pawire.w_bool((*p).corked)
+    pawire.w_bool(true)
+    pawire.w_bool(true)
+    format_info(0 as u64, 0 as u64, 0 as u64)
+}
+
+fn client(i: usize) {
+    let c: *mut paconn.Conn = paconn.at(i)
+    pawire.w_u32(i as u32)
+    pawire.w_cstr((&(*c).name[0 as usize]) as u64)
+    pawire.w_u32(paconst.NO_INDEX)
+    pawire.w_text("orientos")
+    pawire.w_proplist_begin()
+    pawire.w_prop_cstr("application.name", (&(*c).name[0 as usize]) as u64)
+    pawire.w_proplist_end()
+}

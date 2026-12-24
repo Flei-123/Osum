@@ -544,12 +544,33 @@ fn do_audwrite(state: u64, me: u64, src: u64, frames: u64) -> u64 {
     return r
 }
 
-fn do_audopen(state: u64, me: u64, hz: u64) -> u64 {
-    if !policy.label_allows(origin.at(state, me), policy.P_AUDIO_PLAY) {
+// The sound server opens and reads on behalf of its clients: the stream then carries the client's pid (mixer
+// name, per-app volume) and the client's grant decides. An app must not borrow another process's identity.
+// Returns the acting task, or an errno value (above MAX_TASKS).
+fn acting_task(state: u64, me: u64, client_pid: u64, grant: u64) -> u64 {
+    var task: u64 = me
+    if client_pid != 0 {
+        if is_app_task(state, me) {
+            return sysuser.neg(errno.E_ACCES)
+        }
+        task = sched.find_pid(state, client_pid)
+        if task >= ksproc.MAX_TASKS {
+            return sysuser.neg(errno.E_SRCH)
+        }
+    }
+    if !policy.label_allows(origin.at(state, task), grant) {
         return sysuser.neg(errno.E_ACCES)
     }
+    return task
+}
+
+fn do_audopen(state: u64, me: u64, hz: u64, client_pid: u64) -> u64 {
+    let task: u64 = acting_task(state, me, client_pid, policy.P_AUDIO_PLAY)
+    if task >= ksproc.MAX_TASKS {
+        return task
+    }
     let f: u64 = audio.hold(state)
-    let r: u64 = audopen_locked(state, me, hz)
+    let r: u64 = audopen_locked(state, task, hz)
     audio.drop(state, f)
     return r
 }
@@ -568,28 +589,30 @@ fn do_audsend(state: u64, me: u64, id: u64, src: u64, frames: u64) -> u64 {
 
 // W-TRAY6: the microphone. dst, frames -> frames copied (0 = nothing new yet, non-blocking); -ENODEV = no
 // microphone path. 48 kHz, 16 bit, 2 channels, 4 octets per frame. Policy in kernel/drv/snd/cap.fi.
-fn do_audread(state: u64, me: u64, dst: u64, frames: u64) -> u64 {
+fn do_audread(state: u64, me: u64, dst: u64, frames: u64, client_pid: u64) -> u64 {
+    // W-APPRIGHTS: an app (sticky label "app:<name>") needs the `mic` grant; the person's own tools are not gated.
+    // Zero frames only asks whether the grant is there.
+    let task: u64 = acting_task(state, me, client_pid, policy.P_MIC)
+    if task >= ksproc.MAX_TASKS {
+        return task
+    }
     if frames == 0 {
         return 0
     }
-    // W-APPRIGHTS: an app (sticky label "app:<name>") needs the `mic` grant; the person's own tools are not gated
-    if !policy.label_allows(origin.at(state, me), policy.P_MIC) {
-        return sysuser.neg(errno.E_ACCES)
-    }
     let f: u64 = audio.hold(state)
-    let r: u64 = audread_locked(state, me, dst, frames)
+    let r: u64 = audread_locked(state, me, task, dst, frames)
     audio.drop(state, f)
     return r
 }
 
-fn audread_locked(state: u64, me: u64, dst: u64, frames: u64) -> u64 {
+fn audread_locked(state: u64, me: u64, reader: u64, dst: u64, frames: u64) -> u64 {
     let bounce: u64 = state + ksplat.AUDB_OFF
     var n: u64 = frames
     let maxn: u64 = ksplat.AUDB_MAX / 4
     if n > maxn {
         n = maxn
     }
-    let got: u64 = mic.read(state, me, bounce, n)
+    let got: u64 = mic.read(state, reader, bounce, n)
     if got == mic.NODEV {
         return sysuser.neg(errno.E_NODEV)
     }

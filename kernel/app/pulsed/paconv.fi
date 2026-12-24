@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Sample format conversion: any client format and channel layout <-> the 16 bit stereo of the kernel mixer and
+// microphone. Rate conversion is not done here: the kernel resamples playback, parec.fi resamples capture.
+import std.rt
+import audiodsp.quant
+import paconst
+
+export { sample_bytes, frame_bytes, to_stereo, from_stereo }
+
+const S16_MAX: i64 = 32767
+const S16_MIN: i64 = -32768
+// Centre and surround channels join the two front channels at -3 dB (707/1000).
+const MIX_SIDE: i64 = 707
+const MIX_UNIT: i64 = 1000
+const ALAW_XOR: u64 = 85
+const ULAW_BIAS: i64 = 132
+
+fn sample_bytes(format: u64) -> u64 {
+    if format == paconst.FMT_U8 || format == paconst.FMT_ALAW || format == paconst.FMT_ULAW {
+        return 1 as u64
+    }
+    if format == paconst.FMT_S16LE || format == paconst.FMT_S16BE {
+        return 2 as u64
+    }
+    if format == paconst.FMT_S24LE || format == paconst.FMT_S24BE {
+        return 3 as u64
+    }
+    if format < paconst.FMT_COUNT {
+        return 4 as u64
+    }
+    return 0 as u64
+}
+
+fn frame_bytes(format: u64, channels: u64) -> u64 {
+    return sample_bytes(format) * channels
+}
+
+fn byte_at(p: u64) -> u64 {
+    return (*(p as *mut u8)) as u64
+}
+
+// `n` bytes at p as an unsigned number, big endian when `big`.
+fn load(p: u64, n: u64, big: bool) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        var k: u64 = n - 1 - i
+        if big {
+            k = i
+        }
+        v = (v << 8) | byte_at(p + k)
+        i = i + 1
+    }
+    return v
+}
+
+fn signed(v: u64, bits: u64) -> i64 {
+    let half: u64 = (1 as u64) << (bits - 1)
+    if v >= half {
+        return (v as i64) - ((half * 2) as i64)
+    }
+    return v as i64
+}
+
+fn clamp16(v: i64) -> i64 {
+    if v > S16_MAX {
+        return S16_MAX
+    }
+    if v < S16_MIN {
+        return S16_MIN
+    }
+    return v
+}
+
+#[allow_fp]
+fn float_sample(p: u64, big: bool) -> i64 {
+    var raw: u32 = load(p, 4 as u64, big) as u32
+    let f: f32 = *((&raw) as u64 as *mut f32)
+    // NaN fails both comparisons and becomes silence.
+    var x: f32 = 0.0f
+    if f >= -4.0f && f <= 4.0f {
+        x = f
+    }
+    return signed(quant.f32_to_s16(x) as u64, 16 as u64)
+}
+
+fn alaw_sample(code: u64) -> i64 {
+    let a: u64 = code ^ ALAW_XOR
+    let exponent: u64 = (a >> 4) & 7
+    var mant: i64 = ((a & 15) << 4) as i64 + 8
+    if exponent > 0 {
+        mant = (mant + 256) << ((exponent - 1) as i64)
+    }
+    if (a & 128) != 0 {
+        return mant
+    }
+    return 0 as i64 - mant
+}
+
+fn ulaw_sample(code: u64) -> i64 {
+    let u: u64 = code ^ 255
+    let t: i64 = (((u & 15) << 3) as i64 + ULAW_BIAS) << (((u >> 4) & 7) as i64)
+    if (u & 128) != 0 {
+        return ULAW_BIAS - t
+    }
+    return t - ULAW_BIAS
+}
+
+// One sample of any format as a signed 16 bit value.
+fn decode(format: u64, p: u64) -> i64 {
+    if format == paconst.FMT_U8 {
+        return (byte_at(p) as i64 - 128) * 256
+    }
+    if format == paconst.FMT_ALAW {
+        return alaw_sample(byte_at(p))
+    }
+    if format == paconst.FMT_ULAW {
+        return ulaw_sample(byte_at(p))
+    }
+    if format == paconst.FMT_S16LE || format == paconst.FMT_S16BE {
+        return signed(load(p, 2 as u64, format == paconst.FMT_S16BE), 16 as u64)
+    }
+    if format == paconst.FMT_F32LE || format == paconst.FMT_F32BE {
+        return float_sample(p, format == paconst.FMT_F32BE)
+    }
+    if format == paconst.FMT_S32LE || format == paconst.FMT_S32BE {
+        return signed(load(p, 4 as u64, format == paconst.FMT_S32BE), 32 as u64) / 65536
+    }
+    if format == paconst.FMT_S24LE || format == paconst.FMT_S24BE {
+        return signed(load(p, 3 as u64, format == paconst.FMT_S24BE), 24 as u64) / 256
+    }
+    let low: u64 = load(p, 4 as u64, format == paconst.FMT_S24_32BE) & 16777215
+    return signed(low, 24 as u64) / 256
+}
+
+// Adds one channel into left and right according to its speaker position.
+fn weight_left(position: u64) -> i64 {
+    if position == paconst.POS_MONO || position == paconst.POS_FRONT_LEFT {
+        return MIX_UNIT
+    }
+    if position == paconst.POS_FRONT_CENTER || position == paconst.POS_REAR_CENTER
+        || position == paconst.POS_REAR_LEFT || position == paconst.POS_SIDE_LEFT {
+        return MIX_SIDE
+    }
+    return 0 as i64
+}
+
+fn weight_right(position: u64) -> i64 {
+    if position == paconst.POS_MONO || position == paconst.POS_FRONT_RIGHT {
+        return MIX_UNIT
+    }
+    if position == paconst.POS_FRONT_CENTER || position == paconst.POS_REAR_CENTER
+        || position == paconst.POS_REAR_RIGHT || position == paconst.POS_SIDE_RIGHT {
+        return MIX_SIDE
+    }
+    return 0 as i64
+}
+
+fn store_s16(p: u64, v: i64) {
+    let u: u64 = (clamp16(v) + 65536) as u64 & 65535
+    *(p as *mut u8) = (u & 255) as u8
+    *((p + 1) as *mut u8) = (u >> 8) as u8
+}
+
+// Writes one stereo frame to `dst` from the client frame at `src`; `map` holds one position byte per channel.
+fn to_stereo(format: u64, channels: u64, map: u64, src: u64, dst: u64) {
+    let size: u64 = sample_bytes(format)
+    var left: i64 = 0
+    var right: i64 = 0
+    var c: u64 = 0
+    while c < channels {
+        let v: i64 = decode(format, src + c * size)
+        let position: u64 = byte_at(map + c)
+        left = left + v * weight_left(position) / MIX_UNIT
+        right = right + v * weight_right(position) / MIX_UNIT
+        c = c + 1
+    }
+    store_s16(dst, left)
+    store_s16(dst + 2, right)
+}
+
+fn store(p: u64, n: u64, big: bool, v: u64) {
+    var i: u64 = 0
+    while i < n {
+        var shift: u64 = i * 8
+        if big {
+            shift = (n - 1 - i) * 8
+        }
+        *((p + i) as *mut u8) = ((v >> shift) & 255) as u8
+        i = i + 1
+    }
+}
+
+#[allow_fp]
+fn store_float(p: u64, big: bool, v: i64) {
+    var f: f32 = (v as f32) / 32768.0f
+    let raw: u32 = *((&f) as u64 as *mut u32)
+    store(p, 4 as u64, big, raw as u64)
+}
+
+// Capture offers the integer and float formats; the companded ones are playback only.
+fn encode(format: u64, p: u64, v: i64) {
+    let u: u64 = (v + 65536) as u64 & 65535
+    if format == paconst.FMT_U8 {
+        *(p as *mut u8) = ((v / 256 + 128) & 255) as u8
+    } else if format == paconst.FMT_F32LE || format == paconst.FMT_F32BE {
+        store_float(p, format == paconst.FMT_F32BE, v)
+    } else if format == paconst.FMT_S16LE || format == paconst.FMT_S16BE {
+        store(p, 2 as u64, format == paconst.FMT_S16BE, u)
+    } else if format == paconst.FMT_S32LE || format == paconst.FMT_S32BE {
+        store(p, 4 as u64, format == paconst.FMT_S32BE, u << 16)
+    } else if format == paconst.FMT_S24LE || format == paconst.FMT_S24BE {
+        store(p, 3 as u64, format == paconst.FMT_S24BE, u << 8)
+    } else {
+        store(p, 4 as u64, format == paconst.FMT_S24_32BE, u << 8)
+    }
+}
+
+// Writes one client frame to `dst` from a stereo sample pair: mono gets the average, extra channels stay silent.
+fn from_stereo(format: u64, channels: u64, left: i64, right: i64, dst: u64) {
+    let size: u64 = sample_bytes(format)
+    var c: u64 = 0
+    while c < channels {
+        var v: i64 = 0
+        if channels == 1 {
+            v = (left + right) / 2
+        } else if c == 0 {
+            v = left
+        } else if c == 1 {
+            v = right
+        }
+        encode(format, dst + c * size, clamp16(v))
+        c = c + 1
+    }
+}

@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// CREATE_PLAYBACK_STREAM and CREATE_RECORD_STREAM: parsing the long parameter list of protocol version 13 and
+// later (fields appear as the negotiated version grows) and answering with the granted buffer attributes.
+import paconst
+import paconn
+import painfo
+import paplay
+import parec
+import pasys
+import paspec
+import pavol
+import pawire
+
+export { playback, record }
+
+const USEC_PER_SEC: u64 = 1000000
+
+// What both request kinds share after the sample spec: the device selection and flags.
+static mut max_length: u64 = 0
+static mut corked: bool = false
+static mut volume_requested: bool = false
+static mut volume_percent: u64 = 100
+static mut mute_requested: bool = false
+
+fn read_spec_and_device() {
+    pawire.r_sample_spec()
+    let sample: u64 = pawire.spec_format()
+    let channel_count: u64 = pawire.spec_channels()
+    let hz: u64 = pawire.spec_rate()
+    let map_count: u64 = pawire.r_channel_map()
+    paspec.reset()
+    paspec.from_classic(sample, channel_count, hz, map_count)
+    pawire.r_u32()
+    pawire.r_str()
+    max_length = pawire.r_u32() as u64
+    corked = pawire.r_bool()
+}
+
+fn read_flags(count: u64) {
+    var i: u64 = 0
+    while i < count {
+        pawire.r_bool()
+        i = i + 1
+    }
+}
+
+fn read_media_name() -> u64 {
+    var name: u64 = 0
+    pawire.r_proplist()
+    while pawire.r_prop() {
+        if is_media_name(pawire.prop_key()) {
+            name = pawire.prop_value()
+        }
+    }
+    return name
+}
+
+fn is_media_name(key: u64) -> bool {
+    let want: str = "media.name"
+    var i: usize = 0
+    while i < want.length() {
+        if *((key + i as u64) as *mut u8) != want.chars(i) {
+            return false
+        }
+        i = i + 1
+    }
+    return *((key + i as u64) as *mut u8) == 0 as u8
+}
+
+fn average_percent(count: u64) -> u64 {
+    if count == 0 {
+        return 100 as u64
+    }
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < count {
+        sum = sum + pawire.volume_at(i)
+        i = i + 1
+    }
+    return pavol.to_percent(sum / count)
+}
+
+struct PlayAsk {
+    target: u64,
+    prebuf: u64,
+    min_request: u64,
+    name: u64,
+}
+
+fn read_playback(version: u32, ask: *mut PlayAsk) {
+    read_spec_and_device()
+    (*ask).target = pawire.r_u32() as u64
+    (*ask).prebuf = pawire.r_u32() as u64
+    (*ask).min_request = pawire.r_u32() as u64
+    pawire.r_u32()
+    volume_percent = average_percent(pawire.r_cvolume())
+    read_flags(7 as u64)
+    mute_requested = pawire.r_bool()
+    pawire.r_bool()
+    (*ask).name = read_media_name()
+    volume_requested = false
+    if version >= 14 {
+        volume_requested = pawire.r_bool()
+        pawire.r_bool()
+    }
+    if version >= 15 {
+        pawire.r_bool()
+        read_flags(2 as u64)
+    }
+    if version >= 17 {
+        pawire.r_bool()
+    }
+    if version >= 18 {
+        pawire.r_bool()
+    }
+    if version >= 21 {
+        paspec.read_formats(pawire.r_u8())
+    }
+}
+
+fn reply_spec(version: u32) {
+    pawire.w_sample_spec(paspec.format(), paspec.channels(), paspec.rate())
+    pawire.w_channel_map(paspec.map_ptr(), paspec.channels())
+}
+
+fn reply_format(version: u32) {
+    var name: [u8; 16] = [0 as u8; 16]
+    paspec.format_name(paspec.format(), (&name[0 as usize]) as u64)
+    painfo.format_info((&name[0 as usize]) as u64, paspec.rate(), paspec.channels())
+}
+
+fn answer_playback(conn: usize, tag: u32, i: usize, version: u32) {
+    let p: *mut paplay.Play = paplay.at(i)
+    let fb: u64 = (*p).frame_bytes
+    paconn.reply_begin(tag)
+    pawire.w_u32(i as u32)
+    pawire.w_u32((*p).index)
+    // The first request is part of the reply.
+    (*p).outstanding = (*p).target
+    pawire.w_u32(((*p).target * fb) as u32)
+    pawire.w_u32(((*p).max_frames * fb) as u32)
+    pawire.w_u32(((*p).target * fb) as u32)
+    pawire.w_u32(((*p).prebuf * fb) as u32)
+    pawire.w_u32(((*p).min_request * fb) as u32)
+    reply_spec(version)
+    pawire.w_u32(0)
+    pawire.w_text(painfo.SINK_NAME)
+    pawire.w_bool(false)
+    if version >= 13 {
+        pawire.w_usec((*p).target * USEC_PER_SEC / (*p).rate)
+    }
+    if version >= 21 {
+        reply_format(version)
+    }
+    paconn.reply_send(conn)
+}
+
+fn playback(conn: usize, tag: u32) {
+    let c: *mut paconn.Conn = paconn.at(conn)
+    var ask: PlayAsk = PlayAsk { target: 0 as u64, prebuf: 0 as u64, min_request: 0 as u64, name: 0 as u64 }
+    read_playback((*c).version, &ask)
+    if pawire.r_bad() || !pawire.r_eof() {
+        paconn.reply_error(conn, tag, paconst.ERR_PROTOCOL)
+        return
+    }
+    if !paspec.valid() {
+        paconn.reply_error(conn, tag, paconst.ERR_INVALID)
+        return
+    }
+    let made: i64 = paplay.create(conn, paspec.format(), paspec.channels(), paspec.map_ptr(), paspec.rate(), corked)
+    if made < 0 {
+        paconn.reply_error(conn, tag, (0 - made) as u32)
+        return
+    }
+    let i: usize = made as usize
+    paplay.set_attr(i, max_length, ask.target, ask.prebuf, ask.min_request)
+    if ask.name != 0 {
+        paplay.set_name(i, ask.name)
+    }
+    let p: *mut paplay.Play = paplay.at(i)
+    if volume_requested {
+        pasys.set_stream_volume((*p).slot, volume_percent)
+    }
+    if mute_requested {
+        pasys.set_stream_muted((*p).slot, true)
+    }
+    answer_playback(conn, tag, i, (*c).version)
+}
+
+fn read_record(version: u32) -> u64 {
+    read_spec_and_device()
+    let fragment: u64 = pawire.r_u32() as u64
+    read_flags(7 as u64)
+    pawire.r_bool()
+    pawire.r_bool()
+    read_media_name()
+    pawire.r_u32()
+    if version >= 14 {
+        pawire.r_bool()
+    }
+    if version >= 15 {
+        read_flags(2 as u64)
+    }
+    if version >= 22 {
+        paspec.read_formats(pawire.r_u8())
+        pawire.r_cvolume()
+        read_flags(5 as u64)
+    }
+    return fragment
+}
+
+fn answer_record(conn: usize, tag: u32, i: usize, fragment: u64, version: u32) {
+    let r: *mut parec.Rec = parec.at(i)
+    let size: u64 = parec.set_fragment(i, fragment)
+    paconn.reply_begin(tag)
+    pawire.w_u32(i as u32)
+    pawire.w_u32((*r).index)
+    pawire.w_u32((size * 2) as u32)
+    pawire.w_u32(size as u32)
+    reply_spec(version)
+    pawire.w_u32(0)
+    pawire.w_text(painfo.SOURCE_NAME)
+    pawire.w_bool(false)
+    if version >= 13 {
+        pawire.w_usec(size / (*r).frame_bytes * USEC_PER_SEC / (*r).rate)
+    }
+    if version >= 22 {
+        reply_format(version)
+    }
+    paconn.reply_send(conn)
+}
+
+fn record(conn: usize, tag: u32) {
+    let c: *mut paconn.Conn = paconn.at(conn)
+    let fragment: u64 = read_record((*c).version)
+    if pawire.r_bad() || !pawire.r_eof() {
+        paconn.reply_error(conn, tag, paconst.ERR_PROTOCOL)
+        return
+    }
+    if !paspec.valid() {
+        paconn.reply_error(conn, tag, paconst.ERR_INVALID)
+        return
+    }
+    let made: i64 = parec.create(conn, paspec.format(), paspec.channels(), paspec.map_ptr(), paspec.rate(), corked)
+    if made < 0 {
+        paconn.reply_error(conn, tag, (0 - made) as u32)
+        return
+    }
+    answer_record(conn, tag, made as usize, fragment, (*c).version)
+}

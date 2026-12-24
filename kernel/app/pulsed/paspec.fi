@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What format a client asks for: either the sample spec and channel map of a classic stream, or the first usable
+// PCM entry of the format list of an extended stream (its values are JSON strings or numbers).
+import paconst
+import paconv
+import pawire
+
+export { reset, from_classic, read_formats, valid, format, channels, rate, map_ptr, format_name }
+
+const DEFAULT_RATE: u64 = 48000
+const MIN_RATE: u64 = 1000
+const MAX_RATE: u64 = 192000
+const NAME_BYTES: u64 = 24
+
+static mut chosen: [u64; 3] = [0 as u64; 3]
+static mut map: [u8; 32] = [0 as u8; 32]
+static mut found: bool = false
+
+// Space separated, in the order of the FMT_* and POS_* numbers.
+const FORMAT_NAMES: str = "u8 aLaw uLaw s16le s16be float32le float32be s32le s32be s24le s24be s24-32le s24-32be"
+const POSITION_NAMES: str = "mono front-left front-right front-center rear-center rear-left rear-right lfe front-left-of-center front-right-of-center side-left side-right"
+const POSITION_COUNT: u64 = 12
+
+// Channel order assumed when the client names no map (the common ALSA order).
+static mut default_order: [u8; 8] = [1 as u8, 2 as u8, 5 as u8, 6 as u8, 3 as u8, 7 as u8, 10 as u8, 11 as u8]
+
+fn reset() {
+    found = false
+}
+
+fn format() -> u64 {
+    return chosen[0 as usize]
+}
+
+fn channels() -> u64 {
+    return chosen[1 as usize]
+}
+
+fn rate() -> u64 {
+    return chosen[2 as usize]
+}
+
+fn map_ptr() -> u64 {
+    return (&map[0 as usize]) as u64
+}
+
+fn valid() -> bool {
+    return found && chosen[0 as usize] < paconst.FMT_COUNT && chosen[1 as usize] > 0
+        && chosen[1 as usize] <= paconst.CHANNELS_MAX && chosen[2 as usize] >= MIN_RATE
+        && chosen[2 as usize] <= MAX_RATE
+}
+
+fn default_map(n: u64) {
+    var i: u64 = 0
+    while i < n && i < paconst.CHANNELS_MAX {
+        var position: u64 = 0
+        if n > 1 && i < 8 {
+            position = default_order[i as usize] as u64
+        }
+        map[i as usize] = position as u8
+        i = i + 1
+    }
+}
+
+// Takes the classic sample spec and channel map the reader just parsed.
+fn from_classic(sample_format: u64, channel_count: u64, hz: u64, map_count: u64) {
+    if channel_count == 0 || channel_count > paconst.CHANNELS_MAX || map_count != channel_count {
+        return
+    }
+    chosen[0 as usize] = sample_format
+    chosen[1 as usize] = channel_count
+    chosen[2 as usize] = hz
+    var i: u64 = 0
+    while i < channel_count {
+        map[i as usize] = pawire.map_at(i) as u8
+        i = i + 1
+    }
+    found = true
+}
+
+// Index in `list` where word number n starts.
+fn word_start(list: str, n: u64) -> usize {
+    var i: usize = 0
+    var skipped: u64 = 0
+    while skipped < n && i < list.length() {
+        if list.chars(i) == 32 as u8 {
+            skipped = skipped + 1
+        }
+        i = i + 1
+    }
+    return i
+}
+
+fn word_end(list: str, from: usize) -> usize {
+    var i: usize = from
+    while i < list.length() && list.chars(i) != 32 as u8 {
+        i = i + 1
+    }
+    return i
+}
+
+// Name of a sample format as a NUL-terminated JSON string, e.g. "s16le".
+fn format_name(sample_format: u64, out: u64) {
+    var i: usize = word_start(FORMAT_NAMES, sample_format)
+    let end: usize = word_end(FORMAT_NAMES, i)
+    var k: u64 = 1
+    *(out as *mut u8) = 34 as u8
+    while i < end {
+        *((out + k) as *mut u8) = FORMAT_NAMES.chars(i)
+        i = i + 1
+        k = k + 1
+    }
+    *((out + k) as *mut u8) = 34 as u8
+    *((out + k + 1) as *mut u8) = 0 as u8
+}
+
+fn byte_at(p: u64) -> u64 {
+    return (*(p as *mut u8)) as u64
+}
+
+fn same_key(key: u64, name: str) -> bool {
+    var i: usize = 0
+    while i < name.length() {
+        if byte_at(key + i as u64) != name.chars(i) as u64 {
+            return false
+        }
+        i = i + 1
+    }
+    return byte_at(key + i as u64) == 0
+}
+
+// Length of the word at p, ending at a quote, a comma or the NUL.
+fn word_length(p: u64) -> u64 {
+    var n: u64 = 0
+    var b: u64 = byte_at(p)
+    while b != 0 && b != 34 && b != 44 {
+        n = n + 1
+        b = byte_at(p + n)
+    }
+    return n
+}
+
+// True when the n bytes at p are word number `index` of the list.
+fn word_is(p: u64, n: u64, list: str, index: u64) -> bool {
+    var i: usize = word_start(list, index)
+    let end: usize = word_end(list, i)
+    if n != (end - i) as u64 {
+        return false
+    }
+    var k: u64 = 0
+    while k < n {
+        if byte_at(p + k) != list.chars(i) as u64 {
+            return false
+        }
+        k = k + 1
+        i = i + 1
+    }
+    return true
+}
+
+fn number_at(p: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = 0
+    var b: u64 = byte_at(p)
+    while b >= 48 && b <= 57 && k < 10 {
+        v = v * 10 + (b - 48)
+        k = k + 1
+        b = byte_at(p + k)
+    }
+    return v
+}
+
+fn sample_format_of(p: u64) -> u64 {
+    var at: u64 = p
+    if byte_at(at) == 34 {
+        at = at + 1
+    }
+    let n: u64 = word_length(at)
+    var i: u64 = 0
+    while i < paconst.FMT_COUNT {
+        if word_is(at, n, FORMAT_NAMES, i) {
+            return i
+        }
+        i = i + 1
+    }
+    return paconst.FMT_COUNT
+}
+
+fn position_of(p: u64, n: u64) -> u64 {
+    var i: u64 = 0
+    while i < POSITION_COUNT {
+        if word_is(p, n, POSITION_NAMES, i) {
+            return i
+        }
+        i = i + 1
+    }
+    return paconst.POS_MONO
+}
+
+// "front-left,front-right" -> position bytes; returns the number of channels named.
+fn parse_map(p: u64) -> u64 {
+    var at: u64 = p
+    if byte_at(at) == 34 {
+        at = at + 1
+    }
+    var count: u64 = 0
+    var n: u64 = word_length(at)
+    while n > 0 && count < paconst.CHANNELS_MAX {
+        map[count as usize] = position_of(at, n) as u8
+        count = count + 1
+        at = at + n
+        if byte_at(at) != 44 {
+            return count
+        }
+        at = at + 1
+        n = word_length(at)
+    }
+    return count
+}
+
+// One format info entry after r_format_info; adopts it when it is the first PCM one.
+fn read_format_props() {
+    let pcm: bool = pawire.format_encoding() == paconst.ENCODING_PCM
+    var sample: u64 = paconst.FMT_S16LE
+    var channel_count: u64 = paconst.DEVICE_CHANNELS
+    var hz: u64 = DEFAULT_RATE
+    var mapped: u64 = 0
+    pawire.r_proplist()
+    while pawire.r_prop() {
+        let key: u64 = pawire.prop_key()
+        let value: u64 = pawire.prop_value()
+        if same_key(key, "format.sample_format") {
+            sample = sample_format_of(value)
+        } else if same_key(key, "format.channels") {
+            channel_count = number_at(value)
+        } else if same_key(key, "format.rate") {
+            hz = number_at(value)
+        } else if same_key(key, "format.channel_map") && pcm && !found {
+            mapped = parse_map(value)
+        }
+    }
+    if !pcm || found || sample >= paconst.FMT_COUNT || channel_count == 0 || channel_count > paconst.CHANNELS_MAX {
+        return
+    }
+    chosen[0 as usize] = sample
+    chosen[1 as usize] = channel_count
+    chosen[2 as usize] = hz
+    if mapped != channel_count {
+        default_map(channel_count)
+    }
+    found = true
+}
+
+// Reads `count` format infos; a classic spec read before stays unless the list names a usable one.
+fn read_formats(count: u64) {
+    if count > 0 {
+        found = false
+    }
+    var i: u64 = 0
+    while i < count && !pawire.r_bad() {
+        pawire.r_format_info()
+        read_format_props()
+        i = i + 1
+    }
+}
