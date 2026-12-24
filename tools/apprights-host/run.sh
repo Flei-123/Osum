@@ -160,6 +160,10 @@ mutate fs-prefix-loose fspolicy.fi "            if plen == n - 1 {
 mutate fs-exact-loose fspolicy.fi "            if plen != n {
                 same = false
             }" ""
+mutate fs-locale-any-depth fspolicy.fi "        } else if c == 47 {
+            return false
+        }" "        }"
+mutate fs-look-closed fspolicy.fi "/etc/theme.conf" "/etc/theme.cong"
 mutate fs-sandbox-manifest conf.fi "            return policy.F_SANDBOX" "            return 0"
 mutate fs-sandbox-trim conf.fi "while te > at && (octets.ld8(buf, te - 1) == 13 || octets.ld8(buf, te - 1) == 32) {" "while false {"
 echo "APPRIGHTS-HOST: $pass passed, $fail failed"

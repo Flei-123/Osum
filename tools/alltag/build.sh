@@ -188,7 +188,7 @@ done
 echo "programs $(echo $progs | wc -w)"
 CERTUS_REAL=${CERTUS:-}
 if [ -z "$CERTUS_REAL" ] && [ "${CERTUS_BUILD:-0}" = 1 ] && [[ " $progs " == *" certus "* ]]; then
-    CERTUS_REAL=$(bash tools/certus/ensure.sh 2>"$BUILDD/certus.ensure.log")
+    CERTUS_REAL=$(bash tools/lib/extprog.sh certus 2>"$BUILDD/certus.ensure.log")
 fi
 if [ -n "$CERTUS_REAL" ] && [ ! -s "$CERTUS_REAL" ]; then
     echo "NOTE: CERTUS=$CERTUS_REAL is empty or missing -- the placeholder is used" >&2

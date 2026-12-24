@@ -28,12 +28,15 @@ fuel/breath interruption, and 8 GiB + 64 KiB PROT_NONE guard-region linear memor
 
 ## Native-speed model (Boss decision 15.12.2026)
 
-1. **Install time.** `stored` (`kernel/user/stored/stwasm.fi`) runs `wasmhost --bundle=/apps/<n>.osp --precompile` after every
-   install/update: validate, compile for this CPU, write `<bundle>/aot/<sha256>.aot`. App start loads that code (log `aot cache hit`).
-   Other CPU, new compiler or rebuilt host = header mismatch = recompile. `--evict=<old.wasm>` drops a replaced entry.
-2. **Kernel sandbox.** A bundle `start` entry (the `wasmhost` ELF) makes the kernel label the process `app:<n>`; INFO `sandbox=files`,
-   `net=`, `perm=` are enforced by the kernel for that process (`docs/APP-RECHTE-ENERGIE.md`). The cache lives inside the bundle because
-   a confined app may read `/apps/` but write only `/data/<n>`. The in-host manifest gate stays as a second layer.
+1. **Install time.** The package manager (`kernel/user/opk/opkwasm.fi`, so the Store and `opk install` alike) runs
+   `wasmhost <store>/app.wasm --precompile --cache-dir=<store>/aot` after unpacking: validate, compile for this CPU,
+   write `aot/<sha256>.aot`. The `/apps` view links those files; app start loads that code (log `aot cache hit`).
+   Other CPU, new compiler or rebuilt host = header mismatch = recompile at start.
+   `--evict=<old.wasm>` drops a replaced entry.
+2. **Kernel sandbox.** `opk` makes `<bundle>/start` a symlink to `/bin/wasmhost` (packages ship no native code), so the
+   kernel labels the process `app:<n>`; INFO `sandbox=files`, `net=`, `perm=` are enforced by the kernel for that
+   process (`docs/APP-RECHTE-ENERGIE.md`). The cache is part of the bundle because a confined app may read `/apps/`
+   but write only `/data/<n>`. The in-host manifest gate stays as a second layer.
 3. **Runtime.** Shared with Certus (`/root/certus-ui/lib/wasm`); no second compiler. Not yet at native speed: see `tools/wasmhost/bench/README.md`.
 
 ## Build & Gates

@@ -23,7 +23,7 @@ mkdir -p "$T/bin" "$T/src"
 bash tools/sync/build.sh "$T/bin" 0 $PROGS > "$T/b.txt" 2>&1 && ok "programs build" || { bad "programs build"; head -15 "$T/b.txt"; finish; }
 ./tools/build-kernel.sh "$T/k0.img" --stufe 0 > "$T/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel build"; finish; }
 
-ELF=${CERTUS:-$(bash tools/certus/ensure.sh)}
+ELF=${CERTUS:-$(bash tools/lib/extprog.sh certus)}
 [ -s "$ELF" ] || { bad "no Certus ELF"; finish; }
 bash tools/certus/package.sh "$T/src/certus-0.86.1.opk" "$ELF" > "$T/pk.txt" 2>&1 && ok "certus-0.86.1.opk builds" || { bad "package builds"; cat "$T/pk.txt"; finish; }
 python3 -I tools/pkg/pkg.py show "$T/src/certus-0.86.1.opk" > "$T/show.txt" 2>&1

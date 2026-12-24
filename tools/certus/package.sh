@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT=${1:?usage: package.sh <out.opk> [certus.elf]}
-ELF=${2:-$(bash tools/certus/ensure.sh)}
+ELF=${2:-$(bash tools/lib/extprog.sh certus)}
 [ -s "$ELF" ] || { echo "package: no Certus ELF" >&2; exit 1; }
 OPK=$(python3 tools/lib/opkpfad.py)
 WORK=$(mktemp -d)

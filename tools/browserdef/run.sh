@@ -34,7 +34,7 @@ SRVPID=$!
 sleep 1
 
 if [ "$REAL" = 1 ]; then
-    CERTUS_ELF=$(bash tools/certus/ensure.sh)
+    CERTUS_ELF=$(bash tools/lib/extprog.sh certus)
 else
     . tools/lib/firnenv.sh
     mkdir -p "$TMPD/placeholder"

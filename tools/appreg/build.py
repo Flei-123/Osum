@@ -73,21 +73,15 @@ def entries(root):
 
 
 def explorer_icons(root, out):
-    import tempfile
     src_dir = os.path.join(root, EXPLORER_ICON_DIR)
     for row in read_rows(os.path.join(src_dir, "index.txt"), "\t"):
         name = row[0]
         if name not in EXPLORER_SYMBOLS:
             continue
-        with tempfile.TemporaryDirectory() as tmp:
-            svg = os.path.join(src_dir, name + ".svg")
-            mkapps.raster_osym(svg, mkapps.SIZE, os.path.join(tmp, "symbol.osym"))
-            for size in mkapps.ROW_SIZES:
-                mkapps.raster_osym(svg, size, os.path.join(tmp, "symbol%d.osym" % size))
-            target = os.path.join(out, "usr/share/appreg", EXPLORER_ID_PREFIX + name)
-            os.makedirs(target, exist_ok=True)
-            with open(os.path.join(target, "symbol"), "wb") as f:
-                f.write(symjoin.joined(tmp))
+        target = os.path.join(out, "usr/share/appreg", EXPLORER_ID_PREFIX + name)
+        os.makedirs(target, exist_ok=True)
+        with open(os.path.join(target, "symbol"), "wb") as f:
+            f.write(mkapps.symbol_file(os.path.join(src_dir, name + ".svg")))
 
 
 def main(argv):

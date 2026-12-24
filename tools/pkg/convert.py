@@ -5,7 +5,7 @@ import opkfile
 
 SYSTEM_PACKAGE = "system-base"
 KERNEL_PATH = "boot/osum.mb"
-INFO_KEYS = {"name": "titel", "info": "info", "keys": "keys", "version": "version", "id": "id"}
+INFO_KEYS = {"name": "titel", "info": "info", "keys": "keys", "version": "version", "id": "id", "abi": "abi"}
 
 
 def read_kv(path):

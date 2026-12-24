@@ -4,7 +4,7 @@
 # /bin/wasmhost in QEMU and under the node host of the Firn repo (tools/wasm/apphost.mjs), driven by the SAME input
 # script. Every stage's frame must have the SAME sha256 on both hosts (same font file, size, scale, theme).
 # Stages: empty, typed (click field + text), saved (+ click Save), back (restart, note restored from the app data
-# folder). Also: every name of Firn's tools/wasm/app_abi_imports.txt is bound by wasmhost (static) and the imports of
+# folder), keys (Tab after typed text: traps if a host lends the key buffer to firn_web_text, which frees it). Also: every name of Firn's tools/wasm/app_abi_imports.txt is bound by wasmhost (static) and the imports of
 # the notebook and of gallery9 are inside the list.
 # Controls: another font changes the node hash; an unlisted name is not bound; a bad input command fails the run.
 # Usage: /root/jarvis/bin/heavy bash tools/wasmhost/abi.sh      (FIRN_REPO=<firn checkout>, WASMHOST_KERNEL=<k0.img>)
@@ -55,6 +55,7 @@ if grep -qF '"firn_web_no_such_import"' <<<"$HOST_SRC"; then bad "control: unkno
 echo "== node host: the expected pictures =="
 INPUT_TYPED='click:180,82;text:hello'
 INPUT_SAVED='click:180,82;text:hello;click:142,129'
+INPUT_KEYS='click:180,82;text:hello;key:Tab;key:Tab'
 node_sha() { # <data-dir> <ppm> <input or ""> [font]
     node "$NODE_HOST" "$NOTEBOOK_WASM" --font="${4:-$FONT}" --size=$SIZE --data-dir="$1" --ppm="$2" ${3:+--input="$3"} \
         | sed -n 's/.*ppm sha256=\([0-9a-f]*\).*/\1/p'
@@ -64,6 +65,7 @@ N_TYPED=$(node_sha "$D/n1" "$D/n1.ppm" "$INPUT_TYPED")
 N_SAVED=$(node_sha "$D/n1" "$D/n2.ppm" "$INPUT_SAVED")
 N_BACK=$(node_sha "$D/n1" "$D/n3.ppm" "")
 N_FONT=$(node_sha "$D/n9" "$D/n9.ppm" "" "$OTHER_FONT")
+N_KEYS=$(node_sha "$D/n4" "$D/n4.ppm" "$INPUT_KEYS")
 [ -n "$N_EMPTY" ] && [ -n "$N_SAVED" ] && [ -n "$N_BACK" ] && ok "node host renders all stages" || { bad "node host failed"; finish; exit 1; }
 [ "$N_FONT" != "$N_EMPTY" ] && ok "control: another font gives another hash (the comparison can go red)" || bad "control: font change not visible in the hash"
 
@@ -104,6 +106,8 @@ ls /tmp/d1/kv
 cat /tmp/d1/kv/firn.svc.notebook.note
 echo ==BACK==
 $RUN --data-dir=/tmp/d1 --dump-ppm=/tmp/p3.ppm
+echo ==KEYS==
+$RUN --data-dir=/tmp/d4 --input='$INPUT_KEYS' --dump-ppm=/tmp/p4.ppm
 echo ==BADINPUT==
 $RUN --data-dir=/tmp/d2 --input='tap:1,2'
 echo ==ALL-DONE==
@@ -130,12 +134,13 @@ sec_sha() { sec "$1" "$2" | sed -n 's/^wasmhost: ppm sha256=\([0-9a-f]\{64\}\).*
 sec_has() { sec "$1" "$2" | grep -qaF -- "$3" && ok "$4" || bad "$4 (missing '$3')"; }
 
 grep -qaF "==ALL-DONE==" "$D/klar.txt" && ok "guest completed all sections" || bad "guest did not finish"
-O_EMPTY=$(sec_sha EMPTY TYPED); O_TYPED=$(sec_sha TYPED SAVED); O_SAVED=$(sec_sha SAVED BACK); O_BACK=$(sec_sha BACK BADINPUT)
+O_EMPTY=$(sec_sha EMPTY TYPED); O_TYPED=$(sec_sha TYPED SAVED); O_SAVED=$(sec_sha SAVED BACK); O_BACK=$(sec_sha BACK KEYS); O_KEYS=$(sec_sha KEYS BADINPUT)
 same() { [ -n "$2" ] && [ "$2" = "$3" ] && ok "$1: same .wasm, same input, same pixels on node and OrientOS" || bad "$1: orientos=$2 node=$3"; }
 same "empty" "$O_EMPTY" "$N_EMPTY"
 same "typed" "$O_TYPED" "$N_TYPED"
 same "saved" "$O_SAVED" "$N_SAVED"
 same "back (restart)" "$O_BACK" "$N_BACK"
+same "keys after text" "$O_KEYS" "$N_KEYS"
 sec_has SAVED BACK "hello" "the note is stored in the app data folder (kv/firn.svc.notebook.note)"
 [ "$O_BACK" != "$O_EMPTY" ] && ok "restart restores the note on OrientOS (picture differs from the empty one)" || bad "restart showed the empty picture"
 [ "$O_TYPED" != "$O_EMPTY" ] && [ "$O_SAVED" != "$O_TYPED" ] && ok "typing and Save each change the picture" || bad "input had no effect on the picture"

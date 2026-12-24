@@ -12,6 +12,8 @@ Siblings `opkver`, `opkpack`, `opkdriver`, `opkrecipe`, `opkinspect`, `opkinit`,
 - `opkcmd`: install/remove/generation/list commands.
 - `opkcat`: update and catalog commands, index parsing.
 - `opkabi`: ABI guard: package `abi=` vs kernel ABI, refusal marker for the Store (`docs/APP-STORE-SPLIT.md`).
+- `opkwasm`: WASM packages (`app.wasm`): refuse without `/bin/wasmhost` (exit 5), precompile into the store directory,
+  `start` symlink to the host in the `/apps` view. One path for install, update, rollback and repair.
 - `opkimage`: store updates for image (SYSTEM) bundles: supersede by a newer package, restore, installed state (`docs/APP-STORE-SPLIT.md`).
 
-Gates: `store`, `appinfo`, `ota`, `appskeep`, `explorerpkg`, `storeabi`.
+Gates: `shipcheck`, `store`, `appinfo`, `ota`, `appskeep`, `explorerpkg`, `storeabi`.

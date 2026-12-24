@@ -16,7 +16,7 @@ trap cleanup EXIT
 : "${OSUM_QEMU_ACCEL:=tcg}"
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "CERTUSCURSOR: qemu missing"; exit 1; }
-CERTUS_ELF=$(bash tools/certus/ensure.sh)
+CERTUS_ELF=$(bash tools/lib/extprog.sh certus)
 [ -s "$CERTUS_ELF" ] || { echo "CERTUSCURSOR: no Certus ELF (build failed or no Certus tree)"; exit 1; }
 
 mkdir -p "$TMPD/www"

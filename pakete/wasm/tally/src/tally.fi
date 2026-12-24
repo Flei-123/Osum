@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The counters themselves: a small fixed table, no UI. Saved as text ("v1\n" then "value<TAB>name\n").
+profile app
+
+import std.rt
+import std.str
+import std.num
+import appkit.util
+
+export { MAX_ITEMS, VALUE_LIMIT, clear, count, add, bump, zero, remove, name_of, value_of, push_value, encode, decode }
+
+const MAX_ITEMS: usize = 32
+const NAME_MAX: usize = 48
+// Larger values would no longer fit the row next to a long name.
+const VALUE_LIMIT: i64 = 999999999
+const TAB: u8 = 9
+const NEWLINE: u8 = 10
+
+static mut G_COUNT: usize = 0
+static mut G_NAMES: [u8; 1536] = [0 as u8; 1536]
+static mut G_LENGTHS: [usize; 32] = [0 as usize; 32]
+static mut G_VALUES: [i64; 32] = [0 as i64; 32]
+
+fn name_slot(i: usize) -> u64 {
+    return (&G_NAMES[0]) as u64 + (i * NAME_MAX) as u64
+}
+
+fn clear() {
+    G_COUNT = 0
+}
+
+fn count() -> usize {
+    return G_COUNT
+}
+
+fn name_of(i: usize) -> str {
+    return str { p: name_slot(i) as *mut u8, n: G_LENGTHS[i] }
+}
+
+fn value_of(i: usize) -> i64 {
+    return G_VALUES[i]
+}
+
+// Cuts at a UTF-8 character boundary so a long name never ends in half a character.
+fn fitting_length(name: str) -> usize {
+    if name.length() <= NAME_MAX {
+        return name.length()
+    }
+    var n: usize = NAME_MAX
+    while n > 0 && (rt.ld8(name.p as u64, n) & 192 as u8) == 128 as u8 {
+        n = n - 1
+    }
+    return n
+}
+
+// false = empty name or the table is full.
+fn add(name: str) -> bool {
+    let span: str.Span = str.trim(str.span(name.p, name.n))
+    if span.n == 0 || G_COUNT >= MAX_ITEMS {
+        return false
+    }
+    let trimmed: str = str { p: span.p, n: span.n }
+    let n: usize = fitting_length(trimmed)
+    let slot: u64 = name_slot(G_COUNT)
+    var i: usize = 0
+    while i < n {
+        var c: u8 = rt.ld8(trimmed.p as u64, i)
+        // TAB and NEWLINE are the separators of the saved text.
+        if c == TAB || c == NEWLINE {
+            c = 32 as u8
+        }
+        rt.st8(slot, i, c)
+        i = i + 1
+    }
+    G_LENGTHS[G_COUNT] = n
+    G_VALUES[G_COUNT] = 0 as i64
+    G_COUNT = G_COUNT + 1
+    return true
+}
+
+fn clamp(v: i64) -> i64 {
+    if v > VALUE_LIMIT {
+        return VALUE_LIMIT
+    }
+    if v < 0 as i64 - VALUE_LIMIT {
+        return 0 as i64 - VALUE_LIMIT
+    }
+    return v
+}
+
+fn bump(i: usize, step: i64) {
+    if i < G_COUNT {
+        G_VALUES[i] = clamp(G_VALUES[i] + step)
+    }
+}
+
+fn zero(i: usize) {
+    if i < G_COUNT {
+        G_VALUES[i] = 0 as i64
+    }
+}
+
+fn remove(i: usize) {
+    if i >= G_COUNT {
+        return
+    }
+    var k: usize = i
+    while k + 1 < G_COUNT {
+        rt.mem_copy(name_slot(k), name_slot(k + 1), NAME_MAX)
+        G_LENGTHS[k] = G_LENGTHS[k + 1]
+        G_VALUES[k] = G_VALUES[k + 1]
+        k = k + 1
+    }
+    G_COUNT = G_COUNT - 1
+}
+
+fn push_value(out: *mut rt.Buf, v: i64) {
+    if v < 0 as i64 {
+        rt.buf_push(out, 45 as u8)
+        util.push_dec_pad(out, (0 as i64 - v) as u64, 1)
+        return
+    }
+    util.push_dec_pad(out, v as u64, 1)
+}
+
+fn encode(out: *mut rt.Buf) {
+    rt.buf_clear(out)
+    util.buf_push_str(out, "v1\n")
+    var i: usize = 0
+    while i < G_COUNT {
+        push_value(out, G_VALUES[i])
+        rt.buf_push(out, TAB)
+        rt.buf_push_bytes(out, name_slot(i), G_LENGTHS[i])
+        rt.buf_push(out, NEWLINE)
+        i = i + 1
+    }
+}
+
+fn index_of(data: str, from: usize, byte: u8) -> usize {
+    var i: usize = from
+    while i < data.length() && rt.ld8(data.p as u64, i) != byte {
+        i = i + 1
+    }
+    return i
+}
+
+fn decode_line(data: str, start: usize, end: usize) {
+    let tab: usize = index_of(data, start, TAB)
+    if tab >= end {
+        return
+    }
+    let number: num.ParsedI64 = num.parse_i64(str.span((data.p as u64 + start as u64) as *mut u8, tab - start))
+    let name: str = str { p: (data.p as u64 + (tab + 1) as u64) as *mut u8, n: end - tab - 1 }
+    if number.ok && add(name) {
+        G_VALUES[G_COUNT - 1] = clamp(number.value)
+    }
+}
+
+// false = not saved by this app (wrong header); the table is then empty. Damaged lines are skipped.
+fn decode(data: str) -> bool {
+    clear()
+    if !util.starts_with(data, "v1\n") {
+        return false
+    }
+    var at: usize = 3
+    while at < data.length() {
+        let end: usize = index_of(data, at, NEWLINE)
+        decode_line(data, at, end)
+        at = end + 1
+    }
+    return true
+}
