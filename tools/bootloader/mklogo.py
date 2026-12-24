@@ -5,40 +5,7 @@ import sys
 MAGIC = b"OBL2"
 DEFAULT_HEIGHT = 384
 INK_THRESHOLD = 8
-HOLE_DILATE = 5
 CROP_PAD = 1
-RING_COLOR = (11, 13, 16)
-RING_TOLERANCE = 40
-
-
-def blacken_ring(image):
-    pixels = image.load()
-    for y in range(image.height):
-        for x in range(image.width):
-            r, g, b, a = pixels[x, y]
-            if abs(r - RING_COLOR[0]) + abs(g - RING_COLOR[1]) + abs(b - RING_COLOR[2]) <= RING_TOLERANCE:
-                pixels[x, y] = (0, 0, 0, a)
-    return image
-
-
-def hole_region(image):
-    from PIL import ImageDraw, ImageFilter
-    alpha = image.getchannel("A")
-    inverse = alpha.point(lambda v: 255 if v <= INK_THRESHOLD else 0)
-    seed = (image.width * 3 // 10, image.height // 2)
-    if inverse.getpixel(seed) == 0:
-        return None
-    ImageDraw.floodfill(inverse, seed, 128)
-    hole = inverse.point(lambda v: 255 if v == 128 else 0)
-    return hole.filter(ImageFilter.MaxFilter(HOLE_DILATE))
-
-
-def fill_hole(image, region):
-    from PIL import Image
-    white = Image.new("RGBA", image.size, (255, 255, 255, 255))
-    flat = Image.alpha_composite(white, image)
-    flat.putalpha(255)
-    return Image.composite(flat, image, region)
 
 
 def crop_square(image, box):
@@ -54,11 +21,8 @@ def crop_square(image, box):
 
 def prepare(src):
     from PIL import Image
-    image = blacken_ring(Image.open(src).convert("RGBA"))
-    region = hole_region(image)
-    if region is None:
-        return crop_square(image, image.getchannel("A").point(lambda v: 255 if v > INK_THRESHOLD else 0).getbbox())
-    return crop_square(fill_hole(image, region), region.getbbox())
+    image = Image.open(src).convert("RGBA")
+    return crop_square(image, image.getchannel("A").point(lambda v: 255 if v > INK_THRESHOLD else 0).getbbox())
 
 
 def convert(src, dst, height):

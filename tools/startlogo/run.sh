@@ -6,13 +6,14 @@
 #   SL_CAPTURE=<dir> bash tools/startlogo/run.sh     measure existing captures (counter-proof: old tree)
 #
 # Bug (Surface 2496x1664, scale 3): the mark was a pre-rasterised 16..64 px bitmap, pixel-replicated
-# by an integer factor (24 px x 3), so the ring showed 3 px stair blocks and the mark was 72 px in a
+# by an integer factor (24 px x 3), so its edges showed 3 px stair blocks and the mark was 72 px in a
 # 92 px button.  Fix: taskbar/tbstartlogo.fi renders the SVG at the exact edge (cached).
 #
 # Per capture (tools/startlogo/capture.sh: scale 1, 2, 3 and a 60 px bar):
 #   * size   : `taskbar: mark n=` == min(button h, w) - 4, capped at 128 (blit buffer of tbstartlogo.fi)
 #   * sharp  : measure.py compares the crop with an ideal 8x8-supersampled vector render:
 #              band_mae (error on the antialiased edge band) <= GATE_BAND, hard <= GATE_HARD
+#   * source : tbstartlogo.fi embeds assets/brand/mark.svg, and signet-1024.png (boot picture) is its render (source.py)
 #   * counter-proof 1: the same crop reduced 3-fold and pixel-replicated (--block 3) must exceed GATE_BAND
 #   * counter-proof 2: SL_CAPTURE=<captures of the old tree> must be red (size and band_mae)
 set -uo pipefail
@@ -20,7 +21,7 @@ cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh; summary_begin STARTLOGO
 TMPD=$(mktemp -d)
 trap 'summary_guard; rm -rf "$TMPD"; summary_exit_status || exit 1' EXIT
-GATE_BAND=${SL_GATE_BAND:-25}
+GATE_BAND=${SL_GATE_BAND:-10}
 GATE_HARD=${SL_GATE_HARD:-0.10}
 MAX_EDGE=128
 pass=0; fail=0
@@ -40,6 +41,9 @@ pick_mark() {  # ppm serial geom
     done < <(grep -a 'taskbar: mark n=' "$2" | sort -u)
     echo "$best"
 }
+
+python3 -I tools/startlogo/source.py && ok "start button and boot picture come from assets/brand/mark.svg" || bad "a copy of the mark differs from assets/brand/mark.svg"
+python3 -I tools/startlogo/source.py --selftest && ok "counter-proof: a changed copy is rejected" || bad "counter-proof: a changed copy was accepted"
 
 CAP=${SL_CAPTURE:-$TMPD/cap}
 if [ -z "${SL_CAPTURE:-}" ]; then
@@ -69,5 +73,5 @@ for run in $(ls -d "$CAP"/*/ | xargs -n1 basename); do
     echo "  $run block3 [$c]"
     awk -v b="$cb" -v g="$GATE_BAND" 'BEGIN{exit !(b>g)}' && ok "$run counter-proof (block 3) is red: band_mae $cb" || bad "$run counter-proof (block 3) not red: band_mae $cb"
 done
-# Floor 4 = one capture run with all four checks (SL_CAPTURE may point at a single run).
-summary_emit "$pass" "$fail" 4
+# Floor 6 = both source checks and one capture run with all four checks (SL_CAPTURE may point at a single run).
+summary_emit "$pass" "$fail" 6
