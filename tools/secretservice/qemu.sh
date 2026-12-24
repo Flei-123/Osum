@@ -44,7 +44,7 @@ EXTRA="/bin/setsess=$T/setsess@755 /usr/bin/probe=$T/probe@755 /etc/vault/@755 /
 for dir in /t/ /apps/ /apps/secdemo.osp/ /secrets/ /usr/share/locale/ /usr/share/locale/en/; do EXTRA="$EXTRA $dir@755"; done
 EXTRA="$EXTRA /apps/secdemo.osp/lx.app=$WD/root/apps/secdemo.osp/lx.app@644"
 EXTRA="$EXTRA /usr/share/locale/en/messages=locale/en/messages@644 /t/a1.txt=$T/a1.txt@644 /t/a2.txt=$T/a2.txt@644"
-for f in wait check; do EXTRA="$EXTRA /t/$f.sh=$HERE/guest/$f.sh@755"; done
+for f in wait check logs; do EXTRA="$EXTRA /t/$f.sh=$HERE/guest/$f.sh@755"; done
 { cat $HERE/guest/session.sh; echo 'echo FX-END'; } > "$T/start.sh"
 SER=$OUT/ser.txt
 SPEC="$WD/spec.txt" GUI=1 GUI_EXTRA="lxapp portald secretd vaultd vaultctl vaultprompt su" DONE=FX-END DRIVE=ahci \
@@ -100,6 +100,7 @@ guest cancel-is-an-error "... and the app hears 'locked', not 'not found'"
 guest electron-decrypts-after-restart "after a restart of vaultd and app Electron decrypts the old text"
 guest lookup-after-restart "secret-tool's item survived the restart"
 guest cleared "secret-tool deletes its item"
+guest logs-collected "the guest's log files were read"
 guest no-secret-in-logs "no secret in the guest's log files"
 if grep -qaE "first-7391|second-8402|electron-plain|$MAIN_PW" "$SER"; then bad "a secret is on the serial log"; else ok "no secret on the serial log"; fi
 [ "$fail" -eq 0 ] || { grep -aE '^(SS|ATTACK|secretd|vaultprompt)' "$SER" | tail -60; grep -a 'user fault' "$SER" | head -3; tail -5 "$OUT/run.log"; }

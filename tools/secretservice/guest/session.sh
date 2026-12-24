@@ -31,7 +31,7 @@ busybox sed -n 's|^\[/*\(.*\)\]$|/org/freedesktop/secrets/collection/login/\1|p'
 busybox sh /t/check.sh item-path /tmp/ss/path.txt has 'login/[0-9a-f]{32}$'
 
 echo SS phase other
-su tester /opt/other/secret-tool lookup app chat > /tmp/ss/other.txt
+su tester /opt/other/secret-tool lookup app chat > /tmp/ss/other.txt 2>&1
 busybox sh /t/check.sh other-app-lookup /tmp/ss/other.txt empty
 su tester /opt/other/secret-tool search --all app chat > /tmp/ss/other.txt 2>&1
 busybox sh /t/check.sh other-app-search /tmp/ss/other.txt lacks 'attribute|secret|label'
@@ -54,9 +54,11 @@ echo SS phase restart
 lxapp secdemo stop
 su tester /usr/bin/probe run /bin/vaultctl status
 busybox killall vaultd
-sleep 1
+# The kernel frees a dead task's bus name when it is reaped, here after 3 s; init does it at once on a real system.
+sleep 6
 vaultd /secrets &
 sleep 32
+busybox rm -f /var/log/lx-secdemo.log
 echo SS ask unlock
 lxapp secdemo start
 busybox sh /t/wait.sh /var/log/lx-secdemo.log 'SECDEMO done' 240
@@ -68,10 +70,11 @@ busybox sh /t/check.sh lookup-after-restart /tmp/ss/lookup.txt same /t/a2.txt
 
 echo SS phase clear
 su tester /usr/bin/secret-tool clear app chat
-su tester /usr/bin/secret-tool lookup app chat > /tmp/ss/lookup.txt
+su tester /usr/bin/secret-tool lookup app chat > /tmp/ss/lookup.txt 2>&1
 busybox sh /t/check.sh cleared /tmp/ss/lookup.txt empty
 su tester /bin/vaultctl status
-busybox cat /var/log/*.log > /tmp/ss/logs.txt
+busybox sh /t/logs.sh > /tmp/ss/logs.txt
+busybox sh /t/check.sh logs-collected /tmp/ss/logs.txt has 'SECDEMO done'
 busybox sh /t/check.sh no-secret-in-logs /tmp/ss/logs.txt lacks 'first-7391|second-8402|electron-plain'
 lxapp secdemo stop
 echo SS end
