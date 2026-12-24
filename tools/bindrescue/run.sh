@@ -4,6 +4,7 @@
 # command comes over the bridge, as on the device; the machine restarts by itself and comes back without that driver,
 # with a picture and with the bridge helper signed in.
 #   hang    the bind polls forever, shortened deadline (nmibind)      -> report "bind"
+#   watchdog  the same hang with the TCO watchdog armed (q35)         -> the deadline ends first, report "bind"
 #   slow    a healthy bind longer than the hard lockup limit          -> bound, no restart
 #   freeze  the CPU stops with interrupts off (2 CPUs)                -> report "hard-peer"
 #   fail    the probe fails after moving the scanout away             -> takeover rescue, report "display"
@@ -19,7 +20,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$*"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$*"; }
 has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there" || ok "$3"; }
-fin() { summary_emit "$pass" "$fail" 50; exit $?; }
+fin() { summary_emit "$pass" "$fail" 56; exit $?; }
 
 for t in qemu-system-x86_64 ip python3 gcc; do
     command -v "$t" >/dev/null 2>&1 || { summary_note "skipped, $t missing"; exit 0; }
@@ -124,7 +125,7 @@ wait_count() {
 }
 
 # boot <name> <disk> <cpus> <kernel words> <helper ms> <job>...: the guest signs in to a fresh fake bridge and runs
-# the jobs; a restart ends QEMU (-no-reboot).
+# the jobs; a restart ends QEMU (-no-reboot). MACHINE picks another chipset than the default one without watchdog.
 boot() {
     local name=$1 disk=$2 smp=$3 words=$4 ms=$5 job args=()
     shift 5
@@ -137,7 +138,7 @@ boot() {
     PEER=$!
     wait_count "$D/peer-$name.log" READY 1 10 || { bad "$name: fake bridge did not start"; fin; }
     : > "$D/$name.ser"
-    timeout $QEMU_S $QEMU_X86 "${CPU[@]}" -smp "$smp" -m 512 -kernel "$D/br/k.mb" \
+    timeout $QEMU_S $QEMU_X86 "${CPU[@]}" -machine "${MACHINE:-pc}" -smp "$smp" -m 512 -kernel "$D/br/k.mb" \
         -append "osum vfs $words gfx nocursor nokbd nosched nofs noring3 nic nip=$GUEST_IP/24 ngw=$HOST_IP nsvc=0 nwait=0 script=jarvisd -v -t $ms;exit" \
         -serial "file:$D/$name.ser" -display none -no-reboot -vga std -device pci-testdev \
         -drive "file=$disk,format=raw,if=ide,index=0" \
@@ -198,6 +199,9 @@ back() {
 
 trial hang disphang 1 "nmibind=10" bind
 back hang disphang bind
+# q35 has the TCO watchdog the HP has. One CPU: the bind starves it, and the deadline has to come first on its own.
+MACHINE=q35 trial watchdog disphang 1 "wdt=36" bind
+has "$D/watchdog-a.ser" "wdt: armed chip=1" "watchdog: the chipset watchdog was running"
 trial freeze dispfreeze 2 "smpfrueh" hard-peer
 back freeze dispfreeze hard-peer
 trial fail dispfail 1 "" display
