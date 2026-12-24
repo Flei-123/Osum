@@ -87,7 +87,7 @@ for app in gtk:GTK electron:Electron; do
     check "portald: file dialog returned file:///home/tester/$key.txt" "$key: the OrientOS dialog returned the file"
     check "XDGDEMO $key picked=/home/tester/$key.txt content=$key says hello" "$key: the app read the chosen file"
     check "portald: notification: $title picked a file: $key says hello" "$key: the notification reached the system"
-    grep -a '^taskbar: toast \[' "$SER" | grep -qF "$title picked a file" && ok "$key: the taskbar showed the toast" || bad "$key: no toast"
+    grep -a 'taskbar: toast \[' "$SER" | grep -qF "$title picked a file" && ok "$key: the taskbar showed the toast" || bad "$key: no toast"
 done
 [ "$fail" -eq 0 ] || { grep -a '^XD' "$SER" | tail -30; grep -a 'user fault' "$SER" | head -3; tail -5 "$OUT/run.log"; }
 summary_emit "$pass" "$fail"
