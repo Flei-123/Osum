@@ -43,6 +43,10 @@ def read_seeds(path=SEEDS):
                 seeds.append(name)
             else:
                 excluded.add(name)
+    # An exclusion silently wins in the closure, which once shipped a runtime without the daemon its seed names.
+    both = sorted(excluded.intersection(seeds))
+    if both:
+        raise ValueError("seeds.tsv lists packages as seed and exclude: %s" % ", ".join(both))
     return seeds, excluded
 
 
