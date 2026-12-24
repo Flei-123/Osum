@@ -50,4 +50,22 @@ bash "$ROOT/tools/bootloader/build-bios.sh" "$LOADERS/bios" > "$LOADERS/bios.txt
     && ok "BIOS boot loader builds" || { tail -8 "$LOADERS/bios.txt"; bad "BIOS boot loader does not build"; }
 rm -rf "$LOADERS"
 
+# Nor the loadable modules: a pin bump once stopped every module source from building. amd* go through amdprobe's build,
+# which also assembles the per-action sources of amdpwr.
+MODS=$(mktemp -d)
+export FIRNLIB="$ROOT/lib"
+LIBDIRS=(--libdir lib/thc --libdir lib/ipts --libdir module/store/thcmod --libdir module/store/testlib)
+DEV_SEED=$(python3 "$ROOT/tools/module/signkey.py" seed dev)
+broken=""
+cd "$ROOT"
+for src in module/*.fi module/store/*.fi; do
+    case $src in module/store/amd*) continue ;; esac
+    OSUM_MODULE_SEED=$DEV_SEED bash tools/module/build.sh "$MODS/m.omod" --source "$src" "${LIBDIRS[@]}" > "$MODS/log" 2>&1 \
+        || { tail -3 "$MODS/log"; broken="$broken $src"; }
+done
+OSUM_MODULE_SEED=$DEV_SEED bash tools/amdprobe/build.sh "$MODS/amd" > "$MODS/log" 2>&1 \
+    || { tail -3 "$MODS/log"; broken="$broken tools/amdprobe/build.sh"; }
+[ -z "$broken" ] && ok "every loadable module builds" || bad "modules do not build:$broken"
+rm -rf "$MODS"
+
 summary_emit "$pass" "$fail" 12
