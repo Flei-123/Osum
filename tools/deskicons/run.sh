@@ -10,6 +10,8 @@
 #   A  (scale 1): items (This PC, Recycle Bin, folders first, grid column-major), click selects, drag drops into the nearest cell,
 #      rubber band selects all, context menu (9 rows), "New: Folder" creates + rename dialog, Delete moves to the bin, double click opens
 #   B  (counter-proof): /etc/noicons -> no icon window, the icon cells show the plain wallpaper
+#   Every boot carries a picture as /etc/wallpaper: where there is no icon, A must be pixel-identical to B (r2088: a second
+#   painter for the icon window put the sign-in shading on the desktop; with the plain gradient nothing showed)
 #   C  (scale 2): cell size and positions double, column wraps after 3 rows
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -25,13 +27,14 @@ for u in root justin; do
     HOMEX="$HOMEX /users/$u/ /users/$u/Desktop/ /users/$u/Desktop/readme.txt=$TMPD/readme.txt@0644 /users/$u/Desktop/notes.md=$TMPD/notes.md@0644 /users/$u/Desktop/Projects/"
 done
 export EH_HOME_EXTRA="$HOMEX"
+WALLPAPER=assets/wallpaper-sea.jpg
 printf 'x\n' > "$TMPD/noicons"
 
 run_boot() { # <name> <drehbuch> [eh6 args...]
     local nm=$1 dreh=$2; shift 2
     mkdir -p "$TMPD/$nm"
     DESIGNBUILD="${BUILD_DIR:-$TMPD/$nm}/build" bash tools/design/eh6.sh "$TMPD/$nm/o" res=1280x800 accel=kvm tafel=nein \
-        moreprogs="deskicons" drehbuch="$dreh" "$@" > "$TMPD/$nm/o.log" 2>&1
+        moreprogs="deskicons" xfile=/etc/wallpaper="$WALLPAPER" drehbuch="$dreh" "$@" > "$TMPD/$nm/o.log" 2>&1
 }
 diffpix() { # <a.ppm> <b.ppm> <x> <y> <w> <h>
     python3 -I - "$@" <<'PY'
@@ -169,6 +172,10 @@ grep -aq '^deskicons: ready .* items=5' "$S" && ok "5 icons: 2 defaults + 3 Desk
 
 d=$(cell_diff "$TMPD/a/o/00-start.ppm" "$TMPD/b/o/00-start.ppm" 8 6)
 [ "$d" -lt 200 ] && ok "empty cell 8,6: icon window wallpaper equals the desktop wallpaper ($d pixels differ)" || bad "wallpaper mismatch in an empty cell: $d pixels"
+d=$(diffpix "$TMPD/a/o/00-start.ppm" "$TMPD/b/o/00-start.ppm" 560 300 160 200)
+[ "$d" = 0 ] && ok "screen middle: the icon window shows the desktop wallpaper pixel for pixel" || bad "screen middle differs from the desktop wallpaper: $d of 32000 pixels"
+others=$(grep -l '^import backdrop$' kernel/user/*.fi kernel/user/*/*.fi | grep -v -x -e kernel/user/glogin.fi -e kernel/user/lock.fi -e kernel/user/signin.fi | tr '\n' ' ')
+[ -z "$others" ] && ok "the shaded sign-in backdrop is used by sign-in and lock screen only" || bad "backdrop (shaded) imported outside sign-in/lock: $others"
 for r in 0 1 2 3 4; do
     d=$(cell_diff "$TMPD/a/o/00-start.ppm" "$TMPD/b/o/00-start.ppm" 0 $r)
     [ "$d" -gt 800 ] && ok "cell 0,$r: $d of 8000 pixels differ from the bare wallpaper" || bad "cell 0,$r only $d pixels differ from the bare wallpaper"

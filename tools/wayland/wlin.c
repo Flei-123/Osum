@@ -25,7 +25,7 @@
  *   sub         bind wl_subcompositor, make two sub-surfaces of the window (16x16 magenta at (150,70), 16x16 green at (-8,-8) =
  *               partly outside the window), commit, roundtrip; prints `sub: up` / `sub: no wl_subcompositor`
  *   proto       bind wp_viewporter + zxdg_decoration_manager_v1: get_viewport + set_destination, get_toplevel_decoration + set_mode(client side),
- *               roundtrip; prints `proto: viewport ok deco-mode=<n>` (server must answer 2 = server side) or `proto: no viewporter/decoration`
+ *               roundtrip; prints `proto: viewport ok deco-mode=<n>` (server must answer 1 = client side, as asked) or `proto: no viewporter/decoration`
  *               also binds org_kde_kwin_server_decoration_manager, requests client mode 3 times; prints `kdedeco: modes=<n> last=<m> err=<e>`
  *               (the server must send exactly one mode event: a mode event per request starts a request/mode loop with GTK clients)
  *   seat2       bind wl_seat a second time (as Firefox does: GDK and nsWaylandDisplay) and log its events as `kb2 ...` / `ptr2 ...`;

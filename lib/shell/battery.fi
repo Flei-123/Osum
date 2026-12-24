@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/shell/battery.fi -- THE battery reading of every display (taskbar and its tooltip, quick settings, lock screen).
+// The kernel is the source; a display calls poll() on its own clock and repaints when the returned stamp differs from
+// the one it painted. Each display keeps its own stamp: taskbar and quick settings share one process, so a "changed
+// since the last read" answer would go to whoever reads first.
+import shell.hwcaps
+import libc.errno
+
+export { poll, present, percent, charging, on_mains, pretend }
+
+const PERCENT_MAX: u64 = 100
+const STATE_CHARGING_BIT: u64 = 2
+// the stamp: percentage in the low byte, one bit per flag above it
+const STAMP_PRESENT: u64 = 256
+const STAMP_CHARGING: u64 = 512
+const STAMP_MAINS: u64 = 1024
+
+static mut s_present: bool = false
+static mut s_percent: u64 = 0
+static mut s_charging: bool = false
+static mut s_mains: bool = false
+// screenshot switch: 0 = real battery, else the shown percentage + 1
+static mut s_demo: u64 = 0
+static mut s_demo_state: u64 = 0
+
+// demo_state: 0 = discharging, 1 = charging, 2 = full on mains.
+fn pretend(demo: u64, demo_state: u64) {
+    s_demo = demo
+    s_demo_state = demo_state
+}
+
+fn value(field: u64) -> u64 {
+    let v: u64 = hwcaps.pwr(field)
+    if errno.is_error(v) {
+        return 0
+    }
+    return v
+}
+
+// Reads now. The result differs whenever something a display shows differs.
+fn poll() -> u64 {
+    var here: bool = s_demo != 0
+    var pct: u64 = 0
+    var chg: bool = false
+    var mains: bool = false
+    if here {
+        pct = s_demo - 1
+        chg = (s_demo_state & 1) != 0
+        mains = s_demo_state != 0
+    } else {
+        pct = hwcaps.pwr(hwcaps.PG_BATPERCENT)
+        here = hwcaps.battery_present() && pct <= PERCENT_MAX
+        if !here {
+            pct = 0
+        }
+        chg = (value(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0
+        mains = value(hwcaps.PG_AC) != 0
+    }
+    s_present = here
+    s_percent = pct
+    s_charging = chg
+    s_mains = mains
+    var stamp: u64 = pct
+    if here {
+        stamp = stamp | STAMP_PRESENT
+    }
+    if chg {
+        stamp = stamp | STAMP_CHARGING
+    }
+    if mains {
+        stamp = stamp | STAMP_MAINS
+    }
+    return stamp
+}
+
+fn present() -> bool {
+    return s_present
+}
+
+fn percent() -> u64 {
+    return s_percent
+}
+
+fn charging() -> bool {
+    return s_charging
+}
+
+fn on_mains() -> bool {
+    return s_mains
+}
