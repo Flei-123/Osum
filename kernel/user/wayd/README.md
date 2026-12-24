@@ -12,13 +12,20 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 - `wd_x11` – X11 apps on demand: holds the socket of display `:0` and starts `xwayland-satellite` (Xwayland's window
   manager, an ordinary client of ours) at the first X connection; off when `runtime-x11` is not installed. The launchers
   announce the display through `kernel/user/x11env.fi`. Gate: `tools/x11/`.
+- `wd_present` – when a frame reached the screen: releases `wl_surface.frame` callbacks and answers
+  `wp_presentation` (clock = monotonic); both are held while the window is hidden.
+- `wd_xdgoutput` – `zxdg_output_manager_v1`: logical position and size of the one output.
+- `wd_fracscale` – `wp_fractional_scale_v1`: the system percent in 120ths; `wd_scale` converts.
+- `wd_activation` – `xdg_activation_v1`: a token carrying a genuine input serial restores a minimised window. It
+  cannot raise or focus (the window server gives that to the taskbar only).
+- `wd_primary` – `zwp_primary_selection`: middle-button paste between Wayland/X11 clients; no bridge to native programs.
 - `wd_wmcall` – window-server call numbers wayd uses (incl. `WS_FKEYS`: F12 / Ctrl+Shift letters go to Linux clients).
 - `wd_dragicon` – the icon surface of `wl_data_device.start_drag`: a frameless click-through window (tooltip layer) that follows the pointer while the drag runs; gate: section 7d of `tools/wayland/input.sh`.
-- `wd_scale` – the one place for the system UI scale: `wl_output.scale` (ceil of `uikit/uiscale.fi` percent), `wl_surface.enter`, per-surface buffer scale and the logical <-> pixel conversion. Inside wayd everything is in pixels; requests with sizes/positions (damage, window geometry, positioner, subsurface offset, drag icon offset) and events (configure, popup configure, pointer/touch coordinates) convert at the wire. Gate: `tools/wayland/scale.sh` (`wayscale`). Fractional scales (150 %, 175 %) are rounded up until `wp_fractional_scale_v1` exists (see report 20261220-114513).
+- `wd_scale` – the one place for the system UI scale: `wl_output.scale` (ceil of `uikit/uiscale.fi` percent), `wl_surface.enter`, per-surface buffer scale and the logical <-> pixel conversion. Inside wayd everything is in pixels; requests with sizes/positions (damage, window geometry, positioner, subsurface offset, drag icon offset) and events (configure, popup configure, pointer/touch coordinates) convert at the wire. Gate: `tools/wayland/scale.sh` (`wayscale`). Fractional scales (150 %, 175 %) are rounded up in `wl_output.scale`; clients that take part in `wp_fractional_scale_v1` render at the exact percent.
 - `wd_seat` – pointer/key events -> wl_input / `wl_dnd` (drag and drop between windows); poll timeout is 2 ms for 300 ms after an input event.
 
 Tests/gates: `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox with one bar), `tools/wayland/*.sh`, `tools/foot/*`.
 - `wd_touchwin.fi` / `wl_touch.fi`: wl_seat touch capability, `get_touch`, wl_touch down/motion/up/frame/cancel from E_TOUCH_*; a window gets `WS_TOUCH` only while its client holds a wl_touch (else the window server keeps emulating the mouse). Ungated at the wire level (compiles; synthetic kernel events in `tools/touch/run.sh`).
 - Display path of one commit (`wd_surface.surface_commit` -> `paint_surface`): damage rectangles (`wl_damage`, up to 4 per surface, merged when they touch)
-  -> one deferred `WM_BLIT` per rectangle/band (`wl_blit.blit_deferred`) -> one compose (`wd_paint.blit_done`). Frame callbacks (`wl_frame`) are released at
-  most every 16 ms and held while the surface's window is hidden (`wd_surface.hold_hidden_callbacks`). Costs per commit: `docs/DISPLAY-PATH.md`, gate `tools/wayland/zerocopy.sh`.
+  -> one deferred `WM_BLIT` per rectangle/band (`wl_blit.blit_deferred`) -> one compose (`wd_paint.blit_done`). Frame callbacks (`wl_frame`, `wd_present`) are released at
+  most every 16 ms and held while the surface's window is hidden (`wd_present.hold_hidden`). Costs per commit: `docs/DISPLAY-PATH.md`, gate `tools/wayland/zerocopy.sh`.
