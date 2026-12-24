@@ -75,16 +75,18 @@ RUNNER=""
 has() { grep -qaF -- "$1" "$SER" 2>/dev/null; }
 check() { if has "$1"; then ok "$2"; else bad "$2 -- '$1' missing"; fi; }
 check "XD end" "guest script ran to the end"
-if has "XD counter done" && ! grep -qa '^XD counter-log portald: file dialog' "$SER" && ! grep -qa '^XD counter-log XDGDEMO gtk picked' "$SER"; then
+# Checks match the messages, not the "XD log" prefix: another writer of the serial line can cut into a line's start.
+counter_answers=$(sed -n '/XD counter start/,/XD counter done/p' "$SER" 2>/dev/null | grep -ac 'portald: file dialog\|XDGDEMO gtk picked')
+if has "XD counter done" && [ "$counter_answers" = 0 ]; then
     ok "counter-proof: without portald there is no OrientOS dialog answer"
 else
     bad "counter-proof: a dialog answered without portald"
 fi
 for app in gtk:GTK electron:Electron; do
     key=${app%:*} title=${app#*:}
-    check "XD log portald: file dialog returned file:///home/tester/$key.txt" "$key: the OrientOS dialog returned the file"
-    check "XD log XDGDEMO $key picked=/home/tester/$key.txt content=$key says hello" "$key: the app read the chosen file"
-    check "XD log portald: notification: $title picked a file: $key says hello" "$key: the notification reached the system"
+    check "portald: file dialog returned file:///home/tester/$key.txt" "$key: the OrientOS dialog returned the file"
+    check "XDGDEMO $key picked=/home/tester/$key.txt content=$key says hello" "$key: the app read the chosen file"
+    check "portald: notification: $title picked a file: $key says hello" "$key: the notification reached the system"
     grep -a '^taskbar: toast \[' "$SER" | grep -qF "$title picked a file" && ok "$key: the taskbar showed the toast" || bad "$key: no toast"
 done
 [ "$fail" -eq 0 ] || { grep -a '^XD' "$SER" | tail -30; grep -a 'user fault' "$SER" | head -3; tail -5 "$OUT/run.log"; }
