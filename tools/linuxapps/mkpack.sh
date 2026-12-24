@@ -13,5 +13,6 @@ python3 -I tools/linuxapps/hppack.py "$OUT/hp.spec" "$OUT/pack" --base-spec "$WD
     --extra "/usr/share/xfx/userChrome.css=$PWD/assets/xfx/userChrome.css@644" \
     --extra "/usr/share/wayd/keymap-us.xkb=$OUT/km/keymap-us.xkb@644" --extra "/usr/share/wayd/keymap-de.xkb=$OUT/km/keymap-de.xkb@644" > "$OUT/pack.log" 2>&1 || { cat "$OUT/pack.log"; exit 1; }
 cat "$OUT/pack.log"
-tar -tf "$OUT/pack/firefox.tar" | grep -qE '^(\./)?usr/lib/libpulse\.so\.0' || { echo "mkpack: the pack holds no libpulse; rebuild the workdir with prep-firefox.sh"; exit 1; }
+# no grep -q: with pipefail its early exit kills tar (SIGPIPE) and a good pack fails the check
+tar -tf "$OUT/pack/firefox.tar" | grep -E '^(\./)?usr/lib/libpulse\.so\.0' >/dev/null || { echo "mkpack: the pack holds no libpulse; rebuild the workdir with prep-firefox.sh"; exit 1; }
 echo "mkpack: libpulse is in the pack"
