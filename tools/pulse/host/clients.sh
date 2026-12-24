@@ -24,6 +24,7 @@ step float pacat --raw --format=float32le --rate=44100 --channels=1 t1000.raw
 step s24 pacat --raw --format=s24le --rate=32000 --channels=2 t2000.raw
 step aplay aplay -q t660.wav
 step mpv mpv --no-config --ao=pulse --vo=null --msg-level=all=warn,ao=v t880.wav
+step sdl ./sdlplay 550
 pacat $RAW t330.raw > /tmp/vol.out 2>&1 &
 vol=$!
 sleep 1

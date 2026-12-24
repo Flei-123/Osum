@@ -50,6 +50,7 @@ ck(step("float") and tone(1000, 44100) >= 25, "float32 mono 44.1 kHz converted (
 ck(step("s24") and tone(2000, 32000) >= 20, "s24 32 kHz converted (%d windows)" % tone(2000, 32000))
 ck(step("aplay") and tone(660, 44100) >= 20, "aplay through alsa-pulse (%d windows)" % tone(660, 44100))
 ck(step("mpv") and tone(880, 48000) >= 20 and out("mpv", r"pulse"), "mpv --ao=pulse (%d windows)" % tone(880, 48000))
+ck(step("sdl") and tone(550, 48000) >= 20 and out("sdl", r"driver=pulseaudio"), "SDL3 program on the pulseaudio driver (%d windows)" % tone(550, 48000))
 ck(step("inputs") and out("inputs", r"Sink Input #") and out("inputs", r"media.name"), "sink input list parses")
 ck(step("setvol") and re.search(r"^volume \d 1[23]$", events, re.M) is not None, "50 % volume is 12 % linear in the mixer")
 ck(step("setmute") and re.search(r"^mute \d 1$", events, re.M) is not None, "sink input mute reaches the mixer")
