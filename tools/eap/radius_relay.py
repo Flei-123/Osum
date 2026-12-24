@@ -20,6 +20,7 @@ ATTR_USER_NAME, ATTR_STATE, ATTR_VSA, ATTR_EAP, ATTR_MSG_AUTH = 1, 24, 26, 79, 8
 VENDOR_MS, MS_MPPE_SEND, MS_MPPE_RECV = 311, 16, 17
 # wlanfail.reason values (lib/wlanfail/reason.fi)
 FAIL_PASSWORD, FAIL_REJECTED, FAIL_PIN_MISMATCH, FAIL_NO_METHOD = 2, 5, 6, 9
+FAIL_IDENTITY = 27
 FAIL_CERT_UNKNOWN, FAIL_CERT_UNTRUSTED, FAIL_CERT_NAME, FAIL_CERT_EXPIRED, FAIL_CERT_CLOCK = 10, 11, 12, 13, 14
 V_EXPIRED, V_NAME, V_UNKNOWN_ISSUER = 2, 4, 5
 TYPE_PEAP, TYPE_TTLS = 25, 21
@@ -36,12 +37,19 @@ def free_port():
     return port
 
 
-def start_hostapd(work, certs, port):
+def phase2_line(user, password):
+    return f'"{user}" MSCHAPV2,TTLS-PAP,TTLS-MSCHAPV2 "{password}" [2]\n'
+
+
+DEFAULT_USERS = (f'"{TTLS_ONLY_OUTER}" TTLS\n* PEAP,TTLS\n'
+                 + phase2_line(USER, PASSWORD) + phase2_line(UTF8_USER, UTF8_PASSWORD))
+
+
+def start_hostapd(work, certs, port, users=DEFAULT_USERS, server_cert="server.pem",
+                  # small fragments so the certificate flight arrives in several EAP packets
+                  extra="fragment_size=400\n"):
     with open(os.path.join(work, "users"), "w", encoding="utf-8") as f:
-        f.write(f'"{TTLS_ONLY_OUTER}" TTLS\n')
-        f.write('* PEAP,TTLS\n')
-        f.write(f'"{USER}" MSCHAPV2,TTLS-PAP,TTLS-MSCHAPV2 "{PASSWORD}" [2]\n')
-        f.write(f'"{UTF8_USER}" MSCHAPV2,TTLS-PAP,TTLS-MSCHAPV2 "{UTF8_PASSWORD}" [2]\n')
+        f.write(users)
     with open(os.path.join(work, "clients"), "w") as f:
         f.write(f"127.0.0.1/32 {SECRET.decode()}\n")
     conf = os.path.join(work, "hostapd.conf")
@@ -53,13 +61,11 @@ logger_stdout_level=1
 eap_server=1
 eap_user_file={work}/users
 ca_cert={certs}/ca.pem
-server_cert={certs}/server.pem
+server_cert={certs}/{server_cert}
 private_key={certs}/server.key
 radius_server_clients={work}/clients
 radius_server_auth_port={port}
-# small fragments so the certificate flight arrives in several EAP packets
-fragment_size=400
-""")
+{extra}""")
     log = open(os.path.join(work, "hostapd.log"), "w")
     proc = subprocess.Popen(["hostapd", conf], stdout=log, stderr=subprocess.STDOUT)
     time.sleep(0.6)
@@ -143,14 +149,20 @@ class Peer:
         self.p.wait(timeout=5)
 
 
-def converse(oracle, port, args, outer):
-    """Returns (peer verdict words, RADIUS final code, MSK from the Accept)."""
+def converse(oracle, port, args, outer=None):
+    """Returns (peer verdict words, RADIUS final code, MSK from the Accept).
+    Without `outer` the peer itself answers the Identity request, as on the air."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(3)
     peer = Peer(oracle, args)
-    eap = bytes([2, 0, 0, 5 + len(outer), 1]) + outer.encode()  # Response/Identity, id 0
+    if outer is None:
+        eap = bytes.fromhex(peer.send(bytes([1, 0, 0, 5, 1]))[1])
+        outer = eap[5:].decode()
+    else:
+        eap = bytes([2, 0, 0, 5 + len(outer), 1]) + outer.encode()  # Response/Identity, id 0
     state, rid, words, final, msk = None, 0, ["NONE"], None, b""
     peer.info = ""
+    packets = [(True, eap)]
     for _ in range(MAX_ROUNDS):
         pkt, auth = access_request(rid, outer, eap, state)
         rid = (rid + 1) & 255
@@ -159,6 +171,8 @@ def converse(oracle, port, args, outer):
         msg = b"".join(v for t, v in attrs if t == ATTR_EAP)
         state = next((v for t, v in attrs if t == ATTR_STATE), None)
         words = peer.send(msg) if msg else ["NOEAP"]
+        if msg:
+            packets.append((False, msg))
         if code != ACCESS_CHALLENGE:
             final = code
             msk = mppe_keys(attrs, auth) if code == ACCESS_ACCEPT else b""
@@ -166,7 +180,9 @@ def converse(oracle, port, args, outer):
         if words[0] != "SEND":
             break
         eap = bytes.fromhex(words[1])
+        packets.append((True, eap))
     converse.info = peer.info
+    converse.packets = packets
     peer.close()
     sock.close()
     return words, final, msk
@@ -215,9 +231,9 @@ def auto_cases(success, failure, scripted, ca, other, pin, now):
              [ident, bytes([1, 2, 0, 6, 4, 0]).hex(), bytes([4, 3, 0, 4]).hex()],
              [lambda a: a[0] == "SEND", lambda a: a[0] == "SEND",
               lambda a: a[:2] == ["FAILURE", str(FAIL_NO_METHOD)] and a[-1] == "4"])
-    scripted("EAP-Failure right after the Identity is a plain rejection", auto,
+    scripted("EAP-Failure right after the Identity = outer identity refused, password not checked", auto,
              [ident, bytes([4, 1, 0, 4]).hex()],
-             [lambda a: a[0] == "SEND", lambda a: a[:2] == ["FAILURE", str(FAIL_REJECTED)] and a[-1] == "-"])
+             [lambda a: a[0] == "SEND", lambda a: a[:2] == ["FAILURE", str(FAIL_IDENTITY)] and a[-1] == "-"])
     failure("first contact (no CA, no pin) stops before the credentials: cert-unknown", "auto", USER,
             PASSWORD, FAIL_CERT_UNKNOWN, ask="1", info="radius.htl.test | HTL Gate CA")
     failure("first contact over TTLS stops before PAP is sent", "ttls", USER, PASSWORD,

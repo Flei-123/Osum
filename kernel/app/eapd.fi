@@ -2,7 +2,8 @@
 // kernel/app/eapd.fi -- 802.1X supplicant daemon (WPA2/WPA3-Enterprise). The kernel Wi-Fi join parks
 // every EAP request in a mailbox (kernel/net/wlan_eaprelay.fi); eapd fetches it (SYS_OSUM_EAPGET),
 // runs it through lib/eap/peer.fi (PEAPv0/MSCHAPv2, TTLS/PAP) with the credentials of /etc/wlan.eap
-// and answers (SYS_OSUM_EAPPUT). The outcome goes to /run/eapd.status (eapd/eapstatus.fi). Without a
+// and answers (SYS_OSUM_EAPPUT). The outcome goes to /run/eapd.status (eapd/eapstatus.fi), the packet
+// exchange without secrets to /run/eap.trace (eapd/eaptrace.fi). Without a
 // `ca` or `pin` line the login is held back at the first contact and the certificate is reported for the
 // trust dialog (`trust first` keeps the silent trust-on-first-use of older versions).
 import std.rt
@@ -12,6 +13,8 @@ import eap.packet
 import eap.peer
 import eapd.eapconf
 import eapd.eapstatus
+import eapd.eaptrace
+import wlanfail.reason
 
 // Credentials of the active enterprise profile (root only, eapd/eapconf.fi).
 static mut CREDS_PATH: [u8; 14] = "/etc/wlan.eap\0"
@@ -44,6 +47,7 @@ struct Daemon {
     creds: eapconf.Creds,
     active: bool,
     pin_on_success: bool, // `trust first` without CA or pin: remember the first server that logs in
+    attempt: eaptrace.Attempt,
 }
 
 fn now_unix() -> u64 {
@@ -119,6 +123,7 @@ fn on_result(d: *mut Daemon, seq: u64, rx: u64, out: *mut rt.Buf) {
         var pmk: [u8; 32] = [0; 32]
         let have: bool = peer.peer_pmk(&(*d).peer, (&pmk[0]) as u64)
         if have { put(seq, (&pmk[0]) as u64, ANSWER_SUCCESS) }
+        if have { eaptrace.attempt_verdict(&(*d).attempt, reason.R_NONE) }
         pmk = [0; 32]
         if have { remember_server(d) }
         if have { eapstatus.status_ok(&(*d).peer) }
@@ -127,6 +132,7 @@ fn on_result(d: *mut Daemon, seq: u64, rx: u64, out: *mut rt.Buf) {
     }
     if rx == peer.RX_FAILURE || rx == peer.RX_SEND {
         eapstatus.status_failure(&(*d).peer)
+        eaptrace.attempt_verdict(&(*d).attempt, peer.peer_fail_reason(&(*d).peer))
         put(seq, (&empty[0]) as u64, ANSWER_REASON_BASE - peer.peer_fail_reason(&(*d).peer) as i64)
         return
     }
@@ -151,15 +157,21 @@ fn serve_one(d: *mut Daemon, pkt: u64, seq: u64, n: usize) {
         put(seq, (&empty[0]) as u64, ANSWER_SILENT)
         return
     }
+    if is_identity_request(pkt, n) {
+        eaptrace.attempt_begin(&(*d).attempt, peer.peer_method(&(*d).peer))
+    }
+    eaptrace.attempt_packet(&(*d).attempt, false, pkt, n)
     var out: rt.Buf = rt.buf_new()
     let rx: u64 = peer.peer_receive(&(*d).peer, pkt, n, &out)
+    if rx == peer.RX_SEND { eaptrace.attempt_packet(&(*d).attempt, true, out.ptr, out.len) }
     on_result(d, seq, rx, &out)
     rt.buf_free(&out)
 }
 
 fn main(start: u64) -> i32 {
     var d: Daemon = Daemon { peer: peer.peer_new(packet.TYPE_PEAP), store: x509.store_new(),
-        creds: eapconf.creds_new(), active: false, pin_on_success: false }
+        creds: eapconf.creds_new(), active: false, pin_on_success: false,
+        attempt: eaptrace.attempt_new() }
     var pkt: [u8; 1500] = [0; 1500]
     var running: bool = true
     var empty_polls: u64 = 0

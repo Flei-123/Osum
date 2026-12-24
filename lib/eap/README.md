@@ -19,6 +19,8 @@ Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCH
   encryption" (PEAP) / "ttls keying material" (TTLS), PMK = MSK[0..32]. EAP-Success counts only after
   a finished tunnel. Server certificate: CA store + name, or "do not validate" (verdict recorded); optional
   pin (`peer_set_pin`) checked right after the handshake, before user name or password leave (FAIL_UNTRUSTED).
+- `trace.fi` — one text line per EAP packet for diagnosis, free of names and secrets (written by
+  `kernel/app/eapd/eaptrace.fi`).
 - `certpin.fi` — server certificate pin = SHA-256 of the leaf DER (`tls_peer_leaf`), 64-hex text form for
   `/etc/wlan.eap` (`pin`) and `/run/eapd.status` (`server=`).
 - `certreason.fi` / `certinfo.fi` — x509 verdict -> `wlanfail.reason`; subject/issuer/validity for the trust dialog.

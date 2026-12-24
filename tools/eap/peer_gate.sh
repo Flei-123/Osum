@@ -19,6 +19,11 @@ echo "== eap peer: PEAP/TTLS against hostapd =="
 if ! build "$PWD/lib" "$D/peer"; then head -20 "$D/peer.err"; echo "  FAIL  peer oracle does not build"; exit 1; fi
 if python3 tools/eap/radius_relay.py "$D/peer" "$D/certs"; then ok=$((ok+1)); else bad=$((bad+1)); fi
 
+echo "== eap peer: server variants and the packet trace =="
+trace_build() { FIRNLIB="$1" $FIRNC tools/eap/trace_oracle.fi -o "$2" 2> "$2.err"; }
+if ! trace_build "$PWD/lib" "$D/trace"; then head -20 "$D/trace.err"; echo "  FAIL  trace oracle does not build"; exit 1; fi
+if python3 tools/eap/interop.py "$D/peer" "$D/trace" "$D/certs"; then ok=$((ok+1)); else bad=$((bad+1)); fi
+
 echo "== controls: broken library copies must fail against hostapd =="
 mutate() { # name, file under lib/, sed expression
     mkdir -p "$D/m_$1"; cp -r lib "$D/m_$1/lib"
@@ -43,8 +48,27 @@ mutate nopin eap/peer.fi 's/    if !server_trusted(p) { return false }//'
 mutate noadopt eap/peer.fi 's/^        (\*p).method = kind$/        (*p).method = (*p).method/'
 mutate noask eap/peer.fi 's/if !(\*p).ask_unknown || (\*p).verify { return true }/if true { return true }/'
 mutate naksingle eap/peer.fi 's/(&ours\[0\]) as u64, 2, out, PACKET_CAP/(\&ours[0]) as u64, 1, out, PACKET_CAP/'
-mutate nonomethod eap/peer.fi 's/return failed(p, reason.R_EAP_NO_METHOD)/return failed(p, FAIL_REJECTED)/'
+mutate nonomethod eap/peer.fi 's/if (\*p).noffered > 0 { return reason.R_EAP_NO_METHOD }//'
 mutate certname eap/certreason.fi 's/return reason.R_CERT_NAME/return reason.R_CERT_UNTRUSTED/'
 mutate certclock eap/certreason.fi 's/verdict == x509.V_NOT_YET || verdict == x509.V_CLOCK/verdict == x509.V_CLOCK/'
+# A trace that prints the identity instead of its form, and an MSCHAPv2 that hashes the domain prefix.
+control() { # name, file under lib/, sed expression, red pattern producer
+    mkdir -p "$D/m_$1"; cp -r lib "$D/m_$1/lib"
+    sed -i "$3" "$D/m_$1/lib/$2"
+    if cmp -s "lib/$2" "$D/m_$1/lib/$2"; then echo "  FAIL  control $1: mutation did not change the source"; bad=$((bad+1)); return 1; fi
+}
+red_in_interop() { # name, peer oracle, trace oracle
+    local red
+    red=$(python3 tools/eap/interop.py "$2" "$3" "$D/certs" | grep -c '^  FAIL')
+    if [ "$red" -gt 0 ]; then echo "  OK    control $1: caught ($red cases red)"; ok=$((ok+1)); else echo "  FAIL  control $1: broken library still passed"; bad=$((bad+1)); fi
+}
+if control domainhash eap/mschapv2.fi 's/if rt.ld8(user, i) == BACKSLASH { return i + 1 }//'; then
+    if build "$D/m_domainhash/lib" "$D/o_domainhash"; then red_in_interop domainhash "$D/o_domainhash" "$D/trace"
+    else echo "  FAIL  control domainhash does not build"; bad=$((bad+1)); fi
+fi
+if control leak eap/trace.fi 's/    put(out, " outer=")/    put(out, " outer=")\n    rt.buf_push_bytes(out, p, n)/'; then
+    if trace_build "$D/m_leak/lib" "$D/o_leak"; then red_in_interop leak "$D/peer" "$D/o_leak"
+    else echo "  FAIL  control leak does not build"; bad=$((bad+1)); fi
+fi
 echo "EAP peer: $ok ok, $bad bad"
 [ "$bad" -eq 0 ]

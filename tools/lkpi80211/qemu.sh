@@ -56,6 +56,7 @@ fi
     echo 'ping -c 3 192.168.77.1'
     echo 'echo ==PING=='
     echo 'cat /proc/wlan'
+    echo 'cat /proc/klog'
     echo 'echo ==END=='
 } > "$D/s.sh"
 printf 'tiers=native+compat\n' > "$D/conf-both"
@@ -108,10 +109,20 @@ has "$D/ok.klar" "fakeap: icmp" "ok: ICMP echo reached the AP through the shim"
 awk '/==WAITED==/{f=1} /==PING==/{f=0} f' "$D/ok.klar" > "$D/ok.ping"
 grep -aqE "$PING" "$D/ok.ping" && ok "ok: ping to the gateway answered" || { bad "ok: ping to the gateway not answered"; head -12 "$D/ok.ping"; }
 hasnot "$D/ok.klar" "fakeap: m2 badmic" "ok: no bad MIC"
+# One link state for every Wi-Fi driver: /proc/wlan names the linuxkpi radio and its connection.
+has "$D/ok.klar" "linuxkpi radio mac=02:66:61:6b:65:07" "ok: /proc/wlan lists the radio with the driver's own address"
+hasnot "$D/ok.klar" "02:4c:4b:50:49:01" "ok: the fixed placeholder address is not used"
+hasre "$D/ok.klar" '^conn rssi=-[0-9]+ ssid=OrientFake' "ok: /proc/wlan has the connection with signal and name"
+hasre "$D/ok.klar" 'stack wired=1 uplink=[0-9]+ kind=6 ' "ok: the stack runs over the Wi-Fi card"
+hasnot "$D/ok.klar" "diag: rx mpdu=" "ok: no counters of the native driver beside a linuxkpi radio"
+awk '/^none$/{n++} END{exit n>0}' "$D/ok.klar" && ok "ok: no 'none' device line" || bad "ok: /proc/wlan says none"
 has "$D/badpsk.klar" "lkpi: wifi fake radio registered" "badpsk: radio registered"
 has "$D/badpsk.klar" "fakeap: m2 badmic" "badpsk: AP rejects the wrong passphrase"
 hasnot "$D/badpsk.klar" "fakeap: m4 ok" "badpsk: no handshake completion"
 hasnot "$D/badpsk.klar" "auto=up rc=0" "badpsk: link never comes up"
+has "$D/badpsk.klar" "leave reason: session keys cleared" "badpsk: a failed join leaves the network at once"
+hasnot "$D/badpsk.klar" "interface restart while joined" "badpsk: the next scan finds nothing half joined"
+hasnot "$D/badpsk.klar" "conn rssi=" "badpsk: no established connection is reported"
 awk '/==WAITED==/{f=1} /==PING==/{f=0} f' "$D/badpsk.klar" | grep -aqE "$PING" && bad "badpsk: ping answered with a wrong passphrase" || ok "badpsk: no ping reply"
 for v in nobssid nosta; do
     has "$D/$v.klar" "lkpi: wifi fake radio registered" "$v: radio registered"
