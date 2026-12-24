@@ -11,11 +11,11 @@ OrientOS (`/bin/wasmhost`, shipped in the image and OTA feed). `tally/` is the e
    - `src/main.fi` window and input, further `src/*.fi` logic without UI, `src/*_test.fi` its tests
    - `src/locale/{de,en}.opmsg`, used through `appkit.texts`
    - `screens`: window size and the input script that fills the app (`tools/wasmapp/README.md`)
-3. `FIRN_REPO=<firn> WASMAPP_OUT=/tmp/shots bash tools/wasmapp/check.sh pakete/wasm/<short>`, then LOOK at
-   `/tmp/shots/<short>/screens/sheet.png`. Green checks do not say the app looks right.
-4. Browser preview: `FIRN_REPO=<firn> python3 tools/sdk/osdk.py run pakete/wasm/<short> --web`
+3. `WASMAPP_OUT=$(mktemp -d) bash tools/wasmapp/check.sh pakete/wasm/<short>`, then LOOK at
+   `$WASMAPP_OUT/<short>/screens/sheet.png`. Green checks do not say the app looks right.
+4. Browser preview: `FIRN_REPO=$(bash tools/lib/firnweb.sh) python3 tools/sdk/osdk.py run pakete/wasm/<short> --web`
 
-`FIRN_REPO` needs Firn with `firn_web_lang` in `tools/wasm/app_abi_imports.txt` (2b6c91f0d or newer).
+Compiler, lib and Node host come from the Firn pin in `firn.toolchain` (`tools/lib/firnweb.sh`).
 
 ## Quality list
 
