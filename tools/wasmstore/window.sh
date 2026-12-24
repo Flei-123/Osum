@@ -106,8 +106,17 @@ app_window_painted() {
     return 1
 }
 
+# The app has to follow the system's dark mode. Its window fills the left edge of the screen, where the desktop is
+# dark too, so a light app window is the one thing that can make this area bright.
+app_is_dark() { python3 -c "
+import sys
+from PIL import Image, ImageStat
+area = Image.open(sys.argv[1]).convert('L').crop((8, 40, 400, 600))
+sys.exit(0 if ImageStat.Stat(area).mean[0] < 90 else 1)" "$TMPD/$1.ppm"; }
+
 use_and_remove() {
     key tab; typetext runden; key ret; sleep 3; shot s5-counter
+    app_is_dark s5-counter && ok "the app window follows dark mode" || bad "the app window is light in dark mode"
     next_snapshot
     grep -qa "runden" "$D/snapshot.txt" && ok "typed in the window: the counter is saved in /data/tally" \
         || bad "the counter was not saved"
