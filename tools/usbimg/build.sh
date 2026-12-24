@@ -1076,6 +1076,13 @@ python3 -I tools/licenses/notices.py image "$LICENSE_PROFILE" "$OUT/licenses" "$
     || fehler "image contains a file without a licence entry (licenses/registry.txt)"
 mapfile -t LICENSE_SPECS < "$OUT/licenses/specs.txt"
 ARGS+=("${LICENSE_SPECS[@]}")
+# Foreign files for a local probe (tools/appdesktop): they carry no licence entry, so only an image that is never
+# published may take them.
+if [ -n "${USBIMG_PROBE_SPECFILE:-}" ]; then
+    [ "$IMAGE_PROFILE" = test ] || fehler "USBIMG_PROBE_SPECFILE is only allowed with IMAGE_PROFILE=test"
+    mapfile -t PROBE_LINES < "$USBIMG_PROBE_SPECFILE"
+    ARGS+=("${PROBE_LINES[@]}")
+fi
 ph pre-mkfs
 if [ -z "${FS_BLOCKS_SET:-}" ] && [ "${ROOT_SLIM:-0}" != 1 ] && [ "${FS_AUTO:-1}" = 1 ]; then
     ARGS[2]=$(python3 -I tools/usbimg/fssize.py "${FS_FREE_MIB:-6}" "$FS_INODES" "${ARGS[@]:3}")
