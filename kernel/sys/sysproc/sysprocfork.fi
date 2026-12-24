@@ -3,6 +3,7 @@
 import libc.clockabi
 import arch.x86_64.segstate
 import sched.ctr
+import sched.fsshare
 import lib.errno
 import fs.file
 import lib.kstate.ksio
@@ -24,6 +25,7 @@ import sched.signal
 import sys.compat32.modifyldt
 import sys.sysconst
 import sys.sysfd
+import sys.syspidfd
 import sys.sysmem
 import sys.sysuser
 import sched.taskconst
@@ -36,6 +38,15 @@ import sys.sysproc.sysprocbase
 import sys.sysproc.sysprocclock
 
 const CLONE_VM: u64 = 0x100
+
+const CLONE_FS: u64 = 0x200
+
+const CLONE_PIDFD: u64 = 0x1000
+
+const CLONE_DETACHED: u64 = 0x400000
+
+// NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET (NEWTIME overlaps the exit signal in clone(2))
+const CLONE_NAMESPACES: u64 = 0x7E020000
 
 const CLONE_VFORK: u64 = 0x4000
 
@@ -220,16 +231,74 @@ fn do_getppid(state: u64, me: u64) -> u64 {
     return taskslot.tget(state, p, taskconst.T_PID)
 }
 
+// Refused instead of faked: there are no namespaces; a descriptor table is only shared inside a thread group (the slot that
+// owns it has to stay alive); a thread gets no pidfd, and CLONE_PIDFD uses the same out-pointer as CLONE_PARENT_SETTID.
+fn refused(flags: u64) -> bool {
+    if (flags & CLONE_NAMESPACES) != 0 {
+        return true
+    }
+    if (flags & CLONE_THREAD) != 0 && (flags & CLONE_VM) == 0 {
+        return true
+    }
+    if (flags & CLONE_FILES) != 0 && (flags & CLONE_THREAD) == 0 {
+        return true
+    }
+    return (flags & CLONE_PIDFD) != 0 && (flags & (CLONE_THREAD | CLONE_DETACHED | CLONE_PARENT_SETTID)) != 0
+}
+
+// What every new task takes over from its creator, whether thread or process.
+fn inherit_context(state: u64, me: u64, child: u64, flags: u64) {
+    signal.inherit(state, me, child)
+    // join before the copy: a racing chdir of a peer then reaches the child as well
+    if (flags & CLONE_FS) != 0 {
+        fsshare.join(state, me, child)
+    }
+    taskslot.tset(state, child, taskconst.T_CWD, taskslot.tget(state, me, taskconst.T_CWD))
+    taskslot.tset(state, child, taskconst.T_UMASK, taskslot.tget(state, me, taskconst.T_UMASK))
+    // ROUND K6: and the working directory as TEXT, which is what `getcwd` prints and what a relative path is completed with.
+    uio.adopt(state, me, child)
+    netview.inherit(state, me, child)
+    ctr.inherit(state, me, child)
+    // AB-003: the origin is sticky -- a fork cannot shed it, and a thread is its process.
+    origin.inherit(state, me, child)
+    sysprocclock.comm_inherit(state, me, child)
+    uio.exe_copy(state, me, child)
+}
+
+// What the parent learns about a new process before it runs: 0, or a negative errno (then the child must be discarded).
+fn tell_parent(state: u64, me: u64, flags: u64, pid: u64, ptid: u64) -> u64 {
+    if (flags & CLONE_PARENT_SETTID) != 0 && procfault.user_ok(state, me, ptid, 4) {
+        sysuser.put32(state, me, ptid, pid)
+    }
+    if (flags & CLONE_PIDFD) == 0 {
+        return 0
+    }
+    if !procfault.user_ok(state, me, ptid, 4) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let fd: u64 = syspidfd.install(state, me, pid, 0)
+    if errno.is_error(fd) {
+        return fd
+    }
+    if !sysuser.put32(state, me, ptid, fd) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
 fn do_clone(state: u64, me: u64, frame: u64, flags: u64, stack_top: u64,
     ptid: u64, ctid: u64, tls: u64) -> u64 {
     if taskslot.tget(state, me, taskconst.T_KIND) != taskconst.K_USER {
         return sysuser.neg(errno.E_NOSYS)
     }
+    if refused(flags) {
+        return sysuser.neg(errno.E_INVAL)
+    }
     if (flags & CLONE_VM) != 0 && (flags & CLONE_VFORK) != 0 && (flags & CLONE_THREAD) == 0 {
-        return do_vfork(state, me, frame, stack_top)
+        return clone_vfork(state, me, frame, stack_top, flags, ptid)
     }
     if (flags & CLONE_VM) == 0 || (flags & CLONE_THREAD) == 0 {
-        return do_fork(state, me, frame, stack_top)
+        return clone_fork(state, me, frame, stack_top, flags, ptid)
     }
     if stack_top == 0 {
         return sysuser.neg(errno.E_INVAL)
@@ -258,20 +327,11 @@ fn do_clone(state: u64, me: u64, frame: u64, flags: u64, stack_top: u64,
     }
     sched.fpu_inherit(state, me, faden)
     segstate.inherit(me, faden)
-    signal.inherit(state, me, faden)
-    taskslot.tset(state, faden, taskconst.T_CWD,
-        taskslot.tget(state, me, taskconst.T_CWD))
-    uio.adopt(state, me, faden)
+    inherit_context(state, me, faden, flags)
     taskslot.tset(state, faden, taskconst.T_BRK, sysmem.brk_of(state, me))
     taskslot.tset(state, faden, taskconst.T_MMAP, sysmem.map_bottom(state, me))
     taskslot.tset(state, faden, taskconst.T_BIG, taskslot.tget(state, sysmem.mem_owner(state, me), taskconst.T_BIG))
     taskslot.tset(state, faden, taskconst.T_USTACK, stack_top)
-    netview.inherit(state, me, faden)
-    ctr.inherit(state, me, faden)
-    // AB-003: a thread is its process -- same origin.
-    origin.inherit(state, me, faden)
-    sysprocclock.comm_inherit(state, me, faden)
-    uio.exe_copy(state, me, faden)
     if (flags & CLONE_THREAD) != 0 {
         taskslot.tset(state, faden, taskconst.T_TGID,
             taskslot.tget(state, me, taskconst.T_TGID))
@@ -310,6 +370,10 @@ fn do_clone(state: u64, me: u64, frame: u64, flags: u64, stack_top: u64,
 }
 
 fn do_vfork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
+    return clone_vfork(state, me, frame, stack_top, 0, 0)
+}
+
+fn clone_vfork(state: u64, me: u64, frame: u64, stack_top: u64, flags: u64, ptid: u64) -> u64 {
     if taskslot.tget(state, me, taskconst.T_KIND) != taskconst.K_USER {
         return sysuser.neg(errno.E_NOSYS)
     }
@@ -325,14 +389,7 @@ fn do_vfork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
     sysfd.cx_copy(state, me, child)
     sched.fpu_inherit(state, me, child)
     segstate.inherit(me, child)
-    signal.inherit(state, me, child)
-    taskslot.tset(state, child, taskconst.T_CWD, taskslot.tget(state, me, taskconst.T_CWD))
-    uio.adopt(state, me, child)
-    netview.inherit(state, me, child)
-    ctr.inherit(state, me, child)
-    origin.inherit(state, me, child)
-    sysprocclock.comm_inherit(state, me, child)
-    uio.exe_copy(state, me, child)
+    inherit_context(state, me, child, flags)
     taskslot.tset(state, child, taskconst.T_USTACK, taskslot.tget(state, me, taskconst.T_USTACK))
     taskslot.tset(state, child, taskconst.T_FSBASE, taskslot.tget(state, me, taskconst.T_FSBASE))
     taskslot.tset(state, child, taskconst.T_GSBASE, taskslot.tget(state, me, taskconst.T_GSBASE))
@@ -350,8 +407,14 @@ fn do_vfork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
     taskslot.tset(state, child, taskconst.T_ARG, proccopy.ARG_RESUME)
     kstate.add(state, ksproc.SPAWNS, 1)
     kstate.add(state, ksproc.FORKS, 1)
-    ptrace.adopt_child(state, me, child, frame)
     let pid: u64 = taskslot.tget(state, child, taskconst.T_PID)
+    let told: u64 = tell_parent(state, me, flags, pid, ptid)
+    if told != 0 {
+        procswap.discard(state, child)
+        sched.irq_restore(irq)
+        return told
+    }
+    ptrace.adopt_child(state, me, child, frame)
     sched.start(state, child)
     sched.irq_restore(irq)
     sched.vfork_wait(state, child, pid)
@@ -359,6 +422,10 @@ fn do_vfork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
 }
 
 fn do_fork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
+    return clone_fork(state, me, frame, stack_top, 0, 0)
+}
+
+fn clone_fork(state: u64, me: u64, frame: u64, stack_top: u64, clone_flags: u64, ptid: u64) -> u64 {
     if taskslot.tget(state, me, taskconst.T_KIND) != taskconst.K_USER {
         return sysuser.neg(errno.E_NOSYS)
     }
@@ -391,22 +458,12 @@ fn do_fork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
     file.inherit_task(state, me, child)
     sysfd.cx_copy(state, me, child)
     sched.fpu_inherit(state, me, child)
-    signal.inherit(state, me, child)
-    taskslot.tset(state, child, taskconst.T_CWD, taskslot.tget(state, me, taskconst.T_CWD))
-    // ROUND K6: and the working directory as TEXT, which is what `getcwd`
-    // prints and what a relative path is completed with.
-    uio.adopt(state, me, child)
+    inherit_context(state, me, child, clone_flags)
     taskslot.tset(state, child, taskconst.T_BRK, sysmem.brk_of(state, me))
     taskslot.tset(state, child, taskconst.T_MMAP, sysmem.map_bottom(state, me))
     taskslot.tset(state, child, taskconst.T_BIG, taskslot.tget(state, sysmem.mem_owner(state, me), taskconst.T_BIG))
     taskslot.tset(state, child, taskconst.T_LAZY, taskslot.tget(state, sysmem.mem_owner(state, me), taskconst.T_LAZY))
     sysmem.res_inherit(state, sysmem.mem_owner(state, me), child)
-    netview.inherit(state, me, child)
-    ctr.inherit(state, me, child)
-    // AB-003: the origin is sticky -- a fork cannot shed it.
-    origin.inherit(state, me, child)
-    sysprocclock.comm_inherit(state, me, child)
-    uio.exe_copy(state, me, child)
     taskslot.tset(state, child, taskconst.T_USTACK, taskslot.tget(state, me, taskconst.T_USTACK))
     taskslot.tset(state, child, taskconst.T_FSBASE,
         taskslot.tget(state, me, taskconst.T_FSBASE))
@@ -428,8 +485,15 @@ fn do_fork(state: u64, me: u64, frame: u64, stack_top: u64) -> u64 {
     taskslot.tset(state, child, taskconst.T_ARG, proccopy.ARG_RESUME)
     kstate.add(state, ksproc.SPAWNS, 1)
     kstate.add(state, ksproc.FORKS, 1)
+    let pid: u64 = taskslot.tget(state, child, taskconst.T_PID)
+    let told: u64 = tell_parent(state, me, clone_flags, pid, ptid)
+    if told != 0 {
+        procswap.discard(state, child)
+        sched.irq_restore(flags)
+        return told
+    }
     ptrace.adopt_child(state, me, child, frame)
     sched.start(state, child)
     sched.irq_restore(flags)
-    return taskslot.tget(state, child, taskconst.T_PID)
+    return pid
 }

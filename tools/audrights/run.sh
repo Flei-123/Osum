@@ -28,11 +28,14 @@ echo ==DENY==
 apprights try audopen player
 apprights try slotown player
 apprights try slotforeign player
+apprights try audfor player
 echo ==GRANT==
 apprights set player audio.play
 apprights try audopen player
 apprights try slotown player
 apprights try slotforeign player
+apprights try audfor player
+apprights try audborrow player
 echo ==OTHER==
 apprights try audopen mute
 echo ==USER==
@@ -52,10 +55,11 @@ timeout 300 qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "$K" -m 512 -append 
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
 tr -cd '\11\12\15\40-\176' < "$D/raw" > "$D/o"
 part "$D/o" DENY GRANT > "$D/deny"; part "$D/o" GRANT OTHER > "$D/grant"; part "$D/o" OTHER USER > "$D/other"; part "$D/o" USER END > "$D/user"
-[ "$(count "$D/deny" 'try: DENIED')" = 3 ] && ok "no grant: AUDOPEN denied, own-slot and foreign-slot probes denied" || no "no grant: expected 3 DENIED, got $(count "$D/deny" 'try: DENIED')"
+[ "$(count "$D/deny" 'try: DENIED')" = 4 ] && ok "no grant: AUDOPEN denied, own-slot, foreign-slot and on-behalf probes denied" || no "no grant: expected 4 DENIED, got $(count "$D/deny" 'try: DENIED')"
 grep -aq 'foreign vol=100' "$D/deny" && ok "no grant: foreign slot volume untouched" || no "no grant: foreign slot volume"
-[ "$(count "$D/grant" 'try: ALLOWED')" = 2 ] && ok "granted audio.play: open and own-slot volume allowed" || no "granted: expected 2 ALLOWED, got $(count "$D/grant" 'try: ALLOWED')"
-[ "$(count "$D/grant" 'try: DENIED')" = 1 ] && ok "granted audio.play: foreign slot volume denied" || no "granted: foreign slot not denied"
+[ "$(count "$D/grant" 'try: ALLOWED')" = 3 ] && ok "granted audio.play: open, own-slot volume and on-behalf open allowed" || no "granted: expected 3 ALLOWED, got $(count "$D/grant" 'try: ALLOWED')"
+[ "$(count "$D/grant" 'try: DENIED')" = 2 ] && ok "granted audio.play: foreign slot volume and borrowing another pid denied" || no "granted: expected 2 DENIED, got $(count "$D/grant" 'try: DENIED')"
+grep -aq 'try: owner child' "$D/grant" && ok "a stream opened on behalf of an app carries the app's pid" || no "on-behalf stream has another owner"
 grep -aq 'foreign vol=100' "$D/grant" && ok "granted: foreign slot volume still 100" || no "granted: foreign slot volume changed"
 grep -aq 'try: DENIED' "$D/other" && ok "app without the right (mute) cannot open a stream" || no "mute app opened a stream"
 [ "$(count "$D/user" 'try: ALLOWED')" = 3 ] && ok "the person's own tools are never gated (3 x ALLOWED)" || no "unlabelled gated"

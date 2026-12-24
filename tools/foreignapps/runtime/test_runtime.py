@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import debindex
 import fetch
+import mkruntime
 import stage
 
 INDEX = """Package: app
@@ -55,6 +56,20 @@ class ClosureTests(unittest.TestCase):
         broken = debindex.parse_index("Package: x\nDepends: ghost\n")
         with self.assertRaises(KeyError):
             debindex.closure(broken, ["x"], set())
+
+
+class LockTests(unittest.TestCase):
+    def test_lock_carries_what_the_desktop_bus_starts_and_loads(self):
+        names = {entry[0] for entry in mkruntime.read_lock()}
+        for package in ("dbus-daemon", "dbus-session-bus-common", "libnotify4"):
+            self.assertIn(package, names)
+
+    def test_seed_that_is_also_excluded_is_an_error(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv") as handle:
+            handle.write("seed\tdbus-daemon\nexclude\tdbus-daemon\n")
+            handle.flush()
+            with self.assertRaises(ValueError):
+                mkruntime.read_seeds(handle.name)
 
 
 class StageTests(unittest.TestCase):

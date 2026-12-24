@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// portald: the desktop services foreign Linux apps expect on their session bus (xdg-desktop-portal interfaces and
+// org.freedesktop.Notifications), each backed by the system's own dialog, theme, handler table and notification ring.
+// usage: portald <bus socket> <home> [picker]
+profile app
+
+import std.rt
+import ulib
+import libc.io
+import libc.text
+import dbus.wire
+import dbus.message
+import dbus.conn
+import portal.filechooser
+import portal.log
+import portal.notifications
+import portal.openuri
+import portal.properties
+import portal.settings
+
+export { u_start }
+
+const EXIT_USAGE: u64 = 2
+const EXIT_NO_BUS: u64 = 1
+const SETTINGS_TICK_MS: u64 = 2000
+const POLL_IN: u64 = 1
+const POLL_HANG_UP: u64 = 16
+const NAME_PRIMARY_OWNER: u64 = 1
+const WATCH_CAP: u64 = 8
+
+static mut bus: conn.Conn = conn.Conn { fd: 0, serial: 0, input: rt.Buf { ptr: 0, len: 0, cap: 0 }, frame: 0, output: rt.Buf { ptr: 0, len: 0, cap: 0 }, scratch: rt.Buf { ptr: 0, len: 0, cap: 0 } }
+static mut out: rt.Buf = rt.Buf { ptr: 0, len: 0, cap: 0 }
+static mut name_serials: [u64; 2] = [0 as u64; 2]
+
+static mut N_DESKTOP: [u8; 31] = "org.freedesktop.portal.Desktop\0"
+static mut N_NOTIFY: [u8; 30] = "org.freedesktop.Notifications\0"
+static mut I_CHOOSER: [u8; 35] = "org.freedesktop.portal.FileChooser\0"
+static mut I_SETTINGS: [u8; 32] = "org.freedesktop.portal.Settings\0"
+static mut I_OPENURI: [u8; 31] = "org.freedesktop.portal.OpenURI\0"
+static mut I_NOTIFY: [u8; 36] = "org.freedesktop.portal.Notification\0"
+static mut I_REQUEST: [u8; 31] = "org.freedesktop.portal.Request\0"
+static mut I_PROPS: [u8; 32] = "org.freedesktop.DBus.Properties\0"
+static mut I_PEER: [u8; 26] = "org.freedesktop.DBus.Peer\0"
+static mut M_OPEN: [u8; 9] = "OpenFile\0"
+static mut M_SAVE: [u8; 9] = "SaveFile\0"
+static mut M_CLOSE: [u8; 6] = "Close\0"
+static mut M_PING: [u8; 5] = "Ping\0"
+static mut PICKER: [u8; 12] = "/bin/zenity\0"
+static mut E_METHOD: [u8; 41] = "org.freedesktop.DBus.Error.UnknownMethod\0"
+static mut N_BUS: [u8; 21] = "org.freedesktop.DBus\0"
+static mut M_OWNER: [u8; 17] = "NameOwnerChanged\0"
+// arg2='' limits the rule to names that disappear.
+static mut R_GONE: [u8; 78] = "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''\0"
+
+fn chooser(m: *mut message.Message) -> bool {
+    if text.equal((*m).member, (&M_OPEN[0 as usize]) as u64) {
+        filechooser.open_file(&bus, m)
+    } else if text.equal((*m).member, (&M_SAVE[0 as usize]) as u64) {
+        filechooser.save_file(&bus, m)
+    } else {
+        return false
+    }
+    return true
+}
+
+// The interface registry: one row per served interface.
+fn route(m: *mut message.Message) -> bool {
+    let interface: u64 = (*m).interface
+    if text.equal(interface, (&I_CHOOSER[0 as usize]) as u64) {
+        return chooser(m)
+    }
+    if text.equal(interface, (&N_NOTIFY[0 as usize]) as u64) {
+        return notifications.handle(&bus, m, &out)
+    }
+    if text.equal(interface, (&I_NOTIFY[0 as usize]) as u64) {
+        return notifications.handle_portal(&bus, m, &out)
+    }
+    if text.equal(interface, (&I_SETTINGS[0 as usize]) as u64) {
+        return settings.handle(&bus, m, &out)
+    }
+    if text.equal(interface, (&I_OPENURI[0 as usize]) as u64) {
+        return openuri.handle(&bus, m, &out)
+    }
+    if text.equal(interface, (&I_PROPS[0 as usize]) as u64) {
+        return properties.handle(&bus, m, &out)
+    }
+    if text.equal(interface, (&I_REQUEST[0 as usize]) as u64) && text.equal((*m).member, (&M_CLOSE[0 as usize]) as u64) {
+        return filechooser.close_request(&bus, m)
+    }
+    if text.equal(interface, (&I_PEER[0 as usize]) as u64) && text.equal((*m).member, (&M_PING[0 as usize]) as u64) {
+        rt.buf_clear(&out)
+        conn.reply(&bus, m, 0, &out)
+        return true
+    }
+    return false
+}
+
+// Without both names the service would answer only half of what apps expect, so that is fatal.
+fn check_name(m: *mut message.Message) -> bool {
+    if (*m).reply_serial != name_serials[0] && (*m).reply_serial != name_serials[1] {
+        return true
+    }
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    return (*m).kind == message.KIND_RETURN && wire.read_u32(&r) == NAME_PRIMARY_OWNER
+}
+
+// Only the bus may announce this; any client can send a signal of the same name directly.
+fn owner_changed(m: *mut message.Message) {
+    if (*m).sender == 0 || (*m).member == 0 || !text.equal((*m).sender, (&N_BUS[0 as usize]) as u64)
+        || !text.equal((*m).member, (&M_OWNER[0 as usize]) as u64) {
+        return
+    }
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let name: u64 = wire.read_string(&r)
+    if !r.failed {
+        filechooser.caller_gone(name)
+    }
+}
+
+fn dispatch(m: *mut message.Message) -> bool {
+    if (*m).kind == message.KIND_RETURN || (*m).kind == message.KIND_ERROR {
+        return check_name(m)
+    }
+    if (*m).kind == message.KIND_SIGNAL {
+        owner_changed(m)
+        return true
+    }
+    if (*m).kind != message.KIND_CALL || (*m).member == 0 || (*m).interface == 0 || (*m).sender == 0 {
+        return true
+    }
+    if !route(m) {
+        conn.reply_error(&bus, m, (&E_METHOD[0 as usize]) as u64, (*m).member)
+    }
+    return true
+}
+
+fn drain() -> bool {
+    var m: message.Message = message.Message { kind: 0, flags: 0, serial: 0, reply_serial: 0, path: 0, interface: 0, member: 0, error_name: 0, destination: 0, sender: 0, signature: 0, body: 0, body_len: 0 }
+    var broken: bool = false
+    var alive: bool = true
+    while alive && conn.next(&bus, &m, &broken) {
+        alive = dispatch(&m)
+        conn.consume(&bus)
+        m = message.Message { kind: 0, flags: 0, serial: 0, reply_serial: 0, path: 0, interface: 0, member: 0, error_name: 0, destination: 0, sender: 0, signature: 0, body: 0, body_len: 0 }
+    }
+    return alive && !broken
+}
+
+// One turn: the bus socket plus the pipes of open dialogs, and a tick for theme changes.
+fn turn() -> bool {
+    var fds: [u8; 72] = [0 as u8; 72]
+    var slot_of: [u64; 8] = [0 as u64; 8]
+    let set: u64 = (&fds[0 as usize]) as u64
+    io.poll_set(set, 0, bus.fd, POLL_IN)
+    var n: u64 = 1
+    var i: u64 = 0
+    while i < filechooser.watch_count() && n < WATCH_CAP {
+        let fd: u64 = filechooser.watch_fd(i)
+        if fd != 0 {
+            io.poll_set(set, n, fd, POLL_IN)
+            slot_of[n as usize] = i
+            n = n + 1
+        }
+        i = i + 1
+    }
+    let _r: u64 = io.poll(set, n, SETTINGS_TICK_MS)
+    var k: u64 = 1
+    while k < n {
+        if io.poll_ready(set, k, POLL_IN | POLL_HANG_UP) {
+            filechooser.ready(&bus, slot_of[k as usize])
+        }
+        k = k + 1
+    }
+    settings.poll_change(&bus, &out)
+    if !io.poll_ready(set, 0, POLL_IN | POLL_HANG_UP) {
+        return true
+    }
+    return conn.fill(&bus) && drain()
+}
+
+fn u_start(args: u64) -> u64 {
+    var usage: [u8; 36] = "usage: portald SOCKET HOME [PICKER]\0"
+    if ulib.arg_count(args) < 3 {
+        log.line((&usage[0 as usize]) as u64, 0)
+        return EXIT_USAGE
+    }
+    let picker: u64 = if ulib.arg_count(args) > 3 { ulib.arg_at(args, 3) } else { (&PICKER[0 as usize]) as u64 }
+    filechooser.configure(picker, ulib.arg_at(args, 2))
+    out = rt.buf_new()
+    if !conn.open(&bus, ulib.arg_at(args, 1)) {
+        var no_bus: [u8; 21] = "cannot reach the bus\0"
+        log.line((&no_bus[0 as usize]) as u64, 0)
+        return EXIT_NO_BUS
+    }
+    let _h: u64 = conn.hello(&bus)
+    conn.add_match(&bus, (&R_GONE[0 as usize]) as u64)
+    name_serials[0] = conn.request_name(&bus, (&N_DESKTOP[0 as usize]) as u64)
+    name_serials[1] = conn.request_name(&bus, (&N_NOTIFY[0 as usize]) as u64)
+    while turn() {
+    }
+    var gone: [u8; 14] = "bus closed it\0"
+    log.line((&gone[0 as usize]) as u64, 0)
+    return EXIT_NO_BUS
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

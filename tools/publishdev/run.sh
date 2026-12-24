@@ -38,13 +38,14 @@ mkdir -p "$T/base"
 touch "$T/base/SYSVERSION"
 for i in $(seq 1 100); do touch "$T/base/p$i.elf"; done
 printf '#!/usr/bin/env bash\necho publisher-without-verification\n' > "$T/heavy-silent"
-printf '#!/usr/bin/env bash\nprintf "verify OK: signature valid, 3 files match their hashes\\npackage feed unchanged (x)\\n(dry run, nothing published)\\n"\n' > "$T/heavy-good"
+printf '#!/usr/bin/env bash\necho "$HP_REF" > "%s/ref"\nprintf "verify OK: signature valid, 3 files match their hashes\\npackage feed unchanged (x)\\n(dry run, nothing published)\\n"\n' "$T" > "$T/heavy-good"
 printf '#!/usr/bin/env bash\nprintf "verify OK: x\\n(dry run, nothing published)\\n"\n' > "$T/heavy-nopkg"
 chmod +x "$T"/heavy-*
 expect_fail "publisher without verify line rejected" env HP_BASE="$T/base" HEAVY_BIN="$T/heavy-silent" bash tools/ota/publish-dev.sh --dry
 expect_fail "publisher without package-feed check rejected" env HP_BASE="$T/base" HEAVY_BIN="$T/heavy-nopkg" bash tools/ota/publish-dev.sh --dry
 expect_pass "dry run with good publisher + intact feed" env HP_BASE="$T/base" HEAVY_BIN="$T/heavy-good" bash tools/ota/publish-dev.sh --dry
 grep -q 'DRY OK' "$T/out" && ok "dry run reports DRY OK" || bad "dry run reports DRY OK"
+grep -qxE '[0-9a-f]{40}' "$T/ref" && ok "publisher gets the ref pinned to a commit" || bad "publisher gets the ref pinned to a commit"
 expect_fail "dry run with tampered live feed rejected" env HP_BASE="$T/base" HEAVY_BIN="$T/heavy-good" FEED_URL="file://$T/bad1" bash tools/ota/publish-dev.sh --dry
 echo "PUBLISHDEV: $pass passed, $fail failed"
 [ "$fail" = 0 ]

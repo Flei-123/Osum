@@ -5,7 +5,9 @@ import lib.kstate
 import lib.kstate.ksmem
 import lib.kstate.ksproc
 import lib.modes.words_proc
+import sched.hrt
 import sched.sched
+import sched.time
 import sched.taskconst
 import sched.taskfamily
 import sched.taskslot
@@ -567,9 +569,10 @@ fn lethal(state: u64, task: u64, sig: u64) -> bool {
     return d == D_TERM || d == D_CORE
 }
 
-fn alarm_check(state: u64) -> u64 {
+// alarm()/setitimer(): T_ALARM is a monotonic instant, T_ITIV the period, both in ns. Called from the timer interrupt
+// (ktimer); arms the hrt deadline for what is still pending.
+fn alarm_check(state: u64, now: u64) -> u64 {
     let n: u64 = kstate.get(state, ksproc.TASKS)
-    let now: u64 = kstate.get(state, ksproc.TICKS)
     var i: u64 = 0
     var fired: u64 = 0
     while i < n {
@@ -588,6 +591,7 @@ fn alarm_check(state: u64) -> u64 {
                 fired = fired + 1
             }
         }
+        hrt.timer_arm(state, taskslot.tget(state, i, taskconst.T_ALARM))
         i = i + 1
     }
     return fired
@@ -1207,22 +1211,40 @@ fn do_pause(state: u64, task: u64) -> u64 {
     return neg(errno.E_INTR)
 }
 
-fn do_alarm(state: u64, task: u64, secs: u64) -> u64 {
-    let now: u64 = kstate.get(state, ksproc.TICKS)
-    let old: u64 = taskslot.tget(state, task, taskconst.T_ALARM)
-    var left: u64 = 0
-    if old > now {
-        left = (old -% now) / 100
-    }
-    taskslot.tset(state, task, taskconst.T_ITIV, 0)
-    if secs == 0 {
+// Arm the itimer of `task`; `value` and `interval` are spans in ns, value 0 disarms.
+fn itimer_set(state: u64, task: u64, value: u64, interval: u64) {
+    if value == 0 {
         taskslot.tset(state, task, taskconst.T_ALARM, 0)
-    } else {
-        taskslot.tset(state, task, taskconst.T_ALARM, now +% (secs *% 100))
+        taskslot.tset(state, task, taskconst.T_ITIV, 0)
+        return
     }
-    return left
+    let first: u64 = time.mono_ns(state) + value
+    taskslot.tset(state, task, taskconst.T_ITIV, interval)
+    taskslot.tset(state, task, taskconst.T_ALARM, first)
+    let irq: u64 = sched.irq_save()
+    hrt.timer_arm(state, first)
+    sched.irq_restore(irq)
 }
 
+fn itimer_left(state: u64, task: u64) -> u64 {
+    let now: u64 = time.mono_ns(state)
+    let due: u64 = taskslot.tget(state, task, taskconst.T_ALARM)
+    if due > now {
+        return due - now
+    }
+    return 0
+}
+
+fn do_alarm(state: u64, task: u64, secs: u64) -> u64 {
+    let ns: u64 = itimer_left(state, task)
+    // rounded to the nearest second, but a pending alarm never reports 0 (as Linux does)
+    var left: u64 = (ns + time.NS_PER_SEC / 2) / time.NS_PER_SEC
+    if left == 0 && ns != 0 {
+        left = 1
+    }
+    itimer_set(state, task, time.span_ns(secs, 0), 0)
+    return left
+}
 
 fn do_setpgid(state: u64, task: u64, pid: u64, pgid: u64) -> u64 {
     var t: u64 = task
@@ -1274,36 +1296,14 @@ fn suspend_done(state: u64, task: u64) {
     }
 }
 
-fn tv_ticks(sec: u64, usec: u64) -> u64 {
-    if sec == 0 && usec == 0 {
-        return 0
-    }
-    var s: u64 = sec
-    if s > 100000000 {
-        s = 100000000
-    }
-    let t: u64 = (s * 1000 + (usec + 999) / 1000 + 9) / 10
-    if t == 0 {
-        return 1
-    }
-    return t
-}
-
-fn put_tv(state: u64, task: u64, addr: u64, ticks: u64) {
-    let ms: u64 = ticks * 10
-    poke64(state, task, addr, ms / 1000)
-    poke64(state, task, addr + 8, (ms % 1000) * 1000)
+fn put_tv(state: u64, task: u64, addr: u64, ns: u64) {
+    poke64(state, task, addr, ns / time.NS_PER_SEC)
+    poke64(state, task, addr + 8, (ns % time.NS_PER_SEC) / 1000)
 }
 
 fn put_itimer(state: u64, task: u64, addr: u64) {
-    let now: u64 = kstate.get(state, ksproc.TICKS)
-    let due: u64 = taskslot.tget(state, task, taskconst.T_ALARM)
-    var left: u64 = 0
-    if due > now {
-        left = due - now
-    }
     put_tv(state, task, addr, taskslot.tget(state, task, taskconst.T_ITIV))
-    put_tv(state, task, addr + 16, left)
+    put_tv(state, task, addr + 16, itimer_left(state, task))
 }
 
 fn do_getitimer(state: u64, task: u64, which: u64, cur: u64) -> u64 {
@@ -1337,15 +1337,7 @@ fn do_setitimer(state: u64, task: u64, which: u64, newp: u64, oldp: u64) -> u64 
     if iusec >= 1000000 || vusec >= 1000000 || isec >= 0x8000000000000000 || vsec >= 0x8000000000000000 {
         return neg(errno.E_INVAL)
     }
-    let now: u64 = kstate.get(state, ksproc.TICKS)
-    let val: u64 = tv_ticks(vsec, vusec)
-    if val == 0 {
-        taskslot.tset(state, task, taskconst.T_ALARM, 0)
-        taskslot.tset(state, task, taskconst.T_ITIV, 0)
-        return 0
-    }
-    taskslot.tset(state, task, taskconst.T_ITIV, tv_ticks(isec, iusec))
-    taskslot.tset(state, task, taskconst.T_ALARM, now +% val)
+    itimer_set(state, task, time.span_ns(vsec, vusec * 1000), time.span_ns(isec, iusec * 1000))
     return 0
 }
 

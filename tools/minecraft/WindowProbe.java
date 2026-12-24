@@ -3,6 +3,7 @@
 // an SDL window with an OpenGL 3.3 core context, keyboard and mouse events, and an OpenAL output device.
 
 import org.lwjgl.openal.ALC10;
+import org.lwjgl.openal.EnumerateAllExt;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.sdl.SDL_Event;
@@ -45,7 +46,8 @@ public final class WindowProbe {
             say("sound FAIL no OpenAL device");
             return;
         }
-        say("sound ok " + ALC10.alcGetString(device, ALC10.ALC_DEVICE_SPECIFIER));
+        // the plain device specifier always reads "OpenAL Soft"; only this one names the output behind it
+        say("sound ok " + ALC10.alcGetString(device, EnumerateAllExt.ALC_ALL_DEVICES_SPECIFIER));
         ALC10.alcCloseDevice(device);
     }
 

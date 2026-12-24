@@ -12,6 +12,7 @@ import sched.sched
 import sched.taskconst
 import sched.taskslot
 import sched.hrt
+import sched.time
 import sched.proc.procfault
 import lib.errno
 import fs.file
@@ -35,7 +36,7 @@ import drv.video.v4l2.v4l2dev
 import gfx.drm.drmsync
 
 export {
-    ev_put_ts, ev_ticks, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_setsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
+    ev_put_ts, ev_deadline, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_setsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
 }
 
 const POLLIN: u64 = 1
@@ -293,7 +294,6 @@ fn aio_ensure(state: u64) -> bool {
     while k < async.WORKERS {
         let t: u64 = sched.create(state, taskconst.K_AIO, 1, k, 0)
         if t != 0 {
-            taskslot.tset(state, t, taskconst.T_PARENT, 0)
             if sched.start(state, t) {
                 da = da + 1
             }
@@ -887,7 +887,7 @@ fn ev_poll(state: u64, me: u64, of: u64, kind: u64) -> u64 {
         return evfd.efd_poll(state, of)
     }
     if kind == file.K_TIMER {
-        if evfd.tfd_unread(state, of, kstate.get(state, ksproc.TICKS)) != 0 {
+        if evfd.tfd_unread(state, of, time.mono_ns(state)) != 0 {
             return POLLIN
         }
         return 0
@@ -1203,37 +1203,37 @@ fn do_eventfd(state: u64, me: u64, initval: u64, flags: u64) -> u64 {
 
 // ---------------------------------------------------------------- timerfd
 
-// A timespec as ticks (10 ms), rounded UP; a nonzero time never becomes zero (zero would mean "disarmed").
-fn ev_ticks(sec: u64, nsec: u64) -> u64 {
-    if sec == 0 && nsec == 0 {
-        return 0
+// The monotonic instant a settime value means (timerfd and POSIX timers). An absolute CLOCK_REALTIME value is moved by
+// today's offset between the two clocks; an instant before boot becomes 1, long expired (0 would mean "disarmed").
+fn ev_deadline(state: u64, clock: u64, value: u64, absolute: bool) -> u64 {
+    let mono: u64 = time.mono_ns(state)
+    if !absolute {
+        return mono + value
     }
-    var s: u64 = sec
-    if s > 100000000 {
-        s = 100000000
+    if clock != time.CLOCK_REALTIME {
+        return value
     }
-    let t: u64 = (s * 1000 + (nsec + 999999) / 1000000 + 9) / 10
-    if t == 0 {
+    let offset: u64 = time.real_ns(state) - mono
+    if value <= offset {
         return 1
     }
-    return t
+    return value - offset
 }
 
-// A tick count as a timespec at `addr` (two 64-bit words).
-fn ev_put_ts(state: u64, me: u64, addr: u64, ticks: u64) -> bool {
-    let ms: u64 = ticks * 10
-    return sysuser.put64(state, me, addr, ms / 1000) && sysuser.put64(state, me, addr + 8, (ms % 1000) * 1000000)
+// Nanoseconds as a timespec at `addr` (two 64-bit words).
+fn ev_put_ts(state: u64, me: u64, addr: u64, ns: u64) -> bool {
+    return sysuser.put64(state, me, addr, ns / time.NS_PER_SEC) && sysuser.put64(state, me, addr + 8, ns % time.NS_PER_SEC)
 }
 
 fn do_timerfd_create(state: u64, me: u64, clock: u64, flags: u64) -> u64 {
-    // CLOCK_REALTIME 0, CLOCK_MONOTONIC 1, CLOCK_BOOTTIME 7: all run on the one tick counter here
+    // CLOCK_REALTIME 0, CLOCK_MONOTONIC 1, CLOCK_BOOTTIME 7
     if clock != 0 && clock != 1 && clock != 7 {
         return sysuser.neg(errno.E_INVAL)
     }
     if (flags & (0xFFFFFFFF -% (EV_FLAGS_NONBLOCK | EV_FLAGS_CLOEXEC))) != 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    return ev_install(state, me, evfd.tfd_new(state, flags), flags)
+    return ev_install(state, me, evfd.tfd_new(state, clock, flags), flags)
 }
 
 fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp: u64) -> u64 {
@@ -1252,7 +1252,7 @@ fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp:
     if insec >= 1000000000 || vnsec >= 1000000000 || isec >= 0x8000000000000000 || vsec >= 0x8000000000000000 {
         return sysuser.neg(errno.E_INVAL)
     }
-    let now: u64 = kstate.get(state, ksproc.TICKS)
+    let now: u64 = time.mono_ns(state)
     if oldp != 0 {
         if !procfault.user_ok(state, me, oldp, 32) {
             return sysuser.neg(errno.E_FAULT)
@@ -1260,21 +1260,14 @@ fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp:
         let _a: bool = ev_put_ts(state, me, oldp, evfd.tfd_interval(state, of))
         let _b: bool = ev_put_ts(state, me, oldp + 16, evfd.tfd_left(state, of, now))
     }
-    let iv: u64 = ev_ticks(isec, insec)
-    let val: u64 = ev_ticks(vsec, vnsec)
-    if val == 0 {
+    let value: u64 = time.span_ns(vsec, vnsec)
+    if value == 0 {
         evfd.tfd_set(state, of, 0, 0)
         return 0
     }
-    var first: u64 = now + val
-    if (flags & 1) != 0 {
-        // TFD_TIMER_ABSTIME: the time is on the tick counter's own scale (ticks since boot)
-        first = val
-        if first < now {
-            first = now
-        }
-    }
-    evfd.tfd_set(state, of, first, iv)
+    // flag 1 = TFD_TIMER_ABSTIME
+    let first: u64 = ev_deadline(state, evfd.tfd_clock(state, of), value, (flags & 1) != 0)
+    evfd.tfd_set(state, of, first, time.span_ns(isec, insec))
     return 0
 }
 
@@ -1287,7 +1280,7 @@ fn do_timerfd_gettime(state: u64, me: u64, fd: u64, curp: u64) -> u64 {
     if !procfault.user_ok(state, me, curp, 32) {
         return sysuser.neg(errno.E_FAULT)
     }
-    let now: u64 = kstate.get(state, ksproc.TICKS)
+    let now: u64 = time.mono_ns(state)
     if !ev_put_ts(state, me, curp, evfd.tfd_interval(state, of))
         || !ev_put_ts(state, me, curp + 16, evfd.tfd_left(state, of, now)) {
         return sysuser.neg(errno.E_FAULT)

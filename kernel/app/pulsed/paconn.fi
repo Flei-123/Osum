@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Client connections: the slot table, the framing of the byte stream (20 byte descriptor + payload) and the
+// queued, non-blocking output with the reply helpers every command handler uses.
+import std.rt
+import net.unix
+import paconst
+import pasys
+import pawrite
+
+export {
+    no_entity,
+    Conn, MAX_CONNS, PKT_CAP, EV_NONE, EV_CONTROL, EV_DATA, EV_BROKEN,
+    open, close, at, used, feed, event_channel, event_ptr, event_len,
+    send_control, send_data, flush, reply_begin, reply_send, ack, reply_error, broadcast,
+}
+
+const MAX_CONNS: usize = 24
+const HEADER_BYTES: u64 = 20
+const PKT_CAP: u64 = 32768
+const OUT_CAP: u64 = 262144
+
+const EV_NONE: u64 = 0
+const EV_CONTROL: u64 = 1
+const EV_DATA: u64 = 2
+const EV_BROKEN: u64 = 3
+
+struct Conn {
+    used: bool,
+    dead: bool,
+    authed: bool,
+    fd: i32,
+    version: u32,
+    mask: u32,
+    pid: u64,
+    name: [u8; 64],
+    header: [u8; 20],
+    header_n: u64,
+    body_len: u64,
+    body_got: u64,
+    channel: u32,
+    packet: u64,
+    out: u64,
+    out_n: u64,
+}
+
+static mut table: [u64; 24] = [0 as u64; 24]
+static mut ev_channel: u32 = 0
+static mut ev_ptr: u64 = 0
+static mut ev_len: u64 = 0
+
+fn at(i: usize) -> *mut Conn {
+    return table[i] as *mut Conn
+}
+
+fn used(i: usize) -> bool {
+    if i >= MAX_CONNS || table[i] == 0 as u64 {
+        return false
+    }
+    let c: *mut Conn = at(i)
+    return (*c).used
+}
+
+// Takes over an accepted socket; returns MAX_CONNS (and closes it) when the table is full.
+fn open(fd: i32) -> usize {
+    var i: usize = 0
+    while i < MAX_CONNS && used(i) {
+        i = i + 1
+    }
+    if i >= MAX_CONNS {
+        unix.fd_close(fd)
+        return MAX_CONNS
+    }
+    if table[i] == 0 as u64 {
+        table[i] = rt.heap_alloc(size_of[Conn]())
+    }
+    let c: *mut Conn = at(i)
+    rt.mem_set(table[i], 0 as u8, size_of[Conn]())
+    (*c).used = true
+    (*c).fd = fd
+    (*c).pid = pasys.peer_pid(fd)
+    (*c).packet = rt.heap_alloc(PKT_CAP as usize)
+    (*c).out = rt.heap_alloc(OUT_CAP as usize)
+    return i
+}
+
+fn close(i: usize) {
+    if !used(i) {
+        return
+    }
+    let c: *mut Conn = at(i)
+    unix.fd_close((*c).fd)
+    rt.heap_free((*c).packet, PKT_CAP as usize)
+    rt.heap_free((*c).out, OUT_CAP as usize)
+    (*c).used = false
+}
+
+fn event_channel() -> u32 {
+    return ev_channel
+}
+
+fn event_ptr() -> u64 {
+    return ev_ptr
+}
+
+fn event_len() -> u64 {
+    return ev_len
+}
+
+fn header_be32(c: *mut Conn, at_byte: usize) -> u64 {
+    return (((*c).header[at_byte] as u64) << 24) | (((*c).header[at_byte + 1] as u64) << 16)
+        | (((*c).header[at_byte + 2] as u64) << 8) | ((*c).header[at_byte + 3] as u64)
+}
+
+// A descriptor is complete: length, channel, offset (ignored: data is appended), flags.
+fn start_body(c: *mut Conn) -> bool {
+    (*c).body_len = header_be32(c, 0 as usize)
+    (*c).channel = header_be32(c, 4 as usize) as u32
+    (*c).body_got = 0 as u64
+    // Shared-memory frames were never negotiated.
+    if (header_be32(c, 16 as usize) >> 24) != 0 {
+        return false
+    }
+    if (*c).channel == paconst.NO_INDEX && (*c).body_len > PKT_CAP {
+        return false
+    }
+    return true
+}
+
+fn take_header(c: *mut Conn, ptr: u64, n: u64) -> u64 {
+    var k: u64 = 0
+    while k < n && (*c).header_n < HEADER_BYTES {
+        (*c).header[(*c).header_n as usize] = *((ptr + k) as *mut u8)
+        (*c).header_n = (*c).header_n + 1
+        k = k + 1
+    }
+    return k
+}
+
+// Consumes bytes of connection i; returns how many were used and records at most one event (see EV_*). Audio
+// data is handed on in pieces as it arrives, control packets only when complete.
+fn feed(i: usize, ptr: u64, n: u64, event: u64) -> u64 {
+    let c: *mut Conn = at(i)
+    var used_bytes: u64 = 0
+    *(event as *mut u64) = EV_NONE
+    if (*c).header_n < HEADER_BYTES {
+        used_bytes = take_header(c, ptr, n)
+        if (*c).header_n < HEADER_BYTES {
+            return used_bytes
+        }
+        if !start_body(c) {
+            *(event as *mut u64) = EV_BROKEN
+            return n
+        }
+    }
+    var chunk: u64 = (*c).body_len - (*c).body_got
+    if chunk > n - used_bytes {
+        chunk = n - used_bytes
+    }
+    ev_channel = (*c).channel
+    if (*c).channel == paconst.NO_INDEX {
+        rt.mem_copy((*c).packet + (*c).body_got, ptr + used_bytes, chunk as usize)
+    } else if chunk > 0 {
+        *(event as *mut u64) = EV_DATA
+        ev_ptr = ptr + used_bytes
+        ev_len = chunk
+    }
+    (*c).body_got = (*c).body_got + chunk
+    if (*c).body_got == (*c).body_len {
+        (*c).header_n = 0 as u64
+        if (*c).channel == paconst.NO_INDEX {
+            *(event as *mut u64) = EV_CONTROL
+            ev_ptr = (*c).packet
+            ev_len = (*c).body_len
+        }
+    }
+    return used_bytes + chunk
+}
+
+fn append(c: *mut Conn, ptr: u64, n: u64) {
+    if (*c).out_n + n > OUT_CAP {
+        // A client that does not read its events is broken; dropping it is better than blocking everybody.
+        (*c).dead = true
+        return
+    }
+    rt.mem_copy((*c).out + (*c).out_n, ptr, n as usize)
+    (*c).out_n = (*c).out_n + n
+}
+
+fn put_be32(p: u64, v: u64) {
+    *(p as *mut u8) = ((v >> 24) & 255) as u8
+    *((p + 1) as *mut u8) = ((v >> 16) & 255) as u8
+    *((p + 2) as *mut u8) = ((v >> 8) & 255) as u8
+    *((p + 3) as *mut u8) = (v & 255) as u8
+}
+
+fn send_frame(i: usize, channel: u32, ptr: u64, n: u64) {
+    if !used(i) {
+        return
+    }
+    let c: *mut Conn = at(i)
+    var header: [u8; 20] = [0 as u8; 20]
+    let h: u64 = (&header[0 as usize]) as u64
+    put_be32(h, n)
+    put_be32(h + 4, channel as u64)
+    append(c, h, HEADER_BYTES)
+    append(c, ptr, n)
+}
+
+fn send_control(i: usize) {
+    send_frame(i, paconst.NO_INDEX, pawrite.w_ptr(), pawrite.w_len())
+}
+
+fn send_data(i: usize, channel: u32, ptr: u64, n: u64) {
+    send_frame(i, channel, ptr, n)
+}
+
+// Writes as much of the queue as the socket takes.
+fn flush(i: usize) {
+    let c: *mut Conn = at(i)
+    while (*c).out_n > 0 {
+        let r: i64 = pasys.send_some((*c).fd, (*c).out, (*c).out_n)
+        if r <= 0 {
+            if r != unix.ERR_AGAIN {
+                (*c).dead = true
+            }
+            return
+        }
+        let sent: u64 = r as u64
+        rt.mem_copy((*c).out, (*c).out + sent, ((*c).out_n - sent) as usize)
+        (*c).out_n = (*c).out_n - sent
+    }
+}
+
+fn reply_begin(tag: u32) {
+    pawrite.w_begin()
+    pawrite.w_u32(paconst.CMD_REPLY)
+    pawrite.w_u32(tag)
+}
+
+fn reply_send(i: usize) {
+    send_control(i)
+}
+
+fn ack(i: usize, tag: u32) {
+    reply_begin(tag)
+    send_control(i)
+}
+
+fn reply_error(i: usize, tag: u32, code: u32) {
+    pawrite.w_begin()
+    pawrite.w_u32(paconst.CMD_ERROR)
+    pawrite.w_u32(tag)
+    pawrite.w_u32(code)
+    send_control(i)
+}
+
+fn no_entity(i: usize, tag: u32) {
+    reply_error(i, tag, paconst.ERR_NOENTITY)
+}
+
+// SUBSCRIBE_EVENT to every client that asked for this facility (mask bit).
+fn broadcast(mask: u32, event_type: u32, index: u32) {
+    var i: usize = 0
+    while i < MAX_CONNS {
+        if used(i) {
+            let c: *mut Conn = at(i)
+            if ((*c).mask & mask) != 0 {
+                pawrite.w_begin()
+                pawrite.w_u32(paconst.CMD_SUBSCRIBE_EVENT)
+                pawrite.w_u32(paconst.NO_INDEX)
+                pawrite.w_u32(event_type)
+                pawrite.w_u32(index)
+                send_control(i)
+            }
+        }
+        i = i + 1
+    }
+}

@@ -9,7 +9,7 @@ import sys
 
 COLOURS = {b"\xff\x00\x00", b"\x00\xff\x00", b"\x00\x00\xff", b"\xff\xff\xff"}
 MIN_PIXELS = 30000  # a quadrant of the 640x360 window holds 57600
-MARKERS = {"window": r"^PROBE window ok", "input": r"^PROBE input keys=[1-9]", "sound": r"^PROBE sound ok"}
+MARKERS = {"window": r"^PROBE window ok", "input": r"^PROBE input keys=[1-9]", "sound": r"^PROBE sound ok .*OrientOS output"}
 
 
 def colours_on_screen(path):

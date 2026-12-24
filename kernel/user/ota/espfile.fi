@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// File operations on the mounted ESP. `place` is the only way a boot loader file is written.
+profile kernel
+
+import ulib
+import ota.otacmd
+import ota.espmount
+import ota.apply.oabase
+
+export { copy, copy_checked, same_content, place }
+
+const BUF_LEN: u64 = 8192
+const DIGEST_LEN: u64 = 32
+const PATH_CAP: u64 = 120
+
+static mut BUF: [u8; 8192] = [0 as u8; 8192]
+static mut DIGEST_A: [u8; 32] = [0 as u8; 32]
+static mut DIGEST_B: [u8; 32] = [0 as u8; 32]
+static mut P_TMP: [u8; 128] = [0 as u8; 128]
+static mut TMP_SUFFIX: [u8; 4] = ".nw\0"
+
+fn copy(src: u64, dst: u64, buf: u64, cap: u64) -> bool {
+    let a: u64 = ulib.sys(ulib.SYS_OPEN, src, 0, 0)
+    if ulib.bad(a) {
+        return false
+    }
+    let b: u64 = ulib.sys(ulib.SYS_OPEN, dst, ulib.O_MAKE, 0)
+    if ulib.bad(b) {
+        ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
+        return false
+    }
+    var good: bool = true
+    var going: bool = true
+    while going {
+        let r: u64 = ulib.sys(ulib.SYS_READ, a, buf, cap)
+        if ulib.bad(r) {
+            good = false
+            going = false
+        } else if r == 0 {
+            going = false
+        } else {
+            var o: u64 = 0
+            while o < r && good {
+                let w: u64 = ulib.sys(ulib.SYS_WRITE, b, buf + o, r - o)
+                if ulib.bad(w) || w == 0 {
+                    good = false
+                } else {
+                    o = o + w
+                }
+            }
+            if !good {
+                going = false
+            }
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, b, 0, 0)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return good
+}
+
+fn copy_checked(src: u64, dst: u64) -> bool {
+    let want: u64 = otacmd.size(src)
+    if want == 0 {
+        return false
+    }
+    if !copy(src, dst, (&BUF[0 as usize]) as u64, BUF_LEN) {
+        return false
+    }
+    return otacmd.size(dst) == want
+}
+
+fn same_content(x: u64, y: u64) -> bool {
+    let n: u64 = otacmd.size(x)
+    if n == 0 || otacmd.size(y) != n {
+        return false
+    }
+    let a: u64 = (&DIGEST_A[0 as usize]) as u64
+    let b: u64 = (&DIGEST_B[0 as usize]) as u64
+    if !otacmd.hash_file(x, a) || !otacmd.hash_file(y, b) {
+        return false
+    }
+    var i: u64 = 0
+    while i < DIGEST_LEN {
+        if otacmd.g8(a + i) != otacmd.g8(b + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// `target` (on the ESP) gets the content of `src`: written beside it, read back from the medium,
+// then renamed over it in one step. A power cut or any failure leaves the old or the new file,
+// never none. The target is never removed first; a kernel that cannot rename over it fails here.
+fn place(src: u64, target: u64) -> bool {
+    let tmp: u64 = (&P_TMP[0 as usize]) as u64
+    if ulib.strcpy(tmp, target) > PATH_CAP {
+        return false
+    }
+    ulib.strcat(tmp, (&TMP_SUFFIX[0 as usize]) as u64)
+    otacmd.remove(tmp)
+    if !copy_checked(src, tmp) {
+        otacmd.remove(tmp)
+        return false
+    }
+    if !espmount.remount((&oabase.P_SU_DEV[0 as usize]) as u64) {
+        return false
+    }
+    if !same_content(src, tmp) || ulib.bad(ulib.sys(ulib.SYS_RENAME, tmp, target, 0)) {
+        otacmd.remove(tmp)
+        return false
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return true
+}

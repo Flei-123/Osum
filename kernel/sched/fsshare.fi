@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// CLONE_FS: which tasks share one filesystem context (cwd, root, umask). Every task keeps its own copy of those words and a
+// writer publishes them to its peers (uio.publish_fs), so no owner slot has to outlive the others.
+profile kernel
+
+import lib.kstate.ksproc
+import sched.taskconst
+import sched.taskslot
+
+export {
+    join, leave, peer
+}
+
+// The group is named by the pid of its founder (pids are never reused); 0 = not shared. A new task slot starts zeroed.
+fn join(state: u64, me: u64, child: u64) {
+    var group: u64 = taskslot.tget(state, me, taskconst.T_FSGROUP)
+    if group == 0 {
+        group = taskslot.tget(state, me, taskconst.T_PID)
+        taskslot.tset(state, me, taskconst.T_FSGROUP, group)
+    }
+    taskslot.tset(state, child, taskconst.T_FSGROUP, group)
+}
+
+// unshare(CLONE_FS): the task keeps the current words, but changes no longer travel.
+fn leave(state: u64, me: u64) {
+    taskslot.tset(state, me, taskconst.T_FSGROUP, 0)
+}
+
+// Is `i` a live task, other than `me`, that shares the filesystem context of `me`?
+fn peer(state: u64, me: u64, i: u64) -> bool {
+    let group: u64 = taskslot.tget(state, me, taskconst.T_FSGROUP)
+    if i == me || i >= ksproc.MAX_TASKS || group == 0 || taskslot.tget(state, i, taskconst.T_FSGROUP) != group {
+        return false
+    }
+    let st: u64 = taskslot.tget(state, i, taskconst.T_STATE)
+    return st != taskconst.S_FREE && st != taskconst.S_ZOMBIE
+}

@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Record streams from the microphone. The kernel delivers 48 kHz 16 bit stereo; each stream resamples and
+// converts to what its client asked for and sends the result in fragments of the requested size.
+import std.rt
+import audiodsp.resamp
+import paconst
+import paconn
+import paconv
+import paaudio
+
+export {
+    Rec, MAX_REC, create, at, used, release, release_conn, find_channel, set_fragment, cork, restart,
+    pump_all, busy,
+}
+
+const MAX_REC: usize = 4
+const RING_FRAMES: u64 = 8192
+const READ_FRAMES: u64 = 1024
+const STEREO_BYTES: u64 = 4
+const OUT_BYTES: u64 = 65536
+const DEFAULT_FRAGMENT_MS: u64 = 25
+const MIN_FRAGMENT_MS: u64 = 5
+const UNSET: u64 = 4294967295
+const MS_PER_SEC: u64 = 1000
+
+struct Rec {
+    used: bool,
+    corked: bool,
+    conn: u64,
+    index: u32,
+    format: u64,
+    channels: u64,
+    rate: u64,
+    map: [u8; 32],
+    frame_bytes: u64,
+    owner: u64,
+    fragment: u64,
+    ring: u64,
+    ring_end: u64,
+    position: u64,
+    step: u64,
+    out: u64,
+    out_n: u64,
+    sent: u64,
+}
+
+static mut table: [u64; 4] = [0 as u64; 4]
+static mut next_index: u32 = 0
+static mut capture: [u8; 4096] = [0 as u8; 4096]
+
+fn at(i: usize) -> *mut Rec {
+    return table[i] as *mut Rec
+}
+
+fn used(i: usize) -> bool {
+    if i >= MAX_REC || table[i] == 0 as u64 {
+        return false
+    }
+    let r: *mut Rec = at(i)
+    return (*r).used
+}
+
+// Returns the stream number or the negated PulseAudio error code.
+fn create(conn: usize, format: u64, channels: u64, map: u64, rate: u64, corked: bool) -> i64 {
+    var i: usize = 0
+    while i < MAX_REC && used(i) {
+        i = i + 1
+    }
+    if i >= MAX_REC {
+        return 0 as i64 - (paconst.ERR_TOOLARGE as i64)
+    }
+    if !paaudio.mic_ready() {
+        return 0 as i64 - (paconst.ERR_NOENTITY as i64)
+    }
+    let c: *mut paconn.Conn = paconn.at(conn)
+    if paaudio.mic_read(0 as u64, 0 as u64, (*c).pid) < 0 {
+        return 0 as i64 - (paconst.ERR_ACCESS as i64)
+    }
+    if table[i] == 0 as u64 {
+        table[i] = rt.heap_alloc(size_of[Rec]())
+    }
+    rt.mem_set(table[i], 0 as u8, size_of[Rec]())
+    let r: *mut Rec = at(i)
+    (*r).used = true
+    (*r).conn = conn as u64
+    (*r).index = next_index
+    next_index = next_index +% 1
+    (*r).format = format
+    (*r).channels = channels
+    (*r).rate = rate
+    (*r).frame_bytes = paconv.frame_bytes(format, channels)
+    (*r).owner = (*c).pid
+    (*r).corked = corked
+    (*r).step = (paconst.DEVICE_RATE << 32) / rate
+    (*r).ring = rt.heap_alloc((RING_FRAMES * STEREO_BYTES) as usize)
+    (*r).out = rt.heap_alloc(OUT_BYTES as usize)
+    rt.mem_copy((&(*r).map[0 as usize]) as u64, map, channels as usize)
+    restart(i)
+    return i as i64
+}
+
+fn release(i: usize) {
+    if !used(i) {
+        return
+    }
+    let r: *mut Rec = at(i)
+    rt.heap_free((*r).ring, (RING_FRAMES * STEREO_BYTES) as usize)
+    rt.heap_free((*r).out, OUT_BYTES as usize)
+    (*r).used = false
+}
+
+fn release_conn(conn: usize) {
+    var i: usize = 0
+    while i < MAX_REC {
+        if used(i) {
+            let r: *mut Rec = at(i)
+            if (*r).conn == conn as u64 {
+                release(i)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn find_channel(conn: usize, channel: u32) -> usize {
+    let i: usize = channel as usize
+    if !used(i) {
+        return MAX_REC
+    }
+    let r: *mut Rec = at(i)
+    if (*r).conn != conn as u64 {
+        return MAX_REC
+    }
+    return i
+}
+
+// Fragment size in client bytes; returns the value in effect.
+fn set_fragment(i: usize, wanted: u64) -> u64 {
+    let r: *mut Rec = at(i)
+    var frames: u64 = (*r).rate * DEFAULT_FRAGMENT_MS / MS_PER_SEC
+    if wanted != UNSET {
+        frames = wanted / (*r).frame_bytes
+    }
+    let low: u64 = (*r).rate * MIN_FRAGMENT_MS / MS_PER_SEC
+    if frames < low {
+        frames = low
+    }
+    if frames > OUT_BYTES / 2 / (*r).frame_bytes {
+        frames = OUT_BYTES / 2 / (*r).frame_bytes
+    }
+    (*r).fragment = frames * (*r).frame_bytes
+    return (*r).fragment
+}
+
+// Forgets the buffered audio, so that a new or resumed stream starts at "now".
+fn restart(i: usize) {
+    let r: *mut Rec = at(i)
+    (*r).ring_end = resamp.HALF_TAPS
+    (*r).position = resamp.HALF_TAPS << 32
+    (*r).out_n = 0 as u64
+    rt.mem_set((*r).ring, 0 as u8, (RING_FRAMES * STEREO_BYTES) as usize)
+}
+
+fn cork(i: usize, on: bool) {
+    let r: *mut Rec = at(i)
+    (*r).corked = on
+    if !on {
+        restart(i)
+    }
+}
+
+fn busy() -> bool {
+    var i: usize = 0
+    while i < MAX_REC {
+        if used(i) {
+            let r: *mut Rec = at(i)
+            if !(*r).corked {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn append_capture(i: usize, frames: u64) {
+    let r: *mut Rec = at(i)
+    var k: u64 = 0
+    while k < frames {
+        let slot: u64 = ((*r).ring_end % RING_FRAMES) * STEREO_BYTES
+        rt.mem_copy((*r).ring + slot, (&capture[0 as usize]) as u64 + k * STEREO_BYTES, STEREO_BYTES as usize)
+        (*r).ring_end = (*r).ring_end + 1
+        k = k + 1
+    }
+}
+
+fn ring_sample(r: *mut Rec, frame: u64, channel: u64) -> i64 {
+    let p: u64 = (*r).ring + (frame % RING_FRAMES) * STEREO_BYTES + channel * 2
+    let v: i64 = ((*(p as *mut u8)) as i64) | (((*((p + 1) as *mut u8)) as i64) << 8)
+    if v >= 32768 {
+        return v - 65536
+    }
+    return v
+}
+
+fn emit(i: usize, left: i64, right: i64) {
+    let r: *mut Rec = at(i)
+    paconv.from_stereo((*r).format, (*r).channels, left, right, (*r).out + (*r).out_n)
+    (*r).out_n = (*r).out_n + (*r).frame_bytes
+    if (*r).out_n >= (*r).fragment {
+        paconn.send_data((*r).conn as usize, i as u32, (*r).out, (*r).out_n)
+        (*r).sent = (*r).sent + (*r).out_n
+        (*r).out_n = 0 as u64
+    }
+}
+
+// Produces client frames from the captured ones; at the device rate they are copied, otherwise filtered.
+fn produce(i: usize) {
+    let r: *mut Rec = at(i)
+    let span: u64 = resamp.reach((*r).step)
+    let inv: u64 = resamp.inv_for((*r).step)
+    while ((*r).position >> 32) + span < (*r).ring_end {
+        let frame: u64 = (*r).position >> 32
+        if (*r).step == resamp.STEP_ONE {
+            emit(i, ring_sample(r, frame, 0 as u64), ring_sample(r, frame, 1 as u64))
+        } else {
+            resamp.frame((*r).ring, RING_FRAMES, frame, (*r).ring_end - frame, 0 as u64,
+                (*r).position & 4294967295, inv, span)
+            emit(i, resamp.out_l(), resamp.out_r())
+        }
+        (*r).position = (*r).position + (*r).step
+    }
+}
+
+// Reads the microphone once per client process (the kernel keeps one cursor per process) and feeds its streams.
+fn pump_owner(first: usize) {
+    let lead: *mut Rec = at(first)
+    let owner: u64 = (*lead).owner
+    let got: i64 = paaudio.mic_read((&capture[0 as usize]) as u64, READ_FRAMES, owner)
+    if got <= 0 {
+        return
+    }
+    var i: usize = first
+    while i < MAX_REC {
+        if used(i) {
+            let r: *mut Rec = at(i)
+            if (*r).owner == owner && !(*r).corked {
+                append_capture(i, got as u64)
+                produce(i)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn first_of_owner(i: usize) -> bool {
+    let r: *mut Rec = at(i)
+    var k: usize = 0
+    while k < i {
+        if used(k) {
+            let o: *mut Rec = at(k)
+            if (*o).owner == (*r).owner && !(*o).corked {
+                return false
+            }
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn pump_all() {
+    var i: usize = 0
+    while i < MAX_REC {
+        if used(i) {
+            let r: *mut Rec = at(i)
+            if !(*r).corked && first_of_owner(i) {
+                pump_owner(i)
+            }
+        }
+        i = i + 1
+    }
+}

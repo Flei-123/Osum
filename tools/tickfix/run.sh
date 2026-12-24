@@ -54,7 +54,7 @@ if [[ -n ${TICKFIX_KERNEL_B:-} && -f $TICKFIX_KERNEL_B ]]; then
     cp "$TICKFIX_KERNEL_B" "$TMPD/kb.mb"
 else
     cp kernel/init/testsched.fi "$KSAVE"
-    sed -i -e 's/limit_tsc != 0 \&\& apic.tsc() - t0 > limit_tsc {/false {/' \
+    sed -i -e 's/limit_tsc != 0 \&\& time.expired(t0, limit_tsc) {/false {/' \
            -e 's/passes >= TICKS_PASS_LIMIT {/false {/' kernel/init/testsched.fi
     cmp -s kernel/init/testsched.fi "$KSAVE" && bad "mutation did not change testsched.fi (limits not found)"
     bash tools/build-kernel.sh "$TMPD/kb.mb" > "$TMPD/bb.log" 2>&1 || { echo "mutant build failed"; tail -5 "$TMPD/bb.log"; }

@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Fake of kernel/app/pulsed/paaudio.fi for the host test: the same exports over eight simulated mixer streams that
+// consume their queue at their own rate, a 700 Hz microphone and a log of every taken frame in /tmp/fake/.
+import std.rt
+
+export {
+    stream_open, stream_close, stream_send, stream_space, stream_volume, stream_muted, set_stream_volume,
+    set_stream_muted, device_ready, device_latency_us, master_volume, master_muted, set_master_volume,
+    set_master_muted, mic_ready, mic_muted, set_mic_muted, mic_read,
+}
+
+const NR_WRITE: i64 = 1
+const NR_OPEN: i64 = 2
+const NR_CLOSE: i64 = 3
+const NR_CLOCK_GETTIME: i64 = 228
+const CLOCK_MONOTONIC: i64 = 1
+// O_WRONLY | O_CREAT | O_APPEND
+const APPEND_FLAGS: i64 = 1089
+const FILE_MODE: i64 = 420
+const SLOTS: usize = 8
+const CAPACITY: u64 = 16282
+const MIC_HZ: u64 = 700
+const MIC_RATE: u64 = 48000
+const MIC_PERIOD: u64 = 480
+const DEVICE_LATENCY_US: u64 = 21333
+
+static mut open_rate: [u64; 8] = [0 as u64; 8]
+static mut owner: [u64; 8] = [0 as u64; 8]
+static mut queued: [u64; 8] = [0 as u64; 8]
+static mut updated_us: [u64; 8] = [0 as u64; 8]
+static mut volume: [u64; 8] = [0 as u64; 8]
+static mut muted: [u64; 8] = [0 as u64; 8]
+static mut log_fd: [i64; 8] = [0 as i64; 8]
+static mut master: u64 = 100
+static mut master_off: bool = false
+static mut mic_off: bool = false
+static mut mic_position: u64 = 0
+
+fn now_us() -> u64 {
+    var ts: [u64; 2] = [0 as u64; 2]
+    syscall(NR_CLOCK_GETTIME, CLOCK_MONOTONIC, (&ts[0 as usize]) as i64, 0, 0, 0, 0)
+    return ts[0 as usize] * 1000000 + ts[1 as usize] / 1000
+}
+
+// Text of one line into /tmp/fake/events.
+fn note(text: str, a: u64, b: u64) {
+    var line: [u8; 128] = [0 as u8; 128]
+    var n: u64 = 0
+    var i: usize = 0
+    while i < text.length() {
+        line[n as usize] = text.chars(i)
+        n = n + 1
+        i = i + 1
+    }
+    n = put_number(&line[0 as usize], n, a)
+    n = put_number(&line[0 as usize], n, b)
+    line[n as usize] = 10 as u8
+    var path: [u8; 18] = "/tmp/fake/events\0\0"
+    let fd: i64 = syscall(NR_OPEN, (&path[0 as usize]) as i64, APPEND_FLAGS, FILE_MODE, 0, 0, 0)
+    syscall(NR_WRITE, fd, (&line[0 as usize]) as i64, (n + 1) as i64, 0, 0, 0)
+    syscall(NR_CLOSE, fd, 0, 0, 0, 0, 0)
+}
+
+fn put_number(line: *mut u8, at: u64, value: u64) -> u64 {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var k: usize = 0
+    var v: u64 = value
+    while k == 0 || v > 0 {
+        digits[k] = (48 + v % 10) as u8
+        v = v / 10
+        k = k + 1
+    }
+    var n: u64 = at
+    *((line as u64 + n) as *mut u8) = 32 as u8
+    n = n + 1
+    while k > 0 {
+        k = k - 1
+        *((line as u64 + n) as *mut u8) = digits[k]
+        n = n + 1
+    }
+    return n
+}
+
+fn drain(slot: u64) {
+    let i: usize = slot as usize
+    let now: u64 = now_us()
+    let gone: u64 = (now - updated_us[i]) * open_rate[i] / 1000000
+    if gone == 0 {
+        return
+    }
+    if gone >= queued[i] {
+        queued[i] = 0 as u64
+    } else {
+        queued[i] = queued[i] - gone
+    }
+    updated_us[i] = now
+}
+
+fn open_log(slot: u64, rate: u64) -> i64 {
+    var path: [u8; 32] = "/tmp/fake/stream0-000000.s16\0\0\0\0"
+    path[16 as usize] = (48 + slot) as u8
+    var v: u64 = rate
+    var k: usize = 23
+    while k >= 18 {
+        path[k] = (48 + v % 10) as u8
+        v = v / 10
+        k = k - 1
+    }
+    return syscall(NR_OPEN, (&path[0 as usize]) as i64, APPEND_FLAGS, FILE_MODE, 0, 0, 0)
+}
+
+fn stream_open(rate: u64, owner_pid: u64) -> i64 {
+    var i: usize = 0
+    while i < SLOTS && open_rate[i] != 0 {
+        i = i + 1
+    }
+    if i >= SLOTS {
+        return -16 as i64
+    }
+    open_rate[i] = rate
+    owner[i] = owner_pid
+    queued[i] = 0 as u64
+    updated_us[i] = now_us()
+    volume[i] = 100 as u64
+    muted[i] = 0 as u64
+    log_fd[i] = open_log(i as u64, rate)
+    note("open", i as u64, rate)
+    note("owner", i as u64, owner_pid)
+    return i as i64
+}
+
+fn stream_close(slot: u64) {
+    let i: usize = slot as usize
+    note("close", slot, queued[i])
+    open_rate[i] = 0 as u64
+    syscall(NR_CLOSE, log_fd[i], 0, 0, 0, 0, 0)
+}
+
+fn stream_send(slot: u64, src: u64, frames: u64) -> i64 {
+    drain(slot)
+    let i: usize = slot as usize
+    var n: u64 = CAPACITY - queued[i]
+    if n > frames {
+        n = frames
+    }
+    if n == 0 {
+        return 0 as i64
+    }
+    syscall(NR_WRITE, log_fd[i], src as i64, (n * 4) as i64, 0, 0, 0)
+    queued[i] = queued[i] + n
+    return n as i64
+}
+
+fn stream_space(slot: u64) -> u64 {
+    drain(slot)
+    return CAPACITY - queued[slot as usize]
+}
+
+fn stream_volume(slot: u64) -> u64 {
+    return volume[slot as usize]
+}
+
+fn stream_muted(slot: u64) -> bool {
+    return muted[slot as usize] != 0
+}
+
+fn set_stream_volume(slot: u64, percent: u64) {
+    volume[slot as usize] = percent
+    note("volume", slot, percent)
+}
+
+fn set_stream_muted(slot: u64, on: bool) {
+    var v: u64 = 0
+    if on {
+        v = 1 as u64
+    }
+    muted[slot as usize] = v
+    note("mute", slot, v)
+}
+
+fn device_ready() -> bool {
+    return true
+}
+
+fn device_latency_us() -> u64 {
+    return DEVICE_LATENCY_US
+}
+
+fn master_volume() -> u64 {
+    return master
+}
+
+fn master_muted() -> bool {
+    return master_off
+}
+
+fn set_master_volume(percent: u64) {
+    master = percent
+    note("master", percent, 0 as u64)
+}
+
+fn set_master_muted(on: bool) {
+    master_off = on
+}
+
+fn mic_ready() -> bool {
+    return true
+}
+
+fn mic_muted() -> bool {
+    return mic_off
+}
+
+fn set_mic_muted(on: bool) {
+    mic_off = on
+}
+
+// A square wave at MIC_HZ delivered at the microphone's real pace.
+fn mic_read(dst: u64, frames: u64, owner_pid: u64) -> i64 {
+    if frames == 0 {
+        return 0 as i64
+    }
+    let available: u64 = now_us() * MIC_RATE / 1000000
+    if mic_position == 0 || available - mic_position > MIC_PERIOD * 8 {
+        mic_position = available - MIC_PERIOD
+    }
+    var n: u64 = available - mic_position
+    if n > frames {
+        n = frames
+    }
+    var k: u64 = 0
+    while k < n {
+        var v: u64 = 8000
+        if ((mic_position + k) * MIC_HZ * 2 / MIC_RATE) % 2 == 1 {
+            v = 65536 - 8000
+        }
+        let p: u64 = dst + k * 4
+        *(p as *mut u8) = (v & 255) as u8
+        *((p + 1) as *mut u8) = (v >> 8) as u8
+        *((p + 2) as *mut u8) = (v & 255) as u8
+        *((p + 3) as *mut u8) = (v >> 8) as u8
+        k = k + 1
+    }
+    mic_position = mic_position + n
+    return n as i64
+}

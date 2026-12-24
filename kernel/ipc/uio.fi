@@ -5,6 +5,9 @@ import lib.kstate.ksfs
 import lib.kstate.ksmem
 import lib.kstate.ksproc
 import arch.arch
+import arch.cpu
+import sync.atomic
+import sched.fsshare
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -15,7 +18,7 @@ import sched.ctr
 
 export {
     reset, adopt, exe_set, exe_len, exe_at, exe_copy, interp_set, interp_len, interp_at, image_copy, set_atbase, atbase, set_atbase2, next_base,
-    resolve, chdir_to, cwd_len, cwd_at, sysinfo, pstat, kill_pid,
+    resolve, chdir_to, publish_fs, cwd_len, cwd_at, sysinfo, pstat, kill_pid,
     SLOT, CWD_MAX, PATH_MAX,
     I_TICKS, I_UPTIME, I_FRAMES_FREE, I_FRAMES_ALL, I_BLOCKS, I_BFREE,
     I_INODES, I_IUSED, I_BSIZE, I_TASKS, I_SYSCALLS, I_VERSION,
@@ -28,6 +31,7 @@ export {
 const SLOT: u64 = 512
 const O_CWD: u64 = 0
 const CWD_MAX: u64 = 462
+const CWD_WORDS: u64 = 58 // CWD_MAX rounded up to 464 octets, still below O_ATBASE (per task)
 const O_ATBASE: u64 = 480
 const O_ATBASE2: u64 = 488
 
@@ -364,7 +368,28 @@ fn chdir_to(state: u64, t: u64, buf: u64) -> u64 {
     }
     kstate.set8(c + at, 0 as u8)
     taskslot.tset(state, t, taskconst.T_CWD, ino)
+    publish_fs(state, t)
     return 0
+}
+
+// CLONE_FS: hand my cwd, root and umask to every task that shares them. L_SCHED serializes racing writers, the last one wins
+// for all of them.
+fn publish_fs(state: u64, me: u64) {
+    let flags: u64 = sched.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if fsshare.peer(state, me, i) {
+            arch.copy_words(cwd_addr(state, i), cwd_addr(state, me), CWD_WORDS)
+            taskslot.tset(state, i, taskconst.T_CWD, taskslot.tget(state, me, taskconst.T_CWD))
+            taskslot.tset(state, i, taskconst.T_UMASK, taskslot.tget(state, me, taskconst.T_UMASK))
+            taskslot.tset(state, i, taskconst.T_CTR, taskslot.tget(state, me, taskconst.T_CTR))
+        }
+        i = i + 1
+    }
+    atomic.lock_give(state, atomic.L_SCHED)
+    sched.irq_restore(flags)
 }
 
 const I_TICKS: u64 = 0

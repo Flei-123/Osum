@@ -84,7 +84,7 @@ mutate_quant nodither 's/ + next_noise() - next_noise())/)/'
 grep -q 'resamp.frame' kernel/drv/snd/mix.fi && ok "mix.fi uses the polyphase converter" || bad "mix.fi does not call resamp.frame"
 grep -q 'lerp' kernel/drv/snd/mix.fi && bad "mix.fi still has the linear interpolation" || ok "mix.fi has no linear interpolation left"
 
-grep -q 'quant.f32_to_s16' lib/alsa/pcmtab.fi && ok "the ALSA shim converts float with the dithering quantiser" || bad "pcmtab.fi does not use quant.f32_to_s16"
+grep -q 'quant.f32_to_s16' kernel/app/pulsed/paconv.fi && ok "the sound server converts float with the dithering quantiser" || bad "paconv.fi does not use quant.f32_to_s16"
 
 printf 'audiodsp: %d ok, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]
