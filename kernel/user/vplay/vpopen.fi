@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The ways a file gets into the player: the system file dialog, a drop from another window and the
+// "recently watched" list (the shared one in recentfiles.fi, also used by the taskbar jump list).
+
+profile app
+
+import msg
+import ulib
+import libc.io
+import libc.text
+import recentfiles
+import services.svcosum
+import services.svcrules
+
+export { PATH_CAP, init, ask, take_drop, exists, note_recent, recent_count, recent_path }
+
+const PATH_CAP: u64 = 320
+const DROP_MAX: u64 = 319
+
+static mut k_app: [u8; 6] = "vplay\0"
+// Every format the engine plays; the picker cuts the list at 47 bytes.
+static mut k_accept: [u8; 47] = "mp4,mov,m4v,mkv,webm,mp3,flac,wav,ogg,opus,m4a\0"
+static mut k_title: [u8; 17] = "vplay.pick_title\0"
+
+fn app_ptr() -> u64 {
+    return (&k_app[0 as usize]) as u64
+}
+
+// The dialog service stores its answer under the app's name.
+fn init() {
+    let _set: u64 = svcosum.set_app(app_ptr(), text.length(app_ptr()))
+}
+
+// Blocks while the dialog is open. Writes the chosen path to `out` (PATH_CAP bytes); false = cancelled.
+fn ask(out: u64) -> bool {
+    let title: u64 = msg.get((&k_title[0 as usize]) as u64)
+    return svcosum.pick_path(title, (&k_accept[0 as usize]) as u64, out, PATH_CAP) == svcrules.OK
+}
+
+// Call on fuiscene.KEY_DROP; writes the dropped path to `out`.
+fn take_drop(out: u64) -> bool {
+    if !ulib.drag_an() || ulib.drag_type_path() == 0 { return false }
+    let n: u64 = ulib.drag_take(out, DROP_MAX)
+    let _done: u64 = ulib.drag_drop()
+    if n == 0 { return false }
+    __mmio_write8((out + n) as *mut u8, 0 as u8)
+    return true
+}
+
+fn exists(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) { return false }
+    io.close(fd)
+    return true
+}
+
+fn note_recent(path: u64) {
+    recentfiles.note(app_ptr(), path)
+}
+
+fn recent_count() -> u64 {
+    return recentfiles.count_of(app_ptr())
+}
+
+fn recent_path(i: u64, out: u64) -> bool {
+    return recentfiles.path_at(app_ptr(), i, out)
+}

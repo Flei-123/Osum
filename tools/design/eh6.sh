@@ -190,7 +190,6 @@ ARGS+=(/etc/
        "/etc/passwd=$OUT/passwd@0644"
        "/etc/uitrace=$OUT/uitrace@0644"
        "/etc/taskbar.conf=$OUT/taskbar.conf@0644")
-for xf in $xfiles; do ARGS+=("${xf}@0644"); done
 # EH_ETC_EXTRA: more files for /etc, space separated `/etc/<name>=<host path>@0644` (e.g. tools/barctx/run.sh: /etc/ctxmenu.conf)
 for e in ${EH_ETC_EXTRA:-}; do ARGS+=("$e"); done
 if [ "${EH_SIDEBAR:-flat}" = flat ]; then
@@ -271,6 +270,8 @@ while read -r z; do
 done < <(python3 tools/k15/bundle.py "$OUT/apps" "$OUT/buendel" "nur=$GEBAUT" 2>/dev/null || true)
 [ -n "${EH_APPS_EXTRA:-}" ] && ARGS+=(${EH_APPS_EXTRA})
 while read -r z; do ARGS+=("$z"); done < "$OUT/baum/liste"
+# after the /data tree, so xfile= may also put a file there
+for xf in $xfiles; do ARGS+=("${xf}@0644"); done
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs.log" 2>&1 \
     || { echo "FAILED: mkfs"; tail -25 "$OUT/mkfs.log"; exit 1; }
 echo "platte $(stat -c%s "$OUT/disk.img") Oktette"

@@ -126,5 +126,13 @@ echo "== 9. 2496x1664 at scale 2, and the line-clamp counter-probe =="
 . tools/snip/hidpi.sh
 
 echo
+echo "== 10. finger drag, text with umlauts, Save as =="
+. tools/snip/input.sh
+
+echo
+echo "== 11. pipette and pinned picture =="
+. tools/snip/color_pin.sh
+
+echo
 echo "== SNIP: $pass green, $fail red =="
 [ "$fail" -eq 0 ]

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The window contents: the player in its three views. The screen without a file is in vphome.fi.
+
+profile app
+
+import fuiscene
+import msg
+import vplay.vpbar
+import vplay.vpkeys
+import vplay.vpplay
+import vplay.vphome
+import vplay.vpview
+import vplay.vpsound
+import vplay.vptime
+
+export { build, sync, slider_target, volume_target, speed_node }
+
+const VIDEO_BACKDROP: u64 = 0x000000
+const SKIP_SIZE: u64 = 44
+const PLAY_SIZE: u64 = 52
+const TOOL_SIZE: u64 = 40
+const VOLUME_W: u64 = 90
+const MIN_VIDEO_W: u64 = 160
+const MIN_VIDEO_H: u64 = 90
+const CHROME_W_PT: u64 = 24
+const CHROME_H_PT: u64 = 120
+const MINI_CHROME_H_PT: u64 = 68
+const NOTICE_H_PT: u64 = 24
+const SLIDER_SCALE: u64 = 1000
+// Smaller steps are the slider echoing its own position back.
+const SLIDER_DEADBAND: i64 = 4
+
+static mut s_time: [u8; 24] = [0 as u8; 24]
+static mut s_total: [u8; 24] = [0 as u8; 24]
+static mut s_slider_set: i64 = 0
+static mut s_speed_node: usize = 0
+static mut k_mute: [u8; 11] = "vplay.mute\0"
+static mut k_unmute: [u8; 13] = "vplay.unmute\0"
+static mut k_play: [u8; 11] = "vplay.play\0"
+static mut k_pause: [u8; 12] = "vplay.pause\0"
+static mut k_back: [u8; 11] = "vplay.back\0"
+static mut k_fwd: [u8; 10] = "vplay.fwd\0"
+static mut k_open: [u8; 17] = "vplay.open_short\0"
+static mut k_full: [u8; 11] = "vplay.full\0"
+static mut k_unfull: [u8; 17] = "vplay.full_leave\0"
+static mut k_mini: [u8; 11] = "vplay.mini\0"
+static mut k_unmini: [u8; 17] = "vplay.mini_leave\0"
+static mut k_error: [u8; 12] = "vplay.error\0"
+
+fn text_of(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn time_ptr() -> u64 {
+    return (&s_time[0 as usize]) as u64
+}
+
+fn total_ptr() -> u64 {
+    return (&s_total[0 as usize]) as u64
+}
+
+// Time labels and seek bar follow the playback position.
+fn sync() {
+    let dur: u64 = vpplay.duration_ms()
+    let _a: u64 = vptime.put(vpplay.position_ms(), time_ptr())
+    let _b: u64 = vptime.put(dur, total_ptr())
+    if dur > 0 {
+        s_slider_set = (vpplay.position_ms() * SLIDER_SCALE / dur) as i64
+        fuiscene.set_value(vpkeys.K_SEEK, s_slider_set)
+    }
+    fuiscene.refresh()
+}
+
+// The position the person dragged the seek bar to, in permille; -1 = it did not move.
+fn slider_target() -> i64 {
+    let v: i64 = fuiscene.value_of(vpkeys.K_SEEK)
+    let moved: i64 = v - s_slider_set
+    if moved >= -SLIDER_DEADBAND && moved <= SLIDER_DEADBAND { return -1 }
+    return v
+}
+
+// The loudness the person set with the slider, in percent; -1 = unchanged.
+fn volume_target() -> i64 {
+    let percent: i64 = fuiscene.value_of(vpkeys.K_VOL) / vpsound.PER_PERCENT
+    if percent == vpsound.volume() as i64 { return -1 }
+    return percent
+}
+
+fn speed_node() -> usize {
+    return s_speed_node
+}
+
+fn tile(row: usize, key: u64, name: u64, size: u64, ud: u64) {
+    let _t: usize = fuiscene.flat_tile(row, key, text_of(name), size, size, false, ud, vpbar.draw)
+}
+
+fn play_tile(row: usize) {
+    vpbar.set_playing(vpplay.playing())
+    var name: u64 = (&k_play[0 as usize]) as u64
+    if vpplay.playing() { name = (&k_pause[0 as usize]) as u64 }
+    tile(row, vpkeys.K_PLAY, name, PLAY_SIZE, vpbar.UD_PLAY)
+}
+
+fn spacer(row: usize) {
+    let s: usize = fuiscene.space(row, 1, 1)
+    fuiscene.set_grow(s, 1)
+}
+
+fn build_picture(col: usize, chrome_h: u64) {
+    var w: u64 = fuiscene.width()
+    var h: u64 = fuiscene.height()
+    if !vpview.full() && !vpview.mini() && w > fuiscene.sp(CHROME_W_PT) { w = w - fuiscene.sp(CHROME_W_PT) }
+    if h > chrome_h { h = h - chrome_h } else { h = 0 }
+    if w < MIN_VIDEO_W { w = MIN_VIDEO_W }
+    if h < MIN_VIDEO_H { h = MIN_VIDEO_H }
+    let im: usize = fuiscene.image(col, vpkeys.K_IMG, w, h)
+    fuiscene.image_backdrop(vpkeys.K_IMG, VIDEO_BACKDROP)
+    // Fit here, before the paint: a fit after it would show one frame scaled for the previous window size.
+    fuiscene.image_fill(vpkeys.K_IMG)
+    fuiscene.set_grow(im, 1)
+}
+
+fn build_seek_row(col: usize) {
+    let row: usize = fuiscene.row(col)
+    fuiscene.set_gap(row, 10)
+    let _a: usize = fuiscene.label(row, time_ptr())
+    let sl: usize = fuiscene.slider(row, vpkeys.K_SEEK, 240, s_slider_set)
+    fuiscene.set_grow(sl, 1)
+    let _b: usize = fuiscene.label(row, total_ptr())
+}
+
+fn build_sound(row: usize) {
+    if vpsound.muted() {
+        tile(row, vpkeys.K_MUTE, (&k_unmute[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_MUTED)
+    } else {
+        tile(row, vpkeys.K_MUTE, (&k_mute[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_SOUND)
+    }
+    // Later changes reach the slider through vpsound; `set_value` inside a build would ask for another build.
+    let _v: usize = fuiscene.slider(row, vpkeys.K_VOL, VOLUME_W, vpsound.slider_value())
+}
+
+fn build_control_row(col: usize) {
+    let row: usize = fuiscene.row(col)
+    fuiscene.set_gap(row, 8)
+    tile(row, vpkeys.K_OPEN, (&k_open[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_OPEN)
+    build_sound(row)
+    spacer(row)
+    tile(row, vpkeys.K_BACK, (&k_back[0 as usize]) as u64, SKIP_SIZE, vpbar.UD_BACK)
+    play_tile(row)
+    tile(row, vpkeys.K_FWD, (&k_fwd[0 as usize]) as u64, SKIP_SIZE, vpbar.UD_FWD)
+    spacer(row)
+    s_speed_node = fuiscene.button(row, vpsound.speed_label(), vpkeys.K_SPEED)
+    fuiscene.flat(s_speed_node)
+    tile(row, vpkeys.K_MINI, (&k_mini[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_MINI)
+    if vpview.full() {
+        tile(row, vpkeys.K_FULL, (&k_unfull[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_WINDOW)
+    } else {
+        tile(row, vpkeys.K_FULL, (&k_full[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_FULL)
+    }
+}
+
+fn build_mini_row(col: usize) {
+    let row: usize = fuiscene.row(col)
+    fuiscene.set_gap(row, 12)
+    spacer(row)
+    play_tile(row)
+    tile(row, vpkeys.K_MINI, (&k_unmini[0 as usize]) as u64, TOOL_SIZE, vpbar.UD_WINDOW)
+    spacer(row)
+}
+
+fn notice_line(col: usize) {
+    if vpplay.failed() {
+        let _e: usize = fuiscene.label_error(col, text_of((&k_error[0 as usize]) as u64))
+    }
+    let note: u64 = vpview.notice()
+    if note != 0 {
+        let _n: usize = fuiscene.label_muted(col, note)
+    }
+}
+
+fn chrome_height() -> u64 {
+    var h: u64 = 0
+    if vpview.mini() {
+        h = fuiscene.sp(MINI_CHROME_H_PT)
+    } else if vpview.bar_visible() {
+        h = fuiscene.sp(CHROME_H_PT)
+    }
+    if vpview.notice() != 0 || vpplay.failed() { h = h + fuiscene.sp(NOTICE_H_PT) }
+    return h
+}
+
+fn build_player(col: usize) {
+    fuiscene.set_gap(col, 6)
+    if vpview.full() {
+        fuiscene.set_pad(col, 0)
+    }
+    build_picture(col, chrome_height())
+    if vpview.mini() {
+        build_mini_row(col)
+    } else if vpview.bar_visible() {
+        build_seek_row(col)
+        build_control_row(col)
+    }
+    notice_line(col)
+}
+
+fn build() {
+    let col: usize = fuiscene.root()
+    if vpplay.loaded() {
+        build_player(col)
+    } else {
+        vphome.build(col)
+    }
+}

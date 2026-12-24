@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Playback state machine of one open file: load, play/pause, seek and frame-by-frame presentation.
+
+profile app
+
+import fuiscene
+import fuiapp
+import libc.clockapi
+import vplay.vpmedia
+import vplay.vpaudio
+import vplay.vpclock
+import vplay.vpkeys
+import vplay.vptrace
+
+export {
+    set_options, load, close, loaded, failed, playing, ended, position_ms, duration_ms,
+    play, pause, toggle, seek_ms, seek_relative, seek_to_permille, tick, shown_count, dropped_count,
+}
+
+const SEEK_STEP_MS: u64 = 10000
+const WALLCHECK_MS: u64 = 500
+const WAIT_SLEEP_MS: u64 = 1
+// A slow repaint (large window) can make one turn longer than a frame. Skipping only one late frame per turn
+// would then never catch up, so a turn keeps skipping for this long.
+const CATCH_UP_MS: u64 = 100
+
+const ST_PAUSED: u64 = 0
+const ST_PLAYING: u64 = 1
+const ST_ENDED: u64 = 2
+
+static mut t_show: [u8; 12] = "vplay: show\0"
+static mut t_drop: [u8; 12] = "vplay: drop\0"
+
+static mut s_state: u64 = 0
+static mut s_loaded: bool = false
+static mut s_failed: bool = false
+static mut s_nosync: bool = false
+static mut s_stall_ms: u64 = 0
+static mut s_pending: bool = false
+static mut s_pending_i: u64 = 0
+static mut s_pending_ms: u64 = 0
+static mut s_video_end: bool = false
+static mut s_wall_at: u64 = 0
+static mut s_shown: u64 = 0
+static mut s_dropped: u64 = 0
+static mut s_cur_ms: u64 = 0
+static mut s_cur_idx: u64 = 0
+
+// Test switches: no drop/wait decisions (-n), and a stall after each frame (-w).
+fn set_options(nosync: bool, stall_ms: u64) {
+    s_nosync = nosync
+    s_stall_ms = stall_ms
+}
+
+fn loaded() -> bool { return s_loaded }
+
+fn failed() -> bool { return s_failed }
+
+fn playing() -> bool { return s_state == ST_PLAYING }
+
+fn ended() -> bool { return s_state == ST_ENDED }
+
+fn position_ms() -> u64 { return s_cur_ms }
+
+fn duration_ms() -> u64 {
+    if !s_loaded { return 0 }
+    return vpmedia.media_duration_ms()
+}
+
+fn shown_count() -> u64 { return s_shown }
+
+fn dropped_count() -> u64 { return s_dropped }
+
+fn set_state(st: u64) {
+    if st == s_state { return }
+    s_state = st
+    vptrace.say_state(st == ST_PLAYING, st == ST_ENDED)
+    fuiscene.refresh()
+}
+
+// The clock is stopped and every per-file counter reset; the shown/dropped totals stay.
+fn close() {
+    if !s_loaded { return }
+    vpclock.clock_stop(s_cur_ms)
+    // The image widget keeps the frame pointer by key; drop it before the decoder frees the frame.
+    fuiscene.image_set(vpkeys.K_IMG, 0, 0, 0)
+    vpmedia.media_close()
+    s_loaded = false
+    s_failed = false
+    s_pending = false
+    s_video_end = false
+    s_cur_ms = 0
+    s_cur_idx = 0
+    s_state = ST_PAUSED
+}
+
+fn load(path: u64) -> bool {
+    close()
+    if !vpmedia.media_open(path) { return false }
+    s_loaded = true
+    vptrace.say_open()
+    return true
+}
+
+fn play() {
+    if !s_loaded || s_failed || s_state == ST_PLAYING { return }
+    if s_state == ST_ENDED {
+        seek_ms(0)
+    }
+    vpclock.clock_start(s_cur_ms)
+    set_state(ST_PLAYING)
+}
+
+fn pause() {
+    if s_state != ST_PLAYING { return }
+    vpclock.clock_stop(s_cur_ms)
+    set_state(ST_PAUSED)
+}
+
+fn toggle() {
+    if s_state == ST_PLAYING { pause() } else { play() }
+}
+
+fn fail() {
+    s_failed = true
+    fuiscene.refresh()
+}
+
+fn show_current() -> u64 {
+    let px: u64 = vpmedia.media_convert()
+    if px != 0 {
+        fuiscene.image_set(vpkeys.K_IMG, px, vpmedia.media_width(), vpmedia.media_height())
+        fuiscene.image_fill(vpkeys.K_IMG)
+    }
+    return px
+}
+
+fn seek_ms(ms: u64) {
+    if !s_loaded || s_failed { return }
+    var target: u64 = ms
+    let dur: u64 = vpmedia.media_duration_ms()
+    if dur > 0 && target >= dur { target = dur - 1 }
+    let idx: u64 = vpmedia.media_index_at(target)
+    s_pending = false
+    s_video_end = false
+    if !vpmedia.media_seek_to(idx) {
+        fail()
+        return
+    }
+    let pts: u64 = vpmedia.media_item_ms(idx)
+    let px: u64 = show_current()
+    s_cur_ms = pts
+    s_cur_idx = idx
+    var hash: u64 = 0
+    if vptrace.on() && px != 0 { hash = vpmedia.media_argb_hash(px) }
+    vptrace.say_seek(ms, idx, hash)
+    if s_state == ST_PLAYING {
+        vpclock.clock_start(pts)
+    } else {
+        vpclock.clock_stop(pts)
+        if s_state == ST_ENDED { s_state = ST_PAUSED }
+    }
+    fuiscene.refresh()
+}
+
+// A dragged seek bar asks often; targets inside the frame already on screen are skipped.
+fn seek_to_permille(permille: u64) {
+    let target: u64 = permille * duration_ms() / 1000
+    if s_loaded && vpmedia.media_index_at(target) != s_cur_idx { seek_ms(target) }
+}
+
+fn seek_relative(forward: bool) {
+    if forward {
+        seek_ms(s_cur_ms + SEEK_STEP_MS)
+    } else if s_cur_ms > SEEK_STEP_MS {
+        seek_ms(s_cur_ms - SEEK_STEP_MS)
+    } else {
+        seek_ms(0)
+    }
+}
+
+fn present(i: u64, pts: u64) {
+    let px: u64 = show_current()
+    if px == 0 { return }
+    s_cur_ms = pts
+    s_cur_idx = i
+    s_shown = s_shown + 1
+    var hash: u64 = 0
+    if vptrace.on() { hash = vpmedia.media_argb_hash(px) }
+    vptrace.say_frame((&t_show[0 as usize]) as u64, i, pts, vpclock.clock_now(), hash)
+}
+
+fn decode_next() {
+    let r: u64 = vpmedia.media_step()
+    if r == vpmedia.STEP_FRAME {
+        s_pending = true
+        s_pending_i = vpmedia.media_cur()
+        s_pending_ms = vpmedia.media_item_ms(s_pending_i)
+    } else if r == vpmedia.STEP_END {
+        s_video_end = true
+    } else if r == vpmedia.STEP_ERROR {
+        s_video_end = true
+        fail()
+    }
+}
+
+// True when the frame was too late and has been skipped.
+fn present_pending() -> bool {
+    let now: u64 = vpclock.clock_now()
+    let d: u64 = vpclock.sync_decide(s_pending_ms, now, s_nosync)
+    if d == vpclock.DECISION_WAIT {
+        clockapi.sleep_ms(WAIT_SLEEP_MS)
+        return false
+    }
+    s_pending = false
+    if d == vpclock.DECISION_DROP {
+        s_dropped = s_dropped + 1
+        vptrace.say_frame((&t_drop[0 as usize]) as u64, s_pending_i, s_pending_ms, now, 0)
+        return true
+    }
+    present(s_pending_i, s_pending_ms)
+    return false
+}
+
+// Feed sound, decode and show what is due; true when a late frame was skipped.
+fn advance() -> bool {
+    vpaudio.audio_feed()
+    if !s_pending && !s_video_end { decode_next() }
+    return s_pending && present_pending()
+}
+
+fn finish_if_done() {
+    if s_video_end && !s_pending && (!vpclock.clock_audio() || vpaudio.audio_done()) {
+        vpclock.clock_stop(s_cur_ms)
+        set_state(ST_ENDED)
+        vptrace.say_audio_stat()
+    }
+}
+
+fn wallcheck() {
+    let now: u64 = fuiapp.now_ms()
+    if !vptrace.on() || !vpclock.clock_audio() || now - s_wall_at < WALLCHECK_MS { return }
+    s_wall_at = now
+    vptrace.say_wallcheck()
+}
+
+// One turn of the main loop: feed sound, decode and show what is due.
+fn tick() {
+    if !s_loaded || s_failed || s_state != ST_PLAYING { return }
+    let started: u64 = fuiapp.now_ms()
+    var late: bool = advance()
+    while late && fuiapp.now_ms() - started < CATCH_UP_MS { late = advance() }
+    finish_if_done()
+    if s_stall_ms > 0 {
+        clockapi.sleep_ms(s_stall_ms)
+    }
+    if s_state == ST_PLAYING { wallcheck() }
+}

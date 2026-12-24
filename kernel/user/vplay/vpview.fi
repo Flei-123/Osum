@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What the window looks like: normal, fullscreen or floating mini window, and when the controls hide.
+
+profile app
+
+import fuiscene
+import fui.ds_tokens
+import fui.ds_tokens_prim
+import fuiapp
+import libc.text
+import msg
+import vplay.vptrace
+
+export { full, mini, bar_visible, toggle_full, toggle_mini, leave, poke, tick, notify, notice }
+
+const MODE_NORMAL: u64 = 0
+const MODE_FULL: u64 = 1
+const MODE_MINI: u64 = 2
+
+const HIDE_AFTER_MS: u64 = 3000
+const NOTICE_MS: u64 = 4000
+const MINI_W_PT: u64 = 320
+const MINI_H_PT: u64 = 220
+const NOTICE_CAP: u64 = 96
+
+static mut s_mode: u64 = 0
+static mut s_bar: bool = true
+static mut s_poke_at: u64 = 0
+static mut s_old_w: u64 = 0
+static mut s_old_h: u64 = 0
+static mut s_old_at: u64 = 0
+static mut s_notice: [u8; 96] = [0 as u8; 96]
+static mut s_notice_until: u64 = 0
+
+fn full() -> bool { return s_mode == MODE_FULL }
+
+fn mini() -> bool { return s_mode == MODE_MINI }
+
+fn bar_visible() -> bool { return s_bar }
+
+// The pending notice line, or 0.
+fn notice() -> u64 {
+    if s_notice_until == 0 { return 0 }
+    return (&s_notice[0 as usize]) as u64
+}
+
+fn notify(message: u64) {
+    var n: u64 = 0
+    let dst: u64 = (&s_notice[0 as usize]) as u64
+    while n + 1 < NOTICE_CAP && __mmio_read8((message + n) as *mut u8) != 0 as u8 {
+        __mmio_write8((dst + n) as *mut u8, __mmio_read8((message + n) as *mut u8))
+        n = n + 1
+    }
+    __mmio_write8((dst + n) as *mut u8, 0 as u8)
+    s_notice_until = fuiapp.now_ms() + NOTICE_MS
+    fuiscene.refresh()
+}
+
+fn say_mode() {
+    var s_full: [u8; 17] = "vplay: view full\0"
+    var s_mini: [u8; 17] = "vplay: view mini\0"
+    var s_norm: [u8; 19] = "vplay: view normal\0"
+    if s_mode == MODE_FULL {
+        vptrace.say_line((&s_full[0 as usize]) as u64)
+    } else if s_mode == MODE_MINI {
+        vptrace.say_line((&s_mini[0 as usize]) as u64)
+    } else {
+        vptrace.say_line((&s_norm[0 as usize]) as u64)
+    }
+}
+
+fn set_bar(on: bool) {
+    if on == s_bar { return }
+    s_bar = on
+    fuiscene.pointer_hidden(!on)
+    var s_on: [u8; 14] = "vplay: bar on\0"
+    var s_off: [u8; 15] = "vplay: bar off\0"
+    if on {
+        vptrace.say_line((&s_on[0 as usize]) as u64)
+    } else {
+        vptrace.say_line((&s_off[0 as usize]) as u64)
+    }
+    fuiscene.refresh()
+}
+
+// The person did something: show the controls and restart the hide timer.
+fn poke() {
+    s_poke_at = fuiapp.now_ms()
+    set_bar(true)
+}
+
+fn set_mode(mode: u64) {
+    s_mode = mode
+    say_mode()
+    poke()
+    fuiscene.refresh()
+}
+
+fn enter_mini() {
+    s_old_w = fuiscene.width()
+    s_old_h = fuiscene.height()
+    s_old_at = fuiscene.window_position()
+    let w: u64 = fuiscene.sp(MINI_W_PT)
+    let h: u64 = fuiscene.sp(MINI_H_PT)
+    if !fuiscene.set_float(true) {
+        var k_denied: [u8; 19] = "vplay.float_denied\0"
+        var t_denied: [u8; 20] = "vplay: float denied\0"
+        vptrace.say_line((&t_denied[0 as usize]) as u64)
+        notify(msg.get((&k_denied[0 as usize]) as u64))
+        return
+    }
+    let _sized: bool = fuiscene.win_size(w, h)
+    let _placed: bool = fuiscene.place_bottom_right(w, h, fuiscene.sp(ds_tokens_prim.space_px(ds_tokens.SP_M) as u64))
+    set_mode(MODE_MINI)
+}
+
+fn leave_mini() {
+    let _lowered: bool = fuiscene.set_float(false)
+    let _sized: bool = fuiscene.win_size(s_old_w, s_old_h)
+    let _moved: bool = fuiscene.window_move(s_old_at)
+    set_mode(MODE_NORMAL)
+}
+
+// Back to the normal window from whatever view is on.
+fn leave() {
+    if s_mode == MODE_FULL {
+        let _off: bool = fuiscene.set_fullscreen(false)
+        set_mode(MODE_NORMAL)
+    } else if s_mode == MODE_MINI {
+        leave_mini()
+    }
+}
+
+fn toggle_full() {
+    if s_mode == MODE_FULL {
+        leave()
+        return
+    }
+    leave()
+    if fuiscene.set_fullscreen(true) { set_mode(MODE_FULL) }
+}
+
+fn toggle_mini() {
+    if s_mode == MODE_MINI {
+        leave()
+        return
+    }
+    leave()
+    enter_mini()
+}
+
+// The window manager's own shortcut also enters and leaves fullscreen.
+fn follow_server() {
+    if s_mode == MODE_MINI { return }
+    let server_full: bool = fuiscene.is_fullscreen()
+    if server_full && s_mode == MODE_NORMAL {
+        set_mode(MODE_FULL)
+    } else if !server_full && s_mode == MODE_FULL {
+        set_mode(MODE_NORMAL)
+    }
+}
+
+fn expire_notice(now: u64) {
+    if s_notice_until != 0 && now >= s_notice_until {
+        s_notice_until = 0
+        fuiscene.refresh()
+    }
+}
+
+// Once per loop turn; the controls only hide in fullscreen while something plays.
+fn tick(now: u64, playing: bool) {
+    follow_server()
+    expire_notice(now)
+    if s_mode != MODE_FULL || !playing || fuiscene.menu_is_open() {
+        set_bar(true)
+    } else if s_bar && now - s_poke_at >= HIDE_AFTER_MS {
+        set_bar(false)
+    }
+}

@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The audio device as /bin/play uses it: one mixer stream, or the whole device with -1.
+
+profile app
+
+import ulib
+import libc.kcall
+import libc.clockapi
+
+const SYS_AUDGET: u64 = 1850
+const SYS_AUDSET: u64 = 1851
+const SYS_AUDWRITE: u64 = 1852
+const SYS_AUDOPEN: u64 = 1853
+const SYS_AUDSEND: u64 = 1854
+const SYS_CLOCK_GETTIME: u64 = 228
+const CLOCK_MONOTONIC: u64 = 1
+
+const A_READY: u64 = 0
+const A_RATE: u64 = 1
+const A_PLAYED: u64 = 5
+const A_UNDERRUNS: u64 = 7
+const A_LATENCY: u64 = 8
+const A_BACKEND: u64 = 15
+const A_WHY: u64 = 16
+const A_REMAIN: u64 = 25
+const A_MIXED: u64 = 31
+const A_CLIPS: u64 = 32
+const A_LOST: u64 = 42
+const A_ZEROED: u64 = 43
+const A_LOCKSPIN: u64 = 47
+const A_MINFILL: u64 = 48
+const A_SYSSOUNDS: u64 = 49
+const A_GAPMAX: u64 = 50
+const A_SYSUS: u64 = 51
+const A_WALLUS: u64 = 52
+const A_CALLS: u64 = 53
+
+const AS_VOLUME: u64 = 0
+const AS_OPEN: u64 = 1
+const AS_DRAIN: u64 = 3
+const AS_STOP: u64 = 4
+const AS_RATE: u64 = 7
+const AS_CLOSE: u64 = 8
+const AS_END: u64 = 9
+const AS_SVOL: u64 = 10
+const AS_PUMP: u64 = 11
+const AS_SOUND: u64 = 12
+const AS_WAITSPACE: u64 = 15
+
+const DRAIN_ROUNDS_MAX: u64 = 2000
+const DRAIN_SLEEP_MS: u64 = 2
+const WAIT_FRAMES_PER_MS: u64 = 16
+
+struct Device {
+    single: bool,
+    stream: u64,
+    sent: u64,
+    waits: u64,
+    wait_us: u64,
+}
+
+fn now_us() -> u64 {
+    var ts: [u64; 2] = [0 as u64; 2]
+    if ulib.bad(ulib.sys(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC, (&ts[0]) as u64, 0)) { return 0 }
+    return ts[0 as usize] *% 1000000 +% (ts[1 as usize] / 1000)
+}
+
+fn get(key: u64) -> u64 { return ulib.sys(SYS_AUDGET, key, 0, 0) }
+
+fn ready() -> bool { return get(A_READY) == 1 }
+
+// False when the device (-1) or all mixer streams are taken.
+fn open(d: *mut Device, rate: u64, single: bool) -> bool {
+    *d = Device { single: single, stream: 0, sent: 0, waits: 0, wait_us: 0 }
+    if single {
+        ulib.sys(SYS_AUDSET, AS_RATE, rate, 0)
+        return !ulib.bad(ulib.sys(SYS_AUDSET, AS_OPEN, 1, 0))
+    }
+    let id: u64 = ulib.sys(SYS_AUDOPEN, rate, 0, 0)
+    if ulib.bad(id) { return false }
+    (*d).stream = id
+    return true
+}
+
+fn set_stream_volume(d: *mut Device, percent: u64) { ulib.sys(SYS_AUDSET, AS_SVOL, ((*d).stream << 8) | percent, 0) }
+
+fn set_master_volume(percent: u64) { ulib.sys(SYS_AUDSET, AS_VOLUME, percent, 0) }
+
+fn click() -> u64 { return ulib.sys(SYS_AUDSET, AS_SOUND, 1, 0) }
+
+fn wait_for_space(d: *mut Device, remaining: u64) {
+    var ms: u64 = remaining / WAIT_FRAMES_PER_MS
+    if ms > 255 { ms = 255 }
+    if ms == 0 { ms = 1 }
+    var who: u64 = (*d).stream + 1
+    if (*d).single { who = 0 }
+    (*d).waits = (*d).waits + 1
+    let t: u64 = now_us()
+    ulib.sys(SYS_AUDSET, AS_WAITSPACE, (who << 8) | ms, 0)
+    (*d).wait_us = (*d).wait_us +% (now_us() -% t)
+}
+
+// Sends `frames` s16 stereo frames at buf; false if the device refuses them.
+fn write(d: *mut Device, buf: u64, frames: u64) -> bool {
+    var done: u64 = 0
+    while done < frames {
+        var got: u64 = 0
+        if (*d).single {
+            got = ulib.sys(SYS_AUDWRITE, buf + done * 4, frames - done, 0)
+        } else {
+            got = kcall.sys4(SYS_AUDSEND, (*d).stream, buf + done * 4, frames - done, 0)
+        }
+        if ulib.bad(got) { return false }
+        done = done + got
+        (*d).sent = (*d).sent + got
+        if got == 0 { wait_for_space(d, frames - done) }
+    }
+    ulib.sys(ulib.SYS_YIELD, 0, 0, 0)
+    return true
+}
+
+// Plays out what is queued; returns the number of polls it took.
+fn drain(d: *mut Device) -> u64 {
+    if (*d).single {
+        ulib.sys(SYS_AUDSET, AS_DRAIN, 0, 0)
+    } else {
+        ulib.sys(SYS_AUDSET, AS_END, (*d).stream, 0)
+    }
+    var rounds: u64 = 0
+    while rounds < DRAIN_ROUNDS_MAX {
+        ulib.sys(SYS_AUDSET, AS_PUMP, 0, 0)
+        rounds = rounds + 1
+        if get(A_REMAIN) == 0 { break }
+        clockapi.sleep_ms(DRAIN_SLEEP_MS)
+    }
+    return rounds
+}
+
+fn close(d: *mut Device) {
+    if (*d).single {
+        ulib.sys(SYS_AUDSET, AS_STOP, 0, 0)
+        ulib.sys(SYS_AUDSET, AS_OPEN, 0, 0)
+    } else {
+        ulib.sys(SYS_AUDSET, AS_CLOSE, (*d).stream, 0)
+    }
+}

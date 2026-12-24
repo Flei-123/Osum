@@ -8,8 +8,9 @@ ROOT=$(pwd)
 
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/userprog.sh
 ULD=kernel/user/user.ld
-BLOCKS=8192
+BLOCKS=16384
 PROGS="sh echo cat ls play"
 
 TMPD=$(mktemp -d)
@@ -45,11 +46,8 @@ bash tools/build-kernel.sh "$TMPD/ks.mb" --gui off > "$TMPD/builds.txt" 2>&1 \
 
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
 for p in $PROGS; do
-    "$FIRNC" -o "$TMPD/$p.o" "kernel/user/$p.fi" > "$TMPD/$p.log" 2>&1 || {
-        bad "$p does not compile"; sed 's/^/        /' "$TMPD/$p.log"; continue; }
-    ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start \
-        -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2> >(grep -vE \
-        'GNU-stack|deprecated|RWX' >&2) || bad "$p does not link"
+    up_build "$FIRNC" "$p" "$TMPD/$p.o" "$TMPD/$p.elf" "$TMPD/crt.o" "$ULD" 0 "$TMPD/$p.log" || {
+        bad "$p does not build"; sed 's/^/        /' "$TMPD/$p.log"; }
 done
 [ -f "$TMPD/play.elf" ] && ok "/bin/play gebaut ($(stat -c%s "$TMPD/play.elf") Oktette)" \
                         || bad "/bin/play missing"
@@ -333,7 +331,7 @@ pl_retry() { # name  befehlszeile  max-aussetzer
     local n=$1 cmd=$2 bound=$3 i rc v
     for i in 1 2 3; do
         rc=$(pl "$n" "$cmd")
-        v=$(pv "$TMPD/$n.txt" 'aussetzer')
+        v=$(pv "$TMPD/$n.txt" 'underruns')
         [ -n "$v" ] && [ "$v" -le "$bound" ] && break
         echo "    retry $i for $n: underruns=$v, host load $(cut -d' ' -f1 /proc/loadavg)" >&2
     done
@@ -342,14 +340,14 @@ pl_retry() { # name  befehlszeile  max-aussetzer
 
 echo "-- WAV, 48000 Hz, stereo --"
 rc=$(pl_retry pwav "/bin/play /ton.wav" 0)
-has "$TMPD/pwav.txt" "art: wav" "/bin/play erkennt die WAV-Datei"
+has "$TMPD/pwav.txt" "kind: wav" "/bin/play erkennt die WAV-Datei"
 num "die Rate, die das Programm meldet" "$(pv "$TMPD/pwav.txt" 'rate')" eq 48000
-num "die Kanaele" "$(pv "$TMPD/pwav.txt" 'kanaele')" eq 2
-num "die Dauer in Millisekunden" "$(pv "$TMPD/pwav.txt" 'dauer')" eq 1000
-num "die Rahmen der Datei" "$(pv "$TMPD/pwav.txt" 'rahmen')" eq 48000
+num "die Kanaele" "$(pv "$TMPD/pwav.txt" 'channels')" eq 2
+num "die Dauer in Millisekunden" "$(pv "$TMPD/pwav.txt" 'duration_ms')" eq 1000
+num "die Rahmen der Datei" "$(pv "$TMPD/pwav.txt" 'frames')" eq 48000
 num "ZUSAGE (g): so viele Rahmen sind wirklich hinausgegangen" \
-    "$(pv "$TMPD/pwav.txt" 'gespielt')" eq 48000
-num "Aussetzer aus Ring 3" "$(pv "$TMPD/pwav.txt" 'aussetzer')" eq 0
+    "$(pv "$TMPD/pwav.txt" 'played')" eq 48000
+num "Aussetzer aus Ring 3" "$(pv "$TMPD/pwav.txt" 'underruns')" eq 0
 python3 tools/hda/wavcheck.py "$TMPD/pwav.wav" --hz 440 --rate 48000 > "$TMPD/pwav.chk" 2>&1
 sed 's/^/    /' "$TMPD/pwav.chk"
 gp=$(grep -oE 'gaps=[0-9]+' "$TMPD/pwav.chk" | grep -oE '[0-9]+$')
@@ -360,15 +358,15 @@ num "und die Spitze liegt bei 440 Hz" "${pp:-0}" eq 440
 echo "-- WAV, 44100 Hz: the rate is negotiated --"
 rc=$(pl_retry p44 "/bin/play /ton44.wav" 0)
 num "die Datei meldet 44100 Hz" "$(pv "$TMPD/p44.txt" 'rate')" eq 44100
-num "und das Geraet wird darauf gestellt" "$(pv "$TMPD/p44.txt" 'geraetrate')" eq 44100
-num "gespielte Rahmen" "$(pv "$TMPD/p44.txt" 'gespielt')" eq 44100
-num "Aussetzer" "$(pv "$TMPD/p44.txt" 'aussetzer')" eq 0
+num "und das Geraet wird darauf gestellt" "$(pv "$TMPD/p44.txt" 'device_rate')" eq 44100
+num "gespielte Rahmen" "$(pv "$TMPD/p44.txt" 'played')" eq 44100
+num "Aussetzer" "$(pv "$TMPD/p44.txt" 'underruns')" eq 0
 
 echo "-- one channel becomes two --"
 rc=$(pl pmono "/bin/play /mono.wav")
-num "die Datei hat EINEN Kanal" "$(pv "$TMPD/pmono.txt" 'kanaele')" eq 1
+num "die Datei hat EINEN Kanal" "$(pv "$TMPD/pmono.txt" 'channels')" eq 1
 num "und es gehen trotzdem 48000 Rahmen hinaus" \
-    "$(pv "$TMPD/pmono.txt" 'gespielt')" eq 48000
+    "$(pv "$TMPD/pmono.txt" 'played')" eq 48000
 python3 tools/hda/wavcheck.py "$TMPD/pmono.wav" --hz 440 --rate 48000 > "$TMPD/pmono.chk" 2>&1
 gm2=$(grep -oE 'gaps=[0-9]+' "$TMPD/pmono.chk" | grep -oE '[0-9]+$')
 num "ohne Luecken" "${gm2:-999}" eq 0
@@ -376,20 +374,20 @@ num "ohne Luecken" "${gm2:-999}" eq 0
 if [ $MP3DA = 1 ]; then
 echo "-- MP3, through the decoder from round DEMUX --"
 rc=$(pl_retry pmp3 "/bin/play /ton.mp3" 2)
-has "$TMPD/pmp3.txt" "art: mp3" "/bin/play erkennt die MP3-Datei"
+has "$TMPD/pmp3.txt" "kind: mp3" "/bin/play erkennt die MP3-Datei"
 mr=$(pv "$TMPD/pmp3.txt" 'rate')
 num "ZUSAGE (g): die Rate, die der DEKODIERER meldet" "${mr:-0}" eq 48000
-md=$(pv "$TMPD/pmp3.txt" 'dauer')
+md=$(pv "$TMPD/pmp3.txt" 'duration_ms')
 echo "    der Dekodierer meldet $md ms"
 num "ZUSAGE (g): die Dauer liegt bei einer Sekunde (+-60 ms Ein-/Ausschwingen)" \
     "${md:-0}" ge 940
 num "und nicht darueber" "${md:-99999}" le 1120
-mg=$(pv "$TMPD/pmp3.txt" 'gespielt')
+mg=$(pv "$TMPD/pmp3.txt" 'played')
 echo "    wirklich hinausgegangen: $mg Rahmen"
 num "ZUSAGE (g): gespielte Rahmen = gemeldete Dauer * 48 (untere Grenze)" \
     "${mg:-0}" ge $(( ${md:-0} * 48 - 1152 ))
 num "ZUSAGE (g): und obere Grenze" "${mg:-0}" le $(( ${md:-0} * 48 + 1152 ))
-num "ZUSAGE (g): Aussetzer bei MP3 aus Ring 3" "$(pv "$TMPD/pmp3.txt" 'aussetzer')" le 2
+num "ZUSAGE (g): Aussetzer bei MP3 aus Ring 3" "$(pv "$TMPD/pmp3.txt" 'underruns')" le 2
 python3 tools/hda/wavcheck.py "$TMPD/pmp3.wav" --hz 440 --rate 48000 > "$TMPD/pmp3.chk" 2>&1
 sed 's/^/    /' "$TMPD/pmp3.chk"
 gq=$(grep -oE 'gaps=[0-9]+' "$TMPD/pmp3.chk" | grep -oE '[0-9]+$')
@@ -407,9 +405,9 @@ fi
 
 echo "== 10. TWO PROGRAMS AT THE SAME TIME, from ring 3 =="
 rc=$(pl zwei "/bin/play /ton.wav & /bin/play /ton44.wav")
-n2=$(grep -ca 'strom:' "$TMPD/zwei.txt" || true)
+n2=$(grep -ca 'stream:' "$TMPD/zwei.txt" || true)
 num "zwei Abspieler haben je einen Strom bekommen" "${n2:-0}" ge 1
-hasnot "$TMPD/zwei.txt" "Gerät ist belegt" "keiner der beiden wurde abgewiesen"
+hasnot "$TMPD/zwei.txt" "device is busy" "keiner der beiden wurde abgewiesen"
 
 echo "== 11. the numbers of the round =="
 echo "    Zeilen je Datei:"
