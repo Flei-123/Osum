@@ -69,6 +69,7 @@ mkdir -p "$OUT"
 . "$ROOT/tools/lib/lock.sh" && osum_sperre "$OUT"
 export OUT
 . "$ROOT/tools/lib/firnenv.sh"
+. "$ROOT/tools/bootloader/lib.sh"
 PORT=${OSU_PORT:-$(( 18000 + ($$ % 900) ))}
 NETZ="nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0"
 export OSUM_CPU=${OSUM_CPU:-SandyBridge}   # no AVX2 for /bin/fetch (docs/OTA.md)
@@ -855,15 +856,16 @@ fi
 
 if want 21; then
 echo "== 21. loader switch: three EFI paths, honest status, apply refused without osboot files =="
+# A loader that knows the probation protocol is never overwritten unproven (tools/loaderupdate),
+# so the old install of this section needs one that does not.
+bash tools/bootloader/build-ref.sh "$OSB_PRE_PROBATION_REF" "$OUT/old-loader.efi" > "$OUT/old-loader.log" 2>&1 \
+    || bad "old osboot build"
 old_loader_disk() {
     fresh_disk
-    esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/old-loader.efi"
     LDR_OLD=$(sha256sum "$OUT/old-loader.efi" | cut -d' ' -f1)
     LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
     mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
-    esp_put "$OUT/old-loader.efi" EFI/limine/BOOTX64.EFI
-    esp_put "$OUT/old-loader.efi" EFI/xoffi/BOOTX64.EFI
-    esp_put "$OUT/old-loader.efi" EFI/orientos/BOOTX64.EFI
+    for d in BOOT limine xoffi orientos; do esp_put "$OUT/old-loader.efi" "EFI/$d/BOOTX64.EFI"; done
 }
 old_loader_disk
 gleich "fixture: EFI/BOOT is the old loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_OLD"

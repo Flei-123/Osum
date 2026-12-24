@@ -177,7 +177,7 @@ grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term shasum noise \
-orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snip osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd zenity"}
+orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snip osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd zenity portald"}
 PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$([ "$UNIVERSAL" = 1 ] && echo universal || echo "$IMAGE_PROFILE")")}
 for preset_ in $PRESET_PACKAGES; do
     case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac
@@ -1076,6 +1076,13 @@ python3 -I tools/licenses/notices.py image "$LICENSE_PROFILE" "$OUT/licenses" "$
     || fehler "image contains a file without a licence entry (licenses/registry.txt)"
 mapfile -t LICENSE_SPECS < "$OUT/licenses/specs.txt"
 ARGS+=("${LICENSE_SPECS[@]}")
+# Foreign files for a local probe (tools/appdesktop): they carry no licence entry, so only an image that is never
+# published may take them.
+if [ -n "${USBIMG_PROBE_SPECFILE:-}" ]; then
+    [ "$IMAGE_PROFILE" = test ] || fehler "USBIMG_PROBE_SPECFILE is only allowed with IMAGE_PROFILE=test"
+    mapfile -t PROBE_LINES < "$USBIMG_PROBE_SPECFILE"
+    ARGS+=("${PROBE_LINES[@]}")
+fi
 ph pre-mkfs
 if [ -z "${FS_BLOCKS_SET:-}" ] && [ "${ROOT_SLIM:-0}" != 1 ] && [ "${FS_AUTO:-1}" = 1 ]; then
     ARGS[2]=$(python3 -I tools/usbimg/fssize.py "${FS_FREE_MIB:-6}" "$FS_INODES" "${ARGS[@]:3}")
@@ -1130,7 +1137,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /bin/deskicons /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/devmgr /apps/devmgr.osp/start /apps/devmgr.osp/INFO /usr/share/appreg/devmgr/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol /bin/snip /apps/snip.osp/start /apps/snip.osp/INFO /usr/share/appreg/snip/symbol \
 /users/$KONTO/ /users/$KONTO/config/"
 [ -f "$OUT/autologin" ] && PFLICHT="$PFLICHT /etc/autologin"
-PFLICHT="$PFLICHT $PRESET_REQUIRED /bin/dialogd /bin/zenity /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
+PFLICHT="$PFLICHT $PRESET_REQUIRED /bin/dialogd /bin/zenity /bin/portald /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
 [ "$DEVTOOLS" = 1 ] && [ "$IMAGE_PROFILE" = test ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
 preset_has jarvismini && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink"
 preset_has jarvisd && PFLICHT="$PFLICHT /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /apps/jarvisd.osp/bin/bridgegui /apps/jarvisd.osp/start /apps/jarvisd.osp/INITTAB /etc/jarvis/permissions.conf"

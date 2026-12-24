@@ -8,7 +8,8 @@ export FIRNLIB="$PWD/lib"
 . tools/lib/brand-env.sh
 . tools/lib/firnenv.sh
 . tools/bootentry/lib.sh
-OLD_REF=${OLD_REF:-c25572acb}
+. tools/bootloader/lib.sh
+OLD_REF=${OLD_REF:-$OSB_PRE_PROBATION_REF}
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }

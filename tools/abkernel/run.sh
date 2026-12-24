@@ -172,9 +172,7 @@ eq "healthy trial: slot per boot" "$seq" "BBB"
 
 echo
 echo "== 8. counter-proof: osboot before the menu fix =="
-mkdir -p "$OUT/premenu" && cp -r boot "$OUT/premenu/boot"
-for f in main menu; do git show 791552479:boot/uefi/$f.fi > "$OUT/premenu/boot/uefi/$f.fi"; done
-bash tools/bootloader/build.sh "$OUT/premenu.efi" "$OUT/premenu" > "$OUT/build-premenu.txt" 2>&1 && ok "pre-fix osboot built" || bad "pre-fix osboot build"
+bash tools/bootloader/build-ref.sh 791552479 "$OUT/premenu.efi" > "$OUT/build-premenu.txt" 2>&1 && ok "pre-fix osboot built" || bad "pre-fix osboot build"
 D="$OUT/d8.img"
 make_disk "$D" "$OUT/premenu.efi" hang 2 shown
 eq "boots 1..4 (never falls back)" "$(cycles "$D" p 4)" "BBBB"
