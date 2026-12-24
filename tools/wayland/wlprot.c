@@ -378,6 +378,8 @@ static void activation_steps(void)
     /* A minimised window gets no frame callbacks: that is how a client can tell whether it came back. */
     xdg_toplevel_set_minimized(toplevel);
     wl_display_roundtrip(display);
+    /* The window counts as hidden only once the minimise animation is over. */
+    pump(NULL, 1500);
     frames_done = 0;
     wl_callback_add_listener(wl_surface_frame(surface), &frame_l, NULL);
     wl_surface_commit(surface);
