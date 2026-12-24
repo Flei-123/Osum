@@ -1,7 +1,8 @@
 import mem
 import ctx
+import bootanim.spinner
 
-export { set_logo, paint, hide, step, active, spinner_permille }
+export { set_logo, paint, repaint, hide, step, active, spinner_permille, spinner_center_y }
 
 const LOGO_MAGIC_V1: u64 = 0x314C424F
 const LOGO_MAGIC_V2: u64 = 0x324C424F
@@ -11,20 +12,9 @@ const REF_HEIGHT: u64 = 1080
 const LOGO_REF_SIZE: u64 = 176
 const GAP_REF: u64 = 48
 const SPIN_BOX_REF: u64 = 40
-const SPIN_HALF_REF: u64 = 16
-const DOT_RADIUS_REF: u64 = 3
-const SUBPIXEL: u64 = 16
-const SAMPLE_STEP: u64 = 4
-const SAMPLE_OFFSET: u64 = 2
-const SAMPLE_COUNT: u64 = 16
 const AREA_ONE: u64 = 256
 const AREA_SHIFT: u64 = 8
-const DOT_COUNT: u64 = 8
 const PERMILLE: u64 = 1000
-const LEVEL_MAX: u64 = 255
-const LEVEL_STEP: u64 = 30
-const DOT_X: u64 = 0x050005101B201B10
-const DOT_Y: u64 = 0x05101B201B100500
 
 fn min64(a: u64, b: u64) -> u64 {
     if a < b {
@@ -40,19 +30,8 @@ fn max64(a: u64, b: u64) -> u64 {
     return b
 }
 
-fn abs_diff(a: u64, b: u64) -> u64 {
-    if a >= b {
-        return a - b
-    }
-    return b - a
-}
-
 fn unit(c: u64, n: u64) -> u64 {
     return max64(1, n * mem.get64(c + ctx.C_SH) / REF_HEIGHT)
-}
-
-fn unit_sub(c: u64, n: u64) -> u64 {
-    return n * mem.get64(c + ctx.C_SH) * SUBPIXEL / REF_HEIGHT
 }
 
 fn pack(c: u64, r: u64, g: u64, b: u64) -> u64 {
@@ -218,38 +197,18 @@ fn draw_logo(c: u64) {
     }
 }
 
-fn dot_coverage(px: u64, py: u64, cx: u64, cy: u64, r: u64) -> u64 {
-    var hit: u64 = 0
-    var sy: u64 = 0
-    while sy < 4 {
-        let y: u64 = py * SUBPIXEL + SAMPLE_OFFSET + sy * SAMPLE_STEP
-        var sx: u64 = 0
-        while sx < 4 {
-            let x: u64 = px * SUBPIXEL + SAMPLE_OFFSET + sx * SAMPLE_STEP
-            let ddx: u64 = abs_diff(x, cx)
-            let ddy: u64 = abs_diff(y, cy)
-            if ddx * ddx + ddy * ddy <= r * r {
-                hit = hit + 1
-            }
-            sx = sx + 1
-        }
-        sy = sy + 1
-    }
-    return hit
-}
-
 fn draw_dot(c: u64, cx: u64, cy: u64, r: u64, level: u64) {
-    let x0: u64 = (cx - r) / SUBPIXEL
-    let x1: u64 = (cx + r) / SUBPIXEL + 1
-    let y0: u64 = (cy - r) / SUBPIXEL
-    let y1: u64 = (cy + r) / SUBPIXEL + 1
+    let x0: u64 = (cx - r) / spinner.SUBPIXEL
+    let x1: u64 = (cx + r) / spinner.SUBPIXEL + 1
+    let y0: u64 = (cy - r) / spinner.SUBPIXEL
+    let y1: u64 = (cy + r) / spinner.SUBPIXEL + 1
     var py: u64 = y0
     while py <= y1 {
         var px: u64 = x0
         while px <= x1 {
-            let hit: u64 = dot_coverage(px, py, cx, cy, r)
+            let hit: u64 = spinner.coverage(px, py, cx, cy, r)
             if hit != 0 {
-                let v: u64 = level * hit / SAMPLE_COUNT
+                let v: u64 = spinner.pixel_value(level, hit)
                 put(c, px, py, pack(c, v, v, v))
             }
             px = px + 1
@@ -259,16 +218,13 @@ fn draw_dot(c: u64, cx: u64, cy: u64, r: u64, level: u64) {
 }
 
 fn draw_spinner(c: u64, head: u64) {
-    let cx: u64 = mem.get64(c + ctx.C_SW) * SUBPIXEL / 2
-    let cy: u64 = spinner_center_y(c) * SUBPIXEL
-    let half: u64 = unit_sub(c, SPIN_HALF_REF)
-    let radius: u64 = unit_sub(c, DOT_RADIUS_REF)
+    let height: u64 = mem.get64(c + ctx.C_SH)
+    let cx: u64 = spinner.center_x16(mem.get64(c + ctx.C_SW))
+    let cy: u64 = spinner_center_y(c) * spinner.SUBPIXEL
     var i: u64 = 0
-    while i < DOT_COUNT {
-        let d: u64 = (head + DOT_COUNT - i) % DOT_COUNT
-        let ox: u64 = cx + unit_sub(c, (DOT_X >> (i * 8)) & 255) - half
-        let oy: u64 = cy + unit_sub(c, (DOT_Y >> (i * 8)) & 255) - half
-        draw_dot(c, ox, oy, radius, LEVEL_MAX - LEVEL_STEP * d)
+    while i < spinner.DOT_COUNT {
+        let level: u64 = spinner.level(spinner.age(head, i))
+        draw_dot(c, spinner.dot_x16(height, cx, i), spinner.dot_y16(height, cy, i), spinner.radius16(height), level)
         i = i + 1
     }
 }
@@ -278,10 +234,15 @@ fn active(c: u64) -> bool {
 }
 
 fn paint(c: u64) {
+    mem.set64(c + ctx.C_FRAME, 0)
+    repaint(c)
+}
+
+// The same picture again after console output drew over it; the spinner keeps its phase for the kernel.
+fn repaint(c: u64) {
     fill_screen(c, 0)
     draw_logo(c)
-    mem.set64(c + ctx.C_FRAME, 0)
-    draw_spinner(c, 0)
+    draw_spinner(c, mem.get64(c + ctx.C_FRAME) % spinner.DOT_COUNT)
     mem.set64(c + ctx.C_SPLASH, 1)
 }
 
@@ -296,5 +257,5 @@ fn hide(c: u64) {
 fn step(c: u64) {
     let f: u64 = mem.get64(c + ctx.C_FRAME) + 1
     mem.set64(c + ctx.C_FRAME, f)
-    draw_spinner(c, f % DOT_COUNT)
+    draw_spinner(c, f % spinner.DOT_COUNT)
 }
