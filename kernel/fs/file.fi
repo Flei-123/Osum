@@ -25,6 +25,7 @@ import arch.arch
 import ipc.handle
 import mm.mmframe
 import mm.pagevec
+import fs.pipes
 import ipc.mqueue
 import fs.evfd
 import fs.fanotify
@@ -33,24 +34,15 @@ import gfx.drm.drmgone
 import drv.video.v4l2.v4l2gone
 
 export {
-    init, init_task, clear_task, inherit_task, inherit_std,
-    next_used_fd,
-    owner, share_table, release_use, high_reset, table_shared, slot_at,
-    fd_of, fd_set, fd_alloc, fd_free, fd_take, FD_RESERVED,
-    open_alloc, open_ref, open_hold, open_put, open_put_fast, open_teardown, open_unref, fd_detach,
-    PUT_MORE, PUT_LAST, PUT_DEFERRED, open_kind, open_ino, open_off,
-    open_set_off, open_flags, open_set_flags, open_used, open_refs,
-    pipe_new, pipe_get, pipe_put, pipe_put_block, pipe_put_span, pipe_get_span, pipe_cap, pipe_room, pipe_bytes, pipe_writers, pipe_ended,
-    pipe_readers, pipe_open_named, pipe_attach, pipe_drop, pipe_owner, pipe_find,
-    pipe_ring, pipe_read_ptr, pipe_write_ptr, pipe_read_run, pipe_write_run, pipe_consume, pipe_produce,
-    K_FREE, K_FILE, K_DIR, K_CONIN, K_CONOUT, K_PIPER, K_PIPEW, K_FB,
-    K_TTY, K_SOCK, K_VFILE, K_VDIR, K_USOCK, K_SHM, K_DRM, K_SYNC, K_V4L, K_EVDEV, K_UINPUT, K_HIDRAW, is_input_kind,
-    K_EVENT, K_TIMER, K_SIGFD, K_EPOLL, K_INOTIFY, K_NETLINK, K_PIDFD, K_MQUEUE, K_FANOTIFY,
-    inotify_live, open_x1, open_set_x1, open_x2, open_set_x2, open_addr, of_at, OF_OFF, OF_BYTES, OF_KIND, OF_INO, OF_FLAGS, OF_MNT,
-    open_mnt, open_set_mnt, open_settle, open_owner, open_set_owner,
-    fd_handle, fd_rights, fd_may, fd_arg, fd_check, fd_set_rights, fd_pass,
-    rights_of_open,
-    MAX_FD, MAX_OPEN, MAX_PIPES, PIPE_CAP, CON_IN, CON_OUT, CON_ERR, open_count, open_cap, fd_limit
+    init, init_task, clear_task, inherit_task, inherit_std, next_used_fd, owner, share_table, release_use, high_reset, table_shared,
+    slot_at, fd_of, fd_set, fd_alloc, fd_free, fd_take, FD_RESERVED, open_alloc, open_ref, open_hold, open_put, open_put_fast,
+    open_teardown, open_unref, fd_detach, PUT_MORE, PUT_LAST, PUT_DEFERRED, open_kind, open_ino, open_off, open_set_off, open_flags,
+    open_set_flags, open_used, open_refs, K_FREE, K_FILE, K_DIR, K_CONIN, K_CONOUT, K_PIPER, K_PIPEW, K_FB, K_TTY, K_SOCK, K_VFILE,
+    K_VDIR, K_USOCK, K_SHM, K_DRM, K_SYNC, K_V4L, K_EVDEV, K_UINPUT, K_HIDRAW, is_input_kind, K_EVENT, K_TIMER, K_SIGFD, K_EPOLL,
+    K_INOTIFY, K_NETLINK, K_PIDFD, K_MQUEUE, K_FANOTIFY, inotify_live, open_x1, open_set_x1, open_x2, open_set_x2, open_addr, of_at,
+    OF_OFF, OF_BYTES, OF_KIND, OF_INO, OF_FLAGS, OF_MNT, open_mnt, open_set_mnt, open_settle, open_owner, open_set_owner, fd_handle,
+    fd_rights, fd_may, fd_arg, fd_check, fd_set_rights, fd_pass, rights_of_open, MAX_FD, MAX_OPEN, CON_IN, CON_OUT, CON_ERR,
+    open_count, open_cap, fd_limit
 }
 
 const OF_BYTES: u64 = 64
@@ -119,21 +111,6 @@ const O_WRONLY: u64 = 1
 const MAX_FD: u64 = ksproc.MAX_FD
 const FD_RESERVED: u64 = 0xFFFFFFFF00000000
 
-const MAX_PIPES: u64 = 512
-const PIPE_FIRST_TINY: u64 = 64
-const PIPE_TINY_CAP: u64 = 4096
-const PIPE_CAP: u64 = 65536
-const PIPE_BIG: u64 = 8
-const PIPE_SMALL_CAP: u64 = 8192
-const PIPE_SMALL_OFF: u64 = 524288
-const PH_BYTES: u64 = 64
-const PH_READ: u64 = 0
-const PH_WRITE: u64 = 8
-const PH_READERS: u64 = 16
-const PH_WRITERS: u64 = 24
-const PH_USED: u64 = 32
-const PH_INO: u64 = 40
-
 // Entries of the table that exist. Nothing at or above this index may be read.
 static mut open_top: u64 = 0
 
@@ -149,13 +126,6 @@ fn open_grow(state: u64) -> bool {
 
 fn of_at(i: u64) -> u64 {
     return kswin.rel(kswin.OFILE + i * OF_BYTES)
-}
-
-fn ph_at(i: u64) -> u64 {
-    if i >= PIPE_FIRST_TINY {
-        return ksfs.PIPEHDR2_OFF + (i - PIPE_FIRST_TINY) * PH_BYTES
-    }
-    return ksfs.PIPEHDR_OFF + i * PH_BYTES
 }
 
 fn init(state: u64) {
@@ -752,13 +722,13 @@ fn open_teardown(state: u64, i: u64) {
     let kind: u64 = kstate.get(state, of_at(i) + OF_KIND)
     let p: u64 = kstate.get(state, of_at(i) + OF_INO)
     if kind == K_PIPER {
-        if pipe_owner(state, p) != 0 && (open_flags(state, i) & 3) == 2 {
-            pipe_drop(state, p, false)
+        if pipes.owner(state, p) != 0 && (open_flags(state, i) & 3) == 2 {
+            pipes.drop(state, p, false)
         }
-        pipe_drop(state, p, true)
+        pipes.drop(state, p, true)
     }
     if kind == K_PIPEW {
-        pipe_drop(state, p, false)
+        pipes.drop(state, p, false)
     }
     if kind == K_MQUEUE {
         mqueue.drop(state, p, i)
@@ -928,276 +898,3 @@ fn open_set_owner(state: u64, i: u64, owner: u64) {
     kstate.set(state, of_at(i) + OF_FLAGS, low | ((owner & FLAGS_MASK) << OWNER_SHIFT))
 }
 
-fn pipe_new(state: u64) -> u64 {
-    let lf: u64 = fdlock.enter(state)
-    let p: u64 = pipe_new_held(state)
-    fdlock.leave(state, lf)
-    return p
-}
-
-fn pipe_new_held(state: u64) -> u64 {
-    var i: u64 = 0
-    while i < MAX_PIPES {
-        if kstate.get(state, ph_at(i) + PH_USED) == 0 {
-            kstate.set(state, ph_at(i) + PH_USED, 1)
-            kstate.set(state, ph_at(i) + PH_READ, 0)
-            kstate.set(state, ph_at(i) + PH_WRITE, 0)
-            kstate.set(state, ph_at(i) + PH_READERS, 1)
-            kstate.set(state, ph_at(i) + PH_WRITERS, 1)
-            kstate.set(state, ph_at(i) + PH_INO, 0)
-            kstate.add(state, ksfs.PIPES, 1)
-            return i
-        }
-        i = i + 1
-    }
-    return MAX_PIPES
-}
-
-fn pipe_find(state: u64, ino: u64) -> u64 {
-    var i: u64 = 0
-    while i < MAX_PIPES {
-        if kstate.get(state, ph_at(i) + PH_USED) != 0 && kstate.get(state, ph_at(i) + PH_INO) == ino {
-            return i
-        }
-        i = i + 1
-    }
-    return MAX_PIPES
-}
-
-fn pipe_open_named(state: u64, ino: u64) -> u64 {
-    let found: u64 = pipe_find(state, ino)
-    if found < MAX_PIPES {
-        return found
-    }
-    let i: u64 = pipe_new(state)
-    if i >= MAX_PIPES {
-        return MAX_PIPES
-    }
-    kstate.set(state, ph_at(i) + PH_READERS, 0)
-    kstate.set(state, ph_at(i) + PH_WRITERS, 0)
-    kstate.set(state, ph_at(i) + PH_INO, ino)
-    return i
-}
-
-fn pipe_owner(state: u64, i: u64) -> u64 {
-    if i >= MAX_PIPES {
-        return 0
-    }
-    return kstate.get(state, ph_at(i) + PH_INO)
-}
-
-fn pipe_attach(state: u64, i: u64, reader: bool) {
-    if i >= MAX_PIPES {
-        return
-    }
-    if reader {
-        kstate.add(state, ph_at(i) + PH_READERS, 1)
-    } else {
-        kstate.add(state, ph_at(i) + PH_WRITERS, 1)
-    }
-}
-
-fn pipe_drop(state: u64, i: u64, reader: bool) {
-    if i >= MAX_PIPES {
-        return
-    }
-    let lf: u64 = fdlock.enter(state)
-    if reader {
-        let r: u64 = kstate.get(state, ph_at(i) + PH_READERS)
-        if r > 0 {
-            kstate.set(state, ph_at(i) + PH_READERS, r - 1)
-        }
-    } else {
-        let w: u64 = kstate.get(state, ph_at(i) + PH_WRITERS)
-        if w > 0 {
-            kstate.set(state, ph_at(i) + PH_WRITERS, w - 1)
-        }
-    }
-    let rd: u64 = kstate.get(state, ph_at(i) + PH_READERS)
-    let wr: u64 = kstate.get(state, ph_at(i) + PH_WRITERS)
-    if rd == 0 && wr == 0 {
-        kstate.set(state, ph_at(i) + PH_USED, 0)
-    }
-    fdlock.leave(state, lf)
-    sched.poll_kick(state)
-}
-
-fn pipe_bytes(state: u64, i: u64) -> u64 {
-    if i >= MAX_PIPES {
-        return 0
-    }
-    let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
-    let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
-    return w - r
-}
-
-fn pipe_cap(i: u64) -> u64 {
-    if i < PIPE_BIG {
-        return PIPE_CAP
-    }
-    if i >= PIPE_FIRST_TINY {
-        return PIPE_TINY_CAP
-    }
-    return PIPE_SMALL_CAP
-}
-
-fn pipe_base(i: u64) -> u64 {
-    if i < PIPE_BIG {
-        return i * PIPE_CAP
-    }
-    if i >= PIPE_FIRST_TINY {
-        return ksfs.PIPEBUF2_OFF - ksfs.PIPEBUF_OFF + (i - PIPE_FIRST_TINY) * PIPE_TINY_CAP
-    }
-    return PIPE_SMALL_OFF + (i - PIPE_BIG) * PIPE_SMALL_CAP
-}
-
-fn pipe_room(state: u64, i: u64) -> u64 {
-    return pipe_cap(i) - pipe_bytes(state, i)
-}
-
-fn pipe_writers(state: u64, i: u64) -> u64 {
-    if i >= MAX_PIPES {
-        return 0
-    }
-    return kstate.get(state, ph_at(i) + PH_WRITERS)
-}
-
-// Writers first: the last one stores its bytes before it closes, so this order cannot miss them.
-fn pipe_ended(state: u64, i: u64) -> bool {
-    return pipe_writers(state, i) == 0 && pipe_bytes(state, i) == 0
-}
-
-fn pipe_readers(state: u64, i: u64) -> u64 {
-    if i >= MAX_PIPES {
-        return 0
-    }
-    return kstate.get(state, ph_at(i) + PH_READERS)
-}
-
-fn pipe_put(state: u64, i: u64, v: u64) -> bool {
-    let lf: u64 = fqlock.enter(state)
-    var done: bool = false
-    if pipe_room(state, i) != 0 {
-        let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
-        let at: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i) + (w % pipe_cap(i))
-        kstate.set8(at, v as u8)
-        kstate.set(state, ph_at(i) + PH_WRITE, w + 1)
-        done = true
-    }
-    fqlock.leave(state, lf)
-    return done
-}
-
-fn pipe_put_block(state: u64, i: u64, src: u64, len: u64) -> bool {
-    let lf: u64 = fqlock.enter(state)
-    var done: bool = false
-    if pipe_room(state, i) >= len {
-        pipe_ring_in(state, i, src, len)
-        done = true
-    }
-    fqlock.leave(state, lf)
-    return done
-}
-
-fn pipe_ring_in(state: u64, i: u64, src: u64, len: u64) {
-    let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
-    let base: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i)
-    let cap: u64 = pipe_cap(i)
-    let at: u64 = w % cap
-    var first: u64 = cap - at
-    if first > len {
-        first = len
-    }
-    arch.copy_octets(base + at, src, first)
-    if first < len {
-        arch.copy_octets(base, src + first, len - first)
-    }
-    kstate.set(state, ph_at(i) + PH_WRITE, w + len)
-}
-
-fn pipe_put_span(state: u64, i: u64, src: u64, len: u64) -> u64 {
-    let lf: u64 = fqlock.enter(state)
-    var n: u64 = pipe_room(state, i)
-    if n > len {
-        n = len
-    }
-    if n != 0 {
-        pipe_ring_in(state, i, src, n)
-    }
-    fqlock.leave(state, lf)
-    return n
-}
-
-fn pipe_get_span(state: u64, i: u64, dst: u64, len: u64) -> u64 {
-    let lf: u64 = fqlock.enter(state)
-    var n: u64 = pipe_bytes(state, i)
-    if n > len {
-        n = len
-    }
-    if n != 0 {
-        let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
-        let base: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i)
-        let cap: u64 = pipe_cap(i)
-        let at: u64 = r % cap
-        var first: u64 = cap - at
-        if first > n {
-            first = n
-        }
-        arch.copy_octets(dst, base + at, first)
-        if first < n {
-            arch.copy_octets(dst + first, base, n - first)
-        }
-        kstate.set(state, ph_at(i) + PH_READ, r + n)
-    }
-    fqlock.leave(state, lf)
-    return n
-}
-
-fn pipe_ring(state: u64, i: u64) -> u64 {
-    return state + ksfs.PIPEBUF_OFF + pipe_base(i)
-}
-
-fn pipe_read_ptr(state: u64, i: u64) -> u64 {
-    return pipe_ring(state, i) + kstate.get(state, ph_at(i) + PH_READ) % pipe_cap(i)
-}
-
-fn pipe_write_ptr(state: u64, i: u64) -> u64 {
-    return pipe_ring(state, i) + kstate.get(state, ph_at(i) + PH_WRITE) % pipe_cap(i)
-}
-
-fn pipe_read_run(state: u64, i: u64, n: u64) -> u64 {
-    let run: u64 = pipe_cap(i) - kstate.get(state, ph_at(i) + PH_READ) % pipe_cap(i)
-    if run < n {
-        return run
-    }
-    return n
-}
-
-fn pipe_write_run(state: u64, i: u64, n: u64) -> u64 {
-    let run: u64 = pipe_cap(i) - kstate.get(state, ph_at(i) + PH_WRITE) % pipe_cap(i)
-    if run < n {
-        return run
-    }
-    return n
-}
-
-fn pipe_consume(state: u64, i: u64, n: u64) {
-    kstate.add(state, ph_at(i) + PH_READ, n)
-}
-
-fn pipe_produce(state: u64, i: u64, n: u64) {
-    kstate.add(state, ph_at(i) + PH_WRITE, n)
-}
-
-fn pipe_get(state: u64, i: u64) -> u64 {
-    let lf: u64 = fqlock.enter(state)
-    var v: u64 = 256
-    if pipe_bytes(state, i) != 0 {
-        let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
-        let at: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i) + (r % pipe_cap(i))
-        v = kstate.get8(at)
-        kstate.set(state, ph_at(i) + PH_READ, r + 1)
-    }
-    fqlock.leave(state, lf)
-    return v
-}

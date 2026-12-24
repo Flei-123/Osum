@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Pipes and FIFOs: a header per pipe and a byte ring, both in the kernel window. A ring owns 1 MiB of addresses and has memory
+// for its capacity only; the memory stays with the slot and serves the next pipe there.
+
+import arch.arch
+import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.kswin
+import lib.errno
+import mm.kwindow
+import sched.sched
+import sync.fdlock
+import sync.fqlock
+
+export {
+    MAX_PIPES, DEFAULT_CAP, MAX_CAP, new, get, put, put_block, put_span, get_span, cap, resize, room, bytes, writers, ended,
+    readers, open_named, attach, drop, owner, find, ring, read_ptr, write_ptr, read_run, write_run, consume, produce
+}
+
+const PAGE: u64 = 4096
+const MAX_PIPES: u64 = 4096
+const DEFAULT_CAP: u64 = 65536 // Linux's default
+const MAX_CAP: u64 = 0x100000 // /proc/sys/fs/pipe-max-size; also the address stride of the rings
+// Like Linux beyond its soft page limit: only so many pipes start big, the rest with one page, so pipes cannot eat the machine.
+const BIG_PIPES: u64 = 256
+
+const PH_BYTES: u64 = 64
+const PH_STEP: u64 = 64
+const PH_READ: u64 = 0
+const PH_WRITE: u64 = 8
+const PH_READERS: u64 = 16
+const PH_WRITERS: u64 = 24
+const PH_USED: u64 = 32
+const PH_INO: u64 = 40
+const PH_CAP: u64 = 48
+
+// Headers below this index exist.
+static mut top: u64 = 0
+
+fn ph_at(i: u64) -> u64 {
+    return kswin.rel(kswin.PIPEHDR + i * PH_BYTES)
+}
+
+fn get_h(state: u64, i: u64, field: u64) -> u64 {
+    return kstate.get(state, ph_at(i) + field)
+}
+
+fn set_h(state: u64, i: u64, field: u64, v: u64) {
+    kstate.set(state, ph_at(i) + field, v)
+}
+
+fn grow(state: u64) -> bool {
+    let old: u64 = top
+    top = kwindow.grow_table(state, kswin.PIPEHDR, PH_BYTES, old, PH_STEP, MAX_PIPES)
+    return top != old
+}
+
+fn ring_va(i: u64) -> u64 {
+    return kswin.PIPERING + i * MAX_CAP
+}
+
+fn ring(state: u64, i: u64) -> u64 {
+    return ring_va(i)
+}
+
+fn cap(state: u64, i: u64) -> u64 {
+    return get_h(state, i, PH_CAP)
+}
+
+// F_SETPIPE_SZ: the new capacity (pages, a power of two) or -errno. Positions count modulo the capacity, so it changes only
+// while the pipe is empty (Linux also allows it when the content fits).
+fn resize(state: u64, i: u64, want: u64) -> u64 {
+    if want > MAX_CAP {
+        return errno.neg(errno.E_PERM)
+    }
+    var size: u64 = PAGE
+    while size < want {
+        size = size * 2
+    }
+    if !kwindow.commit(state, ring_va(i), size) {
+        return errno.neg(errno.E_NOMEM)
+    }
+    let lf: u64 = fqlock.enter(state)
+    var r: u64 = size
+    if bytes(state, i) == 0 {
+        set_h(state, i, PH_CAP, size)
+        set_h(state, i, PH_READ, 0)
+        set_h(state, i, PH_WRITE, 0)
+    } else if size != cap(state, i) {
+        r = errno.neg(errno.E_BUSY)
+    }
+    fqlock.leave(state, lf)
+    return r
+}
+
+fn new(state: u64) -> u64 {
+    let lf: u64 = fdlock.enter(state)
+    let p: u64 = new_held(state)
+    fdlock.leave(state, lf)
+    return p
+}
+
+fn new_held(state: u64) -> u64 {
+    var i: u64 = 0
+    while i < top || grow(state) {
+        if get_h(state, i, PH_USED) == 0 {
+            return open_at(state, i)
+        }
+        i = i + 1
+    }
+    return MAX_PIPES
+}
+
+fn open_at(state: u64, i: u64) -> u64 {
+    var bytes: u64 = DEFAULT_CAP
+    if i >= BIG_PIPES {
+        bytes = PAGE
+    }
+    if !kwindow.commit(state, ring_va(i), bytes) {
+        return MAX_PIPES
+    }
+    set_h(state, i, PH_USED, 1)
+    set_h(state, i, PH_CAP, bytes)
+    set_h(state, i, PH_READ, 0)
+    set_h(state, i, PH_WRITE, 0)
+    set_h(state, i, PH_READERS, 1)
+    set_h(state, i, PH_WRITERS, 1)
+    set_h(state, i, PH_INO, 0)
+    kstate.add(state, ksfs.PIPES, 1)
+    return i
+}
+
+fn find(state: u64, ino: u64) -> u64 {
+    var i: u64 = 0
+    while i < top {
+        if kstate.get(state, ph_at(i) + PH_USED) != 0 && kstate.get(state, ph_at(i) + PH_INO) == ino {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_PIPES
+}
+
+fn open_named(state: u64, ino: u64) -> u64 {
+    let found: u64 = find(state, ino)
+    if found < MAX_PIPES {
+        return found
+    }
+    let i: u64 = new(state)
+    if i >= top {
+        return MAX_PIPES
+    }
+    kstate.set(state, ph_at(i) + PH_READERS, 0)
+    kstate.set(state, ph_at(i) + PH_WRITERS, 0)
+    kstate.set(state, ph_at(i) + PH_INO, ino)
+    return i
+}
+
+fn owner(state: u64, i: u64) -> u64 {
+    if i >= top {
+        return 0
+    }
+    return kstate.get(state, ph_at(i) + PH_INO)
+}
+
+fn attach(state: u64, i: u64, reader: bool) {
+    if i >= top {
+        return
+    }
+    if reader {
+        kstate.add(state, ph_at(i) + PH_READERS, 1)
+    } else {
+        kstate.add(state, ph_at(i) + PH_WRITERS, 1)
+    }
+}
+
+fn drop(state: u64, i: u64, reader: bool) {
+    if i >= top {
+        return
+    }
+    let lf: u64 = fdlock.enter(state)
+    if reader {
+        let r: u64 = kstate.get(state, ph_at(i) + PH_READERS)
+        if r > 0 {
+            kstate.set(state, ph_at(i) + PH_READERS, r - 1)
+        }
+    } else {
+        let w: u64 = kstate.get(state, ph_at(i) + PH_WRITERS)
+        if w > 0 {
+            kstate.set(state, ph_at(i) + PH_WRITERS, w - 1)
+        }
+    }
+    let rd: u64 = kstate.get(state, ph_at(i) + PH_READERS)
+    let wr: u64 = kstate.get(state, ph_at(i) + PH_WRITERS)
+    if rd == 0 && wr == 0 {
+        kstate.set(state, ph_at(i) + PH_USED, 0)
+    }
+    fdlock.leave(state, lf)
+    sched.poll_kick(state)
+}
+
+fn bytes(state: u64, i: u64) -> u64 {
+    if i >= top {
+        return 0
+    }
+    let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
+    let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
+    return w - r
+}
+
+fn room(state: u64, i: u64) -> u64 {
+    return cap(state, i) - bytes(state, i)
+}
+
+fn writers(state: u64, i: u64) -> u64 {
+    if i >= top {
+        return 0
+    }
+    return kstate.get(state, ph_at(i) + PH_WRITERS)
+}
+
+// Writers first: the last one stores its bytes before it closes, so this order cannot miss them.
+fn ended(state: u64, i: u64) -> bool {
+    return writers(state, i) == 0 && bytes(state, i) == 0
+}
+
+fn readers(state: u64, i: u64) -> u64 {
+    if i >= top {
+        return 0
+    }
+    return kstate.get(state, ph_at(i) + PH_READERS)
+}
+
+fn put(state: u64, i: u64, v: u64) -> bool {
+    let lf: u64 = fqlock.enter(state)
+    var done: bool = false
+    if room(state, i) != 0 {
+        let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
+        let at: u64 = ring(state, i) + (w % cap(state, i))
+        kstate.set8(at, v as u8)
+        kstate.set(state, ph_at(i) + PH_WRITE, w + 1)
+        done = true
+    }
+    fqlock.leave(state, lf)
+    return done
+}
+
+fn put_block(state: u64, i: u64, src: u64, len: u64) -> bool {
+    let lf: u64 = fqlock.enter(state)
+    var done: bool = false
+    if room(state, i) >= len {
+        ring_in(state, i, src, len)
+        done = true
+    }
+    fqlock.leave(state, lf)
+    return done
+}
+
+fn ring_in(state: u64, i: u64, src: u64, len: u64) {
+    let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
+    let base: u64 = ring(state, i)
+    let cap: u64 = cap(state, i)
+    let at: u64 = w % cap
+    var first: u64 = cap - at
+    if first > len {
+        first = len
+    }
+    arch.copy_octets(base + at, src, first)
+    if first < len {
+        arch.copy_octets(base, src + first, len - first)
+    }
+    kstate.set(state, ph_at(i) + PH_WRITE, w + len)
+}
+
+fn put_span(state: u64, i: u64, src: u64, len: u64) -> u64 {
+    let lf: u64 = fqlock.enter(state)
+    var n: u64 = room(state, i)
+    if n > len {
+        n = len
+    }
+    if n != 0 {
+        ring_in(state, i, src, n)
+    }
+    fqlock.leave(state, lf)
+    return n
+}
+
+fn get_span(state: u64, i: u64, dst: u64, len: u64) -> u64 {
+    let lf: u64 = fqlock.enter(state)
+    var n: u64 = bytes(state, i)
+    if n > len {
+        n = len
+    }
+    if n != 0 {
+        let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
+        let base: u64 = ring(state, i)
+        let cap: u64 = cap(state, i)
+        let at: u64 = r % cap
+        var first: u64 = cap - at
+        if first > n {
+            first = n
+        }
+        arch.copy_octets(dst, base + at, first)
+        if first < n {
+            arch.copy_octets(dst + first, base, n - first)
+        }
+        kstate.set(state, ph_at(i) + PH_READ, r + n)
+    }
+    fqlock.leave(state, lf)
+    return n
+}
+
+fn read_ptr(state: u64, i: u64) -> u64 {
+    return ring(state, i) + kstate.get(state, ph_at(i) + PH_READ) % cap(state, i)
+}
+
+fn write_ptr(state: u64, i: u64) -> u64 {
+    return ring(state, i) + kstate.get(state, ph_at(i) + PH_WRITE) % cap(state, i)
+}
+
+fn read_run(state: u64, i: u64, n: u64) -> u64 {
+    let run: u64 = cap(state, i) - kstate.get(state, ph_at(i) + PH_READ) % cap(state, i)
+    if run < n {
+        return run
+    }
+    return n
+}
+
+fn write_run(state: u64, i: u64, n: u64) -> u64 {
+    let run: u64 = cap(state, i) - kstate.get(state, ph_at(i) + PH_WRITE) % cap(state, i)
+    if run < n {
+        return run
+    }
+    return n
+}
+
+fn consume(state: u64, i: u64, n: u64) {
+    kstate.add(state, ph_at(i) + PH_READ, n)
+}
+
+fn produce(state: u64, i: u64, n: u64) {
+    kstate.add(state, ph_at(i) + PH_WRITE, n)
+}
+
+fn get(state: u64, i: u64) -> u64 {
+    let lf: u64 = fqlock.enter(state)
+    var v: u64 = 256
+    if bytes(state, i) != 0 {
+        let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
+        let at: u64 = ring(state, i) + (r % cap(state, i))
+        v = kstate.get8(at)
+        kstate.set(state, ph_at(i) + PH_READ, r + 1)
+    }
+    fqlock.leave(state, lf)
+    return v
+}
