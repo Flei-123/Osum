@@ -15,6 +15,7 @@ import net.netview
 import sched.proc.procfault
 import sched.sched
 import sched.signal
+import sys.msgbuf
 import sys.sysconst
 import sys.systerm
 import sys.sysuser
@@ -278,11 +279,15 @@ fn usock_sendto(state: u64, me: u64, of: u64, buf: u64, len: u64, addr: u64, ale
     if unixsock.sock_kind(state, si) != unixsock.UK_DGRAM {
         return write_of(state, me, of, buf, len)
     }
-    if len > sysconst.MSG_MAX {
+    if len > msgbuf.MSG_MAX {
         return sysuser.neg(errno.E_MSGSIZE)
     }
     if !procfault.user_ok(state, me, buf, len) {
         return sysuser.neg(errno.E_FAULT)
+    }
+    let bounce: u64 = msgbuf.reserve(state, len)
+    if bounce == 0 {
+        return sysuser.neg(errno.E_NOMEM)
     }
     var plen: u64 = 0
     let sfl: u64 = mmlock.scratch_lock(state)
@@ -296,12 +301,12 @@ fn usock_sendto(state: u64, me: u64, of: u64, buf: u64, len: u64, addr: u64, ale
         mmlock.scratch_unlock(state, sfl)
         return sysuser.neg(errno.E_CONNREFUSED)
     }
-    if !sysuser.copy_in(state, me, state + sysconst.WL_SCRATCH, buf, len) {
+    if !sysuser.copy_in(state, me, state + bounce, buf, len) {
         mmlock.scratch_unlock(state, sfl)
         return sysuser.neg(errno.E_FAULT)
     }
     sysfdstream.stamp_peer_cred(state, me, dst)
-    let w: u64 = unixsock.send_dgram_to(state, dst, sysconst.WL_SCRATCH, len)
+    let w: u64 = unixsock.send_dgram_to(state, dst, bounce, len)
     mmlock.scratch_unlock(state, sfl)
     if errno.is_error(w) {
         return sysuser.neg(w)

@@ -13,6 +13,7 @@ import sched.sched
 import sched.signal
 import sched.taskconst
 import sched.taskslot
+import sys.msgbuf
 import sys.sysconst
 import sys.sysuser
 import fs.unixsock
@@ -205,7 +206,7 @@ fn sock_wait_error(state: u64, me: u64, deadline: u64) -> u64 {
     return 0
 }
 
-// r721: the bounce buffer WL_SCRATCH is ONE page for the whole machine; two cores in sendmsg/recvmsg/read/write on sockets used it at the
+// r721: the bounce buffer (sys/msgbuf) is one for the whole machine; two cores in sendmsg/recvmsg/read/write on sockets used it at the
 // same time and mixed their octets. The pair (copy in + send) / (receive + copy out) now runs under `mmlock.scratch_lock`.
 // A failed copy comes back as -EFAULT (the marker value); everything else is what `send_bytes` / `recv_bytes` said.
 fn stamp_peer_cred(state: u64, me: u64, dst: u64) {
@@ -338,11 +339,15 @@ fn usock_peek(state: u64, me: u64, of: u64, buf: u64, len: u64, dontwait: bool) 
 
 fn frame_peek(state: u64, me: u64, si: u64, buf: u64, len: u64) -> u64 {
     var n: u64 = len
-    if n > sysconst.MSG_MAX {
-        n = sysconst.MSG_MAX
+    if n > msgbuf.MSG_MAX {
+        n = msgbuf.MSG_MAX
     }
-    let got: u64 = unixsock.peek_dgram(state, si, sysconst.WL_SCRATCH, n)
-    if got != 0 && !sysuser.copy_out(state, me, buf, state + sysconst.WL_SCRATCH, got) {
+    let bounce: u64 = msgbuf.reserve(state, n)
+    if bounce == 0 {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    let got: u64 = unixsock.peek_dgram(state, si, bounce, n)
+    if got != 0 && !sysuser.copy_out(state, me, buf, state + bounce, got) {
         return sysuser.neg(errno.E_FAULT)
     }
     return got
@@ -355,10 +360,13 @@ fn wl_send(state: u64, me: u64, si: u64, src: u64, n: u64, dg: bool) -> u64 {
         mmlock.scratch_unlock(state, fl)
         return w
     }
+    let bounce: u64 = msgbuf.reserve(state, n)
     var r: u64 = sysuser.neg(errno.E_FAULT)
-    if sysuser.copy_in(state, me, state + sysconst.WL_SCRATCH, src, n) {
+    if bounce == 0 {
+        r = sysuser.neg(errno.E_NOMEM)
+    } else if sysuser.copy_in(state, me, state + bounce, src, n) {
         stamp_peer_cred(state, me, unixsock.sock_peer(state, si))
-        r = unixsock.send_dgram(state, si, sysconst.WL_SCRATCH, n)
+        r = unixsock.send_dgram(state, si, bounce, n)
     }
     mmlock.scratch_unlock(state, fl)
     return r
@@ -371,8 +379,13 @@ fn wl_recv(state: u64, me: u64, si: u64, dst: u64, n: u64, dg: bool) -> u64 {
         mmlock.scratch_unlock(state, fl)
         return g
     }
-    var r: u64 = unixsock.recv_dgram(state, si, sysconst.WL_SCRATCH, n)
-    if !errno.is_error(r) && r != 0 && !sysuser.copy_out(state, me, dst, state + sysconst.WL_SCRATCH, r) {
+    let bounce: u64 = msgbuf.reserve(state, n)
+    if bounce == 0 {
+        mmlock.scratch_unlock(state, fl)
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    var r: u64 = unixsock.recv_dgram(state, si, bounce, n)
+    if !errno.is_error(r) && r != 0 && !sysuser.copy_out(state, me, dst, state + bounce, r) {
         r = sysuser.neg(errno.E_FAULT)
     }
     mmlock.scratch_unlock(state, fl)

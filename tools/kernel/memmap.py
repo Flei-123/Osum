@@ -103,7 +103,6 @@ REGIONS = [
     ("USHM",       "unixsock.fi", "USHM_OFF",    "USHM_MAX * USHM_BYTES"),
     ("USHMPG",     "unixsock.fi", "USHMPG_OFF",  "USHM_PAGED * SHM_PAGES_MAX * 8"),
     ("UMAP",       "unixsock.fi", "UMAP_OFF",    "UMAP_MAX * UMAP_BYTES"),
-    ("WLSCRATCH",  "sysconst.fi", "WL_SCRATCH",  "0x1000"),
     ("WLPATH",     "sysconst.fi", "WL_PATH",     "0x1000"),
     ("OFS3",       "kstate.fi", "OFS3_OFF",       "OFS3_MAX"),
     ("MODE",       "kstate.fi", "MODE_OFF",       "MODE_MAX"),

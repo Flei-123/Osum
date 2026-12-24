@@ -4,6 +4,8 @@ profile kernel
 import lib.kstate
 import lib.kstate.ksmem
 import lib.kstate.ksproc
+import lib.kstate.kswin
+import mm.kwindow
 import mm.mmframe
 import sched.sched
 import sched.taskconst
@@ -33,17 +35,17 @@ export {
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
     shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop,
     socks_live, shms_live, bytes_moved, fds_moved,
-    USOCK_MAX, USHM_MAX, USHM_PAGED, USUN_MAX, RING_CAP, FDQ_MAX, SCM_MAX_FD, SHM_PAGES_MAX, SHM_PAGES_LIMIT, SHM_PAGES_CONTIG, SMF_CONTIG, SMF_RO, SMF_KEEP, SMF_FILE, SMF_ANON, shm_new_anon, map_rec_slot, UM_PAGES_MASK, UMAP_MAX, map_live,
+    USOCK_MAX, USHM_MAX, USHM_PAGED, USUN_MAX, FDQ_MAX, SCM_MAX_FD, SHM_PAGES_MAX, SHM_PAGES_LIMIT, SHM_PAGES_CONTIG, SMF_CONTIG, SMF_RO, SMF_KEEP, SMF_FILE, SMF_ANON, shm_new_anon, map_rec_slot, UM_PAGES_MASK, UMAP_MAX, map_live,
     S_FREE, S_OPEN, S_LISTEN, S_CONNECTED, S_CLOSED,
     UK_FREE, UK_STREAM, UK_DGRAM, sock_tmo, sock_set_tmo, sock_stype, sock_set_stype, send_dgram, send_dgram_to, write_error, recv_dgram, peek_dgram, dgram_len, dgram_room, bind_dgram, find_dgram, connect_dgram, fd_at_head, fd_deliverable, fd_limit, DGRAM_HDR
 }
 
-const USOCK_OFF: u64 = 0x1C8000
-const USOCK_MAX: u64 = 128
+const USOCK_MAX: u64 = 65536 // sockets system wide; the table is committed in steps
+const USOCK_STEP: u64 = 256
 const USOCK_BYTES: u64 = 128
 
-const UNAME_OFF: u64 = 0x29000
-const UNAME_MAX: u64 = 64
+const UNAME_MAX: u64 = 16384 // bound names system wide
+const UNAME_STEP: u64 = 64
 const UNAME_BYTES: u64 = 144
 const USUN_MAX: u64 = 108
 
@@ -64,8 +66,6 @@ const SHM_PAGES_MAX: u64 = 256
 const SHM_PAGES_LIMIT: u64 = 131072
 const PG_PER_TAB: u64 = 512
 const SHM_PAGES_CONTIG: u64 = 8192
-
-const RING_CAP: u64 = 4096
 
 // Queue capacity must hold one full Linux SCM_RIGHTS message (SCM_MAX_FD = 253); Firefox IPC sends dozens of fds at once.
 const SCM_MAX_FD: u64 = 253
@@ -112,7 +112,6 @@ const CQ_GID: u64 = 2352
 const CQ_LAST_PID: u64 = 2448
 const CQ_LAST_UID: u64 = 2452
 const CQ_LAST_GID: u64 = 2456
-const DGRAM_LIMIT: u64 = 3776
 
 const UK_FREE: u64 = 0
 const UK_STREAM: u64 = 1
@@ -151,12 +150,43 @@ const C_BYTES: u64 = 16
 const C_FDS: u64 = 24
 const C_UMAPS: u64 = 72
 
+// Both tables live in the window: entries below sock_top / name_top exist, nothing above them may be read.
+static mut sock_top: u64 = 0
+static mut name_top: u64 = 0
+
 fn sk_at(i: u64) -> u64 {
-    return USOCK_OFF + i * USOCK_BYTES
+    return kswin.rel(kswin.USOCK + i * USOCK_BYTES)
 }
 
 fn nm_at(i: u64) -> u64 {
-    return UNAME_OFF + i * UNAME_BYTES
+    return kswin.rel(kswin.UNAME + i * UNAME_BYTES)
+}
+
+fn sock_grow(state: u64) -> bool {
+    if sock_top >= USOCK_MAX || !kwindow.commit(state, kswin.USOCK + sock_top * USOCK_BYTES, USOCK_STEP * USOCK_BYTES) {
+        return false
+    }
+    var i: u64 = sock_top
+    while i < sock_top + USOCK_STEP {
+        kstate.set(state, sk_at(i) + SK_PEER, USOCK_MAX)
+        kstate.set(state, sk_at(i) + SK_NAME, UNAME_MAX)
+        i = i + 1
+    }
+    sock_top = sock_top + USOCK_STEP
+    return true
+}
+
+fn name_grow(state: u64) -> bool {
+    if name_top >= UNAME_MAX || !kwindow.commit(state, kswin.UNAME + name_top * UNAME_BYTES, UNAME_STEP * UNAME_BYTES) {
+        return false
+    }
+    var i: u64 = name_top
+    while i < name_top + UNAME_STEP {
+        kstate.set(state, nm_at(i) + NM_SOCK, USOCK_MAX)
+        i = i + 1
+    }
+    name_top = name_top + UNAME_STEP
+    return true
 }
 
 fn sm_at(i: u64) -> u64 {
@@ -192,7 +222,7 @@ fn init(state: u64) {
 
 fn reset_all(state: u64) {
     var i: u64 = 0
-    while i < USOCK_MAX {
+    while i < sock_top {
         kstate.set(state, sk_at(i) + SK_USED, 0)
         kstate.set(state, sk_at(i) + SK_KIND, UK_FREE)
         kstate.set(state, sk_at(i) + SK_STATE, S_FREE)
@@ -204,7 +234,7 @@ fn reset_all(state: u64) {
         i = i + 1
     }
     i = 0
-    while i < UNAME_MAX {
+    while i < name_top {
         kstate.set(state, nm_at(i) + NM_USED, 0)
         kstate.set(state, nm_at(i) + NM_SOCK, USOCK_MAX)
         kstate.set(state, nm_at(i) + NM_LEN, 0)
@@ -474,32 +504,43 @@ fn sock_new(state: u64, kind: u64) -> u64 {
     return i
 }
 
-fn sock_new_held(state: u64, kind: u64) -> u64 {
+fn free_sock(state: u64) -> u64 {
     var i: u64 = 0
-    while i < USOCK_MAX {
+    while i < sock_top {
         if kstate.get(state, sk_at(i) + SK_USED) == 0 {
-            kstate.set(state, sk_at(i) + SK_USED, USED_LIVE)
-            kstate.set(state, sk_at(i) + SK_KIND, kind)
-            kstate.set(state, sk_at(i) + SK_STATE, S_OPEN)
-            kstate.set(state, sk_at(i) + SK_PEER, USOCK_MAX)
-            kstate.set(state, sk_at(i) + SK_RING, 0)
-            kstate.set(state, sk_at(i) + SK_HEAD, 0)
-            kstate.set(state, sk_at(i) + SK_TAIL, 0)
-            kstate.set(state, sk_at(i) + SK_NAME, UNAME_MAX)
-            kstate.set(state, sk_at(i) + SK_RCVTMO, 0)
-            kstate.set(state, sk_at(i) + SK_SNDTMO, 0)
-            kstate.set(state, sk_at(i) + SK_STYPE, kind)
-            kstate.set(state, sk_at(i) + SK_NEXT, USOCK_MAX)
-            kstate.set(state, sk_at(i) + SK_BACKLOG, 0)
-            kstate.set(state, sk_at(i) + SK_PENDN, 0)
-            kstate.set(state, sk_at(i) + SK_CPID, 0)
-            kstate.set(state, sk_at(i) + SK_CUG, 0)
-            kstate.add(state, mmlock.LOCK_BASE + C_SOCKS, 1)
             return i
         }
         i = i + 1
     }
-    return USOCK_MAX
+    if !sock_grow(state) {
+        return USOCK_MAX
+    }
+    return i
+}
+
+fn sock_new_held(state: u64, kind: u64) -> u64 {
+    let i: u64 = free_sock(state)
+    if i >= USOCK_MAX {
+        return USOCK_MAX
+    }
+    kstate.set(state, sk_at(i) + SK_USED, USED_LIVE)
+    kstate.set(state, sk_at(i) + SK_KIND, kind)
+    kstate.set(state, sk_at(i) + SK_STATE, S_OPEN)
+    kstate.set(state, sk_at(i) + SK_PEER, USOCK_MAX)
+    kstate.set(state, sk_at(i) + SK_RING, 0)
+    kstate.set(state, sk_at(i) + SK_HEAD, 0)
+    kstate.set(state, sk_at(i) + SK_TAIL, 0)
+    kstate.set(state, sk_at(i) + SK_NAME, UNAME_MAX)
+    kstate.set(state, sk_at(i) + SK_RCVTMO, 0)
+    kstate.set(state, sk_at(i) + SK_SNDTMO, 0)
+    kstate.set(state, sk_at(i) + SK_STYPE, kind)
+    kstate.set(state, sk_at(i) + SK_NEXT, USOCK_MAX)
+    kstate.set(state, sk_at(i) + SK_BACKLOG, 0)
+    kstate.set(state, sk_at(i) + SK_PENDN, 0)
+    kstate.set(state, sk_at(i) + SK_CPID, 0)
+    kstate.set(state, sk_at(i) + SK_CUG, 0)
+    kstate.add(state, mmlock.LOCK_BASE + C_SOCKS, 1)
+    return i
 }
 
 fn ensure_ring(state: u64, i: u64) -> u64 {
@@ -576,7 +617,7 @@ fn sock_detach(state: u64, i: u64) -> u64 {
     }
     if kstate.get(state, sk_at(i) + SK_KIND) == UK_DGRAM {
         var j: u64 = 0
-        while j < USOCK_MAX {
+        while j < sock_top {
             if j != i && kstate.get(state, sk_at(j) + SK_USED) != 0 && kstate.get(state, sk_at(j) + SK_PEER) == i {
                 kstate.set(state, sk_at(j) + SK_PEER, USOCK_MAX)
                 kstate.set(state, sk_at(j) + SK_STATE, S_OPEN)
@@ -614,7 +655,7 @@ fn name_eq(state: u64, nmi: u64, path: u64, len: u64) -> bool {
 
 fn name_bound(state: u64, path: u64, len: u64) -> bool {
     var n: u64 = 0
-    while n < UNAME_MAX {
+    while n < name_top {
         if kstate.get(state, nm_at(n) + NM_USED) != 0
             && name_eq(state, n, path, len) {
             return true
@@ -629,7 +670,7 @@ fn bind_path(state: u64, i: u64, path: u64, len: u64) -> u64 {
         return errno.E_INVAL
     }
     var n: u64 = 0
-    while n < UNAME_MAX {
+    while n < name_top {
         if kstate.get(state, nm_at(n) + NM_USED) != 0
             && name_eq(state, n, path, len) {
             return errno.E_ADDRINUSE
@@ -637,7 +678,7 @@ fn bind_path(state: u64, i: u64, path: u64, len: u64) -> u64 {
         n = n + 1
     }
     n = 0
-    while n < UNAME_MAX {
+    while n < name_top || name_grow(state) {
         if kstate.get(state, nm_at(n) + NM_USED) == 0 {
             kstate.set(state, nm_at(n) + NM_USED, 1)
             kstate.set(state, nm_at(n) + NM_SOCK, i)
@@ -675,7 +716,7 @@ fn bind_dgram(state: u64, i: u64, path: u64, len: u64) -> u64 {
 
 fn find_dgram(state: u64, path: u64, len: u64) -> u64 {
     var n: u64 = 0
-    while n < UNAME_MAX {
+    while n < name_top {
         if kstate.get(state, nm_at(n) + NM_USED) != 0 && name_eq(state, n, path, len) {
             let s: u64 = kstate.get(state, nm_at(n) + NM_SOCK)
             if s < USOCK_MAX && kstate.get(state, sk_at(s) + SK_KIND) == UK_DGRAM && kstate.get(state, sk_at(s) + SK_STYPE) != ST_SEQPACKET && kstate.get(state, sk_at(s) + SK_RING) != 0 {
@@ -712,14 +753,14 @@ fn name_of(state: u64, i: u64) -> u64 {
 }
 
 fn name_len(state: u64, nmi: u64) -> u64 {
-    if nmi >= UNAME_MAX {
+    if nmi >= name_top {
         return 0
     }
     return kstate.get(state, nm_at(nmi) + NM_LEN)
 }
 
 fn name_byte(state: u64, nmi: u64, o: u64) -> u64 {
-    if nmi >= UNAME_MAX || o >= USUN_MAX {
+    if nmi >= name_top || o >= USUN_MAX {
         return 0
     }
     return kstate.get8(state + nm_at(nmi) + NM_TEXT + o)
@@ -727,7 +768,7 @@ fn name_byte(state: u64, nmi: u64, o: u64) -> u64 {
 
 fn find_listener(state: u64, path: u64, len: u64) -> u64 {
     var n: u64 = 0
-    while n < UNAME_MAX {
+    while n < name_top {
         if kstate.get(state, nm_at(n) + NM_USED) != 0
             && name_eq(state, n, path, len) {
             let s: u64 = kstate.get(state, nm_at(n) + NM_SOCK)
@@ -1029,7 +1070,7 @@ fn send_dgram_to(state: u64, p: u64, src: u64, len: u64) -> u64 {
     if r == 0 {
         return errno.E_PIPE
     }
-    if len + DGRAM_HDR + 1 >= DGRAM_LIMIT {
+    if len + DGRAM_HDR + 1 >= usring.RING_BYTES {
         return errno.E_MSGSIZE
     }
     if room(state, p) < len + DGRAM_HDR {
