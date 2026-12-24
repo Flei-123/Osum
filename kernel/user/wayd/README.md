@@ -19,6 +19,8 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 - `wd_activation` – `xdg_activation_v1`: a token carrying a genuine input serial restores a minimised window. It
   cannot raise or focus (the window server gives that to the taskbar only).
 - `wd_primary` – `zwp_primary_selection`: middle-button paste between Wayland/X11 clients; no bridge to native programs.
+- `wd_textinput` – `zwp_text_input_v3`: enter/leave with the keyboard focus; there is no input method, so nothing is composed.
+- `wd_idleinhibit` – `zwp_idle_inhibit_v1`: keeps the kernel's idle clock fresh (`SYS_LOCK` op 14) while an inhibiting surface is on screen.
 - `wd_wmcall` – window-server call numbers wayd uses (incl. `WS_FKEYS`: F12 / Ctrl+Shift letters go to Linux clients).
 - `wd_dragicon` – the icon surface of `wl_data_device.start_drag`: a frameless click-through window (tooltip layer) that follows the pointer while the drag runs; gate: section 7d of `tools/wayland/input.sh`.
 - `wd_scale` – the one place for the system UI scale: `wl_output.scale` (ceil of `uikit/uiscale.fi` percent), `wl_surface.enter`, per-surface buffer scale and the logical <-> pixel conversion. Inside wayd everything is in pixels; requests with sizes/positions (damage, window geometry, positioner, subsurface offset, drag icon offset) and events (configure, popup configure, pointer/touch coordinates) convert at the wire. Gate: `tools/wayland/scale.sh` (`wayscale`). Fractional scales (150 %, 175 %) are rounded up in `wl_output.scale`; clients that take part in `wp_fractional_scale_v1` render at the exact percent.

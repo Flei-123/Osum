@@ -12,7 +12,7 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
 - `scale.sh` + `wlscale.c` -- HiDPI: the test client reads `wl_output.scale`, draws a tabbed header at that scale with `set_buffer_scale`; booted at `uiscale=2` and `uiscale=1` (control): output scale + enter, window = buffer 1:1, header height x scale, tab click in logical coordinates, maximize configure in logical size; `BASE_WAYD=<elf>` is the counter-proof with the old wayd (gate `wayscale`).
 - `protocols.sh` + `wlprot.c` -- one real client per further global at `uiscale=2`: xdg-output, fractional scale,
   presentation time, primary selection (own and second client, wrong serial refused), xdg-activation (a minimised window
-  returns only with a genuine token) (gate `wayproto`).
+  returns only with a genuine token), text-input v3 (enter/leave) and idle-inhibit (kernel idle clock) (gate `wayproto`).
 - `popup.sh`, `damage.sh`, `foot.sh` -- popups, damage tracking, the real `foot` terminal.
 - `zerocopy.sh` + `wlzc.c` + `zcstat.py` + `zcmutant.sh` -- what one commit costs between wayd and the scan-out (copied pixels, composes, culled pixels per commit, frame callback pace, no callback while minimized); two counter-proof wayds (gate `wayzerocopy`, `docs/DISPLAY-PATH.md`).
 - `gen.py` / `genkeys.py` -- generate `wlproto.fi` and `wl_keytab.fi`; the gates fail if the committed files differ.

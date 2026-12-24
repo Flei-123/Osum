@@ -20,6 +20,10 @@ ACTIVATION_XML = PROTOCOLS + "staging/xdg-activation/xdg-activation-v1.xml"
 PRIMARY_XML = PROTOCOLS + "unstable/primary-selection/primary-selection-unstable-v1.xml"
 TEXT_INPUT_V3_XML = PROTOCOLS + "unstable/text-input/text-input-unstable-v3.xml"
 FRACTIONAL_XML = PROTOCOLS + "staging/fractional-scale/fractional-scale-v1.xml"
+IDLE_INHIBIT_XML = PROTOCOLS + "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml"
+# Read after the older protocols, so their interface numbers stay what they were.
+LATER_XML = (XDG_OUTPUT_XML, PRESENTATION_XML, ACTIVATION_XML, PRIMARY_XML, TEXT_INPUT_V3_XML, FRACTIONAL_XML,
+             IDLE_INHIBIT_XML)
 
 LIMIT = [
     "wl_display", "wl_registry", "wl_callback", "wl_compositor",
@@ -43,6 +47,7 @@ LIMIT = [
     "zwp_primary_selection_offer_v1", "zwp_primary_selection_source_v1",
     "zwp_text_input_manager_v3", "zwp_text_input_v3",
     "wp_fractional_scale_manager_v1", "wp_fractional_scale_v1",
+    "zwp_idle_inhibit_manager_v1", "zwp_idle_inhibitor_v1",
 ]
 
 VERSION = {
@@ -160,7 +165,7 @@ def main(part=""):
     w("//   assets/wayland/server-decoration.xml")
     w("//   assets/wayland/cursor-shape-v1.xml")
     w("//   assets/wayland/linux-dmabuf-unstable-v1.xml")
-    for path in (XDG_OUTPUT_XML, PRESENTATION_XML, ACTIVATION_XML, PRIMARY_XML, TEXT_INPUT_V3_XML, FRACTIONAL_XML):
+    for path in LATER_XML:
         w("//   %s" % path)
     w("//")
     w("// Regenerate:  ./tools/wayland/gen.py > kernel/user/wlproto.fi")
@@ -175,7 +180,7 @@ def main(part=""):
     w("")
 
     roots = [load(WAYLAND_XML), load(XDG_XML), load(VIEWPORTER_XML), load(DECORATION_XML), load(TEXT_INPUT_XML), load(KDE_DECORATION_XML), load(CURSOR_SHAPE_XML), load(LINUX_DMABUF_XML)]
-    roots += [load(path) for path in (XDG_OUTPUT_XML, PRESENTATION_XML, ACTIVATION_XML, PRIMARY_XML, TEXT_INPUT_V3_XML, FRACTIONAL_XML)]
+    roots += [load(path) for path in LATER_XML]
     ifaces = {}
     for r in roots:
         for i in r.findall("interface"):

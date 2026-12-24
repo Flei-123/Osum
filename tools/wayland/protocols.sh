@@ -11,6 +11,8 @@
 #   - presentation-time: clock, presented for a shown frame, discarded for a surface that goes away
 #   - primary selection: a wrong serial is refused; the marked text reaches the own and a second client
 #   - xdg-activation: a minimised window comes back only with a genuine token
+#   - text-input v3: enter and leave follow the keyboard focus
+#   - idle-inhibit: the idle clock stays low only while a visible surface holds an inhibitor
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -32,7 +34,8 @@ XML=${WAYLAND_PROTOCOLS:-/usr/share/wayland-protocols}
 PROGS="sh sleep echo cat ls wayd"
 PROTOCOLS="stable/presentation-time/presentation-time staging/fractional-scale/fractional-scale-v1
     staging/xdg-activation/xdg-activation-v1 unstable/xdg-output/xdg-output-unstable-v1
-    unstable/primary-selection/primary-selection-unstable-v1"
+    unstable/primary-selection/primary-selection-unstable-v1
+    unstable/text-input/text-input-unstable-v3 unstable/idle-inhibit/idle-inhibit-unstable-v1"
 
 build_client() {
     local path name
@@ -55,7 +58,7 @@ bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1 \
 ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1 \
     && ok "the kernel builds" || die "the kernel does not build" "$TMPD/k.txt"
 build_client > "$TMPD/wl.txt" 2>&1 \
-    && ok "wlprot: libwayland-client with five protocol extensions, static musl" \
+    && ok "wlprot: libwayland-client with seven protocol extensions, static musl" \
     || die "wlprot does not build (needs $WLB and wayland-protocols)" "$TMPD/wl.txt"
 
 cat > "$TMPD/g.sh" <<EOS
@@ -109,7 +112,7 @@ waitfor "wlprot[B] done" 180 || bad "client B did not finish"
 echo "== 3. protocols =="
 LINES_SEEN=$(L)
 sed 's/^/        /' <<< "$LINES_SEEN"
-expect "wlprot[A] globals output=1 presentation=1 fractional=1 activation=1 primary=1" "all five globals are announced"
+expect "wlprot[A] globals output=1 presentation=1 fractional=1 activation=1 primary=1 textinput=1 inhibit=1" "all seven globals are announced"
 expect "wlprot[A] output position=0,0" "xdg-output: position"
 size=$(grep -m1 -o "output size=.*" <<< "$LINES_SEEN" || true)
 if [[ $size =~ size=([0-9]+)x([0-9]+)\ of=([0-9]+)x([0-9]+) ]] && [ "${BASH_REMATCH[3]}" -gt 0 ] \
@@ -126,6 +129,12 @@ expect "wlprot[A] presentation discarded=1" "presentation-time: discarded when t
 expect "wlprot[A] primary bad-serial-cancelled=1" "primary selection: a made-up serial is refused"
 expect "wlprot[A] primary self=marked by A" "primary selection: the own client reads the mark"
 expect "wlprot[B] primary peer=marked by A" "primary selection: a second client reads the mark"
+expect "wlprot[A] textinput enter own=1" "text-input: enter when the window takes the keyboard focus"
+expect "wlprot[A] textinput leave own=1" "text-input: leave when another client takes the focus"
+expect "wlprot[B] textinput enter own=1" "text-input: the second client is entered"
+expect "wlprot[A] idle grows=1" "idle-inhibit: the idle clock runs without an inhibitor (baseline)"
+expect "wlprot[A] idle inhibited=1" "idle-inhibit: a visible surface with an inhibitor keeps the clock low"
+expect "wlprot[A] idle unseen-grows=1" "idle-inhibit: an inhibitor on a surface without a window does not count"
 expect "wlprot[A] activation minimised-held=1" "xdg-activation: a minimised window draws no frames (baseline)"
 expect "wlprot[A] activation bogus-held=1" "xdg-activation: a made-up token changes nothing"
 expect "wlprot[A] activation restored=1" "xdg-activation: a genuine token brings the window back"

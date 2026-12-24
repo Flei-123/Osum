@@ -21,8 +21,10 @@
 
 #include <wayland-client.h>
 #include "fractional-scale-v1-client-protocol.h"
+#include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "presentation-time-client-protocol.h"
 #include "primary-selection-unstable-v1-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
@@ -32,6 +34,9 @@
 #define MIME "text/plain"
 #define MARKED "marked by A"
 #define A_FINISHED "/tmp/wlprot.a-finished"
+/* The kernel's session lock call; op 3 = milliseconds since the last user activity. */
+#define SYS_SESSION_LOCK 1870
+#define LOCK_OP_IDLE_MS 3
 
 static char role;
 static struct wl_display *display;
@@ -46,6 +51,8 @@ static struct wp_fractional_scale_manager_v1 *fractions;
 static struct xdg_activation_v1 *activation;
 static struct zwp_primary_selection_device_manager_v1 *primaries;
 static struct zwp_primary_selection_offer_v1 *offer;
+static struct zwp_text_input_manager_v3 *text_inputs;
+static struct zwp_idle_inhibit_manager_v1 *inhibitors;
 
 static struct wl_surface *surface;
 static struct xdg_toplevel *toplevel;
@@ -118,6 +125,8 @@ static void global(void *d, struct wl_registry *registry, uint32_t id, const cha
     TAKE(fractions, wp_fractional_scale_manager_v1, 1);
     TAKE(activation, xdg_activation_v1, 1);
     TAKE(primaries, zwp_primary_selection_device_manager_v1, 1);
+    TAKE(text_inputs, zwp_text_input_manager_v3, 1);
+    TAKE(inhibitors, zwp_idle_inhibit_manager_v1, 1);
 }
 static void global_remove(void *d, struct wl_registry *r, uint32_t id) {}
 static const struct wl_registry_listener registry_l = { global, global_remove };
@@ -202,6 +211,38 @@ static void open_window(void)
     buffer = make_buffer();
     wl_surface_attach(surface, buffer, 0, 0);
     wl_surface_damage(surface, 0, 0, W, H);
+}
+
+/* ---- text input ---- */
+static void text_enter(void *d, struct zwp_text_input_v3 *t, struct wl_surface *s) { say("textinput enter own=%d", s == surface); }
+static void text_leave(void *d, struct zwp_text_input_v3 *t, struct wl_surface *s) { say("textinput leave own=%d", s == surface); }
+static void text_preedit(void *d, struct zwp_text_input_v3 *t, const char *text, int32_t begin, int32_t end) {}
+static void text_commit(void *d, struct zwp_text_input_v3 *t, const char *text) {}
+static void text_delete(void *d, struct zwp_text_input_v3 *t, uint32_t before, uint32_t after) {}
+static void text_done(void *d, struct zwp_text_input_v3 *t, uint32_t serial) {}
+static const struct zwp_text_input_v3_listener text_l = { text_enter, text_leave, text_preedit, text_commit, text_delete,
+                                                         text_done };
+
+/* ---- idle inhibit ---- */
+static long idle_ms(void) { return syscall(SYS_SESSION_LOCK, LOCK_OP_IDLE_MS, 0, 0); }
+
+/* Nobody touches the machine here: the idle clock only stays low while a visible surface holds an inhibitor. */
+static void idle_steps(void)
+{
+    struct wl_surface *unseen = wl_compositor_create_surface(compositor);
+    struct zwp_idle_inhibitor_v1 *inhibitor;
+
+    pump(NULL, 3000);
+    say("idle grows=%d", idle_ms() >= 2500);
+    inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(inhibitors, surface);
+    pump(NULL, 3000);
+    say("idle inhibited=%d", idle_ms() >= 0 && idle_ms() < 2000);
+    zwp_idle_inhibitor_v1_destroy(inhibitor);
+    inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(inhibitors, unseen);
+    pump(NULL, 3000);
+    say("idle unseen-grows=%d", idle_ms() >= 2500);
+    zwp_idle_inhibitor_v1_destroy(inhibitor);
+    wl_surface_destroy(unseen);
 }
 
 /* ---- presentation ---- */
@@ -384,15 +425,17 @@ int main(int argc, char **argv)
     wl_display_roundtrip(display);
     if (output)
         wl_output_add_listener(output, &screen_l, NULL);
-    say("globals output=%d presentation=%d fractional=%d activation=%d primary=%d", xdg_outputs != NULL,
-        presentation != NULL, fractions != NULL, activation != NULL, primaries != NULL);
-    if (!compositor || !shm || !seat || !wm_base || !xdg_outputs || !presentation || !fractions || !activation || !primaries)
+    say("globals output=%d presentation=%d fractional=%d activation=%d primary=%d textinput=%d inhibit=%d",
+        xdg_outputs != NULL, presentation != NULL, fractions != NULL, activation != NULL, primaries != NULL,
+        text_inputs != NULL, inhibitors != NULL);
+    if (!compositor || !shm || !seat || !wm_base || !xdg_outputs || !presentation || !fractions || !activation || !primaries || !text_inputs || !inhibitors)
         return 1;
     xdg_wm_base_add_listener(wm_base, &wm_l, NULL);
     wp_presentation_add_listener(presentation, &presentation_l, NULL);
     wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &keyboard_l, NULL);
     device = zwp_primary_selection_device_manager_v1_get_device(primaries, seat);
     zwp_primary_selection_device_v1_add_listener(device, &device_l, NULL);
+    zwp_text_input_v3_add_listener(zwp_text_input_manager_v3_get_text_input(text_inputs, seat), &text_l, NULL);
 
     if (role == 'B') {
         long end = now_ms() + 180000;
@@ -423,6 +466,7 @@ int main(int argc, char **argv)
         return 1;
     }
     primary_steps(device);
+    idle_steps();
     activation_steps();
     close(open(A_FINISHED, O_CREAT | O_WRONLY, 0600));
     say("done");
