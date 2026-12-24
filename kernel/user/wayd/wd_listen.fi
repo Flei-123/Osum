@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A listening unix stream socket at a file system path; used for the Wayland socket and the X11 socket.
+profile kernel
+
+import ulib
+import libc.kcall
+import wayd.wd_sysno
+
+export { open, E_SOCKET, E_BIND }
+
+// Failures are returned as small values no descriptor can reach.
+const E_SOCKET: u64 = 0xFFFFFFFFFFFFFFFF
+const E_BIND: u64 = 0xFFFFFFFFFFFFFFFE
+const ERROR_FLOOR: u64 = 0xFFFFFFFFFFFF0000
+const SUN_PATH_MAX: u64 = 100
+
+static mut address: [u8; 112] = [0 as u8; 112]
+
+// struct sockaddr_un: family (2 bytes), then the NUL terminated path. Returns the length bind() wants.
+fn set_address(path: u64) -> u64 {
+    address[0 as usize] = 1
+    address[1 as usize] = 0
+    var n: u64 = 0
+    while n < SUN_PATH_MAX && __mmio_read8((path + n) as *mut u8) != 0 as u8 {
+        address[(2 + n) as usize] = __mmio_read8((path + n) as *mut u8)
+        n = n + 1
+    }
+    address[(2 + n) as usize] = 0 as u8
+    return 2 + n + 1
+}
+
+// Replaces whatever stands at `path`; the newest server owns the name.
+fn open(path: u64, backlog: u64) -> u64 {
+    ulib.sys(wd_sysno.SYS_UNLINK, path, 0, 0)
+    let length: u64 = set_address(path)
+    let fd: u64 = ulib.sys(wd_sysno.SYS_SOCKET, wd_sysno.AF_UNIX, wd_sysno.SOCK_STREAM, 0)
+    if fd > ERROR_FLOOR {
+        return E_SOCKET
+    }
+    if kcall.sys4(wd_sysno.SYS_BIND, fd, (&address[0 as usize]) as u64, length, 0) > ERROR_FLOOR {
+        ulib.sys(wd_sysno.SYS_CLOSE, fd, 0, 0)
+        return E_BIND
+    }
+    ulib.sys(wd_sysno.SYS_LISTEN, fd, backlog, 0)
+    return fd
+}

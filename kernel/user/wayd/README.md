@@ -8,6 +8,10 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
   server title bar. Also feeds `zxdg_toplevel_decoration_v1` and `org_kde_kwin_server_decoration`.
 - `wd_toplevel` – xdg_toplevel requests on the window: move, resize, maximize, minimize (WM_STATE `WS_GRAB`, ...).
 - `wd_ext` – viewporter, decoration objects, text input, cursor shape.
+- `wd_listen` – the listening unix socket (Wayland socket and X11 socket).
+- `wd_x11` – X11 apps on demand: holds the socket of display `:0` and starts `xwayland-satellite` (Xwayland's window
+  manager, an ordinary client of ours) at the first X connection; off when `runtime-x11` is not installed. The launchers
+  announce the display through `kernel/user/x11env.fi`. Gate: `tools/x11/`.
 - `wd_wmcall` – window-server call numbers wayd uses (incl. `WS_FKEYS`: F12 / Ctrl+Shift letters go to Linux clients).
 - `wd_dragicon` – the icon surface of `wl_data_device.start_drag`: a frameless click-through window (tooltip layer) that follows the pointer while the drag runs; gate: section 7d of `tools/wayland/input.sh`.
 - `wd_scale` – the one place for the system UI scale: `wl_output.scale` (ceil of `uikit/uiscale.fi` percent), `wl_surface.enter`, per-surface buffer scale and the logical <-> pixel conversion. Inside wayd everything is in pixels; requests with sizes/positions (damage, window geometry, positioner, subsurface offset, drag icon offset) and events (configure, popup configure, pointer/touch coordinates) convert at the wire. Gate: `tools/wayland/scale.sh` (`wayscale`). Fractional scales (150 %, 175 %) are rounded up until `wp_fractional_scale_v1` exists (see report 20261220-114513).

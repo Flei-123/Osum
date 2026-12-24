@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// X11 apps on demand: wayd holds the socket of display :0 and starts xwayland-satellite (the window manager of a
+// rootless Xwayland, a plain Wayland client of ours) when the first X client connects. The connection stays pending
+// in the listen queue and Xwayland accepts it (-listenfd), so the client never notices the start.
+profile kernel
+
+import ulib
+import libc.kcall
+import libc.text
+import lineout
+import x11env
+import wayd.wd_sysno
+import wayd.wd_listen
+
+export { start, poll_fd, launch, reap }
+
+const SYS_WAIT4: u64 = 61
+const SYS_CHMOD: u64 = 90
+const WNOHANG: u64 = 1
+const DIR_MODE: u64 = 1023 // 01777: every user may create a display socket, only the owner may remove it
+const BACKLOG: u64 = 16
+const FD_LIMIT: u64 = 512
+const ENV_MAX: u64 = 253
+const EXIT_EXEC_FAILED: u64 = 127
+// A server that dies this often without ever living LIFETIME_TICKS is broken; give up instead of spinning.
+const FAILURE_LIMIT: u64 = 3
+const LIFETIME_TICKS: u64 = 1000
+
+static mut listen_fd: u64 = 0
+static mut child: u64 = 0
+static mut started_at: u64 = 0
+static mut failures: u64 = 0
+static mut wayland_path: u64 = 0
+static mut own_args: u64 = 0
+static mut envp: [u64; 256] = [0 as u64; 256]
+static mut argv: [u64; 8] = [0 as u64; 8]
+static mut wayland_entry: [u8; 128] = [0 as u8; 128]
+static mut fd_text: [u8; 24] = [0 as u8; 24]
+
+static mut k_wayland: [u8; 17] = "WAYLAND_DISPLAY=\0"
+static mut a_name: [u8; 19] = "xwayland-satellite\0"
+static mut a_listenfd: [u8; 10] = "-listenfd\0"
+// Software rendering: without a GPU path glamor only costs memory and start time.
+static mut a_glamor: [u8; 8] = "-glamor\0"
+static mut a_none: [u8; 5] = "none\0"
+
+fn say(text: u64) {
+    lineout.add_text(text)
+    lineout.end_line()
+}
+
+// `args` is wayd's own argument block (it carries the environment the server inherits).
+fn start(args: u64, wayland: u64) {
+    var m_fail: [u8; 34] = "wayd: cannot serve the X11 socket\0"
+    var m_ready: [u8; 22] = "wayd: X11 display :0\0\0"
+    if !x11env.installed() {
+        return
+    }
+    own_args = args
+    wayland_path = wayland
+    ulib.sys(ulib.SYS_MKDIR, x11env.socket_dir(), DIR_MODE, 0)
+    ulib.sys(SYS_CHMOD, x11env.socket_dir(), DIR_MODE, 0)
+    let fd: u64 = wd_listen.open(x11env.socket_path(), BACKLOG)
+    if fd == wd_listen.E_SOCKET || fd == wd_listen.E_BIND {
+        say((&m_fail[0 as usize]) as u64)
+        return
+    }
+    listen_fd = fd
+    say((&m_ready[0 as usize]) as u64)
+}
+
+// The descriptor to watch for a first client, 0 while the server runs or X11 is off.
+fn poll_fd() -> u64 {
+    if child != 0 {
+        return 0
+    }
+    return listen_fd
+}
+
+fn build_argv() {
+    let digits: u64 = text.digits(listen_fd, (&fd_text[0 as usize]) as u64, true)
+    __mmio_write8(((&fd_text[0 as usize]) as u64 + digits) as *mut u8, 0 as u8)
+    argv[0] = (&a_name[0 as usize]) as u64
+    argv[1] = x11env.display_name()
+    argv[2] = (&a_listenfd[0 as usize]) as u64
+    argv[3] = (&fd_text[0 as usize]) as u64
+    argv[4] = (&a_glamor[0 as usize]) as u64
+    argv[5] = (&a_none[0 as usize]) as u64
+    argv[6] = 0
+}
+
+// Our environment, with WAYLAND_DISPLAY pointing at this wayd.
+fn build_envp() {
+    let key: u64 = (&k_wayland[0 as usize]) as u64
+    let entry: u64 = (&wayland_entry[0 as usize]) as u64
+    ulib.strcpy(entry, key)
+    ulib.strcat(entry, wayland_path)
+    var out: u64 = 0
+    var i: u64 = 0
+    while i < ulib.env_count(own_args) && out < ENV_MAX {
+        let value: u64 = ulib.env_at(own_args, i)
+        if !ulib.strneq(value, key, text.length(key)) {
+            envp[out as usize] = value
+            out = out + 1
+        }
+        i = i + 1
+    }
+    envp[out as usize] = entry
+    envp[(out + 1) as usize] = 0
+}
+
+// Runs in the forked child. Client sockets and buffers of wayd must not leak into the server, or a closed
+// client connection would stay half open.
+fn run_server() {
+    var fd: u64 = 3
+    while fd < FD_LIMIT {
+        if fd != listen_fd {
+            ulib.sys(wd_sysno.SYS_CLOSE, fd, 0, 0)
+        }
+        fd = fd + 1
+    }
+    build_argv()
+    build_envp()
+    kcall.sys4(ulib.SYS_EXECVE, x11env.server_path(), (&argv[0 as usize]) as u64, (&envp[0 as usize]) as u64, 0)
+    ulib.sys(ulib.SYS_EXIT, EXIT_EXEC_FAILED, 0, 0)
+}
+
+fn launch(now: u64) {
+    var m_start: [u8; 26] = "wayd: starting X11 server\0"
+    var m_fork: [u8; 30] = "wayd: cannot start X11 server\0"
+    let pid: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
+    if pid == 0 {
+        run_server()
+    }
+    if ulib.bad(pid) {
+        say((&m_fork[0 as usize]) as u64)
+        failures = failures + 1
+        give_up_if_broken()
+        return
+    }
+    child = pid
+    started_at = now
+    say((&m_start[0 as usize]) as u64)
+}
+
+fn give_up_if_broken() {
+    var m_off: [u8; 40] = "wayd: X11 server keeps failing, X11 off\0"
+    if failures < FAILURE_LIMIT {
+        return
+    }
+    ulib.sys(wd_sysno.SYS_CLOSE, listen_fd, 0, 0)
+    ulib.sys(wd_sysno.SYS_UNLINK, x11env.socket_path(), 0, 0)
+    listen_fd = 0
+    say((&m_off[0 as usize]) as u64)
+}
+
+// Collects a finished server; the socket is watched again, so the next client starts a fresh one.
+fn reap(now: u64) {
+    var m_gone: [u8; 27] = "wayd: X11 server ended \0\0\0\0"
+    var status: [u64; 1] = [0 as u64; 1]
+    if child == 0 || kcall.sys4(SYS_WAIT4, child, (&status[0 as usize]) as u64, WNOHANG, 0) != child {
+        return
+    }
+    child = 0
+    lineout.add_text((&m_gone[0 as usize]) as u64)
+    lineout.add_unum(status[0 as usize])
+    lineout.end_line()
+    if now - started_at < LIFETIME_TICKS {
+        failures = failures + 1
+        give_up_if_broken()
+    } else {
+        failures = 0
+    }
+}
