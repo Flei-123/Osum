@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// A growable array of fixed-size records kept in single frames, for tables that belong to one kernel object (an epoll or inotify
+// instance) and must not need contiguous memory. `dir` is the kernel address of the directory frame: page count, then page addresses.
+
+import lib.kstate
+import libc.regio
+import mm.mmframe
+
+export { create, drop, capacity, at, grow }
+
+const PAGE: u64 = 4096
+const MAX_PAGES: u64 = 511
+
+fn zeroed_page(state: u64) -> u64 {
+    let frame: u64 = mmframe.frame_alloc_high_first(state)
+    if frame == 0 {
+        return 0
+    }
+    let p: u64 = mmframe.kva(frame)
+    var o: u64 = 0
+    while o < PAGE {
+        regio.write64(p + o, 0)
+        o = o + 8
+    }
+    return p
+}
+
+// An empty array, or 0 when memory is out.
+fn create(state: u64) -> u64 {
+    return zeroed_page(state)
+}
+
+fn pages(dir: u64) -> u64 {
+    return regio.read64(dir)
+}
+
+fn capacity(dir: u64, record_bytes: u64) -> u64 {
+    return pages(dir) * (PAGE / record_bytes)
+}
+
+// Address of record `i`, which must be below capacity(dir, record_bytes).
+fn at(dir: u64, i: u64, record_bytes: u64) -> u64 {
+    let per: u64 = PAGE / record_bytes
+    return regio.read64(dir + 8 + (i / per) * 8) + (i % per) * record_bytes
+}
+
+// One more page of zeroed records. false = full or no memory.
+fn grow(state: u64, dir: u64) -> bool {
+    let n: u64 = pages(dir)
+    if n >= MAX_PAGES {
+        return false
+    }
+    let p: u64 = zeroed_page(state)
+    if p == 0 {
+        return false
+    }
+    regio.write64(dir + 8 + n * 8, p)
+    regio.write64(dir, n + 1)
+    return true
+}
+
+fn drop(state: u64, dir: u64) {
+    var i: u64 = 0
+    while i < pages(dir) {
+        mmframe.frame_free(state, mmframe.phys(regio.read64(dir + 8 + i * 8)))
+        i = i + 1
+    }
+    mmframe.frame_free(state, mmframe.phys(dir))
+}

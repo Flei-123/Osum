@@ -23,7 +23,9 @@ import arch.cpu
 import arch.arch
 import ipc.handle
 import mm.mmframe
+import mm.pagevec
 import ipc.mqueue
+import fs.evfd
 import fs.fanotify
 import fs.fdcensus
 import gfx.drm.drmgone
@@ -664,6 +666,20 @@ fn open_hold(state: u64, i: u64) -> bool {
     return false
 }
 
+// The kernel memory behind an object whose OF_OFF is its address.
+fn free_instance(state: u64, kind: u64, at: u64) {
+    if at == 0 {
+        return
+    }
+    if kind == K_EPOLL {
+        pagevec.drop(state, at)
+    } else if kind == K_INOTIFY {
+        evfd.in_drop(state, at)
+    } else {
+        mmframe.frame_free(state, mmframe.phys(at))
+    }
+}
+
 fn open_unref(state: u64, i: u64) {
     if i >= open_cap() || i <= CON_ERR {
         return
@@ -747,10 +763,7 @@ fn open_teardown(state: u64, i: u64) {
         fanotify.group_drop(kstate.get(state, of_at(i) + OF_OFF))
     }
     if kind == K_EPOLL || kind == K_INOTIFY || kind == K_NETLINK || kind == K_FANOTIFY {
-        let fr: u64 = kstate.get(state, of_at(i) + OF_OFF)
-        if fr != 0 {
-            mmframe.frame_free(state, mmframe.phys(fr))
-        }
+        free_instance(state, kind, kstate.get(state, of_at(i) + OF_OFF))
     }
     if kind == K_DIR || kind == K_VDIR {
         let pf: u64 = kstate.get(state, of_at(i) + OF_X1)

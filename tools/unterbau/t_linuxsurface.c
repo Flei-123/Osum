@@ -162,6 +162,21 @@ static void many_sockets(const char *name, int dom, int type, int want) {
 P(l_unix_socks) { many_sockets(name, AF_UNIX, SOCK_STREAM, 400); }
 P(l_udp_socks) { many_sockets(name, AF_INET, SOCK_DGRAM, 400); }
 P(l_tcp_socks) { many_sockets(name, AF_INET, SOCK_STREAM, 400); }
+P(l_tcp_conns) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(8107), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int l = socket(AF_INET, SOCK_STREAM, 0), n = 0;
+    if (bind(l, (void *)&a, sizeof a) || listen(l, 8)) { GAP(name, "listen errno=%d", errno); return; }
+    while (n < 100) { int c = socket(AF_INET, SOCK_STREAM, 0); if (connect(c, (void *)&a, sizeof a) || accept(l, 0, 0) < 0) break; n++; }
+    NEED(n, 100);
+}
+P(l_rlimit_nofile) {
+    struct rlimit r, low = {64, 4096};
+    if (getrlimit(RLIMIT_NOFILE, &r) || r.rlim_cur != 1024 || r.rlim_max != 4096) { GAP(name, "cur=%ld max=%ld", (long)r.rlim_cur, (long)r.rlim_max); return; }
+    setrlimit(RLIMIT_NOFILE, &low);
+    int n = 0;
+    while (n < 200 && open("/dev/null", O_RDONLY) >= 0) n++;
+    if (n < 64 && errno == EMFILE) PASS(name); else GAP(name, "opened %d, errno=%d", n, errno);
+}
 P(l_pipes) { int n = 0, f[2]; while (n < 240 && pipe(f) == 0) n++; NEED(n, 240); }
 P(l_pipe_size) { int f[2]; if (pipe(f)) { RES(0); return; } int r = fcntl(f[1], 1031, 1 << 20); NEED(r, 1 << 20); }
 P(l_inotify_watches) {
@@ -361,7 +376,7 @@ static const struct np plain[] = {
     N(s_landlock), N(s_seccomp_notif), N(s_perf), N(s_bpf), N(s_ptrace_syscall), N(s_ptrace_seize), N(s_vm_readv), N(s_core_flag), N(s_timer_thread_cpu), N(s_pidfd_poll), N(s_waitid_pidfd),
     N(y_ptpeer), N(y_mq), N(y_keyctl),
     N(l_cpus), N(l_groups), N(l_name_120), N(l_name_255), N(l_path_3000), N(l_inotify_longpath), N(l_inotify_longname), N(l_inotify_watches), N(l_ptimers), N(l_vmas), N(l_file_5g),
-    N(l_unix_dgram_64k), N(l_unix_seq_64k), N(l_pipe_size), N(l_epoll), N(l_epoll_1000), N(l_unix_socks), N(l_udp_socks), N(l_tcp_socks), N(l_pipes), N(l_fds), N(l_threads), N(l_procs),
+    N(l_unix_dgram_64k), N(l_unix_seq_64k), N(l_pipe_size), N(l_epoll), N(l_epoll_1000), N(l_unix_socks), N(l_udp_socks), N(l_tcp_socks), N(l_tcp_conns), N(l_rlimit_nofile), N(l_pipes), N(l_fds), N(l_threads), N(l_procs),
 };
 
 struct ev { const char *n; long f; };

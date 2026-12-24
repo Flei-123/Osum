@@ -38,7 +38,7 @@ import net.wire
 
 export {
     Tcp, Tcb,
-    MAXCONN, SND_CAP, RCV_CAP, MSS_DEFAULT,
+    MAXCONN, CONN_STEP, tcp_bytes, tcp_grow, tcp_has_room, SND_CAP, RCV_CAP, MSS_DEFAULT,
     S_CLOSED, S_LISTEN, S_SYN_SENT, S_SYN_RECEIVED, S_ESTABLISHED,
     S_FIN_WAIT_1, S_FIN_WAIT_2, S_CLOSE_WAIT, S_CLOSING, S_LAST_ACK,
     S_TIME_WAIT,
@@ -96,7 +96,9 @@ export {
 // second time in the struct declarations. They have to agree; there is no
 // way to make the compiler check that here, so they are kept next to each
 // other and named in one place.
-const MAXCONN: usize = 64
+// The table is `Tcp.c`; only the first `Tcp.cap` slots need memory behind them, the owner raises `cap` in CONN_STEP steps.
+const MAXCONN: usize = 1024
+const CONN_STEP: usize = 32
 const SND_CAP: usize = 32768
 const RCV_CAP: usize = 131072
 const SND_MASK: u32 = 32767
@@ -286,7 +288,6 @@ struct Tcb {
 }
 
 struct Tcp {
-    c: [Tcb; 64],
     turn: usize,
     rand: u64,
     ip_id: u32,
@@ -316,6 +317,10 @@ struct Tcp {
     use_ts: u32,
     use_sack: u32,
     ts_base: u64,
+
+    // Last on purpose: the memory behind the unused tail need not exist.
+    cap: usize,
+    c: [Tcb; 1024],
 }
 
 fn tcb(t: *mut Tcp, i: usize) -> *mut Tcb {
@@ -349,12 +354,35 @@ fn u32max(a: u32, b: u32) -> u32 {
 // 3. setting up and tearing down
 // ===================================================================
 
-fn tcp_init(t: *mut Tcp, seed: u64) {
-    var i: usize = 0
-    while i < MAXCONN {
-        clear(tcb(t, i))
-        i = i + 1
+// Octets a `Tcp` with `cap` usable slots occupies.
+fn tcp_bytes(cap: usize) -> usize {
+    let p: *mut Tcp = 0 as *mut Tcp
+    let first: u64 = (&(*p).c[0]) as u64
+    let stride: u64 = (&(*p).c[1]) as u64 - first
+    return (first + stride * (cap as u64)) as usize
+}
+
+fn tcp_grow(t: *mut Tcp, cap: usize) {
+    while (*t).cap < cap && (*t).cap < MAXCONN {
+        clear(tcb(t, (*t).cap))
+        (*t).cap = (*t).cap + 1
     }
+}
+
+// Are `want` slots free? Scans from the top, where the free ones usually are.
+fn tcp_has_room(t: *mut Tcp, want: usize) -> bool {
+    var free: usize = 0
+    var i: usize = (*t).cap
+    while i > 0 && free < want {
+        i = i - 1
+        if (*t).c[i].used == 0 { free = free + 1 }
+    }
+    return free >= want
+}
+
+fn tcp_init(t: *mut Tcp, seed: u64, cap: usize) {
+    (*t).cap = 0
+    tcp_grow(t, cap)
     (*t).turn = 0
     (*t).rand = wire.next_random(seed)
     (*t).ip_id = 1
@@ -463,7 +491,7 @@ fn clear(c: *mut Tcb) {
 
 fn tcp_free_slot(t: *mut Tcp) -> i32 {
     var i: usize = 0
-    while i < MAXCONN {
+    while i < (*t).cap {
         if (*t).c[i].used == 0 {
             return i as i32
         }
@@ -472,7 +500,7 @@ fn tcp_free_slot(t: *mut Tcp) -> i32 {
     var best: i32 = 0 - 1
     var best_at: u64 = 0
     i = 0
-    while i < MAXCONN {
+    while i < (*t).cap {
         let c: *mut Tcb = tcb(t, i)
         if (*c).state == S_TIME_WAIT {
             if best < 0 || (*c).tw_at < best_at {
@@ -516,7 +544,7 @@ fn tcp_listen(t: *mut Tcp, ip: u32, port: u16) -> i32 {
 // listening.
 fn tcp_accept(t: *mut Tcp, listener: i32) -> i32 {
     var i: usize = 0
-    while i < MAXCONN {
+    while i < (*t).cap {
         let c: *mut Tcb = tcb(t, i)
         if (*c).used == 1 && (*c).listener == listener && (*c).accepted == 0 {
             if (*c).state == S_ESTABLISHED || (*c).state == S_CLOSE_WAIT {
@@ -1028,7 +1056,7 @@ fn rtt_update(t: *mut Tcp, c: *mut Tcb, sample: u64) {
 // FIN_WAIT_2 guard, a connection that has retransmitted itself to death.
 fn tcp_timers(t: *mut Tcp, now: u64) {
     var i: usize = 0
-    while i < MAXCONN {
+    while i < (*t).cap {
         let c: *mut Tcb = tcb(t, i)
         if (*c).used == 1 {
             if (*c).state == S_TIME_WAIT && now >= (*c).tw_at {
@@ -1054,7 +1082,7 @@ fn tcp_timers(t: *mut Tcp, now: u64) {
 
 fn find_conn(t: *mut Tcp, lip: u32, lport: u16, rip: u32, rport: u16) -> i32 {
     var i: usize = 0
-    while i < MAXCONN {
+    while i < (*t).cap {
         let c: *mut Tcb = tcb(t, i)
         if (*c).used == 1 && (*c).state != S_LISTEN {
             if (*c).lport == lport && (*c).rport == rport
@@ -1069,7 +1097,7 @@ fn find_conn(t: *mut Tcp, lip: u32, lport: u16, rip: u32, rport: u16) -> i32 {
 
 fn find_listener(t: *mut Tcp, lip: u32, lport: u16) -> i32 {
     var i: usize = 0
-    while i < MAXCONN {
+    while i < (*t).cap {
         let c: *mut Tcb = tcb(t, i)
         if (*c).used == 1 && (*c).state == S_LISTEN && (*c).lport == lport {
             if (*c).lip == 0 || (*c).lip == lip { return i as i32 }

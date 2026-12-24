@@ -5,6 +5,8 @@ import sync.atomic
 import arch.cpu
 import lib.kstate.ksproc
 import lib.kstate
+import mm.kwindow
+import lib.kstate.kswin
 import mm.mmframe
 import net.netdev
 import bus.pci
@@ -19,6 +21,7 @@ import lib.modes.words_net
 import net.inet.inetbase
 
 const S_STACK: u64 = 0x300
+const CONN_HEADROOM: usize = 16
 
 const S_TASK: u64 = 0x340
 
@@ -258,6 +261,7 @@ fn now_us(state: u64) -> u64 {
 fn hold(state: u64) -> u64 {
     let flags: u64 = sched.irq_save()
     atomic.lock_take(state, atomic.L_NET, cpu.here(state))
+    keep_tcp_room(state)
     return flags
 }
 
@@ -267,22 +271,35 @@ fn drop_lock(state: u64, flags: u64) {
 }
 
 fn alloc_stack(state: u64) -> bool {
-    let pages: u64 = (stack.net_size() as u64 + mmframe.FRAME_SIZE - 1)
-        / mmframe.FRAME_SIZE
-    let base: u64 = mmframe.frame_run(state, pages + 3)
-    if base == 0 {
+    let base: u64 = mmframe.frame_run(state, 3)
+    if base == 0 || !kwindow.commit(state, kswin.NETSTACK, stack.net_size(tcp.CONN_STEP) as u64) {
         return false
     }
-    kstate.set(state, sc(S_STACK), base)
-    kstate.set(state, sc(inetbase.S_SCRATCH), base + pages * mmframe.FRAME_SIZE)
-    kstate.set(state, sc(S_BOUNCE), base + (pages + 1) * mmframe.FRAME_SIZE)
-    kstate.set(state, sc(S_SADDR), base + (pages + 2) * mmframe.FRAME_SIZE)
+    kstate.set(state, sc(S_STACK), kswin.NETSTACK)
+    kstate.set(state, sc(inetbase.S_SCRATCH), base)
+    kstate.set(state, sc(S_BOUNCE), base + mmframe.FRAME_SIZE)
+    kstate.set(state, sc(S_SADDR), base + 2 * mmframe.FRAME_SIZE)
     var z: u64 = 0
-    while z < (pages + 3) * mmframe.FRAME_SIZE {
+    while z < 3 * mmframe.FRAME_SIZE {
         __mmio_write64((base + z) as *mut u64, 0)
         z = z + 8
     }
     return true
+}
+
+// Every stack operation starts here, so a connect, listen or incoming SYN finds free slots while the table may still grow.
+fn keep_tcp_room(state: u64) {
+    if !stack_up(state) {
+        return
+    }
+    let t: *mut tcp.Tcp = stack.net_tcp(st(state))
+    if tcp.tcp_has_room(t, CONN_HEADROOM) {
+        return
+    }
+    let cap: usize = (*t).cap + tcp.CONN_STEP
+    if cap <= tcp.MAXCONN && kwindow.commit(state, kswin.NETSTACK, stack.net_size(cap) as u64) {
+        tcp.tcp_grow(t, cap)
+    }
 }
 
 const LOOP_IP_A: u64 = 127

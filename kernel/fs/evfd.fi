@@ -11,8 +11,8 @@
 //   timerfd   OF_OFF = first expiry (monotonic ns, 0 = disarmed), OF_MNT = interval (ns), OF_X1 = expirations read, OF_X2 = expirations announced,
 //             OF_INO = clock id
 //   signalfd  OF_OFF = mask of the signals it takes
-//   epoll     OF_OFF = one frame: 64 octets header + EP_MAX watches of 48 octets
-//   inotify   OF_OFF = one frame: header, IN_WMAX watches, a byte ring of variable-length events
+//   epoll     OF_OFF = a pagevec of watches of 48 octets
+//   inotify   OF_OFF = one frame: header, a byte ring of variable-length events; the watches are a pagevec
 //
 // TIME. A timerfd computes its expirations from the monotonic clock ON DEMAND (first expiry, interval, now), so nothing has to be
 // updated at every tick; `tick` only wakes pollers when the number of expirations grew, and arms the hrt deadline for the next one.
@@ -26,6 +26,7 @@ import sched.taskconst
 import sched.taskslot
 import sched.signal
 import mm.mmframe
+import mm.pagevec
 import sync.atomic
 import fs.file
 import libc.regio
@@ -37,7 +38,7 @@ export {
     ep_new, ep_find, ep_add, ep_mod, ep_del, ep_used, ep_fd, ep_of, ep_events, ep_data, ep_last,
     ep_set_events, ep_set_last, ep_drop_slot, ep_count,
     in_new, in_add, in_rm, in_wd_of, in_push, in_pop_size, in_pop, in_ready, in_match,
-    EP_MAX, IN_WMAX, IN_PATHMAX,
+    ep_cap, in_cap, in_drop, IN_PATHMAX,
     EP_ADD, EP_DEL, EP_MOD, EPOLLET, EPOLLONESHOT, EPOLLRDHUP, EPOLLIN, EPOLLOUT, EPOLLERR, EPOLLHUP, EPOLLPRI,
     TICK_MS
 }
@@ -313,8 +314,6 @@ fn sfd_take(state: u64, me: u64, of: u64) -> u64 {
 
 // ======================================================================= epoll
 
-const EP_MAX: u64 = 80
-const EP_HEAD: u64 = 64
 const EP_ENT: u64 = 48
 const EP_ADD: u64 = 1
 const EP_DEL: u64 = 2
@@ -329,24 +328,27 @@ const EPOLLONESHOT: u64 = 0x40000000
 const EPOLLET: u64 = 0x80000000
 
 // entry layout: +0 used, +8 fd, +16 open file, +24 events (with ET / ONESHOT), +32 data, +40 last readiness (edge triggering)
+// An epoll instance is a pagevec of watches; `fr` below is its directory.
 fn ep_new(state: u64, flags: u64) -> u64 {
-    let frame: u64 = mmframe.frame_alloc_high_first(state)
-    if frame == 0 {
+    let fr: u64 = pagevec.create(state)
+    if fr == 0 {
         return file.MAX_OPEN
     }
-    let fr: u64 = mmframe.kva(frame)
-    zero_frame(fr)
     let of: u64 = file.open_alloc(state, file.K_EPOLL, 0, 2 | (flags & 2048))
     if of >= file.MAX_OPEN {
-        mmframe.frame_free(state, frame)
+        pagevec.drop(state, fr)
         return of
     }
     file.open_set_off(state, of, fr)
     return of
 }
 
+fn ep_cap(fr: u64) -> u64 {
+    return pagevec.capacity(fr, EP_ENT)
+}
+
 fn ep_at(fr: u64, i: u64) -> u64 {
-    return fr + EP_HEAD + i * EP_ENT
+    return pagevec.at(fr, i, EP_ENT)
 }
 
 fn ep_used(fr: u64, i: u64) -> bool {
@@ -384,7 +386,7 @@ fn ep_set_last(fr: u64, i: u64, v: u64) {
 fn ep_count(fr: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < EP_MAX {
+    while i < ep_cap(fr) {
         if ep_used(fr, i) {
             n = n + 1
         }
@@ -393,25 +395,25 @@ fn ep_count(fr: u64) -> u64 {
     return n
 }
 
-// The slot of descriptor `fd`, or EP_MAX.
+// The slot of descriptor `fd`, or ep_cap(fr).
 fn ep_find(fr: u64, fd: u64) -> u64 {
     var i: u64 = 0
-    while i < EP_MAX {
+    while i < ep_cap(fr) {
         if ep_used(fr, i) && ep_fd(fr, i) == fd {
             return i
         }
         i = i + 1
     }
-    return EP_MAX
+    return i
 }
 
 // Add. 0 = ok, 1 = already there, 2 = table full.
-fn ep_add(fr: u64, fd: u64, of: u64, events: u64, data: u64) -> u64 {
-    if ep_find(fr, fd) < EP_MAX {
+fn ep_add(state: u64, fr: u64, fd: u64, of: u64, events: u64, data: u64) -> u64 {
+    if ep_find(fr, fd) < ep_cap(fr) {
         return 1
     }
     var i: u64 = 0
-    while i < EP_MAX {
+    while i < ep_cap(fr) || pagevec.grow(state, fr) {
         if !ep_used(fr, i) {
             let a: u64 = ep_at(fr, i)
             regio.write64(a + 8, fd)
@@ -430,7 +432,7 @@ fn ep_add(fr: u64, fd: u64, of: u64, events: u64, data: u64) -> u64 {
 // Modify. 0 = ok, 1 = not there. Edge state restarts, so a ready descriptor is reported once more -- as Linux does.
 fn ep_mod(fr: u64, fd: u64, events: u64, data: u64) -> u64 {
     let i: u64 = ep_find(fr, fd)
-    if i >= EP_MAX {
+    if i >= ep_cap(fr) {
         return 1
     }
     let a: u64 = ep_at(fr, i)
@@ -442,7 +444,7 @@ fn ep_mod(fr: u64, fd: u64, events: u64, data: u64) -> u64 {
 
 fn ep_del(fr: u64, fd: u64) -> u64 {
     let i: u64 = ep_find(fr, fd)
-    if i >= EP_MAX {
+    if i >= ep_cap(fr) {
         return 1
     }
     regio.write64(ep_at(fr, i), 0)
@@ -450,7 +452,7 @@ fn ep_del(fr: u64, fd: u64) -> u64 {
 }
 
 fn ep_drop_slot(fr: u64, i: u64) {
-    if i < EP_MAX {
+    if i < ep_cap(fr) {
         regio.write64(ep_at(fr, i), 0)
     }
 }
@@ -458,19 +460,18 @@ fn ep_drop_slot(fr: u64, i: u64) {
 // ======================================================================= inotify
 //
 // Frame layout: +0 next watch descriptor, +8 queue head, +16 queue tail (octets, ever growing), +24 overflow flag.
-//   watches: IN_WMAX x 80 octets from +64: +0 wd (0 = free), +8 mask, +16 path length, +24 path (up to 56 octets)
-//   queue:   IN_QBYTES octets from +64 + IN_WMAX * 80: wd(4) mask(4) cookie(4) namelen(4) name(namelen, a multiple of 16)
+//   watches: IN_WENT octets each in the pagevec at +32: +0 wd (0 = free), +8 mask, +16 path length, +24 path
+//   queue:   IN_QBYTES octets from +64: wd(4) mask(4) cookie(4) namelen(4) name(namelen, a multiple of 16)
 //            Records are multiples of 16 and so is the ring, so a 16-octet header never wraps; a name may.
 // A watch names a DIRECTORY or a file by its absolute path; events come from the file system calls of sys.fi (create, delete, move, write).
 
-const IN_WMAX: u64 = 24
-const IN_WENT: u64 = 80
-const IN_PATHMAX: u64 = 56
+const IN_WENT: u64 = 512
+const IN_PATHMAX: u64 = 488 // IN_WENT less the 24 octets of wd, mask and length
 const IN_HDR: u64 = 16
 const IN_NAMEMAX: u64 = 255
-const IN_WOFF: u64 = 64
-const IN_QOFF: u64 = 1984 // 64 + 24 * 80
-const IN_QBYTES: u64 = 2112 // the rest of the frame
+const IN_WDIR: u64 = 32 // where the header keeps the pagevec of watches
+const IN_QOFF: u64 = 64
+const IN_QBYTES: u64 = 4032 // the rest of the frame, a multiple of 16
 
 fn in_new(state: u64, flags: u64) -> u64 {
     let frame: u64 = mmframe.frame_alloc_high_first(state)
@@ -480,31 +481,47 @@ fn in_new(state: u64, flags: u64) -> u64 {
     let fr: u64 = mmframe.kva(frame)
     zero_frame(fr)
     regio.write64(fr, 1)
+    let watches: u64 = pagevec.create(state)
+    if watches == 0 {
+        mmframe.frame_free(state, frame)
+        return file.MAX_OPEN
+    }
+    regio.write64(fr + IN_WDIR, watches)
     let of: u64 = file.open_alloc(state, file.K_INOTIFY, 0, 2 | (flags & 2048))
     if of >= file.MAX_OPEN {
-        mmframe.frame_free(state, frame)
+        in_drop(state, fr)
         return of
     }
     file.open_set_off(state, of, fr)
     return of
 }
 
+fn in_drop(state: u64, fr: u64) {
+    pagevec.drop(state, regio.read64(fr + IN_WDIR))
+    mmframe.frame_free(state, mmframe.phys(fr))
+}
+
+fn in_cap(fr: u64) -> u64 {
+    return pagevec.capacity(regio.read64(fr + IN_WDIR), IN_WENT)
+}
+
 fn in_w(fr: u64, i: u64) -> u64 {
-    return fr + IN_WOFF + i * IN_WENT
+    return pagevec.at(regio.read64(fr + IN_WDIR), i, IN_WENT)
 }
 
 // Add a watch for the path at user-copied `path` (kernel address, `len` octets). Returns the watch descriptor (> 0), or 0 when the table is full.
 // A watch on the same path only changes its mask.
-fn in_add(fr: u64, path: u64, len: u64, mask: u64) -> u64 {
+fn in_add(state: u64, fr: u64, path: u64, len: u64, mask: u64) -> u64 {
     if len == 0 || len > IN_PATHMAX {
         return 0
     }
     var i: u64 = 0
-    var free: u64 = IN_WMAX
-    while i < IN_WMAX {
+    let cap: u64 = in_cap(fr)
+    var free: u64 = cap
+    while i < cap {
         let w: u64 = in_w(fr, i)
         if regio.read64(w) == 0 {
-            if free == IN_WMAX {
+            if free == cap {
                 free = i
             }
         } else if regio.read64(w + 16) == len {
@@ -523,7 +540,7 @@ fn in_add(fr: u64, path: u64, len: u64, mask: u64) -> u64 {
         }
         i = i + 1
     }
-    if free == IN_WMAX {
+    if free == cap && !pagevec.grow(state, regio.read64(fr + IN_WDIR)) {
         return 0
     }
     let w: u64 = in_w(fr, free)
@@ -543,7 +560,7 @@ fn in_add(fr: u64, path: u64, len: u64, mask: u64) -> u64 {
 // Remove a watch. true = it existed.
 fn in_rm(fr: u64, wd: u64) -> bool {
     var i: u64 = 0
-    while i < IN_WMAX {
+    while i < in_cap(fr) {
         let w: u64 = in_w(fr, i)
         if regio.read64(w) == wd && wd != 0 {
             regio.write64(w, 0)

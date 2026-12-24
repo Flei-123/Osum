@@ -2,6 +2,9 @@
 
 import lib.kstate
 import lib.kstate.ksproc
+import lib.kstate.kswin
+import mm.kwindow
+import libc.regio
 import sched.hrt
 import sched.sched
 import sched.signal
@@ -13,85 +16,101 @@ export {
     create, destroy, owned, clock_of, arm, remaining, interval_of, overrun_of, tick
 }
 
-const TIMERS_MAX: u64 = 32
+const TIMERS_MAX: u64 = 4088 // system wide, a multiple of T_STEP; also the "no timer" value
 const NOTIFY_SIGNAL: u64 = 0
 const NOTIFY_NONE: u64 = 1
 const NOTIFY_THREAD: u64 = 2
 const NOTIFY_THREAD_ID: u64 = 4
 const OVERRUN_MAX: u64 = 0x7FFFFFFF
 
-static mut t_live: [u64; 32] = [0 as u64; 32]
-static mut t_pid: [u64; 32] = [0 as u64; 32]
-static mut t_notify: [u64; 32] = [0 as u64; 32]
-static mut t_signo: [u64; 32] = [0 as u64; 32]
-static mut t_target: [u64; 32] = [0 as u64; 32]
-static mut t_clock: [u64; 32] = [0 as u64; 32]
-static mut t_next: [u64; 32] = [0 as u64; 32]
-static mut t_interval: [u64; 32] = [0 as u64; 32]
-static mut t_overrun: [u64; 32] = [0 as u64; 32]
+// The timers of all processes live in the window, one record each; records below `top` exist.
+const T_BYTES: u64 = 72
+const T_STEP: u64 = 56 // about one page
+const T_LIVE: u64 = 0
+const T_PID: u64 = 8
+const T_NOTIFY: u64 = 16
+const T_SIGNO: u64 = 24
+const T_TARGET: u64 = 32
+const T_CLOCK: u64 = 40
+const T_NEXT: u64 = 48
+const T_INTERVAL: u64 = 56
+const T_OVERRUN: u64 = 64
+
+static mut top: u64 = 0
 static mut live_count: u64 = 0
 
-fn free_slot() -> u64 {
+fn get(slot: u64, field: u64) -> u64 {
+    return regio.read64(kswin.PTIMER + slot * T_BYTES + field)
+}
+
+fn set(slot: u64, field: u64, v: u64) {
+    regio.write64(kswin.PTIMER + slot * T_BYTES + field, v)
+}
+
+fn free_slot(state: u64) -> u64 {
     var i: u64 = 0
-    while i < TIMERS_MAX {
-        if t_live[i as usize] == 0 {
+    while i < top {
+        if get(i, T_LIVE) == 0 {
             return i
         }
         i = i + 1
     }
-    return TIMERS_MAX
+    let grown: u64 = kwindow.grow_table(state, kswin.PTIMER, T_BYTES, top, T_STEP, TIMERS_MAX)
+    if grown == top {
+        return TIMERS_MAX
+    }
+    top = grown
+    return i
 }
 
-fn create(pid: u64, notify: u64, signo: u64, target: u64, clock: u64) -> u64 {
-    let slot: u64 = free_slot()
+fn create(state: u64, pid: u64, notify: u64, signo: u64, target: u64, clock: u64) -> u64 {
+    let slot: u64 = free_slot(state)
     if slot >= TIMERS_MAX {
         return TIMERS_MAX
     }
-    let s: usize = slot as usize
-    t_next[s] = 0
-    t_interval[s] = 0
-    t_overrun[s] = 0
-    t_pid[s] = pid
-    t_notify[s] = notify
-    t_signo[s] = signo
-    t_target[s] = target
-    t_clock[s] = clock
-    t_live[s] = 1
+    set(slot, T_NEXT, 0)
+    set(slot, T_INTERVAL, 0)
+    set(slot, T_OVERRUN, 0)
+    set(slot, T_PID, pid)
+    set(slot, T_NOTIFY, notify)
+    set(slot, T_SIGNO, signo)
+    set(slot, T_TARGET, target)
+    set(slot, T_CLOCK, clock)
+    set(slot, T_LIVE, 1)
     live_count = live_count + 1
     return slot
 }
 
 fn owned(slot: u64, pid: u64) -> bool {
-    return slot < TIMERS_MAX && t_live[slot as usize] != 0 && t_pid[slot as usize] == pid
+    return slot < top && get(slot, T_LIVE) != 0 && get(slot, T_PID) == pid
 }
 
 fn destroy(slot: u64) {
-    if slot >= TIMERS_MAX || t_live[slot as usize] == 0 {
+    if slot >= top || get(slot, T_LIVE) == 0 {
         return
     }
-    t_next[slot as usize] = 0
-    t_live[slot as usize] = 0
+    set(slot, T_NEXT, 0)
+    set(slot, T_LIVE, 0)
     live_count = live_count - 1
 }
 
 fn clock_of(slot: u64) -> u64 {
-    return t_clock[slot as usize]
+    return get(slot, T_CLOCK)
 }
 
 // `first` is a monotonic instant (0 = disarm), both are nanoseconds.
 fn arm(state: u64, slot: u64, first: u64, interval: u64) {
-    let s: usize = slot as usize
-    t_next[s] = 0
-    t_interval[s] = interval
-    t_overrun[s] = 0
-    t_next[s] = first
+    set(slot, T_NEXT, 0)
+    set(slot, T_INTERVAL, interval)
+    set(slot, T_OVERRUN, 0)
+    set(slot, T_NEXT, first)
     let irq: u64 = sched.irq_save()
     hrt.timer_arm(state, first)
     sched.irq_restore(irq)
 }
 
 fn remaining(slot: u64, now: u64) -> u64 {
-    let nx: u64 = t_next[slot as usize]
+    let nx: u64 = get(slot, T_NEXT)
     if nx == 0 || nx <= now {
         return 0
     }
@@ -99,11 +118,11 @@ fn remaining(slot: u64, now: u64) -> u64 {
 }
 
 fn interval_of(slot: u64) -> u64 {
-    return t_interval[slot as usize]
+    return get(slot, T_INTERVAL)
 }
 
 fn overrun_of(slot: u64) -> u64 {
-    return t_overrun[slot as usize]
+    return get(slot, T_OVERRUN)
 }
 
 fn owner_alive(state: u64, pid: u64) -> bool {
@@ -111,33 +130,31 @@ fn owner_alive(state: u64, pid: u64) -> bool {
 }
 
 fn notify(state: u64, slot: u64) {
-    let s: usize = slot as usize
-    let kind: u64 = t_notify[s]
+    let kind: u64 = get(slot, T_NOTIFY)
     if kind == NOTIFY_NONE {
         return
     }
-    var pid: u64 = t_pid[s]
+    var pid: u64 = get(slot, T_PID)
     if kind == NOTIFY_THREAD_ID {
-        pid = t_target[s]
+        pid = get(slot, T_TARGET)
     }
-    let _r: u64 = signal.send_timer(state, pid, t_signo[s])
+    let _r: u64 = signal.send_timer(state, pid, get(slot, T_SIGNO))
 }
 
 fn fire(state: u64, slot: u64, now: u64) {
-    let s: usize = slot as usize
-    let due: u64 = t_next[s]
-    let iv: u64 = t_interval[s]
+    let due: u64 = get(slot, T_NEXT)
+    let iv: u64 = get(slot, T_INTERVAL)
     var missed: u64 = 0
     if iv == 0 {
-        t_next[s] = 0
+        set(slot, T_NEXT, 0)
     } else {
         missed = (now - due) / iv
-        t_next[s] = due + (missed + 1) * iv
+        set(slot, T_NEXT, due + (missed + 1) * iv)
     }
     if missed > OVERRUN_MAX {
         missed = OVERRUN_MAX
     }
-    t_overrun[s] = missed
+    set(slot, T_OVERRUN, missed)
     notify(state, slot)
 }
 
@@ -148,17 +165,17 @@ fn tick(state: u64, now: u64) -> bool {
     }
     var fired: bool = false
     var i: u64 = 0
-    while i < TIMERS_MAX {
-        if t_live[i as usize] != 0 {
-            if !owner_alive(state, t_pid[i as usize]) {
+    while i < top {
+        if get(i, T_LIVE) != 0 {
+            if !owner_alive(state, get(i, T_PID)) {
                 destroy(i)
             } else {
-                let nx: u64 = t_next[i as usize]
+                let nx: u64 = get(i, T_NEXT)
                 if nx != 0 && nx <= now {
                     fire(state, i, now)
                     fired = true
                 }
-                hrt.timer_arm(state, t_next[i as usize])
+                hrt.timer_arm(state, get(i, T_NEXT))
             }
         }
         i = i + 1
