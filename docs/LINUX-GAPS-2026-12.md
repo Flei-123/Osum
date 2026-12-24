@@ -9,6 +9,7 @@ bash tools/unterbau/run.sh` repeats it. Older inventories (`LINUX-SYSCALL-VS-LIN
 
 Of 378 behaviours that work on the reference host, 195 work here (51.6 %). The number weights a rare `/sys` file like a mount,
 so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 311 of 364 probed answer. After r2091: 200 of 378 (52.9 %).
+After r2093 (limits): 215 of 378 (56.9 %); the `l_*` lines were re-measured, the other areas not.
 
 | area | works | of |
 |---|---|---|
@@ -20,7 +21,7 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | files, inotify | 8 | 20 |
 | memory mapping | 6 | 16 |
 | paths under /sys (re-measured 24.12. after the device model, r2096) | 28 | 49 |
-| table limits | 5 | 23 |
+| table limits (after r2093) | 21 | 23 |
 | namespaces, clone, mount | 2 | 29 |
 | syscalls 457-471 | 0 | 14 |
 
@@ -35,23 +36,33 @@ are refused with EINVAL instead of faked, `CLONE_FS` shares cwd/root/umask, `CLO
 timers run on the high resolution timer, `st_nlink` counts links, inotify names go up to 255 octets. Open: POSIX timer overrun
 is not latched at signal delivery (`sched/ptimer.fi`), a descriptor table is still not shared between processes.
 
-## 2. Hard table limits
+## 2. Table limits
 
-| resource | here | Linux default (order of magnitude) | effect |
+Since r2093 the big tables grow with the load (`mm/kwindow.fi`, `mm/pagevec.fi`; layout in `lib/kstate/kswin.fi`), and
+`sched/rlimit.fi` answers and enforces the resource limits. The `l_*` lines of `t_linuxsurface` are gates (`tools/unterbau`).
+
+| resource | before | now |
+|---|---|---|
+| tasks (processes + threads), whole system | 512 | 4096 |
+| descriptors per process / open files, whole system | 512 / 1024 | 1024 soft, 4096 hard / 65536 |
+| unix sockets / bound names | 128 / 64 | 65536 / 16384 |
+| inet sockets / TCP connections | 128 / 64 | 8192 / 1024 |
+| pipes; size of one | 512; fixed 4 to 64 KiB | 4096; up to 1 MiB (`F_SETPIPE_SZ`) |
+| descriptors per epoll | 80 | the descriptor limit |
+| inotify watches per instance, watched path | 24, 56 bytes | 4088, 488 bytes |
+| unix datagram / seqpacket message | 3600 bytes | 212960 bytes |
+| POSIX timers, whole system | 32 | 4088 |
+| groups per process | 16 | 128 |
+
+Still fixed:
+
+| resource | here | Linux | why still so |
 |---|---|---|---|
-| tasks (processes + threads), whole system | 512 | tens of thousands | one browser plus one Electron app |
-| descriptors per process / open files, whole system | 512 / 1024 | 1024 soft, up to 1 M / millions | same |
-| unix sockets, whole system | 128 | limited by descriptors | every D-Bus, Wayland and Chromium channel takes some |
-| inet sockets / TCP connections | 128 / 64 | limited by memory | browser + sync + chat |
-| descriptors per epoll | 80 | millions | servers, Chromium network process |
-| inotify watches, path length | 24 per instance, 56 bytes | 8192 and more, 4096 bytes | VS Code, GTK file monitors, build watchers |
-| unix datagram / seqpacket message | 3600 bytes | about 200 KB | Chromium IPC, systemd-style notify |
-| path length | 1000 bytes | 4096 | node_modules, Wine prefixes |
-| POSIX timers | 32 | thousands | |
-| writable shared file mapping | 8 MiB | address space | LMDB, browser caches |
-| address space reservation | 255 GiB | 128 TiB | V8 sandbox and sanitizers reserve 1 TiB and more |
-| `ftruncate` | 4 GiB | 16 TiB (ext4) | large game files, disk images |
-| groups per process | 16 | 65536 | |
+| path length | 1000 bytes (`ipc/uio.fi`), working directory 462 | 4096 | two paths share one page per CPU, many callers assume it |
+| `ftruncate`, file size | 4 GiB check; the OFS format itself has 512-byte blocks and three levels of 64 pointers (about 130 MiB, not measured) | 16 TiB (ext4) | on-disk format and file system write path |
+| address space reservation | 255 GiB | 128 TiB | user space is one top-level page table slot |
+| writable shared file mapping | 8 MiB | address space | needs the page cache |
+| bound UDP ports in the network stack | 32 (`lib/net/stack.fi: UDP_SOCK`, found by reading, not measured) | 64 K | static queues in the stack |
 
 ## 3. Missing building blocks and who is waiting for them
 
@@ -86,7 +97,7 @@ text-input v1 and, since r2098, xdg-output, fractional-scale, presentation time,
 
 1. Section 1, everything except the page cache (done, r2091).
 2. Page cache with coherent mappings, together with the sleeping `L_FS` (one owner: same code).
-3. Tables of section 2 as growing pools.
+3. Tables of section 2 as growing pools (done, r2093; rest of section 2 open).
 4. D-Bus + portals, PulseAudio-protocol sound, xwayland-satellite (user space, can run in parallel).
 5. sysfs classes + uevent + evdev.
 6. Namespaces and mounts, then cgroup v2. Unlocks Steam, Flatpak and browser sandboxes at once.
