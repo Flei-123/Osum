@@ -8,10 +8,27 @@ import fs.fat
 import fs.exfat
 import block.blk
 import fs.jsync
+import fs.wbdrain
+import sync.bulklock
+import sync.fslock
 
-export { sync_all }
+export { sync_all, sync_queued }
 
+// sync(2). The OTA applier calls it between its steps: it queues with the long
+// writers (sync/bulklock.fi) and writes most dirty blocks back in slices, so
+// little is left to do under the fs lock.
+fn sync_queued(state: u64) -> bool {
+    bulklock.enter(state)
+    let drained: bool = wbdrain.drain(state)
+    let swept: bool = sync_all(state)
+    bulklock.leave(state)
+    return drained && swept
+}
+
+// The sweep runs under the fs lock: the final flush would otherwise be refused
+// by blkguard while a writer holds it.
 fn sync_all(state: u64) -> bool {
+    let flags: u64 = fslock.enter(state)
     let journal_ok: bool = jsync.sync(state)
     var k: u64 = 0
     while k < vfs.MAX_MNT {
@@ -24,5 +41,6 @@ fn sync_all(state: u64) -> bool {
         k = k + 1
     }
     let flushed: bool = blk.flush(state)
+    fslock.leave(state, flags)
     return journal_ok && flushed
 }

@@ -1,15 +1,13 @@
 profile kernel
 
+import sync.bulklock
 import sync.fslock
 import block.blk
 import fs.ofsj
 import fs.fs
-import arch.arch
+import fs.wbdrain
 
-export { sync, drain, idle }
-
-const DRAIN_SLOTS: u64 = 256
-const DRAIN_ROUNDS_MAX: u64 = 4096
+export { sync, fsync, idle }
 
 // Loss count at the last sync. Background flushes have no caller to tell, so the
 // next sync/fsync reports what they dropped.
@@ -30,31 +28,21 @@ fn sync(state: u64) -> bool {
     return journal_ok && table_ok && !lost
 }
 
-fn breathe() {
-    if !arch.irq_are_on() {
-        asm("sti\nnop\ncli")
-    }
-}
-
-fn drain(state: u64) -> bool {
-    if fslock.mine(state) {
-        return true
-    }
-    var round: u64 = 0
-    while round < DRAIN_ROUNDS_MAX {
+// fsync(2). It queues with the long writers (sync/bulklock.fi). The device flush
+// stays under the fs lock: outside it blkguard gives up after a bounded spin and
+// a busy file system turns into EIO.
+fn fsync(state: u64) -> bool {
+    bulklock.enter(state)
+    var ok: bool = wbdrain.drain(state)
+    if ok {
         let flags: u64 = fslock.enter(state)
-        let step: u64 = blk.wb_flush_some(state, DRAIN_SLOTS)
+        let synced: bool = sync(state)
+        let flushed: bool = blk.flush(state)
         fslock.leave(state, flags)
-        if step == blk.FLUSH_FAILED {
-            return false
-        }
-        if step == blk.FLUSH_DONE {
-            return true
-        }
-        breathe()
-        round = round + 1
+        ok = synced && flushed
     }
-    return true
+    bulklock.leave(state)
+    return ok
 }
 
 fn idle_table(state: u64) {

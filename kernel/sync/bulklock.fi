@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Sleeping admission lock for the long file system writers (large write, fsync,
+// sync). They take it before the spinning fs lock, so only one of them spins on
+// or holds that lock; the others give their CPU to other tasks while they wait.
+//
+// Lock order: bulk, then fs. A caller holds no spin lock and no per-CPU buffer:
+// a waiter sleeps and may resume on another processor. Whoever moves a shared
+// file offset for one call takes the lock first, or the sleep exposes it.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import arch.arch
+import sched.sched
+import sched.taskconst
+import sched.taskslot
+import sync.atomic
+import sync.fslock
+
+export { enter, leave }
+
+const NAP_TICKS: u64 = 1
+// A writer that comes straight back may take the lock ahead of a sleeper (waking
+// one takes up to a tick), but not past one that has waited this long.
+const PATIENCE_TICKS: u64 = 5
+const PID_SHIFT: u64 = 16
+const SLOT_MASK: u64 = 0xFFFF
+
+// Both are task words: (pid << PID_SHIFT) | (task slot + 1), 0 = nobody.
+static mut g_owner: u64 = 0
+static mut g_next_up: u64 = 0 // the waiter that gets the next turn
+
+fn my_word(state: u64) -> u64 {
+    let t: u64 = sched.current(state)
+    return (taskslot.tget(state, t, taskconst.T_PID) << PID_SHIFT) | (t + 1)
+}
+
+fn owned_by_me(state: u64) -> bool {
+    return atomic.load((&g_owner) as u64) == my_word(state)
+}
+
+// A task can be killed while it sleeps here or while preempted inside a flush
+// window: its slot is then a zombie, free or reused.
+fn owner_gone(state: u64, word: u64) -> bool {
+    let t: u64 = (word & SLOT_MASK) - 1
+    let st: u64 = taskslot.tget(state, t, taskconst.T_STATE)
+    return st == taskconst.S_FREE || st == taskconst.S_ZOMBIE || st == taskconst.S_REAPING
+        || taskslot.tget(state, t, taskconst.T_PID) != word >> PID_SHIFT
+}
+
+fn vacant(state: u64, word: u64) -> bool {
+    return word == 0 || owner_gone(state, word)
+}
+
+fn try_take(state: u64, me: u64) -> bool {
+    let first: u64 = atomic.load((&g_next_up) as u64)
+    if first != me && !vacant(state, first) {
+        return false
+    }
+    let holder: u64 = atomic.load((&g_owner) as u64)
+    if !vacant(state, holder) {
+        return false
+    }
+    return atomic.cas((&g_owner) as u64, holder, me) == holder
+}
+
+fn claim_next_turn(state: u64, me: u64) {
+    let first: u64 = atomic.load((&g_next_up) as u64)
+    if vacant(state, first) {
+        let _seen: u64 = atomic.cas((&g_next_up) as u64, first, me)
+    }
+}
+
+// System calls run with interrupts off; the scheduler only halts with them on,
+// and the tick that wakes sleepers has to get through.
+fn nap(state: u64) {
+    let was_on: bool = arch.irq_are_on()
+    arch.irq_on()
+    sched.sleep_ticks(state, NAP_TICKS)
+    if !was_on {
+        arch.irq_off()
+    }
+}
+
+// Does nothing for a caller that already holds the fs lock: it must not sleep.
+fn enter(state: u64) {
+    if fslock.mine(state) || owned_by_me(state) {
+        return
+    }
+    let me: u64 = my_word(state)
+    let since: u64 = kstate.get(state, ksproc.TICKS)
+    while !try_take(state, me) {
+        if kstate.get(state, ksproc.TICKS) -% since >= PATIENCE_TICKS {
+            claim_next_turn(state, me)
+        }
+        nap(state)
+    }
+    let _served: u64 = atomic.cas((&g_next_up) as u64, me, 0)
+}
+
+fn leave(state: u64) {
+    if owned_by_me(state) {
+        atomic.store((&g_owner) as u64, 0)
+    }
+}

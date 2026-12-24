@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-import block.blk
 import lib.errno
 import sys.fdscope
 import fs.file
@@ -90,10 +89,13 @@ fn writev_gather(state: u64, me: u64, of: u64, iov: u64, n: u64) -> u64 {
 }
 
 fn pwritev_staged(state: u64, me: u64, of: u64, iov: u64, n: u64, off: u64) -> u64 {
+    // A long write may sleep for its turn: it queues before the shared offset moves.
+    wbscope.queue_data(state)
     let saved_off: u64 = file.open_off(state, of)
     file.open_set_off(state, of, off)
     let r: u64 = writev_staged(state, me, of, iov, n)
     file.open_set_off(state, of, saved_off)
+    wbscope.unqueue_data(state)
     return r
 }
 
@@ -106,8 +108,7 @@ fn fsync_of(state: u64, of: u64) -> u64 {
     if kind == file.K_SOCK {
         return sysuser.neg(errno.E_INVAL)
     }
-    let journal_ok: bool = jsync.sync(state)
-    if !blk.flush(state) || !journal_ok {
+    if !jsync.fsync(state) {
         return sysuser.neg(errno.E_IO)
     }
     return 0
@@ -121,15 +122,7 @@ fn do_fsync(state: u64, me: u64, fd: u64) -> u64 {
     if tmpmark.is_volatile_open(state, of) {
         return 0
     }
-    if fsync_drains(state, of) && !jsync.drain(state) {
-        return sysuser.neg(errno.E_IO)
-    }
     return fsync_of(state, of)
-}
-
-fn fsync_drains(state: u64, of: u64) -> bool {
-    let kind: u64 = file.open_kind(state, of)
-    return kind != file.K_PIPER && kind != file.K_PIPEW && kind != file.K_SOCK
 }
 
 // =====================================================================

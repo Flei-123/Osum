@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Writes the dirty blocks of the write-back cache out in slices, giving the fs
+// lock away between two of them. For long operations that hold no per-CPU
+// buffer: a slice boundary lets the timer interrupt, and with it a switch, in.
+profile kernel
+
+import arch.arch
+import sync.atomic
+import sync.fslock
+import block.blk
+
+export { drain }
+
+const SLICE_BLOCKS: u64 = 64
+const SLICES_MAX: u64 = 16384
+const WAITER_SPINS_MAX: u64 = 2000
+
+fn breathe() {
+    if !arch.irq_are_on() {
+        // The nop is needed: an interrupt cannot come in right after sti.
+        asm("sti\nnop\ncli")
+    }
+}
+
+// A processor that waits for the lock gets it first; this loop would take it
+// straight back.
+fn let_waiters_in() {
+    var spins: u64 = 0
+    while atomic.lock_contended(atomic.L_FS) && spins < WAITER_SPINS_MAX {
+        atomic.pause()
+        spins = spins + 1
+    }
+}
+
+// False if a block could not be written. Does nothing inside a held fs lock.
+fn drain(state: u64) -> bool {
+    if fslock.mine(state) {
+        return true
+    }
+    var slice: u64 = 0
+    while slice < SLICES_MAX {
+        let flags: u64 = fslock.enter(state)
+        let step: u64 = blk.wb_flush_some(state, SLICE_BLOCKS)
+        fslock.leave(state, flags)
+        if step == blk.FLUSH_FAILED {
+            return false
+        }
+        if step == blk.FLUSH_DONE {
+            return true
+        }
+        breathe()
+        let_waiters_in()
+        slice = slice + 1
+    }
+    return true
+}
