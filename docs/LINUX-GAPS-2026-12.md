@@ -19,7 +19,7 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | futex, scheduler, timers | 8 | 13 |
 | files, inotify | 8 | 20 |
 | memory mapping | 6 | 16 |
-| paths under /sys | 13 | 49 |
+| paths under /sys (re-measured 24.12. after the device model, r2096) | 28 | 49 |
 | table limits | 5 | 23 |
 | namespaces, clone, mount | 2 | 29 |
 | syscalls 457-471 | 0 | 14 |
@@ -60,8 +60,8 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 |---|---|---|
 | Namespaces (user, mount, pid, net, ipc, uts) + bind/tmpfs/devpts/overlay mounts, uid_map | absent, `unshare` = EPERM | bubblewrap, so Flatpak, Steam (pressure-vessel) and the Chromium sandbox; Docker |
 | cgroup v2 + bridge/veth/netfilter | absent | Docker, Podman, systemd |
-| Device model: sysfs classes, uevent netlink, `/run/udev` | only `/sys/class/net` and drm | libudev users: PipeWire, SDL, libinput, Mesa device lookup |
-| evdev `/dev/input/event*`, hidraw, uinput | absent, also on both laptops | gamepads, SDL, Steam Input, remote control tools |
+| Device model: sysfs classes, uevent netlink, `/run/udev` | done (`kernel/devmodel`, gate `devmodel`); no `/dev/bus/usb`, no `/dev/disk/by-*`, no udev rules | libusb needs `/dev/bus/usb`; installers need `by-uuid` |
+| evdev `/dev/input/event*`, hidraw, uinput | done in QEMU (gate `devmodel`), not run on a laptop; no force feedback | gamepads, SDL, Steam Input, remote control tools |
 | `/dev/snd` or a PulseAudio/PipeWire socket | only our `libasound` shim | every glibc app that plays sound |
 | D-Bus session/system bus with portals, Notifications, Secret Service | absent; own `orientbus` only | file dialogs of GTK/Qt/Electron, notifications, saved passwords, screen sharing |
 | X11 | absent | Steam, many commercial and older apps |
