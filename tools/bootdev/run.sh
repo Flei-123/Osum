@@ -48,11 +48,7 @@ grep -aq "rootsel: usb -- \(WURZEL\|ROOT\)" "$t" && ok "bogus value: root still 
 grep -aq "$LOGIN" "$t" && ok "bogus value: login reached (${OSB_MS} ms)" || bad "bogus value: no login"
 
 echo "== counter-proof: old osboot (no bootdev word) =="
-mkdir "$D/base"
-git archive "$BASE_REF" boot lib tools/bootloader/build.sh | tar -x -C "$D/base"
-ln -s "$PWD/vendor" "$D/base/vendor"
-(cd "$D/base" && bash tools/bootloader/build.sh "$D/OLD.EFI" > "$D/old-build.txt" 2>&1) || { tail -3 "$D/old-build.txt"; bad "old osboot build failed"; }
-rm -rf "$D/base"
+bash tools/bootloader/build-ref.sh "$BASE_REF" "$D/OLD.EFI" > "$D/old-build.txt" 2>&1 || { tail -3 "$D/old-build.txt"; bad "old osboot build failed"; }
 cp "$D/stick.img" "$D/old.base"
 mcopy -i "$D/old.base@@$OSB_OFF" -o "$D/OLD.EFI" ::EFI/BOOT/BOOTX64.EFI
 osb_boot "$D" old "$D/old.base" q35 ehci 90 "$LOGIN"
