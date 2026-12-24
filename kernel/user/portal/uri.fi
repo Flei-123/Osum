@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// file:// URIs: percent-encoding for results, decoding for targets to open.
+profile app
+
+import libc.octets
+import libc.text
+
+export { from_path, to_path, is_file }
+
+static mut SCHEME: [u8; 8] = "file://\0"
+const SCHEME_LEN: u64 = 7
+
+fn unreserved(c: u64) -> bool {
+    return (c >= 'a' as u64 && c <= 'z' as u64) || (c >= 'A' as u64 && c <= 'Z' as u64) || (c >= '0' as u64 && c <= '9' as u64) || c == '/' as u64 || c == '-' as u64 || c == '.' as u64 || c == '_' as u64 || c == '~' as u64
+}
+
+fn hex_upper(v: u64) -> u64 {
+    return if v < 10 { '0' as u64 + v } else { 'A' as u64 + v - 10 }
+}
+
+fn hex_value(c: u64) -> u64 {
+    if c >= '0' as u64 && c <= '9' as u64 {
+        return c - '0' as u64
+    }
+    if c >= 'a' as u64 && c <= 'f' as u64 {
+        return c - 'a' as u64 + 10
+    }
+    if c >= 'A' as u64 && c <= 'F' as u64 {
+        return c - 'A' as u64 + 10
+    }
+    return 16
+}
+
+fn from_path(path: u64, out: u64, cap: u64) -> bool {
+    if octets.ld8(path, 0) != '/' as u64 {
+        return false
+    }
+    octets.copy(out, (&SCHEME[0 as usize]) as u64, SCHEME_LEN)
+    var at: u64 = SCHEME_LEN
+    var i: u64 = 0
+    while octets.ld8(path, i) != 0 {
+        let c: u64 = octets.ld8(path, i)
+        if at + 4 > cap {
+            return false
+        }
+        if unreserved(c) {
+            octets.st8(out, at, c)
+            at = at + 1
+        } else {
+            octets.st8(out, at, '%' as u64)
+            octets.st8(out, at + 1, hex_upper(c >> 4))
+            octets.st8(out, at + 2, hex_upper(c & 15))
+            at = at + 3
+        }
+        i = i + 1
+    }
+    octets.st8(out, at, 0)
+    return true
+}
+
+fn is_file(uri: u64) -> bool {
+    return text.equal_n(uri, (&SCHEME[0 as usize]) as u64, SCHEME_LEN)
+}
+
+// The path of a local file URI; an encoded NUL or a broken escape is rejected.
+fn to_path(uri: u64, out: u64, cap: u64) -> bool {
+    if !is_file(uri) {
+        return false
+    }
+    var i: u64 = SCHEME_LEN
+    var at: u64 = 0
+    while octets.ld8(uri, i) != 0 {
+        var c: u64 = octets.ld8(uri, i)
+        if c == '%' as u64 {
+            let high: u64 = hex_value(octets.ld8(uri, i + 1))
+            let low: u64 = if high < 16 { hex_value(octets.ld8(uri, i + 2)) } else { 16 as u64 }
+            if low > 15 || high * 16 + low == 0 {
+                return false
+            }
+            c = high * 16 + low
+            i = i + 2
+        }
+        if at + 1 >= cap {
+            return false
+        }
+        octets.st8(out, at, c)
+        at = at + 1
+        i = i + 1
+    }
+    octets.st8(out, at, 0)
+    return at > 0 && octets.ld8(out, 0) == '/' as u64
+}

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.Notifications onto the system's notification ring (toast + clock flyout).
+profile app
+
+import std.rt
+import ulib
+import libc.octets
+import libc.text
+import dbus.wire
+import dbus.message
+import dbus.conn
+import portal.log
+
+export { handle }
+
+const PRIORITY_NORMAL: u64 = 1
+// The ring truncates longer text itself, but not on a character boundary.
+const TEXT_CAP: u64 = 100
+
+static mut next_id: u64 = 0
+
+static mut E_ARGS: [u8; 40] = "org.freedesktop.DBus.Error.InvalidArgs\0\0"
+
+fn append(out: u64, at: u64, s: u64) -> u64 {
+    var i: u64 = 0
+    while octets.ld8(s, i) != 0 && at + i < TEXT_CAP {
+        let c: u64 = octets.ld8(s, i)
+        octets.st8(out, at + i, if c < 32 { ' ' as u64 } else { c })
+        i = i + 1
+    }
+    var end: u64 = at + i
+    // Cut inside a UTF-8 sequence: drop the partial character.
+    if octets.ld8(s, i) != 0 {
+        while end > at && (octets.ld8(s, end - at) & 192) == 128 {
+            end = end - 1
+        }
+    }
+    octets.st8(out, end, 0)
+    return end
+}
+
+// "summary: body", or "app: body" when the summary is empty.
+fn post(app: u64, summary: u64, body: u64) {
+    var line: [u8; 128] = [0 as u8; 128]
+    let p: u64 = (&line[0 as usize]) as u64
+    var separator: [u8; 3] = ": \0"
+    let head: u64 = if text.length(summary) > 0 { summary } else { app }
+    var at: u64 = append(p, 0, head)
+    if body != 0 && text.length(body) > 0 {
+        at = append(p, at, (&separator[0 as usize]) as u64)
+        at = append(p, at, body)
+    }
+    let _r: u64 = ulib.noti_post(PRIORITY_NORMAL, p, at + 1)
+    var what: [u8; 15] = "notification: \0"
+    log.line((&what[0 as usize]) as u64, p)
+}
+
+// Notify(app s, replaces u, icon s, summary s, body s, actions as, hints a{sv}, timeout i) -> u
+fn notify(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var signature: [u8; 14] = "susssasa{sv}i\0"
+    if (*m).signature == 0 || !text.equal((*m).signature, (&signature[0 as usize]) as u64) {
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&signature[0 as usize]) as u64)
+        return
+    }
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let app: u64 = wire.read_string(&r)
+    let replaces: u64 = wire.read_u32(&r)
+    let _icon: u64 = wire.read_string(&r)
+    let summary: u64 = wire.read_string(&r)
+    let body: u64 = wire.read_string(&r)
+    if r.failed {
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&signature[0 as usize]) as u64)
+        return
+    }
+    post(app, summary, body)
+    var id: u64 = replaces
+    if id == 0 {
+        next_id = next_id + 1
+        id = next_id
+    }
+    var sig: [u8; 2] = "u\0"
+    rt.buf_clear(out)
+    wire.put_u32(out, id)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+fn capabilities(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var sig: [u8; 3] = "as\0"
+    var cap_body: [u8; 5] = "body\0"
+    rt.buf_clear(out)
+    var at: u64 = 0
+    let start: u64 = wire.array_begin(out, 4, &at)
+    wire.put_string(out, (&cap_body[0 as usize]) as u64)
+    wire.array_end(out, at, start)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+fn server_information(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
+    var sig: [u8; 5] = "ssss\0"
+    var name_z: [u8; 9] = "OrientOS\0"
+    var version: [u8; 2] = "1\0"
+    var spec: [u8; 4] = "1.2\0"
+    rt.buf_clear(out)
+    wire.put_string(out, (&name_z[0 as usize]) as u64)
+    wire.put_string(out, (&name_z[0 as usize]) as u64)
+    wire.put_string(out, (&version[0 as usize]) as u64)
+    wire.put_string(out, (&spec[0 as usize]) as u64)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+// Returns false for a member this interface does not have.
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) -> bool {
+    var m_notify: [u8; 7] = "Notify\0"
+    var m_caps: [u8; 16] = "GetCapabilities\0"
+    var m_info: [u8; 21] = "GetServerInformation\0"
+    var m_close: [u8; 18] = "CloseNotification\0"
+    let member: u64 = (*m).member
+    if text.equal(member, (&m_notify[0 as usize]) as u64) {
+        notify(c, m, out)
+    } else if text.equal(member, (&m_caps[0 as usize]) as u64) {
+        capabilities(c, m, out)
+    } else if text.equal(member, (&m_info[0 as usize]) as u64) {
+        server_information(c, m, out)
+    } else if text.equal(member, (&m_close[0 as usize]) as u64) {
+        // The ring has no removal by id; a closed notification just stays in the list.
+        rt.buf_clear(out)
+        conn.reply(c, m, 0, out)
+    } else {
+        return false
+    }
+    return true
+}

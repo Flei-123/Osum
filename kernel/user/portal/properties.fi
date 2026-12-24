@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.DBus.Properties: every portal interface has one property, `version`, which toolkits read to decide
+// whether to use the portal at all. A new interface is one row in `version_of`.
+profile app
+
+import std.rt
+import libc.text
+import dbus.wire
+import dbus.message
+import dbus.conn
+
+export { handle }
+
+static mut I_CHOOSER: [u8; 35] = "org.freedesktop.portal.FileChooser\0"
+static mut I_SETTINGS: [u8; 32] = "org.freedesktop.portal.Settings\0"
+static mut I_OPENURI: [u8; 31] = "org.freedesktop.portal.OpenURI\0"
+static mut K_VERSION: [u8; 8] = "version\0"
+static mut E_UNKNOWN: [u8; 43] = "org.freedesktop.DBus.Error.UnknownProperty\0"
+
+// Chromium asks for FileChooser >= 3 (folder selection); Settings 2 has ReadOne.
+fn version_of(interface: u64) -> u64 {
+    if text.equal(interface, (&I_CHOOSER[0 as usize]) as u64) {
+        return 3
+    }
+    if text.equal(interface, (&I_SETTINGS[0 as usize]) as u64) {
+        return 2
+    }
+    if text.equal(interface, (&I_OPENURI[0 as usize]) as u64) {
+        return 3
+    }
+    return 0
+}
+
+fn reply_get(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, version: u64) {
+    var sig: [u8; 2] = "v\0"
+    rt.buf_clear(out)
+    wire.variant_u32(out, version)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+fn reply_all(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf, version: u64) {
+    var sig: [u8; 6] = "a{sv}\0"
+    rt.buf_clear(out)
+    var at: u64 = 0
+    let start: u64 = wire.array_begin(out, 8, &at)
+    if version != 0 {
+        wire.pad(out, 8)
+        wire.put_string(out, (&K_VERSION[0 as usize]) as u64)
+        wire.variant_u32(out, version)
+    }
+    wire.array_end(out, at, start)
+    conn.reply(c, m, (&sig[0 as usize]) as u64, out)
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) -> bool {
+    var m_get: [u8; 4] = "Get\0"
+    var m_all: [u8; 7] = "GetAll\0"
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let interface: u64 = wire.read_string(&r)
+    if r.failed {
+        return false
+    }
+    let version: u64 = version_of(interface)
+    if text.equal((*m).member, (&m_all[0 as usize]) as u64) {
+        reply_all(c, m, out, version)
+        return true
+    }
+    if !text.equal((*m).member, (&m_get[0 as usize]) as u64) {
+        return false
+    }
+    let name: u64 = wire.read_string(&r)
+    if r.failed || version == 0 || !text.equal(name, (&K_VERSION[0 as usize]) as u64) {
+        conn.reply_error(c, m, (&E_UNKNOWN[0 as usize]) as u64, (&K_VERSION[0 as usize]) as u64)
+    } else {
+        reply_get(c, m, out, version)
+    }
+    return true
+}

@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// org.freedesktop.portal.FileChooser. The dialog is the OrientOS picker behind /bin/zenity, the one file dialog
+// foreign apps have; it runs as a child so the event loop keeps serving while the user chooses.
+profile app
+
+import std.rt
+import libc.kcall
+import libc.errno
+import libc.io
+import libc.octets
+import libc.text
+import dbus.wire
+import dbus.message
+import dbus.conn
+import portal.request
+import portal.uri
+import portal.filters
+import portal.child
+import portal.log
+
+export { open_file, save_file, close_request, watch_count, watch_fd, ready, configure }
+
+const SLOTS: u64 = 4
+const OUT_CAP: u64 = 1024
+const TEXT_CAP: u64 = 256
+const PATH_CAP: u64 = 512
+const URI_CAP: u64 = 1600
+const ARGS: u64 = 8
+
+struct Slot {
+    pid: u64,
+    fd: u64,
+    got: u64,
+    handle: [u8; 192],
+    sender: [u8; 64],
+    output: [u8; 1024],
+}
+
+struct Options {
+    token: u64,
+    folder: bool,
+    current_folder: u64,
+    current_folder_len: u64,
+    current_name: u64,
+}
+
+static mut slots: [Slot; 4] = [Slot { pid: 0, fd: 0, got: 0, handle: [0 as u8; 192], sender: [0 as u8; 64], output: [0 as u8; 1024] }; 4]
+static mut picker: u64 = 0
+static mut home: u64 = 0
+static mut reply_body: rt.Buf = rt.Buf { ptr: 0, len: 0, cap: 0 }
+
+static mut E_BUSY: [u8; 41] = "org.freedesktop.portal.Error.NotAllowed\0\0"
+static mut E_ARGS: [u8; 43] = "org.freedesktop.portal.Error.InvalidArgs\0\0\0"
+
+fn configure(picker_path: u64, home_dir: u64) {
+    picker = picker_path
+    home = home_dir
+}
+
+fn read_option(r: *mut wire.Reader, key: u64, signature: u64, o: *mut Options) {
+    var k_token: [u8; 13] = "handle_token\0"
+    var k_dir: [u8; 10] = "directory\0"
+    var k_folder: [u8; 15] = "current_folder\0"
+    var k_name: [u8; 13] = "current_name\0"
+    if text.equal(key, (&k_token[0 as usize]) as u64) && octets.ld8(signature, 0) == 's' as u64 {
+        (*o).token = wire.read_string(r)
+    } else if text.equal(key, (&k_dir[0 as usize]) as u64) && octets.ld8(signature, 0) == 'b' as u64 {
+        (*o).folder = wire.read_u32(r) != 0
+    } else if text.equal(key, (&k_name[0 as usize]) as u64) && octets.ld8(signature, 0) == 's' as u64 {
+        (*o).current_name = wire.read_string(r)
+    } else if text.equal(key, (&k_folder[0 as usize]) as u64) && octets.ld8(signature, 0) == 'a' as u64 {
+        let end: u64 = wire.array_bounds(r, signature + 1)
+        (*o).current_folder = (*r).p + (*r).at
+        (*o).current_folder_len = end - (*r).at
+        (*r).at = end
+    } else {
+        let _next: u64 = wire.skip_value(r, signature)
+    }
+}
+
+// "--filename=<folder>/<name>": the picker takes the start folder and the suggested name from one argument.
+fn start_argument(o: *mut Options, out: u64) -> bool {
+    var lead: [u8; 12] = "--filename=\0"
+    octets.copy(out, (&lead[0 as usize]) as u64, 11)
+    var at: u64 = 11
+    var folder: u64 = home
+    var n: u64 = text.length(home)
+    if (*o).current_folder_len > 1 {
+        folder = (*o).current_folder
+        n = (*o).current_folder_len - 1
+    }
+    let name_len: u64 = if (*o).current_name != 0 { text.length((*o).current_name) } else { 0 }
+    if at + n + name_len + 2 > PATH_CAP {
+        return false
+    }
+    octets.copy(out + at, folder, n)
+    at = at + n
+    octets.st8(out, at, '/' as u64)
+    at = at + 1
+    octets.copy(out + at, (*o).current_name, name_len)
+    octets.st8(out, at + name_len, 0)
+    return true
+}
+
+fn free_slot() -> u64 {
+    var i: u64 = 0
+    while i < SLOTS {
+        if slots[i as usize].pid == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return SLOTS
+}
+
+fn title_argument(title: u64, out: u64) {
+    var lead: [u8; 9] = "--title=\0"
+    octets.copy(out, (&lead[0 as usize]) as u64, 8)
+    let n: u64 = text.length(title)
+    let keep: u64 = if n > TEXT_CAP - 9 { TEXT_CAP - 9 } else { n }
+    octets.copy(out + 8, title, keep)
+    octets.st8(out, 8 + keep, 0)
+}
+
+fn spawn_picker(slot: u64, o: *mut Options, title: u64, save: bool, filter: u64) -> bool {
+    var a_name: [u8; 7] = "zenity\0"
+    var a_sel: [u8; 17] = "--file-selection\0"
+    var a_save: [u8; 7] = "--save\0"
+    var a_dir: [u8; 12] = "--directory\0"
+    var title_arg: [u8; 256] = [0 as u8; 256]
+    var file_arg: [u8; 512] = [0 as u8; 512]
+    var argv: [u64; 8] = [0 as u64; 8]
+    title_argument(title, (&title_arg[0 as usize]) as u64)
+    if !start_argument(o, (&file_arg[0 as usize]) as u64) {
+        return false
+    }
+    argv[0] = (&a_name[0 as usize]) as u64
+    argv[1] = (&a_sel[0 as usize]) as u64
+    argv[2] = (&title_arg[0 as usize]) as u64
+    argv[3] = (&file_arg[0 as usize]) as u64
+    var n: u64 = 4
+    if save {
+        argv[n as usize] = (&a_save[0 as usize]) as u64
+        n = n + 1
+    }
+    if (*o).folder {
+        argv[n as usize] = (&a_dir[0 as usize]) as u64
+        n = n + 1
+    }
+    if filter != 0 {
+        argv[n as usize] = filter
+    }
+    let pid: u64 = child.start(picker, (&argv[0 as usize]) as u64, home, &slots[slot as usize].fd)
+    if pid == 0 {
+        return false
+    }
+    slots[slot as usize].pid = pid
+    slots[slot as usize].got = 0
+    return true
+}
+
+// Signature (parent_window s, title s, options a{sv}).
+fn choose(c: *mut conn.Conn, m: *mut message.Message, save: bool) {
+    var expected: [u8; 8] = "ssa{sv}\0"
+    if (*m).signature == 0 || !text.equal((*m).signature, (&expected[0 as usize]) as u64) {
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&expected[0 as usize]) as u64)
+        return
+    }
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let _parent: u64 = wire.read_string(&r)
+    let title: u64 = wire.read_string(&r)
+    var o: Options = Options { token: 0, folder: false, current_folder: 0, current_folder_len: 0, current_name: 0 }
+    var filter: [u8; 256] = [0 as u8; 256]
+    let fp: u64 = (&filter[0 as usize]) as u64
+    let end: u64 = wire.array_bounds(&r, (*m).signature + 2)
+    var key: u64 = 0
+    var signature: u64 = 0
+    while request.next_option(&r, end, &key, &signature) {
+        if !filters.take(&r, key, signature, fp) {
+            read_option(&r, key, signature, &o)
+        }
+    }
+    let slot: u64 = free_slot()
+    if r.failed || slot == SLOTS {
+        conn.reply_error(c, m, (&E_BUSY[0 as usize]) as u64, (&E_BUSY[0 as usize]) as u64)
+        return
+    }
+    let handle: u64 = (&slots[slot as usize].handle[0 as usize]) as u64
+    let has_filter: u64 = if octets.ld8(fp, 0) != 0 { fp } else { 0 }
+    if !request.make_path(handle, (*m).sender, o.token, (*m).serial) || !spawn_picker(slot, &o, title, save, has_filter) {
+        conn.reply_error(c, m, (&E_BUSY[0 as usize]) as u64, (&E_BUSY[0 as usize]) as u64)
+        return
+    }
+    let sender: u64 = (&slots[slot as usize].sender[0 as usize]) as u64
+    octets.copy(sender, (*m).sender, text.length((*m).sender) + 1)
+    request.send_handle(c, m, handle, &reply_body)
+}
+
+fn open_file(c: *mut conn.Conn, m: *mut message.Message) {
+    choose(c, m, false)
+}
+
+fn save_file(c: *mut conn.Conn, m: *mut message.Message) {
+    choose(c, m, true)
+}
+
+// Request.Close(): the caller gave up, the dialog goes away without a Response.
+fn close_request(c: *mut conn.Conn, m: *mut message.Message) -> bool {
+    var i: u64 = 0
+    while i < SLOTS {
+        if slots[i as usize].pid != 0 && text.equal((*m).path, (&slots[i as usize].handle[0 as usize]) as u64) {
+            child.stop(slots[i as usize].pid, slots[i as usize].fd)
+            slots[i as usize].pid = 0
+            rt.buf_clear(&reply_body)
+            conn.reply(c, m, 0, &reply_body)
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn finish(c: *mut conn.Conn, i: u64, success: bool) {
+    let out: u64 = (&slots[i as usize].output[0 as usize]) as u64
+    var n: u64 = slots[i as usize].got
+    while n > 0 && octets.ld8(out, n - 1) == 10 {
+        n = n - 1
+    }
+    octets.st8(out, n, 0)
+    var target: [u8; 1600] = [0 as u8; 1600]
+    let t: u64 = (&target[0 as usize]) as u64
+    let ok: bool = success && n > 0 && uri.from_path(out, t, URI_CAP)
+    let response: u64 = if ok { request.RESPONSE_SUCCESS } else { request.RESPONSE_CANCELLED }
+    request.respond(c, (&slots[i as usize].sender[0 as usize]) as u64, (&slots[i as usize].handle[0 as usize]) as u64, response, if ok { t } else { 0 as u64 }, &reply_body)
+    var what: [u8; 22] = "file dialog returned \0"
+    var cancelled: [u8; 10] = "cancelled\0"
+    log.line((&what[0 as usize]) as u64, if ok { t } else { (&cancelled[0 as usize]) as u64 })
+}
+
+fn watch_count() -> u64 {
+    return SLOTS
+}
+
+// Pipe of slot `i`, 0 = idle (stdin is never a picker pipe).
+fn watch_fd(i: u64) -> u64 {
+    return if slots[i as usize].pid != 0 { slots[i as usize].fd } else { 0 }
+}
+
+// The pipe of slot `i` is readable: collect the path; end of file means the dialog closed.
+fn ready(c: *mut conn.Conn, i: u64) {
+    let out: u64 = (&slots[i as usize].output[0 as usize]) as u64
+    let got: u64 = slots[i as usize].got
+    var n: u64 = 0
+    if got + 1 < OUT_CAP {
+        n = errno.check(kcall.sys3(kcall.SYS_READ, slots[i as usize].fd, out + got, OUT_CAP - 1 - got))
+    }
+    if !errno.failed(n) && n > 0 {
+        slots[i as usize].got = got + n
+        return
+    }
+    let success: bool = child.reap(slots[i as usize].pid, slots[i as usize].fd)
+    finish(c, i, success)
+    slots[i as usize].pid = 0
+}

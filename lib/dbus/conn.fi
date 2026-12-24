@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// D-Bus client connection over a unix socket: SASL EXTERNAL, framing, calls, replies and signals.
+// One Conn belongs to one single-threaded event loop.
+profile app
+
+import std.rt
+import libc.kcall
+import libc.errno
+import libc.octets
+import libc.text
+import dbus.wire
+import dbus.message
+
+export { Conn, open, fill, next, consume, call, reply, reply_error, signal, hello, request_name }
+
+const AF_UNIX: u64 = 1
+const SOCK_STREAM: u64 = 1
+const SOCK_CLOEXEC: u64 = 524288
+const SUN_PATH_CAP: u64 = 108
+const READ_CHUNK: u64 = 4096
+const LINE_CAP: u64 = 256
+const NEWLINE: u64 = 10
+const NAME_FLAG_DO_NOT_QUEUE: u64 = 4
+
+struct Conn {
+    fd: u64,
+    serial: u64,
+    input: rt.Buf,
+    frame: u64,
+    output: rt.Buf,
+    scratch: rt.Buf,
+}
+
+fn send_bytes(c: *mut Conn, p: u64, n: u64) -> bool {
+    var done: u64 = 0
+    while done < n {
+        let w: u64 = errno.check(kcall.sys3(kcall.SYS_WRITE, (*c).fd, p + done, n - done))
+        if errno.failed(w) || w == 0 {
+            return false
+        }
+        done = done + w
+    }
+    return true
+}
+
+fn connect_socket(c: *mut Conn, path: u64) -> bool {
+    let n: u64 = text.length(path)
+    if n + 1 > SUN_PATH_CAP {
+        return false
+    }
+    var address: [u8; 112] = [0 as u8; 112]
+    let a: u64 = (&address[0 as usize]) as u64
+    octets.st8(a, 0, AF_UNIX)
+    octets.copy(a + 2, path, n)
+    let fd: u64 = errno.check(kcall.sys3(kcall.SYS_SOCKET, AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0))
+    if errno.failed(fd) {
+        return false
+    }
+    (*c).fd = fd
+    return !errno.failed(errno.check(kcall.sys3(kcall.SYS_CONNECT, fd, a, n + 3)))
+}
+
+// One CRLF terminated line of the authentication exchange; the server sends nothing else before BEGIN.
+fn read_line(c: *mut Conn, out: u64) -> bool {
+    var n: u64 = 0
+    while n + 1 < LINE_CAP {
+        let r: u64 = errno.check(kcall.sys3(kcall.SYS_READ, (*c).fd, out + n, 1))
+        if errno.failed(r) || r == 0 {
+            return false
+        }
+        if octets.ld8(out, n) == NEWLINE {
+            octets.st8(out, n, 0)
+            return true
+        }
+        n = n + 1
+    }
+    return false
+}
+
+fn hex_digit(v: u64) -> u64 {
+    return if v < 10 { '0' as u64 + v } else { 'a' as u64 + v - 10 }
+}
+
+// "\0AUTH EXTERNAL <uid as hex of its decimal digits>\r\n", then BEGIN.
+fn authenticate(c: *mut Conn) -> bool {
+    var line: [u8; 256] = [0 as u8; 256]
+    let at: u64 = (&line[0 as usize]) as u64
+    var lead: [u8; 16] = "\0AUTH EXTERNAL \0"
+    octets.copy(at, (&lead[0 as usize]) as u64, 15)
+    var digits: [u8; 26] = [0 as u8; 26]
+    let d: u64 = (&digits[0 as usize]) as u64
+    let count: u64 = text.digits(kcall.sys0(kcall.SYS_GETUID), d, false)
+    var n: u64 = 15
+    var i: u64 = 0
+    while i < count {
+        let ch: u64 = octets.ld8(d, i)
+        octets.st8(at, n, hex_digit(ch >> 4))
+        octets.st8(at, n + 1, hex_digit(ch & 15))
+        n = n + 2
+        i = i + 1
+    }
+    octets.st8(at, n, 13)
+    octets.st8(at, n + 1, NEWLINE)
+    var begin: [u8; 8] = "BEGIN\r\n\0"
+    return send_bytes(c, at, n + 2) && read_line(c, at) && octets.ld8(at, 0) == 'O' as u64 && octets.ld8(at, 1) == 'K' as u64 && send_bytes(c, (&begin[0 as usize]) as u64, 7)
+}
+
+fn open(c: *mut Conn, path: u64) -> bool {
+    (*c).serial = 0
+    (*c).frame = 0
+    (*c).input = rt.buf_new()
+    (*c).output = rt.buf_new()
+    (*c).scratch = rt.buf_new()
+    return connect_socket(c, path) && authenticate(c)
+}
+
+// Reads what the socket has (blocks if nothing is there); false = the bus is gone.
+fn fill(c: *mut Conn) -> bool {
+    var chunk: [u8; 4096] = [0 as u8; 4096]
+    let p: u64 = (&chunk[0 as usize]) as u64
+    let n: u64 = errno.check(kcall.sys3(kcall.SYS_READ, (*c).fd, p, READ_CHUNK))
+    if errno.failed(n) || n == 0 {
+        return false
+    }
+    rt.buf_push_bytes(&(*c).input, p, n as usize)
+    return true
+}
+
+// Hands out the next complete message. Its strings point into the input buffer and live until consume().
+// `broken` is set when the stream can no longer be framed.
+fn next(c: *mut Conn, m: *mut message.Message, broken: *mut bool) -> bool {
+    let have: u64 = rt.buf_len(&(*c).input) as u64
+    if have < message.FIXED_BYTES {
+        return false
+    }
+    let p: u64 = rt.buf_ptr(&(*c).input)
+    let total: u64 = message.frame_length(p)
+    if total == 0 {
+        *broken = true
+        return false
+    }
+    if have < total {
+        return false
+    }
+    (*c).frame = total
+    if !message.parse(p, total, m) {
+        *broken = true
+        return false
+    }
+    return true
+}
+
+fn consume(c: *mut Conn) {
+    let have: u64 = rt.buf_len(&(*c).input) as u64
+    let rest: u64 = have - (*c).frame
+    let p: u64 = rt.buf_ptr(&(*c).input)
+    octets.copy(p, p + (*c).frame, rest)
+    rt.buf_set_len(&(*c).input, rest as usize)
+    (*c).frame = 0
+}
+
+fn transmit(c: *mut Conn, h: *mut message.Header, body: *mut rt.Buf) -> u64 {
+    (*c).serial = (*c).serial + 1
+    (*h).serial = (*c).serial
+    message.build(&(*c).output, h, body)
+    if !send_bytes(c, rt.buf_ptr(&(*c).output), rt.buf_len(&(*c).output) as u64) {
+        return 0
+    }
+    return (*c).serial
+}
+
+// Method call; returns its serial (0 = send failed).
+fn call(c: *mut Conn, destination: u64, path: u64, interface: u64, member: u64, signature: u64, body: *mut rt.Buf) -> u64 {
+    var h: message.Header = message.header(message.KIND_CALL)
+    h.destination = destination
+    h.path = path
+    h.interface = interface
+    h.member = member
+    h.signature = signature
+    return transmit(c, &h, body)
+}
+
+fn reply(c: *mut Conn, m: *mut message.Message, signature: u64, body: *mut rt.Buf) {
+    if ((*m).flags & message.FLAG_NO_REPLY) != 0 {
+        return
+    }
+    var h: message.Header = message.header(message.KIND_RETURN)
+    h.destination = (*m).sender
+    h.reply_serial = (*m).serial
+    h.signature = signature
+    let _sent: u64 = transmit(c, &h, body)
+}
+
+fn reply_error(c: *mut Conn, m: *mut message.Message, name: u64, detail: u64) {
+    if ((*m).flags & message.FLAG_NO_REPLY) != 0 {
+        return
+    }
+    var h: message.Header = message.header(message.KIND_ERROR)
+    var sig: [u8; 2] = "s\0"
+    h.destination = (*m).sender
+    h.reply_serial = (*m).serial
+    h.error_name = name
+    h.signature = (&sig[0 as usize]) as u64
+    rt.buf_clear(&(*c).scratch)
+    wire.put_string(&(*c).scratch, detail)
+    let _sent: u64 = transmit(c, &h, &(*c).scratch)
+}
+
+fn signal(c: *mut Conn, destination: u64, path: u64, interface: u64, member: u64, signature: u64, body: *mut rt.Buf) {
+    var h: message.Header = message.header(message.KIND_SIGNAL)
+    h.destination = destination
+    h.path = path
+    h.interface = interface
+    h.member = member
+    h.signature = signature
+    let _sent: u64 = transmit(c, &h, body)
+}
+
+fn bus_call(c: *mut Conn, member: u64, signature: u64, body: *mut rt.Buf) -> u64 {
+    var name: [u8; 21] = "org.freedesktop.DBus\0"
+    var path: [u8; 22] = "/org/freedesktop/DBus\0"
+    let n: u64 = (&name[0 as usize]) as u64
+    return call(c, n, (&path[0 as usize]) as u64, n, member, signature, body)
+}
+
+fn hello(c: *mut Conn) -> u64 {
+    var member: [u8; 6] = "Hello\0"
+    rt.buf_clear(&(*c).scratch)
+    return bus_call(c, (&member[0 as usize]) as u64, 0, &(*c).scratch)
+}
+
+fn request_name(c: *mut Conn, name: u64) -> u64 {
+    var member: [u8; 12] = "RequestName\0"
+    var sig: [u8; 3] = "su\0"
+    rt.buf_clear(&(*c).scratch)
+    wire.put_string(&(*c).scratch, name)
+    wire.put_u32(&(*c).scratch, NAME_FLAG_DO_NOT_QUEUE)
+    return bus_call(c, (&member[0 as usize]) as u64, (&sig[0 as usize]) as u64, &(*c).scratch)
+}
