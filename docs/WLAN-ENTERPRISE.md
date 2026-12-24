@@ -11,7 +11,7 @@ its reason to the kernel with the EAP answer code `-16 - reason`, and writes det
 While joining and while up, `/proc/wlan` carries `conn [rssi=-<dBm>] ssid=<name>` (written from the
 chip-independent auto-join layer; parser `lib/wlanfail/view.fi`). Settings, the flyout title and the tray
 level read this line, not the saved configuration. With a linuxkpi driver the device line is
-`linuxkpi radio mac=..` and the counters of the native iwl driver are not printed. The radio uses the
+`module radio mac=..` and the counters of the native iwl driver are not printed. The radio uses the
 card's own MAC (`wiphy->perm_addr`); an older driver package without that entry keeps the fixed
 `02:4c:4b:50:49:01`. A failed attempt leaves the network at once (`autojoin.abandon`).
 

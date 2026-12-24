@@ -110,7 +110,7 @@ awk '/==WAITED==/{f=1} /==PING==/{f=0} f' "$D/ok.klar" > "$D/ok.ping"
 grep -aqE "$PING" "$D/ok.ping" && ok "ok: ping to the gateway answered" || { bad "ok: ping to the gateway not answered"; head -12 "$D/ok.ping"; }
 hasnot "$D/ok.klar" "fakeap: m2 badmic" "ok: no bad MIC"
 # One link state for every Wi-Fi driver: /proc/wlan names the linuxkpi radio and its connection.
-has "$D/ok.klar" "linuxkpi radio mac=02:66:61:6b:65:07" "ok: /proc/wlan lists the radio with the driver's own address"
+has "$D/ok.klar" "module radio mac=02:66:61:6b:65:07" "ok: /proc/wlan lists the radio with the driver's own address"
 hasnot "$D/ok.klar" "02:4c:4b:50:49:01" "ok: the fixed placeholder address is not used"
 hasre "$D/ok.klar" '^conn rssi=-[0-9]+ ssid=OrientFake' "ok: /proc/wlan has the connection with signal and name"
 hasre "$D/ok.klar" 'stack wired=1 uplink=[0-9]+ kind=6 ' "ok: the stack runs over the Wi-Fi card"
