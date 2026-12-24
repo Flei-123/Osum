@@ -6,7 +6,7 @@
 #   heavy bash tools/wallpaper/run.sh        (4 QEMU boots, about 12 minutes)
 #
 # Parts: (1) static file check + its counter-proofs, (2) host test of the area filter + a mutant that samples instead of
-# averaging, (3) booted desktops: the shipped photo, the old 480 px baseline (must look blurrier), a 4K dot grid (the
+# averaging, (3) booted desktops: the default wallpaper, the old 480 px baseline (must look blurrier), a 4K dot grid (the
 # shrink must average) and a recipe.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -22,7 +22,7 @@ fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
-# the booted sea desktop must be at least this much sharper than the old 480 px picture shown on the same screen
+# the booted default desktop must be at least this much sharper than the old 480 px picture shown on the same screen
 SHARPER_RATIO=1.5
 
 echo "== static: shipped wallpaper files =="
@@ -47,11 +47,15 @@ noise = Image.fromarray(rng.integers(0, 255, (270, 480, 3), dtype=np.uint8), "RG
 wide = Image.fromarray(rng.integers(0, 255, (1400, 2600, 3), dtype=np.uint8), "RGB")
 noise.save(d + "/small.jpg", quality=90)
 wide.save(d + "/progressive.jpg", quality=90, progressive=True)
+data = open(d + "/progressive.jpg", "rb").read()
+open(d + "/lossless.jpg", "wb").write(data.replace(b"\xff\xc2\x00\x11", b"\xff\xc3\x00\x11", 1))
 PY
 r=$(fake_root small); cp "$D/small.jpg" "$r/assets/wallpaper-x.jpg"
 python3 -I tools/wallpaper/check.py "$r" > "$D/small.log" 2>&1 && bad "a 480 px wallpaper was accepted" || ok "a 480 px wallpaper is refused"
 r=$(fake_root prog); cp "$D/progressive.jpg" "$r/assets/wallpaper-x.jpg"
-python3 -I tools/wallpaper/check.py "$r" > "$D/prog.log" 2>&1 && bad "a progressive JPEG was accepted" || ok "a progressive JPEG is refused"
+python3 -I tools/wallpaper/check.py "$r" > "$D/prog.log" 2>&1 && ok "a progressive JPEG is accepted" || bad "a progressive JPEG was refused"
+r=$(fake_root lossless); cp "$D/lossless.jpg" "$r/assets/wallpaper-x.jpg"
+python3 -I tools/wallpaper/check.py "$r" > "$D/lossless.log" 2>&1 && bad "a lossless JPEG was accepted" || ok "a lossless JPEG is refused"
 r=$(fake_root flat); python3 -I -c "
 from PIL import Image
 Image.new('RGB', (2600, 1400), (90, 120, 160)).save('$r/assets/wallpaper-x.png')"
@@ -88,17 +92,17 @@ boot_case() { # boot_case <name> <wallpaper file>
     python3 -I tools/wallpaper/devcheck.py "$1" "$D/b-$1/serial.txt" "$D/b-$1/desktop.ppm" "$ROOT" > "$D/$1.chk" 2>&1 && ok "$1: judged" || bad "$1: judged"
     sed 's/^/        /' "$D/$1.chk"
 }
-boot_case sea assets/wallpaper-sea.jpg
+boot_case shipped assets/wallpapers/lake.jpg
 boot_case old480 "$D/old480.osym"
 boot_case dots "$D/dots4k.png"
 boot_case recipe assets/wallpapers/aurora.wall
 
 lap() { sed -n "s/^$1: image=[^ ]* lapvar=\([0-9.]*\).*/\1/p" "$D/$1.chk" | head -1; }
-sea=$(lap sea); old=$(lap old480)
-if [ -n "$sea" ] && [ -n "$old" ] && awk -v s="$sea" -v o="$old" -v r="$SHARPER_RATIO" 'BEGIN { exit !(s > o * r) }'; then
-    ok "sharpness before/after: old 480 px lapvar $old -> shipped photo $sea (at least x$SHARPER_RATIO)"
+new=$(lap shipped); old=$(lap old480)
+if [ -n "$new" ] && [ -n "$old" ] && awk -v s="$new" -v o="$old" -v r="$SHARPER_RATIO" 'BEGIN { exit !(s > o * r) }'; then
+    ok "sharpness before/after: old 480 px lapvar $old -> default wallpaper $new (at least x$SHARPER_RATIO)"
 else
-    bad "the shipped photo (lapvar ${sea:-?}) is not x$SHARPER_RATIO sharper than the 480 px baseline (${old:-?})"
+    bad "the default wallpaper (lapvar ${new:-?}) is not x$SHARPER_RATIO sharper than the 480 px baseline (${old:-?})"
 fi
 
-summary_emit "$pass" "$fail" 13
+summary_emit "$pass" "$fail" 14

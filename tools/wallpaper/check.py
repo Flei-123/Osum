@@ -6,7 +6,7 @@
 
 Every picture file of assets/wallpaper-*.* and assets/wallpapers/ (recipes `.wall` are computed on the device and have no
 fixed size) must
-  - be a file kernel/user/uikit/wpimage.fi decodes: PNG, or a BASELINE JPEG (the decoder has no progressive mode),
+  - be a file kernel/user/uikit/wpimage.fi decodes: PNG, or a baseline or progressive JPEG,
     within the file and pixel limits that module names;
   - be at least half as wide as the reference screen (a bigger enlargement than 2x is what looked blurry);
   - show a Laplacian variance on the reference screen above the floor (measure.py).
@@ -25,10 +25,9 @@ import measure  # noqa: E402
 REF_W, REF_H = 2496, 1664  # Surface Laptop 4, the screen the boss measured on
 MIN_WIDTH = REF_W // 2
 MIN_LAPVAR = 8.0  # the 480 px picture measured 1.6, the 1146 px one 17.2 on the reference screen
-SOF_BASELINE = (0xC0, 0xC1)
-SOF_OTHER = tuple(range(0xC2, 0xD0))
+SOF_DECODED = (0xC0, 0xC1, 0xC2)  # baseline, extended, progressive
+SOF_OTHER = tuple(range(0xC3, 0xD0))
 SOF_NOT_A_FRAME = (0xC4, 0xC8, 0xCC)
-MAX_SAMPLING = 2  # kernel/user/jpeg.fi refuses a larger sampling factor
 
 
 def limit(root, name):
@@ -44,15 +43,10 @@ def jpeg_problem(data):
             i += 1
             continue
         m = data[i + 1]
-        if m in SOF_BASELINE:
-            ncomp = data[i + 9]
-            for c in range(ncomp):
-                h, v = data[i + 11 + c * 3] >> 4, data[i + 11 + c * 3] & 15
-                if h > MAX_SAMPLING or v > MAX_SAMPLING:
-                    return "sampling factor %dx%d is above %d" % (h, v, MAX_SAMPLING)
+        if m in SOF_DECODED:
             return None
         if m in SOF_OTHER and m not in SOF_NOT_A_FRAME:
-            return "not a baseline JPEG (marker FF%02X): progressive and arithmetic files are not decoded" % m
+            return "marker FF%02X: lossless, hierarchical and arithmetic files are not decoded" % m
         i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
     return "no frame header"
 

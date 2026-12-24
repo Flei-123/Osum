@@ -65,11 +65,12 @@ EOS
 ARGS=()
 for e in $(cat "$T/ed/index"); do ARGS+=("/etc/editions/$e/" "/etc/editions/$e/edition.conf=$T/ed/$e/edition.conf"); done
 THEME_DEFAULT=assets/themes/tageslicht.preset
+WALL_DEFAULT=$(sed -n 's/^wallpaper=//p' "$T/ed/standard/edition.conf")
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 40000 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
     /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ /etc/editions/ "/etc/editions/index=$T/ed/index" \
-    /etc/wallpapers/ "/etc/wallpapers/nebula.wall=assets/wallpapers/nebula.wall" "/etc/wallpapers/sea.jpg=assets/wallpaper-sea.jpg" \
-    "/etc/theme.conf=$THEME_DEFAULT" "/etc/wallpaper=assets/wallpaper-sea.jpg" \
+    /etc/wallpapers/ "/etc/wallpapers/nebula.wall=assets/wallpapers/nebula.wall" "/etc/wallpapers/$WALL_DEFAULT=assets/wallpapers/$WALL_DEFAULT" \
+    "/etc/theme.conf=$THEME_DEFAULT" "/etc/wallpaper=assets/wallpapers/$WALL_DEFAULT" \
     "${ARGS[@]}" $(for p in $PROGS; do echo "/bin/$p=$T/bin/$p.elf"; done) \
     "/t/s.sh=$T/s.sh" > "$T/mkfs.txt" 2>&1 || tail -3 "$T/mkfs.txt"
 timeout 300 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$T/k0.img" -m 512 \
@@ -100,7 +101,7 @@ has "$T/gaming.txt" "12 /etc/wallpaper" "wallpaper is the gaming recipe (12 byte
 has "$T/gaming.txt" "$STD Gaming " "sysinfo header carries the gaming product"
 has "$T/standard.txt" "edition: ok" "edition set standard succeeds"
 has "$T/standard.txt" "mode=light" "theme.conf is back to the standard mode"
-has "$T/standard.txt" "$(stat -c %s assets/wallpaper-sea.jpg) /etc/wallpaper" "wallpaper is back to the standard picture"
+has "$T/standard.txt" "$(stat -c %s "assets/wallpapers/$WALL_DEFAULT") /etc/wallpaper" "wallpaper is back to the standard picture"
 hasnot "$T/standard.txt" "$STD Gaming " "sysinfo header is back to the standard product"
 if [ "$fail" != 0 ]; then echo "--- guest output:"; tr -d '\r' < "$T/o.klar" | tail -80; fi
 echo "EDITION: $pass passed, $fail failed"
