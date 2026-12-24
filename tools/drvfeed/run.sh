@@ -46,6 +46,7 @@ mkpkg "$D/edudemo.omod" --name unrelated --match "pci 8086:ffff" --rights mmio
 mkpkg "$D/fwdemo.omod" --name badsigpkg --match "pci 1234:11e8" --rights mmio,fw --fw "fwdemo.bin:$FWHASH" --bad-sig
 mkpkg "$D/intelthc.omod" --name thcnoright --match "pci 1234:11e8" --rights pci-cfg,mmio,dma --rank 10
 mkpkg "$D/intelthc.omod" --name intelthc --match "pci 1234:11e8" --rights pci-cfg,mmio,dma,input --rank 20
+mkpkg "$D/edudemo.omod" --name manualdemo --match "pci 1234:11e8" --rights mmio --bind manual
 python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(32))' > "$D/cat.seed"
 python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(32))' > "$D/foreign.seed"
 python3 - "$D/cat.seed" "$D/cat.pub" <<'PY'
@@ -63,6 +64,7 @@ feed badcat --tamper-catalog
 feed badfw --tamper-fw
 feed badbundle
 python3 tools/drvfeed/mkfeed.py "$D/srv/thc" --seed "$D/cat.seed" --pkg "$D/pk/thcnoright" --pkg "$D/pk/intelthc" --title "intelthc=Intel THC Touchscreen" > "$D/feed-thc.txt" 2>&1 && ok "thc feed: $(cat "$D/feed-thc.txt")" || { bad "thc feed"; cat "$D/feed-thc.txt"; }
+python3 tools/drvfeed/mkfeed.py "$D/srv/manual" --seed "$D/cat.seed" --pkg "$D/pk/manualdemo" > "$D/feed-manual.txt" 2>&1 && ok "manual feed: $(cat "$D/feed-manual.txt")" || { bad "manual feed"; cat "$D/feed-manual.txt"; }
 python3 - "$D/srv/badbundle/drv-fwdemo-1.drv" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], "rb").read()); d[-3] ^= 1; open(sys.argv[1], "wb").write(d)
@@ -79,8 +81,9 @@ d = d.replace((sys.argv[2] + "\n").encode(), b"Tampered fw demo blob\n"[:len(sys
 open(sys.argv[1], "wb").write(d)
 PY
 python3 tools/ota/mkcerts.py "$D/certs" ota.test 10.0.2.2 > "$D/certs.log" 2>&1 && ok "certificates" || bad "mkcerts"
+SERVERS="good foreign badcat badfw badbundle thc manual"
 i=0
-for n in good foreign badcat badfw badbundle thc; do
+for n in $SERVERS; do
     python3 tools/ota/server.py --wurzel "$D/srv/$n" --port $((PORT+i)) --cert "$D/certs/srv.pem" --key "$D/certs/srv.key" --log "$D/srv-$n.log" > "$D/srv-$n.out" 2>&1 &
     SRVPIDS="$SRVPIDS $!"
     i=$((i+1))
@@ -88,9 +91,8 @@ done
 sleep 2
 CV=$(curl -s --cacert "$D/certs/ca.pem" --resolve "ota.test:$PORT:127.0.0.1" -o /dev/null -w '%{http_code}' "https://ota.test:$PORT/drivers.tsv" 2>/dev/null)
 [ "$CV" = 200 ] && ok "curl reads the good catalog: 200" || bad "curl: '$CV'"
-for n in good foreign badcat badfw badbundle thc; do :; done
 idx=0
-for n in good foreign badcat badfw badbundle thc; do
+for n in $SERVERS; do
     printf 'source=https://10.0.2.2:%s\nname=ota.test\nabstand=3600\nauto=nein\nfrist=15\n' $((PORT+idx)) > "$D/ota.$n"
     idx=$((idx+1))
 done
@@ -201,6 +203,25 @@ drvctl list
 cat /proc/drivers
 echo ==END==
 EOS
+cat > "$D/e.sh" <<'EOS'
+sleep 3
+cp /etc/ota.manual /etc/ota.conf
+drvfeed refresh
+echo ==MAUTO==
+drvfeed mode auto
+drvfeed auto
+echo rc=$?
+drvctl list
+echo ==MINSTALL==
+drvfeed install manualdemo
+echo rc=$?
+cat /proc/drivers
+drvfeed list
+echo ==MLOAD==
+drvctl load manualdemo
+cat /proc/drivers
+echo ==END==
+EOS
 image() {
     local img=$1 script=$2
     local -a A=(build "$img" 30000 --v3 --inodes=512 --karten=64 /lib/ /lib/drivers/ /lib/firmware/
@@ -209,7 +230,7 @@ image() {
     local p
     for p in $PROGS fetch; do A+=("/bin/$p=$D/bin/$p.elf"); done
     A+=("/etc/ota.conf=$D/ota.good" "/etc/ota.good=$D/ota.good" "/etc/ota.foreign=$D/ota.foreign" "/etc/ota.badcat=$D/ota.badcat"
-        "/etc/ota.badfw=$D/ota.badfw" "/etc/ota.badbundle=$D/ota.badbundle" "/etc/ota.thc=$D/ota.thc" "/etc/ssl/roots.pem=$D/certs/ca.pem"
+        "/etc/ota.badfw=$D/ota.badfw" "/etc/ota.badbundle=$D/ota.badbundle" "/etc/ota.thc=$D/ota.thc" "/etc/ota.manual=$D/ota.manual" "/etc/ssl/roots.pem=$D/certs/ca.pem"
         "/etc/store.catalog.pub=$D/cat.pub" "/t/s.sh=$script"
         "/t/badsig.drv=$D/badsig.drv" "/t/tfw.drv=$D/tfw.drv" "/t/fwdemo-local.drv=$D/fwdemo-local.drv")
     bash tools/mkfsfi/mkfs.sh "${A[@]}" > "$D/mkfs.txt" 2>&1 || { echo "mkfs failed"; tail -3 "$D/mkfs.txt"; }
@@ -224,12 +245,13 @@ runvm() {
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" >/dev/null 2>&1
     tr -cd '\11\12\15\40-\176' < "$D/$nm.txt" > "$D/$nm.klar" 2>/dev/null || true
 }
-image "$D/ia.img" "$D/a.sh"; image "$D/ib.img" "$D/b.sh"; image "$D/ic.img" "$D/c.sh"; image "$D/id.img" "$D/d.sh"
+image "$D/ia.img" "$D/a.sh"; image "$D/ib.img" "$D/b.sh"; image "$D/ic.img" "$D/c.sh"; image "$D/id.img" "$D/d.sh"; image "$D/ie.img" "$D/e.sh"
 runvm "$D/ia.img" a -device edu
 runvm "$D/ib.img" b
 runvm "$D/ic.img" c -device edu
 runvm "$D/id.img" d -device edu
-for n in a b c d; do has "$D/$n.klar" "==END==" "$n: script reached its end"; done
+runvm "$D/ie.img" e -device edu
+for n in a b c d e; do has "$D/$n.klar" "==END==" "$n: script reached its end"; done
 
 echo "== 4. checks =="
 S="$D/a.klar"
@@ -298,5 +320,17 @@ part "$T" THCUNLOAD END > "$D/p.thcunload"
 has "$T" "intelthc: exit unreg=0" "thc: unload cleanly unregistered poll hook"
 has "$T" "drvstore: frames reclaimed intelthc 3" "thc: unload cleanly reclaimed all DMA frame runs (RX PRD, RX buffers, TX + contact work area)"
 hasnot "$T" "EXCEPTION" "thc: no kernel exception"
+E="$D/e.klar"
+part "$E" MAUTO MINSTALL > "$D/p.mauto"
+has "$D/p.mauto" "drvfeed: auto skips manual package manualdemo" "manual package: auto does not install it"
+hasnot "$D/p.mauto" "pkg manualdemo version" "manual package: auto leaves /lib/drivers alone"
+part "$E" MINSTALL MLOAD > "$D/p.minstall"
+has "$D/p.minstall" "drvfeed: not loaded, run drvctl load manualdemo" "manual package: install does not load it"
+hasnot "$D/p.minstall" "drv=manualdemo src=store" "manual package: the device stays unbound after install"
+has "$D/p.minstall" "state=manual pkg=manualdemo" "manual package: the client lists it as manual"
+part "$E" MLOAD END > "$D/p.mload"
+has "$D/p.mload" "load manualdemo ok bound=1" "manual package: drvctl load binds it"
+has "$D/p.mload" "drv=manualdemo src=store bind=bound" "manual package: the device is bound after the command"
+hasnot "$E" "EXCEPTION" "manual package: no kernel exception"
 echo "DRVFEED: $pass passed, $fail failed"
 [ "$fail" = 0 ]

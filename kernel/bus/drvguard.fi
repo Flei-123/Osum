@@ -7,7 +7,8 @@ profile kernel
 //   unproven/<name>  it returned, but the machine has not survived SETTLE_TICKS or shut down in order yet
 //   locked/<name>    never bound automatically again until `drvctl retry <name>`
 // Markers are empty files moved by rename: atomic, no data block needed (still works on a full disk) and the
-// whole file name budget stays with the package name.
+// whole file name budget stays with the package name. A bind also has a deadline (diag/bindwatch): the marker alone
+// cannot end one that never returns. A screen left dead by a failed takeover counts as a hang (bus/drvrescue).
 
 import lib.kstate
 import lib.kstate.ksproc
@@ -16,10 +17,11 @@ import fs.syncall
 import bus.bus
 import sched.sched
 import sched.taskconst
+import diag.bindwatch
 import klog
 import serial
 
-export { judge, locked, arm, passed, release, confirm, announce, say_locked, task_body }
+export { judge, locked, arm, passed, condemn, release, confirm, announce, say_locked, task_body }
 
 const M_BINDING: u64 = 0
 const M_UNPROVEN: u64 = 1
@@ -203,6 +205,7 @@ fn record_attempt(state: u64, name: u64) -> bool {
 fn arm(state: u64, name: u64) -> bool {
     if blind == 0 {
         if record_attempt(state, name) && commit(state) {
+            bindwatch.begin(state)
             return true
         }
         let _undo: bool = drop_marker(state, M_BINDING, name)
@@ -230,7 +233,18 @@ fn passed(state: u64, name: u64) {
         var m_stale: [u8; 31] = "cannot update attempt record\0\0\0"
         klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_stale[0]) as u64)
     }
+    bindwatch.end()
     watch(state)
+}
+
+// Locks a package at once: its bind returned, but left the machine unusable.
+fn condemn(state: u64, name: u64) {
+    let moved: bool = move_marker(state, M_UNPROVEN, M_LOCKED, name) || move_marker(state, M_BINDING, M_LOCKED, name)
+    if !moved || !commit(state) {
+        var m_fail: [u8; 17] = "cannot file lock\0"
+        klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_fail[0]) as u64)
+    }
+    say_name(state, name, true)
 }
 
 // The machine is demonstrably alive (settle time or orderly power transition). Never touches "binding".

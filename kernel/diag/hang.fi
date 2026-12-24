@@ -13,6 +13,7 @@ import diag.hangcpu
 import diag.hangslot
 import diag.panicnote
 import diag.devwait
+import diag.bindwatch
 import drv.wdt.wdt
 import arch.x86_64.idt
 import libc.regio
@@ -20,7 +21,7 @@ import libc.regio
 export {
     init, beat, nmi, stall, dumps, nmis, late_nmis, pmu_on, last_reason, hard_s, soft_s,
     ui_stall,
-    R_NONE, R_HARD_PEER, R_HARD_SELF, R_SOFT, R_STALL, R_MANUAL, R_UI
+    R_NONE, R_HARD_PEER, R_HARD_SELF, R_SOFT, R_STALL, R_MANUAL, R_UI, R_BIND, R_DISPLAY
 }
 
 const R_NONE: u64 = 0
@@ -30,6 +31,8 @@ const R_SOFT: u64 = 3
 const R_STALL: u64 = 4
 const R_MANUAL: u64 = 5
 const R_UI: u64 = 6
+const R_BIND: u64 = 7
+const R_DISPLAY: u64 = 8
 
 const NCPU: u64 = 8
 const HARD_DEFAULT_S: u64 = 10
@@ -80,7 +83,7 @@ static mut s_late: [u8; 37] = "hang: late pmu nmi absorbed on cpu \0\0"
 static mut s_src: [u8; 5] = "hang\0"
 static mut s_lk: [u8; 23] = "soft lockup on cpu, s=\0"
 
-static mut r_names: [u8; 84] = "none\0\0\0\0\0\0\0\0hard-peer\0\0\0hard-self\0\0\0soft\0\0\0\0\0\0\0\0stall\0\0\0\0\0\0\0manual\0\0\0\0\0\0ui\0\0\0\0\0\0\0\0\0\0"
+static mut r_names: [u8; 108] = "none\0\0\0\0\0\0\0\0hard-peer\0\0\0hard-self\0\0\0soft\0\0\0\0\0\0\0\0stall\0\0\0\0\0\0\0manual\0\0\0\0\0\0ui\0\0\0\0\0\0\0\0\0\0bind\0\0\0\0\0\0\0\0display\0\0\0\0\0"
 
 fn dumps() -> u64 {
     return h_dumps
@@ -112,7 +115,7 @@ fn soft_s() -> u64 {
 
 fn reason_name(r: u64) -> u64 {
     var x: u64 = r
-    if x > R_UI {
+    if x > R_DISPLAY {
         x = R_NONE
     }
     return (&r_names[0]) as u64 + x * 12
@@ -208,8 +211,25 @@ fn beat(state: u64, frame: u64) {
     if h_req != 0 {
         return
     }
+    if bind_check(state, me, frame, now) {
+        return
+    }
     peer_check(state, me, frame, now)
     soft_check(state, me, frame, now)
+}
+
+// A driver bind that does not come back, or one that left the screen dead (diag/bindwatch).
+fn bind_check(state: u64, me: u64, frame: u64, now: u64) -> bool {
+    let due: u64 = bindwatch.verdict(now)
+    if due == bindwatch.V_NONE {
+        return false
+    }
+    if due == bindwatch.V_DISPLAY {
+        trigger(state, R_DISPLAY, me, me, frame)
+    } else {
+        trigger(state, R_BIND, bindwatch.binding_cpu(), me, frame)
+    }
+    return true
 }
 
 // Last heartbeat of a CPU, 0 when none was seen since the last wake from system sleep.
@@ -349,6 +369,13 @@ fn nmi(state: u64, frame: u64) -> bool {
     if paused() || h_req != 0 {
         return true
     }
+    // The only sign of life of a CPU that binds with interrupts off (see diag/bindwatch).
+    if bindwatch.runs_on(me) {
+        hb_tsc[me as usize] = now
+    }
+    if bind_check(state, me, frame, now) {
+        return true
+    }
     let t: u64 = beat_of(me)
     if t != 0 && now > t && now - t > h_hard_s * hz(state) && !devwait.recent(now, hz(state)) {
         trigger(state, R_HARD_SELF, me, me, frame)
@@ -397,7 +424,7 @@ fn trigger(state: u64, reason: u64, culprit: u64, me: u64, frame: u64) {
     hangcpu.gather(state, hz(state) / 1000 * GATHER_MS)
     write_report(state, reason, culprit, me)
     h_dumps = h_dumps + 1
-    let hard: bool = reason == R_HARD_PEER || reason == R_HARD_SELF
+    let hard: bool = reason == R_HARD_PEER || reason == R_HARD_SELF || reason == R_BIND || reason == R_DISPLAY
     let _s: bool = hangslot.save(state, crash.report_buf(), crash.report_len())
     if hard && h_reset != 0 {
         if h_ramloss != 0 {
@@ -411,6 +438,16 @@ fn trigger(state: u64, reason: u64, culprit: u64, me: u64, frame: u64) {
     }
     h_req = 0
     __atomic_swap((&h_owner[0]) as u64 as *mut u64, me + 1, 0)
+}
+
+fn threshold_s(reason: u64, kind: u64) -> u64 {
+    if reason == R_BIND {
+        return bindwatch.limit_s()
+    }
+    if kind == crash.KIND_HANG {
+        return h_hard_s
+    }
+    return h_soft_s
 }
 
 fn write_report(state: u64, reason: u64, culprit: u64, me: u64) {
@@ -435,13 +472,11 @@ fn write_report(state: u64, reason: u64, culprit: u64, me: u64) {
     crash.p_str((&s_cpu[1]) as u64)
     crash.p_dec(me)
     crash.p_nl()
-    crash.p_str((&s_t[0]) as u64)
-    if kind == crash.KIND_HANG {
-        crash.p_dec(h_hard_s)
-    } else {
-        crash.p_dec(h_soft_s)
+    if reason != R_DISPLAY {
+        crash.p_str((&s_t[0]) as u64)
+        crash.p_dec(threshold_s(reason, kind))
+        crash.p_str((&s_s[0]) as u64)
     }
-    crash.p_str((&s_s[0]) as u64)
     panicnote.write(state)
     hangcpu.write_locks(state)
     let n: u64 = hangcpu.cpus(state)

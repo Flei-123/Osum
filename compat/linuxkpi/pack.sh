@@ -11,6 +11,8 @@ IFS=$'\t' read -r _ version url tsha file fsha spdx fwlic _ <<<"$row"
 mkdir -p "$OUT"
 args=(--name "lkpi-$NAME" --module "$DRV" --requires "$KPI" --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma,fw)
 while IFS= read -r m; do args+=(--match "$m"); done < "compat/linuxkpi/match-$NAME.txt"
+# Drivers that take over hardware not yet proven on it never bind by themselves.
+! grep -qx "$NAME" compat/linuxkpi/bind-manual.txt || args+=(--bind manual)
 fwargs=()
 for f in "$@"; do args+=(--fw "$(basename "$f"):$(sha256sum "$f" | cut -d' ' -f1)"); fwargs+=("$f"); done
 pkg=$(python3 -I tools/drvstore/mkpkg.py build "$OUT" "${args[@]}")

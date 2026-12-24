@@ -19,6 +19,7 @@ import gfx.drm.modfile.modio
 import net.lkwifi
 import bus.drvloose
 import bus.drvguard
+import bus.drvrescue
 import bus.drvlog
 import arch.x86_64.apic
 import fs.fs
@@ -109,7 +110,7 @@ const PREV_PREFIX_LEN: u64 = 6
 const PREV_NAME_CAP: u64 = 24
 
 // One spare record after MAXPKG: scratch space for verify_staged.
-static mut records: [u8; 11288] = [0 as u8; 11288]
+static mut records: [u8; 11424] = [0 as u8; 11424]
 static mut meta: [u64; 176] = [0 as u64; 176]
 static mut testmode: u64 = 0
 static mut compat_ok: u64 = 0
@@ -772,14 +773,19 @@ fn better(spec: u64, rank: u64, ver: u64, bspec: u64, brank: u64, bver: u64) -> 
     return ver > bver
 }
 
-fn best_pci(state: u64, idx: u64) -> u64 {
+// A bind=manual package competes only when it is named (`wanted`, NONE = automatic binding).
+fn eligible(p: u64, wanted: u64) -> bool {
+    return mf(p, M_VALID) == 1 && mf(p, M_BANNED) == 0 && (p == wanted || !drvinf.rec_manual(rec_at(p)))
+}
+
+fn best_pci(state: u64, idx: u64, wanted: u64) -> u64 {
     var best: u64 = NONE
     var bspec: u64 = 0
     var brank: u64 = 0
     var bver: u64 = 0
     var p: u64 = 0
     while p < npkg {
-        if mf(p, M_VALID) == 1 && mf(p, M_BANNED) == 0 {
+        if eligible(p, wanted) {
             let rec: u64 = rec_at(p)
             var m: u64 = 0
             var top: u64 = 0
@@ -808,7 +814,7 @@ fn best_simple(kind: u64, a: u64) -> u64 {
     var bver: u64 = 0
     var p: u64 = 0
     while p < npkg {
-        if mf(p, M_VALID) == 1 && mf(p, M_BANNED) == 0 {
+        if eligible(p, NONE) {
             let rec: u64 = rec_at(p)
             var m: u64 = 0
             var hit: bool = false
@@ -942,8 +948,12 @@ fn bind_pci(state: u64, p: u64, idx: u64) -> bool {
         add_bind(1, idx, p, BR_FAILED, X_NORECORD)
         return false
     }
+    let claims: u64 = drvrescue.mark()
     let bound: bool = bind_run(state, p, idx)
     drvguard.passed(state, pkg_name(p))
+    if !bound {
+        drvrescue.check(state, pkg_name(p), idx, claims)
+    }
     return bound
 }
 
@@ -1112,7 +1122,7 @@ fn bind_all(state: u64, compat: bool) {
     let total: u64 = pci.count(state)
     while i < total {
         if !drvreg.claimed(state, i) {
-            let p: u64 = best_pci(state, i)
+            let p: u64 = best_pci(state, i, NONE)
             if p != NONE && is_compat_pkg(p) == compat {
                 let _bound: bool = bind_pci(state, p, i)
             }
@@ -1126,7 +1136,7 @@ fn compat_pending(state: u64) -> bool {
     let total: u64 = pci.count(state)
     while i < total {
         if !drvreg.claimed(state, i) {
-            let p: u64 = best_pci(state, i)
+            let p: u64 = best_pci(state, i, NONE)
             if p != NONE && is_compat_pkg(p) && find_bind(1, i) == NONE {
                 return true
             }
@@ -1163,6 +1173,7 @@ fn report(state: u64) {
     var s_bad: [u8; 10] = "rejected \0"
     var s_ban: [u8; 8] = " banned\0"
     var s_lock: [u8; 8] = " locked\0"
+    var s_manual: [u8; 8] = " manual\0"
     var s_unsigned: [u8; 11] = " unsigned\0\0"
     var s_fb: [u8; 11] = " fallback\0\0"
     var s_app: [u8; 6] = " app=\0"
@@ -1201,6 +1212,9 @@ fn report(state: u64) {
             }
             if mf(p, M_UNSIGNED) == 1 {
                 serial.puts((&s_unsigned[0]) as u64)
+            }
+            if drvinf.rec_manual(rec_at(p)) {
+                serial.puts((&s_manual[0]) as u64)
             }
             if mf(p, M_FELLBACK) == 1 {
                 serial.puts((&s_fb[0]) as u64)
@@ -1307,7 +1321,7 @@ fn load_pkg_locked(state: u64, name: u64) -> u64 {
     var tried: u64 = 0
     let total: u64 = pci.count(state)
     while i < total {
-        if !drvreg.claimed(state, i) && best_pci(state, i) == p {
+        if !drvreg.claimed(state, i) && best_pci(state, i, p) == p {
             let b: u64 = find_bind(1, i)
             if b == NONE || bf(b, B_RESULT) != BR_BOUND {
                 tried = tried + 1

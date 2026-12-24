@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// The part of a Linux display driver's probe that matters when it goes wrong: claim the boot display, then point the
+// scanout at another surface (a real driver rewrites the plane and the GGTT entries behind it). What the kernel draws
+// after that stays invisible, like on the device. For QEMU's standard VGA (bochs dispi registers in BAR2).
+// Shared by the test drivers of tools/bindrescue/run.sh.
+
+#[allow_escape]
+extern fn k_puts(p: u64);
+#[allow_escape]
+extern fn k_pcibar(n: u64, out: u64) -> u64;
+extern fn k_ioremap(phys: u64, size: u64) -> u64;
+#[allow_escape]
+extern fn k_display_claim(state: u64, driver: u64) -> u64;
+
+export { run }
+
+const DISPI_AT: u64 = 0x500
+const REGS_BYTES: u64 = 4096
+const REG_YRES: u64 = 2
+const REG_BPP: u64 = 3
+const REG_VIRT_WIDTH: u64 = 6
+const REG_Y_OFFSET: u64 = 9
+// The second frame after the visible one: never drawn by the kernel.
+const FRAMES_AWAY: u64 = 2
+const MAGENTA: u32 = 0x00FF00FF
+
+fn dispi_read(regs: u64, reg: u64) -> u64 {
+    return __mmio_read16((regs + reg * 2) as *mut u16) as u64
+}
+
+fn dispi_write(regs: u64, reg: u64, value: u64) {
+    __mmio_write16((regs + reg * 2) as *mut u16, value as u16)
+}
+
+fn paint(at: u64, bytes: u64) {
+    var i: u64 = 0
+    while i < bytes {
+        __mmio_write32((at + i) as *mut u32, MAGENTA)
+        i = i + 4
+    }
+}
+
+// False when the function does not drive the picture (no VGA registers or too little memory).
+fn move_scanout() -> bool {
+    var vram: [u64; 3] = [0 as u64; 3]
+    var regs_bar: [u64; 3] = [0 as u64; 3]
+    if k_pcibar(0, (&vram[0]) as u64) != 0 || k_pcibar(2, (&regs_bar[0]) as u64) != 0 || regs_bar[1] < REGS_BYTES {
+        return false
+    }
+    let map: u64 = k_ioremap(regs_bar[0], REGS_BYTES)
+    if map == 0 {
+        return false
+    }
+    let regs: u64 = map + DISPI_AT
+    let lines: u64 = dispi_read(regs, REG_YRES)
+    let pitch: u64 = dispi_read(regs, REG_VIRT_WIDTH) * dispi_read(regs, REG_BPP) / 8
+    let off: u64 = lines * FRAMES_AWAY * pitch
+    if lines == 0 || pitch == 0 || off + lines * pitch > vram[1] {
+        return false
+    }
+    let surface: u64 = k_ioremap(vram[0] + off, lines * pitch)
+    if surface == 0 {
+        return false
+    }
+    paint(surface, lines * pitch)
+    dispi_write(regs, REG_Y_OFFSET, lines * FRAMES_AWAY)
+    return true
+}
+
+fn run(state: u64) {
+    var s_name: [u8; 9] = "takeover\0"
+    var s_refused: [u8; 20] = "takeover: no claim\n\0"
+    var s_done: [u8; 25] = "takeover: scanout moved\n\0"
+    var s_kept: [u8; 26] = "takeover: picture intact\n\0"
+    if k_display_claim(state, (&s_name[0]) as u64) == 0 {
+        k_puts((&s_refused[0]) as u64)
+        return
+    }
+    if move_scanout() {
+        k_puts((&s_done[0]) as u64)
+    } else {
+        k_puts((&s_kept[0]) as u64)
+    }
+}

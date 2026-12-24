@@ -521,5 +521,6 @@ hasnot "$D/rm2.klar" "slot attach 0 ok" "counter-proof mouse slot: built-in ps2m
 hasnot "$D/rm2.klar" "mousedemo: init" "counter-proof mouse slot: module init op not called on a built-in ps2m kernel"
 . tools/drvstore/atomic.part.sh
 . tools/drvstore/guard.part.sh
+. tools/drvstore/manual.part.sh
 echo "DRVSTORE: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

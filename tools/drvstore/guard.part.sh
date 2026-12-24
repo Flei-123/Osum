@@ -1,6 +1,6 @@
 # Sourced by run.sh: the boot-loop protection (kernel/bus/drvguard.fi). Every boot of one image is the
 # same disk again; "pulling the plug" = killing QEMU without any orderly shutdown of the guest.
-bash tools/module/build.sh "$D/hangdemo.omod" --source module/store/hangdemo.fi > "$D/mh.txt" 2>&1 && ok "hangdemo module builds and is signed" || { bad "hangdemo module"; tail -5 "$D/mh.txt"; }
+bash tools/module/build.sh "$D/hangdemo.omod" --source module/store/hangdemo.fi --libdir module/store/testlib > "$D/mh.txt" 2>&1 && ok "hangdemo module builds and is signed" || { bad "hangdemo module"; tail -5 "$D/mh.txt"; }
 
 GUARD_EDU="-device pci-testdev -device edu"
 HUNG="hangdemo: hanging"

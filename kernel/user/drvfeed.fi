@@ -50,6 +50,8 @@ static mut PATH_A: [u8; 192] = [0 as u8; 192]
 static mut PATH_B: [u8; 192] = [0 as u8; 192]
 static mut FWSPEC: [u8; 100] = [0 as u8; 100]
 static mut CONF_BUF: [u8; 128] = [0 as u8; 128]
+// Set while `auto` installs: a bind=manual package is not what an automatic install is for.
+static mut auto_run: u64 = 0
 
 fn text_len(p: u64) -> u64 {
     var n: u64 = 0
@@ -239,6 +241,8 @@ fn install_firmware() {
 
 #[allow_escape]
 fn finish_stage() -> u64 {
+    var s_skip: [u8; 36] = "drvfeed: auto skips manual package \0"
+    var s_manual: [u8; 38] = "drvfeed: not loaded, run drvctl load \0"
     var e_sig: [u8; 41] = "drvfeed: manifest signature check failed\0"
     var e_fw: [u8; 36] = "drvfeed: firmware hash mismatch\0\0\0\0\0"
     var e_inst: [u8; 28] = "drvfeed: drvctl refused it\0\0"
@@ -255,6 +259,11 @@ fn finish_stage() -> u64 {
         return EXIT_FW_HASH
     }
     drvpkg.field_nth((&K_NAME[0 as usize]) as u64, 0, (&pkg[0 as usize]) as u64, 40)
+    if auto_run != 0 && drvpkg.is_manual() {
+        out((&s_skip[0 as usize]) as u64)
+        out_line((&pkg[0 as usize]) as u64)
+        return 0
+    }
     if run((&P_CTL[0 as usize]) as u64, (&W_INSTALL[0 as usize]) as u64, (&P_STAGE[0 as usize]) as u64, 0, 3) != 0 {
         out_line((&e_inst[0 as usize]) as u64)
         return EXIT_INSTALL
@@ -263,6 +272,11 @@ fn finish_stage() -> u64 {
     install_firmware()
     out((&s_done[0 as usize]) as u64)
     out_line((&pkg[0 as usize]) as u64)
+    if drvpkg.is_manual() {
+        out((&s_manual[0 as usize]) as u64)
+        out_line((&pkg[0 as usize]) as u64)
+        return 0
+    }
     if run((&P_CTL[0 as usize]) as u64, (&W_LOAD[0 as usize]) as u64, (&pkg[0 as usize]) as u64, 0, 3) == 0 {
         out_line((&s_now[0 as usize]) as u64)
     } else {
@@ -399,6 +413,7 @@ static mut S_INSTALLED: [u8; 10] = "installed\0"
 static mut S_UPDATE: [u8; 7] = "update\0"
 static mut S_AVAILABLE: [u8; 10] = "available\0"
 static mut S_PENDING: [u8; 8] = "pending\0"
+static mut S_MANUAL: [u8; 7] = "manual\0"
 static mut S_BLOCKED: [u8; 8] = "blocked\0"
 
 fn state_word(drv_none: bool, name: u64, cat_version: u64, tier_compat: bool) -> u64 {
@@ -410,6 +425,10 @@ fn state_word(drv_none: bool, name: u64, cat_version: u64, tier_compat: bool) ->
         return (&S_INSTALLED[0 as usize]) as u64
     }
     if have != NONE {
+        // installed_version left this package's manifest loaded.
+        if drvpkg.is_manual() {
+            return (&S_MANUAL[0 as usize]) as u64
+        }
         return (&S_PENDING[0 as usize]) as u64
     }
     if tier_compat && !drvpkg.compat_allowed() {
@@ -505,6 +524,7 @@ fn cmd_auto() -> u64 {
         out_line((&s_ask[0 as usize]) as u64)
         return cmd_list()
     }
+    auto_run = 1
     if !drvdevs.load() {
         return EXIT_FETCH
     }

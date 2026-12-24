@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Restart requests of a driver bind, read by the hang detector (diag/hang.fi) from its tick and its profiling NMI: a
+// bind that does not come back in time, or one that ran and left the screen dead, must not wait for a person to press
+// the reset button. One bind runs at a time (drvstore serialises them), so one set of values is enough.
+// A load from a system call keeps interrupts off: the CPU of a running bind takes no tick, only the NMI still arrives
+// while it executes. The detector therefore counts that NMI as the CPU's sign of life and this file alone decides how
+// long a bind may take; a CPU that stopped executing sends none and is found by its silence.
+
+import arch.cpu
+import diag.cmdopt
+import pwr.power
+import sched.time
+
+export { begin, end, restart_in, verdict, runs_on, binding_cpu, limit_s, V_NONE, V_OVERDUE, V_DISPLAY }
+
+const V_NONE: u64 = 0
+const V_OVERDUE: u64 = 1
+const V_DISPLAY: u64 = 2
+// Above the 30 s after which ldr/modcall aborts a hung module_init: with interrupts on, the abort gets the first try.
+const LIMIT_S: u64 = 90
+const MS_PER_S: u64 = 1000
+
+static mut w_limit: [u8; 8] = "nmibind\0"
+static mut running_since: u64 = 0
+static mut running_ticks: u64 = 0
+static mut running_s: u64 = 0
+static mut running_cpu: u64 = 0
+static mut told_overdue: u64 = 0
+static mut restart_at: u64 = 0
+
+fn ticks_of(state: u64, secs: u64) -> u64 {
+    return secs * MS_PER_S * time.khz(state)
+}
+
+fn begin(state: u64) {
+    running_s = cmdopt.number(state, (&w_limit[0]) as u64, LIMIT_S)
+    running_ticks = ticks_of(state, running_s)
+    running_cpu = cpu.here(state)
+    told_overdue = 0
+    running_since = time.tsc()
+}
+
+fn end() {
+    running_since = 0
+}
+
+// True while CPU `c` runs a bind.
+fn runs_on(c: u64) -> bool {
+    return running_since != 0 && c == running_cpu
+}
+
+fn binding_cpu() -> u64 {
+    return running_cpu
+}
+
+fn restart_in(state: u64, secs: u64) {
+    restart_at = time.tsc() +% ticks_of(state, secs)
+}
+
+fn limit_s() -> u64 {
+    return running_s
+}
+
+// The reason to restart now, V_NONE otherwise. A reason is told once; an overdue bind still counts as running.
+fn verdict(now: u64) -> u64 {
+    if restart_at != 0 && now >= restart_at {
+        restart_at = 0
+        return V_DISPLAY
+    }
+    if running_since == 0 || told_overdue != 0 {
+        return V_NONE
+    }
+    // Time asleep is not time the bind had.
+    if running_since < power.woke_tsc() {
+        running_since = now
+        return V_NONE
+    }
+    if now > running_since && now - running_since > running_ticks {
+        told_overdue = 1
+        return V_OVERDUE
+    }
+    return V_NONE
+}

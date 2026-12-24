@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// A driver that took the boot display over and then failed may have left the screen unreadable, and a person in front
+// of it cannot tell that from a freeze. Locking the package and restarting brings the firmware's picture back.
+
+import bus.drvguard
+import bus.pci
+import diag.bindwatch
+import gfx.drm.dispowner
+import gfx.fb
+import klog
+
+export { mark, check }
+
+// Long enough for the klog line to reach the screen and the disk.
+const RESTART_DELAY_S: u64 = 5
+const BARS: u64 = 6
+
+static mut klog_src: [u8; 10] = "drvrescue\0"
+
+// Taken before a bind; `check` compares against it.
+fn mark() -> u64 {
+    return dispowner.grants()
+}
+
+// The boot picture lives in the function's own memory (Intel's GOP frame buffer in the graphics aperture, VGA VRAM).
+fn shows_picture(state: u64, idx: u64) -> bool {
+    let at: u64 = fb.phys(state)
+    var n: u64 = 0
+    while n < BARS {
+        let base: u64 = pci.bar(state, idx, n)
+        if !pci.bar_is_io(state, idx, n) && base != 0 && at >= base && at - base < pci.bar_size(state, idx, n) {
+            return true
+        }
+        n = n + 1
+    }
+    return false
+}
+
+// After a failed bind of package `name` on the device at PCI index `idx`.
+fn check(state: u64, name: u64, idx: u64, claims_before: u64) {
+    if dispowner.grants() == claims_before || !shows_picture(state, idx) {
+        return
+    }
+    var msg: [u8; 48] = "display takeover failed, locking and restarting\0"
+    klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&msg[0]) as u64)
+    drvguard.condemn(state, name)
+    bindwatch.restart_in(state, RESTART_DELAY_S)
+}

@@ -15,8 +15,9 @@ import signkey  # noqa: E402
 MAX_INF = 1536
 MAX_MATCH = 8
 MAX_FW = 4
-KEYS = ("name", "version", "abi", "rank", "module", "rights", "fw", "slot", "tier", "requires", "match")
+KEYS = ("name", "version", "abi", "rank", "module", "rights", "fw", "slot", "tier", "requires", "bind", "match")
 TIERS = ("native", "compat")
+BINDS = ("auto", "manual")
 RIGHTS = ("pci-cfg", "mmio", "irq", "dma", "fw", "usb", "acpi", "mouse-slot", "input")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,22}$")
 MOD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,30}$")
@@ -78,6 +79,8 @@ def lint(text):
             errors.append("line %d: unknown slot %s" % (no, value))
         if key == "tier" and value not in TIERS:
             errors.append("line %d: unknown tier %s" % (no, value))
+        if key == "bind" and value not in BINDS:
+            errors.append("line %d: unknown bind mode %s" % (no, value))
     for need in ("name", "version", "abi", "module"):
         if need not in seen:
             errors.append("missing key %s" % need)
@@ -108,6 +111,8 @@ def build(args):
         lines.append("tier=%s" % args.tier)
     if args.requires:
         lines.append("requires=%s" % os.path.basename(args.requires))
+    if args.bind:
+        lines.append("bind=%s" % args.bind)
     for m in args.match:
         lines.append("match=%s" % m)
     if args.garbage:
@@ -184,6 +189,7 @@ def main():
     b.add_argument("--fw", action="append", default=[])
     b.add_argument("--slot", default="")
     b.add_argument("--tier", default="")
+    b.add_argument("--bind", default="")
     b.add_argument("--requires", default="")
     b.add_argument("--no-requires", action="store_true")
     b.add_argument("--match", action="append", default=[])

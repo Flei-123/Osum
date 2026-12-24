@@ -7,17 +7,18 @@ import libc.ascii
 export {
     parse, rec_name, rec_module, rec_fwname, rec_fwhash, rec_version, rec_abi, rec_rank,
     rec_slot, rec_tier, rec_requires, rec_hasreq, rec_nmatch, rec_hasfw, rec_rights, rec_kind, rec_a, rec_b, rec_c,
-    spec_of, pack_hid, text_eq,
+    rec_manual, spec_of, pack_hid, text_eq,
     REC_BYTES, MAXMATCH, MAX_FW, T_NATIVE, T_COMPAT, K_PCI, K_PCICLASS, K_USB, K_ACPI, NO_SUB, NO_PROG,
     E_OK, E_SYNTAX, E_KEY, E_DUP, E_NAME, E_NAMEDIR, E_NUM, E_MODULE, E_RIGHT, E_FW,
-    E_SLOT, E_MISSING, E_MATCH, E_NOMATCH, E_TOOMANY, E_TOOBIG, E_TIER, E_REQUIRES,
+    E_SLOT, E_MISSING, E_MATCH, E_NOMATCH, E_TOOMANY, E_TOOBIG, E_TIER, E_REQUIRES, E_BIND,
     RIGHT_INPUT
 }
 
 const MAX_FW: u64 = 4
 const FW_SLOT_BYTES: u64 = 64
 const O_FWEXTRA: u64 = 472
-const REC_BYTES: u64 = 664
+const O_MANUAL: u64 = 664
+const REC_BYTES: u64 = 672
 const MAXMATCH: u64 = 8
 const MAX_INF: u64 = 1536
 
@@ -65,6 +66,7 @@ const E_TOOMANY: u64 = 14
 const E_TOOBIG: u64 = 15
 const E_TIER: u64 = 16
 const E_REQUIRES: u64 = 17
+const E_BIND: u64 = 18
 
 const SEEN_NAME: u64 = 1
 const SEEN_VERSION: u64 = 2
@@ -75,6 +77,7 @@ const SEEN_RIGHTS: u64 = 32
 const SEEN_SLOT: u64 = 128
 const SEEN_TIER: u64 = 256
 const SEEN_REQUIRES: u64 = 512
+const SEEN_BIND: u64 = 1024
 
 fn ld(p: u64) -> u64 {
     return kstate.get(0, p)
@@ -102,6 +105,8 @@ fn rec_slot(rec: u64) -> u64 { return ld(rec + O_SLOT) }
 fn rec_tier(rec: u64) -> u64 { return ld(rec + O_TIER) }
 fn rec_requires(rec: u64) -> u64 { return rec + O_REQUIRES }
 fn rec_hasreq(rec: u64) -> bool { return kstate.get8(rec + O_REQUIRES) != 0 }
+// bind=manual: only an explicit `drvctl load` runs the package's code; automatic binding never does.
+fn rec_manual(rec: u64) -> bool { return ld(rec + O_MANUAL) != 0 }
 fn rec_nmatch(rec: u64) -> u64 { return ld(rec + O_NMATCH) }
 fn rec_hasfw(rec: u64) -> u64 { return ld(rec + O_HASFW) }
 fn rec_rights(rec: u64) -> u64 { return ld(rec + O_RIGHTS) }
@@ -436,8 +441,11 @@ fn parse(buf: u64, len: u64, dirname: u64, rec: u64) -> u64 {
     var k8: [u8; 6] = "match\0"
     var k9: [u8; 5] = "tier\0"
     var k10: [u8; 9] = "requires\0"
+    var k11: [u8; 5] = "bind\0"
     var t_native: [u8; 7] = "native\0"
     var t_compat: [u8; 7] = "compat\0"
+    var t_auto: [u8; 5] = "auto\0"
+    var t_manual: [u8; 7] = "manual\0"
     var s_mouse: [u8; 6] = "mouse\0"
     var s_aux: [u8; 4] = "aux\0"
     var i: u64 = 0
@@ -541,6 +549,14 @@ fn parse(buf: u64, len: u64, dirname: u64, rec: u64) -> u64 {
                 seen = seen | SEEN_REQUIRES
                 if !valid_module(vp, vn) { return E_REQUIRES }
                 copy_text(rec + O_REQUIRES, vp, vn)
+            } else if key_is(p, eq, (&k11[0]) as u64) {
+                if (seen & SEEN_BIND) != 0 { return E_DUP }
+                seen = seen | SEEN_BIND
+                if key_is(vp, vn, (&t_manual[0]) as u64) {
+                    st(rec + O_MANUAL, 1)
+                } else if !key_is(vp, vn, (&t_auto[0]) as u64) {
+                    return E_BIND
+                }
             } else {
                 return E_KEY
             }
