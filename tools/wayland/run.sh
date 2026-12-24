@@ -111,7 +111,7 @@ if python3 tools/wayland/gen.py > "$TMPD/wlproto.fi" 2>"$TMPD/gen.txt"; then
     else
         bad "kernel/user/wlproto.fi deviates from what gen.py produces"
     fi
-    for part in name namea nameb; do
+    for part in $(python3 tools/wayland/gen.py parts); do
         if python3 tools/wayland/gen.py "$part" 2>/dev/null | cmp -s - "kernel/user/wlproto/wlproto$part.fi"; then
             ok "wlproto/wlproto$part.fi is what gen.py generates"
         else

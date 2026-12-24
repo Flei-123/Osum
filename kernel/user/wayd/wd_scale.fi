@@ -2,9 +2,10 @@
 profile kernel
 
 // The one place where wayd converts between the protocol's logical coordinates and the window server's pixels.
-// A surface with buffer scale S has a buffer of S x its logical size, and the window server shows that buffer 1:1, so
-// pixels = logical * S. Everything inside wayd (windows, damage, geometry origin, blits) is in pixels; only values that
-// cross the wire (requests with sizes/positions, configure and input events) go through here.
+// A surface has a scale in percent: 100 x its integer buffer scale, or the system scale when its client uses
+// wp_fractional_scale (buffer = logical x percent / 100, viewport destination = logical). The window server shows
+// buffers 1:1, so pixels = logical x percent / 100. Everything inside wayd (windows, damage, geometry origin, blits)
+// is in pixels; only values that cross the wire go through here.
 
 import uikit.uiscale
 import wlproto
@@ -12,18 +13,33 @@ import wayd.wd_state
 import wayd.wd_objtab
 import wayd.wd_wire
 
-export { SCALE_MAX, output_scale, output_bound, surface_created, of_surface, set_surface, to_pixels, to_logical, to_pixels_signed, to_logical_signed }
+export { SCALE_MAX, output_scale, system_percent, output_bound, surface_created, of_surface, set_surface, set_fraction, to_pixels, to_logical, to_pixels_signed, to_logical_signed }
 
 // Same cap as the system UI scale (uikit/uiscale.fi SCALE_MAX).
 const SCALE_MAX: u64 = 4
 
 const PCT_PER_STEP: u64 = 100
+// Marks a percentage that came from wp_fractional_scale; wl_surface.set_buffer_scale must not replace it.
+const FRACTIONAL: u64 = 0x8000
+const PERCENT_MASK: u64 = 0x7FFF
 
-// wl_output.scale is an integer: the system scale in percent (the source fUi uses), rounded up so a client never
-// renders blurrier than the screen. Fractional scales need wp_fractional_scale (roadmap).
-fn output_scale() -> u64 {
+// The system scale in percent, the source fUi uses, within what a surface may have.
+fn system_percent() -> u64 {
     let _changed: bool = uiscale.refresh()
-    let steps: u64 = (uiscale.pct() + PCT_PER_STEP - 1) / PCT_PER_STEP
+    let percent: u64 = uiscale.pct()
+    if percent < PCT_PER_STEP {
+        return PCT_PER_STEP
+    }
+    if percent > SCALE_MAX * PCT_PER_STEP {
+        return SCALE_MAX * PCT_PER_STEP
+    }
+    return percent
+}
+
+// wl_output.scale is an integer: rounded up so a client without fractional scaling never renders blurrier than
+// the screen.
+fn output_scale() -> u64 {
+    let steps: u64 = (system_percent() + PCT_PER_STEP - 1) / PCT_PER_STEP
     if steps < 1 {
         return 1
     }
@@ -36,37 +52,53 @@ fn output_scale() -> u64 {
 fn of_surface(c: u64, sid: u64) -> u64 {
     // Id 0 would match a free object slot.
     if sid == 0 {
-        return 1
+        return PCT_PER_STEP
     }
-    let s: u64 = wd_objtab.scale_get(c, sid)
-    if s == 0 {
-        return 1
+    let percent: u64 = wd_objtab.scale_get(c, sid) & PERCENT_MASK
+    if percent == 0 {
+        return PCT_PER_STEP
     }
-    return s
+    return percent
 }
 
-fn set_surface(c: u64, sid: u64, s: u64) -> bool {
-    if s < 1 || s > SCALE_MAX {
+// wl_surface.set_buffer_scale
+fn set_surface(c: u64, sid: u64, steps: u64) -> bool {
+    if steps < 1 || steps > SCALE_MAX {
         return false
     }
-    wd_objtab.scale_set(c, sid, s)
+    if (wd_objtab.scale_get(c, sid) & FRACTIONAL) == 0 {
+        wd_objtab.scale_set(c, sid, steps * PCT_PER_STEP)
+    }
     return true
 }
 
-fn to_pixels(v: u64, s: u64) -> u64 {
-    return v * s
+// The surface takes part in wp_fractional_scale (percent > 0) or left it (0).
+fn set_fraction(c: u64, sid: u64, percent: u64) {
+    if percent == 0 {
+        wd_objtab.scale_set(c, sid, 0)
+    } else {
+        wd_objtab.scale_set(c, sid, FRACTIONAL | percent)
+    }
 }
 
-fn to_logical(v: u64, s: u64) -> u64 {
-    return v / s
+// Rounds half up, as the fractional-scale protocol asks for buffer sizes.
+fn to_pixels(v: u64, percent: u64) -> u64 {
+    return (v * percent + PCT_PER_STEP / 2) / PCT_PER_STEP
 }
 
-fn to_pixels_signed(v: i64, s: u64) -> i64 {
-    return v * (s as i64)
+fn to_logical(v: u64, percent: u64) -> u64 {
+    return v * PCT_PER_STEP / percent
 }
 
-fn to_logical_signed(v: i64, s: u64) -> i64 {
-    return v / (s as i64)
+fn to_pixels_signed(v: i64, percent: u64) -> i64 {
+    if v < 0 {
+        return -(to_pixels((-v) as u64, percent) as i64)
+    }
+    return to_pixels(v as u64, percent) as i64
+}
+
+fn to_logical_signed(v: i64, percent: u64) -> i64 {
+    return v * (PCT_PER_STEP as i64) / (percent as i64)
 }
 
 // wl_output.scale + done for a new output binding (v2+), then wl_surface.enter for the surfaces that already exist: clients

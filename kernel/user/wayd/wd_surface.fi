@@ -26,8 +26,9 @@ import wayd.wd_subtree
 import wayd.wd_paint
 import wayd.wd_subpaint
 import wayd.wd_scale
+import wayd.wd_present
 
-export { release_frame_callbacks, on_surface, on_xdg_wm_base, on_xdg_surface, on_xdg_toplevel }
+export { on_surface, on_xdg_wm_base, on_xdg_surface, on_xdg_toplevel }
 
 fn fit_origin(want: u64, extent: u64, screen: u64) -> u64 {
     if screen == 0 || screen > 16384 || want + extent <= screen {
@@ -226,51 +227,6 @@ fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
     }
 }
 
-fn send_frame_done(c: u64, cb: u64) {
-    let p: u64 = wd_wire.ev_begin(c, cb, 0)
-    wd_wire.ev_arg(c, p, 0, wl_frame.due_time())
-    wd_wire.ev_end(c, p, 1)
-    wd_errors.send_delete_id(c, cb)
-}
-
-// A surface is hidden when the window it belongs to is minimized or peeked; one without a window yet is not.
-fn surface_hidden(c: u64, sid: u64) -> bool {
-    let win: u64 = wd_subtree.root_window(c, sid)
-    if win == 0 {
-        return false
-    }
-    return ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 1
-}
-
-fn hold_hidden_callbacks(c: u64) {
-    var k: u64 = 0
-    while k < wl_frame.SLOTS {
-        let state: u64 = wl_frame.state_at(c, k)
-        if state == wl_frame.STATE_READY || state == wl_frame.STATE_HELD {
-            wl_frame.set_hold(c, k, surface_hidden(c, wl_frame.surface_at(c, k)))
-        }
-        k = k + 1
-    }
-}
-
-fn release_frame_callbacks() {
-    if !wl_frame.open_gate() {
-        return
-    }
-    var c: u64 = 0
-    while c < wd_state.MAX_CLIENTS {
-        if wd_state.c_used[c as usize] != 0 {
-            hold_hidden_callbacks(c)
-            var cb: u64 = wl_frame.take_due(c)
-            while cb != 0 {
-                send_frame_done(c, cb)
-                cb = wl_frame.take_due(c)
-            }
-        }
-        c = c + 1
-    }
-}
-
 fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
     if op == wlproto.RQ_WL_SURFACE_ATTACH {
         wd_objtab.obj_set(c, id, wd_state.O_B, wd_wire.rd32(argp))
@@ -310,12 +266,13 @@ fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
     }
     if op == wlproto.RQ_WL_SURFACE_FRAME {
         let cb: u64 = wd_wire.rd32(argp)
-        if !wl_frame.request(c, id, cb) {
-            send_frame_done(c, cb)
+        if !wl_frame.request(c, id, cb, wl_frame.KIND_DONE) {
+            wd_present.send_frame_done(c, cb)
         }
         return
     }
     if op == wlproto.RQ_WL_SURFACE_DESTROY {
+        wd_present.discard_surface(c, id)
         wl_frame.drop_surface(c, id)
         let held: u64 = wd_objtab.obj_get(c, id, wd_state.O_F)
         if held != 0 {
