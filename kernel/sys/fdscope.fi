@@ -3,6 +3,7 @@ profile kernel
 
 import lib.kstate
 import lib.kstate.ksproc
+import fs.fdspace
 import fs.file
 import fs.unixsock
 import ipc.handle
@@ -10,25 +11,23 @@ import net.inet
 import net.netview
 import sched.sched
 import sched.taskconst
+import sched.taskext
 import sched.taskslot
 import sys.poslock
 
 export { use, drain, pending, put, release_table, scope_count, SCOPE_MAX }
 
 const SCOPE_MAX: u64 = 6
-const SCOPE_TASKS: u64 = 512
+const SCOPE_TASKS: u64 = ksproc.MAX_TASKS
 const WORD: u64 = 8
 
-static mut entries: [u64; 3072] = [0 as u64; 3072]
-static mut counts: [u64; 512] = [0 as u64; 512]
-
 fn entry_cell(me: u64, k: u64) -> u64 {
-    return (&entries[0]) as u64 + (me * SCOPE_MAX + k) * WORD
+    return taskext.at(me, taskext.SCOPE_ENTRIES) + k * WORD
 }
 
 #[inline]
 fn count_cell(me: u64) -> u64 {
-    return (&counts[0]) as u64 + me * WORD
+    return taskext.at(me, taskext.SCOPE_COUNT)
 }
 
 fn scope_count(me: u64) -> u64 {
@@ -68,7 +67,10 @@ fn use_shared(state: u64, me: u64, raw: u64, need: u64) -> u64 {
         return file.MAX_OPEN
     }
     let table: u64 = file.owner(state, me)
-    let slot: u64 = state + file.slot_at(table, fd)
+    if fd >= fdspace.fd_cap(table) {
+        return file.MAX_OPEN
+    }
+    let slot: u64 = file.slot_at(table, fd)
     let h: u64 = __mmio_read64(slot as *mut u64)
     if h == handle.HANDLE_NONE {
         return file.MAX_OPEN

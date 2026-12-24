@@ -13,6 +13,7 @@ import lib.kstate.ksmem
 import arch.cpu
 import arch.x86_64.selectors
 import arch.x86_64.ldt
+import sched.taskext
 
 export {
     reset, inherit, switch, refresh, exec_reset, fs_live, gs_live, drop_fs, drop_gs,
@@ -22,9 +23,6 @@ export {
 const V_SEG_LOAD: u64 = 83
 
 // Sized for ksproc.MAX_TASKS and ksproc.MAX_CPUS.
-static mut sel_tab: [u64; 512] = [0 as u64; 512]
-static mut tls_tab: [u64; 1536] = [0 as u64; 1536]
-static mut ldt_tab: [u64; 512] = [0 as u64; 512]
 static mut cpu_loaded: [u64; 8] = [0 as u64; 8]
 
 const FS_SHIFT: u64 = 32
@@ -60,7 +58,7 @@ fn put(state: u64, me: u64, task: u64) {
         used = used | d
         i = i + 1
     }
-    let slot: u64 = ldt_tab[task as usize]
+    let slot: u64 = taskext.get(task, taskext.SEG_LDT)
     var selector: u64 = 0
     if slot != 0 {
         __mmio_write64((gdt + selectors.LDT_SEL) as *mut u64, ldt.system_low(slot - 1))
@@ -74,12 +72,12 @@ fn put(state: u64, me: u64, task: u64) {
 // Called with interrupts off, before the base MSRs of `to` are applied.
 fn switch(state: u64, me: u64, from: u64, to: u64) {
     let now: u64 = live()
-    sel_tab[from as usize] = now
-    let need: u64 = tls(to, 0) | tls(to, 1) | tls(to, 2) | ldt_tab[to as usize] | cpu_loaded[me as usize]
+    taskext.set(from, taskext.SEG_SEL, now)
+    let need: u64 = tls(to, 0) | tls(to, 1) | tls(to, 2) | taskext.get(to, taskext.SEG_LDT) | cpu_loaded[me as usize]
     if need != 0 {
         put(state, me, to)
     }
-    let want: u64 = sel_tab[to as usize]
+    let want: u64 = taskext.get(to, taskext.SEG_SEL)
     if (now | want) != 0 {
         load(state, want)
     }
@@ -97,8 +95,8 @@ fn refresh(state: u64, me: u64, task: u64) {
 
 // A task slot is (re)used.
 fn reset(task: u64) {
-    sel_tab[task as usize] = 0
-    ldt_tab[task as usize] = 0
+    taskext.set(task, taskext.SEG_SEL, 0)
+    taskext.set(task, taskext.SEG_LDT, 0)
     var i: u64 = 0
     while i < selectors.TLS_COUNT {
         set_tls(task, i, 0)
@@ -109,8 +107,8 @@ fn reset(task: u64) {
 // fork and clone: `parent` is the running task, so its selectors are in the CPU. The child names the
 // parent's LDT, which is right for threads; `modifyldt.fork_copy` gives a new process its own.
 fn inherit(parent: u64, child: u64) {
-    sel_tab[child as usize] = live()
-    ldt_tab[child as usize] = ldt_tab[parent as usize]
+    taskext.set(child, taskext.SEG_SEL, live())
+    taskext.set(child, taskext.SEG_LDT, taskext.get(parent, taskext.SEG_LDT))
     var i: u64 = 0
     while i < selectors.TLS_COUNT {
         set_tls(child, i, tls(parent, i))
@@ -139,7 +137,7 @@ fn gs_live() -> bool {
 
 // CLONE_SETTLS gives the child a base of its own, so it must not keep the parent's FS selector.
 fn clear_fs(child: u64) {
-    sel_tab[child as usize] = sel_tab[child as usize] & ~(0xFFFF << FS_SHIFT)
+    taskext.set(child, taskext.SEG_SEL, taskext.get(child, taskext.SEG_SEL) & ~(0xFFFF << FS_SHIFT))
 }
 
 // arch_prctl sets a base of its own; a loaded selector would override it at the next switch.
@@ -156,26 +154,26 @@ fn drop_gs(state: u64) {
 }
 
 fn tls(task: u64, i: u64) -> u64 {
-    return tls_tab[(task * selectors.TLS_COUNT + i) as usize]
+    return taskext.get(task, taskext.SEG_TLS + i * 8)
 }
 
 fn set_tls(task: u64, i: u64, descriptor: u64) {
-    tls_tab[(task * selectors.TLS_COUNT + i) as usize] = descriptor
+    taskext.set(task, taskext.SEG_TLS + i * 8, descriptor)
 }
 
 // Pool slot + 1, 0 = the task has no LDT.
 fn ldt_of(task: u64) -> u64 {
-    return ldt_tab[task as usize]
+    return taskext.get(task, taskext.SEG_LDT)
 }
 
 fn set_ldt(task: u64, slot_plus_one: u64) {
-    ldt_tab[task as usize] = slot_plus_one
+    taskext.set(task, taskext.SEG_LDT, slot_plus_one)
 }
 
 // Another thread installed the process's first LDT while this one was running (or S3 cleared LDTR):
 // the first use of an LDT selector faults. Loads the LDT and says whether to retry the instruction.
 fn reload_lost_ldt(state: u64, me: u64, task: u64) -> bool {
-    if ldt_tab[task as usize] == 0 {
+    if taskext.get(task, taskext.SEG_LDT) == 0 {
         return false
     }
     var current: u64 = 0

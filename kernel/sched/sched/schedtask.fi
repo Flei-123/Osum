@@ -8,12 +8,14 @@ import arch.x86_64.segstate
 import lib.kstate.ksfs
 import lib.kstate.ksmem
 import lib.kstate.ksproc
+import lib.kstate.kswin
 import lib.kstate
 import mm.mmframe
 import sched.prstate
 import sched.ptstate
 import serial
 import sched.taskconst
+import sched.taskmem
 import sched.taskfamily
 import sched.taskslot
 import sched.sched.schedbase
@@ -146,20 +148,32 @@ fn set_idle(state: u64, i: u64) {
     cpu.set(state, cpu.here(state), cpu.C_IDLE, i)
 }
 
+// Slots committed beyond the ones in use before a creator takes L_SCHED: one per CPU is enough, this is ample.
+const SPARE_SLOTS: u64 = 32
+
+// Commit ahead of L_SCHED (the frame allocator has its own lock).
+fn reserve_slots(state: u64) {
+    let _room: bool = taskmem.ensure(state, kstate.get(state, ksproc.TASKS) + SPARE_SLOTS)
+}
+
+// L_SCHED held. The first free committed slot, 0 if there is none.
+fn free_slot(state: u64) -> u64 {
+    var i: u64 = 1
+    while i < taskmem.committed() {
+        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_FREE {
+            return i
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 fn adopt(state: u64, kind: u64, prio: u64, ktop: u64) -> u64 {
     let vec_area: u64 = fpu.area_new(state)
+    reserve_slots(state)
     let flags: u64 = irq_save()
     atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
-    var i: u64 = 1
-    var slot: u64 = 0
-    while i < ksproc.MAX_TASKS {
-        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_FREE {
-            slot = i
-            i = ksproc.MAX_TASKS
-        } else {
-            i = i + 1
-        }
-    }
+    let slot: u64 = free_slot(state)
     if slot == 0 {
         atomic.lock_give(state, atomic.L_SCHED)
         irq_restore(flags)
@@ -253,18 +267,10 @@ fn create(state: u64, kind: u64, prio: u64, arg: u64, entry: u64) -> u64 {
         create_fail_note(state, CREATE_FAIL_FPU)
         return 0
     }
+    reserve_slots(state)
     let flags: u64 = irq_save()
     atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
-    var i: u64 = 1
-    var slot: u64 = 0
-    while i < ksproc.MAX_TASKS {
-        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_FREE {
-            slot = i
-            i = ksproc.MAX_TASKS
-        } else {
-            i = i + 1
-        }
-    }
+    let slot: u64 = free_slot(state)
     if slot == 0 {
         atomic.lock_give(state, atomic.L_SCHED)
         irq_restore(flags)
@@ -343,13 +349,13 @@ fn clear_signals(state: u64, i: u64) {
     if i >= ksproc.MAX_TASKS {
         return
     }
-    let base: u64 = state + ksproc.SIG_OFF + i * (SIG_SLOTS * SIG_ENTRY)
+    let base: u64 = kswin.SIG + i * (SIG_SLOTS * SIG_ENTRY)
     var k: u64 = 0
     while k < (SIG_SLOTS * SIG_ENTRY) / 8 {
         __mmio_write64((base + k * 8) as *mut u64, 0)
         k = k + 1
     }
-    let rt: u64 = state + ksproc.SIGRT_OFF + i * ksproc.SIGRT_TASK
+    let rt: u64 = kswin.SIGRT + i * ksproc.SIGRT_TASK
     var q: u64 = 0
     while q < ksproc.SIGRT_TASK / 8 {
         __mmio_write64((rt + q * 8) as *mut u64, 0)

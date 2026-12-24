@@ -3,6 +3,9 @@ import drv.evdev.evgone
 import lib.kstate
 import lib.kstate.ksfs
 import lib.kstate.ksproc
+import lib.kstate.kswin
+import fs.fdspace
+import mm.kwindow
 import lib.modes.words_proc
 import fs.mnt
 import fs.vfsops
@@ -44,14 +47,15 @@ export {
     open_mnt, open_set_mnt, open_settle, open_owner, open_set_owner,
     fd_handle, fd_rights, fd_may, fd_arg, fd_check, fd_set_rights, fd_pass,
     rights_of_open,
-    MAX_FD, MAX_OPEN, MAX_PIPES, PIPE_CAP, CON_IN, CON_OUT, CON_ERR, open_count
+    MAX_FD, MAX_OPEN, MAX_PIPES, PIPE_CAP, CON_IN, CON_OUT, CON_ERR, open_count, open_cap
 }
 
 const OF_BYTES: u64 = 64
 const PUT_MORE: u64 = 0
 const PUT_LAST: u64 = 1
 const PUT_DEFERRED: u64 = 2
-const MAX_OPEN: u64 = 1024
+const MAX_OPEN: u64 = 65536 // open files system wide; the table is committed in steps
+const OPEN_STEP: u64 = 1024
 
 const OF_KIND: u64 = 0
 const OF_INO: u64 = 8
@@ -109,7 +113,7 @@ const CON_OUT: u64 = taskconst.CON_OUT
 const CON_ERR: u64 = 2
 const O_WRONLY: u64 = 1
 
-const MAX_FD: u64 = 512
+const MAX_FD: u64 = ksproc.MAX_FD
 const FD_RESERVED: u64 = 0xFFFFFFFF00000000
 
 const MAX_PIPES: u64 = 512
@@ -127,8 +131,26 @@ const PH_WRITERS: u64 = 24
 const PH_USED: u64 = 32
 const PH_INO: u64 = 40
 
+// Entries of the table that exist. Nothing at or above this index may be read.
+static mut open_top: u64 = 0
+
+fn open_cap() -> u64 {
+    return open_top
+}
+
+fn open_grow(state: u64) -> bool {
+    if open_top >= MAX_OPEN {
+        return false
+    }
+    if !kwindow.commit(state, kswin.OFILE + open_top * OF_BYTES, OPEN_STEP * OF_BYTES) {
+        return false
+    }
+    open_top = open_top + OPEN_STEP
+    return true
+}
+
 fn of_at(i: u64) -> u64 {
-    return ksfs.OFILE_OFF + i * OF_BYTES
+    return kswin.rel(kswin.OFILE + i * OF_BYTES)
 }
 
 fn ph_at(i: u64) -> u64 {
@@ -139,6 +161,8 @@ fn ph_at(i: u64) -> u64 {
 }
 
 fn init(state: u64) {
+    handle.init(state)
+    let _grown: bool = open_grow(state)
     kstate.set(state, of_at(CON_IN) + OF_KIND, K_CONIN)
     kstate.set(state, of_at(CON_IN) + OF_REF, 1)
     // Console stdout/stderr are write-only streams: fcntl(F_GETFL) must report O_WRONLY
@@ -151,8 +175,23 @@ fn init(state: u64) {
     kstate.set(state, of_at(CON_ERR) + OF_FLAGS, O_WRONLY)
 }
 
+// Address of the descriptor slot, only valid below fdspace.fd_cap(task).
+#[inline]
 fn slot_at(task: u64, fd: u64) -> u64 {
-    return ksfs.FDTAB_OFF + (task * MAX_FD + fd) * 8
+    return kswin.FDTAB + (task * MAX_FD + fd) * 8
+}
+
+#[inline]
+fn slot_get(task: u64, fd: u64) -> u64 {
+    if fd >= fdspace.fd_cap(task) {
+        return 0
+    }
+    return *(slot_at(task, fd) as *mut u64)
+}
+
+#[inline]
+fn slot_set(task: u64, fd: u64, v: u64) {
+    *(slot_at(task, fd) as *mut u64) = v
 }
 
 // A descriptor argument is a C `int`: callers may leave anything in the upper half of the register (Linux ignores it).
@@ -166,7 +205,7 @@ fn fd_handle(state: u64, task: u64, raw: u64) -> u64 {
     if fd >= MAX_FD || task >= ksproc.MAX_TASKS {
         return handle.HANDLE_NONE
     }
-    return kstate.get(state, slot_at(owner(state, task), fd))
+    return slot_get(owner(state, task), fd)
 }
 
 fn fd_of(state: u64, task: u64, fd: u64) -> u64 {
@@ -179,11 +218,10 @@ fn fd_check(state: u64, task: u64, raw: u64, need: u64) -> u64 {
         return MAX_OPEN
     }
     var t: u64 = task
-    if (*((state + ksproc.TASK_OFF + task * ksproc.TASK_BYTES
-        + taskconst.T_FDOWN) as *mut u64) & FDOWN_SLOT) != 0 {
+    if (*((kswin.TASK + task * ksproc.TASK_BYTES + taskconst.T_FDOWN) as *mut u64) & FDOWN_SLOT) != 0 {
         t = owner(state, task)
     }
-    let h: u64 = *((state + ksfs.FDTAB_OFF + (t * MAX_FD + fd) * 8) as *mut u64)
+    let h: u64 = slot_get(t, fd)
     if h == handle.HANDLE_NONE {
         return MAX_OPEN
     }
@@ -210,8 +248,8 @@ fn fd_set_rights(state: u64, task0: u64, fd: u64, open: u64,
     let task: u64 = owner(state, task0)
     let flags: u64 = fdlock.enter(state)
     let done: bool = fd_install_held(state, task, fd, open, rights)
-    if !done && kstate.get(state, slot_at(task, fd)) == FD_RESERVED {
-        kstate.set(state, slot_at(task, fd), 0)
+    if !done && slot_get(task, fd) == FD_RESERVED {
+        slot_set(task, fd, 0)
     }
     fdlock.leave(state, flags)
     return done
@@ -219,7 +257,7 @@ fn fd_set_rights(state: u64, task0: u64, fd: u64, open: u64,
 
 fn fd_install_held(state: u64, task: u64, fd: u64, open: u64,
     rights: u64) -> bool {
-    if open >= MAX_OPEN {
+    if open >= open_cap() || !fdspace.fd_ensure(state, task, fd) {
         return false
     }
     let o: u64 = handle.obj_get(state, handle.OK_FILE, open)
@@ -231,7 +269,7 @@ fn fd_install_held(state: u64, task: u64, fd: u64, open: u64,
         handle.obj_unref(state, o)
         return false
     }
-    kstate.set(state, slot_at(task, fd), h)
+    slot_set(task, fd, h)
     high_raise(state, task, fd + 1)
     return true
 }
@@ -241,7 +279,7 @@ fn rights_of_open(state: u64, i: u64) -> u64 {
 }
 
 fn fd_set(state: u64, task: u64, fd: u64, open: u64) -> bool {
-    if open >= MAX_OPEN {
+    if open >= open_cap() {
         return false
     }
     return fd_set_rights(state, task, fd, open, rights_of_open(state, open))
@@ -277,14 +315,20 @@ fn fd_take(state: u64, task0: u64, fd: u64) -> u64 {
     return of
 }
 
+fn cloexec_drop(task: u64, fd: u64) {
+    let word: u64 = kswin.CX + task * ksproc.CX_BYTES + (fd >> 6) * 8
+    *(word as *mut u64) = *(word as *mut u64) & (0xFFFFFFFFFFFFFFFF -% (1 << (fd & 63)))
+}
+
 fn fd_clear_held(state: u64, task: u64, fd: u64) {
-    let h: u64 = kstate.get(state, slot_at(task, fd))
-    if h != handle.HANDLE_NONE && h != FD_RESERVED {
-        handle.drop(state, task, h)
+    if fd < fdspace.fd_cap(task) {
+        let h: u64 = slot_get(task, fd)
+        if h != handle.HANDLE_NONE && h != FD_RESERVED {
+            handle.drop(state, task, h)
+        }
+        slot_set(task, fd, 0)
     }
-    kstate.set(state, slot_at(task, fd), 0)
-    let cxo: u64 = ksproc.CX_OFF + task * ksproc.CX_BYTES + (fd >> 6) * 8
-    kstate.set(state, cxo, kstate.get(state, cxo) & (0xFFFFFFFFFFFFFFFF -% (1 << (fd & 63))))
+    cloexec_drop(task, fd)
 }
 
 fn fd_pass(state: u64, from0: u64, to0: u64, fd: u64, mask: u64,
@@ -306,7 +350,10 @@ fn fd_pass_held(state: u64, from: u64, to: u64, fd: u64, mask: u64,
     if of >= MAX_OPEN {
         return MAX_FD
     }
-    let cur: u64 = kstate.get(state, slot_at(to, tofd))
+    if !fdspace.fd_ensure(state, to, tofd) {
+        return MAX_FD
+    }
+    let cur: u64 = slot_get(to, tofd)
     if cur != 0 && !(cur == FD_RESERVED && from == to) {
         return MAX_FD
     }
@@ -315,7 +362,7 @@ fn fd_pass_held(state: u64, from: u64, to: u64, fd: u64, mask: u64,
         return MAX_FD
     }
     open_ref(state, of)
-    kstate.set(state, slot_at(to, tofd), nh)
+    slot_set(to, tofd, nh)
     high_raise(state, to, tofd + 1)
     return tofd
 }
@@ -327,13 +374,16 @@ fn fd_alloc(state: u64, task0: u64, from: u64) -> u64 {
     let task: u64 = owner(state, task0)
     let flags: u64 = fdlock.enter(state)
     var fd: u64 = from
-    while fd < MAX_FD {
-        if kstate.get(state, slot_at(task, fd)) == 0 {
-            kstate.set(state, slot_at(task, fd), FD_RESERVED)
-            high_raise(state, task, fd + 1)
-            break
-        }
+    while fd < MAX_FD && slot_get(task, fd) != 0 {
         fd = fd + 1
+    }
+    if fd < MAX_FD {
+        if fdspace.fd_ensure(state, task, fd) {
+            slot_set(task, fd, FD_RESERVED)
+            high_raise(state, task, fd + 1)
+        } else {
+            fd = MAX_FD
+        }
     }
     fdlock.leave(state, flags)
     return fd
@@ -348,12 +398,12 @@ fn init_task(state: u64, task: u64) {
 
 const FD_HIGH_FIELD: u64 = 24
 
-fn high_addr(state: u64, table: u64) -> u64 {
-    return state + ksproc.TCPU_OFF + table * ksproc.TCPU_BYTES + FD_HIGH_FIELD
+fn high_addr(table: u64) -> u64 {
+    return kswin.TCPU + table * ksproc.TCPU_BYTES + FD_HIGH_FIELD
 }
 
 fn high_mark(state: u64, table: u64) -> u64 {
-    let n: u64 = __mmio_read64(high_addr(state, table) as *mut u64)
+    let n: u64 = __mmio_read64(high_addr(table) as *mut u64)
     if n > MAX_FD {
         return MAX_FD
     }
@@ -361,7 +411,7 @@ fn high_mark(state: u64, table: u64) -> u64 {
 }
 
 fn high_raise(state: u64, table: u64, n: u64) {
-    let a: u64 = high_addr(state, table)
+    let a: u64 = high_addr(table)
     while true {
         let cur: u64 = __mmio_read64(a as *mut u64)
         if cur >= n || atomic.cas(a, cur, n) == cur {
@@ -371,13 +421,13 @@ fn high_raise(state: u64, table: u64, n: u64) {
 }
 
 fn high_reset(state: u64, table: u64) {
-    __mmio_write64(high_addr(state, table) as *mut u64, 0)
+    __mmio_write64(high_addr(table) as *mut u64, 0)
 }
 
 fn used_from(state: u64, table: u64, from: u64) -> u64 {
     let limit: u64 = high_mark(state, table)
     var fd: u64 = from
-    var p: u64 = state + slot_at(table, from)
+    var p: u64 = slot_at(table, from)
     while fd < limit {
         if __mmio_read64(p as *mut u64) != (0 as u64) {
             return fd
@@ -404,12 +454,7 @@ fn clear_task(state: u64, task: u64) {
         fd_free_t(state, task, fd)
         fd = used_from(state, task, fd + 1)
     }
-    let cx: u64 = ksproc.CX_OFF + task * ksproc.CX_BYTES
-    var w: u64 = 0
-    while w < ksproc.CX_BYTES {
-        kstate.set(state, cx + w, 0)
-        w = w + 8
-    }
+    arch.fill_words(kswin.CX + task * ksproc.CX_BYTES, 0, ksproc.CX_BYTES / 8)
     high_reset(state, task)
 }
 
@@ -448,15 +493,17 @@ fn inherit_std(state: u64, parent: u64, child: u64) {
 }
 
 fn fd_detach(state: u64, t: u64, fd: u64) -> u64 {
-    let a: u64 = state + slot_at(t, fd)
+    if fd >= fdspace.fd_cap(t) {
+        return MAX_OPEN
+    }
+    let a: u64 = slot_at(t, fd)
     let h: u64 = __mmio_read64(a as *mut u64)
     if h == handle.HANDLE_NONE || atomic.cas(a, h, 0) != h {
         return MAX_OPEN
     }
     let of: u64 = handle.resolve_num(state, t, h, 0)
     handle.drop(state, t, h)
-    let cxo: u64 = ksproc.CX_OFF + t * ksproc.CX_BYTES + (fd >> 6) * 8
-    kstate.set(state, cxo, kstate.get(state, cxo) & (0xFFFFFFFFFFFFFFFF -% (1 << (fd & 63))))
+    cloexec_drop(t, fd)
     return of
 }
 
@@ -533,7 +580,7 @@ fn release_use(state: u64, task: u64) -> bool {
     if t == task && (taskslot.tget(state, t, taskconst.T_FDOWN) & FDOWN_SHARED) == 0 {
         i = ksproc.MAX_TASKS
     }
-    while last && i < ksproc.MAX_TASKS {
+    while last && i < kstate.get(state, ksproc.TASKS) {
         if i != task && uses_table(state, i, t) {
             last = false
         }
@@ -545,7 +592,7 @@ fn release_use(state: u64, task: u64) -> bool {
 }
 
 fn open_used(state: u64, i: u64) -> bool {
-    if i >= MAX_OPEN {
+    if i >= open_cap() {
         return false
     }
     return kstate.get(state, of_at(i) + OF_KIND) != K_FREE
@@ -570,6 +617,9 @@ fn open_alloc(state: u64, kind: u64, ino: u64, flags: u64) -> u64 {
 fn open_alloc_held(state: u64, kind: u64, ino: u64, flags: u64) -> u64 {
     var i: u64 = CON_ERR + 1
     while i < MAX_OPEN {
+        if i >= open_cap() && !open_grow(state) {
+            return MAX_OPEN
+        }
         if kstate.get(state, of_at(i) + OF_KIND) == K_FREE {
             kstate.set(state, of_at(i) + OF_KIND, kind)
             if kind == K_INOTIFY {
@@ -595,7 +645,7 @@ fn ref_addr(state: u64, i: u64) -> u64 {
 }
 
 fn open_ref(state: u64, i: u64) {
-    if i >= MAX_OPEN || i <= CON_ERR {
+    if i >= open_cap() || i <= CON_ERR {
         return
     }
     atomic.fetch_add(ref_addr(state, i), 1)
@@ -620,7 +670,7 @@ fn open_hold(state: u64, i: u64) -> bool {
 }
 
 fn open_unref(state: u64, i: u64) {
-    if i >= MAX_OPEN || i <= CON_ERR {
+    if i >= open_cap() || i <= CON_ERR {
         return
     }
     if open_put(state, i) == PUT_LAST {
@@ -669,7 +719,7 @@ fn open_drop_held(state: u64, i: u64) -> u64 {
 fn open_count(state: u64) -> u64 {
     var count: u64 = 0
     var i: u64 = CON_ERR + 1
-    while i < MAX_OPEN {
+    while i < open_cap() {
         if kstate.get(state, of_at(i) + OF_REF) != 0 {
             count = count + 1
         }
@@ -764,7 +814,7 @@ fn open_teardown(state: u64, i: u64) {
 }
 
 fn open_settle(state: u64, i: u64) {
-    if i >= MAX_OPEN || i <= CON_ERR {
+    if i >= open_cap() || i <= CON_ERR {
         return
     }
     if kstate.get(state, of_at(i) + OF_KIND) == K_FREE {
@@ -780,34 +830,34 @@ fn open_settle(state: u64, i: u64) {
 }
 
 fn open_refs(state: u64, i: u64) -> u64 {
-    if i >= MAX_OPEN {
+    if i >= open_cap() {
         return 0
     }
     return kstate.get(state, of_at(i) + OF_REF)
 }
 
 fn open_x1(state: u64, i: u64) -> u64 {
-    if i >= MAX_OPEN {
+    if i >= open_cap() {
         return 0
     }
     return kstate.get(state, of_at(i) + OF_X1)
 }
 
 fn open_set_x1(state: u64, i: u64, v: u64) {
-    if i < MAX_OPEN {
+    if i < open_cap() {
         kstate.set(state, of_at(i) + OF_X1, v)
     }
 }
 
 fn open_x2(state: u64, i: u64) -> u64 {
-    if i >= MAX_OPEN {
+    if i >= open_cap() {
         return 0
     }
     return kstate.get(state, of_at(i) + OF_X2)
 }
 
 fn open_set_x2(state: u64, i: u64, v: u64) {
-    if i < MAX_OPEN {
+    if i < open_cap() {
         kstate.set(state, of_at(i) + OF_X2, v)
     }
 }
@@ -817,7 +867,7 @@ fn open_addr(state: u64, i: u64) -> u64 {
 }
 
 fn open_kind(state: u64, i: u64) -> u64 {
-    if i >= MAX_OPEN {
+    if i >= open_cap() {
         return K_FREE
     }
     return kstate.get(state, of_at(i) + OF_KIND)

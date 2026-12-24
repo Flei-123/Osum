@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Per-task, per-signal SA_RESTORER return addresses for Linux x86-64 rt_sigaction compatibility.
-// Kept out of the packed kdata sigaction table (24 B/slot) so existing kdata offsets stay untouched.
+// Kept out of the packed sigaction table (24 B/slot); a task's row is committed with the task.
 
 import lib.kstate.ksproc
+import lib.kstate.kswin
 
 export { get, set, clear_task, inherit }
 
@@ -10,17 +11,15 @@ const SLOTS: u64 = ksproc.MAX_TASKS
 const NSIG: u64 = 65
 const USER_ADDR_TOP: u64 = 0x0000800000000000
 
-static mut restorer: [u64; 33280] = [0 as u64; 33280]
-
-fn idx(task: u64, sig: u64) -> usize {
-    return (task * NSIG + sig) as usize
+fn word(task: u64, sig: u64) -> u64 {
+    return kswin.SIGRESTORER + task * ksproc.SIGRESTORER_TASK + sig * 8
 }
 
 fn get(task: u64, sig: u64) -> u64 {
     if task >= SLOTS || sig >= NSIG {
         return 0
     }
-    return restorer[idx(task, sig)]
+    return *(word(task, sig) as *mut u64)
 }
 
 fn set(task: u64, sig: u64, addr: u64) {
@@ -29,10 +28,10 @@ fn set(task: u64, sig: u64, addr: u64) {
     }
     // Reject non-canonical / kernel addresses so signal return always stays in user space.
     if addr >= USER_ADDR_TOP {
-        restorer[idx(task, sig)] = 0
+        *(word(task, sig) as *mut u64) = 0
         return
     }
-    restorer[idx(task, sig)] = addr
+    *(word(task, sig) as *mut u64) = addr
 }
 
 fn clear_task(task: u64) {
@@ -41,7 +40,7 @@ fn clear_task(task: u64) {
     }
     var i: u64 = 0
     while i < NSIG {
-        restorer[idx(task, i)] = 0
+        *(word(task, i) as *mut u64) = 0
         i = i + 1
     }
 }
@@ -52,7 +51,7 @@ fn inherit(parent: u64, child: u64) {
     }
     var i: u64 = 0
     while i < NSIG {
-        restorer[idx(child, i)] = restorer[idx(parent, i)]
+        *(word(child, i) as *mut u64) = *(word(parent, i) as *mut u64)
         i = i + 1
     }
 }

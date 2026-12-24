@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// How far the descriptor table and the handle table of a task reach. Both grow in steps and never shrink while the slot lives on;
+// a number at or above the capacity was never used and must not be read.
+
+import lib.kstate.ksproc
+import lib.kstate.kswin
+import mm.kwindow
+import sched.taskext
+
+export { fd_cap, fd_ensure, hnd_cap, hnd_ensure, HND_BYTES }
+
+const STEP: u64 = 512
+const FD_BYTES: u64 = 8
+const HND_BYTES: u64 = 24
+
+#[inline]
+fn fd_cap(task: u64) -> u64 {
+    return taskext.get(task, taskext.FD_CAP)
+}
+
+#[inline]
+fn hnd_cap(task: u64) -> u64 {
+    return taskext.get(task, taskext.HND_CAP)
+}
+
+// Raise the capacity recorded at `field` so that `index` fits; false = beyond MAX_FD or out of memory.
+fn ensure(state: u64, task: u64, index: u64, field: u64, table: u64, bytes: u64) -> bool {
+    let have: u64 = taskext.get(task, field)
+    if index < have {
+        return true
+    }
+    if index >= ksproc.MAX_FD {
+        return false
+    }
+    let want: u64 = (index / STEP + 1) * STEP
+    let start: u64 = table + task * ksproc.MAX_FD * bytes + have * bytes
+    if !kwindow.commit(state, start, (want - have) * bytes) {
+        return false
+    }
+    if want > taskext.get(task, field) {
+        taskext.set(task, field, want)
+    }
+    return true
+}
+
+fn fd_ensure(state: u64, task: u64, fd: u64) -> bool {
+    return ensure(state, task, fd, taskext.FD_CAP, kswin.FDTAB, FD_BYTES)
+}
+
+fn hnd_ensure(state: u64, task: u64, i: u64) -> bool {
+    return ensure(state, task, i, taskext.HND_CAP, kswin.HND, HND_BYTES)
+}

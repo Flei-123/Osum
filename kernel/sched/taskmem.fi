@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Commits the per-task tables. A slot is usable only after `ensure` covered it; every table grows together, so `slot < committed()`
+// is the one rule for reading any of them.
+
+import lib.kstate.ksproc
+import lib.kstate.kswin
+import mm.kwindow
+import sched.taskext
+
+export { ensure, committed }
+
+const STEP: u64 = 64
+
+static mut done: u64 = 0
+
+fn committed() -> u64 {
+    return done
+}
+
+fn grow(state: u64, table: u64, stride: u64, from: u64, to: u64) -> bool {
+    return kwindow.commit(state, table + from * stride, (to - from) * stride)
+}
+
+fn grow_all(state: u64, a: u64, b: u64) -> bool {
+    return grow(state, kswin.TASK, ksproc.TASK_BYTES, a, b)
+        && grow(state, kswin.TCPU, ksproc.TCPU_BYTES, a, b)
+        && grow(state, kswin.CX, ksproc.CX_BYTES, a, b)
+        && grow(state, kswin.CTX, ksproc.CTX_BYTES, a, b)
+        && grow(state, kswin.SIG, ksproc.SIG_TASK, a, b)
+        && grow(state, kswin.SIGCTX, ksproc.SIGCTX_BYTES, a, b)
+        && grow(state, kswin.SIGRT, ksproc.SIGRT_TASK, a, b)
+        && grow(state, kswin.HNON, 8, a, b)
+        && grow(state, kswin.CAP_NONCE, 8, a, b)
+        && grow(state, kswin.CAP, ksproc.CAP_TASK, a, b)
+        && grow(state, kswin.UIO, ksproc.UIO_TASK, a, b)
+        && grow(state, kswin.ACQ, ksproc.ACQ_TASK, a, b)
+        && grow(state, kswin.EXE, ksproc.EXE_SLOT, a, b)
+        && grow(state, kswin.MUGRP, ksproc.MUGRP_TASK, a, b)
+        && grow(state, kswin.BUSBOX, ksproc.BUSBOX_TASK, a, b)
+        && grow(state, kswin.NMTASK, ksproc.NMTASK_BYTES, a, b)
+        && grow(state, kswin.PMTASK, ksproc.PMTASK_BYTES, a, b)
+        && grow(state, kswin.TASKEXT, taskext.BYTES, a, b)
+        && grow(state, kswin.PTSTATE, ksproc.PTSTATE_TASK, a, b)
+        && grow(state, kswin.SIGRESTORER, ksproc.SIGRESTORER_TASK, a, b)
+}
+
+// Makes slots [0, n) usable. Concurrent callers may commit the same range; kwindow keeps what is already there.
+fn ensure(state: u64, n: u64) -> bool {
+    var want: u64 = (n + STEP - 1) / STEP * STEP
+    if want > ksproc.MAX_TASKS {
+        want = ksproc.MAX_TASKS
+    }
+    let have: u64 = done
+    if want <= have {
+        return true
+    }
+    if !grow_all(state, have, want) {
+        return false
+    }
+    if want > done {
+        done = want
+    }
+    return true
+}

@@ -5,6 +5,9 @@ import lib.kstate
 import lib.kstate.ksnet
 import lib.kstate.ksplat
 import lib.kstate.ksproc
+import lib.kstate.kswin
+import fs.fdspace
+import mm.kwindow
 import lib.modes.words_proc
 import arch.arch
 import sync.fdlock
@@ -20,7 +23,7 @@ export {
     err, is_err,
     rights_contains, rights_restrict, rights_for_flags,
     make, slot_of, gen_of, valid,
-    clear_task, nonce_of, set_nonce, nonce_for,
+    init, clear_task, nonce_of, set_nonce, nonce_for,
     obj_get, obj_ref, obj_unref, obj_num, obj_kind, obj_refs,
     obj_flight, obj_gen, obj_live, inflight_on, objects_used,
     insert, resolve, resolve_num, may, rights_of,
@@ -61,8 +64,9 @@ const OK_FILE: u64 = 1
 const OK_RING: u64 = 2
 const OK_MAX: u64 = 2
 
-const MAX_H: u64 = 512
-const MAX_OBJ: u64 = 1024
+const MAX_H: u64 = ksproc.MAX_FD
+const MAX_OBJ: u64 = 131072 // handle objects system wide, committed in steps
+const OBJ_STEP: u64 = 1024
 const MAX_REQ: u64 = 64
 
 const H_BYTES: u64 = 24
@@ -95,12 +99,27 @@ const OF_WRONLY: u64 = 1
 const OF_RDWR: u64 = 2
 const OF_APPEND: u64 = 1024
 
+// Objects that exist in the table. Nothing at or above this index may be read.
+static mut obj_top: u64 = 0
+
+fn init(state: u64) {
+    let _grown: bool = obj_grow(state)
+}
+
+fn obj_grow(state: u64) -> bool {
+    if obj_top >= MAX_OBJ || !kwindow.commit(state, kswin.HOBJ + obj_top * OB_BYTES, OBJ_STEP * OB_BYTES) {
+        return false
+    }
+    obj_top = obj_top + OBJ_STEP
+    return true
+}
+
 fn hslot(task: u64, i: u64) -> u64 {
-    return ksproc.HND_OFF + (task * MAX_H + i) * H_BYTES
+    return kswin.rel(kswin.HND + (task * MAX_H + i) * H_BYTES)
 }
 
 fn oslot(i: u64) -> u64 {
-    return ksproc.HOBJ_OFF + i * OB_BYTES
+    return kswin.rel(kswin.HOBJ + i * OB_BYTES)
 }
 
 fn qslot(i: u64) -> u64 {
@@ -108,7 +127,7 @@ fn qslot(i: u64) -> u64 {
 }
 
 fn nslot(task: u64) -> u64 {
-    return ksproc.HNON_OFF + task * 8
+    return kswin.rel(kswin.HNON + task * 8)
 }
 
 fn rights_contains(have: u64, need: u64) -> bool {
@@ -185,35 +204,35 @@ fn set_nonce(state: u64, task: u64, nonce: u64) {
 }
 
 fn obj_kind(state: u64, i: u64) -> u64 {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return OK_NONE
     }
     return kstate.get(state, oslot(i) + OB_KIND)
 }
 
 fn obj_num(state: u64, i: u64) -> u64 {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return 0
     }
     return kstate.get(state, oslot(i) + OB_NUM)
 }
 
 fn obj_refs(state: u64, i: u64) -> u64 {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return 0
     }
     return kstate.get(state, oslot(i) + OB_REFS)
 }
 
 fn obj_flight(state: u64, i: u64) -> u64 {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return 0
     }
     return kstate.get(state, oslot(i) + OB_FLIGHT)
 }
 
 fn obj_gen(state: u64, i: u64) -> u64 {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return 0
     }
     return kstate.get(state, oslot(i) + OB_GEN) & 0xFFFFFFFF
@@ -228,7 +247,7 @@ static mut object_end: u64 = 0
 fn objects_used(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    var p: u64 = state + ksproc.HOBJ_OFF
+    var p: u64 = kswin.HOBJ
     while i < object_end {
         if __mmio_read64(p as *mut u64) != OK_NONE {
             n = n + 1
@@ -243,7 +262,7 @@ fn obj_get_held(state: u64, kind: u64, num: u64) -> u64 {
     if kind == OK_NONE || kind > OK_MAX {
         return MAX_OBJ
     }
-    var p: u64 = state + ksproc.HOBJ_OFF
+    var p: u64 = kswin.HOBJ
     var free: u64 = MAX_OBJ
     var i: u64 = 0
     let end: u64 = object_end
@@ -268,7 +287,7 @@ fn obj_get_held(state: u64, kind: u64, num: u64) -> u64 {
     if free == MAX_OBJ {
         free = end
     }
-    if free >= MAX_OBJ {
+    if free >= MAX_OBJ || (free >= obj_top && !obj_grow(state)) {
         return MAX_OBJ
     }
     obj_create(state, free, kind, num)
@@ -297,7 +316,7 @@ fn object_end_shrink(state: u64, freed: u64) {
         return
     }
     var e: u64 = freed
-    var p: u64 = state + ksproc.HOBJ_OFF + freed * OB_BYTES
+    var p: u64 = kswin.HOBJ + freed * OB_BYTES
     while e > 0 {
         p = p - OB_BYTES
         if __mmio_read64(p as *mut u64) != OK_NONE {
@@ -310,7 +329,7 @@ fn object_end_shrink(state: u64, freed: u64) {
 }
 
 fn obj_ref_held(state: u64, i: u64) {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return
     }
     kstate.set(state, oslot(i) + OB_REFS, kstate.get(state, oslot(i) + OB_REFS) + 1)
@@ -327,7 +346,7 @@ fn obj_free(state: u64, i: u64) {
 }
 
 fn obj_unref_held(state: u64, i: u64) -> bool {
-    if i >= MAX_OBJ {
+    if i >= obj_top {
         return false
     }
     let a: u64 = oslot(i)
@@ -351,7 +370,7 @@ fn obj_unref_held(state: u64, i: u64) -> bool {
 fn inflight_on(state: u64, kind: u64, num: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    var p: u64 = state + ksproc.HOBJ_OFF
+    var p: u64 = kswin.HOBJ
     while i < object_end {
         if __mmio_read64(p as *mut u64) == kind {
             if __mmio_read64((p + OB_NUM) as *mut u64) == num {
@@ -370,8 +389,9 @@ fn clear_task_held(state: u64, task: u64, pid: u64) {
     }
     let base: u64 = hslot(task, 0)
     var p: u64 = state + base + HS_OBJ
+    let top: u64 = fdspace.hnd_cap(task)
     var i: u64 = 0
-    while i < MAX_H {
+    while i < top {
         let ov: u64 = __mmio_read64(p as *mut u64)
         if (ov & 0xFFFFFFFF) != 0 {
             obj_unref(state, ((ov & 0xFFFFFFFF) -% 1) & 0xFFFFFFFF)
@@ -379,7 +399,7 @@ fn clear_task_held(state: u64, task: u64, pid: u64) {
         p = p + H_BYTES
         i = i + 1
     }
-    arch.fill_words(state + base, 0, MAX_H * H_BYTES / 8)
+    arch.fill_words(state + base, 0, top * H_BYTES / 8)
     set_nonce(state, task, nonce_for(pid))
 }
 
@@ -395,6 +415,9 @@ fn insert_held(state: u64, task: u64, obj: u64, rights: u64) -> u64 {
     }
     var i: u64 = 0
     while i < MAX_H {
+        if i >= fdspace.hnd_cap(task) && !fdspace.hnd_ensure(state, task, i) {
+            return HANDLE_NONE
+        }
         let a: u64 = hslot(task, i)
         if (kstate.get(state, a + HS_OBJ) & 0xFFFFFFFF) == 0 {
             var g: u64 = (kstate.get(state, a + HS_GEN) +% 1) & GEN_MASK
@@ -456,10 +479,10 @@ fn resolve_num(state: u64, task: u64, h: u64, need: u64) -> u64 {
     if lo == 0 {
         return MAX_OBJ
     }
-    if lo > MAX_H {
+    if lo > fdspace.hnd_cap(task) {
         return MAX_OBJ
     }
-    let a: u64 = ksproc.HND_OFF + (task * MAX_H + lo - 1) * H_BYTES
+    let a: u64 = hslot(task, lo - 1)
     let ov: u64 = *((state + a + HS_OBJ) as *mut u64)
     let op: u64 = ov & 0xFFFFFFFF
     if op == 0 {
@@ -468,7 +491,7 @@ fn resolve_num(state: u64, task: u64, h: u64, need: u64) -> u64 {
     if op > MAX_OBJ {
         return MAX_OBJ
     }
-    let oa: u64 = ksproc.HOBJ_OFF + (op - 1) * OB_BYTES
+    let oa: u64 = oslot(op - 1)
     if *((state + oa) as *mut u64) == OK_NONE {
         return slow(state, op - 1, NO_DEAD)
     }
@@ -476,7 +499,7 @@ fn resolve_num(state: u64, task: u64, h: u64, need: u64) -> u64 {
         return slow(state, op - 1, NO_OGEN)
     }
     let g: u64 = *((state + a + HS_GEN) as *mut u64)
-        ^ *((state + ksproc.HNON_OFF + task * 8) as *mut u64)
+        ^ *((state + nslot(task)) as *mut u64)
     if (g & GEN_MASK) != ((h >> 32) & GEN_MASK) {
         return slow(state, op - 1, NO_GEN)
     }
@@ -496,14 +519,14 @@ fn resolve(state: u64, task: u64, h: u64) -> u64 {
     if lo == 0 {
         return MAX_OBJ
     }
-    if lo > MAX_H {
+    if lo > fdspace.hnd_cap(task) {
         return MAX_OBJ
     }
     if kstate.mode_on(state, words_proc.M_HANDLE) {
         kstate.set(state, ksproc.H_CHECKS,
             kstate.get(state, ksproc.H_CHECKS) + 1)
     }
-    let a: u64 = ksproc.HND_OFF + (task * MAX_H + lo - 1) * H_BYTES
+    let a: u64 = hslot(task, lo - 1)
     let ov: u64 = kstate.get(state, a + HS_OBJ)
     let op: u64 = ov & 0xFFFFFFFF
     if op == 0 {
@@ -512,7 +535,7 @@ fn resolve(state: u64, task: u64, h: u64) -> u64 {
     if op > MAX_OBJ {
         return MAX_OBJ
     }
-    let oa: u64 = ksproc.HOBJ_OFF + (op - 1) * OB_BYTES
+    let oa: u64 = oslot(op - 1)
     if kstate.get(state, oa) == OK_NONE {
         return slow(state, op - 1, NO_DEAD)
     }
@@ -520,7 +543,7 @@ fn resolve(state: u64, task: u64, h: u64) -> u64 {
         return slow(state, op - 1, NO_OGEN)
     }
     let g: u64 = kstate.get(state, a + HS_GEN)
-        ^ kstate.get(state, ksproc.HNON_OFF + task * 8)
+        ^ kstate.get(state, nslot(task))
     if (g & GEN_MASK) != ((h >> 32) & GEN_MASK) {
         return slow(state, op - 1, NO_GEN)
     }
@@ -532,7 +555,7 @@ fn rights_of(state: u64, task: u64, h: u64) -> u64 {
         return R_NONE
     }
     let i: u64 = slot_of(h)
-    if i >= MAX_H {
+    if i >= fdspace.hnd_cap(task) {
         return R_NONE
     }
     return kstate.get(state, hslot(task, i) + HS_RIGHTS)
@@ -556,7 +579,7 @@ fn handle_at(state: u64, task: u64, i: u64) -> u64 {
     if task >= ksproc.MAX_TASKS {
         return HANDLE_NONE
     }
-    if i >= MAX_H {
+    if i >= fdspace.hnd_cap(task) {
         return HANDLE_NONE
     }
     let a: u64 = hslot(task, i)
@@ -584,7 +607,8 @@ fn used(state: u64, task: u64) -> u64 {
     }
     var n: u64 = 0
     var i: u64 = 0
-    while i < MAX_H {
+    let top: u64 = fdspace.hnd_cap(task)
+    while i < top {
         if (kstate.get(state, hslot(task, i) + HS_OBJ) & 0xFFFFFFFF) != 0 {
             n = n + 1
         }

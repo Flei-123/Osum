@@ -2,6 +2,7 @@ import lib.kstate
 import lib.kstate.ksproc
 import sched.taskslot
 import sched.taskconst
+import sched.taskext
 
 export {
     MARK, WAITV_BITS, live, add, release, matching, record, hit, first, after, pkey_at, val_at, sweep
@@ -13,8 +14,6 @@ const MARK: u64 = 0xFFFFFFFFFFFF0001
 const WAITV_BITS: u64 = 0x200000000
 
 static mut wp_live: [u64; 1] = [0 as u64; 1]
-static mut wp_head: [u64; 512] = [0 as u64; 512]
-static mut wp_hit: [u64; 512] = [0 as u64; 512]
 static mut wp_next: [u64; 1024] = [0 as u64; 1024]
 static mut wp_pid: [u64; 1024] = [0 as u64; 1024]
 static mut wp_vkey: [u64; 1024] = [0 as u64; 1024]
@@ -47,21 +46,21 @@ fn add(slot: u64, pid: u64, vkey: u64, pkey: u64, val: u64, index: u64) -> bool 
     wp_pkey[i as usize] = pkey
     wp_val[i as usize] = val
     wp_index[i as usize] = index
-    wp_next[i as usize] = wp_head[slot as usize]
-    wp_head[slot as usize] = i + 1
+    wp_next[i as usize] = taskext.get(slot, taskext.WAITV_HEAD)
+    taskext.set(slot, taskext.WAITV_HEAD, i + 1)
     wp_live[0 as usize] = wp_live[0 as usize] + 1
     return true
 }
 
 fn release(slot: u64) {
-    var at: u64 = wp_head[slot as usize]
+    var at: u64 = taskext.get(slot, taskext.WAITV_HEAD)
     while at != 0 {
         let i: u64 = at - 1
         at = wp_next[i as usize]
         wp_pid[i as usize] = 0
         wp_live[0 as usize] = wp_live[0 as usize] - 1
     }
-    wp_head[slot as usize] = 0
+    taskext.set(slot, taskext.WAITV_HEAD, 0)
 }
 
 fn entry_matches(i: u64, pkey: u64, vkey: u64, pass: u64) -> bool {
@@ -72,7 +71,7 @@ fn entry_matches(i: u64, pkey: u64, vkey: u64, pass: u64) -> bool {
 }
 
 fn matching(slot: u64, pkey: u64, vkey: u64, pass: u64) -> u64 {
-    var at: u64 = wp_head[slot as usize]
+    var at: u64 = taskext.get(slot, taskext.WAITV_HEAD)
     while at != 0 {
         let i: u64 = at - 1
         if entry_matches(i, pkey, vkey, pass) {
@@ -86,16 +85,16 @@ fn matching(slot: u64, pkey: u64, vkey: u64, pass: u64) -> u64 {
 fn record(slot: u64, pkey: u64, vkey: u64, pass: u64) {
     let at: u64 = matching(slot, pkey, vkey, pass)
     if at != 0 {
-        wp_hit[slot as usize] = wp_index[(at - 1) as usize]
+        taskext.set(slot, taskext.WAITV_HIT, wp_index[(at - 1) as usize])
     }
 }
 
 fn hit(slot: u64) -> u64 {
-    return wp_hit[slot as usize]
+    return taskext.get(slot, taskext.WAITV_HIT)
 }
 
 fn first(slot: u64) -> u64 {
-    return wp_head[slot as usize]
+    return taskext.get(slot, taskext.WAITV_HEAD)
 }
 
 fn after(at: u64) -> u64 {
@@ -112,8 +111,8 @@ fn val_at(at: u64) -> u64 {
 
 fn sweep(state: u64) {
     var slot: u64 = 0
-    while slot < SLOT_MAX {
-        let head: u64 = wp_head[slot as usize]
+    while slot < kstate.get(state, ksproc.TASKS) {
+        let head: u64 = taskext.get(slot, taskext.WAITV_HEAD)
         if head != 0 && wp_pid[(head - 1) as usize] != taskslot.tget(state, slot, taskconst.T_PID) {
             release(slot)
         }

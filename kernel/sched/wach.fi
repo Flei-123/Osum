@@ -13,6 +13,7 @@ import ldr.bootmod
 import sched.susp
 import sched.sched
 import sched.taskconst
+import sched.taskmem
 import sched.taskslot
 import sync.atomic
 import sched.proc.procmap
@@ -21,6 +22,7 @@ import sched.proc.procspace
 import arch.x86_64.fpu
 import arch.arch
 import arch.cpu
+import sched.taskext
 
 const W_READY: u64 = 0
 const W_SAVED: u64 = 8
@@ -186,8 +188,6 @@ fn reserve_blocks() -> u64 {
     return part_blocks(MAX_SAVE, MAX_PAGES) + 1
 }
 
-static mut frozen_state: [u64; 512] = [0 as u64; 512]
-static mut frozen_mark: [u64; 512] = [0 as u64; 512]
 
 const FREEZE_MS: u64 = 400
 const BURNERS: u64 = 3
@@ -231,8 +231,8 @@ fn on_any_core(state: u64, i: u64) -> bool {
 fn count_running(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < ksproc.MAX_TASKS {
-        if frozen_mark[i as usize] != 0 && on_other_core(state, i) {
+    while i < kstate.get(state, ksproc.TASKS) {
+        if taskext.get(i, taskext.FROZEN_MARK) != 0 && on_other_core(state, i) {
             n = n + 1
         }
         i = i + 1
@@ -246,14 +246,14 @@ fn thaw(state: u64) {
     th_orphans = 0
     atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
     var i: u64 = 0
-    while i < ksproc.MAX_TASKS {
-        if frozen_mark[i as usize] != 0 {
-            var st: u64 = frozen_state[i as usize]
+    while i < kstate.get(state, ksproc.TASKS) {
+        if taskext.get(i, taskext.FROZEN_MARK) != 0 {
+            var st: u64 = taskext.get(i, taskext.FROZEN_STATE)
             if st == taskconst.S_RUN && !legacy && !on_any_core(state, i) {
                 st = taskconst.S_READY
             }
             taskslot.tset(state, i, taskconst.T_STATE, st)
-            frozen_mark[i as usize] = 0
+            taskext.set(i, taskext.FROZEN_MARK, 0)
             th_restored = th_restored + 1
             if st == taskconst.S_RUN && !on_any_core(state, i) {
                 th_orphans = th_orphans + 1
@@ -269,8 +269,8 @@ fn mark_frozen(state: u64, i: u64) -> bool {
     let st: u64 = taskslot.tget(state, i, taskconst.T_STATE)
     var marked: bool = false
     if st != taskconst.S_FREE && st != taskconst.S_ZOMBIE {
-        frozen_state[i as usize] = st
-        frozen_mark[i as usize] = 1
+        taskext.set(i, taskext.FROZEN_STATE, st)
+        taskext.set(i, taskext.FROZEN_MARK, 1)
         taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_STOP)
         marked = true
     }
@@ -288,8 +288,8 @@ fn freeze(state: u64, limit: u64) -> bool {
     fz_stray = 0
     fz_waited = 0
     fz_timeout = 0
-    while i < ksproc.MAX_TASKS {
-        frozen_mark[i as usize] = 0
+    while i < kstate.get(state, ksproc.TASKS) {
+        taskext.set(i, taskext.FROZEN_MARK, 0)
         if saveable(state, i) && n < limit {
             let c: u64 = procpt.frame_count(state, i)
             if seiten + c <= MAX_PAGES && mark_frozen(state, i) {
@@ -389,12 +389,12 @@ fn collect(state: u64) -> u64 {
     var n: u64 = 0
     var seiten: u64 = 0
     var i: u64 = 0
-    while i < ksproc.MAX_TASKS {
-        if frozen_mark[i as usize] != 0 {
+    while i < kstate.get(state, ksproc.TASKS) {
+        if taskext.get(i, taskext.FROZEN_MARK) != 0 {
             let c: u64 = procpt.frame_count(state, i)
             tsset(state, n, TS_MAGIC, WACH_MAGIC)
             tsset(state, n, TS_PID, taskslot.tget(state, i, taskconst.T_PID))
-            tsset(state, n, TS_STATE, frozen_state[i as usize])
+            tsset(state, n, TS_STATE, taskext.get(i, taskext.FROZEN_STATE))
             tsset(state, n, TS_PRIO, taskslot.tget(state, i, taskconst.T_PRIO))
             tsset(state, n, TS_RSP, taskslot.tget(state, i, taskconst.T_RSP))
             tsset(state, n, TS_KSTACK, taskslot.tget(state, i, taskconst.T_KSTACK))
@@ -430,7 +430,7 @@ fn collect(state: u64) -> u64 {
             serial.puts((&s_pd[0]) as u64)
             serial.dec(taskslot.tget(state, i, taskconst.T_PID))
             serial.puts((&s_st[0]) as u64)
-            serial.dec(frozen_state[i as usize])
+            serial.dec(taskext.get(i, taskext.FROZEN_STATE))
             serial.puts((&s_pr[0]) as u64)
             serial.dec(taskslot.tget(state, i, taskconst.T_ARG))
             serial.puts((&s_sn[0]) as u64)
@@ -748,11 +748,15 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
 
         var slot: u64 = 0
         var k: u64 = 1
-        while k < ksproc.MAX_TASKS {
+        while k < kstate.get(state, ksproc.TASKS) {
             if slot == 0 && taskslot.tget(state, k, taskconst.T_STATE) == taskconst.S_FREE {
                 slot = k
             }
             k = k + 1
+        }
+        // A snapshot of another boot may hold more tasks than this one has committed so far.
+        if slot == 0 && k < ksproc.MAX_TASKS && taskmem.ensure(state, k + 1) {
+            slot = k
         }
         if slot == 0 {
             s(state, W_WHY, WW_SLOT)
@@ -888,7 +892,7 @@ fn bericht(state: u64) {
 fn running(state: u64) -> u64 {
     var c: u64 = 0
     var i: u64 = 0
-    while i < ksproc.MAX_TASKS {
+    while i < kstate.get(state, ksproc.TASKS) {
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER {
             if taskslot.tget(state, i, taskconst.T_RUNS) > 0 {
                 c = c + 1
@@ -997,12 +1001,11 @@ fn arm(state: u64, zyk: u64) {
     arch.irq_restore(fv)
 }
 
-static mut burn_before: [u64; 512] = [0 as u64; 512]
 
 fn burner_sample(state: u64, record: bool) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < ksproc.MAX_TASKS {
+    while i < kstate.get(state, ksproc.TASKS) {
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER
             && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
             && taskslot.tget(state, i, taskconst.T_CR3) != 0
@@ -1012,9 +1015,9 @@ fn burner_sample(state: u64, record: bool) -> u64 {
             if pa != 0 && __mmio_read64(pa as *mut u64) == BURN_USERTAG {
                 let rounds: u64 = __mmio_read64((pa + 8) as *mut u64)
                 if record {
-                    burn_before[i as usize] = rounds
+                    taskext.set(i, taskext.BURN_BEFORE, rounds)
                     n = n + 1
-                } else if rounds > burn_before[i as usize] && burn_before[i as usize] > 0 {
+                } else if rounds > taskext.get(i, taskext.BURN_BEFORE) && taskext.get(i, taskext.BURN_BEFORE) > 0 {
                     n = n + 1
                 }
             }
@@ -1072,7 +1075,7 @@ fn check(state: u64) {
     var first_after: u64 = 0
     var first_sum: u64 = 0
     var i: u64 = 0
-    while i < ksproc.MAX_TASKS {
+    while i < kstate.get(state, ksproc.TASKS) {
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER
             && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
             && taskslot.tget(state, i, taskconst.T_CR3) != 0

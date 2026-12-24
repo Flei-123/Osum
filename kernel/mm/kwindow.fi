@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Kernel tables that grow. Every table owns a fixed virtual range (lib/kstate/kswin.fi) in PML4 slot 257, which all address spaces
+// share; `commit` puts zeroed frames behind the part that is used. Indexing stays `base + i * stride`, so callers never move a table.
+
+import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.kswin
+import mm.mmframe
+import sync.atomic
+import sync.tlbserve
+
+export { init, share, commit, release_region, frames_used }
+
+const PTE_P_W: u64 = 3
+const PTE_NX: u64 = 0x8000000000000000
+const PTE_ADDR: u64 = 0x000FFFFFFFFFF000
+
+static mut lock_word: [u64; 1] = [0 as u64; 1]
+static mut used: u64 = 0
+// The page table root this window hangs in; taken from CR3 because ksmem.KPML4 is only written by the scheduler stage.
+static mut root: u64 = 0
+
+fn frames_used() -> u64 {
+    return used
+}
+
+fn entry_read(table: u64, i: u64) -> u64 {
+    return __mmio_read64((mmframe.kva(table) + i * 8) as *mut u64)
+}
+
+fn entry_write(table: u64, i: u64, v: u64) {
+    __mmio_write64((mmframe.kva(table) + i * 8) as *mut u64, v)
+}
+
+fn table_new(state: u64) -> u64 {
+    let f: u64 = mmframe.frame_alloc(state)
+    if f != 0 {
+        mmframe.fill8(mmframe.kva(f), mmframe.FRAME_SIZE, 0)
+        used = used + 1
+    }
+    return f
+}
+
+// The next level below `table[i]`, created when missing; 0 = no memory.
+fn level(state: u64, table: u64, i: u64) -> u64 {
+    let e: u64 = entry_read(table, i)
+    if (e & 1) != 0 {
+        return e & PTE_ADDR
+    }
+    let f: u64 = table_new(state)
+    if f != 0 {
+        entry_write(table, i, f | PTE_P_W)
+    }
+    return f
+}
+
+// The PML4 entry is made once, before any process exists: address spaces copy it and later see every new page below it.
+fn init(state: u64) -> bool {
+    kswin.anchor(state)
+    root = asm("mov rax, cr3", out("rax")) & PTE_ADDR
+    return level(state, root, kswin.PML4_SLOT) != 0
+}
+
+fn share(kpml4: u64, pml4: u64) {
+    entry_write(pml4, kswin.PML4_SLOT, entry_read(kpml4, kswin.PML4_SLOT))
+}
+
+fn page_in(state: u64, va: u64) -> bool {
+    let pdpt: u64 = entry_read(root, kswin.PML4_SLOT) & PTE_ADDR
+    let pd: u64 = level(state, pdpt, (va >> 30) & 511)
+    if pd == 0 {
+        return false
+    }
+    let pt: u64 = level(state, pd, (va >> 21) & 511)
+    if pt == 0 {
+        return false
+    }
+    let i: u64 = (va >> 12) & 511
+    if (entry_read(pt, i) & 1) != 0 {
+        return true
+    }
+    let f: u64 = table_new(state)
+    if f == 0 {
+        return false
+    }
+    var nx: u64 = 0
+    if kstate.get(state, ksmem.NX_OK) != 0 {
+        nx = PTE_NX
+    }
+    // A not-present entry is never cached by the TLB, so no flush or shootdown is needed.
+    entry_write(pt, i, f | PTE_P_W | nx)
+    return true
+}
+
+fn irq_off() -> u64 {
+    return asm("pushfq\npop rax\ncli", out("rax"))
+}
+
+fn irq_back(flags: u64) {
+    if (flags & 0x200) != 0 {
+        asm("sti")
+    }
+}
+
+// Make [from, from + len) usable. Idempotent; pages already there keep their contents. false = no memory.
+fn commit(state: u64, from: u64, len: u64) -> bool {
+    if len == 0 {
+        return true
+    }
+    let flags: u64 = irq_off()
+    // Interrupts are off and a holder may wait for a shootdown answer, so the spin serves them.
+    while atomic.cas((&lock_word[0]) as u64, 0, 1) != 0 {
+        tlbserve.serve(state)
+        atomic.pause()
+    }
+    var va: u64 = from & ~4095
+    let end: u64 = from + len
+    var ok: bool = true
+    while ok && va < end {
+        ok = page_in(state, va)
+        va = va + 4096
+    }
+    atomic.store((&lock_word[0]) as u64, 0)
+    irq_back(flags)
+    return ok
+}
+
+// Hand the frames of a part of the boot-time data area, whose tables now live here, to the frame allocator.
+fn release_region(state: u64, off: u64, len: u64) {
+    var p: u64 = (state + off + 4095) & ~4095
+    let end: u64 = (state + off + len) & ~4095
+    while p < end {
+        mmframe.frame_free(state, p)
+        p = p + 4096
+    }
+}
