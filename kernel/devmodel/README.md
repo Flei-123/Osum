@@ -12,5 +12,7 @@ there are no hand-written per-class trees.
 - `devuevent.fi`: kernel (group 1) and udevd-format (group 2, what libudev monitors read) messages.
 - `devtext.fi`: buffer writer.
 
+Links and `.`/`..` below `/sys` are resolved in `fs/pseudopath.fi` before the file systems see a path.
+
 Lock: the model is guarded by `L_PROC`, the lock the procfs renderers hold.
 Gate: `bash tools/devmodel/run.sh`.

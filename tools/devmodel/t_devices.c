@@ -125,6 +125,35 @@ static void enumeration(struct udev *u) {
     check("enum_dmi", d && udev_device_get_sysattr_value(d, "sys_vendor"), d ? nz(udev_device_get_sysattr_value(d, "sys_vendor")) : "no dmi");
 }
 
+static int readable(const char *path) {
+    char byte;
+    int fd = open(path, O_RDONLY);
+    int ok = fd >= 0 && read(fd, &byte, 1) == 1;
+    if (fd >= 0) close(fd);
+    return ok;
+}
+
+// Links in the middle of a path, `.` and `..` in /sys, /proc and /dev, and O_NOFOLLOW on a link.
+static void paths(void) {
+    struct stat st;
+    check("path_through_link", readable("/sys/class/net/lo/address") && readable("/sys/class/input/event0/device/name"),
+          "/sys/class/net/lo/address");
+    check("path_stat_follows", stat("/sys/class/net/lo", &st) == 0 && S_ISDIR(st.st_mode) &&
+          lstat("/sys/class/net/lo", &st) == 0 && S_ISLNK(st.st_mode), "/sys/class/net/lo");
+    int dir = open("/sys/class/input", O_PATH | O_DIRECTORY);
+    int up = openat(dir, "..", O_PATH | O_NOFOLLOW);
+    int self = openat(dir, ".", O_PATH);
+    check("path_dots", up >= 0 && self >= 0 && readable("/proc/self/../version") && readable("/sys/class/net/lo/../lo/mtu"),
+          "openat ..");
+    int link = openat(dir, "event0", O_PATH | O_NOFOLLOW);
+    check("path_nofollow", link >= 0 && fstat(link, &st) == 0 && S_ISLNK(st.st_mode), "event0");
+    check("uevent_seqnum", readable("/sys/kernel/uevent_seqnum"), "/sys/kernel/uevent_seqnum");
+    close(link);
+    close(self);
+    close(up);
+    close(dir);
+}
+
 static int make_pad(void) {
     int fd = open("/dev/uinput", O_RDWR | O_NONBLOCK);
     if (fd < 0) return -1;
@@ -305,6 +334,7 @@ static void usb_hotplug(struct udev *u) {
 int main(void) {
     struct udev *u = udev_new();
     if (!u) { check("udev_new", 0, "NULL"); return 1; }
+    paths();
     enumeration(u);
     gamepad(u);
     hidraw_tablet(u);
