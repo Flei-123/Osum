@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import gfx.fb.fbbase
+
+// Keeps the visible panel untouched while the boot splash owns it: all drawing (init clear, self tests,
+// console, window manager) goes to a RAM surface instead, and only fboverlay writes to the panel.
+// This is the one place that decides what the panel is; callers never special-case the splash.
+
+export { offer, claim, held, panel, release }
+
+static mut offered: u64 = 0
+static mut offered_bytes: u64 = 0
+static mut home: u64 = 0
+
+// RAM the splash sets aside before fb.init.
+fn offer(surface: u64, bytes: u64) {
+    offered = surface
+    offered_bytes = bytes
+}
+
+// Called by fb.init once it knows the panel; returns the address drawing code has to use from now on.
+// A striped panel is reachable through one moving window only, so it cannot be detached.
+fn claim(panel_addr: u64, bytes: u64, striped: bool) -> u64 {
+    home = 0
+    if striped || offered == 0 || offered_bytes < bytes {
+        return panel_addr
+    }
+    home = panel_addr
+    return offered
+}
+
+fn held() -> bool {
+    return home != 0
+}
+
+// The address of what is visible on the screen.
+fn panel(state: u64) -> u64 {
+    if home != 0 {
+        return home
+    }
+    return kstate.get(state, fbbase.FB_OFF + fbbase.S_ADDR)
+}
+
+// Points drawing at the panel again. The caller has to mark the whole screen dirty.
+fn release(state: u64) -> bool {
+    if home == 0 {
+        return false
+    }
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_ADDR, home)
+    if kstate.get(state, fbbase.FB_OFF + fbbase.S_BACK) == 0 {
+        kstate.set(state, fbbase.FB_OFF + fbbase.S_DRAW, home)
+    }
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_SHVALID, 0)
+    home = 0
+    offered = 0
+    return true
+}
