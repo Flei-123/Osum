@@ -46,7 +46,7 @@ build_client() {
     done
     musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -D_GNU_SOURCE \
         -I"$WLB/musl-root/include" -I"$WLB/wayland-1.21.0/gen" -I"$TMPD/gen" -o "$TMPD/wlprot" \
-        tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/wlprot.c \
+        tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/wlprot*.c \
         "$WLB/wayland-1.21.0/gen/xdg-shell-protocol.c" "$TMPD"/gen/*-protocol.c \
         -L"$WLB/musl-root/lib" -lwayland-client -lffi
 }

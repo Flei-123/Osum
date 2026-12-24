@@ -10,7 +10,7 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
   Wayland source); it is a header because other gates compile `wlin.c` alone.
 - `asuid.c` -- launcher that drops to a user id; `input.sh` runs wayd as the session user, uid 1000 (as xfxd does on a device; `WAYD_UID=0` = root) while the clients stay root. `wlicon.h` -- the drag icon of `wlin` (`dragicon`, section 7d).
 - `scale.sh` + `wlscale.c` -- HiDPI: the test client reads `wl_output.scale`, draws a tabbed header at that scale with `set_buffer_scale`; booted at `uiscale=2` and `uiscale=1` (control): output scale + enter, window = buffer 1:1, header height x scale, tab click in logical coordinates, maximize configure in logical size; `BASE_WAYD=<elf>` is the counter-proof with the old wayd (gate `wayscale`).
-- `protocols.sh` + `wlprot.c` -- one real client per further global at `uiscale=2`: xdg-output, fractional scale,
+- `protocols.sh` + `wlprot.c`, `wlprot_primary.c`, `wlprot_input.c`, `wlprot.h` -- one real client per further global at `uiscale=2`: xdg-output, fractional scale,
   presentation time, primary selection (own and second client, wrong serial refused), xdg-activation (a minimised window
   returns only with a genuine token), text-input v3 (enter/leave) and idle-inhibit (kernel idle clock) (gate `wayproto`).
 - `popup.sh`, `damage.sh`, `foot.sh` -- popups, damage tracking, the real `foot` terminal.

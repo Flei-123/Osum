@@ -4,9 +4,9 @@
  *   wlprot <socket> A   walks through every protocol; needs ONE key press from the host (the input serial)
  *   wlprot <socket> B   waits for A to finish, then opens a window: takes the focus and pastes what A marked
  *
- * Every result is a line "wlprot[X] key=value" on stdout.
+ * Every result is a line "wlprot[X] key=value" on stdout. Primary selection is in wlprot_primary.c, text input and
+ * idle inhibit in wlprot_input.c.
  */
-#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -19,7 +19,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <wayland-client.h>
 #include "fractional-scale-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "presentation-time-client-protocol.h"
@@ -28,21 +27,17 @@
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#include "wlprot.h"
 
 #define W 160
 #define H 100
-#define MIME "text/plain"
-#define MARKED "marked by A"
 #define A_FINISHED "/tmp/wlprot.a-finished"
-/* The kernel's session lock call; op 3 = milliseconds since the last user activity. */
-#define SYS_SESSION_LOCK 1870
-#define LOCK_OP_IDLE_MS 3
 
 static char role;
-static struct wl_display *display;
-static struct wl_compositor *compositor;
+struct wl_display *display;
+struct wl_compositor *compositor;
 static struct wl_shm *shm;
-static struct wl_seat *seat;
+struct wl_seat *seat;
 static struct wl_output *output;
 static struct xdg_wm_base *wm_base;
 static struct zxdg_output_manager_v1 *xdg_outputs;
@@ -50,18 +45,17 @@ static struct wp_presentation *presentation;
 static struct wp_fractional_scale_manager_v1 *fractions;
 static struct xdg_activation_v1 *activation;
 static struct zwp_primary_selection_device_manager_v1 *primaries;
-static struct zwp_primary_selection_offer_v1 *offer;
 static struct zwp_text_input_manager_v3 *text_inputs;
 static struct zwp_idle_inhibit_manager_v1 *inhibitors;
 
-static struct wl_surface *surface;
+struct wl_surface *surface;
 static struct xdg_toplevel *toplevel;
 static struct wl_buffer *buffer;
-static int configured, got_key, offer_ready, frames_done, presented, discarded, cancelled;
+static int configured, got_key, frames_done, presented, discarded;
 static uint32_t key_serial, clock_id = 99;
 static char token[64];
 
-static void say(const char *format, ...)
+void say(const char *format, ...)
 {
     va_list arguments;
 
@@ -72,7 +66,7 @@ static void say(const char *format, ...)
     printf("\n");
 }
 
-static long now_ms(void)
+long now_ms(void)
 {
     struct timespec t;
 
@@ -80,8 +74,7 @@ static long now_ms(void)
     return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* Dispatches events for at most `ms` or until *flag is set. */
-static int pump(const int *flag, int ms)
+int pump(const int *flag, int ms)
 {
     long end = now_ms() + ms;
 
@@ -213,38 +206,6 @@ static void open_window(void)
     wl_surface_damage(surface, 0, 0, W, H);
 }
 
-/* ---- text input ---- */
-static void text_enter(void *d, struct zwp_text_input_v3 *t, struct wl_surface *s) { say("textinput enter own=%d", s == surface); }
-static void text_leave(void *d, struct zwp_text_input_v3 *t, struct wl_surface *s) { say("textinput leave own=%d", s == surface); }
-static void text_preedit(void *d, struct zwp_text_input_v3 *t, const char *text, int32_t begin, int32_t end) {}
-static void text_commit(void *d, struct zwp_text_input_v3 *t, const char *text) {}
-static void text_delete(void *d, struct zwp_text_input_v3 *t, uint32_t before, uint32_t after) {}
-static void text_done(void *d, struct zwp_text_input_v3 *t, uint32_t serial) {}
-static const struct zwp_text_input_v3_listener text_l = { text_enter, text_leave, text_preedit, text_commit, text_delete,
-                                                         text_done };
-
-/* ---- idle inhibit ---- */
-static long idle_ms(void) { return syscall(SYS_SESSION_LOCK, LOCK_OP_IDLE_MS, 0, 0); }
-
-/* Nobody touches the machine here: the idle clock only stays low while a visible surface holds an inhibitor. */
-static void idle_steps(void)
-{
-    struct wl_surface *unseen = wl_compositor_create_surface(compositor);
-    struct zwp_idle_inhibitor_v1 *inhibitor;
-
-    pump(NULL, 3000);
-    say("idle grows=%d", idle_ms() >= 2500);
-    inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(inhibitors, surface);
-    pump(NULL, 3000);
-    say("idle inhibited=%d", idle_ms() >= 0 && idle_ms() < 2000);
-    zwp_idle_inhibitor_v1_destroy(inhibitor);
-    inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(inhibitors, unseen);
-    pump(NULL, 3000);
-    say("idle unseen-grows=%d", idle_ms() >= 2500);
-    zwp_idle_inhibitor_v1_destroy(inhibitor);
-    wl_surface_destroy(unseen);
-}
-
 /* ---- presentation ---- */
 static long presented_ms;
 static uint32_t refresh_ns;
@@ -276,78 +237,6 @@ static void presentation_steps(void)
     wl_surface_destroy(unused);
     pump(&discarded, 5000);
     say("presentation discarded=%d", discarded);
-}
-
-/* ---- primary selection ---- */
-static void offer_type(void *d, struct zwp_primary_selection_offer_v1 *o, const char *mime) {}
-static const struct zwp_primary_selection_offer_v1_listener offer_l = { offer_type };
-static void device_offer(void *d, struct zwp_primary_selection_device_v1 *dev, struct zwp_primary_selection_offer_v1 *o)
-{
-    zwp_primary_selection_offer_v1_add_listener(o, &offer_l, NULL);
-}
-static void device_selection(void *d, struct zwp_primary_selection_device_v1 *dev, struct zwp_primary_selection_offer_v1 *o)
-{
-    offer = o;
-    offer_ready = o != NULL;
-}
-static const struct zwp_primary_selection_device_v1_listener device_l = { device_offer, device_selection };
-
-static void source_send(void *d, struct zwp_primary_selection_source_v1 *s, const char *mime, int32_t fd)
-{
-    if (write(fd, MARKED, strlen(MARKED)) < 0)
-        say("primary write errno=%d", errno);
-    close(fd);
-}
-static void source_cancelled(void *d, struct zwp_primary_selection_source_v1 *s) { cancelled = 1; }
-static const struct zwp_primary_selection_source_v1_listener source_l = { source_send, source_cancelled };
-
-static struct zwp_primary_selection_source_v1 *new_source(void)
-{
-    struct zwp_primary_selection_source_v1 *source = zwp_primary_selection_device_manager_v1_create_source(primaries);
-
-    zwp_primary_selection_source_v1_add_listener(source, &source_l, NULL);
-    zwp_primary_selection_source_v1_offer(source, MIME);
-    return source;
-}
-
-/* Receives the current offer; the owner (maybe this very client) answers while we pump. */
-static void paste(const char *key)
-{
-    char text[64] = "";
-    int ends[2], got = 0;
-    long end = now_ms() + 5000;
-
-    if (!offer || pipe(ends) != 0) {
-        say("primary %s=(none)", key);
-        return;
-    }
-    zwp_primary_selection_offer_v1_receive(offer, MIME, ends[1]);
-    close(ends[1]);
-    while (now_ms() < end) {
-        struct pollfd p = { ends[0], POLLIN, 0 };
-
-        pump(NULL, 50);
-        if (poll(&p, 1, 0) > 0) {
-            int n = read(ends[0], text + got, sizeof text - 1 - got);
-
-            if (n <= 0)
-                break;
-            got += n;
-        }
-    }
-    close(ends[0]);
-    say("primary %s=%s", key, text);
-}
-
-static void primary_steps(struct zwp_primary_selection_device_v1 *device)
-{
-    zwp_primary_selection_device_v1_set_selection(device, new_source(), key_serial + 100000);
-    pump(&cancelled, 3000);
-    say("primary bad-serial-cancelled=%d", cancelled);
-    offer_ready = 0;
-    zwp_primary_selection_device_v1_set_selection(device, new_source(), key_serial);
-    pump(&offer_ready, 3000);
-    paste("self");
 }
 
 /* ---- activation ---- */
@@ -410,7 +299,6 @@ static const struct wl_keyboard_listener keyboard_l = { kb_keymap, kb_enter, kb_
 
 int main(int argc, char **argv)
 {
-    struct zwp_primary_selection_device_v1 *device;
     struct zxdg_output_v1 *xo;
     struct wl_surface *probe;
 
@@ -430,14 +318,14 @@ int main(int argc, char **argv)
     say("globals output=%d presentation=%d fractional=%d activation=%d primary=%d textinput=%d inhibit=%d",
         xdg_outputs != NULL, presentation != NULL, fractions != NULL, activation != NULL, primaries != NULL,
         text_inputs != NULL, inhibitors != NULL);
-    if (!compositor || !shm || !seat || !wm_base || !xdg_outputs || !presentation || !fractions || !activation || !primaries || !text_inputs || !inhibitors)
+    if (!compositor || !shm || !seat || !wm_base || !xdg_outputs || !presentation || !fractions || !activation || !primaries
+            || !text_inputs || !inhibitors)
         return 1;
     xdg_wm_base_add_listener(wm_base, &wm_l, NULL);
     wp_presentation_add_listener(presentation, &presentation_l, NULL);
     wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &keyboard_l, NULL);
-    device = zwp_primary_selection_device_manager_v1_get_device(primaries, seat);
-    zwp_primary_selection_device_v1_add_listener(device, &device_l, NULL);
-    zwp_text_input_v3_add_listener(zwp_text_input_manager_v3_get_text_input(text_inputs, seat), &text_l, NULL);
+    primary_start(primaries);
+    text_input_start(text_inputs);
 
     if (role == 'B') {
         long end = now_ms() + 180000;
@@ -446,8 +334,8 @@ int main(int argc, char **argv)
             pump(NULL, 500);
         open_window();
         wl_surface_commit(surface);
-        pump(&offer_ready, 8000);
-        paste("peer");
+        primary_wait_offer(8000);
+        primary_paste("peer");
         say("done");
         pump(NULL, 600000);
         return 0;
@@ -467,8 +355,8 @@ int main(int argc, char **argv)
         say("no key");
         return 1;
     }
-    primary_steps(device);
-    idle_steps();
+    primary_steps(key_serial);
+    idle_steps(inhibitors);
     activation_steps();
     close(open(A_FINISHED, O_CREAT | O_WRONLY, 0600));
     say("done");
