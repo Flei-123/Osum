@@ -5,7 +5,8 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 REF=${1:?usage: build-ref.sh <git-ref> <BOOTX64.EFI>}
-OUT=$(realpath -m "${2:?usage: build-ref.sh <git-ref> <BOOTX64.EFI>}")
+: "${2:?usage: build-ref.sh <git-ref> <BOOTX64.EFI>}"
+OUT=$(realpath -m "$2")
 TREE=$(mktemp -d)
 trap 'rm -rf "$TREE"' EXIT
 git -C "$ROOT" archive "$REF" boot lib firn.toolchain | tar -x -C "$TREE"

@@ -8,7 +8,8 @@
 # The list is the one tools/design/audit.sh gives mkfs: fonts, /etc theme and scheme files, locale messages,
 # app registry. Run from anywhere; it changes into the repository root.
 set -uo pipefail
-ROOT_DIR=$(realpath -m "${1:?usage: fixture.sh <root-dir> [key=value ...]}")
+: "${1:?usage: fixture.sh <root-dir> [key=value ...]}"
+ROOT_DIR=$(realpath -m "$1")
 shift || true
 cd "$(dirname "$0")/../.."
 mode=light lang=en scheme=day dark_scheme="" shape=osum accent="" text=grey fake=""

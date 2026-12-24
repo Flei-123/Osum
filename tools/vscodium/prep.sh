@@ -4,7 +4,8 @@
 # glibc runtime of tools/foreignapps + the pinned VSCodium .deb, as a mkfs spec in <workdir>/spec.txt.
 # Needs root (chroot), network and /root/fremdquellen/alpine-minirootfs-*.tar.gz. CODIUM_DEB=<file> skips the download.
 set -euo pipefail
-WD=$(realpath -m "${1:?usage: prep.sh <workdir>}")
+: "${1:?usage: prep.sh <workdir>}"
+WD=$(realpath -m "$1")
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 . "$REPO/tools/linuxapps/glibcroot.sh"

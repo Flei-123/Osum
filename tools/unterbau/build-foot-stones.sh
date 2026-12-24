@@ -9,7 +9,8 @@
 # Sources: /root/fremdquellen (SHA256SUMS.txt checked). Needs: musl-gcc, meson (or python3 -m venv + pip), ninja, bison, gperf, make.
 # Layout in the guest: /usr/bin/foot, /usr/lib/lib*.so*, /etc/fonts/fonts.conf, /usr/share/fonts/*.ttf
 set -euo pipefail
-OUT=$(realpath -m "${1:?usage: build-foot-stones.sh <outdir> [workdir]}")
+: "${1:?usage: build-foot-stones.sh <outdir> [workdir]}"
+OUT=$(realpath -m "$1")
 W=${2:-$(mktemp -d)}
 [ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$W"' EXIT
 SRC=${FREMDQUELLEN:-/root/fremdquellen}

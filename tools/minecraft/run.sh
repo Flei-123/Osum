@@ -12,7 +12,8 @@ HERE=tools/minecraft
 . tools/pulse/build.sh
 summary_begin MINECRAFT
 export FIRNLIB="$PWD/lib"
-WD=$(realpath -m "${1:?workdir}")
+: "${1:?workdir}"
+WD=$(realpath -m "$1")
 OUT=$(realpath -m "${2:-$WD/out}")
 ALPINE=${ALPINE_ROOTFS:-/root/fremdquellen/alpine-minirootfs-3.24.2-x86_64.tar.gz}
 CACHE=${MC_CACHE:-$HOME/.cache/osum-runtime-glibc}

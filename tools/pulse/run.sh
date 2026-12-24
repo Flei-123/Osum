@@ -14,7 +14,8 @@ HERE=tools/pulse
 . tools/pulse/build.sh
 summary_begin PULSE
 export FIRNLIB="$PWD/lib"
-WD=$(realpath -m "${1:?workdir}")
+: "${1:?workdir}"
+WD=$(realpath -m "$1")
 OUT=$(realpath -m "${2:-$WD/out}")
 CACHE=${PULSE_CACHE:-$HOME/.cache/osum-runtime-glibc}
 mkdir -p "$WD" "$OUT"

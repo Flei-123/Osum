@@ -4,7 +4,8 @@
 # tree, a GTK 3 test app and an Electron test app (the Electron binaries of the pinned VSCodium .deb with our own
 # resources/app). Needs root, network or cache, gcc and the GTK 3 headers. CODIUM_DEB=<file> skips the download.
 set -euo pipefail
-WD=$(realpath -m "${1:?usage: prep.sh <workdir>}")
+: "${1:?usage: prep.sh <workdir>}"
+WD=$(realpath -m "$1")
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 . "$REPO/tools/linuxapps/glibcroot.sh"
