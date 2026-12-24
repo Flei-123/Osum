@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/app/pulsed.fi -- the sound server: speaks the PulseAudio native protocol on /var/run/pulse/native
+// (the system path every libpulse tries) and plays each stream as one stream of the kernel mixer. init runs it as
+// a service. Modules: pulsed/ (see pulsed/README.md).
+import std.rt
+import std.io
+import net.unix
+import pulsed.paconst
+import pulsed.paconn
+import pulsed.pacmd
+import pulsed.paplay
+import pulsed.parec
+import pulsed.pasys
+
+const BACKLOG: i32 = 16
+const RX_BYTES: usize = 16384
+const BUSY_WAIT_MS: i64 = 3
+const POLLIN: u16 = 1 as u16
+const POLLOUT: u16 = 4 as u16
+const SOCKET_MODE: u64 = 438
+const DIR_MODE: u64 = 493
+const PATH_DIR: str = "/var/run/pulse"
+const PATH_SOCKET: str = "/var/run/pulse/native"
+
+struct PollFd {
+    fd: i32,
+    events: u16,
+    returned: u16,
+}
+
+static mut polls: [u64; 25] = [0 as u64; 25]
+static mut slots: [usize; 25] = [0 as usize; 25]
+static mut rx: [u8; 16384] = [0 as u8; 16384]
+
+fn c_path(path: str, out: u64) -> u64 {
+    var i: usize = 0
+    while i < path.length() {
+        *((out + i as u64) as *mut u8) = path.chars(i)
+        i = i + 1
+    }
+    *((out + i as u64) as *mut u8) = 0 as u8
+    return out
+}
+
+// The socket is world writable: the client's rights are checked per stream, not per connection.
+fn listen() -> i32 {
+    var runtime: [u8; 16] = [0 as u8; 16]
+    var folder: [u8; 32] = [0 as u8; 32]
+    var path: [u8; 32] = [0 as u8; 32]
+    pasys.make_dir(c_path("/var/run", (&runtime[0 as usize]) as u64), DIR_MODE)
+    pasys.make_dir(c_path(PATH_DIR, (&folder[0 as usize]) as u64), DIR_MODE)
+    let name: u64 = c_path(PATH_SOCKET, (&path[0 as usize]) as u64)
+    pasys.remove_file(name)
+    let fd: i32 = unix.unix_listen(PATH_SOCKET, false, BACKLOG)
+    if fd < 0 {
+        return fd
+    }
+    if !pasys.set_mode(name, SOCKET_MODE) || !unix.fd_set_nonblock(fd, true) {
+        return -1 as i32
+    }
+    return fd
+}
+
+fn drop_client(i: usize) {
+    paplay.release_conn(i)
+    parec.release_conn(i)
+    paconn.close(i)
+}
+
+fn accept_clients(listener: i32) {
+    var fd: i32 = unix.unix_accept(listener)
+    while fd >= 0 {
+        if unix.fd_set_nonblock(fd, true) {
+            paconn.open(fd)
+        } else {
+            unix.fd_close(fd)
+        }
+        fd = unix.unix_accept(listener)
+    }
+}
+
+// Hands the received bytes to the frame parser until they are used up; false drops the client.
+fn consume(i: usize, ptr: u64, n: u64) -> bool {
+    var offset: u64 = 0
+    while offset < n {
+        var event: u64 = 0
+        offset = offset + paconn.feed(i, ptr + offset, n - offset, (&event) as u64)
+        if event == paconn.EV_BROKEN {
+            return false
+        }
+        if event == paconn.EV_DATA {
+            let stream: usize = paplay.find_channel(i, paconn.event_channel())
+            if stream < paplay.MAX_PLAY {
+                paplay.data(stream, paconn.event_ptr(), paconn.event_len())
+            }
+        } else if event == paconn.EV_CONTROL {
+            if !pacmd.packet(i, paconn.event_ptr(), paconn.event_len()) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn read_client(i: usize) -> bool {
+    let c: *mut paconn.Conn = paconn.at(i)
+    let got: i64 = pasys.recv_some((*c).fd, (&rx[0 as usize]) as u64, RX_BYTES as u64)
+    if got > 0 {
+        return consume(i, (&rx[0 as usize]) as u64, got as u64)
+    }
+    return got == unix.ERR_AGAIN
+}
+
+fn pollfd(i: usize) -> *mut PollFd {
+    return polls[i] as *mut PollFd
+}
+
+fn set_poll(n: usize, fd: i32, events: u16) {
+    let p: *mut PollFd = pollfd(n)
+    (*p).fd = fd
+    (*p).events = events
+    (*p).returned = 0 as u16
+}
+
+// pollfd entries live in one block so that the kernel sees an array.
+fn init_polls() {
+    let block: u64 = rt.heap_alloc(25 as usize * size_of[PollFd]())
+    var i: usize = 0
+    while i < 25 {
+        polls[i] = block + i as u64 * size_of[PollFd]() as u64
+        i = i + 1
+    }
+}
+
+fn collect(listener: i32) -> usize {
+    set_poll(0 as usize, listener, POLLIN)
+    var n: usize = 1
+    var i: usize = 0
+    while i < paconn.MAX_CONNS {
+        if paconn.used(i) {
+            let c: *mut paconn.Conn = paconn.at(i)
+            var events: u16 = POLLIN
+            if (*c).out_n > 0 {
+                events = POLLIN | POLLOUT
+            }
+            set_poll(n, (*c).fd, events)
+            slots[n] = i
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn serve_input(n: usize) {
+    var k: usize = 1
+    while k < n {
+        let p: *mut PollFd = pollfd(k)
+        let i: usize = slots[k]
+        // POLLIN also reports the hang up: recv then returns 0.
+        if (*p).returned != 0 as u16 && paconn.used(i) {
+            if !read_client(i) {
+                drop_client(i)
+            }
+        }
+        k = k + 1
+    }
+}
+
+fn flush_all() {
+    var i: usize = 0
+    while i < paconn.MAX_CONNS {
+        if paconn.used(i) {
+            paconn.flush(i)
+            let c: *mut paconn.Conn = paconn.at(i)
+            if (*c).dead {
+                drop_client(i)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn serve(listener: i32) {
+    while true {
+        let n: usize = collect(listener)
+        var wait: i64 = -1 as i64
+        if paplay.busy() || parec.busy() {
+            wait = BUSY_WAIT_MS
+        }
+        pasys.poll(polls[0 as usize], n as u64, wait)
+        let first: *mut PollFd = pollfd(0 as usize)
+        if (*first).returned != 0 as u16 {
+            accept_clients(listener)
+        }
+        serve_input(n)
+        paplay.pump_all()
+        parec.pump_all()
+        flush_all()
+    }
+}
+
+fn main() -> i32 {
+    let listener: i32 = listen()
+    if listener < 0 {
+        io.eprint_line("pulsed: cannot listen on /var/run/pulse/native")
+        return 1
+    }
+    init_polls()
+    serve(listener)
+    return 0
+}

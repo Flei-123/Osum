@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Float -> 16-bit conversion (lib/audiodsp/quant.fi) against the old truncating conversion of lib/alsa/pcmtab.fi.
+"""Float -> 16-bit conversion (lib/audiodsp/quant.fi) against a plain truncating conversion.
 
 usage: measure_quant.py <quant_cli> <workdir> [--check]
 Metric: harmonic distortion plus noise in the harmonic bins of a quiet 1 kHz tone (sum of harmonics 2..9, dB relative to the tone). Truncation
@@ -43,7 +43,7 @@ def convert_new(cli, work, x):
 
 
 def convert_old(x):
-    """lib/alsa/pcmtab.fi before the change: v * 32767, truncation toward zero."""
+    """The plain conversion: v * 32767, truncation toward zero."""
     return np.trunc(np.clip(x * 32767.0, -32768.0, 32767.0))
 
 

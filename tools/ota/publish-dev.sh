@@ -36,8 +36,10 @@ for base in "${BASES[@]:1}"; do
     [ -f "$base/osum.mb" ] || fail "baseline $base has no osum.mb"
 done
 git fetch -q origin
+# Pinned once: the publisher fetches again, and main can move while it waits for a build slot.
+HP_REF=$(git rev-parse --verify "$HP_REF^{commit}")
 # The store packages of the preinstalled apps are built from this checkout, so it must be the stand being published.
-[ -n "$DRY" ] || [ "$(git rev-parse HEAD)" = "$(git rev-parse "$HP_REF")" ] \
+[ -n "$DRY" ] || [ "$(git rev-parse HEAD)" = "$HP_REF" ] \
     || fail "checkout HEAD is not $HP_REF; store packages would not match the system feed"
 [ -n "$NOTES" ] || NOTES="dev feed from $(git rev-parse --short "$HP_REF")"
 LOG=$(mktemp)

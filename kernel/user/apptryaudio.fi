@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Probes for tools/audrights: AUDOPEN on behalf of another process (the path of the sound server). Such a stream
+// needs the grant of that process, and an app must not name another process at all.
+profile kernel
+
+import ulib
+import libc.kcall
+import libc.clockapi
+import libc.errno
+import applabel
+
+export { borrow, open_for }
+
+const RATE_HZ: u64 = 48000
+const AS_CLOSE: u64 = 8
+const SI_BASE: u64 = 4096
+const SI_STRIDE: u64 = 16
+const SI_PID: u64 = 1
+// The child keeps its label until the parent has asked on its behalf.
+const CHILD_MS: u64 = 1500
+const SETTLE_MS: u64 = 400
+
+fn open_stream(owner_pid: u64) -> u64 {
+    return ulib.sys(kcall.SYS_OSUM_AUDOPEN, RATE_HZ, owner_pid, 0)
+}
+
+fn close_stream(id: u64) {
+    let _r: u64 = ulib.sys(kcall.SYS_OSUM_AUDSET, AS_CLOSE, id, 0)
+}
+
+// Run by a labelled child: ask for a stream in the name of `owner_pid`. Returns the syscall result.
+fn borrow(owner_pid: u64) -> u64 {
+    let id: u64 = open_stream(owner_pid)
+    if !errno.is_error(id) {
+        close_stream(id)
+    }
+    return id
+}
+
+fn report(child: u64) -> u64 {
+    var s_den: [u8; 12] = "try: DENIED\0"
+    var s_ok: [u8; 13] = "try: ALLOWED\0"
+    var s_own: [u8; 17] = "try: owner child\0"
+    let id: u64 = open_stream(child)
+    if errno.is_error(id) {
+        ulib.say((&s_den[0]) as u64)
+        ulib.nl()
+        return 13
+    }
+    ulib.say((&s_ok[0]) as u64)
+    ulib.nl()
+    if ulib.sys(kcall.SYS_OSUM_AUDGET, SI_BASE + id * SI_STRIDE + SI_PID, 0, 0) == child {
+        ulib.say((&s_own[0]) as u64)
+        ulib.nl()
+    }
+    close_stream(id)
+    return 0
+}
+
+// Run by the person's own process: fork a child labelled `app`, then open a stream in its name.
+fn open_for(app: u64) -> u64 {
+    var s_nofork: [u8; 19] = "apprights: no fork\0"
+    let pid: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
+    if errno.is_error(pid) {
+        ulib.say((&s_nofork[0]) as u64)
+        ulib.nl()
+        return 1
+    }
+    if pid == 0 {
+        var rc: u64 = 0
+        if !applabel.label_self(app) {
+            rc = 3
+        } else {
+            clockapi.sleep_ms(CHILD_MS)
+        }
+        let _e: u64 = ulib.sys(ulib.SYS_EXIT, rc, 0, 0)
+        return rc
+    }
+    clockapi.sleep_ms(SETTLE_MS)
+    let rc: u64 = report(pid)
+    let _w: u64 = ulib.wait_code(pid)
+    return rc
+}

@@ -202,7 +202,7 @@ fi
 PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
-APPS=${APPS:-"fetch crashd ipprint printd rootsctl smbctl netcheck eapd"}
+APPS=${APPS:-"fetch crashd ipprint printd rootsctl smbctl netcheck eapd pulsed"}
 [ "$SOCIAL" = 1 ] && APPS="$APPS socfleitec"
 for preset_ in $PRESET_PACKAGES; do APPS="$APPS $(preset_payload_apps "$preset_") $(preset_helper_apps "$preset_")"; done
 APPS=$(echo $APPS)
@@ -1112,7 +1112,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /etc/theme.conf /etc/shapes/osum /etc/shapes/classic \
 /etc/schemas/day /etc/schemas/night /etc/themes/tageslicht \
 /bin/desktop /bin/taskbar /bin/netview /bin/explorer /boot/osum.mb \
-/bin/ota /bin/fetch /bin/crashd /bin/eapd /bin/host /bin/dhcp /bin/netd /bin/log /bin/jsig /bin/ipprint /bin/printd \
+/bin/ota /bin/fetch /bin/crashd /bin/eapd /bin/pulsed /bin/host /bin/dhcp /bin/netd /bin/log /bin/jsig /bin/ipprint /bin/printd \
 /bin/pollbr /etc/ota.conf \
 /system/FASSUNG /system/SCHLUESSELGEN \
 /apps/explorer.osp/start /apps/editor.osp/start /apps/terminal.osp/start \

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Buffer attributes of a playback stream: what the client asked for, limited to what the server can hold.
+
+export { Grant, negotiate, STAGE_FRAMES }
+
+const STAGE_FRAMES: u64 = 65536
+const MAX_TARGET_FRAMES: u64 = 32768
+const DEFAULT_TARGET_MS: u64 = 250
+const MIN_TARGET_MS: u64 = 20
+const MIN_REQUEST_MS: u64 = 5
+const UNSET: u64 = 4294967295
+const MS_PER_SEC: u64 = 1000
+
+struct Grant {
+    max_frames: u64,
+    target: u64,
+    prebuf: u64,
+    min_request: u64,
+}
+
+fn frames_of(value: u64, frame: u64, fallback: u64) -> u64 {
+    if value == UNSET {
+        return fallback
+    }
+    return value / frame
+}
+
+fn clamp(v: u64, low: u64, high: u64) -> u64 {
+    if v < low {
+        return low
+    }
+    if v > high {
+        return high
+    }
+    return v
+}
+
+// Turns the requested attributes (client bytes, 0xFFFFFFFF = "server decides") into granted frame counts.
+fn negotiate(rate: u64, fb: u64, max_length: u64, target: u64, prebuf: u64, min_request: u64, out: *mut Grant) {
+    let low: u64 = rate * MIN_TARGET_MS / MS_PER_SEC
+    let step: u64 = rate * MIN_REQUEST_MS / MS_PER_SEC
+    (*out).max_frames = clamp(frames_of(max_length, fb, STAGE_FRAMES), low * 2, STAGE_FRAMES)
+    let wanted: u64 = frames_of(target, fb, rate * DEFAULT_TARGET_MS / MS_PER_SEC)
+    var cap: u64 = (*out).max_frames
+    if cap > MAX_TARGET_FRAMES {
+        cap = MAX_TARGET_FRAMES
+    }
+    (*out).target = clamp(wanted, low, cap)
+    (*out).min_request = clamp(frames_of(min_request, fb, (*out).target / 4), step, (*out).target / 2)
+    let room: u64 = (*out).target - (*out).min_request
+    (*out).prebuf = clamp(frames_of(prebuf, fb, room), 0 as u64, room)
+}

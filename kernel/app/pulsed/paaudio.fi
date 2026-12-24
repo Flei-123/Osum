@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Osum audio calls (1850..1855) of the sound server. Kept apart from pasys.fi so that the host test can put a
+// fake mixer in their place (tools/pulse/host/).
+
+export {
+    stream_open, stream_close, stream_send, stream_space, stream_volume, stream_muted, set_stream_volume,
+    set_stream_muted, device_ready, device_latency_us, master_volume, master_muted, set_master_volume,
+    set_master_muted, mic_ready, mic_muted, set_mic_muted, mic_read,
+}
+
+const NR_AUDGET: i64 = 1850
+const NR_AUDSET: i64 = 1851
+const NR_AUDOPEN: i64 = 1853
+const NR_AUDSEND: i64 = 1854
+const NR_AUDREAD: i64 = 1855
+
+const G_READY: u64 = 0
+const G_VOLUME: u64 = 1
+const G_MUTED: u64 = 4
+const G_LATENCY: u64 = 30
+const G_CAPREADY: u64 = 54
+const G_CAPMUTED: u64 = 56
+const G_STREAM: u64 = 4096
+const G_STREAM_STRIDE: u64 = 16
+const K_VOLUME: u64 = 2
+const K_MUTED: u64 = 3
+const K_SPACE: u64 = 8
+const S_VOLUME: u64 = 0
+const S_MUTE: u64 = 2
+const S_CLOSE: u64 = 8
+const S_STREAM_VOLUME: u64 = 10
+const S_STREAM_MUTE: u64 = 14
+const S_CAPMUTE: u64 = 16
+
+fn get(field: u64) -> i64 {
+    return syscall(NR_AUDGET, field as i64, 0, 0, 0, 0, 0)
+}
+
+fn put(field: u64, value: u64) -> i64 {
+    return syscall(NR_AUDSET, field as i64, value as i64, 0, 0, 0, 0)
+}
+
+fn stream_field(slot: u64, kind: u64) -> u64 {
+    return G_STREAM + slot * G_STREAM_STRIDE + kind
+}
+
+// The stream carries the client's pid and the client's `audio.play` grant decides (kernel/sys/sysbus.fi).
+fn stream_open(rate: u64, owner_pid: u64) -> i64 {
+    return syscall(NR_AUDOPEN, rate as i64, owner_pid as i64, 0, 0, 0, 0)
+}
+
+fn stream_close(slot: u64) {
+    put(S_CLOSE, slot)
+}
+
+// Returns the frames taken (16 bit stereo), 0 when the kernel buffer is full, negative errno on failure.
+fn stream_send(slot: u64, src: u64, frames: u64) -> i64 {
+    return syscall(NR_AUDSEND, slot as i64, src as i64, frames as i64, 0, 0, 0)
+}
+
+fn stream_space(slot: u64) -> u64 {
+    return get(stream_field(slot, K_SPACE)) as u64
+}
+
+fn stream_volume(slot: u64) -> u64 {
+    return get(stream_field(slot, K_VOLUME)) as u64
+}
+
+fn stream_muted(slot: u64) -> bool {
+    return get(stream_field(slot, K_MUTED)) == 1
+}
+
+fn set_stream_volume(slot: u64, percent: u64) {
+    put(S_STREAM_VOLUME, (slot << 8) | percent)
+}
+
+fn set_stream_muted(slot: u64, on: bool) {
+    var v: u64 = 0
+    if on {
+        v = 1 as u64
+    }
+    put(S_STREAM_MUTE, (slot << 8) | v)
+}
+
+fn device_ready() -> bool {
+    return get(G_READY) == 1
+}
+
+fn device_latency_us() -> u64 {
+    let v: i64 = get(G_LATENCY)
+    if v < 0 {
+        return 0 as u64
+    }
+    return v as u64
+}
+
+fn master_volume() -> u64 {
+    return get(G_VOLUME) as u64
+}
+
+fn master_muted() -> bool {
+    return get(G_MUTED) == 1
+}
+
+fn set_master_volume(percent: u64) {
+    put(S_VOLUME, percent)
+}
+
+fn set_master_muted(on: bool) {
+    var v: u64 = 0
+    if on {
+        v = 1 as u64
+    }
+    put(S_MUTE, v)
+}
+
+fn mic_ready() -> bool {
+    return get(G_CAPREADY) == 1
+}
+
+fn mic_muted() -> bool {
+    return get(G_CAPMUTED) == 1
+}
+
+fn set_mic_muted(on: bool) {
+    var v: u64 = 0
+    if on {
+        v = 1 as u64
+    }
+    put(S_CAPMUTE, v)
+}
+
+// frames == 0 only checks the client's `mic` grant.
+fn mic_read(dst: u64, frames: u64, owner_pid: u64) -> i64 {
+    return syscall(NR_AUDREAD, dst as i64, frames as i64, owner_pid as i64, 0, 0, 0)
+}

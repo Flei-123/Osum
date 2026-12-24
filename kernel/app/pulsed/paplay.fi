@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Playback streams. One client stream is one stream of the kernel mixer, so per-app volume, mute and level stay
+// in one place. The data waits in a staging ring while the stream is corked or prebuffering and otherwise goes
+// to the kernel up to the latency the client asked for.
+import std.rt
+import paconst
+import pabuffer
+import paconn
+import paconv
+import paaudio
+import pawrite
+
+export {
+    Play, MAX_PLAY, create, at, used, release, release_conn, find_channel, find_index, data, pump, pump_all,
+    busy, flush_data, trigger, prebuffer_again, cork, drain, set_attr, kernel_queued, queued, playing,
+    set_name,
+}
+
+// The kernel mixer has eight streams.
+const MAX_PLAY: usize = 8
+const STEREO_BYTES: u64 = 4
+// The kernel keeps up to one resampler window unplayed until more data arrives.
+const DRAIN_TAIL_FRAMES: u64 = 128
+const NAME_BYTES: u64 = 64
+const MAX_FRAME_BYTES: u64 = 128
+
+struct Play {
+    used: bool,
+    corked: bool,
+    prebuffering: bool,
+    draining: bool,
+    underrun: bool,
+    overflowed: bool,
+    started: bool,
+    conn: u64,
+    index: u32,
+    drain_tag: u32,
+    format: u64,
+    channels: u64,
+    rate: u64,
+    map: [u8; 32],
+    frame_bytes: u64,
+    owner: u64,
+    slot: u64,
+    capacity: u64,
+    max_frames: u64,
+    target: u64,
+    prebuf: u64,
+    min_request: u64,
+    stage: u64,
+    head: u64,
+    count: u64,
+    carry: [u8; 128],
+    carry_n: u64,
+    written: u64,
+    // Bytes asked for and not yet received, in frames. Mirrors libpulse's own counter and therefore goes
+    // negative when a client writes more than asked; clamping it desynchronises both sides and stalls SDL.
+    outstanding: i64,
+    name: [u8; 64],
+}
+
+static mut table: [u64; 8] = [0 as u64; 8]
+static mut next_index: u32 = 0
+
+fn at(i: usize) -> *mut Play {
+    return table[i] as *mut Play
+}
+
+fn used(i: usize) -> bool {
+    if i >= MAX_PLAY || table[i] == 0 as u64 {
+        return false
+    }
+    let p: *mut Play = at(i)
+    return (*p).used
+}
+
+fn free_slot() -> usize {
+    var i: usize = 0
+    while i < MAX_PLAY && used(i) {
+        i = i + 1
+    }
+    return i
+}
+
+fn errno_to_pa(r: i64) -> i64 {
+    if r == -13 || r == -3 {
+        return 0 as i64 - (paconst.ERR_ACCESS as i64)
+    }
+    if r == -16 {
+        return 0 as i64 - (paconst.ERR_TOOLARGE as i64)
+    }
+    if r == -19 {
+        return 0 as i64 - (paconst.ERR_NOENTITY as i64)
+    }
+    return 0 as i64 - (paconst.ERR_INTERNAL as i64)
+}
+
+// Opens the kernel stream and returns the stream number, or the negated PulseAudio error code.
+fn create(conn: usize, format: u64, channels: u64, map: u64, rate: u64, corked: bool) -> i64 {
+    let i: usize = free_slot()
+    if i >= MAX_PLAY {
+        return 0 as i64 - (paconst.ERR_TOOLARGE as i64)
+    }
+    let c: *mut paconn.Conn = paconn.at(conn)
+    let slot: i64 = paaudio.stream_open(rate, (*c).pid)
+    if slot < 0 {
+        return errno_to_pa(slot)
+    }
+    if table[i] == 0 as u64 {
+        table[i] = rt.heap_alloc(size_of[Play]())
+    }
+    rt.mem_set(table[i], 0 as u8, size_of[Play]())
+    let p: *mut Play = at(i)
+    (*p).used = true
+    (*p).conn = conn as u64
+    (*p).index = next_index
+    next_index = next_index +% 1
+    (*p).format = format
+    (*p).channels = channels
+    (*p).rate = rate
+    (*p).frame_bytes = paconv.frame_bytes(format, channels)
+    (*p).owner = (*c).pid
+    (*p).slot = slot as u64
+    (*p).capacity = paaudio.stream_space(slot as u64)
+    (*p).corked = corked
+    (*p).stage = rt.heap_alloc((pabuffer.STAGE_FRAMES * STEREO_BYTES) as usize)
+    rt.mem_copy((&(*p).map[0 as usize]) as u64, map, channels as usize)
+    paconn.broadcast(paconst.MASK_SINK_INPUT, paconst.EVENT_SINK_INPUT | paconst.EVENT_NEW, (*p).index)
+    return i as i64
+}
+
+fn release(i: usize) {
+    if !used(i) {
+        return
+    }
+    let p: *mut Play = at(i)
+    paaudio.stream_close((*p).slot)
+    rt.heap_free((*p).stage, (pabuffer.STAGE_FRAMES * STEREO_BYTES) as usize)
+    (*p).used = false
+    paconn.broadcast(paconst.MASK_SINK_INPUT, paconst.EVENT_SINK_INPUT | paconst.EVENT_REMOVE, (*p).index)
+}
+
+fn release_conn(conn: usize) {
+    var i: usize = 0
+    while i < MAX_PLAY {
+        if used(i) {
+            let p: *mut Play = at(i)
+            if (*p).conn == conn as u64 {
+                release(i)
+            }
+        }
+        i = i + 1
+    }
+}
+
+// Channel numbers are the table positions; a client may only address its own streams.
+fn find_channel(conn: usize, channel: u32) -> usize {
+    let i: usize = channel as usize
+    if !used(i) {
+        return MAX_PLAY
+    }
+    let p: *mut Play = at(i)
+    if (*p).conn != conn as u64 {
+        return MAX_PLAY
+    }
+    return i
+}
+
+fn find_index(index: u32) -> usize {
+    var i: usize = 0
+    while i < MAX_PLAY {
+        if used(i) {
+            let p: *mut Play = at(i)
+            if (*p).index == index {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return MAX_PLAY
+}
+
+fn set_name(i: usize, name: u64) {
+    let p: *mut Play = at(i)
+    var k: u64 = 0
+    while k + 1 < NAME_BYTES && *((name + k) as *mut u8) != 0 as u8 {
+        (*p).name[k as usize] = *((name + k) as *mut u8)
+        k = k + 1
+    }
+    (*p).name[k as usize] = 0 as u8
+}
+
+fn set_attr(i: usize, max_length: u64, target: u64, prebuf: u64, min_request: u64) {
+    let p: *mut Play = at(i)
+    var grant: pabuffer.Grant = pabuffer.Grant { max_frames: 0 as u64, target: 0 as u64, prebuf: 0 as u64, min_request: 0 as u64 }
+    pabuffer.negotiate((*p).rate, (*p).frame_bytes, max_length, target, prebuf, min_request, &grant)
+    (*p).max_frames = grant.max_frames
+    (*p).target = grant.target
+    (*p).prebuf = grant.prebuf
+    (*p).min_request = grant.min_request
+    (*p).prebuffering = grant.prebuf > 0
+}
+
+fn kernel_queued(i: usize) -> u64 {
+    let p: *mut Play = at(i)
+    let space: u64 = paaudio.stream_space((*p).slot)
+    if space >= (*p).capacity {
+        return 0 as u64
+    }
+    return (*p).capacity - space
+}
+
+fn queued(i: usize) -> u64 {
+    let p: *mut Play = at(i)
+    return (*p).count + kernel_queued(i)
+}
+
+fn playing(i: usize) -> bool {
+    let p: *mut Play = at(i)
+    return !(*p).corked && !(*p).prebuffering && !(*p).underrun
+}
+
+fn send_stream_event(i: usize, command: u32, offset: u64, with_offset: bool) {
+    let p: *mut Play = at(i)
+    pawrite.w_begin()
+    pawrite.w_u32(command)
+    pawrite.w_u32(paconst.NO_INDEX)
+    pawrite.w_u32(i as u32)
+    if with_offset {
+        pawrite.w_s64(offset)
+    }
+    paconn.send_control((*p).conn as usize)
+}
+
+// Appends one converted frame to the staging ring, dropping what exceeds the buffer the client was granted.
+fn stage_frame(i: usize, src: u64) {
+    let p: *mut Play = at(i)
+    (*p).written = (*p).written + 1
+    (*p).outstanding = (*p).outstanding - 1
+    if (*p).count >= (*p).max_frames {
+        if !(*p).overflowed {
+            (*p).overflowed = true
+            send_stream_event(i, paconst.CMD_OVERFLOW, 0 as u64, false)
+        }
+        return
+    }
+    (*p).overflowed = false
+    let at_frame: u64 = ((*p).head + (*p).count) % pabuffer.STAGE_FRAMES
+    paconv.to_stereo((*p).format, (*p).channels, (&(*p).map[0 as usize]) as u64, src,
+        (*p).stage + at_frame * STEREO_BYTES)
+    (*p).count = (*p).count + 1
+}
+
+// Audio bytes of one stream, in arbitrary pieces; a frame split between two pieces waits in `carry`.
+fn data(i: usize, ptr: u64, n: u64) {
+    let p: *mut Play = at(i)
+    let fb: u64 = (*p).frame_bytes
+    var k: u64 = 0
+    while (*p).carry_n > 0 && k < n {
+        (*p).carry[(*p).carry_n as usize] = *((ptr + k) as *mut u8)
+        (*p).carry_n = (*p).carry_n + 1
+        k = k + 1
+        if (*p).carry_n == fb {
+            stage_frame(i, (&(*p).carry[0 as usize]) as u64)
+            (*p).carry_n = 0 as u64
+        }
+    }
+    while k + fb <= n {
+        stage_frame(i, ptr + k)
+        k = k + fb
+    }
+    while k < n && (*p).carry_n < MAX_FRAME_BYTES {
+        (*p).carry[(*p).carry_n as usize] = *((ptr + k) as *mut u8)
+        (*p).carry_n = (*p).carry_n + 1
+        k = k + 1
+    }
+}
+
+// Moves staged frames into the kernel until the queue there reaches the target latency.
+fn push(i: usize) {
+    let p: *mut Play = at(i)
+    var in_kernel: u64 = kernel_queued(i)
+    while (*p).count > 0 && in_kernel < (*p).target {
+        var n: u64 = (*p).target - in_kernel
+        if n > (*p).count {
+            n = (*p).count
+        }
+        if n > pabuffer.STAGE_FRAMES - (*p).head {
+            n = pabuffer.STAGE_FRAMES - (*p).head
+        }
+        let got: i64 = paaudio.stream_send((*p).slot, (*p).stage + (*p).head * STEREO_BYTES, n)
+        if got <= 0 {
+            return
+        }
+        (*p).head = ((*p).head + got as u64) % pabuffer.STAGE_FRAMES
+        (*p).count = (*p).count - got as u64
+        in_kernel = in_kernel + got as u64
+        if !(*p).started {
+            (*p).started = true
+            (*p).underrun = false
+            send_stream_event(i, paconst.CMD_STARTED, 0 as u64, false)
+        }
+    }
+}
+
+fn request_more(i: usize, have: u64) {
+    let p: *mut Play = at(i)
+    let missing: i64 = (*p).target as i64 - have as i64 - (*p).outstanding
+    // While prebuffering nothing drains, so even a request below the minimum has to go out.
+    if missing <= 0 || (missing < (*p).min_request as i64 && !(*p).prebuffering) {
+        return
+    }
+    let n: u64 = missing as u64
+    (*p).outstanding = (*p).outstanding + missing
+    pawrite.w_begin()
+    pawrite.w_u32(paconst.CMD_REQUEST)
+    pawrite.w_u32(paconst.NO_INDEX)
+    pawrite.w_u32(i as u32)
+    pawrite.w_u32((n * (*p).frame_bytes) as u32)
+    paconn.send_control((*p).conn as usize)
+}
+
+fn detect_underrun(i: usize, in_kernel: u64) {
+    let p: *mut Play = at(i)
+    if (*p).count > 0 || in_kernel > DRAIN_TAIL_FRAMES || (*p).written == 0 {
+        return
+    }
+    if (*p).corked || (*p).draining || (*p).underrun || !(*p).started {
+        return
+    }
+    (*p).underrun = true
+    (*p).started = false
+    (*p).prebuffering = (*p).prebuf > 0
+    send_stream_event(i, paconst.CMD_UNDERFLOW, (*p).written * (*p).frame_bytes, true)
+}
+
+fn pump(i: usize) {
+    let p: *mut Play = at(i)
+    if (*p).prebuffering && ((*p).count >= (*p).prebuf || (*p).draining) {
+        (*p).prebuffering = false
+    }
+    if !(*p).corked && !(*p).prebuffering {
+        push(i)
+    }
+    let in_kernel: u64 = kernel_queued(i)
+    detect_underrun(i, in_kernel)
+    if (*p).draining && (*p).count == 0 && in_kernel <= DRAIN_TAIL_FRAMES {
+        (*p).draining = false
+        paconn.ack((*p).conn as usize, (*p).drain_tag)
+    }
+    request_more(i, (*p).count + in_kernel)
+}
+
+fn pump_all() {
+    var i: usize = 0
+    while i < MAX_PLAY {
+        if used(i) {
+            pump(i)
+        }
+        i = i + 1
+    }
+}
+
+// True while some stream needs the short poll timeout; idle or corked streams wake the server by socket.
+fn busy() -> bool {
+    var i: usize = 0
+    while i < MAX_PLAY {
+        if used(i) {
+            let p: *mut Play = at(i)
+            if (*p).draining || (!(*p).corked && ((*p).count > 0 || ((*p).started && !(*p).underrun))) {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Drops staged and kernel-queued audio. The kernel can only discard by closing, so the stream is reopened with
+// the volume and mute the user may have changed in the mixer.
+fn flush_data(i: usize) {
+    let p: *mut Play = at(i)
+    (*p).head = 0 as u64
+    (*p).count = 0 as u64
+    (*p).carry_n = 0 as u64
+    (*p).started = false
+    (*p).prebuffering = (*p).prebuf > 0
+    let volume: u64 = paaudio.stream_volume((*p).slot)
+    let muted: bool = paaudio.stream_muted((*p).slot)
+    paaudio.stream_close((*p).slot)
+    let slot: i64 = paaudio.stream_open((*p).rate, (*p).owner)
+    if slot < 0 {
+        release(i)
+        return
+    }
+    (*p).slot = slot as u64
+    paaudio.set_stream_volume((*p).slot, volume)
+    paaudio.set_stream_muted((*p).slot, muted)
+}
+
+fn trigger(i: usize) {
+    let p: *mut Play = at(i)
+    (*p).prebuffering = false
+}
+
+fn prebuffer_again(i: usize) {
+    let p: *mut Play = at(i)
+    (*p).prebuffering = (*p).prebuf > 0
+}
+
+fn cork(i: usize, on: bool) {
+    let p: *mut Play = at(i)
+    (*p).corked = on
+}
+
+// The reply is sent by pump() once the last frame left the kernel.
+fn drain(i: usize, tag: u32) {
+    let p: *mut Play = at(i)
+    (*p).draining = true
+    (*p).drain_tag = tag
+}
