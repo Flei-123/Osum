@@ -51,7 +51,8 @@ def normalize(stage):
 def link_old_paths(stage):
     """Debian linker scripts (libc.so) and compiler search paths keep naming the pre-usr-merge directory."""
     for old, new in MOVES:
-        if os.path.isdir(os.path.join(stage, new)):
+        # A tree that takes a second set of packages is normalized again, so an existing link stays.
+        if os.path.isdir(os.path.join(stage, new)) and not os.path.islink(os.path.join(stage, old)):
             path = os.path.join(stage, old)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             os.symlink(os.path.relpath(new, os.path.dirname(old)), path)

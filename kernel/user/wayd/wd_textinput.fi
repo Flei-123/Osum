@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// zwp_text_input_v3: enter/leave follow the keyboard focus. The system has no input method (the on-screen keyboard
+// types scan codes), so nothing is ever composed: the state requests are accepted, preedit/commit_string/done never sent.
+profile kernel
+
+import wlproto
+import wl_input
+import wl_data
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+
+export { on_manager, on_text_input, emit, client_gone }
+
+// An enter and a leave per object must still fit behind what the round has queued already.
+const EMIT_RESERVE: u64 = 256
+
+// Clients without a text input are skipped, so their object table is not walked every round.
+static mut s_bound: [u8; 16] = [0 as u8; 16]
+
+fn client_gone(c: u64) {
+    s_bound[c as usize] = 0 as u8
+}
+
+fn on_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZWP_TEXT_INPUT_MANAGER_V3_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if wd_objtab.obj_new(c, wd_wire.rd32(argp), wlproto.IF_ZWP_TEXT_INPUT_V3) >= wd_state.MAX_OBJ {
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    s_bound[c as usize] = 1 as u8
+}
+
+fn on_text_input(c: u64, id: u64, op: u64) {
+    if op == wlproto.RQ_ZWP_TEXT_INPUT_V3_DESTROY {
+        wd_objtab.obj_drop(c, id)
+    }
+}
+
+fn send_surface(c: u64, id: u64, event: u64, surface: u64) {
+    let p: u64 = wd_wire.ev_begin(c, id, event)
+    wd_wire.ev_arg(c, p, 0, surface)
+    wd_wire.ev_end(c, p, 1)
+}
+
+// O_A = the surface this object was told it is on, 0 = none.
+fn follow(c: u64, id: u64, focused: u64) {
+    let entered: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+    if entered == focused {
+        return
+    }
+    if entered != 0 && wd_objtab.obj_iface(c, entered) == wlproto.IF_WL_SURFACE {
+        send_surface(c, id, wlproto.EV_ZWP_TEXT_INPUT_V3_LEAVE, entered)
+    }
+    if focused != 0 {
+        send_surface(c, id, wlproto.EV_ZWP_TEXT_INPUT_V3_ENTER, focused)
+    }
+    wd_objtab.obj_set(c, id, wd_state.O_A, focused)
+}
+
+// Once per round and client.
+fn emit(c: u64) {
+    if s_bound[c as usize] == 0 || wd_state.c_outlen[c as usize] + EMIT_RESERVE > wd_state.OUT_CAP {
+        return
+    }
+    var focused: u64 = 0
+    if !wl_data.locked() {
+        focused = wl_input.focused_surface(c)
+    }
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        let id: u64 = wd_state.objs[(b + wd_state.O_ID) as usize]
+        if id != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_ZWP_TEXT_INPUT_V3 {
+            follow(c, id, focused)
+        }
+        i = i + 1
+    }
+}

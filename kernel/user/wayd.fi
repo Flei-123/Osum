@@ -19,34 +19,18 @@ import wayd.wd_netio
 import wayd.wd_dmabuf
 import wayd.wd_seat
 import wayd.wd_dispatch
+import wayd.wd_listen
+import wayd.wd_x11
+import wayd.wd_present
+import wayd.wd_primary
+import wayd.wd_textinput
+import wayd.wd_idleinhibit
 
 export { u_start }
 
 static mut c_nextid: [u64; 16] = [0 as u64; 16]
 
 static mut n_conn: u64 = 0
-
-static mut sa: [u8; 112] = [0 as u8; 112]
-
-fn set_sockpath(p: u64) -> u64 {
-    sa[0 as usize] = 1
-    sa[1 as usize] = 0
-    var n: u64 = 0
-    while n < 100 {
-        let ch: u64 = (__mmio_read8((p + n) as *mut u8)) as u64
-        if ch == 0 {
-            n = 100
-        } else {
-            sa[(2 + n) as usize] = ch as u8
-            n = n + 1
-        }
-    }
-    var l: u64 = 0
-    while l < 100 && sa[(2 + l) as usize] != 0 {
-        l = l + 1
-    }
-    return 2 + l + 1
-}
 
 static mut deflt: [u8; 15] = "/tmp/wayland-0\0"
 
@@ -66,6 +50,7 @@ fn num_from(p: u64) -> u64 {
 }
 
 static mut pfds: [u64; 24] = [0 as u64; 24]
+const POLLIN: u64 = 1
 
 fn client_has_win(c: u64) -> bool {
     var o: u64 = 0
@@ -83,6 +68,12 @@ fn client_has_win(c: u64) -> bool {
 fn idle_wait(ls: u64) {
     var n: u64 = 1
     pfds[0 as usize] = ls | (1 << 32)
+    // The X11 entry sits at index 1 so its readiness can be read back after the poll.
+    let x11: u64 = wd_x11.poll_fd()
+    if x11 != 0 {
+        pfds[1 as usize] = x11 | (1 << 32)
+        n = 2
+    }
     var busy: bool = wl_data.busy()
     var c: u64 = 0
     while c < wd_state.MAX_CLIENTS {
@@ -107,6 +98,9 @@ fn idle_wait(ls: u64) {
         tmo = frame_wait
     }
     ulib.sys(wd_sysno.SYS_POLL, (&pfds[0 as usize]) as u64, n, tmo)
+    if x11 != 0 && ((pfds[1 as usize] >> 48) & POLLIN) != 0 {
+        wd_x11.launch(clockapi.ticks())
+    }
 }
 
 fn u_start(args: u64) -> u64 {
@@ -158,22 +152,16 @@ fn u_start(args: u64) -> u64 {
         }
     }
     if !geerbt {
-        ulib.sys(wd_sysno.SYS_UNLINK, path, 0, 0)
-        let alen: u64 = set_sockpath(path)
-        ls = ulib.sys(wd_sysno.SYS_SOCKET, wd_sysno.AF_UNIX, wd_sysno.SOCK_STREAM, 0)
-        if ls > 0xFFFFFFFFFFFF0000 {
-            lineout.add_text((&s_fail[0 as usize]) as u64)
+        ls = wd_listen.open(path, wd_state.MAX_CLIENTS)
+        if ls == wd_listen.E_SOCKET || ls == wd_listen.E_BIND {
+            var why: u64 = (&s_fail[0 as usize]) as u64
+            if ls == wd_listen.E_BIND {
+                why = (&s_bindf[0 as usize]) as u64
+            }
+            lineout.add_text(why)
             lineout.end_line()
             return 1
         }
-        let br: u64 = kcall.sys4(wd_sysno.SYS_BIND, ls,
-            (&sa[0 as usize]) as u64, alen, 0)
-        if br > 0xFFFFFFFFFFFF0000 {
-            lineout.add_text((&s_bindf[0 as usize]) as u64)
-            lineout.end_line()
-            return 1
-        }
-        ulib.sys(wd_sysno.SYS_LISTEN, ls, wd_state.MAX_CLIENTS, 0)
     }
     let lfl: u64 = ulib.sys(wd_sysno.SYS_FCNTL, ls, wd_sysno.F_GETFL, 0)
     ulib.sys(wd_sysno.SYS_FCNTL, ls, wd_sysno.F_SETFL, lfl | wd_sysno.O_NONBLOCK)
@@ -188,6 +176,7 @@ fn u_start(args: u64) -> u64 {
     }
     wl_data.init_bridge()
     wl_input.layout_changed()
+    wd_x11.start(args, path)
 
     var n: u64 = 0
     var limit: u64 = runden
@@ -217,6 +206,7 @@ fn u_start(args: u64) -> u64 {
                 wl_input.client_init(slot)
                 wl_data.client_init(slot)
                 wl_frame.client_init(slot)
+                wd_primary.client_init(slot)
                 wd_state.fdq_n[slot as usize] = 0
                 wd_state.c_title[(slot * 32) as usize] = 0 as u8
                 wd_state.c_appid[(slot * 24) as usize] = 0 as u8
@@ -238,7 +228,7 @@ fn u_start(args: u64) -> u64 {
 
         wd_seat.pump_input()
         wl_data.tick()
-        wd_surface.release_frame_callbacks()
+        wd_present.release_due()
         if wl_input.layout_changed() {
             var kc: u64 = 0
             while kc < wd_state.MAX_CLIENTS {
@@ -265,12 +255,16 @@ fn u_start(args: u64) -> u64 {
                         wd_state.c_outlen[c as usize] = wl_data.emit(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
                         wd_state.c_outlen[c as usize] = wl_dnd.emit(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
                     }
+                    wd_primary.emit(c)
+                    wd_textinput.emit(c)
                     wd_netio.flush_out(c)
                 }
             }
             c = c + 1
         }
         wd_seat.data_sync()
+        wd_x11.reap(clockapi.ticks())
+        wd_idleinhibit.tick(clockapi.ticks())
         if geerbt {
             var open: u64 = 0
             var q: u64 = 0

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// zwp_idle_inhibit_v1: while a surface with an inhibitor is on screen, the session's idle clock is kept fresh, so
+// neither the screen lock (idlelock) nor standby (powerd) comes. Nothing to undo when wayd or a client dies.
+profile kernel
+
+import ulib
+import wlproto
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_subtree
+import wayd.wd_present
+
+export { on_manager, on_inhibitor, tick }
+
+const SYS_LOCK: u64 = 1870
+const LOCK_OP_ACTIVITY: u64 = 14
+// 100 Hz ticks: the shortest idle limit anyone can set is seconds, so once a second is enough.
+const POKE_TICKS: u64 = 100
+
+static mut s_next_tick: u64 = 0
+
+fn on_manager(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZWP_IDLE_INHIBIT_MANAGER_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    let nid: u64 = wd_wire.rd32(argp)
+    let surface: u64 = wd_wire.rd32(argp + 4)
+    if wd_objtab.obj_iface(c, surface) != wlproto.IF_WL_SURFACE || wd_objtab.obj_new(c, nid, wlproto.IF_ZWP_IDLE_INHIBITOR_V1) >= wd_state.MAX_OBJ {
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    wd_objtab.obj_set(c, nid, wd_state.O_A, surface)
+}
+
+// The only request is destroy.
+fn on_inhibitor(c: u64, id: u64) {
+    wd_objtab.obj_drop(c, id)
+}
+
+// A surface without a window shows nothing, and a minimised one is not being watched.
+fn on_screen(c: u64, surface: u64) -> bool {
+    return wd_objtab.obj_iface(c, surface) == wlproto.IF_WL_SURFACE && wd_subtree.root_window(c, surface) != 0
+        && !wd_present.surface_hidden(c, surface)
+}
+
+fn client_inhibits(c: u64) -> bool {
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0
+            && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_ZWP_IDLE_INHIBITOR_V1
+            && on_screen(c, wd_state.objs[(b + wd_state.O_A) as usize]) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn tick(now: u64) {
+    if now < s_next_tick {
+        return
+    }
+    s_next_tick = now + POKE_TICKS
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 && client_inhibits(c) {
+            let _kept: u64 = ulib.sys(SYS_LOCK, LOCK_OP_ACTIVITY, 0, 0)
+            return
+        }
+        c = c + 1
+    }
+}

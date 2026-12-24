@@ -3,7 +3,7 @@ profile kernel
 
 import libc.clockapi
 
-export { SLOTS, STATE_READY, STATE_HELD, client_init, request, commit, drop_surface, open_gate, wait_ms, take_due, due_time, state_at, surface_at, set_hold }
+export { SLOTS, STATE_READY, STATE_HELD, KIND_DONE, KIND_FEEDBACK, client_init, request, commit, drop_surface, take_feedback, open_gate, wait_ms, take_due, taken_kind, due_time, shown_ms, refresh_ns, state_at, surface_at, set_hold }
 
 const MAX_CLIENTS: u64 = 16
 const SLOTS: u64 = 16
@@ -11,6 +11,10 @@ const STATE_FREE: u64 = 0
 const STATE_WAIT_COMMIT: u64 = 1
 const STATE_READY: u64 = 2
 const STATE_HELD: u64 = 3
+// What the client is told when the frame is shown: wl_callback.done, or wp_presentation_feedback.presented.
+const KIND_DONE: u64 = 0
+const KIND_FEEDBACK: u64 = 1
+const NS_PER_MS: u64 = 1000000
 const MS_PER_TICK: u64 = 10
 // 60 Hz: the callbacks are the client's cue to render the next frame, a faster cue only makes it draw frames the
 // screen never shows. (wayd has no vblank event; the window server presents at its own pace.)
@@ -19,6 +23,8 @@ const FRAME_INTERVAL_MS: u64 = 16
 static mut cb_id: [u64; 256] = [0 as u64; 256]
 static mut cb_surface: [u64; 256] = [0 as u64; 256]
 static mut cb_state: [u64; 256] = [0 as u64; 256]
+static mut cb_kind: [u64; 256] = [0 as u64; 256]
+static mut last_kind: u64 = 0
 static mut last_release_ms: u64 = 0
 
 fn client_init(c: u64) {
@@ -29,13 +35,14 @@ fn client_init(c: u64) {
     }
 }
 
-fn request(c: u64, sid: u64, cb: u64) -> bool {
+fn request(c: u64, sid: u64, cb: u64, kind: u64) -> bool {
     var k: u64 = 0
     while k < SLOTS {
         let i: u64 = c * SLOTS + k
         if cb_state[i as usize] == STATE_FREE {
             cb_id[i as usize] = cb
             cb_surface[i as usize] = sid
+            cb_kind[i as usize] = kind
             cb_state[i as usize] = STATE_WAIT_COMMIT
             return true
         }
@@ -64,6 +71,21 @@ fn drop_surface(c: u64, sid: u64) {
         }
         k = k + 1
     }
+}
+
+// Removes one pending feedback of a surface and returns its id (0 = none left): a surface that goes away has to
+// answer them with `discarded` before drop_surface forgets the rest.
+fn take_feedback(c: u64, sid: u64) -> u64 {
+    var k: u64 = 0
+    while k < SLOTS {
+        let i: u64 = c * SLOTS + k
+        if cb_state[i as usize] != STATE_FREE && cb_surface[i as usize] == sid && cb_kind[i as usize] == KIND_FEEDBACK {
+            cb_state[i as usize] = STATE_FREE
+            return cb_id[i as usize]
+        }
+        k = k + 1
+    }
+    return 0
 }
 
 // A committed request: waiting for the gate (READY) or for its window to show again (HELD).
@@ -131,11 +153,26 @@ fn take_due(c: u64) -> u64 {
         let i: u64 = c * SLOTS + k
         if cb_state[i as usize] == STATE_READY {
             cb_state[i as usize] = STATE_FREE
+            last_kind = cb_kind[i as usize]
             return cb_id[i as usize]
         }
         k = k + 1
     }
     return 0
+}
+
+// The kind of the request take_due returned last.
+fn taken_kind() -> u64 {
+    return last_kind
+}
+
+// Monotonic time of the last release, the moment presentation feedback reports.
+fn shown_ms() -> u64 {
+    return last_release_ms
+}
+
+fn refresh_ns() -> u64 {
+    return FRAME_INTERVAL_MS * NS_PER_MS
 }
 
 fn due_time() -> u64 {

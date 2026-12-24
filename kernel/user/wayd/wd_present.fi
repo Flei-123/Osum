@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Telling clients their frame is on screen: wl_surface.frame callbacks and wp_presentation feedback. Both wait in
+// wl_frame.fi for the same gate; only the answer differs.
+profile kernel
+
+import ulib
+import wlproto
+import wl_frame
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_subtree
+
+export { on_presentation, on_bound, release_due, send_frame_done, discard_surface, surface_hidden }
+
+// Linux CLOCK_MONOTONIC, the clock the timestamps of `presented` come from.
+const CLOCK_MONOTONIC: u64 = 1
+const MS_PER_S: u64 = 1000
+const NS_PER_MS: u64 = 1000000
+
+static mut shown_count: u64 = 0
+
+fn on_bound(c: u64, id: u64) {
+    let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_WP_PRESENTATION_CLOCK_ID)
+    wd_wire.ev_arg(c, p, 0, CLOCK_MONOTONIC)
+    wd_wire.ev_end(c, p, 1)
+}
+
+fn on_presentation(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WP_PRESENTATION_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    let sid: u64 = wd_wire.rd32(argp)
+    let fb: u64 = wd_wire.rd32(argp + 4)
+    if wd_objtab.obj_iface(c, sid) != wlproto.IF_WL_SURFACE {
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    if !wl_frame.request(c, sid, fb, wl_frame.KIND_FEEDBACK) {
+        send_discarded(c, fb)
+    }
+}
+
+fn send_frame_done(c: u64, cb: u64) {
+    let p: u64 = wd_wire.ev_begin(c, cb, 0)
+    wd_wire.ev_arg(c, p, 0, wl_frame.due_time())
+    wd_wire.ev_end(c, p, 1)
+    wd_errors.send_delete_id(c, cb)
+}
+
+fn send_discarded(c: u64, fb: u64) {
+    let p: u64 = wd_wire.ev_begin(c, fb, wlproto.EV_WP_PRESENTATION_FEEDBACK_DISCARDED)
+    wd_wire.ev_end(c, p, 0)
+    wd_errors.send_delete_id(c, fb)
+}
+
+fn send_presented(c: u64, fb: u64) {
+    let output: u64 = wd_state.c_output[c as usize]
+    if output != 0 {
+        let ps: u64 = wd_wire.ev_begin(c, fb, wlproto.EV_WP_PRESENTATION_FEEDBACK_SYNC_OUTPUT)
+        wd_wire.ev_arg(c, ps, 0, output)
+        wd_wire.ev_end(c, ps, 1)
+    }
+    let ms: u64 = wl_frame.shown_ms()
+    shown_count = shown_count + 1
+    let p: u64 = wd_wire.ev_begin(c, fb, wlproto.EV_WP_PRESENTATION_FEEDBACK_PRESENTED)
+    wd_wire.ev_arg(c, p, 0, (ms / MS_PER_S) >> 32)
+    wd_wire.ev_arg(c, p, 1, (ms / MS_PER_S) & 0xFFFFFFFF)
+    wd_wire.ev_arg(c, p, 2, (ms % MS_PER_S) * NS_PER_MS)
+    wd_wire.ev_arg(c, p, 3, wl_frame.refresh_ns())
+    wd_wire.ev_arg(c, p, 4, shown_count >> 32)
+    wd_wire.ev_arg(c, p, 5, shown_count & 0xFFFFFFFF)
+    // No flags: wayd has no vblank event, so none of vsync / hardware clock / zero copy may be claimed.
+    wd_wire.ev_arg(c, p, 6, 0)
+    wd_wire.ev_end(c, p, 7)
+    wd_errors.send_delete_id(c, fb)
+}
+
+fn discard_surface(c: u64, sid: u64) {
+    var fb: u64 = wl_frame.take_feedback(c, sid)
+    while fb != 0 {
+        send_discarded(c, fb)
+        fb = wl_frame.take_feedback(c, sid)
+    }
+}
+
+// A surface is hidden when the window it belongs to is minimized or peeked; one without a window yet is not.
+fn surface_hidden(c: u64, sid: u64) -> bool {
+    let win: u64 = wd_subtree.root_window(c, sid)
+    if win == 0 {
+        return false
+    }
+    return ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_HIDDEN, 0) == 1
+}
+
+fn hold_hidden(c: u64) {
+    var k: u64 = 0
+    while k < wl_frame.SLOTS {
+        let state: u64 = wl_frame.state_at(c, k)
+        if state == wl_frame.STATE_READY || state == wl_frame.STATE_HELD {
+            wl_frame.set_hold(c, k, surface_hidden(c, wl_frame.surface_at(c, k)))
+        }
+        k = k + 1
+    }
+}
+
+fn release_client(c: u64) {
+    hold_hidden(c)
+    var id: u64 = wl_frame.take_due(c)
+    while id != 0 {
+        if wl_frame.taken_kind() == wl_frame.KIND_FEEDBACK {
+            send_presented(c, id)
+        } else {
+            send_frame_done(c, id)
+        }
+        id = wl_frame.take_due(c)
+    }
+}
+
+fn release_due() {
+    if !wl_frame.open_gate() {
+        return
+    }
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 {
+            release_client(c)
+        }
+        c = c + 1
+    }
+}

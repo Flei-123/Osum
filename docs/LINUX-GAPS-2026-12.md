@@ -63,7 +63,7 @@ is not latched at signal delivery (`sched/ptimer.fi`), a descriptor table is sti
 | evdev `/dev/input/event*`, hidraw, uinput | done in QEMU (gate `devmodel`), not run on a laptop; no force feedback | gamepads, SDL, Steam Input, remote control tools |
 | `/dev/snd` (the PulseAudio socket exists: `/bin/pulsed`, r2097) | no ALSA device; ALSA programs need the `alsa-pulse` plugin | programs that open the hardware directly |
 | Secret Service and screen-sharing portals (buses, FileChooser, OpenURI, Settings and Notifications are served since r2094, `kernel/user/portal`) | absent | saved passwords (r2108), screen sharing |
-| X11 | absent | Steam, many commercial and older apps |
+| X11 (served since r2095 through `xwayland-satellite`, package `runtime-x11`, gate `tools/x11`; software rendering only) | no GLX acceleration | 3D X11 programs and games |
 | GPU: dma-buf, syncobj, Mesa on i915 | i915 port builds, never ran on hardware | 3D, Blender, games, video decoding |
 | Page cache + dentry cache in the kernel, sleeping file system lock | absent (`L_FS` spins) | everything under disk load (r445, r202) |
 | ELF32 + 32-bit libraries, `/dev/ntsync` | compat segment only | 32-bit Windows and Steam games; ntsync is speed, not function |
@@ -71,14 +71,14 @@ is not latched at signal delivery (`sched/ptimer.fi`), a descriptor table is sti
 | FUSE, `/dev/net/tun`, `/dev/kvm`, loop | absent | AppImage (mounts itself), sshfs, VPN clients, Android emulator, VMs |
 | `clone3`, `rseq`, `io_uring`, `userfaultfd`, landlock, bpf | ENOSYS | programs fall back today: low priority |
 
-Wayland: compositor, shm, seat, output, xdg-shell, subcompositor, data device, viewporter, decoration, cursor-shape, dmabuf and
-text-input v1 are served. Missing for common toolkits: fractional-scale, xdg-activation, primary selection, text-input v3, presentation
-time, pointer constraints and relative pointer (r865), idle inhibit, xdg-output.
+Wayland: compositor, shm, seat, output, xdg-shell, subcompositor, data device, viewporter, decoration, cursor-shape, dmabuf,
+text-input v1 and, since r2098, xdg-output, fractional-scale, presentation time, xdg-activation, primary selection, text-input v3
+(focus only: there is no input method) and idle inhibit (gate `wayproto`). Missing: pointer constraints and relative pointer (r865).
 
 ## 4. Short cuts that hold
 
-- X11 without writing an X window manager: `xwayland-satellite` needs only xdg-shell, viewporter and the core interfaces from the
-  compositor, all of which `wayd` has. It is a normal Wayland client.
+- X11 without writing an X window manager: `xwayland-satellite` is a normal Wayland client. Measured with 0.8.3: besides
+  xdg-shell, viewporter and the core interfaces it needs `wl_output` version 4, it panics without the output's name.
 - Syscall count is not the bottleneck: Loupe (arXiv 2309.15996) needed 148 syscalls for 116 applications.
 - D-Bus: ship the reference daemon plus a portal backend that talks to `dialogd`/`orientbus` instead of a new implementation.
 

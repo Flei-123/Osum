@@ -44,7 +44,7 @@ import libc.clockapi
 
 export {
     busy, client_init, client_gone, on_manager, on_device, on_source, on_offer, emit, tick, init_bridge,
-    nq_count, nq_client, nq_id, nq_iface, nq_clear,
+    nq_push, nq_count, nq_client, nq_id, nq_iface, nq_clear, server_id, queue_send, locked,
     fm_count, fm_client, fm_ptr, fm_len, fm_fd, fm_clear,
     sel_kind, n_sets, n_receives, n_mirrors, n_offers, n_lazy_offers, n_lazy_fills,
     find_src, src_id, src_mime_count, src_mime, src_mime_len, src_actions, src_refuse, dev_of, offer_new, NO_SLOT,
@@ -215,16 +215,17 @@ fn fm_clear() {
     fm_n = 0
 }
 
-// The message `send(mime, fd)` for source `sid` of client `c`, queued with its descriptor. If the queue is full the descriptor is
-// closed (the reader sees an end of file: an empty paste, never a hang).
-fn fm_send(c: u64, sid: u64, mime: u64, mlen: u64, fd: u64) {
+// The message `send(mime, fd)` (event `op` of source `sid` of client `c`), queued with its descriptor; also used by the
+// primary selection. If the queue is full the descriptor is closed (the reader sees an end of file: an empty paste,
+// never a hang).
+fn queue_send(c: u64, sid: u64, op: u64, mime: u64, mlen: u64, fd: u64) {
     if fm_n >= 4 {
         wl_fd.close_fd(fd)
         return
     }
     let i: u64 = fm_n
     let base: u64 = (&fm_buf[(i * 128) as usize]) as u64
-    wl_msg.begin(base, 0, sid, wlproto.EV_WL_DATA_SOURCE_SEND)
+    wl_msg.begin(base, 0, sid, op)
     wl_msg.text(mime, mlen)
     fm_l[i as usize] = wl_msg.end()
     fm_c[i as usize] = c
@@ -492,7 +493,7 @@ fn begin_fetch(c: u64, si: u64) -> bool {
     xi_gen[x as usize] = sel_gen
     xi_len[x as usize] = 0
     xi_t0[x as usize] = clockapi.ticks()
-    fm_send(c, sr_id[si as usize], mime_ptr(si, m), sr_mlen[(si * MM + m) as usize], wfd)
+    queue_send(c, sr_id[si as usize], wlproto.EV_WL_DATA_SOURCE_SEND, mime_ptr(si, m), sr_mlen[(si * MM + m) as usize], wfd)
     return true
 }
 
@@ -502,7 +503,7 @@ fn begin_png_fetch(c: u64, si: u64, m: u64) {
     if wfd == 0 {
         return
     }
-    fm_send(c, sr_id[si as usize], mime_ptr(si, m), sr_mlen[(si * MM + m) as usize], wfd)
+    queue_send(c, sr_id[si as usize], wlproto.EV_WL_DATA_SOURCE_SEND, mime_ptr(si, m), sr_mlen[(si * MM + m) as usize], wfd)
 }
 
 fn offer_lazy(c: u64, si: u64) {
@@ -594,9 +595,15 @@ fn dev_of(c: u64) -> u64 {
 }
 
 // A new wl_data_offer object of client c that serves the transfer of source si (a drag onto a surface of c).
+// The one allocator of server side object ids (offers of both selections).
+fn server_id(c: u64) -> u64 {
+    let id: u64 = next_off[c as usize]
+    next_off[c as usize] = id + 1
+    return id
+}
+
 fn offer_new(c: u64, si: u64) -> u64 {
-    let oid: u64 = next_off[c as usize]
-    next_off[c as usize] = oid + 1
+    let oid: u64 = server_id(c)
     let slot: u64 = c * MO + (of_rr[c as usize] % MO)
     of_rr[c as usize] = of_rr[c as usize] + 1
     nq_push(c, oid, wlproto.IF_WL_DATA_OFFER)
@@ -695,7 +702,7 @@ fn on_offer(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
         var m: u64 = 0
         while m < sr_nm[si as usize] {
             if same_mime(argp + 4, n, mime_ptr(si, m), sr_mlen[(si * MM + m) as usize]) {
-                fm_send(of_sc[oi as usize], sr_id[si as usize], mime_ptr(si, m), n, fd)
+                queue_send(of_sc[oi as usize], sr_id[si as usize], wlproto.EV_WL_DATA_SOURCE_SEND, mime_ptr(si, m), n, fd)
                 return
             }
             m = m + 1
@@ -998,8 +1005,7 @@ fn emit(c: u64, buf: u64, len: u64) -> u64 {
         return l
     }
     // a new offer object (server side ids count up from 0xFF000000)
-    let oid: u64 = next_off[c as usize]
-    next_off[c as usize] = oid + 1
+    let oid: u64 = server_id(c)
     let slot: u64 = c * MO + (of_rr[c as usize] % MO)
     of_rr[c as usize] = of_rr[c as usize] + 1
     nq_push(c, oid, wlproto.IF_WL_DATA_OFFER)
