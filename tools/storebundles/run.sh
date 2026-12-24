@@ -72,5 +72,7 @@ grep -q "$APP unchanged" "$WORK/dry-same.txt" && ok "unchanged content is skippe
 FEED_ROOT=$WORK/stale bash tools/store/publish-bundles.sh --dry "$APP" > "$WORK/dry-stale.txt" 2>&1
 grep -q "$APP $VERSION .* built" "$WORK/dry-stale.txt" && ok "stale content is packaged with version $VERSION" || { bad "stale content not packaged"; cat "$WORK/dry-stale.txt"; }
 
+. tools/storebundles/splitfeed.sh
+
 echo "STOREBUNDLES: $pass passed, $fail failed"
 [ "$fail" = 0 ]

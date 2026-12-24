@@ -31,15 +31,21 @@ read -r NAME VERSION <<< "$(package_meta "$NEW")"
 
 STAND=$(mktemp -d)
 trap 'rm -rf "$STAND"' EXIT
-# Same-name packages are dropped so the old version cannot win over the new one.
+# Same-name packages and their parts are dropped so the old version cannot win over the new one.
 for f in "$CURRENT"/*.opk "$CURRENT"/$PART_GLOB; do
     [ -f "$f" ] || continue
     case "$f" in
         *.opk) read -r other _ <<< "$(package_meta "$f")"; [ "$other" != "$NAME" ] || continue ;;
+        */"$NAME".tar.part*) continue ;;
     esac
     ln -s "$(readlink -f "$f")" "$STAND/$(basename "$f")"
 done
 ln -s "$(readlink -f "$NEW")" "$STAND/$NAME-$VERSION.opk"
+# A split package brings its parts from next to the .opk.
+PARTS=$(python3 -I tools/store/pkgmeta.py "$NEW" --parts "$(dirname "$NEW")") || fail "parts of $NAME are incomplete"
+for part in $PARTS; do
+    ln -s "$(readlink -f "$part")" "$STAND/$(basename "$part")"
+done
 
 BACKUP=$BACKUP_ROOT/live-backup-$(date +%Y%m%d-%H%M%S)-$NAME-feed
 mkdir -p "$BACKUP"
