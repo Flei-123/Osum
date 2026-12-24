@@ -90,8 +90,10 @@ install_and_open() {
     mark; tapt "Installieren" || { bad "no 'Installieren' button"; return 1; }
     sleep 1; key ret; dlgyes "$dialogs"
     waitlog "done installiert" 150 && ok "installed through the Store window" || { bad "install did not finish"; return 1; }
+    # The text trace lags behind the pixels on a loaded host: wait for the label before clicking it.
+    waitt "Öffnen" 90 || { bad "no 'Öffnen' button"; return 1; }
     shot s3-installed
-    mark; tapt "Öffnen" || { bad "no 'Öffnen' button"; return 1; }
+    tapt "Öffnen"
     sleep 8; shot s4-app
     differs s3-installed s4-app && ok "'Öffnen' opens a window" || bad "no window after 'Öffnen'"
 }
@@ -103,7 +105,10 @@ use_and_remove() {
         || bad "the counter was not saved"
     key alt-f4; sleep 3
     local dialogs; dialogs=$(dlgn)
-    mark; tapt "Entfernen" || { bad "no 'Entfernen' button"; return 1; }
+    # The list row only offers 'Öffnen'; remove sits on the detail page (same keys as tools/store/run.sh).
+    mark; key ctrl-f down ret
+    waitt "Entfernen" 90 || { bad "no 'Entfernen' button"; return 1; }
+    mark; tapt "Entfernen"
     sleep 1; key ret; dlgyes "$dialogs"
     waitlog "done entfernt" 150 && ok "removed through the Store window" || bad "remove did not finish"
     next_snapshot
