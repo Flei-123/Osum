@@ -29,6 +29,7 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | finding | measured | consequence |
 |---|---|---|
 | No page cache behind writable `MAP_SHARED` file mappings | `read()` does not see a store, the mapping does not see a `write()`, and `munmap` writes the stale page back: the `write()` is LOST | data loss in databases and anything that mixes both; suspect for the wineserver seqlock assert (r862), not proven |
+
 Fixed since the measurement (r2091, `t_linuxdeep` holds them): `clone(CLONE_NEW*)` and `CLONE_FILES` outside a thread group
 are refused with EINVAL instead of faked, `CLONE_FS` shares cwd/root/umask, `CLONE_PIDFD` returns a pidfd, timerfd and POSIX
 timers run on the high resolution timer, `st_nlink` counts links, inotify names go up to 255 octets. Open: POSIX timer overrun
