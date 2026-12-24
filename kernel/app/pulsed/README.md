@@ -20,7 +20,8 @@ Entry point: `kernel/app/pulsed.fi` (socket, poll loop). Started by init (`SYSTE
 | `paspec.fi` | sample spec / format list of a request |
 | `paplay.fi`, `parec.fi` | playback and record streams |
 | `paconv.fi`, `pavol.fi` | sample format conversion, cubic volume mapping |
-| `pasys.fi` | system calls |
+| `paaudio.fi` | Osum audio calls (faked by the host test) |
+| `pasys.fi` | Linux system calls |
 
 Rules:
 - A stream is opened in the kernel with the client's pid (`SO_PEERCRED`): the client's `audio.play` / `mic`
@@ -28,4 +29,5 @@ Rules:
 - Not offered: shared-memory transport (never negotiated), upload/sample cache, modules, several devices,
   source volume, seeking inside the playback buffer (data is appended).
 
-Gate: `tools/pulse/run.sh`.
+Gates: `tools/pulse/host.sh` (server on the host with a fake mixer, real libpulse clients, seconds),
+`tools/pulse/run.sh` (OrientOS in QEMU, HDA capture).

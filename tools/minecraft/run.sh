@@ -20,7 +20,7 @@ python3 -I $HERE/fetch_mojang.py "$WD/mojang" || die "download from Mojang"
 rm -rf "$WD/root" "$WD/glibc" && mkdir -p "$WD/root/opt/probe/classes" "$WD/root/opt/probe/lc/java"
 tar -xzf "$ALPINE" -C "$WD/root" || die "alpine root"
 # built apart and laid over: the tree build prunes /var and friends, which the Alpine root needs
-python3 -I $HERE/glibc_tree.py "$WD/glibc" --cache "$CACHE" > "$OUT/tree.log" 2>&1 || die "glibc tree (see $OUT/tree.log)"
+python3 -I tools/foreignapps/runtime/tree.py "$WD/glibc" --seeds $HERE/gl-seeds.tsv --cache "$CACHE" > "$OUT/tree.log" 2>&1 || die "glibc tree (see $OUT/tree.log)"
 cp -a -n "$WD/glibc/." "$WD/root/" || die "glibc overlay"
 cp -a "$WD/mojang/jre" "$WD/mojang/libraries" "$WD/root/opt/probe/"
 CP=$(printf '%s:' "$WD"/mojang/libraries/*.jar)
