@@ -36,14 +36,14 @@ static void test_uname_match(void)
 static void test_limits(void)
 {
     char buf[128];
-    CHECK("ngroups_max", read_text("/proc/sys/kernel/ngroups_max", buf, sizeof buf) > 0 && atoi(buf) == 16, "buf=%s", buf);
-    CHECK("pipe_max_size", read_text("/proc/sys/fs/pipe-max-size", buf, sizeof buf) > 0 && atoi(buf) == 65536, "buf=%s", buf);
+    CHECK("ngroups_max", read_text("/proc/sys/kernel/ngroups_max", buf, sizeof buf) > 0 && atoi(buf) == 128, "buf=%s", buf);
+    CHECK("pipe_max_size", read_text("/proc/sys/fs/pipe-max-size", buf, sizeof buf) > 0 && atoi(buf) == 1048576, "buf=%s", buf);
     int fd = open("/proc/sys/fs/nr_open", O_RDONLY);
-    CHECK("nr_open_bounds_fd", fd >= 0 && read_text("/proc/sys/fs/nr_open", buf, sizeof buf) > 0 && atoi(buf) == 512, "buf=%s", buf);
+    CHECK("nr_open_bounds_fd", fd >= 0 && read_text("/proc/sys/fs/nr_open", buf, sizeof buf) > 0 && atoi(buf) == 4096, "buf=%s", buf);
     if (fd >= 0)
         close(fd);
     int a = 0, z = 0, m = 0;
-    CHECK("file_nr_format", read_text("/proc/sys/fs/file-nr", buf, sizeof buf) > 0 && sscanf(buf, "%d %d %d", &a, &z, &m) == 3 && a > 0 && m == 1024, "buf=%s", buf);
+    CHECK("file_nr_format", read_text("/proc/sys/fs/file-nr", buf, sizeof buf) > 0 && sscanf(buf, "%d %d %d", &a, &z, &m) == 3 && a > 0 && m == 65536, "buf=%s", buf);
     CHECK("port_range", read_text("/proc/sys/net/ipv4/ip_local_port_range", buf, sizeof buf) > 0 && sscanf(buf, "%d %d", &a, &z) == 2 && a == 40000 && z == 44095, "buf=%s", buf);
 }
 
