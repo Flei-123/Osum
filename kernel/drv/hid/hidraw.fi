@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// /dev/hidraw*: report descriptor and raw input reports of the generic HID devices on USB, one ring per open
+// descriptor. The USB driver attaches, feeds and detaches; user memory is not touched here (sys/sysinput.fi).
+profile kernel
+
+import sync.irqlock
+import lib.kstate
+import mm.mmframe
+import sched.sched
+
+export {
+    MAX_DEV, REPORT_MAX,
+    attach, detach, detach_range, feed, live, gen, serial, owner_of, vendor, product, is_pad, desc, desc_len,
+    open, close, pending, take, gone, client_dev
+}
+
+const MAX_DEV: u64 = 16
+const MAX_CLIENT: u64 = 16
+const REPORT_MAX: u64 = 64 // a full-speed interrupt packet
+const SLOT_BYTES: u64 = 72 // length word + REPORT_MAX
+const SLOTS: u64 = 56      // one 4 KB frame
+
+static mut d_live: [u64; 16] = [0 as u64; 16]
+static mut d_gen: [u64; 16] = [0 as u64; 16]
+static mut d_serial: [u64; 16] = [0 as u64; 16]
+static mut d_owner: [u64; 16] = [0 as u64; 16]
+static mut d_vendor: [u64; 16] = [0 as u64; 16]
+static mut d_product: [u64; 16] = [0 as u64; 16]
+static mut d_pad: [u64; 16] = [0 as u64; 16]
+static mut d_desc: [u64; 16] = [0 as u64; 16]
+static mut d_desc_len: [u64; 16] = [0 as u64; 16]
+static mut c_dev: [u64; 16] = [0 as u64; 16]
+static mut c_gen: [u64; 16] = [0 as u64; 16]
+static mut c_ring: [u64; 16] = [0 as u64; 16]
+static mut c_head: [u64; 16] = [0 as u64; 16]
+static mut c_tail: [u64; 16] = [0 as u64; 16]
+static mut lock_word: u64 = 0
+static mut serial_next: u64 = 0
+
+// Device numbers are 1-based (hidraw0 is 1); 0 means "no device".
+fn live(d: u64) -> bool {
+    return d != 0 && d <= MAX_DEV && d_live[(d - 1) as usize] != 0
+}
+
+fn gen(d: u64) -> u64 {
+    return d_gen[(d - 1) as usize]
+}
+
+fn serial(d: u64) -> u64 {
+    return d_serial[(d - 1) as usize]
+}
+
+fn owner_of(d: u64) -> u64 {
+    return d_owner[(d - 1) as usize]
+}
+
+fn vendor(d: u64) -> u64 {
+    return d_vendor[(d - 1) as usize]
+}
+
+fn product(d: u64) -> u64 {
+    return d_product[(d - 1) as usize]
+}
+
+fn is_pad(d: u64) -> bool {
+    return live(d) && d_pad[(d - 1) as usize] != 0
+}
+
+fn desc(d: u64) -> u64 {
+    return d_desc[(d - 1) as usize]
+}
+
+fn desc_len(d: u64) -> u64 {
+    return d_desc_len[(d - 1) as usize]
+}
+
+fn find(owner: u64) -> u64 {
+    var d: u64 = 1
+    while d <= MAX_DEV {
+        if d_live[(d - 1) as usize] != 0 && d_owner[(d - 1) as usize] == owner {
+            return d
+        }
+        d = d + 1
+    }
+    return 0
+}
+
+fn detach(owner: u64) {
+    let d: u64 = find(owner)
+    if d != 0 {
+        d_live[(d - 1) as usize] = 0
+    }
+}
+
+fn detach_range(first: u64, count: u64) {
+    var k: u64 = first
+    while k < first + count {
+        detach(k)
+        k = k + 1
+    }
+}
+
+// `owner` names the USB table entry; `desc_at` stays valid as long as the device is attached.
+fn attach(owner: u64, desc_at: u64, n: u64, vid: u64, pid: u64, pad: bool) {
+    detach(owner)
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
+    var d: u64 = 1
+    while d <= MAX_DEV && d_live[(d - 1) as usize] != 0 {
+        d = d + 1
+    }
+    if d <= MAX_DEV {
+        let i: usize = (d - 1) as usize
+        d_gen[i] = d_gen[i] + 1
+        d_serial[i] = serial_next + 1
+        serial_next = serial_next + 1
+        d_owner[i] = owner
+        d_desc[i] = desc_at
+        d_desc_len[i] = n
+        d_vendor[i] = vid
+        d_product[i] = pid
+        d_pad[i] = 0
+        if pad {
+            d_pad[i] = 1
+        }
+        d_live[i] = 1
+    }
+    irqlock.leave_word((&lock_word) as u64, flags)
+}
+
+fn copy(to: u64, from: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        kstate.set8(to + i, kstate.get8(from + i) as u8)
+        i = i + 1
+    }
+}
+
+// A full ring drops the oldest report, as hidraw does for a slow reader.
+fn push(i: usize, report: u64, n: u64) {
+    if c_tail[i] - c_head[i] >= SLOTS {
+        c_head[i] = c_head[i] + 1
+    }
+    let p: u64 = c_ring[i] + (c_tail[i] % SLOTS) * SLOT_BYTES
+    __mmio_write64(p as *mut u64, n)
+    copy(p + 8, report, n)
+    c_tail[i] = c_tail[i] + 1
+}
+
+fn feed(state: u64, owner: u64, report: u64, len: u64) {
+    let d: u64 = find(owner)
+    if d == 0 || len == 0 {
+        return
+    }
+    var n: u64 = len
+    if n > REPORT_MAX {
+        n = REPORT_MAX
+    }
+    var woke: bool = false
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
+    var c: u64 = 0
+    while c < MAX_CLIENT {
+        let i: usize = c as usize
+        if c_ring[i] != 0 && c_dev[i] == d && c_gen[i] == gen(d) {
+            push(i, report, n)
+            woke = true
+        }
+        c = c + 1
+    }
+    irqlock.leave_word((&lock_word) as u64, flags)
+    if woke {
+        sched.poll_kick(state)
+    }
+}
+
+fn client_ok(c: u64) -> bool {
+    return c != 0 && c <= MAX_CLIENT && c_ring[(c - 1) as usize] != 0
+}
+
+fn client_dev(c: u64) -> u64 {
+    if !client_ok(c) {
+        return 0
+    }
+    return c_dev[(c - 1) as usize]
+}
+
+fn gone(c: u64) -> bool {
+    let d: u64 = client_dev(c)
+    return !live(d) || gen(d) != c_gen[(c - 1) as usize]
+}
+
+fn open(state: u64, d: u64) -> u64 {
+    if !live(d) {
+        return 0
+    }
+    let frame: u64 = mmframe.frame_alloc(state)
+    if frame == 0 {
+        return 0
+    }
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
+    var c: u64 = 1
+    while c <= MAX_CLIENT && c_ring[(c - 1) as usize] != 0 {
+        c = c + 1
+    }
+    if c <= MAX_CLIENT {
+        let i: usize = (c - 1) as usize
+        c_ring[i] = frame
+        c_dev[i] = d
+        c_gen[i] = gen(d)
+        c_head[i] = 0
+        c_tail[i] = 0
+    }
+    irqlock.leave_word((&lock_word) as u64, flags)
+    if c > MAX_CLIENT {
+        mmframe.frame_free(state, mmframe.phys(frame))
+        return 0
+    }
+    return c
+}
+
+fn close(state: u64, c: u64) {
+    if !client_ok(c) {
+        return
+    }
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
+    let frame: u64 = c_ring[(c - 1) as usize]
+    c_ring[(c - 1) as usize] = 0
+    irqlock.leave_word((&lock_word) as u64, flags)
+    mmframe.frame_free(state, mmframe.phys(frame))
+}
+
+fn pending(c: u64) -> bool {
+    return client_ok(c) && c_head[(c - 1) as usize] != c_tail[(c - 1) as usize]
+}
+
+// Copies the oldest report into `out` (REPORT_MAX bytes) and drops it; returns its length, 0 when there is none.
+fn take(c: u64, out: u64) -> u64 {
+    if !client_ok(c) {
+        return 0
+    }
+    let flags: u64 = irqlock.enter_word((&lock_word) as u64)
+    let i: usize = (c - 1) as usize
+    var n: u64 = 0
+    if c_head[i] != c_tail[i] {
+        let p: u64 = c_ring[i] + (c_head[i] % SLOTS) * SLOT_BYTES
+        n = __mmio_read64(p as *mut u64)
+        copy(out, p + 8, n)
+        c_head[i] = c_head[i] + 1
+    }
+    irqlock.leave_word((&lock_word) as u64, flags)
+    return n
+}

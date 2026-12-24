@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys.sysinput
 import sys.fdscope
 import gfx.gfx
 import lib.kstate
@@ -305,7 +306,7 @@ fn fill_stat(state: u64, ino: u64) -> bool {
     statsane.check(state, ino, uid, gid, size)
     *((s + ST_DEV) as *mut u64) = 1
     *((s + ST_INO) as *mut u64) = ino
-    *((s + ST_NLINK) as *mut u64) = 1
+    *((s + ST_NLINK) as *mut u64) = fs.inode_nlink(state, ino)
     *((s + ST_MODE) as *mut u32) = mode as u32
     *((s + ST_UID) as *mut u32) = statsane.id32(state, uid) as u32
     *((s + ST_GID) as *mut u32) = statsane.id32(state, gid) as u32
@@ -692,6 +693,9 @@ fn do_fstat(state: u64, me: u64, fd: u64, out: u64) -> u64 {
     }
     if kind == file.K_V4L {
         *((s + ST_RDEV) as *mut u64) = devvideo.rdev(devvideo.D_VIDEO0)
+    }
+    if kind == file.K_EVDEV || kind == file.K_UINPUT {
+        *((s + ST_RDEV) as *mut u64) = sysinput.rdev(state, of)
     }
     if kind == file.K_FB {
         *((s + ST_SIZE) as *mut u64) = gfx.fb_bytes(state)
@@ -1823,11 +1827,12 @@ fn do_statfs_path(state: u64, me: u64, name: u64, out: u64) -> u64 {
         return len
     }
     if !devfs.is_shm_tree(buf) {
+        let m: u64 = vfs.mount_for(state, buf)
         let ino: u64 = sysuser.ino_of_path(state, me, name)
         if errno.is_error(ino) {
             return ino
         }
-        return do_statfs(state, me, out)
+        return do_statfs(state, me, out, m)
     }
     if !perm.walk(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
@@ -1854,7 +1859,12 @@ fn do_fstatfs(state: u64, me: u64, fd: u64, out: u64) -> u64 {
     if file.open_kind(state, of) == file.K_SHM {
         return do_statfs_tmpfs(state, me, out)
     }
-    return do_statfs(state, me, out)
+    var m: u64 = vfs.MAX_MNT
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_VFILE || kind == file.K_VDIR {
+        m = file.open_mnt(state, of)
+    }
+    return do_statfs(state, me, out, m)
 }
 
 fn do_statfs_tmpfs(state: u64, me: u64, out: u64) -> u64 {
@@ -1881,7 +1891,7 @@ fn do_statfs_tmpfs(state: u64, me: u64, out: u64) -> u64 {
     return 0
 }
 
-fn do_statfs(state: u64, me: u64, out: u64) -> u64 {
+fn do_statfs(state: u64, me: u64, out: u64, m: u64) -> u64 {
     if !procfault.user_ok(state, me, out, 120) {
         return sysuser.neg(errno.E_FAULT)
     }
@@ -1892,9 +1902,16 @@ fn do_statfs(state: u64, me: u64, out: u64) -> u64 {
         }
         k = k + 1
     }
-    let total: u64 = fs.total_blocks(state)
-    let free: u64 = fs.free_blocks(state)
-    if !sysuser.put64(state, me, out, 0x3353464F)
+    var magic: u64 = 0x3353464F
+    var total: u64 = fs.total_blocks(state)
+    var free: u64 = fs.free_blocks(state)
+    let pseudo: u64 = vfs.pseudo_magic(state, m)
+    if pseudo != 0 {
+        magic = pseudo
+        total = 0
+        free = 0
+    }
+    if !sysuser.put64(state, me, out, magic)
         || !sysuser.put64(state, me, out + 8, 4096)
         || !sysuser.put64(state, me, out + 16, total)
         || !sysuser.put64(state, me, out + 24, free)

@@ -22,6 +22,7 @@
 // there is less than REPLY_MAX room, instead of cutting a reply in half).
 profile kernel
 
+import sync.irqlock
 import lib.kstate
 import mm.mmframe
 import net.inet
@@ -33,11 +34,21 @@ import net.netdev
 export {
     nl_new, nl_pid, nl_set_pid, nl_pending, nl_head_len, nl_head_ptr, nl_pop, nl_request,
     NLMSG_ERROR, NLMSG_DONE, NLM_F_MULTI, NLM_F_DUMP, RTM_GETLINK, RTM_GETADDR, RTM_GETROUTE,
-    AF_NETLINK, NETLINK_ROUTE, E_NOBUFS, DATA, CAP, REPLY_MAX
+    AF_NETLINK, NETLINK_ROUTE, E_NOBUFS, DATA, CAP, REPLY_MAX,
+    NETLINK_KOBJECT_UEVENT, IF_INDEX, nl_protocol, nl_set_groups, nl_set_passcred, nl_passcred, nl_head_group, nl_publish, nl_take_overrun
 }
 
 const AF_NETLINK: u64 = 16
 const NETLINK_ROUTE: u64 = 0
+const NETLINK_KOBJECT_UEVENT: u64 = 15
+
+// Frame header words behind the queue indices and the port id.
+const H_PROTOCOL: u64 = 24
+const H_GROUPS: u64 = 32
+const H_PASSCRED: u64 = 40
+const H_OVERRUN: u64 = 48
+// A record header is the length (low half) and the multicast group it came from (high half).
+const LEN_MASK: u64 = 0xFFFFFFFF
 
 const NLMSG_NOOP: u64 = 1
 const NLMSG_ERROR: u64 = 2
@@ -126,12 +137,13 @@ fn zero_frame(p: u64) {
 // ================================================================== the socket
 
 // A new netlink socket: the open file, with its frame. `flags` carries only O_NONBLOCK (2048) of what the caller passed.
-fn nl_new(state: u64, flags: u64) -> u64 {
+fn nl_new(state: u64, flags: u64, protocol: u64) -> u64 {
     let fr: u64 = mmframe.frame_alloc(state)
     if fr == 0 {
         return file.MAX_OPEN
     }
     zero_frame(fr)
+    regio.write64(fr + H_PROTOCOL, protocol)
     let of: u64 = file.open_alloc(state, file.K_NETLINK, 0, 2 | (flags & 2048))
     if of >= file.MAX_OPEN {
         mmframe.frame_free(state, fr)
@@ -158,7 +170,7 @@ fn nl_head_len(fr: u64) -> u64 {
     if !nl_pending(fr) {
         return 0
     }
-    return regio.read64(fr + DATA + regio.read64(fr))
+    return regio.read64(fr + DATA + regio.read64(fr)) & LEN_MASK
 }
 
 // Address of the first octet of the first datagram.
@@ -168,14 +180,86 @@ fn nl_head_ptr(fr: u64) -> u64 {
 
 // Drop the first datagram.
 fn nl_pop(fr: u64) {
-    if !nl_pending(fr) {
-        return
+    let flags: u64 = irqlock.enter_word((&queue_lock) as u64)
+    if nl_pending(fr) {
+        let n: u64 = nl_head_len(fr)
+        regio.write64(fr, regio.read64(fr) + 8 + ((n + 7) & 0xFFFFFFF8))
+        if regio.read64(fr) == regio.read64(fr + 8) {
+            regio.write64(fr, 0)
+            regio.write64(fr + 8, 0)
+        }
     }
-    let n: u64 = regio.read64(fr + DATA + regio.read64(fr))
-    regio.write64(fr, regio.read64(fr) + 8 + ((n + 7) & 0xFFFFFFF8))
+    irqlock.leave_word((&queue_lock) as u64, flags)
+}
+
+// Multicast delivery comes from other tasks than the reader, so queue index changes are locked.
+static mut queue_lock: u64 = 0
+
+fn nl_protocol(fr: u64) -> u64 {
+    return regio.read64(fr + H_PROTOCOL)
+}
+
+fn nl_set_groups(fr: u64, groups: u64) {
+    regio.write64(fr + H_GROUPS, groups)
+}
+
+fn nl_set_passcred(fr: u64, on: u64) {
+    regio.write64(fr + H_PASSCRED, on)
+}
+
+fn nl_passcred(fr: u64) -> bool {
+    return regio.read64(fr + H_PASSCRED) != 0
+}
+
+// The group of the first datagram (0 = unicast reply of the kernel).
+fn nl_head_group(fr: u64) -> u64 {
+    if !nl_pending(fr) {
+        return 0
+    }
+    return regio.read64(fr + DATA + regio.read64(fr)) >> 32
+}
+
+// True once after datagrams were lost: recv() then answers ENOBUFS.
+fn nl_take_overrun(fr: u64) -> bool {
+    if regio.read64(fr + H_OVERRUN) == 0 {
+        return false
+    }
+    regio.write64(fr + H_OVERRUN, 0)
+    return true
+}
+
+fn enqueue(fr: u64, group: u64, src: u64, len: u64) {
+    let flags: u64 = irqlock.enter_word((&queue_lock) as u64)
     if regio.read64(fr) == regio.read64(fr + 8) {
         regio.write64(fr, 0)
         regio.write64(fr + 8, 0)
+    }
+    let w: u64 = regio.read64(fr + 8)
+    if w + 8 + ((len + 7) & 0xFFFFFFF8) > CAP {
+        regio.write64(fr + H_OVERRUN, 1)
+    } else {
+        var i: u64 = 0
+        while i < len {
+            regio.write8(fr + DATA + w + 8 + i, regio.read8(src + i))
+            i = i + 1
+        }
+        regio.write64(fr + DATA + w, len | (group << 32))
+        regio.write64(fr + 8, w + 8 + ((len + 7) & 0xFFFFFFF8))
+    }
+    irqlock.leave_word((&queue_lock) as u64, flags)
+}
+
+// A kernel object event for every uevent socket that joined `group`.
+fn nl_publish(state: u64, group: u64, src: u64, len: u64) {
+    var of: u64 = 0
+    while of < file.MAX_OPEN {
+        if file.open_kind(state, of) == file.K_NETLINK {
+            let fr: u64 = file.open_off(state, of)
+            if fr != 0 && nl_protocol(fr) == NETLINK_KOBJECT_UEVENT && (regio.read64(fr + H_GROUPS) & group) != 0 {
+                enqueue(fr, group, src, len)
+            }
+        }
+        of = of + 1
     }
 }
 

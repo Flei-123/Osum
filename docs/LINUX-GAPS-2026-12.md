@@ -8,7 +8,7 @@ bash tools/unterbau/run.sh` repeats it. Older inventories (`LINUX-SYSCALL-VS-LIN
 ## Score
 
 Of 378 behaviours that work on the reference host, 195 work here (51.6 %). The number weights a rare `/sys` file like a mount,
-so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 311 of 364 probed answer.
+so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 311 of 364 probed answer. After r2091: 200 of 378 (52.9 %).
 
 | area | works | of |
 |---|---|---|
@@ -19,7 +19,7 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | futex, scheduler, timers | 8 | 13 |
 | files, inotify | 8 | 20 |
 | memory mapping | 6 | 16 |
-| paths under /sys | 13 | 49 |
+| paths under /sys (re-measured 24.12. after the device model, r2096) | 28 | 49 |
 | table limits | 5 | 23 |
 | namespaces, clone, mount | 2 | 29 |
 | syscalls 457-471 | 0 | 14 |
@@ -29,12 +29,11 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 | finding | measured | consequence |
 |---|---|---|
 | No page cache behind writable `MAP_SHARED` file mappings | `read()` does not see a store, the mapping does not see a `write()`, and `munmap` writes the stale page back: the `write()` is LOST | data loss in databases and anything that mixes both; suspect for the wineserver seqlock assert (r862), not proven |
-| `clone(CLONE_NEW*)` succeeds without a namespace | all seven kinds; a `CLONE_NEWUTS` child renamed the real host | a sandbox believes it is isolated; must be EPERM/EINVAL until it is real |
-| `clone(CLONE_FS)` / `CLONE_FILES` without `CLONE_VM` ignored | cwd and descriptors not shared | Chromium zygote helper (r1991) |
-| `CLONE_PIDFD` ignored | pidfd stays -1, no error | process supervisors |
-| timerfd and POSIX timers run on the 100 Hz tick | 4 ms period: 100 periods take 992 ms (Linux 400 ms); 1 ms POSIX timer fires after 10.3 ms | frame pacing, audio, games; `nanosleep`/`poll`/futex are already exact to about 0.1 ms |
-| `st_nlink` stays 1 after `link()` | nlink=1 | tar, rsync, git, package managers |
-| inotify name cut to 15 characters | `a-long-file-nam` | file watchers open the wrong name |
+
+Fixed since the measurement (r2091, `t_linuxdeep` holds them): `clone(CLONE_NEW*)` and `CLONE_FILES` outside a thread group
+are refused with EINVAL instead of faked, `CLONE_FS` shares cwd/root/umask, `CLONE_PIDFD` returns a pidfd, timerfd and POSIX
+timers run on the high resolution timer, `st_nlink` counts links, inotify names go up to 255 octets. Open: POSIX timer overrun
+is not latched at signal delivery (`sched/ptimer.fi`), a descriptor table is still not shared between processes.
 
 ## 2. Hard table limits
 
@@ -60,8 +59,8 @@ so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 31
 |---|---|---|
 | Namespaces (user, mount, pid, net, ipc, uts) + bind/tmpfs/devpts/overlay mounts, uid_map | absent, `unshare` = EPERM | bubblewrap, so Flatpak, Steam (pressure-vessel) and the Chromium sandbox; Docker |
 | cgroup v2 + bridge/veth/netfilter | absent | Docker, Podman, systemd |
-| Device model: sysfs classes, uevent netlink, `/run/udev` | only `/sys/class/net` and drm | libudev users: PipeWire, SDL, libinput, Mesa device lookup |
-| evdev `/dev/input/event*`, hidraw, uinput | absent, also on both laptops | gamepads, SDL, Steam Input, remote control tools |
+| Device model: sysfs classes, uevent netlink, `/run/udev` | done (`kernel/devmodel`, gate `devmodel`); no `/dev/bus/usb`, no `/dev/disk/by-*`, no udev rules | libusb needs `/dev/bus/usb`; installers need `by-uuid` |
+| evdev `/dev/input/event*`, hidraw, uinput | done in QEMU (gate `devmodel`), not run on a laptop; no force feedback | gamepads, SDL, Steam Input, remote control tools |
 | `/dev/snd` (the PulseAudio socket exists: `/bin/pulsed`, r2097) | no ALSA device; ALSA programs need the `alsa-pulse` plugin | programs that open the hardware directly |
 | Secret Service and screen-sharing portals (buses, FileChooser, OpenURI, Settings and Notifications are served since r2094, `kernel/user/portal`) | absent | saved passwords (r2108), screen sharing |
 | X11 | absent | Steam, many commercial and older apps |
@@ -85,7 +84,7 @@ time, pointer constraints and relative pointer (r865), idle inhibit, xdg-output.
 
 ## 5. Order
 
-1. Section 1, everything except the page cache (small, independent).
+1. Section 1, everything except the page cache (done, r2091).
 2. Page cache with coherent mappings, together with the sleeping `L_FS` (one owner: same code).
 3. Tables of section 2 as growing pools.
 4. D-Bus + portals, PulseAudio-protocol sound, xwayland-satellite (user space, can run in parallel).

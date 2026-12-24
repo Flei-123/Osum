@@ -2,6 +2,7 @@
 
 import lib.kstate
 import lib.kstate.ksproc
+import sched.hrt
 import sched.sched
 import sched.signal
 import sched.taskconst
@@ -9,7 +10,7 @@ import sched.taskslot
 
 export {
     TIMERS_MAX, NOTIFY_SIGNAL, NOTIFY_NONE, NOTIFY_THREAD, NOTIFY_THREAD_ID,
-    create, destroy, owned, arm, remaining, interval_of, overrun_of, tick
+    create, destroy, owned, clock_of, arm, remaining, interval_of, overrun_of, tick
 }
 
 const TIMERS_MAX: u64 = 32
@@ -24,6 +25,7 @@ static mut t_pid: [u64; 32] = [0 as u64; 32]
 static mut t_notify: [u64; 32] = [0 as u64; 32]
 static mut t_signo: [u64; 32] = [0 as u64; 32]
 static mut t_target: [u64; 32] = [0 as u64; 32]
+static mut t_clock: [u64; 32] = [0 as u64; 32]
 static mut t_next: [u64; 32] = [0 as u64; 32]
 static mut t_interval: [u64; 32] = [0 as u64; 32]
 static mut t_overrun: [u64; 32] = [0 as u64; 32]
@@ -40,7 +42,7 @@ fn free_slot() -> u64 {
     return TIMERS_MAX
 }
 
-fn create(pid: u64, notify: u64, signo: u64, target: u64) -> u64 {
+fn create(pid: u64, notify: u64, signo: u64, target: u64, clock: u64) -> u64 {
     let slot: u64 = free_slot()
     if slot >= TIMERS_MAX {
         return TIMERS_MAX
@@ -53,6 +55,7 @@ fn create(pid: u64, notify: u64, signo: u64, target: u64) -> u64 {
     t_notify[s] = notify
     t_signo[s] = signo
     t_target[s] = target
+    t_clock[s] = clock
     t_live[s] = 1
     live_count = live_count + 1
     return slot
@@ -71,12 +74,20 @@ fn destroy(slot: u64) {
     live_count = live_count - 1
 }
 
-fn arm(slot: u64, first: u64, interval: u64) {
+fn clock_of(slot: u64) -> u64 {
+    return t_clock[slot as usize]
+}
+
+// `first` is a monotonic instant (0 = disarm), both are nanoseconds.
+fn arm(state: u64, slot: u64, first: u64, interval: u64) {
     let s: usize = slot as usize
     t_next[s] = 0
     t_interval[s] = interval
     t_overrun[s] = 0
     t_next[s] = first
+    let irq: u64 = sched.irq_save()
+    hrt.timer_arm(state, first)
+    sched.irq_restore(irq)
 }
 
 fn remaining(slot: u64, now: u64) -> u64 {
@@ -130,11 +141,12 @@ fn fire(state: u64, slot: u64, now: u64) {
     notify(state, slot)
 }
 
-fn tick(state: u64) {
+// Called from the timer interrupt (ktimer): fire what is due and arm the hrt deadline for the rest. True = some fired.
+fn tick(state: u64, now: u64) -> bool {
     if live_count == 0 {
-        return
+        return false
     }
-    let now: u64 = kstate.get(state, ksproc.TICKS)
+    var fired: bool = false
     var i: u64 = 0
     while i < TIMERS_MAX {
         if t_live[i as usize] != 0 {
@@ -144,9 +156,12 @@ fn tick(state: u64) {
                 let nx: u64 = t_next[i as usize]
                 if nx != 0 && nx <= now {
                     fire(state, i, now)
+                    fired = true
                 }
+                hrt.timer_arm(state, t_next[i as usize])
             }
         }
         i = i + 1
     }
+    return fired
 }

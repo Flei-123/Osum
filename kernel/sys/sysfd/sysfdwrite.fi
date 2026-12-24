@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys.sysinput
 import lib.errno
 import fs.fanotify
 import sys.fdscope
@@ -133,6 +134,9 @@ fn write_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
     }
     if kind == file.K_SHM {
         return sysfdclose.shm_io(state, me, of, buf, len, true)
+    }
+    if file.is_input_kind(kind) {
+        return sysinput.write(state, me, of, buf, len)
     }
     if sysfdev.ev_kind(kind) {
         return sysfdev.ev_write(state, me, of, buf, len)
@@ -327,7 +331,7 @@ fn nl_wait(state: u64, me: u64, of: u64, flags: u64) -> u64 {
 }
 
 // The sockaddr_nl of the kernel (pid 0, no groups) into the caller's memory, cut to `room` octets.
-fn nl_name_out(state: u64, me: u64, addr: u64, room: u64, pid: u64) -> bool {
+fn nl_name_out(state: u64, me: u64, addr: u64, room: u64, pid: u64, group: u64) -> bool {
     let bo: u64 = sysuser.blockb(state)
     var i: u64 = 0
     while i < sysconst.NL_SA_BYTES {
@@ -339,6 +343,7 @@ fn nl_name_out(state: u64, me: u64, addr: u64, room: u64, pid: u64) -> bool {
     kstate.set8(bo + 5, ((pid >> 8) & 0xFF) as u8)
     kstate.set8(bo + 6, ((pid >> 16) & 0xFF) as u8)
     kstate.set8(bo + 7, ((pid >> 24) & 0xFF) as u8)
+    kstate.set8(bo + 8, (group & 0xFF) as u8)
     var n: u64 = sysconst.NL_SA_BYTES
     if room < n {
         n = room
@@ -356,6 +361,9 @@ fn nl_recv_of(state: u64, me: u64, of: u64, buf: u64, want: u64, flags: u64, add
         return w
     }
     let fr: u64 = file.open_off(state, of)
+    if netlink.nl_take_overrun(fr) {
+        return sysuser.neg(netlink.E_NOBUFS)
+    }
     let rl: u64 = netlink.nl_head_len(fr)
     var n: u64 = rl
     if want < n {
@@ -374,7 +382,7 @@ fn nl_recv_of(state: u64, me: u64, of: u64, buf: u64, want: u64, flags: u64, add
             }
             room = sysuser.get32(state, me, lenp)
         }
-        if !nl_name_out(state, me, addr, room, 0) {
+        if !nl_name_out(state, me, addr, room, 0, netlink.nl_head_group(fr)) {
             return sysuser.neg(errno.E_FAULT)
         }
         if lenp != 0 {

@@ -17,6 +17,7 @@ import sys.sysconst
 import mm.mmlock
 import sys.sysuser
 import sched.taskconst
+import sched.time
 import fs.unixsock
 import sys.sysfd.sysfdbase
 import sys.sysfd.sysfdctx
@@ -160,7 +161,7 @@ fn ev_take(state: u64, me: u64, of: u64, kind: u64, buf: u64, len: u64) -> u64 {
         return 8
     }
     if kind == file.K_TIMER {
-        let v: u64 = evfd.tfd_take(state, of, kstate.get(state, ksproc.TICKS))
+        let v: u64 = evfd.tfd_take(state, of, time.mono_ns(state))
         if v == 0 {
             return 0
         }
@@ -250,14 +251,8 @@ fn ev_read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
         if signal.interrupted(state, me) {
             return sysuser.neg(errno.E_INTR)
         }
-        var wake: u64 = taskconst.POLL_FOREVER
-        if kind == file.K_TIMER {
-            let nx: u64 = evfd.tfd_next(state, of, kstate.get(state, ksproc.TICKS))
-            if nx != 0 {
-                wake = nx
-            }
-        }
-        sched.poll_sleep(state, seen, wake)
+        // a timerfd expiry is announced by the timer scan (evfd.tick), which kicks the pollers
+        sched.poll_sleep(state, seen, taskconst.POLL_FOREVER)
     }
     return sysuser.neg(errno.E_AGAIN)
 }
@@ -292,6 +287,10 @@ fn ev_write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
 
 // Hand the kernel copy of a request to the answering code. `ret` is what the call returns on success.
 fn nl_run(state: u64, me: u64, of: u64, kb: u64, total: u64) -> u64 {
+    // the kernel is the only sender on a uevent socket
+    if netlink.nl_protocol(file.open_off(state, of)) != netlink.NETLINK_ROUTE {
+        return sysuser.neg(errno.E_PERM)
+    }
     let r: u64 = netlink.nl_request(state, file.open_off(state, of), kb, total, perm.is_root(state, me))
     if r != 0 {
         return sysuser.neg(r)

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What a device looks like: routes to the subsystem modules and writes the common parts (uevent file, dev file,
+// udev database entry, property list of an event). Output goes into the current devtext buffer.
+profile kernel
+
+import devmodel.devtext
+import devmodel.devreg
+import devmodel.devattr_bus
+import devmodel.devattr_class
+import devmodel.devattr_input
+import devmodel.devattr_hid
+
+export { populate, file, uevent_props, udev_props, tagged, tag_props, database }
+
+static mut p_major: [u8; 6] = "MAJOR\0"
+static mut p_minor: [u8; 6] = "MINOR\0"
+static mut p_devname: [u8; 8] = "DEVNAME\0"
+static mut p_tags: [u8; 5] = "TAGS\0"
+static mut v_tags: [u8; 15] = ":seat:uaccess:\0"
+static mut p_current: [u8; 13] = "CURRENT_TAGS\0"
+static mut v_db_init: [u8; 3] = "I:\0"
+static mut v_db_prop: [u8; 3] = "E:\0"
+static mut v_db_seat: [u8; 7] = "G:seat\0"
+static mut v_db_access: [u8; 10] = "G:uaccess\0"
+static mut v_db_qseat: [u8; 7] = "Q:seat\0"
+static mut v_db_qaccess: [u8; 10] = "Q:uaccess\0"
+static mut v_db_version: [u8; 4] = "V:1\0"
+
+const FILE_UEVENT: u64 = 1
+const FILE_DEV: u64 = 2
+
+fn populate(state: u64, d: u64) {
+    let s: u64 = devreg.subsys(d)
+    if s == devreg.SUB_HID {
+        devattr_hid.populate(d)
+    } else if devreg.is_bus(s) {
+        devattr_bus.populate(state, d)
+    } else if s == devreg.SUB_INPUT {
+        devattr_input.populate(d)
+    } else {
+        devattr_class.populate(d)
+    }
+}
+
+// The lines of the sysfs `uevent` file, which are also the base properties of an event.
+fn uevent_props(state: u64, d: u64) {
+    if devreg.major(d) != 0 {
+        devtext.prop_num((&p_major[0]) as u64, devreg.major(d))
+        devtext.prop_num((&p_minor[0]) as u64, devreg.minor(d))
+        devtext.prop((&p_devname[0]) as u64, devreg.devname_of(d))
+    }
+    let s: u64 = devreg.subsys(d)
+    if s == devreg.SUB_HID {
+        devattr_hid.props(d)
+    } else if devreg.is_bus(s) {
+        devattr_bus.props(state, d)
+    } else if s == devreg.SUB_INPUT {
+        devattr_input.props(d)
+    } else {
+        devattr_class.props(d)
+    }
+}
+
+// Properties udevd would add on top (here the kernel knows them itself).
+fn udev_props(d: u64) {
+    if devreg.subsys(d) == devreg.SUB_INPUT {
+        devattr_input.udev_props(d)
+    }
+}
+
+// A joystick belongs to the person at the seat (udev `uaccess`).
+fn tagged(d: u64) -> bool {
+    return devreg.subsys(d) == devreg.SUB_INPUT && devattr_input.joystick(d)
+}
+
+fn tag_props() {
+    devtext.prop((&p_tags[0]) as u64, (&v_tags[0]) as u64)
+    devtext.prop((&p_current[0]) as u64, (&v_tags[0]) as u64)
+}
+
+fn tag_line(s: u64) {
+    devtext.put(s)
+    devtext.eol()
+}
+
+// /run/udev/data/<id>
+fn database(d: u64) {
+    devtext.put((&v_db_init[0]) as u64)
+    devtext.num(d)
+    devtext.eol()
+    devtext.set_prefix((&v_db_prop[0]) as u64)
+    udev_props(d)
+    devtext.set_prefix(0)
+    if tagged(d) {
+        tag_line((&v_db_seat[0]) as u64)
+        tag_line((&v_db_access[0]) as u64)
+        tag_line((&v_db_qseat[0]) as u64)
+        tag_line((&v_db_qaccess[0]) as u64)
+    }
+    tag_line((&v_db_version[0]) as u64)
+}
+
+// One generated file of the device tree. `code` as stored in the node.
+fn file(state: u64, d: u64, code: u64) {
+    if code == FILE_UEVENT {
+        uevent_props(state, d)
+    } else if code == FILE_DEV {
+        devtext.num(devreg.major(d))
+        devtext.ch(58)
+        devtext.num(devreg.minor(d))
+        devtext.eol()
+    } else if code == devreg.DB_FILE {
+        database(d)
+    } else if code >= devattr_bus.CODE_FIRST && code <= devattr_bus.CODE_LAST {
+        devattr_bus.render(state, d, code)
+    } else if code >= devattr_class.CODE_FIRST && code <= devattr_class.CODE_LAST {
+        devattr_class.render(state, d, code)
+    } else if code >= devattr_input.CODE_FIRST && code <= devattr_input.CODE_LAST {
+        devattr_input.render(d, code)
+    } else if code == devattr_hid.DESCRIPTOR_FILE {
+        devattr_hid.render(d)
+    }
+}

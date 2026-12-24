@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys.sysinput
 import sys.fdscope
 import lib.kstate
 import lib.kstate.ksio
@@ -11,6 +12,7 @@ import sched.sched
 import sched.taskconst
 import sched.taskslot
 import sched.hrt
+import sched.time
 import sched.proc.procfault
 import lib.errno
 import fs.file
@@ -34,7 +36,7 @@ import drv.video.v4l2.v4l2dev
 import gfx.drm.drmsync
 
 export {
-    ev_put_ts, ev_ticks, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
+    ev_put_ts, ev_deadline, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_setsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
 }
 
 const POLLIN: u64 = 1
@@ -97,6 +99,9 @@ fn poll_of(state: u64, me: u64, of: u64) -> u64 {
     }
     if kind == file.K_V4L {
         return v4l2dev.poll_bits(state)
+    }
+    if file.is_input_kind(kind) {
+        return sysinput.poll(state, of)
     }
     if kind == file.K_SYNC {
         if drmsync.ready(file.open_ino(state, of), 0) {
@@ -289,7 +294,6 @@ fn aio_ensure(state: u64) -> bool {
     while k < async.WORKERS {
         let t: u64 = sched.create(state, taskconst.K_AIO, 1, k, 0)
         if t != 0 {
-            taskslot.tset(state, t, taskconst.T_PARENT, 0)
             if sched.start(state, t) {
                 da = da + 1
             }
@@ -883,7 +887,7 @@ fn ev_poll(state: u64, me: u64, of: u64, kind: u64) -> u64 {
         return evfd.efd_poll(state, of)
     }
     if kind == file.K_TIMER {
-        if evfd.tfd_unread(state, of, kstate.get(state, ksproc.TICKS)) != 0 {
+        if evfd.tfd_unread(state, of, time.mono_ns(state)) != 0 {
             return POLLIN
         }
         return 0
@@ -1199,37 +1203,37 @@ fn do_eventfd(state: u64, me: u64, initval: u64, flags: u64) -> u64 {
 
 // ---------------------------------------------------------------- timerfd
 
-// A timespec as ticks (10 ms), rounded UP; a nonzero time never becomes zero (zero would mean "disarmed").
-fn ev_ticks(sec: u64, nsec: u64) -> u64 {
-    if sec == 0 && nsec == 0 {
-        return 0
+// The monotonic instant a settime value means (timerfd and POSIX timers). An absolute CLOCK_REALTIME value is moved by
+// today's offset between the two clocks; an instant before boot becomes 1, long expired (0 would mean "disarmed").
+fn ev_deadline(state: u64, clock: u64, value: u64, absolute: bool) -> u64 {
+    let mono: u64 = time.mono_ns(state)
+    if !absolute {
+        return mono + value
     }
-    var s: u64 = sec
-    if s > 100000000 {
-        s = 100000000
+    if clock != time.CLOCK_REALTIME {
+        return value
     }
-    let t: u64 = (s * 1000 + (nsec + 999999) / 1000000 + 9) / 10
-    if t == 0 {
+    let offset: u64 = time.real_ns(state) - mono
+    if value <= offset {
         return 1
     }
-    return t
+    return value - offset
 }
 
-// A tick count as a timespec at `addr` (two 64-bit words).
-fn ev_put_ts(state: u64, me: u64, addr: u64, ticks: u64) -> bool {
-    let ms: u64 = ticks * 10
-    return sysuser.put64(state, me, addr, ms / 1000) && sysuser.put64(state, me, addr + 8, (ms % 1000) * 1000000)
+// Nanoseconds as a timespec at `addr` (two 64-bit words).
+fn ev_put_ts(state: u64, me: u64, addr: u64, ns: u64) -> bool {
+    return sysuser.put64(state, me, addr, ns / time.NS_PER_SEC) && sysuser.put64(state, me, addr + 8, ns % time.NS_PER_SEC)
 }
 
 fn do_timerfd_create(state: u64, me: u64, clock: u64, flags: u64) -> u64 {
-    // CLOCK_REALTIME 0, CLOCK_MONOTONIC 1, CLOCK_BOOTTIME 7: all run on the one tick counter here
+    // CLOCK_REALTIME 0, CLOCK_MONOTONIC 1, CLOCK_BOOTTIME 7
     if clock != 0 && clock != 1 && clock != 7 {
         return sysuser.neg(errno.E_INVAL)
     }
     if (flags & (0xFFFFFFFF -% (EV_FLAGS_NONBLOCK | EV_FLAGS_CLOEXEC))) != 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    return ev_install(state, me, evfd.tfd_new(state, flags), flags)
+    return ev_install(state, me, evfd.tfd_new(state, clock, flags), flags)
 }
 
 fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp: u64) -> u64 {
@@ -1248,7 +1252,7 @@ fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp:
     if insec >= 1000000000 || vnsec >= 1000000000 || isec >= 0x8000000000000000 || vsec >= 0x8000000000000000 {
         return sysuser.neg(errno.E_INVAL)
     }
-    let now: u64 = kstate.get(state, ksproc.TICKS)
+    let now: u64 = time.mono_ns(state)
     if oldp != 0 {
         if !procfault.user_ok(state, me, oldp, 32) {
             return sysuser.neg(errno.E_FAULT)
@@ -1256,21 +1260,14 @@ fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp:
         let _a: bool = ev_put_ts(state, me, oldp, evfd.tfd_interval(state, of))
         let _b: bool = ev_put_ts(state, me, oldp + 16, evfd.tfd_left(state, of, now))
     }
-    let iv: u64 = ev_ticks(isec, insec)
-    let val: u64 = ev_ticks(vsec, vnsec)
-    if val == 0 {
+    let value: u64 = time.span_ns(vsec, vnsec)
+    if value == 0 {
         evfd.tfd_set(state, of, 0, 0)
         return 0
     }
-    var first: u64 = now + val
-    if (flags & 1) != 0 {
-        // TFD_TIMER_ABSTIME: the time is on the tick counter's own scale (ticks since boot)
-        first = val
-        if first < now {
-            first = now
-        }
-    }
-    evfd.tfd_set(state, of, first, iv)
+    // flag 1 = TFD_TIMER_ABSTIME
+    let first: u64 = ev_deadline(state, evfd.tfd_clock(state, of), value, (flags & 1) != 0)
+    evfd.tfd_set(state, of, first, time.span_ns(isec, insec))
     return 0
 }
 
@@ -1283,7 +1280,7 @@ fn do_timerfd_gettime(state: u64, me: u64, fd: u64, curp: u64) -> u64 {
     if !procfault.user_ok(state, me, curp, 32) {
         return sysuser.neg(errno.E_FAULT)
     }
-    let now: u64 = kstate.get(state, ksproc.TICKS)
+    let now: u64 = time.mono_ns(state)
     if !ev_put_ts(state, me, curp, evfd.tfd_interval(state, of))
         || !ev_put_ts(state, me, curp + 16, evfd.tfd_left(state, of, now)) {
         return sysuser.neg(errno.E_FAULT)
@@ -1456,14 +1453,14 @@ fn do_nlsocket(state: u64, me: u64, kind: u64, protocol: u64) -> u64 {
     if base != 3 && base != sysconst.SOCK_DGRAM {
         return sysuser.neg(errno.E_PROTONOSUPPORT)
     }
-    if protocol != netlink.NETLINK_ROUTE {
+    if protocol != netlink.NETLINK_ROUTE && protocol != netlink.NETLINK_KOBJECT_UEVENT {
         return sysuser.neg(errno.E_PROTONOSUPPORT)
     }
     let fd: u64 = file.fd_alloc(state, me, 0)
     if fd >= file.MAX_FD {
         return sysuser.neg(errno.E_MFILE)
     }
-    let of: u64 = netlink.nl_new(state, kind & sysconst.SOCK_NONBLOCK)
+    let of: u64 = netlink.nl_new(state, kind & sysconst.SOCK_NONBLOCK, protocol)
     if of >= file.MAX_OPEN {
         file.fd_free(state, me, fd)
         return sysuser.neg(errno.E_NFILE)
@@ -1518,6 +1515,9 @@ fn nl_recvmsg(state: u64, me: u64, of: u64, mh: u64, flags: u64) -> u64 {
         return sysuser.neg(errno.E_MSGSIZE)
     }
     let fr: u64 = file.open_off(state, of)
+    if netlink.nl_take_overrun(fr) {
+        return sysuser.neg(netlink.E_NOBUFS)
+    }
     let rl: u64 = netlink.nl_head_len(fr)
     let src: u64 = netlink.nl_head_ptr(fr)
     var got: u64 = 0
@@ -1544,19 +1544,20 @@ fn nl_recvmsg(state: u64, me: u64, of: u64, mh: u64, flags: u64) -> u64 {
     let np: u64 = sysuser.get64u(state, me, mh)
     if np != 0 {
         let room: u64 = sysuser.get32(state, me, mh + 8)
-        if !sysfd.nl_name_out(state, me, np, room, 0) {
+        if !sysfd.nl_name_out(state, me, np, room, 0, netlink.nl_head_group(fr)) {
             return sysuser.neg(errno.E_FAULT)
         }
         if !sysuser.put32(state, me, mh + 8, sysconst.NL_SA_BYTES) {
             return sysuser.neg(errno.E_FAULT)
         }
     }
-    if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, 0) {
+    let ctl: u64 = nl_put_credentials(state, me, fr, mh)
+    if ctl == NL_CTL_FAULT {
         return sysuser.neg(errno.E_FAULT)
     }
-    var mf: u64 = 0
+    var mf: u64 = ctl
     if got < rl {
-        mf = sysconst.NL_MSG_TRUNC
+        mf = mf | sysconst.NL_MSG_TRUNC
     }
     if !sysuser.put32(state, me, mh + sysconst.MH_FLAGS, mf) {
         return sysuser.neg(errno.E_FAULT)
@@ -1568,6 +1569,47 @@ fn nl_recvmsg(state: u64, me: u64, of: u64, mh: u64, flags: u64) -> u64 {
         return rl
     }
     return got
+}
+
+const NL_CTL_FAULT: u64 = 1
+const MH_CONTROL_AT: u64 = 32 // struct msghdr.msg_control
+const NL_MSG_CTRUNC: u64 = 8
+const NL_CRED_LEN: u64 = 28 // cmsghdr (16) + struct ucred (12)
+const NL_CRED_SPACE: u64 = 32
+const NL_SOL_SOCKET: u64 = 1
+const NL_SCM_CREDENTIALS: u64 = 2
+
+// libudev drops an event without SCM_CREDENTIALS of uid 0. Returns the msg_flags bits to add, or NL_CTL_FAULT.
+fn nl_put_credentials(state: u64, me: u64, fr: u64, mh: u64) -> u64 {
+    var written: u64 = 0
+    var mf: u64 = 0
+    if netlink.nl_passcred(fr) {
+        let at: u64 = sysuser.get64u(state, me, mh + MH_CONTROL_AT)
+        if at == 0 || sysuser.get64u(state, me, mh + sysconst.MH_CONTROLLEN) < NL_CRED_SPACE {
+            mf = NL_MSG_CTRUNC
+        } else if !sysuser.put64(state, me, at, NL_CRED_LEN)
+            || !sysuser.put64(state, me, at + 8, NL_SOL_SOCKET | (NL_SCM_CREDENTIALS << 32))
+            || !sysuser.put64(state, me, at + 16, 0) || !sysuser.put64(state, me, at + 24, 0) {
+            return NL_CTL_FAULT
+        } else {
+            written = NL_CRED_SPACE
+        }
+    }
+    if !sysuser.put64(state, me, mh + sysconst.MH_CONTROLLEN, written) {
+        return NL_CTL_FAULT
+    }
+    return mf
+}
+
+// Only SO_PASSCRED changes behaviour; buffer sizes and filters are accepted (libudev filters again itself).
+fn nl_setsockopt(state: u64, me: u64, of: u64, level: u64, name: u64, val: u64, optlen: u64) -> u64 {
+    if level == NL_SOL_SOCKET && name == 16 {
+        if optlen < 4 || !procfault.user_ok(state, me, val, 4) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        netlink.nl_set_passcred(file.open_off(state, of), sysuser.get32(state, me, val))
+    }
+    return 0
 }
 
 // bind: the port id. 0 means "give me one": the pid of the caller, as Linux does for the first socket of a process. Groups (multicast) are
@@ -1590,6 +1632,8 @@ fn nl_bind(state: u64, me: u64, of: u64, addr: u64, len: u64) -> u64 {
         pid = taskslot.tget(state, me, taskconst.T_PID)
     }
     netlink.nl_set_pid(file.open_off(state, of), pid)
+    let groups: u64 = (kstate.get8(bo + 8) as u64) | ((kstate.get8(bo + 9) as u64) << 8)
+    netlink.nl_set_groups(file.open_off(state, of), groups)
     return 0
 }
 
@@ -1608,7 +1652,7 @@ fn nl_sockname(state: u64, me: u64, of: u64, addr: u64, lenp: u64, peer: bool) -
     if !peer {
         pid = netlink.nl_pid(file.open_off(state, of))
     }
-    if !sysfd.nl_name_out(state, me, addr, room, pid) {
+    if !sysfd.nl_name_out(state, me, addr, room, pid, 0) {
         return sysuser.neg(errno.E_FAULT)
     }
     if lenp != 0 {
