@@ -16,12 +16,14 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
+. tools/lib/summary.sh
+. tools/lib/qemu.sh
+summary_begin WL-PROTOCOLS
 export FIRNLIB="${FIRNLIB:-$ROOT/lib}"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-summary() { echo "WL-PROTOCOLS: $pass passed, $fail failed"; }
-die() { bad "$1"; [ -f "${2:-}" ] && tail -15 "$2" | sed 's/^/        /'; summary; exit 1; }
+die() { bad "$1"; [ -f "${2:-}" ] && tail -15 "$2" | sed 's/^/        /'; summary_emit "$pass" "$fail"; exit 1; }
 
 TMPD=${1:-$(mktemp -d)}
 QPID=0
@@ -79,8 +81,8 @@ bash tools/mkfsfi/mkfs.sh "${A[@]}" > "$TMPD/mkfs.txt" 2>&1 \
 echo "== 2. boot =="
 SOCK="$TMPD/mon.sock"
 rm -f "$SOCK" "$TMPD/ser.txt"
-acc=(); [ -w /dev/kvm ] && acc=(-accel kvm -cpu host)
-timeout 900 qemu-system-x86_64 "${acc[@]}" -kernel "$TMPD/k0.img" -m 768 \
+acc=(); [ "$OSUM_QEMU_ACCEL" = kvm ] && acc=(-cpu host)
+timeout 900 $QEMU_X86 "${acc[@]}" -kernel "$TMPD/k0.img" -m 768 \
     -append "gfx disp wm wmdauer wmshell osum vfs bus uiscale=2 script=sh /t/g.sh;exit" \
     -serial "file:$TMPD/ser.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \
@@ -139,5 +141,4 @@ expect "wlprot[A] idle unseen-grows=1" "idle-inhibit: an inhibitor on a surface 
 expect "wlprot[A] activation minimised-held=1" "xdg-activation: a minimised window draws no frames (baseline)"
 expect "wlprot[A] activation bogus-held=1" "xdg-activation: a made-up token changes nothing"
 expect "wlprot[A] activation restored=1" "xdg-activation: a genuine token brings the window back"
-summary
-[ "$fail" -eq 0 ]
+summary_emit "$pass" "$fail"
