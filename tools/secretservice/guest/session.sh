@@ -54,10 +54,11 @@ echo SS phase restart
 lxapp secdemo stop
 su tester /usr/bin/probe run /bin/vaultctl status
 busybox killall vaultd
-# The kernel frees a dead task's bus name when it is reaped, here after 3 s; init does it at once on a real system.
-sleep 6
+# 30 s: a dead task keeps its bus name until it is reaped, and this shell does not reap (init does, at once). It is also
+# how long secretd does not ask again after a "no".
+sleep 33
 vaultd /secrets &
-sleep 32
+sleep 2
 busybox rm -f /var/log/lx-secdemo.log
 echo SS ask unlock
 lxapp secdemo start
