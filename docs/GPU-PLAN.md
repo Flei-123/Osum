@@ -472,6 +472,15 @@ Ahead of M5 (22.12., QEMU and host only, no silicon):
 - Display handover: before the probe of a display function the module claims the display (`kernel/gfx/drm/dispowner.fi`), the
   native Intel driver puts the plane back on the firmware framebuffer (`drv/gpu/intel/igtakeover.fi`) and refuses while its own
   engines run. `/proc/gpu` `owner=` names the driver only while its KMS backend paints, else `kernel`. Gate `drm`. Not covered:
-  the native stand-down on silicon, a probe that fails after it has already rewritten GGTT or plane registers, and giving the
-  display back to the native driver (needs a reboot).
+  the native stand-down on silicon and giving the display back to the native driver (needs a reboot).
+
+Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort criteria in `docs/I915-HP-TRIAL.md`):
+
+- `lkpi-i915` binds on the command `drvctl load lkpi-i915` only (manifest `bind=manual`); it must be release signed for the HP.
+- A bind that hangs (90 s) or fails after it took over the display locks the package and restarts the machine; the next
+  start has no i915 and the old picture. Gate `tools/bindrescue` with test drivers that move QEMU's standard-VGA scanout.
+  A `drvctl load` runs with interrupts off, so the profiling NMI checks the deadline and a slow but healthy probe is
+  left alone.
+  A CPU that stops dead stays the hard-lockup detector's job (`tools/nmi`), with the TCO watchdog behind it.
+- M5/M6 measurement program: `tools/drm/t_i915.c`, built and checked against a host stand-in by gate `i915probe`.
 
