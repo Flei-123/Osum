@@ -5,6 +5,7 @@ Gates that run Linux apps (Firefox, htop, ffmpeg ...) in the Osum guest under QE
 `run.sh` builds the disk image; a gate's `BLOCKS` is a floor, `imagesize.py` grows it with the content
 (test: `imagesize-test.sh`, gate `imagesize`).
 
+- `firefox-dlopen.txt` lists the libraries Firefox only dlopen()s; `prep-firefox.sh` bundles them, `mkpack.sh` checks them.
 - F9 caption buttons (`csdbar.sh`, verdict `csdcheck.py`): Firefox draws its own title strip with minimize/maximize/close.
   The pointer scripts `csdsteps.sh` (drag, edge resize, maximize and minimize by button), `csdsteps2.sh` (double click maximizes
   and restores) and `csdsteps3.sh` (close button) share `csdpointer.sh` and are chosen with `CSD_STEPS=`.
