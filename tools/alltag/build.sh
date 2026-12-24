@@ -327,7 +327,7 @@ fi
 
 # ------------------------------------------------------------ 4. boot
 # QEMU's default CPU stops at SSE3, but Firn's vectorised loops use SSE4.1 (pextrq): on it the taskbar and the start menu die
-# with an invalid opcode. Haswell is what the update gates boot with, and older than every machine we support.
+# with an invalid opcode. Haswell is what the update gates boot with.
 ACC=(-cpu "${OSUM_CPU:-Haswell}")
 [ "$accel" = kvm ] && ACC+=(-accel kvm)
 SOCK="$OUT/mon.sock"; rm -f "$SOCK" "$OUT/serial.txt"
