@@ -477,8 +477,9 @@ Ahead of M5 (22.12., QEMU and host only, no silicon):
 Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort criteria in `docs/I915-HP-TRIAL.md`):
 
 - `lkpi-i915` binds on the command `drvctl load lkpi-i915` only (manifest `bind=manual`); it must be release signed for the HP.
-- A bind that hangs (90 s) or fails after it took over the display locks the package and restarts the machine; the next
-  start has no i915 and the old picture. Gate `tools/bindrescue` with test drivers that move QEMU's standard-VGA scanout.
+- A bind that hangs (45 s with the TCO watchdog armed, else 90 s) or fails after it took over the display locks the
+  package and restarts the machine; the next start has no i915 and the old picture. Gate `tools/bindrescue` with test
+  drivers that move QEMU's standard-VGA scanout.
   A `drvctl load` runs with interrupts off, so the profiling NMI checks the deadline and a slow but healthy probe is
   left alone.
   A CPU that stops dead stays the hard-lockup detector's job (`tools/nmi`), with the TCO watchdog behind it.

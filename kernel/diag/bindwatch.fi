@@ -10,6 +10,7 @@ profile kernel
 
 import arch.cpu
 import diag.cmdopt
+import drv.wdt.wdt
 import pwr.power
 import sched.time
 
@@ -20,6 +21,8 @@ const V_OVERDUE: u64 = 1
 const V_DISPLAY: u64 = 2
 // Above the 30 s after which ldr/modcall aborts a hung module_init: with interrupts on, the abort gets the first try.
 const LIMIT_S: u64 = 90
+// Part of an armed chipset watchdog's time left unused by the deadline, so that the reset which names a cause is first.
+const WATCHDOG_RESERVE: u64 = 4
 const MS_PER_S: u64 = 1000
 
 static mut w_limit: [u8; 8] = "nmibind\0"
@@ -34,8 +37,21 @@ fn ticks_of(state: u64, secs: u64) -> u64 {
     return secs * MS_PER_S * time.khz(state)
 }
 
+// The boot CPU feeds the watchdog from its tick: a bind there with interrupts off starves it.
+fn default_limit_s() -> u64 {
+    if wdt.st() != wdt.ST_ARMED {
+        return LIMIT_S
+    }
+    let t: u64 = wdt.timeout_s()
+    let before_watchdog: u64 = t - t / WATCHDOG_RESERVE
+    if before_watchdog < LIMIT_S {
+        return before_watchdog
+    }
+    return LIMIT_S
+}
+
 fn begin(state: u64) {
-    running_s = cmdopt.number(state, (&w_limit[0]) as u64, LIMIT_S)
+    running_s = cmdopt.number(state, (&w_limit[0]) as u64, default_limit_s())
     running_ticks = ticks_of(state, running_s)
     running_cpu = cpu.here(state)
     told_overdue = 0

@@ -8,8 +8,8 @@ here publishes anything.
 | failure | what happens | proven in QEMU (`tools/bindrescue/run.sh`) |
 |---|---|---|
 | package installed, not loaded | never binds by itself (`bind=manual`), a reboot is always clean | yes |
-| probe is slow but healthy (over 10 s, under 90 s) | nothing: no restart, the driver binds | yes (`slow`) |
-| probe never returns (CPU alive) | bind deadline `nmibind` 90 s, checked from the profiling NMI because a `drvctl load` runs with interrupts off (the 30 s abort of `ldr/modcall` needs the tick): restart, report `bind` | yes (with `nmibind=10`) |
+| probe is slow but healthy (over 10 s, under the bind deadline) | nothing: no restart, the driver binds | yes (`slow`, 15 s) |
+| probe never returns (CPU alive) | bind deadline, 45 s on the HP (three quarters of the armed 60 s TCO watchdog, which a bind on CPU 0 starves; 90 s without watchdog; boot word `nmibind=<s>`), checked from the profiling NMI because a `drvctl load` runs with interrupts off (the 30 s abort of `ldr/modcall` needs the tick): restart, report `bind` | yes (`hang` with `nmibind=30`; `watchdog` on q35 with `wdt=36`) |
 | CPU stops dead | hard-lockup detector of another CPU after 10 s: restart, report (TCO watchdog behind it) | hard-lockup yes, TCO: `tools/wdt` |
 | probe fails after taking the display over | package locked, restart after 5 s | yes (scanout moved away on standard VGA) |
 | next start | package `locked`, firmware picture, bridge helper signs in | yes |
@@ -100,7 +100,7 @@ M6 `store PASS 100/100`, `resets PASS reset_count=0 active=0 pending=0`, `m6 PAS
 | seen | do |
 |---|---|
 | `load lkpi-i915 failed` / `locked` / `nodev` | stop. If the display was claimed the HP restarts itself; then step "evidence" |
-| HP gone from the bridge | wait 3 min (90 s bind deadline + boot). After 5 min press the reset button; the package will not load again |
+| HP gone from the bridge | wait 3 min (45 s bind deadline + boot). After 5 min press the reset button; the package will not load again |
 | panel black or garbled, bridge alive | `/bin/reboot` |
 | `store` FAIL, `resets` FAIL, or klog shows `GPU HANG` | stop, keep klog, `/bin/reboot` |
 | second failure of any kind | stop the trial, report |

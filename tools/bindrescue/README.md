@@ -6,8 +6,9 @@ shared `testlib/`) claim the display and move the scanout away on QEMU's standar
 the load command comes over a fake bridge (`tools/bridgerecon`).
 
 - `run.sh` the gate: two boots per case (load -> unattended restart; next start: package locked, picture back, bridge
-  helper signed in, crash report), the slow case, plus counter-proofs. Needs root (network namespace); `OSUM_KEEP_TMP=1` keeps logs.
+  helper signed in, crash report), the watchdog case (q35: the bind deadline ends before the TCO watchdog), the slow
+  case, plus counter-proofs. Needs root (network namespace); `OSUM_KEEP_TMP=1` keeps logs.
 - `screen_state.py` names a screendump `dead`, `picture` or `blank`.
 
 Covered code: `kernel/diag/bindwatch.fi`, `kernel/diag/hang.fi`, `kernel/bus/drvrescue.fi`, `kernel/bus/drvguard.fi`,
-manifest `bind=manual` (`kernel/bus/drvinf.fi`).
+manifest `bind=manual` (`kernel/bus/drvinf.fi`), watchdog timeout (`kernel/drv/wdt/wdt.fi`).
