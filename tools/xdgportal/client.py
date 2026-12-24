@@ -4,7 +4,9 @@
 
 usage: client.py BUS_ADDRESS PICKER_LOG
 """
+import os
 import sys
+import time
 
 from gi.repository import Gio, GLib
 
@@ -95,6 +97,34 @@ def test_chooser(client, picker_log):
     check(not any(a.startswith("--file-filter") for a in argv), "a MIME filter shows every file", argv)
 
 
+def wait_until(condition, seconds=5):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return condition()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_caller_gone(address, picker_log):
+    caller = Client(address)
+    caller.portal("FileChooser", "OpenFile", GLib.Variant("(ssa{sv})", ("", "hang", {})))
+    pid_file = picker_log + ".pid"
+    started = wait_until(lambda: os.path.exists(pid_file) and os.path.getsize(pid_file) > 0)
+    check(started, "a dialog stays open while its caller lives")
+    if started:
+        with open(pid_file, encoding="utf-8") as handle:
+            pid = int(handle.read())
+        caller.bus.close_sync(None)
+        check(wait_until(lambda: not alive(pid)), "the dialog of a caller that left the bus is closed", pid)
+
+
 def test_notifications(client):
     name, path = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
     args = GLib.Variant("(susssasa{sv}i)", ("app", 0, "", "Hello", "World", [], {}, -1))
@@ -138,6 +168,7 @@ def test_errors(client):
 def main():
     client = Client(sys.argv[1])
     test_chooser(client, sys.argv[2])
+    test_caller_gone(sys.argv[1], sys.argv[2])
     test_notifications(client)
     test_portal_notification(client)
     test_settings(client)

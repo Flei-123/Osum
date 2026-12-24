@@ -18,7 +18,7 @@ import portal.filters
 import portal.child
 import portal.log
 
-export { open_file, save_file, close_request, watch_count, watch_fd, ready, configure }
+export { open_file, save_file, close_request, caller_gone, watch_count, watch_fd, ready, configure }
 
 const SLOTS: u64 = 4
 const OUT_CAP: u64 = 1024
@@ -204,13 +204,28 @@ fn save_file(c: *mut conn.Conn, m: *mut message.Message) {
     choose(c, m, true)
 }
 
+fn dismiss(i: u64) {
+    child.stop(slots[i as usize].pid, slots[i as usize].fd)
+    slots[i as usize].pid = 0
+}
+
+// The caller's bus connection ended (the app quit or crashed): nobody is left to answer, so its dialogs close.
+fn caller_gone(name: u64) {
+    var i: u64 = 0
+    while i < SLOTS {
+        if slots[i as usize].pid != 0 && text.equal(name, (&slots[i as usize].sender[0 as usize]) as u64) {
+            dismiss(i)
+        }
+        i = i + 1
+    }
+}
+
 // Request.Close(): the caller gave up, the dialog goes away without a Response.
 fn close_request(c: *mut conn.Conn, m: *mut message.Message) -> bool {
     var i: u64 = 0
     while i < SLOTS {
         if slots[i as usize].pid != 0 && text.equal((*m).path, (&slots[i as usize].handle[0 as usize]) as u64) {
-            child.stop(slots[i as usize].pid, slots[i as usize].fd)
-            slots[i as usize].pid = 0
+            dismiss(i)
             rt.buf_clear(&reply_body)
             conn.reply(c, m, 0, &reply_body)
             return true

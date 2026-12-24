@@ -6,6 +6,8 @@ busybox chmod 1777 /tmp
 printf 'gtk says hello\n' > /home/tester/gtk.txt
 printf 'electron says hello\n' > /home/tester/electron.txt
 busybox chown -R 1000:1000 /home/tester
+# The taskbar reports its toasts on the serial line only while this file exists.
+: > /etc/uitrace
 setsess 1000
 taskbar &
 busybox sleep 5
@@ -33,7 +35,7 @@ run_app() { # <name> <marker> <dialog wait>
     busybox sleep 4
     echo "XD $2 notified"
     busybox sleep 4
-    busybox grep -E '^(XDGDEMO|portald|xdg|lx)' $log | busybox sed 's/^/XD log /'
+    busybox grep -E '^(XDGDEMO|xdg|lx)' $log | busybox sed 's/^/XD log /'
     busybox grep -vE '^(XDGDEMO|portald|wayd)' $log | busybox tail -n 12 | busybox sed 's/^/XD tail /'
     busybox ls /run/xfx-1000 | busybox sed 's/^/XD rundir /'
     lxapp $1 stop
@@ -52,5 +54,7 @@ echo "XD counter done"
 
 run_app gtkdemo gtk 90
 run_app elecdemo electron 240
+# portald outlives the app that started it, so its lines are in whichever log that app had.
+busybox grep -h '^portald' /var/log/lx-gtkdemo.log /var/log/lx-elecdemo.log | busybox sed 's/^/XD log /'
 busybox ls -l /etc/machine-id /run/dbus/system_bus_socket /run/xfx-1000/bus
 echo "XD end"

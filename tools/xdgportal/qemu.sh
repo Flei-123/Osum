@@ -37,6 +37,9 @@ musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none 
 EXTRA="/etc/xd.sh=$HERE/guest/session.sh@755 /bin/setsess=$T/setsess@755"
 for dir in /apps/ /apps/gtkdemo.osp/ /apps/elecdemo.osp/; do EXTRA="$EXTRA $dir@755"; done
 for app in gtkdemo elecdemo; do EXTRA="$EXTRA /apps/$app.osp/lx.app=$WD/root/apps/$app.osp/lx.app@644"; done
+# The dialog's own texts, as a real image carries them.
+for dir in /usr/share/locale/ /usr/share/locale/en/; do EXTRA="$EXTRA $dir@755"; done
+EXTRA="$EXTRA /usr/share/locale/en/messages=locale/en/messages@644"
 printf 'export PATH=/usr/bin:/bin:/usr/sbin:/sbin\nbusybox sh /etc/xd.sh\necho FX-END\n' > "$T/start.sh"
 SER=$OUT/ser.txt
 SPEC="$WD/spec.txt" GUI=1 GUI_EXTRA="lxapp zenity portald taskbar rm mkdir" DONE=FX-END DRIVE=ahci \
@@ -52,11 +55,17 @@ await() { # <marker>: false when the guest ended without printing it
         sleep 2
     done
 }
+# The picker has no type-ahead. Down stops at the last row, and the two files are the last rows in the order the
+# guest created them (gtk.txt, electron.txt), whatever folders the apps add above them.
+to_end="key down key down key down key down key down key down key down key down key down key down"
 for app in gtk electron; do
     await "XD $app dialog" || break
     sleep 3
     mon "screendump $OUT/$app-dialog.ppm"
-    python3 -I tools/linuxapps/sendkeys.py "$OUT/mon.sock" type "$app.txt" wait 3 key ret
+    up=""
+    [ "$app" = gtk ] && up="key up"
+    # shellcheck disable=SC2086
+    python3 -I tools/linuxapps/sendkeys.py "$OUT/mon.sock" $to_end $up wait 1 key ret
     await "XD $app notified" || break
     mon "screendump $OUT/$app-notified.ppm"
 done

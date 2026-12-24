@@ -47,6 +47,10 @@ static mut M_CLOSE: [u8; 6] = "Close\0"
 static mut M_PING: [u8; 5] = "Ping\0"
 static mut PICKER: [u8; 12] = "/bin/zenity\0"
 static mut E_METHOD: [u8; 41] = "org.freedesktop.DBus.Error.UnknownMethod\0"
+static mut N_BUS: [u8; 21] = "org.freedesktop.DBus\0"
+static mut M_OWNER: [u8; 17] = "NameOwnerChanged\0"
+// arg2='' limits the rule to names that disappear.
+static mut R_GONE: [u8; 78] = "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''\0"
 
 fn chooser(m: *mut message.Message) -> bool {
     if text.equal((*m).member, (&M_OPEN[0 as usize]) as u64) {
@@ -100,9 +104,26 @@ fn check_name(m: *mut message.Message) -> bool {
     return (*m).kind == message.KIND_RETURN && wire.read_u32(&r) == NAME_PRIMARY_OWNER
 }
 
+// Only the bus may announce this; any client can send a signal of the same name directly.
+fn owner_changed(m: *mut message.Message) {
+    if (*m).sender == 0 || (*m).member == 0 || !text.equal((*m).sender, (&N_BUS[0 as usize]) as u64)
+        || !text.equal((*m).member, (&M_OWNER[0 as usize]) as u64) {
+        return
+    }
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let name: u64 = wire.read_string(&r)
+    if !r.failed {
+        filechooser.caller_gone(name)
+    }
+}
+
 fn dispatch(m: *mut message.Message) -> bool {
     if (*m).kind == message.KIND_RETURN || (*m).kind == message.KIND_ERROR {
         return check_name(m)
+    }
+    if (*m).kind == message.KIND_SIGNAL {
+        owner_changed(m)
+        return true
     }
     if (*m).kind != message.KIND_CALL || (*m).member == 0 || (*m).interface == 0 || (*m).sender == 0 {
         return true
@@ -172,6 +193,7 @@ fn u_start(args: u64) -> u64 {
         return EXIT_NO_BUS
     }
     let _h: u64 = conn.hello(&bus)
+    conn.add_match(&bus, (&R_GONE[0 as usize]) as u64)
     name_serials[0] = conn.request_name(&bus, (&N_DESKTOP[0 as usize]) as u64)
     name_serials[1] = conn.request_name(&bus, (&N_NOTIFY[0 as usize]) as u64)
     while turn() {

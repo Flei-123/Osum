@@ -40,11 +40,14 @@ owner() { gdbus call --address "unix:path=$T/bus" --dest org.freedesktop.DBus --
     --method org.freedesktop.DBus.NameHasOwner "$1" 2>/dev/null; }
 [ "$(owner org.freedesktop.portal.Desktop)" = "(false,)" ] && ok "counter-proof: without portald there is no portal" || bad "portal name before portald"
 
-# The fake picker records its arguments, prints a path and honours a title that asks for cancel.
+# The fake picker records its arguments, prints a path and honours titles that ask for cancel or for staying open.
 cat > "$T/picker" <<PICKER
 #!/bin/sh
 printf '%s\n' "\$@" > "$T/picker.log"
-case "\$*" in *--title=cancel*) exit 1 ;; esac
+case "\$*" in
+*--title=cancel*) exit 1 ;;
+*--title=hang*) echo \$\$ > "$T/picker.log.pid"; exec sleep 30 ;;
+esac
 echo '/home/u/My File.txt'
 PICKER
 chmod +x "$T/picker"
