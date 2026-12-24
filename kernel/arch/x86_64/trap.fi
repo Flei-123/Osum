@@ -297,7 +297,7 @@ fn entry(frame: u64, state: u64) {
         hrt.mark_full(state)
         let isr_t0: u64 = time.tsc()
         if cpu.here(state) == 0 {
-            marken_nachfuehren(state)
+            count_ticks(state)
             ripprof.sample(state, regio.read64_at(frame, F_RIP), regio.read64_at(frame, F_CS),
                 taskslot.tget(state, sched.current(state), taskconst.T_PID))
         }
@@ -587,25 +587,30 @@ fn bh_tief() -> u64 {
     return bh_max
 }
 
-fn marken_nachfuehren(state: u64) {
+// A tick interrupt may come this fraction of a period early and still counts as that tick.
+const TICK_SLACK_DIV: u64 = 5
+
+fn count_ticks(state: u64) {
     let now: u64 = time.tsc()
     let khz: u64 = time.khz(state)
-    let je: u64 = khz *% (time.TICK_NS / 1000000)
-    if khz == 0 || je == 0 || tick_tsc == 0 || now <= tick_tsc {
+    let period: u64 = khz *% (time.TICK_NS / 1000000)
+    let slack: u64 = period / TICK_SLACK_DIV
+    // `now + slack < tick_tsc` can only mean that the TSC started over (resume)
+    if khz == 0 || period == 0 || tick_tsc == 0 || now + slack < tick_tsc {
         tick_tsc = now
         kstate.add(state, ksproc.TICKS, 1)
         return
     }
-    var n: u64 = (now - tick_tsc) / je
+    var n: u64 = (now + slack - tick_tsc) / period
+    // A fine-timer interrupt between two ticks must not advance the clock that long sleeps count in.
     if n == 0 {
-        kstate.add(state, ksproc.TICKS, 1)
         return
     }
     if n > time.TICK_HZ {
         n = time.TICK_HZ
         tick_tsc = now
     } else {
-        tick_tsc = tick_tsc +% n *% je
+        tick_tsc = tick_tsc +% n *% period
     }
     if n > 1 && !hrt.cpu0_quiet_tick() {
         ticks_dropped = ticks_dropped + (n - 1)

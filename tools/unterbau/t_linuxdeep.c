@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -133,6 +135,8 @@ static void timers(void) {
     CHECK("posix_timer_4ms_period", ms >= 390 && ms <= 520, "100 periods: %ld ms", ms);
 
     struct itimerval iv = {{0, 0}, {0, 5000}}, left;
+    /* the periodic timer above may have fired once more before it was deleted */
+    sigset_t stale; sigemptyset(&stale); sigaddset(&stale, SIGUSR1); struct timespec none = {0, 0}; while (sigtimedwait(&stale, 0, &none) > 0) {}
     clock_gettime(CLOCK_MONOTONIC, &x); setitimer(ITIMER_REAL, &iv, 0); sigwait(&ss, &sg); ms = ms_since(&x);
     CHECK("itimer_5ms", sg == SIGALRM && ms >= 5 && ms <= 9, "signal %d after %ld ms", sg, ms);
     alarm(5); getitimer(ITIMER_REAL, &left); unsigned rest = alarm(0);
@@ -154,9 +158,16 @@ static void inotify_long_name(void) {
     close(in); rmdir(DIRW "/in");
 }
 
+/* must run before anything else opens a socket: the first one starts the kernel's network task */
+static void kernel_task_not_a_child(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0); close(s); errno = 0; int w = waitpid(-1, 0, WNOHANG);
+    CHECK("kernel_task_not_a_child", w == -1 && errno == ECHILD, "waitpid=%d errno=%d", w, errno);
+}
+
 int main(void)
 {
     mkdir(DIRW, 0755);
+    kernel_task_not_a_child();
     int64_t lo = 0, hi = 1LL << 45;
     while (hi - lo > 4096) { int64_t m = (lo + hi) / 2; if (can_write_at(m)) lo = m; else hi = m; }
     PASS("max_file", "bytes=%lld (%lld MiB) errno=%d", (long long)lo, (long long)(lo >> 20), errno);
