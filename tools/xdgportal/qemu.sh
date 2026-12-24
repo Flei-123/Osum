@@ -25,7 +25,7 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); printf '  OK    %s\n' "$*"; }
 bad() { fail=$((fail + 1)); printf '  FAIL  %s\n' "$*"; }
 die() { bad "$1"; tail -8 "$2" | sed 's/^/        /'; summary_emit "$pass" "$fail"; exit 1; }
-for tool in qemu-system-x86_64 musl-gcc gcc dpkg-deb socat; do
+for tool in musl-gcc gcc dpkg-deb socat; do
     command -v "$tool" > /dev/null || { echo "XDGPORTALQEMU: skipped, $tool is missing"; summary_note skipped; exit 0; }
 done
 
