@@ -129,7 +129,8 @@ def stack_scan(rsp):
 
 
 def task_base(state, slot):
-    return state + K["TASK_OFF"] + slot * K["TASK_BYTES"]
+    # The task table is the first table of the kernel window (lib/kstate/kswin.fi), mapped in every address space.
+    return K["WINDOW_BASE"] + slot * K["TASK_BYTES"]
 
 
 def tget(state, slot, field):

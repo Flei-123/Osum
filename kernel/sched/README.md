@@ -11,5 +11,10 @@ Entry points
 - `sched/schedtask.fi` creates tasks; only user tasks get a parent, kernel tasks are never waitable.
 - The tick clock (`arch/x86_64/trap.fi: count_ticks`) follows the TSC, so fine-timer interrupts do not speed up sleeps.
 
+Per-task data
+- `taskmem.fi` commits every per-task table of `kswin` for new slots; `ksproc.MAX_TASKS` is the only task limit.
+- `taskext.fi` is the extension record for what single modules keep per task.
+- `rlimit.fi` is the only place for resource limits: defaults, `setrlimit`, inheritance. `fs/file.fi` enforces NOFILE.
+
 Tests: `tools/unterbau` (`t_linuxdeep`: clone flags, shared fs context, timers; `t_threads`, `t_proc`), `tools/tscspan`,
 `tools/limits`.
