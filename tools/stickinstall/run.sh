@@ -56,7 +56,7 @@ D=$(mktemp -d)
 QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
 . tools/lib/stick-img.sh
-need_stick_img "$D" || exit 1
+need_stick_img "$D" universal || exit 1
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 use_case() { case " $CASES " in *" $1 "*) return 0;; esac; return 1; }
 mon() { printf '%s\n' "$@" > "$D/m.txt"; python3 tools/wm/monitor.py "$D/mon" "$D/m.txt" > "$D/m.log" 2>&1; }
