@@ -102,8 +102,8 @@ const CHACHA_KEY: usize = 32
 const CHACHA_NONCE: usize = 12
 const POLY_TAG: usize = 16
 
-fn rotl32(x: u64, n: u64) -> u64 {
-    return ((x << n) | ((x & M32) >> (32 as u64 - n))) & M32
+fn rotl32(x: u32, n: u32) -> u32 {
+    return (x << n) | (x >> (32 as u32 - n))
 }
 
 #[inline]
@@ -124,60 +124,82 @@ fn put_le32(p: u64, off: usize, v: u64) {
 
 // One 64 octet keystream block. `out` gets 64 octets.
 fn chacha20_block(key: u64, nonce: u64, counter: u32, out: u64) {
-    var s: [u64; 16] = [0; 16]
+    var s: [u32; 16] = [0 as u32; 16]
     // "expand 32-byte k" as four little-endian words.
-    s[0] = 1634760805
-    s[1] = 857760878
-    s[2] = 2036477234
-    s[3] = 1797285236
+    s[0] = 1634760805 as u32
+    s[1] = 857760878 as u32
+    s[2] = 2036477234 as u32
+    s[3] = 1797285236 as u32
     var i: usize = 0
     while i < 8 {
-        s[4 + i] = le32(key, i * 4)
+        s[4 + i] = le32(key, i * 4) as u32
         i = i + 1
     }
-    s[12] = counter as u64
+    s[12] = counter
     i = 0
     while i < 3 {
-        s[13 + i] = le32(nonce, i * 4)
+        s[13 + i] = le32(nonce, i * 4) as u32
         i = i + 1
     }
-    var w: [u64; 16] = [0; 16]
+    var w: [u32; 16] = [0 as u32; 16]
     i = 0
     while i < 16 {
         w[i] = s[i]
         i = i + 1
     }
-    var r: usize = 0
-    while r < 10 {
-        // the column round
-        quarter(&w, 0, 4, 8, 12)
-        quarter(&w, 1, 5, 9, 13)
-        quarter(&w, 2, 6, 10, 14)
-        quarter(&w, 3, 7, 11, 15)
-        // the diagonal round
-        quarter(&w, 0, 5, 10, 15)
-        quarter(&w, 1, 6, 11, 12)
-        quarter(&w, 2, 7, 8, 13)
-        quarter(&w, 3, 4, 9, 14)
-        r = r + 1
-    }
+    twenty_rounds((&w[0]) as u64)
     i = 0
     while i < 16 {
-        put_le32(out, i * 4, (w[i] +% s[i]) & M32)
+        put_le32(out, i * 4, (w[i] +% s[i]) as u64)
         i = i + 1
     }
 }
 
+// Ten column rounds and ten diagonal rounds over the sixteen words at `base`.
+fn twenty_rounds(base: u64) {
+    var r: usize = 0
+    while r < 10 {
+        quarter(base, base + 16, base + 32, base + 48)
+        quarter(base + 4, base + 20, base + 36, base + 52)
+        quarter(base + 8, base + 24, base + 40, base + 56)
+        quarter(base + 12, base + 28, base + 44, base + 60)
+        quarter(base, base + 20, base + 40, base + 60)
+        quarter(base + 4, base + 24, base + 44, base + 48)
+        quarter(base + 8, base + 28, base + 32, base + 52)
+        quarter(base + 12, base + 16, base + 36, base + 56)
+        r = r + 1
+    }
+}
+
+// One quarter round on the four words at these addresses. In assembly because
+// getrandom, WireGuard and TLS spend their time here and the compiled form is
+// an order of magnitude slower. Constant time either way: add, xor, rotate.
 #[inline]
-fn quarter(w: *mut [u64; 16], a: usize, b: usize, c: usize, d: usize) {
-    (*w)[a] = ((*w)[a] +% (*w)[b]) & M32
-    (*w)[d] = rotl32((*w)[d] ^ (*w)[a], 16)
-    (*w)[c] = ((*w)[c] +% (*w)[d]) & M32
-    (*w)[b] = rotl32((*w)[b] ^ (*w)[c], 12)
-    (*w)[a] = ((*w)[a] +% (*w)[b]) & M32
-    (*w)[d] = rotl32((*w)[d] ^ (*w)[a], 8)
-    (*w)[c] = ((*w)[c] +% (*w)[d]) & M32
-    (*w)[b] = rotl32((*w)[b] ^ (*w)[c], 7)
+#[arch(x86_64)]
+fn quarter(a: u64, b: u64, c: u64, d: u64) {
+    asm("mov eax, [rdi]\nmov r8d, [rsi]\nmov r9d, [rdx]\nmov r10d, [rcx]\nadd eax, r8d\nxor r10d, eax\nrol r10d, 16\nadd r9d, r10d\nxor r8d, r9d\nrol r8d, 12\nadd eax, r8d\nxor r10d, eax\nrol r10d, 8\nadd r9d, r10d\nxor r8d, r9d\nrol r8d, 7\nmov [rdi], eax\nmov [rsi], r8d\nmov [rdx], r9d\nmov [rcx], r10d",
+        in("rdi") a, in("rsi") b, in("rdx") c, in("rcx") d,
+        clobber("rax"), clobber("r8"), clobber("r9"), clobber("r10"), clobber("memory"))
+}
+
+#[arch(aarch64)]
+fn quarter(a: u64, b: u64, c: u64, d: u64) {
+    var wa: u32 = __mmio_read32(a as *mut u32)
+    var wb: u32 = __mmio_read32(b as *mut u32)
+    var wc: u32 = __mmio_read32(c as *mut u32)
+    var wd: u32 = __mmio_read32(d as *mut u32)
+    wa = wa +% wb
+    wd = rotl32(wd ^ wa, 16)
+    wc = wc +% wd
+    wb = rotl32(wb ^ wc, 12)
+    wa = wa +% wb
+    wd = rotl32(wd ^ wa, 8)
+    wc = wc +% wd
+    wb = rotl32(wb ^ wc, 7)
+    __mmio_write32(a as *mut u32, wa)
+    __mmio_write32(b as *mut u32, wb)
+    __mmio_write32(c as *mut u32, wc)
+    __mmio_write32(d as *mut u32, wd)
 }
 
 // The stream cipher: `n` octets at `src` become `n` octets at `dst`.
@@ -478,39 +500,28 @@ const XCHACHA_NONCE: usize = 24
 
 // The 32 octet subkey. `nonce16` points at sixteen octets.
 fn hchacha20(key: u64, nonce16: u64, out: u64) {
-    var w: [u64; 16] = [0; 16]
+    var w: [u32; 16] = [0 as u32; 16]
     // "expand 32-byte k"
-    w[0] = 1634760805
-    w[1] = 857760878
-    w[2] = 2036477234
-    w[3] = 1797285236
+    w[0] = 1634760805 as u32
+    w[1] = 857760878 as u32
+    w[2] = 2036477234 as u32
+    w[3] = 1797285236 as u32
     var i: usize = 0
     while i < 8 {
-        w[4 + i] = le32(key, i * 4)
+        w[4 + i] = le32(key, i * 4) as u32
         i = i + 1
     }
     i = 0
     while i < 4 {
-        w[12 + i] = le32(nonce16, i * 4)
+        w[12 + i] = le32(nonce16, i * 4) as u32
         i = i + 1
     }
-    var r: usize = 0
-    while r < 10 {
-        quarter(&w, 0, 4, 8, 12)
-        quarter(&w, 1, 5, 9, 13)
-        quarter(&w, 2, 6, 10, 14)
-        quarter(&w, 3, 7, 11, 15)
-        quarter(&w, 0, 5, 10, 15)
-        quarter(&w, 1, 6, 11, 12)
-        quarter(&w, 2, 7, 8, 13)
-        quarter(&w, 3, 4, 9, 14)
-        r = r + 1
-    }
+    twenty_rounds((&w[0]) as u64)
     // NO final addition -- see the note above. Words 0..3 and 12..15.
     i = 0
     while i < 4 {
-        put_le32(out, i * 4, w[i])
-        put_le32(out, 16 + i * 4, w[12 + i])
+        put_le32(out, i * 4, w[i] as u64)
+        put_le32(out, 16 + i * 4, w[12 + i] as u64)
         i = i + 1
     }
 }
