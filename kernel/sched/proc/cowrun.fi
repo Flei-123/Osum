@@ -9,10 +9,19 @@ import sched.proc.procbase
 
 export { share_run, drop_run }
 
+// Page cache entries are walked one by one; looking at the first entry here keeps
+// the set-up below off that per-page path.
+fn starts_run(entries: u64, count: u64, mask: u64, value: u64) -> bool {
+    return count != 0 && (__mmio_read64(entries as *mut u64) & mask) == value
+}
+
 // Maps the leading private user pages of `src` into `dst` as copy-on-write and
 // returns their number. An occupied destination entry ends the run.
 fn share_run(src: u64, dst: u64, count: u64) -> u64 {
     let mask: u64 = procbase.PAGE_PRESENT | procbase.PAGE_USER | procbase.PAGE_SHARED | procbase.PAGE_PCACHE
+    if !starts_run(src, count, mask, procbase.PAGE_PRESENT | procbase.PAGE_USER) {
+        return 0
+    }
     let left: u64 = share_loop(src, dst, count, frameref.counts(), frameref.counted_frames(), mask)
     frameref.add_live(count - left)
     return count - left
@@ -22,6 +31,9 @@ fn share_run(src: u64, dst: u64, count: u64) -> u64 {
 // have another owner and returns their number.
 fn drop_run(entries: u64, count: u64) -> u64 {
     let mask: u64 = procbase.PAGE_PRESENT | procbase.PAGE_SHARED | procbase.PAGE_COW
+    if !starts_run(entries, count, mask, procbase.PAGE_PRESENT | procbase.PAGE_COW) {
+        return 0
+    }
     let left: u64 = drop_loop(entries, count, frameref.counts(), frameref.counted_frames(), mask)
     frameref.sub_live(count - left)
     return count - left
