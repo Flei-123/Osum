@@ -6,6 +6,9 @@ import bstore
 import expakt
 import expmodell
 import exporte
+import dsword
+import fui.ds_icons_names
+import explorer.expnames
 import expsmb
 import nav.folder
 import fuiscene
@@ -417,72 +420,16 @@ fn putmode(m: u64, dir: u64) {
     }
 }
 
-// WHICH ICON A FILE GETS, and it is decided from what `stat` said and
-// from the name -- not from a table of file types, which this system
-// does not have in Ring 3.  Four kinds, and no more, because a fifth
-// that cannot be told apart at sixteen pixels is decoration:
-//
-//   a directory              a folder
-//   anything executable      the terminal glyph, "this one runs"
-//   a name ending in .fi,
-//   .md, .txt, .s, .sh       a page with lines on it
-//   everything else          a blank page
-//
-// A FILE THAT IS BOTH -- executable AND named .sh -- IS A PROGRAM.
-// What a thing DOES beats what it is called; that is the same rule
-// round K16 put into `kernel/ftype.fi` when `/tarn.fi` turned out to be
-// a program.
+// The pictures of the memory and backup views; the kind table itself lives in expmodell. What a thing DOES
+// beats what it is called, so anything executable is a program.
 fn icon_for(e: u64) -> u64 {
     if art[(e) as usize] != 0 {
         return expicons.folder_pick(nptr(e), expsym.folder())
     }
     if (modus[(e) as usize] & 73) != 0 {
-        let sym: u64 = storeicon.registry_slot_for_file(nptr(e))
-        if sym != 0 {
-            return sym
-        }
-        return expsym.program()
+        return expmodell.file_art(2, nptr(e))
     }
-    if ends_with(nptr(e)) {
-        return expsym.text()
-    }
-    return expsym.file()
-}
-
-// Does the name end in one of the endings that mean readable text?
-// Written out rather than table-driven: five endings, and a table of
-// five entries in a language without string arrays is more code than
-// the five comparisons.
-fn ends_with(p: u64) -> bool {
-    var n: u64 = 0
-    while (*((p + n) as *mut u8)) != 0 as u8 {
-        n = n + 1
-    }
-    if n < 3 {
-        return false
-    }
-    let a: u64 = (*((p + n - 3) as *mut u8)) as u64
-    let b: u64 = (*((p + n - 2) as *mut u8)) as u64
-    let c: u64 = (*((p + n - 1) as *mut u8)) as u64
-    if a == 46 && b == 102 && c == 105 {
-        return true // .fi
-    }
-    if a == 46 && b == 109 && c == 100 {
-        return true // .md
-    }
-    if a == 46 && b == 115 && c == 104 {
-        return true // .sh
-    }
-    if b == 46 && c == 115 {
-        return true // .s
-    }
-    if n >= 4 {
-        let d: u64 = (*((p + n - 4) as *mut u8)) as u64
-        if d == 46 && a == 116 && b == 120 && c == 116 {
-            return true // .txt
-        }
-    }
-    return false
+    return expmodell.icon_for_name(nptr(e))
 }
 
 static mut k_ty_dir2: [u8; 22] = "explorer.type.folder\0\0"
@@ -708,16 +655,10 @@ fn nav_build() {
     let places: u64 = exporte.places_num()
     let syms: u64 = exporte.places_icons()
     var i: u64 = 0
-    var in_quick: bool = false
-    var seen_header: bool = false
     while i < places {
         var head: u64 = 0
         if exporte.place_is_header(i) {
             head = 1
-            in_quick = !seen_header
-            seen_header = true
-        } else if in_quick && !exporte.place_is_tool(i) {
-            head = 2
         }
         nav_add(exporte.place_text(i), *((syms + i * 8) as *mut u64), head, 0, i)
         i = i + 1
@@ -732,15 +673,6 @@ fn nav_sync_sel() {
     let places: u64 = exporte.places_num()
     var want: u64 = fuiscene.HEAD_ROW
     var chosen: u64 = 0xFFFFFFFFFFFFFFFF
-    if expbase.vmodus == 3 {
-        var ov: u64 = 0
-        while ov < places {
-            if exporte.place_is_overview(ov) {
-                chosen = ov
-            }
-            ov = ov + 1
-        }
-    }
     if expbase.vmodus == 4 {
         chosen = 0
     }
@@ -811,53 +743,57 @@ fn tab_p(i: u64) -> u64 {
     return (&tab_path[(i * expbase.TAB_WIDTH) as usize]) as u64
 }
 
-fn tab_name(pf: u64, aus: u64, max: u64) -> u64 {
-    let n: u64 = text.length(pf)
-    if n == 0 {
-        return 0
-    }
-    if n == 1 {
-        return ulib.strncpy(aus, pf, max)
-    }
-    var ab: u64 = 0
-    var k: u64 = 0
-    while k < n {
-        if (*((pf + k) as *mut u8)) == 47 as u8 && k + 1 < n {
-            ab = k + 1
-        }
-        k = k + 1
-    }
-    return ulib.strncpy(aus, pf + ab, max)
+fn tab_at_start(i: u64) -> bool {
+    return __mmio_read8(tab_p(i) as *mut u8) == 0 as u8
 }
 
 fn tab_label(i: u64, aus: u64, max: u64) -> u64 {
-    var at: u64 = 0
-    if expbase.tab_n > 1 {
-        __mmio_write8((aus) as *mut u8, (49 + i) as u8)
-        __mmio_write8((aus + 1) as *mut u8, 32 as u8)
-        at = 2
+    var name: u64 = 0
+    if tab_at_start(i) {
+        name = exporte.place_text(0)
+    } else if i == expbase.tab_at && expbase.vmodus == 3 {
+        name = exporte.crumb_text(0)
+    } else {
+        name = expnames.of_path(tab_p(i))
     }
-    return at + tab_name(tab_p(i), aus + at, max - at)
+    return ulib.strncpy(aus, name, max)
 }
 
 fn tab_icon(i: u64) -> u64 {
-    if i == expbase.tab_at && expbase.vmodus == 4 {
-        return expicons.pick(expicons.HOME, 0)
+    if tab_at_start(i) {
+        return dsword.word(ds_icons_names.HOME)
     }
-    var nm: [u8; 40] = [0 as u8; 40]
-    let n: u64 = tab_name(tab_p(i), (&nm[0 as usize]) as u64, 39)
-    __mmio_write8(((&nm[0 as usize]) as u64 + n) as *mut u8, 0 as u8)
-    if n == 1 && nm[0 as usize] == 47 as u8 {
-        return expicons.pick(expicons.DRIVE, 0)
+    let leaf: u64 = expnames.leaf(tab_p(i))
+    if (*(leaf as *mut u8)) == 47 as u8 {
+        return expsym.drive()
     }
-    return expicons.folder_pick((&nm[0 as usize]) as u64, expicons.pick(expicons.FOLDER, 0))
+    return expicons.folder_pick(leaf, expicons.pick(expicons.FOLDER, expsym.folder()))
 }
 
+// A tab remembers where it stands; the start page is the empty location. Every navigation ends in
+// new_read, which calls this, so a label can never name a folder that was left long ago.
 fn tab_remember() {
-    if expbase.tab_at < expbase.TAB_MAX {
-        ulib.strncpy(tab_p(expbase.tab_at), (&expbase.dir_path[0 as usize]) as u64,
-            expbase.TAB_WIDTH - 1)
+    if expbase.tab_at >= expbase.TAB_MAX {
+        return
     }
+    if expbase.vmodus == 4 {
+        __mmio_write8(tab_p(expbase.tab_at) as *mut u8, 0 as u8)
+        return
+    }
+    ulib.strncpy(tab_p(expbase.tab_at), (&expbase.dir_path[0 as usize]) as u64, expbase.TAB_WIDTH - 1)
+}
+
+// Go back to where the current tab stands.
+fn tab_restore() {
+    if tab_at_start(expbase.tab_at) {
+        expbase.vmodus = 4
+        expbase.entry_count = 0
+        return
+    }
+    if expbase.vmodus == 4 {
+        expbase.vmodus = 0
+    }
+    ulib.strncpy((&expbase.dir_path[0 as usize]) as u64, tab_p(expbase.tab_at), 126)
 }
 
 fn hist_push(p: u64) {

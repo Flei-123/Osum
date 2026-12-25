@@ -10,7 +10,7 @@ ok() { echo "  OK    $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail+1)); }
 "$FIRNC" --profile=app tools/svg/bake.fi -o "$T/bake" > "$T/b.log" 2>&1 || { echo "baker build failed"; head -5 "$T/b.log"; exit 1; }
 DIR=assets/icons/explorer
-REQUIRED="folder desktop documents downloads pictures music videos drive usb pin quickaccess gallery home filter preview share rename cut copy paste delete sort view"
+REQUIRED="folder desktop documents downloads pictures music videos file file-pdf file-text file-image file-archive file-audio file-video file-program"
 for n in $REQUIRED; do
   [ -f "$DIR/$n.svg" ] && grep -q "^$n	" "$DIR/index.txt" && ok "$n: svg + registry row" || bad "$n: svg or registry row missing"
 done

@@ -10,17 +10,18 @@ import trash
 import expicons
 import dsword
 import explorer.expsym
+import explorer.expnames
 import knownfolders
 import fui.ds_icons_names
 
 export {
     MAXORT, MAXKRUME, PLACE_CHAR, CRUMB_CHAR,
     places_make, places_num, places_ptr, places_icons,
-    place_text, place_path, place_is_carrier, place_is_header, place_is_tool, place_is_overview,
+    place_text, place_path, place_is_carrier, place_is_header, places_notes,
     place_is_trash, place_droppable,
     carrier_num, carrier_blocks, carrier_used,
     carrier_flags, carrier_percent, sys_bloecke, sys_benutzt,
-    crumb_make, crumb_overview, crumb_num, crumb_text, crumb_path,
+    crumb_make, crumb_start, crumb_overview, crumb_num, crumb_text, crumb_path,
     report
 }
 
@@ -30,6 +31,7 @@ const ORTB: u64 = 64
 const KRUMEB: u64 = 256
 
 const PLACE_CHAR: u64 = 26
+const NOTE_BYTES: u64 = 8
 const CRUMB_CHAR: u64 = 16
 
 static mut o_text: [u8; 2048] = [0 as u8; 2048]   // MAXORT * ORTB
@@ -42,6 +44,9 @@ static mut o_symbol: [u64; 32] = [0 as u64; 32]
 static mut o_blob: [u8; 3072] = [0 as u8; 3072]
 static mut n_places: u64 = 0
 static mut n_carrier: u64 = 0
+// The muted note at the right end of a row (a drive's fill level), NOTE_BYTES per place.
+static mut o_note: [u64; 32] = [0 as u64; 32]
+static mut o_note_text: [u8; 256] = [0 as u8; 256]
 
 static mut kr_text: [u8; 768] = [0 as u8; 768]    // MAXKRUME * 64
 static mut kr_file_path: [u8; 3072] = [0 as u8; 3072]  // MAXKRUME * KRUMEB
@@ -54,21 +59,11 @@ static mut g_anf: [u64; 64] = [0 as u64; 64]
 static mut g_end: [u64; 64] = [0 as u64; 64]
 
 static mut k_start: [u8; 26] = "explorer.place.root\0\0\0\0\0\0\0"
-static mut k_home: [u8; 26] = "explorer.place.home\0\0\0\0\0\0\0"
-static mut k_doc: [u8; 26] = "explorer.place.docs\0\0\0\0\0\0\0"
-static mut k_pic: [u8; 26] = "explorer.place.pics\0\0\0\0\0\0\0"
-static mut k_dl: [u8; 26] = "explorer.place.downloads\0\0"
-static mut k_desktop: [u8; 26] = "explorer.place.desktop\0\0\0\0"
-static mut k_music: [u8; 26] = "explorer.place.music\0\0\0\0\0\0"
-static mut k_videos: [u8; 26] = "explorer.place.videos\0\0\0\0\0"
 static mut k_trash: [u8; 26] = "explorer.place.trash\0\0\0\0\0\0"
 static mut k_net: [u8; 26] = "explorer.place.net\0\0\0\0\0\0\0\0"
-static mut k_vols: [u8; 26] = "explorer.place.volumes\0\0\0\0"
 // r442: the group headings of the navigation pane (catalog keys)
-static mut k_quick: [u8; 24] = "explorer.nav.quick\0\0\0\0\0\0"
+static mut k_pinned: [u8; 20] = "explorer.nav.pinned\0"
 static mut k_computer: [u8; 24] = "explorer.nav.computer\0\0\0"
-static mut k_diskmgmt: [u8; 24] = "explorer.place.disks\0\0\0\0"
-static mut k_overview: [u8; 26] = "explorer.place.overview\0\0\0"
 static mut k_crumb_ov: [u8; 24] = "explorer.crumb.overview\0"
 
 static mut p_root: [u8; 8] = "/\0\0\0\0\0\0\0"
@@ -88,10 +83,7 @@ static mut s_pz: [u8; 5] = " pz=\0"
 static mut s_ro: [u8; 5] = " ro=\0"
 static mut s_gl: [u8; 5] = " gl=\0"
 static mut s_lb: [u8; 6] = " lbl=\0"
-static mut s_pp: [u8; 19] = "explorer: pctprobe\0"
-static mut w_probe: [u8; 64] = [0 as u8; 64]
-static mut z_stale: [u8; 6] = "/ 92%\0"
-static mut z_slash: [u8; 2] = "/\0"
+static mut s_nt: [u8; 7] = " note=\0"
 static mut s_lz: [u8; 2] = " \0"
 
 fn t_at(i: u64) -> u64 {
@@ -117,22 +109,6 @@ fn place_is_carrier(i: u64) -> bool {
     return o_carrier[(i) as usize] == 1
 }
 
-// A row that starts a program instead of going to a folder (kind 3): "Disk management".
-fn place_is_tool(i: u64) -> bool {
-    if i >= n_places {
-        return false
-    }
-    return o_carrier[(i) as usize] == 3
-}
-
-// r458: the row "Overview" of the group "This computer" (kind 4): it is no folder, it opens the view of all drives with their fill bars.
-fn place_is_overview(i: u64) -> bool {
-    if i >= n_places {
-        return false
-    }
-    return o_carrier[(i) as usize] == 4
-}
-
 fn place_is_header(i: u64) -> bool {
     if i >= n_places {
         return false
@@ -155,10 +131,7 @@ fn place_droppable(i: u64) -> bool {
     if i >= n_places {
         return false
     }
-    if o_carrier[(i) as usize] == 2 || o_carrier[(i) as usize] == 3 || o_carrier[(i) as usize] == 4 {
-        return false
-    }
-    if o_carrier[(i) as usize] == 1 {
+    if o_carrier[(i) as usize] != 0 {
         return false
     }
     return text.length(pf_at(i)) > 0
@@ -213,6 +186,10 @@ fn places_icons() -> u64 {
     return (&o_symbol[(0) as usize]) as u64
 }
 
+fn places_notes() -> u64 {
+    return (&o_note[(0) as usize]) as u64
+}
+
 fn kuerzen(dst: u64, src: u64, maxz: u64, hinten: bool) {
     let n: u64 = text.length(src)
     if n <= maxz || maxz < 5 {
@@ -228,31 +205,14 @@ fn kuerzen(dst: u64, src: u64, maxz: u64, hinten: bool) {
     ulib.strcat(dst, (&z_points[(0) as usize]) as u64)
 }
 
-fn prozent_anhaengen(dst: u64, pz: u64) {
-    let b: u64 = (&w_num[(0) as usize]) as u64
+// "4 %": written from the start on every build, so a rebuild can never stack two numbers.
+fn note_percent(i: u64, pz: u64) {
+    let b: u64 = (&o_note_text[0 as usize]) as u64 + i * NOTE_BYTES
     let n: u64 = text.digits(pz, b, true)
-    __mmio_write8((b + n) as *mut u8, 0 as u8)
-    // Measure ONCE. The old code re-measured after overwriting the NUL, so the stale bytes of the
-    // previous build (" 92%") behind it counted as text: the second sidebar build said "/ 92%92%".
-    let at: u64 = text.length(dst)
-    __mmio_write8((dst + at) as *mut u8, 32 as u8)
-    __mmio_write8((dst + at + 1) as *mut u8, 0 as u8)
-    ulib.strcpy(dst + at + 1, b)
-    __mmio_write8((dst + at + 1 + n) as *mut u8, 37 as u8)
-    __mmio_write8((dst + at + 2 + n) as *mut u8, 0 as u8)
-}
-
-// Self-check, printed on every build of the pane (gate tools/explorer3): the label is built a
-// SECOND time over the stale bytes of the first build ("/ 92%"). It must read "/ 92%", not "/ 92%92%".
-fn pct_probe() {
-    let q: u64 = (&w_probe[(0) as usize]) as u64
-    ulib.strcpy(q, (&z_stale[(0) as usize]) as u64)
-    ulib.strcpy(q, (&z_slash[(0) as usize]) as u64)
-    prozent_anhaengen(q, 92)
-    lineout.add_text((&s_pp[(0) as usize]) as u64)
-    lineout.add_text((&s_lz[(0) as usize]) as u64)
-    lineout.add_text(q)
-    lineout.end_line()
+    __mmio_write8((b + n) as *mut u8, 32 as u8)
+    __mmio_write8((b + n + 1) as *mut u8, 37 as u8)
+    __mmio_write8((b + n + 2) as *mut u8, 0 as u8)
+    o_note[(i) as usize] = b
 }
 
 fn entry(text: u64, file_path: u64, sym: u64, carrier: u64,
@@ -270,6 +230,7 @@ fn entry(text: u64, file_path: u64, sym: u64, carrier: u64,
     o_bloecke[(n_places) as usize] = 0
     o_benutzt[(n_places) as usize] = 0
     o_flags[(n_places) as usize] = 0
+    o_note[(n_places) as usize] = 0
     n_places = n_places + 1
     return true
 }
@@ -306,7 +267,6 @@ fn carrier_read() {
     let sysbe: u64 = sys_benutzt()
     var zugeteilt: bool = false
     var wurzelort: u64 = MAXORT
-    var header_present: bool = false
     let p: u64 = (&w_file_path[(0) as usize]) as u64
     var i: u64 = 0
     while i < n && n_places < MAXORT {
@@ -322,12 +282,6 @@ fn carrier_read() {
             }
             __mmio_write8((p + k) as *mut u8, 0 as u8)
             if k > 0 {
-                if !header_present {
-                    let _k: bool = entry(
-                        msg.get((&k_vols[(0) as usize]) as u64),
-                        (&p_root[(0) as usize]) as u64, 0, 2, false)
-                    header_present = true
-                }
                 let bl: u64 = ulib.sys(ulib.SYS_MNTSTAT, i, ulib.MS_BLOCKS, 0)
                 let fl: u64 = ulib.sys(ulib.SYS_MNTSTAT, i, ulib.MS_FLAGS, 0)
                 var be: u64 = 0
@@ -335,8 +289,7 @@ fn carrier_read() {
                     be = sysbe
                     zugeteilt = true
                 }
-                if entry(p, p, expicons.pick(expicons.DRIVE, expsym.drive()), 1,
-                        false) {
+                if entry(expnames.of_path(p), p, expsym.drive(), 1, false) {
                     let bei: u64 = n_places - 1
                     if !ulib.bad(bl) {
                         o_bloecke[(bei) as usize] = bl
@@ -363,7 +316,7 @@ fn carrier_read() {
         if o_carrier[(j) as usize] == 1 {
             let pz: u64 = carrier_percent(j)
             if pz > 0 {
-                prozent_anhaengen(t_at(j), pz)
+                note_percent(j, pz)
             }
             lineout.add_text((&s_tr[(0) as usize]) as u64)
             lineout.add_unum(j)
@@ -377,6 +330,10 @@ fn carrier_read() {
             lineout.add_unum(o_flags[(j) as usize] & ulib.MNT_RDONLY)
             lineout.add_text((&s_lb[(0) as usize]) as u64)
             lineout.add_text(t_at(j))
+            lineout.add_text((&s_nt[(0) as usize]) as u64)
+            if o_note[(j) as usize] != 0 {
+                lineout.add_text(o_note[(j) as usize])
+            }
             lineout.end_line()
         }
         j = j + 1
@@ -401,51 +358,42 @@ fn blob_make() {
     o_blob[(bp) as usize] = 0 as u8
 }
 
-fn pinned(key: u64, kind: u64, icon: u64, fallback: u64) {
-    let _e: bool = entry(msg.get(key), knownfolders.path(kind), expicons.pick(icon, fallback), 0, true)
+fn pinned(kind: u64, icon: u64, fallback: u64) {
+    let _e: bool = entry(expnames.label(kind), knownfolders.path(kind), expicons.pick(icon, fallback), 0, true)
+}
+
+fn group(key: u64) {
+    let _g: bool = entry(msg.get(key), (&p_root[(0) as usize]) as u64, 0, 2, false)
 }
 
 fn places_make() -> u64 {
     n_places = 0
     n_carrier = 0
-    // r442 (D-012): the pane has GROUPS. A group heading is a row of its own (kind 2, no path); a group
-    // that ended up with no row (no Documents folder, say) loses its heading again.
+    // Row 0 is Start. It has no path: a folder, "/" included, must never highlight it.
     let _s: bool = entry(msg.get((&k_start[(0) as usize]) as u64),
-        (&p_root[(0) as usize]) as u64,
-        expicons.pick(expicons.HOME, dsword.word(ds_icons_names.HOME)), 0, false)
-    let _g1: bool = entry(msg.get((&k_quick[(0) as usize]) as u64),
-        (&p_root[(0) as usize]) as u64, 0, 2, false)
+        (&p_empty[(0) as usize]) as u64, dsword.word(ds_icons_names.HOME), 0, false)
+    group((&k_pinned[(0) as usize]) as u64)
     let q0: u64 = n_places
-    // Pinned user folders in Windows 11 order; knownfolders owns the (English) paths, the labels are localized here.
     let _ens: u64 = knownfolders.ensure_all()
-    let _h: bool = entry(msg.get((&k_home[(0) as usize]) as u64),
-        knownfolders.base(),
-        expicons.pick(expicons.HOME, expicons.pick(expicons.FOLDER, expsym.folder())), 0, true)
-    pinned((&k_desktop[0 as usize]) as u64, knownfolders.DESKTOP, expicons.DESKTOP, expsym.folder())
-    pinned((&k_dl[0 as usize]) as u64, knownfolders.DOWNLOADS, expicons.DOWNLOADS, dsword.word(ds_icons_names.DOWN))
-    pinned((&k_doc[0 as usize]) as u64, knownfolders.DOCUMENTS, expicons.DOCUMENTS, expsym.text())
-    pinned((&k_pic[0 as usize]) as u64, knownfolders.PICTURES, expicons.PICTURES, expsym.image())
-    pinned((&k_music[0 as usize]) as u64, knownfolders.MUSIC, expicons.MUSIC, expsym.folder())
-    pinned((&k_videos[0 as usize]) as u64, knownfolders.VIDEOS, expicons.VIDEOS, expsym.folder())
+    pinned(knownfolders.DESKTOP, expicons.DESKTOP, expsym.folder())
+    pinned(knownfolders.DOWNLOADS, expicons.DOWNLOADS, dsword.word(ds_icons_names.DOWN))
+    pinned(knownfolders.DOCUMENTS, expicons.DOCUMENTS, expsym.text())
+    pinned(knownfolders.PICTURES, expicons.PICTURES, expsym.image())
+    pinned(knownfolders.MUSIC, expicons.MUSIC, expsym.folder())
+    pinned(knownfolders.VIDEOS, expicons.VIDEOS, expsym.folder())
+    // A heading whose group stayed empty goes away again.
     if n_places == q0 {
         n_places = q0 - 1
     }
-    let _g2: bool = entry(msg.get((&k_computer[(0) as usize]) as u64),
-        (&p_root[(0) as usize]) as u64, 0, 2, false)
-    let _ov: bool = entry(msg.get((&k_overview[(0) as usize]) as u64),
-        (&p_empty[(0) as usize]) as u64, expicons.pick(expicons.DRIVE, expsym.drive()), 4, false)
-    let _p: bool = entry(msg.get((&k_trash[(0) as usize]) as u64),
-        trash.trash_from((&p_home[(0) as usize]) as u64),
-        dsword.word(ds_icons_names.TRASH), 0, false)
+    group((&k_computer[(0) as usize]) as u64)
+    carrier_read()
     let _n: bool = entry(msg.get((&k_net[(0) as usize]) as u64),
         (&p_net[(0) as usize]) as u64,
         dsword.word(ds_icons_names.LAN), 0, false)
-    // r450: the disk manager is a program of its own; the file manager only opens it (docs/DISKS.md)
-    let _dm: bool = entry(msg.get((&k_diskmgmt[(0) as usize]) as u64),
-        (&p_empty[(0) as usize]) as u64, expsym.drive(), 3, false)
-    carrier_read()
+    let _p: bool = entry(msg.get((&k_trash[(0) as usize]) as u64),
+        trash.trash_from((&p_home[(0) as usize]) as u64),
+        dsword.word(ds_icons_names.TRASH), 0, false)
     blob_make()
-    pct_probe()
     report()
     return n_places
 }
@@ -491,9 +439,16 @@ fn crumb_overview() -> u64 {
     return n_crumb
 }
 
+// The start page is its own single crumb; it stands for no folder.
+fn crumb_start() -> u64 {
+    n_crumb = 0
+    glied(msg.get((&k_start[(0) as usize]) as u64), (&p_empty[(0) as usize]) as u64, 0)
+    return n_crumb
+}
+
 fn crumb_make(file_path: u64) -> u64 {
     n_crumb = 0
-    glied(msg.get((&k_start[(0) as usize]) as u64),
+    glied(expnames.of_path((&p_root[(0) as usize]) as u64),
         (&p_root[(0) as usize]) as u64, 1)
     var ng: u64 = 0
     var i: u64 = 0
@@ -530,16 +485,14 @@ fn crumb_make(file_path: u64) -> u64 {
             g_end[((ab - 1)) as usize])
     }
     var j: u64 = ab
-    let nm: u64 = (&w_name[(0) as usize]) as u64
+    let prefix: u64 = (&w_name[(0) as usize]) as u64
     while j < ng {
-        let a: u64 = g_anf[(j) as usize]
-        let e: u64 = g_end[(j) as usize]
-        var l: u64 = e - a
-        if l > 250 {
-            l = 250
+        var e: u64 = g_end[(j) as usize]
+        if e > 250 {
+            e = 250
         }
-        ulib.strncpy(nm, file_path + a, l + 1)
-        glied(nm, file_path, e)
+        ulib.strncpy(prefix, file_path, e + 1)
+        glied(expnames.of_path(prefix), file_path, e)
         j = j + 1
     }
     lineout.add_text((&s_kr[(0) as usize]) as u64)

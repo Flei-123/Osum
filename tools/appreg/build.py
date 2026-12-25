@@ -11,7 +11,7 @@ import mkapps  # noqa: E402
 
 EXPLORER_ICON_DIR = "assets/icons/explorer"
 EXPLORER_ID_PREFIX = "fxi-"
-EXPLORER_SYMBOLS = ("folder", "desktop", "documents", "downloads", "pictures", "music", "videos", "drive", "usb", "home", "pin", "quickaccess", "gallery", "cut", "copy", "paste", "rename", "share", "delete", "sort", "view")
+EXPLORER_SYMBOLS = ("folder", "desktop", "documents", "downloads", "pictures", "music", "videos", "file", "file-pdf", "file-text", "file-image", "file-archive", "file-audio", "file-video", "file-program")
 
 
 def read_rows(path, sep):

@@ -1,95 +1,252 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The start page: pinned folders, recently opened files, drives. Layout sizes are logical points (as the
+// scene takes them); only the paint callbacks work in device pixels and scale with fuiscene.sp.
 profile app
 
+import ulib
+import msg
 import fuiscene
+import fuiscene.fsbase
+import fuiscene.fsglass
 import fui.ds_tokens_prim
 import fui.ds_tokens
+import fui.glasskit
 import exporte
-import explorer.expbase
+import knownfolders
+import explorer.expnames
+import explorer.expsym
+import explorer.expstartdata
 
-export { build, place_for_key, owns_key, KEY_BASE }
+export { build, owns_key, place_for_key, file_for_key, KEY_BASE, NO_PLACE }
 
 const KEY_BASE: u64 = 300
-const MAX_TILES: u64 = 24
-const TILE_W: u64 = 132
-const TILE_H: u64 = 112
-const ICON_PX: u64 = 48
-const ICON_TOP: u64 = 14
-const LABEL_PX: u64 = 13
+const KEY_RECENT: u64 = 306
+const KEY_DRIVE: u64 = 310
+const KEY_END: u64 = 314
+const NO_PLACE: u64 = 0xFFFFFFFFFFFFFFFF
 
-fn tile_gap() -> u64 {
+const QUICK_COL_MIN: u64 = 180
+const QUICK_COLS_MAX: u64 = 3
+const QUICK_H: u64 = 64
+const ROW_H: u64 = 40
+const DRIVE_H: u64 = 76
+const HEADING_H: u64 = 24
+const WIDE_ROW: u64 = 440
+
+static mut k_quick: [u8; 21] = "explorer.start.quick\0"
+static mut k_recent: [u8; 22] = "explorer.start.recent\0"
+static mut k_drives: [u8; 22] = "explorer.start.drives\0"
+static mut quick_place: [u64; 6] = [0 as u64; 6]
+static mut shown_quick: u64 = 0
+static mut shown_recent: u64 = 0
+static mut shown_drive: u64 = 0
+
+fn gap() -> u64 {
     return ds_tokens_prim.space_px(ds_tokens.SP_S) as u64
 }
 
-fn label_gap() -> u64 {
-    return ds_tokens_prim.space_px(ds_tokens.SP_MNUDGE) as u64
-}
-
-static mut tile_place: [u64; 24] = [0 as u64; 24]
-static mut tile_count: u64 = 0
-
 fn owns_key(key: u64) -> bool {
-    return key >= KEY_BASE && key < KEY_BASE + tile_count
+    if key >= KEY_DRIVE && key < KEY_END {
+        return key - KEY_DRIVE < shown_drive
+    }
+    if key >= KEY_RECENT && key < KEY_DRIVE {
+        return key - KEY_RECENT < shown_recent
+    }
+    return key >= KEY_BASE && key < KEY_BASE + shown_quick
 }
 
+// The row of the navigation pane a card stands for; NO_PLACE for a recent file.
 fn place_for_key(key: u64) -> u64 {
-    return tile_place[(key - KEY_BASE) as usize]
+    if key >= KEY_DRIVE {
+        return expstartdata.drive_place(key - KEY_DRIVE)
+    }
+    if key >= KEY_RECENT {
+        return NO_PLACE
+    }
+    return quick_place[(key - KEY_BASE) as usize]
 }
 
-fn listed(place: u64) -> bool {
-    if place == 0 {
-        return false
+// The path of a recent file, 0 for a folder or drive card.
+fn file_for_key(key: u64) -> u64 {
+    if key < KEY_RECENT || key >= KEY_DRIVE {
+        return 0
     }
-    if exporte.place_is_header(place) || exporte.place_is_tool(place) {
-        return false
-    }
-    return true
+    return expstartdata.recent_path(key - KEY_RECENT)
 }
 
-fn per_row(pane_w: u64) -> u64 {
-    let unit: u64 = fuiscene.sp(TILE_W + tile_gap())
-    if pane_w < unit * 2 {
-        return 1
-    }
-    return pane_w / unit
-}
-
-fn paint_tile(place: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
-    let word: u64 = *((exporte.places_icons() + place * 8) as *mut u64)
-    let size: u64 = fuiscene.sp(ICON_PX)
-    fuiscene.icon_at(word, x + (w - size) / 2, y + fuiscene.sp(ICON_TOP), size, 0)
-    let name: u64 = exporte.place_text(place)
-    let px: u64 = fuiscene.sp(LABEL_PX)
-    let tw: u64 = fuiscene.text_width(name, px)
-    var tx: u64 = x
-    if w > tw {
-        tx = x + (w - tw) / 2
-    }
-    fuiscene.text_role(tx, y + fuiscene.sp(ICON_TOP + label_gap()) + size + px, w, name, px, false, fuiscene.R_TEXT)
-}
-
-fn build(parent: usize, pane_w: u64) {
-    tile_count = 0
-    let column: usize = fuiscene.column_w(parent, 0)
-    fuiscene.set_gap(column, tile_gap())
-    let limit: u64 = per_row(pane_w)
-    var row: usize = column
-    var in_row: u64 = 0
-    var place: u64 = 1
-    while place < exporte.places_num() && tile_count < MAX_TILES {
-        if listed(place) {
-            if in_row == 0 {
-                row = fuiscene.row(column)
-                fuiscene.set_gap(row, tile_gap())
+// The places of the pinned folders, found by path so that the card and the pane always go the same way.
+fn find_quick() {
+    shown_quick = 0
+    var kind: u64 = 0
+    while kind < expstartdata.FOLDERS {
+        var place: u64 = 1
+        while place < exporte.places_num() {
+            if ulib.streq(exporte.place_path(place), knownfolders.path(kind)) {
+                quick_place[shown_quick as usize] = place
+                shown_quick = shown_quick + 1
+                break
             }
-            tile_place[tile_count as usize] = place
-            let _tile: usize = fuiscene.ftile(row, KEY_BASE + tile_count, exporte.place_text(place), TILE_W, TILE_H, place, paint_tile)
-            tile_count = tile_count + 1
-            in_row = in_row + 1
-            if in_row == limit {
-                in_row = 0
-            }
+            place = place + 1
         }
-        place = place + 1
+        kind = kind + 1
     }
+}
+
+fn base_at(centre: u64, px: u64) -> u64 {
+    return centre + px * 318 / 1000
+}
+
+fn state_of(st: u64) -> u64 {
+    if (st & fsbase.TS_HOT) != 0 {
+        return glasskit.HOT
+    }
+    return glasskit.REST
+}
+
+fn card(x: u64, y: u64, w: u64, h: u64, st: u64) {
+    fsglass.card(x, y, w, h, fuiscene.sp(8), state_of(st))
+}
+
+fn text(x: u64, base: u64, w: u64, p: u64, px: u64, bold: bool, rgb: u64) {
+    fuiscene.cv_text_rgb(x, base, w, p, fuiscene.sp(px), bold, rgb)
+}
+
+fn paint_quick(n: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    card(x, y, w, h, st)
+    let place: u64 = quick_place[n as usize]
+    let icon: u64 = fuiscene.sp(36)
+    let word: u64 = *((exporte.places_icons() + place * 8) as *mut u64)
+    fuiscene.icon_at(word, x + fuiscene.sp(16), y + (h - icon) / 2, icon, 0)
+    let tx: u64 = x + fuiscene.sp(64)
+    let room: u64 = w - fuiscene.sp(72)
+    text(tx, base_at(y + h / 2 - fuiscene.sp(9), fuiscene.sp(14)), room, exporte.place_text(place), 14, true, fsglass.ink())
+    text(tx, base_at(y + h / 2 + fuiscene.sp(11), fuiscene.sp(12)), room, expstartdata.folder_note(n), 12, false, fsglass.muted())
+}
+
+fn paint_recent(n: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    card(x, y, w, h, st)
+    let icon: u64 = fuiscene.sp(24)
+    fuiscene.icon_at(expstartdata.recent_icon(n), x + fuiscene.sp(12), y + (h - icon) / 2, icon, 0)
+    let base: u64 = base_at(y + h / 2, fuiscene.sp(13))
+    let small: u64 = base_at(y + h / 2, fuiscene.sp(12))
+    let size_w: u64 = fuiscene.sp(80)
+    let size: u64 = expstartdata.recent_size(n)
+    text(x + w - fuiscene.sp(12) - fuiscene.text_width(size, fuiscene.sp(12)), small, size_w, size, 12, false, fsglass.muted())
+    let tx: u64 = x + fuiscene.sp(46)
+    if w < fuiscene.sp(WIDE_ROW) {
+        text(tx, base, w - fuiscene.sp(46) - size_w, expstartdata.recent_name(n), 13, false, fsglass.ink())
+        return
+    }
+    let folder_x: u64 = x + w * 46 / 100
+    let date_x: u64 = x + w * 66 / 100
+    text(tx, base, folder_x - tx - fuiscene.sp(8), expstartdata.recent_name(n), 13, false, fsglass.ink())
+    text(folder_x, small, date_x - folder_x - fuiscene.sp(8), expstartdata.recent_folder(n), 12, false, fsglass.muted())
+    text(date_x, small, x + w - size_w - date_x, expstartdata.recent_date(n), 12, false, fsglass.muted())
+}
+
+fn paint_drive(n: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    card(x, y, w, h, st)
+    let place: u64 = expstartdata.drive_place(n)
+    let icon: u64 = fuiscene.sp(24)
+    fuiscene.icon_at(expsym.drive(), x + fuiscene.sp(16), y + (h - icon) / 2, icon, 0)
+    let tx: u64 = x + fuiscene.sp(56)
+    let room: u64 = w - fuiscene.sp(72)
+    text(tx, y + fuiscene.sp(24), room, exporte.place_text(place), 14, true, fsglass.ink())
+    fsglass.meter(tx, y + fuiscene.sp(36), room, fuiscene.sp(6), expstartdata.drive_permille(n))
+    text(tx, y + fuiscene.sp(62), room, expstartdata.drive_note(n), 12, false, fsglass.muted())
+}
+
+fn heading(column: usize, key: u64) {
+    let _h: usize = fuiscene.label_heading(column, msg.get(key))
+}
+
+fn columns(pane_w: u64, col_min: u64, most: u64) -> u64 {
+    var n: u64 = pane_w / col_min
+    if n > most {
+        n = most
+    }
+    if n == 0 {
+        n = 1
+    }
+    return n
+}
+
+fn cell_width(pane_w: u64, cols: u64) -> u64 {
+    return (pane_w - (cols - 1) * gap()) / cols
+}
+
+fn build_quick(column: usize, pane_w: u64) {
+    heading(column, (&k_quick[0 as usize]) as u64)
+    let cols: u64 = columns(pane_w, QUICK_COL_MIN, QUICK_COLS_MAX)
+    let w: u64 = cell_width(pane_w, cols)
+    var row: usize = column
+    var n: u64 = 0
+    while n < shown_quick {
+        if n % cols == 0 {
+            row = fuiscene.row(column)
+            fuiscene.set_gap(row, gap())
+        }
+        let _t: usize = fuiscene.ftile(row, KEY_BASE + n, exporte.place_text(quick_place[n as usize]), w, QUICK_H, n, paint_quick)
+        n = n + 1
+    }
+}
+
+// As many recent rows as still fit between the folders and the drives.
+fn recent_fit(pane_w: u64, pane_h: u64) -> u64 {
+    let cols: u64 = columns(pane_w, QUICK_COL_MIN, QUICK_COLS_MAX)
+    let quick_rows: u64 = (shown_quick + cols - 1) / cols
+    let used: u64 = 3 * (HEADING_H + gap()) + quick_rows * (QUICK_H + gap()) + DRIVE_H + gap()
+    if pane_h < used + ROW_H {
+        return 0
+    }
+    let fit: u64 = (pane_h - used) / (ROW_H + gap() / 2)
+    if fit < expstartdata.recent_num() {
+        return fit
+    }
+    return expstartdata.recent_num()
+}
+
+fn build_recent(column: usize, pane_w: u64, pane_h: u64) {
+    shown_recent = recent_fit(pane_w, pane_h)
+    if shown_recent == 0 {
+        return
+    }
+    heading(column, (&k_recent[0 as usize]) as u64)
+    let rows: usize = fuiscene.column_w(column, pane_w)
+    fuiscene.set_gap(rows, gap() / 2)
+    var n: u64 = 0
+    while n < shown_recent {
+        let _t: usize = fuiscene.ftile(rows, KEY_RECENT + n, expstartdata.recent_name(n), pane_w, ROW_H, n, paint_recent)
+        n = n + 1
+    }
+}
+
+fn build_drives(column: usize, pane_w: u64) {
+    shown_drive = expstartdata.drive_num()
+    if shown_drive == 0 {
+        return
+    }
+    heading(column, (&k_drives[0 as usize]) as u64)
+    let cols: u64 = columns(pane_w, QUICK_COL_MIN * 3 / 2, 2)
+    let w: u64 = cell_width(pane_w, cols)
+    var row: usize = column
+    var n: u64 = 0
+    while n < shown_drive {
+        if n % cols == 0 {
+            row = fuiscene.row(column)
+            fuiscene.set_gap(row, gap())
+        }
+        let _t: usize = fuiscene.ftile(row, KEY_DRIVE + n, exporte.place_text(expstartdata.drive_place(n)), w, DRIVE_H, n, paint_drive)
+        n = n + 1
+    }
+}
+
+fn build(parent: usize, pane_w: u64, pane_h: u64) {
+    expstartdata.collect()
+    find_quick()
+    let column: usize = fuiscene.column_w(parent, 0)
+    fuiscene.set_gap(column, gap())
+    build_quick(column, pane_w)
+    build_recent(column, pane_w, pane_h)
+    build_drives(column, pane_w)
 }
