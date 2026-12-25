@@ -6,6 +6,8 @@ Input drivers: PS/2, USB HID report path, I2C-HID touchpads, and input configura
 - `tpcfg.fi` reads `/etc/touchpad.conf` (`natural=true` default) and owns the dedicated sub-pixel touchpad scroll accumulators (`1/16 px` units + `scroll_end_seq`), decoupled from `ps2m` / `mouse.natural`.
 - `ptrcfg.fi` reads `/etc/mouse.conf` (pointer speed, "Enhance pointer precision" = Windows-style ballistics from `lib/ptraccel/winaccel.fi` per device class mouse/touchpad, see docs/INPUT.md 4b, `mouse.natural` for discrete mouse wheels, `pointersize` 1..4 for the pointer image size).
 - `ps2m.fi` / `ps2m-aus.fi` PS/2 mouse driver and discrete wheel path (`wheel`, `hwheel`).
+- `inputpump.fi` the one way input drivers are drained (desktop loop: everything; pointer task: `InputOps.poll_pointer`, nothing that reaches the window server).
+- `inevq.fi` ordered queue of button changes and gesture actions for the desktop loop; `ptrstat.fi` pointer latency counters (`/proc/inputdiag`).
 - `hidin.fi` HID report consumer: feeds `lib/touchgest/gest.fi`, translates touchpad scroll to sub-pixel `1/16 px` deltas (`gfx.mouse_scroll` / `gfx.mouse_scroll_end`), keeps raw-pad fallback when gestures are off.
 - `hidraw.fi` raw report descriptor and input reports of generic USB HID devices behind `/dev/hidraw*` (system calls: `sys/sysinput.fi`, `sys/syshidraw.fi`). Gate: `tools/devmodel`.
 - `i2chid.fi`, `i2camd.fi`, `amdgpio.fi` I2C-HID host, AMD DesignWare ACPI walk, and pinctrl-amd attention sampling.
