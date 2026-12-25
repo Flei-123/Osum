@@ -38,3 +38,9 @@ summary_emit() {
     fi
     [ "$fail" -eq 0 ]
 }
+
+# A counter-proof run reports FAIL lines on purpose, and redcheck reads every line that starts with FAIL as a verdict of
+# the gate. Show such a report quoted.
+summary_quote() {
+    sed 's/^/        | /' "$@"
+}

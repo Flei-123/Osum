@@ -24,6 +24,8 @@ chk "green"            g/a 0 0 "0 expected red, 0 NEW red" <<<"  ok  all fine"
 chk "expected only"    g/a 1 0 "expected red : known case 3" <<<$'  FAIL  known case 3 broke\n  ok x'
 chk "new red"          g/a 1 1 "NEW red      : something else" <<<$'  FAIL  known case 3 broke\n  FAIL  something else'
 chk "colour NEIN"      g/a 1 1 "NEW red      : fresh" <<<$'  \033[31mNEIN\033[0m fresh'
+quoted=$(. ../lib/summary.sh; printf '  FAIL  counter-proof says no\n' | summary_quote)
+chk "quoted proof"     g/a 0 0 "0 expected red, 0 NEW red" <<<"$quoted"
 chk "exit w/o FAIL"    g/a 1 1 "crash/timeout" <<<"boot..."
 chk "star: exit only"  g/s 1 0 "expected red : exit code 1" <<<"boot..."
 chk "star: any FAIL"   g/s 1 0 "whole gate flaky" <<<"  FAIL  whatever"

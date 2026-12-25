@@ -6,17 +6,15 @@ import gfx.fb
 import lib.kstate
 import lib.modes.words_wm
 import serial
-import drv.gpu.vgpu.vgpu
-import drv.gpu.vmsvga.vmsvga
-import drv.gpu.intel.igcursor
 import drv.hid.ptrcfg
-import ui.wm.wmcurimg
 import ui.wm.wmbase
 import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmgrip
 import ui.wm.wmgripgeom
 import ui.wm.wmlayout
+import ui.wm.wmplane
+import drv.hid.ps2m
 
 const CURSOR_BODY: u64 = 0x00FFFFFF
 
@@ -47,9 +45,7 @@ fn set_cursor(state: u64, on: bool) {
         wmlayout.ss(state, wmlayout.S_CURON, 1)
     } else {
         wmlayout.ss(state, wmlayout.S_CURON, 0)
-        if igcursor.active() {
-            igcursor.hide()
-        }
+        wmplane.hide(state)
     }
 }
 
@@ -230,117 +226,45 @@ fn damage_soft_cursor(state: u64) {
         (cx + gw) as i64 - gx as i64, (cy + gw) as i64 - gy as i64, wmbase.BT_ALL)
 }
 
-fn hwcur_moeglich(state: u64) -> bool {
+fn hwcur_possible(state: u64) -> bool {
     if kstate.mode_on(state, words_wm.M_NOHWCUR) || cur_w(state) > HW_CURSOR_MAX {
         return false
     }
-    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state) || igcursor.usable()
+    return wmplane.usable(state)
 }
 
-fn hw_an(state: u64) -> bool {
-    if vgpu.cursor_usable(state) {
-        return vgpu.cursor_an(state)
-    }
-    if vmsvga.cursor_ready(state) {
-        return vmsvga.cursor_an(state)
-    }
-    return igcursor.active()
+fn hwcur_ready(state: u64) -> bool {
+    return hwcur_possible(state)
 }
 
-fn hw_show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64) {
-    if vgpu.cursor_usable(state) {
-        let _a: bool = vgpu.cursor_displayed(state, form, g, x, y, hx, hy, rq)
-        return
-    }
-    if vmsvga.cursor_ready(state) {
-        let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
-        return
-    }
-    if igcursor.usable() {
-        let key: u64 = (form + 1) | (g << 8) | (rq << 16)
-        if igcursor.shape_key() != key {
-            wmcurimg.fill_argb64(igcursor.buf_va(), form, g, rq)
-            igcursor.set_shape_key(key)
-        }
-        let rhx: u64 = cursor.rot_hot_x(g, rq, hx, hy)
-        let rhy: u64 = cursor.rot_hot_y(g, rq, hx, hy)
-        if !igcursor.show(state, x, y, rhx, rhy) {
-            damage_soft_cursor(state)
-        }
-    }
-}
-
-fn hw_bewegen(state: u64, x: u64, y: u64) {
-    if vgpu.cursor_usable(state) {
-        let _a: bool = vgpu.cursor_bewegen(state, x, y)
-        return
-    }
-    if vmsvga.cursor_ready(state) {
-        let _b: bool = vmsvga.cursor_bewegen(state, x, y)
-        return
-    }
-    if igcursor.usable() {
-        if !igcursor.move_to(state, x, y) {
-            damage_soft_cursor(state)
-        }
-    }
-}
-
-fn hwcur_an(state: u64) -> bool {
-    return hwcur_moeglich(state)
-}
-
-fn hwcur_bewegen(state: u64) {
-    hwcur_move_at(state, wmlayout.gs(state, wmlayout.S_CURX), wmlayout.gs(state, wmlayout.S_CURY))
-}
-
-// Moves only the cursor plane, S_CURX/S_CURY stay untouched: the pointer rescue (kgptr) calls this while the desktop
-// loop is stuck, and on_mouse must still see the move as new once the loop runs again (hover, pointer events).
-fn hwcur_move_at(state: u64, lx: u64, ly: u64) {
-    if !hwcur_moeglich(state) || touch_hidden != 0 {
+// Brings shape, size and position of the plane up to date (desktop loop). The position is the live pointer, not
+// S_CURX/S_CURY: the pointer task may already have moved the plane further and it must not jump back.
+fn hwcur_sync(state: u64) {
+    if !hwcur_possible(state) || touch_hidden != 0 {
         return
     }
     let g: u64 = cur_w(state)
     let form: u64 = wmlayout.gs(state, wmlayout.S_SHAPE)
-
-    let pp: u64 = fb.logical_to_panel(state, lx, ly)
+    let pp: u64 = fb.logical_to_panel(state, ps2m.x(state), ps2m.y(state))
     let x: u64 = pp >> 32
     let y: u64 = pp & 0xFFFFFFFF
     let rq: u64 = fb.rotation(state) / 90
-    let hkey: u64 = wmlayout.gs(state, wmlayout.S_SHAPE) + (rq << 16) + (g << 24)
-    if !hw_an(state) {
+    let hkey: u64 = form + (rq << 16) + (g << 24)
+    var ok: bool = true
+    if !wmplane.shown(state) || hkey != wmlayout.gs(state, wmlayout.S_HWSHAPE) {
         wmlayout.ss(state, wmlayout.S_HWSHAPE, hkey)
-        hw_show(state, form, g, x, y,
-            cur_ox(state), cur_oy(state), rq)
-        return
+        ok = wmplane.show(state, form, g, x, y, cur_ox(state), cur_oy(state), rq)
+    } else {
+        ok = wmplane.move(state)
     }
-
-    if hkey != wmlayout.gs(state, wmlayout.S_HWSHAPE) {
-        wmlayout.ss(state, wmlayout.S_HWSHAPE, hkey)
-        hw_show(state, form, g, x, y,
-            cur_ox(state), cur_oy(state), rq)
-        return
+    if !ok {
+        damage_soft_cursor(state)
     }
-    hw_bewegen(state, x, y)
 }
 
 // A finger on the touch screen hides the pointer (there is nothing to point with); the next relative movement of a
 // mouse or touchpad shows it again. The flag is separate from S_CURON, which the kernel GUI stage also clears: only a
-// pointer that touch hid is brought back, and hwcur_bewegen must not re-show the hardware cursor while it is hidden.
-
-fn hw_hide(state: u64) {
-    if vgpu.cursor_usable(state) {
-        let _a: bool = vgpu.cursor_aus(state)
-        return
-    }
-    if vmsvga.cursor_ready(state) {
-        let _b: bool = vmsvga.cursor_aus(state)
-        return
-    }
-    if igcursor.active() {
-        igcursor.hide()
-    }
-}
+// pointer that touch hid is brought back, and hwcur_sync must not re-show the hardware cursor while it is hidden.
 
 fn say_pointer(text: u64) {
     serial.puts(text)
@@ -354,7 +278,7 @@ fn touch_hide(state: u64) {
     }
     touch_hidden = 1
     wmlayout.ss(state, wmlayout.S_CURON, 0)
-    hw_hide(state)
+    wmplane.hide(state)
     damage_soft_cursor(state)
     say_pointer((&s_h[0]) as u64)
 }
@@ -367,7 +291,7 @@ fn touch_show(state: u64) {
     touch_hidden = 0
     wmlayout.ss(state, wmlayout.S_CURON, 1)
     damage_soft_cursor(state)
-    hwcur_bewegen(state)
+    hwcur_sync(state)
     say_pointer((&s_s[0]) as u64)
 }
 
@@ -384,7 +308,7 @@ fn touch_sync(state: u64, rel_moves: u64) {
 // Table page header word 10 for `wmd` (kernel/user/wmd/wmd_pointer.fi): bit 0 = the kernel paints the arrow into the picture itself,
 // bits 8..15 shape, 16..23 size in pixels, 32..39 hot spot x, 40..47 hot spot y. Same condition as the paint call in `compose_one`.
 fn table_word(state: u64) -> u64 {
-    if wmlayout.gs(state, wmlayout.S_CURON) == 0 || hwcur_an(state) {
+    if wmlayout.gs(state, wmlayout.S_CURON) == 0 || hwcur_ready(state) {
         return 0
     }
     return 1 | (shape(state) << 8) | (cur_w(state) << 16) | (cur_ox(state) << 32) | (cur_oy(state) << 40)

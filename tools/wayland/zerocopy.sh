@@ -32,6 +32,7 @@ KERNEL_WORDS="gfx disp wm wmdauer wmshell osum vfs bus"
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
+. tools/lib/summary.sh
 bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1 && ok "firnc0 builds $(echo $PROGS | wc -w) programs" || { bad "the programs do not build"; tail -10 "$TMPD/b.txt" | sed 's/^/        /'; finish; }
 ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1 && ok "the kernel builds" || { bad "the kernel does not build"; tail -5 "$TMPD/k.txt" | sed 's/^/        /'; finish; }
 if musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -D_GNU_SOURCE \
@@ -98,7 +99,7 @@ counter_proof() {
     if ! run_guest "$tag" "$TMPD/bin-$tag/wayd.elf" "$words"; then bad "counter-proof $kind did not finish"; return; fi
     python3 -I tools/wayland/zcstat.py "$TMPD/$tag.ser" check > "$TMPD/$tag.txt"
     local red; red=$(grep -c '^FAIL' "$TMPD/$tag.txt")
-    sed 's/^/        /' "$TMPD/$tag.txt"
+    summary_quote "$TMPD/$tag.txt"
     [ "$red" -ge "$need" ] && ok "counter-proof $kind: $red checks go red" || bad "counter-proof $kind: only $red checks red (need $need)"
 }
 

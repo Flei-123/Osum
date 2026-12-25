@@ -7,12 +7,17 @@ import lib.modes.modeadhoc
 import sched.sched
 import sched.taskconst
 import arch.arch
+import arch.cpu
 import arch.x86_64.apic
 
 export { stage, task_body, ROUNDS, HOLD_MS }
 
 const ROUNDS: u64 = 600
 const HOLD_MS: u64 = 25
+// Several cores: longer than the wait for an abandoned open line, so a waiting core that mistakes the silent holder for
+// a dead one tears the line. This is what a hypervisor does to a guest when it stops one virtual core.
+const HOLD_MS_SMP: u64 = 250
+const LONG_EVERY: u64 = 10
 const IF_BIT: u64 = 0x200
 
 fn stage(state: u64) {
@@ -50,13 +55,21 @@ fn hold_line(state: u64, round: u64, sti: bool, cycles: u64) {
     serial.line_clear(z)
 }
 
+// Asked every round: the task starts before the other cores do.
+fn hold_ms(state: u64, round: u64) -> u64 {
+    if cpu.online_count(state) > 1 && round % LONG_EVERY == 0 {
+        return HOLD_MS_SMP
+    }
+    return HOLD_MS
+}
+
 fn task_body(state: u64, index: u64) {
     var s_done: [u8; 21] = "serhold: done rounds\0"
     let sti: bool = kstate.mode_on(state, modeadhoc.M_SERHOLDSTI)
-    let cycles: u64 = apic.tsc_hz(state) / 1000 * HOLD_MS
+    let ms: u64 = apic.tsc_hz(state) / 1000
     var r: u64 = 0
     while r < ROUNDS {
-        hold_line(state, r, sti, cycles)
+        hold_line(state, r, sti, ms * hold_ms(state, r))
         sched.yield_now(state)
         r = r + 1
     }

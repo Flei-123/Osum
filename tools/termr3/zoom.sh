@@ -26,7 +26,7 @@ fails_old=$(grep -c '^  FAIL' "$TMPD/old.txt")
 fails_new=$(grep -c '^  FAIL' "$TMPD/new.txt")
 oks_new=$(grep -c '^  OK' "$TMPD/new.txt")
 echo "== counter-proof: old behaviour (no zoom keys, strip under the title bar) =="
-cat "$TMPD/old.txt"
+summary_quote "$TMPD/old.txt"
 [ -n "${ZOOM_KEEP:-}" ] && { mkdir -p "$ZOOM_KEEP"; cp -r "$TMPD/run" "$ZOOM_KEEP/new"; cp -r "$TMPD/old" "$ZOOM_KEEP/old"; }
 if [ -n "${ZOOM_SHOTS:-}" ]; then
     mkdir -p docs/shots/termr3

@@ -5,6 +5,7 @@ import lib.kstate
 import lib.ksymtab
 import lib.procw
 import sched.time
+import serial
 
 export { sample, sub_note, render }
 
@@ -50,6 +51,95 @@ static mut s_open: [u8; 3] = " (\0"
 static mut s_colon: [u8; 2] = ":\0"
 static mut s_close: [u8; 2] = ")\0"
 static mut s_user_tag: [u8; 5] = "user\0"
+static mut s_slow: [u8; 10] = "slow sub=\0"
+static mut s_ms: [u8; 5] = " ms=\0"
+static mut s_samples: [u8; 10] = " samples=\0"
+static mut s_at: [u8; 9] = " at_rip=\0"
+static mut s_log: [u8; 8] = "kprof: \0"
+
+// A section this long is a visible freeze: keep where the timer samples of exactly that stretch landed, so one stall
+// is explained by itself instead of drowning in the all-time histogram. Samples come from core 0's timer, the core the
+// desktop loop (task 0) is bound to, and are read without a lock: a lost count is acceptable in a diagnostic.
+const SLOW_MS: u64 = 200
+const SLOW_KEEP: u64 = 6
+const SEEN_SLOTS: u64 = 8
+
+static mut slow_after: u64 = 0
+static mut seen_rip: [u64; 8] = [0 as u64; 8]
+static mut seen_pid: [u64; 8] = [0 as u64; 8]
+static mut seen_n: [u64; 8] = [0 as u64; 8]
+static mut seen_total: u64 = 0
+
+static mut slow_sub: [u64; 6] = [0 as u64; 6]
+static mut slow_cycles: [u64; 6] = [0 as u64; 6]
+static mut slow_samples: [u64; 6] = [0 as u64; 6]
+static mut slow_rip: [u64; 6] = [0 as u64; 6]
+static mut slow_pid: [u64; 6] = [0 as u64; 6]
+static mut slow_hits: [u64; 6] = [0 as u64; 6]
+static mut slow_count: u64 = 0
+
+fn seen_note(rip: u64, pid: u64) {
+    seen_total = seen_total + 1
+    var i: u64 = 0
+    while i < SEEN_SLOTS {
+        if seen_n[i as usize] == 0 || (seen_rip[i as usize] == rip && seen_pid[i as usize] == pid) {
+            seen_rip[i as usize] = rip
+            seen_pid[i as usize] = pid
+            seen_n[i as usize] = seen_n[i as usize] + 1
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn keep_slow(k: u64, cycles: u64) {
+    var best: u64 = 0
+    var i: u64 = 1
+    while i < SEEN_SLOTS {
+        if seen_n[i as usize] > seen_n[best as usize] {
+            best = i
+        }
+        i = i + 1
+    }
+    let at: usize = (slow_count % SLOW_KEEP) as usize
+    slow_sub[at] = k
+    slow_cycles[at] = cycles
+    slow_samples[at] = seen_total
+    slow_rip[at] = seen_rip[best as usize]
+    slow_pid[at] = seen_pid[best as usize]
+    slow_hits[at] = seen_n[best as usize]
+    slow_count = slow_count + 1
+    log_slow(at)
+}
+
+// Also on the serial line: the device log keeps it even if nobody reads /proc before the next reboot.
+fn log_slow(at: usize) {
+    let held: u64 = serial.line_at()
+    serial.puts((&s_log[0]) as u64)
+    serial.puts((&s_slow[0]) as u64)
+    serial.dec(slow_sub[at])
+    serial.puts((&s_ms[0]) as u64)
+    serial.dec(slow_cycles[at] * SLOW_MS / slow_after)
+    serial.puts((&s_at[0]) as u64)
+    serial.hex(slow_rip[at])
+    // Named here: a bare address in a device log is only readable with the kernel build that wrote it.
+    let i: u64 = ksymtab.resolve(slow_rip[at])
+    if i < ksymtab.n_sym() {
+        serial.put(32 as u8)
+        serial.puts(ksymtab.sym_name(i))
+    }
+    serial.nl()
+    serial.line_clear(held)
+}
+
+fn seen_reset() {
+    var i: u64 = 0
+    while i < SEEN_SLOTS {
+        seen_n[i as usize] = 0
+        i = i + 1
+    }
+    seen_total = 0
+}
 
 fn slot_for(key: u64, pid: u64) -> u64 {
     var at: u64 = (((key ^ (pid << 7)) *% HASH_MUL) >> 8) & SLOT_MASK
@@ -66,6 +156,8 @@ fn slot_for(key: u64, pid: u64) -> u64 {
 
 fn sample(state: u64, rip: u64, cs: u64, pid: u64) {
     total_samples = total_samples + 1
+    slow_after = time.khz(state) * SLOW_MS
+    seen_note(rip, pid)
     var key: u64 = rip | NO_LINE_FLAG
     if (cs & CS_RING_MASK) == 0 {
         kernel_samples = kernel_samples + 1
@@ -97,6 +189,33 @@ fn sub_note(k: u64, cycles: u64) {
     if cycles > sub_peak[k as usize] {
         sub_peak[k as usize] = cycles
         sub_peak_call[k as usize] = sub_calls[k as usize]
+    }
+    if slow_after != 0 && cycles > slow_after {
+        keep_slow(k, cycles)
+    }
+    seen_reset()
+}
+
+fn put_slow(state: u64) {
+    let khz: u64 = time.khz(state)
+    var i: u64 = 0
+    while i < SLOW_KEEP && i < slow_count && khz != 0 {
+        procw.put_s((&s_slow[0]) as u64)
+        procw.put_dec(slow_sub[i as usize])
+        procw.put_s((&s_ms[0]) as u64)
+        procw.put_dec(slow_cycles[i as usize] / khz)
+        procw.put_s((&s_samples[0]) as u64)
+        procw.put_dec(slow_samples[i as usize])
+        procw.put_s((&s_n[0]) as u64)
+        procw.put_dec(slow_hits[i as usize])
+        procw.put_s((&s_pid[0]) as u64)
+        procw.put_dec(slow_pid[i as usize])
+        procw.put_s((&s_at[0]) as u64)
+        procw.put_hex(slow_rip[i as usize], 16)
+        procw.put_c(32)
+        put_place(slow_rip[i as usize], false)
+        procw.put_c(10)
+        i = i + 1
     }
 }
 
@@ -206,5 +325,6 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     put_header(state)
     put_top()
     put_subs()
+    put_slow(state)
     return procw.used()
 }

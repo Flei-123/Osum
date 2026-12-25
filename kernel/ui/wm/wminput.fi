@@ -11,6 +11,7 @@ import lib.kstate.ksio
 import lib.kstate.ksplat
 import ui.pixelguard
 import drv.hid.ps2m
+import drv.hid.inevq
 import drv.hid.tpcfg
 import serial
 import bus.slots
@@ -253,7 +254,6 @@ fn scroll_out(state: u64, x: u64, y: u64) {
     }
 }
 
-const MOUSE_PRESSED_OFF: u64 = 0x0B8
 
 static mut dh_win: u64 = 0
 
@@ -338,15 +338,25 @@ fn on_mouse(state: u64) {
     }
     wmcursor.touch_sync(state, ps2m.moves(state))
 
-    let pend: u64 = kstate.get(state + ksio.MOUSE_OFF, MOUSE_PRESSED_OFF)
-    kstate.set(state + ksio.MOUSE_OFF, MOUSE_PRESSED_OFF, 0)
-    let now: u64 = ps2m.buttons(state)
-    let seen: u64 = wmlayout.gs(state, wmlayout.S_KEYS) & 7
-    let lost: u64 = pend & ~now & ~seen & 7
-    if lost != 0 {
-        on_mouse_btn(state, seen | lost)
+    deliver_queued(state)
+    on_mouse_btn(state, delivered_btn, ps2m.x(state), ps2m.y(state))
+}
+
+// Button state of the newest queued change already delivered. The live state may be ahead of the queue (producers run
+// on other cores); taking it here would replay an older change afterwards and turn one click into two.
+static mut delivered_btn: u64 = 0
+
+fn deliver_queued(state: u64) {
+    var ev: inevq.InputEvent = inevq.pop(state)
+    while ev.kind != inevq.EV_NONE {
+        if ev.kind == inevq.EV_BUTTON {
+            delivered_btn = ev.arg
+            on_mouse_btn(state, ev.arg, ev.x, ev.y)
+        } else {
+            let _ran: bool = tiling.gest_action(state, ev.arg, ev.y)
+        }
+        ev = inevq.pop(state)
     }
-    on_mouse_btn(state, now)
 }
 
 fn popup_outside(state: u64, hit_win: u64) {
@@ -371,9 +381,7 @@ fn popup_outside(state: u64, hit_win: u64) {
     }
 }
 
-fn on_mouse_btn(state: u64, btn: u64) {
-    let nx: u64 = ps2m.x(state)
-    let ny: u64 = ps2m.y(state)
+fn on_mouse_btn(state: u64, btn: u64, nx: u64, ny: u64) {
     let ox: u64 = wmlayout.gs(state, wmlayout.S_CURX)
     let oy: u64 = wmlayout.gs(state, wmlayout.S_CURY)
     wheel_out(state, nx, ny)
@@ -382,7 +390,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
 
     if nx != ox || ny != oy {
         frameprof.hover_in()
-        if !wmcursor.hwcur_an(state) {
+        if !wmcursor.hwcur_ready(state) {
             cp_in(state)
         }
         cp_event(state, CP_EV_MOVE, 0, btn, nx, ny, 0)
@@ -397,10 +405,10 @@ fn on_mouse_btn(state: u64, btn: u64) {
         let gy: u64 = wmcursor.cur_oy(state)
         let gw: u64 = wmcursor.cur_w(state)
 
-        if wmcursor.hwcur_an(state) {
+        if wmcursor.hwcur_ready(state) {
             wmlayout.ss(state, wmlayout.S_CURX, nx)
             wmlayout.ss(state, wmlayout.S_CURY, ny)
-            wmcursor.hwcur_bewegen(state)
+            wmcursor.hwcur_sync(state)
         } else {
             if !pixelguard.bug_is(3) {
                 wmbase.damage_ex(state, ox as i64 - gx as i64, oy as i64 - gy as i64,

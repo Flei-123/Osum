@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// What the pointer driver shares with the window server beyond the live position:
+//  - an ordered queue of button changes (with the position they happened at) and gesture actions, so each is delivered
+//    exactly once; the only consumer is wminput.on_mouse in the desktop loop,
+//  - the input stamp of the oldest position change the cursor plane does not show yet (ptrstat).
+// Everything lives in the pointer state region, not in statics: ps2m may be a loadable module with its own copy of this
+// file, and both copies must see the same queue.
+
+import lib.kstate
+import lib.kstate.ksio
+
+export { InputEvent, EV_NONE, EV_BUTTON, EV_ACTION, AT_CHANGED, push, pop, wake_consumer, stamp_input, take_stamp,
+    moved_stamp, tsc }
+
+const EV_NONE: u64 = 0
+const EV_BUTTON: u64 = 1
+const EV_ACTION: u64 = 2
+
+// ps2m.S_CHANGED: "something is waiting for the desktop loop".
+const AT_CHANGED: u64 = 0x080
+
+// Offsets in ksio.MOUSE_OFF above everything ps2m, ptrcfg and tpcfg use (they end below 0x440).
+const AT_LOCK: u64 = 0x5C0
+const AT_HEAD: u64 = 0x5C8
+const AT_TAIL: u64 = 0x5D0
+const AT_PENDING: u64 = 0x5D8
+const AT_MOVED: u64 = 0x5E0
+const AT_RING: u64 = 0x600
+// Room for 32 clicks while the desktop loop is stuck; beyond that the oldest is dropped.
+const RING: u64 = 64
+const ENTRY: u64 = 32
+const IF_BIT: u64 = 0x200
+
+struct InputEvent {
+    kind: u64,
+    x: u64,
+    y: u64,
+    arg: u64
+}
+
+fn g(state: u64, off: u64) -> u64 {
+    return kstate.get(state + ksio.MOUSE_OFF, off)
+}
+
+fn s(state: u64, off: u64, v: u64) {
+    kstate.set(state + ksio.MOUSE_OFF, off, v)
+}
+
+// Irqs off while held: the PS/2 and xHCI interrupt handlers are producers too.
+fn lock(state: u64) -> u64 {
+    let flags: u64 = asm("pushfq\npop rax\ncli", out("rax"))
+    // Bare intrinsic: the module build of ps2m cannot carry the kernel's lock code.
+    while __atomic_swap((state + ksio.MOUSE_OFF + AT_LOCK) as *mut u64, 0, 1) != 0 as u64 {
+        asm("pause")
+    }
+    return flags
+}
+
+fn unlock(state: u64, flags: u64) {
+    s(state, AT_LOCK, 0)
+    if (flags & IF_BIT) != 0 {
+        asm("sti")
+    }
+}
+
+fn wake_consumer(state: u64) {
+    s(state, AT_CHANGED, 1)
+}
+
+fn push(state: u64, ev: InputEvent) {
+    let flags: u64 = lock(state)
+    let head: u64 = g(state, AT_HEAD)
+    let at: u64 = AT_RING + (head % RING) * ENTRY
+    s(state, at, ev.kind)
+    s(state, at + 8, ev.x)
+    s(state, at + 16, ev.y)
+    s(state, at + 24, ev.arg)
+    s(state, AT_HEAD, head + 1)
+    if head + 1 - g(state, AT_TAIL) > RING {
+        s(state, AT_TAIL, head + 1 - RING)
+    }
+    unlock(state, flags)
+    wake_consumer(state)
+}
+
+// kind == EV_NONE when the queue is empty.
+fn pop(state: u64) -> InputEvent {
+    var ev: InputEvent = InputEvent { kind: EV_NONE, x: 0, y: 0, arg: 0 }
+    let flags: u64 = lock(state)
+    let tail: u64 = g(state, AT_TAIL)
+    if tail != g(state, AT_HEAD) {
+        let at: u64 = AT_RING + (tail % RING) * ENTRY
+        ev = InputEvent { kind: g(state, at), x: g(state, at + 8), y: g(state, at + 16), arg: g(state, at + 24) }
+        s(state, AT_TAIL, tail + 1)
+    }
+    unlock(state, flags)
+    return ev
+}
+
+fn tsc() -> u64 {
+    var lo: u64 = 0
+    var hi: u64 = 0
+    asm("rdtsc", out("rax") & lo, out("rdx") & hi)
+    return (hi << 32) | (lo & 0xFFFFFFFF)
+}
+
+// The position changed; the oldest change that is not on screen yet keeps its stamp.
+fn stamp_input(state: u64) {
+    let now: u64 = tsc()
+    s(state, AT_MOVED, now)
+    if g(state, AT_PENDING) == 0 {
+        s(state, AT_PENDING, now)
+    }
+}
+
+fn take_stamp(state: u64) -> u64 {
+    let at: u64 = g(state, AT_PENDING)
+    s(state, AT_PENDING, 0)
+    return at
+}
+
+fn moved_stamp(state: u64) -> u64 {
+    return g(state, AT_MOVED)
+}

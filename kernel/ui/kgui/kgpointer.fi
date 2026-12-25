@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// The pointer task: takes input off the hardware and moves the hardware cursor plane on its own schedule, so the pointer
+// keeps the panel's pace while the desktop loop draws or hangs. It never touches window-server state: hover, clicks and
+// drags are still delivered by the desktop loop (inevq, wminput.on_mouse), and it only runs drains that stay out of the
+// window server (InputOps.poll_pointer). Works for every input class that ends in ps2m; USB HID is still drained by the
+// xHCI interrupt and the desktop loop.
+
+import lib.kstate
+import lib.kstate.ksproc
+import sched.sched
+import sched.taskconst
+import sched.time
+import pwr.power
+import drv.hid.inputpump
+import drv.hid.ps2m
+import ui.wm.wmbase
+import ui.wm.wmplane
+import ui.kgui.kgbase
+import serial
+
+export { start, body }
+
+// Half a 60 Hz frame: the plane is at most one drain behind when the panel scans it out.
+const ACTIVE_NS: u64 = 8000000
+// Idle pace: only the first movement after a pause can be this late.
+const IDLE_TICKS: u64 = 2
+// Keep the active pace this long after the last change (ticks, 100 Hz).
+const HOLD_TICKS: u64 = 50
+// Only episodes of 1 s and more are logged; shorter ones happen under load and would flood the serial line.
+const LOG_TICKS: u64 = 100
+
+static mut task: u64 = 0
+
+static mut seen_at: u64 = 0
+static mut active_until: u64 = 0
+
+static mut rounds_seen: u64 = 0
+static mut round_at: u64 = 0
+static mut moves_since_round: u64 = 0
+
+static mut t_fail: [u8; 28] = "pointer: task create failed\0"
+static mut t_back: [u8; 33] = "pointer: desktop loop back after\0"
+static mut t_moves: [u8; 15] = " ticks, moves=\0"
+
+fn start(state: u64) {
+    if task != 0 {
+        return
+    }
+    let t: u64 = sched.create(state, taskconst.K_PTRINPUT, 2, 0, 0)
+    if t == 0 {
+        serial.puts((&t_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    task = t
+    let _on: bool = sched.start(state, t)
+}
+
+fn body(state: u64) {
+    while true {
+        let now: u64 = kstate.get(state, ksproc.TICKS)
+        if !power.sleeping() {
+            step(state, now)
+        }
+        if now < active_until {
+            sched.sleep_fine(state, time.mono_ns(state) + ACTIVE_NS)
+        } else {
+            sched.sleep_ticks(state, IDLE_TICKS)
+        }
+    }
+}
+
+fn step(state: u64, now: u64) {
+    inputpump.poll_pointer(state)
+    note_activity(state, now)
+    watch_loop(now)
+    if wmbase.ready(state) && wmplane.follow(state) {
+        moves_since_round = moves_since_round + 1
+    }
+}
+
+// Reports alone do not count: a resting mouse that keeps reporting would pin the task to the active pace.
+fn note_activity(state: u64, now: u64) {
+    let at: u64 = (ps2m.x(state) << 32) | ps2m.y(state)
+    if !ps2m.changed(state) && at == seen_at {
+        return
+    }
+    seen_at = at
+    active_until = now + HOLD_TICKS
+    // Polled devices raise no interrupt: without this a quiet desktop loop sleeps on before it delivers the event.
+    sched.note_input_irq(state)
+}
+
+// Evidence for gate uihang and device logs: the plane kept moving while no desktop round completed.
+fn watch_loop(now: u64) {
+    if kgbase.wmrunden == rounds_seen && round_at != 0 {
+        return
+    }
+    if round_at != 0 && now - round_at >= LOG_TICKS {
+        // Held as one line: a program on this core may preempt the task and print in the middle.
+        let held: u64 = serial.line_at()
+        serial.puts((&t_back[0]) as u64)
+        serial.put(32 as u8)
+        serial.dec(now - round_at)
+        serial.puts((&t_moves[0]) as u64)
+        serial.dec(moves_since_round)
+        serial.nl()
+        serial.line_clear(held)
+    }
+    rounds_seen = kgbase.wmrunden
+    round_at = now
+    moves_since_round = 0
+}

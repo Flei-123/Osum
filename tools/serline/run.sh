@@ -25,6 +25,10 @@
 # whole lines on the same core. The held line must stay whole. Counter-proof:
 # word `serholdsti` (interrupts back on inside the hold = the behaviour before
 # line_at() disabled them) must tear the held line.
+#
+# STALL section (several cores): the same task stays silent inside the section
+# for 250 ms, as a virtual core does when the host stops it. The waiting cores
+# must not take the line from this live holder.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -152,10 +156,10 @@ overlap wcn "serwiden nowirelock"
     && ok "without the wire lock writers overlap ($OVL markers)" \
     || bad "without the wire lock nothing overlapped -- the gate measures nothing"
 
-hold() {
+hold() { # <name> <kernel words> [cores]
     HKT=0; HTORN=0; HSL=0; HMISS=0
     for n in $(seq 1 "$HOLD_BOOTS"); do
-        run "$1$n" "$2" 1 /t/h.sh
+        run "$1$n" "$2" "${3:-1}" /t/h.sh
         local line k t s d
         line=$(python3 -I tools/serline/holdcheck.py "$TMPD/$1$n.txt" HOLD)
         echo "        boot $n: $line"
@@ -178,5 +182,13 @@ hold hcn "serholdsti"
     && ok "with interrupts on inside the hold the line is torn ($HTORN torn)" \
     || bad "interrupts on inside the hold tore nothing -- the test measures nothing"
 
+echo "== stall: a holder silent for 250 ms inside its section, waiters on other cores =="
+hold stl "smpfrueh serhold" "$CORES"
+[ "$HMISS" -eq 0 ] && [ "$HKT" -ge $((HOLD_BOOTS * 3)) ] \
+    && ok "stall: every boot finished, $HKT held lines whole" || bad "stall: $HMISS boots unfinished, $HKT held lines"
+[ "$HTORN" -eq 0 ] && [ "$HSL" -eq $((HOLD_BOOTS * HOLD_LINES)) ] \
+    && ok "stall: a live holder keeps its line" \
+    || bad "stall: $HTORN held lines torn, $HSL of $((HOLD_BOOTS * HOLD_LINES)) user lines intact"
+
 echo
-summary_emit "$pass" "$fail" 14
+summary_emit "$pass" "$fail" 16

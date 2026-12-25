@@ -10,7 +10,7 @@ Boot-time GUI stages and kernel-side desktop services, split out of the old `kgu
 | `kgsvc.fi` | 1874 | boot-word `parse`, service spawners (`desk_spawn*`, `sv2_*`, shell/jarvis/netd), watchdogs (window, lock, zombie, shell respawn, standby, sign-out), locale and keyboard-layout setup, `k15_start`, heartbeat text |
 | `kgdisp.fi` | 1562 | display bring-up and mode stage, framebuffer rate benchmarks, virtio-gpu / vmsvga bring-up scripts, test pictures |
 | `kgwm.fi` | 1084 | graphics start, window-manager rounds and benchmarks, heartbeat (`beat_*`), taskbar state |
-| `kgptr.fi` | 94 | pointer rescue: while no desktop round completes for 50 ms, the timer bottom half (`stall_tick`) polls module input drivers (intelthc touchpad) and moves the hardware cursor plane; gate `uihang` run D |
+| `kgpointer.fi` | 113 | pointer task: drains the pointer-safe input drivers and moves the hardware cursor plane on its own schedule, so the pointer does not wait for compose or present; gate `uihang` run E |
 | `kgfontconf.fi` | 108 | font configuration reader (`sans_path`, `mono_path`, `bold_path`) |
 | `kgbase.fi` | 28 | shared constants |
 

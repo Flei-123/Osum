@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// The one way the input drivers are drained. Callers: the pointer task, the desktop loop, the idle tasks (module
+// drivers only). A try-lock keeps each driver single-entrant; a caller that loses it just skips its turn. It does not
+// serialise hidin: the xHCI interrupt and Bluetooth reach it without passing through here.
+
+import lib.kstate
+import lib.modes.words_drvstore
+import bus.drvclass
+import drv.hid.inputclass
+import drv.hid.ptrstat
+import sync.atomic
+
+export { ops_for, poll, poll_pointer, poll_kind, service }
+
+static mut busy: u64 = 0
+
+fn ops_for(state: u64, kind: u64) -> inputclass.InputOps {
+    if kstate.mode_on(state, words_drvstore.M_NOINCLASS) {
+        return inputclass.null_ops()
+    }
+    drvclass.hit(drvclass.CLS_INPUT)
+    return inputclass.ops_of(kind)
+}
+
+// Takes reports off the hardware. Never waits for a device to become ready.
+fn drain(state: u64, pointer_only: bool) {
+    if atomic.cas((&busy) as u64, 0, 1) != 0 {
+        return
+    }
+    var k: u64 = 1
+    while k < inputclass.KIND_COUNT {
+        let o: inputclass.InputOps = ops_for(state, k)
+        if pointer_only {
+            o.poll_pointer(state)
+        } else {
+            o.poll(state)
+        }
+        k = k + 1
+    }
+    ptrstat.note_drain(state)
+    atomic.store((&busy) as u64, 0)
+}
+
+// Desktop loop.
+fn poll(state: u64) {
+    drain(state, false)
+}
+
+// Pointer task.
+fn poll_pointer(state: u64) {
+    drain(state, true)
+}
+
+// For the idle tasks: they run during boot, when only the module drivers are ready to be polled from any core.
+fn poll_kind(state: u64, kind: u64) {
+    if atomic.cas((&busy) as u64, 0, 1) != 0 {
+        return
+    }
+    let o: inputclass.InputOps = ops_for(state, kind)
+    o.poll(state)
+    atomic.store((&busy) as u64, 0)
+}
+
+// Driver housekeeping that may wait for a device (battery, thermal, retries); not for the pointer task.
+fn service(state: u64) {
+    if atomic.cas((&busy) as u64, 0, 1) != 0 {
+        return
+    }
+    var k: u64 = 1
+    while k < inputclass.KIND_COUNT {
+        let o: inputclass.InputOps = ops_for(state, k)
+        o.service(state)
+        k = k + 1
+    }
+    atomic.store((&busy) as u64, 0)
+}
