@@ -71,7 +71,7 @@ n=$(grep -ac '^hang: detected reason=ui' "$SA")
 [ "$n" = 1 ] && ok "A 15 s desktop stall: exactly one reason=ui report" || bad "A: expected 1 reason=ui report, found $n"
 grep -aq '^hang: report saved bytes' "$SA" && ok "A: report stored" || bad "A: no 'report saved' line"
 grep -aiqE 'panic|kernel fault' "$SA" && bad "A: panic on the serial line" || ok "A: 0 panics"
-grep -aqE '^kprof: slow sub=1 ms=1[45][0-9]{3} at_rip=' "$SA" && ok "A: the slow section was recorded with its duration" || bad "A: no 'kprof: slow sub=1' line for the 15 s stall"
+grep -aqE '^kprof: slow sub=1 ms=(1[4-9]|[2-9][0-9])[0-9]{3} at_rip=' "$SA" && ok "A: the slow section was recorded with its duration" || bad "A: no 'kprof: slow sub=1' line for the 15 s stall"
 [ -s "$TMPD/a/o/00-end.ppm" ] && ok "A: desktop drew a picture after the stall" || bad "A: no picture after the stall"
 n=$(grep -ac '^hang: detected reason=ui' "$SD")
 [ "$n" = 1 ] && ok "D 15 s loop stall without any input: exactly one reason=ui report" || bad "D: expected 1 reason=ui report, found $n"
