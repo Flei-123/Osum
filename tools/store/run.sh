@@ -59,8 +59,13 @@ bash tools/install/pakete.sh "$TMPD/pk" > "$TMPD/pk.log" 2>&1 && ok "hallo 1.0.0
 OPK=$(python3 tools/lib/opkpfad.py)
 KEY="$TMPD/pk/geheim.key"
 # `gruss` 1.0.0: the same program under another name
-sed -e 's/^name=hallo/name=gruss/' -e 's/^version=.*/version=1.0.0/' -e 's/^titel=.*/titel=Gruss/' -e "s#H1ELF#$TMPD/pk/h1.elf#" tools/install/hallo1.rezept > "$TMPD/gruss.rezept"
-python3 "$OPK" bauen "$TMPD/gruss.rezept" -o "$TMPD/pk/pak/gruss-1.opk" > "$TMPD/gruss.log" 2>&1 && ok "gruss 1.0.0 built" || { bad "gruss"; tail -3 "$TMPD/gruss.log"; }
+mkpkg() { # <out.opk> <name> <version> <title> [deps]: the probe program under another name
+    local rz="${1%.opk}.rezept"
+    sed -e "s/^name=hallo/name=$2/" -e "s/^version=.*/version=$3/" -e "s/^titel=.*/titel=$4/" -e "s#H1ELF#$TMPD/pk/h1.elf#" tools/install/hallo1.rezept > "$rz"
+    [ -z "${5:-}" ] || printf 'deps=%s\n' "$5" >> "$rz"
+    python3 "$OPK" bauen "$rz" -o "$1" > "${1%.opk}.log" 2>&1
+}
+mkpkg "$TMPD/pk/pak/gruss-1.opk" gruss 1.0.0 Gruss && ok "gruss 1.0.0 built" || { bad "gruss"; tail -3 "$TMPD/pk/pak/gruss-1.log"; }
 mkstore() { # dir  keyfile  [list of opk files]
     local d=$1 k=$2; shift 2
     rm -rf "$d"; mkdir -p "$d"
@@ -769,10 +774,7 @@ if want deps; then
 echo "== 4e. requires: dependencies install first, are skipped when present, stay on removal =="
 DSTAGE="$TMPD/dep"; mkdir -p "$DSTAGE"
 mk_dep_pkg() { # name version deps
-    local rz="$DSTAGE/$1-$2.rezept"
-    sed -e "s/^name=hallo/name=$1/" -e "s/^version=.*/version=$2/" -e "s/^titel=.*/titel=$1/" -e "s#H1ELF#$TMPD/pk/h1.elf#" tools/install/hallo1.rezept > "$rz"
-    [ -z "$3" ] || printf 'deps=%s\n' "$3" >> "$rz"
-    python3 "$OPK" bauen "$rz" -o "$DSTAGE/$1-$2.opk" > "$DSTAGE/$1-$2.log" 2>&1 || { bad "build $1 $2"; tail -3 "$DSTAGE/$1-$2.log"; }
+    mkpkg "$DSTAGE/$1-$2.opk" "$1" "$2" "$1" "$3" || { bad "build $1 $2"; tail -3 "$DSTAGE/$1-$2.log"; }
 }
 mk_dep_pkg wine 8.0.0 ""; mk_dep_pkg wine 9.1.0 ""; mk_dep_pkg winapp 1.0.0 "wine>=9.0"
 python3 tools/update/signpak.py "$KEY" "$DSTAGE"/*.opk > "$DSTAGE/sign.log" 2>&1 && ok "wine 8.0.0, wine 9.1.0 and winapp (deps=wine>=9.0), signed" || { bad "signpak"; tail -3 "$DSTAGE/sign.log"; }
@@ -828,10 +830,15 @@ hasnot "$TMPD/p.txt" "  wine -> " "wine removed on its own afterwards"
 fi
 
 if want tabs; then
-echo "== 4f. the window tabs: Apps (not installed, no system), System, Runtimes, search is global, requires text =="
+echo "== 4f. the window tabs: Apps (not installed, no system), System, Runtimes, search across apps and runtimes, requires text =="
 RES=${STORE_RES:-1024x768}; MODE=${STORE_MODE:-light}; SHOTS=${STORE_SHOTS:-}
 python3 tools/storeapps/mkview.py gen "$TMPD/ctkey"
-cp -r "$TMPD/srv/good" "$TMPD/srv/ctabs"
+# the window lists a catalog entry only when the source has its package
+TSTAGE="$TMPD/tabs"; mkdir -p "$TSTAGE"
+for n in tabnative sysbox winert clitool winapp; do
+    mkpkg "$TSTAGE/$n-1.opk" "$n" 1.0.0 "$n" || { bad "build $n"; tail -3 "$TSTAGE/$n-1.log"; }
+done
+mkstore "$TMPD/srv/ctabs" "$KEY" "$TMPD"/srv/good/*.opk "$TSTAGE"/*.opk && ok "the tabs store: a package for every catalog entry" || bad "tabs store"
 python3 tools/storeapps/mkview.py tabs "$TMPD/srv/ctabs" "$TMPD/ctkey/catalog.seed"
 serve ctabs $((P0+8)) && ok "the tabs source: signed catalog with kind=system, runtime, cli and requires" || bad "the tabs source does not start"
 printf 'lang=de\n' > "$TMPD/locale.conf"
@@ -901,7 +908,7 @@ if waitfor "==S-WAIT==" 150; then
     [ "$(wclean | tail -n +"$MARK" | grep -acF -- "in Laufzeiten")" -gt 0 ] && ok "the hit says where it lives: in Laufzeiten" || { bad "no category on the search hit"; wclean | tail -n +"$MARK" | grep -a "Laufzeiten" | tail -4 | cut -c1-200 | sed 's/^/        /'; }
     shot t5-search
     key esc; key ctrl-f; typetext sysb; sleep 3
-    sawt "Sysbox" && ok "search finds the system tool from the Apps tab" || bad "search sysb"
+    [ "$(lastn)" = 0 ] && ok "search from the Apps tab does not list system parts" || bad "search sysb: tiles '$(lastn)'"
     key esc; key ctrl-f; typetext hall; sleep 3
     sawt "Hallo" && ok "search finds the installed app although the Apps tab hides it" || bad "search hall"
     key esc; sleep 2
@@ -974,11 +981,12 @@ if owait "==O-WAIT==" 150; then
     MARK=$(oclean | wc -l); otap "Installiert" || bad "no 'Installiert' in the navigation"
     sleep 3; oshot o2-installed
     owait "t=Hallo" 20 && ok "Installiert lists the installed program offline (Hallo, from /apps)" || bad "Installiert does not list hallo offline"
+    # the retry button is filled with the light theme's accent (#0067c0)
     retry_button_at() { python3 -c "
 import sys
 from PIL import Image
-r, g, b = Image.open(sys.argv[1]).convert('RGB').getpixel((300, 500))
-sys.exit(0 if b > 200 and r < 80 else 1)" "$TMPD/$1.ppm" 2>/dev/null; }
+pixel = Image.open(sys.argv[1]).convert('RGB').getpixel((300, 500))
+sys.exit(0 if max(abs(a - b) for a, b in zip(pixel, (0, 103, 192))) <= 8 else 1)" "$TMPD/$1.ppm" 2>/dev/null; }
     retry_button_at o2-installed && bad "Installiert shows the error state offline (retry button painted)" || ok "Installiert shows no error state (no retry button) offline"
     MARK=$(oclean | wc -l); otap "Programme" || bad "no 'Programme' in the navigation"
     sleep 3; oshot o3-all
