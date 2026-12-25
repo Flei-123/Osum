@@ -30,9 +30,10 @@ PY
 keys() { local m=""; for c in "$@"; do
     case "$c" in warte*) m="$m mon=warte\\ ${c#warte }";; *) m="$m mon=sendkey\\ $c mon=warte\\ ${KEYGAP:-1}";; esac; done; echo "$m"; }
 run() { # name wait-seconds keys...
-    local nm=$1 w=$2; shift 2
+    local nm=$1 w=$2 blink="xfile=/etc/uiblink=$OUT/uiblink"; shift 2
+    [ "${BLINK:-yes}" = no ] && blink=""
     eval bash "$B" "$OUT/$nm" kbd=yes uitrace=yes warten=$w bloecke=32768 \
-        extra=\"wigapp=/bin/glogin wighalt=${HALT:-100}\" progs=\"$PROGS\" xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" \
+        extra=\"wigapp=/bin/glogin wighalt=${HALT:-100}\" progs=\"$PROGS\" xfile=/etc/shadow="$OUT/shadow" $blink \
         passwdfile="$OUT/passwd" $(keys "$@") > "$OUT/$nm.log" 2>&1
 }
 foc() { grep -aoE 'focus id=[0-9]+ kind=[0-9]+' "$1" | sed 's/focus id=//; s/ kind=.*//' | tr '\n' ' '; }
@@ -74,6 +75,23 @@ S=$OUT/g4/serial.txt
 hat "$S" "glogin: rejected, name=tester" "wrong password: refused"
 hat "$S" "glogin: signed in as tester" "right password: signed in as tester"
 hat "$S" "glogin: uid=1000" "and the session runs as uid 1000"
+
+echo "== the arrow keys walk through the password =="
+run g11 10 g e h e i m 2 left 1 ret
+hat "$OUT/g11/serial.txt" "glogin: signed in as tester" "a digit typed one step to the left lands before the last one"
+run g12 10 e h e i m 1 2 home g ret
+hat "$OUT/g12/serial.txt" "glogin: signed in as tester" "Home jumps to the first character"
+
+echo "== a text wider than the field =="
+long() { # name keys... -> the caret must be inside the field, nothing of it to the right
+    local nm=$1; shift
+    KEYGAP=0.15 BLINK=no run "$nm" 10 tab ret shift-tab $(printf 'k %.0s' $(seq 1 40)) "$@" "warte 2"
+    python3 tools/loginscene/caret.py "$OUT/$nm/desktop.png" "$OUT/$nm/serial.txt"
+}
+P=$(long g13); echo "        after 40 characters: $P"
+case "$P" in inside*right) ok "the caret stands at the right end, inside the field";; *) bad "caret after a long text: '$P'";; esac
+P=$(long g14 home); echo "        after Home: $P"
+case "$P" in inside*left) ok "Home scrolls back to the start";; *) bad "caret after Home: '$P'";; esac
 
 echo "== counter-proof: only wrong passwords =="
 run g5 10 x y z ret "warte 4" a b c ret

@@ -70,7 +70,7 @@ export {
     open_plain, open_float, open_window, resize, plain, cv, win_save, win_load, nostep, step_once, ctx, width, height, frame_begin, frame_end,
     next, alive, now_ms, win, theme, Ev, ev_new,
     EV_NONE, EV_KEY, EV_DOWN, EV_UP, EV_MOVE, EV_DROP, EV_WHEEL, EV_HWHEEL, EV_SCROLL_Y, EV_SCROLL_X, EV_SCROLL_END, SCROLL_UNIT,
-    label, button, button_main, field, field_glass, field_paint, eye, glyph, edit, mask_off,
+    label, button, button_main, eye, glyph, edit,
     ink, on_accent, halo_in, panel, row, sel_on, sel_clear, plate, plate_ink, backdrop_hook, see_through, px, set_atomic, canvas_cursor, copy64, eye_in, last_changed, canvas_rebind
 }
 
@@ -808,8 +808,6 @@ fn next(e: *mut Ev) -> bool {
 // placement + state and nothing else. All of them paint with fUi's own
 // widgets (fui.widget + fui.render) into the program's canvas.
 // ====================================================================
-static mut a_mask: [u8; 400] = [0 as u8; 400]
-
 // A text label at (x, y), `w` wide.
 fn label(x: u64, y: u64, w: u64, p: u64) {
     var e: widget.Widget = widget.widget_new(widget.KIND_LABEL)
@@ -882,129 +880,6 @@ fn glyph(cp: u64, x: u64, y: u64, size: u64, col: u32) {
     let _w: f64 = painter.text(z, x as f64, base, size as f64, size as f64,
         col, (&b[0 as usize]) as u64, 3, painter.TEXT_L)
     painter.painter_set_font(z, old)
-}
-
-// Octets of the mask before `caret`: three per character before it.
-fn mask_off(buf: u64, caret: usize) -> usize {
-    var n: usize = 0
-    var i: usize = 0
-    while i < caret {
-        let c: u8 = __mmio_read8((buf + i as u64) as *mut u8)
-        if (c & 0xC0 as u8) != 0x80 as u8 {
-            n = n + 3
-        }
-        i = i + 1
-    }
-    return n
-}
-
-// A text field's picture WITH its caret where the typing is.
-//
-// `render.draw_field` places the pieces of the text (before / inside /
-// after the selection) and the caret with `field_x_of`, which measures
-// through a function pointer that RETURNS f64 -- and in a ring-3 program
-// that call comes back as 0.0 (measured 02.10.2026: `tb_x_of` = 0 while
-// the very same `field_meas` called directly = 37). Result: the caret at
-// the left end, and with the caret in the middle of a text the part after
-// it painted over the part before it. So: the text goes out as ONE piece
-// (caret at the end for the call, caret drawing off), and the caret is
-// measured here by a direct call. A selection (everything, Ctrl+A) is
-// one piece anyway and goes the normal way.
-fn field_paint(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf,
-    caret_on: bool) {
-    field_text(fe, tb, caret_on)
-    field_caret(fe, tb, caret_on)
-}
-
-fn field_text(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, caret_on: bool) {
-    let c: *mut render.Ctx = ctx()
-    if textbuf.tb_has_sel(tb) {
-        render.draw_field(c, fe, tb, 0.0, caret_on, 0, 0)
-        return
-    }
-    let caret: usize = textbuf.tb_caret(tb)
-    let n: usize = textbuf.tb_len(tb)
-    textbuf.tb_set_range(tb, n, n)
-    render.draw_field(c, fe, tb, 0.0, false, 0, 0)
-    textbuf.tb_set_range(tb, caret, caret)
-}
-
-fn field_caret(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, caret_on: bool) {
-    if !caret_on || !widget.w_is_focus(fe) || textbuf.tb_has_sel(tb) {
-        return
-    }
-    let c: *mut render.Ctx = ctx()
-    var fm: render.FieldMeas = render.field_meas_new(c, fe)
-    let cx: f64 = render.field_text_x0(c, fe)
-        + render.field_meas((&fm) as u64, textbuf.tb_ptr(tb), textbuf.tb_caret(tb))
-    var top: f64 = 0.0
-    var lh: f64 = 0.0
-    let _by: f64 = render.field_line(c, fe, &top, &lh)
-    painter.caret_bar(render.ctx_painter(c), cx, top, lh, 1.0,
-        (*theme.theme_colors(theme_ptr())).text | 4278190080 as u32)
-}
-
-// A text field over `buf` (NUL-terminated, `cap` octets of text). Secret
-// fields show fUi's bullets (a second buffer, render.secret_mask) unless
-// `show` (the eye is open).
-// W-GLASS: while on, `field` paints text, bullets and caret only. Surface, border and focus ring belong to the glass plate the
-// caller painted under it; a second box on top never matches its corners.
-static mut fld_glass: bool = false
-
-fn field_glass(on: bool) {
-    fld_glass = on
-}
-
-fn field_paint_glass(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, caret_on: bool) {
-    if !fld_glass {
-        field_paint(fe, tb, caret_on)
-        return
-    }
-    let c: *mut render.Ctx = ctx()
-    let focused: bool = widget.w_is_focus(fe)
-    // fUi draws its accent line for a focused text box whatever its style says.
-    widget.w_set_focus(fe, false)
-    (*c).nobg = 1 as u32
-    field_text(fe, tb, false)
-    (*c).nobg = 0 as u32
-    widget.w_set_focus(fe, focused)
-    field_caret(fe, tb, caret_on)
-}
-
-fn field(x: u64, y: u64, w: u64, h: u64, buf: u64, cap: usize, caret: usize,
-    focus: bool, secret: bool, show: bool, caret_on: bool, sel: bool) {
-    var fe: widget.Widget = widget.widget_new(widget.KIND_TEXTBOX)
-    widget.w_place(&fe, x as f64, y as f64, w as f64, h as f64)
-    // a field with the eye OPEN is a plain field: the newer fUi masks a
-    // secret buffer by itself, so the flag is only set while it is masked
-    if secret && !show {
-        widget.w_set_secret(&fe, true)
-    }
-    widget.w_set_focus(&fe, focus)
-    let n: usize = text.length(buf) as usize
-    if secret && !show {
-        let mp: u64 = (&a_mask[0 as usize]) as u64
-        let mn: usize = render.secret_mask(buf, n, mp, 396)
-        var mv: textbuf.TextBuf = textbuf.tb_new()
-        textbuf.tb_init(&mv, mp, 396)
-        textbuf.tb_set_len(&mv, mn)
-        if sel {
-            textbuf.tb_set_range(&mv, 0, mn)
-        } else {
-            textbuf.tb_set_range(&mv, mask_off(buf, caret), mask_off(buf, caret))
-        }
-        field_paint_glass(&fe, &mv, caret_on)
-    } else {
-        var tb: textbuf.TextBuf = textbuf.tb_new()
-        textbuf.tb_init(&tb, buf, cap)
-        textbuf.tb_set_len(&tb, n)
-        if sel {
-            textbuf.tb_set_range(&tb, 0, n)
-        } else {
-            textbuf.tb_set_range(&tb, caret, caret)
-        }
-        field_paint_glass(&fe, &tb, caret_on)
-    }
 }
 
 // The eye in the square at the right end of a field of height `h`.

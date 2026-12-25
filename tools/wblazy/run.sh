@@ -117,4 +117,23 @@ short=$(flushes rest-3.t); long=$(flushes rest-15.t)
 echo "  drive flushes: 3 s idle=$short, 15 s idle=$long"
 [ "$short" -gt 0 ] && [ "$long" -le $((short + 1)) ] \
     && ok "12 more idle seconds cost no drive flush" || bad "an idle disk is flushed again and again ($short -> $long)"
+
+echo "== 6. several cores: the write-back task stays away until the boot code has left the file system =="
+SMP_BOOTS=${SMP_BOOTS:-40}
+smp_boot() { # number
+    local img="$D/smp-$1.img"
+    cp "$D/base.img" "$img"
+    timeout 240 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 4 -kernel "$D/k.img" -m 512 \
+        -append "osum vfs nokbd smpfrueh script=exit" -serial "file:$D/smp-$1.txt" -display none -no-reboot \
+        -drive "file=$img,format=raw,if=ide,index=0" -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
+    rm -f "$img"
+}
+for ((n = 1; n <= SMP_BOOTS; n++)); do
+    smp_boot "$n" &
+    (( n % 8 == 0 )) && wait
+done
+wait
+started=$(grep -la '^osum: sh exit=0' "$D"/smp-*.txt | wc -l)
+[ "$started" -eq "$SMP_BOOTS" ] && ok "$started of $SMP_BOOTS boots with 4 cores find the programs and start the shell" \
+    || bad "only $started of $SMP_BOOTS boots with 4 cores start the shell"
 finish
