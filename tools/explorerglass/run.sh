@@ -44,6 +44,8 @@ printf 'Quarterly notes\nSecond line\n' > "$OUT/home/note.txt"
 home_files="/users/tester/Documents/ /users/tester/Documents/Projekte/"
 home_files="$home_files /users/tester/Documents/Bericht.txt=$OUT/home/note.txt@0644"
 home_files="$home_files /users/tester/Documents/Liste.csv=$OUT/home/note.txt@0644"
+# what the start page lists as recently used
+printf '/users/tester/Documents/Bericht.txt\n/users/tester/Documents/Liste.csv\n' > "$OUT/home/recent.list"
 
 # The image boots with a German layout while `tippe` sends US keys: `/` is Shift+7 there.
 cat > "$OUT/dreh.txt" <<'DREH'
@@ -75,7 +77,7 @@ DREH
 # 1920x1080 on a 13 inch panel is what makes the machine pick 150 % (`uiscale=` only takes whole factors).
 edid=$(python3 -I tools/fracscale/edid.py 293 165)
 EH_APPS_EXTRA="$home_files" bash tools/design/eh6.sh "$OUT/lauf" res=1920x1080 mode="${MODE:-dark}" lang=de halt=400 tafel=nein \
-    xfile=/etc/wallpaper=assets/wallpapers/lake.jpg \
+    xfile=/etc/wallpaper=assets/wallpapers/lake.jpg xfile=/var/recent/explorer-files.list="$OUT/home/recent.list" \
     extra="edid=$edid nostart wigapp=/bin/explorer" drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
 if [ ! -s "$S" ]; then echo "FAILED: no serial output"; tail -20 "$OUT/lauf.log"; exit 1; fi
