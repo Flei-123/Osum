@@ -24,6 +24,12 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
 Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/setids`, `tools/bt/settings.sh`,
 `tools/look`, `tools/design`, `tools/midline`, `tools/settingspreview` (host pictures of the pages, no QEMU).
 
+## Storing
+
+Files that `settingsd` owns (`theme.conf`, `wpe.conf`, ...) are never written here: the page builds the key=value text and
+`setcore.stored_save` hands it to `kernel/user/confstore.fi` (one `settings.set` per changed field, so every account can
+change it). A failed theme save reloads the stored theme (`setcore.theme_unsaved`). Gate: `tools/settingslive`.
+
 ## Entry program split (`kernel/user/settings.fi`)
 
 `settings.fi` only holds `u_start` (scene start-up) and the main loop. The rest moved here (the button chain became one `on_<id>` function per button), so each module stays under ~300 lines:

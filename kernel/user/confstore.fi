@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// confstore -- the ONE way a program stores a system settings file that settingsd owns
+// (the schema keys with `store <file> <field>`). The files belong to root; settingsd writes
+// them, one settings.set per changed field, so every account can change them and the broker
+// checks type, range and rights of each.
+profile kernel
+
+import actcli
+import actwire
+import libc.io
+import setschema
+import ulib
+
+export { save }
+
+const BUS_WAIT: u64 = 300
+const TEXT_MAX: u64 = 4096
+const VALUE_MAX: u64 = 208 // the longest schema string is 200
+
+static mut P_SCHEMA: [u8; 21] = "/etc/settings.schema\0"
+static mut V_SET: [u8; 18] = "call settings.set\0"
+static mut A_KEY: [u8; 4] = "key\0"
+static mut A_VALUE: [u8; 6] = "value\0"
+static mut S_FAIL: [u8; 22] = "confstore: not saved \0"
+static mut wanted: [u8; 4096] = [0 as u8; 4096]
+
+fn schema_ready() -> bool {
+    if setschema.count() > 0 {
+        return true
+    }
+    return setschema.load((&P_SCHEMA[0 as usize]) as u64) != setschema.NONE
+}
+
+// Without a broker (rescue shell, early boot) nobody can write for us: only root succeeds here.
+fn write_whole(path: u64, n: u64) -> bool {
+    let fd: u64 = io.create(path)
+    if ulib.bad(fd) {
+        return false
+    }
+    let g: u64 = io.write_all(fd, (&wanted[0 as usize]) as u64, n)
+    io.close(fd)
+    return !ulib.bad(g) && g == n
+}
+
+fn send(key: u64, value: u64) -> u64 {
+    actcli.req((&V_SET[0 as usize]) as u64)
+    actcli.arg((&A_KEY[0 as usize]) as u64, key)
+    actcli.arg((&A_VALUE[0 as usize]) as u64, value)
+    return actcli.send(BUS_WAIT)
+}
+
+// A field the text (or the file) leaves out counts as the schema default.
+fn send_if_changed(i: u64, path: u64) -> u64 {
+    var new: [u8; 208] = [0 as u8; 208]
+    var old: [u8; 208] = [0 as u8; 208]
+    let np: u64 = (&new[0 as usize]) as u64
+    let op: u64 = (&old[0 as usize]) as u64
+    let field: u64 = setschema.store_field(i)
+    if !actwire.text_get((&wanted[0 as usize]) as u64, field, np, VALUE_MAX) {
+        let _d: u64 = ulib.strcpy(np, setschema.default_of(i))
+    }
+    if !actwire.kvfile_get(path, field, op, VALUE_MAX) {
+        let _d: u64 = ulib.strcpy(op, setschema.default_of(i))
+    }
+    if ulib.streq(np, op) {
+        return actcli.R_OK
+    }
+    return send(setschema.key(i), np)
+}
+
+// Makes the key=value text [text, text+n) the content of `path`. False when a field could not be
+// stored; the caller must then show the stored state again, not the wished one.
+fn save(path: u64, text: u64, n: u64) -> bool {
+    if n >= TEXT_MAX || !schema_ready() {
+        return false
+    }
+    var k: u64 = 0
+    while k < n {
+        wanted[k as usize] = __mmio_read8((text + k) as *mut u8)
+        k = k + 1
+    }
+    wanted[n as usize] = 0 as u8
+    if !actcli.open() {
+        return write_whole(path, n)
+    }
+    var i: u64 = 0
+    while i < setschema.count() {
+        if setschema.has_store(i) && ulib.streq(setschema.store_file(i), path) {
+            let rc: u64 = send_if_changed(i, path)
+            if rc == actcli.R_NOBUS {
+                return write_whole(path, n)
+            }
+            if rc != actcli.R_OK {
+                ulib.say((&S_FAIL[0 as usize]) as u64)
+                ulib.say(setschema.key(i))
+                ulib.nl()
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
