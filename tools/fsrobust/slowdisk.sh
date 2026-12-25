@@ -9,6 +9,10 @@
 # SLOW_STALL=<seconds> sets the length of the stall (default 20, below the
 # drivers' 30 s command timeout).
 set -u
+# TCG only: under KVM every status poll is a slow VM exit, so even a kernel that
+# counts polls outlasts the stall and the test proves nothing.
+export OSUM_ACCEL=tcg OSUM_ACCEL_STILL=1
+. "$(dirname "$0")/../lib/qemu.sh"
 KERNEL=${1:?kernel}
 IMAGE=${2:?image}
 WORK=${3:?work dir}
@@ -18,11 +22,12 @@ GRACE=5
 LIVE="$WORK/slow.img"
 SERIAL="$WORK/slow.txt"
 MONITOR="$WORK/slow.sock"
-rm -f "$SERIAL" "$MONITOR"
+rm -f "$MONITOR"
+: > "$SERIAL"
 cp --sparse=always "$IMAGE" "$LIVE"
 
 # nogroup: every change commits on its own, while the guest waits for it.
-timeout 600 qemu-system-x86_64 -accel tcg -kernel "$KERNEL" -m 512 \
+timeout 600 $QEMU_X86 -kernel "$KERNEL" -m 512 \
     -append "osum vfs nokbd nogroup script=sleep 5;echo ==SLOW==;sleep $GRACE;mkdir /tmp/slow;echo ==DONE==;exit" \
     -serial "file:$SERIAL" -display none -no-reboot \
     -drive "file=$LIVE,format=raw,if=ide,index=0,cache=directsync,id=disk0" \
