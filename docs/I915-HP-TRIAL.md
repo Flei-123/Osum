@@ -44,7 +44,8 @@ I915_OUT=<out> /root/jarvis/bin/heavy bash tools/drm/i915probe.sh        # gate 
 
 ## 2. Native display driver out of the way
 
-Less state for i915 to take over, and a GPU boot word left on the HP (`intelgpucomp` was on entry 1) would start the
+`intelgpuoff` also releases the PCI claim of the built-in row (`drvreg.row_released`); without it `drvctl load` answers
+`nodev`. Less state for i915 to take over, and a GPU boot word left on the HP (`intelgpucomp` was on entry 1) would start the
 blitter, which makes the display claim refuse i915.
 
 ```bash
@@ -65,7 +66,8 @@ Copy `driver.inf`, `driver.inf.sig`, `linuxkpi.omod`, `i915_drv.omod`, `kbl_dmc_
 /bin/cat /etc/drvstore.conf                                        # note it (missing on the HP so far)
 /bin/sh -c "test ! -f /etc/drvstore.conf || /bin/cp /etc/drvstore.conf /var/jarvis/drvstore.conf.old"
 /bin/sh -c "echo tiers=native+compat > /etc/drvstore.conf"
-/bin/drvctl tiers                                                  # native+compat
+/bin/drvctl tiers                                                  # native+compat (the file; the kernel reads it at boot)
+/bin/reboot                                                        # without it install answers "staged copy failed verification"
 /bin/drvctl install /tmp/lkpi-i915                                 # installed lkpi-i915 (manual: load with drvctl load)
 /bin/cp /tmp/lkpi-i915/kbl_dmc_ver1_04.bin /lib/firmware/kbl_dmc_ver1_04.bin
 /bin/chmod 755 /var/jarvis/t_i915
