@@ -91,7 +91,6 @@ mutate notypingopt 's/if get_opt(dev, O_TYPING) != 0 \&\& d_have_key/if d_have_k
 mutate noenabled  's/if get_opt(f_dev, O_ENABLED) == 0 { return }//'
 mutate noslop      's/if numeric.iabs(x - c_lx\[k\]) + numeric.iabs(y - c_ly\[k\]) > sl2 {/if numeric.iabs(x - c_lx[k]) + numeric.iabs(y - c_ly[k]) > 0 {/'
 mutate nopinch     's/if dd > tr {/if false {/'
-mutate swipeagain  's/^    d_swipe\[d\] = dir$/    d_swipe[d] = 0/'
 mutate noedge      's/if c_edge\[k\] == 1 {/if false {/'
 mutate rightclick  's/emit(EV_CLICK, 2, 0)/emit(EV_CLICK, 1, 0)/'
 mutate nobutton    's/d_btn\[d\] == 0 \&\&//'
@@ -171,9 +170,10 @@ mutate mrestoreok  's/return act < gest.A_COUNT \&\& act != gest.A_RESTORE_DESKT
 mutate mnofourtap  's/emit(EV_CLICK, CLICK_FOUR as i64, 0)/emit(EV_CLICK, 4 as i64, 0)/' $OM
 
 OS=tools/touchgest/oracle_swipe.fi
+mutate swipeagain  's/^    d_swipe\[d\] = dir$/    d_swipe[d] = 0/' $OS
 mutate snosteps    's/emit(EV_SWIPE_STEP, k, n as i64)/return/' $OS
 mutate sleftover   's/if d_swipe\[d\] != 0 \&\& n < 3 { return }//' $OS
-mutate sredrag     's/d_cand\[d\] = 0 \/\/ one press per touch/d_cand[d] = d_cand[d]/' $OS
+mutate sredrag     's/d_cand\[d\] = 0 \/\/ one press per touch.*$/d_cand[d] = d_cand[d]/' $OS
 mutate sholdclick  's/if held == 0 \&\& d_moved\[d\] == 0/if d_moved[d] == 0/' $OS
 mutate snoreanchor 's/if n != before { anchor(d) }//' $OS $LD
 mutate sscreenstep 's/emit(EV_SWIPE_STEP, k, f_n as i64, 0)/return/' $OS $LD
