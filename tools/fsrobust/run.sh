@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
 ULD=kernel/user/user.ld
-PROGS="sh ls cat echo rm df touch mkdir fsrlim fsrw fsrv fsck"
+PROGS="sh ls cat echo rm df touch mkdir sleep fsrlim fsrw fsrv fsck"
 #
 LAEUFE=${FSR_LAEUFE:-40}
 PAR=${FSR_PAR:-4}
@@ -299,6 +299,15 @@ lauf "$TMPD/bad.img" "script=fsck /dev/hda;exit" "$TMPD/bad2.txt" 600
 num "the next mount replays the kept journal" \
     "$(tr -d '\000' < "$TMPD/bad2.txt" | grep -a '^ofsj: nachgetragen=' | tr -dc '0-9')" gt 0
 num "and the file system is consistent" "$(val "$TMPD/bad2.txt" fsck errors)" eq 0
+
+echo
+echo "== 9. a slow disk is not a broken disk =="
+slow=$(bash tools/fsrobust/slowdisk.sh "$TMPD/k.mb" "$TMPD/j.img" "$TMPD")
+echo "        $slow"
+case "$slow" in
+    *"aborted=0 done=1 rc=21") ok "writes stalled for seconds: the change completes and the journal stays alive" ;;
+    *) bad "a stalled write broke the file system: $slow" ;;
+esac
 
 echo
 echo "FSROBUST: $pass bestanden, $fail gescheitert"

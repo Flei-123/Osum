@@ -89,7 +89,11 @@ python3 tools/update/signpak.py "$KEY" "$TMPD/srv/foreign"/*.opk >> "$TMPD/fremd
 cmp -s "$TMPD/srv/good/INDEX.sig" "$TMPD/srv/foreign/INDEX.sig" && bad "the foreign catalog has the same signature" || ok "three bad stores: flipped, re-signed flipped, foreign catalog"
 python3 tools/ota/mkcerts.py "$TMPD/certs" ota.test 10.0.2.2 > "$TMPD/certs.log" 2>&1 && ok "certificates (made by Python's cryptography)" || { bad "mkcerts"; cat "$TMPD/certs.log"; }
 
+SERVED_PORTS=" "
 serve() { # name port
+    # Sources stay up until the gate ends, so a port can serve one source only.
+    case "$SERVED_PORTS" in *" $2 "*) echo "        port $2 already serves another source"; return 1 ;; esac
+    SERVED_PORTS="$SERVED_PORTS$2 "
     python3 tools/ota/server.py --wurzel "$TMPD/srv/$1" --port "$2" --cert "$TMPD/certs/srv.pem" --key "$TMPD/certs/srv.key" \
         --log "$TMPD/srv-$1.log" > "$TMPD/srv-$1.out" 2>&1 &
     SRVPIDS="$SRVPIDS $!"
@@ -996,7 +1000,7 @@ else
     [ -e "$XRS/apps/xremote.osp/SYSTEM" ] && bad "the staged bundle still carries a SYSTEM marker" || ok "the staged bundle has no SYSTEM marker"
     XR_VERSION=0.2.9 XR_OPK_OUT="$TMPD/xremote-new.opk" bash tools/xremote/stage.sh "$TMPD/xr-new" > "$TMPD/xr-new.log" 2>&1 && ok "xremote 0.2.9 built for the signed source" || { bad "xremote 0.2.9 build"; tail -3 "$TMPD/xr-new.log"; }
     mkstore "$TMPD/srv/xr" "$KEY" "$TMPD/xremote-new.opk" && ok "signed source with xremote 0.2.9: $(wc -l < "$TMPD/srv/xr/INDEX") program" || bad "xremote source"
-    serve xr $((P0+4)) && ok "the xremote source is up" || bad "xremote source does not start"
+    serve xr $((P0+9)) && ok "the xremote source is up" || bad "xremote source does not start"
     cat > "$TMPD/sXr.sh" <<'EOS'
 mkdir /users/tester
 orientbus serve 0 &
@@ -1040,7 +1044,7 @@ act call store.list
 echo ==X-END==
 EOS
     EXTRA=($(python3 tools/xremote/mkfsargs.py "$XRS"))
-    image "$TMPD/xr.img" "$TMPD/sXr.sh" $((P0+4))
+    image "$TMPD/xr.img" "$TMPD/sXr.sh" $((P0+9))
     EXTRA=()
     run "$TMPD/xr.img" xr 900
     X="$TMPD/xr.klar"

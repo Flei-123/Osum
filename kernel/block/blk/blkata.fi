@@ -10,6 +10,7 @@ import drv.blk.nvme
 import serial
 import block.wlock
 import block.blk.blkshare
+import lib.tscwait
 
 const DEV_USB0: u64 = 4
 
@@ -181,13 +182,37 @@ fn outsw(port: u16, src: u64, words: u64) {
         clobber("rsi"), clobber("rcx"), clobber("memory"))
 }
 
+// A healthy drive can hold BSY for seconds (spin-up, cache flush, a loaded
+// hypervisor), so the limit is time, as long as AHCI allows a command. A poll
+// count is only the fallback until the TSC is calibrated: as the real limit it
+// failed slow flushes and aborted the journal.
+const ATA_TIMEOUT_MS: u64 = 30000
+const ATA_SPIN_LIMIT: u64 = 4000000
+
+// The task-file waits sit below callers that carry no `state`; identify, which
+// precedes every command, records it for the clock.
+static mut g_clock: [u64; 1] = [0 as u64; 1]
+
+fn set_clock(state: u64) {
+    g_clock[0] = state
+}
+
+// 0 while there is no clock: tscwait then counts polls.
+fn ata_deadline() -> u64 {
+    if g_clock[0] == 0 {
+        return 0
+    }
+    return tscwait.deadline_ms(g_clock[0], ATA_TIMEOUT_MS)
+}
+
 // Wait until the drive is no longer busy and has data. Bounded: a device
 // that never answers must not hang the kernel.
 fn ata_wait(want_drq: bool) -> bool {
     var spin: u64 = 0
     var idle_streak: u64 = 0
+    let deadline: u64 = ata_deadline()
     devwait.touch()
-    while spin < 4000000 {
+    while !tscwait.passed(deadline, spin, ATA_SPIN_LIMIT) {
         if (spin & 1023) == 1023 {
             devwait.touch()
         }
@@ -260,10 +285,10 @@ fn ata_recover(slave: bool) {
     }
     serial.out8(blkshare.ATA_CTRL, 0x00 as u8)
     i = 0
-    while i < 1000000 && (serial.in8(blkshare.ATA_CMD) as u64 & blkshare.ST_BSY) != 0 {
-        if serial.in8(blkshare.ATA_CMD) as u64 == 0xFF {
-            i = 1000000
-        }
+    let deadline: u64 = ata_deadline()
+    var st: u64 = serial.in8(blkshare.ATA_CMD) as u64
+    while st != 0xFF && (st & blkshare.ST_BSY) != 0 && !tscwait.passed(deadline, i, ATA_SPIN_LIMIT) {
+        st = serial.in8(blkshare.ATA_CMD) as u64
         i = i + 1
     }
     var top: u64 = 0xE0

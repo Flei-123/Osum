@@ -84,6 +84,8 @@ WIRT=$(( WS + WI ))
 echo "lauf=$NR ms=$MS los=$LOS count=${COUNT:-?} schaeden=${SCH:-?}" \
      "rollok=${ROK:-?},${ROK2:-?} nachgetragen=${NACH:-0} fsck=${FSCK:-?} joffen=${JOFF:-?} wirt=$WIRT lost=$LOSTN rc2=$RC2"
 if [ "$WIRT" != 0 ]; then
+    # says whether the journal was replayed or given up at this mount
+    tr -d '\000' < "$S2" | grep -a 'ofsj:' | sed 's/^/    /'
     python3 tools/fsrobust/check.py struktur "$LIVE" 2>&1 | sed 's/^/    /'
     python3 tools/fsrobust/check.py inhalt "$LIVE" 2>&1 | sed 's/^/    /'
 fi
