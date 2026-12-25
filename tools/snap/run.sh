@@ -12,14 +12,14 @@
 #     3. back:   a drag out of the snapped window restores the free size (max=0, same w/h as before the snap).
 # COUNTER-PROOFS (an oracle that cannot fail measures nothing):
 #   a. word `nosnap`: no zone, no preview, no snap, for both kinds;
-#   b. tiling.fi of OLD_BASE (before client-decorated windows were allowed to snap): the `csd` rows must fail while the
-#      `server` rows still pass.
+#   b. mutant whose snap_ok() requires a server frame (client-decorated windows may not snap): the `csd` rows must
+#      fail while the `server` rows still pass.
 #
 # Usage: [SNAP_KERNEL=<kernel.mb>] bash tools/snap/run.sh   (builds its own kernels when unset)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh >/dev/null 2>&1
-OLD_BASE=a7af2315b   # last main commit whose snap_ok() required a server frame
+. tools/lib/mutant.sh
 T=$(mktemp -d)
 trap 'git worktree remove --force "$T/old" >/dev/null 2>&1; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -81,8 +81,7 @@ count() { # <serial> <kind> <pattern>: number of `sn:` rows of the kind matching
 
 K=${SNAP_KERNEL:-$T/new.mb}
 [ -z "${SNAP_KERNEL:-}" ] && build . "$K"
-git worktree add --detach "$T/old" HEAD >/dev/null 2>&1 || { echo "worktree failed"; exit 1; }
-git show "$OLD_BASE:kernel/ui/wm/tiling.fi" > "$T/old/kernel/ui/wm/tiling.fi" || { echo "no $OLD_BASE"; exit 1; }
+mutant_tree "$T/old" kernel/ui/wm/tiling.fi snap_ok "if !wmbase.deko(state, i) { return false }" || { echo "mutant tree failed"; exit 1; }
 build "$T/old" "$T/old.mb"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 32768 --v3 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf >/dev/null 2>&1
@@ -101,13 +100,13 @@ c=$(count "$T/nosnap.txt" csd 'hover drope=0 pv=0')
 m=$(grep -ac '^sn: .* drop max=1' "$T/nosnap.txt")
 [ "$m" = 0 ] && ok "nosnap: no window ends snapped" || bad "nosnap: $m windows snapped"
 
-echo "== counter-proof b: tiling.fi from $OLD_BASE"
+echo "== counter-proof b: mutant that snaps server-decorated windows only"
 run_case old "$T/old.mb"
 s=$(check "$T/old.txt" server | grep -c '^OK')
 sf=$(check "$T/old.txt" server | grep -c '^FAIL')
 cf=$(check "$T/old.txt" csd | grep -c '^FAIL')
-[ "$sf" = 0 ] && ok "old code: server windows still snap ($s checks)" || bad "old code: server rows fail ($sf)"
-[ "$cf" -ge 5 ] && ok "old code: client-decorated windows do NOT snap ($cf failed checks)" || bad "counter-proof: old code still snaps csd windows ($cf failures)"
+[ "$sf" = 0 ] && ok "mutant: server windows still snap ($s checks)" || bad "mutant: server rows fail ($sf)"
+[ "$cf" -ge 5 ] && ok "mutant: client-decorated windows do NOT snap ($cf failed checks)" || bad "counter-proof: mutant still snaps csd windows ($cf failures)"
 
 echo "snap: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

@@ -8,14 +8,14 @@
 #   3. the second release without movement: maximised;
 #   4. second press held and dragged: the window moves (x changes), it is not maximised;
 #   5. second press dragged and brought back to the grab point: still a drag, not maximised.
-# COUNTER-PROOF: the same series on a kernel whose wminput.fi is the version from before the fix (OLD_BASE) must show
-# the maximise at the second press and after the drag, or the gate measured nothing.
+# COUNTER-PROOF: the same series on a mutant kernel whose title_double() maximises on the second press must show
+# `max=1` at that press, or the gate measured nothing.
 #
 # Usage: [TD_KERNEL=<kernel.mb>] bash tools/titledbl/run.sh   (builds its own kernels when unset)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh >/dev/null 2>&1
-OLD_BASE=42045f4b9   # last main commit whose title_double() maximised on the second press
+. tools/lib/mutant.sh
 T=$(mktemp -d)
 trap 'git worktree remove --force "$T/old" >/dev/null 2>&1; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -35,12 +35,12 @@ run_case() { # <tag> <kernel>
 
 K=${TD_KERNEL:-$T/new.mb}
 [ -z "${TD_KERNEL:-}" ] && build . "$K"
-git worktree add --detach "$T/old" HEAD >/dev/null 2>&1 || { echo "worktree failed"; exit 1; }
-git show "$OLD_BASE:kernel/ui/wm/wminput.fi" > "$T/old/kernel/ui/wm/wminput.fi" || { echo "no $OLD_BASE"; exit 1; }
-# The old file predates the resize zone module (wmgrip): point it at the current edge API.
-sed -i -e 's/wmcursor\.SZ_/wmgripgeom.SZ_/g' \
-    -e 's/wmcursor\.grip_mask(state, i, local_x, local_y)/wmgrip.mask(state, i, x, y)/' \
-    -e 's/^import ui.wm.wmgrab$/import ui.wm.wmgrab\nimport ui.wm.wmgrip\nimport ui.wm.wmgripgeom/' "$T/old/kernel/ui/wm/wminput.fi"
+# The pre-fix behaviour: the second press inside the double-click window maximises at once.
+PRESS_MAXIMISES='if wmlayout.gs(state, wmlayout.S_STRIPWIN) == i + 1 && time.mono_ns(state) - wmlayout.gs(state, wmlayout.S_STRIPT) < 1000000000 {
+        wmchrome.cap_act(state, i, wmlayout.CAP_MAX)
+        return
+    }'
+mutant_tree "$T/old" kernel/ui/wm/wminput.fi title_double "$PRESS_MAXIMISES" || { echo "mutant tree failed"; exit 1; }
 build "$T/old" "$T/old.mb"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 32768 --v3 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf >/dev/null 2>&1
@@ -54,10 +54,10 @@ has '^td: dbl-click max=1 ' new && ok "second release without movement maximises
 has '^td: dbl-drag max=0 x=1[6-9][0-9]\r\?$' new && ok "second press dragged: window moved, not maximised" || bad "drag"
 has '^td: drag-ret max=0 ' new && ok "dragged and returned: still no maximise" || bad "drag and return"
 
-echo "== counter-proof: wminput.fi from $OLD_BASE"
+echo "== counter-proof: mutant that maximises on the second press"
 run_case old "$T/old.mb"
 grep -a '^td: ' "$T/old.txt" | sed 's/^/   /'
-has '^td: dbl-press2 max=1 ' old && ok "old code maximises at the second press" || bad "counter-proof: old code did not maximise at the press"
+has '^td: dbl-press2 max=1 ' old && ok "mutant maximises at the second press" || bad "counter-proof: mutant did not maximise at the press"
 
 echo "titledbl: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
