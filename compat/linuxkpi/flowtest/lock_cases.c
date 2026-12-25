@@ -118,6 +118,9 @@ void case_rwsem_and_semaphore(void)
 	flow_settle();
 	flow_check(blocked_done == 1 && free_done == 1, "rwsem, semaphore: both go on after the release");
 	flow_check(down_read_trylock(&table), "rwsem: the writer released the lock");
+	up_read(&table);
+	down_write(&table);
+	flow_check(!down_read_trylock(&table), "rwsem: a held writer refuses a reader's trylock");
 }
 
 /* Nobody ever releases a token: the flush has to end anyway, and only report it once. */

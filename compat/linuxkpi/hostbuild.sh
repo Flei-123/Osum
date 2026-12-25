@@ -85,7 +85,6 @@ inline_mutant rotate-wrong-side linux/list.h 's/{ list_move_tail(head, list); }/
 inline_mutant atomic64-sub-adds linux/atomic.h 's/__atomic_sub_fetch(&(v)->counter, (i)/__atomic_add_fetch(\&(v)->counter, (i)/'
 inline_mutant cow-ignores-shared linux/mm.h 's/(flags \& (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE/(flags \& VM_MAYWRITE) == VM_MAYWRITE/'
 inline_mutant bitmap-set-clears linux/bitops.h 's/map\[BIT_WORD(start)\] |= BIT_MASK(start);/map[BIT_WORD(start)] \&= ~BIT_MASK(start);/'
-inline_mutant rwsem-trylock-ignores-writer linux/mutex.h 's/if (sem->count < 0)/if (0)/'
 inline_mutant sema-trylock-inverted linux/semaphore.h 's/if (sem->count == 0)/if (sem->count != 0)/'
 inline_mutant resource-contains-ignores-type linux/io.h 's/if (resource_type(r1) != resource_type(r2))/if (0)/'
 inline_mutant clamp-val-no-upper-bound linux/kernel.h 's/#define clamp_val(val, lo, hi) clamp_t(typeof(val), val, lo, hi)/#define clamp_val(val, lo, hi) clamp_t(typeof(val), val, lo, lo)/'

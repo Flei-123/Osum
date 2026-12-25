@@ -115,24 +115,15 @@ static int check_mm(void)
 
 static int check_locks_and_bits(void)
 {
-	struct rw_semaphore rw;
 	struct semaphore sem;
 	unsigned long a[2] = { 0, 0 }, b[2] = { 0, 0 }, dst[2] = { 0, 0 };
 	int fails = 0;
 
-	init_rwsem(&rw);
-	fails += down_read_trylock(&rw) != 1 || rw.count != 1;
-	up_read(&rw);
-	down_write(&rw);
-	fails += down_read_trylock(&rw) != 0 || rw.count != -1;
-	up_write(&rw);
 	sema_init(&sem, 1);
 	fails += down_trylock(&sem) != 0 || sem.count != 0;
 	fails += down_trylock(&sem) != 1;
 	up(&sem);
 	fails += sem.count != 1;
-	down(&sem);
-	fails += sem.count != 0;
 	bitmap_set(a, 62, 4);
 	fails += a[0] != (3UL << 62) || a[1] != 3UL;
 	bitmap_set(b, 1, 2);

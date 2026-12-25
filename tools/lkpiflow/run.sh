@@ -70,6 +70,7 @@ done
 mutant "a flush runs every queue again" src/workqueue.c 's/(!scope->wq || scope->wq == wq)/(1)/'
 mutant "work items run on the caller's stack" src/workqueue.c 's/if (lkpi_flow_start(run_item, work, work->name))/if ((run_item(work), 1))/'
 mutant "a held mutex does not block" src/lock.c 's/return !lock->locked || lkpi_flow_wait(\&wait);/return !lock->locked || lkpi_flow_wait(\&wait) || 1;/'
+mutant "a rwsem trylock ignores the writer" src/lock.c 's/if (sem->count < 0)/if (0)/'
 mutant "a cycle of waits is not found at once" src/flow.c 's/if (closes_cycle(me) || time_after(jiffies, until))/if ((closes_cycle(me) \&\& 0) || time_after(jiffies, until))/'
 mutant "waits of the module do not resume parked flows" src/sched.c 's/^\tlkpi_flows_resume();$//'
 mutant "an unresolvable ww lock returns without the lock" drmrt/ww_mutex.c 's/if (ret == -EINTR)/if (0)/'
@@ -80,4 +81,4 @@ mutant "cancel_work_sync lets the item requeue itself" src/workqueue.c 's/if (wo
 mutant "an interrupt thread runs on the interrupted stack" src/irq.c 's/if (lkpi_flow_start(run_thread, slot, slot->name)) {/if ((run_thread(slot), 1)) {/'
 mutant "free_irq does not wait for the thread" src/irq.c 's/if (!lkpi_flow_wait(\&wait))/if (0 \&\& !lkpi_flow_wait(\&wait))/'
 mutant "the drain of a module call does nothing" src/flow.c 's/if (lkpi_flow_wait(\&parked))/if (1 || lkpi_flow_wait(\&parked))/'
-summary_emit "$pass" "$fail" 37
+summary_emit "$pass" "$fail" 38
