@@ -34,6 +34,7 @@ profile kernel
 //
 // WHAT IS NOT IN HERE is listed in docs/OSUM-K3.md and not glossed over
 
+import net.bulk
 import net.wire
 
 export {
@@ -45,7 +46,7 @@ export {
     E_NONE, E_RESET, E_TIMEOUT, E_REFUSED,
     tcp_init, tcp_listen, tcp_accept, tcp_connect, tcp_close, tcp_abort,
     tcp_send, tcp_recv, tcp_readable, tcp_writable, tcp_state, tcp_error,
-    tcp_input, tcp_pull, tcp_timers, tcp_free_slot,
+    tcp_input, tcp_input_local, tcp_pull, tcp_timers, tcp_free_slot,
     tcp_set_nodelay, tcp_set_time_wait, tcp_set_rto_min, tcp_set_no_rexmit,
     tcp_set_wscale, tcp_set_ts, tcp_set_sack, tcp_icmp_toobig,
     tcp_seen, tcp_force_iss,
@@ -70,6 +71,7 @@ export {
     bump,
     clear,
     dead,
+    is_local,
     mss_lower,
     rcv_window_field,
     sack_covered,
@@ -106,6 +108,10 @@ const RCV_MASK: u32 = 131071
 const OOO_MAX: usize = 8
 const RST_SLOTS: usize = 4
 const MSS_DEFAULT: u32 = 1460
+// Segments to this machine never cross a link: 16 KiB of payload once the 12
+// octets of the timestamp option are taken off. lib/net/stack.fi sizes its
+// delivery buffer for it.
+const MSS_LOCAL: u32 = 16396
 
 // All times in microseconds.
 const RTO_MIN: u64 = 200000
@@ -579,6 +585,7 @@ fn tcp_connect(t: *mut Tcp, lip: u32, lport: u16, rip: u32, rport: u16, now: u64
     (*c).lport = lport
     (*c).rip = rip
     (*c).rport = rport
+    (*c).mss = mss_limit(c)
     let iss: u32 = new_iss(t)
     (*c).iss = iss
     (*c).snd_una = iss
@@ -732,6 +739,22 @@ fn tcp_icmp_toobig(t: *mut Tcp, lip: u32, lport: u16, rip: u32, rport: u16,
 
 // Shrinks the MSS to fit `next_mtu` (0 = unknown: step down a table) and
 // resends from snd_una. False when the MSS is already that small.
+// Both ends live in this stack (loopback or our own address).
+fn is_local(c: *mut Tcb) -> bool {
+    return (*c).lip == (*c).rip
+}
+
+fn mss_limit(c: *mut Tcb) -> u32 {
+    if is_local(c) { return MSS_LOCAL }
+    return MSS_DEFAULT
+}
+
+// The peer's MSS option, within what the path to it can carry.
+fn take_peer_mss(c: *mut Tcb, seg: *mut u8) {
+    let m: u32 = wire.tcp_mss_option(seg, wire.tcp_off(seg)) as u32
+    if m >= 536 && m <= mss_limit(c) { (*c).mss = m }
+}
+
 fn mss_lower(t: *mut Tcp, c: *mut Tcb, next_mtu: u32) -> bool {
     var mtu: u32 = next_mtu
     if mtu == 0 {
@@ -761,31 +784,28 @@ fn mss_lower(t: *mut Tcp, c: *mut Tcb, next_mtu: u32) -> bool {
 // and no tail, there are only sequence numbers, and the same number
 // names the same octet on both sides of the connection.
 
+// Octets from seq to the wrap of a ring with this mask, at most n.
+fn ring_head(seq: u32, mask: u32, n: usize) -> usize {
+    let room: usize = (mask - (seq & mask)) as usize + 1
+    return umin(room, n)
+}
+
 fn snd_put(c: *mut Tcb, seq: u32, src: *mut u8, n: usize) {
-    var i: usize = 0
-    while i < n {
-        let idx: usize = ((seq +% i as u32) & SND_MASK) as usize
-        (*c).snd_buf[idx] = wire.ld8(src, i)
-        i = i + 1
-    }
+    let head: usize = ring_head(seq, SND_MASK, n)
+    bulk.copy(&(*c).snd_buf[(seq & SND_MASK) as usize], src, head)
+    bulk.copy(&(*c).snd_buf[0 as usize], ((src as u64) + head as u64) as *mut u8, n - head)
 }
 
 fn snd_get(c: *mut Tcb, seq: u32, dst: *mut u8, n: usize) {
-    var i: usize = 0
-    while i < n {
-        let idx: usize = ((seq +% i as u32) & SND_MASK) as usize
-        wire.st8(dst, i, (*c).snd_buf[idx])
-        i = i + 1
-    }
+    let head: usize = ring_head(seq, SND_MASK, n)
+    bulk.copy(dst, &(*c).snd_buf[(seq & SND_MASK) as usize], head)
+    bulk.copy(((dst as u64) + head as u64) as *mut u8, &(*c).snd_buf[0 as usize], n - head)
 }
 
 fn rcv_put(c: *mut Tcb, seq: u32, src: *mut u8, n: usize) {
-    var i: usize = 0
-    while i < n {
-        let idx: usize = ((seq +% i as u32) & RCV_MASK) as usize
-        (*c).rcv_buf[idx] = wire.ld8(src, i)
-        i = i + 1
-    }
+    let head: usize = ring_head(seq, RCV_MASK, n)
+    bulk.copy(&(*c).rcv_buf[(seq & RCV_MASK) as usize], src, head)
+    bulk.copy(&(*c).rcv_buf[0 as usize], ((src as u64) + head as u64) as *mut u8, n - head)
 }
 
 // How much room is left in the receive buffer, and what is announced as
@@ -926,12 +946,9 @@ fn tcp_recv(t: *mut Tcp, h: i32, dst: *mut u8, cap: usize) -> usize {
     if (*c).used == 0 { return 0 }
     let avail: usize = rcv_avail(c) as usize
     let k: usize = umin(avail, cap)
-    var i: usize = 0
-    while i < k {
-        let idx: usize = (((*c).rcv_rd +% i as u32) & RCV_MASK) as usize
-        wire.st8(dst, i, (*c).rcv_buf[idx])
-        i = i + 1
-    }
+    let head: usize = ring_head((*c).rcv_rd, RCV_MASK, k)
+    bulk.copy(dst, &(*c).rcv_buf[((*c).rcv_rd & RCV_MASK) as usize], head)
+    bulk.copy(((dst as u64) + head as u64) as *mut u8, &(*c).rcv_buf[0 as usize], k - head)
     let before: u32 = rcv_window(c)
     (*c).rcv_rd = (*c).rcv_rd +% k as u32
     // A window that has just gone from "closed" to "open" has to be
@@ -1153,7 +1170,17 @@ fn reject(t: *mut Tcp, iph: *mut u8, seg: *mut u8, seglen: usize) {
     }
 }
 
+// A segment off a link: the checksum decides whether it may be believed.
 fn tcp_input(t: *mut Tcp, iph: *mut u8, iplen: usize, now: u64) {
+    demux(t, iph, iplen, now, true)
+}
+
+// A segment this stack built for itself; it was never checksummed.
+fn tcp_input_local(t: *mut Tcp, iph: *mut u8, iplen: usize, now: u64) {
+    demux(t, iph, iplen, now, false)
+}
+
+fn demux(t: *mut Tcp, iph: *mut u8, iplen: usize, now: u64, verify: bool) {
     let ihl: usize = wire.ip_ihl(iph)
     let total: usize = wire.ip_total(iph)
     if total < ihl + wire.TCP_HDR { return }
@@ -1167,9 +1194,7 @@ fn tcp_input(t: *mut Tcp, iph: *mut u8, iplen: usize, now: u64) {
     // attacker that the port is open.
     let src: u32 = wire.ip_src(iph)
     let dst: u32 = wire.ip_dst(iph)
-    var acc: u64 = wire.pseudo_sum(src, dst, wire.IP_TCP, seglen_all)
-    acc = acc + wire.sum16(seg, seglen_all)
-    if wire.fold(acc) != 0 as u16 {
+    if verify && wire.fold(wire.pseudo_sum(src, dst, wire.IP_TCP, seglen_all) + bulk.sum16(seg, seglen_all)) != 0 as u16 {
         bump(t, ST_CSUM)
         return
     }
@@ -1217,6 +1242,7 @@ fn listen_step(t: *mut Tcp, l: i32, iph: *mut u8, seg: *mut u8, now: u64) {
     (*c).listener = l
     (*c).lip = wire.ip_dst(iph)
     (*c).rip = wire.ip_src(iph)
+    (*c).mss = mss_limit(c)
     (*c).lport = wire.tcp_dport(seg)
     (*c).rport = wire.tcp_sport(seg)
     (*c).irs = wire.tcp_seq(seg)
@@ -1231,8 +1257,7 @@ fn listen_step(t: *mut Tcp, l: i32, iph: *mut u8, seg: *mut u8, now: u64) {
     (*c).snd_wnd = wire.tcp_wnd(seg)
     (*c).snd_wl1 = wire.tcp_seq(seg)
     (*c).snd_wl2 = iss
-    let m: u16 = wire.tcp_mss_option(seg, wire.tcp_off(seg))
-    if m >= 536 as u16 && m <= 1460 as u16 { (*c).mss = m as u32 }
+    take_peer_mss(c, seg)
     (*c).cwnd = (*c).mss * 10
     opt_peer(t, c, seg, now)
     arm_rt(t, c, now)
@@ -1269,8 +1294,7 @@ fn syn_sent_step(t: *mut Tcp, c: *mut Tcb, seg: *mut u8, now: u64) {
     (*c).rcv_rd = (*c).rcv_nxt
     (*c).snd_wnd = wire.tcp_wnd(seg)
     (*c).snd_wl1 = wire.tcp_seq(seg)
-    let m: u16 = wire.tcp_mss_option(seg, wire.tcp_off(seg))
-    if m >= 536 as u16 && m <= 1460 as u16 { (*c).mss = m as u32 }
+    take_peer_mss(c, seg)
     opt_peer(t, c, seg, now)
     if ack_ok {
         (*c).snd_una = ack
