@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Device memory of store drivers (`k_ioremap`, bus/drvhw.fi): 2 MiB entries in kswin.DEVMEM, 4 GiB of addresses shared by all
+// address spaces. The 32 tiles of arch/x86_64/apic.fi stay for the built-in drivers; one graphics aperture alone needs 128.
+//
+// A window lives until the next boot. A driver that loads again gets the same one, so reloading does not use up addresses.
+
+import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.kswin
+import mm.mmframe
+import mm.kwindow
+
+export { map, cache_bits_of }
+
+const BLOCK: u64 = 0x200000
+const SLOTS: u64 = kswin.SPAN / BLOCK
+const PRESENT_WRITE_HUGE: u64 = 0x83
+// Set from the start: the CPU sets these two by itself, and `run_fits` compares whole entries.
+const ACCESSED_DIRTY: u64 = 0x60
+const NO_EXECUTE: u64 = 0x8000000000000000
+// PWT, PCD and the PAT bit of a 2 MiB entry.
+const CACHE_MASK: u64 = 0x1018
+
+// Physical address of the page directory entry behind a slot, 0 = no memory for the directory.
+fn entry_of(state: u64, slot: u64) -> u64 {
+    let va: u64 = kswin.DEVMEM + slot * BLOCK
+    let directory: u64 = kwindow.directory(state, va)
+    if directory == 0 {
+        return 0
+    }
+    return directory + ((va >> 21) & 511) * 8
+}
+
+fn read_slot(state: u64, slot: u64) -> u64 {
+    let at: u64 = entry_of(state, slot)
+    if at == 0 {
+        return NO_EXECUTE
+    }
+    return __mmio_read64(mmframe.kva(at) as *mut u64)
+}
+
+// Free slots and slots that already hold exactly this mapping (same block, same cache type) both fit.
+fn run_fits(state: u64, start: u64, count: u64, entry: u64) -> bool {
+    var i: u64 = 0
+    while i < count {
+        let have: u64 = read_slot(state, start + i)
+        if have != 0 && have != entry + i * BLOCK {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn find_run(state: u64, count: u64, entry: u64) -> u64 {
+    var start: u64 = 0
+    while start + count <= SLOTS {
+        if run_fits(state, start, count, entry) {
+            return start
+        }
+        start = start + 1
+    }
+    return SLOTS
+}
+
+// Free entries were not present, and the TLB never caches those: no flush, no shootdown.
+fn fill_run(state: u64, start: u64, count: u64, entry: u64) {
+    var i: u64 = 0
+    while i < count {
+        __mmio_write64(mmframe.kva(entry_of(state, start + i)) as *mut u64, entry + i * BLOCK)
+        i = i + 1
+    }
+}
+
+// `cache_bits` as pat.huge_bits gives them. 0 = bad range, no room or no memory.
+fn map(state: u64, phys: u64, size: u64, cache_bits: u64) -> u64 {
+    if size == 0 || phys +% size < phys {
+        return 0
+    }
+    let first: u64 = phys & ~(BLOCK - 1)
+    let count: u64 = (((phys + size - 1) & ~(BLOCK - 1)) - first) / BLOCK + 1
+    if count > SLOTS {
+        return 0
+    }
+    var entry: u64 = first | PRESENT_WRITE_HUGE | ACCESSED_DIRTY | cache_bits
+    if kstate.get(state, ksmem.NX_OK) != 0 {
+        entry = entry | NO_EXECUTE
+    }
+    let flags: u64 = kwindow.lock(state)
+    let start: u64 = find_run(state, count, entry)
+    if start != SLOTS {
+        fill_run(state, start, count, entry)
+    }
+    kwindow.unlock(flags)
+    if start == SLOTS {
+        return 0
+    }
+    return kswin.DEVMEM + start * BLOCK + (phys - first)
+}
+
+// The cache bits the page table really holds for an address returned by `map`.
+fn cache_bits_of(state: u64, virt: u64) -> u64 {
+    return read_slot(state, (virt - kswin.DEVMEM) / BLOCK) & CACHE_MASK
+}

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/netsym/run.sh -- Wi-Fi fan in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
 # the fake AP. Cases: tray (fan drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no fan),
-# lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile). With a demo battery and volume the
+# lock and signin (battery from an ACPI fake; the lock and the sign-in screen show the same tile), locknobat and signinnobat
+# (counter-proof: no battery table -> no battery tile). With a demo battery and volume the
 # tray cases (tray scale 1, tray2 scale 2, tray3 scale 3, trayold = the fan a quarter cell low at scale 2 as counter-proof) also judge the fan's middle line against the
 # speaker and the battery.
 #   bash tools/netsym/run.sh [<out dir>]
@@ -85,8 +86,9 @@ tray_case() {
         res=$res uiscale=$scale tbextra="tray_demo=101;tray_demochg=0" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
 }
 
+# lock_case <name> <program> <battery: yes|no>
 lock_case() {
-    local name=$1 acpi=$2
+    local name=$1 program=$2 acpi=$3
     local dir="$OUT/$name" qargs=""
     [ "$acpi" = yes ] && qargs="-acpitable file=$OUT/bat.aml"
     printf 'warte %s\nfoto lock\n' "$LOCK_SETTLE" > "$dir.book"
@@ -99,7 +101,7 @@ record = "$osum1$1024$%s$%s" % (binascii.hexlify(salt).decode(), binascii.hexlif
 open(out + "/shadow", "w").write("root:%s:0:0:99999:7:::\n" % record)
 PY
     OSUM_ACCEL=kvm bash tools/alltag/build.sh "$dir" kbd=yes uitrace=yes warten=6 res=1280x800 uiscale=1 bloecke=32768 \
-        extra="wigapp=/bin/lock wighalt=$LOCK_HALT acpiev" progs="lock theme sh echo ls cat" \
+        extra="wigapp=/bin/$program wighalt=$LOCK_HALT acpiev" progs="$program theme sh echo ls cat" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/wallpaper=assets/wallpaper-sea.jpg \
         qemu="$qargs" drive="$dir.book" > "$OUT/$name.log" 2>&1
 }
@@ -117,8 +119,10 @@ tray_case trayold "$OLD_BUILD" 2 &
 tray_case tray2 "$DESIGNBUILD" 2 &
 # Scale 3 (Surface) gets the larger screen the startlogo gate uses, so the bar keeps its usual room.
 tray_case tray3 "$DESIGNBUILD" 3 2496x1664 &
-lock_case lock yes
-lock_case locknobat no
+lock_case lock lock yes
+lock_case locknobat lock no
+lock_case signin glogin yes
+lock_case signinnobat glogin no
 wait
 
 judge() {
@@ -140,8 +144,10 @@ judge tray3 "tray scale 3: fan, speaker and battery share one middle line, heigh
 judge trayold "counter-proof: the fan sits below its middle line" red inks "$OUT/trayold/tray.ppm" "$OUT/trayold/serial.txt" 2
 judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"
+judge signin "sign-in screen: battery tile bottom right" green lock "$OUT/signin/lock.ppm" "$OUT/signin/serial.txt" "$OUT/signinnobat/lock.ppm"
+judge signinnobat "counter-proof: no battery table -> no battery tile on the sign-in screen" red lock "$OUT/signinnobat/lock.ppm" "$OUT/signinnobat/serial.txt" "$OUT/signinnobat/lock.ppm"
 
-for n in tray tray2 tray3 traymut trayold lock locknobat; do
+for n in tray tray2 tray3 traymut trayold lock locknobat signin signinnobat; do
     c=$(grep -acE 'CRASH|EXCEPTION' "$OUT/$n/serial.txt" 2>/dev/null; true)
     [ "${c:-0}" = 0 ] || bad "$n: crash lines $c"
 done

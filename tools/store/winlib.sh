@@ -48,6 +48,8 @@ a = Image.open(sys.argv[1]).convert('RGB'); b = Image.open(sys.argv[2]).convert(
 n = sum(1 for p in ImageChops.difference(a, b).convert('L').getdata() if p > 24)
 sys.exit(0 if n > int(sys.argv[3]) else 1)" "$TMPD/$1.ppm" "$TMPD/$2.ppm" "${3:-4000}" 2>/dev/null; }
 lastn() { wclean | grep -ao "store: tiles=[0-9]*" | tail -1 | tr -cd '0-9'; }
+# wait until the grid shows <count> tiles; a loaded host repaints later than any fixed pause
+waitn() { local i=0; while [ $i -lt "$2" ]; do [ "$(lastn)" = "$1" ] && return 0; sleep 1; i=$((i + 1)); done; return 1; }
 lasth() { wclean | grep -ao " hits=[0-9]*" | tail -1 | tr -cd '0-9'; }
 # the person says NO in the system dialog (Enter on the default focus); <dialogs shown before the question>
 dlgno() {

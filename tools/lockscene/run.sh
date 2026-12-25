@@ -55,7 +55,7 @@ N=$(grep -ac 'lock: rect id=' "$S")
 [ "$N" -ge 3 ] && ok "the host reports its widgets ($N rectangles)" || bad "rectangles: $N, expected >= 3"
 R=$(python3 tools/design/messen.py "$OUT/t1" 2>/dev/null | grep -a 'raster/4' | grep -aoE '\([0-9]+%\)' | tr -dc '0-9')
 [ -n "$R" ] && [ "$R" -ge 92 ] && ok "4-pixel grid: $R %" || bad "4-pixel grid: '${R}' %"
-hat "$S" "t=Kennwort anzeigen" "the eye is a named node"
+hat "$S" "t=Passwort anzeigen" "the eye is a named node"
 hat "$S" "t=Entsperren" "the main button is a named node"
 
 echo "== wrong, then right =="

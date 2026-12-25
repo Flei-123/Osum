@@ -59,8 +59,13 @@ bash tools/install/pakete.sh "$TMPD/pk" > "$TMPD/pk.log" 2>&1 && ok "hallo 1.0.0
 OPK=$(python3 tools/lib/opkpfad.py)
 KEY="$TMPD/pk/geheim.key"
 # `gruss` 1.0.0: the same program under another name
-sed -e 's/^name=hallo/name=gruss/' -e 's/^version=.*/version=1.0.0/' -e 's/^titel=.*/titel=Gruss/' -e "s#H1ELF#$TMPD/pk/h1.elf#" tools/install/hallo1.rezept > "$TMPD/gruss.rezept"
-python3 "$OPK" bauen "$TMPD/gruss.rezept" -o "$TMPD/pk/pak/gruss-1.opk" > "$TMPD/gruss.log" 2>&1 && ok "gruss 1.0.0 built" || { bad "gruss"; tail -3 "$TMPD/gruss.log"; }
+mkpkg() { # <out.opk> <name> <version> <title> [deps]: the probe program under another name
+    local rz="${1%.opk}.rezept"
+    sed -e "s/^name=hallo/name=$2/" -e "s/^version=.*/version=$3/" -e "s/^titel=.*/titel=$4/" -e "s#H1ELF#$TMPD/pk/h1.elf#" tools/install/hallo1.rezept > "$rz"
+    [ -z "${5:-}" ] || printf 'deps=%s\n' "$5" >> "$rz"
+    python3 "$OPK" bauen "$rz" -o "$1" > "${1%.opk}.log" 2>&1
+}
+mkpkg "$TMPD/pk/pak/gruss-1.opk" gruss 1.0.0 Gruss && ok "gruss 1.0.0 built" || { bad "gruss"; tail -3 "$TMPD/pk/pak/gruss-1.log"; }
 mkstore() { # dir  keyfile  [list of opk files]
     local d=$1 k=$2; shift 2
     rm -rf "$d"; mkdir -p "$d"
@@ -89,7 +94,11 @@ python3 tools/update/signpak.py "$KEY" "$TMPD/srv/foreign"/*.opk >> "$TMPD/fremd
 cmp -s "$TMPD/srv/good/INDEX.sig" "$TMPD/srv/foreign/INDEX.sig" && bad "the foreign catalog has the same signature" || ok "three bad stores: flipped, re-signed flipped, foreign catalog"
 python3 tools/ota/mkcerts.py "$TMPD/certs" ota.test 10.0.2.2 > "$TMPD/certs.log" 2>&1 && ok "certificates (made by Python's cryptography)" || { bad "mkcerts"; cat "$TMPD/certs.log"; }
 
+SERVED_PORTS=" "
 serve() { # name port
+    # Sources stay up until the gate ends, so a port can serve one source only.
+    case "$SERVED_PORTS" in *" $2 "*) echo "        port $2 already serves another source"; return 1 ;; esac
+    SERVED_PORTS="$SERVED_PORTS$2 "
     python3 tools/ota/server.py --wurzel "$TMPD/srv/$1" --port "$2" --cert "$TMPD/certs/srv.pem" --key "$TMPD/certs/srv.key" \
         --log "$TMPD/srv-$1.log" > "$TMPD/srv-$1.out" 2>&1 &
     SRVPIDS="$SRVPIDS $!"
@@ -765,10 +774,7 @@ if want deps; then
 echo "== 4e. requires: dependencies install first, are skipped when present, stay on removal =="
 DSTAGE="$TMPD/dep"; mkdir -p "$DSTAGE"
 mk_dep_pkg() { # name version deps
-    local rz="$DSTAGE/$1-$2.rezept"
-    sed -e "s/^name=hallo/name=$1/" -e "s/^version=.*/version=$2/" -e "s/^titel=.*/titel=$1/" -e "s#H1ELF#$TMPD/pk/h1.elf#" tools/install/hallo1.rezept > "$rz"
-    [ -z "$3" ] || printf 'deps=%s\n' "$3" >> "$rz"
-    python3 "$OPK" bauen "$rz" -o "$DSTAGE/$1-$2.opk" > "$DSTAGE/$1-$2.log" 2>&1 || { bad "build $1 $2"; tail -3 "$DSTAGE/$1-$2.log"; }
+    mkpkg "$DSTAGE/$1-$2.opk" "$1" "$2" "$1" "$3" || { bad "build $1 $2"; tail -3 "$DSTAGE/$1-$2.log"; }
 }
 mk_dep_pkg wine 8.0.0 ""; mk_dep_pkg wine 9.1.0 ""; mk_dep_pkg winapp 1.0.0 "wine>=9.0"
 python3 tools/update/signpak.py "$KEY" "$DSTAGE"/*.opk > "$DSTAGE/sign.log" 2>&1 && ok "wine 8.0.0, wine 9.1.0 and winapp (deps=wine>=9.0), signed" || { bad "signpak"; tail -3 "$DSTAGE/sign.log"; }
@@ -824,10 +830,15 @@ hasnot "$TMPD/p.txt" "  wine -> " "wine removed on its own afterwards"
 fi
 
 if want tabs; then
-echo "== 4f. the window tabs: Apps (not installed, no system), System, Runtimes, search is global, requires text =="
+echo "== 4f. the window tabs: Apps (not installed, no system), System, Runtimes, search across apps and runtimes, requires text =="
 RES=${STORE_RES:-1024x768}; MODE=${STORE_MODE:-light}; SHOTS=${STORE_SHOTS:-}
 python3 tools/storeapps/mkview.py gen "$TMPD/ctkey"
-cp -r "$TMPD/srv/good" "$TMPD/srv/ctabs"
+# the window lists a catalog entry only when the source has its package
+TSTAGE="$TMPD/tabs"; mkdir -p "$TSTAGE"
+for n in tabnative sysbox winert clitool winapp; do
+    mkpkg "$TSTAGE/$n-1.opk" "$n" 1.0.0 "$n" || { bad "build $n"; tail -3 "$TSTAGE/$n-1.log"; }
+done
+mkstore "$TMPD/srv/ctabs" "$KEY" "$TMPD"/srv/good/*.opk "$TSTAGE"/*.opk && ok "the tabs store: a package for every catalog entry" || bad "tabs store"
 python3 tools/storeapps/mkview.py tabs "$TMPD/srv/ctabs" "$TMPD/ctkey/catalog.seed"
 serve ctabs $((P0+8)) && ok "the tabs source: signed catalog with kind=system, runtime, cli and requires" || bad "the tabs source does not start"
 printf 'lang=de\n' > "$TMPD/locale.conf"
@@ -874,12 +885,12 @@ if waitfor "==S-WAIT==" 150; then
     for t in "Sysbox" "Weinlauf" "Klitool"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
     for t in "System" "Laufzeiten" "Installierte zeigen"; do sawt "$t" && ok "the window offers '$t'" || bad "no '$t'"; done
     mark
-    tapt "Installierte zeigen" && sleep 3
-    [ "$(lastn)" = 3 ] && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
+    tapt "Installierte zeigen"
+    waitn 3 20 && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
     shot t2-installed
     mark
-    tapt "Installierte zeigen" && sleep 3
-    [ "$(lastn)" = 4 ] && ok "switching it on shows Hallo again (four tiles)" || bad "show installed on: tiles '$(lastn)'"
+    tapt "Installierte zeigen"
+    waitn 4 20 && ok "switching it on shows Hallo again (four tiles)" || bad "show installed on: tiles '$(lastn)'"
     mark
     tapt "System" && sleep 3
     sawt "Sysbox" && [ "$(lastn)" = 1 ] && ok "System tab: only Sysbox" || bad "system tab: tiles '$(lastn)'"
@@ -897,7 +908,7 @@ if waitfor "==S-WAIT==" 150; then
     [ "$(wclean | tail -n +"$MARK" | grep -acF -- "in Laufzeiten")" -gt 0 ] && ok "the hit says where it lives: in Laufzeiten" || { bad "no category on the search hit"; wclean | tail -n +"$MARK" | grep -a "Laufzeiten" | tail -4 | cut -c1-200 | sed 's/^/        /'; }
     shot t5-search
     key esc; key ctrl-f; typetext sysb; sleep 3
-    sawt "Sysbox" && ok "search finds the system tool from the Apps tab" || bad "search sysb"
+    [ "$(lastn)" = 0 ] && ok "search from the Apps tab does not list system parts" || bad "search sysb: tiles '$(lastn)'"
     key esc; key ctrl-f; typetext hall; sleep 3
     sawt "Hallo" && ok "search finds the installed app although the Apps tab hides it" || bad "search hall"
     key esc; sleep 2
@@ -970,11 +981,12 @@ if owait "==O-WAIT==" 150; then
     MARK=$(oclean | wc -l); otap "Installiert" || bad "no 'Installiert' in the navigation"
     sleep 3; oshot o2-installed
     owait "t=Hallo" 20 && ok "Installiert lists the installed program offline (Hallo, from /apps)" || bad "Installiert does not list hallo offline"
+    # the retry button is filled with the light theme's accent (#0067c0)
     retry_button_at() { python3 -c "
 import sys
 from PIL import Image
-r, g, b = Image.open(sys.argv[1]).convert('RGB').getpixel((300, 500))
-sys.exit(0 if b > 200 and r < 80 else 1)" "$TMPD/$1.ppm" 2>/dev/null; }
+pixel = Image.open(sys.argv[1]).convert('RGB').getpixel((300, 500))
+sys.exit(0 if max(abs(a - b) for a, b in zip(pixel, (0, 103, 192))) <= 8 else 1)" "$TMPD/$1.ppm" 2>/dev/null; }
     retry_button_at o2-installed && bad "Installiert shows the error state offline (retry button painted)" || ok "Installiert shows no error state (no retry button) offline"
     MARK=$(oclean | wc -l); otap "Programme" || bad "no 'Programme' in the navigation"
     sleep 3; oshot o3-all
@@ -996,7 +1008,7 @@ else
     [ -e "$XRS/apps/xremote.osp/SYSTEM" ] && bad "the staged bundle still carries a SYSTEM marker" || ok "the staged bundle has no SYSTEM marker"
     XR_VERSION=0.2.9 XR_OPK_OUT="$TMPD/xremote-new.opk" bash tools/xremote/stage.sh "$TMPD/xr-new" > "$TMPD/xr-new.log" 2>&1 && ok "xremote 0.2.9 built for the signed source" || { bad "xremote 0.2.9 build"; tail -3 "$TMPD/xr-new.log"; }
     mkstore "$TMPD/srv/xr" "$KEY" "$TMPD/xremote-new.opk" && ok "signed source with xremote 0.2.9: $(wc -l < "$TMPD/srv/xr/INDEX") program" || bad "xremote source"
-    serve xr $((P0+4)) && ok "the xremote source is up" || bad "xremote source does not start"
+    serve xr $((P0+9)) && ok "the xremote source is up" || bad "xremote source does not start"
     cat > "$TMPD/sXr.sh" <<'EOS'
 mkdir /users/tester
 orientbus serve 0 &
@@ -1040,7 +1052,7 @@ act call store.list
 echo ==X-END==
 EOS
     EXTRA=($(python3 tools/xremote/mkfsargs.py "$XRS"))
-    image "$TMPD/xr.img" "$TMPD/sXr.sh" $((P0+4))
+    image "$TMPD/xr.img" "$TMPD/sXr.sh" $((P0+9))
     EXTRA=()
     run "$TMPD/xr.img" xr 900
     X="$TMPD/xr.klar"

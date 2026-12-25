@@ -111,10 +111,41 @@ fn only_slashes(at: u64) -> bool {
     return kstate.get8(at + k) == 0
 }
 
+// No empty, `.` or `..` component and no trailing slash: nothing to rewrite but links.
+fn plain(path: u64, len: u64) -> bool {
+    var i: u64 = 1
+    var start: u64 = 1
+    while i <= len {
+        if i == len || kstate.get8(path + i) == SLASH {
+            let n: u64 = i - start
+            if n == 0 || dots(path + start, n) != 0 {
+                return false
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// A link has no children, so a lookup that succeeds without following any crossed none. This one
+// lookup replaces one per component for the usual stat/open of an existing node.
+fn already_canonical(state: u64, path: u64, len: u64, follow_last: bool) -> bool {
+    if !plain(path, len) {
+        return false
+    }
+    let m: u64 = vfs.mount_for(state, path)
+    if vfs.pseudo_magic(state, m) != vfs.SYSFS_MAGIC {
+        return true
+    }
+    let node: u64 = vfs.node_for_nofollow(state, m, path)
+    return node != 0 && (!follow_last || vfs.v_attr(state, m, node, vfsops.A_TYPE) != vfsops.N_LNK)
+}
+
 // Rewrites the absolute path in place and returns its length (or a negative errno). `..` is taken after the
 // links before it were followed, as on Linux; on a disk file system it stays for the disk to resolve.
 fn canonical(state: u64, path: u64, len: u64, follow_last: bool) -> u64 {
-    if len >= CAP || !generated(state, path) {
+    if len >= CAP || !generated(state, path) || already_canonical(state, path, len, follow_last) {
         return len
     }
     var work: [u8; 1024] = [0 as u8; 1024]

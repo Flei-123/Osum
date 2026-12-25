@@ -319,68 +319,6 @@ fn cow_write(state: u64, i: u64, addr: u64) -> bool {
     return ok
 }
 
-fn page_protect(state: u64, i: u64, addr: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
-    let s: u64 = procpt.pt_slot(addr)
-    if s >= 512 {
-        return 1
-    }
-    let pt: u64 = procpt.pt_for(state, i, addr, false)
-    if pt == 0 {
-        return 1
-    }
-    return protect_entry(state, i, pt, s, readable, writable, runnable)
-}
-
-fn protect_entry(state: u64, i: u64, pt: u64, s: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
-    let e: u64 = procpt.read_entry(pt, s)
-    if (e & procbase.PAGE_PRESENT) == 0 {
-        if (e & procbase.PAGE_LAZY) != 0 {
-            procpt.write_entry(pt, s, procmap.lazy_bits(readable, writable, runnable) | (e & LAZYF_KEEP))
-            return 0
-        }
-        if procmap.is_swap_entry(e) {
-            var ne: u64 = e & (~(procbase.PAGE_WRITE | procbase.PAGE_USER | procbase.PAGE_EXEC_SW))
-            if readable || writable || runnable {
-                ne = ne | procbase.PAGE_USER
-                if writable {
-                    ne = ne | procbase.PAGE_WRITE
-                }
-                if runnable {
-                    ne = ne | procbase.PAGE_EXEC_SW
-                }
-            }
-            procpt.write_entry(pt, s, ne)
-            return 0
-        }
-        return 1
-    }
-    var want_w: bool = writable
-    var cur_e: u64 = e
-    if (cur_e & (procbase.PAGE_PCACHE | procbase.PAGE_COW)) != 0 && want_w {
-        cur_e = unshare_page(state, i, pt, s, cur_e)
-        if cur_e == 0 {
-            return 3
-        }
-    }
-    if (cur_e & procbase.PAGE_SHARED) != 0 && (cur_e & procbase.PAGE_WRITE) == 0 && want_w {
-        return 2
-    }
-    var rest: u64 = cur_e & (~(procbase.PAGE_WRITE | procbase.PAGE_USER | procbase.PAGE_NX | procbase.PAGE_COWW))
-    if readable || writable || runnable {
-        rest = rest | procbase.PAGE_USER
-        if want_w {
-            rest = rest | procbase.PAGE_WRITE
-        }
-        if !runnable {
-            rest = rest | procpt.nx(state)
-        }
-    } else {
-        rest = rest | procpt.nx(state)
-    }
-    procpt.write_entry(pt, s, rest)
-    return 0
-}
-
 fn entry_rights(e: u64) -> u64 {
     if (e & procbase.PAGE_PRESENT) == 0 {
         if (e & procbase.PAGE_LAZY) != 0 {
