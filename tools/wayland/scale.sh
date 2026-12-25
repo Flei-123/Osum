@@ -79,7 +79,7 @@ bash tools/mkfsfi/mkfs.sh "${A[@]}" > "$TMPD/mkfs.txt" 2>&1 \
     || { bad "mkfs"; tail -3 "$TMPD/mkfs.txt" | sed 's/^/        /'; echo "WL-SCALE: $pass passed, $fail failed"; exit 1; }
 
 SOCK="$TMPD/mon.sock"
-QPID=0
+QPID=
 trap 'kill $QPID 2>/dev/null; [ -n "${1:-}" ] || rm -rf "$TMPD"' EXIT
 waitfor() {
     local i=0
@@ -169,7 +169,7 @@ run_case() { # <ui scale>
         && ok "scale $S: the configure width is logical: $cw x $S fills the $sw pixel screen" || bad "scale $S: configure width '$cw' x $S against screen $sw"
     kill $QPID 2>/dev/null
     wait $QPID 2>/dev/null
-    QPID=0
+    QPID=
 }
 
 run_case 2
