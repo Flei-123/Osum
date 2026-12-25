@@ -13,7 +13,6 @@ def limit(name):
         return int(re.search(r"^const %s: u64 = (\d+)" % name, source.read(), re.M).group(1))
 
 
-VALW = limit("VALW")
 KEYW = limit("KEYW")
 
 
@@ -66,14 +65,6 @@ def main():
         for nr, z in error:
             rows.append("    kaputte Zeile %s:%d: %s" % (p, nr, z))
             bad_2 += 1
-        for k, v in sorted(de.items()):
-            roh = v.replace("\\n", "\n").replace("\\t", "\t") \
-                   .replace("\\\\", "\\")
-            n = len(roh.encode("utf-8"))
-            if n + 1 > VALW:
-                rows.append("    ZU LANG (%d von %d Oktetten): %s = %s"
-                              % (n, VALW - 1, k, v))
-                bad_2 += 1
         for k in de:
             if len(k) + 1 > KEYW:
                 rows.append("    SCHLUESSEL ZU LANG (%d von %d): %s"

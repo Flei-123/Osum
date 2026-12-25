@@ -204,7 +204,7 @@ def grenzen(root):
     msg = open(os.path.join(root, "kernel/user/msg.fi"),
                encoding="utf-8").read()
     aus = {}
-    for name in ("KEYW", "VALW", "SLOTS", "FILE_MAX"):
+    for name in ("KEYW", "SLOTS", "FILE_MAX"):
         m = re.search(r"^const %s: u64 = (\d+)" % name, msg, re.M)
         if not m:
             raise SystemExit("msg.fi: const %s nicht gefunden" % name)
@@ -222,8 +222,8 @@ def main(argv):
     root = os.environ.get("OSUM_ROOT", ".")
     zaehle = "--zaehle" in argv
     g = grenzen(root)
-    print("translit: KEYW=%d VALW=%d SLOTS=%d FILE_MAX=%d INFO_READ=%d"
-          % (g["KEYW"], g["VALW"], g["SLOTS"], g["FILE_MAX"], g["INFO_READ"]))
+    print("translit: KEYW=%d SLOTS=%d FILE_MAX=%d INFO_READ=%d"
+          % (g["KEYW"], g["SLOTS"], g["FILE_MAX"], g["INFO_READ"]))
 
     error = []
     eng = []
@@ -245,9 +245,6 @@ def main(argv):
                 if len(k.encode()) >= g["KEYW"]:
                     eng.append("%s:%d  Schluessel %d Oktette >= KEYW %d  %s"
                                % (rel, nr, len(k.encode()), g["KEYW"], k))
-                if len(v.encode()) >= g["VALW"]:
-                    eng.append("%s:%d  Wert %d Oktette >= VALW %d  %s"
-                               % (rel, nr, len(v.encode()), g["VALW"], v[:40]))
                 treffer = finde(v)
             else:
                 continue

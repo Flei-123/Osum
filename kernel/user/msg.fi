@@ -9,13 +9,14 @@ export {
     init, set_lang, save_lang, lang, get, changed,
     keys_total, translated, unknown, truncated, user_path, user_file,
     read_lang, lang_source, sys_path, use_uid,
-    LANG_MAX, SLOTS, VALW, KEYW
+    LANG_MAX, SLOTS, VPOOL, KEYW
 }
 
 const SLOTS: u64 = 3072
 const RETRY_EVERY: u64 = 256
 const KEYW: u64 = 48
-const VALW: u64 = 320
+// All texts lie packed in one pool: a slot gets the room its longest language needs.
+const VPOOL: u64 = 524288
 const LANG_MAX: u64 = 8
 const FILE_MAX: u64 = 196608
 const SYS_GETUID: u64 = 102
@@ -23,7 +24,10 @@ const SYS_OSUM_LOCK: u64 = 1870
 const LOCK_SESSION_UID: u64 = 8
 
 static mut kbuf: [u8; 147456] = [0 as u8; 147456]
-static mut vbuf: [u8; 983040] = [0 as u8; 983040]
+static mut vbuf: [u8; 524288] = [0 as u8; 524288]
+static mut voff: [u32; 3072] = [0 as u32; 3072]
+static mut vroom: [u32; 3072] = [0 as u32; 3072]
+static mut vused: u64 = 0
 static mut khash: [u64; 3072] = [0 as u64; 3072]
 static mut nkeys: u64 = 0
 
@@ -42,7 +46,22 @@ fn kat(i: u64) -> u64 {
 }
 
 fn vat(i: u64) -> u64 {
-    return (&vbuf[0 as usize]) as u64 +% i *% VALW
+    return (&vbuf[0 as usize]) as u64 +% voff[(i) as usize] as u64
+}
+
+// A text that fits stays at its address: windows keep the pointer from get() across a language change.
+fn reserve(slot: u64, need: u64) -> bool {
+    if need <= vroom[(slot) as usize] as u64 {
+        return true
+    }
+    if vused + need > VPOOL {
+        n_trunc = n_trunc + 1
+        return false
+    }
+    voff[(slot) as usize] = vused as u32
+    vroom[(slot) as usize] = need as u32
+    vused = vused + need
+    return true
 }
 
 fn rd(p: u64, i: u64) -> u64 {
@@ -184,11 +203,14 @@ fn cat_path(code: u64, out: u64) {
     wr(out, at, 0)
 }
 
-fn put_value(slot: u64, von: u64, bis: u64) {
+fn put_value(slot: u64, von: u64, bis: u64) -> bool {
+    if !reserve(slot, bis - von + 1) {
+        return false
+    }
     let z: u64 = vat(slot)
     var at: u64 = 0
     var i: u64 = von
-    while i < bis && at + 1 < VALW {
+    while i < bis {
         var c: u64 = rd((&fbuf[0 as usize]) as u64, i)
         if c == 92 && i + 1 < bis {
             let d: u64 = rd((&fbuf[0 as usize]) as u64, i + 1)
@@ -207,16 +229,8 @@ fn put_value(slot: u64, von: u64, bis: u64) {
         at = at + 1
         i = i + 1
     }
-    if i < bis {
-        n_trunc = n_trunc + 1
-        while at > 0 && (rd(z, at - 1) & 0xC0) == 0x80 {
-            at = at - 1
-        }
-        if at > 0 {
-            at = at - 1
-        }
-    }
     wr(z, at, 0)
+    return true
 }
 
 fn parse(n: u64, define: bool) -> u64 {
@@ -249,8 +263,9 @@ fn parse(n: u64, define: bool) -> u64 {
                 if kz > ka && kz - ka < KEYW {
                     let slot: u64 = find(b + ka, kz - ka)
                     if slot < SLOTS {
-                        put_value(slot, va, e)
-                        gesetzt = gesetzt + 1
+                        if put_value(slot, va, e) {
+                            gesetzt = gesetzt + 1
+                        }
                     } else if define {
                         if nkeys < SLOTS {
                             let new: u64 = nkeys
@@ -261,9 +276,11 @@ fn parse(n: u64, define: bool) -> u64 {
                             }
                             wr(kat(new), kz - ka, 0)
                             khash[(new) as usize] = hash_of(b + ka, kz - ka)
-                            nkeys = nkeys + 1
-                            put_value(new, va, e)
-                            gesetzt = gesetzt + 1
+                            vroom[(new) as usize] = 0 as u32
+                            if put_value(new, va, e) {
+                                nkeys = nkeys + 1
+                                gesetzt = gesetzt + 1
+                            }
                         }
                     } else {
                         n_unknown = n_unknown + 1
@@ -604,6 +621,7 @@ fn set_lang(code: u64) -> bool {
 
 fn init() -> u64 {
     nkeys = 0
+    vused = 0
     n_trans = 0
     n_unknown = 0
     n_trunc = 0
