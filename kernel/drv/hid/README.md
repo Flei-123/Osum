@@ -2,7 +2,7 @@
 
 Input drivers: PS/2, USB HID report path, I2C-HID touchpads, and input configuration.
 
-- `gestact.fi` executes the action a three/four finger gesture is mapped to (window switch, Super chords, media hotkeys, middle button); `hidin.fi` only resolves gesture id -> action id via `lib/touchgest/gestmap.fi` and the options of `tpcfg.fi`.
+- `gestact.fi` executes the action a three/four finger gesture is mapped to (window switch, Super chords, media hotkeys, middle button); `hidin.fi` only resolves gesture id -> action id via `lib/touchgest/gestmap.fi` and the options of `tpcfg.fi`. A swipe with a continuous action (volume, `gestmap.step_action`) repeats it per distance step (`swipe_step`), one volume key press each.
 - `tpcfg.fi` reads `/etc/touchpad.conf` (`natural=true` default) and owns the dedicated sub-pixel touchpad scroll accumulators (`1/16 px` units + `scroll_end_seq`), decoupled from `ps2m` / `mouse.natural`.
 - `ptrcfg.fi` reads `/etc/mouse.conf` (pointer speed, "Enhance pointer precision" = Windows-style ballistics from `lib/ptraccel/winaccel.fi` per device class mouse/touchpad, see docs/INPUT.md 4b, `mouse.natural` for discrete mouse wheels, `pointersize` 1..4 for the pointer image size).
 - `ps2m.fi` / `ps2m-aus.fi` PS/2 mouse driver and discrete wheel path (`wheel`, `hwheel`).
