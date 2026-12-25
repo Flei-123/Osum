@@ -167,6 +167,33 @@ void dma_buf_unmap_attachment_unlocked(struct dma_buf_attachment *attach, struct
 	dma_resv_unlock(attach->dmabuf->resv);
 }
 
+/* As in Linux, every mapping of a buffer shares the exporter's first one; the caller holds the reservation lock. */
+int dma_buf_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
+{
+	int ret;
+
+	iosys_map_clear(map);
+	if (!dmabuf || !dmabuf->ops->vmap)
+		return -EINVAL;
+	if (!dmabuf->vmapping_counter) {
+		ret = dmabuf->ops->vmap(dmabuf, &dmabuf->vmap_ptr);
+		if (ret)
+			return ret;
+	}
+	dmabuf->vmapping_counter++;
+	*map = dmabuf->vmap_ptr;
+	return 0;
+}
+
+void dma_buf_vunmap(struct dma_buf *dmabuf, struct iosys_map *map)
+{
+	if (!dmabuf || !dmabuf->vmapping_counter || --dmabuf->vmapping_counter)
+		return;
+	if (dmabuf->ops->vunmap)
+		dmabuf->ops->vunmap(dmabuf, map);
+	iosys_map_clear(&dmabuf->vmap_ptr);
+}
+
 int dma_buf_begin_cpu_access(struct dma_buf *dmabuf, enum dma_data_direction direction)
 {
 	if (!dmabuf)

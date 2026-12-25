@@ -111,11 +111,8 @@ rtmutant() {
     fi
 }
 rtmutant nestedtime src/time.c "if (!ticks)" "if (!ticks || advancing)"
-rtmutant nestedwork src/sched.c "	if (work_hold)
-		return;
-	flush_workqueue(NULL);" "	flush_workqueue(NULL);"
-rtmutant itemhold src/sched.c "	lkpi_work_hold();
-	running_work = work;" "	running_work = work;"
+rtmutant nestedwork src/workqueue.c "if (work_hold || lkpi_flow_is_item())" "if (lkpi_flow_is_item())"
+rtmutant itemhold src/workqueue.c "if (work_hold || lkpi_flow_is_item())" "if (work_hold)"
 rtmutant virtualwait src/time.c "while (last - start < ns && stalled" "while (0 && last - start < ns && stalled"
 rtmutant delayearly src/sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
@@ -129,10 +126,9 @@ rtmutant sleepstuckactive src/irq.c "			slots[i].active = active;" "			slots[i].
 rtmutant sleepdefaultactive src/irq.c "slots[i].active = false;
 		slots[i].used = true;" "slots[i].active = true;
 		slots[i].used = true;"
-rtmutant cancelnoop src/sched.c "	unlink(&work->entry);
+rtmutant cancelnoop src/workqueue.c "	lkpi_unlink(&work->entry);
 	return was_pending;" "	return was_pending;"
 rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout" "timeout"
-rtmutant delaylocked src/time.c "bool holds_work = delay_locks != 0;" "bool holds_work = false;"
 rtmutant relaxnopoll src/time.c $'void lkpi_time_poll(void)\n{\n\tlkpi_time_advance_ns(0, false);' $'void lkpi_time_poll(void)\n{'
 rtmutant timeoutzero src/sched.c "	while (left > 0 && !lkpi_task_woken)
 		left = lkpi_wait_slice(NULL, left);" "	(void)left;"

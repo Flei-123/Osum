@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// ww_mutex of the serialized shim runtime: the wait-die rules of kernel/locking/ww_mutex.h (the older context waits, a
-// younger one that already holds locks gets -EDEADLK, the same context twice gets -EALREADY) on the shim's flag mutex.
+// ww_mutex over the flows: the wait-die rules of kernel/locking/ww_mutex.h (the older context waits, a younger one that
+// already holds locks gets -EDEADLK, the same context twice gets -EALREADY) on the shim's mutex.
+#include "../src/flow.h"
 #include "../src/lkpi_common.h"
 #include <linux/ww_mutex.h>
 #include <linux/errno.h>
-#include <osum/drmrt.h>
 
-/* Bound of the wait loop: a hook that does not release the lock in this many calls is a deadlock, not a slow holder. */
-#define WW_WAIT_ROUNDS 64
-
-void (*lkpi_ww_wait_hook)(void);
-
-void __mutex_init(struct mutex *lock, const char *name, struct lock_class_key *key)
-{
-	(void)name;
-	(void)key;
-	lock->locked = 0;
-}
+struct ww_wait {
+	struct lkpi_wait wait; /* object: the struct ww_mutex */
+	const struct ww_acquire_ctx *ctx;
+};
 
 /* Smaller stamp = older context (stamps come from an increasing counter, so they never tie). */
 static bool holder_is_older(const struct ww_mutex *lock, const struct ww_acquire_ctx *ctx)
@@ -24,52 +17,67 @@ static bool holder_is_older(const struct ww_mutex *lock, const struct ww_acquire
 	return lock->ctx && (long)(lock->ctx->stamp - ctx->stamp) < 0;
 }
 
+/* A context without other locks cannot be part of a cycle, so only one that holds some dies. */
+static bool must_die(const struct ww_mutex *lock, const struct ww_acquire_ctx *ctx)
+{
+	return ctx && ctx->acquired && holder_is_older(lock, ctx);
+}
+
+/* A waiter whose holder turned older meanwhile has to wake up and die, so the wait ends then, too. */
+static bool ww_busy(const struct lkpi_wait *wait)
+{
+	const struct ww_wait *ww = container_of(wait, struct ww_wait, wait);
+	const struct ww_mutex *lock = wait->object;
+
+	return lock->base.locked && !must_die(lock, ww->ctx);
+}
+
+static struct lkpi_flow *ww_owner(const struct lkpi_wait *wait)
+{
+	return ((const struct ww_mutex *)wait->object)->base.owner;
+}
+
 static void take(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 {
 	lock->base.locked = 1;
-	lkpi_delay_locks_add(1);
+	lock->base.owner = lkpi_flow_current();
 	if (ctx) {
 		lock->ctx = ctx;
 		ctx->acquired++;
 	}
 }
 
-/*
- * Waiting means sleeping until the holder unlocks. The shim runs one flow of control, so a holder that is not on this
- * stack can only finish through the hook; without a hook the wait would never end and fails like a deadlock instead.
- */
-static bool wait_for_holder(struct ww_mutex *lock)
+/* -EDEADLK tells a context that holds locks to back off, also when the holder can never finish while it keeps them.
+ * -EINTR: a caller without other locks can never get this one (the log names the holder). */
+static int acquire(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 {
-	int round;
+	const struct ww_wait ww = { { ww_busy, ww_owner, lock, lock->base.name }, ctx };
 
-	for (round = 0; round < WW_WAIT_ROUNDS && lock->base.locked; round++) {
-		if (!lkpi_ww_wait_hook)
-			break;
-		lkpi_ww_wait_hook();
-	}
-	return !lock->base.locked;
-}
-
-int ww_mutex_lock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
-{
 	if (ctx && lock->ctx == ctx)
 		return -EALREADY;
-	if (lock->base.locked) {
-		/* A context without other locks cannot be part of a cycle, so only one that holds some dies. */
-		if (ctx && ctx->acquired && holder_is_older(lock, ctx))
+	while (lock->base.locked) {
+		if (must_die(lock, ctx))
 			return -EDEADLK;
-		if (!wait_for_holder(lock)) {
-			WARN_ON(1);
-			return -EDEADLK;
-		}
+		if (!lkpi_flow_wait(&ww.wait))
+			return ctx && ctx->acquired ? -EDEADLK : -EINTR;
 	}
 	take(lock, ctx);
 	return 0;
 }
 
+int ww_mutex_lock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
+{
+	int ret = acquire(lock, ctx);
+
+	/* ww_mutex_lock_slow() ignores the result: returning without the lock would corrupt the caller's lock lists. */
+	if (ret == -EINTR)
+		lkpi_halt(__FILE__, __LINE__);
+	return ret;
+}
+
 int ww_mutex_lock_interruptible(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 {
-	return ww_mutex_lock(lock, ctx);
+	return acquire(lock, ctx);
 }
 
 int ww_mutex_trylock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
@@ -82,12 +90,11 @@ int ww_mutex_trylock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 
 void ww_mutex_unlock(struct ww_mutex *lock)
 {
-	if (lock->base.locked)
-		lkpi_delay_locks_add(-1);
 	if (lock->ctx) {
 		if (lock->ctx->acquired)
 			lock->ctx->acquired--;
 		lock->ctx = NULL;
 	}
 	lock->base.locked = 0;
+	lock->base.owner = NULL;
 }

@@ -348,9 +348,10 @@ void lkpi_warn_at(const char *file, int line, const char *func)
 	_printk("lkpi: WARNING %s:%d %s\n", path_tail(file, WARN_PATH_COMPONENTS), line, func);
 }
 
+/* The trap (ud2) makes the kernel unwind the module call (kernel/ldr/modguard.fi): a failed call, not a CPU that halts
+ * with interrupts off. */
 void lkpi_halt(const char *file, int line)
 {
 	_printk("lkpi: BUG %s:%d\n", path_tail(file, WARN_PATH_COMPONENTS), line);
-	for (;;)
-		__asm__ volatile("cli; hlt");
+	__builtin_trap();
 }

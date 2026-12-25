@@ -3,7 +3,6 @@
 // contention (unlock everything, take the contended lock first, lock the rest again) and duplicate handling.
 #include <drm/drm_exec.h>
 #include <drm/drm_gem.h>
-#include <osum/drmrt.h>
 #include "drmtest.h"
 
 #define OBJECTS 3
@@ -100,9 +99,9 @@ static void test_contention_restart(void)
 	dma_resv_lock(objects[1].resv, &rival);
 	rival_holds = &objects[1];
 	drm_exec_init(&exec, 0, OBJECTS);
-	lkpi_ww_wait_hook = rival_finishes;
+	drmtest_on_lock_wait(rival_finishes);
 	drmtest_check(lock_all(&exec, &rounds) == 0, "drm_exec: a contended set is locked after the restart");
-	lkpi_ww_wait_hook = NULL;
+	drmtest_on_lock_wait(NULL);
 	drmtest_check(rounds == 2, "drm_exec: the contention costs exactly one restart");
 	for (i = 0; i < OBJECTS; i++)
 		all_locked = all_locked && dma_resv_is_locked(objects[i].resv);
