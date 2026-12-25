@@ -117,7 +117,7 @@ run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 20
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
-run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
+run_oracle comppolicy tools/intelgpu/comppolicy.fi 32
 run_oracle rcspool12 tools/intelgpu/rcspool12.fi 36
 run_oracle rcsflow12 tools/intelgpu/rcsflow12.fi 24
 run_oracle mocs12 tools/intelgpu/mocs12.fi 25
@@ -766,11 +766,11 @@ mutate coh_stale_skip    cohprobe 's/return (\*ops).flush(0, y1, x2, y2) == 0/re
 mutate coh_one_sample    cohprobe 's/if classify((\*ops).read_px(last, y0)) != first || classify((\*ops).read_px(0, y0 + last)) != first {/if false {/; s/if classify((\*ops).read_px(last, y0 + last)) != first || classify((\*ops).read_px(half, y0 + half)) != first {/if false {/'
 mutate coh_status_ok     cohprobe 's/(\*res).status = ST_ENGINE/(*res).status = ST_OK/'
 ORACLE=tools/intelgpu/comppolicy.fi
-mutate cp_threshold_gt   comppolicy 's/return w \* h >= min_px/return w * h > min_px/'
+mutate cp_threshold_gt   comppolicy 's/if w \* h < min_px {/if w * h <= min_px {/'
 mutate cp_inside_x       comppolicy 's/return w <= screen_w - x \&\& h <= screen_h - y/return w <= screen_w \&\& h <= screen_h - y/'
-mutate cp_band           comppolicy 's/if band_lo != 0 || !inside(screen_w, screen_h, x, y, w, h) {/if !inside(screen_w, screen_h, x, y, w, h) {/'
-mutate cp_overlap        comppolicy 's/return blt.rects_disjoint(dx, dy, dx + w, dy + h, sx, sy, sx + w, sy + h)/return true/'
-mutate cp_src_inside     comppolicy 's/ || !inside(screen_w, screen_h, sx, sy, w, h) {/ {/'
+mutate cp_band           comppolicy 's/if band_lo != 0 {/if band_lo == 0xffffffffffffffff {/'
+mutate cp_overlap        comppolicy 's/if !blt.rects_disjoint(dx, dy, dx + w, dy + h, sx, sy, sx + w, sy + h) {/if false {/'
+mutate cp_src_inside     comppolicy 's/if !inside(screen_w, screen_h, sx, sy, w, h) {/if false {/'
 mutate cp_wb_unproven    comppolicy 's/if wants_wb \&\& probe_coherent {/if wants_wb {/'
 mutate cp_empty          comppolicy 's/if w == 0 || h == 0 || x >= screen_w || y >= screen_h {/if x >= screen_w || y >= screen_h {/'
 ORACLE=tools/intelgpu/rcspool12.fi

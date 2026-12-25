@@ -5,14 +5,25 @@
 import gpu.intel.blt
 
 export {
-    eligible_fill, eligible_copy, variant_for, flush_bytes_per_row, inside,
-    MIN_PIXELS, V_NONE, V_UC, V_WB, PIXEL_BYTES
+    eligible_fill, eligible_copy, fill_verdict, copy_verdict, variant_for, flush_bytes_per_row, inside,
+    MIN_PIXELS, V_NONE, V_UC, V_WB, PIXEL_BYTES,
+    TAKE, NO_SURFACE, NO_BAND, NO_BOUNDS, NO_SMALL, NO_OVERLAP, VERDICTS
 }
 
 // 256 x 256: below this the ring write, the execlist kick and the fence poll cost more than the CPU loop would
 // (starting value, to be replaced by the break-even the coherence probe prints as coh_be_uc / coh_be_wb).
 const MIN_PIXELS: u64 = 65536
 const PIXEL_BYTES: u64 = 4
+
+// Why a rectangle goes to the CPU loop; /proc/intelgpu counts each. NO_SURFACE is the hook's own answer: the engine's
+// surface is not the one being drawn.
+const TAKE: u64 = 0
+const NO_SURFACE: u64 = 1
+const NO_BAND: u64 = 2
+const NO_BOUNDS: u64 = 3
+const NO_SMALL: u64 = 4
+const NO_OVERLAP: u64 = 5
+const VERDICTS: u64 = 6
 
 // Which view of the back buffer the engine draws through.
 const V_NONE: u64 = 0
@@ -28,19 +39,40 @@ fn inside(screen_w: u64, screen_h: u64, x: u64, y: u64, w: u64, h: u64) -> bool 
 
 // The band is a partial-draw window of the fb driver: rows above `band_lo` must stay untouched, which only the CPU
 // loop knows how to do, so any open band keeps the CPU path.
-fn eligible_fill(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
-    if band_lo != 0 || !inside(screen_w, screen_h, x, y, w, h) {
-        return false
+fn fill_verdict(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, x: u64, y: u64, w: u64, h: u64) -> u64 {
+    if band_lo != 0 {
+        return NO_BAND
     }
-    return w * h >= min_px
+    if !inside(screen_w, screen_h, x, y, w, h) {
+        return NO_BOUNDS
+    }
+    if w * h < min_px {
+        return NO_SMALL
+    }
+    return TAKE
 }
 
 // The engine refuses overlapping rectangles in one surface; the CPU loop's row order decides what a scroll looks like.
-fn eligible_copy(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> bool {
-    if !eligible_fill(min_px, band_lo, screen_w, screen_h, dx, dy, w, h) || !inside(screen_w, screen_h, sx, sy, w, h) {
-        return false
+fn copy_verdict(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> u64 {
+    let dest: u64 = fill_verdict(min_px, band_lo, screen_w, screen_h, dx, dy, w, h)
+    if dest != TAKE {
+        return dest
     }
-    return blt.rects_disjoint(dx, dy, dx + w, dy + h, sx, sy, sx + w, sy + h)
+    if !inside(screen_w, screen_h, sx, sy, w, h) {
+        return NO_BOUNDS
+    }
+    if !blt.rects_disjoint(dx, dy, dx + w, dy + h, sx, sy, sx + w, sy + h) {
+        return NO_OVERLAP
+    }
+    return TAKE
+}
+
+fn eligible_fill(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    return fill_verdict(min_px, band_lo, screen_w, screen_h, x, y, w, h) == TAKE
+}
+
+fn eligible_copy(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> bool {
+    return copy_verdict(min_px, band_lo, screen_w, screen_h, sx, sy, dx, dy, w, h) == TAKE
 }
 
 // The write-back view is only allowed after the coherence probe proved both directions; otherwise the uncached view
