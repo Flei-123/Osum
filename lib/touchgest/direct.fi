@@ -3,10 +3,11 @@
 import touchgest.geom
 import libc.numeric
 import touchgest.pan
+import touchgest.swipe
 
 export {
     MAX_DEV, MAX_CONTACT, MAX_EV,
-    EV_DOWN, EV_TAP, EV_LONG, EV_DRAG_BEGIN, EV_DRAG, EV_DRAG_END, EV_WHEEL, EV_SCROLL, EV_PINCH, EV_SWIPE, EV_SCROLL_END,
+    EV_DOWN, EV_TAP, EV_LONG, EV_DRAG_BEGIN, EV_DRAG, EV_DRAG_END, EV_WHEEL, EV_SCROLL, EV_PINCH, EV_SWIPE, EV_SCROLL_END, EV_SWIPE_STEP,
     P_IDLE, P_DOWN, P_DRAG, P_TWO, P_SCROLL, P_PINCH, P_SWIPE, P_DONE, P_PAN, P_FLING,
     O_ENABLED, O_SLOP_PX, O_LONG_MS, O_DTAP_MS, O_DTAP_PX, O_WHEEL_PX, O_NATURAL, O_PINCH, O_PINCH_STEP_PX,
     O_SWIPE, O_SWIPE_PX, O_HSCROLL, O_PALM_SIZE, O_LONG, O_PAN,
@@ -33,6 +34,7 @@ const EV_PINCH: u64 = 9
 const EV_SWIPE: u64 = 10
 // A scroll run is over (fingers up without inertia, inertia died out, or a new finger stopped it). Never sent without a prior EV_SCROLL.
 const EV_SCROLL_END: u64 = 11
+const EV_SWIPE_STEP: u64 = 12
 
 const P_IDLE: u64 = 0
 const P_DOWN: u64 = 1
@@ -78,6 +80,7 @@ static mut d_sx: [i64; 4] = [0; 4]
 static mut d_sy: [i64; 4] = [0; 4]
 static mut d_lx: [i64; 4] = [0; 4]
 static mut d_ly: [i64; 4] = [0; 4]
+static mut d_swipe: [u64; 4] = [0; 4]       // direction of the swipe that fired in this touch (0 = none yet)
 static mut d_ax: [i64; 4] = [0; 4]
 static mut d_ay: [i64; 4] = [0; 4]
 static mut d_cx: [i64; 4] = [0; 4]
@@ -275,6 +278,7 @@ fn start_phase(d: usize, n: u64) {
         anchor(d)
     } else {
         d_phase[d] = P_SWIPE
+        d_swipe[d] = 0
         anchor(d)
     }
 }
@@ -408,11 +412,16 @@ fn two_fingers(dev: u64, d: usize) {
     d_distl[d] = dist
 }
 
+// One EV_SWIPE per touch, then distance steps from an anchor that moves along with them (swipe.fi).
 fn swipe_frame(dev: u64, d: usize) {
     if d_phase[d] != P_SWIPE || get_opt(dev, O_SWIPE) == 0 { return }
     let dx: i64 = centroid_x() - d_ax[d]
     let dy: i64 = centroid_y() - d_ay[d]
     let need: i64 = opt_i(dev, O_SWIPE_PX)
+    if d_swipe[d] != 0 {
+        swipe_steps(d, dx, dy, swipe.step_len(need))
+        return
+    }
     var dir: u64 = 0
     if numeric.iabs(dx) >= numeric.iabs(dy) {
         if dx <= 0 - need { dir = 1 }
@@ -422,9 +431,19 @@ fn swipe_frame(dev: u64, d: usize) {
         if dy >= need { dir = 4 }
     }
     if dir != 0 {
+        d_swipe[d] = dir
+        anchor(d)
         emit(EV_SWIPE, dir as i64, f_n as i64, 0)
-        d_phase[d] = P_DONE
     }
+}
+
+fn swipe_steps(d: usize, dx: i64, dy: i64, len: i64) {
+    let dir: u64 = d_swipe[d]
+    let k: i64 = swipe.onward_steps(dir, dx, dy, len)
+    if k == 0 { return }
+    d_ax[d] = d_ax[d] + swipe.anchor_dx(dir, k, len)
+    d_ay[d] = d_ay[d] + swipe.anchor_dy(dir, k, len)
+    emit(EV_SWIPE_STEP, k, f_n as i64, 0)
 }
 
 fn end(dev: u64) {
@@ -461,6 +480,7 @@ fn end(dev: u64) {
         d_n[d] = n
         return
     }
+    let before: u64 = d_n[d]
     d_n[d] = n
     if n > d_maxn[d] { d_maxn[d] = n }
     let ph: u64 = d_phase[d]
@@ -514,8 +534,10 @@ fn end(dev: u64) {
     }
     if ph == P_SWIPE {
         if n >= 3 {
+            // Another set of fingers has another centroid: that jump is no travel.
+            if n != before { anchor(d) }
             swipe_frame(dev, d)
-        } else {
+        } else if d_swipe[d] == 0 {
             d_phase[d] = P_DONE
         }
     }

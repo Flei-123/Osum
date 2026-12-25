@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/tbmedia/run.sh -- volume keys end to end: QEMU sendkey (PS/2 E0 30 / E0 2E / E0 20), and play/next/previous (E0 22 / 19 / 10) reach the shell -> kernel hotkey latch -> taskbar tbmedia -> mixer. heavy bash tools/tbmedia/run.sh
+# tools/tbmedia/run.sh -- volume keys end to end: QEMU sendkey (PS/2 E0 30 / E0 2E / E0 20), and play/next/previous (E0 22 / 19 / 10) reach the shell -> kernel hotkey latch -> taskbar tbmedia -> mixer. A three finger swipe on the synthetic Surface touchpad takes the same way, one volume key press per distance step. heavy bash tools/tbmedia/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 D=$(mktemp -d)
@@ -10,6 +10,9 @@ fail=0
 # 1.2 s minus the 0.3 s repeat delay at 30 repeats/s and 2 % each = about 54 %; a card polled every 200 ms draws 6 times.
 HOLD_MIN_DROP=40
 HOLD_MIN_DRAWS=15
+# The swipe of ec_pad.py `volswipe` is 7 steps down and about 12 back up, 2 % each; a one-shot swipe changed 2 %.
+SWIPE_MIN_FALL=10
+SWIPE_MIN_RISE=14
 ok() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 no() { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 eq() { [ "$2" = "$3" ] && ok "$1: $3" || no "$1: got '$3' want '$2'"; }
@@ -51,6 +54,21 @@ run_case() {
     grep -a '^tbmedia: key=' "$D/$name/serial.txt" | tr -d '\r'
 }
 
+run_swipe_case() {
+    local out="$D/swipe" sock="$D/ec.sock" i=0
+    printf 'warteauf '"'"'launcher: ready'"'"' || 90\nwarte 12\ntaste esc\nwarte 12\n' > "$D/swipe.txt"
+    printf 'gestures=true\n' > "$D/mouse.conf"
+    printf 'swipe3=3\n' > "$D/touchpad.conf"
+    mkdir -p "$out"
+    python3 -I tools/padtap/ec_pad.py "$sock" "$out/serial.txt" volswipe &
+    while [ ! -S "$sock" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    EH_ETC_EXTRA="/etc/mouse.conf=$D/mouse.conf@0644 /etc/touchpad.conf=$D/touchpad.conf@0644" \
+    EH_QEMU_EXTRA="-chardev socket,id=ec,path=$sock,server=off -device pci-serial,chardev=ec" \
+    bash tools/design/eh6.sh "$out" res=1280x800 accel=kvm ton=ja usb=nein lang=en tafel=nein extra="samsim hidgest" drehbuch="$D/swipe.txt" > "$D/swipe.log" 2>&1
+    kill $(jobs -p) 2>/dev/null
+    grep -a '^tbmedia: key=' "$out/serial.txt" | tr -d '\r'
+}
+
 field() { sed -E "s/.*$1=([0-9]+).*/\1/" <<< "$2"; }
 
 echo "== audio present: keys change the mixer"
@@ -76,6 +94,17 @@ fell=$(( ${S[0]:-0} - ${S[1]:-0} ))
 [ "$fell" -ge "$HOLD_MIN_DROP" ] && ok "holding 1.2 s lowers the volume by $fell" || no "holding 1.2 s lowers the volume only by $fell (want >= $HOLD_MIN_DROP)"
 draws=$(tr -d '\r' < "$D/with/serial.txt" | sed -nE 's/^taskbar: osd draws=([0-9]+).*/\1/p' | tail -1)
 [ "${draws:-0}" -ge "$HOLD_MIN_DRAWS" ] && ok "the volume card was drawn $draws times" || no "the volume card was drawn ${draws:-0} times (want >= $HOLD_MIN_DRAWS)"
+
+echo "== one three finger swipe: the volume follows the finger distance, down and back up"
+mapfile -t W < <(run_swipe_case)
+low=101; high_after=0
+for line in "${W[@]}"; do
+    v=$(field vol "$line")
+    if [ "$v" -lt "$low" ]; then low=$v; high_after=$v; elif [ "$v" -gt "$high_after" ]; then high_after=$v; fi
+done
+first=$(field vol "${W[0]:-vol=0}")
+[ $((first - low)) -ge "$SWIPE_MIN_FALL" ] && ok "swipe down lowers the volume by $((first - low + 2))" || no "swipe down lowered from $first only to $low"
+[ $((high_after - low)) -ge "$SWIPE_MIN_RISE" ] && ok "moving back up in the same touch raises it by $((high_after - low))" || no "moving back up raised only from $low to $high_after"
 
 echo "== counter-proof: no audio device, keys must not touch the mixer"
 mapfile -t N < <(run_case without nein)
