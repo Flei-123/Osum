@@ -885,12 +885,12 @@ if waitfor "==S-WAIT==" 150; then
     for t in "Sysbox" "Weinlauf" "Klitool"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
     for t in "System" "Laufzeiten" "Installierte zeigen"; do sawt "$t" && ok "the window offers '$t'" || bad "no '$t'"; done
     mark
-    tapt "Installierte zeigen" && sleep 3
-    [ "$(lastn)" = 3 ] && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
+    tapt "Installierte zeigen"
+    waitn 3 20 && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
     shot t2-installed
     mark
-    tapt "Installierte zeigen" && sleep 3
-    [ "$(lastn)" = 4 ] && ok "switching it on shows Hallo again (four tiles)" || bad "show installed on: tiles '$(lastn)'"
+    tapt "Installierte zeigen"
+    waitn 4 20 && ok "switching it on shows Hallo again (four tiles)" || bad "show installed on: tiles '$(lastn)'"
     mark
     tapt "System" && sleep 3
     sawt "Sysbox" && [ "$(lastn)" = 1 ] && ok "System tab: only Sysbox" || bad "system tab: tiles '$(lastn)'"
