@@ -18,7 +18,7 @@
 // before it called this file (`fb_row`, `fb_row_mix`, `blend`, `blur_line`) on random input, octet for octet.
 
 export {
-    mix8, blend, mix, copy_row, mix_row, blur_line, box_recip, copy_words,
+    mix8, blend, mix, copy_row, mix_row, over_row, blur_line, box_recip, copy_words,
 }
 
 // whole 64-bit words from `src` to `dst`; the one place the instruction set shows
@@ -101,6 +101,43 @@ fn mix_row(dst: u64, src: u64, n: u64, a: u64) {
         __mmio_write32((dst +% k *% 4) as *mut u32, blend(alt, fresh, a) as u32)
         k = k + 1
     }
+}
+
+// Premultiplied 0xAARRGGBB pixels laid over `dst` (a window that brings its own alpha per pixel).
+// Fully clear pixel pairs are skipped with one load: such windows are mostly empty.
+fn over_row(dst: u64, src: u64, n: u64) {
+    var k: u64 = 0
+    while k < n {
+        if k + 2 <= n && (__mmio_read64((src +% k *% 4) as *mut u64) as u64) == (0 as u64) {
+            k = k + 2
+        } else {
+            let fresh: u64 = __mmio_read32((src +% k *% 4) as *mut u32) as u64
+            let a: u64 = (fresh >> 24) & 0xFF
+            if a == 255 {
+                __mmio_write32((dst +% k *% 4) as *mut u32, (fresh & 0xFFFFFF) as u32)
+            } else if fresh != 0 {
+                let alt: u64 = __mmio_read32((dst +% k *% 4) as *mut u32) as u64
+                __mmio_write32((dst +% k *% 4) as *mut u32, over(alt, fresh, 255 - a) as u32)
+            }
+            k = k + 1
+        }
+    }
+}
+
+// Premultiplied source over `dst`: the source channels are already scaled, only `dst` is (by `ia`).
+fn over(dst: u64, src: u64, ia: u64) -> u64 {
+    let r: u64 = over8((dst >> 16) & 0xFF, (src >> 16) & 0xFF, ia)
+    let g: u64 = over8((dst >> 8) & 0xFF, (src >> 8) & 0xFF, ia)
+    let b: u64 = over8(dst & 0xFF, src & 0xFF, ia)
+    return (r << 16) | (g << 8) | b
+}
+
+fn over8(dst: u64, src: u64, ia: u64) -> u64 {
+    let v: u64 = src +% mix8(dst, 0, 255 - ia, ia)
+    if v > 255 {
+        return 255
+    }
+    return v
 }
 
 // The round-up reciprocal of the window width `fen` in 24 fractional bits. For every width 3..33 and every sum that occurs

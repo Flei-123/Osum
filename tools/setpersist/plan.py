@@ -48,7 +48,7 @@ def other_value(k):
     if t == "enum":
         words = r.split(",")
         return [w for w in words if w != d][-1]
-    return "x" + k["key"].replace(".", "")[:20]
+    return ("x" + k["key"].replace(".", ""))[:min(20, int(r))]
 
 
 def guest_set(keys):

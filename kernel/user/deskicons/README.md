@@ -1,7 +1,8 @@
 # deskicons
 
 Modules of `/bin/deskicons` (`kernel/user/deskicons.fi`): the icon layer of the desktop, a full-screen `L_DESK` window
-started by `desktop.fi`. Because it covers the desktop window it repaints the desktop's wallpaper itself (`diwall.fi`,
-same loader and painter as the desktop: `uikit/deskwall` + `uikit/uiwallpaper`).
+started by `desktop.fi`. The window is see-through (`fuiapp.see_through`): it paints only the icons, and the window
+server lays them over the desktop window, so wallpaper, live wallpaper and desktop widgets are the desktop's own.
+It must never paint a background.
 
-Gate: `tools/deskicons/run.sh`.
+Gates: `tools/deskicons/run.sh`, `tools/settingslive/run.sh`.
