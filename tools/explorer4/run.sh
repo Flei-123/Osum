@@ -212,7 +212,7 @@ grep -q 'fn ct_edge_at' kernel/user/fuiscene/*.fi && grep -q 'shp = 3' kernel/us
     && ok "fuiscene.scene_cursor answers shape 3 over a header edge and during a drag" || bad "no resize cursor in fuiscene"
 
 echo "== 5. catalog =="
-for k in explorer.cmd explorer.menu.new explorer.menu.sort explorer.menu.show explorer.preview.none explorer.preview.title; do
+for k in explorer.cmd explorer.menu.new explorer.menu.sort explorer.menu.show explorer.preview.none explorer.details.open; do
     grep -qE "^$k =" locale/de/messages && grep -qE "^$k =" locale/en/messages \
         && ok "catalog key $k in de and en" || bad "catalog key $k missing"
 done

@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The detail pane at the right of the list: picture, name, type and size, facts, and the one action "Open".
+profile app
+
+import ulib
+import libc.io
+import libc.text
+import msg
+import image
+import jpeg
+import gif
+import fuiapp.hosthead
+import fui.navnum
+import fuiscene
+import expmodell
+import explorer.expbase
+import explorer.expwork
+import explorer.expnames
+
+export { build }
+
+const PAD: u64 = 40
+const ICON_PT: u64 = 96
+const ICON_BOX_H: u64 = 128
+const KEY_W: u64 = 76
+const ROW_H: u64 = 22
+const OPEN_H: u64 = 36
+const SUB_BYTES: u64 = 96
+
+static mut k_pvnone: [u8; 22] = "explorer.preview.none\0"
+static mut k_modified: [u8; 26] = "explorer.details.modified\0"
+static mut k_location: [u8; 26] = "explorer.details.location\0"
+static mut k_open: [u8; 22] = "explorer.details.open\0"
+static mut t_dot: [u8; 5] = " \u{B7} \0"
+
+static mut pv_size: [u8; 40] = [0 as u8; 40]
+static mut pv_date: [u8; 48] = [0 as u8; 48]
+static mut pv_sub: [u8; 96] = [0 as u8; 96]
+static mut pv_where: [u8; 96] = [0 as u8; 96]
+static mut pv_txt: [u8; 364] = [0 as u8; 364]
+static mut pv_word: u64 = 0
+
+static mut s_pvtxt: [u8; 23] = "explorer: preview txt \0"
+static mut s_pvtxt_n: [u8; 3] = "n=\0"
+
+// ---- X5: THE PICTURE IN THE PREVIEW PANE. PNG, BMP, JPEG, GIF (first frame) and binary PPM/PGM (P6/P5, maxval 255) are
+// decoded with the viewer's decoders into ONE buffer (mapped on the first use) and shown in a picture box that
+// fits the picture into the card. What does not decode (too big for the buffer, 16 bit, progressive, ...) shows the text only.
+// The decoded picture is cached by path + size + date, so a rebuild of the scene does not decode again.
+const PV_DATCAP: u64 = 786432
+
+const PV_PIXCAP: u64 = 4210688
+
+const PV_BOX_H: u64 = 150
+
+static mut pv_dat: u64 = 0
+
+static mut pv_pix: u64 = 0
+
+static mut pv_key: u64 = 0
+
+static mut pv_state: u64 = 0
+
+static mut pv_shown: u64 = 0
+
+static mut pv_dim: [u8; 24] = [0 as u8; 24]
+
+static mut s_pvimg: [u8; 23] = "explorer: preview img \0"
+
+static mut s_pvimg_s: [u8; 7] = "state=\0"
+
+static mut s_pvimg_w: [u8; 3] = "w=\0"
+
+static mut s_pvimg_h: [u8; 3] = "h=\0"
+
+// Decodes the file into pv_pix. 1 = a picture is in the buffer (pv_w x pv_h), 2 = nothing to show.
+fn pv_decode(path: u64) -> u64 {
+    if pv_dat == 0 {
+        pv_dat = hosthead.map_surface(PV_DATCAP)
+        pv_pix = hosthead.map_surface(PV_PIXCAP)
+        if ulib.bad(pv_dat) || ulib.bad(pv_pix) {
+            pv_dat = 0
+            pv_pix = 0
+            return 2
+        }
+    }
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return 2
+    }
+    var n: u64 = 0
+    var more: bool = true
+    while more {
+        let g: u64 = io.read(fd, pv_dat + n, PV_DATCAP - n)
+        if ulib.bad(g) || g == 0 {
+            more = false
+        } else {
+            n = n + g
+            if n >= PV_DATCAP {
+                more = false
+            }
+        }
+    }
+    io.close(fd)
+    if n == 0 || n >= PV_DATCAP {
+        return 2
+    }
+    if image.ist_png(pv_dat, n) {
+        if image.png_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = image.width()
+            expbase.pv_h = image.height()
+            return 1
+        }
+        return 2
+    }
+    if image.ist_bmp(pv_dat, n) {
+        if image.bmp_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = image.width()
+            expbase.pv_h = image.height()
+            return 1
+        }
+        return 2
+    }
+    if jpeg.is_jpeg(pv_dat, n) {
+        if jpeg.jpeg_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = jpeg.width()
+            expbase.pv_h = jpeg.height()
+            return 1
+        }
+        return 2
+    }
+    if gif.ist_gif(pv_dat, n) {
+        if gif.gif_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = gif.width()
+            expbase.pv_h = gif.height()
+            return 1
+        }
+        return 2
+    }
+    if expwork.ppm_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+        return 1
+    }
+    return 2
+}
+
+// FNV hash of the full path plus size and date: changes when the file is replaced.
+fn pv_file_key(path: u64, e: u64) -> u64 {
+    var h: u64 = 1469598103934665603
+    var i: u64 = 0
+    while i < 190 && (__mmio_read8((path + i) as *mut u8)) != 0 as u8 {
+        h = (h ^ ((__mmio_read8((path + i) as *mut u8)) as u64)) *% 1099511628211
+        i = i + 1
+    }
+    h = (h ^ expwork.m_size(e)) *% 1099511628211
+    h = (h ^ expmodell.mtime_at(e)) *% 1099511628211
+    if h == 0 {
+        h = 1
+    }
+    return h
+}
+
+// "W x H" as plain digits (no words, so no catalogue text needed)
+fn pv_dim_text() {
+    var at: u64 = 0
+    var v: u64 = expbase.pv_w
+    var k: u64 = 0
+    var a: [u8; 8] = [0 as u8; 8]
+    var pass: u64 = 0
+    while pass < 2 {
+        k = 0
+        if v == 0 {
+            a[0 as usize] = 48 as u8
+            k = 1
+        }
+        while v > 0 && k < 7 {
+            a[(k) as usize] = (48 + v % 10) as u8
+            v = v / 10
+            k = k + 1
+        }
+        while k > 0 && at < 20 {
+            k = k - 1
+            pv_dim[(at) as usize] = a[(k) as usize]
+            at = at + 1
+        }
+        if pass == 0 {
+            pv_dim[(at) as usize] = 32 as u8
+            pv_dim[(at + 1) as usize] = 120 as u8
+            pv_dim[(at + 2) as usize] = 32 as u8
+            at = at + 3
+            v = expbase.pv_h
+        }
+        pass = pass + 1
+    }
+    pv_dim[(at) as usize] = 0 as u8
+}
+
+// The picture box + the size line for a picture entry; returns 1 when a picture is shown.
+fn preview_image(cd: usize, e: u64, width: u64) -> u64 {
+    let path: u64 = expwork.join((&expbase.dir_path[0 as usize]) as u64, expwork.m_name(e))
+    let key: u64 = pv_file_key(path, e)
+    if key != pv_key {
+        pv_key = key
+        pv_state = 0
+        if expwork.m_size(e) > 0 {
+            pv_state = pv_decode(path)
+        } else {
+            pv_state = 2
+        }
+        pv_shown = 0
+        if expbase.s_dbg != 0 {
+            expwork.say(((&s_pvimg[0 as usize]) as u64))
+            expwork.kv(((&s_pvimg_s[0 as usize]) as u64), pv_state)
+            expwork.kv(((&s_pvimg_w[0 as usize]) as u64), expbase.pv_w)
+            expwork.kv(((&s_pvimg_h[0 as usize]) as u64), expbase.pv_h)
+            expwork.nl()
+        }
+    }
+    if pv_state != 1 {
+        return 0
+    }
+    var bw: u64 = 0
+    if width > PAD {
+        bw = width - PAD
+    }
+    let _b: usize = fuiscene.image(cd, expbase.K_PVIMG, bw, PV_BOX_H)
+    if pv_shown != key {
+        pv_shown = key
+        fuiscene.image_set(expbase.K_PVIMG, pv_pix, expbase.pv_w, expbase.pv_h)
+        fuiscene.image_fit(expbase.K_PVIMG)
+    }
+    pv_dim_text()
+    let _d: usize = fuiscene.label_muted(cd, ((&pv_dim[0 as usize]) as u64))
+    return 1
+}
+
+// Reads up to 360 bytes of the file into pv_txt as ONE line (line breaks and tabs become blanks).
+// Returns the byte count, or 0 when the file is empty, unreadable or binary (a control byte other than \n \r \t).
+fn preview_text(path: u64) -> u64 {
+    pv_txt[0 as usize] = 0 as u8
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    var n: u64 = io.read(fd, ((&pv_txt[0 as usize]) as u64), 360)
+    io.close(fd)
+    if ulib.bad(n) || n == 0 {
+        return 0
+    }
+    if n >= 360 {
+        // cut a cut-off multi-byte character: back to the last ASCII byte
+        while n > 0 && pv_txt[(n - 1) as usize] >= 128 as u8 {
+            n = n - 1
+        }
+    }
+    var i: u64 = 0
+    var bin: u64 = 0
+    while i < n {
+        let c: u8 = pv_txt[(i) as usize]
+        if c == 10 as u8 || c == 13 as u8 || c == 9 as u8 {
+            pv_txt[(i) as usize] = 32 as u8
+        } else if c < 32 as u8 || c == 127 as u8 {
+            bin = 1
+        }
+        i = i + 1
+    }
+    if bin != 0 || n == 0 {
+        pv_txt[0 as usize] = 0 as u8
+        return 0
+    }
+    pv_txt[(n) as usize] = 0 as u8
+    if expbase.s_dbg != 0 {
+        expwork.say(((&s_pvtxt[0 as usize]) as u64))
+        expwork.kv(((&s_pvtxt_n[0 as usize]) as u64), n)
+        expwork.nl()
+    }
+    return n
+}
+
+fn paint_icon(x: u64, y: u64, w: u64, h: u64, st: u64) {
+    let size: u64 = fuiscene.sp(ICON_PT)
+    if w >= size && h >= size {
+        fuiscene.icon_at(pv_word, x + (w - size) / 2, y + (h - size) / 2, size, 0)
+    }
+}
+
+// The picture of the entry: the decoded image, else its large file icon.
+fn head_picture(cd: usize, e: u64, width: u64) {
+    if expwork.m_art(e) == 0 && expmodell.kind_of(e) == 3 && preview_image(cd, e, width) != 0 {
+        return
+    }
+    pv_word = expmodell.icon_for(e)
+    var bw: u64 = 0
+    if width > PAD {
+        bw = width - PAD
+    }
+    let _c: usize = fuiscene.canvas2(cd, expbase.K_PVICON, bw, ICON_BOX_H, paint_icon)
+}
+
+// "PDF · 93 KB"; a folder has no size.
+fn subtitle(e: u64) -> u64 {
+    let out: u64 = (&pv_sub[0 as usize]) as u64
+    let _t: u64 = ulib.strncpy(out, expmodell.type_text(e), SUB_BYTES - 1)
+    if expwork.m_art(e) != 0 {
+        return out
+    }
+    let _s: usize = navnum.size_text(expwork.m_size(e), (&pv_size[0 as usize]) as u64, 40)
+    if text.length(out) + text.length((&pv_size[0 as usize]) as u64) + 5 < SUB_BYTES {
+        let _a: u64 = ulib.strcat(out, (&t_dot[0 as usize]) as u64)
+        let _b: u64 = ulib.strcat(out, (&pv_size[0 as usize]) as u64)
+    }
+    return out
+}
+
+fn fact(cd: usize, key: u64, value: u64) {
+    let r: usize = fuiscene.row(cd)
+    let k: usize = fuiscene.label_muted(r, msg.get(key))
+    fuiscene.set_size(k, KEY_W, ROW_H)
+    let _v: usize = fuiscene.label(r, value)
+}
+
+fn facts(cd: usize, e: u64) {
+    let _t: u64 = expmodell.time_text(expmodell.mtime_at(e), (&pv_date[0 as usize]) as u64)
+    fact(cd, (&k_modified[0 as usize]) as u64, (&pv_date[0 as usize]) as u64)
+    let _w: u64 = ulib.strncpy((&pv_where[0 as usize]) as u64,
+        expnames.of_path((&expbase.dir_path[0 as usize]) as u64), 95)
+    fact(cd, (&k_location[0 as usize]) as u64, (&pv_where[0 as usize]) as u64)
+}
+
+// W4c: the first lines of a text file.
+fn text_excerpt(cd: usize, e: u64) {
+    if expwork.m_art(e) != 0 || expwork.m_size(e) == 0 || expmodell.kind_of(e) == 3 {
+        return
+    }
+    let tn: u64 = preview_text(expwork.join((&expbase.dir_path[0 as usize]) as u64, expwork.m_name(e)))
+    if tn > 0 {
+        let _x: usize = fuiscene.label_wrap(cd, (&pv_txt[0 as usize]) as u64, 6)
+    }
+}
+
+fn open_button(cd: usize, width: u64) {
+    let fill: usize = fuiscene.space(cd, 0, 0)
+    fuiscene.set_grow(fill, 1)
+    let b: usize = fuiscene.button_main(cd, msg.get((&k_open[0 as usize]) as u64), expbase.K_PVOPEN)
+    var bw: u64 = 0
+    if width > PAD {
+        bw = width - PAD
+    }
+    fuiscene.set_size(b, bw, OPEN_H)
+}
+
+fn build(cr: usize, width: u64, height: u64) {
+    let cd: usize = fuiscene.card(cr)
+    fuiscene.set_size(cd, width, height)
+    fuiscene.set_key(cd, expbase.K_PREV)
+    let z: u64 = expwork.cur_row()
+    if expbase.vmodus != 0 || z >= expwork.m_count() {
+        let _n: usize = fuiscene.label_muted(cd, msg.get((&k_pvnone[0 as usize]) as u64))
+        return
+    }
+    let e: u64 = expwork.m_ord(z)
+    head_picture(cd, e, width)
+    let _t: usize = fuiscene.label_wrap(cd, expwork.m_name(e), 2)
+    let _k: usize = fuiscene.label_muted(cd, subtitle(e))
+    facts(cd, e)
+    text_excerpt(cd, e)
+    open_button(cd, width)
+}
