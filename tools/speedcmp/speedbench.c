@@ -49,13 +49,16 @@ static void emit(const char *name, double ns_per_op, long ops)
 
 static int selected(const char *name)
 {
-    static char only[256];
+    static char only[4096];
     static int loaded;
     if (!loaded) {
         int fd = open("/etc/speedonly", O_RDONLY);
         loaded = 1;
         if (fd >= 0) {
             ssize_t n = read(fd, only, sizeof(only) - 1);
+            // A cut list would silently skip the last tests and look like a complete run.
+            if (n == (ssize_t)sizeof(only) - 1)
+                exit(16);
             only[n > 0 ? n : 0] = 0;
             close(fd);
             char *nl = strchr(only, 10);
