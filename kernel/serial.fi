@@ -5,6 +5,7 @@ import lib.modes.modeadhoc
 import lib.modes.words_boot
 import arch.arch
 import arch.cpu
+import sync.tlbserve
 
 export {
     out8, in8, io_wait,
@@ -19,15 +20,56 @@ export {
 
 const LINE_LIMIT: u64 = 20000000
 
-const LINE_STALE: u64 = 300000000
+// Cycles without a sign of life after which a lock is taken over. A line left open between two writes has no code
+// running inside it and nobody may ever finish it: short wait. A holder inside a section runs with interrupts off, so
+// only a dead core stays silent for long; a hypervisor can stop a live one for a few hundred ms.
+const LINE_ABANDONED: u64 = 300000000
+const HOLDER_DEAD: u64 = 1500000000
 
 static mut line_who: [u64; 1] = [0 as u64; 1]
 static mut line_beside: [u64; 1] = [0 as u64; 1]
 static mut entry_stamp: [u64; 1] = [0 as u64; 1]
 static mut entry_auto: [u64; 1] = [0 as u64; 1]
 static mut entry_open: [u64; 1] = [0 as u64; 1]
+// 1 = the holder is inside line_at()..line_clear(), 0 = the line is only left open.
+static mut line_section: [u64; 1] = [0 as u64; 1]
 static mut entry_stolen: [u64; 1] = [0 as u64; 1]
 static mut line_flags: [u64; 1] = [0 as u64; 1]
+
+// A lock stamp dates the current holding only: the holder writes it after taking the lock and clears it before letting
+// go. Left standing, the next holder would look dead in the instant before it stamps and lose the lock while alive.
+// True: no sign of life for `patience` cycles, and this waiter alone may take over (it claimed the stamp first).
+fn claim_stale(stamp: u64, patience: u64) -> bool {
+    let at: *mut u64 = stamp as *mut u64
+    let now: u64 = arch.cycles()
+    let st: u64 = __mmio_read64(at)
+    if st == 0 as u64 {
+        // Starts the clock for a holder that stopped between taking the lock and stamping it.
+        __atomic_swap(at, 0 as u64, now)
+        return false
+    }
+    return now > st && now - st > patience && __atomic_swap(at, st, now) == st
+}
+
+fn line_patience() -> u64 {
+    if __mmio_read64((&line_section[0]) as u64 as *mut u64) != 0 as u64 {
+        return HOLDER_DEAD
+    }
+    return LINE_ABANDONED
+}
+
+// The line holder also spends its time on the ring: one put() may have to drain thousands of octets or wait for another
+// core that does. That is a sign of life for the line lock as well.
+fn line_alive() {
+    if __mmio_read64((&line_who[0]) as u64 as *mut u64) == cpu.here(arch.kdata_base()) + 1 {
+        entry_stamp[0] = arch.cycles()
+    }
+}
+
+fn line_release() {
+    entry_stamp[0] = 0
+    arch.atomic_store((&line_who[0]) as u64, 0)
+}
 
 fn line_take(me: u64) -> u64 {
     if kstate.mode_on(arch.kdata_base(), modeadhoc.M_SERWIDEN) {
@@ -44,16 +86,16 @@ fn line_take(me: u64) -> u64 {
     var spins: u64 = 0
     while __atomic_swap(a as *mut u64, 0 as u64, me + 1) != 0 as u64 {
         let o: u64 = __mmio_read64(a as *mut u64)
-        let now: u64 = arch.cycles()
-        let st: u64 = __mmio_read64((&entry_stamp[0]) as u64 as *mut u64)
-        if o != 0 as u64 && now > st && now - st > LINE_STALE {
+        if o != 0 as u64 && claim_stale((&entry_stamp[0]) as u64, line_patience()) {
             if __atomic_swap(a as *mut u64, o, me + 1) == o {
                 entry_stolen[0] = entry_stolen[0] + 1
                 entry_auto[0] = 0
-                entry_stamp[0] = now
+                line_section[0] = 0
                 return 1
             }
         }
+        // Interrupts are off here and the holder may wait for this core's shootdown answer.
+        tlbserve.serve(arch.kdata_base())
         arch.pause()
         spins = spins + 1
         if spins > LINE_LIMIT {
@@ -77,6 +119,7 @@ fn line_at() -> u64 {
         return 0
     }
     line_flags[0] = fl
+    line_section[0] = 1
     return z
 }
 
@@ -91,13 +134,14 @@ fn line_clear(hat: u64) {
         arch.irq_restore(fl)
         return
     }
+    line_section[0] = 0
     if __mmio_read64((&entry_open[0]) as u64 as *mut u64) != 0 as u64 {
         entry_auto[0] = 1
         arch.irq_restore(fl)
         return
     }
     entry_auto[0] = 0
-    arch.atomic_store(a, 0)
+    line_release()
     arch.irq_restore(fl)
 }
 
@@ -248,10 +292,10 @@ fn rx_off() {
 const RING_SIZE: u64 = 4096
 const RING_LOCK_SPINS: u64 = 20000
 const RING_ROOM: u64 = 16
-const WIRE_LOCK_SPINS: u64 = 2000000
+// Must outlast HOLDER_DEAD: a waiter that gives up earlier writes past a live holder.
+const WIRE_LOCK_SPINS: u64 = 20000000
 const RING_SLICE: u64 = 64
 const WIRE_ROUNDS: u64 = 80
-const RING_STALE: u64 = 300000000
 static mut ring_buf: [u8; 4096] = [0 as u8; 4096]
 static mut ring_head: [u64; 1] = [0 as u64; 1]
 static mut ring_tail: [u64; 1] = [0 as u64; 1]
@@ -297,14 +341,7 @@ fn ring_take(spins: u64) -> bool {
             return false
         }
         if o != 0 as u64 {
-            let now: u64 = arch.cycles()
-            let at: *mut u64 = (&ring_stamp[0]) as u64 as *mut u64
-            let st: u64 = __mmio_read64(at)
-            if st == 0 as u64 {
-                // Starts the clock for a holder that stopped between taking the lock and stamping it.
-                __atomic_swap(at, 0 as u64, now)
-            } else if now > st && now - st > RING_STALE && __atomic_swap(at, st, now) == st {
-                // The stamp is claimed first: one waiter wins, and nobody sees the new owner with an old stamp.
+            if claim_stale((&ring_stamp[0]) as u64, HOLDER_DEAD) {
                 if __atomic_swap(a as *mut u64, o, me) == o {
                     ring_stolen[0] = ring_stolen[0] + 1
                     return true
@@ -315,14 +352,14 @@ fn ring_take(spins: u64) -> bool {
         if n >= spins {
             return false
         }
+        line_alive()
+        tlbserve.serve(arch.kdata_base())
         arch.pause()
     }
     ring_stamp[0] = arch.cycles()
     return true
 }
 
-// The stamp dates the current holding only (0 = not written yet). Left standing, the next holder would look stale in
-// the instant before it stamps, and a waiter would take the lock from a live core.
 fn ring_give() {
     let me: u64 = cpu.here(arch.kdata_base()) + 1
     let a: *mut u64 = (&ring_lock[0]) as u64 as *mut u64
@@ -339,6 +376,7 @@ fn ring_out_one() {
     uart_write(ring_buf[(t % RING_SIZE) as usize])
     ring_tail[0] = t + 1
     ring_stamp[0] = arch.cycles()
+    line_alive()
 }
 
 fn ring_drain_blocking() {
@@ -475,15 +513,13 @@ fn put(c: u8) {
         entry_auto[0] = 1
     }
     let a: u64 = (&line_who[0]) as u64
-    if __mmio_read64(a as *mut u64) == me + 1 {
-        entry_stamp[0] = arch.cycles()
-    }
+    line_alive()
     put_raw(c)
     if c == 10 as u8 {
         entry_open[0] = 0
         if __mmio_read64((&entry_auto[0]) as u64 as *mut u64) != 0 as u64 && __mmio_read64(a as *mut u64) == me + 1 {
             entry_auto[0] = 0
-            arch.atomic_store(a, 0)
+            line_release()
         }
     } else {
         entry_open[0] = 1
