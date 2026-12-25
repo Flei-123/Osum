@@ -132,8 +132,8 @@ Everything marked [VBOX?] is from memory of the VirtualBox device and MUST be ch
 - Free kdata gap for a state page: 0x170000..0x1C0000 (`python3 tools/kernel/memmap.py kernel -v`); free mode bits from 1101 (word 17, bit 13;
   MODE_WORDS = 18 -> up to 1151); word parser next to `hd_words` in kmain.fi (~6286); port I/O = `arch.dev_out32/dev_in32` (u16 port), VALUE port = BAR0+1;
   `apic.map_device(phys)` maps a 2 MiB uncached window -> cap the FIFO at 64 KiB.
-- Hooks still virtio-only: gfx.fi `bild_fertig`/`gpu_ereignis`; kgui.fi `graphics()` after the `vgpu.init` block (~416) + `say`; wm.fi
-  `hwcur_moeglich`/`hwcur_bewegen` (~14055..14103); vmode.fi `switch_to` (`ready()`, `vbe_set`, `S_LFB` are Bochs-only; `check_custom`/`karte_nimmt`
+- Hooks still virtio-only: gfx.fi `bild_fertig`/`gpu_ereignis`; kgui.fi `graphics()` after the `vgpu.init` block (~416) + `say`; ui/wm/wmcursor.fi
+  `hwcur_possible`/`hwcur_sync`; vmode.fi `switch_to` (`ready()`, `vbe_set`, `S_LFB` are Bochs-only; `check_custom`/`karte_nimmt`
   probe Bochs registers) -> needs `backend_set`/`backend_lfb` and `ready()` true when VMSVGA is active.
 - Verify idea (debug word): keep a "presented copy" of VRAM, at `present` compare everything OUTSIDE the sent box with it (count `bad`), then copy the box.
 
