@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// The hardware cursor plane: every device write goes through here. What the pointer looks like and whether there is one
+// is decided by wmcursor in the desktop loop; the pointer task only moves a plane that is already shown (follow).
+
+import gfx.fb
+import drv.gpu.vgpu.vgpu
+import drv.gpu.vmsvga.vmsvga
+import drv.gpu.intel.igcursor
+import drv.hid.ps2m
+import drv.hid.ptrstat
+import sync.irqlock
+import cursor
+import ui.wm.wmcurimg
+
+export { usable, shown, show, move, hide, follow }
+
+// Desktop loop, pointer task and touch input write the plane from different cores; irqs stay off while it is held.
+static mut plane_lock: u64 = 0
+
+static mut at_x: u64 = 0
+static mut at_y: u64 = 0
+
+fn enter() -> u64 {
+    return irqlock.enter_word((&plane_lock) as u64)
+}
+
+fn leave(flags: u64) {
+    irqlock.leave_word((&plane_lock) as u64, flags)
+}
+
+fn usable(state: u64) -> bool {
+    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state) || igcursor.usable()
+}
+
+fn shown(state: u64) -> bool {
+    if vgpu.cursor_usable(state) {
+        return vgpu.cursor_an(state)
+    }
+    if vmsvga.cursor_ready(state) {
+        return vmsvga.cursor_an(state)
+    }
+    return igcursor.active()
+}
+
+// false: the plane gave up, the caller has to paint the software pointer.
+fn show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64) -> bool {
+    let flags: u64 = enter()
+    var ok: bool = true
+    if vgpu.cursor_usable(state) {
+        let _a: bool = vgpu.cursor_displayed(state, form, g, x, y, hx, hy, rq)
+    } else if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
+    } else if igcursor.usable() {
+        let key: u64 = (form + 1) | (g << 8) | (rq << 16)
+        if igcursor.shape_key() != key {
+            wmcurimg.fill_argb64(igcursor.buf_va(), form, g, rq)
+            igcursor.set_shape_key(key)
+        }
+        let rhx: u64 = cursor.rot_hot_x(g, rq, hx, hy)
+        let rhy: u64 = cursor.rot_hot_y(g, rq, hx, hy)
+        ok = igcursor.show(state, x, y, rhx, rhy)
+    }
+    landed(state, x, y)
+    leave(flags)
+    return ok
+}
+
+fn move_locked(state: u64, x: u64, y: u64) -> bool {
+    var ok: bool = true
+    if vgpu.cursor_usable(state) {
+        let _a: bool = vgpu.cursor_bewegen(state, x, y)
+    } else if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_bewegen(state, x, y)
+    } else if igcursor.usable() {
+        ok = igcursor.move_to(state, x, y)
+    }
+    landed(state, x, y)
+    return ok
+}
+
+fn landed(state: u64, x: u64, y: u64) {
+    if x != at_x || y != at_y {
+        at_x = x
+        at_y = y
+        ptrstat.note_shown(state)
+    }
+}
+
+fn move(state: u64, x: u64, y: u64) -> bool {
+    let flags: u64 = enter()
+    let ok: bool = move_locked(state, x, y)
+    leave(flags)
+    return ok
+}
+
+fn hide(state: u64) {
+    let flags: u64 = enter()
+    if vgpu.cursor_usable(state) {
+        let _a: bool = vgpu.cursor_aus(state)
+    } else if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_aus(state)
+    } else if igcursor.active() {
+        igcursor.hide()
+    }
+    ptrstat.forget(state)
+    leave(flags)
+}
+
+// VMware without the FIFO cursor registers moves through the index/value port pair, which the desktop loop also uses.
+fn movable_from_any_core(state: u64) -> bool {
+    return !vmsvga.cursor_ready(state) || vmsvga.cursor_in_fifo(state)
+}
+
+// Puts a shown plane on the live pointer position. Safe on any core, does not touch window-server state.
+fn follow(state: u64) -> bool {
+    let pp: u64 = fb.logical_to_panel(state, ps2m.x(state), ps2m.y(state))
+    let x: u64 = pp >> 32
+    let y: u64 = pp & 0xFFFFFFFF
+    let flags: u64 = enter()
+    var moved: bool = false
+    // shown() under the lock: a hide on another core must not be followed by a move that revives the plane.
+    if (x != at_x || y != at_y) && shown(state) && movable_from_any_core(state) {
+        moved = move_locked(state, x, y)
+    }
+    leave(flags)
+    return moved
+}

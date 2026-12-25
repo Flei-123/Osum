@@ -258,6 +258,8 @@ fn send_command(state: u64, tc: u64, tid: u64, iid: u64, cid: u64, plen: u64, ti
 fn await_request(state: u64, start: u64, timeout_ms: u64) -> bool {
     while ssamlink.req_state(l()) == ssamlink.REQ_WAIT && now_ms(state) - start < timeout_ms {
         pump(state)
+        // Touchpad reports keep flowing while a slow request (battery, thermal) is in flight.
+        dispatch_events(state)
     }
     pump(state)
     let done: bool = ssamlink.req_state(l()) == ssamlink.REQ_DONE
@@ -528,11 +530,15 @@ fn poll_tick(state: u64) {
     gset(G_POLLS, g(G_POLLS) + 1)
     pump(state)
     dispatch_events(state)
-    if g(G_READY) != 0 {
-        battery_tick(state)
-        thermal_tick(state)
-        retry_failed(state)
+}
+
+fn service_tick(state: u64) {
+    if g(G_STATE) < ST_UP || g(G_READY) == 0 {
+        return
     }
+    battery_tick(state)
+    thermal_tick(state)
+    retry_failed(state)
 }
 
 fn run(state: u64) {
@@ -777,6 +783,7 @@ fn ops() -> inputclass.InputOps {
     var o: inputclass.InputOps = inputclass.null_ops()
     o.present = present
     o.poll = poll_tick
+    o.service = service_tick
     o.shutdown = shutdown
     o.kind = inputclass.KIND_SAM
     o.tag = 0x6D6173
