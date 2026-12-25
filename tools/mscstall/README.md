@@ -6,7 +6,8 @@ Gate for the stick-read hardening: a stick that is slow or silent must never lea
   - healthy stick: no step-down, no stall;
   - big reads too slow: `mscrun: run limit sectors=16` (run length 64 -> 16 -> 1 sector);
   - stick stops answering: `mscrun: stick stalled, failing fast`, then the RAM copy and the notice screen; after the mount the hang detector must not reset the box;
+  - every cache flush takes 3 s (`fdatasync` of QEMU slowed down): the driver waits, nothing stalls or hangs;
   - boot word `nomscrun`: one BOT command per sector (read commands at the login screen);
   - counter-proof: the stick before the hardening never prints these lines, never reaches the RAM copy and gets reset by the hang detector.
-- Code under test: `kernel/usb/usb/mscrun.fi` (ladder), `kernel/usb/usb/mscstall.fi` (stall tracking), `kernel/block/rootnote.fi` (`stall_notice`), `kernel/block/rootdiag.fi` (stick counters line), `usbbind.bot` (last failed step).
+- Code under test: `usbbind.bot_within` (time limit per command), `kernel/usb/usb/mscrun.fi` (ladder), `kernel/usb/usb/mscstall.fi` (stall tracking), `kernel/block/rootnote.fi` (`stall_notice`), `kernel/block/rootdiag.fi` (stick counters line), `usbbind.bot` (last failed step).
 - QEMU only: real sticks and the Intel xHC are untested; the throttle models latency, not a stalled endpoint.

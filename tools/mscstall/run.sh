@@ -17,6 +17,7 @@ BOOT_WAIT=${BOOT_WAIT:-240}
 FAULT_WAIT=${FAULT_WAIT:-150}
 LATE_TRIGGER=${LATE_TRIGGER:-init: dienste=}
 HANG_GRACE=${HANG_GRACE:-40}
+SLOW_FLUSH_S=${SLOW_FLUSH_S:-3}
 MAX_NOMSCRUN_MIN_OPS=${MAX_NOMSCRUN_MIN_OPS:-20000}
 pass=0; fail=0
 ok()  { echo "  OK    $1"; pass=$((pass+1)); }
@@ -39,7 +40,7 @@ open(path, "w").write(text)
 PY
         mcopy -o -i "$OUT/$name.img@@1048576" "$OUT/$name.cfg" ::/osboot.cfg
     fi
-    qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m 2048 \
+    env ${QEMU_PRELOAD:+LD_PRELOAD="$QEMU_PRELOAD"} qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m 2048 \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$OUT/$name.vars" \
         -drive "if=none,id=stick,format=raw,file=$OUT/$name.img,throttling.bps-total=$FAST_BPS,throttling.iops-total=$FAST_IOPS" \
         -device qemu-xhci,id=xh1 -device usb-storage,bus=xh1.0,drive=stick,bootindex=0 -device usb-kbd,bus=xh1.0 \
@@ -104,6 +105,19 @@ fault_after_trigger late "$DEAD_BPS" "$LATE_TRIGGER" || bad "root never mounted"
 if wait_ser late "mscrun: stick stalled" "$FAULT_WAIT"; then ok "stall declared after the mount"; else bad "no stall declared within ${FAULT_WAIT}s"; fi
 sleep "$HANG_GRACE"
 ser_has late "hang: resetting the box" && bad "hang detector reset the box during the stall" || ok "no hang reset during the stall"
+stop_stick
+
+}
+want 3c && {
+echo "== 3c. every cache flush of the stick takes ${SLOW_FLUSH_S}s: waited for, no command lost =="
+printf '#include <unistd.h>\nint fdatasync(int fd) { sleep(%s); return fsync(fd); }\n' "$SLOW_FLUSH_S" > "$OUT/slowflush.c"
+gcc -shared -fPIC -o "$OUT/slowflush.so" "$OUT/slowflush.c" || bad "slow flush library not built"
+QEMU_PRELOAD=$OUT/slowflush.so boot_stick slowflush "$STICK_IMG"
+if wait_ser slowflush "glogin: ready" "$BOOT_WAIT"; then ok "login screen reached"; else bad "login screen not reached"; fi
+flushes=$(mon slowflush "info blockstats" | grep -o 'flush_operations=[0-9]*' | cut -d= -f2 | sort -n | tail -1)
+[ "${flushes:-0}" -ge 1 ] && ok "the stick was flushed $flushes times" || bad "no flush seen, the case proves nothing"
+ser_has slowflush "mscrun: stick stalled" && bad "slow stick declared stalled" || ok "slow stick not declared stalled"
+ser_has slowflush "lock: stuck" && bad "a kernel lock hung on the flush" || ok "no kernel lock hung on the flush"
 stop_stick
 
 }
