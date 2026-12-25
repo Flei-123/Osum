@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// A surface's picture resampled to window pixels, one cached copy per surface slot. The window server copies buffers
+// 1:1, so a buffer whose size is not the size it is shown at (a GTK toplevel drawn at 200 % on a 150 % screen, a
+// cropped or stretched wp_viewport) is converted here once per commit. Pixels are premultiplied ARGB. The wp_viewport
+// state lives here too, so that one reset() clears everything a slot knows about its size.
+
+import libc.kcall
+import ulib
+
+export { picture, invalidate, reset, dest, crop_at, crop_size }
+
+const SLOTS: u64 = 2048
+const BYTES_PER_PIXEL: u64 = 4
+const PROT_READ_WRITE: u64 = 3
+const MAP_PRIVATE_ANON: u64 = 0x22
+const SYS_MUNMAP: u64 = 11
+const ERRNO_FLOOR: u64 = 0xFFFFFFFFFFFFF000
+const SIDE_MAX: u64 = 8192
+// Source positions are 16.16 fixed point, blend weights 0..256.
+const ONE: u64 = 65536
+const HALF: u64 = 32768
+const WEIGHT_SHIFT: u64 = 8
+const WEIGHT_ONE: u64 = 256
+// Four 8-bit channels spread over the 16-bit lanes of one word, so one multiplication weights all of them.
+const LANES: u64 = 0x00FF00FF00FF00FF
+const LOW_PAIR: u64 = 0x00FF00FF
+const HIGH_PAIR: u64 = 0xFF00FF00
+const LANE_SHIFT: u64 = 24
+
+static mut copy_at: [u64; 2048] = [0 as u64; 2048]
+static mut copy_bytes: [u64; 2048] = [0 as u64; 2048]
+static mut copy_size: [u64; 2048] = [0 as u64; 2048]
+static mut copy_src: [u64; 2048] = [0 as u64; 2048]
+static mut copy_from: [u64; 2048] = [0 as u64; 2048]
+
+// wp_viewport per surface slot, packed (first << 32) | second; 0 = not set. Destination in logical units, source
+// rectangle in 24.8 fixed point.
+static mut dest: [u64; 2048] = [0 as u64; 2048]
+static mut crop_at: [u64; 2048] = [0 as u64; 2048]
+static mut crop_size: [u64; 2048] = [0 as u64; 2048]
+
+// Source column (16.16) of every destination column of the picture being drawn.
+static mut columns: [u64; 8192] = [0 as u64; 8192]
+
+fn load(p: u64) -> u64 {
+    return (*(p as *mut u32)) as u64
+}
+
+fn spread(p: u64) -> u64 {
+    return ((p & HIGH_PAIR) << LANE_SHIFT) | (p & LOW_PAIR)
+}
+
+fn blend(a: u64, b: u64, weight: u64) -> u64 {
+    return ((a * (WEIGHT_ONE - weight) + b * weight) >> WEIGHT_SHIFT) & LANES
+}
+
+fn gather(v: u64) -> u64 {
+    return (v & LOW_PAIR) | ((v >> LANE_SHIFT) & HIGH_PAIR)
+}
+
+// Centre of destination pixel `i` in source pixels (16.16), for `from` source pixels (16.16) shown on `to` pixels.
+fn source_at(i: u64, from: u64, to: u64, last: u64) -> u64 {
+    let centre: u64 = (2 * i + 1) * from / (2 * to)
+    if centre <= HALF {
+        return 0
+    }
+    let at: u64 = centre - HALF
+    if at > last * ONE {
+        return last * ONE
+    }
+    return at
+}
+
+fn draw_row(out: u64, top: u64, bottom: u64, weight_y: u64, dw: u64, last: u64) {
+    var x: u64 = 0
+    while x < dw {
+        let at: u64 = columns[x as usize]
+        let x0: u64 = at / ONE
+        var x1: u64 = x0 + 1
+        if x1 > last {
+            x1 = last
+        }
+        let a: u64 = load(top + x0 * BYTES_PER_PIXEL)
+        let b: u64 = load(top + x1 * BYTES_PER_PIXEL)
+        let c: u64 = load(bottom + x0 * BYTES_PER_PIXEL)
+        let d: u64 = load(bottom + x1 * BYTES_PER_PIXEL)
+        var pixel: u64 = a
+        // Most of a window is flat colour; skipping the blend there makes a full-screen picture several times cheaper.
+        if a != b || a != c || a != d {
+            let weight_x: u64 = (at % ONE) >> WEIGHT_SHIFT
+            pixel = gather(blend(blend(spread(a), spread(b), weight_x), blend(spread(c), spread(d), weight_x), weight_y))
+        }
+        *((out + x * BYTES_PER_PIXEL) as *mut u32) = pixel as u32
+        x = x + 1
+    }
+}
+
+struct Source { at: u64, w: u64, h: u64, stride: u64 }
+
+fn draw(s: &Source, out: u64, dw: u64, dh: u64) {
+    var x: u64 = 0
+    while x < dw {
+        columns[x as usize] = source_at(x, (*s).w * ONE, dw, (*s).w - 1)
+        x = x + 1
+    }
+    var y: u64 = 0
+    while y < dh {
+        let at: u64 = source_at(y, (*s).h * ONE, dh, (*s).h - 1)
+        let y0: u64 = at / ONE
+        var y1: u64 = y0 + 1
+        if y1 > (*s).h - 1 {
+            y1 = (*s).h - 1
+        }
+        draw_row(out + y * dw * BYTES_PER_PIXEL, (*s).at + y0 * (*s).stride, (*s).at + y1 * (*s).stride,
+            (at % ONE) >> WEIGHT_SHIFT, dw, (*s).w - 1)
+        y = y + 1
+    }
+}
+
+fn reserve(slot: u64, bytes: u64) -> bool {
+    if copy_bytes[slot as usize] >= bytes {
+        return true
+    }
+    drop_copy(slot)
+    let at: u64 = kcall.map_anon(bytes, PROT_READ_WRITE, MAP_PRIVATE_ANON)
+    if at == 0 || at >= ERRNO_FLOOR {
+        return false
+    }
+    copy_at[slot as usize] = at
+    copy_bytes[slot as usize] = bytes
+    return true
+}
+
+// The pixels at `src` (`from` = w << 32 | h) shown as `to` (dw << 32 | dh); returns the address of the copy (stride dw x 4) or 0 when it cannot be made.
+fn picture(slot: u64, src: u64, stride: u64, from: u64, to: u64) -> u64 {
+    let w: u64 = from >> 32
+    let h: u64 = from & 0xFFFFFFFF
+    let dw: u64 = to >> 32
+    let dh: u64 = to & 0xFFFFFFFF
+    if slot >= SLOTS || w == 0 || h == 0 || dw == 0 || dh == 0 || dw > SIDE_MAX || dh > SIDE_MAX {
+        return 0
+    }
+    if copy_src[slot as usize] == src && copy_from[slot as usize] == from && copy_size[slot as usize] == to {
+        return copy_at[slot as usize]
+    }
+    if !reserve(slot, dw * dh * BYTES_PER_PIXEL) {
+        return 0
+    }
+    let s: Source = Source { at: src, w: w, h: h, stride: stride }
+    draw(&s, copy_at[slot as usize], dw, dh)
+    copy_src[slot as usize] = src
+    copy_from[slot as usize] = from
+    copy_size[slot as usize] = to
+    return copy_at[slot as usize]
+}
+
+// The surface committed new pixels: the copy is drawn again at the next use.
+fn invalidate(slot: u64) {
+    if slot < SLOTS {
+        copy_src[slot as usize] = 0
+    }
+}
+
+fn drop_copy(slot: u64) {
+    if copy_at[slot as usize] != 0 {
+        let _r: u64 = ulib.sys(SYS_MUNMAP, copy_at[slot as usize], copy_bytes[slot as usize], 0)
+    }
+    copy_at[slot as usize] = 0
+    copy_bytes[slot as usize] = 0
+    copy_size[slot as usize] = 0
+    copy_src[slot as usize] = 0
+}
+
+// The slot's surface is gone (or a new object takes the slot).
+fn reset(slot: u64) {
+    if slot >= SLOTS {
+        return
+    }
+    drop_copy(slot)
+    dest[slot as usize] = 0
+    crop_at[slot as usize] = 0
+    crop_size[slot as usize] = 0
+}

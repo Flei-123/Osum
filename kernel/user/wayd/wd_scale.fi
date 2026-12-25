@@ -2,10 +2,14 @@
 profile kernel
 
 // The one place where wayd converts between the protocol's logical coordinates and the window server's pixels.
-// A surface has a scale in percent: 100 x its integer buffer scale, or the system scale when its client uses
-// wp_fractional_scale (buffer = logical x percent / 100, viewport destination = logical). The window server shows
-// buffers 1:1, so pixels = logical x percent / 100. Everything inside wayd (windows, damage, geometry origin, blits)
-// is in pixels; only values that cross the wire go through here.
+// Two percentages per surface:
+//   of_surface  one logical unit in window pixels. A client that binds wp_fractional_scale gets the system scale for ALL its
+//               surfaces: Firefox draws its GTK toplevel at the integer output scale and only its content subsurface at the
+//               fractional one, and both have to agree on the size of the window. Any other client keeps its integer
+//               buffer scale (its picture is shown 1:1, sharp but larger at 150 %).
+//   of_buffer   one logical unit in buffer pixels, 100 x wl_surface.set_buffer_scale.
+// Where the two differ wd_view.fi resamples the buffer. Everything inside wayd (windows, damage, geometry origin,
+// blits) is in window pixels; only values that cross the wire go through here.
 
 import uikit.uiscale
 import wlproto
@@ -13,15 +17,15 @@ import wayd.wd_state
 import wayd.wd_objtab
 import wayd.wd_wire
 
-export { SCALE_MAX, output_scale, system_percent, output_bound, surface_created, of_surface, set_surface, set_fraction, to_pixels, to_logical, to_pixels_signed, to_logical_signed }
+export { SCALE_MAX, output_scale, system_percent, output_bound, send_output_scale, surface_created, client_init, use_fraction, uses_fraction, of_surface, of_buffer, set_surface, to_pixels, to_logical, to_pixels_signed, to_logical_signed }
 
 // Same cap as the system UI scale (uikit/uiscale.fi SCALE_MAX).
 const SCALE_MAX: u64 = 4
 
 const PCT_PER_STEP: u64 = 100
-// Marks a percentage that came from wp_fractional_scale; wl_surface.set_buffer_scale must not replace it.
-const FRACTIONAL: u64 = 0x8000
-const PERCENT_MASK: u64 = 0x7FFF
+
+// The system scale a client of wp_fractional_scale was told; 0 = the client does not know that protocol.
+static mut client_percent: [u64; 16] = [0 as u64; 16]
 
 // The system scale in percent, the source fUi uses, within what a surface may have.
 fn system_percent() -> u64 {
@@ -49,16 +53,35 @@ fn output_scale() -> u64 {
     return steps
 }
 
-fn of_surface(c: u64, sid: u64) -> u64 {
+fn client_init(c: u64) {
+    client_percent[c as usize] = 0
+}
+
+fn use_fraction(c: u64, percent: u64) {
+    client_percent[c as usize] = percent
+}
+
+fn uses_fraction(c: u64) -> bool {
+    return client_percent[c as usize] != 0
+}
+
+fn of_buffer(c: u64, sid: u64) -> u64 {
     // Id 0 would match a free object slot.
     if sid == 0 {
         return PCT_PER_STEP
     }
-    let percent: u64 = wd_objtab.scale_get(c, sid) & PERCENT_MASK
+    let percent: u64 = wd_objtab.scale_get(c, sid)
     if percent == 0 {
         return PCT_PER_STEP
     }
     return percent
+}
+
+fn of_surface(c: u64, sid: u64) -> u64 {
+    if client_percent[c as usize] != 0 {
+        return client_percent[c as usize]
+    }
+    return of_buffer(c, sid)
 }
 
 // wl_surface.set_buffer_scale
@@ -66,19 +89,8 @@ fn set_surface(c: u64, sid: u64, steps: u64) -> bool {
     if steps < 1 || steps > SCALE_MAX {
         return false
     }
-    if (wd_objtab.scale_get(c, sid) & FRACTIONAL) == 0 {
-        wd_objtab.scale_set(c, sid, steps * PCT_PER_STEP)
-    }
+    wd_objtab.scale_set(c, sid, steps * PCT_PER_STEP)
     return true
-}
-
-// The surface takes part in wp_fractional_scale (percent > 0) or left it (0).
-fn set_fraction(c: u64, sid: u64, percent: u64) {
-    if percent == 0 {
-        wd_objtab.scale_set(c, sid, 0)
-    } else {
-        wd_objtab.scale_set(c, sid, FRACTIONAL | percent)
-    }
 }
 
 // Rounds half up, as the fractional-scale protocol asks for buffer sizes.
@@ -101,17 +113,24 @@ fn to_logical_signed(v: i64, percent: u64) -> i64 {
     return v * (PCT_PER_STEP as i64) / (percent as i64)
 }
 
-// wl_output.scale + done for a new output binding (v2+), then wl_surface.enter for the surfaces that already exist: clients
+// wl_output.scale + done; bindings older than version 2 have neither.
+fn send_output_scale(c: u64, out: u64, version: u64) {
+    if version < 2 {
+        return
+    }
+    let ps: u64 = wd_wire.ev_begin(c, out, wlproto.EV_WL_OUTPUT_SCALE)
+    wd_wire.ev_arg(c, ps, 0, output_scale())
+    wd_wire.ev_end(c, ps, 1)
+    let pd: u64 = wd_wire.ev_begin(c, out, wlproto.EV_WL_OUTPUT_DONE)
+    wd_wire.ev_end(c, pd, 0)
+}
+
+// The scale of a new output binding (its version stays in the object's aux for wd_rescale.fi), then wl_surface.enter for the surfaces that already exist: clients
 // (GTK/Firefox) learn a surface's scale only from the outputs it entered.
 fn output_bound(c: u64, out: u64, version: u64) {
     wd_state.c_output[c as usize] = out
-    if version >= 2 {
-        let ps: u64 = wd_wire.ev_begin(c, out, wlproto.EV_WL_OUTPUT_SCALE)
-        wd_wire.ev_arg(c, ps, 0, output_scale())
-        wd_wire.ev_end(c, ps, 1)
-        let pd: u64 = wd_wire.ev_begin(c, out, wlproto.EV_WL_OUTPUT_DONE)
-        wd_wire.ev_end(c, pd, 0)
-    }
+    wd_objtab.aux_set(c, out, version)
+    send_output_scale(c, out, version)
     var o: u64 = 0
     while o < wd_state.MAX_OBJ {
         let b: u64 = wd_objtab.obj_base(c, o)

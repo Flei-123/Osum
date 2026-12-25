@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What a surface shows, in window pixels: its buffer, the part and size wp_viewport asks for, and the scale of its
+// client (wd_scale.fi). Every reader of surface pixels (toplevel paint, subsurfaces, popup backdrop) goes through load().
+profile kernel
+
+import wlproto
+import wl_damage
+import wl_scaled
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_errors
+import wayd.wd_scale
+import wayd.wd_wire
+
+export { load, damage, damage_buffer, on_viewport, at, width, height, stride }
+
+const SLOTS: u64 = 2048
+const BYTES_PER_PIXEL: u64 = 4
+// wl_fixed: 24.8.
+const FIXED_ONE: u64 = 256
+const UNSET: u64 = 0xFFFFFFFF
+const FIXED_UNSET: u64 = 0xFFFFFF00
+const INT_NEGATIVE: u64 = 0x80000000
+const DAMAGE_MAX: i64 = 0xFFFF
+
+// The picture found by the last load(). Copy before the next one.
+static mut at: u64 = 0
+static mut width: u64 = 0
+static mut height: u64 = 0
+static mut stride: u64 = 0
+
+static mut part_x: u64 = 0
+static mut part_y: u64 = 0
+static mut part_w: u64 = 0
+static mut part_h: u64 = 0
+
+fn slot_of(c: u64, sid: u64) -> u64 {
+    let i: u64 = wd_objtab.obj_find(c, sid)
+    if i >= wd_state.MAX_OBJ {
+        return SLOTS
+    }
+    return c * wd_state.MAX_OBJ + i
+}
+
+fn pack(a: u64, b: u64) -> u64 {
+    return (a << 32) | b
+}
+
+fn high(v: u64) -> u64 {
+    return v >> 32
+}
+
+fn low(v: u64) -> u64 {
+    return v & 0xFFFFFFFF
+}
+
+// The part of a bw x bh buffer that is shown (buffer pixels). A source outside the buffer is ignored.
+fn find_part(slot: u64, buffer_percent: u64, bw: u64, bh: u64) {
+    part_x = 0
+    part_y = 0
+    part_w = bw
+    part_h = bh
+    if wl_scaled.crop_size[slot as usize] == 0 {
+        return
+    }
+    let x: u64 = wd_scale.to_pixels(high(wl_scaled.crop_at[slot as usize]), buffer_percent) / FIXED_ONE
+    let y: u64 = wd_scale.to_pixels(low(wl_scaled.crop_at[slot as usize]), buffer_percent) / FIXED_ONE
+    let w: u64 = wd_scale.to_pixels(high(wl_scaled.crop_size[slot as usize]), buffer_percent) / FIXED_ONE
+    let h: u64 = wd_scale.to_pixels(low(wl_scaled.crop_size[slot as usize]), buffer_percent) / FIXED_ONE
+    if w == 0 || h == 0 || x + w > bw || y + h > bh {
+        return
+    }
+    part_x = x
+    part_y = y
+    part_w = w
+    part_h = h
+}
+
+// `have` pixels stand for the wanted size. One pixel off is rounding in the client, not a request to scale.
+fn settle_size(have: u64, want: u64) -> u64 {
+    if have + 1 >= want && want + 1 >= have {
+        return have
+    }
+    return want
+}
+
+fn shown_size(slot: u64, buffer_percent: u64, percent: u64) -> u64 {
+    if wl_scaled.dest[slot as usize] != 0 {
+        return pack(settle_size(part_w, wd_scale.to_pixels(high(wl_scaled.dest[slot as usize]), percent)),
+            settle_size(part_h, wd_scale.to_pixels(low(wl_scaled.dest[slot as usize]), percent)))
+    }
+    if buffer_percent == percent {
+        return pack(part_w, part_h)
+    }
+    return pack((part_w * percent + buffer_percent / 2) / buffer_percent, (part_h * percent + buffer_percent / 2) / buffer_percent)
+}
+
+// Finds the picture of buffer `bid` on surface `sid`: at/width/height/stride. False: nothing to show.
+fn load(c: u64, sid: u64, bid: u64) -> bool {
+    let src: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
+    let bw: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let bh: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let line: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
+    let slot: u64 = slot_of(c, sid)
+    if src == 0 || bw == 0 || bh == 0 || slot >= SLOTS {
+        return false
+    }
+    let buffer_percent: u64 = wd_scale.of_buffer(c, sid)
+    find_part(slot, buffer_percent, bw, bh)
+    let part: u64 = pack(part_w, part_h)
+    let shown: u64 = shown_size(slot, buffer_percent, wd_scale.of_surface(c, sid))
+    at = src + part_y * line + part_x * BYTES_PER_PIXEL
+    stride = line
+    if shown != part {
+        let copy: u64 = wl_scaled.picture(slot, at, line, part, shown)
+        if copy == 0 {
+            return false
+        }
+        at = copy
+        stride = high(shown) * BYTES_PER_PIXEL
+    }
+    width = high(shown)
+    height = low(shown)
+    return true
+}
+
+// Logical damage in window pixels; at a fractional scale an edge falls inside a pixel, so the rectangle grows by one.
+fn damage(c: u64, sid: u64, argp: u64) {
+    let percent: u64 = wd_scale.of_surface(c, sid)
+    var pad: i64 = 0
+    if percent % 100 != 0 {
+        pad = 1
+    }
+    let x: i64 = wd_scale.to_pixels_signed(damage_arg(argp), percent) - pad
+    let y: i64 = wd_scale.to_pixels_signed(damage_arg(argp + 4), percent) - pad
+    let w: i64 = wd_scale.to_pixels_signed(damage_arg(argp + 8), percent) + 2 * pad
+    let h: i64 = wd_scale.to_pixels_signed(damage_arg(argp + 12), percent) + 2 * pad
+    wl_damage.add(slot_of(c, sid), x as u64, y as u64, w as u64, h as u64)
+}
+
+// Clients send INT32_MAX for "everything"; scaled up it would leave the 32-bit range.
+fn damage_arg(argp: u64) -> i64 {
+    let v: i64 = wd_wire.s32(wd_wire.rd32(argp))
+    if v > DAMAGE_MAX {
+        return DAMAGE_MAX
+    }
+    if v < -DAMAGE_MAX {
+        return -DAMAGE_MAX
+    }
+    return v
+}
+
+// The buffer a damage request talks about: the attached one, else the one shown (clients may damage before attach).
+fn current_buffer(c: u64, sid: u64) -> u64 {
+    let attached: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    if attached != 0 {
+        return attached
+    }
+    let held: u64 = wd_objtab.obj_get(c, sid, wd_state.O_F)
+    if held != 0 {
+        return held
+    }
+    return wd_objtab.aux_get(c, sid)
+}
+
+// wl_surface.damage_buffer: buffer pixels, while the damage list counts window pixels. A resampled picture is copied
+// whole.
+fn damage_buffer(c: u64, sid: u64, argp: u64) {
+    let slot: u64 = slot_of(c, sid)
+    if slot >= SLOTS {
+        return
+    }
+    let bid: u64 = current_buffer(c, sid)
+    let bw: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let bh: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let buffer_percent: u64 = wd_scale.of_buffer(c, sid)
+    find_part(slot, buffer_percent, bw, bh)
+    if bid == 0 || shown_size(slot, buffer_percent, wd_scale.of_surface(c, sid)) != pack(bw, bh) {
+        wl_damage.add_all(slot)
+        return
+    }
+    wl_damage.add(slot, wd_wire.rd32(argp), wd_wire.rd32(argp + 4), wd_wire.rd32(argp + 8), wd_wire.rd32(argp + 12))
+}
+
+// A client may move its viewport without damage; it repeats the same one with every frame, which must stay cheap.
+fn change(slot: u64, dest: u64, crop_at: u64, crop_size: u64) {
+    let i: usize = slot as usize
+    if wl_scaled.dest[i] == dest && wl_scaled.crop_at[i] == crop_at && wl_scaled.crop_size[i] == crop_size {
+        return
+    }
+    wl_scaled.dest[i] = dest
+    wl_scaled.crop_at[i] = crop_at
+    wl_scaled.crop_size[i] = crop_size
+    wl_damage.add_all(slot)
+}
+
+fn set_destination(c: u64, id: u64, slot: u64, w: u64, h: u64) {
+    if w == UNSET && h == UNSET {
+        change(slot, 0, wl_scaled.crop_at[slot as usize], wl_scaled.crop_size[slot as usize])
+        return
+    }
+    if w == 0 || h == 0 || w >= INT_NEGATIVE || h >= INT_NEGATIVE {
+        wd_errors.send_error(c, id, wlproto.ERR_WP_VIEWPORT_BAD_VALUE)
+        return
+    }
+    change(slot, pack(w, h), wl_scaled.crop_at[slot as usize], wl_scaled.crop_size[slot as usize])
+}
+
+fn set_source(c: u64, id: u64, slot: u64, argp: u64) {
+    let x: u64 = wd_wire.rd32(argp)
+    let y: u64 = wd_wire.rd32(argp + 4)
+    let w: u64 = wd_wire.rd32(argp + 8)
+    let h: u64 = wd_wire.rd32(argp + 12)
+    if x == FIXED_UNSET && y == FIXED_UNSET && w == FIXED_UNSET && h == FIXED_UNSET {
+        change(slot, wl_scaled.dest[slot as usize], 0, 0)
+        return
+    }
+    if w == 0 || h == 0 || x >= INT_NEGATIVE || y >= INT_NEGATIVE || w >= INT_NEGATIVE || h >= INT_NEGATIVE {
+        wd_errors.send_error(c, id, wlproto.ERR_WP_VIEWPORT_BAD_VALUE)
+        return
+    }
+    change(slot, wl_scaled.dest[slot as usize], pack(x, y), pack(w, h))
+}
+
+// wp_viewport requests; the object holds its surface in O_A.
+fn on_viewport(c: u64, id: u64, op: u64, argp: u64) {
+    let sid: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+    let slot: u64 = slot_of(c, sid)
+    if op == wlproto.RQ_WP_VIEWPORT_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        if sid != 0 && slot < SLOTS {
+            change(slot, 0, 0, 0)
+        }
+        return
+    }
+    if sid == 0 || slot >= SLOTS || wd_objtab.obj_iface(c, sid) != wlproto.IF_WL_SURFACE {
+        wd_errors.send_error(c, id, wlproto.ERR_WP_VIEWPORT_NO_SURFACE)
+        return
+    }
+    if op == wlproto.RQ_WP_VIEWPORT_SET_DESTINATION {
+        set_destination(c, id, slot, wd_wire.rd32(argp), wd_wire.rd32(argp + 4))
+    } else if op == wlproto.RQ_WP_VIEWPORT_SET_SOURCE {
+        set_source(c, id, slot, argp)
+    }
+}

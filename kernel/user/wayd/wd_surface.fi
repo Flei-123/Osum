@@ -9,6 +9,7 @@ import wl_input
 import wl_frame
 import wl_popup
 import wl_damage
+import wl_scaled
 import wayd.wd_wmcall
 import wayd.wd_deco
 import wayd.wd_touchwin
@@ -26,6 +27,7 @@ import wayd.wd_subtree
 import wayd.wd_paint
 import wayd.wd_subpaint
 import wayd.wd_scale
+import wayd.wd_view
 import wayd.wd_present
 
 export { on_surface, on_xdg_wm_base, on_xdg_surface, on_xdg_toplevel }
@@ -90,13 +92,14 @@ fn surface_commit(c: u64, sid: u64) {
         return
     }
     wd_dmabuf.sync_buffer(c, bid)
-    let src: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
-    let w: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
-    let h: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
-    let stride: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
-    if src == 0 || w == 0 || h == 0 {
+    wl_scaled.invalidate(wd_subtree.surface_slot(c, sid))
+    if !wd_view.load(c, sid, bid) {
         return
     }
+    let src: u64 = wd_view.at
+    let w: u64 = wd_view.width
+    let h: u64 = wd_view.height
+    let stride: u64 = wd_view.stride
     var win: u64 = wd_objtab.obj_get(c, sid, wd_state.O_A)
     let geo: u64 = wd_xdgnav.commit_geometry(c, sid, w, h)
     let gx: u64 = wl_popup.field(geo, 0) as u64
@@ -238,21 +241,22 @@ fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
         return
     }
     if op == wlproto.RQ_WL_SURFACE_DAMAGE {
-        // Surface coordinates are logical; the damage list works in buffer pixels.
-        let s: u64 = wd_scale.of_surface(c, id)
-        wl_damage.add(wd_subtree.surface_slot(c, id), wd_scale.to_pixels(wd_wire.rd32(argp), s), wd_scale.to_pixels(wd_wire.rd32(argp + 4), s), wd_scale.to_pixels(wd_wire.rd32(argp + 8), s), wd_scale.to_pixels(wd_wire.rd32(argp + 12), s))
+        wd_view.damage(c, id, argp)
         return
     }
     if op == wlproto.RQ_WL_SURFACE_DAMAGE_BUFFER {
-        wl_damage.add(wd_subtree.surface_slot(c, id), wd_wire.rd32(argp), wd_wire.rd32(argp + 4), wd_wire.rd32(argp + 8), wd_wire.rd32(argp + 12))
+        wd_view.damage_buffer(c, id, argp)
         return
     }
     if op == wlproto.RQ_WL_SURFACE_SET_BUFFER_SCALE {
+        let before: u64 = wd_scale.of_buffer(c, id)
         if !wd_scale.set_surface(c, id, wd_wire.rd32(argp)) {
             wd_errors.send_error(c, id, wlproto.ERR_WL_SURFACE_INVALID_SCALE)
             return
         }
-        wl_damage.force_full(wd_subtree.surface_slot(c, id))
+        if wd_scale.of_buffer(c, id) != before {
+            wl_damage.add_all(wd_subtree.surface_slot(c, id))
+        }
         return
     }
     if op == wlproto.RQ_WL_SURFACE_SET_BUFFER_TRANSFORM {

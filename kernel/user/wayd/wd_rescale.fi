@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The system scale changed while clients run (display settings, another panel): every client hears the new output scale
+// and fraction. The new logical window size follows from wd_xdgnav.resize_sync, which compares the scale too.
+profile kernel
+
+import wlproto
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_scale
+import wayd.wd_output
+import wayd.wd_fracscale
+
+export { tick }
+
+// 100 Hz ticks.
+const POLL_TICKS: u64 = 20
+
+static mut next_poll: u64 = 0
+static mut told_percent: u64 = 0
+
+fn tell_client(c: u64, percent: u64) {
+    if wd_scale.uses_fraction(c) {
+        wd_scale.use_fraction(c, percent)
+    }
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        let id: u64 = wd_state.objs[(b + wd_state.O_ID) as usize]
+        let iface: u64 = wd_state.objs[(b + wd_state.O_IFACE) as usize]
+        if id != 0 && iface == wlproto.IF_ZXDG_OUTPUT_V1 {
+            wd_output.send_logical_size(c, id)
+        } else if id != 0 && iface == wlproto.IF_WL_OUTPUT {
+            wd_scale.send_output_scale(c, id, wd_objtab.aux_get(c, id))
+        } else if id != 0 && iface == wlproto.IF_WP_FRACTIONAL_SCALE_V1 {
+            wd_fracscale.send_preferred(c, id, percent)
+        }
+        i = i + 1
+    }
+}
+
+fn tick(now: u64) {
+    if now < next_poll {
+        return
+    }
+    next_poll = now + POLL_TICKS
+    let percent: u64 = wd_scale.system_percent()
+    if percent == told_percent {
+        return
+    }
+    let first: bool = told_percent == 0
+    told_percent = percent
+    if first {
+        return
+    }
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 {
+            tell_client(c, percent)
+        }
+        c = c + 1
+    }
+}
