@@ -80,10 +80,14 @@ def expected():
         yield "aes%d decrypt" % (klen * 8), aes_block(klen, False)
 
 
-def main():
-    run = subprocess.run([sys.argv[1]], capture_output=True, timeout=120)
+def expected_std():
+    for n in LENGTHS:
+        yield "std sha256 %d" % n, hashlib.sha256(DATA[:n]).digest()
+
+
+def compare(oracle, want):
+    run = subprocess.run([oracle], capture_output=True, timeout=120)
     got = run.stdout.decode().split("\n")
-    want = list(expected())
     wrong = [name for i, (name, ref) in enumerate(want)
              if i >= len(got) or got[i] != ref.hex()]
     if run.returncode != 0 or wrong:
@@ -91,6 +95,10 @@ def main():
         return 1
     print("  OK    %d values match the reference" % len(want))
     return 0
+
+
+def main():
+    return compare(sys.argv[1], list(expected())) | compare(sys.argv[2], list(expected_std()))
 
 
 if __name__ == "__main__":
