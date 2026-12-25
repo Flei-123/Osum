@@ -4,12 +4,33 @@
 // deskicons) goes through here, so they are pixel-identical; no shading or blur ever (that is backdrop.fi, sign-in only).
 profile app
 
+import libc.io
+import ulib
 import uikit.wpimage
 import uikit.uiwallpaper
 
-export { load, path }
+export { load, path, changed }
 
 static mut p_wallpaper: [u8; 15] = "/etc/wallpaper\0"
+static mut stat_buf: [u8; 144] = [0 as u8; 144]
+static mut loaded_stamp: u64 = 0
+static mut watching: bool = false
+
+// Identity of the file as it is now; 0 when there is none. A replaced file has a new inode, a rewritten one a new mtime/size.
+fn stamp() -> u64 {
+    let sp: u64 = (&stat_buf[0 as usize]) as u64
+    if ulib.bad(io.stat_into(path(), sp)) {
+        return 0
+    }
+    let ino: u64 = __mmio_read64((sp + io.ST_INO) as *mut u64)
+    let size: u64 = __mmio_read64((sp + io.ST_SIZE) as *mut u64)
+    return ((ino *% 1000003) +% io.stat_mtime(sp)) *% 1000003 +% size
+}
+
+// True when the file differs from what the last load() saw.
+fn changed() -> bool {
+    return watching && stamp() != loaded_stamp
+}
 
 fn path() -> u64 {
     return (&p_wallpaper[0 as usize]) as u64
@@ -17,6 +38,8 @@ fn path() -> u64 {
 
 // False: no usable file; uiwallpaper then paints the theme's gradient.
 fn load(screen_w: u64, screen_h: u64) -> bool {
+    loaded_stamp = stamp()
+    watching = true
     if !wpimage.load(path(), screen_w, screen_h) {
         uiwallpaper.clear_image()
         return false
