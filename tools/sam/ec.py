@@ -193,7 +193,7 @@ def send(conn, frame, timeout):
     conn.settimeout(0.05)
 
 
-def serve(path, mode, request_log=None):
+def serve(path, mode, request_log=None, make_ec=Ec):
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -202,7 +202,7 @@ def serve(path, mode, request_log=None):
     conn, _ = srv.accept()
     conn.settimeout(0.05)
     parser = Parser()
-    ec = Ec(mode, request_log)
+    ec = make_ec(mode, request_log)
     while True:
         try:
             data = conn.recv(256)

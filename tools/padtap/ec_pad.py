@@ -129,5 +129,4 @@ class PadEc(ec.Ec):
 
 if __name__ == "__main__":
     sock, serial, plan = sys.argv[1], sys.argv[2], sys.argv[3:]
-    ec.Ec = lambda mode: PadEc(serial, plan)
-    ec.serve(sock, "ptp")
+    ec.serve(sock, "ptp", make_ec=lambda _mode, _request_log: PadEc(serial, plan))
