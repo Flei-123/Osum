@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one reader of the catalog that `opk catalog` writes: one line per
+// package, tab separated, NUL terminated text. Columns are only ever appended,
+// so readers address them by number and never as "the last one".
+profile kernel
+
+import libc.octets
+import libc.text
+
+export {
+    CAT_NAME, CAT_VERSION, CAT_SIZE, CAT_FILE, CAT_INSTALLED, CAT_CURRENT, CAT_BLOCKED, NONE,
+    field, flag, find, next_line
+}
+
+const CAT_NAME: u64 = 0
+const CAT_VERSION: u64 = 1
+const CAT_SIZE: u64 = 2
+const CAT_FILE: u64 = 3
+const CAT_INSTALLED: u64 = 4
+const CAT_CURRENT: u64 = 5
+// The newer package was refused for its ABI and needs a system update.
+const CAT_BLOCKED: u64 = 6
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const TAB: u64 = 9
+const LINE_END: u64 = 10
+const NAME_MAX: u64 = 64
+
+fn ends_field(c: u64) -> bool {
+    return c == TAB || c == LINE_END || c == 0
+}
+
+// Copies column `column` of the line starting at `at`; false if the line is shorter.
+fn field(catalog: u64, at: u64, column: u64, out: u64, max: u64) -> bool {
+    var i: u64 = at
+    var seen: u64 = 0
+    while seen < column {
+        while !ends_field(octets.ld8(catalog, i)) {
+            i = i + 1
+        }
+        if octets.ld8(catalog, i) != TAB {
+            return false
+        }
+        i = i + 1
+        seen = seen + 1
+    }
+    var n: u64 = 0
+    while !ends_field(octets.ld8(catalog, i)) && n + 1 < max {
+        octets.st8(out, n, octets.ld8(catalog, i))
+        n = n + 1
+        i = i + 1
+    }
+    octets.st8(out, n, 0)
+    return true
+}
+
+// True if a yes/no column of this line holds "1".
+fn flag(catalog: u64, at: u64, column: u64) -> bool {
+    var value: [u8; 4] = [0 as u8; 4]
+    return field(catalog, at, column, (&value[0 as usize]) as u64, 4)
+        && value[0 as usize] == 49 as u8 && value[1 as usize] == 0 as u8
+}
+
+// Offset of the line after `at`, or of the terminating NUL.
+fn next_line(catalog: u64, at: u64) -> u64 {
+    var i: u64 = at
+    while octets.ld8(catalog, i) != LINE_END && octets.ld8(catalog, i) != 0 {
+        i = i + 1
+    }
+    if octets.ld8(catalog, i) == LINE_END {
+        i = i + 1
+    }
+    return i
+}
+
+// Offset of the line of package `name`, or NONE.
+fn find(catalog: u64, name: u64) -> u64 {
+    var line_name: [u8; 64] = [0 as u8; 64]
+    var at: u64 = 0
+    while octets.ld8(catalog, at) != 0 {
+        if field(catalog, at, CAT_NAME, (&line_name[0 as usize]) as u64, NAME_MAX)
+            && text.equal((&line_name[0 as usize]) as u64, name) {
+            return at
+        }
+        at = next_line(catalog, at)
+    }
+    return NONE
+}
