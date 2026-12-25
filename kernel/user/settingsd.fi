@@ -41,6 +41,7 @@ import msg
 import modeapply
 import scaleput
 import clickput
+import wallput
 import secretput
 import libc.octets
 import libc.clockapi
@@ -244,17 +245,18 @@ fn stored_get(i: u64, out: u64) -> bool {
     return actwire.kvfile_get((&P_DB[0 as usize]) as u64, setschema.key(i), out, 64)
 }
 
-fn value_of(i: u64, out: u64) {
+// False when nothing is stored and `out` is only the schema default.
+fn value_of(i: u64, out: u64) -> bool {
     var found: bool = false
     if secretput.handles(setschema.key(i)) {
         __mmio_write8(out as *mut u8, 0 as u8)
-        return
+        return true
     }
     if audio_ready() && is_key(i, (&K_VOL[0 as usize]) as u64) {
         let v: u64 = ulib.sys(1850, 4, 0, 0)
         if !ulib.bad(v) {
             put_num(out, v)
-            return
+            return true
         }
     }
     if audio_ready() && is_key(i, (&K_MUTE[0 as usize]) as u64) {
@@ -265,21 +267,21 @@ fn value_of(i: u64, out: u64) {
         } else {
             copyz(out, (&f[0 as usize]) as u64, 64)
         }
-        return
+        return true
     }
     if clickput.handles(setschema.key(i)) && clickput.ready() && !stored_get(i, out) {
         copyz(out, clickput.live_text(), 64)
-        return
+        return true
     }
     if is_key(i, (&K_LANG[0 as usize]) as u64) && lang_get(out) {
-        return
+        return true
     }
     if scaleput.handles(setschema.key(i)) && scaleput.ready() && !stored_get(i, out) {
         put_num(out, scaleput.live())
-        return
+        return true
     }
     if is_key(i, (&K_DHCP[0 as usize]) as u64) && dhcp_get(out) {
-        return
+        return true
     }
     if is_bright(i) && bright_ready() {
         let k: u64 = ulib.sys(1810, 16, 0, 0) // DG_BRIGHT
@@ -288,7 +290,7 @@ fn value_of(i: u64, out: u64) {
             let n: u64 = text.digits(k / 2, (&z[0 as usize]) as u64, true)
             z[(n) as usize] = 0 as u8
             copyz(out, (&z[0 as usize]) as u64, 64)
-            return
+            return true
         }
     }
     if setschema.has_store(i) {
@@ -299,6 +301,7 @@ fn value_of(i: u64, out: u64) {
     if !found {
         copyz(out, setschema.default_of(i), 64)
     }
+    return found
 }
 
 // The sound card forgets its volume at power off, so the database keeps the
@@ -357,6 +360,9 @@ fn value_put(i: u64, v: u64) -> bool {
         return false
     }
     if scaleput.handles(setschema.key(i)) && !scaleput.put(v) {
+        return false
+    }
+    if wallput.handles(setschema.key(i)) && !wallput.put(v) {
         return false
     }
     if secretput.handles(setschema.key(i)) {
@@ -588,7 +594,7 @@ fn do_list(msg: u64) {
     i = 0
     while i < setschema.count() {
         if setschema.in_area(i, arp) {
-            value_of(i, (&v[0 as usize]) as u64)
+            let _known: bool = value_of(i, (&v[0 as usize]) as u64)
             r_str(setschema.key(i))
             r_ch(61)
             r_str((&v[0 as usize]) as u64)
@@ -615,7 +621,7 @@ fn do_list(msg: u64) {
 fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
     var old: [u8; 64] = [0 as u8; 64]
     let op: u64 = (&old[0 as usize]) as u64
-    value_of(i, op)
+    let known: bool = value_of(i, op)
     var s_ok: [u8; 4] = "ok\n\0"
     var s_old: [u8; 5] = "old=\0"
     var s_new: [u8; 5] = "new=\0"
@@ -636,8 +642,15 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
     if actwire.str_eq(op, v) {
         // The UI sets the device first and posts afterwards, so the "old" value read back from
         // the card or panel already equals the new one: the database copy must still be written.
+        var e_put: [u8; 13] = "store_failed\0"
         if restore_slot(i) != SLOT_NONE {
             let _kept: bool = stored_put(i, v)
+        }
+        // A default the user picks is stored too: the program's file may hold an older form of the value.
+        // The same path may hold a new picture by now, or /etc/wallpaper was replaced by someone else: install it again.
+        if (!known || wallput.handles(setschema.key(i))) && !value_put(i, v) {
+            r_err((&e_put[0 as usize]) as u64, setschema.key(i))
+            return false
         }
         var s_un: [u8; 12] = "unchanged=1\0"
         r_reset()
@@ -1455,6 +1468,13 @@ fn handle(msg: u64) -> bool {
     var client: [u8; 24] = [0 as u8; 24]
     let cp: u64 = (&client[0 as usize]) as u64
     actwire.kv_find(msg, (&k_cl[0 as usize]) as u64, cp, 24)
+    var k_uid: [u8; 5] = "@uid\0"
+    var ub: [u8; 16] = [0 as u8; 16]
+    var uid: u64 = 65534
+    if actwire.kv_find(msg, (&k_uid[0 as usize]) as u64, (&ub[0 as usize]) as u64, 16) {
+        uid = ulib.to_num((&ub[0 as usize]) as u64)
+    }
+    wallput.set_caller(uid)
     var kb: [u8; 32] = [0 as u8; 32]
     let kp: u64 = (&kb[0 as usize]) as u64
     actwire.kv_find(msg, (&k_key[0 as usize]) as u64, kp, 32)
@@ -1547,7 +1567,7 @@ fn handle(msg: u64) -> bool {
     }
     if actwire.str_eq(np, (&a_get[0 as usize]) as u64) {
         var v: [u8; 64] = [0 as u8; 64]
-        value_of(i, (&v[0 as usize]) as u64)
+        let _known: bool = value_of(i, (&v[0 as usize]) as u64)
         r_reset()
         r_str((&s_ok[0 as usize]) as u64)
         r_str((&s_val[0 as usize]) as u64)
@@ -1583,7 +1603,7 @@ fn handle(msg: u64) -> bool {
             return false
         }
         var cur: [u8; 64] = [0 as u8; 64]
-        value_of(i, (&cur[0 as usize]) as u64)
+        let _known: bool = value_of(i, (&cur[0 as usize]) as u64)
         if !actwire.str_eq((&cur[0 as usize]) as u64, c + CH_NEW) {
             // somebody changed it again since: putting the old value back
             // would silently throw that away

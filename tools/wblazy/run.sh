@@ -36,14 +36,17 @@ for p in $PROGS; do SPEC="$SPEC /bin/$p=$D/bin/$p.elf"; done
 bash tools/mkfsfi/mkfs.sh build "$D/base.img" 16384 --v3 --inodes=256 $SPEC "/tmp/a=$D/a.bin" > "$D/mkfs.txt" 2>&1 \
     && ok "plain image built (no journal)" || { bad "mkfs"; tail -3 "$D/mkfs.txt"; finish; }
 
+AHCI_DISK="if=none,id=d0 -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0"
+IDE_DISK="if=ide,index=0"
+
 boot() {
-    local name=$1 img=$2 words=$3 script=$4 kill_after=$5
+    local name=$1 img=$2 words=$3 script=$4 kill_after=$5 disk=${6:-$AHCI_DISK}
     local serial=$D/o-$name.txt
     timeout 240 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$D/k.img" -m 512 \
         -append "osum nokbd vfs $words script=$script" \
         -serial "file:$serial" -display none -no-reboot \
-        -drive "file=$img,format=raw,if=none,id=d0,cache=directsync" -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 \
-        -trace "ahci_populate_sglist,file=$D/$name.t" \
+        -drive "file=$img,format=raw,cache=directsync,"$disk \
+        -trace ahci_populate_sglist -trace ide_exec_cmd -D "$D/$name.t" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
     local pid=$!
     if [ "$kill_after" != none ]; then
@@ -101,4 +104,17 @@ echo "  device commands for $ROUNDS overwrites: lazy=$lazy nowblazy=$nolazy"
 [ "$lazy" -gt 0 ] && [ $(( lazy * CMD_RATIO )) -le "$nolazy" ] \
     && ok "at least ${CMD_RATIO}x fewer device commands ($nolazy -> $lazy)" || bad "command ratio too small ($nolazy -> $lazy)"
 [ "$nolazy" -ge "$ROUNDS" ] && ok "nowblazy: at least one command per overwrite ($nolazy)" || bad "nowblazy: fewer commands than overwrites ($nolazy)"
+
+echo "== 5. an idle disk stays idle =="
+# 0xE7 / 0xEA are FLUSH CACHE and FLUSH CACHE EXT. On the legacy port every flush reaches the drive;
+# the AHCI driver leaves one out when nothing was written since the last.
+flushes() { local c; c=$(grep -c 'ide_exec_cmd.*cmd 0x[eE][7aA]' "$D/$1" 2>/dev/null); echo "${c:-0}"; }
+for secs in 3 15; do
+    cp "$D/base.img" "$D/rest-$secs.img"
+    boot "rest-$secs" "$D/rest-$secs.img" "" "wbw /tmp/a B 1;sleep $secs;exit" none "$IDE_DISK"
+done
+short=$(flushes rest-3.t); long=$(flushes rest-15.t)
+echo "  drive flushes: 3 s idle=$short, 15 s idle=$long"
+[ "$short" -gt 0 ] && [ "$long" -le $((short + 1)) ] \
+    && ok "12 more idle seconds cost no drive flush" || bad "an idle disk is flushed again and again ($short -> $long)"
 finish
