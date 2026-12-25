@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Pointer latency counters (/proc/inputdiag): how long a position change waits until the hardware cursor plane shows it,
+// and how far apart the input drivers are drained while the pointer moves.
+
+import sched.time
+import drv.hid.inevq
+
+export { note_shown, forget, note_drain, updates, shown_gap_max_us, late_updates, drain_gap_max_us }
+
+// One frame at 60 Hz.
+const FRAME_US: u64 = 16667
+// Drain gaps are only measured between drains this close to a position change; an idle pointer is polled slowly.
+const MOVING_US: u64 = 100000
+
+static mut drained_at: u64 = 0
+static mut n_updates: u64 = 0
+static mut n_late: u64 = 0
+static mut gap_max: u64 = 0
+static mut drain_max: u64 = 0
+
+fn us_since(state: u64, from: u64, now: u64) -> u64 {
+    let khz: u64 = time.khz(state)
+    if khz == 0 || now <= from {
+        return 0
+    }
+    return (now - from) * 1000 / khz
+}
+
+fn note_shown(state: u64) {
+    n_updates = n_updates + 1
+    let pending: u64 = inevq.take_stamp(state)
+    if pending == 0 {
+        return
+    }
+    let us: u64 = us_since(state, pending, time.tsc())
+    if us > gap_max {
+        gap_max = us
+    }
+    if us > FRAME_US {
+        n_late = n_late + 1
+    }
+}
+
+// No plane to show the change on (hidden by touch, software cursor): it must not count as latency later.
+fn forget(state: u64) {
+    let _dropped: u64 = inevq.take_stamp(state)
+}
+
+fn note_drain(state: u64) {
+    let now: u64 = time.tsc()
+    let moved: u64 = inevq.moved_stamp(state)
+    if drained_at != 0 && moved != 0 && us_since(state, moved, now) < MOVING_US {
+        let gap: u64 = us_since(state, drained_at, now)
+        if gap > drain_max {
+            drain_max = gap
+        }
+    }
+    drained_at = now
+}
+
+fn updates() -> u64 {
+    return n_updates
+}
+
+fn shown_gap_max_us() -> u64 {
+    return gap_max
+}
+
+fn late_updates() -> u64 {
+    return n_late
+}
+
+fn drain_gap_max_us() -> u64 {
+    return drain_max
+}

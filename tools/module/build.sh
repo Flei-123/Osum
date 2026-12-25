@@ -65,7 +65,7 @@ cp -a kernel/lib/kstate "$TMP/k/lib/kstate" || exit 1
 cp -f "$(find_kernel_file arch.fi)" "$(find_kernel_file machine.fi)" "$(find_kernel_file cpu.fi)" "$TMP/k/arch/" || exit 1
 cp -f "$(find_kernel_file gfx-off.fi)" "$TMP/k/gfx/gfx.fi" || exit 1
 mkdir -p "$TMP/k/drv/hid" "$TMP/k/fs"
-for f in ptrcfg.fi tpcfg.fi inputclass.fi; do
+for f in ptrcfg.fi tpcfg.fi inputclass.fi inevq.fi; do
     cp -f "$(find_kernel_file $f)" "$TMP/k/drv/hid/$f" || exit 1
 done
 cp -f "$(find_kernel_file fs-off.fi)" "$TMP/k/fs/fs.fi" || exit 1

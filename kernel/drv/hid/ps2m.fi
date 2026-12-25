@@ -5,6 +5,7 @@ import lib.kstate
 import lib.kstate.ksio
 import lib.modes.words_input
 import drv.hid.inputclass
+import drv.hid.inevq
 import serial
 import drv.hid.ptrcfg
 import drv.evdev.evsrc
@@ -37,14 +38,13 @@ const S_WHEEL: u64 = 0x060
 const S_PACKETS: u64 = 0x068
 const S_DROPS: u64 = 0x070
 const S_MOVES: u64 = 0x078
-const S_CHANGED: u64 = 0x080
+const S_CHANGED: u64 = inevq.AT_CHANGED
 const S_LASTBTN: u64 = 0x088
 const S_CLICKS: u64 = 0x090
 const S_IRQS: u64 = 0x098
 const S_POLLS: u64 = 0x0A0
 const S_NOPOLL: u64 = 0x0A8
 const S_SPURIOUS: u64 = 0x0B0
-const S_PRESSED: u64 = 0x0B8
 const S_HWHEEL: u64 = 0x0C0
 
 const S_HN: u64 = 0x200
@@ -157,7 +157,6 @@ fn init_inner(state: u64, w: u64, h: u64) -> bool {
     s(state, S_MOVES, 0)
     s(state, S_CHANGED, 0)
     s(state, S_CLICKS, 0)
-    s(state, S_PRESSED, 0)
     s(state, S_HN, 0)
     set_bounds(state, w, h)
     s(state, S_X, w / 2)
@@ -340,9 +339,16 @@ fn set_pos(state: u64, nx: u64, ny: u64) {
         vx = hc >> 32
         vy = hc & 0xFFFFFFFF
     }
-    s(state, S_X, vx)
-    s(state, S_Y, vy)
+    move_to(state, vx, vy)
     s(state, S_CHANGED, 1)
+}
+
+fn move_to(state: u64, x: u64, y: u64) {
+    if x != g(state, S_X) || y != g(state, S_Y) {
+        inevq.stamp_input(state)
+    }
+    s(state, S_X, x)
+    s(state, S_Y, y)
 }
 
 fn present(state: u64) -> bool {
@@ -534,16 +540,15 @@ fn apply(state: u64, rad: u64) {
             px = (hc >> 32) as i64
             py = (hc & 0xFFFFFFFF) as i64
         }
-        s(state, S_X, px as u64)
-        s(state, S_Y, py as u64)
+        move_to(state, px as u64, py as u64)
         s(state, S_CHANGED, 1)
     }
     let fresh: u64 = b0 & 7
     if fresh != g(state, S_BTN) {
         if (fresh & ~g(state, S_BTN) & 7) != 0 {
             s(state, S_CLICKS, g(state, S_CLICKS) + 1)
-            s(state, S_PRESSED, g(state, S_PRESSED) | (fresh & ~g(state, S_BTN) & 7))
         }
+        inevq.push(state, inevq.InputEvent { kind: inevq.EV_BUTTON, x: g(state, S_X), y: g(state, S_Y), arg: fresh })
         s(state, S_LASTBTN, g(state, S_BTN))
         s(state, S_BTN, fresh)
         s(state, S_CHANGED, 1)
@@ -650,7 +655,6 @@ fn reset_counters(state: u64) {
     s(state, S_DROPS, 0)
     s(state, S_MOVES, 0)
     s(state, S_CLICKS, 0)
-    s(state, S_PRESSED, 0)
     s(state, S_BTN, 0)
     s(state, S_LASTBTN, 0)
     s(state, S_IRQS, 0)

@@ -7,8 +7,9 @@ import lib.modes.words_drvstore
 import gfx.displayclass
 import bus.drvclass
 import drv.hid.inputclass
+import drv.hid.inputpump
+import drv.hid.inevq
 import ui.pixelguard
-import ui.wm.wminput
 import ui.wm.wmcursor
 import ui.wm.headsync
 import ui.wm.tiling
@@ -42,10 +43,10 @@ export {
     parse,
     stage_graphics, stage_surface, stage_hold,
     mouse_adopt, mouse_packet, mouse_irq, mouse_x, mouse_y, mouse_buttons,
-    mouse_packets, mouse_clicks, wm_poll, mouse_now, mouse_hwheel, mouse_scroll, mouse_scroll_end, mouse_set_pos, touch_hide_pointer, mouse_swipe, mouse_gest_action,
+    mouse_packets, mouse_clicks, wm_poll, mouse_hwheel, mouse_scroll, mouse_scroll_end, mouse_set_pos, touch_hide_pointer, mouse_swipe, mouse_gest_action,
     mouse_present, mouse_init, mouse_moves, mouse_id, mouse_wheel,
     disp_poll, disp_restore,
-    table_tick, beat_tick, splash_tick, stall_tick, report_crash, panikbild, panik_present,
+    table_tick, beat_tick, splash_tick, stall_tick, pointer_task, report_crash, panikbild, panik_present,
     sys_wm, sys_wig, sys_disp, sys_tile, sys_shot, sys_tipp, sys_ax, sys_float_check,
     fb_ready, fb_bytes, fb_pitch, fb_block, fb_offset, fb_user_base,
     fb_write_bytes, fb_read_bytes,
@@ -355,7 +356,6 @@ fn mouse_packet(state: u64, b0: u64, b1: u64, b2: u64, b3: u64,
 fn mouse_set_pos(state: u64, x: u64, y: u64) {
     mouse_ensure_bounds(state)
     ps2m.set_pos(state, x, y)
-    mouse_now(state)
 }
 
 // A finger is on the touch screen: the pointer is hidden until a mouse or touchpad moves.
@@ -366,19 +366,18 @@ fn touch_hide_pointer(state: u64) {
 // r804: horizontal wheel step (+1 right, -1 left) from the HID layer; the window server sees it at once.
 fn mouse_hwheel(state: u64, r: i64) {
     ps2m.hwheel_add(state, r)
-    mouse_now(state)
 }
 
 // Sub-pixel touchpad scroll (1/16 px units); bypasses ps2m/mouse.natural.
 fn mouse_scroll(state: u64, dx: i64, dy: i64) {
     tpcfg.scroll_add(state, dx, dy)
-    mouse_now(state)
+    inevq.wake_consumer(state)
 }
 
 // Touchpad scroll gesture or momentum ended.
 fn mouse_scroll_end(state: u64) {
     tpcfg.scroll_end(state)
-    mouse_now(state)
+    inevq.wake_consumer(state)
 }
 
 fn mouse_swipe(state: u64, dir: u64, n: u64) -> bool {
@@ -386,41 +385,24 @@ fn mouse_swipe(state: u64, dir: u64, n: u64) -> bool {
 }
 
 // W-TPSET2: a touchpad gesture action (lib/touchgest A_*) for the window server.
+// Window actions run in the desktop loop: the gesture may be recognised on the pointer task.
 fn mouse_gest_action(state: u64, act: u64, n: u64) -> bool {
-    return tiling.gest_action(state, act, n)
-}
-
-fn input_ops(state: u64, kind: u64) -> inputclass.InputOps {
-    if kstate.mode_on(state, words_drvstore.M_NOINCLASS) {
-        return inputclass.null_ops()
-    }
-    drvclass.hit(drvclass.CLS_INPUT)
-    return inputclass.ops_of(kind)
+    inevq.push(state, inevq.InputEvent { kind: inevq.EV_ACTION, x: 0, y: n, arg: act })
+    return true
 }
 
 fn input_poll(state: u64) {
-    var k: u64 = 1
-    while k < inputclass.KIND_COUNT {
-        let o: inputclass.InputOps = input_ops(state, k)
-        o.poll(state)
-        k = k + 1
-    }
+    inputpump.poll(state)
+    inputpump.service(state)
 }
 
 fn mouse_irq(state: u64) {
-    let o: inputclass.InputOps = input_ops(state, inputclass.KIND_PS2)
+    let o: inputclass.InputOps = inputpump.ops_for(state, inputclass.KIND_PS2)
     o.irq(state)
 }
 
 fn wm_poll(state: u64) -> bool {
     return kguihook.wm_poll(state)
-}
-
-fn mouse_now(state: u64) {
-    if ps2m.changed(state) {
-        let _c: bool = ps2m.take_change(state)
-        wminput.on_mouse(state)
-    }
 }
 
 fn disp_poll(state: u64) -> bool {
@@ -466,6 +448,10 @@ fn beat_tick(state: u64) {
 
 fn stall_tick(state: u64) {
     kguihook.stall_tick(state)
+}
+
+fn pointer_task(state: u64) {
+    kguihook.pointer_task(state)
 }
 
 fn mouse_x(state: u64) -> u64 {
@@ -595,7 +581,7 @@ fn fb_from_multiboot(state: u64) -> bool {
 }
 
 fn mouse_present(state: u64) -> bool {
-    let o: inputclass.InputOps = input_ops(state, inputclass.KIND_PS2)
+    let o: inputclass.InputOps = inputpump.ops_for(state, inputclass.KIND_PS2)
     return o.present(state)
 }
 
