@@ -298,11 +298,15 @@ fn ring_take(spins: u64) -> bool {
         }
         if o != 0 as u64 {
             let now: u64 = arch.cycles()
-            let st: u64 = __mmio_read64((&ring_stamp[0]) as u64 as *mut u64)
-            if now > st && now - st > RING_STALE {
+            let at: *mut u64 = (&ring_stamp[0]) as u64 as *mut u64
+            let st: u64 = __mmio_read64(at)
+            if st == 0 as u64 {
+                // Starts the clock for a holder that stopped between taking the lock and stamping it.
+                __atomic_swap(at, 0 as u64, now)
+            } else if now > st && now - st > RING_STALE && __atomic_swap(at, st, now) == st {
+                // The stamp is claimed first: one waiter wins, and nobody sees the new owner with an old stamp.
                 if __atomic_swap(a as *mut u64, o, me) == o {
                     ring_stolen[0] = ring_stolen[0] + 1
-                    ring_stamp[0] = now
                     return true
                 }
             }
@@ -317,8 +321,17 @@ fn ring_take(spins: u64) -> bool {
     return true
 }
 
+// The stamp dates the current holding only (0 = not written yet). Left standing, the next holder would look stale in
+// the instant before it stamps, and a waiter would take the lock from a live core.
 fn ring_give() {
-    arch.atomic_store((&ring_lock[0]) as u64, 0)
+    let me: u64 = cpu.here(arch.kdata_base()) + 1
+    let a: *mut u64 = (&ring_lock[0]) as u64 as *mut u64
+    // A holder that was taken over must not free the new owner's lock.
+    if __mmio_read64(a) != me {
+        return
+    }
+    ring_stamp[0] = 0
+    __atomic_swap(a, me, 0 as u64)
 }
 
 fn ring_out_one() {
