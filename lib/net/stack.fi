@@ -31,6 +31,7 @@ profile kernel
 // almost all of that is the eight send and eight receive buffers of
 // 64 KiB each in `tcp`.
 
+import net.bulk
 import net.wire
 import net.tcp
 import net.tcp_out
@@ -57,6 +58,10 @@ const ARP_SLOTS: usize = 16
 const UDP_SOCK: usize = 32
 const UDP_Q: usize = 4
 const UDP_MAX: usize = 1472
+// tcp.MSS_LOCAL plus the largest IP and TCP headers.
+const LOCAL_SEG: usize = 16512
+// Bounds one net_poll while two local ends keep answering each other.
+const LOCAL_BURST: usize = 256
 
 const ARP_TTL: u64 = 60000000
 const ARP_REQ_GAP: u64 = 1000000
@@ -109,6 +114,9 @@ struct Stack {
     udp_sip: [u32; 128],
     udp_sport: [u16; 128],
     udp_data: [u8; 188416],
+
+    // The segment being handed from one local end to the other.
+    local_buf: [u8; 16512],
 
     stat: [u64; 15],
     t: tcp.Tcp,
@@ -194,7 +202,7 @@ fn net_arp_learn(s: *mut Stack, ip: u32, mac: *mut u8, now: u64) {
     var i: usize = 0
     while i < ARP_SLOTS {
         if (*s).arp_used[i] == 1 && (*s).arp_ip[i] == ip {
-            wire.copy(arp_slot_mac(s, i), mac, 6)
+            bulk.copy(arp_slot_mac(s, i), mac, 6)
             (*s).arp_at[i] = now
             return
         }
@@ -218,7 +226,7 @@ fn net_arp_learn(s: *mut Stack, ip: u32, mac: *mut u8, now: u64) {
     (*s).arp_used[pick] = 1
     (*s).arp_ip[pick] = ip
     (*s).arp_at[pick] = now
-    wire.copy(arp_slot_mac(s, pick), mac, 6)
+    bulk.copy(arp_slot_mac(s, pick), mac, 6)
 }
 
 // An entry that is older than the lifetime is not answered with -- that
@@ -388,7 +396,7 @@ fn icmp_in(s: *mut Stack, h: *mut u8, now: u64) {
     let peer: u32 = wire.ip_src(h)
     wire.ip_build(out, next_id(s), wire.IP_ICMP, (*s).ip, peer, ilen)
     let o: *mut u8 = ((out as u64) + wire.IP_HDR as u64) as *mut u8
-    wire.copy(o, icmp, ilen)
+    bulk.copy(o, icmp, ilen)
     wire.st8(o, 0, wire.ICMP_ECHO_REPLY)
     wire.put16(o, 2, 0 as u16)
     wire.put16(o, 2, wire.checksum(o, ilen))
@@ -444,7 +452,7 @@ fn udp_in(s: *mut Stack, h: *mut u8, now: u64) {
     if ihl + ulen > total { bump(s, NS_UDP_BAD); return }
     if wire.udp_csum(u) != 0 as u16 {
         var acc: u64 = wire.pseudo_sum(wire.ip_src(h), wire.ip_dst(h), wire.IP_UDP, ulen)
-        acc = acc + wire.sum16(u, ulen)
+        acc = acc + bulk.sum16(u, ulen)
         if wire.fold(acc) != 0 as u16 { bump(s, NS_UDP_BAD); return }
     }
     let sock: i32 = udp_find(s, wire.udp_dport(u))
@@ -455,11 +463,7 @@ fn udp_in(s: *mut Stack, h: *mut u8, now: u64) {
     let dlen: usize = ulen - wire.UDP_HDR
     if dlen > UDP_MAX { return }
     let idx: usize = k * UDP_Q + (*s).udp_tail[k]
-    var i: usize = 0
-    while i < dlen {
-        (*s).udp_data[idx * UDP_MAX + i] = wire.ld8(u, wire.UDP_HDR + i)
-        i = i + 1
-    }
+    bulk.copy(&(*s).udp_data[idx * UDP_MAX], ((u as u64) + wire.UDP_HDR as u64) as *mut u8, dlen)
     (*s).udp_dlen[idx] = dlen
     (*s).udp_sip[idx] = wire.ip_src(h)
     (*s).udp_sport[idx] = wire.udp_sport(u)
@@ -476,11 +480,7 @@ fn udp_recv(s: *mut Stack, h: i32, dst: *mut u8, cap: usize,
     let idx: usize = k * UDP_Q + (*s).udp_head[k]
     var n: usize = (*s).udp_dlen[idx]
     if n > cap { n = cap }
-    var i: usize = 0
-    while i < n {
-        wire.st8(dst, i, (*s).udp_data[idx * UDP_MAX + i])
-        i = i + 1
-    }
+    bulk.copy(dst, &(*s).udp_data[idx * UDP_MAX], n)
     *sip = (*s).udp_sip[idx]
     *sport = (*s).udp_sport[idx]
     (*s).udp_head[k] = ((*s).udp_head[k] + 1) % UDP_Q
@@ -495,7 +495,7 @@ fn udp_send(s: *mut Stack, sport: u16, dip: u32, dport: u16,
     let out: *mut u8 = ((slot as u64) + wire.ETH_HDR as u64) as *mut u8
     wire.ip_build(out, next_id(s), wire.IP_UDP, (*s).ip, dip, wire.UDP_HDR + n)
     let u: *mut u8 = ((out as u64) + wire.IP_HDR as u64) as *mut u8
-    wire.copy(((u as u64) + wire.UDP_HDR as u64) as *mut u8, data, n)
+    bulk.copy(((u as u64) + wire.UDP_HDR as u64) as *mut u8, data, n)
     wire.udp_build(u, sport, dport, n, (*s).ip, dip)
     out_commit(s, wire.ETH_HDR + wire.IP_HDR + wire.UDP_HDR + n, dip, now)
     return true
@@ -505,20 +505,36 @@ fn udp_send(s: *mut Stack, sport: u16, dip: u32, dport: u16,
 // 5. the clock and the way out
 // ===================================================================
 
-fn net_poll(s: *mut Stack, now: u64) {
+// Sends what the TCP connections have to say. A segment for this machine goes
+// straight back in (no queue slot, frame or checksum); returns how many did.
+fn net_poll(s: *mut Stack, now: u64) -> usize {
     tcp.tcp_timers(&(*s).t, now)
+    let seg: *mut u8 = &(*s).local_buf[0]
+    var local: usize = 0
     var go: bool = true
-    while go {
-        if !out_room(s) { go = false } else {
-            let slot: *mut u8 = slot_at(s, (*s).out_tail)
-            let out: *mut u8 = ((slot as u64) + wire.ETH_HDR as u64) as *mut u8
-            var dst: u32 = 0
-            let n: usize = tcp_out.tcp_pull(&(*s).t, out, SLOT - wire.ETH_HDR, now, &dst)
-            if n == 0 { go = false } else {
-                out_commit(s, wire.ETH_HDR + n, dst, now)
-            }
+    while go && local < LOCAL_BURST && out_room(s) {
+        var dst: u32 = 0
+        let n: usize = tcp_out.tcp_pull(&(*s).t, seg, LOCAL_SEG, now, &dst)
+        if n == 0 {
+            go = false
+        } else if wire.ip_src(seg) == dst {
+            tcp.tcp_input_local(&(*s).t, seg, n, now)
+            local = local + 1
+        } else {
+            queue_segment(s, seg, n, dst, now)
         }
     }
+    return local
+}
+
+fn queue_segment(s: *mut Stack, seg: *mut u8, n: usize, dst: u32, now: u64) {
+    if n > SLOT - wire.ETH_HDR {
+        bump(s, NS_OUT_DROP)
+        return
+    }
+    let slot: *mut u8 = slot_at(s, (*s).out_tail)
+    bulk.copy(((slot as u64) + wire.ETH_HDR as u64) as *mut u8, seg, n)
+    out_commit(s, wire.ETH_HDR + n, dst, now)
 }
 
 fn arp_request(s: *mut Stack, buf: *mut u8, cap: usize, ip: u32, now: u64) -> usize {
@@ -552,7 +568,7 @@ fn net_output(s: *mut Stack, buf: *mut u8, cap: usize, now: u64) -> usize {
             continue
         }
         if (*s).out_dst[e] == 0 {
-            wire.copy(buf, slot, len)
+            bulk.copy(buf, slot, len)
             (*s).out_head = out_next(e)
             bump(s, NS_TX)
             return len
@@ -561,7 +577,7 @@ fn net_output(s: *mut Stack, buf: *mut u8, cap: usize, now: u64) -> usize {
             var bc: [u8; 6] = [0 as u8; 6]
             wire.mac_broadcast(&bc[0])
             wire.eth_build(slot, &bc[0], &(*s).mac[0], wire.ETYPE_IP4)
-            wire.copy(buf, slot, len)
+            bulk.copy(buf, slot, len)
             (*s).out_head = out_next(e)
             bump(s, NS_TX)
             return len
@@ -570,7 +586,7 @@ fn net_output(s: *mut Stack, buf: *mut u8, cap: usize, now: u64) -> usize {
         let a: i32 = net_arp_find(s, nh, now)
         if a >= 0 {
             wire.eth_build(slot, arp_slot_mac(s, a as usize), &(*s).mac[0], wire.ETYPE_IP4)
-            wire.copy(buf, slot, len)
+            bulk.copy(buf, slot, len)
             (*s).out_head = out_next(e)
             bump(s, NS_TX)
             return len

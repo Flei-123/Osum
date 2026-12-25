@@ -3,9 +3,10 @@
 import lib.kstate
 import lib.kstate.ksproc
 import arch.cpu
+import arch.pterun
 import mm.mmframe
 
-export { hold, room, drain, HOLD_CAP }
+export { hold, hold_run, room, drain, HOLD_CAP }
 
 const MAX_CPUS: u64 = ksproc.MAX_CPUS
 
@@ -44,6 +45,23 @@ fn hold(state: u64, frame: u64) -> bool {
     return true
 }
 
+// hold() for a run of page table entries at once: takes the leading entries with
+// (e & mask) == value out of the table, as far as the hold list has room.
+fn hold_run(state: u64, entries: u64, mask: u64, value: u64, addr_mask: u64, count: u64) -> u64 {
+    let me: u64 = cpu.here(state)
+    if me >= MAX_CPUS {
+        return 0
+    }
+    let n: u64 = __mmio_read64(count_cell(me) as *mut u64)
+    var limit: u64 = HOLD_CAP - n
+    if count < limit {
+        limit = count
+    }
+    let took: u64 = pterun.take_run(entries, mask, value, addr_mask, held_cell(me, n), limit)
+    __mmio_write64(count_cell(me) as *mut u64, n + took)
+    return took
+}
+
 fn drain(state: u64) {
     let me: u64 = cpu.here(state)
     if me >= MAX_CPUS {
@@ -54,11 +72,7 @@ fn drain(state: u64) {
         return
     }
     let flags: u64 = mmframe.lock(state)
-    var k: u64 = 0
-    while k < n {
-        mmframe.frame_free_inner(state, __mmio_read64(held_cell(me, k) as *mut u64))
-        k = k + 1
-    }
+    mmframe.frame_free_list_inner(state, held_cell(me, 0), n)
     __mmio_write64(count_cell(me) as *mut u64, 0)
     mmframe.unlock(state, flags)
 }

@@ -8,10 +8,23 @@ import mm.mmlock
 import mm.mmswap
 import sched.taskconst
 import sched.taskslot
+import sched.proc.cowrun
 import sched.proc.procbase
 import sched.proc.procmap
 import sched.proc.procpt
 import sched.proc.procspace
+
+// Takes the leading private pages that `e` starts and returns their number.
+fn release_private_run(state: u64, entries: u64, e: u64, count: u64) -> u64 {
+    if (e & procbase.PAGE_COW) == 0 {
+        // Private anonymous pages need nothing but their frame held.
+        return framedefer.hold_run(state, entries, procbase.PAGE_PRESENT | procbase.PAGE_SHARED | procbase.PAGE_COW, procbase.PAGE_PRESENT, procbase.ADDR_MASK, count)
+    }
+    // Copy-on-write pages another space still owns only lose one reference.
+    let dropped: u64 = cowrun.drop_run(entries, count)
+    arch.fill_words(entries, 0, dropped)
+    return dropped
+}
 
 fn release_slots(state: u64, pt: u64, from: u64, to: u64) -> u64 {
     var freed: u64 = 0
@@ -26,6 +39,15 @@ fn release_slots(state: u64, pt: u64, from: u64, to: u64) -> u64 {
             break
         }
         let e: u64 = procpt.read_entry(pt, s)
+        // Page cache pages are SHARED and go one by one: they must not pay for a run attempt.
+        if (e & (procbase.PAGE_PRESENT | procbase.PAGE_SHARED)) == procbase.PAGE_PRESENT {
+            let run: u64 = release_private_run(state, procpt.tab(pt) + s * 8, e, to - s)
+            if run != 0 {
+                freed = freed + run
+                s = s + run
+                continue
+            }
+        }
         if (e & procbase.PAGE_PRESENT) != 0 {
             procpt.write_entry(pt, s, 0)
             if (e & procbase.PAGE_SHARED) == 0 && procspace.owner_last(e) && !framedefer.hold(state, e & procbase.ADDR_MASK) {
@@ -190,124 +212,8 @@ fn tile_slots(a: u64, end: u64) -> u64 {
     return 512
 }
 
-fn all_mapped(state: u64, i: u64, base: u64, pages: u64) -> bool {
-    let end: u64 = base + pages * 4096
-    var a: u64 = base
-    while a < end {
-        let pt: u64 = procpt.pt_for(state, i, a, false)
-        let s: u64 = procpt.pt_slot(a)
-        if pt == 0 || s >= 512 {
-            return false
-        }
-        let last: u64 = tile_slots(a, end)
-        var k: u64 = s
-        while k < last {
-            if (procpt.read_entry(pt, k) & (procbase.PAGE_PRESENT | procbase.PAGE_LAZY)) == 0 {
-                return false
-            }
-            k = k + 1
-        }
-        a = ((a >> 21) + 1) << 21
-    }
-    return true
-}
-
-fn protect_run(state: u64, i: u64, base: u64, pages: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
-    let end: u64 = base + pages * 4096
-    var a: u64 = base
-    while a < end {
-        let pt: u64 = procpt.pt_for(state, i, a, false)
-        let s: u64 = procpt.pt_slot(a)
-        if pt == 0 || s >= 512 {
-            return 1
-        }
-        let r: u64 = protect_tile(state, i, pt, s, tile_slots(a, end), readable, writable, runnable)
-        if r != 0 {
-            return r
-        }
-        a = ((a >> 21) + 1) << 21
-    }
-    return 0
-}
-
-fn protect_tile(state: u64, i: u64, pt: u64, from: u64, to: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
-    mmlock.demand_lock(state)
-    var r: u64 = 0
-    var k: u64 = from
-    while k < to && r == 0 {
-        r = procspace.protect_entry(state, i, pt, k, readable, writable, runnable)
-        k = k + 1
-    }
-    mmlock.demand_unlock(state)
-    return r
-}
-
 fn tile_next(a: u64) -> u64 {
     return ((a >> 21) + 1) << 21
-}
-
-fn commit_tile(state: u64, i: u64, pt: u64, from: u64, to: u64, in_window: bool, wanted: bool, bits: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
-    // Hold demand_lock per PT tile so concurrent page faults on sibling threads
-    // cannot observe half-updated PTEs while mprotect commits or re-guards a reservation.
-    mmlock.demand_lock(state)
-    var r: u64 = 0
-    var k: u64 = from
-    while k < to && r == 0 {
-        let e: u64 = procpt.read_entry(pt, k)
-        if e == 0 {
-            let run: u64 = arch.zero_run(procpt.tab(pt) + k * 8, to - k)
-            if wanted {
-                if !in_window {
-                    r = 1
-                } else {
-                    arch.fill_words(procpt.tab(pt) + k * 8, bits, run)
-                }
-            }
-            k = k + run
-            continue
-        }
-        if (e & (procbase.PAGE_PRESENT | procbase.PAGE_LAZY)) == 0 && !procmap.is_swap_entry(e) {
-            r = 1
-        } else {
-            r = procspace.protect_entry(state, i, pt, k, readable, writable, runnable)
-            k = k + 1
-        }
-    }
-    mmlock.demand_unlock(state)
-    return r
-}
-
-fn commit_run(state: u64, i: u64, base: u64, pages: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
-    let end: u64 = base + pages * 4096
-    let wanted: bool = readable || writable || runnable
-    let bits: u64 = procmap.lazy_bits(readable, writable, runnable)
-    var a: u64 = base
-    while a < end {
-        let in_window: bool = procmap.lazy_window(a)
-        var pt: u64 = 0
-        if procpt.pt_slot(a) < 512 {
-            pt = procpt.pt_for(state, i, a, false)
-        }
-        if pt == 0 {
-            if !wanted {
-                a = tile_next(a)
-                continue
-            }
-            if !in_window {
-                return 1
-            }
-            pt = procpt.pt_for(state, i, a, true)
-            if pt == 0 {
-                return 1
-            }
-        }
-        let r: u64 = commit_tile(state, i, pt, procpt.pt_slot(a), tile_slots(a, end), in_window, wanted, bits, readable, writable, runnable)
-        if r != 0 {
-            return r
-        }
-        a = tile_next(a)
-    }
-    return 0
 }
 
 // Holding demand_lock across the tile keeps fork from turning a page into a shared one between the check and the zeroing

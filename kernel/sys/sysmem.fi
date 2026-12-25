@@ -20,6 +20,7 @@ import sched.proc.procbase
 import sched.proc.proccopy
 import sched.proc.procfault
 import sched.proc.procmap
+import sched.proc.procprotect
 import sched.proc.procrange
 import sched.proc.procspace
 import sched.proc.procswap
@@ -420,7 +421,7 @@ fn map_anon(state: u64, me: u64, addr: u64, len: u64, prot: u64, flags: u64) -> 
 
 // The rights of a range of mapped pages; 0 = done. One flush at the end.
 fn set_range_prot(state: u64, me: u64, base: u64, pages: u64, prot: u64) -> u64 {
-    let r: u64 = procrange.protect_run(state, me, base, pages, (prot & PROT_READ) != 0, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0)
+    let r: u64 = procprotect.protect_run(state, me, base, pages, (prot & PROT_READ) != 0, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0)
     procspace.tlb_flush_shared(state, me, tlbstat.SITE_PROTECT_RANGE)
     return r
 }
@@ -1444,7 +1445,7 @@ fn clear_child_tid(state: u64, me: u64) {
 }
 
 fn res_protect(state: u64, me: u64, addr: u64, pages: u64, prot: u64) -> u64 {
-    let r: u64 = procrange.commit_run(state, me, addr, pages, (prot & PROT_READ) != 0, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0)
+    let r: u64 = procprotect.commit_run(state, me, addr, pages, (prot & PROT_READ) != 0, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0)
     procspace.tlb_flush_shared(state, me, tlbstat.SITE_PROTECT_RESERVED)
     if r == 2 {
         return sysuser.neg(errno.E_ACCES)
@@ -1482,9 +1483,8 @@ fn do_mprotect(state: u64, me: u64, addr: u64, len: u64, prot: u64) -> u64 {
         }
         return res_protect(state, me, addr, pages, prot)
     }
-    if !procrange.all_mapped(state, me, addr, pages) {
-        return sysuser.neg(errno.E_NOMEM)
-    }
+    // No walk for holes first: the protect pass stops at one with ENOMEM, having
+    // applied the pages before it, which is also what Linux does.
     let r: u64 = set_range_prot(state, me, addr, pages, prot)
     if r == 2 {
         return sysuser.neg(errno.E_ACCES)
@@ -1618,7 +1618,7 @@ fn do_madvise(state: u64, me: u64, addr: u64, len: u64, advice: u64) -> u64 {
     let pages: u64 = sysfd.page_up(len) / sysconst.PAGE
     // A reservation is a mapping even where no page is committed yet (Linux: advice on PROT_NONE memory succeeds).
     let reserved: bool = addr >= RES_BASE && res_covers(state, mem_owner(state, me), addr, pages * sysconst.PAGE)
-    if !reserved && !procrange.all_mapped(state, me, addr, pages) {
+    if !reserved && !procprotect.all_mapped(state, me, addr, pages) {
         return sysuser.neg(errno.E_NOMEM)
     }
     if advice == 4 {

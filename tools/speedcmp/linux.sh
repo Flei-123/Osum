@@ -23,6 +23,9 @@ cat > "$W/speedinit" <<'INIT'
 mount -t proc proc /proc
 [ -e /dev/zero ] || mount -t devtmpfs dev /dev
 echo 1 > /proc/sys/kernel/sysrq
+# A bare init leaves lo down; the TCP tests need it.
+ip link set lo up
+
 /usr/bin/speedbench
 echo o > /proc/sysrq-trigger
 INIT
