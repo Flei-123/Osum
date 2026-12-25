@@ -2,6 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
+python3 tools/lib/termlegacy_test.py || exit 1
 export DESIGNBUILD="$TMPD/build"
 : > "$TMPD/flag"
 EH_MKFS_EXTRA="/proc/" bash tools/design/eh6.sh "$TMPD/run" res=1280x800 accel=kvm tafel=nein moreprogs=term "extra=vfs lang=en pixelguard=all" "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/procread/script.txt > "$TMPD/run.log" 2>&1

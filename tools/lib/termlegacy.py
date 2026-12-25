@@ -16,11 +16,11 @@ def flush(out, rows):
     rows.clear()
 
 
-def convert(raw):
+def witness(lines):
     out = []
     rows = []
     size = (b"0", b"0")
-    for line in raw.splitlines():
+    for line in lines:
         match = ROW.search(line)
         if match:
             out.append(line)
@@ -36,7 +36,31 @@ def convert(raw):
         if match:
             out.append(b"wm: termwin win=0 tty=0 focus=1 cols=%s rows=%s x=0 y=0 ccx=%s ccy=%s" % (size + match.groups()))
     flush(out, rows)
-    return b"\n".join(out) + b"\n"
+    return out
+
+
+def witnessable(raw, lines):
+    """Number of leading lines that get witness lines: all, unless the log ends inside the last dump."""
+    # Gates quit the guest while the terminal keeps dumping, so the log may end mid-line or mid-dump. Such a dump
+    # would look like lost rows.
+    whole = len(lines) if raw.endswith(b"\n") else len(lines) - 1
+    cursor = None
+    wanted = missing = 0
+    for index, line in enumerate(lines[:whole]):
+        size = SIZE.search(line)
+        if size:
+            wanted = int(size.group(2))
+        elif CURSOR.search(line):
+            cursor, missing = index, wanted
+        elif ROW.search(line):
+            missing -= 1
+    return cursor if cursor is not None and missing > 0 else len(lines)
+
+
+def convert(raw):
+    lines = raw.splitlines()
+    cut = witnessable(raw, lines)
+    return b"\n".join(witness(lines[:cut]) + lines[cut:]) + b"\n"
 
 
 def main(path):
@@ -46,4 +70,5 @@ def main(path):
         handle.write(convert(raw))
 
 
-main(sys.argv[1])
+if __name__ == "__main__":
+    main(sys.argv[1])
