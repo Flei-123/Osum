@@ -11,7 +11,7 @@ import mm.mmframe
 import sync.atomic
 import sync.tlbserve
 
-export { init, share, commit, grow_table, release_region, frames_used }
+export { init, share, commit, grow_table, release_region, frames_used, directory, lock, unlock }
 
 const PTE_P_W: u64 = 3
 const PTE_NX: u64 = 0x8000000000000000
@@ -67,9 +67,14 @@ fn share(kpml4: u64, pml4: u64) {
     entry_write(pml4, kswin.PML4_SLOT, entry_read(kpml4, kswin.PML4_SLOT))
 }
 
-fn page_in(state: u64, va: u64) -> bool {
+// Page directory of a window address, created when missing; 0 = no memory. The caller holds `lock`.
+fn directory(state: u64, va: u64) -> u64 {
     let pdpt: u64 = entry_read(root, kswin.PML4_SLOT) & PTE_ADDR
-    let pd: u64 = level(state, pdpt, (va >> 30) & 511)
+    return level(state, pdpt, (va >> 30) & 511)
+}
+
+fn page_in(state: u64, va: u64) -> bool {
+    let pd: u64 = directory(state, va)
     if pd == 0 {
         return false
     }
@@ -104,17 +109,28 @@ fn irq_back(flags: u64) {
     }
 }
 
-// Make [from, from + len) usable. Idempotent; pages already there keep their contents. false = no memory.
-fn commit(state: u64, from: u64, len: u64) -> bool {
-    if len == 0 {
-        return true
-    }
+// Returns the interrupt flags for `unlock`.
+fn lock(state: u64) -> u64 {
     let flags: u64 = irq_off()
     // Interrupts are off and a holder may wait for a shootdown answer, so the spin serves them.
     while atomic.cas((&lock_word[0]) as u64, 0, 1) != 0 {
         tlbserve.serve(state)
         atomic.pause()
     }
+    return flags
+}
+
+fn unlock(flags: u64) {
+    atomic.store((&lock_word[0]) as u64, 0)
+    irq_back(flags)
+}
+
+// Make [from, from + len) usable. Idempotent; pages already there keep their contents. false = no memory.
+fn commit(state: u64, from: u64, len: u64) -> bool {
+    if len == 0 {
+        return true
+    }
+    let flags: u64 = lock(state)
     var va: u64 = from & ~4095
     let end: u64 = from + len
     var ok: bool = true
@@ -122,8 +138,7 @@ fn commit(state: u64, from: u64, len: u64) -> bool {
         ok = page_in(state, va)
         va = va + 4096
     }
-    atomic.store((&lock_word[0]) as u64, 0)
-    irq_back(flags)
+    unlock(flags)
     return ok
 }
 

@@ -82,7 +82,7 @@ NEG="past=0 big=0 other=0 zero=0 wrap=0 cross=0"
 MAP_OK="map=1 span=1 same=1 dispi=1 $NEG"
 MAP_MM="map=1 span=1 same=1 dispi=0 $NEG"
 MAP_NO="map=0 span=0 same=0 dispi=0 $NEG"
-FR_OK="fr=1 low=1 zero=1 rw=1 over=0 nul=0 badfr=1 badn=1 free=0 twice=1 full=8 big=1 max=1"
+FR_OK="fr=1 low=1 zero=1 rw=1 over=0 nul=0 badfr=1 badn=1 free=0 twice=1 full=256 big=1 max=1"
 FR_NO="fr=0 low=0 zero=0 rw=0 over=0 nul=0 badfr=1 badn=1 free=1 twice=1 full=0 big=0 max=0"
 check() {
     local v=$1 cfg=$2 bar=$3 map=$4 fr=$5 held=$6 f="$D/$1.klar"

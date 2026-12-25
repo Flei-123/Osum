@@ -4,6 +4,7 @@
  * a drm_device on the unmodified Linux DRM core whose GEM objects live in buffers of the kernel's generic GPU core
  * (osum/drmgem.h), registered as that core's backend. The jobs are executed by engine.c.
  */
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
@@ -21,6 +22,12 @@
 #define RING_BYTES 4096UL
 #define QEMU_VENDOR 0x1b36
 #define PCI_TESTDEV_DEVICE 0x0005
+/* ivshmem-plain: the QEMU device whose large BAR is real memory, so it can stand in for a graphics aperture. */
+#define IVSHMEM_VENDOR 0x1af4
+#define IVSHMEM_DEVICE 0x1110
+#define APERTURE_BAR 2
+#define APERTURE_HEAD 0x4845414dU
+#define APERTURE_TAIL 0x5441494cU
 
 static void fakegc_bo_free(struct drm_gem_object *obj)
 {
@@ -116,6 +123,25 @@ static int core_init(struct fakegc *gc)
 	return (int)PTR_ERR(gc->ring);
 }
 
+/* A graphics aperture is one large BAR (256 MiB on the Kaby Lake HP) that i915 maps in one piece: both ends must be reachable. */
+static void aperture_check(struct pci_dev *pdev)
+{
+	resource_size_t size = pci_resource_len(pdev, APERTURE_BAR);
+	u8 __iomem *map;
+
+	if (!size)
+		return;
+	map = ioremap_wc(pci_resource_start(pdev, APERTURE_BAR), size);
+	if (!map) {
+		_printk("lkpi: gc aperture %llu MiB refused\n", (u64)size >> 20);
+		return;
+	}
+	writel(APERTURE_HEAD, map);
+	writel(APERTURE_TAIL, map + size - sizeof(u32));
+	_printk("lkpi: gc aperture %llu MiB %s\n", (u64)size >> 20,
+		readl(map) == APERTURE_HEAD && readl(map + size - sizeof(u32)) == APERTURE_TAIL ? "ok" : "broken");
+}
+
 static void report(struct fakegc *gc, struct pci_dev *pdev)
 {
 	struct lkpi_gem *ring = lkpi_drm_gem_core(gc->ring);
@@ -147,6 +173,7 @@ static int fakegc_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (rc)
 		goto fail_dev;
 	pci_set_drvdata(pdev, gc);
+	aperture_check(pdev);
 	report(gc, pdev);
 	fakegc_drm_check(gc);
 	fakegc_vblank_check(&pdev->dev);
@@ -172,6 +199,7 @@ static void fakegc_remove(struct pci_dev *pdev)
 
 static const struct pci_device_id fakegc_ids[] = {
 	{ PCI_DEVICE(QEMU_VENDOR, PCI_TESTDEV_DEVICE) },
+	{ PCI_DEVICE(IVSHMEM_VENDOR, IVSHMEM_DEVICE) },
 	{ 0 },
 };
 

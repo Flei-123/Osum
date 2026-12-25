@@ -9,12 +9,11 @@ import bus.pci
 import libc.regio
 import arch.x86_64.pdmirror
 import arch.x86_64.irqshare
-import arch.x86_64.pat
 
 export {
     present, init, active, hz, id,
-    eoi, timer_start, timer_rate, timer_fast, timer_ns, timer_ns_sooner, timer_stop, map_device, shared_view, device_mapped, map_range, map_range_attr, window_claim, window_point, window_slots, lapic_phys,
-    tsc_from_pm, win_pde, pde_at, pde_cache_bits,
+    eoi, timer_start, timer_rate, timer_fast, timer_ns, timer_ns_sooner, timer_stop, map_device, shared_view, device_mapped, map_range, window_claim, window_point, window_slots, lapic_phys,
+    tsc_from_pm, win_pde, pde_at,
     route, mask_gsi, ioapic_entries, gsi_entry, pic_off,
     timer_running, timer_diag, pit_route, nosrc, cpuid_max, c15_eax, c15_ebx, c15_ecx, c16_eax,
     S_CLK, S_HPET, S_PMPORT, S_PMBITS, S_NOSRC,
@@ -75,7 +74,6 @@ const PAGE_WRITE: u64 = 2
 const PAGE_PWT: u64 = 8
 const PAGE_PCD: u64 = 16
 const PAGE_HUGE: u64 = 0x80
-const PAT_HUGE_BIT: u64 = 0x1000
 const ADDR_MASK: u64 = 0x000FFFFFFFFFF000
 const WINDOW_BASE: u64 = 0xC0000000
 
@@ -113,11 +111,7 @@ fn kernel_pd(state: u64) -> u64 {
 }
 
 fn window_install(state: u64, pd: u64, i: u64, block: u64) {
-    window_install_bits(state, pd, i, block, PAGE_PCD | PAGE_PWT)
-}
-
-fn window_install_bits(state: u64, pd: u64, i: u64, block: u64, cache_bits: u64) {
-    let entry: u64 = block | PAGE_PRESENT | PAGE_WRITE | PAGE_HUGE | cache_bits
+    let entry: u64 = block | PAGE_PRESENT | PAGE_WRITE | PAGE_HUGE | PAGE_PCD | PAGE_PWT
     __mmio_write64((pd + (WIN_FIRST + i) * 8) as *mut u64, entry)
     pdmirror.mirror(state, WIN_FIRST + i, entry)
     let c: u64 = asm("mov rax, cr3", out("rax"))
@@ -172,20 +166,6 @@ fn shared_view(state: u64, phys: u64) -> u64 {
 }
 
 fn map_range(state: u64, phys: u64, size: u64) -> u64 {
-    return map_range_attr(state, phys, size, pat.ATTR_UC)
-}
-
-// Slot mark = block + 1 + tag. The tag keeps windows of different cache types apart (one block mapped twice
-// with different types is undefined on x86). UC has tag 0 so the marks of map_device/held_slot stay valid;
-// every other tag is the cache bits + 2 (nonzero, below the 2 MiB block alignment).
-fn attr_tag(cache_bits: u64) -> u64 {
-    if cache_bits == (PAGE_PCD | PAGE_PWT) {
-        return 0
-    }
-    return cache_bits + 2
-}
-
-fn map_range_attr(state: u64, phys: u64, size: u64, attr: u64) -> u64 {
     if size == 0 || phys +% size < phys {
         return 0
     }
@@ -199,15 +179,13 @@ fn map_range_attr(state: u64, phys: u64, size: u64, attr: u64) -> u64 {
     if pd == 0 {
         return 0
     }
-    let cache_bits: u64 = pat.huge_bits(state, attr)
-    let tag: u64 = attr_tag(cache_bits)
     var start: u64 = 0
     while start + count <= WIN_SLOTS {
         var fits: bool = true
         var k: u64 = 0
         while k < count {
             let mark: u64 = kstate.get(state, WIN_LIST + (start + k) * 8)
-            if mark != 0 && mark != first + k * HUGE_SIZE + 1 + tag {
+            if mark != 0 && mark != first + k * HUGE_SIZE + 1 {
                 fits = false
                 k = count
             } else {
@@ -219,8 +197,8 @@ fn map_range_attr(state: u64, phys: u64, size: u64, attr: u64) -> u64 {
             while j < count {
                 let at: u64 = WIN_LIST + (start + j) * 8
                 if kstate.get(state, at) == 0 {
-                    window_install_bits(state, pd, start + j, first + j * HUGE_SIZE, cache_bits)
-                    kstate.set(state, at, first + j * HUGE_SIZE + 1 + tag)
+                    window_install(state, pd, start + j, first + j * HUGE_SIZE)
+                    kstate.set(state, at, first + j * HUGE_SIZE + 1)
                 }
                 j = j + 1
             }
@@ -277,19 +255,6 @@ fn win_pde(state: u64, i: u64) -> u64 {
         return 0
     }
     return __mmio_read64((pd + (WIN_FIRST + i) * 8) as *mut u64) & 0xFFF
-}
-
-// Cache bits (PWT, PCD and the 2 MiB PAT bit 12) of the window entry that maps virt.
-fn pde_cache_bits(state: u64, virt: u64) -> u64 {
-    if virt < WIN_VIRT {
-        return 0
-    }
-    let i: u64 = (virt - WIN_VIRT) / HUGE_SIZE
-    let pd: u64 = kernel_pd(state)
-    if i >= WIN_SLOTS || pd == 0 {
-        return 0
-    }
-    return __mmio_read64((pd + (WIN_FIRST + i) * 8) as *mut u64) & (PAGE_PWT | PAGE_PCD | PAT_HUGE_BIT)
 }
 
 fn pde_at(state: u64, virt: u64) -> u64 {
