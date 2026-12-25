@@ -19,11 +19,11 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-zahl() { # name wert op soll
-    local name=$1 wert=$2 op=$3 soll=$4
-    if [ -z "$wert" ]; then bad "$name: no number (wanted $op $want)"; return; fi
-    if [ "$wert" -"$op" "$soll" ] 2>/dev/null; then ok "$name: $wert"
-    else bad "$name: $val, wanted $op $want"; fi
+zahl() { # name value op want
+    local name=$1 value=$2 op=$3 want=$4
+    if [ -z "$value" ]; then bad "$name: no number (wanted $op $want)"; return; fi
+    if [ "$value" -"$op" "$want" ] 2>/dev/null; then ok "$name: $value"
+    else bad "$name: $value, wanted $op $want"; fi
 }
 
 echo "== 1. at the source: who fetches the stage, and from where =="

@@ -260,7 +260,7 @@ foto() {
 # glyphs <name> <window title> <text> [allowed]
 #
 glyphen() {
-    local name=$1 titel=$2 text=$3 erlaubt=${4:-0}
+    local name=$1 titel=$2 text=$3 allowed=${4:-0}
     local d="$TMPD/$name" aus rc kopf n
     aus=$(OSUM_ROOT="$ROOT" python3 tools/look/umlaut.py \
               "$d/serial.txt" "$d/desktop.ppm" "$titel" "$text" 0 --ink \
@@ -272,7 +272,7 @@ glyphen() {
         return
     fi
     n=$(printf '%s' "$kopf" | sed -n 's/.* \([0-9]*\) wrong.*/\1/p')
-    if [ -n "$n" ] && [ "$n" -le "$erlaubt" ] \
+    if [ -n "$n" ] && [ "$n" -le "$allowed" ] \
        && ! printf '%s' "$aus" | grep -q 'EMPTY'; then
         ok "$kopf (allowed are $allowed)"
     else
