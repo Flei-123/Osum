@@ -13,7 +13,8 @@
 # and in the sources: a colour token is never painted as a pixel (black magnifier and plus), the folder labels
 # are read in one place only, a pointer change never spoils a blur cache.
 # The drive name needs a machine with mounts: tools/explorer3/run.sh.
-# KEEP=<dir> keeps the screenshots; MODE=light takes them light.
+# KEEP=<dir> keeps the screenshots; MODE=light takes them light; THEME_EXTRA=transparency=off shows the
+# opaque fallback (same claims: nothing may turn black).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -76,7 +77,7 @@ foto 03-details
 DREH
 # 1920x1080 on a 13 inch panel is what makes the machine pick 150 % (`uiscale=` only takes whole factors).
 edid=$(python3 -I tools/fracscale/edid.py 293 165)
-EH_APPS_EXTRA="$home_files" bash tools/design/eh6.sh "$OUT/lauf" res=1920x1080 mode="${MODE:-dark}" lang=de halt=400 tafel=nein \
+EH_APPS_EXTRA="$home_files" bash tools/design/eh6.sh "$OUT/lauf" res=1920x1080 mode="${MODE:-dark}" themeextra="${THEME_EXTRA:-}" lang=de halt=400 tafel=nein \
     xfile=/etc/wallpaper=assets/wallpapers/lake.jpg xfile=/var/recent/explorer-files.list="$OUT/home/recent.list" \
     extra="edid=$edid nostart wigapp=/bin/explorer" drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
