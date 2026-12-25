@@ -34,7 +34,7 @@ export {
     devctx, inctx, in_control, in_slot, in_ep, dev_slot_ctx, dev_ep_ctx,
     drain_overlaps, ep_last_ptrs, ep_enq,
     ep_open, ep_find, ep_ring, ep_seq, ep_code, ep_resid, ep_reset_ring,
-    control, bulk, int_queue, doorbell, dcbaa_set, set_wait_ms,
+    control, bulk, bulk_within, BULK_TIMEOUT, int_queue, doorbell, dcbaa_set, set_wait_ms,
     // r813: isochronous transfers
     isoc_open, isoc_fill_ctx, isoc_lencell, isoc_flush, LEN_DONE, LEN_ERR, isoc_queue, isoc_pending, isoc_stat, isoc_registered,
     I_MPS, I_ESIT, ISO_QUEUED, ISO_EVENTS, ISO_BYTES, ISO_UNDER, ISO_MISSED, ISO_ERR, ISO_CC, isoc_note_config,
@@ -1519,11 +1519,15 @@ fn set_wait_ms(ms: u64) -> u64 {
 }
 
 fn wait_ep(state: u64, i: u64, want: u64) -> bool {
+    return wait_ep_ms(state, i, want, wait_ms)
+}
+
+fn wait_ep_ms(state: u64, i: u64, want: u64, ms: u64) -> bool {
     if ctl_dead[usbwin.kcur() as usize] != 0 {
         return false
     }
     let hz: u64 = apic.tsc_hz(state)
-    let budget: u64 = hz / 1000 * wait_ms
+    let budget: u64 = hz / 1000 * ms
     let t0: u64 = apic.tsc()
     var spin: u64 = 0
     var waiting: bool = true
@@ -1636,7 +1640,13 @@ fn control_run(state: u64, slot: u64, bmreq: u64, brequest: u64, wvalue: u64,
     return moved as i64
 }
 
+const BULK_TIMEOUT: i64 = -2
+
 fn bulk(state: u64, slot: u64, dci: u64, dst: u64, len: u64) -> i64 {
+    return bulk_within(state, slot, dci, dst, len, wait_ms)
+}
+
+fn bulk_within(state: u64, slot: u64, dci: u64, dst: u64, len: u64, ms: u64) -> i64 {
     let i: u64 = ep_find(state, slot, dci)
     if i >= MAX_EP {
         return 0 - 1
@@ -1645,8 +1655,8 @@ fn bulk(state: u64, slot: u64, dci: u64, dst: u64, len: u64) -> i64 {
     ring_push(state, i, dst, len & 0x1FFFF,
         (T_NORMAL << 10) | (1 << 5) | (1 << 2))
     doorbell(state, slot, dci)
-    if !wait_ep(state, i, seq0 + 1) {
-        return 0 - 2
+    if !wait_ep_ms(state, i, seq0 + 1, ms) {
+        return BULK_TIMEOUT
     }
     let code: u64 = eg(state, i, E_CODE)
     if code != CC_SUCCESS && code != CC_SHORT {
