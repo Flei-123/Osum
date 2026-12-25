@@ -5,6 +5,7 @@ import lib.kstate
 import lib.ksymtab
 import lib.procw
 import sched.time
+import serial
 
 export { sample, sub_note, render }
 
@@ -54,10 +55,11 @@ static mut s_slow: [u8; 10] = "slow sub=\0"
 static mut s_ms: [u8; 5] = " ms=\0"
 static mut s_samples: [u8; 10] = " samples=\0"
 static mut s_at: [u8; 9] = " at_rip=\0"
+static mut s_log: [u8; 8] = "kprof: \0"
 
 // A section this long is a visible freeze: keep where the timer samples of exactly that stretch landed, so one stall
-// is explained by itself instead of drowning in the all-time histogram. Updated without a lock from every core's
-// timer: a lost count is acceptable in a diagnostic.
+// is explained by itself instead of drowning in the all-time histogram. Samples come from core 0's timer, the core the
+// desktop loop (task 0) is bound to, and are read without a lock: a lost count is acceptable in a diagnostic.
 const SLOW_MS: u64 = 200
 const SLOW_KEEP: u64 = 6
 const SEEN_SLOTS: u64 = 8
@@ -107,6 +109,19 @@ fn keep_slow(k: u64, cycles: u64) {
     slow_pid[at] = seen_pid[best as usize]
     slow_hits[at] = seen_n[best as usize]
     slow_count = slow_count + 1
+    log_slow(at)
+}
+
+// Also on the serial line: the device log keeps it even if nobody reads /proc before the next reboot.
+fn log_slow(at: usize) {
+    serial.puts((&s_log[0]) as u64)
+    serial.puts((&s_slow[0]) as u64)
+    serial.dec(slow_sub[at])
+    serial.puts((&s_ms[0]) as u64)
+    serial.dec(slow_cycles[at] * SLOW_MS / slow_after)
+    serial.puts((&s_at[0]) as u64)
+    serial.hex(slow_rip[at])
+    serial.nl()
 }
 
 fn seen_reset() {
