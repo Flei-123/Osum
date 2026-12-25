@@ -10,9 +10,9 @@ fail=0
 # 1.2 s minus the 0.3 s repeat delay at 30 repeats/s and 2 % each = about 54 %; a card polled every 200 ms draws 6 times.
 HOLD_MIN_DROP=40
 HOLD_MIN_DRAWS=15
-# The swipe of ec_pad.py `volswipe` is 7 steps down and about 12 back up, 2 % each; a one-shot swipe changed 2 %.
-SWIPE_MIN_FALL=10
-SWIPE_MIN_RISE=14
+# The swipe of ec_pad.py `volswipe` is about 16 steps down and 11 back up, 2 % each, and ends below 100 % so nothing clamps; a one-shot swipe changed 2 %.
+SWIPE_MIN_FALL=24
+SWIPE_MIN_RISE=16
 ok() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 no() { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 eq() { [ "$2" = "$3" ] && ok "$1: $3" || no "$1: got '$3' want '$2'"; }
@@ -56,7 +56,14 @@ run_case() {
 
 run_swipe_case() {
     local out="$D/swipe" sock="$D/ec.sock" i=0
-    printf 'warteauf '"'"'launcher: ready'"'"' || 90\nwarte 12\ntaste esc\nwarte 12\n' > "$D/swipe.txt"
+    # The Escape starts the swipe. The guest reads the emulated UART slowly, so wait for the turn, not for a fixed time.
+    cat > "$D/swipe.txt" <<'SCRIPT'
+warteauf 'launcher: ready' || 90
+warte 12
+taste esc
+warteauf 'tbmedia: key=337' || 90
+warte 20
+SCRIPT
     printf 'gestures=true\n' > "$D/mouse.conf"
     printf 'swipe3=3\n' > "$D/touchpad.conf"
     mkdir -p "$out"
