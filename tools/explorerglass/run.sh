@@ -9,6 +9,7 @@
 #  2. tab and address bar say "Start" on the start page and "Dokumente" in the folder (translated, and they follow)
 #  3. Ctrl+L leads from the start page into a folder (shortcuts were bound to the list view, the path entry kept the start page)
 #  4. the window does not reach under the taskbar
+#  5. the panes of the folder view are glass, not black boxes (a literal colour 0 is opaque black)
 # and in the sources: a colour token is never painted as a pixel (black magnifier and plus), the folder labels
 # are read in one place only, a pointer change never spoils a blur cache.
 # The drive name needs a machine with mounts: tools/explorer3/run.sh.
@@ -32,6 +33,9 @@ hits=$(grep -rlE '"explorer\.place\.(docs|pics|downloads|desktop|music|videos)' 
 hits=$(grep -nE 'wmbase\.damage\(' kernel/ui/wm/wmcursor.fi)
 [ -z "$hits" ] && ok "pointer damage leaves the blur caches alone" || bad "pointer damage spoils blur caches: $hits"
 
+hits=$(grep -rnE 'style_set_(bg|fg)\(style\.style_new\(\), 0\)' --include=*.fi kernel lib)
+[ -z "$hits" ] && ok "no style takes the literal colour 0 for 'nothing'" || bad "literal colour 0 in a style: $hits"
+
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "EXPLORERGLASS: machine part skipped, no qemu"; [ "$fail" -eq 0 ]; exit; }
 
 # The folder the machine navigates to and photographs: the test image has no home folders of its own.
@@ -43,8 +47,10 @@ home_files="$home_files /users/tester/Documents/Liste.csv=$OUT/home/note.txt@064
 
 # The image boots with a German layout while `tippe` sends US keys: `/` is Shift+7 there.
 cat > "$OUT/dreh.txt" <<'DREH'
-warteauf explorer: shown tab=Start || 300
-warte 8
+warteauf explorer: ready || 300
+# the first frames with wallpaper and blur take seconds on a loaded host
+warteauf desktop: image || 120
+warte 12
 foto 01-start
 taste ctrl-l
 warte 2
@@ -80,6 +86,15 @@ hat "$S" 'explorer: shown tab=Start crumbs=Start' "tab and address bar both say 
 
 echo "== documents =="
 hat "$S" 'explorer: shown tab=Dokumente crumbs=.*Zuhause/Dokumente' "tab and address bar follow into the folder, translated"
+
+echo "== panes =="
+# one empty spot of the side pane and one of the file list, at this fixed window place and size
+python3 -I -c '
+import sys
+from PIL import Image
+shot = Image.open(sys.argv[1]).convert("RGB")
+sys.exit(any(shot.getpixel(spot) == (0, 0, 0) for spot in ((300, 700), (700, 700))))
+' "$OUT/lauf/02-documents.ppm" && ok "side pane and file list are not black boxes" || bad "a pane is painted black (see 02-documents.ppm)"
 
 echo "== details =="
 hat "$S" 'explorer: preview txt ' "the Details toggle opens the pane with the text excerpt"
