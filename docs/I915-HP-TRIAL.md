@@ -25,6 +25,7 @@ buffer, not the panel.
 | check | command on the HP | expected |
 |---|---|---|
 | build with this work | `/bin/cat /etc/osversion` | a build made from main after this document landed (older ones refuse the manifest key `bind`: safe) |
+| kernel recovers faults on flow stacks | `/bin/cat /etc/osversion` | a build from a main that has `modguard.unwindable`. The module runs deferred work on stacks inside its image; an older kernel (build 9440 included) stops with EXCEPTION on a fault there instead of failing the call |
 | bridge dev mode | `/apps/jarvisd.osp/bin/jarvisctl dev` | `Dev mode: ACTIVE` or `enabled`. Release permissions cannot run `t_i915`, write `/etc` or `/lib/firmware`. Dev mode comes with a `HP_DEV=1 tools/ota/republish-hp.sh` build (publishing is the manager's step) |
 | watchdog | `/bin/cat /proc/watchdog` | `state armed` |
 | hang detector | `/bin/cat /proc/cmdline` | no `nonmi`, no `nminoreset` (klog has `hang: on hard=`) |
