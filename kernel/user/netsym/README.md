@@ -8,5 +8,5 @@ Network status symbols (and the fUi status-symbol entry) shared by the tray, the
 - `wifisym.fi` -- the Wi-Fi fan through `statussym`.
 - `lansym.fi` -- the wired states (online plain; offline, no internet, blocked with the warning badge) through `statussym`.
 
-Callers: `taskbar/paint/tbpnet.fi`, `taskbar/paint/tbpglyph.fi`, `lockstatus.fi`, `settings/setwifilist.fi`, `traypop.fi`, `signin.fi`.
+Callers: `taskbar/paint/tbpnet.fi`, `taskbar/paint/tbpglyph.fi`, `lockstatus.fi` (the network tile of `lock.fi` and `glogin.fi`), `settings/setwifilist.fi`, `traypop.fi`, `signin.fi`.
 Gates: `netsym` (tools/netsym), `symbols` (tools/symbols).
