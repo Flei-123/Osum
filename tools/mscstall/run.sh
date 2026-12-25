@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick without the hardening>] bash tools/mscstall/run.sh
+#   [STICK_IMG=<stick of this tree, built when missing>] [OLD_STICK_IMG=<stick without the hardening>] bash tools/mscstall/run.sh
 # Stick-read hardening: a stick that answers big reads too slowly steps the run length down, a stick that
 # stops answering is declared stalled and the boot falls back to the RAM copy instead of spinning,
 # and the boot word nomscrun restores one BOT command per sector. Run through heavy; MSCSTALL_KEEP=<dir> keeps the serial logs.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
 FAST_BPS=${FAST_BPS:-35000000}
 FAST_IOPS=${FAST_IOPS:-2000}
@@ -24,6 +23,9 @@ ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 OUT=$(mktemp -d); QP=
 trap '[ -n "$QP" ] && kill "$QP" 2>/dev/null; [ -n "${MSCSTALL_KEEP:-}" ] && cp "$OUT"/*.ser "$MSCSTALL_KEEP"/ 2>/dev/null; rm -rf "$OUT"' EXIT
+
+. tools/lib/stick-img.sh
+need_stick_img "$OUT" || exit 1
 
 # boot_stick <name> <img> [extra cmdline word]: starts QEMU with a throttled xHCI stick, serial in $OUT/<name>.ser.
 boot_stick() {

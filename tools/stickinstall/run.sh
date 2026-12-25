@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<new stick> [STICK_BEFORE_IMG=<no kernel copy>] [CASES="1 2 3 4 6"] [SAVE_DIR=<dir>] bash tools/stickinstall/run.sh
+#   [STICK_IMG=<stick of this tree, built when missing>] [STICK_BEFORE_IMG=<no kernel copy>] [CASES="1 2 3 4 6"] [SAVE_DIR=<dir>] bash tools/stickinstall/run.sh
 #   Boots the real stick through OVMF (xHCI, a decoy stick listed first), runs the GUI installer on a SATA disk
 #   that carries a half installation (whole disk) or a sealed Osum partition without kernel (reinstall; the installer
 #   does not offer a pending partition as a reinstall target), then boots that disk.
@@ -21,7 +21,6 @@
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 CASES=${CASES:-1 2 3 4 6 7 8 9 12 13 14 15 16}
 STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
 STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
@@ -56,6 +55,8 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 D=$(mktemp -d)
 QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$D" || exit 1
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 use_case() { case " $CASES " in *" $1 "*) return 0;; esac; return 1; }
 mon() { printf '%s\n' "$@" > "$D/m.txt"; python3 tools/wm/monitor.py "$D/mon" "$D/m.txt" > "$D/m.log" 2>&1; }

@@ -2,7 +2,7 @@
 
 Gate for the stick-read hardening: a stick that is slow or silent must never leave the boot in a silent spinner.
 
-- `run.sh`: `STICK_IMG=<new> [OLD_STICK_IMG=<before>] bash tools/mscstall/run.sh` (run through `heavy`). Boots the stick on q35 + qemu-xhci + usb-storage behind a QEMU throttle and changes the throttle at run time once the kernel reports `usb: msc blocks=`.
+- `run.sh`: `[STICK_IMG=<new>] [OLD_STICK_IMG=<before>] bash tools/mscstall/run.sh`; without STICK_IMG it builds the stick itself (run through `heavy`). Boots the stick on q35 + qemu-xhci + usb-storage behind a QEMU throttle and changes the throttle at run time once the kernel reports `usb: msc blocks=`.
   - healthy stick: no step-down, no stall;
   - big reads too slow: `mscrun: run limit sectors=16` (run length 64 -> 16 -> 1 sector);
   - stick stops answering: `mscrun: stick stalled, failing fast`, then the RAM copy and the notice screen; after the mount the hang detector must not reset the box;
