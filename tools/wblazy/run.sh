@@ -12,6 +12,7 @@ trap '[ -n "${KEEP:-}" ] || rm -rf "$D"' EXIT
 : "${OSUM_QEMU_ACCEL:=tcg}"
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
 . tools/lib/firnenv.sh
+. tools/lib/pidkill.sh
 finish() { echo "WBLAZY: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 ROUNDS=${ROUNDS:-60}
 CMD_RATIO=${CMD_RATIO:-3}
@@ -56,8 +57,7 @@ boot() {
             sleep 0.05
         done
         sleep "$kill_after"
-        pkill -9 -P "$pid" 2>/dev/null
-        kill -9 "$pid" 2>/dev/null
+        osum_kill_tree "$pid" KILL
     fi
     wait "$pid" 2>/dev/null
     touch "$D/$name.t"

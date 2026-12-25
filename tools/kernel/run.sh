@@ -540,7 +540,7 @@ if [ -f "$F" ]; then
     hasnot "$F" "user: READ THE KERNEL" "the process did NOT get to see kernel memory"
     has "$F" "kernel: done" "the kernel lived on after two dead processes"
     alive=$(value "$F" 'proc: alive=[0-9]+')
-    num "tasks still alive at the end (boot task and idle)" "$alive" eq 2
+    num "tasks still alive at the end (boot task, idle and the write-back task)" "$alive" eq 3
     free_line=$(grep -m1 '^proc: frames_free=' "$F")
     now=$(echo "$free_line" | grep -oE 'frames_free=[0-9]+' | cut -d= -f2)
     was=$(echo "$free_line" | grep -oE 'of [0-9]+' | awk '{print $2}')
