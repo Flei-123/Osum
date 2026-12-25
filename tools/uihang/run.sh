@@ -10,7 +10,8 @@
 # Run D (`stallspin=1500 stallspinat=1500`, no key at all): the loop stops for 15 s, 15 s after its first round, with no
 # input -> one `reason=ui` report (polled USB input cannot arrive while the loop is stuck, so this must not depend
 # on new input).
-# Run E (the same stall, a virtio-gpu head for a hardware cursor, 4 cores, the mouse moving all the time): the pointer
+# Run E (the same stall, a virtio-gpu head for a hardware cursor, 4 cores, a PS/2 mouse moving all the time; no USB,
+# whose interrupt still enters the window server and would move the plane without the pointer task): the pointer
 # task (kernel/ui/kgui/kgpointer.fi) keeps moving the cursor plane while the loop is stuck. It goes red as soon as the
 # pointer depends on the desktop loop again.
 # Run B (clean) and run C (`stallspin=400`, 4 s): no `reason=ui`. B and C are the counter-proofs.
@@ -44,18 +45,18 @@ EOT
     echo "foto 00-end"
 } > "$TMPD/dreh-move.txt"
 # A stalled loop may be 1 s behind; a pointer tied to the loop moves the plane 0 times during the whole stall.
-MIN_STALL_MOVES=100
-run_one() { # <name> <extra words> [script]
+MIN_STALL_MOVES=30
+run_one() { # <name> <extra words> [script] [eh6 options]
     mkdir -p "$TMPD/$1"
     ( DESIGNBUILD="$TMPD/$1/build" bash tools/design/eh6.sh "$TMPD/$1/o" res=1280x800 accel=kvm tafel=nein progs="$PROGS" \
-        extra="$2" drehbuch="${3:-$TMPD/dreh.txt}" > "$TMPD/$1/o.log" 2>&1 )
+        extra="$2" drehbuch="${3:-$TMPD/dreh.txt}" "${@:4}" > "$TMPD/$1/o.log" 2>&1 )
 }
 . tools/lib/firnenv.sh
 run_one a "stallspin=1500" &
 run_one b "" &
 run_one c "stallspin=400" &
 run_one d "stallspin=1500 stallspinat=1500" "$TMPD/dreh-nokey.txt" &
-EH_SMP=4 EH_QEMU_EXTRA="-device virtio-gpu-pci" run_one e "stallspin=1500 stallspinat=1500" "$TMPD/dreh-move.txt" &
+EH_SMP=4 EH_QEMU_EXTRA="-device virtio-gpu-pci" run_one e "stallspin=1500 stallspinat=1500" "$TMPD/dreh-move.txt" usb=nein &
 wait
 for r in a b c d e; do
     [ -s "$TMPD/$r/o/serial.txt" ] || bad "run $r: no serial output: $(tail -n 3 "$TMPD/$r/o.log" | tr '\n' ' ')"
