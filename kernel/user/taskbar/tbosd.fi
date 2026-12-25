@@ -15,9 +15,11 @@ import taskbar.tbmetrics
 import traymic
 import uikit.uiscale
 
-export { step }
+export { step, show_soon, visible }
 
 const POLL_TICKS: u64 = 20
+// While the card is up its level follows the key or slider at screen pace.
+const LEVEL_TICKS: u64 = 1
 const HOLD_TICKS: u64 = 150
 const EDGE_GAP_PT: u64 = 24
 const PERCENT_MAX: u64 = 100
@@ -28,6 +30,7 @@ static mut s_seen: bool = false
 static mut s_up: bool = false
 static mut s_shown_at: u64 = 0
 static mut s_next_poll: u64 = 0
+static mut s_next_level: u64 = 0
 static mut s_bright: u64 = 0
 static mut s_volume: u64 = 0
 static mut s_muted: u64 = 0
@@ -35,6 +38,8 @@ static mut s_mic: u64 = 0
 static mut s_air: u64 = 0
 static mut s_locks: u64 = 0
 static mut m_osd: [u8; 16] = "taskbar: osd x=\0"
+static mut m_osd_draws: [u8; 20] = "taskbar: osd draws=\0"
+static mut s_draws: u64 = 0
 static mut m_osd_y: [u8; 4] = " y=\0"
 static mut m_osd_rc: [u8; 5] = " rc=\0"
 static mut k_caps_on: [u8; 12] = "kbd.caps.on\0"
@@ -71,6 +76,19 @@ fn present() {
         y = bottom - room
     }
     let rc: u64 = barpop.osd_show(x, y, w, h)
+    if !s_up {
+        log_place(x, y, rc)
+        s_draws = 0
+    }
+    s_draws = s_draws + 1
+    if rc != 0 {
+        return
+    }
+    s_up = true
+    s_shown_at = clockapi.ticks()
+}
+
+fn log_place(x: u64, y: u64, rc: u64) {
     tbmetrics.say((&m_osd[0]) as u64)
     tbmetrics.sayn(x)
     tbmetrics.say((&m_osd_y[0]) as u64)
@@ -78,11 +96,6 @@ fn present() {
     tbmetrics.say((&m_osd_rc[0]) as u64)
     tbmetrics.sayn(rc)
     tbmetrics.nl()
-    if rc != 0 {
-        return
-    }
-    s_up = true
-    s_shown_at = clockapi.ticks()
 }
 
 fn show_level(glyph: u64, percent: u64) {
@@ -219,19 +232,43 @@ fn expire() {
     if now < s_shown_at || now - s_shown_at >= HOLD_TICKS {
         s_up = false
         barpop.osd_hide()
+        tbmetrics.say((&m_osd_draws[0]) as u64)
+        tbmetrics.sayn(s_draws)
+        tbmetrics.nl()
+    }
+}
+
+fn visible() -> bool {
+    return s_up
+}
+
+// A level key was just handled: show the new level in this turn, not at the next idle poll.
+fn show_soon() {
+    s_next_level = 0
+}
+
+fn watch_levels(now: u64) {
+    if now < s_next_level {
+        return
+    }
+    let _a: bool = watch_audio()
+    let _b: bool = watch_brightness()
+    if s_up {
+        s_next_level = now + LEVEL_TICKS
+    } else {
+        s_next_level = now + POLL_TICKS
     }
 }
 
 fn step() {
     expire()
     let now: u64 = clockapi.ticks()
+    watch_levels(now)
     if now < s_next_poll {
         return
     }
     s_next_poll = now + POLL_TICKS
     let _l: bool = watch_locks()
-    let _a: bool = watch_audio()
-    let _b: bool = watch_brightness()
     let _m: bool = watch_mic()
     let _p: bool = watch_airplane()
     s_seen = true

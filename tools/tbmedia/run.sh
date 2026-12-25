@@ -7,6 +7,9 @@ D=$(mktemp -d)
 trap '[ -n "${KEEP:-}" ] && cp -r "$D"/. "$KEEP"/; rm -rf "$D"' EXIT
 pass=0
 fail=0
+# 1.2 s minus the 0.3 s repeat delay at 30 repeats/s and 2 % each = about 54 %; a card polled every 200 ms draws 6 times.
+HOLD_MIN_DROP=40
+HOLD_MIN_DRAWS=15
 ok() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 no() { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 eq() { [ "$2" = "$3" ] && ok "$1: $3" || no "$1: got '$3' want '$2'"; }
@@ -36,6 +39,10 @@ taste audionext
 warte 2
 taste audioprev
 warte 3
+taste volumedown
+warte 4
+taste_halten volumedown 1200
+warte 4
 SCRIPT
 
 run_case() {
@@ -48,7 +55,7 @@ field() { sed -E "s/.*$1=([0-9]+).*/\1/" <<< "$2"; }
 
 echo "== audio present: keys change the mixer"
 mapfile -t L < <(run_case with ja)
-eq "eight key actions logged" 8 "${#L[@]}"
+[ "${#L[@]}" -ge 9 ] && ok "key actions logged" || no "only ${#L[@]} key actions logged"
 v1=$(field vol "${L[0]}")
 eq "volume down 1: key" 338 "$(field key "${L[0]}")"
 eq "volume down 2" $((v1 - 2)) "$(field vol "${L[1]}")"
@@ -62,6 +69,13 @@ eq "mute on again" 1 "$(field muted "${L[6]}")"
 eq "mute off" 0 "$(field muted "${L[7]}")"
 # No player runs here, so the shell reports sent=0; that the three keys arrive at all is the point.
 eq "transport keys" "340 341 342" "$(grep -a '^tbmedia: transport=' "$D/with/serial.txt" | sed -E 's/.*transport=([0-9]+).*/\1/' | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== a held key: every repeat counts, the card follows, one store at the end"
+mapfile -t S < <(tr -d '\r' < "$D/with/serial.txt" | sed -nE 's/^tbmedia: stored vol=([0-9]+).*/\1/p' | tail -2)
+fell=$(( ${S[0]:-0} - ${S[1]:-0} ))
+[ "$fell" -ge "$HOLD_MIN_DROP" ] && ok "holding 1.2 s lowers the volume by $fell" || no "holding 1.2 s lowers the volume only by $fell (want >= $HOLD_MIN_DROP)"
+draws=$(tr -d '\r' < "$D/with/serial.txt" | sed -nE 's/^taskbar: osd draws=([0-9]+).*/\1/p' | tail -1)
+[ "${draws:-0}" -ge "$HOLD_MIN_DRAWS" ] && ok "the volume card was drawn $draws times" || no "the volume card was drawn ${draws:-0} times (want >= $HOLD_MIN_DRAWS)"
 
 echo "== counter-proof: no audio device, keys must not touch the mixer"
 mapfile -t N < <(run_case without nein)
