@@ -50,6 +50,8 @@ import netconf.conf
 import netd.netedit
 import netd.kernelnet
 import resetbus
+import shell.brightscale
+import shell.hwcaps
 import sysupd.applystate
 import sysupd.updtray
 
@@ -95,9 +97,9 @@ fn copyz(dst: u64, src: u64, max: u64) {
 
 // ROUND ACTION-BUS-3: display.brightness LIVES IN THE KERNEL. The screen
 // tab has always set it with SYS_DISPSET (1811, field 3); the kernel's
-// scale is 40..200 with 100 = unchanged, the schema's is 0..100 percent,
+// scale is 0..200 with 100 = unchanged, the schema's is 0..100 percent,
 // so 50 % is the picture as it comes and every step is two kernel
-// points (never below the kernel's 40). With no display (a test guest
+// points (kept in range by shell.brightscale). With no display (a test guest
 // without a screen) the value stays in /etc/settings.db as before.
 static mut K_BRIGHT: [u8; 19] = "display.brightness\0"
 
@@ -238,7 +240,7 @@ fn disp_ready() -> bool {
 
 // Brightness is available when DG_BRIGHT answers: a mode driver (vmode) OR a backlight chain (ACPI / Intel PWM / software), e.g. a plain GOP framebuffer.
 fn bright_ready() -> bool {
-    return !ulib.bad(ulib.sys(1810, 16, 0, 0))
+    return !ulib.bad(ulib.sys(hwcaps.SYS_DISPGET, hwcaps.DG_BRIGHT, 0, 0))
 }
 
 fn stored_get(i: u64, out: u64) -> bool {
@@ -284,7 +286,7 @@ fn value_of(i: u64, out: u64) -> bool {
         return true
     }
     if is_bright(i) && bright_ready() {
-        let k: u64 = ulib.sys(1810, 16, 0, 0) // DG_BRIGHT
+        let k: u64 = ulib.sys(hwcaps.SYS_DISPGET, hwcaps.DG_BRIGHT, 0, 0)
         if !ulib.bad(k) {
             var z: [u8; 24] = [0 as u8; 24]
             let n: u64 = text.digits(k / 2, (&z[0 as usize]) as u64, true)
@@ -312,11 +314,8 @@ fn stored_put(i: u64, v: u64) -> bool {
 
 fn value_put(i: u64, v: u64) -> bool {
     if is_bright(i) && bright_ready() {
-        var k: u64 = ulib.to_num(v) * 2
-        if k < 40 {
-            k = 40
-        }
-        let r: u64 = ulib.sys(1811, 3, k, 0) // SYS_DISPSET, DS_BRIGHT
+        let k: u64 = brightscale.clamp_k(ulib.to_num(v) * hwcaps.BRIGHT_K_PER_PCT)
+        let r: u64 = ulib.sys(hwcaps.SYS_DISPSET, hwcaps.DS_BRIGHT, k, 0)
         var s1: [u8; 33] = "settingsd: display brightness k=\0"
         actwire.out((&s1[0 as usize]) as u64)
         actwire.outnum(k)
