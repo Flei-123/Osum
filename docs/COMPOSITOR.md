@@ -334,6 +334,13 @@ Consequences for the plan: (1) `wmd` must wait with `poll` (or a wake-driven cal
 (`lib/fui/comp*.fi`) must be written and measured as loops of whole rows. (3) Not measured: the wake-up of a process that sleeps on **another,
 idle core** (both ends probably ran on the same core in the bench), and the effect of a busy second core.
 
+### Frosted app windows (r2172, 25.12.2026)
+
+A decorated window may ask for glass (`WM_STATE WS_GLASS`). The server then keeps its client translucent where it
+shows the window ground (the colour key `C_PANEL_BG`) and blurs the backdrop behind it through the same cached
+`blur_area` the menus use: the blur is redone only when what lies BEHIND the window changes, not per frame of the
+window. Theme value `glass_alpha` (default 74, 80 with subtle transparency); transparency off = opaque, no blur.
+
 ### Tabs in the title bar (r454): the way that fits this architecture (design, not built)
 
 the Boss's order A wants row 1 of the file manager = tabs **in the title bar** (like Windows 11). The server draws the title bar today
