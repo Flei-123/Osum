@@ -35,6 +35,7 @@ import sys
 from PIL import Image
 
 WHITE = (255, 255, 255)
+TILE_GAP = 4  # signin.TILE_GAP at scale 1
 SOFT = (0xDC, 0xE6, 0xF5)
 
 
@@ -169,12 +170,12 @@ def main():
         name = (entry[0], entry[1] - 80, 320, 36)
         status = (entry[0], entry[1] - 44, 320, 32)
         hint = (entry[0] - 40, entry[1] + 40, 400, 40)
-        net = (power[0] - 36, power[1], 36, 36)
+        net = (power[0] - TILE_GAP - 36, power[1], 36, 36)
         chip = (76, power[1], 170, 36)
         clock = None
         other = None
     eye = (entry[0] + entry[2] + 4, entry[1], 36, 36)
-    lang = (net[0] - 44, net[1], 44, 36)
+    lang = (net[0] - TILE_GAP - 44, net[1], 44, 36)
 
     text_check(rp, im, "name", name, WHITE, 3.0)
     text_check(rp, im, "status", status, WHITE, 4.5)

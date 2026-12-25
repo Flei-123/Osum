@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Gate gcbridge (QEMU): the generic GPU core driven by a linuxkpi DRM driver module instead of the native refgpu.
-# The fake driver (compat/linuxkpi/gembridge/qemu) is a drm_device on the unmodified Linux DRM core. It binds a QEMU pci-testdev,
+# The fake driver (compat/linuxkpi/gembridge/qemu) is a drm_device on the unmodified Linux DRM core. It binds a QEMU ivshmem-plain
+# device (its 256 MiB BAR stands in for a graphics aperture),
 # registers as the core's backend and executes jobs; the whole tools/drm/t_gpucore.c suite then runs against it. At probe it uses
 # its own device like two programs would (files, handles, flink, PRIME, sync objects, vblank): that part also runs on the host,
 # where broken variants of the shim must fail it.
@@ -100,7 +101,8 @@ mkimg() { # <name> <script> <with-package: 1|0>
 runvm() { # <name> <kernel> <script> <with-package: 1|0>
     local name=$1 pid i=0
     mkimg "$name" "$3" "$4"
-    timeout 170 $QEMU_X86 "${CPU[@]}" -smp 1 -kernel "$2" -m 512 -vga none -display none -device pci-testdev \
+    timeout 170 $QEMU_X86 "${CPU[@]}" -smp 1 -kernel "$2" -m 512 -vga none -display none \
+        -object memory-backend-ram,id=aperture,size=256M,share=on -device ivshmem-plain,memdev=aperture \
         -append "osum vfs script=sh /t/s.sh;exit" -serial "file:$D/$name.ser" -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$D/$name.qemu" 2>&1 &
@@ -124,6 +126,7 @@ runvm new "$D/k.mb" "$D/full.sh" 1
 has() { grep -qaF -- "$2" "$D/$1.klar"; }
 has new "==END==" && ok "new: script ran to the end" || bad "new: script did not finish"
 has new "EXCEPTION" && bad "new: kernel exception" || ok "new: no kernel exception"
+has new "lkpi: gc aperture 256 MiB ok" && ok "new: a 256 MiB BAR maps in one piece, both ends readable and writable" || bad "new: 256 MiB BAR: $(grep -a 'gc aperture' "$D/new.klar" | tail -1)"
 has new "lkpi: gc wc window mapped" && ok "new: ioremap_wc of the BAR mapped" || bad "new: ioremap_wc refused"
 # r1708: init stage S_CORE programs PAT entry 4 as WC even without a frame buffer, so the WC window carries the PAT bit
 # of a 2 MiB entry (0x1000) and neither PCD|PWT (0x18, the UC fallback) nor nothing (WB).

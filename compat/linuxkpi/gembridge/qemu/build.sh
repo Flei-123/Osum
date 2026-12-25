@@ -9,4 +9,4 @@ OUT="${1:?usage: build.sh <output-dir> [fakegc|fakeuapi]}"
 VARIANT="${2:-fakegc}"
 bash compat/linuxkpi/build.sh "$OUT" "$VARIANT"
 python3 -I tools/drvstore/mkpkg.py build "$OUT/pkg" --name "lkpi-$VARIANT" --module "$OUT/${VARIANT}_drv.omod" \
-	--requires "$OUT/linuxkpi.omod" --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma --match "pci 1b36:0005"
+	--requires "$OUT/linuxkpi.omod" --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma --match "pci 1b36:0005" --match "pci 1af4:1110"
