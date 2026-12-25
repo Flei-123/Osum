@@ -86,6 +86,7 @@ if [ ! -s "$S" ]; then echo "FAILED: no serial output"; tail -20 "$OUT/lauf.log"
 echo "== start page =="
 hat "$S" 'explorer: start quick=6 cols=3' "six folders, three tiles wide"
 hat "$S" 'explorer: shown tab=Start crumbs=Start' "tab and address bar both say Start"
+hat "$S" 'explorer: recent folder=Dokumente' "a recent file is listed under the translated folder, spelled out"
 
 echo "== documents =="
 hat "$S" 'explorer: shown tab=Dokumente crumbs=.*Zuhause/Dokumente' "tab and address bar follow into the folder, translated"
