@@ -421,7 +421,7 @@ LAST=$(foci | tail -1 | grep -oE 'kind=[0-9]+')
 # name would become "abctester" and the login below would be rejected.
 mon "sendkey ctrl-v" "sleep 0.5" "screendump $D/other.ppm" "sleep 1"
 png "$D/other.ppm" "$BEL/other.png"
-mon "sendkey j" "sendkey u" "sendkey s" "sendkey t" "sendkey i" "sendkey n" "sleep 0.3" "sendkey ret" "sleep 1"
+mon "sendkey t" "sendkey e" "sendkey s" "sendkey t" "sendkey e" "sendkey r" "sleep 0.3" "sendkey ret" "sleep 1"
 mon "sendkey ctrl-a" "sendkey backspace" "sleep 0.3"
 for c in s t a r t k e n n w o r t; do mon "sendkey $c"; done
 sleep 1

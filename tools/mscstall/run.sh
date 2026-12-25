@@ -17,6 +17,7 @@ FAULT_WAIT=${FAULT_WAIT:-150}
 LATE_TRIGGER=${LATE_TRIGGER:-init: dienste=}
 HANG_GRACE=${HANG_GRACE:-40}
 SLOW_FLUSH_S=${SLOW_FLUSH_S:-3}
+FLUSH_SEEN_WAIT=${FLUSH_SEEN_WAIT:-60}
 MAX_NOMSCRUN_MIN_OPS=${MAX_NOMSCRUN_MIN_OPS:-20000}
 pass=0; fail=0
 ok()  { echo "  OK    $1"; pass=$((pass+1)); }
@@ -116,7 +117,12 @@ printf '#include <unistd.h>\nint fdatasync(int fd) { sleep(%s); return fsync(fd)
 gcc -shared -fPIC -o "$OUT/slowflush.so" "$OUT/slowflush.c" || bad "slow flush library not built"
 QEMU_PRELOAD=$OUT/slowflush.so boot_stick slowflush "$STICK_IMG"
 if wait_ser slowflush "glogin: ready" "$BOOT_WAIT"; then ok "login screen reached"; else bad "login screen not reached"; fi
-flushes=$(mon slowflush "info blockstats" | grep -o 'flush_operations=[0-9]*' | cut -d= -f2 | sort -n | tail -1)
+flushes=0
+for _ in $(seq "$FLUSH_SEEN_WAIT"); do
+    flushes=$(mon slowflush "info blockstats" | grep -o 'flush_operations=[0-9]*' | cut -d= -f2 | sort -n | tail -1)
+    [ "${flushes:-0}" -ge 1 ] && break
+    sleep 1
+done
 [ "${flushes:-0}" -ge 1 ] && ok "the stick was flushed $flushes times" || bad "no flush seen, the case proves nothing"
 ser_has slowflush "mscrun: stick stalled" && bad "slow stick declared stalled" || ok "slow stick not declared stalled"
 ser_has slowflush "lock: stuck" && bad "a kernel lock hung on the flush" || ok "no kernel lock hung on the flush"

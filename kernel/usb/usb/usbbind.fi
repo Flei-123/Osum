@@ -35,6 +35,7 @@ import usb.usb.usbdevclass
 import usb.usb.usbdevenum
 import usb.usb.usbgone
 import usb.usb.mscreg
+import usb.usb.mscstall
 import libc.regio
 import libc.numeric
 
@@ -807,8 +808,8 @@ fn last_failed_code() -> u64 {
     return last_code
 }
 
-// A stick stops answering for seconds while it tidies up its flash. Giving up too early is worse than waiting: the stick is
-// still busy with the old command and every later one fails.
+// A stick stops answering for seconds while it tidies up its flash. Giving up too early
+// is worse than waiting: it is still busy with the old command and every later one fails.
 const COMMAND_WAIT_MS: u64 = 400
 const WRITE_WAIT_MS: u64 = 5000
 const FLUSH_WAIT_MS: u64 = 30000
@@ -1056,14 +1057,28 @@ fn msc_sync_at(state: u64, i: u64) -> bool {
     return ok
 }
 
+// A refused command (write protection, no cache) is an answer: only silence counts as a stall.
+fn note_answer(state: u64, i: u64, done: bool, asked_ms: u64) {
+    if done || last_failed_step() == STEP_STATUS {
+        mscstall.note_ok(i)
+        return
+    }
+    mscstall.note_fail(state, i, asked_ms)
+}
+
 fn msc_sync_at_owned(state: u64, i: u64) -> bool {
     var s_sync: [u8; 18] = "usb: msc sync ok=\0"
     if !msc_ready_at(state, i) {
         return false
     }
+    if mscstall.blocked(state, i) {
+        return false
+    }
+    let asked_ms: u64 = mscstall.now_ms(state)
     let d: u64 = msc_dev_at(state, i)
     let sync_cdb: u64 = scsi.sync_cache(cdb(state))
     var done: bool = bot_within(state, d, sync_cdb, 0, 0, false, FLUSH_WAIT_MS)
+    note_answer(state, i, done, asked_ms)
     if !done {
         done = sense(state, d) == scsi.KEY_ILLEGAL_REQUEST
     }
@@ -1115,11 +1130,17 @@ fn msc_write_at_owned(state: u64, i: u64, lba: u64, src: u64) -> bool {
     if !msc_ready_at(state, i) {
         return false
     }
+    if mscstall.blocked(state, i) {
+        return false
+    }
+    let asked_ms: u64 = mscstall.now_ms(state)
     let d: u64 = msc_dev_at(state, i)
     let tmp: u64 = usbwin.at(state, BLK_OFF)
     copy(src, tmp, 512)
     let write_cdb: u64 = scsi.write_blocks(cdb(state), lba, 1)
-    return bot_within(state, d, write_cdb, tmp, 512, false, WRITE_WAIT_MS)
+    let done: bool = bot_within(state, d, write_cdb, tmp, 512, false, WRITE_WAIT_MS)
+    note_answer(state, i, done, asked_ms)
+    return done
 }
 
 fn copy(from: u64, to: u64, n: u64) {
