@@ -14,6 +14,10 @@ const SRC_SOFT: u64 = 4
 
 const STEP_PCT: u64 = 10
 
+const K_PER_PCT: u64 = 2
+
+const K_MAX: u64 = 100 * K_PER_PCT
+
 const NOTIFY_ZERO: u64 = 0x88
 
 const RESTORE_TOLERANCE: u64 = 3
@@ -57,6 +61,20 @@ static mut pend_get: u64 = 0
 
 static mut pend_dropped: u64 = 0
 
+// Level the user asked for, in half percent, and what the hardware read right after. Panels round to their own steps;
+// while the reading has not changed, the question for the level gets the asked one, or every slider would jump.
+static mut c_asked_k: u64 = 0
+
+static mut c_asked_reading: u64 = 0
+
+fn remember_asked(state: u64, k: u64) {
+    c_asked_k = k
+    if c_asked_k < blbase.MIN_PCT * K_PER_PCT {
+        c_asked_k = blbase.MIN_PCT * K_PER_PCT
+    }
+    c_asked_reading = blcore.percent(state)
+}
+
 fn set_percent(state: u64, pct: u64) -> u64 {
     let src: u64 = apply_percent(state, pct)
     if src != blbase.SRC_NONE {
@@ -64,6 +82,7 @@ fn set_percent(state: u64, pct: u64) -> u64 {
         c_user_pct = blbase.c_pct
         c_user_set = 1
         pwbright.remember(state, blbase.c_pct)
+        remember_asked(state, blbase.c_pct * K_PER_PCT)
     }
     return src
 }
@@ -188,15 +207,23 @@ fn apply_percent(state: u64, pct: u64) -> u64 {
 }
 
 fn k_of(state: u64) -> u64 {
-    return blcore.percent(state) * 2
+    let reading: u64 = blcore.percent(state)
+    if c_asked_k != 0 && reading == c_asked_reading {
+        return c_asked_k
+    }
+    return reading * K_PER_PCT
 }
 
 fn set_k(state: u64, k: u64) -> u64 {
-    var p: u64 = k / 2
-    if p > 100 {
-        p = 100
+    var level: u64 = k
+    if level > K_MAX {
+        level = K_MAX
     }
-    return set_percent(state, p)
+    let src: u64 = set_percent(state, level / K_PER_PCT)
+    if src != blbase.SRC_NONE {
+        remember_asked(state, level)
+    }
+    return src
 }
 
 fn step(state: u64, up: bool) -> bool {

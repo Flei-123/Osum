@@ -26,6 +26,7 @@ chk "panel off: PWM duty 0 (the lid/standby path may go dark)" 1 "$(g pch 'blcha
 chk "panel on: level restored" 1 "$(g pch 'blchain: panel on back=70')"
 chk "Notify 0x86 up 50 -> 60" 1 "$(g pch 'key u60')"
 chk "Notify 0x87 down twice -> 40" 1 "$(g pch 'key d40')"
+chk "the asked half percent reads back, an Fn key replaces it" 1 "$(g pch 'blchain: asked k105 fnkey=84')"
 echo "== 2. CPU layout PWM"
 chk "run ends cleanly" 21 "$(run cpu blcpu)"
 chk "stage: lay=2" 1 "$(g cpu 'pwm=1 why=0 lay=2')"
@@ -42,6 +43,7 @@ chk "no-effect detected, PWM takes over" 1 "$(g oth 'test p50 src=2 back=50')"
 echo "== 5. _BCM at another path, no PWM: ACPI is used"
 chk "run ends cleanly" 21 "$(run oth2 blnone tools/blchain/asl/other.aml)"
 chk "src=1 after ACPI write" 1 "$(g oth2 'test p50 src=1 back=50')"
+chk "a level between two ACPI steps reads back as asked" 1 "$(g oth2 'blchain: asked k105 fnkey=')"
 echo "== 6. PWM registers behind a BAR above the mapped RAM (ivshmem stand-in for the GPU BAR)"
 python3 -I - "$D/gpubar" <<'PY'
 import struct, sys
