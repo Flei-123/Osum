@@ -5,6 +5,7 @@ import lib.kstate.ksproc
 import lib.modes.modeadhoc
 import lib.modes.words_blk
 import lib.modes.words_idle
+import lib.modes.words_vfs
 import drv.blk.nvmeapst
 import lib.tscwait
 import diag.devwait
@@ -1068,18 +1069,19 @@ fn read_block(state: u64, lba: u64, dst: u64) -> bool {
     return run_io(state, IO_READ, lba, 1, dst, SECTOR)
 }
 
+// No flush per write, like AHCI: durability is the caller's job at journal commit, sync and shutdown (`blk.flush`).
 fn write_block(state: u64, lba: u64, src: u64) -> bool {
     let sh: u64 = block_shift(state)
+    var ok: bool = false
     if sh > 9 && sh <= 12 {
-        if !write_block_wide(state, lba, src, sh) {
-            return false
-        }
+        ok = write_block_wide(state, lba, src, sh)
+    } else {
+        ok = run_io(state, IO_WRITE, lba, 1, src, SECTOR)
+    }
+    if ok && kstate.mode_on(state, words_vfs.M_AHCISLOW) {
         return flush(state)
     }
-    if !run_io(state, IO_WRITE, lba, 1, src, SECTOR) {
-        return false
-    }
-    return flush(state)
+    return ok
 }
 
 fn write_many(state: u64, lba: u64, count: u64, src: u64) -> bool {

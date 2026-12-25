@@ -513,7 +513,7 @@ Total: 737
 | `nowach` | words_sleep.fi |  |  |
 | `nowalk` | words_proc.fi |  |  |
 | `nowatch` | fbpanel.fi |  |  |
-| `nowbdev` | words_blk.fi | wbdev | write-behind table for AHCI/NVMe: batched write runs and one NVMe flush per scope; counter-proof = same kernel with word nowbdev (one command per sector) |
+| `nowbdev` | words_blk.fi | wbdev | write-behind table for AHCI/NVMe: batched write runs; counter-proof = same kernel with word nowbdev (one command per sector) |
 | `nowblazy` | words_blk.fi | wblazy | lazy write-behind for pure overwrites on images without journal: sync, shutdown and idle barriers (kill -9), read after write, at least 3x fewer device commands |
 | `nowinfix` | fbpanel.fi |  |  |
 | `nowinsweep` | fbpanel.fi |  |  |
