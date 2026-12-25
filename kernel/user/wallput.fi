@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // wallpaper.image for /bin/settingsd: installs a picture as /etc/wallpaper (root's file, read by the desktop, the lock and the
-// sign-in screen). The source is opened with the signed-in account's rights, so nobody can publish a file they cannot read
-// themselves, and only picture files are taken.
+// sign-in screen). The source is opened with the rights of the account that asked, so nobody can publish a file they cannot
+// read themselves, and only picture files are taken.
 profile kernel
 
 import libc.io
@@ -9,7 +9,7 @@ import libc.kcall
 import actwire
 import ulib
 
-export { handles, put }
+export { handles, put, set_caller }
 
 // wpimage.MAX_FILE_BYTES: a file of this size or more is never shown.
 const MAX_BYTES: u64 = 16777216
@@ -31,6 +31,12 @@ static mut P_DEST: [u8; 15] = "/etc/wallpaper\0"
 static mut P_TEMP: [u8; 19] = "/etc/wallpaper.new\0"
 static mut chunk: [u8; 65536] = [0 as u8; 65536]
 static mut stat_buf: [u8; 144] = [0 as u8; 144]
+// The broker's @uid of the request being served; nobody until one is set.
+static mut caller: u64 = 65534
+
+fn set_caller(uid: u64) {
+    caller = uid
+}
 
 fn handles(key: u64) -> bool {
     return actwire.str_eq(key, (&K_IMAGE[0 as usize]) as u64)
@@ -44,11 +50,13 @@ fn regular_file(fd: u64) -> bool {
     return (__mmio_read32((sp + io.ST_MODE) as *mut u32) as u64 & io.S_IFMT) == io.S_IFREG
 }
 
-// Without a signed-in account (installer, rescue) the request can only come from root.
-fn open_as_session(path: u64) -> u64 {
-    let uid: u64 = actwire.session_uid()
-    if uid == 0 || uid >= KEEP {
+fn open_as_caller(path: u64) -> u64 {
+    let uid: u64 = caller
+    if uid == 0 {
         return io.open(path, O_NONBLOCK)
+    }
+    if uid >= KEEP {
+        return 0xFFFFFFFFFFFFFFFF
     }
     let _g0: u64 = kcall.sys2(kcall.SYS_SETGROUPS, 0, 0)
     let g: u64 = kcall.sys3(kcall.SYS_SETRESGID, KEEP, NOBODY_GID, KEEP)
@@ -103,7 +111,7 @@ fn install(from: u64) -> bool {
 }
 
 fn put(path: u64) -> bool {
-    let from: u64 = open_as_session(path)
+    let from: u64 = open_as_caller(path)
     if ulib.bad(from) {
         return false
     }
