@@ -7,7 +7,8 @@ Kernel window manager submodules (layout, event ring, input routing, compositing
 - `wmevent.fi` per-window event ring with move and same-axis sub-pixel scroll coalescing (never coalesces across `E_SCROLL_END`).
 - `wminput.fi` pointer/wheel/touchpad-scroll dispatch (`wheel_out`, `hwheel_out`, `scroll_out`) with scroll-window tracking for `E_SCROLL_END`.
 - `wmzoom.fi` Ctrl+wheel as the zoom key sequence (`ESC [ 45|46 ; 5 ~`) per notch, same bytes as Ctrl+Plus/Minus from `drv/hid/kbd.fi`.
-- `wmcursor.fi` / `wmcurimg.fi` hardware cursor dispatch (virtio-gpu, vmsvga, Intel Gen9/Gen12 64x64 ARGB32) with software-cursor fallback.
+- `wmcursor.fi` / `wmcurimg.fi` what the pointer looks like and whether it is shown; software-cursor fallback.
+- `wmplane.fi` every write to the hardware cursor plane (virtio-gpu, vmsvga, Intel Gen9/Gen12 64x64 ARGB32), under one lock; callers: `wmcursor` (desktop loop) and the pointer task (`ui/kgui/kgpointer.fi`, moves only).
 - `wmptrsize.fi` pointer size setting (`pointer.size` 1..4): repaint/hardware-cursor hide on change, boot self-test lines (gate `tools/pointersize`, `tools/ptrcfg`).
 - `wmghost.fi` drag ghost: translucent preview (page icon, first item name, count badge) at the pointer while a drag payload is on the bus and the left button is held; painted by `wmcompose.fi` under the cursor, synced from `wminput.fi` pointer events and Esc cancel in `wmkeys.fi`. Gate `ghost` (`tools/ghost/run.sh`).
 - `wmgrab.fi` starts the server's move / edge-resize drag; callers: pointer press (`wminput.fi`) and the client request `WM_STATE WS_GRAB` (wayd, xdg_toplevel.move/resize). `WS_GRIPS` gives frameless client-decorated windows the resize edges.

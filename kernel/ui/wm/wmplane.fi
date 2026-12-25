@@ -67,7 +67,15 @@ fn show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64
     return ok
 }
 
-fn move_locked(state: u64, x: u64, y: u64) -> bool {
+// The live pointer position in panel coordinates (x << 32 | y). Read under the lock: a position sampled before it
+// could be older than one another core has already written, and the plane would step backwards.
+fn live_position(state: u64) -> u64 {
+    return fb.logical_to_panel(state, ps2m.x(state), ps2m.y(state))
+}
+
+fn move_locked(state: u64, pp: u64) -> bool {
+    let x: u64 = pp >> 32
+    let y: u64 = pp & 0xFFFFFFFF
     var ok: bool = true
     if vgpu.cursor_usable(state) {
         let _a: bool = vgpu.cursor_bewegen(state, x, y)
@@ -88,9 +96,9 @@ fn landed(state: u64, x: u64, y: u64) {
     }
 }
 
-fn move(state: u64, x: u64, y: u64) -> bool {
+fn move(state: u64) -> bool {
     let flags: u64 = enter()
-    let ok: bool = move_locked(state, x, y)
+    let ok: bool = move_locked(state, live_position(state))
     leave(flags)
     return ok
 }
@@ -115,14 +123,12 @@ fn movable_from_any_core(state: u64) -> bool {
 
 // Puts a shown plane on the live pointer position. Safe on any core, does not touch window-server state.
 fn follow(state: u64) -> bool {
-    let pp: u64 = fb.logical_to_panel(state, ps2m.x(state), ps2m.y(state))
-    let x: u64 = pp >> 32
-    let y: u64 = pp & 0xFFFFFFFF
     let flags: u64 = enter()
+    let pp: u64 = live_position(state)
     var moved: bool = false
     // shown() under the lock: a hide on another core must not be followed by a move that revives the plane.
-    if (x != at_x || y != at_y) && shown(state) && movable_from_any_core(state) {
-        moved = move_locked(state, x, y)
+    if (pp >> 32 != at_x || (pp & 0xFFFFFFFF) != at_y) && shown(state) && movable_from_any_core(state) {
+        moved = move_locked(state, pp)
     }
     leave(flags)
     return moved
