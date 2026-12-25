@@ -26,9 +26,15 @@ Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/seti
 
 ## Storing
 
-Files that `settingsd` owns (`theme.conf`, `wpe.conf`, ...) are never written here: the page builds the key=value text and
-`setcore.stored_save` hands it to `kernel/user/confstore.fi` (one `settings.set` per changed field, so every account can
-change it). A failed theme save reloads the stored theme (`setcore.theme_unsaved`). Gate: `tools/settingslive`.
+Files that `settingsd` owns (`theme.conf`, `mouse.conf`, `fonts.conf`, ...) are never written here. There are two calls,
+both ending in `kernel/user/confstore.fi`:
+
+- whole page: build the key=value text, `setcore.stored_save` sends one `settings.set` per changed field;
+- one value: `confstore.set_key`, then `setcore.stored_ok` (writes the file itself only on an image without a broker).
+
+Every account can change them that way; a field without a schema key is a failure, never dropped silently. A new
+control needs a row in `tools/settingslive/controls.tbl` (store path + consumer), a new `etc/settings.schema` key reaches
+installed devices through `tools/ota/overlay-assets.txt`. Gate: `tools/settingslive`.
 
 ## Entry program split (`kernel/user/settings.fi`)
 

@@ -17,32 +17,51 @@ if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
 python3 -I tools/settingslive/fixtures.py "$OUT"
 
-boot() { # <tree> <name>
+# Fonts are store packages: the image gets the catalogue so the font list has something to pick.
+python3 -I tools/fonts/stage.py tools/fonts/catalog.json assets/fonts "$OUT/fonts" > "$OUT/fonts.log" 2>&1 \
+    || { cat "$OUT/fonts.log"; echo "FAIL the fonts do not stage"; exit 1; }
+FONT_SPECS="/lib/fonts/ /lib/fonts/index=$OUT/fonts/lib/fonts/index@0644"
+for dir in "$OUT"/fonts/lib/fonts/*/; do
+    id=$(basename "$dir")
+    FONT_SPECS="$FONT_SPECS /lib/fonts/$id/ /lib/fonts/$id/regular.ttf=${dir}regular.ttf@0644"
+    [ -f "${dir}bold.ttf" ] && FONT_SPECS="$FONT_SPECS /lib/fonts/$id/bold.ttf=${dir}bold.ttf@0644"
+done
+
+boot() { # <tree> <name> <script>
     mkdir -p "$OUT/$2"
-    EH_APPEND=login EH_HOME_EXTRA="/users/tester/red.osym=$OUT/red.osym@0644 /users/secret.osym=$OUT/secret.osym@0600" DESIGNBUILD="$OUT/build-$2" \
+    EH_APPEND=login EH_MKFS_EXTRA="$FONT_SPECS" DESIGNBUILD="$OUT/build-${1##*/}" \
+        EH_HOME_EXTRA="/users/tester/red.osym=$OUT/red.osym@0644 /users/secret.osym=$OUT/secret.osym@0600" \
         bash "$1/tools/design/eh6.sh" "$OUT/$2" res=1280x800 accel=kvm tafel=nein mode=light \
         moreprogs="glogin orientbus settingsd deskicons sh term" xfile=/etc/shadow="$OUT/shadow" \
-        xfile=/etc/autologin="$OUT/autologin" drehbuch="$ROOT/tools/settingslive/drehbuch.txt" > "$OUT/$2.log" 2>&1 \
+        xfile=/etc/autologin="$OUT/autologin" drehbuch="$ROOT/tools/settingslive/$3" > "$OUT/$2.log" 2>&1 \
         || { tail -20 "$OUT/$2.log"; echo "FAIL boot $2"; return 1; }
-    rm -rf "$OUT/build-$2"
 }
 
 rc=0
 : > "$OUT/report"
 judge() { python3 -I tools/settingslive/judge.py "$@" | tee -a "$OUT/report"; }
+# The table of all controls needs no guest: it runs first and also works as a quick check on its own.
+python3 -I tools/settingslive/controls.py | tee -a "$OUT/report" || rc=1
 if grep -rqE 'deskwall|wpimage' kernel/user/deskicons.fi kernel/user/deskicons/; then
     echo "FAIL the icon layer loads a wallpaper of its own again" | tee -a "$OUT/report"; rc=1
 else
     echo "OK   only the desktop paints the wallpaper" | tee -a "$OUT/report"
 fi
-boot "$ROOT" real || exit 1
+stored() { python3 -I tools/settingslive/stored.py "$@" | tee -a "$OUT/report"; }
+boot "$ROOT" real drehbuch.txt || exit 1
 judge "$OUT/real" || rc=1
+boot "$ROOT" effects effects.txt || exit 1
+judge "$OUT/effects" --effects || rc=1
+stored "$OUT/effects" || rc=1
 
 mkdir -p "$OUT/tree"
 tar --exclude=.git -cf - . | tar -xf - -C "$OUT/tree"
 python3 -I tools/settingslive/mutate.py "$OUT/tree" || exit 1
-boot "$OUT/tree" old || exit 1
+boot "$OUT/tree" old drehbuch.txt || exit 1
 judge "$OUT/old" --expect-red || rc=1
-rm -rf "$OUT/tree"
+boot "$OUT/tree" old-effects effects.txt || exit 1
+judge "$OUT/old-effects" --effects --expect-red || rc=1
+stored "$OUT/old-effects" --expect-red || rc=1
+rm -rf "$OUT/tree" "$OUT"/build-*
 summary_emit "$(grep -c '^OK' "$OUT/report")" "$(grep -c '^FAIL' "$OUT/report")" || rc=1
 exit $rc

@@ -6,7 +6,9 @@ import sys
 
 MUTATIONS = [
     # theme files written by the program itself instead of through settingsd
-    ("kernel/user/confstore.fi", "if !actcli.open() {", "if true {"),
+    ("kernel/user/confstore.fi", "if !actcli.open() {\n        return write_whole(path, n)",
+     "if true {\n        return write_whole(path, n)"),
+    ("kernel/user/confstore.fi", "return send(key, value)", "return actcli.R_NOBUS"),
     # the icon layer is an opaque window again
     ("kernel/user/deskicons.fi", "fuiapp.see_through(fuiscene.handle())", ""),
     # the desktop never notices another picture

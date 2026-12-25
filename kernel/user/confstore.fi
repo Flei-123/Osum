@@ -2,7 +2,7 @@
 // confstore -- the ONE way a program stores a system settings file that settingsd owns
 // (the schema keys with `store <file> <field>`). The files belong to root; settingsd writes
 // them, one settings.set per changed field, so every account can change them and the broker
-// checks type, range and rights of each.
+// checks type, range and rights of each. `set_key` is the same call for a single value.
 profile kernel
 
 import actcli
@@ -11,17 +11,22 @@ import libc.io
 import setschema
 import ulib
 
-export { save }
+export { save, set_key }
 
 const BUS_WAIT: u64 = 300
 const TEXT_MAX: u64 = 4096
 const VALUE_MAX: u64 = 208 // the longest schema string is 200
+const FIELD_MAX: u64 = 48
+const EQUALS: u8 = 61 as u8
+const NEWLINE: u8 = 10 as u8
+const COMMENT: u8 = 35 as u8
 
 static mut P_SCHEMA: [u8; 21] = "/etc/settings.schema\0"
 static mut V_SET: [u8; 18] = "call settings.set\0"
 static mut A_KEY: [u8; 4] = "key\0"
 static mut A_VALUE: [u8; 6] = "value\0"
 static mut S_FAIL: [u8; 22] = "confstore: not saved \0"
+static mut S_NOKEY: [u8; 41] = "confstore: not saved, no schema key for \0"
 static mut wanted: [u8; 4096] = [0 as u8; 4096]
 
 fn schema_ready() -> bool {
@@ -68,6 +73,69 @@ fn send_if_changed(i: u64, path: u64) -> u64 {
     return send(setschema.key(i), np)
 }
 
+// One value of one schema key. actcli.R_NOBUS when the image runs no broker: the caller then
+// writes its own file with `save`.
+fn set_key(key: u64, value: u64) -> u64 {
+    if !actcli.open() {
+        return actcli.R_NOBUS
+    }
+    return send(key, value)
+}
+
+fn has_key_for(path: u64, field: u64) -> bool {
+    var i: u64 = 0
+    while i < setschema.count() {
+        if setschema.has_store(i) && ulib.streq(setschema.store_file(i), path) && ulib.streq(setschema.store_field(i), field) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Copies the field name of the line at `at` into `field`; 0 for a comment or a line without '='.
+fn field_of(at: u64, end: u64, field: u64) -> u64 {
+    var n: u64 = 0
+    while at + n < end && n + 1 < FIELD_MAX && wanted[(at + n) as usize] != EQUALS {
+        *((field + n) as *mut u8) = wanted[(at + n) as usize]
+        n = n + 1
+    }
+    *((field + n) as *mut u8) = 0 as u8
+    if wanted[at as usize] == COMMENT || at + n >= end || wanted[(at + n) as usize] != EQUALS {
+        return 0
+    }
+    return n
+}
+
+// A changed field that no schema key stores (an old /etc/settings.schema on an updated device) must
+// be reported: leaving it out silently looks like "saved" and is lost.
+fn all_covered(path: u64, n: u64) -> bool {
+    var field: [u8; 48] = [0 as u8; 48]
+    var new: [u8; 208] = [0 as u8; 208]
+    var old: [u8; 208] = [0 as u8; 208]
+    let fp: u64 = (&field[0 as usize]) as u64
+    let np: u64 = (&new[0 as usize]) as u64
+    let op: u64 = (&old[0 as usize]) as u64
+    var at: u64 = 0
+    while at < n {
+        var end: u64 = at
+        while end < n && wanted[end as usize] != NEWLINE {
+            end = end + 1
+        }
+        if field_of(at, end, fp) != 0 && !has_key_for(path, fp) {
+            let _new: bool = actwire.text_get((&wanted[0 as usize]) as u64, fp, np, VALUE_MAX)
+            if !actwire.kvfile_get(path, fp, op, VALUE_MAX) || !ulib.streq(np, op) {
+                ulib.say((&S_NOKEY[0 as usize]) as u64)
+                ulib.say(fp)
+                ulib.nl()
+                return false
+            }
+        }
+        at = end + 1
+    }
+    return true
+}
+
 // Makes the key=value text [text, text+n) the content of `path`. False when a field could not be
 // stored; the caller must then show the stored state again, not the wished one.
 fn save(path: u64, text: u64, n: u64) -> bool {
@@ -103,5 +171,5 @@ fn save(path: u64, text: u64, n: u64) -> bool {
         }
         i = i + 1
     }
-    return true
+    return all_covered(path, n)
 }
