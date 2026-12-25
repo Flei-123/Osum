@@ -883,7 +883,7 @@ fi
 # The engine may only take a rectangle that the compositor composes into its surface; checking where the present
 # copies to (fb.draw_base) drew pixels the next present overwrote.
 grep -q "fb.draw_at(state) == igflip.back_addr()" kernel/drv/gpu/intel/igcomp.fi \
-    && ! grep -q "fb.draw_base" kernel/drv/gpu/intel/igcomp.fi \
+    && ! grep -v '^ *//' kernel/drv/gpu/intel/igcomp.fi | grep -q "fb.draw_base" \
     && ok "comp hook draws into the composed surface only" \
     || bad "comp hook does not test the composed surface (fb.draw_at)"
 
