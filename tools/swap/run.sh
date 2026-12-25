@@ -55,8 +55,9 @@ else
     ok "B without swap the load fails or is killed"
 fi
 [ -z "$(swap_field b out)" ] && ok "B no swap traffic reported" || bad "B swap traffic without the word"
+# More RAM than in A: in 64 MiB the kernel leaves so little free that its own growth decides about swapping.
 echo "== C. counter-proof small load: swap on but nothing to evict =="
-MIB=8 qboot c "swap"
+MEM=128 MIB=8 qboot c "swap"
 grep -qa "^swaptest: done" "$TMPD/c.txt" && ok "C small load finishes" || bad "C small load did not finish"
 [ -z "$(swap_field c out)" ] && ok "C no page was swapped out with plenty of RAM" || bad "C unexpected swap-out $(swap_field c out)"
 echo
