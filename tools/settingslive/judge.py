@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-# Judges the pictures of one boot. With --expect-red (counter-proof) every check of a change must FAIL.
+# Judges the pictures of one boot (--effects: the boot of effects.txt).
+# With --expect-red (counter-proof) every check of a change must FAIL.
 import os
 import sys
 
@@ -18,6 +19,9 @@ ICON_CELLS = (8, 8, 80, 200)
 COVERED_MIN = 0.90
 ICONS_MIN = 0.05
 SIGNED_IN = "glogin: uid=1000"
+# The strip just right of the Settings window: empty desktop unless a window shadow falls on it.
+SHADOW_STRIP = (1023, 300, 5, 300)
+SHADOWED_MAX = 210
 
 
 def red_share(picture, rect):
@@ -45,15 +49,20 @@ CHECKS = [
     ("setup", "06-icons", "icons are still painted", lambda p, r: 1 - red_share(p, r), ICON_CELLS,
      lambda v: v > ICONS_MIN),
 ]
+EFFECT_CHECKS = [
+    ("setup", "10-effects", "no shadow beside the window yet", median_luma, SHADOW_STRIP, lambda v: v > LIGHT_MIN),
+    ("change", "11-shadow", "a shadow is drawn beside the window", median_luma, SHADOW_STRIP,
+     lambda v: v < SHADOWED_MAX),
+]
 
 
-def judge(run, expect_red):
+def judge(run, checks, expect_red):
     log = open(os.path.join(run, "serial.txt"), errors="replace").read()
     bad = 0
     if SIGNED_IN not in log:
         print("FAIL the session is not the ordinary account (%s missing)" % SIGNED_IN)
         return 1
-    for kind, name, what, measure, rect, passes in CHECKS:
+    for kind, name, what, measure, rect, passes in checks:
         # These depend on the changed picture, so they say nothing in the counter-proof.
         if expect_red and (kind == "guard" or (name == "06-icons" and kind == "setup")):
             continue
@@ -72,4 +81,5 @@ def judge(run, expect_red):
 
 
 if __name__ == "__main__":
-    sys.exit(judge(sys.argv[1], "--expect-red" in sys.argv[2:]))
+    flags = sys.argv[2:]
+    sys.exit(judge(sys.argv[1], EFFECT_CHECKS if "--effects" in flags else CHECKS, "--expect-red" in flags))

@@ -20,20 +20,26 @@ python3 -I tools/settingslive/fixtures.py "$OUT"
 # Fonts are store packages: the image gets the catalogue so the font list has something to pick.
 python3 -I tools/fonts/stage.py tools/fonts/catalog.json assets/fonts "$OUT/fonts" > "$OUT/fonts.log" 2>&1 \
     || { cat "$OUT/fonts.log"; echo "FAIL the fonts do not stage"; exit 1; }
-FONT_SPECS="/lib/fonts/ /lib/fonts/index=$OUT/fonts/lib/fonts/index@0644"
+# /proc (a mount point plus the word `vfs`) as on a device: Settings finds the mouse there.
+DISK_EXTRA="/proc/ /lib/fonts/ /lib/fonts/index=$OUT/fonts/lib/fonts/index@0644"
 for dir in "$OUT"/fonts/lib/fonts/*/; do
     id=$(basename "$dir")
-    FONT_SPECS="$FONT_SPECS /lib/fonts/$id/ /lib/fonts/$id/regular.ttf=${dir}regular.ttf@0644"
-    [ -f "${dir}bold.ttf" ] && FONT_SPECS="$FONT_SPECS /lib/fonts/$id/bold.ttf=${dir}bold.ttf@0644"
+    DISK_EXTRA="$DISK_EXTRA /lib/fonts/$id/ /lib/fonts/$id/regular.ttf=${dir}regular.ttf@0644"
+    [ -f "${dir}bold.ttf" ] && DISK_EXTRA="$DISK_EXTRA /lib/fonts/$id/bold.ttf=${dir}bold.ttf@0644"
 done
+
+# As on a device in use: these files exist and belong to root, so only settingsd can change them.
+: > "$OUT/fonts.conf"
+: > "$OUT/mouse.conf"
 
 boot() { # <tree> <name> <script>
     mkdir -p "$OUT/$2"
-    EH_APPEND=login EH_MKFS_EXTRA="$FONT_SPECS" DESIGNBUILD="$OUT/build-${1##*/}" \
+    EH_APPEND="login vfs" EH_MKFS_EXTRA="$DISK_EXTRA" DESIGNBUILD="$OUT/build-${1##*/}" \
         EH_HOME_EXTRA="/users/tester/red.osym=$OUT/red.osym@0644 /users/secret.osym=$OUT/secret.osym@0600" \
         bash "$1/tools/design/eh6.sh" "$OUT/$2" res=1280x800 accel=kvm tafel=nein mode=light \
         moreprogs="glogin orientbus settingsd deskicons sh term" xfile=/etc/shadow="$OUT/shadow" \
-        xfile=/etc/autologin="$OUT/autologin" drehbuch="$ROOT/tools/settingslive/$3" > "$OUT/$2.log" 2>&1 \
+        xfile=/etc/autologin="$OUT/autologin" xfile=/etc/fonts.conf="$OUT/fonts.conf" \
+        xfile=/etc/mouse.conf="$OUT/mouse.conf" drehbuch="$ROOT/tools/settingslive/$3" > "$OUT/$2.log" 2>&1 \
         || { tail -20 "$OUT/$2.log"; echo "FAIL boot $2"; return 1; }
 }
 

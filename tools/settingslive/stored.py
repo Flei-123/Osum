@@ -11,8 +11,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 # (what, file, text that must be in it)
 CHECKS = [
     ("window shadow is stored", "/etc/theme.conf", "\nshadow=on"),
-    ("transparency is stored", "/etc/theme.conf", "\ntransparency=strong"),
-    ("text smoothing is stored", "/etc/textsmooth.conf", "\nmode="),
+    ("transparency is stored", "/etc/theme.conf", "\ntransparency=off"),
+    ("text smoothing is stored", "/etc/textsmooth.conf", "\nmode=auto"),
     ("interface font is stored", "/etc/fonts.conf", "sans=/lib/fonts/"),
     ("pointer size is stored", "/etc/mouse.conf", "\npointersize="),
 ]
