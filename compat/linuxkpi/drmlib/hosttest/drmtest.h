@@ -24,6 +24,8 @@ void test_uaccess(void);
 void test_i2c(void);
 /* Stand-in scheduler (fencetest.c): runs <fn> once, inside the next schedule_timeout(), as the CPU that signals while a waiter sleeps. */
 void drmtest_on_sleep(void (*fn)(void));
+/* Stand-in flows (flowstub.c): runs <fn> while a lock wait would sleep, as the holder that unlocks; NULL: never. */
+void drmtest_on_lock_wait(void (*fn)(void));
 /* Library WARNs since the last call; a test that provokes one takes it so the end-of-run check stays about surprises. */
 int drmtest_take_warnings(void);
 /* Objects the test slab (slabstub.c) has handed out and not got back. */

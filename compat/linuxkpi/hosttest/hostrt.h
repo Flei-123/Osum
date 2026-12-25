@@ -93,11 +93,16 @@ static void check(bool cond, const char *prefix, const char *name)
 		failed++;
 }
 
+/* A test that selects its cases by command line defines HOSTRT_WITH_ARGS; _start passes them to both kinds. */
+#ifdef HOSTRT_WITH_ARGS
+int harness_main(long argc, char **argv);
+#else
 int harness_main(void);
+#endif
 
 // The stack is 16-byte aligned before the call, like the System V entry the compiler assumes.
 __attribute__((naked)) void _start(void)
 {
-	__asm__ volatile("xor %ebp, %ebp\n\tand $-16, %rsp\n\tcall harness_main\n\tmov %eax, %edi\n\tmov $231, %eax\n\tsyscall");
+	__asm__ volatile("xor %ebp, %ebp\n\tmov (%rsp), %rdi\n\tlea 8(%rsp), %rsi\n\tand $-16, %rsp\n\tcall harness_main\n\tmov %eax, %edi\n\tmov $231, %eax\n\tsyscall");
 }
 #endif

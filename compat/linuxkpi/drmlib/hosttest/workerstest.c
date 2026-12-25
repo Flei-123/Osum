@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // shim/drmrt/workers.c: kthread workers (queue order, flush, cancel, requeue), rcu_work after a grace period, PM QoS
-// request state and the cpufreq lookup. The shim work queue (src/sched.c) is replaced by a recording stand-in.
+// request state and the cpufreq lookup. The shim work queue (src/workqueue.c) is replaced by a recording stand-in.
 #include <linux/cpufreq.h>
 #include <linux/kthread.h>
 #include <linux/pm_qos.h>
@@ -36,13 +36,35 @@ bool cancel_work_sync(struct work_struct *work)
 	return false;
 }
 
+static struct work_struct *running_stub;
+
+static void run_stub_work(struct work_struct *work)
+{
+	running_stub = work;
+	work->func(work);
+	running_stub = NULL;
+}
+
+bool flush_work(struct work_struct *work)
+{
+	if (!cancel_work_sync(work))
+		return false;
+	run_stub_work(work);
+	return true;
+}
+
+struct work_struct *current_work(void)
+{
+	return running_stub;
+}
+
 static void run_stub_queue(void)
 {
 	while (queued_count) {
 		struct work_struct *work = queued[0];
 
 		queued[0] = queued[--queued_count];
-		work->func(work);
+		run_stub_work(work);
 	}
 }
 

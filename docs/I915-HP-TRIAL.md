@@ -13,6 +13,7 @@ here publishes anything.
 | CPU stops dead | hard-lockup detector of another CPU after 10 s: restart, report (TCO watchdog behind it) | hard-lockup yes, TCO: `tools/wdt` |
 | probe fails after taking the display over | package locked, restart after 5 s | yes (scanout moved away on standard VGA) |
 | next start | package `locked`, firmware picture, bridge helper signs in | yes |
+| `/bin/drvctl retry lkpi-i915` on a locked package | unlocks **and loads at once** (`kernel/bus/drvstore.fi` `retry_locked`): run it only while someone looks at the panel, like a load | - |
 | probe succeeds, picture wrong or black | **not detected**: `/bin/reboot` over the bridge; the package stays unloaded | - |
 
 Not proven anywhere: the real i915 on real silicon, and a GPU hang that stalls the whole bus (the TCO watchdog is
@@ -101,7 +102,8 @@ M6 `store PASS 100/100`, `resets PASS reset_count=0 active=0 pending=0`, `m6 PAS
 
 | seen | do |
 |---|---|
-| `load lkpi-i915 failed` / `locked` / `nodev` | stop. If the display was claimed the HP restarts itself; then step "evidence" |
+| `load lkpi-i915 failed` / `locked` / `nodev` | stop. If the display was claimed the HP restarts itself; then step "evidence". No `drvctl retry` without somebody at the panel (it loads at once) |
+| klog shows `lkpi: deadlock:` or `lkpi: BUG` | stop, keep klog: the line names the lock and the holder |
 | HP gone from the bridge | wait 3 min (45 s bind deadline + boot). After 5 min press the reset button; the package will not load again |
 | panel black or garbled, bridge alive | `/bin/reboot` |
 | `store` FAIL, `resets` FAIL, or klog shows `GPU HANG` | stop, keep klog, `/bin/reboot` |

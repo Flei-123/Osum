@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Worker-style deferral for the DRM drivers on the serialized shim: kthread workers, rcu_work, PM QoS requests and the
 // cpufreq policy lookup. There is no thread behind a kthread_worker: its list is drained by an ordinary shim work item
-// (src/sched.c), so a worker's items run at the same points as every other deferred item and never overlap a driver op.
+// (src/workqueue.c), so a worker's items run at the same points as every other deferred item and never overlap a driver op.
 #include <linux/cpufreq.h>
 #include <linux/kthread.h>
 #include <linux/pm_qos.h>
@@ -13,11 +13,12 @@
 static void worker_run_one(struct kthread_worker *worker)
 {
 	struct kthread_work *work = list_first_entry(&worker->work_list, struct kthread_work, node);
+	struct kthread_work *outer = worker->current_work;
 
 	list_del_init(&work->node);
 	worker->current_work = work;
 	work->func(work);
-	worker->current_work = NULL;
+	worker->current_work = outer;
 }
 
 static void worker_drain(struct work_struct *drain)
@@ -54,26 +55,46 @@ bool kthread_queue_work(struct kthread_worker *worker, struct kthread_work *work
 	return true;
 }
 
+/* From inside the worker's own drain the next item runs here; from anywhere else the drain item is flushed, which also
+ * waits for an item that is waiting for a lock. False when nothing more can be done. */
+static bool worker_advance(struct kthread_worker *worker)
+{
+	if (current_work() != &worker->drain)
+		return flush_work(&worker->drain);
+	if (list_empty(&worker->work_list))
+		return false;
+	worker_run_one(worker);
+	return true;
+}
+
 /* Items run in queue order, so everything ahead of `work` finishes first, as on a real worker thread. */
 void kthread_flush_work(struct kthread_work *work)
 {
 	struct kthread_worker *worker = work->worker;
 
-	while (worker && !list_empty(&work->node))
-		worker_run_one(worker);
+	while (worker && (!list_empty(&work->node) || worker->current_work == work))
+		if (!worker_advance(worker))
+			return;
 }
 
 void kthread_flush_worker(struct kthread_worker *worker)
 {
-	worker_drain(&worker->drain);
+	while (!list_empty(&worker->work_list) || worker->current_work)
+		if (!worker_advance(worker))
+			return;
 }
 
-/* Nothing runs concurrently with the caller, so a queued item is simply taken off the list. */
+/* As in Linux, the item cannot be queued again while a running instance of it is waited for. */
 bool kthread_cancel_work_sync(struct kthread_work *work)
 {
 	bool was_queued = !list_empty(&work->node);
+	struct kthread_worker *worker = work->worker;
 
 	list_del_init(&work->node);
+	work->canceling++;
+	if (worker && worker->current_work == work && current_work() != &worker->drain)
+		flush_work(&worker->drain);
+	work->canceling--;
 	return was_queued;
 }
 

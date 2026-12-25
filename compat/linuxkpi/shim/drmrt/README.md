@@ -1,12 +1,12 @@
 # drmrt
 
-Generic kernel runtime the DRM libraries and drivers call, written for the serialized shim (one flow of control, no
+Generic kernel runtime the DRM libraries and drivers call, written for the serialized shim (cooperative flows, no
 preemption, no second CPU). Wi-Fi has its own copy of the neighbouring pieces in `../src/wifi_*.c`; this directory is
 the DRM side and is built like driver units (it includes real DRM-family headers such as `ww_mutex.h`), with warnings on.
 
 | File | Provides | Rule that holds only because the shim is serialized |
 |---|---|---|
-| `ww_mutex.c` | `ww_mutex_lock/_interruptible/_trylock/unlock`, `__mutex_init` | wait-die of `kernel/locking/ww_mutex.h`: a younger context that holds locks gets `-EDEADLK`, the same context twice `-EALREADY`; a wait is only possible through `lkpi_ww_wait_hook` (the holder "runs" there), without a hook it fails with a WARN instead of hanging |
+| `ww_mutex.c` | `ww_mutex_lock/_interruptible/_trylock/unlock` | wait-die of `kernel/locking/ww_mutex.h`: a younger context that holds locks gets `-EDEADLK`, the same context twice `-EALREADY`; a wait parks the flow (`../src/flow.h`); one that can never end faults the module rather than return without the lock |
 | `rcu.c` | `call_rcu`, `synchronize_rcu`, `rcu_barrier`, `lkpi_rcu_flush` | callbacks are queued and run at the next grace-period call, never inside `call_rcu` |
 | `bitmap.c` | `find_next_bit`, `find_next_zero_bit`, `bitmap_weight/andnot/intersects/subset/shift_right/from_arr32`, `bitmap_find_free_region/release_region` | plain bit loops; bits above `nbits` are never read or written |
 | `strlib.c` | `strchr/strrchr/strnchr/strcpy/strlcat/strscpy/strsep/strim`, `match_string`, `memchr_inv`, `memset32/64`, `bsearch`, `kstrtoull/ll/ul/int/uint/u32/u16/u8/bool` | follows lib/string.c and lib/kstrtox.c: terminator rules, `-E2BIG`/`-ERANGE`/`-EINVAL`, one trailing newline accepted; the Wi-Fi runtime has its own `memchr_inv`/`bsearch` copies, so the two sets are never linked into one binary |
@@ -16,7 +16,7 @@ the DRM side and is built like driver units (it includes real DRM-family headers
 | `irq_work.c` | `irq_work_queue`, `irq_work_sync` | there is no interrupt context to defer into: queued work runs at once |
 | `xarray_rt.c` | `lkpi_xarray_init` | starts the unmodified `lib/radix-tree.c` (node cache, preload), which is linked as a tree unit (`LKPI_DRM_RT_TREE_UNITS`): `lib/idr.c` stands on its internals (`idr_get_free`, `__radix_tree_*`) |
 | `cpuhp.c` | `__cpuhp_setup_state` | one CPU that never goes away: no callback ever runs (radix-tree registers a dead-CPU hook) |
-| `workers.c` | `kthread_create_worker`, `kthread_queue_work`, `kthread_flush_work/_worker`, `kthread_cancel_work_sync`, `kthread_destroy_worker`, `queue_rcu_work`, `cpu_latency_qos_*`, `cpufreq_cpu_get/put` | worker items drain through the serialized shim work queue; no cpuidle/cpufreq governor |
+| `workers.c` | `kthread_create_worker`, `kthread_queue_work`, `kthread_flush_work/_worker`, `kthread_cancel_work_sync`, `kthread_destroy_worker`, `queue_rcu_work`, `cpu_latency_qos_*`, `cpufreq_cpu_get/put` | worker items drain through one shim work item per worker; flush and cancel wait for it, also when it waits for a lock; no cpuidle/cpufreq governor |
 | `sscanf.c` | `vsscanf`, `sscanf` | `%d/%i/%u/%x/%o` with `h/hh/l/ll`, `%s`, `%c`, `%n`, `%%` and field widths; unsupported conversions end the scan cleanly |
 | `int128.c` | `__udivmodti4`, `__udivti3`, `__divti3` | freestanding 128-bit division helpers emitted by GCC for i915 frequency/clock math |
 | `arch_x86.c` | `boot_cpu_data`, `boot_cpu_has`, `pat_enabled`, `clflushopt`, `wbinvd_on_all_cpus`, `kernel_fpu_begin/end`, `tsc_khz`, `oops_in_progress`, `init_utsname`, `ttm_prot_from_caching`, `video_*`, `dmi_*` | single-CPU x86 metadata (CLFLUSH+PAT, no XMM4_1 in kernel), real DMI substring/callback matching |
@@ -28,10 +28,10 @@ the DRM side and is built like driver units (it includes real DRM-family headers
 | `mm_pages.c` | `folio_*`, `folio_batch_*`, `Set/ClearPageReclaim`, `PageWriteback`, `trylock/unlock_page`, `kmap/kunmap*`, `memcpy_to/from_page/folio`, `pagefault_*` | folio = head `struct page` over `src/dma_mem.c` contiguous page arrays |
 | `shmem.c` | `shmem_file_setup*`, `shmem_read_mapping_page_gfp`, `shmem_read_folio_gfp`, `find_lock_page`, `mapping_*` | real page-backed shmem store attached to `anon_inode` files; frees pages on release/`fput` |
 | `vmap.c` | `vmap`, `vmap_pfn`, `vunmap`, `shrinker_*`, `register_*_notifier`, `totalram_pages`, `si_meminfo`, `set_pages_*`, `mmu_interval_*`, user-VMA hooks | direct pointer for contiguous pages, staged buffer for scattered pages; userptr/mmap hooks report `-EOPNOTSUPP` |
-| `dmabuf.c` | `dma_buf_export`, `dma_buf_fd`, `dma_buf_get`, `dma_buf_put`, `dma_buf_attach/detach`, `dma_buf_map/unmap_attachment`, `dma_buf_begin/end_cpu_access` | real dma-buf lifecycle backed by `files.c` anon_inode + `dma_resv` |
+| `dmabuf.c` | `dma_buf_export`, `dma_buf_fd`, `dma_buf_get`, `dma_buf_put`, `dma_buf_attach/detach`, `dma_buf_map/unmap_attachment`, `dma_buf_vmap/vunmap`, `dma_buf_begin/end_cpu_access` | real dma-buf lifecycle backed by `files.c` anon_inode + `dma_resv` |
 | `gem.c` | `lkpi_drm_gem_bind/unbind`, `lkpi_drm_gem_object_init/release`, `lkpi_drm_gem_dumb_map_offset`, `lkpi_drm_gem_core` | GEM objects stored in buffers of the generic GPU core (`osum/drmgem.h`); everything else about GEM is the unmodified `drm_gem.c` |
 | `pseudo_fs.c` | `init_pseudo`, `simple_pin_fs`, `alloc_anon_inode`, `iput`, `kern_unmount` | the DRM pseudo file system is only the source of anonymous inodes |
-| `kms_client.c` | `lkpi_kms_client_attach` | an in-kernel DRM client (the API fbdev emulation uses) lights up the first KMS device and serves the kernel's display backend (`k_kms_register`) |
+| `kms_client.c` | `lkpi_kms_client_attach` | an in-kernel DRM client (the API fbdev emulation uses) lights up the first KMS device and serves the kernel's display backend (`k_kms_register`); it reaches the buffer through dma-buf (i915 has no GEM `vmap`), brackets every frame for CPU access and reports it to the driver (FBC, PSR) |
 | `file_ops.c` | `lkpi_drm_files_attach/detach` | `/dev/dri` of a render driver (kernel `gfx/drm/modfile`): open/ioctl/mmap/read/poll/release through the Linux `file_operations`; a core-backed buffer maps only with a handle to it |
 | `user_call.c` | `lkpi_user_copy`, `lkpi_user_fd_*` | while a process's system call is served, `copy_*_user` is checked by the kernel against that process and descriptors are the process's own |
 | `map_capture.c` | `vmf_insert_pfn_prot`, `lkpi_map_capture` | fault handlers are run for every page at mmap time; only one contiguous run of pages can be mapped |

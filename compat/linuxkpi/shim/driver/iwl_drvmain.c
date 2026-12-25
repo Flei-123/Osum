@@ -2,6 +2,7 @@
 #include <linux/kernel.h>
 #include "iwl-modparams.h"
 #endif
+#include "../src/flow.h"
 #include "../src/lkpi.h"
 #include "../src/wifi.h"
 #include "lkpi_fw_table.h"
@@ -55,5 +56,6 @@ void lkpi_module_exit(u64 state)
 	lkpi_wifi_glue_detach();
 	lkpi_exit_iwl_mvm_exit();
 	lkpi_exit_iwl_drv_exit();
+	lkpi_flows_drain(); /* nothing of the driver may stay parked once its code is gone */
 	lkpi_firmware_clear();
 }

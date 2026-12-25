@@ -141,20 +141,10 @@ static void service_enabled_irq(void)
 		lkpi_softirq_run();
 }
 
-static unsigned int delay_locks;
-
-void lkpi_delay_locks_add(int delta)
-{
-	delay_locks += delta;
-}
-
 static void sleep_servicing_irq(u64 ns)
 {
-	bool holds_work = delay_locks != 0;
 	u64 slept = 0;
 
-	if (holds_work)
-		lkpi_work_hold();
 	do {
 		u64 slice = ns - slept < LKPI_NS_PER_JIFFY ? ns - slept : LKPI_NS_PER_JIFFY;
 
@@ -163,11 +153,8 @@ static void sleep_servicing_irq(u64 ns)
 		slept += slice;
 	} while (slept < ns);
 	service_enabled_irq();
-	if (holds_work)
-		lkpi_work_release();
 }
 
-/* i2c-algo-bit yields between address tries while the modeset locks are held, so it counts as a delay, not as a wait. */
 void yield(void)
 {
 	sleep_servicing_irq(LKPI_NS_PER_JIFFY);

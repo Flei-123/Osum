@@ -13,7 +13,7 @@
 
 typedef unsigned __int128 lkpi_u128;
 
-static int rtnl_depth;
+static DEFINE_MUTEX(rtnl);
 
 void *bsearch(const void *key, const void *base, size_t num, size_t size, int (*cmp)(const void *key, const void *elt))
 {
@@ -123,18 +123,17 @@ void dump_stack(void)
 
 void rtnl_lock(void)
 {
-	rtnl_depth++;
+	mutex_lock(&rtnl);
 }
 
 void rtnl_unlock(void)
 {
-	if (rtnl_depth)
-		rtnl_depth--;
+	mutex_unlock(&rtnl);
 }
 
 int rtnl_is_locked(void)
 {
-	return rtnl_depth != 0;
+	return mutex_is_locked(&rtnl);
 }
 
 void synchronize_rcu(void)

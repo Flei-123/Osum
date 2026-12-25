@@ -3,7 +3,10 @@
 #define LKPI_LINUX_WORKQUEUE_H
 #include <linux/timer.h>
 struct workqueue_struct;
-struct work_struct { void (*func)(struct work_struct *); unsigned long data; struct list_head entry; struct workqueue_struct *wq; };
+/* `name` is the function's source name (deadlock reports), `seq` the order of queueing (flushes wait up to theirs),
+ * `canceling` refuses requeueing while a cancel_*_sync() waits for the running instance. */
+struct work_struct { void (*func)(struct work_struct *); unsigned long data; struct list_head entry; struct workqueue_struct *wq;
+	const char *name; unsigned long long seq; unsigned int canceling; };
 struct delayed_work { struct work_struct work; struct timer_list timer; struct workqueue_struct *wq; };
 typedef void (*work_func_t)(struct work_struct *);
 #define WQ_UNBOUND 2
@@ -20,15 +23,15 @@ typedef void (*work_func_t)(struct work_struct *);
 #define WQ_UNBOUND_MAX_ACTIVE WQ_MAX_ACTIVE
 #define WQ_MEM_RECLAIM 8
 #define WQ_HIGHPRI 16
-#define INIT_WORK(w, f) do { (w)->func = (f); (w)->data = 0; (w)->wq = NULL; INIT_LIST_HEAD(&(w)->entry); } while (0)
+#define INIT_WORK(w, f) do { *(w) = (struct work_struct){ .func = (f), .name = #f }; INIT_LIST_HEAD(&(w)->entry); } while (0)
 #define INIT_DELAYED_WORK(d, f) do { INIT_WORK(&(d)->work, f); timer_setup(&(d)->timer, NULL, 0); (d)->wq = NULL; } while (0)
 #define INIT_WORK_ONSTACK(w, f) INIT_WORK(w, f)
 #define INIT_DELAYED_WORK_ONSTACK(d, f) INIT_DELAYED_WORK(d, f)
 #define INIT_RCU_WORK(w, f) INIT_WORK(&(w)->work, f)
-#define __WORK_INITIALIZER(n, f) { .func = (f) }
+#define __WORK_INITIALIZER(n, f) { .func = (f), .entry = LIST_HEAD_INIT((n).entry), .name = #f }
 #define __DELAYED_WORK_INITIALIZER(n, f, tflags) { .work = __WORK_INITIALIZER((n).work, (f)) }
-#define DECLARE_WORK(n, f) struct work_struct n = { .func = (f) }
-#define DECLARE_DELAYED_WORK(n, f) struct delayed_work n = { .work = { .func = (f) } }
+#define DECLARE_WORK(n, f) struct work_struct n = __WORK_INITIALIZER(n, f)
+#define DECLARE_DELAYED_WORK(n, f) struct delayed_work n = { .work = __WORK_INITIALIZER(n.work, f) }
 #define to_delayed_work(w) container_of(w, struct delayed_work, work)
 #define work_pending(w) (!list_empty(&(w)->entry))
 #define delayed_work_pending(w) work_pending(&(w)->work)
@@ -57,7 +60,7 @@ bool cancel_delayed_work_sync(struct delayed_work *dwork);
 bool flush_work(struct work_struct *work);
 bool flush_delayed_work(struct delayed_work *dwork);
 void flush_workqueue(struct workqueue_struct *wq);
-static inline void drain_workqueue(struct workqueue_struct *wq) { flush_workqueue(wq); }
+void drain_workqueue(struct workqueue_struct *wq);
 struct work_struct *current_work(void);
 struct rcu_work {
 	struct work_struct work;
