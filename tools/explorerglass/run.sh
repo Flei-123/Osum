@@ -42,7 +42,7 @@ command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "EXPLORERGLASS: machine 
 # The folder the machine navigates to and photographs: the test image has no home folders of its own.
 mkdir -p "$OUT/home"
 printf 'Quarterly notes\nSecond line\n' > "$OUT/home/note.txt"
-home_files="/users/tester/Documents/ /users/tester/Documents/Projekte/ /var/recent/"
+home_files="/users/tester/Documents/ /users/tester/Documents/Projekte/ /var/ /var/recent/"
 home_files="$home_files /users/tester/Documents/Bericht.txt=$OUT/home/note.txt@0644"
 home_files="$home_files /users/tester/Documents/Liste.csv=$OUT/home/note.txt@0644"
 # what the start page lists as recently used
