@@ -6,7 +6,7 @@
 #
 # A  forced kernel panic, then the next boot runs `crashd --once`: the local test collector stores the report
 #    (kind panic, device hash, backtrace), the image logs it as sent and a further pass sends nothing again.
-# B  counter-proof: privacy.crashreports off (/etc/crashd.conf auto=false) -> crashd sends nothing.
+# B  no consent, nothing sent: auto=false, no auto= line at all (nobody was asked yet), no /etc/crashd.conf.
 # C  no network on the boot after the panic -> upload fails and stays queued; the next boot with network delivers it.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -46,8 +46,8 @@ ok "kernel and programs built"
 SPEC="/bin/"
 for p in sh ls cat echo krach fetch crashd; do SPEC="$SPEC /bin/$p=$TMPD/$p.elf"; done
 URL="http://10.0.2.2:$PORT/crash"
-mkimg() { # <tag> <auto value>
-    printf 'auto=%s\nurl=%s\n' "$2" "$URL" > "$TMPD/$1.conf"
+mkimg() { # <tag> <auto value, empty = no auto= line>
+    { [ -n "$2" ] && printf 'auto=%s\n' "$2"; printf 'url=%s\n' "$URL"; } > "$TMPD/$1.conf"
     bash tools/mkfsfi/mkfs.sh build "$TMPD/$1.img" 16384 $SPEC /etc/ "/etc/crashd.conf=$TMPD/$1.conf" \
         /proc/ /dev/ /mnt/ /var/ /var/crash/ > "$TMPD/mkfs-$1.txt" 2>&1 || bad "$1 mkfs"
 }
@@ -83,12 +83,16 @@ rep=$(find "$TMPD/srv" -name last.txt | head -1)
 boot a 3 1 "$UPLOAD"
 [ "$(posts)" = 1 ] && ok "A second pass sends nothing again" || bad "A collector got $(posts) posts"
 
-echo "== B. switch off =="
-mkimg b false
-boot b 1 0 "$PANIC"
-boot b 2 1 "$UPLOAD"
-grep -aq 'crashd: disabled' "$TMPD/b-2.ser" && ok "B crashd: disabled" || bad "B no disabled line"
-[ "$(posts)" = 1 ] && ok "B nothing sent" || bad "B collector got $(posts) posts"
+echo "== B. no consent =="
+silent() { # <tag> <auto value> <what>
+    mkimg "$1" "$2"
+    boot "$1" 1 0 "$PANIC"
+    boot "$1" 2 1 "$UPLOAD"
+    grep -aq 'crashd: disabled' "$TMPD/$1-2.ser" && ok "B $3: crashd: disabled" || bad "B $3: no disabled line"
+    [ "$(posts)" = 1 ] && ok "B $3: nothing sent" || bad "B $3: collector got $(posts) posts"
+}
+silent b false "switch off"
+silent n "" "never asked"
 
 echo "== C. no network, delivered later =="
 mkimg c true

@@ -45,6 +45,19 @@ spmax() {
         | awk -v c="$col" '{print $c}' | sort -n | tail -1
 }
 
+# An OTA never writes /etc/inittab: a service of the image must be a built-in of init too, or devices installed
+# earlier never start it. Exempt: the console shell, hwinv (writes a one-off inventory) and fsgrow (image copies only).
+image_services() {
+    sed -n "/OUT\/inittab\" <<'EOFTAB'/,/^EOFTAB/p" tools/usbimg/build.sh | grep -E '^[a-z]+:' | grep -vE '^(sh|hwinv|fsgrow):'
+}
+n=0
+while read -r line; do
+    n=$((n+1))
+    grep -qF "\"$line\\0\"" kernel/user/init.fi && ok "init starts '${line%%:*}' without an inittab line" \
+        || bad "service '$line' is in the image inittab but not built into init: updated devices never get it"
+done < <(image_services)
+[ "$n" -ge 3 ] && ok "$n image services checked" || bad "the image inittab was not found in tools/usbimg/build.sh"
+
 [ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "INIT: skipped, qemu-system-x86_64 missing"

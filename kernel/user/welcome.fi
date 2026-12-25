@@ -7,6 +7,7 @@ import lineout
 import fuiscene
 import msg
 import welcome_conf
+import welcome_crash
 import welcome_pages
 
 export { u_start }
@@ -15,14 +16,15 @@ const WIN_X: u64 = 160
 const WIN_Y: u64 = 120
 const WIN_W: u64 = 520
 const WIN_H: u64 = 420
+const ASK_H: u64 = 320
 const MIN_W: u64 = 280
 const MIN_H: u64 = 240
-const POLL_TICKS: u64 = 300
 // Sleep when the window is idle so welcome never spins through haxrun's SYS_YIELD warm-up loop.
 const IDLE_GRACE: u64 = 4
 const IDLE_SLEEP_MS: u64 = 60
 
 static mut k_title: [u8; 14] = "welcome.title\0"
+static mut k_ask_title: [u8; 20] = "welcome.crash.title\0"
 
 fn say(p: u64) {
     lineout.add_text(p)
@@ -54,7 +56,7 @@ fn say_geom(w: u64, h: u64) {
     lineout.end_line()
 }
 
-fn u_gui() -> u64 {
+fn u_gui(ask: bool) -> u64 {
     var s_bad: [u8; 23] = "welcome: no surface\0\0\0\0"
     var s_go: [u8; 15] = "welcome: ready\0"
     var s_nm: [u8; 8] = "welcome\0"
@@ -67,10 +69,19 @@ fn u_gui() -> u64 {
     }
     if wh < MIN_H {
         wh = WIN_H
+        if ask {
+            wh = ASK_H
+        }
     }
+    var title: u64 = (&k_title[0 as usize]) as u64
     welcome_pages.init()
-    welcome_pages.set_page(welcome_conf.conf_num(112 as u8, 61 as u8))
-    if !fuiscene.open(WIN_X, WIN_Y, ww, wh, msg.get((&k_title[0 as usize]) as u64), welcome_pages.build) {
+    if ask {
+        title = (&k_ask_title[0 as usize]) as u64
+        welcome_pages.ask_only()
+    } else {
+        welcome_pages.set_page(welcome_conf.conf_num(112 as u8, 61 as u8))
+    }
+    if !fuiscene.open(WIN_X, WIN_Y, ww, wh, msg.get(title), welcome_pages.build) {
         say((&s_bad[0 as usize]) as u64)
         lineout.end_line()
         return 1
@@ -84,15 +95,12 @@ fn u_gui() -> u64 {
     var poll_at: u64 = clockapi.ticks()
     while fuiscene.alive() {
         let key: u64 = fuiscene.pump()
+        var ev: u64 = welcome_pages.EV_NONE
         if welcome_pages.needs_poll() {
-            if welcome_pages.page() == 0 {
-                welcome_pages.tick()
-            } else {
-                let now: u64 = clockapi.ticks()
-                if now < poll_at || now - poll_at >= POLL_TICKS {
-                    poll_at = now
-                    welcome_pages.tick()
-                }
+            let now: u64 = clockapi.ticks()
+            if now < poll_at || now - poll_at >= welcome_pages.poll_ticks() {
+                poll_at = now
+                ev = welcome_pages.tick()
             }
         }
         if first {
@@ -108,17 +116,17 @@ fn u_gui() -> u64 {
             fuiscene.say_rects((&s_nm[0 as usize]) as u64)
         }
         if key != 0 {
-            let ev: u64 = welcome_pages.on_key(key)
-            if ev == welcome_pages.EV_QUIT {
-                fuiscene.quit()
-            } else if ev == welcome_pages.EV_PAGE {
-                welcome_pages.say_page()
-                report_due = true
-            } else if ev == welcome_pages.EV_VIEW {
-                report_due = true
-            } else if ev == welcome_pages.EV_SHOW {
-                say_show(welcome_pages.show_on())
-            }
+            ev = welcome_pages.on_key(key)
+        }
+        if ev == welcome_pages.EV_QUIT {
+            fuiscene.quit()
+        } else if ev == welcome_pages.EV_PAGE {
+            welcome_pages.say_page()
+            report_due = true
+        } else if ev == welcome_pages.EV_VIEW {
+            report_due = true
+        } else if ev == welcome_pages.EV_SHOW {
+            say_show(welcome_pages.show_on())
         }
         let cur_paints: u64 = fuiscene.painted()
         let cur_kseq: u64 = fuiscene.key_seq()
@@ -133,8 +141,9 @@ fn u_gui() -> u64 {
             }
         }
     }
+    welcome_pages.leave_page()
     // Disable startup auto-launch on Finish or window Close unless the user explicitly checked "Show at startup".
-    if !welcome_pages.show_on() {
+    if !ask && !welcome_pages.show_on() {
         let _w: bool = welcome_conf.conf_write(false)
         say_show(false)
     }
@@ -153,10 +162,13 @@ fn u_start(args: u64) -> u64 {
     if argc >= 2 {
         let c: u64 = ulib.arg_at(args, 1)
         if ulib.streq(c, (&a_auto[0 as usize]) as u64) {
-            if !welcome_conf.conf_on() {
-                return 0
+            if welcome_conf.conf_on() {
+                return u_gui(false)
             }
-            return u_gui()
+            if welcome_crash.due() {
+                return u_gui(true)
+            }
+            return 0
         }
         if ulib.streq(c, (&a_stat[0 as usize]) as u64) {
             say_show(welcome_conf.conf_on())
@@ -177,7 +189,7 @@ fn u_start(args: u64) -> u64 {
         lineout.end_line()
         return 2
     }
-    return u_gui()
+    return u_gui(false)
 }
 
 fn main() -> i32 {

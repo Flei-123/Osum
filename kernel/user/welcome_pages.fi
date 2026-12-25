@@ -11,19 +11,21 @@ import dropdown
 import langs
 import welcome_net
 import welcome_conf
+import welcome_crash
 import welcome_open
 import wlanconf
 import netui.netui
 
 export {
-    init, build, on_key, tick, needs_poll, page, set_page, show_on, say_page,
+    init, build, on_key, tick, needs_poll, poll_ticks, page, set_page, leave_page, ask_only, show_on, say_page,
     PAGES, EV_NONE, EV_PAGE, EV_QUIT, EV_SHOW, EV_VIEW, K_BACK, K_NEXT, K_ROWS, K_NETS, K_SHOW
 }
 
-const PAGES: u64 = 3
+const PAGES: u64 = 4
 const PAGE_LANG: u64 = 0
 const PAGE_NET: u64 = 1
-const PAGE_DONE: u64 = 2
+const PAGE_CRASH: u64 = 2
+const PAGE_DONE: u64 = 3
 const EV_NONE: u64 = 0
 const EV_PAGE: u64 = 1
 const EV_QUIT: u64 = 2
@@ -50,6 +52,8 @@ const SETTINGS_HOME: u64 = 0
 const PW_MIN: u64 = 8
 const PW_MAX: u64 = 63
 const MAX_ROWS: u64 = 5
+const NET_POLL_TICKS: u64 = 300
+const CRASH_POLL_TICKS: u64 = 30
 
 static mut k_title: [u8; 14] = "welcome.title\0"
 static mut k_show: [u8; 13] = "welcome.show\0"
@@ -74,6 +78,8 @@ static mut k_net_fail: [u8; 17] = "welcome.net.fail\0"
 static mut k_net_short: [u8; 18] = "welcome.net.short\0"
 static mut k_net_eap: [u8; 16] = "welcome.net.eap\0"
 static mut k_net_retry: [u8; 18] = "welcome.net.retry\0"
+static mut k_crash_head: [u8; 19] = "welcome.crash.head\0"
+static mut k_crash_note: [u8; 19] = "welcome.crash.note\0"
 static mut k_done_head: [u8; 18] = "welcome.done.head\0"
 static mut k_done_note: [u8; 18] = "welcome.done.note\0"
 static mut k_step_upd: [u8; 17] = "welcome.step.upd\0"
@@ -84,6 +90,7 @@ static mut net_pick: u64 = 0
 static mut net_status: u64 = 0
 static mut net_seen: u64 = 0
 static mut show_now: bool = false
+static mut single: bool = false
 static mut fake_nets: bool = false
 static mut net_icons: [u64; 16] = [0 as u64; 16]
 static mut done_chev: [u64; 4] = [0 as u64; 4]
@@ -109,6 +116,18 @@ fn set_page(p: u64) {
     dropdown.close()
     if p == PAGE_NET {
         net_reload()
+    }
+}
+
+// The window shows only the crash report question (a device set up before the question existed).
+fn ask_only() {
+    single = true
+    set_page(PAGE_CRASH)
+}
+
+fn leave_page() {
+    if page_now == PAGE_CRASH {
+        welcome_crash.leave()
     }
 }
 
@@ -174,6 +193,9 @@ fn head_key() -> u64 {
     if page_now == PAGE_NET {
         return (&k_net_head[0 as usize]) as u64
     }
+    if page_now == PAGE_CRASH {
+        return (&k_crash_head[0 as usize]) as u64
+    }
     return (&k_done_head[0 as usize]) as u64
 }
 
@@ -183,6 +205,9 @@ fn note_key() -> u64 {
     }
     if page_now == PAGE_NET {
         return (&k_net_note[0 as usize]) as u64
+    }
+    if page_now == PAGE_CRASH {
+        return (&k_crash_note[0 as usize]) as u64
     }
     return (&k_done_note[0 as usize]) as u64
 }
@@ -303,9 +328,17 @@ fn build() {
         build_lang(body, w)
     } else if page_now == PAGE_NET {
         build_net(body, w)
+    } else if page_now == PAGE_CRASH {
+        welcome_crash.build(body)
     } else {
         build_done(body, w)
     }
+    if !single {
+        build_foot(col, w)
+    }
+}
+
+fn build_foot(col: usize, w: u64) {
     let foot: usize = fuiscene.row(col)
     fuiscene.set_size(foot, w, NAV_PX)
     let b: usize = fuiscene.icon_link(foot, dsword.word(ds_icons_names.BACK), msg.get((&k_back[0 as usize]) as u64), K_BACK, NAV_PX, NAV_PX)
@@ -386,19 +419,19 @@ fn on_key(key: u64) -> u64 {
         return EV_VIEW
     }
     if key == K_BACK && page_now > 0 {
-        set_page(page_now - 1)
-        fuiscene.refresh()
-        fuiscene.focus_clear()
-        return EV_PAGE
+        leave_page()
+        return show_page(page_now - 1)
     }
     if key == K_NEXT {
-        if page_now + 1 >= PAGES {
-            return EV_QUIT
+        leave_page()
+        return next_page()
+    }
+    if key == welcome_crash.K_YES || key == welcome_crash.K_NO {
+        if welcome_crash.on_key(key) {
+            return next_page()
         }
-        set_page(page_now + 1)
         fuiscene.refresh()
-        fuiscene.focus_clear()
-        return EV_PAGE
+        return EV_VIEW
     }
     if key == K_REFRESH {
         net_status = 0
@@ -428,17 +461,54 @@ fn on_key(key: u64) -> u64 {
     return EV_NONE
 }
 
+fn show_page(p: u64) -> u64 {
+    set_page(p)
+    fuiscene.refresh()
+    fuiscene.focus_clear()
+    return EV_PAGE
+}
+
+fn next_page() -> u64 {
+    if single || page_now + 1 >= PAGES {
+        return EV_QUIT
+    }
+    return show_page(page_now + 1)
+}
+
 fn needs_poll() -> bool {
     if page_now == PAGE_NET {
         return true
     }
+    if page_now == PAGE_CRASH {
+        return welcome_crash.waiting()
+    }
     return page_now == PAGE_LANG && dropdown.is_open()
 }
 
-fn tick() {
+// Ticks between two polls; 0 = every round of the window loop.
+fn poll_ticks() -> u64 {
+    if page_now == PAGE_NET {
+        return NET_POLL_TICKS
+    }
+    if page_now == PAGE_CRASH {
+        return CRASH_POLL_TICKS
+    }
+    return 0
+}
+
+fn tick() -> u64 {
     if page_now == PAGE_LANG {
         dropdown.poll()
-        return
+        return EV_NONE
+    }
+    if page_now == PAGE_CRASH {
+        if welcome_crash.poll() {
+            return next_page()
+        }
+        if !welcome_crash.waiting() {
+            fuiscene.refresh()
+        }
+        return EV_NONE
     }
     if page_now == PAGE_NET {
         let before: u64 = net_seen
@@ -447,6 +517,7 @@ fn tick() {
             fuiscene.refresh()
         }
     }
+    return EV_NONE
 }
 
 fn say_page() {
