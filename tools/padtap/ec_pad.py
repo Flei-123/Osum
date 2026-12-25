@@ -33,7 +33,7 @@ HOLD_BEFORE_SLIDE_S = 0.3
 SLIDE_FRAMES = 12
 SLIDE_STEP = 80
 SLIDE_FRAME_S = 0.03
-SWIPE_TOP_Y, SWIPE_BOTTOM_Y, SWIPE_BACK_Y = 600, 1800, 800
+SWIPE_TOP_Y, SWIPE_BOTTOM_Y, SWIPE_BACK_Y = 400, 2400, 1400
 SWIPE_STEP = 50  # per frame: less than one volume step, so every step arrives on its own
 
 # Each scenario is a list of (contacts, buttons, seconds the frame lasts); the last frame lifts everything.
@@ -58,10 +58,11 @@ def two_finger_scroll():
 
 
 def three_finger_volume_swipe():
-    """Three fingers move down, then most of the way up again, then lift."""
+    """Three fingers move down, then half of the way up again, then lift."""
     path = list(range(SWIPE_TOP_Y, SWIPE_BOTTOM_Y + 1, SWIPE_STEP))
     path += range(SWIPE_BOTTOM_Y, SWIPE_BACK_Y - 1, -SWIPE_STEP)
-    frames = [([(0, 1200, y), (1, 1800, y), (2, 2400, y)], 0, SLIDE_FRAME_S) for y in path]
+    # One report per position: the guest drains the emulated UART 16 bytes per poll, so repeats only add backlog.
+    frames = [([(0, 1200, y), (1, 1800, y), (2, 2400, y)], 0, FRAME_GAP_S) for y in path]
     frames.append(([], 0, FRAME_GAP_S))
     return frames
 
