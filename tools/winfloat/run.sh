@@ -76,9 +76,10 @@ eq "$S" c2-float 4 8 "  and WI_LAYER reads 8"
 
 echo "== 3. counter-proof: right taken away, right given back =="
 eq "$S" p-revoke 3 1 "the right is taken away"
-L_REV=$(lineno "$S" '^winfloat: p-revoke ')
+# c2 may see the lost layer before the revoker has printed its own line, so the order is taken from c2 alone.
+L_REV=$(lineno "$S" '^winfloat: c2-ready ')
 L_BACK=$(lineno "$S" '^winfloat: c2-layer 1 ')
-[ "$L_BACK" -gt "$L_REV" ] && [ "$L_REV" -gt 0 ] && ok "after the revoke the kernel puts the window back on L_NORMAL (c2 reads WI_LAYER 1)" || bad "no fall back to L_NORMAL after the revoke (lines $L_REV / $L_BACK)"
+[ "$L_BACK" -gt "$L_REV" ] && [ "$L_REV" -gt 0 ] && ok "after the revoke the kernel puts the window back on L_NORMAL (c2 reads WI_LAYER 1)" || bad "no fall back to L_NORMAL after c2 was ready (lines $L_REV / $L_BACK)"
 L_RT=$(lineno "$S" '^winfloat: c2-retry 2 1')
 [ "$L_RT" -gt "$L_REV" ] && ok "a new request without the right is E_RIGHTS and the window stays on L_NORMAL" || bad "the retry after the revoke was not refused (line $L_RT)"
 L_REG=$(lineno "$S" '^winfloat: p-regrant ')

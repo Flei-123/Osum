@@ -282,8 +282,9 @@ for r in sys.argv[2:]:
     # not the accent, on the edge.
     def accent(c):
         return c[2] > 190 and 70 < c[1] < 175 and c[0] < 100
-    face_c = im.getpixel((x + min(10, int(d.get('w', 20)) // 2), y + h // 2))
-    if accent(face_c):
+    # glass lets the wallpaper through, so the face is darker than the ring; sampled above the arrow glyph
+    face_c = im.getpixel((x + min(10, int(d.get('w', 20)) // 2), y + h // 4))
+    if face_c[2] > 150 and 70 < face_c[1] < 175 and face_c[0] < 60:
         # an accent-filled tile (the sign-in arrow) shows its focus as a WHITE
         # ring two points inside the face (fuiapp.halo_in), plain face otherwise
         p = [im.getpixel((x + k, y + h // 2)) for k in range(2, 7)]
