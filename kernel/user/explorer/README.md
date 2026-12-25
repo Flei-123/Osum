@@ -5,7 +5,7 @@ Shared state lives in `expbase`; the model (`kernel/user/expmodell.fi`) and the 
 (`kernel/user/exporte.fi`) sit next to the program file. The window asks for frosted glass
 (`fuiscene.set_glass`); everything is drawn by fUi.
 
-- `expnav` — command bar, address bar, search field, pane clicks, opening files
+- `expnav` — command bar, address bar, search field, pane clicks, opening files; `enter_folder` is the one way into a folder (it also leaves the start page)
 - `expwork` — list/tree tables, tabs (each remembers its location; the start page is the empty one)
 - `expstart` (layout and painting) / `expstartdata` (item counts, recent files, drive figures) — the start page
 - `expdetails` — the detail pane (picture or file icon, facts, "Open")

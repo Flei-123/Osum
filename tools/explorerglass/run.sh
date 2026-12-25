@@ -7,10 +7,11 @@
 # One machine at 1920x1080, scale 150 %, German: start page, then /users/tester/Documents. Claims:
 #  1. the start page is three tiles wide (it was two: the tile width was scaled twice)
 #  2. tab and address bar say "Start" on the start page and "Dokumente" in the folder (translated, and they follow)
-#  3. the drive has a name, its fill level is a note and not part of the name
+#  3. Ctrl+L leads from the start page into a folder (shortcuts were bound to the list view, the path entry kept the start page)
 #  4. the window does not reach under the taskbar
 # and in the sources: a colour token is never painted as a pixel (black magnifier and plus), the folder labels
-# are read in one place only.
+# are read in one place only, a pointer change never spoils a blur cache.
+# The drive name needs a machine with mounts: tools/explorer3/run.sh.
 # KEEP=<dir> keeps the screenshots; MODE=light takes them light.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -28,8 +29,19 @@ hits=$(grep -rnE 'color_token\(style\.[A-Z_]+\) \|' --include=*.fi kernel lib)
 hits=$(grep -rlE '"explorer\.place\.(docs|pics|downloads|desktop|music|videos)' --include=*.fi kernel | grep -v 'explorer/expnames.fi$')
 [ -z "$hits" ] && ok "folder labels are read in expnames only" || bad "folder labels read elsewhere: $hits"
 
+hits=$(grep -nE 'wmbase\.damage\(' kernel/ui/wm/wmcursor.fi)
+[ -z "$hits" ] && ok "pointer damage leaves the blur caches alone" || bad "pointer damage spoils blur caches: $hits"
+
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "EXPLORERGLASS: machine part skipped, no qemu"; [ "$fail" -eq 0 ]; exit; }
 
+# The folder the machine navigates to and photographs: the test image has no home folders of its own.
+mkdir -p "$OUT/home"
+printf 'Quarterly notes\nSecond line\n' > "$OUT/home/note.txt"
+home_files="/users/tester/Documents/ /users/tester/Documents/Projekte/"
+home_files="$home_files /users/tester/Documents/Bericht.txt=$OUT/home/note.txt@0644"
+home_files="$home_files /users/tester/Documents/Liste.csv=$OUT/home/note.txt@0644"
+
+# The image boots with a German layout while `tippe` sends US keys: `/` is Shift+7 there.
 cat > "$OUT/dreh.txt" <<'DREH'
 warteauf explorer: shown tab=Start || 300
 warte 8
@@ -37,14 +49,28 @@ foto 01-start
 taste ctrl-l
 warte 2
 taste ctrl-a
-tippe /users/tester/Documents
+taste shift-7
+tippe users
+taste shift-7
+tippe tester
+taste shift-7
+tippe Documents
 taste ret
 warteauf explorer: shown tab=Dokumente || 60
 warte 4
 foto 02-documents
+# choose the text file, then the Details toggle (physical pixels at this fixed size)
+klick 600,385
+warte 1
+klick 1313,251
+warte 6
+foto 03-details
 DREH
-bash tools/design/capture.sh "$OUT/lauf" res=1920x1080 uiscale=150 mode="${MODE:-dark}" uitrace=yes lang=de halt=400 \
-    extra='nostart wigapp=/bin/explorer' drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
+# 1920x1080 on a 13 inch panel is what makes the machine pick 150 % (`uiscale=` only takes whole factors).
+edid=$(python3 -I tools/fracscale/edid.py 293 165)
+EH_APPS_EXTRA="$home_files" bash tools/design/eh6.sh "$OUT/lauf" res=1920x1080 mode="${MODE:-dark}" lang=de halt=400 tafel=nein \
+    xfile=/etc/wallpaper=assets/wallpapers/lake.jpg \
+    extra="edid=$edid nostart wigapp=/bin/explorer" drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
 if [ ! -s "$S" ]; then echo "FAILED: no serial output"; tail -20 "$OUT/lauf.log"; exit 1; fi
 
@@ -53,13 +79,10 @@ hat "$S" 'explorer: start quick=6 cols=3' "six folders, three tiles wide"
 hat "$S" 'explorer: shown tab=Start crumbs=Start' "tab and address bar both say Start"
 
 echo "== documents =="
-hat "$S" 'explorer: shown tab=Dokumente crumbs=[^/]+/[^/]*/?.*Dokumente' "tab and address bar follow into the folder, translated"
+hat "$S" 'explorer: shown tab=Dokumente crumbs=.*Zuhause/Dokumente' "tab and address bar follow into the folder, translated"
 
-echo "== drive =="
-line=$(grep -a 'explorer: drive i=' "$S" | tail -1 | tr -d '\r')
-name=$(printf '%s' "$line" | sed -n 's/.* lbl=\(.*\) note=.*/\1/p')
-[ -n "$name" ] && [ "$name" != "/" ] && [[ "$name" != *%* ]] \
-    && ok "the drive is named '$name'" || bad "drive name '$name' ($line)"
+echo "== details =="
+hat "$S" 'explorer: preview txt ' "the Details toggle opens the pane with the text excerpt"
 
 echo "== window =="
 fit=$(grep -a 'wm: fit y=' "$S" | tail -1 | tr -d '\r')
