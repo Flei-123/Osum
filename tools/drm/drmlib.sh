@@ -44,7 +44,7 @@ if msg=$(build); then ok "units compile unmodified and link with the test"; else
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 325 ] && ok "all 325 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 336 ] && ok "all 336 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -106,6 +106,9 @@ mutant "xarray reports no mark" lib/xarray.c 'return node_get_mark(xas->xa_node,
 mutant "xarray loses the entry count of a node" lib/xarray.c 'node->count += count;' 'node->count += 0;'
 mutant "fence array counts every member in any-mode" drivers/dma-buf/dma-fence-array.c 'signal_on_any ? 1 : num_fences' 'num_fences'
 mutant "fence chain ignores an unsignaled fence" drivers/dma-buf/dma-fence-chain.c 'if (!dma_fence_is_signaled(f)) {' 'if (0) {'
+rt_mutant "vmap hands out the cached address for a write-combined mapping" vmap.c 'if (attr == OSUM_IOREMAP_WB && pages_contiguous(pages, count))' 'if (pages_contiguous(pages, count))'
+rt_mutant "vmap treats scattered pages as one block" vmap.c 'if (attr == OSUM_IOREMAP_WB && pages_contiguous(pages, count))' 'if (attr == OSUM_IOREMAP_WB && pages_contiguous(pages, 1))'
+rt_mutant "vmap_pfn ignores a gap" vmap.c 'if (pfns[i] != pfns[0] + i)' 'if (0)'
 rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'return ctx && ctx->acquired && holder_is_older(lock, ctx);' 'return ctx && ctx->acquired && holder_is_older(lock, ctx) && 0;'
 rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acquired++;' '(void)ctx;'
 rt_mutant "ww_mutex forgets its holder" ww_mutex.c 'lock->base.owner = lkpi_flow_current();' 'lock->base.owner = NULL;'

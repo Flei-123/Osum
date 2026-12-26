@@ -241,15 +241,26 @@ struct dentry *debugfs_create_file_unsafe(const char *name, umode_t mode, struct
 const struct file_operations relay_file_operations = { .owner = THIS_MODULE };
 const char power_group_name[] = "power";
 
+static void created_kobject_release(struct kobject *kobj)
+{
+	kfree(kobj);
+}
+
+static const struct kobj_type created_kobject_type = {
+	.release = created_kobject_release,
+	.sysfs_ops = &kobj_sysfs_ops,
+};
+
 struct kobject *kobject_create_and_add(const char *name, struct kobject *parent)
 {
 	struct kobject *kobj = kzalloc(sizeof(*kobj), GFP_KERNEL);
 
 	if (!kobj)
 		return NULL;
-	kobj->name = name;
-	kobj->parent = parent;
-	kref_init(&kobj->kref);
+	if (kobject_init_and_add(kobj, &created_kobject_type, parent, "%s", name)) {
+		kobject_put(kobj);
+		return NULL;
+	}
 	return kobj;
 }
 

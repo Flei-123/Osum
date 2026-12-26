@@ -31,19 +31,21 @@ prepare_root() {
     tar -xzf "$SOURCES/$ROOTFS" -C "$W/root" || fail "cannot unpack $ROOTFS"
     cp /etc/resolv.conf "$W/root/etc/resolv.conf"
     tar -xJf "$SOURCES/$MESA_TARBALL" -C "$W/root/build" || fail "cannot unpack $MESA_TARBALL"
-    install -m 755 "$HERE/${MESA_INNER:-build-inner.sh}" "$W/root/build/inner.sh"
+    install -m 755 "$HERE/build-inner.sh" "$W/root/build/inner.sh"
+    cp -r "$HERE/gputri" "$W/root/build/gputri" || fail "measurement program sources missing"
+    cp tools/unterbau/t.h "$W/root/build/gputri/t.h" || fail "t.h missing"
 }
 
 run_in_root() {
     bwrap --bind "$W/root" / --dev /dev --proc /proc --unshare-pid --die-with-parent \
-        --setenv HOME /root --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin --chdir /build \
+        --setenv HOME /root --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin --setenv TMPDIR /tmp --chdir /build \
         /bin/sh /build/inner.sh "$MESA_VERSION"
 }
 
 collect() {
-    local pkg=$OUT/mesa-virgl-$MESA_VERSION
+    local pkg=$OUT/mesa-$MESA_VERSION
     rm -rf "$pkg" && mkdir -p "$pkg"
-    python3 -I "$HERE/collect.py" "$W/root/build/stage" "$W/root/build/mesa-$MESA_VERSION" "$pkg" || fail "collect failed"
+    python3 -I "$HERE/collect.py" "$W/root" "$W/root/build/stage" "$W/root/build/mesa-$MESA_VERSION" "$pkg" || fail "collect failed"
     cp "$W"/root/build/{apk-installed.txt,meson-config.txt} "$pkg/" || fail "build logs missing"
     printf 'mesa %s sha256 %s\nrootfs %s sha256 %s\n' "$MESA_VERSION" "$MESA_SHA256" "$ROOTFS" "$ROOTFS_SHA256" > "$pkg/SOURCES.txt"
     echo "MESABUILD: $pkg"
@@ -54,9 +56,8 @@ hash_ok "$SOURCES/$ROOTFS" "$ROOTFS_SHA256" || fail "$ROOTFS missing or hash dif
 fetch_mesa || fail "cannot fetch $MESA_TARBALL with the pinned hash"
 prepare_root
 run_in_root || fail "build in the Alpine root failed"
-# MESA_REPORT: a probe build (tools/mesa/intelprobe.sh) keeps the report of the inner script instead of packaging.
+# MESA_REPORT: the gate tools/mesa/intelprobe.sh reads what the inner script built.
 if [ -n "${MESA_REPORT:-}" ]; then
     cp "$W/root/build/report.txt" "$MESA_REPORT" || fail "inner script left no report"
-    exit 0
 fi
 collect

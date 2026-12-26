@@ -40,7 +40,7 @@ Module layout `kernel/gfx/drm/` (built, repo licence GPL-2.0-only until the Boss
 | `kmsgfx.fi` | backend for every display `gfx` drives (vmode/bochs, virtio-gpu, vmsvga): scanout = copy GEM rows into `gfx.fb_draw_at` + `dirty_all` + `flush`; first scanout turns the console echo off, `release` restores it. Registered lazily at the first DRM open |
 | later: `prime.fi`, `syncobj.fi`, `syncfile.fi` | PRIME fd<->handle (dma-buf as shm fd), syncobj binary + timeline, sync_file |
 
-Shim reuse (no second DRM): `k_kms_register(ops)` / `k_kms_unregister` (`osum_if.h`, `kernel/lib/ksym.fi`). After a driver's probe the module entry calls `lkpi_kms_client_attach()` (`shim/drmrt/kms_client.c`): a `drm_client` on the first KMS device creates and commits one XRGB8888 buffer and registers itself as the `KmsOps` backend. Native backends (`kmsgfx`, later true per-driver KMS for vgpu/vmsvga/intel) register the same struct.
+Shim reuse (no second DRM): `k_panel_attach(base, width, height, pitch)` / `k_panel_detach` (`osum_if.h`, `kernel/lib/ksym.fi`, `kmspanel.fi`). After a driver's probe the module entry calls `lkpi_kms_client_attach()` (`shim/drmrt/kms_client.c`): a `drm_client` on the first KMS device creates and commits one XRGB8888 buffer and hands its write-combined CPU mapping over. `gfx/fb/fbadopt.fi` makes it the panel, so console, desktop and `kmsgfx` reach the screen as before and no frame calls into the module. Native backends (`kmsgfx`, later true per-driver KMS for vgpu/vmsvga/intel) register `KmsOps`.
 
 ### uAPI struct layouts (x86_64, from Linux include/uapi/drm, byte offsets)
 - `drm_version` (0x00, 64): ints major 0, minor 4, patch 8; name_len 16, name 24, date_len 32, date 40, desc_len 48, desc 56.

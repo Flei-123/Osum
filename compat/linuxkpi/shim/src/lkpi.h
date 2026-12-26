@@ -25,6 +25,8 @@ struct lkpi_display_hooks {
 	void (*release)(void);
 };
 void lkpi_pci_display_hooks(const struct lkpi_display_hooks *hooks);
+/* True while the bound driver holds the boot display. */
+bool lkpi_pci_display_claimed(void);
 /* Test packages: the attached function shows the driver this id. */
 void lkpi_pci_test_id(u16 vendor, u16 id, u32 class_code);
 

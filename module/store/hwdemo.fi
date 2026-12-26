@@ -12,6 +12,8 @@ extern fn k_pcibar(n: u64, out: u64) -> u64;
 extern fn k_ioremap(phys: u64, size: u64) -> u64;
 extern fn k_frames(n: u64) -> u64;
 extern fn k_frames_free(addr: u64, n: u64) -> u64;
+extern fn k_vmap(list: u64, n: u64, attr: u64) -> u64;
+extern fn k_vunmap(va: u64) -> u64;
 
 const BUILT_FOR: u64 = 1
 const MIB: u64 = 1048576
@@ -22,11 +24,15 @@ const DISPI_BASE: u64 = 0x500
 const VRAM_SIZE: u64 = 16777216
 // One more than drvhw.MAX_RUNS, so the run table must refuse the last one.
 const RUN_TRIES: u64 = 257
+const ATTR_WC: u64 = 1
+const ATTR_WB: u64 = 2
+const CHURN_TRIES: u64 = 5000
 const CTX: u64 = 0xAA800
 const CTX_BAR0_PHYS: u64 = 88
 
 static mut bar_info: [u64; 3] = [0 as u64; 3]
 static mut runs: [u64; 257] = [0 as u64; 257]
+static mut list: [u64; 600] = [0 as u64; 600]
 
 fn kv(key: u64, value: u64) {
     var eq: [u8; 2] = "=\0"
@@ -249,6 +255,96 @@ fn frame_cases() {
     k_frames(2)
 }
 
+// 600 pages: more than one page table, more than one run, in reverse order so that no two neighbours stay neighbours.
+fn vmap_cases() {
+    var l_map: [u8; 5] = "vmap\0"
+    var l_same: [u8; 5] = "same\0"
+    var l_wc: [u8; 3] = "wc\0"
+    var l_foreign: [u8; 8] = "foreign\0"
+    var l_odd: [u8; 4] = "odd\0"
+    var l_zero: [u8; 5] = "none\0"
+    var l_un: [u8; 6] = "unmap\0"
+    var l_twice: [u8; 6] = "twice\0"
+    var l_churn: [u8; 6] = "churn\0"
+    let a: u64 = k_frames(300)
+    let b: u64 = k_frames(300)
+    var i: u64 = 0
+    while i < 300 {
+        list[(2 * i) as usize] = a + (299 - i) * PAGE
+        list[(2 * i + 1) as usize] = b + (299 - i) * PAGE
+        i = i + 1
+    }
+    let at: u64 = (&list[0]) as u64
+    let v: u64 = k_vmap(at, 600, ATTR_WB)
+    kv((&l_map[0]) as u64, flag(v != 0))
+    sp()
+    kv((&l_same[0]) as u64, flag(v != 0 && shows_frames(v, 600)))
+    sp()
+    let w: u64 = k_vmap(at, 600, ATTR_WC)
+    kv((&l_wc[0]) as u64, flag(w != 0 && w != v && shows_frames(w, 600)))
+    sp()
+    list[0] = 0xFEE00000
+    kv((&l_foreign[0]) as u64, k_vmap(at, 1, ATTR_WB))
+    sp()
+    list[0] = a + 8
+    kv((&l_odd[0]) as u64, k_vmap(at, 1, ATTR_WB))
+    sp()
+    kv((&l_zero[0]) as u64, k_vmap(at, 0, ATTR_WB))
+    sp()
+    kv((&l_un[0]) as u64, k_vunmap(v))
+    sp()
+    kv((&l_twice[0]) as u64, flag(k_vunmap(v) != 0))
+    sp()
+    kv((&l_churn[0]) as u64, churn(a, b))
+    k_vunmap(w)
+    k_frames_free(a, 300)
+    k_frames_free(b, 300)
+}
+
+fn shows_frames(v: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        wr32(v + i * PAGE + 4, i + 0x7000)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        if rd32(list[i as usize] + 4) != i + 0x7000 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Goes through all 2048 address slots more than once with changing frames: a stale TLB entry would show the other frame.
+fn churn(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    wr32(a, 0xAAAA0001)
+    wr32(b, 0xBBBB0002)
+    var good: u64 = 0
+    var i: u64 = 0
+    while i < CHURN_TRIES {
+        var want: u64 = 0xAAAA0001
+        list[0] = a
+        if i % 3 == 0 {
+            want = 0xBBBB0002
+            list[0] = b
+        }
+        let v: u64 = k_vmap((&list[0]) as u64, 1, ATTR_WB)
+        if v != 0 {
+            if rd32(v) == want {
+                good = good + 1
+            }
+            k_vunmap(v)
+        }
+        i = i + 1
+    }
+    return good
+}
+
 #[export_c]
 fn module_init(state: u64) -> u64 {
     var s_abi: [u8; 22] = "hwdemo: wrong kernel\n\0"
@@ -256,6 +352,7 @@ fn module_init(state: u64) -> u64 {
     var s_bar: [u8; 13] = "hwdemo: bar \0"
     var s_map: [u8; 13] = "hwdemo: map \0"
     var s_fr: [u8; 12] = "hwdemo: fr \0"
+    var s_vm: [u8; 12] = "hwdemo: vm \0"
     var s_done: [u8; 14] = "hwdemo: done\n\0"
     if k_abi() != BUILT_FOR {
         k_puts((&s_abi[0]) as u64)
@@ -269,6 +366,9 @@ fn module_init(state: u64) -> u64 {
     nl()
     k_puts((&s_map[0]) as u64)
     map_cases(state)
+    nl()
+    k_puts((&s_vm[0]) as u64)
+    vmap_cases()
     nl()
     k_puts((&s_fr[0]) as u64)
     frame_cases()

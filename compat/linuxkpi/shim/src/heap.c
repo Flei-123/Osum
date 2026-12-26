@@ -2,6 +2,9 @@
 
 #define ARENA_MAX 64
 #define ARENA_FRAMES 64ULL
+/* A driver that fills the small arenas gets big ones: there are ARENA_MAX of them. */
+#define SMALL_ARENAS 16
+#define BIG_ARENA_FRAMES 512ULL
 #define FRAME_BYTES 4096ULL
 #define RUN_FRAMES_MAX 1024ULL
 #define BLOCK_ALIGN 16ULL
@@ -91,9 +94,14 @@ static struct block *grow_arena(u64 need)
 		_printk("lkpi: kmalloc %lu: arenas exhausted\n", (unsigned long)need);
 		return NULL;
 	}
-	if (frames < ARENA_FRAMES)
-		frames = ARENA_FRAMES;
-	base = k_frames(frames);
+	base = 0;
+	if (arena_count >= SMALL_ARENAS && frames < BIG_ARENA_FRAMES && (base = k_frames(BIG_ARENA_FRAMES)))
+		frames = BIG_ARENA_FRAMES;
+	if (!base) {
+		if (frames < ARENA_FRAMES)
+			frames = ARENA_FRAMES;
+		base = k_frames(frames);
+	}
 	if (!base) {
 		_printk("lkpi: kmalloc %lu: no frames\n", (unsigned long)need);
 		return NULL;

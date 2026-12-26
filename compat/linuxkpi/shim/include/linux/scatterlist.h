@@ -34,7 +34,7 @@ struct sg_dma_page_iter { struct sg_page_iter base; };
 bool __sg_page_iter_next(struct sg_page_iter *piter);
 bool __sg_page_iter_dma_next(struct sg_dma_page_iter *dma_iter);
 void __sg_page_iter_start(struct sg_page_iter *piter, struct scatterlist *sglist, unsigned int nents, unsigned long pgoffset);
-#define sg_page_iter_page(piter) (sg_page((piter)->sg) + (piter)->sg_pgoffset)
+#define sg_page_iter_page(piter) nth_page(sg_page((piter)->sg), (piter)->sg_pgoffset)
 #define sg_page_iter_dma_address(dma_iter) (sg_dma_address((dma_iter)->base.sg) + ((dma_iter)->base.sg_pgoffset << PAGE_SHIFT))
 #define for_each_sg_page(sglist, piter, nents, pgoffset) \
 	for (__sg_page_iter_start((piter), (sglist), (nents), (pgoffset)); __sg_page_iter_next(piter);)

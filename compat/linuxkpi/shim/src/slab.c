@@ -116,7 +116,7 @@ unsigned long __get_free_pages(gfp_t gfp, unsigned int order)
 
 void free_pages(unsigned long addr, unsigned int order)
 {
-	struct page *page = lkpi_virt_to_page((void *)addr);
+	struct page *page = virt_to_page((void *)addr);
 
 	if (page)
 		__free_pages(page, order);

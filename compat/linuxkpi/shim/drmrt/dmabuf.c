@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Linux dma-buf core runtime for DRM PRIME buffer sharing: export, refcounting via anon_inode file,
-// attachment/detachment, scatterlist mapping and CPU access bracketing.
+// attachment/detachment, scatterlist mapping and CPU access bracketing. What a process does with the descriptor itself
+// (mmap, poll, lseek, sync ioctls) is in dmabuf_file.c.
 #include <linux/anon_inodes.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-resv.h>
@@ -8,6 +9,7 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/slab.h>
+#include <osum/dmabuffile.h>
 
 static int dmabuf_file_release(struct inode *inode, struct file *file)
 {
@@ -26,6 +28,10 @@ static int dmabuf_file_release(struct inode *inode, struct file *file)
 
 static const struct file_operations dmabuf_fops = {
 	.release = dmabuf_file_release,
+	.mmap = lkpi_dmabuf_mmap,
+	.llseek = lkpi_dmabuf_llseek,
+	.poll = lkpi_dmabuf_poll,
+	.unlocked_ioctl = lkpi_dmabuf_ioctl,
 };
 
 struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
@@ -196,11 +202,19 @@ void dma_buf_vunmap(struct dma_buf *dmabuf, struct iosys_map *map)
 
 int dma_buf_begin_cpu_access(struct dma_buf *dmabuf, enum dma_data_direction direction)
 {
+	bool write = direction == DMA_BIDIRECTIONAL || direction == DMA_TO_DEVICE;
+	long left;
+	int ret = 0;
+
 	if (!dmabuf)
 		return -EINVAL;
 	if (dmabuf->ops->begin_cpu_access)
-		return dmabuf->ops->begin_cpu_access(dmabuf, direction);
-	return 0;
+		ret = dmabuf->ops->begin_cpu_access(dmabuf, direction);
+	if (ret)
+		return ret;
+	/* As in Linux: the CPU sees the buffer only after the rendering queued on it. */
+	left = dma_resv_wait_timeout(dmabuf->resv, dma_resv_usage_rw(write), true, MAX_SCHEDULE_TIMEOUT);
+	return left < 0 ? (int)left : 0;
 }
 
 int dma_buf_end_cpu_access(struct dma_buf *dmabuf, enum dma_data_direction direction)

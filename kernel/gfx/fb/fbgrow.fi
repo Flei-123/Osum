@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Makes the back buffer (and the shadow of the diff flush) big enough for a larger panel. The picture moves along, so
+// the current mode stays usable whether the mode change that asked for the room succeeds or not.
+profile kernel
+
+import gfx.fb.fbbase
+import gfx.fb.fbdraw
+import gfx.fb.fbpanel
+import lib.kstate
+import mm.mmframe
+
+export { ensure }
+
+const SPARE_FRAMES: u64 = 8
+
+fn release(state: u64, addr: u64, bytes: u64) {
+    if addr != 0 && bytes != 0 {
+        mmframe.frame_free_run(state, addr, bytes / mmframe.FRAME_SIZE)
+    }
+}
+
+fn ensure(state: u64, bytes: u64) -> bool {
+    let old: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_BACK)
+    let old_bytes: u64 = fbpanel.back_bytes(state)
+    if old != 0 && old_bytes >= bytes {
+        return true
+    }
+    let frames: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE + SPARE_FRAMES
+    let fresh: u64 = mmframe.frame_run(state, frames)
+    if fresh == 0 {
+        return false
+    }
+    let fresh_bytes: u64 = frames * mmframe.FRAME_SIZE
+    if old != 0 {
+        fbdraw.copy_words(fresh, old, old_bytes / 8)
+    }
+    let old_shadow: u64 = fbpanel.shadow_addr(state)
+    let old_shadow_bytes: u64 = fbpanel.shadow_bytes(state)
+    fbpanel.set_backbuf(state, fresh, fresh_bytes)
+    fbpanel.set_shadow(state, mmframe.frame_run(state, frames), fresh_bytes)
+    release(state, old_shadow, old_shadow_bytes)
+    release(state, old, old_bytes)
+    return true
+}

@@ -23,11 +23,11 @@
 	k_abi k_puts \
 	k_pcicfg_read k_pcicfg_write k_pcibar \
 	k_ioremap k_frames k_frames_free k_fwreq \
-	k_kms_register k_kms_unregister k_shm_frame \
+	k_panel_attach k_panel_detach \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
 	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd \
-	k_display_claim k_display_release
+	k_display_claim k_display_release k_vmap k_vunmap
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -44,26 +44,20 @@ unsigned long long k_ioremap(unsigned long long phys, unsigned long long size);
 unsigned long long k_ioremap_attr(unsigned long long phys, unsigned long long size, unsigned long long attr);
 unsigned long long k_frames(unsigned long long count);
 void k_frames_free(unsigned long long addr, unsigned long long count);
+/* Scattered pages of k_frames runs as one range of addresses; attr as for k_ioremap_attr. 0 = refused or no room. */
+unsigned long long k_vmap(const unsigned long long *frames, unsigned long long count, unsigned long long attr);
+unsigned long long k_vunmap(unsigned long long addr);
 unsigned long long k_clock_ns(void);
 unsigned long long k_mmio_fake(void);
 unsigned long long k_mmio_rd(unsigned long long offset);
 unsigned long long k_mmio_wr(unsigned long long offset, unsigned long long value);
 unsigned long long k_fwreq(const char *name, const unsigned char *hash, unsigned long long dst, unsigned long long cap);
 
-struct osum_kms_ops {
-	unsigned long long ready;
-	unsigned long long width;
-	unsigned long long height;
-	unsigned long long refresh;
-	unsigned long long scanout;
-	unsigned long long release;
-	unsigned long long tag;
-};
-
-unsigned long long k_kms_register(const struct osum_kms_ops *ops);
-void k_kms_unregister(unsigned long long tag);
-unsigned long long k_shm_frame(unsigned long long state, unsigned long long shm,
-			       unsigned long long index);
+/* Everything the kernel draws goes to this linear XRGB8888 memory from now on, until the detach. `base` is a write-combined
+ * address of this module, and the module held a display claim before it set the mode. 0 = refused. */
+unsigned long long k_panel_attach(unsigned long long base, unsigned long long width, unsigned long long height,
+				  unsigned long long pitch);
+unsigned long long k_panel_detach(void);
 /* A driver is about to program the display pipes: 1 when the kernel's native driver let go of them, 0 when it cannot. */
 unsigned long long k_display_claim(unsigned long long state, const char *driver);
 unsigned long long k_display_release(void);
@@ -108,6 +102,7 @@ unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, 
 #define OSUM_DRMF_READ 5ULL    /* a = user buffer, b = bytes */
 #define OSUM_DRMF_POLL 6ULL
 #define OSUM_DRMF_UNMAP 7ULL   /* file = the cookie of an OSUM_DRM_MAP_PAGES answer */
+#define OSUM_DRMF_SEEK 8ULL    /* a = offset, b = whence; returns the position */
 
 struct osum_drm_files {
 	unsigned long long op;
@@ -115,12 +110,15 @@ struct osum_drm_files {
 };
 
 #define OSUM_DRM_MAP_CORE 1ULL  /* a buffer of the generic core: value = its mmap offset */
-#define OSUM_DRM_MAP_PAGES 2ULL /* contiguous pages: value = physical address; stays valid until OSUM_DRMF_UNMAP */
+/* Pages of the driver: value = list of `pages` physical addresses, attr = OSUM_IOREMAP_*. The list and the pages stay valid
+ * until OSUM_DRMF_UNMAP. 2 was one contiguous run; a module or kernel of that time must not take one for the other. */
+#define OSUM_DRM_MAP_PAGES 3ULL
 struct osum_drm_map {
 	unsigned long long kind;
 	unsigned long long value;
 	unsigned long long pages;
 	unsigned long long cookie;
+	unsigned long long attr;
 };
 
 /* 1 on success, 0 when refused (the generic core has a driver backend, or another module serves the nodes). */

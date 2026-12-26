@@ -8,7 +8,7 @@ there the core's own ioctls own the nodes. KMS-only drivers (bochs) never regist
 - `modbackend.fi`: the one registered C entry and the call into it (binds the driver context; callers hold the fs lock).
 - `modfd.fi`: module files (card, render, dma-buf, syncobj, sync file) as `K_DRM` open files with ids from `drmgone.MOD_BASE`.
 - `modio.fi`: the entry points the core uses (`drmclient`, `drmioctl`, `drmread`, `drmmap`).
-- `modmap.fi`: module pages in user mappings; the module frees them only after the last mapping is gone.
+- `modmap.fi`: module pages in user mappings (a list of frames, cached or write-combined); the module frees them only after the last mapping is gone.
 - `moduser.fi`: user memory and descriptors of the calling process, as the module sees them.
 - `modksym.fi`: the C entry points (`k_drm_*`).
 

@@ -34,7 +34,33 @@ static int shmem_file_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static vm_fault_t shmem_fault(struct vm_fault *vmf)
+{
+	struct address_space *mapping = vmf->vma->vm_file->f_mapping;
+	struct page *page = shmem_read_mapping_page_gfp(mapping, vmf->pgoff, mapping_gfp_mask(mapping));
+	vm_fault_t result;
+
+	if (IS_ERR(page))
+		return VM_FAULT_SIGBUS;
+	result = vmf_insert_pfn(vmf->vma, vmf->address, page_to_pfn(page));
+	/* The file keeps its own reference, and the mapping keeps the file. */
+	put_page(page);
+	return result;
+}
+
+static const struct vm_operations_struct shmem_vm_ops = {
+	.fault = shmem_fault,
+};
+
+static int shmem_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	(void)file;
+	vma->vm_ops = &shmem_vm_ops;
+	return 0;
+}
+
 static const struct file_operations shmem_fops = {
+	.mmap = shmem_mmap,
 	.release = shmem_file_release,
 };
 

@@ -21,7 +21,7 @@ if [ -z "$K" ]; then
     K="$D/k.mb"
     ./tools/build-kernel.sh "$K" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -8 "$D/k.txt"; finish; }
 fi
-script() { for i in $(seq 1 30); do echo "echo ==P$i=="; echo "sleep 2"; echo "echo tick"; done; echo "echo ==END=="; }
+script() { echo "cat /proc/klog"; for i in $(seq 1 30); do echo "echo ==P$i=="; echo "sleep 2"; echo "echo tick"; done; echo "echo ==END=="; }
 script > "$D/s.sh"
 bash tools/mkfsfi/mkfs.sh build "$D/base.img" 20000 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
@@ -125,6 +125,7 @@ hhas csts "source: planted" && ok "csts: minimal hang report names the planted s
 [ "$(lastboots idle | cut -d" " -f1)" = "normal" ] && ok "idle: last_boot normal" || bad "idle: last_boot '$(lastboots idle)'"
 echo "== g. no false alarm in a normal run =="
 has idle "==P20==" && ok "idle: script runs" || bad "idle: script stuck"
+has idle "I hang: on, hard limit s and pmu version: [0-9]* [1-9]" && ok "idle: klog names the PMU version" || bad "idle: no hang line in klog"
 has idle "^hang: detected" && bad "idle: false alarm $(grep -a -m1 '^hang: detected' "$D/idle.klar")" || ok "idle: no false alarm"
 [ "$(boots idle)" = 1 ] && ok "idle: one boot" || bad "idle: $(boots idle) boots"
 echo "== h. desktop image, 4 cpus, PMU on: login and ${NMI_DESK_S:-60} s on the desktop without a crash =="
