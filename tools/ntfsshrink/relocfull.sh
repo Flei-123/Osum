@@ -41,7 +41,7 @@ rmut() {
     fi
     rm -f "$D/m.disk" "$D/mutexe"
 }
-rmut "data copy skipped" reloc.fi 's|r = copy_clusters(v, c, src, dst, len)|r = codes.E_OK|'
+rmut "data copy skipped" reloc.fi 's|r = copy_clusters(v, c, j.src, j.dst, j.len, prog)|r = codes.E_OK|'
 rmut "record patch skipped" reloc.fi 's|mpatch.apply((\*b).rec, &(\*j).patch)|bytes.zero(0, 0)|'
 rmut "source clusters never freed" reloc.fi 's|return balloc.set_range(v, (\*c).bp, (\*c).be, (\*j).src, (\*j).len, false, (\*c).sbuf)|return codes.E_OK|'
 rmut "allocation limit ignored" reloc.fi 's|(\*c).limit = limit|(*c).limit = (*v).clusters|'
