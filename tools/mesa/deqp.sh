@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh
 summary_begin MESADEQP
 WD=${MESA_PROBE_WD:-/root/fxhp}
-PKG=${MESA_PKG:-$WD/mesa-virgl-26.1.6}
+PKG=${MESA_PKG:-$WD/mesa-26.1.6}
 BUILD=${DEQP_BUILD:-/root/deqp-out}
 OUT=${1:?output directory}
 BASELINE=${DEQP_BASELINE:-tools/mesa/deqp-baseline.txt}
