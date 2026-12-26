@@ -6,7 +6,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SHELL_LAYERS = ("L_MENU", "L_POPUP", "L_TIP")
-COMPOSITOR_USERS = ("kernel/ui/wm/wmchrome.fi", "kernel/ui/wm/wmcompose.fi")
+COMPOSITOR_USERS = ("kernel/ui/wm/wmchrome.fi", "kernel/ui/wm/wmcull.fi")
 OPEN_CALL = re.compile(r"(?:open_plain|win_open_plain)\((?:[^()]|\([^()]*\))*?hostwinp\.(L_[A-Z]+)")
 
 
