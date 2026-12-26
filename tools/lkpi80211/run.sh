@@ -38,17 +38,17 @@ mutant keepkeys "    drop_keys(p)" "    (*p).n = (*p).n"
 mutant nochanctx "    emit(p, OP_ADD_CHANCTX, 0)" "    (*p).n = (*p).n"
 mutant openauth "        if (*p).rsn && !(*p).ptk { return false }" "        (*p).n = (*p).n"
 mutant leaveorder $'    sta_down(p, STA_NOTEXIST)\n    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }' $'    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }\n    sta_down(p, STA_NOTEXIST)'
-# The module clock must not depend on the bound module context: another CPU can clear that global while a driver runs.
+# The module clock must not depend on the module context: it is also read where none is set.
 kclock_ok() {
     local body; body=$(awk '/^fn clock_ns\(\)/,/^}/' "$1")
-    grep -q 'drvfw.kernel_state()' <<<"$body" && ! grep -q 'drvfw.bound_state()' <<<"$body"
+    grep -q 'modctx.kernel_state()' <<<"$body" && ! grep -q 'modctx.state()' <<<"$body"
 }
 if kclock_ok kernel/bus/drvhw.fi; then
     ok "kernel clock_ns reads the kernel state, not the bound module context"
 else
     bad "kernel clock_ns depends on the bound module context"
 fi
-sed 's/drvfw.kernel_state()/drvfw.bound_state()/' kernel/bus/drvhw.fi > "$T/drvhw-bound.fi"
+sed 's/modctx.kernel_state()/modctx.state()/' kernel/bus/drvhw.fi > "$T/drvhw-bound.fi"
 if kclock_ok "$T/drvhw-bound.fi"; then bad "mutant kclock not rejected"; else ok "mutant kclock rejected"; fi
 . compat/linuxkpi/flags.sh
 . compat/linuxkpi/wifibuild.sh

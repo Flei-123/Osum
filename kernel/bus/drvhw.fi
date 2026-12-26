@@ -2,10 +2,9 @@
 profile kernel
 
 import lib.kstate
-import lib.kstate.ksnet
 import lib.modes.words_iwl
 import bus.pci
-import bus.drvfw
+import bus.modctx
 import lib.ksym
 import mm.mmframe
 import mm.devwindow
@@ -24,10 +23,6 @@ const HW_OK: u64 = 0
 const HW_DENIED: u64 = 1
 const HW_NOCTX: u64 = 2
 const HW_RANGE: u64 = 3
-
-const CTX_OFF: u64 = 0x1800
-const CTX_BDF: u64 = 56
-const CTX_PCI_INDEX: u64 = 80
 
 const RIGHT_PCICFG: u64 = 1
 const RIGHT_MMIO: u64 = 2
@@ -53,7 +48,6 @@ static mut run_len: [u64; 256] = [0 as u64; 256]
 static mut run_owner: [u64; 256] = [0 as u64; 256]
 static mut run_seq: [u64; 256] = [0 as u64; 256]
 static mut seq_counter: u64 = 0
-static mut unbound_clock_reads: u64 = 0
 
 fn init() {
     ksym.hw_set(ksym.H_PCICFG_READ, ksym.addr_1u(pcicfg_read))
@@ -73,7 +67,7 @@ fn init() {
 }
 
 fn mmio_fake() -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_MMIO) {
         return 0
     }
@@ -91,45 +85,26 @@ fn mmio_wr(off: u64, value: u64) -> u64 {
     return wlanbed.mmio_wr(off, value)
 }
 
-// The clock needs no right. A read that returns 0 because another CPU cleared the bound context can make the lkpi shim
-// clock jump by the whole uptime and expire every driver timer at once (the AX201 30 s scan timeout fired 1.5 s into a
-// scan), so it must not depend on that context.
+// The clock needs no right, so it works without a module context: a 0 makes the lkpi shim clock jump by the whole uptime
+// and expires every driver timer at once (the AX201 30 s scan timeout fired 1.5 s into a scan).
 fn clock_ns() -> u64 {
-    let state: u64 = drvfw.kernel_state()
+    let state: u64 = modctx.kernel_state()
     if state == 0 {
         return 0
     }
-    note_unbound_clock(state)
     return time.mono_ns(state)
 }
 
-// The first clock read without a bound context is logged: field logs show whether the context race really happens.
-fn note_unbound_clock(state: u64) {
-    if drvfw.bound_state() != 0 {
-        return
-    }
-    unbound_clock_reads = unbound_clock_reads + 1
-    if unbound_clock_reads == 1 {
-        var src: [u8; 6] = "drvhw\0"
-        var msg: [u8; 42] = "clock read without a bound module context\0"
-        klog.say(state, klog.L_INFO, (&src[0]) as u64, (&msg[0]) as u64)
-    }
-}
-
-fn bound_index(state: u64) -> u64 {
-    return kstate.get(state + ksnet.MODULE_OFF + CTX_OFF, CTX_PCI_INDEX)
-}
-
 fn bound_bdf(state: u64) -> u64 {
-    return kstate.get(state + ksnet.MODULE_OFF + CTX_OFF, CTX_BDF)
+    return pci.get(state, modctx.device(), pci.E_BDF)
 }
 
 fn allowed(right: u64) -> bool {
-    return (drvfw.bound_rights() & right) != 0
+    return (modctx.rights() & right) != 0
 }
 
 fn pcicfg_read(off: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_PCICFG) || off >= CFG_SIZE || (off & 3) != 0 {
         return 0xFFFFFFFF
     }
@@ -138,7 +113,7 @@ fn pcicfg_read(off: u64) -> u64 {
 
 // Read only on purpose: a module owns its bound function, never the chipset. Anything not listed reads as absent.
 fn platcfg_read(devfn: u64, off: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_PCICFG) || off >= CFG_SIZE || (off & 3) != 0 {
         return 0xFFFFFFFF
     }
@@ -149,7 +124,7 @@ fn platcfg_read(devfn: u64, off: u64) -> u64 {
 }
 
 fn pcicfg_write(off: u64, value: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 {
         return HW_NOCTX
     }
@@ -170,7 +145,7 @@ fn pcicfg_write(off: u64, value: u64) -> u64 {
 }
 
 fn pcibar(n: u64, out: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 {
         return HW_NOCTX
     }
@@ -180,7 +155,7 @@ fn pcibar(n: u64, out: u64) -> u64 {
     if n >= BAR_COUNT {
         return HW_RANGE
     }
-    let idx: u64 = bound_index(state)
+    let idx: u64 = modctx.device()
     kstate.set(out, 0, pci.bar(state, idx, n))
     kstate.set(out, 8, pci.bar_size(state, idx, n))
     kstate.set(out, 16, pci.bar_flags(state, idx, n))
@@ -191,7 +166,7 @@ fn inside_memory_bar(state: u64, phys: u64, size: u64) -> bool {
     if size == 0 || phys +% size < phys {
         return false
     }
-    let idx: u64 = bound_index(state)
+    let idx: u64 = modctx.device()
     var n: u64 = 0
     while n < BAR_COUNT {
         let base: u64 = pci.bar(state, idx, n)
@@ -212,7 +187,7 @@ fn ioremap(phys: u64, size: u64) -> u64 {
 
 // attr = pat.ATTR_UC|WC|WB. WC/WB degrade to UC when this core's PAT has no such entry (see pat.index_for).
 fn ioremap_attr(phys: u64, size: u64, attr: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_MMIO) || attr >= pat.N_ATTR {
         return 0
     }
@@ -251,7 +226,7 @@ fn granted() -> u64 {
 }
 
 fn frames(n: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_DMA) {
         return 0
     }
@@ -279,17 +254,17 @@ fn frames(n: u64) -> u64 {
     seq_counter = seq_counter + 1
     run_addr[slot as usize] = addr
     run_len[slot as usize] = n
-    run_owner[slot as usize] = drvfw.bound_rec()
+    run_owner[slot as usize] = modctx.record()
     run_seq[slot as usize] = seq_counter
     return addr
 }
 
 fn frames_free(addr: u64, n: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_DMA) {
         return HW_DENIED
     }
-    let owner: u64 = drvfw.bound_rec()
+    let owner: u64 = modctx.record()
     var i: u64 = 0
     while i < MAX_RUNS {
         if run_len[i as usize] == n && run_addr[i as usize] == addr && run_owner[i as usize] == owner && n != 0 {
@@ -337,11 +312,11 @@ fn owns_all(owner: u64, list: u64, n: u64) -> bool {
 
 // `list` = the physical address of every page, all of them from `frames` of the same package; attr as for ioremap_attr.
 fn vmap(list: u64, n: u64, attr: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_DMA) || attr >= pat.N_ATTR || n > framewindow.MAX_PAGES {
         return 0
     }
-    let owner: u64 = drvfw.bound_rec()
+    let owner: u64 = modctx.record()
     if !owns_all(owner, list, n) {
         return 0
     }
@@ -350,11 +325,11 @@ fn vmap(list: u64, n: u64, attr: u64) -> u64 {
 }
 
 fn vunmap(va: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 || !allowed(RIGHT_DMA) {
         return HW_DENIED
     }
-    if !framewindow.unmap(state, drvfw.bound_rec(), va) {
+    if !framewindow.unmap(state, modctx.record(), va) {
         return HW_RANGE
     }
     return HW_OK

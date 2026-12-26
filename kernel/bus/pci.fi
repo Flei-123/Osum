@@ -3,6 +3,7 @@ import serial
 import lib.kstate
 import lib.modes.words_iwl
 import bus.ecam
+import sync.irqlock
 import libc.regio
 
 export {
@@ -13,7 +14,7 @@ export {
     LEGACY_CFG_SIZE, EXT_CAP_START, CAP_EXPRESS,
     cfg_read32, cfg_write32, cfg_read16, cfg_write16, cfg_read8,
     cfg_write8,
-    hexn, bdf_bus, bdf_dev, bdf_fn,
+    hexn, bdf_of, bdf_bus, bdf_dev, bdf_fn,
     E_BDF, E_VENDOR, E_DEVICE, E_CLASS, E_SUBCLASS, E_PROGIF, E_HDR,
     E_IRQLINE, E_IRQPIN, E_MSI, E_MSIX, E_EXPRESS, E_BARS,
     K2_SCALARS, ENTRY_BYTES, MAX_DEV,
@@ -28,6 +29,8 @@ const ENTRY_BYTES: u64 = 256
 const MAX_DEV: u64 = 128
 
 static mut dev_table: [u64; 4096] = [0 as u64; 4096]
+// Address and data port are one pair for all CPUs: unlocked, an access of another CPU in between hits the wrong function.
+static mut port_lock: u64 = 0
 
 const E_BDF: u64 = 0
 const E_VENDOR: u64 = 8
@@ -134,6 +137,10 @@ fn addr_of(bdf: u64, off: u64) -> u64 {
     return 0x80000000 | ((bdf & 0xFFFF) << 8) | (off & 0xFC)
 }
 
+fn bdf_of(bus: u64, dev: u64, fun: u64) -> u64 {
+    return (bus << 8) | (dev << 3) | fun
+}
+
 fn bdf_bus(bdf: u64) -> u64 {
     return (bdf >> 8) & 0xFF
 }
@@ -146,12 +153,24 @@ fn bdf_fn(bdf: u64) -> u64 {
     return bdf & 0x7
 }
 
+fn port_read(bdf: u64, off: u64) -> u64 {
+    out32(ADDR_PORT, addr_of(bdf, off))
+    return in32(DATA_PORT)
+}
+
+fn port_write(bdf: u64, off: u64, value: u64) {
+    out32(ADDR_PORT, addr_of(bdf, off))
+    out32(DATA_PORT, value & 0xFFFFFFFF)
+}
+
 fn cfg_read32(bdf: u64, off: u64) -> u64 {
     if off >= LEGACY_CFG_SIZE {
         return ecam.read32(bdf, off)
     }
-    out32(ADDR_PORT, addr_of(bdf, off))
-    return in32(DATA_PORT)
+    let flags: u64 = irqlock.enter_word((&port_lock) as u64)
+    let value: u64 = port_read(bdf, off)
+    irqlock.leave_word((&port_lock) as u64, flags)
+    return value
 }
 
 fn cfg_write32(bdf: u64, off: u64, v: u64) {
@@ -159,8 +178,20 @@ fn cfg_write32(bdf: u64, off: u64, v: u64) {
         ecam.write32(bdf, off, v)
         return
     }
-    out32(ADDR_PORT, addr_of(bdf, off))
-    out32(DATA_PORT, v & 0xFFFFFFFF)
+    let flags: u64 = irqlock.enter_word((&port_lock) as u64)
+    port_write(bdf, off, v)
+    irqlock.leave_word((&port_lock) as u64, flags)
+}
+
+// Changes the bits of `mask` in one dword; read and write are one step for the other CPUs.
+fn cfg_update(bdf: u64, off: u64, mask: u64, bits: u64) {
+    if off >= LEGACY_CFG_SIZE {
+        ecam.write32(bdf, off, (ecam.read32(bdf, off) & (~mask) & 0xFFFFFFFF) | bits)
+        return
+    }
+    let flags: u64 = irqlock.enter_word((&port_lock) as u64)
+    port_write(bdf, off, (port_read(bdf, off) & (~mask) & 0xFFFFFFFF) | bits)
+    irqlock.leave_word((&port_lock) as u64, flags)
 }
 
 fn cfg_read16(bdf: u64, off: u64) -> u64 {
@@ -173,16 +204,12 @@ fn cfg_read8(bdf: u64, off: u64) -> u64 {
 
 fn cfg_write16(bdf: u64, off: u64, v: u64) {
     let shift: u64 = (off & 2) * 8
-    let old: u64 = cfg_read32(bdf, off)
-    let mask: u64 = (0xFFFF << shift) & 0xFFFFFFFF
-    cfg_write32(bdf, off, (old & (~mask) & 0xFFFFFFFF) | ((v & 0xFFFF) << shift))
+    cfg_update(bdf, off, 0xFFFF << shift, (v & 0xFFFF) << shift)
 }
 
 fn cfg_write8(bdf: u64, off: u64, v: u64) {
     let shift: u64 = (off & 3) * 8
-    let old: u64 = cfg_read32(bdf, off)
-    let mask: u64 = (0xFF << shift) & 0xFFFFFFFF
-    cfg_write32(bdf, off, (old & (~mask) & 0xFFFFFFFF) | ((v & 0xFF) << shift))
+    cfg_update(bdf, off, 0xFF << shift, (v & 0xFF) << shift)
 }
 
 fn entry(state: u64, i: u64) -> u64 {

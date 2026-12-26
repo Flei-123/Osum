@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Test driver (tools/drvrequires, part E): a poll hook that takes long, so that it is inside its call while ctxload.fi runs.
+// Every poll asks for the config space of the bound function; a wrong id means the kernel used the context of another driver.
+
+import thcmod.fnaddr
+
+extern fn k_abi() -> u64;
+#[allow_escape]
+extern fn k_puts(p: u64);
+extern fn k_dec(v: u64);
+extern fn k_clock_ns() -> u64;
+extern fn k_pcicfg_read(off: u64) -> u64;
+extern fn k_poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64;
+extern fn k_poll_unreg(tag: u64) -> u64;
+
+const BUILT_FOR: u64 = 1
+const TAG: u64 = 0x43545850
+const POLL_NS: u64 = 3000000
+
+static mut own_id: u64 = 0
+static mut polls: u64 = 0
+static mut wrong: u64 = 0
+
+fn slow_poll(state: u64) -> u64 {
+    let start: u64 = k_clock_ns()
+    polls = polls + 1
+    while k_clock_ns() -% start < POLL_NS {
+        if k_pcicfg_read(0) != own_id {
+            wrong = wrong + 1
+        }
+    }
+    return 0
+}
+
+#[export_c]
+fn module_init(state: u64) -> u64 {
+    var s_ready: [u8; 17] = "ctxpoll: ready=\0\0"
+    var nl: [u8; 2] = "\n\0"
+    if k_abi() != BUILT_FOR {
+        return 1
+    }
+    own_id = k_pcicfg_read(0)
+    let refused: u64 = k_poll_reg(fnaddr.fn_addr(slow_poll), TAG, 0)
+    k_puts((&s_ready[0]) as u64)
+    k_dec(1 - refused)
+    k_puts((&nl[0]) as u64)
+    return refused
+}
+
+#[export_c]
+fn module_exit(state: u64) -> u64 {
+    var s_ran: [u8; 14] = "ctxpoll: ran=\0"
+    var s_wrong: [u8; 8] = " wrong=\0"
+    var nl: [u8; 2] = "\n\0"
+    let _gone: u64 = k_poll_unreg(TAG)
+    var ran: u64 = 0
+    if polls != 0 {
+        ran = 1
+    }
+    k_puts((&s_ran[0]) as u64)
+    k_dec(ran)
+    k_puts((&s_wrong[0]) as u64)
+    k_dec(wrong)
+    k_puts((&nl[0]) as u64)
+    return 0
+}

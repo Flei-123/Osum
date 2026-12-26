@@ -3,7 +3,7 @@ profile kernel
 
 import lib.kstate
 import lib.ksym
-import bus.drvfw
+import bus.modctx
 import bus.drvinf
 import drv.hid.hidcontact
 import drv.hid.hidin
@@ -62,6 +62,7 @@ static mut poll_active: [u64; 8] = [0 as u64; 8]
 static mut poll_cb: [u64; 8] = [0 as u64; 8]
 static mut poll_tag: [u64; 8] = [0 as u64; 8]
 static mut poll_owner: [u64; 8] = [0 as u64; 8]
+static mut poll_device: [u64; 8] = [0 as u64; 8]
 static mut poll_mod: [u64; 8] = [0 as u64; 8]
 static mut poll_seq: [u64; 8] = [0 as u64; 8]
 static mut poll_interval: [u64; 8] = [0 as u64; 8]
@@ -86,7 +87,7 @@ fn clear_stage() {
 }
 
 fn allowed() -> bool {
-    return (drvfw.bound_rights() & RIGHT_INPUT) != 0
+    return (modctx.rights() & RIGHT_INPUT) != 0
 }
 
 fn flush_pen(state: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) {
@@ -136,7 +137,7 @@ fn flush_fingers(state: u64, max_x: u64, max_y: u64) {
 }
 
 fn input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 {
         return HW_NOCTX
     }
@@ -153,7 +154,7 @@ fn input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) ->
         flush_pen(state, x, y, max_x, max_y, flags)
         return HW_OK
     }
-    let owner: u64 = drvfw.bound_rec()
+    let owner: u64 = modctx.record()
     if st_owner != 0 && st_owner != owner {
         clear_stage()
     }
@@ -179,6 +180,7 @@ fn clear_poll_slot(i: u64) {
     poll_cb[i as usize] = 0
     poll_tag[i as usize] = 0
     poll_owner[i as usize] = 0
+    poll_device[i as usize] = 0
     poll_mod[i as usize] = 0
     poll_seq[i as usize] = 0
     poll_interval[i as usize] = 0
@@ -186,7 +188,7 @@ fn clear_poll_slot(i: u64) {
 }
 
 fn poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64 {
-    let state: u64 = drvfw.bound_state()
+    let state: u64 = modctx.state()
     if state == 0 {
         return HW_NOCTX
     }
@@ -217,7 +219,8 @@ fn poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64 {
     poll_seq_counter = poll_seq_counter + 1
     poll_cb[free_slot as usize] = cb
     poll_tag[free_slot as usize] = tag
-    poll_owner[free_slot as usize] = drvfw.bound_rec()
+    poll_owner[free_slot as usize] = modctx.record()
+    poll_device[free_slot as usize] = modctx.device()
     poll_mod[free_slot as usize] = mod_k
     poll_seq[free_slot as usize] = poll_seq_counter
     poll_interval[free_slot as usize] = interval_ms * NS_PER_MS
@@ -227,7 +230,7 @@ fn poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64 {
 }
 
 fn wait_idle_if_unbound() {
-    if drvfw.bound_rec() != 0 {
+    if modctx.record() != 0 {
         return
     }
     while atomic.load((&poll_busy) as u64) != 0 {
@@ -239,7 +242,7 @@ fn poll_unreg(tag: u64) -> u64 {
     if tag == 0 {
         return HW_RANGE
     }
-    let caller: u64 = drvfw.bound_rec()
+    let caller: u64 = modctx.record()
     var i: u64 = 0
     while i < MAX_POLLS {
         if poll_active[i as usize] != 0 && poll_tag[i as usize] == tag {
@@ -303,12 +306,10 @@ fn run_slot(state: u64, i: u64, now: u64) {
         return
     }
     poll_last[i as usize] = now
-    let saved_state: u64 = drvfw.bound_state()
-    let saved_rec: u64 = drvfw.bound_rec()
-    drvfw.set_context(state, owner)
+    let outer: modctx.Context = modctx.enter(modctx.make(owner, poll_device[i as usize]))
     // module.ruf1 arms modcall so modguard catches faults and timeouts inside the module poll hook.
     let rc: u64 = module.ruf1(cb, state)
-    drvfw.set_context(saved_state, saved_rec)
+    modctx.leave(outer)
     stat_polls = stat_polls + 1
     if rc == modcall.FAULT_RC || module.faulted(state, mod_k) {
         say_fault(state, i)

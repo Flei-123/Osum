@@ -3,7 +3,7 @@ profile kernel
 
 import lib.ksym
 import lib.ccells
-import bus.drvfw
+import bus.modctx
 import wlan.device
 import wlan.macplan
 import wlan.iwl_ops
@@ -45,6 +45,7 @@ static mut lk_on: u64 = 0
 static mut lk_busy: u64 = 0
 static mut lk_state: u64 = 0
 static mut lk_rec: u64 = 0
+static mut lk_pci: u64 = 0
 static mut lk_dev: u64 = 0
 static mut lk_mac: [u8; 6] = [0 as u8; 6]
 
@@ -63,11 +64,9 @@ fn invoke(i: u64, a: u64, b: u64) -> i64 {
         return LK_GONE
     }
     let f: fn(u64, u64) -> i64 = ccells.from_c_for(lk_rec, word(i)) as fn(u64, u64) -> i64
-    let saved_state: u64 = drvfw.bound_state()
-    let saved_rec: u64 = drvfw.bound_rec()
-    drvfw.set_context(lk_state, lk_rec)
+    let outer: modctx.Context = modctx.enter(modctx.make(lk_rec, lk_pci))
     let rc: i64 = f(a, b)
-    drvfw.set_context(saved_state, saved_rec)
+    modctx.leave(outer)
     atomic.fetch_sub((&lk_busy) as u64, 1)
     return rc
 }
@@ -207,7 +206,7 @@ fn take_perm_addr(table: u64, owner: u64) -> bool {
 
 fn register_c(table: u64) -> u64 {
     if table == 0 || lk_on != 0 { return 0 }
-    let owner: u64 = drvfw.bound_rec()
+    let owner: u64 = modctx.record()
     var i: u64 = 0
     while i < WORDS {
         let w: u64 = __mmio_read64((table + i * WORD_BYTES) as *mut u64)
@@ -224,8 +223,9 @@ fn register_c(table: u64) -> u64 {
         return 0
     }
     *plan_of() = macplan.plan_new()
-    lk_state = drvfw.bound_state()
+    lk_state = modctx.state()
     lk_rec = owner
+    lk_pci = modctx.device()
     lk_on = 1
     return 1
 }

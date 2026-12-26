@@ -6,6 +6,7 @@ Helper files of the `intelthc` store module (`module/store/intelthc.fi`), split 
 | File | Job |
 |---|---|
 | `say.fi` | one klog line per `k_puts` (`k_dec`/`k_hex` reach only the serial port, numbers would be missing from klog) |
+| `fnaddr.fi` | code address of a Firn function for `k_poll_reg` (also used by `ctxpoll.fi`) |
 | `log.fi` | boot log lines (gates `thc` and `drvfeed` match the text) |
 | `regs.fi` | register snapshot (controller words, both RX channels with head/tail/status/counters) logged with every stats block |
 | `rings.fi` | RX/TX ring memory (frame runs, PRD refill, drain loop with a frame handler); the TX run also holds the contact work area |

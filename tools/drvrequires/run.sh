@@ -15,14 +15,15 @@ D=$(mktemp -d); [ -z "${REQUIRES_KEEP:-}" ] && trap 'rm -rf "$D"' EXIT
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
 . tools/lib/firnenv.sh
 fin() { echo "DRVSTORE-REQUIRES: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
-for m in provdemo provother consdemo; do
-    bash tools/module/build.sh "$D/$m.omod" --source "module/store/$m.fi" > "$D/m-$m.txt" 2>&1 && ok "$m module builds and is signed" || { bad "$m module"; tail -5 "$D/m-$m.txt"; fin; }
+for m in provdemo provother consdemo ctxpoll ctxload; do
+    bash tools/module/build.sh "$D/$m.omod" --source "module/store/$m.fi" --libdir module/store/thcmod > "$D/m-$m.txt" 2>&1 && ok "$m module builds and is signed" || { bad "$m module"; tail -5 "$D/m-$m.txt"; fin; }
 done
 MK="python3 -I tools/drvstore/mkpkg.py"
 mkdir -p "$D/bin" "$D/pk" "$D/src"
-PROGS="sh cat echo drvctl"
+PROGS="sh cat echo sleep drvctl"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; fin; }
-./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; fin; }
+if [ -n "${REQUIRES_KERNEL:-}" ]; then cp "$REQUIRES_KERNEL" "$D/k0.img"; ok "kernel supplied"; else
+./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; fin; }; fi
 
 $MK build "$D/pk" --name consdemo --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --match "pci 1234:11e8" > /dev/null
 $MK build "$D/pk" --name consbare --module "$D/consdemo.omod" --match "pci 1b36:0005" > /dev/null
@@ -31,6 +32,8 @@ $MK build "$D/pk" --name noprov --module "$D/consdemo.omod" --requires "$D/provd
 # One provider and four consumers are more modules than the Surface loads (touchpad, Wi-Fi pair, i915 pair).
 MANY="many1=1b36:0003 many2=1b36:0004 many3=1af4:1005"
 for m in $MANY; do $MK build "$D/pk" --name "${m%%=*}" --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --match "pci ${m#*=}" > /dev/null; done
+$MK build "$D/pk" --name ctxpoll --module "$D/ctxpoll.omod" --rights pci-cfg,input --match "pci 1498:30c8" > /dev/null
+$MK build "$D/pk" --name ctxload --module "$D/ctxload.omod" --rights pci-cfg,dma --match "pci 1b36:0011" > /dev/null
 $MK build "$D/src" --name consinst --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --match "pci 8086:fffe" > /dev/null
 $MK build "$D/src" --name consbroken --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --no-requires --match "pci 8086:fffd" > /dev/null
 [ "$($MK check "$D/pk/consdemo")" = OK ] && ok "mkpkg check: package with provider passes" || bad "mkpkg check: package with provider"
@@ -77,6 +80,15 @@ echo ==DRIVERS==
 cat /proc/drivers
 echo ==DEND==
 EOS
+# The load that counts is the second one: at boot the loader may bind before the poller.
+cat > "$D/e.sh" <<'EOS'
+drvctl unload ctxload
+sleep 1
+echo ==E==
+drvctl load ctxload
+drvctl unload ctxpoll
+echo ==EEND==
+EOS
 cat > "$D/s.sh" <<'EOS'
 echo ==S==
 cat /proc/drivers
@@ -88,23 +100,38 @@ mkimg() {
         "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
         /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
         $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) \
-        "/t/a.sh=$D/a.sh" "/t/c.sh=$D/c.sh" "/t/d.sh=$D/d.sh" "/t/s.sh=$D/s.sh" "$@" > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
+        "/t/a.sh=$D/a.sh" "/t/c.sh=$D/c.sh" "/t/d.sh=$D/d.sh" "/t/e.sh=$D/e.sh" "/t/s.sh=$D/s.sh" "$@" > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
 }
 runvm() {
     local name=$1; local words=$2; shift 2
-    timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$D/k0.img" -m 512 \
+    timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp "${CPUS:-1}" -kernel "$D/k0.img" -m 512 \
         -append "osum vfs $words script=sh ${SCRIPT:-/t/s.sh};exit" \
         -serial "file:$D/o-$name.txt" -display none -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
-        -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" >/dev/null 2>&1
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" >/dev/null 2>&1 &
+    local vm=$!
+    # A desktop guest does not leave with the script: it is stopped at the marker UNTIL.
+    while [ -n "${UNTIL:-}" ] && kill -0 $vm 2>/dev/null; do
+        grep -qaF -- "$UNTIL" "$D/o-$name.txt" 2>/dev/null && kill $vm
+        sleep 0.3
+    done
+    wait $vm 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
 }
 mkimg all $FILES $SRCF
-for n in a b c d; do cp "$D/d-all.img" "$D/d-$n.img"; done
+for n in a b c d e; do cp "$D/d-all.img" "$D/d-$n.img"; done
 SCRIPT=/t/a.sh runvm a "" -device edu
 SCRIPT=/t/s.sh runvm b "" -device pci-testdev
 SCRIPT=/t/c.sh runvm c "" -device pci-serial
 SCRIPT=/t/d.sh runvm d "" -device edu -device pci-serial-2x -device pci-serial-4x -device virtio-rng-pci,disable-modern=on
+# With the desktop up its pointer task polls the module drivers from the other CPU, as on a laptop.
+CPUS=2 UNTIL="==EEND==" SCRIPT=/t/e.sh runvm e "gfx wm wig desk wmshell wmdauer nobootterm nopuls" -device tpci200 -device pvpanic-pci
+has "$D/e.klar" "==EEND==" "E: script ran to the end"
+has "$D/e.klar" "ctxpoll: ready=1" "E: slow poll hook registered"
+awk '/==E==/{f=1} f' "$D/e.klar" > "$D/e.run"
+has "$D/e.run" "ctxload: wrong_id=0 denied=0" "E: a driver that loads keeps its own rights and PCI function while another one is polled"
+has "$D/e.run" "ctxpoll: ran=1 wrong=0" "E: the polled driver keeps its own PCI function after another bind"
+hasnot "$D/e.klar" "EXCEPTION" "E: no kernel exception"
 has "$D/d.klar" "==DEND==" "D: script ran to the end"
 for m in consdemo $MANY; do has "$D/d.klar" "drv=${m%%=*} src=store bind=bound" "D: ${m%%=*} bound beside the others"; done
 live=$(awk '/==D==/{f=1} /==DRIVERS==/{f=0} f && / Live /{n++} END{print n+0}' "$D/d.klar")

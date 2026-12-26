@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// What a driver module runs as: its package record (rights, owner of what it allocates) and the PCI function it was bound to.
+// Every call into a module is wrapped in enter/leave, and the kernel services (bus/drvhw.fi, drvfw.fi, drvinput.fi) read it.
+//
+// Kept per task: several modules run at once on different CPUs, and a module call can sleep. One shared word made a driver
+// that was loading use the rights, firmware list and PCI function of whichever driver was polled meanwhile.
+
+import ldr.modcall
+import sched.sched
+import sched.taskext
+import lib.kstate.ksproc
+import bus.drvinf
+
+export { Context, make, current, enter, leave, state, record, device, rights, kernel_state }
+
+struct Context {
+    record: u64,
+    device: u64
+}
+
+const RECORD: u64 = 0
+const DEVICE: u64 = 8
+
+fn make(record: u64, device: u64) -> Context {
+    return Context { record: record, device: device }
+}
+
+// Needs no context: for services that need no right (the clock).
+fn kernel_state() -> u64 {
+    return modcall.attached_state()
+}
+
+// The two words of the running task, 0 before the module loader is up. Interrupts are off for the lookup only: a task moved to
+// another CPU half way through it would read the task of the CPU it left.
+fn words() -> u64 {
+    let kernel: u64 = kernel_state()
+    if kernel == 0 {
+        return 0
+    }
+    let flags: u64 = sched.irq_save()
+    let task: u64 = sched.current(kernel)
+    sched.irq_restore(flags)
+    if task >= ksproc.MAX_TASKS {
+        return 0
+    }
+    return taskext.at(task, taskext.MODCTX)
+}
+
+fn read(field: u64) -> u64 {
+    let at: u64 = words()
+    if at == 0 {
+        return 0
+    }
+    return __mmio_read64((at + field) as *mut u64)
+}
+
+fn current() -> Context {
+    return make(read(RECORD), read(DEVICE))
+}
+
+// Returns the context to hand to `leave`: module calls nest (a poll inside an interrupted call).
+fn enter(next: Context) -> Context {
+    let outer: Context = current()
+    leave(next)
+    return outer
+}
+
+fn leave(outer: Context) {
+    let at: u64 = words()
+    if at == 0 {
+        return
+    }
+    __mmio_write64((at + RECORD) as *mut u64, outer.record)
+    __mmio_write64((at + DEVICE) as *mut u64, outer.device)
+}
+
+fn record() -> u64 {
+    return read(RECORD)
+}
+
+// Index in the PCI device table (bus/pci.fi).
+fn device() -> u64 {
+    return read(DEVICE)
+}
+
+// 0 outside of a module call: the services refuse then.
+fn state() -> u64 {
+    if record() == 0 {
+        return 0
+    }
+    return kernel_state()
+}
+
+fn rights() -> u64 {
+    let bound: u64 = record()
+    if bound == 0 {
+        return 0
+    }
+    return drvinf.rec_rights(bound)
+}
