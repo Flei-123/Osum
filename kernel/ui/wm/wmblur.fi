@@ -10,19 +10,16 @@ import ui.pixelguard
 import serial
 import sched.time
 import libc.numeric
-import ui.wm.wmwinglass
 import ui.wm.wmbase
+import ui.wm.wmblurcache
 import ui.wm.wmdamage
 import ui.wm.wmdraw
+import ui.wm.wmfrost
 import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmlayout
+import ui.wm.wmwinglass
 import pixmath
-
-const BLUR_W_MAX: u64 = 3440
-
-// The bright edge of a glass window, which has no frame of its own (same unit as FM_BLURRIM).
-const GLASS_RIM: u64 = 28
 
 const RECIP_SHIFT: u64 = 19
 
@@ -213,35 +210,6 @@ fn blur_mix(colour: u64, ton: u64, tint: u64, amp: u64, x: u64,
     return (r << 16) | (g << 8) | b
 }
 
-fn blur_slot(state: u64, i: u64, x0: u64, y0: u64, w: u64,
-    h: u64) -> u64 {
-    var k: u64 = 0
-    while k < wmbase.BC_N {
-        if wmlayout.gs(state, wmlayout.S_BC_WIN + k * 8) == i + 1
-            && wmlayout.gs(state, wmlayout.S_BC_X + k * 8) == x0
-            && wmlayout.gs(state, wmlayout.S_BC_Y + k * 8) == y0
-            && wmlayout.gs(state, wmlayout.S_BC_W + k * 8) == w
-            && wmlayout.gs(state, wmlayout.S_BC_H + k * 8) == h {
-            return k
-        }
-        k = k + 1
-    }
-    return wmbase.BC_N
-}
-
-fn blur_free(state: u64) -> u64 {
-    var k: u64 = 0
-    while k < wmbase.BC_N {
-        if wmlayout.gs(state, wmlayout.S_BC_WIN + k * 8) == 0 {
-            return k
-        }
-        k = k + 1
-    }
-    let n: u64 = wmlayout.gs(state, wmlayout.S_BC_NEXT) % wmbase.BC_N
-    wmlayout.ss(state, wmlayout.S_BC_NEXT, n + 1)
-    return n
-}
-
 fn covers_screen(state: u64, i: u64) -> bool {
     if !wmbase.valid(state, i) {
         return false
@@ -277,7 +245,10 @@ fn blur_will(state: u64, i: u64) -> bool {
     if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & (wmlayout.F_HIDDEN | wmlayout.F_TABBED | wmlayout.F_NOBLUR)) != 0 {
         return false
     }
-    return glass_layer(state, i) || wmwinglass.is_glass(state, i)
+    if wmwinglass.on(state, i) {
+        return wmfrost.frosted(state, i)
+    }
+    return glass_layer(state, i)
 }
 
 fn shell_surface(state: u64, i: u64) -> bool {
@@ -461,83 +432,9 @@ fn backlum(state: u64, i: u64, which: u64) -> u64 {
     return wmlayout.wg(state, i, wmlayout.W_BL_MEAN) - 1
 }
 
-fn blur_buffers(state: u64, bytes: u64) -> bool {
-    if wmlayout.gs(state, wmlayout.S_BC_SUM) == 0 {
-        let sb: u64 = 3 *% BLUR_W_MAX *% 8
-        let sr: u64 = (sb + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-        let sp: u64 = mmframe.frame_run(state, sr)
-        if sp == 0 {
-            return false
-        }
-        wmlayout.ss(state, wmlayout.S_BC_SUM, sp)
-    }
-
-    if wmlayout.gs(state, wmlayout.S_BC_EIN) >= bytes && wmlayout.gs(state, wmlayout.S_BC_BUF) != 0 {
-        return true
-    }
-    if wmlayout.gs(state, wmlayout.S_BC_BUF) != 0 {
-        mmframe.frame_free_run(state, wmlayout.gs(state, wmlayout.S_BC_BUF),
-            wmlayout.gs(state, wmlayout.S_BC_BYTES) / mmframe.FRAME_SIZE)
-        wmlayout.ss(state, wmlayout.S_BC_BUF, 0)
-        wmlayout.ss(state, wmlayout.S_BC_BYTES, 0)
-        blur_clear(state)
-    }
-    let seiten: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-    let ein: u64 = seiten *% mmframe.FRAME_SIZE
-    let frame: u64 = ein *% (wmbase.BC_N + 1) / mmframe.FRAME_SIZE
-    let bp: u64 = mmframe.frame_run(state, frame)
-    if bp == 0 {
-        return false
-    }
-    wmlayout.ss(state, wmlayout.S_BC_BUF, bp)
-    wmlayout.ss(state, wmlayout.S_BC_BYTES, frame *% mmframe.FRAME_SIZE)
-    wmlayout.ss(state, wmlayout.S_BC_EIN, ein)
-    blur_clear(state)
-    return true
-}
-
-fn blur_clear(state: u64) {
-    var k: u64 = 0
-    while k < wmbase.BC_N {
-        wmlayout.ss(state, wmlayout.S_BC_WIN + k * 8, 0)
-        k = k + 1
-    }
-    wmlayout.ss(state, wmlayout.S_BC_NEXT, 0)
-}
-
-fn blur_hit_ok(state: u64, i: u64) -> bool {
-    if wmlayout.gs(state, wmlayout.S_BC_AUS) != 0 {
-        return false
-    }
-    var x0: i64 = wmbase.win_x(state, i)
-    var y0: i64 = wmbase.win_y(state, i)
-    var x1: i64 = x0 + wmbase.outer_w(state, i) as i64
-    var y1: i64 = y0 + wmbase.outer_h(state, i) as i64
-    if x0 < 0 {
-        x0 = 0
-    }
-    if y0 < fb.band_lo(state) as i64 {
-        y0 = fb.band_lo(state) as i64
-    }
-    if x1 > wmlayout.gs(state, wmlayout.S_SW) as i64 {
-        x1 = wmlayout.gs(state, wmlayout.S_SW) as i64
-    }
-    if y1 > wmlayout.gs(state, wmlayout.S_SH) as i64 {
-        y1 = wmlayout.gs(state, wmlayout.S_SH) as i64
-    }
-    if x1 <= x0 || y1 <= y0 {
-        return false
-    }
-    let tr: u64 = blur_slot(state, i, x0 as u64, y0 as u64, (x1 - x0) as u64, (y1 - y0) as u64)
-    if tr >= wmbase.BC_N {
-        return false
-    }
-    return wmlayout.gs(state, wmlayout.S_BC_HIT + tr * 8) == wmlayout.gs(state, wmlayout.S_BC_GEN + tr * 8)
-}
-
 fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
     by1: i64, ton: u64, kx0: i64, ky0: i64, kx1: i64, ky1: i64) {
-    let r: u64 = wmwinglass.blur_radius(state, i)
+    let r: u64 = wmgeom.form(state, wmlayout.FM_BLUR)
     if r == 0 {
         return
     }
@@ -562,25 +459,23 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
     }
     let w: u64 = (x1 - x0) as u64
     let h: u64 = (y1 - y0) as u64
-    if w > BLUR_W_MAX {
+    if w > wmblurcache.ROW_MAX {
         return
     }
     let bytes: u64 = w *% h *% 4
-    if !blur_buffers(state, bytes) {
+    if !wmblurcache.buffers(state, bytes) {
         return
     }
 
-    let ein: u64 = wmlayout.gs(state, wmlayout.S_BC_EIN)
-    let a: u64 = wmlayout.gs(state, wmlayout.S_BC_BUF) +% wmbase.BC_N *% ein
+    let a: u64 = wmblurcache.scratch(state)
 
     let refm: bool = pixelguard.rendering()
     var tr: u64 = wmbase.BC_N
     if !refm {
-        tr = blur_slot(state, i, x0 as u64, y0 as u64, w, h)
+        tr = wmblurcache.slot(state, i, x0 as u64, y0 as u64, w, h)
     }
-    if tr < wmbase.BC_N && wmlayout.gs(state, wmlayout.S_BC_AUS) == 0
-        && wmlayout.gs(state, wmlayout.S_BC_HIT + tr * 8) == wmlayout.gs(state, wmlayout.S_BC_GEN + tr * 8) {
-        let bq: u64 = wmlayout.gs(state, wmlayout.S_BC_BUF) +% tr *% ein
+    if wmblurcache.fresh(state, tr) {
+        let bq: u64 = wmblurcache.address(state, tr)
 
         var cx0: i64 = x0
         var cy0: i64 = y0
@@ -622,9 +517,9 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
         }
     } else {
         if sl >= wmbase.BC_N {
-            sl = blur_free(state)
+            sl = wmblurcache.free(state)
         }
-        b = wmlayout.gs(state, wmlayout.S_BC_BUF) +% sl *% ein
+        b = wmblurcache.address(state, sl)
     }
 
     let t0: u64 = time.tsc()
@@ -654,14 +549,8 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
     blur_h(a, b, w, h, r, rtp, simd)
     blur_v(state, b, a, w, h, r, rtp, simd)
 
-    // A glass window tints with its own client colour at the glass alpha: a title tint on top would hide the wallpaper.
-    let glass: bool = wmwinglass.is_glass(state, i)
-    var tint: u64 = wmgeom.form(state, wmlayout.FM_BLURTINT)
-    var rim: u64 = wmgeom.form(state, wmlayout.FM_BLURRIM)
-    if glass {
-        tint = 0
-        rim = numeric.umax(rim, GLASS_RIM)
-    }
+    let tint: u64 = wmgeom.form(state, wmlayout.FM_BLURTINT)
+    let rim: u64 = wmgeom.form(state, wmlayout.FM_BLURRIM)
     let amp: u64 = wmgeom.form(state, wmlayout.FM_BLURNOISE)
 
     var crad: u64 = wmgeom.form(state, wmlayout.FM_RADIUS)
@@ -833,52 +722,8 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
     if refm {
         return
     }
-    wmlayout.ss(state, wmlayout.S_BC_WIN + sl * 8, i + 1)
-    wmlayout.ss(state, wmlayout.S_BC_X + sl * 8, x0 as u64)
-    wmlayout.ss(state, wmlayout.S_BC_Y + sl * 8, y0 as u64)
-    wmlayout.ss(state, wmlayout.S_BC_W + sl * 8, w)
-    wmlayout.ss(state, wmlayout.S_BC_H + sl * 8, h)
-    wmlayout.ss(state, wmlayout.S_BC_HIT + sl * 8, wmlayout.gs(state, wmlayout.S_BC_GEN + sl * 8))
-    wmlayout.ss(state, wmlayout.S_BC_STAMP + sl * 8, wmlayout.gs(state, wmlayout.S_FRAME))
-    wmlayout.ss(state, wmlayout.S_BLURS, wmlayout.gs(state, wmlayout.S_BLURS) + 1)
-    wmlayout.ss(state, wmlayout.S_BLURPX, wmlayout.gs(state, wmlayout.S_BLURPX) + w *% h)
-    let kh: u64 = time.khz(state)
-    if kh >= 1000 {
-        let t1: u64 = time.tsc()
-        if t1 > t0 {
-            wmlayout.ss(state, wmlayout.S_BLURUS, wmlayout.gs(state, wmlayout.S_BLURUS) + tscdelta.between(t0, t1) / (kh / 1000))
-
-            if fb.phases_an(state) {
-                var s_bl: [u8; 15] = "wm: blurrun i=\0"
-                var s_bw: [u8; 4] = " w=\0"
-                var s_bh: [u8; 4] = " h=\0"
-                var s_bu: [u8; 5] = " us=\0"
-                var s_bm: [u8; 7] = " miss=\0"
-                var s_bs: [u8; 7] = " simd=\0"
-                serial.puts((&s_bl[0]) as u64)
-                serial.dec(i)
-                serial.puts((&s_bw[0]) as u64)
-                serial.dec(w)
-                serial.puts((&s_bh[0]) as u64)
-                serial.dec(h)
-                serial.puts((&s_bu[0]) as u64)
-                serial.dec(tscdelta.between(t0, t1) / (kh / 1000))
-                serial.puts((&s_bm[0]) as u64)
-                if tr < wmbase.BC_N {
-                    serial.dec(1)
-                } else {
-                    serial.dec(0)
-                }
-                serial.puts((&s_bs[0]) as u64)
-                if simd {
-                    serial.dec(1)
-                } else {
-                    serial.dec(0)
-                }
-                serial.nl()
-            }
-        }
-    }
+    wmblurcache.keep(state, sl, i, x0 as u64, y0 as u64, w, h)
+    wmblurcache.count_run(state, i, w, h, t0)
 }
 
 fn blur_cached(state: u64) -> u64 {

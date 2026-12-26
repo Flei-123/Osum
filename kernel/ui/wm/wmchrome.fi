@@ -15,6 +15,7 @@ import ui.wm.wmcaption
 import ui.wm.wmdamage
 import ui.wm.wmdragpaint
 import ui.wm.wmdraw
+import ui.wm.wmfrost
 import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmglass
@@ -28,7 +29,7 @@ import ui.wm.wmworkarea
 import libc.numeric
 
 fn cap_strip_w(state: u64, i: u64) -> u64 {
-    return wmlayout.CAP_N * wmgeom.cap_w(state, i) + wmgeom.border(state, i)
+    return wmlayout.CAP_N * wmgeom.cap_w(state, i) + wmgeom.cap_right(state, i)
 }
 
 fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
@@ -69,6 +70,11 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
     wmlayout.wsv(state, i, wmlayout.W_PAINTS, wmlayout.wg(state, i, wmlayout.W_PAINTS) + 1)
     wmlayout.wsv(state, i, wmlayout.W_PX,
         wmlayout.wg(state, i, wmlayout.W_PX) + ((ax1 - ax0) * (ay1 - ay0)) as u64)
+
+    if wmwinglass.on(state, i) {
+        paint_glass_win(state, i, ax0, ay0, ax1, ay1, cx0 as i64, cy0 as i64, cx1 as i64, cy1 as i64)
+        return
+    }
 
     if wmblur.blur_will(state, i) {
         let ph_t: u64 = time.tsc()
@@ -172,11 +178,9 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
     wmpresent.ph_add(state, wmlayout.S_PH_SHADOW, ph_s, time.tsc())
 
     let f_bo: i64 = wmgeom.border(state, i) as i64
-    let f_rad: i64 = wmgeom.form(state, wmlayout.FM_RADIUS) as i64
+    let f_rad: i64 = wmgeom.radius(state, i) as i64
     let f_inny: i64 = wmbase.iny(state, i) as i64
-    // A frame fill would sit between a glass window's content and the blurred backdrop: its edge is the blur's rim.
-    let glass: bool = wmwinglass.is_glass(state, i)
-    let f_full: bool = !glass && wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100) >= 100 && wmlayout.wg(state, i, wmlayout.W_W) as i64 == ow - 2 * f_bo
+    let f_full: bool = wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100) >= 100 && wmlayout.wg(state, i, wmlayout.W_W) as i64 == ow - 2 * f_bo
         && f_inny + wmlayout.wg(state, i, wmlayout.W_H) as i64 == oh - f_bo
     if f_full {
         let f_top: i64 = wy + numeric.imax(f_inny, f_rad)
@@ -185,7 +189,7 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
         let f_cy0: i64 = cy0 as i64
         let f_cx1: i64 = cx1 as i64
         let f_cy1: i64 = cy1 as i64
-        let f_r: u64 = wmgeom.form(state, wmlayout.FM_RADIUS)
+        let f_r: u64 = wmgeom.radius(state, i)
         let f_a: u64 = wmcaption.deco_alpha(state)
         if numeric.imin(f_cy1, f_top) > f_cy0 {
             wmdraw.fill_round(state, wx, wy, ow, oh, f_r, frame_color, f_a, f_cx0, f_cy0, f_cx1, numeric.imin(f_cy1, f_top))
@@ -203,13 +207,13 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
                 wmdraw.fill_round(state, wx, wy, ow, oh, f_r, frame_color, f_a, numeric.imax(f_cx0, wx + ow - f_bo), f_my0, f_cx1, f_my1)
             }
         }
-    } else if !glass {
-        wmdraw.fill_round(state, wx, wy, ow, oh, wmgeom.form(state, wmlayout.FM_RADIUS), frame_color,
+    } else {
+        wmdraw.fill_round(state, wx, wy, ow, oh, wmgeom.radius(state, i), frame_color,
             wmcaption.deco_alpha(state), cx0 as i64, cy0 as i64, cx1 as i64, cy1 as i64)
     }
 
     if active {
-        wmglass.frame_say(wx, wy, ow, oh, wmgeom.form(state, wmlayout.FM_RADIUS))
+        wmglass.frame_say(wx, wy, ow, oh, wmgeom.radius(state, i))
     }
 
     let capc: bool = wmtitle.cap_client(state, i)
@@ -219,7 +223,7 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
 
     var bx: i64 = wx + ow - wmgeom.border(state, i) as i64 - wmgeom.close_w(state, i) as i64 - 3
     if wmgeom.form(state, wmlayout.FM_CAPTION) != 0 {
-        bx = wx + ow - wmgeom.border(state, i) as i64 - (wmlayout.CAP_N * wmgeom.cap_w(state, i)) as i64
+        bx = wx + ow - wmgeom.cap_right(state, i) as i64 - (wmlayout.CAP_N * wmgeom.cap_w(state, i)) as i64
         if !capc {
             wmcaption.paint_caption(state, i, wx, wy, ow, title_color, text_color,
                 ax0, ay0, ax1, ay1)
@@ -267,16 +271,15 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
         wmlayout.ss(state, wmlayout.S_BLITS, wmlayout.gs(state, wmlayout.S_BLITS) + 1)
         return
     }
-    let wa: u64 = wmwinglass.client_alpha(state, i)
+    let wa: u64 = wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100)
     let wkey: u64 = wmgeom.form(state, wmlayout.FM_GLASS_KEY)
 
-    let rad: u64 = wmgeom.form(state, wmlayout.FM_RADIUS)
+    let rad: u64 = wmgeom.radius(state, i)
     let bo: i64 = wmgeom.border(state, i) as i64
     let cw: i64 = wmlayout.wg(state, i, wmlayout.W_W) as i64
 
     var wgrund: u64 = 0
-    // a glass window already stands on its own blurred backdrop (blur_area), its rows blend straight over it
-    if !glass && wa < 100 && wmgeom.form(state, wmlayout.FM_BLUR) > 0 {
+    if wa < 100 && wmgeom.form(state, wmlayout.FM_BLUR) > 0 {
         wgrund = wmglass.glass_prepare(state, px0, py0, ww, wmlayout.wg(state, i, wmlayout.W_H),
             wmgeom.form(state, wmlayout.FM_BLUR))
     }
@@ -342,7 +345,27 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
     wmlayout.ss(state, wmlayout.S_BLITS, wmlayout.gs(state, wmlayout.S_BLITS) + 1)
 }
 
-// Frameless window with per-pixel alpha; `src` is its pixel at (bx0, by0), `stride` its width.
+// A glass window: shadow and backdrop, the client's own pane over it, the caption buttons on top. No frame, no title.
+fn paint_glass_win(state: u64, i: u64, ax0: i64, ay0: i64, ax1: i64, ay1: i64, cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
+    let t0: u64 = time.tsc()
+    wmfrost.paint(state, i, cx0, cy0, cx1, cy1)
+    wmpresent.ph_add(state, wmlayout.S_PH_BLUR, t0, time.tsc())
+    if wmanim.keeps_chrome(state, i) {
+        wmanim.paint_win_anim(state, i, cx0, cy0, cx1, cy1)
+        return
+    }
+    let wx: i64 = wmbase.win_x(state, i)
+    let wy: i64 = wmbase.win_y(state, i)
+    let stride: u64 = wmlayout.wg(state, i, wmlayout.W_W)
+    let rows: u64 = wmlayout.wg(state, i, wmlayout.W_BUF)
+    paint_over_rows(state, ax0, ay0, ax1, ay1, rows +% ((ay0 - wy) as u64 *% stride +% (ax0 - wx) as u64) *% 4, stride)
+    if wmtitle.cap_client(state, i) {
+        wmcaption.paint_caption(state, i, wx, wy, wmbase.outer_w(state, i) as i64, wmbase.deco(state, wmlayout.DK_TITLE_ON),
+            wmbase.deco(state, wmlayout.DK_TEXT_ON), ax0, ay0, ax1, ay1)
+    }
+}
+
+// Window with per-pixel alpha; `src` is its pixel at (bx0, by0), `stride` its width.
 fn paint_over_rows(state: u64, bx0: i64, by0: i64, bx1: i64, by1: i64, src: u64, stride: u64) {
     var row: i64 = by0
     while row < by1 {
@@ -360,7 +383,7 @@ fn inner_radius(rad: u64, border: i64) -> u64 {
 }
 
 fn cap_x0(state: u64, i: u64) -> i64 {
-    return wmbase.win_x(state, i) + wmbase.outer_w(state, i) as i64 - wmgeom.border(state, i) as i64
+    return wmbase.win_x(state, i) + wmbase.outer_w(state, i) as i64 - wmgeom.cap_right(state, i) as i64
         - (wmlayout.CAP_N * wmgeom.cap_w(state, i)) as i64
 }
 
@@ -451,7 +474,7 @@ fn damage_caption(state: u64, i: u64) {
 }
 
 fn nodeco_radius(state: u64, i: u64) -> u64 {
-    let r: u64 = wmgeom.form(state, wmlayout.FM_RADIUS)
+    let r: u64 = wmgeom.radius(state, i)
     if r == 0 {
         return 0
     }

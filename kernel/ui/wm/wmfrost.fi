@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/ui/wm/wmfrost.fi -- the backdrop of a glass window (wmwinglass.fi): blurred, saturated, cut to its round corners.
+//
+// A cache slot (wmblurcache.fi) holds the small picture of lib/fui/frost.fi, not the pixels: 1/16 of the memory, and a
+// repaint after a hover only grows the damaged rows.
+profile kernel
+
+import corner
+import fui.comp
+import fui.frost
+import gfx.fb
+import libc.numeric
+import sched.time
+import ui.pixelguard
+import ui.wm.wmbase
+import ui.wm.wmblurcache
+import ui.wm.wmgeom
+import ui.wm.wmlayout
+import ui.wm.wmshadow
+import ui.wm.wmwinglass
+
+export { frosted, paint }
+
+const OPAQUE: u64 = 100
+const FULL: u64 = 255
+
+// Glass is blurred only while the theme allows blur and transparency; without it the client paints its pane opaque.
+fn frosted(state: u64, i: u64) -> bool {
+    let alpha: u64 = wmlayout.gs(state, wmlayout.S_GLASSALPHA)
+    return wmwinglass.on(state, i) && alpha != 0 && alpha - 1 < OPAQUE && wmgeom.form(state, wmlayout.FM_BLUR) > 0
+}
+
+// Everything below the client's pixels, inside the clip. The shadow comes between taking the backdrop and laying it down: the
+// blur must not see the window's own shadow, and outside of the round corners the shadow has to show.
+fn paint(state: u64, i: u64, cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
+    var work: u64 = 0
+    if frosted(state, i) {
+        work = small_picture(state, i)
+    }
+    if wmbase.deko(state, i) {
+        wmshadow.paint_shadow(state, i, cx0, cy0, cx1, cy1)
+    }
+    if work != 0 {
+        lay(state, i, work, cx0, cy0, cx1, cy1)
+    }
+}
+
+fn seen_x0(state: u64, i: u64) -> i64 {
+    return numeric.imax(wmbase.win_x(state, i), 0)
+}
+
+fn seen_y0(state: u64, i: u64) -> i64 {
+    return numeric.imax(wmbase.win_y(state, i), fb.band_lo(state) as i64)
+}
+
+// Size of the part of the window that is on the screen, never negative.
+fn seen_w(state: u64, i: u64) -> u64 {
+    let end: i64 = numeric.imin(wmbase.win_x(state, i) + wmbase.outer_w(state, i) as i64, wmlayout.gs(state, wmlayout.S_SW) as i64)
+    return numeric.imax(end - seen_x0(state, i), 0) as u64
+}
+
+fn seen_h(state: u64, i: u64) -> u64 {
+    let end: i64 = numeric.imin(wmbase.win_y(state, i) + wmbase.outer_h(state, i) as i64, wmlayout.gs(state, wmlayout.S_SH) as i64)
+    return numeric.imax(end - seen_y0(state, i), 0) as u64
+}
+
+fn lay(state: u64, i: u64, work: u64, cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
+    let x0: i64 = seen_x0(state, i)
+    let y0: i64 = seen_y0(state, i)
+    let w: u64 = seen_w(state, i)
+    let h: u64 = seen_h(state, i)
+    let from: i64 = numeric.imax(x0, cx0)
+    let to: i64 = numeric.imin(x0 + w as i64, cx1)
+    if to <= from {
+        return
+    }
+    let shut: bool = fb.simd_ok(state)
+    let line: u64 = work +% frost.cells_bytes(w, h)
+    let end: i64 = numeric.imin(y0 + h as i64, cy1)
+    var y: i64 = numeric.imax(y0, cy0)
+    while y < end {
+        let row: u64 = frost.grow_row(work, w, h, (y - y0) as u64, line, shut)
+        lay_row(state, i, y, from, to, row +% (from - x0) as u64 *% 4)
+        y = y + 1
+    }
+}
+
+// The slot's cells for the visible part, computed from the framebuffer unless they are still right. 0 = no memory or too small.
+fn small_picture(state: u64, i: u64) -> u64 {
+    let x: u64 = seen_x0(state, i) as u64
+    let y: u64 = seen_y0(state, i) as u64
+    let w: u64 = seen_w(state, i)
+    let h: u64 = seen_h(state, i)
+    if w < frost.CELL || h < frost.CELL {
+        return 0
+    }
+    let src: u64 = fb.draw_at(state) +% y *% fb.pitch(state) +% x *% 4
+    let bytes: u64 = frost.cells_bytes(w, h) +% frost.line_bytes(w)
+    if pixelguard.rendering() {
+        // the guard's reference picture must not touch the cache it checks
+        let own: u64 = pixelguard.blur_scratch(state, bytes)
+        if own != 0 {
+            compute(state, i, src, w, h, own)
+        }
+        return own
+    }
+    if !wmblurcache.buffers(state, bytes) {
+        return 0
+    }
+    var k: u64 = wmblurcache.slot(state, i, x, y, w, h)
+    if wmblurcache.fresh(state, k) {
+        wmlayout.ss(state, wmlayout.S_BLURCACHE, wmlayout.gs(state, wmlayout.S_BLURCACHE) + 1)
+        return wmblurcache.address(state, k)
+    }
+    if k >= wmbase.BC_N {
+        k = wmblurcache.free(state)
+    }
+    let t0: u64 = time.tsc()
+    compute(state, i, src, w, h, wmblurcache.address(state, k))
+    wmblurcache.keep(state, k, i, x, y, w, h)
+    wmblurcache.count_run(state, i, w, h, t0)
+    return wmblurcache.address(state, k)
+}
+
+fn compute(state: u64, i: u64, src: u64, w: u64, h: u64, work: u64) {
+    let shut: bool = fb.simd_ok(state)
+    let gain: u64 = wmwinglass.saturation(state, i) *% frost.SAT_ONE / 100
+    let _fits: bool = frost.shrink(src, fb.pitch(state), w, h, work, shut)
+    frost.soften(work, w, h, frost.radius_for(wmwinglass.sigma(state, i)), gain, shut)
+}
+
+// Screen pixels [from, to) of row `y`; near a corner the blur ends on the arc and the sharp picture shows outside of it.
+fn lay_row(state: u64, i: u64, y: i64, from: i64, to: i64, src: u64) {
+    let r: i64 = wmwinglass.radius(state, i) as i64
+    let left: i64 = wmbase.win_x(state, i)
+    let right: i64 = left + wmbase.outer_w(state, i) as i64
+    let top: i64 = wmbase.win_y(state, i)
+    let down: i64 = numeric.imin(y - top, top + wmbase.outer_h(state, i) as i64 - 1 - y)
+    let row: u64 = fb.draw_at(state) +% y as u64 *% fb.pitch(state)
+    var a: i64 = from
+    var b: i64 = to
+    if down < r {
+        while a < numeric.imin(left + r, to) {
+            mix_corner(row, src, a, from, corner.corner_cov((left + r - 1 - a) as u64, (r - 1 - down) as u64, r as u64))
+            a = a + 1
+        }
+        while b > numeric.imax(right - r, a) {
+            b = b - 1
+            mix_corner(row, src, b, from, corner.corner_cov((b - right + r) as u64, (r - 1 - down) as u64, r as u64))
+        }
+    }
+    if b > a {
+        comp.copy_row(row +% a as u64 *% 4, src +% (a - from) as u64 *% 4, (b - a) as u64)
+    }
+}
+
+fn mix_corner(row: u64, src: u64, x: i64, from: i64, cover: u64) {
+    let at: u64 = row +% x as u64 *% 4
+    let glass: u64 = __mmio_read32((src +% (x - from) as u64 *% 4) as *mut u32) as u64
+    __mmio_write32(at as *mut u32, comp.mix(__mmio_read32(at as *mut u32) as u64, glass, cover, FULL) as u32)
+}

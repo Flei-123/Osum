@@ -336,10 +336,11 @@ idle core** (both ends probably ran on the same core in the bench), and the effe
 
 ### Frosted app windows (r2172, 25.12.2026)
 
-A decorated window may ask for glass (`WM_STATE WS_GLASS`). The server then keeps its client translucent where it
-shows the window ground (the colour key `C_PANEL_BG`) and blurs the backdrop behind it through the same cached
-`blur_area` the menus use: the blur is redone only when what lies BEHIND the window changes, not per frame of the
-window. Theme value `glass_alpha` (default 74, 80 with subtle transparency); transparency off = opaque, no blur.
+A window may ask for glass (`WM_STATE WS_GLASS`, one packed word: corner radius, blur, saturation, header, caption
+buttons; `kernel/ui/wm/wmwinglass.fi`). Its client paints the whole pane with premultiplied alpha: tint, border and round
+corners are its own, so any pixel can be as clear as it wants (no colour key). The server lays the blurred backdrop below
+it (`wmfrost.fi`, blur and saturation from `lib/fui/frost.fi` on 1/64 of the pixels) and keeps it (`wmblurcache.fi`): it is
+made again only when what lies BEHIND the window changes. Transparency off: the client paints opaque and asks for no glass.
 
 ### Tabs in the title bar (r454): the way that fits this architecture (design, not built)
 

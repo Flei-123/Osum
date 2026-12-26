@@ -1,55 +1,67 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// kernel/ui/wm/wmwinglass.fi -- windows of frosted glass (WM_STATE WS_GLASS): what their client asked for.
+//
+// The client paints the whole pane with alpha (premultiplied): tint, border and round corners are its own. The server puts the
+// blurred backdrop below it and lays the caption buttons on top. One word per window, bits from the low end, lengths in
+// screen pixels; 0 = no glass:
+//     8 corner radius | 8 blur sigma | 10 saturation in percent | 12 header height | 10 width of a caption button
+//     | 10 distance of the caption buttons from the right edge
+// Header and caption belong to decorated windows, a frameless one (dock, bar) leaves them 0.
 profile kernel
 
-import ui.wm.wmbase
-import ui.wm.wmgeom
 import ui.wm.wmlayout
 
-export { is_glass, client_alpha, blur_radius, set_glass }
+export { on, set, radius, sigma, saturation, header, cap_w, cap_inset }
 
-// Blur radius of a glass window in pixels: wider than a menu's, so wallpaper detail never competes with the list text.
-// blur_area keeps 40 reciprocals, so 2 * radius + 1 must stay below that.
-const GLASS_BLUR_PX: u64 = 18
+const RADIUS_SHIFT: u64 = 0
+const SIGMA_SHIFT: u64 = 8
+const SATURATION_SHIFT: u64 = 16
+const HEADER_SHIFT: u64 = 26
+const CAP_W_SHIFT: u64 = 38
+const CAP_INSET_SHIFT: u64 = 48
 
-fn set_glass(state: u64, i: u64, on: bool) {
-    if !wmbase.valid(state, i) {
-        return
+const MASK8: u64 = 0xFF
+const MASK10: u64 = 0x3FF
+const MASK12: u64 = 0xFFF
+
+// The form getters of wmgeom are also asked with the "no window" index behind the last window.
+fn look(state: u64, i: u64) -> u64 {
+    if i >= wmlayout.FPCT_SLOTS {
+        return 0
     }
-    let flags: u64 = wmlayout.wg(state, i, wmlayout.W_FLAGS)
-    if on {
-        wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags | wmlayout.F_GLASS)
-    } else {
-        wmlayout.wsv(state, i, wmlayout.W_FLAGS, flags & ~wmlayout.F_GLASS)
+    return wmlayout.wg(state, i, wmlayout.W_GLASS)
+}
+
+fn on(state: u64, i: u64) -> bool {
+    return look(state, i) != 0
+}
+
+fn set(state: u64, i: u64, value: u64) {
+    if i < wmlayout.FPCT_SLOTS {
+        wmlayout.wsv(state, i, wmlayout.W_GLASS, value)
     }
 }
 
-// The theme's alpha for glass windows; 100 while it was never pushed or transparency is off.
-fn glass_alpha(state: u64) -> u64 {
-    let stored: u64 = wmlayout.gs(state, wmlayout.S_GLASSALPHA)
-    if stored == 0 {
-        return 100
-    }
-    return stored - 1
+fn radius(state: u64, i: u64) -> u64 {
+    return (look(state, i) >> RADIUS_SHIFT) & MASK8
 }
 
-// A window that asked for glass gets it only while the theme allows blur and translucency; otherwise it is a plain window.
-fn is_glass(state: u64, i: u64) -> bool {
-    return (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_GLASS) != 0
-        && glass_alpha(state) < 100 && wmgeom.form(state, wmlayout.FM_BLUR) > 0
+fn sigma(state: u64, i: u64) -> u64 {
+    return (look(state, i) >> SIGMA_SHIFT) & MASK8
 }
 
-// Alpha in percent of the client pixels of a decorated window.
-fn client_alpha(state: u64, i: u64) -> u64 {
-    if is_glass(state, i) {
-        return glass_alpha(state)
-    }
-    return wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100)
+fn saturation(state: u64, i: u64) -> u64 {
+    return (look(state, i) >> SATURATION_SHIFT) & MASK10
 }
 
-fn blur_radius(state: u64, i: u64) -> u64 {
-    let r: u64 = wmgeom.form(state, wmlayout.FM_BLUR)
-    if is_glass(state, i) && r < GLASS_BLUR_PX {
-        return GLASS_BLUR_PX
-    }
-    return r
+fn header(state: u64, i: u64) -> u64 {
+    return (look(state, i) >> HEADER_SHIFT) & MASK12
+}
+
+fn cap_w(state: u64, i: u64) -> u64 {
+    return (look(state, i) >> CAP_W_SHIFT) & MASK10
+}
+
+fn cap_inset(state: u64, i: u64) -> u64 {
+    return (look(state, i) >> CAP_INSET_SHIFT) & MASK10
 }
