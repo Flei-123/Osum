@@ -44,7 +44,6 @@ count=$(sed -nE 's/^const M_COUNT: u64 = ([0-9]+)$/\1/p' kernel/user/uitheme/tht
 hits=$(grep -hE '^static mut (met|prb_met): ' kernel/user/uitheme/thtokens.fi kernel/user/uitheme/thprobe.fi | grep -vF "[u64; $count]")
 [ -n "$count" ] && [ -z "$hits" ] && ok "every copy of the theme metrics holds all $count" || bad "metric array not sized M_COUNT=$count: $hits"
 
-
 hits=$(grep -rnE '(fuib|hdraw|painter|render)\.' --include=*.fi kernel/user/explorer/page; grep -rnE '0x[0-9A-Fa-f]{6,8}\b' --include=*.fi kernel/user/explorer/page)
 [ -z "$hits" ] && ok "the page paints nothing itself, its look stands in the style sheets" || bad "paint code or colours beside the sheets: $hits"
 
@@ -54,10 +53,8 @@ python3 -I tools/explorerglass/mkdata.py "$OUT/data" || { echo "FAILED: no test 
 cat > "$OUT/design.txt" <<'DREH'
 warteauf explorer: ready || 600
 warteauf desktop: image || 120
-# the stick of the second drive card is mounted after the first picture
-warteauf wechsel: kommt || 200
-warte 14
-taste f5
+# the stick of the second drive card is mounted while the window opens; the page follows by itself
+warteauf explorer: places n=13 carrier=2 || 200
 warte 6
 foto start
 taste ctrl-t
