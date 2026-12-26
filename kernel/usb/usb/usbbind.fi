@@ -35,6 +35,7 @@ import usb.usb.usbdevclass
 import usb.usb.usbdevenum
 import usb.usb.usbgone
 import usb.usb.mscreg
+import usb.usb.mscstall
 import libc.regio
 import libc.numeric
 
@@ -807,8 +808,24 @@ fn last_failed_code() -> u64 {
     return last_code
 }
 
-fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
-    dir_in: bool) -> bool {
+// A stick stops answering for seconds while it tidies up its flash. Giving up too early
+// is worse than waiting: it is still busy with the old command and every later one fails.
+const COMMAND_WAIT_MS: u64 = 400
+const WRITE_WAIT_MS: u64 = 5000
+const FLUSH_WAIT_MS: u64 = 30000
+
+fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64, dir_in: bool) -> bool {
+    return bot_within(state, d, cdb_len, data, dlen, dir_in, COMMAND_WAIT_MS)
+}
+
+fn bot_failed(state: u64, d: u64, step: u64, code: i64) -> bool {
+    note_step(step, code)
+    usbdevenum.s(state, usbbase.S_MSCERR, usbdevenum.g(state, usbbase.S_MSCERR) + 1)
+    reset_recovery(state, d)
+    return false
+}
+
+fn bot_within(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64, dir_in: bool, ms: u64) -> bool {
     if bot_unplugged(state, d) {
         return false
     }
@@ -831,16 +848,17 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
     usbdevenum.s(state, usbbase.S_MSCIO, usbdevenum.g(state, usbbase.S_MSCIO) + 1)
     let sent: i64 = xhci.bulk(state, slot, usbdevenum.dg(state, d, usbbase.D_OUTDCI), cbw, 31)
     if sent != 31 {
-        note_step(STEP_CBW, sent)
-        usbdevenum.s(state, usbbase.S_MSCERR, usbdevenum.g(state, usbbase.S_MSCERR) + 1)
-        return false
+        if bot_unplugged(state, d) {
+            return false
+        }
+        return bot_failed(state, d, STEP_CBW, sent)
     }
     if dlen > 0 {
         var dci: u64 = usbdevenum.dg(state, d, usbbase.D_OUTDCI)
         if dir_in {
             dci = usbdevenum.dg(state, d, usbbase.D_INDCI)
         }
-        let n: i64 = xhci.bulk(state, slot, dci, data, dlen)
+        let n: i64 = xhci.bulk_within(state, slot, dci, data, dlen, ms)
         if n > 0 {
             usbdevenum.s(state, S_LASTDATA, n as u64)
         } else {
@@ -851,37 +869,35 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
             if bot_unplugged(state, d) {
                 return false
             }
+            if n == xhci.BULK_TIMEOUT {
+                return bot_failed(state, d, STEP_DATA, n)
+            }
             unstall(state, d, dci)
         }
     }
     regio.zero64(csw, 16)
-    let got: i64 = xhci.bulk(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), csw, 13)
+    let got: i64 = xhci.bulk_within(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), csw, 13, ms)
     if got != 13 {
         if bot_unplugged(state, d) {
             return false
         }
+        if got == xhci.BULK_TIMEOUT {
+            return bot_failed(state, d, STEP_CSW, got)
+        }
         unstall(state, d, usbdevenum.dg(state, d, usbbase.D_INDCI))
         let again: i64 = xhci.bulk(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), csw, 13)
         if again != 13 {
-            note_step(STEP_CSW, again)
-            usbdevenum.s(state, usbbase.S_MSCERR, usbdevenum.g(state, usbbase.S_MSCERR) + 1)
-            return false
+            return bot_failed(state, d, STEP_CSW, again)
         }
     }
     if usbdevenum.b8(csw, 0) != (CSW_SIG & 0xFF) || usbdevenum.b8(csw, 1) != ((CSW_SIG >> 8) & 0xFF)
         || usbdevenum.b8(csw, 2) != ((CSW_SIG >> 16) & 0xFF) || usbdevenum.b8(csw, 3) != ((CSW_SIG >> 24) & 0xFF)
         || (usbdevenum.b8(csw, 4) | (usbdevenum.b8(csw, 5) << 8) | (usbdevenum.b8(csw, 6) << 16) | (usbdevenum.b8(csw, 7) << 24)) != tag {
-        note_step(STEP_CSW_BAD, 0)
-        usbdevenum.s(state, usbbase.S_MSCERR, usbdevenum.g(state, usbbase.S_MSCERR) + 1)
-        reset_recovery(state, d)
-        return false
+        return bot_failed(state, d, STEP_CSW_BAD, 0)
     }
     let status: u64 = usbdevenum.b8(csw, 12)
     if status == 2 {
-        note_step(STEP_PHASE_ERROR, 0)
-        usbdevenum.s(state, usbbase.S_MSCERR, usbdevenum.g(state, usbbase.S_MSCERR) + 1)
-        reset_recovery(state, d)
-        return false
+        return bot_failed(state, d, STEP_PHASE_ERROR, 0)
     }
     if status != 0 {
         note_step(STEP_STATUS, status as i64)
@@ -908,7 +924,12 @@ fn unstall(state: u64, d: u64, dci: u64) {
     if (dci & 1) != 0 {
         epaddr = epaddr | 0x80
     }
-    xhci.reset_endpoint(state, slot, dci)
+    if xhci.ep_halted(state, slot, dci) {
+        xhci.reset_endpoint(state, slot, dci)
+    } else {
+        // After a timeout the transfer is still queued: the ring may only be rewound once the endpoint has stopped.
+        xhci.stop_endpoint(state, slot, dci)
+    }
     xhci.control(state, slot, 0x02, REQ_CLEAR_FEATURE, 0, epaddr, 0, 0, false)
     xhci.set_dequeue(state, slot, dci, i)
     usbdevclass.ring_fresh(d)
@@ -1036,14 +1057,28 @@ fn msc_sync_at(state: u64, i: u64) -> bool {
     return ok
 }
 
+// A refused command (write protection, no cache) is an answer: only silence counts as a stall.
+fn note_answer(state: u64, i: u64, done: bool, asked_ms: u64) {
+    if done || last_failed_step() == STEP_STATUS {
+        mscstall.note_ok(i)
+        return
+    }
+    mscstall.note_fail(state, i, asked_ms)
+}
+
 fn msc_sync_at_owned(state: u64, i: u64) -> bool {
     var s_sync: [u8; 18] = "usb: msc sync ok=\0"
     if !msc_ready_at(state, i) {
         return false
     }
+    if mscstall.blocked(state, i) {
+        return false
+    }
+    let asked_ms: u64 = mscstall.now_ms(state)
     let d: u64 = msc_dev_at(state, i)
     let sync_cdb: u64 = scsi.sync_cache(cdb(state))
-    var done: bool = bot(state, d, sync_cdb, 0, 0, false)
+    var done: bool = bot_within(state, d, sync_cdb, 0, 0, false, FLUSH_WAIT_MS)
+    note_answer(state, i, done, asked_ms)
     if !done {
         done = sense(state, d) == scsi.KEY_ILLEGAL_REQUEST
     }
@@ -1095,11 +1130,17 @@ fn msc_write_at_owned(state: u64, i: u64, lba: u64, src: u64) -> bool {
     if !msc_ready_at(state, i) {
         return false
     }
+    if mscstall.blocked(state, i) {
+        return false
+    }
+    let asked_ms: u64 = mscstall.now_ms(state)
     let d: u64 = msc_dev_at(state, i)
     let tmp: u64 = usbwin.at(state, BLK_OFF)
     copy(src, tmp, 512)
     let write_cdb: u64 = scsi.write_blocks(cdb(state), lba, 1)
-    return bot(state, d, write_cdb, tmp, 512, false)
+    let done: bool = bot_within(state, d, write_cdb, tmp, 512, false, WRITE_WAIT_MS)
+    note_answer(state, i, done, asked_ms)
+    return done
 }
 
 fn copy(from: u64, to: u64, n: u64) {

@@ -11,7 +11,7 @@ Static host binaries (`ld -static -nostdlib`, raw syscalls) that run the linuxkp
 | `wifi_harness.c` | mac80211 object layer, op dispatch, upcalls, skb pool against a fake driver | `build_wifi` | `lkpi80211` |
 | `wifi_rt_harness.c` | shim runtime: dma, pages, work, timers, napi, time, firmware | `build_wifi_rt` | `lkpi80211` |
 | `rt_deferred_paths.c`, `rt_check.h` | wait queues, hrtimers, tasklets, completions, `schedule` on the real `sched.c`/`time.c` (linked into the `wifi_rt_harness.c` binary) | `build_wifi_rt` | `lkpi80211` |
-| `rt_poll_paths.c` | busy waits on jiffies with `cpu_relax`/`cond_resched`; delays under a held ww_mutex start no work (same binary) | `build_wifi_rt` | `lkpi80211` |
+| `rt_poll_paths.c` | busy waits on jiffies with `cpu_relax`/`cond_resched` (same binary) | `build_wifi_rt` | `lkpi80211` |
 | `pci_harness.c` | shared PCI runtime (`pci_dev.c`, `pci_power.c`, `pci_link.c`) on a fake config space | `tools/lkpipci/run.sh` | `lkpipci` |
 | `hostrt.h` | shared freestanding runtime (raw syscalls, counting `kzalloc`, `check()`, `_start`) of the DRM host tests | included by `../gembridge/hosttest.c`, `../drmlib/hosttest/libtest.c` | `gembridge`, `drmlib` |
 | `wifi_rtw_sizes_harness.c`, `rtw89_sizes.c` | allocation sizes the pinned rtw89 driver asks of the shim (private area, vif/sta/txq/chanctx data, RX ring skbs) | `build_wifi_rtw_sizes` | `tools/lkpi80211/rtw89.sh` |

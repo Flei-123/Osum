@@ -8,7 +8,7 @@ Starts `tools/crashsrv/crashsrv.py` on 127.0.0.1 and boots NVMe images under QEM
 
 - A: `krach kern` panic writes `/var/crash/<sec>.txt`; the next boot runs `crashd --once` and the collector stores
   one signature (kind panic, device hash, report body, no token/password/secret); a further pass sends nothing.
-- B: `/etc/crashd.conf auto=false` -> `crashd: disabled`, nothing arrives.
+- B: no consent (`auto=false`, or no `auto=` line because nobody was asked) -> `crashd: disabled`, nothing arrives.
 - C: boot without network -> `crashd: failed`, report stays queued; next boot with network delivers it, same signature.
 
 Covers `kernel/app/crashd*`, `kernel/app/fetch.fi` (`-p` POST) and `tools/crashsrv/`.

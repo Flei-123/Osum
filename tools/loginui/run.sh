@@ -282,8 +282,9 @@ for r in sys.argv[2:]:
     # not the accent, on the edge.
     def accent(c):
         return c[2] > 190 and 70 < c[1] < 175 and c[0] < 100
-    face_c = im.getpixel((x + min(10, int(d.get('w', 20)) // 2), y + h // 2))
-    if accent(face_c):
+    # glass lets the wallpaper through, so the face is darker than the ring; sampled above the arrow glyph
+    face_c = im.getpixel((x + min(10, int(d.get('w', 20)) // 2), y + h // 4))
+    if face_c[2] > 150 and 70 < face_c[1] < 175 and face_c[0] < 60:
         # an accent-filled tile (the sign-in arrow) shows its focus as a WHITE
         # ring two points inside the face (fuiapp.halo_in), plain face otherwise
         p = [im.getpixel((x + k, y + h // 2)) for k in range(2, 7)]
@@ -420,7 +421,7 @@ LAST=$(foci | tail -1 | grep -oE 'kind=[0-9]+')
 # name would become "abctester" and the login below would be rejected.
 mon "sendkey ctrl-v" "sleep 0.5" "screendump $D/other.ppm" "sleep 1"
 png "$D/other.ppm" "$BEL/other.png"
-mon "sendkey j" "sendkey u" "sendkey s" "sendkey t" "sendkey i" "sendkey n" "sleep 0.3" "sendkey ret" "sleep 1"
+mon "sendkey t" "sendkey e" "sendkey s" "sendkey t" "sendkey e" "sendkey r" "sleep 0.3" "sendkey tab" "sleep 1"   # Enter would already sign in
 mon "sendkey ctrl-a" "sendkey backspace" "sleep 0.3"
 for c in s t a r t k e n n w o r t; do mon "sendkey $c"; done
 sleep 1

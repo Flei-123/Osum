@@ -14,6 +14,7 @@ import sys
 # Keys a script guest cannot change, with the reason (anything else must persist).
 GUEST_SKIP = {
     "net.dhcp": "needs a live IP address to pin (netd)",
+    "wallpaper.image": "needs a picture file (gate tools/settingslive)",
 }
 STRING_VALUE = {"remote.fixedpw": "gatepass1234"}
 # Secrets read back empty over the bus by design: check the file instead.
@@ -48,7 +49,7 @@ def other_value(k):
     if t == "enum":
         words = r.split(",")
         return [w for w in words if w != d][-1]
-    return "x" + k["key"].replace(".", "")[:20]
+    return ("x" + k["key"].replace(".", ""))[:min(20, int(r))]
 
 
 def guest_set(keys):

@@ -3,9 +3,6 @@
 #ifndef OSUM_DRMRT_H
 #define OSUM_DRMRT_H
 
-/* Called while a ww_mutex waits for its holder; it has to let the holder finish (unlock). NULL = nobody can: the wait fails. */
-extern void (*lkpi_ww_wait_hook)(void);
-
 /* Runs every queued call_rcu() callback now (grace periods end when the module is idle). */
 void lkpi_rcu_flush(void);
 

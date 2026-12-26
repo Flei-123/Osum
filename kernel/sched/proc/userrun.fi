@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Skips the part of a user buffer that is mapped already, so checking a large
+// buffer walks each page table once instead of several times per page.
+
+profile kernel
+
+import arch.arch
+import sched.proc.procbase
+import sched.proc.procpt
+
+export { mapped_end }
+
+const NEEDED: u64 = 0x5
+
+// The first address at or after p, up to the page holding last, that is not a
+// present user page. Equals p when the page at p needs a fault or is refused.
+fn mapped_end(pml4: u64, p: u64, last: u64) -> u64 {
+    var table: u64 = pml4
+    var shift: u64 = 39
+    while shift > 12 {
+        let e: u64 = procpt.read_entry(table, (p >> shift) & 0x1FF)
+        if (e & NEEDED) != NEEDED {
+            return p
+        }
+        if shift == 21 && (e & procbase.PAGE_HUGE) != 0 {
+            return (p & (~(procbase.HUGE_SIZE - 1))) + procbase.HUGE_SIZE
+        }
+        table = e & procbase.ADDR_MASK
+        shift = shift - 9
+    }
+    let first: u64 = (p >> 12) & 0x1FF
+    var words: u64 = (last >> 12) - (p >> 12) + 1
+    if words > 512 - first {
+        words = 512 - first
+    }
+    let n: u64 = arch.mask_run(procpt.tab(table) + first * 8, NEEDED, NEEDED, words)
+    if n == 0 {
+        return p
+    }
+    return (p & 0xFFFFFFFFFFFFF000) + n * 4096
+}

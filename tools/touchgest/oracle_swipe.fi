@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/touchgest/oracle_swipe.fi -- host program for the three/four finger swipe that keeps going after it fired
+// (gest.fi, direct.fi) and for the lift-off of a tap-and-drag, which must never produce a click or a second press.
+// One "OK <name>" / "FAIL <name>" line per promise.
+// Pad 1000 x 700 units: slop = 15, swipe length = 166, swipe step = 20.
+
+import std.io
+import touchgest.gest
+import touchgest.gestmap
+import touchgest.direct
+
+// Events of the pad machine, summed over all frames since clear().
+static mut a_swipes: i64 = 0
+static mut a_dir: i64 = 0
+static mut a_steps: i64 = 0
+static mut a_onward: i64 = 0
+static mut a_back: i64 = 0
+static mut a_clicks: i64 = 0
+static mut a_press: i64 = 0
+static mut a_release: i64 = 0
+static mut a_moves: i64 = 0
+static mut a_scrolls: i64 = 0
+static mut t_now: u64 = 0
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn clear() {
+    a_swipes = 0
+    a_dir = 0
+    a_steps = 0
+    a_onward = 0
+    a_back = 0
+    a_clicks = 0
+    a_press = 0
+    a_release = 0
+    a_moves = 0
+    a_scrolls = 0
+}
+
+fn fresh() {
+    gest.reset(0)
+    gest.configure(0, 1000, 700)
+    gest.set_opt(0, gest.O_DRAG, 1)
+    t_now = 1000
+    clear()
+}
+
+fn collect() {
+    var i: u64 = 0
+    while i < gest.ev_count() {
+        let k: u64 = gest.ev_kind(i)
+        let a: i64 = gest.ev_a(i)
+        if k == gest.EV_SWIPE {
+            a_swipes += 1
+            a_dir = a
+        } else if k == gest.EV_SWIPE_STEP {
+            a_steps += a
+            if a > 0 { a_onward += a } else { a_back += 0 - a }
+        } else if k == gest.EV_CLICK {
+            a_clicks += 1
+        } else if k == gest.EV_DRAG {
+            if a == 1 { a_press += 1 } else { a_release += 1 }
+        } else if k == gest.EV_MOVE {
+            a_moves += 1
+        } else if k == gest.EV_SCROLL {
+            a_scrolls += 1
+        }
+        i += 1
+    }
+}
+
+// One 8 ms frame with `n` fingers side by side around (x, y); contact ids are first_id, first_id + 1, ...
+fn frame(n: u64, x: i64, y: i64, first_id: u64) {
+    t_now += 8
+    gest.begin(0, t_now)
+    var k: u64 = 0
+    while k < n {
+        gest.add_contact(first_id + k, x + (k as i64) * 100, y, 0)
+        k += 1
+    }
+    gest.end(0, 0)
+    collect()
+}
+
+// `n` fingers travel from (x0, y0) to (x1, y1) in `frames` frames.
+fn travel(n: u64, x0: i64, y0: i64, x1: i64, y1: i64, frames: i64) {
+    var f: i64 = 0
+    while f <= frames {
+        frame(n, x0 + (x1 - x0) * f / frames, y0 + (y1 - y0) * f / frames, 1)
+        f += 1
+    }
+}
+
+fn lift() {
+    frame(0, 0, 0, 1)
+}
+
+// The driver ticks the machine while a lifted drag is still held.
+fn wait(ms: u64) {
+    let end: u64 = t_now + ms
+    while t_now < end {
+        t_now += 8
+        if gest.release_pending(0) {
+            if gest.tick(0, t_now) > 0 { collect() }
+        }
+    }
+}
+
+fn swipe_cases() {
+    fresh()
+    travel(3, 300, 600, 300, 100, 60)
+    chk("a long swipe up fires the swipe once", a_swipes == 1 && a_dir == 3)
+    // 500 units, the first 166..174 fire the swipe, the rest is 16 whole steps of 20.
+    chk("the rest of the travel comes as distance steps", a_steps >= 15 && a_steps <= 17 && a_back == 0)
+
+    fresh()
+    travel(3, 300, 600, 300, 300, 40)
+    let up: i64 = a_steps
+    travel(3, 300, 300, 300, 500, 30)
+    chk("reversing inside the same touch steps back", a_swipes == 1 && a_back >= 8 && a_steps == up - a_back)
+    lift()
+    chk("lifting after a swipe is no click", a_clicks == 0)
+
+    fresh()
+    travel(3, 300, 600, 300, 300, 40)
+    let held: i64 = a_steps
+    var f: u64 = 0
+    while f < 40 {
+        frame(3, 300, 300 + (f as i64 % 2) * 12, 1)
+        f += 1
+    }
+    chk("jitter below one step around a spot adds nothing", a_steps == held)
+
+    fresh()
+    travel(4, 700, 300, 200, 300, 50)
+    chk("a sideways swipe steps along its own axis", a_swipes == 1 && a_dir == 1 && a_onward >= 14 && a_back == 0)
+
+    fresh()
+    travel(3, 300, 600, 300, 300, 40)
+    let before: i64 = a_steps
+    travel(2, 300, 300, 300, 100, 20)
+    travel(1, 300, 100, 500, 100, 20)
+    chk("fingers left after a swipe neither scroll nor move", a_scrolls == 0 && a_moves == 0 && a_steps == before)
+    travel(3, 300, 500, 300, 300, 30)
+    chk("the third finger returning continues the same swipe", a_swipes == 1 && a_steps > before)
+    lift()
+    travel(3, 300, 600, 300, 100, 60)
+    chk("the next touch is a new swipe", a_swipes == 2)
+}
+
+// Tap, then a second touch that moves: the press of a tap-and-drag.
+fn start_drag() {
+    fresh()
+    frame(1, 400, 300, 1)
+    frame(1, 400, 300, 1)
+    lift()
+    t_now += 80
+    clear()
+    frame(1, 400, 300, 1)
+    travel(1, 400, 300, 600, 300, 25)
+}
+
+fn released_cleanly(name: str) {
+    wait(400)
+    chk(name, a_press == 1 && a_release == 1 && a_clicks == 0 && !gest.dragging(0))
+}
+
+fn release_cases() {
+    start_drag()
+    lift()
+    released_cleanly("drag, lift: one press, one release, no click")
+
+    start_drag()
+    var f: u64 = 0
+    while f < 60 {
+        frame(1, 600, 300, 1)
+        f += 1
+    }
+    lift()
+    released_cleanly("drag that pauses before the release: no click")
+
+    start_drag()
+    travel(1, 600, 300, 612, 306, 40)
+    lift()
+    released_cleanly("slow release with a rolling finger: no click")
+
+    fresh()
+    frame(1, 400, 300, 1)
+    lift()
+    t_now += 80
+    clear()
+    travel(1, 400, 300, 418, 300, 3)
+    lift()
+    released_cleanly("short drag: no click")
+
+    start_drag()
+    lift()
+    wait(24)
+    frame(1, 601, 300, 7)
+    lift()
+    released_cleanly("lift-off bounce inside the hold time: no click")
+
+    start_drag()
+    lift()
+    wait(24)
+    travel(1, 600, 300, 640, 300, 5)
+    lift()
+    released_cleanly("bounce that slides: still the same press")
+
+    // Lift-off that reads as two contacts for a moment, then the other one rolls away: the drag is over.
+    start_drag()
+    frame(2, 600, 300, 1)
+    travel(1, 640, 300, 700, 300, 8)
+    lift()
+    released_cleanly("second contact at lift-off: no second press")
+}
+
+fn screen_frame(n: u64, y: i64, a_step_sum: i64) -> i64 {
+    t_now += 8
+    direct.begin(0, t_now)
+    var k: u64 = 0
+    while k < n {
+        // A fourth finger lands lower, so it moves the centroid along the swipe axis.
+        direct.add_contact(1 + k, 200 + (k as i64) * 100, y + (k as i64 / 3) * 200, 0)
+        k += 1
+    }
+    direct.end(0)
+    var sum: i64 = a_step_sum
+    var i: u64 = 0
+    while i < direct.ev_count() {
+        if direct.ev_kind(i) == direct.EV_SWIPE { a_swipes += 1 }
+        if direct.ev_kind(i) == direct.EV_SWIPE_STEP { sum += direct.ev_a(i) }
+        i += 1
+    }
+    return sum
+}
+
+fn screen_cases() {
+    direct.reset(0)
+    clear()
+    t_now = 1000
+    var sum: i64 = 0
+    var y: i64 = 900
+    while y >= 100 {
+        sum = screen_frame(3, y, sum)
+        y -= 10
+    }
+    let up: i64 = sum
+    chk("touch screen: one swipe, then distance steps", a_swipes == 1 && up >= 20)
+    while y <= 500 {
+        sum = screen_frame(3, y, sum)
+        y += 10
+    }
+    chk("touch screen: reversing steps back", a_swipes == 1 && sum < up)
+    let held: i64 = sum
+    sum = screen_frame(2, 500, sum)
+    sum = screen_frame(4, 500, sum)
+    chk("touch screen: a changing finger count does not jump", sum == held)
+}
+
+fn mapping_cases() {
+    chk("volume up keeps going up onward", gestmap.step_action(gest.A_VOL_UP, true) == gest.A_VOL_UP)
+    chk("volume up turns down backwards", gestmap.step_action(gest.A_VOL_UP, false) == gest.A_VOL_DOWN)
+    chk("volume down turns up backwards", gestmap.step_action(gest.A_VOL_DOWN, false) == gest.A_VOL_UP)
+    chk("volume down keeps going down onward", gestmap.step_action(gest.A_VOL_DOWN, true) == gest.A_VOL_DOWN)
+    var act: u64 = 0
+    var continuous: u64 = 0
+    while act < gest.A_COUNT {
+        if gestmap.step_action(act, true) != gest.A_NONE { continuous += 1 }
+        act += 1
+    }
+    chk("every other action stays one-shot", continuous == 2)
+}
+
+fn main() -> i32 {
+    swipe_cases()
+    release_cases()
+    screen_cases()
+    mapping_cases()
+    return 0
+}

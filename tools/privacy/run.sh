@@ -48,6 +48,7 @@ echo ==R1==
 privacy
 echo ==UOFF==
 privacy auto update off
+privacy auto crash on
 cat /etc/ota.conf
 echo ==R2==
 privacy
@@ -96,11 +97,11 @@ has "$TMPD/R1.txt" "https://updates.example.test/feed" "report: update source co
 has "$TMPD/R1.txt" "time.example.test" "report: clock server comes from /etc/ntp.conf"
 has "$TMPD/R1.txt" "3600 s" "report: update interval from the file"
 has "$TMPD/R1.txt" "900 s" "report: clock interval from the file"
-[ "$(grep -ac 'switch:   ON' "$TMPD/R1.txt")" = 3 ] && ok "report: all three switches ON (auto=ja, auto=true, crash default)" || bad "report: all three switches ON"
+[ "$(grep -ac 'switch:   ON' "$TMPD/R1.txt")" = 2 ] && [ "$(grep -ac 'switch:   OFF' "$TMPD/R1.txt")" = 1 ] && ok "report: update and clock ON, crash reports OFF until somebody agrees" || bad "report: update and clock ON, crash reports OFF"
 has "$TMPD/UOFF.txt" "ok: update off" "update off: confirmed"
 has "$TMPD/UOFF.txt" "auto=nein" "update off: the file says auto=nein"
 has "$TMPD/UOFF.txt" "source=https://updates.example.test/feed" "update off: the source line stays"
-[ "$(grep -ac 'switch:   OFF' "$TMPD/R2.txt")" = 1 ] && [ "$(grep -ac 'switch:   ON' "$TMPD/R2.txt")" = 2 ] && ok "report after off: update OFF, clock and crash still ON" || bad "report after off"
+[ "$(grep -ac 'switch:   OFF' "$TMPD/R2.txt")" = 1 ] && [ "$(grep -ac 'switch:   ON' "$TMPD/R2.txt")" = 2 ] && ok "report after update off + crash on: only update OFF" || bad "report after off"
 has "$TMPD/UON.txt" "auto=ja" "update on: the file says auto=ja again"
 has "$TMPD/COFF.txt" "auto=false" "clock off: the file says auto=false"
 has "$TMPD/COFF.txt" "server=time.example.test" "clock off: the server line stays"

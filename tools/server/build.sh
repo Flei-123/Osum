@@ -55,12 +55,12 @@ for p in $PROGS; do
 done
 [ $rc = 0 ] || exit 1
 
-verboten=""
+forbidden=""
 for p in schreibtisch leiste einstellungen explorer launcher widgetdemo \
          tiling themetest dispctl icont; do
-    [ -f "$OUT/bin/$p" ] && verboten="$verboten $p"
+    [ -f "$OUT/bin/$p" ] && forbidden="$forbidden $p"
 done
-if [ -n "$verboten" ]; then
+if [ -n "$forbidden" ]; then
     echo "== UI programs are on the server disk:$forbidden"
     exit 1
 fi

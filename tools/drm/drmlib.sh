@@ -106,9 +106,10 @@ mutant "xarray reports no mark" lib/xarray.c 'return node_get_mark(xas->xa_node,
 mutant "xarray loses the entry count of a node" lib/xarray.c 'node->count += count;' 'node->count += 0;'
 mutant "fence array counts every member in any-mode" drivers/dma-buf/dma-fence-array.c 'signal_on_any ? 1 : num_fences' 'num_fences'
 mutant "fence chain ignores an unsignaled fence" drivers/dma-buf/dma-fence-chain.c 'if (!dma_fence_is_signaled(f)) {' 'if (0) {'
-rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'if (ctx && ctx->acquired && holder_is_older(lock, ctx))' 'if (ctx && ctx->acquired && holder_is_older(lock, ctx) && 0)'
+rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'return ctx && ctx->acquired && holder_is_older(lock, ctx);' 'return ctx && ctx->acquired && holder_is_older(lock, ctx) && 0;'
 rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acquired++;' '(void)ctx;'
-rt_mutant "ww_mutex does not report held mutexes to the clock" ww_mutex.c 'lkpi_delay_locks_add(1);' '(void)0;'
+rt_mutant "ww_mutex forgets its holder" ww_mutex.c 'lock->base.owner = lkpi_flow_current();' 'lock->base.owner = NULL;'
+rt_mutant "ww_mutex hides an unresolvable wait from a context without locks" ww_mutex.c 'return ctx && ctx->acquired ? -EDEADLK : -EINTR;' 'return -EDEADLK;'
 rt_mutant "ww_mutex accepts the same context twice" ww_mutex.c 'if (ctx && lock->ctx == ctx)' 'if (0)'
 mutant "radix-tree rcu free leaks nodes" lib/radix-tree.c 'kmem_cache_free(radix_tree_node_cachep, node);' '(void)node;'
 mutant "idr_destroy leaks tree nodes" lib/radix-tree.c 'radix_tree_free_nodes(node);' '(void)node;'
@@ -167,4 +168,4 @@ rt_mutant "i2c_del_adapter leaves the adapter registered" i2c.c 'list_del_init(&
 rt_mutant "synchronize_rcu does not count the grace period" rcu.c 'grace_periods_done++;' '(void)grace_periods_done;'
 rt_mutant "poll_state_synchronize_rcu accepts an unfinished cookie" rcu.c 'return grace_periods_done >= cookie;' 'return grace_periods_done + 1 >= cookie;'
 rt_mutant "cond_synchronize_rcu never waits" rcu.c 'if (!poll_state_synchronize_rcu(cookie))' 'if (0)'
-summary_emit "$pass" "$fail" 57
+summary_emit "$pass" "$fail" 58

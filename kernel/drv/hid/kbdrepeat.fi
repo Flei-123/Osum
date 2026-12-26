@@ -30,6 +30,9 @@ const RATE_HZ_MAX: u64 = 100
 const NS_PER_MS: u64 = 1000000
 const NS_PER_SEC: u64 = 1000000000
 
+// A longer pause between two looks is a stalled caller, not a held key.
+const STALL_NS: u64 = 150 * NS_PER_MS
+
 // A lost key-up (unplugged device, VM lost focus) must not type forever.
 const MAX_HOLD_NS: u64 = 30 * NS_PER_SEC
 
@@ -44,6 +47,7 @@ const NONE: u64 = 0
 static mut down: [u64; 4] = [0 as u64; 4]
 static mut held_key: u64 = 0
 static mut next_ns: u64 = 0
+static mut seen_ns: u64 = 0
 static mut give_up_ns: u64 = 0
 static mut cfg_delay_ms: u64 = DEFAULT_DELAY_MS
 static mut cfg_rate_hz: u64 = DEFAULT_RATE_HZ
@@ -140,6 +144,7 @@ fn on_make(state: u64, ext: bool, code: u64) {
     let now: u64 = time.mono_ns(state)
     next_ns = now + cfg_delay_ms * NS_PER_MS
     give_up_ns = now + MAX_HOLD_NS
+    seen_ns = now
     held_key = key
 }
 
@@ -189,6 +194,13 @@ fn take(state: u64) -> u64 {
     if now >= give_up_ns {
         stop()
         return NONE
+    }
+    // During a stall the key-up may be waiting unread: a short tap would type the letter twice (a password of the
+    // lock screen, for example). Only time in which the input was looked at counts as holding.
+    let gap: u64 = now - seen_ns
+    seen_ns = now
+    if gap > STALL_NS {
+        next_ns = next_ns + gap
     }
     if now < next_ns {
         return NONE

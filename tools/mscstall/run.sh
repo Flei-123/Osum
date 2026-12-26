@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick without the hardening>] bash tools/mscstall/run.sh
+#   [STICK_IMG=<stick of this tree, built when missing>] [OLD_STICK_IMG=<stick without the hardening>] bash tools/mscstall/run.sh
 # Stick-read hardening: a stick that answers big reads too slowly steps the run length down, a stick that
 # stops answering is declared stalled and the boot falls back to the RAM copy instead of spinning,
 # and the boot word nomscrun restores one BOT command per sector. Run through heavy; MSCSTALL_KEEP=<dir> keeps the serial logs.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
 FAST_BPS=${FAST_BPS:-35000000}
 FAST_IOPS=${FAST_IOPS:-2000}
@@ -16,13 +15,23 @@ FAULT_TRIGGER=${FAULT_TRIGGER:-usb: msc blocks=}
 BOOT_WAIT=${BOOT_WAIT:-240}
 FAULT_WAIT=${FAULT_WAIT:-150}
 LATE_TRIGGER=${LATE_TRIGGER:-init: dienste=}
-HANG_GRACE=${HANG_GRACE:-40}
+SILENT_IO_S=${SILENT_IO_S:-7}
+SLOW_FLUSH_S=${SLOW_FLUSH_S:-3}
+FLUSH_SEEN_WAIT=${FLUSH_SEEN_WAIT:-60}
 MAX_NOMSCRUN_MIN_OPS=${MAX_NOMSCRUN_MIN_OPS:-20000}
 pass=0; fail=0
 ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 OUT=$(mktemp -d); QP=
 trap '[ -n "$QP" ] && kill "$QP" 2>/dev/null; [ -n "${MSCSTALL_KEEP:-}" ] && cp "$OUT"/*.ser "$MSCSTALL_KEEP"/ 2>/dev/null; rm -rf "$OUT"' EXIT
+
+. tools/lib/stick-img.sh
+need_stick_img "$OUT" || exit 1
+
+# slow <io|flush> on|off: see slowdisk.c
+mkdir -p "$OUT/slow"
+gcc -shared -fPIC -o "$OUT/slowdisk.so" tools/mscstall/slowdisk.c -ldl || { bad "slowdisk.c does not build"; exit 1; }
+slow() { if [ "$2" = on ]; then touch "$OUT/slow/$1"; else rm -f "$OUT/slow/$1"; fi; }
 
 # boot_stick <name> <img> [extra cmdline word]: starts QEMU with a throttled xHCI stick, serial in $OUT/<name>.ser.
 boot_stick() {
@@ -39,7 +48,7 @@ open(path, "w").write(text)
 PY
         mcopy -o -i "$OUT/$name.img@@1048576" "$OUT/$name.cfg" ::/osboot.cfg
     fi
-    qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m 2048 \
+    env LD_PRELOAD="$OUT/slowdisk.so" SLOWDISK_DIR="$OUT/slow" SLOWDISK_IO_S="$SILENT_IO_S" SLOWDISK_FLUSH_S="$SLOW_FLUSH_S" qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m 2048 \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$OUT/$name.vars" \
         -drive "if=none,id=stick,format=raw,file=$OUT/$name.img,throttling.bps-total=$FAST_BPS,throttling.iops-total=$FAST_IOPS" \
         -device qemu-xhci,id=xh1 -device usb-storage,bus=xh1.0,drive=stick,bootindex=0 -device usb-kbd,bus=xh1.0 \
@@ -97,14 +106,35 @@ if wait_ser dead "using the RAM copy" "$FAULT_WAIT"; then ok "boot fell back to 
 stop_stick
 
 }
+# QEMU freezes the guest CPU while it cancels a request, so the hang detector may fire for the emulator: it only
+# reports here (nminoreset), and the proof is that the system goes on afterwards.
 want 3b && {
-echo "== 3b. stick stops answering after the root is mounted: stall declared, no hang reset =="
-boot_stick late "$STICK_IMG"
-fault_after_trigger late "$DEAD_BPS" "$LATE_TRIGGER" || bad "root never mounted"
+echo "== 3b. stick stops answering after the root is mounted: stall declared, the boot goes on once it answers =="
+boot_stick late "$STICK_IMG" nminoreset
+wait_ser late "$LATE_TRIGGER" "$BOOT_WAIT" || bad "root never mounted"
+slow io on
 if wait_ser late "mscrun: stick stalled" "$FAULT_WAIT"; then ok "stall declared after the mount"; else bad "no stall declared within ${FAULT_WAIT}s"; fi
-sleep "$HANG_GRACE"
-ser_has late "hang: resetting the box" && bad "hang detector reset the box during the stall" || ok "no hang reset during the stall"
+slow io off
+if wait_ser late "glogin: ready" "$BOOT_WAIT"; then ok "login screen reached after the stick came back"; else bad "no login screen after the stick came back"; fi
 stop_stick
+
+}
+want 3c && {
+echo "== 3c. every cache flush of the stick takes ${SLOW_FLUSH_S}s: waited for, no command lost =="
+slow flush on
+boot_stick slowflush "$STICK_IMG"
+if wait_ser slowflush "glogin: ready" "$BOOT_WAIT"; then ok "login screen reached"; else bad "login screen not reached"; fi
+flushes=0
+for _ in $(seq "$FLUSH_SEEN_WAIT"); do
+    flushes=$(mon slowflush "info blockstats" | grep -o 'flush_operations=[0-9]*' | cut -d= -f2 | sort -n | tail -1)
+    [ "${flushes:-0}" -ge 1 ] && break
+    sleep 1
+done
+[ "${flushes:-0}" -ge 1 ] && ok "the stick was flushed $flushes times" || bad "no flush seen, the case proves nothing"
+ser_has slowflush "mscrun: stick stalled" && bad "slow stick declared stalled" || ok "slow stick not declared stalled"
+ser_has slowflush "hang: detected" && bad "the hang detector fired during a flush" || ok "no hang reported during the flushes"
+stop_stick
+slow flush off
 
 }
 want 4 && {

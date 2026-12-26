@@ -4,9 +4,10 @@ profile kernel
 import serial
 import sched.time
 import diag.devwait
+import usb.usb.mscreg
 
 export {
-    note_ok, note_fail, blocked, dead, run_limit, limit, set_run_limit, drops, fails, ios, set_hook,
+    note_ok, note_fail, blocked, dead, now_ms, run_limit, limit, set_run_limit, drops, fails, ios, set_hook,
     STALL_MS, PROBE_MS
 }
 
@@ -14,9 +15,10 @@ const STALL_MS: u64 = 6000
 const PROBE_MS: u64 = 2000
 const NS_PER_MS: u64 = 1000000
 
-static mut fail_since_ms: u64 = 0
-static mut last_probe_ms: u64 = 0
-static mut is_dead: u64 = 0
+// Per stick (mscreg.MAX_MSC): a silent second stick must not cut off the one the system runs from.
+static mut fail_since_ms: [u64; 4] = [0 as u64; 4]
+static mut last_probe_ms: [u64; 4] = [0 as u64; 4]
+static mut is_dead: [u64; 4] = [0 as u64; 4]
 static mut limit_sectors: u64 = 0
 static mut limit_drops: u64 = 0
 static mut fail_total: u64 = 0
@@ -67,22 +69,29 @@ fn ios() -> u64 {
 }
 
 fn dead() -> bool {
-    return is_dead != 0
+    var i: u64 = 0
+    while i < mscreg.MAX_MSC {
+        if is_dead[i as usize] != 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
 }
 
-fn note_ok() {
+fn note_ok(i: u64) {
     io_total = io_total + 1
-    fail_since_ms = 0
-    is_dead = 0
+    fail_since_ms[i as usize] = 0
+    is_dead[i as usize] = 0
 }
 
-fn declare_dead(state: u64) {
+fn declare_dead(state: u64, i: u64) {
     var s_dead: [u8; 36] = "mscrun: stick stalled, failing fast\0"
-    if is_dead != 0 {
+    if is_dead[i as usize] != 0 {
         return
     }
-    is_dead = 1
-    last_probe_ms = now_ms(state)
+    is_dead[i as usize] = 1
+    last_probe_ms[i as usize] = now_ms(state)
     serial.puts((&s_dead[0]) as u64)
     serial.nl()
     if hook != 0 {
@@ -91,28 +100,27 @@ fn declare_dead(state: u64) {
     }
 }
 
-fn note_fail(state: u64) {
+// since_ms: when the stick was last known to be asked, so one long unanswered command counts with its whole wait.
+fn note_fail(state: u64, i: u64, since_ms: u64) {
     fail_total = fail_total + 1
-    let now: u64 = now_ms(state)
-    if fail_since_ms == 0 {
-        fail_since_ms = now
-        return
+    if fail_since_ms[i as usize] == 0 {
+        fail_since_ms[i as usize] = since_ms
     }
-    if now - fail_since_ms >= STALL_MS {
-        declare_dead(state)
+    if now_ms(state) - fail_since_ms[i as usize] >= STALL_MS {
+        declare_dead(state, i)
     }
 }
 
-// Once dead, one probe read per PROBE_MS keeps the stick from being cut off for good.
-fn blocked(state: u64) -> bool {
-    if is_dead == 0 {
+// Once dead, one probe per PROBE_MS keeps the stick from being cut off for good.
+fn blocked(state: u64, i: u64) -> bool {
+    if is_dead[i as usize] == 0 {
         return false
     }
     devwait.touch()
     let now: u64 = now_ms(state)
-    if now - last_probe_ms < PROBE_MS {
+    if now - last_probe_ms[i as usize] < PROBE_MS {
         return true
     }
-    last_probe_ms = now
+    last_probe_ms[i as usize] = now
     return false
 }

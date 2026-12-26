@@ -14,12 +14,12 @@ import sched.taskslot
 import net.tcp
 import net.tcporphan
 import net.wg
-import net.wire
 import lib.modes.words_net
 import net.inet.inetarp
 import net.inet.inetbase
 import net.inet.inetcard
 import net.inet.inetsock
+import net.inet.inettx
 
 const SF_KEEPALIVE: u64 = 8
 
@@ -47,30 +47,13 @@ const HOT_US: u64 = 1500
 
 const QUIET_TICKS: u64 = 5
 
-const FRAME_CAP: u64 = 1600
-
 fn loop_pump(state: u64) -> u64 {
     let flags: u64 = inetcard.hold(state)
     let s: *mut stack.Stack = inetcard.st(state)
     let now: u64 = inetcard.now_us(state)
-    var work: u64 = 0
-    stack.net_poll(s, now)
+    let delivered: u64 = stack.net_poll(s, now) as u64
     tcporphan.sweep(state, s, now)
-    let out: u64 = kstate.get(state, inetcard.sc(inetbase.S_SCRATCH))
-    loop_arp_refresh(s, now)
-    var n: u64 = 0
-    while n < PUMP_BATCH {
-        let len: usize = stack.net_output(s, out as *mut u8, FRAME_CAP as usize, now)
-        if len == 0 {
-            n = PUMP_BATCH
-        } else {
-            if loop_frame(s, out, len as u64) {
-                stack.net_input(s, out as *mut u8, len, now)
-            }
-            work = work + 1
-            n = n + 1
-        }
-    }
+    let work: u64 = delivered + inettx.drain(state, s, now)
     kstate.add(state, inetcard.sc(inetbase.S_PUMPS), 1)
     inetcard.drop_lock(state, flags)
     if work != 0 {
@@ -123,36 +106,10 @@ fn pump(state: u64) -> u64 {
         }
     }
 
-    stack.net_poll(s, now)
+    work = work + stack.net_poll(s, now) as u64
     tcporphan.sweep(state, s, now)
 
-    let out: u64 = kstate.get(state, inetcard.sc(inetbase.S_SCRATCH))
-    loop_arp_refresh(s, now)
-    n = 0
-    while n < PUMP_BATCH {
-        if netdev.tx_room(state) == 0 {
-            n = PUMP_BATCH
-        } else {
-            let len: usize = stack.net_output(s, out as *mut u8,
-                FRAME_CAP as usize, now)
-            if len == 0 {
-                n = PUMP_BATCH
-            } else if loop_frame(s, out, len as u64) {
-                stack.net_input(s, out as *mut u8, len, now)
-                work = work + 1
-                n = n + 1
-            } else {
-                netmon.frame_seen(state, out, len as u64, true)
-                if wg.tx_hook(state, out, len as u64) == 0 {
-                    inetcard.count_tx(state, out, len as u64)
-                    netdev.tx_frame(state, out, len as u64)
-                    kstate.add(state, inetcard.sc(inetbase.S_OUT), 1)
-                }
-                work = work + 1
-                n = n + 1
-            }
-        }
-    }
+    work = work + inettx.drain(state, s, now)
     n = 0
     while n < PUMP_BATCH {
         let kl: u64 = kodb.tx_len()
@@ -374,24 +331,6 @@ fn loop_target(state: u64, addr: u64) -> u64 {
         return inetcard.ip(state)
     }
     return addr
-}
-
-fn loop_frame(s: *mut stack.Stack, f: u64, len: u64) -> bool {
-    if len < wire.ETH_HDR as u64 {
-        return false
-    }
-    if wire.eth_type(f as *mut u8) != wire.ETYPE_IP4 {
-        return false
-    }
-    return wire.eth_dst_is(f as *mut u8, stack.net_mac_at(s))
-}
-
-fn loop_arp_refresh(s: *mut stack.Stack, now: u64) {
-    let own: u32 = stack.net_ip(s)
-    if own == 0 || stack.net_arp_valid(s, own, now) {
-        return
-    }
-    stack.net_arp_learn(s, own, stack.net_mac_at(s), now)
 }
 
 fn connect_slot(state: u64, addr: u64, port: u64) -> i32 {

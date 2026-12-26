@@ -52,15 +52,18 @@ mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/p.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/p.txt"; fin; }
 build_module faultdemo
 build_module spindemo
+build_module stackdemo
 if [ -n "${MODFAULT_KERNEL:-}" ]; then cp "$MODFAULT_KERNEL" "$D/k0.img"; ok "kernel supplied"; else
     ./tools/build-kernel.sh "$D/k0.img" --stufe 0 --testbed > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; fin; }
 fi
 make_image faultdemo
 make_image spindemo
+make_image stackdemo
 run_vm faultdemo &
 run_vm spindemo &
+run_vm stackdemo &
 wait
-for case in faultdemo spindemo; do
+for case in faultdemo spindemo stackdemo; do
     has "$D/$case.klar" "$case: run" "$case: the module entry ran"
     hasnot "$D/$case.klar" "EXCEPTION" "$case: the kernel did not stop"
     has "$D/$case.klar" "==END==" "$case: the script ran to the end"
@@ -77,4 +80,5 @@ hasre "$D/faultdemo.klar" ": fault vec,offset: 0xe 0x[0-9a-f]+" "klog carries ve
 hasre "$D/spindemo.klar" ": fault vec,offset: 0x100 0x[0-9a-f]+" "klog carries the deadline vector and the loop offset"
 hasre "$D/faultdemo.klar" 'module: fault .* vec 14 at 0x[0-9a-f]+ cr2 0x0*431bde820c7' "the fault is reported with module name, offset and address"
 hasre "$D/spindemo.klar" 'module: fault .* vec 256 at 0x[0-9a-f]+' "the endless loop is cut off by the call deadline and reported"
+hasre "$D/stackdemo.klar" 'module: fault .* vec 6 at 0x[0-9a-f]+' "a fault on a stack inside the module image is unwound like any other"
 fin

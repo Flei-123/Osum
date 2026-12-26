@@ -106,6 +106,7 @@ const O_DIRECTORY: u64 = 65536
 const DT_DIR: u64 = 4
 
 const OUT: u64 = 1 // the console
+const LINE_TEXT_MAX: u64 = 72 // leaves room for a sign, 20 digits and the line end
 
 const SEEK_CUR: u64 = 1
 
@@ -235,13 +236,12 @@ fn u_say(p: u64) -> u64 {
 // program in ring 3 that reaches it dies of a #PF at the panic handler's
 // own address -- no message, and a report that names the fault instead of
 // the arithmetic that caused it.
-fn u_say_num(v: u64) {
-    var buf: [u8; 24] = [0 as u8; 24]
+fn put_num(out: u64, from: u64, v: u64) -> u64 {
     var value: u64 = v
-    var at: u64 = 0
+    var at: u64 = from
     if (v >> 63) != 0 {
-        buf[0] = 45 as u8 // '-'
-        at = 1
+        __mmio_write8((out + at) as *mut u8, 45 as u8) // '-'
+        at = at + 1
         value = 0 -% v
     }
     var digits: [u8; 24] = [0 as u8; 24]
@@ -258,11 +258,16 @@ fn u_say_num(v: u64) {
     var i: u64 = n
     while i > 0 {
         i = i - 1
-        buf[at as usize] = digits[i as usize]
+        __mmio_write8((out + at) as *mut u8, digits[i as usize])
         at = at + 1
     }
-    buf[at as usize] = 0 as u8
-    u_sys(upbase.SYS_WRITE, OUT, (&buf[0]) as u64, at)
+    return at
+}
+
+fn u_say_num(v: u64) {
+    var buf: [u8; 24] = [0 as u8; 24]
+    let n: u64 = put_num((&buf[0]) as u64, 0, v)
+    u_sys(upbase.SYS_WRITE, OUT, (&buf[0]) as u64, n)
 }
 
 // `nanosleep` takes a `struct timespec`: eight octets of seconds, eight of
@@ -276,11 +281,18 @@ fn u_sleep(sec: u64, ms: u64) -> u64 {
     return u_sys(SYS_NANOSLEEP, (&ts[0]) as u64, 0, 0)
 }
 
+// ONE write per line: between two writes another program may run, and its output would split the line.
 fn u_say_line(p: u64, v: u64) {
-    var nl: [u8; 2] = "\n\0"
-    u_say(p)
-    u_say_num(v)
-    u_say((&nl[0]) as u64)
+    var line: [u8; 96] = [0 as u8; 96]
+    let out: u64 = (&line[0]) as u64
+    var at: u64 = 0
+    while at < LINE_TEXT_MAX && __mmio_read8((p + at) as *mut u8) != 0 as u8 {
+        __mmio_write8((out + at) as *mut u8, __mmio_read8((p + at) as *mut u8))
+        at = at + 1
+    }
+    at = put_num(out, at, v)
+    __mmio_write8((out + at) as *mut u8, 10 as u8)
+    u_sys(upbase.SYS_WRITE, OUT, out, at + 1)
 }
 
 // ------------------------------------------------------------- the entry
@@ -994,7 +1006,7 @@ fn u_caps_next(h: u64) -> u64 {
     let p: u64 = (&s_probe[0]) as u64
     var ok: u64 = 0
     let kopie: u64 = u_sys(upbase.CAP_DUP, h, upbase.R_WRITE, 0)
-    ok = ok + c_claim(h, (&n_dup[0]) as u64, (kopie >> 63) | (kopie & 1), 1)
+    ok = ok + c_claim(h, (&n_dup[0]) as u64, kopie >> 63, 0)
     ok = ok + c_claim(h, (&n_dupw[0]) as u64, c_write(kopie, p, 0), 0)
     ok = ok + c_claim(h, (&n_dupd[0]) as u64,
         u_sys(upbase.CAP_DUP, kopie, R_ALL, 0), 0 -% upbase.E_RIGHTS)

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Payload moves and Internet checksums for the stack. net.wire works octet by
+// octet, which is right for header fields and far too slow for data.
+
+profile kernel
+
+export { copy, sum16 }
+
+#[arch(x86_64)]
+fn copy(dst: *mut u8, src: *mut u8, n: usize) {
+    asm("cld\nrep movsb", in("rdi") dst as u64, in("rsi") src as u64, in("rcx") n as u64,
+        clobber("rdi"), clobber("rsi"), clobber("rcx"), clobber("memory"))
+}
+
+#[arch(aarch64)]
+fn copy(dst: *mut u8, src: *mut u8, n: usize) {
+    var i: u64 = 0
+    while i < n as u64 {
+        __mmio_write8(((dst as u64) + i) as *mut u8, __mmio_read8(((src as u64) + i) as *mut u8))
+        i = i + 1
+    }
+}
+
+// The one's complement sum of the big-endian 16 bit words at p (an odd last
+// octet is the high half), folded to 16 bits: what wire.sum16 adds up, so both
+// can be mixed in one accumulator.
+//
+// Summing 64 bit little-endian words with end-around carry and swapping the two
+// octets of the folded result gives the same value (RFC 1071, section 2).
+#[arch(x86_64)]
+fn sum16(p: *mut u8, n: usize) -> u64 {
+    let le: u64 = asm("xor eax, eax\n1:\ncmp rcx, 32\njb 2f\nadd rax, [rsi]\nadc rax, [rsi+8]\nadc rax, [rsi+16]\nadc rax, [rsi+24]\nadc rax, 0\nadd rsi, 32\nsub rcx, 32\njmp 1b\n2:\ncmp rcx, 8\njb 3f\nadd rax, [rsi]\nadc rax, 0\nadd rsi, 8\nsub rcx, 8\njmp 2b\n3:\nxor edx, edx\nxor r8d, r8d\n4:\ntest rcx, rcx\njz 5f\ndec rcx\nshl rdx, 8\nmov dl, [rsi+rcx]\njmp 4b\n5:\nadd rax, rdx\nadc rax, 0\n",
+        out("rax"), in("rsi") p as u64, in("rcx") n as u64, clobber("rsi"), clobber("rcx"), clobber("rdx"), clobber("r8"), clobber("memory"))
+    var sum: u64 = (le & 0xFFFFFFFF) + (le >> 32)
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    return ((sum & 0xFF) << 8) | (sum >> 8)
+}
+
+#[arch(aarch64)]
+fn sum16(p: *mut u8, n: usize) -> u64 {
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < n as u64 {
+        var word: u64 = (__mmio_read8(((p as u64) + i) as *mut u8) as u64) << 8
+        if i + 1 < n as u64 {
+            word = word | (__mmio_read8(((p as u64) + i + 1) as *mut u8) as u64)
+        }
+        sum = sum + word
+        i = i + 2
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    return sum
+}

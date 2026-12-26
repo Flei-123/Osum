@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What became of a call the broker parked for the trusted dialog. The dialog answers the broker, not the
+// window that asked, so the window keeps asking `confirm <no>` (docs/ACTION-BUS.md).
+profile kernel
+
+import ulib
+import actcli
+import libc.octets
+
+export { parked_no, poll, WAITING, YES, NO, EXPIRED, FAILED, GONE, LOST }
+
+const WAITING: u64 = 0
+const YES: u64 = 1
+const NO: u64 = 2
+const EXPIRED: u64 = 3
+// Yes was said, but the released call failed; actcli.reply() still holds the reason.
+const FAILED: u64 = 4
+// The broker does not know the number (an older broker forgets answers).
+const GONE: u64 = 5
+const LOST: u64 = 6
+
+const REPLY_WAIT_TICKS: u64 = 300
+const LINE_MAX: u64 = 80
+const NOT_FOUND: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut V_CONFIRM: [u8; 9] = "confirm \0"
+static mut A_FAILED: [u8; 16] = "answered_failed\0"
+static mut A_NO: [u8; 12] = "answered_no\0"
+static mut A_EXPIRED: [u8; 8] = "expired\0"
+static mut A_DIALOG: [u8; 11] = "use_dialog\0"
+static mut A_NOREQ: [u8; 16] = "no_such_request\0"
+
+// The number in a `confirm <no> <action>` reply (actcli.R_CONFIRM); 0 = none.
+fn parked_no() -> u64 {
+    var ln: [u8; 80] = [0 as u8; 80]
+    let lp: u64 = (&ln[0 as usize]) as u64
+    if !actcli.line(0, lp, LINE_MAX) || ulib.find(lp, (&V_CONFIRM[0 as usize]) as u64) != 0 {
+        return 0
+    }
+    var at: u64 = octets.cstr_len((&V_CONFIRM[0 as usize]) as u64)
+    var no: u64 = 0
+    while octets.ld8(lp, at) >= 48 && octets.ld8(lp, at) <= 57 {
+        no = no * 10 + octets.ld8(lp, at) - 48
+        at = at + 1
+    }
+    return no
+}
+
+// YES means the dialog released the call; should the call itself fail afterwards, a later poll says FAILED.
+fn poll(no: u64) -> u64 {
+    actcli.req_num((&V_CONFIRM[0 as usize]) as u64, no)
+    let rc: u64 = actcli.send(REPLY_WAIT_TICKS)
+    if rc == actcli.R_OK {
+        return YES
+    }
+    if rc != actcli.R_ERR {
+        return WAITING
+    }
+    let reason: u64 = actcli.reply()
+    if has(reason, (&A_FAILED[0 as usize]) as u64) {
+        return FAILED
+    }
+    if has(reason, (&A_NO[0 as usize]) as u64) {
+        return NO
+    }
+    if has(reason, (&A_EXPIRED[0 as usize]) as u64) {
+        return EXPIRED
+    }
+    if has(reason, (&A_DIALOG[0 as usize]) as u64) {
+        return WAITING
+    }
+    if has(reason, (&A_NOREQ[0 as usize]) as u64) {
+        return GONE
+    }
+    return LOST
+}
+
+fn has(line: u64, word: u64) -> bool {
+    return ulib.find(line, word) != NOT_FOUND
+}

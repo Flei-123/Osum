@@ -21,7 +21,9 @@
 //                          started in the right (vertical) / bottom
 //                          (horizontal) edge strip
 //     EV_SWIPE  (dir, n)   n >= 3 fingers travelled far enough, ONCE per
-//                          touch phase; dir: 1 left, 2 right, 3 up, 4 down
+//                          touch; dir: 1 left, 2 right, 3 up, 4 down
+//     EV_SWIPE_STEP (k, n) the fingers of that swipe travelled on (k > 0) or
+//                          back (k < 0) by k steps of swipe_len / 8
 //     EV_ZOOM   (d, 0)     pinch: change of the finger distance in pad
 //                          units (positive = spreading)
 //
@@ -43,11 +45,12 @@
 //   Measured by tools/touchgest/run.sh.
 
 import touchgest.geom
+import touchgest.swipe
 import libc.numeric
 
 export {
     MAX_DEV, MAX_CONTACT, MAX_EV,
-    CLICK_FOUR, EV_MOVE, EV_CLICK, EV_SCROLL, EV_SWIPE, EV_ZOOM, EV_DRAG, EV_SCROLL_END,
+    CLICK_FOUR, EV_MOVE, EV_CLICK, EV_SCROLL, EV_SWIPE, EV_ZOOM, EV_DRAG, EV_SCROLL_END, EV_SWIPE_STEP,
     O_TAP, O_TAP2, O_DRAG, O_CORNER, O_NATURAL, O_SCROLL_PCT, O_MOMENTUM, O_PINCH, O_SCROLL, O_DRAG_MS, O_TYPING, O_ENABLED, O_EDGE, O_DRAG_LOCK, O_DRAG_LINGER,
     A_NONE, A_NEXT_WIN, A_PREV_WIN, A_TASKVIEW, A_SHOW_DESKTOP, A_RESTORE_DESKTOP, A_DESK_PREV, A_DESK_NEXT,
     A_VOL_UP, A_VOL_DOWN, A_MUTE, A_NEXT_TRACK, A_PREV_TRACK, A_PLAY_PAUSE, A_SEARCH, A_NOTIFY, A_MIDDLE_CLICK, A_COUNT,
@@ -70,6 +73,7 @@ const EV_SWIPE: u64 = 4
 const EV_ZOOM: u64 = 5
 const EV_DRAG: u64 = 6
 const EV_SCROLL_END: u64 = 7
+const EV_SWIPE_STEP: u64 = 8
 
 // EV_CLICK payload of a four finger tap (1 left, 2 right, 4 middle are the button masks of one to three fingers).
 const CLICK_FOUR: u64 = 8
@@ -169,8 +173,8 @@ static mut d_moved: [u64; 4] = [0; 4]
 static mut d_btn: [u64; 4] = [0; 4]         // a physical button was down
 static mut d_phase: [u64; 4] = [0; 4]       // finger count of the phase
 static mut d_lock: [u64; 4] = [0; 4]        // 0 undecided, 1 scroll, 2 pinch
-static mut d_fired: [u64; 4] = [0; 4]
-static mut d_ax: [i64; 4] = [0; 4]          // centroid anchor of the phase
+static mut d_swipe: [u64; 4] = [0; 4]       // direction of the swipe that owns this touch (0 = none)
+static mut d_ax: [i64; 4] = [0; 4]          // centroid anchor of the phase (after a swipe: of the next step)
 static mut d_ay: [i64; 4] = [0; 4]
 static mut d_px: [i64; 4] = [0; 4]          // centroid of the last frame
 static mut d_py: [i64; 4] = [0; 4]
@@ -215,7 +219,7 @@ fn reset(dev: u64) {
     d_btn[d] = 0
     d_phase[d] = 0
     d_lock[d] = 0
-    d_fired[d] = 0
+    d_swipe[d] = 0
     d_nact[d] = 0
     d_npalm[d] = 0
     d_have_key[d] = 0
@@ -606,7 +610,6 @@ fn rephase(dev: u64, n: u64, cx: i64, cy: i64, dist: i64) {
     }
     d_phase[d] = n
     d_lock[d] = 0
-    d_fired[d] = 0
     d_ax[d] = cx
     d_ay[d] = cy
     d_px[d] = cx
@@ -771,6 +774,7 @@ fn end(dev: u64, pressed: u64) {
     if d_drag[d] != 0 && n != 1 {
         d_dlk[d] = 0
         d_drag[d] = 0
+        d_cand[d] = 0 // one press per touch: the finger that remains must not press again
         emit(EV_DRAG, 0, 0)
     }
 
@@ -803,6 +807,7 @@ fn end(dev: u64, pressed: u64) {
         d_moved[d] = 0
         d_btn[d] = 0
         d_phase[d] = 0
+        d_swipe[d] = 0
     }
     if n > d_maxn[d] { d_maxn[d] = n }
     if buttons != 0 { d_btn[d] = 1 }
@@ -810,6 +815,8 @@ fn end(dev: u64, pressed: u64) {
         rephase(dev, n, cx, cy, dist)
         return
     }
+    // A swipe owns the touch until every finger is up: the ones leaving one by one must not move or scroll.
+    if d_swipe[d] != 0 && n < 3 { return }
 
     let sl2: i64 = slop(dev)
 
@@ -883,21 +890,35 @@ fn end(dev: u64, pressed: u64) {
         return
     }
 
-    // 6. three or more fingers: one swipe per phase
-    if d_fired[d] == 0 {
-        let gx: i64 = cx - d_ax[d]
-        let gy: i64 = cy - d_ay[d]
-        let lim: i64 = swipe_len(dev)
-        if numeric.iabs(gx) >= lim || numeric.iabs(gy) >= lim {
-            d_fired[d] = 1
-            d_moved[d] = 1
-            var dir: i64 = 0
-            if numeric.iabs(gx) >= numeric.iabs(gy) {
-                if gx < 0 { dir = 1 } else { dir = 2 }
-            } else {
-                if gy < 0 { dir = 3 } else { dir = 4 }
-            }
-            emit(EV_SWIPE, dir, n as i64)
-        }
+    // 6. three or more fingers: one swipe per touch, then distance steps
+    if d_swipe[d] != 0 {
+        swipe_steps(dev, cx, cy, n)
+        return
     }
+    let gx: i64 = cx - d_ax[d]
+    let gy: i64 = cy - d_ay[d]
+    let lim: i64 = swipe_len(dev)
+    if numeric.iabs(gx) < lim && numeric.iabs(gy) < lim { return }
+    d_moved[d] = 1
+    var dir: u64 = 0
+    if numeric.iabs(gx) >= numeric.iabs(gy) {
+        if gx < 0 { dir = 1 } else { dir = 2 }
+    } else {
+        if gy < 0 { dir = 3 } else { dir = 4 }
+    }
+    d_swipe[d] = dir
+    d_ax[d] = cx
+    d_ay[d] = cy
+    emit(EV_SWIPE, dir as i64, n as i64)
+}
+
+fn swipe_steps(dev: u64, cx: i64, cy: i64, n: u64) {
+    let d: usize = dev as usize
+    let dir: u64 = d_swipe[d]
+    let len: i64 = swipe.step_len(swipe_len(dev))
+    let k: i64 = swipe.onward_steps(dir, cx - d_ax[d], cy - d_ay[d], len)
+    if k == 0 { return }
+    d_ax[d] = d_ax[d] + swipe.anchor_dx(dir, k, len)
+    d_ay[d] = d_ay[d] + swipe.anchor_dy(dir, k, len)
+    emit(EV_SWIPE_STEP, k, n as i64)
 }

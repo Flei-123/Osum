@@ -2,7 +2,9 @@
 
 import fui.flex
 import fuiapp
+import fuiapp.entryfield
 import plat.fuiwirt
+import paint.canvas
 import fui.painter
 import fui.render
 import std.rt
@@ -12,6 +14,7 @@ import fui.theme
 import libc.text
 import fui.viewport
 import fui.widget
+import fui.textbuf
 import fuiapp.hostkey
 import fuied
 import uikit.uitext
@@ -391,6 +394,21 @@ fn readout_text(key: u64) -> u64 {
     return 0
 }
 
+// The scene clips its own nodes; what is painted after it (readouts) has to stay inside the scrolled pane as well.
+fn clip_to_scroller(i: usize) -> bool {
+    var up: usize = scene.scene_parent(fscore.sc(), i)
+    while up != scene.SCENE_NONE && scene.node_viewport(fscore.sc(), up) as u64 == 0 {
+        up = scene.scene_parent(fscore.sc(), up)
+    }
+    if up == scene.SCENE_NONE {
+        return false
+    }
+    let x: u64 = fscore.node_x(up)
+    let y: u64 = fscore.node_y(up)
+    return canvas.clip_push_rect(painter.painter_canvas(render.ctx_painter(fuiapp.ctx())), x as f64, y as f64,
+        (x + fscore.node_w(up)) as f64, (y + fscore.node_h(up)) as f64)
+}
+
 fn readouts() {
     var k: u64 = 0
     while k < ro_n {
@@ -412,8 +430,12 @@ fn readouts() {
             if fscore.sp(24) > lh {
                 py = ty + (fscore.sp(24) - lh) / 2
             }
+            let clipped: bool = clip_to_scroller(i)
             fuiapp.plate_ink(x, py, tw, lh)
             fscore.text_tok(x, ty, tw + fscore.sp(8), p, style.TOK_TEXT_MUTED)
+            if clipped {
+                canvas.clip_pop(painter.painter_canvas(render.ctx_painter(fuiapp.ctx())))
+            }
         }
         k = k + 1
     }
@@ -1140,6 +1162,7 @@ fn dialog_entry(title: u64, label: u64, initial: u64, b1: u64, b2: u64) {
     }
     __mmio_write8(((&fsbase.S.s_dbuf[0 as usize]) as u64 + n) as *mut u8, 0 as u8)
     fsbase.S.s_dcar = n as usize
+    fsbase.S.s_dscroll = 0.0
     if n > 0 {
         let cp: *mut usize = (&fsbase.S.s_dcar) as *mut usize
         fuiapp.edit((&fsbase.S.s_dbuf[0 as usize]) as u64, 256, cp, 1, false)
@@ -1464,6 +1487,25 @@ fn pointer_in(x: u64, y: u64, w: u64, h: u64) -> bool {
     return fsbase.S.s_mx >= x && fsbase.S.s_mx < x + w && fsbase.S.s_my >= y && fsbase.S.s_my < y + h
 }
 
+fn draw_dialog_field() {
+    var fe: widget.Widget = widget.widget_new(widget.KIND_TEXTBOX)
+    widget.w_place(&fe, (dlg_x() + fscore.sp(16)) as f64, (dlg_y() + fscore.sp(80)) as f64, (dlg_w() - fscore.sp(32)) as f64,
+        fscore.sp(36) as f64)
+    widget.w_set_secret(&fe, fsbase.S.s_dlg_secret)
+    widget.w_set_focus(&fe, true)
+    let buf: u64 = (&fsbase.S.s_dbuf[0 as usize]) as u64
+    let len: usize = text.length(buf) as usize
+    var tb: textbuf.TextBuf = textbuf.tb_new()
+    textbuf.tb_init(&tb, buf, fsbase.ENTRY_CAP as usize)
+    textbuf.tb_set_len(&tb, len)
+    if fuiapp.sel_on() {
+        textbuf.tb_set_range(&tb, len, 0)
+    } else {
+        textbuf.tb_set_range(&tb, fsbase.S.s_dcar, fsbase.S.s_dcar)
+    }
+    entryfield.paint(&fe, &tb, fsbase.S.s_caret_on, (&fsbase.S.s_dscroll) as *mut f64)
+}
+
 fn dlg_paint() {
     let z: *mut painter.Painter = render.ctx_painter(fuiapp.ctx())
     let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
@@ -1478,9 +1520,7 @@ fn dlg_paint() {
             fsdlgtext.line_count(dlg_w() - fscore.sp(32)))
     }
     if fsbase.S.s_dlg_kind == 1 {
-        fuiapp.field(dlg_x() + fscore.sp(16), dlg_y() + fscore.sp(80), dlg_w() - fscore.sp(32), fscore.sp(36),
-            (&fsbase.S.s_dbuf[0 as usize]) as u64, 256, fsbase.S.s_dcar, true, fsbase.S.s_dlg_secret, false,
-            fsbase.S.s_caret_on, fuiapp.sel_on())
+        draw_dialog_field()
     }
     if fsbase.S.s_dlg_pct != 255 {
         var by2: u64 = dlg_y() + fscore.sp(84)

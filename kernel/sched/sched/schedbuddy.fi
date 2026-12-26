@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Wake hand-off: when a task blocks or exits, the first task it woke since it
+// got the CPU runs next on the rest of its time slice. First, not last, so
+// that waiters woken together still run in the order they were woken. Without
+// the hand-off every wait, pipe or futex exchange waits for one full round of
+// the CPU-bound tasks.
+//
+// A hand-off must not move the round-robin position, or tasks between the
+// blocker and the woken task are skipped every time and starve (a fork/wait
+// loop next to spinning threads never ran again). The rotation therefore goes
+// on from the first task that gave the CPU away, and the whole chain shares
+// that task's slice, which the ticks keep draining.
+// Guards: tools/unterbau/t_handoff.c, t_futex.c (wake_fifo).
+
+import arch.cpu
+import lib.kstate.ksproc
+import sched.taskconst
+import sched.taskslot
+import sched.sched.schedcpu
+
+export { note_wake, take, rotation, switched }
+
+// All slots are stored plus one so that 0 means none. Written under no lock: a
+// lost or stale entry only changes which runnable task goes first.
+static mut buddy: [u64; 8] = [0 as u64; 8]
+static mut resume: [u64; 8] = [0 as u64; 8]
+static mut slice_left: [u64; 8] = [0 as u64; 8]
+
+fn note_wake(state: u64, woken: u64) {
+    let me: u64 = cpu.here(state)
+    if me < ksproc.MAX_CPUS && buddy[me as usize] == 0 && woken != schedcpu.current(state) {
+        buddy[me as usize] = woken + 1
+    }
+}
+
+fn eligible(state: u64, i: u64, me: u64) -> bool {
+    return i < ksproc.MAX_TASKS && taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_READY
+        && taskslot.tget(state, i, taskconst.T_KIND) != taskconst.K_IDLE
+        && schedcpu.may_run(state, i, me) && schedcpu.ring3_allowed(state, i, me)
+}
+
+// The task to hand the CPU to when `cur` gives it up by blocking or exiting,
+// or MAX_TASKS. A preempted or yielding task is still S_RUN and hands nothing on.
+fn take(state: u64, cur: u64, me: u64) -> u64 {
+    if me >= ksproc.MAX_CPUS || taskslot.tget(state, cur, taskconst.T_STATE) == taskconst.S_RUN {
+        return ksproc.MAX_TASKS
+    }
+    let next: u64 = buddy[me as usize] -% 1
+    if next == cur || !eligible(state, next, me) {
+        return ksproc.MAX_TASKS
+    }
+    if resume[me as usize] == 0 {
+        resume[me as usize] = cur + 1
+    }
+    let left: u64 = taskslot.tget(state, cur, taskconst.T_BUDGET)
+    if left > 1 {
+        slice_left[me as usize] = left
+    } else {
+        slice_left[me as usize] = 1
+    }
+    return next
+}
+
+// Where the round-robin scan goes on after `cur`; ends a hand-off chain.
+fn rotation(me: u64, cur: u64) -> u64 {
+    if me >= ksproc.MAX_CPUS || resume[me as usize] == 0 {
+        return cur
+    }
+    let from: u64 = resume[me as usize] - 1
+    resume[me as usize] = 0
+    return from
+}
+
+// Called on every switch; returns the slice of the task about to run: its own,
+// or what the hand-off left. Wakes recorded so far belong to the old task and
+// are forgotten, or a periodic sleeper could pull the CPU to one task forever.
+fn switched(me: u64, full: u64) -> u64 {
+    if me >= ksproc.MAX_CPUS {
+        return full
+    }
+    buddy[me as usize] = 0
+    let left: u64 = slice_left[me as usize]
+    slice_left[me as usize] = 0
+    if left != 0 && left < full {
+        return left
+    }
+    return full
+}

@@ -12,5 +12,5 @@ otherwise it is greyed out and its row names the reason. Never a silent save, ne
 - `free.txt` -- widget ids that need no hardware on purpose (one name per line, `#` comments). An id that is also mapped must be removed here.
 - `expect.txt` -- `<page> <cap> <minimum greyed controls without hardware>`.
 
-Counter-proofs in `run.sh`: four planted source mutants and the tree before the change (`SETTINGSCAPS_OLD`, default `origin/main`, with the new preview tool overlaid)
+Counter-proofs in `run.sh`: four planted source mutants and pages that grey nothing (the `fake=all` pictures in place of the ones without hardware)
 must be red. Capability source: `lib/shell/hwcaps.fi`; gate API of the app: `kernel/user/settings/setcaps.fi`; fake hardware: `tools/settingspreview` (`fake=`).

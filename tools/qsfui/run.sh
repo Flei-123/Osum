@@ -130,7 +130,7 @@ check_scale() {
     # 4. the slider
     hv=$(grep -aoE 'qs: bright to =[0-9]+' "$S" | head -1 | grep -oE '[0-9]+$')
     if [ -n "$hv" ] && [ "$hv" -ge 100 ] && [ "$hv" -le 120 ]; then
-        ok "scale $sc: a click in the middle of the brightness slider sets $hv (range 20..200)"
+        ok "scale $sc: a click in the middle of the brightness slider sets $hv (range 10..200)"
     else
         bad "scale $sc: brightness after the click: ${hv:-nothing}"
     fi

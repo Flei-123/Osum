@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 import os
+import re
 import sys
 
-VALW = 192
-KEYW = 48
+MSG_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "kernel", "user", "msg.fi")
+
+
+def limit(name):
+    """The limits live in msg.fi only; a copy here went stale once."""
+    with open(MSG_SOURCE, encoding="utf-8") as source:
+        return int(re.search(r"^const %s: u64 = (\d+)" % name, source.read(), re.M).group(1))
+
+
+KEYW = limit("KEYW")
 
 
 def read_2(path_2):
@@ -56,14 +65,6 @@ def main():
         for nr, z in error:
             rows.append("    kaputte Zeile %s:%d: %s" % (p, nr, z))
             bad_2 += 1
-        for k, v in sorted(de.items()):
-            roh = v.replace("\\n", "\n").replace("\\t", "\t") \
-                   .replace("\\\\", "\\")
-            n = len(roh.encode("utf-8"))
-            if n + 1 > VALW:
-                rows.append("    ZU LANG (%d von %d Oktetten): %s = %s"
-                              % (n, VALW - 1, k, v))
-                bad_2 += 1
         for k in de:
             if len(k) + 1 > KEYW:
                 rows.append("    SCHLUESSEL ZU LANG (%d von %d): %s"

@@ -21,6 +21,9 @@ const WIN_W: u64 = 300
 const WIN_H: u64 = 200
 const DRAG_STEP_PX: u64 = 15
 const DRAG_STEPS: u64 = 4
+// Smaller than the drag threshold at every scale: a finger reports a slow drag in steps like this.
+const SLOW_STEP_PX: u64 = 2
+const SLOW_STEPS: u64 = 30
 
 // One pointer sample: move to (x, y) and report the button mask (bit 0 = left), like a pointer driver would.
 fn sample(state: u64, x: u64, y: u64, buttons: u64) {
@@ -53,19 +56,14 @@ fn title_y(state: u64, win: u64) -> u64 {
     return (wmbase.win_y(state, win) + (wmgeom.title_h(state, win) / 2) as i64) as u64
 }
 
-// Drag right in small steps with the left button held, then optionally come back to the grab point.
-// Returns the x the pointer ends on (where the button is released).
-fn drag_right(state: u64, x0: u64, y: u64, back: bool) -> u64 {
+// Drag right with the left button held. Returns the x the pointer ends on (where the button is released).
+fn drag_right(state: u64, x0: u64, y: u64, step: u64, steps: u64) -> u64 {
     var k: u64 = 1
-    while k <= DRAG_STEPS {
-        sample(state, x0 + k * DRAG_STEP_PX, y, 1)
+    while k <= steps {
+        sample(state, x0 + k * step, y, 1)
         k = k + 1
     }
-    if back {
-        sample(state, x0, y, 1)
-        return x0
-    }
-    return x0 + DRAG_STEPS * DRAG_STEP_PX
+    return x0 + steps * step
 }
 
 fn fresh_window(state: u64) -> u64 {
@@ -110,7 +108,7 @@ fn case_double(state: u64) {
 }
 
 // back = false: tap, tap-and-hold, drag away. back = true: the same, but the pointer returns to the grab point.
-fn case_double_drag(state: u64, tag: u64, back: bool) {
+fn case_double_drag(state: u64, tag: u64, step: u64, steps: u64, back: bool) {
     let w: u64 = fresh_window(state)
     if w >= wmbase.MAX_WIN {
         return
@@ -119,20 +117,44 @@ fn case_double_drag(state: u64, tag: u64, back: bool) {
     let y: u64 = title_y(state, w)
     click_pair(state, x, y)
     sample(state, x, y, 1)
-    let end_x: u64 = drag_right(state, x, y, back)
+    var end_x: u64 = drag_right(state, x, y, step, steps)
+    if back {
+        sample(state, x, y, 1)
+        end_x = x
+    }
     sample(state, end_x, y, 0)
     say(state, tag, w)
+    wmcore.destroy(state, w)
+}
+
+// A press that dragged the window is no first click: the next click must not maximise it.
+fn case_drag_click(state: u64) {
+    var g: [u8; 11] = "drag-click\0"
+    let w: u64 = fresh_window(state)
+    if w >= wmbase.MAX_WIN {
+        return
+    }
+    let x: u64 = title_x(state, w)
+    let y: u64 = title_y(state, w)
+    sample(state, x, y, 1)
+    let end_x: u64 = drag_right(state, x, y, SLOW_STEP_PX, SLOW_STEPS)
+    sample(state, end_x, y, 0)
+    click_pair(state, title_x(state, w), y)
+    say(state, (&g[0]) as u64, w)
     wmcore.destroy(state, w)
 }
 
 fn run(state: u64) {
     var g_drag: [u8; 9] = "dbl-drag\0"
     var g_back: [u8; 9] = "drag-ret\0"
+    var g_slow: [u8; 9] = "dbl-slow\0"
     if !wmbase.ready(state) {
         return
     }
     case_single(state)
     case_double(state)
-    case_double_drag(state, (&g_drag[0]) as u64, false)
-    case_double_drag(state, (&g_back[0]) as u64, true)
+    case_double_drag(state, (&g_drag[0]) as u64, DRAG_STEP_PX, DRAG_STEPS, false)
+    case_double_drag(state, (&g_back[0]) as u64, DRAG_STEP_PX, DRAG_STEPS, true)
+    case_double_drag(state, (&g_slow[0]) as u64, SLOW_STEP_PX, SLOW_STEPS, false)
+    case_drag_click(state)
 }

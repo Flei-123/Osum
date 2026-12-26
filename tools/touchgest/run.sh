@@ -36,71 +36,29 @@ printf 'import touchgest.gest\nfn main() -> i32 {\n    gest.reset(0)\n    return
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" \
     && ok "lib compiles with --profile=kernel" \
     || { bad "lib does not compile with --profile=kernel"; head -5 "$T/k.err"; }
-"$FIRNC" tools/touchgest/oracle.fi -o "$T/oracle" 2> "$T/o.err" \
-    && ok "oracle builds against lib/touchgest" \
-    || { bad "oracle does not build"; head -10 "$T/o.err"; }
-
-if [ -x "$T/oracle" ]; then
-    "$T/oracle" > "$T/out.txt" 2>&1
-    nok=$(grep -c '^OK' "$T/out.txt")
-    nbad=$(grep -c '^FAIL' "$T/out.txt")
-    sed -n 's/^FAIL /  FAIL  oracle: /p' "$T/out.txt"
-    [ "$nbad" = 0 ] && ok "oracle: no FAIL line" || bad "oracle: $nbad FAIL lines"
-    [ "$nok" -ge 40 ] && ok "oracle: $nok promises OK (>= 40)" || bad "oracle: only $nok OK (< 40)"
+# Build and run one host oracle; fewer OK lines than `min` means promises went missing.
+run_oracle() { # <name> <min-ok> <description>
+    local name=$1 min=$2 nok nbad
+    if ! "$FIRNC" "tools/touchgest/$name.fi" -o "$T/$name" 2> "$T/$name.err"; then
+        bad "$name does not build"; head -10 "$T/$name.err"
+        return
+    fi
+    ok "$name ($3) builds against lib/touchgest"
+    "$T/$name" > "$T/$name.out" 2>&1 || bad "$name: exit status $?"
+    nok=$(grep -c '^OK' "$T/$name.out")
+    nbad=$(grep -c '^FAIL' "$T/$name.out")
+    sed -n "s/^FAIL /  FAIL  $name: /p" "$T/$name.out"
+    [ "$nbad" = 0 ] && ok "$name: no FAIL line" || bad "$name: $nbad FAIL lines"
+    [ "$nok" -ge "$min" ] && ok "$name: $nok promises OK (>= $min)" || bad "$name: only $nok OK (< $min)"
     pass=$((pass+nok))
-fi
+}
 
-"$FIRNC" tools/touchgest/oracle2.fi -o "$T/oracle2" 2> "$T/o2.err" \
-    && ok "oracle2 (TPSET options) builds against lib/touchgest" \
-    || { bad "oracle2 does not build"; head -10 "$T/o2.err"; }
-if [ -x "$T/oracle2" ]; then
-    "$T/oracle2" > "$T/out2.txt" 2>&1
-    nok=$(grep -c '^OK' "$T/out2.txt")
-    nbad=$(grep -c '^FAIL' "$T/out2.txt")
-    sed -n 's/^FAIL /  FAIL  oracle2: /p' "$T/out2.txt"
-    [ "$nbad" = 0 ] && ok "oracle2: no FAIL line" || bad "oracle2: $nbad FAIL lines"
-    [ "$nok" -ge 55 ] && ok "oracle2: $nok promises OK (>= 55)" || bad "oracle2: only $nok OK (< 55)"
-    pass=$((pass+nok))
-fi
-
-"$FIRNC" tools/touchgest/oracle_direct.fi -o "$T/oracle_direct" 2> "$T/od.err" \
-    && ok "oracle_direct (touch screen gestures) builds against lib/touchgest" \
-    || { bad "oracle_direct does not build"; head -10 "$T/od.err"; }
-if [ -x "$T/oracle_direct" ]; then
-    "$T/oracle_direct" > "$T/outd.txt" 2>&1
-    nok=$(grep -c '^OK' "$T/outd.txt")
-    nbad=$(grep -c '^FAIL' "$T/outd.txt")
-    sed -n 's/^FAIL /  FAIL  oracle_direct: /p' "$T/outd.txt"
-    [ "$nbad" = 0 ] && ok "oracle_direct: no FAIL line" || bad "oracle_direct: $nbad FAIL lines"
-    [ "$nok" -ge 80 ] && ok "oracle_direct: $nok promises OK (>= 80)" || bad "oracle_direct: only $nok OK (< 80)"
-    pass=$((pass+nok))
-fi
-
-"$FIRNC" tools/touchgest/oracle_pan.fi -o "$T/oracle_pan" 2> "$T/op.err" \
-    && ok "oracle_pan (one-finger pan, inertia, long tap) builds against lib/touchgest" \
-    || { bad "oracle_pan does not build"; head -10 "$T/op.err"; }
-if [ -x "$T/oracle_pan" ]; then
-    "$T/oracle_pan" > "$T/outp.txt" 2>&1
-    nok=$(grep -c '^OK' "$T/outp.txt")
-    nbad=$(grep -c '^FAIL' "$T/outp.txt")
-    sed -n 's/^FAIL /  FAIL  oracle_pan: /p' "$T/outp.txt"
-    [ "$nbad" = 0 ] && ok "oracle_pan: no FAIL line" || bad "oracle_pan: $nbad FAIL lines"
-    [ "$nok" -ge 25 ] && ok "oracle_pan: $nok promises OK (>= 25)" || bad "oracle_pan: only $nok OK (< 25)"
-    pass=$((pass+nok))
-fi
-
-"$FIRNC" tools/touchgest/oracle_map.fi -o "$T/oracle_map" 2> "$T/om.err" \
-    && ok "oracle_map (gesture id -> action, four finger tap) builds against lib/touchgest" \
-    || { bad "oracle_map does not build"; head -10 "$T/om.err"; }
-if [ -x "$T/oracle_map" ]; then
-    "$T/oracle_map" > "$T/outm.txt" 2>&1
-    nok=$(grep -c '^OK' "$T/outm.txt")
-    nbad=$(grep -c '^FAIL' "$T/outm.txt")
-    sed -n 's/^FAIL /  FAIL  oracle_map: /p' "$T/outm.txt"
-    [ "$nbad" = 0 ] && ok "oracle_map: no FAIL line" || bad "oracle_map: $nbad FAIL lines"
-    [ "$nok" -ge 30 ] && ok "oracle_map: $nok promises OK (>= 30)" || bad "oracle_map: only $nok OK (< 30)"
-    pass=$((pass+nok))
-fi
+run_oracle oracle        40 "gesture machine"
+run_oracle oracle2       55 "TPSET options"
+run_oracle oracle_direct 80 "touch screen gestures"
+run_oracle oracle_pan    25 "one-finger pan, inertia, long tap"
+run_oracle oracle_map    30 "gesture id -> action, four finger tap"
+run_oracle oracle_swipe  23 "continuous swipe, tap-and-drag lift-off"
 
 # negative controls: break one rule at a time in a copy of the lib
 mutate() { # name sed-expression [oracle] [lib file]
@@ -133,7 +91,6 @@ mutate notypingopt 's/if get_opt(dev, O_TYPING) != 0 \&\& d_have_key/if d_have_k
 mutate noenabled  's/if get_opt(f_dev, O_ENABLED) == 0 { return }//'
 mutate noslop      's/if numeric.iabs(x - c_lx\[k\]) + numeric.iabs(y - c_ly\[k\]) > sl2 {/if numeric.iabs(x - c_lx[k]) + numeric.iabs(y - c_ly[k]) > 0 {/'
 mutate nopinch     's/if dd > tr {/if false {/'
-mutate swipeagain  's/if d_fired\[d\] == 0 {/if true {/'
 mutate noedge      's/if c_edge\[k\] == 1 {/if false {/'
 mutate rightclick  's/emit(EV_CLICK, 2, 0)/emit(EV_CLICK, 1, 0)/'
 mutate nobutton    's/d_btn\[d\] == 0 \&\&//'
@@ -183,7 +140,7 @@ mutate dnatural    's/if get_opt(dev, O_NATURAL) != 0 {/if false {/' $OD $LD
 mutate dnohscroll  's/if get_opt(dev, O_HSCROLL) != 0 { d_accx/if true { d_accx/' $OD $LD
 mutate dnopinchopt 's/if get_opt(dev, O_PINCH) != 0 \&\& md > mc \* 2 {/if md > mc * 2 {/' $OD $LD
 mutate dnoswipeopt 's/get_opt(dev, O_SWIPE) == 0 { return }/false { return }/' $OD $LD
-mutate dswipeagain 's/^        d_phase\[d\] = P_DONE$/        d_phase[d] = P_SWIPE/' $OD $LD
+mutate dswipeagain 's/if d_swipe\[d\] != 0 {$/if false {/' $OD $LD
 mutate dnolock     's/if mc < slop \&\& md < slop {/if false {/' $OD $LD
 mutate dlockloss   's/^            d_cx\[d\] = d_ax\[d\]$/            d_cx[d] = cx/' $OD $LD
 mutate dpinchstep  's/var q: i64 = geom.sdiv(d_pacc\[d\], step)/var q: i64 = geom.sdiv(d_pacc[d], step * 2)/' $OD $LD
@@ -211,6 +168,16 @@ mutate mfourgid    's/if fingers >= FINGERS_FOUR { return G_SWIPE4 + dir - 1 }//
 mutate mzonesmall  's/zone_pct: \[u64; 3\] = \[15, 25, 40\]/zone_pct: [u64; 3] = [25, 25, 25]/' $OM gestmap.fi
 mutate mrestoreok  's/return act < gest.A_COUNT \&\& act != gest.A_RESTORE_DESKTOP/return act < gest.A_COUNT/' $OM gestmap.fi
 mutate mnofourtap  's/emit(EV_CLICK, CLICK_FOUR as i64, 0)/emit(EV_CLICK, 4 as i64, 0)/' $OM
+
+OS=tools/touchgest/oracle_swipe.fi
+mutate swipeagain  's/^    d_swipe\[d\] = dir$/    d_swipe[d] = 0/' $OS
+mutate snosteps    's/emit(EV_SWIPE_STEP, k, n as i64)/return/' $OS
+mutate sleftover   's/if d_swipe\[d\] != 0 \&\& n < 3 { return }//' $OS
+mutate sredrag     's/d_cand\[d\] = 0 \/\/ one press per touch.*$/d_cand[d] = d_cand[d]/' $OS
+mutate sholdclick  's/if held == 0 \&\& d_moved\[d\] == 0/if d_moved[d] == 0/' $OS
+mutate snoreanchor 's/if n != before { anchor(d) }//' $OS $LD
+mutate sscreenstep 's/emit(EV_SWIPE_STEP, k, f_n as i64, 0)/return/' $OS $LD
+mutate sonlyup     's/if onward { return act }/return act/' $OS gestmap.fi
 
 echo "touchgest: $pass promises, $fail errors"
 [ "$fail" = 0 ]

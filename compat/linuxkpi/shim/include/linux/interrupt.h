@@ -16,16 +16,13 @@ enum { TASKLET_STATE_SCHED, TASKLET_STATE_RUN };
 struct tasklet_struct {
 	void (*func)(unsigned long);
 	unsigned long data;
-	int scheduled;
 	unsigned long state;
 	atomic_t count;
 	bool use_callback;
 	void (*callback)(struct tasklet_struct *t);
-	struct work_struct run; /* queued on system_highpri_wq by drmrt/tasklet.c */
+	struct work_struct run; /* queued on system_highpri_wq by src/tasklet.c */
 };
-#define tasklet_init(t, f, d) do { \
-	(t)->func = (f); (t)->data = (d); (t)->scheduled = 0; (t)->state = 0; (t)->use_callback = false; \
-	atomic_set(&(t)->count, 0); INIT_LIST_HEAD(&(t)->run.entry); } while (0)
+void tasklet_init(struct tasklet_struct *t, void (*func)(unsigned long), unsigned long data);
 void tasklet_setup(struct tasklet_struct *t, void (*callback)(struct tasklet_struct *));
 void tasklet_schedule(struct tasklet_struct *t);
 void tasklet_hi_schedule(struct tasklet_struct *t);

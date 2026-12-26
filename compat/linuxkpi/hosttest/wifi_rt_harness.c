@@ -136,6 +136,21 @@ int _printk(const char *fmt, ...)
 	return 0;
 }
 
+/* No runtime check may run into a WARN or a BUG (printk.c is not linked here). */
+void lkpi_warn_at(const char *file, int line, const char *func)
+{
+	(void)file;
+	(void)line;
+	check(false, func);
+}
+
+void lkpi_halt(const char *file, int line)
+{
+	(void)line;
+	check(false, file);
+	__builtin_trap();
+}
+
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list args)
 {
 	(void)buf;

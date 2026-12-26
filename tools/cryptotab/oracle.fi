@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Prints digests and ciphertexts of patterned input for check.py.
+profile app
+
+import std.io
+import crypto.aes
+import crypto.blake2b
+import crypto.blake2s
+import crypto.chacha
+import crypto.gcm
+import crypto.md4
+import crypto.sha256
+import crypto.sha512
+
+const MAX_LEN: usize = 1000
+
+static mut input: [u8; 1000] = [0 as u8; 1000]
+static mut key: [u8; 32] = [0 as u8; 32]
+static mut nonce: [u8; 16] = [0 as u8; 16]
+static mut out: [u8; 1024] = [0 as u8; 1024]
+
+fn hex_digit(v: u64) -> u8 {
+    if v < 10 {
+        return (48 + v) as u8
+    }
+    return (87 + v) as u8
+}
+
+fn emit(n: usize) {
+    var line: [u8; 2049] = [0 as u8; 2049]
+    var i: usize = 0
+    while i < n {
+        line[i * 2] = hex_digit((out[i] >> 4) as u64)
+        line[i * 2 + 1] = hex_digit((out[i] & 15) as u64)
+        i += 1
+    }
+    line[n * 2] = 10 as u8
+    io.print_bytes((&line[0]) as u64, n * 2 + 1)
+}
+
+fn hashes(n: usize) {
+    let p: u64 = (&input[0]) as u64
+    let o: u64 = (&out[0]) as u64
+    sha256.hash(p, n, o)
+    emit(32)
+    sha512.sha512(p, n, o)
+    emit(64)
+    sha512.sha384(p, n, o)
+    emit(48)
+    blake2s.blake2s(p, n, o)
+    emit(32)
+    blake2b.blake2b(p, n, o, 64)
+    emit(64)
+    md4.md4(p, n, o)
+    emit(16)
+}
+
+fn streams(n: usize) {
+    let k: u64 = (&key[0]) as u64
+    let iv: u64 = (&nonce[0]) as u64
+    let o: u64 = (&out[0]) as u64
+    chacha.chacha20(k, iv, 7 as u32, (&input[0]) as u64, n, o)
+    emit(n)
+    chacha.hchacha20(k, iv, o)
+    emit(32)
+    gcm.gcm_seal_once(k, 32, iv, k, 20, (&input[0]) as u64, n, o)
+    emit(n + 16)
+}
+
+fn block_cipher(klen: usize) {
+    var k: aes.Key = aes.key_new()
+    var block: [u8; 16] = [0 as u8; 16]
+    aes.key_set(&k, (&key[0]) as u64, klen)
+    aes.encrypt_block(&k, (&input[0]) as u64, (&out[0]) as u64)
+    emit(16)
+    aes.decrypt_block(&k, (&input[0]) as u64, (&block[0]) as u64)
+    var i: usize = 0
+    while i < 16 {
+        out[i] = block[i]
+        i += 1
+    }
+    emit(16)
+}
+
+fn fill() {
+    var i: usize = 0
+    while i < MAX_LEN {
+        input[i] = ((i * 131 + 17) & 255) as u8
+        i += 1
+    }
+    i = 0
+    while i < 32 {
+        key[i] = ((i * 7 + 3) & 255) as u8
+        i += 1
+    }
+    i = 0
+    while i < 16 {
+        nonce[i] = ((i * 11 + 5) & 255) as u8
+        i += 1
+    }
+}
+
+fn main() -> i32 {
+    fill()
+    let lengths: [usize; 10] = [0, 1, 63, 64, 65, 127, 128, 129, 200, 1000]
+    var i: usize = 0
+    while i < 10 {
+        hashes(lengths[i])
+        streams(lengths[i])
+        i += 1
+    }
+    block_cipher(16)
+    block_cipher(32)
+    return 0
+}

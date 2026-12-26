@@ -4,7 +4,8 @@
 Usage: ec_pad.py <socket> <serial.txt> <scenario> ...
 Scenarios: twotap (two-finger tap), corner (press in the bottom right corner), onetap (one-finger tap),
 taphold (tap, then put the finger down again, hold and slide right = tap-and-drag), twoscroll (two fingers move
-down together = vertical scroll, used by tools/padscroll), idle (does nothing; it only
+down together = vertical scroll, used by tools/padscroll), volswipe (three fingers move down, then part of the way
+back up within one touch, used by tools/tbmedia), idle (does nothing; it only
 consumes one Escape so the drehbuch can do something with the mouse before the next scenario).
 The scenarios run one after another and are paced by the guest's own serial log, not by a wall clock: scenario N
 starts SETTLE_S after the guest echoed the N-th Escape of the drehbuch (it closes the menu of the step before).
@@ -32,6 +33,8 @@ HOLD_BEFORE_SLIDE_S = 0.3
 SLIDE_FRAMES = 12
 SLIDE_STEP = 80
 SLIDE_FRAME_S = 0.03
+SWIPE_TOP_Y, SWIPE_BOTTOM_Y, SWIPE_BACK_Y = 400, 2400, 1400
+SWIPE_STEP = 50  # per frame: less than one volume step, so every step arrives on its own
 
 # Each scenario is a list of (contacts, buttons, seconds the frame lasts); the last frame lifts everything.
 def tap_hold_slide():
@@ -54,12 +57,23 @@ def two_finger_scroll():
     return frames
 
 
+def three_finger_volume_swipe():
+    """Three fingers move down, then half of the way up again, then lift."""
+    path = list(range(SWIPE_TOP_Y, SWIPE_BOTTOM_Y + 1, SWIPE_STEP))
+    path += range(SWIPE_BOTTOM_Y, SWIPE_BACK_Y - 1, -SWIPE_STEP)
+    # One report per position: the guest drains the emulated UART 16 bytes per poll, so repeats only add backlog.
+    frames = [([(0, 1200, y), (1, 1800, y), (2, 2400, y)], 0, FRAME_GAP_S) for y in path]
+    frames.append(([], 0, FRAME_GAP_S))
+    return frames
+
+
 SCENARIOS = {
     "twotap": [([(0, 1800, CENTER_Y), (1, 2300, CENTER_Y)], 0, TAP_HOLD_S), ([], 0, FRAME_GAP_S)],
     "onetap": [([(0, 1800, CENTER_Y)], 0, TAP_HOLD_S), ([], 0, FRAME_GAP_S)],
     "corner": [([(0, CORNER_X, CORNER_Y)], 1, CORNER_HOLD_S), ([], 0, FRAME_GAP_S)],
     "taphold": tap_hold_slide(),
     "twoscroll": two_finger_scroll(),
+    "volswipe": three_finger_volume_swipe(),
     "idle": [([], 0, FRAME_GAP_S)],
 }
 
@@ -116,5 +130,4 @@ class PadEc(ec.Ec):
 
 if __name__ == "__main__":
     sock, serial, plan = sys.argv[1], sys.argv[2], sys.argv[3:]
-    ec.Ec = lambda mode: PadEc(serial, plan)
-    ec.serve(sock, "ptp")
+    ec.serve(sock, "ptp", make_ec=lambda _mode, _request_log: PadEc(serial, plan))

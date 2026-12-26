@@ -7,7 +7,9 @@
 #   2. click, then second press held: still not maximised (this is what a touchpad tap-and-hold looks like);
 #   3. the second release without movement: maximised;
 #   4. second press held and dragged: the window moves (x changes), it is not maximised;
-#   5. second press dragged and brought back to the grab point: still a drag, not maximised.
+#   5. second press dragged and brought back to the grab point: still a drag, not maximised;
+#   6. second press dragged slowly, every step below the drag threshold: still a drag, not maximised;
+#   7. a drag followed by one click: that click is not the second half of a double click.
 # COUNTER-PROOF: the same series on a mutant kernel whose title_double() maximises on the second press must show
 # `max=1` at that press, or the gate measured nothing.
 #
@@ -53,6 +55,8 @@ has '^td: dbl-press2 max=0 ' new && ok "second press held (tap-and-hold): not ma
 has '^td: dbl-click max=1 ' new && ok "second release without movement maximises" || bad "double click"
 has '^td: dbl-drag max=0 x=1[6-9][0-9]\r\?$' new && ok "second press dragged: window moved, not maximised" || bad "drag"
 has '^td: drag-ret max=0 ' new && ok "dragged and returned: still no maximise" || bad "drag and return"
+has '^td: dbl-slow max=0 x=1[5-6][0-9]\r\?$' new && ok "slow drag (steps below the threshold): window moved, not maximised" || bad "slow drag"
+has '^td: drag-click max=0 ' new && ok "click right after a drag: not maximised" || bad "click after drag"
 
 echo "== counter-proof: mutant that maximises on the second press"
 run_case old "$T/old.mb"

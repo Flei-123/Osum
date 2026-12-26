@@ -43,6 +43,8 @@ DREH="$OUT/drehbuch.txt"
   echo "warteauf settings: nav route=settings://personalization page=0 || 90"
   python3 -I tools/settingsnav/steps.py 20
   echo "warteauf settings: rect name=tbalph || 60"; echo "warte 2"
+  # The hints under switches without hardware push the slider below the visible part of the page.
+  echo "fahre 700,400"; echo "warte 1"; echo "rad -20"; echo "warte 3"
   echo "ziehnach srecttbalph $TBA_DRAG"; echo "warte 3"; echo "foto taskbar"
   python3 -I tools/settingsnav/steps.py 21
   echo "warteauf settings: rect name=efrad || 60"; echo "warte 2"

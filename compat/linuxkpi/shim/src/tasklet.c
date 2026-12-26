@@ -22,19 +22,32 @@ static void tasklet_queue(struct tasklet_struct *t)
 {
 	if (test_and_set_bit(TASKLET_STATE_SCHED, &t->state))
 		return;
-	t->run.func = tasklet_run;
 	queue_work(system_highpri_wq, &t->run);
+}
+
+static void tasklet_reset(struct tasklet_struct *t)
+{
+	t->state = 0;
+	atomic_set(&t->count, 0);
+	INIT_WORK(&t->run, tasklet_run);
+}
+
+void tasklet_init(struct tasklet_struct *t, void (*func)(unsigned long), unsigned long data)
+{
+	tasklet_reset(t);
+	t->func = func;
+	t->data = data;
+	t->callback = NULL;
+	t->use_callback = false;
 }
 
 void tasklet_setup(struct tasklet_struct *t, void (*callback)(struct tasklet_struct *))
 {
-	t->state = 0;
-	atomic_set(&t->count, 0);
+	tasklet_reset(t);
 	t->callback = callback;
 	t->use_callback = true;
 	t->func = NULL;
 	t->data = 0;
-	INIT_LIST_HEAD(&t->run.entry);
 }
 
 void tasklet_schedule(struct tasklet_struct *t)

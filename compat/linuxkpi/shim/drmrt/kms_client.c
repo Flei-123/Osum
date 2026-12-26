@@ -7,8 +7,13 @@
 #include <drm/drm_file.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_gem.h>
 #include <drm/drm_mode_config.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_prime.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-resv.h>
+#include <linux/fcntl.h>
 #include <linux/iosys-map.h>
 #include <linux/slab.h>
 #include <osum/drmrt.h>
@@ -30,6 +35,8 @@
 struct kms_client {
 	struct drm_client_dev client;
 	struct drm_client_buffer *buffer;
+	struct dma_buf *scanout;
+	struct iosys_map map;
 	u8 *base;
 	u32 width;
 	u32 height;
@@ -93,20 +100,32 @@ static bool copy_row(u64 state, u64 shm, u64 src_off, u8 *dst, u64 count)
 	return true;
 }
 
+/*
+ * CPU writes to the buffer are bracketed for the exporter (cache write-back for a display that does not snoop) and reported to
+ * the driver (FBC, PSR). The kernel scans out only from DRM ioctls under its FS lock, so these driver calls are serialized like
+ * any other module entry.
+ */
+static int end_draw(const struct kms_client *kms)
+{
+	int ret = dma_buf_end_cpu_access(kms->scanout, DMA_TO_DEVICE);
+
+	return ret ? ret : drm_client_framebuffer_flush(kms->buffer, NULL);
+}
+
 static u64 op_scanout(u64 state, u64 shm, u64 w, u64 h, u64 pitch)
 {
 	u64 cols, rows, y;
 
 	log_alignment();
-	if (!active)
+	if (!active || dma_buf_begin_cpu_access(active->scanout, DMA_TO_DEVICE))
 		return 0;
 	cols = min_t(u64, w, active->width);
 	rows = min_t(u64, h, active->height);
 	for (y = 0; y < rows; y++) {
 		if (!copy_row(state, shm, y * pitch, active->base + y * active->pitch, cols * BYTES_PER_PIXEL))
-			return 0;
+			break;
 	}
-	return 1;
+	return !end_draw(active) && y == rows;
 }
 
 static void op_release(u64 state)
@@ -135,6 +154,65 @@ static void paint_card(const struct kms_client *kms)
 	}
 }
 
+static int show_card(const struct kms_client *kms)
+{
+	int ret = dma_buf_begin_cpu_access(kms->scanout, DMA_TO_DEVICE);
+
+	if (ret)
+		return ret;
+	paint_card(kms);
+	return end_draw(kms);
+}
+
+/* Pinned for as long as it is mapped: VRAM drivers move unpinned buffers. The caller holds the reservation lock. */
+static int pin_and_map(struct drm_gem_object *gem, struct dma_buf *buf, struct iosys_map *map)
+{
+	int ret = gem->funcs->pin ? gem->funcs->pin(gem) : 0;
+
+	if (ret)
+		return ret;
+	ret = dma_buf_vmap(buf, map);
+	if (ret && gem->funcs->unpin)
+		gem->funcs->unpin(gem);
+	return ret;
+}
+
+/* The CPU view goes through dma-buf, which every exporter implements: i915 has no drm_gem_object_funcs.vmap. */
+static int map_buffer(struct kms_client *kms)
+{
+	struct drm_gem_object *gem = kms->buffer->gem;
+	struct dma_buf *buf = gem->funcs->export ? gem->funcs->export(gem, O_RDWR) : drm_gem_prime_export(gem, O_RDWR);
+	int ret;
+
+	if (IS_ERR(buf))
+		return (int)PTR_ERR(buf);
+	dma_resv_lock(gem->resv, NULL);
+	ret = pin_and_map(gem, buf, &kms->map);
+	dma_resv_unlock(gem->resv);
+	if (ret) {
+		dma_buf_put(buf);
+		return ret;
+	}
+	kms->scanout = buf;
+	/* The module maps device memory like RAM, so the I/O and the system variant of the map are both plain addresses. */
+	kms->base = kms->map.is_iomem ? (u8 *)kms->map.vaddr_iomem : kms->map.vaddr;
+	return 0;
+}
+
+static void unmap_buffer(struct kms_client *kms)
+{
+	struct drm_gem_object *gem = kms->buffer->gem;
+
+	if (!kms->scanout)
+		return;
+	dma_resv_lock(gem->resv, NULL);
+	dma_buf_vunmap(kms->scanout, &kms->map);
+	if (gem->funcs->unpin)
+		gem->funcs->unpin(gem);
+	dma_resv_unlock(gem->resv);
+	dma_buf_put(kms->scanout);
+}
+
 static struct drm_mode_set *first_lit_modeset(struct drm_client_dev *client)
 {
 	struct drm_mode_set *modeset;
@@ -150,7 +228,6 @@ static int light_up(struct kms_client *kms)
 {
 	struct drm_mode_config *config = &kms->client.dev->mode_config;
 	struct drm_mode_set *modeset;
-	struct iosys_map map;
 	int ret = drm_client_modeset_probe(&kms->client, config->max_width, config->max_height);
 
 	if (ret)
@@ -172,11 +249,8 @@ static int light_up(struct kms_client *kms)
 	ret = drm_client_modeset_commit(&kms->client);
 	if (ret)
 		return ret;
-	ret = drm_client_buffer_vmap(kms->buffer, &map);
-	/* The module maps device memory like RAM, so the I/O and the system variant of the map are both plain addresses. */
-	if (!ret)
-		kms->base = map.is_iomem ? (u8 *)map.vaddr_iomem : map.vaddr;
-	return ret;
+	ret = map_buffer(kms);
+	return ret ? ret : show_card(kms);
 }
 
 static void kms_client_free(struct kms_client *kms)
@@ -186,8 +260,7 @@ static void kms_client_free(struct kms_client *kms)
 	if (active == kms)
 		active = NULL;
 	if (kms->buffer) {
-		if (kms->base)
-			drm_client_buffer_vunmap(kms->buffer);
+		unmap_buffer(kms);
 		drm_client_framebuffer_delete(kms->buffer);
 	}
 	drm_client_release(&kms->client);
@@ -238,7 +311,6 @@ static int kms_client_setup(struct drm_device *dev)
 		kms_client_free(kms);
 		return ret;
 	}
-	paint_card(kms);
 	_printk("lkpi: modeset %ux%u ok\n", kms->width, kms->height);
 	_printk("lkpi: kms backend %s\n", register_backend(kms) ? "registered" : "refused");
 	drm_client_register(&kms->client);

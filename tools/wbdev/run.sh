@@ -74,11 +74,15 @@ for drive in nvme ahci; do
     for mode in off on; do
         words=""
         [ "$mode" = off ] && words="nowbdev"
+        [ "$mode-$drive" = off-nvme ] && words="nowbdev hddold"
         cp "$D/d.img" "$D/d-$drive-$mode.img"
         boot "$drive-$mode-1" "$drive" "$words" /t/s1.sh "$D/d-$drive-$mode.img"
         boot "$drive-$mode-2" "$drive" "$words" /t/s2.sh "$D/d-$drive-$mode.img"
     done
 done
+# Single-sector writes alone (no table): the drive cache is flushed at commits, not after every sector.
+cp "$D/d.img" "$D/d-nvme-plain.img"
+boot nvme-plain-1 nvme nowbdev /t/s1.sh "$D/d-nvme-plain.img"
 
 echo "== 3. checks =="
 for drive in nvme ahci; do
@@ -101,6 +105,9 @@ echo "  nvme writes: off=$nw_off on=$nw_on; flushes: off=$nf_off on=$nf_on; ahci
     && ok "nvme: at least ${NVME_WRITE_RATIO}x fewer write commands ($nw_off -> $nw_on)" || bad "nvme write ratio too small ($nw_off -> $nw_on)"
 [ "$nf_on" -gt 0 ] && [ $(( nf_on * NVME_FLUSH_RATIO )) -le "$nf_off" ] \
     && ok "nvme: at least ${NVME_FLUSH_RATIO}x fewer flush commands ($nf_off -> $nf_on)" || bad "nvme flush ratio too small ($nf_off -> $nf_on)"
+nw_plain=$(count nvme-plain-1.t pci_nvme_write); nf_plain=$(count nvme-plain-1.t pci_nvme_flush_ns)
+[ "$nf_plain" -gt 0 ] && [ $(( nf_plain * NVME_FLUSH_RATIO )) -le "$nw_plain" ] \
+    && ok "nvme: sector writes are not flushed one by one ($nw_plain writes, $nf_plain flushes)" || bad "nvme: a flush per sector write ($nw_plain writes, $nf_plain flushes)"
 [ "$aw_on" -gt 0 ] && [ $(( aw_on * AHCI_RATIO )) -le "$aw_off" ] \
     && ok "ahci: at least ${AHCI_RATIO}x fewer commands ($aw_off -> $aw_on)" || bad "ahci command ratio too small ($aw_off -> $aw_on)"
 [ "$nw_off" -ge $(( BIG_BYTES / 512 )) ] && ok "off: one nvme write per sector ($nw_off)" || bad "off: fewer nvme writes than sectors ($nw_off)"

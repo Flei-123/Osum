@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The crash report question of the welcome window. Without a yes nothing is sent (crashd needs auto=true in
+// /etc/crashd.conf). The yes goes over the action bus like the switch in Settings, so the trusted dialog confirms it.
+profile app
+
+import ulib
+import actcli
+import actconfirm
+import actwire
+import lineout
+import fuiscene
+import msg
+import welcome_conf
+
+export { due, build, on_key, poll, waiting, leave, K_YES, K_NO }
+
+const K_YES: u64 = 50
+const K_NO: u64 = 51
+const BTN_W: u64 = 140
+const BTN_H: u64 = 36
+const BTN_GAP: u64 = 8
+const TEXT_LINES: u64 = 8
+const REPLY_WAIT_TICKS: u64 = 300
+const STORE_TRIES: u64 = 10
+const O_WRONLY: u64 = 1
+
+static mut P_CRASHD: [u8; 17] = "/etc/crashd.conf\0"
+static mut F_AUTO: [u8; 5] = "auto\0"
+static mut V_SET: [u8; 18] = "call settings.set\0"
+static mut A_KEY: [u8; 4] = "key\0"
+static mut A_VALUE: [u8; 6] = "value\0"
+static mut S_KEY: [u8; 21] = "privacy.crashreports\0"
+static mut S_TRUE: [u8; 5] = "true\0"
+static mut S_FALSE: [u8; 6] = "false\0"
+
+static mut k_what: [u8; 19] = "welcome.crash.what\0"
+static mut k_not: [u8; 18] = "welcome.crash.not\0"
+static mut k_yes: [u8; 18] = "welcome.crash.yes\0"
+static mut k_no: [u8; 17] = "welcome.crash.no\0"
+static mut k_on: [u8; 17] = "welcome.crash.on\0"
+static mut k_off: [u8; 18] = "welcome.crash.off\0"
+static mut k_wait: [u8; 19] = "welcome.crash.wait\0"
+static mut k_fail: [u8; 19] = "welcome.crash.fail\0"
+
+static mut parked: u64 = 0
+static mut wanted: bool = false
+static mut tries: u64 = 0
+static mut status: u64 = 0
+
+// The question is open: no answer yet, and this account owns the welcome file (another user of the machine
+// could not store the answer and would be asked at every sign-in).
+fn due() -> bool {
+    if decided() || welcome_conf.crash_asked() {
+        return false
+    }
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&welcome_conf.P_CONF[0 as usize]) as u64, O_WRONLY, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn decided() -> bool {
+    var v: [u8; 16] = [0 as u8; 16]
+    return actwire.kvfile_get((&P_CRASHD[0 as usize]) as u64, (&F_AUTO[0 as usize]) as u64, (&v[0 as usize]) as u64, 16)
+}
+
+fn is_on() -> bool {
+    var v: [u8; 16] = [0 as u8; 16]
+    let vp: u64 = (&v[0 as usize]) as u64
+    return actwire.kvfile_get((&P_CRASHD[0 as usize]) as u64, (&F_AUTO[0 as usize]) as u64, vp, 16)
+        && ulib.streq(vp, (&S_TRUE[0 as usize]) as u64)
+}
+
+fn waiting() -> bool {
+    return parked != 0
+}
+
+fn build(body: usize) {
+    let _a: usize = fuiscene.label_wrap(body, msg.get((&k_what[0 as usize]) as u64), TEXT_LINES)
+    let _b: usize = fuiscene.label_muted_wrap(body, msg.get((&k_not[0 as usize]) as u64), TEXT_LINES)
+    let line: usize = fuiscene.row(body)
+    fuiscene.set_gap(line, BTN_GAP)
+    // Two equal buttons: neither answer is pushed.
+    choice(line, (&k_yes[0 as usize]) as u64, K_YES)
+    choice(line, (&k_no[0 as usize]) as u64, K_NO)
+    let text: u64 = status_text()
+    if text != 0 {
+        let _s: usize = fuiscene.label_muted(body, msg.get(text))
+    }
+}
+
+fn choice(line: usize, label: u64, key: u64) {
+    let b: usize = fuiscene.button(line, msg.get(label), key)
+    fuiscene.set_size(b, BTN_W, BTN_H)
+    fuiscene.set_enabled(b, parked == 0)
+}
+
+fn status_text() -> u64 {
+    if status != 0 {
+        return status
+    }
+    if is_on() {
+        return (&k_on[0 as usize]) as u64
+    }
+    if decided() || welcome_conf.crash_asked() {
+        return (&k_off[0 as usize]) as u64
+    }
+    return 0
+}
+
+// True when the question is settled and the window can move on.
+fn on_key(key: u64) -> bool {
+    if parked != 0 {
+        return false
+    }
+    status = 0
+    if key == K_YES {
+        return request(true)
+    }
+    if is_on() {
+        return request(false)
+    }
+    return settle()
+}
+
+fn request(on: bool) -> bool {
+    var rc: u64 = actcli.R_NOBUS
+    var value: u64 = (&S_FALSE[0 as usize]) as u64
+    if on {
+        value = (&S_TRUE[0 as usize]) as u64
+    }
+    wanted = on
+    tries = 0
+    if actcli.open() {
+        actcli.req((&V_SET[0 as usize]) as u64)
+        actcli.arg((&A_KEY[0 as usize]) as u64, (&S_KEY[0 as usize]) as u64)
+        actcli.arg((&A_VALUE[0 as usize]) as u64, value)
+        rc = actcli.send(REPLY_WAIT_TICKS)
+    }
+    if rc == actcli.R_OK {
+        return settle()
+    }
+    if rc == actcli.R_CONFIRM {
+        parked = actconfirm.parked_no()
+    }
+    if parked != 0 {
+        status = (&k_wait[0 as usize]) as u64
+    } else {
+        status = (&k_fail[0 as usize]) as u64
+    }
+    return false
+}
+
+// Asks the broker how the dialog ended; true when the question is settled.
+fn poll() -> bool {
+    let how: u64 = actconfirm.poll(parked)
+    if how == actconfirm.WAITING {
+        return false
+    }
+    if how == actconfirm.YES && is_on() != wanted && tries < STORE_TRIES {
+        // settingsd writes the value after the yes: wait until it is there
+        tries = tries + 1
+        return false
+    }
+    parked = 0
+    status = 0
+    if how == actconfirm.NO || (how == actconfirm.YES && is_on() == wanted) {
+        return settle()
+    }
+    status = (&k_fail[0 as usize]) as u64
+    return false
+}
+
+fn settle() -> bool {
+    leave()
+    var s_c: [u8; 32] = "welcome: crash question settled\0"
+    lineout.add_text((&s_c[0 as usize]) as u64)
+    lineout.end_line()
+    return true
+}
+
+// Moving on or closing without a choice counts as asked: nothing is sent, and the question does not come back.
+fn leave() {
+    let _w: bool = welcome_conf.set_crash_asked()
+}

@@ -4,8 +4,9 @@
 #include <linux/spinlock.h>
 struct semaphore { spinlock_t lock; unsigned int count; };
 #define sema_init(sem, val) do { (sem)->count = (val); spin_lock_init(&(sem)->lock); } while (0)
-/* Single-stack shim: count tracks acquisitions; down_trylock returns 0 on success and 1 when unavailable (Linux ABI). */
-static inline void down(struct semaphore *sem) { if (sem->count > 0) sem->count--; }
+/* down() waits for a free count like a mutex does (../../src/lock.c); down_trylock returns 0 on success and 1 when
+ * unavailable (Linux ABI). */
+void down(struct semaphore *sem);
 static inline int down_trylock(struct semaphore *sem)
 {
 	if (sem->count == 0)

@@ -4,6 +4,7 @@ WIN_H = 420
 TEXT = {
     "lang": {"head": "Choose your language", "note": "The change applies at once."},
     "net": {"head": "Connect to Wi-Fi", "note": "Pick a network. You can skip this and connect later."},
+    "crash": {"head": "Send crash reports?", "note": "Nothing is sent without your yes."},
     "done": {"head": "All set", "note": "You can find these steps later in Settings."},
 }
 
@@ -13,6 +14,10 @@ NETS = [
     ("Fritz-Box-72", "Secured", 2, False),
     ("Cafe Guest", "Open", 1, False),
 ]
+
+CRASH_WHAT = ("Reports go to fleitec and help fix crashes. They contain the crash log, the version, the device model "
+              "and a device ID. Reports already stored are sent as well.")
+CRASH_NOT = "Your files stay here. Lines with passwords or keys are removed first."
 
 LANGS = ["English", "Deutsch"]
 
@@ -44,6 +49,11 @@ CSS = """
 .pw .box { width: 340px; height: 36px; border-radius: var(--r-ctl); background: var(--card); border: 1px solid var(--stroke); border-bottom: 1px solid var(--stroke);
   display: flex; align-items: center; padding: 0 12px; color: var(--text); letter-spacing: 2px; }
 .pw .go { height: 36px; width: 110px; justify-content: center; padding: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 400; font-size: 14px; border: 1px solid #B4C4EC; box-sizing: border-box; display: flex; align-items: center; }
+.say { font-size: 14px; line-height: 20px; margin-bottom: 12px; }
+.say.mut { color: var(--muted); }
+.two { display: flex; gap: 8px; }
+.two div { width: 140px; height: 36px; border-radius: 8px; background: var(--card); border: 1px solid var(--stroke); box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center; font-size: 14px; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 18px; font-size: 14px; }
 .check .cb { width: 20px; height: 20px; border-radius: 4px; background: var(--accent); display: flex; align-items: center; justify-content: center; color: var(--on-accent); }
 .foot { position: absolute; left: 28px; right: 28px; bottom: 28px; height: 40px; display: flex; align-items: center; justify-content: space-between; }
@@ -58,14 +68,14 @@ CSS = """
 
 
 def dots(active):
-    return '<div class="dots">' + "".join(f'<i class="{"on" if k == active else ""}"></i>' for k in range(3)) + "</div>"
+    return '<div class="dots">' + "".join(f'<i class="{"on" if k == active else ""}"></i>' for k in range(4)) + "</div>"
 
 
 def frame(t, base_css, icon, step, body, head_extra=""):
-    key = ("lang", "net", "done")[step]
+    key = ("lang", "net", "crash", "done")[step]
     txt = TEXT[key]
     back = f'<div class="nb{" off" if step == 0 else ""}">{icon("arrow-left", 20, None, 1.8)}</div>'
-    fwd = f'<div class="nb go">{icon("check" if step == 2 else "arrow-right", 20, None, 1.8)}</div>'
+    fwd = f'<div class="nb go">{icon("check" if step == 3 else "arrow-right", 20, None, 1.8)}</div>'
     css = base_css(t) + CSS
     return (f'<!doctype html><html lang="de"><head><meta charset="utf-8"><style>{css}</style></head><body>'
             f'<div class="win"><div class="pad"><div class="head"><h1>{txt["head"]}</h1>{head_extra}</div>'
@@ -90,14 +100,20 @@ def page_net(t, base_css, icon):
     return frame(t, base_css, icon, 1, body, refresh)
 
 
+def page_crash(t, base_css, icon):
+    body = (f'<div class="say">{CRASH_WHAT}</div><div class="say mut">{CRASH_NOT}</div>'
+            f'<div class="two"><div>Yes, send</div><div>No</div></div>')
+    return frame(t, base_css, icon, 2, body)
+
+
 def page_done(t, base_css, icon):
     rows = "".join(
         f'<div class="li">{icon(i, 18)}<span class="nm">{label}</span>{icon("chevron-right", 14)}</div>' for i, label in DONE_ROWS)
     body = (f'<div class="list">{rows}</div>'
             f'<div class="check"><div class="cb">{icon("check", 14, None, 3)}</div><span>Show at start</span></div>')
-    return frame(t, base_css, icon, 2, body)
+    return frame(t, base_css, icon, 3, body)
 
 
 def register(pages, icon, base_css):
-    for name, fn in (("welcome-lang", page_lang), ("welcome", page_net), ("welcome-done", page_done)):
+    for name, fn in (("welcome-lang", page_lang), ("welcome", page_net), ("welcome-crash", page_crash), ("welcome-done", page_done)):
         pages[name] = ((lambda t, f=fn: f(t, base_css, icon)), WIN_W, WIN_H)

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Draining the stack's output queue: frames for ourselves go straight back in,
+// the rest goes to the card. netd drains it on its turns; a task that uses a
+// loopback socket drains it itself, so data and ACKs do not wait for netd to be
+// scheduled. Callers of drain() hold the stack lock.
+
+import lib.kstate
+import net.netdev
+import net.netmon
+import net.stack
+import net.wg
+import net.wire
+import sched.sched
+import net.inet.inetbase
+import net.inet.inetcard
+import net.inet.inetsock
+
+const DRAIN_BATCH: u64 = 32
+
+// Rounds of one local delivery: data, its ACK, the data the ACK releases.
+const LOCAL_ROUNDS: u64 = 8
+
+const FRAME_CAP: u64 = 1600
+
+fn loop_frame(s: *mut stack.Stack, f: u64, len: u64) -> bool {
+    if len < wire.ETH_HDR as u64 {
+        return false
+    }
+    if wire.eth_type(f as *mut u8) != wire.ETYPE_IP4 {
+        return false
+    }
+    return wire.eth_dst_is(f as *mut u8, stack.net_mac_at(s))
+}
+
+fn loop_arp_refresh(s: *mut stack.Stack, now: u64) {
+    let own: u32 = stack.net_ip(s)
+    if own == 0 || stack.net_arp_valid(s, own, now) {
+        return
+    }
+    stack.net_arp_learn(s, own, stack.net_mac_at(s), now)
+}
+
+fn to_card(state: u64, out: u64, len: u64) {
+    netmon.frame_seen(state, out, len, true)
+    if wg.tx_hook(state, out, len) == 0 {
+        inetcard.count_tx(state, out, len)
+        netdev.tx_frame(state, out, len)
+        kstate.add(state, inetcard.sc(inetbase.S_OUT), 1)
+    }
+}
+
+// Sends up to one batch of queued frames and returns their number. Without a
+// card, frames that are not for us are dropped.
+fn drain(state: u64, s: *mut stack.Stack, now: u64) -> u64 {
+    let card: bool = !inetcard.loop_only(state)
+    let out: u64 = kstate.get(state, inetcard.sc(inetbase.S_SCRATCH))
+    loop_arp_refresh(s, now)
+    var n: u64 = 0
+    while n < DRAIN_BATCH {
+        if card && netdev.tx_room(state) == 0 {
+            return n
+        }
+        let len: usize = stack.net_output(s, out as *mut u8, FRAME_CAP as usize, now)
+        if len == 0 {
+            return n
+        }
+        if loop_frame(s, out, len as u64) {
+            stack.net_input(s, out as *mut u8, len, now)
+        } else if card {
+            to_card(state, out, len as u64)
+        }
+        n = n + 1
+    }
+    return n
+}
+
+// Runs the stack until this machine's own traffic is delivered, then wakes pollers.
+fn deliver_local(state: u64) {
+    if !inetcard.stack_up(state) {
+        return
+    }
+    let flags: u64 = inetcard.hold(state)
+    let s: *mut stack.Stack = inetcard.st(state)
+    var rounds: u64 = 0
+    var work: u64 = 0
+    var last: u64 = 1
+    while last != 0 && rounds < LOCAL_ROUNDS {
+        let now: u64 = inetcard.now_us(state)
+        let delivered: u64 = stack.net_poll(s, now) as u64
+        last = drain(state, s, now)
+        work = work + delivered + last
+        rounds = rounds + 1
+    }
+    inetcard.drop_lock(state, flags)
+    if work != 0 {
+        sched.poll_kick(state)
+    }
+}
+
+fn is_local(state: u64, i: u64) -> bool {
+    return (inetsock.sock_flags(state, i) & inetbase.SF_LOOPCONN) != 0
+}
+
+// Something was queued for socket `i`: deliver it here if it stays on this
+// machine, else wake netd.
+fn kick(state: u64, i: u64) {
+    if is_local(state, i) {
+        deliver_local(state)
+    } else {
+        inetcard.wake(state)
+    }
+}

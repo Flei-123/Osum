@@ -23,6 +23,7 @@ import block.blk.blkdma
 import block.blk.blkflush
 import block.blk.blklost
 import block.blk.blkshare
+import block.blk.blkbarrier
 import block.blk.blkstream
 import block.blk.blkwbio
 
@@ -61,11 +62,28 @@ fn flush(state: u64) -> bool {
 fn flush_held(state: u64, dev: u64) -> bool {
     let lazy_ok: bool = blkflush.lazy_settle_held()
     let table_ok: bool = blkflush.wb_flush(state)
+    // Cleared first: a write that arrives while the drive flushes must stay marked.
+    blkbarrier.note_flushed(dev)
     let device_ok: bool = flush_device(state, dev)
     if !device_ok {
+        blkbarrier.note_write(dev)
         blklost.note()
     }
     return lazy_ok && table_ok && device_ok
+}
+
+// The fixed drives beside the root drive that hold unflushed writes.
+fn flush_others(state: u64) -> bool {
+    let root: u64 = kstate.get(state, ksfs.DISK_DEV)
+    var ok: bool = true
+    var dev: u64 = 0
+    while dev < blkbarrier.DEVICES {
+        if dev != root && blkbarrier.unflushed(dev) && !flush_on(state, dev) {
+            ok = false
+        }
+        dev = dev + 1
+    }
+    return ok
 }
 
 fn flush_device(state: u64, dev: u64) -> bool {

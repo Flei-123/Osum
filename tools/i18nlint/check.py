@@ -74,7 +74,8 @@ msgsrc = open(os.path.join(root, "kernel/user/msg.fi"), encoding="latin1").read(
 def const(name):
     m = re.search(r"^const %s: u64 = (\d+)" % name, msgsrc, re.M)
     return int(m.group(1)) if m else 0
-SLOTS, FILE_MAX, VALW, KEYW = const("SLOTS"), const("FILE_MAX"), const("VALW"), const("KEYW")
+SLOTS, FILE_MAX, VPOOL, KEYW = const("SLOTS"), const("FILE_MAX"), const("VPOOL"), const("KEYW")
+texts = 0
 for lang in tables:
     p = os.path.join(root, "locale", lang, "messages")
     n = len(tables[lang]); size = os.path.getsize(p)
@@ -88,8 +89,10 @@ for lang in tables:
         k, v = ln.split("=", 1)
         if KEYW and len(k.strip().encode()) >= KEYW:
             bad += 1; print("FAIL  locale/%s key %s too long for KEYW=%d" % (lang, k.strip(), KEYW))
-        if VALW and len(v.strip().encode()) >= VALW:
-            bad += 1; print("FAIL  locale/%s text of %s too long for VALW=%d" % (lang, k.strip(), VALW))
+        texts += len(v.strip().encode()) + 1
+# Switching through every language can at worst leave each one's texts in the pool of a running program.
+if not VPOOL or texts * 100 > VPOOL * 95:
+    bad += 1; print("FAIL  the texts of all languages need %d bytes, msg.fi VPOOL=%d (need 5 %% headroom)" % (texts, VPOOL))
 print("i18nlint capacity: SLOTS=%d FILE_MAX=%d, keys %s" % (SLOTS, FILE_MAX, ",".join("%s=%d" % (l, len(k)) for l, k in tables.items())))
 print("i18nlint: %d keys used in source, %d table keys, languages %s, %d problem(s)" % (
     len(used), len(allk), ",".join(tables), bad))

@@ -219,10 +219,14 @@ grep -qa 'const TEXT: u64 = 0x1234' "$d2/serial.txt" \
     && ok "the rest of the file is unchanged" \
     || bad "the rest of the file was damaged"
 
+# The kernel writes changes back on its own after half a second, so the mutant has to lose that task as well: otherwise
+# the counter-proof would only measure how fast the machine is killed.
 echo "== 7b. counter-proof: without fsync the killed machine loses the save =="
 MUT="$OUT/nofsync-tree"
 if git worktree add --detach "$MUT" HEAD > /dev/null 2>&1 \
     && sed -i 's/let synced: u64 = io.fsync(fd)/let synced: u64 = 0/' "$MUT/kernel/user/nedit.fi" \
+    && sed -i '/^        jsync.write_back_due(state)$/d' "$MUT/kernel/fs/wbtask.fi" \
+    && ! grep -q 'jsync.write_back_due' "$MUT/kernel/fs/wbtask.fi" \
     && ! git -C "$MUT" diff --quiet; then
     save_and_reread "$MUT" "$OUT/nofsync"
     if grep -qa 'var TOTAL: u64 = 0' "$OUT/nofsync-reread/serial.txt"; then

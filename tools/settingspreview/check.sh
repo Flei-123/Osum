@@ -6,6 +6,7 @@
 #   3. the grey text look matches the QEMU guest: no colour fringes on text (lcd mode must have them)
 #   4. a directory listing is sorted like the image's (the Colour scheme list of page 0 against a crop of the QEMU picture)
 #   5. every page of the pagemap renders (one PNG each), none fails
+#   6. slider values below the scrolled pane stay hidden (page 16 has some there): right of the status text the bar is empty
 # Counter-proof of check 3: text=lcd must turn it red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -53,6 +54,14 @@ $RUN all out="$T/all" > "$T/all.log" 2>&1 && ok "all pages rendered" || { bad "a
 n=$(ls "$T/all"/page-*.png 2>/dev/null | wc -l)
 want=$(awk '/^page /{print $2}' kernel/user/settings.d/settings.pagemap | sort -un | wc -l)
 [ "$n" -ge "$want" ] && ok "$n pictures" || bad "only $n pictures of $want"
+
+# strip <png> -> number of colours between the pane's lower edge and the window's, right of the status text
+strip() { $PY -c '
+import sys
+from PIL import Image
+print(len(Image.open(sys.argv[1]).convert("RGB").crop((240, 670, 1000, 700)).getcolors(1 << 16)))' "$1"; }
+colours=$(strip "$T/all/page-16.png")
+[ "$colours" = 1 ] && ok "slider values stay inside the scrolled pane" || bad "something is painted over the status bar ($colours colours)"
 
 printf '\nsettingspreview: %d pass, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]

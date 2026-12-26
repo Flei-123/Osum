@@ -237,18 +237,12 @@ Test: `bash tools/a11y/scene.sh` (13/0): tabs, field, button, label are in the
 tree; two presses of the main button change the counter label; a tab press
 is refused. `tools/a11y/run.sh` stays 58/0.
 
-### 7.2 The caret (known defect, fixed)
+### 7.2 The one-line text field
 
-`render.draw_field` places the text pieces and the caret with `field_x_of`,
-which measures through a function pointer that returns `f64` -- in a ring-3
-program that call comes back as 0.0 (measured: `tb_x_of` 0, `field_meas`
-called directly 37). Effect: caret at the left end; with the caret inside
-a text the part after it was painted over the part before it.
-`fuiapp.field_paint` draws the text as one piece (caret at the end for the
-call, caret drawing off) and measures the caret with a direct `field_meas`
-call. A press in a field puts the caret at the closest character boundary
-(`fuiscene.entry_click`, direct calls as well). Used by lock, login and every
-scene field. The cause (f64 through a function pointer) is a Firn item.
+`kernel/user/fuiapp/entryfield.fi` paints every entry field (scene fields, the field of a dialog, sign-in and lock). It draws the
+text through `render.draw_field` as one piece and the caret itself, and it scrolls: the caller owns one `scroll` value per text,
+`follow_caret` moves it only as far as the caret needs. `pos_at` is the way back from a screen column to a character
+(`fuiscene.entry_click`, dragging). Gate: `loginscene` (arrow keys, Home, a text wider than the field).
 
 ### 7.3 Full-width panels (known defect, fixed)
 
@@ -300,7 +294,7 @@ the width grows, not only the height).
 * Firn: the caret bug was a compiler bug (regalloc `CallIndirect` ignored
   floating point), fixed in Firn main `93a688d77`, test
   `tests/2002_calli_float.fi`. OrientOS' pin (`vendor/firn/COMMIT`) is older;
-  `fuiapp.field_paint` works on both.
+  `entryfield.paint` works on both.
 
 ## 8. Stage F-6/F-7: freunde, the start menu and the settings window on the scene tree (03.10.2026)
 

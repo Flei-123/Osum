@@ -33,5 +33,5 @@ Windows by number: all but task bar (partial), desktop and widgetdemo are scene 
 
 ## Text fields and the caret
 Every text field of every scene program (sign-in, lock, start-menu search, explorer rename, settings, installer, pdfview, calc) is one fUi
-`KIND_TEXTBOX` drawn by `fuiapp.field_paint`; the memo of `fuied` has its own caret code. The blink is in the host (`fuiscene.pump`, 500 ms).
+`KIND_TEXTBOX` drawn by `entryfield.paint`; the memo of `fuied` has its own caret code. The blink is in the host (`fuiscene.pump`, 500 ms).
 The terminal is NOT a fUi field: the kernel text grid draws no caret.

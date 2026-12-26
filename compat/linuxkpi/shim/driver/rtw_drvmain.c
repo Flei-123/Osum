@@ -1,3 +1,4 @@
+#include "../src/flow.h"
 #include "../src/lkpi.h"
 #include "../src/wifi.h"
 #include "rtw_diag.h"
@@ -40,5 +41,6 @@ void lkpi_module_exit(u64 state)
 	(void)state;
 	lkpi_wifi_glue_detach();
 	lkpi_exit_rtw89_8852be_driver_exit();
+	lkpi_flows_drain(); /* nothing of the driver may stay parked once its code is gone */
 	lkpi_firmware_clear();
 }

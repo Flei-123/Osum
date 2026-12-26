@@ -16,6 +16,7 @@ import serial
 import block.wlock
 import block.blk.blkata
 import block.blk.blkshare
+import lib.tscwait
 
 const ATA_IDENTIFY: u8 = 0xEC
 
@@ -62,6 +63,7 @@ fn blocks_on(state: u64, dev: u64) -> u64 {
 }
 
 fn identify(state: u64, slave: bool) -> u64 {
+    blkata.set_clock(state)
     if !blkata.present(state) {
         return 0
     }
@@ -184,6 +186,8 @@ const ATA_READ_DMA: u8 = 0xC8
 const ATA_WRITE_DMA: u8 = 0xCA
 
 const DMA_LIMIT: u64 = 0x40000000
+// Poll-count fallback of the completion wait until the TSC is calibrated.
+const DMA_SPIN_LIMIT: u64 = 1000000
 
 const DMA_MAX_SECTORS: u64 = 128
 
@@ -280,20 +284,19 @@ fn dma_run(lba: u64, addr: u64, n: u64, slave: bool, write_out: bool) -> bool {
     var done: bool = false
     var bad: bool = false
     var spin: u64 = 0
+    let deadline: u64 = blkata.ata_deadline()
     devwait.touch()
-    while spin < 1000000 {
+    while !done && !bad && !tscwait.passed(deadline, spin, DMA_SPIN_LIMIT) {
         if (spin & 1023) == 1023 {
             devwait.touch()
         }
         let s: u64 = serial.in8((bm + 2) as u16) as u64
         if (s & 2) != 0 {
             bad = true
-            spin = 1000000
         } else {
             if (s & 1) == 0 {
                 if (s & 4) != 0 || (serial.in8(blkshare.ATA_CTRL) as u64 & (blkshare.ST_BSY | blkshare.ST_DRQ)) == 0 {
                     done = true
-                    spin = 1000000
                 }
             }
         }

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The picture of a one-line text field: surface, text or bullets, selection and caret. A text wider than the field scrolls,
+// so the caret is always inside it.
+profile app
+
+import fui.render
+import fui.widget
+import fui.textbuf
+import fui.painter
+import fui.theme
+import fuiapp
+
+export { paint, paint_on_glass, pos_at }
+
+const CARET_W: f64 = 1.0
+
+fn width_to(fe: *mut widget.Widget, p: u64, n: usize) -> f64 {
+    var fm: render.FieldMeas = render.field_meas_new(fuiapp.ctx(), fe)
+    return render.field_meas((&fm) as u64, p, n)
+}
+
+fn inner_width(fe: *mut widget.Widget) -> f64 {
+    return widget.w_w(fe) - 2.0 * (render.field_text_x0(fuiapp.ctx(), fe) - widget.w_x(fe))
+}
+
+// Scrolls only as far as the caret needs, and never past the end of the text.
+fn follow_caret(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, scroll: *mut f64) {
+    let room: f64 = inner_width(fe) - CARET_W
+    let caret: f64 = width_to(fe, textbuf.tb_ptr(tb), textbuf.tb_caret(tb))
+    let total: f64 = width_to(fe, textbuf.tb_ptr(tb), textbuf.tb_len(tb))
+    if caret < *scroll {
+        *scroll = caret
+    }
+    if caret > *scroll + room {
+        *scroll = caret - room
+    }
+    if *scroll > total - room {
+        *scroll = total - room
+    }
+    if *scroll < 0.0 {
+        *scroll = 0.0
+    }
+}
+
+fn paint_caret(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, scroll: f64) {
+    let c: *mut render.Ctx = fuiapp.ctx()
+    let x: f64 = render.field_text_x0(c, fe) + width_to(fe, textbuf.tb_ptr(tb), textbuf.tb_caret(tb)) - scroll
+    var top: f64 = 0.0
+    var lh: f64 = 0.0
+    let _by: f64 = render.field_line(c, fe, &top, &lh)
+    painter.caret_bar(render.ctx_painter(c), x, top, lh, CARET_W, fuiapp.ink())
+}
+
+// Without a selection the text goes out as ONE piece: draw_field cuts it at the caret, and a cut loses the kerning between the
+// two letters, so they would move while the caret walks through them.
+fn paint_text(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, scroll: f64) {
+    let caret: usize = textbuf.tb_caret(tb)
+    let anchor: usize = textbuf.tb_anchor(tb)
+    if caret == anchor {
+        let n: usize = textbuf.tb_len(tb)
+        textbuf.tb_set_range(tb, n, n)
+    }
+    render.draw_field(fuiapp.ctx(), fe, tb, scroll, false, 0, 0)
+    textbuf.tb_set_range(tb, caret, anchor)
+}
+
+fn paint(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, caret_on: bool, scroll: *mut f64) {
+    follow_caret(fe, tb, scroll)
+    paint_text(fe, tb, *scroll)
+    if caret_on && widget.w_is_focus(fe) && !textbuf.tb_has_sel(tb) {
+        paint_caret(fe, tb, *scroll)
+    }
+}
+
+// Text, bullets and caret only: surface, border and focus ring belong to the glass plate the caller painted under it.
+fn paint_on_glass(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, caret_on: bool, scroll: *mut f64) {
+    let c: *mut render.Ctx = fuiapp.ctx()
+    let focused: bool = widget.w_is_focus(fe)
+    follow_caret(fe, tb, scroll)
+    // fUi draws its accent line for a focused text box whatever its style says.
+    widget.w_set_focus(fe, false)
+    (*c).nobg = 1 as u32
+    paint_text(fe, tb, *scroll)
+    (*c).nobg = 0 as u32
+    widget.w_set_focus(fe, focused)
+    if caret_on && focused && !textbuf.tb_has_sel(tb) {
+        paint_caret(fe, tb, *scroll)
+    }
+}
+
+// The caret position nearest to the screen column `x`.
+fn pos_at(fe: *mut widget.Widget, tb: *mut textbuf.TextBuf, x: f64, scroll: f64) -> usize {
+    let want: f64 = x - render.field_text_x0(fuiapp.ctx(), fe) + scroll
+    let n: usize = textbuf.tb_len(tb)
+    var best: usize = 0
+    var i: usize = 0
+    var last: f64 = 0.0
+    while i < n {
+        i = textbuf.tb_next(tb, i)
+        let edge: f64 = width_to(fe, textbuf.tb_ptr(tb), i)
+        if want < (last + edge) / 2.0 {
+            return best
+        }
+        best = i
+        last = edge
+    }
+    return best
+}

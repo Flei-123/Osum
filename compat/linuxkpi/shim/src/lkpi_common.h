@@ -4,6 +4,7 @@
 /* Shared base runtime (IRQ slots, DMA/pages, PCI function access, heap) used by both the Wi-Fi module set and the DRM
  * modules. Only shim headers here: the DRM ladders compile these units without the mac80211 or DRM headers. */
 #include <linux/kernel.h>
+#include <linux/list.h>
 
 struct device;
 struct page;
@@ -37,17 +38,25 @@ struct lkpi_irq_stats {
 
 extern struct lkpi_irq_stats lkpi_irq_stats;
 
-/* Jiffies clock, timers and work items (time.c, sched.c). Work items only start at the top level, never inside a
- * driver op (lkpi_work_hold) or inside another item. */
+/* Entry on a list that is NULL or self-linked when off it (timers, work items). */
+static inline bool lkpi_linked(const struct list_head *entry)
+{
+	return entry->next && entry->next != entry;
+}
+
+static inline void lkpi_unlink(struct list_head *entry)
+{
+	if (lkpi_linked(entry))
+		list_del_init(entry);
+}
+
+/* Jiffies clock, timers and work items (time.c, sched.c, workqueue.c). Work items only start from the module's own flow,
+ * never inside a driver op (lkpi_work_hold) or inside another flow. */
 #define LKPI_NS_PER_JIFFY (NSEC_PER_SEC / HZ)
 void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);
 void lkpi_work_hold(void);
 void lkpi_work_release(void);
-/* Counts held ww_mutexes (drmrt/ww_mutex.c). While one is held, a delay (msleep, usleep_range, yield) starts no work item: the item
- * would want the same modeset lock, and on one stack the sleeping holder cannot resume to drop it. Waits for a completion
- * still run work, since that is what completes them. */
-void lkpi_delay_locks_add(int delta);
 void lkpi_time_advance_ns(u64 ns, bool sleeping);
 void lkpi_time_sleep_ns(u64 ns);
 void lkpi_time_tick(void);

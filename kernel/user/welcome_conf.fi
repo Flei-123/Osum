@@ -2,11 +2,13 @@
 profile app
 
 import ulib
+import actwire
 import libc.io
 
-export { conf_on, conf_num, conf_write, P_CONF }
+export { conf_on, conf_num, conf_write, crash_asked, set_crash_asked, P_CONF }
 
 static mut P_CONF: [u8; 18] = "/etc/welcome.conf\0"
+static mut F_CRASH: [u8; 6] = "crash\0"
 
 fn read_conf(buf: u64) -> u64 {
     let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_CONF[0 as usize]) as u64, 0, 0)
@@ -62,20 +64,35 @@ fn conf_num(key0: u8, key1: u8) -> u64 {
 }
 
 fn conf_write(on: bool) -> bool {
-    var yes: [u8; 9] = "show=ja\n\0"
-    var no: [u8; 11] = "show=nein\n\0"
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_CONF[0 as usize]) as u64, ulib.O_MAKE, 420)
-    if ulib.bad(fd) {
+    var f_show: [u8; 5] = "show\0"
+    var yes: [u8; 3] = "ja\0"
+    var no: [u8; 5] = "nein\0"
+    if on {
+        return set_line((&f_show[0 as usize]) as u64, (&yes[0 as usize]) as u64)
+    }
+    return set_line((&f_show[0 as usize]) as u64, (&no[0 as usize]) as u64)
+}
+
+// The crash report question was shown; the answer itself is privacy.crashreports in /etc/crashd.conf.
+fn crash_asked() -> bool {
+    var v: [u8; 16] = [0 as u8; 16]
+    return actwire.kvfile_get((&P_CONF[0 as usize]) as u64, (&F_CRASH[0 as usize]) as u64, (&v[0 as usize]) as u64, 16)
+}
+
+fn set_crash_asked() -> bool {
+    var asked: [u8; 6] = "asked\0"
+    return set_line((&F_CRASH[0 as usize]) as u64, (&asked[0 as usize]) as u64)
+}
+
+fn set_line(field: u64, value: u64) -> bool {
+    if !actwire.kvfile_set((&P_CONF[0 as usize]) as u64, field, value) {
         return false
     }
-    var w: u64 = 0
-    if on {
-        w = ulib.sys(ulib.SYS_WRITE, fd, (&yes[0 as usize]) as u64, 8)
-    } else {
-        w = ulib.sys(ulib.SYS_WRITE, fd, (&no[0 as usize]) as u64, 10)
+    // Flushed at once: the answer must survive an immediate reboot or power-off.
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_CONF[0 as usize]) as u64, 0, 0)
+    if !ulib.bad(fd) {
+        io.fsync(fd)
+        ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
     }
-    // Flush before close so show=nein persists across an immediate reboot or power-off.
-    io.fsync(fd)
-    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    return !ulib.bad(w)
+    return true
 }

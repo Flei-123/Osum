@@ -2,6 +2,7 @@
 profile app
 
 import actcli
+import actconfirm
 import appreg
 import fuiscene
 import lineout
@@ -29,24 +30,11 @@ static mut T_ANS_BUSY: [u8; 15] = "store.ans.busy\0"
 
 static mut T_ANS_FAILED: [u8; 17] = "store.ans.failed\0"
 
-// Replies of the broker to `confirm <no>` once the person already answered in the system dialog.
 static mut S_REFUSED: [u8; 16] = "store: refused \0"
-
-static mut K_ANSWERED_YES: [u8; 13] = "answered_yes\0"
-
-static mut K_ANSWERED_NO: [u8; 12] = "answered_no\0"
-
-static mut K_ANSWERED_FAILED: [u8; 16] = "answered_failed\0"
 
 static mut K_NOT_ALLOWED: [u8; 12] = "not_allowed\0"
 
 static mut K_BUSY: [u8; 5] = "busy\0"
-
-static mut K_EXPIRED: [u8; 8] = "expired\0"
-
-static mut K_NOREQ: [u8; 16] = "no_such_request\0"
-
-static mut V_CONFIRM: [u8; 9] = "confirm \0"
 
 const ANSWER_GRACE_POLLS: u64 = 40
 
@@ -126,24 +114,23 @@ fn ask_check() {
         stbase.s_askno = 0
         return
     }
-    actcli.req_num((&V_CONFIRM[0 as usize]) as u64, stbase.s_askno)
-    let rc: u64 = actcli.send(300)
-    var ln: [u8; 80] = [0 as u8; 80]
-    let lp: u64 = (&ln[0 as usize]) as u64
-    let _l: bool = actcli.line(0, lp, 80)
-    if has_word(lp, (&K_ANSWERED_FAILED[0 as usize]) as u64) {
+    let how: u64 = actconfirm.poll(stbase.s_askno)
+    if how == actconfirm.FAILED {
+        var ln: [u8; 80] = [0 as u8; 80]
+        let lp: u64 = (&ln[0 as usize]) as u64
+        let _l: bool = actcli.line(0, lp, 80)
         ask_refused(failed_text(lp))
-    } else if has_word(lp, (&K_ANSWERED_YES[0 as usize]) as u64) {
-        // yes was said and the broker already started the job: the status poll shows it from here
-        stbase.s_askno = 0
+    } else if how == actconfirm.YES {
+        // The broker started the job: the status poll ends the question. Until then the number stays, a job
+        // that is refused right away is filed under it.
         stbase.s_busy = true
-    } else if has_word(lp, (&K_ANSWERED_NO[0 as usize]) as u64) {
+    } else if how == actconfirm.NO {
         ask_refused((&T_ANS_NO[0 as usize]) as u64)
-    } else if has_word(lp, (&K_EXPIRED[0 as usize]) as u64) {
+    } else if how == actconfirm.EXPIRED {
         ask_refused((&T_ANS_EXPIRED[0 as usize]) as u64)
-    } else if rc != actcli.R_ERR || has_word(lp, (&stbase.K_USEDLG[0 as usize]) as u64) {
+    } else if how == actconfirm.WAITING {
         stbase.s_busy = true
-    } else if has_word(lp, (&K_NOREQ[0 as usize]) as u64) {
+    } else if how == actconfirm.GONE {
         // an older broker does not remember answers: wait for the job to show up in the status
         stbase.s_grace = ANSWER_GRACE_POLLS
         stbase.s_busy = true

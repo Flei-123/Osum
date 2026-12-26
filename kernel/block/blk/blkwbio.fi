@@ -65,8 +65,6 @@ const WB_RUN_BIG: u64 = 2048
 
 const WB_NVME_PAGES: u64 = 2
 
-static mut wb_nvme_pending: [u64; 1] = [0 as u64; 1]
-
 fn wb_set_big_runs(state: u64, on: bool) {
     var v: u64 = 0
     if on {
@@ -106,7 +104,6 @@ fn wb_nvme_run(state: u64, lba: u64, src: u64, n: u64) -> bool {
         if c > n - done {
             c = n - done
         }
-        wb_nvme_pending[0] = 1
         if !nvme.write_many(state, lba + done, c, at) {
             return false
         }
@@ -140,18 +137,6 @@ fn wb_dev_run(state: u64, dv: u64, lba: u64, src: u64, n: u64) -> bool {
         return wb_nvme_run(state, lba, src, n)
     }
     return wb_ata_run(lba, src, n, dv == blkshare.DEV_ATA1)
-}
-
-fn wb_nvme_sync(state: u64) -> bool {
-    if wb_nvme_pending[0] == 0 {
-        return true
-    }
-    wb_nvme_pending[0] = 0
-    let ok: bool = nvme.flush(state)
-    if !ok {
-        blklost.note()
-    }
-    return ok
 }
 
 fn wb_active(state: u64) -> bool {
@@ -346,11 +331,17 @@ fn wb_keep(state: u64) -> bool {
     return wb_age(state) < WB_MAX_TICKS
 }
 
+fn wb_unscoped(state: u64) -> bool {
+    return blkstream.cg(state, blkshare.W_BASE) != 0 && blkstream.cg(state, blkshare.W_DEPTH) == 0
+}
+
 fn wb_due(state: u64) -> bool {
-    if blkstream.cg(state, blkshare.W_BASE) == 0 || blkstream.cg(state, blkshare.W_DEPTH) != 0 {
-        return false
-    }
-    return blkstream.cg(state, blkshare.W_DIRTY) == 0 || wb_age(state) >= WB_IDLE_TICKS
+    return wb_unscoped(state) && blkstream.cg(state, blkshare.W_DIRTY) != 0 && wb_age(state) >= WB_IDLE_TICKS
+}
+
+// The table is there and empty: nothing to write, but its frames may be given back.
+fn wb_settled(state: u64) -> bool {
+    return wb_unscoped(state) && blkstream.cg(state, blkshare.W_DIRTY) == 0
 }
 
 fn wb_release(state: u64) {

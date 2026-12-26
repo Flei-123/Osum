@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import dsword
+import fui.ds_icons_names
+import fuiscene
+import msg
+import shell.brightscale
+import shell.hwcaps
+import ulib
+import settings.setbus
+import settings.setcaps
+import settings.setcore
+import settings.setids
+import settings.setrow
+
+export { row, slider_moved, follow }
+
+const SLIDER_W: u64 = 170
+const READOUT_ROOM: u64 = 56
+
+static mut m_title: [u8; 22] = "settings.dsp.bright.t\0"
+static mut m_sub: [u8; 22] = "settings.dsp.bright.s\0"
+static mut k_bus: [u8; 19] = "display.brightness\0"
+static mut no_text: [u8; 1] = "\0"
+
+// Level the slider stands for. Compared before following, so the rounding of our own writes never moves the knob.
+static mut level_seen: u64 = 0
+
+fn level_now() -> u64 {
+    return setcore.dget(hwcaps.DG_BRIGHT)
+}
+
+fn draw_glyph(x: u64, y: u64, w: u64, h: u64) {
+    setrow.paint_glyph(dsword.word(ds_icons_names.BRIGHTNESS), x, y, w, h)
+}
+
+fn row(parent: usize) {
+    level_seen = level_now()
+    let r: usize = setrow.row(parent, draw_glyph, msg.get((&m_title[0 as usize]) as u64),
+        setcaps.sub_for_id(setids.K_DSP_BR, msg.get((&m_sub[0 as usize]) as u64)))
+    // A missing backlight reads as full, so the greyed slider does not look broken.
+    let _sl: usize = fuiscene.slider(r, setids.K_DSP_BR, SLIDER_W, brightscale.permille(level_seen) as i64)
+    fuiscene.slider_readout(setids.K_DSP_BR, 0, 100, true)
+    let room: usize = fuiscene.label(r, (&no_text[0 as usize]) as u64)
+    fuiscene.set_size(room, READOUT_ROOM, 0)
+    let _off: bool = setcaps.check(setids.K_DSP_BR)
+}
+
+fn slider_moved() {
+    let level: u64 = brightscale.k_at(fuiscene.value_of(setids.K_DSP_BR) as u64)
+    // The bus stores whole percent; the exact level goes out as well, or the on-screen display shows one less.
+    let stored: u64 = setbus.bus_set_num((&k_bus[0 as usize]) as u64, level / hwcaps.BRIGHT_K_PER_PCT)
+    if stored == actcli.R_OK || stored == actcli.R_NOBUS {
+        let _r: u64 = setcore.dset(hwcaps.DS_BRIGHT, level)
+    }
+    level_seen = level_now()
+}
+
+// Fn keys and quick settings change the level while the page is open. True = the slider moved.
+fn follow() -> bool {
+    let level: u64 = level_now()
+    if level == level_seen || ulib.bad(level) {
+        return false
+    }
+    level_seen = level
+    fuiscene.set_value(setids.K_DSP_BR, brightscale.permille(level) as i64)
+    return true
+}

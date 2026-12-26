@@ -1,6 +1,7 @@
 # kernel/sched/proc
 
 Per-task address spaces: page tables, demand faults, copy-on-write, mmap ranges, fork copies and swap.
+`userrun` skips the mapped part of a user buffer for `procfault.user_ok`.
 Entry points: the page fault path (`procfault`), the mm syscalls (`procrange`, `procspace`), fork (`proccopy`).
 
 Rules for every change to a live page table entry:

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/argguard/run.sh -- no required-argument check inside a command substitution.
+# tools/argguard/run.sh -- shell mistakes that only show when a gate has something to report.
 #
 #   bash tools/argguard/run.sh
 #
 # In `X=$(cmd "${1:?usage}")` the failed check only ends the subshell: the script goes on with an empty X, and a later
 # `rm -rf "$X/root"` deletes /root. The check has to stand on its own line: : "${1:?usage}"
+#
+# Second rule (unbound.py): a `set -u` script must not read a variable it never assigns; a half-done rename in a
+# failure branch ends the gate with "unbound variable" instead of the finding.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh
@@ -49,4 +52,19 @@ else
     bad "a check on its own line does not stop the script"
 fi
 
-summary_emit "$pass" "$fail" 4
+if python3 -I tools/argguard/unbound.py tools > "$work/unbound.log"; then
+    ok "no set -u script reads a variable it never assigns"
+else
+    bad "set -u scripts read variables they never assign"
+    head -20 "$work/unbound.log"
+fi
+
+mkdir "$work/unbound"
+printf 'set -u\nsurvived=1\necho "started=$started"\n' > "$work/unbound/planted.sh"
+if python3 -I tools/argguard/unbound.py "$work/unbound" > /dev/null; then
+    bad "counter-proof: a planted unbound variable was not caught"
+else
+    ok "counter-proof: a planted unbound variable is caught"
+fi
+
+summary_emit "$pass" "$fail" 6

@@ -3,11 +3,12 @@ profile kernel
 import sync.bulklock
 import sync.fslock
 import block.blk
+import fs.deferfree
 import fs.ofsj
 import fs.fs
 import fs.wbdrain
 
-export { sync, fsync, idle }
+export { sync, fsync, write_back_due }
 
 // Loss count at the last sync. Background flushes have no caller to tell, so the
 // next sync/fsync reports what they dropped.
@@ -45,15 +46,20 @@ fn fsync(state: u64) -> bool {
     return ok
 }
 
-fn idle_table(state: u64) {
-    if !blk.wb_due(state) {
+// Hands the blocks to the drive and leaves its cache alone, like sync(): a cache
+// flush can take seconds and everything that needs the fs lock would wait for it.
+// The journal orders its own commits with flushes.
+fn write_back_table(state: u64) {
+    let settled: bool = blk.wb_settled(state)
+    let work: bool = blk.wb_due(state) || (settled && deferfree.pending())
+    if !work && !settled {
         return
     }
     let flags: u64 = fslock.save_irq()
     if fslock.try_take(state) {
         // A loss is counted in the block layer and reported by the next sync().
-        if blk.flush(state) && fs.reclaim_locked(state) {
-            let _again: bool = blk.flush(state)
+        if work && blk.wb_flush(state) && fs.reclaim_locked(state) {
+            let _again: bool = blk.wb_flush(state)
         }
         blk.wb_release(state)
         fslock.give(state)
@@ -61,8 +67,9 @@ fn idle_table(state: u64) {
     fslock.restore_irq(flags)
 }
 
-fn idle(state: u64) {
-    idle_table(state)
+// Never waits for the fs lock: a file system in use is looked at again next time.
+fn write_back_due(state: u64) {
+    write_back_table(state)
     if !ofsj.pending() || ofsj.age(state) < ofsj.GROUP_IDLE_TICKS {
         return
     }
