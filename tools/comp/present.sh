@@ -37,7 +37,7 @@ fahre 900,300
 warte 2
 taste f12
 warte 1
-klick 24,780
+klickauf start
 warte 3
 taste esc
 warte 2

@@ -26,7 +26,7 @@ MIN_DARK_PX=20
 cat > "$D/dreh.txt" <<DREH
 warteauf 'launcher: ready' || 90
 warte 25
-klick 24,780
+klickauf start
 warte 4
 klickauf start_File Explorer
 warte 14

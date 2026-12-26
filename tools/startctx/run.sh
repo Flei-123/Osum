@@ -17,21 +17,22 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
+# r2179: the menu stands above the floating bar band, 50 px higher than above the old 40 px bar
 cat > "$TMPD/dreh.txt" <<'EOT'
 warteauf 'launcher: ready' || 120
 warte 6
 taste meta_l
 warte 8
-rklick 178,480
+rklick 178,430
 warte 3
 foto 01-menu
-klick 240,526
+klick 240,476
 warte 4
-rklick 78,480
+rklick 78,430
 warte 3
-klick 138,554
+klick 138,504
 warte 4
-rklick 78,480
+rklick 78,430
 warte 3
 taste esc
 warte 3

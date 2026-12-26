@@ -26,11 +26,11 @@ mkdreh() { # mkdreh <file> <pointer x,y>
     cat > "$1" <<DREH
 warteauf 'launcher: ready' || 90
 warte 15
-klick 24,780
+klickauf start
 warte 4
 klickauf start_Settings
 warte 8
-klick 24,780
+klickauf start
 warte 4
 klickauf start_File Explorer
 warte 8
@@ -143,7 +143,7 @@ mksym() { # mksym <file>
     cat > "$1" <<DREH
 warteauf 'launcher: ready' || 90
 warte 25
-klick 24,780
+klickauf start
 warte 4
 klickauf start_Settings
 warte 14

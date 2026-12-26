@@ -105,13 +105,13 @@ taste f12
 warte 4
 foto c1-idle
 taste f12
-klick 24,780
+klickauf start
 warte 4
 foto c2-menu
 taste f12
 taste esc
 warte 2
-klick 24,780
+klickauf start
 warte 3
 klickauf start_File Explorer
 warte 14

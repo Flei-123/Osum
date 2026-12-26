@@ -14,7 +14,7 @@ for cfg in $CFGS; do
   DREH="$D-drehbuch.txt"
   {
     echo "warte 12"
-    echo "klick 24,780"; echo "warte 3"
+    echo "klick 45,749"; echo "warte 3"
     echo "klickauf start_Settings"; echo "warte 12"
     echo "foto 00-start"
     echo "klickauf srecttaby"; echo "warte 3"; echo "foto 01-system"

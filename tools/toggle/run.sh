@@ -9,7 +9,7 @@ export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat theme"
 script() {
   echo "warte 12"
-  echo "klick 24,780"; echo "warte 3"
+  echo "klick 45,749"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "klickauf srecttabv"; echo "warte 12"
   echo "foto 00-before"

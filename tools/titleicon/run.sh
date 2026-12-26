@@ -14,7 +14,7 @@ pass=0; fail=0
 cat > "$D/dreh.txt" <<DREH
 warteauf 'launcher: ready' || 90
 warte 25
-klick 24,780
+klick 45,749
 warte 4
 klickauf start_Settings
 warte 14

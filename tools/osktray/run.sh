@@ -46,7 +46,7 @@ foto b-open
 DEOF
 cat > "$TMPD/c.txt" <<'DEOF'
 warte 12
-klick 24,780
+klick 45,749
 warte 3
 klickauf start_Settings
 warte 12

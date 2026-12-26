@@ -22,7 +22,7 @@ PKG_FILES="/apps/ $PKG_DIR/ $PKG_DIR/INFO=pakete/xremote/INFO@0644 $PKG_DIR/SETT
 script() {
   local with_pkg=$1
   echo "warteauf taskbar: start x= || 420"; echo "warte 8"
-  echo "klick 24,780"; echo "warte 3"
+  echo "klick 45,749"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "warteauf settings: nav route=settings://personalization page=0 || 150"
   echo "marke settings: nav route=settings://apps page=$APPS_PAGE"
@@ -37,7 +37,7 @@ script() {
   echo "klickauf srectnavback"; echo "warteneu settings: nav route=settings://apps page=$APPS_PAGE || 60"
   echo "warte 2"; echo "foto 03-back"
   echo "marke settings: nav route=settings://apps/xremote"
-  echo "klick 24,780"; echo "warte 3"
+  echo "klick 45,749"; echo "warte 3"
   echo "klickauf start_Remote control"; echo "warteneu settings: nav route=settings://apps/xremote || 90"
   echo "warte 3"; echo "foto 04-deeplink"
   echo "monitor quit"
