@@ -28,9 +28,10 @@ PROGS="sh cat echo drvctl sleep"
 BUILD=compat/linuxkpi/gembridge/qemu/build.sh
 SUITE="open_nodes version_card version_render version_kernel_pointer_refused getparam_vendor getparam_unknown_refused
 getparam_kernel_pointer_refused getparam_unmapped_pointer_refused gem_mmap_core_buffer gem_mmap_core_without_handle_refused
-gem_mmap_page_buffer gem_mmap_page_without_handle_refused gem_close_keeps_mapped_buffer gem_close_twice_refused
+gem_mmap_page_buffer gem_mmap_scattered_pages gem_mmap_page_without_handle_refused gem_close_keeps_mapped_buffer gem_close_twice_refused
 gem_unmap_releases_buffer prime_share_core_buffer prime_fd_is_cloexec prime_share_page_buffer prime_import_pipe_refused
-prime_export_unknown_refused syncobj_share syncobj_unsignaled_refused syncobj_signal_seen_by_importer
+prime_export_unknown_refused dmabuf_seek_tells_size dmabuf_idle_is_readable dmabuf_mmap dmabuf_mmap_beyond_refused
+dmabuf_sync dmabuf_export_sync_file syncobj_share syncobj_unsignaled_refused syncobj_signal_seen_by_importer
 sync_file_poll_waits_for_fence syncobj_wait_deadline read_empty_is_eagain poll_empty_is_quiet read_blocks_until_event
 poll_wakes_for_event closed_files_release_buffers"
 
@@ -140,6 +141,7 @@ mutant() {
 if [ "${DRMF_MUTANTS:-1}" = 1 ]; then
     mutant "descriptors stay in the module" drmrt/files.c 's/^\t\treturn lkpi_user_fd_reserve(flags);/\t\t(void)flags;/' prime_fd_is_cloexec
     mutant "core buffers map without a handle" drmrt/file_ops.c 's/^\tif (!drm_vma_node_is_allowed(&obj->vma_node, file->private_data))/\tif (0)/' gem_mmap_core_without_handle_refused
+    mutant "every page is the first one" drmrt/map_capture.c 's/^\tactive->pages\[.*\] = phys;/\tactive->pages[(addr - active->vma->vm_start) >> PAGE_SHIFT] = active->pages[0] ? active->pages[0] : phys;/' gem_mmap_scattered_pages
     mutant "module clock starts at zero" src/time.c 's/return elapsed + kernel_clock_base_ns;/return elapsed;/' syncobj_wait_deadline
 fi
 fin

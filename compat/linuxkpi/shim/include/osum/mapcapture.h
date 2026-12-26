@@ -3,11 +3,12 @@
 #ifndef OSUM_MAPCAPTURE_H
 #define OSUM_MAPCAPTURE_H
 
+#include <linux/types.h>
+
 struct vm_area_struct;
 
-/* Runs the fault handler of `vma` for every page unless the mmap call already inserted them all. On success *phys is the
- * first of vma_pages(vma) contiguous pages; -EOPNOTSUPP for scattered pages, -EFAULT for a page the driver did not give. */
-int lkpi_map_capture(struct vm_area_struct *vma, int (*mmap)(struct vm_area_struct *vma, void *arg), void *arg,
-		     unsigned long long *phys);
+/* Runs the mmap call, then the fault handler of `vma` for every page that call did not insert. `pages` is zeroed and has
+ * vma_pages(vma) entries; on success each holds the physical address of that page. -EFAULT for a page the driver did not give. */
+int lkpi_map_capture(struct vm_area_struct *vma, int (*mmap)(struct vm_area_struct *vma, void *arg), void *arg, u64 *pages);
 
 #endif

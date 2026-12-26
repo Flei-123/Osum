@@ -102,6 +102,7 @@ unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, 
 #define OSUM_DRMF_READ 5ULL    /* a = user buffer, b = bytes */
 #define OSUM_DRMF_POLL 6ULL
 #define OSUM_DRMF_UNMAP 7ULL   /* file = the cookie of an OSUM_DRM_MAP_PAGES answer */
+#define OSUM_DRMF_SEEK 8ULL    /* a = offset, b = whence; returns the position */
 
 struct osum_drm_files {
 	unsigned long long op;
@@ -109,12 +110,15 @@ struct osum_drm_files {
 };
 
 #define OSUM_DRM_MAP_CORE 1ULL  /* a buffer of the generic core: value = its mmap offset */
-#define OSUM_DRM_MAP_PAGES 2ULL /* contiguous pages: value = physical address; stays valid until OSUM_DRMF_UNMAP */
+/* Pages of the driver: value = list of `pages` physical addresses, attr = OSUM_IOREMAP_*. The list and the pages stay valid
+ * until OSUM_DRMF_UNMAP. 2 was one contiguous run; a module or kernel of that time must not take one for the other. */
+#define OSUM_DRM_MAP_PAGES 3ULL
 struct osum_drm_map {
 	unsigned long long kind;
 	unsigned long long value;
 	unsigned long long pages;
 	unsigned long long cookie;
+	unsigned long long attr;
 };
 
 /* 1 on success, 0 when refused (the generic core has a driver backend, or another module serves the nodes). */

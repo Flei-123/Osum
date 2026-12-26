@@ -6,6 +6,7 @@ Static host binaries (`ld -static -nostdlib`, raw syscalls) that run the linuxkp
 |---|---|---|---|
 | `harness.c` | bochs DRM shim against a fake kernel ABI and fake Bochs device | `compat/linuxkpi/hostbuild.sh` | `linuxkpi` |
 | `fake_intel.c/h`, `fake_fwstore.c/h` | the harness as an Intel machine (`kbl`, `tgl`: ids, stolen memory, host bridge, BAR addresses) and as the firmware store (`fw=<dir>`) | linked by `lkpi_link_harness` | `lkpii915load` |
+| `fake_files.c/h`, `gem_paths.c/h` | the kernel's `/dev/dri` routing with one client process, and what Mesa does with i915 buffers (option `gem`): map scattered pages, dma-buf map/size/poll/sync | linked by `lkpi_link_harness` | `lkpii915load` |
 | `format_report.c/h` | the shim's `%p` extensions as a driver logs them | linked by `lkpi_link_harness` | `lkpii915load` |
 | `fake_ports.c/h` | an empty I/O port bus: emulates the `in`/`out` instructions a module may use in ring 0 (i915 VGA registers) | linked by `lkpi_link_harness` in `drmobjs.sh` | `lkpii915load`, `gcbridge` |
 | `inlines.c` | shim header inlines (list splice/rotate, atomic64, vma flags, min_not_zero, nsecs_to_jiffies) with 4 header mutants | `inline_check` in `compat/linuxkpi/hostbuild.sh` | `linuxkpi` |

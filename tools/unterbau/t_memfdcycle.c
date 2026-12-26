@@ -174,11 +174,21 @@ static void report_leak(const char *name, int base)
     CHECK(name, room >= base, "base=%d room=%d", base, room);
 }
 
+static void check_seek_end(void)
+{
+    int fd = (int)syscall(SYS_memfd_create, "seek", MFD_FLAGS);
+    int rc = ftruncate(fd, MAP_LEN);
+    off_t end = lseek(fd, 0, SEEK_END);
+    CHECK("seek_end_is_the_size", rc == 0 && end == MAP_LEN, "rc=%d end=%lld", rc, (long long)end);
+    close(fd);
+}
+
 int main(void)
 {
     struct outcome o;
     int base = room_left();
     CHECK("table_room_at_start", base >= ROOM_TARGET, "room=%d", base);
+    check_seek_end();
     run_single(&o);
     report("single_thread_cycles", &o);
     report_leak("single_thread_no_leak", base);

@@ -414,8 +414,7 @@ ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one meas
 
 Userspace side of M7/M8 (26.12., no silicon): package `mesa` (musl) with iris, anv, zink; measurement program
 `t_gputri` (gates `gputri`, `gputrivirgl`); renderer choice in one place, `kernel/user/gpuenv.fi` (gate `gpuselect`):
-hardware only on an i915 node whose dma-buf can be mapped, which the linuxkpi shim does not offer yet (section 17,
-item 1). Commands for the device: `tools/mesa/README.md`.
+hardware only on an i915 node whose dma-buf can be mapped (section 17, item 1). Commands for the device: `tools/mesa/README.md`.
 
 The i915 ioctls Mesa's Intel drivers issue (what M5-M7 must serve, from `tools/mesa/uapicheck.py`): GETPARAM, QUERY, REG_READ,
 GET_RESET_STATS, GEM_CREATE(_EXT), GEM_MMAP(_OFFSET), GEM_SET_DOMAIN, GEM_SET_CACHING, GEM_SET/GET_TILING, GEM_BUSY, GEM_WAIT,
@@ -491,7 +490,7 @@ Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort c
   A CPU that stops dead stays the hard-lockup detector's job (`tools/nmi`), with the TCO watchdog behind it.
 - M5/M6 measurement program: `tools/drm/t_i915.c`, built and checked against a host stand-in by gate `i915probe`.
 
-## 17. Desktop composition on the GPU: what is missing (26.12., code reading only, nothing changed)
+## 17. Desktop composition on the GPU: what is missing (26.12.)
 
 State: the desktop composes on the CPU. `kernel/ui/wm/wmcompose.fi` (`compose_frame`, then `present_locked`) paints
 into a RAM back buffer and flips it. A hardware-rendered Linux app is copied too: `wayd` maps the client dma-buf
@@ -501,10 +500,10 @@ surface. The only GPU composition path, `wmdgpu` (`kernel/user/wmdgpu.fi` -> `sy
 
 Missing, in dependency order:
 
-1. **dma-buf mmap, poll and sync in the linuxkpi shim.** `compat/linuxkpi/shim/drmrt/dmabuf.c` has only `.release`
-   in `dmabuf_fops`, so `call_mmap` answers `-ENODEV`: on i915 the CPU desktop cannot show client buffers at all.
-   Needed: `.mmap` -> `ops->mmap`, `.poll` on the reservation fences, `.unlocked_ioctl` for `DMA_BUF_IOCTL_SYNC`.
-   Then `wayd` must wait for the fence before it reads (today: no wait, no explicit sync), or frames can be torn.
+1. **Done (26.12.): buffers in user space.** The shim maps scattered pages (`map_capture.c`; before, every CPU mapping of an i915
+   system buffer was refused) and serves mmap, lseek, poll and the sync ioctls of a dma-buf (`dmabuf_file.c`). `wayd` waits for
+   the fence before it reads a frame, at most 100 ms and inside its event loop; showing the frame when the fence fires, without
+   waiting, is open. Host proof on the unmodified driver: `lkpii915load` (`hosttest/gem_paths.c`); not run on silicon.
 2. **A process that can run a GPU compositor.** fUi's Vulkan backend (Firn `lib/fui/gpu_vk.fi`) loads
    `libvulkan.so.1` with `std.dynlib`, which needs glibc. The musl package cannot be loaded that way. The realistic
    route is the glibc side: `mesa-vulkan-drivers` in `runtime-glibc-debian13`, compositor linked against it.
@@ -516,6 +515,6 @@ Missing, in dependency order:
 5. **Tiled modifiers** in `zwp_linux_dmabuf_v1` (today LINEAR only, `wd_dmabuf.modifier_is_usable`) and
    `wp_linux_drm_syncobj_v1`, once 3 works: both are optimizations.
 
-Proposal: do 1 now (it also unblocks hardware apps), then a spike for 2, then move composition into one user process
+Proposal: a spike for 2, then move composition into one user process
 (wmd) on fUi's painter for all GPUs and retire `vgpu3dwm*`. The CPU path stays the fallback.
 

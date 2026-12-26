@@ -15,6 +15,9 @@ const IOCTL_TRANSFER_FROM_HOST: u64 = 0xC02C6446
 const BOX_DEPTH: u64 = 1
 const NO_HANDLE: u64 = 0
 const LOW32: u64 = 0xFFFFFFFF
+const POLLIN: u64 = 1
+// A client whose GPU hangs must not take the desktop with it: after this the frame is shown as it is.
+const RENDER_WAIT_MS: u64 = 100
 
 static mut virtio_name: [u8; 11] = "virtio_gpu\0"
 static mut node_fd: u64 = 0
@@ -23,6 +26,9 @@ static mut node_tried: bool = false
 static mut host_copy: bool = false
 static mut ioc: [u64; 8] = [0 as u64; 8]
 static mut slot_handle: [u64; 2048] = [0 as u64; 2048]
+// The dma-buf of the slot; its poll state is the fence of the client's rendering.
+static mut slot_dmabuf: [u64; 2048] = [0 as u64; 2048]
+static mut wait_entry: [u64; 1] = [0 as u64; 1]
 
 fn node() -> u64 {
     if node_fd == 0 && !node_tried {
@@ -51,10 +57,12 @@ fn import_fd(fd: u64) -> u64 {
     return ioc[0 as usize] & LOW32
 }
 
-fn pull(handle: u64, w: u64, h: u64, stride: u64) -> bool {
-    if !host_copy {
-        return true
-    }
+fn wait_rendered(dmabuf: u64) {
+    wait_entry[0 as usize] = (dmabuf & LOW32) | (POLLIN << 32)
+    ulib.sys(wd_sysno.SYS_POLL, (&wait_entry[0 as usize]) as u64, 1, RENDER_WAIT_MS)
+}
+
+fn copy_from_host(handle: u64, w: u64, h: u64, stride: u64) -> bool {
     ioc[0 as usize] = handle
     ioc[1 as usize] = 0
     ioc[2 as usize] = w | (h << 32)
@@ -64,13 +72,24 @@ fn pull(handle: u64, w: u64, h: u64, stride: u64) -> bool {
     return !errno.is_error(ioctl(IOCTL_TRANSFER_FROM_HOST))
 }
 
+// After this the mapping of the slot's buffer shows the finished frame.
+fn pull(c: u64, slot: u64, w: u64, h: u64, stride: u64) -> bool {
+    if host_copy {
+        return copy_from_host(handle_of(c, slot), w, h, stride)
+    }
+    wait_rendered(slot_dmabuf[slot_index(c, slot) as usize])
+    return true
+}
+
 fn slot_index(c: u64, slot: u64) -> u64 {
     return c * wd_state.MAX_OBJ + slot
 }
 
-fn bind_slot(c: u64, slot: u64, handle: u64) {
+// The slot owns `dmabuf` from here on.
+fn bind_slot(c: u64, slot: u64, handle: u64, dmabuf: u64) {
     if slot < wd_state.MAX_OBJ {
         slot_handle[slot_index(c, slot) as usize] = handle
+        slot_dmabuf[slot_index(c, slot) as usize] = dmabuf
     }
 }
 
@@ -87,6 +106,7 @@ fn release_slot(c: u64, slot: u64) {
         return
     }
     slot_handle[slot_index(c, slot) as usize] = NO_HANDLE
+    ulib.sys(wd_sysno.SYS_CLOSE, slot_dmabuf[slot_index(c, slot) as usize], 0, 0)
     ioc[0 as usize] = handle
     ioc[1 as usize] = 0
     ioctl(IOCTL_GEM_CLOSE)

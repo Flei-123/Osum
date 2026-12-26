@@ -4,7 +4,9 @@
 #include "fake_ports.h"
 #include "fake_intel.h"
 #include "fake_fwstore.h"
+#include "fake_files.h"
 #include "format_report.h"
+#include "gem_paths.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -16,6 +18,7 @@ int shim_module_init(u64 state);
 void shim_module_exit(u64 state);
 int driver_module_init(u64 state);
 void driver_module_exit(u64 state);
+int shim_kms_client_attach(void);
 void *ioremap(u64 phys, unsigned long size);
 void *ioremap_wc(u64 phys, unsigned long size);
 void *ioremap_cache(u64 phys, unsigned long size);
@@ -114,6 +117,8 @@ static u8 *aperture;
 static u64 ioremap_denied;
 static u64 ioremap_attr_calls[3];
 static u64 frames_denied;
+/* "gem": the kernel routes /dev/dri to the driver and a client uses its buffers. */
+static int gem_wanted;
 
 static long sys_write(int fd, const void *buf, u64 count)
 {
@@ -458,35 +463,6 @@ u64 k_panel_detach(void)
 	return 1;
 }
 
-/* The kernel's /dev/dri routing is exercised in QEMU (gate drmfiles); on the host no system call is ever being served. */
-u64 k_drm_files_register(const struct osum_drm_files *ops)
-{
-	(void)ops;
-	return 0;
-}
-
-void k_drm_files_unregister(u64 tag)
-{
-	(void)tag;
-}
-
-u64 k_drm_uaccess(u64 to, u64 from, u64 n, u64 to_user)
-{
-	(void)to;
-	(void)from;
-	(void)n;
-	(void)to_user;
-	return 2;
-}
-
-u64 k_drm_fd(u64 op, u64 a, u64 b)
-{
-	(void)op;
-	(void)a;
-	(void)b;
-	return 0;
-}
-
 /* No native display driver on the host: every claim succeeds. */
 u64 k_display_claim(u64 state, const char *driver)
 {
@@ -501,6 +477,13 @@ u64 k_display_release(void)
 {
 	k_puts("harness: display released\n");
 	return 0;
+}
+
+/* The fake panel of the Intel machines never answers, which rightly fails their load. With "gem" the picture is taken as shown,
+ * so that the driver stays loaded and a client can use it. */
+int lkpi_kms_client_attach(void)
+{
+	return gem_wanted ? 0 : shim_kms_client_attach();
 }
 
 static u32 kms_pattern(u32 x, u32 y, u32 salt)
@@ -666,6 +649,8 @@ static void run_variant(const struct variant *v)
 	out("\n");
 	kms_report();
 	memtype_report(v->name);
+	if (gem_wanted)
+		gem_paths_report(out);
 	/* As the kernel does: a module whose init failed is dropped without its exit. */
 	if (!drv_rc)
 		driver_module_exit(state);
@@ -717,7 +702,7 @@ static u8 *reserve(u64 bytes)
 	return ret < 0 ? 0 : (u8 *)ret;
 }
 
-/* Options after the variant: nochipset, nogmch, a machine name of fake_intel.c, fw=<directory>. */
+/* Options after the variant: nochipset, nogmch, gem, a machine name of fake_intel.c, fw=<directory>. */
 static void apply_options(u64 argc, char **argv)
 {
 	u64 i;
@@ -731,6 +716,9 @@ static void apply_options(u64 argc, char **argv)
 			platform_present = 0;
 		} else if (str_eq(argv[i], "nogmch")) {
 			gmch_present = 0;
+		} else if (str_eq(argv[i], "gem")) {
+			gem_wanted = 1;
+			fake_files_enable(1);
 		} else if (argv[i][0] == 'f' && argv[i][1] == 'w' && argv[i][2] == '=') {
 			fake_fwstore_dir(argv[i] + 3);
 		} else {

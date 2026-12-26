@@ -19,6 +19,7 @@ import lib.errno
 import serial
 import klog
 import libc.regio
+import arch.x86_64.pat
 
 export {
     init, reset_all,
@@ -31,7 +32,7 @@ export {
     push_fd, pop_fd, fd_waiting, fd_room,
     map_room, map_note, map_fork_lazy, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_cover_ref, shm_file_overlaps, shm_file_mark, shm_file_key,
     map_arena_find, shm_demand, shm_lazy, shm_file_any, shm_frame_demand, shm_resident, UM_LAZY, UM_WRITE,
-    shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages,
+    shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages, shm_new_foreign, shm_place, shm_cache_attr,
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
     shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop,
     socks_live, shms_live, bytes_moved, fds_moved,
@@ -144,6 +145,9 @@ const SMF_RO: u64 = 2
 const SMF_FILE: u64 = 8
 const SMF_KEEP: u64 = 4
 const SMF_ANON: u64 = 16
+// Frames of a driver: SMF_KEEP says they are not ours to free; the cache attribute (arch.pat) sits above the flags.
+const SM_ATTR_SHIFT: u64 = 8
+const SM_ATTR_MASK: u64 = 3
 
 const C_SOCKS: u64 = 0
 const C_SHMS: u64 = 8
@@ -1445,6 +1449,37 @@ fn shm_new_contig(state: u64) -> u64 {
     return USHM_MAX
 }
 
+// Object over `pages` frames that belong to a driver, wherever they are: shm_place names each one. Mapped as a whole with
+// cache attribute `attr`, and never freed here (the driver keeps the frames until the object is gone).
+fn shm_new_foreign(state: u64, pages: u64, attr: u64) -> u64 {
+    let i: u64 = shm_new_any(state)
+    if i >= USHM_MAX {
+        return USHM_MAX
+    }
+    if shm_grow(state, i, pages) != 0 {
+        shm_unref(state, i)
+        return USHM_MAX
+    }
+    kstate.set(state, sm_at(i) + SM_SIZE, pages * mmframe.FRAME_SIZE)
+    kstate.set(state, sm_at(i) + SM_FLAGS, SMF_KEEP | (attr << SM_ATTR_SHIFT))
+    return i
+}
+
+fn shm_place(state: u64, i: u64, p: u64, frame: u64) {
+    regio.write64(pg_slot(state, i, p), frame)
+}
+
+fn shm_foreign(state: u64, i: u64) -> bool {
+    return (shm_flags(state, i) & (SMF_KEEP | SMF_CONTIG)) == SMF_KEEP
+}
+
+fn shm_cache_attr(state: u64, i: u64) -> u64 {
+    if !shm_foreign(state, i) {
+        return pat.ATTR_WB
+    }
+    return (shm_flags(state, i) >> SM_ATTR_SHIFT) & SM_ATTR_MASK
+}
+
 fn shm_wrap(state: u64, base: u64, pages: u64, flags: u64) -> u64 {
     let i: u64 = shm_new_contig(state)
     if i >= USHM_MAX {
@@ -1792,7 +1827,7 @@ fn shm_frame(state: u64, i: u64, p: u64) -> u64 {
         return 0
     }
     let f: u64 = regio.read64(slot)
-    if f != 0 && !frame_sane(state, f) {
+    if f != 0 && !shm_foreign(state, i) && !frame_sane(state, f) {
         report_bad_frame(state, i, p, f)
         return 0
     }
@@ -1885,7 +1920,7 @@ fn shm_grow(state: u64, i: u64, n: u64) -> u64 {
 }
 
 fn shm_lazy(state: u64, i: u64) -> bool {
-    return i < USHM_MAX && !shm_contig(state, i)
+    return i < USHM_MAX && !shm_contig(state, i) && !shm_foreign(state, i)
 }
 
 fn shm_frame_demand(state: u64, i: u64, p: u64) -> u64 {
@@ -2091,12 +2126,13 @@ fn shm_free(state: u64, i: u64) {
         atomic.store(state + sm_at(i) + SM_USED, 0)
         return
     }
+    let foreign: bool = shm_foreign(state, i)
     var p: u64 = 0
     while p < n {
         let slot: u64 = pg_slot(state, i, p)
         if slot != 0 {
             let f: u64 = regio.read64(slot)
-            if f != 0 {
+            if f != 0 && !foreign {
                 mmframe.frame_free(state, f)
             }
             regio.write64(slot, 0)

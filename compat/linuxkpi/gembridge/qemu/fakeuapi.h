@@ -12,6 +12,7 @@
 
 #define FAKEGC_PARAM_VENDOR 1
 #define FAKEGC_PARAM_PAGE_BUFFERS 2 /* page-backed buffers alive (handles and mappings hold them) */
+#define FAKEGC_PARAM_PAGES_IN_ORDER 3 /* leading pages of the newest page-backed buffer whose first word is their index + 1 */
 #define FAKEGC_VENDOR_VALUE 0x4C4B
 
 #define FAKEGC_BO_CORE 0  /* storage in the generic core, as the fake GPU's own buffers */

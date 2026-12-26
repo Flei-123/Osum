@@ -80,12 +80,13 @@ lkpi_drm_mutant() {
 # lkpi_link_harness <linuxkpi.o> <driver.o> <binary>: the two modules on the host kernel stand-in (hosttest/harness.c).
 lkpi_link_harness() {
 	local inc=$LKPI_SET_SHIM/include
-	objcopy --redefine-sym module_init=shim_module_init --redefine-sym module_exit=shim_module_exit "$1" "$3.kpi.o"
+	objcopy --redefine-sym module_init=shim_module_init --redefine-sym module_exit=shim_module_exit \
+		--redefine-sym lkpi_kms_client_attach=shim_kms_client_attach "$1" "$3.kpi.o"
 	objcopy --redefine-sym module_init=driver_module_init --redefine-sym module_exit=driver_module_exit "$2" "$3.drv.o"
 	"$LKPI_CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror "-I$inc" \
 		compat/linuxkpi/hosttest/harness.c compat/linuxkpi/hosttest/fake_gc.c \
 		compat/linuxkpi/hosttest/fake_ports.c compat/linuxkpi/hosttest/fake_intel.c compat/linuxkpi/hosttest/fake_fwstore.c \
-		compat/linuxkpi/hosttest/format_report.c \
+		compat/linuxkpi/hosttest/format_report.c compat/linuxkpi/hosttest/fake_files.c compat/linuxkpi/hosttest/gem_paths.c \
 		"$3.kpi.o" "$3.drv.o" -o "$3"
 }
 

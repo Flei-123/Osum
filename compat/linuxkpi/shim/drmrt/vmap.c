@@ -13,6 +13,7 @@
 #include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <linux/io.h>
+#include <osum/cacheattr.h>
 #include <osum/osum_if.h>
 
 #define SHRINKER_MAX 16
@@ -34,7 +35,7 @@ static bool pages_contiguous(struct page **pages, unsigned int count)
 	return true;
 }
 
-static u64 cache_attr(pgprot_t prot)
+u64 lkpi_cache_attr(pgprot_t prot)
 {
 	unsigned long bits = pgprot_val(prot) & _PAGE_CACHE_MASK;
 
@@ -63,7 +64,7 @@ static void *map_frames(struct page **pages, unsigned int count, u64 attr)
 /* The mapping shows the pages themselves: what the CPU writes through it is what the device reads. */
 void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
 {
-	u64 attr = cache_attr(prot);
+	u64 attr = lkpi_cache_attr(prot);
 
 	if (!pages || !count)
 		return NULL;
@@ -87,7 +88,7 @@ void *vmap_pfn(unsigned long *pfns, unsigned int count, pgprot_t prot)
 		if (pfns[i] != pfns[0] + i)
 			return NULL;
 	}
-	if (cache_attr(prot) == OSUM_IOREMAP_WC)
+	if (lkpi_cache_attr(prot) == OSUM_IOREMAP_WC)
 		return (void __force *)ioremap_wc(PFN_PHYS(pfns[0]), size);
 	return (void __force *)ioremap(PFN_PHYS(pfns[0]), size);
 }
@@ -244,12 +245,6 @@ void flush_cache_range(struct vm_area_struct *vma, unsigned long start, unsigned
 	(void)vma;
 	(void)start;
 	(void)end;
-}
-
-int apply_to_page_range(struct mm_struct *mm, unsigned long address, unsigned long size, pte_fn_t fn, void *data)
-{
-	(void)mm; (void)address; (void)size; (void)fn; (void)data;
-	return -EOPNOTSUPP;
 }
 
 void zap_vma_ptes(struct vm_area_struct *vma, unsigned long address, unsigned long size)

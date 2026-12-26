@@ -23,7 +23,7 @@ D=$(mktemp -d); osum_tmp_guard "" "$D"; trap 'rm -rf "$D"; summary_guard' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-fin() { [ -z "${LOAD_KEEP:-}" ] || { mkdir -p "$LOAD_KEEP" && cp "$D"/*.klar "$D"/*.trace "$D"/r-*.txt "$LOAD_KEEP"/ 2>/dev/null; }; summary_emit "$pass" "$fail" 45; exit $?; }
+fin() { [ -z "${LOAD_KEEP:-}" ] || { mkdir -p "$LOAD_KEEP" && cp "$D"/*.klar "$D"/*.trace "$D"/r-*.txt "$LOAD_KEEP"/ 2>/dev/null; }; summary_emit "$pass" "$fail" 65; exit $?; }
 has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there" || ok "$3"; }
 SHIM=compat/linuxkpi/shim
@@ -56,6 +56,14 @@ has "$D/r-host.txt" "harness: exit ok open=0 freedenied=0" "host: every frame re
 # The registers are fake, so i915 warns about hardware that does not answer; a warning from the shim itself is a shim fault
 # (a modeset lock taken twice on the one stack spins forever).
 hasnot "$D/r-host.txt" "lkpi: WARNING drmrt/" "host: the shim complains about nothing"
+# A client's buffers on the same driver (hosttest/gem_paths.c): create, map scattered pages, share as a dma-buf, wait for it.
+timeout 60 "$D/harness" ok gem > "$D/r-gem.txt" 2>&1
+for t in served open create map scattered content cached write_combined export dmabuf_size dmabuf_ready dmabuf_map dmabuf_map_beyond_refused \
+    dmabuf_sync dmabuf_sync_without_direction_refused export_sync_file import_sync_file sync_file_flags_refused dmabuf_map_outlives_buffer \
+    descriptors_closed; do
+    has "$D/r-gem.txt" "harness: gem $t ok" "host: client buffers: $t"
+done
+has "$D/r-gem.txt" "harness: exit ok open=0 freedenied=0" "host: client buffers: every frame returned"
 timeout 60 "$D/harness" ok nochipset > "$D/r-nochipset.txt" 2>&1
 has "$D/r-nochipset.txt" "$NO_BRIDGE" "counter-proof: without the chipset window i915 finds no host bridge"
 timeout 60 "$D/harness" ok nogmch > "$D/r-nogmch.txt" 2>&1
