@@ -188,6 +188,7 @@ su tester /bin/cat /priv/nurroot.txt < /t/pw.txt
 su tester /bin/cat /priv/fueralle.txt < /t/pw.txt
 su tester /bin/cat /zu/tief/inhalt.txt < /t/pw.txt
 su tester /bin/cat /auf/tief/inhalt.txt < /t/pw.txt
+su tester /bin/cat /sys/kernel/mm/transparent_hugepage/enabled < /t/pw.txt
 mut stat
 echo ==END==
 SCRIPT
@@ -226,7 +227,7 @@ for p in $PROGS; do
         *)         SPEC="$SPEC /bin/$p=$TMPD/${p}.elf" ;;
     esac
 done
-DIRS="/bin/ /sbin/ /etc/ /run/ /proc/ /dev/ /t/ /w/@777:0:0
+DIRS="/bin/ /sbin/ /etc/ /run/ /proc/ /dev/ /sys/@000:0:0 /t/ /w/@777:0:0
       /home/@755:0:0 /home/tester/@700:1000:1000
       /zu/@700:0:0 /zu/tief/@755:0:0
       /auf/@755:0:0 /auf/tief/@755:0:0
@@ -391,6 +392,7 @@ is "TESTER KOMMT NICHT DURCH /zu -- obwohl /zu/tief 0o755 und die Datei 0o644 tr
 hasnot "$J" "DAS-IST-GEHEIM" "und cat bekommt den Inhalt auch nicht"
 has "$J" "DAS-IST-OFFEN" "durch /auf/tief dagegen schon -- derselbe Text, anderer Weg"
 hasnot "$J" "cat: /geheim/inhalt.txt" "und die EINE Ebene (/geheim, 0o700) hielt schon vor dieser Runde"
+has "$J" "madvise [never]" "a mounted file system is reachable although the directory under it has mode 000"
 w=$(muval "$J" walks)
 wd=$(muval "$J" walkdeny)
 if [ "${w:-0}" -gt 10 ]; then ok "the kernel checked $w paths for traverse permission"

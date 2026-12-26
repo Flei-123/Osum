@@ -12,6 +12,9 @@ export { import_fd, pull, unfinished, bind_slot, handle_of, release_slot, client
 const IOCTL_PRIME_FD_TO_HANDLE: u64 = 0xC00C642E
 const IOCTL_GEM_CLOSE: u64 = 0x40086409
 const IOCTL_TRANSFER_FROM_HOST: u64 = 0xC02C6446
+const IOCTL_DMABUF_SYNC: u64 = 0x40086200
+const SYNC_START_READ: u64 = 1
+const SYNC_END_READ: u64 = 5
 const BOX_DEPTH: u64 = 1
 const NO_HANDLE: u64 = 0
 const LOW32: u64 = 0xFFFFFFFF
@@ -78,9 +81,24 @@ fn copy_from_host(handle: u64, w: u64, h: u64, stride: u64) -> bool {
     return !errno.is_error(ioctl(IOCTL_TRANSFER_FROM_HOST))
 }
 
+fn sync_dmabuf(dmabuf: u64, flags: u64) -> bool {
+    ioc[0 as usize] = flags
+    return !errno.is_error(ulib.sys(wd_sysno.SYS_IOCTL, dmabuf, IOCTL_DMABUF_SYNC, (&ioc[0 as usize]) as u64))
+}
+
+// The GPU writes past the CPU caches: without this the mapping still shows lines of the frame before. The access to a
+// frame ends when the next one starts, because an uncovered window is painted from the same buffer again.
+fn begin_cpu_read(dmabuf: u64) -> bool {
+    sync_dmabuf(dmabuf, SYNC_END_READ)
+    return sync_dmabuf(dmabuf, SYNC_START_READ)
+}
+
 // After this the mapping of the slot's buffer shows the frame; that it is finished is wd_fence's part.
 fn pull(c: u64, slot: u64, w: u64, h: u64, stride: u64) -> bool {
-    return !host_copy || copy_from_host(handle_of(c, slot), w, h, stride)
+    if host_copy {
+        return copy_from_host(handle_of(c, slot), w, h, stride)
+    }
+    return begin_cpu_read(slot_dmabuf[slot_index(c, slot) as usize])
 }
 
 fn slot_index(c: u64, slot: u64) -> u64 {
