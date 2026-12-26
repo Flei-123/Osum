@@ -40,6 +40,10 @@ hits=$(grep -nE 'wmbase\.damage\(' kernel/ui/wm/wmcursor.fi)
 hits=$(grep -rnE 'style_set_(bg|fg)\(style\.style_new\(\), 0\)' --include=*.fi kernel lib)
 [ -z "$hits" ] && ok "no style takes the literal colour 0 for 'nothing'" || bad "literal colour 0 in a style: $hits"
 
+count=$(sed -nE 's/^const M_COUNT: u64 = ([0-9]+)$/\1/p' kernel/user/uitheme/thtokens.fi)
+hits=$(grep -hE '^static mut (met|prb_met): ' kernel/user/uitheme/thtokens.fi kernel/user/uitheme/thprobe.fi | grep -vF "[u64; $count]")
+[ -n "$count" ] && [ -z "$hits" ] && ok "every copy of the theme metrics holds all $count" || bad "metric array not sized M_COUNT=$count: $hits"
+
 
 # The folder the machine navigates to and photographs: the test image has no home folders of its own.
 mkdir -p "$OUT/home"
