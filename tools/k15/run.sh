@@ -155,7 +155,7 @@ num "seam lines in the kernel (no comments/blank) -- as little kernel as possibl
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
     && ok "the directory tree for the file manager is built ($(head -1 "$TMPD/baum.log"))" \
     || bad "tools/k15/tree.py failed"
-ARGS=(build "$TMPD/disk.img" 20480 --inodes=512 /lib/
+ARGS=(build "$TMPD/disk.img" 32768 --inodes=512 /lib/
       "/lib/mono.ttf=$MONO" "/lib/sans.ttf=$SANS"
       "/lib/bold.ttf=assets/osum-sans-bold.ttf" /bin/)
 for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/${p}0.elf"); done
