@@ -57,6 +57,8 @@ runvm() { # <name> <wayd program>
 }
 # value <run> <frame> <field>; -1 when the line is missing.
 value() { local v; v=$(grep -a "^wlfence: $2 done=1 " "$D/$1.klar" | tail -1 | grep -o "$3=[0-9]*" | cut -d= -f2); echo "${v:--1}"; }
+# A wait inside a request costs the other client the whole 60 ms fence; without one it is about 5 ms, up to 31 on a loaded host.
+STALL_MS=45
 between() { # <text> <value> <low> <high>
     [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] && ok "$1 ($2 ms)" || bad "$1: $2 ms, want $3..$4"
 }
@@ -75,10 +77,10 @@ grep -qa "EXCEPTION" "$D/new.klar" && bad "kernel exception" || ok "no kernel ex
 between "a finished frame is shown at once" "$(value new ready frame_ms)" 0 50
 [ "$(value new late rendered)" = 1 ] && ok "an unfinished frame is not shown before its fence" || bad "an unfinished frame was shown: $(grep -a '^wlfence: late' "$D/new.klar")"
 between "and right after it" "$(value new late frame_ms)" 50 98
-between "another client goes on meanwhile" "$(value new late other_ms)" 0 30
+between "another client goes on meanwhile" "$(value new late other_ms)" 0 $STALL_MS
 between "the next finished frame is shown at once" "$(value new again frame_ms)" 0 50
 between "a fence that never comes holds the window for a tenth of a second" "$(value new hung frame_ms)" 90 250
-between "another client goes on next to a hung frame" "$(value new hung other_ms)" 0 30
+between "another client goes on next to a hung frame" "$(value new hung other_ms)" 0 $STALL_MS
 
 if mutant nowait wayd/wd_fence.fi 's/^    if unfinished == NONE {/    if true {/'; then
     runvm nowait "$D/nowait/bin/wayd.elf"
@@ -87,6 +89,6 @@ else bad "mutant 'never waits' does not build"; fi
 if mutant blocking wayd/wd_gem.fi 's/(&poll_entry\[0 as usize\]) as u64, 1, 0)/(\&poll_entry[0 as usize]) as u64, 1, 100)/'; then
     runvm blocking "$D/blocking/bin/wayd.elf"
     slow=$(value blocking late other_ms)
-    [ "$slow" -gt 30 ] && ok "counter-proof: a wait inside the request stops the other client ($slow ms)" || bad "mutant 'blocking wait': the other client waited $slow ms"
+    [ "$slow" -gt $STALL_MS ] && ok "counter-proof: a wait inside the request stops the other client ($slow ms)" || bad "mutant 'blocking wait': the other client waited $slow ms"
 else bad "mutant 'blocking wait' does not build"; fi
 fin
