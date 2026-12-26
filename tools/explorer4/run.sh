@@ -130,6 +130,11 @@ warte 2
 foto 20-folder-menu
 klickauf emenue7
 warteauf explorer: viewsize 2 || 60
+warte 2
+# the folder is empty: up to the home folder, only a row that is there has a height
+marke explorer: rows
+taste backspace
+warteneu explorer: rows || 60
 warte 3
 foto 21-large
 DREH

@@ -15,16 +15,10 @@ for scale in 1 2; do
     python3 -I tools/tabstrip/inactive.py "$TMPD/live$scale" | tee "$TMPD/live$scale.txt"
     live_fail=$((live_fail + $(grep -c '^  FAIL' "$TMPD/live$scale.txt")))
 done
-echo "== counter-proof: explorer built with the old plus glyph colour =="
+echo "== counter-proof: explorer built without the plus glyph =="
 cp -a kernel/user "$TMPD/mut"
-python3 - "$TMPD/mut/fuiscene/fsdraw.fi" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = "col = theme_rgb(uitheme.C_TITLEBAR_OFF_TEXT)"
-assert old in s
-open(p, "w", encoding="utf-8").write(s.replace(old, "col = (*t).text_on_accent"))
-PY
+sed -i '/^\.add {/s/ }$/ display: none; }/' "$TMPD/mut/fuiscene/page/glass.fss"
+if cmp -s kernel/user/fuiscene/page/glass.fss "$TMPD/mut/fuiscene/page/glass.fss"; then echo "  FAIL  the mutation did not apply"; exit 1; fi
 . tools/lib/firnenv.sh
 "$FIRNC" -c "$TMPD/mut/explorer.fi" -o "$TMPD/explorer.o" > "$TMPD/mut.log" 2>&1 || { tail -20 "$TMPD/mut.log"; exit 1; }
 CRT=""
@@ -38,5 +32,5 @@ python3 -I tools/tabstrip/inactive.py "$TMPD/old" | tee "$TMPD/old.txt"
 old_fail=$(grep -c '^  FAIL' "$TMPD/old.txt")
 echo "== result =="
 [ "$live_fail" -eq 0 ] && echo "  OK    the plus button is visible on an inactive strip at scale 1 and 2" || echo "  FAIL  the plus button is not visible ($live_fail failed)"
-[ "$old_fail" -ge 1 ] && echo "  OK    with the old glyph colour the check fails: it measures something" || echo "  FAIL  the old glyph colour passed the check"
+[ "$old_fail" -ge 1 ] && echo "  OK    without the glyph the check fails: it measures something" || echo "  FAIL  a strip without the glyph passed the check"
 [ "$live_fail" -eq 0 ] && [ "$old_fail" -ge 1 ]
