@@ -5,9 +5,10 @@ import sys
 
 from PIL import Image
 
-BACK, ADDRESS = 4, 10
+BACK, SEARCH = 4, 29
 CORNER = 4        # inside a button box, beside its glyph
-FIELD_INSET = 3   # inside the field, above its text
+BESIDE_SEARCH = 60   # left of the search field: the bare end of the address bar, which is as high
+FIELD_INSET = 3      # inside the field, above its text
 GAP = 4           # from the element to the bare window beside it
 FLAT = 8          # glass under a button differs a little from the glass beside it
 FILLED = 8
@@ -39,16 +40,16 @@ def main():
         ("first navigation row is a place, not a heading", rows[:1] == "p"),
     ]
     box = rects(serial)
-    if BACK in box and ADDRESS in box:
+    if BACK in box and SEARCH in box:
         img = Image.open(out + "/01-explorer.ppm").convert("RGB")
         ox, oy = origin(serial)
         x, y, w, h = box[BACK]
         inside = img.getpixel((ox + x + CORNER, oy + y + h // 2))
         beside = img.getpixel((ox + x - GAP, oy + y + h // 2))
         checks.append(("back button has no box at rest", distance(inside, beside) <= FLAT))
-        x, y, w, h = box[ADDRESS]
-        middle = ox + x + w // 2
-        filled = distance(img.getpixel((middle, oy + y + FIELD_INSET)), img.getpixel((middle, oy + y - GAP)))
+        x, y, w, h = box[SEARCH]
+        at = ox + x - BESIDE_SEARCH
+        filled = distance(img.getpixel((at, oy + y + FIELD_INSET)), img.getpixel((at, oy + y - GAP)))
         checks.append(("address bar is a filled field", filled >= FILLED))
     else:
         checks.append(("the header names its elements", False))

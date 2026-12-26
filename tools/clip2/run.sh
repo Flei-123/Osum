@@ -87,8 +87,9 @@ warte 5
 foto 23-in-bilder
 DREH
 
+# /data is passed explicitly: a plain launch opens the start page, which has no table to drag in
 bash tools/design/capture.sh "$OUT/lauf" res="$RES" \
-    extra='nostart wigapp=/bin/explorer' uitrace=yes vorherbild=ja drehbuch="$OUT/dreh.txt" \
+    extra='nostart wigapp=/bin/explorer,/data' uitrace=yes vorherbild=ja drehbuch="$OUT/dreh.txt" \
     > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
 if [ ! -s "$S" ]; then
@@ -191,7 +192,7 @@ else
             ok "negative test: the build without drop_an goes through"
             cp "$OUT/dreh.txt" "$GEG/dreh.txt"
             bash "$GBAUM/tools/design/capture.sh" "$GEG/lauf" res="$RES" \
-                extra='nostart wigapp=/bin/explorer' uitrace=yes \
+                extra='nostart wigapp=/bin/explorer,/data' uitrace=yes \
                 drehbuch="$GEG/dreh.txt" > "$GEG/lauf.log" 2>&1
             GS="$GEG/lauf/serial.txt"
             if [ ! -s "$GS" ]; then

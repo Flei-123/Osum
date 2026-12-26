@@ -30,18 +30,7 @@ printf 'explorer|Reference row|/bin/true\n' > "$TMPD/ctxmenu_ref.conf"
 export EH_ETC_EXTRA="/etc/ctxmenu.conf=$TMPD/ctxmenu.conf@0644"
 
 cat > "$TMPD/dreh.txt" <<'EOT'
-warteauf 'launcher: ready' || 120
-warte 4
-taste meta_l
-warte 5
-tippe terminal
-warte 3
-taste ret
-warte 12
-warte 1
-tippe explorer /data &
-taste ret
-warteauf explorer: ready || 90
+warteauf explorer: ready || 240
 warte 6
 klickauf ftabzeile0
 warte 2
@@ -72,8 +61,8 @@ EOT
 
 run_tree() { # <tree> <out> [nomanifest]
     ( cd "$1" && if [ "${3:-}" = nomanifest ]; then export EH_ETC_EXTRA="/etc/ctxmenu.conf=$TMPD/ctxmenu_ref.conf@0644"; fi
-      DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" accel=kvm progs="$PROGS" \
-        drehbuch="$TMPD/dreh.txt" > "$2/o.log" 2>&1 )
+      DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" accel=kvm progs="$PROGS" tafel=nein \
+        extra="nostart wigapp=/bin/explorer,/data" drehbuch="$TMPD/dreh.txt" > "$2/o.log" 2>&1 )
 }
 diffpix() { # <a.ppm> <b.ppm> <x> <y> <w> <h> [<bx> <by>]  (b read at its own origin when given)
     python3 -I - "$@" <<'PY'
