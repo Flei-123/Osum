@@ -84,6 +84,9 @@ int lkpi_module_init(u64 state)
 	rc = lkpi_probe_or_teardown(lkpi_module_exit, state);
 	if (rc)
 		return rc;
+#ifdef LKPI_DRIVER_HOOKS
+	lkpi_driver_hooks_set(&lkpi_driver_hooks);
+#endif
 	/* A driver without a display (or without a usable mode) still serves its other functions. One that took the boot
 	 * display over has to show a picture: else the load fails, and the kernel locks the package and restarts. */
 	rc = lkpi_kms_client_attach();
@@ -92,9 +95,6 @@ int lkpi_module_init(u64 state)
 		lkpi_module_exit(state);
 		return rc;
 	}
-#ifdef LKPI_DRIVER_HOOKS
-	lkpi_driver_hooks_set(&lkpi_driver_hooks);
-#endif
 	(void)lkpi_drm_files_attach();
 	/* This module has no periodic tick: work that waited for a lock finishes now. */
 	lkpi_flows_drain();
@@ -105,6 +105,7 @@ void lkpi_module_exit(u64 state)
 {
 	(void)state;
 	lkpi_drm_files_detach();
+	lkpi_kms_cursor_detach();
 	lkpi_driver_hooks_set(NULL);
 	LKPI_DRIVER_EXIT();
 	lkpi_flows_drain();

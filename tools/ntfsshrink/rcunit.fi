@@ -5,6 +5,7 @@ import ntfsshrink.codes
 import ntfsshrink.vol
 import ntfsshrink.balloc
 import ntfsshrink.mpatch
+import ntfsshrink.msplit
 import ntfsshrink.rjournal
 import libc.octets
 
@@ -159,6 +160,35 @@ fn patch_cmd(start: u64) -> u64 {
     return code
 }
 
+// One attribute at 56 with its run list at 96, followed by a second attribute of `behind` patterned bytes.
+fn split_cmd(start: u64) -> u64 {
+    let alen: u64 = arg(start, 4)
+    let behind: u64 = arg(start, 9)
+    let r: u64 = (&rec[0 as usize]) as u64
+    let rp: u64 = r + 96
+    let re: u64 = rp + alen
+    bytes.zero(r, 1024)
+    hex_to(rt.arg_ptr(start, 3), rp, 512)
+    bytes.put16(r + 20, 56)
+    bytes.put32(r + 24, 96 + alen + behind)
+    bytes.put32(r + 60, 40 + alen)
+    var i: u64 = 0
+    while i < behind {
+        bytes.st8(re + i, 1 + i % 251)
+        i = i + 1
+    }
+    var c: msplit.Cut = msplit.Cut { head: arg(start, 6), len: arg(start, 7), dst: arg(start, 8) }
+    var p: mpatch.Patch = mpatch.patch_new()
+    let code: u64 = msplit.build(r, arg(start, 10), rp, re, arg(start, 5), &c, &p)
+    if code == 0 {
+        mpatch.apply(r, &p)
+        mpatch.apply(r, &p)
+    }
+    put("rec=")
+    hexdump(r, 1024)
+    return code
+}
+
 fn alloc_cmd(start: u64, m: u8) -> u64 {
     var v: vol.Vol = mkvol(arg(start, 4), arg(start, 5))
     let rp: u64 = (&rlb[0 as usize]) as u64
@@ -205,6 +235,8 @@ fn main(start: u64) -> i32 {
         code = patch_cmd(start)
     } else if m == 106 as u8 {
         code = journal_cmd(start)
+    } else if m == 120 as u8 {
+        code = split_cmd(start)
     } else {
         code = alloc_cmd(start, m)
     }

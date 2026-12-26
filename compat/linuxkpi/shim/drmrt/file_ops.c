@@ -200,6 +200,11 @@ void lkpi_driver_hooks_set(const struct lkpi_driver_hooks *driver_hooks)
 	hooks = driver_hooks ? driver_hooks : &no_hooks;
 }
 
+const struct lkpi_driver_hooks *lkpi_driver_hooks_get(void)
+{
+	return hooks;
+}
+
 static long report_load(struct osum_gpu_load *load)
 {
 	if (!hooks->gpu_load || !served)

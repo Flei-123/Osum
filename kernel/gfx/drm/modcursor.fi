@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The hardware pointer of a display driver module (compat/linuxkpi/shim/drmrt/kms_cursor.c): a 64x64 ARGB image the kernel draws
+// into and a C function that moves the plane. Everything here runs under the plane lock of ui/wm/wmplane.fi.
+profile kernel
+
+import arch.arch
+import lib.ccells
+
+export { attach, detach, usable, active, image, shape_key, set_shape_key, show, hide }
+
+const CELL_OWNER: u64 = 0x4355525352
+
+static mut pixels: u64 = 0
+static mut place: u64 = 0
+static mut lit: bool = false
+static mut key: u64 = 0
+
+fn attach(image_va: u64, place_code: u64) -> bool {
+    if place != 0 || image_va == 0 {
+        return false
+    }
+    let cell: u64 = ccells.from_c_for(CELL_OWNER, place_code)
+    if cell == 0 {
+        return false
+    }
+    pixels = image_va
+    lit = false
+    key = 0
+    place = cell
+    return true
+}
+
+fn detach() {
+    place = 0
+    pixels = 0
+    lit = false
+    ccells.release(CELL_OWNER)
+}
+
+fn usable() -> bool {
+    return place != 0
+}
+
+fn active() -> bool {
+    return lit
+}
+
+fn image() -> u64 {
+    return pixels
+}
+
+fn shape_key() -> u64 {
+    return key
+}
+
+fn set_shape_key(k: u64) {
+    // The image is write-combined: it has to be in memory before the plane is moved.
+    arch.barrier_write()
+    key = k
+}
+
+fn call(x: u64, y: u64, visible: u64) {
+    let run: fn(u64, u64, u64) = place as fn(u64, u64, u64)
+    run(x, y, visible)
+}
+
+// x and y are the left upper corner of the image; it may lie outside the screen (two's complement).
+fn show(x: u64, y: u64) {
+    call(x, y, 1)
+    lit = true
+}
+
+fn hide() {
+    if lit {
+        call(0, 0, 0)
+        lit = false
+    }
+}

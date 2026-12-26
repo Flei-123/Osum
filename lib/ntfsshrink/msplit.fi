@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import disks.bytes
+import ntfsshrink.codes
+import ntfsshrink.runs
+import ntfsshrink.mpatch
+import libc.octets
+
+export { Cut, build }
+
+const REC_USED: u64 = 24
+const ATTR_LEN: u64 = 4
+
+// Part [head, head+len) of a run goes to dst; the clusters before and after it stay where they are.
+struct Cut {
+    head: u64,
+    len: u64,
+    dst: u64
+}
+
+// A run list from run k on, split into the pieces the new list is made of.
+struct Tail {
+    start: u64,
+    base: u64,
+    lcn: u64,
+    len: u64,
+    mid: u64,
+    mid_len: u64,
+    has_next: bool,
+    next_lcn: u64,
+    next_len: u64,
+    rest: u64,
+    rest_len: u64
+}
+
+fn len_bytes(len: u64) -> u64 {
+    var n: u64 = 1
+    while n < 8 && len >= 1 << (n * 8 - 1) {
+        n = n + 1
+    }
+    return n
+}
+
+fn run_size(len: u64, lcn: u64, base: u64) -> u64 {
+    return 1 + len_bytes(len) + mpatch.delta_len(lcn, base)
+}
+
+fn put_run(dst: u64, len: u64, lcn: u64, base: u64) -> u64 {
+    let lb: u64 = len_bytes(len)
+    let ob: u64 = mpatch.delta_len(lcn, base)
+    bytes.st8(dst, lb | (ob << 4))
+    var i: u64 = 0
+    while i < lb {
+        bytes.st8(dst + 1 + i, (len >> (i * 8)) & 255)
+        i = i + 1
+    }
+    mpatch.put_delta(dst + 1 + lb, lcn, base, ob)
+    return 1 + lb + ob
+}
+
+fn tail_at(rp: u64, re: u64, k: u64, t: *mut Tail) -> u64 {
+    var it: runs.RunIt = runs.it_new()
+    runs.it_init(&it, rp, re)
+    var idx: u64 = 0
+    while idx <= k {
+        (*t).start = it.p
+        (*t).base = it.acc
+        if !runs.next(&it) {
+            return codes.E_CORRUPT
+        }
+        idx = idx + 1
+    }
+    if it.sparse != 0 {
+        return codes.E_UNMOVABLE
+    }
+    (*t).lcn = it.lcn
+    (*t).len = it.len
+    (*t).mid = it.p
+    (*t).rest = it.p
+    var mid_end: u64 = it.p
+    while runs.next(&it) {
+        if it.sparse == 0 && !(*t).has_next {
+            (*t).has_next = true
+            (*t).next_lcn = it.lcn
+            (*t).next_len = it.len
+            (*t).rest = it.p
+        }
+        if !(*t).has_next {
+            mid_end = it.p
+        }
+    }
+    if it.bad != 0 || it.p >= re || octets.ld8(it.p, 0) != 0 {
+        return codes.E_CORRUPT
+    }
+    if !(*t).has_next {
+        (*t).rest = mid_end
+    }
+    (*t).mid_len = mid_end - (*t).mid
+    (*t).rest_len = it.p + 1 - (*t).rest
+    return codes.E_OK
+}
+
+fn new_size(t: *mut Tail, c: *mut Cut) -> u64 {
+    var n: u64 = (*t).mid_len + (*t).rest_len
+    var base: u64 = (*t).base
+    if (*c).head != 0 {
+        n = n + run_size((*c).head, (*t).lcn, base)
+        base = (*t).lcn
+    }
+    n = n + run_size((*c).len, (*c).dst, base)
+    base = (*c).dst
+    let done: u64 = (*c).head + (*c).len
+    if done < (*t).len {
+        n = n + run_size((*t).len - done, (*t).lcn + done, base)
+        base = (*t).lcn + done
+    }
+    if (*t).has_next {
+        n = n + run_size((*t).next_len, (*t).next_lcn, base)
+    }
+    return n
+}
+
+fn put_list(d: u64, t: *mut Tail, c: *mut Cut) -> u64 {
+    var w: u64 = d
+    var base: u64 = (*t).base
+    if (*c).head != 0 {
+        w = w + put_run(w, (*c).head, (*t).lcn, base)
+        base = (*t).lcn
+    }
+    w = w + put_run(w, (*c).len, (*c).dst, base)
+    base = (*c).dst
+    let done: u64 = (*c).head + (*c).len
+    if done < (*t).len {
+        w = w + put_run(w, (*t).len - done, (*t).lcn + done, base)
+        base = (*t).lcn + done
+    }
+    bytes.copy(w, (*t).mid, (*t).mid_len)
+    w = w + (*t).mid_len
+    if (*t).has_next {
+        w = w + put_run(w, (*t).next_len, (*t).next_lcn, base)
+    }
+    bytes.copy(w, (*t).rest, (*t).rest_len)
+    return w + (*t).rest_len
+}
+
+fn attr_ending(rec_p: u64, used: u64, re: u64) -> u64 {
+    var a: u64 = rec_p + octets.le16(rec_p + 20)
+    while a + 16 <= rec_p + used {
+        let alen: u64 = octets.le32(a + ATTR_LEN)
+        if alen < 16 || (alen & 7) != 0 {
+            return 0
+        }
+        if a + alen == re {
+            return a
+        }
+        a = a + alen
+    }
+    return 0
+}
+
+// The list may need more room than its attribute has: then the attribute grows and everything behind it in the record
+// moves up. All of it is one patch, so a power cut in between is repaired by applying the same patch again.
+fn build(rec_p: u64, rec_size: u64, rp: u64, re: u64, k: u64, c: *mut Cut, out: *mut mpatch.Patch) -> u64 {
+    var t: Tail = Tail { start: 0, base: 0, lcn: 0, len: 0, mid: 0, mid_len: 0, has_next: false, next_lcn: 0,
+        next_len: 0, rest: 0, rest_len: 0 }
+    let r: u64 = tail_at(rp, re, k, &t)
+    if r != codes.E_OK {
+        return r
+    }
+    if (*c).len == 0 || (*c).dst == 0 || (*c).head + (*c).len > t.len || (*c).dst + (*c).len >= runs.LCN_LIMIT {
+        return codes.E_UNMOVABLE
+    }
+    let size: u64 = new_size(&t, c)
+    let room: u64 = re - t.start
+    let grow: u64 = if size > room { (size - room + 7) / 8 * 8 } else { 0 }
+    let used: u64 = octets.le32(rec_p + REC_USED)
+    let behind: u64 = if grow != 0 { rec_p + used - re } else { 0 }
+    let win: u64 = if grow != 0 { room + grow + behind } else { t.rest + t.rest_len - t.start }
+    let len: u64 = if size > win { size } else { win }
+    if len > mpatch.PATCH_MAX || used + grow > rec_size {
+        return codes.E_COMPLEX
+    }
+    let d: u64 = (&(*out).data[0]) as u64
+    bytes.zero(d, mpatch.PATCH_MAX)
+    put_list(d, &t, c)
+    (*out).off = t.start - rec_p
+    (*out).len = len
+    (*out).used = 0
+    if grow != 0 {
+        let a: u64 = attr_ending(rec_p, used, re)
+        if a == 0 {
+            return codes.E_CORRUPT
+        }
+        bytes.copy(d + room + grow, re, behind)
+        (*out).used = used + grow
+        (*out).alen_at = a + ATTR_LEN - rec_p
+        (*out).alen = octets.le32(a + ATTR_LEN) + grow
+    }
+    return codes.E_OK
+}

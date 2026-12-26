@@ -28,5 +28,7 @@ phase_gpu() {
     frames2=$(safe_cat /proc/gpu | $BB awk '$1 == "gpu0.frames" { print $2 }')
     kv gpu_frames_start "$frames1"
     kv gpu_frames_delta_5s "$(( ${frames2:-0} - ${frames1:-0} ))"
+    # 0 with a loaded i915 means that the CPU paints the pointer into the picture.
+    kv gpu_hw_cursor "$(safe_cat /proc/gpu | $BB awk '$1 == "gpu0.hw_cursor" { print $2 }')"
     kv gpu_name "$(safe_cat /proc/gpu | $BB awk '$1 == "gpu0.name" { print $2 }')"
 }

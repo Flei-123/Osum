@@ -392,6 +392,18 @@ u64 k_panel_detach(void)
 	return 1;
 }
 
+u64 k_cursor_attach(u64 pixels, u64 place)
+{
+	(void)pixels;
+	(void)place;
+	return 0;
+}
+
+u64 k_cursor_detach(void)
+{
+	return 0;
+}
+
 /* No native display driver on the host: every claim succeeds. */
 u64 k_display_claim(u64 state, const char *driver)
 {

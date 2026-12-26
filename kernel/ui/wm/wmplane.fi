@@ -8,19 +8,23 @@ import gfx.fb
 import drv.gpu.vgpu.vgpu
 import drv.gpu.vmsvga.vmsvga
 import drv.gpu.intel.igcursor
+import gfx.drm.modcursor
 import drv.hid.ps2m
 import drv.hid.ptrstat
 import sync.irqlock
 import cursor
 import ui.wm.wmcurimg
 
-export { usable, shown, show, move, hide, follow }
+export { usable, shown, show, move, hide, follow, attach_module, detach_module }
 
 // Desktop loop, pointer task and touch input write the plane from different cores; irqs stay off while it is held.
 static mut plane_lock: u64 = 0
 
 static mut at_x: u64 = 0
 static mut at_y: u64 = 0
+// Hot spot of the shape a driver module's plane shows.
+static mut hot_x: u64 = 0
+static mut hot_y: u64 = 0
 
 fn enter() -> u64 {
     return irqlock.enter_word((&plane_lock) as u64)
@@ -30,11 +34,28 @@ fn leave(flags: u64) {
     irqlock.leave_word((&plane_lock) as u64, flags)
 }
 
+// The plane of a display driver module comes and goes with the module.
+fn attach_module(image: u64, place: u64) -> bool {
+    let flags: u64 = enter()
+    let ok: bool = modcursor.attach(image, place)
+    leave(flags)
+    return ok
+}
+
+fn detach_module() {
+    let flags: u64 = enter()
+    modcursor.detach()
+    leave(flags)
+}
+
 fn usable(state: u64) -> bool {
-    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state) || igcursor.usable()
+    return modcursor.usable() || vgpu.cursor_usable(state) || vmsvga.cursor_ready(state) || igcursor.usable()
 }
 
 fn shown(state: u64) -> bool {
+    if modcursor.usable() {
+        return modcursor.active()
+    }
     if vgpu.cursor_usable(state) {
         return vgpu.cursor_an(state)
     }
@@ -44,16 +65,33 @@ fn shown(state: u64) -> bool {
     return igcursor.active()
 }
 
+fn shape_key(form: u64, g: u64, rq: u64) -> u64 {
+    return (form + 1) | (g << 8) | (rq << 16)
+}
+
+fn show_module(form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64) {
+    let key: u64 = shape_key(form, g, rq)
+    if modcursor.shape_key() != key {
+        wmcurimg.fill_argb64(modcursor.image(), form, g, rq)
+        modcursor.set_shape_key(key)
+    }
+    hot_x = cursor.rot_hot_x(g, rq, hx, hy)
+    hot_y = cursor.rot_hot_y(g, rq, hx, hy)
+    modcursor.show(x -% hot_x, y -% hot_y)
+}
+
 // false: the plane gave up, the caller has to paint the software pointer.
 fn show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64) -> bool {
     let flags: u64 = enter()
     var ok: bool = true
-    if vgpu.cursor_usable(state) {
+    if modcursor.usable() {
+        show_module(form, g, x, y, hx, hy, rq)
+    } else if vgpu.cursor_usable(state) {
         let _a: bool = vgpu.cursor_displayed(state, form, g, x, y, hx, hy, rq)
     } else if vmsvga.cursor_ready(state) {
         let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
     } else if igcursor.usable() {
-        let key: u64 = (form + 1) | (g << 8) | (rq << 16)
+        let key: u64 = shape_key(form, g, rq)
         if igcursor.shape_key() != key {
             wmcurimg.fill_argb64(igcursor.buf_va(), form, g, rq)
             igcursor.set_shape_key(key)
@@ -77,7 +115,9 @@ fn move_locked(state: u64, pp: u64) -> bool {
     let x: u64 = pp >> 32
     let y: u64 = pp & 0xFFFFFFFF
     var ok: bool = true
-    if vgpu.cursor_usable(state) {
+    if modcursor.usable() {
+        modcursor.show(x -% hot_x, y -% hot_y)
+    } else if vgpu.cursor_usable(state) {
         let _a: bool = vgpu.cursor_bewegen(state, x, y)
     } else if vmsvga.cursor_ready(state) {
         let _b: bool = vmsvga.cursor_bewegen(state, x, y)
@@ -105,7 +145,9 @@ fn move(state: u64) -> bool {
 
 fn hide(state: u64) {
     let flags: u64 = enter()
-    if vgpu.cursor_usable(state) {
+    if modcursor.usable() {
+        modcursor.hide()
+    } else if vgpu.cursor_usable(state) {
         let _a: bool = vgpu.cursor_aus(state)
     } else if vmsvga.cursor_ready(state) {
         let _b: bool = vmsvga.cursor_aus(state)

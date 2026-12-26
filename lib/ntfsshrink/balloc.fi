@@ -4,7 +4,7 @@ import ntfsshrink.codes
 import ntfsshrink.vol
 import libc.octets
 
-export { find_free, set_range, count_set, range_is, SECTOR_BITS }
+export { find_free, find_hole, set_range, count_set, range_is, SECTOR_BITS }
 
 const SECTOR_BITS: u64 = 4096
 const NO_SECTOR: u64 = 18446744073709551615
@@ -32,6 +32,18 @@ fn load(v: *mut vol.Vol, rp: u64, re: u64, sec: u64, cur: *mut u64, buf: u64) ->
 }
 
 fn find_free(v: *mut vol.Vol, rp: u64, re: u64, limit: u64, len: u64, hint: u64, buf: u64, out: *mut u64) -> u64 {
+    var got: u64 = 0
+    let r: u64 = find_hole(v, rp, re, limit, len, hint, buf, out, &got)
+    if r == codes.E_OK && got < len {
+        return codes.E_NO_SPACE
+    }
+    return r
+}
+
+// The first hole of len clusters below limit, or the largest one if none is that long; got tells which (0 = full).
+fn find_hole(v: *mut vol.Vol, rp: u64, re: u64, limit: u64, len: u64, hint: u64, buf: u64, out: *mut u64,
+    got: *mut u64) -> u64 {
+    *got = 0
     if len == 0 || limit > (*v).clusters || hint > limit || len > limit {
         return codes.E_RANGE
     }
@@ -56,8 +68,12 @@ fn find_free(v: *mut vol.Vol, rp: u64, re: u64, limit: u64, len: u64, hint: u64,
             }
             run = run + 8
             n = n + 8
-            if run >= len {
+            if run > *got {
                 *out = start
+                *got = run
+            }
+            if run >= len {
+                *got = len
                 return codes.E_OK
             }
             continue
@@ -69,8 +85,11 @@ fn find_free(v: *mut vol.Vol, rp: u64, re: u64, limit: u64, len: u64, hint: u64,
                     start = n + b
                 }
                 run = run + 1
-                if run >= len {
+                if run > *got {
                     *out = start
+                    *got = run
+                }
+                if run >= len {
                     return codes.E_OK
                 }
             } else {
@@ -80,7 +99,7 @@ fn find_free(v: *mut vol.Vol, rp: u64, re: u64, limit: u64, len: u64, hint: u64,
         }
         n = n + 8
     }
-    return codes.E_NO_SPACE
+    return codes.E_OK
 }
 
 fn set_range(v: *mut vol.Vol, rp: u64, re: u64, from: u64, len: u64, on: bool, buf: u64) -> u64 {

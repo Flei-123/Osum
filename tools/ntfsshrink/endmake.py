@@ -9,6 +9,10 @@ VARIANTS = {
     "tail64k": dict(cs=65536, filler=30, small=12, holes=0, big=700000),
     "frag4k": dict(cs=4096, filler=30, small=24, holes=24, big=700000),
     "inst4k": dict(cs=4096, filler=90, filler2=62, small=30, holes=0, big=700000),
+    # No hole below the new end takes split.bin, and the pieces need more room than its attribute has.
+    "split4k": dict(cs=4096, filler=18, small=6, holes=0, big=200000, pieces=130, split=6000000),
+    # The new end cuts through split.bin.
+    "strad4k": dict(cs=4096, filler=18, small=6, holes=0, big=200000, pieces=130, split=9000000),
     "fuzz4k": dict(cs=4096, filler=16, small=6, holes=8, big=200000),
 }
 
@@ -54,9 +58,15 @@ def main():
         for i in range(2, n + 1, 2):
             put("p%d.dat" % i, rnd.randbytes(600))
         put("frag.bin", rnd.randbytes(n * 40000))
+    for i in range(cfg.get("pieces", 0)):
+        put("q%d.dat" % i, rnd.randbytes(100000), final=i < 12)
     put("filler.bin", b"x", final=False)
     if cfg.get("filler2"):
         put("filler2.bin", b"x", final=False)
+    if cfg.get("pieces"):
+        put("split.bin", rnd.randbytes(cfg["split"]))
+    for i in range(1, cfg.get("pieces", 0), 2):
+        put("q%d.dat" % i, rnd.randbytes(600), final=i < 12)
     print("ok")
 
 
