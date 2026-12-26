@@ -34,6 +34,8 @@ import ui.wm.wmghost
 import ui.wm.wmglass
 import ui.wm.wmicon
 import ui.wm.wmlayout
+import ui.wm.wmpanes
+import libc.numeric
 import ui.wm.wmmag
 import ui.wmplug
 import ui.wm.wmpresent
@@ -984,6 +986,48 @@ fn flush_many(state: u64, rs: u64, n: u64) {
     beam.note(state, us_sum, okt_sum)
 }
 
+// A blur whose cache is stale must be recomputed from a fully repainted backdrop: widens `box` (x0, y0, x1, y1)
+// to every such region (pane or whole window) of window `wi` that it touches. True when the box grew.
+fn grow_to_blurs(state: u64, wi: u64, box: u64) -> bool {
+    var grew: bool = false
+    var k: u64 = 0
+    while k < wmpanes.PANE_MAX {
+        if wmpanes.region_on(state, wi, k) && !wmblur.blur_hit_ok(state, wi, k) {
+            if grow_to_region(state, wi, k, box) {
+                grew = true
+            }
+        }
+        k = k + 1
+    }
+    return grew
+}
+
+fn grow_to_region(state: u64, wi: u64, k: u64, box: u64) -> bool {
+    let sw: i64 = wmlayout.gs(state, wmlayout.S_SW) as i64
+    let sh: i64 = wmlayout.gs(state, wmlayout.S_SH) as i64
+    let rx: i64 = wmpanes.region_x(state, wi, k)
+    let ry: i64 = wmpanes.region_y(state, wi, k)
+    let x0: u64 = numeric.imax(rx, 0) as u64
+    let y0: u64 = numeric.imax(ry, 0) as u64
+    let x1: u64 = numeric.imin(rx + wmpanes.region_w(state, wi, k, wmbase.outer_w(state, wi)) as i64, sw) as u64
+    let y1: u64 = numeric.imin(ry + wmpanes.region_h(state, wi, k, wmbase.outer_h(state, wi)) as i64, sh) as u64
+    let bx0: u64 = __mmio_read64(box as *mut u64)
+    let by0: u64 = __mmio_read64((box + 8) as *mut u64)
+    let bx1: u64 = __mmio_read64((box + 16) as *mut u64)
+    let by1: u64 = __mmio_read64((box + 24) as *mut u64)
+    if x1 <= bx0 || x0 >= bx1 || y1 <= by0 || y0 >= by1 {
+        return false
+    }
+    if x0 >= bx0 && y0 >= by0 && x1 <= bx1 && y1 <= by1 {
+        return false
+    }
+    __mmio_write64(box as *mut u64, numeric.umin(x0, bx0))
+    __mmio_write64((box + 8) as *mut u64, numeric.umin(y0, by0))
+    __mmio_write64((box + 16) as *mut u64, numeric.umax(x1, bx1))
+    __mmio_write64((box + 24) as *mut u64, numeric.umax(y1, by1))
+    return true
+}
+
 fn compose_rect(state: u64, bx0: u64, by0: u64, bx1: u64, by1: u64, outr: u64) -> u64 {
     var x0: u64 = bx0
     var y0: u64 = by0
@@ -998,41 +1042,14 @@ fn compose_rect(state: u64, bx0: u64, by0: u64, bx1: u64, by1: u64, outr: u64) -
             rounds = rounds + 1
             var wi: u64 = 0
             while wi < wmbase.MAX_WIN {
-                if wmblur.blur_will(state, wi) && !wmblur.blur_hit_ok(state, wi) {
-                    var qx0: i64 = wmbase.win_x(state, wi)
-                    var qy0: i64 = wmbase.win_y(state, wi)
-                    var qx1: i64 = qx0 + wmbase.outer_w(state, wi) as i64
-                    var qy1: i64 = qy0 + wmbase.outer_h(state, wi) as i64
-                    if qx0 < 0 {
-                        qx0 = 0
-                    }
-                    if qy0 < 0 {
-                        qy0 = 0
-                    }
-                    if qx1 > wmlayout.gs(state, wmlayout.S_SW) as i64 {
-                        qx1 = wmlayout.gs(state, wmlayout.S_SW) as i64
-                    }
-                    if qy1 > wmlayout.gs(state, wmlayout.S_SH) as i64 {
-                        qy1 = wmlayout.gs(state, wmlayout.S_SH) as i64
-                    }
-                    if qx1 > x0 as i64 && qx0 < x1 as i64
-                        && qy1 > y0 as i64 && qy0 < y1 as i64 {
-                        if (qx0 as u64) < x0 {
-                            x0 = qx0 as u64
-                            grew = true
-                        }
-                        if (qy0 as u64) < y0 {
-                            y0 = qy0 as u64
-                            grew = true
-                        }
-                        if (qx1 as u64) > x1 {
-                            x1 = qx1 as u64
-                            grew = true
-                        }
-                        if (qy1 as u64) > y1 {
-                            y1 = qy1 as u64
-                            grew = true
-                        }
+                if wmblur.blur_will(state, wi) {
+                    var box: [u64; 4] = [x0, y0, x1, y1]
+                    if grow_to_blurs(state, wi, (&box[0 as usize]) as u64) {
+                        x0 = box[0 as usize]
+                        y0 = box[1 as usize]
+                        x1 = box[2 as usize]
+                        y1 = box[3 as usize]
+                        grew = true
                     }
                 }
                 wi = wi + 1

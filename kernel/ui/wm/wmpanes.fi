@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Window panes: a frameless window may declare up to PANE_MAX rounded plates (WS_PANE0..). Only the plates are
+// painted, blurred and take input; the rest of the window is see-through and click-through. A window without
+// panes is one region: its own rectangle. Painting lives in `wmplate`.
+import ui.wm.wmlayout
+
+export {
+    PANE_MAX, BLUR_PX, RIM_ALPHA, SATURATION,
+    set_pane, clear, paned, pane_on, pane_x, pane_y, pane_w, pane_h, pane_r, contains,
+    region_on, region_x, region_y, region_w, region_h, saturate_row,
+}
+
+const PANE_MAX: u64 = 3
+// Backdrop blur radius of a pane in pixels; blur_area keeps 40 reciprocals, so 2 * radius + 1 stays below that.
+const BLUR_PX: u64 = 18
+// Alpha (0..255) of the light hairline around a pane.
+const RIM_ALPHA: u64 = 28
+// Saturation of the blurred backdrop in percent: frosted glass keeps the wallpaper's colour instead of greying it.
+const SATURATION: u64 = 170
+
+// One pane word: x, y, w, h (14 bits each, relative to the window) and the corner radius in the top byte.
+const FIELD_BITS: u64 = 14
+const FIELD_MASK: u64 = 0x3FFF
+const RADIUS_SHIFT: u64 = 56
+
+fn word(state: u64, i: u64, k: u64) -> u64 {
+    return wmlayout.wg(state, i, wmlayout.W_PANE0 + k * 8)
+}
+
+fn field(state: u64, i: u64, k: u64, n: u64) -> u64 {
+    return (word(state, i, k) >> (n * FIELD_BITS)) & FIELD_MASK
+}
+
+fn set_pane(state: u64, i: u64, k: u64, value: u64) -> bool {
+    if k >= PANE_MAX {
+        return false
+    }
+    wmlayout.wsv(state, i, wmlayout.W_PANE0 + k * 8, value)
+    return true
+}
+
+fn clear(state: u64, i: u64) {
+    var k: u64 = 0
+    while k < PANE_MAX {
+        let _p: bool = set_pane(state, i, k, 0)
+        k = k + 1
+    }
+}
+
+fn pane_on(state: u64, i: u64, k: u64) -> bool {
+    return field(state, i, k, 2) != 0 && field(state, i, k, 3) != 0
+}
+
+fn paned(state: u64, i: u64) -> bool {
+    var k: u64 = 0
+    while k < PANE_MAX {
+        if pane_on(state, i, k) {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// Screen coordinates; only frameless windows carry panes, so the window origin is the client origin.
+fn pane_x(state: u64, i: u64, k: u64) -> i64 {
+    return wmlayout.wg(state, i, wmlayout.W_X) as i64 + field(state, i, k, 0) as i64
+}
+
+fn pane_y(state: u64, i: u64, k: u64) -> i64 {
+    return wmlayout.wg(state, i, wmlayout.W_Y) as i64 + field(state, i, k, 1) as i64
+}
+
+fn pane_w(state: u64, i: u64, k: u64) -> u64 {
+    return field(state, i, k, 2)
+}
+
+fn pane_h(state: u64, i: u64, k: u64) -> u64 {
+    return field(state, i, k, 3)
+}
+
+fn pane_r(state: u64, i: u64, k: u64) -> u64 {
+    return word(state, i, k) >> RADIUS_SHIFT
+}
+
+// The point lies in a pane (the rounded corners count as inside: they are a few pixels).
+fn contains(state: u64, i: u64, x: i64, y: i64) -> bool {
+    var k: u64 = 0
+    while k < PANE_MAX {
+        if pane_on(state, i, k) && x >= pane_x(state, i, k) && y >= pane_y(state, i, k)
+            && x < pane_x(state, i, k) + pane_w(state, i, k) as i64
+            && y < pane_y(state, i, k) + pane_h(state, i, k) as i64 {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// Regions are what damage growth and the blur cache walk: the panes, or the whole window as region 0.
+fn region_on(state: u64, i: u64, k: u64) -> bool {
+    if paned(state, i) {
+        return pane_on(state, i, k)
+    }
+    return k == 0
+}
+
+fn region_x(state: u64, i: u64, k: u64) -> i64 {
+    if paned(state, i) {
+        return pane_x(state, i, k)
+    }
+    return wmlayout.wg(state, i, wmlayout.W_X) as i64
+}
+
+fn region_y(state: u64, i: u64, k: u64) -> i64 {
+    if paned(state, i) {
+        return pane_y(state, i, k)
+    }
+    return wmlayout.wg(state, i, wmlayout.W_Y) as i64
+}
+
+// `whole` is the outer size of the window, the answer for a window without panes.
+fn region_w(state: u64, i: u64, k: u64, whole: u64) -> u64 {
+    if paned(state, i) {
+        return pane_w(state, i, k)
+    }
+    return whole
+}
+
+fn region_h(state: u64, i: u64, k: u64, whole: u64) -> u64 {
+    if paned(state, i) {
+        return pane_h(state, i, k)
+    }
+    return whole
+}
+
+fn saturate_channel(v: u64, luma: u64) -> u64 {
+    let up: u64 = v * SATURATION + luma * 100
+    let down: u64 = luma * SATURATION
+    if up <= down {
+        return 0
+    }
+    let out: u64 = (up - down) / 100
+    if out > 255 {
+        return 255
+    }
+    return out
+}
+
+// n blurred pixels at `row`, pushed away from their own grey.
+fn saturate_row(row: u64, n: u64) {
+    var k: u64 = 0
+    while k < n {
+        let at: u64 = row +% k *% 4
+        let c: u64 = __mmio_read32(at as *mut u32) as u64
+        let r: u64 = (c >> 16) & 255
+        let g: u64 = (c >> 8) & 255
+        let b: u64 = c & 255
+        let luma: u64 = (r * 77 + g * 150 + b * 29) >> 8
+        __mmio_write32(at as *mut u32, ((saturate_channel(r, luma) << 16) | (saturate_channel(g, luma) << 8)
+            | saturate_channel(b, luma)) as u32)
+        k = k + 1
+    }
+}

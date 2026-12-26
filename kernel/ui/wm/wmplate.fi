@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Translucent rounded plates: the client pixels of a frameless window mixed over what is behind them (by their
+// distance from the glass key), and the painter of the window panes (wmpanes) built on it: shadow, blurred
+// backdrop, plate, hairline.
+import corner
+import gfx.fb
+import libc.numeric
+import sched.time
+import ui.wm.wmbase
+import ui.wm.wmblur
+import ui.wm.wmgeom
+import ui.wm.wmglass
+import ui.wm.wmlayout
+import ui.wm.wmpanes
+import ui.wm.wmpresent
+import ui.wm.wmshadow
+
+export { Plate, glass_rows, edge_dist, row_inset, paint_panes, panel_say }
+
+// Say the measured taskbar alpha on the first panel blit and then this often.
+const PANEL_SAY_EVERY: u64 = 240
+
+static mut panel_blits: u64 = 0
+
+// Where one plate sits on screen, how round it is and where its client pixels are.
+struct Plate {
+    x: i64,
+    y: i64,
+    w: u64,
+    h: u64,
+    r: u64,
+    // client pixel at (x, y); `stride` pixels per client row
+    src: u64,
+    stride: u64,
+    alpha: u64,
+    key: u64,
+    // blurred backdrop to mix against, plate sized like the window; 0 = the frame buffer itself
+    base: u64,
+    schleier: u64,
+}
+
+// Rows between `row` and the nearest horizontal edge; MAX when the plate has square corners so callers skip the
+// corner math.
+fn edge_dist(wy: i64, wh: u64, row: i64, rr: u64) -> u64 {
+    if rr == 0 {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    let from_top: u64 = (row - wy) as u64
+    if wh > from_top && wh - 1 - from_top < from_top {
+        return wh - 1 - from_top
+    }
+    return from_top
+}
+
+fn row_inset(dy: u64, rr: u64) -> u64 {
+    if rr == 0 || dy >= rr {
+        return 0
+    }
+    return corner.corner_skip(rr, dy)
+}
+
+// The part [bx0, bx1) x [by0, by1) of the plate, which lies inside it.
+fn glass_rows(state: u64, p: &Plate, bx0: i64, by0: i64, bx1: i64, by1: i64) {
+    var gr: i64 = by0
+    while gr < by1 {
+        let dy: u64 = edge_dist(p.y, p.h, gr, p.r)
+        let ein: u64 = row_inset(dy, p.r)
+        let first: u64 = (gr - p.y) as u64 *% p.stride
+        var xs: i64 = bx0
+        var xe: i64 = bx1
+        if ein != 0 {
+            xs = numeric.imax(bx0, p.x + ein as i64)
+            xe = numeric.imin(bx1, p.x + p.w as i64 - ein as i64)
+        }
+        if xe > xs {
+            var base: u64 = 0
+            if p.base != 0 {
+                base = p.base +% (first +% (xs - p.x) as u64) *% 4
+            }
+            wmglass.fb_row_a(state, xs as u64, gr as u64, p.src +% (first +% (xs - p.x) as u64) *% 4,
+                (xe - xs) as u64, p.alpha, p.key, base, p.schleier)
+        }
+        if ein != 0 {
+            corner_columns(state, p, bx0, bx1, gr as u64, dy)
+        }
+        gr = gr + 1
+    }
+}
+
+// Only the columns outside the straight span carry partial coverage; the columns inside it are already blitted, so
+// touching them would tint twice.
+fn corner_columns(state: u64, p: &Plate, cx0: i64, cx1: i64, y: u64, dy: u64) {
+    let ein: u64 = corner.corner_skip(p.r, dy)
+    let first: u64 = (y as i64 - p.y) as u64 *% p.stride
+    var i: u64 = 0
+    while i < ein && i < p.w {
+        let cov: u64 = corner.corner_cov(p.r - 1 - i, p.r - 1 - dy, p.r)
+        var side: u64 = 0
+        while cov != 0 && side < 2 {
+            var sx: u64 = i
+            if side == 1 {
+                sx = p.w - 1 - i
+            }
+            let x: i64 = p.x + sx as i64
+            if x >= cx0 && x < cx1 {
+                var base: u64 = 0
+                if p.base != 0 {
+                    base = p.base +% (first +% sx) *% 4
+                }
+                wmglass.fb_px_cov(state, x as u64, y, p.src +% (first +% sx) *% 4, p.alpha, p.key, base,
+                    p.schleier, cov)
+            }
+            side = side + 1
+        }
+        i = i + 1
+    }
+}
+
+// The taskbar gates read the alpha the server really used.
+fn panel_say(state: u64) {
+    panel_blits = panel_blits + 1
+    if panel_blits == 1 || panel_blits % PANEL_SAY_EVERY == 0 {
+        wmglass.glas_alpha_say(state)
+    }
+}
+
+fn pane_of(state: u64, i: u64, k: u64) -> Plate {
+    let x: i64 = wmpanes.pane_x(state, i, k)
+    let y: i64 = wmpanes.pane_y(state, i, k)
+    let bw: u64 = wmlayout.wg(state, i, wmlayout.W_W)
+    let at: u64 = (y - wmbase.win_y(state, i)) as u64 *% bw +% (x - wmbase.win_x(state, i)) as u64
+    return Plate {
+        x: x,
+        y: y,
+        w: wmpanes.pane_w(state, i, k),
+        h: wmpanes.pane_h(state, i, k),
+        r: wmpanes.pane_r(state, i, k),
+        src: wmlayout.wg(state, i, wmlayout.W_BUF) +% at *% 4,
+        stride: bw,
+        alpha: wmblur.surface_alpha(state, i),
+        key: wmgeom.form(state, wmlayout.FM_GLASS_KEY),
+        base: 0,
+        schleier: wmglass.SCHLEIER,
+    }
+}
+
+// A pane reaching past its window would read beyond the client buffer.
+fn pane_fits(state: u64, i: u64, k: u64) -> bool {
+    let right: i64 = wmpanes.pane_x(state, i, k) + wmpanes.pane_w(state, i, k) as i64
+    let bottom: i64 = wmpanes.pane_y(state, i, k) + wmpanes.pane_h(state, i, k) as i64
+    return right <= wmbase.win_x(state, i) + wmlayout.wg(state, i, wmlayout.W_W) as i64
+        && bottom <= wmbase.win_y(state, i) + wmlayout.wg(state, i, wmlayout.W_H) as i64
+}
+
+fn paint_pane(state: u64, i: u64, k: u64, cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
+    let p: Plate = pane_of(state, i, k)
+    // The "clear" taskbar has no backdrop of its own: no shadow and no hairline either.
+    let clear: bool = wmgeom.tb_clear(state)
+    if !clear {
+        wmshadow.plate_shadow(state, p.x, p.y, p.w as i64, p.h as i64, p.r, cx0, cy0, cx1, cy1)
+    }
+    let x0: i64 = numeric.imax(p.x, cx0)
+    let y0: i64 = numeric.imax(numeric.imax(p.y, cy0), 0)
+    let x1: i64 = numeric.imin(p.x + p.w as i64, cx1)
+    let y1: i64 = numeric.imin(p.y + p.h as i64, cy1)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    wmlayout.wsv(state, i, wmlayout.W_PX, wmlayout.wg(state, i, wmlayout.W_PX) + ((x1 - x0) * (y1 - y0)) as u64)
+    if wmblur.blur_will(state, i) {
+        let ph_t: u64 = time.tsc()
+        wmblur.blur_area(state, i, p.x, p.y, p.x + p.w as i64, p.y + p.h as i64, p.r,
+            wmbase.deco(state, wmlayout.DK_TITLE), cx0, cy0, cx1, cy1)
+        wmpresent.ph_add(state, wmlayout.S_PH_BLUR, ph_t, time.tsc())
+    }
+    wmglass.glass_stat_an(i == wmbase.panel_win(state))
+    glass_rows(state, &p, x0, y0, x1, y1)
+    wmglass.glass_stat_an(false)
+    if !clear {
+        wmshadow.ring_round(state, p.x, p.y, p.w as i64, p.h as i64, p.r, 0xFFFFFF, wmpanes.RIM_ALPHA,
+            cx0, cy0, cx1, cy1)
+    }
+}
+
+// Every pane of window `i` within the clip [cx0, cx1) x [cy0, cy1).
+fn paint_panes(state: u64, i: u64, cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
+    var k: u64 = 0
+    while k < wmpanes.PANE_MAX {
+        if wmpanes.pane_on(state, i, k) && pane_fits(state, i, k) {
+            paint_pane(state, i, k, cx0, cy0, cx1, cy1)
+        }
+        k = k + 1
+    }
+    if i == wmbase.panel_win(state) {
+        panel_say(state)
+    }
+    wmlayout.ss(state, wmlayout.S_BLITS, wmlayout.gs(state, wmlayout.S_BLITS) + 1)
+}

@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The taskbar floats as two glass islands: the app dock and the status island. The window is a band along the
+// screen edge (margin to the edge + island + headroom); the window server paints, blurs and takes clicks only in
+// the islands (window panes, see ui.wm.wmpanes). Items are laid out in the content box of the islands.
+
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import taskbar.tbbase
+import taskbar.tbmetrics
+import uitheme
+import ulib
+
+export { anchor_top, anchor_height,
+    pad, margin, head, radius, height, band, content_off, inset, between, centred,
+    publish, contains,
+}
+
+const DOCK: u64 = 0
+const STATUS: u64 = 1
+const ISLANDS: u64 = 2
+
+// Pane words as the window server reads them: x, y, w, h in 14 bits each, the radius in the top byte.
+const FIELD_BITS: u64 = 14
+const RADIUS_SHIFT: u64 = 56
+const RADIUS_MAX_WORD: u64 = 255
+
+struct Box {
+    x0: u64,
+    y0: u64,
+    x1: u64,
+    y1: u64,
+}
+
+// The islands of the last publish, window coordinates.
+static mut isl_x0: [u64; 2] = [0 as u64; 2]
+static mut isl_y0: [u64; 2] = [0 as u64; 2]
+static mut isl_x1: [u64; 2] = [0 as u64; 2]
+static mut isl_y1: [u64; 2] = [0 as u64; 2]
+static mut sent: [u64; 2] = [0 as u64; 2]
+
+static mut s_island: [u8; 17] = "taskbar: island \0"
+static mut s_ix: [u8; 4] = " x=\0"
+static mut s_iy: [u8; 4] = " y=\0"
+static mut s_iw: [u8; 4] = " w=\0"
+static mut s_ih: [u8; 4] = " h=\0"
+static mut s_ir: [u8; 4] = " r=\0"
+
+fn pad() -> u64 {
+    return uitheme.metric(uitheme.M_DOCK_PAD)
+}
+
+fn margin() -> u64 {
+    return uitheme.metric(uitheme.M_DOCK_GAP)
+}
+
+// Room above the islands for their shadow; popups open beyond it.
+fn head() -> u64 {
+    return uitheme.space(1)
+}
+
+// Square themes keep square islands.
+fn radius() -> u64 {
+    if uitheme.metric(uitheme.M_RADIUS_WINDOW) == 0 {
+        return 0
+    }
+    return uitheme.metric(uitheme.M_DOCK_RADIUS)
+}
+
+// Cross size of an island around items of the configured taskbar thickness.
+fn height(thickness: u64) -> u64 {
+    return thickness + 2 * pad()
+}
+
+// Cross size of the whole window, which is also what maximised windows leave free.
+fn band(thickness: u64) -> u64 {
+    return margin() + height(thickness) + head()
+}
+
+// Where the island starts across the window: the margin is on the side of the screen edge.
+fn island_off() -> u64 {
+    if tbbase.cf_edge == hostwinp.WE_BOTTOM || tbbase.cf_edge == hostwinp.WE_RIGHT {
+        return head()
+    }
+    return margin()
+}
+
+fn content_off() -> u64 {
+    return island_off() + pad()
+}
+
+// Distance of the first and last item from the ends of the bar.
+fn inset() -> u64 {
+    return margin() + pad()
+}
+
+// Item distance that keeps the two islands apart by a visible gap.
+fn between() -> u64 {
+    return 2 * pad() + uitheme.space(1)
+}
+
+// Start of a block of `size` centred on `total`, kept inside [inset, limit).
+fn centred(size: u64, total: u64, limit: u64) -> u64 {
+    var at: u64 = 0
+    if total > size {
+        at = (total - size) / 2
+    }
+    if at + size > limit {
+        at = 0
+        if limit > size {
+            at = limit - size
+        }
+    }
+    if at < inset() {
+        at = inset()
+    }
+    return at
+}
+
+fn take(box: *mut Box, x: u64, y: u64, w: u64, h: u64) {
+    if w == 0 || h == 0 {
+        return
+    }
+    if box.x1 == 0 || x < box.x0 {
+        box.x0 = x
+    }
+    if box.y1 == 0 || y < box.y0 {
+        box.y0 = y
+    }
+    if x + w > box.x1 {
+        box.x1 = x + w
+    }
+    if y + h > box.y1 {
+        box.y1 = y + h
+    }
+}
+
+fn dock_box(box: *mut Box) {
+    take(box, tbbase.st_x, tbbase.st_y, tbbase.st_w, tbbase.st_h)
+    take(box, tbbase.tv_x, tbbase.tv_y, tbbase.tv_w, tbbase.tv_h)
+    var i: u64 = 0
+    while i < tbbase.npin {
+        take(box, tbbase.px_[(i) as usize], tbbase.py_[(i) as usize], tbbase.pw_[(i) as usize],
+            tbbase.ph_[(i) as usize])
+        i = i + 1
+    }
+    i = 0
+    while i < tbbase.nk {
+        take(box, tbbase.kx[(i) as usize], tbbase.ky[(i) as usize], tbbase.kw[(i) as usize],
+            tbbase.kh[(i) as usize])
+        i = i + 1
+    }
+}
+
+fn status_box(box: *mut Box) {
+    var f: u64 = 0
+    while f < tbbase.F_N {
+        take(box, tbbase.f_x[(f) as usize], tbbase.f_y[(f) as usize], tbbase.f_w[(f) as usize],
+            tbbase.f_h[(f) as usize])
+        f = f + 1
+    }
+    take(box, tbbase.chv_x, tbbase.chv_y, tbbase.chv_w, tbbase.chv_h)
+    var p: u64 = 0
+    while p < tbbase.PB_MAX {
+        take(box, tbbase.pb_x[(p) as usize], tbbase.pb_y[(p) as usize], tbbase.pb_w[(p) as usize],
+            tbbase.pb_h[(p) as usize])
+        p = p + 1
+    }
+}
+
+// An island wraps its items: the padding along the bar, the island height across it.
+fn island_around(k: u64, box: &Box) {
+    if box.x1 == 0 {
+        isl_x1[(k) as usize] = 0
+        return
+    }
+    let off: u64 = island_off()
+    let across: u64 = height(tbbase.thick)
+    if tbbase.vertical != 0 {
+        isl_x0[(k) as usize] = off
+        isl_x1[(k) as usize] = off + across
+        isl_y0[(k) as usize] = minus(box.y0, pad())
+        isl_y1[(k) as usize] = smaller(box.y1 + pad(), tbbase.win_h)
+        return
+    }
+    isl_x0[(k) as usize] = minus(box.x0, pad())
+    isl_x1[(k) as usize] = smaller(box.x1 + pad(), tbbase.win_w)
+    isl_y0[(k) as usize] = off
+    isl_y1[(k) as usize] = off + across
+}
+
+fn minus(a: u64, b: u64) -> u64 {
+    if a < b {
+        return 0
+    }
+    return a - b
+}
+
+fn smaller(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn pane_word(k: u64) -> u64 {
+    if isl_x1[(k) as usize] == 0 {
+        return 0
+    }
+    let w: u64 = isl_x1[(k) as usize] - isl_x0[(k) as usize]
+    let h: u64 = isl_y1[(k) as usize] - isl_y0[(k) as usize]
+    let r: u64 = smaller(smaller(radius(), smaller(w, h) / 2), RADIUS_MAX_WORD)
+    return isl_x0[(k) as usize] | (isl_y0[(k) as usize] << FIELD_BITS) | (w << (2 * FIELD_BITS))
+        | (h << (3 * FIELD_BITS)) | (r << RADIUS_SHIFT)
+}
+
+fn say_rect(name: u64, value: u64) {
+    tbmetrics.say(name)
+    tbmetrics.sayn(value)
+}
+
+fn say_island(k: u64) {
+    if isl_x1[(k) as usize] == 0 {
+        return
+    }
+    say_rect((&s_island[0 as usize]) as u64, k)
+    say_rect((&s_ix[0 as usize]) as u64, tbbase.win_x + isl_x0[(k) as usize])
+    say_rect((&s_iy[0 as usize]) as u64, tbbase.win_y + isl_y0[(k) as usize])
+    say_rect((&s_iw[0 as usize]) as u64, isl_x1[(k) as usize] - isl_x0[(k) as usize])
+    say_rect((&s_ih[0 as usize]) as u64, isl_y1[(k) as usize] - isl_y0[(k) as usize])
+    say_rect((&s_ir[0 as usize]) as u64, radius())
+    tbmetrics.nl()
+}
+
+// Tells the window server the shape of the bar after a layout. A hidden bar is a plain sliver without panes.
+fn publish() {
+    var dock: Box = Box { x0: 0, y0: 0, x1: 0, y1: 0 }
+    var status: Box = Box { x0: 0, y0: 0, x1: 0, y1: 0 }
+    if tbbase.shown != 0 {
+        dock_box(&dock)
+        status_box(&status)
+    }
+    island_around(DOCK, &dock)
+    island_around(STATUS, &status)
+    var k: u64 = 0
+    while k < ISLANDS {
+        let word: u64 = pane_word(k)
+        if word != sent[(k) as usize] && tbbase.w_h != 0 {
+            if !ulib.bad(hostwin.win_state(tbbase.w_h, hostwinp.WS_PANE0 + k, word)) {
+                sent[(k) as usize] = word
+                say_island(k)
+            }
+        }
+        k = k + 1
+    }
+}
+
+// The window point lies in an island.
+fn contains(x: u64, y: u64) -> bool {
+    var k: u64 = 0
+    while k < ISLANDS {
+        if isl_x1[(k) as usize] != 0 && x >= isl_x0[(k) as usize] && x < isl_x1[(k) as usize]
+            && y >= isl_y0[(k) as usize] && y < isl_y1[(k) as usize] {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// Flyouts of a horizontal bar hang from the whole window band, not from the button inside an island:
+// that clears the islands and lines them up with the menus, tooltips and previews.
+fn anchor_top(y: u64) -> u64 {
+    if tbbase.vertical != 0 {
+        return tbbase.bar_y + y
+    }
+    return tbbase.bar_y
+}
+
+fn anchor_height(h: u64) -> u64 {
+    if tbbase.vertical != 0 {
+        return h
+    }
+    return tbbase.bar_h
+}

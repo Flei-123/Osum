@@ -17,6 +17,7 @@ import ui.wm.wmdraw
 import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmlayout
+import ui.wm.wmpanes
 import pixmath
 
 const BLUR_W_MAX: u64 = 3440
@@ -277,7 +278,7 @@ fn blur_will(state: u64, i: u64) -> bool {
     if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & (wmlayout.F_HIDDEN | wmlayout.F_TABBED | wmlayout.F_NOBLUR)) != 0 {
         return false
     }
-    return glass_layer(state, i) || wmwinglass.is_glass(state, i)
+    return glass_layer(state, i) || wmwinglass.is_glass(state, i) || wmpanes.paned(state, i)
 }
 
 fn shell_surface(state: u64, i: u64) -> bool {
@@ -505,14 +506,15 @@ fn blur_clear(state: u64) {
     wmlayout.ss(state, wmlayout.S_BC_NEXT, 0)
 }
 
-fn blur_hit_ok(state: u64, i: u64) -> bool {
+// The cached blur of region `k` (see wmpanes) of window `i` is still valid.
+fn blur_hit_ok(state: u64, i: u64, k: u64) -> bool {
     if wmlayout.gs(state, wmlayout.S_BC_AUS) != 0 {
         return false
     }
-    var x0: i64 = wmbase.win_x(state, i)
-    var y0: i64 = wmbase.win_y(state, i)
-    var x1: i64 = x0 + wmbase.outer_w(state, i) as i64
-    var y1: i64 = y0 + wmbase.outer_h(state, i) as i64
+    var x0: i64 = wmpanes.region_x(state, i, k)
+    var y0: i64 = wmpanes.region_y(state, i, k)
+    var x1: i64 = x0 + wmpanes.region_w(state, i, k, wmbase.outer_w(state, i)) as i64
+    var y1: i64 = y0 + wmpanes.region_h(state, i, k, wmbase.outer_h(state, i)) as i64
     if x0 < 0 {
         x0 = 0
     }
@@ -535,9 +537,14 @@ fn blur_hit_ok(state: u64, i: u64) -> bool {
     return wmlayout.gs(state, wmlayout.S_BC_HIT + tr * 8) == wmlayout.gs(state, wmlayout.S_BC_GEN + tr * 8)
 }
 
+// `radius` rounds the corners of the blurred rectangle, the part of the window or the pane being painted.
 fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
-    by1: i64, ton: u64, kx0: i64, ky0: i64, kx1: i64, ky1: i64) {
-    let r: u64 = wmwinglass.blur_radius(state, i)
+    by1: i64, radius: u64, ton: u64, kx0: i64, ky0: i64, kx1: i64, ky1: i64) {
+    let paned: bool = wmpanes.paned(state, i)
+    var r: u64 = wmwinglass.blur_radius(state, i)
+    if paned && r != 0 {
+        r = numeric.umax(r, wmpanes.BLUR_PX)
+    }
     if r == 0 {
         return
     }
@@ -655,7 +662,7 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
     blur_v(state, b, a, w, h, r, rtp, simd)
 
     // A glass window tints with its own client colour at the glass alpha: a title tint on top would hide the wallpaper.
-    let glass: bool = wmwinglass.is_glass(state, i)
+    let glass: bool = wmwinglass.is_glass(state, i) || paned
     var tint: u64 = wmgeom.form(state, wmlayout.FM_BLURTINT)
     var rim: u64 = wmgeom.form(state, wmlayout.FM_BLURRIM)
     if glass {
@@ -664,10 +671,7 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
     }
     let amp: u64 = wmgeom.form(state, wmlayout.FM_BLURNOISE)
 
-    var crad: u64 = wmgeom.form(state, wmlayout.FM_RADIUS)
-    if crad > wmdraw.RADIUS_MAX {
-        crad = wmdraw.RADIUS_MAX
-    }
+    let crad: u64 = radius
     let wl: i64 = bx0
     let wt: i64 = by0
     let wr: i64 = bx1
@@ -800,6 +804,9 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
                     __mmio_write32((zz +% rx *% 4) as *mut u32,
                         blur_mix(c, ton, tint, amp, x0 as u64 + rx,
                             y0 as u64 + ry) as u32)
+                    if paned {
+                        wmpanes.saturate_row(zz +% rx *% 4, 1)
+                    }
                 }
                 rx = rx + 1
             }
@@ -825,6 +832,9 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
                     __mmio_write32(hp as *mut u32, pixmath.rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
                 }
             }
+        }
+        if paned && me > ms {
+            wmpanes.saturate_row(zz +% ms *% 4, me - ms)
         }
         wmdraw.fb_row(state, x0 as u64, y0 as u64 + ry, zz, w)
         ry = ry + 1

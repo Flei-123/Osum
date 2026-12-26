@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// What an app button shows: its symbol (read from the app registry and cached) and its shortened title.
+
+import appreg
+import symvar
+import uikit.uiicon
+import uikit.uiscale
+import uikit.uitext
+import ulib
+import uitheme
+import taskbar.tbbase
+import taskbar.tbmetrics
+import taskbar.tbsfield
+import taskbar.tblog
+import taskbar.tbsymbol
+
+const SYM_N: u64 = 28
+
+const SYM_BYTES: u64 = 44900
+
+static mut sym_name: [u8; 672] = [0 as u8; 672]
+
+static mut sym_data: [u8; 1257200] = [0 as u8; 1257200]
+
+static mut sym_ok: [u64; 28] = [0 as u64; 28]
+
+static mut sym_real: [u64; 28] = [0 as u64; 28]
+
+static mut sym_used: u64 = 0
+
+static mut sym_hits: u64 = 0
+
+static mut sym_reads: u64 = 0
+
+fn sym_eq(a: u64, b: u64) -> bool {
+    var k: u64 = 0
+    while k < 24 {
+        let x: u64 = tbsfield.kstate8(a + k)
+        if x != tbsfield.kstate8(b + k) {
+            return false
+        }
+        if x == 0 {
+            return true
+        }
+        k = k + 1
+    }
+    return true
+}
+
+static mut sym_miss_said: u64 = 0
+
+fn sym_miss(app: u64, why: u64) {
+    if sym_miss_said >= 8 {
+        return
+    }
+    sym_miss_said = sym_miss_said + 1
+    var s_m: [u8; 19] = "taskbar: sym miss \0"
+    var s_w: [u8; 6] = " why=\0"
+    tbmetrics.say((&s_m[0 as usize]) as u64)
+    tbmetrics.say(app)
+    tbmetrics.say((&s_w[0 as usize]) as u64)
+    tbmetrics.sayn(why)
+    tbmetrics.nl()
+}
+
+fn sym_of(app: u64) -> u64 {
+    if app == 0 || tbsfield.kstate8(app) == 0 {
+        return 0
+    }
+    var i: u64 = 0
+    while i < sym_used {
+        if sym_eq((&sym_name[0 as usize]) as u64 + i * 24, app) {
+            sym_hits = sym_hits + 1
+            if sym_ok[(i) as usize] == 1 {
+                return (&sym_data[0 as usize]) as u64 + i * SYM_BYTES
+            }
+            return 0
+        }
+        i = i + 1
+    }
+    if sym_used >= SYM_N {
+
+        sym_miss(app, 1)
+        sym_used = 0
+    }
+    let room: u64 = sym_used
+    sym_used = sym_used + 1
+    var k: u64 = 0
+    while k < 24 {
+        sym_name[((room * 24 + k)) as usize] = *((app + k) as *mut u8)
+        k = k + 1
+    }
+    sym_ok[(room) as usize] = 2
+    sym_real[(room) as usize] = 0
+    let target: u64 = (&sym_data[0 as usize]) as u64 + room * SYM_BYTES
+    let got: u64 = appreg.symbol_for(app, target)
+    if got == 0 {
+        sym_miss(app, 2)
+        tblog.sym_event(tblog.LOG_MISS, app, 2, 0, 0)
+        return sym_fallback(room, app, target)
+    }
+    sym_reads = sym_reads + 1
+    if ulib.bad(got) || got < 12 {
+        sym_miss(app, 3)
+        return sym_fallback(room, app, target)
+    }
+    if !uiicon.icon_ok(target) {
+        sym_miss(app, 4)
+        return sym_fallback(room, app, target)
+    }
+    if !symvar.complete(target, got) {
+        sym_miss(app, 5)
+        tblog.sym_event(tblog.LOG_SHORT, app, 5, got, sym_ink(target))
+        return sym_fallback(room, app, target)
+    }
+    if symvar.lower_ink(target) == 0 {
+        sym_miss(app, 6)
+        tblog.sym_event(tblog.LOG_MISS, app, 6, got, sym_ink(target))
+        return sym_fallback(room, app, target)
+    }
+    sym_ok[(room) as usize] = 1
+    sym_real[(room) as usize] = 1
+    symvar.register(target, got)
+    tblog.sym_event(tblog.LOG_OK, app, 0, got, sym_ink(target))
+    return target
+}
+
+static mut sym_fb: u64 = 0
+
+static mut s_fb: [u8; 19] = "taskbar: sym fb n=\0"
+
+fn sym_fallback(room: u64, app: u64, target: u64) -> u64 {
+    if !uiicon.app_icon(app, target) {
+        return 0
+    }
+    sym_ok[(room) as usize] = 1
+    sym_fb = sym_fb + 1
+    tblog.sym_event(tblog.LOG_FALLBACK, app, 0, 0, sym_ink(target))
+    tbmetrics.say((&s_fb[0 as usize]) as u64)
+    tbmetrics.sayn(sym_fb)
+    tbmetrics.nl()
+    return target
+}
+
+fn sym_ink(p: u64) -> u64 {
+    let w: u64 = uiicon.icon_w(p)
+    let h: u64 = uiicon.icon_h(p)
+    if w == 0 || h == 0 {
+        return 0
+    }
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < w * h {
+        if (*((p + 12 + i * 4 + 3) as *mut u8)) != 0 as u8 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+const SYM_AIR: u64 = 2
+
+const ICON_NUM: u64 = 7
+
+const ICON_DEN: u64 = 10
+
+const ICON_MIN0: u64 = 16
+
+const PILL_GAP0: u64 = 4
+
+fn sym_scale(sym: u64, h: u64) -> u64 {
+    let ih: u64 = uiicon.icon_h(sym)
+    if ih == 0 {
+        return uiscale.pct_whole()
+    }
+    var cur_gap: u64 = 2 * uiscale.sp(SYM_AIR)
+    if h <= cur_gap {
+        cur_gap = 0
+    }
+    let raum: u64 = h - cur_gap
+    var s: u64 = raum / ih
+    if s < 1 {
+        s = 1
+    }
+    if s > 8 {
+        s = 8
+    }
+    if s < uiscale.pct_whole() {
+        s = uiscale.pct_whole()
+    }
+    return s
+}
+
+fn sym_w(sym: u64, h: u64) -> u64 {
+    if uiicon.icon_vec(sym) {
+
+        var room: u64 = 0
+        if h > 2 * uiscale.sp(SYM_AIR) {
+            room = h - 2 * uiscale.sp(SYM_AIR)
+        }
+        var want: u64 = h * ICON_NUM / ICON_DEN
+        if want < uiscale.sp(ICON_MIN0) {
+            want = uiscale.sp(ICON_MIN0)
+        }
+        if want > room && room > 0 {
+            want = room
+        }
+        return want
+    }
+    return uiicon.icon_w(sym) * sym_scale(sym, h)
+}
+
+fn sym_top(sh: u64, h: u64) -> u64 {
+    if h <= sh {
+        return 0
+    }
+    var top: u64 = (h - sh) / 2
+    let gap: u64 = uiscale.sp(PILL_GAP0)
+    let limit: u64 = h - sh
+    if limit > 2 * gap {
+        let cap: u64 = limit - 2 * gap
+        if cap < top && cap > 0 {
+            top = cap
+        }
+    }
+    return top
+}
+
+fn sym_hh(sym: u64, h: u64) -> u64 {
+    if uiicon.icon_vec(sym) {
+        return sym_w(sym, h)
+    }
+    return uiicon.icon_h(sym) * sym_scale(sym, h)
+}
+
+fn real_symbol(app: u64) -> u64 {
+    let sy: u64 = sym_of(app)
+    if sy == 0 {
+        return 0
+    }
+    var i: u64 = 0
+    while i < sym_used {
+        if sym_eq((&sym_name[0 as usize]) as u64 + i * 24, app) {
+            if sym_real[(i) as usize] == 1 {
+                return sy
+            }
+            return 0
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn push_symbols(n: u64) {
+    var g: u64 = 0
+    while g < n {
+        let app: u64 = (&tbbase.kapp[0 as usize]) as u64 + g * 24
+        let sy: u64 = real_symbol(app)
+        var m: u64 = 0
+        while m < tbbase.kcnt[(g) as usize] && m < 8 {
+            tbsymbol.sync(tbbase.kmem[((g * 8 + m)) as usize], app, sy)
+            m = m + 1
+        }
+        g = g + 1
+    }
+}
+
+fn title_room(i: u64) -> u64 {
+    var r: u64 = 0
+    let sy: u64 = sym_of((&tbbase.kapp[0 as usize]) as u64 + i * 24)
+    if sy != 0 {
+        r = sym_w(sy, tbbase.kh[(i) as usize]) + 3
+    }
+    if tbmetrics.mark_icon(tbbase.knv[(i) as usize]) != 0 {
+        r = r + tbmetrics.mk_w() + 3
+    }
+    return r
+}
+
+fn shorten_title(i: u64, width: u64) {
+    let q: u64 = (&tbbase.ktit[0 as usize]) as u64 + i * 40
+    let z: u64 = (&tbbase.klab[0 as usize]) as u64 + i * 40
+    var n: u64 = tbmetrics.tlen(q)
+    if n > 31 {
+        n = 31
+    }
+    var avail: u64 = 0
+    let room: u64 = title_room(i)
+    if width > room {
+        avail = width - room
+    }
+    while n > 1
+        && uitext.text_w(uitext.F_UI, uitheme.type_px(uitheme.TY_BODY), q, n) + 10 > avail {
+        n = n - 1
+    }
+    tbsfield.copy_n(z, q, n)
+}

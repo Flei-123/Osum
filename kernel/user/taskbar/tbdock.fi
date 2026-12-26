@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The app side of a horizontal bar: start, task view, pinned apps and running windows, placed as one block that is
+// centred on the screen (or starts at the left inset) and never reaches the status island.
+
+import taskbar.tbappsym
+import taskbar.tbbase
+import taskbar.tbisland
+import taskbar.tbmetrics
+import taskbar.tbsfield
+
+export { place }
+
+const TASK_MAX: u64 = 132
+const TASK_MIN: u64 = 48
+// Narrowest icon-only button, and the width below which a button is not shown at all.
+const ICON_ONLY_MIN: u64 = 28
+const HIDE_BELOW: u64 = 12
+
+fn pin_of(win: u64) -> u64 {
+    var p: u64 = 0
+    while p < tbbase.npin {
+        if tbbase.pinwin[(p) as usize] == win {
+            return p
+        }
+        p = p + 1
+    }
+    return tbbase.npin
+}
+
+fn resolve_pins() {
+    var p: u64 = 0
+    while p < tbbase.npin {
+        tbbase.pinwin[(p) as usize] = tbbase.MAXK
+        var w: u64 = 0
+        while w < tbbase.nk {
+            if tbappsym.sym_eq((&tbbase.pinname[0 as usize]) as u64 + p * 24,
+                (&tbbase.kapp[0 as usize]) as u64 + w * 24) {
+                tbbase.pinwin[(p) as usize] = w
+                break
+            }
+            w = w + 1
+        }
+        p = p + 1
+    }
+}
+
+// Running windows that need a button of their own (a pinned app shows on its pin).
+fn unpinned() -> u64 {
+    var n: u64 = 0
+    var w: u64 = 0
+    while w < tbbase.nk {
+        if pin_of(w) == tbbase.npin {
+            n = n + 1
+        }
+        w = w + 1
+    }
+    return n
+}
+
+// Width of one unpinned button when `n` of them share `space`.
+fn app_width(space: u64, n: u64) -> u64 {
+    var icon: u64 = tbmetrics.btn_h() + 8
+    if icon < ICON_ONLY_MIN {
+        icon = ICON_ONLY_MIN
+    }
+    if n == 0 {
+        return icon
+    }
+    let gaps: u64 = (n - 1) * tbmetrics.gap()
+    var share: u64 = 0
+    if space > gaps {
+        share = (space - gaps) / n
+    }
+    var width: u64 = icon
+    if tbbase.cf_labels != tbbase.LB_NEVER {
+        width = share
+        if width > TASK_MAX {
+            width = TASK_MAX
+        }
+        if tbbase.cf_labels == tbbase.LB_ROOM && width < TASK_MIN {
+            width = icon
+        }
+    }
+    if width > share {
+        width = share
+    }
+    return width
+}
+
+// Start button, task view and pins: the part whose width does not depend on the room.
+fn lead_width() -> u64 {
+    var w: u64 = tbbase.st_w
+    if tbsfield.tv_extra() != 0 {
+        w = w + tbmetrics.gap() + tbmetrics.btn_h() + 8
+    }
+    return w + tbbase.npin * (tbmetrics.btn_h() + tbmetrics.gap())
+}
+
+fn place_lead(at: u64) -> u64 {
+    tbbase.st_x = at
+    var x: u64 = at + tbbase.st_w + tbmetrics.gap()
+    if tbsfield.tv_extra() != 0 {
+        tbbase.tv_x = x
+        tbbase.tv_y = tbbase.st_y
+        tbbase.tv_w = tbmetrics.btn_h() + 8
+        tbbase.tv_h = tbmetrics.btn_h()
+        x = x + tbbase.tv_w + tbmetrics.gap()
+    }
+    var p: u64 = 0
+    while p < tbbase.npin {
+        tbbase.px_[(p) as usize] = x
+        tbbase.py_[(p) as usize] = tbbase.st_y
+        tbbase.pw_[(p) as usize] = tbmetrics.btn_h()
+        tbbase.ph_[(p) as usize] = tbmetrics.btn_h()
+        x = x + tbmetrics.btn_h() + tbmetrics.gap()
+        p = p + 1
+    }
+    return x
+}
+
+// A running window of a pinned app takes no room: it only mirrors the pin's rectangle.
+fn mirror_pin(win: u64, p: u64) {
+    tbbase.kw[(win) as usize] = 0
+    tbbase.kx[(win) as usize] = tbbase.px_[(p) as usize]
+    tbbase.ky[(win) as usize] = tbbase.py_[(p) as usize]
+    tbbase.kh[(win) as usize] = tbbase.ph_[(p) as usize]
+}
+
+fn place_app(win: u64, at: u64, width: u64) {
+    tbbase.kx[(win) as usize] = at
+    tbbase.ky[(win) as usize] = tbbase.st_y
+    tbbase.kh[(win) as usize] = tbmetrics.btn_h()
+    tbbase.kw[(win) as usize] = width
+    if tbbase.cf_labels == tbbase.LB_NEVER || width < TASK_MIN {
+        __mmio_write8(((&tbbase.klab[0 as usize]) as u64 + win * 40) as *mut u8, 0 as u8)
+        if width < HIDE_BELOW {
+            tbbase.kw[(win) as usize] = 0
+        }
+        return
+    }
+    tbappsym.shorten_title(win, width)
+}
+
+fn place_apps(from: u64, width: u64) {
+    var at: u64 = from
+    var w: u64 = 0
+    while w < tbbase.nk {
+        let p: u64 = pin_of(w)
+        if p < tbbase.npin {
+            mirror_pin(w, p)
+        } else {
+            place_app(w, at, width)
+            at = at + width + tbmetrics.gap()
+        }
+        w = w + 1
+    }
+}
+
+// `free` is where the status side stopped: one item gap left of its first item.
+fn place(free: u64) {
+    resolve_pins()
+    var limit: u64 = 0
+    if free + tbmetrics.gap() > tbisland.between() {
+        limit = free + tbmetrics.gap() - tbisland.between()
+    }
+    let n: u64 = unpinned()
+    let lead: u64 = lead_width()
+    var space: u64 = 0
+    if limit > tbisland.inset() + lead + tbmetrics.gap() {
+        space = limit - tbisland.inset() - lead - tbmetrics.gap()
+    }
+    let width: u64 = app_width(space, n)
+    var block: u64 = lead
+    if n != 0 {
+        block = block + n * (width + tbmetrics.gap())
+    }
+    var at: u64 = tbisland.inset()
+    if tbbase.cf_align == tbbase.AL_CENTER {
+        at = tbisland.centred(block, tbbase.bar_w, limit)
+    }
+    place_apps(place_lead(at), width)
+}
