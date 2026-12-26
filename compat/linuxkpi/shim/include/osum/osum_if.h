@@ -27,7 +27,7 @@
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
 	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd \
-	k_display_claim k_display_release k_vmap k_vunmap
+	k_display_claim k_display_release k_vmap k_vunmap k_cursor_attach k_cursor_detach
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -58,6 +58,12 @@ unsigned long long k_fwreq(const char *name, const unsigned char *hash, unsigned
 unsigned long long k_panel_attach(unsigned long long base, unsigned long long width, unsigned long long height,
 				  unsigned long long pitch);
 unsigned long long k_panel_detach(void);
+/* The hardware pointer: `pixels` is a mapped OSUM_CURSOR_SIDE square of premultiplied ARGB8888 without row padding that the kernel
+ * draws into, `place` a void (*)(x, y, visible) that moves the plane (x and y are signed). The kernel calls it from any core with
+ * interrupts off. 1 on success; after k_cursor_detach no call is running or follows. */
+#define OSUM_CURSOR_SIDE 64
+unsigned long long k_cursor_attach(unsigned long long pixels, unsigned long long place);
+unsigned long long k_cursor_detach(void);
 /* A driver is about to program the display pipes: 1 when the kernel's native driver let go of them, 0 when it cannot. */
 unsigned long long k_display_claim(unsigned long long state, const char *driver);
 unsigned long long k_display_release(void);

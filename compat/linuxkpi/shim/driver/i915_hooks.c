@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // What the shim has to ask the unmodified i915 (osum/drmrt.h). Compiled like a unit of the driver: the engine counters are only
 // reachable through its own headers (its perf export, i915_pmu.c, needs a perf subsystem).
+#include "display/intel_display_types.h"
 #include "gt/intel_engine.h"
 #include "gt/intel_engine_user.h"
 #include "i915_drv.h"
@@ -46,7 +47,28 @@ static void restart_ioctl(unsigned int cmd, unsigned long arg, unsigned long lon
 		return;
 }
 
+/* What intel_legacy_cursor_update() does to the hardware when only the position changes. The driver's state keeps the position,
+ * so that a later commit puts the plane back there. */
+static void place_cursor(struct drm_crtc *crtc, int x, int y, bool visible)
+{
+	struct intel_plane *plane = to_intel_plane(crtc->cursor);
+	struct intel_plane_state *state = to_intel_plane_state(plane->base.state);
+	const struct intel_crtc_state *crtc_state = to_intel_crtc_state(crtc->state);
+
+	if (!crtc_state->hw.active || !state->uapi.visible)
+		return;
+	if (!visible) {
+		plane->disable_arm(NULL, plane, crtc_state);
+		return;
+	}
+	state->uapi.crtc_x = x;
+	state->uapi.crtc_y = y;
+	drm_rect_translate_to(&state->uapi.dst, x, y);
+	plane->update_arm(NULL, plane, crtc_state, state);
+}
+
 const struct lkpi_driver_hooks lkpi_driver_hooks = {
 	.gpu_load = report_load,
 	.restart_ioctl = restart_ioctl,
+	.place_cursor = place_cursor,
 };

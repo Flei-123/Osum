@@ -60,7 +60,7 @@ shim_mutant broken-paint drmrt/kms_client.c 's/return x < kms->width \/ 2 ? COLO
 shim_mutant wrong-panel-pitch drmrt/kms_client.c 's/kms->width, kms->height, kms->pitch)/kms->width, kms->height, kms->pitch + 64)/' ok "paintbad=0"
 shim_mutant panel-not-attached drmrt/kms_client.c 's/kms->attached = k_panel_attach(.*) != 0;/kms->attached = false;/' ok "harness: panel ok attached=1"
 shim_mutant panel-left-attached drmrt/kms_client.c 's/^\tif (kms->attached)/\tif (0)/' ok "harness: panel-exit ok attached=0"
-shim_mutant client-maps-before-commit drmrt/kms_client.c 's/^\tret = drm_client_modeset_commit(&kms->client);/\tret = map_buffer(kms) ? : drm_client_modeset_commit(\&kms->client);/' ok "pixbad=0 guard=0 found=1 modeset=1"
+shim_mutant client-maps-before-commit drmrt/kms_client.c 's/^\tret = drm_client_modeset_commit(&kms->client);/\tret = lkpi_kms_buffer_map(\&kms->client, \&kms->screen) ? : drm_client_modeset_commit(\&kms->client);/' ok "pixbad=0 guard=0 found=1 modeset=1"
 shim_mutant removed-abi-check-init src/shim_main.c 's/k_abi() != OSUM_ABI/0/' abi2 "shim_rc=-38"
 shim_mutant removed-abi-check-probe src/pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "drv_rc=-38"
 shim_mutant ioremap-attr-dropped src/resource.c 's/return ioremap_attr(phys, size, OSUM_IOREMAP_WC);/return ioremap_attr(phys, size, OSUM_IOREMAP_UC);/' ok "harness: memtype ok wc=1 wcmap=1"
