@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.themeconf -- single settings of /etc/theme.conf, the state of the running system. It is not a
+// theme file: theme files go through fui.themeio only.
+profile kernel
+
+import confstore
+import libc.io
+import ulib
+import uitheme
+
+export { mode_write, accent_write }
+
+const CONF_CAP: u64 = 4096
+const NEWLINE: u8 = 10 as u8
+const EQUALS: u8 = 61 as u8
+
+static mut P_CONF: [u8; 16] = "/etc/theme.conf\0"
+static mut old_text: [u8; 4096] = [0 as u8; 4096]
+static mut new_text: [u8; 4096] = [0 as u8; 4096]
+
+fn append(at: u64, src: u64) -> u64 {
+    var k: u64 = 0
+    while *((src + k) as *mut u8) != 0 as u8 && at + k + 1 < CONF_CAP {
+        new_text[(at + k) as usize] = *((src + k) as *mut u8)
+        k = k + 1
+    }
+    return at + k
+}
+
+fn put_byte(at: u64, c: u8) -> u64 {
+    if at + 1 >= CONF_CAP {
+        return at
+    }
+    new_text[at as usize] = c
+    return at + 1
+}
+
+fn has_key(line: u64, len: u64, key: u64) -> bool {
+    var k: u64 = 0
+    while *((key + k) as *mut u8) != 0 as u8 {
+        if k >= len || *((line + k) as *mut u8) != *((key + k) as *mut u8) {
+            return false
+        }
+        k = k + 1
+    }
+    return k < len && *((line + k) as *mut u8) == EQUALS
+}
+
+fn read_conf() -> u64 {
+    let fd: u64 = io.open((&P_CONF[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, (&old_text[0 as usize]) as u64, CONF_CAP - 1)
+    io.close(fd)
+    if ulib.bad(n) {
+        return 0
+    }
+    return n
+}
+
+fn put_setting(at: u64, key: u64, value: u64) -> u64 {
+    var p: u64 = append(at, key)
+    p = put_byte(p, EQUALS)
+    p = append(p, value)
+    return put_byte(p, NEWLINE)
+}
+
+// Rewrites one `key=value` line and keeps every other line as it is.
+fn key_write(key: u64, value: u64) -> bool {
+    let n: u64 = read_conf()
+    let b: u64 = (&old_text[0 as usize]) as u64
+    var at: u64 = 0
+    var i: u64 = 0
+    var seen: bool = false
+    while i < n {
+        var e: u64 = i
+        while e < n && *((b + e) as *mut u8) != NEWLINE {
+            e = e + 1
+        }
+        if has_key(b + i, e - i, key) {
+            at = put_setting(at, key, value)
+            seen = true
+        } else {
+            var k: u64 = i
+            while k < e {
+                at = put_byte(at, *((b + k) as *mut u8))
+                k = k + 1
+            }
+            at = put_byte(at, NEWLINE)
+        }
+        i = e + 1
+    }
+    if !seen {
+        at = put_setting(at, key, value)
+    }
+    return confstore.save((&P_CONF[0 as usize]) as u64, (&new_text[0 as usize]) as u64, at)
+}
+
+fn mode_write(m: u64) -> bool {
+    var k_mode: [u8; 5] = "mode\0"
+    var v_light: [u8; 6] = "light\0"
+    var v_dark: [u8; 5] = "dark\0"
+    var v_auto: [u8; 5] = "auto\0"
+    var value: u64 = (&v_auto[0 as usize]) as u64
+    if m == uitheme.MODE_LIGHT {
+        value = (&v_light[0 as usize]) as u64
+    } else if m == uitheme.MODE_DARK {
+        value = (&v_dark[0 as usize]) as u64
+    }
+    return key_write((&k_mode[0 as usize]) as u64, value)
+}
+
+fn accent_write(hex: u64) -> bool {
+    var k_accent: [u8; 7] = "accent\0"
+    return key_write((&k_accent[0 as usize]) as u64, hex)
+}

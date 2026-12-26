@@ -6,7 +6,7 @@
 #
 #     preset=<id>       apply this preset's files as the STARTING state
 #                       (writes /etc/theme.conf and /etc/taskbar.conf on
-#                       the host, out of assets/themes/<id>.preset, with
+#                       the host, out of assets/themes/<id>.theme, with
 #                       the same seven keys the system reads)
 #     scheme= mode= shape= accent= edge= align=
 #                       the individual axes, when no preset is named
@@ -51,6 +51,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 . tools/sync/gc.sh   # r278: FIRN_FUNCTION_SECTIONS + ld --gc-sections (OSUM_NO_GC=1 = off)
 export FIRNLIB="$(pwd)/lib"
 
@@ -133,24 +134,26 @@ done
 # re-typed, a disagreement between the file and this script would look
 # like a bug in the operating system.
 if [ -n "$preset" ]; then
-    P="assets/themes/$preset.preset"
+    P="assets/themes/$preset.theme"
     [ -f "$P" ] || { echo "no such preset: $P"; exit 2; }
-    scheme=$(grep -aE "^scheme=" "$P" | tail -1 | cut -d= -f2-)
-    mode=$(grep -aE "^mode=" "$P" | tail -1 | cut -d= -f2-)
-    shape=$(grep -aE "^shape=" "$P" | tail -1 | cut -d= -f2-)
-    accent=$(grep -aE "^accent=" "$P" | tail -1 | cut -d= -f2-)
-    edge=$(grep -aE "^edge=" "$P" | tail -1 | cut -d= -f2-)
-    align=$(grep -aE "^align=" "$P" | tail -1 | cut -d= -f2-)
+    . tools/themebook/themefield.sh
+    theme_tool > /dev/null || exit 2
+    scheme=$(theme_field "$P" scheme)
+    mode=$(theme_field "$P" mode)
+    shape=$(theme_field "$P" shape)
+    accent=$(theme_field "$P" accent)
+    edge=$(theme_field "$P" edge)
+    align=$(theme_field "$P" align)
     # ROUND GLAS: the four new lines come OUT OF THE FILE too, by the
     # same route as the seven above.  Re-typing them here is how a
     # preset and a test disk start disagreeing about what the preset
     # says, and the disagreement then looks like a bug in the system.
     # A preset that does not carry the line leaves the variable empty,
     # and an empty variable writes no line.
-    radius=$(grep -aE "^radius=" "$P" | tail -1 | cut -d= -f2-)
-    tbalpha=$(grep -aE "^taskbar_alpha=" "$P" | tail -1 | cut -d= -f2-)
-    winalpha=$(grep -aE "^window_alpha=" "$P" | tail -1 | cut -d= -f2-)
-    blur=$(grep -aE "^taskbar_blur=" "$P" | tail -1 | cut -d= -f2-)
+    radius=$(theme_field "$P" radius)
+    tbalpha=$(theme_field "$P" taskbar_alpha)
+    winalpha=$(theme_field "$P" window_alpha)
+    blur=$(theme_field "$P" taskbar_blur)
 fi
 
 BUILDD=${TSBUILD:-/tmp/osum-tsbuild-$(pwd | md5sum | cut -c1-12)}
@@ -210,7 +213,7 @@ printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=%s\nshape=%s\nlight_start=
 [ -n "$blur" ]     && printf 'blur=%s\n' "$blur" >> "$OUT/theme.conf"
 # W-S: the master switch defaults to `subtle` (nearly opaque); this gate judges the slider-driven pipeline, so it runs in `strong`
 printf 'transparency=strong\n' >> "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf '# /etc/locale.conf\nlang=de\n' > "$OUT/locale.conf"
 if [ "$account" = yes ]; then
     printf 'root:x:0:0:root:/users/%s:/bin/sh\n' "$user" > "$OUT/passwd"
@@ -229,7 +232,9 @@ printf '%s\n' de > "$OUT/userlocale"
 ARGS=(build "$OUT/disk.img" 32768 --v3 --inodes=512 /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf")
-ARGS+=(/bin/)
+# the theme book collects its texts, and the collector finds the stack through /proc (mounted with `vfs`,
+# as every installed system boots)
+ARGS+=(/proc/ /bin/)
 for p in $progs; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
 ARGS+=("/bin/files@/bin/explorer")
 ARGS+=(/etc/
@@ -327,8 +332,8 @@ for s in assets/shapes/*.shape; do
 done
 if [ "$themes" = yes ]; then
     ARGS+=(/etc/themes/)
-    for s in assets/themes/*.preset; do
-        ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+    for s in assets/themes/*.theme; do
+        ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
     done
 fi
 # A local store that is already populated -- for the "it survived a
@@ -372,19 +377,19 @@ ACC=()
 [ "$accel" = kvm ] && ACC=(-accel kvm)
 SOCK="$OUT/mon.sock"; rm -f "$SOCK" "$OUT/serial.txt"
 if [ -n "$script" ]; then
-    APPEND="osum nokbd nosched noproc nofs script=$script"
+    APPEND="osum vfs nokbd nosched noproc nofs script=$script"
     WAITFOR='^kernel: done'
 elif [ "$terminal_only" = yes ]; then
-    APPEND="gfx wm wmhold nokbd nosched noproc nofs $extra"
+    APPEND="osum vfs gfx wm wmhold nokbd nosched noproc nofs $extra"
     WAITFOR='^wm: hold'
 else
     case "$extra" in *wighalt=*) ;; *) [ -n "$clicks" ] && extra="$extra wighalt=60" ;; esac
-    APPEND="gfx wm wig wigicons desk wmhold wiglong nokbd nosched noproc nofs $extra"
+    APPEND="osum vfs gfx wm wig wigicons desk wmhold wiglong nokbd nosched noproc nofs $extra"
     WAITFOR='^wm: hold'
 fi
 T0=$(date +%s%N)
-timeout 420 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
-    -append "$APPEND" \
+TZ=$GUEST_ZONE timeout 420 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
+    -append "$GUEST_TZ $APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \
     -drive "file=$OUT/disk.img,format=raw,if=ide,index=0" \

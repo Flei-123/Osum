@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host tool for theme files, over the same reader, writer and converter the system uses.
+//
+//   themetool field <theme> <key>           the value of a setting ([system] first)
+//   themetool preset <theme>                the desktop look as key=value lines (name, mode, [system])
+//   themetool convert <preset> <schemes>    a preset of the old format as a theme file
+//   themetool check <theme> <schemes>       readable, and its colours match the schemes it names
+profile app
+
+import std.fs
+import std.io
+import std.rt
+import fui.theme
+import fui.themeart
+import fui.themeio.themecheck
+import fui.themeio.themedoc
+import fui.themeio.themeparse
+import fui.themeio.themepreset
+import fui.themeio.themeresolve
+import fui.themeio.themetext
+import fui.themeio.themewrite
+
+const TEXT_CAP: usize = 16384
+const USAGE: i32 = 2
+const REFUSED: i32 = 1
+
+fn read(path: str, out: *mut rt.Buf) -> bool {
+    rt.buf_set_len(out, 0)
+    let n: usize = fs.read_file(path, out) catch 0
+    return n > 0
+}
+
+fn view(b: *mut rt.Buf) -> str {
+    return str { p: rt.buf_data(b), n: rt.buf_len(b) }
+}
+
+fn text(p: u64, n: usize) -> str {
+    unsafe { return str { p: p as *u8, n: n } }
+}
+
+fn parsed(path: str, d: *mut themedoc.Doc) -> bool {
+    var body: rt.Buf = rt.buf_new()
+    var r: themedoc.Problem = themedoc.problem_new()
+    let ok: bool = read(path, &body) && themeparse.theme_parse(rt.buf_ptr(&body), rt.buf_len(&body), d, &r)
+    rt.buf_free(&body)
+    return ok
+}
+
+fn find(d: *mut themedoc.Doc, key: str) -> usize {
+    let i: usize = themedoc.doc_find(d, themedoc.LAYER_SYSTEM, key.p as u64, key.n)
+    if i != themedoc.ENTRY_MAX {
+        return i
+    }
+    return themedoc.doc_find(d, themedoc.LAYER_TOP, key.p as u64, key.n)
+}
+
+fn field(path: str, key: str) -> i32 {
+    var d: themedoc.Doc = themedoc.doc_new()
+    if !parsed(path, &d) {
+        return REFUSED
+    }
+    let i: usize = find(&d, key)
+    if i != themedoc.ENTRY_MAX {
+        io.print_line(text(themedoc.doc_value(&d, i), themedoc.doc_value_len(&d, i)))
+    }
+    return 0
+}
+
+fn scheme(preset: *mut rt.Buf, dark: bool, folder: str, out: *mut rt.Buf) {
+    var name: [u8; 24] = [0 as u8; 24]
+    let k: usize = themepreset.preset_scheme_name(rt.buf_ptr(preset), rt.buf_len(preset), dark, (&name[0]) as u64)
+    if k == 0 {
+        return
+    }
+    var path: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&path, folder.p as u64, folder.n)
+    rt.buf_push(&path, 47 as u8)
+    rt.buf_push_bytes(&path, (&name[0]) as u64, k)
+    // installed schemes have no suffix, the ones in the source tree do
+    if !read(view(&path), out) {
+        let suffix: str = ".scheme"
+        rt.buf_push_bytes(&path, suffix.p as u64, suffix.n)
+        let _read: bool = read(view(&path), out)
+    }
+    rt.buf_free(&path)
+}
+
+fn convert_text(preset: *mut rt.Buf, folder: str, d: *mut themedoc.Doc) -> bool {
+    var light: rt.Buf = rt.buf_new()
+    var dark: rt.Buf = rt.buf_new()
+    scheme(preset, false, folder, &light)
+    scheme(preset, true, folder, &dark)
+    var r: themedoc.Problem = themedoc.problem_new()
+    let ok: bool = rt.buf_len(&light) > 0 && rt.buf_len(&dark) > 0
+        && themepreset.preset_convert(rt.buf_ptr(preset), rt.buf_len(preset), rt.buf_ptr(&light), rt.buf_len(&light),
+            rt.buf_ptr(&dark), rt.buf_len(&dark), d, &r)
+    rt.buf_free(&light)
+    rt.buf_free(&dark)
+    return ok
+}
+
+fn convert(path: str, folder: str) -> i32 {
+    var preset: rt.Buf = rt.buf_new()
+    var d: themedoc.Doc = themedoc.doc_new()
+    if !read(path, &preset) || !convert_text(&preset, folder, &d) {
+        return REFUSED
+    }
+    var body: [u8; 16384] = [0 as u8; 16384]
+    let n: usize = themewrite.theme_write(&d, (&body[0]) as u64, TEXT_CAP)
+    if n == 0 {
+        return REFUSED
+    }
+    io.print(text((&body[0]) as u64, n))
+    return 0
+}
+
+fn readable(d: *mut themedoc.Doc) -> bool {
+    var t: theme.Theme = theme.theme_new(false)
+    var art: themeart.Art = themeart.art_new()
+    var s: themecheck.Score = themecheck.Score { fails: 0, rank_fails: 0, min: 2100, worst: 0 }
+    var r: themedoc.Problem = themedoc.problem_new()
+    return themeresolve.resolve(d, &t, &art, &s, &r)
+}
+
+// The preset the [system] settings of `d` describe.
+fn preset_of(d: *mut themedoc.Doc, out: *mut rt.Buf) {
+    var i: usize = 0
+    while i < themedoc.doc_count(d) {
+        let layer: u32 = themedoc.doc_layer(d, i)
+        let key: str = text(themedoc.doc_key(d, i), themedoc.doc_key_len(d, i))
+        let named: bool = themetext.same(key.p as u64, key.n, "name".p as u64, 4)
+            || themetext.same(key.p as u64, key.n, "mode".p as u64, 4)
+        if layer == themedoc.LAYER_SYSTEM || (layer == themedoc.LAYER_TOP && named) {
+            rt.buf_push_bytes(out, key.p as u64, key.n)
+            rt.buf_push(out, 61 as u8)
+            rt.buf_push_bytes(out, themedoc.doc_value(d, i), themedoc.doc_value_len(d, i))
+            rt.buf_push(out, 10 as u8)
+        }
+        i = i + 1
+    }
+}
+
+fn print_preset(path: str) -> i32 {
+    var d: themedoc.Doc = themedoc.doc_new()
+    if !parsed(path, &d) {
+        return REFUSED
+    }
+    var lines: rt.Buf = rt.buf_new()
+    preset_of(&d, &lines)
+    io.print(view(&lines))
+    rt.buf_free(&lines)
+    return 0
+}
+
+// Every setting of the conversion is in the file with the same value, so apps show the desktop's colours.
+fn covers(have: *mut themedoc.Doc, want: *mut themedoc.Doc) -> bool {
+    var i: usize = 0
+    while i < themedoc.doc_count(want) {
+        let j: usize = themedoc.doc_find(have, themedoc.doc_layer(want, i), themedoc.doc_key(want, i),
+            themedoc.doc_key_len(want, i))
+        if j == themedoc.ENTRY_MAX || !themetext.same(themedoc.doc_value(have, j), themedoc.doc_value_len(have, j),
+            themedoc.doc_value(want, i), themedoc.doc_value_len(want, i)) {
+            io.print_line(text(themedoc.doc_key(want, i), themedoc.doc_key_len(want, i)))
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn check(path: str, folder: str) -> i32 {
+    var d: themedoc.Doc = themedoc.doc_new()
+    if !parsed(path, &d) || !readable(&d) {
+        return REFUSED
+    }
+    var preset: rt.Buf = rt.buf_new()
+    preset_of(&d, &preset)
+    var want: themedoc.Doc = themedoc.doc_new()
+    if !convert_text(&preset, folder, &want) || !covers(&d, &want) {
+        return REFUSED
+    }
+    return 0
+}
+
+fn is(a: str, b: str) -> bool {
+    return themetext.same(a.p as u64, a.n, b.p as u64, b.n)
+}
+
+fn arg(start: u64, i: usize) -> str {
+    let p: u64 = rt.arg_ptr(start, i)
+    return text(p, rt.c_length(p))
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 3 {
+        return USAGE
+    }
+    let command: str = arg(start, 1)
+    if is(command, "preset") {
+        return print_preset(arg(start, 2))
+    }
+    if rt.arg_count(start) < 4 {
+        return USAGE
+    }
+    if is(command, "field") {
+        return field(arg(start, 2), arg(start, 3))
+    }
+    if is(command, "convert") {
+        return convert(arg(start, 2), arg(start, 3))
+    }
+    if is(command, "check") {
+        return check(arg(start, 2), arg(start, 3))
+    }
+    return USAGE
+}

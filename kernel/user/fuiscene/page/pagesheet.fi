@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The stylesheet of a window page: palette of the theme + glass.fss (the parts every glass window shares) + the program's own
+// sheet, read as one text. The rules join the scene's sheet on every rebuild; a theme change reads the text again.
+profile app
+
+import fui.boxlayout
+import fui.fss.fss_load
+import fui.fss.fss_report
+import fui.sheet
+import fui.style
+import fuiapp.hosthead
+import fuiscene.fsbase
+import fuiscene.page.pagecolor
+import libc.octets
+import lineout
+import std.rt
+import ulib
+import uitheme.thquery
+
+export { use, on, follow, append, columns, look_of, length }
+
+const GLASS: str = __include_str("glass.fss")
+const DARK: str = __include_str("dark.fss")
+const LIGHT: str = __include_str("light.fss")
+// Transparency switched off: the pane takes the solid colour of the palette, everything on it stays as it is.
+const SOLID: str = ":root { --pane: var(--solid); }"
+
+const TEXT_CAP: u64 = 65536
+
+static mut owner: u64 = 0
+static mut own_p: u64 = 0
+static mut own_n: u64 = 0
+static mut text_at: u64 = 0
+static mut text_n: u64 = 0
+static mut rules_at: u64 = 0
+static mut loader_at: u64 = 0
+static mut read_state: u64 = 0
+
+type Rules = sheet.Sheet
+type Reader = fss_load.Loader
+
+fn rules() -> *mut sheet.Sheet {
+    return rules_at as *mut sheet.Sheet
+}
+
+fn reader() -> *mut fss_load.Loader {
+    return loader_at as *mut fss_load.Loader
+}
+
+// A second window of the program (a dialog, a transfer) is no page.
+fn on() -> bool {
+    return rules_at != 0 && fsbase.w_cur == owner
+}
+
+// 48 KB of rules and 27 KB of reader belong only to a program that has a page, so they are mapped here and not static.
+fn use(own: str) -> bool {
+    if rules_at != 0 {
+        return on()
+    }
+    let at: u64 = hosthead.map_surface((size_of[Rules]() + size_of[Reader]()) as u64 + TEXT_CAP + 64)
+    if ulib.bad(at) {
+        return false
+    }
+    owner = fsbase.w_cur
+    own_p = own.p as u64
+    own_n = own.n as u64
+    text_at = at
+    rules_at = at + TEXT_CAP
+    loader_at = (rules_at + size_of[Rules]() as u64 + 15) / 16 * 16
+    *reader() = fss_load.loader_new()
+    read_state = 0
+    return follow()
+}
+
+// Dark or light, glass or solid, and the count of theme changes.
+fn state() -> u64 {
+    var s: u64 = thquery.theme_gen() * 4 + 4
+    if thquery.theme_dark() {
+        s = s + 1
+    }
+    if thquery.glass_shows() {
+        s = s + 2
+    }
+    return s
+}
+
+fn add(part: str) {
+    if text_n + part.n as u64 > TEXT_CAP {
+        return
+    }
+    octets.copy(text_at + text_n, part.p as u64, part.n as u64)
+    text_n = text_n + part.n as u64
+}
+
+// Reads the sheet again when the theme changed. true = it did.
+fn follow() -> bool {
+    let now: u64 = state()
+    if !on() || now == read_state {
+        return false
+    }
+    read_state = now
+    text_n = 0
+    if thquery.theme_dark() {
+        add(DARK)
+    } else {
+        add(LIGHT)
+    }
+    if !thquery.glass_shows() {
+        add(SOLID)
+    }
+    add(GLASS)
+    add(str { p: own_p as *mut u8, n: own_n as usize })
+    (*rules()).n = 0
+    let _n: usize = fss_load.load(reader(), str { p: text_at as *mut u8, n: text_n as usize }, rules())
+    say_errors()
+    return true
+}
+
+static mut s_error: [u8; 23] = "fuiscene: page sheet: \0"
+
+fn say_errors() {
+    let report: *mut fss_report.Report = fss_load.report_of(reader())
+    var i: usize = 0
+    while i < fss_report.report_total(report) && i < fss_report.KEEP_MAX {
+        var line: rt.Buf = rt.buf_new()
+        fss_report.report_write(report, i, &line)
+        rt.buf_push(&line, 0 as u8)
+        lineout.add_text((&s_error[0 as usize]) as u64)
+        lineout.add_text(rt.buf_ptr(&line) as u64)
+        lineout.end_line()
+        rt.buf_free(&line)
+        i = i + 1
+    }
+}
+
+fn append(into: *mut sheet.Sheet) {
+    var i: usize = 0
+    while i < sheet.sheet_count(rules()) {
+        var d: sheet.Decl = *sheet.sheet_decl(rules(), i)
+        // The server blurs what lies behind the window; the page draws the tint only.
+        (*sheet.decl_style(&d)).set_mask = (*sheet.decl_style(&d)).set_mask & (0xFFFFFFFF as u32 ^ style.SF_BACKDROP)
+        pagecolor.decl(&d)
+        let _r: usize = sheet.sheet_add(into, *sheet.sheet_sel(rules(), i), d)
+        i = i + 1
+    }
+}
+
+// Until the next rebuild the grid `name` has these columns: the first takes the room the `n - 1` widths behind `widths` leave.
+fn columns(into: *mut sheet.Sheet, name: str, widths: u64, n: u64) {
+    var d: sheet.Decl = sheet.decl_new()
+    let l: *mut boxlayout.Layout = sheet.decl_layout(&d)
+    (*l).col[0] = boxlayout.track(boxlayout.TRACK_FR, 1000)
+    var i: u64 = 1
+    while i < n && i < boxlayout.COLS_MAX as u64 {
+        (*l).col[i as usize] = boxlayout.track(boxlayout.TRACK_PX, octets.ld64(widths, i * 8) as usize)
+        i = i + 1
+    }
+    boxlayout.set(l, boxlayout.COLS, n as i64)
+    let _r: usize = sheet.sheet_add(into, sheet.sel_class(sheet.sheet_name(name.p as u64, name.n)), d)
+}
+
+// What the rules say about a box with these classes and no box around it.
+fn look_of(name: str) -> sheet.Decl {
+    var box: sheet.NodeDesc = sheet.desc_new(0 as u32, 0 as u32)
+    let _c: bool = sheet.desc_add_class(&box, sheet.sheet_name(name.p as u64, name.n))
+    var out: sheet.Decl = sheet.decl_new()
+    if on() {
+        sheet.sheet_resolve(rules(), &box, 1, &out)
+    }
+    return out
+}
+
+// A layout number of such a box in design points, 0 when the sheet does not name it.
+fn length(name: str, slot: usize) -> u64 {
+    var d: sheet.Decl = look_of(name)
+    if !boxlayout.has(sheet.decl_layout(&d), slot) {
+        return 0
+    }
+    return boxlayout.get(sheet.decl_layout(&d), slot) as u64
+}

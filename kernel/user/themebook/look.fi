@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.look -- what the system takes from a theme file. The top-level settings are what a theme editor
+// changes; [system] holds the desktop-only ones and refines the top level only where the two agree.
+profile app
+
+import fui.themeio.themedoc
+import fui.themeio.themeparse
+import fui.themeio.themetext
+import fuiapp.hostwin
+import themebook.folders
+import uitheme
+
+export { Look, look_new, look_parse, look_of_doc, NONE, NAME_CAP, ID_CAP, WORD_CAP }
+
+const NONE: u64 = 0xFFFFFFFF
+const NAME_CAP: usize = 49
+const ID_CAP: usize = 49
+const WORD_CAP: usize = 24
+const RADIUS_MAX: i64 = 24
+const ALPHA_MAX: i64 = 100
+const BLUR_MAX: i64 = 16
+const EDGE_COUNT: u64 = 4
+// themepreset maps a taskbar blur from this value on to strong glass; the two blurs are what a glass
+// level means on the desktop when a theme names no blur of its own.
+const BLUR_STRONG_FROM: u64 = 12
+const BLUR_SUBTLE: u64 = 8
+const BLUR_STRONG: u64 = 16
+
+struct Look {
+    name: [u8; 49],
+    id: [u8; 49],
+    scheme: [u8; 24],
+    dscheme: [u8; 24],
+    shape: [u8; 24],
+    mode: u64,
+    accent: u64,
+    edge: u64,
+    align: u64,
+    radius: u64,
+    tba: u64,
+    wa: u64,
+    blur: u64,
+    origin: u64,
+    low: u64,
+}
+
+struct Val {
+    p: u64,
+    n: usize,
+}
+
+fn look_new() -> Look {
+    return Look { name: [0; 49], id: [0; 49], scheme: [0; 24], dscheme: [0; 24], shape: [0; 24], mode: uitheme.MODE_AUTO,
+        accent: NONE, edge: 0, align: 0, radius: NONE, tba: NONE, wa: NONE, blur: NONE, origin: 0, low: 0 }
+}
+
+fn value(d: *mut themedoc.Doc, layer: u32, k: str) -> Val {
+    let i: usize = themedoc.doc_find(d, layer, folders.addr(k), k.n)
+    if i == themedoc.ENTRY_MAX {
+        return Val { p: 0, n: 0 }
+    }
+    return Val { p: themedoc.doc_value(d, i), n: themedoc.doc_value_len(d, i) }
+}
+
+fn top(d: *mut themedoc.Doc, k: str) -> Val {
+    return value(d, themedoc.LAYER_TOP, k)
+}
+
+fn desktop(d: *mut themedoc.Doc, k: str) -> Val {
+    return value(d, themedoc.LAYER_SYSTEM, k)
+}
+
+fn is(v: Val, word: str) -> bool {
+    return themetext.same(v.p, v.n, folders.addr(word), word.n)
+}
+
+fn copy_text(dst: u64, cap: usize, p: u64, n: usize) {
+    var i: usize = 0
+    while i < n && i + 1 < cap {
+        themetext.put(dst, i, themetext.at(p, i))
+        i = i + 1
+    }
+    themetext.put(dst, i, 0 as u32)
+}
+
+// A scheme or shape name becomes part of a path: [a-z0-9_-] only.
+fn path_word(v: Val) -> bool {
+    if v.n >= WORD_CAP {
+        return false
+    }
+    var i: usize = 0
+    while i < v.n {
+        let c: u32 = themetext.at(v.p, i)
+        let word: bool = (c >= 97 as u32 && c <= 122 as u32) || (c >= 48 as u32 && c <= 57 as u32)
+        if !word && c != 95 as u32 && c != 45 as u32 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn number(v: Val, max: i64, out: *mut u64) -> bool {
+    if v.n == 0 {
+        return true
+    }
+    let x: i64 = themetext.parse_num(v.p, v.n)
+    if x < 0 || x > max {
+        return false
+    }
+    unsafe { *out = x as u64 }
+    return true
+}
+
+fn color(v: Val, out: *mut u64) -> bool {
+    if v.n == 0 {
+        return true
+    }
+    let c: i64 = themetext.parse_color(v.p, v.n)
+    if c < 0 {
+        return false
+    }
+    unsafe { *out = c as u64 }
+    return true
+}
+
+// The desktop knows `modern`, apps call that shape `fluent`.
+fn put_shape(d: *mut themedoc.Doc, l: *mut Look) -> bool {
+    let shared: Val = top(d, "shape")
+    var own: Val = desktop(d, "shape")
+    if !path_word(own) {
+        return false
+    }
+    let agrees: bool = shared.n == 0 || themetext.same(own.p, own.n, shared.p, shared.n)
+        || (is(shared, "fluent") && is(own, "modern"))
+    if own.n == 0 || !agrees {
+        own = shared
+        if is(shared, "fluent") {
+            own = Val { p: folders.addr("modern"), n: 6 }
+        }
+    }
+    unsafe { copy_text((&(*l).shape[0]) as u64, WORD_CAP, own.p, own.n) }
+    return true
+}
+
+fn glass_of(blur: u64) -> u64 {
+    if blur == 0 {
+        return 0
+    }
+    if blur < BLUR_STRONG_FROM {
+        return 1
+    }
+    return 2
+}
+
+fn put_blur(d: *mut themedoc.Doc, l: *mut Look) -> bool {
+    var glass: u64 = NONE
+    unsafe {
+        if !number(desktop(d, "taskbar_blur"), BLUR_MAX, &(*l).blur) || !number(top(d, "glass"), 2, &glass) {
+            return false
+        }
+        if glass == NONE || ((*l).blur != NONE && glass_of((*l).blur) == glass) {
+            return true
+        }
+        (*l).blur = 0
+        if glass == 1 {
+            (*l).blur = BLUR_SUBTLE
+        } else if glass == 2 {
+            (*l).blur = BLUR_STRONG
+        }
+    }
+    return true
+}
+
+fn put_numbers(d: *mut themedoc.Doc, l: *mut Look) -> bool {
+    unsafe {
+        return number(desktop(d, "radius"), RADIUS_MAX, &(*l).radius) && number(top(d, "r_button"), 64, &(*l).radius)
+            && number(desktop(d, "taskbar_alpha"), ALPHA_MAX, &(*l).tba)
+            && number(desktop(d, "window_alpha"), ALPHA_MAX, &(*l).wa)
+            && color(desktop(d, "accent"), &(*l).accent) && color(top(d, "accent"), &(*l).accent)
+    }
+}
+
+fn put_placement(d: *mut themedoc.Doc, l: *mut Look) -> bool {
+    let edge: Val = desktop(d, "edge")
+    unsafe {
+        if edge.n > 0 {
+            var word: [u8; 24] = [0 as u8; 24]
+            copy_text((&word[0]) as u64, WORD_CAP, edge.p, edge.n)
+            let e: u64 = hostwin.edge_by_name((&word[0]) as u64)
+            if e >= EDGE_COUNT {
+                return false
+            }
+            (*l).edge = e
+        }
+        if is(desktop(d, "align"), "center") {
+            (*l).align = 1
+        }
+        let mode: Val = top(d, "mode")
+        if is(mode, "light") {
+            (*l).mode = uitheme.MODE_LIGHT
+        } else if is(mode, "dark") {
+            (*l).mode = uitheme.MODE_DARK
+        }
+    }
+    return true
+}
+
+// false = a desktop setting is damaged; the theme is then refused as a whole.
+fn look_of_doc(d: *mut themedoc.Doc, l: *mut Look) -> bool {
+    let scheme: Val = desktop(d, "scheme")
+    let dscheme: Val = desktop(d, "dark_scheme")
+    if !path_word(scheme) || !path_word(dscheme) {
+        return false
+    }
+    let name: Val = top(d, "name")
+    unsafe {
+        copy_text((&(*l).name[0]) as u64, NAME_CAP, name.p, name.n)
+        copy_text((&(*l).scheme[0]) as u64, WORD_CAP, scheme.p, scheme.n)
+        copy_text((&(*l).dscheme[0]) as u64, WORD_CAP, dscheme.p, dscheme.n)
+    }
+    return put_shape(d, l) && put_blur(d, l) && put_numbers(d, l) && put_placement(d, l)
+}
+
+// The shared reader, then the desktop settings. false = not a theme file or damaged.
+fn look_parse(p: u64, n: usize, l: *mut Look) -> bool {
+    var d: themedoc.Doc = themedoc.doc_new()
+    var r: themedoc.Problem = themedoc.problem_new()
+    unsafe { *l = look_new() }
+    return themeparse.theme_parse(p, n, &d, &r) && look_of_doc(&d, l)
+}

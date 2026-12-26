@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The pane of a page: the look the sheet gives `.window`, `.header` and `.caption` is told to the window server, which frosts
+// the backdrop, casts the shadow and lays its caption buttons there (kernel/ui/wm/wmwinglass.fi has the packed word).
+profile app
+
+import fui.boxlayout
+import fui.sheet
+import fui.style
+import fuiapp
+import fuiapp.host.window.hwcore
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiscene.fscore
+import fuiscene.page.pagesheet
+
+export { open, follow, full }
+
+const SIGMA_SHIFT: u64 = 8
+const SATURATION_SHIFT: u64 = 16
+const HEADER_SHIFT: u64 = 26
+const CAP_W_SHIFT: u64 = 38
+const CAP_INSET_SHIFT: u64 = 48
+const PERCENT: u64 = 10             // the sheet keeps saturation in per mille, the word in percent
+
+static mut drag_key: u64 = 0
+static mut sent: u64 = 0
+
+fn handle() -> u64 {
+    return hwcore.handle(fuiapp.win())
+}
+
+// A maximized window has no corners and no rim: `.window.full` in glass.fss.
+fn full() -> bool {
+    return hostwin.win_info(handle(), hostwinp.WI_MAXIMIZED) == 1
+}
+
+// Pitch of the signs in `.caption` and the room right of the last one: the server's buttons are centred on those places.
+fn caption_word() -> u64 {
+    let gap: u64 = pagesheet.length("caption", boxlayout.GAP_X)
+    var small: sheet.Decl = pagesheet.look_of("small")
+    let pitch: u64 = gap + style.style_width(sheet.decl_style(&small)) as u64
+    let right: u64 = pagesheet.length("caption", boxlayout.PAD + 2)
+    let inset: u64 = fscore.sat_sub(right, gap / 2)
+    return (fscore.sp(pitch) << CAP_W_SHIFT) | (fscore.sp(inset) << CAP_INSET_SHIFT)
+}
+
+fn look() -> u64 {
+    var pane: sheet.Decl = pagesheet.look_of("window")
+    var header: sheet.Decl = pagesheet.look_of("header")
+    let s: *mut style.Style = sheet.decl_style(&pane)
+    var word: u64 = (fscore.sp((*s).bd_blur as u64) << SIGMA_SHIFT) | (((*s).bd_sat as u64 / PERCENT) << SATURATION_SHIFT)
+    if !full() {
+        word = word | fscore.sp((*s).radius as u64)
+    }
+    let height: u64 = style.style_height(sheet.decl_style(&header)) as u64
+    return word | (fscore.sp(height) << HEADER_SHIFT) | caption_word()
+}
+
+// The window becomes a pane whose header holds the tabs; the node `drag` of the header moves the window.
+fn open(drag: u64) -> bool {
+    drag_key = drag
+    return follow()
+}
+
+// Tells the server a look that changed: another monitor scale, maximized or restored. true = the buffer is a new one.
+fn follow() -> bool {
+    let word: u64 = look()
+    if word == sent {
+        return false
+    }
+    let header_grew: bool = (word >> HEADER_SHIFT) != (sent >> HEADER_SHIFT)
+    // The strip is sized when it is switched on, so a new header height needs it off and on again.
+    if header_grew && sent != 0 {
+        let _off: bool = fscore.caption_strip(false)
+    }
+    if !hostwin.win_glass(handle(), word) {
+        return false
+    }
+    sent = word
+    if header_grew {
+        let _on: bool = fscore.caption_strip(true)
+        fscore.strip_drag_node(drag_key)
+    }
+    return header_grew
+}

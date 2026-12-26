@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MPL-2.0
+// lib/fui/frost/frostvec.fi -- the pixel loops of lib/fui/frost.fi in SSE2 (aarch64: the plain ones of frostplain.fi).
+//
+// A cell is four words: blue, green, red, nothing; seven bits after the point, so 255 is 32640 and fits a signed word.
+// With `shut` interrupts stay off while the vector registers are borrowed: in ring 0 nobody else saves them.
+// The register block: arguments in words 0..6, `shut` in 7, the saved registers from 8 on.
+import fui.comp
+import fui.frost.frostplain
+
+export { shrink_row, box_line, saturate, mix_cells, spread, over_row }
+
+const FULL_WORDS: u64 = 0x00007F807F807F80
+const NEUTRAL: u64 = 256
+
+// Half the reciprocal of the box width for pmulhuw in the low half (doubled after it: the whole one needs 17 bits), the shift
+// that makes the sum fit a signed word in the high half.
+fn recip_word(r: u64) -> u64 {
+    let width: u64 = 2 * r + 1
+    var shift: u64 = 0
+    while (1 << shift) < width {
+        shift = shift + 1
+    }
+    return (((32768 << shift) + width / 2) / width) | (shift << 32)
+}
+
+// (saturation - 1) / 2 in 1/65536 for three words; added twice, because the whole factor would not fit a signed word.
+fn gain_words(gain: u64) -> u64 {
+    let word: u64 = ((gain -% NEUTRAL) *% 128) & 0xFFFF
+    return word | (word << 16) | (word << 32)
+}
+
+// `n` blocks of 8 x 8 pixels into `n` cells. Every second row is enough: what that adds in noise is far below one step after
+// the blur.
+#[arch(x86_64)]
+fn shrink_row(src: u64, pitch: u64, out: u64, n: u64, shut: bool) {
+    var blk: [u64; 18] = [0 as u64; 18]
+    blk[0] = src
+    blk[1] = pitch
+    blk[2] = out
+    blk[3] = n
+    if shut {
+        blk[7] = 1
+    }
+    asm("mov r11,rdi\nmov rax,[r11+56]\ntest rax,rax\njz 81f\npushfq\ncli\n81:\nmovdqu [r11+64],xmm0\nmovdqu [r11+80],xmm1\nmovdqu [r11+96],xmm2\nmovdqu [r11+112],xmm3\nmovdqu [r11+128],xmm4\nmov rsi,[r11]\nmov rdx,[r11+8]\nmov rdi,[r11+16]\nmov rcx,[r11+24]\npxor xmm4,xmm4\n2:\npxor xmm0,xmm0\nlea r8,[rsi+rdx]\nmov eax,4\n3:\nmovdqu xmm1,[r8]\nmovdqa xmm2,xmm1\npunpcklbw xmm1,xmm4\npunpckhbw xmm2,xmm4\npaddw xmm0,xmm1\npaddw xmm0,xmm2\nmovdqu xmm1,[r8+16]\nmovdqa xmm2,xmm1\npunpcklbw xmm1,xmm4\npunpckhbw xmm2,xmm4\npaddw xmm0,xmm1\npaddw xmm0,xmm2\nlea r8,[r8+rdx*2]\ndec eax\njnz 3b\npshufd xmm1,xmm0,78\npaddw xmm0,xmm1\npsllw xmm0,2\npslldq xmm0,10\npsrldq xmm0,10\nmovq [rdi],xmm0\nadd rsi,32\nadd rdi,8\ndec rcx\njnz 2b\nmovdqu xmm0,[r11+64]\nmovdqu xmm1,[r11+80]\nmovdqu xmm2,[r11+96]\nmovdqu xmm3,[r11+112]\nmovdqu xmm4,[r11+128]\nmov rax,[r11+56]\ntest rax,rax\njz 82f\npopfq\n82:",
+        in("rdi") (&blk[0]) as u64, clobber("rax"), clobber("rcx"), clobber("rdx"), clobber("rsi"), clobber("rdi"), clobber("r8"),
+        clobber("r9"), clobber("r10"), clobber("r11"), clobber("memory"))
+}
+
+// One box pass over a line of `n` cells, `step` octets apart, r >= 1; beyond the ends the edge cell counts again.
+#[arch(x86_64)]
+fn box_line(q: u64, z: u64, step: u64, n: u64, r: u64, shut: bool) {
+    var blk: [u64; 20] = [0 as u64; 20]
+    blk[0] = q
+    blk[1] = z
+    blk[2] = step
+    blk[3] = n
+    blk[4] = r
+    blk[5] = 0
+    blk[6] = recip_word(r)
+    if shut {
+        blk[7] = 1
+    }
+    asm("mov r11,rdi\nmov rax,[r11+56]\ntest rax,rax\njz 81f\npushfq\ncli\n81:\nmovdqu [r11+64],xmm0\nmovdqu [r11+80],xmm1\nmovdqu [r11+96],xmm2\nmovdqu [r11+112],xmm3\nmovdqu [r11+128],xmm4\nmovdqu [r11+144],xmm5\nmov r8,[r11]\nmov rdi,[r11+8]\nmov rdx,[r11+16]\nmov rcx,[r11+24]\nmov r10,[r11+32]\nmov r9,rcx\ndec r9\nimul r9,rdx\nadd r9,r8\nmovd xmm4,dword ptr [r11+48]\npshuflw xmm4,xmm4,0\nmovd xmm5,dword ptr [r11+52]\npxor xmm3,xmm3\npxor xmm0,xmm0\nmovq xmm1,[r8]\npunpcklwd xmm1,xmm3\nlea rax,[r10+1]\n2:\npaddd xmm0,xmm1\ndec rax\njnz 2b\nmov rsi,r8\nmov rax,r10\n3:\nadd rsi,rdx\ncmp rsi,r9\ncmova rsi,r9\nmovq xmm1,[rsi]\npunpcklwd xmm1,xmm3\npaddd xmm0,xmm1\ndec rax\njnz 3b\nadd rsi,rdx\ncmp rsi,r9\ncmova rsi,r9\n4:\nmovdqa xmm1,xmm0\npsrld xmm1,xmm5\npackssdw xmm1,xmm1\npmulhuw xmm1,xmm4\npaddw xmm1,xmm1\nmovq [rdi],xmm1\nadd rdi,rdx\nmovq xmm1,[rsi]\nmovq xmm2,[r8]\npunpcklwd xmm1,xmm3\npunpcklwd xmm2,xmm3\npaddd xmm0,xmm1\npsubd xmm0,xmm2\nadd rsi,rdx\ncmp rsi,r9\ncmova rsi,r9\ntest r10,r10\njz 5f\ndec r10\njmp 6f\n5:\nadd r8,rdx\n6:\ndec rcx\njnz 4b\nmovdqu xmm0,[r11+64]\nmovdqu xmm1,[r11+80]\nmovdqu xmm2,[r11+96]\nmovdqu xmm3,[r11+112]\nmovdqu xmm4,[r11+128]\nmovdqu xmm5,[r11+144]\nmov rax,[r11+56]\ntest rax,rax\njz 82f\npopfq\n82:",
+        in("rdi") (&blk[0]) as u64, clobber("rax"), clobber("rcx"), clobber("rdx"), clobber("rsi"), clobber("rdi"), clobber("r8"),
+        clobber("r9"), clobber("r10"), clobber("r11"), clobber("memory"))
+}
+
+// channel + (channel - luma) * (saturation - 1), the luma weights of fUi's glass.
+#[arch(x86_64)]
+fn saturate(cells: u64, n: u64, gain: u64, shut: bool) {
+    var blk: [u64; 20] = [0 as u64; 20]
+    blk[0] = cells
+    blk[1] = n
+    blk[2] = gain_words(gain)
+    blk[3] = 19 | (183 << 16) | (54 << 32)
+    blk[4] = FULL_WORDS
+    if shut {
+        blk[7] = 1
+    }
+    asm("mov r11,rdi\nmov rax,[r11+56]\ntest rax,rax\njz 81f\npushfq\ncli\n81:\nmovdqu [r11+64],xmm0\nmovdqu [r11+80],xmm1\nmovdqu [r11+96],xmm2\nmovdqu [r11+112],xmm3\nmovdqu [r11+128],xmm4\nmovdqu [r11+144],xmm5\nmov rsi,[r11]\nmov rcx,[r11+8]\nmovq xmm5,[r11+16]\nmovq xmm4,[r11+24]\nmovq xmm3,[r11+32]\n2:\nmovq xmm0,[rsi]\nmovdqa xmm1,xmm0\npmaddwd xmm1,xmm4\npshufd xmm2,xmm1,1\npaddd xmm1,xmm2\npsrld xmm1,8\npshuflw xmm1,xmm1,0\nmovdqa xmm2,xmm0\npsubw xmm2,xmm1\npmulhw xmm2,xmm5\npaddsw xmm0,xmm2\npaddsw xmm0,xmm2\npminsw xmm0,xmm3\npxor xmm2,xmm2\npmaxsw xmm0,xmm2\nmovq [rsi],xmm0\nadd rsi,8\ndec rcx\njnz 2b\nmovdqu xmm0,[r11+64]\nmovdqu xmm1,[r11+80]\nmovdqu xmm2,[r11+96]\nmovdqu xmm3,[r11+112]\nmovdqu xmm4,[r11+128]\nmovdqu xmm5,[r11+144]\nmov rax,[r11+56]\ntest rax,rax\njz 82f\npopfq\n82:",
+        in("rdi") (&blk[0]) as u64, clobber("rax"), clobber("rcx"), clobber("rdx"), clobber("rsi"), clobber("rdi"), clobber("r8"),
+        clobber("r9"), clobber("r10"), clobber("r11"), clobber("memory"))
+}
+
+// a + (b - a) * share / 16; writes a whole number of cell pairs, so `out` needs room for one more cell.
+#[arch(x86_64)]
+fn mix_cells(a: u64, b: u64, share: u64, n: u64, out: u64, shut: bool) {
+    var blk: [u64; 16] = [0 as u64; 16]
+    blk[0] = a
+    blk[1] = b
+    blk[2] = share *% 2048
+    blk[3] = (n + 1) / 2
+    blk[4] = out
+    if shut {
+        blk[7] = 1
+    }
+    asm("mov r11,rdi\nmov rax,[r11+56]\ntest rax,rax\njz 81f\npushfq\ncli\n81:\nmovdqu [r11+64],xmm0\nmovdqu [r11+80],xmm1\nmovdqu [r11+96],xmm2\nmovdqu [r11+112],xmm3\nmov rsi,[r11]\nmov rdx,[r11+8]\nmov rcx,[r11+24]\nmov rdi,[r11+32]\nmovd xmm3,dword ptr [r11+16]\npshuflw xmm3,xmm3,0\npshufd xmm3,xmm3,0\n2:\nmovdqu xmm0,[rsi]\nmovdqu xmm1,[rdx]\npsubw xmm1,xmm0\npmulhw xmm1,xmm3\npaddw xmm0,xmm1\npaddw xmm0,xmm1\nmovdqu [rdi],xmm0\nadd rsi,16\nadd rdx,16\nadd rdi,16\ndec rcx\njnz 2b\nmovdqu xmm0,[r11+64]\nmovdqu xmm1,[r11+80]\nmovdqu xmm2,[r11+96]\nmovdqu xmm3,[r11+112]\nmov rax,[r11+56]\ntest rax,rax\njz 82f\npopfq\n82:",
+        in("rdi") (&blk[0]) as u64, clobber("rax"), clobber("rcx"), clobber("rdx"), clobber("rsi"), clobber("rdi"), clobber("r8"),
+        clobber("r9"), clobber("r10"), clobber("r11"), clobber("memory"))
+}
+
+// The eight pixels between two cell centres: start = a + d/16, step = d/8, two pixels per register.
+#[arch(x86_64)]
+fn spread(line: u64, out: u64, gaps: u64, shut: bool) {
+    var blk: [u64; 20] = [0 as u64; 20]
+    blk[0] = line
+    blk[1] = out
+    blk[2] = gaps
+    if shut {
+        blk[3] = 1
+    }
+    asm("mov r11,rdi\nmov rax,[r11+24]\ntest rax,rax\njz 1f\npushfq\ncli\n1:\nmovdqu [r11+32],xmm0\nmovdqu [r11+48],xmm1\nmovdqu [r11+64],xmm2\nmovdqu [r11+80],xmm3\nmovdqu [r11+96],xmm4\nmovdqu [r11+112],xmm5\nmovdqu [r11+128],xmm6\nmovdqu [r11+144],xmm7\nmov rsi,[r11]\nmov rdi,[r11+8]\nmov rcx,[r11+16]\nmov eax,4194368\nmovd xmm7,eax\npshufd xmm7,xmm7,0\n2:\nmovq xmm0,[rsi]\nmovq xmm1,[rsi+8]\npsubw xmm1,xmm0\nmovdqa xmm2,xmm1\npsraw xmm2,4\npaddw xmm0,xmm2\npsraw xmm1,3\nmovdqa xmm2,xmm0\npaddw xmm2,xmm1\npunpcklqdq xmm0,xmm2\npaddw xmm1,xmm1\npunpcklqdq xmm1,xmm1\npaddw xmm0,xmm7\nmovdqa xmm3,xmm0\npaddw xmm3,xmm1\nmovdqa xmm4,xmm3\npaddw xmm4,xmm1\nmovdqa xmm5,xmm4\npaddw xmm5,xmm1\npsrlw xmm0,7\npsrlw xmm3,7\npsrlw xmm4,7\npsrlw xmm5,7\npackuswb xmm0,xmm3\npackuswb xmm4,xmm5\nmovdqu [rdi],xmm0\nmovdqu [rdi+16],xmm4\nadd rsi,8\nadd rdi,32\ndec rcx\njnz 2b\nmovdqu xmm0,[r11+32]\nmovdqu xmm1,[r11+48]\nmovdqu xmm2,[r11+64]\nmovdqu xmm3,[r11+80]\nmovdqu xmm4,[r11+96]\nmovdqu xmm5,[r11+112]\nmovdqu xmm6,[r11+128]\nmovdqu xmm7,[r11+144]\nmov rax,[r11+24]\ntest rax,rax\njz 3f\npopfq\n3:",
+        in("rdi") (&blk[0]) as u64, clobber("rax"), clobber("rcx"), clobber("rsi"), clobber("rdi"), clobber("r11"),
+        clobber("memory"))
+}
+
+// Premultiplied pixels over opaque ones, the same octets as comp.over_row; the last n % 4 pixels go through it.
+#[arch(x86_64)]
+fn over_row(dst: u64, src: u64, n: u64, shut: bool) {
+    let quads: u64 = n / 4
+    if quads > 0 {
+        var blk: [u64; 26] = [0 as u64; 26]
+        blk[0] = src
+        blk[1] = dst
+        blk[2] = quads
+        if shut {
+            blk[3] = 1
+        }
+        asm("mov r11,rdi\nmov rax,[r11+24]\ntest rax,rax\njz 1f\npushfq\ncli\n1:\nmovdqu [r11+32],xmm0\nmovdqu [r11+48],xmm1\nmovdqu [r11+64],xmm2\nmovdqu [r11+80],xmm3\nmovdqu [r11+96],xmm4\nmovdqu [r11+112],xmm5\nmovdqu [r11+128],xmm6\nmovdqu [r11+144],xmm7\nmovdqu [r11+160],xmm8\nmovdqu [r11+176],xmm9\nmov rsi,[r11]\nmov rdi,[r11+8]\nmov rcx,[r11+16]\npxor xmm7,xmm7\nmov eax,8388736\nmovd xmm6,eax\npshufd xmm6,xmm6,0\npcmpeqd xmm8,xmm8\nmovdqa xmm9,xmm8\npsrlw xmm8,8\npsrld xmm9,8\n2:\nmovdqu xmm0,[rsi]\nmovdqa xmm1,xmm0\npcmpeqb xmm1,xmm7\npmovmskb eax,xmm1\ncmp eax,65535\nje 4f\nmovdqa xmm2,xmm0\npsrld xmm2,24\nmovdqa xmm3,xmm2\npslld xmm3,16\npor xmm2,xmm3\nmovdqa xmm3,xmm2\npunpckldq xmm2,xmm2\npunpckhdq xmm3,xmm3\npxor xmm2,xmm8\npxor xmm3,xmm8\nmovdqu xmm1,[rdi]\nmovdqa xmm4,xmm1\npunpcklbw xmm1,xmm7\npunpckhbw xmm4,xmm7\npmullw xmm1,xmm2\npmullw xmm4,xmm3\npaddw xmm1,xmm6\npaddw xmm4,xmm6\nmovdqa xmm5,xmm1\npsrlw xmm5,8\npaddw xmm1,xmm5\npsrlw xmm1,8\nmovdqa xmm5,xmm4\npsrlw xmm5,8\npaddw xmm4,xmm5\npsrlw xmm4,8\npackuswb xmm1,xmm4\npaddusb xmm0,xmm1\npand xmm0,xmm9\nmovdqu [rdi],xmm0\n4:\nadd rsi,16\nadd rdi,16\ndec rcx\njnz 2b\nmovdqu xmm0,[r11+32]\nmovdqu xmm1,[r11+48]\nmovdqu xmm2,[r11+64]\nmovdqu xmm3,[r11+80]\nmovdqu xmm4,[r11+96]\nmovdqu xmm5,[r11+112]\nmovdqu xmm6,[r11+128]\nmovdqu xmm7,[r11+144]\nmovdqu xmm8,[r11+160]\nmovdqu xmm9,[r11+176]\nmov rax,[r11+24]\ntest rax,rax\njz 5f\npopfq\n5:",
+            in("rdi") (&blk[0]) as u64, clobber("rax"), clobber("rcx"), clobber("rsi"), clobber("rdi"), clobber("r11"),
+            clobber("memory"))
+    }
+    comp.over_row(dst +% quads *% 16, src +% quads *% 16, n - quads *% 4)
+}
+
+#[arch(aarch64)]
+fn shrink_row(src: u64, pitch: u64, out: u64, n: u64, shut: bool) {
+    frostplain.shrink_row(src, pitch, out, n)
+}
+
+#[arch(aarch64)]
+fn box_line(q: u64, z: u64, step: u64, n: u64, r: u64, shut: bool) {
+    frostplain.box_line(q, z, step, n, r)
+}
+
+#[arch(aarch64)]
+fn saturate(cells: u64, n: u64, gain: u64, shut: bool) {
+    frostplain.saturate(cells, n, gain)
+}
+
+#[arch(aarch64)]
+fn mix_cells(a: u64, b: u64, share: u64, n: u64, out: u64, shut: bool) {
+    frostplain.mix_cells(a, b, share, n, out)
+}
+
+#[arch(aarch64)]
+fn spread(line: u64, out: u64, gaps: u64, shut: bool) {
+    frostplain.spread(line, out, gaps)
+}
+
+#[arch(aarch64)]
+fn over_row(dst: u64, src: u64, n: u64, shut: bool) {
+    comp.over_row(dst, src, n)
+}

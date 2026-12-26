@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.shelf -- the themes a user can pick: own ones (themeact's list), account copies, shipped ones.
+// The first place that has an id wins.
+profile app
+
+import std.rt
+import fui.themeio.themeact
+import fui.themeio.themetext
+import themebook.folders
+import themebook.legacy
+import themebook.look
+
+export {
+    MAXV, O_SYSTEM, O_OWN, O_ACCOUNT, ACC_NONE, NUM_NONE,
+    scan, count, find, entry, text_of, name_at, id_at, origin_at, scheme_at, dscheme_at, shape_at, mode_at,
+    accent_at, edge_at, align_at, radius_at, tba_at, wa_at, blur_at, low_at, set_low
+}
+
+const MAXV: u64 = 24
+const O_SYSTEM: u64 = 0
+const O_OWN: u64 = 1
+const O_ACCOUNT: u64 = 2
+const ACC_NONE: u64 = look.NONE
+const NUM_NONE: u64 = look.NONE
+
+static mut looks: [look.Look; 24] = [look.Look { name: [0; 49], id: [0; 49], scheme: [0; 24], dscheme: [0; 24],
+    shape: [0; 24], mode: 0, accent: 0, edge: 0, align: 0, radius: 0, tba: 0, wa: 0, blur: 0, origin: 0, low: 0 }; 24]
+static mut nv: u64 = 0
+
+fn count() -> u64 {
+    return nv
+}
+
+fn entry(i: u64) -> *mut look.Look {
+    var at: u64 = i
+    if at >= MAXV {
+        at = 0
+    }
+    return &looks[at as usize]
+}
+
+fn id_of(i: u64) -> str {
+    return folders.cstr((&(*entry(i)).id[0]) as u64)
+}
+
+fn listed(id: str) -> bool {
+    var i: u64 = 0
+    while i < nv {
+        let have: str = id_of(i)
+        if themetext.same(folders.addr(have), have.n, folders.addr(id), id.n) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Adds a readable theme; a damaged one is not listed.
+fn add(id: str, text: *mut rt.Buf, origin: u64) {
+    if nv >= MAXV || id.n >= look.ID_CAP || listed(id) {
+        return
+    }
+    let l: *mut look.Look = &looks[nv as usize]
+    if !look.look_parse(rt.buf_ptr(text), rt.buf_len(text), l) {
+        return
+    }
+    unsafe {
+        var i: usize = 0
+        while i < id.n {
+            (*l).id[i] = id.chars(i)
+            i = i + 1
+        }
+        if (*l).name[0] == 0 as u8 {
+            (*l).name = (*l).id
+        }
+        (*l).origin = origin
+    }
+    nv = nv + 1
+}
+
+fn add_own() {
+    var list: rt.Buf = rt.buf_new()
+    var text: rt.Buf = rt.buf_new()
+    themeact.act_list(&list)
+    var at: usize = 0
+    var id: str = folders.next_line(&list, &at)
+    while id.n > 0 {
+        rt.buf_set_len(&text, 0)
+        // the built-in looks of fUi are not desktop themes
+        if themeact.act_is_own(id) && themeact.act_export(id, &text) {
+            add(id, &text, O_OWN)
+        }
+        id = folders.next_line(&list, &at)
+    }
+    rt.buf_free(&list)
+    rt.buf_free(&text)
+}
+
+fn add_folder(folder: str, origin: u64) {
+    var list: rt.Buf = rt.buf_new()
+    var path: rt.Buf = rt.buf_new()
+    var text: rt.Buf = rt.buf_new()
+    folders.names(folder, ".theme", &list)
+    var at: usize = 0
+    var id: str = folders.next_line(&list, &at)
+    while id.n > 0 {
+        folders.join(folder, id, ".theme", &path)
+        if folders.read_small(folders.view(&path), &text) {
+            add(id, &text, origin)
+        }
+        id = folders.next_line(&list, &at)
+    }
+    rt.buf_free(&list)
+    rt.buf_free(&path)
+    rt.buf_free(&text)
+}
+
+// themeio and std.fs keep their texts on the collected heap, and gc_init finds the stack through /proc.
+// Without /proc there are no themes, but the program around the theme book must keep running: this and every
+// entry that works without a scan asks first (gc_init is idempotent).
+fn scan() -> u64 {
+    nv = 0
+    if !gc_init() {
+        return 0
+    }
+    legacy.migrate()
+    add_own()
+    add_folder(folders.dir_account(), O_ACCOUNT)
+    add_folder(folders.dir_sys(), O_SYSTEM)
+    return nv
+}
+
+// The theme file of entry i, as it is stored.
+fn text_of(i: u64, out: *mut rt.Buf) -> bool {
+    if i >= nv {
+        return false
+    }
+    rt.buf_set_len(out, 0)
+    let id: str = id_of(i)
+    let origin: u64 = (*entry(i)).origin
+    if origin == O_OWN {
+        return themeact.act_export(id, out)
+    }
+    var folder: str = folders.dir_sys()
+    if origin == O_ACCOUNT {
+        folder = folders.dir_account()
+    }
+    var path: rt.Buf = rt.buf_new()
+    folders.join(folder, id, ".theme", &path)
+    let ok: bool = folders.read_small(folders.view(&path), out)
+    rt.buf_free(&path)
+    return ok
+}
+
+fn find(name: u64) -> u64 {
+    let want: str = folders.cstr(name)
+    var i: u64 = 0
+    while i < nv {
+        let have: str = id_of(i)
+        if themetext.same(folders.addr(have), have.n, folders.addr(want), want.n) {
+            return i
+        }
+        i = i + 1
+    }
+    return MAXV
+}
+
+fn name_at(i: u64) -> u64 {
+    if i >= nv {
+        return 0
+    }
+    return (&(*entry(i)).name[0]) as u64
+}
+
+fn id_at(i: u64) -> u64 {
+    if i >= nv {
+        return 0
+    }
+    return (&(*entry(i)).id[0]) as u64
+}
+
+fn scheme_at(i: u64) -> u64 {
+    if i >= nv {
+        return 0
+    }
+    return (&(*entry(i)).scheme[0]) as u64
+}
+
+fn dscheme_at(i: u64) -> u64 {
+    if i >= nv {
+        return 0
+    }
+    return (&(*entry(i)).dscheme[0]) as u64
+}
+
+fn shape_at(i: u64) -> u64 {
+    if i >= nv {
+        return 0
+    }
+    return (&(*entry(i)).shape[0]) as u64
+}
+
+fn number_or(i: u64, v: u64, fallback: u64) -> u64 {
+    if i >= nv {
+        return fallback
+    }
+    return v
+}
+
+fn origin_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).origin, O_SYSTEM)
+}
+
+fn mode_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).mode, 2)
+}
+
+fn accent_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).accent, ACC_NONE)
+}
+
+fn edge_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).edge, 0)
+}
+
+fn align_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).align, 0)
+}
+
+fn radius_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).radius, NUM_NONE)
+}
+
+fn tba_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).tba, NUM_NONE)
+}
+
+fn wa_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).wa, NUM_NONE)
+}
+
+fn blur_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).blur, NUM_NONE)
+}
+
+fn low_at(i: u64) -> u64 {
+    return number_or(i, (*entry(i)).low, 0)
+}
+
+fn set_low(i: u64, low: u64) {
+    if i < nv {
+        (*entry(i)).low = low
+    }
+}

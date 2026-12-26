@@ -64,7 +64,11 @@ echo ==END==
 EOS
 ARGS=()
 for e in $(cat "$T/ed/index"); do ARGS+=("/etc/editions/$e/" "/etc/editions/$e/edition.conf=$T/ed/$e/edition.conf"); done
-THEME_DEFAULT=assets/themes/tageslicht.preset
+. tools/themebook/themefield.sh
+THEME_DEFAULT="$T/theme.conf"
+for key in scheme mode shape accent; do
+    printf '%s=%s\n' "$key" "$(theme_field assets/themes/tageslicht.theme $key)"
+done > "$THEME_DEFAULT"
 WALL_DEFAULT=$(sed -n 's/^wallpaper=//p' "$T/ed/standard/edition.conf")
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 40000 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/explorer/expdrive.fi -- the mounted drives: which mounts are drives, where they hang and how full they are.
+//
+//   count()                      mounts in the kernel's table
+//   path_of(mount, out)          true when the mount is a drive; writes the path it hangs at
+//   measure(path)                asks the file system there (statfs); then total() and used() in octets, 0 = not known
+profile app
+
+import ulib
+
+export { PATH_BYTES, count, path_of, flags_of, measure, total, used }
+
+const PATH_BYTES: u64 = 256
+const SYS_STATFS: u64 = 137
+const BLOCK_SIZE: usize = 1
+const BLOCKS: usize = 2
+const BLOCKS_FREE: usize = 3
+const TYPE_PROC: u64 = 2
+const TYPE_DEV: u64 = 3
+
+static mut s_total: u64 = 0
+static mut s_used: u64 = 0
+
+fn ask(mount: u64, what: u64) -> u64 {
+    let value: u64 = ulib.sys(ulib.SYS_MNTSTAT, mount, what, 0)
+    if ulib.bad(value) {
+        return 0
+    }
+    return value
+}
+
+fn count() -> u64 {
+    return ask(0, ulib.MS_COUNT)
+}
+
+// "/proc", "/dev" and "/sys" are the kernel's own trees, no drives.
+fn is_drive(mount: u64) -> bool {
+    let kind: u64 = ask(mount, ulib.MS_TYPE)
+    return ask(mount, ulib.MS_USED) == 1 && kind != TYPE_PROC && kind != TYPE_DEV
+}
+
+fn path_of(mount: u64, out: u64) -> bool {
+    let length: u64 = ask(mount, ulib.MS_PATHLEN)
+    if length == 0 || length >= PATH_BYTES || !is_drive(mount) {
+        return false
+    }
+    var k: u64 = 0
+    while k < length {
+        __mmio_write8((out + k) as *mut u8, ask(mount, ulib.MS_PATHCH + k) as u8)
+        k = k + 1
+    }
+    __mmio_write8((out + length) as *mut u8, 0 as u8)
+    return true
+}
+
+fn flags_of(mount: u64) -> u64 {
+    return ask(mount, ulib.MS_FLAGS)
+}
+
+// A file system that does not know its free room answers 0 free blocks: the size stands, the fill stays unknown.
+fn measure(path: u64) {
+    var room: [u64; 15] = [0 as u64; 15]
+    s_total = 0
+    s_used = 0
+    if ulib.bad(ulib.sys(SYS_STATFS, path, (&room[0 as usize]) as u64, 0)) {
+        return
+    }
+    s_total = room[BLOCKS] * room[BLOCK_SIZE]
+    if room[BLOCKS_FREE] != 0 && room[BLOCKS_FREE] <= room[BLOCKS] {
+        s_used = (room[BLOCKS] - room[BLOCKS_FREE]) * room[BLOCK_SIZE]
+    }
+}
+
+fn total() -> u64 {
+    return s_total
+}
+
+fn used() -> u64 {
+    return s_used
+}

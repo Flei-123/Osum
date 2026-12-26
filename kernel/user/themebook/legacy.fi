@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.legacy -- presets saved before the shared format become user themes, once per user. They were
+// stored under their id with no suffix, in the machine folder and in the account folder. The old files are
+// never changed: the folder may be shared by all users and belong to root. What was taken over is noted,
+// so that a theme the user removes later does not come back.
+profile app
+
+import std.rt
+import fui.themeio.themeact
+import fui.themeio.themestore
+import fui.themeio.themetext
+import themebook.bring
+import themebook.folders
+import themebook.look
+
+export { migrate }
+
+const HASH_SEED: u64 = 1469598103934665603
+const HASH_PRIME: u64 = 1099511628211
+
+fn hash(p: u64, n: usize) -> u64 {
+    var h: u64 = HASH_SEED
+    var i: usize = 0
+    while i < n {
+        h = (h ^ themetext.at(p, i) as u64) *% HASH_PRIME
+        i = i + 1
+    }
+    return h
+}
+
+// "<path> <hash of the content>": a preset that changes is taken over again.
+fn note_of(path: str, text: *mut rt.Buf, out: *mut rt.Buf) {
+    rt.buf_set_len(out, 0)
+    folders.push(out, path)
+    rt.buf_push(out, 32 as u8)
+    var digits: [u8; 24] = [0 as u8; 24]
+    let n: usize = themetext.push_dec((&digits[0]) as u64, hash(rt.buf_ptr(text), rt.buf_len(text)) >> 1 as u64)
+    rt.buf_push_bytes(out, (&digits[0]) as u64, n)
+}
+
+fn noted(notes: *mut rt.Buf, note: *mut rt.Buf) -> bool {
+    var at: usize = 0
+    var line: str = folders.next_line(notes, &at)
+    while line.n > 0 {
+        if themetext.same(folders.addr(line), line.n, rt.buf_ptr(note), rt.buf_len(note)) {
+            return true
+        }
+        line = folders.next_line(notes, &at)
+    }
+    return false
+}
+
+// Imports one preset and reads the new theme back before it counts as taken over.
+fn take_over(text: *mut rt.Buf, name: str) -> bool {
+    var id: rt.Buf = rt.buf_new()
+    var check: rt.Buf = rt.buf_new()
+    var l: look.Look = look.look_new()
+    let ok: bool = bring.bring_in(rt.buf_ptr(text), rt.buf_len(text), name, &id)
+        && themeact.act_export(folders.view(&id), &check)
+        && look.look_parse(rt.buf_ptr(&check), rt.buf_len(&check), &l)
+    rt.buf_free(&id)
+    rt.buf_free(&check)
+    return ok
+}
+
+fn migrate_folder(folder: str, notes: *mut rt.Buf) -> u64 {
+    var list: rt.Buf = rt.buf_new()
+    var path: rt.Buf = rt.buf_new()
+    var text: rt.Buf = rt.buf_new()
+    var note: rt.Buf = rt.buf_new()
+    folders.names(folder, "", &list)
+    var taken: u64 = 0
+    var at: usize = 0
+    var name: str = folders.next_line(&list, &at)
+    while name.n > 0 {
+        folders.join(folder, name, "", &path)
+        // the account folder also holds today's copies, which are themes already
+        if !folders.ends_with(name, ".theme") && folders.read_small(folders.view(&path), &text) {
+            note_of(folders.view(&path), &text, &note)
+            if !noted(notes, &note) && take_over(&text, name) {
+                rt.buf_push_bytes(notes, rt.buf_ptr(&note), rt.buf_len(&note))
+                rt.buf_push(notes, 10 as u8)
+                taken = taken + 1
+            }
+        }
+        name = folders.next_line(&list, &at)
+    }
+    rt.buf_free(&list)
+    rt.buf_free(&path)
+    rt.buf_free(&text)
+    rt.buf_free(&note)
+    return taken
+}
+
+fn migrate() {
+    var record: rt.Buf = rt.buf_new()
+    var notes: rt.Buf = rt.buf_new()
+    if themestore.store_root(&record) {
+        folders.push(&record, "/imported-presets")
+        let _had: bool = folders.read_small(folders.view(&record), &notes)
+        let taken: u64 = migrate_folder(folders.dir_legacy(), &notes) + migrate_folder(folders.dir_account(), &notes)
+        if taken > 0 {
+            let _saved: bool = folders.write_text(folders.view(&record), rt.buf_ptr(&notes), rt.buf_len(&notes))
+        }
+    }
+    rt.buf_free(&record)
+    rt.buf_free(&notes)
+}

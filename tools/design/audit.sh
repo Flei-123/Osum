@@ -104,6 +104,7 @@ BUILDD=$(cd "$BUILDD" && pwd)
 
 # ---------------------------------------------------------- 1. bauen
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 newer=$(find kernel tools/build-kernel.sh -newer "$BUILDD/k0.mb" -print -quit 2>/dev/null || true)
 if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     ./tools/build-kernel.sh "$BUILDD/k0.mb" > "$BUILDD/k.log" 2>&1 \
@@ -164,7 +165,7 @@ printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
   [ -n "$window_alpha" ] && printf 'window_alpha=%s\n' "$window_alpha"
   [ -n "$taskbar_alpha" ] && printf 'taskbar_alpha=%s\n' "$taskbar_alpha"
 } > "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 #
 printf 'lang=%s\n' "$lang" > "$OUT/locale.conf"
 #
@@ -227,8 +228,8 @@ for s in assets/shapes/*.shape; do
     ARGS+=("/etc/shapes/$(basename "$s" .shape)=$s@0644")
 done
 ARGS+=(/etc/themes/)
-for s in assets/themes/*.preset; do
-    ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+for s in assets/themes/*.theme; do
+    ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
 done
 if python3 tools/netview/icons.py bauen "$OUT/nvicons" > "$OUT/nvicons.log" 2>&1; then
     ARGS+=(/etc/netview/)
@@ -357,8 +358,8 @@ if [ -n "$zweite" ]; then
     cp "$zweite" "$OUT/zweite.img"
     ZWEITE=(-drive "file=$OUT/zweite.img,format=raw,if=ide,index=1")
 fi
-( cd "$BUILDD" && exec timeout ${AUDIT_TIMEOUT:-600} qemu-system-x86_64 "${ACC[@]}" -kernel k0.mb -m ${AUDIT_MEM:-512} ${AUDIT_SMP:+-smp $AUDIT_SMP} \
-    -append "gfx fbres=${XRES}x${YRES} osum wm desk wmhold wighalt=$halt $NOKBD nosched $PROCFLAG $FSFLAG lang=$lang $SKAL $extra" \
+( cd "$BUILDD" && exec env TZ=$GUEST_ZONE timeout ${AUDIT_TIMEOUT:-600} qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel k0.mb -m ${AUDIT_MEM:-512} ${AUDIT_SMP:+-smp $AUDIT_SMP} \
+    -append "$GUEST_TZ gfx fbres=${XRES}x${YRES} osum wm desk wmhold wighalt=$halt $NOKBD nosched $PROCFLAG $FSFLAG lang=$lang $SKAL $extra" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot \
     "${GPUDEV[@]}" \
     -monitor "unix:$SOCK,server,nowait" \

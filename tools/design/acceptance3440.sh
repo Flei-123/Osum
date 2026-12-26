@@ -19,7 +19,7 @@ ok(){ pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 APPEND="osum gfx disp fbres=3440x1440 wm wig desk wmshell wmdauer tafel herz"
-APPEND="$APPEND crashhalt nopuls tz=120 lang=en usb hidgen modfs"
+APPEND="$APPEND crashhalt nopuls tz=60 tzrule=eu lang=en usb hidgen modfs"
 APPEND="$APPEND nic nip=169.254.10.1/16 nsvc=0 nwait=0 dhcp jarvis"
 APPEND="$APPEND nosched noproc nofs"
 echo "append: $APPEND"

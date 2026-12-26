@@ -19,6 +19,8 @@
     dmrect<NAME>    element NAME of the device manager (devmgr: rect name=, screen pixels)
     camrect<NAME>   control NAME of the Camera app (camera: rect name=, screen pixels)
     lrect<N>        Widget N des Starters  (launcher: rect id=N ...)
+    frect<NAME|N>   element of the file manager (explorer: rect id=N, names in EXPLORER_IDS)
+    fplace<N> ftabzeile<N>  row N of its sidebar / of its list
 """
 import faulthandler
 import os
@@ -30,6 +32,12 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import shapechrome
 
+
+# frect<NAME>: the elements of the file manager (ids of kernel/user/explorer/expreport.fi)
+EXPLORER_IDS = {"back": 4, "forward": 5, "up": 6, "reload": 7, "eject": 8, "path": 10, "places": 24, "files": 26,
+                "status": 27, "signs": 28, "search": 29, "new": 30, "cut": 31, "copy": 32, "paste": 33, "rename": 34,
+                "delete": 35, "view": 36, "more": 37, "hidden": 38, "newtab": 39, "sort": 41, "details": 42, "detailsbutton": 43}
+PLACE_H = 38    # height of a place in the sidebar, design points
 
 SERIAL_SPLICE = re.compile(r"(?<=[^\n])wm: schlieren grow=\d+ alpha=\d+ blur=\d+ aus=\d+ unterpx=\d+\n")
 
@@ -488,6 +496,22 @@ class Fahrer:
         b, th = self.chrome()
         return (x, y, w, h, b * sk, th * sk)
 
+    def caption_box(self, button, wid=None):
+        """x, y, w, h of min, max or close of a window, without `wid` of the topmost shown one; every window has its own measures."""
+        t = read_2(self.serial)
+        shown = []
+        for m in re.finditer(r"wm: fen i=\d+ id=(\d+) x=(\d+) y=(\d+) w=(\d+) h=\d+ lay=\d+ fl=(\d+) z=(\d+) "
+                             r"[^\n]*? bar=(\d+) capw=(\d+) fr=(\d+) capr=(\d+)", t[max(t.rfind("wm: fenliste"), 0):]):
+            row = [int(v) for v in m.groups()]
+            if row[0] == wid or (wid is None and row[4] & 1 == 0):
+                shown.append(row)
+        if not shown:
+            return None
+        _, x, y, w, _, _, bar, capw, fr, right = max(shown, key=lambda r: r[5])
+        n = {"min": 0, "max": 1, "close": 2}[button]
+        signed = [v - (1 << 64) if v > 1 << 63 else v for v in (x, y)]
+        return (signed[0] + w + 2 * fr - right - (3 - n) * capw, signed[1] + fr, capw, bar)
+
     def fokus_id(self):
         t = read_2(self.serial)
         m = None
@@ -507,22 +531,7 @@ class Fahrer:
             return m
 
         if name in ("cap_min", "cap_max", "cap_close"):
-            fen = []
-            k = t.rfind("wm: fenliste")
-            tt = t[k:] if k >= 0 else t
-            last = []
-            for m in re.finditer(r"wm: fen i=(\d+) id=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+) lay=\d+ "
-                                 r"fl=(\d+) z=(\d+) [^\n]*? bar=(\d+) capw=(\d+) fr=(\d+)", tt):
-                x_, y_, w_, h_, fl_, z_, bar_, capw_, fr_ = (int(v) for v in m.groups()[1:])
-                if fl_ & 1 == 0:
-                    last.append((x_, y_, w_, h_, z_, bar_, capw_, fr_))
-            fen = last
-            if not fen:
-                return None
-            x, y, w, h, z, bar, capw, fr = max(fen, key=lambda r: r[4])
-            ow = w + 2 * fr
-            n = {"cap_min": 0, "cap_max": 1, "cap_close": 2}[name]
-            return (x + ow - fr - 3 * capw + n * capw, y + fr, capw, bar)
+            return self.caption_box(name[4:])
         if name in ("start_alle", "start_zurueck", "start_power", "start_feld"):
             n_ = {"start_alle": 5, "start_zurueck": 6, "start_power": 4, "start_feld": 1}[name]
             m = last_2(r"launcher: rect id=%d kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n_)
@@ -704,7 +713,7 @@ class Fahrer:
             return (tb[0] + int(m.group(1)) - 20, tb[1] + int(m.group(2)),
                     16, int(m.group(4)))
         if name.startswith("fmbar"):
-            n = int(name[5:])
+            n = int(name[5:]) if name[5:].isdigit() else EXPLORER_IDS[name[5:]]
             m = last_2(r"explorer: rect id=%d kind=7 "
                        r"x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n)
             o = self.window("explorer")
@@ -873,23 +882,21 @@ class Fahrer:
             n = int(name[9:])
             m = last_2(r"explorer: rect id=\d+ kind=6 "
                        r"x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            z = last_2(r"explorer: rows x=\d+ base=\d+ zh=(\d+)(?: head=\d+ headh=(\d+))?")
+            z = last_2(r"explorer: rows x=\d+ base=\d+ zh=(\d+) top=(\d+)")
             o = self.window("explorer")
             if m is None or z is None or o is None:
                 return None
-            zh = int(z.group(1))
-            header = int(z.group(2)) if z.group(2) else zh + 4
-            y0 = int(m.group(2)) + header + 2 + n * zh
-            return (o[0] + int(m.group(1)), o[1] + y0, int(m.group(3)), zh)
+            zh, top = int(z.group(1)), int(z.group(2))
+            return (o[0] + int(m.group(1)), o[1] + top + n * zh, int(m.group(3)), zh)
         if name == "ftabkopf0":
             m = last_2(r"explorer: rect id=\d+ kind=6 "
                        r"x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            z = last_2(r"explorer: rows x=\d+ base=\d+ zh=(\d+)(?: head=\d+ headh=(\d+))?")
+            z = last_2(r"explorer: rows x=\d+ base=\d+ zh=\d+ top=(\d+)")
             o = self.window("explorer")
             if m is None or z is None or o is None:
                 return None
-            header = int(z.group(2)) if z.group(2) else int(z.group(1)) + 4
-            return (o[0] + int(m.group(1)) + 20, o[1] + int(m.group(2)) + 2, 20, header - 4)
+            x, y = int(m.group(1)), int(m.group(2))
+            return (o[0] + x + 30, o[1] + y + 14, 20, int(z.group(1)) - y - 24)
         if name.startswith("fkante"):
             n = int(name[6:])
             sp = last_2(r"explorer: columns (\d+) (\d+) (\d+) (\d+)")
@@ -898,18 +905,17 @@ class Fahrer:
             o = self.window("explorer")
             if sp is None or m is None or o is None or n > 2:
                 return None
-            ex = int(sp.group(n + 2)) - 10
-            return (o[0] + ex, o[1] + int(m.group(2)) + 14, 0, 0)
+            return (o[0] + int(sp.group(n + 2)), o[1] + int(m.group(2)) + 24, 0, 0)
         if name.startswith("fplace"):
             # Row N of the navigation pane (0 = Start). A plain launch opens Start, which has no file table, so a
             # script picks a folder here before it asks for `ftab`.
             m = last_2(r"explorer: rect id=24 kind=5 x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            z = last_2(r"explorer: rows x=\d+ base=\d+ zh=(\d+)")
+            tops = last_2(r"explorer: navy((?: \d+)+)")
             o = self.window("explorer")
-            if m is None or z is None or o is None:
+            n = int(name[6:])
+            if m is None or tops is None or o is None or n >= len(tops.group(1).split()):
                 return None
-            zh = int(z.group(1))
-            return (o[0] + int(m.group(1)), o[1] + int(m.group(2)) + int(name[6:]) * zh, int(m.group(3)), zh)
+            return (o[0] + int(m.group(1)), o[1] + int(tops.group(1).split()[n]), int(m.group(3)), PLACE_H)
         if name in ("ftab", "fbaum"):
             art = 6 if name == "ftab" else 5
             m = last_2(r"explorer: rect id=\d+ kind=%d "
@@ -987,7 +993,7 @@ class Fahrer:
             return (int(o.group(1)) + int(m.group(1)), int(o.group(2)) + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
         if name.startswith("frect"):
-            n = int(name[5:])
+            n = int(name[5:]) if name[5:].isdigit() else EXPLORER_IDS[name[5:]]
             m = last_2(r"explorer: rect id=%d kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n)
             o = self.window("explorer")
             if m is None or o is None:
@@ -1321,25 +1327,12 @@ def main():
                     continue
             else:
                 wid = int(t[0])
-            g = f.fenstergeom(wid)
-            if g is None:
+            box = f.caption_box(t[1], wid)
+            if box is None:
                 print("kappe %d -> NO GEOMETRY reported" % wid)
                 error += 1
                 continue
-            wx, wy, ww, wh, bo, ti = g
-            tx = read_2(f.serial)
-            cm = None
-            for cm in re.finditer(r" bar=(\d+) capw=(\d+) fr=(\d+)", tx):
-                pass
-            if cm is None:
-                print("cap %d -> NO DIMENSIONS reported" % wid)
-                error += 1
-                continue
-            bar, capw, fr = (int(cm.group(i)) for i in (1, 2, 3))
-            n = {"min": 0, "max": 1, "close": 2}[t[1]]
-            ow = ww + 2 * fr
-            x0 = wx + ow - fr - 3 * capw + n * capw + capw // 2
-            y0 = wy + fr + bar // 2
+            x0, y0 = box[0] + box[2] // 2, box[1] + box[3] // 2
             f.klick(x0, y0)
             print("kappe id=%d %s -> %d,%d" % (wid, t[1], x0, y0))
         elif b == "ziehtitel":

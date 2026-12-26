@@ -54,7 +54,7 @@ header) -- sitting in ring 0.
 
 | need | in fUi / `lib/paint` / scene host | status |
 |---|---|---|
-| anti-aliased shapes, text, images | `lib/fui/painter.fi`, `lib/paint/canvas.fi` (clip stack: `clip_push_rect`), `lib/fui/uiimage.fi` | **have** (float, `profile app`) |
+| anti-aliased shapes, text, images | Firn `fui/painter.fi`, `lib/paint/canvas.fi` (clip stack: `clip_push_rect`), `lib/fui/uiimage.fi` | **have** (float, `profile app`) |
 | scene tree, flex layout, widgets, a11y nodes, focus, hover / press states, animation | `lib/fui/scene.fi`, `flex.fi`, `control.fi`, `anim.fi`; host `kernel/user/fuiscene.fi` | **have**, 34 programs use it |
 | several windows in **one** program | `fuiscene.win_*`, `docs/FUI-MULTIWINDOW.md` (the bar has window, quick settings, tooltip, toast) | **have** -- but it is windows of one process, not a window table of the system |
 | blur (3x box, running sum, premultiplied, clamp-to-edge), soft shadow, glass, colour matrix | `lib/fui/effect.fi` | **have** (float / heap; speed at 1280x800 per frame **[not shown]**) |
@@ -333,6 +333,14 @@ Consequences for the plan: (1) `wmd` must wait with `poll` (or a wake-driven cal
 `PRESENT` have to be wake driven. (2) The speed problem of compositing is the per-pixel Firn loops, not the ring; the integer primitives
 (`lib/fui/comp*.fi`) must be written and measured as loops of whole rows. (3) Not measured: the wake-up of a process that sleeps on **another,
 idle core** (both ends probably ran on the same core in the bench), and the effect of a busy second core.
+
+### Frosted app windows (r2172, 25.12.2026)
+
+A window may ask for glass (`WM_STATE WS_GLASS`, one packed word: corner radius, blur, saturation, header, caption
+buttons; `kernel/ui/wm/wmwinglass.fi`). Its client paints the whole pane with premultiplied alpha: tint, border and round
+corners are its own, so any pixel can be as clear as it wants (no colour key). The server lays the blurred backdrop below
+it (`wmfrost.fi`, blur and saturation from `lib/fui/frost.fi` on 1/64 of the pixels) and keeps it (`wmblurcache.fi`): it is
+made again only when what lies BEHIND the window changes. Transparency off: the client paints opaque and asks for no glass.
 
 ### Tabs in the title bar (r454): the way that fits this architecture (design, not built)
 

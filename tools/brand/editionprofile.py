@@ -7,6 +7,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import brandvalues
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "themebook"))
+import themefile
+
 IDENTITY = ("PRODUCT", "KERNEL", "VENDOR", "SLUG", "WEB", "FEED")
 DESIGN = ("THEME", "WALLPAPER", "APPS")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,22}$")
@@ -19,11 +22,11 @@ def render(value, base):
 
 
 def preset_axes(root, preset):
-    path = os.path.join(root, "assets", "themes", preset + ".preset")
+    path = os.path.join(root, "assets", "themes", preset + ".theme")
     if not os.path.isfile(path):
         sys.exit("editionprofile: unknown theme preset %s" % preset)
-    values = brandvalues.read_conf(path)
-    return {key.lower(): values[key] for key in AXES if values.get(key)}
+    look = themefile.look(path)
+    return {key.lower(): look[key.lower()] for key in AXES if look.get(key.lower())}
 
 
 def effective(root, name, base):

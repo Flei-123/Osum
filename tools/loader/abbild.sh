@@ -5,6 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand-env.sh
+. tools/lib/guestclock.sh
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 OUT=${1:-/tmp/laden}
@@ -33,7 +34,7 @@ tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '# /etc/theme.conf\nscheme=day\nmode=light\naccent=\nshape=modern\nlight_start=07:00\ndark_start=19:00\n' > "$P/theme.conf"
 printf '# taskbar.conf -- tools/loader/abbild.sh\nedge=bottom\nheight=28\nwidth=104\nautohide=0\nontop=1\nalign=left\n' > "$P/taskbar.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$P/time.conf"
+guest_time_conf "$P/time.conf"
 printf 'lang=de\n' > "$P/locale.conf"
 #
 printf 'nameserver 10.0.2.3\n' > "$P/resolv.conf"

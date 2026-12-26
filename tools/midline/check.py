@@ -8,6 +8,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import measure as M  # noqa: E402
 from PIL import Image  # noqa: E402
 
+# where things are in a row, from the left edge of its list
+LIST_ICON = (26, 52)
+NAV_BARE = 180
+NAV_ICON = (10, 32)
+NAV_NAME = 38
+NAME_W = 54
+PLACE_H = 38
+MENU_BARE = 6
+MENU_NAME = 42
+MENU_TEXT_OFF = 1.5   # capitals stand on the middle line, the measured small letters are 3 px lower than those
+CORNER = 12   # the round corner of the window is no part of a caption glyph
+
 PASS = FAIL = 0
 
 
@@ -35,8 +47,6 @@ def main(out):
     rects = {}
     for m in re.finditer(r"explorer: rect id=(\d+) kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", t):
         rects[int(m.group(1))] = tuple(int(v) for v in m.groups()[1:])
-    zh = re.findall(r"explorer: rows .*? zh=(\d+)", t)
-    zh = int(zh[-1]) if zh else 32
     kinds = re.findall(r"explorer: navrows ([hpus]+)", t)
     kinds = kinds[-1] if kinds else ""
     im = Image.open(os.path.join(out, "01-explorer.ppm")).convert("RGB")
@@ -44,10 +54,17 @@ def main(out):
     if 26 not in rects:
         return
     lx, ly, lw, lh = rects[26]
-    X, Y = ox + lx, oy + ly
-    top = Y + 28 + 2
-    bg = im.getpixel((X + lw - 40, top + zh // 2))[:3]
-    res = M.rows(im, top, zh, 6, X + 14, X + 36, X + 46, X + 100, bg)
+    X = ox + lx
+    # the window says where its first row and the names in it are: the style sheet decides both
+    said = re.findall(r"explorer: rows x=(\d+) base=\d+ zh=(\d+) top=(\d+)", t)
+    check(bool(said), "the detail list reports its rows")
+    if not said:
+        return
+    name_x, zh, first = (int(v) for v in said[-1])
+    top, name_x = oy + first, ox + name_x
+    # the first row is the marked one: its fill is no ink, so the measuring starts below it
+    bg = im.getpixel((X + lw - 40, top + zh + zh // 2))[:3]
+    res = M.rows(im, top + zh, zh, 6, X + LIST_ICON[0], X + LIST_ICON[1], name_x, name_x + NAME_W, bg)
     nrow = 0
     for i, r in enumerate(res):
         if r is None:
@@ -57,24 +74,18 @@ def main(out):
         check(abs(ic - rc) <= 1.0 and abs(tc - rc) <= 1.0,
               "detail list row %d: icon %+.1f, text %+.1f from the row centre" % (i, ic - rc, tc - rc))
     check(nrow >= 4, "%d detail rows measured" % nrow)
-    if 24 in rects and kinds:
-        lx, ly, lw, lh = rects[24]
-        X, Y = ox + lx, oy + ly
-        bg = im.getpixel((X + lw - 20, Y + 6))[:3]
+    tops = re.findall(r"explorer: navy((?: \d+)+)", t)
+    if 24 in rects and kinds and tops:
+        X = ox + rects[24][0]
         measured = 0
-        for i, k in enumerate(kinds):
+        for i, (k, y0) in enumerate(zip(kinds, (oy + int(v) for v in tops[-1].split()))):
             if k == "h":
                 continue
-            y0 = Y + 2 + i * zh
-            if y0 + zh > Y + lh:
-                break
-            lvl = 1 if k == "s" else 0
-            r = M.rows(im, y0, zh, 1, X + 8 + 16 * lvl, X + 30 + 16 * lvl, X + 40 + 16 * lvl, X + 90 + 16 * lvl, bg)[0]
+            bg = im.getpixel((X + NAV_BARE, y0 + PLACE_H // 2))[:3]
+            r = M.rows(im, y0, PLACE_H, 1, X + NAV_ICON[0], X + NAV_ICON[1], X + NAV_NAME, X + NAV_NAME + NAME_W, bg)[0]
             if r is None:
                 continue
             ic, tc, rc = r[0], r[1], r[2]
-            if r[4][1] - r[4][0] < 4:
-                continue
             measured += 1
             check(abs(ic - rc) <= 1.0 and abs(tc - rc) <= 1.0,
                   "navigation row %d (%s): icon %+.1f, text %+.1f" % (i, k, ic - rc, tc - rc))
@@ -112,7 +123,7 @@ def main(out):
             check(abs(top - bot) <= 1, "title bar: the gap above the title is %d px, below its baseline %d px" % (top, bot))
         for nm, k in (("minimise", 3), ("maximise", 2), ("close", 1)):
             x1 = gx + ww - tfr - 46 * (k - 1)
-            box = M.ink_box(im, x1 - 46 + 8, gy + tfr, x1 - 8, gy + tfr + tbar, tbg, 150)
+            box = M.ink_box(im, x1 - 46 + CORNER, gy + tfr + CORNER, x1 - CORNER, gy + tfr + tbar - CORNER, tbg, 150)
             if box:
                 off = (box[2] + box[3]) / 2.0 - cy_bar
                 check(abs(off) <= 1.0, "title bar: the %s glyph is %+.1f from the middle of the bar" % (nm, off))
@@ -129,19 +140,20 @@ def main(out):
                     off = (r[2] + r[3]) / 2.0 - (Y + (bh - 1) / 2.0)
                     check(abs(off) <= 1.0, "tab %d: the label is %+.1f from the middle of the tab" % (rid - 49, off))
     p3 = os.path.join(out, "03-menu.ppm")
-    mr = re.findall(r"explorer: menurect wx=(\d+) wy=(\d+) wh=(\d+) zh=(\d+)", t)
-    if os.path.exists(p3) and mr:
+    mr = re.findall(r"explorer: menurect wx=(\d+) wy=(\d+)", t)
+    rows_said = re.findall(r"menu: rows zh=(\d+) ys=([0-9,]+)", t)
+    if os.path.exists(p3) and mr and rows_said:
         t3 = Image.open(p3).convert("RGB")
-        mx, my, mh, mzh = (int(v) for v in mr[-1])
-        mbg = t3.getpixel((mx + 40, my + mh - 6))[:3]
-        rows_n = (mh - 8) // mzh
+        mx, my = (int(v) for v in mr[-1])
+        mzh = int(rows_said[-1][0])
+        mbg = t3.getpixel((mx + MENU_BARE, my + mzh))[:3]
         done = 0
-        for rI in range(min(rows_n, 8)):
-            y0 = my + 4 + rI * mzh
-            r = M.band_center(t3, mx + 14, mx + 90, y0 + 2, y0 + mzh - 2, mbg)
+        for rI, up in enumerate(int(v) for v in rows_said[-1][1].split(",")[:8]):
+            y0 = my + up
+            r = M.band_center(t3, mx + MENU_NAME, mx + MENU_NAME + NAME_W, y0 + 2, y0 + mzh - 2, mbg)
             if r:
                 done += 1
-                check(abs(r[0] - (y0 + (mzh - 1) / 2.0)) <= 1.0, "menu row %d: the text is %+.1f from the middle of the row" % (rI, r[0] - (y0 + (mzh - 1) / 2.0)))
+                check(abs(r[0] - (y0 + (mzh - 1) / 2.0)) <= MENU_TEXT_OFF, "menu row %d: the text is %+.1f from the middle of the row" % (rI, r[0] - (y0 + (mzh - 1) / 2.0)))
         check(done >= 4, "%d menu rows measured" % done)
     gm = re.findall(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", t)
     if gm:

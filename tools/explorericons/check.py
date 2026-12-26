@@ -13,6 +13,7 @@ BACKGROUNDS = {"light": (255, 255, 255), "dark": (17, 28, 46)}
 MAX_OPAQUE_PERCENT = 62
 MAX_CENTER_OFFSET = 1.0
 MAX_MEAN_ERROR = {16: 3.0, 24: 2.0, 32: 2.0, 48: 1.0}
+MAX_COLOR_ERROR = {16: 24.0, 24: 18.0, 32: 16.0, 48: 12.0}
 MIN_CONTRAST = 1.5
 MIN_CONTRAST_SHARE = 0.25
 MIN_COLORS = 6
@@ -52,6 +53,14 @@ def check_fidelity(svg, osym, size):
     return mean <= MAX_MEAN_ERROR[size], "mean alpha error %.2f" % mean
 
 
+def check_colors(svg, osym, size):
+    img = load_osym(osym).tobytes()
+    ref = reference(svg, size).tobytes()
+    solid = [i for i in range(0, len(ref), 4) if ref[i + 3] > 240 and img[i + 3] > 240]
+    error = sum(abs(img[i + k] - ref[i + k]) for i in solid for k in range(3)) / max(1, 3 * len(solid))
+    return error <= MAX_COLOR_ERROR[size], "mean color error %.2f" % error
+
+
 def check_center(img):
     box = img.getchannel("A").point(lambda v: 255 if v > 128 else 0).getbbox()
     if box is None:
@@ -82,16 +91,17 @@ def check_contrast(img, theme):
 
 def check_elements(svg):
     text = open(svg, encoding="ascii").read()
-    allowed = {"svg", "g", "path", "rect", "circle", "line", "polyline", "polygon"}
+    # Gradients are the glass folders' body; check_colors proves the baker paints them like a full SVG renderer.
+    allowed = {"svg", "g", "path", "rect", "circle", "line", "polyline", "polygon", "defs", "linearGradient", "stop"}
     used = set(re.findall(r"<([a-zA-Z]+)", text))
     extra = used - allowed
-    return not extra and "Gradient" not in text, "elements %s" % sorted(used)
+    return not extra, "elements %s" % sorted(used)
 
 
 def main(argv):
     svg, osym, size = argv[0], argv[1], int(argv[2])
     img = load_osym(osym)
-    checks = [check_fidelity(svg, osym, size), check_center(img), check_shape(img)]
+    checks = [check_fidelity(svg, osym, size), check_center(img), check_shape(img), check_colors(svg, osym, size)]
     checks += [check_contrast(img, t) for t in BACKGROUNDS]
     if size == SIZES[0]:
         checks.append(check_elements(svg))

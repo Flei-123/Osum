@@ -12,6 +12,7 @@ set -uo pipefail
 ROOT_DIR=$(realpath -m "$1")
 shift || true
 cd "$(dirname "$0")/../.."
+. tools/lib/guestclock.sh
 mode=light lang=en scheme=day dark_scheme="" shape=osum accent="" text=grey fake=""
 for a in "$@"; do
     case "$a" in
@@ -29,7 +30,7 @@ trap 'rm -rf "$W"' EXIT
     [ -n "$dark_scheme" ] && printf 'dark_scheme=%s\n' "$dark_scheme"
     printf 'mode=%s\naccent=%s\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' "$mode" "$accent" "$shape"
 } > "$W/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$W/time.conf"
+guest_time_conf "$W/time.conf"
 printf 'lang=%s\n' "$lang" > "$W/locale.conf"
 printf 'root:x:0:0:root:/users/tester:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n' > "$W/passwd"
 printf '%s\n' "$lang" > "$W/userlocale"
@@ -81,7 +82,7 @@ printf 'on\n' > "$W/uitrace"
     echo "/etc/shapes/"
     for s in assets/shapes/*.shape; do echo "/etc/shapes/$(basename "$s" .shape)=$s@0644"; done
     echo "/etc/themes/"
-    for s in assets/themes/*.preset; do echo "/etc/themes/$(basename "$s" .preset)=$s@0644"; done
+    for s in assets/themes/*.theme; do echo "/etc/themes/$(basename "$s")=$s@0644"; done
     echo "/usr/share/locale/en/"
     echo "/usr/share/locale/en/messages=locale/en/messages"
     echo "/usr/share/locale/de/"

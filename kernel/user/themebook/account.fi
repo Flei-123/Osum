@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.account -- copies of the own themes kept with the account, and back. A convenience, never a
+// condition: without an account both do nothing.
+profile app
+
+import std.fs
+import std.rt
+import themebook.bring
+import themebook.folders
+import themebook.shelf
+
+export { account_have, account_dir, link_all, restore_all }
+
+static mut shown: [u8; 128] = [0 as u8; 128]
+
+fn account_have() -> bool {
+    let d: str = folders.dir_account()
+    if d.n == 0 {
+        return false
+    }
+    let made: bool = fs.mkdir_all(d) catch false
+    return made || fs.is_dir(d)
+}
+
+// The account folder as a NUL-terminated string, "" = no account.
+fn account_dir() -> u64 {
+    let d: str = folders.dir_account()
+    var i: usize = 0
+    while i < d.n && i < 127 {
+        unsafe { shown[i] = d.chars(i) }
+        i = i + 1
+    }
+    unsafe {
+        shown[i] = 0 as u8
+        return (&shown[0 as usize]) as u64
+    }
+}
+
+fn link_all() -> u64 {
+    if !account_have() || !gc_init() {
+        return 0
+    }
+    var text: rt.Buf = rt.buf_new()
+    var path: rt.Buf = rt.buf_new()
+    var copied: u64 = 0
+    var i: u64 = 0
+    while i < shelf.count() {
+        if shelf.origin_at(i) == shelf.O_OWN && shelf.text_of(i, &text) {
+            folders.join(folders.dir_account(), folders.cstr(shelf.id_at(i)), ".theme", &path)
+            if folders.write_text(folders.view(&path), rt.buf_ptr(&text), rt.buf_len(&text)) {
+                copied = copied + 1
+            }
+        }
+        i = i + 1
+    }
+    rt.buf_free(&text)
+    rt.buf_free(&path)
+    return copied
+}
+
+fn restore_all() -> u64 {
+    if !account_have() || !gc_init() {
+        return 0
+    }
+    var list: rt.Buf = rt.buf_new()
+    var path: rt.Buf = rt.buf_new()
+    var text: rt.Buf = rt.buf_new()
+    var id: rt.Buf = rt.buf_new()
+    folders.names(folders.dir_account(), ".theme", &list)
+    var restored: u64 = 0
+    var at: usize = 0
+    var name: str = folders.next_line(&list, &at)
+    while name.n > 0 {
+        folders.join(folders.dir_account(), name, ".theme", &path)
+        if folders.read_small(folders.view(&path), &text)
+            && bring.bring_in(rt.buf_ptr(&text), rt.buf_len(&text), name, &id) {
+            restored = restored + 1
+        }
+        name = folders.next_line(&list, &at)
+    }
+    rt.buf_free(&list)
+    rt.buf_free(&path)
+    rt.buf_free(&text)
+    rt.buf_free(&id)
+    return restored
+}

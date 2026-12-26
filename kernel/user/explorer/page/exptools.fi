@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The tool bar: New, the commands on the selected files, sorting and view, the rest behind "...", the switch of the details.
+// In a narrow window the commands on files leave from the right; they are then the entries of the button K_OVF.
+profile app
+
+import expakt
+import explorer.expbase
+import explorer.expwork
+import explorer.page.expsigns
+import explorer.page.exptip
+import fuiscene
+import fuiscene.page.pageel
+import libc.octets
+import libc.text
+import msg
+import ulib
+
+export { build, hidden_num, hidden_labels, hidden_key }
+
+const COMMANDS: u64 = 6
+const SIGN_W: u64 = 44              // a button that shows only a sign, and the gap after it
+const WORD_W: u64 = 52              // sign, gaps and pads of a button with a word, without the word
+const FIXED: u64 = 172              // pads, rules and gaps of the row, sign and arrow of New
+const LETTERS: u64 = 15
+const LINE_END: u64 = 10
+
+// Entries of `explorer.cmd`
+const WORD_NEW: u64 = 0
+const WORD_SORT: u64 = 6
+const WORD_VIEW: u64 = 7
+const WORD_MORE: u64 = 8
+
+static mut k_words: [u8; 13] = "explorer.cmd\0"
+static mut k_details: [u8; 21] = "explorer.cmd.details\0"
+static mut k_share: [u8; 19] = "explorer.cmd.share\0"
+static mut words: [u8; 256] = [0 as u8; 256]
+static mut hidden: [u8; 256] = [0 as u8; 256]
+static mut shown: u64 = 6
+
+static mut s_cut: [u8; 7] = "Ctrl+X\0"
+static mut s_copy: [u8; 7] = "Ctrl+C\0"
+static mut s_paste: [u8; 7] = "Ctrl+V\0"
+static mut s_rename: [u8; 3] = "F2\0"
+static mut s_trash: [u8; 4] = "Del\0"
+static mut s_new: [u8; 13] = "Ctrl+Shift+N\0"
+static mut s_details: [u8; 6] = "Alt+P\0"
+
+fn word(i: u64) -> u64 {
+    return expwork.item_at((&words[0 as usize]) as u64, i)
+}
+
+// Cut, copy, paste, rename, share, delete.
+fn key_of(i: u64) -> u64 {
+    if i == 4 { return expbase.K_SHARE }
+    if i == 5 { return expbase.K_CMD + 5 }
+    return expbase.K_CMD + 1 + i
+}
+
+fn word_of(i: u64) -> u64 {
+    if i == 4 { return msg.get((&k_share[0 as usize]) as u64) }
+    if i == 5 { return word(5) }
+    return word(1 + i)
+}
+
+fn sign_of(i: u64) -> str {
+    if i == 0 { return expsigns.CUT }
+    if i == 1 { return expsigns.COPY }
+    if i == 2 { return expsigns.PASTE }
+    if i == 3 { return expsigns.RENAME }
+    if i == 4 { return expsigns.SHARE }
+    return expsigns.TRASH
+}
+
+fn shortcut_of(i: u64) -> u64 {
+    if i == 0 { return (&s_cut[0 as usize]) as u64 }
+    if i == 1 { return (&s_copy[0 as usize]) as u64 }
+    if i == 2 { return (&s_paste[0 as usize]) as u64 }
+    if i == 3 { return (&s_rename[0 as usize]) as u64 }
+    if i == 4 { return 0 }
+    return (&s_trash[0 as usize]) as u64
+}
+
+// What the command can do right now; there is no share target on the system yet, so its button stays dimmed.
+fn usable(i: u64) -> bool {
+    if i == 4 || expbase.vmodus != expbase.VIEW_FOLDER {
+        return false
+    }
+    if i == 2 {
+        return expakt.clipboard_num() > 0
+    }
+    return expwork.cur_row() < expwork.m_count()
+}
+
+fn width_of(p: u64) -> u64 {
+    return fuiscene.dp(fuiscene.text_width(p, fuiscene.sp(LETTERS)))
+}
+
+// How many commands the row has room for.
+fn fit() -> u64 {
+    let rest: u64 = FIXED + 3 * WORD_W + width_of(word(WORD_NEW)) + width_of(word(WORD_SORT)) + width_of(word(WORD_VIEW))
+        + width_of(msg.get((&k_details[0 as usize]) as u64)) + SIGN_W
+    let room: u64 = fuiscene.sat_sub(fuiscene.width(), rest)
+    if room >= COMMANDS * SIGN_W {
+        return COMMANDS
+    }
+    // the overflow button takes a place of its own
+    return fuiscene.sat_sub(room / SIGN_W, 1)
+}
+
+fn command(row: usize, i: u64) {
+    let key: u64 = key_of(i)
+    let b: usize = pageel.button(row, "tool", key)
+    let _s: usize = pageel.svg(b, "sign", expsigns.line(sign_of(i)))
+    if !usable(i) {
+        pageel.add_class(b, "idle")
+        fuiscene.set_enabled(b, false)
+    }
+    exptip.set(key, word_of(i), shortcut_of(i))
+}
+
+fn worded(row: usize, key: u64, sign: str, p: u64) {
+    let b: usize = pageel.button(row, "tool", key)
+    let _s: usize = pageel.svg(b, "sign", expsigns.line(sign))
+    let _t: usize = pageel.text(b, "", p)
+}
+
+fn new_button(row: usize) {
+    let b: usize = pageel.button(row, "tool new", expbase.K_CMD)
+    let _p: usize = pageel.svg(b, "small", expsigns.line(expsigns.PLUS))
+    let _t: usize = pageel.text(b, "", word(WORD_NEW))
+    let _d: usize = pageel.svg(b, "tiny", expsigns.line(expsigns.DOWN))
+    exptip.set(expbase.K_CMD, word(WORD_NEW), (&s_new[0 as usize]) as u64)
+}
+
+fn commands(row: usize) {
+    shown = fit()
+    var i: u64 = 0
+    while i < shown {
+        command(row, i)
+        i = i + 1
+    }
+    if shown < COMMANDS {
+        let more: usize = pageel.button(row, "tool", expbase.K_OVF)
+        let _s: usize = pageel.svg(more, "sign", expsigns.line(expsigns.DOWN))
+        fuiscene.tip(expbase.K_OVF, word(WORD_MORE))
+    }
+}
+
+fn build(parent: usize) {
+    let _n: u64 = expwork.split_items(msg.get((&k_words[0 as usize]) as u64), (&words[0 as usize]) as u64, 250)
+    let row: usize = pageel.box(parent, "tools")
+    new_button(row)
+    let _r1: usize = pageel.box(row, "rule")
+    commands(row)
+    let _r2: usize = pageel.box(row, "rule")
+    worded(row, expbase.K_SORT, expsigns.SORT, word(WORD_SORT))
+    worded(row, expbase.K_MB + 2, expsigns.TILES, word(WORD_VIEW))
+    let more: usize = pageel.button(row, "tool", expbase.K_MB)
+    let _m: usize = pageel.svg(more, "sign", expsigns.line(expsigns.MORE))
+    fuiscene.tip(expbase.K_MB, word(WORD_MORE))
+    let _g: usize = pageel.box(row, "grow")
+    worded(row, expbase.K_DETAILS, expsigns.DETAILS, msg.get((&k_details[0 as usize]) as u64))
+    exptip.set(expbase.K_DETAILS, msg.get((&k_details[0 as usize]) as u64), (&s_details[0 as usize]) as u64)
+}
+
+fn hidden_num() -> u64 {
+    return COMMANDS - shown
+}
+
+// The words of the hidden commands, one per line, as fuiscene.menu_open takes them.
+fn hidden_labels() -> u64 {
+    let out: u64 = (&hidden[0 as usize]) as u64
+    octets.st8(out, 0, 0)
+    var i: u64 = shown
+    while i < COMMANDS && text.length(out) + text.length(word_of(i)) + 2 < 256 {
+        let _w: u64 = ulib.strcat(out, word_of(i))
+        let end: u64 = text.length(out)
+        octets.st8(out, end, LINE_END)
+        octets.st8(out, end + 1, 0)
+        i = i + 1
+    }
+    return out
+}
+
+fn hidden_key(i: u64) -> u64 {
+    if shown + i >= COMMANDS {
+        return 0
+    }
+    return key_of(shown + i)
+}

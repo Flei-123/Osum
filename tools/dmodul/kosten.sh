@@ -3,6 +3,7 @@ set -uo pipefail
 WURZEL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WURZEL" || exit 1
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 
 OUT=${1:?usage: kosten.sh <ausgabe> [accel=kvm|tcg]}
 accel=kvm
@@ -55,7 +56,7 @@ messen() {
         > "$OUT/taskbar.conf"
     printf 'scheme=day\nmode=light\nshape=osum\n' > "$OUT/theme.conf"
     printf 'lang=de\n' > "$OUT/locale.conf"
-    printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+    guest_time_conf "$OUT/time.conf"
     printf 'root:x:0:0:root:/:/bin/sh\n' > "$OUT/passwd"
     printf 'on\n' > "$OUT/uitrace"
     echo "$conf" > "$OUT/module.conf"

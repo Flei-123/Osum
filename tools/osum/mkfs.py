@@ -10,8 +10,8 @@
     mkfs.py list  <image>
     mkfs.py cat   <image> <path>
     mkfs.py meta  <image> [<path>]
-    <path>=<wirtsdatei>@<rechte>[:<uid>[:<gid>]]
-    <path>/@<rechte>[:<uid>[:<gid>]]
+    <path>=<wirtsdatei>@<rechte>[:<uid>[:<gid>[:<seconds since 1970>]]]
+    <path>/@<rechte>[:<uid>[:<gid>[:<seconds since 1970>]]]
 """
 
 import mmap
@@ -764,7 +764,7 @@ def main(argv):
     if elapsed:
         fs.set_times(1, elapsed, elapsed, elapsed)
     for spec in rest:
-        mode, uid, gid = None, 0, 0
+        mode, uid, gid, when = None, 0, 0, 0
         head, _, meta = spec.rpartition("@")
         if "@" in spec and "->" not in spec and "=" not in meta:
             if "/" in meta:
@@ -777,12 +777,16 @@ def main(argv):
                 uid = int(parts[1])
             if len(parts) > 2 and parts[2] != "":
                 gid = int(parts[2])
+            if len(parts) > 3:
+                when = int(parts[3])
         if "->" in spec:
             path_2, _, dest = spec.partition("->")
             fs.symlink(path_2, dest)
             continue
         if spec.endswith("/"):
-            fs.mkdir(spec[:-1], 0o755 if mode is None else mode, uid, gid)
+            ino = fs.mkdir(spec[:-1], 0o755 if mode is None else mode, uid, gid)
+            if when:
+                fs.set_times(ino, when, when, when)
             continue
         path, sep, host = spec.partition("=")
         if not sep:
@@ -792,7 +796,9 @@ def main(argv):
             continue
         with open(host, "rb") as f:
             payload = brand_render.render_for_image(f.read(), host)
-        fs.addfile(path, payload, 0o755 if mode is None else mode, uid, gid)
+        ino = fs.addfile(path, payload, 0o755 if mode is None else mode, uid, gid)
+        if when:
+            fs.set_times(ino, when, when, when)
     with open(image, "wb") as f:
         f.write(fs.d)
         f.truncate(fs.blocks * BS)

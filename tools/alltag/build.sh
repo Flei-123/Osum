@@ -4,7 +4,7 @@
 #
 #     preset=<id>       apply this preset's files as the STARTING state
 #                       (writes /etc/theme.conf and /etc/taskbar.conf on
-#                       the host, out of assets/themes/<id>.preset, with
+#                       the host, out of assets/themes/<id>.theme, with
 #                       the same seven keys the system reads)
 #     scheme= mode= shape= accent= edge= align=
 #                       the individual axes, when no preset is named
@@ -30,6 +30,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 . tools/lib/pidkill.sh
 . tools/sync/gc.sh   # r278: FIRN_FUNCTION_SECTIONS + ld --gc-sections (OSUM_NO_GC=1 = off)
 export FIRNLIB="$(pwd)/lib"
@@ -133,14 +134,16 @@ done
 # re-typed, a disagreement between the file and this script would look
 # like a bug in the operating system.
 if [ -n "$preset" ]; then
-    P="assets/themes/$preset.preset"
+    P="assets/themes/$preset.theme"
     [ -f "$P" ] || { echo "no such preset: $P"; exit 2; }
-    scheme=$(grep -aE "^scheme=" "$P" | tail -1 | cut -d= -f2-)
-    mode=$(grep -aE "^mode=" "$P" | tail -1 | cut -d= -f2-)
-    shape=$(grep -aE "^shape=" "$P" | tail -1 | cut -d= -f2-)
-    accent=$(grep -aE "^accent=" "$P" | tail -1 | cut -d= -f2-)
-    edge=$(grep -aE "^edge=" "$P" | tail -1 | cut -d= -f2-)
-    align=$(grep -aE "^align=" "$P" | tail -1 | cut -d= -f2-)
+    . tools/themebook/themefield.sh
+    theme_tool > /dev/null || exit 2
+    scheme=$(theme_field "$P" scheme)
+    mode=$(theme_field "$P" mode)
+    shape=$(theme_field "$P" shape)
+    accent=$(theme_field "$P" accent)
+    edge=$(theme_field "$P" edge)
+    align=$(theme_field "$P" align)
 fi
 
 # Build dir: ALLTAGBUILD wins; under /root/jarvis/bin/heavy (TMPDIR=/tmp/heavy-run.*, deleted by heavy afterwards) use $TMPDIR/ab so parallel
@@ -205,7 +208,7 @@ printf '# taskbar.conf -- written by tools/themestore/build.sh\nedge=%s\nheight=
 printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=%s\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' \
     "$scheme" "$mode" "$accent" "$shape" > "$OUT/theme.conf"
 [ -n "$themeline" ] && printf '%s\n' "$themeline" >> "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf '# /etc/locale.conf\nlang=%s\n' "$lang" > "$OUT/locale.conf"
 if [ "$account" = yes ]; then
     printf 'root:x:0:0:root:/users/%s:/bin/sh\n' "$user" > "$OUT/passwd"
@@ -277,8 +280,8 @@ done
 fi
 if [ "$themes" = yes ] && [ "$mager" = no ]; then
     ARGS+=(/etc/themes/)
-    for s in assets/themes/*.preset; do
-        ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+    for s in assets/themes/*.theme; do
+        ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
     done
 fi
 # A local store that is already populated -- for the "it survived a
@@ -353,8 +356,8 @@ if [ -n "$res" ]; then
 fi
 [ -n "$uiscale" ] && [ "$uiscale" != 1 ] && APPEND="$APPEND uiscale=$uiscale"
 T0=$(date +%s%N)
-timeout 420 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 -smp "${OSUM_SMP:-1}" \
-    -append "$APPEND" \
+TZ=$GUEST_ZONE timeout 420 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 -smp "${OSUM_SMP:-1}" \
+    -append "$GUEST_TZ $APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot "${VGAARG[@]}" \
     -monitor "unix:$SOCK,server,nowait" \
     -drive "file=$OUT/disk.img,format=raw,if=ide,index=0" $qargs \

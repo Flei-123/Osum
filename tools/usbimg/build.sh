@@ -454,9 +454,10 @@ printf '# /etc/trash.conf -- the limit of the trash.\n# limit=<MiB>: when exceed
 #     /etc/themes/      die fertigen Voreinstellungen
 #
 THEMA=${THEMA:-tageslicht}
+. tools/themebook/themefield.sh
+theme_tool > /dev/null || { echo "the theme reader does not build" >&2; exit 1; }
 lies_preset() {
-    grep -a "^$1=" "assets/themes/$THEMA.preset" 2>/dev/null \
-        | head -1 | cut -d= -f2-
+    theme_field "assets/themes/$THEMA.theme" "$1"
 }
 T_SCHEME=$(lies_preset scheme); T_SCHEME=${T_SCHEME:-day}
 T_MODE=$(lies_preset mode);     T_MODE=${T_MODE:-light}
@@ -676,8 +677,8 @@ for s_ in "$RENDERED"/assets/shapes/*.shape; do
     ARGS+=("/etc/shapes/$(basename "$s_" .shape)=$s_")
 done
 ARGS+=(/etc/themes/)
-for s_ in assets/themes/*.preset; do
-    ARGS+=("/etc/themes/$(basename "$s_" .preset)=$s_")
+for s_ in assets/themes/*.theme; do
+    ARGS+=("/etc/themes/$(basename "$s_")=$s_")
 done
 python3 -I tools/brand/editionprofile.py . "$OUT/editions" || exit 2
 ARGS+=(/etc/editions/ "/etc/editions/index=$OUT/editions/index")
@@ -1114,7 +1115,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /etc/netview/tile-power /etc/netview/tile-tile /etc/taskbar.conf /etc/netlauf.sh \
 /etc/module.conf \
 /etc/theme.conf /etc/shapes/osum /etc/shapes/classic \
-/etc/schemas/day /etc/schemas/night /etc/themes/tageslicht \
+/etc/schemas/day /etc/schemas/night /etc/themes/tageslicht.theme \
 /bin/desktop /bin/taskbar /bin/netview /bin/explorer /boot/osum.mb \
 /bin/ota /bin/fetch /bin/crashd /bin/eapd /bin/pulsed /bin/host /bin/dhcp /bin/netd /bin/log /bin/jsig /bin/ipprint /bin/printd \
 /bin/pollbr /etc/ota.conf \

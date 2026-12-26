@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/ui/wm/wmblurcache.fi -- finished backdrops of blurred windows, kept until something below them changes.
+//
+// BC_N slots of S_BC_EIN octets and one more as scratch. A slot belongs to one window at one place; `wmbase.blur_touch` raises
+// S_BC_GEN when the picture below it changes, which makes S_BC_HIT stale. `wmblur.fi` keeps pixels, `wmfrost.fi` cells.
+profile kernel
+
+import lib.tscdelta
+import gfx.fb
+import mm.mmframe
+import sched.time
+import serial
+import ui.wm.wmbase
+import ui.wm.wmlayout
+
+export { ROW_MAX, slot, free, fresh, hit_ok, buffers, clear, address, scratch, keep, count_run }
+
+// Widest row the column sums of the box blur (S_BC_SUM) have room for.
+const ROW_MAX: u64 = 3440
+
+fn slot(state: u64, i: u64, x0: u64, y0: u64, w: u64,
+    h: u64) -> u64 {
+    var k: u64 = 0
+    while k < wmbase.BC_N {
+        if wmlayout.gs(state, wmlayout.S_BC_WIN + k * 8) == i + 1
+            && wmlayout.gs(state, wmlayout.S_BC_X + k * 8) == x0
+            && wmlayout.gs(state, wmlayout.S_BC_Y + k * 8) == y0
+            && wmlayout.gs(state, wmlayout.S_BC_W + k * 8) == w
+            && wmlayout.gs(state, wmlayout.S_BC_H + k * 8) == h {
+            return k
+        }
+        k = k + 1
+    }
+    return wmbase.BC_N
+}
+
+fn free(state: u64) -> u64 {
+    var k: u64 = 0
+    while k < wmbase.BC_N {
+        if wmlayout.gs(state, wmlayout.S_BC_WIN + k * 8) == 0 {
+            return k
+        }
+        k = k + 1
+    }
+    let n: u64 = wmlayout.gs(state, wmlayout.S_BC_NEXT) % wmbase.BC_N
+    wmlayout.ss(state, wmlayout.S_BC_NEXT, n + 1)
+    return n
+}
+
+// The slot still shows what lies below its window.
+fn fresh(state: u64, k: u64) -> bool {
+    return k < wmbase.BC_N && wmlayout.gs(state, wmlayout.S_BC_AUS) == 0
+        && wmlayout.gs(state, wmlayout.S_BC_HIT + k * 8) == wmlayout.gs(state, wmlayout.S_BC_GEN + k * 8)
+}
+
+fn address(state: u64, k: u64) -> u64 {
+    return wmlayout.gs(state, wmlayout.S_BC_BUF) +% k *% wmlayout.gs(state, wmlayout.S_BC_EIN)
+}
+
+fn scratch(state: u64) -> u64 {
+    return address(state, wmbase.BC_N)
+}
+
+fn hit_ok(state: u64, i: u64) -> bool {
+    if wmlayout.gs(state, wmlayout.S_BC_AUS) != 0 {
+        return false
+    }
+    var x0: i64 = wmbase.win_x(state, i)
+    var y0: i64 = wmbase.win_y(state, i)
+    var x1: i64 = x0 + wmbase.outer_w(state, i) as i64
+    var y1: i64 = y0 + wmbase.outer_h(state, i) as i64
+    if x0 < 0 {
+        x0 = 0
+    }
+    if y0 < fb.band_lo(state) as i64 {
+        y0 = fb.band_lo(state) as i64
+    }
+    if x1 > wmlayout.gs(state, wmlayout.S_SW) as i64 {
+        x1 = wmlayout.gs(state, wmlayout.S_SW) as i64
+    }
+    if y1 > wmlayout.gs(state, wmlayout.S_SH) as i64 {
+        y1 = wmlayout.gs(state, wmlayout.S_SH) as i64
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return false
+    }
+    let k: u64 = slot(state, i, x0 as u64, y0 as u64, (x1 - x0) as u64, (y1 - y0) as u64)
+    return fresh(state, k)
+}
+
+fn buffers(state: u64, bytes: u64) -> bool {
+    if wmlayout.gs(state, wmlayout.S_BC_SUM) == 0 {
+        let sb: u64 = 3 *% ROW_MAX *% 8
+        let sr: u64 = (sb + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
+        let sp: u64 = mmframe.frame_run(state, sr)
+        if sp == 0 {
+            return false
+        }
+        wmlayout.ss(state, wmlayout.S_BC_SUM, sp)
+    }
+
+    if wmlayout.gs(state, wmlayout.S_BC_EIN) >= bytes && wmlayout.gs(state, wmlayout.S_BC_BUF) != 0 {
+        return true
+    }
+    if wmlayout.gs(state, wmlayout.S_BC_BUF) != 0 {
+        mmframe.frame_free_run(state, wmlayout.gs(state, wmlayout.S_BC_BUF),
+            wmlayout.gs(state, wmlayout.S_BC_BYTES) / mmframe.FRAME_SIZE)
+        wmlayout.ss(state, wmlayout.S_BC_BUF, 0)
+        wmlayout.ss(state, wmlayout.S_BC_BYTES, 0)
+        clear(state)
+    }
+    let seiten: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
+    let ein: u64 = seiten *% mmframe.FRAME_SIZE
+    let frame: u64 = ein *% (wmbase.BC_N + 1) / mmframe.FRAME_SIZE
+    let bp: u64 = mmframe.frame_run(state, frame)
+    if bp == 0 {
+        return false
+    }
+    wmlayout.ss(state, wmlayout.S_BC_BUF, bp)
+    wmlayout.ss(state, wmlayout.S_BC_BYTES, frame *% mmframe.FRAME_SIZE)
+    wmlayout.ss(state, wmlayout.S_BC_EIN, ein)
+    clear(state)
+    return true
+}
+
+fn clear(state: u64) {
+    var k: u64 = 0
+    while k < wmbase.BC_N {
+        wmlayout.ss(state, wmlayout.S_BC_WIN + k * 8, 0)
+        k = k + 1
+    }
+    wmlayout.ss(state, wmlayout.S_BC_NEXT, 0)
+}
+
+fn keep(state: u64, sl: u64, i: u64, x: u64, y: u64, w: u64, h: u64) {
+    wmlayout.ss(state, wmlayout.S_BC_WIN + sl * 8, i + 1)
+    wmlayout.ss(state, wmlayout.S_BC_X + sl * 8, x)
+    wmlayout.ss(state, wmlayout.S_BC_Y + sl * 8, y)
+    wmlayout.ss(state, wmlayout.S_BC_W + sl * 8, w)
+    wmlayout.ss(state, wmlayout.S_BC_H + sl * 8, h)
+    wmlayout.ss(state, wmlayout.S_BC_HIT + sl * 8, wmlayout.gs(state, wmlayout.S_BC_GEN + sl * 8))
+    wmlayout.ss(state, wmlayout.S_BC_STAMP + sl * 8, wmlayout.gs(state, wmlayout.S_FRAME))
+}
+
+// Statistics of one freshly computed backdrop that began at `t0`; on the serial line too while phases are traced.
+fn count_run(state: u64, i: u64, w: u64, h: u64, t0: u64) {
+    wmlayout.ss(state, wmlayout.S_BLURS, wmlayout.gs(state, wmlayout.S_BLURS) + 1)
+    wmlayout.ss(state, wmlayout.S_BLURPX, wmlayout.gs(state, wmlayout.S_BLURPX) + w *% h)
+    let kh: u64 = time.khz(state)
+    let t1: u64 = time.tsc()
+    if kh < 1000 || t1 <= t0 {
+        return
+    }
+    let us: u64 = tscdelta.between(t0, t1) / (kh / 1000)
+    wmlayout.ss(state, wmlayout.S_BLURUS, wmlayout.gs(state, wmlayout.S_BLURUS) + us)
+    if !fb.phases_an(state) {
+        return
+    }
+    var head: [u8; 15] = "wm: blurrun i=\0"
+    var wide: [u8; 4] = " w=\0"
+    var high: [u8; 4] = " h=\0"
+    var took: [u8; 5] = " us=\0"
+    say_num((&head[0]) as u64, i)
+    say_num((&wide[0]) as u64, w)
+    say_num((&high[0]) as u64, h)
+    say_num((&took[0]) as u64, us)
+    serial.nl()
+}
+
+fn say_num(name: u64, value: u64) {
+    serial.puts(name)
+    serial.dec(value)
+}
