@@ -13,6 +13,9 @@ from check import islands  # noqa: E402
 TOLERANCE = 4
 BESIDE = 60        # rows above an island where the fullscreen window shows its own colour
 BELOW_POINTER = 330  # the pointer is parked above this row
+CLOCK = (1197, 745)  # where fullscreen.sh clicks: the clock of the status island
+NEAR = 24            # half the box around that click in which the terminal marks the clicked cell
+TYPED = (70, 53, 300, 69)  # the terminal's prompt line, right of the blinking cursor
 
 failures = 0
 
@@ -46,7 +49,16 @@ def shown(img, dock, status, picture):
 
 
 def same(a, b, box):
-    return list(a.crop(box).getdata()) == list(b.crop(box).getdata())
+    return a.crop(box).tobytes() == b.crop(box).tobytes()
+
+
+def reached(before, after, rest):
+    """The click changed the picture where it landed (the terminal marks the cell) and nowhere else in `rest`."""
+    x, y = CLOCK
+    spot = (x - NEAR, y - NEAR, x + NEAR, y + NEAR)
+    masked = after.copy()
+    masked.paste(before.crop(spot), spot)
+    return not same(before, after, spot) and same(before, masked, rest)
 
 
 def f11(shot, dock, status, serial):
@@ -56,10 +68,10 @@ def f11(shot, dock, status, serial):
     rest = (0, BELOW_POINTER, width, height)
     shown(before, dock, status, "before")
     covered(full, dock, status, "fullscreen")
-    report(same(full, clicked, rest), "a click where the clock was opens nothing")
+    report(reached(full, clicked, rest), "a click where the clock was reaches the fullscreen window and opens nothing")
     report("launcher: geom" in serial and not same(clicked, menu, rest), "the Windows key opens the start menu above it")
-    report(same(full, closed, rest), "esc closes the start menu without a trace")
-    report(not same(closed, typed, (0, 0, width, BELOW_POINTER)), "the keyboard is back in the fullscreen window")
+    report(same(clicked, closed, rest), "esc closes the start menu without a trace")
+    report(not same(closed, typed, TYPED), "the keyboard is back in the fullscreen window")
     shown(back, dock, status, "after fullscreen")
     report(serial.count("calpop: open") == 1 and not same(back, calendar, rest), "the clock opens its calendar again")
 
