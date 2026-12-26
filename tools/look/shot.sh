@@ -52,6 +52,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 . tools/sync/gc.sh   # r278: FIRN_FUNCTION_SECTIONS + ld --gc-sections (OSUM_NO_GC=1 = off)
 export FIRN_REPO=${FIRN_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/firn}
 export FIRNLIB="$(pwd)/lib"
@@ -217,7 +218,7 @@ printf '# taskbar.conf -- written by tools/look/shot.sh\nedge=%s\nheight=28\nwid
 echo "style=list" > "$OUT/startmenu.conf"
 printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=\nshape=%s\nlight_start=07:00\ndark_start=19:00\nshadow=%s\nwindow_alpha=%s\nblur=%s\n' \
     "$scheme" "$mode" "$shape" "$shadow" "$winalpha" "$blur" > "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 # THE SYSTEM DEFAULT LANGUAGE.  It is a DEFAULT and not the answer:
 # /users/<name>/config/locale still wins, and the settings program
 # still writes only that one.  See docs/ROUNDLOOK.md section A.
@@ -319,7 +320,7 @@ if [ "$accel" = kvm ]; then
         echo "accel=kvm asked for, /dev/kvm not usable -- falling back to tcg"
     fi
 fi
-timeout 420 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
+TZ=$GUEST_ZONE timeout 420 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
     -append "${append:-gfx wm wig wigicons desk wmhold wiglong nokbd nosched noproc nofs $extra}" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \

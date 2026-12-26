@@ -298,7 +298,7 @@ def run_vm(args):
     env.setdefault("DRIVE_WATCHDOG", "9000")
     cmd = ["bash", os.path.join(ROOT, "tools/design/eh6.sh"), runner, "accel=" + args.accel,
            "res=" + args.res, "progs=" + progs, "drehbuch=" + os.path.join(out, "drehbuch.txt"),
-           "halt=0", "tafel=nein", "tzrule=eu"]
+           "halt=0", "tafel=nein"]
     print("vm: eh6.sh res=%s accel=%s progs=%d" % (args.res, args.accel, len(have)), flush=True)
     t0 = time.time()
     with open(os.path.join(out, "eh6.log"), "w") as lg:

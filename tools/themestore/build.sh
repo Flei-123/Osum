@@ -51,6 +51,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 . tools/sync/gc.sh   # r278: FIRN_FUNCTION_SECTIONS + ld --gc-sections (OSUM_NO_GC=1 = off)
 export FIRNLIB="$(pwd)/lib"
 
@@ -210,7 +211,7 @@ printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=%s\nshape=%s\nlight_start=
 [ -n "$blur" ]     && printf 'blur=%s\n' "$blur" >> "$OUT/theme.conf"
 # W-S: the master switch defaults to `subtle` (nearly opaque); this gate judges the slider-driven pipeline, so it runs in `strong`
 printf 'transparency=strong\n' >> "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf '# /etc/locale.conf\nlang=de\n' > "$OUT/locale.conf"
 if [ "$account" = yes ]; then
     printf 'root:x:0:0:root:/users/%s:/bin/sh\n' "$user" > "$OUT/passwd"
@@ -383,7 +384,7 @@ else
     WAITFOR='^wm: hold'
 fi
 T0=$(date +%s%N)
-timeout 420 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
+TZ=$GUEST_ZONE timeout 420 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
     -append "$APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \

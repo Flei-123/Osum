@@ -99,6 +99,7 @@ mkdir -p "$BUILDD"
 
 # ---------------------------------------------------------- 1. bauen
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 newer=$(find kernel tools/build-kernel.sh -newer "$BUILDD/k0.mb" -print -quit 2>/dev/null || true)
 if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     ./tools/build-kernel.sh "$BUILDD/k0.mb" > "$BUILDD/k.log" 2>&1 \
@@ -148,7 +149,7 @@ printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
   [ -n "$window_alpha" ] && printf 'window_alpha=%s\n' "$window_alpha"
   [ -n "$taskbar_alpha" ] && printf 'taskbar_alpha=%s\n' "$taskbar_alpha"
 } > "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 #
 printf 'lang=%s\n' "$lang" > "$OUT/locale.conf"
 #
@@ -314,7 +315,7 @@ if [ -n "$zweite" ]; then
     cp "$zweite" "$OUT/zweite.img"
     ZWEITE=(-drive "file=$OUT/zweite.img,format=raw,if=ide,index=1")
 fi
-timeout 600 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
+TZ=$GUEST_ZONE timeout 600 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
     -append "gfx fbres=${XRES}x${YRES} wm desk wmhold wighalt=$halt nokbd nosched noproc $FSFLAG lang=$lang $SKAL $extra" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot \
     -device "VGA,edid=on,xres=$XRES,yres=$YRES,vgamem_mb=32" \

@@ -62,6 +62,7 @@ mkdir -p "$BUILDD"
 
 # ---------------------------------------------------------- 1. bauen
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 newer=$(find kernel tools/build-kernel.sh -newer "$BUILDD/k0.mb" -print -quit 2>/dev/null || true)
 if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     ./tools/build-kernel.sh "$BUILDD/k0.mb" > "$BUILDD/k.log" 2>&1 \
@@ -121,7 +122,7 @@ printf '# taskbar.conf\nedge=bottom\nwidth=104\nautohide=0\nontop=1\nalign=left\
   printf 'mode=%s\naccent=%s\nshape=osum\nlight_start=07:00\ndark_start=19:00\n' \
     "$mode" "$accent"
 } > "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf 'lang=%s\n' "$lang" > "$OUT/locale.conf"
 printf 'on\n' > "$OUT/uitrace"
 cat > "$OUT/passwd" <<'EOF'
@@ -190,7 +191,7 @@ echo "platte $(stat -c%s "$OUT/disk.img") Oktette"
 # ------------------------------------------------------------ 3. starten
 #
 APPEND="osum gfx fbres=${XRES}x${YRES} wm wig desk wmshell wmdauer tafel herz"
-APPEND="$APPEND crashhalt nopuls tz=120 lang=$lang nosched noproc nofs"
+APPEND="$APPEND crashhalt nopuls $GUEST_TZ lang=$lang nosched noproc nofs"
 [ -n "$SKAL" ] && APPEND="$APPEND $SKAL"
 [ "$halt" != 0 ] && APPEND="$APPEND wighalt=$halt"
 [ -n "$extra" ] && APPEND="$APPEND $extra"
@@ -224,7 +225,7 @@ ACC=()
 if [ "$accel" = kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     ACC=(-accel kvm -cpu host)
 fi
-timeout 900 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
+TZ=$GUEST_ZONE timeout 900 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
     -append "$APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot \
     -device "VGA,edid=on,xres=$XRES,yres=$YRES,vgamem_mb=32" \

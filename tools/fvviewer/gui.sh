@@ -139,7 +139,7 @@ warteneu 'fvviewer: state live' || 120
 warte 6
 foto 40-reconnected
 EOF
-    DESIGNBUILD="$B" EH_APPEND=rtcutc EH_APP_PROGS=fvviewer EH_MKFS_EXTRA="/etc/fvviewer.test=$O/fvviewer.test@0644 /etc/fvviewer-ca.pem=$O/ca.pem@0644 $EXTRA_APPS" \
+    DESIGNBUILD="$B" EH_APP_PROGS=fvviewer EH_MKFS_EXTRA="/etc/fvviewer.test=$O/fvviewer.test@0644 /etc/fvviewer-ca.pem=$O/ca.pem@0644 $EXTRA_APPS" \
         timeout 1500 bash tools/design/eh6.sh "$O/out" "res=$RES" accel=kvm netz=ja moreprogs=$MORE tafel=nein "drehbuch=$O/script.txt" > "$O/eh6.log" 2>&1
     [ "$old" = 1 ] && { cp "$CLIENT_BAK" lib/fv/client.fi; CLIENT_BAK=""; }
     if [ "$pkg" = 1 ]; then

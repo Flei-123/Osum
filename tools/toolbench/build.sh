@@ -5,6 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 export FIRNLIB="$(pwd)/lib"
 
 OUT=${1:?usage: build.sh <outdir> [key=value ...]}
@@ -104,7 +105,7 @@ printf '# taskbar.conf -- tools/toolbench/build.sh\nedge=bottom\nheight=28\nwidt
     > "$OUT/taskbar.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=%s\naccent=\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' \
     "$mode" "$shape" > "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf '# /etc/locale.conf\nlang=%s\n' "$lang" > "$OUT/locale.conf"
 printf 'root:x:0:0:root:/users/osum:/bin/sh\n' > "$OUT/passwd"
 printf '%s\n' "$lang" > "$OUT/userlocale"
@@ -210,7 +211,7 @@ if [ -n "$second" ]; then
     cp "$second" "$OUT/second.img"
     SECOND=(-drive "file=$OUT/second.img,format=raw,if=ide,index=1")
 fi
-timeout "$last" qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
+TZ=$GUEST_ZONE timeout "$last" qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
     -smp "$smp" -append "$APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \

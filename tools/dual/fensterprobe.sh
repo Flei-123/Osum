@@ -7,7 +7,7 @@ rm -rf "$O"; mkdir -p "$O"
 bash tools/dual/fremdplatte.sh "$O/platte.img" 80 > "$O/bau.txt" 2>&1
 dd if=/dev/zero of="$O/leer.img" bs=1M count=0 seek=32 status=none
 
-APPEND="modfs osum vfs gfx wm wig desk wmshell wmdauer herz tz=120 nosched noproc nofs"
+APPEND="modfs osum vfs gfx wm wig desk wmshell wmdauer herz tz=60 tzrule=eu nosched noproc nofs"
 APPEND="$APPEND lang=de uiscale=1 wigapp=/bin/installer,${ARGS:-zeig}"
 
 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -m 512 \

@@ -30,6 +30,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 . tools/lib/pidkill.sh
 . tools/sync/gc.sh   # r278: FIRN_FUNCTION_SECTIONS + ld --gc-sections (OSUM_NO_GC=1 = off)
 export FIRNLIB="$(pwd)/lib"
@@ -205,7 +206,7 @@ printf '# taskbar.conf -- written by tools/themestore/build.sh\nedge=%s\nheight=
 printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=%s\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' \
     "$scheme" "$mode" "$accent" "$shape" > "$OUT/theme.conf"
 [ -n "$themeline" ] && printf '%s\n' "$themeline" >> "$OUT/theme.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf '# /etc/locale.conf\nlang=%s\n' "$lang" > "$OUT/locale.conf"
 if [ "$account" = yes ]; then
     printf 'root:x:0:0:root:/users/%s:/bin/sh\n' "$user" > "$OUT/passwd"
@@ -353,7 +354,7 @@ if [ -n "$res" ]; then
 fi
 [ -n "$uiscale" ] && [ "$uiscale" != 1 ] && APPEND="$APPEND uiscale=$uiscale"
 T0=$(date +%s%N)
-timeout 420 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 -smp "${OSUM_SMP:-1}" \
+TZ=$GUEST_ZONE timeout 420 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 -smp "${OSUM_SMP:-1}" \
     -append "$APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot "${VGAARG[@]}" \
     -monitor "unix:$SOCK,server,nowait" \

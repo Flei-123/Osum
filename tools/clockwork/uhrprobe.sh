@@ -12,7 +12,7 @@ BREITE=${UHR_W:-3440}
 HOEHE=${UHR_H:-1440}
 mkdir -p "$ERG"; rm -f "$ERG"/*.ppm "$ERG"/*.png
 
-APP="modfs osum gfx fbres=${BREITE}x${HOEHE} wm wig desk wmshell wmdauer tafel herz tz=120 usb hidgen nosched noproc nofs"
+APP="modfs osum gfx fbres=${BREITE}x${HOEHE} wm wig desk wmshell wmdauer tafel herz tz=60 tzrule=eu usb hidgen nosched noproc nofs"
 SOCK="$ERG/mon.sock"; OUT="$ERG/seriell.txt"
 rm -f "$OUT" "$SOCK"
 

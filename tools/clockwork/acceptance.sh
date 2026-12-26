@@ -14,7 +14,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mok\033[0m   %s\n' "$*"; }
 bad() { fail=$((fail+1)); printf '  \033[31mNEIN\033[0m %s\n' "$*"; }
 
-APP="modfs osum gfx fbres=${BREITE}x${HOEHE} wm wig desk wmshell wmdauer tafel herz tz=120 usb hidgen nosched noproc nofs"
+APP="modfs osum gfx fbres=${BREITE}x${HOEHE} wm wig desk wmshell wmdauer tafel herz tz=60 tzrule=eu usb hidgen nosched noproc nofs"
 
 lauf() { # smp nr mit_eingabe
     local smp=$1 nr=$2 eing=$3

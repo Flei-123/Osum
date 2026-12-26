@@ -31,7 +31,7 @@ MORE="orientbus act wmplug hotkeyd apprights screenreader"
 EXTRA="/var/ /var/log/ /etc/hotkeys.conf=$D/hotkeys.conf@0644 /etc/wmplug.conf=$D/wmplug.conf@0644 /etc/wmplug.autostart=$D/autostart@0644 /etc/screenreader.conf=$D/screenreader.conf@0644 /etc/actions.d/screenreader.actions=etc/actions.d/screenreader.actions@0644"
 
 run_boot() { # name rights-file
-    EH_APPEND=rtcutc EH_MKFS_EXTRA="$EXTRA /etc/apprights.conf=$2@0644" DESIGNBUILD="$BUILD" \
+    EH_MKFS_EXTRA="$EXTRA /etc/apprights.conf=$2@0644" DESIGNBUILD="$BUILD" \
         bash tools/design/eh6.sh "$D/$1" res=1280x800 accel=kvm tafel=nein "moreprogs=$MORE" extra=wmplug "drehbuch=$D/$1.book" > "$D/$1.log" 2>&1
 }
 

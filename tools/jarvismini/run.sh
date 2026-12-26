@@ -65,7 +65,7 @@ run_boot() { # $1 = name, $2 = rights file, $3 = extra mkfs spec (the debug swit
     local O="$D/$1"
     local DBG="/etc/jarvismini.debug=$D/debug@0644"
     [ "${3:-}" = "-" ] && DBG=""
-    EH_APPEND=rtcutc APPS="${RB_APPS:-fetch}" EH_MKFS_EXTRA="$EXTRA_COMMON $DBG ${RB_EXTRA:-} /etc/apprights.conf=$2@0644" \
+    APPS="${RB_APPS:-fetch}" EH_MKFS_EXTRA="$EXTRA_COMMON $DBG ${RB_EXTRA:-} /etc/apprights.conf=$2@0644" \
         DESIGNBUILD="$BUILD" bash tools/design/eh6.sh "$O" "res=$RES" accel=kvm netz=ja tafel=nein "moreprogs=${RB_MORE:-$MORE}" \
             "extra=wmplug wigapp=/bin/mbg" "drehbuch=$D/$1.book" > "$D/$1.log" 2>&1
 }
@@ -207,7 +207,7 @@ start_stub E
 O="$D/E"
 EXTRA_E="${EXTRA_COMMON/\/etc\/wmplug.conf=etc\/wmplug.conf@0644/\/etc\/wmplug.conf=$D\/E.wmplug.conf@0644}"
 EXTRA_E="${EXTRA_E/\/etc\/wmplug.autostart=$D\/autostart@0644/\/etc\/wmplug.autostart=$D\/E.autostart@0644}"
-EH_APPEND=rtcutc APPS="fetch" EH_MKFS_EXTRA="$EXTRA_E /etc/jarvismini.debug=$D/debug@0644 /etc/apprights.conf=$D/rights.yes@0644" \
+APPS="fetch" EH_MKFS_EXTRA="$EXTRA_E /etc/jarvismini.debug=$D/debug@0644 /etc/apprights.conf=$D/rights.yes@0644" \
     DESIGNBUILD="$BUILD" bash tools/design/eh6.sh "$O" "res=$RES" accel=kvm netz=ja tafel=nein "moreprogs=$MORE" "extra=wmplug" "drehbuch=$D/E.book" > "$D/E.log" 2>&1
 stop_stubs
 SE="$D/E/serial.txt"
