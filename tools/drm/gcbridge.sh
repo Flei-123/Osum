@@ -49,7 +49,7 @@ drm_checks() {
     [ "$good" = $DRM_CHECKS ] && ! grep -qa "drmcheck .* FAIL\|lkpi: WARNING" "$1" && ok "$2: $good checks on the real drm_device (handles, flink, PRIME, syncobj, vblank)" \
         || { bad "$2: $good of $DRM_CHECKS drm_device checks"; grep -a "drmcheck .* FAIL\|lkpi: WARNING" "$1" | head -5; }
 }
-host_clean() { grep -qF "gc backend removed, 0 buffers leaked" "$1" && grep -qF "gcbackend=0 gcbuffers=0" "$1" && grep -qF "harness: exit gc open=0 freedenied=0" "$1"; }
+host_clean() { grep -qF "gc backend removed, 0 buffers leaked" "$1" && grep -qF "gcbackend=0 gcbuffers=0" "$1" && grep -qF "harness: exit gc open=0 freedenied=0 windows=0" "$1"; }
 lkpi_drm_setup fakegc compat/linuxkpi/shim "$LKPI_TREE" "$D/stage"
 lkpi_link_harness "$D/pkg/linuxkpi.o" "$D/pkg/fakegc_drv.o" "$D/harness" > "$D/hc.txt" 2>&1 || { bad "host harness"; tail -5 "$D/hc.txt"; fin; }
 timeout 60 "$D/harness" gc > "$D/host.txt" 2>&1

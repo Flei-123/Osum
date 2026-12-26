@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <osum/osum_if.h>
 #include "fake_gc.h"
+#include "fake_frames.h"
 #include "fake_ports.h"
 #include "fake_intel.h"
 #include "fake_fwstore.h"
@@ -37,9 +38,6 @@ pgprot_t pgprot_noncached(pgprot_t prot);
 #define GUARD_BYTES (64ULL << 10)
 #define REG_BYTES 4096ULL
 #define STATE_BYTES (OSUM_CTX_OFFSET + 256)
-#define POOL_FRAMES 8192ULL
-#define MAX_RUNS 64
-#define MAX_RUN_FRAMES 1024ULL
 #define LOG_BYTES 65536
 #define GUARD_BYTE 0xA5
 #define DISPI_BASE 0x500
@@ -92,20 +90,12 @@ static const struct variant variants[] = {
 	{ "abi2", 2, 0x1234, 2, 0xB0C5, VRAM_BYTES, BOCHS_DEVICE, FAKE_GC_ABSENT },
 };
 
-struct run {
-	u64 addr;
-	u64 frames;
-};
-
 static u8 state_area[STATE_BYTES] __attribute__((aligned(4096)));
 static u8 vram_area[VRAM_BYTES + GUARD_BYTES] __attribute__((aligned(4096)));
 static u8 reg_area[REG_BYTES] __attribute__((aligned(4096)));
-static u8 frame_pool[POOL_FRAMES * PAGE] __attribute__((aligned(4096)));
 static char log_buf[LOG_BYTES];
 static u64 log_len;
 static const struct variant *cur;
-static struct run runs[MAX_RUNS];
-static u64 pool_next;
 static u64 command_reg;
 /* "nochipset" as second argument: a kernel that refuses the chipset window (counter-proof). */
 static u64 platform_present = 1;
@@ -116,7 +106,6 @@ static const struct fake_intel_machine *machine;
 static u8 *aperture;
 static u64 ioremap_denied;
 static u64 ioremap_attr_calls[3];
-static u64 frames_denied;
 /* "gem": the kernel routes /dev/dri to the driver and a client uses its buffers. */
 static int gem_wanted;
 
@@ -207,16 +196,6 @@ static u16 reg_read(u32 reg)
 static void reg_write(u32 reg, u16 value)
 {
 	*(volatile u16 *)(reg_area + DISPI_BASE + 2 * reg) = value;
-}
-
-static u64 open_frames(void)
-{
-	u64 total = 0;
-	int i;
-
-	for (i = 0; i < MAX_RUNS; i++)
-		total += runs[i].frames;
-	return total;
 }
 
 u64 k_abi(void)
@@ -370,56 +349,6 @@ static void memtype_report(const char *name)
 	kv("protuc", (s64)pgprot_noncached(base).pgprot);
 	kv("mtrr", arch_phys_wc_add(reg, REG_BYTES));
 	out("\n");
-}
-
-u64 k_frames(u64 count)
-{
-	u64 base;
-	u64 i;
-	int slot;
-
-	if (count == 0 || count > MAX_RUN_FRAMES || pool_next + count > POOL_FRAMES)
-		return 0;
-	for (slot = 0; slot < MAX_RUNS && runs[slot].frames; slot++)
-		;
-	if (slot == MAX_RUNS)
-		return 0;
-	base = (u64)frame_pool + pool_next * PAGE;
-	for (i = 0; i < count * PAGE; i++)
-		((volatile u8 *)base)[i] = 0;
-	runs[slot].addr = base;
-	runs[slot].frames = count;
-	pool_next += count;
-	return base;
-}
-
-void k_frames_free(u64 addr, u64 count)
-{
-	int i;
-
-	for (i = 0; i < MAX_RUNS; i++) {
-		if (runs[i].frames == count && runs[i].addr == addr && count) {
-			runs[i].frames = 0;
-			runs[i].addr = 0;
-			return;
-		}
-	}
-	frames_denied++;
-}
-
-/* No page tables here: the drivers of this harness map contiguous buffers only. */
-u64 k_vmap(const u64 *frames, u64 count, u64 attr)
-{
-	(void)frames;
-	(void)count;
-	(void)attr;
-	return 0;
-}
-
-u64 k_vunmap(u64 addr)
-{
-	(void)addr;
-	return 1;
 }
 
 static void ctx_set(u64 offset, u64 value)
@@ -663,8 +592,9 @@ static void run_variant(const struct variant *v)
 	shim_module_exit(state);
 	out("harness: exit ");
 	out(v->name);
-	kv("open", (s64)open_frames());
-	kv("freedenied", (s64)frames_denied);
+	kv("open", (s64)fake_frames_open());
+	kv("freedenied", (s64)fake_frames_denied());
+	kv("windows", (s64)fake_frames_windows());
 	out("\n");
 }
 
@@ -676,17 +606,15 @@ static void reset_state(void)
 		state_area[i] = 0;
 	for (i = 0; i < REG_BYTES; i++)
 		reg_area[i] = 0;
-	for (i = 0; i < MAX_RUNS; i++) {
-		runs[i].addr = 0;
-		runs[i].frames = 0;
+	if (!fake_frames_reset()) {
+		out("harness: no frame pool\n");
+		sys_exit(2);
 	}
-	pool_next = 0;
 	command_reg = 0;
 	ioremap_denied = 0;
 	ioremap_attr_calls[OSUM_IOREMAP_UC] = 0;
 	ioremap_attr_calls[OSUM_IOREMAP_WC] = 0;
 	ioremap_attr_calls[OSUM_IOREMAP_WB] = 0;
-	frames_denied = 0;
 	log_len = 0;
 }
 

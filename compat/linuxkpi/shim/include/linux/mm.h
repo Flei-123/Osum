@@ -99,7 +99,8 @@ static inline bool want_init_on_free(void) { return false; }
 static inline int pfn_to_nid(unsigned long pfn) { (void)pfn; return 0; }
 static inline int pfn_valid(unsigned long pfn) { return pfn != 0; }
 static inline int page_is_ram(unsigned long pfn) { return pfn != 0 ? 1 : 0; }
-static inline bool is_vmalloc_addr(const void *x) { (void)x; return false; }
+/* True for what vmap() put together from scattered pages: callers give exactly that back with vunmap(). */
+bool is_vmalloc_addr(const void *addr);
 static inline void mark_page_accessed(struct page *page) { (void)page; }
 static inline int set_page_dirty(struct page *page) { (void)page; return 0; }
 /* No user mm_struct / VMA page-fault mapping in the module runtime yet. */

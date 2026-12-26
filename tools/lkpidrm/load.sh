@@ -52,7 +52,7 @@ has "$D/r-host.txt" "$FOUND" "host: i915 identifies the chip"
 hasnot "$D/r-host.txt" "$NO_BRIDGE" "host: i915 reads the host bridge through the chipset window"
 has "$D/r-host.txt" "$STOLEN" "host: stolen memory comes from the GPU's GMCH control and BSM"
 has "$D/r-host.txt" "Initialized i915" "host: the probe runs to the end"
-has "$D/r-host.txt" "harness: exit ok open=0 freedenied=0" "host: every frame returned after unload"
+has "$D/r-host.txt" "harness: exit ok open=0 freedenied=0 windows=0" "host: every frame returned after unload"
 # The registers are fake, so i915 warns about hardware that does not answer; a warning from the shim itself is a shim fault
 # (a modeset lock taken twice on the one stack spins forever).
 hasnot "$D/r-host.txt" "lkpi: WARNING drmrt/" "host: the shim complains about nothing"
@@ -63,7 +63,7 @@ for t in served open create map scattered content cached write_combined export d
     load_reported load_clock_moves load_never_above_wall_time descriptors_closed; do
     has "$D/r-gem.txt" "harness: gem $t ok" "host: client buffers: $t"
 done
-has "$D/r-gem.txt" "harness: exit ok open=0 freedenied=0" "host: client buffers: every frame returned"
+has "$D/r-gem.txt" "harness: exit ok open=0 freedenied=0 windows=0" "host: client buffers: every frame returned"
 timeout 60 "$D/harness" ok nochipset > "$D/r-nochipset.txt" 2>&1
 has "$D/r-nochipset.txt" "$NO_BRIDGE" "counter-proof: without the chipset window i915 finds no host bridge"
 timeout 60 "$D/harness" ok nogmch > "$D/r-nogmch.txt" 2>&1
@@ -88,7 +88,7 @@ machine() {
     # The fake panel never answers on AUX: a takeover without a picture must not count as a load.
     has "$r" "$NO_PICTURE" "$1: no picture after the takeover fails the load"
     has "$r" "lkpi: display released" "$1: and gives the display claim back"
-    has "$r" "harness: exit ok open=0 freedenied=0" "$1: every frame returned"
+    has "$r" "harness: exit ok open=0 freedenied=0 windows=0" "$1: every frame returned"
     hasnot "$r" "free of unknown pointer" "$1: nothing frees what it never allocated"
     hasnot "$r" "VT-d active" "$1: bare metal is not taken for a virtual machine"
     hasnot "$r" "lkpi: WARNING drmrt/" "$1: the shim complains about nothing"

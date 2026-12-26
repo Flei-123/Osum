@@ -23,7 +23,7 @@ for v in ok rev1 badid bar0small bar0min badvendor abi2; do timeout 60 "$D/harne
 GOOD="xres=1024 yres=768 bpp=32 enable=65 vwidth=1024 vheight=4096 xoff=0 yoff=0"
 NONE="xres=0 yres=0 bpp=0 enable=0 vwidth=0 vheight=0 xoff=0 yoff=0"
 has "$D/r-ok.txt" "harness: result ok shim_rc=0 drv_rc=0 $GOOD endian=1 cmd=3 pixbad=0 guard=0 found=1 modeset=1 denied=0" "ok: 1024x768 modeset, registers, pixels, endianness"
-has "$D/r-ok.txt" "harness: exit ok open=0 freedenied=0" "ok: every frame returned after both exits"
+has "$D/r-ok.txt" "harness: exit ok open=0 freedenied=0 windows=0" "ok: every frame returned after both exits"
 has "$D/r-rev1.txt" "endian=0 cmd=3 pixbad=0" "rev1: no qemu-ext endian write on revision 1"
 has "$D/r-badid.txt" "harness: result badid shim_rc=0 drv_rc=-19 $NONE endian=0 cmd=3 pixbad=-1 guard=0 found=0 modeset=0 denied=0" "badid: probe refused, no mode set"
 has "$D/r-bar0small.txt" "harness: result bar0small shim_rc=0 drv_rc=-12 $NONE" "bar0small: 2 MiB BAR refused by the driver"
@@ -34,7 +34,7 @@ has "$D/r-abi2.txt" "harness: result abi2 shim_rc=-38 drv_rc=-38 $NONE" "abi2: b
 has "$D/r-ok.txt" "harness: panel ok attached=1 w=1024 h=768 paintbad=0" "ok: panel attached, what the kernel paints is what the card scans out"
 has "$D/r-ok.txt" "harness: panel-exit ok attached=0" "ok: panel given back on driver exit"
 has "$D/r-badid.txt" "harness: panel badid attached=0" "badid: no panel without a device"
-for v in badid bar0small badvendor abi2; do has "$D/r-$v.txt" "open=0 freedenied=0" "$v: no frame left after exit"; done
+for v in badid bar0small badvendor abi2; do has "$D/r-$v.txt" "open=0 freedenied=0 windows=0" "$v: no frame left after exit"; done
 has "$D/r-ok.txt" "harness: memtype ok wc=1 wcmap=1 wb=1 protwc=111 protuc=127 mtrr=0" "ok: ioremap_wc/ioremap_cache reach k_ioremap_attr once per type, pgprot_* set the PAT cache bits, no MTRR"
 cl() { python3 -I compat/linuxkpi/closure.py --header "${3:-$HDR}" --ksym kernel/lib/ksym.fi "${1:-$B/linuxkpi.o}" "${2:-$B/bochs_drv.o}" > "$D/c.txt" 2>&1; }
 mutant() { local rc=$? name=$1 want=$2; if [ "$rc" -ne 0 ] && grep -qF -- "$want" "$D/c.txt"; then ok "closure mutant $name rejected"; else bad "closure mutant $name not rejected"; fi; }
@@ -66,7 +66,7 @@ shim_mutant removed-abi-check-probe src/pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "d
 shim_mutant ioremap-attr-dropped src/resource.c 's/return ioremap_attr(phys, size, OSUM_IOREMAP_WC);/return ioremap_attr(phys, size, OSUM_IOREMAP_UC);/' ok "harness: memtype ok wc=1 wcmap=1"
 shim_mutant ioremap-cache-ignores-attr src/resource.c 's/if (m->attr == attr \&\& phys/if (phys/' ok "harness: memtype ok wc=1 wcmap=1"
 shim_mutant pgprot-wc-uncached src/memtype.c 's/with_cache_bits(prot, LKPI_PGPROT_WC)/with_cache_bits(prot, LKPI_PGPROT_UC)/' ok "protwc=111"
-shim_mutant heap-release-leak src/heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0"
+shim_mutant heap-release-leak src/heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0 windows=0"
 # Header inlines (list splice/rotate, atomic64, vma/mm helpers): the check passes on the real headers, every mutant must fail it.
 inline_check() { # include-dir out -> exit code of the check binary
     "$CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror \

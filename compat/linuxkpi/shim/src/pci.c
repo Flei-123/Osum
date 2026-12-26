@@ -182,6 +182,16 @@ static int probe_device(struct pci_driver *driver, const struct pci_device_id *i
 	return rc;
 }
 
+/* Linux has run what is still on the shared queues by now, and such work may hold the last reference of the device. */
+static void release_device(void)
+{
+	flush_workqueue(system_highpri_wq);
+	flush_workqueue(system_wq);
+	flush_workqueue(system_unbound_wq);
+	flush_workqueue(system_long_wq);
+	lkpi_devres_release(&device.dev);
+}
+
 int __pci_register_driver(struct pci_driver *driver, struct module *owner, const char *name)
 {
 	const struct pci_device_id *id;
@@ -201,7 +211,7 @@ int __pci_register_driver(struct pci_driver *driver, struct module *owner, const
 	probed = probe_status == 0;
 	if (!probed) {
 		_printk("lkpi: %s: probe failed %d\n", driver->name, probe_status);
-		lkpi_devres_release(&device.dev);
+		release_device();
 	}
 	return 0;
 }
@@ -213,7 +223,7 @@ void pci_unregister_driver(struct pci_driver *driver)
 	if (probed && driver->remove)
 		driver->remove(&device);
 	release_display();
-	lkpi_devres_release(&device.dev);
+	release_device();
 	probed = false;
 	bound_driver = NULL;
 	probe_status = -ENODEV;

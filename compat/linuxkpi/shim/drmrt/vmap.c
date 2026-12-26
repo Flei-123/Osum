@@ -5,9 +5,11 @@
 #include <asm/set_memory.h>
 #include <linux/errno.h>
 #include <linux/file.h>
+#include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/mmu_notifier.h>
 #include <linux/notifier.h>
+#include <linux/overflow.h>
 #include <linux/shrinker.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -44,21 +46,45 @@ u64 lkpi_cache_attr(pgprot_t prot)
 	return bits ? OSUM_IOREMAP_UC : OSUM_IOREMAP_WB;
 }
 
+/* Scattered pages the kernel shows as one range; frames[] = the physical address of every page. */
+struct vmap_window {
+	struct list_head link;
+	unsigned long addr;
+	unsigned int count;
+	u64 frames[];
+};
+
+static LIST_HEAD(windows);
+
+static struct vmap_window *window_of(const void *addr)
+{
+	struct vmap_window *w;
+
+	list_for_each_entry(w, &windows, link) {
+		if ((unsigned long)addr - w->addr < (unsigned long)w->count << PAGE_SHIFT)
+			return w;
+	}
+	return NULL;
+}
+
 static void *map_frames(struct page **pages, unsigned int count, u64 attr)
 {
-	u64 *frames = kvmalloc_array(count, sizeof(*frames), GFP_KERNEL);
+	struct vmap_window *w = kvmalloc(struct_size(w, frames, count), GFP_KERNEL);
 	unsigned int i;
-	void *addr;
 
-	if (!frames)
+	if (!w)
 		return NULL;
 	for (i = 0; i < count; i++)
-		frames[i] = page_to_phys(pages[i]);
-	addr = (void *)(unsigned long)k_vmap(frames, count, attr);
-	kvfree(frames);
-	if (!addr)
+		w->frames[i] = page_to_phys(pages[i]);
+	w->addr = k_vmap(w->frames, count, attr);
+	w->count = count;
+	if (!w->addr) {
 		_printk("lkpi: vmap of %u pages refused by the kernel\n", count);
-	return addr;
+		kvfree(w);
+		return NULL;
+	}
+	list_add(&w->link, &windows);
+	return (void *)w->addr;
 }
 
 /* The mapping shows the pages themselves: what the CPU writes through it is what the device reads. */
@@ -93,11 +119,28 @@ void *vmap_pfn(unsigned long *pfns, unsigned int count, pgprot_t prot)
 	return (void __force *)ioremap(PFN_PHYS(pfns[0]), size);
 }
 
-/* Contiguous pages were handed out at their own address, and ioremap windows stay until the next boot. */
+/* False for contiguous pages (handed out at their own address) and ioremap windows (they stay until the next boot). */
+bool is_vmalloc_addr(const void *addr)
+{
+	return window_of(addr) != NULL;
+}
+
+struct page *vmalloc_to_page(const void *addr)
+{
+	struct vmap_window *w = window_of(addr);
+
+	return w ? pfn_to_page(PHYS_PFN(w->frames[((unsigned long)addr - w->addr) >> PAGE_SHIFT])) : NULL;
+}
+
 void vunmap(const void *addr)
 {
-	if (addr && !virt_to_page(addr))
-		k_vunmap((unsigned long)addr);
+	struct vmap_window *w = window_of(addr);
+
+	if (!w)
+		return;
+	k_vunmap(w->addr);
+	list_del(&w->link);
+	kvfree(w);
 }
 
 struct shrinker *shrinker_alloc(unsigned int flags, const char *fmt, ...)

@@ -109,7 +109,6 @@ static int check_mm(void)
 	fails += fault_flag_allow_retry_first(FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_TRIED);
 	fails += untagged_addr(0x1234UL) != 0x1234UL;
 	fails += pfn_valid(0) || !pfn_valid(1) || page_is_ram(0) || !page_is_ram(1);
-	fails += is_vmalloc_addr(&vma);
 	return fails;
 }
 
