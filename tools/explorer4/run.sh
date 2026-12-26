@@ -129,7 +129,7 @@ warteneu explorer: ctxbg || 60
 warte 2
 foto 20-folder-menu
 klickauf emenue7
-warteauf explorer: viewsize 2 rh=54 || 60
+warteauf explorer: viewsize 2 || 60
 warte 3
 foto 21-large
 DREH
@@ -239,7 +239,8 @@ PY
 
 echo "== 7. W-G2: folder menu, view sizes, Type/Size columns =="
 hat "$S" 'explorer: ctxbg n=8' "right click on the empty part opens the 8-line folder menu"
-hat "$S" 'explorer: viewsize 2 rh=54' "its Large icons line sets the row height 54"
+sed -n '/explorer: viewsize 2/,$p' "$S" > "$OUT/large.txt"
+hat "$OUT/large.txt" 'explorer: rows .*zh=54' "its Large icons line sets the row height 54"
 python3 - "$S" <<'PY' && ok "the list reports 4 columns (Name, Date, Type, Size) in increasing x" || bad "columns: fewer than 4 or not increasing"
 import re, sys
 t = open(sys.argv[1], encoding="latin1").read()

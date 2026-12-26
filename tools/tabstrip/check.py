@@ -74,14 +74,21 @@ if mm and int(mm.group(1)) >= 60:
 for tid in (50, 51):
     if tid in rects:
         x, y, w, h = rects[tid]
-        mid2 = 2 * y + h
-        want2 = strip_h
-        ok(abs(mid2 - want2) <= 2, "3 tab %d: centre %.1f, strip centre %.1f (strip %d points, tab y=%d h=%d)" % (tid - 50, mid2 / 2, want2 / 2, strip_h, y, h))
+        ok(y + h == strip_h and y >= 4, "3 tab %d stands on the lower edge of the strip, with air above (strip %d points, tab y=%d h=%d)" % (tid - 50, strip_h, y, h))
         ok(y + h <= strip_h and y >= 0, "3 tab %d lies inside the strip (0..%d)" % (tid - 50, strip_h))
     else:
         ok(False, "3 tab %d: no rect reported" % (tid - 50))
 if 60 in rects and 51 in rects:
     ok(rects[60][0] >= rects[51][0] + rects[51][2], "3 the drag region (x=%d) starts right of the last tab (ends %d)" % (rects[60][0], rects[51][0] + rects[51][2]))
+
+# largest change of a colour channel between two neighbouring pixels
+def step(line):
+    return max((abs(a - b) for p, q in zip(line, line[1:]) for a, b in zip(p, q)), default=0)
+
+
+SEAM = 8
+GLYPH = 40
+
 
 def g(k):
     return ds[k][1] if k < len(ds) and ds[k][1] else None
@@ -137,25 +144,18 @@ else:
         if 60 in rects:
             rx, ry, rw, rh = rects[60]
             cxp, cyp = x0 + (rx + rw // 2) * sc, y0 + (ry + rh // 2) * sc
-            col = im.getpixel((cxp, cyp))
-            top = im.getpixel((cxp, y0 + 1 * sc))
-            ok(col == top, "7 the strip colour %s reaches up to the top of the title bar (%s at its first row)" % (col, top))
-            frame = im.getpixel((cxp, w0["y"]))
-            ok(frame != col or True, "7 frame row above the strip: %s" % (frame,))
+            # glass shows the soft wallpaper below it: no flat colour, but no seam either
+            up = step([im.getpixel((cxp, yy)) for yy in range(y0 + 1 * sc, cyp + 1)])
+            ok(up <= SEAM, "7 the strip reaches up to the top of the title bar without a seam (largest step %d)" % up)
             diff = 0
             bx = w0["x"] + ow - fr - 3 * capw
             for yy in range(y0, y0 + bar):
                 for xx in range(bx, bx + 3 * capw):
-                    if im.getpixel((xx, yy)) != col:
+                    if max(abs(a - b) for a, b in zip(im.getpixel((xx, yy)), im.getpixel((bx + 2, yy)))) > GLYPH:
                         diff += 1
-            ok(diff >= 30, "7 the caption buttons are painted over the strip (%d pixels differ from the strip colour in their boxes)" % diff)
-            same = 0
-            tot = 0
-            for xx in range(x0 + (rx + 4) * sc, x0 + (rx + rw - 4) * sc, 7):
-                tot += 1
-                if im.getpixel((xx, cyp)) == col:
-                    same += 1
-            ok(tot > 0 and same == tot, "7 the empty part of the strip is one flat colour (%d of %d samples)" % (same, tot))
+            ok(diff >= 30, "7 the caption buttons are painted over the strip (%d pixels stand out from the glass in their boxes)" % diff)
+            along = step([im.getpixel((xx, cyp)) for xx in range(x0 + (rx + 4) * sc, x0 + (rx + rw - 4) * sc)])
+            ok(along <= SEAM, "7 the empty part of the strip has no edge in it (largest step %d)" % along)
 
 if belege:
     os.makedirs(belege, exist_ok=True)

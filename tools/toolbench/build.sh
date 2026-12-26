@@ -212,7 +212,7 @@ if [ -n "$second" ]; then
     SECOND=(-drive "file=$OUT/second.img,format=raw,if=ide,index=1")
 fi
 TZ=$GUEST_ZONE timeout "$last" qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 \
-    -smp "$smp" -append "$APPEND" \
+    -smp "$smp" -append "$GUEST_TZ $APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \
     -drive "file=$OUT/disk.img,format=raw,if=ide,index=0" "${SECOND[@]}" \

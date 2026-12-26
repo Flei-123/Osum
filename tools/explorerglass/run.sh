@@ -69,10 +69,10 @@ warte 3
 foto folder
 DREH
 
-# machine <name> <script> <eh6 words...>: one boot with the files of the design
+# machine <name> <script> <eh6 words...>: one boot with the files of the design (KVM: emulated, a picture lags seconds behind the pointer)
 machine() {
     local name=$1 script=$2; shift 2
-    EH_SPECS="$OUT/data/specs" EH_INODES=4096 bash tools/design/eh6.sh "$OUT/$name" res=1920x1080 lang=de halt=400 tafel=nein \
+    EH_SPECS="$OUT/data/specs" EH_INODES=4096 bash tools/design/eh6.sh "$OUT/$name" accel=kvm res=1920x1080 lang=de halt=400 tafel=nein \
         progs="desktop taskbar explorer launcher sh" xfile=/etc/wallpaper=assets/wallpapers/lake.jpg drehbuch="$script" "$@" > "$OUT/$name.log" 2>&1
     [ -s "$OUT/$name/serial.txt" ] || { echo "FAILED: no serial output"; tail -20 "$OUT/$name.log"; exit 1; }
 }

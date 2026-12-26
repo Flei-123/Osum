@@ -99,6 +99,8 @@ done
 echo "== 0. one clock for the test machines (tools/lib/guestclock.sh) =="
 fixed=$(grep -rlE 'tz=120|offset=120' tools --include='*.sh' --include='*.py' | grep -v '^tools/time/' | grep -v '^tools/lib/guestclock.sh$')
 [ -z "$fixed" ] && ok "no test machine with a fixed summer offset" || bad "fixed summer offset in: $fixed"
+unzoned=$(grep -rl 'GUEST_RTC\[@\]' tools --include='*.sh' | grep -v '^tools/lib/guestclock.sh$' | xargs grep -L 'GUEST_TZ')
+[ -z "$unzoned" ] && ok "a test machine with a local hardware clock names its zone on the boot line" || bad "local hardware clock without GUEST_TZ in: $unzoned"
 
 echo "== 1. the build: kernel, /bin/sntp, an image that carries it =="
 # =====================================================================

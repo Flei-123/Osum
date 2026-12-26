@@ -39,7 +39,7 @@ warte 3
 taste ret
 warte 12
 warte 1
-tippe explorer &
+tippe explorer /data &
 taste ret
 warteauf explorer: ready || 90
 warte 6

@@ -359,7 +359,7 @@ if [ -n "$zweite" ]; then
     ZWEITE=(-drive "file=$OUT/zweite.img,format=raw,if=ide,index=1")
 fi
 ( cd "$BUILDD" && exec env TZ=$GUEST_ZONE timeout ${AUDIT_TIMEOUT:-600} qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel k0.mb -m ${AUDIT_MEM:-512} ${AUDIT_SMP:+-smp $AUDIT_SMP} \
-    -append "gfx fbres=${XRES}x${YRES} osum wm desk wmhold wighalt=$halt $NOKBD nosched $PROCFLAG $FSFLAG lang=$lang $SKAL $extra" \
+    -append "$GUEST_TZ gfx fbres=${XRES}x${YRES} osum wm desk wmhold wighalt=$halt $NOKBD nosched $PROCFLAG $FSFLAG lang=$lang $SKAL $extra" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot \
     "${GPUDEV[@]}" \
     -monitor "unix:$SOCK,server,nowait" \
