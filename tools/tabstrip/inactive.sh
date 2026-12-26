@@ -17,8 +17,9 @@ for scale in 1 2; do
 done
 echo "== counter-proof: explorer built without the plus glyph =="
 cp -a kernel/user "$TMPD/mut"
-sed -i '/^\.add {/s/ }$/ display: none; }/' "$TMPD/mut/fuiscene/page/glass.fss"
-if cmp -s kernel/user/fuiscene/page/glass.fss "$TMPD/mut/fuiscene/page/glass.fss"; then echo "  FAIL  the mutation did not apply"; exit 1; fi
+PLUS=explorer/page/expheader.fi
+sed -i '/pageel.svg(add, /d' "$TMPD/mut/$PLUS"
+if cmp -s "kernel/user/$PLUS" "$TMPD/mut/$PLUS"; then echo "  FAIL  the mutation did not apply"; exit 1; fi
 . tools/lib/firnenv.sh
 "$FIRNC" -c "$TMPD/mut/explorer.fi" -o "$TMPD/explorer.o" > "$TMPD/mut.log" 2>&1 || { tail -20 "$TMPD/mut.log"; exit 1; }
 CRT=""

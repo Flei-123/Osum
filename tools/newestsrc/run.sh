@@ -20,6 +20,8 @@ old_rule() { ( cd "$T" && ls -t kernel/user/*.fi 2>/dev/null | head -1 ); }
 [ "$(newest)" = "lib/deep/er/lib.fi" ] && ok "newest source found in a deep lib folder" || bad "deep lib folder missed: $(newest)"
 touch -d '2020-02-01' "$T/kernel/user/sub/inner.fi"
 [ "$(newest)" = "kernel/user/sub/inner.fi" ] && ok "newest source found in a kernel/user subfolder" || bad "subfolder missed: $(newest)"
+touch -d '2020-03-01' "$T/kernel/user/sub/look.fss"
+[ "$(newest)" = "kernel/user/sub/look.fss" ] && ok "a changed style sheet counts as source, programs carry it inside" || bad "style sheet missed: $(newest)"
 [ "$(old_rule)" = "kernel/user/top.fi" ] && ok "counter-probe: the old top-level rule misses the subfolder" || bad "counter-probe: old rule saw $(old_rule)"
 
 stale=0
