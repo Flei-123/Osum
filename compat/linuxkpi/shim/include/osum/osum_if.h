@@ -104,6 +104,7 @@ unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, 
 #define OSUM_DRMF_UNMAP 7ULL   /* file = the cookie of an OSUM_DRM_MAP_PAGES answer */
 #define OSUM_DRMF_SEEK 8ULL    /* a = offset, b = whence; returns the position */
 #define OSUM_DRMF_LOAD 9ULL    /* no file; a = struct osum_gpu_load */
+#define OSUM_DRMF_TICK 10ULL   /* no file; only runs what is due: timers, work, polled interrupts */
 
 /* What the engines did since the driver started. Classes: render, copy, video, video enhance (enum drm_i915_gem_engine_class). */
 #define OSUM_GPU_CLASSES 4

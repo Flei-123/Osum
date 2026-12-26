@@ -17,6 +17,7 @@ import gfx.drm.gpucore.gcbridge
 import gfx.drm.modfile.modksym
 import gfx.drm.modfile.modbackend
 import gfx.drm.modfile.modio
+import gfx.drm.modfile.modtick
 import net.lkwifi
 import bus.drvloose
 import bus.drvguard
@@ -925,12 +926,20 @@ fn provider_of(p: u64) -> u64 {
     return k
 }
 
+// Every unload goes through here: the exit code of a render driver must not meet a tick of modtick.
+fn unload_module(state: u64, k: u64) -> bool {
+    modtick.pause(state)
+    let gone: bool = module.entladen(state, k)
+    modtick.resume(state)
+    return gone
+}
+
 fn drop_provider(state: u64, p: u64) -> bool {
     let k: u64 = mf(p, M_REQK)
     if k == NO_LOAD {
         return true
     }
-    if !module.entladen(state, k) {
+    if !unload_module(state, k) {
         return false
     }
     mset(p, M_REQK, NO_LOAD)
@@ -1001,6 +1010,7 @@ fn bind_run(state: u64, p: u64, idx: u64) -> bool {
                 modbackend.set_loading(p + 1)
                 rc = module.load(state, (&path_buf[0]) as u64, slot, provider_of(p))
                 modbackend.set_loading(0)
+                modtick.start(state)
                 if rc == module.R_OK {
                     mset(p, M_LOADK, module.last_placed(state))
                     if late == 1 && slot < modidx.MAX_SLOT {
@@ -1421,7 +1431,7 @@ fn unload_pkg_locked(state: u64, name: u64) -> u64 {
         module.unref(state, k)
         n = n - 1
     }
-    if !module.entladen(state, k) {
+    if !unload_module(state, k) {
         held_refs = module.refs_of(state, k)
         n = own
         while n > 0 {
@@ -1450,7 +1460,7 @@ fn unload_test(state: u64) {
             serial.put(32 as u8)
             serial.puts(pkg_name(p))
             let _released: bool = lkwifi.release_owner(rec_at(p))
-            if module.entladen(state, k) {
+            if unload_module(state, k) {
                 serial.puts((&s_gone[0]) as u64)
                 serial.nl()
                 mset(p, M_LOADK, NO_LOAD)
@@ -1468,7 +1478,7 @@ fn unload_test(state: u64) {
                 serial.puts((&s_pre[0]) as u64)
                 serial.put(32 as u8)
                 serial.puts(pkg_name(p))
-                if module.entladen(state, k) {
+                if unload_module(state, k) {
                     serial.puts((&s_ok[0]) as u64)
                     mset(p, M_LOADK, NO_LOAD)
                     mset(p, M_BOUND, 0)

@@ -91,6 +91,7 @@ has new "==END==" && ok "script ran to the end" || bad "script did not finish"
 has new "EXCEPTION" && bad "kernel exception" || ok "no kernel exception"
 has new "lkpi: /dev/dri served by fakegc" && ok "driver serves /dev/dri" || bad "driver did not take /dev/dri"
 has new "lkpi: WARNING" && bad "the Linux core warned: $(grep -a 'lkpi: WARNING' "$D/new.klar" | head -1)" || ok "no warning of the Linux core"
+section new KLOG TEST | grep -qa "fakegc: work ran without a caller" && ok "work of an unused driver runs (kernel tick)" || bad "work of an unused driver never ran"
 for t in $SUITE; do
     passes new "$t" && ok "$t" || bad "$t: $(verdict new "$t")"
 done

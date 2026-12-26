@@ -258,9 +258,23 @@ static int uapi_fence(struct drm_device *dev, void *data, struct drm_file *file)
 	return fence ? 0 : -ENOMEM;
 }
 
+/* Work that falls due while no process uses the driver: only the kernel's tick can run it. */
+static void quiet_work_ran(struct work_struct *work)
+{
+	(void)work;
+	pr_info("fakegc: work ran without a caller\n");
+}
+static DECLARE_DELAYED_WORK(quiet_work, quiet_work_ran);
+
+void fakegc_uapi_start(void)
+{
+	schedule_delayed_work(&quiet_work, msecs_to_jiffies(FAKEGC_QUIET_WORK_MS));
+}
+
 /* Before the device goes: nothing may run into it later. */
 void fakegc_uapi_stop(void)
 {
+	cancel_delayed_work_sync(&quiet_work);
 	cancel_delayed_work_sync(&event_work);
 	cancel_delayed_work_sync(&fence_work);
 	send_late_event(NULL);

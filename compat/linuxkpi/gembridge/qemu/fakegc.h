@@ -26,6 +26,9 @@ void fakegc_engine_unregister(void);
 #ifdef FAKEGC_UAPI
 extern const struct drm_ioctl_desc fakegc_uapi_ioctls[];
 extern const unsigned int fakegc_uapi_ioctl_count;
+/* Longer than the driver's init code runs, shorter than the guest script waits. */
+#define FAKEGC_QUIET_WORK_MS 1500
+void fakegc_uapi_start(void);
 void fakegc_uapi_stop(void);
 struct osum_gpu_load;
 void fakegc_uapi_load(struct drm_device *dev, struct osum_gpu_load *load);

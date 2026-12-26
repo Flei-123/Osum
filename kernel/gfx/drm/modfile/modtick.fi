@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The clock of a render driver module. The shim has no interrupt and no thread of its own: timers, work and completions run
+// only while the module is called. Without this task a finished job keeps the GPU awake until somebody calls again.
+profile kernel
+
+import sync.atomic
+import sync.fslock
+import sched.sched
+import sched.taskconst
+import gfx.drm.modfile.modbackend
+
+export { start, task_body, touch, pause, resume }
+
+// In scheduler ticks (10 ms). After a call the module is asked often, then less and less.
+const WAIT_BUSY: u64 = 1
+const WAIT_IDLE: u64 = 100
+
+static mut running: u64 = 0
+static mut paused: u64 = 0
+static mut wait: u64 = 1
+// Task slot + 1 while the task sleeps longer than WAIT_BUSY.
+static mut dozing: u64 = 0
+
+fn start(state: u64) {
+    if !modbackend.present() || atomic.cas((&running) as u64, 0, 1) != 0 {
+        return
+    }
+    let t: u64 = sched.create(state, taskconst.K_DRMTICK, 1, 0, 0)
+    if t == 0 {
+        atomic.store((&running) as u64, 0)
+        return
+    }
+    sched.start(state, t)
+}
+
+// Unloading: the exit code of the module does not hold the fs lock, so no tick may be inside or follow. Taking the lock
+// waits for a running one.
+fn pause(state: u64) {
+    let fl: u64 = fslock.enter(state)
+    paused = 1
+    fslock.leave(state, fl)
+}
+
+fn resume(state: u64) {
+    let fl: u64 = fslock.enter(state)
+    paused = 0
+    fslock.leave(state, fl)
+}
+
+// A process used the driver; the caller holds the fs lock. A wake that meets the task just before it sleeps is lost, the
+// tick then comes after WAIT_IDLE at the latest.
+fn touch(state: u64) {
+    wait = WAIT_BUSY
+    if dozing != 0 {
+        sched.wake_sleeper(state, dozing - 1)
+        dozing = 0
+    }
+}
+
+// A driver registers from its init code, which does not hold the lock either: no tick before the load is over.
+fn step(state: u64, index: u64) -> u64 {
+    let fl: u64 = fslock.enter(state)
+    dozing = 0
+    let ticks: u64 = wait
+    if paused == 0 && !modbackend.loading() {
+        let _r: u64 = modbackend.call(modbackend.OP_TICK, 0, 0, 0, 0)
+        wait = wait * 2
+        if wait > WAIT_IDLE {
+            wait = WAIT_IDLE
+        }
+    }
+    if ticks > WAIT_BUSY {
+        dozing = index + 1
+    }
+    fslock.leave(state, fl)
+    return ticks
+}
+
+fn task_body(state: u64, index: u64) {
+    var go: bool = true
+    while go {
+        while modbackend.present() {
+            sched.sleep_ticks(state, step(state, index))
+        }
+        dozing = 0
+        atomic.store((&running) as u64, 0)
+        // A driver that registered in between found the task still marked as running.
+        go = modbackend.present() && atomic.cas((&running) as u64, 0, 1) == 0
+    }
+}

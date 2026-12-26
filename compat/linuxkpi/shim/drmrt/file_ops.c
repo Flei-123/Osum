@@ -164,7 +164,7 @@ static long file_mmap(struct file *file, u64 offset, u64 bytes, struct osum_drm_
 	return map_pages(file, offset, bytes, out);
 }
 
-/* The module's timers, work and polled interrupt only run while it is called. */
+/* The module's timers, work and polled interrupt only run while it is called (at the latest by OSUM_DRMF_TICK). */
 static void pump(void)
 {
 	lkpi_irq_poll();
@@ -209,6 +209,8 @@ static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 		return 0;
 	case OSUM_DRMF_LOAD:
 		return report_load((struct osum_gpu_load *)a);
+	case OSUM_DRMF_TICK:
+		return 0; /* pump() did it */
 	default:
 		return -EINVAL;
 	}
