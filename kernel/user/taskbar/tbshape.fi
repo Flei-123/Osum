@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The shape of the bar: floating islands, one slim dock, or gone. It follows the maximised windows of this output
+// and the key "maximized" (tbmaxkey); the switch "autohide" wins over it. The window server is told both reserves
+// up front (the strut), so a maximised window never moves when the bar changes shape.
+
+import fui.tokens
+import fuiapp.hostwinp
+import libc.clockapi
+import taskbar.tbbase
+import taskbar.tbmaxkey
+import taskbar.tbmotion
+
+export { set_mode, mode, scan_begin, scan, scan_end, hides, over_window, max_reserve, dock_share, mix, morphing,
+    morph_step, FULL_PM }
+
+const FULL_PM: u64 = 1000
+
+static mut cf_mode: u64 = 0
+static mut scanning: u64 = 0
+static mut maximised: u64 = 0
+
+// The melt into the dock in permille, and the motion that is changing it.
+static mut share: u64 = 0
+static mut goal: u64 = 0
+static mut from: u64 = 0
+static mut since: u64 = 0
+
+fn set_mode(m: u64) {
+    cf_mode = m
+}
+
+fn mode() -> u64 {
+    return cf_mode
+}
+
+fn scan_begin() {
+    scanning = 0
+}
+
+// One record of the window list. Hidden covers minimised windows and those of another desktop.
+fn scan(rec: u64) {
+    let layer: u64 = __mmio_read64((rec + hostwinp.WL_LAYER) as *mut u64)
+    let flags: u64 = __mmio_read64((rec + hostwinp.WL_FLAGS) as *mut u64)
+    if (layer != hostwinp.L_NORMAL && layer != hostwinp.L_FULL) || (flags & hostwinp.F_HIDDEN) != 0
+        || (flags & hostwinp.F_MAXIMIZED) == 0 {
+        return
+    }
+    let cx: u64 = __mmio_read64((rec + hostwinp.WL_X) as *mut u64)
+        + __mmio_read64((rec + hostwinp.WL_W) as *mut u64) / 2
+    let cy: u64 = __mmio_read64((rec + hostwinp.WL_Y) as *mut u64)
+        + __mmio_read64((rec + hostwinp.WL_H) as *mut u64) / 2
+    if cx >= tbbase.hx && cx < tbbase.hx + tbbase.sw && cy >= tbbase.hy && cy < tbbase.hy + tbbase.sh {
+        scanning = 1
+    }
+}
+
+fn scan_end() {
+    maximised = scanning
+}
+
+// The bar is out for a maximised window that has the whole screen.
+fn over_window() -> bool {
+    return tbbase.cf_autohide == 0 && maximised != 0 && cf_mode == tbmaxkey.HIDE
+}
+
+// Gone until the pointer reaches its edge.
+fn hides() -> bool {
+    return tbbase.cf_autohide != 0 || over_window()
+}
+
+// What maximised windows leave free, for a bar that leaves `reserve` free under every other window.
+fn max_reserve(reserve: u64) -> u64 {
+    if tbbase.cf_autohide != 0 || cf_mode == tbmaxkey.FLOAT {
+        return reserve
+    }
+    if cf_mode == tbmaxkey.HIDE {
+        return 0
+    }
+    return tbbase.thick
+}
+
+fn dock_share() -> u64 {
+    return share
+}
+
+// The value between the floating and the docked shape at this moment.
+fn mix(floating: u64, docked: u64) -> u64 {
+    return tbmotion.lerp(floating, docked, share)
+}
+
+fn target() -> u64 {
+    if tbbase.cf_autohide == 0 && maximised != 0 && cf_mode == tbmaxkey.DOCK {
+        return FULL_PM
+    }
+    return 0
+}
+
+fn morphing() -> bool {
+    return share != target()
+}
+
+// Moves the melt one frame on; true when the bar has to be laid out and painted again.
+fn morph_step() -> bool {
+    let now: u64 = clockapi.ticks()
+    if target() != goal {
+        goal = target()
+        from = share
+        since = now
+    }
+    if share == goal {
+        return false
+    }
+    if !tbmotion.motion_on() {
+        share = goal
+        return true
+    }
+    let length: u64 = tbmotion.ticks_for(tokens.dur(tokens.D_NORMAL))
+    var done: u64 = FULL_PM
+    if now < since + length {
+        done = (now - since) * FULL_PM / length
+    }
+    share = tbmotion.lerp(from, goal, tokens.ease_out(done))
+    return true
+}

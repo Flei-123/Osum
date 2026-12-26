@@ -7,9 +7,12 @@ profile app
 
 import corner
 import fui.comp
+import fuiapp.hostwinp
 import std.rt
+import taskbar.tbbase
 import taskbar.tbisland
 import taskbar.tblook
+import taskbar.tbshape
 import uikit.uiscale
 
 export { compose }
@@ -25,6 +28,7 @@ struct Island {
     w: u64,
     h: u64,
     r: u64,
+    flush: bool, // docked: flush with the screen edge, so only the side facing the desktop has a hairline
 }
 
 fn premul(rgb: u64, a: u64) -> u64 {
@@ -97,6 +101,20 @@ fn cover(x: u64, y: u64, s: &Island, inset: u64) -> u64 {
     return corner.corner_cov(r - 1 - ex, r - 1 - ey, r)
 }
 
+// The hairline row or column of a docked bar that faces away from its screen edge.
+fn faces_desktop(x: u64, y: u64, s: &Island, line: u64) -> bool {
+    if tbbase.cf_edge == hostwinp.WE_BOTTOM {
+        return y < line
+    }
+    if tbbase.cf_edge == hostwinp.WE_TOP {
+        return y + line >= s.h
+    }
+    if tbbase.cf_edge == hostwinp.WE_LEFT {
+        return x + line >= s.w
+    }
+    return x < line
+}
+
 // Corners, hairline and top light of one island pixel.
 fn edge(p: u64, x: u64, y: u64, s: &Island, line: u64, l: &tblook.Look) -> u64 {
     let outer: u64 = cover(x, y, s, 0)
@@ -105,7 +123,7 @@ fn edge(p: u64, x: u64, y: u64, s: &Island, line: u64, l: &tblook.Look) -> u64 {
     }
     let inner: u64 = cover(x, y, s, line)
     var out: u64 = p
-    if inner < FULL && l.rim_a != 0 {
+    if inner < FULL && l.rim_a != 0 && (!s.flush || faces_desktop(x, y, s, line)) {
         out = over(out, premul(l.rim, l.rim_a * (FULL - inner) / FULL))
     }
     if y >= line && y < 2 * line && inner != 0 && l.gloss_a != 0 {
@@ -158,7 +176,7 @@ fn compose(dst: u64, src: u64, stride: u64, rows: u64) {
     while k < tbisland.ISLANDS {
         let s: Island = Island {
             x: tbisland.island_x(k), y: tbisland.island_y(k), w: tbisland.island_w(k), h: tbisland.island_h(k),
-            r: tbisland.radius(),
+            r: tbisland.radius(), flush: tbshape.dock_share() == tbshape.FULL_PM,
         }
         if s.w != 0 {
             island(dst, src, stride, rows, &s, line, &l)
@@ -166,7 +184,8 @@ fn compose(dst: u64, src: u64, stride: u64, rows: u64) {
         }
         k = k + 1
     }
-    if shown == 0 {
+    // Under a maximised window that has the whole screen the sliver stays clear: the bar is gone.
+    if shown == 0 && !tbshape.over_window() {
         sliver(dst, src, stride * rows, &l)
     }
 }

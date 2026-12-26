@@ -3,19 +3,21 @@ profile app
 
 // The taskbar floats as two glass islands: the app dock and the status island. The window is a band along the
 // screen edge (margin to the edge + island + headroom); the window server paints, blurs and takes clicks only in
-// the islands (window panes, see ui.wm.wmpanes). Items are laid out in the content box of the islands.
+// the islands (window panes, see ui.wm.wmpanes). Items are laid out in the content box of the islands. Docked
+// under a maximised window (tbshape) the same window shows one strip flush with the edge instead.
 
 import fuiapp.hostwin
 import fuiapp.hostwinp
 import taskbar.tbbase
 import taskbar.tblook
 import taskbar.tbmetrics
+import taskbar.tbshape
 import uikit.uiscale
 import uitheme
 import ulib
 
-export { anchor_top, anchor_height,
-    pad, margin, head, radius, height, band, content_off, inset, between, centred,
+export { anchor_top, anchor_height, shown_y, shown_h,
+    pad, margin, radius, height, band, content_off, inset, between, centred,
     publish, contains, ISLANDS, island_x, island_y, island_w, island_h,
 }
 
@@ -57,34 +59,44 @@ fn short_screen() -> bool {
     return tbbase.sh < uiscale.sp(SHORT_SCREEN_PT)
 }
 
-fn pad() -> u64 {
+// The floating measures. The window keeps them in every shape: docking only melts what is inside it.
+fn float_pad() -> u64 {
     if short_screen() {
         return uitheme.space(1)
     }
     return uitheme.metric(uitheme.M_DOCK_PAD)
 }
 
-fn margin() -> u64 {
+fn float_margin() -> u64 {
     if short_screen() {
         return uitheme.space(1)
     }
     return uitheme.metric(uitheme.M_DOCK_GAP)
 }
 
-// Room above the islands for their shadow; popups open beyond it.
-fn head() -> u64 {
+// Room above the floating islands for their shadow; popups open beyond it.
+fn float_head() -> u64 {
     if short_screen() {
         return 0
     }
     return uitheme.space(1)
 }
 
-// Square themes keep square islands.
+// Padding of an island across the bar and its distance to the screen edge: both are gone in the dock.
+fn pad() -> u64 {
+    return tbshape.mix(float_pad(), 0)
+}
+
+fn margin() -> u64 {
+    return tbshape.mix(float_margin(), 0)
+}
+
+// Square themes keep square islands; the dock is square in every theme.
 fn radius() -> u64 {
     if uitheme.metric(uitheme.M_RADIUS_WINDOW) == 0 {
         return 0
     }
-    return uitheme.metric(uitheme.M_DOCK_RADIUS)
+    return tbshape.mix(uitheme.metric(uitheme.M_DOCK_RADIUS), 0)
 }
 
 // Cross size of an island around items of the configured taskbar thickness.
@@ -92,15 +104,15 @@ fn height(thickness: u64) -> u64 {
     return thickness + 2 * pad()
 }
 
-// Cross size of the whole window, which is also what maximised windows leave free.
+// Cross size of the whole window, which is also what windows leave free while the bar floats.
 fn band(thickness: u64) -> u64 {
-    return margin() + height(thickness) + head()
+    return float_margin() + thickness + 2 * float_pad() + float_head()
 }
 
 // Where the island starts across the window: the margin is on the side of the screen edge.
 fn island_off() -> u64 {
     if tbbase.cf_edge == hostwinp.WE_BOTTOM || tbbase.cf_edge == hostwinp.WE_RIGHT {
-        return head()
+        return band(tbbase.thick) - margin() - height(tbbase.thick)
     }
     return margin()
 }
@@ -111,12 +123,12 @@ fn content_off() -> u64 {
 
 // Distance of the first and last item from the ends of the bar.
 fn inset() -> u64 {
-    return margin() + pad()
+    return float_margin() + float_pad()
 }
 
 // Item distance that keeps the two islands apart by a visible gap.
 fn between() -> u64 {
-    return 2 * pad() + uitheme.space(1)
+    return 2 * float_pad() + uitheme.space(1)
 }
 
 // Start of a block of `size` centred on `total`, kept inside [inset, limit).
@@ -209,6 +221,54 @@ fn island_around(k: u64, box: &Box) {
     isl_y1[(k) as usize] = off + across
 }
 
+// The extent of an island along the bar.
+fn start_of(k: u64) -> u64 {
+    if tbbase.vertical != 0 {
+        return isl_y0[(k) as usize]
+    }
+    return isl_x0[(k) as usize]
+}
+
+fn end_of(k: u64) -> u64 {
+    if tbbase.vertical != 0 {
+        return isl_y1[(k) as usize]
+    }
+    return isl_x1[(k) as usize]
+}
+
+fn stretch(k: u64, a: u64, b: u64) {
+    if tbbase.vertical != 0 {
+        isl_y0[(k) as usize] = a
+        isl_y1[(k) as usize] = b
+        return
+    }
+    isl_x0[(k) as usize] = a
+    isl_x1[(k) as usize] = b
+}
+
+// Melting into the dock: the app island grows to the near end, the status island to the far one, and docked
+// they are one strip over the whole edge.
+fn melt() {
+    if tbshape.dock_share() == 0 || isl_x1[(DOCK) as usize] == 0 {
+        return
+    }
+    var length: u64 = tbbase.win_w
+    if tbbase.vertical != 0 {
+        length = tbbase.win_h
+    }
+    var meet: u64 = length
+    let status: bool = isl_x1[(STATUS) as usize] != 0
+    if status {
+        meet = start_of(STATUS)
+        stretch(STATUS, meet, tbshape.mix(end_of(STATUS), length))
+    }
+    stretch(DOCK, tbshape.mix(start_of(DOCK), 0), tbshape.mix(end_of(DOCK), meet))
+    if tbshape.dock_share() == tbshape.FULL_PM {
+        stretch(DOCK, 0, length)
+        isl_x1[(STATUS) as usize] = 0
+    }
+}
+
 fn minus(a: u64, b: u64) -> u64 {
     if a < b {
         return 0
@@ -282,6 +342,7 @@ fn publish() {
     }
     island_around(DOCK, &dock)
     island_around(STATUS, &status)
+    melt()
     // Panes belong to a glass window, so the look goes out first.
     tblook.refresh()
     tblook.send(tbbase.w_h)
@@ -311,18 +372,34 @@ fn contains(x: u64, y: u64) -> bool {
     return false
 }
 
-// Flyouts of a horizontal bar hang from the whole window band, not from the button inside an island:
-// that clears the islands and lines them up with the menus, tooltips and previews.
+// Screen row and height of what the bar shows: the window band while it floats, the strip once docked. A side
+// bar spans the whole height either way.
+fn shown_y() -> u64 {
+    if tbbase.vertical != 0 || tbbase.cf_edge == hostwinp.WE_TOP {
+        return tbbase.bar_y
+    }
+    return tbbase.bar_y + tbshape.mix(0, tbbase.bar_h - tbbase.thick)
+}
+
+fn shown_h() -> u64 {
+    if tbbase.vertical != 0 {
+        return tbbase.bar_h
+    }
+    return tbshape.mix(tbbase.bar_h, tbbase.thick)
+}
+
+// Flyouts of a horizontal bar hang from the whole bar, not from the button inside it: that clears the islands
+// and lines them up with the menus, tooltips and previews.
 fn anchor_top(y: u64) -> u64 {
     if tbbase.vertical != 0 {
         return tbbase.bar_y + y
     }
-    return tbbase.bar_y
+    return shown_y()
 }
 
 fn anchor_height(h: u64) -> u64 {
     if tbbase.vertical != 0 {
         return h
     }
-    return tbbase.bar_h
+    return shown_h()
 }
