@@ -15,7 +15,7 @@ export DESIGNBUILD="${DESIGNBUILD:-$OUT-build}"
 DREH="$OUT-drehbuch.txt"
 {
   echo "warte 12"
-  echo "klick 24,780"; echo "warte 3"
+  echo "klick 45,749"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   python3 -I tools/settingsnav/steps.py 15; echo "warte 3"
   echo "foto mouse-0"

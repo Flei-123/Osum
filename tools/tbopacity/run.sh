@@ -25,19 +25,23 @@ GLASS_MARGIN=${GLASS_MARGIN:-8}
 PROGS="desktop taskbar settings launcher explorer sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 
 cat > "$TMPD/dreh.txt" <<EOT
-warteauf 'taskbar: steht|taskbar: geom' || 120
+warteauf 'taskbar: island 0' || 120
 warte 8
 foto bar
 EOT
 
+# A neutral grey wallpaper: the bar's glass has its own dark colour, which a dark wallpaper would hide.
+python3 -I -c 'import sys; from PIL import Image; Image.new("RGB", (1280, 800), (150, 150, 150)).save(sys.argv[1])' "$TMPD/grey.png"
+
 boot() { # <name> <theme lines, ;-separated>
     mkdir -p "$TMPD/$1"
     DESIGNBUILD="${TBOPACITY_BUILD:-$TMPD/build}" bash tools/design/eh6.sh "$TMPD/$1/o" res=1280x800 accel=kvm tafel=nein \
-        pins=terminal,explorer progs="$PROGS" themeextra="$2" drehbuch="$TMPD/dreh.txt" > "$TMPD/$1/o.log" 2>&1
+        pins=terminal,explorer progs="$PROGS" themeextra="$2" xfile="/etc/wallpaper=$TMPD/grey.png" drehbuch="$TMPD/dreh.txt" > "$TMPD/$1/o.log" 2>&1
 }
 dist() { # <name> -> distance or "none"
     local s="$TMPD/$1/o/serial.txt" g
-    g=$(grep -a -m1 'taskbar: geom edge=[0-9]* x=' "$s" | grep -a -o ' x=[0-9]* y=[0-9]* w=[0-9]* h=[0-9]*' | tr -dc '0-9 ')
+    # r2179: the bar window is a transparent band; what has a surface is the app island inside it.
+    g=$(grep -a 'taskbar: island 0 ' "$s" | tail -1 | grep -a -o ' x=[0-9]* y=[0-9]* w=[0-9]* h=[0-9]*' | tr -dc '0-9 ')
     [ -s "$TMPD/$1/o/bar.ppm" ] && [ -n "$g" ] || { echo none; return; }
     python3 -I tools/tbopacity/measure.py "$TMPD/$1/o/bar.ppm" $g
 }
@@ -51,7 +55,7 @@ wait
 d100=$(dist clear100); d50=$(dist clear50); d0=$(dist clear0); dg=$(dist glass0)
 echo "distances: clear100=$d100 clear50=$d50 clear0=$d0 glass0=$dg"
 if [ "$d100" = none ] || [ "$d50" = none ] || [ "$d0" = none ] || [ "$dg" = none ]; then
-    bad "a boot gave no picture or no 'taskbar: geom' line"
+    bad "a boot gave no picture or no 'taskbar: island' line"
     echo; echo "TBOPACITY: $pass passed, $fail failed"; exit 1
 fi
 cmp_ge() { python3 -I -c "import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)" "$1" "$2"; }

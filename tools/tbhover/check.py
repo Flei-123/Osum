@@ -117,7 +117,8 @@ def edge(r):
 
 
 def bg_at(img, r):
-    return px(img, 40 * sc, r[1] + r[3] // 2)
+    # the bar's own surface is the island padding above the button; beside the islands lies the desktop
+    return px(img, r[0] + E, r[1] - 4 * sc)
 
 
 def plate(img, r):

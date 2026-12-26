@@ -10,8 +10,8 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=$(pwd)/tools/oddbar
 T=$(mktemp -d)
-cp kernel/user/taskbar/tbpaint.fi "$T/tbpaint.fi.orig"
-trap 'cp "$T/tbpaint.fi.orig" kernel/user/taskbar/tbpaint.fi; rm -rf "$T"' EXIT
+cp kernel/user/taskbar/tbbandpaint.fi "$T/tbbandpaint.fi.orig"
+trap 'cp "$T/tbbandpaint.fi.orig" kernel/user/taskbar/tbbandpaint.fi; rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 ok()  { echo "  OK    $*"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL  $*"; FAIL=$((FAIL+1)); }
@@ -41,10 +41,10 @@ read -r w h ink < <(shoot good "$good_img")
 [ "$((${w:-0} % 2))" = 1 ] && ok "first hint is odd wide (${w}x${h})" || bad "width '$w' is not odd"
 [ "${ink:-0}" -ge "$MIN_INK" ] && ok "bar centre has icon ink ($ink dark pixels >= $MIN_INK)" || bad "bar centre is empty ($ink dark pixels)"
 echo "== B. counter-proof: overlay compared against sp(width())"
-sed -i 's/fuiscene.canvas_w()/fuiscene.sp(fuiscene.width())/; s/fuiscene.canvas_h()/fuiscene.sp(fuiscene.height())/' kernel/user/taskbar/tbpaint.fi
-cmp -s "$T/tbpaint.fi.orig" kernel/user/taskbar/tbpaint.fi && bad "mutation did not apply"
+sed -i 's/fuiscene.canvas_w()/fuiscene.sp(fuiscene.width())/; s/fuiscene.canvas_h()/fuiscene.sp(fuiscene.height())/' kernel/user/taskbar/tbbandpaint.fi
+cmp -s "$T/tbbandpaint.fi.orig" kernel/user/taskbar/tbbandpaint.fi && bad "mutation did not apply"
 broken_img=$(build_image broken)
-cp "$T/tbpaint.fi.orig" kernel/user/taskbar/tbpaint.fi
+cp "$T/tbbandpaint.fi.orig" kernel/user/taskbar/tbbandpaint.fi
 [ -s "$broken_img" ] || { bad "no counter-proof image"; echo "ODDBAR: $PASS passed, $FAIL failed"; exit 1; }
 read -r w2 h2 ink2 < <(shoot broken "$broken_img")
 [ "${ink2:-9999}" -le "$MAX_INK_BROKEN" ] && ok "counter-proof is red: bar centre empty ($ink2 dark pixels <= $MAX_INK_BROKEN)" || bad "counter-proof not red ($ink2 dark pixels)"

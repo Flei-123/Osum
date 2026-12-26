@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Mean absolute colour distance between an empty strip of the task bar and the desktop strip right above it.
 
-usage: measure.py <shot.ppm> <bar_x> <bar_y> <bar_w> <bar_h>
+usage: measure.py <shot.ppm> <island_x> <island_y> <island_w> <island_h>
 The bar strip is 4..8 px below the bar's top edge (clear of the border line and of the centred icons), the desktop
 strip 10..6 px above it; both span the middle 40 % of the bar width, where no pin or tray field sits.
 A fully transparent bar gives about 0, an opaque one the full distance to the bar colour.

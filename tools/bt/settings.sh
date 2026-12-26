@@ -13,7 +13,7 @@ trap cleanup EXIT
 . tools/lib/firnenv.sh
 export DESIGNBUILD="$T/build"
 export AUDIT_TIMEOUT=${AUDIT_TIMEOUT:-600}
-SCRIPT_COMMON=$'warte 12\nklick 24,780\nwarte 3\nklickauf start_Settings\nwarte 12\nwarteauf settings: nav route=settings://personalization page=0 || 90\nklickauf srecttabd\nwarteauf settings: nav route=settings://network || 60\nwarte 2\nklickauf srecttab31\nwarteauf settings: nav route=settings://network/bluetooth || 60\nwarte 4\nfoto bt-page\n'
+SCRIPT_COMMON=$'warte 12\nklick 45,749\nwarte 3\nklickauf start_Settings\nwarte 12\nwarteauf settings: nav route=settings://personalization page=0 || 90\nklickauf srecttabd\nwarteauf settings: nav route=settings://network || 60\nwarte 2\nklickauf srecttab31\nwarteauf settings: nav route=settings://network/bluetooth || 60\nwarte 4\nfoto bt-page\n'
 printf '%s' "$SCRIPT_COMMON" > "$T/none.txt"
 printf '%s' "$SCRIPT_COMMON" > "$T/full.txt"
 cat >> "$T/full.txt" <<'EOF'

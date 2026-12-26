@@ -138,7 +138,9 @@ check(changed(a3, a4, (jx, jy, jx + jw, jy + jh)) > jw * jh // 3, "jump list is 
 check(changed(a3, a4, (x, y, max(jx - 2, x), y + h)) < 4000, "no preview card opens behind the open jump list")
 check(changed(a4, a5, (0, 0, 1280, 700)) > 2000, "the explorer window vanished after Minimise")
 a6, a7 = load("a6-empty"), load("a7-closed")
-check(changed(a6, a7, (640, 640, 900, 780)) > 500, "empty bar menu closed on Escape")
+empty = lines(r"taskbar: context empty x=")
+mx, my, mw, mh = (num(empty[-1], k) for k in ("x", "y", "w", "h")) if empty else (0, 0, 0, 0)
+check(changed(a6, a7, (mx, my, mx + mw, my + mh)) > 500, "empty bar menu closed on Escape")
 SLOT_ASPECT_TOLERANCE_PERCENT = 10
 BOX_MIN_W = 96
 BOX_MIN_H = 64

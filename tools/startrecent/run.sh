@@ -50,7 +50,7 @@ run_case() {
     local yres=${res#*x}
     local dir="$OUT/$name" dreh="$OUT/$name.txt"
     mkdir -p "$dir"
-    sed "s/^klick 24,780\$/klick 24,$((yres-20))/" "tools/startrecent/$script" > "$dreh"
+    sed "s/^klick 45,749\$/klick 24,$((yres-20))/" "tools/startrecent/$script" > "$dreh"
     DESIGNBUILD="$builddir" AUDIT_MKFS_EXTRA="/etc/startrecent.conf=$OUT/startrecent.conf@0644" \
         bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes uiscale="$scale" res="$res" halt=$HALT_SECONDS drehbuch="$dreh" > "$OUT/$name.audit.log" 2>&1
 }

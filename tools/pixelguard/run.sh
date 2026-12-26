@@ -68,7 +68,7 @@ done
 section "3. Settings switch debug.pixelguard: on, off, on (boot without the word)"
 cat > "$TMPD/switch.txt" <<'EOT'
 warte 12
-klick 24,780
+klick 45,749
 warte 3
 klickauf start_Settings
 warte 12

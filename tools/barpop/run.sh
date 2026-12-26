@@ -25,7 +25,7 @@ cat > "$TMPD/dreh.txt" <<'EOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
 foto 00-before
-fahre 1240,786
+fahre 1240,750
 warte 5
 foto 01-tip
 fahre 600,300
