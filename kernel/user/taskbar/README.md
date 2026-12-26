@@ -14,6 +14,7 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 | `tbbarstate` | node state of the items: hover / pressed from the scene node (`hot`, `down`), painted state, damage, `poll` |
 | `tbbarcheck` | self-test of the partial pass (`damage_check=1|2` in the taskbar config, read only) |
 | `tbshadow` | glyph shadow of the "clear" bar (opacity 0..100 %, Settings > Personalisation > Taskbar); cast after a full pass in `tbbarpass.settle` |
+| `tblook`, `tbcompose` | the glass of the islands: tint, rim and blur from the shared page stylesheet (`.dock`) and the user's transparency choice; the bar window carries per pixel alpha, composed from the retained buffer |
 | `tbisland` | the floating islands: band geometry (tighter on screens under 400 pt), island boxes, pane publication to the window server, hit test, flyout anchor |
 | `tbdock` | places the app side of a horizontal bar (centred or left) between the screen edge and the status island |
 | `tbappsym` | app symbols and title shortening |
@@ -24,4 +25,4 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 Right-click menus: `kernel/user/jumplist.fi` (app jump list: Recent / Tasks titles, tasks from the bundle `INFO` `taskN=<label key>|<arg>`, recent entries from `recentfiles` written by explorer and nedit), `kernel/user/trayctx.fi` (tray field menus), `taskbar_ctx.fi` (opens them; jump lists open centred over their icon). Gate `ctxwin11`.
 
 Callers: `kernel/ui/kgui/kgsvc.fi` starts the program. Gates: `startlogo`, `win11bar`, `barscene`, `barpop`, `barctx`,
-`taskpreview`, `tbopacity`, `tbhover`, `bardamage`, `look`, `desktop`, `taskislands`. Design notes: `docs/ui-system.md` section 2c.1.
+`taskpreview`, `tbopacity`, `tbhover`, `bardamage`, `look`, `desktop`, `taskislands`, `taskfull`. Design notes: `docs/ui-system.md` section 2c.1.

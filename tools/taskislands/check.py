@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Judges one screenshot of the floating task bar over a two-colour striped wallpaper.
-# usage: check.py <screen.ppm> <serial.txt> [gap-only]
+# usage: check.py <screen.ppm> <serial.txt> [gap-only | tint-only]
 import re
 import sys
 
@@ -12,6 +12,12 @@ STRIPE_B = (40, 40, 200)
 TOLERANCE = 8
 MARGIN = 20  # the dock gap token at 100 %
 SHADOW_REACH = 32  # keep the gap samples clear of the island shadows
+# The island glass of the design (explorer-glass/style.css, `.dock`): rgba(12, 20, 38, .56), saturate(1.7).
+DESIGN_TINT = (12, 20, 38)
+DESIGN_ALPHA = 0.56
+DESIGN_SATURATION = 1.7
+TINT_TOLERANCE = 9
+PADDING_ROW = 5  # an island row above the items and below the rim
 
 failures = 0
 
@@ -61,6 +67,24 @@ def check_glass(img, name, box):
     report(share == 0.0, "the %s island is glass, not bare wallpaper (%.2f)" % (name, share))
 
 
+def design_colour():
+    """What the design shows over this wallpaper: the blurred stripes, saturated, under the tint."""
+    mix = [(a + b) / 2 for a, b in zip(STRIPE_A, STRIPE_B)]
+    luma = 0.299 * mix[0] + 0.587 * mix[1] + 0.114 * mix[2]
+    backdrop = [min(255, max(0, luma + (c - luma) * DESIGN_SATURATION)) for c in mix]
+    return [t * DESIGN_ALPHA + b * (1 - DESIGN_ALPHA) for t, b in zip(DESIGN_TINT, backdrop)]
+
+
+def check_tint(img, serial, name, box):
+    x, y, w, _h = box
+    shown = img.getpixel((x + w // 2, y + PADDING_ROW))
+    want = design_colour()
+    away = max(abs(a - b) for a, b in zip(shown, want))
+    report(away <= TINT_TOLERANCE, "the %s island has the colour of the design (%s, design %s)"
+           % (name, shown, tuple(round(v) for v in want)))
+    report("page sheet:" not in serial, "the shared style sheet loads without errors")
+
+
 def check_calendar(serial, status):
     m = re.search(r"calpop: open .*?y=(\d+) w=\d+ h=(\d+)", serial)
     if not m:
@@ -84,8 +108,13 @@ def main():
     if not dock or not status:
         report(False, "both islands were published")
         return 1
+    if "tint-only" in sys.argv[3:]:
+        check_tint(img, serial, "app", dock)
+        return 1 if failures else 0
     check_gap(img, dock, status)
     if "gap-only" not in sys.argv[3:]:
+        check_tint(img, serial, "app", dock)
+        check_tint(img, serial, "status", status)
         check_place(img, dock, status)
         check_glass(img, "app", dock)
         check_glass(img, "status", status)

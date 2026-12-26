@@ -5,27 +5,18 @@
 #   bash tools/taskislands/run.sh
 #
 # One boot of the stick machine (tools/design/eh6.sh, 1280x800) over a striped wallpaper, judged by check.py:
-# island places, untouched wallpaper in the gap, glass inside the islands, calendar above the status island,
-# right click in the gap reaches the desktop. COUNTER-PROOF: a kernel whose window panes are switched off
-# paints the whole bar band again and must fail the gap check.
+# island places, untouched wallpaper in the gap, glass inside the islands in the colour of the design, calendar
+# above the status island, right click in the gap reaches the desktop. COUNTER-PROOF: a tree with window panes
+# switched off and a grey tint must fail the gap check and the colour check. Fullscreen: fullscreen.sh.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
-pass=0; fail=0
-ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
-bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+. tools/taskislands/lib.sh
 PROGS="desktop taskbar settings launcher explorer sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 
-python3 -I - "$TMPD/stripes.png" <<'EOT'
-import sys
-from PIL import Image
-img = Image.new("RGB", (1280, 800))
-for x in range(1280):
-    img.paste((200, 40, 40) if (x // 8) % 2 == 0 else (40, 40, 200), (x, 0, x + 1, 800))
-img.save(sys.argv[1])
-EOT
+stripes "$TMPD/stripes.png" 1280 800
 # Right clicks: beside the dock (desktop), on the dock's top padding (task bar); then a press on the clock.
 cat > "$TMPD/dreh.txt" <<'EOT'
 warteauf 'taskbar: island 1' || 120
@@ -57,16 +48,21 @@ judge() { # <name> [gap-only]
 boot "$ROOT" real
 if judge real; then ok "floating islands"; else bad "floating islands (see lines above)"; tail -n 5 "$TMPD/real.log"; fi
 
-mkdir -p "$TMPD/mutant"
-git ls-files -co --exclude-standard -z | grep -zv '^docs/shots' | tar --null -c -T - | tar -x -C "$TMPD/mutant"
+mutant_tree "$TMPD/mutant"
 sed -i '/^fn paned(/a\    if PANE_MAX != 0 {\n        return false\n    }' "$TMPD/mutant/kernel/ui/wm/wmpanes.fi"
+sed -i 's/^\.dock { background: rgba(12, 20, 38, 0.56)/.dock { background: rgba(32, 34, 43, 0.82)/' \
+    "$TMPD/mutant/kernel/user/fuiscene/page/dark.fss"
 boot "$TMPD/mutant" mutant
-judge mutant gap-only > "$TMPD/mutant.judge"; rc=$?
-cat "$TMPD/mutant.judge"
-case $rc in
-    1) ok "COUNTER-PROOF: without window panes the gap check fails" ;;
-    0) bad "COUNTER-PROOF: without window panes the gap check still passes" ;;
-    *) bad "COUNTER-PROOF: the mutant gave no picture"; tail -n 5 "$TMPD/mutant.log" ;;
-esac
+counter() { # <check.py mode> <what>
+    judge mutant "$1" > "$TMPD/mutant.judge"; rc=$?
+    cat "$TMPD/mutant.judge"
+    case $rc in
+        1) ok "COUNTER-PROOF: $2 fails" ;;
+        0) bad "COUNTER-PROOF: $2 still passes" ;;
+        *) bad "COUNTER-PROOF: the mutant gave no picture"; tail -n 5 "$TMPD/mutant.log" ;;
+    esac
+}
+counter gap-only "without window panes the gap check"
+counter tint-only "with a grey island tint the colour check"
 echo; echo "TASKISLANDS: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
