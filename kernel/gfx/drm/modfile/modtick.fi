@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The clock of a render driver module. The shim has no interrupt and no thread of its own: timers, work and completions run
-// only while the module is called. Without this task a finished job keeps the GPU awake until somebody calls again.
+// only while the module is called. Without this task a finished job keeps the GPU awake until somebody calls again, and
+// nobody tells a poller that its frame is done.
 profile kernel
 
 import sync.atomic
 import sync.fslock
 import sched.sched
 import sched.taskconst
+import sched.time
 import gfx.drm.modfile.modbackend
+import gfx.drm.modfile.modpace
+import gfx.drm.modfile.modwatch
 
 export { start, task_body, touch, pause, resume }
 
-// In scheduler ticks (10 ms). After a call the module is asked often, then less and less.
-const WAIT_BUSY: u64 = 1
-const WAIT_IDLE: u64 = 100
+const IDLE_MAX_NS: u64 = 1000000000
+// A poller may wait for an event that comes much later than the last call.
+const WATCHED_MAX_NS: u64 = 10000000
 
 static mut running: u64 = 0
 static mut paused: u64 = 0
-static mut wait: u64 = 1
-// Task slot + 1 while the task sleeps longer than WAIT_BUSY.
+static mut touched_ns: u64 = 0
+// Task slot + 1 while the task sleeps longer than modpace.MIN_NS.
 static mut dozing: u64 = 0
 
 fn start(state: u64) {
@@ -48,39 +52,57 @@ fn resume(state: u64) {
 }
 
 // A process used the driver; the caller holds the fs lock. A wake that meets the task just before it sleeps is lost, the
-// tick then comes after WAIT_IDLE at the latest.
+// tick then comes after the pause it chose.
 fn touch(state: u64) {
-    wait = WAIT_BUSY
+    touched_ns = time.mono_ns(state)
     if dozing != 0 {
         sched.wake_sleeper(state, dozing - 1)
         dozing = 0
     }
 }
 
-// A driver registers from its init code, which does not hold the lock either: no tick before the load is over.
+fn pause_ns(state: u64) -> u64 {
+    var most: u64 = IDLE_MAX_NS
+    if modwatch.any() {
+        most = WATCHED_MAX_NS
+    }
+    return modpace.after(time.mono_ns(state) - touched_ns, most)
+}
+
+// One tick; returns the pause until the next. A driver registers from its init code, which does not hold the lock either:
+// no tick before the load is over.
 fn step(state: u64, index: u64) -> u64 {
     let fl: u64 = fslock.enter(state)
     dozing = 0
-    let ticks: u64 = wait
+    var news: bool = false
     if paused == 0 && !modbackend.loading() {
         let _r: u64 = modbackend.call(modbackend.OP_TICK, 0, 0, 0, 0)
-        wait = wait * 2
-        if wait > WAIT_IDLE {
-            wait = WAIT_IDLE
-        }
+        news = modwatch.changed()
     }
-    if ticks > WAIT_BUSY {
+    let wait_ns: u64 = pause_ns(state)
+    if wait_ns > modpace.MIN_NS {
         dozing = index + 1
     }
     fslock.leave(state, fl)
-    return ticks
+    if news {
+        sched.poll_kick(state)
+    }
+    return wait_ns
+}
+
+fn sleep(state: u64, ns: u64) {
+    if ns > time.TICK_NS {
+        sched.sleep_ticks(state, ns / time.TICK_NS)
+        return
+    }
+    sched.sleep_fine(state, time.mono_ns(state) + ns)
 }
 
 fn task_body(state: u64, index: u64) {
     var go: bool = true
     while go {
         while modbackend.present() {
-            sched.sleep_ticks(state, step(state, index))
+            sleep(state, step(state, index))
         }
         dozing = 0
         atomic.store((&running) as u64, 0)

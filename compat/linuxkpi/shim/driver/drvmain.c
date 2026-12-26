@@ -92,8 +92,8 @@ int lkpi_module_init(u64 state)
 		lkpi_module_exit(state);
 		return rc;
 	}
-#ifdef LKPI_DRIVER_LOAD
-	lkpi_gpu_load_source(lkpi_driver_gpu_load);
+#ifdef LKPI_DRIVER_HOOKS
+	lkpi_driver_hooks_set(&lkpi_driver_hooks);
 #endif
 	(void)lkpi_drm_files_attach();
 	/* This module has no periodic tick: work that waited for a lock finishes now. */
@@ -105,7 +105,7 @@ void lkpi_module_exit(u64 state)
 {
 	(void)state;
 	lkpi_drm_files_detach();
-	lkpi_gpu_load_source(NULL);
+	lkpi_driver_hooks_set(NULL);
 	LKPI_DRIVER_EXIT();
 	lkpi_flows_drain();
 	lkpi_firmware_clear();

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Files of the driver somebody polls and that are not ready yet. The module cannot wake a poller, so its clock (modtick)
+// asks again and reports the first change. Callers hold the fs lock.
+profile kernel
+
+import lib.errno
+import gfx.drm.modfile.modbackend
+import gfx.drm.modfile.modfd
+
+export { FULL, KNOWN, ADDED, READY, ask, add, any, changed }
+
+const FULL: u64 = 0
+const KNOWN: u64 = 1
+const ADDED: u64 = 2
+
+const POLLIN: u64 = 1
+const POLLOUT: u64 = 4
+const READY: u64 = 5
+const SLOTS: u64 = 16
+
+static mut watched: [u64; 16] = [0 as u64; 16]
+static mut answered: [u64; 16] = [0 as u64; 16]
+
+// Readiness of a module file: POLLIN | POLLOUT, 0 also for a file or a driver that is gone.
+fn ask(id: u64) -> u64 {
+    let token: u64 = modfd.token_of(id)
+    if token == 0 {
+        return 0
+    }
+    let mask: u64 = modbackend.call(modbackend.OP_POLL, token, 0, 0, 0)
+    if errno.is_error(mask) {
+        return 0
+    }
+    return mask & (POLLIN | POLLOUT)
+}
+
+// `mask` is what the poller was told; anything else is news for it.
+fn add(id: u64, mask: u64) -> u64 {
+    var free: u64 = SLOTS
+    var i: u64 = 0
+    while i < SLOTS {
+        if watched[i as usize] == id {
+            answered[i as usize] = mask
+            return KNOWN
+        }
+        if watched[i as usize] == 0 {
+            free = i
+        }
+        i = i + 1
+    }
+    if free == SLOTS {
+        return FULL
+    }
+    watched[free as usize] = id
+    answered[free as usize] = mask
+    return ADDED
+}
+
+fn any() -> bool {
+    var i: u64 = 0
+    while i < SLOTS {
+        if watched[i as usize] != 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// True when a poller has to look again. A file that changed or was closed is forgotten; its poller adds it again.
+fn changed() -> bool {
+    var news: bool = false
+    var i: u64 = 0
+    while i < SLOTS {
+        let id: u64 = watched[i as usize]
+        if id != 0 && (modfd.token_of(id) == 0 || ask(id) != answered[i as usize]) {
+            watched[i as usize] = 0
+            news = true
+        }
+        i = i + 1
+    }
+    return news
+}

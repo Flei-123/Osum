@@ -22,12 +22,16 @@ void wake_up(wait_queue_head_t *q);
 	long __left = (to); \
 	while (!(cond) && __left > 0) __left = lkpi_wait_slice(&(q), __left); \
 	(cond) ? (__left > 0 ? __left : 1) : 0; })
-#define wait_event_interruptible_timeout(q, cond, to) wait_event_timeout(q, cond, to)
+#define wait_event_interruptible_timeout(q, cond, to) ({ \
+	long __left = (to); \
+	while (!(cond) && __left > 0 && !signal_pending(current)) __left = lkpi_wait_slice(&(q), __left); \
+	(cond) ? (__left > 0 ? __left : 1) : (__left > 0 ? -512L /* -ERESTARTSYS */ : 0L); })
 #define wait_event(q, cond) do { \
 	unsigned long __until = jiffies + LKPI_WAIT_BUDGET_TICKS; \
 	while (!(cond) && time_before(jiffies, __until)) lkpi_wait_slice(&(q), 1); } while (0)
 #define wait_event_interruptible(q, cond) ({ \
-	wait_event(q, cond); \
+	unsigned long __until = jiffies + LKPI_WAIT_BUDGET_TICKS; \
+	while (!(cond) && !signal_pending(current) && time_before(jiffies, __until)) lkpi_wait_slice(&(q), 1); \
 	(cond) ? 0 : -512; })
 #define wait_event_killable(q, cond) wait_event_interruptible(q, cond)
 /* Linux drops q.lock while it sleeps; shim spinlocks never block (one polled stack), so polling with it held is safe. */
@@ -35,6 +39,7 @@ void wake_up(wait_queue_head_t *q);
 /* Wait-queue entries of the Linux API: the callbacks are shim runtime (declarations only until a user needs them). */
 struct task_struct;
 extern struct task_struct *current;
+int signal_pending(struct task_struct *task);
 struct wait_queue_entry;
 typedef int (*wait_queue_func_t)(struct wait_queue_entry *wq_entry, unsigned int mode, int flags, void *key);
 struct wait_queue_entry {

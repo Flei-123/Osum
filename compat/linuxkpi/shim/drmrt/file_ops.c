@@ -36,12 +36,13 @@
 
 /* One driver serves the nodes; the kernel refuses a second registration. */
 static struct drm_device *served;
-static lkpi_gpu_load_fn gpu_load;
+static const struct lkpi_driver_hooks no_hooks;
+static const struct lkpi_driver_hooks *hooks = &no_hooks;
 
 static long node_open(int render)
 {
 	struct drm_minor *minor = render ? served->render : served->primary;
-	struct file *file = anon_inode_getfile("dri", served->driver->fops, NULL, O_RDWR | O_NONBLOCK);
+	struct file *file = anon_inode_getfile("dri", served->driver->fops, NULL, O_RDWR);
 	int rc;
 
 	if (IS_ERR(file))
@@ -56,18 +57,40 @@ static long node_open(int render)
 	return rc;
 }
 
-static long file_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+static bool gave_up_wait(long result)
 {
+	return result == -EINTR || result == -ERESTARTSYS;
+}
+
+/* -ERESTARTSYS tells the kernel to sleep and call again with the time slept: nothing in here waits for the GPU. */
+static long file_ioctl(struct file *file, unsigned int cmd, unsigned long arg, u64 slept_ns)
+{
+	bool signalled;
+	long result;
+
 	if (!file->f_op->unlocked_ioctl)
 		return -ENOTTY;
-	return file->f_op->unlocked_ioctl(file, cmd, arg);
+	if (slept_ns && hooks->restart_ioctl)
+		hooks->restart_ioctl(cmd, arg, slept_ns);
+	lkpi_call_begin();
+	result = file->f_op->unlocked_ioctl(file, cmd, arg);
+	signalled = lkpi_call_end();
+	if (!gave_up_wait(result))
+		return result;
+	return signalled ? -ERESTARTSYS : -EINTR;
 }
 
 static long file_read(struct file *file, char __user *buf, size_t len)
 {
+	long result;
+
 	if (!file->f_op->read)
 		return -EINVAL;
-	return file->f_op->read(file, buf, len, &file->f_pos);
+	/* The kernel does the waiting (modio.fi). */
+	file->f_flags |= O_NONBLOCK;
+	result = file->f_op->read(file, buf, len, &file->f_pos);
+	file->f_flags &= ~O_NONBLOCK;
+	return result;
 }
 
 static long file_seek(struct file *file, u64 offset, u64 whence)
@@ -172,17 +195,17 @@ static void pump(void)
 	lkpi_time_tick();
 }
 
-void lkpi_gpu_load_source(lkpi_gpu_load_fn source)
+void lkpi_driver_hooks_set(const struct lkpi_driver_hooks *driver_hooks)
 {
-	gpu_load = source;
+	hooks = driver_hooks ? driver_hooks : &no_hooks;
 }
 
 static long report_load(struct osum_gpu_load *load)
 {
-	if (!gpu_load || !served)
+	if (!hooks->gpu_load || !served)
 		return -EOPNOTSUPP;
 	memset(load, 0, sizeof(*load));
-	gpu_load(served, load);
+	hooks->gpu_load(served, load);
 	return 0;
 }
 
@@ -195,7 +218,7 @@ static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 		fput(file);
 		return 0;
 	case OSUM_DRMF_IOCTL:
-		return file_ioctl(file, (unsigned int)a, (unsigned long)b);
+		return file_ioctl(file, (unsigned int)a, (unsigned long)b, c);
 	case OSUM_DRMF_MMAP:
 		return file_mmap(file, a, b, (struct osum_drm_map *)c);
 	case OSUM_DRMF_READ:

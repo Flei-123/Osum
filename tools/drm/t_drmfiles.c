@@ -336,6 +336,65 @@ static void check_fence(int fd)
           "armed=%d short=%d errno=%d long=%d ms=%llu", armed, short_wait, short_errno, long_wait, (unsigned long long)(took / MS));
 }
 
+static int driver_wait(int fd, struct fakegc_wait_args *wait) { return DRV(fd, FAKEGC_NR_WAIT, wait); }
+
+/* The longest time a process next to the waiting one was kept from reading a file. */
+struct reader {
+    volatile int stop;
+    volatile unsigned reads;
+    volatile uint64_t longest_ns;
+};
+
+static void read_files_until_stopped(struct reader *r)
+{
+    char byte;
+    uint64_t last = now_ns();
+    while (!r->stop) {
+        int fd = open("/t/s.sh", O_RDONLY);
+        if (fd >= 0 && read(fd, &byte, 1) == 1)
+            r->reads++;
+        close(fd);
+        uint64_t now = now_ns();
+        if (now - last > r->longest_ns)
+            r->longest_ns = now - last;
+        last = now;
+        usleep(1000);
+    }
+}
+
+static void check_wait(int fd)
+{
+    struct so_create so = { 0 };
+    DRM(fd, NR_SYNCOBJ_CREATE, &so);
+    struct reader *r = mmap(0, sizeof *r, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    pid_t child = fork();
+    if (child == 0) {
+        read_files_until_stopped(r);
+        _exit(0);
+    }
+    usleep(50 * 1000);
+    struct fakegc_fence_args later = { .syncobj = so.handle, .delay_ms = 400 };
+    int armed = DRV(fd, FAKEGC_NR_FENCE, &later);
+    unsigned before = r->reads;
+    int waited = syncobj_wait(fd, so.handle, 3000);
+    unsigned during = r->reads - before;
+    r->stop = 1;
+    waitpid(child, 0, 0);
+    CHECK("wait_leaves_files_usable", armed == 0 && waited == 0 && during >= 10 && r->longest_ns < 150 * MS,
+          "armed=%d waited=%d reads=%u longest_ms=%llu", armed, waited, during, (unsigned long long)(r->longest_ns / MS));
+
+    armed = DRV(fd, FAKEGC_NR_FENCE, &later);
+    struct fakegc_wait_args w = { .syncobj = so.handle, .timeout_ns = 100 * MS };
+    uint64_t start = now_ns();
+    int rc = driver_wait(fd, &w), err = errno;
+    uint64_t took = now_ns() - start;
+    CHECK("wait_relative_timeout", armed == 0 && rc != 0 && err == ETIME && w.timeout_ns == 0 && w.attempts > 1 && took >= 90 * MS && took < 350 * MS,
+          "armed=%d rc=%d errno=%d left=%lld attempts=%u ms=%llu", armed, rc, err, w.timeout_ns, w.attempts, (unsigned long long)(took / MS));
+    w = (struct fakegc_wait_args){ .syncobj = so.handle, .timeout_ns = 3000 * MS };
+    rc = driver_wait(fd, &w);
+    CHECK("wait_relative_completes", rc == 0 && w.timeout_ns > 0 && w.attempts > 1, "rc=%d errno=%d left=%lld attempts=%u", rc, errno, w.timeout_ns, w.attempts);
+}
+
 static void check_events(int fd)
 {
     struct fakegc_uapi_event ev = { 0 };
@@ -374,6 +433,7 @@ static int suite(void)
     check_dmabuf_file(a);
     check_syncobj(a, b);
     check_fence(a);
+    check_wait(a);
     check_events(a);
     close(a);
     close(b);

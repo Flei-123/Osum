@@ -1,9 +1,10 @@
+#include "flow.h"
 #include "lkpi_common.h"
 #include <linux/sched.h>
 #include <linux/string.h>
 
 /* The shim runs every driver path on one polled stack inside the module: there is exactly one task context, it never
- * sleeps on a wait queue (waits poll) and never receives signals. */
+ * sleeps on a wait queue (waits poll). The one signal it can get is lkpi_call_signal(). */
 static struct task_struct module_task = { .comm = "lkpi", .pid = 1, .tgid = 1, .flags = PF_KTHREAD };
 struct task_struct *current = &module_task;
 /* Modules load into a booted kernel: drivers that skip work during early boot or shutdown must see a running system. */
@@ -21,16 +22,44 @@ char *__get_task_comm(char *to, size_t len, struct task_struct *tsk)
 	return to;
 }
 
+/* A process's system call must not wait in here: the kernel's lock is held and interrupts are off. Its first wait gets a
+ * "signal" instead, the driver unwinds as Linux code does, and the kernel starts the call again after a sleep. Later waits
+ * of the same call are ones the driver cannot give up; they really wait. */
+static bool call_restartable;
+static bool call_signalled;
+
+void lkpi_call_begin(void)
+{
+	call_restartable = true;
+	call_signalled = false;
+}
+
+/* True when the call was asked to give up a wait. */
+bool lkpi_call_end(void)
+{
+	call_restartable = false;
+	return call_signalled;
+}
+
+/* Asked before a wait sleeps. Deferred work that runs inside a call is not the process. */
+bool lkpi_call_signal(void)
+{
+	if (!call_restartable || call_signalled || lkpi_flow_is_item())
+		return false;
+	call_signalled = true;
+	lkpi_task_woken = true;
+	return true;
+}
+
 int signal_pending(struct task_struct *task)
 {
 	(void)task;
-	return 0;
+	return call_restartable && call_signalled && !lkpi_flow_is_item();
 }
 
 int signal_pending_state(unsigned int state, struct task_struct *p)
 {
-	(void)state;
-	return signal_pending(p);
+	return (state & TASK_INTERRUPTIBLE) && signal_pending(p);
 }
 
 int cond_resched_lock(spinlock_t *lock)

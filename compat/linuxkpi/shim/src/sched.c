@@ -64,6 +64,8 @@ long lkpi_wait_slice(wait_queue_head_t *q, long timeout)
 	unsigned long spent;
 
 	(void)q;
+	if (lkpi_call_signal())
+		return timeout;
 	lkpi_time_sleep_ns(LKPI_NS_PER_JIFFY);
 	lkpi_irq_poll();
 	lkpi_softirq_run();
@@ -106,19 +108,25 @@ bool try_wait_for_completion(struct completion *c)
 	return true;
 }
 
-/* No signals reach a polled stack; a wait that outlives the shim's budget is reported like an interrupted one. */
+/* A wait that outlives the shim's budget is reported like an interrupted one. */
 int wait_for_completion_interruptible(struct completion *c)
 {
 	unsigned long until = jiffies + LKPI_WAIT_BUDGET_TICKS;
 
-	while (!c->done && time_before(jiffies, until))
+	while (!c->done && !signal_pending(current) && time_before(jiffies, until))
 		lkpi_wait_slice(&c->wait, 1);
 	return try_wait_for_completion(c) ? 0 : -ERESTARTSYS;
 }
 
 long wait_for_completion_interruptible_timeout(struct completion *c, unsigned long timeout)
 {
-	return (long)wait_for_completion_timeout(c, timeout);
+	long left = (long)timeout;
+
+	while (!c->done && left > 0 && !signal_pending(current))
+		left = lkpi_wait_slice(&c->wait, left);
+	if (!try_wait_for_completion(c))
+		return left > 0 ? -ERESTARTSYS : 0;
+	return left > 0 ? left : 1;
 }
 
 void complete(struct completion *c)

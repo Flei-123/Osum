@@ -11,8 +11,14 @@ there the core's own ioctls own the nodes. KMS-only drivers (bochs) never regist
 - `modmap.fi`: module pages in user mappings (a list of frames, cached or write-combined); the module frees them only after the last mapping is gone.
 - `moduser.fi`: user memory and descriptors of the calling process, as the module sees them.
 - `modload.fi`: engine busy times of the module's GPU for `/proc/gpu` (task manager).
-- `modtick.fi`: the task that calls the module when nobody else does (10 ms after use, up to 1 s when idle), so its timers, work and
-  polled interrupts run and the GPU can go to sleep.
+- `modtick.fi`: the task that calls the module when nobody else does (1 ms after use, up to 1 s when idle), so its timers, work and
+  polled interrupts run, the GPU can go to sleep and pollers hear of a finished frame.
+- `modwatch.fi`: the files somebody polls that are not ready yet; the tick asks them again.
+- `modpace.fi`: how long a waiter sleeps before it asks again.
 - `modksym.fi`: the C entry points (`k_drm_*`).
+
+Nobody waits for the GPU inside the module: the first wait of an ioctl ends like a signal (`compat/linuxkpi/shim/src/task.c`), the
+driver returns `-ERESTARTSYS`, and `modio.ioctl` sleeps without the fs lock and calls again. Waits the driver cannot give up
+(mode sets, eviction) still hold the lock.
 
 Module side: `compat/linuxkpi/shim/drmrt/{file_ops,user_call,map_capture}.c`. Gate: `drmfiles` (`tools/drm/drmfiles.sh`).

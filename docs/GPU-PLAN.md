@@ -501,13 +501,13 @@ surface. The only GPU composition path, `wmdgpu` (`kernel/user/wmdgpu.fi` -> `sy
 Missing, in dependency order:
 
 1. **Done (26.12.): buffers in user space.** The shim maps scattered pages (`map_capture.c`; before, every CPU mapping of an i915
-   system buffer was refused) and serves mmap, lseek, poll and the sync ioctls of a dma-buf (`dmabuf_file.c`). `wayd` waits for
-   the fence before it reads a frame, at most 100 ms and inside its event loop; showing the frame when the fence fires, without
-   waiting, is open. Host proof on the unmodified driver: `lkpii915load` (`hosttest/gem_paths.c`); not run on silicon.
-2. **A process that can run a GPU compositor.** fUi's Vulkan backend (Firn `lib/fui/gpu_vk.fi`) loads
-   `libvulkan.so.1` with `std.dynlib`, which needs glibc. The musl package cannot be loaded that way. The realistic
-   route is the glibc side: `mesa-vulkan-drivers` in `runtime-glibc-debian13`, compositor linked against it.
-   To measure first: a native OrientOS program with `std.dynlib` opening that loader on the render node.
+   system buffer was refused) and serves mmap, lseek, poll and the sync ioctls of a dma-buf (`dmabuf_file.c`). `wayd` holds only
+   the client whose frame is still being rendered and shows it when the fence fires, at most 100 ms later (gate `wayfence`).
+   Waits inside the driver sleep outside the file-system lock (gate `drmfiles`, `wait_*`). Host proof on the unmodified driver: `lkpii915load` (`hosttest/gem_paths.c`); not run on silicon.
+2. **Proven in QEMU (26.12.): a process that can run a GPU compositor.** A native Firn program opens the Vulkan loader of the
+   existing musl package `mesa`: linked at 0x40100000 with `/lib/ld-musl-x86_64.so.1` as its interpreter, `std.dynlib` loads
+   `libvulkan.so.1`, and `gpu.vk` + `gpu.vk_mem` run (Firn tests 2260 and 3080, 12 checks, on lavapipe). A glibc Mesa is not needed.
+   It takes the Firn fix in `std.dynlib` that names the program (Mesa dereferences the name). Not run with anv on silicon yet.
 3. **Window contents as GPU images.** wm windows are shm surfaces. `wayd` has to hand the wm the GEM handle instead
    of copying, the wm (or wmd) imports it, and fUi windows upload only damaged regions (as `wmdgpu` does).
 4. **Scan-out.** Compose into a KMS framebuffer of the i915 device and page-flip it (the module owns the display
@@ -515,6 +515,6 @@ Missing, in dependency order:
 5. **Tiled modifiers** in `zwp_linux_dmabuf_v1` (today LINEAR only, `wd_dmabuf.modifier_is_usable`) and
    `wp_linux_drm_syncobj_v1`, once 3 works: both are optimizations.
 
-Proposal: a spike for 2, then move composition into one user process
+Proposal: move composition into one user process
 (wmd) on fUi's painter for all GPUs and retire `vgpu3dwm*`. The CPU path stays the fallback.
 

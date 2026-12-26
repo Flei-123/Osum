@@ -9,6 +9,7 @@
 #define FAKEGC_NR_GEM_MMAP_OFFSET 2
 #define FAKEGC_NR_EVENT 3
 #define FAKEGC_NR_FENCE 4
+#define FAKEGC_NR_WAIT 5
 
 #define FAKEGC_PARAM_VENDOR 1
 #define FAKEGC_PARAM_PAGE_BUFFERS 2 /* page-backed buffers alive (handles and mappings hold them) */
@@ -53,6 +54,13 @@ struct fakegc_event_args {
 struct fakegc_fence_args {
 	unsigned int syncobj;
 	unsigned int delay_ms;
+};
+
+/* Waits for the fence of the sync object. attempts counts how often the driver was entered for this one call. */
+struct fakegc_wait_args {
+	unsigned int syncobj;
+	unsigned int attempts;
+	long long timeout_ns;
 };
 
 struct fakegc_uapi_event {

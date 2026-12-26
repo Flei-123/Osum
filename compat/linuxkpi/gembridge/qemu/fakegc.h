@@ -30,8 +30,7 @@ extern const unsigned int fakegc_uapi_ioctl_count;
 #define FAKEGC_QUIET_WORK_MS 1500
 void fakegc_uapi_start(void);
 void fakegc_uapi_stop(void);
-struct osum_gpu_load;
-void fakegc_uapi_load(struct drm_device *dev, struct osum_gpu_load *load);
+extern const struct lkpi_driver_hooks fakegc_uapi_hooks;
 #endif
 
 /* Uses the registered device like two programs that opened /dev/dri/card* would; logs one "lkpi: drmcheck <name> ok|FAIL" per check. */

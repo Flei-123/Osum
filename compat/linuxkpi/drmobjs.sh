@@ -49,18 +49,18 @@ lkpi_drm_runtime_objs() {
 lkpi_cc_drvmain() {
 	local defs=()
 	[ -z "${LKPI_TEST_PCI_ID:-}" ] || defs=("-DLKPI_TEST_PCI_ID=$LKPI_TEST_PCI_ID")
-	[ ! -f "$LKPI_SET_SHIM/driver/$2_load.c" ] || defs+=(-DLKPI_DRIVER_LOAD)
+	[ ! -f "$LKPI_SET_SHIM/driver/$2_hooks.c" ] || defs+=(-DLKPI_DRIVER_HOOKS)
 	local fw=()
 	[ -z "${LKPI_FW_INC:-}" ] || fw=(-DLKPI_FIRMWARE_PINS "-I$LKPI_FW_INC")
 	"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${defs[@]}" "${fw[@]}" "-DLKPI_DRIVER_INIT=lkpi_init_$2_init" "-DLKPI_DRIVER_EXIT=lkpi_exit_$2_exit" \
 		-c "$LKPI_SET_SHIM/driver/drvmain.c" -o "$1"
 }
 
-# lkpi_cc_driver_load <out.o> <entry>: the engine load report of a driver that has one (shim/driver/<entry>_load.c, seen by
+# lkpi_cc_driver_hooks <out.o> <entry>: the hooks of a driver that has some (shim/driver/<entry>_hooks.c, seen by
 # lkpi_cc_drvmain too). It is compiled with the flags and headers of the driver's own units.
-lkpi_cc_driver_load() {
-	local source=$LKPI_SET_SHIM/driver/$2_load.c
-	[ ! -f "$source" ] || lkpi_cc_unit "drivers/gpu/drm/$2/$2_load.c" "$1" "$source"
+lkpi_cc_driver_hooks() {
+	local source=$LKPI_SET_SHIM/driver/$2_hooks.c
+	[ ! -f "$source" ] || lkpi_cc_unit "drivers/gpu/drm/$2/$2_hooks.c" "$1" "$source"
 }
 
 # lkpi_drm_base_objs <object-dir>: the base module "linuxkpi" every DRM driver module requires. Its library list is the one the

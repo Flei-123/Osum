@@ -97,7 +97,7 @@ unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, 
  */
 #define OSUM_DRMF_OPEN 1ULL    /* a = 1 for the render node; returns the struct file */
 #define OSUM_DRMF_RELEASE 2ULL
-#define OSUM_DRMF_IOCTL 3ULL   /* a = command, b = user argument */
+#define OSUM_DRMF_IOCTL 3ULL   /* a = command, b = user argument, c = ns slept since the last attempt; -ERESTARTSYS: sleep, call again */
 #define OSUM_DRMF_MMAP 4ULL    /* a = offset, b = bytes, c = struct osum_drm_map */
 #define OSUM_DRMF_READ 5ULL    /* a = user buffer, b = bytes */
 #define OSUM_DRMF_POLL 6ULL

@@ -17,16 +17,16 @@ import gfx.drm.drmvblank
 import gfx.drm.modfile.modbackend
 import gfx.drm.modfile.modfd
 import gfx.drm.modfile.modmap
+import gfx.drm.modfile.modpace
 import gfx.drm.modfile.modtick
 import gfx.drm.modfile.moduser
+import gfx.drm.modfile.modwatch
 
 export { serves, open, reap, busy, forget_all, ioctl, read, seek, poll_bits, mmap, mapped }
 
-const POLLIN: u64 = 1
-const POLLOUT: u64 = 4
-// Module timers and work only run while the module is called, so a sleeping poller or reader looks again this often.
+// A poller the watch list has no room for is woken this often.
 const RECHECK_NS: u64 = 1000000
-// Linux-internal restart codes never reach user space.
+// The driver would have to wait (ERESTARTSYS): the call starts over after a sleep. Linux-internal codes never reach user space.
 const ERR_RESTARTSYS: u64 = 512
 const ERR_RESTART_BLOCK: u64 = 516
 // OP_MMAP answers: a buffer of the core's GEM table (value = its mmap offset) or pages of the driver (value = list of addresses).
@@ -102,19 +102,27 @@ fn call_for(state: u64, me: u64, op: u64, id: u64, a: u64, b: u64, c: u64) -> u6
         modtick.touch(state)
     }
     fslock.leave(state, fl)
-    return result(r)
+    return r
 }
 
+// Waits for the GPU happen here, without the fs lock and with interrupts on, not in the driver.
 fn ioctl(state: u64, me: u64, id: u64, req: u64, arg: u64) -> u64 {
-    return call_for(state, me, modbackend.OP_IOCTL, id, req, arg, 0)
+    var waited: u64 = 0
+    var slept: u64 = 0
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        let r: u64 = call_for(state, me, modbackend.OP_IOCTL, id, req, arg, slept)
+        if r != errno.neg(ERR_RESTARTSYS) || signal.interrupted(state, me) {
+            return result(r)
+        }
+        slept = modpace.nap(state, seen, waited)
+        waited = waited + slept
+    }
+    return errno.neg(errno.E_INTR)
 }
 
 fn seek(state: u64, me: u64, id: u64, off: u64, whence: u64) -> u64 {
-    return call_for(state, me, modbackend.OP_SEEK, id, off, whence, 0)
-}
-
-fn recheck_tick(state: u64) -> u64 {
-    return drmvblank.wake_tick(state, drmvblank.now_ns(state) + RECHECK_NS)
+    return result(call_for(state, me, modbackend.OP_SEEK, id, off, whence, 0))
 }
 
 fn read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
@@ -122,35 +130,36 @@ fn read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
         return errno.neg(errno.E_FAULT)
     }
     let id: u64 = file.open_ino(state, of)
+    var waited: u64 = 0
     while true {
         let seen: u64 = sched.poll_seq(state)
         let r: u64 = call_for(state, me, modbackend.OP_READ, id, buf, len, 0)
         if r != errno.neg(errno.E_AGAIN) || (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
-            return r
+            return result(r)
         }
         if signal.interrupted(state, me) {
             return errno.neg(errno.E_INTR)
         }
-        sched.poll_sleep(state, seen, recheck_tick(state))
+        waited = waited + modpace.nap(state, seen, waited)
     }
     return errno.neg(errno.E_AGAIN)
 }
 
 fn poll_bits(state: u64, id: u64) -> u64 {
     let fl: u64 = fslock.enter(state)
-    let token: u64 = modfd.token_of(id)
-    var mask: u64 = 0
-    if token != 0 {
-        mask = modbackend.call(modbackend.OP_POLL, token, 0, 0, 0)
+    let mask: u64 = modwatch.ask(id)
+    var watch: u64 = modwatch.KNOWN
+    if mask != modwatch.READY {
+        watch = modwatch.add(id, mask)
+    }
+    if watch == modwatch.ADDED {
+        modtick.touch(state)
     }
     fslock.leave(state, fl)
-    if errno.is_error(mask) {
-        return 0
-    }
-    if (mask & POLLIN) == 0 {
+    if watch == modwatch.FULL {
         drmtick.arm(drmvblank.now_ns(state) + RECHECK_NS)
     }
-    return mask & (POLLIN | POLLOUT)
+    return mask
 }
 
 fn answer(index: u64) -> u64 {

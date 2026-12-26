@@ -216,7 +216,7 @@ static int fakegc_init(void)
 #ifdef FAKEGC_UAPI
 	fakegc_drm.ioctls = fakegc_uapi_ioctls;
 	fakegc_drm.num_ioctls = (int)fakegc_uapi_ioctl_count;
-	lkpi_gpu_load_source(fakegc_uapi_load);
+	lkpi_driver_hooks_set(&fakegc_uapi_hooks);
 	fakegc_uapi_start();
 #endif
 	return pci_register_driver(&fakegc_pci);

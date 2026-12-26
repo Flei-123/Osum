@@ -11,6 +11,7 @@ import wl_dnd
 import wl_frame
 import libc.clockapi
 import wayd.wd_sysno
+import wayd.wd_fence
 import wayd.wd_state
 import wayd.wd_objtab
 import wayd.wd_trace
@@ -80,11 +81,16 @@ fn idle_wait(ls: u64) {
     var c: u64 = 0
     while c < wd_state.MAX_CLIENTS {
         if wd_state.c_used[c as usize] != 0 {
+            let dmabuf: u64 = wd_fence.waiting_on(c)
+            var fd: u64 = wd_state.c_fd[c as usize]
+            if dmabuf != 0 {
+                fd = dmabuf
+            }
             if n < 24 {
-                pfds[n as usize] = wd_state.c_fd[c as usize] | (1 << 32)
+                pfds[n as usize] = fd | (1 << 32)
                 n = n + 1
             }
-            if client_has_win(c) || wd_state.c_outlen[c as usize] != 0 {
+            if dmabuf != 0 || client_has_win(c) || wd_state.c_outlen[c as usize] != 0 {
                 busy = true
             }
         }
@@ -248,9 +254,13 @@ fn u_start(args: u64) -> u64 {
         var c: u64 = 0
         while c < wd_state.MAX_CLIENTS {
             if wd_state.c_used[c as usize] != 0 {
-                let got: u64 = wd_netio.recv_into(c)
-                if got > 0 {
+                // A client that waits for its frame is not read: its queues would fill up behind the held commit.
+                let held: bool = wd_fence.waiting_on(c) != 0
+                if !held && wd_netio.recv_into(c) > 0 {
                     wd_netio.fdq_fill(c)
+                    wd_dispatch.drain(c, 0)
+                }
+                if held {
                     wd_dispatch.drain(c, 0)
                 }
                 if wd_state.c_used[c as usize] != 0 {

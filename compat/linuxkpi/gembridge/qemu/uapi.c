@@ -16,6 +16,7 @@
 #include <drm/drm_ioctl.h>
 #include <drm/drm_syncobj.h>
 #include <osum/drmgem.h>
+#include <osum/drmrt.h>
 #include <osum/osum_if.h>
 #include "fakegc.h"
 #include "fakeuapi.h"
@@ -42,7 +43,7 @@ static struct drm_device *event_device;
 static struct dma_fence *pending_fence;
 static unsigned int page_buffers;
 
-void fakegc_uapi_load(struct drm_device *dev, struct osum_gpu_load *load)
+static void uapi_load(struct drm_device *dev, struct osum_gpu_load *load)
 {
 	(void)dev;
 	load->device = FAKEGC_LOAD_DEVICE;
@@ -258,6 +259,48 @@ static int uapi_fence(struct drm_device *dev, void *data, struct drm_file *file)
 	return fence ? 0 : -ENOMEM;
 }
 
+/* Waits like i915's GEM_WAIT: a relative timeout, and the driver writes back what is left of it. */
+static int uapi_wait(struct drm_device *dev, void *data, struct drm_file *file)
+{
+	struct fakegc_wait_args *args = data;
+	struct drm_syncobj *syncobj = drm_syncobj_find(file, args->syncobj);
+	struct dma_fence *fence = syncobj ? drm_syncobj_fence_get(syncobj) : NULL;
+	ktime_t start = ktime_get();
+	long left;
+
+	(void)dev;
+	if (syncobj)
+		drm_syncobj_put(syncobj);
+	if (!fence)
+		return -ENOENT;
+	args->attempts++;
+	left = dma_fence_wait_timeout(fence, true, nsecs_to_jiffies(args->timeout_ns));
+	dma_fence_put(fence);
+	args->timeout_ns = lkpi_timeout_left(args->timeout_ns, ktime_to_ns(ktime_sub(ktime_get(), start)));
+	if (left)
+		return left < 0 ? (int)left : 0;
+	/* Less than a jiffy is no time left, as in i915. */
+	args->timeout_ns = 0;
+	return -ETIME;
+}
+
+static void uapi_restart(unsigned int cmd, unsigned long arg, unsigned long long slept_ns)
+{
+	struct fakegc_wait_args __user *user = (void __user *)arg;
+	long long timeout_ns;
+
+	if (_IOC_NR(cmd) != DRM_COMMAND_BASE + FAKEGC_NR_WAIT || copy_from_user(&timeout_ns, &user->timeout_ns, sizeof(timeout_ns)))
+		return;
+	timeout_ns = lkpi_timeout_left(timeout_ns, slept_ns);
+	if (copy_to_user(&user->timeout_ns, &timeout_ns, sizeof(timeout_ns)))
+		return;
+}
+
+const struct lkpi_driver_hooks fakegc_uapi_hooks = {
+	.gpu_load = uapi_load,
+	.restart_ioctl = uapi_restart,
+};
+
 /* Work that falls due while no process uses the driver: only the kernel's tick can run it. */
 static void quiet_work_ran(struct work_struct *work)
 {
@@ -290,5 +333,6 @@ const struct drm_ioctl_desc fakegc_uapi_ioctls[] = {
 	UAPI_IOCTL(FAKEGC_NR_GEM_MMAP_OFFSET, struct fakegc_gem_map, uapi_gem_mmap_offset),
 	UAPI_IOCTL(FAKEGC_NR_EVENT, struct fakegc_event_args, uapi_event),
 	UAPI_IOCTL(FAKEGC_NR_FENCE, struct fakegc_fence_args, uapi_fence),
+	UAPI_IOCTL(FAKEGC_NR_WAIT, struct fakegc_wait_args, uapi_wait),
 };
 const unsigned int fakegc_uapi_ioctl_count = sizeof(fakegc_uapi_ioctls) / sizeof(fakegc_uapi_ioctls[0]);

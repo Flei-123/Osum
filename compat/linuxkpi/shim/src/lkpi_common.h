@@ -29,6 +29,9 @@ void lkpi_devres_release(struct device *dev);
 void lkpi_irq_poll(void);
 /* Set by wake_up_state() for the running task, read by schedule_timeout(). */
 extern bool lkpi_task_woken;
+void lkpi_call_begin(void);
+bool lkpi_call_end(void);
+bool lkpi_call_signal(void);
 bool lkpi_irq_poll_active(void);
 
 /* Polled-IRQ counters (irq.c); the Wi-Fi diag line prints them. */

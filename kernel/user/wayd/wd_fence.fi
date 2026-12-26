@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A commit whose buffer the GPU is still rendering. Only the client that sent it stops at that request until the frame is
+// done; input and every other client go on. The event loop polls the dma-buf instead of the client's socket meanwhile.
+profile kernel
+
+import libc.clockapi
+import wlproto
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_gem
+
+export { holds, waiting_on, client_gone }
+
+// A client whose GPU hangs must not freeze its window forever: after this the frame is shown as it is.
+const RENDER_WAIT_TICKS: u64 = 10
+const NONE: u64 = 0
+
+static mut dmabuf_of: [u64; 16] = [0 as u64; 16]
+static mut since: [u64; 16] = [0 as u64; 16]
+
+// Asked before a request of client `c` runs; true = not yet.
+fn holds(c: u64, id: u64, iface: u64, op: u64) -> bool {
+    if iface != wlproto.IF_WL_SURFACE || op != wlproto.RQ_WL_SURFACE_COMMIT {
+        return false
+    }
+    let buffer: u64 = wd_objtab.obj_get(c, id, wd_state.O_B)
+    var unfinished: u64 = NONE
+    if buffer != 0 {
+        unfinished = wd_gem.unfinished(c, wd_objtab.obj_find(c, buffer))
+    }
+    if unfinished == NONE {
+        dmabuf_of[c as usize] = NONE
+        return false
+    }
+    if dmabuf_of[c as usize] == NONE {
+        dmabuf_of[c as usize] = unfinished
+        since[c as usize] = clockapi.ticks()
+        return true
+    }
+    if clockapi.ticks() - since[c as usize] < RENDER_WAIT_TICKS {
+        return true
+    }
+    dmabuf_of[c as usize] = NONE
+    return false
+}
+
+// The dma-buf client `c` waits for, 0 when it does not.
+fn waiting_on(c: u64) -> u64 {
+    return dmabuf_of[c as usize]
+}
+
+fn client_gone(c: u64) {
+    dmabuf_of[c as usize] = NONE
+}
