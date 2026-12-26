@@ -78,20 +78,22 @@ warte 2
 foto 16-context
 taste esc
 warte 3
-# --- 3. preview pane with the first bytes of a text file: row 1 is brief.txt (row 0 is the folder config)
-# (the pane is open from the start)
-klickauf ftabzeile1
-warte 4
-foto 17-preview-text
-# --- 3c. picture previews: row 4 = zz-pic.png, row 5 = zz-pic.ppm
-klickauf ftabzeile4
-warteauf explorer: preview img state=1 w=64 h=48 || 60
-warte 3
-foto 18-preview-png
-klickauf ftabzeile5
+# --- 3. the details pane, open from the start: brief.txt, zz-pic.png and zz-pic.ppm, counted from the end of the list
+# (above them stand the folders of a new home, as many as the system makes)
+taste end
 warteauf explorer: preview img state=1 w=32 h=32 || 60
 warte 3
 foto 19-preview-ppm
+taste up
+warteauf explorer: preview img state=1 w=64 h=48 || 60
+warte 3
+foto 18-preview-png
+taste up
+taste up
+taste up
+warteauf explorer: preview txt n=21 || 60
+warte 3
+foto 17-preview-text
 taste alt-p
 warte 3
 taste alt-p
@@ -117,14 +119,17 @@ warte 2
 klickauf emenue4
 warte 3
 foto 13-sorted
-# --- 6. right click on the EMPTY part of the list: the folder menu (8 lines), its last line = large icons (row height 48)
+# --- 6. right click in the EMPTY folder Music: the folder menu (8 lines), its last line = large rows (54 high)
+klickauf fplace6
+warteauf explorer: cd /users/tester/Music || 60
+warte 3
 marke explorer: ctxbg
 rklickauf ftab
 warteneu explorer: ctxbg || 60
 warte 2
 foto 20-folder-menu
 klickauf emenue7
-warteauf explorer: viewsize 2 rh=48 || 60
+warteauf explorer: viewsize 2 rh=54 || 60
 warte 3
 foto 21-large
 DREH
@@ -135,8 +140,8 @@ if [ ! -s "$S" ]; then echo "FAILED: no serial output"; tail -20 "$OUT/lauf.log"
 hat "$S" 'explorer: ready' "the explorer came up"
 
 echo "== 1. command bar with words =="
-m=$(grep -aoE 'explorer: cmdbar mode=[0-9]+' "$S" | tail -1 | grep -oE '[0-9]+$')
-[ "${m:-0}" -ge 1 ] 2>/dev/null && ok "words next to the icons (mode=$m)" || bad "no word mode (mode=${m:-none})"
+words=$(python3 -I tools/explorer4/word.py "$OUT/lauf" 41)
+python3 tools/k15/scene.py ocr "$OUT/lauf/10-base.ppm" $words "Sortieren" > /dev/null && ok "the Sort button carries its word" || bad "no word on the Sort button ($words)"
 hat "$S" 'explorer: rect id=41 kind=2 ' "the Sort button is reported (id=41)"
 
 echo "== 2. sort menu =="
@@ -201,7 +206,7 @@ python3 - "$S" <<'PY' && ok "after the way there and back the columns are as wid
 import re, sys
 t = open(sys.argv[1], 'rb').read().decode('latin1')
 i = t.index('explorer: colresize')
-after = re.findall(r'explorer: colw a=(\d+) b=(\d+) c=(\d+) d=(\d+)', t[:i])[-1:]
+after = re.findall(r'explorer: colw a=(\d+) b=(\d+) c=(\d+) d=(\d+)', t[i:])[:1]
 j = t.rindex('explorer: colmem hit=1')
 back = re.findall(r'explorer: colw a=(\d+) b=(\d+) c=(\d+) d=(\d+)', t[j:])
 print("  after drag", after[0] if after else None, "back", back[0] if back else None)
@@ -222,8 +227,7 @@ echo "== 6. file type symbols (source): every kind has its own symbol + tint =="
 python3 - <<'PY' && ok "9 kinds, 9 different (symbol, tint) pairs in icon_for" || bad "icon_for: kinds share a symbol+tint pair or a kind is missing"
 import re, sys
 t = open("kernel/user/expmodell.fi", encoding="latin1").read()
-b = t[t.index("fn icon_for("):]
-b = b[:b.index("\n}\n")]
+b = "".join(t[t.index(f):].split("\n}\n")[0] for f in ("fn icon_for(", "fn file_art("))
 kinds = re.findall(r"expsym\.(\w+)\(\)", b)
 sym = open("kernel/user/explorer/expsym.fi", encoding="latin1").read()
 rgb = dict(re.findall(r"const (\w+_RGB): u64 = (\d+)", sym))
@@ -235,7 +239,7 @@ PY
 
 echo "== 7. W-G2: folder menu, view sizes, Type/Size columns =="
 hat "$S" 'explorer: ctxbg n=8' "right click on the empty part opens the 8-line folder menu"
-hat "$S" 'explorer: viewsize 2 rh=48' "its Large icons line sets the row height 48"
+hat "$S" 'explorer: viewsize 2 rh=54' "its Large icons line sets the row height 54"
 python3 - "$S" <<'PY' && ok "the list reports 4 columns (Name, Date, Type, Size) in increasing x" || bad "columns: fewer than 4 or not increasing"
 import re, sys
 t = open(sys.argv[1], encoding="latin1").read()
