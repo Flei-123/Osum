@@ -55,6 +55,11 @@ while pgrep -f "file=$OUT/ziel.img" > /dev/null; do sleep 1; done
 ZWEITE=()
 if [ -n "${ZWEITE_PLATTE:-}" ]; then
     ZWEITE=(-drive "file=$ZWEITE_PLATTE,format=raw,if=ide,index=1")
+    # SECOND_DISK_LOG=<file>: record its writes and flushes, as DISK_WRITE_LOG does for the first disk
+    if [ -n "${SECOND_DISK_LOG:-}" ]; then
+        : > "$SECOND_DISK_LOG"
+        ZWEITE=(-drive "if=ide,index=1,driver=blklogwrites,file.driver=file,file.filename=$ZWEITE_PLATTE,log.driver=file,log.filename=$SECOND_DISK_LOG")
+    fi
 fi
 
 rm -f "$OUT/$NAME.txt"

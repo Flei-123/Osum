@@ -9,28 +9,13 @@ Keeps one disk image per distinct ESP state in <states-dir>. Exit code: 0 no vio
 import hashlib
 import os
 import shutil
-import struct
 import subprocess
 import sys
 
-MAGIC = 0x6A736677736872
-DISCARD = 4
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import writelog
+
 ESP_OFFSET = 1 << 20
-
-
-def log_entries(path):
-    with open(path, "rb") as log:
-        magic, version, count, size = struct.unpack("<QQQI", log.read(28))
-        if magic != MAGIC or version != 1:
-            sys.exit("not a write log: " + path)
-        log.seek(size)
-        for _ in range(count):
-            sector, sectors, flags, _data_len = struct.unpack("<QQQQ", log.read(size)[:32])
-            if not sectors:
-                continue
-            length = sectors * size
-            data = bytes(length) if flags & DISCARD else log.read(length)
-            yield sector * size, data
 
 
 def esp_read(image, name):
@@ -76,7 +61,7 @@ def main():
     seen, cuts, bad = {}, 0, 0
     config = esp_read(work, "osboot.cfg")
     with open(work, "r+b", buffering=0) as disk:
-        for offset, data in log_entries(log):
+        for offset, data, _flags in writelog.entries(log):
             disk.seek(offset)
             disk.write(data)
             if offset < ESP_OFFSET:

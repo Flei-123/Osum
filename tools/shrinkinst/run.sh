@@ -194,8 +194,10 @@ recover_case() {
     cp "$OUT/pristine.img" "$OUT/$name.img"
     "$SHC" "$OUT/$name.img" r "$NTFS_START" "$OUT/$name.img" "$EXPECT" "$k" "$([ "$mode" = torn ] && echo 1 || echo 0)" > /dev/null 2>&1
     sgdisk -v "$OUT/$name.img" 2>&1 | grep -q 'No problems found' && [ "$mode" = torn ] && { bad "$label: crash image has a clean GPT"; return; }
-    run_qemu "$name" "$OUT/$name.img" "dualcli /dev/hdb --free $FREE_MIB;exit"
+    SECOND_DISK_LOG="$OUT/$name.writes" run_qemu "$name" "$OUT/$name.img" "dualcli /dev/hdb --free $FREE_MIB;exit"
     serial_lines "$OUT/$name.txt" 8
+    if res=$(python3 -I tools/shrinkinst/flushorder.py "$OUT/$name.writes" 2>&1); then ok "$label: drive cache flushed after every write ($res)"; else bad "$label: write order not safe against a power cut ($res)"; fi
+    if python3 -I tools/shrinkinst/flushorder.py "$OUT/$name.writes" --drop-flushes >/dev/null 2>&1; then bad "$label: check accepts a log without flushes"; else ok "$label: a log without flushes is rejected"; fi
     if grep -aq '^dual: recover=[1-9]' "$OUT/$name.txt"; then ok "$label (write $k): dualcli recovers at start"; else bad "$label: no recovery reported"; fi
     if cmp -s "$OUT/$name.img" "$OUT/clean.img"; then ok "$label: disk byte-identical to the undisturbed shrink"; else bad "$label: disk differs from the undisturbed shrink"; fi
     res=$(python3 -I tools/shrinkinst/check.py "$OUT/$name.img" "$EXPECT" "$HF" 2>&1)
