@@ -6,7 +6,8 @@
 # Env: DMC_FW_FILE, DMC_FW_LIC.
 set -uo pipefail
 FILE=${DMC_FW_FILE:-/root/fw-cache/tgl_dmc_ver2_12.bin}
-PIN=3c013ef0ad96ba73aee8e5bd04a8e27cc9b1c6e9183b1a83ce124485f325afca
+# The pin is the one of the lkpi-i915 package: one blob, one hash.
+PIN=$(awk -F'\t' '$1=="fw-i915-tgl-dmc" { print $6 }' "$(dirname "$0")/../../compat/linuxkpi/sources.tsv")
 LIC=${DMC_FW_LIC:-/root/fw-cache/LICENSE.i915}
 DEST=/lib/firmware/i915
 [ -r "$FILE" ] || { echo "dmcfw: $FILE not readable" >&2; exit 0; }
