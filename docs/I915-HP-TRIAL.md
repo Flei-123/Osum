@@ -6,11 +6,18 @@ are written for the HP; section "Surface Laptop 4" lists what differs there and 
 Roadmap r1974 / r1924 / r1925 (GPU-PLAN section 16, rungs M5 and M6). Run only after the device approval; nothing
 here publishes anything.
 
+**Result (26.12.2026, build 9540): both laptops run on i915 and load it by themselves at every start.** `t_i915` M5 and M6
+pass, `t_gputri gl` and `vk` 100/100 on Mesa's Intel drivers, 0 resets, load visible in the task manager. The Surface
+needs a kernel from 9540 on: older ones mix up module contexts between CPUs and link i915 against the Wi-Fi package's shim.
+The package is `bind=auto` now. For the first load on a new GPU put `i915` back into `compat/linuxkpi/bind-manual.txt`
+and build; the steps below assume that manual package.
+
 ## What protects the machine
 
 | failure | what happens | proven in QEMU (`tools/bindrescue/run.sh`) |
 |---|---|---|
 | package installed, not loaded | never binds by itself (`bind=manual`), a reboot is always clean | yes |
+| package installed with `bind=auto` | binds late, with the desktop up. A start that ends within 30 s of the bind marks the package `suspect`, a second one in a row `locked` (`kernel/bus/drvguard.fi`) | yes |
 | probe is slow but healthy (over 10 s, under the bind deadline) | nothing: no restart, the driver binds | yes (`slow`, 15 s) |
 | probe never returns (CPU alive) | bind deadline, 45 s on the HP (three quarters of the armed 60 s TCO watchdog, which a bind on CPU 0 starves; 90 s without watchdog; boot word `nmibind=<s>`), checked from the profiling NMI because a `drvctl load` runs with interrupts off (the 30 s abort of `ldr/modcall` needs the tick): restart, report `bind` | yes (`hang` with `nmibind=30`; `watchdog` on q35 with `wdt=36`) |
 | CPU stops dead | hard-lockup detector of another CPU after 10 s: restart, report (TCO watchdog behind it) | hard-lockup yes, TCO: `tools/wdt` |
@@ -18,10 +25,10 @@ here publishes anything.
 | next start | package `locked`, firmware picture, bridge helper signs in | yes |
 | `/bin/drvctl retry lkpi-i915` on a locked package | unlocks **and loads at once** (`kernel/bus/drvstore.fi` `retry_locked`): run it only while someone looks at the panel, like a load | - |
 | probe succeeds, no mode can be set (no panel found, AUX dead) | the load fails: package locked, restart after 5 s | host harness only (gate `lkpii915load`) |
-| mode set reports success, picture wrong or black | **not detected**: `/bin/reboot` over the bridge; the package stays unloaded | - |
+| mode set reports success, picture wrong or black | **not detected**: `/bin/drvctl remove lkpi-i915`, then `/bin/reboot` over the bridge | - |
 
-Not proven anywhere: the real i915 on real silicon, and a GPU hang that stalls the whole bus (the TCO watchdog is
-the last line then). A person should be at the HP and look at the panel: a bridge screenshot reads the compositor's
+Not proven anywhere: a GPU hang that stalls the whole bus (the TCO watchdog is the last line then).
+A person should be at the HP and look at the panel: a bridge screenshot reads the compositor's
 buffer, not the panel.
 
 ## 0. Preconditions (all must hold, else stop)
@@ -120,9 +127,9 @@ M6 `store PASS 100/100`, `resets PASS reset_count=0 active=0 pending=0`, `m6 PAS
 ## Way back (also after success)
 
 ```
-/bin/reboot                                    # the manual package does not load again
+/bin/drvctl remove lkpi-i915                   # dev mode; first, or the next start loads it again
+/bin/reboot
 python3 tools/qa/hw_walk/gpu_trial.py --device hp words remove intelgpuoff        # server
-/bin/drvctl remove lkpi-i915                   # dev mode
 /bin/rm /lib/firmware/kbl_dmc_ver1_04.bin /var/jarvis/t_i915
 /bin/sh -c "test -f /var/jarvis/drvstore.conf.old && /bin/cp /var/jarvis/drvstore.conf.old /etc/drvstore.conf || /bin/rm /etc/drvstore.conf"
 ```
@@ -134,8 +141,8 @@ list`, after any restart `/bin/ls /var/crash` and the newest `*-hang.txt` in it,
 
 ## Surface Laptop 4 (8086:9a49, Tiger Lake GT2)
 
-UNTESTED ON SILICON. Everything below comes from the sources, the host harness (`hosttest/fake_intel.c`, machine `tgl`)
-and a read-only look at the device (build 9440, 26.12.2026).
+Written before the first load from the sources, the host harness (`hosttest/fake_intel.c`, machine `tgl`) and a read-only
+look at the device; the load on build 9540 matched it (5 engines, 96 EUs, 2496x1664).
 
 ### What is different from the HP
 
@@ -207,9 +214,9 @@ After a hard reset the boot may be a safe boot, which strips the `intelgpu*` wor
 ### Way back (also after success)
 
 ```
-/bin/reboot                                    # the manual package does not load again
+/bin/drvctl remove lkpi-i915                   # dev mode; first, or the next start loads it again
+/bin/reboot
 python3 tools/qa/hw_walk/gpu_trial.py --device surface words remove intelgpuoff  # server
-/bin/drvctl remove lkpi-i915                   # dev mode
 /bin/rm /lib/firmware/tgl_dmc_ver2_12.bin /var/jarvis/t_i915
 ```
 

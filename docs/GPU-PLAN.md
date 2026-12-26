@@ -481,7 +481,7 @@ Ahead of M5 (22.12., QEMU and host only, no silicon):
 
 Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort criteria in `docs/I915-HP-TRIAL.md`):
 
-- `lkpi-i915` binds on the command `drvctl load lkpi-i915` only (manifest `bind=manual`); it must be release signed for the HP.
+- `lkpi-i915` binds by itself at every start, after the desktop is up (`bind=auto` since 26.12.2026, proven on HP and Surface); it must be release signed.
 - A bind that hangs (45 s with the TCO watchdog armed, else 90 s) or fails after it took over the display locks the
   package and restarts the machine; the next start has no i915 and the old picture. Gate `tools/bindrescue` with test
   drivers that move QEMU's standard-VGA scanout.

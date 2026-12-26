@@ -22,7 +22,7 @@ Manifest keys:
 | `rights` | optional list: `pci-cfg,mmio,irq,dma,fw,usb,acpi,mouse-slot` |
 | `fw` | optional `file:sha256hex` (for `fw.request`, D3) |
 | `slot` | optional, `mouse` (binds into `modidx.SLOT_MOUSE`) or `aux` |
-| `bind` | optional, `auto` (default) or `manual`. A `manual` package is never bound at boot, after install or by the feed; only `drvctl load <name>` binds it (`lkpi-i915`, list in `compat/linuxkpi/bind-manual.txt`). `load` binds PCI functions only, so a `manual` USB or ACPI package never binds. Kernels without the key reject the package |
+| `bind` | optional, `auto` (default) or `manual`. A `manual` package is never bound at boot, after install or by the feed; only `drvctl load <name>` binds it (LinuxKPI drivers not yet proven on hardware: `compat/linuxkpi/bind-manual.txt`, empty since `lkpi-i915` runs on both laptops). `load` binds PCI functions only, so a `manual` USB or ACPI package never binds. Kernels without the key reject the package |
 | `match` | 1..8 lines: `pci VVVV:DDDD[:SSSS:ssss]`, `pciclass CCSS[:PP]`, `usb VVVV:PPPP`, `acpi HID` |
 
 Selection rule (planned for the kernel): specificity (`pci` with subsystem > `pci` > `pciclass` with prog-if > `pciclass` > `usb`/`acpi` exact) first, then `rank`, then `version`; a built-in driver that already claims the device (`drvreg.claimed`) always wins.
