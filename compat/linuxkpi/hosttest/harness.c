@@ -401,6 +401,21 @@ void k_frames_free(u64 addr, u64 count)
 	frames_denied++;
 }
 
+/* No page tables here: the drivers of this harness map contiguous buffers only. */
+u64 k_vmap(const u64 *frames, u64 count, u64 attr)
+{
+	(void)frames;
+	(void)count;
+	(void)attr;
+	return 0;
+}
+
+u64 k_vunmap(u64 addr)
+{
+	(void)addr;
+	return 1;
+}
+
 static void ctx_set(u64 offset, u64 value)
 {
 	*(volatile u64 *)(state_area + OSUM_CTX_OFFSET + offset) = value;

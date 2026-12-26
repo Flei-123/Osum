@@ -5,12 +5,12 @@
 # object caches and kv*/vmalloc on the heap, the device model (names, drvdata, devres), firmware loading and the no-op
 # sysfs/debugfs/seq_file surface.
 LKPI_FLOW_SOURCES="flow flow_switch lock"
-LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_platform pci_power pci_link time sched workqueue $LKPI_FLOW_SOURCES task waitq hrtimer tasklet random sg slab kvmem device sysfs firmware"
+LKPI_COMMON_SOURCES="irq dma_mem page_map pci_dev pci_platform pci_power pci_link time sched workqueue $LKPI_FLOW_SOURCES task waitq hrtimer tasklet random sg slab kvmem device sysfs firmware"
 LKPI_WIFI_SOURCES="wifi_skb dma_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
 LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main wifi_main"
 # What a DRM module set links besides drmrt and the Linux DRM core: module entry, heap, PCI, the GEM bridge, the shared base runtime.
 LKPI_DRM_BASE_SOURCES="heap heap_pages string printk resource memtype pci shim_main drm_gem_bridge drm_gc_kernel bitops $LKPI_COMMON_SOURCES"
-LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem slab kvmem time random sched workqueue $LKPI_FLOW_SOURCES task waitq hrtimer tasklet wifi_net sg wifi_dev device sysfs firmware irq wifi_diag"
+LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem page_map slab kvmem time random sched workqueue $LKPI_FLOW_SOURCES task waitq hrtimer tasklet wifi_net sg wifi_dev device sysfs firmware irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
 # Shim units of the rtw89 package that include the driver's own headers (state dump, pre-scan channel, debug sink);
@@ -21,7 +21,7 @@ LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
 # (src/kvmem.c, LKPI_DRMLIB_BASE), which the drmlib host tests compile next to these units.
 LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work xarray_rt cpuhp gem notifier strlib uaccess i2c workers sscanf int128 arch_x86 intel_stolen pci_extra acpi_rt devmodel files mm_pages shmem vmap dmabuf pseudo_fs kms_client drm_main user_call map_capture file_ops"
 # The part of the base the host test drmlib links; what else a base source provides is played by the test (slab, scheduler).
-LKPI_DRMLIB_BASE="kvmem memtype dma_mem lock"
+LKPI_DRMLIB_BASE="kvmem memtype dma_mem page_map sg lock"
 # Linux library units that are part of the runtime (unmodified, built like the shim units, counted as provided for the ladders).
 LKPI_DRM_RT_TREE_UNITS="lib/radix-tree.c lib/bitrev.c lib/ratelimit.c"
 # The Linux DRM core itself (device, file, ioctl dispatch, GEM, PRIME, mode objects, vblank, syncobj ...), also unmodified: drivers see the

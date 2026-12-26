@@ -285,13 +285,13 @@ static void stolen_page_paths(void)
 	get_page(page);
 	__free_pages(page, 0);
 	check(page_count(page) == 1 && lkpi_heap_used() > base, "page stays alive while a stolen reference is held");
-	check(lkpi_virt_to_page((void *)addr) == page, "page address maps back to its page");
+	check(virt_to_page((void *)addr) == page, "page address maps back to its page");
 	free_pages(addr, 0);
 	check(lkpi_heap_used() == base, "response page freed once, no leak and no double release");
-	check(lkpi_virt_to_page((void *)addr) == NULL, "freed page is not found again");
+	check(virt_to_page((void *)addr) == NULL, "freed page is not found again");
 	base = lkpi_heap_used();
 	plain = __get_free_pages(GFP_KERNEL, 0);
-	check(plain && lkpi_virt_to_page((void *)plain) == NULL, "raw pages are not page structs");
+	check(plain && virt_to_page((void *)plain) == NULL, "raw pages are not page structs");
 	free_pages(plain, 0);
 	check(lkpi_heap_used() == base, "raw pages are released once");
 }

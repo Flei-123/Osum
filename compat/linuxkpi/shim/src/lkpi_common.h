@@ -19,7 +19,9 @@ u32 lkpi_pci_platform_dword(unsigned int devfn, unsigned int offset);
 
 void lkpi_mmio_note_mapping(u64 virt);
 void *lkpi_alloc_aligned(size_t size, size_t align);
-struct page *lkpi_virt_to_page(const void *addr);
+/* page_map.c: a fresh block becomes pages, and stops being pages before it is freed. */
+struct page *lkpi_pages_claim(void *block, unsigned int order);
+void lkpi_pages_forget(struct page *head);
 size_t lkpi_heap_used(void);
 void *lkpi_devres_alloc(struct device *dev, size_t size, void (*release)(void *payload));
 /* What the driver core does after remove() and after a failed probe(): runs the devm_* releases of <dev>, newest first. */

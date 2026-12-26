@@ -84,13 +84,16 @@ MAP_MM="map=1 span=1 same=1 dispi=0 $NEG"
 MAP_NO="map=0 span=0 same=0 dispi=0 $NEG"
 FR_OK="fr=1 low=1 zero=1 rw=1 over=0 nul=0 badfr=1 badn=1 free=0 twice=1 full=256 big=1 max=1"
 FR_NO="fr=0 low=0 zero=0 rw=0 over=0 nul=0 badfr=1 badn=1 free=1 twice=1 full=0 big=0 max=0"
+VM_OK="vmap=1 same=1 wc=1 foreign=0 odd=0 none=0 unmap=0 twice=1 churn=5000"
+VM_NO="vmap=0 same=0 wc=0 foreign=0 odd=0 none=0 unmap=1 twice=1 churn=0"
 check() {
-    local v=$1 cfg=$2 bar=$3 map=$4 fr=$5 held=$6 f="$D/$1.klar"
+    local v=$1 cfg=$2 bar=$3 map=$4 fr=$5 held=$6 vm=$7 f="$D/$1.klar"
     has "$f" "==END==" "$v: script ran to the end"
     has "$f" "drvstore: bind hwdemo -> " "$v: module bound to the device"
     has "$f" "hwdemo: cfg $cfg" "$v: config cases"
     has "$f" "hwdemo: bar $bar" "$v: BAR cases"
     has "$f" "hwdemo: map $map" "$v: mapping cases"
+    has "$f" "hwdemo: vm $vm" "$v: scattered frames mapped as one range"
     has "$f" "hwdemo: fr $fr" "$v: frame cases"
     has "$f" "hwdemo: done" "$v: init completed"
     hasnot "$f" "EXCEPTION" "$v: no kernel exception"
@@ -102,9 +105,9 @@ check() {
     [ "$(grep -caF -- "hwleak: run=1" "$f")" -ge 4 ] && ok "$v: failing package allocated runs on every attempt" || bad "$v: hwleak did not allocate"
     hasnot "$f" "frames reclaimed hwleak" "$v: failed bind never reaches the unload path"
 }
-check full "$CFG_OK" "$BAR_OK" "$MAP_OK" "$FR_OK" 2
-check none "$CFG_NO" "$BAR_NO" "$MAP_NO" "$FR_NO" 0
-check mmio "$CFG_NO" "$BAR_NO" "$MAP_MM" "$FR_NO" 0
-check cfgdma "$CFG_OK" "$BAR_OK" "$MAP_NO" "$FR_OK" 2
+check full "$CFG_OK" "$BAR_OK" "$MAP_OK" "$FR_OK" 2 "$VM_OK"
+check none "$CFG_NO" "$BAR_NO" "$MAP_NO" "$FR_NO" 0 "$VM_NO"
+check mmio "$CFG_NO" "$BAR_NO" "$MAP_MM" "$FR_NO" 0 "$VM_NO"
+check cfgdma "$CFG_OK" "$BAR_OK" "$MAP_NO" "$FR_OK" 2 "$VM_OK"
 hasnot "$D/gone.klar" "hwdemo: cfg" "counter-proof: no package, no module run"
 fin

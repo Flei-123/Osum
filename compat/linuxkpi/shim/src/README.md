@@ -5,7 +5,7 @@ shim; `heap*.c`, `string.c`, `printk.c`, `pci.c`, `resource.c` (regions; `iorema
 window per cache type), `memtype.c` (x86 memtype helpers for a PAT-only kernel: no MTRRs, `pgprot_*` cache bits),
 `bitops.c` are shared base runtime (host check + mutants: `hostbuild.sh`), and so are the
 `LKPI_COMMON_SOURCES` (`flags.sh`) both module sets link and the DRM ladders count as provided: `irq.c` (polled IRQ slots),
-`dma_mem.c` (DMA mapping, pages), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
+`dma_mem.c` (DMA mapping, page allocation), `page_map.c` (struct page by frame number, like SPARSEMEM: `page + n` is only valid inside one allocation, use `nth_page`), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
 IRQ vector, D-states and saved config space, PCIe link caps), `pci_platform.c` (every `pci_get_*`/`pci_bus_*` lookup: the bound function plus the read-only chipset functions host bridge 00.0 and ISA bridge 1f.0, visible only after a DRM entry hands in `k_platcfg_read`, so other modules never depend on that kernel symbol; writes to them are refused; gates `lkpipci`, `lkpii915load`), `time.c` (jiffies, sleeps and delays; they run timers and,
 outside a hold, work items; kernel clock reads of 0 or going backwards are ignored), `sg.c` (scatterlists, `dma_map_sgtable`), `task.c` (the one module task behind `current`) and `waitq.c` (wait-queue entries, wake callbacks, bit/var waits), `hrtimer.c` (hrtimers on the jiffy wheel), `tasklet.c` (tasklets on the high-priority work queue), `sched.c` (timers, completions, `schedule`, the
 softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps), `workqueue.c` (work queues and delayed work,

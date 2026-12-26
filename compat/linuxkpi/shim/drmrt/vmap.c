@@ -12,20 +12,12 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
+#include <linux/io.h>
+#include <osum/osum_if.h>
 
-#define VMAP_SLOTS_MAX 64
 #define SHRINKER_MAX 16
 #define OSUM_DEFAULT_RAM_PAGES (512UL * 1024 / 4)
 
-struct vmap_slot {
-	void *addr;
-	struct page **pages;
-	unsigned int count;
-	bool copied;
-	bool used;
-};
-
-static struct vmap_slot vmap_slots[VMAP_SLOTS_MAX];
 static struct shrinker *shrinker_list[SHRINKER_MAX];
 static BLOCKING_NOTIFIER_HEAD(oom_chain);
 static BLOCKING_NOTIFIER_HEAD(vmap_purge_chain);
@@ -42,58 +34,69 @@ static bool pages_contiguous(struct page **pages, unsigned int count)
 	return true;
 }
 
-void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
+static u64 cache_attr(pgprot_t prot)
 {
-	void *buf;
-	unsigned int i;
+	unsigned long bits = pgprot_val(prot) & _PAGE_CACHE_MASK;
 
-	(void)flags;
-	(void)prot;
-	if (!pages || !count)
-		return NULL;
-	if (pages_contiguous(pages, count))
-		return page_address(pages[0]);
-	buf = kvzalloc((size_t)count << PAGE_SHIFT, GFP_KERNEL);
-	if (!buf)
+	if (bits == (pgprot_val(pgprot_writecombine(prot)) & _PAGE_CACHE_MASK))
+		return OSUM_IOREMAP_WC;
+	return bits ? OSUM_IOREMAP_UC : OSUM_IOREMAP_WB;
+}
+
+static void *map_frames(struct page **pages, unsigned int count, u64 attr)
+{
+	u64 *frames = kvmalloc_array(count, sizeof(*frames), GFP_KERNEL);
+	unsigned int i;
+	void *addr;
+
+	if (!frames)
 		return NULL;
 	for (i = 0; i < count; i++)
-		memcpy((u8 *)buf + ((size_t)i << PAGE_SHIFT), page_address(pages[i]), PAGE_SIZE);
-	for (i = 0; i < VMAP_SLOTS_MAX; i++) {
-		if (vmap_slots[i].used)
-			continue;
-		vmap_slots[i].addr = buf;
-		vmap_slots[i].pages = pages;
-		vmap_slots[i].count = count;
-		vmap_slots[i].copied = true;
-		vmap_slots[i].used = true;
-		return buf;
-	}
-	kvfree(buf);
-	return NULL;
+		frames[i] = page_to_phys(pages[i]);
+	addr = (void *)(unsigned long)k_vmap(frames, count, attr);
+	kvfree(frames);
+	if (!addr)
+		_printk("lkpi: vmap of %u pages refused by the kernel\n", count);
+	return addr;
 }
 
+/* The mapping shows the pages themselves: what the CPU writes through it is what the device reads. */
+void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
+{
+	u64 attr = cache_attr(prot);
+
+	if (!pages || !count)
+		return NULL;
+	/* Would hand the page references to vfree(), which knows the heap only. */
+	if (flags & VM_MAP_PUT_PAGES)
+		return NULL;
+	if (attr == OSUM_IOREMAP_WB && pages_contiguous(pages, count))
+		return page_address(pages[0]);
+	return map_frames(pages, count, attr);
+}
+
+/* Device memory without struct pages (stolen memory behind the aperture). ioremap needs it in one piece. */
 void *vmap_pfn(unsigned long *pfns, unsigned int count, pgprot_t prot)
 {
-	(void)prot;
-	if (!pfns || !count)
-		return NULL;
-	return (void *)(pfns[0] << PAGE_SHIFT);
-}
-
-void vunmap(const void *addr)
-{
+	unsigned long size = (unsigned long)count << PAGE_SHIFT;
 	unsigned int i;
 
-	if (!addr)
-		return;
-	for (i = 0; i < VMAP_SLOTS_MAX; i++) {
-		if (!vmap_slots[i].used || vmap_slots[i].addr != addr)
-			continue;
-		if (vmap_slots[i].copied)
-			kvfree(vmap_slots[i].addr);
-		vmap_slots[i].used = false;
-		return;
+	if (!pfns || !count)
+		return NULL;
+	for (i = 1; i < count; i++) {
+		if (pfns[i] != pfns[0] + i)
+			return NULL;
 	}
+	if (cache_attr(prot) == OSUM_IOREMAP_WC)
+		return (void __force *)ioremap_wc(PFN_PHYS(pfns[0]), size);
+	return (void __force *)ioremap(PFN_PHYS(pfns[0]), size);
+}
+
+/* Contiguous pages were handed out at their own address, and ioremap windows stay until the next boot. */
+void vunmap(const void *addr)
+{
+	if (addr && !virt_to_page(addr))
+		k_vunmap((unsigned long)addr);
 }
 
 struct shrinker *shrinker_alloc(unsigned int flags, const char *fmt, ...)

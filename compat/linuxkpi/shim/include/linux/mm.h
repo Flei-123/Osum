@@ -15,7 +15,7 @@
 #include <linux/sysinfo.h>
 #endif
 struct address_space;
-struct page { void *zone_device_data; struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct page *head; unsigned int order; struct list_head lru; };
+struct page { void *zone_device_data; struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *head; unsigned int order; struct list_head lru; };
 struct folio { struct page page; };
 struct page *alloc_pages(gfp_t gfp, unsigned int order);
 struct page *alloc_pages_node(int nid, gfp_t gfp, unsigned int order);

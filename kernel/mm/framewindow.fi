@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Scattered frames of a store driver seen as one range (`k_vmap`, bus/drvhw.fi): 4 KiB entries in kswin.FRAMEMAP, 4 GiB of
+// addresses shared by all address spaces. Linux drivers map whole buffers this way (vmap); a frame run ends at 4 MiB.
+//
+// Addresses are handed out in 2 MiB slots, one page table each. Unmapping leaves a slot STALE: some TLB may still hold the
+// old entries, which is harmless until the addresses mean something else. When no FREE slot is left, one flush on all CPUs
+// turns every STALE slot into a FREE one, so a driver that maps and unmaps often does not pay a shootdown each time.
+
+import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.kswin
+import mm.mmframe
+import mm.kwindow
+import mm.tlbshoot
+
+export { map, unmap, reclaim, MAX_PAGES }
+
+const PAGE: u64 = 4096
+const SLOT_PAGES: u64 = 512
+const SLOT_BYTES: u64 = SLOT_PAGES * PAGE
+const SLOTS: u64 = 2048
+// 256 MiB in one mapping.
+const MAX_PAGES: u64 = 65536
+
+const FREE: u64 = 0
+const STALE: u64 = 1
+const HEAD: u64 = 2
+const TAIL: u64 = 3
+
+const PRESENT_WRITE: u64 = 3
+// Set from the start: a shared entry is never written back by a page walk.
+const ACCESSED_DIRTY: u64 = 0x60
+const NO_EXECUTE: u64 = 0x8000000000000000
+
+static mut slot_use: [u64; 2048] = [0 as u64; 2048]
+// Of the HEAD slot only: length of the mapping, who made it and when (bus/drvhw.fi counts).
+static mut slot_pages: [u64; 2048] = [0 as u64; 2048]
+static mut slot_owner: [u64; 2048] = [0 as u64; 2048]
+static mut slot_seq: [u64; 2048] = [0 as u64; 2048]
+
+fn slots_for(pages: u64) -> u64 {
+    return (pages + SLOT_PAGES - 1) / SLOT_PAGES
+}
+
+fn address_of(slot: u64) -> u64 {
+    return kswin.FRAMEMAP + slot * SLOT_BYTES
+}
+
+fn find_free(count: u64) -> u64 {
+    var slot: u64 = 0
+    var len: u64 = 0
+    while slot < SLOTS {
+        if slot_use[slot as usize] == FREE {
+            len = len + 1
+        } else {
+            len = 0
+        }
+        slot = slot + 1
+        if len == count {
+            return slot - count
+        }
+    }
+    return SLOTS
+}
+
+fn recycle_stale(state: u64) {
+    tlbshoot.flush_all(state)
+    var slot: u64 = 0
+    while slot < SLOTS {
+        if slot_use[slot as usize] == STALE {
+            slot_use[slot as usize] = FREE
+        }
+        slot = slot + 1
+    }
+}
+
+fn find_room(state: u64, count: u64) -> u64 {
+    let slot: u64 = find_free(count)
+    if slot != SLOTS {
+        return slot
+    }
+    recycle_stale(state)
+    return find_free(count)
+}
+
+// Page tables are made before anything is written, so a mapping is complete or not there at all.
+fn tables_ready(state: u64, slot: u64, count: u64) -> bool {
+    var i: u64 = 0
+    while i < count {
+        if kwindow.table(state, address_of(slot + i)) == 0 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// `list` = physical addresses, one u64 per page; 0 clears the entries.
+fn write_entries(state: u64, slot: u64, list: u64, pages: u64, bits: u64) {
+    var table: u64 = 0
+    var i: u64 = 0
+    while i < pages {
+        if i % SLOT_PAGES == 0 {
+            table = mmframe.kva(kwindow.table(state, address_of(slot + i / SLOT_PAGES)))
+        }
+        var entry: u64 = 0
+        if list != 0 {
+            entry = __mmio_read64((list + i * 8) as *mut u64) | bits
+        }
+        __mmio_write64((table + (i % SLOT_PAGES) * 8) as *mut u64, entry)
+        i = i + 1
+    }
+}
+
+fn mark_used(slot: u64, count: u64) {
+    slot_use[slot as usize] = HEAD
+    var i: u64 = 1
+    while i < count {
+        slot_use[(slot + i) as usize] = TAIL
+        i = i + 1
+    }
+}
+
+fn drop(state: u64, slot: u64) {
+    let pages: u64 = slot_pages[slot as usize]
+    write_entries(state, slot, 0, pages, 0)
+    var i: u64 = 0
+    while i < slots_for(pages) {
+        slot_use[(slot + i) as usize] = STALE
+        i = i + 1
+    }
+}
+
+// The caller has checked that every frame belongs to `owner`. `cache_bits` as pat.page_bits gives them. 0 = no room or no memory.
+fn map(state: u64, owner: u64, seq: u64, list: u64, pages: u64, cache_bits: u64) -> u64 {
+    if pages == 0 || pages > MAX_PAGES {
+        return 0
+    }
+    var bits: u64 = PRESENT_WRITE | ACCESSED_DIRTY | cache_bits
+    if kstate.get(state, ksmem.NX_OK) != 0 {
+        bits = bits | NO_EXECUTE
+    }
+    let count: u64 = slots_for(pages)
+    let flags: u64 = kwindow.lock(state)
+    let slot: u64 = find_room(state, count)
+    let ok: bool = slot != SLOTS && tables_ready(state, slot, count)
+    if ok {
+        write_entries(state, slot, list, pages, bits)
+        mark_used(slot, count)
+        slot_pages[slot as usize] = pages
+        slot_owner[slot as usize] = owner
+        slot_seq[slot as usize] = seq
+    }
+    kwindow.unlock(flags)
+    if !ok {
+        return 0
+    }
+    return address_of(slot)
+}
+
+fn unmap(state: u64, owner: u64, va: u64) -> bool {
+    if va < kswin.FRAMEMAP || va >= address_of(SLOTS) || va % SLOT_BYTES != 0 {
+        return false
+    }
+    let slot: u64 = (va - kswin.FRAMEMAP) / SLOT_BYTES
+    let flags: u64 = kwindow.lock(state)
+    let ok: bool = slot_use[slot as usize] == HEAD && slot_owner[slot as usize] == owner
+    if ok {
+        drop(state, slot)
+    }
+    kwindow.unlock(flags)
+    return ok
+}
+
+// Everything `owner` mapped after `since` goes, before its frames do.
+fn reclaim(state: u64, owner: u64, since: u64) {
+    let flags: u64 = kwindow.lock(state)
+    var dropped: bool = false
+    var slot: u64 = 0
+    while slot < SLOTS {
+        if slot_use[slot as usize] == HEAD && slot_owner[slot as usize] == owner && slot_seq[slot as usize] > since {
+            drop(state, slot)
+            dropped = true
+        }
+        slot = slot + 1
+    }
+    if dropped {
+        recycle_stale(state)
+    }
+    kwindow.unlock(flags)
+}

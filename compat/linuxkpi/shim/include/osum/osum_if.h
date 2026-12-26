@@ -27,7 +27,7 @@
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
 	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd \
-	k_display_claim k_display_release
+	k_display_claim k_display_release k_vmap k_vunmap
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -44,6 +44,9 @@ unsigned long long k_ioremap(unsigned long long phys, unsigned long long size);
 unsigned long long k_ioremap_attr(unsigned long long phys, unsigned long long size, unsigned long long attr);
 unsigned long long k_frames(unsigned long long count);
 void k_frames_free(unsigned long long addr, unsigned long long count);
+/* Scattered pages of k_frames runs as one range of addresses; attr as for k_ioremap_attr. 0 = refused or no room. */
+unsigned long long k_vmap(const unsigned long long *frames, unsigned long long count, unsigned long long attr);
+unsigned long long k_vunmap(unsigned long long addr);
 unsigned long long k_clock_ns(void);
 unsigned long long k_mmio_fake(void);
 unsigned long long k_mmio_rd(unsigned long long offset);
