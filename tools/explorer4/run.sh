@@ -79,9 +79,8 @@ foto 16-context
 taste esc
 warte 3
 # --- 3. preview pane with the first bytes of a text file: row 1 is brief.txt (row 0 is the folder config)
+# (the pane is open from the start)
 klickauf ftabzeile1
-warte 2
-taste alt-p
 warte 4
 foto 17-preview-text
 # --- 3c. picture previews: row 4 = zz-pic.png, row 5 = zz-pic.ppm
@@ -93,6 +92,8 @@ klickauf ftabzeile5
 warteauf explorer: preview img state=1 w=32 h=32 || 60
 warte 3
 foto 19-preview-ppm
+taste alt-p
+warte 3
 taste alt-p
 warte 3
 # --- 2. sort menu: Size (row 1), Type (row 3), Reversed (row 4)
@@ -146,8 +147,8 @@ hat "$S" 'explorer: sort column=4 rev=0' "By type -> sort column=4"
 hat "$S" 'explorer: sort column=4 rev=1' "Reversed -> rev=1"
 
 echo "== 3. Alt+P preview pane, text content =="
-hat "$S" 'explorer: preview on=1' "Alt+P switches the preview pane on"
-hat "$S" 'explorer: preview on=0' "Alt+P again switches it off"
+hat "$S" 'explorer: preview on=1' "Alt+P switches the details pane on again"
+hat "$S" 'explorer: preview on=0' "Alt+P switches it off"
 hat "$S" 'explorer: preview txt n=21' "the preview reads the 21 bytes of brief.txt (\"Ein Brief an Tester.\")"
 
 echo "== 3c. picture preview =="
