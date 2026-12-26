@@ -154,7 +154,7 @@ and a read-only look at the device (build 9440, 26.12.2026).
 |---|---|---|
 | kernel | `/bin/cat /etc/osversion` | a build from a main that contains this package's sources (flow stacks and `modguard.unwindable`; build 9440 is too old) |
 | dev mode | `/bin/jarvisctl dev` | `Dev mode: ACTIVE` |
-| hang detector | right after a reboot (klog rotates): `/bin/sh -c "/bin/klog \| /bin/grep hang:"` | `hang: on hard=10 ... pmu=N` with N above 0. With `pmu=0` or no line **stop**: a bind that hangs would not restart |
+| hang detector | right after a reboot (klog rotates): `/bin/sh -c "/bin/klog \| /bin/grep hang:"` | `hang: on, hard limit s and pmu version: 10 N` with N above 0 (in klog since the build after 9534). With N = 0 or no line **stop**: a bind that hangs would not restart |
 | boot words | `/bin/cat /proc/cmdline` | `crashrestart` present, no `nonmi`, no `nminoreset` |
 | no earlier crash loop | `/bin/cat /proc/safe` | `safe=0`, `fails=0` |
 | power and person | | on AC, lid open, someone at the machine who looks at the panel and can reach the power button; USB rescue stick at hand |
