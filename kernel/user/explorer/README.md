@@ -23,4 +23,4 @@ Shared state lives in `expbase`; the model (`kernel/user/expmodell.fi`) and the 
 Start (vmodus 4) is the default view of a plain launch; folder paths come from `kernel/user/knownfolders.fi`.
 
 Gates: `tools/knownfolders/run.sh`, `tools/explorer2/run.sh`, `tools/explorer3/run.sh`, `tools/explorer4/run.sh`,
-`tools/explorericons/run.sh`, `tools/midline/run.sh`, `tools/exptransfer/run.sh`.
+`tools/explorericons/run.sh`, `tools/midline/run.sh`, `tools/exptransfer/run.sh`, `tools/explorerglass/run.sh` (the look).

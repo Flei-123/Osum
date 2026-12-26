@@ -9,4 +9,4 @@ The window page of the file manager as elements (`kernel/user/fuiscene/page`); i
 - `exptip` tooltip and spoken name of a sign
 
 Nothing here decides anything: keys go to `expmenu`, data comes from `expwork`, `expstartdata`, `exppreview`.
-Gate: `tools/explorerdesign` (pixels against the design).
+Gate: `tools/explorerglass` (pixels against the design).
