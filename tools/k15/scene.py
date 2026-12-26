@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 import difflib
+import itertools
 import subprocess
 import sys
 import tempfile
@@ -27,8 +28,10 @@ def normalize(text):
     return "".join(text.lower().split())
 
 
-def read_text(image, zoom):
+def read_text(image, zoom, stretch):
     gray = ImageOps.grayscale(image)
+    if stretch:
+        gray = ImageOps.autocontrast(gray, cutoff=1)
     if ImageStat.Stat(gray).mean[0] < DARK_MEAN:
         gray = ImageOps.invert(gray)
     gray = gray.resize((gray.width * zoom, gray.height * zoom), Image.LANCZOS)
@@ -47,8 +50,9 @@ def cmd_ocr(args):
     image = crop(args[0], x, y, w, h)
     best = 0.0
     seen = ""
-    for zoom in OCR_ZOOMS:
-        text = read_text(image, zoom)
+    # a selected row on dark glass has little contrast; stretched it reads well, a field with a bright rim does not
+    for zoom, stretch in itertools.product(OCR_ZOOMS, (False, True)):
+        text = read_text(image, zoom, stretch)
         score = difflib.SequenceMatcher(None, normalize(text), normalize(expected)).ratio()
         if score >= best:
             best = score

@@ -537,8 +537,11 @@ fi
 rowbox() { echo "$((FCX + $2)) $((FCY + TTOP + $1 * TZH + 4)) $3 $((TZH - 8))"; }
 W1=$((${SP[1]} - TX - 8)); W2=$((${SP[2]} - ${SP[1]} - 8)); W3=$((${SP[3]} - ${SP[2]} - 8)); W4=$((TEND - ${SP[3]}))
 HEADY=$((TTOP - TKOPF))
-column=0
-for word in "Name" "Date modified" "Type" "Size"; do
+# the first heading stands over the icons, not over the names
+TLEFT=$(rect "$TMPD/files.txt" explorer 26 x)
+scn "header, column 1 is called 'Name'" ocr "$TMPD/files.ppm" $((FCX + TLEFT + 6)) $((FCY + HEADY)) 50 34 "Name"
+column=1
+for word in "Date modified" "Type" "Size"; do
     scn "header, column $((column + 1)) is called '$word'" \
         ocr "$TMPD/files.ppm" $((FCX + ${SP[column]})) $((FCY + HEADY)) $((column == 1 ? W2 : 90)) 34 "$word"
     column=$((column + 1))
@@ -590,10 +593,11 @@ num "by key 1 (size, column 4)" "$sb" eq 1
 scn "sorted by size the empty file comes first among the files" ocr "$TMPD/fsort.ppm" $(rowbox 2 "$TX" "$W1") "delta.txt"
 scn_not "sorted by name something else stood there" ocr "$TMPD/files.ppm" $(rowbox 2 "$TX" "$W1") "delta.txt"
 PXC=$((TX + 100)); PYC=$((TTOP + 2 * TZH + TZH / 2))
-# the item menu has 15 rows and 5 separators (9 px each, none before row 0); "New folder" (row 8) sits below 3 of them
-POPH=$((15 * 28 + 5 * 9 + 8))
+# the item menu has 15 rows and 5 separators, none before row 0; "New folder" (row 8) sits below 3 of them
+MROW=36; MSEP=9
+POPH=$((15 * MROW + 5 * MSEP + 8))
 if [ $((PYC + POPH)) -gt "$FBH" ]; then POPY=$((FBH - POPH)); else POPY=$PYC; fi
-DYREL=$((POPY + 4 + 8 * 28 + 3 * 9 + 14 - PYC))
+DYREL=$((POPY + 4 + 8 * MROW + 3 * MSEP + MROW / 2 - PYC))
 M="$TMPD/fneu.mon"; : > "$M"
 zeiger "$M" "$((FCX + PXC))" "$((FCY + PYC))"
 cat >> "$M" <<EOF
@@ -609,13 +613,7 @@ sendkey n
 sendkey e
 sendkey u
 warte 0.5
-EOF
-OKCX=$(( (FBW - 320) / 2 + 16 + 68 ))
-OKCY=$(( (FBH - 200) / 2 + 200 - 52 + 18 ))
-zeiger "$M" $((FCX + OKCX)) $((FCY + OKCY))
-cat >> "$M" <<EOF
-mouse_button 1
-mouse_button 0
+sendkey ret
 warte 1.2
 EOF
 foto fneu "gfx wm wigfiles wmhold wiglong $GRUND" "$M"
