@@ -14,7 +14,7 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 | `tbbarstate` | node state of the items: hover / pressed from the scene node (`hot`, `down`), painted state, damage, `poll` |
 | `tbbarcheck` | self-test of the partial pass (`damage_check=1|2` in the taskbar config, read only) |
 | `tbshadow` | glyph shadow of the "clear" bar (opacity 0..100 %, Settings > Personalisation > Taskbar); cast after a full pass in `tbbarpass.settle` |
-| `tbisland` | the floating islands: band geometry, island boxes, pane publication to the window server, hit test, flyout anchor |
+| `tbisland` | the floating islands: band geometry (tighter on screens under 400 pt), island boxes, pane publication to the window server, hit test, flyout anchor |
 | `tbdock` | places the app side of a horizontal bar (centred or left) between the screen edge and the status island |
 | `tbappsym` | app symbols and title shortening |
 | `tbstartlogo` | start-button mark rendered from SVG at the exact device size, cached (gate `startlogo`) |

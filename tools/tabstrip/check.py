@@ -68,7 +68,7 @@ rects = {}
 for m in re.finditer(r"explorer: rect id=(\d+) kind=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)", ser):
     rects[int(m.group(1))] = tuple(int(m.group(k)) for k in (3, 4, 5, 6))
 sc = 1
-mm = re.search(r"taskbar: geom edge=\d+ x=\d+ y=\d+ w=\d+ h=(\d+)", ser)
+mm = re.search(r"taskbar: geom edge=\d+ x=\d+ y=\d+ w=\d+ h=\d+ vertical=\d+ thick=(\d+)", ser)
 if mm and int(mm.group(1)) >= 60:
     sc = 2
 for tid in (50, 51):

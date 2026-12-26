@@ -25,7 +25,10 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
-BARY=${BARY:-790}
+# r2179: the bar floats. An empty spot of it is the side padding of the left-aligned app island (screen 1280x800:
+# 5 px inside its left edge, above the dock gap); below that and beside the islands a click belongs to the desktop.
+BARX=${BARX:-25}
+BARY=${BARY:-760}
 printf '# probe entry: an app registers a row without touching the shell\ntaskbar|Probe entry|/bin/true\n' > "$TMPD/ctxmenu.conf"
 export EH_ETC_EXTRA="/etc/ctxmenu.conf=$TMPD/ctxmenu.conf@0644"
 
@@ -33,21 +36,21 @@ cat > "$TMPD/dreh.txt" <<EOT
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
 foto 00-before
-rklick 700,$BARY
+rklick $BARX,$BARY
 warte 3
 foto 01-menu
 klickauf bmenue0
 warte 4
-rklick 700,$BARY
+rklick $BARX,$BARY
 warte 3
 klickauf bmenue1
 warte 10
 foto 02-settings
-rklick 700,$BARY
+rklick $BARX,$BARY
 warte 3
 klickauf bmenue2
 warte 4
-rklick 700,$BARY
+rklick $BARX,$BARY
 warte 3
 foto 03-menu2
 taste esc

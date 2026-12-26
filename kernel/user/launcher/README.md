@@ -14,7 +14,7 @@ references are `module.name`, cyclic imports are fine).
 - `lnpins`, `lnctx`, `lnmru`: pinned tiles, tile context menu, recently started programmes.
 - `lnhome`, `lntiles`, `lnw11cb`, `lnbuild`: home view layout, tile/list lines, cards, scene construction. There is no best-match card: left is the ONE ranked result list, right the detail panel of the selected row.
 - `lnconf`: configuration, style and app list refresh.
-- `lngeom`: anchor, size, refit, head follow.
+- `lngeom`: anchor, size, refit, head follow. The menu height follows the reserved work area, not the bar thickness.
 - `lnpower`: power button popup and actions.
 - `lnrects`: rectangle/node dumps for the audit.
 

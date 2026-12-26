@@ -481,7 +481,8 @@ class Fahrer:
             y -= (1 << 64)
         sk = 1
         g = None
-        for g in re.finditer(r"taskbar: geom edge=\d+ x=\d+ y=\d+ w=\d+ h=(\d+)", t):
+        # the bar window is a band (gap + island + head room), so the scale is read from the thickness, not from h
+        for g in re.finditer(r"taskbar: geom edge=\d+ x=\d+ y=\d+ w=\d+ h=\d+ vertical=\d+ thick=(\d+)", t):
             pass
         if g is not None and int(g.group(1)) >= 60:
             sk = 2

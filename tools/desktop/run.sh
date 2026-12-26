@@ -478,7 +478,9 @@ def go(x, y):
         dx -= sx
         dy -= sy
     return out
-L = go(520, 586)
+# r2179: the empty part of the bar is the side padding of the app island; the press point must be nearer to the
+# bottom than to the left edge, or the first preview is already the left one
+L = go(29, 572)
 L += ["warte 1", "mouse_button 1", "warte 1"]
 # pull towards the left edge, in packets a PS/2 mouse can carry
 L += ["mouse_move -120 -60"] * 3 + ["mouse_move -40 -66", "warte 1"]
@@ -500,10 +502,10 @@ num "the preview followed the pointer (rectangles drawn)" "$prv" ge 2
 has "$L" "taskbar: drag done edge=2 written=1" "letting go moved the bar and wrote the file"
 g=$(grep -a 'taskbar: geom ' "$L" | tail -1)
 same "the bar is now vertical" "1" "$(printf '%s' "$g" | grep -oE 'vertical=[0-9]+' | sed 's/.*=//')"
-same "at x=0 with the full height" "x=0 y=0 w=104 h=600" \
+same "at x=0 with the full height" "x=0 y=0 w=152 h=600" \
     "$(printf '%s' "$g" | grep -oE 'x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+')"
 w=$(grep -a 'taskbar: work ' "$L" | tail -1 | grep -oE 'x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+')
-same "and the work area moved with it" "x=104 y=0 w=696 h=600" "$w"
+same "and the work area moved with it" "x=152 y=0 w=648 h=600" "$w"
 # THE FILE, READ BACK OUT OF THE DISK IMAGE. Not out of the program's
 # memory -- out of the blocks.
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/live-drag.img" /etc/taskbar.conf \
@@ -674,7 +676,7 @@ PYEOF
     ename=$(grep -a 'taskbar: conf ' "$L" | tail -1 | grep -oE 'ename=[a-z]+' | sed 's/.*=//')
     same "the taskbar -- a different process -- re-read the file and moved to" "right" "$ename"
     g=$(grep -aE 'taskbar: geom edge=[0-9]+ x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+ vertical=[0-9]+ thick=[0-9]+ shown=[0-9]+' "$L" | tail -1 | grep -oE ' x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+' | sed 's/^ //')
-    same "to exactly the right edge" "x=696 y=0 w=104 h=600" "$g"
+    same "to exactly the right edge" "x=648 y=0 w=152 h=600" "$g"
     png "$TMPD/settings.ppm" "settings"
 fi
 

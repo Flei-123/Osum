@@ -57,9 +57,11 @@ grep -aq 'taskbar: field lang .* lines=1' "$W" && ok "the language field is ther
 grep -aq 'taskbar: text lang .* t=DEU$' "$W" && ! grep -aq 'taskbar: text lang .* t=DE$' "$W" && ok "it says DEU only" || bad "wrong language text"
 grep -aq 'taskbar: text clock .* t=[0-9][0-9]:[0-9][0-9]$' "$W" && grep -aqE 'taskbar: text clock .* t=[0-9]{2}\.[0-9]{2}\.[0-9]{4}$' "$W" \
     && ok "clock: time over date, four digit year" || bad "clock text"
-# W3 polish run: 48 points high, 40 point buttons (W-C1: no keyboard symbol any more)
-grep -aqE 'taskbar: geom .* h=48 ' "$W" && ok "the bar is 48 points high (Windows 11)" || bad "bar height: $(grep -a 'taskbar: geom ' "$W" | tail -1)"
-grep -aqE 'taskbar: pin explorer .* w=40 h=40 ' "$W" && ok "the buttons are 40x40 (Windows 11)" || bad "button size: $(grep -a 'taskbar: pin explorer ' "$W" | head -1)"
+# W3 polish run: 48 points high (W-C1: no keyboard symbol any more). r2179: the bar floats as islands, the window is the
+# whole band (gap + island + head room), so the thickness is read from thick=, not from the window height; the
+# island padding is the breathing room, so the buttons fill the thickness (48x48, icons as in the approved design).
+grep -aqE 'taskbar: geom .* thick=48 ' "$W" && ok "the bar is 48 points thick (Windows 11)" || bad "bar height: $(grep -a 'taskbar: geom ' "$W" | tail -1)"
+grep -aqE 'taskbar: pin explorer .* w=48 h=48 ' "$W" && ok "the buttons fill the bar (48x48)" || bad "button size: $(grep -a 'taskbar: pin explorer ' "$W" | head -1)"
 grep -aqE 'taskbar: icon field=kbd ' "$W" && bad "a keyboard symbol sticks to the language code" || ok "no keyboard symbol in front of the language"
 grep -aqE 'taskbar: text clock .* t=[0-9]{2}:[0-9]{2}:[0-9]{2}$' "$W" && bad "the clock shows seconds" || ok "no seconds in the clock"
 echo "== A2. the IMAGE's own taskbar.conf is the Windows 11 layout (tools/usbimg/build.sh)"
@@ -73,7 +75,7 @@ grep -aq 'taskbar: field lang' "$D" && bad "the default bar has a language field
 grep -aqE 'taskbar: text clock .* t=[0-9]{2}:[0-9]{2}$' "$D" && ok "the default clock is one line, time only" || bad "default clock changed"
 grep -aqE 'taskbar: text clock .* t=[0-9]{2}\.[0-9]{2}\.[0-9]{4}$' "$D" && bad "default bar shows a four digit year" || ok "no four digit year by default"
 grep -aq 'taskbar: icon field=kbd' "$D" && bad "the default bar has a keyboard symbol" || ok "no keyboard symbol without tray_language=1"
-grep -aqE 'taskbar: geom .* h=48 ' "$D" && bad "the default bar is 48 high" || ok "the default bar keeps its height (not 48)"
+grep -aqE 'taskbar: geom .* thick=48 ' "$D" && bad "the default bar is 48 thick" || ok "the default bar keeps its thickness (not 48)"
 echo "== C. the picture"
 if [ -s "$T/w/desktop.png" ]; then
     mkdir -p docs/shots/win11bar; cp "$T/w/desktop.png" docs/shots/win11bar/desktop.png
@@ -117,8 +119,8 @@ CONF
 mach "$T/b0" tbconf="$T/win11b.conf" accel=$ACC uitrace=yes mode=dark scheme=night > "$T/b0.log" 2>&1
 B0="$T/b0/serial.txt"
 field() { grep -a "^taskbar: $1 " "$2" | tail -1 | grep -oE "$3=[0-9]+" | tail -1 | cut -d= -f2; }
-tvx=$(field taskview "$B0" x); tvw=$(field taskview "$B0" w); stx=$(field start "$B0" x); stw=$(field start "$B0" w)
-chx=$(field chevron "$B0" x); chw=$(field chevron "$B0" w); lgx=$(field "field lang" "$B0" x)
+tvx=$(field taskview "$B0" x); tvw=$(field taskview "$B0" w); tvy=$(field taskview "$B0" y); tvh=$(field taskview "$B0" h); stx=$(field start "$B0" x); stw=$(field start "$B0" w)
+chx=$(field chevron "$B0" x); chw=$(field chevron "$B0" w); chy=$(field chevron "$B0" y); chh=$(field chevron "$B0" h); lgx=$(field "field lang" "$B0" x)
 gx=$(field group "$B0" x); gw=$(field group "$B0" w); nx=$(field "field net" "$B0" x); nw=$(field "field net" "$B0" w)
 p1=$(grep -a '^taskbar: pin ' "$B0" | head -1 | sed 's/.* x=\([0-9]*\) .*/\1/')
 [ -n "$tvx" ] && [ "${tvw:-0}" -ge 32 ] && ok "the task view button is there ($tvw wide at $tvx)" || bad "no task view button ($tvx/$tvw)"
@@ -139,7 +141,7 @@ BARY=$(grep -a '^taskbar: geom ' "$B0" | tail -1 | grep -oE ' y=[0-9]+' | tail -
 echo "        bar y=$BARY, explorer pin $ex,$ey ${ew}x$eh"
 mach "$T/b1" tbconf="$T/win11b.conf" accel=$ACC uitrace=yes mode=dark scheme=night extra="wighalt=45" click=$((ex + ew / 2)),$((BARY + ey + eh / 2)) warten=16 > "$T/b1.log" 2>&1 &
 P1=$!
-mach "$T/b2" tbconf="$T/win11b.conf" accel=$ACC uitrace=yes mode=dark scheme=night click=$((chx + chw / 2)),$((BARY + 20)) click=$((tvx + tvw / 2)),$((BARY + 20)) warten=3 > "$T/b2.log" 2>&1 &
+mach "$T/b2" tbconf="$T/win11b.conf" accel=$ACC uitrace=yes mode=dark scheme=night click=$((chx + chw / 2)),$((BARY + chy + chh / 2)) click=$((tvx + tvw / 2)),$((BARY + tvy + tvh / 2)) warten=3 > "$T/b2.log" 2>&1 &
 P2=$!
 wait $P1 $P2
 B1="$T/b1/serial.txt"; B2="$T/b2/serial.txt"
@@ -182,7 +184,7 @@ mkdir -p docs/shots/win11bar
 [ -s "$T/b1/desktop.png" ] && cp "$T/b1/desktop.png" docs/shots/win11bar/badge.png
 [ -s "$T/b2/desktop.png" ] && cp "$T/b2/desktop.png" docs/shots/win11bar/taskview.png
 [ -s "$T/b0/desktop.png" ] && cp "$T/b0/desktop.png" docs/shots/win11bar/tray.png
-echo "== G. proportions: icon, tile, pill, gap (OrientOS: 28 px icon in a 40 px tile (Windows 11 glyphs fill their 24 px box fully) on a 48 px bar, pill 6/16 x 3, 4 px below the icon)"
+echo "== G. proportions: icon, tile, pill, gap (OrientOS: 33 px icon in a 48 px tile (r2179), else 28 in 40 (Windows 11 glyphs fill their 24 px box fully) on a 48 px bar, pill 6/16 x 3, 4 px below the icon)"
 PROP=tools/win11bar/proportions.py
 BARY48=$(grep -a '^taskbar: geom ' "$W" | tail -1 | grep -oE ' y=[0-9]+' | tail -1 | cut -d= -f2)
 pin_xy() { grep -a "^taskbar: pin $2 " "$1" | tail -1 | sed 's/.* x=\([0-9]*\) y=\([0-9]*\) w=\([0-9]*\) h=\([0-9]*\) .*/\1 \2 \3 \4/'; }
@@ -198,7 +200,7 @@ wait $PG1 $PG2 $PG3
 G3="$T/g3/serial.txt"
 G1="$T/g1/serial.txt"; G2="$T/g2/serial.txt"
 grep -aE '^taskbar: (pill|sym btn=|pin start|click )' "$G1" | tail -8 | sed 's/^/        g1 /'
-python3 -I "$PROP" "$G1" 1 28 > "$T/g1.res" 2>&1 && ok "48 px bar: every proportion matches Windows 11" || { bad "48 px bar proportions"; sed 's/^/        /' "$T/g1.res"; }
+python3 -I "$PROP" "$G1" 1 33 > "$T/g1.res" 2>&1 && ok "48 px bar: every proportion matches Windows 11" || { bad "48 px bar proportions"; sed 's/^/        /' "$T/g1.res"; }
 python3 -I "$PROP" "$G2" 1 0 > "$T/g2.res" 2>&1 && ok "40 px bar: icon ratio, pill and gap keep the Windows 11 proportions" || { bad "40 px bar proportions"; sed 's/^/        /' "$T/g2.res"; }
 python3 -I "$PROP" "$G3" 2 0 > "$T/g3.res" 2>&1 && ok "scale 2, light: icon ratio, pill and gap scale with the bar" || { bad "scale 2 proportions"; sed 's/^/        /' "$T/g3.res"; grep -aE '^taskbar: (pill|sym btn=|geom)' "$G3" | tail -3 | sed 's/^/        g3 /'; }
 nres=$(grep -ac '^OK' "$T/g1.res")

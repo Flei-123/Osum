@@ -42,6 +42,9 @@ import sys
 
 SCREEN_W = 800
 SCREEN_H = 600
+# r2179: the bar floats. Its window reserves the whole band, thickness + dock gap (20) + island padding (2 x 11)
+# + head room (6).
+BAND_EXTRA = 48
 EDGES = {"bottom": 0, "top": 1, "left": 2, "right": 3}
 
 
@@ -82,7 +85,7 @@ def main():
         return 2
     text = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
     edge = sys.argv[2]
-    thick = int(sys.argv[3])
+    thick = int(sys.argv[3]) + BAND_EXTRA
     nostrut = "--nostrut" in sys.argv
     if edge not in EDGES:
         print("unknown edge: %s" % edge)
