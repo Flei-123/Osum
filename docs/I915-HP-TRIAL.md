@@ -86,7 +86,7 @@ After the reboot: `/bin/drvctl list` unchanged, klog has no `drvstore: bind lkpi
 ```
 
 Expected klog, in this order: `lkpi: display claim for i915 granted`, `lkpi: firmware 1 of 1 pinned files served`,
-`Found KABYLAKE/ULT (device ID 5916)`, `lkpi: modeset <w>x<h> ok`, `lkpi: kms backend registered`; then `/proc/gpu`
+`Found KABYLAKE/ULT (device ID 5916)`, `lkpi: modeset <w>x<h> ok`, `lkpi: panel attached`; then `/proc/gpu`
 `owner=i915` and the desktop on the panel.
 
 ## 5. Measure

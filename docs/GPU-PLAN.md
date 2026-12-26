@@ -102,7 +102,7 @@ exposed as an Osum driver-private ioctl family in the `DRM_COMMAND_BASE` range s
 | fd, minors, VERSION, GET_CAP, master | core | core | core | core | core | core |
 | GEM handle table, GEM_CLOSE, PRIME, dma-buf fds | core | core | core (shim bridges `drm_gem_object` to core handles) | core (bridge) | core (bridge) | core |
 | syncobj, sync_file, eventfd | core | core | core (shim maps `drm_syncobj_*` to core) | core | core | core |
-| KMS / atomic / vblank events | core | core + virtio backend | core + i915 display via `KmsOps` bridge | core + DC bridge | core + nouveau disp bridge | core + own backend |
+| KMS / atomic / vblank events | core | core + virtio backend | core + i915 display, its buffer adopted as panel | core + DC bridge | core + nouveau disp bridge | core + own backend |
 | BO create with placement | generic op | RESOURCE_CREATE(_BLOB) translates | `I915_GEM_CREATE_EXT` / `XE_GEM_CREATE` in Linux code | `AMDGPU_GEM_CREATE` in Linux code | `NOUVEAU_GEM_NEW` in Linux code | generic ioctl directly |
 | VM bind | generic op | n/a (host owns VA) | softpin in execbuf2 / `XE_VM_BIND` | `AMDGPU_GEM_VA` | `NOUVEAU_VM_BIND` | generic ioctl directly |
 | Submit | generic op | EXECBUFFER translates (virgl/venus stream) | `EXECBUFFER2` / `XE_EXEC` | `AMDGPU_CS` | `NOUVEAU_EXEC` | generic ioctl directly |
@@ -119,7 +119,7 @@ into the base module `linuxkpi`, as `docs/LINUXKPI-PLAN.md` section 7 first plan
 those 11 files. The measurement against it: 7 of the 11 compiled at once, the rest needed small shim headers, while the re-implementation
 had a `drm_device` layout of its own for bochs and dummies behind real names (`drm_ioctl` always -ENOTTY, `drm_is_current_master` always
 true), so i915 would have linked and then failed. What stays with the kernel's core: the storage of buffers (a GEM object can be backed by a
-generic-core buffer, `shim/drmrt/gem.c`), the display (`shim/drmrt/kms_client.c`, an in-kernel DRM client that serves `KmsOps`) and the
+generic-core buffer, `shim/drmrt/gem.c`), the display (`shim/drmrt/kms_client.c`, an in-kernel DRM client whose buffer becomes the kernel's panel) and the
 file descriptors of user processes. Open: a driver's PRIME/syncobj descriptors live inside the module; handing them to another process
 goes through the core and is part of M6/M8. Gate `lkpidrmlink` turns red when the shim defines a DRM structure or function of its own again.
 
@@ -471,7 +471,7 @@ Ahead of M5 (22.12., QEMU and host only, no silicon):
   `/lib/firmware`, so installing it on a machine needs the driver feed.
 - Display handover: before the probe of a display function the module claims the display (`kernel/gfx/drm/dispowner.fi`), the
   native Intel driver puts the plane back on the firmware framebuffer (`drv/gpu/intel/igtakeover.fi`) and refuses while its own
-  engines run. `/proc/gpu` `owner=` names the driver only while its KMS backend paints, else `kernel`. Gate `drm`. Not covered:
+  engines run. `/proc/gpu` `owner=` names the driver only while the screen shows its buffer, else `kernel`. Gate `drm`. Not covered:
   the native stand-down on silicon and giving the display back to the native driver (needs a reboot).
 
 Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort criteria in `docs/I915-HP-TRIAL.md`):

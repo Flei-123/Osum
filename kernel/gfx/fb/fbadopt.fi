@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The panel after a loaded display driver switched the scan-out to a buffer of its own: everything that draws keeps its
+// path and only the memory behind it changes. The buffer has to be plain linear 32-bit memory that is visible without
+// any call into the driver. The firmware's panel stays mapped, so going back cannot fail.
+profile kernel
+
+import gfx.font
+import lib.kstate
+import gfx.fb.fbbase
+import gfx.fb.fbdraw
+import gfx.fb.fbhold
+import gfx.fb.fbpanel
+
+export { adopt, give_back, adopted }
+
+const PIXEL: u64 = 4
+const N_FIELDS: u64 = 15
+
+static mut taken: bool = false
+static mut saved: [u64; 15] = [0 as u64; 15]
+
+// What describes the panel, as opposed to what is drawn on it.
+fn field(i: u64) -> u64 {
+    if i == 0 { return fbbase.S_ADDR }
+    if i == 1 { return fbbase.S_PHYS }
+    if i == 2 { return fbbase.S_BLOCK }
+    if i == 3 { return fbbase.S_OFFSET }
+    if i == 4 { return fbbase.S_BYTES }
+    if i == 5 { return fbbase.S_STRIPE }
+    if i == 6 { return fbbase.S_UNCACHED }
+    if i == 7 { return fbbase.S_BPP }
+    if i == 8 { return fbbase.S_READY }
+    if i == 9 { return fbpanel.S_PWIDTH }
+    if i == 10 { return fbpanel.S_PHEIGHT }
+    if i == 11 { return fbpanel.S_PPITCH }
+    if i == 12 { return fbpanel.S_PRS }
+    if i == 13 { return fbpanel.S_PGS }
+    return fbpanel.S_PBS
+}
+
+fn save(state: u64) {
+    var i: u64 = 0
+    while i < N_FIELDS {
+        saved[i as usize] = kstate.get(state, fbbase.FB_OFF + field(i))
+        i = i + 1
+    }
+}
+
+fn restore(state: u64) {
+    var i: u64 = 0
+    while i < N_FIELDS {
+        kstate.set(state, fbbase.FB_OFF + field(i), saved[i as usize])
+        i = i + 1
+    }
+}
+
+fn adopted() -> bool {
+    return taken
+}
+
+// A machine without a firmware framebuffer gets its first console here.
+fn first_console(state: u64, w: u64, h: u64) {
+    font.load(state + fbbase.FONT_OFF)
+    fbpanel.reset_look(state)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_RSHIFT, 16)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_GSHIFT, 8)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_BSHIFT, 0)
+    fbpanel.reset_text(state, w, h)
+}
+
+// S_PHYS and S_BLOCK become 0: the pages of the buffer are scattered, so there is no block /dev/fb could map.
+fn point_at(state: u64, base: u64, w: u64, h: u64, pitch: u64) {
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_ADDR, base)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_PHYS, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_BLOCK, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_OFFSET, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_BYTES, pitch * h)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_STRIPE, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_UNCACHED, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_BPP, PIXEL * 8)
+    kstate.set(state, fbbase.FB_OFF + fbpanel.S_PWIDTH, w)
+    kstate.set(state, fbbase.FB_OFF + fbpanel.S_PHEIGHT, h)
+    kstate.set(state, fbbase.FB_OFF + fbpanel.S_PPITCH, pitch)
+    fbpanel.set_panel_order(state, 16, 8, 0)
+}
+
+// `base` is a write-combined kernel address. The caller keeps every painter out and has grown the back buffer.
+fn adopt(state: u64, base: u64, w: u64, h: u64, pitch: u64) -> bool {
+    if taken || base == 0 || w == 0 || h == 0 || pitch < w * PIXEL {
+        return false
+    }
+    // Both show something else than the panel address: a page flip chain, or a resource of the host.
+    if fbdraw.flip_on(state) || fbdraw.on_vgpu(state) {
+        return false
+    }
+    let back: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_BACK)
+    if back != 0 && fbpanel.back_bytes(state) < pitch * h {
+        return false
+    }
+    let _was_held: bool = fbhold.release(state)
+    save(state)
+    if !fbdraw.ready(state) {
+        first_console(state, w, h)
+    }
+    point_at(state, base, w, h, pitch)
+    taken = true
+    show(state)
+    return true
+}
+
+fn show(state: u64) {
+    fbpanel.relayout(state)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_READY, 1)
+    fbpanel.flush(state)
+}
+
+fn give_back(state: u64) {
+    if !taken {
+        return
+    }
+    restore(state)
+    taken = false
+    if fbdraw.ready(state) {
+        show(state)
+    }
+}

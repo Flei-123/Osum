@@ -432,35 +432,29 @@ static u32 expected_pixel(u32 x, u32 y, u32 w, u32 h)
 
 #define KMS_W 1024
 #define KMS_H 768
-#define KMS_SMALL_W 640
-#define KMS_SMALL_H 480
+/* What the module handed over as the panel. */
+static struct {
+	u64 base;
+	u64 width;
+	u64 height;
+	u64 pitch;
+	int attached;
+} panel;
 
-static struct osum_kms_ops kms_ops;
-static int kms_registered;
-static u32 kms_source[KMS_W * KMS_H] __attribute__((aligned(4096)));
-static u64 kms_source_pitch;
-static u64 kms_source_bytes;
-
-u64 k_kms_register(const struct osum_kms_ops *ops)
+u64 k_panel_attach(u64 base, u64 width, u64 height, u64 pitch)
 {
-	kms_ops = *ops;
-	kms_registered = 1;
+	panel.base = base;
+	panel.width = width;
+	panel.height = height;
+	panel.pitch = pitch;
+	panel.attached = 1;
 	return 1;
 }
 
-void k_kms_unregister(u64 tag)
+u64 k_panel_detach(void)
 {
-	if (kms_registered && tag == kms_ops.tag)
-		kms_registered = 0;
-}
-
-u64 k_shm_frame(u64 state, u64 shm, u64 index)
-{
-	(void)state;
-	(void)shm;
-	if (index * PAGE >= kms_source_bytes)
-		return 0;
-	return (u64)kms_source + index * PAGE;
+	panel.attached = 0;
+	return 1;
 }
 
 /* The kernel's /dev/dri routing is exercised in QEMU (gate drmfiles); on the host no system call is ever being served. */
@@ -508,26 +502,22 @@ u64 k_display_release(void)
 	return 0;
 }
 
-static u64 kms_call1(u64 fn, u64 a)
-{
-	return ((u64 (*)(u64))fn)(a);
-}
-
 static u32 kms_pattern(u32 x, u32 y, u32 salt)
 {
 	return (x * 7 + y * 13 + salt) & 0x00FFFFFF;
 }
 
-static void kms_fill(u32 w, u32 h, u32 salt)
+/* Paints as the kernel does: rows at the pitch the module named, nothing else. */
+static void panel_paint(u32 salt)
 {
 	u32 x;
 	u32 y;
 
-	kms_source_pitch = (u64)w * 4;
-	kms_source_bytes = kms_source_pitch * h;
-	for (y = 0; y < h; y++) {
-		for (x = 0; x < w; x++)
-			kms_source[y * w + x] = kms_pattern(x, y, salt);
+	for (y = 0; y < panel.height; y++) {
+		volatile u32 *row = (volatile u32 *)(panel.base + y * panel.pitch);
+
+		for (x = 0; x < panel.width; x++)
+			row[x] = kms_pattern(x, y, salt);
 	}
 }
 
@@ -550,39 +540,20 @@ static s64 kms_mismatches(u32 w, u32 h, u32 salt)
 	return bad;
 }
 
-static void kms_report(u64 state)
+static void kms_report(void)
 {
-	u64 ready = 0;
-	u64 width = 0;
-	u64 height = 0;
-	u64 full = 0;
-	u64 small = 0;
-	s64 fullbad = -1;
-	s64 smallbad = -1;
-	u64 (*scan)(u64, u64, u64, u64, u64);
+	s64 paintbad = -1;
 
-	if (kms_registered) {
-		scan = (u64 (*)(u64, u64, u64, u64, u64))kms_ops.scanout;
-		ready = kms_call1(kms_ops.ready, state);
-		width = kms_call1(kms_ops.width, state);
-		height = kms_call1(kms_ops.height, state);
-		kms_fill(KMS_W, KMS_H, 5);
-		full = scan(state, 1, KMS_W, KMS_H, kms_source_pitch);
-		fullbad = kms_mismatches(KMS_W, KMS_H, 5);
-		kms_fill(KMS_SMALL_W, KMS_SMALL_H, 9);
-		small = scan(state, 1, KMS_SMALL_W, KMS_SMALL_H, kms_source_pitch);
-		smallbad = kms_mismatches(KMS_SMALL_W, KMS_SMALL_H, 9);
+	if (panel.attached) {
+		panel_paint(5);
+		paintbad = kms_mismatches(KMS_W, KMS_H, 5);
 	}
-	out("harness: kms ");
+	out("harness: panel ");
 	out(cur->name);
-	kv("registered", kms_registered);
-	kv("ready", (s64)ready);
-	kv("w", (s64)width);
-	kv("h", (s64)height);
-	kv("full", (s64)full);
-	kv("fullbad", fullbad);
-	kv("small", (s64)small);
-	kv("smallbad", smallbad);
+	kv("attached", panel.attached);
+	kv("w", (s64)panel.width);
+	kv("h", (s64)panel.height);
+	kv("paintbad", paintbad);
 	out("\n");
 }
 
@@ -684,12 +655,12 @@ static void run_variant(const struct variant *v)
 	kv("modeset", log_has("lkpi: modeset 1024x768 ok"));
 	kv("denied", (s64)ioremap_denied);
 	out("\n");
-	kms_report(state);
+	kms_report();
 	memtype_report(v->name);
 	driver_module_exit(state);
-	out("harness: kms-exit ");
+	out("harness: panel-exit ");
 	out(v->name);
-	kv("registered", kms_registered);
+	kv("attached", panel.attached);
 	kv("gcbackend", fake_gc_backend_registered());
 	kv("gcbuffers", (s64)fake_gc_live_buffers());
 	out("\n");

@@ -23,7 +23,7 @@
 	k_abi k_puts \
 	k_pcicfg_read k_pcicfg_write k_pcibar \
 	k_ioremap k_frames k_frames_free k_fwreq \
-	k_kms_register k_kms_unregister k_shm_frame \
+	k_panel_attach k_panel_detach \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
 	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
 	k_ioremap_attr k_platcfg_read k_drm_files_register k_drm_files_unregister k_drm_uaccess k_drm_fd \
@@ -53,20 +53,11 @@ unsigned long long k_mmio_rd(unsigned long long offset);
 unsigned long long k_mmio_wr(unsigned long long offset, unsigned long long value);
 unsigned long long k_fwreq(const char *name, const unsigned char *hash, unsigned long long dst, unsigned long long cap);
 
-struct osum_kms_ops {
-	unsigned long long ready;
-	unsigned long long width;
-	unsigned long long height;
-	unsigned long long refresh;
-	unsigned long long scanout;
-	unsigned long long release;
-	unsigned long long tag;
-};
-
-unsigned long long k_kms_register(const struct osum_kms_ops *ops);
-void k_kms_unregister(unsigned long long tag);
-unsigned long long k_shm_frame(unsigned long long state, unsigned long long shm,
-			       unsigned long long index);
+/* Everything the kernel draws goes to this linear XRGB8888 memory from now on, until the detach. `base` is a write-combined
+ * address of this module, and the module held a display claim before it set the mode. 0 = refused. */
+unsigned long long k_panel_attach(unsigned long long base, unsigned long long width, unsigned long long height,
+				  unsigned long long pitch);
+unsigned long long k_panel_detach(void);
 /* A driver is about to program the display pipes: 1 when the kernel's native driver let go of them, 0 when it cannot. */
 unsigned long long k_display_claim(unsigned long long state, const char *driver);
 unsigned long long k_display_release(void);

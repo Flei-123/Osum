@@ -19,5 +19,9 @@ void lkpi_drm_files_detach(void);
 
 /* Fills intel_graphics_stolen_res for an Intel VGA function; does nothing for any other (intel_stolen.c). */
 void lkpi_intel_stolen_reserve(void);
+/* Tells i915 that the CPU keeps writing to the scanned-out `gem` (intel_frontbuffer.c); does nothing for other drivers. */
+struct drm_client_dev;
+struct drm_gem_object;
+int lkpi_intel_front_writes(struct drm_client_dev *client, struct drm_gem_object *gem);
 
 #endif
