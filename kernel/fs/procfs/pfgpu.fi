@@ -10,6 +10,8 @@ import drv.gpu.intel.igstat
 import drv.gpu.intel.igcomp
 import drv.gpu.intel.probe
 import gfx.drm.dispowner
+import gfx.drm.modfile.modload
+import gpu.intel.ids
 import gpu.intel.engidle
 
 export { kv, extra, owner_line, GPU_NA }
@@ -38,29 +40,40 @@ fn comp_lines(state: u64, p0: u64) -> u64 {
     return kv(state, p, (&l_slow[0]) as u64, wmpresent.frame_over16(state))
 }
 
-fn engine_lines(state: u64, p0: u64) -> u64 {
+fn engine_lines(state: u64, p0: u64, samples: u64, busy: fn(u64) -> u64) -> u64 {
     var l_n: [u8; 12] = "gpu0.eng_n \0"
     var l_r: [u8; 17] = "gpu0.eng_render \0"
     var l_c: [u8; 15] = "gpu0.eng_copy \0"
     var l_v: [u8; 16] = "gpu0.eng_video \0"
     var l_e: [u8; 18] = "gpu0.eng_enhance \0"
-    igengine.sample()
-    var p: u64 = kv(state, p0, (&l_n[0]) as u64, igengine.samples())
-    p = kv(state, p, (&l_r[0]) as u64, igengine.busy(engidle.ENG_RENDER))
-    p = kv(state, p, (&l_c[0]) as u64, igengine.busy(engidle.ENG_COPY))
-    p = kv(state, p, (&l_v[0]) as u64, igengine.busy(engidle.ENG_VIDEO))
-    return kv(state, p, (&l_e[0]) as u64, igengine.busy(engidle.ENG_ENHANCE))
+    var p: u64 = kv(state, p0, (&l_n[0]) as u64, samples)
+    p = kv(state, p, (&l_r[0]) as u64, busy(engidle.ENG_RENDER))
+    p = kv(state, p, (&l_c[0]) as u64, busy(engidle.ENG_COPY))
+    p = kv(state, p, (&l_v[0]) as u64, busy(engidle.ENG_VIDEO))
+    return kv(state, p, (&l_e[0]) as u64, busy(engidle.ENG_ENHANCE))
+}
+
+fn chip_lines(state: u64, p0: u64, gen: u64, device: u64) -> u64 {
+    var l_gen: [u8; 14] = "gpu0.gen_x10 \0"
+    var l_dev: [u8; 16] = "gpu0.device_id \0"
+    let p: u64 = kv(state, p0, (&l_gen[0]) as u64, gen)
+    return kv(state, p, (&l_dev[0]) as u64, device)
 }
 
 fn intel_lines(state: u64, p0: u64) -> u64 {
-    var l_gen: [u8; 14] = "gpu0.gen_x10 \0"
-    var l_dev: [u8; 16] = "gpu0.device_id \0"
-    var p: u64 = kv(state, p0, (&l_gen[0]) as u64, probe.gen_x10())
-    p = kv(state, p, (&l_dev[0]) as u64, probe.device_id())
+    let p: u64 = chip_lines(state, p0, probe.gen_x10(), probe.device_id())
     if !igengine.ready() {
         return p
     }
-    return engine_lines(state, p)
+    igengine.sample()
+    return engine_lines(state, p, igengine.samples(), igengine.busy)
+}
+
+// A Linux driver counts time instead of samples: elapsed and busy microseconds give the reader the same ratio.
+fn module_lines(state: u64, p0: u64) -> u64 {
+    let gen: u64 = ids.gen_x10(ids.VENDOR_INTEL, modload.device_id())
+    let p: u64 = chip_lines(state, p0, gen, modload.device_id())
+    return engine_lines(state, p, modload.elapsed_us(), modload.busy_us)
 }
 
 // Rectangles the copy engine drew for the compositor (kernel/drv/gpu/intel/igcomp.fi); only while the hook is attached.
@@ -87,6 +100,9 @@ fn extra(state: u64, p0: u64) -> u64 {
     var p: u64 = comp_lines(state, p0)
     if igcomp.active() {
         p = comp_engine_lines(state, p)
+    }
+    if modload.refresh(state) {
+        return module_lines(state, p)
     }
     if !igstat.active() {
         return p

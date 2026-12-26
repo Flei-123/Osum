@@ -31,11 +31,12 @@
 #endif
 /* Where a mapping "sits" while the driver sets it up; the kernel picks the real address. */
 #define MAP_WINDOW 0x10000000UL
-/* Bounds the page list a caller can ask for (kernel: unixsock.SHM_PAGES_LIMIT). */
+/* Bounds the page list a caller can ask for. */
 #define MAP_BYTES_MAX (512UL << 20)
 
 /* One driver serves the nodes; the kernel refuses a second registration. */
 static struct drm_device *served;
+static lkpi_gpu_load_fn gpu_load;
 
 static long node_open(int render)
 {
@@ -171,6 +172,20 @@ static void pump(void)
 	lkpi_time_tick();
 }
 
+void lkpi_gpu_load_source(lkpi_gpu_load_fn source)
+{
+	gpu_load = source;
+}
+
+static long report_load(struct osum_gpu_load *load)
+{
+	if (!gpu_load || !served)
+		return -EOPNOTSUPP;
+	memset(load, 0, sizeof(*load));
+	gpu_load(served, load);
+	return 0;
+}
+
 static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 {
 	switch (code) {
@@ -192,6 +207,8 @@ static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 	case OSUM_DRMF_UNMAP:
 		close_mapping((struct user_mapping *)file);
 		return 0;
+	case OSUM_DRMF_LOAD:
+		return report_load((struct osum_gpu_load *)a);
 	default:
 		return -EINVAL;
 	}

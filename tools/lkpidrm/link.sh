@@ -27,7 +27,8 @@ units=$(cat compat/linuxkpi/units/i915.txt compat/linuxkpi/units/i915.libs | gre
 [ "$(ls "$OBJ/units" | wc -l)" -eq "$units" ] && ok "every pinned unit has an object ($units)" || bad "$(ls "$OBJ/units" | wc -l) objects for $units units"
 
 lkpi_flags "$SHIM"
-LKPI_SET_SHIM=$SHIM lkpi_cc_drvmain "$OBJ/shim/drvmain.o" i915 2> "$D/cc.txt" \
+lkpi_drm_setup i915 "$SHIM" "$tree" "$D/stage"
+{ lkpi_cc_drvmain "$OBJ/shim/drvmain.o" i915 && lkpi_cc_driver_load "$OBJ/shim/load.o" i915; } 2> "$D/cc.txt" \
     && ok "module entry compiles" || { bad "module entry"; head -5 "$D/cc.txt"; fin; }
 
 # Base and driver are two modules in the kernel, each with its own entry; in one image the base's needs another name.

@@ -27,6 +27,8 @@ void fakegc_engine_unregister(void);
 extern const struct drm_ioctl_desc fakegc_uapi_ioctls[];
 extern const unsigned int fakegc_uapi_ioctl_count;
 void fakegc_uapi_stop(void);
+struct osum_gpu_load;
+void fakegc_uapi_load(struct drm_device *dev, struct osum_gpu_load *load);
 #endif
 
 /* Uses the registered device like two programs that opened /dev/dri/card* would; logs one "lkpi: drmcheck <name> ok|FAIL" per check. */

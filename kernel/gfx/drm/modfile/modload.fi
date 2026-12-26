@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Engine load of the GPU a Linux driver module runs, for /proc/gpu. The module counts busy nanoseconds per engine class
+// (compat/linuxkpi OSUM_DRMF_LOAD); the reader takes deltas, the headline share is worked out here.
+profile kernel
+
+import sync.fslock
+import gfx.drm.modfile.modbackend
+
+export { CLASSES, NA, refresh, device_id, elapsed_us, busy_us, util_pm }
+
+const CLASSES: u64 = 4
+const NA: u64 = 0xFFFFFFFFFFFFFFFF
+const PER_MILLE: u64 = 1000
+const NS_PER_US: u64 = 1000
+// Shorter windows would show single batches; /proc/gpu readers poll about once a second.
+const MIN_WINDOW_NS: u64 = 250000000
+
+// struct osum_gpu_load: device, now_ns, busy_ns[4]
+const W_DEVICE: u64 = 0
+const W_NOW: u64 = 1
+const W_BUSY: u64 = 2
+
+static mut report: [u64; 6] = [0 as u64; 6]
+static mut window: [u64; 6] = [0 as u64; 6]
+static mut share: u64 = 0xFFFFFFFFFFFFFFFF
+
+// Asks the driver; false when none serves the GPU or it cannot tell. The fs lock serializes the module and this state.
+fn refresh(state: u64) -> bool {
+    if !modbackend.present() {
+        return false
+    }
+    let fl: u64 = fslock.enter(state)
+    let ok: bool = modbackend.call(modbackend.OP_LOAD, 0, (&report[0]) as u64, 0, 0) == 0
+    if ok {
+        close_window()
+    }
+    fslock.leave(state, fl)
+    return ok
+}
+
+fn open_window() {
+    var i: u64 = 0
+    while i < W_BUSY + CLASSES {
+        window[i as usize] = report[i as usize]
+        i = i + 1
+    }
+}
+
+// The busiest engine is the figure people expect: a video that keeps one engine full is not a quarter of a load.
+fn close_window() {
+    let now: u64 = report[W_NOW as usize]
+    let since: u64 = window[W_NOW as usize]
+    if since == 0 || now < since || report[W_DEVICE as usize] != window[W_DEVICE as usize] {
+        share = NA
+        open_window()
+        return
+    }
+    if now - since < MIN_WINDOW_NS {
+        return
+    }
+    var most: u64 = 0
+    var i: u64 = W_BUSY
+    while i < W_BUSY + CLASSES {
+        if report[i as usize] > window[i as usize] && report[i as usize] - window[i as usize] > most {
+            most = report[i as usize] - window[i as usize]
+        }
+        i = i + 1
+    }
+    share = most * PER_MILLE / (now - since)
+    if share > PER_MILLE {
+        share = PER_MILLE
+    }
+    open_window()
+}
+
+fn device_id() -> u64 {
+    return report[W_DEVICE as usize]
+}
+
+fn elapsed_us() -> u64 {
+    return report[W_NOW as usize] / NS_PER_US
+}
+
+fn busy_us(class: u64) -> u64 {
+    if class >= CLASSES {
+        return NA
+    }
+    return report[(W_BUSY + class) as usize] / NS_PER_US
+}
+
+fn util_pm() -> u64 {
+    return share
+}

@@ -37,6 +37,7 @@ if [ -n "${LKPI_FW_FILES:-}" ]; then
 	export LKPI_FW_INC="$W"
 fi
 lkpi_cc_drvmain "$DRV/drvmain.o" "$entry"
+lkpi_cc_driver_load "$DRV/load.o" "$entry"
 ld -r -o "$OUT/${DRIVER}_drv.o" "$DRV"/*.o
 python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --ksym kernel/lib/ksym.fi \
 	"$OUT/linuxkpi.o" "$OUT/${DRIVER}_drv.o"

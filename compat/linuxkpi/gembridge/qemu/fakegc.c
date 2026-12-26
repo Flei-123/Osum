@@ -15,6 +15,7 @@
 #include <drm/drm_mode.h>
 #include <osum/drmgem.h>
 #include "../../shim/src/lkpi.h"
+#include <osum/drmrt.h>
 #include "fakegc.h"
 
 /* Owner id of the driver's own buffers; far above any file-descriptor client the core hands out. */
@@ -215,6 +216,7 @@ static int fakegc_init(void)
 #ifdef FAKEGC_UAPI
 	fakegc_drm.ioctls = fakegc_uapi_ioctls;
 	fakegc_drm.num_ioctls = (int)fakegc_uapi_ioctl_count;
+	lkpi_gpu_load_source(fakegc_uapi_load);
 #endif
 	return pci_register_driver(&fakegc_pci);
 }

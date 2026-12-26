@@ -15,6 +15,10 @@
 #define FAKEGC_PARAM_PAGES_IN_ORDER 3 /* leading pages of the newest page-backed buffer whose first word is their index + 1 */
 #define FAKEGC_VENDOR_VALUE 0x4C4B
 
+/* Engine load the driver reports (/proc/gpu): a Kaby Lake GT2 whose render engine is busy every fourth nanosecond. */
+#define FAKEGC_LOAD_DEVICE 0x5916
+#define FAKEGC_LOAD_SHARE 4
+
 #define FAKEGC_BO_CORE 0  /* storage in the generic core, as the fake GPU's own buffers */
 #define FAKEGC_BO_PAGES 1 /* storage in the module's pages, mapped through vm_ops->fault like i915/shmem */
 

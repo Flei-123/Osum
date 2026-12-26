@@ -19,6 +19,8 @@ import fs.procfs.pfgpu
 import fs.procfs.pfblit
 import drv.gpu.intel.igstat
 import drv.gpu.intel.igname
+import gfx.drm.modfile.modload
+import gpu.intel.ids
 import drv.gpu.intel.probe
 import drv.gpu.intel.igcursor
 import diag.hwdiag
@@ -63,6 +65,8 @@ const GPU_KIND_HARDWARE: u64 = 3
 const GPU_MEM_FRAMEBUFFER: u64 = 0
 const GPU_MEM_DEDICATED: u64 = 1
 const GPU_MEM_SHARED: u64 = 2
+// gpu0.util_src: busy time counted by a Linux driver module (igstat.SRC_* are 3 and 4).
+const GPU_SRC_DRIVER: u64 = 5
 
 fn make_usb(state: u64) -> u64 {
     var l_ctl: [u8; 17] = "controller xhci \0"
@@ -1700,8 +1704,9 @@ fn make_gpu(state: u64) -> u64 {
     var n_vio: [u8; 7] = "virtio\0"
     var n_vmw: [u8; 7] = "vmsvga\0"
     let b: u64 = gfx.gpu_backend(state)
+    let module_gpu: bool = modload.refresh(state)
     var p: u64 = pfproc.w_str(state, 0, (&l_count[0]) as u64)
-    if b == 0 {
+    if b == 0 && !module_gpu {
         p = pfproc.w_num(state, p, 0)
         return pfgpu.owner_line(state, pfproc.w_nl(state, p))
     }
@@ -1727,7 +1732,13 @@ fn make_gpu(state: u64) -> u64 {
         nm = igname.family(probe.gen_x10())
         mem_kind = GPU_MEM_SHARED
     }
-    if igstat.active() && igblit.ready() {
+    if module_gpu {
+        kind = GPU_KIND_HARDWARE
+        nm = igname.family(ids.gen_x10(ids.VENDOR_INTEL, modload.device_id()))
+        mem_kind = GPU_MEM_SHARED
+        util = modload.util_pm()
+        util_src = GPU_SRC_DRIVER
+    } else if igstat.active() && igblit.ready() {
         util = igstat.util_pm()
         util_src = igstat.SRC_RING_BUSY
     } else if igstat.active() {

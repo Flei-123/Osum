@@ -48,7 +48,7 @@ if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.mb"; ok "kernel supplied"; else
 fi
 
 # An installed package binds by itself a few seconds after boot.
-printf 'sleep 10\necho ==KLOG==\ncat /proc/klog\necho ==TEST==\n/bin/t_drmfiles\necho ==HOLD==\n/bin/t_drmfiles hold &\nsleep 2\ndrvctl unload lkpi-fakeuapi\necho ==BUSY_DONE==\nsleep 8\ndrvctl unload lkpi-fakeuapi\necho ==AFTER==\n/bin/t_drmfiles gone\necho ==KLOG2==\ncat /proc/klog\necho ==END==\n' > "$D/full.sh"
+printf 'sleep 10\necho ==KLOG==\ncat /proc/klog\necho ==TEST==\n/bin/t_drmfiles\necho ==LOAD==\ncat /proc/gpu\nsleep 1\ncat /proc/gpu\necho ==HOLD==\n/bin/t_drmfiles hold &\nsleep 2\ndrvctl unload lkpi-fakeuapi\necho ==BUSY_DONE==\nsleep 8\ndrvctl unload lkpi-fakeuapi\necho ==AFTER==\n/bin/t_drmfiles gone\ncat /proc/gpu\necho ==KLOG2==\ncat /proc/klog\necho ==END==\n' > "$D/full.sh"
 printf 'echo ==TEST==\n/bin/t_drmfiles\necho ==END==\n' > "$D/bare.sh"
 printf 'sleep 10\necho ==TEST==\n/bin/t_drmfiles\necho ==END==\n' > "$D/mutant.sh"
 printf 'tiers=native+compat\n' > "$D/drvstore.conf"
@@ -94,6 +94,11 @@ has new "lkpi: WARNING" && bad "the Linux core warned: $(grep -a 'lkpi: WARNING'
 for t in $SUITE; do
     passes new "$t" && ok "$t" || bad "$t: $(verdict new "$t")"
 done
+load_line() { section new "$1" "$2" | grep -a "^$3 " | tail -1 | cut -d' ' -f2-; }
+[ "$(load_line LOAD HOLD gpu0.name)" = "Intel HD Graphics (KBL)" ] && [ "$(load_line LOAD HOLD gpu0.kind)" = 3 ] && ok "/proc/gpu names the module's GPU" || bad "/proc/gpu name: $(load_line LOAD HOLD gpu0.name)"
+# The fake engine is busy a quarter of the time; one per mille is rounding.
+util=$(load_line LOAD HOLD gpu0.util_pm); [ "${util:--1}" -ge 249 ] && [ "$util" -le 251 ] && ok "/proc/gpu shows the engine load the driver counts ($util per mille)" || bad "/proc/gpu load: '$util', want 250"
+[ "$(load_line AFTER KLOG2 gpu.count)" = 0 ] && ok "after unload /proc/gpu reports no GPU" || bad "/proc/gpu after unload: count $(load_line AFTER KLOG2 gpu.count)"
 has new "DRMF_DONE" && ok "suite ran to the end" || bad "suite did not finish"
 section new HOLD BUSY_DONE | grep -qa "busy" && ok "unload refused while a descriptor is open" || bad "unload with an open descriptor: $(section new HOLD BUSY_DONE | tail -2)"
 passes new core_serves_without_driver && ok "after unload the core answers on the node again" || bad "after unload: $(verdict new core_serves_without_driver)"

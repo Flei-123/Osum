@@ -32,6 +32,7 @@ typedef long long s64;
 #define PRIME_RDWR_CLOEXEC 0x80002U
 #define SEEK_END 2ULL
 #define POLL_IN_OUT 5
+#define LOAD_DEVICE 0x5916ULL
 
 struct gem_create { u64 size; u32 handle; u32 pad; };
 struct gem_pread { u32 handle; u32 pad; u64 offset; u64 size; u64 data; };
@@ -208,6 +209,17 @@ static void check_dmabuf(u32 handle)
 	unmap(&shared);
 }
 
+/* The fake engines never run a batch: the report must name the chip, move its clock and show no work. */
+static void check_load(void)
+{
+	struct osum_gpu_load first = { 0 }, second = { 0 };
+	s64 rc = fake_files_call(OSUM_DRMF_LOAD, 0, (u64)&first, 0, 0) | fake_files_call(OSUM_DRMF_LOAD, 0, (u64)&second, 0, 0);
+
+	check("load_reported", !rc && first.device == LOAD_DEVICE);
+	check("load_clock_moves", second.now_ns > first.now_ns);
+	check("load_never_above_wall_time", second.busy_ns[0] - first.busy_ns[0] <= second.now_ns - first.now_ns);
+}
+
 void gem_paths_report(void (*out)(const char *text))
 {
 	u32 kept[SMALL_BUFFERS / 2];
@@ -227,6 +239,7 @@ void gem_paths_report(void (*out)(const char *text))
 	check_dmabuf(big);
 	for (i = 0; i < SMALL_BUFFERS / 2; i++)
 		buffer_close(kept[i]);
+	check_load();
 	(void)fake_files_call(OSUM_DRMF_RELEASE, node, 0, 0, 0);
 	check("descriptors_closed", fake_files_open_count() == 0);
 }

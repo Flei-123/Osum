@@ -120,5 +120,34 @@ int main(void)
         long f5 = free_kib();
         CHECK("no_leak_overall", f0 - f5 < 2048, "free RAM is %ld KiB below the start", f0 - f5);
     }
+
+    /* Mesa's Vulkan driver opens a 1 GiB memfd per state pool and maps a few KiB of it: the length must cost nothing */
+    enum { POOLS = 8 };
+    int pool[POOLS];
+    long before = free_kib();
+    int sized = 0;
+    for (int i = 0; i < POOLS; i++) {
+        pool[i] = memfd_create("pool", 0);
+        if (pool[i] >= 0 && ftruncate(pool[i], 1024 * MIB) == 0) sized++;
+    }
+    CHECK("eight_1gib_memfds", sized == POOLS, "%d of %d sized, errno %d", sized, POOLS, errno);
+    CHECK("length_costs_nothing", before - free_kib() < 1024, "8 empty 1 GiB memfds cost %ld KiB", before - free_kib());
+    unsigned char *head = mmap(0, 64 * 1024, PROT_READ | PROT_WRITE, MAP_SHARED, pool[0], 0);
+    unsigned char *tail = mmap(0, 64 * 1024, PROT_READ | PROT_WRITE, MAP_SHARED, pool[0], 1024 * MIB - 64 * 1024);
+    unsigned char *again = mmap(0, 64 * 1024, PROT_READ, MAP_SHARED, pool[0], 1024 * MIB - 64 * 1024);
+    CHECKC("map_both_ends_of_1gib", head != MAP_FAILED && tail != MAP_FAILED && again != MAP_FAILED);
+    if (head != MAP_FAILED && tail != MAP_FAILED && again != MAP_FAILED) {
+        head[5] = 0x11; tail[65535] = 0x22;
+        CHECK("ends_are_distinct_and_shared", head[5] == 0x11 && again[65535] == 0x22 && again[5] == 0, "%x %x %x", head[5], again[65535], again[5]);
+        pid_t kid = fork();
+        if (kid == 0) { tail[4096] = 0x33; _exit(tail[65535] == 0x22 ? 0 : 1); }
+        int st = -1;
+        waitpid(kid, &st, 0);
+        CHECK("offset_mapping_survives_fork", st == 0 && again[4096] == 0x33, "child status %x, page shows %x", st, again[4096]);
+        munmap(head, 64 * 1024); munmap(tail, 64 * 1024); munmap(again, 64 * 1024);
+    }
+    for (int i = 0; i < POOLS; i++) close(pool[i]);
+    long after = free_kib();
+    CHECK("pools_give_everything_back", before - after < 64, "%ld KiB missing after close", before - after);
     return 0;
 }

@@ -5,6 +5,8 @@
  * an event for read/poll and a late fence for sync files.
  */
 #include <linux/dma-fence.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
@@ -14,6 +16,7 @@
 #include <drm/drm_ioctl.h>
 #include <drm/drm_syncobj.h>
 #include <osum/drmgem.h>
+#include <osum/osum_if.h>
 #include "fakegc.h"
 #include "fakeuapi.h"
 
@@ -38,6 +41,14 @@ static struct late_event *pending_event;
 static struct drm_device *event_device;
 static struct dma_fence *pending_fence;
 static unsigned int page_buffers;
+
+void fakegc_uapi_load(struct drm_device *dev, struct osum_gpu_load *load)
+{
+	(void)dev;
+	load->device = FAKEGC_LOAD_DEVICE;
+	load->now_ns = ktime_get_ns();
+	load->busy_ns[0] = div_u64(load->now_ns, FAKEGC_LOAD_SHARE);
+}
 static struct page_bo *newest_bo;
 static DEFINE_SPINLOCK(fence_lock);
 

@@ -15,6 +15,7 @@ import sync.atomic
 import sync.fqlock
 import fs.file
 import fs.usring
+import fs.shmdir
 import lib.errno
 import serial
 import klog
@@ -64,8 +65,8 @@ const UM_WRITE: u64 = 0x2000000000000000
 
 const USHMPG_OFF: u64 = 0xF6000
 const SHM_PAGES_MAX: u64 = 256
-const SHM_PAGES_LIMIT: u64 = 131072
-const PG_PER_TAB: u64 = 512
+// 64 GiB of address range; pages and their tables are made on first use (fs/shmdir.fi).
+const SHM_PAGES_LIMIT: u64 = 16777216
 const SHM_PAGES_CONTIG: u64 = 8192
 
 // Queue capacity must hold one full Linux SCM_RIGHTS message (SCM_MAX_FD = 253); Firefox IPC sends dozens of fds at once.
@@ -216,11 +217,15 @@ fn pg_slot(state: u64, i: u64, p: u64) -> u64 {
     if p < cap {
         return state + pg_at(i, p)
     }
-    let q: u64 = p - cap
-    if q >= kstate.get(state, sm_at(i) + SM_TABN) * PG_PER_TAB {
-        return 0
+    return shmdir.slot(kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN), p - cap)
+}
+
+fn pg_slot_make(state: u64, i: u64, p: u64) -> u64 {
+    let cap: u64 = inline_cap(i)
+    if p < cap {
+        return state + pg_at(i, p)
     }
-    return kstate.get(state, sm_at(i) + SM_BASE) + q * 8
+    return shmdir.slot_make(state, kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN), p - cap)
 }
 
 fn init(state: u64) {
@@ -1456,13 +1461,22 @@ fn shm_new_foreign(state: u64, pages: u64, attr: u64) -> u64 {
     if i >= USHM_MAX {
         return USHM_MAX
     }
-    if shm_grow(state, i, pages) != 0 {
+    if shm_grow(state, i, pages) != 0 || !tables_ready(state, i, pages) {
         shm_unref(state, i)
         return USHM_MAX
     }
     kstate.set(state, sm_at(i) + SM_SIZE, pages * mmframe.FRAME_SIZE)
     kstate.set(state, sm_at(i) + SM_FLAGS, SMF_KEEP | (attr << SM_ATTR_SHIFT))
     return i
+}
+
+// shm_place has no way to fail, so the tables of a foreign object exist before the first page is named.
+fn tables_ready(state: u64, i: u64, pages: u64) -> bool {
+    let cap: u64 = inline_cap(i)
+    if pages <= cap {
+        return true
+    }
+    return shmdir.fill(state, kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN), pages - cap)
 }
 
 fn shm_place(state: u64, i: u64, p: u64, frame: u64) {
@@ -1524,10 +1538,14 @@ fn map_room(state: u64) -> bool {
     return false
 }
 
-fn map_note(state: u64, task: u64, i: u64, base: u64, pages: u64, flags: u64) -> bool {
+// First object page of each mapping record; a mapping may start anywhere in its object (mmap offset).
+static mut map_first: [u64; 1024] = [0 as u64; 1024]
+
+fn map_note(state: u64, task: u64, i: u64, base: u64, first: u64, pages: u64, flags: u64) -> bool {
     var k: u64 = 0
     while k < UMAP_MAX {
         if kstate.get(state, um_at(k)) == 0 && atomic.cas(state + um_at(k), 0, base) == 0 {
+            map_first[k as usize] = first
             kstate.set(state, um_at(k) + 8, task | (i << 16) | (pages << 32) | flags)
             kstate.add(state, mmlock.LOCK_BASE + C_UMAPS, 1)
             return true
@@ -1546,19 +1564,19 @@ fn map_fork_lazy(state: u64, from: u64, to: u64) {
         let b: u64 = kstate.get(state, um_at(k))
         let w: u64 = kstate.get(state, um_at(k) + 8)
         if b != 0 && (w & 0xFFFF) == from && (w & UM_LAZY) != 0 {
-            map_fork_one(state, to, b, w)
+            map_fork_one(state, to, b, map_first[k as usize], w)
         }
         k = k + 1
     }
 }
 
-fn map_fork_one(state: u64, to: u64, b: u64, w: u64) {
+fn map_fork_one(state: u64, to: u64, b: u64, first: u64, w: u64) {
     let i: u64 = (w >> 16) & 0xFFFF
     var flags: u64 = UM_LAZY
     if (w & UM_WRITE) != 0 && shm_wmap_take(state, i) {
         flags = flags | UM_WRITE
     }
-    if !map_note(state, to, i, b, (w >> 32) & UM_PAGES_MASK, flags) {
+    if !map_note(state, to, i, b, first, (w >> 32) & UM_PAGES_MASK, flags) {
         if (flags & UM_WRITE) != 0 {
             shm_wmap_drop(state, i)
         }
@@ -1762,7 +1780,7 @@ fn shm_demand(state: u64, cur: u64, addr: u64, err: u64) -> u64 {
                 if (err & 2) != 0 && (w & UM_WRITE) == 0 {
                     return 0
                 }
-                let f: u64 = shm_frame_demand(state, (w >> 16) & 0xFFFF, (addr - b) / mmframe.FRAME_SIZE)
+                let f: u64 = shm_frame_demand(state, (w >> 16) & 0xFFFF, map_first[k as usize] + (addr - b) / mmframe.FRAME_SIZE)
                 if f == 0 {
                     return 0
                 }
@@ -1852,30 +1870,16 @@ fn shm_tab_for(state: u64, i: u64, n: u64) -> u64 {
     if n <= cap {
         return 0
     }
-    let want: u64 = (n - cap + PG_PER_TAB - 1) / PG_PER_TAB
+    let want: u64 = shmdir.frames_for(n - cap)
     let have: u64 = kstate.get(state, sm_at(i) + SM_TABN)
     if want <= have {
         return 0
     }
-    let run: u64 = mmframe.frame_run(state, want)
-    if run == 0 {
+    let dir: u64 = shmdir.grow(state, kstate.get(state, sm_at(i) + SM_BASE), have, want)
+    if dir == 0 {
         return errno.E_NOMEM
     }
-    var o: u64 = 0
-    while o < want * PG_PER_TAB {
-        regio.write64(run + o * 8, 0)
-        o = o + 1
-    }
-    if have != 0 {
-        let old: u64 = kstate.get(state, sm_at(i) + SM_BASE)
-        o = 0
-        while o < have * PG_PER_TAB {
-            regio.write64(run + o * 8, regio.read64(old + o * 8))
-            o = o + 1
-        }
-        mmframe.frame_free_run(state, old, have)
-    }
-    kstate.set(state, sm_at(i) + SM_BASE, run)
+    kstate.set(state, sm_at(i) + SM_BASE, dir)
     kstate.set(state, sm_at(i) + SM_TABN, want)
     return 0
 }
@@ -1933,7 +1937,7 @@ fn shm_frame_demand(state: u64, i: u64, p: u64) -> u64 {
     if p >= kstate.get(state, sm_at(i) + SM_PAGES) || p >= SHM_PAGES_LIMIT {
         return 0
     }
-    let slot: u64 = pg_slot(state, i, p)
+    let slot: u64 = pg_slot_make(state, i, p)
     if slot == 0 {
         return 0
     }
@@ -1958,12 +1962,10 @@ fn shm_resident(state: u64, i: u64) -> u64 {
     if i >= USHM_MAX || shm_contig(state, i) {
         return kstate.get(state, sm_at(i) + SM_PAGES)
     }
-    var n: u64 = 0
+    var n: u64 = shmdir.resident(kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN))
     var p: u64 = 0
-    let pages: u64 = kstate.get(state, sm_at(i) + SM_PAGES)
-    while p < pages {
-        let slot: u64 = pg_slot(state, i, p)
-        if slot != 0 && regio.read64(slot) != 0 {
+    while p < inline_cap(i) {
+        if regio.read64(state + pg_at(i, p)) != 0 {
             n = n + 1
         }
         p = p + 1
@@ -2128,19 +2130,16 @@ fn shm_free(state: u64, i: u64) {
     }
     let foreign: bool = shm_foreign(state, i)
     var p: u64 = 0
-    while p < n {
-        let slot: u64 = pg_slot(state, i, p)
-        if slot != 0 {
-            let f: u64 = regio.read64(slot)
-            if f != 0 && !foreign {
-                mmframe.frame_free(state, f)
-            }
-            regio.write64(slot, 0)
+    while p < inline_cap(i) {
+        let f: u64 = regio.read64(state + pg_at(i, p))
+        if f != 0 && !foreign {
+            mmframe.frame_free(state, f)
         }
+        regio.write64(state + pg_at(i, p), 0)
         p = p + 1
     }
     if kstate.get(state, sm_at(i) + SM_TABN) != 0 {
-        mmframe.frame_free_run(state, kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN))
+        shmdir.release(state, kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN), !foreign)
         kstate.set(state, sm_at(i) + SM_BASE, 0)
         kstate.set(state, sm_at(i) + SM_TABN, 0)
     }

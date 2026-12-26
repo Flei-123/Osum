@@ -154,7 +154,7 @@ goes through the core and is part of M6/M8. Gate `lkpidrmlink` turns red when th
 | IOMMU / dma-mapping (`dma_map_sg`, coherent, swiotlb) | all | none | identity mapping first (no IOMMU), VT-d/AMD-Vi later | 1-2 pw |
 | ACPI (OpRegion/VBT, `_DSM`, video, ATIF/ATCS) | i915, amdgpu, nouveau | none | read-only exports from our ACPI tables | 2 pw |
 | mmu_notifier, userptr, shmem files | i915 userptr, amdgpu userptr | none | refuse userptr first (Mesa can live without), shmem over `unixsock` shm | 1-2 pw |
-| module loader | all | `MAX_FILE` 512 KiB, `MAX_MOD` 4 **[repo]** | 30 MB files, module-to-module links (drm helpers + driver), compressed packages | 2 pw |
+| module loader | all | `MAX_FILE` 512 KiB, `MAX_MOD` 16 **[repo]** | 30 MB files, module-to-module links (drm helpers + driver), compressed packages | 2 pw |
 | Rust | nova, asahi, tyr | impossible | out of scope: Rust drivers are not portable through a C shim | - |
 
 Shared base for all four big drivers: ~550 closed API names, per-driver tails 250-400 names

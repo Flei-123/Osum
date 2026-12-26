@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Page directory of a sparse shared memory object: a run of directory frames points at leaf frames, a leaf holds the
+// frame address of PER_TABLE pages. A leaf is made on the first page inside it, so the length of an object costs nothing
+// (Mesa's Vulkan driver opens a 1 GiB memfd per state pool and touches a few pages).
+profile kernel
+
+import mm.mmframe
+import libc.regio
+import sync.atomic
+
+export { slot, slot_make, grow, fill, resident, release, frames_for, PAGES_PER_DIR_FRAME }
+
+const PER_TABLE: u64 = 512
+const PAGES_PER_DIR_FRAME: u64 = 262144
+
+fn frames_for(pages: u64) -> u64 {
+    return (pages + PAGES_PER_DIR_FRAME - 1) / PAGES_PER_DIR_FRAME
+}
+
+fn clear(at: u64, frames: u64) {
+    var o: u64 = 0
+    while o < frames * PER_TABLE {
+        regio.write64(at + o * 8, 0)
+        o = o + 1
+    }
+}
+
+// Address of the entry of page `p`; 0 = no leaf yet (a hole) or behind the directory.
+fn slot(dir: u64, dir_frames: u64, p: u64) -> u64 {
+    if p >= dir_frames * PAGES_PER_DIR_FRAME {
+        return 0
+    }
+    let leaf: u64 = regio.read64(dir + p / PER_TABLE * 8)
+    if leaf == 0 {
+        return 0
+    }
+    return leaf + p % PER_TABLE * 8
+}
+
+// Like slot, but makes the leaf. Two CPUs may fault in the same leaf at once: the loser of the cas gives its frame back.
+fn slot_make(state: u64, dir: u64, dir_frames: u64, p: u64) -> u64 {
+    if p >= dir_frames * PAGES_PER_DIR_FRAME {
+        return 0
+    }
+    let entry: u64 = dir + p / PER_TABLE * 8
+    if regio.read64(entry) == 0 {
+        let leaf: u64 = mmframe.frame_run(state, 1)
+        if leaf == 0 {
+            return 0
+        }
+        clear(leaf, 1)
+        if atomic.cas(entry, 0, leaf) != 0 {
+            mmframe.frame_free(state, leaf)
+        }
+    }
+    return slot(dir, dir_frames, p)
+}
+
+// A directory of `want` frames with the leaves of the old one; 0 = no memory, then the old one stays.
+fn grow(state: u64, dir: u64, have: u64, want: u64) -> u64 {
+    let run: u64 = mmframe.frame_run(state, want)
+    if run == 0 {
+        return 0
+    }
+    clear(run, want)
+    if have != 0 {
+        var o: u64 = 0
+        while o < have * PER_TABLE {
+            regio.write64(run + o * 8, regio.read64(dir + o * 8))
+            o = o + 1
+        }
+        mmframe.frame_free_run(state, dir, have)
+    }
+    return run
+}
+
+// Every leaf of the first `pages` pages, for an owner that writes all entries and cannot fail halfway.
+fn fill(state: u64, dir: u64, dir_frames: u64, pages: u64) -> bool {
+    var p: u64 = 0
+    while p < pages {
+        if slot_make(state, dir, dir_frames, p) == 0 {
+            return false
+        }
+        p = p + PER_TABLE
+    }
+    return true
+}
+
+fn resident(dir: u64, dir_frames: u64) -> u64 {
+    var n: u64 = 0
+    var d: u64 = 0
+    while d < dir_frames * PER_TABLE {
+        let leaf: u64 = regio.read64(dir + d * 8)
+        var o: u64 = 0
+        while leaf != 0 && o < PER_TABLE {
+            if regio.read64(leaf + o * 8) != 0 {
+                n = n + 1
+            }
+            o = o + 1
+        }
+        d = d + 1
+    }
+    return n
+}
+
+// Gives back the leaves and the directory, and with `own_pages` the pages too.
+fn release(state: u64, dir: u64, dir_frames: u64, own_pages: bool) {
+    var d: u64 = 0
+    while d < dir_frames * PER_TABLE {
+        let leaf: u64 = regio.read64(dir + d * 8)
+        if leaf != 0 {
+            free_leaf(state, leaf, own_pages)
+        }
+        d = d + 1
+    }
+    mmframe.frame_free_run(state, dir, dir_frames)
+}
+
+fn free_leaf(state: u64, leaf: u64, own_pages: bool) {
+    var o: u64 = 0
+    while own_pages && o < PER_TABLE {
+        let page: u64 = regio.read64(leaf + o * 8)
+        if page != 0 {
+            mmframe.frame_free(state, page)
+        }
+        o = o + 1
+    }
+    mmframe.frame_free(state, leaf)
+}

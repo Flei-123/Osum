@@ -17,6 +17,13 @@ int lkpi_kms_client_attach(void);
 int lkpi_drm_files_attach(void);
 void lkpi_drm_files_detach(void);
 
+/* The driver module's answer to OSUM_DRMF_LOAD; a driver without one leaves it out and the call fails with -EOPNOTSUPP. */
+struct drm_device;
+struct osum_gpu_load;
+typedef void (*lkpi_gpu_load_fn)(struct drm_device *dev, struct osum_gpu_load *load);
+void lkpi_gpu_load_source(lkpi_gpu_load_fn source);
+void lkpi_driver_gpu_load(struct drm_device *dev, struct osum_gpu_load *load);
+
 /* Fills intel_graphics_stolen_res for an Intel VGA function; does nothing for any other (intel_stolen.c). */
 void lkpi_intel_stolen_reserve(void);
 /* Tells i915 that the CPU keeps writing to the scanned-out `gem` (intel_frontbuffer.c); does nothing for other drivers. */

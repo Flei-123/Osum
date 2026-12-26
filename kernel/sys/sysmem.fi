@@ -311,7 +311,8 @@ fn do_map(state: u64, me: u64, addr: u64, len: u64, prot: u64, flags: u64,
 
 fn map_anon_shared(state: u64, me: u64, len: u64, prot: u64) -> u64 {
     let pages: u64 = sysfd.page_up(len) / sysconst.PAGE
-    if pages == 0 || pages > unixsock.SHM_PAGES_LIMIT {
+    // A lazy mapping has to fit the shared arena; anything bigger stays an ordinary anonymous mapping.
+    if pages == 0 || pages * sysconst.PAGE > procfault.SHM_ARENA_TOP - procfault.SHM_ARENA_BASE {
         return 0
     }
     let i: u64 = unixsock.shm_new_anon(state, pages)
@@ -994,10 +995,10 @@ fn map_shm_checked(state: u64, me: u64, of: u64, len: u64, prot: u64,
 
 fn map_shm_do(state: u64, me: u64, of: u64, len: u64, prot: u64,
     off: u64, at: u64) -> u64 {
-    if off != 0 {
+    if (off & (sysconst.PAGE - 1)) != 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    return map_shm_obj(state, me, file.open_ino(state, of), sysfd.writable(state, of), len, prot, at)
+    return map_shm_obj_at(state, me, file.open_ino(state, of), sysfd.writable(state, of), len, prot, at, off / sysconst.PAGE)
 }
 
 fn big_place(state: u64, me: u64, pages: u64) -> u64 {
@@ -1103,7 +1104,7 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
     if writing {
         note_flags = note_flags | unixsock.UM_WRITE
     }
-    let _noted: bool = unixsock.map_note(state, mem_owner(state, me), i, base, pages, note_flags)
+    let _noted: bool = unixsock.map_note(state, mem_owner(state, me), i, base, skip, pages, note_flags)
     if !in_arena && !at_fixed {
         if is_big {
             taskslot.tset(state, mem_owner(state, me), taskconst.T_BIG, base)

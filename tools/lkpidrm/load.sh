@@ -60,7 +60,7 @@ hasnot "$D/r-host.txt" "lkpi: WARNING drmrt/" "host: the shim complains about no
 timeout 60 "$D/harness" ok gem > "$D/r-gem.txt" 2>&1
 for t in served open create map scattered content cached write_combined export dmabuf_size dmabuf_ready dmabuf_map dmabuf_map_beyond_refused \
     dmabuf_sync dmabuf_sync_without_direction_refused export_sync_file import_sync_file sync_file_flags_refused dmabuf_map_outlives_buffer \
-    descriptors_closed; do
+    load_reported load_clock_moves load_never_above_wall_time descriptors_closed; do
     has "$D/r-gem.txt" "harness: gem $t ok" "host: client buffers: $t"
 done
 has "$D/r-gem.txt" "harness: exit ok open=0 freedenied=0" "host: client buffers: every frame returned"

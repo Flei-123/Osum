@@ -28,6 +28,9 @@ $MK build "$D/pk" --name consdemo --module "$D/consdemo.omod" --requires "$D/pro
 $MK build "$D/pk" --name consbare --module "$D/consdemo.omod" --match "pci 1b36:0005" > /dev/null
 $MK build "$D/pk" --name consother --module "$D/consdemo.omod" --requires "$D/provother.omod" --match "pci 1b36:0002" > /dev/null
 $MK build "$D/pk" --name noprov --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --no-requires --match "pci 8086:ffff" > /dev/null
+# One provider and four consumers are more modules than the Surface loads (touchpad, Wi-Fi pair, i915 pair).
+MANY="many1=1b36:0003 many2=1b36:0004 many3=1af4:1005"
+for m in $MANY; do $MK build "$D/pk" --name "${m%%=*}" --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --match "pci ${m#*=}" > /dev/null; done
 $MK build "$D/src" --name consinst --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --match "pci 8086:fffe" > /dev/null
 $MK build "$D/src" --name consbroken --module "$D/consdemo.omod" --requires "$D/provdemo.omod" --no-requires --match "pci 8086:fffd" > /dev/null
 [ "$($MK check "$D/pk/consdemo")" = OK ] && ok "mkpkg check: package with provider passes" || bad "mkpkg check: package with provider"
@@ -67,6 +70,13 @@ drvctl load consother
 drvctl load consother
 echo ==CEND==
 EOS
+cat > "$D/d.sh" <<'EOS'
+echo ==D==
+cat /proc/modules
+echo ==DRIVERS==
+cat /proc/drivers
+echo ==DEND==
+EOS
 cat > "$D/s.sh" <<'EOS'
 echo ==S==
 cat /proc/drivers
@@ -78,7 +88,7 @@ mkimg() {
         "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
         /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
         $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) \
-        "/t/a.sh=$D/a.sh" "/t/c.sh=$D/c.sh" "/t/s.sh=$D/s.sh" "$@" > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
+        "/t/a.sh=$D/a.sh" "/t/c.sh=$D/c.sh" "/t/d.sh=$D/d.sh" "/t/s.sh=$D/s.sh" "$@" > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
 }
 runvm() {
     local name=$1; local words=$2; shift 2
@@ -90,10 +100,16 @@ runvm() {
     tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
 }
 mkimg all $FILES $SRCF
-for n in a b c; do cp "$D/d-all.img" "$D/d-$n.img"; done
+for n in a b c d; do cp "$D/d-all.img" "$D/d-$n.img"; done
 SCRIPT=/t/a.sh runvm a "" -device edu
 SCRIPT=/t/s.sh runvm b "" -device pci-testdev
 SCRIPT=/t/c.sh runvm c "" -device pci-serial
+SCRIPT=/t/d.sh runvm d "" -device edu -device pci-serial-2x -device pci-serial-4x -device virtio-rng-pci,disable-modern=on
+has "$D/d.klar" "==DEND==" "D: script ran to the end"
+for m in consdemo $MANY; do has "$D/d.klar" "drv=${m%%=*} src=store bind=bound" "D: ${m%%=*} bound beside the others"; done
+live=$(awk '/==D==/{f=1} /==DRIVERS==/{f=0} f && / Live /{n++} END{print n+0}' "$D/d.klar")
+[ "$live" -ge 5 ] && ok "D: $live modules loaded at once" || bad "D: only $live modules at once, want 5 or more"
+hasnot "$D/d.klar" "EXCEPTION" "D: no kernel exception"
 has "$D/a.klar" "==AEND==" "A: script ran to the end"
 has "$D/b.klar" "==SEND==" "B: script ran to the end"
 has "$D/c.klar" "==CEND==" "C: script ran to the end"
