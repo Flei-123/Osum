@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host proof of lib/fui/frost.fi: `frost_main <in.bgra> <width> <height> <sigma> <saturation> <out.bgra>`.
+// Prints one OK/FAIL line per claim and the time of one pane; the picture is judged by check.py.
+profile app
+import rt.rt
+import std.io
+import std.time
+import fui.comp
+import fui.frost
+import fui.frost.frostplain
+import fui.frost.frostvec
+
+const PROBE: u64 = 1027
+const RUNS: u64 = 20
+const WORD_SLACK: u64 = 8 // of 32640
+
+fn word(start: u64, i: usize) -> u64 {
+    var v: u64 = 0
+    var k: usize = 0
+    let p: u64 = rt.arg_ptr(start, i)
+    while rt.ld8(p, k) != 0 as u8 {
+        v = v * 10 + (rt.ld8(p, k) as u64 - 48)
+        k = k + 1
+    }
+    return v
+}
+
+// `work` holds the cells and behind them one line.
+fn pane(src: u64, w: u64, h: u64, radius: u64, sat: u64, out: u64, work: u64) {
+    let line: u64 = work + frost.cells_bytes(w, h)
+    let _ok: bool = frost.shrink(src, w * 4, w, h, work, false)
+    frost.soften(work, w, h, radius, sat, false)
+    var y: u64 = 0
+    while y < h {
+        frost.grow_row(work, w, h, y, line, out + y * w * 4, false)
+        y = y + 1
+    }
+}
+
+// Every vector loop against its plain twin on a piece of the picture; words may differ by the lost bits of a shift.
+fn loops_same(src: u64, w: u64, radius: u64, sat: u64) -> bool {
+    let n: u64 = w / 8
+    let bytes: u64 = (n + 2) * 8
+    let a: u64 = rt.heap_alloc((bytes * 5) as usize)
+    let b: u64 = rt.heap_alloc((bytes * 5) as usize)
+    frostvec.shrink_row(src, w * 4, a, n, false)
+    frostplain.shrink_row(src, w * 4, b, n)
+    var good: bool = far_words(a, b, n) == 0
+    frostvec.box_line(a, a + bytes, 8, n, radius, false)
+    frostplain.box_line(a, b + bytes, 8, n, radius)
+    good = good && far_words(a + bytes, b + bytes, n) <= WORD_SLACK
+    frostvec.mix_cells(a, a + bytes, 11, n, a + 2 * bytes, false)
+    frostplain.mix_cells(a, a + bytes, 11, n, b + 2 * bytes)
+    good = good && far_words(a + 2 * bytes, b + 2 * bytes, n) <= WORD_SLACK
+    rt.mem_copy(b, a, (n * 8) as usize)
+    frostvec.saturate(a, n, sat, false)
+    frostplain.saturate(b, n, sat)
+    return good && far_words(a, b, n) <= WORD_SLACK
+}
+
+fn far_words(a: u64, b: u64, n: u64) -> u64 {
+    var most: u64 = 0
+    var k: u64 = 0
+    while k < n * 4 {
+        let x: u64 = rt.ld8(a + k * 2, 0) as u64 | ((rt.ld8(a + k * 2 + 1, 0) as u64) << 8)
+        let y: u64 = rt.ld8(b + k * 2, 0) as u64 | ((rt.ld8(b + k * 2 + 1, 0) as u64) << 8)
+        if x > y && x - y > most { most = x - y }
+        if y > x && y - x > most { most = y - x }
+        k = k + 1
+    }
+    return most
+}
+
+fn spread_same(src: u64, w: u64) -> bool {
+    let n: u64 = w / 8
+    let line: u64 = rt.heap_alloc(((n + 2) * 8) as usize)
+    let a: u64 = rt.heap_alloc((w * 4) as usize)
+    let b: u64 = rt.heap_alloc((w * 4) as usize)
+    frostplain.shrink_row(src, w * 4, line, n)
+    frostvec.spread(line, a, n - 1, false)
+    frostplain.spread(line, b, n - 1)
+    return widest(a, b, (n - 1) * 32) <= 1
+}
+
+fn say(ok: bool, what: str) {
+    if ok { io.print("  OK    ") } else { io.print("  FAIL  ") }
+    io.print_line(what)
+}
+
+fn widest(a: u64, b: u64, bytes: u64) -> u64 {
+    var most: u64 = 0
+    var k: u64 = 0
+    while k < bytes {
+        let x: u64 = rt.ld8(a + k, 0) as u64
+        let y: u64 = rt.ld8(b + k, 0) as u64
+        if x > y && x - y > most { most = x - y }
+        if y > x && y - x > most { most = y - x }
+        k = k + 1
+    }
+    return most
+}
+
+// Random premultiplied rows with clear and opaque runs: the vector row must leave the same octets as comp.over_row.
+fn over_same() -> bool {
+    let src: u64 = rt.heap_alloc((PROBE * 4) as usize)
+    let a: u64 = rt.heap_alloc((PROBE * 4) as usize)
+    let b: u64 = rt.heap_alloc((PROBE * 4) as usize)
+    var seed: u64 = 88172645463325252
+    var round: u64 = 0
+    while round < 200 {
+        var k: u64 = 0
+        while k < PROBE {
+            seed = seed ^ (seed << 13)
+            seed = seed ^ (seed >> 7)
+            seed = seed ^ (seed << 17)
+            var alpha: u64 = seed & 255
+            if (k / 16) % 5 == 0 { alpha = 0 }
+            if (k / 16) % 5 == 1 { alpha = 255 }
+            let grey: u64 = ((seed >> 8) & 255) * alpha / 255
+            __mmio_write32((src + k * 4) as *mut u32, ((alpha << 24) | (grey << 16) | ((alpha - grey) << 8) | grey) as u32)
+            let under: u32 = ((seed >> 24) & 0xFFFFFF) as u32
+            __mmio_write32((a + k * 4) as *mut u32, under)
+            __mmio_write32((b + k * 4) as *mut u32, under)
+            k = k + 1
+        }
+        comp.over_row(a, src, PROBE - round % 4)
+        frostvec.over_row(b, src, PROBE - round % 4, false)
+        if widest(a, b, PROBE * 4) != 0 { return false }
+        round = round + 1
+    }
+    return true
+}
+
+fn main(start: u64) -> i32 {
+    var picture: rt.Buf = rt.buf_new()
+    if rt.arg_count(start) < 7 || !rt.read_file(rt.arg_ptr(start, 1), &picture) { return 2 }
+    let w: u64 = word(start, 2)
+    let h: u64 = word(start, 3)
+    let radius: u64 = frost.radius_for(word(start, 4))
+    let sat: u64 = word(start, 5)
+    let src: u64 = rt.buf_ptr(&picture) as u64
+    let out: u64 = rt.heap_alloc((w * h * 4) as usize)
+    let work: u64 = rt.heap_alloc((frost.cells_bytes(w, h) + frost.line_bytes(w)) as usize)
+    pane(src, w, h, radius, sat, out, work)
+    let t0: i64 = time.now_unix_ns()
+    var k: u64 = 0
+    while k < RUNS {
+        pane(src, w, h, radius, sat, out, work)
+        k = k + 1
+    }
+    let t1: i64 = time.now_unix_ns()
+    say(loops_same(src, w, radius, sat) && spread_same(src, w), "the vector loops equal the plain ones")
+    say(over_same(), "over_row leaves the octets of comp.over_row")
+    var f: io.Fmt = io.fmt_text(io.fmt_new(), "  us per pane: ".p as u64, 15)
+    f = io.fmt_number(f, (t1 - t0) / (RUNS as i64) / 1000)
+    io.fmt_print(f)
+    io.new_line()
+    if !rt.write_file(rt.arg_ptr(start, 6), out, (w * h * 4) as usize) { return 3 }
+    return 0
+}

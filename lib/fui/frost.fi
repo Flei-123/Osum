@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MPL-2.0
+// lib/fui/frost.fi -- FROSTED GLASS FOR A COMPOSITOR: CSS `backdrop-filter: blur(..) saturate(..)` of a pixel rectangle.
+//
+//   cells_bytes(w, h), line_bytes(w)                        work memory for a rectangle and for one of its rows
+//   radius_for(sigma)                                       box radius in cells for a blur of `sigma` pixels
+//   shrink(src, pitch, w, h, work, shut)                    every 8 x 8 block of the backdrop becomes one cell
+//   soften(work, w, h, radius, saturation, shut)            three box passes each way (nearly a Gaussian), then saturation
+//   grow_row(work, w, h, y, line, dst, shut)                one finished row, interpolated between the cell centres
+//
+// A blur this wide holds no detail that an eighth of the size could not carry, so the expensive part runs on 1/64 of the
+// pixels. Integer only, no heap: the window server and the host test (tools/frost) run the same file. `shut`: see frostvec.fi.
+import fui.comp
+import fui.frost.frostvec
+
+export { CELL, SAT_ONE, cells_bytes, line_bytes, radius_for, shrink, soften, grow_row }
+
+const CELL: u64 = 8
+const HALF: u64 = 4
+const SAT_ONE: u64 = 256
+const PASSES: u64 = 3
+
+fn cells(n: u64) -> u64 {
+    return (n + CELL - 1) / CELL
+}
+
+fn lower(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+// Two pictures of cells: `soften` works from one into the other and back. One spare cell, the vector loops read pairs.
+fn cells_bytes(w: u64, h: u64) -> u64 {
+    return cells(w) *% cells(h) *% 16 +% 16
+}
+
+// One row of cells with a border cell on each side and one spare, then a row of pixels with half a cell of overhang.
+fn line_bytes(w: u64) -> u64 {
+    return (cells(w) + 3) *% 8 +% (cells(w) + 1) *% CELL *% 4
+}
+
+// Three boxes of width 2r+1 have the variance ((2r+1)^2 - 1) / 4; the nearest r for sigma / CELL.
+fn radius_for(sigma: u64) -> u64 {
+    var r: u64 = 1
+    while (2 * r + 2) * (2 * r + 2) * CELL * CELL < 4 * sigma * sigma + CELL * CELL {
+        r = r + 1
+    }
+    return r
+}
+
+// The last block of a row or column is moved inside when the size is no multiple of CELL. False when nothing fits.
+fn shrink(src: u64, pitch: u64, w: u64, h: u64, work: u64, shut: bool) -> bool {
+    if w < CELL || h < CELL {
+        return false
+    }
+    let whole: u64 = w / CELL
+    let ch: u64 = cells(h)
+    var cy: u64 = 0
+    while cy < ch {
+        let row: u64 = src +% lower(cy * CELL, h - CELL) *% pitch
+        let out: u64 = work +% cy *% cells(w) *% 8
+        frostvec.shrink_row(row, pitch, out, whole, shut)
+        if whole < cells(w) {
+            frostvec.shrink_row(row +% (w - CELL) *% 4, pitch, out +% whole *% 8, 1, shut)
+        }
+        cy = cy + 1
+    }
+    return true
+}
+
+fn soften(work: u64, w: u64, h: u64, radius: u64, saturation: u64, shut: bool) {
+    let cw: u64 = cells(w)
+    let ch: u64 = cells(h)
+    var from: u64 = work
+    var to: u64 = work +% cw *% ch *% 8
+    var pass: u64 = 0
+    while pass < 2 * PASSES {
+        if pass < PASSES {
+            box_lines(from, to, 8, cw *% 8, cw, ch, radius, shut)
+        } else {
+            box_lines(from, to, cw *% 8, 8, ch, cw, radius, shut)
+        }
+        let swap: u64 = from
+        from = to
+        to = swap
+        pass = pass + 1
+    }
+    if saturation != SAT_ONE {
+        frostvec.saturate(work, cw *% ch, saturation, shut)
+    }
+}
+
+fn box_lines(from: u64, to: u64, step: u64, next: u64, n: u64, lines: u64, r: u64, shut: bool) {
+    var k: u64 = 0
+    while k < lines {
+        frostvec.box_line(from +% k *% next, to +% k *% next, step, n, r, shut)
+        k = k + 1
+    }
+}
+
+// Row `y` of the finished backdrop into `dst` (w pixels). `line` is line_bytes(w) of scratch.
+fn grow_row(work: u64, w: u64, h: u64, y: u64, line: u64, dst: u64, shut: bool) {
+    let cw: u64 = cells(w)
+    let ch: u64 = cells(h)
+    // pixel y lies between the centres of two cells; both ends hold on to the edge cell
+    let below: u64 = (y + HALF) / CELL
+    var above: u64 = 0
+    if below > 0 {
+        above = below - 1
+    }
+    let share: u64 = 2 * ((y + HALF) % CELL) + 1
+    frostvec.mix_cells(work +% above *% cw *% 8, work +% lower(below, ch - 1) *% cw *% 8, share, cw, line +% 8, shut)
+    copy_cell(line, line +% 8)
+    copy_cell(line +% (cw + 1) *% 8, line +% cw *% 8)
+    let wide: u64 = line +% (cw + 3) *% 8
+    frostvec.spread(line, wide, cw + 1, shut)
+    comp.copy_row(dst, wide +% HALF *% 4, w)
+}
+
+fn copy_cell(to: u64, from: u64) {
+    __mmio_write64(to as *mut u64, __mmio_read64(from as *mut u64))
+}

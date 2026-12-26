@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MPL-2.0
+// lib/fui/frost/frostplain.fi -- the pixel loops of lib/fui/frost.fi without vector instructions: what aarch64 runs, and what
+// tools/frost measures frostvec.fi against. A cell is four words (blue, green, red, nothing), seven bits after the point.
+export { shrink_row, box_line, saturate, mix_cells, spread }
+
+const CELL: u64 = 8
+const HALF: u64 = 4
+const ONE: u64 = 128
+const FULL: u64 = 32640
+const RB: u64 = 0x00FF00FF00FF00FF
+const LANES: u64 = 0x0000FFFF0000FFFF
+const RECIP: u64 = 24
+
+fn ld(p: u64) -> u64 {
+    return __mmio_read64(p as *mut u64)
+}
+
+fn lower(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn block(p: u64, pitch: u64) -> u64 {
+    var rb: u64 = 0
+    var g: u64 = 0
+    var row: u64 = p +% pitch
+    var k: u64 = 0
+    while k < HALF {
+        var at: u64 = 0
+        while at < CELL *% 4 {
+            let two: u64 = ld(row +% at)
+            rb = rb +% (two & RB)
+            g = g +% ((two >> 8) & RB)
+            at = at + 8
+        }
+        row = row +% 2 *% pitch
+        k = k + 1
+    }
+    // 32 samples lie in two halves of 16 each; times 4 makes the seven bits after the point
+    let red: u64 = ((rb >> 16) & 0xFFFF) + (rb >> 48)
+    let green: u64 = (g & 0xFFFF) + ((g >> 32) & 0xFFFF)
+    let blue: u64 = (rb & 0xFFFF) + ((rb >> 32) & 0xFFFF)
+    return (blue * 4) | ((green * 4) << 16) | ((red * 4) << 32)
+}
+
+fn shrink_row(src: u64, pitch: u64, out: u64, n: u64) {
+    var k: u64 = 0
+    while k < n {
+        __mmio_write64((out +% k *% 8) as *mut u64, block(src +% k *% CELL *% 4, pitch))
+        k = k + 1
+    }
+}
+
+// Running sums of blue|red and green, 32 bits each.
+fn box_line(q: u64, z: u64, step: u64, n: u64, r: u64) {
+    let width: u64 = 2 * r + 1
+    let recip: u64 = ((1 << RECIP) + width / 2) / width
+    let last: u64 = q +% (n - 1) *% step
+    let first: u64 = ld(q)
+    var br: u64 = (first & LANES) *% (r + 1)
+    var g: u64 = ((first >> 16) & 0xFFFF) *% (r + 1)
+    var k: u64 = 1
+    while k <= r {
+        let v: u64 = ld(lower(q +% k *% step, last))
+        br = br +% (v & LANES)
+        g = g +% ((v >> 16) & 0xFFFF)
+        k = k + 1
+    }
+    var enter: u64 = lower(q +% (r + 1) *% step, last)
+    var leave: u64 = q
+    k = 0
+    while k < n {
+        let cell: u64 = part(br & 0xFFFFFFFF, recip) | (part(g, recip) << 16) | (part(br >> 32, recip) << 32)
+        __mmio_write64((z +% k *% step) as *mut u64, cell)
+        let a: u64 = ld(enter)
+        let s: u64 = ld(leave)
+        br = br +% (a & LANES) -% (s & LANES)
+        g = g +% ((a >> 16) & 0xFFFF) -% ((s >> 16) & 0xFFFF)
+        enter = lower(enter +% step, last)
+        if k >= r {
+            leave = leave +% step
+        }
+        k = k + 1
+    }
+}
+
+fn part(sum: u64, recip: u64) -> u64 {
+    return lower((sum *% recip) >> RECIP, FULL)
+}
+
+fn saturate(cells: u64, n: u64, gain: u64) {
+    var k: u64 = 0
+    while k < n {
+        let p: u64 = cells +% k *% 8
+        let v: u64 = ld(p)
+        let b: u64 = v & 0xFFFF
+        let g: u64 = (v >> 16) & 0xFFFF
+        let r: u64 = (v >> 32) & 0xFFFF
+        let l: u64 = (r * 54 + g * 183 + b * 19) >> 8
+        __mmio_write64(p as *mut u64, away(b, l, gain) | (away(g, l, gain) << 16) | (away(r, l, gain) << 32))
+        k = k + 1
+    }
+}
+
+fn away(c: u64, l: u64, gain: u64) -> u64 {
+    if c >= l {
+        return lower(l + (((c - l) * gain) >> 8), FULL)
+    }
+    let d: u64 = ((l - c) * gain) >> 8
+    if d >= l {
+        return 0
+    }
+    return l - d
+}
+
+fn mix_cells(a: u64, b: u64, share: u64, n: u64, out: u64) {
+    let rest: u64 = 16 - share
+    var k: u64 = 0
+    while k < n {
+        let va: u64 = ld(a +% k *% 8)
+        let vb: u64 = ld(b +% k *% 8)
+        let br: u64 = (((va & LANES) *% rest +% (vb & LANES) *% share) >> 4) & LANES
+        let g: u64 = ((((va >> 16) & LANES) *% rest +% ((vb >> 16) & LANES) *% share) >> 4) & LANES
+        __mmio_write64((out +% k *% 8) as *mut u64, br | (g << 16))
+        k = k + 1
+    }
+}
+
+fn channel(a: u64, b: u64, shift: u64, share: u64) -> u64 {
+    let ca: u64 = (a >> shift) & 0xFFFF
+    let cb: u64 = (b >> shift) & 0xFFFF
+    return (((ca * (16 - share) + cb * share) >> 4) + ONE / 2) / ONE
+}
+
+fn spread(line: u64, out: u64, gaps: u64) {
+    var k: u64 = 0
+    while k < gaps {
+        let a: u64 = ld(line +% k *% 8)
+        let b: u64 = ld(line +% (k + 1) *% 8)
+        var j: u64 = 0
+        while j < CELL {
+            let share: u64 = 2 * j + 1
+            let v: u64 = channel(a, b, 0, share) | (channel(a, b, 16, share) << 8) | (channel(a, b, 32, share) << 16)
+            __mmio_write32((out +% (k *% CELL +% j) *% 4) as *mut u32, v as u32)
+            j = j + 1
+        }
+        k = k + 1
+    }
+}
