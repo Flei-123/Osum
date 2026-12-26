@@ -14,10 +14,15 @@ mkdir -p "$OUT"
 if [ "$tsha" = "-" ]; then
 	mkdir -p "$OUT/src"
 	target="$OUT/src/$file"
-	case "$url" in
-		local:*) cp "${LKPI_FW_SOURCE:-${url#local:}}" "$target" ;;
-		*) curl -fsSL -o "$target" "$url" ;;
-	esac
+	# LKPI_FW_SOURCE: a copy already on disk; the sha256 pin below decides whether it is the same file.
+	if [ -n "${LKPI_FW_SOURCE:-}" ]; then
+		cp "$LKPI_FW_SOURCE" "$target"
+	else
+		case "$url" in
+			local:*) cp "${url#local:}" "$target" ;;
+			*) curl -fsSL -o "$target" "$url" ;;
+		esac
+	fi
 	echo "$fsha  $target" | sha256sum -c --quiet - || { rm -f "$target"; echo "fetch: file sha256 mismatch" >&2; exit 3; }
 	echo "$target"
 	exit 0

@@ -261,6 +261,10 @@ static int kms_client_setup(struct drm_device *dev)
 	_printk("lkpi: modeset %ux%u ok\n", kms->width, kms->height);
 	kms->attached = k_panel_attach((unsigned long)kms->base, kms->width, kms->height, kms->pitch) != 0;
 	_printk("lkpi: panel %s\n", kms->attached ? "attached" : "refused");
+	if (!kms->attached) {
+		kms_client_free(kms);
+		return -EBUSY;
+	}
 	drm_client_register(&kms->client);
 	return 0;
 }
