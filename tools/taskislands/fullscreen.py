@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Judges the pictures of fullscreen.sh: fullscreen.py f11|video <machine dir>
-import re
+import os
 import sys
 
 from PIL import Image
 
-from check import islands
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # `python3 -I` leaves the script's folder out
+
+from check import islands  # noqa: E402
 
 TOLERANCE = 4
 BESIDE = 60        # rows above an island where the fullscreen window shows its own colour

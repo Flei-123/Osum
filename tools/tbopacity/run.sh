@@ -30,10 +30,13 @@ warte 8
 foto bar
 EOT
 
+# A neutral grey wallpaper: the bar's glass has its own dark colour, which a dark wallpaper would hide.
+python3 -I -c 'import sys; from PIL import Image; Image.new("RGB", (1280, 800), (150, 150, 150)).save(sys.argv[1])' "$TMPD/grey.png"
+
 boot() { # <name> <theme lines, ;-separated>
     mkdir -p "$TMPD/$1"
     DESIGNBUILD="${TBOPACITY_BUILD:-$TMPD/build}" bash tools/design/eh6.sh "$TMPD/$1/o" res=1280x800 accel=kvm tafel=nein \
-        pins=terminal,explorer progs="$PROGS" themeextra="$2" drehbuch="$TMPD/dreh.txt" > "$TMPD/$1/o.log" 2>&1
+        pins=terminal,explorer progs="$PROGS" themeextra="$2" xfile="/etc/wallpaper=$TMPD/grey.png" drehbuch="$TMPD/dreh.txt" > "$TMPD/$1/o.log" 2>&1
 }
 dist() { # <name> -> distance or "none"
     local s="$TMPD/$1/o/serial.txt" g
