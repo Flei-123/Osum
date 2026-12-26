@@ -24,7 +24,7 @@ export {
     R_OK, R_NOFILE, R_SHORT, R_TOOBIG, R_MAGIC, R_FORMAT, R_ABI, R_LEN,
     R_SIG, R_ELF, R_ETYPE, R_MACHINE, R_SHDR, R_SECTIONS, R_NOMEM,
     R_SYMTAB, R_SYM, R_RELTYPE, R_RANGE, R_ENTRY, R_SLOT, R_INIT,
-    R_SECOFF, R_READ, R_ALIGN, R_REVOKED, R_BANLIST, R_FAULT, MAX_MOD, ban_entries, mark_fault, faulted
+    R_SECOFF, R_READ, R_ALIGN, R_REVOKED, R_BANLIST, R_FAULT, MAX_MOD, NO_PROVIDER, ban_entries, mark_fault, faulted
 }
 
 const R_OK: u64 = 0
@@ -80,6 +80,7 @@ const S_CURK: u64 = 0x90
 const MOD_OFF: u64 = 0x2000
 const MOD_SPAN: u64 = 0x80
 const MAX_MOD: u64 = 16
+const NO_PROVIDER: u64 = 0xFFFFFFFFFFFFFFFF
 const M_USED: u64 = 0x00
 const M_BASE: u64 = 0x08
 const M_FRAMES: u64 = 0x10
@@ -446,6 +447,8 @@ fn say_reason(g: u64) {
 }
 
 static mut test_mode: u64 = 0
+// The one module the module being loaded may link against, besides the kernel.
+static mut link_provider: u64 = NO_PROVIDER
 
 fn set_test_mode(v: u64) {
     if !policyhex.test_build() {
@@ -476,7 +479,9 @@ fn signature_valid(state: u64, msg: u64, len: u64, sig: u64) -> bool {
     return false
 }
 
-fn load(state: u64, path_v: u64, slot: u64) -> u64 {
+// `provider`: index of the loaded module that serves the symbols the kernel does not have, or NO_PROVIDER.
+fn load(state: u64, path_v: u64, slot: u64, provider: u64) -> u64 {
+    link_provider = provider
     zaehl(state, S_TRIES)
     put(state, S_SIGOK, 0)
     put(state, S_SYMS, 0)
@@ -1042,23 +1047,22 @@ fn mark_dep(state: u64, provider: u64) {
     }
 }
 
+// Looks in the declared provider only. Every Linux driver package brings its own copy of the shim, so the same names exist
+// several times: taking the first match linked the i915 driver to the shim of the Wi-Fi driver.
 fn find_export(state: u64, name: u64) -> u64 {
-    var k: u64 = 0
-    while k < MAX_MOD {
-        let tab: u64 = m(state, k, M_EXPORT)
-        if m(state, k, M_USED) != 0 && tab != 0 {
-            let cnt: u64 = m(state, k, M_EXPCOUNT)
-            var j: u64 = 0
-            while j < cnt {
-                let ent: u64 = tab + j * EXP_ENT
-                if ksym.eq(ent, name) {
-                    mark_dep(state, k)
-                    return regio.read64(ent + EXP_NAME)
-                }
-                j = j + 1
-            }
+    let k: u64 = link_provider
+    if k >= MAX_MOD || m(state, k, M_USED) == 0 || m(state, k, M_EXPORT) == 0 {
+        return 0
+    }
+    let count: u64 = m(state, k, M_EXPCOUNT)
+    var j: u64 = 0
+    while j < count {
+        let entry: u64 = m(state, k, M_EXPORT) + j * EXP_ENT
+        if ksym.eq(entry, name) {
+            mark_dep(state, k)
+            return regio.read64(entry + EXP_NAME)
         }
-        k = k + 1
+        j = j + 1
     }
     return 0
 }

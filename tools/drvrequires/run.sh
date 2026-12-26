@@ -136,6 +136,7 @@ has "$D/d.klar" "==DEND==" "D: script ran to the end"
 for m in consdemo $MANY; do has "$D/d.klar" "drv=${m%%=*} src=store bind=bound" "D: ${m%%=*} bound beside the others"; done
 live=$(awk '/==D==/{f=1} /==DRIVERS==/{f=0} f && / Live /{n++} END{print n+0}' "$D/d.klar")
 [ "$live" -ge 5 ] && ok "D: $live modules loaded at once" || bad "D: only $live modules at once, want 5 or more"
+count_is "$D/d.klar" "consdemo: add=42 next=1 next=2" "D: every package is linked to its own provider, not to the first one with the same symbols" 4
 hasnot "$D/d.klar" "EXCEPTION" "D: no kernel exception"
 has "$D/a.klar" "==AEND==" "A: script ran to the end"
 has "$D/b.klar" "==SEND==" "B: script ran to the end"
