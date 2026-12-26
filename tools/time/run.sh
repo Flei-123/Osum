@@ -96,6 +96,10 @@ for t in qemu-system-x86_64 python3; do
 done
 
 # =====================================================================
+echo "== 0. one clock for the test machines (tools/lib/guestclock.sh) =="
+fixed=$(grep -rlE 'tz=120|offset=120' tools --include='*.sh' --include='*.py' | grep -v '^tools/time/' | grep -v '^tools/lib/guestclock.sh$')
+[ -z "$fixed" ] && ok "no test machine with a fixed summer offset" || bad "fixed summer offset in: $fixed"
+
 echo "== 1. the build: kernel, /bin/sntp, an image that carries it =="
 # =====================================================================
 if [ -z "${TIME_REUSE:-}" ] || [ ! -s "$OUT/ziel0.img" ]; then

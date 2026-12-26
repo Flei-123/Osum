@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where the rows of a list on a page stand: the nodes pagerows.fi built, asked by the geometry of the table slots (fsctpix.fi).
+// The rows are laid out by the stylesheet, so a hit test looks at their rectangles instead of multiplying a row height.
+profile app
+
+import fuiscene.fsbase
+import fuiscene.fscore
+
+export { ROWS_MAX, on, begin, add, body, strip, first, count, node, row_at_y, row_top, body_top, body_height }
+
+const SLOTS: u64 = 8
+const ROWS_MAX: u64 = 128
+const NOT_BUILT: u64 = 0xFFFFFFFFFFFFFFFF
+
+// The window that owns the lists: slot numbers are counted per window.
+static mut owner: u64 = NOT_BUILT
+static mut bodies: [u64; 8] = [0 as u64; 8]       // 0 = the slot is not a list of elements
+static mut strips: [u64; 8] = [0 as u64; 8]
+static mut firsts: [u64; 8] = [0 as u64; 8]
+static mut counts: [u64; 8] = [0 as u64; 8]
+static mut rows: [u32; 1024] = [0 as u32; 1024]   // SLOTS * ROWS_MAX
+
+fn on(k: u64) -> bool {
+    return k < SLOTS && bodies[k as usize] != 0 && owner == fsbase.w_cur && fsbase.S.s_ct_node[k as usize] != fsbase.NONE
+}
+
+fn begin(k: u64, body_node: usize, strip_node: usize, first_row: u64) {
+    owner = fsbase.w_cur
+    bodies[k as usize] = body_node as u64
+    strips[k as usize] = strip_node as u64
+    firsts[k as usize] = first_row
+    counts[k as usize] = 0
+}
+
+fn add(k: u64, row_node: usize) {
+    rows[(k * ROWS_MAX + counts[k as usize]) as usize] = row_node as u32
+    counts[k as usize] = counts[k as usize] + 1
+}
+
+fn body(k: u64) -> usize { return bodies[k as usize] as usize }
+fn strip(k: u64) -> usize { return strips[k as usize] as usize }
+fn first(k: u64) -> u64 { return firsts[k as usize] }
+fn count(k: u64) -> u64 { return counts[k as usize] }
+
+// The i-th built row, which is row first + i of the list.
+fn node(k: u64, i: u64) -> usize {
+    return rows[(k * ROWS_MAX + i) as usize] as usize
+}
+
+fn body_top(k: u64) -> u64 { return fscore.node_y(body(k)) }
+fn body_height(k: u64) -> u64 { return fscore.node_h(body(k)) }
+
+// Top of a row on the canvas; NODE_FAR for one that is not built or stands above the canvas.
+fn row_top(k: u64, row: u64) -> u64 {
+    if row < first(k) || row >= first(k) + count(k) {
+        return fscore.NODE_FAR
+    }
+    return fscore.node_y(node(k, row - first(k)))
+}
+
+// The row under y, -1 when there is none.
+fn row_at_y(k: u64, y: u64) -> i64 {
+    if y < body_top(k) || y >= body_top(k) + body_height(k) {
+        return 0 - 1
+    }
+    var i: u64 = 0
+    while i < count(k) {
+        let n: usize = node(k, i)
+        // a row cut by the upper edge has no unsigned top: its lower edge decides
+        if y < fscore.node_bottom(n) {
+            if fscore.node_y(n) == fscore.NODE_FAR || y >= fscore.node_y(n) {
+                return (first(k) + i) as i64
+            }
+            return 0 - 1
+        }
+        i = i + 1
+    }
+    return fsbase.S.s_ct_rows[k as usize] as i64
+}

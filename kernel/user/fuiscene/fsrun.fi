@@ -7,6 +7,7 @@ import fui.flex
 import fui.rowscroll
 import fui.viewport
 import fuiscene.fsbase
+import fuiscene.fsax
 import fuiscene.fscore
 import fuiscene.fsctl
 import fuiscene.fsctpix
@@ -17,8 +18,6 @@ import fuiscene.fsedpix
 import fuiscene.fsfocus
 import fuiscene.fslang
 import fuiscene.fspop
-import fuiscene.fsprimary
-import fuiapp.hostwin
 import fuiscene.fsshape
 import fuiscene.fsrulecap
 import fuiscene.fstile
@@ -38,7 +37,6 @@ import icons
 import lineout
 import fui.navnum
 import fui.query
-import fui.render
 import fui.scene
 import fui.sheet
 import fui.style
@@ -53,6 +51,8 @@ import ulib
 import fui.widget
 import fui.textbuf
 import fuiscene.fsrunbase
+import fuiscene.page.pageframe
+import fuiscene.page.pagesheet
 import fuiscene.fsmode
 
 const KEY_RCLICK: u64 = 4294967292
@@ -285,6 +285,26 @@ fn root_scroll_key(key: u64, typing: bool) -> bool {
     return false
 }
 
+// The row in the title bar and the padded body below it.
+fn open_strip(r: usize) {
+    scene.node_set_padding(fscore.sc(), r, 0, 0, 0, 0)
+    scene.node_set_gap(fscore.sc(), r, 0, 0)
+    let sr: usize = scene.scene_box(fscore.sc(), r, 0 as u32, flex.FLEX_ROW,
+        flex.JUSTIFY_START, flex.AL_CENTER)
+    scene.node_set_size(fscore.sc(), sr, 0.0, fsbase.st_h as f64)
+    scene.node_set_padding(fscore.sc(), sr, 8, 0, 0, 0)
+    scene.node_set_gap(fscore.sc(), sr, 0, 0)
+    scene.node_set_draw(fscore.sc(), sr, 0, fsdraw.draw_strip)
+    fsbase.st_row = sr
+    let bd: usize = scene.scene_box(fscore.sc(), r, 0 as u32, flex.FLEX_COLUMN,
+        flex.JUSTIFY_START, flex.AL_STRETCH)
+    scene.node_set_padding(fscore.sc(), bd, 8, 8, 8, 8)
+    scene.node_set_gap(fscore.sc(), bd, 8, 8)
+    scene.node_set_grow(fscore.sc(), bd, 1000, 1000)
+    scene.node_set_base(fscore.sc(), bd, 0)
+    fsbase.st_body = bd
+}
+
 fn rebuild() {
     if fscore.too_small() {
         return
@@ -337,24 +357,10 @@ fn rebuild() {
         flex.FLEX_COLUMN, flex.JUSTIFY_START, flex.AL_STRETCH)
     fsbase.st_body = fsbase.NONE
     fsbase.st_row = fsbase.NONE
-    if fsbase.st_on {
-
-        scene.node_set_padding(fscore.sc(), r, 0, 0, 0, 0)
-        scene.node_set_gap(fscore.sc(), r, 0, 0)
-        let sr: usize = scene.scene_box(fscore.sc(), r, 0 as u32, flex.FLEX_ROW,
-            flex.JUSTIFY_START, flex.AL_CENTER)
-        scene.node_set_size(fscore.sc(), sr, 0.0, fsbase.st_h as f64)
-        scene.node_set_padding(fscore.sc(), sr, 8, 0, 0, 0)
-        scene.node_set_gap(fscore.sc(), sr, 0, 0)
-        scene.node_set_draw(fscore.sc(), sr, 0, fsdraw.draw_strip)
-        fsbase.st_row = sr
-        let bd: usize = scene.scene_box(fscore.sc(), r, 0 as u32, flex.FLEX_COLUMN,
-            flex.JUSTIFY_START, flex.AL_STRETCH)
-        scene.node_set_padding(fscore.sc(), bd, 8, 8, 8, 8)
-        scene.node_set_gap(fscore.sc(), bd, 8, 8)
-        scene.node_set_grow(fscore.sc(), bd, 1000, 1000)
-        scene.node_set_base(fscore.sc(), bd, 0)
-        fsbase.st_body = bd
+    if pagesheet.on() {
+        pageframe.open(r)
+    } else if fsbase.st_on {
+        open_strip(r)
     } else {
         scene.node_set_padding(fscore.sc(), r, 8, 8, 8, 8)
         scene.node_set_gap(fscore.sc(), r, 8, 8)
@@ -408,12 +414,6 @@ fn tab(parent: usize, text: u64, key: u64, on: bool) -> usize {
         scene.node_set_text(fscore.sc(), i, text, text.length(text) as usize)
         scene.node_set_id(fscore.sc(), i, key as u32)
         widget.w_set_selected(scene.node_widget(fscore.sc(), i), on)
-        if (fsbase.acc_ink && !on) || fsbase.strip_icon != 0 {
-            // fUi paints the tab kind before the callback: measured with the word, painted without it.
-            scene.node_set_text_reserve(fscore.sc(), i, text, text.length(text) as usize)
-            scene.node_set_text(fscore.sc(), i, text, 0 as usize)
-            scene.node_set_draw(fscore.sc(), i, fsbase.strip_icon + 1, fsdraw.draw_strip_tab)
-        }
     }
     return i
 }
@@ -546,18 +546,6 @@ fn entry_hint(key: u64, p: u64) {
     fsbase.en_hint[(k) as usize] = p
 }
 
-fn strip_icon(word: u64) {
-    fsbase.strip_icon = word
-}
-
-fn entry_icon(key: u64, cp: u64) {
-    let k: u64 = fscore.slot_of_key(key)
-    if k == fsbase.NO_SLOT || k >= 8 {
-        return
-    }
-    fsbase.en_icon[(k) as usize] = cp
-}
-
 fn progress(parent: usize, w: u64, pct: u64) -> usize {
     let i: usize = scene.scene_add(fscore.sc(), parent, scene.N_WIDGET)
     if i != scene.SCENE_NONE {
@@ -574,30 +562,6 @@ fn progress_set(i: usize, pct: u64) {
         widget.w_set_value(scene.node_widget(fscore.sc(), i), pct as i64)
         fscore.touch()
     }
-}
-
-fn tab_close(parent: usize, text: u64, key: u64, ckey: u64, ctext: u64,
-    on: bool, w: u64, h: u64) -> usize {
-    let b: usize = fscore.row(parent)
-    if b == fsbase.NONE {
-        return b
-    }
-    fsctl.set_gap(b, 0)
-    // On glass the card behind the tab and its close mark is the only sign of the chosen tab.
-    let carded: bool = on && hostwin.s_glass != 0
-    if carded {
-        scene.node_set_draw(fscore.sc(), b, 0, fsdraw.draw_tab_card)
-    }
-    let t: usize = tab(b, text, key, on && !carded)
-    if t != fsbase.NONE {
-        fsctl.set_size(t, w - h, h)
-    }
-    let x: usize = fsdraw.icon_button(b, icons.WINDOW_CLOSE, ctext, ckey)
-    if x != fsbase.NONE {
-        fsdraw.flat(x)
-        fsctl.set_size(x, h, h)
-    }
-    return b
 }
 
 fn entry_caret_at(k: u64, i: usize, x: u64) -> u64 {
@@ -650,6 +614,9 @@ fn paint() {
         return
     }
     let t_p0: u64 = fuiapp.now_ms()
+    if pagesheet.on() && pageframe.outdated() {
+        rebuild()
+    }
     anim.transreg_bind(fscore.transreg(), fuiapp.ctx())
     anim.transreg_new_frame(fscore.transreg())
     fuiapp.frame_begin()
@@ -657,8 +624,11 @@ fn paint() {
     if uimotion.enter_apply(fscore.sc()) {
         fscore.touch()
     }
-    scene.scene_run(fscore.sc(), fuiapp.ctx(), fscore.sh(), 0.0, 0.0,
-        fuiapp.width() as f64, fuiapp.height() as f64)
+    if pagesheet.on() {
+        pageframe.run()
+    } else {
+        scene.scene_run(fscore.sc(), fuiapp.ctx(), fscore.sh(), 0.0, 0.0, fuiapp.width() as f64, fuiapp.height() as f64)
+    }
 
     if fsbase.w_cur == fsbase.raw_win && fsctl.post_ready() {
         let postf: fn() = *fsctl.post_slot()
@@ -1221,7 +1191,7 @@ static mut tip_px: u64 = 0
 static mut tip_py: u64 = 0
 
 fn tip(key: u64, text: u64) {
-    ax_name(key, text)
+    fsax.ax_action(key, text)
     var k: u64 = 0
     while k < fsbase.tip_n {
         if fsbase.tip_keys[(k) as usize] == key {
@@ -1321,14 +1291,6 @@ static mut cb_key: [u64; 16] = [0 as u64; 16]
 
 static mut cb_sep: [u8; 16] = [0 as u8; 16]
 
-static mut cb_tier: [u8; 16] = [0 as u8; 16]
-
-static mut cb_wide: [u64; 16] = [0 as u64; 16]
-
-static mut cb_mode: u64 = 0
-// 1-based index of the primary command (0 = none); it keeps its word at every width.
-static mut cb_primary: u64 = 0
-
 static mut cb_tip: [u8; 1280] = [0 as u8; 1280]
 
 static mut cb_hid: [u8; 640] = [0 as u8; 640]
@@ -1342,61 +1304,6 @@ static mut cb_ovf: [u8; 8] = "More\0\0\0\0"
 fn cmd_begin() {
     cb_n = 0
     cb_vis = 0
-    cb_mode = 0
-    cb_primary = 0
-}
-
-fn cmd_item_t(cp: u64, key: u64, label: u64, shortcut: u64, sep: u64, tier: u64) {
-    if cb_n >= CB_MAX {
-        return
-    }
-    cmd_item(cp, key, label, shortcut, sep)
-    if cb_n > 0 {
-        cb_tier[(cb_n - 1) as usize] = tier as u8
-        cb_wide[(cb_n - 1) as usize] = cmd_lw(cb_n - 1)
-    }
-}
-
-// Marks the command added last as the primary one of the bar.
-fn cmd_primary() {
-    if cb_n == 0 {
-        return
-    }
-    cb_primary = cb_n
-    cb_wide[(cb_n - 1) as usize] = cmd_lw(cb_n - 1) + 8
-}
-
-fn cmd_labelled(i: u64, mode: u64) -> bool {
-    if i + 1 == cb_primary {
-        return true
-    }
-    return cb_tier[(i) as usize] != 0 as u8 && (cb_tier[(i) as usize] as u64) <= mode
-}
-
-fn cmd_lw(i: u64) -> u64 {
-    let lp: u64 = fsbase.cb_lab[(i) as usize]
-    let tw: u64 = uitext.text_w(uitext.F_UI, fscore.ui_px(), lp, text.length(lp)) * 1000 / fsbase.S.s_Sm
-    return (8 + 18 + 6 + tw + 10 + 3) / 4 * 4
-}
-
-fn cmd_w_mode(k: u64, mode: u64) -> u64 {
-    var w: u64 = 0
-    var i: u64 = 0
-    while i < k {
-        if i > 0 {
-            w = w + cmdbar.GAP
-            if cb_sep[(i) as usize] != 0 as u8 {
-                w = w + cmdbar.SEP_W - cmdbar.GAP
-            }
-        }
-        if cmd_labelled(i, mode) {
-            w = w + cb_wide[(i) as usize]
-        } else {
-            w = w + cmdbar.ITEM_W
-        }
-        i = i + 1
-    }
-    return w
 }
 
 fn cmd_item(cp: u64, key: u64, label: u64, shortcut: u64, sep: u64) {
@@ -1407,32 +1314,13 @@ fn cmd_item(cp: u64, key: u64, label: u64, shortcut: u64, sep: u64) {
     cb_key[(cb_n) as usize] = key
     fsbase.cb_lab[(cb_n) as usize] = label
     cb_sep[(cb_n) as usize] = sep as u8
-    cb_tier[(cb_n) as usize] = 0 as u8
-    cb_wide[(cb_n) as usize] = cmdbar.ITEM_W
     let _t: u64 = cmdbar.tip_text(label, shortcut, ((&cb_tip[(cb_n * 80) as usize]) as u64), 80)
     cb_n = cb_n + 1
 }
 
-fn cmd_width() -> u64 {
-    if cb_n > 0 {
-        return cmd_w_mode(cb_n, 2)
-    }
-    return cmdbar.bar_width(cb_n, ((&cb_sep[0 as usize]) as u64), cmdbar.ITEM_W, cmdbar.GAP, cmdbar.SEP_W)
-}
-
 fn cmd_end(parent: usize, avail: u64, ovf_key: u64) -> u64 {
-
-    cb_mode = 0
-    if cmd_w_mode(cb_n, 2) <= avail {
-        cb_mode = 2
-    } else if cmd_w_mode(cb_n, 1) <= avail {
-        cb_mode = 1
-    }
-    var vis: u64 = cmdbar.fit_count(cb_n, ((&cb_sep[0 as usize]) as u64), avail, cmdbar.ITEM_W, cmdbar.GAP,
+    let vis: u64 = cmdbar.fit_count(cb_n, ((&cb_sep[0 as usize]) as u64), avail, cmdbar.ITEM_W, cmdbar.GAP,
         cmdbar.SEP_W)
-    if cb_mode != 0 {
-        vis = cb_n
-    }
     cb_vis = vis
     var i: u64 = 0
     while i < vis {
@@ -1441,17 +1329,7 @@ fn cmd_end(parent: usize, avail: u64, ovf_key: u64) -> u64 {
         }
         let b: usize = fsdraw.icon_button(parent, cb_cp[(i) as usize], fsbase.cb_lab[(i) as usize], cb_key[(i) as usize])
         fsdraw.flat(b)
-        if cmd_labelled(i, cb_mode) {
-            scene.node_set_text(fscore.sc(), b, fsbase.cb_lab[(i) as usize], 0 as usize)
-            if i + 1 == cb_primary {
-                scene.node_set_draw(fscore.sc(), b, i, fsprimary.draw)
-            } else {
-                scene.node_set_draw(fscore.sc(), b, 2 + i, fsdraw.draw_lbtn)
-            }
-            fsctl.set_size(b, cb_wide[(i) as usize], cmdbar.ITEM_W)
-        } else {
-            fsctl.set_size(b, cmdbar.ITEM_W, cmdbar.ITEM_W)
-        }
+        fsctl.set_size(b, cmdbar.ITEM_W, cmdbar.ITEM_W)
         tip(cb_key[(i) as usize], ((&cb_tip[(i * 80) as usize]) as u64))
         i = i + 1
     }
@@ -1478,14 +1356,6 @@ fn cmd_end(parent: usize, avail: u64, ovf_key: u64) -> u64 {
         tip(ovf_key, ((&cb_ovf[0 as usize]) as u64))
     }
     return vis
-}
-
-fn cmd_label_mode() -> u64 {
-    return cb_mode
-}
-
-fn cmd_hidden_n() -> u64 {
-    return cb_n - cb_vis
 }
 
 fn cmd_hidden_labels() -> u64 {
@@ -1648,89 +1518,6 @@ fn layer(parent: usize) -> usize {
     return i
 }
 
-const ACT_MAX: u64 = 16
-
-static mut t_ax_pw: [u8; 9] = "Password\0"
-
-fn ax_name(key: u64, name: u64) {
-    ax_action(key, name)
-}
-
-const LABEL_MAX: u64 = 16
-
-static mut label_key: [u64; 16] = [0 as u64; 16]
-
-static mut label_ptr: [u64; 16] = [0 as u64; 16]
-
-static mut label_n: u64 = 0
-
-fn ax_label(key: u64, text: u64) {
-    var k: u64 = 0
-    while k < label_n {
-        if label_key[(k) as usize] == key {
-            label_ptr[(k) as usize] = text
-            return
-        }
-        k = k + 1
-    }
-    if label_n < LABEL_MAX {
-        label_key[(label_n) as usize] = key
-        label_ptr[(label_n) as usize] = text
-        label_n = label_n + 1
-    }
-}
-
-fn ax_label_of(key: u64) -> u64 {
-    var k: u64 = 0
-    while k < label_n {
-        if label_key[(k) as usize] == key {
-            return label_ptr[(k) as usize]
-        }
-        k = k + 1
-    }
-    return 0
-}
-
-fn ax_action(key: u64, name: u64) {
-    var k: u64 = 0
-    while k < fsbase.S.s_act_n {
-        if fsbase.S.s_act_key[(k) as usize] == key {
-            fsbase.S.s_act_ptr[(k) as usize] = name
-            return
-        }
-        k = k + 1
-    }
-    if fsbase.S.s_act_n < ACT_MAX {
-        fsbase.S.s_act_key[(fsbase.S.s_act_n) as usize] = key
-        fsbase.S.s_act_ptr[(fsbase.S.s_act_n) as usize] = name
-        fsbase.S.s_act_n = fsbase.S.s_act_n + 1
-    }
-}
-
-fn ax_action_of(key: u64) -> u64 {
-    var k: u64 = 0
-    while k < fsbase.S.s_act_n {
-        if fsbase.S.s_act_key[(k) as usize] == key {
-            return fsbase.S.s_act_ptr[(k) as usize]
-        }
-        k = k + 1
-    }
-    return 0
-}
-
-fn ax_copy(dst: u64, src: u64, n: u64, max: u64) {
-    var k: u64 = 0
-    while k + 1 < max && k < n {
-        var c: u8 = __mmio_read8((src + k) as *mut u8)
-        if c == 0 as u8 || c == 10 as u8 || c == 9 as u8 {
-            break
-        }
-        __mmio_write8((dst + k) as *mut u8, c)
-        k = k + 1
-    }
-    __mmio_write8((dst + k) as *mut u8, 0 as u8)
-}
-
 fn ax_nodes(buf: u64, have: u64, room: u64) -> u64 {
     let prev: u64 = fsbase.w_cur
     var n: u64 = 0
@@ -1738,7 +1525,7 @@ fn ax_nodes(buf: u64, have: u64, room: u64) -> u64 {
     while wi < fsrunbase.w_n && n < room {
         if fsbase.w_blob[(wi) as usize] != 0 || wi == fsbase.w_cur {
             if win_select(wi) && fsbase.S.s_quit == 0 {
-                n = n + ax_nodes_one(buf + n * hostax.AXN_BYTES, have + n, room - n, wi)
+                n = n + fsax.nodes(buf + n * hostax.AXN_BYTES, room - n, wi)
             }
         }
         wi = wi + 1
@@ -1747,130 +1534,13 @@ fn ax_nodes(buf: u64, have: u64, room: u64) -> u64 {
     return n
 }
 
-fn ax_nodes_one(buf: u64, have: u64, room: u64, widx: u64) -> u64 {
-    var n: u64 = 0
-    let win: u64 = fuiapp.win()
-    let fk: usize = fuiwirt.host_focus(fscore.wirt())
-    var i: usize = 0
-    while i < scene.scene_count(fscore.sc()) && n < room {
-        let role: u64 = fsfocus.ax_role_of(i)
-        if role != 0 {
-            let p: u64 = buf + n * hostax.AXN_BYTES
-            var z: u64 = 0
-            while z < hostax.AXN_BYTES {
-                __mmio_write64((p + z) as *mut u64, 0)
-                z = z + 8
-            }
-            let e: *mut widget.Widget = scene.node_widget(fscore.sc(), i)
-            let key: u64 = scene.node_id(fscore.sc(), i) as u64
-            var st: u64 = hostax.AXS_ENABLED
-            var value: u64 = 0
-
-            if role != hostax.AXR_LABEL && widget.w_is_disabled(e) {
-                st = 0
-            }
-            if role != hostax.AXR_LABEL && role != hostax.AXR_SEPARATOR
-                && (st & hostax.AXS_ENABLED) != 0 {
-                st = st | hostax.AXS_FOCUSABLE
-            }
-            if fk != fuiwirt.KEINER && fk == i {
-                st = st | hostax.AXS_FOCUSED
-            }
-            if role == hostax.AXR_CHECK {
-                if fsctl.value_of(key) != 0 {
-                    st = st | hostax.AXS_CHECKED
-                    value = 1
-                }
-            } else if role == hostax.AXR_SLIDER {
-                value = fsctl.value_of(key) as u64
-            } else if role == hostax.AXR_TAB {
-                if widget.w_is_selected(e) {
-                    st = st | hostax.AXS_SELECTED
-                    value = 1
-                }
-            } else if role == hostax.AXR_TABLE || role == hostax.AXR_LIST {
-                let c: u64 = fsdraw.ct_slot_of_node(i)
-                if c != fsbase.NO_SLOT && fsbase.S.s_ct_sel[(c) as usize] < fsbase.S.s_ct_rows[(c) as usize] {
-                    value = fsbase.S.s_ct_sel[(c) as usize]
-                }
-                // A table exposes the app's own description (selected row, group fold state) as its name.
-                let table_label: u64 = ax_label_of(key)
-                if table_label != 0 {
-                    ax_copy(p + hostax.AXN_NAME, table_label, text.length(table_label), hostax.AXN_NAMEMAX)
-                }
-            }
-
-            if role == hostax.AXR_PASSWORD {
-                st = st | hostax.AXS_PROTECTED
-                var nm: u64 = ax_action_of(key)
-                if nm == 0 {
-                    nm = (&t_ax_pw[0 as usize]) as u64
-                }
-                ax_copy(p + hostax.AXN_NAME, nm, 64, hostax.AXN_NAMEMAX)
-            } else if role == hostax.AXR_ENTRY {
-                let sl: u64 = fscore.slot_of_node(i)
-                if sl != fsbase.NO_SLOT {
-                    ax_copy(p + hostax.AXN_NAME, fscore.ebuf(sl), fsbase.ENTRY_CAP, hostax.AXN_NAMEMAX)
-                } else if i == fsbase.S.s_mnode {
-                    ax_copy(p + hostax.AXN_NAME, fscore.mbuf(), fsbase.MEMO_CAP, hostax.AXN_NAMEMAX)
-                }
-            } else if role != hostax.AXR_TABLE && role != hostax.AXR_LIST {
-                var shown: u64 = widget.w_text(e)
-                var shown_len: u64 = widget.w_text_len(e) as u64
-                let label: u64 = ax_label_of(key)
-                if label != 0 {
-                    shown = label
-                    shown_len = text.length(label)
-                }
-                ax_copy(p + hostax.AXN_NAME, shown, shown_len, hostax.AXN_NAMEMAX)
-            }
-            let act: u64 = ax_action_of(key)
-            if act != 0 && key != 0 && role != hostax.AXR_PASSWORD {
-                ax_copy(p + hostax.AXN_ACT, act, 64, hostax.AXN_ACTMAX)
-            }
-            __mmio_write64(p as *mut u64, role | (st << 8) | (win << 16)
-                | (win << 24) | ((hostax.AXP_BASE + widx * 256 + i as u64) << 48))
-            __mmio_write64((p + 8) as *mut u64, (fscore.node_x(i) & 0xFFFF)
-                | ((fscore.node_y(i) & 0xFFFF) << 16) | ((fscore.node_w(i) & 0xFFFF) << 32)
-                | ((fscore.node_h(i) & 0xFFFF) << 48))
-            __mmio_write64((p + 16) as *mut u64, value)
-            n = n + 1
-        }
-        i = i + 1
-    }
-    return n
-}
-
 fn ax_press(id: u64) {
 
     let prev: u64 = fsbase.w_cur
-    ax_press_one(id)
+    if win_select(fsax.window_of(id)) {
+        fsax.press(id)
+    }
     let _b: bool = win_select(prev)
-}
-
-fn ax_press_one(id: u64) {
-    let rel: u64 = id - hostax.AXP_BASE
-    if !win_select(rel / 256) {
-        return
-    }
-    let i: usize = (rel % 256) as usize
-    if i >= scene.scene_count(fscore.sc()) {
-        return
-    }
-    let role: u64 = fsfocus.ax_role_of(i)
-    let key: u64 = scene.node_id(fscore.sc(), i) as u64
-    if key == 0 {
-        return
-    }
-    if role == hostax.AXR_CHECK {
-        fsctl.set_value(key, 1 - fsctl.value_of(key))
-        fsbase.S.s_axkey = key
-    } else if role == hostax.AXR_BUTTON || role == hostax.AXR_TAB
-        || role == hostax.AXR_CHOICE || role == hostax.AXR_LIST
-        || role == hostax.AXR_TABLE {
-        fsbase.S.s_axkey = key
-    }
-    fscore.touch()
 }
 
 fn win_cur() -> u64 {

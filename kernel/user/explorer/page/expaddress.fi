@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The address row: back, forward, up, refresh, the way to the folder as crumbs (or as text after Ctrl+L), the search field.
+profile app
+
+import explorer.expbase
+import explorer.page.expsigns
+import explorer.page.exptip
+import exporte
+import nav.folder
+import ulib
+import fuiscene
+import fuiscene.page.pageel
+import libc.octets
+import libc.text
+import msg
+
+export { build, set_search }
+
+const FIXED: u64 = 540              // buttons, search field, pads and margins of the row in design points
+const FIXED_SLIM: u64 = 434
+const CRUMB_EXTRA: u64 = 33         // two gaps and the chevron
+const LETTERS: u64 = 15
+const HINT_ROOM: u64 = 96
+const MARK: u64 = 123               // "{" of "{0} durchsuchen"
+
+static mut k_back: [u8; 18] = "explorer.nav.back\0"
+static mut k_forward: [u8; 21] = "explorer.nav.forward\0"
+static mut k_up: [u8; 16] = "explorer.nav.up\0"
+static mut k_refresh: [u8; 21] = "explorer.nav.refresh\0"
+static mut k_eject: [u8; 15] = "explorer.eject\0"
+static mut k_search_all: [u8; 20] = "explorer.search.all\0"
+static mut k_search_in: [u8; 19] = "explorer.search.in\0"
+static mut s_f5: [u8; 3] = "F5\0"
+static mut s_find: [u8; 7] = "Ctrl+F\0"
+static mut searched: u64 = 0
+
+// The words the search field starts with after a rebuild.
+fn set_search(words: u64) {
+    searched = words
+}
+
+fn tool(row: usize, key: u64, sign: str, word: u64, shortcut: u64, usable: bool) {
+    let b: usize = pageel.button(row, "tool", key)
+    let _s: usize = pageel.svg(b, "sign", expsigns.line(sign))
+    if !usable {
+        pageel.add_class(b, "idle")
+        fuiscene.set_enabled(b, false)
+    }
+    exptip.set(key, msg.get(word), shortcut)
+}
+
+fn at_root() -> bool {
+    return expbase.vmodus != 0 || expbase.dir_path[1] == 0 as u8
+}
+
+// The first crumb that still fits: the early ones drop out, the folder itself always stays.
+fn first_shown(room: u64) -> u64 {
+    var first: u64 = exporte.crumb_num()
+    var used: u64 = 0
+    while first > 0 {
+        let w: u64 = fuiscene.dp(fuiscene.text_width(exporte.crumb_text(first - 1), fuiscene.sp(LETTERS))) + CRUMB_EXTRA
+        if used + w > room && first < exporte.crumb_num() {
+            return first
+        }
+        used = used + w
+        first = first - 1
+    }
+    return 0
+}
+
+fn crumbs(field: usize, slim: bool) {
+    let n: u64 = exporte.crumb_num()
+    var sign: str = expsigns.DRIVE
+    if expbase.vmodus == expbase.VIEW_START {
+        sign = expsigns.HOUSE
+    }
+    let _s: usize = pageel.svg(field, "small", expsigns.line(sign))
+    var fixed: u64 = FIXED
+    if slim {
+        fixed = FIXED_SLIM
+    }
+    var i: u64 = first_shown(fuiscene.sat_sub(fuiscene.width(), fixed))
+    while i < n {
+        let c: usize = pageel.button(field, "crumb", expbase.K_CRUMB + i)
+        let word: usize = pageel.text(c, "", exporte.crumb_text(i))
+        fuiscene.ax_name(expbase.K_CRUMB + i, exporte.crumb_text(i))
+        if i + 1 < n {
+            let _v: usize = pageel.svg(field, "tiny", expsigns.line(expsigns.CHEVRON))
+        } else {
+            pageel.add_class(word, "strong")
+        }
+        i = i + 1
+    }
+}
+
+// "{0} durchsuchen" with the name of the folder.
+fn search_hint(out: u64) {
+    if expbase.vmodus != 0 {
+        let _a: u64 = ulib.strncpy(out, msg.get((&k_search_all[0 as usize]) as u64), HINT_ROOM - 1)
+        return
+    }
+    let form: u64 = msg.get((&k_search_in[0 as usize]) as u64)
+    let name: u64 = exporte.crumb_text(exporte.crumb_num() - 1)
+    var i: u64 = 0
+    while octets.ld8(form, i) != 0 && octets.ld8(form, i) != MARK && i < HINT_ROOM / 2 {
+        octets.st8(out, i, octets.ld8(form, i))
+        i = i + 1
+    }
+    let _n: u64 = ulib.strncpy(out + i, name, HINT_ROOM / 3)
+    if octets.ld8(form, i) == MARK {
+        let end: u64 = text.length(out)
+        let _r: u64 = ulib.strncpy(out + end, form + i + 3, HINT_ROOM - 1 - end)
+    }
+}
+
+fn search(row: usize) {
+    var hint: [u8; 96] = [0 as u8; 96]
+    let words: u64 = (&hint[0 as usize]) as u64
+    search_hint(words)
+    let field: usize = pageel.box(row, "field find")
+    let _s: usize = pageel.svg(field, "small", expsigns.line(expsigns.SEARCH))
+    let _e: usize = pageel.entry(field, "entry", expbase.K_SEARCH, searched, words)
+    exptip.set(expbase.K_SEARCH, words, (&s_find[0 as usize]) as u64)
+}
+
+fn build(parent: usize, slim: bool) {
+    let row: usize = pageel.box(parent, "bar")
+    tool(row, expbase.K_BZUR, expsigns.LEFT, (&k_back[0 as usize]) as u64, 0, folder.can_back())
+    tool(row, expbase.K_BVOR, expsigns.RIGHT, (&k_forward[0 as usize]) as u64, 0, folder.can_forward())
+    tool(row, expbase.K_BAUF, expsigns.UP, (&k_up[0 as usize]) as u64, 0, !at_root())
+    tool(row, expbase.K_BNEU, expsigns.RELOAD, (&k_refresh[0 as usize]) as u64, (&s_f5[0 as usize]) as u64, true)
+    if exporte.place_is_carrier(expbase.place_choice) {
+        tool(row, expbase.K_BAUS, expsigns.EJECT, (&k_eject[0 as usize]) as u64, 0, true)
+    }
+    let field: usize = pageel.box(row, "field path")
+    if expbase.pfadfeld_an {
+        let _e: usize = pageel.entry(field, "entry", expbase.K_PATH, (&expbase.dir_path[0 as usize]) as u64, 0)
+    } else {
+        crumbs(field, slim)
+    }
+    search(row)
+}

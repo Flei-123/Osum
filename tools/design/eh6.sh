@@ -36,8 +36,6 @@ pins=""
 # W-TRAY6: `tbextra="tray_chevron=1;taskview=1"` adds lines to /etc/taskbar.conf (`;`-separated)
 tbextra=""
 moreprogs=""
-# r545: `tzrule=eu|none` adds the `rule=` line the test image has in /etc/time.conf (empty = no line, the old test image)
-tzrule=""
 # AA-CORNER: extra lines for /etc/theme.conf, `;`-separated (e.g. themeextra="aa_old=1"); empty = none
 themeextra=""
 # text smoothing of the image: grey (default, keeps the pixel references) or lcd (subpixel text)
@@ -72,7 +70,6 @@ for a in "$@"; do
         tbextra=*) tbextra=${a#*=} ;;
         pins=*) pins=${a#*=} ;;
         moreprogs=*) moreprogs=${a#*=} ;;
-        tzrule=*) tzrule=${a#*=} ;;
         themeextra=*) themeextra=${a#*=} ;;
         textsmooth=*) textsmooth=${a#*=} ;;
         xfile=*) xfiles="$xfiles ${a#*=}" ;;
@@ -94,6 +91,7 @@ mkdir -p "$BUILDD"
 
 # ---------------------------------------------------------- 1. bauen
 . tools/lib/firnenv.sh
+. tools/lib/guestclock.sh
 newer=$(find kernel tools/build-kernel.sh -newer "$BUILDD/k0.mb" -print -quit 2>/dev/null || true)
 if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     ./tools/build-kernel.sh "$BUILDD/k0.mb" > "$BUILDD/k.log" 2>&1 \
@@ -162,8 +160,7 @@ printf '# taskbar.conf\nedge=bottom\nwidth=104\nautohide=0\nontop=1\nalign=left\
   [ -n "$themeextra" ] && printf '%s\n' "${themeextra//;/$'\n'}"
 } > "$OUT/theme.conf"
 printf '%s\n' "$textsmooth" > "$OUT/textsmooth.conf"
-printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
-[ -z "$tzrule" ] || printf 'rule=%s\n' "$tzrule" >> "$OUT/time.conf"
+guest_time_conf "$OUT/time.conf"
 printf 'lang=%s\n' "$lang" > "$OUT/locale.conf"
 printf 'on\n' > "$OUT/uitrace"
 cat > "$OUT/passwd" <<'EOF'
@@ -175,8 +172,8 @@ printf '%s\n' "$lang" > "$OUT/userlocale"
 # 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
 # 48 MiB image ("mkfs: the disk is full")
 EH_DISK_BLOCKS=${EH_DISK_BLOCKS:-163840}   # 512-byte blocks; gates with big files raise it
-ARGS=(build "$OUT/disk.img" "$EH_DISK_BLOCKS" --v3 --inodes=1024 "--time=$(date +%s)" /lib/
-      "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
+ARGS=(build "$OUT/disk.img" "$EH_DISK_BLOCKS" --v3 "--inodes=${EH_INODES:-1024}" "--time=$(date +%s)" /lib/
+      "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" "/lib/bold.ttf=assets/osum-sans-bold.ttf"
       "/lib/symbols.ttf=assets/osum-symbols.ttf" "/lib/emoji.ttf=assets/osum-emoji.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
 for p in $GEBAUT; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
@@ -269,6 +266,8 @@ while read -r z; do
     ARGS+=("$z")
 done < <(python3 tools/k15/bundle.py "$OUT/apps" "$OUT/buendel" "nur=$GEBAUT" 2>/dev/null || true)
 [ -n "${EH_APPS_EXTRA:-}" ] && ARGS+=(${EH_APPS_EXTRA})
+# EH_SPECS: a file with one mkfs argument per line, for names with blanks and for many files
+if [ -n "${EH_SPECS:-}" ]; then mapfile -t more < "$EH_SPECS"; ARGS+=("${more[@]}"); fi
 while read -r z; do ARGS+=("$z"); done < "$OUT/baum/liste"
 # after the /data tree, so xfile= may also put a file there
 for xf in $xfiles; do ARGS+=("${xf}@0644"); done
@@ -281,8 +280,8 @@ echo "platte $(stat -c%s "$OUT/disk.img") Oktette"
 #
 APPEND="osum gfx disp fbres=${XRES}x${YRES} wm wig desk wmshell wmdauer tafel herz"
 [ "$tafel" = nein ] && APPEND="${APPEND/ tafel herz/}"
-APPEND="$APPEND crashhalt nopuls tz=120 lang=$lang nosched noproc nofs"
-# EH_APPEND: extra kernel words from a test runner (e.g. `rtcutc`: QEMU's RTC holds UTC, the kernel default reads it as local time)
+APPEND="$APPEND crashhalt nopuls $GUEST_TZ lang=$lang nosched noproc nofs"
+# EH_APPEND: extra kernel words from a test runner (e.g. `acpiev`)
 [ -n "${EH_APPEND:-}" ] && APPEND="$APPEND $EH_APPEND"
 [ -n "$SKAL" ] && APPEND="$APPEND $SKAL"
 [ "$halt" != 0 ] && APPEND="$APPEND wighalt=$halt"
@@ -319,7 +318,7 @@ ACC=()
 if [ "$accel" = kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     ACC=(-accel kvm -cpu host)
 fi
-timeout 5400 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 ${EH_SMP:+-smp $EH_SMP} \
+TZ=$GUEST_ZONE timeout 5400 qemu-system-x86_64 "${ACC[@]}" "${GUEST_RTC[@]}" -kernel "$BUILDD/k0.mb" -m 512 ${EH_SMP:+-smp $EH_SMP} \
     -append "$APPEND" \
     -serial "file:$OUT/serial.txt" -display none -no-reboot \
     -device "VGA,edid=on,xres=$XRES,yres=$YRES,vgamem_mb=32" \

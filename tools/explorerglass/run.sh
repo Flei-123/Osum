@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/explorerglass/run.sh -- the file manager on glass, and the faults seen on the HP (25.12.2026).
+# tools/explorerglass/run.sh -- the file manager looks like its design (r2172), and the faults seen on the HP (25.12.2026).
 #
 #   /root/jarvis/bin/heavy bash tools/explorerglass/run.sh
 #
-# One machine at 1920x1080, scale 150 %, German: start page, then /users/tester/Documents. Claims:
-#  1. the start page is three tiles wide (it was two: the tile width was scaled twice)
-#  2. tab and address bar say "Start" on the start page and "Dokumente" in the folder (translated, and they follow)
-#  3. Ctrl+L leads from the start page into a folder (shortcuts were bound to the list view, the path entry kept the start page)
-#  4. the window does not reach under the taskbar
-#  5. the panes of the folder view are glass, not black boxes (a literal colour 0 is opaque black)
+# Machine 1 (dark, 1920x1080, 100 %) holds the files of the design pictures (mkdata.py): start page and /users/tester/Documents
+# are compared with design/*.png pixel by pixel (compare.py).
+# Machine 2 (light, 150 %, German):
+#  1. tab and address bar say "Start" on the start page and "Dokumente" in the folder (translated, and they follow)
+#  2. Ctrl+L leads from the start page into a folder (shortcuts were bound to the list view, the path entry kept the start page)
+#  3. the window does not reach under the taskbar
+#  4. the panes of the folder view are glass, not black boxes (a literal colour 0 is opaque black)
 # and in the sources: a colour token is never painted as a pixel (black magnifier and plus), the folder labels
-# are read in one place only, a pointer change never spoils a blur cache.
-# The drive name needs a machine with mounts: tools/explorer3/run.sh.
-# KEEP=<dir> keeps the screenshots; MODE=light takes them light; THEME_EXTRA=transparency=off shows the
-# opaque fallback (same claims: nothing may turn black).
+# are read in one place only, a pointer change never spoils a blur cache, the page is painted by the style sheet alone.
+# KEEP=<dir> keeps the screenshots and the comparison sheets; MODE=dark takes machine 2 dark; THEME_EXTRA=transparency=off shows
+# the opaque fallback (same claims: nothing may turn black).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -45,14 +45,49 @@ hits=$(grep -hE '^static mut (met|prb_met): ' kernel/user/uitheme/thtokens.fi ke
 [ -n "$count" ] && [ -z "$hits" ] && ok "every copy of the theme metrics holds all $count" || bad "metric array not sized M_COUNT=$count: $hits"
 
 
-# The folder the machine navigates to and photographs: the test image has no home folders of its own.
-mkdir -p "$OUT/home"
-printf 'Quarterly notes\nSecond line\n' > "$OUT/home/note.txt"
-home_files="/users/tester/Documents/ /users/tester/Documents/Projekte/ /var/ /var/recent/"
-home_files="$home_files /users/tester/Documents/Bericht.txt=$OUT/home/note.txt@0644"
-home_files="$home_files /users/tester/Documents/Liste.csv=$OUT/home/note.txt@0644"
-# what the start page lists as recently used
-printf '/users/tester/Documents/Bericht.txt\n/users/tester/Documents/Liste.csv\n' > "$OUT/home/recent.list"
+hits=$(grep -rnE '(fuib|hdraw|painter|render)\.' --include=*.fi kernel/user/explorer/page; grep -rnE '0x[0-9A-Fa-f]{6,8}\b' --include=*.fi kernel/user/explorer/page)
+[ -z "$hits" ] && ok "the page paints nothing itself, its look stands in the style sheets" || bad "paint code or colours beside the sheets: $hits"
+
+NEED=90
+python3 -I tools/explorerglass/mkdata.py "$OUT/data" || { echo "FAILED: no test data"; exit 1; }
+
+cat > "$OUT/design.txt" <<'DREH'
+warteauf explorer: ready || 600
+warteauf desktop: image || 120
+# the stick of the second drive card is mounted after the first picture
+warteauf wechsel: kommt || 200
+warte 14
+taste f5
+warte 6
+foto start
+taste ctrl-t
+warte 4
+klickauf fplace4
+warte 14
+klickauf ftabzeile8
+warte 5
+# the design has the pointer on this row
+fahreauf ftabzeile5
+warte 3
+foto folder
+DREH
+
+# machine <name> <script> <eh6 words...>: one boot with the files of the design
+machine() {
+    local name=$1 script=$2; shift 2
+    EH_SPECS="$OUT/data/specs" EH_INODES=4096 bash tools/design/eh6.sh "$OUT/$name" res=1920x1080 lang=de halt=400 tafel=nein \
+        progs="desktop taskbar explorer launcher sh" xfile=/etc/wallpaper=assets/wallpapers/lake.jpg drehbuch="$script" "$@" > "$OUT/$name.log" 2>&1
+    [ -s "$OUT/$name/serial.txt" ] || { echo "FAILED: no serial output"; tail -20 "$OUT/$name.log"; exit 1; }
+}
+
+echo "== design =="
+# The clock of the pictures; the stick is the second drive card.
+EH_QEMU_EXTRA="-rtc base=2026-12-25T21:45:00 -drive if=none,id=stick,file=$OUT/data/stick.img,format=raw -device usb-storage,bus=x0.0,drive=stick" \
+    machine design "$OUT/design.txt" mode=dark extra="vfs nostart wigapp=/bin/explorer"
+for picture in start folder; do
+    share=$(python3 -I tools/explorerglass/compare.py "$OUT/design/$picture.ppm" "tools/explorerglass/design/$picture.png" "$OUT/sheet-$picture.png")
+    [ "${share%%.*}" -ge "$NEED" ] 2>/dev/null && ok "$picture: $share of the window like the design" || bad "$picture: ${share:-no picture} of the window like the design, $NEED % needed"
+done
 
 # The image boots with a German layout while `tippe` sends US keys: `/` is Shift+7 there.
 cat > "$OUT/dreh.txt" <<'DREH'
@@ -74,28 +109,24 @@ taste ret
 warteauf explorer: shown tab=Dokumente || 60
 warte 4
 foto 02-documents
-# choose the text file, then the Details toggle (physical pixels at this fixed size)
-klick 600,385
-warte 1
-klick 1313,251
+klickauf ftabzeile7
 warte 6
 foto 03-details
+taste f12
+warte 2
 DREH
 # 1920x1080 on a 13 inch panel is what makes the machine pick 150 % (`uiscale=` only takes whole factors).
 edid=$(python3 -I tools/fracscale/edid.py 293 165)
-EH_APPS_EXTRA="$home_files" bash tools/design/eh6.sh "$OUT/lauf" res=1920x1080 mode="${MODE:-dark}" themeextra="${THEME_EXTRA:-}" lang=de halt=400 tafel=nein \
-    xfile=/etc/wallpaper=assets/wallpapers/lake.jpg xfile=/var/recent/explorer-files.list="$OUT/home/recent.list" \
-    extra="edid=$edid nostart wigapp=/bin/explorer" drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
+machine lauf "$OUT/dreh.txt" mode="${MODE:-light}" themeextra="${THEME_EXTRA:-}" extra="edid=$edid nostart wigapp=/bin/explorer"
 S="$OUT/lauf/serial.txt"
-if [ ! -s "$S" ]; then echo "FAILED: no serial output"; tail -20 "$OUT/lauf.log"; exit 1; fi
 
 echo "== start page =="
-hat "$S" 'explorer: start quick=6 cols=3' "six folders, three tiles wide"
+hat "$S" 'explorer: start quick=6' "six folders"
 hat "$S" 'explorer: shown tab=Start crumbs=Start' "tab and address bar both say Start"
 hat "$S" 'explorer: recent folder=Dokumente' "a recent file is listed under the translated folder, spelled out"
 
 echo "== documents =="
-hat "$S" 'explorer: shown tab=Dokumente crumbs=.*Zuhause/Dokumente' "tab and address bar follow into the folder, translated"
+hat "$S" 'explorer: shown tab=Dokumente crumbs=Dieser Computer/.*/Dokumente' "tab and address bar follow into the folder, translated"
 
 echo "== panes =="
 # one empty spot of the side pane and one of the file list, at this fixed window place and size
@@ -107,15 +138,11 @@ sys.exit(any(shot.getpixel(spot) == (0, 0, 0) for spot in ((300, 700), (700, 700
 ' "$OUT/lauf/02-documents.ppm" && ok "side pane and file list are not black boxes" || bad "a pane is painted black (see 02-documents.ppm)"
 
 echo "== details =="
-hat "$S" 'explorer: preview txt ' "the Details toggle opens the pane with the text excerpt"
+hat "$S" 'explorer: preview txt ' "the Details pane shows the text excerpt"
 
 echo "== window =="
-fit=$(grep -a 'wm: fit y=' "$S" | tail -1 | tr -d '\r')
-if [ -n "$fit" ]; then
-    y=$(printf '%s' "$fit" | sed 's/.*y=\([0-9]*\).*/\1/'); h=$(printf '%s' "$fit" | sed 's/.*h=\([0-9]*\).*/\1/')
-    bottom=$(printf '%s' "$fit" | sed 's/.*bottom=\([0-9]*\).*/\1/')
-    [ $((y + h)) -le "$bottom" ] && ok "moved above the taskbar (y=$y h=$h bottom=$bottom)" || bad "still under the taskbar: $fit"
-else
-    bad "the window was not moved although 860x580 at 150 % does not fit at y=70"
-fi
+# the window server's own list (F12), screen pixels: layer 1 = app windows, layer 2 = the taskbar
+bottom=$(sed -nE 's/.*wm: fen .* y=([0-9]+) w=[0-9]+ h=([0-9]+) lay=1 .*/\1+\2/p' "$S" | tail -1)
+bar=$(sed -nE 's/.*wm: fen .* y=([0-9]+) w=[0-9]+ h=[0-9]+ lay=2 .*/\1/p' "$S" | tail -1)
+[ -n "$bottom" ] && [ -n "$bar" ] && [ $((bottom)) -le "$bar" ] && ok "the window ends above the taskbar ($bottom, $bar)" || bad "window '$bottom', taskbar '$bar'"
 summary_emit "$pass" "$fail"

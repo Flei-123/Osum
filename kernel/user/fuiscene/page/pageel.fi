@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The elements of a page: fui.elnode with the parent named by the caller, words as C strings, and a key where the program wants
+// to hear about it. The class names are those of glass.fss and of the program's own sheet.
+//
+//     let card: usize = pageel.button(tiles, "tile", key, name)
+//     pageel.svg(card, "big", expsigns.folder(sign))
+//     pageel.text(card, "name", name)
+profile app
+
+import fui.elnode
+import fui.render
+import fui.scene
+import fui.sheet
+import fui.textbuf
+import fui.uiimage
+import fui.widget
+import fuiapp.entryfield
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsdraw
+import fuiscene.fsedit
+import fuiscene.fsrun
+import fuiscene.page.pagekeep
+import libc.text
+
+export { Picture, box, text, svg, icon, photo, button, meter, entry, add_class, set_class }
+
+const FULL: u64 = 1000
+const HINTS: u64 = 8                // slots of fsbase.en_hint
+
+// Decoded pixels (XRGB) the program keeps for as long as the page stands.
+struct Picture {
+    pixels: u64,
+    w: u64,
+    h: u64,
+}
+
+fn box(parent: usize, names: str) -> usize {
+    return elnode.box(fscore.sc(), parent, names)
+}
+
+// The bytes are kept until the next rebuild: the caller's buffer may be used again at once.
+fn text(parent: usize, names: str, words: u64) -> usize {
+    let p: u64 = pagekeep.words(words)
+    return elnode.text(fscore.sc(), parent, names, str { p: p as *mut u8, n: text.length(p) as usize })
+}
+
+fn svg(parent: usize, names: str, picture: str) -> usize {
+    return elnode.svg(fscore.sc(), parent, names, picture)
+}
+
+// An icon word of the program's symbol set (fuiscene.icon_at), for pictures that are pixels: the icon of an app.
+fn icon(parent: usize, names: str, word: u64) -> usize {
+    let i: usize = box(parent, names)
+    if i != fsbase.NONE {
+        scene.node_set_draw(fscore.sc(), i, word, draw_icon)
+    }
+    return i
+}
+
+fn draw_icon(word: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    if !fscore.off_canvas(e) {
+        fsdraw.icon_at(word, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_h(e) as u64, 0)
+    }
+}
+
+// The picture at its own size, or smaller to fit the box in points; the frame `names` rounds its corners and gives it a shadow.
+fn photo(parent: usize, names: str, picture: *mut Picture, box_w: f64, box_h: f64) -> usize {
+    let frame: usize = box(parent, names)
+    let i: usize = box(frame, "grow")
+    if i == fsbase.NONE {
+        return frame
+    }
+    let zoom: f64 = lower(1000.0 / (fscore.scale_milli() as f64),
+        lower(box_w / ((*picture).w as f64), box_h / ((*picture).h as f64)))
+    scene.node_set_size(fscore.sc(), frame, ((*picture).w as f64) * zoom, ((*picture).h as f64) * zoom)
+    scene.node_set_draw(fscore.sc(), i, picture as u64, draw_photo)
+    return frame
+}
+
+fn lower(a: f64, b: f64) -> f64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn draw_photo(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    let picture: *mut Picture = ud as *mut Picture
+    var im: uiimage.Image = uiimage.image_wrap((*picture).pixels, (*picture).w as usize, (*picture).h as usize, 0)
+    uiimage.image_draw_rect(render.ctx_painter(c), &im, widget.w_x(e), widget.w_y(e), widget.w_w(e), widget.w_h(e), 0 as u32)
+}
+
+fn button(parent: usize, names: str, key: u64) -> usize {
+    let i: usize = elnode.button(fscore.sc(), parent, names)
+    if i != fsbase.NONE {
+        scene.node_set_id(fscore.sc(), i, key as u32)
+    }
+    return i
+}
+
+// A bar that is filled to `permille`: the box `names` with a child `fill`.
+fn meter(parent: usize, names: str, permille: u64) -> usize {
+    var share: u64 = permille
+    if share > FULL {
+        share = FULL
+    }
+    let bar: usize = box(parent, names)
+    scene.node_set_grow(fscore.sc(), box(bar, "fill"), share as i64, 0)
+    scene.node_set_grow(fscore.sc(), box(bar, ""), (FULL - share) as i64, 0)
+    return bar
+}
+
+// A text field without a surface of its own: the box around it (`.field`) is the surface.
+fn entry(parent: usize, names: str, key: u64, words: u64, hint: u64) -> usize {
+    let i: usize = fsrun.entry(parent, key, 0, words)
+    if i != fsbase.NONE {
+        let _n: usize = elnode.classes(fscore.sc(), i, names)
+        scene.node_set_draw(fscore.sc(), i, 0, draw_entry)
+        fsrun.entry_hint(key, pagekeep.words(hint))
+    }
+    return i
+}
+
+fn draw_entry(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    let k: u64 = fscore.slot_of_node(scene.scene_node_of(fscore.sc(), e))
+    if fscore.off_canvas(e) || k == fsbase.NO_SLOT {
+        return
+    }
+    var tb: textbuf.TextBuf = fsedit.load(k)
+    let empty: bool = textbuf.tb_len(&tb) == 0
+    if empty && k < HINTS && fsbase.en_hint[k as usize] != 0 {
+        let hint: u64 = fsbase.en_hint[k as usize]
+        var words: textbuf.TextBuf = textbuf.tb_new()
+        textbuf.tb_init(&words, hint, text.length(hint) as usize + 1)
+        textbuf.tb_set_len(&words, text.length(hint) as usize)
+        render.draw_field(c, e, &words, 0.0, false, 0, 0)
+    }
+    entryfield.paint_on_glass(e, &tb, fsbase.S.s_caret_on, (&fsbase.S.s_escroll[k as usize]) as *mut f64)
+}
+
+fn add_class(i: usize, names: str) {
+    if i != fsbase.NONE {
+        let _n: usize = elnode.classes(fscore.sc(), i, names)
+    }
+}
+
+fn set_class(i: usize, name: str, on: bool) {
+    let id: u32 = sheet.sheet_name(name.p as u64, name.n)
+    if on == scene.node_has_class(fscore.sc(), i, id) {
+        return
+    }
+    if on {
+        let _a: bool = scene.node_add_class(fscore.sc(), i, id)
+    } else {
+        let _r: bool = scene.node_remove_class(fscore.sc(), i, id)
+    }
+}

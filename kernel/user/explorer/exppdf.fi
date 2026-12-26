@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The first page of a PDF as a picture for the details, and how many pages there are. The reader is the one of pdfview.
+profile app
+
+import fuiglyph
+import pdfread.pdfpage
+import pdfread.pdfread
+import pdfread.pdfread.prbase
+import pdfread.pdfread.prfont
+import pdfread.pdfread.prpage
+import pdfread.pdfread.prparse
+import std.rt
+
+export { load, pixels, width, height, pages }
+
+const LARGEST: u64 = 16777216       // a longer file is not opened just to show its first page
+
+static mut ready: bool = false
+static mut picture_mem: [u64; 4] = [0 as u64; 4]     // an rt.Buf: a static cannot call buf_new
+static mut w: u64 = 0
+static mut h: u64 = 0
+static mut n: u64 = 0
+
+fn picture() -> *mut rt.Buf { return ((&picture_mem[0 as usize]) as u64) as *mut rt.Buf }
+fn pixels() -> u64 { return rt.buf_ptr(picture()) as u64 }
+fn width() -> u64 { return w }
+fn height() -> u64 { return h }
+fn pages() -> u64 { return n }
+
+// The page fitted into a box of this many pixels.
+fn draw(doc: *mut prbase.Doc, box_w: u64, box_h: u64) -> bool {
+    var page_w: f64 = 0.0
+    var page_h: f64 = 0.0
+    if !prpage.doc_page_size(doc, 0, &page_w, &page_h) || page_w < 1.0 || page_h < 1.0 {
+        return false
+    }
+    var scale: f64 = (box_w as f64) / page_w
+    if (box_h as f64) / page_h < scale {
+        scale = (box_h as f64) / page_h
+    }
+    return pdfpage.render_page(doc, 0, scale, fuiglyph.fontset(fuiglyph.ROLE_UI), fuiglyph.fontset(fuiglyph.ROLE_BOLD),
+        fuiglyph.fontset(fuiglyph.ROLE_MONO), fuiglyph.fontset(fuiglyph.ROLE_SERIF), fuiglyph.fontset(fuiglyph.ROLE_SERIFB),
+        picture(), &w, &h)
+}
+
+fn load(path: u64, size: u64, box_w: u64, box_h: u64) -> bool {
+    n = 0
+    if size == 0 || size > LARGEST {
+        return false
+    }
+    if !ready {
+        *picture() = rt.buf_new()
+        ready = true
+    }
+    var file: rt.Buf = rt.buf_new()
+    var doc: prbase.Doc = pdfread.doc_new()
+    var shown: bool = false
+    if rt.read_file(path, &file) && prfont.doc_open(&doc, rt.buf_ptr(&file), rt.buf_len(&file) as u64) {
+        n = prparse.doc_pages(&doc)
+        shown = draw(&doc, box_w, box_h)
+    }
+    prfont.doc_free(&doc)
+    rt.buf_free(&file)
+    return shown
+}

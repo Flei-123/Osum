@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What a file looks like inside, for the details: the decoded picture, or the first words of a text.
+profile app
+
+import ulib
+import libc.io
+import image
+import jpeg
+import gif
+import fuiapp.hosthead
+import expmodell
+import fuiscene
+import fuiscene.page.pageel
+import explorer.expbase
+import explorer.exppdf
+import explorer.expwork
+
+export { load_picture, picture, load_text, words }
+
+const DECODED: u64 = 1
+const NOTHING: u64 = 2
+
+static mut pv_txt: [u8; 364] = [0 as u8; 364]
+
+static mut s_pvtxt: [u8; 23] = "explorer: preview txt \0"
+static mut s_pvtxt_n: [u8; 3] = "n=\0"
+
+// ---- X5: THE PICTURE IN THE PREVIEW PANE. PNG, BMP, JPEG, GIF (first frame) and binary PPM/PGM (P6/P5, maxval 255) are
+// decoded with the viewer's decoders into ONE buffer (mapped on the first use) and shown in a picture box that
+// fits the picture into the card. What does not decode (too big for the buffer, 16 bit, progressive, ...) shows the text only.
+// The decoded picture is cached by path + size + date, so a rebuild of the scene does not decode again.
+const PV_DATCAP: u64 = 786432
+
+const PV_PIXCAP: u64 = 4210688
+
+static mut pv_dat: u64 = 0
+
+static mut pv_pix: u64 = 0
+
+static mut pv_key: u64 = 0
+
+// Where the pixels of the last picture are: pv_pix, or the page of exppdf.
+static mut shown: pageel.Picture = pageel.Picture { pixels: 0, w: 0, h: 0 }
+
+static mut pv_state: u64 = 0
+
+static mut s_pvimg: [u8; 23] = "explorer: preview img \0"
+
+static mut s_pvimg_s: [u8; 7] = "state=\0"
+
+static mut s_pvimg_w: [u8; 3] = "w=\0"
+
+static mut s_pvimg_h: [u8; 3] = "h=\0"
+
+// Decodes the file into pv_pix. 1 = a picture is in the buffer (pv_w x pv_h), 2 = nothing to show.
+fn pv_decode(path: u64) -> u64 {
+    if pv_dat == 0 {
+        pv_dat = hosthead.map_surface(PV_DATCAP)
+        pv_pix = hosthead.map_surface(PV_PIXCAP)
+        if ulib.bad(pv_dat) || ulib.bad(pv_pix) {
+            pv_dat = 0
+            pv_pix = 0
+            return 2
+        }
+    }
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return 2
+    }
+    var n: u64 = 0
+    var more: bool = true
+    while more {
+        let g: u64 = io.read(fd, pv_dat + n, PV_DATCAP - n)
+        if ulib.bad(g) || g == 0 {
+            more = false
+        } else {
+            n = n + g
+            if n >= PV_DATCAP {
+                more = false
+            }
+        }
+    }
+    io.close(fd)
+    if n == 0 || n >= PV_DATCAP {
+        return 2
+    }
+    if image.ist_png(pv_dat, n) {
+        if image.png_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = image.width()
+            expbase.pv_h = image.height()
+            return 1
+        }
+        return 2
+    }
+    if image.ist_bmp(pv_dat, n) {
+        if image.bmp_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = image.width()
+            expbase.pv_h = image.height()
+            return 1
+        }
+        return 2
+    }
+    if jpeg.is_jpeg(pv_dat, n) {
+        if jpeg.jpeg_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = jpeg.width()
+            expbase.pv_h = jpeg.height()
+            return 1
+        }
+        return 2
+    }
+    if gif.ist_gif(pv_dat, n) {
+        if gif.gif_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+            expbase.pv_w = gif.width()
+            expbase.pv_h = gif.height()
+            return 1
+        }
+        return 2
+    }
+    if expwork.ppm_read(pv_dat, n, pv_pix, PV_PIXCAP) {
+        return 1
+    }
+    return 2
+}
+
+// FNV hash of the full path plus size and date: changes when the file is replaced.
+fn pv_file_key(path: u64, e: u64) -> u64 {
+    var h: u64 = 1469598103934665603
+    var i: u64 = 0
+    while i < 190 && (__mmio_read8((path + i) as *mut u8)) != 0 as u8 {
+        h = (h ^ ((__mmio_read8((path + i) as *mut u8)) as u64)) *% 1099511628211
+        i = i + 1
+    }
+    h = (h ^ expwork.m_size(e)) *% 1099511628211
+    h = (h ^ expmodell.mtime_at(e)) *% 1099511628211
+    if h == 0 {
+        h = 1
+    }
+    return h
+}
+
+// Decodes the picture (or the first page) of entry `e` for a box of these points, once per path, size and date. true = `picture()` has it.
+fn load_picture(e: u64, box_w: u64, box_h: u64) -> bool {
+    let path: u64 = expwork.join((&expbase.dir_path[0 as usize]) as u64, expwork.m_name(e))
+    let key: u64 = pv_file_key(path, e)
+    if key == pv_key {
+        return pv_state == DECODED
+    }
+    pv_key = key
+    pv_state = NOTHING
+    if expwork.m_kind(e) == expmodell.KIND_PDF {
+        if exppdf.load(path, expwork.m_size(e), fuiscene.sp(box_w), fuiscene.sp(box_h)) {
+            pv_state = DECODED
+            shown = pageel.Picture { pixels: exppdf.pixels(), w: exppdf.width(), h: exppdf.height() }
+        }
+    } else if expwork.m_size(e) > 0 {
+        pv_state = pv_decode(path)
+        shown = pageel.Picture { pixels: pv_pix, w: expbase.pv_w, h: expbase.pv_h }
+    }
+    if expbase.s_dbg != 0 {
+        expwork.say((&s_pvimg[0 as usize]) as u64)
+        expwork.kv((&s_pvimg_s[0 as usize]) as u64, pv_state)
+        expwork.kv((&s_pvimg_w[0 as usize]) as u64, shown.w)
+        expwork.kv((&s_pvimg_h[0 as usize]) as u64, shown.h)
+        expwork.nl()
+    }
+    return pv_state == DECODED
+}
+
+fn picture() -> *mut pageel.Picture {
+    return (&shown) as *mut pageel.Picture
+}
+
+// Reads up to 360 bytes of the file into pv_txt as ONE line (line breaks and tabs become blanks).
+// Returns the byte count, or 0 when the file is empty, unreadable or binary (a control byte other than \n \r \t).
+fn load_text(path: u64) -> u64 {
+    pv_txt[0 as usize] = 0 as u8
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    var n: u64 = io.read(fd, ((&pv_txt[0 as usize]) as u64), 360)
+    io.close(fd)
+    if ulib.bad(n) || n == 0 {
+        return 0
+    }
+    if n >= 360 {
+        // cut a cut-off multi-byte character: back to the last ASCII byte
+        while n > 0 && pv_txt[(n - 1) as usize] >= 128 as u8 {
+            n = n - 1
+        }
+    }
+    var i: u64 = 0
+    var bin: u64 = 0
+    while i < n {
+        let c: u8 = pv_txt[(i) as usize]
+        if c == 10 as u8 || c == 13 as u8 || c == 9 as u8 {
+            pv_txt[(i) as usize] = 32 as u8
+        } else if c < 32 as u8 || c == 127 as u8 {
+            bin = 1
+        }
+        i = i + 1
+    }
+    if bin != 0 || n == 0 {
+        pv_txt[0 as usize] = 0 as u8
+        return 0
+    }
+    pv_txt[(n) as usize] = 0 as u8
+    if expbase.s_dbg != 0 {
+        expwork.say(((&s_pvtxt[0 as usize]) as u64))
+        expwork.kv(((&s_pvtxt_n[0 as usize]) as u64), n)
+        expwork.nl()
+    }
+    return n
+}
+
+// The text of the last load_text.
+fn words() -> u64 {
+    return (&pv_txt[0 as usize]) as u64
+}

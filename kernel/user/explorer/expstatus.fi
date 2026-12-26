@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
-import fui.navnum
 import fuiscene
 import libc.octets
-import libc.text
+import explorer.expnumber
+import explorer.expstartdata
 import msg
 import explorer.expbase
 import explorer.expwork
@@ -12,9 +12,6 @@ import explorer.expwork
 const LINE_MAX: u64 = 90
 const SEL_BUF_LEN: u64 = 96
 const NUMBER_LEN: usize = 24
-const SIZE_OPEN: u64 = 40
-const SIZE_CLOSE: u64 = 41
-const SPACE: u64 = 32
 
 static mut k_items: [u8; 21] = "explorer.count.items\0"
 
@@ -24,15 +21,18 @@ static mut k_drives: [u8; 23] = "explorer.count.drives\0\0"
 
 static mut k_drive1: [u8; 23] = "explorer.count.drive1\0\0"
 
-static mut k_sel_items: [u8; 22] = "explorer.status.items\0"
+static mut k_folders: [u8; 23] = "explorer.count.folders\0"
 
-static mut k_sel_item1: [u8; 22] = "explorer.status.item1\0"
+static mut k_folder1: [u8; 23] = "explorer.count.folder1\0"
 
-static mut separator: [u8; 4] = " | \0"
+static mut k_selected: [u8; 25] = "explorer.status.selected\0"
+
+static mut comma: [u8; 3] = ", \0"
 
 static mut sel_buf: [u8; 96] = [0 as u8; 96]
 
-fn line_ptr() -> u64 {
+// What the view holds: "10 items".
+fn line() -> u64 {
     return (&expbase.lauf[0 as usize]) as u64
 }
 
@@ -49,8 +49,8 @@ fn put_text(dst: u64, at: u64, src: u64) -> u64 {
 }
 
 fn put_number(dst: u64, at: u64, value: u64) -> u64 {
-    var digits: [u8; 24] = [0 as u8; 24]
-    let _n: u64 = text.digits(value, (&digits[0 as usize]) as u64, true)
+    var digits: [u8; 32] = [0 as u8; 32]
+    let _n: u64 = expnumber.grouped(value, (&digits[0 as usize]) as u64)
     return put_text(dst, at, (&digits[0 as usize]) as u64)
 }
 
@@ -63,17 +63,26 @@ fn put_counted(dst: u64, at: u64, value: u64, one_key: u64, many_key: u64) -> u6
 }
 
 fn build_status() {
-    if expbase.vmodus == 4 {
-        octets.st8(line_ptr(), 0, 0)
+    if expbase.vmodus == expbase.VIEW_START {
+        let _f: u64 = put_counted(line(), 0, expstartdata.folder_num(),
+            (&k_folder1[0 as usize]) as u64, (&k_folders[0 as usize]) as u64)
         return
     }
-    if expbase.vmodus == 3 {
-        let _d: u64 = put_counted(line_ptr(), 0, expbase.entry_count,
+    if expbase.vmodus == expbase.VIEW_COMPUTER {
+        let _d: u64 = put_counted(line(), 0, expbase.entry_count,
             (&k_drive1[0 as usize]) as u64, (&k_drives[0 as usize]) as u64)
         return
     }
-    let _n: u64 = put_counted(line_ptr(), 0, expwork.m_count(),
+    let _n: u64 = put_counted(line(), 0, expwork.m_count(),
         (&k_item1[0 as usize]) as u64, (&k_items[0 as usize]) as u64)
+}
+
+// A plain click marks nothing, it only moves the highlighted row: that row is the selection then, as in the details pane.
+fn is_selected(key: u64, row: u64) -> bool {
+    if fuiscene.table_sel_num(key) == 0 {
+        return row == expwork.cur_row()
+    }
+    return fuiscene.table_sel_has(key, row)
 }
 
 fn selected_bytes(key: u64) -> u64 {
@@ -82,7 +91,7 @@ fn selected_bytes(key: u64) -> u64 {
     let n: u64 = expwork.m_count()
     while i < n {
         let e: u64 = expwork.m_ord(i)
-        if fuiscene.table_sel_has(key, i) && expwork.m_art(e) == 0 {
+        if is_selected(key, i) && expwork.m_art(e) == 0 {
             bytes = bytes + expwork.m_size(e)
         }
         i = i + 1
@@ -90,32 +99,23 @@ fn selected_bytes(key: u64) -> u64 {
     return bytes
 }
 
-fn put_size(dst: u64, at: u64, bytes: u64) -> u64 {
-    var size: [u8; 24] = [0 as u8; 24]
-    octets.st8(dst, at, SPACE)
-    octets.st8(dst, at + 1, SIZE_OPEN)
-    let _s: usize = navnum.size_text(bytes, (&size[0 as usize]) as u64, NUMBER_LEN)
-    let pos: u64 = put_text(dst, at + 2, (&size[0 as usize]) as u64)
-    octets.st8(dst, pos, SIZE_CLOSE)
-    octets.st8(dst, pos + 1, 0)
-    return pos + 1
-}
-
+// "1 selected, 93 KB"
 fn status_selection() {
-    let key: u64 = expwork.cur_key()
-    let marked: u64 = fuiscene.table_sel_num(key)
-    if marked == 0 || expbase.vmodus != 0 {
+    var marked: u64 = fuiscene.table_sel_num(expwork.cur_key())
+    if marked == 0 && expwork.cur_row() < expwork.m_count() {
+        marked = 1
+    }
+    if marked == 0 || expbase.vmodus != expbase.VIEW_FOLDER {
         expbase.stat_msg = 0
         return
     }
     let dst: u64 = (&sel_buf[0 as usize]) as u64
-    var pos: u64 = put_text(dst, 0, line_ptr())
-    pos = put_text(dst, pos, (&separator[0 as usize]) as u64)
-    pos = put_counted(dst, pos, marked,
-        (&k_sel_item1[0 as usize]) as u64, (&k_sel_items[0 as usize]) as u64)
-    let bytes: u64 = selected_bytes(key)
+    var pos: u64 = put_text(dst, put_number(dst, 0, marked), msg.get((&k_selected[0 as usize]) as u64))
+    let bytes: u64 = selected_bytes(expwork.cur_key())
     if bytes > 0 {
-        let _p: u64 = put_size(dst, pos, bytes)
+        var size: [u8; 24] = [0 as u8; 24]
+        let _s: usize = expnumber.size(bytes, (&size[0 as usize]) as u64, NUMBER_LEN)
+        pos = put_text(dst, put_text(dst, pos, (&comma[0 as usize]) as u64), (&size[0 as usize]) as u64)
     }
     expbase.stat_msg = dst
 }
