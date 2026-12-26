@@ -12,6 +12,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ttf"))
 import raster                                      # noqa: E402
 import fuiraster                                   # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "themebook"))
+import themefile                                   # noqa: E402
+
 from PIL import Image                              # noqa: E402
 
 FONT = "assets/osum-sans.ttf"
@@ -51,10 +54,11 @@ def main(argv):
             gemalt[m.group(11)] = m
 
     soll = {}
-    for p in sorted(glob.glob(os.path.join(themes, "*.preset"))):
-        for ln in open(p, "rb").read().decode("latin1").splitlines():
-            if ln.startswith("name="):
-                soll[ln[5:].strip()] = os.path.basename(p)
+    for p in sorted(glob.glob(os.path.join(themes, "*.theme"))):
+        # the serial log is read as latin1, so the file's name has to be seen the same way
+        name = themefile.look(p).get("name", "").encode("utf-8").decode("latin1")
+        if name:
+            soll[name] = os.path.basename(p)
 
     im = Image.open(image).convert("RGB")
     s = fuiraster.Font(FONT, PX_UI)

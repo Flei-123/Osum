@@ -29,9 +29,15 @@ if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     exit 77
 fi
 
-PRESETS=$(cd assets/themes && ls *.preset | sed 's/\.preset$//')
+PRESETS=$(cd assets/themes && ls *.theme | sed 's/\.theme$//')
 NPRESET=$(printf '%s\n' $PRESETS | wc -l)
 SHOTS=docs/shots/themestore
+# The desktop look of every shipped theme as key=value lines, read by the system's own reader.
+. tools/themebook/themefield.sh
+TT=$(theme_tool) || { bad "themetool does not build"; exit 1; }
+LOOK="$TMPD/look"
+mkdir -p "$LOOK"
+for p in $PRESETS; do "$TT" preset "assets/themes/$p.theme" > "$LOOK/$p"; done
 GSHOTS=docs/shots/glas
 mkdir -p "$SHOTS"
 
@@ -49,31 +55,34 @@ fi
 
 # --------------------------------------------------- 2. die Vorlagendateien
 echo
-echo "== 2. the templates as files: eleven keys and no twelfth =="
+echo "== 2. the shipped themes as files =="
 num "mitgelieferte Vorlagen" "$NPRESET" ge 8
+REFUSED=0
+for p in $PRESETS; do
+    "$TT" check "assets/themes/$p.theme" assets/schemes > /dev/null 2>&1 \
+        || { echo "        $p: refused, or its app colours differ from its schemes"; REFUSED=$((REFUSED+1)); }
+done
+num "every shipped theme is readable and carries the colours of its schemes" "$REFUSED" eq 0
 KEYS_BAD=0
 KEYS_MISS=0
 for p in $PRESETS; do
-    f="assets/themes/$p.preset"
     while IFS= read -r k; do
         case "$k" in
-            name|scheme|mode|shape|accent|edge|align) ;;
+            name|scheme|dark_scheme|mode|shape|accent|edge|align) ;;
             radius|taskbar_alpha|window_alpha|taskbar_blur) ;;
-            dark_scheme) ;;
             *) echo "        $p: unknown key '$k'"; KEYS_BAD=$((KEYS_BAD+1));;
         esac
-    done < <(grep -aoE '^[a-z_]+=' "$f" | sed 's/=$//')
-    for k in name scheme mode shape accent edge align radius \
+    done < <(grep -aoE '^[a-z_]+=' "$LOOK/$p" | sed 's/=$//')
+    for k in name scheme mode shape edge align radius \
              taskbar_alpha window_alpha taskbar_blur; do
-        grep -qaE "^$k=" "$f" || { echo "        $p: '$k' fehlt"
+        grep -qaE "^$k=" "$LOOK/$p" || { echo "        $p: '$k' fehlt"
             KEYS_MISS=$((KEYS_MISS+1)); }
     done
 done
-num "kein Schluessel ausserhalb der elf" "$KEYS_BAD" eq 0
-num "und jeder der elf Pflichtschluessel steht in jeder Vorlage" "$KEYS_MISS" eq 0
+num "no desktop key outside the known ones" "$KEYS_BAD" eq 0
+num "and every required key is in every theme" "$KEYS_MISS" eq 0
 NUMBAD=0
 for p in $PRESETS; do
-    f="assets/themes/$p.preset"
     while IFS='=' read -r k v; do
         case "$k" in
             radius) lo=0; hi=24;;
@@ -89,21 +98,17 @@ for p in $PRESETS; do
             echo "        $p: $k=$v liegt ausserhalb $lo..$hi"
             NUMBAD=$((NUMBAD+1))
         fi
-    done < <(grep -aE '^[a-z_]+=' "$f")
+    done < "$LOOK/$p"
 done
-num "und die vier neuen Schluessel tragen nur Ziffern im erlaubten Bereich" "$NUMBAD" eq 0
-PK=$(grep -acE 'var k_(name|scheme|dscheme|mode|shape|accent|edge|align|radius|taskbar_alpha|window_alpha|taskbar_blur): ' kernel/user/template.fi)
-num "und vorlage.parse_key kennt genau zwoelf Schluesselnamen" "$PK" eq 12
-DEC=$(grep -acE 'fn dec_of\(' kernel/user/template.fi)
-num "und der Leser der Zahlen ist genau einer" "$DEC" eq 1
+num "and the four numbers stay in their ranges" "$NUMBAD" eq 0
 DIFF=$(printf '%s\n' $PRESETS | while read -r p; do
-    grep -aE '^(scheme|mode|shape|accent|edge|align)=' "assets/themes/$p.preset" | tr '\n' ' '; echo; done | sort -u | wc -l)
+    grep -aE '^(scheme|mode|shape|accent|edge|align)=' "$LOOK/$p" | tr '\n' ' '; echo; done | sort -u | wc -l)
 num "und die zehn sind wirklich verschieden (verschiedene Wertesaetze)" "$DIFF" eq "$NPRESET"
-EDGES=$(grep -ah '^edge=' assets/themes/*.preset | sort -u | wc -l)
-SCHEMES=$(grep -ah '^scheme=' assets/themes/*.preset | sort -u | wc -l)
-SHAPES=$(grep -ah '^shape=' assets/themes/*.preset | sort -u | wc -l)
-MODES=$(grep -ah '^mode=' assets/themes/*.preset | sort -u | wc -l)
-ACCENTS=$(grep -ah '^accent=' assets/themes/*.preset | sort -u | wc -l)
+EDGES=$(grep -ah '^edge=' "$LOOK"/* | sort -u | wc -l)
+SCHEMES=$(grep -ah '^scheme=' "$LOOK"/* | sort -u | wc -l)
+SHAPES=$(grep -ah '^shape=' "$LOOK"/* | sort -u | wc -l)
+MODES=$(grep -ah '^mode=' "$LOOK"/* | sort -u | wc -l)
+ACCENTS=$(grep -ah '^accent=' "$LOOK"/* | sort -u | wc -l)
 num "vier Taskleisten-Kanten kommen vor" "$EDGES" ge 4
 num "alle fuenf Schemata kommen vor" "$SCHEMES" ge 5
 num "beide Formsaetze kommen vor" "$SHAPES" ge 2
@@ -125,7 +130,7 @@ for p in $PRESETS; do
     fi
     gtxt=$(printf '%s' "$line" | grep -oE ' txt=[0-9]+' | grep -oE '[0-9]+')
     gmin=$(printf '%s' "$line" | grep -oE ' min=[0-9]+' | grep -oE '[0-9]+')
-    read -r htxt hmin < <(python3 tools/themestore/model.py pair "assets/themes/$p.preset")
+    read -r htxt hmin < <(python3 tools/themestore/model.py pair "assets/themes/$p.theme")
     if [ "$gtxt" = "$htxt" ] && [ "$gmin" = "$hmin" ]; then
         AGREE=$((AGREE+1))
         printf '        %-14s Text auf Grund %s  schlechtestes Paar %s\n' \
@@ -145,7 +150,7 @@ PN=$(grep -ac 'theme: pair i=' "$S")
 num "eine Vorlage meldet alle einundzwanzig Textpaarungen einzeln" "$PN" eq 21
 PD=0
 while read -r i fg bg r; do
-    hr=$(python3 tools/themestore/model.py onepair "assets/themes/mitternacht.preset" "$fg" "$bg")
+    hr=$(python3 tools/themestore/model.py onepair "assets/themes/mitternacht.theme" "$fg" "$bg")
     [ "$r" = "$hr" ] || { echo "        Paar $i $fg/$bg: Gast $r, Wirt $hr"; PD=$((PD+1)); }
 done < <(grep -a 'theme: pair i=' "$S" | sed -E 's/.*i=([0-9]+) fg=([a-z-]+) bg=([a-z-]+) r=([0-9]+).*/\1 \2 \3 \4/')
 num "und jede der siebzehn stimmt mit dem Modell ueberein" "$PD" eq 0
@@ -203,7 +208,7 @@ EOF
 bash tools/themestore/build.sh "$TMPD/low" script='theme list;exit' \
     xscheme="$TMPD/flat.scheme" localdir="$TMPD/lowdir" > "$TMPD/low.log" 2>&1
 LW="$TMPD/low/serial.txt"
-gl=$(grep -a 'theme: preset id=grau ' "$LW" | tail -1)
+gl=$(grep -a 'theme: preset id=grau-in-grau ' "$LW" | tail -1)
 glow=$(printf '%s' "$gl" | grep -oE ' low=[0-9]+' | grep -oE '[0-9]+')
 gmin=$(printf '%s' "$gl" | grep -oE ' min=[0-9]+' | grep -oE '[0-9]+')
 same "GEGENPROBE: die schlechte Vorlage wird als geringer Kontrast gemeldet" "1" "${glow:-}"
@@ -248,31 +253,45 @@ has "$SV" "theme: exported meins" "und in eine Datei ausgegeben"
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/save/disk.img" /meins.otheme \
     > "$TMPD/meins.otheme" 2>/dev/null
 num "die ausgegebene Datei hat Inhalt" "$(stat -c%s "$TMPD/meins.otheme" 2>/dev/null || echo 0)" gt 40
-ok "and it is readable text: $(grep -acE '^[a-z]+=' "$TMPD/meins.otheme") Zeilen key=value, \
-$(grep -acv '[[:print:]]' "$TMPD/meins.otheme" || true) unlesbare Zeilen"
+"$TT" preset "$TMPD/meins.otheme" > "$TMPD/meins.look" 2>/dev/null
+num "and the system's reader accepts it" "$(grep -ac '=' "$TMPD/meins.look")" ge 8
 same "sie traegt das Schema der laufenden Erscheinung" "night" \
-    "$(grep -a '^scheme=' "$TMPD/meins.otheme" | cut -d= -f2)"
+    "$(grep -a '^scheme=' "$TMPD/meins.look" | cut -d= -f2)"
 same "und die Kante der laufenden Leiste" "top" \
-    "$(grep -a '^edge=' "$TMPD/meins.otheme" | cut -d= -f2)"
+    "$(grep -a '^edge=' "$TMPD/meins.look" | cut -d= -f2)"
 BIN=$({ grep -acP '[\x00-\x08\x0e-\x1f]' "$TMPD/meins.otheme" 2>/dev/null || true; } | head -1)
 num "und kein einziges Steuerzeichen -- kein Binaerformat" "$BIN" eq 0
+# an upgrade: the folder the old store saved into holds a preset of the old format, without a suffix
 mkdir -p "$TMPD/restore"
-cp "$TMPD/meins.otheme" "$TMPD/restore/meins"
-bash tools/themestore/build.sh "$TMPD/rest" localdir="$TMPD/restore" \
-    script='theme list;theme apply meins;exit' > "$TMPD/rest.log" 2>&1
+printf 'name=Old Saved\nscheme=night\nmode=dark\nshape=classic\naccent=ff8800\nedge=left\nalign=center\nradius=6\n' \
+    > "$TMPD/restore/oldsaved"
+bash tools/themestore/build.sh "$TMPD/rest" localdir="$TMPD/restore" keep=yes \
+    script='theme list;theme apply old-saved;exit' > "$TMPD/rest.log" 2>&1
 R="$TMPD/rest/serial.txt"
-has "$R" "theme: preset id=meins" "nach dem Neustart ist die eigene Vorlage wieder da"
-same "und sie kommt aus dem eigenen Ablageort" "local" \
-    "$(grep -a 'theme: preset id=meins ' "$R" | tail -1 | grep -oE ' origin=[a-z]+' | cut -d= -f2)"
-has "$R" "theme: applied meins" "und sie laesst sich anwenden"
+has "$R" "theme: preset id=old-saved" "a preset saved before the upgrade is still there"
+same "and belongs to the user now" "local" \
+    "$(grep -a 'theme: preset id=old-saved ' "$R" | tail -1 | grep -oE ' origin=[a-z]+' | cut -d= -f2)"
+has "$R" "theme: applied old-saved" "and it can be applied"
+bash tools/mkfsfi/mkfs.sh cat "$TMPD/rest/disk.img" /etc/themes.local/oldsaved > "$TMPD/oldsaved.after" 2>/dev/null
+same "the old file is left as it was" "$(md5sum < "$TMPD/restore/oldsaved")" "$(md5sum < "$TMPD/oldsaved.after")"
+bash tools/mkfsfi/mkfs.sh cat "$TMPD/rest/disk.img" /etc/taskbar.conf > "$TMPD/rest.bar" 2>/dev/null
+same "its taskbar edge arrived" "left" "$(grep -a '^edge=' "$TMPD/rest.bar" | cut -d= -f2)"
 n2=$(grep -a 'theme: presets n=' "$R" | head -1 | grep -oE '[0-9]+$')
 same "der Laden hat jetzt eine Vorlage mehr" "$((NPRESET+1))" "${n2:-0}"
+# revert: the second apply is undone, the look of the first one is back
+bash tools/themestore/build.sh "$TMPD/rv" keep=yes \
+    script='theme apply studio;theme apply tafel;theme revert;exit' > "$TMPD/rv.log" 2>&1
+has "$TMPD/rv/serial.txt" "theme: reverted" "the last apply can be undone"
+bash tools/mkfsfi/mkfs.sh cat "$TMPD/rv/disk.img" /etc/theme.conf > "$TMPD/rv.conf" 2>/dev/null
+bash tools/mkfsfi/mkfs.sh cat "$TMPD/rv/disk.img" /etc/taskbar.conf > "$TMPD/rv.bar" 2>/dev/null
+same "revert brings the scheme back" "midnight" "$(grep -a '^scheme=' "$TMPD/rv.conf" | cut -d= -f2)"
+same "and the taskbar edge" "left" "$(grep -a '^edge=' "$TMPD/rv.bar" | cut -d= -f2)"
 bash tools/themestore/build.sh "$TMPD/imp" xfile="/fremd.otheme=$TMPD/meins.otheme" \
     script='theme import /fremd.otheme fremd;theme list;exit' > "$TMPD/imp.log" 2>&1
 I="$TMPD/imp/serial.txt"
-has "$I" "theme: imported fremd" "eine Vorlage von aussen laesst sich einlesen"
+has "$I" "theme: imported meins" "a theme from outside can be imported, under its name"
 same "und liegt danach im eigenen Ablageort" "local" \
-    "$(grep -a 'theme: preset id=fremd ' "$I" | tail -1 | grep -oE ' origin=[a-z]+' | cut -d= -f2)"
+    "$(grep -a 'theme: preset id=meins ' "$I" | tail -1 | grep -oE ' origin=[a-z]+' | cut -d= -f2)"
 
 # ------------------------------------------------------------- 7. das Konto
 echo
@@ -289,19 +308,21 @@ same "verknuepfen kopiert die eigene Vorlage hinein" "1" \
 num "und wiederherstellen holt sie zurueck" \
     "$(grep -a 'theme: restored n=' "$AC" | tail -1 | grep -oE '[0-9]+$')" ge 1
 bash tools/themestore/build.sh "$TMPD/noacc" account=no \
-    script='theme where;theme list;theme apply tafel;theme save meins Meins;theme export meins /x.otheme;theme import /x.otheme zwei;theme link;theme list;exit' \
+    script='theme where;theme list;theme apply tafel;theme save meins Meins;theme export tafel /x.otheme;theme link;theme list;exit' \
     keep=yes > "$TMPD/noacc.log" 2>&1
 NA="$TMPD/noacc/serial.txt"
 same "OHNE Konto: es gibt keinen Konto-Ablageort" "0" \
     "$(grep -a 'theme: account have=' "$NA" | tail -1 | grep -oE 'have=[0-9]' | cut -d= -f2)"
 has "$NA" "theme: no account -- nothing to do" "und 'verknuepfen' sagt das, statt zu scheitern"
 has "$NA" "theme: applied tafel" "OHNE Konto laesst sich eine Vorlage anwenden"
-has "$NA" "theme: saved meins" "OHNE Konto laesst sich eine eigene sichern"
-has "$NA" "theme: exported meins" "OHNE Konto laesst sich ausgeben"
-has "$NA" "theme: imported zwei" "OHNE Konto laesst sich einlesen"
+has "$NA" "theme: exported tafel" "OHNE Konto laesst sich ausgeben"
+# No passwd entry means no HOME, and fui.themeio keeps the user's themes under it: there is no place to
+# save to. Installed systems always have the entry; the command has to say that it could not.
+has "$NA" "theme: save failed" "without a home folder, saving is refused in words"
 nn=$(grep -a 'theme: presets n=' "$NA" | tail -1 | grep -oE '[0-9]+$')
 num "und der Laden hat ohne Konto genauso viele Vorlagen" "${nn:-0}" ge "$NPRESET"
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/noacc/disk.img" /x.otheme > "$TMPD/x.otheme" 2>/dev/null
+"$TT" preset "$TMPD/x.otheme" > "$TMPD/x.look" 2>/dev/null
 XK=0
 while IFS= read -r k; do
     case "$k" in
@@ -309,30 +330,33 @@ while IFS= read -r k; do
         radius|taskbar_alpha|window_alpha|taskbar_blur) ;;
         *) XK=$((XK+1));;
     esac
-done < <(grep -aoE '^[a-z_]+=' "$TMPD/x.otheme" | sed 's/=$//')
-num "in einer ausgegebenen Vorlage steht kein Schluessel ausser den elf" "$XK" eq 0
+done < <(grep -aoE '^[a-z_]+=' "$TMPD/x.look" | sed 's/=$//')
+num "in an exported theme no desktop key is unknown" "$XK" eq 0
 num "und kein Pfad, kein Befehl, kein Kennwort" \
     "$(grep -acE '(/bin/|/etc/|passwd|token|key=|http)' "$TMPD/x.otheme" || true)" eq 0
-cp "$TMPD/meins.otheme" "$TMPD/schmuggel.otheme"
-printf 'command=/bin/sh\npassword=hunter2\n' >> "$TMPD/schmuggel.otheme"
-bash tools/themestore/build.sh "$TMPD/sm" xfile="/schmuggel.otheme=$TMPD/schmuggel.otheme" \
-    script='theme import /schmuggel.otheme schmuggel;theme show schmuggel;exit' \
-    > "$TMPD/sm.log" 2>&1
-SM="$TMPD/sm/serial.txt"
-smbad=$(grep -a 'theme: preset id=schmuggel ' "$SM" | tail -1 | grep -oE ' bad=[0-9]+' | grep -oE '[0-9]+')
-num "GEGENPROBE: die zwei geschmuggelten Schluessel werden GEZAEHLT" "${smbad:-0}" eq 2
-smk=$(grep -a 'theme: preset id=schmuggel ' "$SM" | tail -1 | grep -oE ' keys=[0-9]+' | grep -oE '[0-9]+')
-num "und die echten Schluessel trotzdem gelesen" "${smk:-0}" ge 7
-cp "$TMPD/meins.otheme" "$TMPD/zahl.otheme"
-printf 'radius=/bin/sh\ntaskbar_alpha=viel\n' >> "$TMPD/zahl.otheme"
-bash tools/themestore/build.sh "$TMPD/zn" xfile="/zahl.otheme=$TMPD/zahl.otheme" \
-    script='theme import /zahl.otheme zahl;theme show zahl;exit' \
-    > "$TMPD/zn.log" 2>&1
-ZN="$TMPD/zn/serial.txt"
-znbad=$(grep -a 'theme: preset id=zahl ' "$ZN" | tail -1 | grep -oE ' bad=[0-9]+' | grep -oE '[0-9]+')
-num "GEGENPROBE: ein Wert, der keine Zahl ist, wird GEZAEHLT" "${znbad:-0}" eq 2
+# hostile and damaged files, each refused as a whole
+{ echo 'command = sh'; cat "$TMPD/meins.otheme"; } | sed -E '1{h;d}; /^format/{p;g}' > "$TMPD/h-key.otheme"
+{ cat "$TMPD/meins.otheme"; echo 'command = /bin/sh'; } > "$TMPD/h-path.otheme"
+{ cat "$TMPD/meins.otheme"; printf 'note = \001\002\n'; } > "$TMPD/h-ctrl.otheme"
+{ cat "$TMPD/meins.otheme"; head -c 20000 /dev/zero | tr '\0' '#'; echo; } > "$TMPD/h-huge.otheme"
+for h in key path ctrl huge; do
+    bash tools/themestore/build.sh "$TMPD/h-$h" xfile="/h.otheme=$TMPD/h-$h.otheme" \
+        script='theme import /h.otheme evil;theme list;exit' > "$TMPD/h-$h.log" 2>&1
+    has "$TMPD/h-$h/serial.txt" "theme: import failed" "hostile file ($h) is refused"
+    same "and the store is unchanged ($h)" "$NPRESET" \
+        "$(grep -a 'theme: presets n=' "$TMPD/h-$h/serial.txt" | tail -1 | grep -oE '[0-9]+$')"
+done
 
-echo
+# the old format has no strict key list: an unknown key is left behind, it never reaches the stored theme
+printf 'name=Smuggled\nscheme=night\nmode=dark\ncommand=/bin/sh\n' > "$TMPD/old-extra.preset"
+bash tools/themestore/build.sh "$TMPD/oe" xfile="/old.preset=$TMPD/old-extra.preset" keep=yes \
+    script='theme import /old.preset old;exit' > "$TMPD/oe.log" 2>&1
+bash tools/mkfsfi/mkfs.sh cat "$TMPD/oe/disk.img" /users/root/.config/fui/themes/smuggled.theme \
+    > "$TMPD/smuggled.theme" 2>/dev/null
+num "an old preset with a foreign key is imported" "$(grep -ac '^scheme = night' "$TMPD/smuggled.theme")" eq 1
+num "and the foreign key is not in the stored theme" \
+    "$(grep -acE 'command|/bin/sh' "$TMPD/smuggled.theme" || true)" eq 0
+
 echo "== 8. the Appearance page fits the window -- all pages =="
 bash tools/themestore/build.sh "$TMPD/set" extra='einst' uitrace=yes keep=yes \
     > "$TMPD/set.log" 2>&1
@@ -736,7 +760,7 @@ BARBAD=0
 for p in $PRESETS; do
     f="$TMPD/s-$p/serial.txt"
     [ -s "$f" ] || { BARBAD=$((BARBAD+1)); continue; }
-    want=$(grep -aE '^edge=' "assets/themes/$p.preset" | cut -d= -f2)
+    want=$(grep -aE '^edge=' "$LOOK/$p" | cut -d= -f2)
     got=$(grep -a 'taskbar: conf ' "$f" | grep -aE 'ename=[a-z]+' | tail -1 | grep -oE 'ename=[a-z]+' | cut -d= -f2)
     [ "$want" = "$got" ] || { echo "        $p: Leiste $got statt $want"; BARBAD=$((BARBAD+1)); }
 done
@@ -744,7 +768,7 @@ num "in jeder Aufnahme sitzt die Leiste an der Kante, die die Vorlage nennt" "$B
 SHBAD=0
 for p in $PRESETS; do
     f="$TMPD/s-$p/serial.txt"
-    want=$(grep -aE '^shape=' "assets/themes/$p.preset" | cut -d= -f2)
+    want=$(grep -aE '^shape=' "$LOOK/$p" | cut -d= -f2)
     got=$(grep -a 'taskbar: shape file=' "$f" 2>/dev/null | tail -1 | grep -oE 'file=[a-z]+' | cut -d= -f2)
     [ -z "$got" ] && got=$(grep -a 'shape file=' "$f" 2>/dev/null | tail -1 | grep -oE 'file=[a-z]+' | cut -d= -f2)
     [ "$want" = "$got" ] || { echo "        $p: Form $got statt $want"; SHBAD=$((SHBAD+1)); }

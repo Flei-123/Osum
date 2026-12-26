@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""tools/themestore/model.py -- a preset, resolved ON THE HOST.
+"""tools/themestore/model.py -- a theme file's desktop look, resolved ON THE HOST.
 
 `tools/theme/model.py` is the second implementation of the token
 system: it resolves the same three layers in Python that
@@ -24,6 +24,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools", "themebook"))
+import themefile
+
 spec = importlib.util.spec_from_file_location(
     "thememodel", os.path.join(ROOT, "tools", "theme", "model.py"))
 M = importlib.util.module_from_spec(spec)
@@ -35,12 +38,7 @@ PAIRS = [p for p in M.TEXT_PAIRS if p[2] == "normal"]
 def read_preset(path):
     out = {"name": "", "scheme": "day", "mode": "auto", "shape": "",
            "accent": "", "edge": "bottom", "align": "left"}
-    for line in open(path, encoding="utf-8"):
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        out[k.strip()] = v.strip()
+    out.update(themefile.look(path))
     return out
 
 

@@ -276,10 +276,10 @@ if ls assets/shapes/*.shape >/dev/null 2>&1; then
     done
 fi
 #
-if ls assets/themes/*.preset >/dev/null 2>&1; then
+if ls assets/themes/*.theme >/dev/null 2>&1; then
     ARGS+=(/etc/themes/)
-    for s in assets/themes/*.preset; do
-        ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+    for s in assets/themes/*.theme; do
+        ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
     done
 fi
 if [ "$nvicons" = yes ]; then

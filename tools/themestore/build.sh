@@ -232,7 +232,9 @@ printf '%s\n' de > "$OUT/userlocale"
 ARGS=(build "$OUT/disk.img" 32768 --v3 --inodes=512 /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf")
-ARGS+=(/bin/)
+# the theme book collects its texts, and the collector finds the stack through /proc (mounted with `vfs`,
+# as every installed system boots)
+ARGS+=(/proc/ /bin/)
 for p in $progs; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
 ARGS+=("/bin/files@/bin/explorer")
 ARGS+=(/etc/
@@ -375,14 +377,14 @@ ACC=()
 [ "$accel" = kvm ] && ACC=(-accel kvm)
 SOCK="$OUT/mon.sock"; rm -f "$SOCK" "$OUT/serial.txt"
 if [ -n "$script" ]; then
-    APPEND="osum nokbd nosched noproc nofs script=$script"
+    APPEND="osum vfs nokbd nosched noproc nofs script=$script"
     WAITFOR='^kernel: done'
 elif [ "$terminal_only" = yes ]; then
-    APPEND="gfx wm wmhold nokbd nosched noproc nofs $extra"
+    APPEND="osum vfs gfx wm wmhold nokbd nosched noproc nofs $extra"
     WAITFOR='^wm: hold'
 else
     case "$extra" in *wighalt=*) ;; *) [ -n "$clicks" ] && extra="$extra wighalt=60" ;; esac
-    APPEND="gfx wm wig wigicons desk wmhold wiglong nokbd nosched noproc nofs $extra"
+    APPEND="osum vfs gfx wm wig wigicons desk wmhold wiglong nokbd nosched noproc nofs $extra"
     WAITFOR='^wm: hold'
 fi
 T0=$(date +%s%N)
