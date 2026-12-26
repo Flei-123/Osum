@@ -15,15 +15,24 @@ if [ -n "${FX_STUB_SCUDO:-}" ]; then
 fi
 cat > bwfx.sh <<EOB
 #!/bin/bash
-exec bwrap --bind "$WD/fx-root" / --proc /proc --dev /dev --tmpfs /tmp --unshare-pid --unshare-net --die-with-parent --setenv HOME /root --setenv XDG_RUNTIME_DIR /tmp --setenv MOZ_DISABLE_CONTENT_SANDBOX 1 "\$@"
+exec bwrap --bind "$WD/fx-root" / --proc /proc --dev /dev --tmpfs /tmp --dir /tmp/p --unshare-pid --unshare-net --die-with-parent --setenv HOME /root --setenv XDG_RUNTIME_DIR /tmp --setenv MOZ_DISABLE_CONTENT_SANDBOX 1 "\$@"
 EOB
 chmod +x bwfx.sh
-timeout 50 strace -f -qq -o fxver.strace -s 80 ./bwfx.sh /usr/bin/firefox --version
-timeout 100 strace -f -qq -o fxshot.strace -s 80 ./bwfx.sh /usr/bin/firefox --headless --screenshot /tmp/x.png --profile /tmp/p about:blank
+# The file list comes from these runs: a run that died or was cut off by its time limit gives a bundle with holes.
+trace_run() { # <name> <firefox args...>
+    local name=$1; shift
+    timeout 600 strace -f -qq -o "$name.strace" -s 80 ./bwfx.sh /usr/bin/firefox "$@" > "$name.log" 2>&1 && return
+    echo "prep: firefox run '$name' failed (rc=$?)"; tail -5 "$name.log"; exit 1
+}
+trace_run fxver --version
+trace_run fxshot --headless --screenshot /tmp/x.png --profile /tmp/p about:blank
 for n in fxver fxshot; do python3 -I "$HERE/straceset.py" $n.strace --after /usr/bin/firefox --files $n.files --top 30 > $n.summary.txt; done
-# libpulse is dlopen'ed, so no trace of the runs above names it or its private library
-PULSE_COMMON=$(cd fx-root && ls usr/lib/pulseaudio/libpulsecommon-*.so) || { echo "prep: libpulse missing"; exit 1; }
+DLOPEN_LIBS=()
+while read -r lib; do
+    [ -e "fx-root$lib" ] || { echo "prep: $lib missing in fx-root"; exit 1; }
+    DLOPEN_LIBS+=(--libs-of "$lib")
+done < <(grep '^/' "$HERE/firefox-dlopen.txt")
 python3 -I "$HERE/mkroot.py" fx-root fxrun/spec.txt --base --files fxver.files --files fxshot.files --tree /usr/lib/firefox --tree /usr/share/fonts \
-  --libs-of /usr/lib/libavcodec.so.62 --libs-of /usr/lib/libpulse.so.0 --libs-of "/$PULSE_COMMON" --tree /usr/share/fontconfig --tree /usr/share/icu --tree /usr/share/X11/xkb --tree /usr/share/glib-2.0 --tree /var/cache/fontconfig \
+  "${DLOPEN_LIBS[@]}" --tree /usr/share/fontconfig --tree /usr/share/icu --tree /usr/share/X11/xkb --tree /usr/share/glib-2.0 --tree /var/cache/fontconfig \
   --skip /usr/lib/libLLVM.so.22.1 --skip /usr/lib/libgallium-26.1.6.so
 bash "$HERE/prep-pixbuf.sh" "$WD"

@@ -9,7 +9,7 @@
   --files  a list of absolute guest paths (e.g. from `straceset.py --files`); each existing path is taken with its
            symlink chain (link kept as `path->target`, the real file is taken too)
   --tree   take a whole directory tree
-  --libs-of  take a shared library and everything it needs (DT_NEEDED closure, searched in /usr/lib and /lib)
+  --libs-of  take a shared library and everything it needs (DT_NEEDED closure, searched in its RUNPATH, /usr/lib and /lib)
   --skip   leave this path out
 Output: one spec per line, parents first: `/dir/@755`, `/f=<host>@mode`, `/l->target`. Hostile paths are not followed
 outside <rootdir>. Prints a size summary.
@@ -21,13 +21,19 @@ import sys
 LIB_DIRS = ('/usr/lib', '/lib')
 
 
-def needed_sonames(path):
+def dynamic_deps(path):
+    """-> (needed sonames, RUNPATH directories) of an ELF file"""
     out = subprocess.run(['readelf', '-d', path], capture_output=True, text=True, check=False).stdout
-    names = []
+    names, runpath = [], []
     for line in out.splitlines():
-        if '(NEEDED)' in line and '[' in line:
-            names.append(line.split('[', 1)[1].split(']', 1)[0])
-    return names
+        if '[' not in line:
+            continue
+        value = line.split('[', 1)[1].split(']', 1)[0]
+        if '(NEEDED)' in line:
+            names.append(value)
+        elif '(RUNPATH)' in line or '(RPATH)' in line:
+            runpath += [d for d in value.split(':') if d.startswith('/')]
+    return names, runpath
 
 
 def main(argv):
@@ -94,8 +100,9 @@ def main(argv):
         if h in seen or not os.path.isfile(h):
             return
         seen.add(h)
-        for soname in needed_sonames(h):
-            for d in LIB_DIRS:
+        names, runpath = dynamic_deps(h)
+        for soname in names:
+            for d in (*runpath, *LIB_DIRS):
                 if os.path.lexists(host(d + '/' + soname)):
                     add_with_needed(d + '/' + soname, seen)
                     break
