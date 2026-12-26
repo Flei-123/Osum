@@ -126,7 +126,8 @@ else
     bad "A: no kill tick or no health time"
 fi
 grep -aiqE 'panic|kernel fault|exception' "$SA" && bad "A: panic/fault on the serial line" || ok "A: 0 panics"
-gm=$(grep -a -m1 '^taskbar: geom ' "$SA")
+# r2179: the bar window is a mostly empty band, so the pixels are judged on the app island (printed in screen coordinates)
+gm=$(grep -a -m1 '^taskbar: island 0 ' "$SA")
 bx=$(field "$gm" x); by=$(field "$gm" y); bw=$(field "$gm" w); bh=$(field "$gm" h)
 if [ -z "$bx" ] || [ -z "$bw" ]; then
     bad "A: no bar geometry"; bx=0; by=760; bw=1280; bh=40
