@@ -123,10 +123,10 @@ if len(ds) >= 6:
         if mw:
             ok(m["w"] == ww - 2 * fr and m["h"] == wh - 2 * fr, "5 maximised: the buffer is the work area minus the frame on BOTH sides (%dx%d, wanted %dx%d)" % (m["w"], m["h"], ww - 2 * fr, wh - 2 * fr))
 else:
-    ok(False, "4 only %d window dumps (expected 10)" % len(ds))
+    ok(False, "4 only %d window dumps (expected 11)" % len(ds))
 
-if len(ds) >= 10:
-    mb, rb, cl = g(7), g(8), ds[9][1]
+if len(ds) >= 11:
+    mb, rb, cl = g(8), g(9), ds[10][1]
     ok(mb is not None and (mb["fl"] & 4) != 0, "6 the maximise button over the strip maximises")
     ok(rb is not None and (rb["fl"] & 4) == 0, "6 the same button restores")
     ok(cl is None, "6 the close button closes the window (no window with the flag in the last dump)")

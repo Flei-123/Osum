@@ -3,21 +3,24 @@
 import os
 import re
 import sys
+from collections import Counter
 
 from PIL import Image
 
 INK_DELTA = 90
 INK_MIN = 8
+RIM = 4  # the window's rim and the seams of the strip are no glyph
 
 
 def ink(im):
-    bg = im.getpixel((0, 0))
+    im = im.crop((RIM, RIM, im.width - RIM, im.height - RIM))
+    raw = im.tobytes()
+    pixels = list(zip(raw[0::3], raw[1::3], raw[2::3]))
+    bg = Counter(pixels).most_common(1)[0][0]
     count = 0
-    for y in range(im.height):
-        for x in range(im.width):
-            p = im.getpixel((x, y))
-            if sum(abs(p[i] - bg[i]) for i in range(3)) >= INK_DELTA:
-                count += 1
+    for p in pixels:
+        if sum(abs(p[i] - bg[i]) for i in range(3)) >= INK_DELTA:
+            count += 1
     return count
 
 
