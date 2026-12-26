@@ -16,7 +16,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 echo "== 1. root folder, default =="
-bash tools/toolbench/build.sh "$TMPD/a" app=/bin/explorer,/ wait=12 last=100 shot=root > "$TMPD/a.log" 2>&1
+# extra=vfs mounts "/", so the pane has a drive to name (3b).
+bash tools/toolbench/build.sh "$TMPD/a" app=/bin/explorer,/ wait=12 last=100 shot=root extra=vfs > "$TMPD/a.log" 2>&1
 SA="$TMPD/a/serial.txt"
 [ -s "$TMPD/a/root.ppm" ] && ok "picture taken" || bad "no picture: $(tail -3 "$TMPD/a.log" | tr '\n' ' ')"
 la=$(grep -aE 'explorer: modell n=[0-9]+ .*kdirs=' "$SA" | tail -1)

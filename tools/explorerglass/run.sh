@@ -19,7 +19,10 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
-if [ -n "${KEEP:-}" ]; then OUT=$KEEP; mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
+. tools/lib/summary.sh
+summary_begin EXPLORERGLASS
+if [ -n "${KEEP:-}" ]; then OUT=$KEEP; mkdir -p "$OUT"; trap summary_guard EXIT
+else OUT=$(mktemp -d); trap 'summary_guard; rm -rf "$OUT"' EXIT; fi
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -37,7 +40,6 @@ hits=$(grep -nE 'wmbase\.damage\(' kernel/ui/wm/wmcursor.fi)
 hits=$(grep -rnE 'style_set_(bg|fg)\(style\.style_new\(\), 0\)' --include=*.fi kernel lib)
 [ -z "$hits" ] && ok "no style takes the literal colour 0 for 'nothing'" || bad "literal colour 0 in a style: $hits"
 
-command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "EXPLORERGLASS: machine part skipped, no qemu"; [ "$fail" -eq 0 ]; exit; }
 
 # The folder the machine navigates to and photographs: the test image has no home folders of its own.
 mkdir -p "$OUT/home"
@@ -112,5 +114,4 @@ if [ -n "$fit" ]; then
 else
     bad "the window was not moved although 860x580 at 150 % does not fit at y=70"
 fi
-echo "EXPLORERGLASS: $pass passed, $fail failed"
-[ "$fail" -eq 0 ]
+summary_emit "$pass" "$fail"
