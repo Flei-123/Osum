@@ -14,6 +14,8 @@ fetched by `fetch.sh`, never patched in the repo) run on a small C shim and load
 - `hosttest/`, `gembridge/`, `drmlib/`: freestanding host tests (no QEMU), see the READMEs there. Gates `linuxkpi`
   (via `hostbuild.sh`), `gembridge`, `drmlib`.
 - `*.sh` at this level: package and module builds (`wifimod.sh`, `rtwmod.sh`, `pack.sh`, ...), `gate.sh` closure check.
-- Firmware: `fwpins.sh` writes the pin table (size, sha256) a module loads through `lkpi_firmware_load_pins`; `i915pkg.sh`
-  builds `lkpi-i915` for 8086:5916 (`match-i915.txt`) with its Kaby Lake DMC.
+- Firmware: `fwpins.sh` writes the pin table (size, sha256) a module loads through `lkpi_firmware_load_pins`; `fwfetch.sh`
+  fetches the blobs `fw-<driver>.txt` lists (rows of `sources.tsv`). `i915pkg.sh` builds `lkpi-i915` for every machine of
+  `match-i915.txt` (8086:5916 Kaby Lake, 8086:9a49 Tiger Lake) with their DMC blobs; a new machine is one line there, one in
+  `fw-i915.txt` and one in `hosttest/fake_intel.c`.
 - Plan: `docs/LINUXKPI-PLAN.md`, GPU part `docs/GPU-PLAN.md` sections 3.2 and 5.

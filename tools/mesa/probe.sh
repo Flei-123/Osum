@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 WD=${MESA_PROBE_WD:-/root/fxhp}
-PKG=${MESA_PKG:-$WD/mesa-virgl-26.1.6}
+PKG=${MESA_PKG:-$WD/mesa-26.1.6}
 OUT=${1:?output directory}
 KERNEL=${KERNEL:?kernel image (osum.mb)}
 APK_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/kmscube-0_git20220902-r1.apk

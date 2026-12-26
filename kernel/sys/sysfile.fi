@@ -30,6 +30,7 @@ import fs.devvideo
 import gfx.drm.drmclient
 import fs.evfd
 import fs.fanotify
+import fs.fat
 import fs.infire
 import ipc.uio
 import fs.nidx
@@ -1813,9 +1814,12 @@ fn do_chroot(state: u64, me: u64, name: u64) -> u64 {
     return uio.chdir_to(state, me, buf)
 }
 
-// statfs/fstatfs (struct statfs, 120 octets): the numbers of the root file system (OFS). The path/descriptor is only checked; every
-// mount of this kernel except /proc, /dev answers with the root numbers. f_files/f_ffree stay 0 (not counted), f_type is the OFS tag.
+// statfs/fstatfs (struct statfs, 120 octets): a FAT mount answers with its own numbers, every other mount except /proc, /dev
+// with those of the root file system (OFS), because it keeps no count of its free blocks. f_files/f_ffree stay 0 (not counted).
 const TMPFS_MAGIC: u64 = 0x01021994
+const MSDOS_MAGIC: u64 = 0x4D44
+const STATFS_BLOCK: u64 = 4096
+const FS_BLOCKS_PER_UNIT: u64 = 8 // OFS counts in sectors of 512 octets
 const TMPFS_BLOCK_SIZE: u64 = 4096
 const STATFS_WORDS: u64 = 15
 const STATFS_BYTES: u64 = 120
@@ -1903,21 +1907,25 @@ fn do_statfs(state: u64, me: u64, out: u64, m: u64) -> u64 {
         k = k + 1
     }
     var magic: u64 = 0x3353464F
-    var total: u64 = fs.total_blocks(state)
-    var free: u64 = fs.free_blocks(state)
+    var total: u64 = fs.total_blocks(state) / FS_BLOCKS_PER_UNIT
+    var free: u64 = fs.free_blocks(state) / FS_BLOCKS_PER_UNIT
     let pseudo: u64 = vfs.pseudo_magic(state, m)
     if pseudo != 0 {
         magic = pseudo
         total = 0
         free = 0
+    } else if m < vfs.MAX_MNT && mnt.fstype(state, m) == vfsops.FS_FAT {
+        magic = MSDOS_MAGIC
+        total = fat.space_total(state, m) / STATFS_BLOCK
+        free = fat.space_free(state, m) / STATFS_BLOCK
     }
     if !sysuser.put64(state, me, out, magic)
-        || !sysuser.put64(state, me, out + 8, 4096)
+        || !sysuser.put64(state, me, out + 8, STATFS_BLOCK)
         || !sysuser.put64(state, me, out + 16, total)
         || !sysuser.put64(state, me, out + 24, free)
         || !sysuser.put64(state, me, out + 32, free)
         || !sysuser.put64(state, me, out + 64, fs.NAME_LEN - 1)
-        || !sysuser.put64(state, me, out + 72, 4096) {
+        || !sysuser.put64(state, me, out + 72, STATFS_BLOCK) {
         return sysuser.neg(errno.E_FAULT)
     }
     return 0

@@ -5,7 +5,7 @@
 # 1) host.fi rasterises E T F Z z at 9..16 px with and without hinting: top-row fill (crispness), exact zone rows, width and area kept
 # 2) wiring audit: fuiglyph glyph_into asks fonthint.vfactor and rasterises through the y-scaling outline
 # 3) COUNTER-PROOFS: nohint (hinting off) fails 1), unwired fuiglyph fails 2), overhint (factor applied to every top) fails 1)
-# 4) fUi painter (r1927): painter.fi paints E rows at 9..16 px through fui.painter with the hook (vendor patch 0011); audit: fuiglyph.fontset attaches it; counter-proofs nopainter, unattached
+# 4) fUi painter (r1927): tools/fonthint/painter.fi paints E rows at 9..16 px through fui.painter with the hook (vendor patch 0011); audit: fuiglyph.fontset attaches it; counter-proofs nopainter, unattached
 set -uo pipefail
 ROOT=${1:-$(cd "$(dirname "$0")/../.." && pwd)}
 cd "$ROOT"
@@ -101,7 +101,7 @@ python3 -I - "$1" "$2" <<'PY'
 import sys,os,re
 r=sys.argv[1]; v=sys.argv[2]
 src=open(os.path.join(r,"kernel/user/fuiglyph.fi"),'rb').read().decode('latin1')
-pat=open(os.path.join(v,"lib/fui/painter.fi"),'rb').read().decode('latin1')
+pat=open(os.path.join(v,"lib/fui/painter/painter_glyph.fi"),'rb').read().decode('latin1')
 m=re.search(r'^fn fontset\(.*?^}', src, re.S|re.M)
 fs=m.group(0) if m else ""
 def say(ok,t): print(("OK    " if ok else "FAIL  ")+t)

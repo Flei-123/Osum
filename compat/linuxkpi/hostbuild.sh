@@ -31,10 +31,9 @@ has "$D/r-bar0min.txt" "xres=800 yres=600 bpp=32 enable=65" "bar0min: 4 MiB BAR 
 has "$D/r-bar0min.txt" "pixbad=0 guard=0 found=1 modeset=0" "bar0min: pixels right, nothing written beyond the BAR"
 has "$D/r-badvendor.txt" "harness: result badvendor shim_rc=0 drv_rc=-19 $NONE" "badvendor: no matching device, no mode set"
 has "$D/r-abi2.txt" "harness: result abi2 shim_rc=-38 drv_rc=-38 $NONE" "abi2: both modules refuse a foreign kernel ABI"
-has "$D/r-ok.txt" "harness: kms ok registered=1 ready=1 w=1024 h=768 full=1 fullbad=0 small=1 smallbad=0" "ok: kms backend registered, scanout copies shm rows into VRAM (full + clipped)"
-has "$D/r-ok.txt" "harness: kms-exit ok registered=0" "ok: kms backend unregistered on driver exit"
-has "$D/r-ok.txt" "lkpi: kms op stack aligned=1" "ok: kms ops entered with a 16-byte aligned stack"
-has "$D/r-badid.txt" "harness: kms badid registered=0" "badid: no kms backend without a device"
+has "$D/r-ok.txt" "harness: panel ok attached=1 w=1024 h=768 paintbad=0" "ok: panel attached, what the kernel paints is what the card scans out"
+has "$D/r-ok.txt" "harness: panel-exit ok attached=0" "ok: panel given back on driver exit"
+has "$D/r-badid.txt" "harness: panel badid attached=0" "badid: no panel without a device"
 for v in badid bar0small badvendor abi2; do has "$D/r-$v.txt" "open=0 freedenied=0" "$v: no frame left after exit"; done
 has "$D/r-ok.txt" "harness: memtype ok wc=1 wcmap=1 wb=1 protwc=111 protuc=127 mtrr=0" "ok: ioremap_wc/ioremap_cache reach k_ioremap_attr once per type, pgprot_* set the PAT cache bits, no MTRR"
 cl() { python3 -I compat/linuxkpi/closure.py --header "${3:-$HDR}" --ksym kernel/lib/ksym.fi "${1:-$B/linuxkpi.o}" "${2:-$B/bochs_drv.o}" > "$D/c.txt" 2>&1; }
@@ -58,9 +57,9 @@ shim_mutant() {
     rm -rf "$m"
 }
 shim_mutant broken-paint drmrt/kms_client.c 's/return x < kms->width \/ 2 ? COLOR_TL : COLOR_TR;/return x < kms->width \/ 2 ? COLOR_TR : COLOR_TL;/' ok "pixbad=0 guard=0 found=1 modeset=1"
-shim_mutant broken-scanout-copy drmrt/kms_client.c 's/cols \* BYTES_PER_PIXEL))/cols))/' ok "fullbad=0 small=1 smallbad=0"
-shim_mutant backend-not-registered drmrt/kms_client.c 's/kms->registered = k_kms_register(&ops) != 0;/kms->registered = ops.tag == 0;/' ok "harness: kms ok registered=1"
-shim_mutant backend-left-registered drmrt/kms_client.c 's/^\tif (kms->registered)/\tif (0)/' ok "harness: kms-exit ok registered=0"
+shim_mutant wrong-panel-pitch drmrt/kms_client.c 's/kms->width, kms->height, kms->pitch)/kms->width, kms->height, kms->pitch + 64)/' ok "paintbad=0"
+shim_mutant panel-not-attached drmrt/kms_client.c 's/kms->attached = k_panel_attach(.*) != 0;/kms->attached = false;/' ok "harness: panel ok attached=1"
+shim_mutant panel-left-attached drmrt/kms_client.c 's/^\tif (kms->attached)/\tif (0)/' ok "harness: panel-exit ok attached=0"
 shim_mutant client-maps-before-commit drmrt/kms_client.c 's/^\tret = drm_client_modeset_commit(&kms->client);/\tret = map_buffer(kms) ? : drm_client_modeset_commit(\&kms->client);/' ok "pixbad=0 guard=0 found=1 modeset=1"
 shim_mutant removed-abi-check-init src/shim_main.c 's/k_abi() != OSUM_ABI/0/' abi2 "shim_rc=-38"
 shim_mutant removed-abi-check-probe src/pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "drv_rc=-38"

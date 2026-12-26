@@ -1,0 +1,19 @@
+# kernel/user/fuiscene/page
+
+A window built the way the fUi examples are: elements with class names, one stylesheet, frosted glass behind it. A program
+calls `fuiscene.use_page(SHEET, drag_key)` once after `open`; from then on its build function makes elements instead of the
+painted widgets.
+
+- `pageel.fi` the elements (`box`, `text`, `svg`, `button`, `entry`, `meter`); the parent is named, a key makes a node clickable
+- `pagerows.fi` long lists: only the visible rows are elements, selection, keys, drag and drop stay those of the table slots;
+  `pagelist.fi` knows where the built rows stand (hit tests), `pagepos.fi` where their words do (reports)
+- `pagesheet.fi` palette of the theme (`dark.fss`, `light.fss`) + `glass.fss` (header, tabs, tools, sidebar, rows, footer) + the
+  program's own sheet, read again when the theme changes
+- `pageglass.fi` tells the window server what `.window`, `.header` and `.caption` say: blur, corner, caption buttons
+  (`kernel/ui/wm/wmwinglass.fi`)
+- `pagecolor.fi` turns colours into the channel order of the canvas; a drawn sign with colours goes through `markup`
+- `pageframe.fi` hooks the page into `fsrun.rebuild` / `fsrun.paint`; `pagekeep.fi` keeps the words of one build
+
+Look and measures belong into the sheets, never into the program. Without transparency `--pane` is the solid colour.
+
+User: `kernel/user/explorer/page`. Gates: `tools/explorerdesign`, `tools/explorerglass`.

@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// What the start page shows, gathered once per build: items per pinned folder, recently opened files, drives.
+// What the start page shows, gathered when it is opened (new_read) and not on every build: items per pinned folder, recently opened files, drives.
 profile app
 
 import ulib
 import libc.io
 import libc.text
+import explorer.expnumber
 import msg
-import fui.navnum
 import knownfolders
 import exporte
-import expmodell
+import explorer.expdate
 import explorer.expnames
 import explorer.exprecent
 
 export {
-    FOLDERS, RECENT_MAX, DRIVE_MAX, collect, folder_note, recent_num, recent_path, recent_name, recent_folder,
-    recent_date, recent_size, recent_icon, drive_num, drive_place, drive_permille, drive_note
+    FOLDERS, RECENT_MAX, DRIVE_MAX, collect, take_news, folder_num, folder_place, folder_note, recent_num, recent_path, recent_name, recent_folder,
+    recent_date, recent_size, drive_num, drive_place, drive_permille, drive_note
 }
 
 const FOLDERS: u64 = 6
@@ -24,10 +24,9 @@ const DRIVE_MAX: u64 = 4
 const PATH_BYTES: u64 = 128
 const NOTE_BYTES: u64 = 40
 const NAME_BYTES: u64 = 64
-const DATE_BYTES: u64 = 24
+const DATE_BYTES: u64 = 48
 const SIZE_BYTES: u64 = 24
 const DIR_BUF: u64 = 1024
-const BLOCK_DEFAULT: u64 = 4096
 const SLASH: u8 = 47
 const DOT: u8 = 46
 const SPACE: u8 = 32
@@ -39,22 +38,55 @@ static mut k_free_of: [u8; 23] = "explorer.start.free_of\0"
 static mut folder_notes: [u8; 240] = [0 as u8; 240]     // FOLDERS * NOTE_BYTES
 static mut paths: [u8; 512] = [0 as u8; 512]            // RECENT_MAX * PATH_BYTES
 static mut folders: [u8; 256] = [0 as u8; 256]          // RECENT_MAX * NAME_BYTES
-static mut dates: [u8; 96] = [0 as u8; 96]              // RECENT_MAX * DATE_BYTES
+static mut dates: [u8; 192] = [0 as u8; 192]            // RECENT_MAX * DATE_BYTES
 static mut sizes: [u8; 96] = [0 as u8; 96]              // RECENT_MAX * SIZE_BYTES
 static mut n_recent: u64 = 0
 static mut drives: [u64; 4] = [0 as u64; 4]
 static mut drive_notes: [u8; 256] = [0 as u8; 256]      // DRIVE_MAX * NAME_BYTES
 static mut n_drive: u64 = 0
 static mut st: [u8; 160] = [0 as u8; 160]
+static mut folder_places: [u64; 6] = [0 as u64; 6]
+static mut n_folder: u64 = 0
+static mut news: bool = false
 
 fn collect() {
-    var kind: u64 = 0
-    while kind < FOLDERS {
-        count_note(kind)
-        kind = kind + 1
-    }
+    collect_folders()
     collect_recent()
     collect_drives()
+    news = true
+}
+
+// true once after every collect.
+fn take_news() -> bool {
+    let was: bool = news
+    news = false
+    return was
+}
+
+// The places of the pinned folders, found by path so that the tile and the sidebar always go the same way.
+fn collect_folders() {
+    n_folder = 0
+    var kind: u64 = 0
+    while kind < FOLDERS {
+        var place: u64 = 1
+        while place < exporte.places_num() && !ulib.streq(exporte.place_path(place), knownfolders.path(kind)) {
+            place = place + 1
+        }
+        if place < exporte.places_num() {
+            folder_places[n_folder as usize] = place
+            count_note(n_folder, kind)
+            n_folder = n_folder + 1
+        }
+        kind = kind + 1
+    }
+}
+
+fn folder_num() -> u64 {
+    return n_folder
+}
+
+fn folder_place(n: u64) -> u64 {
+    return folder_places[n as usize]
 }
 
 // Visible entries of a directory; hidden ones are not shown in the list either.
@@ -85,10 +117,10 @@ fn count_in(path: u64) -> u64 {
     return count
 }
 
-fn count_note(kind: u64) {
-    let out: u64 = folder_note(kind)
+fn count_note(at: u64, kind: u64) {
+    let out: u64 = folder_note(at)
     let n: u64 = count_in(knownfolders.path(kind))
-    let digits: u64 = text.digits(n, out, true)
+    let digits: u64 = expnumber.grouped(n, out)
     __mmio_write8((out + digits) as *mut u8, 0 as u8)
     var word: u64 = (&k_items[0 as usize]) as u64
     if n == 1 {
@@ -97,8 +129,8 @@ fn count_note(kind: u64) {
     let _w: u64 = ulib.strncpy(out + digits, msg.get(word), NOTE_BYTES - digits - 1)
 }
 
-fn folder_note(kind: u64) -> u64 {
-    return (&folder_notes[0 as usize]) as u64 + kind * NOTE_BYTES
+fn folder_note(n: u64) -> u64 {
+    return (&folder_notes[0 as usize]) as u64 + n * NOTE_BYTES
 }
 
 // Files that are gone since they were opened are left out.
@@ -118,8 +150,8 @@ fn collect_recent() {
 
 fn describe(i: u64) {
     let sb: u64 = (&st[0 as usize]) as u64
-    let _d: u64 = expmodell.time_text(io.stat_mtime(sb), recent_date(i))
-    let _s: usize = navnum.size_text(io.stat_size(sb), recent_size(i), SIZE_BYTES as usize)
+    let _d: u64 = expdate.relative(io.stat_mtime(sb), recent_date(i))
+    let _s: usize = expnumber.size(io.stat_size(sb), recent_size(i), SIZE_BYTES as usize)
     let path: u64 = recent_path(i)
     var parent: [u8; 128] = [0 as u8; 128]
     let p: u64 = (&parent[0 as usize]) as u64
@@ -156,10 +188,6 @@ fn recent_size(i: u64) -> u64 {
     return (&sizes[0 as usize]) as u64 + i * SIZE_BYTES
 }
 
-fn recent_icon(i: u64) -> u64 {
-    return expmodell.icon_for_name(recent_name(i))
-}
-
 fn collect_drives() {
     n_drive = 0
     var place: u64 = 0
@@ -173,23 +201,19 @@ fn collect_drives() {
     }
 }
 
-// "457 GB free of 476 GB"; empty when the kernel reports no size for the drive.
+// "457 GB free of 476 GB"; empty when the kernel does not know how full the drive is.
 fn free_note(i: u64, place: u64) {
     let out: u64 = drive_note(i)
     __mmio_write8(out as *mut u8, 0 as u8)
-    let blocks: u64 = exporte.carrier_blocks(place)
+    let total: u64 = exporte.carrier_total(place)
     let used: u64 = exporte.carrier_used(place)
-    if blocks == 0 || used > blocks {
+    if total == 0 || used == 0 {
         return
-    }
-    var unit: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_BSIZE, 0, 0)
-    if ulib.bad(unit) || unit == 0 {
-        unit = BLOCK_DEFAULT
     }
     var room_text: [u8; 24] = [0 as u8; 24]
     var size_text_all: [u8; 24] = [0 as u8; 24]
-    let _f: usize = navnum.size_text((blocks - used) * unit, (&room_text[0 as usize]) as u64, SIZE_BYTES as usize)
-    let _t: usize = navnum.size_text(blocks * unit, (&size_text_all[0 as usize]) as u64, SIZE_BYTES as usize)
+    let _f: usize = expnumber.size(total - used, (&room_text[0 as usize]) as u64, SIZE_BYTES as usize)
+    let _t: usize = expnumber.size(total, (&size_text_all[0 as usize]) as u64, SIZE_BYTES as usize)
     let _a: u64 = ulib.strcpy(out, (&room_text[0 as usize]) as u64)
     append_word(out, msg.get((&k_free_of[0 as usize]) as u64))
     append_word(out, (&size_text_all[0 as usize]) as u64)

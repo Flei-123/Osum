@@ -19,6 +19,9 @@
 
 #define PAGE_BUFFER_MAX (1UL << 20)
 
+/* No two pages of a buffer are neighbours in memory: a mapping made from the first address alone would show the wrong ones. */
+#define PAGE_STRIDE 2
+
 struct page_bo {
 	struct drm_gem_object base;
 	struct page *pages;
@@ -35,6 +38,7 @@ static struct late_event *pending_event;
 static struct drm_device *event_device;
 static struct dma_fence *pending_fence;
 static unsigned int page_buffers;
+static struct page_bo *newest_bo;
 static DEFINE_SPINLOCK(fence_lock);
 
 static void page_bo_free(struct drm_gem_object *obj)
@@ -43,8 +47,27 @@ static void page_bo_free(struct drm_gem_object *obj)
 
 	drm_gem_object_release(obj);
 	__free_pages(bo->pages, bo->order);
+	if (newest_bo == bo)
+		newest_bo = NULL;
 	kfree(bo);
 	page_buffers--;
+}
+
+static struct page *page_bo_page(struct page_bo *bo, unsigned long index)
+{
+	return bo->pages + index * PAGE_STRIDE;
+}
+
+static int pages_in_order(struct page_bo *bo)
+{
+	unsigned long count = bo ? bo->base.size >> PAGE_SHIFT : 0;
+	unsigned long i;
+
+	for (i = 0; i < count; i++) {
+		if (*(u32 *)page_address(page_bo_page(bo, i)) != i + 1)
+			break;
+	}
+	return (int)i;
 }
 
 static vm_fault_t page_bo_fault(struct vm_fault *vmf)
@@ -52,7 +75,7 @@ static vm_fault_t page_bo_fault(struct vm_fault *vmf)
 	struct page_bo *bo = container_of(vmf->vma->vm_private_data, struct page_bo, base);
 	unsigned long index = (vmf->address - vmf->vma->vm_start) >> PAGE_SHIFT;
 
-	return vmf_insert_pfn(vmf->vma, vmf->address, page_to_pfn(bo->pages) + index);
+	return vmf_insert_pfn(vmf->vma, vmf->address, page_to_pfn(page_bo_page(bo, index)));
 }
 
 static const struct vm_operations_struct page_bo_vm_ops = {
@@ -73,7 +96,7 @@ static struct drm_gem_object *page_bo_create(struct drm_device *dev, size_t size
 
 	if (!bo)
 		return ERR_PTR(-ENOMEM);
-	bo->order = get_order(size);
+	bo->order = get_order(size * PAGE_STRIDE);
 	bo->pages = alloc_pages(GFP_KERNEL, bo->order);
 	if (!bo->pages) {
 		kfree(bo);
@@ -90,6 +113,7 @@ static struct drm_gem_object *page_bo_create(struct drm_device *dev, size_t size
 		return ERR_PTR(rc);
 	}
 	page_buffers++;
+	newest_bo = bo;
 	return &bo->base;
 }
 
@@ -104,6 +128,8 @@ static int uapi_getparam(struct drm_device *dev, void *data, struct drm_file *fi
 		value = FAKEGC_VENDOR_VALUE;
 	else if (args->param == FAKEGC_PARAM_PAGE_BUFFERS)
 		value = (int)page_buffers;
+	else if (args->param == FAKEGC_PARAM_PAGES_IN_ORDER)
+		value = pages_in_order(newest_bo);
 	else
 		return -EINVAL;
 	return copy_to_user(u64_to_user_ptr(args->value), &value, sizeof(value)) ? -EFAULT : 0;

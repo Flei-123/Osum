@@ -14,6 +14,7 @@ enum x86_hypervisor_type {
 	X86_HYPER_BHYVE,
 };
 extern enum x86_hypervisor_type x86_hyper_type;
-/* Whether a hypervisor CPUID leaf is present: the runtime answers from CPUID, the shim assumes bare metal. */
-static inline bool hypervisor_is_type(unsigned int type) { (void)type; return false; }
+/* The shim assumes bare metal. Answering "not native" makes i915 treat a real laptop as a guest (VT-d workarounds,
+ * virtual PCH). */
+static inline bool hypervisor_is_type(unsigned int type) { return type == X86_HYPER_NATIVE; }
 #endif

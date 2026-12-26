@@ -19,7 +19,7 @@ import gfx.drm.modfile.modfd
 import gfx.drm.modfile.modmap
 import gfx.drm.modfile.moduser
 
-export { serves, open, reap, busy, forget_all, ioctl, read, poll_bits, mmap, mapped }
+export { serves, open, reap, busy, forget_all, ioctl, read, seek, poll_bits, mmap, mapped }
 
 const POLLIN: u64 = 1
 const POLLOUT: u64 = 4
@@ -28,12 +28,13 @@ const RECHECK_NS: u64 = 1000000
 // Linux-internal restart codes never reach user space.
 const ERR_RESTARTSYS: u64 = 512
 const ERR_RESTART_BLOCK: u64 = 516
-// OP_MMAP answers: a buffer of the core's GEM table (value = its mmap offset) or contiguous pages (value = address).
+// OP_MMAP answers: a buffer of the core's GEM table (value = its mmap offset) or pages of the driver (value = list of addresses).
 const MAP_CORE: u64 = 1
-const MAP_PAGES: u64 = 2
-const MAP_WORDS: u64 = 4
+const MAP_PAGES: u64 = 3
+const MAP_WORDS: u64 = 5
+const PAGE_MASK: u64 = 4095
 
-static mut map_answer: [u64; 4] = [0 as u64; 4]
+static mut map_answer: [u64; 5] = [0 as u64; 5]
 
 // True for the ids this folder handles; everything else is a client of the core.
 fn serves(id: u64) -> bool {
@@ -106,6 +107,10 @@ fn ioctl(state: u64, me: u64, id: u64, req: u64, arg: u64) -> u64 {
     return call_for(state, me, modbackend.OP_IOCTL, id, req, arg, 0)
 }
 
+fn seek(state: u64, me: u64, id: u64, off: u64, whence: u64) -> u64 {
+    return call_for(state, me, modbackend.OP_SEEK, id, off, whence, 0)
+}
+
 fn recheck_tick(state: u64) -> u64 {
     return drmvblank.wake_tick(state, drmvblank.now_ns(state) + RECHECK_NS)
 }
@@ -156,16 +161,18 @@ fn backing(state: u64, me: u64, id: u64, off: u64, len: u64, core_shm: fn(u64, u
         map_answer[i as usize] = 0
         i = i + 1
     }
-    if call_for(state, me, modbackend.OP_MMAP, id, off, len, (&map_answer[0]) as u64) != 0 {
+    // As in Linux, a mapping covers whole pages whatever length was asked for.
+    let bytes: u64 = (len +% PAGE_MASK) & ~PAGE_MASK
+    if call_for(state, me, modbackend.OP_MMAP, id, off, bytes, (&map_answer[0]) as u64) != 0 {
         return unixsock.USHM_MAX
     }
     if answer(0) == MAP_CORE {
-        return core_shm(answer(1), len)
+        return core_shm(answer(1), bytes)
     }
     if answer(0) != MAP_PAGES {
         return unixsock.USHM_MAX
     }
-    let shm: u64 = modmap.wrap(state, answer(1), answer(2), answer(3))
+    let shm: u64 = modmap.wrap(state, answer(1), answer(2), answer(4), answer(3))
     if shm >= unixsock.USHM_MAX {
         let _r: u64 = modbackend.call(modbackend.OP_UNMAP, answer(3), 0, 0, 0)
     }

@@ -29,6 +29,7 @@
 #define NR_SYNCOBJ_SIGNAL 0xC5
 #define EXPORT_SYNC_FILE 1u
 #define BO_BYTES 16384u
+#define PAGE_BYTES 4096u
 #define MS 1000000ull
 #define SHARE_VALUE 0xC0DE0042u
 #define KERNEL_ADDRESS 0xffff800000100000ull
@@ -36,6 +37,13 @@
 struct version { int major, minor, patch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
 struct gem_close { uint32_t handle, pad; };
 struct prime { uint32_t handle, flags; int32_t fd; };
+/* linux/dma-buf.h (musl brings no kernel headers) */
+#define DMA_BUF_SYNC_START 0u
+#define DMA_BUF_SYNC_READ 1u
+#define DMA_BUF_SYNC_END 4u
+struct dma_buf_export_sync_file { uint32_t flags; int32_t fd; };
+#define DMA_BUF_IOCTL_SYNC _IOW('b', 0, uint64_t)
+#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR('b', 2, struct dma_buf_export_sync_file)
 struct so_create { uint32_t handle, flags; };
 struct so_fd { uint32_t handle, flags; int32_t fd; uint32_t pad; };
 struct so_wait { uint64_t handles; int64_t timeout; uint32_t count, flags, first, pad; uint64_t deadline; };
@@ -134,6 +142,21 @@ static void check_gem(int fd, int other, unsigned kind, const char *mapped, cons
     gem_close(fd, h);
 }
 
+/* The driver's pages are scattered: each one has to show up at its place in the mapping. */
+static void check_page_order(int fd)
+{
+    uint32_t h = gem_new(fd, FAKEGC_BO_PAGES);
+    uint32_t *map = gem_map(fd, gem_offset(fd, h));
+    int seen = -1;
+    for (unsigned page = 0; map && page < BO_BYTES / PAGE_BYTES; page++)
+        map[page * PAGE_BYTES / 4] = page + 1;
+    int rc = getparam(fd, FAKEGC_PARAM_PAGES_IN_ORDER, &seen);
+    CHECK("gem_mmap_scattered_pages", map && rc == 0 && seen == BO_BYTES / PAGE_BYTES, "map=%p rc=%d seen=%d", (void *)map, rc, seen);
+    if (map)
+        munmap(map, BO_BYTES);
+    gem_close(fd, h);
+}
+
 /* A mapping holds the buffer: closing the handle must not free the pages under it. */
 static void check_gem_lifetime(int fd)
 {
@@ -206,6 +229,38 @@ static void check_prime_kind(int fd, int other, unsigned kind, const char *share
     close(dmabuf);
     gem_close(fd, h);
     gem_close(other, imported);
+}
+
+/* What Mesa and the compositor do with the descriptor itself: size, readiness, CPU access, mapping, fences as a sync file. */
+static void check_dmabuf_file(int fd)
+{
+    uint32_t h = gem_new(fd, FAKEGC_BO_PAGES);
+    uint32_t *mine = gem_map(fd, gem_offset(fd, h));
+    int dmabuf = prime_export(fd, h);
+    off_t size = lseek(dmabuf, 0, SEEK_END);
+    CHECK("dmabuf_seek_tells_size", size == BO_BYTES, "size=%lld errno=%d", (long long)size, errno);
+    struct pollfd p = { .fd = dmabuf, .events = POLLIN };
+    int ready = poll(&p, 1, 0);
+    CHECK("dmabuf_idle_is_readable", ready == 1 && (p.revents & POLLIN), "rc=%d revents=%x", ready, p.revents);
+    uint32_t *shared = mmap(0, BO_BYTES - 100, PROT_READ, MAP_SHARED, dmabuf, 0);
+    if (mine)
+        mine[BO_BYTES / 4 - 1] = SHARE_VALUE;
+    CHECK("dmabuf_mmap", mine && shared != MAP_FAILED && shared[BO_BYTES / 4 - 1] == SHARE_VALUE, "map=%p errno=%d", (void *)shared, errno);
+    void *beyond = mmap(0, BO_BYTES, PROT_READ, MAP_SHARED, dmabuf, PAGE_BYTES);
+    CHECK("dmabuf_mmap_beyond_refused", beyond == MAP_FAILED, "map=%p", beyond);
+    uint64_t begin = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, end = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+    int rc = ioctl(dmabuf, DMA_BUF_IOCTL_SYNC, &begin) | ioctl(dmabuf, DMA_BUF_IOCTL_SYNC, &end);
+    CHECK("dmabuf_sync", rc == 0, "rc=%d errno=%d", rc, errno);
+    struct dma_buf_export_sync_file fence = { .flags = DMA_BUF_SYNC_READ, .fd = -1 };
+    rc = ioctl(dmabuf, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &fence);
+    CHECK("dmabuf_export_sync_file", rc == 0 && fence.fd >= 0 && fcntl(fence.fd, F_GETFD) >= 0, "rc=%d fd=%d errno=%d", rc, fence.fd, errno);
+    close(fence.fd);
+    if (mine)
+        munmap(mine, BO_BYTES);
+    if (shared != MAP_FAILED)
+        munmap(shared, BO_BYTES);
+    close(dmabuf);
+    gem_close(fd, h);
 }
 
 static void check_prime(int fd, int other)
@@ -313,8 +368,10 @@ static int suite(void)
     check_pointers(a);
     check_gem(a, b, FAKEGC_BO_CORE, "gem_mmap_core_buffer", "gem_mmap_core_without_handle_refused");
     check_gem(a, b, FAKEGC_BO_PAGES, "gem_mmap_page_buffer", "gem_mmap_page_without_handle_refused");
+    check_page_order(a);
     check_gem_lifetime(a);
     check_prime(a, b);
+    check_dmabuf_file(a);
     check_syncobj(a, b);
     check_fence(a);
     check_events(a);

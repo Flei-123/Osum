@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The display calls of a driver module: it claims the pipes (dispowner), sets its mode and hands its scan-out buffer to
+// the framebuffer layer. Desktop, console and /dev/dri clients (kmsgfx) then reach the screen without the module.
+profile kernel
+
+import bus.drvfw
+import gfx.fb
+import gfx.drm.dispowner
+import lib.ksym
+import ui.wm.wmbase
+import ui.wm.wmpresent
+
+export { init }
+
+const LOCK_TRIES: u64 = 50
+
+// The compositor's lock keeps a frame that is being copied from losing the memory under it.
+fn stop_painting(state: u64) -> bool {
+    var i: u64 = 0
+    while i < LOCK_TRIES {
+        if wmpresent.cp_lock(state) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn resume_painting(state: u64) {
+    if wmbase.ready(state) {
+        wmbase.damage_all(state)
+    }
+    wmpresent.cp_unlock(state)
+}
+
+fn attach_c(base: u64, w: u64, h: u64, pitch: u64) -> u64 {
+    let state: u64 = drvfw.kernel_state()
+    if state == 0 || !dispowner.claimed() || !stop_painting(state) {
+        return 0
+    }
+    var shown: u64 = 0
+    if (!fb.double_buffered(state) || fb.grow_back(state, pitch * h)) && fb.adopt(state, base, w, h, pitch) {
+        shown = 1
+    }
+    resume_painting(state)
+    return shown
+}
+
+// The module unmaps the buffer next, so this must not return before the last painter is out.
+fn detach_c() -> u64 {
+    let state: u64 = drvfw.kernel_state()
+    if state == 0 || !fb.adopted() {
+        return 0
+    }
+    while !stop_painting(state) {
+    }
+    fb.give_back(state)
+    resume_painting(state)
+    return 1
+}
+
+fn init() {
+    ksym.hw_set(ksym.H_PANEL_ATTACH, ksym.addr_4u(attach_c))
+    ksym.hw_set(ksym.H_PANEL_DETACH, ksym.addr_0u(detach_c))
+    dispowner.init()
+}

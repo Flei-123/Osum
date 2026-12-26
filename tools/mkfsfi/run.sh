@@ -55,6 +55,7 @@ same "v3 build with symlinks" 4000 --v3 $SPEC3
 cp "$TMPD/last.img" "$TMPD/v3.img"
 same "v1 build" 4000 --v1 /bin/ /bin/a=plain/a.txt /bin/c=plain/c.txt
 same "options time reserve journal inodes karten" 6000 --time=1234567 --reserve=50 --journal --inodes=300 --karten=3 $SPEC
+same "a time of its own per file and folder" 4000 --time=1234567 /d/@755:0:0:1798200000 /d/a=plain/a.txt@644:1000:100:1798200060 /d/b=plain/c.txt@600
 same "v2 file too big upgrades to v3" 12000 /bin/ /bin/big=plain/big.dat /bin/c=plain/c.txt
 grep -q "building format 3" "$TMPD/fi.err" && ok "upgrade note on stderr" || bad "upgrade note missing"
 same "non strict path keeps unknown tokens" 4000 /a=plain/a.txt

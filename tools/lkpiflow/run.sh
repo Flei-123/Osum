@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 . compat/linuxkpi/flags.sh
 . compat/linuxkpi/drmobjs.sh
-BASE="sched workqueue time irq waitq task printk $LKPI_FLOW_SOURCES"
+BASE="sched workqueue time irq waitq task printk printk_pointer $LKPI_FLOW_SOURCES"
 RT="ww_mutex workers rcu"
 UNIT=drivers/gpu/drm/drm_modeset_lock.c
 CASE_SECONDS=30

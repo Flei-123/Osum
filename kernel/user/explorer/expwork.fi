@@ -8,6 +8,8 @@ import expmodell
 import exporte
 import dsword
 import fui.ds_icons_names
+import explorer.expdrive
+import explorer.expnumber
 import explorer.expnames
 import expsmb
 import nav.folder
@@ -17,9 +19,6 @@ import expicons
 import libc.io
 import lineout
 import msg
-import fui.ds_tokens
-import fui.ds_tokens_prim
-import fui.navnum
 import ulib
 import libc.text
 import explorer.expbase
@@ -179,6 +178,20 @@ fn m_art(e: u64) -> u64 {
         return expmodell.art_at(e)
     }
     return art[(e) as usize]
+}
+
+// The kind numbers of expmodell; the memory and backup views judge by the name and the program bits.
+fn m_kind(e: u64) -> u64 {
+    if expbase.vmodus == 0 {
+        return expmodell.kind_of(e)
+    }
+    if art[(e) as usize] != 0 {
+        return expmodell.KIND_FOLDER
+    }
+    if (modus[(e) as usize] & 73) != 0 {
+        return expmodell.KIND_PROGRAM
+    }
+    return expmodell.kind_by_name(nptr(e))
 }
 
 fn m_size(e: u64) -> u64 {
@@ -481,22 +494,18 @@ fn used_text(z: u64, used: u64) {
 // percentage with a bar (host: `heat_bar`), the kind, the free room. A drive whose fill the kernel does not report shows "--".
 fn scan_computer() -> u64 {
     expbase.entry_count = 0
-    var bsz: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_BSIZE, 0, 0)
-    if ulib.bad(bsz) || bsz == 0 {
-        bsz = 4096
-    }
     let n: u64 = exporte.places_num()
     var i: u64 = 0
     while i < n && expbase.entry_count < SIC_MAXENT {
         if exporte.place_is_carrier(i) {
             ulib.strncpy(nptr(expbase.entry_count), exporte.place_path(i), SIC_NAMEB - 1)
-            let bl: u64 = exporte.carrier_blocks(i)
+            let bl: u64 = exporte.carrier_total(i)
             let be: u64 = exporte.carrier_used(i)
-            entry_sizes[(expbase.entry_count) as usize] = bl * bsz
+            entry_sizes[(expbase.entry_count) as usize] = bl
             ov_free[(expbase.entry_count) as usize] = 0
             expbase.ov_used[(expbase.entry_count) as usize] = 0
             if bl != 0 && be != 0 && be <= bl {
-                ov_free[(expbase.entry_count) as usize] = (bl - be) * bsz
+                ov_free[(expbase.entry_count) as usize] = bl - be
                 var pm: u64 = be * 1000 / bl
                 if pm > 1000 {
                     pm = 1000
@@ -514,16 +523,17 @@ fn scan_computer() -> u64 {
     }
     if expbase.entry_count == 0 {
         // no mount table entry (the machine has the system disk as its only drive and the kernel lists none): the system volume
-        // from the numbers the kernel has for it (`SYS_SYSINFO`), so that the overview is never an empty list
-        let sbl: u64 = exporte.sys_bloecke()
-        let sbe: u64 = exporte.sys_benutzt()
+        // from the numbers the kernel has for it, so that the overview is never an empty list
         __mmio_write8((nptr(0)) as *mut u8, 47 as u8)
         __mmio_write8((nptr(0) + 1) as *mut u8, 0 as u8)
-        entry_sizes[0] = sbl * bsz
+        expdrive.measure(nptr(0))
+        let sbl: u64 = expdrive.total()
+        let sbe: u64 = expdrive.used()
+        entry_sizes[0] = sbl
         ov_free[0] = 0
         expbase.ov_used[0] = 0
         if sbl != 0 && sbe != 0 && sbe <= sbl {
-            ov_free[0] = (sbl - sbe) * bsz
+            ov_free[0] = sbl - sbe
             expbase.ov_used[0] = sbe * 1000 / sbl + 1
         }
         ov_ro[0] = 0
@@ -562,7 +572,7 @@ fn build_table() {
             }
             put(9)
             if expbase.ov_used[(e) as usize] != 0 {
-                let _sf: usize = navnum.size_text(ov_free[(e) as usize], (&sizetmp[0 as usize]) as u64, 24)
+                let _sf: usize = expnumber.size(ov_free[(e) as usize], (&sizetmp[0 as usize]) as u64, 24)
                 puts((&sizetmp[0 as usize]) as u64)
             } else {
                 put(45)
@@ -603,7 +613,7 @@ fn build_table() {
         }
         put(9)
         if art[(e) as usize] == 0 {
-            let _sn: usize = navnum.size_text(entry_sizes[(e) as usize],
+            let _sn: usize = expnumber.size(entry_sizes[(e) as usize],
                 (&sizetmp[0 as usize]) as u64, 24)
             puts((&sizetmp[0 as usize]) as u64)
         }
@@ -837,37 +847,28 @@ fn eltern(p: u64) {
 }
 
 // The narrowest name column that still shows a name and not a row of dots.
-const NAME_MIN_W: u64 = 120
+const NAME_MIN_W: u64 = 170        // with the inset of the row
+const DATE_W: u64 = 170
+const TYPE_W: u64 = 100
+const SIZE_W: u64 = 106            // with the inset of the row
+const DATE_SLIM_W: u64 = 146
+const TYPE_SLIM_W: u64 = 76
+const SIZE_SLIM_W: u64 = 100
 
 fn columns_set(tbreite: u64) {
     cm_follow()
-    var probe: [u8; 32] = [0 as u8; 32]
-    let pp: u64 = expmodell.time_text(1893456000,
-        (&probe[0 as usize]) as u64)
-    let wz: u64 = text_w(pp)
-    let pad: u64 = ds_tokens_prim.space_px(ds_tokens.SP_M) as u64
-    // r442: Name | Date modified | Type | Size. The date as wide as its longest form, the type as wide as
-    // the longest of five words, the size as wide as "999.9 KB" (right-aligned, 14 points before its edge)
-    var w_date: u64 = wz + 2 * pad
-    var w_type: u64 = 96
-    var w_size: u64 = 96
-    var w_name: u64 = 0
-    if tbreite > w_date + w_type + w_size {
-        w_name = tbreite - w_date - w_type - w_size
+    var w_date: u64 = DATE_W
+    var w_type: u64 = TYPE_W
+    var w_size: u64 = SIZE_W
+    // A narrow list (small window, details) gives up room in every column before it cuts the names.
+    if tbreite < NAME_MIN_W + w_date + w_type + w_size {
+        w_date = DATE_SLIM_W
+        w_type = TYPE_SLIM_W
+        w_size = SIZE_SLIM_W
     }
-    // A narrow list (details pane, small window) squeezes Type and Size only: a cut date says nothing.
-    if w_name < NAME_MIN_W && tbreite > NAME_MIN_W + w_date + 72 + 72 {
-        w_type = 72
-        w_size = 72
+    var w_name: u64 = NAME_MIN_W
+    if tbreite > NAME_MIN_W + w_date + w_type + w_size {
         w_name = tbreite - w_date - w_type - w_size
-    } else if w_name < NAME_MIN_W && tbreite > NAME_MIN_W + w_date + 64 + 64 {
-        w_type = 64
-        w_size = 64
-        w_name = tbreite - w_date - w_type - w_size
-    }
-    // Only when nothing fits: the list then runs over its right edge instead of squeezing the name away.
-    if w_name < NAME_MIN_W {
-        w_name = w_date
     }
     expbase.col_widths[(0) as usize] = w_name
     expbase.col_widths[(1) as usize] = w_date

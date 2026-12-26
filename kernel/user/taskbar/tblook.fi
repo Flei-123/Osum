@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The glass of the task bar islands: tint, rim and blur come from the stylesheet every glass window shares
+// (fuiscene/page, rules `.dock` and `.dock-gloss`), so the bar and the windows cannot drift apart. The user's
+// transparency choice still decides how opaque it is.
+
+import fui.sheet
+import fui.style
+import fuiapp.hostax
+import fuiapp.hostwin
+import fuiscene.page.pageglass
+import fuiscene.page.pagesheet
+import libc.numeric
+import lineout
+import uikit.uiscale
+import uitheme
+import uitheme.thquery
+
+export { Look, look, refresh, face, send }
+
+const TRANS_SUBTLE: u64 = 1
+const FULL: u64 = 255
+// A bar that is not "clear" keeps at least this veil (of 255), so it stays a surface at any slider position.
+const MIN_VEIL: u64 = 64
+const PERMILLE_PER_PERCENT: u64 = 10
+
+// Colours are 0xRRGGBB, opacities 0..255, the blur is in screen pixels.
+struct Look {
+    tint: u64,
+    tint_a: u64,
+    rim: u64,
+    rim_a: u64,
+    gloss: u64,
+    gloss_a: u64,
+    sigma: u64,
+    saturation: u64,
+}
+
+static mut now: [u64; 8] = [0 as u64; 8]
+static mut said_tint: u64 = 0xFFFFFFFF
+static mut sent: u64 = 0
+static mut sent_to: u64 = 0
+
+static mut s_glass: [u8; 22] = "taskbar: glass tint=\0\0"
+static mut s_alpha: [u8; 8] = " alpha=\0"
+
+fn look() -> Look {
+    return Look {
+        tint: now[0], tint_a: now[1], rim: now[2], rim_a: now[3],
+        gloss: now[4], gloss_a: now[5], sigma: now[6], saturation: now[7],
+    }
+}
+
+// What the bar paints its items on: the tint itself.
+fn face() -> u64 {
+    return now[0]
+}
+
+// The opaque bar of the theme: high contrast, and a program without memory for the sheet.
+fn plain() {
+    now[0] = uitheme.theme(uitheme.C_TASKBAR_BG) & 0xFFFFFF
+    now[1] = FULL
+    now[3] = 0
+    now[5] = 0
+    now[6] = 0
+}
+
+fn tint_of(d: &sheet.Decl) {
+    var copy: sheet.Decl = *d
+    let s: *mut style.Style = sheet.decl_style(&copy)
+    now[0] = (*s).bg as u64 & 0xFFFFFF
+    now[1] = FULL
+    if style.style_is_flat_tint(s) {
+        now[1] = (*s).g_a0 as u64
+    }
+    now[2] = (*s).border as u64 & 0xFFFFFF
+    now[3] = (*s).border_a as u64
+    now[6] = uiscale.sp((*s).bd_blur as u64)
+    now[7] = (*s).bd_sat as u64 / PERMILLE_PER_PERCENT
+}
+
+fn gloss_of(d: &sheet.Decl) {
+    var copy: sheet.Decl = *d
+    let s: *mut style.Style = sheet.decl_style(&copy)
+    now[4] = (*s).bg as u64 & 0xFFFFFF
+    now[5] = 0
+    if style.style_is_flat_tint(s) {
+        now[5] = (*s).g_a0 as u64
+    }
+}
+
+fn percent(v: u64) -> u64 {
+    return v * FULL / 100
+}
+
+fn user_choice() {
+    if thquery.tb_clear() {
+        now[1] = percent(thquery.tb_alpha_fx())
+        now[3] = 0
+        now[5] = 0
+        now[6] = 0
+        return
+    }
+    if !thquery.glass_shows() {
+        now[6] = 0
+        return
+    }
+    if uitheme.transparency() != TRANS_SUBTLE {
+        now[1] = numeric.umax(percent(thquery.tb_alpha_fx()), MIN_VEIL)
+    }
+}
+
+// The taskbar gates read the tint the bar really paints.
+fn say() {
+    let key: u64 = (now[0] << 8) | now[1]
+    if key == said_tint {
+        return
+    }
+    said_tint = key
+    let _t: u64 = lineout.add_text((&s_glass[0 as usize]) as u64)
+    lineout.add_unum(now[0])
+    let _a: u64 = lineout.add_text((&s_alpha[0 as usize]) as u64)
+    lineout.add_unum(now[1])
+    lineout.end_line()
+}
+
+// Called before a paint or layout pass of the bar window.
+fn refresh() {
+    let ready: bool = pagesheet.use("")
+    let _again: bool = pagesheet.follow()
+    if !ready || hostax.ax_high() != 0 {
+        plain()
+    } else {
+        let dock: sheet.Decl = pagesheet.look_of("dock")
+        tint_of(&dock)
+        let gloss: sheet.Decl = pagesheet.look_of("dock-gloss")
+        gloss_of(&gloss)
+        user_choice()
+    }
+    say()
+}
+
+// Tells the window server that the bar window is glass, and how much it blurs below it. The panes carry their radius.
+fn send(h: u64) {
+    let word: u64 = pageglass.word_of(0, now[6], now[7])
+    if h == 0 || (word == sent && h == sent_to) {
+        return
+    }
+    if hostwin.win_glass(h, word) {
+        sent = word
+        sent_to = h
+    }
+}

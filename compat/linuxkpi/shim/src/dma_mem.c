@@ -149,38 +149,9 @@ void dma_sync_single_for_device(struct device *dev, dma_addr_t addr, size_t size
 	dma_sync_single_for_cpu(dev, addr, size, dir);
 }
 
-static struct page *live_pages;
-
-static void page_unlink(struct page *page)
-{
-	struct page **link;
-
-	for (link = &live_pages; *link; link = &(*link)->next) {
-		if (*link != page)
-			continue;
-		*link = page->next;
-		return;
-	}
-}
-
-struct page *lkpi_virt_to_page(const void *addr)
-{
-	unsigned long target = (unsigned long)addr;
-	struct page *page;
-
-	for (page = live_pages; page; page = page->next) {
-		unsigned long base = (unsigned long)page->virtual;
-		unsigned long span = PAGE_SIZE << page->order;
-
-		if (target >= base && target < base + span)
-			return page + ((target - base) >> PAGE_SHIFT);
-	}
-	return NULL;
-}
-
 struct page *virt_to_page(const void *addr)
 {
-	return lkpi_virt_to_page(addr);
+	return pfn_to_page((unsigned long)addr >> PAGE_SHIFT);
 }
 
 phys_addr_t page_to_phys(const struct page *page)
@@ -193,41 +164,23 @@ unsigned long page_to_pfn(const struct page *page)
 	return (unsigned long)(page_to_phys(page) >> PAGE_SHIFT);
 }
 
-struct page *pfn_to_page(unsigned long pfn)
-{
-	return lkpi_virt_to_page((const void *)(pfn << PAGE_SHIFT));
-}
-
 struct page *nth_page(struct page *page, int n)
 {
-	return page ? page + n : NULL;
+	return page ? pfn_to_page(page_to_pfn(page) + n) : NULL;
 }
 
 struct page *alloc_pages(gfp_t gfp, unsigned int order)
 {
-	unsigned int count = 1U << order;
-	struct page *pages;
-	void *buf;
-	unsigned int i;
+	void *block = lkpi_alloc_aligned(PAGE_SIZE << order, PAGE_SIZE);
+	struct page *head;
 
 	(void)gfp;
-	pages = kzalloc(count * sizeof(*pages), GFP_KERNEL);
-	if (!pages)
+	if (!block)
 		return NULL;
-	buf = lkpi_alloc_aligned(PAGE_SIZE << order, PAGE_SIZE);
-	if (!buf) {
-		kfree(pages);
-		return NULL;
-	}
-	for (i = 0; i < count; i++) {
-		pages[i].virtual = (u8 *)buf + ((size_t)i << PAGE_SHIFT);
-		pages[i].head = pages;
-		pages[i].order = order;
-		pages[i].refcount.counter = 1;
-	}
-	pages->next = live_pages;
-	live_pages = pages;
-	return pages;
+	head = lkpi_pages_claim(block, order);
+	if (!head)
+		kfree(block);
+	return head;
 }
 
 struct page *alloc_pages_node(int nid, gfp_t gfp, unsigned int order)
@@ -258,9 +211,8 @@ void __free_pages(struct page *page, unsigned int order)
 	head = page->head ? page->head : page;
 	if (--head->refcount.counter > 0)
 		return;
-	page_unlink(head);
+	lkpi_pages_forget(head);
 	kfree(head->virtual);
-	kfree(head);
 }
 
 void *page_address(const struct page *page)

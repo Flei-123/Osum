@@ -1,4 +1,7 @@
-# First load of i915 on the HP (8086:5916, Kaby Lake)
+# First load of i915 (HP 8086:5916 Kaby Lake, Surface Laptop 4 8086:9a49 Tiger Lake)
+
+One package, `lkpi-i915`, serves both (`compat/linuxkpi/match-i915.txt`, firmware in `fw-i915.txt`). Sections 0 to 5
+are written for the HP; section "Surface Laptop 4" lists what differs there and must be read first for that machine.
 
 Roadmap r1974 / r1924 / r1925 (GPU-PLAN section 16, rungs M5 and M6). Run only after the device approval; nothing
 here publishes anything.
@@ -14,7 +17,8 @@ here publishes anything.
 | probe fails after taking the display over | package locked, restart after 5 s | yes (scanout moved away on standard VGA) |
 | next start | package `locked`, firmware picture, bridge helper signs in | yes |
 | `/bin/drvctl retry lkpi-i915` on a locked package | unlocks **and loads at once** (`kernel/bus/drvstore.fi` `retry_locked`): run it only while someone looks at the panel, like a load | - |
-| probe succeeds, picture wrong or black | **not detected**: `/bin/reboot` over the bridge; the package stays unloaded | - |
+| probe succeeds, no mode can be set (no panel found, AUX dead) | the load fails: package locked, restart after 5 s | host harness only (gate `lkpii915load`) |
+| mode set reports success, picture wrong or black | **not detected**: `/bin/reboot` over the bridge; the package stays unloaded | - |
 
 Not proven anywhere: the real i915 on real silicon, and a GPU hang that stalls the whole bus (the TCO watchdog is
 the last line then). A person should be at the HP and look at the panel: a bridge screenshot reads the compositor's
@@ -39,7 +43,7 @@ export OSUM_MODULE_SEED=$(python3 tools/module/signkey.py seed release)
 LINUXKPI_TARBALL=/root/lkpi-src/dl612/linux-6.12.101.tar.xz \
     /root/jarvis/bin/heavy bash compat/linuxkpi/i915pkg.sh <out>
 python3 tools/drvstore/mkpkg.py check <out>/lkpi-i915 --seed "$OSUM_MODULE_SEED"      # OK
-grep -E '^(bind|tier|match)=' <out>/lkpi-i915/driver.inf    # manual, compat, pci 8086:5916
+grep -E '^(bind|tier|match|fw)=' <out>/lkpi-i915/driver.inf # manual, compat, pci 8086:5916 + 9a49, both DMC pins
 unset OSUM_MODULE_SEED
 I915_OUT=<out> /root/jarvis/bin/heavy bash tools/drm/i915probe.sh        # gate green, keeps <out>/t_i915
 ```
@@ -60,7 +64,8 @@ Expected after the reboot: `/proc/intelgpu` says `intelgpu: off`, `/proc/gpu` `o
 
 ## 3. Allow compat drivers, copy, install (no load)
 
-Copy `driver.inf`, `driver.inf.sig`, `linuxkpi.omod`, `i915_drv.omod`, `kbl_dmc_ver1_04.bin` to `/tmp/lkpi-i915/` and
+Copy `driver.inf`, `driver.inf.sig`, `linuxkpi.omod`, `i915_drv.omod`, `kbl_dmc_ver1_04.bin` to `/tmp/lkpi-i915/` (the
+other machine's blob, `tgl_dmc_ver2_12.bin`, is not needed here) and
 `t_i915` to `/var/jarvis/t_i915` (each file is below the 4 MiB bridge limit); compare `/bin/shasum` with the server.
 
 ```
@@ -85,9 +90,11 @@ After the reboot: `/bin/drvctl list` unchanged, klog has no `drvstore: bind lkpi
 /bin/drvctl load lkpi-i915                                         # load lkpi-i915 ok bound=1
 ```
 
-Expected klog, in this order: `lkpi: display claim for i915 granted`, `lkpi: firmware 1 of 1 pinned files served`,
-`Found KABYLAKE/ULT (device ID 5916)`, `lkpi: modeset <w>x<h> ok`, `lkpi: kms backend registered`; then `/proc/gpu`
-`owner=i915` and the desktop on the panel.
+Expected klog, in this order: `lkpi: firmware 1 of 2 pinned files served` (the other machine's blob is not in
+`/lib/firmware`; `drvfw firmware request failed code: 6` beside it is that blob), `lkpi: display claim for i915 granted`,
+`Found KABYLAKE/ULT (device ID 5916)`, `lkpi: modeset <w>x<h> ok`, `lkpi: panel attached`; then `/proc/gpu`
+`owner=i915` and the desktop on the panel. `lkpi: no picture after the display takeover` means the load failed and the
+machine restarts.
 
 ## 5. Measure
 
@@ -124,3 +131,86 @@ python3 tools/qa/hw_walk/gpu_trial.py --device hp words remove intelgpuoff      
 
 `/bin/klog` (and `/var/log/klog*`), `/proc/gpu`, `/proc/intelgpu`, `/proc/cmdline`, `/proc/drivers`, `/bin/drvctl
 list`, after any restart `/bin/ls /var/crash` and the newest `*-hang.txt` in it, the `t_i915` output.
+
+## Surface Laptop 4 (8086:9a49, Tiger Lake GT2)
+
+UNTESTED ON SILICON. Everything below comes from the sources, the host harness (`hosttest/fake_intel.c`, machine `tgl`)
+and a read-only look at the device (build 9440, 26.12.2026).
+
+### What is different from the HP
+
+| topic | Surface |
+|---|---|
+| watchdog | **none**: `/proc/watchdog` says `state absent` (no SMBus function, so no TCO). Nothing outside the CPUs resets a stalled bus: the person at the machine holds the power button |
+| what still restarts it | bind deadline 90 s (profiling NMI), hard-lockup detector of another CPU (8 online), `crashrestart` (20 s after an exception), failed load after the takeover (5 s). All but the last three words of this row need the hang detector: see preconditions |
+| native driver | drives the panel with its copy and compositor engines by default, so it must be off (`intelgpuoff`): then it never touches DMC, RC6, PSR, cursor or engines and there is nothing to hand over. Without the word it holds the PCI function and `drvctl load` answers `nodev` |
+| firmware | `tgl_dmc_ver2_12.bin` (DMC 2.12, the version the pinned `intel_dmc.c` asks for). No GuC or HuC: `intel_uc.c` `uc_expand_default_options` sets `enable_guc=0` for Tiger Lake |
+| VBT | none: the OpRegion lies outside the GPU's BARs, so the kernel refuses to map it. i915 uses its defaults (port A = internal eDP) and reads the mode from the EDID |
+| driver feed and tiers | `tiers=native+compat` is already set and the Wi-Fi packages depend on it: **do not touch `/etc/drvstore.conf`** |
+
+### Preconditions (all must hold, else stop)
+
+| check | command on the Surface | expected |
+|---|---|---|
+| kernel | `/bin/cat /etc/osversion` | a build from a main that contains this package's sources (flow stacks and `modguard.unwindable`; build 9440 is too old) |
+| dev mode | `/bin/jarvisctl dev` | `Dev mode: ACTIVE` |
+| hang detector | right after a reboot (klog rotates): `/bin/sh -c "/bin/klog \| /bin/grep hang:"` | `hang: on, hard limit s and pmu version: 10 N` with N above 0 (in klog since the build after 9534). With N = 0 or no line **stop**: a bind that hangs would not restart |
+| boot words | `/bin/cat /proc/cmdline` | `crashrestart` present, no `nonmi`, no `nminoreset` |
+| no earlier crash loop | `/bin/cat /proc/safe` | `safe=0`, `fails=0` |
+| power and person | | on AC, lid open, someone at the machine who looks at the panel and can reach the power button; USB rescue stick at hand |
+
+### Steps
+
+Server: build as in section 1 (one package for both). Then:
+
+```bash
+python3 tools/qa/hw_walk/gpu_trial.py --device surface words add intelgpuoff
+python3 tools/qa/hw_walk/gpu_trial.py --device surface reboot
+```
+
+After the reboot `/proc/intelgpu` says `intelgpu: off`, `/proc/gpu` `owner=kernel`, the desktop is on the panel. Copy
+the package and `t_i915` as in section 3 (compare `/bin/shasum`), then on the Surface:
+
+```
+/bin/drvctl install /tmp/lkpi-i915                                 # installed lkpi-i915 (manual: ...)
+/bin/cp /tmp/lkpi-i915/tgl_dmc_ver2_12.bin /lib/firmware/tgl_dmc_ver2_12.bin
+/bin/chmod 755 /var/jarvis/t_i915
+/bin/reboot
+/bin/drvctl list                                                   # lkpi-i915 ... sig=ok manual tier=compat
+/bin/drvctl load lkpi-i915                                         # load lkpi-i915 ok bound=1
+```
+
+The module takes the blob from `/lib/firmware/`, not from the `i915/` directory the native driver uses.
+
+Expected klog, in this order: `lkpi: chipset host bridge 8086:9a14, isa bridge 8086:a082`, `lkpi: Intel graphics
+stolen memory: <n> MiB at 0x...`, `lkpi: firmware 1 of 2 pinned files served`, `lkpi: display claim for i915 granted`,
+`Found TIGERLAKE/... (device ID 9a49) display version 12.00`, `Failed to find VBIOS tables (VBT)`,
+`Finished loading DMC firmware i915/tgl_dmc_ver2_12.bin (v2.12)`, `lkpi: modeset 2496x1664 ok`,
+`lkpi: panel attached`; then `/proc/gpu` `owner=i915` and the desktop on the panel.
+
+Measure: `/var/jarvis/t_i915 0x9a49`, three times. Expected `m5 PASS` (`chipset_id 0x9a49`, `render=1`, `eus` above 0;
+note the engine and EU counts) and `m6 PASS`. Then move a window and type: a picture that stops updating while the
+bridge still answers is an abort.
+
+### Abort criteria
+
+| seen | do |
+|---|---|
+| `load lkpi-i915 failed` / `locked` | the Surface restarts itself if the display was claimed; keep the evidence, no `drvctl retry` |
+| bridge silent | wait 3 minutes (90 s deadline plus boot). Still silent after 5 minutes: **hold the power button** until it is off, then switch on. The package is manual, the next start does not load it |
+| panel black, garbled or frozen, bridge alive | `/bin/reboot` |
+| `deadlock:`, `lkpi: BUG`, `GPU HANG`, `store` or `resets` FAIL | stop, keep klog, `/bin/reboot` |
+| second failure of any kind | stop the trial, report |
+
+After a hard reset the boot may be a safe boot, which strips the `intelgpu*` words: the native driver is back then.
+
+### Way back (also after success)
+
+```
+/bin/reboot                                    # the manual package does not load again
+python3 tools/qa/hw_walk/gpu_trial.py --device surface words remove intelgpuoff  # server
+/bin/drvctl remove lkpi-i915                   # dev mode
+/bin/rm /lib/firmware/tgl_dmc_ver2_12.bin /var/jarvis/t_i915
+```
+
+Keep `/etc/drvstore.conf` and `/lib/firmware/i915/` as they are.

@@ -1045,7 +1045,21 @@ fn blend(state: u64, dst: u64, src: u64, a: u64) -> u64 {
     return (r << 16) | (g << 8) | b
 }
 
-fn scaled_row_a(state: u64, y: u64, x0: i64, x1: i64, src_row: u64, ox: i64, bw: i64, nw: i64, a: u64) {
+const ROW_PREMULTIPLIED: u64 = 256
+
+// Premultiplied `c` at the opacity `a` over `below`.
+fn over_faded(below: u64, c: u64, a: u64) -> u64 {
+    let rest: u64 = 255 - ((c >> 24) & 0xFF) * a / 255
+    let r: u64 = (((c >> 16) & 0xFF) * a + ((below >> 16) & 0xFF) * rest) / 255
+    let g: u64 = (((c >> 8) & 0xFF) * a + ((below >> 8) & 0xFF) * rest) / 255
+    let b: u64 = ((c & 0xFF) * a + (below & 0xFF) * rest) / 255
+    return (r << 16) | (g << 8) | b
+}
+
+// `a` 0..255 fades the row; with ROW_PREMULTIPLIED added its pixels carry their own alpha.
+fn scaled_row_a(state: u64, y: u64, x0: i64, x1: i64, src_row: u64, ox: i64, bw: i64, nw: i64, opacity: u64) {
+    let a: u64 = opacity & 0xFF
+    let premultiplied: bool = (opacity & ROW_PREMULTIPLIED) != 0
     if a == 0 || nw <= 0 || bw <= 0 {
         return
     }
@@ -1081,9 +1095,11 @@ fn scaled_row_a(state: u64, y: u64, x0: i64, x1: i64, src_row: u64, ox: i64, bw:
     let ia: u64 = 255 - a
     while n > 0 {
         if q >= 0 && q < bw {
-            let c: u64 = (__mmio_read32((src_row +% (q as u64) *% 4) as *mut u32) as u64) & 0x00FFFFFF
-            if a >= 255 {
-                __mmio_write32(out as *mut u32, c as u32)
+            let c: u64 = __mmio_read32((src_row +% (q as u64) *% 4) as *mut u32) as u64
+            if premultiplied {
+                __mmio_write32(out as *mut u32, over_faded(__mmio_read32(out as *mut u32) as u64, c, a) as u32)
+            } else if a >= 255 {
+                __mmio_write32(out as *mut u32, (c & 0x00FFFFFF) as u32)
             } else {
                 let alt: u64 = __mmio_read32(out as *mut u32) as u64
                 let rr: u64 = mix8((alt >> 16) & 0xFF, (c >> 16) & 0xFF, a, ia)

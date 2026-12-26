@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// The picture of the bar window: a glass window with per pixel alpha (premultiplied). The items are painted
+// opaque on the tint colour (tblook.face) into the retained buffer; here that colour becomes the translucent tint,
+// each island gets round corners, a hairline and a top light, and everything outside stays clear.
+
+import corner
+import fui.comp
+import std.rt
+import taskbar.tbisland
+import taskbar.tblook
+import uikit.uiscale
+
+export { compose }
+
+const FULL: u64 = 255
+const RGB: u64 = 0x00FFFFFF
+// Channel distance (summed) from the tint at which an item pixel is fully opaque: smoothed edges fade in below it.
+const INK_FULL: u64 = 96
+
+struct Island {
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    r: u64,
+}
+
+fn premul(rgb: u64, a: u64) -> u64 {
+    return (a << 24)
+        | (comp.mix8(0, (rgb >> 16) & 0xFF, a, FULL - a) << 16)
+        | (comp.mix8(0, (rgb >> 8) & 0xFF, a, FULL - a) << 8)
+        | comp.mix8(0, rgb & 0xFF, a, FULL - a)
+}
+
+// Every channel of premultiplied `p` scaled by cover/255.
+fn fade(p: u64, cover: u64) -> u64 {
+    let ia: u64 = FULL - cover
+    return (comp.mix8(0, p >> 24, cover, ia) << 24)
+        | (comp.mix8(0, (p >> 16) & 0xFF, cover, ia) << 16)
+        | (comp.mix8(0, (p >> 8) & 0xFF, cover, ia) << 8)
+        | comp.mix8(0, p & 0xFF, cover, ia)
+}
+
+// Premultiplied `top` over premultiplied `below`.
+fn over(below: u64, top: u64) -> u64 {
+    return top +% fade(below, FULL - (top >> 24))
+}
+
+fn distance(a: u64, b: u64) -> u64 {
+    var sum: u64 = 0
+    var shift: u64 = 0
+    while shift < 24 {
+        let x: u64 = (a >> shift) & 0xFF
+        let y: u64 = (b >> shift) & 0xFF
+        if x > y {
+            sum = sum + (x - y)
+        } else {
+            sum = sum + (y - x)
+        }
+        shift = shift + 8
+    }
+    return sum
+}
+
+// A painted pixel as glass: the tint colour is as translucent as the tint, items are the more opaque the more
+// they differ from it.
+fn glass(p: u64, l: &tblook.Look) -> u64 {
+    var d: u64 = distance(p, l.tint)
+    if d > INK_FULL {
+        d = INK_FULL
+    }
+    return premul(p, l.tint_a + (FULL - l.tint_a) * d / INK_FULL)
+}
+
+// Share of pixel (x, y) inside the rounded rect of the island's size, `inset` pixels smaller on every side.
+fn cover(x: u64, y: u64, s: &Island, inset: u64) -> u64 {
+    if x < inset || y < inset || x + inset >= s.w || y + inset >= s.h {
+        return 0
+    }
+    var r: u64 = 0
+    if s.r > inset {
+        r = s.r - inset
+    }
+    var ex: u64 = x - inset
+    if s.w - 1 - x - inset < ex {
+        ex = s.w - 1 - x - inset
+    }
+    var ey: u64 = y - inset
+    if s.h - 1 - y - inset < ey {
+        ey = s.h - 1 - y - inset
+    }
+    if ex >= r || ey >= r {
+        return FULL
+    }
+    return corner.corner_cov(r - 1 - ex, r - 1 - ey, r)
+}
+
+// Corners, hairline and top light of one island pixel.
+fn edge(p: u64, x: u64, y: u64, s: &Island, line: u64, l: &tblook.Look) -> u64 {
+    let outer: u64 = cover(x, y, s, 0)
+    if outer == 0 {
+        return 0
+    }
+    let inner: u64 = cover(x, y, s, line)
+    var out: u64 = p
+    if inner < FULL && l.rim_a != 0 {
+        out = over(out, premul(l.rim, l.rim_a * (FULL - inner) / FULL))
+    }
+    if y >= line && y < 2 * line && inner != 0 && l.gloss_a != 0 {
+        out = over(out, premul(l.gloss, l.gloss_a * inner / FULL))
+    }
+    if outer < FULL {
+        out = fade(out, outer)
+    }
+    return out
+}
+
+// The part of the window that is one island; `src` and `dst` hold `stride` pixels per row.
+fn island(dst: u64, src: u64, stride: u64, rows: u64, s: &Island, line: u64, l: &tblook.Look) {
+    var y: u64 = 0
+    while y < s.h && s.y + y < rows {
+        let at: u64 = ((s.y + y) * stride + s.x) * 4
+        let middle_row: bool = y >= 2 * line && y + line < s.h
+        var x: u64 = 0
+        while x < s.w && s.x + x < stride {
+            var p: u64 = glass((__mmio_read32((src + at + x * 4) as *mut u32) as u64) & RGB, l)
+            if !middle_row || x < s.r + line || x + s.r + line >= s.w {
+                p = edge(p, x, y, s, line, l)
+            }
+            __mmio_write32((dst + at + x * 4) as *mut u32, p as u32)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// A hidden bar has no islands: the sliver that brings it back is glass as a whole.
+fn sliver(dst: u64, src: u64, pixels: u64, l: &tblook.Look) {
+    var k: u64 = 0
+    while k < pixels {
+        let p: u64 = (__mmio_read32((src + k * 4) as *mut u32) as u64) & RGB
+        __mmio_write32((dst + k * 4) as *mut u32, glass(p, l) as u32)
+        k = k + 1
+    }
+}
+
+fn compose(dst: u64, src: u64, stride: u64, rows: u64) {
+    let l: tblook.Look = tblook.look()
+    var line: u64 = uiscale.sp(1)
+    if line == 0 {
+        line = 1
+    }
+    rt.mem_set(dst, 0 as u8, (stride * rows * 4) as usize)
+    var shown: u64 = 0
+    var k: u64 = 0
+    while k < tbisland.ISLANDS {
+        let s: Island = Island {
+            x: tbisland.island_x(k), y: tbisland.island_y(k), w: tbisland.island_w(k), h: tbisland.island_h(k),
+            r: tbisland.radius(),
+        }
+        if s.w != 0 {
+            island(dst, src, stride, rows, &s, line, &l)
+            shown = shown + 1
+        }
+        k = k + 1
+    }
+    if shown == 0 {
+        sliver(dst, src, stride * rows, &l)
+    }
+}

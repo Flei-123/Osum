@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh
 summary_begin MESAEGL
 WD=${MESA_PROBE_WD:-/root/fxhp}
-PKG=${MESA_PKG:-$WD/mesa-virgl-26.1.6}
+PKG=${MESA_PKG:-$WD/mesa-26.1.6}
 OUT=${1:?output directory}
 APK_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/weston-clients-14.0.2-r5.apk
 APK_SHA256=9b8ee28e3217c281244691c9496e86cc3eb1a4bbcd94c3109b8cc0fad0a5ccc1

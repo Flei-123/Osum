@@ -20,7 +20,8 @@ WT=$(realpath -m "$WT")
 keep() { echo "KEEP   $WT: $1"; exit 1; }
 
 [[ $WT == "$ROOT"/* ]] || keep "not under $ROOT"
-git -C "$REPO" worktree list --porcelain | grep -qxF "worktree $WT" || keep "not a registered worktree"
+# No grep -q: it closes the pipe at the first hit, and pipefail then reports git's SIGPIPE as "not registered".
+git -C "$REPO" worktree list --porcelain | grep -xF "worktree $WT" > /dev/null || keep "not a registered worktree"
 
 # A paused worker auto-resumes into the same path, so only finished workers release it.
 if [[ -f $STAFF_JSON ]]; then

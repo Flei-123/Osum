@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh
 summary_begin FXGPU
 WD=${MESA_PROBE_WD:-/root/fxhp}
-PKG=${MESA_PKG:-$WD/mesa-virgl-26.1.6}
+PKG=${MESA_PKG:-$WD/mesa-26.1.6}
 OUT=${1:?output directory}
 T=$(mktemp -d)
 XPID=""
@@ -43,6 +43,7 @@ grep -aq 'vgpu: control ring used without' "$S" && bad "a control ring sender sk
 grep -aq 'vgpu: resize failed' "$S" && bad "the virtio-gpu driver switched itself off during a resize"
 lm=$(sed -n 's/^FXLM //p' "$S" | head -n1)
 [ "$lm" = "$EXPECT_LM" ] && ok "Firefox layer manager is '$lm'" || bad "Firefox layer manager is '$lm', expected '$EXPECT_LM'"
+grep -aq '^FXHARDWARE no' "$S" && ok "a host without GPU is reported as no hardware" || bad "FXHARDWARE does not say no: $(sed -n 's/^FXHARDWARE //p' "$S" | head -n1)"
 commits=$(grep -ac 'wayd-trace dmpx' "$S")
 if [ -z "${FXGPU_SOFTWARE:-}" ]; then
     grep -aq '^FXFEATURES .*"hwCompositing":{"status":"force_enabled"}.*"webrender":{"status":"force_enabled"}' "$S" && ok "hardware compositing and WebRender are enabled" || bad "feature report lacks hardware WebRender"

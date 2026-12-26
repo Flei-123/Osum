@@ -4,8 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 main=$1
 dir=${main%.fi}
-mods=$(for f in "$dir"/*.fi; do basename "$f" .fi; done | paste -sd'|')
-cat "$main" "$dir"/*.fi | LC_ALL=C sed -E "s/(^|[^A-Za-z0-9_.])($mods)\.([A-Za-z_])/\1\3/g" | python3 -c '
+# the folders below belong to the program too (explorer/page, settings/ui)
+mapfile -t files < <(find "$dir" -name '*.fi' -printf '%d %p\n' | LC_ALL=C sort -k1,1n -k2 | cut -d' ' -f2-)
+mods=$(for f in "${files[@]}"; do basename "$f" .fi; done | paste -sd'|')
+cat "$main" "${files[@]}" | LC_ALL=C sed -E "s/(^|[^A-Za-z0-9_.])($mods)\.([A-Za-z_])/\1\3/g" | python3 -c '
 import re, sys
 text = sys.stdin.buffer.read().decode("latin-1")
 text = re.sub(r"^fn (\w+)\([^\n]*\)(?: -> [^\n{]+)? \{\n    (?:return )?\1\([^\n]*\)\n\}\n\n?", "", text, flags=re.M)

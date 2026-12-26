@@ -2,6 +2,11 @@
 #include <osum/osum_if.h>
 #include "fake_gc.h"
 #include "fake_ports.h"
+#include "fake_intel.h"
+#include "fake_fwstore.h"
+#include "fake_files.h"
+#include "format_report.h"
+#include "gem_paths.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -13,6 +18,7 @@ int shim_module_init(u64 state);
 void shim_module_exit(u64 state);
 int driver_module_init(u64 state);
 void driver_module_exit(u64 state);
+int shim_kms_client_attach(void);
 void *ioremap(u64 phys, unsigned long size);
 void *ioremap_wc(u64 phys, unsigned long size);
 void *ioremap_cache(u64 phys, unsigned long size);
@@ -22,12 +28,14 @@ pgprot_t pgprot_writecombine(pgprot_t prot);
 pgprot_t pgprot_noncached(pgprot_t prot);
 
 #define PAGE 4096ULL
+#define INTEL_VGA_CLASS 0x0300
+#define INTEL_GPU_BDF 0x10
+#define SYS_MMAP 9L
+#define PROT_READ_WRITE 3L
+#define MAP_PRIVATE_ANONYMOUS_NORESERVE 0x4022L
 #define VRAM_BYTES (16ULL << 20)
 #define GUARD_BYTES (64ULL << 10)
 #define REG_BYTES 4096ULL
-/* A Kaby Lake GPU's config space: 8 MiB GGTT, 32 MiB stolen memory at the base BSM names (bit 0 is its lock). */
-#define KBL_GMCH_CTRL 0x01c0ULL
-#define KBL_BSM 0x7c000001ULL
 #define STATE_BYTES (OSUM_CTX_OFFSET + 256)
 #define POOL_FRAMES 8192ULL
 #define MAX_RUNS 64
@@ -103,9 +111,14 @@ static u64 command_reg;
 static u64 platform_present = 1;
 /* "nogmch": a GPU whose GMCH control and BSM read zero, so it has neither a GGTT nor stolen memory (counter-proof). */
 static u64 gmch_present = 1;
+static const struct fake_intel_machine *machine;
+/* A large aperture is reserved only when the machine has one; the driver maps it whole. */
+static u8 *aperture;
 static u64 ioremap_denied;
 static u64 ioremap_attr_calls[3];
 static u64 frames_denied;
+/* "gem": the kernel routes /dev/dri to the driver and a client uses its buffers. */
+static int gem_wanted;
 
 static long sys_write(int fd, const void *buf, u64 count)
 {
@@ -227,16 +240,12 @@ u64 k_pcicfg_read(u64 offset)
 	if (offset >= 256 || (offset & 3))
 		return 0xFFFFFFFFULL;
 	if (offset == 0)
-		return cur->vendor | ((u64)cur->device << 16);
+		return machine->gpu_id ? machine->gpu_id : cur->vendor | ((u64)cur->device << 16);
 	if (offset == 4)
 		return command_reg;
 	if (offset == 8)
-		return 0x03800000ULL | cur->revision;
-	if (offset == 0x50)
-		return gmch_present ? KBL_GMCH_CTRL : 0;
-	if (offset == 0x5c)
-		return gmch_present ? KBL_BSM : 0;
-	return 0;
+		return 0x03800000ULL | (machine->gpu_id ? machine->gpu_revision : cur->revision);
+	return fake_intel_gpu_cfg(machine, offset, gmch_present != 0);
 }
 
 void k_pcicfg_write(u64 offset, u64 value)
@@ -245,28 +254,26 @@ void k_pcicfg_write(u64 offset, u64 value)
 		command_reg = (command_reg & ~CMD_MASK) | (value & CMD_MASK);
 }
 
-/* Kaby Lake host bridge 00.0 with MCHBAR enabled, Sunrise Point LP ISA bridge 1f.0. */
 u64 k_platcfg_read(u64 devfn, u64 offset)
 {
 	if (!platform_present || offset >= 256 || (offset & 3))
 		return 0xFFFFFFFFULL;
-	if (devfn == 0x00) {
-		if (offset == 0x00)
-			return 0x59048086ULL;
-		if (offset == 0x08)
-			return 0x06000002ULL;
-		if (offset == 0x48)
-			return 0xfed10001ULL;
-		return 0;
-	}
-	if (devfn == 0xf8) {
-		if (offset == 0x00)
-			return 0x9d4e8086ULL;
-		if (offset == 0x08)
-			return 0x06010021ULL;
-		return 0;
-	}
-	return 0xFFFFFFFFULL;
+	return fake_intel_platcfg(machine, devfn, offset);
+}
+
+static u64 bar0_address(void)
+{
+	return machine->bar0_phys ? machine->bar0_phys : (u64)vram_area;
+}
+
+static u64 bar2_address(void)
+{
+	return machine->bar2_phys ? machine->bar2_phys : (u64)reg_area;
+}
+
+static u64 bar2_bytes(void)
+{
+	return machine->bar2_size ? machine->bar2_size : REG_BYTES;
 }
 
 u64 k_pcibar(u64 index, u64 *info)
@@ -277,12 +284,12 @@ u64 k_pcibar(u64 index, u64 *info)
 	info[1] = 0;
 	info[2] = 0;
 	if (index == 0) {
-		info[0] = (u64)vram_area;
+		info[0] = bar0_address();
 		info[1] = cur->bar0_reported;
 		info[2] = OSUM_BAR_PREFETCH;
 	} else if (index == 2) {
-		info[0] = (u64)reg_area;
-		info[1] = REG_BYTES;
+		info[0] = bar2_address();
+		info[1] = bar2_bytes();
 	}
 	return HW_OK;
 }
@@ -294,16 +301,6 @@ u64 k_clock_ns(void)
 
 	now += 1000000ULL;
 	return now;
-}
-
-/* This machine has no firmware store. */
-u64 k_fwreq(const char *name, const u8 *hash, u64 dst, u64 cap)
-{
-	(void)name;
-	(void)hash;
-	(void)dst;
-	(void)cap;
-	return 0;
 }
 
 u64 k_mmio_fake(void)
@@ -324,17 +321,26 @@ u64 k_mmio_wr(u64 offset, u64 value)
 	return 0;
 }
 
+/* The "page table": a physical range inside a BAR becomes the harness buffer behind that BAR. */
+static u64 translate(u64 phys, u64 size, u64 bar, u64 bytes, const u8 *backing)
+{
+	if (!backing || phys < bar || phys + size > bar + bytes)
+		return 0;
+	return (u64)backing + (phys - bar);
+}
+
 u64 k_ioremap(u64 phys, u64 size)
 {
-	u64 vram_end = (u64)vram_area + cur->bar0_reported;
-	u64 reg_end = (u64)reg_area + REG_BYTES;
+	u64 virt = 0;
 
-	if (size && phys + size >= phys &&
-	    ((phys >= (u64)vram_area && phys + size <= vram_end) ||
-	     (phys >= (u64)reg_area && phys + size <= reg_end)))
-		return phys;
-	ioremap_denied++;
-	return 0;
+	if (size && phys + size >= phys) {
+		virt = translate(phys, size, bar0_address(), cur->bar0_reported, vram_area);
+		if (!virt)
+			virt = translate(phys, size, bar2_address(), bar2_bytes(), machine->bar2_size ? aperture : reg_area);
+	}
+	if (!virt)
+		ioremap_denied++;
+	return virt;
 }
 
 u64 k_ioremap_attr(u64 phys, u64 size, u64 attr)
@@ -401,6 +407,21 @@ void k_frames_free(u64 addr, u64 count)
 	frames_denied++;
 }
 
+/* No page tables here: the drivers of this harness map contiguous buffers only. */
+u64 k_vmap(const u64 *frames, u64 count, u64 attr)
+{
+	(void)frames;
+	(void)count;
+	(void)attr;
+	return 0;
+}
+
+u64 k_vunmap(u64 addr)
+{
+	(void)addr;
+	return 1;
+}
+
 static void ctx_set(u64 offset, u64 value)
 {
 	*(volatile u64 *)(state_area + OSUM_CTX_OFFSET + offset) = value;
@@ -417,64 +438,29 @@ static u32 expected_pixel(u32 x, u32 y, u32 w, u32 h)
 
 #define KMS_W 1024
 #define KMS_H 768
-#define KMS_SMALL_W 640
-#define KMS_SMALL_H 480
+/* What the module handed over as the panel. */
+static struct {
+	u64 base;
+	u64 width;
+	u64 height;
+	u64 pitch;
+	int attached;
+} panel;
 
-static struct osum_kms_ops kms_ops;
-static int kms_registered;
-static u32 kms_source[KMS_W * KMS_H] __attribute__((aligned(4096)));
-static u64 kms_source_pitch;
-static u64 kms_source_bytes;
-
-u64 k_kms_register(const struct osum_kms_ops *ops)
+u64 k_panel_attach(u64 base, u64 width, u64 height, u64 pitch)
 {
-	kms_ops = *ops;
-	kms_registered = 1;
+	panel.base = base;
+	panel.width = width;
+	panel.height = height;
+	panel.pitch = pitch;
+	panel.attached = 1;
 	return 1;
 }
 
-void k_kms_unregister(u64 tag)
+u64 k_panel_detach(void)
 {
-	if (kms_registered && tag == kms_ops.tag)
-		kms_registered = 0;
-}
-
-u64 k_shm_frame(u64 state, u64 shm, u64 index)
-{
-	(void)state;
-	(void)shm;
-	if (index * PAGE >= kms_source_bytes)
-		return 0;
-	return (u64)kms_source + index * PAGE;
-}
-
-/* The kernel's /dev/dri routing is exercised in QEMU (gate drmfiles); on the host no system call is ever being served. */
-u64 k_drm_files_register(const struct osum_drm_files *ops)
-{
-	(void)ops;
-	return 0;
-}
-
-void k_drm_files_unregister(u64 tag)
-{
-	(void)tag;
-}
-
-u64 k_drm_uaccess(u64 to, u64 from, u64 n, u64 to_user)
-{
-	(void)to;
-	(void)from;
-	(void)n;
-	(void)to_user;
-	return 2;
-}
-
-u64 k_drm_fd(u64 op, u64 a, u64 b)
-{
-	(void)op;
-	(void)a;
-	(void)b;
-	return 0;
+	panel.attached = 0;
+	return 1;
 }
 
 /* No native display driver on the host: every claim succeeds. */
@@ -493,9 +479,11 @@ u64 k_display_release(void)
 	return 0;
 }
 
-static u64 kms_call1(u64 fn, u64 a)
+/* The fake panel of the Intel machines never answers, which rightly fails their load. With "gem" the picture is taken as shown,
+ * so that the driver stays loaded and a client can use it. */
+int lkpi_kms_client_attach(void)
 {
-	return ((u64 (*)(u64))fn)(a);
+	return gem_wanted ? 0 : shim_kms_client_attach();
 }
 
 static u32 kms_pattern(u32 x, u32 y, u32 salt)
@@ -503,16 +491,17 @@ static u32 kms_pattern(u32 x, u32 y, u32 salt)
 	return (x * 7 + y * 13 + salt) & 0x00FFFFFF;
 }
 
-static void kms_fill(u32 w, u32 h, u32 salt)
+/* Paints as the kernel does: rows at the pitch the module named, nothing else. */
+static void panel_paint(u32 salt)
 {
 	u32 x;
 	u32 y;
 
-	kms_source_pitch = (u64)w * 4;
-	kms_source_bytes = kms_source_pitch * h;
-	for (y = 0; y < h; y++) {
-		for (x = 0; x < w; x++)
-			kms_source[y * w + x] = kms_pattern(x, y, salt);
+	for (y = 0; y < panel.height; y++) {
+		volatile u32 *row = (volatile u32 *)(panel.base + y * panel.pitch);
+
+		for (x = 0; x < panel.width; x++)
+			row[x] = kms_pattern(x, y, salt);
 	}
 }
 
@@ -535,39 +524,20 @@ static s64 kms_mismatches(u32 w, u32 h, u32 salt)
 	return bad;
 }
 
-static void kms_report(u64 state)
+static void kms_report(void)
 {
-	u64 ready = 0;
-	u64 width = 0;
-	u64 height = 0;
-	u64 full = 0;
-	u64 small = 0;
-	s64 fullbad = -1;
-	s64 smallbad = -1;
-	u64 (*scan)(u64, u64, u64, u64, u64);
+	s64 paintbad = -1;
 
-	if (kms_registered) {
-		scan = (u64 (*)(u64, u64, u64, u64, u64))kms_ops.scanout;
-		ready = kms_call1(kms_ops.ready, state);
-		width = kms_call1(kms_ops.width, state);
-		height = kms_call1(kms_ops.height, state);
-		kms_fill(KMS_W, KMS_H, 5);
-		full = scan(state, 1, KMS_W, KMS_H, kms_source_pitch);
-		fullbad = kms_mismatches(KMS_W, KMS_H, 5);
-		kms_fill(KMS_SMALL_W, KMS_SMALL_H, 9);
-		small = scan(state, 1, KMS_SMALL_W, KMS_SMALL_H, kms_source_pitch);
-		smallbad = kms_mismatches(KMS_SMALL_W, KMS_SMALL_H, 9);
+	if (panel.attached) {
+		panel_paint(5);
+		paintbad = kms_mismatches(KMS_W, KMS_H, 5);
 	}
-	out("harness: kms ");
+	out("harness: panel ");
 	out(cur->name);
-	kv("registered", kms_registered);
-	kv("ready", (s64)ready);
-	kv("w", (s64)width);
-	kv("h", (s64)height);
-	kv("full", (s64)full);
-	kv("fullbad", fullbad);
-	kv("small", (s64)small);
-	kv("smallbad", smallbad);
+	kv("attached", panel.attached);
+	kv("w", (s64)panel.width);
+	kv("h", (s64)panel.height);
+	kv("paintbad", paintbad);
 	out("\n");
 }
 
@@ -630,6 +600,13 @@ static void setup(void)
 	ctx_set(OSUM_CTX_BDF, 0x18);
 	ctx_set(OSUM_CTX_IRQ, 11);
 	ctx_set(OSUM_CTX_PCI_INDEX, 0);
+	if (machine->gpu_id) {
+		ctx_set(OSUM_CTX_VENDOR, machine->gpu_id & 0xffff);
+		ctx_set(OSUM_CTX_DEVICE, machine->gpu_id >> 16);
+		ctx_set(OSUM_CTX_SUBSYSTEM, machine->gpu_subsystem);
+		ctx_set(OSUM_CTX_CLASS, INTEL_VGA_CLASS);
+		ctx_set(OSUM_CTX_BDF, INTEL_GPU_BDF);
+	}
 }
 
 static void run_variant(const struct variant *v)
@@ -645,6 +622,7 @@ static void run_variant(const struct variant *v)
 	out("harness: variant ");
 	out(v->name);
 	out("\n");
+	format_report(out);
 	shim_rc = shim_module_init(state);
 	drv_rc = driver_module_init(state);
 	pix = pixel_mismatches();
@@ -669,12 +647,16 @@ static void run_variant(const struct variant *v)
 	kv("modeset", log_has("lkpi: modeset 1024x768 ok"));
 	kv("denied", (s64)ioremap_denied);
 	out("\n");
-	kms_report(state);
+	kms_report();
 	memtype_report(v->name);
-	driver_module_exit(state);
-	out("harness: kms-exit ");
+	if (gem_wanted)
+		gem_paths_report(out);
+	/* As the kernel does: a module whose init failed is dropped without its exit. */
+	if (!drv_rc)
+		driver_module_exit(state);
+	out("harness: panel-exit ");
 	out(v->name);
-	kv("registered", kms_registered);
+	kv("attached", panel.attached);
 	kv("gcbackend", fake_gc_backend_registered());
 	kv("gcbuffers", (s64)fake_gc_live_buffers());
 	out("\n");
@@ -708,6 +690,49 @@ static void reset_state(void)
 	log_len = 0;
 }
 
+static u8 *reserve(u64 bytes)
+{
+	register long flags __asm__("r10") = MAP_PRIVATE_ANONYMOUS_NORESERVE;
+	register long fd __asm__("r8") = -1;
+	register long off __asm__("r9") = 0;
+	long ret;
+
+	__asm__ volatile("syscall" : "=a"(ret) : "0"(SYS_MMAP), "D"(0L), "S"(bytes), "d"(PROT_READ_WRITE),
+			 "r"(flags), "r"(fd), "r"(off) : "rcx", "r11", "memory");
+	return ret < 0 ? 0 : (u8 *)ret;
+}
+
+/* Options after the variant: nochipset, nogmch, gem, a machine name of fake_intel.c, fw=<directory>. */
+static void apply_options(u64 argc, char **argv)
+{
+	u64 i;
+
+	platform_present = 1;
+	gmch_present = 1;
+	machine = fake_intel_select("testid");
+	fake_fwstore_dir(0);
+	for (i = 2; i < argc; i++) {
+		if (str_eq(argv[i], "nochipset")) {
+			platform_present = 0;
+		} else if (str_eq(argv[i], "nogmch")) {
+			gmch_present = 0;
+		} else if (str_eq(argv[i], "gem")) {
+			gem_wanted = 1;
+			fake_files_enable(1);
+		} else if (argv[i][0] == 'f' && argv[i][1] == 'w' && argv[i][2] == '=') {
+			fake_fwstore_dir(argv[i] + 3);
+		} else {
+			machine = fake_intel_select(argv[i]);
+			if (!machine) {
+				out("harness: unknown option\n");
+				sys_exit(2);
+			}
+		}
+	}
+	if (machine->bar2_size)
+		aperture = reserve(machine->bar2_size);
+}
+
 void harness_main(u64 *sp)
 {
 	u64 argc = sp[0];
@@ -722,8 +747,7 @@ void harness_main(u64 *sp)
 		if (str_eq(argv[1], variants[i].name)) {
 			reset_state();
 			fake_ports_install();
-			platform_present = !(argc > 2 && str_eq(argv[2], "nochipset"));
-			gmch_present = !(argc > 2 && str_eq(argv[2], "nogmch"));
+			apply_options(argc, argv);
 			run_variant(&variants[i]);
 			sys_exit(0);
 		}

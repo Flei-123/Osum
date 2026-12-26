@@ -155,7 +155,7 @@ num "seam lines in the kernel (no comments/blank) -- as little kernel as possibl
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
     && ok "the directory tree for the file manager is built ($(head -1 "$TMPD/baum.log"))" \
     || bad "tools/k15/tree.py failed"
-ARGS=(build "$TMPD/disk.img" 20480 --inodes=512 /lib/
+ARGS=(build "$TMPD/disk.img" 32768 --inodes=512 /lib/
       "/lib/mono.ttf=$MONO" "/lib/sans.ttf=$SANS"
       "/lib/bold.ttf=assets/osum-sans-bold.ttf" /bin/)
 for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/${p}0.elf"); done
@@ -524,62 +524,43 @@ aus=$(python3 tools/k15/layout.py "$TMPD/files.txt" explorer "$FBW" "$FBH" 8 4,3
 if [ $? -eq 0 ]; then ok "the layout of the file manager: $aus"
 else bad "the layout of the file manager is wrong"; echo "$aus" | sed 's/^/        /' | head -6; fi
 TX=$(feld "$TMPD/files.txt" "explorer: rows" x)
-TB=$(feld "$TMPD/files.txt" "explorer: rows" base)
 TZH=$(feld "$TMPD/files.txt" "explorer: rows" zh)
-TKOPF=$(feld "$TMPD/files.txt" "explorer: rows" head)
-TFG=$(frgb "$TMPD/files.txt" "explorer: rows" fg)
-TBG=$(frgb "$TMPD/files.txt" "explorer: rows" bg)
-TSEL=$(frgb "$TMPD/files.txt" "explorer: rows" sel)
-TSFG=$(frgb "$TMPD/files.txt" "explorer: rows" selfg)
-TDIM=$(frgb "$TMPD/files.txt" "explorer: rows" dim)
-THBG=$(frgb "$TMPD/files.txt" "explorer: rows" headbg)
-ETOL=1
+TTOP=$(feld "$TMPD/files.txt" "explorer: rows" top)
+TEND=$(( $(rect "$TMPD/files.txt" explorer 26 x) + $(rect "$TMPD/files.txt" explorer 26 w) ))
+TKOPF=42 # the header row of the page: 38 high, 4 to the first row
 SP=($(grep -a '^explorer: columns' "$TMPD/files.txt" | tail -1 | sed 's/^explorer: columns //'))
 if [ "${#SP[@]}" -lt 4 ]; then
     bad "explorer does not name its columns (explorer: columns is missing) -- the column assertions below cannot measure"
     SP=(0 0 0 0)
 fi
-schau "the header row: the first column is called 'Name'" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TKOPF)) \
-    $TDIM $THBG "Name" $ETOL
-SZR=$((${SP[3]} + 72))
-schau "the second column is called 'Date modified'" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + ${SP[1]})) $((FCY + TKOPF)) \
-    $TDIM $THBG "Date modified" $ETOL
-schau "the third 'Type'" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + ${SP[2]})) $((FCY + TKOPF)) \
-    $TDIM $THBG "Type" $ETOL
-schau "and the fourth 'Size', right-aligned" \
-    tright "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + SZR)) $((FCY + TKOPF)) \
-    $TDIM $THBG "Size" $ETOL
+# rowbox <row> <x> <width>: the words of a table row stand on glass, so they are read, not compared octet by octet
+rowbox() { echo "$((FCX + $2)) $((FCY + TTOP + $1 * TZH + 4)) $3 $((TZH - 8))"; }
+W1=$((${SP[1]} - TX - 8)); W2=$((${SP[2]} - ${SP[1]} - 8)); W3=$((${SP[3]} - ${SP[2]} - 8)); W4=$((TEND - ${SP[3]}))
+HEADY=$((TTOP - TKOPF))
+# the first heading stands over the icons, not over the names
+TLEFT=$(rect "$TMPD/files.txt" explorer 26 x)
+scn "header, column 1 is called 'Name'" ocr "$TMPD/files.ppm" $((FCX + TLEFT + 6)) $((FCY + HEADY)) 50 34 "Name"
+column=1
+for word in "Date modified" "Type" "Size"; do
+    scn "header, column $((column + 1)) is called '$word'" \
+        ocr "$TMPD/files.ppm" $((FCX + ${SP[column]})) $((FCY + HEADY)) $((column == 1 ? W2 : 90)) 34 "$word"
+    column=$((column + 1))
+done
 zeile=0
 while IFS=$'\t' read -r name gr kind; do
-    y=$((FCY + TB + zeile * TZH))
-    if [ "$zeile" = 0 ]; then vg="$TSFG"; hg="$TSEL"; else vg="$TFG"; hg="$TBG"; fi
-    schau "row $zeile of the table: '$name'" \
-        tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + TX)) "$y" $vg $hg "$name" $ETOL
-    if [ "$kind" != "d" ] && [ "$zeile" != 0 ]; then
-        schau "and its size in column 4, right-aligned: $(python3 tools/k15/sizetext.py "$gr")" \
-            tright "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + SZR)) "$y" \
-            $TDIM $hg "$(python3 tools/k15/sizetext.py "$gr")" $ETOL
+    scn "row $zeile of the table: '$name'" ocr "$TMPD/files.ppm" $(rowbox "$zeile" "$TX" "$W1") "$name"
+    if [ "$kind" != "d" ]; then
+        size=$(python3 tools/k15/sizetext.py "$gr")
+        scn "and its size in column 4: $size" ocr "$TMPD/files.ppm" $(rowbox "$zeile" "${SP[3]}" "$W4") "$size"
     fi
     zeile=$((zeile + 1))
 done < "$TMPD/baum/soll.txt"
-schau "the kind of a directory" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + ${SP[2]})) $((FCY + TB)) \
-    $TSFG $TSEL "Folder" $ETOL
-schau "and that of a text file" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + ${SP[2]})) $((FCY + TB + 2 * TZH)) \
-    $TDIM $TBG "Text" $ETOL
-schau_nicht "and a DIFFERENT kind fails" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + ${SP[2]})) $((FCY + TB + 2 * TZH)) \
-    $TDIM $TBG "Program" $ETOL
-schau "the Date modified column shows two dashes -- OFS has no timestamp" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + ${SP[1]})) $((FCY + TB + 2 * TZH)) \
-    $TDIM $TBG "--" $ETOL
+scn "the kind of a directory" ocr "$TMPD/files.ppm" $(rowbox 0 "${SP[2]}" "$W3") "Folder"
+scn "and that of a text file" ocr "$TMPD/files.ppm" $(rowbox 2 "${SP[2]}" "$W3") "Text"
+scn_not "and a DIFFERENT kind fails" ocr "$TMPD/files.ppm" $(rowbox 2 "${SP[2]}" "$W3") "Program"
 
 echo "== 9b. enter, sort, create =="
-DX=$((FCX + TX + 60)); DY=$((FCY + TB - 8))
+DX=$((FCX + TX + 60)); DY=$((FCY + TTOP + TZH / 2))
 M="$TMPD/fdbl.mon"; : > "$M"
 zeiger "$M" "$DX" "$DY"
 cat >> "$M" <<EOF
@@ -594,13 +575,9 @@ foto fdbl "gfx wm wigfiles wmhold wiglong $GRUND" "$M"
 has "$TMPD/fdbl.txt" "explorer: cd /data/bilder" "the double click enters the directory"
 n2=$(grep -a '^explorer: cd' "$TMPD/fdbl.txt" | tail -1 | grep -oE 'n=[0-9]+' | sed 's/.*=//')
 num "and it holds two files" "$n2" eq 2
-schau "the first of them is in the picture" \
-    tchain "$TMPD/fdbl.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TB)) \
-    $TSFG $TSEL "blau.ppm" $ETOL
-schau_nicht "and the old content is NO longer there" \
-    tchain "$TMPD/fdbl.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TB)) \
-    $TSFG $TSEL "bilder" $ETOL
-SX=$((FCX + ${SP[3]} + 20)); SY=$((FCY + TKOPF - 6))
+scn "the first of them is in the picture" ocr "$TMPD/fdbl.ppm" $(rowbox 0 "$TX" "$W1") "blau.ppm"
+scn_not "and the old content is NO longer there" ocr "$TMPD/fdbl.ppm" $(rowbox 0 "$TX" "$W1") "bilder"
+SX=$((FCX + ${SP[3]} + 40)); SY=$((FCY + HEADY + 17))
 M="$TMPD/fsort.mon"; : > "$M"
 zeiger "$M" "$SX" "$SY"
 cat >> "$M" <<EOF
@@ -613,17 +590,14 @@ foto fsort "gfx wm wigfiles wmhold wiglong $GRUND" "$M"
 has "$TMPD/fsort.txt" "explorer: op" "a click on the header row re-sorts"
 sb=$(grep -a '^explorer: op' "$TMPD/fsort.txt" | tail -1 | grep -oE 'w=[0-9]+' | sed 's/.*=//')
 num "by key 1 (size, column 4)" "$sb" eq 1
-schau "sorted by size the empty file comes first among the files" \
-    tchain "$TMPD/fsort.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TB + 2 * TZH)) \
-    $TFG $TBG "delta.txt" $ETOL
-schau_nicht "sorted by name something else stood there" \
-    tchain "$TMPD/files.ppm" "$SANS_INK" 15 $((FCX + TX)) $((FCY + TB + 2 * TZH)) \
-    $TFG $TBG "delta.txt" $ETOL
-PXC=$((TX + 100)); PYC=$((TB + 2 * TZH - 6))
-# the item menu has 15 rows and 5 separators (9 px each, none before row 0); "New folder" (row 8) sits below 3 of them
-POPH=$((15 * 28 + 5 * 9 + 8))
+scn "sorted by size the empty file comes first among the files" ocr "$TMPD/fsort.ppm" $(rowbox 2 "$TX" "$W1") "delta.txt"
+scn_not "sorted by name something else stood there" ocr "$TMPD/files.ppm" $(rowbox 2 "$TX" "$W1") "delta.txt"
+PXC=$((TX + 100)); PYC=$((TTOP + 2 * TZH + TZH / 2))
+# the item menu has 15 rows and 5 separators, none before row 0; "New folder" (row 8) sits below 3 of them
+MROW=36; MSEP=9
+POPH=$((15 * MROW + 5 * MSEP + 8))
 if [ $((PYC + POPH)) -gt "$FBH" ]; then POPY=$((FBH - POPH)); else POPY=$PYC; fi
-DYREL=$((POPY + 4 + 8 * 28 + 3 * 9 + 14 - PYC))
+DYREL=$((POPY + 4 + 8 * MROW + 3 * MSEP + MROW / 2 - PYC))
 M="$TMPD/fneu.mon"; : > "$M"
 zeiger "$M" "$((FCX + PXC))" "$((FCY + PYC))"
 cat >> "$M" <<EOF
@@ -639,13 +613,7 @@ sendkey n
 sendkey e
 sendkey u
 warte 0.5
-EOF
-OKCX=$(( (FBW - 320) / 2 + 16 + 68 ))
-OKCY=$(( (FBH - 200) / 2 + 200 - 52 + 18 ))
-zeiger "$M" $((FCX + OKCX)) $((FCY + OKCY))
-cat >> "$M" <<EOF
-mouse_button 1
-mouse_button 0
+sendkey ret
 warte 1.2
 EOF
 foto fneu "gfx wm wigfiles wmhold wiglong $GRUND" "$M"

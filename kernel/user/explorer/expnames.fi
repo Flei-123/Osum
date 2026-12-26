@@ -9,10 +9,15 @@ import msg
 import knownfolders
 import product
 
-export { of_path, of_child, label, leaf }
+export { NO_KIND, kind_of, of_path, of_child, label, leaf }
 
 const SLASH: u8 = 47
 const PATH_BYTES: u64 = 256
+const NO_KIND: u64 = 0xFFFFFFFF
+const SPACE: u8 = 32
+const FIRST_STICK: u8 = 48
+const STICK_PATH: u64 = 11 // length of `stick_path`, one digit follows
+const STICK_BYTES: u64 = 40
 
 static mut k_home: [u8; 20] = "explorer.place.home\0"
 static mut k_desktop: [u8; 23] = "explorer.place.desktop\0"
@@ -22,6 +27,9 @@ static mut k_pictures: [u8; 20] = "explorer.place.pics\0"
 static mut k_music: [u8; 21] = "explorer.place.music\0"
 static mut k_videos: [u8; 22] = "explorer.place.videos\0"
 
+static mut k_stick: [u8; 21] = "explorer.place.stick\0"
+static mut stick_path: [u8; 12] = "/medien/usb\0"
+static mut numbered: [u8; 40] = [0 as u8; 40]
 static mut joined: [u8; 256] = [0 as u8; 256]
 
 // The localized label of a pinned folder kind (knownfolders.DESKTOP .. VIDEOS).
@@ -54,6 +62,33 @@ fn leaf(path: u64) -> u64 {
     return path + at
 }
 
+// Which known folder a path is, NO_KIND for any other.
+fn kind_of(path: u64) -> u64 {
+    var kind: u64 = knownfolders.DESKTOP
+    while kind <= knownfolders.VIDEOS {
+        if ulib.streq(path, knownfolders.path(kind)) {
+            return kind
+        }
+        kind = kind + 1
+    }
+    return NO_KIND
+}
+
+// The kernel hangs sticks at /medien/usb0, usb1, ...: the first is "USB drive", the next ones carry their number.
+fn stick_name(digit: u8) -> u64 {
+    let word: u64 = msg.get((&k_stick[0 as usize]) as u64)
+    if digit == FIRST_STICK {
+        return word
+    }
+    let out: u64 = (&numbered[0 as usize]) as u64
+    let _w: u64 = ulib.strncpy(out, word, STICK_BYTES - 3)
+    let n: u64 = text.length(out)
+    __mmio_write8((out + n) as *mut u8, SPACE)
+    __mmio_write8((out + n + 1) as *mut u8, digit + 1 as u8)
+    __mmio_write8((out + n + 2) as *mut u8, 0 as u8)
+    return out
+}
+
 // The drive for "/", the localized name for the home and its pinned folders, else the last part.
 fn of_path(path: u64) -> u64 {
     if (*(path as *mut u8)) == SLASH && (*((path + 1) as *mut u8)) == 0 as u8 {
@@ -63,12 +98,12 @@ fn of_path(path: u64) -> u64 {
         }
         return path
     }
-    var kind: u64 = knownfolders.DESKTOP
-    while kind <= knownfolders.VIDEOS {
-        if ulib.streq(path, knownfolders.path(kind)) {
-            return label(kind)
-        }
-        kind = kind + 1
+    if text.length(path) == STICK_PATH + 1 && text.equal_n(path, (&stick_path[0 as usize]) as u64, STICK_PATH) {
+        return stick_name(*((path + STICK_PATH) as *mut u8))
+    }
+    let kind: u64 = kind_of(path)
+    if kind != NO_KIND {
+        return label(kind)
     }
     if ulib.streq(path, knownfolders.base()) {
         return msg.get((&k_home[0 as usize]) as u64)

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/gpuenv.fi -- the ONE place that decides whether a Linux app renders on the GPU or in software.
+// lxrun and xfxrun ask here; no launcher, app or device names a driver. Mesa's loader picks iris/anv itself from the
+// render node; software stays unless the node belongs to a driver whose buffers the desktop can show.
+// Gate: tools/mesa/gpuselect.sh.
+profile kernel
+
+import ulib
+import drmnode
+import lxneeds
+import xfxio
+
+export { hardware, append_env, append_prefs }
+
+// Kernel DRM drivers with a hardware userspace in the Mesa we ship, with the ioctl that creates a probe buffer.
+// virtio_gpu (virgl) is not listed: on our test hosts it ends in a software renderer anyway.
+static mut s_i915: [u8; 5] = "i915\0"
+const I915_GEM_CREATE: u64 = 0xC010645B
+
+static mut s_software_env: [u8; 24] = "LIBGL_ALWAYS_SOFTWARE=1\0"
+static mut s_mesa: [u8; 5] = "mesa\0"
+// Firefox's own default is software WebRender (assets/xfx/user.js); a later line of user.js wins.
+static mut s_hardware_prefs: [u8; 131] = "user_pref(\"gfx.webrender.software\", false);\nuser_pref(\"gfx.webrender.all\", true);\nuser_pref(\"widget.dmabuf.force-enabled\", true);\n\0"
+
+fn hardware() -> bool {
+    let fd: u64 = drmnode.open_render()
+    if fd == 0 {
+        return false
+    }
+    let yes: bool = drmnode.driver_is(fd, (&s_i915[0 as usize]) as u64) && drmnode.can_present(fd, I915_GEM_CREATE)
+    drmnode.close_node(fd)
+    return yes
+}
+
+// Environment of an lx app: the software switch of Mesa unless the GPU is usable.
+fn append_env(env: u64, at: u64) -> u64 {
+    if hardware() {
+        return at
+    }
+    return xfxio.env_put(env, at, (&s_software_env[0 as usize]) as u64)
+}
+
+// Firefox profile: hardware WebRender only when the GPU is usable and its Mesa (package `mesa`) is installed.
+fn append_prefs(buf: u64) {
+    if lxneeds.marker_exists((&s_mesa[0 as usize]) as u64) && hardware() {
+        ulib.strcat(buf, (&s_hardware_prefs[0 as usize]) as u64)
+    }
+}

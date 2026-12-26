@@ -153,6 +153,11 @@ void lkpi_pci_display_hooks(const struct lkpi_display_hooks *hooks)
 	display_hooks = hooks;
 }
 
+bool lkpi_pci_display_claimed(void)
+{
+	return display_claimed;
+}
+
 static void release_display(void)
 {
 	if (display_claimed)

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A list on a page: a table slot (selection, keyboard, scrolling, drag and drop of fsdraw/fsctpix) whose rows are elements.
+//
+//     let list: usize = pagerows.table(split, "table", key, 4, blob)     // or `lines`: no head row in the blob
+//     ... the head, as children of `list` ...
+//     pagerows.rows(list, key, build_row)                                // build_row(strip, row) returns the row's node
+//
+// Only the rows that can be seen are built. `on` (selected) and `hot` (under the pointer) are classes set before every picture,
+// so a hover costs no rebuild; scrolling rebuilds only when another row comes in.
+profile app
+
+import fui.elnode
+import fui.navkit
+import fui.painter
+import fui.render
+import fui.rowscroll
+import fui.scene
+import fui.theme
+import fui.widget
+import fuiapp
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsctpix
+import fuiscene.fsdraw
+import fuiscene.page.pageel
+import fuiscene.page.pagelist
+
+export { table, lines, rows, moved, prepare, settle, overlay }
+
+const OPAQUE: u32 = 0xFF000000 as u32
+const THUMB: u32 = 0x99000000 as u32
+const RGB: u32 = 0x00FFFFFF as u32
+const RING_RADIUS: u64 = 10
+const MILLI: f64 = 1000.0
+
+type RowFn = fn(usize, u64) -> usize
+
+static mut makers: [u64; 8] = [0 as u64; 8]
+
+fn maker(k: u64) -> *mut fn(usize, u64) -> usize {
+    return ((&makers[0 as usize]) as u64 + k * 8) as *mut fn(usize, u64) -> usize
+}
+
+fn node(parent: usize, names: str, key: u64) -> usize {
+    let i: usize = scene.scene_add(fscore.sc(), parent, scene.N_WIDGET)
+    if i == scene.SCENE_NONE {
+        return fsbase.NONE
+    }
+    scene.node_set_widget_kind(fscore.sc(), i, widget.KIND_LIST)
+    scene.node_set_id(fscore.sc(), i, key as u32)
+    return elnode.classes(fscore.sc(), elnode.block(fscore.sc(), i), names)
+}
+
+// The first line of `blob` names the columns, the other lines are the rows.
+fn table(parent: usize, names: str, key: u64, cols: u64, blob: u64) -> usize {
+    let i: usize = node(parent, names, key)
+    if i != fsbase.NONE {
+        fsdraw.bind_blob(i, key, cols, blob)
+    }
+    return i
+}
+
+fn lines(parent: usize, names: str, key: u64, cols: u64, blob: u64) -> usize {
+    let i: usize = node(parent, names, key)
+    if i != fsbase.NONE {
+        fsdraw.bind_lines(i, key, cols, blob)
+    }
+    return i
+}
+
+fn rows(list: usize, key: u64, make: fn(usize, u64) -> usize) {
+    let k: u64 = fsdraw.ct_slot(key)
+    if list == fsbase.NONE || k == fsbase.NO_SLOT {
+        return
+    }
+    let body: usize = pageel.box(list, "rows")
+    let strip: usize = pageel.box(body, "strip")
+    var row: u64 = fsctpix.first_row(k)
+    pagelist.begin(k, body, strip, row)
+    *maker(k) = make
+    let end: u64 = row + room(k)
+    while row < end && row < fsbase.S.s_ct_rows[k as usize] {
+        pagelist.add(k, make(strip, row))
+        row = row + 1
+    }
+}
+
+// Rows that fill the whole window: enough for every height the list can get in it.
+fn room(k: u64) -> u64 {
+    let pitch: u64 = fsbase.S.s_ct_rh[k as usize]
+    if pitch == 0 {
+        return 1
+    }
+    let n: u64 = fuiapp.height() / pitch + 2
+    if n > pagelist.ROWS_MAX {
+        return pagelist.ROWS_MAX
+    }
+    return n
+}
+
+// Other rows than the built ones are to be seen: the scene has to be built again.
+fn moved() -> bool {
+    var k: u64 = 0
+    while k < fsbase.S.s_ct_n {
+        if pagelist.on(k) && fsctpix.first_row(k) != pagelist.first(k) {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn selected(k: u64, row: u64) -> bool {
+    if fsbase.S.s_ct_multi[k as usize] && fscore.ctb_count(k) > 0 {
+        return fscore.ctb(k, row)
+    }
+    return row == fsbase.S.s_ct_sel[k as usize]
+}
+
+// Before a picture: the rows move to the scroll position, and the marked ones get their class.
+fn prepare() {
+    var k: u64 = 0
+    while k < fsbase.S.s_ct_n {
+        if pagelist.on(k) {
+            let up: i64 = rowscroll.rs_row_y(fsctpix.vp(k), fsbase.S.s_ct_rh[k as usize], pagelist.first(k))
+            scene.node_set_margin(fscore.sc(), pagelist.strip(k), 0, points(up), 0, 0)
+            mark(k)
+        }
+        k = k + 1
+    }
+}
+
+fn points(px: i64) -> i64 {
+    return ((px as f64) * MILLI / (fscore.scale_milli() as f64)) as i64
+}
+
+fn mark(k: u64) {
+    var i: u64 = 0
+    while i < pagelist.count(k) {
+        let row: u64 = pagelist.first(k) + i
+        pageel.set_class(pagelist.node(k, i), "on", selected(k, row))
+        pageel.set_class(pagelist.node(k, i), "hot", fsbase.S.s_ct_hk == k + 1 && fsbase.S.s_ct_hr == row + 1)
+        i = i + 1
+    }
+}
+
+// After the layout: the stylesheet decides how high a row is, scrolling and paging go by it. true = it changed.
+fn settle() -> bool {
+    var changed: bool = false
+    var k: u64 = 0
+    while k < fsbase.S.s_ct_n {
+        if pagelist.on(k) {
+            let pitch: u64 = measured(k)
+            if pitch != 0 && pitch != fsbase.S.s_ct_rh[k as usize] {
+                fsbase.S.s_ct_rh[k as usize] = pitch
+                changed = true
+            }
+        }
+        k = k + 1
+    }
+    return changed
+}
+
+// Distance of two plain rows, rounded up: with a rounded down one the end of a long list could not be reached.
+fn measured(k: u64) -> u64 {
+    var i: u64 = 0
+    while i + 1 < pagelist.count(k) {
+        let row: u64 = pagelist.first(k) + i
+        if !fscore.row_head(k, row) && !fscore.row_head(k, row + 1) {
+            let d: f64 = scene.node_y(fscore.sc(), pagelist.node(k, i + 1)) - scene.node_y(fscore.sc(), pagelist.node(k, i))
+            var pitch: u64 = d as u64
+            if pitch as f64 < d - 0.01 {
+                pitch = pitch + 1
+            }
+            return pitch
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// On top of the rows: the scroll mark, and the ring around the row a drag would drop into.
+fn overlay() {
+    var k: u64 = 0
+    while k < fsbase.S.s_ct_n {
+        if pagelist.on(k) {
+            thumb(k)
+            drop_ring(k)
+        }
+        k = k + 1
+    }
+}
+
+fn thumb(k: u64) {
+    let vis: u64 = fsdraw.ct_visible(k)
+    let hot: bool = fsbase.S.s_ct_hk == k + 1 || fsbase.S.s_ct_sbk == k
+    let list: usize = fsbase.S.s_ct_node[k as usize]
+    let ink: u32 = (*theme.theme_colors(fuiapp.theme())).text_muted
+    navkit.paint_thumb(render.ctx_painter(fuiapp.ctx()), fscore.node_x(list) as f64, pagelist.body_top(k) as f64,
+        fscore.node_w(list) as f64, (vis * fsbase.S.s_ct_rh[k as usize]) as f64, fsbase.S.s_ct_rows[k as usize], vis,
+        fsbase.S.s_ct_top[k as usize], fscore.spf(1.0), (ink & RGB) | THUMB, hot)
+}
+
+fn drop_ring(k: u64) {
+    let row: u64 = fsbase.S.s_hov_row
+    if fsbase.S.s_hov_k != k || row < pagelist.first(k) || row >= pagelist.first(k) + pagelist.count(k) {
+        return
+    }
+    let n: usize = pagelist.node(k, row - pagelist.first(k))
+    if fscore.node_off(n) {
+        return
+    }
+    painter.round_ring(render.ctx_painter(fuiapp.ctx()), fscore.node_x(n) as f64, fscore.node_y(n) as f64, fscore.node_w(n) as f64,
+        fscore.node_h(n) as f64, fscore.spf(RING_RADIUS as f64), fscore.spf(2.0),
+        (*theme.theme_colors(fuiapp.theme())).accent | OPAQUE)
+}

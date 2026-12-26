@@ -69,7 +69,7 @@ klickauf mailrectgo
 $body
 SCR
     local EXTRA="/apps/ /apps/mail.osp/ /apps/mail.osp/INFO=pakete/mail/INFO@0644 /apps/mail.osp/start@/bin/mail"
-    DESIGNBUILD="$BUILD" EH_APPEND=rtcutc EH_APP_PROGS=mail EH_MKFS_EXTRA="/etc/mail.test=$O/mail.test@0644 /etc/mail-ca.pem=$O/ca.pem@0644 $EXTRA" \
+    DESIGNBUILD="$BUILD" EH_APP_PROGS=mail EH_MKFS_EXTRA="/etc/mail.test=$O/mail.test@0644 /etc/mail-ca.pem=$O/ca.pem@0644 $EXTRA" \
         timeout 1500 bash tools/design/eh6.sh "$O/out" "res=$RES" accel=kvm netz=ja moreprogs=mail tafel=nein "drehbuch=$O/script.txt" > "$O/eh6.log" 2>&1
     stop_stub
     grep -a 'FEHLGESCHLAGEN\|NICHT DA\|Traceback' "$O/eh6.log" | head -5

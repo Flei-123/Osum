@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What a window tells the accessibility service: one record per control and per text, and a press from there.
+// The names of the app (ax_label: what it says, ax_action: what it does) belong to the key of a control.
+profile app
+
+import plat.fuiwirt
+import fui.scene
+import fui.widget
+import fuiapp
+import fuiapp.hostax
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsctl
+import fuiscene.fsdraw
+import fuiscene.fsfocus
+import libc.text
+
+export { ax_label, ax_action, nodes, press, window_of }
+
+const NODES_PER_WINDOW: u64 = 2048  // the id is 16 bit wide, AXP_BASE and 11 windows of nodes fit
+const LABEL_MAX: u64 = 16
+
+static mut t_password: [u8; 9] = "Password\0"
+static mut label_key: [u64; 16] = [0 as u64; 16]
+static mut label_ptr: [u64; 16] = [0 as u64; 16]
+static mut label_n: u64 = 0
+
+fn ax_label(key: u64, words: u64) {
+    var k: u64 = 0
+    while k < label_n {
+        if label_key[k as usize] == key {
+            label_ptr[k as usize] = words
+            return
+        }
+        k = k + 1
+    }
+    if label_n < LABEL_MAX {
+        label_key[label_n as usize] = key
+        label_ptr[label_n as usize] = words
+        label_n = label_n + 1
+    }
+}
+
+fn label_of(key: u64) -> u64 {
+    var k: u64 = 0
+    while k < label_n {
+        if label_key[k as usize] == key {
+            return label_ptr[k as usize]
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+fn ax_action(key: u64, name: u64) {
+    var k: u64 = 0
+    while k < fsbase.S.s_act_n {
+        if fsbase.S.s_act_key[k as usize] == key {
+            fsbase.S.s_act_ptr[k as usize] = name
+            return
+        }
+        k = k + 1
+    }
+    if fsbase.S.s_act_n < fsbase.ACT_MAX {
+        fsbase.S.s_act_key[fsbase.S.s_act_n as usize] = key
+        fsbase.S.s_act_ptr[fsbase.S.s_act_n as usize] = name
+        fsbase.S.s_act_n = fsbase.S.s_act_n + 1
+    }
+}
+
+fn action_of(key: u64) -> u64 {
+    var k: u64 = 0
+    while k < fsbase.S.s_act_n {
+        if fsbase.S.s_act_key[k as usize] == key {
+            return fsbase.S.s_act_ptr[k as usize]
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+fn copy(dst: u64, src: u64, n: u64, max: u64) {
+    var k: u64 = 0
+    while k + 1 < max && k < n {
+        let c: u8 = __mmio_read8((src + k) as *mut u8)
+        if c == 0 as u8 || c == 10 as u8 || c == 9 as u8 {
+            break
+        }
+        __mmio_write8((dst + k) as *mut u8, c)
+        k = k + 1
+    }
+    __mmio_write8((dst + k) as *mut u8, 0 as u8)
+}
+
+// The words inside a control that is built of elements (fuiscene/page): its first text.
+fn words_inside(i: usize) -> usize {
+    var kid: usize = (*scene.nd(fscore.sc(), i)).first
+    while kid != fsbase.NONE {
+        if scene.node_kind(fscore.sc(), kid) == scene.N_TEXT {
+            return kid
+        }
+        let found: usize = words_inside(kid)
+        if found != fsbase.NONE {
+            return found
+        }
+        kid = (*scene.nd(fscore.sc(), kid)).next
+    }
+    return fsbase.NONE
+}
+
+// Such words are the name of the control and no label of their own.
+fn is_inside_control(i: usize) -> bool {
+    var up: usize = (*scene.nd(fscore.sc(), i)).parent
+    while up != fsbase.NONE {
+        let role: u64 = fsfocus.ax_role_of(up)
+        if role == hostax.AXR_BUTTON || role == hostax.AXR_TAB || role == hostax.AXR_CHOICE {
+            return true
+        }
+        up = (*scene.nd(fscore.sc(), up)).parent
+    }
+    return false
+}
+
+fn control_name(at: u64, i: usize, key: u64) {
+    let label: u64 = label_of(key)
+    if label != 0 {
+        copy(at, label, text.length(label), hostax.AXN_NAMEMAX)
+        return
+    }
+    var from: usize = i
+    if widget.w_text_len(scene.node_widget(fscore.sc(), i)) == 0 {
+        from = words_inside(i)
+    }
+    if from != fsbase.NONE {
+        let e: *mut widget.Widget = scene.node_widget(fscore.sc(), from)
+        copy(at, widget.w_text(e), widget.w_text_len(e) as u64, hostax.AXN_NAMEMAX)
+    } else if key != 0 && action_of(key) != 0 {
+        copy(at, action_of(key), hostax.AXN_NAMEMAX, hostax.AXN_NAMEMAX)
+    }
+}
+
+fn entry_name(at: u64, i: usize) {
+    let slot: u64 = fscore.slot_of_node(i)
+    if slot != fsbase.NO_SLOT {
+        copy(at, fscore.ebuf(slot), fsbase.ENTRY_CAP, hostax.AXN_NAMEMAX)
+    } else if i == fsbase.S.s_mnode {
+        copy(at, fscore.mbuf(), fsbase.MEMO_CAP, hostax.AXN_NAMEMAX)
+    }
+}
+
+fn write_name(at: u64, i: usize, role: u64, key: u64) {
+    if role == hostax.AXR_PASSWORD {
+        var name: u64 = action_of(key)
+        if name == 0 {
+            name = (&t_password[0 as usize]) as u64
+        }
+        copy(at, name, hostax.AXN_NAMEMAX, hostax.AXN_NAMEMAX)
+    } else if role == hostax.AXR_ENTRY {
+        entry_name(at, i)
+    } else if role == hostax.AXR_TABLE || role == hostax.AXR_LIST {
+        // A table says the app's own description (selected row, group fold state).
+        let label: u64 = label_of(key)
+        if label != 0 {
+            copy(at, label, text.length(label), hostax.AXN_NAMEMAX)
+        }
+    } else {
+        control_name(at, i, key)
+    }
+}
+
+fn value_of(i: usize, role: u64, key: u64) -> u64 {
+    if role == hostax.AXR_CHECK && fsctl.value_of(key) != 0 {
+        return 1
+    }
+    if role == hostax.AXR_SLIDER {
+        return fsctl.value_of(key) as u64
+    }
+    if role == hostax.AXR_TAB && widget.w_is_selected(scene.node_widget(fscore.sc(), i)) {
+        return 1
+    }
+    if role == hostax.AXR_TABLE || role == hostax.AXR_LIST {
+        let c: u64 = fsdraw.ct_slot_of_node(i)
+        if c != fsbase.NO_SLOT && fsbase.S.s_ct_sel[c as usize] < fsbase.S.s_ct_rows[c as usize] {
+            return fsbase.S.s_ct_sel[c as usize]
+        }
+    }
+    return 0
+}
+
+fn state_of(i: usize, role: u64, value: u64) -> u64 {
+    var st: u64 = hostax.AXS_ENABLED
+    if role != hostax.AXR_LABEL && widget.w_is_disabled(scene.node_widget(fscore.sc(), i)) {
+        st = 0
+    } else if role != hostax.AXR_LABEL && role != hostax.AXR_SEPARATOR {
+        st = st | hostax.AXS_FOCUSABLE
+    }
+    let focus: usize = fuiwirt.host_focus(fscore.wirt())
+    if focus != fuiwirt.KEINER && focus == i {
+        st = st | hostax.AXS_FOCUSED
+    }
+    if role == hostax.AXR_CHECK && value != 0 {
+        st = st | hostax.AXS_CHECKED
+    }
+    if role == hostax.AXR_TAB && value != 0 {
+        st = st | hostax.AXS_SELECTED
+    }
+    if role == hostax.AXR_PASSWORD {
+        st = st | hostax.AXS_PROTECTED
+    }
+    return st
+}
+
+fn record(p: u64, i: usize, role: u64, window: u64) {
+    var z: u64 = 0
+    while z < hostax.AXN_BYTES {
+        __mmio_write64((p + z) as *mut u64, 0)
+        z = z + 8
+    }
+    let key: u64 = scene.node_id(fscore.sc(), i) as u64
+    let value: u64 = value_of(i, role, key)
+    let win: u64 = fuiapp.win()
+    write_name(p + hostax.AXN_NAME, i, role, key)
+    let act: u64 = action_of(key)
+    if act != 0 && key != 0 && role != hostax.AXR_PASSWORD {
+        copy(p + hostax.AXN_ACT, act, 64, hostax.AXN_ACTMAX)
+    }
+    __mmio_write64(p as *mut u64, role | (state_of(i, role, value) << 8) | (win << 16) | (win << 24)
+        | ((hostax.AXP_BASE + window * NODES_PER_WINDOW + i as u64) << 48))
+    __mmio_write64((p + 8) as *mut u64, (fscore.node_x(i) & 0xFFFF)
+        | ((fscore.node_y(i) & 0xFFFF) << 16) | ((fscore.node_w(i) & 0xFFFF) << 32)
+        | ((fscore.node_h(i) & 0xFFFF) << 48))
+    __mmio_write64((p + 16) as *mut u64, value)
+}
+
+// The records of the selected window, `window` is its number.
+fn nodes(buf: u64, room: u64, window: u64) -> u64 {
+    var n: u64 = 0
+    var i: usize = 0
+    while i < scene.scene_count(fscore.sc()) && n < room && (i as u64) < NODES_PER_WINDOW {
+        let role: u64 = fsfocus.ax_role_of(i)
+        if role != 0 && !(role == hostax.AXR_LABEL && is_inside_control(i)) {
+            record(buf + n * hostax.AXN_BYTES, i, role, window)
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn window_of(id: u64) -> u64 {
+    return (id - hostax.AXP_BASE) / NODES_PER_WINDOW
+}
+
+// The window of the node is selected.
+fn press(id: u64) {
+    let i: usize = ((id - hostax.AXP_BASE) % NODES_PER_WINDOW) as usize
+    if i >= scene.scene_count(fscore.sc()) {
+        return
+    }
+    let role: u64 = fsfocus.ax_role_of(i)
+    let key: u64 = scene.node_id(fscore.sc(), i) as u64
+    if key == 0 {
+        return
+    }
+    if role == hostax.AXR_CHECK {
+        fsctl.set_value(key, 1 - fsctl.value_of(key))
+        fsbase.S.s_axkey = key
+    } else if role == hostax.AXR_BUTTON || role == hostax.AXR_TAB || role == hostax.AXR_CHOICE
+        || role == hostax.AXR_LIST || role == hostax.AXR_TABLE {
+        fsbase.S.s_axkey = key
+    }
+    fscore.touch()
+}

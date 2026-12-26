@@ -147,3 +147,21 @@ void __wake_up(struct wait_queue_head *wq_head, unsigned int mode, int nr, void 
 {
 	(void)wq_head; (void)mode; (void)nr; (void)key;
 }
+
+/* No test reads a name built with a format: the format itself is the text. */
+int snprintf(char *buf, size_t size, const char *fmt, ...)
+{
+	size_t len = strlen(fmt);
+	size_t i;
+
+	for (i = 0; size && i < len && i < size - 1; i++)
+		buf[i] = fmt[i];
+	if (size)
+		buf[i] = 0;
+	return (int)len;
+}
+
+/* The tests own the clock; a busy wait has nothing to move forward here. */
+void lkpi_time_poll(void)
+{
+}

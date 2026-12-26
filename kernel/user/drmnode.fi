@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/drmnode.fi -- the DRM render node as user programs see it: who drives it, and whether a buffer
+// allocated on it can be shown by another process. Used by gpuenv (launchers) and wayd (wd_gem).
+profile kernel
+
+import ulib
+import libc.errno
+import libc.kcall
+
+export { open_render, close_node, driver_is, can_present }
+
+const NODE_FLAGS: u64 = 0x80002
+const IOCTL_VERSION: u64 = 0xC0406400
+const IOCTL_PRIME_HANDLE_TO_FD: u64 = 0xC00C642D
+const IOCTL_GEM_CLOSE: u64 = 0x40086409
+const DRM_CLOEXEC_RDWR: u64 = 0x80002
+const PROBE_BYTES: u64 = 4096
+const PROT_READ: u64 = 1
+const MAP_SHARED: u64 = 1
+const NAME_CAP: u64 = 32
+const MAP_FAILED_FLOOR: u64 = 0xFFFFFFFFFFFF0000
+const LOW32: u64 = 0xFFFFFFFF
+
+static mut node_path: [u8; 20] = "/dev/dri/renderD128\0"
+static mut ioc: [u64; 8] = [0 as u64; 8]
+static mut name_buf: [u8; 32] = [0 as u8; 32]
+
+fn clear() {
+    var i: u64 = 0
+    while i < 8 {
+        ioc[i as usize] = 0
+        i = i + 1
+    }
+}
+
+fn ioctl(fd: u64, request: u64) -> bool {
+    return !errno.is_error(ulib.sys(kcall.SYS_IOCTL, fd, request, (&ioc[0 as usize]) as u64))
+}
+
+// 0 = this machine has no render node.
+fn open_render() -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&node_path[0 as usize]) as u64, NODE_FLAGS, 0)
+    if errno.is_error(fd) {
+        return 0
+    }
+    return fd
+}
+
+fn close_node(fd: u64) {
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+}
+
+// Compares the kernel driver name of DRM_IOCTL_VERSION (struct drm_version: name_len at 16, name at 24).
+fn driver_is(fd: u64, wanted: u64) -> bool {
+    clear()
+    ioc[2 as usize] = NAME_CAP - 1
+    ioc[3 as usize] = (&name_buf[0 as usize]) as u64
+    if !ioctl(fd, IOCTL_VERSION) {
+        return false
+    }
+    var len: u64 = ioc[2 as usize]
+    if len > NAME_CAP - 1 {
+        len = NAME_CAP - 1
+    }
+    name_buf[len as usize] = 0 as u8
+    return ulib.streq((&name_buf[0 as usize]) as u64, wanted)
+}
+
+fn mappable(fd: u64) -> bool {
+    let at: u64 = kcall.map_fd(PROBE_BYTES, PROT_READ, MAP_SHARED, fd, 0)
+    if errno.is_error(at) || at > MAP_FAILED_FLOOR {
+        return false
+    }
+    ulib.sys(kcall.SYS_MUNMAP, at, PROBE_BYTES, 0)
+    return true
+}
+
+fn export_and_map(fd: u64, handle: u64) -> bool {
+    clear()
+    ioc[0 as usize] = handle | (DRM_CLOEXEC_RDWR << 32)
+    if !ioctl(fd, IOCTL_PRIME_HANDLE_TO_FD) {
+        return false
+    }
+    let dmabuf: u64 = ioc[1 as usize] & LOW32
+    let ok: bool = mappable(dmabuf)
+    ulib.sys(ulib.SYS_CLOSE, dmabuf, 0, 0)
+    return ok
+}
+
+// wayd shows a client buffer by mapping its dma-buf descriptor, so a driver is only usable when that works.
+// `create` is the driver's buffer ioctl with the u64 size first and the u32 handle second.
+fn can_present(fd: u64, create: u64) -> bool {
+    clear()
+    ioc[0 as usize] = PROBE_BYTES
+    if !ioctl(fd, create) {
+        return false
+    }
+    let handle: u64 = ioc[1 as usize] & LOW32
+    let ok: bool = export_and_map(fd, handle)
+    clear()
+    ioc[0 as usize] = handle
+    ioctl(fd, IOCTL_GEM_CLOSE)
+    return ok
+}

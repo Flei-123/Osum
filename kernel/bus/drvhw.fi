@@ -9,13 +9,14 @@ import bus.drvfw
 import lib.ksym
 import mm.mmframe
 import mm.devwindow
+import mm.framewindow
 import drv.net.wlan.wlanbed
 import sched.time
 import arch.x86_64.pat
 import klog
 
 export {
-    init, clock_ns, mmio_fake, mmio_rd, mmio_wr, pcicfg_read, pcicfg_write, platcfg_read, pcibar, ioremap, ioremap_attr, frames, frames_free, mark, reclaim_window, reclaim_owner, granted,
+    init, clock_ns, mmio_fake, mmio_rd, mmio_wr, pcicfg_read, pcicfg_write, platcfg_read, pcibar, ioremap, ioremap_attr, frames, frames_free, vmap, vunmap, mark, reclaim_window, reclaim_owner, granted,
     HW_OK, HW_DENIED, HW_NOCTX, HW_RANGE, MAX_RUNS, MAX_FRAMES, RIGHT_INPUT
 }
 
@@ -63,6 +64,8 @@ fn init() {
     ksym.hw_set(ksym.H_IOREMAP_ATTR, ksym.addr_3u(ioremap_attr))
     ksym.hw_set(ksym.H_FRAMES, ksym.addr_1u(frames))
     ksym.hw_set(ksym.H_FRAMES_FREE, ksym.addr_2u(frames_free))
+    ksym.hw_set(ksym.H_VMAP, ksym.addr_3u(vmap))
+    ksym.hw_set(ksym.H_VUNMAP, ksym.addr_1u(vunmap))
     ksym.hw_set(ksym.H_CLOCK_NS, ksym.addr_0u(clock_ns))
     ksym.hw_set(ksym.H_MMIO_FAKE, ksym.addr_0u(mmio_fake))
     ksym.hw_set(ksym.H_MMIO_RD, ksym.addr_1u(mmio_rd))
@@ -298,6 +301,65 @@ fn frames_free(addr: u64, n: u64) -> u64 {
     return HW_RANGE
 }
 
+// Index of the run of `owner` that holds the frame; `hint` is tried first, neighbours in a list share a run.
+fn run_of(owner: u64, phys: u64, hint: u64) -> u64 {
+    if run_holds(hint, owner, phys) {
+        return hint
+    }
+    var i: u64 = 0
+    while i < MAX_RUNS {
+        if run_holds(i, owner, phys) {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_RUNS
+}
+
+fn run_holds(i: u64, owner: u64, phys: u64) -> bool {
+    let base: u64 = run_addr[i as usize]
+    return run_owner[i as usize] == owner && phys >= base && phys - base < run_len[i as usize] * mmframe.FRAME_SIZE
+}
+
+fn owns_all(owner: u64, list: u64, n: u64) -> bool {
+    var run: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        let phys: u64 = kstate.get(list, i * 8)
+        run = run_of(owner, phys, run)
+        if run == MAX_RUNS || phys % mmframe.FRAME_SIZE != 0 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// `list` = the physical address of every page, all of them from `frames` of the same package; attr as for ioremap_attr.
+fn vmap(list: u64, n: u64, attr: u64) -> u64 {
+    let state: u64 = drvfw.bound_state()
+    if state == 0 || !allowed(RIGHT_DMA) || attr >= pat.N_ATTR || n > framewindow.MAX_PAGES {
+        return 0
+    }
+    let owner: u64 = drvfw.bound_rec()
+    if !owns_all(owner, list, n) {
+        return 0
+    }
+    seq_counter = seq_counter + 1
+    return framewindow.map(state, owner, seq_counter, list, n, pat.page_bits(state, attr))
+}
+
+fn vunmap(va: u64) -> u64 {
+    let state: u64 = drvfw.bound_state()
+    if state == 0 || !allowed(RIGHT_DMA) {
+        return HW_DENIED
+    }
+    if !framewindow.unmap(state, drvfw.bound_rec(), va) {
+        return HW_RANGE
+    }
+    return HW_OK
+}
+
 fn drop_run(state: u64, i: u64) {
     mmframe.frame_free_run(state, run_addr[i as usize], run_len[i as usize])
     run_len[i as usize] = 0
@@ -311,6 +373,7 @@ fn mark() -> u64 {
 }
 
 fn reclaim_window(state: u64, owner: u64, since: u64) -> u64 {
+    framewindow.reclaim(state, owner, since)
     var freed: u64 = 0
     var i: u64 = 0
     while i < MAX_RUNS {

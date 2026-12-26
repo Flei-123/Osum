@@ -23,7 +23,7 @@ sort "$T/actual.tsv" | diff - "$T/expected.tsv" > "$T/inv.diff" && ok "inventory
 role_of() { awk -F'\t' -v n="$1" '$1 == n {print $2}' "$T/actual.tsv"; }
 [ "$(role_of lock)" = system ] && ok "lock screen is a system component" || bad "lock screen role"
 [ "$(role_of zip)" = handler ] && ok "archive tool is a file handler" || bad "archive role"
-for n in linuxrt mesa-virgl runtime-glibc-debian13 themetest; do
+for n in linuxrt mesa runtime-glibc-debian13 themetest; do
     [ "$(role_of $n)" = runtime ] && ok "$n is a runtime / test fixture" || bad "$n must be role runtime"
 done
 

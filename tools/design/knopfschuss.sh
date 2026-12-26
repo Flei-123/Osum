@@ -15,7 +15,7 @@ rm -rf "$W"; mkdir -p "$W"
 cp "$PLATTE" "$W/disk.img"
 
 qemu-system-x86_64 -kernel "$KERN" -m 2048 \
-  -append "osum gfx disp fbres=3440x1440 wm wig desk wmshell wmdauer herz crashhalt nopuls tz=120 lang=en usb hidgen modfs nosched noproc nofs wigapp=/bin/settings" \
+  -append "osum gfx disp fbres=3440x1440 wm wig desk wmshell wmdauer herz crashhalt nopuls tz=60 tzrule=eu lang=en usb hidgen modfs nosched noproc nofs wigapp=/bin/settings" \
   -serial "file:$W/serial.txt" -display none -no-reboot \
   -device "VGA,edid=on,xres=3440,yres=1440,vgamem_mb=128" \
   -drive "file=$W/disk.img,format=raw,if=ide,index=0" \

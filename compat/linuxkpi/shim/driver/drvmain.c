@@ -84,8 +84,14 @@ int lkpi_module_init(u64 state)
 	rc = lkpi_probe_or_teardown(lkpi_module_exit, state);
 	if (rc)
 		return rc;
-	/* A driver without a display (or without a usable mode) still serves its other functions. */
-	(void)lkpi_kms_client_attach();
+	/* A driver without a display (or without a usable mode) still serves its other functions. One that took the boot
+	 * display over has to show a picture: else the load fails, and the kernel locks the package and restarts. */
+	rc = lkpi_kms_client_attach();
+	if (rc && lkpi_pci_display_claimed()) {
+		_printk("lkpi: no picture after the display takeover (%d), giving up\n", rc);
+		lkpi_module_exit(state);
+		return rc;
+	}
 	(void)lkpi_drm_files_attach();
 	/* This module has no periodic tick: work that waited for a lock finishes now. */
 	lkpi_flows_drain();

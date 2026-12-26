@@ -59,7 +59,8 @@ fn needs_v3(raw: u64) -> bool {
     return false
 }
 
-fn parse_meta(meta: u64, raw: u64, out_mode: u64, out_uid: u64, out_gid: u64) {
+// `<octal mode>[:<uid>[:<gid>[:<seconds since 1970>]]]`, each may be empty.
+fn parse_meta(meta: u64, raw: u64, out_mode: u64, out_uid: u64, out_gid: u64, out_time: u64) {
     var ok: u64 = 0
     let c0: u64 = cstr.index_of(meta, 58)
     var rest: u64 = 0
@@ -102,6 +103,21 @@ fn parse_meta(meta: u64, raw: u64, out_mode: u64, out_uid: u64, out_gid: u64) {
         }
         __mmio_write64(out_gid as *mut u64, gid)
     }
+    if c2 == cstr.NONE {
+        return
+    }
+    let when: u64 = cstr.parse_dec(rest2 + c2 + 1, (&ok) as u64)
+    if ok == 0 {
+        out.err_bad_spec(raw)
+    }
+    __mmio_write64(out_time as *mut u64, when)
+}
+
+// 0 = the time of the whole image (`--time=`).
+fn stamp(ino: u64, when: u64) {
+    if when != 0 {
+        ofs.set_times(ino, when, when, when)
+    }
 }
 
 fn apply_spec(raw: u64) {
@@ -111,6 +127,7 @@ fn apply_spec(raw: u64) {
     var mode: u64 = cstr.NONE
     var uid: u64 = 0
     var gid: u64 = 0
+    var when: u64 = 0
     let arrow: u64 = (&w_arrow[0 as usize]) as u64
     let at: u64 = cstr.last_index_of(s, 64)
     if at != cstr.NONE && !cstr.contains(s, arrow) && cstr.index_of(s + at + 1, 61) == cstr.NONE {
@@ -120,7 +137,7 @@ fn apply_spec(raw: u64) {
             ofs.link(s, meta)
             return
         }
-        parse_meta(meta, raw, (&mode) as u64, (&uid) as u64, (&gid) as u64)
+        parse_meta(meta, raw, (&mode) as u64, (&uid) as u64, (&gid) as u64, (&when) as u64)
     }
     let ar: u64 = ulib.find(s, arrow)
     if ar != ulib.EOF {
@@ -134,7 +151,7 @@ fn apply_spec(raw: u64) {
         if mode != cstr.NONE {
             dmode = mode
         }
-        ofs.mkdir(s, dmode, uid, gid)
+        stamp(ofs.mkdir(s, dmode, uid, gid), when)
         return
     }
     let eq: u64 = cstr.index_of(s, 61)
@@ -154,5 +171,5 @@ fn apply_spec(raw: u64) {
     if mode != cstr.NONE {
         fmode = mode
     }
-    ofs.addfile(s, payload, brandmap.rendered_size(), fmode, uid, gid)
+    stamp(ofs.addfile(s, payload, brandmap.rendered_size(), fmode, uid, gid), when)
 }

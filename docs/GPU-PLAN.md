@@ -102,7 +102,7 @@ exposed as an Osum driver-private ioctl family in the `DRM_COMMAND_BASE` range s
 | fd, minors, VERSION, GET_CAP, master | core | core | core | core | core | core |
 | GEM handle table, GEM_CLOSE, PRIME, dma-buf fds | core | core | core (shim bridges `drm_gem_object` to core handles) | core (bridge) | core (bridge) | core |
 | syncobj, sync_file, eventfd | core | core | core (shim maps `drm_syncobj_*` to core) | core | core | core |
-| KMS / atomic / vblank events | core | core + virtio backend | core + i915 display via `KmsOps` bridge | core + DC bridge | core + nouveau disp bridge | core + own backend |
+| KMS / atomic / vblank events | core | core + virtio backend | core + i915 display, its buffer adopted as panel | core + DC bridge | core + nouveau disp bridge | core + own backend |
 | BO create with placement | generic op | RESOURCE_CREATE(_BLOB) translates | `I915_GEM_CREATE_EXT` / `XE_GEM_CREATE` in Linux code | `AMDGPU_GEM_CREATE` in Linux code | `NOUVEAU_GEM_NEW` in Linux code | generic ioctl directly |
 | VM bind | generic op | n/a (host owns VA) | softpin in execbuf2 / `XE_VM_BIND` | `AMDGPU_GEM_VA` | `NOUVEAU_VM_BIND` | generic ioctl directly |
 | Submit | generic op | EXECBUFFER translates (virgl/venus stream) | `EXECBUFFER2` / `XE_EXEC` | `AMDGPU_CS` | `NOUVEAU_EXEC` | generic ioctl directly |
@@ -119,7 +119,7 @@ into the base module `linuxkpi`, as `docs/LINUXKPI-PLAN.md` section 7 first plan
 those 11 files. The measurement against it: 7 of the 11 compiled at once, the rest needed small shim headers, while the re-implementation
 had a `drm_device` layout of its own for bochs and dummies behind real names (`drm_ioctl` always -ENOTTY, `drm_is_current_master` always
 true), so i915 would have linked and then failed. What stays with the kernel's core: the storage of buffers (a GEM object can be backed by a
-generic-core buffer, `shim/drmrt/gem.c`), the display (`shim/drmrt/kms_client.c`, an in-kernel DRM client that serves `KmsOps`) and the
+generic-core buffer, `shim/drmrt/gem.c`), the display (`shim/drmrt/kms_client.c`, an in-kernel DRM client whose buffer becomes the kernel's panel) and the
 file descriptors of user processes. Open: a driver's PRIME/syncobj descriptors live inside the module; handing them to another process
 goes through the core and is part of M6/M8. Gate `lkpidrmlink` turns red when the shim defines a DRM structure or function of its own again.
 
@@ -197,7 +197,8 @@ Linux line counts are C + headers in 6.12.101 **[measured]**; Mesa counts are Me
   (virgl), VMSVGA (svga). Boss decision requested.
 - **Packaging:** one Mesa build, split into store packages per driver (`mesa-common` = loader, EGL, GBM,
   zink, NIR runtime; `mesa-intel`, `mesa-nvk`, `mesa-radv`, `mesa-venus`, ...), auto-installed together
-  with the kernel package by PCI id. Today: `mesa-virgl` only.
+  with the kernel package by PCI id. Today: one musl package `mesa` (virgl, softpipe, iris, zink, anv): libgallium
+  holds all gallium drivers, so a split by driver would mean conflicting files.
 - **wayd:** `zwp_linux_dmabuf_v1` v4 done; next `wp_linux_drm_syncobj_v1` (explicit sync, needs core
   timeline syncobj: present) and `wp_presentation`. Format modifiers from the driver (tiled/compressed)
   instead of LINEAR-only.
@@ -411,6 +412,10 @@ ones) are parked; do not continue them. Roadmap group `GPU/Mesa-Route`, one meas
 | M7 the triangle | r1926 | anv/iris renders into a dma-buf, readback within 2/channel at 100 samples vs the CPU reference, `vulkaninfo` says Intel | needs the device |
 | M8 present + Firefox | r1927 | KMS flip, WebRender hardware, `fxscroll` median <= 16 ms, 1 h soak | needs the device |
 
+Userspace side of M7/M8 (26.12., no silicon): package `mesa` (musl) with iris, anv, zink; measurement program
+`t_gputri` (gates `gputri`, `gputrivirgl`); renderer choice in one place, `kernel/user/gpuenv.fi` (gate `gpuselect`):
+hardware only on an i915 node whose dma-buf can be mapped (section 17, item 1). Commands for the device: `tools/mesa/README.md`.
+
 The i915 ioctls Mesa's Intel drivers issue (what M5-M7 must serve, from `tools/mesa/uapicheck.py`): GETPARAM, QUERY, REG_READ,
 GET_RESET_STATS, GEM_CREATE(_EXT), GEM_MMAP(_OFFSET), GEM_SET_DOMAIN, GEM_SET_CACHING, GEM_SET/GET_TILING, GEM_BUSY, GEM_WAIT,
 GEM_MADVISE, GEM_USERPTR, GEM_GET_APERTURE, GEM_VM_CREATE/DESTROY, GEM_CONTEXT_CREATE(_EXT)/DESTROY/GETPARAM/SETPARAM,
@@ -471,7 +476,7 @@ Ahead of M5 (22.12., QEMU and host only, no silicon):
   `/lib/firmware`, so installing it on a machine needs the driver feed.
 - Display handover: before the probe of a display function the module claims the display (`kernel/gfx/drm/dispowner.fi`), the
   native Intel driver puts the plane back on the firmware framebuffer (`drv/gpu/intel/igtakeover.fi`) and refuses while its own
-  engines run. `/proc/gpu` `owner=` names the driver only while its KMS backend paints, else `kernel`. Gate `drm`. Not covered:
+  engines run. `/proc/gpu` `owner=` names the driver only while the screen shows its buffer, else `kernel`. Gate `drm`. Not covered:
   the native stand-down on silicon and giving the display back to the native driver (needs a reboot).
 
 Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort criteria in `docs/I915-HP-TRIAL.md`):
@@ -484,4 +489,32 @@ Ahead of the first HP attempt (24.12., QEMU and host only; procedure and abort c
   left alone.
   A CPU that stops dead stays the hard-lockup detector's job (`tools/nmi`), with the TCO watchdog behind it.
 - M5/M6 measurement program: `tools/drm/t_i915.c`, built and checked against a host stand-in by gate `i915probe`.
+
+## 17. Desktop composition on the GPU: what is missing (26.12.)
+
+State: the desktop composes on the CPU. `kernel/ui/wm/wmcompose.fi` (`compose_frame`, then `present_locked`) paints
+into a RAM back buffer and flips it. A hardware-rendered Linux app is copied too: `wayd` maps the client dma-buf
+(`wayd/wd_dmabuf.fi` `make_buffer`) and `wayd/wd_paint.fi` (`blit_sub`) reads it pixel by pixel into the window's
+surface. The only GPU composition path, `wmdgpu` (`kernel/user/wmdgpu.fi` -> `sys/sysgpu.fi` ->
+`drv/gpu/vgpu/vgpu3dwm*`), is virtio-gpu only and behind a boot word; it cannot be reused on i915.
+
+Missing, in dependency order:
+
+1. **Done (26.12.): buffers in user space.** The shim maps scattered pages (`map_capture.c`; before, every CPU mapping of an i915
+   system buffer was refused) and serves mmap, lseek, poll and the sync ioctls of a dma-buf (`dmabuf_file.c`). `wayd` waits for
+   the fence before it reads a frame, at most 100 ms and inside its event loop; showing the frame when the fence fires, without
+   waiting, is open. Host proof on the unmodified driver: `lkpii915load` (`hosttest/gem_paths.c`); not run on silicon.
+2. **A process that can run a GPU compositor.** fUi's Vulkan backend (Firn `lib/fui/gpu_vk.fi`) loads
+   `libvulkan.so.1` with `std.dynlib`, which needs glibc. The musl package cannot be loaded that way. The realistic
+   route is the glibc side: `mesa-vulkan-drivers` in `runtime-glibc-debian13`, compositor linked against it.
+   To measure first: a native OrientOS program with `std.dynlib` opening that loader on the render node.
+3. **Window contents as GPU images.** wm windows are shm surfaces. `wayd` has to hand the wm the GEM handle instead
+   of copying, the wm (or wmd) imports it, and fUi windows upload only damaged regions (as `wmdgpu` does).
+4. **Scan-out.** Compose into a KMS framebuffer of the i915 device and page-flip it (the module owns the display
+   once it is loaded, `gfx/drm/dispowner.fi`).
+5. **Tiled modifiers** in `zwp_linux_dmabuf_v1` (today LINEAR only, `wd_dmabuf.modifier_is_usable`) and
+   `wp_linux_drm_syncobj_v1`, once 3 works: both are optimizations.
+
+Proposal: a spike for 2, then move composition into one user process
+(wmd) on fUi's painter for all GPUs and retire `vgpu3dwm*`. The CPU path stays the fallback.
 

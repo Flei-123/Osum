@@ -7,7 +7,7 @@ import arch.x86_64.apic
 import sync.tlbserve
 import mm.tlbstat
 
-export { flush_space, shoot, shots, timeouts }
+export { flush_space, flush_all, shoot, shots, timeouts }
 
 const ICR_ASSERT: u64 = 0x4000
 
@@ -56,8 +56,26 @@ fn shoot(state: u64, cr3: u64) {
         return
     }
     asm("mfence", clobber("memory"))
+    send(state, targets(state, cr3, cpu.here(state), nc))
+}
+
+// For the kernel windows every address space shares: whatever is loaded, all CPUs drop their entries.
+fn flush_all(state: u64) {
+    asm("mfence\nmov rax, cr3\nmov cr3, rax", out("rax"), clobber("memory"))
     let me: u64 = cpu.here(state)
-    let mask: u64 = targets(state, cr3, me, nc)
+    let nc: u64 = cpu.count(state)
+    var mask: u64 = 0
+    var k: u64 = 0
+    while k < nc && k < tlbserve.MAX_CPUS {
+        if k != me && cpu.online(state, k) {
+            mask = mask | ((1 as u64) << k)
+        }
+        k = k + 1
+    }
+    send(state, mask)
+}
+
+fn send(state: u64, mask: u64) {
     if mask == 0 {
         return
     }

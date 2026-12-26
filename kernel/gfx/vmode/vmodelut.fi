@@ -3,7 +3,6 @@ profile kernel
 
 import gfx.fb
 import lib.kstate.ksgfx
-import mm.mmframe
 import drv.gpu.vgpu.vgpu
 import drv.gpu.vmsvga.vmsvga
 import gfx.vmode.vmodebase
@@ -65,8 +64,9 @@ fn set_mode(state: u64, w: u64, h: u64, bpp: u64) -> u64 {
     return switch_to(state, w, h, true)
 }
 
+// An adopted panel belongs to the driver module that set its mode; the card behind the boot modes is not on screen.
 fn switch_to(state: u64, w: u64, h: u64, arm: bool) -> u64 {
-    if !vmodecand.ready(state) || !fb.ready(state) {
+    if !vmodecand.ready(state) || !fb.ready(state) || fb.adopted() {
         return vmodebase.E_NOCARD
     }
     if w == fb.panel_w(state) && h == fb.panel_h(state) {
@@ -81,26 +81,12 @@ fn switch_to(state: u64, w: u64, h: u64, arm: bool) -> u64 {
     let alt_h: u64 = fb.panel_h(state)
     let alt_pt: u64 = fb.panel_pitch(state)
     let alt_p: u64 = fb.phys(state)
-    let alt_back: u64 = fb.back(state)
-    let alt_bytes: u64 = fb.back_bytes(state)
     let alt_rot: u64 = fb.rotation(state)
     let uc: bool = fb.uncached(state)
 
-    let noetig: u64 = w * h * 4
-    var fresh_back: u64 = alt_back
-    var fresh_bytes: u64 = alt_bytes
-    var geholt: u64 = 0
-    var geholt_n: u64 = 0
-    if alt_back == 0 || alt_bytes < noetig {
-        let frame: u64 = (noetig + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE + 8
-        geholt = mmframe.frame_run(state, frame)
-        if geholt == 0 {
-            vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
-            return E_NOMEM
-        }
-        geholt_n = frame
-        fresh_back = geholt
-        fresh_bytes = frame * mmframe.FRAME_SIZE
+    if !fb.grow_back(state, w * h * 4) {
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return E_NOMEM
     }
 
     fb.set_rotation(state, 0)
@@ -109,9 +95,6 @@ fn switch_to(state: u64, w: u64, h: u64, arm: bool) -> u64 {
     let pt: u64 = vmodeboot.backend_set(state, w, h)
     if pt == 0 {
         vmodeboot.backend_set(state, alt_w, alt_h)
-        if geholt != 0 {
-            mmframe.frame_free_run(state, geholt, geholt_n)
-        }
         fb.set_rotation(state, alt_rot)
         fb.dirty_all(state)
         fb.flush(state)
@@ -123,9 +106,6 @@ fn switch_to(state: u64, w: u64, h: u64, arm: bool) -> u64 {
     if !fb.remap(state, vmodecand.g(state, vmodebase.S_LFB), w, h, pt, uc) {
         vmodeboot.backend_set(state, alt_w, alt_h)
         fb.remap(state, alt_p, alt_w, alt_h, alt_pt, uc)
-        if geholt != 0 {
-            mmframe.frame_free_run(state, geholt, geholt_n)
-        }
         fb.set_rotation(state, alt_rot)
         fb.dirty_all(state)
         fb.flush(state)
@@ -134,20 +114,6 @@ fn switch_to(state: u64, w: u64, h: u64, arm: bool) -> u64 {
         return E_MAPFAIL
     }
 
-    let alt_sh: u64 = fb.shadow_addr(state)
-    let alt_sh_bytes: u64 = fb.shadow_bytes(state)
-    fb.set_backbuf(state, fresh_back, fresh_bytes)
-    if geholt != 0 {
-        let new_sh: u64 = mmframe.frame_run(state, geholt_n)
-        fb.set_shadow(state, new_sh, fresh_bytes)
-        if alt_sh != 0 && alt_sh_bytes != 0 {
-            mmframe.frame_free_run(state, alt_sh, alt_sh_bytes / mmframe.FRAME_SIZE)
-        }
-    }
-    if geholt != 0 && alt_back != 0 {
-        let alt_n: u64 = alt_bytes / mmframe.FRAME_SIZE
-        mmframe.frame_free_run(state, alt_back, alt_n)
-    }
     fb.set_rotation(state, alt_rot)
     let _vg: bool = vgpu.resize(state, fb.width(state), fb.height(state))
     fb.clear(state, 0)

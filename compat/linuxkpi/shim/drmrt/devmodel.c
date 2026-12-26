@@ -64,7 +64,9 @@ int device_add(struct device *dev)
 	if (!dev)
 		return -EINVAL;
 	if (dev->init_name) {
-		dev->kobj.name = dev->init_name;
+		/* The kobject owns its name and frees it, so a literal has to be copied. */
+		if (dev_set_name(dev, "%s", dev->init_name))
+			return -ENOMEM;
 		dev->init_name = NULL;
 	}
 	for (i = 0; i < DEV_REG_MAX; i++) {

@@ -137,6 +137,16 @@ static bool all_zero(const u8 *p, u64 len)
 	return true;
 }
 
+/* The first arena stays for good, and with it the heap blocks that describe it. */
+static size_t idle_bytes;
+
+static void settle(void)
+{
+	kfree(lkpi_alloc_aligned(PAGE_BYTES, PAGE_BYTES));
+	idle_bytes = lkpi_heap_used();
+	check(idle_bytes < 2 * PAGE_BYTES, "an idle heap holds the description of one arena");
+}
+
 static void rx_ring_footprint(void)
 {
 	u32 i;
@@ -161,7 +171,7 @@ static void rx_ring_footprint(void)
 		kfree(rx[i]);
 		kfree(small[i]);
 	}
-	check(lkpi_heap_used() == 0, "every page and small block returns to the heap");
+	check(lkpi_heap_used() == idle_bytes, "every page and small block returns to the heap");
 }
 
 static void ax201_mix(void)
@@ -183,7 +193,7 @@ static void ax201_mix(void)
 		kfree(coherent[i]);
 	for (i = 0; i < FW_COPIES; i++)
 		kfree(fw[i]);
-	check(lkpi_heap_used() == 0, "mixed allocations all return");
+	check(lkpi_heap_used() == idle_bytes, "mixed allocations all return");
 }
 
 static void reuse_and_double_free(void)
@@ -222,6 +232,7 @@ static void oversized_refused(void)
 
 int main_entry(void)
 {
+	settle();
 	rx_ring_footprint();
 	ax201_mix();
 	reuse_and_double_free();

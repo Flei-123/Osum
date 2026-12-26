@@ -1,8 +1,9 @@
 #include "lkpi.h"
 
-#define PAGE_ARENA_MAX 48
-#define PAGE_ARENA_FRAMES 512ULL
-#define PAGE_ARENA_WORDS (PAGE_ARENA_FRAMES / 64)
+/* Below the 256 runs the kernel grants all packages together (bus/drvhw.fi MAX_RUNS). */
+#define PAGE_ARENA_MAX 200
+#define FIRST_ARENA_FRAMES 512ULL
+#define WORD_BITS 64ULL
 #define FRAME_BYTES 4096ULL
 #define NOT_FOUND ((u64)-1)
 
@@ -10,8 +11,9 @@ struct page_arena {
 	u64 base;
 	u64 frames;
 	u64 used;
-	u64 bitmap[PAGE_ARENA_WORDS];
-	u16 run_frames[PAGE_ARENA_FRAMES];
+	/* On the heap, sized for `frames`: one bit per frame, and the length of the run that starts at a frame. */
+	u64 *bitmap;
+	u16 *run_frames;
 };
 
 static struct page_arena page_arenas[PAGE_ARENA_MAX];
@@ -19,7 +21,7 @@ static unsigned int page_arena_count;
 
 static bool frame_used(const struct page_arena *a, u64 frame)
 {
-	return a->bitmap[frame / 64] & (1ULL << (frame % 64));
+	return a->bitmap[frame / WORD_BITS] & (1ULL << (frame % WORD_BITS));
 }
 
 static void frames_mark(struct page_arena *a, u64 first, u64 count, bool used)
@@ -28,9 +30,9 @@ static void frames_mark(struct page_arena *a, u64 first, u64 count, bool used)
 
 	for (frame = first; frame < first + count; frame++) {
 		if (used)
-			a->bitmap[frame / 64] |= 1ULL << (frame % 64);
+			a->bitmap[frame / WORD_BITS] |= 1ULL << (frame % WORD_BITS);
 		else
-			a->bitmap[frame / 64] &= ~(1ULL << (frame % 64));
+			a->bitmap[frame / WORD_BITS] &= ~(1ULL << (frame % WORD_BITS));
 	}
 }
 
@@ -39,7 +41,14 @@ static u64 find_run(const struct page_arena *a, u64 count)
 	u64 frame = 0;
 	u64 len = 0;
 
+	if (a->frames - a->used < count)
+		return NOT_FOUND;
 	for (; frame < a->frames; frame++) {
+		if (a->bitmap[frame / WORD_BITS] == ~0ULL) {
+			frame |= WORD_BITS - 1;
+			len = 0;
+			continue;
+		}
 		len = frame_used(a, frame) ? 0 : len + 1;
 		if (len == count)
 			return frame + 1 - count;
@@ -57,23 +66,55 @@ static void *take_run(struct page_arena *a, u64 first, u64 count)
 	return memset(ptr, 0, count * FRAME_BYTES);
 }
 
+static bool describe(struct page_arena *a, u64 frames)
+{
+	a->bitmap = kcalloc(DIV_ROUND_UP(frames, WORD_BITS), sizeof(*a->bitmap), 0);
+	a->run_frames = kcalloc(frames, sizeof(*a->run_frames), 0);
+	a->frames = frames;
+	a->used = 0;
+	return a->bitmap && a->run_frames;
+}
+
+static void forget(const struct page_arena *a)
+{
+	kfree(a->bitmap);
+	kfree(a->run_frames);
+}
+
+/* A driver that needs a second arena is a big one: the later ones are as large as the kernel grants, if it still can. */
+static u64 take_frames(u64 count, u64 *granted)
+{
+	u64 wish = page_arena_count ? LKPI_PAGES_RUN_MAX : FIRST_ARENA_FRAMES;
+	u64 base = 0;
+
+	*granted = wish > count ? wish : count;
+	base = k_frames(*granted);
+	if (!base && *granted > count) {
+		*granted = count;
+		base = k_frames(count);
+	}
+	return base;
+}
+
 static struct page_arena *grow(u64 count)
 {
-	struct page_arena *a;
-	u64 frames = count > PAGE_ARENA_FRAMES ? count : PAGE_ARENA_FRAMES;
+	struct page_arena *a = &page_arenas[page_arena_count];
+	u64 frames;
 
 	if (page_arena_count == PAGE_ARENA_MAX) {
 		_printk("lkpi: page alloc %lu frames: page arenas exhausted\n", (unsigned long)count);
 		return NULL;
 	}
-	a = &page_arenas[page_arena_count];
-	a->base = k_frames(frames);
+	a->base = take_frames(count, &frames);
 	if (!a->base) {
 		_printk("lkpi: page alloc %lu frames: no frames\n", (unsigned long)count);
 		return NULL;
 	}
-	a->frames = frames;
-	a->used = 0;
+	if (!describe(a, frames)) {
+		forget(a);
+		k_frames_free(a->base, frames);
+		return NULL;
+	}
 	page_arena_count++;
 	return a;
 }
@@ -130,6 +171,7 @@ bool lkpi_pages_free(const void *ptr)
 	a->run_frames[first] = 0;
 	if (a->used == 0 && a != &page_arenas[0]) {
 		k_frames_free(a->base, a->frames);
+		forget(a);
 		if (a != &page_arenas[page_arena_count - 1])
 			*a = page_arenas[page_arena_count - 1];
 		page_arena_count--;

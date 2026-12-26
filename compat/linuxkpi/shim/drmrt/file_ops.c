@@ -16,6 +16,7 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_vma_manager.h>
+#include <osum/cacheattr.h>
 #include <osum/drmgem.h>
 #include <osum/drmrt.h>
 #include <osum/mapcapture.h>
@@ -30,6 +31,8 @@
 #endif
 /* Where a mapping "sits" while the driver sets it up; the kernel picks the real address. */
 #define MAP_WINDOW 0x10000000UL
+/* Bounds the page list a caller can ask for (kernel: unixsock.SHM_PAGES_LIMIT). */
+#define MAP_BYTES_MAX (512UL << 20)
 
 /* One driver serves the nodes; the kernel refuses a second registration. */
 static struct drm_device *served;
@@ -66,18 +69,33 @@ static long file_read(struct file *file, char __user *buf, size_t len)
 	return file->f_op->read(file, buf, len, &file->f_pos);
 }
 
+static long file_seek(struct file *file, u64 offset, u64 whence)
+{
+	if (!file->f_op->llseek)
+		return -ESPIPE;
+	return file->f_op->llseek(file, (loff_t)offset, (int)whence);
+}
+
 static long file_poll(struct file *file)
 {
 	return file->f_op->poll ? (long)file->f_op->poll(file, NULL) : (long)DEFAULT_POLLMASK;
 }
 
-static void close_mapping(struct vm_area_struct *vma)
+/* One mapping in a user process; the kernel copies the page list and hands the mapping back with OSUM_DRMF_UNMAP. */
+struct user_mapping {
+	struct vm_area_struct vma;
+	u64 pages[];
+};
+
+static void close_mapping(struct user_mapping *mapping)
 {
+	struct vm_area_struct *vma = &mapping->vma;
+
 	if (vma->vm_ops && vma->vm_ops->close)
 		vma->vm_ops->close(vma);
 	if (vma->vm_file)
 		fput(vma->vm_file);
-	kfree(vma);
+	kvfree(mapping);
 }
 
 static int call_file_mmap(struct vm_area_struct *vma, void *file)
@@ -87,26 +105,32 @@ static int call_file_mmap(struct vm_area_struct *vma, void *file)
 
 static long map_pages(struct file *file, u64 offset, u64 bytes, struct osum_drm_map *out)
 {
-	struct vm_area_struct *vma = kzalloc(sizeof(*vma), GFP_KERNEL);
-	unsigned long long phys = 0;
+	struct user_mapping *mapping;
+	struct vm_area_struct *vma;
 	int rc;
 
-	if (!vma)
+	if (bytes > MAP_BYTES_MAX)
+		return -EINVAL;
+	mapping = kvzalloc(struct_size(mapping, pages, bytes >> PAGE_SHIFT), GFP_KERNEL);
+	if (!mapping)
 		return -ENOMEM;
+	vma = &mapping->vma;
 	vma->vm_start = MAP_WINDOW;
 	vma->vm_end = MAP_WINDOW + bytes;
 	vma->vm_pgoff = offset >> PAGE_SHIFT;
 	vma->vm_flags = VM_READ | VM_WRITE | VM_SHARED;
+	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
 	vma->vm_file = get_file(file);
-	rc = lkpi_map_capture(vma, call_file_mmap, file, &phys);
+	rc = lkpi_map_capture(vma, call_file_mmap, file, mapping->pages);
 	if (rc) {
-		close_mapping(vma);
+		close_mapping(mapping);
 		return rc;
 	}
 	out->kind = OSUM_DRM_MAP_PAGES;
-	out->value = phys;
+	out->value = (unsigned long long)mapping->pages;
 	out->pages = vma_pages(vma);
-	out->cookie = (unsigned long long)vma;
+	out->cookie = (unsigned long long)mapping;
+	out->attr = lkpi_cache_attr(vma->vm_page_prot);
 	return 0;
 }
 
@@ -163,8 +187,10 @@ static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 		return file_read(file, (char __user *)a, (size_t)b);
 	case OSUM_DRMF_POLL:
 		return file_poll(file);
+	case OSUM_DRMF_SEEK:
+		return file_seek(file, a, b);
 	case OSUM_DRMF_UNMAP:
-		close_mapping((struct vm_area_struct *)file);
+		close_mapping((struct user_mapping *)file);
 		return 0;
 	default:
 		return -EINVAL;
