@@ -24,9 +24,10 @@ rfull tail4k 65 32
 rfull tail512 49 28
 rfull tail64k 65 32
 rfull frag4k 65 32
-RT="$D/tail4k"
+rfull split4k 41 32
+rfull strad4k 45 41
 rmut() {
-    local label=$1 file=$2 expr=$3
+    local label=$1 file=$2 expr=$3 RT="$D/${4:-tail4k}"
     rm -rf "$D/mutlib"; cp -r lib "$D/mutlib"
     sed -i "$expr" "$D/mutlib/ntfsshrink/$file"
     if cmp -s "lib/ntfsshrink/$file" "$D/mutlib/ntfsshrink/$file"; then bad "mutation '$label' did not change the source"; return; fi
@@ -45,12 +46,17 @@ rmut "record patch skipped" reloc.fi 's|mpatch.apply((\*b).rec, &(\*j).patch)|by
 rmut "source clusters never freed" reloc.fi 's|return balloc.set_range(v, (\*c).bp, (\*c).be, (\*j).src, (\*j).len, false, (\*c).sbuf)|return codes.E_OK|'
 rmut "allocation limit ignored" reloc.fi 's|(\*c).limit = limit|(*c).limit = (*v).clusters|'
 rmut "mirror boot field not updated" reloc.fi 's|r = set_mirror_boot(v, b, (\*j).dst)|r = codes.E_OK|'
+rmut "runs never split" reloc.fi 's/if got == 0 || (got < len/if got == 0 || got < len || (got < len/' split4k
+rmut "attribute length not grown" mpatch.fi 's|bytes.put32(rec + (\*p).alen_at, (\*p).alen)|bytes.zero(0, 0)|' split4k
+rmut "bytes in use not grown" mpatch.fi 's|bytes.put32(rec + 24, (\*p).used)|bytes.zero(0, 0)|' split4k
+rmut "rest of a split run dropped" msplit.fi 's|if done < (\*t).len {|if done > (*t).len {|' split4k
+rmut "piece copied from the start of the run" reloc.fi 's|j.src = src + cut.head|j.src = src|' strad4k
 echo "== 16. power loss at every write of a relocating shrink =="
 rfull fuzz4k 41 28
 rfuzz() {
-    local exe=$1 label=$2 expect=$3 w="$D/fzr" res rc
+    local exe=$1 label=$2 expect=$3 img=${4:-fuzz4k} stride=${5:-1} w="$D/fzr" res rc
     mkdir -p "$w"
-    res=$(python3 -I tools/ntfsshrink/shrinkfuzz.py "$exe" "$D/fuzz4k.pre" "$D/fuzz4k.disk" gpt 2048 "$(cat "$D/fuzz4k.psize")" "$(cat "$D/fuzz4k.target")" "$(cat "$D/fuzz4k.writes")" "$D/fuzz4k.files" "$w" reloc 2>&1)
+    res=$(python3 -I tools/ntfsshrink/shrinkfuzz.py "$exe" "$D/$img.pre" "$D/$img.disk" gpt 2048 "$(cat "$D/$img.psize")" "$(cat "$D/$img.target")" "$(cat "$D/$img.writes")" "$D/$img.files" "$w" reloc "stride=$stride" 2>&1)
     rc=$?
     rm -rf "$w"
     if [ "$expect" = green ]; then
@@ -60,6 +66,7 @@ rfuzz() {
     fi
 }
 rfuzz "$SHC" "relocation crash points (gpt)" green
+rfuzz "$SHC" "crash points of a run moved in pieces" green split4k 11
 rm -rf "$D/mutlib"; cp -r lib "$D/mutlib"
 sed -i 's|    j.state = rjournal.ST_COPIED\n||' "$D/mutlib/ntfsshrink/reloc.fi"
 python3 -I - "$D/mutlib/ntfsshrink/reloc.fi" <<'PY'
@@ -99,6 +106,6 @@ pmut() {
     esac
     rm -f "$D/m.disk" "$D/mutexe"
 }
-pmut "scan never reports" 's|            prog(mode, n \* 100 / nrec)|            n = n + 0|' reloc.fi scan
+pmut "scan never reports" 's|            prog(0, n \* 100 / nrec)|            n = n + 0|' reloc.fi scan
 pmut "packed size ignores allocation" 's|(\*out).packed_sectors = (floor + reserve_clusters(v.cb)) \* v.spc + 1|(*out).packed_sectors = (*out).min_sectors|' shrink.fi pack
 rm -rf "$D/mutlib"

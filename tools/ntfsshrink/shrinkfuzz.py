@@ -75,8 +75,10 @@ def main():
 
     jobs = []
     tears = [0, 1] if scheme == "gpt" else [0]
+    # A long run repeats the same unit of writes: a stride that shares no factor with it still meets every step.
+    stride = next((int(m[7:]) for m in modes if m.startswith("stride=")), 1)
     for tear in tears:
-        for k in range(0, writes + 1):
+        for k in list(range(tear % stride, writes, stride)) + [writes]:
             jobs.append((k, tear, 0))
     if "nested" in modes:
         for k in range(1, writes):

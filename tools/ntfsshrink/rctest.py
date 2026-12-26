@@ -331,6 +331,58 @@ def patch_tests(count):
     return stats
 
 
+def split_case(runs, behind):
+    dec, term = decode(b"".join(runs) + b"\0")
+    alen = (term + 1 + 7) // 8 * 8
+    raw = (b"".join(runs) + b"\0").ljust(alen, b"\0")
+    k = random.randrange(len(dec))
+    run = dec[k]
+    head = random.choice([0, 0, 1, run["len"] // 2]) if run["len"] > 1 else 0
+    ln = random.choice([run["len"] - head, 1, max(1, (run["len"] - head) // 2)])
+    dst = random.choice([1, 127, 128, 5000, 1 << 20, 7 << 33, random.randint(1, 1 << 40)])
+    rec_size = random.choice([1024, 512])
+    g = call("x", IMG, raw.hex(), alen, k, head, ln, dst, behind, rec_size)
+    rec = bytes(int(x) for x in g["rec"].split(",") if x != "")
+    tail = bytes(1 + i % 251 for i in range(behind))
+    old_used = 96 + alen + behind
+    untouched = rec[96:96 + alen] == raw and rec[96 + alen:old_used] == tail and int.from_bytes(rec[24:28], "little") == old_used
+    if run["sparse"]:
+        if g["code"] != "15" or not untouched:
+            fail("split: sparse run must be refused %r" % g["code"])
+        return "refused"
+    if g["code"] == "12":
+        if not untouched:
+            fail("split: refused case changed the record")
+        return "refused"
+    if g["code"] != "0":
+        fail("split: code %s" % g["code"])
+    used = int.from_bytes(rec[24:28], "little"); a_len = int.from_bytes(rec[60:64], "little")
+    if used > old_used and used > rec_size:
+        fail("split: record grew to %d of %d bytes" % (used, rec_size))
+    if used - old_used != a_len - 40 - alen or (used - old_used) % 8 or used < old_used:
+        fail("split: record grew by %d, attribute by %d" % (used - old_used, a_len - 40 - alen))
+    if rec[56 + a_len:used] != tail or any(rec[used:]):
+        fail("split: the attribute behind the run list was damaged")
+    out, end = decode(rec[96:56 + a_len])
+    if end >= a_len - 40 or any(rec[96 + end:56 + a_len]):
+        fail("split: run list not terminated inside the attribute")
+    rest = run["len"] - head - ln
+    want = [(d["len"], d["lcn"], d["sparse"]) for d in dec]
+    want[k:k + 1] = [x for x in ((head, run["lcn"], False), (ln, dst, False), (rest, run["lcn"] + head + ln, False)) if x[0]]
+    if [(d["len"], d["lcn"], d["sparse"]) for d in out] != want:
+        fail("split: runs differ k=%d head=%d len=%d dst=%d\n got  %r\n want %r" % (k, head, ln, dst, out, want))
+    return "grown" if used > old_used else "in place"
+
+
+def split_tests(count):
+    stats = {"grown": 0, "in place": 0, "refused": 0}
+    for _ in range(count):
+        stats[split_case(gen_runs(random.randint(1, 40)), random.choice([0, 8, 32, 120, 300]))] += 1
+    if not all(stats.values()):
+        fail("split: a kind of case never came up: %r" % stats)
+    return stats
+
+
 def journal_sector(state, ver=1, plen=0, patch=b"", crc_ok=True, magic=b"OSNTRLC1"):
     s = bytearray(512)
     s[0:8] = magic
@@ -411,7 +463,7 @@ def journal_tests(count):
 
 random.seed(int(os.environ.get("RC_SEED", "1998")))
 open(IMG, "wb").write(bytes(1024))
-what = os.environ.get("RC_ONLY", "abj")
+what = os.environ.get("RC_ONLY", "absj")
 msg = []
 if "a" in what:
     f, s = alloc_tests(4 if QUICK else 40, True)
@@ -419,6 +471,9 @@ if "a" in what:
 if "b" in what:
     st = patch_tests(60 if QUICK else 1500)
     msg.append("mpatch: %d patched, %d refused, %d out of range, all equal to the re-encoding model" % (st["ok"], st["refused"], st["range"]))
+if "s" in what:
+    st = split_tests(120 if QUICK else 1500)
+    msg.append("msplit: %d in place, %d with a grown attribute, %d refused, all equal to the model" % (st["in place"], st["grown"], st["refused"]))
 if "j" in what:
     n = journal_tests(2 if QUICK else 25)
     msg.append("rjournal: %d round trips, bit flips and format violations rejected, close restores the boot slot" % n)

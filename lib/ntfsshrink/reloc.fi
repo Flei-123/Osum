@@ -7,18 +7,22 @@ import ntfsshrink.rec
 import ntfsshrink.steps
 import ntfsshrink.balloc
 import ntfsshrink.mpatch
+import ntfsshrink.msplit
 import ntfsshrink.rjournal
 import libc.octets
 
 export { Ctx, ctx_at, relocate, recover, fixed_end, alloc_total, RELOC_BYTES }
 
-const RELOC_BYTES: u64 = 41984
-const COPY_SECTORS: u64 = 64
+const RELOC_BYTES: u64 = 1057792
+// Every write is flushed to the medium, so the piece size decides how fast a disk copies.
+const COPY_SECTORS: u64 = 2048
 const MFT_SELF: u64 = 0
 const MFT_MIRROR: u64 = 1
 const MFT_BITMAP: u64 = 6
 const MFT_BADCLUS: u64 = 8
 const FLAG_IN_USE: u64 = 1
+// Records below this one are NTFS's own files; they move in one piece or not at all.
+const FIRST_USER_REC: u64 = 24
 
 struct Ctx {
     rb_raw: u64,
@@ -28,12 +32,15 @@ struct Ctx {
     cbuf: u64,
     bp: u64,
     be: u64,
-    limit: u64
+    limit: u64,
+    need: u64,
+    moved: u64
 }
 
 fn ctx_at(p: u64) -> Ctx {
     var c: Ctx = Ctx {
-        rb_raw: p, rb_rec: p + 4096, jbuf: p + 8192, sbuf: p + 8704, cbuf: p + 9216, bp: 0, be: 0, limit: 0
+        rb_raw: p, rb_rec: p + 4096, jbuf: p + 8192, sbuf: p + 8704, cbuf: p + 9216, bp: 0, be: 0, limit: 0, need: 0,
+        moved: 0
     }
     return c
 }
@@ -164,7 +171,12 @@ fn alloc_total(v: *mut vol.Vol, b: *mut steps.Bufs, out: *mut u64) -> u64 {
     return balloc.count_set(v, rp, re, 0, (*v).clusters, (*b).sec, out)
 }
 
-fn copy_clusters(v: *mut vol.Vol, c: *mut Ctx, src: u64, dst: u64, len: u64) -> u64 {
+fn moved_pct(c: *mut Ctx, clusters: u64) -> u64 {
+    let pct: u64 = ((*c).moved + clusters) * 100 / (*c).need
+    return if pct > 99 { 99 } else { pct }
+}
+
+fn copy_clusters(v: *mut vol.Vol, c: *mut Ctx, src: u64, dst: u64, len: u64, prog: fn(u64, u64) -> u64) -> u64 {
     let total: u64 = len * (*v).spc
     let s0: u64 = src * (*v).spc
     let d0: u64 = dst * (*v).spc
@@ -180,7 +192,9 @@ fn copy_clusters(v: *mut vol.Vol, c: *mut Ctx, src: u64, dst: u64, len: u64) -> 
             return r
         }
         done = done + n
+        prog(1, moved_pct(c, done / (*v).spc))
     }
+    (*c).moved = (*c).moved + len
     return codes.E_OK
 }
 
@@ -215,18 +229,49 @@ fn commit_unit(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, j: *mut rjourna
     return balloc.set_range(v, (*c).bp, (*c).be, (*j).src, (*j).len, false, (*c).sbuf)
 }
 
-fn move_run(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, rp: u64, re: u64, k: u64, src: u64,
-    len: u64) -> u64 {
-    var dst: u64 = 0
-    var r: u64 = balloc.find_free(v, (*c).bp, (*c).be, (*c).limit, len, 0, (*c).sbuf, &dst)
-    if r == codes.E_RANGE {
+// The whole run if one hole takes it, otherwise as much of the part beyond the limit as the largest hole takes.
+fn choose_cut(v: *mut vol.Vol, c: *mut Ctx, n: u64, src: u64, len: u64, cut: *mut msplit.Cut) -> u64 {
+    var got: u64 = 0
+    let want: u64 = if len < (*c).limit { len } else { (*c).limit }
+    let r: u64 = balloc.find_hole(v, (*c).bp, (*c).be, (*c).limit, want, 0, (*c).sbuf, &(*cut).dst, &got)
+    if r != codes.E_OK {
+        return r
+    }
+    if got == 0 || (got < len && n < FIRST_USER_REC) {
         return codes.E_NO_SPACE
     }
+    (*cut).head = 0
+    (*cut).len = got
+    if got < len && src < (*c).limit {
+        (*cut).head = (*c).limit - src
+        let beyond: u64 = len - (*cut).head
+        if beyond < got {
+            (*cut).len = beyond
+        }
+    }
+    return codes.E_OK
+}
+
+fn plan_patch(v: *mut vol.Vol, rec_p: u64, rp: u64, re: u64, k: u64, len: u64, cut: *mut msplit.Cut,
+    p: *mut mpatch.Patch) -> u64 {
+    if (*cut).len == len {
+        let r: u64 = mpatch.build(rec_p, rp, re, k, (*cut).dst, p)
+        if r != codes.E_UNMOVABLE {
+            return r
+        }
+    }
+    return msplit.build(rec_p, (*v).rec_size, rp, re, k, cut, p)
+}
+
+fn move_run(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, rp: u64, re: u64, k: u64, src: u64,
+    len: u64, prog: fn(u64, u64) -> u64) -> u64 {
+    var cut: msplit.Cut = msplit.Cut { head: 0, len: 0, dst: 0 }
+    var r: u64 = choose_cut(v, c, n, src, len, &cut)
     if r != codes.E_OK {
         return r
     }
     var j: rjournal.Journal = rjournal.journal_new()
-    r = mpatch.build((*b).rec, rp, re, k, dst, &j.patch)
+    r = plan_patch(v, (*b).rec, rp, re, k, len, &cut, &j.patch)
     if r != codes.E_OK {
         return r
     }
@@ -234,18 +279,18 @@ fn move_run(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, rp: u64, r
     j.rec_no = n
     j.patch_off = j.patch.off
     j.patch_len = j.patch.len
-    j.src = src
-    j.dst = dst
-    j.len = len
+    j.src = src + cut.head
+    j.dst = cut.dst
+    j.len = cut.len
     r = rjournal.write(v, (*c).jbuf, &j)
     if r != codes.E_OK {
         return r
     }
-    r = balloc.set_range(v, (*c).bp, (*c).be, dst, len, true, (*c).sbuf)
+    r = balloc.set_range(v, (*c).bp, (*c).be, j.dst, j.len, true, (*c).sbuf)
     if r != codes.E_OK {
         return r
     }
-    r = copy_clusters(v, c, src, dst, len)
+    r = copy_clusters(v, c, j.src, j.dst, j.len, prog)
     if r != codes.E_OK {
         return r
     }
@@ -263,7 +308,8 @@ fn move_run(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, rp: u64, r
     return rjournal.write(v, (*c).jbuf, &idle)
 }
 
-fn visit(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, mode: u64, need: *mut u64) -> u64 {
+fn visit(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, mode: u64,
+    prog: fn(u64, u64) -> u64) -> u64 {
     if n == MFT_BADCLUS {
         return codes.E_OK
     }
@@ -281,18 +327,17 @@ fn visit(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, mode: u64, ne
             return codes.E_UNMOVABLE
         }
         if mode == 0 {
-            if (*c).limit <= len {
-                return codes.E_NO_SPACE
-            }
+            // The widest target there is; only the length of the new entry counts here.
+            var cut: msplit.Cut = msplit.Cut { head: 0, len: len, dst: (*c).limit }
             var probe: mpatch.Patch = mpatch.patch_new()
-            let r: u64 = mpatch.build((*b).rec, rp, re, k, (*c).limit - len, &probe)
+            let r: u64 = plan_patch(v, (*b).rec, rp, re, k, len, &cut, &probe)
             if r != codes.E_OK {
                 return r
             }
-            *need = *need + len
+            (*c).need = (*c).need + if lcn < (*c).limit { lcn + len - (*c).limit } else { len }
             skip = skip + 1
         } else {
-            let r: u64 = move_run(v, b, c, n, rp, re, k, lcn, len)
+            let r: u64 = move_run(v, b, c, n, rp, re, k, lcn, len, prog)
             if r != codes.E_OK {
                 return r
             }
@@ -301,18 +346,17 @@ fn visit(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, n: u64, mode: u64, ne
     return codes.E_OK
 }
 
-fn scan(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, mode: u64, need: *mut u64,
-    prog: fn(u64, u64) -> u64) -> u64 {
+fn scan(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, mode: u64, prog: fn(u64, u64) -> u64) -> u64 {
     let nrec: u64 = (*v).mft_size / (*v).rec_size
     let step: u64 = if nrec > 100 { nrec / 100 } else { 1 }
     var n: u64 = 0
     while n < nrec {
-        if n % step == 0 {
-            prog(mode, n * 100 / nrec)
+        if mode == 0 && n % step == 0 {
+            prog(0, n * 100 / nrec)
         }
         let r: u64 = rec.mft_read(v, n, (*b).raw, (*b).rec)
         if r == codes.E_OK && (octets.le16((*b).rec + 22) & FLAG_IN_USE) != 0 {
-            let q: u64 = visit(v, b, c, n, mode, need)
+            let q: u64 = visit(v, b, c, n, mode, prog)
             if q != codes.E_OK {
                 return q
             }
@@ -330,12 +374,11 @@ fn relocate(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, limit: u64, prog: 
     if r != codes.E_OK {
         return r
     }
-    var need: u64 = 0
-    r = scan(v, b, c, 0, &need, prog)
+    r = scan(v, b, c, 0, prog)
     if r != codes.E_OK {
         return r
     }
-    if need == 0 {
+    if (*c).need == 0 {
         return codes.E_OK
     }
     var held: u64 = 0
@@ -343,7 +386,7 @@ fn relocate(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, limit: u64, prog: 
     if r != codes.E_OK {
         return r
     }
-    if limit - held < need {
+    if limit - held < (*c).need {
         return codes.E_NO_SPACE
     }
     var j: rjournal.Journal = rjournal.journal_new()
@@ -353,9 +396,8 @@ fn relocate(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, limit: u64, prog: 
         return r
     }
     var res: u64 = steps.set_dirty(v, b, true)
-    var moved: u64 = 0
     if res == codes.E_OK {
-        res = scan(v, b, c, 1, &moved, prog)
+        res = scan(v, b, c, 1, prog)
     }
     if res == codes.E_OK {
         var top: u64 = 0
@@ -405,7 +447,8 @@ fn recover(v: *mut vol.Vol, b: *mut steps.Bufs, c: *mut Ctx, done: *mut u64) -> 
         }
     }
     if j.state == rjournal.ST_COPIED {
-        if j.patch_off + j.patch_len > (*v).rec_size {
+        if j.patch_off + j.patch_len > (*v).rec_size || j.patch.used > (*v).rec_size
+            || j.patch.alen_at + 4 > (*v).rec_size {
             return codes.E_CORRUPT
         }
         r = commit_unit(v, b, c, &j)

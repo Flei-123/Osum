@@ -23,6 +23,10 @@ MUTATIONS = [
     ("mpatch", "sparse target accepted", "mpatch.fi", "if it.sparse != 0 || new_lcn == 0", "if new_lcn == 0", True),
     ("mpatch", "two's complement off by one", "mpatch.fi", "(18446744073709551615 - (b - a)) + 1", "(18446744073709551615 - (b - a))", True),
     ("mpatch", "sparse runs between k and next dropped", "mpatch.fi", "bytes.copy(d + w, end_k, mid_len)\n    w = w + mid_len", "w = w + 0", True),
+    ("msplit", "part before the cut dropped", "msplit.fi", "        w = w + put_run(w, (*c).head, (*t).lcn, base)\n", "", True),
+    ("msplit", "next run keeps the old base", "msplit.fi", "w = w + put_run(w, (*t).next_len, (*t).next_lcn, base)", "w = w + put_run(w, (*t).next_len, (*t).next_lcn, (*t).lcn)", True),
+    ("msplit", "attributes behind not moved up", "msplit.fi", "bytes.copy(d + room + grow, re, behind)", "bytes.copy(d + room, re, behind)", True),
+    ("msplit", "record size not checked", "msplit.fi", " || used + grow > rec_size {", " {", True),
     ("rjournal", "crc not checked", "rjournal.fi", "if table.crc32(buf, CRC_AT) != octets.le32(buf + CRC_AT) {", "if false {", True),
     ("rjournal", "state not validated", "rjournal.fi", "(state < ST_SESSION || state > ST_COPIED) || plen", "plen", True),
     ("rjournal", "patch length not validated", "rjournal.fi", "|| plen > mpatch.PATCH_MAX {", "{", True),
@@ -52,4 +56,4 @@ for i, (mod, name, fname, old, new, _) in enumerate(MUTATIONS):
     if "FAIL" not in out:
         print("MUTATION DID NOT BUILD OR CRASHED instead of failing a check: %s: %s\n%s" % (mod, name, out[:400])); sys.exit(1)
     n_ok += 1
-print("%d source mutations of balloc/mpatch/rjournal, each caught by the unit test" % n_ok)
+print("%d source mutations of balloc/mpatch/msplit/rjournal, each caught by the unit test" % n_ok)
