@@ -10,7 +10,7 @@
 #      KARGS (default "osum vfs nokbd nosched noproc nofs fremdtrace"), SMP (1), DONE (marker the guest prints at the end, FX-END),
 #      SPEC (an existing mkroot spec; default <workdir>/fxrun/spec.txt), KEEP=1 (keep the disk image),
 #      GUI=1 (replace busybox sh/sleep/echo/cat/ls by the Osum programs, add wayd, fonts and keymaps: the guest script is then an Osum-sh script),
-#      EXTRA="/guest/path=host/path@755 ..." (more spec entries).
+#      EXTRA="/guest/path=host/path@755 ..." (more spec entries; they replace entries of the same guest path).
 #      QEMU_EXTRA="-vga std -netdev ... -device ..." (more QEMU arguments, word-split).
 # Result: <outdir>/ser.txt (raw serial), <outdir>/ser.clean, <outdir>/summary.txt (ENOSYS numbers, failing mem calls, user faults, guest markers).
 set -uo pipefail
@@ -54,7 +54,12 @@ if [ -f "$WD/fx-root/usr/share/mime/mime.cache" ]; then
     grep -qxF "/usr/share/mime/@755" "$OUT/spec.txt" || { grep -qxF "/usr/share/@755" "$OUT/spec.txt" || echo "/usr/share/@755" >> "$OUT/spec.txt"; echo "/usr/share/mime/@755" >> "$OUT/spec.txt"; }
     grep -q "^/usr/share/mime/mime.cache=" "$OUT/spec.txt" || echo "/usr/share/mime/mime.cache=$WD/fx-root/usr/share/mime/mime.cache@644" >> "$OUT/spec.txt"
 fi
-for e in ${EXTRA:-}; do echo "$e" >> "$OUT/spec.txt"; done
+# An EXTRA entry replaces the root's entry at the same guest path (e.g. a package's newer libdrm).
+if [ -n "${EXTRA:-}" ]; then
+    printf '%s\n' $EXTRA > "$OUT/extra.txt"
+    awk -F'=|->' 'NR == FNR { if ($1 !~ /\/@/) own[$1] = 1; next } !($1 in own)' "$OUT/extra.txt" "$OUT/spec.txt" > "$OUT/spec.rest"
+    cat "$OUT/spec.rest" "$OUT/extra.txt" > "$OUT/spec.txt"
+fi
 ulimit -s 65536
 mapfile -t SP < "$OUT/spec.txt"
 BLOCKS=$(python3 -I tools/linuxapps/imagesize.py "$OUT/spec.txt" "$BLOCKS" "/etc/fx.sh=$OUT/fx.sh@755") \

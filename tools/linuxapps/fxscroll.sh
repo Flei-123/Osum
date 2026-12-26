@@ -23,7 +23,7 @@ if [ -n "${FXS_GL:-}${FXS_GPU:-}" ]; then
     WAYD_ARGS="t"
 fi
 if [ -n "${FXS_GPU:-}" ]; then
-    PKG=${MESA_PKG:-$WD/mesa-virgl-26.1.6}
+    PKG=${MESA_PKG:-$WD/mesa-26.1.6}
     GL_EXTRA="$(python3 -I tools/mesa/extra.py "$PKG" "$WD/fxrun/spec.txt") /usr/lib/firefox/defaults/pref/autoconfig.js=$PWD/tools/mesa/fxgpu-autoconfig.js@644 /usr/lib/firefox/fxgpu.cfg=$PWD/tools/mesa/fxgpu.cfg@644"
     { grep -v 'webrender' assets/xfx/user.js; cat tools/mesa/fxgpu-user.js; } > "$OUT/user.js"
     USERJS=$OUT/user.js

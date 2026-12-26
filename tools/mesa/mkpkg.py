@@ -11,13 +11,13 @@ LXSTORE = os.path.join(HERE, "..", "linuxapps", "lxstore")
 sys.path.insert(0, LXSTORE)
 import mkpkgs
 
-PACKAGE = "mesa-virgl"
+PACKAGE = "mesa"
 CONFIG = "kind=runtime\nproc=mesa\ncheck=/usr/lib/libgallium-%s.so\n"
 FIELDS = {
     "name": PACKAGE,
-    "title": "Mesa virgl",
-    "summary": "GPU libraries for Linux apps (Mesa %s, virgl, no LLVM)",
-    "keys": "linux,mesa,gpu,virgl",
+    "title": "Mesa",
+    "summary": "GPU libraries for Linux apps (Mesa %s: Intel, virtio-gpu, software)",
+    "keys": "linux,mesa,gpu,intel,vulkan,virgl",
     "category": "System",
     "icon": "terminal",
 }

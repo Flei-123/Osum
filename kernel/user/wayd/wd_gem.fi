@@ -3,12 +3,12 @@ profile kernel
 
 import ulib
 import libc.errno
+import drmnode
 import wayd.wd_sysno
 import wayd.wd_state
 
 export { import_fd, pull, bind_slot, handle_of, release_slot, client_gone }
 
-const NODE_FLAGS: u64 = 0x80002
 const IOCTL_PRIME_FD_TO_HANDLE: u64 = 0xC00C642E
 const IOCTL_GEM_CLOSE: u64 = 0x40086409
 const IOCTL_TRANSFER_FROM_HOST: u64 = 0xC02C6446
@@ -16,18 +16,20 @@ const BOX_DEPTH: u64 = 1
 const NO_HANDLE: u64 = 0
 const LOW32: u64 = 0xFFFFFFFF
 
-static mut node_path: [u8; 20] = "/dev/dri/renderD128\0"
+static mut virtio_name: [u8; 11] = "virtio_gpu\0"
 static mut node_fd: u64 = 0
 static mut node_tried: bool = false
+// virtio-gpu keeps the pixels on the host until asked; every other driver maps the real memory.
+static mut host_copy: bool = false
 static mut ioc: [u64; 8] = [0 as u64; 8]
 static mut slot_handle: [u64; 2048] = [0 as u64; 2048]
 
 fn node() -> u64 {
     if node_fd == 0 && !node_tried {
         node_tried = true
-        let fd: u64 = ulib.sys(wd_sysno.SYS_OPEN, (&node_path[0 as usize]) as u64, NODE_FLAGS, 0)
-        if !errno.is_error(fd) {
-            node_fd = fd
+        node_fd = drmnode.open_render()
+        if node_fd != 0 {
+            host_copy = drmnode.driver_is(node_fd, (&virtio_name[0 as usize]) as u64)
         }
     }
     return node_fd
@@ -50,6 +52,9 @@ fn import_fd(fd: u64) -> u64 {
 }
 
 fn pull(handle: u64, w: u64, h: u64, stride: u64) -> bool {
+    if !host_copy {
+        return true
+    }
     ioc[0 as usize] = handle
     ioc[1 as usize] = 0
     ioc[2 as usize] = w | (h << 32)
