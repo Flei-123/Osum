@@ -7,7 +7,6 @@
 
 void lkpi_heap_release(void);
 void *lkpi_alloc_aligned(size_t size, size_t align);
-void *lkpi_pages_alloc(size_t size);
 bool lkpi_pages_free(const void *ptr);
 size_t lkpi_pages_used(void);
 void lkpi_pages_release(void);

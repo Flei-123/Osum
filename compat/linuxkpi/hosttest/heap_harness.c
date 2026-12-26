@@ -210,6 +210,30 @@ static void reuse_and_double_free(void)
 	check(double_free_reports == 1, "a second free of the same page is reported once");
 }
 
+#define LARGEST_ORDER 9
+
+/* alloc_pages(order): the block lies at a multiple of its size, also next to single pages. */
+static void blocks_naturally_aligned(void)
+{
+	void *block[LARGEST_ORDER + 1];
+	void *single[LARGEST_ORDER + 1];
+	bool aligned = true;
+	u32 order;
+
+	for (order = 0; order <= LARGEST_ORDER; order++) {
+		size_t bytes = PAGE_BYTES << order;
+
+		single[order] = lkpi_alloc_aligned(PAGE_BYTES, PAGE_BYTES);
+		block[order] = lkpi_alloc_aligned(bytes, bytes);
+		aligned = aligned && block[order] && !((u64)block[order] & (bytes - 1)) && all_zero(block[order], bytes);
+	}
+	check(aligned, "a block of 2^n pages lies at a multiple of its size");
+	for (order = 0; order <= LARGEST_ORDER; order++) {
+		kfree(single[order]);
+		kfree(block[order]);
+	}
+}
+
 static void exhaustion_unwinds(void)
 {
 	u32 got = 0;
@@ -236,6 +260,7 @@ int main_entry(void)
 	rx_ring_footprint();
 	ax201_mix();
 	reuse_and_double_free();
+	blocks_naturally_aligned();
 	oversized_refused();
 	exhaustion_unwinds();
 	out_num("checks=", checks);

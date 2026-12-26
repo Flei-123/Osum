@@ -169,9 +169,11 @@ struct page *nth_page(struct page *page, int n)
 	return page ? pfn_to_page(page_to_pfn(page) + n) : NULL;
 }
 
+/* A block lies at a multiple of its size, as in Linux: drivers count on it, and it never leaves its section of the page map
+ * (page_map.c), so `page + n` is the n-th page of the block. */
 struct page *alloc_pages(gfp_t gfp, unsigned int order)
 {
-	void *block = lkpi_alloc_aligned(PAGE_SIZE << order, PAGE_SIZE);
+	void *block = lkpi_alloc_aligned(PAGE_SIZE << order, PAGE_SIZE << order);
 	struct page *head;
 
 	(void)gfp;

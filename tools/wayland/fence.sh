@@ -73,7 +73,8 @@ grep -a '^wlfence:' "$D/new.klar" | sed 's/^/        | /'
 grep -qa "lkpi: /dev/dri served by fakegc" "$D/new.klar" && ok "driver serves /dev/dri" || bad "driver did not take /dev/dri"
 grep -qa "EXCEPTION" "$D/new.klar" && bad "kernel exception" || ok "no kernel exception"
 between "a finished frame is shown at once" "$(value new ready frame_ms)" 0 50
-between "an unfinished frame is shown after its fence" "$(value new late frame_ms)" 59 98
+[ "$(value new late rendered)" = 1 ] && ok "an unfinished frame is not shown before its fence" || bad "an unfinished frame was shown: $(grep -a '^wlfence: late' "$D/new.klar")"
+between "and right after it" "$(value new late frame_ms)" 50 98
 between "another client goes on meanwhile" "$(value new late other_ms)" 0 30
 between "the next finished frame is shown at once" "$(value new again frame_ms)" 0 50
 between "a fence that never comes holds the window for a tenth of a second" "$(value new hung frame_ms)" 90 250
@@ -81,8 +82,7 @@ between "another client goes on next to a hung frame" "$(value new hung other_ms
 
 if mutant nowait wayd/wd_fence.fi 's/^    if unfinished == NONE {/    if true {/'; then
     runvm nowait "$D/nowait/bin/wayd.elf"
-    early=$(value nowait late frame_ms)
-    [ "$early" -ge 0 ] && [ "$early" -lt 59 ] && ok "counter-proof: without the check the unfinished frame is shown ($early ms)" || bad "mutant 'never waits': late frame after $early ms"
+    [ "$(value nowait late rendered)" = 0 ] && ok "counter-proof: without the check the unfinished frame is shown" || bad "mutant 'never waits': $(grep -a '^wlfence: late' "$D/nowait.klar")"
 else bad "mutant 'never waits' does not build"; fi
 if mutant blocking wayd/wd_gem.fi 's/(&poll_entry\[0 as usize\]) as u64, 1, 0)/(\&poll_entry[0 as usize]) as u64, 1, 100)/'; then
     runvm blocking "$D/blocking/bin/wayd.elf"

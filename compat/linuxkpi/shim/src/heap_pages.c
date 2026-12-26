@@ -36,7 +36,8 @@ static void frames_mark(struct page_arena *a, u64 first, u64 count, bool used)
 	}
 }
 
-static u64 find_run(const struct page_arena *a, u64 count)
+/* First free run of `count` frames whose frame number is a multiple of `align`. */
+static u64 find_run(const struct page_arena *a, u64 count, u64 align)
 {
 	u64 frame = 0;
 	u64 len = 0;
@@ -50,7 +51,7 @@ static u64 find_run(const struct page_arena *a, u64 count)
 			continue;
 		}
 		len = frame_used(a, frame) ? 0 : len + 1;
-		if (len == count)
+		if (len >= count && !((a->base / FRAME_BYTES + frame + 1 - count) & (align - 1)))
 			return frame + 1 - count;
 	}
 	return NOT_FOUND;
@@ -132,26 +133,29 @@ static struct page_arena *owner_of(const void *ptr)
 	return NULL;
 }
 
-void *lkpi_pages_alloc(size_t size)
+static void *pages_alloc(size_t size, u64 align)
 {
 	u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES;
+	/* A new arena starts at any frame: this many always hold an aligned run. */
+	u64 enough;
 	struct page_arena *a;
 	unsigned int i;
 	u64 first;
 
 	if (count == 0)
 		count = 1;
+	enough = count + align - 1;
 	if (count > LKPI_PAGES_RUN_MAX) {
 		_printk("lkpi: page alloc %lu too large\n", (unsigned long)size);
 		return NULL;
 	}
 	for (i = 0; i < page_arena_count; i++) {
-		first = find_run(&page_arenas[i], count);
+		first = find_run(&page_arenas[i], count, align);
 		if (first != NOT_FOUND)
 			return take_run(&page_arenas[i], first, count);
 	}
-	a = grow(count);
-	return a ? take_run(a, 0, count) : NULL;
+	a = enough <= LKPI_PAGES_RUN_MAX ? grow(enough) : NULL;
+	return a ? take_run(a, find_run(a, count, align), count) : NULL;
 }
 
 bool lkpi_pages_free(const void *ptr)
@@ -179,13 +183,14 @@ bool lkpi_pages_free(const void *ptr)
 	return true;
 }
 
+/* `align` is a power of two and at least a page. */
 void *lkpi_alloc_aligned(size_t size, size_t align)
 {
-	if (align != FRAME_BYTES) {
+	if (align < FRAME_BYTES || (align & (align - 1))) {
 		_printk("lkpi: unsupported alignment %lu\n", (unsigned long)align);
 		return NULL;
 	}
-	return lkpi_pages_alloc(size);
+	return pages_alloc(size, align / FRAME_BYTES);
 }
 
 size_t lkpi_pages_used(void)

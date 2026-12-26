@@ -93,6 +93,7 @@ heapmutant() {
     fi
 }
 heapmutant padframe src/heap_pages.c "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES;" "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES + 1;"
+heapmutant anyplace src/heap_pages.c "!((a->base / FRAME_BYTES + frame + 1 - count) & (align - 1))" "align"
 heapmutant fewarenas src/heap_pages.c "#define PAGE_ARENA_MAX 200" "#define PAGE_ARENA_MAX 2"
 heapmutant nozero src/heap_pages.c "return memset(ptr, 0, count * FRAME_BYTES);" "return ptr;"
 heapmutant leakrelease src/heap_pages.c "k_frames_free(page_arenas[i].base, page_arenas[i].frames);

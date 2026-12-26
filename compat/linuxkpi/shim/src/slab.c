@@ -111,7 +111,7 @@ void kmem_cache_free(struct kmem_cache *cache, void *object)
 unsigned long __get_free_pages(gfp_t gfp, unsigned int order)
 {
 	(void)gfp;
-	return (unsigned long)lkpi_alloc_aligned(PAGE_SIZE << order, PAGE_SIZE);
+	return (unsigned long)lkpi_alloc_aligned(PAGE_SIZE << order, PAGE_SIZE << order);
 }
 
 void free_pages(unsigned long addr, unsigned int order)

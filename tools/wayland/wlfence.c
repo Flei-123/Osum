@@ -142,17 +142,25 @@ static struct wl_buffer *wrap(struct client *c, int dmabuf)
     return buf;
 }
 
+static int rendered(int dmabuf)
+{
+    struct pollfd p = { .fd = dmabuf, .events = POLLIN };
+    return poll(&p, 1, 0) == 1;
+}
+
 static void read_events(struct client *c)
 {
     struct pollfd p = { .fd = wl_display_get_fd(c->dpy), .events = POLLIN };
-    while (wl_display_prepare_read(c->dpy)) wl_display_dispatch_pending(c->dpy);
+    while (wl_display_prepare_read(c->dpy)) {
+        if (wl_display_dispatch_pending(c->dpy) < 0) return;
+    }
     wl_display_flush(c->dpy);
     if (poll(&p, 1, 1) > 0) wl_display_read_events(c->dpy);
     else wl_display_cancel_read(c->dpy);
     wl_display_dispatch_pending(c->dpy);
 }
 
-/* Shows a new buffer; prints when its frame callback came and the slowest roundtrip of the other client until then. */
+/* Shows a new buffer; prints when its frame callback came, whether the rendering was done by then, and the slowest roundtrip of the other client until then. */
 static void show(const char *name, struct client *c, struct client *other, int node, unsigned delay_ms)
 {
     int dmabuf = new_dmabuf(node), done = 0;
@@ -168,14 +176,15 @@ static void show(const char *name, struct client *c, struct client *other, int n
     wl_surface_damage_buffer(c->surface, 0, 0, SIDE, SIDE);
     wl_surface_commit(c->surface);
     wl_display_flush(c->dpy);
-    while (!done && now_us() - start < GIVE_UP_MS * US_PER_MS) {
+    while (!done && !wl_display_get_error(c->dpy) && now_us() - start < GIVE_UP_MS * US_PER_MS) {
         uint64_t asked = now_us();
         wl_display_roundtrip(other->dpy);
         uint64_t took = now_us() - asked;
         if (took > slowest) slowest = took;
         read_events(c);
     }
-    printf("wlfence: %s done=%d frame_ms=%u other_ms=%u error=%d\n", name, done, (unsigned)((now_us() - start) / US_PER_MS),
+    unsigned shown_ms = (unsigned)((now_us() - start) / US_PER_MS);
+    printf("wlfence: %s done=%d rendered=%d frame_ms=%u other_ms=%u error=%d\n", name, done, rendered(dmabuf), shown_ms,
            (unsigned)(slowest / US_PER_MS), wl_display_get_error(c->dpy));
     close(dmabuf);
 }

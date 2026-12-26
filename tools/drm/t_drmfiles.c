@@ -158,6 +158,35 @@ static void check_page_order(int fd)
 }
 
 /* A mapping holds the buffer: closing the handle must not free the pages under it. */
+#define MANY_BUFFERS 120
+#define MANY_BYTES (9 * PAGE_BYTES)
+
+/* Buffers spread over the driver's memory: every page of every one is mapped and is its own. */
+static void check_many_buffers(int fd)
+{
+    static uint32_t *map[MANY_BUFFERS];
+    uint32_t handle[MANY_BUFFERS];
+    int made = 0, wrong = 0;
+    for (; made < MANY_BUFFERS; made++) {
+        struct fakegc_gem_create c = { .size = MANY_BYTES, .kind = FAKEGC_BO_PAGES };
+        if (DRV(fd, FAKEGC_NR_GEM_CREATE, &c)) break;
+        handle[made] = c.handle;
+        map[made] = mmap(0, MANY_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)gem_offset(fd, c.handle));
+        if (map[made] == MAP_FAILED) {
+            gem_close(fd, c.handle);
+            break;
+        }
+        for (unsigned page = 0; page < MANY_BYTES / PAGE_BYTES; page++) map[made][page * PAGE_BYTES / 4] = made * 16 + page;
+    }
+    int err = errno;
+    for (int i = 0; i < made; i++) {
+        for (unsigned page = 0; page < MANY_BYTES / PAGE_BYTES; page++) wrong += map[i][page * PAGE_BYTES / 4] != i * 16 + page;
+        munmap(map[i], MANY_BYTES);
+        gem_close(fd, handle[i]);
+    }
+    CHECK("gem_mmap_many_buffers", made == MANY_BUFFERS && wrong == 0, "made=%d wrong=%d errno=%d", made, wrong, err);
+}
+
 static void check_gem_lifetime(int fd)
 {
     int before = live_page_buffers(fd);
@@ -428,6 +457,7 @@ static int suite(void)
     check_gem(a, b, FAKEGC_BO_CORE, "gem_mmap_core_buffer", "gem_mmap_core_without_handle_refused");
     check_gem(a, b, FAKEGC_BO_PAGES, "gem_mmap_page_buffer", "gem_mmap_page_without_handle_refused");
     check_page_order(a);
+    check_many_buffers(a);
     check_gem_lifetime(a);
     check_prime(a, b);
     check_dmabuf_file(a);
