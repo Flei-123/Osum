@@ -101,7 +101,7 @@ python3 -I - "$1" "$2" <<'PY'
 import sys,os,re
 r=sys.argv[1]; v=sys.argv[2]
 src=open(os.path.join(r,"kernel/user/fuiglyph.fi"),'rb').read().decode('latin1')
-pat=open(os.path.join(v,"lib/fui/painter.fi"),'rb').read().decode('latin1')
+pat=open(os.path.join(v,"lib/fui/painter/painter_glyph.fi"),'rb').read().decode('latin1')
 m=re.search(r'^fn fontset\(.*?^}', src, re.S|re.M)
 fs=m.group(0) if m else ""
 def say(ok,t): print(("OK    " if ok else "FAIL  ")+t)
