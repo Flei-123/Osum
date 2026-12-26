@@ -7,4 +7,7 @@ Gates for the floating task bar (window panes, `kernel/ui/wm/wmpanes.fi`, `kerne
   check, a grey island tint must fail the colour check.
 - `fullscreen.sh` (gate `taskfull`, three boots): a window made fullscreen with F11 and the fullscreen video player cover
   both islands; click, Windows key, way back. `fullscreen.py` judges. Counter-proof: no fullscreen layer.
-- `lib.sh` is shared by both. Run with `/root/jarvis/bin/heavy bash tools/taskislands/<script>`; KVM.
+- `maximized.sh` (gate `taskmax`, six boots): the conf key `maximized`: dock (default when missing), hide with reveal
+  at the edge, float read at boot, closing the window, live switch in Settings. `maximized.py` judges. Counter-proof:
+  a taskbar that keeps the floating reserve under maximised windows.
+- `lib.sh` is shared by `run.sh` and the others. Run with `/root/jarvis/bin/heavy bash tools/taskislands/<script>`; KVM.
