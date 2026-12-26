@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.folders -- where theme files live, and the file operations on them.
+//
+//   system   /etc/themes/           shipped with the system
+//   own      <config>/fui/themes/   the user's themes; themeact's store, shared with fUi apps
+//   account  /users/<name>/config/themes/   copies kept with the account
+//   legacy   /etc/themes.local/     where presets were saved before the shared format
+profile app
+
+import std.dir
+import std.fs
+import std.rt
+import fui.themeio.themetext
+import fui.themeio.themeparse
+import fui.themeio.themestore
+import msg
+
+export { dir_sys, dir_legacy, dir_own, dir_account, cstr, view, push, join, names, next_line, read_small,
+    write_text, text, addr }
+
+static W_SYS: [u8; 12] = "/etc/themes/"
+static W_LEGACY: [u8; 18] = "/etc/themes.local/"
+static W_THEMES: [u8; 7] = "themes/"
+static mut account: [u8; 128] = [0 as u8; 128]
+
+fn dir_sys() -> str {
+    unsafe { return str { p: &W_SYS[0], n: 12 } }
+}
+
+fn dir_legacy() -> str {
+    unsafe { return str { p: &W_LEGACY[0], n: 18 } }
+}
+
+fn addr(s: str) -> u64 {
+    unsafe { return s.p as u64 }
+}
+
+// A string over bytes that outlive it (static text, a buffer of the caller).
+fn text(p: u64, n: usize) -> str {
+    unsafe { return str { p: p as *u8, n: n } }
+}
+
+fn view(b: *mut rt.Buf) -> str {
+    return str { p: rt.buf_data(b), n: rt.buf_len(b) }
+}
+
+fn cstr(p: u64) -> str {
+    var n: usize = 0
+    while p != 0 && themetext.at(p, n) != 0 as u32 {
+        n = n + 1
+    }
+    return text(p, n)
+}
+
+fn push(b: *mut rt.Buf, s: str) {
+    rt.buf_push_bytes(b, addr(s), s.n)
+}
+
+fn join(folder: str, name: str, suffix: str, out: *mut rt.Buf) {
+    rt.buf_set_len(out, 0)
+    push(out, folder)
+    push(out, name)
+    push(out, suffix)
+}
+
+// "<config>/fui/themes/"; false = this user has no config folder.
+fn dir_own(out: *mut rt.Buf) -> bool {
+    if !themestore.store_root(out) {
+        return false
+    }
+    push(out, "/themes/")
+    return true
+}
+
+// The account's theme folder, next to its locale file; "" = no account.
+fn dir_account() -> str {
+    var locale: [u8; 128] = [0 as u8; 128]
+    var at: u64 = 0
+    unsafe { at = (&locale[0]) as u64 }
+    if !msg.user_path(at) {
+        return ""
+    }
+    let path: str = cstr(at)
+    var n: usize = path.n
+    while n > 0 && path.chars(n - 1) != 47 as u8 {
+        n = n - 1
+    }
+    var i: usize = 0
+    while i < n + 7 && i < 128 {
+        unsafe {
+            if i < n {
+                account[i] = path.chars(i)
+            } else {
+                account[i] = W_THEMES[i - n]
+            }
+        }
+        i = i + 1
+    }
+    unsafe { return str { p: &account[0], n: i } }
+}
+
+fn ends_with(s: str, suffix: str) -> bool {
+    return s.n > suffix.n && themetext.same(addr(s) + (s.n - suffix.n) as u64, suffix.n, addr(suffix), suffix.n)
+}
+
+// The names (without `suffix`) of the files of `folder` that end in it, one per line.
+// allow_escape: `d.name` is a view into this frame; its bytes are copied right away.
+#[allow_escape]
+fn names(folder: str, suffix: str, out: *mut rt.Buf) {
+    if folder.n == 0 {
+        return
+    }
+    var d: dir.Dir = dir.open(folder)
+    if !dir.is_open(&d) {
+        return
+    }
+    while dir.next(&d) {
+        if ends_with(d.name, suffix) && d.name.chars(0) != 46 as u8 {
+            rt.buf_push_bytes(out, addr(d.name), d.name.n - suffix.n)
+            rt.buf_push(out, 10 as u8)
+        }
+    }
+    dir.close(&d)
+}
+
+// The line of a list that starts at `at`; `at` moves behind it. "" = the end.
+fn next_line(list: *mut rt.Buf, at: *mut usize) -> str {
+    let p: u64 = rt.buf_ptr(list)
+    let n: usize = rt.buf_len(list)
+    unsafe {
+        let a: usize = *at
+        if a >= n {
+            return text(p, 0)
+        }
+        let b: usize = themetext.line_end(p, n, a)
+        *at = b + 1
+        return str { p: (p + a as u64) as *u8, n: b - a }
+    }
+}
+
+// A theme-sized file. false = missing, not a plain file, or over the format's limit.
+fn read_small(path: str, out: *mut rt.Buf) -> bool {
+    let info: fs.FileInfo = fs.stat(path) catch fs.FileInfo { kind: 0 as u8, mode: 0 as u32, size: 0 as u64, mtime_ns: 0 - 1 }
+    if info.mtime_ns < 0 || info.kind != fs.KIND_FILE || info.size > themeparse.FILE_MAX as u64 {
+        return false
+    }
+    rt.buf_set_len(out, 0)
+    let got: usize = fs.read_file(path, out) catch 0
+    return got > 0
+}
+
+fn write_text(path: str, p: u64, n: usize) -> bool {
+    var cut: usize = path.n
+    while cut > 1 && path.chars(cut - 1) != 47 as u8 {
+        cut = cut - 1
+    }
+    let parent: str = text(addr(path), cut - 1)
+    // mkdir_all answers false for a folder that exists already
+    if cut > 1 && !(fs.mkdir_all(parent) catch false) && !fs.is_dir(parent) {
+        return false
+    }
+    return fs.write_atomic(path, p, n) catch false
+}

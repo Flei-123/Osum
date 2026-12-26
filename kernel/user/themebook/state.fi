@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.state -- puts a look on the running system (/etc/theme.conf, /etc/taskbar.conf) and keeps the
+// two files of the state before it, so that the last apply can be undone.
+profile app
+
+import std.rt
+import fui.themeio.themestore
+import fui.themeio.themetext
+import confstore
+import fuiapp.hostwin
+import themebook.folders
+import themebook.keylines
+import themebook.look
+import uitheme
+
+export { write, snapshot, restore }
+
+const TASKBAR_HEIGHT: u64 = 28
+const TASKBAR_WIDTH: u64 = 104
+
+static mut P_CONF: [u8; 16] = "/etc/theme.conf\0"
+static mut P_TASKBAR: [u8; 18] = "/etc/taskbar.conf\0"
+
+fn path_conf() -> str {
+    return folders.cstr((&P_CONF[0 as usize]) as u64)
+}
+
+fn path_taskbar() -> str {
+    return folders.cstr((&P_TASKBAR[0 as usize]) as u64)
+}
+
+fn mode_word(mode: u64) -> str {
+    if mode == uitheme.MODE_LIGHT {
+        return "light"
+    }
+    if mode == uitheme.MODE_DARK {
+        return "dark"
+    }
+    return "auto"
+}
+
+// a setting the theme does not name is left out, so that the shape file decides
+fn put_number(out: *mut rt.Buf, key: str, v: u64) {
+    if v != look.NONE {
+        keylines.number_line(out, key, v)
+    }
+}
+
+fn conf_text(l: *mut look.Look, out: *mut rt.Buf) {
+    folders.push(out, "# written by the theme book\n")
+    unsafe {
+        keylines.line(out, "scheme", folders.cstr((&(*l).scheme[0]) as u64))
+        if (*l).dscheme[0] != 0 as u8 {
+            keylines.line(out, "dark_scheme", folders.cstr((&(*l).dscheme[0]) as u64))
+        }
+        keylines.line(out, "mode", mode_word((*l).mode))
+        keylines.line(out, "shape", folders.cstr((&(*l).shape[0]) as u64))
+        if (*l).accent == look.NONE {
+            keylines.line(out, "accent", "")
+        } else {
+            keylines.color_line(out, "accent", (*l).accent)
+        }
+        keylines.line(out, "light_start", "07:00")
+        keylines.line(out, "dark_start", "19:00")
+        put_number(out, "radius", (*l).radius)
+        put_number(out, "taskbar_alpha", (*l).tba)
+        put_number(out, "window_alpha", (*l).wa)
+        put_number(out, "blur", (*l).blur)
+    }
+}
+
+// The number after `key=` in (text), else `fallback`. Height, width, autohide and ontop of the taskbar are
+// the user's own and survive a theme.
+fn kept(text: *mut rt.Buf, key: str, fallback: u64) -> u64 {
+    var at: usize = 0
+    var l: str = folders.next_line(text, &at)
+    while at <= rt.buf_len(text) {
+        if l.n > key.n + 1 && l.chars(key.n) == 61 as u8 && themetext.same(folders.addr(l), key.n, folders.addr(key), key.n) {
+            let v: i64 = themetext.parse_num(folders.addr(l) + (key.n + 1) as u64, l.n - key.n - 1)
+            if v >= 0 {
+                return v as u64
+            }
+        }
+        if at == rt.buf_len(text) {
+            return fallback
+        }
+        l = folders.next_line(text, &at)
+    }
+    return fallback
+}
+
+fn taskbar_text(l: *mut look.Look, old: *mut rt.Buf, out: *mut rt.Buf) {
+    folders.push(out, "# written by the theme book\n")
+    unsafe {
+        keylines.line(out, "edge", folders.cstr(hostwin.edge_name((*l).edge)))
+    }
+    put_number(out, "height", kept(old, "height", TASKBAR_HEIGHT))
+    put_number(out, "width", kept(old, "width", TASKBAR_WIDTH))
+    put_number(out, "autohide", kept(old, "autohide", 0))
+    put_number(out, "ontop", kept(old, "ontop", 1))
+    unsafe {
+        if (*l).align == 1 {
+            keylines.line(out, "align", "center")
+        } else {
+            keylines.line(out, "align", "left")
+        }
+    }
+}
+
+fn save_conf(text: *mut rt.Buf) -> bool {
+    return confstore.save((&P_CONF[0 as usize]) as u64, rt.buf_ptr(text), rt.buf_len(text) as u64)
+}
+
+fn save_taskbar(text: *mut rt.Buf) -> bool {
+    return folders.write_text(path_taskbar(), rt.buf_ptr(text), rt.buf_len(text))
+}
+
+fn write(l: *mut look.Look) -> bool {
+    var old: rt.Buf = rt.buf_new()
+    var text: rt.Buf = rt.buf_new()
+    let _had: bool = folders.read_small(path_taskbar(), &old)
+    conf_text(l, &text)
+    var ok: bool = save_conf(&text)
+    if ok {
+        rt.buf_set_len(&text, 0)
+        taskbar_text(l, &old, &text)
+        ok = save_taskbar(&text)
+    }
+    rt.buf_free(&old)
+    rt.buf_free(&text)
+    return ok
+}
+
+fn previous(name: str, out: *mut rt.Buf) -> bool {
+    if !themestore.store_root(out) {
+        return false
+    }
+    folders.push(out, name)
+    return true
+}
+
+fn keep_copy(source: str, name: str) {
+    var text: rt.Buf = rt.buf_new()
+    var path: rt.Buf = rt.buf_new()
+    if folders.read_small(source, &text) && previous(name, &path) {
+        let _kept: bool = folders.write_text(folders.view(&path), rt.buf_ptr(&text), rt.buf_len(&text))
+    }
+    rt.buf_free(&text)
+    rt.buf_free(&path)
+}
+
+// Call before a change; without a config folder there is nothing to return to and `restore` says so.
+fn snapshot() {
+    keep_copy(path_conf(), "/previous-theme.conf")
+    keep_copy(path_taskbar(), "/previous-taskbar.conf")
+}
+
+fn restore() -> bool {
+    var conf: rt.Buf = rt.buf_new()
+    var bar: rt.Buf = rt.buf_new()
+    var path: rt.Buf = rt.buf_new()
+    var ok: bool = previous("/previous-theme.conf", &path) && folders.read_small(folders.view(&path), &conf)
+    if ok {
+        ok = save_conf(&conf)
+    }
+    rt.buf_set_len(&path, 0)
+    if ok && previous("/previous-taskbar.conf", &path) && folders.read_small(folders.view(&path), &bar) {
+        ok = save_taskbar(&bar)
+    }
+    rt.buf_free(&conf)
+    rt.buf_free(&bar)
+    rt.buf_free(&path)
+    return ok
+}

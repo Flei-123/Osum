@@ -219,8 +219,8 @@ for s in assets/shapes/*.shape; do
     ARGS+=("/etc/shapes/$(basename "$s" .shape)=$s@0644")
 done
 ARGS+=(/etc/themes/)
-for s in assets/themes/*.preset; do
-    ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+for s in assets/themes/*.theme; do
+    ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
 done
 if python3 tools/netview/icons.py bauen "$OUT/nvicons" > "$OUT/nvicons.log" 2>&1; then
     ARGS+=(/etc/netview/)

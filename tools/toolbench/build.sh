@@ -144,8 +144,8 @@ for s in assets/shapes/*.shape; do
     ARGS+=("/etc/shapes/$(basename "$s" .shape)=$s@0644")
 done
 ARGS+=(/etc/themes/)
-for s in assets/themes/*.preset; do
-    ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+for s in assets/themes/*.theme; do
+    ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
 done
 ARGS+=(/etc/netview/)
 for s in assets/netview/*.txt; do

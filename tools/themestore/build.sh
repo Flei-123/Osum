@@ -6,7 +6,7 @@
 #
 #     preset=<id>       apply this preset's files as the STARTING state
 #                       (writes /etc/theme.conf and /etc/taskbar.conf on
-#                       the host, out of assets/themes/<id>.preset, with
+#                       the host, out of assets/themes/<id>.theme, with
 #                       the same seven keys the system reads)
 #     scheme= mode= shape= accent= edge= align=
 #                       the individual axes, when no preset is named
@@ -134,24 +134,26 @@ done
 # re-typed, a disagreement between the file and this script would look
 # like a bug in the operating system.
 if [ -n "$preset" ]; then
-    P="assets/themes/$preset.preset"
+    P="assets/themes/$preset.theme"
     [ -f "$P" ] || { echo "no such preset: $P"; exit 2; }
-    scheme=$(grep -aE "^scheme=" "$P" | tail -1 | cut -d= -f2-)
-    mode=$(grep -aE "^mode=" "$P" | tail -1 | cut -d= -f2-)
-    shape=$(grep -aE "^shape=" "$P" | tail -1 | cut -d= -f2-)
-    accent=$(grep -aE "^accent=" "$P" | tail -1 | cut -d= -f2-)
-    edge=$(grep -aE "^edge=" "$P" | tail -1 | cut -d= -f2-)
-    align=$(grep -aE "^align=" "$P" | tail -1 | cut -d= -f2-)
+    . tools/themebook/themefield.sh
+    theme_tool > /dev/null || exit 2
+    scheme=$(theme_field "$P" scheme)
+    mode=$(theme_field "$P" mode)
+    shape=$(theme_field "$P" shape)
+    accent=$(theme_field "$P" accent)
+    edge=$(theme_field "$P" edge)
+    align=$(theme_field "$P" align)
     # ROUND GLAS: the four new lines come OUT OF THE FILE too, by the
     # same route as the seven above.  Re-typing them here is how a
     # preset and a test disk start disagreeing about what the preset
     # says, and the disagreement then looks like a bug in the system.
     # A preset that does not carry the line leaves the variable empty,
     # and an empty variable writes no line.
-    radius=$(grep -aE "^radius=" "$P" | tail -1 | cut -d= -f2-)
-    tbalpha=$(grep -aE "^taskbar_alpha=" "$P" | tail -1 | cut -d= -f2-)
-    winalpha=$(grep -aE "^window_alpha=" "$P" | tail -1 | cut -d= -f2-)
-    blur=$(grep -aE "^taskbar_blur=" "$P" | tail -1 | cut -d= -f2-)
+    radius=$(theme_field "$P" radius)
+    tbalpha=$(theme_field "$P" taskbar_alpha)
+    winalpha=$(theme_field "$P" window_alpha)
+    blur=$(theme_field "$P" taskbar_blur)
 fi
 
 BUILDD=${TSBUILD:-/tmp/osum-tsbuild-$(pwd | md5sum | cut -c1-12)}
@@ -328,8 +330,8 @@ for s in assets/shapes/*.shape; do
 done
 if [ "$themes" = yes ]; then
     ARGS+=(/etc/themes/)
-    for s in assets/themes/*.preset; do
-        ARGS+=("/etc/themes/$(basename "$s" .preset)=$s@0644")
+    for s in assets/themes/*.theme; do
+        ARGS+=("/etc/themes/$(basename "$s")=$s@0644")
     done
 fi
 # A local store that is already populated -- for the "it survived a

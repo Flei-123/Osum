@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.bring -- every foreign text enters the user's themes here: a shared theme file or a preset of the
+// old format. Both go through themeact.act_import, which reads and checks them.
+profile app
+
+import std.rt
+import fui.themefile
+import fui.themeio.themeact
+import fui.themeio.themedoc
+import fui.themeio.themepreset
+import fui.themeio.themewrite
+import themebook.folders
+
+export { bring_in, convert_preset, strip_colors, schemes_dir }
+
+const THEME_CAP: usize = 16384
+static W_SCHEMES: [u8; 12] = "/etc/schemas"
+
+fn schemes_dir() -> str {
+    unsafe { return str { p: &W_SCHEMES[0], n: 12 } }
+}
+
+fn scheme_text(p: u64, n: usize, dark: bool, out: *mut rt.Buf) {
+    var name: [u8; 24] = [0 as u8; 24]
+    var at: u64 = 0
+    unsafe { at = (&name[0]) as u64 }
+    let k: usize = themepreset.preset_scheme_name(p, n, dark, at)
+    if k == 0 {
+        return
+    }
+    var path: rt.Buf = rt.buf_new()
+    folders.join(schemes_dir(), "/", folders.text(at, k), &path)
+    let _read: bool = folders.read_small(folders.view(&path), out)
+    rt.buf_free(&path)
+}
+
+// A preset-shaped text as a theme document, coloured from the scheme files when `colored`.
+fn convert_preset(p: u64, n: usize, colored: bool, d: *mut themedoc.Doc) -> bool {
+    var light: rt.Buf = rt.buf_new()
+    var dark: rt.Buf = rt.buf_new()
+    if colored {
+        scheme_text(p, n, false, &light)
+        scheme_text(p, n, true, &dark)
+    }
+    var r: themedoc.Problem = themedoc.problem_new()
+    let ok: bool = themepreset.preset_convert(p, n, rt.buf_ptr(&light), rt.buf_len(&light), rt.buf_ptr(&dark),
+        rt.buf_len(&dark), d, &r)
+    rt.buf_free(&light)
+    rt.buf_free(&dark)
+    return ok
+}
+
+// The desktop keeps the whole look in [system]; only an app's copy of the accent can fail the contrast rule.
+fn strip_colors(d: *mut themedoc.Doc) {
+    let k: str = "accent"
+    let _gone: bool = themedoc.doc_remove(d, themedoc.LAYER_TOP, folders.addr(k), k.n)
+}
+
+// A preset whose colours fUi refuses must not be lost: import it without them.
+fn bring_uncolored(p: u64, n: usize, fallback: str, id_out: *mut rt.Buf) -> bool {
+    var d: themedoc.Doc = themedoc.doc_new()
+    if !convert_preset(p, n, false, &d) {
+        return false
+    }
+    strip_colors(&d)
+    var text: [u8; 16384] = [0 as u8; 16384]
+    var at: u64 = 0
+    unsafe { at = (&text[0]) as u64 }
+    let k: usize = themewrite.theme_write(&d, at, THEME_CAP)
+    var why: themefile.ThemeFile = themefile.themefile_new()
+    rt.buf_set_len(id_out, 0)
+    return k > 0 && themeact.act_import(at, k, fallback, "", id_out, &why)
+}
+
+// Stores the text as a user theme and writes its id into `id_out`. false = damaged or hostile.
+fn bring_in(p: u64, n: usize, fallback: str, id_out: *mut rt.Buf) -> bool {
+    var why: themefile.ThemeFile = themefile.themefile_new()
+    rt.buf_set_len(id_out, 0)
+    if themeact.act_import(p, n, fallback, schemes_dir(), id_out, &why) {
+        return true
+    }
+    return themepreset.preset_is(p, n) && bring_uncolored(p, n, fallback, id_out)
+}

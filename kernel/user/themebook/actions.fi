@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// themebook.actions -- what Settings and the `theme` command do with themes. Every action goes through
+// fui.themeio.themeact; the desktop part (theme.conf, taskbar.conf) is themebook.state.
+profile app
+
+import std.rt
+import fui.themefile
+import fui.themeio.themeact
+import fui.themeio.themedoc
+import fui.themeio.themestore
+import themebook.bring
+import themebook.current
+import themebook.folders
+import themebook.look
+import themebook.shelf
+import themebook.state
+
+export { apply_at, revert, save_as, export_at, import_from, remove_at }
+
+// Tells themeact which theme is active. A shipped theme is no user theme: "" says so.
+fn mark_active(i: u64) -> bool {
+    var why: themefile.ThemeFile = themefile.themefile_new()
+    let origin: u64 = shelf.origin_at(i)
+    if origin == shelf.O_SYSTEM {
+        // without a config folder there is no marker to keep; the shipped theme still applies
+        let _marked: bool = themeact.act_apply("", &why)
+        return true
+    }
+    if origin == shelf.O_OWN {
+        return themeact.act_apply(folders.cstr(shelf.id_at(i)), &why)
+    }
+    var text: rt.Buf = rt.buf_new()
+    var id: rt.Buf = rt.buf_new()
+    let ok: bool = shelf.text_of(i, &text)
+        && bring.bring_in(rt.buf_ptr(&text), rt.buf_len(&text), folders.cstr(shelf.id_at(i)), &id)
+        && themeact.act_apply(folders.view(&id), &why)
+    rt.buf_free(&text)
+    rt.buf_free(&id)
+    return ok
+}
+
+fn apply_at(i: u64) -> bool {
+    if i >= shelf.count() {
+        return false
+    }
+    state.snapshot()
+    if !state.write(shelf.entry(i)) {
+        return false
+    }
+    if !mark_active(i) {
+        let _back: bool = state.restore()
+        return false
+    }
+    return true
+}
+
+// Undoes the last apply.
+fn revert() -> bool {
+    if !state.restore() {
+        return false
+    }
+    return themeact.act_revert()
+}
+
+// The running look as a user theme; its id lands in `id_out`.
+fn save_as(label: u64, id_out: *mut rt.Buf) -> bool {
+    let name: str = folders.cstr(label)
+    var d: themedoc.Doc = themedoc.doc_new()
+    var why: themefile.ThemeFile = themefile.themefile_new()
+    rt.buf_set_len(id_out, 0)
+    if current.document(name, true, &d) && themeact.act_save_as(&d, name, id_out, &why) {
+        return true
+    }
+    // colours an app could not read: save without them, [system] still holds the whole look
+    rt.buf_set_len(id_out, 0)
+    if !current.document(name, false, &d) {
+        return false
+    }
+    bring.strip_colors(&d)
+    return themeact.act_save_as(&d, name, id_out, &why)
+}
+
+fn export_at(i: u64, to: u64) -> bool {
+    var text: rt.Buf = rt.buf_new()
+    let ok: bool = shelf.text_of(i, &text)
+        && folders.write_text(folders.cstr(to), rt.buf_ptr(&text), rt.buf_len(&text))
+    rt.buf_free(&text)
+    return ok
+}
+
+fn import_from(from: u64, fallback: u64, id_out: *mut rt.Buf) -> bool {
+    var text: rt.Buf = rt.buf_new()
+    let ok: bool = folders.read_small(folders.cstr(from), &text)
+        && bring.bring_in(rt.buf_ptr(&text), rt.buf_len(&text), folders.cstr(fallback), id_out)
+    rt.buf_free(&text)
+    return ok
+}
+
+// Only the user's own themes can be removed.
+fn remove_at(i: u64) -> bool {
+    if i >= shelf.count() || shelf.origin_at(i) != shelf.O_OWN {
+        return false
+    }
+    return themestore.store_remove(folders.cstr(shelf.id_at(i)))
+}

@@ -82,7 +82,7 @@ printf 'on\n' > "$W/uitrace"
     echo "/etc/shapes/"
     for s in assets/shapes/*.shape; do echo "/etc/shapes/$(basename "$s" .shape)=$s@0644"; done
     echo "/etc/themes/"
-    for s in assets/themes/*.preset; do echo "/etc/themes/$(basename "$s" .preset)=$s@0644"; done
+    for s in assets/themes/*.theme; do echo "/etc/themes/$(basename "$s")=$s@0644"; done
     echo "/usr/share/locale/en/"
     echo "/usr/share/locale/en/messages=locale/en/messages"
     echo "/usr/share/locale/de/"
