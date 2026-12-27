@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Hand-started probe for docs/GPU-PLAN.md section 17: can a user process import the lit scan-out buffer into Vulkan and
+// copy into it, and how long does that take? It only writes back what it just read, so the picture does not change.
+
+import std.io
+import gpu.vk
+import gpu.vk_mem
+import gpu.vk_dmabuf
+import drm_scanout
+import gpu_copy
+
+const ROUNDS: u64 = 30
+const DRAG_WIDTH: u64 = 600
+const DRAG_HEIGHT: u64 = 400
+
+fn time_copies(x: *mut vk_mem.X, v: *mut vk.Vk, what: str, src: u64, dst: u64, r: gpu_copy.Rect) -> bool {
+    var total: u64 = 0
+    var worst: u64 = 0
+    var best: u64 = 0xFFFFFFFF
+    var i: u64 = 0
+    let cpu_before: u64 = gpu_copy.cpu_us()
+    while i < ROUNDS {
+        let us: u64 = gpu_copy.copy(x, v, src, dst, r)
+        if us == 0 {
+            io.fmt_print(f"FAIL {what}: copy {i}\n")
+            return false
+        }
+        total = total + us
+        if us > worst {
+            worst = us
+        }
+        if us < best {
+            best = us
+        }
+        i = i + 1
+    }
+    let cpu: u64 = (gpu_copy.cpu_us() - cpu_before) / ROUNDS
+    io.fmt_print(f"{what}: {r.width}x{r.height} rounds={ROUNDS} min_us={best} avg_us={total / ROUNDS} max_us={worst} cpu_us={cpu}\n")
+    return true
+}
+
+unsafe fn differing_pixels(a: u64, b: u64, bytes: u64) -> u64 {
+    var i: u64 = 0
+    var n: u64 = 0
+    while i + 4 <= bytes {
+        if __mmio_read32((a + i) as *mut u32) != __mmio_read32((b + i) as *mut u32) {
+            n = n + 1
+        }
+        i = i + 4
+    }
+    return n
+}
+
+fn run(x: *mut vk_mem.X, v: *mut vk.Vk, s: drm_scanout.Scanout) -> i32 {
+    let bytes: u64 = s.pitch * s.height
+    var screen: vk_dmabuf.Import = vk_dmabuf.import_buffer(x, v, s.fd, s.offset + bytes, vk_mem.U_SRC | vk_mem.U_DST)
+    if !screen.ok {
+        io.fmt_print(f"FAIL import of the scan-out dma-buf\n")
+        return 1
+    }
+    io.fmt_print(f"ok   scan-out imported ({bytes} bytes)\n")
+    var back: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_SRC | vk_mem.U_DST, vk_mem.MEM_STAGING)
+    var after: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_DST, vk_mem.MEM_READBACK)
+    if !back.ok || !after.ok {
+        io.fmt_print(f"FAIL buffers\n")
+        return 1
+    }
+    let full: gpu_copy.Rect = gpu_copy.Rect { x: 0, y: 0, width: s.width, height: s.height, pitch: s.pitch }
+    let part: gpu_copy.Rect = gpu_copy.Rect { x: s.width / 4, y: s.height / 4, width: DRAG_WIDTH, height: DRAG_HEIGHT, pitch: s.pitch }
+    if gpu_copy.copy(x, v, screen.buf, back.buf, full) == 0 {
+        io.fmt_print(f"FAIL read of the screen\n")
+        return 1
+    }
+    // a band is the rows of the part at full width: one region instead of one per row
+    let band: gpu_copy.Rect = gpu_copy.Rect { x: 0, y: part.y, width: s.width, height: part.height, pitch: s.pitch }
+    if !time_copies(x, v, "back->scanout full", back.buf, screen.buf, full) || !time_copies(x, v, "back->scanout part", back.buf, screen.buf, part) {
+        return 1
+    }
+    // the smallest copy shows the fixed cost of one submit and wait
+    let dot: gpu_copy.Rect = gpu_copy.Rect { x: 0, y: 0, width: s.width, height: 1, pitch: s.pitch }
+    if !time_copies(x, v, "back->scanout line", back.buf, screen.buf, dot) {
+        return 1
+    }
+    if !time_copies(x, v, "back->scanout band", back.buf, screen.buf, band) {
+        return 1
+    }
+    if gpu_copy.copy(x, v, screen.buf, after.buf, full) == 0 {
+        io.fmt_print(f"FAIL readback\n")
+        return 1
+    }
+    // non-zero is expected only where the desktop repainted while the probe ran
+    var differ: u64 = 0
+    unsafe {
+        differ = differing_pixels(back.ptr, after.ptr, bytes)
+    }
+    io.fmt_print(f"pixels differing from the first read: {differ}\n")
+    vk_mem.buf_free(x, &back)
+    vk_mem.buf_free(x, &after)
+    vk_dmabuf.release(x, &screen)
+    return 0
+}
+
+fn main(start: u64) -> i32 {
+    var v: vk.Vk = vk.vk_new()
+    if !vk.open(&v, false, false) {
+        io.fmt_print(f"FAIL no hardware Vulkan (step {v.step})\n")
+        return 1
+    }
+    var x: vk_mem.X = vk_mem.x_new()
+    if !vk_mem.x_open(&x, &v) || !vk.has_dmabuf(&v) {
+        io.fmt_print(f"FAIL dma-buf import not available\n")
+        return 1
+    }
+    var card: i64 = -1
+    unsafe {
+        card = drm_scanout.open_card()
+    }
+    if card < 0 {
+        io.fmt_print(f"FAIL open card0: {card}\n")
+        return 1
+    }
+    return probe(&x, &v, card)
+}
+
+fn probe(x: *mut vk_mem.X, v: *mut vk.Vk, card: i64) -> i32 {
+    var s: drm_scanout.Scanout = drm_scanout.failed(0, 0)
+    unsafe {
+        s = drm_scanout.find(card)
+    }
+    if !s.ok {
+        io.fmt_print(f"FAIL scan-out: step={s.step} error={s.code}\n")
+        return 1
+    }
+    io.fmt_print(f"ok   scan-out {s.width}x{s.height} pitch={s.pitch} format={s.format} (no DRM master)\n")
+    return run(x, v, s)
+}
