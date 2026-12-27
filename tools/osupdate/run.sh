@@ -32,7 +32,8 @@
 #  25. large overlay: 380 files + 20 links (journal far above the old 8 KiB cap), live apply succeeds, apply log readable at /var/log/ota-apply.log; counter-proof: log names the failing file when a target is blocked
 #  26. non-root apply: `ota system apply`/`fetch` as an ordinary user is refused up front with the root-rights message (no error 13 deep in the kernel write); counter-proof: root apply stages slot B (section 24)
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
-#  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
+#  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force,
+#      a mark left by a power cut is dropped at the next boot
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
 #  21. loader switch: ota system loader osboot|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
 #  22. update UX: `ota system fetch` pre-downloads (phase downloaded, size/done in sys.stand), apply uses the cache, `ota system restart` reboots into the trial; service pre-download; broken pre-downloaded kernel rolls back
@@ -653,6 +654,12 @@ hat "$OUT/g2.c2b" "started in the background" "after the stale release the apply
 grep -aEq "state=(done|failed)" "$OUT/g2.c2b" && ok "released run ends in a final state" || bad "released run never left state=running"
 hat "$OUT/g2.c3" "started in the background" "force starts despite a running state"
 grep -aEq "state=(done|failed)" "$OUT/g2.c3" && ok "forced run ends in a final state" || bad "forced run never left state=running"
+# An update cut off by a power loss leaves its mark behind; one without a task number is respected for ever.
+rc=$(lauf g3 "echo state=running > /system/sys.apply;ota system apply bg;echo ==BOOT;ota set auto false;ota boot;echo ==AFTER;ota system apply bg;sleep 15;exit" keep)
+sed -n '/^osum\$ echo state=running > /,/^==BOOT$/{p;/^==BOOT$/q}' "$OUT/g3.txt" > "$OUT/g3.before"
+sed -n '/^==AFTER$/,$p' "$OUT/g3.txt" > "$OUT/g3.after"
+hat "$OUT/g3.before" "system: an apply is already running" "the mark left behind blocks the update"
+hat "$OUT/g3.after" "started in the background" "the boot step drops the mark of the last boot, the update starts"
 dienst "$OUT/feed-badsig" || bad "feed does not start"
 fresh_disk
 rc=$(lauf bg3 "ota system apply bg;sleep 15;echo ==RAW;cat /system/sys.apply;echo ==STATE;cat /system/sys.apply;echo ==LOG;cat /var/log/ota-apply.log;echo ==FILE;cat /bin/gate-bg.txt;echo ==STATUS;ota system status;exit")
