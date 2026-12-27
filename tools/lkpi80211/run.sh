@@ -119,7 +119,7 @@ rtmutant delayearly src/sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
 rtmutant skbdirty src/wifi_skb.c "skb->in_use = 1;" "skb->in_use = 1; skb->shinfo.nr_frags = 1;"
 rtmutant dmaerr src/dma_mem.c "return addr == DMA_MAPPING_ERROR;" "return 0;"
-rtmutant pollahead src/time.c "lkpi_time_advance_ns(0, true);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);"
+rtmutant pollahead src/time.c "lkpi_time_advance_ns(0);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY);"
 rtmutant sleepnopoll src/time.c "		service_enabled_irq();
 		lkpi_time_sleep_ns(slice);" "		lkpi_time_sleep_ns(slice);"
 rtmutant sleepunarmed src/irq.c "if (!slot.used || (active_only && !slot.active))" "if (!slot.used)"
@@ -130,7 +130,10 @@ rtmutant sleepdefaultactive src/irq.c "slots[i].active = false;
 rtmutant cancelnoop src/workqueue.c "	lkpi_unlink(&work->entry);
 	return was_pending;" "	return was_pending;"
 rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout" "timeout"
-rtmutant relaxnopoll src/time.c $'void lkpi_time_poll(void)\n{\n\tlkpi_time_advance_ns(0, false);' $'void lkpi_time_poll(void)\n{'
+rtmutant relaxnopoll src/time.c $'void lkpi_time_poll(void)\n{\n\tmove_clock(0);' $'void lkpi_time_poll(void)\n{'
+rtmutant relaxtimers src/time.c $'void lkpi_time_poll(void)\n{\n\tmove_clock(0);' $'void lkpi_time_poll(void)\n{\n\tmove_clock(0);\n\trun_due(false);'
+rtmutant delaytimers src/time.c $'wait_real_ns(ns);\n\tmove_clock(ns);' $'wait_real_ns(ns);\n\tmove_clock(ns);\n\trun_due(false);'
+rtmutant reschednotimers src/time.c $'move_clock(0);\n\trun_due(false);' 'move_clock(0);'
 rtmutant timeoutzero src/sched.c "	while (left > 0 && !lkpi_task_woken)
 		left = lkpi_wait_slice(NULL, left);" "	(void)left;"
 rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
