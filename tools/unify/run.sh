@@ -37,4 +37,23 @@ else
     ok "counter-proof: a metric one above its baseline fails the check"
 fi
 
-summary_emit "$pass" "$fail" 3
+# --diff judges only what a branch adds, so it works no matter how far the tree is from the baseline.
+git init -q "$work/repo"
+counter=$PWD/tools/unify/count.py
+cd "$work/repo" || exit 1
+mkdir -p tools/probe
+printf 'klick 24,780\nwarte 8\nfoto one\n' > tools/probe/script.txt
+git add -A && git commit -qm base
+fork=$(git rev-parse HEAD)
+guard() { # expected exit, label, new text of the probe script
+    printf "$3" > tools/probe/script.txt
+    python3 -I "$counter" --diff "$fork" > "$work/guard.log"
+    [ $? = "$1" ] && ok "$2" || { bad "$2"; cat "$work/guard.log"; }
+}
+guard 1 "a new click on a fixed position stops the branch" 'klick 24,780\nwarte 8\nfoto one\nklick 30,20\n'
+guard 1 "a new long wait without a reason stops the branch" 'klick 24,780\nwarte 8\nwarte 12\nfoto one\n'
+guard 0 "a wait with a reason, an event and a click by name pass" \
+    'klick 24,780\nwarte 8\nwarte 12 the lock timer is 10 s\nwarteauf ready || 30\nklickauf start\nfoto one\n'
+guard 0 "changing an old line is not a new one" 'foto one\nklick 25,781\nwarte 9\n'
+
+summary_emit "$pass" "$fail" 7

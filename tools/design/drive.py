@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Usage:
     drive.py <monitor-socket> <serial.txt> <ausgabeverzeichnis> <drehbuch>
-    wait <secs>            anhalten
+    warte <secs> [reason]  sleep; from 3 s on say why time itself has to pass, otherwise wait for the event (warteauf / warteneu)
     mark <regex>               remember how often the regex is on the serial line now
     warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
     doppelauf <name>            dasselbe, zweimal
@@ -1105,7 +1105,7 @@ def main():
             arg = "kill %s" % pids[-1]
             tippe_gap = 0.4
         if b == "warte":
-            time.sleep(float(arg))
+            time.sleep(float(arg.split()[0]))
         elif b == "marke":
             f.brand(arg.strip().strip("'\""))
         elif b == "schnell":

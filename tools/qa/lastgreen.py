@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
+"""What is known about every gate on main: the last commit it was green on and, if it is red, the first one it was red on.
+
+`gates.sh` asks here before it runs a gate that is red on main anyway, and records what its counter runs on old main said;
+`nightly.sh` records every run on main, which is how a repaired gate leaves the list.
+"""
 import datetime
+import fcntl
 import os
 import subprocess
 import sys
@@ -32,17 +38,54 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True)
 
 
+def is_before(older, newer):
+    """True when `older` is a real ancestor of `newer`."""
+    return bool(older and newer) and older != newer and git("merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def record_green(entry, commit, today):
+    if is_before(commit, entry["first_red"]):  # an older commit was fine, the gate broke later
+        if not is_before(commit, entry["last_green"]):
+            entry["last_green"] = commit
+    elif not is_before(commit, entry["last_green"]):
+        entry.update(last_green=commit, first_red="", date=today)
+
+
+def record_red(entry, commit, today):
+    if commit == entry["last_green"] or is_before(commit, entry["last_green"]):  # flaky on this very commit, or repaired since
+        return
+    if not entry["first_red"] or is_before(commit, entry["first_red"]):
+        entry.update(first_red=commit, date=today)
+
+
 def record(results, commit):
-    state = load()
     today = datetime.date.today().isoformat()
-    for line in open(results, encoding="utf-8").read().splitlines():
-        gate, _, status = line.partition("\t")
-        entry = state.setdefault(gate, {"last_green": "", "first_red": "", "date": today})
-        if status == "green":
-            entry.update(last_green=commit, first_red="", date=today)
-        elif status == "red" and not entry["first_red"]:
-            entry.update(first_red=commit, date=today)
-    save(state)
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load()
+        for line in open(results, encoding="utf-8").read().splitlines():
+            gate, _, status = line.partition("\t")
+            entry = state.setdefault(gate, {"last_green": "", "first_red": "", "date": today})
+            if status == "green":
+                record_green(entry, commit, today)
+            elif status == "red":
+                record_red(entry, commit, today)
+        save(state)
+
+
+def known_red(base):
+    """Names of all gates that were red on `base` or before it and have not been green on main since."""
+    red_since = {}
+    for gate, entry in load().items():
+        commit = entry["first_red"]
+        if not commit:
+            continue
+        if commit not in red_since:
+            red_since[commit] = git("merge-base", "--is-ancestor", commit, base).returncode == 0
+        if red_since[commit]:
+            print(gate)
+    return 0
 
 
 def preexisting(gate, base):
@@ -78,11 +121,13 @@ def main():
         return 0
     if cmd == "preexisting" and len(a) == 3:
         return preexisting(a[1], a[2])
+    if cmd == "known-red" and len(a) == 2:
+        return known_red(a[1])
     if cmd == "show":
         return show(a[1] if len(a) > 1 else "")
     if cmd == "field" and len(a) == 3:
         return field(a[1], a[2])
-    sys.exit("usage: lastgreen.py record RESULTS COMMIT | preexisting GATE BASE | show [GATE] | field GATE last_green|first_red")
+    sys.exit("usage: lastgreen.py record RESULTS COMMIT | preexisting GATE BASE | known-red BASE | show [GATE] | field GATE last_green|first_red")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ Kinds:
   matches         occurrences of `pattern`
 
 Each row carries `sample`: a planted violation (path, text) that must count >= 1 (counter-proof).
+A row with `guard` also blocks a branch that adds more of it than it removes (`count.py --diff`, run by tools/qa/gates.sh);
+the text says what to write instead.
 """
 
 from dataclasses import dataclass
@@ -26,6 +28,9 @@ OSUM_UI_MODULES = "uikit|uitheme|fuiscene|fuiapp|fuied|fuib|bridgegui|uiscale"
 UI_CODE = ("kernel/user/*.fi", "kernel/ui/*.fi")
 FIRN_SOURCES = ("kernel/*.fi", "lib/*.fi", "pakete/*.fi")
 TOOL_SCRIPTS = ("tools/*.sh", "tools/*.py")
+# Steps for tools/design/drive.py: script files, here-documents, echo and printf lines of the gates.
+DRIVE_SCRIPTS = ("tools/*.sh", "tools/*.txt", "tools/*.dreh")
+DRIVE_LINE = r"(?:^|\becho\s+[\"']|\bprintf\s+[\"']|\\n)\s*"
 # Same colour literal shape as tools/palette/ratchet.py (0xRRGGBB / 0xAARRGGBB with 00/FF alpha).
 # 0xFFFFFFxx is skipped there too: it is the u32 all-ones sentinel / 32-bit mask, not a colour.
 COLOUR_LITERAL = r"(?<![&] )(?<!&)\b0x(?![Ff]{6}[0-9A-Fa-f]{2}\b)(?:00|FF|ff)?[0-9A-Fa-f]{6}\b"
@@ -42,6 +47,7 @@ class Metric:
     pattern: str = ""
     absent: str = ""
     exclude: tuple = ()
+    guard: str = ""
 
 
 METRICS = (
@@ -120,6 +126,17 @@ METRICS = (
            ("tools/probe/run.sh", "ok() { pass=$((pass + 1)); }\n"),
            "gate scripts with private ok()/bad() counters instead of tools/lib/summary.sh",
            pattern=r"^(?:ok|bad|fail|pass)\(\)", absent=r"summary\.sh", exclude=("tools/lib/summary.sh",)),
+    Metric("harness", "gate_click_by_position", "matches", DRIVE_SCRIPTS,
+           ("tools/probe/script.txt", "klick 24,780\n"),
+           "driving steps that click a fixed position (every new look breaks them)",
+           pattern=DRIVE_LINE + r"(?:klick|doppel|rklick|halte)\s+\d+\s*,\s*\d+",
+           guard="click by name: `klickauf <name>` finds the element where the program reports it (tools/design/drive.py)"),
+    Metric("harness", "gate_long_fixed_wait", "matches", DRIVE_SCRIPTS,
+           ("tools/probe/script.txt", "warte 8\n"),
+           "driving steps that sleep 3 s or longer without a reason",
+           pattern=DRIVE_LINE + r"warte\s+(?:[3-9]|\d\d+)(?:\.\d+)?\s*(?:$|[\"'\\])",
+           guard="wait for the event: `warteauf <regex> || <deadline>` or `marke` + `warteneu`; if time itself has to pass, say why: "
+                 "`warte 12 the lock timer is 10 s`"),
     Metric("build", "build_raw_firnc", "matching_files", ("tools/*.sh",),
            ("tools/probe/build.sh", "$FIRNC -c x.fi -o x.o\n"),
            "scripts calling firnc without tools/lib/firnenv.sh",

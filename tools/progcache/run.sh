@@ -6,7 +6,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+. tools/lib/summary.sh
+summary_begin PROGCACHE
+T=$(mktemp -d); trap 'rm -rf "$T"; summary_guard' EXIT
 pass=0; fail=0
 ok()    { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad()   { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -57,7 +59,7 @@ same()     { cmp -s "$T/$1" "$T/$2"; }
 differs()  { ! same "$1" "$2"; }
 
 echo "== same result, one compile =="
-plain direct || { bad "the fixture does not compile: $(head -3 "$T/direct.log")"; echo "PROGCACHE: $pass passed, $fail failed"; exit 1; }
+plain direct || { bad "the fixture does not compile: $(head -3 "$T/direct.log")"; summary_emit "$pass" "$fail"; exit 1; }
 check "the fixture makes the compiler print something" test -s "$T/direct.log"
 compile first; compile second
 check "two calls, one compile" runs_are 1
@@ -109,5 +111,4 @@ stored=$(ls "$T/cache/p" | wc -l)
 check "copies outside the tree, a foreign FIRNLIB and OSUM_BUILD_CACHE=off store nothing" test "$(ls "$T/cache/p" | wc -l)" = "$stored"
 check "--version is the compiler's" test "$("$FIRNC" --version)" = "$("$COMPILER" --version)"
 
-echo "PROGCACHE: $pass passed, $fail failed"
-[ "$fail" = 0 ]
+summary_emit "$pass" "$fail" 20

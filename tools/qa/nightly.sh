@@ -16,8 +16,22 @@ git -C "$REPO" worktree add -q --detach "$WT" "$COMMIT" || exit 1
 cd "$WT" || exit 1
 # helpers come from the tested commit: the checkout that holds the installed entry point lags behind main
 QA=$WT/tools/qa
-GATES=${NIGHTLY_ONLY:-$(awk -F"\t" 'NR>1 && $2=="nightly" {print $1}' tools/qa/gates.tsv | paste -sd, -)}
-[[ -n $EXTRA ]] && GATES="$GATES,$EXTRA"
+LG=$QA/lastgreen.py
+KNOWN_RED_LIST=$(python3 -I "$LG" known-red "$COMMIT")
+# gates.sh leaves a gate that is red on main out of every worker's selection, so only this run can notice that it is repaired:
+# each weekday re-checks its seventh of them.
+recheck_today() {
+    local gate day=$(($(date +%u) - 1))
+    for gate in $KNOWN_RED_LIST; do
+        [[ $(($(printf '%s' "$gate" | cksum | cut -d' ' -f1) % 7)) -eq $day ]] && echo "$gate"
+    done
+}
+nightly_gates() {
+    awk -F"\t" 'NR>1 && $2=="nightly" {print $1}' tools/qa/gates.tsv
+    recheck_today
+    tr ',' '\n' <<< "$EXTRA"
+}
+GATES=${NIGHTLY_ONLY:-$(nightly_gates | awk 'NF && !seen[$0]++' | paste -sd, -)}
 GUI_WD=${GUIAPPS_WD:-/root/abbilder/lapps}
 if [[ ! -e $GUI_WD ]]; then
     /root/jarvis/bin/heavy bash tools/linuxapps/guiapps-prep.sh "$GUI_WD" > /dev/null 2>&1 || echo "guiapps prep failed: $GUI_WD missing, linuxapps-gui will be skipped"
@@ -35,7 +49,6 @@ find "$REPORTS" -maxdepth 1 -type d -name '*_nightly-logs' -mtime +14 -exec rm -
 GATES_RED_LOGS=$RED_LOGS GATES_RESULTS=$RESULTS bash tools/qa/gates.sh --changed --only "$GATES" --run --jobs "$JOBS" --base HEAD > "$LOG" 2>&1
 REPORT=$REPORTS/${STAMP}_nightly-gates.md
 mkdir -p "$REPORTS"
-LG=$QA/lastgreen.py
 declare -A KNOWN_RED=()
 while IFS=$'\t' read -r gate status; do
     [[ $status == red && -n $(python3 -I "$LG" field "$gate" first_red) ]] && KNOWN_RED[$gate]=1
@@ -65,6 +78,8 @@ python3 -I "$LG" record "$RESULTS" "$COMMIT"
         echo "- $gate: NEW red since last green ${good:0:9}:"
         bash "$QA/bisect-gate.sh" "$gate" "$good" "$COMMIT" 2>&1 | tail -5 | sed 's/^/  /'
     done < "$RESULTS"
+    echo "## Known red on main ($(grep -c . <<< "$KNOWN_RED_LIST") gates: workers do not run them, repair or delete them)"
+    for gate in $KNOWN_RED_LIST; do python3 -I "$LG" show "$gate"; done | sort -t"$(printf '\t')" -k4 | sed 's/^/- /'
     echo "## Gate log"
     echo '```'
     grep -E '^(==|gates:|   (NEW|PREEXISTING|SKIP))' "$LOG" | head -300
