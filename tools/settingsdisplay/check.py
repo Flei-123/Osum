@@ -11,7 +11,8 @@ from PIL import Image
 OCR_ZOOM = 3
 MODE = r"\d{3,4}\s*[x×]\s*\d{3,4}"
 PAGE_WORDS = (
-    r"System\s*>\s*Display",
+    # at scale 2 the text of the side list lands between the two crumbs
+    r"System\b[\s\S]{0,40}?>\s*Display",
     r"Brightness",
     r"Night\s+light",
     r"Scale\s*&\s*layout",
