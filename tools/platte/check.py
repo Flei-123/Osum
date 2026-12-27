@@ -18,12 +18,12 @@ OPENED = re.compile(r"^wlib: win id=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+) cx=(\d+)
 
 
 def app_window(log):
-    """Client area of the last window with a title bar: the log also names texts of the taskbar and the start menu."""
-    framed = [m for m in (tuple(map(int, f)) for f in OPENED.findall(log)) if m[5] > m[1]]
+    """Client area of the last window with a title bar and the log since it opened: earlier texts belong to the shell."""
+    framed = [m for m in OPENED.finditer(log) if int(m.group(6)) > int(m.group(2))]
     if not framed:
-        return None
-    _, _, w, h, left, top = framed[-1]
-    return left, top, left + w, top + h
+        return None, ""
+    _, _, w, h, left, top = map(int, framed[-1].groups())
+    return (left, top, left + w, top + h), log[framed[-1].start():]
 
 
 def main(low, serial, full):
@@ -33,13 +33,13 @@ def main(low, serial, full):
         print("size mismatch", a.size, b.size)
         return 1
     roh = open(serial, "rb").read().decode("latin1")
-    app = app_window(roh)
+    app, texts = app_window(roh)
     if app is None:
         print("no window with a title bar in the recording")
         return 1
     f = re.findall(r"wlib: font ui px=(\d+) asc=(\d+) h=(\d+)", roh)
     asc, desc = (int(f[-1][1]), int(f[-1][2]) - int(f[-1][1])) if f else (16, 6)
-    rows = [m for m in (gc.FENSTERTEXT.search(ln) for ln in roh.splitlines()) if m]
+    rows = [m for m in (gc.FENSTERTEXT.search(ln) for ln in texts.splitlines()) if m]
     if not rows:
         print("disk NO caption in the recording")
         return 1
