@@ -11,6 +11,7 @@
     strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
     ziehnach <name> <dx>,<dy>   drag from the middle of the element; dragburst: the same, move and release in one go
     photo <name>                 screendump nach <output>/<name>.ppm
+    photochange <name> <element> [|| deadline] photo as soon as the element looks different from the last photo and stands still
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
     jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=); N < 0 counts from the last row
                     (the Recent / Tasks sections above the fixed rows vary in length)
@@ -50,6 +51,18 @@ SERIAL_SPLICE = re.compile(r"(?<=[^\n])wm: schlieren grow=\d+ alpha=\d+ blur=\d+
 
 def unsplice(text):
     return SERIAL_SPLICE.sub("", text)
+
+
+def crop_ppm(path, rect):
+    """The pixels of `rect` (x, y, w, h) in a P6 picture as bytes."""
+    with open(path, "rb") as f:
+        size = f.readline() and f.readline().split()
+        f.readline()
+        pixels = f.read()
+    width, height = int(size[0]), int(size[1])
+    x, y, w, h = rect
+    right = min(x + w, width)
+    return b"".join(pixels[(row * width + x) * 3:(row * width + right) * 3] for row in range(y, min(y + h, height)))
 
 
 def read_2(path_2):
@@ -439,10 +452,25 @@ class Fahrer:
                 ruhig += 1
                 if ruhig >= 3:
                     print("foto %s %d Oktette" % (name, now))
+                    self.last_photo = target
                     return True
             else:
                 ruhig, last_2 = 0, now
         print("foto %s FAILED" % name)
+        return False
+
+    def photo_change(self, name, rect, deadline):
+        """A busy guest draws seconds after it has logged the event, so the picture itself says when it is ready."""
+        before = previous = crop_ppm(self.last_photo, rect)
+        end = time.time() + deadline
+        while time.time() < end:
+            if not self.photo(name):
+                return False
+            now = crop_ppm(self.last_photo, rect)
+            if now != before and now == previous:
+                return True
+            previous = now
+        print("photochange %s: the element did not change" % name)
         return False
 
     def serie(self, mode, n, name, deadline=60.0, pace_ms=0):
@@ -1618,6 +1646,13 @@ def main():
                 sf.write("%d\t%.1f\t%s\n" % (len(read_2(f.serial)), time.time(), arg))
         elif b == "foto":
             if not f.photo(arg):
+                error += 1
+        elif b == "photochange":
+            step, _, limit = arg.partition("||")
+            name, element = step.split()
+            rect = f.rechteck(element)
+            if rect is None or not f.photo_change(name, rect, float(limit or 60)):
+                print("photochange %s of %s FAILED" % (name, element))
                 error += 1
         elif b == "serie":
             sp = arg.split()

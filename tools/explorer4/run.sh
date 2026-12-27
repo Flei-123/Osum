@@ -77,23 +77,20 @@ warteneu explorer: menurect || 60
 warte 2
 foto 16-context
 taste esc
-warte 3
+photochange 16-menu-closed frectdetails
 # --- 3. the details pane, open from the start: brief.txt, zz-pic.png and zz-pic.ppm, counted from the end of the list
 # (above them stand the folders of a new home, as many as the system makes)
 taste end
 warteauf explorer: preview img state=1 w=32 h=32 || 60
-warte 3
-foto 19-preview-ppm
+photochange 19-preview-ppm frectdetails
 taste up
 warteauf explorer: preview img state=1 w=64 h=48 || 60
-warte 3
-foto 18-preview-png
+photochange 18-preview-png frectdetails
 taste up
 taste up
 taste up
 warteauf explorer: preview txt n=21 || 60
-warte 3
-foto 17-preview-text
+photochange 17-preview-text frectdetails
 taste alt-p
 warte 3
 taste alt-p
