@@ -79,7 +79,7 @@ mutant escyes kernel/user/dialogd.fi 's/} else if busy.confirm(title, body) {/} 
     confirm_esc_no
 mutant pathname kernel/user/dialogd/dlgpicker.fi 's/remember_name(dlgdir.name_of(row))/remember_name(dlgdir.path_of(row))/' \
     open_plain_name_and_content
-MUTANT_SCALE=2 mutant nofit kernel/user/dialogd/dlgpicker.fi 's/let over: u64 = fuiscene.work_overflow()/let over: u64 = 0/' \
+MUTANT_SCALE=2 mutant nofit kernel/user/dialogd/dlgpicker.fi 's/var cut: u64 = fuiscene.height_missing(window_h())/var cut: u64 = 0/' \
     button_fully_visible_open_start button_fully_visible_save_start
 
 echo "DIALOGD: $pass passed, $fail failed"

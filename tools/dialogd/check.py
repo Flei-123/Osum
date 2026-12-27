@@ -8,7 +8,7 @@ import tempfile
 
 from PIL import Image, ImageOps
 
-ACCENT = (37, 99, 235)
+ACCENT = (0, 103, 192)
 ACCENT_TOLERANCE = 40
 ACCENT_MIN_PIXELS = 600
 CHANGE_MIN_PIXELS = 300
