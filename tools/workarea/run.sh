@@ -21,6 +21,9 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 echo "== sources =="
 hits=$(grep -rnE '(FIT_TASKBAR|POPUP_BOTTOM_RESERVE)' --include=*.fi kernel)
 [ -z "$hits" ] && ok "no program guesses the height of the taskbar for Wayland windows" || bad "guessed taskbar height: $hits"
+# decodemo shows a frame being taken off on purpose
+hits=$(grep -rnE 'WS_DECO, 0\)' --include=*.fi --exclude=decodemo.fi kernel/user)
+[ -z "$hits" ] && ok "frameless windows are opened with WO_FRAMELESS, not stripped of a frame afterwards" || bad "frame taken off after opening: $hits"
 
 cat > "$OUT/script.txt" <<'DREH'
 warteauf desktop: image || 200
@@ -47,4 +50,8 @@ if [ -n "$win" ] && [ -n "$bar" ]; then
 else
     bad "no window list: window '$win', taskbar '$bar'"
 fi
+total=$(grep -ac 'fuiapp: canvas w=' "$S")
+unshared=$(grep -a 'fuiapp: canvas w=' "$S" | grep -v 'atomic=1')
+[ "$total" -ge 2 ] && [ -z "$unshared" ] && ok "all $total windows kept their shared picture (only changed rows are repainted)" \
+    || bad "windows without a shared picture (of $total): $unshared"
 summary_emit "$pass" "$fail"

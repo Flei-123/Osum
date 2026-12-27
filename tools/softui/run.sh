@@ -25,6 +25,8 @@ shot() { # dir args...
     bash tools/look/shot.sh "$TMPD/$d" "$@" > "$TMPD/$d.log" 2>&1
     grep -qa 'qemu exit 21' "$TMPD/$d.log"
 }
+# A window with the server's own title bar: Settings and the Explorer paint a glass strip themselves.
+PLAIN_WINDOW=(extra='nostart wigapp=/bin/taskmgr' progs='desktop taskbar settings launcher dhcp explorer taskmgr sh echo ls cat')
 val() { grep -aoE "$2" "$1" 2>/dev/null | tail -1 | grep -oE '[0-9]+$'; }
 
 echo "== A. classic is unchanged =="
@@ -110,14 +112,14 @@ echo "== D. the three buttons, and the red one =="
 # TWO PICTURES, because the pointer cannot be on the close button and off it at
 # once: D0 has no pointer on the bar (the three SHAPES: stroke, square, cross),
 # D has it on the close button (the HOVER state: red face, white cross).
-# The close button of the 1004 px wide Settings window at x=20: centre 1007,14 (was 767,14 for the old 764 px window).
-if shot D0 shape=modern scheme=day mode=light keep=yes extra='einst nostart'; then
+# The close button of the 964 px wide Task Manager window at 20,16: centre 967,27.
+if shot D0 shape=modern scheme=day mode=light keep=yes "${PLAIN_WINDOW[@]}"; then
     python3 tools/softui/knoepfe.py "$TMPD/D0/desktop.ppm" \
         "$TMPD/D0/serial.txt" > "$TMPD/D0.knopf" 2>&1
 else
     : > "$TMPD/D0.knopf"
 fi
-if shot D shape=modern scheme=day mode=light keep=yes extra='einst nostart' hover=1007,14; then
+if shot D shape=modern scheme=day mode=light keep=yes "${PLAIN_WINDOW[@]}" hover=967,27; then
     python3 tools/softui/knoepfe.py "$TMPD/D/desktop.ppm" \
         "$TMPD/D/serial.txt" > "$TMPD/D.hover" 2>&1
     { cat "$TMPD/D0.knopf"; grep -a '^hover:' "$TMPD/D.hover"; } > "$TMPD/D.knopf"
@@ -165,7 +167,7 @@ echo "== F. the contrast =="
 #
 for v in "day light 567" "night dark 1236"; do
     set -- $v
-    if shot "F-$1" shape=modern scheme=$1 mode=$2 keep=yes extra='einst nostart'; then
+    if shot "F-$1" shape=modern scheme=$1 mode=$2 keep=yes "${PLAIN_WINDOW[@]}"; then
         M=$(python3 tools/theme/model.py contrast "assets/schemes/$1.scheme" $2 \
             | awk '$1=="on-accent"&&$2=="accent"{print $6}')
         is "$1/$2: text/accent in the model (x100), unchanged" "${M:-0}" "$3"

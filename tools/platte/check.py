@@ -14,6 +14,18 @@ gc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gc)
 
 
+OPENED = re.compile(r"^wlib: win id=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+) cx=(\d+) cy=(\d+)", re.M)
+
+
+def app_window(log):
+    """Client area of the last window with a title bar: the log also names texts of the taskbar and the start menu."""
+    framed = [m for m in (tuple(map(int, f)) for f in OPENED.findall(log)) if m[5] > m[1]]
+    if not framed:
+        return None
+    _, _, w, h, left, top = framed[-1]
+    return left, top, left + w, top + h
+
+
 def main(low, serial, full):
     a = Image.open(low).convert("RGB")
     b = Image.open(full).convert("RGB")
@@ -21,12 +33,13 @@ def main(low, serial, full):
         print("size mismatch", a.size, b.size)
         return 1
     roh = open(serial, "rb").read().decode("latin1")
-    brand = "settings: rect name=waa "
-    schnitt = roh.rfind(brand)
-    tail = roh[schnitt:] if schnitt >= 0 else roh
+    app = app_window(roh)
+    if app is None:
+        print("no window with a title bar in the recording")
+        return 1
     f = re.findall(r"wlib: font ui px=(\d+) asc=(\d+) h=(\d+)", roh)
     asc, desc = (int(f[-1][1]), int(f[-1][2]) - int(f[-1][1])) if f else (16, 6)
-    rows = [m for m in (gc.FENSTERTEXT.search(ln) for ln in tail.splitlines()) if m]
+    rows = [m for m in (gc.FENSTERTEXT.search(ln) for ln in roh.splitlines()) if m]
     if not rows:
         print("disk NO caption in the recording")
         return 1
@@ -41,7 +54,7 @@ def main(low, serial, full):
         y0 = int(m.group(9)) + int(m.group(4)) - asc
         x1 = min(x0 + int(m.group(7)), b.size[0])
         y1 = min(int(m.group(9)) + int(m.group(4)) + desc, b.size[1])
-        if x0 >= x1 or y0 >= y1 or x0 < 0 or y0 < 0:
+        if x0 >= x1 or y0 >= y1 or x0 < app[0] or y0 < app[1] or x1 > app[2] or y1 > app[3]:
             continue
         pts = [(x, y) for y in range(y0, y1) for x in range(x0, x1)]
         bgc = Counter(b.getpixel(p) for p in pts).most_common(1)[0][0]

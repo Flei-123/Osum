@@ -5,7 +5,7 @@
 #   /root/jarvis/bin/heavy bash tools/settingsinfo/run.sh [<outdir>]
 #
 # Boots the design-audit machine (tools/design/audit.sh) with /bin/sysinfo in the
-# image, opens Settings, clicks the sidebar tile 18 (rect `tabr`), then the
+# image, opens Settings, goes to page 17 (System > About, rect `tabr`), then the
 # export button (rect `ibexp`). Checks (serial log):
 #   1. the page exists: 18 `tab?` rects, the button rect `ibexp` is reported
 #   2. the click ran /bin/sysinfo into /tmp/osum-report.txt:
@@ -24,9 +24,9 @@ YRES=800
   echo "klickauf start"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "foto 00-start"
-  echo "klickauf srecttabr"; echo "warte 3"
+  python3 -I tools/settingsnav/steps.py 17
   echo "foto 01-info-page"
-  echo "klickauf srectibexp"; echo "warte 6"
+  echo "klicksuche srectibexp 700,400"; echo "warte 6"
   echo "foto 02-exported"
 } > "$DREH"
 bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes halt=420 \

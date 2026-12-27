@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/platte/run.sh -- r1062 gate: the text plate follows the ink (uitextat.plate_ink).
-# Settings is a fUi program: its labels go through fuiscene -> fuiapp.plate_ink (r1311), not uitextat.text_at.
-# Same settings window at window_alpha=20 and 100 (themestore build.sh, wallpaper=hell). Label pixels within 2 px of ink must be equal
+# Storage is a fUi program on the plain window look: its labels go through fuiscene -> fuiapp.plate_ink (r1311), not uitextat.text_at.
+# Settings and the Explorer are glass and have no plates.
+# Same Storage window at window_alpha=20 and 100 (themestore build.sh, wallpaper=hell). Label pixels within 2 px of ink must be equal
 # in both (opaque halo); the ground inside the label rect must differ (mixed with the backdrop). COUNTER-PROOF: the same tree with the fUi ink
 # plate switched off (BASE=<rev>, default HEAD with fuiapp.plate_ink patched to the full-rectangle plate) must show (almost) no differing ground.
 # Usage: [BASE=<rev>] /root/jarvis/bin/heavy bash tools/platte/run.sh
@@ -27,7 +28,8 @@ git worktree add --detach "$BT" "$BASE" >/dev/null 2>&1 || { echo "base worktree
       sed -i 's/^fn plate_ink(x: u64, y: u64, w: u64, h: u64) {$/&\n    plate(x, y, w, h)\n    if x < 100000000 { return }/' kernel/user/fuiapp.fi
       grep -q '^    plate(x, y, w, h)$' kernel/user/fuiapp.fi || { echo "base patch failed"; exit 1; }
   fi )
-common=(extra=einst wallpaper=hell uitrace=yes keep=yes)
+common=(extra="wigapp=/bin/storage" progs="desktop taskbar explorer settings launcher storage sh echo ls cat"
+    wallpaper=hell uitrace=yes keep=yes)
 bash tools/themestore/build.sh "$T/full" "${common[@]}" winalpha=100 >"$T/full.log" 2>&1
 bash tools/themestore/build.sh "$T/low" "${common[@]}" winalpha=20 >"$T/low.log" 2>&1
 ( cd "$BT" && bash tools/themestore/build.sh "$T/blow" "${common[@]}" winalpha=20 >"$T/blow.log" 2>&1 )
@@ -35,7 +37,7 @@ for d in full low blow; do [ -f "$T/$d/desktop.png" ] && ok "$d: picture taken" 
 N=$(python3 -I tools/platte/check.py "$T/low/desktop.png" "$T/low/serial.txt" "$T/full/desktop.png")
 O=$(python3 -I tools/platte/check.py "$T/blow/desktop.png" "$T/blow/serial.txt" "$T/full/desktop.png")
 echo "  new : $N"; echo "  base: $O"
-num "labels measured" "$(field "$N" labels)" ge 10
+num "labels measured" "$(field "$N" labels)" ge 4
 num "ground pixels measured" "$(field "$N" ground)" ge 500
 num "halo pixels measured" "$(field "$N" halo)" ge 500
 # halo opaque: at most 3 % of the halo pixels differ from the 100 % picture
@@ -48,8 +50,7 @@ num "ground mixes with the backdrop (per mille)" "$(( ${gd:-0} * 1000 / ( ${gg:-
 num "label corners differ from the 100 % value" "$(field "$N" corner_diff)" ge 3
 # COUNTER-PROOF: the old full-rectangle plate leaves (almost) no mixed ground
 bd=$(field "$O" ground_diff); bg=$(field "$O" ground)
-# r1311: the old full-rectangle plate still shows ~25 % "different" ground in the fUi settings window (rects wider than the painted
-# plate, rounded card edges), so the old-plate bound is 400 per mille AND the new value must beat the old one by 300 per mille.
+# The rects are a little wider than the painted plate, so some ground differs with the old plate too.
 bp=$(( ${bd:-9999} * 1000 / ( ${bg:-1} > 0 ? ${bg:-1} : 1 ) ))
 np=$(( ${gd:-0} * 1000 / ( ${gg:-1} > 0 ? ${gg:-1} : 1 ) ))
 num "COUNTER-PROOF old plate: mixed ground (per mille)" "$bp" le 400
