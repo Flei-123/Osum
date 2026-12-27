@@ -12,10 +12,15 @@ look at the answer of `buf_reserve`):
 | `lib/tls/` (der, keys, tls, x509 + the two `_main` checks) | `lib/tls/` |
 | `lib/std/crypto/{big,chacha,crypto_main,ecdsa,gcm,hkdf,rsa,sha512,x25519}.fi` | `lib/std/crypto/` |
 | `lib/std/crypto/sha256.fi` (scalar only, no `accel` import: firnc1 cannot compile the vector intrinsics) | `lib/std/crypto/sha256.fi` |
+| `lib/media/video/h264enc/` (H.264 screen encoder, exact copy of Firn 0.1.6070) | not in the pinned Firn yet |
 
 `$FIRNLIB` points at this `lib/`, so `import tls.tls` and
 `import std.crypto.chacha` resolve here first; everything else under
 `std.*` still comes from the pinned Firn toolchain (`firn.toolchain`).
+
+`lib/media/video/h264enc/` is only here until the pin reaches 0.1.6070: that Firn rejects unmarked raw pointers in a
+program's own files, which the kernel sources still have. `tools/firnpin/check.sh` then reports the copy as a duplicate;
+delete it. Fixes go to Firn first.
 
 Licence: MPL-2.0 (Firn), author Justin — unchanged, see the SPDX lines.
 Its change (former patch 0003) is contained in these copies.
