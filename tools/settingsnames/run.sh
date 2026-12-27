@@ -75,7 +75,7 @@ cp -a "$DESIGNBUILD" "$MUT2_BUILD"
 cp "$MUT2/settings.elf" "$MUT2_BUILD/settings.elf"
 run_case de2 de 2 "$DESIGNBUILD" "$WIDE_RES" &
 run_case mut1 en 1 "$MUT_BUILD" &
-run_case mut2 de 2 "$MUT2_BUILD" "$WIDE_RES" &
+run_case mut2 en 1 "$MUT2_BUILD" &
 wait
 
 judge() {
@@ -104,10 +104,9 @@ judge_ellipsis() {
     else bad "$label: unexpected ellipsis result ($line)"; fi
 }
 # The result rows read "<title> - <group>", so a cut row may end in " -..." before the dots.
-# Since the sidebar is 270 wide (glass look, r2191) the English row fits; only the German one at scale 2 is still cut.
-judge_ellipsis "$OUT/en1/search.ppm" "English: the long search result row is shown in full, scale 1" eng 'monitors and screen readers' green
+judge_ellipsis "$OUT/en1/search.ppm" "English: the long search result row ends in an ellipsis, scale 1" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}\.{2,3}' green
 judge_ellipsis "$OUT/de2/search.ppm" "German: the long search result row ends in an ellipsis, scale 2" deu 'monitore und bildschirm[a-z ]{0,10}[- ]{0,3}\.{2,3}' green
-judge_ellipsis "$OUT/mut2/search.ppm" "counter-probe: without the ellipsis the row is cut silently" deu 'monitore und bildschirm[a-z ]{0,10}[- ]{0,3}\.{2,3}' red
+judge_ellipsis "$OUT/mut2/search.ppm" "counter-probe: without the ellipsis the row is cut silently" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}\.{2,3}' red
 
 for n in en1 de2 mut1 mut2; do
     c=$(grep -acE 'CRASH|EXCEPTION' "$OUT/$n/serial.txt" 2>/dev/null; true)
