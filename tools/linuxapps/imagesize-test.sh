@@ -15,7 +15,7 @@ blocks() { python3 -I ./imagesize.py "$T/spec" "$@"; }
 
 [[ $(blocks 9000000) == 9000000 ]] && ok "a floor that is large enough stays" || bad "floor not kept"
 grown=$(blocks 1200000)
-(( grown * 512 > (700 + 128) * 1024 * 1024 )) && ok "content over the floor grows the image ($grown blocks)" \
+(( grown * 512 > (700 + 512) * 1024 * 1024 )) && ok "content over the floor grows the image ($grown blocks)" \
     || bad "image of $grown blocks cannot hold 700 MiB plus runtime space"
 extra=$(blocks 1200000 "/opt/extra=$T/big@755")
 (( extra > grown )) && ok "entries given on the command line count too" || bad "extra entry ignored"

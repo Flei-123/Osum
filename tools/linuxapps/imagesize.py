@@ -10,7 +10,9 @@ import sys
 
 SECTOR = 512
 METADATA_PERCENT = 3  # indirect blocks, directories, bitmap
-RUNTIME_BYTES = 128 * 1024 * 1024  # what the guest writes: profiles, outputs, logs
+# What the guest writes: profiles, outputs, logs. Firefox fills 128 MiB within minutes; its page log then
+# stops and the gate reports lost clicks and keys although the browser is fine.
+RUNTIME_BYTES = 512 * 1024 * 1024
 
 
 def content_bytes(entries):
