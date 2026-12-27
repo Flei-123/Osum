@@ -58,7 +58,7 @@ PY
 }
 
 stop_stick() { kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null; QP=; }
-mon() { printf '%s\n' "$2" | timeout 10 socat - "UNIX-CONNECT:$OUT/$1.mon" 2>/dev/null | tr -d '\r'; }
+mon() { printf '%s\n' "$2" | timeout 10 socat -t10 - "UNIX-CONNECT:$OUT/$1.mon" 2>/dev/null | tr -d '\r'; }
 ser_has() { grep -aq -- "$2" "$OUT/$1.ser" 2>/dev/null; }
 
 wait_ser() { # name text seconds

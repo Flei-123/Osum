@@ -18,7 +18,7 @@ QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 
-mon() { printf '%s\n' "$1" | timeout 10 socat - "UNIX-CONNECT:$D/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
+mon() { printf '%s\n' "$1" | timeout 10 socat -t10 - "UNIX-CONNECT:$D/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
 shot() { mon "screendump $D/$1.ppm" 2
     python3 -I -c "from PIL import Image; Image.open('$D/$1.ppm').save('$D/$1.png')"; }
 

@@ -121,7 +121,7 @@ warte_auf() { # file pattern seconds pid
 schuss() { # monitor.sock out.png
     local ppm="$TMPD/shot.ppm"
     rm -f "$ppm"
-    printf 'screendump %s\n' "$ppm" | socat - "UNIX-CONNECT:$1" >/dev/null 2>&1
+    printf 'screendump %s\n' "$ppm" | socat -t10 - "UNIX-CONNECT:$1" >/dev/null 2>&1
     sleep 2
     [ -s "$ppm" ] && python3 -c "from PIL import Image; Image.open('$ppm').save('$2')" 2>/dev/null
 }
@@ -166,7 +166,7 @@ gui_lauf l1 "$D/stick.img" "$D/disk.img"
 warte_auf "$D/ser.txt" 'glogin: desktop pid=' 180 "$QPID" || true
 sleep 30
 schuss "$D/mon.sock" "$D/live-desktop.png"
-printf 'quit\n' | socat - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 hat "$D/ser.txt" 'glogin: autologin root' "glogin signs root in by itself"
 hat "$D/ser.txt" 'glogin: uid=0' "the live session runs as root (no account)"
@@ -247,7 +247,7 @@ gui_lauf l3 "$D/stick.img" "$D/disk.img"
 warte_auf "$D/ser.txt" 'installer: ready' 200 "$QPID" || true
 sleep 20
 schuss "$D/mon.sock" "$D/live-installer.png"
-printf 'quit\n' | socat - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 hat "$D/ser.txt" 'glogin: autologin root' "entry 2: root is signed in as well"
 hat "$D/ser.txt" 'installer: ready' "entry 2: the installer is open"

@@ -30,7 +30,7 @@ dd if=/dev/zero of="$D/nvme.img" bs=1M count=0 seek=64 status=none
 
 log() { [ -f "$D/$1.txt" ] && tr -cd '\11\12\15\40-\176' < "$D/$1.txt"; }
 count() { log "$1" | grep -ac "$2"; }
-monitor() { echo "$2" | socat - "UNIX-CONNECT:$D/$1.sock" >/dev/null 2>&1; }
+monitor() { echo "$2" | socat -t10 - "UNIX-CONNECT:$D/$1.sock" >/dev/null 2>&1; }
 wait_for() { # run pattern count timeout_s
     local i; for i in $(seq 1 $(($4 * 5))); do
         [ "$(count "$1" "$2")" -ge "$3" ] && return 0; sleep 0.2

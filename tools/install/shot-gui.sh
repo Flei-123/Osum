@@ -39,7 +39,7 @@ timeout 300 $QEMU_X86 -m 512 \
     "${PLATTE[@]}" > "$W/qemu.log" 2>&1 &
 QP=$!
 
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
 
 i=0
 while [ $i -lt 400 ]; do

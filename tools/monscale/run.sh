@@ -57,11 +57,11 @@ run_case() {
     }
     waitfor "scaledemo: box w=$((pct*100/100))"
     sleep 5
-    for h in 0 1; do printf 'screendump %s/h%s.ppm vg %s\n' "$d" "$h" "$h" | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1; done
+    for h in 0 1; do printf 'screendump %s/h%s.ppm vg %s\n' "$d" "$h" "$h" | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1; done
     sleep 3
     waitfor "taskbar: hotplug reapply"
     sleep 4
-    printf 'quit\n' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     wait "$qp" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$d/s.txt" > "$d/s.klar"
     [ -n "${OUT:-}" ] && mkdir -p "$OUT" && cp -f "$d/s.klar" "$OUT/s$pct.klar" && cp -f "$d"/h0.ppm "$OUT/h0_$pct.ppm" && cp -f "$d"/h1.ppm "$OUT/h1_$pct.ppm" 2>/dev/null
@@ -82,7 +82,7 @@ mon() {
     local sock=$1 line
     shift
     for line in "$@"; do
-        printf '%s\n' "$line" | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        printf '%s\n' "$line" | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         sleep 0.25
     done
 }
@@ -134,7 +134,7 @@ run_drag() {
     tr -cd '\11\12\15\40-\176' < "$d/s.txt" > "$d/held2.klar"
     mon "$sock" "mouse_button 0"
     sleep 2
-    printf 'quit\n' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     wait "$qp" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$d/s.txt" > "$d/s.klar"
     [ -n "${OUT:-}" ] && mkdir -p "$OUT" && cp -f "$d/s.klar" "$OUT/sdrag.klar"

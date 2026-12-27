@@ -11,6 +11,7 @@ volatile unsigned long jiffies;
 u64 jiffies_64;
 static u64 sub_tick_ns;
 static bool advancing;
+static bool timers_due;
 static u64 kernel_clock_base_ns;
 static u64 kernel_clock_good_ns;
 static bool kernel_clock_seen;
@@ -74,7 +75,7 @@ static void wait_real_ns(u64 ns)
 	}
 }
 
-void lkpi_time_advance_ns(u64 ns, bool sleeping)
+static void move_clock(u64 ns)
 {
 	u64 virt = virtual_ns();
 	u64 target = virt + ns;
@@ -91,8 +92,14 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping)
 		return;
 	jiffies += ticks;
 	jiffies_64 = jiffies;
-	if (advancing)
+	timers_due = true;
+}
+
+static void run_due(bool sleeping)
+{
+	if (!timers_due || advancing)
 		return;
+	timers_due = false;
 	advancing = true;
 	lkpi_timers_run(jiffies);
 	if (sleeping)
@@ -100,29 +107,45 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping)
 	advancing = false;
 }
 
-/* There is no timer interrupt: jiffies move only when the shim is asked. Linux code busy-waits on them with cpu_relax() or
- * cond_resched() in the loop (i2c-algo-bit's sclhi), so both catch the clock up, or such a loop never ends. */
+void lkpi_time_advance_ns(u64 ns)
+{
+	move_clock(ns);
+	run_due(true);
+}
+
+/* There is no timer interrupt: jiffies move only when the shim is asked. Linux code busy-waits on them with cpu_relax()
+ * (i2c-algo-bit's sclhi), so it catches the clock up, or such a loop never ends. It must not run the timers: a busy wait
+ * may sit inside a spinlock, which keeps them out in Linux and does nothing here. i915 waits like that for the GPU to wake
+ * up; its release timer, run in there, sent the GPU back to sleep, and register accesses went to a sleeping GPU. */
 void lkpi_time_poll(void)
 {
-	lkpi_time_advance_ns(0, false);
+	move_clock(0);
+}
+
+/* cond_resched(): never called with a spinlock held, so the timers may run. */
+void lkpi_time_resched(void)
+{
+	move_clock(0);
+	run_due(false);
 }
 
 void lkpi_time_sleep_ns(u64 ns)
 {
 	wait_real_ns(ns);
-	lkpi_time_advance_ns(ns, true);
+	lkpi_time_advance_ns(ns);
 }
 
 void lkpi_time_tick(void)
 {
-	lkpi_time_advance_ns(0, true);
+	lkpi_time_advance_ns(0);
 	lkpi_work_run();
 }
 
+/* A busy wait like cpu_relax(): legal inside a spinlock, so no timers. */
 static void delay_ns(u64 ns)
 {
 	wait_real_ns(ns);
-	lkpi_time_advance_ns(ns, false);
+	move_clock(ns);
 }
 
 void udelay(unsigned long usecs)

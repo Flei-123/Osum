@@ -5,7 +5,7 @@ WD=${1:?workdir}
 OUT=${2:?outdir}
 mkdir -p "$OUT"
 SOCK="$OUT/mon.sock"
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 python3 -I tools/linuxapps/fxscrollpage.py > "$OUT/long.html"
 for name in $(compgen -v FXS_); do printf '%s=%q\n' "$name" "${!name}"; done > "$OUT/fxs-guest.sh"
 USERJS=assets/xfx/user.js

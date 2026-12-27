@@ -81,7 +81,7 @@ while kill -0 "$QPID" 2>/dev/null; do
     sleep 1; i=$((i + 1)); [ "$i" -ge "$TMO" ] && break
 done
 sleep 2
-printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 tr -cd '\11\12\15\40-\176' < "$OUT/ser.txt" | tr -d '\r' > "$OUT/ser.clean"
 {

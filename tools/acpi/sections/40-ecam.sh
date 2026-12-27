@@ -11,7 +11,7 @@ clean() {
 }
 
 mon_text() {
-    (printf '%s\n' "$2"; sleep "${3:-3}") | timeout 15 socat - "unix-connect:$D/$1.mon" 2> /dev/null | tr -d '\r'
+    (printf '%s\n' "$2"; sleep "${3:-3}") | timeout 15 socat -t10 - "unix-connect:$D/$1.mon" 2> /dev/null | tr -d '\r'
 }
 
 devs_kernel() {

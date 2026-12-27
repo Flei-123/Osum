@@ -93,7 +93,7 @@ qwaitfor() {
 qmon() {
     local name=$1
     shift
-    printf '%s\n' "$*" | timeout 10 socat - "unix-connect:$D/$name.mon" > /dev/null 2>&1
+    printf '%s\n' "$*" | timeout 10 socat -t10 - "unix-connect:$D/$name.mon" > /dev/null 2>&1
 }
 
 qfinish() {

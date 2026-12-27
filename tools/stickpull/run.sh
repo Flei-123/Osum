@@ -16,7 +16,7 @@ KEYS_AFTER_MIN=10
 T=$(mktemp -d); QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$T"' EXIT
 
-mon() { printf '%s\n' "$1" | timeout 3 socat - UNIX-CONNECT:"$T/mon" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 3 socat -t10 - UNIX-CONNECT:"$T/mon" > /dev/null 2>&1; }
 
 pull_stick() {
     local img=$1

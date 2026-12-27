@@ -98,7 +98,7 @@ klick() {
     sleep 2
 }
 shot() {
-    printf 'screendump %s\n' "$1" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+    printf 'screendump %s\n' "$1" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
     sleep 3
 }
 # ppm x y r,g,b -> how many pixels going down from (x,y) keep that colour; also prints the screen width as 2nd word

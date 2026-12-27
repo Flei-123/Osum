@@ -38,7 +38,7 @@ QEMU=$!
 # the marker on a line of its own, not the echoed command line
 seen() { tr -d '\000\r' < "$SERIAL" 2>/dev/null | grep -qa "^$1"; }
 throttle_writes() { # bytes per second, 0 = unlimited
-    echo "block_set_io_throttle disk0 0 0 $1 0 0 0" | socat - "UNIX-CONNECT:$MONITOR" >/dev/null 2>&1
+    echo "block_set_io_throttle disk0 0 0 $1 0 0 0" | socat -t10 - "UNIX-CONNECT:$MONITOR" >/dev/null 2>&1
 }
 wait_for() {
     local i=0

@@ -48,7 +48,7 @@ SPEC="$WD/spec.txt" GUI=1 GUI_EXTRA="lxapp zenity portald taskbar rm mkdir" DONE
     bash tools/linuxapps/run.sh "$WD" "$T/start.sh" "$OUT" > "$OUT/run.log" 2>&1 &
 RUNNER=$!
 
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$OUT/mon.sock" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$OUT/mon.sock" > /dev/null 2>&1; }
 await() { # <marker>: false when the guest ended without printing it
     until grep -qaF "$1" "$SER" 2>/dev/null; do
         kill -0 "$RUNNER" 2>/dev/null || return 1

@@ -106,7 +106,7 @@ while kill -0 "$QPID" 2> /dev/null; do
     for app in $APPS; do
         case " $shot " in *" $app "*) continue ;; esac
         grep -qa "^==SHOT-$app==" "$T/guest.log" 2> /dev/null || continue
-        printf 'screendump %s\n' "$T/$app.ppm" | socat - "UNIX-CONNECT:$T/mon.sock" > /dev/null 2>&1
+        printf 'screendump %s\n' "$T/$app.ppm" | socat -t10 - "UNIX-CONNECT:$T/mon.sock" > /dev/null 2>&1
         shot="$shot $app"
     done
     sleep 2

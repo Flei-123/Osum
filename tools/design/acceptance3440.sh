@@ -39,7 +39,7 @@ while [ $i -lt 700 ]; do
     sleep 0.3; i=$((i+1))
 done
 sleep 8
-printf 'screendump %s/schirm.ppm\n' "$W" | socat - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1
+printf 'screendump %s/schirm.ppm\n' "$W" | socat -t10 - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1
 sleep 4
 kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null
 

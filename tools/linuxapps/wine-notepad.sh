@@ -19,7 +19,7 @@ SOCK=
 DP=
 trap 'kill $DP 2>/dev/null' EXIT
 
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 
 wait_serial() {
     local pattern=$1 cap=$2 waited=0

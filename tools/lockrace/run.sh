@@ -147,7 +147,7 @@ else
     bad "the guest did not reach the probe after the race"
 fi
 waitfor "==FERTIG==" 150 || note "no FERTIG before the time limit"
-printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" > "$TMPD/ser.klar"
 G="$TMPD/ser.klar"

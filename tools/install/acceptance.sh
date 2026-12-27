@@ -21,7 +21,7 @@ titel() { printf '\n== %s\n' "$*"; }
 
 schuss() { # <sockel> <ziel.png>
     local sock=$1 ziel=$2 ppm="$OUT/tmp.ppm"
-    printf 'screendump %s\n' "$ppm" | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    printf 'screendump %s\n' "$ppm" | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     sleep 3
     [ -s "$ppm" ] || return 1
     python3 -c "
@@ -412,7 +412,7 @@ login_lauf() { # name keys...
     done
     local k
     for k in "$@"; do
-        echo "sendkey $k" | socat - "UNIX-CONNECT:$msock" > /dev/null 2>&1
+        echo "sendkey $k" | socat -t10 - "UNIX-CONNECT:$msock" > /dev/null 2>&1
         sleep 0.4
     done
     w=0

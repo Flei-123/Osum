@@ -564,7 +564,7 @@ w=0
 while [ $w -lt 170 ] && ! grep -qa 'freunde: sent=' "$TMPD/b.txt" 2>/dev/null; do sleep 1; w=$((w+1)); done
 sleep 6
 if [ -S "$TMPD/mon" ] && command -v socat >/dev/null 2>&1; then
-    printf 'screendump %s\n' "$TMPD/bar.ppm" | timeout 10 socat - "unix-connect:$TMPD/mon" >/dev/null 2>&1 || true
+    printf 'screendump %s\n' "$TMPD/bar.ppm" | timeout 10 socat -t10 - "unix-connect:$TMPD/mon" >/dev/null 2>&1 || true
     sleep 1
 fi
 kill -9 "$QB" 2>/dev/null; wait "$QB" 2>/dev/null

@@ -9,6 +9,9 @@
 #
 # Second rule (unbound.py): a `set -u` script must not read a variable it never assigns; a half-done rename in a
 # failure branch ends the gate with "unbound variable" instead of the finding.
+#
+# Third rule: socat to a QEMU monitor needs -t. Without it socat hangs up 0.5 s after sending; a QEMU that stalls longer
+# on a busy host then drops the key, click or screenshot unread, and the gate blames the guest for lost input.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh
@@ -38,6 +41,22 @@ if scan "$work" > /dev/null; then
     ok "counter-proof: a planted check inside \$( ) is caught"
 else
     bad "counter-proof: a planted check inside \$( ) was not caught"
+fi
+
+hasty_monitor() {
+    grep -rnIiE --exclude-dir=argguard 'socat +(- +)?["'"'"']?unix-connect' "$1"
+}
+if hasty_monitor tools > "$work/monitor.log"; then
+    bad "socat to a QEMU monitor without -t10: commands get lost on a busy host"
+    head -20 "$work/monitor.log"
+else
+    ok "every monitor command waits for QEMU to read it"
+fi
+printf 'echo quit | socat - "UNIX-CONNECT:$SOCK"\n' > "$work/hasty.sh"
+if hasty_monitor "$work/hasty.sh" > /dev/null; then
+    ok "counter-proof: a monitor command that does not wait is caught"
+else
+    bad "counter-proof: a monitor command that does not wait was not caught"
 fi
 
 # The shell behaviour the rule rests on, without touching any file.

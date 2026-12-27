@@ -191,7 +191,7 @@ if [ -n "${IDLE_ONLY:-}" ]; then
     waitfor "idle[wayd-alone]" 120
     sleep 8
     ID0=$(clean | grep -ao 'idle\[wayd-alone\]: syscalls=[0-9]* in [0-9]* ms ([0-9]* per second)' | tail -1)
-    printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
     wait "$QPID" 2>/dev/null
     echo "IDLE ONLY: $ID0"
     exit 0
@@ -237,7 +237,7 @@ else
 fi
 has "$(L C | grep -a 'proto:')" "proto: viewport ok deco-mode=1" "wlin[C]: wp_viewporter (get_viewport, set_source/destination) accepted; xdg-decoration grants the client_side mode (1) the client asked for"
 has "$(L C | grep -a 'kdedeco:')" "kdedeco: modes=2 last=1 err=0" "wlin[C]: org_kde_kwin_server_decoration answers the requested client mode once and stays silent on repeats (no request/mode loop)"
-printf 'screendump %s\n' "$TMPD/sub.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'screendump %s\n' "$TMPD/sub.ppm" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 sleep 3
 CX=$(gx 0 0); CY=$(gy 0 0)
 subpx=$(python3 - "$TMPD/sub.ppm" "$CX" "$CY" <<'PYEOF'
@@ -517,7 +517,7 @@ mark
 python3 tools/themestore/click.py "$(gx 2 40),$(gy 2 30)>$(gx 0 40),$(gy 0 30)>$(gx 0 90),$(gy 0 60)" | head -n -3 > "$TMPD/d1.txt"
 python3 tools/wm/monitor.py "$SOCK" "$TMPD/d1.txt" > /dev/null 2>&1
 sleep 3
-printf 'screendump %s\n' "$TMPD/icon.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'screendump %s\n' "$TMPD/icon.ppm" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 sleep 2
 lm=$(since C ${M[C]} | grep -a "dnd motion" | tail -1)
 PX=$(( $(gx 0 0) + $(num "$lm" x) )); PY=$(( $(gy 0 0) + $(num "$lm" y) ))
@@ -528,7 +528,7 @@ hasnot "$(icon_px "$TMPD/icon.ppm" $((PX + 25)) $((PY + 25)))" "(255, 0, 255)" "
 printf 'mouse_button 0\nwarte 2\n' > "$TMPD/d2.txt"
 python3 tools/wm/monitor.py "$SOCK" "$TMPD/d2.txt" > /dev/null 2>&1
 sleep 3
-printf 'screendump %s\n' "$TMPD/icon2.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'screendump %s\n' "$TMPD/icon2.ppm" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 sleep 2
 hasnot "$(icon_px "$TMPD/icon2.ppm" $((PX - 10)) $((PY - 10)))" "(255, 0, 255)" "the icon is gone when the drag has ended (button released)"
 # release over the empty desktop: the source is cancelled and nobody is dropped on
@@ -581,7 +581,7 @@ n3=$(num "$ID3" syscalls)
 [ -n "$n3" ] && [ "$n3" -lt 15000 ] && ok "three windows open, nobody touching: the whole system made $n3 system calls in 5 s (wayd wakes about every 20 ms)" \
     || bad "idle with three windows: '$ID3'"
 
-printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 clean > "$TMPD/ser.klar"
 if [ -n "${KEEPSER:-}" ]; then cp "$TMPD/ser.klar" "$KEEPSER"; fi

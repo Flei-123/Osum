@@ -34,7 +34,7 @@ mkimg() {
     rm -f "$esp"
 }
 
-mon() { echo "$1" | socat - "UNIX-CONNECT:$2" 2>/dev/null | tr -d '\r'; }
+mon() { echo "$1" | socat -t10 - "UNIX-CONNECT:$2" 2>/dev/null | tr -d '\r'; }
 vm_status() { mon 'info status' "$1" | grep -ao 'VM status: .*' | head -1; }
 
 run_cycles() {

@@ -5,7 +5,7 @@ set -uo pipefail
 RUN=${1:?run directory with ser.txt and mon.sock}
 OUT=${2:?output directory}
 WAIT_S=${MC_WAIT_S:-3000}
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$RUN/mon.sock" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$RUN/mon.sock" > /dev/null 2>&1; }
 for ((i = 0; i < WAIT_S; i++)); do
     grep -qaF "PROBE first frame" "$RUN/ser.txt" 2>/dev/null && break
     sleep 1

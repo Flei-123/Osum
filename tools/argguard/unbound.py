@@ -17,6 +17,7 @@ REFERENCE = re.compile(r"(?<!\\)\$(?:\{[#!]?)?([a-z_]\w*)([:\-?+=]?)")
 ASSIGNMENTS = [
     re.compile(r"(?<![\w$])([a-z_]\w*)(?:\[[^\]]*\])?\+?="),
     re.compile(r"\bfor\s+([a-z_]\w*)\b"),
+    re.compile(r"\bfor\s*\(\(\s*([a-z_]\w*)\s*="),
     re.compile(r"\bprintf\s+-v\s+([a-z_]\w*)"),
 ]
 DECLARATION = re.compile(

@@ -95,7 +95,7 @@ one_run() { # <n> <traced 0|1>  -> $T/r<n>[t].json
     [ "$up" = 1 ] || { echo "  run $n: no desktop after login"; ms_l=-1; }
     if [ "$tr" = 1 ]; then
         sleep "$SETTLE"
-        hmp() { echo "$1" | socat - "UNIX-CONNECT:$d/mon.sock" >/dev/null 2>&1; }
+        hmp() { echo "$1" | socat -t10 - "UNIX-CONNECT:$d/mon.sock" >/dev/null 2>&1; }
         hmp "trace-event memory_region_ops_read on"; hmp "trace-event memory_region_ops_write on"
         sleep "$PIOWIN"
         hmp "trace-event memory_region_ops_read off"; hmp "trace-event memory_region_ops_write off"

@@ -84,16 +84,16 @@ lauf() {
             sleep 0.2
         done
         sleep 1
-        st=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null \
+        st=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null \
              | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
         if [ "$c" = 1 ]; then STATUS1=$st; else STATUS2=$st; fi
         case $st in *suspended*) ;; *) break ;; esac
-        echo system_wakeup | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        echo system_wakeup | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         if [ "$wake" = 0 ]; then
             sleep 8
-            AFTER=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null \
+            AFTER=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null \
                     | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
-            echo quit | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+            echo quit | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
             break
         fi
     done
@@ -232,8 +232,8 @@ if OUT="$INST" PROGS="sh echo sync standby" APPS="" \
         sleep 0.2
     done
     sleep 1
-    st=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
-    echo system_wakeup | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    st=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+    echo system_wakeup | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     wait "$pid"; RC=$?
     has "$L" "standby: schlafe (S3)" "das Programm bittet um den Schlaf"
     case $st in *suspended*) ok "the machine sleeps INSIDE the system call ($st)";;
@@ -285,15 +285,15 @@ if ALLTAGBUILD="$B8/bd" bash tools/alltag/build.sh "$B8/o" desk=no accel=kvm sho
             sleep 0.2
         done
         sleep 1
-        ST8=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
-        case $ST8 in *suspended*) echo system_wakeup | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1 ;; esac
+        ST8=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+        case $ST8 in *suspended*) echo system_wakeup | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1 ;; esac
         for i in $(seq 1 300); do
             [ "$(grep -ac 'standby: reply=' "$L8" 2>/dev/null)" -ge 2 ] && break
             kill -0 "$P8" 2>/dev/null || break
             sleep 0.2
         done
         sleep 1
-        ST9=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+        ST9=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
         kill "$P8" 2>/dev/null; wait "$P8" 2>/dev/null
     }
     lauf8 one 1
@@ -334,21 +334,21 @@ if ALLTAGBUILD="$B8/bd" bash tools/alltag/build.sh "$B8/o" desk=no accel=kvm sho
         local i
         for i in $(seq 1 600); do
             [ "$keys" = 1 ] && ! grep -qa 'standby: wunsch' "$L9" 2>/dev/null && [ "$i" -gt 40 ] \
-                && echo 'sendkey sleep' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+                && echo 'sendkey sleep' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
             grep -qa 's3: sleep cycle\|standby: reply=' "$L9" 2>/dev/null && break
             kill -0 "$P9" 2>/dev/null || break
             sleep 0.5
         done
         sleep 1
-        ST10=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
-        case $ST10 in *suspended*) echo system_wakeup | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1 ;; esac
+        ST10=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+        case $ST10 in *suspended*) echo system_wakeup | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1 ;; esac
         for i in $(seq 1 100); do
             [ "$(grep -ac 'standby: reply=' "$L9" 2>/dev/null)" -ge 1 ] && break
             kill -0 "$P9" 2>/dev/null || break
             sleep 0.5
         done
         sleep 1
-        ST11=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+        ST11=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
         kill "$P9" 2>/dev/null; wait "$P9" 2>/dev/null
     }
     echo "== 9. the sleep key (E0 5F) puts the wish, the machine sleeps and wakes =="

@@ -90,7 +90,7 @@ run_case() { # run_case <tag> <max_outputs> <words> <head>
         kill -0 "$qp" 2>/dev/null || break
         sleep 0.3; i=$((i+1))
     done
-    printf 'quit\n' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     wait "$qp" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$T/$tag.txt" > "$T/$tag.klar"
 }

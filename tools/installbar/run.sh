@@ -40,7 +40,7 @@ grep -qa 'installer: ready' "$SER" && ok "installer window is up" || bad "instal
 n=0
 while [ $n -lt 400 ]; do
     kill -0 "$QP" 2>/dev/null || break
-    printf 'screendump %s/frames/f%03d.ppm\n' "$OUT" "$n" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
+    printf 'screendump %s/frames/f%03d.ppm\n' "$OUT" "$n" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
     n=$((n + 1))
     tr -d '\000' < "$SER" 2>/dev/null | grep -aq 'installer: shprog=100' && { [ -n "${DONE_AT:-}" ] || DONE_AT=$n; [ $n -ge $((DONE_AT + 2)) ] && break; }
     grep -aq 'installer: done\|installer: ERROR' "$SER" 2>/dev/null && break

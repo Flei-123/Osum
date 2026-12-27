@@ -101,9 +101,9 @@ run_case() { # run_case <tag> <max_outputs> <words> [<xres> <yres>]
     done
     sleep 6
     [ -n "${RC_HOOK:-}" ] && "$RC_HOOK" "$tag" "$sock"
-    printf 'screendump %s/%s-h0.ppm vg 0\n' "$T" "$tag" | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    printf 'screendump %s/%s-h0.ppm vg 0\n' "$T" "$tag" | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     sleep 4
-    printf 'quit\n' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     wait "$qp" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$T/$tag.txt" > "$T/$tag.klar"
     python3 -I tools/osum/mkfs.py cat "$T/$tag.img" /etc/displays.conf > "$T/$tag.conf" 2>/dev/null || true

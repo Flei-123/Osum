@@ -29,7 +29,7 @@ boot() {
     local pid=$! t=0 writes=-1
     while [ $t -lt "$BOOT_SECS" ] && kill -0 $pid 2>/dev/null; do
         if [ "$writes" -lt 0 ] && grep -aq "hangslot: ready\|hang: detected" "$D/$name.ser" 2>/dev/null; then
-            writes=$(echo "info blockstats" | socat - "UNIX-CONNECT:$D/$name.mon" 2>/dev/null | grep -a -o "stick: rd_bytes=[0-9]* wr_bytes=[0-9]* rd_operations=[0-9]* wr_operations=[0-9]*" | grep -o "wr_operations=[0-9]*" | head -1 | cut -d= -f2)
+            writes=$(echo "info blockstats" | socat -t10 - "UNIX-CONNECT:$D/$name.mon" 2>/dev/null | grep -a -o "stick: rd_bytes=[0-9]* wr_bytes=[0-9]* rd_operations=[0-9]* wr_operations=[0-9]*" | grep -o "wr_operations=[0-9]*" | head -1 | cut -d= -f2)
             writes=${writes:-0}
         fi
         grep -aq "glogin: first up=\|hang: resetting" "$D/$name.ser" 2>/dev/null && break

@@ -30,7 +30,7 @@ capture() {
         sleep 5
         held=$((held + 5))
     done
-    printf 'quit\n' | socat - "UNIX-CONNECT:$OUT/mon.sock" > /dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$OUT/mon.sock" > /dev/null 2>&1
 }
 
 i=0

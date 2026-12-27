@@ -19,7 +19,7 @@ trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 
 use_case() { case " $CASES " in *" $1 "*) return 0;; esac; return 1; }
-mon() { printf '%s\n' "$1" | timeout 10 socat - "UNIX-CONNECT:$D/mon" >> "$D/mon.log" 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 10 socat -t10 - "UNIX-CONNECT:$D/mon" >> "$D/mon.log" 2>&1; }
 
 wait_line() { # pattern seconds
     local t=0

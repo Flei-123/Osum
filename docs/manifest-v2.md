@@ -20,6 +20,7 @@ a capability list), Firn services contract v1 (docs/services-contract.md in the 
 | `role` | what the package is to the user: `app` (default, listed everywhere), `system` (shell part: lock screen, start menu, run box, on-screen keyboard), `handler` (opens a file type, e.g. archives from the Explorer), `runtime` (support payload or test fixture) | yes (appdir reads it) | everything but `app` stays out of the start grid, the start search and the Store app grid (the Store reads the same field through the tables checked by tools/appsmenu/run.sh); replaces `menu=hidden`, one reader (`appdir.listed`) |
 | `kind` | `gui` window on the scene tree, `app` console/daemon, `service` bus service (needs `service=`) | no | strict: required; without it `service=` implies `service`, else `app` |
 | `outputs` | `native`, `web` or both | no | strict: required; default `native`; a `service` has no web output |
+| `runtime` | `native`, `wasm`, `linux`, `wine`: the layer that runs the program, shown as a badge in the Store | no | optional; without it `wasm` when the bundle holds `app.wasm`, else `native` |
 | `perm` | catalogue below | no | ceiling of the app |
 | `service` `actions` `opens` `sandbox` | bus names (<=16 octets, app namespace), ACTIONS file, extensions, `files` | no | unchanged |
 | `search` | start menu search sources, comma separated: `pages`, `files`, `index:<path>`, `bus:<prefix>` (docs/SEARCH-PROVIDERS.md) | yes (appdir reads it) | unchanged |

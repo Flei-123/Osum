@@ -24,7 +24,7 @@ SOCK=$D/mon.sock
 QEMU_DRIVE=ahci QEMU_EXTRA="-monitor unix:$SOCK,server,nowait" \
     bash tools/odbc/qemu.sh start "$D/disk.img" "$D" "${SMP:-4}" "${MEM:-4096}" || exit 1
 ODBC=(python3 -I "$ROOT/tools/odbc/odbc.py" --port "unix:$D/odb.sock" --token-file "$TOKEN")
-shot() { printf 'screendump %s\n' "$OUT/$1.ppm" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; sleep 3; }
+shot() { printf 'screendump %s\n' "$OUT/$1.ppm" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; sleep 3; }
 "${ODBC[@]}" wait 300 > /dev/null || { echo "appdesktop: the guest agent never answered"; cp "$D/com1.log" "$OUT/"; exit 1; }
 sleep 10
 shot login

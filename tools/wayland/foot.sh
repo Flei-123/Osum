@@ -89,7 +89,7 @@ timeout 700 qemu-system-x86_64 "${ACC[@]}" -kernel "$TMPD/k0.img" -m 768 \
 QPID=$!
 waitfor() { local i=0; while [ $i -lt $(( $2 * 5 )) ]; do grep -qaF -- "$1" "$TMPD/ser.txt" 2>/dev/null && return 0; kill -0 "$QPID" 2>/dev/null || return 1; sleep 0.2; i=$((i + 1)); done; return 1; }
 clean() { tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | tr -d '\r'; }
-shot() { printf 'screendump %s\n' "$1" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; sleep 3; }
+shot() { printf 'screendump %s\n' "$1" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; sleep 3; }
 keys() { local c k; : > "$TMPD/k.txt"; for ((n = 0; n < ${#1}; n++)); do c=${1:n:1}
     case "$c" in ' ') k=spc ;; '>') k=shift-dot ;; '/') k=slash ;; '.') k=dot ;; '-') k=minus ;; '#') k=shift-3 ;; [a-z0-9]) k=$c ;; [A-Z]) k=shift-${c,,} ;; *) continue ;; esac
     echo "sendkey $k" >> "$TMPD/k.txt"; done; echo "sendkey ret" >> "$TMPD/k.txt"
@@ -129,7 +129,7 @@ NFAULT=$(sed -n '/wayd: window/,$p' "$TMPD/ser.clean" | grep -ac 'user fault')
 [ "$NFAULT" -eq 0 ] && ok "no user fault after the foot window opened (idle render worker survives >10 s)" || bad "$NFAULT user fault(s) after the foot window opened"
 note "serial lines: $(wc -l < "$TMPD/ser.clean"); foot lines:"
 grep -a -i 'foot\|wayd\|err\|warn\|fault' "$TMPD/ser.clean" | head -${FOOT_LOGLINES:-40} | sed 's/^/        | /'
-printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 echo "FOOT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

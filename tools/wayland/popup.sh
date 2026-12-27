@@ -109,7 +109,7 @@ klick() {
     sleep 2
 }
 shot() {
-    printf 'screendump %s\n' "$1" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+    printf 'screendump %s\n' "$1" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
     sleep 3
 }
 pixels() { # ppm x y [x y ...] -> r,g,b per point

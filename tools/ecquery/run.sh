@@ -42,7 +42,7 @@ realkey() {
         -acpitable file=tools/ecquery/asl/ec.aml -serial "file:$D/$n.txt" -display none -no-reboot -monitor "unix:$D/$n.mon,server,nowait" > /dev/null 2>&1 &
     local qp=$!
     for _ in $(seq 1 100); do grep -aq 'hksim: done' "$D/$n.txt" 2>/dev/null && break; sleep 0.2; done
-    echo "sendkey mail" | timeout 5 socat - "unix-connect:$D/$n.mon" > /dev/null 2>&1
+    echo "sendkey mail" | timeout 5 socat -t10 - "unix-connect:$D/$n.mon" > /dev/null 2>&1
     for _ in $(seq 1 100); do grep -aq 'ecsim: done' "$D/$n.txt" 2>/dev/null && break; kill -0 $qp 2>/dev/null || break; sleep 1; done
     sleep 1; kill $qp 2>/dev/null; wait $qp 2>/dev/null
 }

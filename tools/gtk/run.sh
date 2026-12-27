@@ -90,7 +90,7 @@ timeout 700 qemu-system-x86_64 "${ACC[@]}" -kernel "$TMPD/k0.img" -m 1536 \
 QPID=$!
 waitfor() { local i=0; while [ $i -lt $(( $2 * 5 )) ]; do grep -qaF -- "$1" "$TMPD/ser.txt" 2>/dev/null && return 0; kill -0 "$QPID" 2>/dev/null || return 1; sleep 0.2; i=$((i + 1)); done; return 1; }
 clean() { tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | tr -d '\r'; }
-shot() { printf 'screendump %s\n' "$1" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; sleep 3; }
+shot() { printf 'screendump %s\n' "$1" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; sleep 3; }
 waitfor "==G-GLIBDONE==" 240 && ok "glib-hello ran to its end" || bad "glib-hello did not finish"
 if waitfor "==G-READY==" 300; then ok "the script got to the end of the wait"; else bad "the script did not get ready"; fi
 sleep 3
@@ -127,7 +127,7 @@ NFAULT=$(grep -ac 'user fault' "$TMPD/ser.clean")
 [ "$NFAULT" -eq 0 ] && ok "no user fault" || bad "$NFAULT user fault(s)"
 note "serial lines: $(wc -l < "$TMPD/ser.clean"); interesting lines:"
 grep -a -i 'gtk\|glib\|wayd\|err\|warn\|fault\|ENOSYS\|fremd' "$TMPD/ser.clean" | head -${GTK_LOGLINES:-60} | sed 's/^/        | /'
-printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 echo "GTK: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

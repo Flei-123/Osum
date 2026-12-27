@@ -23,7 +23,7 @@ xchk() {
     fi
 }
 KVM=(-accel tcg); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-mon() { printf '%s\n' "$1" | timeout 5 socat - "unix-connect:$W/mon" >/dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 5 socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1; }
 keys() { local k; for k in "$@"; do mon "sendkey $k"; sleep 0.4; done; }
 waitfor() { local i; for i in $(seq 1 "$2"); do grep -qa -- "$1" "$W/ser" 2>/dev/null && return 0; sleep 1; done; return 1; }
 meta() {

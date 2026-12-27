@@ -35,7 +35,7 @@ grep -qa 'glogin: desktop pid=[0-9]' "$D/ser.txt" && ok "desktop started" || bad
 grep -qa 'glogin: rect id=' "$D/ser.txt" && bad "sign-in screen was drawn" || ok "sign-in screen never drawn"
 grep -qa 'jarvisd: signed in' "$D/ser.txt" && ok "bridge helper signed in" || bad "bridge helper did not sign in"
 grep -qa 'PAIRING CODE' "$D/ser.txt" && bad "helper asked for a pairing code"
-echo "screendump $D/shot.ppm" | socat - "UNIX-CONNECT:$D/mon.sock" > /dev/null 2>&1
+echo "screendump $D/shot.ppm" | socat -t10 - "UNIX-CONNECT:$D/mon.sock" > /dev/null 2>&1
 sleep 2
 if [ -s "$D/shot.ppm" ]; then
     python3 -I - "$D/shot.ppm" <<'PY' && ok "screen shows a desktop (not black, several colours)" || bad "screen is blank"

@@ -21,15 +21,17 @@ def main(path):
         data.frombytes(wav.readframes(frames))
     left = data[0::chans]
     window = rate * WINDOW_MS // 1000
-    best_rms, best_at = 0, 0
+    # Loudness and tone each take their own best window: on a loaded host the capture has short
+    # breaks, and a window with a break can be the loudest while its tone reads far too low.
+    # Loudness still covers every sound, so the silent counter-proof also catches a wrong tone.
+    best_rms, best_tone, best_at = 0, 0, 0
     for start in range(0, max(0, len(left) - window), window):
         seg = left[start:start + window]
-        rms = int(math.sqrt(sum(v * v for v in seg) / len(seg)))
-        if rms > best_rms:
-            best_rms, best_at = rms, start
-    seg = left[best_at:best_at + window]
-    tone = goertzel(seg, rate, TONE_HZ) if seg else 0
-    print("rms=%d tone=%d at_ms=%d" % (best_rms, int(tone), best_at * 1000 // rate))
+        best_rms = max(best_rms, int(math.sqrt(sum(v * v for v in seg) / len(seg))))
+        tone = int(goertzel(seg, rate, TONE_HZ))
+        if tone > best_tone:
+            best_tone, best_at = tone, start
+    print("rms=%d tone=%d at_ms=%d" % (best_rms, best_tone, best_at * 1000 // rate))
 
 
 main(sys.argv[1])

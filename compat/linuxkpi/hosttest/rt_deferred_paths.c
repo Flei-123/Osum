@@ -24,7 +24,7 @@ static int cancel_result;
 
 static void advance_ticks(unsigned int ticks)
 {
-	lkpi_time_advance_ns((u64)ticks * TICK_NS, true);
+	lkpi_time_advance_ns((u64)ticks * TICK_NS);
 }
 
 static enum hrtimer_restart hrt_count(struct hrtimer *timer)
@@ -302,7 +302,7 @@ static void clock_paths(void)
 	u64 before = ktime_get_raw_ns(), local = local_clock();
 	unsigned long start = jiffies;
 
-	lkpi_time_advance_ns(5 * TICK_NS, true);
+	lkpi_time_advance_ns(5 * TICK_NS);
 	check(ktime_get_raw_ns() - before >= 5 * TICK_NS && local_clock() - local >= 5 * TICK_NS, "the raw clock and local_clock move with the shim clock");
 	check(ktime_get_raw_fast_ns() >= ktime_get_raw_ns() - TICK_NS && (u64)ktime_get_raw() >= before, "the fast raw clock and ktime_get_raw read the same clock");
 	start = jiffies;

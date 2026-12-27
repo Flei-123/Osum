@@ -19,7 +19,7 @@ cp "$ROOT_IMG" "$W/disk.img"
 pass=0; fail=0
 ok(){ pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-mon(){ printf '%s\n' "$1" | socat - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
+mon(){ printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
 schuss(){ mon "screendump $W/$1.ppm" 2; }
 
 APPEND="osum gfx disp fbres=3440x1440 wm wig desk wmshell wmdauer herz"

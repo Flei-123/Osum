@@ -53,7 +53,7 @@ boot() { # name kernel
         sleep 0.2; i=$((i+1))
     done
     sleep "$SETTLE_SECS"
-    echo "screendump $D/$name.ppm" | socat - "UNIX-CONNECT:$D/$name.mon" > /dev/null
+    echo "screendump $D/$name.ppm" | socat -t10 - "UNIX-CONNECT:$D/$name.mon" > /dev/null
     sleep 2
     kill "$(cat "$D/$name.pid" 2>/dev/null)" 2>/dev/null; wait 2>/dev/null
     rm -f "$D/$name.img" "$D/$name.vars"

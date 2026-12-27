@@ -20,7 +20,7 @@ qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -m 512 \
   -monitor "unix:$O/mon,server,nowait" > "$O/qemu.log" 2>&1 &
 QP=$!
 
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$O/mon" >/dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$O/mon" >/dev/null 2>&1; }
 
 for i in $(seq 1 60); do [ -S "$O/mon" ] && break; sleep 1; done
 for i in $(seq 1 150); do
