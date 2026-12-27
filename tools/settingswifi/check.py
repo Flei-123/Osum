@@ -10,7 +10,7 @@ from PIL import Image
 
 OCR_ZOOM = 3
 PANE_LEFT_FRACTION = 0.2
-PANE_TOP_FRACTION = 0.18
+PANE_TOP_FRACTION = 0.14
 MESSAGE = r"no\s+wi-?fi\s+adapter\s+found"
 REASON = r"no\s+wi-?fi\s+adapter\s+detected"
 REFRESH = r"\bRefresh\b"
