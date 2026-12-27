@@ -1189,6 +1189,10 @@ def main():
                     for _ in range(45):
                         f.cmd("mouse_move 0 0 1")
                         time.sleep(0.05)
+                    time.sleep(1.0)
+                    r = f.rect_in_view(name)
+                    if r is not None:
+                        break
                 for _ in range(abs(step)):
                     f.cmd("mouse_move 0 0 %d" % (1 if step > 0 else -1))
                     time.sleep(0.12)
