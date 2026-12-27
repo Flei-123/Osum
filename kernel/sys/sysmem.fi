@@ -42,7 +42,7 @@ import sys.sysfd
 import sys.sysfile
 
 export {
-    big_bottom, BRK_BASE, MMAP_TOP, brk_of, map_shm_obj, is_brk_guard_probe, clear_child_tid, do_brk, do_madvise, do_map, do_mprotect, do_mremap, do_unmap, file_shm_flush_maps, map_bottom, mem_owner, reap_dead_threads, res_clear, res_inherit, vm_oom_after
+    big_bottom, BRK_BASE, MMAP_TOP, brk_of, map_shm_obj, is_brk_guard_probe, clear_child_tid, do_brk, do_madvise, do_map, do_mprotect, do_mremap, do_unmap, file_shm_flush_maps, map_bottom, mem_owner, place_present, reap_dead_threads, res_clear, res_inherit, shm_map_undo, vm_oom_after
 }
 
 const PROT_READ: u64 = 1
@@ -1009,6 +1009,42 @@ fn big_place(state: u64, me: u64, pages: u64) -> u64 {
     return btop - pages * sysconst.PAGE
 }
 
+// Addresses for a shared mapping whose pages are entered at once (driver buffers, shared files); 0 = none left. The bump regions
+// first, then what munmap freed in the big one, then the lazy window. Never the shared arena: its search only knows lazy records,
+// so a second mapping would be given the same address.
+fn place_present(state: u64, me: u64, pages: u64) -> u64 {
+    let owner: u64 = mem_owner(state, me)
+    let bytes: u64 = pages * sysconst.PAGE
+    let top: u64 = map_bottom(state, me)
+    if bytes <= top && top - bytes >= sysfd.page_up(brk_of(state, me)) + sysconst.PAGE {
+        taskslot.tset(state, owner, taskconst.T_MMAP, top - bytes)
+        return top - bytes
+    }
+    if kstate.mode_on(state, words_mm.M_NOBIG) {
+        return 0
+    }
+    let big: u64 = big_place(state, me, pages)
+    if big != 0 {
+        taskslot.tset(state, owner, taskconst.T_BIG, big)
+        return big
+    }
+    let reused: u64 = bighole.search(state, me, owner, big_bottom(state, me), pages)
+    if reused != 0 {
+        bighole.taken(state, owner, reused, pages)
+        return reused
+    }
+    return procmap.lazy_find(state, me, pages)
+}
+
+// A shared mapping that stopped after `done` pages: leftovers would make the next mapping at this address fail as well.
+fn shm_map_undo(state: u64, me: u64, base: u64, done: u64) -> u64 {
+    procrange.release(state, me, base, base + done * sysconst.PAGE)
+    if base >= big_bottom(state, me) && base < procbase.BIG_TOP {
+        bighole.freed(state, mem_owner(state, me), base)
+    }
+    return sysuser.neg(errno.E_NOMEM)
+}
+
 // The mapping of shared object `i` (a memfd, or since LCSH the shared pages of a file); `wok` = the caller may write the object.
 fn map_shm_obj(state: u64, me: u64, i: u64, wok: bool, len: u64, prot: u64, at: u64) -> u64 {
     return map_shm_obj_at(state, me, i, wok, len, prot, at, 0)
@@ -1037,37 +1073,21 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
         return sysuser.neg(errno.E_NOMEM)
     }
     let writing: bool = (prot & PROT_WRITE) != 0
-    let top: u64 = map_bottom(state, me)
     var base: u64 = 0
-    var is_big: bool = false
     let lazy: bool = unixsock.shm_lazy(state, i) && (unixsock.shm_flags(state, i) & unixsock.SMF_FILE) == 0 && !cow
-    var in_arena: bool = lazy
-    let at_fixed: bool = at != 0
-    if at_fixed {
+    if at != 0 {
         let at_end: u64 = at + pages * sysconst.PAGE
         if (at & (sysconst.PAGE - 1)) != 0 || at_end < at || !fixed_zone_ok(state, me, at, at_end) {
             return sysuser.neg(errno.E_NOMEM)
         }
         release_fixed_range(state, me, at, at_end)
         base = at
-    } else if !lazy {
-        if pages * sysconst.PAGE <= top
-            && top - pages * sysconst.PAGE >= sysfd.page_up(brk_of(state, me)) + sysconst.PAGE {
-            base = top - pages * sysconst.PAGE
+    } else {
+        if lazy {
+            base = unixsock.map_arena_find(state, me, pages, procfault.SHM_ARENA_BASE, procfault.SHM_ARENA_TOP)
         } else {
-            if kstate.mode_on(state, words_mm.M_NOBIG) {
-                return sysuser.neg(errno.E_NOMEM)
-            }
-            base = big_place(state, me, pages)
-            if base != 0 {
-                is_big = true
-            } else {
-                in_arena = true
-            }
+            base = place_present(state, me, pages)
         }
-    }
-    if in_arena && !at_fixed {
-        base = unixsock.map_arena_find(state, me, pages, procfault.SHM_ARENA_BASE, procfault.SHM_ARENA_TOP)
         if base == 0 {
             return sysuser.neg(errno.E_NOMEM)
         }
@@ -1080,7 +1100,7 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
             frame = unixsock.shm_frame_demand(state, i, skip + p)
         }
         if frame == 0 && !lazy {
-            return sysuser.neg(errno.E_NOMEM)
+            return shm_map_undo(state, me, base, p)
         }
         if frame != 0 {
             var placed: bool = false
@@ -1090,7 +1110,7 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
                 placed = procmap.map_frame_cached(state, me, base + p * sysconst.PAGE, frame, writing, cache)
             }
             if !placed {
-                return sysuser.neg(errno.E_NOMEM)
+                return shm_map_undo(state, me, base, p)
             }
             kstate.add(state, ksmem.MAPS, 1)
         }
@@ -1105,13 +1125,6 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
         note_flags = note_flags | unixsock.UM_WRITE
     }
     let _noted: bool = unixsock.map_note(state, mem_owner(state, me), i, base, skip, pages, note_flags)
-    if !in_arena && !at_fixed {
-        if is_big {
-            taskslot.tset(state, mem_owner(state, me), taskconst.T_BIG, base)
-        } else {
-            taskslot.tset(state, mem_owner(state, me), taskconst.T_MMAP, base)
-        }
-    }
     return base
 }
 

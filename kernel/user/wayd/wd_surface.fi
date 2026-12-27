@@ -32,22 +32,27 @@ import wayd.wd_present
 
 export { on_surface, on_xdg_wm_base, on_xdg_surface, on_xdg_toplevel }
 
-fn fit_origin(want: u64, extent: u64, screen: u64) -> u64 {
-    if screen == 0 || screen > 16384 || want + extent <= screen {
+fn fit_origin(want: u64, extent: u64, room: u64) -> u64 {
+    if want + extent <= room {
         return want
     }
-    if extent >= screen {
+    if extent >= room {
         return 0
     }
-    return screen - extent
+    return room - extent
 }
 
-fn refit_oversized(c: u64, sid: u64, w: u64, h: u64, sw: u64, sh: u64) -> bool {
-    if sw == 0 || sw > 16384 || sh == 0 || sh > 16384 {
-        return false
-    }
-    let max_w: u64 = sw - wd_wmcall.FIT_DECO_X - wd_wmcall.FIT_MARGIN
-    let max_h: u64 = sh - wd_wmcall.FIT_DECO_Y - wd_wmcall.FIT_TASKBAR - wd_wmcall.FIT_MARGIN
+// Where a new toplevel of `w` x `h` opens: stepped per client, inside what the taskbar leaves free. The size is the client's window
+// geometry -- its buffer also holds the shadow it draws, which may hang over the edge.
+fn toplevel_xy(c: u64, w: u64, h: u64) -> u64 {
+    let x: u64 = wd_wmcall.free_x() + fit_origin(60 + c * 220, w + wd_wmcall.FIT_DECO_X, wd_wmcall.free_width())
+    let y: u64 = wd_wmcall.free_y() + fit_origin(60 + c * 40, h + wd_wmcall.FIT_DECO_Y, wd_wmcall.free_height())
+    return (x << 16) | y
+}
+
+fn refit_oversized(c: u64, sid: u64, w: u64, h: u64) -> bool {
+    let max_w: u64 = wd_wmcall.free_width() - wd_wmcall.FIT_DECO_X - wd_wmcall.FIT_MARGIN
+    let max_h: u64 = wd_wmcall.free_height() - wd_wmcall.FIT_DECO_Y - wd_wmcall.FIT_MARGIN
     if w <= max_w && h <= max_h {
         return false
     }
@@ -102,8 +107,6 @@ fn surface_commit(c: u64, sid: u64) {
     let stride: u64 = wd_view.stride
     var win: u64 = wd_objtab.obj_get(c, sid, wd_state.O_A)
     let geo: u64 = wd_xdgnav.commit_geometry(c, sid, w, h)
-    let gx: u64 = wl_popup.field(geo, 0) as u64
-    let gy: u64 = wl_popup.field(geo, 1) as u64
     let gw: u64 = wl_popup.field(geo, 2) as u64
     let gh: u64 = wl_popup.field(geo, 3) as u64
     let pop: u64 = wd_xdgnav.popup_of(c, sid)
@@ -121,9 +124,7 @@ fn surface_commit(c: u64, sid: u64) {
             wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
             return
         }
-        let sw: u64 = ulib.sys(wd_wmcall.WIG_SCREEN, 0, 0, 0)
-        let sh: u64 = ulib.sys(wd_wmcall.WIG_SCREEN, 1, 0, 0)
-        if pop == 0 && !icon && refit_oversized(c, sid, gw, gh, sw, sh) {
+        if pop == 0 && !icon && refit_oversized(c, sid, gw, gh) {
             let released: u64 = wd_wire.ev_begin(c, bid, 0)
             wd_wire.ev_end(c, released, 0)
             wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
@@ -144,7 +145,7 @@ fn surface_commit(c: u64, sid: u64) {
             if wd_deco.client_draws(c, sid) {
                 opts = wd_wmcall.WO_FRAMELESS
             }
-            xy = ((fit_origin(60 + c * 220, w + wd_wmcall.FIT_DECO_X, sw) + gx) << 16) | (fit_origin(60 + c * 40, h + wd_wmcall.FIT_DECO_Y + wd_wmcall.FIT_TASKBAR, sh) + gy)
+            xy = toplevel_xy(c, gw, gh)
         }
         let wh: u64 = (gw << 16) | gh
         var versuch: u64 = 0
