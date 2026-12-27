@@ -7,6 +7,7 @@ painted widgets.
 - `pageel.fi` the elements (`box`, `text`, `svg`, `button`, `entry`, `meter`); the parent is named, a key makes a node clickable
 - `pagerows.fi` long lists: only the visible rows are elements, selection, keys, drag and drop stay those of the table slots;
   `pagelist.fi` knows where the built rows stand (hit tests), `pagepos.fi` where their words do (reports)
+- `pageplate.fi` the glass plate behind a group of controls or of list rows (rows added one after the other share one)
 - `pagesheet.fi` palette of the theme (`dark.fss`, `light.fss`) + `glass.fss` (header, tabs, tools, sidebar, rows, footer) + the
   program's own sheet, read again when the theme changes
 - `pageglass.fi` tells the window server what `.window`, `.header` and `.caption` say: blur, corner, caption buttons
@@ -20,4 +21,4 @@ The task bar takes its glass from the same sheets (rules `.dock`, `.dock-gloss`;
 `pagesheet.load` reads them without making the bar window a page, which would put a header above its nodes. A sheet
 holds at most 32 variables (fui), so those rules carry their colours themselves.
 
-User: `kernel/user/explorer/page`. Gates: `tools/explorerdesign`, `tools/explorerglass`.
+Users: `kernel/user/explorer/page`, `kernel/user/settings/page`. Gates: `tools/explorerdesign`, `tools/explorerglass`.
