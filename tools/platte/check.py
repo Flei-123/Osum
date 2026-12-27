@@ -17,13 +17,10 @@ spec.loader.exec_module(gc)
 OPENED = re.compile(r"^wlib: win id=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+) cx=(\d+) cy=(\d+)", re.M)
 
 
-def app_window(log):
-    """Client area of the last window with a title bar and the log since it opened: earlier texts belong to the shell."""
-    framed = [m for m in OPENED.finditer(log) if int(m.group(6)) > int(m.group(2))]
-    if not framed:
-        return None, ""
-    _, _, w, h, left, top = map(int, framed[-1].groups())
-    return (left, top, left + w, top + h), log[framed[-1].start():]
+def app_origin(log):
+    """Client origin of the last window with a title bar: texts of the taskbar and the start menu carry another one."""
+    framed = [f[4:] for f in OPENED.findall(log) if int(f[5]) > int(f[1])]
+    return framed[-1] if framed else None
 
 
 def main(low, serial, full):
@@ -33,13 +30,13 @@ def main(low, serial, full):
         print("size mismatch", a.size, b.size)
         return 1
     roh = open(serial, "rb").read().decode("latin1")
-    app, texts = app_window(roh)
-    if app is None:
+    origin = app_origin(roh)
+    if origin is None:
         print("no window with a title bar in the recording")
         return 1
     f = re.findall(r"wlib: font ui px=(\d+) asc=(\d+) h=(\d+)", roh)
     asc, desc = (int(f[-1][1]), int(f[-1][2]) - int(f[-1][1])) if f else (16, 6)
-    rows = [m for m in (gc.FENSTERTEXT.search(ln) for ln in texts.splitlines()) if m]
+    rows = [m for m in (gc.FENSTERTEXT.search(ln) for ln in roh.splitlines()) if m and m.group(8, 9) == origin]
     if not rows:
         print("disk NO caption in the recording")
         return 1
@@ -54,7 +51,7 @@ def main(low, serial, full):
         y0 = int(m.group(9)) + int(m.group(4)) - asc
         x1 = min(x0 + int(m.group(7)), b.size[0])
         y1 = min(int(m.group(9)) + int(m.group(4)) + desc, b.size[1])
-        if x0 >= x1 or y0 >= y1 or x0 < app[0] or y0 < app[1] or x1 > app[2] or y1 > app[3]:
+        if x0 >= x1 or y0 >= y1 or x0 < 0 or y0 < 0:
             continue
         pts = [(x, y) for y in range(y0, y1) for x in range(x0, x1)]
         bgc = Counter(b.getpixel(p) for p in pts).most_common(1)[0][0]
