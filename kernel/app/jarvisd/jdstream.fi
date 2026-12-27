@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Live picture: a child process of jarvisd keeps one WebSocket to the JARVIS server open, sends the screen as
+// H.264 and takes keyframe, rate and input messages on the same connection. Format: docs/BRIDGE.md, "Live picture".
+
+import std.rt
+import jobs.jobs
+import libc.dns
+import media.video.h264enc.h264enc
+import net.ws
+import net.wslink
+import jarvisd.jdbase
+import jarvisd.jdbeat
+import jarvisd.jdcmd
+import jarvisd.jdinput
+import jarvisd.jdphoto
+import jarvisd.jdrate
+import jarvisd.jdscreen
+
+const S_FORK: i64 = 57
+const S_EXIT: i64 = 60
+const S_CPUSTAT: i64 = 1840
+const HTTPS_PORT: u16 = 443
+const MAX_HOST: usize = 100
+const MAX_MESSAGE: u64 = 16384
+const MAX_PACKET: u64 = 8388608
+const PACKET_VERSION: u8 = 1
+const PACKET_HEAD: usize = 10
+const FLAG_KEY: u8 = 1
+const MIN_FPS: u64 = 1
+const MAX_FPS: u64 = 60
+const MIN_KBPS: u64 = 300
+const MAX_KBPS: u64 = 50000
+const IDLE_WAIT_MS: u64 = 8
+const MAX_WORKERS: u64 = 4
+const STAT_MS: u64 = 10000
+
+struct Stream {
+    link: wslink.Link,
+    screen: jdscreen.Screen,
+    enc: h264enc.Encoder,
+    pool: u64, // jobs pool of the encoder, 0 = this thread only
+    rate: jdrate.Rate,
+    fps: u64,
+    started: u64,
+    last_encode: u64,
+    settled: bool, // the browser already has the present picture at full quality
+    frames: u64,
+    bytes: u64,
+    grab_ms: u64,
+    encode_ms: u64,
+    stat_at: u64,
+}
+
+static mut child: i64 = 0
+
+// `child` runs until the server says stop, the connection drops or jarvisd is gone.
+fn stop() {
+    if child <= 0 {
+        return
+    }
+    syscall(jdbeat.S_KILL, child, jdbeat.SIGKILL, 0, 0, 0, 0)
+    syscall(jdbeat.S_WAIT4, child, 0, 0, 0, 0, 0)
+    child = 0
+}
+
+fn reap() {
+    if child > 0 && syscall(jdbeat.S_WAIT4, child, 0, jdbeat.WNOHANG, 0, 0, 0) != 0 {
+        child = 0
+    }
+}
+
+// The picture only goes to the configured server or to a sibling in the same domain
+// (store.fleitec.com allows jarvis.fleitec.com).
+fn host_allowed(host: u64, n: usize) -> bool {
+    let own: u64 = (&jdbase.k_name[0]) as u64
+    if jdcmd.eq(host, n, own, jdbase.k_namelen) {
+        return true
+    }
+    var dot: usize = 0
+    while dot < jdbase.k_namelen && rt.ld8(own, dot) != 46 as u8 {
+        dot = dot + 1
+    }
+    let tail: usize = jdbase.k_namelen - dot
+    if n <= tail || !has_inner_dot(own + dot as u64, tail) {
+        return false
+    }
+    return jdcmd.eq(host + (n - tail) as u64, tail, own + dot as u64, tail)
+}
+
+fn has_inner_dot(p: u64, n: usize) -> bool {
+    var i: usize = 1
+    while i < n {
+        if rt.ld8(p, i) == 46 as u8 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn clamp(v: u64, low: u64, high: u64) -> u64 {
+    if v < low {
+        return low
+    }
+    if v > high {
+        return high
+    }
+    return v
+}
+
+// Job `stream <host> <path> <fps> <kbps>` or `stream stop`.
+fn do_stream(p: u64, n: usize, aus: *mut rt.Buf) -> bool {
+    var f: jdbase.Felder = jdbase.Felder { off: [0; 10], len: [0; 10], n: 0 }
+    jdcmd.zerlege(p, n, &f)
+    if f.n == 1 && jdinput.word_is(p + f.off[0] as u64, f.len[0], "stop") {
+        stop()
+        jdinput.say_line(aus, "stopped")
+        return true
+    }
+    if f.n != 4 || f.len[0] >= MAX_HOST {
+        return jdcmd.ablehnen(aus, "stream needs: <host> <path> <fps> <kbps> | stop")
+    }
+    if !host_allowed(p + f.off[0] as u64, f.len[0]) {
+        return jdcmd.ablehnen(aus, "the picture may only go to the domain of the configured server")
+    }
+    if !jdphoto.permitted(aus) {
+        return false
+    }
+    stop()
+    let pid: i64 = syscall(S_FORK, 0, 0, 0, 0, 0, 0)
+    if pid == 0 {
+        run(p, &f)
+        syscall(S_EXIT, 0, 0, 0, 0, 0, 0)
+    }
+    if pid < 0 {
+        return jdcmd.ablehnen(aus, "cannot start the stream process")
+    }
+    child = pid
+    jdinput.say_line(aus, "started")
+    return true
+}
+
+fn connect(l: *mut wslink.Link, p: u64, f: *mut jdbase.Felder) -> bool {
+    let host: u64 = p + (*f).off[0] as u64
+    let host_n: usize = (*f).len[0]
+    var addr: u32 = jdbase.k_ip
+    var port: u16 = jdbase.k_port as u16
+    if addr == 0 as u32 || !jdcmd.eq(host, host_n, (&jdbase.k_name[0]) as u64, jdbase.k_namelen) {
+        var name: [u8; 100] = [0; 100]
+        jdcmd.hinein((&name[0]) as u64, MAX_HOST, host, host_n)
+        dns.conf_load()
+        addr = dns.resolve_a((&name[0]) as u64) as u32
+        port = HTTPS_PORT
+    }
+    if addr == 0 as u32 {
+        jdcmd.say("jarvisd: stream: cannot resolve the server name\n")
+        return false
+    }
+    if !wslink.alloc(l, MAX_MESSAGE, MAX_PACKET) || !wslink.connect(l, addr, port, true, host, host_n as u64,
+        p + (*f).off[1] as u64, (*f).len[1] as u64, (&jdbase.k_wurzeln[0]) as u64) {
+        jdcmd.say("jarvisd: stream: no connection, step ")
+        jdcmd.say_num((*l).err)
+        jdcmd.say("\n")
+        return false
+    }
+    return true
+}
+
+fn workers() -> u64 {
+    let cpus: i64 = syscall(S_CPUSTAT, 0, 0, 0, 0, 0, 0)
+    if cpus <= 1 {
+        return 0
+    }
+    return clamp(cpus as u64 - 1, 0, MAX_WORKERS)
+}
+
+#[allow_escape]
+fn run(p: u64, f: *mut jdbase.Felder) {
+    let parent: i64 = syscall(jdbeat.S_GETPPID, 0, 0, 0, 0, 0, 0)
+    let fps: u64 = clamp(jdinput.field(p, f, 2), MIN_FPS, MAX_FPS)
+    let kbps: u64 = clamp(jdinput.field(p, f, 3), MIN_KBPS, MAX_KBPS)
+    var screen: jdscreen.Screen = jdscreen.screen_new()
+    if !jdscreen.open(&screen) {
+        jdcmd.say("jarvisd: stream: no screen\n")
+        return
+    }
+    let now: u64 = jdcmd.now_ms()
+    var s: Stream = Stream { link: wslink.link_new(), screen: screen,
+        enc: h264enc.enc_new(screen.width, screen.height, fps as u32, kbps as u32), pool: 0, rate: jdrate.rate_new(kbps, now),
+        fps: fps, started: now, last_encode: now, settled: false, frames: 0, bytes: 0, grab_ms: 0, encode_ms: 0, stat_at: now }
+    if !connect(&s.link, p, f) {
+        return
+    }
+    var pool: jobs.Jobs = jobs.create(workers())
+    if jobs.worker_count(&pool) > 0 {
+        s.pool = (&pool) as u64
+        h264enc.enc_set_jobs(&s.enc, s.pool)
+    }
+    jdcmd.say("jarvisd: stream: connected\n")
+    while !jdbeat.parent_gone(parent) && take_messages(&s) && send_picture(&s) {
+        report(&s)
+    }
+    wslink.close(&s.link)
+    jdcmd.say("jarvisd: stream: ended\n")
+}
+
+// How long to look for messages before the next picture is due.
+fn wait_ms(s: *mut Stream) -> u64 {
+    if (*s).settled {
+        return IDLE_WAIT_MS
+    }
+    let due: u64 = (*s).last_encode + 1000 / (*s).fps
+    let now: u64 = jdcmd.now_ms()
+    if now >= due {
+        return 0
+    }
+    return due - now
+}
+
+fn take_messages(s: *mut Stream) -> bool {
+    var wait: u64 = wait_ms(s)
+    while wslink.readable_within(&(*s).link, wait) {
+        let ev: u64 = wslink.next_event(&(*s).link)
+        if ev == 0 || ev == ws.EV_CLOSE {
+            return false
+        }
+        let p: u64 = ws.msg_ptr(&(*s).link.w)
+        let n: u64 = ws.msg_len(&(*s).link.w)
+        var alive: bool = true
+        if ev == ws.EV_PING {
+            alive = wslink.send(&(*s).link, ws.OP_PONG, p, n)
+        } else if ev == ws.EV_TEXT {
+            alive = obey(s, p, n as usize)
+        }
+        wslink.release(&(*s).link)
+        if !alive {
+            return false
+        }
+        wait = 0
+    }
+    return true
+}
+
+// Messages: `key`, `slow`, `stop`, `input <command>` with text for `type` after a newline.
+fn obey(s: *mut Stream, p: u64, n: usize) -> bool {
+    var line: usize = 0
+    while line < n && rt.ld8(p, line) != 10 as u8 {
+        line = line + 1
+    }
+    var word: usize = 0
+    while word < line && rt.ld8(p, word) != 32 as u8 {
+        word = word + 1
+    }
+    if jdinput.word_is(p, word, "stop") {
+        return false
+    }
+    if jdinput.word_is(p, word, "key") {
+        h264enc.enc_request_key(&(*s).enc)
+        (*s).settled = false
+    } else if jdinput.word_is(p, word, "slow") {
+        jdrate.lower(&(*s).rate, jdcmd.now_ms())
+        apply_rate(s)
+    } else if jdinput.word_is(p, word, "input") && line > word {
+        inject(p + (word + 1) as u64, line - word - 1, p + line as u64, n - line)
+    }
+    return true
+}
+
+fn inject(command: u64, n: usize, rest: u64, rest_n: usize) {
+    var text: rt.Buf = rt.buf_new()
+    var answer: rt.Buf = rt.buf_new()
+    if rest_n > 1 {
+        rt.buf_push_bytes(&text, rest + 1, rest_n - 1)
+    }
+    if !jdinput.do_input(command, n, &text, &answer) {
+        jdcmd.say("jarvisd: stream: input refused: ")
+        jdcmd.say_octets(answer.ptr, answer.len)
+        jdcmd.say("\n")
+    }
+    rt.buf_free(&text)
+    rt.buf_free(&answer)
+}
+
+fn apply_rate(s: *mut Stream) {
+    h264enc.enc_set_rate(&(*s).enc, (*s).rate.kbps as u32, (*s).fps as u32)
+}
+
+// The resolution changed: new buffer, new encoder, the next picture is a keyframe with the new size.
+fn reopen(s: *mut Stream) -> bool {
+    jdscreen.close(&(*s).screen)
+    if !jdscreen.open(&(*s).screen) {
+        return false
+    }
+    h264enc.enc_free(&(*s).enc)
+    (*s).enc = h264enc.enc_new((*s).screen.width, (*s).screen.height, (*s).fps as u32, (*s).rate.kbps as u32)
+    if (*s).pool != 0 {
+        h264enc.enc_set_jobs(&(*s).enc, (*s).pool)
+    }
+    (*s).settled = false
+    return true
+}
+
+fn send_picture(s: *mut Stream) -> bool {
+    let t0: u64 = jdcmd.now_ms()
+    var grabbed: i32 = jdscreen.refresh(&(*s).screen)
+    if grabbed == jdscreen.GRAB_RESIZED && reopen(s) {
+        grabbed = jdscreen.refresh(&(*s).screen)
+    }
+    if grabbed == jdscreen.GRAB_ERROR || grabbed == jdscreen.GRAB_RESIZED {
+        jdcmd.say("jarvisd: stream: the kernel gives no picture\n")
+        return false
+    }
+    if grabbed == jdscreen.GRAB_SAME && (*s).settled {
+        return true
+    }
+    let t1: u64 = jdcmd.now_ms()
+    var unit: rt.Buf = rt.buf_new()
+    let kind: u32 = h264enc.enc_encode(&(*s).enc, (*s).screen.pixels, jdscreen.stride(&(*s).screen), h264enc.PX_BGRA,
+        t1 - (*s).last_encode, &unit)
+    (*s).last_encode = t1
+    (*s).settled = kind == h264enc.EN_NONE && h264enc.enc_sharp(&(*s).enc)
+    let t2: u64 = jdcmd.now_ms()
+    (*s).grab_ms = (*s).grab_ms + t1 - t0
+    (*s).encode_ms = (*s).encode_ms + t2 - t1
+    var alive: bool = true
+    if kind != h264enc.EN_NONE {
+        alive = send_unit(s, &unit, kind == h264enc.EN_KEY)
+        if jdrate.after_send(&(*s).rate, jdcmd.now_ms() - t2, 1000 / (*s).fps, jdcmd.now_ms()) {
+            apply_rate(s)
+        }
+    }
+    rt.buf_free(&unit)
+    return alive
+}
+
+fn push_big_endian(b: *mut rt.Buf, v: u64, octets: u64) {
+    var left: u64 = octets
+    while left > 0 {
+        left = left - 1
+        rt.buf_push(b, ((v >> (left * 8)) & 255) as u8)
+    }
+}
+
+// Same packet as the Windows helper (client/live_stream.py): version, flags, width, height, milliseconds, access unit.
+fn send_unit(s: *mut Stream, unit: *mut rt.Buf, is_key: bool) -> bool {
+    var packet: rt.Buf = rt.buf_new()
+    rt.buf_reserve(&packet, PACKET_HEAD + (*unit).len)
+    rt.buf_push(&packet, PACKET_VERSION)
+    var flags: u8 = 0 as u8
+    if is_key {
+        flags = FLAG_KEY
+    }
+    rt.buf_push(&packet, flags)
+    push_big_endian(&packet, (*s).screen.width as u64, 2)
+    push_big_endian(&packet, (*s).screen.height as u64, 2)
+    push_big_endian(&packet, ((*s).last_encode - (*s).started) & 0xFFFFFFFF, 4)
+    rt.buf_push_bytes(&packet, (*unit).ptr, (*unit).len)
+    let ok: bool = wslink.send(&(*s).link, ws.OP_BINARY, packet.ptr, packet.len as u64)
+    (*s).frames = (*s).frames + 1
+    (*s).bytes = (*s).bytes + packet.len as u64
+    rt.buf_free(&packet)
+    return ok
+}
+
+fn say_field(name: str, v: u64) {
+    jdcmd.say(name)
+    jdcmd.say_num(v)
+}
+
+fn report(s: *mut Stream) {
+    let now: u64 = jdcmd.now_ms()
+    if now - (*s).stat_at < STAT_MS {
+        return
+    }
+    if (*s).frames > 0 {
+        say_field("jarvisd: stream: frames=", (*s).frames)
+        say_field(" in_ms=", now - (*s).stat_at)
+        say_field(" grab_us=", (*s).grab_ms * 1000 / (*s).frames)
+        say_field(" encode_us=", (*s).encode_ms * 1000 / (*s).frames)
+        say_field(" bytes=", (*s).bytes)
+        say_field(" kbps=", (*s).rate.kbps)
+        jdcmd.say("\n")
+    }
+    (*s).frames = 0
+    (*s).bytes = 0
+    (*s).grab_ms = 0
+    (*s).encode_ms = 0
+    (*s).stat_at = now
+}

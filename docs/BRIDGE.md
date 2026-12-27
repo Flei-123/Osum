@@ -659,3 +659,41 @@ Gegenprobe). Die volle Kette Auftrag → Gerät → Ergebnis: `tools/bridge2/cha
 - Device side: `kernel/app/jarvisd/jdinput.fi`. Job targets: `size`, `key`, `mouse x y`, `click mask down`, `scan c...` (up to 9 codes; key names are turned into set-1 scancodes by the server), `tap x y mask count`, `drag x0 y0 x1 y1 mask`, `scroll x y dir amount` (dir 0 down, 1 up, 2 right, 3 left), `type` (text is the job value; layout-aware through `TQ_KEYFOR`, up to 4096 bytes, permit refreshed every 170 strokes).
 - Same rules as before: `input = yes` in `/etc/jarvis/permissions.conf`, the red JARVIS field, `Win+Esc` / `jarvisctl input off` stop. Without permission the tool answers with the hint to set `input = yes`.
 - Local probe: `jarvisd [-c conf] -i "<target>" ["<text>"]` runs one input job in the guest; gate `tools/helperinput/run.sh`.
+
+## Live picture (27.12.2026)
+
+The bridge wire carries one request per connection, which is too slow for a moving picture. For the live view the
+device opens one connection of its own and keeps it.
+
+1. JARVIS sends the job `stream <host> <path> <fps> <kbps>`; `path` holds a one-time ticket. `stream stop` ends it.
+2. jarvisd checks `screenshot` in permissions.conf and that `host` is the configured server or a sibling in the same
+   domain, then forks (`kernel/app/jarvisd/jdstream.fi`). The job loop goes on, a new `stream` job replaces the child.
+3. The child connects with TLS 1.3 and WebSocket (`lib/net/wslink.fi`) and sends one binary message per picture:
+
+| octets | content |
+|---|---|
+| 1 | version, 1 |
+| 1 | flags, bit 0 = keyframe |
+| 2 + 2 | width, height (big endian) |
+| 4 | milliseconds since the start (big endian) |
+| rest | one H.264 access unit, Annex B, Constrained Baseline, BT.709 |
+
+This is the packet of the Windows helper, so server and browser treat both alike. Back come text messages:
+`key` (send a keyframe), `slow` (the viewer cannot keep up, lower the rate), `stop`, and `input <command>` with the
+commands of the `input` job; for `type` the text follows after a newline.
+
+Picture path: `SYS_OSUM_SHOT` `SH_FRAME` (`kernel/ui/shotframe.fi`) copies the back buffer into the buffer of the child
+under the compose lock, root only, and answers the `SI_FRAMES` value of that picture. While `SI_FRAMES` stands still
+nothing is copied, encoded or sent. The encoder is `media.video.h264enc` from Firn on up to four worker threads.
+`jdrate.fi` lowers the bitrate when a send blocks and raises it again slowly.
+
+Measured with a synthetic text page, 20 pictures, encoder alone, four threads:
+
+| device | screen | few letters change | page scrolls |
+|---|---|---|---|
+| Surface Laptop 4 | 1920x1080 | 1.6 ms | 6.0 ms |
+| Surface Laptop 4 | 2496x1664 | - | 11.5 ms |
+| HP (Kaby Lake) | 1920x1080 | 3.5 ms | 13.5 ms |
+
+jarvisd is built with `--opt-level=release-safe`; at the default level the encoder is about three times slower.
+Gate: `tools/livepicture/run.sh`.

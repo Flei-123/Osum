@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Whole screen to a user buffer in one call (SH_FRAME), for video: four octets per pixel as they lie in the
+// back buffer (B, G, R, unused), rows without padding. The still picture path (SH_ARM, SH_GRAB) stays in shot.fi.
+profile kernel
+
+import arch.cpu
+import gfx.fb
+import gfx.fb.fbbase
+import gfx.fb.fbdraw
+import lib.errno
+import lib.kstate
+import sched.proc.procfault
+import sched.proc.procmap
+import sync.atomic
+import ui.shot
+import ui.wm.wmpresent
+
+export { copy, change_count, frame_bytes }
+
+const PAGE: u64 = 4096
+const WORD_BYTES: u64 = 8
+const PIXEL_BYTES: u64 = 4
+
+fn neg(e: u64) -> u64 {
+    return 0 -% e
+}
+
+// Grows with every presented rectangle, so an unchanged value means an unchanged screen.
+fn change_count(state: u64) -> u64 {
+    return fb.frames(state) +% fb.tx_rects(state)
+}
+
+fn frame_bytes(state: u64) -> u64 {
+    return fb.width(state) *% PIXEL_BYTES *% fb.height(state)
+}
+
+fn is_bgrx(state: u64) -> bool {
+    return kstate.get(state, fbbase.FB_OFF + shot.FBS_RSHIFT) == 16
+        && kstate.get(state, fbbase.FB_OFF + shot.FBS_GSHIFT) == 8
+        && kstate.get(state, fbbase.FB_OFF + shot.FBS_BSHIFT) == 0
+}
+
+fn copy_row(state: u64, me: u64, src: u64, dst: u64, bytes: u64) -> bool {
+    var done: u64 = 0
+    while done < bytes {
+        let at: u64 = dst +% done
+        let inside: u64 = at & (PAGE - 1)
+        let phys: u64 = procmap.translate_w(state, me, at - inside)
+        if phys == 0 {
+            return false
+        }
+        var n: u64 = PAGE - inside
+        if n > bytes - done {
+            n = bytes - done
+        }
+        fbdraw.copy_words(phys +% inside, src +% done, n / WORD_BYTES)
+        done = done + n
+    }
+    return true
+}
+
+fn copy_rows(state: u64, me: u64, dst: u64) -> bool {
+    let row: u64 = fb.width(state) *% PIXEL_BYTES
+    let source: u64 = fb.draw_at(state)
+    var y: u64 = 0
+    while y < fb.height(state) {
+        if !copy_row(state, me, source +% y *% fb.pitch(state), dst +% y *% row, row) {
+            return false
+        }
+        y = y + 1
+    }
+    return true
+}
+
+// Returns the change count the picture belongs to. The compose lock keeps half drawn frames out.
+fn copy(state: u64, me: u64, dst: u64, room: u64) -> u64 {
+    let bytes: u64 = frame_bytes(state)
+    if !is_bgrx(state) || (fb.width(state) & 1) != 0 {
+        return neg(errno.E_NODEV)
+    }
+    if room < bytes || (dst & (WORD_BYTES - 1)) != 0 {
+        return neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, dst, bytes) || !procfault.prepare_write(state, me, dst, bytes) {
+        return neg(errno.E_FAULT)
+    }
+    atomic.lock_take(state, atomic.L_GUI, cpu.here(state))
+    if !wmpresent.cp_lock(state) {
+        atomic.lock_give(state, atomic.L_GUI)
+        return neg(errno.E_AGAIN)
+    }
+    let count: u64 = change_count(state)
+    let whole: bool = copy_rows(state, me, dst)
+    wmpresent.cp_unlock(state)
+    atomic.lock_give(state, atomic.L_GUI)
+    if !whole {
+        return neg(errno.E_FAULT)
+    }
+    return count
+}

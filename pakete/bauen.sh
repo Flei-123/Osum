@@ -74,10 +74,11 @@ paket() { # verzeichnis
 }
 
 # a service built with the app profile: own entry, no crt, no start file
-service_elf() { # source dir name
+service_elf() { # source dir name [compiler options]
     local quelle=$1 paket=$2 name=$3
+    shift 3
     mkdir -p "$paket/bau"
-    "$FIRNC" --profile=app -c "$quelle" -o "$paket/bau/$name.o" || return 1
+    "$FIRNC" --profile=app "$@" -c "$quelle" -o "$paket/bau/$name.o" || return 1
     ld -T kernel/user/user.ld -o "$paket/bau/$name.elf" "$paket/bau/$name.o" || return 1
     strip --strip-all "$paket/bau/$name.elf"
     mv "$paket/bau/$name.elf" "$paket/bau/$name"
@@ -105,7 +106,8 @@ app kernel/user/fvviewer.fi pakete/fvviewer        fvviewer
 app kernel/user/mail.fi     pakete/mail            mail
 app kernel/user/jarvismini.fi pakete/jarvismini    jarvismini
 OSDK_FLAGS=--system app kernel/user/explorer.fi pakete/explorer explorer
-service_elf kernel/app/jarvisd.fi pakete/jarvisd   jarvisd
+# The video encoder runs three times faster than at the default level; the checks stay in.
+service_elf kernel/app/jarvisd.fi pakete/jarvisd   jarvisd --opt-level=release-safe
 elf kernel/user/jarvisctl.fi pakete/jarvisd jarvisctl
 elf kernel/user/bridgegui.fi pakete/jarvisd bridgegui
 # every package carries an action manifest (docs/ACTION-BUS.md, section 3)

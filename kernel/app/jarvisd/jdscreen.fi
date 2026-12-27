@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The screen as one buffer of 32-bit pixels, refreshed only when the kernel presented something new (SH_FRAME).
+
+import std.rt
+import jarvisd.jdbase
+import jarvisd.jdcmd
+
+const SH_FRAME: i64 = 5
+const SI_FRAMES: i64 = 14
+const PIXEL_BYTES: usize = 4
+const ALIGNMENT: u64 = 8
+const EAGAIN: i64 = 11
+const NEVER: i64 = -1
+
+const GRAB_NEW: i32 = 0
+const GRAB_SAME: i32 = 1
+const GRAB_ERROR: i32 = 2
+const GRAB_RESIZED: i32 = 3
+
+struct Screen {
+    pixels: u64,
+    memory: u64, // the allocation `pixels` lies in
+    width: usize,
+    height: usize,
+    seen: i64, // change count of the picture in `pixels`
+}
+
+fn shot_info(field: i64) -> i64 {
+    return syscall(jdbase.S_SHOT, jdbase.SH_INFO, field, 0, 0, 0, 0)
+}
+
+fn stride(s: *mut Screen) -> usize {
+    return (*s).width * PIXEL_BYTES
+}
+
+fn screen_new() -> Screen {
+    return Screen { pixels: 0, memory: 0, width: 0, height: 0, seen: NEVER }
+}
+
+fn memory_bytes(width: usize, height: usize) -> usize {
+    return width * height * PIXEL_BYTES + ALIGNMENT as usize
+}
+
+fn close(s: *mut Screen) {
+    if (*s).memory != 0 {
+        rt.heap_free((*s).memory, memory_bytes((*s).width, (*s).height))
+    }
+    *s = screen_new()
+}
+
+fn open(s: *mut Screen) -> bool {
+    let w: i64 = shot_info(jdbase.SI_WIDTH)
+    let h: i64 = shot_info(jdbase.SI_HEIGHT)
+    if w <= 0 || h <= 0 {
+        return false
+    }
+    let raw: u64 = rt.heap_alloc(memory_bytes(w as usize, h as usize))
+    if raw == 0 {
+        return false
+    }
+    *s = Screen { pixels: (raw + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT, memory: raw, width: w as usize, height: h as usize, seen: NEVER }
+    return true
+}
+
+fn size_changed(s: *mut Screen) -> bool {
+    return shot_info(jdbase.SI_WIDTH) != (*s).width as i64 || shot_info(jdbase.SI_HEIGHT) != (*s).height as i64
+}
+
+fn refresh(s: *mut Screen) -> i32 {
+    if shot_info(SI_FRAMES) == (*s).seen {
+        return GRAB_SAME
+    }
+    if size_changed(s) {
+        return GRAB_RESIZED
+    }
+    let room: i64 = (stride(s) * (*s).height) as i64
+    let count: i64 = syscall(jdbase.S_SHOT, SH_FRAME, (*s).pixels as i64, room, 0, 0, 0)
+    if count == 0 - EAGAIN {
+        return GRAB_SAME
+    }
+    if count < 0 {
+        return GRAB_ERROR
+    }
+    (*s).seen = count
+    return GRAB_NEW
+}

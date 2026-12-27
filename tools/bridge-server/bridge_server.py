@@ -18,7 +18,7 @@ import legacy
 import pairing
 import results
 
-JOB_KINDS = ('system', 'screenshot', 'run', 'read', 'write', 'list', 'log', 'key', 'mouse', 'click', 'scan', 'input')
+JOB_KINDS = ('system', 'screenshot', 'run', 'read', 'write', 'list', 'log', 'key', 'mouse', 'click', 'scan', 'input', 'stream')
 MAX_BODY = 24 * 1024 * 1024
 MAX_VALUE = 1500000
 MAX_JOB_BODY = 2100 * 1024

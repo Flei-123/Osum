@@ -97,7 +97,7 @@ def answer_for(messages):
             job = take_job()
             if job:
                 record("JOB-SENT %d" % job[0])
-                out += ("job %d run %s 0\n" % (job[0], job[1].encode().hex())).encode()
+                out += ("job %d %s %s 0\n" % (job[0], config["job_kind"], job[1].encode().hex())).encode()
         elif words[0] == "done":
             job_done()
             record("DONE %s" % " ".join(words[1:3]))
@@ -185,7 +185,7 @@ def serve_dns(address):
         sock.sendto(dns_answer(query, address), peer)
 
 
-def main():
+def main(handler=Handler):
     parser = argparse.ArgumentParser()
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
@@ -194,7 +194,9 @@ def main():
     parser.add_argument("--stall", required=True)
     parser.add_argument("--drop", default="")
     parser.add_argument("--job", action="append", default=[], help="repeatable; handed out one by one")
+    parser.add_argument("--job-kind", default="run")
     args = parser.parse_args()
+    config["job_kind"] = args.job_kind
     config["log"] = args.log
     config["stall"] = args.stall
     config["drop"] = args.drop
@@ -202,7 +204,7 @@ def main():
     config["pending"] = False
     config["job_id"] = 0
     threading.Thread(target=serve_dns, args=(args.bind,), daemon=True).start()
-    server = TlsServer((args.bind, 443), Handler)
+    server = TlsServer((args.bind, 443), handler)
     server.daemon_threads = True
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(args.cert, args.key)

@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// WebSocket client over a socket, plain or TLS 1.3: connect with the HTTP upgrade, send messages, read events.
+// Users: fv.client (FreeViewer protocol) and kernel/app/jarvisd/jdstream.fi (live picture).
+//
+//   alloc(l, in_cap, out_cap)      buffers: longest message in and out
+//   connect(l, addr, port, secure, host, hlen, path, plen, roots)
+//   send(l, op, p, n)              one message (ws.OP_*)
+//   next_event(l)                  ws.EV_*, stays pending until release; 0 = closed or error
+//   timed_out(l)                   the last 0 was only the wait of set_wait running out
+//
+// The failing step is in (*l).err (E_*).
+
+import std.rt
+import std.net
+import tls.tls
+import tls.x509
+import tls.clockgate
+import net.ws
+import codec.b64
+import std.crypto.random
+import libc.octets
+
+export { Link, link_new, alloc, connect, send, next_event, release, readable_within, set_wait, timed_out, close,
+    E_OK, E_TCP, E_TLS, E_UPGRADE, E_PROTO, E_IO, E_MEM, E_CRYPTO }
+
+const E_OK: u64 = 0
+const E_TCP: u64 = 1
+const E_TLS: u64 = 2
+const E_UPGRADE: u64 = 3
+const E_PROTO: u64 = 7
+const E_IO: u64 = 8
+const E_MEM: u64 = 9
+const E_CRYPTO: u64 = 11
+
+const RCAP: u64 = 65536
+const FRAME_HEAD: u64 = 256 // WebSocket header, or the upgrade request that shares the buffer
+const MIN_OUT: u64 = 2048
+
+struct Link {
+    conn: net.Conn,
+    secure: bool,
+    t: tls.Tls,
+    store: x509.Store,
+    storebuf: rt.Buf,
+    ebuf: rt.Buf, // TLS error name ("ERR<name>")
+    w: ws.Ws,
+    rbuf: u64, // octets read from the socket, not yet fed to ws
+    rpos: u64,
+    rlen: u64,
+    wmsg: u64, // ws message buffer
+    fbuf: u64, // ws frame about to be written
+    fcap: u64,
+    err: u64,
+    upgraded: bool, // the peer speaks WebSocket
+    pending: bool, // a ws event is pending (needs ws.take)
+    timeout: bool, // the last failed read was only the wait running out
+    wait_ms: u64, // how long a read waits for data (poll before the read)
+}
+
+fn link_new() -> Link {
+    return Link { conn: net.Conn { fd: -1, err: 0, peer: 0 as u32, peer_port: 0 as u16 },
+        secure: false, t: tls.tls_new(), store: x509.store_new(),
+        storebuf: rt.buf_new(), ebuf: rt.buf_new(), w: ws.ws_new(),
+        rbuf: 0, rpos: 0, rlen: 0, wmsg: 0, fbuf: 0, fcap: 0, err: 0, upgraded: false,
+        pending: false, timeout: false, wait_ms: 0 }
+}
+
+fn alloc(l: *mut Link, in_cap: u64, out_cap: u64) -> bool {
+    (*l).fcap = out_cap + FRAME_HEAD
+    if (*l).fcap < MIN_OUT {
+        (*l).fcap = MIN_OUT
+    }
+    (*l).rbuf = rt.heap_alloc(RCAP as usize)
+    (*l).wmsg = rt.heap_alloc(in_cap as usize)
+    (*l).fbuf = rt.heap_alloc((*l).fcap as usize)
+    if (*l).rbuf == 0 || (*l).wmsg == 0 || (*l).fbuf == 0 {
+        (*l).err = E_MEM
+        return false
+    }
+    ws.init(&(*l).w, (*l).wmsg, in_cap)
+    return true
+}
+
+fn fail_len(bad: *mut bool) -> usize {
+    *bad = true
+    return 0 as usize
+}
+
+// true after a failed next_event that was only the wait: the connection is fine, nothing arrived.
+fn timed_out(l: *mut Link) -> bool {
+    if (*l).timeout {
+        (*l).timeout = false
+        (*l).err = E_OK
+        return true
+    }
+    return false
+}
+
+// Read wait. SO_RCVTIMEO is set as a best effort (works on Linux/Windows), but OrientOS accepts setsockopt
+// as a no-op: a "timed" read there blocks until data arrives, which stalls the GUI loop (r51, picture
+// delay) and, on a TLS link, would be fatal anyway (tls_read treats a failed read as a dead stream,
+// closed = true). So the wait is done with poll() before the read (xread) on BOTH links; the socket
+// keeps its long timeout set in connect (only for a record that stalls half way).
+fn set_wait(l: *mut Link, ms: u64) {
+    (*l).wait_ms = ms
+    if (*l).secure {
+        return
+    }
+    let ok: bool = net.set_timeout(&(*l).conn, ms) catch false
+}
+
+// octets already inside the TLS layer (raw or decrypted): a read needs no socket data
+fn tls_buffered(l: *mut Link) -> bool {
+    return (*l).t.rbuf.len > (*l).t.rpos || (*l).t.app.len > (*l).t.apos
+}
+
+// poll(2) on the socket: true = readable (or hung up / error: tls_read will say so)
+fn sock_ready(l: *mut Link, ms: u64) -> bool {
+    var pfd: [u32; 2] = [0; 2]
+    pfd[0] = (*l).conn.fd as u32
+    pfd[1] = 1 as u32 // events = POLLIN, revents = 0
+    let r: i64 = syscall(7, (&pfd[0]) as i64, 1, ms as i64, 0, 0, 0)
+    if r < 0 {
+        return true // poll not usable: fall back to a plain read
+    }
+    return r > 0
+}
+
+// true if next_event has something to work on now or within `ms`
+fn readable_within(l: *mut Link, ms: u64) -> bool {
+    return (*l).rpos < (*l).rlen || ((*l).secure && tls_buffered(l)) || sock_ready(l, ms)
+}
+
+// n octets of a socket read into p. 0 = closed or error (err set).
+fn xread(l: *mut Link, p: u64, max: u64) -> u64 {
+    var bad: bool = false
+    var n: usize = 0
+    if (*l).wait_ms > 0 && !((*l).secure && tls_buffered(l)) && !sock_ready(l, (*l).wait_ms) {
+        (*l).err = E_IO
+        (*l).timeout = true
+        return 0
+    }
+    if (*l).secure {
+        n = tls.tls_read(&(*l).t, p, max as usize)
+        catch | e | tls.tls_fail_len(&(*l).ebuf, e, &bad)
+    } else {
+        n = net.read(&(*l).conn, p, max as usize) catch fail_len(&bad)
+    }
+    if bad {
+        (*l).err = E_IO
+        if !(*l).secure && (*l).conn.err == -11 {
+            (*l).timeout = true
+        }
+        return 0
+    }
+    return n as u64
+}
+
+fn xwrite(l: *mut Link, p: u64, n: u64) -> bool {
+    var bad: bool = false
+    if (*l).secure {
+        let ok: bool = tls.tls_write(&(*l).t, p, n as usize)
+        catch | e | tls.tls_fail_into(&(*l).ebuf, e, &bad)
+    } else {
+        let w: usize = net.write_all(&(*l).conn, p, n as usize) catch fail_len(&bad)
+    }
+    if bad {
+        (*l).err = E_IO
+        return false
+    }
+    return true
+}
+
+fn send(l: *mut Link, op: u64, p: u64, n: u64) -> bool {
+    var m: [u8; 4] = [0 as u8; 4]
+    if !random.random_bytes((&m[0]) as u64, 4) {
+        (*l).err = E_CRYPTO
+        return false
+    }
+    let mask: u64 = octets.ld8((&m[0]) as u64, 0) | (octets.ld8((&m[0]) as u64, 1) << 8)
+        | (octets.ld8((&m[0]) as u64, 2) << 16) | (octets.ld8((&m[0]) as u64, 3) << 24)
+    let len: u64 = ws.encode(op, true, p, n, mask, (*l).fbuf, (*l).fcap)
+    if len == 0 {
+        (*l).err = E_PROTO
+        return false
+    }
+    return xwrite(l, (*l).fbuf, len)
+}
+
+// Next ws event (EV_*), reading from the socket as needed. The event
+// stays pending until `release`. 0 on closed connection / error.
+fn next_event(l: *mut Link) -> u64 {
+    while true {
+        if (*l).rpos < (*l).rlen {
+            let used: u64 = ws.feed(&(*l).w, (*l).rbuf + (*l).rpos, (*l).rlen - (*l).rpos)
+            (*l).rpos = (*l).rpos + used
+            let ev: u64 = ws.event(&(*l).w)
+            if ev == ws.EV_ERROR {
+                (*l).err = E_PROTO
+                return 0
+            }
+            if ev != ws.EV_NONE {
+                (*l).pending = true
+                return ev
+            }
+        } else {
+            let n: u64 = xread(l, (*l).rbuf, RCAP)
+            if n == 0 {
+                if (*l).err == E_OK {
+                    (*l).err = E_IO
+                }
+                return 0
+            }
+            (*l).rpos = 0
+            (*l).rlen = n
+        }
+    }
+    return 0
+}
+
+fn release(l: *mut Link) {
+    if (*l).pending {
+        ws.take(&(*l).w)
+        (*l).pending = false
+    }
+}
+
+fn connect(l: *mut Link, addr: u32, port: u16, secure: bool, host: u64,
+    hlen: u64, path: u64, plen: u64, roots: u64) -> bool {
+    var bad: bool = false
+    (*l).conn = net.connect_tcp(addr, port)
+    catch | e | tcp_fail(&bad)
+    if bad {
+        (*l).err = E_TCP
+        return false
+    }
+    (*l).secure = secure
+    set_wait(l, 20000)
+    if secure {
+        // long socket timeout: only for a record that stalls half way (see set_wait)
+        let ok2: bool = net.set_timeout(&(*l).conn, 20000) catch false
+    }
+    if secure {
+        if roots != 0 && rt.read_file(roots, &(*l).storebuf) {
+            let taken: usize = x509.store_load_pem(&(*l).store, (*l).storebuf.ptr,
+                (*l).storebuf.len)
+        }
+        let oki: bool = tls.tls_init(&(*l).t, &(*l).conn, &(*l).store, host,
+            hlen as usize, clockgate.now_trusted())
+        var tf: bool = false
+        let ok: bool = tls.tls_handshake(&(*l).t)
+        catch | e | tls.tls_fail_into(&(*l).ebuf, e, &tf)
+        if tf {
+            (*l).err = E_TLS
+            return false
+        }
+    }
+    // HTTP upgrade
+    var raw: [u8; 16] = [0 as u8; 16]
+    var key: [u8; 24] = [0 as u8; 24]
+    if !random.random_bytes((&raw[0]) as u64, 16) {
+        (*l).err = E_CRYPTO
+        return false
+    }
+    let kl: u64 = b64.b64_encode((&raw[0]) as u64, 16, (&key[0]) as u64)
+    let rl: u64 = ws.build_request((*l).fbuf, 2048, host, hlen, path, plen, (&key[0]) as u64)
+    if rl == 0 {
+        (*l).err = E_UPGRADE
+        return false
+    }
+    if !xwrite(l, (*l).fbuf, rl) {
+        return false
+    }
+    // read until the header is complete
+    (*l).rpos = 0
+    (*l).rlen = 0
+    while true {
+        if (*l).rlen >= RCAP {
+            (*l).err = E_UPGRADE
+            return false
+        }
+        let n: u64 = xread(l, (*l).rbuf + (*l).rlen, RCAP - (*l).rlen)
+        if n == 0 {
+            (*l).err = E_UPGRADE
+            return false
+        }
+        (*l).rlen = (*l).rlen + n
+        let h: u64 = ws.check_response((*l).rbuf, (*l).rlen, (&key[0]) as u64)
+        if ws.failed(h) {
+            (*l).err = E_UPGRADE
+            return false
+        }
+        if h > 0 {
+            (*l).rpos = h
+            (*l).upgraded = true
+            return true
+        }
+    }
+    return false
+}
+
+fn tcp_fail(bad: *mut bool) -> net.Conn {
+    *bad = true
+    return net.Conn { fd: -1, err: 0, peer: 0 as u32, peer_port: 0 as u16 }
+}
+
+// Says goodbye (close frame) unless the line is already broken.
+fn close(l: *mut Link) {
+    if (*l).conn.fd >= 0 {
+        if (*l).upgraded && (*l).err == E_OK {
+            send(l, ws.OP_CLOSE, 0, 0)
+        }
+        if (*l).secure {
+            tls.tls_close(&(*l).t)
+        }
+        net.close(&(*l).conn)
+    }
+    if (*l).secure {
+        tls.tls_free(&(*l).t)
+    }
+}
