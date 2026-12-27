@@ -71,7 +71,7 @@ firnenv_prepare_old_tree() {
     [ -x "$legacy/bin/firnc" ] && return 0
     firnenv_need_firnc1
     mkdir -p "$legacy/bin"
-    printf '#!/bin/sh\nexport FIRN_USE_AS="${FIRN_USE_AS-1}"\nexec "%s" "$@"\n' "$FIRNC" > "$legacy/bin/firnc"
+    printf '#!/bin/sh\nexport FIRN_USE_AS="${FIRN_USE_AS-1}" FIRNC_REAL="%s"\nexec "%s" "$@"\n' "$FIRNC_REAL" "$FIRNC" > "$legacy/bin/firnc"
     chmod +x "$legacy/bin/firnc"
     ln -sfn "$FIRNC1" "$legacy/bin/firnc1"
     ln -sfn "$FIRN_TOOLCHAIN/lib" "$legacy/lib"

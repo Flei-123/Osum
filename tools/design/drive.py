@@ -32,6 +32,11 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import shapechrome
 
+try:
+    import guestpointer
+except ImportError:  # gates copy this file into trees from before the module existed
+    guestpointer = None
+
 
 # frect<NAME>: the elements of the file manager (ids of kernel/user/explorer/expreport.fi)
 EXPLORER_IDS = {"back": 4, "forward": 5, "up": 6, "reload": 7, "eject": 8, "path": 10, "places": 24, "files": 26,
@@ -74,6 +79,7 @@ class Fahrer:
         time.sleep(0.3)
         self.clear()
         self.x, self.y = 0, 0
+        self.pointer = self.find_pointer()
         self.corner()
 
     PROMPT = b"(qemu) "
@@ -86,7 +92,8 @@ class Fahrer:
 
     def clear(self):
         """Reads until the monitor has prompted once per sent line, so those commands have finished on return.
-        Waiting for silence instead cost 0.4 s per key press and dominated every pixel gate."""
+        Waiting for silence instead cost 0.4 s per key press and dominated every pixel gate.  Returns what it read."""
+        text = b""
         try:
             self.s.settimeout(1.0)
             end = time.time() + 3.0
@@ -95,6 +102,7 @@ class Fahrer:
                 chunk = self.s.recv(65536)
                 if not chunk:
                     break
+                text += chunk
                 data = tail + chunk
                 self.unanswered -= data.count(self.PROMPT)
                 tail = data[1 - len(self.PROMPT):]
@@ -103,6 +111,19 @@ class Fahrer:
         finally:
             self.unanswered = 0
             self.s.settimeout(5.0)
+        return text.decode("latin1")
+
+    def ask(self, line):
+        self.send(line + "\n")
+        return self.clear()
+
+    def find_pointer(self):
+        """The beds name the kernel they booted in DRIVE_KERNEL; without it (or with another kernel layout) moves stay blind."""
+        kernel = os.environ.get("DRIVE_KERNEL", "")
+        if guestpointer is None or not os.path.isfile(kernel):
+            return None
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        return guestpointer.attach(self.ask, root, kernel)
 
     fast = False
     FAST_GAP = 0.02
@@ -115,8 +136,19 @@ class Fahrer:
         if self.fast and line.startswith("mouse_"):
             time.sleep(self.FAST_GAP)
             return
-        time.sleep(0.06)
+        time.sleep(self.MOVE_PAUSE)
         self.clear()
+
+    MOVE_PAUSE = 0.06
+
+    def travel(self, dx, dy):
+        """One step on the way to a target.  Returns the guest's (x, y, packets) after it, None when driving blind."""
+        before = self.pointer.read() if self.pointer and not self.fast else None
+        if before is None:
+            self.cmd("mouse_move %d %d" % (dx, dy))
+            return None
+        self.send("mouse_move %d %d\n" % (dx, dy))
+        return self.pointer.wait_taken(before, self.MOVE_PAUSE)
 
     def klickmess(self, x, y, muster, deadline):
         self.fahre(x, y)
@@ -138,7 +170,9 @@ class Fahrer:
 
     def corner(self):
         for _ in range(self.ECKSCHRITTE):
-            self.cmd("mouse_move -120 -120")
+            state = self.travel(-120, -120)
+            if state and state[:2] == (0, 0):
+                break
         self.x, self.y = 0, 0
 
     def fahre(self, x, y):
@@ -146,7 +180,7 @@ class Fahrer:
         dx, dy = x, y
         while dx > 0 or dy > 0:
             sx, sy = min(dx, 120), min(dy, 120)
-            self.cmd("mouse_move %d %d" % (sx, sy))
+            self.travel(sx, sy)
             dx -= sx
             dy -= sy
         self.x, self.y = x, y

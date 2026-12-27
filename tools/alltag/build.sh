@@ -363,7 +363,7 @@ if [ -n "$moncmds" ]; then
     sleep 2
 fi
 if [ -n "$drive" ]; then
-    python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drive" > "$OUT/drive.log" 2>&1
+    DRIVE_KERNEL="$BUILDD/k0.mb.elf" python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drive" > "$OUT/drive.log" 2>&1
 fi
 if [ -z "$script" ] && [ "$shot" = yes ]; then
     python3 tools/gfx/screenshot.py "$SOCK" "$OUT/desktop.ppm" 25 \

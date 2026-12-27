@@ -7,7 +7,7 @@ mkdir -p "$CACHE"
 . "$ROOT/tools/lib/firnenv.sh"
 
 tree_hash() {
-    (cd "$ROOT" && { sha256sum "$FIRNC" tools/k11/hostcrt.s tools/k11/hostbuild.sh kernel/user/mkfs.fi kernel/user/user.ld
+    (cd "$ROOT" && { sha256sum "$FIRNC_REAL" tools/k11/hostcrt.s tools/k11/hostbuild.sh kernel/user/mkfs.fi kernel/user/user.ld
         find lib kernel/user/mkfs -type f -print0 | sort -z | xargs -0 cat | sha256sum; } | sha256sum | cut -c1-24)
 }
 

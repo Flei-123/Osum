@@ -215,7 +215,7 @@ if ! grep -qaE 'launcher: ready|taskbar: ready|wm: dauer' "$OUT/serial.txt" 2>/d
 fi
 
 if [ -n "$drehbuch" ]; then
-    python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
+    DRIVE_KERNEL="$BUILDD/k0.mb.elf" python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
         2>&1 | tee "$OUT/fahren.log"
 fi
 

@@ -317,7 +317,7 @@ if ! grep -qaE '^wm: hold' "$OUT/serial.txt" 2>/dev/null; then
     tail -20 "$OUT/serial.txt" 2>/dev/null
 fi
 
-python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
+DRIVE_KERNEL="$BUILDD/k0.mb.elf" python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
     2>&1 | tee "$OUT/fahren.log"
 
 osum_vm_stop "$PID" "$OUT/serial.txt"
