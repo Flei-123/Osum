@@ -9,6 +9,7 @@
     key <name>                sendkey
     taste_halten <name> <ms>  sendkey with a hold time (key repeat gates)
     strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
+    ziehnach <name> <dx>,<dy>   drag from the middle of the element; dragburst: the same, move and release in one go
     photo <name>                 screendump nach <output>/<name>.ppm
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
     jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=); N < 0 counts from the last row
@@ -305,6 +306,17 @@ class Fahrer:
         self.x, self.y = cx, cy
         time.sleep(0.35)
         self.cmd("mouse_button 0")
+        time.sleep(1.2)
+
+    def drag_burst(self, x0, y0, dx, dy):
+        """Move and release arrive together, the way a busy guest merges them: the release alone carries the end point."""
+        self.fahre(x0, y0)
+        time.sleep(0.35)
+        self.cmd("mouse_button 1")
+        time.sleep(0.5)
+        self.send("mouse_move %d %d\nmouse_button 0\n" % (dx, dy))
+        self.clear()
+        self.x, self.y = x0 + dx, y0 + dy
         time.sleep(1.2)
 
     def ziehe_halt(self, x0, y0, x1, y1, halt, photo=None, esc=False, schritte=8, photo_esc=None):
@@ -1258,7 +1270,7 @@ def main():
             xb, yb = rb[0] + rb[2] // 2, rb[1] + rb[3] // 2
             f.ziehe(xa, ya, xb, yb)
             print("ziehauf %s -> %d,%d to %d,%d" % (arg, xa, ya, xb, yb))
-        elif b == "ziehnach":
+        elif b in ("ziehnach", "dragburst"):
             t = arg.split()
             ra = f.rechteck(t[0])
             if ra is None:
@@ -1267,8 +1279,11 @@ def main():
                 continue
             dx, dy = (int(v) for v in t[1].split(","))
             xa, ya = ra[0] + ra[2] // 2, ra[1] + ra[3] // 2
-            f.ziehe(xa, ya, xa + dx, ya + dy)
-            print("ziehnach %s -> %d,%d by %d,%d" % (t[0], xa, ya, dx, dy))
+            if b == "dragburst":
+                f.drag_burst(xa, ya, dx, dy)
+            else:
+                f.ziehe(xa, ya, xa + dx, ya + dy)
+            print("%s %s -> %d,%d by %d,%d" % (b, t[0], xa, ya, dx, dy))
         elif b == "monitor":
             f.cmd(arg)
             time.sleep(0.5)
