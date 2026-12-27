@@ -522,6 +522,15 @@ class Fahrer:
             return None
         return int(m.group(1))
 
+    # Settings leaves rows scrolled out of sight out of its report, so an older line would name a place they left.
+    def rect_in_view(self, name):
+        if name.startswith("srect"):
+            text = read_2(self.serial)
+            latest = text[max(text.rfind("settings: rect name=waa "), 0):]
+            if "settings: rect name=%s x=" % name[5:] not in latest:
+                return None
+        return self.rechteck(name)
+
     def rechteck(self, name):
         t = read_2(self.serial)
 
@@ -1172,7 +1181,7 @@ def main():
             name, px, py = arg.split()[0], *(int(v) for v in arg.split()[1].split(","))
             f.fahre_nahe(px, py)
             time.sleep(0.5)
-            r = f.rechteck(name)
+            r = f.rect_in_view(name)
             tries = 0
             while r is None and tries < 30:
                 step = -3
@@ -1184,7 +1193,7 @@ def main():
                     f.cmd("mouse_move 0 0 %d" % (1 if step > 0 else -1))
                     time.sleep(0.12)
                 time.sleep(0.6)
-                r = f.rechteck(name)
+                r = f.rect_in_view(name)
                 tries += 1
             if r is None:
                 print("klicksuche %s -> NO RECTANGLE REPORTED" % name)
@@ -1193,7 +1202,7 @@ def main():
             same = 0
             for _settle in range(40):
                 time.sleep(0.4)
-                r2 = f.rechteck(name)
+                r2 = f.rect_in_view(name)
                 if r2 is None:
                     continue
                 if tuple(r2) == tuple(r):
