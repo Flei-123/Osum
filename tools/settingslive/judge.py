@@ -10,17 +10,17 @@ from check import median_luma, read_ppm  # noqa: E402
 
 LIGHT_MIN = 180
 DARK_MAX = 90
-# 1280x800, the Settings window covers x 20..1020: these areas are only ever taskbar, title bar or desktop.
+# 1280x800, the Settings window covers x 20..1200: these areas are only ever taskbar, title bar or desktop.
 TASKBAR = (0, 760, 1280, 40)
 TITLE_BAR = (200, 10, 500, 20)
-FREE_DESKTOP = (1040, 250, 230, 450)
+FREE_DESKTOP = (1220, 250, 50, 450)
 ICON_LAYER = (0, 0, 600, 700)
 ICON_CELLS = (8, 8, 80, 200)
 COVERED_MIN = 0.90
 ICONS_MIN = 0.05
 SIGNED_IN = "glogin: uid=1000"
 # The strip just right of the Settings window: empty desktop unless a window shadow falls on it.
-SHADOW_STRIP = (1023, 300, 5, 300)
+SHADOW_STRIP = (1203, 300, 5, 300)
 SHADOWED_MAX = 210
 
 

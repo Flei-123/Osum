@@ -11,7 +11,7 @@ script() {
   echo "warte 12"
   echo "klick 45,749"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
-  echo "klickauf srecttabv"; echo "warte 12"
+  echo "klicksuche srecttabv 700,400"; echo "warte 12"
   echo "foto 00-before"
   echo "klickauf srectwhq"
   for i in 1 2 3 4 5 6; do echo "foto 0$i-frame"; done

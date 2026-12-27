@@ -122,7 +122,7 @@ warte 3
 taste alt-tab
 warte 6
 foto docked
-klick 432,270
+klickauf srecttbmax
 warte 3
 taste down
 taste down
