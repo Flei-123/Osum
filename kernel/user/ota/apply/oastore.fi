@@ -7,7 +7,7 @@ profile kernel
 // A missing bundle is the fallback case: the update may lay the image version.
 
 import libc.regio
-import store.storelist
+import store.storeapps
 import ulib
 import ota.otacmd
 
@@ -25,45 +25,16 @@ static mut ST_PATH: [u8; 96] = [0 as u8; 96]
 
 const ST_NAME_MAX: u64 = 60
 
-const ST_COLON: u64 = 58
-
-const ST_NEWLINE: u64 = 10
-
 const ST_SLASH: u64 = 47
 
-// Finds `key` in the table as app name (by_program = false) or as /bin program (true) and leaves
-// the app name in ST_APP.
-fn table_app(key: u64, by_program: bool) -> bool {
-    let table: u64 = (&storelist.T_STORE_APPS[0 as usize]) as u64
-    let key_len: u64 = otacmd.len(key)
-    var at: u64 = 0
-    while otacmd.g8(table + at) != 0 {
-        var colon: u64 = at
-        while otacmd.g8(table + colon) != ST_COLON {
-            colon = colon + 1
-        }
-        var eol: u64 = colon
-        while otacmd.g8(table + eol) != ST_NEWLINE {
-            eol = eol + 1
-        }
-        var from: u64 = at
-        var to: u64 = colon
-        if by_program {
-            from = colon + 1
-            to = eol
-        }
-        if to - from == key_len && ulib.strneq(table + from, key, key_len) {
-            var i: u64 = 0
-            while i < colon - at && i < ST_NAME_MAX {
-                regio.write8((&ST_APP[0 as usize]) as u64 + i, otacmd.g8(table + at + i))
-                i = i + 1
-            }
-            regio.write8((&ST_APP[0 as usize]) as u64 + i, 0)
-            return true
-        }
-        at = eol + 1
+// True when `app` belongs to the Store; leaves its name in ST_APP for bundle_present.
+fn app_listed(app: u64) -> bool {
+    var program: [u8; 64] = [0 as u8; 64]
+    if otacmd.len(app) >= ST_NAME_MAX || !storeapps.by_app(app, (&program[0 as usize]) as u64, 64) {
+        return false
     }
-    return false
+    ulib.strcpy((&ST_APP[0 as usize]) as u64, app)
+    return true
 }
 
 fn bundle_present() -> bool {
@@ -97,10 +68,7 @@ fn bundle_app_of(dest: u64) -> bool {
 // `dest` is an entry of the signed list: a plain /bin name, "/bin/<name>" or an absolute path.
 fn dest_is_store_owned(dest: u64) -> bool {
     if otacmd.su_prefix(dest, (&P_ST_APPS[0 as usize]) as u64) {
-        if !bundle_app_of(dest) || !table_app((&ST_KEY[0 as usize]) as u64, false) {
-            return false
-        }
-        return bundle_present()
+        return bundle_app_of(dest) && app_listed((&ST_KEY[0 as usize]) as u64) && bundle_present()
     }
     var program: u64 = dest
     if otacmd.su_prefix(dest, (&P_ST_BIN[0 as usize]) as u64) {
@@ -108,7 +76,7 @@ fn dest_is_store_owned(dest: u64) -> bool {
     } else if otacmd.g8(dest) == ST_SLASH {
         return false
     }
-    if !table_app(program, true) {
+    if !storeapps.by_program(program, (&ST_APP[0 as usize]) as u64, ST_NAME_MAX) {
         return false
     }
     return bundle_present()
@@ -116,7 +84,7 @@ fn dest_is_store_owned(dest: u64) -> bool {
 
 // A sysapp line names a /bin program or the app itself.
 fn sysapp_is_store_owned(name: u64) -> bool {
-    if table_app(name, false) {
+    if app_listed(name) {
         return bundle_present()
     }
     return dest_is_store_owned(name)

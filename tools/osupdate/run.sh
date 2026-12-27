@@ -252,7 +252,8 @@ if want 2; then
 echo "== 2. good update: apply restart -> trial of B -> confirm -> promoted =="
 fresh_disk
 dienst "$OUT/feed-good" && ok "feed up on 127.0.0.1:$PORT" || bad "feed does not start"
-rc=$(lauf g1 "ota system search;ota system apply restart;ota system status;exit")
+# An app update that waits for its trial must not hold the system update up; a failed trial goes back before both.
+rc=$(lauf g1 "echo gen=00000000 vor=00000006 v=00 ok=0 > /system/TRIAL;ota system search;ota system apply restart;ota system status;exit")
 hat "$OUT/g1.txt" "system: update available" "search sees the update"
 hat "$OUT/g1.txt" "system: available build 200" "available build 200"
 hat "$OUT/g1.txt" "Gate build: new kernel" "changelog is shown"
@@ -282,9 +283,10 @@ head -c 98304 "$OUT/img-old/osum.mb" > "$OUT/partial.nw"
 esp_put "$OUT/partial.nw" osum.nw
 esp_has osum.nw && ok "precondition: partial osum.nw (interrupted copy) planted next to slot A" || bad "could not plant the partial osum.nw"
 LDR_BEFORE=$(esp_sha EFI/BOOT/BOOTX64.EFI)
-rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;cat /etc/osversion;ls /system/old;ls /system;exit" keep)
+rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;cat /etc/osversion;ls /system/old;ls /system;cat /system/TRIAL;exit" keep)
 hat "$OUT/g3.txt" "system: overlay committed" "confirm commits the overlay"
 hatnicht "$OUT/g3.txt" "SYSOVL" "journal removed"
+hat "$OUT/g3.txt" "vor=00000006 v=02 ok=1" "the shared trial kept the generation the waiting app update goes back to"
 # only the output of `ls /system/old` counts (the boot log lists /bin and shows gate-ovl.txt)
 sed -n '/^osum\$ ls \/system\/old/,/^osum\$ ls -> /p' "$OUT/g3.txt" > "$OUT/g3.old"
 [ -s "$OUT/g3.old" ] && ok "ls /system/old output captured" || bad "ls /system/old output missing"
@@ -660,6 +662,8 @@ sed -n '/^osum\$ echo state=running > /,/^==BOOT$/{p;/^==BOOT$/q}' "$OUT/g3.txt"
 sed -n '/^==AFTER$/,$p' "$OUT/g3.txt" > "$OUT/g3.after"
 hat "$OUT/g3.before" "system: an apply is already running" "the mark left behind blocks the update"
 hat "$OUT/g3.after" "started in the background" "the boot step drops the mark of the last boot, the update starts"
+rc=$(lauf g4 "echo gen=00000001 vor=00000000 v=01 ok=0 > /system/TRIAL;ota system apply;exit" keep)
+hat "$OUT/g4.txt" "a trial is running or pending" "counter-proof: a trial this boot belongs to still refuses the update"
 dienst "$OUT/feed-badsig" || bad "feed does not start"
 fresh_disk
 rc=$(lauf bg3 "ota system apply bg;sleep 15;echo ==RAW;cat /system/sys.apply;echo ==STATE;cat /system/sys.apply;echo ==LOG;cat /var/log/ota-apply.log;echo ==FILE;cat /bin/gate-bg.txt;echo ==STATUS;ota system status;exit")
