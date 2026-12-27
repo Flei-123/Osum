@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import fui.backlum
 import fui.core
 import gfx.fb
 import ui.wm.wmbase
 import ui.wm.wmdraw
 import ui.wm.wmgeom
 import ui.wm.wmlayout
+import ui.wm.wmtitle
+import ui.wm.wmwinglass
 
 const CG_N: u64 = 4
 
@@ -160,6 +163,23 @@ fn deco_title(state: u64, i: u64) -> u64 {
     return wmbase.deco_rgb(state, wmlayout.DK_TITLE)
 }
 
+// What lies behind a caption button, read right of the point (x, y) on its left edge. A program that draws the title strip itself (F_CAPCLIENT) need not follow the
+// theme: a light strip on a dark desktop had white marks on light grey. There the client pixel tells the
+// colour; a glass window has no opaque strip to read and keeps the theme colour.
+fn strip_rgb(state: u64, i: u64, x: i64, y: i64) -> u64 {
+    if !wmtitle.cap_client(state, i) || wmwinglass.on(state, i) {
+        return deco_title(state, i)
+    }
+    let buf: u64 = wmlayout.wg(state, i, wmlayout.W_BUF)
+    let col: i64 = x + 1 - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
+    let row: i64 = y - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
+    let width: i64 = wmlayout.wg(state, i, wmlayout.W_W) as i64
+    if buf == 0 || col < 0 || row < 0 || col >= width || row >= wmlayout.wg(state, i, wmlayout.W_H) as i64 {
+        return deco_title(state, i)
+    }
+    return __mmio_read32((buf + ((row * width + col) * 4) as u64) as *mut u32) as u64 & 0xFFFFFF
+}
+
 fn paint_caption(state: u64, i: u64, wx: i64, wy: i64, ow: i64,
     title_color: u64, text_color: u64, ax0: i64, ay0: i64, ax1: i64, ay1: i64) {
     let bx: i64 = wx + ow - wmgeom.cap_right(state, i) as i64 - (wmlayout.CAP_N * wmgeom.cap_w(state, i)) as i64
@@ -178,7 +198,12 @@ fn paint_caption(state: u64, i: u64, wx: i64, wy: i64, ow: i64,
     var n: u64 = 0
     while n < wmlayout.CAP_N {
         let x: i64 = bx + (n * wmgeom.cap_w(state, i)) as i64
+        let back24: u64 = strip_rgb(state, i, x, by + h / 2)
+        let mark24: u64 = backlum.mark_on(back24, deco_text(state, i))
         var mark: u64 = text_color
+        if mark24 != deco_text(state, i) {
+            mark = wmbase.rgb24(state, mark24)
+        }
         if hov != 0 && hov - 1 == i * 4 + n {
 
             let held: bool = dwn == hov
@@ -197,8 +222,7 @@ fn paint_caption(state: u64, i: u64, wx: i64, wy: i64, ow: i64,
                 if held {
                     pc = 22
                 }
-                let f: u64 = wmbase.rgb24(state, wmdraw.mix24(deco_title(state, i),
-                    deco_text(state, i), pc))
+                let f: u64 = wmbase.rgb24(state, wmdraw.mix24(back24, mark24, pc))
                 cap_face(state, i, x, by, h, tr, f, false,
                     ax0, ay0, ax1, ay1)
             }
