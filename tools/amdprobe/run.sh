@@ -72,7 +72,7 @@ cp "$LIB"/*.fi "$scratch/mut2/amdlib/"
 sed -i 's/line_len = line_len +% 1/line_len = line_len + 1/' "$scratch/mut2/amdlib/kline.fi"
 cp module/store/amdprobe.fi "$scratch/mut2/amdprobe.fi"
 "$FIRNC" -o "$scratch/mut2.o" "$scratch/mut2/amdprobe.fi" > "$scratch/mut2.log" 2>&1
-if readelf -sW "$scratch/mut2.o" | grep -q 'osum_panic'; then ok "mutant with a checked add links osum_panic"; else bad "checked-add mutant not caught"; fi
+if readelf -sW "$scratch/mut2.o" | grep 'osum_panic' >/dev/null; then ok "mutant with a checked add links osum_panic"; else bad "checked-add mutant not caught"; fi
 
 echo "== 5. modules against the fake SMU =="
 python3 -I tools/amdprobe/hosttest/scenarios.py "$scratch/bin" > "$scratch/scen.txt" 2>&1

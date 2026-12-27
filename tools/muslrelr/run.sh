@@ -29,7 +29,7 @@ grep -qa "MUSLRELR rc=0" "$OUT/asset/ser.clean" && ok "firefox starts on the shi
 grep -qa "MUSLRELR busybox ok" "$OUT/asset/ser.clean" && ok "Debian-built busybox runs on the shipped musl" || bad "busybox fails on the shipped musl"
 ! grep -qa "user fault" "$OUT/asset/ser.clean" && ok "no user fault on the shipped musl" || bad "user fault on the shipped musl"
 grep -qa "cr2=0x2390  rip=0x2390" "$OUT/debian/ser.clean" && ok "counter-proof: musl 1.2.3 jumps to the unrelocated init_array entry" || bad "counter-proof: musl 1.2.3 did not reproduce the fault"
-strings -a "$ASSET" | grep -q '^\.relr\.dyn$' && ok "shipped musl knows DT_RELR" || bad "shipped musl lacks DT_RELR"
+strings -a "$ASSET" | grep '^\.relr\.dyn$' >/dev/null && ok "shipped musl knows DT_RELR" || bad "shipped musl lacks DT_RELR"
 grep -q 'assets/musl/ld-musl-x86_64.so.1' tools/usbimg/build.sh && grep -q 'assets/musl/ld-musl-x86_64.so.1' tools/ota/overlay-assets.txt && ok "image build and OTA overlay ship the same musl" || bad "image build or OTA overlay does not use the shipped musl"
 echo "muslrelr: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

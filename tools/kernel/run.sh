@@ -171,7 +171,7 @@ for f in k0 k1 uprog0 uprog1; do
     foreign=$(nm --defined-only "$o" | awk '{print $3}' | grep -vE "^(_F[01]\.|\.L)" || true)
     [ -z "$foreign" ] && ok "$f.o: every defined symbol is its own" \
                       || { bad "$f.o: foreign symbols"; echo "$foreign" | sed 's/^/        /'; }
-    if nm "$o" | grep -qiE '(malloc|printf|memcpy|__gc_|gc_alloc|mmap)'; then
+    if nm "$o" | grep -iE '(malloc|printf|memcpy|__gc_|gc_alloc|mmap)' >/dev/null; then
         bad "$f.o: a libc or collector name is in the symbol table"
     else
         ok "$f.o: no libc name, no collector in the symbol table"

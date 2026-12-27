@@ -124,8 +124,9 @@ nfirn=$(aarch64-linux-gnu-nm "$TMPD/osum-a64.elf" | grep -c '_F0\.')
 [ "$nfirn" -ge 30 ] \
     && ok "$nfirn symbols carry the firnc0 prefix '_F0.' -- this is compiler output, not assembly" \
     || bad "only $nfirn '_F0.' symbols in the image"
+symbols=$(aarch64-linux-gnu-nm "$TMPD/osum-a64.elf")
 for s in _F0.amain__kmain _F0.amain__kexception _F0.machine__atomic_store _F0.arch__dev_write32; do
-    aarch64-linux-gnu-nm "$TMPD/osum-a64.elf" | grep -q " $s\$" \
+    grep -q " $s\$" <<< "$symbols" \
         && ok "$s is in the image" || bad "$s is missing"
 done
 

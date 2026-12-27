@@ -139,9 +139,9 @@ baue 0 && ok "firnc0: $(echo $PROGS | wc -w) programs built, /bin/explorer with 
     || bad "firnc0: the programs of this round do not build"
 baue 1 && ok "firnc1: the same from the compiler written in Firn" \
     || bad "firnc1: the programs of this round do not build"
-if nm "$TMPD/explorer0.elf" 2>/dev/null | grep -q . ; then :; fi
+if nm "$TMPD/explorer0.elf" 2>/dev/null | grep . >/dev/null ; then :; fi
 for sym in hlayout__button hlayout__step uitextat__text_at; do
-    if nm -a "$TMPD/k0.mb.elf" 2>/dev/null | grep -q "$sym"; then
+    if nm -a "$TMPD/k0.mb.elf" 2>/dev/null | grep "$sym" >/dev/null; then
         bad "the kernel carries $sym -- the library belongs in ring 3"
     else
         ok "the kernel does NOT carry $sym (the library lives in ring 3)"

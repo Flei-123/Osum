@@ -109,7 +109,7 @@ done
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>"$TMPD/ascrt.err" \
     && ok "crt.s assembles (with the handlers of round K9)" \
     || { bad "crt.s"; sed 's/^/        /' "$TMPD/ascrt.err" | head -5; }
-nm "$TMPD/crt.o" | grep -q 'T osum_sighandler' \
+nm "$TMPD/crt.o" | grep 'T osum_sighandler' >/dev/null \
     && ok "crt.s provides osum_sighandler -- the address Firn cannot name" \
     || bad "osum_sighandler missing in crt.o"
 

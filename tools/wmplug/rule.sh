@@ -52,7 +52,7 @@ done
     || { echo "RULE: $pass bestanden, $fail gescheitert"; exit 1; }
 
 for sym in plugregel__anwenden plugregel__u_start plugregel__conf_lesen; do
-    if nm -a "$TMPD/k.mb.elf" 2>/dev/null | grep -q "$sym"; then
+    if nm -a "$TMPD/k.mb.elf" 2>/dev/null | grep "$sym" >/dev/null; then
         bad "the kernel carries $sym -- a plugin belongs in ring 3"
     else
         ok "the kernel does NOT carry $sym (the rule engine is ring 3)"

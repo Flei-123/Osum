@@ -51,7 +51,7 @@ done
 [ "$gebaut" = 1 ] && ok "$(echo $PROGS | wc -w) Programme gebaut, /bin/pluguhr ist $(stat -c%s "$TMPD/pluguhr.elf") Oktette"
 
 for sym in pluguhr__bauen pluguhr__u_start; do
-    if nm -a "$TMPD/k.mb.elf" 2>/dev/null | grep -q "$sym"; then
+    if nm -a "$TMPD/k.mb.elf" 2>/dev/null | grep "$sym" >/dev/null; then
         bad "the kernel carries $sym -- a plugin belongs in ring 3"
     else
         ok "the kernel does NOT carry $sym (the widget is a ring 3 process)"
