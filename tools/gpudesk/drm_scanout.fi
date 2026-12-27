@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The lit scan-out buffer of card0 as a dma-buf, through plain Linux DRM ioctls (no driver-specific call).
+
+export { Scanout, failed, find, open_card }
+
+const SYS_OPEN: i64 = 2
+const SYS_CLOSE: i64 = 3
+const SYS_IOCTL: i64 = 16
+const O_RDWR: i64 = 2
+
+const IOCTL_DROP_MASTER: u64 = 0x641F
+const IOCTL_GETRESOURCES: u64 = 0xC04064A0
+const IOCTL_GETCRTC: u64 = 0xC06864A1
+const IOCTL_GETFB2: u64 = 0xC06864CE
+const IOCTL_PRIME_HANDLE_TO_FD: u64 = 0xC00C642D
+// DRM_CLOEXEC | DRM_RDWR
+const PRIME_FLAGS: u32 = 0x80002
+const MAX_CRTCS: usize = 8
+
+struct Scanout {
+    ok: bool,
+    step: i32, // the ioctl that failed
+    code: i64,
+    fd: u64, // dma-buf
+    width: u64,
+    height: u64,
+    pitch: u64,
+    offset: u64,
+    format: u32,
+}
+
+fn ioctl(fd: i64, request: u64, arg: u64) -> i64 {
+    return syscall(SYS_IOCTL, fd, request as i64, arg as i64, 0, 0, 0)
+}
+
+// The first opener of a card node becomes DRM master, which stops the kernel from moving the cursor plane.
+unsafe fn open_card() -> i64 {
+    var path: [u8; 15] = "/dev/dri/card0\0"
+    let fd: i64 = syscall(SYS_OPEN, (&path[0]) as u64 as i64, O_RDWR, 0, 0, 0, 0)
+    if fd >= 0 {
+        ioctl(fd, IOCTL_DROP_MASTER, 0)
+    }
+    return fd
+}
+
+fn failed(step: i32, code: i64) -> Scanout {
+    return Scanout { ok: false, step: step, code: code, fd: 0, width: 0, height: 0, pitch: 0, offset: 0, format: 0 as u32 }
+}
+
+unsafe fn active_framebuffer(card: i64) -> u32 {
+    var res: [u32; 16] = [0 as u32; 16]
+    var ids: [u32; 8] = [0 as u32; 8]
+    let res_at: u64 = (&res[0]) as u64
+    // count_crtcs is word 9, crtc_id_ptr the u64 at words 2..3
+    let ids_at: u64 = (&ids[0]) as u64
+    res[2] = (ids_at & 0xFFFFFFFF) as u32
+    res[3] = (ids_at >> 32) as u32
+    res[9] = MAX_CRTCS as u32
+    if ioctl(card, IOCTL_GETRESOURCES, res_at) < 0 {
+        return 0 as u32
+    }
+    var i: usize = 0
+    while i < (res[9] as usize) && i < MAX_CRTCS {
+        var crtc: [u32; 26] = [0 as u32; 26]
+        crtc[3] = ids[i]
+        // fb_id is word 4, mode_valid word 8
+        if ioctl(card, IOCTL_GETCRTC, (&crtc[0]) as u64) >= 0 && crtc[8] != (0 as u32) && crtc[4] != (0 as u32) {
+            return crtc[4]
+        }
+        i = i + 1
+    }
+    return 0 as u32
+}
+
+unsafe fn find(card: i64) -> Scanout {
+    let fb: u32 = active_framebuffer(card)
+    if fb == (0 as u32) {
+        return failed(1, 0)
+    }
+    // drm_mode_fb_cmd2: id, width, height, format, flags, handles[4], pitches[4], offsets[4], modifier[4]
+    var info: [u32; 26] = [0 as u32; 26]
+    info[0] = fb
+    let got: i64 = ioctl(card, IOCTL_GETFB2, (&info[0]) as u64)
+    if got < 0 || info[5] == (0 as u32) {
+        return failed(2, got)
+    }
+    var prime: [u32; 3] = [info[5], PRIME_FLAGS, 0 as u32]
+    let exported: i64 = ioctl(card, IOCTL_PRIME_HANDLE_TO_FD, (&prime[0]) as u64)
+    if exported < 0 {
+        return failed(3, exported)
+    }
+    return Scanout { ok: true, step: 0, code: 0, fd: prime[2] as u64, width: info[1] as u64, height: info[2] as u64,
+        pitch: info[9] as u64, offset: info[13] as u64, format: info[3] }
+}

@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One-shot Vulkan buffer copies of a damage rectangle in a linear 32-bit image, timed from submit to idle.
+
+import gpu.vk
+import gpu.vk_mem
+
+export { Rect, copy, now_us, cpu_us }
+
+const SYS_CLOCK_GETTIME: i64 = 228
+const CLOCK_MONOTONIC: i64 = 1
+const CLOCK_PROCESS_CPUTIME: i64 = 2
+const MAX_ROWS: usize = 2048
+const REGION_BYTES: usize = 24
+
+struct Rect {
+    x: u64,
+    y: u64,
+    width: u64,
+    height: u64,
+    pitch: u64, // the same in source and destination
+}
+
+fn clock_us(clock: i64) -> u64 {
+    var t: [u64; 2] = [0; 2]
+    unsafe {
+        syscall(SYS_CLOCK_GETTIME, clock, (&t[0]) as u64 as i64, 0, 0, 0, 0)
+    }
+    return t[0] * 1000000 + t[1] / 1000
+}
+
+fn now_us() -> u64 {
+    return clock_us(CLOCK_MONOTONIC)
+}
+
+fn cpu_us() -> u64 {
+    return clock_us(CLOCK_PROCESS_CPUTIME)
+}
+
+fn fill_regions(regions: u64, r: Rect) {
+    var row: u64 = 0
+    while row < r.height {
+        let at: u64 = regions + row * (REGION_BYTES as u64)
+        let offset: u64 = (r.y + row) * r.pitch + r.x * 4
+        vk_mem.w64(at, 0, offset)
+        vk_mem.w64(at, 8, offset)
+        vk_mem.w64(at, 16, r.width * 4)
+        row = row + 1
+    }
+}
+
+fn record(x: *mut vk_mem.X, cmd: u64, src: u64, dst: u64, r: Rect) -> bool {
+    unsafe {
+        (*x).top = 0
+        let begin: u64 = vk_mem.xsa(x, 32)
+        vk_mem.w32(begin, 0, 42) // COMMAND_BUFFER_BEGIN_INFO
+        vk_mem.w32(begin, 16, 1) // ONE_TIME_SUBMIT
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_BEGIN_CMD, cmd, begin, 0, 0, 0, 0, 0, 0, 0, 0)) {
+            return false
+        }
+        var whole: bool = r.x == 0 && r.width * 4 == r.pitch
+        var count: u64 = r.height
+        var regions: u64 = 0
+        if whole {
+            regions = vk_mem.xsa(x, REGION_BYTES)
+            vk_mem.w64(regions, 0, r.y * r.pitch)
+            vk_mem.w64(regions, 8, r.y * r.pitch)
+            vk_mem.w64(regions, 16, r.height * r.pitch)
+            count = 1
+        } else {
+            if r.height > (MAX_ROWS as u64) {
+                return false
+            }
+            regions = vk_mem.xsa(x, (r.height as usize) * REGION_BYTES)
+            fill_regions(regions, r)
+        }
+        vk_mem.cx(x, vk_mem.X_CMD_COPY_BUF, cmd, src, dst, count, regions, 0, 0, 0, 0, 0)
+        return vk_mem.good(vk_mem.cx(x, vk_mem.X_END_CMD, cmd, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    }
+}
+
+// microseconds, 0 = failed
+fn copy(x: *mut vk_mem.X, v: *mut vk.Vk, src: u64, dst: u64, r: Rect) -> u64 {
+    unsafe {
+        let started: u64 = now_us()
+        if !record(x, (*v).cmd, src, dst, r) {
+            return 0
+        }
+        (*x).top = 0
+        let list: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w64(list, 0, (*v).cmd)
+        let submit: u64 = vk_mem.xsa(x, 72)
+        vk_mem.w32(submit, 0, 4) // SUBMIT_INFO
+        vk_mem.w32(submit, 40, 1)
+        vk_mem.w64(submit, 48, list)
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_SUBMIT, (*x).queue, 1, submit, 0, 0, 0, 0, 0, 0, 0)) {
+            return 0
+        }
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_QWAIT, (*x).queue, 0, 0, 0, 0, 0, 0, 0, 0, 0)) {
+            return 0
+        }
+        return now_us() - started + 1
+    }
+}
