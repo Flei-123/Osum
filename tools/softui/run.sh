@@ -5,8 +5,12 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRN_REPO=${FIRN_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/firn}
 export FIRNLIB="$(pwd)/lib"
-TMPD=${SOFTUITMP:-/tmp/softui-run}
-mkdir -p "$TMPD"
+# A directory of its own: a fixed one handed the kernel of another tree to the next run.
+if [ -n "${SOFTUITMP:-}" ]; then
+    TMPD=$SOFTUITMP; mkdir -p "$TMPD"
+else
+    TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
+fi
 export LOOKBUILD="$TMPD/build"
 
 P=0; F=0
