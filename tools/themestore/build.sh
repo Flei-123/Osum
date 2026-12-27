@@ -204,10 +204,7 @@ else
 fi
 printf '%s\n' de > "$OUT/userlocale"
 
-# RUNDE GLAS (fix-r3-2): 32768 BLOECKE STATT 16384, also 16 statt 8 MiB.
-#
-#
-ARGS=(build "$OUT/disk.img" 32768 --v3 --inodes=512 /lib/
+ARGS=(build "$OUT/disk.img" 163840 --v3 --inodes=512 /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf")
 # the theme book collects its texts, and the collector finds the stack through /proc (mounted with `vfs`,

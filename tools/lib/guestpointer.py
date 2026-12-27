@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The mouse state of a running guest, read from kernel memory through the QEMU monitor (`xp`).
 
-WHY: `mouse_move` is relative and PS/2 takes 16 bytes at a time, so a driver that cannot see the pointer has to push it into
-the corner blindly and pause 60 ms after every step: about 3 s per click.  With the kernel's own packet counter a step ends
-when the guest has taken it.
+WHY: `mouse_move` is relative, so a driver that cannot see the pointer has to push it into the corner blindly and pause 60 ms
+after every step: about 3 s per click, and on a busy machine a step still gets lost, because QEMU adds up what the guest has
+not taken yet (-120 waiting in the corner and the next +120 make 0).  With the kernel's own pointer position a step ends when
+the guest has taken it, and the next one starts from where the pointer really is.
 """
 import os
 import re
@@ -13,6 +14,8 @@ import time
 
 STATE_SYMBOL = "kdata"
 WORD = re.compile(r"0x([0-9a-f]{16})")
+STALLED_GUEST_S = 10.0  # a guest without CPU time takes the step later; sending it again would double it
+NO_EFFECT_S = 0.06
 
 
 def _constant(path, name):
@@ -40,13 +43,18 @@ class GuestPointer:
             return None
         return values[0], values[1], values[-1]
 
-    def wait_taken(self, before, deadline):
-        """Returns the new state once the guest has taken another packet; at the latest after `deadline` seconds."""
-        end = time.time() + deadline
+    def wait_taken(self, before):
+        """The new state once the guest has taken the step sent after `before`.  A step without effect (edge of the screen, or
+        added to an opposite one by QEMU) shows only in the packet counter."""
+        end = time.time() + STALLED_GUEST_S
+        counted = False
         while True:
             state = self.read()
-            if state is None or state[2] != before[2] or time.time() >= end:
+            if state is None or state[:2] != before[:2] or time.time() >= end:
                 return state
+            if state[2] != before[2] and not counted:
+                counted = True
+                end = time.time() + NO_EFFECT_S
 
 
 def attach(ask, root, kernel_elf):

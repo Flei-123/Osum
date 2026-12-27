@@ -148,7 +148,7 @@ class Fahrer:
             self.cmd("mouse_move %d %d" % (dx, dy))
             return None
         self.send("mouse_move %d %d\n" % (dx, dy))
-        return self.pointer.wait_taken(before, self.MOVE_PAUSE)
+        return self.pointer.wait_taken(before)
 
     def klickmess(self, x, y, muster, deadline):
         self.fahre(x, y)
@@ -175,14 +175,18 @@ class Fahrer:
                 break
         self.x, self.y = 0, 0
 
+    STEP = 120
+    MAX_STEPS = 100  # a target outside the screen is never reached
+
     def fahre(self, x, y):
         self.corner()
-        dx, dy = x, y
-        while dx > 0 or dy > 0:
-            sx, sy = min(dx, 120), min(dy, 120)
-            self.travel(sx, sy)
-            dx -= sx
-            dy -= sy
+        here = (0, 0)
+        for _ in range(self.MAX_STEPS):
+            if here == (x, y):
+                break
+            dx, dy = (max(-self.STEP, min(self.STEP, goal - at)) for goal, at in zip((x, y), here))
+            state = self.travel(dx, dy)
+            here = state[:2] if state else (here[0] + dx, here[1] + dy)
         self.x, self.y = x, y
 
     def klick_nahe(self, x, y, mal=1, key_2=1, hold=0.05):

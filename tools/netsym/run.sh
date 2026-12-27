@@ -100,7 +100,7 @@ key = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, 1024, 32)
 record = "$osum1$1024$%s$%s" % (binascii.hexlify(salt).decode(), binascii.hexlify(key).decode())
 open(out + "/shadow", "w").write("root:%s:0:0:99999:7:::\n" % record)
 PY
-    OSUM_ACCEL=kvm bash tools/alltag/build.sh "$dir" kbd=yes uitrace=yes warten=6 res=1280x800 uiscale=1 bloecke=32768 \
+    OSUM_ACCEL=kvm bash tools/alltag/build.sh "$dir" kbd=yes uitrace=yes warten=6 res=1280x800 uiscale=1 \
         extra="wigapp=/bin/$program wighalt=$LOCK_HALT acpiev" progs="$program theme sh echo ls cat" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/wallpaper=assets/wallpaper-sea.jpg \
         qemu="$qargs" drive="$dir.book" > "$OUT/$name.log" 2>&1

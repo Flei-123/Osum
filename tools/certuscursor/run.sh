@@ -30,7 +30,7 @@ printf '/bin/apprights load\n/bin/apprights set certus net\n/bin/open http://10.
 run() { # run <name> <extra kernel words>
     local nm=$1; shift
     bash tools/alltag/build.sh "$TMPD/$nm" kbd=yes uitrace=yes lang=en "accel=$OSUM_QEMU_ACCEL" \
-        "waitfor=vuihost: run /bin/open rc=0" bloecke=163840 \
+        "waitfor=vuihost: run /bin/open rc=0" \
         "extra=osum vfs bus nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 wighalt=120 wigapp=/bin/vuihost $*" \
         "progs=open vuihost sh echo theme apprights" \
         xdir=/proc xdir=/dev xdir=/etc xdir=/apps xdir=/apps/certus.osp \

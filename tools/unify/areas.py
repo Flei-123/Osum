@@ -130,11 +130,13 @@ METRICS = (
            ("tools/probe/script.txt", "klick 24,780\n"),
            "driving steps that click a fixed position (every new look breaks them)",
            pattern=DRIVE_LINE + r"(?:klick|doppel|rklick|halte)\s+\d+\s*,\s*\d+",
+           exclude=("tools/unify/*",),
            guard="click by name: `klickauf <name>` finds the element where the program reports it (tools/design/drive.py)"),
     Metric("harness", "gate_long_fixed_wait", "matches", DRIVE_SCRIPTS,
            ("tools/probe/script.txt", "warte 8\n"),
            "driving steps that sleep 3 s or longer without a reason",
            pattern=DRIVE_LINE + r"warte\s+(?:[3-9]|\d\d+)(?:\.\d+)?\s*(?:$|[\"'\\])",
+           exclude=("tools/unify/*",),
            guard="wait for the event: `warteauf <regex> || <deadline>` or `marke` + `warteneu`; if time itself has to pass, say why: "
                  "`warte 12 the lock timer is 10 s`"),
     Metric("build", "build_raw_firnc", "matching_files", ("tools/*.sh",),

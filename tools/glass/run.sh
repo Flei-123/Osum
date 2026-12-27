@@ -24,7 +24,7 @@ echo on > "$OUT/uiblink"; echo 1 > "$OUT/flag"
 printf 'warte 6\ntippe ab\nwarte 1\nserie idle 120 blink 25\nfoto done\n' > "$OUT/book"
 run_case() { # name app mode [extra xfile...]
     local nm=$1 app=$2 mode=$3; shift 3
-    bash tools/alltag/build.sh "$OUT/$nm" mode="$mode" kbd=yes uitrace=yes warten=12 bloecke=32768 \
+    bash tools/alltag/build.sh "$OUT/$nm" mode="$mode" kbd=yes uitrace=yes warten=12 \
         extra="wigapp=/bin/$app wighalt=100" progs="$app theme sh echo ls cat" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" passwdfile="$OUT/passwd" \
         xfile=/etc/wallpaper=assets/wallpaper-sea.jpg "$@" \

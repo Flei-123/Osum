@@ -36,7 +36,7 @@ PY
 scene() {
     local tree=$1 name=$2 kind=$3
     if [ "$kind" = login ]; then
-        ( cd "$tree" && bash tools/alltag/build.sh "$OUT/$name" uitrace=yes warten=12 bloecke=32768 \
+        ( cd "$tree" && bash tools/alltag/build.sh "$OUT/$name" uitrace=yes warten=12 \
             extra="wigapp=/bin/glogin wighalt=100 ramback" progs="glogin theme sh echo ls cat" \
             xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" passwdfile="$OUT/passwd" ) > "$OUT/$name.log" 2>&1
     else

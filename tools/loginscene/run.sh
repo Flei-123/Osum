@@ -32,7 +32,7 @@ keys() { local m=""; for c in "$@"; do
 run() { # name wait-seconds keys...
     local nm=$1 w=$2 blink="xfile=/etc/uiblink=$OUT/uiblink"; shift 2
     [ "${BLINK:-yes}" = no ] && blink=""
-    eval bash "$B" "$OUT/$nm" kbd=yes uitrace=yes warten=$w bloecke=32768 \
+    eval bash "$B" "$OUT/$nm" kbd=yes uitrace=yes warten=$w \
         extra=\"wigapp=/bin/glogin wighalt=${HALT:-100}\" progs=\"$PROGS\" xfile=/etc/shadow="$OUT/shadow" $blink \
         passwdfile="$OUT/passwd" $(keys "$@") > "$OUT/$nm.log" 2>&1
 }
@@ -117,7 +117,7 @@ printf 'http://10.0.2.15:8765/\n' > "$OUT/dbgurl"
 runip() { # name url-file-or-empty
     local nm=$1 u=$2 xf=""
     [ -n "$u" ] && xf="xfile=/run/dbgsrv.url=$u"
-    eval bash "$B" "$OUT/$nm" kbd=yes uitrace=yes warten=10 bloecke=32768 \
+    eval bash "$B" "$OUT/$nm" kbd=yes uitrace=yes warten=10 \
         extra=\"wigapp=/bin/glogin wighalt=${HALT:-100} nic nip=10.0.2.15/24\" progs=\"$PROGS\" xdir=/run xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" $xf \
         passwdfile="$OUT/passwd" $(keys tab tab tab tab ret) > "$OUT/$nm.log" 2>&1
 }
