@@ -58,7 +58,9 @@ const P_SAFE: u64 = 244
 const F_SANDBOX: u64 = 262144
 
 const NAME_MAX: u64 = 19 // "app:" + 19 = the 23 characters of a label (origin.LABEL_MAX)
-const MAX_APPS: u64 = 16
+// One slot per installed app, not per app in use: `apprights load` registers every bundle of /apps. An app without a
+// slot has no grants, no ceiling and no confinement, so the table must stay well above what a machine can have installed.
+const MAX_APPS: u64 = 128
 const SLOT: u64 = 24 // octets per name in the table (19 + zero, padded)
 
 const E_OK: u64 = 0
@@ -71,12 +73,12 @@ const E_CEIL: u64 = 3 // the grant asks for a right the manifest did not declare
 // limited by the default deny of the grant table. An app whose manifest has no `perm=` is registered with ceiling 0.
 const CEIL_NONE: u64 = 1048576 // get_ceiling(): "no ceiling registered" (outside P_ALL and F_SANDBOX)
 
-static mut names: [u8; 384] = [0 as u8; 384]
-static mut masks: [u64; 16] = [0 as u64; 16]
-static mut used: [u64; 16] = [0 as u64; 16]
-static mut ceils: [u64; 16] = [0 as u64; 16]
-static mut ceilset: [u64; 16] = [0 as u64; 16]
-static mut sbx: [u64; 16] = [0 as u64; 16]
+static mut names: [u8; 3072] = [0 as u8; 3072]
+static mut masks: [u64; 128] = [0 as u64; 128]
+static mut used: [u64; 128] = [0 as u64; 128]
+static mut ceils: [u64; 128] = [0 as u64; 128]
+static mut ceilset: [u64; 128] = [0 as u64; 128]
+static mut sbx: [u64; 128] = [0 as u64; 128]
 
 // PER-APP COUNTERS (AR-2b). Four words per table slot, booked by the kernel at the places where the work happens:
 // A_CPU timer ticks charged to a task of the app, A_WAKE blocked->ready transitions of its tasks (wakeups),
@@ -87,7 +89,7 @@ const A_CPU: u64 = 0
 const A_WAKE: u64 = 1
 const A_TX: u64 = 2
 const A_RX: u64 = 3
-static mut acct: [u64; 64] = [0 as u64; 64]
+static mut acct: [u64; 512] = [0 as u64; 512]
 
 fn slen(p: u64) -> u64 {
     var n: u64 = 0
@@ -312,23 +314,9 @@ fn set_mask(name: u64, mask: u64) -> u64 {
             return E_CEIL
         }
     }
+    s = slot_for(name)
     if s >= MAX_APPS {
-        s = 0
-        while s < MAX_APPS && used[s as usize] != 0 {
-            s = s + 1
-        }
-        if s >= MAX_APPS {
-            return E_FULL
-        }
-        var i: u64 = 0
-        while i <= NAME_MAX {
-            names[(s * SLOT + i) as usize] = octets.ld8(name, i) as u8
-            i = i + 1
-        }
-        used[s as usize] = 1
-        ceilset[s as usize] = 0
-        ceils[s as usize] = 0
-        acct_clear(s)
+        return E_FULL
     }
     masks[s as usize] = mask & P_ALL
     return E_OK
