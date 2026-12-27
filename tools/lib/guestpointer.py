@@ -38,7 +38,8 @@ class GuestPointer:
 
     def read(self):
         """(x, y, packets taken) or None when the monitor gave no usable answer."""
-        values = [int(v, 16) for v in WORD.findall(self.ask("xp /%dgx 0x%x" % (self.words, self.address)))]
+        answer = self.ask("xp /%dgx 0x%x" % (self.words, self.address))
+        values = [int(v, 16) for v in WORD.findall(answer)][-self.words:]  # a late answer to an earlier question comes first
         if len(values) != self.words:
             return None
         return values[0], values[1], values[-1]

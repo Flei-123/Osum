@@ -15,6 +15,10 @@ last-green baseline, red-check against `expected-red.txt`, bisecting, and worktr
   It reads the gate's verdict, not the exit code of `gates.sh` (a commit is always "preexisting red" against
   itself). Self-test: `bisect-gate-test.sh` (gate `qabisect`).
 - `gates-jobs-test.sh` — `gates.sh --jobs N` keeps its limit (gate `qajobs`).
+- `lastgreen.py` — which gate was last green or red on which main commit (`~/.cache/osum-gates/lastgreen.tsv`).  Nightly and the
+  counter runs of `gates.sh` write it.  `lastgreen.py known-red <base>` lists the gates that are red on main: a selection by path
+  leaves them out, `gates.sh --known-red` or `--only` runs them, nightly re-checks a seventh of them every day.
+- `gates-counter-test.sh` — counter runs and the known reds (gate `qacounter`).
 - `nightly.sh` — run by `systemd/` from `origin/main`; its helpers come from the tested commit. Full logs of red gates stay
   in `<reports>/<stamp>_nightly-logs/` (`GATES_RED_LOGS`) for two weeks.
 

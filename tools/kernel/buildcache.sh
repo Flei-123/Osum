@@ -119,7 +119,7 @@ bc_prune() {
 # Unrelated edits elsewhere in kernel/ or lib/ therefore do NOT invalidate an unaffected program.
 # Objects are bit-identical across worker dirs (checked: no absolute path in the object).
 # WHO USES IT: every script that calls "$FIRNC" -c from tools/lib/firnenv.sh (through firnc-cached.sh),
-# and the image builders (tools/usbimg/build.sh, tools/sync/build.sh) directly.  Proof: progcache-test.sh.
+# and the image builders (tools/usbimg/build.sh, tools/sync/build.sh) directly.  Proof: gate progcache.
 # Concurrency: every write is a temp file in the same dir + mv -f (atomic); a failed cp falls back to compile;
 # gates of one tree that need the same program at the same moment wait for ONE compile (lock/).
 # Env: OSUM_BUILD_CACHE=off disables; OSUM_BUILD_CACHE_VERIFY=1 compiles on a hit too and compares.

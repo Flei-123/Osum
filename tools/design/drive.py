@@ -90,13 +90,14 @@ class Fahrer:
         self.s.sendall(text.encode())
         self.unanswered += text.count("\n")
 
-    def clear(self):
-        """Reads until the monitor has prompted once per sent line, so those commands have finished on return.
-        Waiting for silence instead cost 0.4 s per key press and dominated every pixel gate.  Returns what it read."""
+    def clear(self, silence=1.0):
+        """Reads until the monitor has prompted once per sent line, so those commands have finished on return, or was silent for
+        that many seconds.  Waiting for silence only cost 0.4 s per key press and dominated every pixel gate.  Returns what it
+        read; what is still unanswered then is read by the next call, so a late answer is never taken for the next one."""
         text = b""
         try:
-            self.s.settimeout(1.0)
-            end = time.time() + 3.0
+            self.s.settimeout(silence)
+            end = time.time() + 3.0 * silence
             tail = b""
             while self.unanswered > 0 and time.time() < end:
                 chunk = self.s.recv(65536)
@@ -109,13 +110,15 @@ class Fahrer:
         except OSError:
             pass
         finally:
-            self.unanswered = 0
+            self.unanswered = max(0, self.unanswered)
             self.s.settimeout(5.0)
         return text.decode("latin1")
 
+    ANSWER_SILENCE = 10.0  # QEMU itself can wait seconds for CPU time on a full machine
+
     def ask(self, line):
         self.send(line + "\n")
-        return self.clear()
+        return self.clear(self.ANSWER_SILENCE)
 
     def find_pointer(self):
         """The beds name the kernel they booted in DRIVE_KERNEL; without it (or with another kernel layout) moves stay blind."""

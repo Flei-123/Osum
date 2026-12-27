@@ -13,13 +13,15 @@ Goal: a change is checked in minutes, not hours. The server is not the bottlenec
 6. Builds: never disable the build cache (`OSUM_BUILD_CACHE=off` only for cache tests). The cache key follows source content only; commit hash and image id are stamped after the compile, so a new commit without kernel source changes is a hit (about 3 s instead of 25-58 s).
 7. A gate that boots several VMs starts them side by side (see `tools/sam/run.sh`).
 8. Clean up: `mktemp -d` + `trap`, remove your worktree and branch after the merge.
+9. Write driving scripts that survive a new look and a full server: click by name, wait for the event (`tools/design/README.md`). `gates.sh --run` refuses a branch that adds clicks on fixed positions or waits of 3 s and more without a reason.
+10. Take the shared parts of `tools/lib` (program build, machine end, summary) instead of a copy of them.
 
 ## What the quick tier runs for a code change
 
 - `smoke`: one boot; desktop, Settings and terminal open, no panic or user fault. `smoke-guiapps-mousepad` and `smoke-qa-check` stay mandatory.
 - `smoke-desktop`, `smoke-k15`, `smoke-ps2`, `update`, `settingsman`, `wd` are level `full`: run them with `--merge` before the merge.
 - A change inside one app pulls no kernel, driver or WLAN gate (`tools/qa/appscope.py`, gate `qaselect`).
-- A known red gets no counter run on old main (gate `qacounter`).
+- A gate that is already red on main is left out and named: its verdict would be ignored anyway (`--known-red` runs it). Nightly re-checks those gates over the week, so a repaired one comes back by itself (gate `qacounter`).
 
 ## Commands
 
@@ -35,6 +37,7 @@ Goal: a change is checked in minutes, not hours. The server is not the bottlenec
 
 ## Build cache facts
 
+- User programs too: `$FIRNC -c kernel/user/<program>.fi` returns the stored object when the sources it read are the same (about 0.2 s instead of 10 s). It works across worker dirs, needs nothing in the gate except `tools/lib/firnenv.sh`, and prints the compiler's messages again on a hit.
 - `tools/kernel/buildcache.sh`: whole-kernel key (sources, `lib/`, compiler); default dir `/root/.osum-bcache`, limit `OSUM_BUILD_CACHE_MAX_MB` (default 8192), least recently used entries are pruned first (a hit refreshes the entry).
 - `tools/build-kernel.sh` compiles with the placeholders `HASHSTMP` / `IMAGEID.PLACEHOLDER.STAMP` and `tools/kernel/stampobj.py` swaps in the real hash and image id (same byte size) in `k.o` and `uprog.o`. `OSUM_BUILD_HASH=<8 chars>` overrides the git hash (used by the cross-commit test).
 - A kernel source change in any file misses the whole kernel once (one compile unit), then hits for every later build of the same sources.
