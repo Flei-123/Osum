@@ -40,6 +40,10 @@ fonts/icons): the system image/OTA overlay, never a package, because a package w
 Consequence for a change that touches both (new setting key + Settings page): the schema must stay readable by the
 older app (additive keys only), since the system update and the store update arrive minutes apart.
 
+**One program, two names**: `/bin/<program>` and `/apps/<app>.osp/start` are the same file. When a package takes over a
+bundle (or gives it back), `opk` points `/bin/<program>` at the new `start` (`kernel/user/opk/opkimage.fi`,
+`point_program`), so a caller of the `/bin` name never gets the older image copy. Gate: `tools/explorerpkg/run.sh`.
+
 ## System update leaves Store apps alone
 Rule: the system feed (`system/<channel>`, overlay + `syslink` + `sysapp`) changes system parts only. An app of
 `tools/store/preinstalled.txt` is changed only by the Store; a system update never overwrites a newer Store version.

@@ -13,8 +13,9 @@ import opk.opkarch
 import opk.opkbase
 import opk.opkfile
 import opkver
+import store.storeapps
 
-export { restore_all, supersede, image_state, IMAGE_NONE, IMAGE_CURRENT, IMAGE_OLDER }
+export { restore_all, supersede, point_program, image_state, IMAGE_NONE, IMAGE_CURRENT, IMAGE_OLDER }
 
 static mut N_INFO: [u8; 5] = "INFO\0"
 static mut N_START: [u8; 6] = "start\0"
@@ -22,12 +23,16 @@ static mut N_DATA: [u8; 5] = "data\0"
 static mut N_SYSTEM: [u8; 7] = "SYSTEM\0"
 static mut SUFFIX_OSP: [u8; 5] = ".osp\0"
 static mut SUFFIX_ASIDE: [u8; 7] = ".image\0"
+static mut SUFFIX_LINK: [u8; 6] = ".link\0"
+static mut P_BIN: [u8; 5] = "/bin\0"
 static mut KEY_VERSION: [u8; 9] = "version=\0"
 
 const IMAGE_NONE: u64 = 0
 const IMAGE_CURRENT: u64 = 1
 const IMAGE_OLDER: u64 = 2
 const VERSION_CAP: u64 = 32
+const NAME_CAP: u64 = 64
+const SLASH: u64 = 47
 const INFO_CAP: u64 = 4096
 const DIR_BUF: u64 = 2048
 const SYS_GETDENTS: u64 = 217
@@ -86,6 +91,49 @@ fn unpark(bundle: u64, name: u64) {
     ulib.sys(ulib.SYS_RENAME, (&aside[0 as usize]) as u64, (&cur[0 as usize]) as u64, 0)
 }
 
+// "/apps/<app>.osp" -> "<app>".
+fn app_of(bundle: u64, out: u64, cap: u64) -> bool {
+    let total: u64 = opkfile.len(bundle)
+    let tail: u64 = opkfile.len((&SUFFIX_OSP[0 as usize]) as u64)
+    var from: u64 = total
+    while from > 0 && opkfile.g8(bundle + from - 1) != SLASH {
+        from = from - 1
+    }
+    if total - from <= tail || total - from - tail >= cap {
+        return false
+    }
+    ulib.strcpy(out, bundle + from)
+    regio.write8(out + total - from - tail, 0)
+    return true
+}
+
+// The shell starts these apps as /bin/<program>, in the image one file with the bundle's `start`. The two names must
+// stay one file: a system update leaves /bin/<program> to the Store, so nothing else would ever renew it.
+fn point_program(bundle: u64) {
+    var app: [u8; 64] = [0 as u8; 64]
+    var name: [u8; 64] = [0 as u8; 64]
+    var start: [u8; 256] = [0 as u8; 256]
+    var program: [u8; 256] = [0 as u8; 256]
+    var fresh: [u8; 256] = [0 as u8; 256]
+    let np: u64 = (&name[0 as usize]) as u64
+    if !app_of(bundle, (&app[0 as usize]) as u64, NAME_CAP) || !storeapps.by_app((&app[0 as usize]) as u64, np, NAME_CAP) {
+        return
+    }
+    member((&start[0 as usize]) as u64, bundle, (&N_START[0 as usize]) as u64, 0)
+    member((&program[0 as usize]) as u64, (&P_BIN[0 as usize]) as u64, np, 0)
+    member((&fresh[0 as usize]) as u64, (&P_BIN[0 as usize]) as u64, np, (&SUFFIX_LINK[0 as usize]) as u64)
+    if !opkfile.da((&program[0 as usize]) as u64) {
+        return
+    }
+    opkfile.remove((&fresh[0 as usize]) as u64)
+    if ulib.bad(ulib.sys(ulib.SYS_LINK, (&start[0 as usize]) as u64, (&fresh[0 as usize]) as u64, 0)) {
+        return
+    }
+    if ulib.bad(ulib.sys(ulib.SYS_RENAME, (&fresh[0 as usize]) as u64, (&program[0 as usize]) as u64, 0)) {
+        opkfile.remove((&fresh[0 as usize]) as u64)
+    }
+}
+
 // Takes over `bundle` (an image bundle) with the package files in `pkgdir` when the package is
 // strictly newer than the version the image bundle carries. Returns the number of links made.
 fn supersede(pkgdir: u64, bundle: u64) -> u64 {
@@ -108,7 +156,9 @@ fn supersede(pkgdir: u64, bundle: u64) -> u64 {
         unpark(bundle, (&N_INFO[0 as usize]) as u64)
         return 0
     }
-    return opkarch.verweisen(pkgdir, bundle)
+    let links: u64 = opkarch.verweisen(pkgdir, bundle)
+    point_program(bundle)
+    return links
 }
 
 fn keep_entry(nm: u64) -> bool {
@@ -149,6 +199,7 @@ fn restore_bundle(bundle: u64) {
     }
     unpark(bundle, (&N_INFO[0 as usize]) as u64)
     unpark(bundle, (&N_START[0 as usize]) as u64)
+    point_program(bundle)
 }
 
 // Undoes every supersede so the view starts again from what the image shipped.
