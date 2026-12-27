@@ -12,17 +12,20 @@ script() {
   echo "klick 45,749"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "klicksuche srecttabv 700,400"; echo "warte 12"
+  # The pointer rests on the switch before the first picture: the knob's hover growth is then in every picture.
+  echo "fahreauf srectwhq"; echo "warte 2"
   echo "foto 00-before"
-  echo "klickauf srectwhq"
-  for i in 1 2 3 4 5 6; do echo "foto 0$i-frame"; done
+  # A series starts with the click itself; `klickauf` returns 1.2 s later, when most of the way is done.
+  echo "serie click 12 frame 150"
   echo "warte 30"
   echo "foto 09-after"
 }
+SLOWEST_MOTION=3000  # MOTION_USER_MAX in thengine.fi; the theme ignores anything above it and runs at normal speed
 for mode in slow off; do
   D="$OUT/$mode"
   mkdir -p "$D"
   script > "$D-drehbuch.txt"
-  if [ "$mode" = slow ]; then extra="motion=3000"; else extra="motion=0"; fi
+  if [ "$mode" = slow ]; then extra="motion=$SLOWEST_MOTION"; else extra="motion=0"; fi
   bash tools/design/eh6.sh "$D" res=1280x800 accel=kvm mode=light moreprogs=term progs="$PROGS" tafel=nein themeextra="$extra" drehbuch="$D-drehbuch.txt" > "$D.log" 2>&1
   rm -f "$D-drehbuch.txt"
 done

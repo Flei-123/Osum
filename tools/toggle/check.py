@@ -9,12 +9,13 @@ import numpy as np
 slow, off = sys.argv[1:3]
 ok = bad = 0
 RECT_RE = re.compile(r"settings: rect name=whq x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)")
-FRAMES = ["01-frame", "02-frame", "03-frame", "04-frame", "05-frame", "06-frame"]
+FRAMES = ["frame-%03d" % i for i in range(12)]
 MIN_DISTINCT_FRAMES = 2
 PIXEL_STEP = 60
 MIN_SWITCH_W = 24
 EDGE_COLUMNS = 2
 SWITCH_ROOM = 56
+KNOB_HOVER_PIXELS = 100  # hover or press grows the knob by 2 px: 68 pixels; a move changes about 600
 BAR_FILL_PERCENT = 60
 
 
@@ -71,6 +72,13 @@ def distinct(frames):
     return out
 
 
+def between(c):
+    """How many pictures show the switch neither in its old nor in its new position."""
+    before, after = (c[n][:, -SWITCH_ROOM:] for n in ("00-before", "09-after"))
+    far = [min(diff_mask(c[n][:, -SWITCH_ROOM:], end).sum() for end in (before, after)) for n in FRAMES]
+    return sum(int(d) > KNOB_HOVER_PIXELS for d in far)
+
+
 def load(out):
     r = rect(out)
     chk(r is not None, "%s: toggle rect reported" % os.path.basename(out))
@@ -99,6 +107,7 @@ if c:
     chk(diff_mask(c["00-before"], c["09-after"]).any(), "state flips visibly")
     seq = [c["00-before"]] + [c[n] for n in FRAMES] + [c["09-after"]]
     steps = len(distinct(seq)) - 1
+    chk(between(c) >= 1, "slow run: %d pictures catch the switch on its way (>= 1)" % between(c))
     chk(steps >= MIN_DISTINCT_FRAMES, "slow run shows %d distinct frames (>= %d)" % (steps, MIN_DISTINCT_FRAMES))
     for n in ["00-before", "09-after"]:
         ink = ink_mask(c[n])
@@ -117,9 +126,7 @@ if c:
 r0, c0 = load(off)
 if c0:
     chk(diff_mask(c0["00-before"], c0["09-after"]).any(), "motion=0: state flips")
-    seq = [c0["00-before"]] + [c0[n] for n in FRAMES] + [c0["09-after"]]
-    steps = len(distinct(seq)) - 1
-    chk(steps <= 1, "motion=0: jump without intermediate frames (%d steps <= 1)" % steps)
+    chk(between(c0) == 0, "motion=0: jump, %d pictures show the switch on its way (0)" % between(c0))
 
 print("TOGGLE: %d ok, %d fail" % (ok, bad))
 sys.exit(1 if bad else 0)
