@@ -2,7 +2,8 @@
 
 Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/settings.fi`).
 
-- `setbuild.fi` builds the scene: search row, side navigation, header, card columns, scrolling pane.
+- `setbuild.fi` builds the scene: glass header, side navigation (account, search), one column of plates, scrolling pane.
+- `page/` is the glass page (header, account, search) and its style sheet; see `page/README.md`. Gate: `tools/settingsglass`.
 - `settok.fi` is the bridge to the Firn fUi design system: spacing, radius and type tokens come from
   `fui.ds_tokens_prim` / `fui.ds_tokens_type` of the pinned Firn toolchain (`firn.toolchain`), nothing is copied.
   Layout code asks for a token (`settok.space(SP_L)`), never for a literal pixel count.

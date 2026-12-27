@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# tools/settingsglass/run.sh -- Settings wears the glass look and nothing of the old page drawing is left (r2191).
+#   bash tools/settingsglass/run.sh        (host only, ~20 s; KEEP=<dir> keeps the pictures)
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+T=${KEEP:-$(mktemp -d)}
+[ -n "${KEEP:-}" ] || trap 'rm -rf "$T"' EXIT
+mkdir -p "$T"
+CHECK="python3 -I tools/settingsglass/check.py"
+RUN="bash tools/settingspreview/run.sh"
+
+$CHECK sources . && ok "no old page drawing left" || bad "old page drawing"
+
+$RUN 24 mode=dark res=1920x1080 out="$T/dark" > "$T/dark.log" 2>&1 || cat "$T/dark.log"
+$RUN 24 mode=dark res=800x600 out="$T/low" > "$T/low.log" 2>&1 || cat "$T/low.log"
+$RUN 1 mode=dark res=1920x1080 scale=1.5 out="$T/scaled" > "$T/scaled.log" 2>&1 || cat "$T/scaled.log"
+$CHECK pictures "$T/dark/page-24.png" "$T/low/page-24.png" "$T/scaled/page-1.png" && ok "plates of rows, window inside the screen" || bad "look in the pictures"
+grep -ha 'fuiscene: page sheet:' "$T"/*/page-*.log && bad "the style sheet has errors" || ok "the style sheets load clean"
+
+echo "== counter-proofs =="
+mkdir -p "$T/mutant/kernel/user"
+cp -r kernel/user/settings kernel/user/settings.fi "$T/mutant/kernel/user/"
+echo 'fn search_bar(col: usize) {}' >> "$T/mutant/kernel/user/settings/setbuild.fi"
+$CHECK sources "$T/mutant" >/dev/null && bad "a returned search row goes unnoticed" || ok "a returned search row is red"
+python3 -I -c 'import sys; from PIL import Image; Image.new("RGB", (1920, 1080), (20, 20, 20)).save(sys.argv[1])' "$T/flat.png"
+$CHECK pictures "$T/flat.png" "$T/flat.png" "$T/flat.png" >/dev/null && bad "a flat picture passes" || ok "a flat picture is red"
+
+printf '\nsettingsglass: %d pass, %d fail\n' "$pass" "$fail"
+[ "$fail" = 0 ]
