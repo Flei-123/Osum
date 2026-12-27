@@ -21,6 +21,7 @@
 # Static: the string keys exist in de + en, the bundle is in the stick list.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # the checks read the disk image afterwards (tools/lib/vmstop.sh)
 export FIRNLIB="${FIRNLIB:-$(pwd)/lib}"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }

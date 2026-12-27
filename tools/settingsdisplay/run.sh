@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # the checks read the disk image afterwards (tools/lib/vmstop.sh)
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 OUT=${1:-}

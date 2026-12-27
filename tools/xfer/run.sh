@@ -11,6 +11,7 @@
 #    (no segment adoption, no lazy handover, no release of evicted segments)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # the checks read the closing report and the disk image (tools/lib/vmstop.sh)
 . tools/lib/firnenv.sh
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"

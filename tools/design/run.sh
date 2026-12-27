@@ -13,6 +13,7 @@
 # are in docs/DESIGN-AUDIT.md.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # check.py reads the guest's closing report (wmbench2) (tools/lib/vmstop.sh)
 OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 # every run builds in its own directory (several of these runs at once share nothing)

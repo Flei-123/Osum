@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.."
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
-AUDIT_STOP_AFTER_DRIVE=1 AUDIT_TIMEOUT=900 bash tools/design/audit.sh "$TMPD/run" accel=kvm uitrace=yes halt=600 res=1280x800 uiscale=1 \
+AUDIT_TIMEOUT=900 bash tools/design/audit.sh "$TMPD/run" accel=kvm uitrace=yes halt=600 res=1280x800 uiscale=1 \
     drehbuch="${RESIZEBURST_SCRIPT:-tools/resizeburst/script.txt}" > "$TMPD/run.log" 2>&1
 [ -s "$TMPD/run/serial.txt" ] || { echo "  FAIL  no serial output: $(tail -n 3 "$TMPD/run.log" | tr '\n' ' ')"; exit 1; }
 if [ -n "${KEEP:-}" ]; then mkdir -p "$KEEP"; cp "$TMPD/run/serial.txt" "$TMPD/run.log" "$KEEP/"; fi

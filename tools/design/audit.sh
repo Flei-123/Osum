@@ -29,7 +29,7 @@ zweite=""
 fs=aus
 #
 accel=kvm
-halt=300
+halt=300   # the guest's own end, only a safety net: tools/lib/vmstop.sh ends the machine with the script
 extra=""
 nurbau=nein
 vorherbild=nein
@@ -105,6 +105,7 @@ BUILDD=$(cd "$BUILDD" && pwd)
 # ---------------------------------------------------------- 1. bauen
 . tools/lib/firnenv.sh
 . tools/lib/guestclock.sh
+. tools/lib/vmstop.sh
 newer=$(find kernel tools/build-kernel.sh -newer "$BUILDD/k0.mb" -print -quit 2>/dev/null || true)
 if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     ./tools/build-kernel.sh "$BUILDD/k0.mb" > "$BUILDD/k.log" 2>&1 \
@@ -112,29 +113,8 @@ if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; t
 fi
 echo "kernel $(stat -c%s "$BUILDD/k0.mb") Oktette"
 
-if [ ! -s "$BUILDD/crt.o" ] || [ -n "${DESIGNREBUILD:-}" ]; then
-    as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
-fi
-USERNEW=$(bash tools/design/newest-source.sh)
-for p in $progs; do
-    if [ -s "$BUILDD/$p.elf" ] && [ -z "${DESIGNREBUILD:-}" ] \
-       && [ "$BUILDD/$p.elf" -nt "kernel/user/$p.fi" ] \
-       && [ -n "$USERNEW" ] && [ "$BUILDD/$p.elf" -nt "$USERNEW" ]; then
-        continue
-    fi
-    "$FIRNC" -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
-        > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FAILED compiling $p"; head -30 "$BUILDD/e-$p"; exit 1; }
-    CRT="$BUILDD/crt.o"
-    if grep -qa '^profile app' "kernel/user/$p.fi"; then
-        CRT=""
-    fi
-    ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
-        -o "$BUILDD/$p.elf" $CRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FAILED linking $p"; cat "$BUILDD/ld.err"; exit 1; }
-    strip --strip-all "$BUILDD/$p.elf"
-done
+. tools/lib/userprog.sh
+up_build_bed "$BUILDD" "${DESIGNREBUILD:-}" $progs || exit 1
 echo "programme $(echo $progs | wc -w)"
 
 # ------------------------------------------------------------ 2. Platte
@@ -383,8 +363,7 @@ fi
 python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drehbuch" \
     2>&1 | tee "$OUT/fahren.log"
 
-# AUDIT_STOP_AFTER_DRIVE=1: the script is done, do not wait for the guest's wighalt timer (long walks set a big halt as a safety net only).
-if [ -n "${AUDIT_STOP_AFTER_DRIVE:-}" ]; then sleep 3; kill "$PID" 2>/dev/null; fi
+osum_vm_stop "$PID" "$OUT/serial.txt"
 wait "$PID"; RC=$?
 rm -f "$SOCK"
 echo "qemu exit $RC"

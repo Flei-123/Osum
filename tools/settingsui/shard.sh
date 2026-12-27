@@ -25,7 +25,7 @@ DREH="$OUT-drehbuch.txt"
     echo "taste ctrl-f"; echo "tippe zzzz"; echo "warte 2"; echo "foto search-empty"
   fi
 } > "$DREH"
-AUDIT_STOP_AFTER_DRIVE=1 DESIGNBUILD="$OUT-build" \
+DESIGNBUILD="$OUT-build" \
   bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes halt="$GUEST_HALT" drehbuch="$DREH" "$@" > "$OUT.log" 2>&1
 rc=$?
 rm -rf "$OUT-build" "$DREH"

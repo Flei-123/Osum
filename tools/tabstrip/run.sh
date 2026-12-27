@@ -11,6 +11,7 @@
 # otherwise they measured nothing.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # check.py reads the guest's closing report (wm: work) (tools/lib/vmstop.sh)
 BEL=${1:-}
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD" "$TMPD-build"' EXIT

@@ -4,6 +4,7 @@
 #
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # the checks read the disk image afterwards (tools/lib/vmstop.sh)
 . tools/lib/firnenv.sh
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"

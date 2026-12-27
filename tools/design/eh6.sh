@@ -99,33 +99,12 @@ if [ ! -s "$BUILDD/k0.mb" ] || [ -n "$newer" ] || [ -n "${DESIGNREBUILD:-}" ]; t
 fi
 echo "kernel $(stat -c%s "$BUILDD/k0.mb") Oktette"
 
-if [ ! -s "$BUILDD/crt.o" ] || [ -n "${DESIGNREBUILD:-}" ]; then
-    as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
-fi
-USERNEW=$(bash tools/design/newest-source.sh)
+. tools/lib/userprog.sh
 GEBAUT=""
 for p in $progs; do
-    [ -f "kernel/user/$p.fi" ] || { echo "   (skipped, no source: $p)"; continue; }
-    if [ -s "$BUILDD/$p.elf" ] && [ -z "${DESIGNREBUILD:-}" ] \
-       && [ "$BUILDD/$p.elf" -nt "kernel/user/$p.fi" ] \
-       && [ -n "$USERNEW" ] && [ "$BUILDD/$p.elf" -nt "$USERNEW" ]; then
-        GEBAUT="$GEBAUT $p"; continue
-    fi
-    UPROF=""; UCRT="$BUILDD/crt.o"
-    grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
-    # EH_APP_PROGS="fvviewer": ring 3 app profile, linked like pakete/bauen.sh (no crt, no USER_ENTRY)
-    UENTRY="--defsym=USER_ENTRY=_F0.u_start"
-    case " ${EH_APP_PROGS:-} " in *" $p "*) UPROF=--profile=app; UCRT=""; UENTRY="" ;; esac
-    "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
-        > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FAILED compiling $p"; head -30 "$BUILDD/e-$p"; exit 1; }
-    ld -T kernel/user/user.ld $UENTRY \
-        -o "$BUILDD/$p.elf" $UCRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FAILED linking $p"; cat "$BUILDD/ld.err"; exit 1; }
-    strip --strip-all "$BUILDD/$p.elf"
-    GEBAUT="$GEBAUT $p"
+    if [ -f "kernel/user/$p.fi" ]; then GEBAUT="$GEBAUT $p"; else echo "   (skipped, no source: $p)"; fi
 done
+up_build_bed "$BUILDD" "${DESIGNREBUILD:-}" $GEBAUT || exit 1
 echo "programme $(echo $GEBAUT | wc -w)"
 
 GEBAUT_APP=""

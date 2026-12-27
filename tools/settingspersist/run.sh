@@ -10,6 +10,7 @@
 # halt. tools/settingspersist/check.py compares /etc/theme.conf on the image with the seeded one.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # the checks read the disk image afterwards (tools/lib/vmstop.sh)
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 OUT=${1:-}

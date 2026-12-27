@@ -7,6 +7,7 @@
 # Runs the audit machine (heavy). Output dirs are removed at the end.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+export VM_STOP=guest   # check.py reads the guest's closing report (wm: work) (tools/lib/vmstop.sh)
 D=$(mktemp -d /root/abbilder/textfit.XXXXXX)
 trap 'rm -rf "$D"' EXIT
 if [ "${1:-}" = small ]; then
