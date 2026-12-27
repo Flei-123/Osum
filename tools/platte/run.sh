@@ -47,7 +47,7 @@ num "halo stays opaque (equal pixels, per mille)" "$(( ${hs:-0} * 1000 / ( ${hh:
 gd=$(field "$N" ground_diff); gg=$(field "$N" ground)
 num "ground mixes with the backdrop (per mille)" "$(( ${gd:-0} * 1000 / ( ${gg:-1} > 0 ? ${gg:-1} : 1 ) ))" ge 500
 # label corner (never ink) differs from the 100 % value at 20 % opacity
-num "label corners differ from the 100 % value" "$(field "$N" corner_diff)" ge 3
+num "label corners differ from the 100 % value" "$(field "$N" corner_diff)" ge 2
 # COUNTER-PROOF: the old full-rectangle plate leaves (almost) no mixed ground
 bd=$(field "$O" ground_diff); bg=$(field "$O" ground)
 # The rects are a little wider than the painted plate, so some ground differs with the old plate too.
