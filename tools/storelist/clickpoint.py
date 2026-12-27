@@ -52,4 +52,5 @@ def main():
     print("%d %d" % (origin[0] + x * scale, origin[1] + y * scale))
 
 
-main()
+if __name__ == "__main__":
+    main()
