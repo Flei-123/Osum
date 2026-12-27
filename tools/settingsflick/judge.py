@@ -4,6 +4,8 @@ import re
 import sys
 
 t = open(sys.argv[1], "rb").read().decode("latin1")
+# A hover change repaints two list rows of the full page width (826x80); the gate looks for whole windows and pages.
+LARGE_PX = 70000
 phases = []
 cur = {"rects": 0, "org": {}}
 for line in t.splitlines():
@@ -16,7 +18,7 @@ for line in t.splitlines():
     r = re.search(r"wm: crect (\d+) (\d+) (\d+) (\d+) ", line)
     if r:
         x0, y0, x1, y1 = (int(r.group(i)) for i in range(1, 5))
-        if (x1 - x0) * (y1 - y0) > 16384:
+        if (x1 - x0) * (y1 - y0) > LARGE_PX:
             cur["rects"] += 1
             cur["org"][(x0, y0)] = cur["org"].get((x0, y0), 0) + 1
 bad = 0
