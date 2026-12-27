@@ -37,6 +37,8 @@ run_one a "stallspin=400" &
 run_one b "" &
 wait
 SA="$TMPD/a/o/serial.txt"; SB="$TMPD/b/o/serial.txt"
+# The prompt of the console shell has no line end, a kernel line may follow it on the same row.
+sed -i 's/^osum\$ //' "$SA" "$SB" 2>/dev/null
 if [ -n "${STALL_OUT:-}" ]; then
     mkdir -p "$STALL_OUT"; cp "$SA" "$STALL_OUT/serial-a.txt" 2>/dev/null; cp "$SB" "$STALL_OUT/serial-b.txt" 2>/dev/null
 fi

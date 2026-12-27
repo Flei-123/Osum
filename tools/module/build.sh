@@ -64,6 +64,9 @@ cp -a kernel/lib/modes "$TMP/k/lib/modes" || exit 1
 cp -a kernel/lib/kstate "$TMP/k/lib/kstate" || exit 1
 cp -f "$(find_kernel_file arch.fi)" "$(find_kernel_file machine.fi)" "$(find_kernel_file cpu.fi)" "$TMP/k/arch/" || exit 1
 cp -f "$(find_kernel_file gfx-off.fi)" "$TMP/k/gfx/gfx.fi" || exit 1
+# serial.fi answers a TLB shootdown while it waits for its lock.
+mkdir -p "$TMP/k/sync" "$TMP/k/mm"
+cp -f kernel/sync/tlbserve.fi "$TMP/k/sync/" && cp -f kernel/mm/tlbstat.fi "$TMP/k/mm/" || exit 1
 mkdir -p "$TMP/k/drv/hid" "$TMP/k/fs"
 for f in ptrcfg.fi tpcfg.fi inputclass.fi inevq.fi; do
     cp -f "$(find_kernel_file $f)" "$TMP/k/drv/hid/$f" || exit 1

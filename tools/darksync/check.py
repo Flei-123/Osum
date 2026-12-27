@@ -4,7 +4,8 @@ import os
 import re
 import sys
 
-TASKBAR = re.compile(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+# The app island: around the floating glass the bar window shows the desktop, which does not follow the scheme.
+TASKBAR = re.compile(r"taskbar: island 0 x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 SEGMENT = re.compile(r"settings: rect name=mode(\d) x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)")
 SCHEME = re.compile(r"settings: scheme mode=(\d+)")
 QS_OPEN = "qs: open x="
@@ -57,7 +58,7 @@ def judge(log, pictures):
     tb = TASKBAR.findall(log)
     band = settings_band(log)
     if not tb or band is None:
-        return ["no taskbar geometry or no Settings mode rects in the log"]
+        return ["no taskbar island or no Settings mode rects in the log"]
     tb_rect = tuple(int(v) for v in tb[-1])
     luma = {n: (median_luma(p, tb_rect), median_luma(p, band)) for n, p in pictures.items()}
     for name in PICTURES:
