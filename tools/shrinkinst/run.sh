@@ -89,6 +89,8 @@ serial_lines "$OUT/probe.txt" 14
 grep -aq '^dual: recover=0' "$OUT/probe.txt" && ok "no pending recovery on a clean disk" || bad "recover line missing or nonzero"
 grep -aq "^dual: shoffer 2 $NTFS_SECT" "$OUT/probe.txt" && ok "offers to shrink partition 2 ($NTFS_SECT sectors)" || bad "no shoffer for partition 2"
 grep -aq "^dual: shplan $EXPECT $FREE_SECT" "$OUT/probe.txt" && ok "plan equals the independent oracle: $EXPECT sectors, $FREE_SECT free" || bad "shplan differs from oracle $EXPECT"
+OFFER=$(tr -d '\000' < "$OUT/probe.txt" | awk '/^dual: shoffer 2 /{print $5; exit}')
+[ "${OFFER:-0}" -gt $((NTFS_SECT / 2)) ] && [ "$OFFER" -le $((NTFS_SECT * 3 / 4)) ] && ok "offer $OFFER leaves the other system a quarter of its partition" || bad "offer '$OFFER' leaves less than a quarter of $NTFS_SECT"
 [ "$(sha "$OUT/probe.img")" = "$BEFORE" ] && ok "dry run: disk byte-identical" || bad "dry run wrote to the disk"
 mv "$OUT/probe.img" "$OUT/skip.img"
 
