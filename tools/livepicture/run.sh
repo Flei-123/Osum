@@ -78,7 +78,7 @@ ip netns exec "$NS" timeout 200 qemu-system-x86_64 "${ACC[@]}" -smp 4 -kernel "$
 for i in $(seq 1 120); do grep -q '^[0-9.]* UPGRADE' "$W/peer.log" && break; sleep 0.5; done
 grep -q ' UPGRADE /osum-stream?token=t0 host=jarvis.test' "$W/peer.log" && ok "the device opened the WebSocket" || { bad "no WebSocket"; tail -12 "$W/serial.txt" "$W/peer.log"; }
 sleep $((SECONDS_LIVE - 2))
-echo "screendump $W/screen.ppm" | socat - "unix-connect:$W/mon" >/dev/null 2>&1
+echo "screendump $W/screen.ppm" | socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1
 for i in $(seq 1 20); do grep -q 'STREAM-END' "$W/peer.log" && break; sleep 0.5; done
 kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
 
