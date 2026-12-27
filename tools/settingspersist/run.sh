@@ -38,7 +38,7 @@ bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
 DREH="$OUT/drehbuch.txt"
 {
   echo "warte 12"
-  echo "klick 24,$((YRES-20))"; echo "warte 3"
+  echo "klickauf start"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "warteauf settings: nav route=settings://personalization page=0 || 90"
   python3 -I tools/settingsnav/steps.py 20

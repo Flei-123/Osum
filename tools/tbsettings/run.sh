@@ -19,7 +19,7 @@ for cfg in $CFGS; do
   SCRIPT="$D-script.txt"
   {
     echo "warte 14"
-    echo "klick 24,1060"; echo "warte 3"
+    echo "klickauf start"; echo "warte 3"
     echo "clickon start_Settings"; echo "warte 12"
     echo "klickauf srecttabu"; echo "warte 25"
     echo "foto page"

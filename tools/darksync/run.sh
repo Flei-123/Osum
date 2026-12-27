@@ -22,7 +22,7 @@ YRES=${RES#*x}
 cat > "$DREH" <<EOF
 warteauf taskbar: start x= || 420
 warte 8
-klick 24,$((YRES-20))
+klickauf start
 warte 3
 klickauf start_Settings
 warte 12

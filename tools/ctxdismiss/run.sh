@@ -61,13 +61,13 @@ foto c$n
 EOF
 done
 cat <<'EOF'
-rklick 700,790
+rklick 25,760
 warte 2
 foto t1
 klick 700,650
 warte 2
 foto t2
-rklick 700,790
+rklick 25,760
 warte 2
 foto t3
 klick 700,650

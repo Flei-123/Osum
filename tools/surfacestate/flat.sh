@@ -9,7 +9,7 @@ FLAT_PARK="1800,1000"   # pointer parking spot: page content, away from the side
 flat_script() { # <file>
     cat > "$1" <<EOF2
 warte 12
-klick 24,1060
+klickauf start
 warte 3
 klickauf start_Settings
 warte 12

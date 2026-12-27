@@ -15,7 +15,7 @@ for a in "$@"; do case "$a" in res=*) r=${a#res=}; YRES=${r#*x} ;; esac; done
 DREH="$OUT-drehbuch.txt"
 {
   echo "warte 12"
-  echo "klick 24,$((YRES-20))"; echo "warte 3"
+  echo "klickauf start"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "foto 00-start"
   for p in $PAGES; do

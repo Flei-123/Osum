@@ -34,7 +34,7 @@ for cfg in $CFGS; do
   DREH="$D-drehbuch.txt"
   {
     echo "warte 12"
-    echo "klick 24,$((YRES-20))"; echo "warte 3"
+    echo "klickauf start"; echo "warte 3"
     echo "klickauf start_Settings"; echo "warte 12"
     echo "foto 00-start"
     echo "fahre $((XRES/2)),$((YRES/2))"; echo "warte 1"

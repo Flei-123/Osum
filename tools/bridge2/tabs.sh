@@ -62,7 +62,7 @@ klick() {
     return 0
 }
 
-klick 20,786 2
+klick 45,749 2
 SETTINGS_POS=$(python3 -I tools/bridge2/menupos.py "$OUT/serial.txt" /apps/settings.osp/start) || SETTINGS_POS=""
 if [ -n "$SETTINGS_POS" ]; then
     ok "start menu reports the Settings tile at $SETTINGS_POS"

@@ -21,7 +21,7 @@ DREH="$OUT-drehbuch.txt"
 YRES=800
 {
   echo "warte 12"
-  echo "klick 24,$((YRES-20))"; echo "warte 3"
+  echo "klickauf start"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "foto 00-start"
   echo "klickauf srecttabr"; echo "warte 3"

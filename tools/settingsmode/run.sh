@@ -28,7 +28,7 @@ YRES=${RES#*x}
 {
   echo "warteauf taskbar: start x= || 420"
   echo "warte 8"
-  echo "klick 24,$((YRES-20))"; echo "warte 3"
+  echo "klickauf start"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "warteauf settings: nav route=settings://personalization page=0 || 150"
   echo "marke settings: controls page=3"

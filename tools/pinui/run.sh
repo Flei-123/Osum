@@ -23,7 +23,7 @@ YRES=800
 P1=482915; P2=735190; BAD=000999
 {
   echo "warte 12"
-  echo "klick 24,$((YRES-20))"; echo "warte 3"
+  echo "klickauf start"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   python3 -I tools/settingsnav/steps.py 27
   echo "foto 00-konten"
