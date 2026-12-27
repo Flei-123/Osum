@@ -18,7 +18,7 @@ cp -f "$VARS" "$OUT/vars.fd"
 cp -f "$IMG" "$OUT/platte.img"
 rm -f "$OUT/mon" "$OUT/ser.txt" "$OUT/kette.ppm" "$OUT/kette.png"
 
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1; }
 
 qemu-system-x86_64 -accel tcg -m 512 \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$CODE" \

@@ -63,8 +63,8 @@ run() {
             sleep 0.2
         done
         sleep "$IDLE_WAIT_S"
-        STATE=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
-        echo quit | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        STATE=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+        echo quit | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
     fi
     wait "$pid"; RC=$?
 }

@@ -65,7 +65,7 @@ real() {
     local qp=$!
     for _ in $(seq 1 40); do grep -aq 'hksim: done' "$D/$n.txt" 2>/dev/null && break; sleep 0.5; done
     sleep 1
-    echo "sendkey mail" | timeout 5 socat - "unix-connect:$D/$n.mon" > /dev/null 2>&1
+    echo "sendkey mail" | timeout 5 socat -t10 - "unix-connect:$D/$n.mon" > /dev/null 2>&1
     sleep 3
     kill $qp 2>/dev/null; wait $qp 2>/dev/null
 }

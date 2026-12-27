@@ -31,7 +31,7 @@ for s in dauer once; do
         "/t/s.sh=$D/s_$s.sh" > "$D/mkfs_$s.txt" 2>&1 || { tail "$D/mkfs_$s.txt"; exit 1; }
 done
 
-monitor() { printf '%s\n' "$2" | socat - "UNIX-CONNECT:$D/$1.mon" >/dev/null 2>&1; }
+monitor() { printf '%s\n' "$2" | socat -t10 - "UNIX-CONNECT:$D/$1.mon" >/dev/null 2>&1; }
 
 lease_seen() { tr -cd '\11\12\15\40-\176' < "$D/$1.txt" | grep -ac "dhcp: ack ip=$LEASE"; }
 

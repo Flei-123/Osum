@@ -237,7 +237,7 @@ if [ -n "$drehbuch" ]; then
         2>&1 | tee "$OUT/fahren.log"
 fi
 
-printf 'quit\n' | timeout 5 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1 || true
+printf 'quit\n' | timeout 5 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1 || true
 sleep 0.5
 kill "$PID" 2>/dev/null || true
 wait "$PID" 2>/dev/null

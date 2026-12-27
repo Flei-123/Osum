@@ -38,7 +38,7 @@ timeout $((SEKUNDEN + 40)) qemu-system-x86_64 "${KVM[@]}" -m 512 \
 QP=$!
 
 mon() {
-    printf '%s\n' "$1" | timeout 10 socat - "unix-connect:$W/mon" >/dev/null 2>&1
+    printf '%s\n' "$1" | timeout 10 socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1
 }
 
 wandeln() {

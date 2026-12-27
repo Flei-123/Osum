@@ -108,7 +108,7 @@ run_cfg() {
     else bad "[$tag] m8 did not come up"; fi
     case_step m9-error-again n y
     local i=0; while [ $i -lt 100 ]; do grep -qaF "==FERTIG==" "$W/ser.txt" 2>/dev/null && break; sleep 0.5; i=$((i+1)); done
-    printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
     wait "$QPID" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$W/ser.txt" > "$W/ser.klar"
     for q in "$W"/*.ppm; do [ -s "$q" ] && python3 -c "from PIL import Image; Image.open('$q').save('${q%.ppm}.png')" 2>/dev/null; done

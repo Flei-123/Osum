@@ -20,9 +20,9 @@ stalled_boot() {
     local runner=$!
     while [ ! -S "$out/mon.sock" ]; do sleep 0.2; done
     while ! grep -qa "mb:" "$out/ser.txt" 2>/dev/null; do sleep 0.1; done
-    printf 'block_set_io_throttle d0 %s 0 0 0 0 0\n' "$STALL_BPS" | socat - "UNIX-CONNECT:$out/mon.sock" > /dev/null
+    printf 'block_set_io_throttle d0 %s 0 0 0 0 0\n' "$STALL_BPS" | socat -t10 - "UNIX-CONNECT:$out/mon.sock" > /dev/null
     sleep "$STALL_S"
-    printf 'block_set_io_throttle d0 0 0 0 0 0 0\n' | socat - "UNIX-CONNECT:$out/mon.sock" > /dev/null
+    printf 'block_set_io_throttle d0 0 0 0 0 0 0\n' | socat -t10 - "UNIX-CONNECT:$out/mon.sock" > /dev/null
     wait "$runner"
     grep -qa "AHCISTALL start" "$out/ser.clean" 2>/dev/null
 }

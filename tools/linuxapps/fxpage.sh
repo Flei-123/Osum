@@ -9,13 +9,13 @@ SOCK="$OUT/mon.sock"
     i=0
     until grep -qa 'FXLOAD' "$OUT/ser.txt" 2>/dev/null; do
         sleep 5; i=$((i + 5)); [ "$i" -gt "${FX13_MAXWAIT:-1500}" ] && break
-        [ -S "$SOCK" ] && printf 'screendump %s/shots/pre-%04d.ppm\n' "$OUT" "$i" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
+        [ -S "$SOCK" ] && printf 'screendump %s/shots/pre-%04d.ppm\n' "$OUT" "$i" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
         [ $((i % 30)) -ne 0 ] && rm -f "$OUT/shots/pre-$(printf %04d $((i - 5))).ppm"
     done
     for n in 1 2 3 4 5 6; do
-        sleep 5; printf 'screendump %s/shots/post-%d.ppm\n' "$OUT" "$n" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
+        sleep 5; printf 'screendump %s/shots/post-%d.ppm\n' "$OUT" "$n" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
     done
-    sleep 3; printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
+    sleep 3; printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
 ) &
 DP=$!
 trap 'kill $DP 2>/dev/null' EXIT

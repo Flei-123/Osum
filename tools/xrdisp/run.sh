@@ -105,7 +105,7 @@ boot() {
         waitmark "==T5==" 60 && { sleep 1; shot t5; }
     fi
     waitmark "==FERTIG==" 90 || echo "        $name: no FERTIG in time"
-    printf 'quit\n' | socat - "UNIX-CONNECT:$sock" > /dev/null 2>&1
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$sock" > /dev/null 2>&1
     wait "$QPID" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$TMPD/$name.ser" > "$TMPD/$name.klar"
 }

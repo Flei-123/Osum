@@ -59,7 +59,7 @@ SPEC="$WD/run/spec.txt" DRIVE=${DRIVE:-ahci} GUI=1 GUI_EXTRA="lxapp tar rm mkdir
     bash tools/linuxapps/run.sh "$WD" "$OUT/boot.sh" "$OUT/run" > "$OUT/run.log" 2>&1 &
 RUNPID=$!
 SOCK="$OUT/run/mon.sock"
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 until grep -qaF "FA shot" "$OUT/run/ser.txt" 2>/dev/null || ! kill -0 "$RUNPID" 2>/dev/null; do sleep 2; done
 mon "screendump $OUT/window.ppm"
 wait "$RUNPID"

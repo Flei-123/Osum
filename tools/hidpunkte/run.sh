@@ -102,7 +102,7 @@ lauf() { # name topologie kommandozeile sek [vga]
     python3 tools/wm/monitor.py "$sock" "${BEFEHLE:-$TMPD/befehle}" > "$TMPD/$name.mon" 2>&1
     sleep 2
     if [ -n "${SHOT:-}" ] && command -v socat >/dev/null 2>&1; then
-        printf 'screendump %s\n' "$SHOT" | timeout 20 socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        printf 'screendump %s\n' "$SHOT" | timeout 20 socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         sleep 2
     fi
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null

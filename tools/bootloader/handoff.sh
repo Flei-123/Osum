@@ -30,7 +30,7 @@ if osb_wait_text "$D" hand "osboot" 90; then
     shots=0; lit=0; last_rc=2
     while [ "$shots" -lt "$MAX_SHOTS" ] && ! grep -aq "^smp: cpus" "$D/hand.txt"; do
         shots=$((shots+1))
-        printf "screendump %s\n" "$D/h$shots.ppm" | timeout 10 socat - "UNIX-CONNECT:$D/hand.mon" > /dev/null 2>&1; sleep 0.05
+        printf "screendump %s\n" "$D/h$shots.ppm" | timeout 10 socat -t10 - "UNIX-CONNECT:$D/hand.mon" > /dev/null 2>&1; sleep 0.05
         python3 -I tools/bootloader/shotcheck.py nobars "$D/h$shots.ppm" > "$D/h$shots.txt" 2>&1
         rc=$?
         [ "$rc" -eq 2 ] && continue

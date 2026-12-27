@@ -26,7 +26,7 @@ for i in $(seq 1 120); do
     sleep 1
 done
 sleep 3
-printf 'screendump %s/s.ppm\n' "$OUT" | socat - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1
+printf 'screendump %s/s.ppm\n' "$OUT" | socat -t10 - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1
 sleep 3
 kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null
 

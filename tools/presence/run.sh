@@ -224,7 +224,7 @@ done
 sleep 3
 if [ -S "$TMPD/mon" ] && command -v socat >/dev/null 2>&1; then
     printf 'screendump %s\n' "$ROOT/docs/shots/praesenz/leiste.ppm" \
-        | timeout 10 socat - "unix-connect:$TMPD/mon" >/dev/null 2>&1 || true
+        | timeout 10 socat -t10 - "unix-connect:$TMPD/mon" >/dev/null 2>&1 || true
 fi
 sleep 2
 kill -9 "$QP" 2>/dev/null; wait "$QP" 2>/dev/null

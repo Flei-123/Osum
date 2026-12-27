@@ -13,7 +13,7 @@ ok() { OK=$((OK+1)); echo "  OK    $1"; }
 bad() { BAD=$((BAD+1)); echo "  FAIL  $1"; }
 cp "$B/root.img" "$W/d.img"
 KVM=(-accel tcg); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-mon() { printf '%s\n' "$1" | timeout 5 socat - "unix-connect:$W/mon" >/dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 5 socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1; }
 timeout 200 qemu-system-x86_64 "${KVM[@]}" -m 512 -kernel "$B/osum.mb" \
     -append "gfx fbres=1024x768 wm wig desk wmshell wmdauer herz anmeldung nosched noproc nofs lang=de uiscale=1" \
     -serial "file:$W/ser" -display none -no-reboot -device VGA,edid=on,xres=1024,yres=768,vgamem_mb=32 \

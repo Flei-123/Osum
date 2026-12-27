@@ -75,7 +75,7 @@ resize_window() {
     mon "sendkey meta_l-up"; sleep ${FX7_RESIZEWAIT:-15}
     mon "screendump $OUT/resize.ppm"; sleep 3
 }
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 (
     i=0
     until grep -qa 'wayd: window c=' "$OUT/ser.txt" 2>/dev/null; do sleep 2; i=$((i + 2)); [ "$i" -gt 1500 ] && exit 0; done

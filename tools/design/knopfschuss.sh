@@ -31,7 +31,7 @@ while [ $i -lt 300 ]; do
 done
 sleep 12
 
-printf 'screendump %s/schirm.ppm\n' "$W" | socat - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1
+printf 'screendump %s/schirm.ppm\n' "$W" | socat -t10 - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1
 sleep 5
 kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null
 

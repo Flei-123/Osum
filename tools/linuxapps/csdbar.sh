@@ -9,7 +9,7 @@ WD=${1:?workdir from prep-firefox.sh}
 OUT=${2:?outdir}
 mkdir -p "$OUT"
 SOCK="$OUT/mon.sock"
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 shot() { mon "screendump $OUT/$1.ppm"; sleep 3; }
 (
     i=0

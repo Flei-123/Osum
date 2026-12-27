@@ -18,7 +18,7 @@ check() {
 }
 cp "$DIR/root.img" "$W/d.img"
 KVM=(-accel tcg); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-mon() { printf '%s\n' "$1" | timeout 5 socat - "unix-connect:$W/mon" >/dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 5 socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1; }
 keys() { local k; for k in "$@"; do mon "sendkey $k"; sleep 0.4; done; }
 timeout 330 qemu-system-x86_64 "${KVM[@]}" -m 512 -kernel "$K" \
     -append "gfx fbres=1024x768 wm wig desk wmshell wmdauer herz anmeldung nosched noproc nofs lang=de uiscale=1" \

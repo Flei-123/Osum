@@ -28,7 +28,7 @@ run() { # name extra-words
     local qp=$!
     for _ in $(seq 1 60); do grep -qa 'wm: ' "$W/$n.ser" 2>/dev/null && break; sleep 1; done
     sleep 8
-    for k in a b c d e; do printf 'sendkey %s\n' $k | timeout 5 socat - "unix-connect:$W/$n.mon" >/dev/null 2>&1; sleep 0.5; done
+    for k in a b c d e; do printf 'sendkey %s\n' $k | timeout 5 socat -t10 - "unix-connect:$W/$n.mon" >/dev/null 2>&1; sleep 0.5; done
     sleep 4
     kill $qp 2>/dev/null; wait $qp 2>/dev/null
     rm -f "$W/$n.img"

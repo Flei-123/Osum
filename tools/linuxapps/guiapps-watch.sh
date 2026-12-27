@@ -6,7 +6,7 @@ shift 2
 SOCK="$RUN/mon.sock"
 CAP=${GUIAPPS_MARKERCAP:-240}
 BOOT_CAP=${GUIAPPS_BOOTCAP:-3000}
-mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
 wait_for() {
     local cap=$1 i=0
     shift

@@ -29,10 +29,10 @@ QP=$!
 
 for i in $(seq 1 60); do [ -S "$OUT/mon" ] && break; sleep 1; done
 sleep "${WARTE:-3}"
-printf 'screendump %s/menue.ppm\n' "$OUT" | socat - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1
+printf 'screendump %s/menue.ppm\n' "$OUT" | socat -t10 - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1
 sleep 3
 sleep "${LANG_WARTE:-40}"
-printf 'screendump %s/danach.ppm\n' "$OUT" | socat - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1
+printf 'screendump %s/danach.ppm\n' "$OUT" | socat -t10 - "UNIX-CONNECT:$OUT/mon" >/dev/null 2>&1
 sleep 3
 kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null
 

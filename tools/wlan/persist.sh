@@ -33,7 +33,7 @@ cp "$B/${BRAND_FILE}-usb.img" "$W/stick.img"
 mcopy -i "$W/stick.img@@$OFF" ::osboot.cfg "$W/stick.cfg" || { echo "FAIL: mcopy osboot.cfg"; exit 1; }
 sed 's/^timeout .*/timeout 1/' "$W/stick.cfg" > "$W/l_norm.conf"
 mcopy -i "$W/stick.img@@$OFF" -o "$W/l_norm.conf" ::osboot.cfg
-mon() { printf '%s\n' "$1" | timeout 5 socat - "unix-connect:$W/mon" >/dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 5 socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1; }
 keys() { local k; for k in "$@"; do mon "sendkey $k"; sleep 0.4; done; }
 waitfor() { local i; for i in $(seq 1 "$2"); do grep -qa -- "$1" "$W/$3" 2>/dev/null && return 0; sleep 1; done; return 1; }
 start_vm() {

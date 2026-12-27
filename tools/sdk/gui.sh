@@ -87,7 +87,7 @@ while [ $i -lt 1000 ]; do
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.3; i=$((i + 1))
 done
-printf 'quit\n' | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
 tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" > "$TMPD/ser.klar"
 perl -0pi -e 's/wm: fen i=[^\n]*? tka=\d+\r?\n//g' "$TMPD/ser.klar"

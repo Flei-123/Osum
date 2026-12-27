@@ -32,7 +32,7 @@ boot_and_press() {
     cp "$T/ser.txt" "$T/last.txt"; grep -a "^hk:\|kbd: layout" "$T/last.txt" | tail -4
     mon quit; wait $QP 2>/dev/null; QP=
 }
-mon() { printf '%s\n' "$1" | timeout 3 socat - UNIX-CONNECT:"$T/mon" > /dev/null 2>&1; }
+mon() { printf '%s\n' "$1" | timeout 3 socat -t10 - UNIX-CONNECT:"$T/mon" > /dev/null 2>&1; }
 
 fails=0
 check() { if [ "$2" = ok ]; then echo "  OK    $1"; else echo "  FAIL  $1"; fails=$((fails+1)); fi; }

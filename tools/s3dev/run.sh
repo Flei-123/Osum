@@ -102,10 +102,10 @@ lauf() {
             sleep 0.2
         done
         sleep 1
-        st=$(echo 'info status' | socat - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
+        st=$(echo 'info status' | socat -t10 - "UNIX-CONNECT:$sock" 2>/dev/null | tr -d '\r' | grep -ao 'VM status: .*' | head -1)
         STATES="$STATES|$st"
         case $st in *suspended*) ;; *) break ;; esac
-        echo system_wakeup | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        echo system_wakeup | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         # the kernel waits for a key after the USB resume: type it as soon as the line is there
         for i in $(seq 1 300); do
             n=$(grep -ac 's3: dev usb' "$L" 2>/dev/null)
@@ -114,7 +114,7 @@ lauf() {
             sleep 0.1
         done
         sleep 0.4
-        echo 'sendkey a' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        echo 'sendkey a' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1
         for i in $(seq 1 300); do
             n=$(grep -ac 's3: smp cycle=' "$L" 2>/dev/null)
             [ "${n:-0}" -ge "$c" ] && break

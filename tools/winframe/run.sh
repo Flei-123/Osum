@@ -69,7 +69,7 @@ boot() {
     while [ "$i" -lt 600 ] && kill -0 "$QPID" 2>/dev/null && ! grep -qaF "==SHOWN==" "$D/$name.ser" 2>/dev/null; do
         sleep 0.5; i=$((i + 1))
     done
-    printf 'screendump %s\n' "$D/$name.ppm" | timeout 20 socat - "UNIX-CONNECT:$sock" > /dev/null 2>&1
+    printf 'screendump %s\n' "$D/$name.ppm" | timeout 20 socat -t10 - "UNIX-CONNECT:$sock" > /dev/null 2>&1
     sleep 3
     kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; QPID=""
     tr -cd '\11\12\15\40-\176' < "$D/$name.ser" | grep -ao 'wldeco [a-z-]* [a-z-]*=[0-9]*' > "$D/$name.txt"

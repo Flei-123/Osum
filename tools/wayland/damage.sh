@@ -77,7 +77,7 @@ clean() { tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | tr -d '\r'; }
 
 waitfor "wldamage: partial_committed=1" 400 && ok "the client finished all phases" || { bad "the client did not finish"; clean | tail -20 | sed 's/^/        /'; finish; }
 sleep 3
-printf 'screendump %s\n' "$TMPD/s.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+printf 'screendump %s\n' "$TMPD/s.ppm" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
 sleep 3
 ms=$(clean | grep -ao "wldamage: noise_ms=[0-9]*" | head -1 | sed 's/.*=//')
 note "100 full-damage noise commits: ${ms:-?} ms"

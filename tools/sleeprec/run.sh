@@ -83,7 +83,7 @@ start() { # <tag>
     PID=$!
 }
 stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
-reset_machine() { echo system_reset | socat - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; }
+reset_machine() { echo system_reset | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1; }
 
 SCRIPT='cat /proc/s3;crash -l;standby --rtc 4;echo after-rtc;sleep 60;exit'
 VERDICT='standby: previous sleep'

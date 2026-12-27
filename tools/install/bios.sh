@@ -103,7 +103,7 @@ boot() {
         grep -qa "$want\|EXCEPTION" "$ser" 2>/dev/null && break
         kill -0 $q 2>/dev/null || break; sleep 1; i=$((i+1)); done
     sleep "${6:-2}"
-    printf 'quit\n' | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1; kill $q 2>/dev/null; wait $q 2>/dev/null
+    printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1; kill $q 2>/dev/null; wait $q 2>/dev/null
     rm -f "$W/$n.img"
 }
 

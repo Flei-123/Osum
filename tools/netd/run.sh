@@ -109,7 +109,7 @@ NO_DHCP=1 build_image wlansaved "$D/s_wlan.sh" "$D/wlan.conf" "$D/saved.wlan"
 NO_DHCP=1 build_image wlanweak "$D/s_wlan.sh" "$D/wlan.conf" "$D/weak.wlan"
 build_image control "$D/s_none.sh"
 
-monitor() { printf '%s\n' "$2" | socat - "UNIX-CONNECT:$D/$1.mon" >/dev/null 2>&1; }
+monitor() { printf '%s\n' "$2" | socat -t10 - "UNIX-CONNECT:$D/$1.mon" >/dev/null 2>&1; }
 clean() { tr -cd '\11\12\15\40-\176' < "$D/$1.txt"; }
 has() { clean "$1" | grep -aq "==$2=="; }
 

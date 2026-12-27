@@ -15,7 +15,7 @@ drag_hook() {
         case "$c" in
             warte*) sleep 0.4 ;;
             "") ;;
-            *) printf '%s\n' "$c" | socat - "UNIX-CONNECT:$sock" >/dev/null 2>&1 ;;
+            *) printf '%s\n' "$c" | socat -t10 - "UNIX-CONNECT:$sock" >/dev/null 2>&1 ;;
         esac
     done < "$T/$tag.cmds"
     i=0

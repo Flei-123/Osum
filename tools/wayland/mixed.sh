@@ -100,7 +100,7 @@ waitfor "wlmixed: settled" 400 && ok "the client ran to the maximized window" \
     || { bad "the client did not get to the maximized window"; clean | tail -30 | sed 's/^/        /'; }
 clean | grep -a "wlmixed:" | sed 's/^/        /'
 sleep 2
-printf 'screendump %s\n' "$TMPD/shot.ppm" | timeout 20 socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
+printf 'screendump %s\n' "$TMPD/shot.ppm" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1
 sleep 3
 
 echo "== 3. scales =="

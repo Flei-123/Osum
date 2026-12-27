@@ -12,7 +12,7 @@ W=${3:-/tmp/suchklick}
 rm -rf "$W"; mkdir -p "$W"
 cp "$WURZEL" "$W/disk.img"
 
-mon(){ printf '%s\n' "$1" | socat - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
+mon(){ printf '%s\n' "$1" | socat -t10 - "UNIX-CONNECT:$W/mon" >/dev/null 2>&1; sleep "${2:-1}"; }
 schuss(){ mon "screendump $W/$1.ppm" 2; }
 
 APPEND="osum gfx disp fbres=3440x1440 wm wig desk wmshell wmdauer herz"
