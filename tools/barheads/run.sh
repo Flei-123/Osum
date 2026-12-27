@@ -98,11 +98,13 @@ echo "== two heads: one bar per head"
 run_case two 2 "fbres=1280x480 vgpuheads vgpuextend"
 G="$T/two.klar"
 grep -a "^taskbar: geom \|^taskbar: work \|^taskbar: head \|^wm: head " "$G" | sort -u | head -30 | sed 's/^/   /'
-has "$G" '^taskbar: geom edge=0 x=0 y=440 w=640 h=40' "bar 0 stands at the bottom of head 0 (0,440 640x40)"
-has "$G" '^taskbar: geom edge=0 x=640 y=440 w=640 h=40' "bar 1 stands at the bottom of head 1 (640,440 640x40)"
+# The floating bar: its window band ends at the lower edge of the head, the work area ends above the glass in it.
+BAR_Y=$(grep -aoE '^taskbar: geom edge=0 x=0 y=[0-9]+' "$G" | tail -1 | sed 's/.* y=//'); BAR_H=$((480 - ${BAR_Y:-480}))
+has "$G" "^taskbar: geom edge=0 x=0 y=$BAR_Y w=640 h=$BAR_H " "bar 0 stands at the bottom of head 0 (0,$BAR_Y 640x$BAR_H)"
+has "$G" "^taskbar: geom edge=0 x=640 y=$BAR_Y w=640 h=$BAR_H " "bar 1 stands at the bottom of head 1 (640,$BAR_Y 640x$BAR_H)"
 has "$G" '^taskbar: head my=1 spawn' "the first bar started a bar for head 1"
-has "$G" '^taskbar: work +x=0 y=0 w=640 h=440' "bar 0 sees the work area of head 0 (0,0 640x440)"
-has "$G" '^taskbar: work +x=640 y=0 w=640 h=440' "bar 1 sees the work area of head 1 (640,0 640x440)"
+has "$G" '^taskbar: work +x=0 y=0 w=640 h='"$BAR_Y" "bar 0 sees the work area of head 0 (0,0 640x$BAR_Y)"
+has "$G" '^taskbar: work +x=640 y=0 w=640 h='"$BAR_Y" "bar 1 sees the work area of head 1 (640,0 640x$BAR_Y)"
 ! grep -qaE '^taskbar: geom edge=0 x=0 y=440 w=1280' "$G" && ok "no bar spans both heads any more" || bad "a bar still spans 1280 px"
 
 echo "== control: one head, same bar program"

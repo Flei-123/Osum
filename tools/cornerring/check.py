@@ -12,7 +12,7 @@ import os
 import sys
 
 WIN = (60, 40, 762, 515)        # outer rect of the terminal window: x, y, w, h
-CARD = (892, 54, 360, 90)       # first notification card
+CARD = (873, 54, 360, 90)       # first notification card
 RADIUS = 8
 ACCENT = (214, 64, 69)
 RIM_TOL = 0.45                  # rim ink along an arc may differ this much (relative) from the straight edge

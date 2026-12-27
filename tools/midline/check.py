@@ -158,8 +158,11 @@ def main(out):
     gm = re.findall(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", t)
     if gm:
         bx0, by0, bw0, bh0 = (int(v) for v in gm[-1])
-        cy_t = by0 + (bh0 - 1) / 2.0
-        bgt = im.getpixel((bx0 + bw0 // 2, by0 + bh0 // 2))[:3]
+        # the bar window is higher than the glass it shows: the middle is that of the app island
+        island = re.findall(r"taskbar: island 0 x=(\d+) y=(\d+) w=(\d+) h=(\d+)", t)[-1]
+        ix0, iy0, iw0, ih0 = (int(v) for v in island)
+        cy_t = iy0 + (ih0 - 1) / 2.0
+        bgt = im.getpixel((ix0 + iw0 // 2, iy0 + 4))[:3]
         pins = re.findall(r"taskbar: pin (\w+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)", t)
         seen = set()
         for nm, px_, py_, pw_, ph_ in pins:

@@ -21,13 +21,13 @@ chk() { # chk <label> <plate|same> <rest> <hover> x0 y0 x1 y1 limit [pointer_x p
 for f in p0-rest p1-tile p1d-tile-down p2-allapps p2d-allapps-down p5-power p3-list-rest p4-list-hover; do
     [ -s "$D/$f.ppm" ] || bad "picture $f is missing"
 done
-chk "pinned tile under the pointer shows its plate" plate "$D/p0-rest.ppm" "$D/p1-tile.ppm" 665 715 755 790 8 710 745
-chk "pinned tile pressed is darker than hovered" plate "$D/p1-tile.ppm" "$D/p1d-tile-down.ppm" 665 715 755 790 6 710 745
-chk "neighbour tile stays plain" same "$D/p0-rest.ppm" "$D/p1-tile.ppm" 770 715 850 790 2
-chk "All apps button shows a hover plate" plate "$D/p0-rest.ppm" "$D/p2-allapps.ppm" 1090 680 1190 705 6 1172 688
-chk "All apps button pressed is darker than hovered" plate "$D/p2-allapps.ppm" "$D/p2d-allapps-down.ppm" 1090 680 1190 705 4 1172 688
-chk "power button shows a hover plate" plate "$D/p0-rest.ppm" "$D/p5-power.ppm" 1186 953 1228 993 6 1205 973
-chk "result row under the pointer shows its plate" plate "$D/p3-list-rest.ppm" "$D/p4-list-hover.ppm" 665 815 1250 865 6 910 830
-chk "first result row keeps the selection colour" same "$D/p3-list-rest.ppm" "$D/p4-list-hover.ppm" 665 712 1250 760 2
+chk "pinned tile under the pointer shows its plate" plate "$D/p0-rest.ppm" "$D/p1-tile.ppm" 665 669 755 744 8 710 699
+chk "pinned tile pressed is darker than hovered" plate "$D/p1-tile.ppm" "$D/p1d-tile-down.ppm" 665 669 755 744 6 710 699
+chk "neighbour tile stays plain" same "$D/p0-rest.ppm" "$D/p1-tile.ppm" 770 669 850 744 2
+chk "All apps button shows a hover plate" plate "$D/p0-rest.ppm" "$D/p2-allapps.ppm" 1155 632 1255 652 6 1172 642
+chk "All apps button pressed is darker than hovered" plate "$D/p2-allapps.ppm" "$D/p2d-allapps-down.ppm" 1155 632 1255 652 4 1172 642
+chk "power button shows a hover plate" plate "$D/p0-rest.ppm" "$D/p5-power.ppm" 1220 905 1256 941 6 1238 923
+chk "result row under the pointer shows its plate" plate "$D/p3-list-rest.ppm" "$D/p4-list-hover.ppm" 665 769 1250 819 6 910 784
+chk "first result row keeps the selection colour" same "$D/p3-list-rest.ppm" "$D/p4-list-hover.ppm" 665 666 1250 714 2
 echo "menuplate: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

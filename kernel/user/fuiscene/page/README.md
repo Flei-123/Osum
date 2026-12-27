@@ -16,7 +16,8 @@ painted widgets.
 
 Look and measures belong into the sheets, never into the program. Without transparency `--pane` is the solid colour.
 
-The task bar takes its glass from the same sheets (rules `.dock`, `.dock-gloss`; `kernel/user/taskbar/tblook.fi`). A sheet
+The task bar takes its glass from the same sheets (rules `.dock`, `.dock-gloss`; `kernel/user/taskbar/tblook.fi`):
+`pagesheet.load` reads them without making the bar window a page, which would put a header above its nodes. A sheet
 holds at most 32 variables (fui), so those rules carry their colours themselves.
 
 User: `kernel/user/explorer/page`. Gates: `tools/explorerdesign`, `tools/explorerglass`.

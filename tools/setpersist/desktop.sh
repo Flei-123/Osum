@@ -29,7 +29,7 @@ boot() { # <name> <tree> [with-db]
         accel=$ACC uitrace=yes res=1920x1080 extra="edid=$EDID" ) > "$TMPD/$1.log" 2>&1
     [ -s "$TMPD/$1/serial.txt" ] || { bad "$1: no serial output"; tail -3 "$TMPD/$1.log"; return 1; }
 }
-bar_height() { grep -a 'taskbar: geom ' "$TMPD/$1/serial.txt" | tail -1 | sed -n 's/.* h=\([0-9]*\) .*/\1/p'; }
+bar_height() { grep -a 'taskbar: geom ' "$TMPD/$1/serial.txt" | tail -1 | sed -n 's/.* thick=\([0-9]*\) .*/\1/p'; }
 
 echo "== 1. stored scale beats the EDID default =="
 boot with "$(pwd)" db && {

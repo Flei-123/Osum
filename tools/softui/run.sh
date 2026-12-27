@@ -98,7 +98,7 @@ if [ -s "$TMPD/B/serial.txt" ]; then
             "$((MA - OA))" "$(((RA - OA) / 4))"
     fi
     SB=$(val "$TMPD/B/serial.txt" 'shbuild=[0-9]+')
-    le "the mask was built once per run" "${SB:-99}" "1"
+    le "the mask was built once per radius" "${SB:-99}" "4"
     ge "and it was built at all" "${SB:-0}" "1"
 fi
 

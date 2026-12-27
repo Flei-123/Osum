@@ -4,14 +4,20 @@ profile kernel
 import corner
 import gfx.fb
 import lib.kstate
-import lib.kstate.ksgfx
+import libc.numeric
+import mm.mmframe
 import ui.wm.wmbase
 import ui.wm.wmgeom
 import ui.wm.wmlayout
 
-const SHMASK_SIDE: u64 = 40
-
 const SHADOW_MAX: u64 = 16
+
+// One mask set holds the corner of both strengths (bank 0 focused, 1 not) for one radius. A frame mixes radii: windows,
+// glass windows, the panes of the task bar. With a single set every one of them would rebuild it.
+const SETS: u64 = 4
+const SHMASK_SIDE: u64 = 62
+const EDGE_AT: u64 = 2 * SHMASK_SIDE * SHMASK_SIDE
+const SET_FRAMES: u64 = 2
 
 fn shadow_px(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_SHADOWPX)
@@ -101,13 +107,21 @@ fn paint_shadow(state: u64, i: u64, cx0: i64, cy0: i64, cx1: i64,
     let wy: i64 = wmbase.win_y(state, i)
     let ow: i64 = wmbase.outer_w(state, i) as i64
     let oh: i64 = wmbase.outer_h(state, i) as i64
-    if wmlayout.gs(state, wmlayout.S_SHOLD) != 0 {
-        shadow_rings(state, wx, wy, ow, oh, r, staerke, reach, colour,
-            cx0, cy0, cx1, cy1)
+    shadow_paint(state, wx, wy, ow, oh, r, staerke, reach, bank, colour, cx0, cy0, cx1, cy1)
+}
+
+// Through the finished mask; ring by ring only for the comparison switch and for corners too large for a mask.
+fn shadow_paint(state: u64, x: i64, y: i64, w: i64, h: i64, r: u64, staerke: u64, reach: u64, bank: u64, colour: u64,
+    cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
+    var set: u64 = SETS
+    if wmlayout.gs(state, wmlayout.S_SHOLD) == 0 {
+        set = mask_set(state, r)
+    }
+    if set == SETS {
+        shadow_rings(state, x, y, w, h, r, staerke, reach, colour, cx0, cy0, cx1, cy1)
         return
     }
-    shadow_mask(state, wx, wy, ow, oh, r, reach, bank, colour,
-        cx0, cy0, cx1, cy1)
+    shadow_mask(state, set, x, y, w, h, r, reach, bank, colour, cx0, cy0, cx1, cy1)
 }
 
 fn shadow_rings(state: u64, wx: i64, wy: i64, ow: i64, oh: i64, r: u64,
@@ -132,7 +146,7 @@ fn plate_shadow(state: u64, x: i64, y: i64, w: i64, h: i64, r: u64, cx0: i64, cy
     if staerke == 0 || reach == 0 {
         return
     }
-    shadow_rings(state, x, y, w, h, r, staerke, reach, wmbase.rgb24(state, wmgeom.form(state, wmlayout.FM_SHADOW_C)),
+    shadow_paint(state, x, y, w, h, r, staerke, reach, 0, wmbase.rgb24(state, wmgeom.form(state, wmlayout.FM_SHADOW_C)),
         cx0, cy0, cx1, cy1)
 }
 
@@ -170,22 +184,48 @@ fn shadow_ramp(staerke: u64, reach: u64, d16: u64) -> u64 {
     return staerke * 255 / 100 * (full - d16) / full
 }
 
-fn shadow_build(state: u64, r: u64) {
+fn mask_side(state: u64, r: u64) -> u64 {
+    return r + numeric.umax(wmgeom.form(state, wmlayout.FM_SHADOW_R), wmgeom.form(state, wmlayout.FM_SHADOW_R2))
+}
+
+fn mask_at(state: u64, set: u64) -> u64 {
+    return wmlayout.gs(state, wmlayout.S_SHBUF) +% set *% SET_FRAMES *% mmframe.FRAME_SIZE
+}
+
+// The set with the masks of radius `r`, built when it is missing. SETS = no mask possible.
+fn mask_set(state: u64, r: u64) -> u64 {
+    if mask_side(state, r) > SHMASK_SIDE {
+        return SETS
+    }
+    let key: u64 = shadow_key(state, r)
+    var set: u64 = 0
+    while set < SETS {
+        if wmlayout.gs(state, wmlayout.S_SHKEY + set * 8) == key {
+            return set
+        }
+        set = set + 1
+    }
+    if wmlayout.gs(state, wmlayout.S_SHBUF) == 0 {
+        wmlayout.ss(state, wmlayout.S_SHBUF, mmframe.frame_run(state, SETS * SET_FRAMES))
+        if wmlayout.gs(state, wmlayout.S_SHBUF) == 0 {
+            return SETS
+        }
+    }
+    set = wmlayout.gs(state, wmlayout.S_SHNEXT) % SETS
+    wmlayout.ss(state, wmlayout.S_SHNEXT, set + 1)
+    shadow_build(state, set, r)
+    wmlayout.ss(state, wmlayout.S_SHKEY + set * 8, key)
+    return set
+}
+
+fn shadow_build(state: u64, set: u64, r: u64) {
     let a1: u64 = shadow_staerke(state, wmlayout.FM_SHADOW)
     let r1: u64 = wmgeom.form(state, wmlayout.FM_SHADOW_R)
     let a2: u64 = shadow_staerke(state, wmlayout.FM_SHADOW2)
     let r2: u64 = wmgeom.form(state, wmlayout.FM_SHADOW_R2)
-    var rmax: u64 = r1
-    if r2 > rmax {
-        rmax = r2
-    }
-    var side: u64 = r + rmax
-    if side > SHMASK_SIDE {
-        side = SHMASK_SIDE
-    }
-    wmlayout.ss(state, wmlayout.S_SHS, side)
-    let base: u64 = state + ksgfx.WM_OFF + wmlayout.S_SHMASK
-    let ebase: u64 = state + ksgfx.WM_OFF + wmlayout.S_SHEDGE
+    let side: u64 = mask_side(state, r)
+    let base: u64 = mask_at(state, set)
+    let ebase: u64 = base + EDGE_AT
 
     var k: u64 = 0
     while k < SHADOW_MAX {
@@ -222,7 +262,6 @@ fn shadow_build(state: u64, r: u64) {
         }
         j = j + 1
     }
-    wmlayout.ss(state, wmlayout.S_SHKEY, shadow_key(state, r))
     wmlayout.ss(state, wmlayout.S_SHBUILD, wmlayout.gs(state, wmlayout.S_SHBUILD) + 1)
 }
 
@@ -277,19 +316,12 @@ fn edge_run(state: u64, x: i64, y: i64, n: i64, colour: u64, a: u64,
     wmbase.hline_a_clip(state, x, y, n, colour, a, cx0, cy0, cx1, cy1)
 }
 
-fn shadow_mask(state: u64, wx: i64, wy: i64, ow: i64, oh: i64, r: u64,
+fn shadow_mask(state: u64, set: u64, wx: i64, wy: i64, ow: i64, oh: i64, r: u64,
     reach: u64, bank: u64, colour: u64,
     cx0: i64, cy0: i64, cx1: i64, cy1: i64) {
-    if wmlayout.gs(state, wmlayout.S_SHKEY) != shadow_key(state, r) {
-        shadow_build(state, r)
-    }
-    let side: u64 = wmlayout.gs(state, wmlayout.S_SHS)
-    if side == 0 || reach == 0 {
-        return
-    }
-    let base: u64 = state + ksgfx.WM_OFF + wmlayout.S_SHMASK
-        + bank * SHMASK_SIDE * SHMASK_SIDE
-    let ebase: u64 = state + ksgfx.WM_OFF + wmlayout.S_SHEDGE + bank * SHADOW_MAX
+    let side: u64 = mask_side(state, r)
+    let base: u64 = mask_at(state, set) + bank * SHMASK_SIDE * SHMASK_SIDE
+    let ebase: u64 = mask_at(state, set) + EDGE_AT + bank * SHADOW_MAX
 
     let sy: i64 = wy + 1
     let si: i64 = side as i64

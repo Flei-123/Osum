@@ -5,7 +5,7 @@
 usage: tray.py <shot.ppm> <serial.txt> [tolerance_px]
 Reads `taskbar: geom` (bar rectangle) and the `taskbar: field <name> x= y= w= h=` lines, takes the pixels of each
 field rectangle that differ from the field's median colour as ink (coloured pixels such as the notification badge are skipped), and prints `name centre_offset` (ink mid minus bar
-mid, in px). Exit 1 when one element is further off than the tolerance (default 1 px).
+mid, in px). The bar mid is that of the status island: the bar window is higher than the glass it shows. Exit 1 when one element is further off than the tolerance (default 1 px).
 """
 import re
 import sys
@@ -47,7 +47,8 @@ def main():
     geom = re.search(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text)
     width, pix = load(shot)
     bar_x, bar_y = int(geom.group(1)), int(geom.group(2))
-    bar_mid = bar_y + int(geom.group(4)) / 2.0
+    island = re.findall(r"taskbar: island 1 x=\d+ y=(\d+) w=\d+ h=(\d+)", text)[-1]
+    bar_mid = int(island[0]) + int(island[1]) / 2.0
     worst = 0.0
     seen = {}
     for m in re.finditer(r"taskbar: field (\w+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text):

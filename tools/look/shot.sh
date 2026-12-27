@@ -229,14 +229,8 @@ root:x:0:0:root:/:/bin/sh
 tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 
-# 8192 blocks (4 MiB) held these programs with 4 per cent to spare
-# after round LOOK. That is not spare room, that is a countdown.
-#
-#     $ bash tools/look/shot.sh /tmp/shottest
-#     FAILED: mkfs
-#     mkfs: the disk is full
-#
-ARGS=(build "$OUT/disk.img" 32768 --v3 --inodes=512 /lib/
+# Twice what the programs take: with a tight size this fails with "the disk is full" whenever they grow.
+ARGS=(build "$OUT/disk.img" 65536 --v3 --inodes=512 /lib/
       "/lib/mono.ttf=$MONO" "/lib/sans.ttf=$SANS")
 [ "$icons" = yes ] && ARGS+=("/lib/icons.ttf=$ICONF")
 ARGS+=(/bin/)
