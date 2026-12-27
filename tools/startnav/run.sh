@@ -45,10 +45,9 @@ cp "$MUT/launcher.elf" "$MUT_BUILD/launcher.elf"
 
 run_case() {
     local name=$1 scale=$2 builddir=$3 res=${4:-1280x800}
-    local yres=${res#*x}
     local dir="$OUT/$name" dreh="$OUT/$name.txt"
     mkdir -p "$dir"
-    sed "s/^klick 45,749\$/klick 24,$((yres-20))/" tools/startnav/nav.txt > "$dreh"
+    cp tools/startnav/nav.txt "$dreh"
     DESIGNBUILD="$builddir" bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes uiscale="$scale" res="$res" halt=$HALT_SECONDS drehbuch="$dreh" > "$OUT/$name.audit.log" 2>&1
 }
 run_case real1 1 "$DESIGNBUILD" &

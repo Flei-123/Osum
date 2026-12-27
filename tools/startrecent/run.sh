@@ -47,10 +47,9 @@ printf 'recent=%s\n' "$RECENT_SEED" > "$OUT/startrecent.conf"
 
 run_case() {
     local name=$1 scale=$2 builddir=$3 script=$4 res=${5:-1280x800}
-    local yres=${res#*x}
     local dir="$OUT/$name" dreh="$OUT/$name.txt"
     mkdir -p "$dir"
-    sed "s/^klick 45,749\$/klick 24,$((yres-20))/" "tools/startrecent/$script" > "$dreh"
+    cp "tools/startrecent/$script" "$dreh"
     DESIGNBUILD="$builddir" AUDIT_MKFS_EXTRA="/etc/startrecent.conf=$OUT/startrecent.conf@0644" \
         bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes uiscale="$scale" res="$res" halt=$HALT_SECONDS drehbuch="$dreh" > "$OUT/$name.audit.log" 2>&1
 }

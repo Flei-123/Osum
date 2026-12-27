@@ -6,14 +6,12 @@ OUT=${1:?usage: resize.sh <outdir> <WxH> <uiscale> [extra kernel words]}
 RES=${2:-1280x800}
 SCALE=${3:-1}
 EXTRA=${4:-}
-XRES=${RES%x*}
-YRES=${RES#*x}
 STEPS=${STEPS:-"r,-300,0 r,-300,0 u,0,-200 l,200,0 o,0,150 ru,-100,-100 ru,700,500 lu,-300,200 lo,-200,-100 r,500,0 u,0,300 ro,-400,200 lo,300,300 ru,900,200 l,600,0 o,0,500 ru,-900,-800"}
 mkdir -p "$OUT"
 DREH="$OUT-drehbuch.txt"
 {
   echo "warte 12"
-  echo "klick $((24 * SCALE)),$((YRES - 20 * SCALE))"
+  echo "klickauf start"
   echo "warte 3"
   echo "klickauf start_Settings"
   echo "warte 12"

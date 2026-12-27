@@ -37,7 +37,7 @@ run_case() {
     mkdir -p "$dir"
     {
         echo "warte 12"
-        echo "klick 24,$((${RES#*x}-20))"; echo "warte 3"
+        echo "klickauf start"; echo "warte 3"
         echo "klickauf start_Settings"; echo "warte 12"
         echo "warteauf settings: nav route=settings://personalization page=0 || 90"
         echo "taste ctrl-f"; echo "tippe wireless"; echo "warte 3"; echo "taste ret"

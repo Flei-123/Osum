@@ -30,7 +30,7 @@ drehbuch_driver() {
     local yres=$1
     cat <<DRE
 warte 12
-klick 24,$((yres-20))
+klickauf start
 warte 3
 klickauf start_Settings
 warte 12
@@ -63,7 +63,7 @@ drehbuch_boot() {
     local yres=$1
     cat <<DRE
 warte 12
-klick 24,$((yres-20))
+klickauf start
 warte 3
 klickauf start_Settings
 warte 12

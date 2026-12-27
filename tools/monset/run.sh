@@ -25,10 +25,9 @@ foto 01
 DEOF
 cp "$TMPD/a.txt" "$TMPD/b.txt"
 write_click_script() {
-    local yres=$1
-    cat > "$2" <<DEOF
+    cat > "$1" <<DEOF
 warte 12
-klick 24,$((yres - 20))
+klickauf start
 warte 3
 klickauf start_Settings
 warte 12
@@ -49,8 +48,7 @@ warte 5
 foto c-on2
 DEOF
 }
-write_click_script 800 "$TMPD/c.txt"
-write_click_script 1080 "$TMPD/c2.txt"
+write_click_script "$TMPD/c.txt"
 cp "$TMPD/c.txt" "$TMPD/m.txt"
 
 SHARED_BUILD="$TMPD/build"
@@ -82,7 +80,7 @@ else
     bad "mutant settings does not build: $(head -5 "$MUT/cc.log")"
 fi
 run_one c "$TMPD/c.txt" "" &
-run_one c2 "$TMPD/c2.txt" "" 1920x1080 2 &
+run_one c2 "$TMPD/c.txt" "" 1920x1080 2 &
 run_one m "$TMPD/m.txt" "" 1280x800 1 "$MUT_BUILD" &
 wait
 SA="$TMPD/a/o/serial.txt"; SB="$TMPD/b/o/serial.txt"; SC="$TMPD/c/o/serial.txt"; SC2="$TMPD/c2/o/serial.txt"; SM="$TMPD/m/o/serial.txt"

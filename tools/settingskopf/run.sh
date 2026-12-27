@@ -49,12 +49,11 @@ fi
 
 run_case() {
     local name=$1 kopf=$2 scale=$3 builddir=${4:-$DESIGNBUILD} res=${5:-1280x800}
-    local yres=${res#*x}
     local dir="$OUT/$name" dreh="$OUT/$name.txt" extra="/konto/ /konto/KOPF=$kopf"
     mkdir -p "$dir"
     {
         echo "warte 12"
-        echo "klick 24,$((yres-20))"; echo "warte 3"
+        echo "klickauf start"; echo "warte 3"
         echo "klickauf start_Settings"; echo "warte 12"
         echo "warteauf settings: nav route=settings://personalization page=0 || 90"
         echo "taste ctrl-f"; echo "tippe sync"; echo "warte 3"

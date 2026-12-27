@@ -22,7 +22,7 @@ for c in $CASES; do
   DREH="$D-drehbuch.txt"
   {
     echo "warte 12"
-    echo "klick 24,$(( ${RES#*x} - 20 ))"; echo "warte 4"
+    echo "klickauf start"; echo "warte 4"
     echo "klickauf start_Settings"; echo "warte 12"
     echo "foto 00-settings"
     echo "klickauf srecttabd"; echo "warte 3"

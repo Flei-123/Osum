@@ -13,11 +13,10 @@ for sc in $SCALES; do
   DREH=$(mktemp)
   RES=1280x800
   if [ "$sc" = 2 ]; then RES=2560x1600; fi
-  CLICKY=$(( ${RES#*x} - 20 ))
   cat > "$DREH" <<SCRIPT
 warte 12
 foto 00-desktop
-klick 24,$CLICKY
+klickauf start
 warte 4
 foto 01-start
 klickauf start_Settings

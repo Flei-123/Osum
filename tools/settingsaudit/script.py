@@ -34,7 +34,7 @@ def parent_uri(uri):
 def drehbuch(pages, yres, only=None):
     by_uri = {uri: page for page, uri in pages.items()}
     routes = steps.load_routes(os.path.join(steps.SETTINGS_DIR, "settings.routes"))
-    lines = ["warte 12", "klick 24,%d" % (yres - 20), "warte 3", "klickauf start_Settings", "warte 12", "foto 00-start"]
+    lines = ["warte 12", "klickauf start", "warte 3", "klickauf start_Settings", "warte 12", "foto 00-start"]
     for page in sorted(pages):
         if only is not None and page not in only:
             continue
