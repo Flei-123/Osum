@@ -45,14 +45,32 @@ shoot_term() {
     fi
 }
 
-section "1. clean run: every composed frame equals the reference render"
-shoot clean tools/pixelguard/clean.txt "pixelguard=all"
-if [ -s "$TMPD/clean/o/serial.txt" ]; then
-    python3 -I tools/pixelguard/judge.py clean "$TMPD/clean/o/serial.txt" "$MIN_CHECKS" "$MAX_US"
-    tally $? "clean"
-else
-    tally 1 "clean (no serial: $(tail -n 2 "$TMPD/clean/o.log" | tr '\n' ' '))"
+run_clean() {
+    local name=$1
+    shoot "$name" "tools/pixelguard/$name.txt" "pixelguard=all"
+    if [ -s "$TMPD/$name/o/serial.txt" ]; then
+        python3 -I tools/pixelguard/judge.py clean "$TMPD/$name/o/serial.txt" "$MIN_CHECKS" "$MAX_US"
+        tally $? "$name"
+    else
+        tally 1 "$name (no serial: $(tail -n 2 "$TMPD/$name/o.log" | tr '\n' ' '))"
+    fi
+}
+
+finish() {
+    echo
+    echo "PIXELGUARD: $pass green, $fail red"
+    [ "$fail" -eq 0 ]
+}
+
+section "1. more glass on the screen than the blur cache has slots: every composed frame still equals the reference render"
+run_clean manyglass
+if [ "${PIXELGUARD_ONLY:-}" = manyglass ]; then
+    finish
+    exit
 fi
+
+section "1b. clean run: every composed frame equals the reference render"
+run_clean clean
 
 for n in $PROBES; do
     section "2.$n counter-probe pgbug=$n must be detected"
@@ -156,6 +174,4 @@ checks=$(echo "$txt" | grep -i "pixelguard\. *checks " | head -1 | grep -o '[0-9
 [ -n "${checks:-}" ] && [ "$checks" -gt 0 ] && printf '  OK    frames.pixelguard.checks=%s\n' "$checks" || { printf '  FAIL  frames.pixelguard.checks=%s\n' "${checks:-}"; rc=1; }
 tally $rc "procfs"
 
-echo
-echo "PIXELGUARD: $pass green, $fail red"
-[ "$fail" -eq 0 ]
+finish

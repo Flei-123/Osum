@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/ui/wm/wmblurplan.fi -- settles, before a rectangle is painted, which backdrops come from the cache and which are computed.
+//
+// A backdrop may only be computed from a fully repainted picture. The painter therefore needs an answer that holds for the whole
+// rectangle: every region it touches is either cached or lies completely inside. Three things could break that half way through:
+// a window taking the cache slot of one that is still to be painted, a program touching a cached slot (both why slots are pinned
+// or claimed), and a larger window making the cache allocate anew (why `make_room` comes first). Such a window got its own old
+// picture blurred, without its content on top.
+profile kernel
+
+import fui.frost
+import gfx.fb
+import libc.numeric
+import ui.pixelguard
+import ui.wm.wmbase
+import ui.wm.wmblur
+import ui.wm.wmblurcache
+import ui.wm.wmfrost
+import ui.wm.wmgeom
+import ui.wm.wmlayout
+import ui.wm.wmpanes
+
+export { settle }
+
+const X0: u64 = 0
+const Y0: u64 = 8
+const X1: u64 = 16
+const Y1: u64 = 24
+
+// The visible part of a region, empty when x1 <= x0 or y1 <= y0.
+struct Seen {
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+}
+
+// Widens `box` (x0, y0, x1, y1 as u64) to every region that has to be computed, then pins the cached ones it touches and
+// claims a slot for the others. The guard's reference picture covers the whole screen and has no use for the cache.
+fn settle(state: u64, box: u64) {
+    if pixelguard.rendering() {
+        return
+    }
+    wmblurcache.begin(state)
+    if wmlayout.gs(state, wmlayout.S_NOGROW) != 0 || wmgeom.form(state, wmlayout.FM_BLUR) == 0 {
+        return
+    }
+    make_room(state)
+    while grow(state, box) {
+    }
+    each_touched(state, box, true)
+    each_touched(state, box, false)
+}
+
+fn seen(state: u64, i: u64, k: u64) -> Seen {
+    let x: i64 = wmpanes.region_x(state, i, k)
+    let y: i64 = wmpanes.region_y(state, i, k)
+    return Seen {
+        x0: numeric.imax(x, 0),
+        y0: numeric.imax(y, fb.band_lo(state) as i64),
+        x1: numeric.imin(x + wmpanes.region_w(state, i, k, wmbase.outer_w(state, i)) as i64, wmlayout.gs(state, wmlayout.S_SW) as i64),
+        y1: numeric.imin(y + wmpanes.region_h(state, i, k, wmbase.outer_h(state, i)) as i64, wmlayout.gs(state, wmlayout.S_SH) as i64),
+    }
+}
+
+fn make_room(state: u64) {
+    var most: u64 = 0
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if wmblur.blur_will(state, i) {
+            var k: u64 = 0
+            while k < wmpanes.PANE_MAX {
+                if wmpanes.region_on(state, i, k) {
+                    most = numeric.umax(most, bytes_of(state, i, k))
+                }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+    if most != 0 {
+        // without memory the windows are painted without a blur, which is what each of them checks for itself
+        let _enough: bool = wmblurcache.buffers(state, most)
+    }
+}
+
+fn bytes_of(state: u64, i: u64, k: u64) -> u64 {
+    let a: Seen = seen(state, i, k)
+    if a.x1 <= a.x0 || a.y1 <= a.y0 {
+        return 0
+    }
+    let w: u64 = (a.x1 - a.x0) as u64
+    let h: u64 = (a.y1 - a.y0) as u64
+    if wmfrost.frosted(state, i) {
+        return frost.cells_bytes(w, h) +% frost.line_bytes(w)
+    }
+    if w > wmblurcache.ROW_MAX {
+        return 0
+    }
+    return w *% h *% 4
+}
+
+fn grow(state: u64, box: u64) -> bool {
+    var grew: bool = false
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if wmblur.blur_will(state, i) {
+            var k: u64 = 0
+            while k < wmpanes.PANE_MAX {
+                if wmpanes.region_on(state, i, k) {
+                    let a: Seen = seen(state, i, k)
+                    if !wmblurcache.fresh(state, slot_of(state, i, &a)) && include(&a, box) {
+                        grew = true
+                    }
+                }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+    return grew
+}
+
+fn touches(a: &Seen, box: u64) -> bool {
+    return a.x1 > a.x0 && a.y1 > a.y0 && a.x1 > edge(box, X0) && a.x0 < edge(box, X1) && a.y1 > edge(box, Y0) && a.y0 < edge(box, Y1)
+}
+
+// True when the box had to grow for the region.
+fn include(a: &Seen, box: u64) -> bool {
+    if !touches(a, box) {
+        return false
+    }
+    if a.x0 >= edge(box, X0) && a.y0 >= edge(box, Y0) && a.x1 <= edge(box, X1) && a.y1 <= edge(box, Y1) {
+        return false
+    }
+    set_edge(box, X0, numeric.imin(a.x0, edge(box, X0)))
+    set_edge(box, Y0, numeric.imin(a.y0, edge(box, Y0)))
+    set_edge(box, X1, numeric.imax(a.x1, edge(box, X1)))
+    set_edge(box, Y1, numeric.imax(a.y1, edge(box, Y1)))
+    return true
+}
+
+// One pass over the regions in the box: pins the cached ones, or claims a slot for the others. Pins come first, a claim may
+// not take their slots.
+fn each_touched(state: u64, box: u64, cached: bool) {
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if wmblur.blur_will(state, i) {
+            var k: u64 = 0
+            while k < wmpanes.PANE_MAX {
+                if wmpanes.region_on(state, i, k) {
+                    let a: Seen = seen(state, i, k)
+                    if touches(&a, box) {
+                        reserve(state, i, &a, cached)
+                    }
+                }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn reserve(state: u64, i: u64, a: &Seen, cached: bool) {
+    let n: u64 = slot_of(state, i, a)
+    if wmblurcache.fresh(state, n) {
+        if cached {
+            wmblurcache.pin(n)
+        }
+    } else if !cached {
+        wmblurcache.claim(state, i, a.x0 as u64, a.y0 as u64, (a.x1 - a.x0) as u64, (a.y1 - a.y0) as u64)
+    }
+}
+
+fn slot_of(state: u64, i: u64, a: &Seen) -> u64 {
+    return wmblurcache.slot(state, i, a.x0 as u64, a.y0 as u64, (a.x1 - a.x0) as u64, (a.y1 - a.y0) as u64)
+}
+
+#[inline]
+fn edge(box: u64, which: u64) -> i64 {
+    return __mmio_read64((box + which) as *mut u64) as i64
+}
+
+#[inline]
+fn set_edge(box: u64, which: u64, value: i64) {
+    __mmio_write64((box + which) as *mut u64, value as u64)
+}
