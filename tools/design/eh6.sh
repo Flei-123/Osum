@@ -220,7 +220,8 @@ elif [ -n "${EH_APPREG_DIR:-}" ]; then
 else
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/args.sh "$OUT/appreg") || exit 1
 fi
-ARGS+=(/users/ /users/tester/ /users/tester/config/
+# The home belongs to its person, as on the product image; a root-owned one takes no new file.
+ARGS+=(/users/ /users/tester/@0755:1000:1000 /users/tester/config/@0755:1000:1000
        "/users/tester/config/locale=$OUT/userlocale@0644")
 [ -n "${EH_HOME_EXTRA:-}" ] && ARGS+=(${EH_HOME_EXTRA})
 mkdir -p "$OUT/heim"

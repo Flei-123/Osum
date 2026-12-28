@@ -88,8 +88,18 @@ static void sticky_keeps_foreign_entries(void)
     ALLOWED("sticky_own_unlink", unlink(DIR_STICKY "/mine2"));
 }
 
+/* The boot opens /tmp to everyone with the sticky bit, whatever mode the image gave it. */
+static void scratch_is_shared(void)
+{
+    struct stat st = { 0 };
+    int r = stat("/tmp", &st);
+    CHECK("tmp_is_sticky_1777", r == 0 && (st.st_mode & 07777) == 01777, "ret %d mode %o", r, st.st_mode & 07777);
+}
+
 static void as_user(void)
 {
+    ALLOWED("tmp_create", open("/tmp/dirperm_user", O_CREAT | O_WRONLY, 0644));
+    ALLOWED("tmp_unlink", unlink("/tmp/dirperm_user"));
     int fd = open(RO_FILE, O_CREAT | O_EXCL | O_RDWR, 0444);
     CHECK("create_readonly_rdwr", fd >= 0, "errno %d", errno);
     CHECK("write_through_creator_fd", fd >= 0 && write(fd, "data", 4) == 4, "errno %d", errno);
@@ -106,6 +116,7 @@ static void as_user(void)
 
 int main(void)
 {
+    scratch_is_shared();
     unlink(RO_FILE);
     mkdir("/tmp", 0777);
     mkdir(DIR_OWN, 0755);
