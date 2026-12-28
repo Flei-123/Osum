@@ -163,7 +163,8 @@ and nothing would be measured. The same kernel then boots on the same bytes and
 checks them with `fsrv` (ring 3) and `fsck`, and the host reads the image.
 
 * `crash.sh` + `check.py`: files stay consistent. A file overwritten in place
-  may be torn between sectors, never inside one.
+  may be torn between sectors, never inside one, and may be newer than the last
+  committed metadata, never older.
 * `ordered.sh` + `ordered_check.py` with `kernel/user/fsrord.fi`: one file per
   promise (overwrite, fsync, temp + rename, freed and reused blocks, fresh
   blocks). Every sector must hold whole data of its own file. Even runs boot

@@ -332,6 +332,10 @@ def journal(image):
                 seq=seq, n=n)
 
 
+# Generations a later sector may be ahead of sector 0 (written back on its own).
+AHEAD = 32
+
+
 def muster(g, k):
     return (((g * 2654435761) & M64) + ((k * 40503) & M64)) % 251
 
@@ -365,9 +369,11 @@ def inhalt(image):
                 r = image.read_2(ri, 0, 4096)
                 g = int.from_bytes(r[0:8], "little")
                 for at in range(0, 4096, BS):
-                    # in place: torn between sectors, never inside one
+                    # In place: torn between sectors, never inside one. The data may
+                    # be far ahead of the committed counter c (data=ordered, group
+                    # commit), but never older than it.
                     lo = 8 if at == 0 else at
-                    gens = (g,) if at == 0 else (c, c + 1)
+                    gens = (g,) if at == 0 else range(c, max(g, c) + AHEAD)
                     if not any(all(r[i] == muster(x, i) for i in range(lo, at + BS))
                                for x in gens):
                         befunde.append("%s: sector %d is no whole generation"
