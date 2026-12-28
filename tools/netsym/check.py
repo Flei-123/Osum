@@ -9,8 +9,9 @@ from PIL import Image
 FAN_PARTS = 3          # wedge + two arcs hold the signal levels (fui.ds_symbol)
 MIN_FAN_WIDTH_PCT = 70
 INK_DISTANCE = 90
-# Unlit parts are drawn at a third of the ink (distance ~200 on the light tray); the gaps between parts stay below this.
-FAN_INK_DISTANCE = 120
+# Unlit parts are a faded ink: on the glass bar over a dark desktop they differ from it by only ~35 (the bar keys
+# partial pixels against the unblended tint), the gaps between parts by 0.
+FAN_INK_DISTANCE = 30
 # Columns either side of the dot column searched for a part's solid ink, past its anti-aliased apex.
 ARC_INK_REACH = 2
 # Lit parts differ by anti-aliasing only; unlit ones are far lighter.
