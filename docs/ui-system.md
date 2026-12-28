@@ -159,6 +159,8 @@ Status (9.12., r1335 step 3): hover / pressed come from the scene node state. Th
 
 Floating bar (r2179): the bar window is a transparent band (dock gap + island + head room). `taskbar/tbisland` publishes the app island and the status island as window panes (`kernel/ui/wm/wmpanes.fi`); the window server paints the glass of each pane and lets clicks between them fall through. Sizes come from the theme tokens `M_DOCK_RADIUS`, `M_DOCK_GAP`, `M_DOCK_PAD`.
 
+Docked under a maximised window the islands melt into one strip. Every button is then a cell over the whole thickness, flush with the ends of the edge (the screen corner hits start or the clock); start and app symbols share one size, 32 pt in a 48 pt bar (`taskbar/tbcell`).
+
 Target architecture: `wmd` (ring 3, fUi scene for chrome and effects) is the compositor; the kernel keeps framebuffer / flip,
 input capture, the window policy table, lock seal and trusted dialog; `wm.fi` shrinks to the policy table plus fallback.
 Order of work: see the numbered roadmap items "UI layers" (r1304 follow-ups).

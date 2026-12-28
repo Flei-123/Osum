@@ -7,6 +7,8 @@
 # dock  (no key in taskbar.conf: the default): the islands melt into one slim bar, the window ends on it, the bar
 #       takes clicks, and restoring, minimising or closing the window brings the islands back.
 # hide  the window gets the whole screen; the pointer at the edge shows the islands above it without resizing it.
+# cells docked, left aligned, at 100 / 150 / 200 % and on a side edge: equal symbols, buttons from the first to the
+#       last pixel of the edge, a click in the very corner hits start and the clock.
 # float read from the conf at boot: the window ends above the band.
 # live  Settings: the choice switches the maximised window's bar at once, and auto-hide greys it.
 # COUNTER-PROOF: a taskbar that keeps the floating reserve under maximised windows must fail the dock claims.
@@ -18,8 +20,9 @@ trap 'rm -rf "$TMPD"' EXIT
 . tools/taskislands/lib.sh
 PROGS="desktop taskbar settings launcher explorer term sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 stripes "$TMPD/stripes.png" 1280 800
+stripes "$TMPD/stripes-hd.png" 1920 1080
 
-# 1197,775 is the clock of the docked bar and 1197,745 that of the floating status island (see run.sh).
+# 1279,799 is the outermost pixel of the docked bar (the clock ends flush there), 1197,745 the floating clock.
 cat > "$TMPD/dock.txt" <<'DREH'
 warteauf 'taskbar: island 1' || 180
 warte 8
@@ -30,7 +33,7 @@ taste meta_l-up
 warteauf 'taskbar: shape dock=1000' || 30
 warte 3
 foto docked
-klick 1197,775
+klick 1279,799
 warteauf 'calpop: open' || 20
 warte 3
 foto calendar
@@ -137,11 +140,44 @@ warte 5
 foto greyed
 DREH
 
-boot() { # <tree> <name> <script> <conf keys> [app]
-    (cd "$1" && DESIGNBUILD="$TMPD/build-${6:-real}" bash tools/design/eh6.sh "$TMPD/$2" res=1280x800 accel=kvm mode=dark \
-        tafel=nein pins=terminal,explorer progs="$PROGS" tbextra="height=48;align=center$4" \
-        xfile="/etc/wallpaper=$TMPD/stripes.png" extra="nostart wigapp=${5:-/bin/term}" drehbuch="$TMPD/$3.txt") \
+# The docked cells on 1920x1080: the start corner and the clock corner are the outermost pixels of the edge.
+cells_script() { # <name> <start corner> <clock corner>
+    cat > "$TMPD/$1.txt" <<DREH
+warteauf 'taskbar: island 1' || 180
+warte 8
+taste meta_l-up
+warteauf 'taskbar: shape dock=1000' || 30
+warte 3
+fahre 960,540
+warte 2
+foto docked
+klick $2
+warteauf 'hits=start' || 20
+warte 3
+foto start
+taste esc
+warte 3
+klick $3
+warteauf 'calpop: open' || 20
+warte 3
+foto calendar
+DREH
+}
+cells_script cells-bottom 0,1079 1919,1079
+cells_script cells-left 0,0 0,1079
+
+boot() { # <tree> <name> <script> <conf keys> [app] [build] [screen]
+    (cd "$1" && DESIGNBUILD="$TMPD/build-${6:-real}" bash tools/design/eh6.sh "$TMPD/$2" ${7:-res=1280x800} accel=kvm mode=dark \
+        tafel=nein pins="${PINS:-terminal,explorer}" progs="$PROGS" tbextra="height=48;align=center$4" \
+        xfile="/etc/wallpaper=$TMPD/stripes$([ -n "${7:-}" ] && echo -hd).png" \
+        extra="nostart wigapp=${5:-/bin/term}${EDID:+ edid=$EDID}" drehbuch="$TMPD/$3.txt") \
         > "$TMPD/$2.log" 2>&1
+}
+# uiscale= only takes whole numbers: the monitor size in the EDID picks the percentage (like tools/fracscale).
+cells() { # <tree> <name> <percent> <edge> <monitor width mm> <height mm> [build]
+    # The terminal stays unpinned, so a running window's button is measured beside start and a pin.
+    PINS=explorer EDID=$(python3 -I tools/fracscale/edid.py "$5" "$6") \
+        boot "$1" "$2" "cells-$4" ";align=left;labels=never;edge=$4" /bin/term "${7:-real}" res=1920x1080
 }
 judge() { python3 -I tools/taskislands/maximized.py "$1" "$TMPD/$2"; }
 claims() { # <mode> <name> <label>
@@ -160,6 +196,34 @@ claims float float "maximized=float, read at boot"
 boot "$ROOT" live live "" /bin/settings,page=20
 claims live live "switched live in Settings"
 
+for percent_mm in "100 488 275" "150 293 165" "200 250 140"; do
+    read -r percent wmm hmm <<< "$percent_mm"
+    cells "$ROOT" "cells$percent" "$percent" bottom "$wmm" "$hmm"
+    if python3 -I tools/taskislands/cells.py "$TMPD/cells$percent" "$percent" bottom; then
+        ok "docked cells at $percent %, bottom edge"
+    else
+        bad "docked cells at $percent %, bottom edge"
+    fi
+done
+cells "$ROOT" cells-side 150 left 293 165
+if python3 -I tools/taskislands/cells.py "$TMPD/cells-side" 150 left; then
+    ok "docked cells at 150 %, left edge"
+else
+    bad "docked cells at 150 %, left edge"
+fi
+
+mutant_tree "$TMPD/mutant-inset"
+sed -i 's/return tbshape.mix(float_margin() + float_pad(), 0)/return float_margin() + float_pad()/' \
+    "$TMPD/mutant-inset/kernel/user/taskbar/tbisland.fi"
+cells "$TMPD/mutant-inset" mutant-cells 100 bottom 488 275 mutant-inset
+if [ ! -s "$TMPD/mutant-cells/docked.ppm" ]; then
+    bad "COUNTER-PROOF: the inset mutant gave no picture"; tail -n 5 "$TMPD/mutant-cells.log"
+elif python3 -I tools/taskislands/cells.py "$TMPD/mutant-cells" 100 bottom > "$TMPD/mutant-cells.judge"; then
+    bad "COUNTER-PROOF: with the floating inset the cell check still passes"; cat "$TMPD/mutant-cells.judge"
+else
+    ok "COUNTER-PROOF: with the floating inset the cell check fails"
+fi
+
 mutant_tree "$TMPD/mutant"
 sed -i 's/    return tbbase.thick$/    return reserve/' "$TMPD/mutant/kernel/user/taskbar/tbshape.fi"
 boot "$TMPD/mutant" mutant dock "" /bin/term mutant
@@ -171,7 +235,7 @@ else
     ok "COUNTER-PROOF: with the floating reserve the gate fails"
 fi
 if [ -n "${KEEP:-}" ]; then
-    for name in dock close hide float live; do
+    for name in dock close hide float live cells100 cells150 cells200 cells-side; do
         mkdir -p "$KEEP/$name"; cp "$TMPD/$name"/*.ppm "$TMPD/$name/serial.txt" "$TMPD/$name.log" "$KEEP/$name/" 2>/dev/null
     done
 fi
