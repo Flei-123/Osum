@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The pages behind the two power controls: lock, sleep, restart, shut down; and the energy modes behind the battery.
+profile app
+
+import fuiscene
+import fuiscene.page.pageel
+import fuiscene.page.pageform
+import powercmd
+import qsmodes
+import qspanel.qpbase
+import qspanel.qpparts
+import qspanel.qpsigns
+import qspanel.qptrace
+import shell.hwcaps
+import ulib
+
+export { PROFILES, build_off, build_modes, act }
+
+const PROFILES: u64 = 3
+
+fn line(parent: usize, key: u64, sign: str, title: u64) {
+    let i: usize = qpparts.entry(parent, key, title, false)
+    let _s: usize = pageel.svg(i, "glyph", sign)
+    let _w: usize = qpparts.words(i, title, 0)
+}
+
+fn build_off(panel: usize) {
+    let _t: usize = qpparts.heading(panel, qpbase.word("qs.off.title\0"))
+    let list: usize = qpbase.open_list(panel)
+    line(list, qpbase.K_LOCK, qpsigns.LOCK, qpbase.word("qs.off.lock\0"))
+    if powercmd.can_sleep() {
+        line(list, qpbase.K_STANDBY, qpsigns.NIGHT, qpbase.word("qs.off.sleep\0"))
+    }
+    line(list, qpbase.K_RESTART, qpsigns.RESTART, qpbase.word("qs.off.restart\0"))
+    line(list, qpbase.K_SHUTDOWN, qpsigns.POWER, qpbase.word("qs.off.down\0"))
+}
+
+fn active() -> u64 {
+    let v: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_PROFILE, 0, 0)
+    if ulib.bad(v) {
+        return PROFILES
+    }
+    return v
+}
+
+fn profile_name(i: u64) -> u64 {
+    if i == 0 { return qpbase.word("qs.pw.save\0") }
+    if i == 1 { return qpbase.word("qs.pw.mid\0") }
+    return qpbase.word("qs.pw.max\0")
+}
+
+fn build_modes(panel: usize) {
+    let _t: usize = qpparts.heading(panel, qpbase.word("qs.pw.title\0"))
+    let list: usize = qpbase.open_list(panel)
+    var i: u64 = 0
+    while i < PROFILES {
+        let chosen: bool = active() == i
+        let e: usize = qpparts.entry(list, qpbase.K_PROFILE0 + i, profile_name(i), chosen)
+        let _w: usize = qpparts.words(e, profile_name(i), 0)
+        if chosen {
+            let _c: usize = pageel.svg(e, "sign", qpsigns.CHECK)
+        }
+        i = i + 1
+    }
+    let row: usize = qpparts.entry(list, qpparts.NO_KEY, 0, false)
+    let saver: u64 = qpbase.word("qs.pw.saver\0")
+    let _w: usize = qpparts.words(row, saver, 0)
+    pageform.knob(row, saver, qpbase.K_SAVER, qsmodes.on(qsmodes.T_SAVER))
+    fuiscene.set_value(qpbase.K_SAVER, qsmodes.on(qsmodes.T_SAVER) as i64)
+}
+
+fn choose(mode: u64) {
+    let rc: u64 = ulib.sys(hwcaps.SYS_PWRSET, hwcaps.PS_PROFILE, mode, 0)
+    qptrace.field("qs: power prof = \0", active())
+    qptrace.field(" rc=\0", rc)
+    qptrace.end()
+}
+
+// true = the panel closes: the machine locks, sleeps or ends.
+fn act(key: u64) -> bool {
+    if key >= qpbase.K_PROFILE0 && key < qpbase.K_PROFILE0 + PROFILES {
+        choose(key - qpbase.K_PROFILE0)
+        return false
+    }
+    if key == qpbase.K_SAVER {
+        let _rc: u64 = qsmodes.click(qsmodes.T_SAVER)
+        return false
+    }
+    if key == qpbase.K_LOCK {
+        powercmd.lock()
+    } else if key == qpbase.K_STANDBY {
+        powercmd.sleep()
+    } else if key == qpbase.K_RESTART {
+        powercmd.restart()
+    } else if key == qpbase.K_SHUTDOWN {
+        powercmd.shut_down()
+    }
+    return true
+}

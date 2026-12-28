@@ -1,86 +1,49 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// What the controls of a network do: open it, join it with a password or a login, forget it, leave it.
 profile app
 
 import fuiscene
-import dsword
-import fui.ds_icons_names
-import lineout
-import netui.netui
-import qsnetdraw
-import qsnetplan
 import libc.text
-import uikit.uiscale
-import ulib
-import welcome_net
-import wlanprofstore
-import netexpand.netexpand
+import lineout
 import netexpand.nxenterprise
 import netexpand.nxfail
+import netui.netui
 import qsnet.qsnbase
-import qsnet.qsnfoot
-import qsnet.qsnrows
+import qsnet.qsnjoin
 import qsnet.qsnlink
 import qsnet.qsnrow
 import qsnet.qsnstbase
+import ulib
+import welcome_net
+import wlanprofstore
+
 const EXP_SAVED: u64 = qsnbase.EXP_SAVED
-
-const LIST_GAP0: u64 = 4
-
 const POLL_NS: u64 = 1000000000
-
 const PW_MIN: u64 = 8
-
 const PW_MAX: u64 = 63
-
-static mut last_inner_w: u64 = 0
 
 static mut poll_next: u64 = 0
 
 static mut s_line_pick: [u8; 13] = "qsnet: pick=\0"
-
 static mut s_line_deselect: [u8; 16] = "qsnet: deselect\0"
-
 static mut s_line_conn: [u8; 15] = "qsnet: connect\0"
-
 static mut s_line_eap: [u8; 20] = "qsnet: eap connect=\0"
-
 static mut s_line_short: [u8; 22] = "qsnet: password short\0"
-
 static mut s_line_known: [u8; 19] = "qsnet: known keep\0\0"
-
 static mut s_line_rc: [u8; 5] = " rc=\0"
-
-static mut k_next: [u8; 12] = "qs.net.next\0"
-
 static mut s_line_forget: [u8; 14] = "qsnet: forget\0"
-
 static mut s_line_act: [u8; 20] = "qsnet: activate rc=\0"
-
 static mut s_line_auto: [u8; 13] = "qsnet: auto=\0"
-
 static mut s_line_disc: [u8; 18] = "qsnet: disconnect\0"
 
+// true = the state of the network, the list or the open form changed.
 fn poll(now: u64) -> bool {
-    if qsnbase.page != 0 {
-        qsnrows.apply_reveal()
-    }
-    if qsnbase.page != 0 && qsnlink.window_moved() {
-        refresh_window()
-        qsnbase.sig_last = qsnlink.signature()
-        qsnlink.report_scroll()
-        return true
-    }
-    if qsnbase.page != 0 && (qsnlink.stretch_settled() || qsnlink.scroll_settled()) {
-        return true
-    }
     if now < poll_next {
         return false
     }
     poll_next = now + POLL_NS
-    if qsnbase.page != 0 {
-        qsnlink.refresh_list()
-    }
-    qsnrows.watch_connect(now)
+    qsnlink.refresh_list()
+    qsnjoin.watch_connect(now)
     let s: u64 = qsnlink.signature()
     if s == qsnbase.sig_last {
         return false
@@ -88,130 +51,6 @@ fn poll(now: u64) -> bool {
     qsnbase.sig_last = s
     qsnlink.report_state()
     return true
-}
-
-fn register_keys() {
-    netexpand.set_key(netexpand.SLOT_ENTRY, qsnbase.K_PW)
-    netexpand.set_key(netexpand.SLOT_SHOW, qsnbase.K_SHOW)
-    netexpand.set_key(netexpand.SLOT_AUTO, qsnbase.K_AUTO)
-    netexpand.set_key(netexpand.SLOT_CONNECT, qsnbase.K_CONNECT)
-    netexpand.set_key(netexpand.SLOT_CANCEL, qsnbase.K_CANCEL)
-    netexpand.set_key(netexpand.SLOT_FORGET, qsnbase.K_FORGET)
-    netexpand.set_key(netexpand.SLOT_GO, qsnbase.K_GO)
-    netexpand.set_key(netexpand.SLOT_DISCONNECT, qsnbase.K_DISCONNECT)
-}
-
-fn build_password_body(blk: usize, w: u64) {
-    register_keys()
-    netexpand.password_body(blk, w, (&qsnbase.empty[0 as usize]) as u64, qsnbase.show_pw, qsnrow.message_text(),
-        qsnbase.auto_init, qsnbase.auto_sync, qsnlink.text_of((&k_next[0 as usize]) as u64))
-    qsnbase.auto_sync = false
-}
-
-fn build_saved_body(blk: usize, w: u64) {
-    register_keys()
-    netexpand.saved_body(blk, w, qsnrow.message_text(), qsnbase.auto_init, qsnbase.auto_sync)
-    qsnbase.auto_sync = false
-}
-
-fn build_panel(list: usize, inner_w: u64) {
-    let blk: usize = fuiscene.card_soft(list)
-    fuiscene.set_pad(blk, qsnbase.CUR_PAD0)
-    fuiscene.set_gap(blk, qsnbase.CUR_GAP0)
-    let w: u64 = inner_w - 2 * qsnbase.CUR_PAD0
-    let hr: usize = fuiscene.row(blk)
-    let _h: usize = fuiscene.flat_tile(hr, qsnbase.K_PHEAD, (&qsnbase.empty[0 as usize]) as u64, w, qsnbase.CUR_TILE_H0, false, 0, qsnfoot.panel_head_tile)
-    if qsnbase.exp_kind == qsnbase.EXP_PW {
-        build_password_body(blk, w)
-        return
-    }
-    build_saved_body(blk, w)
-}
-
-fn build_unit(list: usize, ud: u64, list_w: u64, slot: u64) {
-    if ud == qsnbase.ETH_UD {
-        qsnfoot.add_row(list, qsnbase.K_ETH, qsnbase.ETH_UD, !qsnlink.is_wifi_up() && qsnlink.state_code() != qsnbase.ST_OFF, list_w)
-        return
-    }
-    if ud == qsnbase.CUR_UD {
-        qsnfoot.build_current(list, list_w)
-        return
-    }
-    if ud == qsnbase.NOTE_UD {
-        qsnrows.add_note(list, qsnrows.list_note(), list_w)
-        return
-    }
-    if qsnrows.is_target(ud) {
-        build_panel(list, list_w)
-        return
-    }
-    qsnfoot.add_row(list, qsnbase.K_NET0 + slot, ud, false, list_w)
-}
-
-fn build_unit_range(list: usize, list_w: u64, first: u64, end: u64) {
-    var u: u64 = first
-    var slot: u64 = 0
-    while u < end {
-        let ud: u64 = qsnbase.unit_ud[u as usize]
-        build_unit(list, ud, list_w, slot)
-        if ud < netui.MAXN && slot < qsnbase.MAX_ROWS {
-            qsnbase.net_rank[slot as usize] = ud
-            slot = slot + 1
-        }
-        u = u + 1
-    }
-}
-
-// Remembers which units the pane currently holds so poll can tell when the window has to move.
-fn refresh_window() {
-    let off: u64 = fuiscene.pane_offset_pt(qsnbase.PANE_SLOT)
-    qsnbase.win_first = qsnetplan.window_first(off)
-    qsnbase.win_end = qsnetplan.window_end(off)
-}
-
-fn build_list(card: usize, inner_w: u64) {
-    qsnrows.build_units()
-    let view: u64 = qsnetplan.view_hp()
-    let box: usize = fuiscene.row(card)
-    fuiscene.set_size(box, inner_w, view)
-    if !qsnetplan.scrollable() {
-        qsnbase.win_first = 0
-        qsnbase.win_end = qsnetplan.units()
-        let list: usize = fuiscene.column(box)
-        fuiscene.set_gap(list, LIST_GAP0)
-        fuiscene.set_size(list, inner_w, view)
-        build_unit_range(list, inner_w, 0, qsnbase.win_end)
-        return
-    }
-    refresh_window()
-    // Rows stay clear of the pane's own scroll bar; the spacers stand in for the units that are not built.
-    let list_w: u64 = inner_w - qsnetdraw.SCROLL_W0 - qsnetdraw.SCROLL_GAP0
-    let list: usize = fuiscene.pane_open_sized(box, qsnbase.PANE_SLOT, uiscale.sp(inner_w), uiscale.sp(view))
-    // The list scrolls itself (apply_reveal): the generic focus reveal would jump to a focused node of the rebuilt tree.
-    // Every change that grows the open panel (message line) must therefore call qsnrows.reveal_target().
-    fuiscene.pane_set_own_reveal(qsnbase.PANE_SLOT, true)
-    fuiscene.set_gap(list, LIST_GAP0)
-    if qsnbase.win_first > 0 {
-        let _a: usize = fuiscene.space(list, list_w, qsnetplan.spacer_above(qsnbase.win_first))
-    }
-    build_unit_range(list, list_w, qsnbase.win_first, qsnbase.win_end)
-    if qsnbase.win_end < qsnetplan.units() {
-        let _b: usize = fuiscene.space(list, list_w, qsnetplan.spacer_below(qsnbase.win_end))
-    }
-}
-
-fn build(card: usize, inner_w: u64) {
-    last_inner_w = inner_w
-    fuiscene.set_gap(card, qsnbase.NET_GAP0)
-    qsnfoot.build_header(card, inner_w)
-    let _s1: usize = fuiscene.separator(card)
-    build_list(card, inner_w)
-    let m: u64 = qsnrow.message_text()
-    if m != 0 && qsnbase.exp_kind == qsnbase.EXP_NONE {
-        let _m: usize = fuiscene.label_muted(card, m)
-    }
-    let _s2: usize = fuiscene.separator(card)
-    qsnrows.build_footer(card, inner_w)
 }
 
 fn remember(rank: u64) {
@@ -243,7 +82,7 @@ fn save_and_go(psk: u64, auto: bool) -> bool {
     } else {
         lineout.add_num(1)
         qsnbase.msg_kind = qsnbase.MSG_FAIL
-        qsnrows.drop_new_profile()
+        qsnjoin.drop_new_profile()
     }
     lineout.end_line()
     return ok
@@ -256,7 +95,7 @@ fn pick_row(rank: u64) -> u64 {
     if rank >= netui.list_count() || qsnrow.is_current(rank) {
         return 1
     }
-    if qsnrows.is_target(rank) {
+    if qsnjoin.is_target(rank) {
         collapse()
         return 1
     }
@@ -285,7 +124,7 @@ fn pick_row(rank: u64) -> u64 {
         let _ok: bool = save_and_go((&qsnbase.empty[0 as usize]) as u64, true)
         return 1
     }
-    qsnrows.reveal_target()
+    qsnjoin.reveal_target()
     return 1
 }
 
@@ -323,7 +162,7 @@ fn connect_saved() -> u64 {
     if !nxfail.trust_pending() {
         qsnbase.conn_new = false
     }
-    qsnrows.reveal_target()
+    qsnjoin.reveal_target()
     if wlanprofstore.is_active((&qsnbase.conn_ssid[0 as usize]) as u64) {
         qsnlink.report_line((&s_line_known[0 as usize]) as u64)
         arm_watch()
@@ -391,7 +230,7 @@ fn disconnect_now() -> u64 {
 fn submit_enterprise(password: u64) -> u64 {
     if !nxenterprise.user_ok() || password == 0 || *(password as *mut u8) == 0 as u8 {
         qsnbase.msg_kind = qsnstbase.MSG_EAP_FIELDS
-        qsnrows.reveal_target()
+        qsnjoin.reveal_target()
         return 1
     }
     if qsnlink.rank_of_target() == qsnbase.NONE_PICK {
@@ -416,10 +255,10 @@ fn submit_enterprise(password: u64) -> u64 {
     // The login stays parked (user name only) so a failed join can bring the form back filled in.
     nxenterprise.park()
     if !ok {
-        qsnrows.show_failure()
+        qsnjoin.show_failure()
     }
     fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
-    qsnrows.reveal_target()
+    qsnjoin.reveal_target()
     return 1
 }
 
@@ -439,7 +278,7 @@ fn submit_password() -> u64 {
     if n < PW_MIN || n > PW_MAX {
         qsnbase.msg_kind = qsnbase.MSG_SHORT
         qsnlink.report_line((&s_line_short[0 as usize]) as u64)
-        qsnrows.reveal_target()
+        qsnjoin.reveal_target()
         return 1
     }
     if qsnlink.rank_of_target() == qsnbase.NONE_PICK {
@@ -453,6 +292,19 @@ fn submit_password() -> u64 {
         qsnbase.auto_sync = true
         qsnbase.auto_init = auto_checked()
     }
-    qsnrows.reveal_target()
+    qsnjoin.reveal_target()
+    return 1
+}
+
+// The network in use has no way out: join it again, which also asks for a new address.
+fn rejoin_now() -> u64 {
+    let _c: u64 = ulib.strncpy((&qsnbase.conn_ssid[0 as usize]) as u64, qsnlink.current_ssid(), 33)
+    qsnbase.conn_secured = true
+    qsnbase.conn_new = false
+    qsnbase.msg_kind = qsnbase.MSG_FAIL
+    if wlanprofstore.activate((&qsnbase.conn_ssid[0 as usize]) as u64) {
+        qsnbase.msg_kind = qsnbase.MSG_GOING
+        arm_watch()
+    }
     return 1
 }

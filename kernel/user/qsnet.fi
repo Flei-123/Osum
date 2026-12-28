@@ -1,32 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The network behind the quick settings panel: what the machine is connected to, in words and as a symbol, and the state of its
+// Wi-Fi page. Drawn by qspanel/qpwifi.fi and qspanel/qpwform.fi.
 profile app
 
+import fui.ds_symbol
+import netui.netui
+import qsmodes
+import qsnet.qsnbase
+import qsnet.qsnlink
+import qsnet.qsnpick
+import qsnet.qsnrow
+import qsnet.qsnstbase
+import qsnet.qsntrace
+import welcome_net
 
 export {
-    is_page, open_page, back, build, act, owns_key, poll, title, status_text, glyph, is_online, short_status, trace_boxes,
-    K_BACK, K_SETTINGS, MAX_ROWS, has_wifi, page_hp, K_CUR, K_DISCONNECT, K_REFRESH, K_SWITCH, K_AUTO, K_GO, K_FORGET,
-    K_PHEAD, K_PW, K_CONNECT, K_CANCEL, K_NET0
+    is_page, open_page, back, act, owns_key, refresh, poll, trace_boxes, has_wifi, is_cable, is_connected, troubled, kind_name, brief, symbol, bars,
+    symbol_flags, toggle_radio, K_SETTINGS
 }
-import qsnet.qsnbase
-import qsnet.qsnrows
-import qsnet.qsnpanel
-import qsnet.qsnlink
-import qsnet.qsnrow
-import qsnet.qsntrace
 
-const KIND_USBNET: u64 = 5
-
-static mut pw_title: [u8; 96] = [0 as u8; 96]
-
-static mut k_hdr: [u8; 11] = "qs.net.hdr\0"
-
-static mut k_pw_for: [u8; 13] = "qs.net.pwfor\0"
-
-static mut k_offline: [u8; 15] = "qs.net.offline\0"
-
-static mut k_settings: [u8; 16] = "qs.net.settings\0"
-
-static mut k_info: [u8; 12] = "qs.net.info\0"
+const K_SETTINGS: u64 = qsnbase.K_SETTINGS
+const FULL_BARS: i64 = 4
 
 fn is_page() -> bool {
     return qsnlink.is_page()
@@ -40,10 +34,6 @@ fn back() {
     qsnlink.back()
 }
 
-fn build(card: usize, inner_w: u64) {
-    qsnpanel.build(card, inner_w)
-}
-
 fn act(key: u64) -> u64 {
     return qsntrace.act(key)
 }
@@ -52,68 +42,102 @@ fn owns_key(key: u64) -> bool {
     return qsnrow.owns_key(key)
 }
 
+// Reads the adapter and the networks in reach; the panel calls it before it opens.
+fn refresh() {
+    qsnlink.refresh_list()
+}
+
 fn poll(now: u64) -> bool {
-    return qsnpanel.poll(now)
-}
-
-fn title() -> u64 {
-    return qsnlink.title()
-}
-
-fn status_text() -> u64 {
-    return qsnlink.status_text()
-}
-
-fn glyph() -> i64 {
-    return qsnlink.glyph()
-}
-
-fn is_online() -> bool {
-    return qsnlink.is_online()
-}
-
-fn short_status() -> u64 {
-    return qsnlink.short_status()
+    return qsnpick.poll(now)
 }
 
 fn trace_boxes() {
     qsntrace.trace_boxes()
 }
 
-const K_BACK: u64 = qsnbase.K_BACK
-
-const K_SETTINGS: u64 = qsnbase.K_SETTINGS
-
-const MAX_ROWS: u64 = qsnbase.MAX_ROWS
-
 fn has_wifi() -> bool {
     return qsnlink.has_wifi()
 }
 
-fn page_hp() -> u64 {
-    return qsnrows.page_hp()
+fn word(key: str) -> u64 {
+    return qsnlink.text_of(key.p as u64)
 }
 
-const K_CUR: u64 = qsnbase.K_CUR
+fn is_cable() -> bool {
+    return qsnrow.has_wired() || !has_wifi()
+}
 
-const K_DISCONNECT: u64 = qsnbase.K_DISCONNECT
+fn is_connected() -> bool {
+    return qsnlink.state_code() != qsnbase.ST_OFF
+}
 
-const K_REFRESH: u64 = qsnbase.K_REFRESH
+// There is a link, but the way out does not work.
+fn troubled() -> bool {
+    return is_connected() && qsnlink.state_code() != qsnbase.ST_OK
+}
 
-const K_SWITCH: u64 = qsnbase.K_SWITCH
+fn kind_name() -> u64 {
+    if is_cable() {
+        return word("qs.net.eth\0")
+    }
+    return word("qs.net.wifi\0")
+}
 
-const K_AUTO: u64 = qsnbase.K_AUTO
+// What fits below the name of the tile: the network, or why there is none.
+fn brief() -> u64 {
+    if qsnbase.conn_deadline != 0 {
+        return word("qs.net.short.going\0")
+    }
+    if troubled() {
+        return word("qs.net.short.limited\0")
+    }
+    if is_connected() {
+        let ssid: u64 = qsnlink.current_ssid()
+        if !is_cable() && *(ssid as *mut u8) != 0 as u8 {
+            return ssid
+        }
+        return word("qs.net.short.on\0")
+    }
+    if !is_cable() && !qsnrow.wifi_enabled() {
+        return word("qs.off\0")
+    }
+    if is_cable() && qsnlink.sys_net(qsnstbase.NG_READY) == 0 {
+        return word("qs.net.short.cable\0")
+    }
+    return word("qs.net.short.off\0")
+}
 
-const K_GO: u64 = qsnbase.K_GO
+fn symbol() -> i64 {
+    if is_cable() {
+        return ds_symbol.LAN
+    }
+    return ds_symbol.WIFI
+}
 
-const K_FORGET: u64 = qsnbase.K_FORGET
+fn bars() -> i64 {
+    let rank: u64 = qsnrow.cur_rank()
+    if rank == qsnbase.NONE_PICK {
+        return FULL_BARS
+    }
+    return netui.list_bars(rank) as i64
+}
 
-const K_PHEAD: u64 = qsnbase.K_PHEAD
+fn symbol_flags() -> u32 {
+    if !is_connected() {
+        return ds_symbol.OFF
+    }
+    if troubled() {
+        return ds_symbol.WARN
+    }
+    return 0 as u32
+}
 
-const K_PW: u64 = qsnbase.K_PW
-
-const K_CONNECT: u64 = qsnbase.K_CONNECT
-
-const K_CANCEL: u64 = qsnbase.K_CANCEL
-
-const K_NET0: u64 = qsnbase.K_NET0
+// Aeroplane mode is the one switch of the radio. 0 or the error of the call behind it.
+fn toggle_radio() -> u64 {
+    if !has_wifi() {
+        return 0
+    }
+    let rc: u64 = qsmodes.click(qsmodes.T_AIRPLANE)
+    qsnlink.refresh_list()
+    return rc
+}

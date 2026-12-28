@@ -73,10 +73,23 @@ void wm_init(void) {
 }
 
 // Writes the window buffer as a binary PPM (the guest's pixels are B, G, R, X in memory).
+// OSUMRUN_ALPHA=1: the window's own pixels with their alpha as a PAM picture (a popup is glass, tools/panelpreview lays it on a wallpaper).
+static int dump_pam(int fd) {
+    char head[96];
+    int hn = snprintf(head, sizeof head, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE BGR_ALPHA\nENDHDR\n", win.w, win.h);
+    ssize_t bytes = (ssize_t)win.w * win.h * BYTES_PER_PIXEL;
+    return write(fd, head, hn) == hn && write(fd, win.buf, bytes) == bytes ? 0 : -1;
+}
+
 static int dump_ppm(void) {
     if (!win.buf || out_dir_fd < 0) return -1;
     int fd = openat(out_dir_fd, out_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return -1;
+    if (getenv("OSUMRUN_ALPHA")) {
+        int failed = dump_pam(fd);
+        close(fd);
+        return failed;
+    }
     char head[64];
     int hn = snprintf(head, sizeof head, "P6\n%d %d\n255\n", win.w, win.h);
     size_t rgb_bytes = (size_t)win.w * win.h * 3;
@@ -213,6 +226,10 @@ int wm_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long *ret) 
     case WM_EVENT: check_idle(); *ret = 0; return 1;
     case WM_INFO: *ret = info_call(a1); return 1;
     case WM_SIZE:
+        // The guest paints the whole picture again after a resize.
+        free(win.own);
+        win.own = NULL;
+        win.buf = NULL;
         win.w = (a1 >> 16) & 0xFFFF;
         win.h = a1 & 0xFFFF;
         *ret = 0;

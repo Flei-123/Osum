@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The adapter behind every Bluetooth page: state from /proc/bluetooth, commands to /dev/btctl, and the outcome of the last one.
+// Devices are named by their slot in bt.uistate; a slot is only valid until the next `load`.
+profile app
+
+import bt.uistate
+import libc.io
+import libc.octets
+import libc.text
+import msg
+import ulib
+
+export { load, power, scan, connect, disconnect, forget, trouble, pairing, feedback_text, forget_feedback }
+
+// Fits the full /proc/bluetooth text of a crowded scan: 64 devices at ~75 bytes each plus the header lines.
+const PROC_CAP: u64 = 8192
+const CMD_CAP: u64 = 48
+const FEEDBACK_SALT: u64 = 1000003
+
+const FB_NONE: u64 = 0
+const FB_CONNECT: u64 = 1
+const FB_PAIR: u64 = 2
+const FB_DISCONNECT: u64 = 3
+const FB_FORGET: u64 = 4
+const FB_COMMAND: u64 = 5
+const FB_PAIRING: u64 = 6
+
+const PROC: str = "/proc/bluetooth\0"
+const CONTROL: str = "/dev/btctl\0"
+const CMD_ON: str = "power on\n\0"
+const CMD_OFF: str = "power off\n\0"
+const CMD_SCAN: str = "discover\n\0"
+const CMD_DISCONNECT: str = "disconnect\n\0"
+
+static mut proc_text: [u8; 8192] = [0 as u8; 8192]
+static mut command: [u8; 48] = [0 as u8; 48]
+static mut feedback: u64 = 0
+static mut pair_pending: bool = false
+
+fn read_proc() -> u64 {
+    let to: u64 = (&proc_text[0 as usize]) as u64
+    proc_text[0 as usize] = 0 as u8
+    let fd: u64 = io.open(PROC.p as u64, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, to, PROC_CAP - 1)
+    io.close(fd)
+    if ulib.bad(n) {
+        return 0
+    }
+    octets.st8(to, n, 0)
+    return n
+}
+
+// Pairing goes on after the command returned: its end shows in the link state.
+fn settle_pairing() {
+    let ble: u64 = uistate.ble_state()
+    if ble == uistate.BLE_FAILED {
+        feedback = FB_PAIR
+        pair_pending = false
+        return
+    }
+    if !pair_pending {
+        return
+    }
+    if ble == uistate.BLE_ACTIVE {
+        feedback = FB_NONE
+        pair_pending = false
+    } else if uistate.link_state() == uistate.LINK_NONE {
+        feedback = FB_PAIR
+        pair_pending = false
+    }
+}
+
+// Reads the state again; the result changes when anything a page shows did.
+fn load() -> u64 {
+    let n: u64 = read_proc()
+    let p: u64 = (&proc_text[0 as usize]) as u64
+    uistate.parse(p, n)
+    settle_pairing()
+    return uistate.signature(p, n) ^ (feedback * FEEDBACK_SALT)
+}
+
+fn send(cmd: u64) -> bool {
+    let fd: u64 = io.open(CONTROL.p as u64, 1)
+    if ulib.bad(fd) {
+        return false
+    }
+    let n: u64 = text.length(cmd)
+    let w: u64 = io.write_all(fd, cmd, n)
+    io.close(fd)
+    // devfs btctl_write returns 0 when btctl.command rejects or fails the command.
+    return !ulib.bad(w) && w == n
+}
+
+fn note(ok: bool, failure: u64) {
+    feedback = failure
+    if ok {
+        feedback = FB_NONE
+    }
+}
+
+fn power(on: bool) {
+    pair_pending = false
+    if on {
+        note(send(CMD_ON.p as u64), FB_COMMAND)
+    } else {
+        note(send(CMD_OFF.p as u64), FB_COMMAND)
+    }
+}
+
+fn scan() {
+    note(send(CMD_SCAN.p as u64), FB_COMMAND)
+}
+
+// One action: the kernel pairs first when the device has no bond, then discovers GATT and starts HID.
+fn connect(slot: u64) {
+    pair_pending = false
+    if uistate.link_state() != uistate.LINK_NONE && !send(CMD_DISCONNECT.p as u64) {
+        feedback = FB_DISCONNECT
+        return
+    }
+    let cmd: u64 = (&command[0 as usize]) as u64
+    let failures: u64 = uistate.link_failures()
+    let ok: bool = uistate.cmd_connect(slot, cmd, CMD_CAP) != 0 && send(cmd)
+    let _s: u64 = load()
+    if !ok || uistate.link_failures() > failures || uistate.link_state() == uistate.LINK_NONE {
+        feedback = FB_CONNECT
+        return
+    }
+    pair_pending = true
+    feedback = FB_PAIRING
+    settle_pairing()
+}
+
+fn disconnect() {
+    pair_pending = false
+    note(send(CMD_DISCONNECT.p as u64), FB_DISCONNECT)
+}
+
+fn forget(slot: u64) {
+    let cmd: u64 = (&command[0 as usize]) as u64
+    note(uistate.cmd_forget(slot, cmd, CMD_CAP) != 0 && send(cmd), FB_FORGET)
+}
+
+fn forget_feedback() {
+    feedback = FB_NONE
+}
+
+fn pairing() -> bool {
+    return feedback == FB_PAIRING
+}
+
+// The last command failed.
+fn trouble() -> bool {
+    return feedback != FB_NONE && feedback != FB_PAIRING
+}
+
+fn word(key: str) -> u64 {
+    return msg.get(key.p as u64)
+}
+
+// 0 when there is nothing to say.
+fn feedback_text() -> u64 {
+    if feedback == FB_NONE { return 0 }
+    if feedback == FB_CONNECT { return word("settings.bluetooth.err.connect\0") }
+    if feedback == FB_PAIR { return word("settings.bluetooth.err.pair\0") }
+    if feedback == FB_DISCONNECT { return word("settings.bluetooth.err.disconnect\0") }
+    if feedback == FB_FORGET { return word("settings.bluetooth.err.forget\0") }
+    if feedback == FB_PAIRING { return word("settings.bluetooth.pairing\0") }
+    return word("settings.bluetooth.err.cmd\0")
+}

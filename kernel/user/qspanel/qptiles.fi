@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The switches of the main page: which ones this machine has, their state, and what a click does.
+profile app
+
+import colorscheme
+import qsmodes
+import qsnet
+import qspanel.qpbase
+import qspanel.qplevels
+import qspanel.qpsigns
+import qspanel.qptrace
+import shell.hwcaps
+import snip.sniplaunch
+import bt.uistate
+import btui.btlink
+import traymic
+import uitheme
+import uitheme.thquery
+import ulib
+
+export { T_NET, T_BLUETOOTH, T_SNIP, SMALL_MAX, fill, small_count, small_at, ready, on, name, sign, click, dnd_on, toggle_dnd, signature }
+
+const T_NET: u64 = 1
+const T_DARK: u64 = 3
+const T_GRID: u64 = 5
+const T_DND: u64 = 6
+const T_BLUETOOTH: u64 = 10
+const T_MIC: u64 = 11
+const T_SNIP: u64 = 12
+const SMALL_MAX: u64 = 8
+
+const SYS_TILEGET: u64 = 1820
+const SYS_TILEDO: u64 = 1821
+const TL_ON: u64 = 0
+const A_TILE_TOGGLE: u64 = 29
+
+const HASH_START: u64 = 1469598103934665603
+const HASH_STEP: u64 = 1099511628211
+
+static mut order: [u64; 8] = [6, 7, 8, 9, 3, 11, 5, 12]
+static mut shown: [u64; 8] = [0 as u64; 8]
+static mut shown_n: u64 = 0
+static mut dnd: bool = false
+static mut bluetooth_seen: u64 = 0
+
+fn dnd_on() -> bool {
+    return dnd
+}
+
+fn toggle_dnd() {
+    dnd = !dnd
+    qptrace.field("qs: dnd = \0", dnd as u64)
+    qptrace.end()
+}
+
+fn answers(call: u64, which: u64) -> bool {
+    let v: u64 = ulib.sys(call, which, 0, 0)
+    return !ulib.bad(v) && v != 0
+}
+
+fn ready(t: u64) -> bool {
+    if t == qsmodes.T_NIGHT { return answers(hwcaps.SYS_DISPGET, hwcaps.DG_READY) }
+    if t == qsmodes.T_SAVER { return answers(hwcaps.SYS_DISPGET, hwcaps.DG_READY) || answers(hwcaps.SYS_PWRGET, hwcaps.PG_READY) }
+    if t == qsmodes.T_AIRPLANE { return qsnet.has_wifi() }
+    if t == T_NET { return hwcaps.net_present() }
+    if t == T_BLUETOOTH { return uistate.adapter_state() != uistate.ST_NONE }
+    if t == T_MIC { return traymic.available() }
+    return true
+}
+
+// Asks the machine again which tiles it has.
+fn fill() {
+    traymic.refresh()
+    bluetooth_seen = btlink.load()
+    shown_n = 0
+    var i: u64 = 0
+    while i < SMALL_MAX {
+        if ready(order[i as usize]) {
+            shown[shown_n as usize] = order[i as usize]
+            shown_n = shown_n + 1
+        }
+        i = i + 1
+    }
+}
+
+fn small_count() -> u64 {
+    return shown_n
+}
+
+fn small_at(i: u64) -> u64 {
+    return shown[i as usize]
+}
+
+fn on(t: u64) -> bool {
+    if qsmodes.is_tile(t) { return qsmodes.on(t) }
+    if t == T_NET { return qsnet.is_connected() }
+    if t == T_BLUETOOTH { return uistate.powered() }
+    if t == T_DARK { return thquery.theme_dark() }
+    if t == T_DND { return dnd }
+    if t == T_MIC { return traymic.muted() }
+    if t == T_GRID { return answers(SYS_TILEGET, TL_ON) }
+    return false
+}
+
+fn name(t: u64) -> u64 {
+    if qsmodes.is_tile(t) { return qsmodes.label(t) }
+    if t == T_NET { return qsnet.kind_name() }
+    if t == T_BLUETOOTH { return qpbase.word("qs.bt.title\0") }
+    if t == T_DARK { return qpbase.word("qs.dark\0") }
+    if t == T_DND { return qpbase.word("qs.dnd\0") }
+    if t == T_MIC { return qpbase.word("qs.mic\0") }
+    if t == T_GRID { return qpbase.word("qs.tile\0") }
+    return qpbase.word("qs.snip\0")
+}
+
+fn sign(t: u64) -> str {
+    if t == qsmodes.T_NIGHT { return qpsigns.NIGHT }
+    if t == qsmodes.T_SAVER { return qpsigns.LEAF }
+    if t == qsmodes.T_AIRPLANE { return qpsigns.PLANE }
+    if t == T_DARK { return qpsigns.DARK }
+    if t == T_DND { return qpsigns.DND }
+    if t == T_MIC { return qpsigns.MIC_OFF }
+    if t == T_GRID { return qpsigns.GRID }
+    return qpsigns.SNIP
+}
+
+fn turn_dark() -> u64 {
+    var mode: u64 = uitheme.MODE_DARK
+    if thquery.theme_dark() {
+        mode = uitheme.MODE_LIGHT
+    }
+    if colorscheme.set(mode) {
+        return 0
+    }
+    return 0 - 1
+}
+
+// 0 or the error of the system call behind the tile.
+fn click(t: u64) -> u64 {
+    if qsmodes.is_tile(t) { return qsmodes.click(t) }
+    if t == T_NET { return qsnet.toggle_radio() }
+    if t == T_DARK { return turn_dark() }
+    if t == T_MIC { return traymic.toggle_mute() }
+    if t == T_GRID { return ulib.sys(SYS_TILEDO, A_TILE_TOGGLE, 0, 0) }
+    if t == T_DND {
+        toggle_dnd()
+    } else if t == T_BLUETOOTH {
+        btlink.power(!uistate.powered())
+        let _s: u64 = btlink.load()
+    } else if t == T_SNIP {
+        let _pid: u64 = sniplaunch.overlay()
+    }
+    return 0
+}
+
+fn mixed(h: u64, v: u64) -> u64 {
+    return (h ^ v) *% HASH_STEP
+}
+
+// Another number when a switch, the Bluetooth devices or the volume are not what they were; valid after `fill`.
+fn signature() -> u64 {
+    var h: u64 = mixed(HASH_START, bluetooth_seen)
+    h = mixed(h, qplevels.volume() * 2 + qplevels.muted() as u64)
+    var i: u64 = 0
+    while i < shown_n {
+        h = mixed(h, shown[i as usize] * 2 + on(shown[i as usize]) as u64)
+        i = i + 1
+    }
+    return h
+}

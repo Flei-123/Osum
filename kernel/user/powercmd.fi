@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Lock, sleep, restart and shut down, the same way for every program that offers them (start menu, quick settings, lock screen).
+profile app
+
+import libc.clockapi
+import libc.io
+import shell.hwcaps
+import ulib
+
+export { SLEEP_NOT_ASKED, SLEEP_WOKE, SLEEP_NO_SMP, SLEEP_NO_S3, SLEEP_CANCELLED, shut_down, restart, can_sleep, sleep, sleep_answer, lock }
+
+const SYS_REBOOT: u64 = 169
+const HALT_NOW: u64 = 0x4321FEDC
+const RESTART_NOW: u64 = 0x01234567
+const SYS_LOCK: u64 = 1870
+const OP_LOCK: u64 = 1
+const OP_SLEEP: u64 = 11
+const OP_SLEEP_ANSWER: u64 = 12
+const PG_S3_WORKS: u64 = 57
+const WRITE_NEW: u64 = 577          // O_WRONLY | O_CREAT | O_TRUNC
+const INIT_HEAD_START_MS: u64 = 500
+
+const SLEEP_NOT_ASKED: u64 = 0
+const SLEEP_WOKE: u64 = 1
+const SLEEP_NO_SMP: u64 = 2
+const SLEEP_NO_S3: u64 = 3
+const SLEEP_CANCELLED: u64 = 5
+
+const COMMANDS: str = "/run/svc.cmd\0"
+
+fn ask_init(command: str) -> bool {
+    let fd: u64 = io.open(COMMANDS.p as u64, WRITE_NEW)
+    if ulib.bad(fd) {
+        return false
+    }
+    let _n: u64 = io.write(fd, command.p as u64, command.n as u64)
+    io.close(fd)
+    return true
+}
+
+// Init stops the services first; the kernel's own call follows for a machine whose init does not answer.
+fn end_system(command: str, call: u64) {
+    if ask_init(command) {
+        clockapi.sleep_ms(INIT_HEAD_START_MS)
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.sys(SYS_REBOOT, call, 0, 0)
+}
+
+fn shut_down() {
+    end_system("shutdown\n", HALT_NOW)
+}
+
+fn restart() {
+    end_system("reboot\n", RESTART_NOW)
+}
+
+fn can_sleep() -> bool {
+    let v: u64 = ulib.sys(hwcaps.SYS_PWRGET, PG_S3_WORKS, 0, 0)
+    return !ulib.bad(v) && v != 0
+}
+
+fn sleep() {
+    ulib.sys(SYS_LOCK, OP_SLEEP, 0, 0)
+}
+
+// How the last wish to sleep ended, one of SLEEP_*; other values are errors of the firmware call.
+fn sleep_answer() -> u64 {
+    let v: u64 = ulib.sys(SYS_LOCK, OP_SLEEP_ANSWER, 0, 0)
+    if ulib.bad(v) {
+        return SLEEP_NOT_ASKED
+    }
+    return v
+}
+
+fn lock() {
+    ulib.sys(SYS_LOCK, OP_LOCK, 0, 0)
+}

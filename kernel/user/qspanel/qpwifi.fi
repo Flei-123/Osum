@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Wi-Fi page: the network in use with its button, the cable, the networks in reach; the one somebody tapped is open (qpwform.fi).
+profile app
+
+import fui.ds_symbol
+import fuiscene
+import fuiscene.page.pageel
+import fuiscene.page.pageform
+import netui.netui
+import qsnet
+import qsnet.qsnbase
+import qsnet.qsnjoin
+import qsnet.qsnlink
+import qsnet.qsnrow
+import qspanel.qpbase
+import qspanel.qpparts
+import qspanel.qpsigns
+import qspanel.qpwform
+import welcome_net
+
+export { build }
+
+// "Saved" or the kind of network somebody would join for the first time.
+fn about(rank: u64) -> u64 {
+    if netui.list_known(rank) {
+        return qsnrow.word_of(rank)
+    }
+    if welcome_net.needs_password(rank) {
+        return qpbase.word("qs.net.sec\0")
+    }
+    return qpbase.word("settings.wifi.word.open\0")
+}
+
+// The symbol of a network in reach: its bars, and a lock behind the words when it wants a password.
+fn network(parent: usize, rank: u64, key: u64) {
+    let name: u64 = welcome_net.ssid_at(rank)
+    let i: usize = qpparts.entry(parent, key, name, false)
+    let _s: usize = qpparts.status(i, "mark", ds_symbol.WIFI, netui.list_bars(rank) as i64, 0 as u32)
+    let _w: usize = qpparts.words(i, name, about(rank))
+    if welcome_net.needs_password(rank) {
+        let _l: usize = pageel.svg(i, "small dimmed", qpsigns.LOCK)
+    }
+}
+
+fn current(parent: usize) {
+    let plate: usize = pageel.box(parent, "current")
+    pageel.set_class(plate, "warn", qsnet.troubled())
+    let i: usize = qpparts.entry(plate, qpparts.NO_KEY, 0, false)
+    let _s: usize = qpparts.status(i, "mark", ds_symbol.WIFI, qsnet.bars(), qsnet.symbol_flags())
+    let _w: usize = qpparts.words(i, qsnlink.current_ssid(), qsnrow.cur_status())
+    let acts: usize = pageel.box(plate, "acts")
+    let _d: usize = pageform.push(acts, qpbase.word("qs.net.disconnect\0"), qsnbase.K_DISCONNECT, false)
+    if qsnet.troubled() {
+        let _r: usize = pageform.push(acts, qpbase.word("qs.net.rejoin\0"), qsnbase.K_REJOIN, true)
+    }
+}
+
+fn cable(parent: usize) {
+    let i: usize = qpparts.entry(parent, qsnbase.K_ETH, qpbase.word("qs.net.eth\0"), !qsnlink.is_wifi_up() && qsnet.is_connected())
+    var flags: u32 = 0 as u32
+    if !qsnlink.is_wifi_up() {
+        flags = qsnet.symbol_flags()
+    }
+    let _s: usize = qpparts.status(i, "mark", ds_symbol.LAN, 0, flags)
+    let _w: usize = qpparts.words(i, qpbase.word("qs.net.eth\0"), qsnrow.eth_status())
+}
+
+fn networks(parent: usize, used: u64) {
+    var rank: u64 = 0
+    var slot: u64 = 0
+    while rank < netui.list_count() && slot < qsnbase.MAX_ROWS {
+        if rank != used {
+            qsnbase.net_rank[slot as usize] = rank
+            if qsnjoin.is_target(rank) {
+                qpwform.build(parent, rank)
+            } else {
+                network(parent, rank, qsnbase.K_NET0 + slot)
+            }
+            slot = slot + 1
+        }
+        rank = rank + 1
+    }
+}
+
+fn rows(parent: usize) {
+    if qsnrow.has_wired() {
+        cable(parent)
+    }
+    if qsnet.has_wifi() && !qsnrow.wifi_enabled() {
+        qpparts.note(parent, qpbase.word("qs.net.radio.off\0"))
+        return
+    }
+    let used: u64 = qsnrow.cur_rank()
+    if used != qsnbase.NONE_PICK {
+        current(parent)
+    }
+    if qsnrow.list_note() != 0 {
+        qpparts.note(parent, qsnrow.list_note())
+        return
+    }
+    networks(parent, used)
+}
+
+fn build(panel: usize) {
+    let title: u64 = qpbase.word("qs.net.title\0")
+    let top: usize = qpparts.heading(panel, title)
+    if qsnet.has_wifi() {
+        qpparts.switch_at(top, title, qsnbase.K_SWITCH, qsnrow.wifi_enabled())
+    }
+    rows(qpbase.open_list(panel))
+    if qsnrow.message_text() != 0 && qsnbase.exp_kind == qsnbase.EXP_NONE {
+        qpparts.note(panel, qsnrow.message_text())
+    }
+    qpparts.foot(panel, qpbase.word("qs.net.more\0"), qsnbase.K_SETTINGS)
+}

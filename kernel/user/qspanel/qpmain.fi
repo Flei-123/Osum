@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The first page: network and Bluetooth, the switches, brightness and volume, what plays, battery and power.
+profile app
+
+import battime
+import bt.uistate
+import btui.btwords
+import fui.ds_symbol
+import fuiscene
+import fuiscene.page.pageel
+import fuiscene.page.pageform
+import libc.octets
+import libc.text
+import mediacli
+import fui.scene
+import fui.traypower
+import fuiscene.fscore
+import netsym.statussym
+import qsmedia
+import qsnet
+import qspanel.qpbase
+import qspanel.qplevels
+import qspanel.qpparts
+import qspanel.qpsigns
+import qspanel.qptiles
+import shell.battery
+import shell.hwcaps
+
+export { build, set_caps, volume_line }
+
+const LONG_SLIDER: u64 = 285
+const SHORT_SLIDER: u64 = 259
+const TILES_PER_ROW: u64 = 4
+const TIME_CAP: u64 = 96
+const PERCENT_SIGN: str = " %\0"
+
+static mut has_battery: bool = false
+static mut has_backlight: bool = false
+static mut time_text: [u8; 96] = [0 as u8; 96]
+
+fn set_caps(battery_there: bool, backlight_there: bool) {
+    has_battery = battery_there
+    has_backlight = backlight_there
+}
+
+// The sign switches it, the words open its page.
+fn wide(parent: usize, t: u64, about: u64, warn: bool) -> usize {
+    let card: usize = pageel.box(parent, "wide")
+    pageel.set_class(card, "on", qptiles.on(t))
+    pageel.set_class(card, "warn", warn)
+    let sign: usize = pageel.button(card, "face", qpbase.K_TILE0 + t)
+    fuiscene.ax_label(qpbase.K_TILE0 + t, qptiles.name(t))
+    let more: usize = pageel.button(card, "more", qpbase.K_MORE0 + t)
+    let _w: usize = qpparts.words(more, qptiles.name(t), about)
+    let _c: usize = pageel.svg(more, "small dimmed", qpsigns.RIGHT)
+    fuiscene.ax_label(qpbase.K_MORE0 + t, about)
+    return sign
+}
+
+fn net_tile(row: usize) {
+    if !qptiles.ready(qptiles.T_NET) {
+        return
+    }
+    let face: usize = wide(row, qptiles.T_NET, qsnet.brief(), qsnet.troubled())
+    let _s: usize = qpparts.status(face, "mark", qsnet.symbol(), qsnet.bars(), qsnet.symbol_flags())
+}
+
+// The name of the device in use, else what the adapter is doing.
+fn bluetooth_about() -> u64 {
+    if !uistate.powered() {
+        return qpbase.word("qs.off\0")
+    }
+    var slot: u64 = 0
+    while slot < uistate.count() {
+        if uistate.dev_is_connected(slot) {
+            return btwords.title(slot)
+        }
+        slot = slot + 1
+    }
+    if uistate.adapter_state() == uistate.ST_SCAN {
+        return qpbase.word("settings.bluetooth.searching\0")
+    }
+    return qpbase.word("qs.bt.idle\0")
+}
+
+fn bluetooth_tile(row: usize) {
+    if !qptiles.ready(qptiles.T_BLUETOOTH) {
+        return
+    }
+    let face: usize = wide(row, qptiles.T_BLUETOOTH, bluetooth_about(), false)
+    var sign: str = qpsigns.BLUETOOTH
+    if !uistate.powered() {
+        sign = qpsigns.BLUETOOTH_OFF
+    } else if uistate.link_state() == uistate.LINK_CONNECTED {
+        sign = qpsigns.BLUETOOTH_LINKED
+    }
+    let _s: usize = pageel.svg(face, "mark", sign)
+}
+
+fn small_tiles(parent: usize) {
+    var row: usize = fuiscene.NONE
+    var i: u64 = 0
+    while i < qptiles.small_count() || i % TILES_PER_ROW != 0 {
+        if i % TILES_PER_ROW == 0 {
+            row = pageel.box(parent, "smalls")
+        }
+        let cell: usize = pageel.box(row, "cell")
+        if i < qptiles.small_count() {
+            let t: u64 = qptiles.small_at(i)
+            let b: usize = pageel.button(cell, "flip", qpbase.K_TILE0 + t)
+            pageel.set_class(b, "on", qptiles.on(t))
+            let _s: usize = pageel.svg(b, "glyph", qptiles.sign(t))
+            fuiscene.ax_label(qpbase.K_TILE0 + t, qptiles.name(t))
+            let _n: usize = pageel.text(cell, "caps", qptiles.name(t))
+        }
+        i = i + 1
+    }
+}
+
+fn brightness_line(parent: usize) {
+    let plate: usize = pageel.box(parent, "level")
+    let _s: usize = pageel.svg(plate, "glyph", qpsigns.SUN)
+    let _r: usize = pageform.slider_wide(plate, qpbase.K_BRIGHT, LONG_SLIDER, qplevels.brightness_slider())
+    fuiscene.ax_label(qpbase.K_BRIGHT, qpbase.word("qs.bright\0"))
+    let _p: usize = pageform.percent(plate, "percent", qpbase.K_BRIGHT)
+}
+
+// The loudspeaker mutes; `long`: nothing stands behind the plate.
+fn volume_line(parent: usize, long: bool) {
+    var length: u64 = SHORT_SLIDER
+    if long {
+        length = LONG_SLIDER
+    }
+    let plate: usize = pageel.box(parent, "level")
+    let mute: usize = pageel.button(plate, "quiet", qpbase.K_MUTE)
+    fuiscene.ax_label(qpbase.K_MUTE, qpbase.word("qs.mute\0"))
+    var flags: u32 = 0 as u32
+    if qplevels.muted() {
+        flags = ds_symbol.MUTED
+    }
+    let _s: usize = qpparts.status(mute, "glyph", ds_symbol.VOLUME, qplevels.volume() as i64, flags)
+    let _r: usize = pageform.slider_wide(plate, qpbase.K_VOLUME, length, qplevels.volume_slider())
+    fuiscene.ax_label(qpbase.K_VOLUME, qpbase.word("qs.volume\0"))
+    let _p: usize = pageform.percent(plate, "percent", qpbase.K_VOLUME)
+}
+
+fn media_button(row: usize, sign: str, key: u64, able: bool) {
+    let b: usize = pageel.button(row, "tool bare", key)
+    pageel.set_class(b, "dimmed", !able)
+    let _s: usize = pageel.svg(b, "sign", sign)
+}
+
+fn media_card(parent: usize) {
+    if !mediacli.present() {
+        return
+    }
+    let card: usize = pageel.box(parent, "media")
+    if card != fuiscene.NONE {
+        scene.node_set_id(fscore.sc(), card, qsmedia.K_MEDIA as u32)
+    }
+    let _c: usize = pageel.svg(pageel.box(card, "cover"), "glyph", qpsigns.NOTE)
+    var by: u64 = mediacli.artist()
+    if octets.ld8(by, 0) == 0 {
+        by = mediacli.app()
+    }
+    let _w: usize = qpparts.words(card, mediacli.title(), by)
+    media_button(card, qpsigns.PREVIOUS, qsmedia.K_MPREV, mediacli.can_prev())
+    if mediacli.playing() {
+        media_button(card, qpsigns.PAUSE, qsmedia.K_MPLAY, true)
+    } else {
+        media_button(card, qpsigns.PLAY, qsmedia.K_MPLAY, true)
+    }
+    media_button(card, qpsigns.NEXT, qsmedia.K_MNEXT, mediacli.can_next())
+}
+
+fn battery_state() -> u64 {
+    return traypower.state(1, battery.percent(), battery.charging() as u64, battery.on_mains() as u64)
+}
+
+// "68 %, 4 h 56 min left"
+fn battery_words() -> u64 {
+    let p: u64 = (&time_text[0 as usize]) as u64
+    var n: u64 = text.digits(battery.percent(), p, false)
+    n = n + text.copy_text(p + n, PERCENT_SIGN.p as u64, 3)
+    let _n: u64 = battime.append(p, TIME_CAP, n)
+    return p
+}
+
+fn base_line(parent: usize) {
+    let row: usize = pageel.box(parent, "base")
+    if has_battery {
+        let b: usize = pageel.button(row, "charge", qpbase.K_BATTERY)
+        let flags: u32 = statussym.battery_flags(battery_state())
+        let _s: usize = qpparts.status(b, "mark", ds_symbol.BATTERY, battery.percent() as i64, flags)
+        let _t: usize = pageel.text(b, "note grow", battery_words())
+        fuiscene.ax_label(qpbase.K_BATTERY, qpbase.word("qs.battery\0"))
+    } else {
+        let _g: usize = pageel.box(row, "grow")
+    }
+    let _g: usize = qpparts.tool(row, "tool", qpsigns.GEAR, qpbase.K_ALL, qpbase.word("qs.settings\0"))
+    let _p: usize = qpparts.tool(row, "tool", qpsigns.POWER, qpbase.K_OFF, qpbase.word("qs.off.title\0"))
+}
+
+fn build(panel: usize) {
+    let wides: usize = pageel.box(panel, "wides")
+    net_tile(wides)
+    bluetooth_tile(wides)
+    small_tiles(panel)
+    if has_backlight {
+        brightness_line(panel)
+    }
+    let loud: usize = pageel.box(panel, "loud")
+    volume_line(loud, false)
+    let more: usize = pageel.button(loud, "edge", qpbase.K_SOUND)
+    let _c: usize = pageel.svg(more, "small", qpsigns.RIGHT)
+    fuiscene.ax_label(qpbase.K_SOUND, qpbase.word("qs.sound.title\0"))
+    media_card(panel)
+    base_line(panel)
+}

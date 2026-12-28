@@ -20,7 +20,7 @@ enum { DG_READY = 0, DG_COUNT = 1, DG_CUR = 9, DG_PANELW = 10, DG_PANELH = 11, D
        DG_GAMMA = 18, DG_BPP = 31, DG_BACKLIGHT_HW = 901 };
 enum { A_READY = 0, A_CAPREADY = 54 };
 enum { CPU_EIST = 1, CPU_HWP = 16 };
-enum { NG_READY = 0, NG_IP = 1, NG_MASK = 2, NG_GW = 3, NG_STATE = 8, NG_LINK = 13, NG_SPEED = 14, NG_HEALTH = 20 };
+enum { NG_READY = 0, NG_IP = 1, NG_MASK = 2, NG_GW = 3, NG_STATE = 8, NG_LINK = 13, NG_SPEED = 14, NG_HEALTH = 20, NG_UPKIND = 24 };
 enum { NET_ONLINE = 3 };
 enum { I_UPTIME = 1, I_FRAMES_FREE = 2, I_FRAMES_ALL = 3, I_YEAR = 12, I_MONTH, I_DAY, I_HOUR, I_MIN, I_SEC, I_TZMIN, I_MEM_USABLE = 21 };
 
@@ -46,6 +46,7 @@ static int fake_has(const char *name);
 
 // fake=nonet: the kernel has no network stack, every query fails (CAP_NET missing). Not part of fake=all.
 // OSUMRUN_FAKE_NET=1: the uplink is a Wi-Fi link with a lease (fixture.sh fake=wifi supplies the matching /proc/wlan).
+#define UPLINK_WLAN 6
 static long netget_field(long which) {
     if (fake_has("nonet")) return -ENODEV;
     if (!getenv("OSUMRUN_FAKE_NET")) return 0;
@@ -58,6 +59,7 @@ static long netget_field(long which) {
     case NG_LINK: return 1;
     case NG_SPEED: return 866;
     case NG_HEALTH: return 1;
+    case NG_UPKIND: return UPLINK_WLAN;
     }
     return 0;
 }

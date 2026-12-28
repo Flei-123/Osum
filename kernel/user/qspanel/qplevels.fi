@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Brightness and volume behind the two sliders: read from the system, set while the slider moves, kept for the next start.
+profile app
+
+import fuiscene
+import libc.io
+import qspanel.qpbase
+import qspanel.qptrace
+import shell.brightscale
+import shell.hwcaps
+import statekeep
+import ulib
+
+export { brightness_slider, volume_slider, volume, muted, sync, take_brightness, take_volume, toggle_mute, follow_drag, follow_brightness }
+
+const PERCENT_TO_SLIDER: u64 = 10
+const FULL_VOLUME: u64 = 100
+// Counter-proof of tools/qsfui/live.sh: with this file the brightness only follows when the slider is released.
+const NO_LIVE: str = "/etc/qsnolive\0"
+
+static mut dragged_to: u64 = 0xFFFFFFFFFFFFFFFF
+static mut live_known: bool = false
+static mut live: bool = true
+
+fn display(which: u64) -> u64 {
+    let v: u64 = ulib.sys(hwcaps.SYS_DISPGET, which, 0, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn audio(which: u64) -> u64 {
+    return ulib.sys(hwcaps.SYS_AUDGET, which, 0, 0)
+}
+
+fn has_audio() -> bool {
+    return audio(hwcaps.A_READY) == 1
+}
+
+fn volume() -> u64 {
+    if !has_audio() {
+        return 0
+    }
+    let v: u64 = audio(hwcaps.A_VOLUME)
+    if v > FULL_VOLUME {
+        return FULL_VOLUME
+    }
+    return v
+}
+
+fn muted() -> bool {
+    return !has_audio() || audio(hwcaps.A_MUTED) == 1
+}
+
+fn brightness_slider() -> i64 {
+    return brightscale.permille(display(hwcaps.DG_BRIGHT)) as i64
+}
+
+fn volume_slider() -> i64 {
+    return (volume() * PERCENT_TO_SLIDER) as i64
+}
+
+// Puts the system's levels into the sliders of the current window.
+fn sync() {
+    fuiscene.set_value(qpbase.K_BRIGHT, brightness_slider())
+    fuiscene.set_value(qpbase.K_VOLUME, volume_slider())
+}
+
+fn set_brightness(level: u64) -> u64 {
+    return ulib.sys(hwcaps.SYS_DISPSET, hwcaps.DS_BRIGHT, level, 0)
+}
+
+fn take_brightness() {
+    let level: u64 = brightscale.k_at(fuiscene.value_of(qpbase.K_BRIGHT) as u64)
+    let rc: u64 = set_brightness(level)
+    let _kept: u64 = statekeep.keep_brightness(level / hwcaps.BRIGHT_K_PER_PCT)
+    qptrace.field("qs: bright to =\0", level)
+    qptrace.field(" rc=\0", rc)
+    qptrace.end()
+}
+
+// A louder or quieter setting ends the mute, except at 0.
+fn take_volume() {
+    if !has_audio() {
+        return
+    }
+    let v: u64 = fuiscene.value_of(qpbase.K_VOLUME) as u64 / PERCENT_TO_SLIDER
+    let rc: u64 = ulib.sys(hwcaps.SYS_AUDSET, hwcaps.AS_VOLUME, v, 0)
+    let _kept: u64 = statekeep.keep_volume(v)
+    if v > 0 && muted() {
+        let _u: u64 = ulib.sys(hwcaps.SYS_AUDSET, hwcaps.AS_MUTE, 0, 0)
+        let _k: u64 = statekeep.keep_mute(false)
+    }
+    qptrace.field("qs: vol=\0", v)
+    qptrace.field(" rc=\0", rc)
+    qptrace.end()
+}
+
+fn toggle_mute() {
+    if !has_audio() {
+        return
+    }
+    let mute: bool = !muted()
+    let rc: u64 = ulib.sys(hwcaps.SYS_AUDSET, hwcaps.AS_MUTE, mute as u64, 0)
+    let _kept: u64 = statekeep.keep_mute(mute)
+    qptrace.field("qs: mute=\0", mute as u64)
+    qptrace.field(" rc=\0", rc)
+    qptrace.end()
+}
+
+fn follows_live() -> bool {
+    if !live_known {
+        live_known = true
+        let fd: u64 = io.open(NO_LIVE.p as u64, 0)
+        live = ulib.bad(fd)
+        if !live {
+            io.close(fd)
+        }
+    }
+    return live
+}
+
+// While the button is down the screen follows the brightness slider. true = the slider moved.
+fn follow_drag() -> bool {
+    if fuiscene.node_of_key(qpbase.K_BRIGHT) == fuiscene.NONE || !follows_live() {
+        return false
+    }
+    let at: u64 = fuiscene.value_of(qpbase.K_BRIGHT) as u64
+    if at == dragged_to {
+        return false
+    }
+    dragged_to = at
+    let level: u64 = brightscale.k_at(at)
+    let _rc: u64 = set_brightness(level)
+    qptrace.field("qs: live light=\0", level)
+    qptrace.end()
+    return true
+}
+
+// Fn keys, Settings and power saving change the level while the panel is open. true = the slider moved.
+fn follow_brightness() -> bool {
+    if fuiscene.node_of_key(qpbase.K_BRIGHT) == fuiscene.NONE {
+        return false
+    }
+    let level: u64 = brightscale.clamp_k(display(hwcaps.DG_BRIGHT))
+    if brightscale.k_at(fuiscene.value_of(qpbase.K_BRIGHT) as u64) == level {
+        return false
+    }
+    dragged_to = brightscale.permille(level)
+    fuiscene.set_value(qpbase.K_BRIGHT, dragged_to as i64)
+    return true
+}

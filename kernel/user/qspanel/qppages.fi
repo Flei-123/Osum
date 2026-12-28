@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The pages of the quick settings panel: which one is drawn and what a click does on it.
+profile app
+
+import fuiscene
+import qsmedia
+import qsmix
+import qsnet
+import qspanel.qpbase
+import qspanel.qpbt
+import qspanel.qplevels
+import qspanel.qpmain
+import qspanel.qpoff
+import qspanel.qpsound
+import qspanel.qptiles
+import qspanel.qptrace
+import qspanel.qpwifi
+import settingsopen
+
+export { STAY, REDRAW, CLOSE, build, show, act }
+
+const STAY: u64 = 0
+const REDRAW: u64 = 1
+const CLOSE: u64 = 2
+
+// Page numbers of kernel/user/settings.d/settings.pagemap.
+const SETTINGS_START: u64 = 0
+const SETTINGS_WIFI: u64 = 22
+const SETTINGS_SOUND: u64 = 29
+const SETTINGS_BLUETOOTH: u64 = 31
+
+fn build() {
+    let panel: usize = qpbase.begin_build()
+    if qpbase.page == qpbase.PAGE_NET {
+        qpwifi.build(panel)
+    } else if qpbase.page == qpbase.PAGE_BT {
+        qpbt.build(panel)
+    } else if qpbase.page == qpbase.PAGE_SOUND {
+        qpsound.build(panel)
+    } else if qpbase.page == qpbase.PAGE_OFF {
+        qpoff.build_off(panel)
+    } else if qpbase.page == qpbase.PAGE_POWER {
+        qpoff.build_modes(panel)
+    } else {
+        qpmain.build(panel)
+    }
+}
+
+fn show(page: u64) {
+    if qsnet.is_page() {
+        qsnet.back()
+    }
+    qpbase.page = page
+    if page == qpbase.PAGE_NET {
+        qsnet.open_page()
+    }
+    if page == qpbase.PAGE_POWER {
+        qptrace.say("qs: power page \0")
+        qptrace.end()
+    }
+}
+
+fn settings(page: u64) -> u64 {
+    settingsopen.open_settings(page)
+    qptrace.field("qs: settings page=\0", page)
+    qptrace.end()
+    return CLOSE
+}
+
+// The page a control leads to, PAGE_MAIN for none.
+fn page_behind(key: u64) -> u64 {
+    if key == qpbase.K_MORE0 + qptiles.T_NET { return qpbase.PAGE_NET }
+    if key == qpbase.K_MORE0 + qptiles.T_BLUETOOTH { return qpbase.PAGE_BT }
+    if key == qpbase.K_SOUND { return qpbase.PAGE_SOUND }
+    if key == qpbase.K_OFF { return qpbase.PAGE_OFF }
+    if key == qpbase.K_BATTERY { return qpbase.PAGE_POWER }
+    return qpbase.PAGE_MAIN
+}
+
+fn flip(t: u64) -> u64 {
+    let rc: u64 = qptiles.click(t)
+    qptrace.field("qs: tile n=\0", t)
+    qptrace.field(" to=\0", qptiles.on(t) as u64)
+    qptrace.field(" rc=\0", rc)
+    qptrace.end()
+    if t == qptiles.T_SNIP {
+        return CLOSE
+    }
+    return REDRAW
+}
+
+fn mix(key: u64) -> u64 {
+    let _c: bool = qsmix.click(key)
+    qptrace.field("qs: mix key=\0", key)
+    qptrace.field(" val=\0", qsmix.read_back(key))
+    qptrace.end()
+    return REDRAW
+}
+
+fn media(key: u64) -> u64 {
+    if key == qsmedia.K_MEDIA {
+        return STAY
+    }
+    let ok: bool = qsmedia.press(key)
+    qptrace.field("qs: media key=\0", key)
+    qptrace.field(" rc=\0", ok as u64)
+    qptrace.end()
+    return REDRAW
+}
+
+// Brightness and volume follow the slider on their own; only the loudspeaker sign has to be drawn again.
+fn level(key: u64) -> u64 {
+    if key == qpbase.K_BRIGHT {
+        qplevels.take_brightness()
+    } else if key == qpbase.K_VOLUME {
+        qplevels.take_volume()
+    } else {
+        qplevels.toggle_mute()
+    }
+    return REDRAW
+}
+
+fn act_power(key: u64) -> u64 {
+    if qpoff.act(key) {
+        return CLOSE
+    }
+    return REDRAW
+}
+
+fn act(key: u64) -> u64 {
+    if key == qpbase.K_BACK {
+        show(qpbase.PAGE_MAIN)
+        return REDRAW
+    }
+    if page_behind(key) != qpbase.PAGE_MAIN {
+        show(page_behind(key))
+        return REDRAW
+    }
+    if key == qpbase.K_ALL { return settings(SETTINGS_START) }
+    if key == qsnet.K_SETTINGS { return settings(SETTINGS_WIFI) }
+    if key == qpbase.K_SOUND_ALL { return settings(SETTINGS_SOUND) }
+    if key == qpbase.K_BT_ADD { return settings(SETTINGS_BLUETOOTH) }
+    if key == qpbase.K_BRIGHT || key == qpbase.K_VOLUME || key == qpbase.K_MUTE { return level(key) }
+    if key >= qpbase.K_PROFILE0 && key <= qpbase.K_SHUTDOWN { return act_power(key) }
+    if key >= qpbase.K_TILE0 && key < qpbase.K_MORE0 { return flip(key - qpbase.K_TILE0) }
+    if qsmix.is_key(key) { return mix(key) }
+    if qsmedia.is_key(key) { return media(key) }
+    if qpbt.owns_key(key) {
+        qpbt.act(key)
+        return REDRAW
+    }
+    if qsnet.owns_key(key) {
+        let _r: u64 = qsnet.act(key)
+        return REDRAW
+    }
+    return STAY
+}
