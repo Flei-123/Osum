@@ -12,6 +12,7 @@ cd "$(dirname "$0")/../.."
 summary_begin STDAPPS
 trap summary_guard EXIT
 . tools/usbimg/progs.sh
+. tools/usbimg/presets.sh
 # A fresh window repaints far more than the clock and the resource widgets (~1000 pixels).
 MIN_NEW_WINDOW_PX=3000
 SCREEN_W=1024
@@ -55,7 +56,8 @@ if python3 $PLAN check-bundles $(laid $without) > "$D/missing.txt" 2>&1; then ba
 if [ -n "${STDAPPS_IMAGE:-}" ]; then
     echo "== 2. built public image =="
     bash tools/mkfsfi/mkfs.sh list "$STDAPPS_IMAGE" > "$D/list.txt" 2>&1
-    bash tools/pkginv/bundles.sh "$D/list.txt" > "$D/image.txt"
+    # preinstalled packages are not part of the delivered program set, exactly as in tools/usbimg/build.sh
+    bash tools/pkginv/bundles.sh "$D/list.txt" $(preset_default universal) > "$D/image.txt"
     [ -s "$D/image.txt" ] && python3 $PLAN check-bundles $(cat "$D/image.txt") && ok "image start menu matches the plan" || bad "image start menu differs from the plan"
     for prog in calc nedit pdfview vplay; do
         grep -q "^/bin/$prog " "$D/list.txt" && bad "$prog: Store program is in the image" || ok "$prog: not in the image"
