@@ -33,10 +33,10 @@ DREH="$OUT/drehbuch.txt"
   echo "warteauf settings: nav route=settings://personalization page=0 || 90"
   python3 -I tools/settingsnav/steps.py 20
   echo "warteauf settings: rect name=tbclear || 60"; echo "warte 2"
-  echo "klicksuche srecttbclear 700,400"; echo "warte 3"; echo "foto taskbar"
+  echo "klicksuche srecttbclear 700,400"; echo "warte 3 the switch slides and logs only the start"; echo "foto taskbar"
   python3 -I tools/settingsnav/steps.py 21
   echo "warteauf settings: rect name=efshad || 60"; echo "warte 2"
-  echo "klicksuche srectefshad 700,400"; echo "warte 3"; echo "foto effects"
+  echo "klicksuche srectefshad 700,400"; echo "warte 3 the switch slides and logs only the start"; echo "foto effects"
   echo "taste alt-f4"; echo "warte 4"
 } > "$DREH"
 DESIGNBUILD="${DESIGNBUILD:-$TMPD/build}" bash tools/design/audit.sh "$OUT" accel=kvm uitrace=yes \
