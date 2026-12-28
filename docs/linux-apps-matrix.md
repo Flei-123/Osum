@@ -45,6 +45,26 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 | WordCraft | 0.21.0 | yes | no | yes | not reached | 132 | usable (start screen) |
 | Craft Launcher | 0.21.1 | yes | mouse | - | - | not measured | usable with network: installed AniCraft from GitHub and opened it; without network it aborts (`free(): invalid pointer`, rc 134) |
 
+## Everyday programs (state on 28.12.2026)
+
+"ok" = seen in a QEMU run; "untested" = not measured, not a claim in either direction. Columns: installs from the store, starts, input, open, save, closes cleanly, starts a second time. None of the builder packages below is in the live store (only Firefox is, not measured in this round).
+
+| program | install | start | input | open | save | close | 2nd start | evidence |
+|---|---|---|---|---|---|---|---|---|
+| LibreOffice Writer | ok (23.12.) | ok | ok | untested | ok (`.docx`, file present, content not checked) | untested | untested | 28.12., one run |
+| LibreOffice Calc | ok (23.12.) | ok (23.12.) | ok (23.12.) | ok (23.12., dialog lists files) | ok (23.12., `.ods`) | untested | untested | 23.12. |
+| LibreOffice Impress | ok (23.12.) | ok (template dialog) | untested | untested | untested | untested | untested | 28.12., one run |
+| GridCraft (spreadsheet) | ok (23.12.) | ok | ok | ok | ok | ok | untested | 23.12. |
+| PdfCraft (PDF reader) | untested | ok | ok | ok (dialog) | untested | untested | untested | 23.12. |
+| mpv | untested | ok | ok | untested | - | untested | untested | GUI apps table below |
+| zathura (PDF) | untested | ok | not seen | untested | - | untested | untested | GUI apps table below |
+| xarchiver (archiver) | untested | broken at last run, fix not re-tested | - | - | - | - | - | GUI apps table below |
+| GIMP / Krita, Inkscape, Thunderbird, VS Code / VSCodium, Electron chat, VLC | untested | untested | untested | untested | untested | untested | untested | no run (VSCodium needs `--no-sandbox`) |
+
+Harness notes: on a loaded host the LibreOffice window can take longer than the probe waits, so keys are lost (raise the wait column, here 420 s) and the boot self-tests may end the run early (`GUIAPPS_KARGS="nosched noproc nofs"`).
+
+Messages in Firefox's log that are harmless: `CanCreateUserNamespace() clone() failure: EINVAL` (same answer as a Linux kernel without user namespaces, Firefox then runs without that sandbox layer) and dbus-daemon `Failed to set fd limit to 65536` (the hard limit here is 4096, `ksproc.MAX_FD`).
+
 ## LibreOffice 25.2.3 (Debian 13, gtk3 backend)
 
 Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times are upper bounds). "Start" = seconds until the window appears (two runs for Writer). The GTK file dialog of LibreOffice is used, not the OrientOS picker.
@@ -57,7 +77,9 @@ Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times a
 
 Start is not reliable: in a third run at a host load above 150, Writer aborted with an uncaught `RuntimeException` before its window and Calc showed no window within 220 s. Writer started in the two other runs, Calc in one of two.
 
-Both SEGV crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
+Update 28.12.2026 (main 47f078ec4, one run each): Writer saved `/root/probe1.docx` after "Confirm File Format" without a crash, and Impress reached its window. The cause of the earlier crashes was never identified, so treat this as "not seen again", not as fixed; the start under load has not been re-measured.
+
+The crashes of 23.12.: both SEGV crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
 
 ### Trademark terms (read 23.12.2026, redistribution)
 
