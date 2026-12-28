@@ -2,9 +2,13 @@
 
 ## Split
 - **OTA (image)**: kernel, compositor/window manager, taskbar/shell, fUi runtime, the store itself, `opk`, `ota`.
-- **Store packages**: every app listed in `tools/store/preinstalled.txt` (explorer, calc, settings, snip, viewer).
-  The image still ships them as bundles (`/apps/<name>.osp` with a root-owned `SYSTEM` marker) so a fresh
-  device works offline; the bundle INFO `version=` is the version the store reports as "installed".
+- **Fixed programs** of the delivered image: desktop, Settings, File Explorer, Terminal, Store, Certus. Besides them
+  only system tools stay visible (installer, device manager, task manager, recycle bin, vault). Every other program is
+  left out of the delivered (public/universal) image and comes from the Store; gate images still carry all of them.
+- **One list**: `tools/pkginv/plan.tsv` decides what the image keeps, what the Store updates and what the gate
+  `stdapps` allows. Devices that already have a program keep it: a system update never deletes files.
+- **Missing program**: opening a file whose program is not installed asks to fetch it from the Store
+  (`kernel/user/handler.fi`, `msgbox --get <app>`).
 
 ## Rules (implemented)
 1. **Installed**: `opk catalog` reports an image bundle without package as installed; it is current unless the
@@ -16,10 +20,10 @@
 3. **No rollback by the image**: when the image bundle is the same or newer, the image wins; the package is ignored
    until it is newer again. `opk remove <app>` restores the shipped INFO/start (nothing parked is left).
 4. **Not removable**: apps of the essential/optional class in `lib/store/sysclass.fi` carry `s_system` and get no
-   uninstall button (explorer, settings, calc, snip, viewer).
+   uninstall button (explorer, settings).
 
 ## Publishing
-`bash tools/store/publish-bundles.sh [--dry] [--force] [<app> ...]` builds every app of `preinstalled.txt` (ELF from
+`bash tools/store/publish-bundles.sh [--dry] [--force] [<app> ...]` builds every app of the plan (ELF from
 `tools/sync/build.sh`, symbol, recipe) and packages the ones whose content changed: `build=` in the signed package meta is
 sha256(ELF + INFO + symbol) (`tools/store/bundlelib.sh`), compared with the live package. The package version is the INFO
 `version=` plus the commit count (`1.0.0.8924`), so every change is strictly newer than the last and nobody bumps INFO by hand
@@ -46,8 +50,8 @@ bundle (or gives it back), `opk` points `/bin/<program>` at the new `start` (`ke
 
 ## System update leaves Store apps alone
 Rule: the system feed (`system/<channel>`, overlay + `syslink` + `sysapp`) changes system parts only. An app of
-`tools/store/preinstalled.txt` is changed only by the Store; a system update never overwrites a newer Store version.
-- **One list**: `tools/store/preinstalled.txt`. `bash tools/store/gen-storelist.sh` writes `lib/store/storelist.fi`
+`tools/pkginv/plan.tsv` is changed only by the Store; a system update never overwrites a newer Store version.
+- **One list**: `tools/pkginv/plan.tsv`. `bash tools/store/gen-storelist.sh` writes `lib/store/storelist.fi`
   (`<app>:<program>` per line, program from the bundle `start.txt`); `--check` fails when it is stale (osupdate gate 29).
 - **Device rule** (`kernel/user/ota/apply/oastore.fi`): an overlay entry is skipped when it names a file of a Store app
   (`/apps/<app>.osp/...` or `/bin/<program>`) and the bundle `/apps/<app>.osp` exists, as image bundle or as active

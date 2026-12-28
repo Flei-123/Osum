@@ -44,7 +44,7 @@ copy. Default revision = live revision + 1.
 Device: `ota system apply` (on demand) or the service round (schedule `sysabstand=`, default 6 h).
 
 ## 4. Store apps are excluded
-`sysapp` is for system apps only. An app listed in `tools/store/preinstalled.txt` (explorer, calc, settings, snip,
+`sysapp` is for system apps only. An app listed in `tools/pkginv/plan.tsv` as Store-updated (`plan.py store-apps`; explorer, calc, settings, snip,
 viewer) is updated by the Store; the device skips its `sysapp` line (`ota: app is updated by the Store, skipped: <name>`),
 `publish-app.sh` refuses to publish it, and the overlay never writes its bundle files either
 (`docs/APP-STORE-SPLIT.md`, gate osupdate section 29).

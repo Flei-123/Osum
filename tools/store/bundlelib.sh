@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Sourced by publish-bundles.sh and check-bundles.sh: how a preinstalled app bundle is built and
+# Sourced by publish-bundles.sh, check-bundles.sh and tools/storeapps/run.sh: how a preinstalled app bundle is built and
 # identified. Needs ROOT (repo root) and FIRNLIB exported by the caller.
 
 store_apps() {
@@ -52,6 +52,27 @@ bundle_content_sha() { # <app> <work>
     stamp_info "$ROOT/assets/apps/$app.osp/INFO" 0 "$work/$app/INFO.identity"
     cat "$work/$app/bin/$(cat "$work/$app/prog").elf" "$work/$app/INFO.identity" "$work/$app/symbol" \
         | sha256sum | awk '{print $1}'
+}
+
+# Builds the signed-package input of one bundle; needs WORK, OPK (the opk tool) and ABI.
+build_package() { # <app> <version> <build sha> -> $WORK/<app>-<version>.opk
+    local app=$1 version=$2 build=$3 bundle=$ROOT/assets/apps/$1.osp prog
+    prog=$(cat "$WORK/$app/prog")
+    stamp_info "$bundle/INFO" "$2" "$WORK/$app/INFO"
+    cat > "$WORK/$app/rezept" <<EOF
+name=$app
+version=$version
+titel=$(info_value "$bundle/INFO" name)
+info=$(info_value "$bundle/INFO" info)
+keys=$(info_value "$bundle/INFO" keys)
+handle=fenster
+abi=$ABI
+build=$build
+datei=start $WORK/$app/bin/$prog.elf
+datei=INFO $WORK/$app/INFO
+datei=symbol $WORK/$app/symbol
+EOF
+    python3 "$OPK" bauen "$WORK/$app/rezept" -o "$WORK/$app-$version.opk" > /dev/null
 }
 
 # The `build=` of the package the live INDEX offers for <app>; empty when none.
