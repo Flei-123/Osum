@@ -63,7 +63,7 @@ for f in tools/settingsman/cases/*.txt; do
     esac
 done
 ok "golden files: every ok_* is accepted, every rej_* rejected with empty tables"
-head -1 tools/settingsman/builtin.expect | grep -q '^ok app=settings items=234 pages=25 warns=0$' \
+head -1 tools/settingsman/builtin.expect | grep -q '^ok app=settings items=215 pages=25 warns=0$' \
     && ok "settings manifest: accounts, network, display, personal, system and tools pages, no warnings" || bad "accounts page header: $(head -1 tools/settingsman/builtin.expect)"
 
 echo "== 2. limits =="
@@ -140,35 +140,26 @@ if "fuiscene.label(left, (&l_nzust" in src: bad("the Network page is built by ha
 if '__include_str("../settings.d/display.bind")' not in src: bad("the display binding names are not embedded in settings.fi")
 if "fuiscene.label(left, (&l_screen" in src: bad("the Display page is built by hand again")
 if '__include_str("../settings.d/personal.bind")' not in src: bad("the personal binding names are not embedded in settings.fi")
-m = re.search(r"fn page_effects\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
-if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 1 or "section(left)" not in m.group(1): bad("page_effects is not a page_man wrapper plus the font section")
-for fnname in ("page_taskbar", "page_proto"):
-    m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
-if not re.search(r"fn page_info\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_info is not a one-line page(left) wrapper")
-if not re.search(r"fn page_update\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_update is not a one-line page(left) wrapper")
-if not re.search(r"fn page_network\(left: usize, right: usize\) \{\n    page\(left\)\n    usb_row\(left\)\n\}\n", src): bad("page_network is not the address page plus the USB row")
-m = re.search(r"fn page_vorl\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
-if not m or m.group(1).count("\n") != 1 or "page(4, (&pid_presetsel" not in m.group(1) or "page(3, (&pid_presets" not in m.group(1): bad("page_vorl is not the preset page plus the transfer page")
-m = re.search(r"fn page_login\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
-if not m or m.group(1).count("\n") != 1 or "page(3, (&pid_password" not in m.group(1) or "page(3, (&pid_pin" not in m.group(1): bad("page_login is not the password page plus the PIN page")
-if not re.search(r"fn page_system\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_system is not a one-line page(left) wrapper")
-for fnname in ("page_sync", "page_bridge", "page_rechte"):
-    m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or ("page_man(5," not in m.group(1) and "    page(5," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+# Every page of the manifest is opened by its id; which adapter serves it stands in one table (setpages.manifest_page).
+pages_src = open("kernel/user/settings/setpages.fi", encoding="utf-8").read()
+for pid in ("sync", "bridge", "system", "rights", "proto", "time", "lock", "language", "accounts", "display2", "display3", "effects", "presets", "presetsel", "password", "pin"):
+    if '"%s\\0"' % pid not in pages_src: bad("setpages does not open the %s page" % pid)
+# One look: a control of a page is a row of setrow/pageform, never a painted widget of its own.
+OLD = re.compile(r"fuiscene\.(label_muted|label_heading|label_error|label_tone|button\w*|toggle|check|segmented|select\w*|choice\w*|ftile\w*|card_soft|icon_button|slider|entry)\(|navview\.infobar")
+import glob
+for path in glob.glob("kernel/user/settings/*.fi") + ["kernel/user/setbt.fi", "kernel/user/setmixer.fi"]:
+    for n, line in enumerate(open(path, encoding="utf-8"), 1):
+        if OLD.search(line): bad("%s:%d builds a control without setrow: %s" % (path, n, line.strip()[:70]))
+if not OLD.search("fuiscene.button_main(row, 0)"): bad("the check for old controls finds nothing")
 if '__include_str("../settings.d/tools.bind")' not in src: bad("the tools binding names are not embedded in settings.fi")
 if "fn net_tables" in src or "fuiscene.label(left, (&l_yprov" in src: bad("a tools page is built by hand again")
 if "fn man_shown" in src: bad("man_shown is back: conditions belong in the manifest (when/unless)")
-for fnname in ("page_time", "page_benut", "page_sprache"):
-    m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or ("page_man(3," not in m.group(1) and "    page(3," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 netsub = open("kernel/user/settings/setnetsub.fi").read()
-for fnname in ("page_details", "page_wifi", "usb_row", "page_connections"):
+for fnname in ("page_network", "page_details", "page_wifi", "page_connections"):
     if not re.search(r"fn %s\(" % fnname, netsub): bad("setnetsub.%s is missing" % fnname)
 for pid in ("netdetails", "wifi", "usbnet", "netv"):
     if '"%s\\0"' % pid not in netsub: bad("setnetsub does not open the %s page" % pid)
-if "manifest.page_find(pid)" not in netsub: bad("setnetsub does not read the manifest")
-if "page_man(" in netsub: bad("setnetsub falls back to page_man")
+if "setmanpage.page(" not in netsub: bad("setnetsub does not read the manifest")
 sys.exit(rc)
 PY
 
@@ -275,7 +266,7 @@ for key, ty, kind, act in binds:
 for k in ("settings.catpkg", "settings.pkg.ok", "settings.pkg.ask", "settings.pkg.err", "settings.pkg.nobus", "settings.pkg.deny"):
     for nm, cat in (("en", en), ("de", de)):
         if not re.search(r"^" + re.escape(k) + r" = ", cat, re.M): bad("catalogue key %s missing in %s" % (k, nm))
-for need in ("manifest.add_pkg(", '".prog/SETTINGS', "page_pkg(cl, cr, active_tab - R_ANZ)", "pkg_init()", "tab_key(p)", "key >= K_PKGTAB0", "kind == CLICK_PACKAGE"):
+for need in ("manifest.add_pkg(", '".prog/SETTINGS', "page(at, r - R_ANZ)", "pkg_init()", "tab_key(p)", "key >= K_PKGTAB0", "kind == CLICK_PACKAGE"):
     if need not in src: bad("settings.fi lacks: " + need)
 # every action call goes through the namespace check
 for fn in ("fn pkg_click", "fn pkg_read_page"):
@@ -337,7 +328,7 @@ sp_mutation() { # name file-in-copy sed-expr
     esac
     if [ -n "$(single_place "$T/spm")" ]; then ok "old state '$1' turns the single-place check red"; else bad "old state '$1' SURVIVED the single-place check"; fi
 }
-sp_mutation page-group-read kernel/user/settings/setsyspkg.fi 's|^fn pkg_two|fn pkg_old() { let g: u64 = manifest.page_group(0) }\nfn pkg_two|'
+sp_mutation page-group-read kernel/user/settings/setsyspkg.fi '1a fn pkg_old() { let g: u64 = manifest.page_group(0) }'
 sp_mutation group-table +kernel/user/settings.d/groups.names
 sp_mutation app-name-in-core kernel/user/settings/setpages.fi '1i // xremote'
 sp_mutation package-category kernel/user/settings/setsyscat.fi 's|return cat_of(setbase.R_APPS)|return 7|'
@@ -388,6 +379,8 @@ mutate unknown-type-rejects '        warns = warns + 1
         pend_cond = 0
         pend_need = 0
         pend_free = 0
+        pend_sign = 0
+        pend_sub = 0
         return 1
     }
     var label: u64 = 0' '        return fail(E_ITEM, line)
@@ -396,6 +389,7 @@ mutate unknown-type-rejects '        warns = warns + 1
 mutate unknown-word-rejects '    // unknown line word: skipped, counted
     warns = warns + 1
     return 1' '    return fail(E_ITEM, line)'
+mutate sign-twice-ok 'if nw != 2 || *slot != 0 {' 'if nw != 2 {'
 mutate reject-keeps-tables '        n_items = base_items
         n_pages = base_pages' '        n_pages = base_pages'
 mutate action-without-label 'if ty == T_ACTION && label == 0 {' 'if false {'

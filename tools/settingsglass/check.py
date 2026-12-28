@@ -14,7 +14,6 @@ def old_drawing(tree):
     rules = [
         ("kernel/user/settings/setbuild.fi", "fn search_bar", "the centred search row is back"),
         ("kernel/user/settings/setbuild.fi", "plate_node", "the side column paints its own plate"),
-        ("kernel/user/settings/setsubrow.fi", "uisurface", "a link row paints a card of its own"),
         ("kernel/user/settings/setsyscat.fi", "two_cols", "pages have two card columns again"),
     ]
     found = [why for path, word, why in rules if word in (tree / path).read_text()]

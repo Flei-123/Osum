@@ -6,7 +6,7 @@
 #
 #   nav1  640x480, scale 1 -> window 600 wide: navigation mode (list, page with Back)
 #   nav2  1280x800, scale 2 -> 640x400 points: navigation mode, low
-#   low   800x480, scale 1 -> two-column squeeze + scrolling page area (no navigation mode)
+#   low   1024x480, scale 1 -> list and page side by side, low: both scroll (no navigation mode)
 #
 # `rad -N` = N notches DOWN (the guest sees wheel up for a positive QEMU dz).
 # Per boot (tools/design/audit.sh): open Settings, wheel over the list (to the end, then 3 notches back), open "Updates" (nav) / "Netz" (low), wheel over the page, Back.
@@ -24,7 +24,7 @@ for cfg in $CFGS; do
   case "$cfg" in
     nav1) RES=640x480;  EXTRA="" ;;
     nav2) RES=1280x800; EXTRA="uiscale=2" ;;
-    low)  RES=800x480;  EXTRA="" ;;
+    low)  RES=1024x480; EXTRA="" ;;
     *) echo "unknown cfg $cfg"; exit 2 ;;
   esac
   D="$OUT/$cfg"

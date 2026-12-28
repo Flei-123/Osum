@@ -43,7 +43,7 @@ def judge(txt):
         ok(" r0=%d" % SOUND_PAGE in rest, "first row of the result list is the Sound page (%s)" % rest.strip())
         ok(n <= 12, "result list within its cap (%d)" % n)
     ok(not re.search(r"CRASH|EXCEPTION", txt), "no crash lines")
-    ok("settings: sound none" not in txt, "no info bar message when the sound card is present")
+    ok("settings: sound none" not in txt, "no missing-device row when the sound card is present")
     return res
 
 
@@ -65,8 +65,8 @@ def judge_nodev(txt):
 
     ctl = [int(m.group(2)) for m in CTL.finditer(txt) if int(m.group(1)) == SOUND_PAGE]
     ok(ctl, "Sound page built without a card (page=29)")
-    ok(ctl and max(ctl) == 1, "only the info bar without a card, no volume/mute controls (%s)" % ctl)
-    ok(re.search(r"^settings: sound none$", txt, re.M), "info bar branch taken (settings: sound none)")
+    ok(ctl and max(ctl) == 0, "no volume/mute controls without a card (%s)" % ctl)
+    ok(re.search(r"^settings: sound none$", txt, re.M), "the page says that there is no sound device (settings: sound none)")
     ok(not re.search(r"CRASH|EXCEPTION", txt), "no crash lines without a card")
     return res
 
@@ -96,7 +96,7 @@ def main():
     }
     if raw2 is not None:
         doctored2 = {
-            "info bar line missing": "\n".join(l for l in raw2.splitlines() if l != "settings: sound none"),
+            "no-device line missing": "\n".join(l for l in raw2.splitlines() if l != "settings: sound none"),
             "controls with no card": CTL.sub(lambda m: "settings: controls page=%s n=3" % m.group(1), raw2),
         }
         for name, d in doctored2.items():

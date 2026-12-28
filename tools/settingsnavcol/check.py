@@ -66,6 +66,8 @@ lone = {tab_name(p) for p in landing_pages}
 side = side_tabs(first)
 check(len(side) == len(heads) + 1, "navigation column holds exactly %d main categories plus Home (%d)" % (len(heads), len(side)))
 check(side <= want | lone, "navigation column holds no sub-page: %s" % sorted(side - want - lone))
+search = first.get("wdu")
+check(search is not None and side and search[1] + search[3] <= min(first[t][1] for t in side), "the search field sits above the navigation column")
 check(all(side_tabs(r) == side for r in reports), "navigation column stays identical on every page")
 sub = [r for r in reports if "tab32" in r and "tabb" in r]
 check(bool(sub), "system page offers the display and monitors pages as rows in the content")

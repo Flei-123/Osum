@@ -35,7 +35,6 @@ printf 'lang=%s\n' "$lang" > "$W/locale.conf"
 printf 'root:x:0:0:root:/users/tester:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n' > "$W/passwd"
 printf '%s\n' "$lang" > "$W/userlocale"
 printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\nalign=left\nlabels=never\n' > "$W/taskbar.conf"
-printf 'flat\n' > "$W/setflat"
 printf 'virtio-gpu\n' > "$W/gpu"
 # fake=wifi: an adapter that is connected to HomeNet-5G and sees three more networks (format: lib/wlan/scanfmt.fi)
 printf 'driver=bound iwlwifi\nconn rssi=-48 ssid=HomeNet-5G\nip=192.168.1.23\nnet HomeNet-5G ch=36 sec=wpa2 rssi=-48\nnet Office ch=6 sec=wpa2 rssi=-58\nnet Fritz-Box-72 ch=11 sec=wpa3 rssi=-67\nnet Cafe Guest ch=1 sec=open rssi=-74\n' > "$W/wlan"
@@ -77,7 +76,7 @@ printf 'on\n' > "$W/uitrace"
     echo "/lib/icons.ttf=assets/osum-icons.ttf"
     echo "/bin/"
     echo "/etc/"
-    for f in theme.conf time.conf locale.conf passwd taskbar.conf setflat uitrace; do echo "/etc/$f=$W/$f@0644"; done
+    for f in theme.conf time.conf locale.conf passwd taskbar.conf uitrace; do echo "/etc/$f=$W/$f@0644"; done
     echo "/etc/wallpaper=assets/wallpapers/lake.jpg@0644"
     echo "/etc/wallpapers/"
     echo "/etc/wallpapers/sea.jpg=assets/wallpaper-sea.jpg@0644"

@@ -44,6 +44,8 @@ trap 'rm -rf "$W"' EXIT
         gcc -O2 -Wall -static-pie -fPIE -o "$CACHE/osumrun" "$HERE"/src/*.c || exit 1
     fi
     bash tools/sync/build.sh "$CACHE/build" 0 settings > "$CACHE/build.log" 2>&1 || { cat "$CACHE/build.log" >&2; exit 1; }
+    # A copy of its own: the next preview may rebuild the shared program while this one still draws its pages.
+    cp "$CACHE/build/settings.elf" "$W/settings.elf" || exit 1
 ) 9> "$CACHE/lock" || exit 1
 
 # 2. the file tree the app sees; every page gets its own copy (the app writes state files)
@@ -56,7 +58,7 @@ render_page() {
     local p=$1 d="$W/fx-$1"
     cp -a "$W/base" "$d"
     OSUMRUN_W=$RESW OSUMRUN_H=$RESH OSUMRUN_SCALE_PCT=$pct OSUMRUN_SETTLE_MS=$settle OSUMRUN_OUTDIR="$W/out" \
-        OSUMRUN_OUT="page-$p.ppm" timeout 60 "$CACHE/osumrun" "$d" "$CACHE/build/settings.elf" settings "page=$p" \
+        OSUMRUN_OUT="page-$p.ppm" timeout 60 "$CACHE/osumrun" "$d" "$W/settings.elf" settings "page=$p" \
         > "$W/out/page-$p.log" 2>&1
     echo $? > "$W/out/page-$p.rc"
     rm -rf "$d"

@@ -72,7 +72,7 @@ if nav:
             bad = [n for n, (x, y, w, h) in r.items() if n != "waa" and w > 0 and x + w > right + 1]
             ok(not bad, "no reported control past the right edge (%s)" % ",".join(bad[:6]))
 else:
-    ok(first[0] == 0, "no navigation mode in an 800 point window")
+    ok(first[0] == 0, "no navigation mode in a window wide enough for list and page")
     pg = [l for l in lays if l[3] > 0]
     ok(any(l[3] > 0 and l[4] > 0 for l in pg), "page area reports content and view sizes")
     if any(l[3] > l[4] for l in pg):

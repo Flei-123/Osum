@@ -26,7 +26,7 @@ for cfg in $CFGS; do
   } > "$SCRIPT"
   export DESIGNBUILD="${DESIGNBUILD:-$D-build}"
   # shellcheck disable=SC2086
-  bash tools/design/audit.sh "$D" accel=kvm uitrace=yes halt=260 res=1920x1080 lang=de sidebar=tree $EXTRA drehbuch="$SCRIPT" > "$D.log" 2>&1
+  bash tools/design/audit.sh "$D" accel=kvm uitrace=yes halt=260 res=1920x1080 lang=de $EXTRA drehbuch="$SCRIPT" > "$D.log" 2>&1
   echo "== $cfg ($EXTRA)"
   python3 -I tools/tbsettings/check.py "$D/serial.txt" "$D/page.ppm" "${cfg#s}" || failed=$((failed+1))
   rm -rf "$D-build" "$SCRIPT"

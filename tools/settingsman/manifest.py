@@ -69,6 +69,7 @@ def parse(data, cat=None, expect=None):
     col = 0
     prev_field = False
     pend = None
+    dress = {}  # `sign` and `sub` waiting for the next field
     pneed = None  # ("needs", cap) or ("free",) waiting for the next field
 
     def put(w):
@@ -91,7 +92,7 @@ def parse(data, cat=None, expect=None):
         if many:
             raise Reject(E_ITEM, line)
         kw = w[0]
-        if (pend is not None or pneed is not None) and kw not in (b"label", b"note", b"sep", b"row", b"field", b"when", b"unless", b"needs", b"free"):
+        if (pend is not None or pneed is not None or dress) and kw not in (b"label", b"note", b"sep", b"row", b"field", b"when", b"unless", b"needs", b"free", b"sign", b"sub"):
             raise Reject(E_ITEM, line)
         was_field = prev_field
         prev_field = False
@@ -146,15 +147,18 @@ def parse(data, cat=None, expect=None):
             continue
 
         def add(item):
-            nonlocal pend, pneed
-            if pneed is not None and item["kind"] != "field":
+            nonlocal pend, pneed, dress
+            if (pneed is not None or dress) and item["kind"] != "field":
                 raise Reject(E_ITEM, line)
             item["cond"] = pend[0] if pend else None
             item["neg"] = pend[1] if pend else 0
             item["need"] = pneed[1] if pneed and pneed[0] == "needs" else None
             item["free"] = bool(pneed and pneed[0] == "free")
+            item["sign"] = dress.get("sign")
+            item["sub"] = dress.get("sub")
             pend = None
             pneed = None
+            dress = {}
             if len(items) >= MAX_ITEMS or len(cat.items) + len(items) >= CAT_ITEMS:
                 raise Reject(E_FULL, line)
             item["col"] = "right" if col else "left"
@@ -169,6 +173,15 @@ def parse(data, cat=None, expect=None):
             if not name_ok(w[1], 40):
                 raise Reject(E_NAME, line)
             pend = (put(w[1]), 1 if kw == b"unless" else 0)
+            continue
+        if kw in (b"sign", b"sub"):
+            if not pages:
+                raise Reject(E_NO_PAGE, line)
+            if len(w) != 2 or kw.decode() in dress:
+                raise Reject(E_ITEM, line)
+            if not name_ok(w[1], 40):
+                raise Reject(E_NAME, line)
+            dress[kw.decode()] = put(w[1])
             continue
         if kw in (b"needs", b"free"):
             if not pages:
@@ -238,6 +251,7 @@ def parse(data, cat=None, expect=None):
                 warns += 1
                 pend = None
                 pneed = None
+                dress = {}
                 continue
             label = None
             default = None
@@ -272,7 +286,7 @@ def parse(data, cat=None, expect=None):
         warns += 1
     if st < 2:
         raise Reject(E_HEADER, line)
-    if pend is not None or pneed is not None:
+    if pend is not None or pneed is not None or dress:
         raise Reject(E_ITEM, line)
     cat.apps.append(app)
     cat.app_first.append(len(cat.pages))
@@ -308,7 +322,8 @@ def show_item(it, out):
         else:
             out.append("  field %s %s %s %s %s%s%s" % (it["col"], it["key"], it["type"], it["label"] or "-", it["def"] or "-",
                        (" read=" + it["read"]) if it.get("read") else "", (" write=" + it["write"]) if it.get("write") else "")
-                       + ((" needs=" + it["need"]) if it.get("need") else "") + (" free" if it.get("free") else ""))
+                       + ((" needs=" + it["need"]) if it.get("need") else "") + (" free" if it.get("free") else "")
+                       + ((" sign=" + it["sign"]) if it.get("sign") else "") + ((" sub=" + it["sub"]) if it.get("sub") else ""))
 
 
 def dump(data):

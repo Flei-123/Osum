@@ -9,7 +9,7 @@
 # Settings prints `settings: controls page=3 n=<count>` after every page build and the rect of every control.
 # tools/settingsmode/check.py judges: manual = N+3 controls (IP, mask, gateway entries), automatic = N, manual again = N+3,
 # the entry rects appear in manual mode, and it proves itself red on doctored copies of the log (counter-proof).
-# The default window is 800x480 (low): the sidebar cannot show every tab there; picture 05 (last tab opened by its rect) is the look
+# The default window is 1024x480 (low): the sidebar cannot show every tab there; picture 05 (last tab opened by its rect) is the look
 # at the sidebar reveal (a search filters the sidebar, so it cannot test scrolling).
 # Load-proof (r1611): every step waits for the state it needs (`settings: menu open`, the next `settings: controls`, the
 # rebuilt tab rects) instead of a fixed delay; the script ends the machine itself (`monitor quit`), halt= is only the ceiling (SM_HALT).
@@ -17,7 +17,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 OUT=""
-RES=800x480
+RES=1024x480
 for a in "$@"; do case "$a" in res=*) RES=${a#res=} ;; *) OUT=$a ;; esac; done
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
@@ -48,8 +48,8 @@ YRES=${RES#*x}
   echo "marke settings: controls page=3"
   echo "taste ret"; echo "warteneu settings: controls page=3 || 90"
   echo "warte 2"; echo "foto 04-manual-again"
-  echo "marke settings: state tab=11"
-  python3 -I tools/settingsnav/steps.py 11; echo "warteneu settings: state tab=11 || 90"
+  echo "marke settings: state tab=14"
+  python3 -I tools/settingsnav/steps.py 14; echo "warteneu settings: state tab=14 || 90"
   echo "warte 2"; echo "foto 05-last-tab"
   echo "monitor quit"
 } > "$DREH"
