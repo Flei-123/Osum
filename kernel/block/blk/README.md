@@ -13,6 +13,6 @@ Block layer bodies (RAM disk, ATA/AHCI/NVMe devices, sector cache, write-back, r
 - `blkserve`: serving reads from cache, device reads (ahci/ata/nvme), flush.
 - `blkbarrier`: which fixed drives hold writes their own cache has not flushed yet.
 - `blklost`: counter of acknowledged writes that never reached the device.
-- `blkread` / `blkwrite`: public read/write paths (plain, crypt, mounted, raw, runs).
+- `blkread` / `blkwrite`: public read/write paths (plain, crypt, mounted, raw, runs). Gates for paging reads: `tools/faultread`.
 
 Callers: file systems and drivers through the wrappers in `blk.fi`. Gates: `fsck`, `fsrobust`, `ahci`, `nvmeinit`, `diskfault`.
