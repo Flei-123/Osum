@@ -81,7 +81,9 @@ esac
 # r1423: a delivered image trusts only the release module key: kernel and user programs
 # (drvctl) compile against a release policy, and every package it carries is signed with
 # that key too (all signing tools read OSUM_MODULE_SEED).
-KEY_PROFILE=test
+# Every other image may end up on real hardware: "transition" trusts the dev key as well but ignores testmode=1, so no
+# settings file can switch the signature check off. Only gate kernels use the "test" profile.
+KEY_PROFILE=transition
 if [ "$IMAGE_PROFILE" = public ]; then
     KEY_PROFILE=release
     export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
