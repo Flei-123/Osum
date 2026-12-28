@@ -8,10 +8,12 @@
 // file offset for one call takes the lock first, or the sleep exposes it.
 profile kernel
 
+import klog
 import lib.kstate
 import lib.kstate.ksproc
 import arch.arch
 import sched.sched
+import sched.time
 import sched.taskconst
 import sched.taskslot
 import sync.atomic
@@ -23,6 +25,8 @@ const NAP_TICKS: u64 = 1
 // A writer that comes straight back may take the lock ahead of a sleeper (waking
 // one takes up to a tick), but not past one that has waited this long.
 const PATIENCE_TICKS: u64 = 5
+// A wait this long means the owner is stuck (r2198: a frozen box left no line).
+const STUCK_TICKS: u64 = 30 * time.TICK_HZ
 const PID_SHIFT: u64 = 16
 const SLOT_MASK: u64 = 0xFFFF
 
@@ -30,6 +34,9 @@ const SLOT_MASK: u64 = 0xFFFF
 static mut g_owner: u64 = 0
 static mut g_next_up: u64 = 0 // the waiter that gets the next turn
 static mut g_depth: u64 = 0 // nested takes of the owner
+static mut g_reported: u64 = 0 // owner word already reported as stuck
+static mut s_src: [u8; 5] = "bulk\0"
+static mut s_stuck: [u8; 33] = "write lock stuck; owner pid, sec\0"
 
 fn my_word(state: u64) -> u64 {
     let t: u64 = sched.current(state)
@@ -83,6 +90,18 @@ fn nap(state: u64) {
     }
 }
 
+// klogd saves a warning to disk even while the writers are blocked. Once per
+// owner, so a long wait does not flood the log.
+fn report_stuck(state: u64, since: u64) {
+    let holder: u64 = atomic.load((&g_owner) as u64)
+    if holder == 0 || holder == g_reported {
+        return
+    }
+    g_reported = holder
+    let waited: u64 = (kstate.get(state, ksproc.TICKS) -% since) / time.TICK_HZ
+    klog.say2(state, klog.L_WARN, (&s_src[0]) as u64, (&s_stuck[0]) as u64, holder >> PID_SHIFT, waited)
+}
+
 // Nested takes are counted; every one needs its leave. Does nothing for a caller
 // that holds the fs lock but not this one: it must not sleep.
 fn enter(state: u64) {
@@ -98,6 +117,9 @@ fn enter(state: u64) {
     while !try_take(state, me) {
         if kstate.get(state, ksproc.TICKS) -% since >= PATIENCE_TICKS {
             claim_next_turn(state, me)
+        }
+        if kstate.get(state, ksproc.TICKS) -% since >= STUCK_TICKS {
+            report_stuck(state, since)
         }
         nap(state)
     }
