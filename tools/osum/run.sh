@@ -177,7 +177,7 @@ done
 [ -z "$undef" ] && ok "no program has a single undefined symbol (no libc, no kernel, no runtime)" \
                || bad "undefined symbols:$undef"
 for p in $PROGS; do
-    if nm "$TMPD/$p"0".dbg" | grep -qiE '(malloc|printf|memcpy|__gc_|gc_alloc|mmap|__libc)'; then
+    if nm "$TMPD/$p"0".dbg" | grep -iE '(malloc|printf|memcpy|__gc_|gc_alloc|mmap|__libc)' >/dev/null; then
         bad "$p: a libc or collector name is in the symbol table"
     fi
 done
@@ -211,7 +211,7 @@ rx=$(readelf -lW "$TMPD/hello0.elf" | awk '/^  LOAD/ {print $7 $8}' | grep -c 'R
 rw=$(readelf -lW "$TMPD/hello0.elf" | awk '/^  LOAD/ {print $7 $8}' | grep -c '^RW')
 num "hello: read+execute segments" "$rx" eq 1
 num "hello: read+write segments" "$rw" eq 1
-if readelf -SW "$TMPD/hello0.dbg" | grep -q '\.bss .*NOBITS'; then
+if readelf -SW "$TMPD/hello0.dbg" | grep '\.bss .*NOBITS' >/dev/null; then
     ok "hello: the .bss is NOBITS -- not one of its octets is in the file"
 else
     bad "hello: no NOBITS .bss, so nothing measures the zeroing"

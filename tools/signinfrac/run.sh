@@ -25,7 +25,7 @@ EDID=$(python3 -I tools/fracscale/edid.py 293 165)
 printf 'warte 5\nfoto base\n' > "$T/book"
 
 for app in glogin lock; do
-    bash tools/alltag/build.sh "$T/$app" kbd=yes uitrace=yes warten=6 res=1920x1080 uiscale=1 bloecke=32768 \
+    bash tools/alltag/build.sh "$T/$app" kbd=yes uitrace=yes warten=6 res=1920x1080 uiscale=1 \
         extra="wigapp=/bin/$app wighalt=100 edid=$EDID" progs="$app theme sh echo ls cat" xfile=/etc/shadow="$T/shadow" \
         xfile=/etc/wallpaper=assets/wallpaper-sea.jpg passwdfile="$T/passwd" drive="$T/book" > "$T/$app.log" 2>&1
     echo "== $app at 150 percent on 1920x1080"
@@ -45,7 +45,7 @@ done
 # counter-proof: /etc/eyeold draws the eye unscaled in the tile corner, the symbol check must turn red
 echo "== lock at 150 percent with /etc/eyeold (counter-proof)"
 echo 1 > "$T/old"
-bash tools/alltag/build.sh "$T/eyeold" kbd=yes uitrace=yes warten=6 res=1920x1080 uiscale=1 bloecke=32768 \
+bash tools/alltag/build.sh "$T/eyeold" kbd=yes uitrace=yes warten=6 res=1920x1080 uiscale=1 \
     extra="wigapp=/bin/lock wighalt=100 edid=$EDID" progs="lock theme sh echo ls cat" xfile=/etc/shadow="$T/shadow" \
     xfile=/etc/wallpaper=assets/wallpaper-sea.jpg passwdfile="$T/passwd" xfile=/etc/eyeold="$T/old" drive="$T/book" > "$T/eyeold.log" 2>&1
 python3 -I tools/lockflicker/icons.py "$T/eyeold" lock 1920 1080 1.5 > "$T/eyeold.ico" 2>&1; ri=$?

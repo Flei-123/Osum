@@ -28,7 +28,7 @@ pass=0; fail=0
 keys() { local m=""; for c in "$@"; do m="$m mon=sendkey\\ $c mon=warte\\ 1"; done; echo "$m"; }
 run() { # name keys...
     local nm=$1; shift
-    eval bash tools/alltag/build.sh "$OUT/$nm" kbd=yes uitrace=yes warten=10 bloecke=32768 \
+    eval bash tools/alltag/build.sh "$OUT/$nm" kbd=yes uitrace=yes warten=10 \
         extra=\"wigapp=/bin/scenedemo wighalt=100\" progs=\"scenedemo theme sh echo ls cat\" \
         $(keys "$@") > "$OUT/$nm.log" 2>&1
 }

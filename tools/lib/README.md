@@ -1,0 +1,16 @@
+# tools/lib
+
+Shared parts of gates and test beds.  A gate sources these instead of carrying its own copy.
+
+- `firnenv.sh` / `firnenv.py` -- the pinned compiler: `$FIRNC` (with the object cache in front), `$FIRNC_REAL` (without),
+  `firnenv_prepare_old_tree` for counter runs in an old tree.
+- `userprog.sh` -- `up_build_bed`: the programs of a test bed, several at once, only what is out of date.
+- `vmstop.sh` -- `osum_vm_stop`: ends the machine when its driving script is done.
+- `guestpointer.py` -- where the mouse pointer of a running guest is (used by `tools/design/drive.py`).
+- `summary.sh` -- counts and prints the verdict of a gate.
+- `mutant.sh` / `mutant.py` -- counter-proof: change one source line in a copy and expect red.
+- `qemu.sh`, `guestclock.sh`, `kernelbase.sh`, `stick-img.sh`, `instgui.sh` -- machine options, clock, load address, stick image,
+  installer.
+- `lock.sh`, `pidkill.sh`, `tmpdir.sh`, `sched-check.sh` -- locks, process trees, temp folders, scheduling class.
+
+Gates: `progcache` (compiler cache), `newestsrc` (one shared program build), `unify` (no private copies of these parts).

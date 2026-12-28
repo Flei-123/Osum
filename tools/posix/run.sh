@@ -240,7 +240,7 @@ done
                || bad "undefined symbols:$undef"
 foreign=0
 for p in $PROGS; do
-    if nm "$TMPD/$p"0".elf" 2>/dev/null | grep -qiE '(malloc|printf|memcpy|__gc_|gc_alloc|mmap|__libc)'; then
+    if nm "$TMPD/$p"0".elf" 2>/dev/null | grep -iE '(malloc|printf|memcpy|__gc_|gc_alloc|mmap|__libc)' >/dev/null; then
         foreign=$((foreign+1))
     fi
 done

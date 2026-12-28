@@ -28,9 +28,10 @@ stale=0
 for f in tools/design/eh6.sh tools/design/eh6-two.sh tools/design/eh5.sh tools/design/capture.sh tools/design/audit.sh \
          tools/themestore/build.sh tools/toolbench/build.sh tools/alltag/build.sh tools/look/shot.sh; do
     if grep -q 'ls -t kernel/user/\*.fi' "$f"; then stale=$((stale+1)); bad "$f still uses the top-level rule"; fi
-    grep -q 'tools/design/newest-source.sh' "$f" || { stale=$((stale+1)); bad "$f does not use newest-source.sh"; }
+    grep -q '^up_build_bed ' "$f" || { stale=$((stale+1)); bad "$f does not build its programs with up_build_bed"; }
 done
-[ "$stale" = 0 ] && ok "all nine build scripts use newest-source.sh"
+[ "$stale" = 0 ] && ok "all nine build scripts share up_build_bed"
+grep -q 'tools/design/newest-source.sh' tools/lib/userprog.sh && ok "up_build_bed asks newest-source.sh" || bad "up_build_bed does not ask newest-source.sh"
 
 echo "NEWESTSRC: $pass passed, $fail failed"
 [ "$fail" = 0 ]

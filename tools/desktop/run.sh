@@ -144,7 +144,7 @@ fi
 # THE BAR IS A PROGRAM IN RING 3. Not a claim -- the kernel image does
 # not carry a single one of its symbols.
 for sym in taskbar__paint taskbar__conf_read taskbar__drag_step; do
-    if nm -a "$TMPD/k0.mb.elf" 2>/dev/null | grep -q "$sym"; then
+    if nm -a "$TMPD/k0.mb.elf" 2>/dev/null | grep "$sym" >/dev/null; then
         bad "the kernel carries $sym -- the taskbar belongs in ring 3"
     else
         ok "the kernel does NOT carry $sym (the taskbar is a ring 3 program)"

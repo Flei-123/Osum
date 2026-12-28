@@ -35,7 +35,7 @@ EOS
 
 shoot_login() {
     local app=$1 scheme=$2 nm=$1-$2
-    bash "$B" "$OUT/$nm" scheme="$scheme" mode=dark kbd=yes uitrace=yes warten=12 bloecke=32768 \
+    bash "$B" "$OUT/$nm" scheme="$scheme" mode=dark kbd=yes uitrace=yes warten=12 \
         extra="wigapp=/bin/$app wighalt=100" progs="$app theme sh echo ls cat" \
         xfile=/etc/shadow="$OUT/shadow" xfile=/etc/uiblink="$OUT/uiblink" passwdfile="$OUT/passwd" \
         xfile=/etc/wallpaper=assets/wallpaper-sea.jpg \

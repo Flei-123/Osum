@@ -7,6 +7,8 @@ bridgegui, kernel/ui) is legacy and counts here. Target of every metric is 0; nu
 - `areas.py` — the registry: one row per metric (area, key, kind, paths, regex, planted sample).
   A new metric is a new row, never a special case in `count.py`.
 - `count.py` — table (default), `--json`, `--check` (baseline), `--update` (lowers only), `--selftest`.
+- `count.py --diff BASE` — only the lines a branch adds, for rows with a `guard` text (clicks on a fixed position, long waits
+  without a reason).  `tools/qa/gates.sh --run` calls it first and stops the branch with that text.
 - `baseline.json` — current limits. After a cleanup run `python3 -I tools/unify/count.py --update`
   and commit the lower numbers (the gate prints `STALE` until then).
 - `run.sh` — gate `unify` (quick, host, ~5 s): check + one counter-proof per row + a grown-metric proof.

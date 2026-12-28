@@ -68,14 +68,14 @@ IPATH=$(readelf -lW "$TMPD/hello_dyn" 2>/dev/null \
         | sed -n 's/.*Requesting program interpreter: \(.*\)\]/\1/p')
 [ -n "$IPATH" ] && ok "hello_dyn has a PT_INTERP: $IPATH" \
                 || bad "hello_dyn has NO PT_INTERP -- it would be static"
-readelf -hW "$TMPD/hello_dyn" 2>/dev/null | grep -q 'Type:.*DYN' \
+readelf -hW "$TMPD/hello_dyn" 2>/dev/null | grep 'Type:.*DYN' >/dev/null \
     && ok "hello_dyn ist ET_DYN (PIE)" || bad "hello_dyn is not ET_DYN"
 
 LDSO=${LDSO:-/lib/ld-musl-x86_64.so.1}
 if [ -r "$LDSO" ]; then
     LDREAL=$(readlink -f "$LDSO")
     ok "the interpreter is present: $LDREAL ($(stat -c%s "$LDREAL") Oktette)"
-    readelf -hW "$LDREAL" | grep -q 'Type:.*DYN' \
+    readelf -hW "$LDREAL" | grep 'Type:.*DYN' >/dev/null \
         && ok "and it is itself an ET_DYN -- that is why read_header had to be opened up" \
         || bad "the interpreter is not an ET_DYN"
 else
@@ -100,7 +100,7 @@ musl-gcc -O2 -o "$TMPD/dltest" "$TMPD/dltest.c" 2>/dev/null \
 
 BBDYN=${BBDYN:-/root/bbdyn/busybox}
 BB_DA=0
-if [ -x "$BBDYN" ] && readelf -lW "$BBDYN" 2>/dev/null | grep -q 'program interpreter'; then
+if [ -x "$BBDYN" ] && readelf -lW "$BBDYN" 2>/dev/null | grep 'program interpreter' >/dev/null; then
     BB_DA=1
     ok "dynamic busybox is present: $BBDYN ($(stat -c%s "$BBDYN") Oktette)"
 else

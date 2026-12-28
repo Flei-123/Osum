@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Usage:
     drive.py <monitor-socket> <serial.txt> <ausgabeverzeichnis> <drehbuch>
-    wait <secs>            anhalten
+    warte <secs> [reason]  sleep; from 3 s on say why time itself has to pass, otherwise wait for the event (warteauf / warteneu)
     mark <regex>               remember how often the regex is on the serial line now
     warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
     doppelauf <name>            dasselbe, zweimal
     key <name>                sendkey
     taste_halten <name> <ms>  sendkey with a hold time (key repeat gates)
     strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
+    ziehnach <name> <dx>,<dy>   drag from the middle of the element; dragburst: the same, move and release in one go
     photo <name>                 screendump nach <output>/<name>.ppm
+    photochange <name> <element> [|| deadline] photo as soon as the element looks different from the last photo and stands still
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
     jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=); N < 0 counts from the last row
                     (the Recent / Tasks sections above the fixed rows vary in length)
@@ -32,6 +34,11 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import shapechrome
 
+try:
+    import guestpointer
+except ImportError:  # gates copy this file into trees from before the module existed
+    guestpointer = None
+
 
 # frect<NAME>: the elements of the file manager (ids of kernel/user/explorer/expreport.fi)
 EXPLORER_IDS = {"back": 4, "forward": 5, "up": 6, "reload": 7, "eject": 8, "path": 10, "places": 24, "files": 26,
@@ -44,6 +51,18 @@ SERIAL_SPLICE = re.compile(r"(?<=[^\n])wm: schlieren grow=\d+ alpha=\d+ blur=\d+
 
 def unsplice(text):
     return SERIAL_SPLICE.sub("", text)
+
+
+def crop_ppm(path, rect):
+    """The pixels of `rect` (x, y, w, h) in a P6 picture as bytes."""
+    with open(path, "rb") as f:
+        size = f.readline() and f.readline().split()
+        f.readline()
+        pixels = f.read()
+    width, height = int(size[0]), int(size[1])
+    x, y, w, h = rect
+    right = min(x + w, width)
+    return b"".join(pixels[(row * width + x) * 3:(row * width + right) * 3] for row in range(y, min(y + h, height)))
 
 
 def read_2(path_2):
@@ -74,6 +93,7 @@ class Fahrer:
         time.sleep(0.3)
         self.clear()
         self.x, self.y = 0, 0
+        self.pointer = self.find_pointer()
         self.corner()
 
     PROMPT = b"(qemu) "
@@ -84,25 +104,43 @@ class Fahrer:
         self.s.sendall(text.encode())
         self.unanswered += text.count("\n")
 
-    def clear(self):
-        """Reads until the monitor has prompted once per sent line, so those commands have finished on return.
-        Waiting for silence instead cost 0.4 s per key press and dominated every pixel gate."""
+    def clear(self, silence=1.0):
+        """Reads until the monitor has prompted once per sent line, so those commands have finished on return, or was silent for
+        that many seconds.  Waiting for silence only cost 0.4 s per key press and dominated every pixel gate.  Returns what it
+        read; what is still unanswered then is read by the next call, so a late answer is never taken for the next one."""
+        text = b""
         try:
-            self.s.settimeout(1.0)
-            end = time.time() + 3.0
+            self.s.settimeout(silence)
+            end = time.time() + 3.0 * silence
             tail = b""
             while self.unanswered > 0 and time.time() < end:
                 chunk = self.s.recv(65536)
                 if not chunk:
                     break
+                text += chunk
                 data = tail + chunk
                 self.unanswered -= data.count(self.PROMPT)
                 tail = data[1 - len(self.PROMPT):]
         except OSError:
             pass
         finally:
-            self.unanswered = 0
+            self.unanswered = max(0, self.unanswered)
             self.s.settimeout(5.0)
+        return text.decode("latin1")
+
+    ANSWER_SILENCE = 10.0  # QEMU itself can wait seconds for CPU time on a full machine
+
+    def ask(self, line):
+        self.send(line + "\n")
+        return self.clear(self.ANSWER_SILENCE)
+
+    def find_pointer(self):
+        """The beds name the kernel they booted in DRIVE_KERNEL; without it (or with another kernel layout) moves stay blind."""
+        kernel = os.environ.get("DRIVE_KERNEL", "")
+        if guestpointer is None or not os.path.isfile(kernel):
+            return None
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        return guestpointer.attach(self.ask, root, kernel)
 
     fast = False
     FAST_GAP = 0.02
@@ -115,8 +153,19 @@ class Fahrer:
         if self.fast and line.startswith("mouse_"):
             time.sleep(self.FAST_GAP)
             return
-        time.sleep(0.06)
+        time.sleep(self.MOVE_PAUSE)
         self.clear()
+
+    MOVE_PAUSE = 0.06
+
+    def travel(self, dx, dy):
+        """One step on the way to a target.  Returns the guest's (x, y, packets) after it, None when driving blind."""
+        before = self.pointer.read() if self.pointer and not self.fast else None
+        if before is None:
+            self.cmd("mouse_move %d %d" % (dx, dy))
+            return None
+        self.send("mouse_move %d %d\n" % (dx, dy))
+        return self.pointer.wait_taken(before)
 
     def klickmess(self, x, y, muster, deadline):
         self.fahre(x, y)
@@ -138,17 +187,23 @@ class Fahrer:
 
     def corner(self):
         for _ in range(self.ECKSCHRITTE):
-            self.cmd("mouse_move -120 -120")
+            state = self.travel(-120, -120)
+            if state and state[:2] == (0, 0):
+                break
         self.x, self.y = 0, 0
+
+    STEP = 120
+    MAX_STEPS = 100  # a target outside the screen is never reached
 
     def fahre(self, x, y):
         self.corner()
-        dx, dy = x, y
-        while dx > 0 or dy > 0:
-            sx, sy = min(dx, 120), min(dy, 120)
-            self.cmd("mouse_move %d %d" % (sx, sy))
-            dx -= sx
-            dy -= sy
+        here = (0, 0)
+        for _ in range(self.MAX_STEPS):
+            if here == (x, y):
+                break
+            dx, dy = (max(-self.STEP, min(self.STEP, goal - at)) for goal, at in zip((x, y), here))
+            state = self.travel(dx, dy)
+            here = state[:2] if state else (here[0] + dx, here[1] + dy)
         self.x, self.y = x, y
 
     def klick_nahe(self, x, y, mal=1, key_2=1, hold=0.05):
@@ -307,6 +362,17 @@ class Fahrer:
         self.cmd("mouse_button 0")
         time.sleep(1.2)
 
+    def drag_burst(self, x0, y0, dx, dy):
+        """Move and release arrive together, the way a busy guest merges them: the release alone carries the end point."""
+        self.fahre(x0, y0)
+        time.sleep(0.35)
+        self.cmd("mouse_button 1")
+        time.sleep(0.5)
+        self.send("mouse_move %d %d\nmouse_button 0\n" % (dx, dy))
+        self.clear()
+        self.x, self.y = x0 + dx, y0 + dy
+        time.sleep(1.2)
+
     def ziehe_halt(self, x0, y0, x1, y1, halt, photo=None, esc=False, schritte=8, photo_esc=None):
         self.fahre(x0, y0)
         time.sleep(0.35)
@@ -386,10 +452,25 @@ class Fahrer:
                 ruhig += 1
                 if ruhig >= 3:
                     print("foto %s %d Oktette" % (name, now))
+                    self.last_photo = target
                     return True
             else:
                 ruhig, last_2 = 0, now
         print("foto %s FAILED" % name)
+        return False
+
+    def photo_change(self, name, rect, deadline):
+        """A busy guest draws seconds after it has logged the event, so the picture itself says when it is ready."""
+        before = previous = crop_ppm(self.last_photo, rect)
+        end = time.time() + deadline
+        while time.time() < end:
+            if not self.photo(name):
+                return False
+            now = crop_ppm(self.last_photo, rect)
+            if now != before and now == previous:
+                return True
+            previous = now
+        print("photochange %s: the element did not change" % name)
         return False
 
     def serie(self, mode, n, name, deadline=60.0, pace_ms=0):
@@ -1071,7 +1152,7 @@ def main():
             arg = "kill %s" % pids[-1]
             tippe_gap = 0.4
         if b == "warte":
-            time.sleep(float(arg))
+            time.sleep(float(arg.split()[0]))
         elif b == "marke":
             f.brand(arg.strip().strip("'\""))
         elif b == "schnell":
@@ -1258,7 +1339,7 @@ def main():
             xb, yb = rb[0] + rb[2] // 2, rb[1] + rb[3] // 2
             f.ziehe(xa, ya, xb, yb)
             print("ziehauf %s -> %d,%d to %d,%d" % (arg, xa, ya, xb, yb))
-        elif b == "ziehnach":
+        elif b in ("ziehnach", "dragburst"):
             t = arg.split()
             ra = f.rechteck(t[0])
             if ra is None:
@@ -1267,8 +1348,11 @@ def main():
                 continue
             dx, dy = (int(v) for v in t[1].split(","))
             xa, ya = ra[0] + ra[2] // 2, ra[1] + ra[3] // 2
-            f.ziehe(xa, ya, xa + dx, ya + dy)
-            print("ziehnach %s -> %d,%d by %d,%d" % (t[0], xa, ya, dx, dy))
+            if b == "dragburst":
+                f.drag_burst(xa, ya, dx, dy)
+            else:
+                f.ziehe(xa, ya, xa + dx, ya + dy)
+            print("%s %s -> %d,%d by %d,%d" % (b, t[0], xa, ya, dx, dy))
         elif b == "monitor":
             f.cmd(arg)
             time.sleep(0.5)
@@ -1562,6 +1646,13 @@ def main():
                 sf.write("%d\t%.1f\t%s\n" % (len(read_2(f.serial)), time.time(), arg))
         elif b == "foto":
             if not f.photo(arg):
+                error += 1
+        elif b == "photochange":
+            step, _, limit = arg.partition("||")
+            name, element = step.split()
+            rect = f.rechteck(element)
+            if rect is None or not f.photo_change(name, rect, float(limit or 60)):
+                print("photochange %s of %s FAILED" % (name, element))
                 error += 1
         elif b == "serie":
             sp = arg.split()

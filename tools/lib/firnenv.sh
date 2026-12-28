@@ -50,7 +50,12 @@ FIRN_TOOLCHAIN="$FIRN_HOME/versions/$FIRN_VERSION_USED"
 [ -x "$FIRN_TOOLCHAIN/bin/firnc" ] && [ -d "$FIRN_TOOLCHAIN/lib" ] \
     || firnenv_fail "Firn $FIRN_VERSION_USED is not installed (run: firn install $FIRN_VERSION_USED)"
 
-FIRNC=${FIRNC:-$FIRN_TOOLCHAIN/bin/firnc}
+# $FIRNC is the compiler behind the shared program cache, FIRNC_REAL the compiler itself (yours, if you set FIRNC).
+case ${FIRNC:-} in
+    */firnc-cached.sh) FIRNC_REAL=${FIRNC_REAL:-$FIRN_TOOLCHAIN/bin/firnc} ;;
+    *) FIRNC_REAL=${FIRNC:-$FIRN_TOOLCHAIN/bin/firnc} ;;
+esac
+FIRNC="$FIRN_ROOT/tools/kernel/firnc-cached.sh"
 FIRN_STD="$FIRN_TOOLCHAIN/lib/std"
 FIRN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/osum-firn/$FIRN_VERSION_USED"
 FIRNC1=${FIRNC1:-$FIRN_CACHE/bin/firnc1}
@@ -59,7 +64,7 @@ FIRNC1=${FIRNC1:-$FIRN_CACHE/bin/firnc1}
 JARVISD_OPT=(--opt-level=release-safe --no-pass=vectorize)
 export FIRN_USE_AS="${FIRN_USE_AS-1}"
 export FIRNLIB="$FIRN_ROOT/lib"
-export FIRNC FIRNC1 FIRN_STD FIRN_TOOLCHAIN
+export FIRNC FIRNC_REAL FIRNC1 FIRN_STD FIRN_TOOLCHAIN
 firnenv_link_font_alias
 
 firnenv_prepare_old_tree() {
@@ -69,7 +74,7 @@ firnenv_prepare_old_tree() {
     [ -x "$legacy/bin/firnc" ] && return 0
     firnenv_need_firnc1
     mkdir -p "$legacy/bin"
-    printf '#!/bin/sh\nexport FIRN_USE_AS="${FIRN_USE_AS-1}"\nexec "%s" "$@"\n' "$FIRNC" > "$legacy/bin/firnc"
+    printf '#!/bin/sh\nexport FIRN_USE_AS="${FIRN_USE_AS-1}" FIRNC_REAL="%s"\nexec "%s" "$@"\n' "$FIRNC_REAL" "$FIRNC" > "$legacy/bin/firnc"
     chmod +x "$legacy/bin/firnc"
     ln -sfn "$FIRNC1" "$legacy/bin/firnc1"
     ln -sfn "$FIRN_TOOLCHAIN/lib" "$legacy/lib"

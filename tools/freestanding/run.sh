@@ -86,7 +86,7 @@ for s in 0 1; do
     fremd=$(nm --defined-only "$f" | awk '{print $3}' | grep -vE "^_F[01]\." || true)
     [ -z "$fremd" ] && ok "firnc$s: every defined symbol is its own" \
                     || { bad "firnc$s: foreign symbols"; echo "$fremd" | sed 's/^/        /'; }
-    if objdump -d "$f" | grep -qE '^\s+[0-9a-f]+:.*\bsyscall\b'; then
+    if objdump -d "$f" | grep -E '^\s+[0-9a-f]+:.*\bsyscall\b' >/dev/null; then
         bad "firnc$s: the object file contains a syscall"
     else
         ok "firnc$s: no syscall in the machine code"

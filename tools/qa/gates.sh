@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/qa/gates.sh -- the MINIMUM set of gates for a change, by level.
 #
-#   gates.sh --changed [--base REF] [--level quick|full|nightly | --merge] [--run] [--jobs N] [--counter red|all|off] [--keep]
+#   gates.sh --changed [--base REF] [--level quick|full|nightly | --merge] [--run] [--jobs N] [--counter red|all|off] [--known-red] [--keep]
 #   gates.sh --changed --only tokens,softui --run     explicit gates, same runner + classification
 #   gates.sh --list [--level L]       manifest table (tools/qa/gates.tsv)
 #   gates.sh --check                  manifest vs tools/*/run.sh + tools/qa/runners.tsv (new gate without a row = error)
@@ -21,9 +21,12 @@
 # --changed defaults to level quick (iteration); --merge = level full (before the merge). --run starts 8 gates in
 # parallel (--jobs); a NEW red gate is re-run on the merge-base (old main) while the other gates still run
 # (--counter red, default); --counter all starts the old-main run together with every gate; off = never.
-# Red on old main too = PREEXISTING, not a new red.
+# Red on old main too = PREEXISTING, not a new red.  The answer is recorded (lastgreen.py), and from then on a selection by path
+# leaves the gate out: its verdict would be ignored anyway.  The nightly run re-checks those gates on main; --only and --known-red
+# run them here.
 # GATES_RED_LOGS=DIR keeps the full log of every red gate (the rest of $OUT is removed).
 # --run first runs the English new-code guard (tools/english/count.py --diff BASE, ENG-3): German in an added line stops everything (exit 1).
+# So does a branch that adds clicks on fixed positions or long waits without a reason (tools/unify/count.py --diff BASE).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -32,7 +35,9 @@ GROOT=""   # --root DIR: select/run the gates of ANOTHER worktree (manifest + re
 HEAVY=${GATES_HEAVY:-/root/jarvis/bin/heavy}
 TIMES=${GATES_TIMES:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/osum-gates/times.tsv}
 
-mode=""; BASE=origin/main; LEVEL=""; RUN=0; JOBS=8; KEEP=0; ONLY=""; COUNTER=red
+usage() { sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d'; }
+
+mode=""; BASE=origin/main; LEVEL=""; RUN=0; JOBS=8; KEEP=0; ONLY=""; COUNTER=red; RUN_KNOWN_RED=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         --changed|--list|--check|--times) mode=$1 ;;
@@ -43,14 +48,15 @@ while [[ $# -gt 0 ]]; do
         --run) RUN=1 ;;
         --jobs) JOBS=$2; shift ;;
         --keep) KEEP=1 ;;
+        --known-red) RUN_KNOWN_RED=1 ;;
         --root) GROOT=$2; shift ;;   # run in this worktree instead of the current one
         --only) ONLY=$2; shift ;;   # comma list of gates: skip the selection
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
     shift
 done
-[[ -n $mode ]] || { sed -n '2,25p' "$0"; exit 2; }
+[[ -n $mode ]] || { usage; exit 2; }
 case $COUNTER in red|all|off) ;; *) echo "--counter takes red, all or off" >&2; exit 2 ;; esac
 if [[ -z $LEVEL ]]; then [[ $mode == --changed ]] && LEVEL=quick || LEVEL=full; fi
 
@@ -73,16 +79,36 @@ trap 'rm -f "$CH"' EXIT
 { git diff --name-only "$BASE"...HEAD 2>/dev/null; git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard; } | sort -u > "$CH"
 NCH=$(wc -l < "$CH")
 # notes go to stderr (prefixed '#'), the gate names to stdout
-if [[ -n $ONLY ]]; then SEL=(); else mapfile -t SEL < <(python3 -I $QA/gates-select.py --level "$LEVEL" --explain < "$CH"); fi
-[[ -n $ONLY ]] && IFS=, read -r -a SEL <<<"$ONLY"
+LEFT_OUT=()   # selected by path, but known to be red on the base
+leave_out_known_red() {
+    local gate red kept=()
+    red=" $(python3 -I $QA/lastgreen.py known-red "$BASE" | tr '\n' ' ') "
+    for gate in "${SEL[@]}"; do
+        if [[ $red == *" $gate "* ]]; then LEFT_OUT+=("$gate"); else kept+=("$gate"); fi
+    done
+    SEL=("${kept[@]}")
+}
+say_left_out() {
+    [[ ${#LEFT_OUT[@]} -eq 0 ]] || echo "known red on $BASE, not run (--known-red runs them): ${LEFT_OUT[*]}"
+}
+if [[ -n $ONLY ]]; then
+    IFS=, read -r -a SEL <<<"$ONLY"
+else
+    mapfile -t SEL < <(python3 -I $QA/gates-select.py --level "$LEVEL" --explain ${GATES_MANIFEST:+--manifest "$GATES_MANIFEST"} < "$CH")
+    [[ $LEVEL == nightly || $RUN_KNOWN_RED -eq 1 ]] || leave_out_known_red
+fi
 echo "base=$BASE level=$LEVEL changed_files=$NCH gates=${#SEL[@]}"
 printf '  %s\n' "${SEL[@]}"
+say_left_out
 [[ $RUN -eq 1 ]] || { echo "(dry run -- add --run to execute through heavy)"; exit 0; }
 if ! python3 -I tools/english/count.py --diff "$BASE" > "$CH.eng" 2>&1; then
     echo "== english new-code guard (count.py --diff $BASE) FAILED =="; head -30 "$CH.eng"; rm -f "$CH.eng"
     echo "gates: not run, German in new lines blocks the merge"; exit 1
 fi
 rm -f "$CH.eng"
+if ! python3 -I "$QA/../unify/count.py" --diff "$BASE"; then
+    echo "gates: not run, new test steps depend on fixed positions or on time (tools/unify/areas.py)"; exit 1
+fi
 [[ ${#SEL[@]} -gt 0 ]] || { echo "nothing to run"; exit 0; }
 
 OUT=$(mktemp -d); mkdir -p "$(dirname "$TIMES")"
@@ -151,8 +177,17 @@ known_red() { # gate: 0 when the last-green record says it was red on the base a
     python3 -I $QA/lastgreen.py preexisting "$1" "$BASE" > /dev/null
 }
 
+record_on_old_main() { # gate rc: what the counter run said, so that the next branch does not have to ask again
+    local status=green
+    # killed or out of time says nothing about the gate
+    [[ $2 -eq $SKIP_RC || $2 -eq 124 || $2 -ge 128 ]] && return 0
+    bash $QA/redcheck.sh "$(redcheck_key "$1")" "$OUT/$1.old.log" "$2" > /dev/null || status=red
+    printf '%s\t%s\n' "$1" "$status" > "$OUT/$1.old.verdict"
+    python3 -I $QA/lastgreen.py record "$OUT/$1.old.verdict" "$(git -C "$OLD_TREE" rev-parse HEAD)"
+}
+
 run_counter() { # gate: the same gate on old main; recorded in $OUT/<gate>.old.rc
-    local g=$1 script
+    local g=$1 script rc
     # The verdict never reads the counter run of a known red, so running it only burns a second gate slot.
     known_red "$g" && return 0
     script=$(redcheck_key "$g")
@@ -162,7 +197,9 @@ run_counter() { # gate: the same gate on old main; recorded in $OUT/<gate>.old.r
     fi
     mkdir -p "$OUT/$g.dir"
     run_command "$g" "$OLD_TREE" "$OUT/$g.old.log"
-    echo $? > "$OUT/$g.old.rc"
+    rc=$?
+    echo "$rc" > "$OUT/$g.old.rc"
+    record_on_old_main "$g" "$rc"
 }
 
 is_new_red() { # gate: 0 when the branch log of the gate is red and not an expected red
@@ -221,5 +258,6 @@ for g in "${SEL[@]}"; do
     tail -2 "$OUT/$g.log" | sed 's/^/   | /'
     [[ $status == red && -n ${GATES_RED_LOGS:-} ]] && mkdir -p "$GATES_RED_LOGS" && cp "$OUT/$g.log" "$GATES_RED_LOGS/$g.log"
 done
-echo "gates: ${#SEL[@]} selected, $skipped skipped, $new_total with NEW red"
+say_left_out
+echo "gates: ${#SEL[@]} selected, ${#LEFT_OUT[@]} known red left out, $skipped skipped, $new_total with NEW red"
 [[ $new_total -eq 0 ]]

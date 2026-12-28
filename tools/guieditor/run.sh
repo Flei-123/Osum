@@ -69,7 +69,7 @@ lauf() {
     bash tools/alltag/build.sh "$d" \
         progs="desktop taskbar nedit sh echo ls cat" \
         accel="${OSUM_ACCEL:-kvm}" shot="$([ "$bild" = nein ] && echo no || echo yes)" \
-        desk=no kbd=yes warten=5 bloecke=32768 \
+        desk=no kbd=yes warten=5 \
         "xfile=$gast=$host" \
         extra="wigapp=/bin/nedit,$gast$extra" > "$d.log" 2>&1
     return $?
@@ -144,7 +144,7 @@ echo "== 5. two files in two tabs =="
 d="$OUT/reiter"
 bash tools/alltag/build.sh "$d" \
     progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
-    shot=yes desk=no kbd=yes warten=5 bloecke=32768 \
+    shot=yes desk=no kbd=yes warten=5 \
     "xfile=/probe.fi=$KLEIN" "xfile=/zwei.sh=$ZWEI" \
     extra="wigapp=/bin/nedit,/probe.fi,/zwei.sh" > "$d.log" 2>&1
 S3="$d/serial.txt"
@@ -158,7 +158,7 @@ for z in 1 2 3; do
     d="$OUT/zeig$z"
     bash tools/alltag/build.sh "$d" \
         progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
-        shot=yes desk=no kbd=yes warten=4 bloecke=32768 \
+        shot=yes desk=no kbd=yes warten=4 \
         "xfile=/probe.fi=$KLEIN" \
         extra="wigapp=/bin/nedit,/probe.fi,show=$z" > "$d.log" 2>&1
     [ -s "$d/desktop.png" ] && cp "$d/desktop.png" "$SHOTS/ab-zeig$z.png"
@@ -194,7 +194,7 @@ save_and_reread() {
     local tree=$1 d=$2
     ( cd "$tree" && export ALLTAGBUILD="$d.build" && bash tools/alltag/build.sh "$d" \
         progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
-        shot=no desk=no kbd=yes warten=5 bloecke=32768 keep=yes \
+        shot=no desk=no kbd=yes warten=5 keep=yes \
         "xfile=/probe.fi=$KLEIN" \
         extra="wigapp=/bin/nedit,/probe.fi,show=5" > "$d.log" 2>&1
       bash tools/alltag/build.sh "$d-reread" \

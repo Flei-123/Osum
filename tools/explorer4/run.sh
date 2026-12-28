@@ -77,23 +77,20 @@ warteneu explorer: menurect || 60
 warte 2
 foto 16-context
 taste esc
-warte 3
+photochange 16-menu-closed frectdetails
 # --- 3. the details pane, open from the start: brief.txt, zz-pic.png and zz-pic.ppm, counted from the end of the list
 # (above them stand the folders of a new home, as many as the system makes)
 taste end
 warteauf explorer: preview img state=1 w=32 h=32 || 60
-warte 3
-foto 19-preview-ppm
+photochange 19-preview-ppm frectdetails
 taste up
 warteauf explorer: preview img state=1 w=64 h=48 || 60
-warte 3
-foto 18-preview-png
+photochange 18-preview-png frectdetails
 taste up
 taste up
 taste up
 warteauf explorer: preview txt n=21 || 60
-warte 3
-foto 17-preview-text
+photochange 17-preview-text frectdetails
 taste alt-p
 warte 3
 taste alt-p
@@ -137,6 +134,10 @@ taste backspace
 warteneu explorer: rows || 60
 warte 3
 foto 21-large
+# --- 8. a drag whose end point arrives with the release only
+marke explorer: colresize
+dragburst fkante1 40,0
+warteneu explorer: colresize || 60
 DREH
 bash tools/design/capture.sh "$OUT/lauf" res="$RES" uitrace=yes lang=de halt=480 \
     extra='nostart wigapp=/bin/explorer,/users/tester' drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
@@ -204,6 +205,13 @@ hat "$S" 'explorer: colresize a=[0-9]+' "the drag reports the new column widths"
 d=$(( ${cr:-0} - ${w0:-0} ))
 [ "${w0:-0}" -gt 0 ] && [ "$d" -ge 24 ] && [ "$d" -le 56 ] \
     && ok "column 0 grew from $w0 to $cr px for a 40 px drag (+$d)" || bad "column 0: before ${w0:-?}, after ${cr:-?} (+$d), expected +24..56"
+
+python3 - "$S" <<'PY' && ok "a drag that ends in one burst follows the pointer to the release point" || bad "the release point of a fast drag is lost"
+import re, sys
+widths = re.findall(r'explorer: colresize a=\d+ b=(\d+)', open(sys.argv[1], 'rb').read().decode('latin1'))
+print("  column 1:", widths)
+sys.exit(0 if len(widths) == 2 and 24 <= int(widths[1]) - int(widths[0]) <= 56 else 1)
+PY
 
 echo "== 4b. column widths per folder =="
 hat "$S" 'explorer: colmem hit=1' "back in the folder: the stored widths were found (hit=1)"

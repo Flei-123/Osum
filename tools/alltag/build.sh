@@ -75,7 +75,7 @@ res=""
 uiscale=""
 drive=""
 platte=""
-bloecke=32768
+bloecke=163840   # 80 MiB like audit.sh and eh6.sh; at 16 MiB twelve programs were too much ("mkfs: the disk is full")
 mager=no
 inodes=""
 keep=no
@@ -164,30 +164,8 @@ fi
 echo "kernel $(stat -c%s "$BUILDD/k0.mb") octets"
 
 # -------------------------------------------------------- 2. programs
-if [ ! -s "$BUILDD/crt.o" ] || [ -n "${ALLTAGREBUILD:-}" ]; then
-    as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
-fi
-# A program is not only its own file: every one of these imports wlib,
-# wlibc and now vorlage.  The newest file in kernel/user decides for all
-# of them -- round LOOK found that out the slow way.
-USERNEW=$(bash tools/design/newest-source.sh)
-for p in $progs; do
-    if [ -s "$BUILDD/$p.elf" ] && [ -z "${ALLTAGREBUILD:-}" ] \
-       && [ "$BUILDD/$p.elf" -nt "kernel/user/$p.fi" ] \
-       && [ -n "$USERNEW" ] && [ "$BUILDD/$p.elf" -nt "$USERNEW" ]; then
-        continue
-    fi
-    UPROF=""; UCRT="$BUILDD/crt.o"
-    grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
-    "$FIRNC" $UPROF $OPTL -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
-        > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FAILED to compile $p"; head -25 "$BUILDD/e-$p"; exit 1; }
-    ld $GCS -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
-        -o "$BUILDD/$p.elf" $UCRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FAILED to link $p"; cat "$BUILDD/ld.err"; exit 1; }
-    strip --strip-all "$BUILDD/$p.elf"
-done
+. tools/lib/userprog.sh
+up_build_bed "$BUILDD" "${ALLTAGREBUILD:-}" $progs || exit 1
 echo "programs $(echo $progs | wc -w)"
 CERTUS_REAL=${CERTUS:-}
 if [ -z "$CERTUS_REAL" ] && [ "${CERTUS_BUILD:-0}" = 1 ] && [[ " $progs " == *" certus "* ]]; then
@@ -385,7 +363,7 @@ if [ -n "$moncmds" ]; then
     sleep 2
 fi
 if [ -n "$drive" ]; then
-    python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drive" > "$OUT/drive.log" 2>&1
+    DRIVE_KERNEL="$BUILDD/k0.mb.elf" python3 -u tools/design/drive.py "$SOCK" "$OUT/serial.txt" "$OUT" "$drive" > "$OUT/drive.log" 2>&1
 fi
 if [ -z "$script" ] && [ "$shot" = yes ]; then
     python3 tools/gfx/screenshot.py "$SOCK" "$OUT/desktop.ppm" 25 \

@@ -168,30 +168,8 @@ fi
 echo "kernel $(stat -c%s "$BUILDD/k0.mb") octets"
 
 # -------------------------------------------------------- 2. programs
-if [ ! -s "$BUILDD/crt.o" ] || [ -n "${TSREBUILD:-}" ]; then
-    as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
-fi
-# A program is not only its own file: every one of these imports wlib,
-# wlibc and now vorlage.  The newest file in kernel/user decides for all
-# of them -- round LOOK found that out the slow way.
-USERNEW=$(bash tools/design/newest-source.sh)
-for p in $progs; do
-    if [ -s "$BUILDD/$p.elf" ] && [ -z "${TSREBUILD:-}" ] \
-       && [ "$BUILDD/$p.elf" -nt "kernel/user/$p.fi" ] \
-       && [ -n "$USERNEW" ] && [ "$BUILDD/$p.elf" -nt "$USERNEW" ]; then
-        continue
-    fi
-    UPROF=""; UCRT="$BUILDD/crt.o"
-    grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
-    "$FIRNC" $UPROF $OPTL -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
-        > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FAILED to compile $p"; head -25 "$BUILDD/e-$p"; exit 1; }
-    ld $GCS -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
-        -o "$BUILDD/$p.elf" $UCRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FAILED to link $p"; cat "$BUILDD/ld.err"; exit 1; }
-    strip --strip-all "$BUILDD/$p.elf"
-done
+. tools/lib/userprog.sh
+up_build_bed "$BUILDD" "${TSREBUILD:-}" $progs || exit 1
 echo "programs $(echo $progs | wc -w)"
 
 # ------------------------------------------------------------ 3. disk
@@ -226,10 +204,7 @@ else
 fi
 printf '%s\n' de > "$OUT/userlocale"
 
-# RUNDE GLAS (fix-r3-2): 32768 BLOECKE STATT 16384, also 16 statt 8 MiB.
-#
-#
-ARGS=(build "$OUT/disk.img" 32768 --v3 --inodes=512 /lib/
+ARGS=(build "$OUT/disk.img" 163840 --v3 --inodes=512 /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf")
 # the theme book collects its texts, and the collector finds the stack through /proc (mounted with `vfs`,

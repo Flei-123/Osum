@@ -75,27 +75,8 @@ fi
 echo "kern $(stat -c%s "$BUILDD/k0.mb") Oktette"
 
 # -------------------------------------------------------- 2. Programme
-if [ ! -s "$BUILDD/crt.o" ] || [ -n "${WZREBUILD:-}" ]; then
-    as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
-fi
-USERNEW=$(bash tools/design/newest-source.sh)
-for p in $progs; do
-    if [ -s "$BUILDD/$p.elf" ] && [ -z "${WZREBUILD:-}" ] \
-       && [ "$BUILDD/$p.elf" -nt "kernel/user/$p.fi" ] \
-       && [ -n "$USERNEW" ] && [ "$BUILDD/$p.elf" -nt "$USERNEW" ]; then
-        continue
-    fi
-    UPROF=""; UCRT="$BUILDD/crt.o"
-    grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
-    "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
-        > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FAILED compiling $p"; head -25 "$BUILDD/e-$p"; exit 1; }
-    ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
-        -o "$BUILDD/$p.elf" $UCRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FAILED linking $p"; cat "$BUILDD/ld.err"; exit 1; }
-    strip --strip-all "$BUILDD/$p.elf"
-done
+. tools/lib/userprog.sh
+up_build_bed "$BUILDD" "${WZREBUILD:-}" $progs || exit 1
 echo "programme $(echo $progs | wc -w)"
 
 # ------------------------------------------------------------ 3. Platte
