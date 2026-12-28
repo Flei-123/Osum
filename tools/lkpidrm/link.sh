@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Gate lkpidrmlink [i915|amdgpu] (default i915): the whole module set of one driver (base module: shim runtime, Linux DRM core, libraries; driver module: every unit of
-# the ladder and its entry) links on the host. The ladder only compares symbol names per unit; the linker also sees what the shim objects
+# the ladder and its entry) links on the host. The ladder only compares symbol names per unit; the linker checks what the shim objects
 # themselves need, two definitions of one name, and an init function nobody calls.
 # `link.sh amdgpu` stays red until the amdgpu ladder reaches 0 undefined (r1707); the gate run is the i915 one.
 # Env: LKPI_LINK_KEEP=<dir> keeps the objects and the linked files.
