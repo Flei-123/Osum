@@ -35,7 +35,7 @@ firnenv_link_font_alias() {
 firnenv_unmarked() { # <script> <compiler>
     local script=$1 body tmp
     body=$(printf '#!/bin/sh\n# firnc %s\nexec "%s" --unsafe=off "$@"' "$(cat "$FIRN_TOOLCHAIN/COMMIT")" "$2")
-    [ "$(cat "$script" 2>/dev/null)" = "$body" ] && return 0
+    printf '%s\n' "$body" | cmp -s - "$script" && return 0
     mkdir -p "$(dirname "$script")" || firnenv_fail "cannot create $(dirname "$script")"
     tmp=$(mktemp "$script.XXXXXX") || firnenv_fail "cannot create a temporary file for $script"
     printf '%s\n' "$body" > "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$script" || firnenv_fail "cannot write $script"
