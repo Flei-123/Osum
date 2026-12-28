@@ -9,6 +9,12 @@ CHAIN_DEPTH = 10
 SCAN_WORDS = 48
 KERNEL_MIN = 0x1000
 KERNEL_MAX = 0x100000000
+HIGH_HALF = 0xFFFF800000000000
+
+
+def in_kernel(address):
+    # The code is linked low, the task stacks live in the high half.
+    return KERNEL_MIN <= address < KERNEL_MAX or address >= HIGH_HALF
 
 
 def read_reply(sock):
@@ -47,7 +53,7 @@ def walk_chain(sock, rbp):
     chain = []
     frame = rbp
     for _ in range(CHAIN_DEPTH):
-        if frame < KERNEL_MIN or frame > KERNEL_MAX:
+        if not in_kernel(frame):
             break
         reply = command(sock, "x /2gx 0x%x" % frame)
         match = re.search(r":\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)", reply)

@@ -40,7 +40,7 @@ def main():
         total += 1
         frames = [resolve(int(parts[3], 16))]
         if len(parts) > 4:
-            frames += [resolve(int(x, 16)) for x in parts[4].split(",")]
+            frames += [resolve(int(x, 16)) for x in parts[4].split(",") if x != "-"]
         leaf[frames[0]] += 1
         for name in set(frames):
             inclusive[name] += 1

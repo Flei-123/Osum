@@ -47,6 +47,14 @@ static void emit(const char *name, double ns_per_op, long ops)
     (void)!write(1, line, n);
 }
 
+// Tells profile.sh that the setup is over and the timed loop starts.
+static void emit_begin(const char *name)
+{
+    char line[96];
+    int n = snprintf(line, sizeof line, "\nB %s\n", name);
+    (void)!write(1, line, n);
+}
+
 static int selected(const char *name)
 {
     static char only[4096];
@@ -77,6 +85,7 @@ static void measure(const char *name, bench_fn fn, long batch, long min_batches,
 {
     if (!selected(name) || (only_filter && !strstr(name, only_filter)))
         return;
+    emit_begin(name);
     long total = 0;
     long long t0 = now_ns();
     long long elapsed;
