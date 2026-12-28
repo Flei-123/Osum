@@ -20,18 +20,14 @@
 # FIX: the window is painted in the rim colour, the fill is a rounded plate one
 # point inside (radius - 1); client radius = server radius (`wlibc.win_round`).
 #
-# The control panel (Win+A, `qs.fi`) had the same fault in another dress: a
-# full-size `fuiscene.card` (panel radius 10 points, scaled, plus its own rim and
-# shadow) inside the server cut (window radius, not scaled) -- two concentric
-# arcs per corner with the window colour between them. It now builds into
-# `fuiscene.window_plate` (`uisurface.paint_window_on`, the server radius).
+# The control panel (Win+A, `qs.fi`) is a glass popup sheet: the server cuts and
+# draws its rim, the client paints no plate of its own.
 # The context menu (`uipopmenu`, its own L_MENU window) painted `fuiapp.panel`
 # (radius 8 points, scaled, plus an inner shadow) on the whole window: the same
 # double arc at scale 2; `fspop.paint_plate` now uses the window plate there.
 # COUNTER-PROOF `mut2` (scale 2, where the scaled radii differ most): the same
-# scene with a taskbar built from the old lines (`fuiscene.card(root)` in
-# `qs.fi`, `fuiapp.panel` in `fspop.fi`) must be RED on the panel and the menu
-# corners.
+# scene with a taskbar built from the old `fuiapp.panel` line in `fspop.fi` must
+# be RED on the menu corners.
 #
 # WHAT THIS MEASURES (tools/aacorner/aacorner.py, one line per surface):
 #   For the menu, the tooltip, the toast, the OSD and the control panel, at scale 1 and 2: the corner squares
@@ -69,7 +65,7 @@ GATE_OLD=${AA_GATE_OLD:-12}    # the counter-proof (same pictures, edges hardene
 $HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja extra=vfs progs="$PROGS" > "$TMPD/build.log" 2>&1 \
     || { echo "build failed"; tail -5 "$TMPD/build.log"; exit 1; }
 
-# the mutant: the same build with a taskbar whose control panel and menu use the old full-window plates
+# the mutant: the same build with a taskbar whose context menu uses the old full-window plate
 mutate() {  # file old new
     grep -qF "$2" "$1" || { echo "mutant: the fix line '$2' is gone from $1"; return 1; }
     sed -i "s/$2/$3/" "$1"
@@ -77,7 +73,6 @@ mutate() {  # file old new
 build_mutant() {
     local m=$TMPD/mut
     mkdir -p "$m/kernel" && cp -a kernel/user "$m/kernel/user" && ln -s "$ROOT/lib" "$m/lib" || return 1
-    mutate "$m/kernel/user/qs.fi" 'fuiscene.window_plate(root)' 'fuiscene.card(root)' || return 1
     mutate "$m/kernel/user/fuiscene/fspop.fi" 'if fsplate.fills_window(x, y, w, h) {' 'if false {' || return 1
     cp -a "$BUILD" "$BUILD-mut" || return 1
     (cd "$m" && . "$ROOT/tools/lib/firnenv.sh" \
@@ -173,9 +168,9 @@ for run in new1 new2 str1; do
     [ "$ob" -ge "$GATE_OLD" ] && ok "$run counter-proof hardened edges: bad=$ob (>= $GATE_OLD, red as it must be)" \
         || bad "$run counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
 done
-# the mutant (old full-window card / panel): the control panel and menu corners must be red
+# the mutant (old full-window panel): the menu corners must be red
 measure mut2
-for k in QS MENU; do
+for k in MENU; do
     v=${!k}; mb=$(field "$v" bad)
     [ "$mb" -gt "$GATE_BAD" ] 2>/dev/null && ok "mut2 counter-proof old $k plate: bad=$mb (> $GATE_BAD, red as it must be)" \
         || bad "mut2 counter-proof old $k plate: only bad=$mb, the test does not see the double arc ($v)"

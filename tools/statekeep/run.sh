@@ -18,9 +18,9 @@ bad() { echo "  FAIL  $*"; FAIL=$((FAIL+1)); }
 
 # file | needle for the direct device write | needles that must follow in the same file
 WRITERS=(
-  "kernel/user/qs.fi|hwcaps.AS_VOLUME|statekeep.keep_volume"
-  "kernel/user/qs.fi|hwcaps.AS_MUTE|statekeep.keep_mute"
-  "kernel/user/qs.fi|hwcaps.DS_BRIGHT|statekeep.keep_brightness"
+  "kernel/user/qspanel/qplevels.fi|hwcaps.AS_VOLUME|statekeep.keep_volume"
+  "kernel/user/qspanel/qplevels.fi|hwcaps.AS_MUTE|statekeep.keep_mute"
+  "kernel/user/qspanel/qplevels.fi|hwcaps.DS_BRIGHT|statekeep.keep_brightness"
   "kernel/user/settings/setdevice.fi|AS_VOLUME|statekeep.keep_volume"
   "kernel/user/settings/setdevice.fi|AS_MUTE|statekeep.keep_mute"
   "kernel/user/taskbar/tbmedia.fi|hwcaps.AS_VOLUME|statekeep.keep_volume"
