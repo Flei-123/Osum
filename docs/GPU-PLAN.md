@@ -543,3 +543,24 @@ Proposal: move composition into one user process
   `gpu.vk_dmabuf` and the `std.dynlib` fix.
 - **Not run:** Surface (Gen12), any AMD or NVIDIA machine.
 
+### 17.2 Decision (28.12.): step A is not shipped, step B comes next
+
+- **Numbers.** Full frame 1920x1080 on the HP: GPU copy into the scan-out 4.4 ms average (5.2 max), CPU flush about
+  6.5 ms average (another run, another damage area). The gain is at most about 2 ms per full frame, a single row costs
+  0.58 ms of submit and wait, and composition itself would still run on the CPU. That does not pay for exporting the
+  kernel's back buffer, a second present path and its fallback. No back-buffer exporter is built.
+- **Step B needs window pixels on the GPU without a copy.** A window surface is a shared-memory object. The module's
+  DRM nodes now take `OSUM_IOCTL_SHM_EXPORT` (`shim/include/osum/shmexport.h`): a writable shm descriptor in, a
+  dma-buf over the same pages out (`drmrt/shm_export.c`, pin in `kernel/gfx/drm/modfile/modshm.fi`). The kernel
+  keeps owning the pages, so a dying compositor frees nothing a client paints into. It is the same for every module
+  driver. Gate `tools/drm/drmfiles.sh` (fake driver: CPU mapping of the dma-buf, lifetime, refusals).
+- **userptr is not a way:** `pin_user_pages_fast` of the shim answers `-EOPNOTSUPP` (`drmrt/vmap.c`), so
+  `VK_EXT_external_memory_host` cannot import a mapping.
+- **The process CPU clock is not a CPU clock.** `do_clock_gettime` (`kernel/sys/sysproc/sysprocclock.fi`) answers
+  every clock other than the realtime ones with the monotonic time, `CLOCK_PROCESS_CPUTIME_ID` and
+  `CLOCK_THREAD_CPUTIME_ID` included (`getrusage` returns zeros). The equal numbers of 17.1 therefore say nothing about
+  busy waiting; that is still unmeasured.
+- **Unproven:** import of such a dma-buf into i915/anv on silicon, and cache coherency (client writes through cached
+  mappings; an importer without LLC snooping would show stale lines). It needs a new kernel AND a rebuilt `lkpi-i915`
+  package on the HP, with someone in front of the screen.
+

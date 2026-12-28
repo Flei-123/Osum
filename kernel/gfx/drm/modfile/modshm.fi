@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Pins a caller's shared-memory object for a module's dma-buf (compat/linuxkpi/shim/drmrt/shm_export.c). The pin is a
+// reference plus a writable-mapping count: the object outlives every descriptor, and it cannot be write-sealed while a
+// device may still write to it. Shared-memory objects never shrink, so the frames handed out stay valid.
+
+import lib.errno
+import fs.file
+import fs.unixsock
+import sys.sysconst
+import sys.sysuser
+
+export { pin, pages, frame, unpin }
+
+const ACCESS_MODE_MASK: u64 = 3
+
+static mut kernel_state: u64 = 0
+
+// Cookie 0 means nothing, so it is the object index plus one.
+fn pin(state: u64, me: u64, fd: u64) -> u64 {
+    let of: u64 = sysuser.of_of(state, me, fd)
+    if of >= file.MAX_OPEN {
+        return errno.neg(errno.E_BADF)
+    }
+    if file.open_kind(state, of) != file.K_SHM {
+        return errno.neg(errno.E_INVAL)
+    }
+    if (file.open_flags(state, of) & ACCESS_MODE_MASK) != sysconst.O_RDWR {
+        return errno.neg(errno.E_ACCES)
+    }
+    let shm: u64 = file.open_ino(state, of)
+    // Driver-owned pages have their own lifetime, which this pin would not extend.
+    if unixsock.shm_foreign(state, shm) || unixsock.shm_pages(state, shm) == 0 {
+        return errno.neg(errno.E_INVAL)
+    }
+    if !unixsock.shm_wmap_take(state, shm) {
+        return errno.neg(errno.E_PERM)
+    }
+    unixsock.shm_ref(state, shm)
+    kernel_state = state
+    return shm + 1
+}
+
+fn pages(cookie: u64) -> u64 {
+    if cookie == 0 {
+        return 0
+    }
+    return unixsock.shm_pages(kernel_state, cookie - 1)
+}
+
+// Physical address of page `index`, backed now if nothing touched it yet; 0 when there is no memory.
+fn frame(cookie: u64, index: u64) -> u64 {
+    if cookie == 0 {
+        return 0
+    }
+    return unixsock.shm_frame_demand(kernel_state, cookie - 1, index)
+}
+
+// Runs when the dma-buf is released, which may be without any calling process.
+fn unpin(cookie: u64) {
+    if cookie != 0 {
+        unixsock.shm_wmap_drop(kernel_state, cookie - 1)
+        unixsock.shm_unref(kernel_state, cookie - 1)
+    }
+}

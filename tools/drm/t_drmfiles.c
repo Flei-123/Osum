@@ -447,6 +447,8 @@ static void check_events(int fd)
     CHECK("poll_wakes_for_event", armed == 0 && ready == 1 && n == (ssize_t)sizeof ev && ev.cookie == 7, "armed=%d ready=%d n=%zd", armed, ready, n);
 }
 
+#include "t_shmexport.h"
+
 static int suite(void)
 {
     int card = open(CARD, O_RDWR), a = open(RENDER, O_RDWR), b = open(RENDER, O_RDWR);
@@ -461,6 +463,7 @@ static int suite(void)
     check_gem_lifetime(a);
     check_prime(a, b);
     check_dmabuf_file(a);
+    check_shm_export(a);
     check_syncobj(a, b);
     check_fence(a);
     check_wait(a);
