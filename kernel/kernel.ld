@@ -102,5 +102,9 @@ SECTIONS
 
     kernel_end = .;
 
+    /* The boot loaders on installed devices put their buffers at 64 MiB and refuse a kernel that reaches into them:
+     * such an update would not start. Bases from 48 MiB up are test kernels that QEMU loads itself. */
+    ASSERT(kernel_start >= 0x3000000 || kernel_end <= 0x4000000, "kernel ends above 64 MiB: installed boot loaders cannot start it")
+
     /DISCARD/ : { *(.note.GNU-stack) *(.comment) *(.eh_frame) }
 }
