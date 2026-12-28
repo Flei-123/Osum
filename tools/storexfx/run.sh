@@ -186,6 +186,13 @@ ls /usr/lib/firefox
 ls /usr/share/xfx
 ls /apps/firefox.osp
 act call store.list
+echo ==CUT-OFF==
+echo 0000000000000000000000000000000000000000000000000000000000000000 > /usr/share/xfx/installed
+rm /usr/lib/firefox/libfiller.so
+stored work autoupdate firefox
+cat /usr/share/xfx/installed
+ls /usr/lib/firefox
+echo ==CUT-OFF-END==
 echo ==REMOVE==
 act call store.remove name=firefox
 act confirm last
@@ -293,6 +300,10 @@ has "$TMPD/p.txt" "symbol" "the app icon is installed"
 has "$TMPD/p.txt" "start" "the start program is installed"
 has "$TMPD/p.txt" "|aktuell" "the catalog says aktuell"
 hasnot "$TMPD/p.txt" "firefox.tar.part000" "the parts are gone after the join"
+
+part "$G" CUT-OFF CUT-OFF-END > "$TMPD/p.txt"
+has "$TMPD/p.txt" "$(sha256sum "$TMPD/pack/firefox.tar" | cut -c1-64)" "cut-off update (marker names another pack): the auto update finishes it"
+has "$TMPD/p.txt" "libfiller.so" "... and the pack is extracted again"
 
 echo "== 6. uninstall: registry entry, pins and recommendations go =="
 part "$G" REMOVED FERTIG > "$TMPD/p.txt"
