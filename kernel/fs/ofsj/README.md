@@ -18,3 +18,5 @@ File contents are never journaled; see `docs/OFS-JOURNAL.md`.
 
 Gates: `jfault` (`tools/jfault`, host sweep of write/flush faults),
 `fsrobust` (QEMU kills and a bad sector).
+
+Loops that write many blocks keep `ofsj.STEP_RESERVE` slots free and commit a chunk below it; otherwise the transaction runs full and `write(2)` comes back short. Gate: `tools/storebig`.
