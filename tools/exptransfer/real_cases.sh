@@ -144,11 +144,11 @@ xfer_run_cases() {
     name=${pre}trash
     xfer_done_ok "$name" 1
     xfer_disk_lacks "$name" '^/xfersrc/pack' "folder left its place"
-    xfer_disk_has "$name" '^/\.papierkorb/.*f[1-6]\.bin' "the six files sit in the recycle bin" 6
+    xfer_disk_has "$name" '^/users/tester/\.papierkorb/.*f[1-6]\.bin' "the six files sit in the recycle bin" 6
     name=${pre}perm
     xfer_done_ok "$name" 7
     xfer_disk_lacks "$name" '^/xfersrc/pack' "permanent delete: tree is gone"
-    xfer_disk_lacks "$name" '^/\.papierkorb' "permanent delete: nothing went to the recycle bin"
+    xfer_disk_lacks "$name" '^/users/tester/\.papierkorb' "permanent delete: nothing went to the recycle bin"
 }
 
 # xfer_mutate <file> <sed expr>: apply one mutation and fail loudly if it did not change the file,

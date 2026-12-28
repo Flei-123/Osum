@@ -227,6 +227,8 @@ ARGS+=(/users/ /users/tester/@0755:1000:1000 /users/tester/config/@0755:1000:100
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde ECHTHARDWARE-5.\n' > "$OUT/heim/notizen.txt"
 printf 'a,b,c\n1,2,3\n' > "$OUT/heim/tabelle.csv"
+# EH_HOME_EXTRA: files inside the test user's home (its config directory exists by now)
+for e in ${EH_HOME_EXTRA:-}; do ARGS+=("$e"); done
 ARGS+=("/users/tester/notizen.txt=$OUT/heim/notizen.txt@0644"
        "/users/tester/tabelle.csv=$OUT/heim/tabelle.csv@0644")
 rm -rf "$OUT/apps"; cp -a "${APPS_DIR:-assets/apps}" "$OUT/apps"

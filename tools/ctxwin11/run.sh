@@ -6,7 +6,7 @@
 #
 # One boot per scale (1 = 100 %, 2 = 200 %), 1280x800 / 2560x1600 is not needed: the menus scale with `uiscale`.
 #   1. JUMP LIST of the pinned file manager (right click on its icon): `taskbar: jumplist n=7` = Recent title + 2 recent
-#      folders (seeded in /var/recent/explorer.list) + Tasks title + 1 manifest task + launch row + unpin row; the menu is
+#      folders (seeded in $HOME/config/recent/explorer.list) + Tasks title + 1 manifest task + launch row + unpin row; the menu is
 #      centred over the icon (x + w/2 = cx); Down skips the Recent TITLE (row 0 does not change, row 1 gets the hover pill)
 #   2. TRAY menus (right click): network n=3, clock n=1; sound n=3 and its first row picked by keyboard = mixer (w=18)
 #      (the QEMU machine has no battery and no microphone field: those two menus are not in this gate)
@@ -26,7 +26,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr nedit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 printf '/data\n/etc\n' > "$TMPD/explorer.list"
-export EH_ETC_EXTRA="/var/ /var/recent/ /var/recent/explorer.list=$TMPD/explorer.list@0644"
+export EH_HOME_EXTRA="/users/tester/config/recent/ /users/tester/config/recent/explorer.list=$TMPD/explorer.list@0644"
 
 cat > "$TMPD/dreh.txt" <<'EOT'
 warteauf 'taskbar: steht|taskbar: geom' || 120

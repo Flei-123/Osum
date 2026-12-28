@@ -11,6 +11,7 @@ import ipc.perm
 import lib.errno
 import lib.kstate
 import lib.kstate.ksfs
+import serial
 import sys.sysfd.sysfdnode
 
 export { check_create, check_remove, check_replace }
@@ -20,6 +21,12 @@ const S_ISVTX: u64 = 512 // 0o1000
 
 // `failure` is the errno of the lookup; `mount` is MAX_MNT for the root disk without the mount table.
 struct Dir { failure: u64, mount: u64, node: u64 }
+
+// Refusals go to the serial log so a gate can prove normal use causes none; capped against a looping program.
+const LOG_MAX: u64 = 256
+static mut logged: u64 = 0
+static mut s_refused: [u8; 22] = "dirperm: refused uid=\0"
+static mut s_path: [u8; 7] = " path=\0"
 
 // 0, or the errno that forbids adding `path`; an existing entry is reported before the rights of its directory.
 fn check_create(state: u64, me: u64, path: u64) -> u64 {
@@ -42,8 +49,16 @@ fn check_remove(state: u64, me: u64, path: u64) -> u64 {
     return check(state, me, path, true)
 }
 
-// The parent is named by cutting the path in place; the byte is restored before returning.
 fn check(state: u64, me: u64, path: u64, removes: bool) -> u64 {
+    let failure: u64 = decide(state, me, path, removes)
+    if failure == errno.E_ACCES || failure == errno.E_PERM {
+        note_refusal(state, me, path)
+    }
+    return failure
+}
+
+// The parent is named by cutting the path in place; the byte is restored before returning.
+fn decide(state: u64, me: u64, path: u64, removes: bool) -> u64 {
     let cut: u64 = parent_end(path)
     if cut == 0 {
         return 0 // "/" is in no directory; each operation refuses it with its own errno
@@ -60,6 +75,20 @@ fn check(state: u64, me: u64, path: u64, removes: bool) -> u64 {
         return failure
     }
     return sticky(state, me, path, dir.mount, dir.node)
+}
+
+fn note_refusal(state: u64, me: u64, path: u64) {
+    if logged >= LOG_MAX {
+        return
+    }
+    logged = logged + 1
+    let line: u64 = serial.line_at()
+    serial.puts((&s_refused[0 as usize]) as u64)
+    serial.dec(perm.euid(state, me))
+    serial.puts((&s_path[0 as usize]) as u64)
+    serial.puts(path)
+    serial.nl()
+    serial.line_clear(line)
 }
 
 // Length of the parent's path: "/a/b/" -> 2 ("/a"), "/a" -> 1 ("/"), "/" -> 0.
