@@ -14,7 +14,7 @@ trap 'rm -rf "$scratch"' EXIT
 export OSUM_MODULE_SEED=$(python3 tools/module/signkey.py seed dev)
 . tools/lib/firnenv.sh
 firnenv_need_firnc1 > /dev/null 2>&1
-FIRNC=$FIRN_TOOLCHAIN/bin/firnc
+FIRNC=$FIRNC0
 LIB=module/store/amdlib
 API_READ="k_abi k_clock_ns k_ioremap k_pcibar k_pcicfg_read k_puts"
 ACTIONS=$(tail -n +2 tools/amdprobe/actions.tsv | cut -f1)

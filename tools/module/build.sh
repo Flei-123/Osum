@@ -26,7 +26,7 @@ done
 . "$ROOT/tools/lib/firnenv.sh"
 firnenv_need_firnc1
 if [[ $STAGE == 0 ]]; then
-    FIRNC=$FIRN_TOOLCHAIN/bin/firnc
+    FIRNC=$FIRNC0
 else
     FIRNC=$FIRNC1
 fi
