@@ -217,6 +217,7 @@ def copy_assets(source_path, target_path, text):
         source = os.path.join(os.path.dirname(os.path.realpath(source_path)), name)
         target = os.path.join(os.path.dirname(target_path), name)
         if os.path.isfile(source) and not os.path.exists(target):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copyfile(source, target)
 
 
