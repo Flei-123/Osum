@@ -3,6 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 CERTUS_REPO=${CERTUS_REPO:-/root/certus-ui}
+. "$ROOT/tools/certus/toolchain.sh"
 . "$ROOT/tools/lib/firnenv.sh"
 CERTUS_FIRNC=${CERTUS_FIRNC:-"$FIRNC"}
 CACHE=${CERTUS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/osum/certus}

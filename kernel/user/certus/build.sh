@@ -11,10 +11,7 @@ ROOT=$(pwd)
 TARGET=${1:-$ROOT/.certus-build/certus.elf}
 CERTUS_REPO=${CERTUS_REPO:-/root/certus-ui}
 # Certus is written against its own pinned Firn, not the one OrientOS pins: its std/rt API differs.
-if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_REPO/firn.toolchain" ]; then
-    FIRN_VERSION=$(sed -n 's/^firn \([0-9][0-9.]*\)$/\1/p' "$CERTUS_REPO/firn.toolchain" | head -n 1)
-    export FIRN_VERSION
-fi
+. tools/certus/toolchain.sh
 . tools/lib/firnenv.sh
 FIRNC=${CERTUS_FIRNC:-$FIRNC}
 # OrientOS modules that moved into uikit/ and fuiapp/: staged as plain top-level modules, imports rewritten to match.

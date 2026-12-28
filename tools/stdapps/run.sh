@@ -40,6 +40,11 @@ for prog in desktop term store certus; do
 done
 bash tools/store/gen-storelist.sh --check && ok "the Store list is generated from the plan" || bad "lib/store/storelist.fi is stale"
 
+mkdir -p "$D/certus" && echo "firn 9.9.9" > "$D/certus/firn.toolchain"
+pin=$(env -u FIRN_VERSION -u CERTUS_FIRNC FIRNC=/system/firnc CERTUS_REPO="$D/certus" bash -c '. tools/certus/toolchain.sh; echo "${FIRN_VERSION:-none} ${FIRNC:-own}"')
+[ "$pin" = "9.9.9 own" ] && grep -q 'tools/certus/toolchain.sh' tools/certus/ensure.sh && grep -q 'tools/certus/toolchain.sh' kernel/user/certus/build.sh \
+    && ok "Certus compiles with its own Firn pin" || bad "Certus would be compiled with the system tree's Firn ($pin)"
+
 echo "== 1b. counter-proofs =="
 if python3 $PLAN check-bundles $(laid $DELIVERED calc) > "$D/extra.txt" 2>&1; then bad "a seventh visible program was accepted"; else
     ok "a seventh visible program is rejected: $(head -1 "$D/extra.txt")"; fi

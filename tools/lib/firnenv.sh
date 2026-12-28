@@ -24,6 +24,7 @@ firnenv_version() {
 firnenv_link_font_alias() {
     local target="$FIRN_TOOLCHAIN/lib/font/ttf.fi" link="$FIRN_ROOT/lib/font/fuittf.fi"
     [ -f "$target" ] || return 0
+    [ -n "${FIRN_KEEP_FONT_ALIAS:-}" ] && [ -e "$link" ] && return 0
     [ "$(readlink "$link" 2>/dev/null)" = "$target" ] && return 0
     mkdir -p "$FIRN_ROOT/lib/font"
     ln -sfn "$target" "$link"

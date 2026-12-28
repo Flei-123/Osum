@@ -2,6 +2,8 @@
 
 Gate and helpers for the Certus browser on OrientOS.
 
+- `toolchain.sh` picks the Firn compiler of the Certus tree (its `firn.toolchain`), sourced by `ensure.sh` and
+  `kernel/user/certus/build.sh`; checked by the `stdapps` gate.
 - `run.sh [--schnell] [outdir]` the full gate (build, ELF checks, page, JavaScript, time to picture, soak, store
   install, section 10 below). Run it through `/root/jarvis/bin/heavy`. `CERTUS_REPO` selects the Certus tree,
   `CERTUS_ONLY_UI=1` runs only the build and section 10, `CERTUS_REUSE=1` also skips the build (kernel and image of an
