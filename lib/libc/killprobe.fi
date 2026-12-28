@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+// SIGKILL to a process whose first thread has already ended while another one runs on.
+import libc.threads
+import libc.kcall
+
+export { run_kill_headless }
+
+const SLEEPER_MS: u64 = 60000
+const SETTLE_MS: u64 = 200
+const STEP_MS: u64 = 20
+const LIMIT_MS: u64 = 3000
+const SIGKILL: u64 = 9
+const WNOHANG: u64 = 1
+const STDOUT: u64 = 1
+
+static mut PASS_MARK: [u8; 13] = "thrkill pass\n"
+static mut FAIL_MARK: [u8; 13] = "thrkill fail\n"
+
+fn sleeper(arg: u64) -> u64 {
+    threads.sleep_ms(SLEEPER_MS)
+    return 0
+}
+
+fn become_headless() {
+    let _h: u64 = threads.spawn(sleeper, 0)
+    kcall.sys1(kcall.SYS_EXIT, 0)
+}
+
+fn collected(pid: u64) -> bool {
+    var waited: u64 = 0
+    while waited < LIMIT_MS {
+        if kcall.sys4(kcall.SYS_WAIT4, pid, 0, WNOHANG, 0) == pid {
+            return true
+        }
+        threads.sleep_ms(STEP_MS)
+        waited = waited + STEP_MS
+    }
+    return false
+}
+
+fn run_kill_headless() -> u64 {
+    let pid: u64 = kcall.sys1(kcall.SYS_FORK, 0)
+    if pid == 0 {
+        become_headless()
+    }
+    threads.sleep_ms(SETTLE_MS)
+    let sent: bool = kcall.sys2(kcall.SYS_KILL, pid, SIGKILL) == 0
+    if sent && collected(pid) {
+        kcall.sys3(kcall.SYS_WRITE, STDOUT, (&PASS_MARK[0]) as u64, 13)
+        return 0
+    }
+    kcall.sys3(kcall.SYS_WRITE, STDOUT, (&FAIL_MARK[0]) as u64, 13)
+    return 1
+}

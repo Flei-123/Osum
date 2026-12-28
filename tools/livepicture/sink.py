@@ -3,6 +3,8 @@
 
 Environment: LIVE_OUT = directory for video.h264 and packets.txt, LIVE_SECONDS = length of the run.
 `packets.txt` has one line per packet: arrival time, flags, width, height, device milliseconds, bytes.
+After this stream come two more (`packets-t1.txt`, `packets-t2.txt`): t1 changes the rate while it runs, t2 replaces t1
+without a `stop`. jarvisd must take both jobs.
 """
 import base64
 import hashlib
@@ -23,6 +25,11 @@ SECONDS = float(os.environ.get("LIVE_SECONDS", "12"))
 SCRIPT = [(2 + i * 0.05, "input type\n%s" % "abcdefgh"[i % 8]) for i in range(80)]
 SCRIPT += [(6.5, "input mouse 300 200")]
 SCRIPT += [(7.0, "key"), (8.0, "slow"), (SECONDS, "stop")]
+RATE_AT = 2.0
+TYPING = [(i * 0.05, "input type\n%s" % "abcdefgh"[i % 8]) for i in range(1, 100)]
+RATE_SCRIPT = sorted(TYPING + [(RATE_AT, "rate 4 2000")])
+JOB = "jarvis.test /osum-stream?token=%s 30 4000"
+SCRIPTS = {"t0": SCRIPT, "t1": RATE_SCRIPT, "t2": [(1.0, "key"), (2.0, "stop")]}
 
 
 def frame(text):
@@ -37,20 +44,33 @@ class Handler(fakebridge.Handler):
         self.wfile.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                           "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
         self.wfile.flush()
-        threading.Thread(target=self.play_script, daemon=True).start()
+        token = self.path.rpartition("=")[2]
+        threading.Thread(target=self.play_script, args=(token,), daemon=True).start()
         try:
-            self.receive()
+            self.receive("" if token == "t0" else "-" + token)
         except (EOFError, OSError) as e:
             fakebridge.record("STREAM-ERROR %r" % e)
-        fakebridge.record("STREAM-END")
+        fakebridge.record("STREAM-END" if token == "t0" else "STREAM-END %s" % token)
+        if token == "t0":
+            self.wait_for_screendump()
+            fakebridge.config["jobs"].append(JOB % "t1")
         self.close_connection = True
 
-    def play_script(self):
+    # t1 types new letters; the dump that judge.py compares with the last picture of t0 must be taken before that.
+    def wait_for_screendump(self):
+        for _ in range(100):
+            if os.path.exists(os.path.join(OUT, "screen.ppm")):
+                return
+            time.sleep(0.1)
+
+    def play_script(self, token):
         start = time.time()
-        for second, message in SCRIPT:
+        for second, message in SCRIPTS[token]:
             time.sleep(max(0, start + second - time.time()))
             fakebridge.record("SEND %s" % message)
             self.connection.sendall(frame(message))
+        if token == "t1":
+            fakebridge.config["jobs"].append(JOB % "t2")
 
     def exactly(self, n):
         data = self.rfile.read(n)
@@ -70,8 +90,8 @@ class Handler(fakebridge.Handler):
         key = int.from_bytes((mask * (n // 4 + 1))[:n], "big")
         return head[0] & 15, (int.from_bytes(data, "big") ^ key).to_bytes(n, "big")
 
-    def receive(self):
-        with open(os.path.join(OUT, "video.h264"), "wb") as video, open(os.path.join(OUT, "packets.txt"), "w") as log:
+    def receive(self, suffix):
+        with open(os.path.join(OUT, "video%s.h264" % suffix), "wb") as video, open(os.path.join(OUT, "packets%s.txt" % suffix), "w") as log:
             while True:
                 op, data = self.message()
                 if op == 8:

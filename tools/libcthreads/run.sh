@@ -13,7 +13,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 : "${OSUM_QEMU_ACCEL:=tcg}"
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
-PROGS="sh echo sleep thrprobe threxit thrwake thrcancel0"
+PROGS="sh echo sleep thrprobe threxit thrwake thrcancel0 thrkill"
 
 echo "== build =="
 . tools/lib/firnenv.sh
@@ -94,6 +94,7 @@ if ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1; then o
     echo "echo ==CANCEL0NONUDGE=="
     echo "thrcancel0_nonudge"
     echo "sleep 3"
+    echo "thrkill"
     echo "echo ==END=="
 } > "$TMPD/s.sh"
 {
@@ -221,6 +222,11 @@ if echo "$cancel0nonudge" | grep -aq 'thrcancel0 \(alive\|late\|slow\)'; then
     ok "guest: counter-proof (cancel without waking the blocked waiter) is caught"
 else
     bad "guest: counter-proof (cancel without waking the blocked waiter) not caught"
+fi
+if grep -aq 'thrkill pass' "$TMPD/out.klar"; then
+    ok "guest: SIGKILL ends a process whose first thread is already gone, wait4 collects it"
+else
+    bad "guest: a process without its first thread survives SIGKILL"
 fi
 echo; echo "LIBC-GUEST: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

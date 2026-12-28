@@ -25,7 +25,7 @@ cleanup() {
     [ -n "$QPID" ] && kill "$QPID" 2>/dev/null
     [ -n "$PEER" ] && kill "$PEER" 2>/dev/null
     ip netns del "$NS" 2>/dev/null
-    [ -n "${LIVE_KEEP:-}" ] && mkdir -p "$LIVE_KEEP" && cp "$W"/{video.h264,packets.txt,peer.log,serial.txt,screen.ppm,last.ppm} "$LIVE_KEEP" 2>/dev/null
+    [ -n "${LIVE_KEEP:-}" ] && mkdir -p "$LIVE_KEEP" && cp "$W"/{video.h264,packets.txt,peer.log,serial.txt,screen.ppm,last.ppm,packets-t1.txt,packets-t2.txt} "$LIVE_KEEP" 2>/dev/null
     rm -rf "$W"
 }
 trap cleanup EXIT
@@ -70,7 +70,7 @@ LIVE_OUT=$W LIVE_SECONDS=$SECONDS_LIVE ip netns exec "$NS" python3 tools/livepic
     --job-kind stream --job "evil.example /x 30 4000" --job "jarvis.test /osum-stream?token=t0 30 4000" >"$W/peer.out" 2>&1 & PEER=$!
 ACC=(); [ -w /dev/kvm ] && ACC=(-accel kvm -cpu host)
 ip netns exec "$NS" timeout 200 qemu-system-x86_64 "${ACC[@]}" -smp 4 -kernel "$BUILD/k.mb" -m 512 \
-    -append "osum nokbd nosched noproc nofs noring3 gfx fbres=1280x800 nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=jarvisd -v -t 60000;exit" \
+    -append "osum vfs nokbd smpfrueh gfx fbres=1280x800 nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=jarvisd -v -t 60000;exit" \
     -serial "file:$W/serial.txt" -display none -no-reboot -monitor "unix:$W/mon,server,nowait" \
     -drive "file=$W/live.img,format=raw,if=ide,index=0" \
     -netdev user,id=n0 -device e1000,netdev=n0 -vga std \
@@ -79,11 +79,13 @@ for i in $(seq 1 120); do grep -q '^[0-9.]* UPGRADE' "$W/peer.log" && break; sle
 grep -q ' UPGRADE /osum-stream?token=t0 host=jarvis.test' "$W/peer.log" && ok "the device opened the WebSocket" || { bad "no WebSocket"; tail -12 "$W/serial.txt" "$W/peer.log"; }
 sleep $((SECONDS_LIVE - 2))
 echo "screendump $W/screen.ppm" | socat -t10 - "unix-connect:$W/mon" >/dev/null 2>&1
-for i in $(seq 1 20); do grep -q 'STREAM-END' "$W/peer.log" && break; sleep 0.5; done
+for i in $(seq 1 60); do grep -q 'STREAM-END t2' "$W/peer.log" && break; sleep 0.5; done
 kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
 
 grep -q 'RESULT the picture may only go to the domain' "$W/peer.log" && ok "a foreign host is refused" || bad "a foreign host was not refused"
-grep -q 'STREAM-END' "$W/peer.log" && ! grep -q 'STREAM-ERROR' "$W/peer.log" && ok "stop ends the stream cleanly" || bad "the stream did not end cleanly"
+awk '/ STREAM-ERROR/ {broken=1} / STREAM-END$/ {ended=!broken; exit} END {exit !ended}' "$W/peer.log" && ok "stop ends the stream cleanly" || bad "the stream did not end cleanly"
+# Without encoder threads the restart checks prove nothing: a stream process that leaves threads behind is the case.
+grep -aq 'stream: connected, encoder workers=[1-9]' "$W/serial.txt" && ok "the encoder runs on several threads" || bad "no encoder threads in the guest"
 python3 -I tools/livepicture/judge.py "$W" > "$W/judge.txt" 2>&1
 while IFS= read -r line; do case "$line" in "OK "*) ok "${line#OK }" ;; *) bad "${line#BAD }" ;; esac; done < "$W/judge.txt"
 grep -a 'stream: frames=' "$W/serial.txt" | head -2 | sed 's/^/        /'

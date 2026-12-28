@@ -17,7 +17,6 @@ import jarvisd.jdrate
 import jarvisd.jdscreen
 
 const S_FORK: i64 = 57
-const S_EXIT: i64 = 60
 const S_CPUSTAT: i64 = 1840
 const HTTPS_PORT: u16 = 443
 const MAX_HOST: usize = 100
@@ -58,8 +57,7 @@ fn stop() {
     if child <= 0 {
         return
     }
-    syscall(jdbeat.S_KILL, child, jdbeat.SIGKILL, 0, 0, 0, 0)
-    syscall(jdbeat.S_WAIT4, child, 0, 0, 0, 0, 0)
+    jdbeat.end_child(child)
     child = 0
 }
 
@@ -130,7 +128,7 @@ fn do_stream(p: u64, n: usize, aus: *mut rt.Buf) -> bool {
     let pid: i64 = syscall(S_FORK, 0, 0, 0, 0, 0, 0)
     if pid == 0 {
         run(p, &f)
-        syscall(S_EXIT, 0, 0, 0, 0, 0, 0)
+        rt.finish(0) // ends the encoder threads too
     }
     if pid < 0 {
         return jdcmd.ablehnen(aus, "cannot start the stream process")
@@ -177,8 +175,8 @@ fn workers() -> u64 {
 #[allow_escape]
 fn run(p: u64, f: *mut jdbase.Felder) {
     let parent: i64 = syscall(jdbeat.S_GETPPID, 0, 0, 0, 0, 0, 0)
-    let fps: u64 = clamp(jdinput.field(p, f, 2), MIN_FPS, MAX_FPS)
-    let kbps: u64 = clamp(jdinput.field(p, f, 3), MIN_KBPS, MAX_KBPS)
+    let fps: u64 = wanted_fps(p, f, 2)
+    let kbps: u64 = wanted_kbps(p, f, 3)
     var screen: jdscreen.Screen = jdscreen.screen_new()
     if !jdscreen.open(&screen) {
         jdcmd.say("jarvisd: stream: no screen\n")
@@ -196,7 +194,8 @@ fn run(p: u64, f: *mut jdbase.Felder) {
         s.pool = (&pool) as u64
         h264enc.enc_set_jobs(&s.enc, s.pool)
     }
-    jdcmd.say("jarvisd: stream: connected\n")
+    say_field("jarvisd: stream: connected, encoder workers=", jobs.worker_count(&pool))
+    jdcmd.say("\n")
     while !jdbeat.parent_gone(parent) && take_messages(&s) && send_picture(&s) {
         report(&s)
     }
@@ -206,20 +205,20 @@ fn run(p: u64, f: *mut jdbase.Felder) {
 
 // How long to look for messages before the next picture is due.
 fn wait_ms(s: *mut Stream) -> u64 {
+    let due: u64 = (*s).last_encode + 1000 / (*s).fps
+    let now: u64 = jdcmd.now_ms()
+    if now < due {
+        return due - now
+    }
     if (*s).settled {
         return IDLE_WAIT_MS
     }
-    let due: u64 = (*s).last_encode + 1000 / (*s).fps
-    let now: u64 = jdcmd.now_ms()
-    if now >= due {
-        return 0
-    }
-    return due - now
+    return 0
 }
 
 fn take_messages(s: *mut Stream) -> bool {
-    var wait: u64 = wait_ms(s)
-    while wslink.readable_within(&(*s).link, wait) {
+    let until: u64 = jdcmd.now_ms() + wait_ms(s)
+    while wslink.readable_within(&(*s).link, left_until(until)) {
         let ev: u64 = wslink.next_event(&(*s).link)
         if ev == 0 || ev == ws.EV_CLOSE {
             return false
@@ -236,12 +235,19 @@ fn take_messages(s: *mut Stream) -> bool {
         if !alive {
             return false
         }
-        wait = 0
     }
     return true
 }
 
-// Messages: `key`, `slow`, `stop`, `input <command>` with text for `type` after a newline.
+fn left_until(at: u64) -> u64 {
+    let now: u64 = jdcmd.now_ms()
+    if now >= at {
+        return 0
+    }
+    return at - now
+}
+
+// Messages: `key`, `slow`, `stop`, `rate <fps> <kbps>`, `input <command>` with text for `type` after a newline.
 fn obey(s: *mut Stream, p: u64, n: usize) -> bool {
     var line: usize = 0
     while line < n && rt.ld8(p, line) != 10 as u8 {
@@ -260,6 +266,8 @@ fn obey(s: *mut Stream, p: u64, n: usize) -> bool {
     } else if jdinput.word_is(p, word, "slow") {
         jdrate.lower(&(*s).rate, jdcmd.now_ms())
         apply_rate(s)
+    } else if jdinput.word_is(p, word, "rate") {
+        change_rate(s, p, line)
     } else if jdinput.word_is(p, word, "input") && line > word {
         inject(p + (word + 1) as u64, line - word - 1, p + line as u64, n - line)
     }
@@ -279,6 +287,26 @@ fn inject(command: u64, n: usize, rest: u64, rest_n: usize) {
     }
     rt.buf_free(&text)
     rt.buf_free(&answer)
+}
+
+// The viewer wants another speed or quality: same connection, same encoder.
+fn change_rate(s: *mut Stream, p: u64, n: usize) {
+    var f: jdbase.Felder = jdbase.Felder { off: [0; 10], len: [0; 10], n: 0 }
+    jdcmd.zerlege(p, n, &f)
+    if f.n != 3 {
+        return
+    }
+    (*s).fps = wanted_fps(p, &f, 1)
+    (*s).rate = jdrate.rate_new(wanted_kbps(p, &f, 2), jdcmd.now_ms())
+    apply_rate(s)
+}
+
+fn wanted_fps(p: u64, f: *mut jdbase.Felder, i: usize) -> u64 {
+    return clamp(jdinput.field(p, f, i), MIN_FPS, MAX_FPS)
+}
+
+fn wanted_kbps(p: u64, f: *mut jdbase.Felder, i: usize) -> u64 {
+    return clamp(jdinput.field(p, f, i), MIN_KBPS, MAX_KBPS)
 }
 
 fn apply_rate(s: *mut Stream) {
