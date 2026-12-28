@@ -17,6 +17,14 @@ stage() { bash tools/ota/stage-extras.sh "$1" "$2" > "$2.log" 2>&1; }
 stage "$T/img" "$T/x1" && ok "stage-extras succeeds" || { cat "$T/x1.log"; bad "stage-extras"; }
 cmp -s assets/osum-icons.ttf "$T/x1/lib/icons.ttf" && ok "icon font staged as /lib/icons.ttf" || bad "icon font missing or different"
 
+# An installed device only gets what the feed carries, so a background of the image alone would never reach it.
+missing=0
+for picture in assets/wallpaper-sea.jpg assets/wallpapers/*.wall assets/wallpapers/*.jpg; do
+    name=$(basename "$picture"); [ "$picture" = assets/wallpaper-sea.jpg ] && name=sea.jpg
+    cmp -s "$picture" "$T/x1/etc/wallpapers/$name" || { echo "        not in the feed: $picture"; missing=$((missing+1)); }
+done
+[ "$missing" = 0 ] && ok "every background of the image reaches updated devices" || bad "$missing backgrounds never reach an updated device"
+
 apps=0; wrong=0
 for dir in "$T/img/appreg/usr/share/appreg"/*/; do
     id=$(basename "$dir")
