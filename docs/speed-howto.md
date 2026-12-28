@@ -28,3 +28,6 @@ One shared yardstick for every speed worker: `docs/speed-osum-vs-linux.tsv` (col
 ## Reading the table
 - `status`: `pass` ratio <= 1.0, `ratchet` above 1.0 but within budget, `red` over budget, `fail` Osum could not run the test, `nodata`, `nobudget` (run `--ratchet`), `unsupported` (budget `-`).
 - Cold reads drop the page cache on Linux through `/proc/sys/vm/drop_caches`; Osum has no such knob, so the bench evicts by writing and reading an 8 MiB spill file.
+
+## Rounds (loaded server)
+`tools/speedcmp/rounds.sh <outdir> <rounds> name=kernel.mb ...` boots every given Osum kernel, Linux without mitigations (like for like) and default Linux back to back per round on the same pinned CPUs, then prints medians and geomeans (`roundsreport.py`). Use it whenever the server is busy and for numbers that get published.

@@ -16,10 +16,14 @@ else
     [ -n "${SPEED_KERNEL_OUT:-}" ] && cp "$W/k.mb" "$SPEED_KERNEL_OUT"
 fi
 
-build_osum_disk "$ROOT" "$BENCH" "$W" "$W/disk.img" || exit 1
+# The disk does not depend on the kernel, so rounds.sh builds it once.
+DISK=${SPEED_OSUM_DISK:-$W/disk.img}
+if [ ! -s "$DISK" ]; then
+    build_osum_disk "$ROOT" "$BENCH" "$W" "$W/new.img" && mv "$W/new.img" "$DISK" || exit 1
+fi
 
 CPU_FAIL=0
 for i in $(seq 1 "$SPEED_RUNS"); do
-    run_osum_boot "$W/k.mb" "$W/disk.img" "${SPEED_OSUM_WORDS-nosched noproc nofs}" "$OUT" "$i" "$W" "${SPEED_PIN_USE:-}" || CPU_FAIL=1
+    run_osum_boot "$W/k.mb" "$DISK" "${SPEED_OSUM_WORDS-nosched noproc nofs}" "$OUT" "$i" "$W" "${SPEED_PIN_USE:-}" || CPU_FAIL=1
 done
 [ "$CPU_FAIL" = 0 ] || exit 1
