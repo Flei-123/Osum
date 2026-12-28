@@ -1244,15 +1244,16 @@ printf 'version=0.0.1-FALLBACK\n' > "$OUT/ovl-store/apps/viewer.osp/INFO"
 printf '/apps/settings.osp/start /bin/settings\n/apps/explorer.osp/start /bin/explorer\n/apps/viewer.osp/start /bin/viewer\n' > "$OUT/store.links"
 pubt "$OUT/img-new" "$OUT/feed-store" dev --count 700 --notes "$OUT/notes.txt" --overlay "$OUT/ovl-store" --links "$OUT/store.links" --gz \
     && ok "store feed: build 700, new kernel, 7 overlay files (3 bundle INFO + 3 /bin + 1 system part), 3 syslinks" || { cat "$OUT/pub.log"; bad "publish store feed"; }
-# Device: settings = active Store package (rev N+1, own start), explorer = image bundle (SYSTEM marker), viewer = no bundle at all
-rc=$(lauf t0 "mkdir /apps/settings.osp;echo version=3.0.0-STORE-PKG > /apps/settings.osp/INFO;cp /bin/echo /apps/settings.osp/start;chmod 755 /apps/settings.osp/start;mkdir /apps/explorer.osp;echo version=1.0.0-IMAGE > /apps/explorer.osp/INFO;echo x > /apps/explorer.osp/SYSTEM;shasum /apps/settings.osp/start;cat /apps/settings.osp/INFO;cat /apps/explorer.osp/INFO;exit")
+# Device: settings = active Store package (rev N+1, own start), explorer = image bundle (SYSTEM marker), viewer = no bundle at all.
+# calc = a program the new system no longer ships (image bundle + /bin + user data): nothing of it may disappear.
+rc=$(lauf t0 "mkdir /apps/settings.osp;echo version=3.0.0-STORE-PKG > /apps/settings.osp/INFO;cp /bin/echo /apps/settings.osp/start;chmod 755 /apps/settings.osp/start;mkdir /apps/explorer.osp;echo version=1.0.0-IMAGE > /apps/explorer.osp/INFO;echo x > /apps/explorer.osp/SYSTEM;shasum /apps/settings.osp/start;cat /apps/settings.osp/INFO;cat /apps/explorer.osp/INFO;mkdir /apps/calc.osp;echo version=1.0.0-KEPT-CALC > /apps/calc.osp/INFO;echo x > /apps/calc.osp/SYSTEM;cp /bin/echo /bin/calc;mkdir /users;echo USER-DATA-KEPT > /users/keep.txt;exit")
 START_BEFORE=$(grep -aoE '^[0-9a-f]{64}' "$OUT/t0.txt" | head -1)
 [ -n "$START_BEFORE" ] && ok "precondition: package start hash $START_BEFORE" || bad "no start hash before the update"
 hat "$OUT/t0.txt" "version=3.0.0-STORE-PKG" "precondition: Store package settings is active"
 dienst "$OUT/feed-store" && ok "feed up" || bad "feed does not start"
 rc=$(lauf t1 "ota system search;ota system apply restart;exit")
 hat "$OUT/t1.txt" "system: staged in slot B" "apply stages slot B (kernel exchange)"
-rc=$(lauf t2 "cat /bin/gate-sysnew.txt;cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;shasum /bin/settings;cat /apps/explorer.osp/INFO;cat /apps/viewer.osp/INFO;ota system confirm;exit" keep)
+rc=$(lauf t2 "cat /bin/gate-sysnew.txt;cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;shasum /bin/settings;cat /apps/explorer.osp/INFO;cat /apps/viewer.osp/INFO;cat /apps/calc.osp/INFO;calc CALC-STILL-RUNS;cat /users/keep.txt;ota system confirm;exit" keep)
 gleich "the NEW kernel runs the trial" "$(commit_of "$OUT/t2.txt")" "$NEW"
 hat "$OUT/t2.txt" "SYSTEM-PART-NEW" "the system part of the update is there"
 hat "$OUT/t2.txt" "version=3.0.0-STORE-PKG" "Store package settings: version unchanged"
@@ -1263,6 +1264,9 @@ hat "$OUT/t2.txt" "version=1.0.0-IMAGE" "image bundle explorer: INFO unchanged"
 hatnicht "$OUT/t2.txt" "OTA-NEW" "image bundle explorer: no OTA INFO written"
 hat "$OUT/t2.txt" "version=0.0.1-FALLBACK" "fallback: viewer had no bundle, the update laid the image INFO"
 hat "$OUT/t2.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes the new kernel"
+hat "$OUT/t2.txt" "version=1.0.0-KEPT-CALC" "a program the new system no longer ships keeps its bundle"
+line_has "$OUT/t2.txt" "CALC-STILL-RUNS" "a program the new system no longer ships still runs"
+hat "$OUT/t2.txt" "USER-DATA-KEPT" "user data survives the update"
 rc=$(lauf t3 "cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;cat /apps/explorer.osp/INFO;ota system search;exit" keep)
 gleich "next boot (slot A) runs the new kernel" "$(commit_of "$OUT/t3.txt")" "$NEW"
 hat "$OUT/t3.txt" "version=3.0.0-STORE-PKG" "after the reboot: package settings still active"
