@@ -788,19 +788,19 @@ num "und in keiner der zehn Aufnahmen eine leere, abgeschnittene oder ueberlappe
 
 # ============================================== 11. RUNDE GLAS
 echo
-echo "== 11. Runde GLAS: Rundung, Durchsicht, Milchglas =="
+echo "== 11. window rounding (the glass level has its own gate: tools/glasslevel) =="
 
 for r in 0 12 24; do
     bash tools/themestore/build.sh "$TMPD/rad$r" extra='einst' uitrace=yes \
         keep=yes radius="$r" > "$TMPD/rad$r.log" 2>&1
     f="$TMPD/rad$r/serial.txt"
-    g=$(grep -a 'settings: glas radius=' "$f" | tail -1 \
+    g=$(grep -a 'settings: glass level=[0-9]* radius=' "$f" | tail -1 \
         | grep -oE 'radius=[0-9]+' | cut -d= -f2)
     if [ -z "${g:-}" ]; then
         echo "        (Leitung verschraenkt, rad$r wird einmal wiederholt)"
         bash tools/themestore/build.sh "$TMPD/rad$r" extra='einst' \
             uitrace=yes keep=yes radius="$r" > "$TMPD/rad$r.log" 2>&1
-        g=$(grep -a 'settings: glas radius=' "$f" | tail -1 \
+        g=$(grep -a 'settings: glass level=[0-9]* radius=' "$f" | tail -1 \
             | grep -oE 'radius=[0-9]+' | cut -d= -f2)
     fi
     same "Radius $r kommt in der laufenden Darstellung an" "$r" "${g:-}"
@@ -959,495 +959,6 @@ $KART
 EOF
 num "und es sind ueberhaupt Karten gemessen worden" "$KARTN" ge 2
 
-python3 - "$TMPD/bunt.osym" <<'BUNTPY'
-import struct, sys
-w, h = 120, 90
-a, b = (255, 178, 104), (200, 245, 255)
-px = bytearray()
-for y in range(h):
-    for x in range(w):
-        c = a if ((x // 12) + (y // 12)) % 2 == 0 else b
-        px += bytes((c[2], c[1], c[0], 0xFF))
-open(sys.argv[1], "wb").write(b"OSYM" + struct.pack("<II", w, h) + bytes(px))
-BUNTPY
-for a in 100 70 40; do
-    bash tools/themestore/build.sh "$TMPD/al$a" tbalpha="$a" blur=0 \
-        wallpaper="$TMPD/bunt.osym" uitrace=yes keep=yes \
-        > "$TMPD/al$a.log" 2>&1
-    cp "$TMPD/al$a/desktop.png" "$SHOTS/glas-alpha-$a.png" 2>/dev/null
-    out=$(python3 tools/themestore/glascheck.py mix "$TMPD/al$a/desktop.png" "$a")
-    pct=$(printf '%s' "$out" | grep -oE 'prozent=[0-9]+' | cut -d= -f2)
-    fab=$(printf '%s' "$out" | grep -oE 'farben=[0-9]+' | cut -d= -f2)
-    num "Leiste bei $a %%: Bildpunkte, die der nachgerechneten Mischung gleichen" \
-        "${pct:-0}" ge 99
-    if [ "$a" = 100 ]; then
-        num "und bei voller Deckung ist der Grund EINE Farbe" "${fab:-0}" eq 1
-    else
-        num "und bei $a %% traegt der Grund das Muster des Bildes" "${fab:-0}" ge 2
-    fi
-done
-V100=$(python3 tools/themestore/glascheck.py var "$SHOTS/glas-alpha-100.png" \
-       | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-V70=$(python3 tools/themestore/glascheck.py var "$SHOTS/glas-alpha-70.png" \
-      | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-V40=$(python3 tools/themestore/glascheck.py var "$SHOTS/glas-alpha-40.png" \
-      | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-num "voll deckend streut der Leistengrund nicht" "${V100:-1}" eq 0
-num "bei 70 %% streut er" "${V70:-0}" gt 0
-num "und bei 40 %% mehr als bei 70 %%" "${V40:-0}" gt "${V70:-0}"
-#
-VQ=$(( ${V40:-0} * 100 / (${V70:-1} + 1) ))
-echo "        spread 40 %% against 70 %%: ${VQ} per hundred (cap 400)"
-num "die Streuung bei 40 %% ist mindestens das 3,5-fache der bei 70 %% (x100)" \
-    "$VQ" ge 350
-num "und sie ueberschreitet den Deckel der Blendgleichung nicht (x100)" \
-    "$VQ" le 420
-FABST=$(python3 - "$SHOTS/glas-alpha-70.png" "$SHOTS/glas-alpha-40.png" <<'PYF'
-import sys
-sys.path.insert(0, 'tools/themestore')
-from PIL import Image
-import glascheck as G
-mit = []
-for p in sys.argv[1:3]:
-    im = Image.open(p).convert('RGB')
-    pts = G.bar(im, 28, 300, 1100)
-    px = [im.getpixel(q) for q in pts]
-    mit.append([sum(c[i] for c in px) / len(px) for i in range(3)])
-print(int(sum(abs(mit[0][i] - mit[1][i]) for i in range(3)) / 3))
-PYF
-)
-num "mittlerer Farbabstand des Leistengrundes zwischen 70 %% und 40 %% (Stufen)" \
-    "${FABST:-0}" ge 12
-GL40=$(grep -a 'wm: glass alpha_target=' "$TMPD/al40/serial.txt" | tail -1)
-echo "        $GL40"
-num "bei Regler 40 hebt die Lesbarkeitsschranke keinen einzigen Bildpunkt an" \
-    "$(printf '%s' "$GL40" | grep -oE 'high=[0-9]+' | cut -d= -f2)" eq 0
-same "und der Server meldet genau die Reglerstellung als Soll" "40" \
-    "$(printf '%s' "$GL40" | grep -oE 'alpha_target=[0-9]+' | cut -d= -f2)"
-#
-echo
-echo "== 11b2. the text badge of the bar =="
-SCH=$(grep -a 'taskbar: schild ' "$TMPD/al40/serial.txt" | tail -1)
-SCH100=$(grep -a 'taskbar: schild ' "$TMPD/al100/serial.txt" | tail -1)
-echo "        40 %%: $SCH"
-echo "        100 %%: $SCH100"
-same "bei 40 %% ist der Schild an" "1" \
-    "$(printf '%s' "$SCH" | grep -oE 'an=[0-9]+' | cut -d= -f2)"
-num "und er hat wirklich Platten gemalt" \
-    "$(printf '%s' "$SCH" | grep -oE ' n=[0-9]+' | cut -d= -f2)" ge 2
-same "GEGENPROBE: bei voller Deckung ist er aus" "0" \
-    "$(printf '%s' "$SCH100" | grep -oE 'an=[0-9]+' | cut -d= -f2)"
-num "und dann malt er auch keine einzige Platte" \
-    "$(printf '%s' "$SCH100" | grep -oE ' n=[0-9]+' | cut -d= -f2)" eq 0
-SFARBE=$(printf '%s' "$SCH" | grep -oE 'color=[0-9a-f]+' | cut -d= -f2)
-SGRUND=$(printf '%s' "$SCH" | grep -oE 'reason=[0-9a-f]+' | cut -d= -f2)
-SABST=$(python3 -c "
-import sys
-a = int('${SFARBE:-0}', 16); b = int('${SGRUND:-0}', 16)
-print(sum(abs(((a >> s) & 255) - ((b >> s) & 255)) for s in (0, 8, 16)))")
-num "der Kanalabstand der Platte zur Schluesselfarbe (voll deckend ab 96)" \
-    "${SABST:-0}" ge 96
-TFG=$(grep -a 'taskbar: text clock ' "$TMPD/al40/serial.txt" | tail -1 \
-      | grep -oE 'fg=[0-9]+' | cut -d= -f2)
-TK=$(python3 tools/themestore/glascheck.py kontrast \
-     "$SHOTS/glas-alpha-40.png" "$(printf '%06x' "${TFG:-0}")")
-echo "        $TK"
-num "die Leistenschrift haelt bei 40 %% ihre 4,5:1 (x100)" \
-    "$(printf '%s' "$TK" | grep -oE '^kontrast [0-9]+' | cut -d' ' -f2)" ge 450
-
-bash tools/themestore/build.sh "$TMPD/blur" tbalpha=70 blur=12 \
-    wallpaper=hell uitrace=yes keep=yes > "$TMPD/blur.log" 2>&1
-cp "$TMPD/blur/desktop.png" "$SHOTS/glas-milchglas.png" 2>/dev/null
-VB=$(python3 tools/themestore/glascheck.py var "$SHOTS/glas-milchglas.png" \
-     | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-FB=$(python3 tools/themestore/glascheck.py var "$SHOTS/glas-milchglas.png" \
-     | grep -oE 'farben [0-9]+' | cut -d' ' -f2)
-num "Milchglas: die Streuung des Ausschnitts SINKT (gegen $V70 ohne)" \
-    "${VB:-999999}" lt "${V70:-0}"
-num "und aus zwei Farben ist ein Verlauf geworden" "${FB:-0}" ge 4
-#
-bash tools/themestore/build.sh "$TMPD/grob0" scheme=midnight mode=dark \
-    tbalpha=40 blur=0 wallpaper=dunkelgrob uitrace=yes keep=yes \
-    > "$TMPD/grob0.log" 2>&1
-bash tools/themestore/build.sh "$TMPD/grob16" scheme=midnight mode=dark \
-    tbalpha=40 blur=16 wallpaper=dunkelgrob uitrace=yes keep=yes \
-    > "$TMPD/grob16.log" 2>&1
-cp "$TMPD/grob16/desktop.png" "$SHOTS/glas-milchglas-grob.png" 2>/dev/null
-VG0=$(python3 tools/themestore/glascheck.py var "$TMPD/grob0/desktop.png" \
-      | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-VG16=$(python3 tools/themestore/glascheck.py var "$TMPD/grob16/desktop.png" \
-       | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-FG0=$(python3 tools/themestore/glascheck.py var "$TMPD/grob0/desktop.png" \
-      | grep -oE 'farben [0-9]+' | cut -d' ' -f2)
-FG16=$(python3 tools/themestore/glascheck.py var "$TMPD/grob16/desktop.png" \
-       | grep -oE 'farben [0-9]+' | cut -d' ' -f2)
-echo "        coarse pattern, dark scheme: var $VG0 ($FG0 colours) without," \
-     "var $VG16 ($FG16 Farben) mit Milchglas 16"
-num "grobes Muster: die Streuung sinkt auch dort (gegen $VG0 ohne)" \
-    "${VG16:-999999}" lt "${VG0:-0}"
-num "und aus dem Schachbrett ist ein Verlauf mit vielen Stufen geworden" \
-    "${FG16:-0}" ge 12
-num "GEGENPROBE: ohne Weichzeichner sind es genau die zwei des Musters" \
-    "${FG0:-0}" eq 2
-GFG=$(grep -a 'taskbar: text clock ' "$TMPD/grob16/serial.txt" | tail -1 \
-      | grep -oE 'fg=[0-9]+' | cut -d= -f2)
-GK=$(python3 tools/themestore/glascheck.py kontrast \
-     "$TMPD/grob16/desktop.png" "$(printf '%06x' "${GFG:-0}")")
-echo "        $GK"
-num "und die Leistenschrift haelt auf dem Milchglas ihre 4,5:1 (x100)" \
-    "$(printf '%s' "$GK" | grep -oE '^kontrast [0-9]+' | cut -d' ' -f2)" ge 450
-#
-python3 - "$TMPD/fein.osym" <<'FEINPY'
-import struct, sys
-w, h = 120, 90
-a, b = (0x10, 0x12, 0x1A), (0x50, 0x30, 0x78)
-px = bytearray()
-for y in range(h):
-    for x in range(w):
-        c = a if ((x // 12) + (y // 12)) % 2 == 0 else b
-        px += bytes((c[2], c[1], c[0], 0xFF))
-open(sys.argv[1], "wb").write(b"OSYM" + struct.pack("<II", w, h) + bytes(px))
-FEINPY
-for v in 0 16; do
-    bash tools/themestore/build.sh "$TMPD/fein$v" scheme=midnight mode=dark \
-        tbalpha=40 blur="$v" wallpaper="$TMPD/fein.osym" uitrace=yes \
-        keep=yes > "$TMPD/fein$v.log" 2>&1
-done
-cp "$TMPD/fein16/desktop.png" "$SHOTS/glas-milchglas-verlauf.png" 2>/dev/null
-VF0=$(python3 tools/themestore/glascheck.py var "$TMPD/fein0/desktop.png" \
-      | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-VF16=$(python3 tools/themestore/glascheck.py var "$TMPD/fein16/desktop.png" \
-       | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-echo "        fine pattern: var $VF0 without, var $VF16 with frosted glass 16"
-num "feines Muster: die Streuung sinkt unter dem Weichzeichner" \
-    "${VF16:-999999}" lt "${VF0:-0}"
-VERL=$(python3 - "$TMPD/fein16/desktop.png" "$TMPD/fein0/desktop.png" <<'PYV2'
-import sys
-sys.path.insert(0, 'tools/themestore')
-from PIL import Image
-import glascheck as G
-for p in sys.argv[1:3]:
-    im = Image.open(p).convert('RGB')
-    w, h = im.size
-    y = h - 28 + 14                      # die Mitte des Leistenstreifens
-    zeile = [G.bright(im.getpixel((x, y))) for x in range(300, 1100)]
-    stufen = len(set(zeile))
-    lang = 0
-    i = 0
-    for j in range(1, len(zeile) + 1):
-        if j < len(zeile) and abs(zeile[j] - zeile[j - 1]) > 8:
-            seg = zeile[i:j]
-            if seg and max(seg) - min(seg) >= 10:
-                lang = max(lang, j - i)
-            i = j
-    seg = zeile[i:]
-    if seg and max(seg) - min(seg) >= 10:
-        lang = max(lang, len(seg))
-    print("%d %d" % (stufen, lang))
-PYV2
-)
-echo "        bar row (fullscreen): with/without frosted glass -> $(printf '%s' "$VERL" | tr '\n' '|')"
-VSTUF=$(printf '%s\n' "$VERL" | sed -n 1p | cut -d' ' -f1)
-VWEG=$(printf '%s\n' "$VERL" | sed -n 1p | cut -d' ' -f2)
-VSTUF0=$(printf '%s\n' "$VERL" | sed -n 2p | cut -d' ' -f1)
-num "quer ueber den Leistenstreifen stehen im VOLLBILD so viele Helligkeitsstufen" \
-    "${VSTUF:-0}" ge 20
-num "und der Verlauf laeuft ueber so viele Bildpunkte ohne harte Kante" \
-    "${VWEG:-0}" ge 60
-num "GEGENPROBE: ohne Weichzeichner sind es die zwei Stufen des Musters" \
-    "${VSTUF0:-99}" le 3
-VWEG0=$(printf '%s\n' "$VERL" | sed -n 2p | cut -d' ' -f2)
-num "und ohne ihn gibt es kein einziges Stueck Verlauf" "${VWEG0:-99}" eq 0
-FFG=$(grep -a 'taskbar: text clock ' "$TMPD/fein16/serial.txt" | tail -1 \
-      | grep -oE 'fg=[0-9]+' | cut -d= -f2)
-FK=$(python3 tools/themestore/glascheck.py kontrast \
-     "$TMPD/fein16/desktop.png" "$(printf '%06x' "${FFG:-0}")")
-echo "        $FK"
-num "die Leistenschrift haelt auf dem Verlauf ihre 4,5:1 (x100)" \
-    "$(printf '%s' "$FK" | grep -oE '^kontrast [0-9]+' | cut -d' ' -f2)" ge 450
-#
-mkdir -p "$GSHOTS"
-LV=$(python3 tools/themestore/leistenvergleich.py \
-     "$GSHOTS/12-leiste-vergleich-ausschnitt-2x.png" \
-     "$SHOTS/glas-alpha-100.png=Taskleiste 100 % deckend" \
-     "$SHOTS/glas-alpha-70.png=Taskleiste 70 %" \
-     "$SHOTS/glas-alpha-40.png=Taskleiste 40 %" \
-     "$SHOTS/glas-milchglas.png=Milchglas (blur=12, 70 %)" \
-     "$TMPD/grob0/desktop.png=dunkles Schema, 40 %, grobes Muster, ohne Milchglas" \
-     "$SHOTS/glas-milchglas-grob.png=dunkles Schema, 40 %, grobes Muster, Milchglas 16" 2>&1)
-echo "        $LV"
-num "der beschriftete Leistenvergleich (Bild 12) ist aus sechs Aufnahmen gebaut" \
-    "$(printf '%s' "$LV" | grep -oE 'aus [0-9]+ Aufnahmen' | grep -oE '[0-9]+')" \
-    eq 6
-LVV=$(python3 - "$SHOTS/glas-alpha-100.png" "$SHOTS/glas-alpha-70.png" \
-      "$SHOTS/glas-alpha-40.png" "$SHOTS/glas-milchglas.png" \
-      "$TMPD/grob0/desktop.png" "$SHOTS/glas-milchglas-grob.png" <<'PYV'
-import sys
-sys.path.insert(0, 'tools/themestore')
-from PIL import Image
-import leistenvergleich as L
-for p in sys.argv[1:]:
-    var, farben = L.var_von(Image.open(p).convert('RGB'), 28, 300, 1100)
-    print(var)
-PYV
-)
-LVW=$(printf '%s\n' "$LVV" | tr '\n' ' ')
-echo "        var in image 12: $LVW"
-same "und die erste Zahl im Bild ist die gemessene Streuung bei 100 %" \
-    "${V100:-x}" "$(printf '%s\n' "$LVV" | sed -n 1p)"
-same "und die zweite die bei 70 %" \
-    "${V70:-x}" "$(printf '%s\n' "$LVV" | sed -n 2p)"
-same "und die dritte die bei 40 %" \
-    "${V40:-x}" "$(printf '%s\n' "$LVV" | sed -n 3p)"
-same "und die vierte die des Milchglases" \
-    "${VB:-x}" "$(printf '%s\n' "$LVV" | sed -n 4p)"
-same "und die fuenfte die des groben Musters ohne Milchglas" \
-    "${VG0:-x}" "$(printf '%s\n' "$LVV" | sed -n 5p)"
-same "und die sechste die desselben Musters mit Milchglas 16" \
-    "${VG16:-x}" "$(printf '%s\n' "$LVV" | sed -n 6p)"
-#
-for paar in "glas-alpha-100:04-taskleiste-100-deckend" \
-            "glas-alpha-70:05-taskleiste-70-prozent" \
-            "glas-alpha-40:06-taskleiste-40-prozent" \
-            "glas-milchglas-verlauf:23-milchglas-verlauf-feines-muster"; do
-    cp "$SHOTS/${paar%%:*}.png" "$GSHOTS/${paar##*:}.png" 2>/dev/null
-done
-GFEHLT=0
-for b in 04-taskleiste-100-deckend 05-taskleiste-70-prozent \
-         06-taskleiste-40-prozent 23-milchglas-verlauf-feines-muster; do
-    [ -s "$GSHOTS/$b.png" ] || GFEHLT=$((GFEHLT+1))
-done
-num "die vier Aufnahmen 04 bis 06 und 23 der Mappe stammen aus DIESEM Lauf" \
-    "$GFEHLT" eq 0
-GL=$(grep -a 'wm: glas r=' "$TMPD/blur/serial.txt" | tail -1)
-BUS=$(printf '%s' "$GL" | grep -oE ' max=[0-9]+' | grep -oE '[0-9]+')
-BPX=$(printf '%s' "$GL" | grep -oE ' px=[0-9]+' | grep -oE '[0-9]+')
-echo "        Weichzeichner: $GL"
-num "der Weichzeichner meldet seine Zeit je Vollbild (Mikrosekunden, QEMU/TCG)" \
-    "${BUS:-0}" gt 0
-num "und sie bleibt unter einer Drittelsekunde (QEMU/TCG, ohne KVM)" \
-    "${BUS:-999999999}" lt 300000
-num "und er hat wirklich Bildpunkte angefasst" "${BPX:-0}" ge 10000
-GLC=$(printf '%s' "$GL" | grep -oE 'cache=[0-9]+/[0-9]+' | cut -d= -f2)
-# The cache can only be measured when the run got far enough to need the strip
-# twice. Under QEMU/TCG on a loaded host the whole run composes the bar ONCE
-# (the comment above: "one blit of the bar in twenty seconds") and the only
-# report line is the first strip's, cache=0/1. That is not a cache that does
-# not work, it is a run that measured nothing: it is said so and not counted,
-# neither as a pass nor as a failure. When the strip WAS needed twice, the
-# reuse is asserted as before.
-GLN=$(printf '%s' "$GLC" | cut -d/ -f2)
-if [ "${GLN:-0}" -ge 2 ]; then
-    num "der Streifen wurde mehr als einmal gebraucht (cache $GLC)" "$GLN" ge 2
-    num "und dabei wiederverwendet statt neu gerechnet" \
-        "$(printf '%s' "$GLC" | cut -d/ -f1)" ge 1
-else
-    echo "  ----  NOT MEASURED: the strip was used only once in this run (cache $GLC) -- too few images under QEMU/TCG"
-fi
-
-for b in 16 2; do
-    bash tools/themestore/build.sh "$TMPD/wglas$b" extra='einst' \
-        scheme=midnight mode=dark winalpha=25 blur="$b" \
-        wallpaper=dunkelgrob uitrace=yes keep=yes \
-        > "$TMPD/wglas$b.log" 2>&1
-done
-WR=$(grep -ao 'wlib: win id=[0-9]* x=[0-9]* y=[0-9]* w=[0-9]* h=[0-9]* cx=[0-9]* cy=[0-9]*' \
-     "$TMPD/wglas16/serial.txt" \
-     | awk '{ w=$0; sub(/.* w=/, "", w); sub(/ .*/, "", w)
-              if (w+0 >= best+0) { best=w; line=$0 } } END { print line }')
-WGX=$(printf '%s' "$WR" | grep -oE ' cx=[0-9]+' | cut -d= -f2)
-WGY=$(printf '%s' "$WR" | grep -oE ' cy=[0-9]+' | cut -d= -f2)
-WGW=$(printf '%s' "$WR" | grep -oE ' w=[0-9]+' | cut -d= -f2)
-WGH=$(printf '%s' "$WR" | grep -oE ' h=[0-9]+' | cut -d= -f2)
-# r381: the window now reaches down under the bar (its last rows show the
-# bar, which blurs the same in both runs), so the strip sits 150 px higher,
-# where a checkerboard edge crosses the free window body (measured: var
-# 5792 vs 6050, 25 vs 19 colours; at the bottom it was 162242 twice).
-FY1=$(( ${WGY:-3} + ${WGH:-566} - 150 ))
-FY0=$(( FY1 - 18 ))
-FX0=$(( ${WGX:-20} + 8 ))
-FX1=$(( ${WGX:-20} + ${WGW:-760} - 8 ))
-num "das durchsichtige Fenster ist breit genug fuer einen Verlauf" \
-    "$(( FX1 - FX0 ))" ge 600
-for b in 16 2; do
-    eval "VF$b=\$(python3 tools/themestore/glascheck.py var \
-        \"\$TMPD/wglas$b/desktop.png\" --x0=$FX0 --x1=$FX1 --y0=$FY0 \
-        --y1=$FY1 | grep -oE '^var [0-9]+' | cut -d' ' -f2)"
-    eval "FF$b=\$(python3 tools/themestore/glascheck.py var \
-        \"\$TMPD/wglas$b/desktop.png\" --x0=$FX0 --x1=$FX1 --y0=$FY0 \
-        --y1=$FY1 | grep -oE 'farben [0-9]+' | cut -d' ' -f2)"
-done
-echo "        Fensterausschnitt ($FX0..$FX1, $FY0..$FY1):" \
-     "var $VF16 ($FF16 Farben) mit Milchglas 16," \
-     "var $VF2 ($FF2 Farben) mit 2"
-num "unter dem durchsichtigen Fenster SINKT die Streuung mit dem Radius" \
-    "${VF16:-999999}" lt "${VF2:-0}"
-num "und aus der Kante des Musters ist ein Verlauf mit vielen Stufen geworden" \
-    "${FF16:-0}" ge 12
-num "GEGENPROBE: mit Radius 2 sind es deutlich weniger Stufen" \
-    "${FF2:-99}" lt "${FF16:-0}"
-WGPX=$(grep -aoE 'wm: glas r=16 px=[0-9]+' "$TMPD/wglas16/serial.txt" \
-       | grep -oE 'px=[0-9]+' | cut -d= -f2 | sort -n | tail -1)
-num "der Weichzeichner hat die FLAECHE eines Fensters bearbeitet (Bildpunkte)" \
-    "${WGPX:-0}" ge 100000
-cp "$TMPD/wglas16/desktop.png" "$SHOTS/glas-milchglas-fenster.png" 2>/dev/null
-mkdir -p "$GSHOTS"
-cp "$TMPD/wglas16/desktop.png" \
-   "$GSHOTS/07-milchglas-unter-durchsichtigem-fenster.png" 2>/dev/null
-WGO=$(python3 tools/themestore/shotcheck.py "$TMPD/wglas16/desktop.ppm" \
-      "$TMPD/wglas16/serial.txt" 2>&1 | head -1)
-echo "        Bild 07: $WGO"
-for feld in empty cut overlapping; do
-    num "Bild 07 (Milchglas unterm Fenster): $feld" \
-        "$(printf '%s' "$WGO" | grep -oE "$feld [0-9]+" | grep -oE '[0-9]+')" eq 0
-done
-
-bash tools/themestore/build.sh "$TMPD/dunkel" tbalpha=40 blur=0 \
-    wallpaper=dunkel uitrace=yes keep=yes > "$TMPD/dunkel.log" 2>&1
-for pair in "al40:hell" "dunkel:dunkel"; do
-    d=${pair%%:*}; nm=${pair##*:}
-    FG=$(grep -a 'taskbar: text clock ' "$TMPD/$d/serial.txt" | tail -1 \
-         | grep -oE 'fg=[0-9]+' | cut -d= -f2)
-    FGH=$(printf '%06x' "${FG:-0}")
-    #
-    FELDER=$(grep -aE 'taskbar: text (start|clock) ' "$TMPD/$d/serial.txt" \
-        | sed -nE 's/.* x=([0-9]+) base=([0-9]+) fg=([0-9]+) .* tw=([0-9]+) .*/\1,\2,\4,\3/p' \
-        | sort -u \
-        | while IFS=, read -r fx fb ft ff; do printf '%s,%s,%s,%06x;' \
-            "$fx" "$fb" "$ft" "$ff"; done)
-    ASC=$(grep -a 'taskbar: ready ascent=' "$TMPD/$d/serial.txt" | tail -1 \
-        | grep -oE 'ascent=[0-9]+' | cut -d= -f2)
-    KZ=$(python3 tools/themestore/glascheck.py kontrast \
-         "$TMPD/$d/desktop.png" "$FGH" \
-         --felder="$FELDER" --ascent="${ASC:-12}")
-    echo "        $nm: $KZ"
-    K=$(printf '%s' "$KZ" | grep -oE '^kontrast [0-9]+' | cut -d' ' -f2)
-    num "Leistenschrift gegen den SCHLECHTESTEN gemischten Grund ($nm, 40 %%), x100" \
-        "${K:-0}" ge 450
-    KK=$(printf '%s' "$KZ" | grep -oE 'anteil=[0-9]+' | cut -d= -f2)
-    num "und die Schrift stand wirklich auf ihrer Platte ($nm, Anteil %%)" \
-        "${KK:-0}" ge 40
-done
-#
-bash tools/themestore/build.sh "$TMPD/dunkelmod" scheme=midnight mode=dark \
-    tbalpha=40 blur=0 wallpaper=dunkel uitrace=yes keep=yes \
-    > "$TMPD/dunkelmod.log" 2>&1
-cp "$TMPD/dunkelmod/desktop.png" "$SHOTS/glas-dunkel-40.png" 2>/dev/null
-DV=$(python3 tools/themestore/glascheck.py var "$SHOTS/glas-dunkel-40.png")
-DA=$(grep -a 'wm: glass alpha_target=' "$TMPD/dunkelmod/serial.txt" | tail -1)
-echo "        dark scheme on dark image: $DV"
-echo "        $DA"
-num "bei 40 %% ueber dem dunklen Bild traegt der Leistengrund das Muster (Farben)" \
-    "$(printf '%s' "$DV" | grep -oE 'farben [0-9]+' | cut -d' ' -f2)" ge 2
-num "und er streut wirklich (die deckende Leiste streut 0)" \
-    "$(printf '%s' "$DV" | grep -oE '^var [0-9]+' | cut -d' ' -f2)" ge 100
-DSOLL=$(printf '%s' "$DA" | grep -oE 'alpha_target=[0-9]+' | cut -d= -f2)
-DIST=$(printf '%s' "$DA" | grep -oE 'alpha_actual=[0-9]+' | cut -d= -f2)
-num "der Regler sagt 40, und der Server malt hier fast dasselbe" \
-    "$(( ${DIST:-99} - ${DSOLL:-0} ))" le 10
-DFG=$(grep -a 'taskbar: text clock ' "$TMPD/dunkelmod/serial.txt" | tail -1 \
-      | grep -oE 'fg=[0-9]+' | cut -d= -f2)
-DK=$(python3 tools/themestore/glascheck.py kontrast \
-     "$SHOTS/glas-dunkel-40.png" "$(printf '%06x' "${DFG:-0}")")
-echo "        $DK"
-num "und die Leistenschrift haelt dabei ihre 4,5:1 (x100)" \
-    "$(printf '%s' "$DK" | grep -oE '^kontrast [0-9]+' | cut -d' ' -f2)" ge 450
-HA=$(grep -a 'wm: glass alpha_target=' "$TMPD/dunkel/serial.txt" | tail -1)
-echo "        CONTROL, light bar on the same image: $HA"
-num "GEGENPROBE: dort hebt der Schleier die Deckkraft ueber die Reglerstellung" \
-    "$(printf '%s' "$HA" | grep -oE 'alpha_actual=[0-9]+' | cut -d= -f2)" gt \
-    "$(printf '%s' "$HA" | grep -oE 'alpha_target=[0-9]+' | cut -d= -f2)"
-SGL=$(grep -a 'settings: glas ' "$SE" | tail -1)
-echo "        $SGL"
-num "die Einstellungsseite fuehrt das WIRKSAME Alpha neben dem Regler" \
-    "$(printf '%s' "$SGL" | grep -oE 'ist=[0-9]+' | cut -d= -f2)" ge \
-    "$(printf '%s' "$SGL" | grep -oE 'tba=[0-9]+' | cut -d= -f2)"
-
-python3 - "$TMPD/dunkel2.osym" <<'WALL2'
-import struct, sys
-w, h = 120, 90
-a, b = (0x08, 0x2A, 0x24), (0x2E, 0x0A, 0x12)
-px = bytearray()
-for y in range(h):
-    for x in range(w):
-        c = a if (x // 8) % 2 == 0 else b
-        px += bytes((c[2], c[1], c[0], 0xFF))
-open(sys.argv[1], "wb").write(b"OSYM" + struct.pack("<II", w, h) + bytes(px))
-WALL2
-bash tools/themestore/build.sh "$TMPD/dblur" tbalpha=40 blur=12 \
-    wallpaper=dunkel uitrace=yes keep=yes > "$TMPD/dblur.log" 2>&1
-bash tools/themestore/build.sh "$TMPD/dunkel2" tbalpha=40 blur=0 \
-    wallpaper="$TMPD/dunkel2.osym" uitrace=yes keep=yes \
-    > "$TMPD/dunkel2.log" 2>&1
-for pair in "dblur:dunkel mit Milchglas 12" "dunkel2:zweites dunkles Muster"; do
-    d=${pair%%:*}; nm=${pair##*:}
-    FG=$(grep -a 'taskbar: text clock ' "$TMPD/$d/serial.txt" | tail -1 \
-         | grep -oE 'fg=[0-9]+' | cut -d= -f2)
-    FGH=$(printf '%06x' "${FG:-0}")
-    FELDER=$(grep -aE 'taskbar: text (start|clock) ' "$TMPD/$d/serial.txt" \
-        | sed -nE 's/.* x=([0-9]+) base=([0-9]+) fg=([0-9]+) .* tw=([0-9]+) .*/\1,\2,\4,\3/p' \
-        | sort -u \
-        | while IFS=, read -r fx fb ft ff; do printf '%s,%s,%s,%06x;' \
-            "$fx" "$fb" "$ft" "$ff"; done)
-    ASC=$(grep -a 'taskbar: ready ascent=' "$TMPD/$d/serial.txt" | tail -1 \
-        | grep -oE 'ascent=[0-9]+' | cut -d= -f2)
-    KZ=$(python3 tools/themestore/glascheck.py kontrast \
-         "$TMPD/$d/desktop.png" "$FGH" \
-         --felder="$FELDER" --ascent="${ASC:-12}")
-    echo "        $nm: $KZ"
-    num "Leistenschrift gegen den SCHLECHTESTEN Grund ($nm), x100" \
-        "$(printf '%s' "$KZ" | grep -oE '^kontrast [0-9]+' | cut -d' ' -f2)" \
-        ge 450
-done
-for d in dunkel dblur dunkel2; do
-    AL=$(grep -a 'wm: glass alpha_target=' "$TMPD/$d/serial.txt" | tail -1)
-    EXPECTED=$(printf '%s' "$AL" | grep -oE 'alpha_target=[0-9]+' | cut -d= -f2)
-    ACTUAL=$(printf '%s' "$AL" | grep -oE 'alpha_actual=[0-9]+' | cut -d= -f2)
-    VZ=$(python3 tools/themestore/glascheck.py var "$TMPD/$d/desktop.png")
-    FAB=$(printf '%s' "$VZ" | grep -oE 'farben [0-9]+' | cut -d' ' -f2)
-    VAR=$(printf '%s' "$VZ" | grep -oE '^var [0-9]+' | cut -d' ' -f2)
-    echo "        $d: expected=${EXPECTED:-?} actual=${ACTUAL:-?} $VZ"
-    same "$d: der Lauf meldet die Reglerstellung, die er bekommen hat" \
-        "40" "${EXPECTED:-}"
-    #
-    if [ "${VAR:-0}" -gt 100 ] 2>/dev/null; then
-        ok "$d: the image shows through under the bar (var $VAR, $FAB reasons)"
-    else
-        num "$d: die Leiste ist praktisch deckend, also ist die Anhebung gemeldet" \
-            "${ACTUAL:-0}" gt "${EXPECTED:-100}"
-    fi
-    num "$d: und sie ist nie kleiner als die Reglerstellung" \
-        "${ACTUAL:-0}" ge "${EXPECTED:-100}"
-done
-bash tools/themestore/build.sh "$TMPD/dunkelsett" extra='einst' tbalpha=40 \
-    blur=0 wallpaper=dunkel uitrace=yes keep=yes > "$TMPD/dunkelsett.log" 2>&1
-#
-PAAR=$(python3 - "$TMPD/dunkelsett/serial.txt" <<'PY'
-import re, sys
-txt = open(sys.argv[1], 'rb').read().decode('latin1').splitlines()
-seite = [(i, int(m.group(1))) for i, z in enumerate(txt)
-         for m in [re.search(r'settings: glas .* ist=(\d+)', z)] if m]
-server = [(i, int(m.group(1))) for i, z in enumerate(txt)
-          for m in [re.search(r'wm: glass alpha_target=\d+ alpha_actual=(\d+)', z)]
-          if m]
-if not seite or not server:
-    print("0 0")
-    raise SystemExit
-i, s = seite[-1]
-j, w = min(server, key=lambda p: abs(p[0] - i))
-print("%d %d" % (s, w))
-PY
-)
-SIST=${PAAR%% *}
-WIST=${PAAR##* }
-SABW=$(( ${SIST:-0} - ${WIST:-0} ))
-[ "$SABW" -lt 0 ] && SABW=$(( -SABW ))
-echo "        Seite: ${SIST:-?} %, Server: ${WIST:-?} % (benachbarte Meldungen)"
-#
-num "die Seite Darstellung nennt dasselbe wirksame Alpha wie der Server" \
-    "$SABW" le 12
-num "und es ist wirklich angehoben (Regler 40)" "${SIST:-0}" gt 40
-cp "$TMPD/dunkelsett/desktop.png" "$SHOTS/glas-dunkel-alpha-40.png" 2>/dev/null
 
 RR=$(grep -ac '^fn fill_round(' kernel/ui/wm/wmdraw.fi)
 BL=$(grep -ac '^fn blend(' lib/fui/comp.fi)
@@ -1457,17 +968,6 @@ num "und genau eine mischt (lib/fui/comp.fi, vom Fensterserver und von wmd getei
 num "und der Fensterserver hat keinen eigenen Mischer daneben" "$BL2" eq 0
 GM=$(grep -ac '^fn glass_mix(' kernel/ui/wm/wmglass.fi)
 num "und genau eine entscheidet, wie deckend ein Punkt ist" "$GM" eq 1
-#
-PM0=$(grep -aoE '^const PLATE_MARK: u64 = 0x[0-9A-Fa-f]+' kernel/ui/wm/wmglass.fi \
-      | grep -oE '0x[0-9A-Fa-f]+')
-PM3=$(grep -aoE '^const PLATE: u64 = 0x[0-9A-Fa-f]+' kernel/user/uikit/uitextat.fi \
-      | grep -oE '0x[0-9A-Fa-f]+')
-same "die Marke der Textplatte ist in Ring 0 und Ring 3 dieselbe Zahl" \
-    "${PM0:-0}" "${PM3:-1}"
-num "und genau eine Stelle in Ring 3 setzt sie" \
-    "$(grep -ac '^fn plate(' kernel/user/uikit/uitextat.fi)" eq 1
-num "und genau eine in Ring 0 loest sie auf" \
-    "$({ grep -ac '== (PLATE_MARK >> 24)' kernel/ui/wm/wmglass.fi || true; })" eq 1
 #
 CC=$(grep -rac '^fn corner_cov(' --include=*.fi kernel/ lib/ module/ pkg/ \
      2>/dev/null | awk -F: '{ n += $2 } END { print n+0 }')
@@ -1515,17 +1015,16 @@ num "GEGENPROBE: eine untergeschobene 'fn zweimischer(' faellt auf" \
     "$RGEG" eq 1
 RKURZ=$(grep -avE '^\s*(#|$)' "$LISTE" | awk 'NF < 8 { n++ } END { print n+0 }')
 num "und jeder Eintrag begruendet sich in einem ganzen Satz" "$RKURZ" eq 0
-SELF=$(grep -a 'wm: glastest ' "$TMPD/blur/serial.txt" | tail -1)
+bash tools/themestore/build.sh "$TMPD/ruhe" extra='einst' \
+    wallpaper=hell uitrace=yes keep=yes > "$TMPD/ruhe.log" 2>&1
+bash tools/themestore/build.sh "$TMPD/zug" extra='einst wighalt=60' \
+    wallpaper=hell uitrace=yes keep=yes click="400,10>400,600>400,10" \
+    > "$TMPD/zug.log" 2>&1
+SELF=$(grep -a 'wm: glastest ' "$TMPD/ruhe/serial.txt" | tail -1)
 SN=$(printf '%s' "$SELF" | grep -oE 'glastest [0-9]+' | grep -oE '[0-9]+')
 SM=$(printf '%s' "$SELF" | grep -oE '/ [0-9]+' | grep -oE '[0-9]+')
 same "der Selbsttest der Mischung und des Weichzeichners laeuft durch" \
     "${SM:-7}" "${SN:-0}"
-
-bash tools/themestore/build.sh "$TMPD/ruhe" extra='einst' tbalpha=70 blur=0 \
-    wallpaper=hell uitrace=yes keep=yes > "$TMPD/ruhe.log" 2>&1
-bash tools/themestore/build.sh "$TMPD/zug" extra='einst wighalt=60' tbalpha=70 blur=0 \
-    wallpaper=hell uitrace=yes keep=yes click="400,10>400,600>400,10" \
-    > "$TMPD/zug.log" 2>&1
 ZD=$(python3 tools/themestore/glascheck.py diff "$TMPD/zug/desktop.png" \
      "$TMPD/ruhe/desktop.png" | grep -oE 'diff [0-9]+' | cut -d' ' -f2)
 num "nach dem Zug unter der Leiste bleibt kein Bildpunkt stehen" "${ZD:-9999}" eq 0
@@ -1533,7 +1032,7 @@ ZG=$(grep -a 'wm: schlieren ' "$TMPD/zug/serial.txt" | tail -1 \
      | grep -oE 'grow=[0-9]+' | cut -d= -f2)
 num "und die Schlierenregel hat wirklich gegriffen" "${ZG:-0}" ge 1
 bash tools/themestore/build.sh "$TMPD/nogrow" extra='einst noglasgrow' \
-    tbalpha=70 blur=0 wallpaper=hell uitrace=yes keep=yes \
+    wallpaper=hell uitrace=yes keep=yes \
     click="400,10>400,600>400,10" > "$TMPD/nogrow.log" 2>&1
 NG=$(grep -a 'wm: schlieren ' "$TMPD/nogrow/serial.txt" | tail -1)
 same "GEGENPROBE: mit noglasgrow steht die Regel still" "1" \
@@ -1541,7 +1040,7 @@ same "GEGENPROBE: mit noglasgrow steht die Regel still" "1" \
 same "und sie hat dort kein einziges Rechteck aufgezogen" "0" \
     "$(printf '%s' "$NG" | grep -oE 'grow=[0-9]+' | cut -d= -f2)"
 
-bash tools/themestore/build.sh "$TMPD/zug1" extra='einst wighalt=60' tbalpha=70 blur=0 \
+bash tools/themestore/build.sh "$TMPD/zug1" extra='einst wighalt=60' \
     wallpaper=hell uitrace=yes keep=yes click="400,10>400,210" \
     > "$TMPD/zug1.log" 2>&1
 num "ein Griff in die Titelleiste ZIEHT das Fenster (Zahl der Groessenaenderungen)" \
@@ -1621,7 +1120,7 @@ cp "$TMPD/zug1/desktop.png" \
 #
 echo
 echo "== 11f3. the end position keeps a handle (the window may overhang) =="
-bash tools/themestore/build.sh "$TMPD/zug2" extra='einst wighalt=60' tbalpha=70 blur=0 \
+bash tools/themestore/build.sh "$TMPD/zug2" extra='einst wighalt=60' \
     wallpaper=hell uitrace=yes keep=yes click="400,10>600,600" \
     > "$TMPD/zug2.log" 2>&1
 cp "$TMPD/zug2/desktop.png" \
@@ -1648,50 +1147,16 @@ for z in zug1 zug2; do
     done
 done
 
-bash tools/themestore/build.sh "$TMPD/rvor" extra='einst' uitrace=yes \
-    keep=yes radius=4 > "$TMPD/rvor.log" 2>&1
-bash tools/themestore/build.sh "$TMPD/rtab" extra='einst' uitrace=yes \
-    keep=yes radius=4 click="522,48" click="type:ecken" click="148,86" \
-    > "$TMPD/rtab.log" 2>&1
-SL=$(grep -ao 'settings: rect name=[a-z]* x=[0-9]* y=[0-9]* w=160 h=[0-9]*' \
-     "$TMPD/rtab/serial.txt" | tail -2 | head -1)
-SLX=$(printf '%s' "$SL" | grep -oE ' x=[0-9]+' | grep -oE '[0-9]+')
-SLY=$(printf '%s' "$SL" | grep -oE ' y=[0-9]+' | grep -oE '[0-9]+')
-SLW=$(printf '%s' "$SL" | grep -oE ' w=[0-9]+' | grep -oE '[0-9]+')
-CX=$(( ${SLX:-747} + 22 + (${SLW:-160} * 2 / 3) ))
-SLH=$(printf '%s' "$SL" | grep -oE ' h=[0-9]+' | grep -oE '[0-9]+')
-CY=$(( ${SLY:-202} + 25 + ${SLH:-20} / 2 ))
-bash tools/themestore/build.sh "$TMPD/rklick" extra='einst' uitrace=yes \
-    keep=yes radius=4 click="522,48" click="type:ecken" click="148,86" click="$CX,$CY" click="$CX,$CY" \
-    > "$TMPD/rklick.log" 2>&1
-RNEU=$(grep -a 'settings: glas radius=' "$TMPD/rklick/serial.txt" | tail -1 \
-       | grep -oE 'radius=[0-9]+' | cut -d= -f2)
-num "ein Klick auf den Regler aendert die laufende Eckenrundung (von 4)" \
-    "${RNEU:-4}" gt 4
-RDAT=$(bash tools/mkfsfi/mkfs.sh cat "$TMPD/rklick/disk.img" /etc/theme.conf \
-       2>/dev/null | grep -aE '^radius=' | tail -1 | cut -d= -f2)
-same "und dieselbe Zahl steht danach in /etc/theme.conf auf der Platte" \
-    "${RNEU:-4}" "${RDAT:-}"
-RVOR=$(grep -a 'settings: glas radius=' "$TMPD/rvor/serial.txt" | tail -1 \
-       | grep -oE 'radius=[0-9]+' | cut -d= -f2)
-same "GEGENPROBE: ohne Klick bleibt die Eckenrundung, wo sie war" "4" "${RVOR:-}"
-same "und die Datei auch" "4" \
-    "$(bash tools/mkfsfi/mkfs.sh cat "$TMPD/rvor/disk.img" /etc/theme.conf \
-       2>/dev/null | grep -aE '^radius=' | tail -1 | cut -d= -f2)"
 num "Schmuck-Widgets sind von der Trefferpruefung ausgenommen" \
     "$(grep -ac 'fn only_decoration(' kernel/user/fuiapp/host/layout/hlcard.fi)" eq 1
 
 GSHOT=0
-for s in glas-radius-0 glas-radius-12 glas-radius-24 glas-alpha-100 \
-         glas-alpha-70 glas-alpha-40 glas-milchglas \
-         glas-milchglas-grob; do
+for s in glas-radius-0 glas-radius-12 glas-radius-24; do
     [ -s "$SHOTS/$s.png" ] && GSHOT=$((GSHOT+1)) || echo "        $s: no image"
 done
-num "die acht Aufnahmen der Runde GLAS" "$GSHOT" eq 8
+num "die drei Aufnahmen der Rundung" "$GSHOT" eq 3
 GBAD=0
-for pair in "rad0:glas-radius-0" "rad12:glas-radius-12" "rad24:glas-radius-24" \
-            "al100:glas-alpha-100" "al70:glas-alpha-70" "al40:glas-alpha-40" \
-            "blur:glas-milchglas" "grob16:glas-milchglas-grob"; do
+for pair in "rad0:glas-radius-0" "rad12:glas-radius-12" "rad24:glas-radius-24"; do
     d=${pair%%:*}
     o=$(python3 tools/themestore/shotcheck.py "$TMPD/$d/desktop.ppm" \
         "$TMPD/$d/serial.txt" 2>&1 | head -1)
@@ -1707,7 +1172,7 @@ num "und in keiner von ihnen eine leere, abgeschnittene oder ueberlappende Besch
 
 echo "== 12. addendum: the measured bar =="
 #
-BL=$(python3 tools/themestore/shotcheck.py "$TMPD/al100/desktop.ppm" "$TMPD/al100/serial.txt" --taskbar 2>&1 \
+BL=$(python3 tools/themestore/shotcheck.py "$TMPD/ruhe/desktop.ppm" "$TMPD/ruhe/serial.txt" --taskbar 2>&1 \
      | grep -a 'shotcheck: leiste')
 echo "        $BL"
 BN=$(printf '%s' "$BL" | grep -oE 'texts [0-9]+' | grep -oE '[0-9]+')
@@ -1719,7 +1184,7 @@ num "die Leiste meldet ihre Beschriftungen mit gemessener Breite" \
 num "und keine davon ist leer" "${BE:-9}" eq 0
 num "und keine ragt aus ihrem Bedienelement heraus" "${BC:-9}" eq 0
 num "und keine ueberlappt eine andere" "${BO:-9}" eq 0
-BT=$(grep -aE '^taskbar: btn i=0 ' "$TMPD/al100/serial.txt" | tail -1 | sed -E 's/.* t=//')
+BT=$(grep -aE '^taskbar: btn i=0 ' "$TMPD/ruhe/serial.txt" | tail -1 | sed -E 's/.* t=//')
 if [ -n "$BT" ]; then
     ok "the window button of the bar carries the window title: $BT"
 else
@@ -1770,7 +1235,7 @@ num "GEGENPROBE: eine gemalte Linie durch die Schrift wird gefunden" \
 
 echo
 echo "== 11i. the line under the bar button follows the text =="
-PI=$(python3 - "$TMPD/al100/serial.txt" <<'PYP'
+PI=$(python3 - "$TMPD/ruhe/serial.txt" <<'PYP'
 import re
 import sys
 txt = open(sys.argv[1], 'rb').read().decode('latin1')
@@ -1802,78 +1267,9 @@ num "und Striche, die nicht auf der gemessenen Textbreite sitzen" \
     "$(printf '%s' "$PI" | cut -d' ' -f2)" eq 0
 
 echo
-echo "== 11j. the transparent window stays readable =="
-bash tools/themestore/build.sh "$TMPD/winal" extra='einst' winalpha=55 \
-    wallpaper=hell uitrace=yes keep=yes > "$TMPD/winal.log" 2>&1
-WF=$(python3 tools/themestore/glascheck.py fenster \
-     "$TMPD/winal/desktop.png" "$TMPD/winal/serial.txt")
-printf '%s\n' "$WF" | sed 's/^/        /'
-num "jede Fensterbeschriftung haelt 4,5:1 gegen den GEMISCHTEN Grund (x100)" \
-    "$(printf '%s' "$WF" | grep -oE 'schlechteste [0-9]+' | cut -d' ' -f2)" \
-    ge 450
-num "und es waren wirklich Beschriftungen zu messen" \
-    "$(printf '%s' "$WF" | grep -oE 'beschriftungen=[0-9]+' | cut -d= -f2)" \
-    ge 20
-bash tools/themestore/build.sh "$TMPD/winal100" extra='einst' winalpha=100 \
-    wallpaper=hell uitrace=yes keep=yes > "$TMPD/winal100.log" 2>&1
-WD=$(python3 - "$TMPD/winal/desktop.png" "$TMPD/winal100/desktop.png" <<'PYW'
-import sys
-from PIL import Image
-a = Image.open(sys.argv[1]).convert("RGB")
-b = Image.open(sys.argv[2]).convert("RGB")
-n = 0
-for y in range(40, 560, 3):
-    for x in range(30, 770, 3):
-        if a.getpixel((x, y)) != b.getpixel((x, y)):
-            n += 1
-print(n)
-PYW
-)
-num "GEGENPROBE: bei 55 Prozent ist das Fenster wirklich eine andere Flaeche" \
-    "${WD:-0}" ge 2000
-#
-WR55=$(python3 tools/themestore/glascheck.py reiter \
-       "$TMPD/winal/desktop.png" "$TMPD/winal/serial.txt")
-WR100=$(python3 tools/themestore/glascheck.py reiter \
-        "$TMPD/winal100/desktop.png" "$TMPD/winal100/serial.txt")
-echo "        55 %: $WR55"
-echo "        100 %: $WR100"
-K55=$(printf '%s' "$WR55" | grep -oE 'kanten=[0-9]+' | cut -d= -f2)
-K100=$(printf '%s' "$WR100" | grep -oE 'kanten=[0-9]+' | cut -d= -f2)
-num "die Reiterzeile des DECKENDEN Laufs hat ueberhaupt Kanten" \
-    "${K100:-0}" ge 500
-num "und das durchsichtige Fenster hat dort keine einzige mehr" \
-    "${K55:-99999}" le "${K100:-0}"
-WRD=$(python3 - "$TMPD/winal/desktop.png" "$TMPD/winal100/desktop.png" \
-      "$WR55" <<'PYB'
-import re, sys
-from PIL import Image
-a = Image.open(sys.argv[1]).convert("RGB")
-b = Image.open(sys.argv[2]).convert("RGB")
-m = re.search(r"band=(\d+),(\d+),(\d+),(\d+)", sys.argv[3])
-x0, y0, x1, y1 = (int(v) for v in m.groups())
-n = sum(1 for y in range(y0, y1) for x in range(x0, x1)
-        if a.getpixel((x, y)) != b.getpixel((x, y)))
-print(n)
-PYB
-)
-num "und die Reiterzeile ist Bildpunkt fuer Bildpunkt die des deckenden Laufs" \
-    "${WRD:-9999}" eq 0
-num "GEGENPROBE: derselbe Lauf mischt seinen Rumpf sehr wohl" \
-    "${WD:-0}" ge 2000
-SW=$(python3 tools/themestore/shotcheck.py "$TMPD/winal/desktop.ppm" \
-     "$TMPD/winal/serial.txt" --taskbar --knoepfe 2>&1)
-printf '%s\n' "$SW" | head -2 | sed 's/^/        /'
-for f in empty cut overlapping; do
-    num "durchsichtiges Fenster, $f" \
-        "$(printf '%s' "$SW" | grep -oE "$f [0-9]+" | head -1 \
-           | cut -d' ' -f2)" eq 0
-done
-
-echo
 echo "== 11j2. every reported button shows an outline =="
 #
-for pair in "set:Darstellung" "winal:durchsichtig" "setv:Vorlagen"; do
+for pair in "set:Darstellung" "setv:Vorlagen"; do
     d=${pair%%:*}; nm=${pair##*:}
     KO=$(python3 tools/themestore/shotcheck.py "$TMPD/$d/desktop.ppm" \
          "$TMPD/$d/serial.txt" --knoepfe 2>&1)

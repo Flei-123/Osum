@@ -95,8 +95,6 @@ uitrace=yes
 # The window shadow is OFF by default in the system (round ECHTHARDWARE-6);
 # the shadow measurements ask for it with `shadow=on`.
 shadow=off
-winalpha=100
-blur=0
 autohide=0
 accel=tcg
 append=""
@@ -119,8 +117,6 @@ for a in "$@"; do
         shots=*) shots=${a#*=} ;;
         uitrace=*) uitrace=${a#*=} ;;
         shadow=*) shadow=${a#*=} ;;
-        winalpha=*) winalpha=${a#*=} ;;
-        blur=*) blur=${a#*=} ;;
         autohide=*) autohide=${a#*=} ;;
         accel=*) accel=${a#*=} ;;
         append=*) append=${a#*=} ;;
@@ -181,8 +177,8 @@ printf '# taskbar.conf -- written by tools/look/shot.sh\nedge=%s\nheight=28\nwid
 # r402: the runs that measure the start menu's LIST (rows, the Run button, the umlaut of its label)
 # use the list window; the Windows 11 window is measured by tools/startmenu
 echo "style=list" > "$OUT/startmenu.conf"
-printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=\nshape=%s\nlight_start=07:00\ndark_start=19:00\nshadow=%s\nwindow_alpha=%s\nblur=%s\n' \
-    "$scheme" "$mode" "$shape" "$shadow" "$winalpha" "$blur" > "$OUT/theme.conf"
+printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=\nshape=%s\nlight_start=07:00\ndark_start=19:00\nshadow=%s\n' \
+    "$scheme" "$mode" "$shape" "$shadow" > "$OUT/theme.conf"
 guest_time_conf "$OUT/time.conf"
 # THE SYSTEM DEFAULT LANGUAGE.  It is a DEFAULT and not the answer:
 # /users/<name>/config/locale still wins, and the settings program

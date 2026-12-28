@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Who may change a directory. Every system call that adds, removes or renames an entry asks here, on every
+// mount; none of them looks at the parent itself. Paths are the absolute, resolved path of the entry.
+
+import fs.fs
+import fs.vfs
+import fs.vfsops
+import ipc.perm
+import lib.errno
+import lib.kstate
+import lib.kstate.ksfs
+import serial
+import sys.sysfd.sysfdnode
+
+export { check_create, check_remove, check_replace }
+
+const SLASH: u64 = 47
+const S_ISVTX: u64 = 512 // 0o1000
+
+// `failure` is the errno of the lookup; `mount` is MAX_MNT for the root disk without the mount table.
+struct Dir { failure: u64, mount: u64, node: u64 }
+
+// Refusals go to the serial log so a gate can prove normal use causes none; capped against a looping program.
+const LOG_MAX: u64 = 256
+static mut logged: u64 = 0
+static mut s_refused: [u8; 22] = "dirperm: refused uid=\0"
+static mut s_path: [u8; 7] = " path=\0"
+
+// 0, or the errno that forbids adding `path`; an existing entry is reported before the rights of its directory.
+fn check_create(state: u64, me: u64, path: u64) -> u64 {
+    if entry_exists(state, path) {
+        return errno.E_EXIST
+    }
+    return check(state, me, path, false)
+}
+
+// Adding over `path`: a rename target. Replacing an existing entry also removes it.
+fn check_replace(state: u64, me: u64, path: u64) -> u64 {
+    return check(state, me, path, true)
+}
+
+// Removing `path` or moving it away; a missing entry is reported before the rights of its directory.
+fn check_remove(state: u64, me: u64, path: u64) -> u64 {
+    if !entry_exists(state, path) {
+        return errno.E_NOENT
+    }
+    return check(state, me, path, true)
+}
+
+fn check(state: u64, me: u64, path: u64, removes: bool) -> u64 {
+    let failure: u64 = decide(state, me, path, removes)
+    if failure == errno.E_ACCES || failure == errno.E_PERM {
+        note_refusal(state, me, path)
+    }
+    return failure
+}
+
+// The parent is named by cutting the path in place; the byte is restored before returning.
+fn decide(state: u64, me: u64, path: u64, removes: bool) -> u64 {
+    let cut: u64 = parent_end(path)
+    if cut == 0 {
+        return 0 // "/" is in no directory; each operation refuses it with its own errno
+    }
+    let saved: u64 = kstate.get8(path + cut)
+    kstate.set8(path + cut, 0 as u8)
+    let dir: Dir = locate(state, path)
+    var failure: u64 = dir.failure
+    if failure == 0 && !may_write(state, me, dir.mount, dir.node) {
+        failure = errno.E_ACCES
+    }
+    kstate.set8(path + cut, saved as u8)
+    if failure != 0 || !removes {
+        return failure
+    }
+    return sticky(state, me, path, dir.mount, dir.node)
+}
+
+fn note_refusal(state: u64, me: u64, path: u64) {
+    if logged >= LOG_MAX {
+        return
+    }
+    logged = logged + 1
+    let line: u64 = serial.line_at()
+    serial.puts((&s_refused[0 as usize]) as u64)
+    serial.dec(perm.euid(state, me))
+    serial.puts((&s_path[0 as usize]) as u64)
+    serial.puts(path)
+    serial.nl()
+    serial.line_clear(line)
+}
+
+// Length of the parent's path: "/a/b/" -> 2 ("/a"), "/a" -> 1 ("/"), "/" -> 0.
+fn parent_end(path: u64) -> u64 {
+    var end: u64 = 0
+    while kstate.get8(path + end) != 0 {
+        end = end + 1
+    }
+    while end > 1 && kstate.get8(path + end - 1) == SLASH {
+        end = end - 1
+    }
+    if end <= 1 {
+        return 0
+    }
+    while end > 1 && kstate.get8(path + end - 1) != SLASH {
+        end = end - 1
+    }
+    while end > 1 && kstate.get8(path + end - 1) == SLASH {
+        end = end - 1
+    }
+    return end
+}
+
+// The same choice between the mount table and the root disk that the operations themselves make.
+fn routed_mount(state: u64, path: u64) -> u64 {
+    if !vfs.ready(state) {
+        return vfs.MAX_MNT
+    }
+    let m: u64 = vfs.mount_for(state, path)
+    if m >= vfs.MAX_MNT || (m == 0 && !vfs.all_mode(state)) {
+        return vfs.MAX_MNT
+    }
+    return m
+}
+
+fn lookup_failed(failure: u64) -> Dir {
+    return Dir { failure: failure, mount: vfs.MAX_MNT, node: 0 }
+}
+
+fn locate(state: u64, path: u64) -> Dir {
+    let m: u64 = routed_mount(state, path)
+    if m < vfs.MAX_MNT {
+        let node: u64 = vfs.node_for(state, m, path)
+        if node == 0 {
+            return lookup_failed(errno.E_NOENT)
+        }
+        if vfs.v_attr(state, m, node, vfsops.A_TYPE) != vfsops.N_DIR {
+            return lookup_failed(errno.E_NOTDIR)
+        }
+        return Dir { failure: 0, mount: m, node: node }
+    }
+    if kstate.get(state, ksfs.FS_READY) == 0 {
+        return lookup_failed(errno.E_NOSYS)
+    }
+    let ino: u64 = fs.path(state, path)
+    if ino == 0 {
+        return lookup_failed(errno.E_NOENT)
+    }
+    if fs.inode_type(state, ino) != fs.T_DIR {
+        return lookup_failed(errno.E_NOTDIR)
+    }
+    return Dir { failure: 0, mount: m, node: ino }
+}
+
+fn may_write(state: u64, me: u64, m: u64, node: u64) -> bool {
+    let want: u64 = perm.R_WRITE | perm.R_EXEC
+    if m < vfs.MAX_MNT {
+        return sysfdnode.vfs_may(state, me, m, node, want)
+    }
+    return perm.may(state, me, node, want)
+}
+
+fn entry_node(state: u64, path: u64) -> u64 {
+    let m: u64 = routed_mount(state, path)
+    if m < vfs.MAX_MNT {
+        return vfs.node_for_nofollow(state, m, path)
+    }
+    if kstate.get(state, ksfs.FS_READY) == 0 {
+        return 0
+    }
+    return fs.path_nofollow(state, path)
+}
+
+fn entry_exists(state: u64, path: u64) -> bool {
+    return entry_node(state, path) != 0
+}
+
+// S_ISVTX (/tmp): only the owner of the entry or of the directory takes it away. Only OFS records owners; on
+// the others (/dev/shm objects all read as uid 0) the rule would lock people out of their own files.
+fn sticky(state: u64, me: u64, path: u64, m: u64, dir: u64) -> u64 {
+    if m < vfs.MAX_MNT && vfs.type_of(state, m) != vfsops.FS_OFS {
+        return 0
+    }
+    if (fs.inode_mode(state, dir) & S_ISVTX) == 0 {
+        return 0
+    }
+    let entry: u64 = entry_node(state, path)
+    if entry == 0 || perm.may_unstick(state, me, fs.inode_uid(state, dir), fs.inode_uid(state, entry)) {
+        return 0
+    }
+    return errno.E_PERM
+}

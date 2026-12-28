@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import ipc.appfs
+import sys.dirperm
 import fs.dcache
 import fs.devdri
 import fs.devfs
@@ -69,8 +70,10 @@ fn open_vfs(state: u64, me: u64, m: u64, path: u64, flags: u64, mode: u64, known
             }
             return sysuser.neg(errno.E_PERM)
         }
-        if (flags & O_EXCL) != 0 && vfs.node_for_nofollow(state, m, path) != 0 {
-            return sysuser.neg(errno.E_EXIST)
+        // An entry that is already there (a lost race, a dangling link) is left to the create below.
+        let denied: u64 = dirperm.check_create(state, me, path)
+        if denied != 0 && (denied != errno.E_EXIST || (flags & O_EXCL) != 0) {
+            return sysuser.neg(denied)
         }
         node = vfs.v_create(state, m, path, vfsops.N_FILE)
         if node != 0 {
@@ -272,22 +275,17 @@ fn open_named(state: u64, me: u64, buf: u64, len: u64, flags: u64, mode: u64) ->
     }
     // ================================================== RUNDE K13
     var ino: u64 = fs.path(state, buf)
-    if !sysfdnode.dir_allowed(state, me, buf, ino) {
-        return sysuser.neg(errno.E_ACCES)
-    }
     if ino == 0 {
         if (flags & O_CREAT) == 0 {
             return sysuser.neg(errno.E_NOENT)
         }
-        if (flags & O_EXCL) != 0 && fs.path_nofollow(state, buf) != 0 {
-            return sysuser.neg(errno.E_EXIST)
+        // ENOENT for a missing parent comes from here (git: open objects/xx/tmp, mkdir, retry).
+        let denied: u64 = dirperm.check_create(state, me, buf)
+        if denied != 0 && (denied != errno.E_EXIST || (flags & O_EXCL) != 0) {
+            return sysuser.neg(denied)
         }
         ino = fs.create_path(state, buf, fs.T_FILE)
         if ino == 0 {
-            // parent directory missing: ENOENT, not ENOSPC (git: open objects/xx/tmp, expect ENOENT, mkdir, retry)
-            if fs.parent_ino(state, buf) == 0 {
-                return sysuser.neg(errno.E_NOENT)
-            }
             return sysuser.neg(errno.E_NOSPC)
         }
         perm.on_create(state, me, ino, sysfdnode.create_mode(mode))

@@ -43,8 +43,6 @@ accent=""
 uiscale=""
 # 04.10.2026 (menu blur bug): the two glass keys of /etc/theme.conf, empty =
 # not written (the theme's default, 100 = opaque)
-window_alpha=""
-taskbar_alpha=""
 progs="desktop taskbar settings launcher explorer edit sh echo ls cat theme"
 for a in "$@"; do
     case "$a" in
@@ -56,8 +54,6 @@ for a in "$@"; do
         dark_scheme=*) dark_scheme=${a#*=} ;;
         uiscale=*) uiscale=${a#*=} ;;
         accent=*) accent=${a#*=} ;;
-        window_alpha=*) window_alpha=${a#*=} ;;
-        taskbar_alpha=*) taskbar_alpha=${a#*=} ;;
         clock_lines=*) clock_lines=${a#*=} ;;
         pins=*) pins=${a#*=} ;;
         battfake=*) battfake=${a#*=} ;;
@@ -140,8 +136,6 @@ printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
   printf 'mode=%s\naccent=%s\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' \
     "$mode" "$accent" "$shape"
   [ -n "$shadow" ] && printf 'shadow=%s\n' "$shadow"
-  [ -n "$window_alpha" ] && printf 'window_alpha=%s\n' "$window_alpha"
-  [ -n "$taskbar_alpha" ] && printf 'taskbar_alpha=%s\n' "$taskbar_alpha"
 } > "$OUT/theme.conf"
 guest_time_conf "$OUT/time.conf"
 #

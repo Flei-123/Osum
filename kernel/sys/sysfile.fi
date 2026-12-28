@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys.dirperm
 import sys.sysinput
 import sys.fdscope
 import gfx.gfx
@@ -124,6 +125,10 @@ fn do_unlink(state: u64, me: u64, name: u64) -> u64 {
     if !perm.walk_w(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
     }
+    let denied: u64 = dirperm.check_remove(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let m: u64 = vfs.mount_for(state, buf)
         if m < vfs.MAX_MNT {
@@ -154,12 +159,6 @@ fn do_unlink(state: u64, me: u64, name: u64) -> u64 {
     if fs.inode_type(state, ino) == fs.T_DIR {
         return sysuser.neg(errno.E_ISDIR)
     }
-    let dir: u64 = fs.parent_ino(state, buf)
-    if dir != 0 {
-        if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-            return sysuser.neg(errno.E_ACCES)
-        }
-    }
     if !fs.unlink_path(state, buf) {
         return sysuser.neg(errno.E_NOENT)
     }
@@ -175,6 +174,10 @@ fn do_rmdir(state: u64, me: u64, name: u64) -> u64 {
     }
     if !perm.walk_w(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
+    }
+    let denied: u64 = dirperm.check_remove(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
     }
     if vfs.ready(state) {
         let m: u64 = vfs.mount_for(state, buf)
@@ -206,12 +209,6 @@ fn do_rmdir(state: u64, me: u64, name: u64) -> u64 {
     if fs.inode_type(state, ino) != fs.T_DIR {
         return sysuser.neg(errno.E_NOTDIR)
     }
-    let dir: u64 = fs.parent_ino(state, buf)
-    if dir != 0 {
-        if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-            return sysuser.neg(errno.E_ACCES)
-        }
-    }
     if !fs.unlink_path(state, buf) {
         return sysuser.neg(errno.E_NOTEMPTY)
     }
@@ -234,13 +231,14 @@ fn do_mkdir_mode(state: u64, me: u64, name: u64, mode: u64) -> u64 {
     if !perm.walk_w(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
     }
+    let denied: u64 = dirperm.check_create(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let m: u64 = vfs.mount_for(state, buf)
         if m < vfs.MAX_MNT {
             if m != 0 || vfs.all_mode(state) {
-                if vfs.node_for_nofollow(state, m, buf) != 0 {
-                    return sysuser.neg(errno.E_EXIST)
-                }
                 if !vfs.can(state, m, vfsops.OP_CREATE) {
                     if vfs.rdonly(state, m) {
                         return sysuser.neg(errno.E_ROFS)
@@ -260,20 +258,8 @@ fn do_mkdir_mode(state: u64, me: u64, name: u64, mode: u64) -> u64 {
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
-    if fs.path_nofollow(state, buf) != 0 {
-        return sysuser.neg(errno.E_EXIST)
-    }
-    let dir: u64 = fs.parent_ino(state, buf)
-    if dir != 0 {
-        if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-            return sysuser.neg(errno.E_ACCES)
-        }
-    }
     let made: u64 = fs.create_path(state, buf, fs.T_DIR)
     if made == 0 {
-        if dir == 0 {
-            return sysuser.neg(errno.E_NOENT) // mkdir -p / git rely on ENOENT for a missing parent
-        }
         return sysuser.neg(errno.E_NOSPC)
     }
     perm.on_create(state, me, made, dir_create_mode(mode))
@@ -492,14 +478,16 @@ fn do_symlink(state: u64, me: u64, target: u64, wo: u64) -> u64 {
     if len == 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    if !sysfd.dir_allowed(state, me, buf, 0) {
-        return sysuser.neg(errno.E_ACCES)
-    }
     if !perm.walk(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
     }
-    if fs.path_nofollow(state, buf) != 0 {
-        return sysuser.neg(errno.E_EXIST)
+    let denied: u64 = dirperm.check_create(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
+    // Links are made on the root disk only; under a mount point they would land hidden beneath it.
+    if sysfifo.off_root_mount(state, buf) {
+        return sysuser.neg(errno.E_PERM)
     }
     let ino: u64 = fs.symlink_path(state, zbuf, buf)
     if ino == 0 {
@@ -1022,6 +1010,13 @@ fn do_link(state: u64, me: u64, from: u64, to: u64) -> u64 {
     if errno.is_error(lb) {
         return lb
     }
+    if !perm.walk_w(state, me, a) || !perm.walk_w(state, me, b) {
+        return sysuser.neg(errno.E_ACCES)
+    }
+    let denied: u64 = dirperm.check_create(state, me, b)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let ma: u64 = vfs.mount_for(state, a)
         let mb: u64 = vfs.mount_for(state, b)
@@ -1037,16 +1032,6 @@ fn do_link(state: u64, me: u64, from: u64, to: u64) -> u64 {
     }
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
-    }
-    if fs.path(state, b) != 0 {
-        return sysuser.neg(errno.E_EXIST)
-    }
-    let dir: u64 = fs.parent_ino(state, b)
-    if dir == 0 {
-        return sysuser.neg(errno.E_NOENT)
-    }
-    if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-        return sysuser.neg(errno.E_ACCES)
     }
     let r: u64 = fs.link_path(state, a, b)
     if r != 0 {
@@ -1102,6 +1087,13 @@ fn do_rename_flags(state: u64, me: u64, from: u64, to: u64, flags: u64) -> u64 {
     if !perm.walk_w(state, me, b) {
         return sysuser.neg(errno.E_ACCES)
     }
+    var denied: u64 = dirperm.check_remove(state, me, a)
+    if denied == 0 {
+        denied = dirperm.check_replace(state, me, b)
+    }
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let ma: u64 = vfs.mount_for(state, a)
         let mb: u64 = vfs.mount_for(state, b)
@@ -1121,17 +1113,6 @@ fn do_rename_flags(state: u64, me: u64, from: u64, to: u64, flags: u64) -> u64 {
     }
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
-    }
-    let odir: u64 = fs.parent_ino(state, a)
-    let ndir: u64 = fs.parent_ino(state, b)
-    if odir == 0 || ndir == 0 {
-        return sysuser.neg(errno.E_NOENT)
-    }
-    if !perm.may(state, me, odir, perm.R_WRITE | perm.R_EXEC) {
-        return sysuser.neg(errno.E_ACCES)
-    }
-    if !perm.may(state, me, ndir, perm.R_WRITE | perm.R_EXEC) {
-        return sysuser.neg(errno.E_ACCES)
     }
     let r: u64 = fs.rename_path_mode(state, a, b, flags)
     if r != 0 {
