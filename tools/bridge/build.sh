@@ -50,7 +50,7 @@ for p in $PROGS; do
     SPEC="$SPEC /bin/$p=$W/$p.elf"
 done
 
-FIRNLIB="$ROOT/lib" "$CC" -c --profile=app --opt-level=release-safe \
+FIRNLIB="$ROOT/lib" "$CC" -c --profile=app "${JARVISD_OPT[@]}" \
     -o "$W/jarvisd.o" kernel/app/jarvisd.fi >> "$W/build.log" 2>&1 || {
     echo "jarvisd.fi does not compile"; tail -20 "$W/build.log"; exit 1; }
 ld -T "$ULD" -o "$W/jarvisd.elf" "$W/jarvisd.o" 2>"$W/ldj.err" || {

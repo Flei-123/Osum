@@ -54,6 +54,9 @@ FIRNC=${FIRNC:-$FIRN_TOOLCHAIN/bin/firnc}
 FIRN_STD="$FIRN_TOOLCHAIN/lib/std"
 FIRN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/osum-firn/$FIRN_VERSION_USED"
 FIRNC1=${FIRNC1:-$FIRN_CACHE/bin/firnc1}
+# jarvisd holds the video encoder, which is three times slower at the default level; run-time checks stay in.
+# Up to Firn 0.1.6070 the loop vectorizer uses SSE4.1 (pextrq), a baseline CPU then stops with an invalid opcode.
+JARVISD_OPT=(--opt-level=release-safe --no-pass=vectorize)
 export FIRN_USE_AS="${FIRN_USE_AS-1}"
 export FIRNLIB="$FIRN_ROOT/lib"
 export FIRNC FIRNC1 FIRN_STD FIRN_TOOLCHAIN

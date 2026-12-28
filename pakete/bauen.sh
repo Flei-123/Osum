@@ -106,8 +106,7 @@ app kernel/user/fvviewer.fi pakete/fvviewer        fvviewer
 app kernel/user/mail.fi     pakete/mail            mail
 app kernel/user/jarvismini.fi pakete/jarvismini    jarvismini
 OSDK_FLAGS=--system app kernel/user/explorer.fi pakete/explorer explorer
-# The video encoder runs three times faster than at the default level; the checks stay in.
-service_elf kernel/app/jarvisd.fi pakete/jarvisd   jarvisd --opt-level=release-safe
+service_elf kernel/app/jarvisd.fi pakete/jarvisd   jarvisd "${JARVISD_OPT[@]}"
 elf kernel/user/jarvisctl.fi pakete/jarvisd jarvisctl
 elf kernel/user/bridgegui.fi pakete/jarvisd bridgegui
 # every package carries an action manifest (docs/ACTION-BUS.md, section 3)
