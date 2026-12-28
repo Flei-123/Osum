@@ -1368,6 +1368,7 @@ fn has_lx(name: u64) -> bool {
 }
 
 fn stage_xfx(verb: u64, name: u64) -> bool {
+    xfxpath.select_base()
     return stage_pack(verb, name, (&A_GET[0 as usize]) as u64, 0, 2, (&T_XFX_LOAD[0 as usize]) as u64, (&T_XFX_UNPACK[0 as usize]) as u64)
 }
 
@@ -1487,6 +1488,28 @@ fn space_ok(name: u64) -> bool {
     return free >= need
 }
 
+// The app bundle already has the new version but its pack never finished unpacking.
+fn pack_unfinished(name: u64) -> bool {
+    if has_lx(name) {
+        return lxcfg.load(name) && xfxpath.select_app(name, lxcfg.check_path(), lxcfg.proc_name()) && xfxpack.unfinished()
+    }
+    xfxpath.select_base()
+    return has_xfx(name) && xfxpack.unfinished()
+}
+
+fn finish_pack(verb: u64, name: u64) -> u64 {
+    if !space_ok(name) {
+        return fail(verb, name, msg.get((&T_NOSPACE[0 as usize]) as u64))
+    }
+    if has_lx(name) && !stage_lx_with_runtime(verb, name) {
+        return fail(verb, name, (&T_LX_FAIL[0 as usize]) as u64)
+    }
+    if has_xfx(name) && !stage_xfx(verb, name) {
+        return fail(verb, name, (&T_XFX_FAIL[0 as usize]) as u64)
+    }
+    return 0
+}
+
 fn install_one(verb: u64, name: u64) -> u64 {
     if kat_read() == 0 {
         return fail(verb, name, msg.get((&T_NOKAT[0 as usize]) as u64))
@@ -1596,11 +1619,12 @@ fn auto_work(verb: u64) -> u64 {
             let p: u64 = (&kbuf[0 as usize]) as u64
             var at: u64 = 0
             var found: bool = false
+            var repair: bool = false
             while octets.ld8(p, at) != 0 && !found {
                 if opkcatline.field(p, at, opkcatline.CAT_NAME, (&nm[0 as usize]) as u64, 64)
                     && opkcatline.flag(p, at, opkcatline.CAT_INSTALLED)
-                    && !opkcatline.flag(p, at, opkcatline.CAT_CURRENT)
                     && !opkcatline.flag(p, at, opkcatline.CAT_BLOCKED) {
+                    let outdated: bool = !opkcatline.flag(p, at, opkcatline.CAT_CURRENT)
                     var seen: bool = false
                     var t: u64 = 0
                     while t < ntried {
@@ -1609,8 +1633,10 @@ fn auto_work(verb: u64) -> u64 {
                         }
                         t = t + 1
                     }
-                    if !seen && name_ok((&nm[0 as usize]) as u64) && app_auto((&nm[0 as usize]) as u64) {
+                    if !seen && name_ok((&nm[0 as usize]) as u64) && app_auto((&nm[0 as usize]) as u64)
+                        && (outdated || pack_unfinished((&nm[0 as usize]) as u64)) {
                         found = true
+                        repair = !outdated
                     }
                 }
                 if !found {
@@ -1621,7 +1647,13 @@ fn auto_work(verb: u64) -> u64 {
                 ulib.strcpy((&tried[0 as usize]) as u64 + ntried * 64, (&nm[0 as usize]) as u64)
                 ntried = ntried + 1
                 again = true
-                if install_one((&W_UPDATE[0 as usize]) as u64, (&nm[0 as usize]) as u64) == 0 {
+                var rc: u64 = 0
+                if repair {
+                    rc = finish_pack((&W_UPDATE[0 as usize]) as u64, (&nm[0 as usize]) as u64)
+                } else {
+                    rc = install_one((&W_UPDATE[0 as usize]) as u64, (&nm[0 as usize]) as u64)
+                }
+                if rc == 0 {
                     done = done + 1
                 }
             }

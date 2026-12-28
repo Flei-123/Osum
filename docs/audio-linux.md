@@ -20,7 +20,7 @@ Native OrientOS programs ------------------------------------------> AUDOPEN / A
 - Linux programs speak the PulseAudio native protocol to `/bin/pulsed`. It is what libpulse, cubeb, SDL, mpv and the `alsa-pulse` plugin already speak, so no program needs a patched library.
 - Own server instead of `pipewire-pulse` / `pulseaudio` with an output module: both bring their own mixer, resampler and device model (volume would live twice), and need D-Bus/udev/plugin loading that OrientOS does not provide yet; the protocol subset a client uses fits in a few small modules.
 - Not offered: shared-memory transport, sample cache, modules, several devices.
-- A pre-server `libasound.so.2` replacement for Firefox (`lib/alsa`) is gone; Firefox plays through Alpine's `libpulse` like every other client. A Firefox pack built before that still carries the old library and keeps working on the same syscalls until it is rebuilt.
+- A pre-server `libasound.so.2` replacement for Firefox (`lib/alsa`) is gone; Firefox plays through Alpine's `libpulse` like every other client. A Firefox pack built before that has no `libpulse` and no sound until the current pack is unpacked.
 
 ## Per-stream model (kernel)
 
@@ -37,7 +37,7 @@ Native OrientOS programs ------------------------------------------> AUDOPEN / A
 
 ## YouTube at the HP: what is known
 
-- Sound: Firefox reaches `/bin/pulsed` through `libpulse` (QEMU); not proven on the HP.
+- Sound: Firefox reaches `/bin/pulsed` through `libpulse` (QEMU, device start path); not proven on a real device.
 - Codecs: no H.264/AAC decoder in the package; YouTube asks `itag=18` (H.264) first and the player stalls. Software VP9/AV1 decode is CPU heavy on the HP (fan).
 - Earlier measurement (report 20261128-190806): wayd about 80 % CPU for 13 s while the page builds (software WebRender), then Firefox idle because no data flows after the first `200`. A CPU profile during real playback is missing because the video never starts.
 - Levers, cheapest first: (1) make YouTube pick VP9/AV1 instead of the missing H.264 (`media.mp4.enabled=false` style prefs, check with a `MediaSource.isTypeSupported` probe page); (2) 720p / 30 fps default via extension-less user.js prefs where they exist; (3) hardware decode needs the Intel GPU work (roadmap r3), not now.
@@ -53,4 +53,5 @@ Native OrientOS programs ------------------------------------------> AUDOPEN / A
 ## Firefox
 
 - `tools/linuxapps/prep-firefox.sh` adds Alpine's `libpulse` to the bundle (`mkpack.sh` refuses a pack without it). `libxul` also links the whole `snd_seq_*` API, which the unmodified Alpine `libasound` provides.
-- Gate: `tools/fxaudio/run.sh <workdir>`: real Firefox plays a WebAudio sine; kernel mixer stream with a firefox pid, peak > 0, 8 s of frames, 440 Hz tone in the QEMU HDA capture; counter-proof without `pulsed` (no stream, silent capture).
+- Gate: `tools/fxaudio/run.sh <workdir>`: real Firefox started like on a device (`xfx start`, wayd, uid 1000) plays Opus/WebM and AAC/MP4 through MediaSource; kernel mixer stream with a firefox pid and peak > 0, both positions advance, 440 Hz tone in the QEMU HDA capture; counter-proof without `pulsed`.
+- An update cut off by a freeze or power loss leaves the old Firefox running while the Store already shows the new version. `stored`'s auto update detects this (`xfxpack.unfinished`) and finishes the pack (Firefox and Linux runtimes alike); gate `tools/storexfx/run.sh`.
