@@ -68,11 +68,11 @@ if [ "${STDAPPS_QEMU:-0}" = 1 ]; then
     echo "== 3. QEMU: the built stick boots and each fixed app opens from the start menu =="
     [ -f "${STDAPPS_STICK:-}" ] || { bad "STDAPPS_STICK=<osum-usb.img> is required for the QEMU part"; summary_emit "$pass" "$fail" 10; exit 1; }
     . tools/stdapps/boot.sh
-    stdapps_boot_and_open "$STDAPPS_STICK" "$D/vm" "explorer settings terminal zzznothing" > "$D/vm.log" 2>&1
+    stdapps_boot_and_open "$STDAPPS_STICK" "$D/vm" "explorer settings terminal store certus zzznothing" > "$D/vm.log" 2>&1
     tail -n 3 "$D/vm.log"
     [ -n "${STDAPPS_KEEP:-}" ] && { mkdir -p "$STDAPPS_KEEP"; cp "$D"/vm/*.ppm "$D/vm/serial.txt" "$STDAPPS_KEEP/" 2> /dev/null; }
     prev="$D/vm/00-base.ppm"
-    for kw in explorer settings terminal; do
+    for kw in explorer settings terminal store certus; do
         px=$(python3 -I tools/pinstart/check.py "$prev" "$D/vm/$kw.ppm" 0 0 "$SCREEN_W" "$TASKBAR_Y" 2> /dev/null)
         [ "${px:-0}" -gt "$MIN_NEW_WINDOW_PX" ] && ok "menu entry '$kw' opened a window ($px pixels)" || bad "menu entry '$kw' opened nothing (${px:-0} pixels)"
         prev="$D/vm/$kw.ppm"
