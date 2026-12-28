@@ -158,9 +158,18 @@ num "ordered: broken data promises" "$(grep -c '^run=.*check=[1-9]' "$TMPD/order
 
 echo
 echo "== 3a2. write order at the device: data flushed before every commit record =="
-for r in 1 2; do bash tools/fsrobust/order.sh "$TMPD/j.img" "$TMPD/ordruns" "$r" 2>&1; done > "$TMPD/order.log"
+# 300 MiB in front of the free space are some 150 full bitmap blocks: the first
+# allocation scans them all and must not journal them.
+head -c 314572800 /dev/urandom > "$TMPD/filler"
+bash tools/mkfsfi/mkfs.sh build "$TMPD/full.img" 1048576 --v3 --inodes=1024 \
+    --journal --time=1780000000 $SPEC "/tmp/filler=$TMPD/filler" > "$TMPD/mkfull.txt" 2>&1 \
+    || bad "mkfs of the filled image"
+for r in 1 2; do
+    FSR_TX_MAX=100 bash tools/fsrobust/order.sh "$TMPD/full.img" "$TMPD/ordruns" "$r" 2>&1
+done > "$TMPD/order.log"
+rm -f "$TMPD/filler" "$TMPD/full.img"
 sed 's/^/        /' "$TMPD/order.log"
-num "order: runs that judged commits and kept the order" \
+num "order: runs that kept the order and a small transaction" \
     "$(grep -c '^run=.*started=1 check=0' "$TMPD/order.log")" eq 2
 
 echo

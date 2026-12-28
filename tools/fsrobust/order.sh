@@ -4,6 +4,7 @@
 # A kill test cannot show this (the host keeps every write of a killed QEMU), so
 # every request is logged with QEMU's blklogwrites and checked afterwards.
 # Usage: order.sh <journal image> <work dir> <run number>   (kernel: FSR_KERNEL)
+# FSR_TX_MAX also bounds the size of every journal transaction.
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -44,7 +45,7 @@ done
 kill "$QPID" 2>/dev/null
 wait "$QPID" 2>/dev/null
 
-python3 tools/fsrobust/order_check.py "$LIVE" "$LOG" > "$DIR/r-c-$NR.txt" 2>&1
+python3 tools/fsrobust/order_check.py "$LIVE" "$LOG" ${FSR_TX_MAX:-} > "$DIR/r-c-$NR.txt" 2>&1
 RC=$?
 echo "run=$NR words=${WORDS:-lazy} started=$started check=$RC $(tail -1 "$DIR/r-c-$NR.txt")"
 [ "$RC" = 0 ] || sed 's/^/    /' "$DIR/r-c-$NR.txt"

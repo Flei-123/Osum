@@ -173,7 +173,12 @@ checks them with `fsrv` (ring 3) and `fsck`, and the host reads the image.
 
 Limit of the proof: a kill cannot show a reordering inside the disk cache, and
 the window between a missing data flush and the commit record is too narrow to
-be hit reliably.
+be hit reliably. That rule is therefore checked at the block device:
+
+* `order.sh` + `order_check.py`: every request is logged with QEMU's
+  `blklogwrites`; no write outside the journal may be unflushed when a commit
+  record is issued. On a filled volume it also bounds the transaction size, so
+  the allocator cannot journal bitmap blocks it only scanned.
 
 ---
 
