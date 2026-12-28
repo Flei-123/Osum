@@ -29,33 +29,34 @@ firnenv_link_font_alias() {
     ln -sfn "$target" "$link"
 }
 
-# The one stage-0 compiler of this tree. Since Firn 0.1.6158 raw pointers outside `unsafe` are errors by default and
-# kernel/ is not marked yet. A script per toolchain commit, so the object caches that hash it see a new compiler.
-firnenv_stage0() {
-    local body tmp
-    body=$(printf '#!/bin/sh\n# firnc %s\nexec "%s" --unsafe=off "$@"' "$(cat "$FIRN_TOOLCHAIN/COMMIT")" \
-        "$FIRN_TOOLCHAIN/bin/firnc")
-    [ "$(cat "$FIRNC0" 2>/dev/null)" = "$body" ] && return 0
-    mkdir -p "$(dirname "$FIRNC0")" || firnenv_fail "cannot create $FIRN_CACHE/bin"
-    tmp=$(mktemp "$FIRNC0.XXXXXX") || firnenv_fail "cannot create a temporary file for firnc0"
-    printf '%s\n' "$body" > "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$FIRNC0" \
-        || firnenv_fail "cannot write $FIRNC0"
+# Since Firn 0.1.6158 raw pointers outside `unsafe` are errors by default and kernel/ is not marked yet, so both
+# compilers of this tree are scripts that switch the check off. The toolchain commit is part of the script: the object
+# caches that hash it see a new compiler.
+firnenv_unmarked() { # <script> <compiler>
+    local script=$1 body tmp
+    body=$(printf '#!/bin/sh\n# firnc %s\nexec "%s" --unsafe=off "$@"' "$(cat "$FIRN_TOOLCHAIN/COMMIT")" "$2")
+    printf '%s\n' "$body" | cmp -s - "$script" && return 0
+    mkdir -p "$(dirname "$script")" || firnenv_fail "cannot create $(dirname "$script")"
+    tmp=$(mktemp "$script.XXXXXX") || firnenv_fail "cannot create a temporary file for $script"
+    printf '%s\n' "$body" > "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$script" || firnenv_fail "cannot write $script"
 }
 
 firnenv_need_firnc1() {
-    [ -x "$FIRNC1" ] && return 0
-    mkdir -p "$(dirname "$FIRNC1")"
-    ln -sfn "$FIRN_TOOLCHAIN/lib" "$FIRN_CACHE/lib"
-    local tmp
-    tmp=$(mktemp "$FIRNC1.XXXXXX") || firnenv_fail "cannot create a temporary file for firnc1"
-    if ! "$FIRNC" "$FIRN_TOOLCHAIN/src/firnc1.fi" -o "$tmp" > "$tmp.log" 2>&1; then
-        tail -5 "$tmp.log" >&2
-        rm -f "$tmp" "$tmp.log"
-        firnenv_fail "building firnc1 failed"
+    local bin="$FIRN_CACHE/bin/firnc1-bin" tmp
+    [ "$FIRNC1" = "$FIRN_CACHE/bin/firnc1" ] || { [ -x "$FIRNC1" ] && return 0; firnenv_fail "no compiler at $FIRNC1"; }
+    if [ ! -x "$bin" ]; then
+        ln -sfn "$FIRN_TOOLCHAIN/lib" "$FIRN_CACHE/lib"
+        tmp=$(mktemp "$bin.XXXXXX") || firnenv_fail "cannot create a temporary file for firnc1"
+        if ! "$FIRNC" "$FIRN_TOOLCHAIN/src/firnc1.fi" -o "$tmp" > "$tmp.log" 2>&1; then
+            tail -5 "$tmp.log" >&2
+            rm -f "$tmp" "$tmp.log"
+            firnenv_fail "building firnc1 failed"
+        fi
+        chmod +x "$tmp"
+        rm -f "$tmp.log"
+        mv -f "$tmp" "$bin"
     fi
-    chmod +x "$tmp"
-    rm -f "$tmp.log"
-    mv -f "$tmp" "$FIRNC1"
+    firnenv_unmarked "$FIRNC1" "$bin"
 }
 
 FIRN_VERSION_USED=$(firnenv_version)
@@ -67,7 +68,7 @@ FIRNC="$FIRN_ROOT/tools/kernel/firnc-cached.sh"
 FIRN_STD="$FIRN_TOOLCHAIN/lib/std"
 FIRN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/osum-firn/$FIRN_VERSION_USED"
 FIRNC0="$FIRN_CACHE/bin/firnc0"
-firnenv_stage0
+firnenv_unmarked "$FIRNC0" "$FIRN_TOOLCHAIN/bin/firnc"
 # $FIRNC is the compiler behind the shared program cache, FIRNC_REAL the compiler itself (yours, if you set FIRNC).
 case ${FIRNC:-} in
     */firnc-cached.sh) FIRNC_REAL=${FIRNC_REAL:-$FIRNC0} ;;
