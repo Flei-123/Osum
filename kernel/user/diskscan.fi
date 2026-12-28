@@ -7,6 +7,7 @@
 //
 //   scan()                 look again at all disks
 //   count()                how many disks answered
+//   denied()               a disk could not be opened for lack of rights
 //   path(i)  dev(i)        "/dev/hda" and the device number the mount table uses (1 hda, 2 nvme0, 3 hdb)
 //   sectors(i)             size in 512-octet sectors
 //   table(i)               the table of disk i (lib/disks/table.fi accessors)
@@ -17,9 +18,10 @@ profile kernel
 
 import ulib
 import libc.io
+import libc.errno
 import disks.table
 
-export { scan, count, path, dev, sectors, table_of, part_mount, whole_mount, mounts_on, system_disk, MAXDISK }
+export { scan, denied, count, path, dev, sectors, table_of, part_mount, whole_mount, mounts_on, system_disk, MAXDISK }
 
 const MAXDISK: u64 = 3
 const TABB: u64 = 2312
@@ -30,6 +32,7 @@ static mut d_dev: [u64; 3] = [0 as u64; 3]
 static mut d_path: [u64; 3] = [0 as u64; 3]
 static mut d_sect: [u64; 3] = [0 as u64; 3]
 static mut n_disk: u64 = 0
+static mut n_denied: u64 = 0
 static mut dfd: u64 = 0
 static mut mp: [u8; 192] = [0 as u8; 192]
 
@@ -97,6 +100,9 @@ static mut d_sum: [u64; 3] = [0 as u64; 3]
 fn probe(p: u64, devnum: u64) {
     dfd = io.open(p, 0)
     if ulib.bad(dfd) {
+        if dfd == errno.negated(errno.E_ACCES) {
+            n_denied = n_denied + 1
+        }
         return
     }
     // A disk whose first sector fails is not usable; checked before the size search, which would otherwise
@@ -130,9 +136,15 @@ fn probe(p: u64, devnum: u64) {
 
 fn scan() {
     n_disk = 0
+    n_denied = 0
     probe((&N_HDA[0]) as u64, 1)
     probe((&N_NVME[0]) as u64, 2)
     probe((&N_HDB[0]) as u64, 3)
+}
+
+// True when a disk node is there but closed to this account (they are 0660 root).
+fn denied() -> bool {
+    return n_denied != 0
 }
 
 fn count() -> u64 {
