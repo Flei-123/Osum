@@ -30,7 +30,7 @@ LKPI_DRM_CORE_NAMES="drv file ioctl auth lease gem prime syncobj vblank mode_con
 for _name in $LKPI_DRM_CORE_NAMES; do LKPI_DRM_RT_TREE_UNITS+=" drivers/gpu/drm/drm_$_name.c"; done
 unset _name
 # The bochs driver and the helper libraries only it selects.
-LKPI_BOCHS_UNITS="drivers/gpu/drm/tiny/bochs.c drivers/gpu/drm/drm_gem_vram_helper.c drivers/gpu/drm/drm_gem_ttm_helper.c drivers/gpu/drm/drm_simple_kms_helper.c"
+LKPI_BOCHS_UNITS="drivers/gpu/drm/tiny/bochs.c drivers/gpu/drm/drm_gem_vram_helper.c drivers/gpu/drm/drm_simple_kms_helper.c"
 # The fake GPU driver of the gate gcbridge (our own source, no .c suffix here).
 LKPI_FAKEGC_SOURCES="compat/linuxkpi/gembridge/qemu/fakegc compat/linuxkpi/gembridge/qemu/engine compat/linuxkpi/gembridge/qemu/drmcheck compat/linuxkpi/gembridge/qemu/vblankcheck"
 LKPI_DRM_RT_FLAGS=(-D__KERNEL__ -DKBUILD_MODNAME=\"drmrt\" -include osum/kconfig_drm.h)
@@ -101,10 +101,17 @@ lkpi_tree_flags() {
 	esac
 }
 
-lkpi_drop_flag() {
-	local drop=$1 f kept=()
-	for f in "${LKPI_CFLAGS[@]}"; do [ "$f" = "$drop" ] || kept+=("$f"); done
-	LKPI_CFLAGS=("${kept[@]}")
+# The units Kbuild builds with CC_FLAGS_FPU (derived by tools/lkpidrm/mkunits.py). Only they may use SSE registers: they run
+# between DC_FP_START and DC_FP_END, anywhere else those registers belong to the interrupted process.
+LKPI_FPU_UNITS=compat/linuxkpi/units/amdgpu.fpu
+
+# lkpi_unit_cflags <unit>: fills LKPI_UNIT_CFLAGS with LKPI_CFLAGS as that unit needs them.
+lkpi_unit_cflags() {
+	local f
+	LKPI_UNIT_CFLAGS=("${LKPI_CFLAGS[@]}")
+	grep -qxF "$1" "$LKPI_FPU_UNITS" || return 0
+	LKPI_UNIT_CFLAGS=()
+	for f in "${LKPI_CFLAGS[@]}"; do [ "$f" = -mgeneral-regs-only ] || LKPI_UNIT_CFLAGS+=("$f"); done
 }
 
 lkpi_driver_headers() {
@@ -147,8 +154,6 @@ lkpi_driver_flags() {
 		rtw89) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"rtw89"' -DLKPI_MULTI_INIT -include osum/kconfig_rtw89.h) ;;
 		drmcore|i915|amdgpu|bochs|fakegc) LKPI_DRIVER_FLAGS=("${LKPI_DRM_UNIT_WARNINGS[@]}" -D__KERNEL__ "-DKBUILD_MODNAME=\"$1\"" "-DKBUILD_BASENAME=\"$1\"" -DLKPI_MULTI_INIT -include osum/kconfig_drm.h)
 			# The i915 Makefile sets -DI915 for the whole tree: headers shared with xe keep their prototypes only then.
-			[ "$1" != i915 ] || LKPI_DRIVER_FLAGS+=(-DI915)
-			# amdgpu display math (DML) is compiled with SSE in a real build (DC_FP_START), not with general registers only.
-			[ "$1" != amdgpu ] || lkpi_drop_flag -mgeneral-regs-only ;;
+			[ "$1" != i915 ] || LKPI_DRIVER_FLAGS+=(-DI915) ;;
 	esac
 }

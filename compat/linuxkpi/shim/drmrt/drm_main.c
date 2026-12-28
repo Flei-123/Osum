@@ -11,9 +11,11 @@ int lkpi_init_mipi_dsi_bus_init(void);
 int lkpi_init_dp_aux_bus_init(void);
 int lkpi_init_gpu_buddy_module_init(void);
 int lkpi_init_drm_core_init(void);
+int lkpi_init_drm_sched_fence_slab_init(void);
 void lkpi_exit_dp_aux_bus_exit(void);
 void lkpi_exit_gpu_buddy_module_exit(void);
 void lkpi_exit_drm_core_exit(void);
+void lkpi_exit_drm_sched_fence_slab_fini(void);
 
 int lkpi_drm_base_init(u64 state) __asm__("module_init");
 void lkpi_drm_base_exit(u64 state) __asm__("module_exit");
@@ -30,6 +32,7 @@ static const struct linux_module modules[] = {
 	{ "drm_dp_aux_bus", lkpi_init_dp_aux_bus_init, lkpi_exit_dp_aux_bus_exit },
 	{ "gpu_buddy", lkpi_init_gpu_buddy_module_init, lkpi_exit_gpu_buddy_module_exit },
 	{ "drm", lkpi_init_drm_core_init, lkpi_exit_drm_core_exit },
+	{ "drm_sched", lkpi_init_drm_sched_fence_slab_init, lkpi_exit_drm_sched_fence_slab_fini },
 };
 
 static void exit_modules(unsigned int count)

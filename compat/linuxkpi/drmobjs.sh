@@ -20,7 +20,8 @@ lkpi_cc_rt() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM
 lkpi_cc_own() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" -DLKPI_MULTI_INIT ${LKPI_OWN_DEFS:-} "${LKPI_TREE_FLAGS[@]}" -c "$1.c" -o "$2"; }
 # lkpi_cc_unit <unit> <out.o> [source]: <source> is a changed copy of the unit (mutants); it sees the same headers.
 lkpi_cc_unit() {
-	"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$LKPI_INC" \
+	lkpi_unit_cflags "$1"
+	"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_UNIT_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$LKPI_INC" \
 		-I"$LKPI_SET_TREE/$(dirname "$1")" -I"$LKPI_SET_TREE/lib" -I"$LKPI_SET_TREE" -c "${3:-$LKPI_SET_TREE/$1}" -o "$2"
 }
 
@@ -63,11 +64,11 @@ lkpi_cc_driver_hooks() {
 	[ ! -f "$source" ] || lkpi_cc_unit "drivers/gpu/drm/$2/$2_hooks.c" "$1" "$source"
 }
 
-# lkpi_drm_base_objs <object-dir>: the base module "linuxkpi" every DRM driver module requires. Its library list is the one the
-# i915 ladder measures: a list per driver would only make the drivers' base modules differ.
+# lkpi_drm_base_objs <object-dir>: the base module "linuxkpi" every DRM driver module requires. One library list for all
+# drivers: a list per driver would only make the drivers' base modules differ.
 lkpi_drm_base_objs() {
 	local libs
-	mapfile -t libs < <(grep . compat/linuxkpi/units/i915.libs)
+	mapfile -t libs < <(grep . compat/linuxkpi/units/drmbase.libs)
 	lkpi_drm_runtime_objs "$1" && lkpi_objs unit "$1" "${libs[@]}"
 }
 

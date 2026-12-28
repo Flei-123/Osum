@@ -279,11 +279,18 @@ fwimg nofw "$D/fw.good"
 fwimg wronghash "$D/fw.good"
 fwpk missing --rights mmio,fw --fw "fwdemo.bin:$FWHASH"
 fwimg missing ""
-for v in good tamper noright nofw wronghash missing; do
+# A GPU package pins a dozen blobs (drvinf.MAX_FW = 16): the last pin of a full manifest is found like the first.
+OTHER_PINS=(); for i in $(seq 1 15); do OTHER_PINS+=(--fw "green_sardine_dmcub_$i.bin:$FWHASH"); done
+fwpk many --rights mmio,fw "${OTHER_PINS[@]}" --fw "fwdemo.bin:$FWHASH"
+fwimg many "$D/fw.good"
+fwpk toomany --rights mmio,fw "${OTHER_PINS[@]}" --fw "extra.bin:$FWHASH" --fw "fwdemo.bin:$FWHASH" 2> "$D/toomany.txt"
+grep -q "more than 16 fw lines" "$D/toomany.txt" && ok "counter-proof: a 17th fw pin is refused" || bad "a 17th fw pin is accepted"
+for v in good tamper noright nofw wronghash missing many; do
     runvm "fw-$v" "" -device edu &
 done
 wait
 has "$D/fw-good.klar" "drvstore: fw ok fwdemo.bin 22" "fw good: firmware verified and delivered"
+has "$D/fw-many.klar" "drvstore: fw ok fwdemo.bin 22" "fw 16 pins: the manifest is accepted and the last pin serves"
 has "$D/fw-good.klar" "fwdemo: fw len=22 b0=79" "fw good: module received the bytes"
 hasnot "$D/fw-good.klar" "fw error" "fw good: no error"
 has "$D/fw-tamper.klar" "drvstore: fw fwdemo error 9" "fw tampered file: digest mismatch refused"

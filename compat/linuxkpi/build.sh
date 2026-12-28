@@ -5,7 +5,7 @@
 # the base module, of the driver here), LKPI_FW_FILES (firmware the module pins; <driver>_drv.fw lists name:sha256 for mkpkg).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-OUT="${1:?usage: build.sh <output-dir> [bochs|fakegc|fakeuapi|i915]}"
+OUT="${1:?usage: build.sh <output-dir> [bochs|fakegc|fakeuapi|i915|amdgpu]}"
 DRIVER="${2:-bochs}"
 SHIM="${LKPI_SHIM:-compat/linuxkpi/shim}"
 . compat/linuxkpi/flags.sh
@@ -17,7 +17,7 @@ mkdir -p "$OUT"
 # The ladder names the header set and flags of a driver; the two fake drivers share one.
 LADDER=$DRIVER
 case "$DRIVER" in
-	i915) kind=unit; units=$(grep . compat/linuxkpi/units/i915.txt); entry=i915 ;;
+	i915|amdgpu) kind=unit; units=$(grep . "compat/linuxkpi/units/$DRIVER.txt"); entry=$DRIVER ;;
 	bochs) kind=unit; units=$LKPI_BOCHS_UNITS; entry=bochs_pci_driver ;;
 	fakegc) kind=own; units=$LKPI_FAKEGC_SOURCES; entry=fakegc ;;
 	fakeuapi) kind=own; units="$LKPI_FAKEGC_SOURCES compat/linuxkpi/gembridge/qemu/uapi"; entry=fakegc; LKPI_OWN_DEFS="-DFAKEGC_UAPI ${LKPI_OWN_DEFS:-}"; LADDER=fakegc ;;

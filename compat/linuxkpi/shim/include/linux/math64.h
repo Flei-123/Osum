@@ -4,6 +4,7 @@
 #include <linux/types.h>
 #define div_u64(a, b) ((u64)(a) / (u32)(b))
 #define div64_u64(a, b) ((u64)(a) / (u64)(b))
+#define div64_ul(a, b) ((u64)(a) / (unsigned long)(b))
 #define div_s64(a, b) ((s64)(a) / (s32)(b))
 #define div64_s64(a, b) ((s64)(a) / (s64)(b))
 static inline u64 div_u64_rem(u64 dividend, u32 divisor, u32 *remainder)

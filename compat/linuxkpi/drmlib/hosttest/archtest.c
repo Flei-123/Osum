@@ -2,7 +2,6 @@
 // Tests for drmrt/int128.c (__udivti3/__divti3) and drmrt/arch_x86.c (DMI matching, TTM caching prot, CPU metadata).
 #include <asm/cacheflush.h>
 #include <asm/processor.h>
-#include <drm/ttm/ttm_caching.h>
 #include <linux/dmi.h>
 #include <linux/pgtable.h>
 #include <linux/utsname.h>
@@ -50,7 +49,6 @@ static void test_dmi_and_arch(void)
 		{ .ident = "AfterStop", .matches = { DMI_MATCH(DMI_SYS_VENDOR, "HP") }, .callback = dmi_cont_cb },
 		{ }
 	};
-	pgprot_t base = __pgprot(0);
 	const struct dmi_system_id *m;
 
 	lkpi_dmi_set_field(DMI_SYS_VENDOR, "HP Inc.");
@@ -63,9 +61,6 @@ static void test_dmi_and_arch(void)
 	lkpi_dmi_set_field(DMI_SYS_VENDOR, NULL);
 	lkpi_dmi_set_field(DMI_PRODUCT_NAME, NULL);
 
-	drmtest_check(pgprot_val(ttm_prot_from_caching(ttm_cached, base)) == 0, "ttm_prot_from_caching keeps cached unchanged");
-	drmtest_check(pgprot_val(ttm_prot_from_caching(ttm_write_combined, base)) == pgprot_val(pgprot_writecombine(base)), "ttm_prot_from_caching maps WC");
-	drmtest_check(pgprot_val(ttm_prot_from_caching(ttm_uncached, base)) == pgprot_val(pgprot_noncached(base)), "ttm_prot_from_caching maps UC");
 	drmtest_check(boot_cpu_data.x86_clflush_size == 64 && boot_cpu_has(X86_FEATURE_CLFLUSH) && pat_enabled(), "x86 cpu metadata reports CLFLUSH+PAT");
 	drmtest_check(!boot_cpu_has(X86_FEATURE_XMM4_1), "XMM4_1 stays off so i915_memcpy avoids kernel FPU");
 	drmtest_check(init_utsname()->sysname[0] == 'O' && !video_firmware_drivers_only() && !video_get_options("HDMI-A-1"), "utsname and video options sane");

@@ -12,5 +12,6 @@ static inline int isprint(int c) { return c >= 0x20 && c < 0x7f; }
 static inline int isxdigit(int c) { return isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 static inline int isspace(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 static inline int tolower(int c) { return isupper(c) ? c + ('a' - 'A') : c; }
+#define __tolower(c) tolower(c)
 static inline int toupper(int c) { return islower(c) ? c - ('a' - 'A') : c; }
 #endif

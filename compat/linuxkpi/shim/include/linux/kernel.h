@@ -57,6 +57,9 @@ struct seq_file;
 	_nz_a == 0 ? _nz_b : (_nz_b == 0 ? _nz_a : min(_nz_a, _nz_b)); })
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
 /* Upper-case variants stay constant expressions (array sizes). */
+/* Upper case: the constant-expression forms, so array sizes may use them. */
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MIN_T(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define MAX_T(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
 #define _RET_IP_ ((unsigned long)__builtin_return_address(0))
@@ -176,6 +179,11 @@ void dump_stack(void);
 #define pr_info(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define no_printk(fmt, ...) do { if (0) _printk(fmt, ##__VA_ARGS__); } while (0)
 #define pr_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
+#define pr_debug_ratelimited(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
+#define pr_info_ratelimited(fmt, ...) pr_info(fmt, ##__VA_ARGS__)
+#define pr_info_once(fmt, ...) printk_once("lkpi: " fmt, ##__VA_ARGS__)
+/* A continuation: no prefix, the line it extends already has one. */
+#define pr_cont(fmt, ...) _printk(fmt, ##__VA_ARGS__)
 #define pr_warn_ratelimited(fmt, ...) pr_warn(fmt, ##__VA_ARGS__)
 #define printk_ratelimit() 1
 #define printk_once(fmt, ...) ({ static bool _lkpi_once; int _r = 0; if (!_lkpi_once) { _lkpi_once = true; _r = _printk(fmt, ##__VA_ARGS__); } _r; })

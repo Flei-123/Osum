@@ -12,9 +12,9 @@ sys.path.insert(0, MODDIR)
 from mkomod import ed25519_sign, pubkey  # noqa: E402
 import signkey  # noqa: E402
 
-MAX_INF = 1536
+MAX_INF = 3072
 MAX_MATCH = 8
-MAX_FW = 4
+MAX_FW = 16
 KEYS = ("name", "version", "abi", "rank", "module", "rights", "fw", "slot", "tier", "requires", "bind", "match")
 TIERS = ("native", "compat")
 BINDS = ("auto", "manual")

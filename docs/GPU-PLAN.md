@@ -421,8 +421,8 @@ GET_RESET_STATS, GEM_CREATE(_EXT), GEM_MMAP(_OFFSET), GEM_SET_DOMAIN, GEM_SET_CA
 GEM_MADVISE, GEM_USERPTR, GEM_GET_APERTURE, GEM_VM_CREATE/DESTROY, GEM_CONTEXT_CREATE(_EXT)/DESTROY/GETPARAM/SETPARAM,
 GEM_EXECBUFFER2(_WR), PERF_OPEN/ADD_CONFIG/REMOVE_CONFIG.
 
-Ladder numbers (`tools/lkpidrm/ladder.sh`): the i915 ladder now has `units/i915.libs`, the library units its Kconfig selects
-(KMS/display helpers, TTM, buddy, dma-fence/resv, xarray ...), like `amdgpu.libs`: 82 more units compile (387/387), and their
+Ladder numbers (`tools/lkpidrm/ladder.sh`): the i915 ladder now has `units/drmbase.libs`, the library units its Kconfig selects
+(KMS/display helpers, TTM, buddy, dma-fence/resv, xarray ...), shared with amdgpu: 82 more units compile (387/387), and their
 definitions stop counting as missing (1066 -> 750). The rest of the drop (750 -> 654) is real shim code: header inlines/macros
 (`ERR_CAST`, atomics, `PCI_DEVFN`, `MKDEV`, list rcu, `swab*`, uuid/guid ...) and the `drmrt` units `bitmap.c`, `notifier.c`,
 `strlib.c` with host tests (gate `drmlib` 52/0, 230 checks, 17 mutants of the new code).
@@ -431,7 +431,7 @@ M1 stage 2 (654 -> 433): (1) Subsystems Osum does not have are left UNSET in `kc
 (`CONFIG_DEBUG_FS`, `DRM_FBDEV_EMULATION`, `DRM_I915_GVT`, `PERF_EVENTS`, `BACKLIGHT_CLASS_DEVICE`, `OF`, `DRM_DISPLAY_DP_AUX_CEC`,
 `DRM_PANEL_BRIDGE`, `HWMON`, `COMPAT`): the real headers then supply their CONFIG=n inlines, the driver code that needs the
 subsystem compiles out as in a Linux build without it, and the Kbuild-guarded units are listed in `units/exceptions.txt`
-(gate `lkpidrm` fails when one is set again). (2) Real Linux units added to `i915.libs`: `drm_writeback.c`, `drm_edid_load.c`,
+(gate `lkpidrm` fails when one is set again). (2) Real Linux units added to `drmbase.libs`: `drm_writeback.c`, `drm_edid_load.c`,
 `lib/zlib_deflate/*` (error-state compression). (3) Shared runtime written for the polled single stack with host tests on the
 real jiffy clock (`hosttest/rt_deferred_paths.c`, 14 mutants in gate `lkpi80211`): `src/waitq.c` (wait-queue entries and wake
 callbacks, bit/var waits), `src/hrtimer.c` (hrtimers on the jiffy wheel, `hrtimer_forward`), `src/tasklet.c` (tasklets on the
@@ -472,7 +472,7 @@ Ahead of M5 (22.12., QEMU and host only, no silicon):
 - Stolen memory is reserved from the host bridge as Linux's early quirk does; on the host harness the i915 probe now gets past
   the GGTT mapping into GT and display init.
 - A failed probe runs the driver's `module_exit` before `module_init` returns (the kernel frees the image right after).
-- Package `lkpi-i915` for 8086:5916 with the pinned KBL DMC (`compat/linuxkpi/i915pkg.sh`); firmware is loaded from
+- Package `lkpi-i915` for 8086:5916 with the pinned KBL DMC (`compat/linuxkpi/drmpkg.sh`); firmware is loaded from
   `/lib/firmware`, so installing it on a machine needs the driver feed.
 - Display handover: before the probe of a display function the module claims the display (`kernel/gfx/drm/dispowner.fi`), the
   native Intel driver puts the plane back on the firmware framebuffer (`drv/gpu/intel/igtakeover.fi`) and refuses while its own

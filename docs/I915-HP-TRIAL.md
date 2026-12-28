@@ -48,7 +48,7 @@ buffer, not the panel.
 cd <repo, merged main>
 export OSUM_MODULE_SEED=$(python3 tools/module/signkey.py seed release)
 LINUXKPI_TARBALL=/root/lkpi-src/dl612/linux-6.12.101.tar.xz \
-    /root/jarvis/bin/heavy bash compat/linuxkpi/i915pkg.sh <out>
+    /root/jarvis/bin/heavy bash compat/linuxkpi/drmpkg.sh i915 <out>
 python3 tools/drvstore/mkpkg.py check <out>/lkpi-i915 --seed "$OSUM_MODULE_SEED"      # OK
 grep -E '^(bind|tier|match|fw)=' <out>/lkpi-i915/driver.inf # manual, compat, pci 8086:5916 + 9a49, both DMC pins
 unset OSUM_MODULE_SEED

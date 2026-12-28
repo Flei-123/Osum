@@ -41,11 +41,11 @@ case "$DRIVER" in drmcore|i915|amdgpu)
 	lkpi_drm_runtime_objs "$OBJ/shim"
 	for obj in "$OBJ/shim"/*.o; do shim_args+=(--shim-obj "$obj"); done ;;
 esac
-# <driver>.libs: Linux library units the driver module links in a real kernel (Kconfig selects); they are measured like
+# drmbase.libs: Linux library units the DRM base module links in a real kernel (Kconfig selects); they are measured like
 # driver units, so their definitions count only together with their own undefined symbols.
 unit_args=(--units "compat/linuxkpi/units/$DRIVER.txt")
-[ ! -f "compat/linuxkpi/units/$DRIVER.libs" ] || unit_args+=(--units "compat/linuxkpi/units/$DRIVER.libs")
+case "$DRIVER" in i915|amdgpu) unit_args+=(--units compat/linuxkpi/units/drmbase.libs) ;; esac
 flag_args=()
 for f in "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
 python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" "${unit_args[@]}" --cc "$LKPI_CC" \
-	--jobs "${LKPI_JOBS:-4}" --json "$JSON" --obj-dir "$OBJ/units" "${flag_args[@]}" "${shim_args[@]}"
+	--fpu-units "$LKPI_FPU_UNITS" --jobs "${LKPI_JOBS:-4}" --json "$JSON" --obj-dir "$OBJ/units" "${flag_args[@]}" "${shim_args[@]}"

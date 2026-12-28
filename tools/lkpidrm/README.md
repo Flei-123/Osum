@@ -46,7 +46,7 @@ IH, PSP), `smu` (swsmu SMU12) and `dcn21` (display core for DCN 2.1): the shim w
 ## Link gate
 
 `link.sh` (gate `lkpidrmlink`, minutes): the ladder compares symbol names per unit, the linker sees the whole set. It links every i915 unit, the
-libraries (`units/i915.libs`), the Linux DRM core, the shim and both module entries into one image: 0 undefined, 0 defined twice, every Linux
+libraries (`units/drmbase.libs`), the Linux DRM core, the shim and both module entries into one image: 0 undefined, 0 defined twice, every Linux
 initcall called by a module entry, no DRM structure or `drm/` header of our own in the shim. Counter-proofs: a dropped initcall, a missing runtime
 unit, a second `drm_gem_object_init`, a `drm_device` in the shim. `LKPI_LINK_KEEP=<dir>` keeps the objects. `compat/linuxkpi/drmobjs.sh` has the one
 set of compile functions that the ladders, this gate, `drmlib` and the module builds share.

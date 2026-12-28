@@ -37,6 +37,13 @@ mkdir -p "$D/regen" && cp compat/linuxkpi/units/exceptions.txt "$D/regen/" && py
 for ladder in "${LADDERS[@]}"; do
     cmp -s "compat/linuxkpi/units/$ladder.txt" "$D/regen/$ladder.txt" && ok "$ladder: unit list = the whole driver minus units/exceptions.txt" || bad "$ladder: unit list differs from the derived one (run tools/lkpidrm/mkunits.py)"
 done
+cmp -s compat/linuxkpi/units/amdgpu.fpu "$D/regen/amdgpu.fpu" && ok "amdgpu: FPU units = the Kbuild CC_FLAGS_FPU rules" || bad "amdgpu.fpu differs from the derived one (run tools/lkpidrm/mkunits.py)"
+# SSE registers belong to the interrupted process everywhere outside the CC_FLAGS_FPU units.
+( . compat/linuxkpi/flags.sh; lkpi_flags compat/linuxkpi/shim; lkpi_driver_flags amdgpu
+  lkpi_unit_cflags drivers/gpu/drm/amd/amdgpu/amdgpu_device.c; [[ " ${LKPI_UNIT_CFLAGS[*]} " == *" -mgeneral-regs-only "* ]] || exit 1
+  lkpi_unit_cflags "$(head -1 "$LKPI_FPU_UNITS")"; [[ " ${LKPI_UNIT_CFLAGS[*]} " != *" -mgeneral-regs-only "* ]] ) \
+    && ok "amdgpu: only the FPU units are compiled with SSE" || bad "amdgpu: SSE is on outside the FPU units (or off inside)"
+[ "$(ls compat/linuxkpi/units/*.libs)" = compat/linuxkpi/units/drmbase.libs ] && ok "one library list for the DRM base module" || bad "a per-driver library list is back: $(ls compat/linuxkpi/units/*.libs | tr '\n' ' ')"
 sed 1d "compat/linuxkpi/units/${LADDERS[0]}.txt" | cmp -s - "$D/regen/${LADDERS[0]}.txt" && bad "counter-proof: a list with a dropped unit equals the derived one" || ok "counter-proof: a list with one unit dropped is detected"
 [ "$(git ls-files 'drivers/*' 'lib/*.c' | wc -l)" -eq 0 ] && ok "repo tracks no Linux driver or library file" || bad "repo tracks Linux source files"
 

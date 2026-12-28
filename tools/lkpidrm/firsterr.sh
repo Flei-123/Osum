@@ -19,7 +19,7 @@ lkpi_driver_flags "$LADDER"
 lkpi_stage_drm_headers "$TREE" "$W/stage"
 lkpi_tree_flags "$LADDER" "$TREE" "$W/stage"
 # The worker function runs in a fresh shell per unit; arrays only survive as a sourced declaration.
-declare -p LKPI_PRE_FLAGS LKPI_CFLAGS LKPI_DRIVER_FLAGS LKPI_TREE_FLAGS LKPI_INC LKPI_CC > "$W/env.sh"
+declare -p LKPI_FPU_UNITS LKPI_PRE_FLAGS LKPI_CFLAGS LKPI_DRIVER_FLAGS LKPI_TREE_FLAGS LKPI_INC LKPI_CC > "$W/env.sh"
 if [ -n "$PREV" ]; then awk -F'\t' '$2 != "" {print $1}' "$PREV" > "$W/todo"; else cp "compat/linuxkpi/units/$LADDER.txt" "$W/todo"; fi
 export TREE W
 first_error() {
@@ -27,7 +27,8 @@ first_error() {
 	local err
 	local out rc err
 	# Same flags as treeprobe.py (unit directory and tree root as -I), and the exit code decides, not the text.
-	out=$("$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC" \
+	lkpi_unit_cflags "$1"
+	out=$("$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_UNIT_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC" \
 		"-I$(dirname "$TREE/$1")" "-I$TREE" -fsyntax-only "$TREE/$1" 2>&1)
 	rc=$?
 	err=$(printf '%s\n' "$out" | grep -m1 -E 'error|fatal' | cut -c1-300)
@@ -35,7 +36,7 @@ first_error() {
 	[ "$rc" -eq 0 ] && err=""
 	printf '%s\t%s\n' "$1" "$err"
 }
-export -f first_error
+export -f first_error lkpi_unit_cflags
 xargs -a "$W/todo" -P "${LKPIDRM_JOBS:-8}" -I{} bash -c 'first_error {}' > "$W/new.tsv"
 if [ -n "$PREV" ]; then
 	awk -F'\t' 'NR == FNR { new[$1] = $2; next } { print $1 "\t" (($1 in new) ? new[$1] : "") }' "$W/new.tsv" "$PREV" > "$OUT"

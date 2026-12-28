@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_PREEMPT_H
 #define LKPI_LINUX_PREEMPT_H
 #include <linux/types.h>
+#include <linux/kernel.h>
 /* One CPU, no kernel preemption inside a module call: the markers only keep the compiler honest. */
 #define preempt_disable() barrier()
 #define preempt_enable() barrier()

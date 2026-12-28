@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_MMU_NOTIFIER_H
 #define LKPI_LINUX_MMU_NOTIFIER_H
 #include <linux/mm.h>
+#include <linux/srcu.h>
 /* No user address spaces are shared with devices yet: only the names the DRM headers mention. */
 struct mm_struct;
 struct mmu_notifier;

@@ -14,7 +14,13 @@ ERROR = re.compile(r": error: ")
 MAX_ROUNDS = 40
 
 
+# Units in this set are built with SSE, every other unit with general registers only (flags.sh, LKPI_FPU_UNITS).
+FPU_UNITS = set()
+
+
 def compile_unit(cc, flags, tree, unit, extra, out=None):
+    if unit in FPU_UNITS:
+        flags = [f for f in flags if f != "-mgeneral-regs-only"]
     src = os.path.join(tree, unit)
     cmd = [cc] + flags + ["-I" + os.path.dirname(src), "-I" + tree] + extra
     cmd += ["-c", src, "-o", out] if out else ["-fsyntax-only", src]
@@ -97,10 +103,13 @@ def main():
     ap.add_argument("--cc", default="gcc")
     ap.add_argument("--flag", action="append", default=[])
     ap.add_argument("--shim-obj", action="append", default=[])
+    ap.add_argument("--fpu-units")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--json", required=True)
     ap.add_argument("--obj-dir", required=True)
     args = ap.parse_args()
+    if args.fpu_units:
+        FPU_UNITS.update(line.strip() for line in open(args.fpu_units) if line.strip())
     units = []
     for path in args.units:
         units += [u.strip() for u in open(path) if u.strip() and u.strip() not in units]

@@ -67,11 +67,25 @@ def driver(tree, dirs, ladder, rules):
     return split(units, ladder, rules)
 
 
+def fpu_units(tree):
+    """The display units Kbuild compiles with CC_FLAGS_FPU (directly or through dml_ccflags / dml2_ccflags)."""
+    display = DRM + "/amd/display"
+    rule = re.compile(r"^CFLAGS_\$\(AMDDALPATH\)/(\S+?)(?:\.o)?\s*:=\s*\$\((?:dml2?_ccflags|CC_FLAGS_FPU)\)", re.M)
+    found = set()
+    for dirpath, _, files in os.walk(os.path.join(tree, display)):
+        if "Makefile" in files:
+            with open(os.path.join(dirpath, "Makefile")) as f:
+                found.update("%s/%s.c" % (display, name) for name in rule.findall(f.read()))
+    return sorted(u for u in found if os.path.isfile(os.path.join(tree, u)))
+
+
 def main():
     tree, out = sys.argv[1], sys.argv[2]
     rules = load_exceptions(out)
     lists = (("drmcore", split(drmcore(tree), "drmcore", rules)), ("i915", driver(tree, I915_DIRS, "i915", rules)),
              ("amdgpu", driver(tree, AMD_DIRS, "amdgpu", rules)))
+    with open(os.path.join(out, "amdgpu.fpu"), "w") as f:
+        f.write("\n".join(fpu_units(tree)) + "\n")
     for name, (units, excluded) in lists:
         with open(os.path.join(out, name + ".txt"), "w") as f:
             f.write("\n".join(units) + "\n")

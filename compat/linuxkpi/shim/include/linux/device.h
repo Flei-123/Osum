@@ -207,6 +207,9 @@ int dev_err_probe(const struct device *dev, int err, const char *fmt, ...) __pri
 #define dev_err_once(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
 #define dev_err_ratelimited(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
 #define dev_dbg_ratelimited(dev, fmt, ...) dev_dbg(dev, fmt, ##__VA_ARGS__)
+#define dev_dbg_once(dev, fmt, ...) dev_dbg(dev, fmt, ##__VA_ARGS__)
+#define dev_WARN_ONCE(dev, condition, format, ...) \
+	WARN_ONCE(condition, "%s %s: " format, dev_driver_string(dev), dev_name(dev), ##__VA_ARGS__)
 /* Bus notifier events (include/linux/device/bus.h). */
 #define BUS_NOTIFY_ADD_DEVICE 0x00000001
 #define BUS_NOTIFY_DEL_DEVICE 0x00000002

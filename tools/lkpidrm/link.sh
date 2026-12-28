@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Gate lkpidrmlink: the whole i915 module set (base module: shim runtime, Linux DRM core, libraries; driver module: every unit of
+# Gate lkpidrmlink [i915|amdgpu] (default i915): the whole module set of one driver (base module: shim runtime, Linux DRM core, libraries; driver module: every unit of
 # the ladder and its entry) links on the host. The ladder only compares symbol names per unit; the linker also sees what the shim objects
 # themselves need, two definitions of one name, and an init function nobody calls.
+# `link.sh amdgpu` stays red until the amdgpu ladder reaches 0 undefined (r1707); the gate run is the i915 one.
 # Env: LKPI_LINK_KEEP=<dir> keeps the objects and the linked files.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+DRIVER=${1:-i915}
 . tools/lib/summary.sh; summary_begin LKPIDRMLINK
 . tools/lib/tmpdir.sh
 . compat/linuxkpi/flags.sh
@@ -21,14 +23,14 @@ OBJ=$D/obj
 tree=$(lkpi_drm_tree "$D" 2> "$D/f.err")
 [ -n "$tree" ] && ok "fetch: drmtree, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; fin; }
 
-LKPI_TREE="$tree" LKPI_KEEP_OBJS="$OBJ" bash compat/linuxkpi/treeprobe.sh i915 "$D/i915.json" > "$D/probe.txt" 2>&1 \
+LKPI_TREE="$tree" LKPI_KEEP_OBJS="$OBJ" bash compat/linuxkpi/treeprobe.sh "$DRIVER" "$D/probe.json" > "$D/probe.txt" 2>&1 \
     && grep -q 'complete=True' "$D/probe.txt" && ok "objects: $(tail -1 "$D/probe.txt")" || { bad "objects"; tail -5 "$D/probe.txt"; fin; }
-units=$(cat compat/linuxkpi/units/i915.txt compat/linuxkpi/units/i915.libs | grep -c .)
+units=$(cat "compat/linuxkpi/units/$DRIVER.txt" compat/linuxkpi/units/drmbase.libs | sort -u | grep -c .)
 [ "$(ls "$OBJ/units" | wc -l)" -eq "$units" ] && ok "every pinned unit has an object ($units)" || bad "$(ls "$OBJ/units" | wc -l) objects for $units units"
 
 lkpi_flags "$SHIM"
-lkpi_drm_setup i915 "$SHIM" "$tree" "$D/stage"
-{ lkpi_cc_drvmain "$OBJ/shim/drvmain.o" i915 && lkpi_cc_driver_hooks "$OBJ/shim/hooks.o" i915; } 2> "$D/cc.txt" \
+lkpi_drm_setup "$DRIVER" "$SHIM" "$tree" "$D/stage"
+{ lkpi_cc_drvmain "$OBJ/shim/drvmain.o" "$DRIVER" && lkpi_cc_driver_hooks "$OBJ/shim/hooks.o" "$DRIVER"; } 2> "$D/cc.txt" \
     && ok "module entry compiles" || { bad "module entry"; head -5 "$D/cc.txt"; fin; }
 
 # Base and driver are two modules in the kernel, each with its own entry; in one image the base's needs another name.
@@ -42,11 +44,11 @@ abi_args=(); for s in $KERNEL_SYMS; do abi_args+=("--defsym=$s=0x1000"); done
 link() { ld -static -nostdlib -e module_init "${abi_args[@]}" -o "$1" "${@:2}" 2> "$1.txt"; }
 symbols_of() { grep -oE "(undefined reference to|multiple definition of) .[A-Za-z0-9_.]+" "$1" | sort -u; }
 
-if link "$D/i915.elf" "$OBJ"/shim/*.o "$OBJ"/units/*.o; then ok "link: 0 undefined, 0 duplicate symbols ($(ls "$OBJ"/*/*.o | wc -l) objects)"; else
-    bad "link: $(symbols_of "$D/i915.elf.txt" | grep -c undefined) undefined, $(symbols_of "$D/i915.elf.txt" | grep -c multiple) duplicate"; symbols_of "$D/i915.elf.txt" | head -20; fin
+if link "$D/drv.elf" "$OBJ"/shim/*.o "$OBJ"/units/*.o; then ok "link: 0 undefined, 0 duplicate symbols ($(ls "$OBJ"/*/*.o | wc -l) objects)"; else
+    bad "link: $(symbols_of "$D/drv.elf.txt" | grep -c undefined) undefined, $(symbols_of "$D/drv.elf.txt" | grep -c multiple) duplicate"; symbols_of "$D/drv.elf.txt" | head -20; fin
 fi
-[ -z "$(nm -u "$D/i915.elf")" ] && ok "no weak reference is left open either" || { bad "open weak references"; nm -u "$D/i915.elf" | head; }
-printf '        %s\n' "$(size "$D/i915.elf" | awk 'NR==2 { print "text " $1 " data " $2 " bss " $3 }')"
+[ -z "$(nm -u "$D/drv.elf")" ] && ok "no weak reference is left open either" || { bad "open weak references"; nm -u "$D/drv.elf" | head; }
+printf '        %s\n' "$(size "$D/drv.elf" | awk 'NR==2 { print "text " $1 " data " $2 " bss " $3 }')"
 
 # inits <shim object dir>: the Linux init functions of the set that neither module entry calls.
 inits() { comm -23 <(nm --defined-only -A "$OBJ"/units/*.o "$1"/unit_*.o | grep -o 'lkpi_init_.*' | sort -u) <(nm -u "$1/rt_drm_main.o" "$1/drvmain.o" | grep -o 'lkpi_init_.*' | sort -u); }
@@ -57,7 +59,7 @@ own_structs() { grep -rnE '^(struct|union|enum) drm_[a-z_]+ \{' "$1"; find "$1/i
 [ -z "$(own_structs "$SHIM")" ] && ok "the shim defines no DRM structure of its own" || bad "parallel DRM structures: $(own_structs "$SHIM" | head -3 | tr '\n' ' ')"
 
 # Counter-proofs on copies of the object list.
-lkpi_drm_setup i915 "$SHIM" "$tree" "$D/stage"
+lkpi_drm_setup "$DRIVER" "$SHIM" "$tree" "$D/stage"
 lkpi_drm_mutant "$D/m0" "$OBJ/shim" drmrt/drm_main.c '/"drm_mipi_dsi", /d' > "$D/m0.txt" 2>&1 || bad "counter-proof: the entry without the initcall does not compile"
 [ "$(inits "$D/m0/objs")" = lkpi_init_mipi_dsi_bus_init ] && ok "counter-proof: a dropped initcall is named" || bad "counter-proof: dropped initcall not seen"
 printf 'struct drm_device {\n\tint minor;\n};\n' >> "$D/m0/shim/include/linux/module.h"

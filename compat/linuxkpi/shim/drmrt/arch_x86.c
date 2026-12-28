@@ -4,7 +4,6 @@
 #include <asm/fpu/api.h>
 #include <asm/processor.h>
 #include <asm/tsc.h>
-#include <drm/ttm/ttm_caching.h>
 #include <linux/dmi.h>
 #include <linux/kernel.h>
 #include <linux/pgtable.h>
@@ -70,15 +69,6 @@ static struct new_utsname osum_utsname = {
 struct new_utsname *init_utsname(void)
 {
 	return &osum_utsname;
-}
-
-pgprot_t ttm_prot_from_caching(enum ttm_caching caching, pgprot_t tmp)
-{
-	if (caching == ttm_cached)
-		return tmp;
-	if (caching == ttm_write_combined)
-		return pgprot_writecombine(tmp);
-	return pgprot_noncached(tmp);
 }
 
 bool video_firmware_drivers_only(void)

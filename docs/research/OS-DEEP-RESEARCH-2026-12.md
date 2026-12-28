@@ -171,7 +171,7 @@ The shared closure is ~550 names; per-driver tails are 250-400 (`LINUXKPI-PLAN.m
 | Group | Needed by | State |
 |---|---|---|
 | time/wait functions, workqueue (real kthreads), `seq_file`/`debugfs`, `dev_name` | all | the bulk of the "undefined" count (`GPU-PLAN.md` ~line 252); the generic part still sits in `wifi_time/wifi_sched` (`r1707`) |
-| ttm, drm_sched, drm_gpuvm, drm_suballoc | amdgpu, xe | libs listed in `amdgpu.libs`; measured together with their undefined set |
+| ttm, drm_sched, drm_gpuvm, drm_suballoc | amdgpu, xe | libs listed in `drmbase.libs`; measured together with their undefined set |
 | i2c core + algo-bit (DDC), pwm, backlight class | i915/amdgpu eDP | none |
 | hdmi infoframes, audio component | i915/amdgpu | none |
 | ACPI OpRegion/VBT, `_DSM`, video, ATIF | i915, amdgpu | none |
