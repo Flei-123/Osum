@@ -65,7 +65,7 @@ sumkv() {
 
 echo "== 1. the desktop with the chrome composed in ring 3 =="
 # 110 cycles: two app windows open one after the other and the second must be on screen for several cycles
-WMDARGS=cycles=110 run chr "" window_alpha=100 shadow=on
+WMDARGS=cycles=110 run chr "" shadow=on
 S="$D/chr/serial.txt"
 grep -a '^wmd:' "$S" | sed 's/^/        /' | head -60
 grep -aq '^wmd: ready screen=' "$S" && ok "wmd found the screen and the window table page" || bad "wmd did not start ($(grep -a '^wmd:' "$S" | head -2 | tr '\n' ' '))"
@@ -112,7 +112,7 @@ if [ -n "$GEO" ]; then
     CXP=$((GX + GOW - GBO - GCW + GCW * 3 / 4))
     CYP=$((GY + GBO + 8))
     mkdreh "$D/dreh2.txt" "$CXP,$CYP"
-    WMDARGS=hoverwait=1 DREH="$D/dreh2.txt" run hov "" window_alpha=100 shadow=on
+    WMDARGS=hoverwait=1 DREH="$D/dreh2.txt" run hov "" shadow=on
     S2="$D/hov/serial.txt"
     read N2 CM2 CS2 DS2 UM2 < <(stats "$S2")
     HV=$(maxkv "$S2" hover)
@@ -131,7 +131,7 @@ else
 fi
 
 echo "== 3. counter-proof: nochrome -- a magenta hole where the chrome goes, still judged =="
-WMDARGS="nochrome=1" run nch "" window_alpha=100 shadow=on
+WMDARGS="nochrome=1" run nch "" shadow=on
 S3="$D/nch/serial.txt"
 read N3 CM3 CS3 DS3 UM3 < <(stats "$S3")
 CHP3=$(sumkv "$S3" chrome)
@@ -162,7 +162,7 @@ for CASE in "1 1 100 1280x800 " "2 2 400 1280x800 " "150 1 300 1280x800 edid=$HE
     SC=$1; US=$2; MINPX=$3; SYMRES=$4; EDIDARG=${5:-}
     OUTD="$D/sym$SC"
     bash tools/design/eh6.sh "$OUTD" res=$SYMRES accel=kvm ton=ja mode=light lang=en tafel=nein uiscale=$US pins=explorer,settings,terminal \
-        drehbuch="$D/dreh3.txt" window_alpha=100 schatten=an "extra=wigapp=/bin/wmd wighalt=150 $EDIDARG" \
+        drehbuch="$D/dreh3.txt" schatten=an "extra=wigapp=/bin/wmd wighalt=150 $EDIDARG" \
         "progs=desktop taskbar settings launcher explorer edit sh echo ls cat theme wmd" > "$OUTD.log" 2>&1
     S4="$OUTD/serial.txt"
     read N4 CM4 CS4 DS4 UM4 < <(stats "$S4")

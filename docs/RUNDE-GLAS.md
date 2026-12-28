@@ -1,5 +1,9 @@
 # Runde GLAS — Eckenrundung, Durchsicht, Milchglas
 
+> Historical. Since 28.12.2026 there is ONE glass setting (`transparency=off|subtle|strong` in `/etc/theme.conf`,
+> `kernel/user/uitheme/thglass.fi`); the keys `taskbar_alpha`, `window_alpha`, `blur`, `blur_tint` and `blur_noise` are
+> no longer read. Gate: `tools/glasslevel/run.sh`.
+
 the Boss's Wunsch dieser Runde stand in zwei Saetzen: die **Eckenrundung
 stufenlos regeln** und die **Taskleiste transparent bzw. als Milchglas**
 haben. Beides gibt es jetzt, beides steht in `/etc/theme.conf`, beides

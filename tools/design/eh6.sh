@@ -26,8 +26,6 @@ ton=nein
 netz=nein
 usb=ja
 schatten=aus
-# r486: the glass key of /etc/theme.conf (empty = the theme default; see tools/comp/shadow.sh)
-window_alpha=""
 # r486: `tafel=nein` leaves out the diagnostic board (it paints over the screen, a compositor judge compares the screen)
 tafel=ja
 extra=""
@@ -64,7 +62,6 @@ for a in "$@"; do
         netz=*) netz=${a#*=} ;;
         usb=*) usb=${a#*=} ;;
         schatten=*) schatten=${a#*=} ;;
-        window_alpha=*) window_alpha=${a#*=} ;;
         tafel=*) tafel=${a#*=} ;;
         extra=*) extra=${a#*=} ;;
         tbextra=*) tbextra=${a#*=} ;;
@@ -135,7 +132,6 @@ printf '# taskbar.conf\nedge=bottom\nwidth=104\nautohide=0\nontop=1\nalign=left\
   printf 'mode=%s\naccent=%s\nshape=osum\nlight_start=07:00\ndark_start=19:00\n' \
     "$mode" "$accent"
   if [ "$schatten" = an ]; then printf 'shadow=on\n'; else printf 'shadow=off\n'; fi
-  [ -n "$window_alpha" ] && printf 'window_alpha=%s\n' "$window_alpha"
   [ -n "$themeextra" ] && printf '%s\n' "${themeextra//;/$'\n'}"
 } > "$OUT/theme.conf"
 printf '%s\n' "$textsmooth" > "$OUT/textsmooth.conf"

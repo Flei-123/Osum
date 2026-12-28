@@ -29,7 +29,7 @@ def ok(c, m):
 for name in ("c_nprog", "c_nconn"):
     v = [int(x) for x in re.findall(name + r"\[\d+ as usize\] = (\d+)", src)]
     ok(len(v) == 4 and sum(v) <= 366, "%s column sum %d <= 366" % (name, sum(v)))
-keys = ["settings.display.res.note1", "settings.display.res.note2", "konto.ui.book", "settings.p.acc2", "settings.blur.head"]
+keys = ["settings.display.res.note1", "settings.display.res.note2", "konto.ui.book", "settings.p.acc2", "settings.effects.head"]
 for lang in ("en", "de"):
     d = {}
     for ln in open("%s.%s" % (b, lang), encoding="utf8"):

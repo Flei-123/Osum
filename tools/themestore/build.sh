@@ -14,9 +14,6 @@
 #                       "no `radius=` line at all", which is NOT the
 #                       same as 0 -- with no line the shape file decides,
 #                       with 0 the corners are square on purpose.
-#     tbalpha=<0..100>  how opaque the taskbar is, in per cent
-#     winalpha=<0..100> how opaque ordinary windows are
-#     blur=<0..16>      the frosting under the taskbar, 0 = off
 #     wallpaper=<file>  a picture to put on the desktop, so that a
 #                       transparent bar has something to be transparent
 #                       OVER.  A flat surface would prove nothing.
@@ -65,13 +62,10 @@ shape=modern
 accent=""
 edge=bottom
 align=left
-# ROUND GLAS.  Empty is "do not write the line" for all four, so that a
+# ROUND GLAS.  Empty is "do not write the line", so that a
 # run that does not care about this round produces exactly the
 # /etc/theme.conf it produced before it.
 radius=""
-tbalpha=""
-winalpha=""
-blur=""
 wallpaper=""
 script=""
 user=root
@@ -104,9 +98,6 @@ for a in "$@"; do
         edge=*) edge=${a#*=} ;;
         align=*) align=${a#*=} ;;
         radius=*) radius=${a#*=} ;;
-        tbalpha=*) tbalpha=${a#*=} ;;
-        winalpha=*) winalpha=${a#*=} ;;
-        blur=*) blur=${a#*=} ;;
         wallpaper=*) wallpaper=${a#*=} ;;
         script=*) script=${a#*=} ;;
         user=*) user=${a#*=} ;;
@@ -142,16 +133,13 @@ if [ -n "$preset" ]; then
     accent=$(theme_field "$P" accent)
     edge=$(theme_field "$P" edge)
     align=$(theme_field "$P" align)
-    # ROUND GLAS: the four new lines come OUT OF THE FILE too, by the
+    # ROUND GLAS: the radius comes OUT OF THE FILE too, by the
     # same route as the seven above.  Re-typing them here is how a
     # preset and a test disk start disagreeing about what the preset
     # says, and the disagreement then looks like a bug in the system.
     # A preset that does not carry the line leaves the variable empty,
     # and an empty variable writes no line.
     radius=$(theme_field "$P" radius)
-    tbalpha=$(theme_field "$P" taskbar_alpha)
-    winalpha=$(theme_field "$P" window_alpha)
-    blur=$(theme_field "$P" taskbar_blur)
 fi
 
 BUILDD=${TSBUILD:-/tmp/osum-tsbuild-$(pwd | md5sum | cut -c1-12)}
@@ -177,17 +165,14 @@ printf '# taskbar.conf -- written by tools/themestore/build.sh\nedge=%s\nheight=
     "$edge" "$align" > "$OUT/taskbar.conf"
 printf '# /etc/theme.conf\nscheme=%s\nmode=%s\naccent=%s\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' \
     "$scheme" "$mode" "$accent" "$shape" > "$OUT/theme.conf"
-# ROUND GLAS: four more lines, AT THE END and only when they were asked
+# ROUND GLAS: one more line, AT THE END and only when it was asked
 # for.  At the end because tools/desktop/run.sh and tests/theme/ read
 # this file line by line and the order of the existing six stays what it
 # was; only when asked for because a written `radius=` overrides the
 # shape file, and a run that never mentioned the radius must not do that
 # silently.
-[ -n "$radius" ]   && printf 'radius=%s\n' "$radius" >> "$OUT/theme.conf"
-[ -n "$tbalpha" ]  && printf 'taskbar_alpha=%s\n' "$tbalpha" >> "$OUT/theme.conf"
-[ -n "$winalpha" ] && printf 'window_alpha=%s\n' "$winalpha" >> "$OUT/theme.conf"
-[ -n "$blur" ]     && printf 'blur=%s\n' "$blur" >> "$OUT/theme.conf"
-# W-S: the master switch defaults to `subtle` (nearly opaque); this gate judges the slider-driven pipeline, so it runs in `strong`
+[ -n "$radius" ] && printf 'radius=%s\n' "$radius" >> "$OUT/theme.conf"
+# The strong level lets the most backdrop through: the drag checks need a bar that shows what is under it.
 printf 'transparency=strong\n' >> "$OUT/theme.conf"
 guest_time_conf "$OUT/time.conf"
 printf '# /etc/locale.conf\nlang=de\n' > "$OUT/locale.conf"
