@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fs.devfs
+import fs.fat
+import fs.file
+import fs.fs
+import fs.mnt
+import fs.vfs
+import fs.vfsops
+import ipc.perm
+import lib.errno
+import mm.mmframe
+import sys.fdscope
+import sys.sysconst
+import sys.sysuser
+
+export { do_statfs_path, do_fstatfs }
+
+// statfs/fstatfs: a FAT mount answers with its own numbers, every other mount except /proc and /dev with those of the
+// root file system (OFS), because it keeps no count of its free blocks. f_files/f_ffree stay 0 (not counted).
+const TMPFS_MAGIC: u64 = 0x01021994
+const MSDOS_MAGIC: u64 = 0x4D44
+const OFS_MAGIC: u64 = 0x3353464F
+const STATFS_BLOCK: u64 = 4096
+const FS_BLOCKS_PER_UNIT: u64 = 8 // OFS counts in sectors of 512 octets
+const TMPFS_NAME_MAX: u64 = 255
+const STATFS_BYTES: u64 = 120
+
+// The whole struct statfs goes out in ONE copy: every single store to user memory takes the address-space lock.
+fn reply(state: u64, me: u64, out: u64, magic: u64, total: u64, free: u64, namelen: u64) -> u64 {
+    var rec: [u64; 15] = [0 as u64; 15]
+    rec[0] = magic
+    rec[1] = STATFS_BLOCK
+    rec[2] = total
+    rec[3] = free
+    rec[4] = free
+    rec[8] = namelen
+    rec[9] = STATFS_BLOCK
+    if !sysuser.copy_out(state, me, out, (&rec[0 as usize]) as u64, STATFS_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+fn do_statfs_path(state: u64, me: u64, name: u64, out: u64) -> u64 {
+    let buf: u64 = sysuser.nameb(state)
+    let len: u64 = sysuser.fetch_path(state, me, name, buf, sysconst.MAX_NAME)
+    if errno.is_error(len) {
+        return len
+    }
+    if !devfs.is_shm_tree(buf) {
+        let m: u64 = vfs.mount_for(state, buf)
+        let ino: u64 = sysuser.ino_of_path(state, me, name)
+        if errno.is_error(ino) {
+            return ino
+        }
+        return of_mount(state, me, out, m)
+    }
+    if !perm.walk(state, me, buf) {
+        return sysuser.neg(errno.E_ACCES)
+    }
+    if !devfs.is_shm_root(buf) && !shm_path_exists(state, buf) {
+        return sysuser.neg(errno.E_NOENT)
+    }
+    return of_tmpfs(state, me, out)
+}
+
+fn shm_path_exists(state: u64, path: u64) -> bool {
+    if !vfs.ready(state) {
+        return false
+    }
+    let m: u64 = vfs.mount_for(state, path)
+    return m < vfs.MAX_MNT && vfs.node_for(state, m, path) != 0
+}
+
+fn do_fstatfs(state: u64, me: u64, fd: u64, out: u64) -> u64 {
+    let of: u64 = fdscope.use(state, me, fd, 0)
+    if of >= file.MAX_OPEN {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if file.open_kind(state, of) == file.K_SHM {
+        return of_tmpfs(state, me, out)
+    }
+    var m: u64 = vfs.MAX_MNT
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_VFILE || kind == file.K_VDIR {
+        m = file.open_mnt(state, of)
+    }
+    return of_mount(state, me, out, m)
+}
+
+// Like Linux: a tmpfs may grow to half of the RAM.
+fn of_tmpfs(state: u64, me: u64, out: u64) -> u64 {
+    let total: u64 = mmframe.frames_total(state) / 2
+    return reply(state, me, out, TMPFS_MAGIC, total, total, TMPFS_NAME_MAX)
+}
+
+fn of_mount(state: u64, me: u64, out: u64, m: u64) -> u64 {
+    var magic: u64 = OFS_MAGIC
+    var total: u64 = fs.total_blocks(state) / FS_BLOCKS_PER_UNIT
+    var free: u64 = fs.free_blocks(state) / FS_BLOCKS_PER_UNIT
+    let pseudo: u64 = vfs.pseudo_magic(state, m)
+    if pseudo != 0 {
+        magic = pseudo
+        total = 0
+        free = 0
+    } else if m < vfs.MAX_MNT && mnt.fstype(state, m) == vfsops.FS_FAT {
+        magic = MSDOS_MAGIC
+        total = fat.space_total(state, m) / STATFS_BLOCK
+        free = fat.space_free(state, m) / STATFS_BLOCK
+    }
+    return reply(state, me, out, magic, total, free, fs.NAME_LEN - 1)
+}
