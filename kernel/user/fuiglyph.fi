@@ -56,6 +56,7 @@ import font.ttf
 import font.raster
 import font.metrics
 import fontchain
+import fontslot
 import fontpref
 import fonthint
 import fui.glyphcache
@@ -103,10 +104,7 @@ const FONT_MAX: u64 = 4194304
 static mut s_state: u64 = 0
 // One ttf.Font per slot; the struct lives in word arrays because a
 // `static` initialiser must be a literal (same pattern as fuib.fi).
-// 256 words = 2 KiB per font: fUi tempo r23 gave ttf.Font a 256-entry
-// Latin cmap cache (1 KiB); at 32 words the size check below refused the
-// struct and every program fell back to the kernel rasteriser silently.
-static mut s_fontm: [u64; 3072] = [0; 3072] // 12 slots x 256 words (6 roles + fontchain.MAX_FACES fallback faces)
+static mut s_fontm: [u64; 6144] = [0; 6144] // 12 slots x fontslot.FONT_WORDS (6 roles + fontchain.MAX_FACES fallback faces)
 static mut s_slot_ok: [u64; 12] = [0; 12]
 // role -> slot (a missing bold falls back to sans, and so on)
 static mut s_role: [u64; 6] = [0; 6]
@@ -132,7 +130,6 @@ static mut m_custom: [u8; 25] = "fuiglyph: custom font ok\0"
 static mut m_reject: [u8; 29] = "fuiglyph: custom font reject\0"
 static mut m_big: [u8; 45] = "fuiglyph: kernel fallback, font struct grew\0\0"
 
-const FONT_WORDS: u64 = 256
 const RASTER_WORDS: u64 = 64
 const NO_SLOT: u64 = 0xFFFFFFFFFFFFFFFF
 
@@ -144,7 +141,7 @@ static mut s_fb_tried: u64 = 0
 static mut s_n_fallback: u64 = 0
 
 fn font_at(slot: u64) -> *mut ttf.Font {
-    return (&s_fontm[(slot * FONT_WORDS) as usize]) as u64 as *mut ttf.Font
+    return (&s_fontm[(slot * fontslot.FONT_WORDS) as usize]) as u64 as *mut ttf.Font
 }
 
 fn ras() -> *mut raster.Raster {
@@ -251,7 +248,7 @@ fn ready() -> bool {
     let nf: u64 = (&mf[1]) as u64 - (&mf[0]) as u64
     var mr: [raster.Raster; 2] = [raster.raster_new(); 2]
     let nr: u64 = (&mr[1]) as u64 - (&mr[0]) as u64
-    if nf > FONT_WORDS * 8 || nr > RASTER_WORDS * 8 {
+    if nf > fontslot.FONT_WORDS * 8 || nr > RASTER_WORDS * 8 {
         // Say it: a silent fallback here once cost a whole test round.
         lineout.add_text((&m_big[0]) as u64)
         lineout.end_line()
@@ -312,7 +309,7 @@ fn fb_slot(role: u64, c: u64) -> u64 {
         return NO_SLOT
     }
     fb_load()
-    let g: u32 = fontchain.find(fb_base(), FONT_WORDS * 8, c as u32, 0 as u32)
+    let g: u32 = fontchain.find(fb_base(), fontslot.FONT_WORDS * 8, c as u32, 0 as u32)
     if g == 0 as u32 {
         return NO_SLOT
     }
@@ -321,7 +318,7 @@ fn fb_slot(role: u64, c: u64) -> u64 {
 
 fn fb_miss(cp: u32, upem: u32) -> u32 {
     fb_load()
-    return fontchain.find(fb_base(), FONT_WORDS * 8, cp, upem)
+    return fontchain.find(fb_base(), fontslot.FONT_WORDS * 8, cp, upem)
 }
 
 // Zero-width format characters: joiners and variation selectors draw nothing and take no room. (Without this the keycap/ZWJ
@@ -413,7 +410,7 @@ fn fb_kern(role: u64, px: u64, c1: u64, c2: u64) -> i64 {
     if a == NO_SLOT || a != fb_slot(role, c2) {
         return 0
     }
-    let k: i32 = fontchain.pair_kern(fb_base(), FONT_WORDS * 8, a - FB_FIRST, c1 as u32, c2 as u32)
+    let k: i32 = fontchain.pair_kern(fb_base(), fontslot.FONT_WORDS * 8, a - FB_FIRST, c1 as u32, c2 as u32)
     return f26(k as i64, scale16(font_at(a), px))
 }
 
@@ -538,7 +535,7 @@ fn install() -> bool {
 // a font: a `metrics.FontSet`, which painter_set_font takes as a pointer.
 // Built here from the slot's font, once per role; 0 = no fUi fonts (the
 // process keeps the kernel's glyphs and cannot paint fUi text).
-static mut s_fsm: [u64; 1560] = [0; 1560] // 6 sets x 260 words
+static mut s_fsm: [u64; 3072] = [0; 3072] // 6 sets x fontslot.FONT_WORDS
 static mut s_fs_done: [u64; 6] = [0; 6]
 
 fn fontset(role: u64) -> u64 {
@@ -556,11 +553,11 @@ fn fontset(role: u64) -> u64 {
     if slot == NO_SLOT {
         return 0
     }
-    let fs: *mut metrics.FontSet = (&s_fsm[(role * 260) as usize]) as u64 as *mut metrics.FontSet
+    let fs: *mut metrics.FontSet = (&s_fsm[(role * fontslot.FONT_WORDS) as usize]) as u64 as *mut metrics.FontSet
     if s_fs_done[role as usize] == 0 {
         var chk: [metrics.FontSet; 2] = [metrics.fontset_new(); 2]
         let nfs: u64 = (&chk[1]) as u64 - (&chk[0]) as u64
-        if nfs > 260 * 8 {
+        if nfs > fontslot.FONT_WORDS * 8 {
             return 0
         }
         (*fs).f = *font_at(slot)
@@ -568,7 +565,7 @@ fn fontset(role: u64) -> u64 {
         // G-009: the painter's own lookups reach the fallback faces too (not for the icon font: its private-use code points
         // belong to it alone)
         if role != ROLE_ICON {
-            ttf.font_set_faces(&(*fs).f, font_at(FB_FIRST), (FONT_WORDS * 8) as usize, fontchain.MAX_FACES as usize, fb_miss)
+            ttf.font_set_faces(&(*fs).f, font_at(FB_FIRST), (fontslot.FONT_WORDS * 8) as usize, fontchain.MAX_FACES as usize, fb_miss)
             fonthint.painter_attach(&(*fs).f)
         }
         s_fs_done[role as usize] = 1
