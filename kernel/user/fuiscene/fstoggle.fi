@@ -14,6 +14,7 @@ import fuiscene.fsbase
 import fuiscene.fscore
 import fuiscene.fsctl
 import fuiscene.fsdraw
+import fuiscene.page.pagesheet
 
 const LABEL_MAX: u64 = 96
 
@@ -28,6 +29,35 @@ const SWITCH_H: u64 = 20
 const KNOB_REST: u64 = 12
 
 const KNOB_HOT: u64 = 14
+
+// The switch of a glass page (form.fss) is larger; its measures are the mockup's.
+const GLASS_W: u64 = 46
+
+const GLASS_H: u64 = 25
+
+const GLASS_KNOB: u64 = 15
+
+const GLASS_KNOB_ON: u64 = 17
+
+const GLASS_TRACK: u32 = 0x1A000000 as u32
+
+const GLASS_RIM: u32 = 0x6B000000 as u32
+
+const RGB: u32 = 0x00FFFFFF as u32
+
+fn switch_w() -> u64 {
+    if pagesheet.on() {
+        return GLASS_W
+    }
+    return SWITCH_W
+}
+
+fn switch_h() -> u64 {
+    if pagesheet.on() {
+        return GLASS_H
+    }
+    return SWITCH_H
+}
 
 const LABEL_GAP: u64 = 12
 
@@ -141,8 +171,8 @@ fn draw_label(slot: u64, wrapped: bool, x: u64, y: u64, w: u64, h: u64, room: u6
 
 fn draw_switch(c: *mut render.Ctx, e: *mut widget.Widget, tx: u64, ty: u64, on: bool, disabled: bool) {
     let z: *mut painter.Painter = render.ctx_painter(c)
-    let tw: f64 = fscore.sp(SWITCH_W) as f64
-    let th: f64 = fscore.sp(SWITCH_H) as f64
+    let tw: f64 = fscore.sp(switch_w()) as f64
+    let th: f64 = fscore.sp(switch_h()) as f64
     let wx: u64 = e as u64
     let dur: i64 = uimotion.ms(uimotion.K_TOGGLE)
     // The focus ring reaches 3 pt (scaled) past the track.
@@ -164,8 +194,15 @@ fn draw_switch(c: *mut render.Ctx, e: *mut widget.Widget, tx: u64, ty: u64, on: 
     if widget.w_is_hover(e) && !disabled {
         kd = fscore.sp(KNOB_HOT) as f64
     }
+    if pagesheet.on() {
+        kd = fscore.sp(GLASS_KNOB) as f64 + (fscore.sp(GLASS_KNOB_ON) - fscore.sp(GLASS_KNOB)) as f64 * pos
+    }
     anim.chan_bounds_end(c)
-    if pos < 0.5 {
+    if pos < 0.5 && pagesheet.on() {
+        let ink: u32 = fscore.role_col(fsbase.R_TEXT) & RGB
+        painter.round_rect(z, tx as f64, ty as f64, tw, th, th / 2.0, ink | GLASS_TRACK)
+        painter.round_ring(z, tx as f64, ty as f64, tw, th, th / 2.0, 1.0, ink | GLASS_RIM)
+    } else if pos < 0.5 {
         painter.round_rect(z, tx as f64, ty as f64, tw, th, th / 2.0, fscore.role_col(fsbase.R_SURFACE))
         painter.round_ring(z, tx as f64, ty as f64, tw, th, th / 2.0, 1.0, fscore.role_col(fsbase.R_BORDER))
     } else {
@@ -191,20 +228,29 @@ fn draw_toggle(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     let disabled: bool = widget.w_is_disabled(e)
     let wrapped: bool = (ud & WRAP_FLAG) != 0
     let slot: u64 = ud % WRAP_FLAG
-    let sw: u64 = fscore.sp(SWITCH_W)
+    let sw: u64 = fscore.sp(switch_w())
     let room: u64 = fscore.sat_sub(w, sw + fscore.sp(LABEL_GAP) + fscore.sp(EDGE_PAD))
     var role: u64 = fsbase.R_TEXT
     if disabled {
         role = fsbase.R_MUTED
     }
-    draw_switch(c, e, x + fscore.sat_sub(w, sw + fscore.sp(EDGE_PAD)), y + fscore.sat_sub(h, fscore.sp(SWITCH_H)) / 2, on, disabled)
+    draw_switch(c, e, x + fscore.sat_sub(w, sw + fscore.sp(EDGE_PAD)), y + fscore.sat_sub(h, fscore.sp(switch_h())) / 2, on, disabled)
     draw_label(slot, wrapped, x + fscore.sp(EDGE_PAD), y, w, h, room, role)
 }
 
 fn logical_width(text: u64) -> f64 {
     let device: u64 = fscore.text_width(text, fscore.sp(13))
     let logical: u64 = device * 1000 / fscore.scale_milli()
-    return (logical + LABEL_GAP + SWITCH_W + 2 * EDGE_PAD + 2) as f64
+    return (logical + LABEL_GAP + switch_w() + 2 * EDGE_PAD + 2) as f64
+}
+
+// The switch without words, as wide as it is drawn: the row around it carries the title.
+fn switch_only(parent: usize, key: u64, on: bool) -> usize {
+    let i: usize = toggle(parent, (&empty_text[0 as usize]) as u64, key, on)
+    if i != fsbase.NONE {
+        scene.node_set_size(fscore.sc(), i, (switch_w() + EDGE_PAD) as f64, (switch_h() + 2 * EDGE_PAD) as f64)
+    }
+    return i
 }
 
 fn toggle(parent: usize, text: u64, key: u64, on: bool) -> usize {
@@ -224,7 +270,7 @@ fn toggle(parent: usize, text: u64, key: u64, on: bool) -> usize {
     var height: f64 = 28.0
     if fsbase.tg_room > 0 {
         width = 0.0
-        let room: u64 = fscore.sp(fsbase.tg_room) - fscore.sp(SWITCH_W) - fscore.sp(LABEL_GAP) - fscore.sp(EDGE_PAD)
+        let room: u64 = fscore.sp(fsbase.tg_room) - fscore.sp(switch_w()) - fscore.sp(LABEL_GAP) - fscore.sp(EDGE_PAD)
         let tw0: u64 = fscore.text_width(text, fscore.sp(13))
         if tw0 > room {
             var lines: u64 = (tw0 + room - 1) / room + 1

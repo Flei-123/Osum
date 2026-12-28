@@ -16,6 +16,8 @@
 //   sep                                           a separator line
 //   row [<gap>] ... endrow                        the items between them sit side by side in one row (gap 0..99)
 //   field <key> <type> [<label-key>] [<default>]  one control; <type>: bool choice text secret action status list slider table canvas
+//   sign <name>                                   the symbol that leads the row of the NEXT field (settings/setsign.fi)
+//   sub <key>                                     the note under the label of the NEXT field
 //   when <cond-key> | unless <cond-key>           the NEXT item line (a `row` hides its whole row) is shown only while the
 //                                                 condition the Settings app binds to <cond-key> holds (is false)
 //
@@ -48,7 +50,7 @@ export {
     app_count, app_at, app_find, app_first_page, app_page_count, page_app, page_find_in,
     page_count, page_id, page_title, page_icon, page_group, page_find, page_first, page_len,
     names_index, item_count, item_kind, item_type, item_col, item_key, item_label, item_def, item_num,
-    item_read, item_write, item_cond, item_neg, item_need, item_free,
+    item_read, item_write, item_cond, item_neg, item_need, item_free, item_sign, item_sub,
 }
 
 const ERR: u64 = 4294967295 // load(): the file was rejected
@@ -108,6 +110,10 @@ static mut it_cond: [u64; 340] = [0 as u64; 340] // `when`/`unless` key of the i
 static mut it_neg: [u64; 340] = [0 as u64; 340] // 1: `unless`
 static mut it_need: [u64; 340] = [0 as u64; 340] // `needs <cap>` of a field: hardware capability it requires (pool offset, 0 = none)
 static mut it_free: [u64; 340] = [0 as u64; 340] // 1: `free` -- the field deliberately needs no capability
+static mut it_sign: [u64; 340] = [0 as u64; 340] // `sign <name>` of a field: the symbol that leads its row (pool offset, 0 = none)
+static mut it_sub: [u64; 340] = [0 as u64; 340] // `sub <key>` of a field: the note under its label
+static mut pend_sign: u64 = 0
+static mut pend_sub: u64 = 0
 static mut pend_cond: u64 = 0
 static mut pend_neg: u64 = 0
 static mut pend_need: u64 = 0
@@ -158,6 +164,8 @@ static mut kw_when: [u8; 4] = "when"
 static mut kw_unless: [u8; 6] = "unless"
 static mut kw_needs: [u8; 5] = "needs"
 static mut kw_free: [u8; 4] = "free"
+static mut kw_sign: [u8; 4] = "sign"
+static mut kw_sub: [u8; 3] = "sub"
 static mut kw_one: [u8; 1] = "1"
 static mut kw_left: [u8; 4] = "left"
 static mut kw_right: [u8; 5] = "right"
@@ -193,6 +201,8 @@ fn reset() {
     last_field = 0
     pend_cond = 0
     pend_neg = 0
+    pend_sign = 0
+    pend_sub = 0
     pend_need = 0
     pend_free = 0
 }
@@ -352,7 +362,7 @@ fn add_item(kind: u64, ty: u64, key: u64, label: u64, def: u64, num: u64, line: 
     if n_items - base_items >= MAX_ITEMS || n_items >= CAT_ITEMS {
         return fail(E_FULL, line)
     }
-    if (pend_need != 0 || pend_free != 0) && kind != K_FIELD {
+    if (pend_need != 0 || pend_free != 0 || pend_sign != 0 || pend_sub != 0) && kind != K_FIELD {
         return fail(E_ITEM, line)
     }
     let i: usize = n_items as usize
@@ -369,6 +379,10 @@ fn add_item(kind: u64, ty: u64, key: u64, label: u64, def: u64, num: u64, line: 
     it_neg[i] = pend_neg
     it_need[i] = pend_need
     it_free[i] = pend_free
+    it_sign[i] = pend_sign
+    it_sub[i] = pend_sub
+    pend_sign = 0
+    pend_sub = 0
     pend_cond = 0
     pend_neg = 0
     pend_need = 0
@@ -432,6 +446,8 @@ fn do_field(nw: u64, line: u64) -> u64 {
         pend_cond = 0
         pend_need = 0
         pend_free = 0
+        pend_sign = 0
+        pend_sub = 0
         return 1
     }
     var label: u64 = 0
@@ -547,6 +563,25 @@ fn do_need(nw: u64, line: u64, free: bool) -> u64 {
         return fail(E_POOL, line)
     }
     pend_need = c
+    return 1
+}
+
+// `sign <name>` / `sub <key>`: the symbol and the note of the NEXT field.
+fn do_dress(nw: u64, line: u64, slot: *mut u64) -> u64 {
+    if n_pages == base_pages {
+        return fail(E_NO_PAGE, line)
+    }
+    if nw != 2 || *slot != 0 {
+        return fail(E_ITEM, line)
+    }
+    if !name_ok(1, 40) {
+        return fail(E_NAME, line)
+    }
+    let at: u64 = put_word(1)
+    if at == 0 {
+        return fail(E_POOL, line)
+    }
+    *slot = at
     return 1
 }
 
@@ -715,6 +750,12 @@ fn do_line0(nw: u64, line: u64) -> u64 {
     if word_eq(0, (&kw_free[0]) as u64, 4) {
         return do_need(nw, line, true)
     }
+    if word_eq(0, (&kw_sign[0]) as u64, 4) {
+        return do_dress(nw, line, (&pend_sign) as *mut u64)
+    }
+    if word_eq(0, (&kw_sub[0]) as u64, 3) {
+        return do_dress(nw, line, (&pend_sub) as *mut u64)
+    }
     if word_eq(0, (&kw_read[0]) as u64, 4) {
         return do_bind(nw, line, 0, was_field)
     }
@@ -731,11 +772,11 @@ fn is_item_word() -> bool {
 }
 
 fn is_attr_word() -> bool {
-    return word_eq(0, (&kw_when[0]) as u64, 4) || word_eq(0, (&kw_unless[0]) as u64, 6) || word_eq(0, (&kw_needs[0]) as u64, 5) || word_eq(0, (&kw_free[0]) as u64, 4)
+    return word_eq(0, (&kw_when[0]) as u64, 4) || word_eq(0, (&kw_unless[0]) as u64, 6) || word_eq(0, (&kw_needs[0]) as u64, 5) || word_eq(0, (&kw_free[0]) as u64, 4) || word_eq(0, (&kw_sign[0]) as u64, 4) || word_eq(0, (&kw_sub[0]) as u64, 3)
 }
 
 fn do_line(nw: u64, line: u64) -> u64 {
-    if (pend_cond != 0 || pend_need != 0 || pend_free != 0) && !is_item_word() && !is_attr_word() {
+    if (pend_cond != 0 || pend_need != 0 || pend_free != 0 || pend_sign != 0 || pend_sub != 0) && !is_item_word() && !is_attr_word() {
         return fail(E_ITEM, line)
     }
     return do_line0(nw, line)
@@ -760,6 +801,8 @@ fn add_man(buf: u64, len: u64) -> u64 {
     last_field = 0
     pend_cond = 0
     pend_neg = 0
+    pend_sign = 0
+    pend_sub = 0
     pend_need = 0
     pend_free = 0
     cur_buf = buf
@@ -805,7 +848,7 @@ fn add_man(buf: u64, len: u64) -> u64 {
     if err == 0 && st < 2 {
         fail(E_HEADER, line)
     }
-    if err == 0 && (pend_cond != 0 || pend_need != 0 || pend_free != 0) {
+    if err == 0 && (pend_cond != 0 || pend_need != 0 || pend_free != 0 || pend_sign != 0 || pend_sub != 0) {
         fail(E_ITEM, line)
     }
     if err != 0 {
@@ -1032,6 +1075,22 @@ fn item_need(i: u64) -> u64 {
         return 0
     }
     return pool_ptr(it_need[(i) as usize])
+}
+
+// Name of the symbol that leads the row of a field (0 = none).
+fn item_sign(i: u64) -> u64 {
+    if i >= n_items {
+        return 0
+    }
+    return pool_ptr(it_sign[(i) as usize])
+}
+
+// Message key of the note under the label of a field (0 = none).
+fn item_sub(i: u64) -> u64 {
+    if i >= n_items {
+        return 0
+    }
+    return pool_ptr(it_sub[(i) as usize])
 }
 
 // 1 when the field says `free` (needs no capability on purpose).

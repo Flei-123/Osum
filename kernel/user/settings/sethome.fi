@@ -1,18 +1,149 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The start page: this device with network and updates, how full the disk and the battery are, then the settings used most.
 profile app
 
-import setroute
+import devnameio
+import explorer.expdrive
+import explorer.expnumber
+import fui.ds_icons_names
+import fuiscene
+import fuiscene.page.pageel
+import dsword
+import msg
+import settings.setacctbuf
+import settings.setbase
+import settings.setminidesk
 import settings.setnavhit
+import settings.setnavpage
+import settings.setpersonal
+import settings.setpicture
+import settings.setrow
+import settings.setsyspkg
+import settings.setupdate
+import settings.setwifi
+import settings.page.setframe
+import setroute
+import shell.battery
+
 export { page }
 
-fn page(left: usize) {
-    var index: u64 = 0
-    var fi: u64 = 0
-    while fi < setroute.flat_count() {
-        if setnavhit.head_listed(fi) {
-            setnavhit.sub_row_add(left, setnavhit.head_landing(fi), index)
-            index = index + 1
-        }
-        fi = fi + 1
+const LINE_BYTES: u64 = 96
+const SIZE_BYTES: u64 = 24
+const FULL: u64 = 1000
+const PER_PERCENT: u64 = 10
+const NARROW: u64 = 700
+
+static mut k_used: [u8; 21] = "settings.home.common\0"
+static mut k_devices: [u8; 22] = "settings.home.devices\0"
+static mut k_storage: [u8; 22] = "settings.home.storage\0"
+static mut k_free: [u8; 19] = "settings.home.free\0"
+static mut k_battery: [u8; 22] = "settings.home.battery\0"
+static mut k_charging: [u8; 23] = "settings.home.charging\0"
+static mut k_mains: [u8; 20] = "settings.home.mains\0"
+static mut k_drain: [u8; 20] = "settings.home.drain\0"
+static mut k_online: [u8; 21] = "settings.home.online\0"
+static mut k_system: [u8; 21] = "settings.home.system\0"
+static mut p_root: [u8; 2] = "/\0"
+static mut line: [u8; 96] = [0 as u8; 96]
+
+fn text_of(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn put(at: u64, words: u64) -> u64 {
+    return setacctbuf.bx_put((&line[0 as usize]) as u64, at, LINE_BYTES, words)
+}
+
+fn fact(row: usize, pg: u64, title: u64, note: u64) {
+    let f: usize = pageel.button(row, "fact", setsyspkg.tab_key(pg))
+    let _g: usize = pageel.glyph(f, "sign", setnavhit.page_sign(pg))
+    let words: usize = pageel.box(f, "who")
+    let _t: usize = pageel.text(words, "strong", title)
+    let _n: usize = pageel.text(words, "note", note)
+}
+
+fn network_fact(row: usize) {
+    let name: u64 = setwifi.network_name()
+    if name == 0 {
+        fact(row, setbase.R_NET, setnavpage.page_name(setbase.R_NET), setroute.page_sub(setbase.R_NET))
+        return
     }
+    fact(row, setbase.R_NET, name, text_of((&k_online[0 as usize]) as u64))
+}
+
+fn update_fact(row: usize) {
+    var note: u64 = setroute.page_sub(setbase.R_UPDATE)
+    if setupdate.known() {
+        note = setupdate.status_title()
+    }
+    fact(row, setbase.R_UPDATE, setnavpage.page_name(setbase.R_UPDATE), note)
+}
+
+fn device(parent: usize) {
+    let row: usize = pageel.box(parent, "device")
+    let _p: usize = setminidesk.picture(row, "screen-shot", setpicture.current())
+    let words: usize = pageel.box(row, "words")
+    let _t: usize = pageel.text(words, "big", devnameio.read_name())
+    let _s: usize = pageel.text(words, "note", text_of((&k_system[0 as usize]) as u64))
+    if setframe.page_width() >= NARROW {
+        network_fact(row)
+        update_fact(row)
+    }
+}
+
+fn meter(row: usize, sign: i64, title: u64, share: u64, note: u64) {
+    let card: usize = pageel.box(row, "meter")
+    let _g: usize = pageel.glyph(pageel.box(card, "chip"), "sign", dsword.word(sign))
+    let words: usize = pageel.box(card, "words")
+    let _t: usize = pageel.text(words, "strong", title)
+    let _m: usize = pageel.meter(words, "level", share)
+    let _n: usize = pageel.text(words, "note", note)
+}
+
+// "457 GB free of 476 GB"; nothing for a file system that does not tell its size.
+fn storage_meter(row: usize) {
+    expdrive.measure((&p_root[0 as usize]) as u64)
+    let total: u64 = expdrive.total()
+    if total == 0 {
+        return
+    }
+    var room: [u8; 24] = [0 as u8; 24]
+    let size: u64 = (&room[0 as usize]) as u64
+    let _f: usize = expnumber.size(total - expdrive.used(), size, SIZE_BYTES as usize)
+    var at: u64 = put(0, size)
+    at = put(at, text_of((&k_free[0 as usize]) as u64))
+    let _a: usize = expnumber.size(total, size, SIZE_BYTES as usize)
+    at = put(at, size)
+    meter(row, ds_icons_names.HARD_DRIVE, text_of((&k_storage[0 as usize]) as u64), expdrive.used() * FULL / total, (&line[0 as usize]) as u64)
+}
+
+fn battery_meter(row: usize) {
+    let _p: u64 = battery.poll()
+    if !battery.present() {
+        return
+    }
+    var state: u64 = (&k_drain[0 as usize]) as u64
+    if battery.charging() {
+        state = (&k_charging[0 as usize]) as u64
+    } else if battery.on_mains() {
+        state = (&k_mains[0 as usize]) as u64
+    }
+    let at: u64 = setacctbuf.bx_num((&line[0 as usize]) as u64, 0, LINE_BYTES, battery.percent())
+    let _s: u64 = put(at, text_of(state))
+    meter(row, ds_icons_names.BATTERY_10, text_of((&k_battery[0 as usize]) as u64), battery.percent() * PER_PERCENT, (&line[0 as usize]) as u64)
+}
+
+fn page(parent: usize) {
+    device(parent)
+    let meters: usize = pageel.box(parent, "meters")
+    storage_meter(meters)
+    battery_meter(meters)
+    setrow.section(parent, text_of((&k_used[0 as usize]) as u64))
+    let _a: usize = setnavhit.page_row(parent, setbase.R_SCREEN)
+    let _b: usize = setnavhit.page_row(parent, setbase.R_TASKBAR)
+    let _c: usize = setnavhit.page_row(parent, setbase.R_SOUND)
+    setpersonal.glass_row(parent)
+    setrow.section(parent, text_of((&k_devices[0 as usize]) as u64))
+    let _d: usize = setnavhit.page_row(parent, setbase.R_BLUETOOTH)
+    let _e: usize = setnavhit.page_row(parent, setbase.R_MOUSE)
 }

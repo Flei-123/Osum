@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
-import fuiscene
-import dsword
 import fui.ds_icons_names
+import fuiscene.page.pageform
 import msg
 import ulib
 import settings.setacctbuf
@@ -13,7 +12,7 @@ import settings.setrow
 import settings.setids
 import settings.setupnotes
 
-export { ANS_OK, ANS_ASK, ANS_NOBUS, ANS_ERROR, page, set_system, set_apps, note_answer, note_done, note_clear, chan_items, chan_index, CHAN_STABLE, CHAN_TEST }
+export { known, status_title, ANS_OK, ANS_ASK, ANS_NOBUS, ANS_ERROR, page, set_system, set_apps, note_answer, note_done, note_clear, chan_items, chan_index, CHAN_STABLE, CHAN_TEST }
 
 const P_CURRENT: u64 = 0
 const P_AVAILABLE: u64 = 1
@@ -42,8 +41,6 @@ const CHAN_TEST: u64 = 1
 
 const FIELD_MAX: u64 = 24
 const LINE_MAX: u64 = 200
-const STATUS_ICON: u64 = 48
-const STATUS_BUTTON_W: u64 = 200
 
 static mut phase: u64 = 0
 static mut notice: u64 = 0
@@ -178,6 +175,8 @@ static mut m_n_failed: [u8; 23] = "settings.upd2.n.failed\0"
 
 static mut m_n_done: [u8; 21] = "settings.upd2.n.done\0"
 
+static mut heard: bool = false
+
 fn truthy(p: u64) -> bool {
     return ulib.streq(p, (&s_true[0 as usize]) as u64) || ulib.streq(p, (&s_yes[0 as usize]) as u64)
 }
@@ -195,6 +194,7 @@ fn phase_of(name: u64) -> u64 {
 
 // `busy` = ota is running a search or an install right now (not yet visible in sys.stand).
 fn set_system(ok: bool, phase_name: u64, here_build: u64, there_build: u64, commit_id: u64, busy: bool) {
+    heard = heard || ok
     if !ok {
         phase = P_OFFLINE
         return
@@ -220,6 +220,11 @@ fn set_apps(channel: u64, auto: u64, apps_auto: u64, available: bool, checked: u
     if ulib.streq(channel, (&s_test[0 as usize]) as u64) {
         chan_idx = CHAN_TEST
     }
+}
+
+// Whether the update service has answered since the program started.
+fn known() -> bool {
+    return heard
 }
 
 fn chan_index() -> u64 {
@@ -251,34 +256,6 @@ fn note_answer(kind: u64, raw: u64) {
     } else {
         notice = N_FAILED
     }
-}
-
-fn draw_ok(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.SUCCESS), x, y, w, h)
-}
-
-fn draw_update(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.UPDATE), x, y, w, h)
-}
-
-fn draw_warn(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.WARNING), x, y, w, h)
-}
-
-fn draw_apps(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.APPS), x, y, w, h)
-}
-
-fn draw_download(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.DOWN), x, y, w, h)
-}
-
-fn draw_channel(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.COLOR), x, y, w, h)
-}
-
-fn draw_back(x: u64, y: u64, w: u64, h: u64) {
-    setrow.paint_glyph(dsword.word(ds_icons_names.UNDO), x, y, w, h)
 }
 
 fn text_of(key: u64) -> u64 {
@@ -378,62 +355,66 @@ fn primary_key() -> u64 {
     return setids.K_SU_BCHK
 }
 
-fn status_card(parent: usize) {
-    var icon: fn(u64, u64, u64, u64) = draw_ok
+fn status_sign() -> i64 {
     if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING || phase == P_CHECKING || phase == P_TRIAL {
-        icon = draw_update
-    } else if phase == P_FAILED || phase == P_OFFLINE {
-        icon = draw_warn
+        return ds_icons_names.UPDATE
     }
-    let r: usize = setrow.row(parent, icon, status_title(), status_sub())
+    if phase == P_FAILED || phase == P_OFFLINE {
+        return ds_icons_names.WARNING
+    }
+    return ds_icons_names.SUCCESS
+}
+
+fn status_row(parent: usize) {
+    let r: usize = setrow.row(parent, status_sign(), status_title(), status_sub())
     let label: u64 = primary_label()
     if label != 0 {
-        let b: usize = fuiscene.button_main(r, label, primary_key())
-        fuiscene.button_size(b, label, STATUS_BUTTON_W, 32)
+        let _b: usize = pageform.push(r, label, primary_key(), true)
     }
 }
 
-fn notice_card(parent: usize) {
+fn notice_rows(parent: usize) {
     if notice == N_DONE {
-        setrow.note_card(parent, text_of((&m_n_done[0 as usize]) as u64), 0, 0, false)
+        setrow.note_row(parent, text_of((&m_n_done[0 as usize]) as u64))
     } else if notice == N_ASK {
         // The trusted system dialog is the only place that can say yes; no button of ours repeats it.
-        setrow.note_card(parent, text_of((&m_n_ask[0 as usize]) as u64), 0, 0, false)
+        setrow.note_row(parent, text_of((&m_n_ask[0 as usize]) as u64))
     } else if notice == N_TRIAL {
-        setrow.note_card(parent, text_of((&m_n_trial[0 as usize]) as u64), text_of((&m_b_restartnow[0 as usize]) as u64), setids.K_SU_BREST, true)
+        setrow.note_row(parent, text_of((&m_n_trial[0 as usize]) as u64))
+        setrow.action(parent, text_of((&m_b_restartnow[0 as usize]) as u64), setids.K_SU_BREST, true)
     } else if notice == N_FAILED {
-        setrow.note_card(parent, text_of((&m_n_failed[0 as usize]) as u64), 0, 0, true)
+        setrow.note_row(parent, text_of((&m_n_failed[0 as usize]) as u64))
     }
 }
 
-fn notes_card(parent: usize) {
+fn notes_rows(parent: usize) {
     if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING {
-        setupnotes.card(parent)
+        setupnotes.rows(parent)
     }
 }
 
 fn apps_row(parent: usize) {
+    var label: u64 = text_of((&m_b_apps_search[0 as usize]) as u64)
+    var key: u64 = setids.K_UP_BCHK
     if apps_available {
-        setrow.button_row(parent, draw_apps, text_of((&m_r_apps_t[0 as usize]) as u64), (&setbase.l_upphase[0 as usize]) as u64,
-            text_of((&m_b_apps_install[0 as usize]) as u64), setids.K_UP_BINST)
-    } else {
-        setrow.button_row(parent, draw_apps, text_of((&m_r_apps_t[0 as usize]) as u64), (&setbase.l_upphase[0 as usize]) as u64,
-            text_of((&m_b_apps_search[0 as usize]) as u64), setids.K_UP_BCHK)
+        label = text_of((&m_b_apps_install[0 as usize]) as u64)
+        key = setids.K_UP_BINST
     }
+    setrow.button_row(parent, ds_icons_names.APPS, text_of((&m_r_apps_t[0 as usize]) as u64), (&setbase.l_upphase[0 as usize]) as u64, label, key)
 }
 
 fn page(left: usize) {
-    status_card(left)
-    notice_card(left)
-    notes_card(left)
+    status_row(left)
+    notice_rows(left)
+    notes_rows(left)
     setrow.section(left, text_of((&m_sec_more[0 as usize]) as u64))
-    setrow.toggle_row(left, draw_download, text_of((&m_r_auto_t[0 as usize]) as u64), text_of((&m_r_auto_s[0 as usize]) as u64), setids.K_UP_BAUTO, auto_on)
-    setrow.toggle_row(left, draw_apps, text_of((&m_r_appauto_t[0 as usize]) as u64), text_of((&m_r_appauto_s[0 as usize]) as u64), setids.K_UP_BAPPAUTO, apps_auto_on)
+    setrow.toggle_row(left, ds_icons_names.DOWN, text_of((&m_r_auto_t[0 as usize]) as u64), text_of((&m_r_auto_s[0 as usize]) as u64), setids.K_UP_BAUTO, auto_on)
+    setrow.toggle_row(left, ds_icons_names.APPS, text_of((&m_r_appauto_t[0 as usize]) as u64), text_of((&m_r_appauto_s[0 as usize]) as u64), setids.K_UP_BAPPAUTO, apps_auto_on)
     setbase.kval[(setids.K_UP_CHAN) as usize] = chan_idx
-    setrow.choice_row(left, draw_channel, text_of((&m_r_chan_t[0 as usize]) as u64), text_of((&m_r_chan_s[0 as usize]) as u64),
+    setrow.choice_row(left, ds_icons_names.COLOR, text_of((&m_r_chan_t[0 as usize]) as u64), text_of((&m_r_chan_s[0 as usize]) as u64),
         setacctent.chtext(setids.K_UP_CHAN, chan_items()), setids.K_UP_CHAN)
     setrow.section(left, text_of((&m_sec_adv[0 as usize]) as u64))
     apps_row(left)
-    setrow.button_row(left, draw_back, text_of((&m_r_rb_t[0 as usize]) as u64), text_of((&m_r_rb_s[0 as usize]) as u64),
+    setrow.button_row(left, ds_icons_names.UNDO, text_of((&m_r_rb_t[0 as usize]) as u64), text_of((&m_r_rb_s[0 as usize]) as u64),
         text_of((&m_b_rb[0 as usize]) as u64), setids.K_UP_BRB)
 }

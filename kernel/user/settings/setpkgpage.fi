@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The page an app brings along (/apps/<app>.prog/SETTINGS), built from the same rows as the pages of the system.
+profile app
+
+import libc.regio
+import settings.setacctbuf
+import settings.setbase
+import settings.setids
+import settings.setmanrow
+import settings.setrow
+import settingsman.manifest
+
+export { page }
+
+const ITEMS_MAX: u64 = 80
+const TEXT_BYTES: u64 = 64
+const LINE_BYTES: u64 = 100
+
+static mut line_buf: [u8; 8000] = [0 as u8; 8000]
+static mut s_colon: [u8; 3] = ": \0"
+
+// "Label: value"; the buffer stays, the label on the screen reads from it.
+fn status_line(i: u64, slot: u64, value: u64) -> u64 {
+    let at: u64 = ((&line_buf[0 as usize]) as u64) + slot * LINE_BYTES
+    var n: u64 = 0
+    regio.write8_at(at, 0, 0)
+    if manifest.item_label(i) != 0 {
+        n = setacctbuf.bx_put(at, 0, LINE_BYTES, setmanrow.words_of(manifest.item_label(i)))
+    }
+    if regio.read8_at(value, 0) != 0 {
+        if n != 0 {
+            n = setacctbuf.bx_put(at, n, LINE_BYTES, (&s_colon[0 as usize]) as u64)
+        }
+        n = setacctbuf.bx_put(at, n, LINE_BYTES, value)
+    }
+    return at
+}
+
+fn field(parent: usize, i: u64, slot: u64) {
+    var text: u64 = ((&setbase.pkg_txt[0 as usize]) as u64) + slot * TEXT_BYTES
+    if manifest.item_type(i) == manifest.T_STATUS {
+        text = status_line(i, slot, text)
+    }
+    var f: setmanrow.Field = setmanrow.Field {
+        item: i, key: setids.K_PKGF0 + i, text: text, on: setbase.pkg_val[(slot) as usize] != 0, main: false, cap: 0,
+    }
+    let _b: bool = setmanrow.build(parent, &f)
+}
+
+fn page(parent: usize, n: u64) {
+    if n >= setbase.pkg_n {
+        return
+    }
+    let pg: u64 = setbase.pkg_pg[(n) as usize]
+    let first: u64 = manifest.page_first(pg)
+    let len: u64 = manifest.page_len(pg)
+    var slot: u64 = 0
+    while slot < len && slot < ITEMS_MAX {
+        let i: u64 = first + slot
+        let kind: u64 = manifest.item_kind(i)
+        if kind == manifest.K_LABEL {
+            setmanrow.label(parent, i)
+        } else if kind == manifest.K_NOTE {
+            setmanrow.note(parent, i)
+        } else if kind == manifest.K_FIELD {
+            field(parent, i, slot)
+        }
+        slot = slot + 1
+    }
+    setrow.status_row(parent, (&setbase.pkg_stat[0 as usize]) as u64, 2)
+}

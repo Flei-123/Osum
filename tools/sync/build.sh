@@ -50,7 +50,8 @@ for p in $PROGS; do
     [ -f "$OUT/$p.fail" ] || continue
     if [ "$(cat "$OUT/$p.fail")" = compile ]; then
         echo "ERROR: firnc$STUFE does not compile $p.fi"
-        sed 's/^/    /' "$OUT/$p.err" | head -12
+        # errors only: a module with many warnings would hide them
+        { grep -A5 'error\[' "$OUT/$p.err" || cat "$OUT/$p.err"; } | sed 's/^/    /' | head -${BUILD_ERR_LINES:-12}
     else
         echo "ERROR: ld fails on $p"
         sed 's/^/    /' "$OUT/$p.lderr" | head -8

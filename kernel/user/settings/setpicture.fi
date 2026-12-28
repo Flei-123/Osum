@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The pictures of the Personalisation page: the background in use and the backgrounds the system brings along, scaled down
+// once and kept. Loading one can take a few hundred milliseconds (a 4K photo), so `tick` loads one at a time after the page
+// already stands.
+profile app
+
+import actcli
+import fuiscene.page.pageel
+import libc.io
+import libc.regio
+import libc.memcopy
+import settings.setbus
+import settings.setcore
+import std.rt
+import uikit.wpimage
+import ulib
+
+export { COUNT, NONE, present, path, name_key, card, current, chosen, install, forget, tick }
+
+const COUNT: u64 = 6
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const CARD_W: u64 = 320
+const CARD_H: u64 = 200
+const BIG_W: u64 = 960
+const BIG_H: u64 = 540
+const PIXEL_BYTES: u64 = 4
+const OPAQUE: u64 = 0xFF000000
+const HEAD_BYTES: u64 = 512
+const NAME_STRIDE: u64 = 28
+const KEY_STRIDE: u64 = 24
+
+static mut paths: [u8; 168] = "/etc/wallpapers/lake.jpg\0\0\0\0/etc/wallpapers/aurora.wall\0/etc/wallpapers/dunes.wall\0\0/etc/wallpapers/nebula.wall\0/etc/wallpapers/ridges.wall\0/etc/wallpapers/sea.jpg\0\0\0\0\0"
+static mut keys: [u8; 144] = "settings.theme.lake\0\0\0\0\0settings.theme.aurora\0\0\0settings.theme.dunes\0\0\0\0settings.theme.nebula\0\0\0settings.theme.ridges\0\0\0settings.theme.sea\0\0\0\0\0\0"
+static mut p_active: [u8; 15] = "/etc/wallpaper\0"
+static mut k_image: [u8; 16] = "wallpaper.image\0"
+
+static mut cards: [pageel.Picture; 6] = [pageel.Picture { pixels: 0, w: 0, h: 0 }; 6]
+static mut big: pageel.Picture = pageel.Picture { pixels: 0, w: 0, h: 0 }
+static mut tried: [bool; 7] = [false; 7]
+static mut head_a: [u8; 512] = [0 as u8; 512]
+static mut head_b: [u8; 512] = [0 as u8; 512]
+static mut picked: u64 = 0xFFFFFFFFFFFFFFFF
+static mut compared: bool = false
+
+fn path(i: u64) -> u64 {
+    return ((&paths[0 as usize]) as u64) + i * NAME_STRIDE
+}
+
+fn name_key(i: u64) -> u64 {
+    return ((&keys[0 as usize]) as u64) + i * KEY_STRIDE
+}
+
+fn file_there(p: u64) -> bool {
+    let n: u64 = io.size_of(p)
+    return !ulib.bad(n) && n != 0
+}
+
+fn present(i: u64) -> bool {
+    return file_there(path(i))
+}
+
+// 0 while the picture is not loaded yet.
+fn card(i: u64) -> *mut pageel.Picture {
+    return &cards[i as usize]
+}
+
+fn current() -> *mut pageel.Picture {
+    return &big
+}
+
+// Same length and same first block: enough to tell the pictures of the system apart.
+fn same_file(a: u64, b: u64) -> bool {
+    let size: u64 = io.size_of(a)
+    if ulib.bad(size) || size == 0 || size != io.size_of(b) {
+        return false
+    }
+    let pa: u64 = (&head_a[0 as usize]) as u64
+    let pb: u64 = (&head_b[0 as usize]) as u64
+    let n: u64 = setcore.file_read(a, pa, HEAD_BYTES)
+    if n == 0 || setcore.file_read(b, pb, HEAD_BYTES) != n {
+        return false
+    }
+    var i: u64 = 0
+    while i < n && regio.read8_at(pa, i) == regio.read8_at(pb, i) {
+        i = i + 1
+    }
+    return i == n
+}
+
+// Which of the pictures is the background, NONE for one of the person's own.
+fn chosen() -> u64 {
+    if !compared {
+        compared = true
+        picked = NONE
+        var i: u64 = 0
+        while i < COUNT && picked == NONE {
+            if same_file(path(i), (&p_active[0 as usize]) as u64) {
+                picked = i
+            }
+            i = i + 1
+        }
+    }
+    return picked
+}
+
+fn keep(into: *mut pageel.Picture) {
+    let count: u64 = wpimage.width() * wpimage.height()
+    let copy: u64 = rt.heap_alloc((count * PIXEL_BYTES) as usize) as u64
+    if copy == 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < count {
+        regio.write32_at(copy, i * PIXEL_BYTES, regio.read32_at(wpimage.pixels(), i * PIXEL_BYTES) | OPAQUE)
+        i = i + 1
+    }
+    if (*into).pixels != 0 {
+        rt.heap_free((*into).pixels, (((*into).w * (*into).h) as u64 * PIXEL_BYTES) as usize)
+    }
+    (*into).pixels = copy
+    (*into).w = wpimage.width()
+    (*into).h = wpimage.height()
+}
+
+// The background changed: look again which picture it is and load the large one anew.
+fn forget() {
+    compared = false
+    tried[COUNT as usize] = false
+}
+
+// Loads the next missing picture, the one in use first. True = the page has something new to show.
+fn tick() -> bool {
+    if !tried[COUNT as usize] {
+        tried[COUNT as usize] = true
+        if wpimage.load((&p_active[0 as usize]) as u64, BIG_W, BIG_H) {
+            keep(&big)
+        }
+        return true
+    }
+    var i: u64 = 0
+    while i < COUNT {
+        if !tried[i as usize] {
+            tried[i as usize] = true
+            if wpimage.load(path(i), CARD_W, CARD_H) {
+                keep(&cards[i as usize])
+            }
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// /etc/wallpaper is root's: settingsd installs the picture. Without a broker only root can copy it.
+fn install(source: u64) -> bool {
+    let rc: u64 = setbus.bus_set((&k_image[0 as usize]) as u64, source)
+    var ok: bool = rc == actcli.R_OK
+    if rc == actcli.R_NOBUS {
+        ok = setcore.file_copy(source, (&p_active[0 as usize]) as u64) > 0
+    }
+    if ok {
+        forget()
+    }
+    return ok
+}

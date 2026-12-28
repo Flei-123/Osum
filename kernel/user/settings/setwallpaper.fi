@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
+import fui.ds_icons_names
 import fuiscene
+import libc.regio
+import ulib
 import settings.setrow
-import settings.settok
 import msg
 import wpe.wpeconf
 import settings.setbase
-import settings.setcapmap
-import settings.setcaps
 import settings.setcore
 import settings.setacctent
 import settings.setids
 
-export { load, page, rects, owns, click, is_image }
+export { load, page, rects, owns, click, use_picture }
 
 static mut m_note: [u8; 18] = "settings.wpe.note\0"
 static mut m_type: [u8; 18] = "settings.wpe.type\0"
@@ -57,6 +57,7 @@ const CONF_BYTES: u64 = 640
 const PATH_BYTES: u64 = 96
 const TYPE_COUNT: u64 = 4
 const NAME_STRIDE: u64 = 20
+const WORD_STRIDE: u64 = 40
 const SPEED_LO: u64 = 10
 const SPEED_HI: u64 = 400
 const FPS_LO: u64 = 4
@@ -64,6 +65,7 @@ const FPS_HI: u64 = 60
 const INTERVAL_LO: u64 = 5
 const INTERVAL_HI: u64 = 600
 
+static mut name_buf: [u8; 160] = [0 as u8; 160]
 static mut conf_path: [u8; 14] = "/etc/wpe.conf\0"
 static mut conf_buf: [u8; 640] = [0 as u8; 640]
 static mut folder_buf: [u8; 96] = [0 as u8; 96]
@@ -168,69 +170,68 @@ fn persist() -> bool {
     return ok
 }
 
-fn choice_row(parent: usize, first_key: u64, first_msg: u64, count: u64, selected: u64) {
-    let row: usize = fuiscene.row(parent)
-    fuiscene.set_gap(row, settok.base_space(settok.SP_S))
+// The names stand in the catalogue one after the other; the segment wants the texts at a fixed distance.
+fn names_of(first_msg: u64) -> u64 {
+    let base: u64 = (&name_buf[0 as usize]) as u64
     var i: u64 = 0
-    while i < count {
-        let text: u64 = msg.get(first_msg + i * NAME_STRIDE)
-        var btn: usize = 0
-        if i == selected {
-            btn = fuiscene.button_main(row, text, first_key + i)
-        } else {
-            btn = fuiscene.button(row, text, first_key + i)
-        }
-        fuiscene.set_grow(btn, 1)
+    while i < TYPE_COUNT {
+        let n: u64 = ulib.strncpy(base + i * WORD_STRIDE, msg.get(first_msg + i * NAME_STRIDE), WORD_STRIDE - 1)
+        regio.write8_at(base + i * WORD_STRIDE, n, 0)
         i = i + 1
     }
+    return base
 }
 
-fn slider_row(parent: usize, label: u64, key: u64, lo: u64, hi: u64, value: u64) {
-    setrow.slider_in(parent, msg.get(label), key, lo, hi, value, false)
+fn slider_row(parent: usize, sign: i64, label: u64, key: u64, lo: u64, hi: u64, value: u64) {
+    setrow.slider_row(parent, sign, msg.get(label), 0, key, lo, hi, value, false)
 }
 
-fn path_row(parent: usize, label: u64) {
-    let _l: usize = fuiscene.label(parent, msg.get(label))
-    let n_path: usize = fuiscene.entry(parent, setids.K_WP_PATH, 0, (&setbase.e_wall[0 as usize]) as u64)
-    fuiscene.set_size(n_path, 0, settok.CONTROL_H)
-    let _a: usize = fuiscene.button(parent, msg.get((&m_apply[0 as usize]) as u64), setids.K_WP_APPLY)
+fn path_rows(parent: usize, label: u64) {
+    let _r: usize = setrow.entry_row(parent, ds_icons_names.FOLDER, msg.get(label), 0, setids.K_WP_PATH, (&setbase.e_wall[0 as usize]) as u64, false)
+    setrow.action(parent, msg.get((&m_apply[0 as usize]) as u64), setids.K_WP_APPLY, true)
 }
 
-// "Pause on battery" means nothing on a desktop PC: greyed with the reason.
-fn battery_row(card: usize) {
-    let _bat: usize = fuiscene.toggle(card, msg.get((&m_battery[0 as usize]) as u64), setids.K_WP_BAT, st_battery)
-    let _op: bool = setcaps.gate_field(card, setids.K_WP_BAT, setcapmap.need_of(setids.K_WP_BAT))
+fn battery_row(parent: usize) {
+    setrow.toggle_row(parent, ds_icons_names.BATTERY_SAVER, msg.get((&m_battery[0 as usize]) as u64), 0, setids.K_WP_BAT, st_battery)
 }
 
-fn page(left: usize, right: usize) {
+fn scene_rows(parent: usize) {
+    setrow.segment_row(parent, ds_icons_names.SPARKLE, msg.get((&m_scene[0 as usize]) as u64), 0, setids.K_WP_S0,
+        names_of((&scene_names[0 as usize]) as u64), WORD_STRIDE, TYPE_COUNT, st_scene)
+    slider_row(parent, ds_icons_names.SPARKLE, (&m_speed[0 as usize]) as u64, setids.K_WP_SPEED, SPEED_LO, SPEED_HI, st_speed)
+    slider_row(parent, ds_icons_names.DISPLAY, (&m_fps[0 as usize]) as u64, setids.K_WP_FPS, FPS_LO, FPS_HI, st_fps)
+    battery_row(parent)
+}
+
+fn page(left: usize) {
     setbase.rep_due = 1
-    let kind_c: usize = settok.card(left)
-    let _note: usize = fuiscene.label_wrap(kind_c, msg.get((&m_note[0 as usize]) as u64), 3)
-    let _head: usize = fuiscene.label_heading(kind_c, msg.get((&m_type[0 as usize]) as u64))
-    choice_row(kind_c, setids.K_WP_T0, (&type_names[0 as usize]) as u64, TYPE_COUNT, st_kind)
+    setrow.segment_row(left, ds_icons_names.IMAGE, msg.get((&m_type[0 as usize]) as u64), 0, setids.K_WP_T0,
+        names_of((&type_names[0 as usize]) as u64), WORD_STRIDE, TYPE_COUNT, st_kind)
+    setrow.note_row(left, msg.get((&m_note[0 as usize]) as u64))
+    if st_kind == wpeconf.KIND_IMAGE {
+        let _r: usize = setrow.entry_row(left, ds_icons_names.IMAGE, msg.get((&m_file[0 as usize]) as u64), 0, setids.K_EB, (&setbase.e_image[0 as usize]) as u64, false)
+    }
     if st_kind == wpeconf.KIND_ANIM {
-        let anim_c: usize = settok.card(left)
-        let _sh: usize = fuiscene.label_heading(anim_c, msg.get((&m_scene[0 as usize]) as u64))
-        choice_row(anim_c, setids.K_WP_S0, (&scene_names[0 as usize]) as u64, TYPE_COUNT, st_scene)
-        slider_row(anim_c, (&m_speed[0 as usize]) as u64, setids.K_WP_SPEED, SPEED_LO, SPEED_HI, st_speed)
-        slider_row(anim_c, (&m_fps[0 as usize]) as u64, setids.K_WP_FPS, FPS_LO, FPS_HI, st_fps)
-        battery_row(anim_c)
+        scene_rows(left)
     }
     if st_kind == wpeconf.KIND_SLIDES {
-        let sl_c: usize = settok.card(left)
-        slider_row(sl_c, (&m_interval[0 as usize]) as u64, setids.K_WP_INT, INTERVAL_LO, INTERVAL_HI, st_interval)
-        path_row(sl_c, (&m_folder[0 as usize]) as u64)
+        slider_row(left, ds_icons_names.CLOCK, (&m_interval[0 as usize]) as u64, setids.K_WP_INT, INTERVAL_LO, INTERVAL_HI, st_interval)
+        path_rows(left, (&m_folder[0 as usize]) as u64)
     }
     if st_kind == wpeconf.KIND_VIDEO {
-        let vid_c: usize = settok.card(left)
-        slider_row(vid_c, (&m_fps[0 as usize]) as u64, setids.K_WP_FPS, FPS_LO, FPS_HI, st_fps)
-        battery_row(vid_c)
-        path_row(vid_c, (&m_file[0 as usize]) as u64)
+        slider_row(left, ds_icons_names.DISPLAY, (&m_fps[0 as usize]) as u64, setids.K_WP_FPS, FPS_LO, FPS_HI, st_fps)
+        battery_row(left)
+        path_rows(left, (&m_file[0 as usize]) as u64)
     }
 }
 
-fn is_image() -> bool {
-    return st_kind == wpeconf.KIND_IMAGE
+// A picture was installed as background: an animation or a slideshow would cover it.
+fn use_picture() {
+    load()
+    if st_kind != wpeconf.KIND_IMAGE {
+        st_kind = wpeconf.KIND_IMAGE
+        let _s: bool = persist()
+    }
 }
 
 fn rects() {

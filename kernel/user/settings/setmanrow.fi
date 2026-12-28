@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One item of a settings manifest as a row of the page (setrow). The built-in pages and the pages of packages share it;
+// they differ only in where a field keeps its value (`Field`).
+profile app
+
+import msg
+import settings.setcaps
+import settings.setrow
+import settings.setsign
+import settingsman.manifest
+
+export { Field, words_of, label, note, build }
+
+const STATUS_LINES: u64 = 2
+const DIGIT: u64 = 48
+
+struct Field {
+    item: u64,     // index in the catalogue
+    key: u64,      // node key of the control
+    text: u64,     // value (status, text), entries (choice) or cells (list, table) as C string
+    on: bool,
+    main: bool,    // the button that finishes the page
+    cap: u64,      // what the field needs (hwcaps.CAP_*), 0 for nothing
+}
+
+fn words_of(key: u64) -> u64 {
+    if key == 0 {
+        return 0
+    }
+    return msg.get(key)
+}
+
+// A label of the manifest heads the rows after it.
+fn label(parent: usize, i: u64) {
+    setrow.section(parent, msg.get(manifest.item_label(i)))
+}
+
+fn note(parent: usize, i: u64) {
+    setrow.note_row(parent, msg.get(manifest.item_label(i)))
+}
+
+// Everything but lists, tables, sliders and canvases, which need more than a value.
+fn build(parent: usize, f: *mut Field) -> bool {
+    let i: u64 = (*f).item
+    let ty: u64 = manifest.item_type(i)
+    let title: u64 = words_of(manifest.item_label(i))
+    let sub: u64 = setcaps.sub_for((*f).cap, words_of(manifest.item_sub(i)))
+    let sign: i64 = setsign.of(manifest.item_sign(i))
+    if ty == manifest.T_ACTION {
+        if manifest.item_sub(i) != 0 {
+            setrow.button_row(parent, sign, words_of(manifest.item_sub(i)), setcaps.sub_for((*f).cap, 0), title, (*f).key)
+        } else {
+            setrow.reason_row(parent, (*f).cap)
+            setrow.action(parent, title, (*f).key, (*f).main)
+        }
+    } else if ty == manifest.T_STATUS {
+        setrow.status_row(parent, (*f).text, lines_of(manifest.item_def(i)))
+    } else if ty == manifest.T_CHOICE {
+        setrow.choice_row(parent, sign, title, sub, (*f).text, (*f).key)
+    } else if ty == manifest.T_BOOL {
+        setrow.toggle_row(parent, sign, title, sub, (*f).key, (*f).on)
+    } else if ty == manifest.T_TEXT || ty == manifest.T_SECRET {
+        let _r: usize = setrow.entry_row(parent, sign, title, sub, (*f).key, (*f).text, ty == manifest.T_SECRET)
+    } else {
+        return false
+    }
+    return true
+}
+
+// The default of a status field is the number of lines it may take.
+fn lines_of(def: u64) -> u64 {
+    if def == 0 {
+        return STATUS_LINES
+    }
+    return __mmio_read8(def as *mut u8) as u64 - DIGIT
+}

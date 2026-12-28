@@ -30,7 +30,6 @@ import taskbar.tbmaxkey
 import settings.setbase
 import settings.setcaps
 import settings.setcapnetui
-import settings.setcolumn
 import settings.setcore
 import settings.setdisplay
 import settings.setdevice
@@ -39,6 +38,12 @@ import settings.page.setframe
 import fuiscene.page.pageel
 import settings.setbus
 import settings.setmouse
+import settings.setpersonal
+import settings.setpkgpage
+import settings.settbpage
+import settings.setinfo
+import settings.setupdate
+import settings.setrow
 import settings.setnavhit
 import settings.setnavpage
 import settings.setpower
@@ -349,11 +354,6 @@ static mut ts_f: [u8; 8] = " wrote=\0"
 static mut ts_g: [u8; 8] = " align=\0"
 static mut ts_h: [u8; 12] = " maximized=\0"
 
-// The switch "autohide" wins over what happens under a maximised window, so that choice is greyed then.
-fn tb_gate_max() {
-    fuiscene.set_enabled(fuiscene.node_of_key(setids.K_CMAX), setbase.tb_autohide == 0)
-}
-
 fn tb_say() {
     setcore.say((&ts_a[0 as usize]) as u64)
     setcore.say(hostwin.edge_name(setbase.tb_edge))
@@ -404,7 +404,6 @@ fn tb_apply_live() {
     tb_set_size((&setbase.e_tbs[0 as usize]) as u64)
     let _tw: bool = tb_write()
     tb_say()
-    tb_gate_max()
     setbus.report_state()
 }
 
@@ -568,26 +567,6 @@ static mut k_settings_nohit2: [u8; 16] = "settings.nohit2\0"
 
 static mut k_nav_empty: [u8; 17] = "nav.search.empty\0"
 
-fn hdr_note() -> u64 {
-    if setbase.active_tab == setbase.R_HOME {
-        return msg.get((&k_home_note[0 as usize]) as u64)
-    }
-    return setsyscat.cat_name(setsyscat.cat_of(setbase.active_tab))
-}
-
-static mut k_home_note: [u8; 19] = "settings.home.note\0"
-
-// Page title on the bare page surface (no plate, no accent stripe): title first, muted category line below.
-fn hdr_cb(x: u64, y: u64, w: u64, h: u64) {
-    let rm: u64 = setdevice.room_of(w, fuiscene.sp(40))
-    if setbase.nav_n == 0 {
-        fuiscene.text_role(x, y + h / 2 + fuiscene.sp(7), rm, msg.get((&k_settings_nohit[0 as usize]) as u64), settok.text_size(settok.T_SUBTITLE), true, fuiscene.R_TEXT)
-        return
-    }
-    fuiscene.text_role(x, y + fuiscene.sp(20), rm, setnavpage.page_name(setbase.active_tab), settok.text_size(settok.T_SUBTITLE), true, fuiscene.R_TEXT)
-    fuiscene.text_role(x, y + fuiscene.sp(38), rm, hdr_note(), settok.text_size(settok.T_CAPTION), false, fuiscene.R_MUTED)
-}
-
 fn goto_page(idx: u64) {
     if setnavpage.nav_mode() {
         setbase.nav_detail = true
@@ -598,14 +577,165 @@ fn goto_page(idx: u64) {
 }
 
 
-// One page column: a card for pages that pour controls into it, a plain stack for pages that build their own cards.
-fn page_container(body: usize) -> usize {
-    if setcolumn.owns_cards(setbase.active_tab) {
-        return setcolumn.page_column(body)
+// The packages of apps that have pages of their own but no place in the route table, by category.
+fn side_packages(lst: usize) {
+    var c: u64 = 0
+    while c < setbase.NCAT + 1 {
+        var headed: bool = false
+        var p: u64 = 0
+        while p < setdevice.pages_all() {
+            if setsyscat.cat_of(p) == c && setbase.nav_vis[(p) as usize] != 0 && setnavpage.listed_flat(p) {
+                if !headed && !text.equal(setsyscat.cat_name(c), setnavpage.page_name(p)) {
+                    let _h: usize = pageel.text(lst, "group", setsyscat.cat_name(c))
+                }
+                headed = true
+                setnavhit.side_item(lst, setsyspkg.tab_key(p), setnavpage.page_name(p), setroute.page_icon(p), p == setbase.active_tab)
+            }
+            p = p + 1
+        }
+        c = c + 1
     }
-    let c: usize = fuiscene.card(body)
-    settok.style_card(c)
-    return c
+}
+
+fn side(shell: usize) {
+    let col: usize = fuiscene.column(shell)
+    fuiscene.set_size(col, setnavpage.side_w(), 0)
+    pageel.add_class(col, "nav")
+    setframe.account(col)
+    setframe.search(col)
+    var lst: usize = fuiscene.pane_open(col, 1)
+    if lst == fuiscene.NONE {
+        lst = col
+    }
+    fuiscene.set_gap(lst, settok.base_space(settok.SP_XXS))
+    if setbase.res_n > 0 {
+        setnavhit.side_results(lst)
+    } else {
+        setnavhit.side_routes(lst)
+    }
+    if setbase.nav_n == 0 && regio.read8_at((&setbase.e_srch[0 as usize]) as u64, 0) != 0 {
+        let _ne: usize = pageel.text(lst, "group", msg.get((&k_nav_empty[0 as usize]) as u64))
+    }
+    side_packages(lst)
+}
+
+// The name of the page and the last answer of the system (setbase.l_stat) at the right end of the line.
+fn head(main: usize) {
+    let line: usize = pageel.box(main, "head")
+    fuiscene.set_size(line, setframe.page_width(), 0)
+    if setnavpage.nav_page_only() {
+        let _bk: usize = fuiscene.icon_link(line, dsword.word(ds_icons_names.BACK), msg.get((&k_settings_back[0 as usize]) as u64), setids.K_BACK, settok.ICON_BTN, settok.ICON_BTN)
+    }
+    if setbase.nav_n == 0 {
+        let _t: usize = pageel.text(line, "title", msg.get((&k_settings_nohit[0 as usize]) as u64))
+    } else if setroute.ready() {
+        setnavhit.crumbs(line)
+    } else {
+        let _p: usize = pageel.text(line, "title", setnavpage.page_name(setbase.active_tab))
+    }
+    let _g: usize = pageel.box(line, "grow")
+    pageel.add_class(fuiscene.label(line, (&setbase.l_stat[0 as usize]) as u64), "note")
+}
+
+fn fill_page(r: u64, at: usize) {
+    if setpages.manifest_page(r, at) || setsyscat.is_group_page(r) {
+        return
+    }
+    if r == setbase.R_DARST {
+        setpersonal.page(at)
+    } else if r == setbase.R_SCREEN {
+        setdisplay.page(at)
+    } else if r == setbase.R_TASKBAR {
+        settbpage.page(at)
+    } else if r == setbase.R_EFFECTS {
+        setpages.page_effects(at)
+    } else if r == setbase.R_WIFI {
+        setnetsub.page_wifi(at)
+    } else if r == setbase.R_NET {
+        setnetsub.page_network(at)
+    } else if r == setbase.R_NETDETAIL {
+        setnetsub.page_details(at)
+    } else if r == setbase.R_NETV {
+        setnetsub.page_connections(at)
+    } else if r == setbase.R_PASSW {
+        setpages.page_login(at)
+    } else if r == setbase.R_SOUND {
+        setpages.page_sound(at)
+    } else if r == setbase.R_TOUCHPAD {
+        setpadpage.page_touchpad(at)
+    } else if r == setbase.R_TPADV {
+        setpadpage.page_gestures(at)
+    } else if r == setbase.R_BLUETOOTH {
+        setpages.page_bluetooth(at)
+    } else if r == setbase.R_DEV {
+        setmouse.page_developer(at)
+    } else if r == setbase.R_SEARCH {
+        setsearch.page(at)
+    } else if r == setbase.R_AUTOSTART {
+        setautostart.page(at)
+    } else if r == setbase.R_WALLPAPER {
+        setwallpaper.page(at)
+    } else if r == setbase.R_RECOVERY {
+        setreset.page(at)
+    } else if r == setbase.R_VORL {
+        setpages.page_vorl(at)
+    } else if r == setbase.R_MOUSE {
+        setinput.page_mouse(at)
+    } else if r == setbase.R_ENERGIE {
+        setpower.page_energie(at)
+    } else if r == setbase.R_APPS {
+        setpages.page_apps(at)
+    } else if r == setbase.R_INFO {
+        setinfo.page(at)
+    } else if r == setbase.R_HOME {
+        sethome.page(at)
+    } else if r >= setbase.R_ANZ {
+        setpkgpage.page(at, r - setbase.R_ANZ)
+    } else {
+        setcapnetui.update_banner(at)
+        setupdate.page(at)
+        setcapnetui.gate_system_update()
+    }
+}
+
+// Widths that pages compute before the layout runs (setframe.page_width).
+fn measure(at: usize) {
+    let wide: u64 = setframe.page_width()
+    fuiscene.set_size(at, wide, 0)
+    setbase.card_room = settok.card_inner(wide)
+    setbase.cw_in = 0
+    if fuiscene.width() < 900 {
+        setbase.cw_in = setbase.card_room
+    }
+    fuiscene.set_toggle_room(setbase.card_room)
+}
+
+fn page(shell: usize) {
+    let main: usize = fuiscene.column_w(shell, 1)
+    pageel.add_class(main, "page")
+    head(main)
+    var host: usize = main
+    let pane: usize = fuiscene.pane_open(main, 0)
+    if pane != fuiscene.NONE {
+        host = pane
+    }
+    let at: usize = pageel.box(host, "content")
+    let first: usize = fuiscene.node_count()
+    setbase.card_l = (at as u64) + 1
+    setbase.card_r = 0
+    measure(at)
+    if setbase.nav_n == 0 {
+        setrow.note_row(at, msg.get((&k_settings_nohit2[0 as usize]) as u64))
+        return
+    }
+    fill_page(setbase.active_tab, at)
+    // Page rows and related links are navigation, not controls of the page.
+    var links: u64 = 0
+    if setroute.ready() {
+        links = setnavhit.sub_rows(at) + setnavhit.related_rows(at)
+    }
+    setbase.ctl_n = fuiscene.widgets_since(first) - links
+    setbase.ctl_pg = setbase.active_tab
 }
 
 fn build() {
@@ -620,219 +750,11 @@ fn build() {
     fuiscene.set_grow(shell, 1)
     fuiscene.set_gap(shell, 0)
     if !setnavpage.nav_page_only() {
-    let side: usize = fuiscene.column(shell)
-    fuiscene.set_size(side, setnavpage.side_w(), 0)
-    pageel.add_class(side, "nav")
-    setframe.account(side)
-    setframe.search(side)
-
-    let item_h: u64 = setnavpage.side_item_h()
-    var lst: usize = side
-    let pl: usize = fuiscene.pane_open(side, 1)
-    if pl != fuiscene.NONE {
-        lst = pl
-    }
-    fuiscene.set_gap(lst, settok.base_space(settok.SP_XXS))
-    if setbase.res_n > 0 {
-        setnavhit.side_results(lst, item_h)
-    } else {
-        setnavhit.side_routes(lst, item_h)
-    }
-    if setbase.nav_n == 0 && regio.read8_at((&setbase.e_srch[0 as usize]) as u64, 0) != 0 {
-        let _ne: usize = fuiscene.label_muted(lst, msg.get((&k_nav_empty[0 as usize]) as u64))
-    }
-    var c: u64 = 0
-    while c < setbase.NCAT + 1 {
-        var shown: u64 = 0
-        var only: u64 = 0
-        var p0: u64 = 0
-        while p0 < setdevice.pages_all() {
-            if setsyscat.cat_of(p0) == c && setbase.nav_vis[(p0) as usize] != 0 && setnavpage.listed_flat(p0) {
-                shown = shown + 1
-                only = p0
-            }
-            p0 = p0 + 1
-        }
-        if shown != 0 {
-            if shown > 1 || !text.equal(setsyscat.cat_name(c), setnavpage.page_name(only)) {
-                let _ch: usize = navview.side_group(lst, setsyscat.cat_name(c))
-            }
-            var p: u64 = 0
-            while p < setdevice.pages_all() {
-                if setsyscat.cat_of(p) == c && setbase.nav_vis[(p) as usize] != 0 && setnavpage.listed_flat(p) {
-                    let _t: usize = navview.side_item(lst, setsyspkg.tab_key(p), setnavpage.page_name(p), item_h, 256 + p, setnavhit.tile_cb)
-                }
-                p = p + 1
-            }
-        }
-        c = c + 1
-    }
+        side(shell)
     }
     if !setnavpage.nav_list_only() {
-    let main: usize = fuiscene.column_w(shell, 1)
-    pageel.add_class(main, "main")
-    fuiscene.set_gap(main, settok.gutter())
-    if setnavpage.nav_page_only() {
-
-        let hr: usize = fuiscene.row(main)
-        fuiscene.set_gap(hr, settok.gutter())
-        fuiscene.set_size(hr, 0, settok.HEADER_H)
-        let _bk: usize = fuiscene.icon_link(hr, dsword.word(ds_icons_names.BACK), msg.get((&k_settings_back[0 as usize]) as u64), setids.K_BACK, settok.ICON_BTN, settok.ICON_BTN)
-        let hv: usize = fuiscene.canvas(hr, setids.K_HDR, 0, settok.HEADER_H, hdr_cb)
-        fuiscene.set_grow(hv, 1)
-    } else if setroute.ready() && setbase.nav_n > 0 && !setnavpage.nav_mode() {
-        setnavhit.nav_header(main)
-    } else {
-        let _hd: usize = fuiscene.canvas(main, setids.K_HDR, 0, settok.HEADER_H, hdr_cb)
+        page(shell)
     }
-
-    var host: usize = main
-    if setnavpage.page_scrolls() {
-        let pn: usize = fuiscene.pane_open(main, 0)
-        if pn != fuiscene.NONE {
-            host = pn
-        }
-    }
-    var body: usize = host
-    if setnavpage.nav_mode() {
-
-        body = fuiscene.column(host)
-    } else {
-        body = fuiscene.row_stretch(host)
-        if host == main {
-            fuiscene.set_grow(body, 1)
-        }
-    }
-    fuiscene.set_gap(body, settok.base_space(settok.SP_S))
-    var tw: u64 = setframe.content_width(0)
-    if !setnavpage.nav_page_only() {
-        tw = setframe.content_width(setnavpage.side_w())
-    }
-    if host != main {
-
-        tw = tw - settok.gutter()
-    }
-    setbase.cw_in = 0
-    setbase.card_room = 0
-    fuiscene.set_toggle_room(0)
-    let ctl_first: usize = fuiscene.node_count()
-    let cl: usize = page_container(body)
-    var cr: usize = cl
-    setbase.card_l = (cl as u64) + 1
-    setbase.card_r = 0
-    if setbase.nav_n == 0 {
-        fuiscene.set_size(cl, tw, 0)
-        let empty_c: usize = settok.card(cl)
-        let _n1: usize = fuiscene.label(empty_c, msg.get((&k_settings_nohit[0 as usize]) as u64))
-        let _n2: usize = fuiscene.label_muted(empty_c, msg.get((&k_settings_nohit2[0 as usize]) as u64))
-    } else {
-        let card_room: u64 = settok.card_inner(tw)
-        fuiscene.set_size(cl, tw, 0)
-        if fuiscene.width() < 900 {
-            setbase.cw_in = settok.card_inner(tw)
-        }
-        setbase.card_room = card_room
-        if setbase.cw_in != 0 {
-            fuiscene.set_toggle_room(setbase.cw_in)
-        } else {
-            fuiscene.set_toggle_room(card_room)
-        }
-        if setbase.active_tab == setbase.R_DARST {
-            setpages.page_darst(cl, cr)
-        } else if setbase.active_tab == setbase.R_SCREEN {
-            setdisplay.page(cl)
-        } else if setbase.active_tab == setbase.R_SCREEN2 {
-            setpages.page_screen2(cl, cr)
-        } else if setbase.active_tab == setbase.R_SCREEN3 {
-            setpages.page_screen3(cl, cr)
-        } else if setsyscat.is_group_page(setbase.active_tab) {
-            setpages.page_landing(cl)
-        } else if setbase.active_tab == setbase.R_TASKBAR {
-            setpages.page_taskbar(cl, cr)
-            tb_gate_max()
-        } else if setbase.active_tab == setbase.R_EFFECTS {
-            setpages.page_effects(cl, cr)
-        } else if setbase.active_tab == setbase.R_WIFI {
-            setnetsub.page_wifi(cl)
-        } else if setbase.active_tab == setbase.R_TIME {
-            setpages.page_time(cl, cr)
-        } else if setbase.active_tab == setbase.R_NET {
-            setpages.page_network(cl, cr)
-        } else if setbase.active_tab == setbase.R_NETDETAIL {
-            setnetsub.page_details(cl)
-        } else if setbase.active_tab == setbase.R_BENUT {
-            setpages.page_benut(cl, cr)
-        } else if setbase.active_tab == setbase.R_PASSW {
-            setpages.page_login(cl, cr)
-        } else if setbase.active_tab == setbase.R_SOUND {
-            setpages.page_sound(cl, cr)
-        } else if setbase.active_tab == setbase.R_TOUCHPAD {
-            setpadpage.page_touchpad(cl, cr)
-        } else if setbase.active_tab == setbase.R_TPADV {
-            setpadpage.page_gestures(cl, cr)
-        } else if setbase.active_tab == setbase.R_BLUETOOTH {
-            setpages.page_bluetooth(cl, cr)
-        } else if setbase.active_tab == setbase.R_DEV {
-            setmouse.page_developer(cl, cr)
-        } else if setbase.active_tab == setbase.R_SEARCH {
-            setsearch.page(cl, cr)
-        } else if setbase.active_tab == setbase.R_AUTOSTART {
-            setautostart.page(cl, cr)
-        } else if setbase.active_tab == setbase.R_WALLPAPER {
-            setpages.page_wallpaper(cl, cr)
-        } else if setbase.active_tab == setbase.R_RECOVERY {
-            setreset.page(cl, cr)
-        } else if setbase.active_tab == setbase.R_NETV {
-            setnetsub.page_connections(cl, cr)
-        } else if setbase.active_tab == setbase.R_SPRACHE {
-            setpages.page_sprache(cl, cr)
-        } else if setbase.active_tab == setbase.R_VORL {
-            setpages.page_vorl(cl, cr)
-        } else if setbase.active_tab == setbase.R_ACCOUNT {
-            setpages.page_accounts(cl, cr)
-        } else if setbase.active_tab == setbase.R_SYNC {
-            setpages.page_sync(cl, cr)
-        } else if setbase.active_tab == setbase.R_BRIDGE {
-            setpages.page_bridge(cl, cr)
-        } else if setbase.active_tab == setbase.R_SYSTEM {
-            setpages.page_system(cl, cr)
-        } else if setbase.active_tab == setbase.R_RECHTE {
-            setpages.page_rechte(cl, cr)
-        } else if setbase.active_tab == setbase.R_MOUSE {
-            setinput.page_mouse(cl, cr)
-        } else if setbase.active_tab == setbase.R_ENERGIE {
-            setpower.page_energie(cl, cr)
-        } else if setbase.active_tab == setbase.R_APPS {
-            setpages.page_apps(cl, cr)
-        } else if setbase.active_tab == setbase.R_INFO {
-            setpages.page_info(cl, cr)
-        } else if setbase.active_tab == setbase.R_PROTO {
-            setpages.page_proto(cl, cr)
-        } else if setbase.active_tab == setbase.R_HOME {
-            sethome.page(cl)
-        } else if setbase.active_tab >= setbase.R_ANZ {
-            setpages.page_pkg(cl, cr, setbase.active_tab - setbase.R_ANZ)
-        } else {
-            setcapnetui.update_banner(cl)
-            setpages.page_update(cl, cr)
-            setcapnetui.gate_system_update()
-        }
-        var sub_n: u64 = 0
-        if setroute.ready() {
-            var rel_ok: u64 = 0
-            if fuiscene.widgets_since(ctl_first) <= 8 {
-                rel_ok = 1
-            }
-            navview.set_related_short_ok(rel_ok)
-            // Page rows and related links are navigation, not controls of the page.
-            sub_n = setnavhit.sub_rows(cr)
-            sub_n = sub_n + navview.related_rows(cr, setroute.current_uri(), setroute.current_uri_len())
-        }
-        setbase.ctl_n = fuiscene.widgets_since(ctl_first) - sub_n
-        setbase.ctl_pg = setbase.active_tab
-    }
-    }
-    let _st: usize = fuiscene.label(pageel.box(col, "footer"), (&setbase.l_stat[0 as usize]) as u64)
 }
 
 fn init_values() {

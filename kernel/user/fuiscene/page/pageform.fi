@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Form rows of a glass page: a chip with a sign, title and note, then the control at the right end. Look and measures are
+// form.fss; a program asks for them with `pagesheet.with_forms` before it opens its page.
+//
+//     let row: usize = pageform.setting(plate, word, title, note)
+//     let _s: usize = pageform.select(row, shown, key)
+profile app
+
+import fui.icon
+import fui.painter
+import fui.render
+import fui.scene
+import fui.theme
+import fui.widget
+import fuiapp
+import fuiscene.fsax
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsctl
+import fuiscene.fstoggle
+import fuiscene.page.pageel
+import fuiscene.page.pageplate
+
+export { heading, setting, link, fold, words, segment, select, slider, state_words, toggle, push, value }
+
+const PARTS: u64 = 8
+const NOTE_LINES: usize = 3
+const SLIDER_W: f64 = 270.0
+const SLIDER_H: f64 = 20.0
+const STATE_PT: u64 = 14
+const TRACK_PT: u64 = 5
+const CORE_PT: u64 = 9
+const VALUE_FULL: i64 = 1000
+const TRACK_ALPHA: u32 = 0x33000000 as u32
+const WHITE: u32 = 0xFFFFFFFF as u32
+const OPAQUE: u32 = 0xFF000000 as u32
+const RGB: u32 = 0x00FFFFFF as u32
+const CHEVRON: str = "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='m9.5 6 6 6-6 6'/></svg>"
+const UP: str = "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='m6 14.5 6-6 6 6'/></svg>"
+const DOWN: str = "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9.5 6 6 6-6'/></svg>"
+
+static mut word_on: u64 = 0
+static mut word_off: u64 = 0
+
+fn heading(parent: usize, title: u64) -> usize {
+    let first: bool = scene.scene_child_count(fscore.sc(), parent) == 0
+    let i: usize = pageel.text(parent, "heading", title)
+    pageel.set_class(i, "first", first)
+    return i
+}
+
+// Title and note of a row; `note` 0 leaves the title alone.
+fn words(row: usize, title: u64, note: u64) -> usize {
+    let column: usize = pageel.box(row, "words")
+    let _t: usize = pageel.text(column, "", title)
+    if note != 0 {
+        let _n: usize = pageel.lines(column, "note", note, NOTE_LINES)
+    }
+    return column
+}
+
+fn fill(row: usize, sign: u64, title: u64, note: u64) {
+    if sign != 0 {
+        let _g: usize = pageel.glyph(pageel.box(row, "chip"), "sign", sign)
+    }
+    let _w: usize = words(row, title, note)
+}
+
+// A row of the plate that takes rows below `parent`; `sign` is an icon word (dsword), 0 for a row without one.
+fn setting(parent: usize, sign: u64, title: u64, note: u64) -> usize {
+    let row: usize = pageel.box(pageplate.rows(parent), "setting")
+    fill(row, sign, title, note)
+    return row
+}
+
+fn value(row: usize, shown: u64) -> usize {
+    return pageel.text(row, "value", shown)
+}
+
+// A row that unfolds the rows after it: the whole row is the button, the arrow tells its state.
+fn fold(parent: usize, sign: u64, title: u64, note: u64, key: u64, open: bool) -> usize {
+    let row: usize = pageel.button(pageplate.rows(parent), "setting go", key)
+    fill(row, sign, title, note)
+    var arrow: str = DOWN
+    if open {
+        arrow = UP
+    }
+    let _c: usize = pageel.svg(row, "small idle", arrow)
+    return row
+}
+
+// A row that opens something: the whole row is the button, `shown` is the current choice behind it (0 for none).
+fn link(parent: usize, sign: u64, title: u64, note: u64, shown: u64, key: u64) -> usize {
+    let row: usize = pageel.button(pageplate.rows(parent), "setting go", key)
+    fill(row, sign, title, note)
+    if shown != 0 {
+        let _v: usize = value(row, shown)
+    }
+    let _c: usize = pageel.svg(row, "small idle", CHEVRON)
+    return row
+}
+
+// One of `n` words `stride` bytes apart; the parts have the keys from `key0` on.
+fn segment(row: usize, key0: u64, names: u64, stride: u64, n: u64, chosen: u64) -> usize {
+    fsbase.sg_k0 = key0
+    fsbase.sg_n = n
+    fsbase.sg_sel = chosen
+    let frame: usize = pageel.box(row, "segment")
+    var i: u64 = 0
+    while i < n && i < PARTS {
+        let part: usize = pageel.button(frame, "part", key0 + i)
+        pageel.set_class(part, "on", i == chosen)
+        let _t: usize = pageel.text(part, "", names + i * stride)
+        i = i + 1
+    }
+    return frame
+}
+
+// The closed drop-down; the program opens its menu when the key arrives.
+fn select(parent: usize, shown: u64, key: u64) -> usize {
+    let i: usize = pageel.button(parent, "select", key)
+    if i != fsbase.NONE {
+        let _c: bool = scene.node_add_class(fscore.sc(), i, fsbase.SELECT_CLS)
+        let _t: usize = pageel.text(i, "grow", shown)
+        let _d: usize = pageel.svg(i, "tiny", DOWN)
+    }
+    return i
+}
+
+fn slider(parent: usize, key: u64, init: i64) -> usize {
+    let i: usize = fsctl.slider(parent, key, SLIDER_W as u64, init)
+    dress_slider(i)
+    return i
+}
+
+// What stands before a switch that is on and one that is off.
+fn state_words(on: u64, off: u64) {
+    word_on = on
+    word_off = off
+}
+
+// Read when it is painted: the switch turns without a rebuild of the page.
+fn draw_state(key: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    var word: u64 = word_off
+    if fsctl.value_of(key) != 0 {
+        word = word_on
+    }
+    if word == 0 || fscore.off_canvas(e) {
+        return
+    }
+    let size: u64 = fscore.sp(STATE_PT)
+    let right: u64 = (widget.w_x(e) + widget.w_w(e)) as u64
+    let wide: u64 = fscore.text_width(word, size)
+    let base: u64 = (widget.w_y(e) + widget.w_h(e) / 2.0) as u64 + size * 36 / 100
+    fscore.text_role(right - wide, base, wide + 2, word, size, false, fsbase.R_MUTED)
+}
+
+// The switch behind its state; `title` names it for assistive tools.
+fn toggle(row: usize, title: u64, key: u64, on: bool) {
+    let word: usize = pageel.box(row, "state")
+    if word != fsbase.NONE {
+        scene.node_set_draw(fscore.sc(), word, key, draw_state)
+    }
+    let i: usize = fstoggle.switch_only(row, key, on)
+    fsax.ax_action(key, title)
+    pageel.add_class(i, "switch")
+}
+
+fn push(row: usize, label: u64, key: u64, main: bool) -> usize {
+    let i: usize = pageel.button(row, "push", key)
+    pageel.set_class(i, "main", main)
+    let _t: usize = pageel.text(i, "", label)
+    return i
+}
+
+// The painted slider keeps its geometry (track and handle cell); its look is drawn over it.
+fn dress_slider(i: usize) {
+    if i != fsbase.NONE {
+        scene.node_set_draw(fscore.sc(), i, 0, draw_slider)
+    }
+}
+
+fn draw_slider(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    if fscore.off_canvas(e) {
+        return
+    }
+    let z: *mut painter.Painter = render.ctx_painter(c)
+    let ink: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
+    let track: f64 = fscore.sp(TRACK_PT) as f64
+    let knob: f64 = widget.w_h(e)
+    let y: f64 = widget.w_y(e) + (knob - track) / 2.0
+    var at: i64 = widget.w_value(e)
+    if at < 0 {
+        at = 0
+    }
+    if at > VALUE_FULL {
+        at = VALUE_FULL
+    }
+    let x: f64 = widget.w_x(e) + (widget.w_w(e) - knob) * (at as f64) / (VALUE_FULL as f64)
+    var tone: u32 = (*ink).accent
+    if widget.w_is_disabled(e) {
+        tone = (*ink).text_disabled
+    }
+    let middle: f64 = x + knob / 2.0
+    painter.round_rect(z, middle, y, widget.w_x(e) + widget.w_w(e) - middle, track, track / 2.0, ((*ink).text & RGB) | TRACK_ALPHA)
+    painter.round_rect(z, widget.w_x(e), y, middle - widget.w_x(e), track, track / 2.0, tone | OPAQUE)
+    painter.round_rect(z, x, widget.w_y(e), knob, knob, knob / 2.0, WHITE)
+    let core: f64 = fscore.sp(CORE_PT) as f64
+    icon.dot(z, x + (knob - core) / 2.0, widget.w_y(e) + (knob - core) / 2.0, core, tone | OPAQUE)
+}

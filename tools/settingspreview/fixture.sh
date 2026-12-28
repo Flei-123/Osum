@@ -76,7 +76,10 @@ printf 'on\n' > "$W/uitrace"
     echo "/bin/"
     echo "/etc/"
     for f in theme.conf time.conf locale.conf passwd taskbar.conf setflat uitrace; do echo "/etc/$f=$W/$f@0644"; done
-    echo "/etc/wallpaper=assets/wallpaper-sea.jpg@0644"
+    echo "/etc/wallpaper=assets/wallpapers/lake.jpg@0644"
+    echo "/etc/wallpapers/"
+    echo "/etc/wallpapers/sea.jpg=assets/wallpaper-sea.jpg@0644"
+    for f in assets/wallpapers/*.wall assets/wallpapers/*.jpg; do echo "/etc/wallpapers/$(basename "$f")=$f@0644"; done
     echo "/etc/schemas/"
     for s in assets/schemes/*.scheme; do echo "/etc/schemas/$(basename "$s" .scheme)=$s@0644"; done
     echo "/etc/shapes/"

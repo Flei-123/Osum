@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import fuiscene
+import fuiscene.page.pageel
 import dsword
 import fui.ds_icons_names
 import msg
@@ -10,9 +11,9 @@ import nav.route
 import libc.octets
 
 export {
-    ACT_NONE, ACT_BACK, ACT_FORWARD, ACT_UP, ACT_CRUMB, ACT_RELATED, set_keys, set_related_key, set_related_short_ok, related_rows,
+    ACT_NONE, ACT_BACK, ACT_FORWARD, ACT_UP, ACT_CRUMB, ACT_RELATED, set_keys, set_related_key, related_find, related_title,
     related_uri, related_uri_len, toolbar, crumbs_row, shown_count,
-    action_of, crumb_target_len, side_group, side_item, item_paint,
+    action_of, crumb_target_len,
     IB_INFO, IB_WARN, IB_ERR, infobar, infobar_paint, spark, spark_paint,
 }
 
@@ -26,17 +27,6 @@ const REL_MAX: u64 = 4
 const SHOW_MAX: u64 = 5
 const SEG_W: u64 = 64
 const BAR_BTN: u64 = 36
-const SEP_W: u64 = 16
-// A link pads its text by this much, the title after the last arrow gets the same room.
-const CRUMB_PAD: u64 = 10
-const SEP_KEY: u64 = 16
-const ITEM_INDENT: u64 = 14
-const ITEM_ICON_X: u64 = 10
-const ITEM_ICON_SIZE: u64 = 16
-const ITEM_BAR_X: u64 = 3
-const ITEM_BAR_W: u64 = 3
-const ITEM_BAR_H: u64 = 16
-const ITEM_TEXT_X: u64 = 36
 
 static mut k_back: u64 = 0
 static mut k_fwd: u64 = 0
@@ -45,13 +35,10 @@ static mut k_crumb: u64 = 0
 static mut k_rel: u64 = 0
 static mut rel_id: u64 = 4294967295
 static mut rel_n: u64 = 0
-static mut k_nav_related: [u8; 12] = "nav.related\0"
 static mut n_shown: u64 = 0
 static mut shown_idx: [u64; 8] = [0 as u64; 8]
 static mut seg_buf: [u8; 512] = [0 as u8; 512]
-static mut sep_name: [u8; 4] = "/\0\0\0"
 static mut k_nav_back: [u8; 9] = "nav.back\0"
-static mut k_nav_up: [u8; 7] = "nav.up\0"
 
 fn set_keys(back: u64, fwd: u64, up: u64, crumb0: u64) {
     k_back = back
@@ -64,41 +51,22 @@ fn set_related_key(k: u64) {
     k_rel = k
 }
 
-// SET-6: a short window (< 640 pt) still shows the related links when the page is small enough
-// (the caller passes 1 for a page with at most 8 controls); the long pages keep them hidden.
-static mut rel_short_ok: u64 = 0
-
-fn set_related_short_ok(v: u64) {
-    rel_short_ok = v
-}
-
-fn related_rows(parent: usize, u: u64, n: u64) -> u64 {
+// How many related pages the route `u` names; they get the keys from the one of set_related_key on.
+fn related_find(u: u64, n: u64) -> u64 {
     rel_n = 0
     rel_id = reg.resolve(u, n)
     if rel_id == reg.NONE {
         return 0
     }
-    var cnt: u64 = reg.related_count(rel_id)
-    if cnt > REL_MAX {
-        cnt = REL_MAX
+    rel_n = reg.related_count(rel_id)
+    if rel_n > REL_MAX {
+        rel_n = REL_MAX
     }
-    if cnt == 0 {
-        return 0
-    }
-    if fuiscene.height() < 640 && rel_short_ok == 0 {
-        // short window (800x600 gate screen): no related links -- the Display page (the longest one)
-        // would end 64 points past the window and its last controls could not be clicked
-        // (desktop gate section 8, r1533). Back / Up / the crumbs stay.
-        return 0
-    }
-    let _h: usize = fuiscene.label_muted(parent, msg.get((&k_nav_related[0 as usize]) as u64))
-    var i: u64 = 0
-    while i < cnt {
-        let _b: usize = fuiscene.link(parent, msg.get(reg.related_key(rel_id, i)), k_rel + i, 36)
-        i = i + 1
-    }
-    rel_n = cnt
-    return cnt
+    return rel_n
+}
+
+fn related_title(i: u64) -> u64 {
+    return msg.get(reg.related_key(rel_id, i))
 }
 
 fn related_uri(key: u64) -> u64 {
@@ -142,35 +110,29 @@ fn crumb_text(i: u64) -> u64 {
     return msg.get(reg.title_key(crumbs.crumb_route(i)))
 }
 
-fn crumbs_row(parent: usize, u: u64, n: u64) -> u64 {
+// The way to the route `u` as the title of the page: the pages above it are links, the page itself is the heading. The
+// root is the program and stands in the header of the window already.
+fn crumbs_row(line: usize, u: u64, n: u64) {
     src_u = u
     let total: u64 = crumbs.build(u, n)
     n_shown = 0
-    var first: u64 = 0
-    if total > SHOW_MAX {
-        first = total - SHOW_MAX
+    var i: u64 = 0
+    if total > 1 {
+        i = 1
     }
-    let r: usize = fuiscene.row(parent)
-    fuiscene.set_gap(r, 0)
-    var i: u64 = first
-    while i < total {
-        if i > first {
-            let _s: usize = fuiscene.icon_link(r, dsword.word(ds_icons_names.CHEVRON_RIGHT), (&sep_name[0 as usize]) as u64, k_crumb + SEP_KEY + n_shown, SEP_W, BAR_BTN)
-        }
-        let txt: u64 = crumb_text(i)
-        if i + 1 == total {
-            if i > first {
-                let _p: usize = fuiscene.space(r, CRUMB_PAD, 1)
-            }
-            let _l: usize = fuiscene.label_heading(r, txt)
-        } else {
-            let _b: usize = fuiscene.link(r, txt, k_crumb + n_shown, BAR_BTN)
-            shown_idx[(n_shown) as usize] = i
-            n_shown = n_shown + 1
-        }
+    if total > SHOW_MAX {
+        i = total - SHOW_MAX
+    }
+    while i + 1 < total {
+        let _t: usize = pageel.text(pageel.button(line, "crumb", k_crumb + n_shown), "", crumb_text(i))
+        let _s: usize = pageel.glyph(line, "small idle", dsword.word(ds_icons_names.CHEVRON_RIGHT))
+        shown_idx[(n_shown) as usize] = i
+        n_shown = n_shown + 1
         i = i + 1
     }
-    return total
+    if total > 0 {
+        let _p: usize = pageel.text(line, "title", crumb_text(total - 1))
+    }
 }
 
 fn shown_count() -> u64 {
@@ -200,36 +162,8 @@ fn crumb_target_len(key: u64) -> u64 {
     return crumbs.crumb_len(shown_idx[(key - k_crumb) as usize])
 }
 
-fn side_group(lst: usize, title: u64) -> usize {
-    let line: usize = fuiscene.row(lst)
-    let _pad: usize = fuiscene.space(line, ITEM_ICON_X, 1)
-    return fuiscene.label_muted(line, title)
-}
-
-fn side_item(lst: usize, key: u64, title: u64, h: u64, ud: u64, cb: fn(u64, u64, u64, u64, u64, u64)) -> usize {
-    return fuiscene.ftile_left_nb(lst, key, title, 0, h, ud, cb)
-}
-
-fn item_paint(x: u64, y: u64, w: u64, h: u64, st: u64, name: u64, selected: bool, depth: u64, glyph: u64) {
-    var shown: u64 = st
-    if selected {
-        shown = st | fuiscene.TS_ON
-    }
-    fuiscene.surface_marks(x, y, w, h, shown)
-    if selected {
-        fuiscene.cv_round(x + fuiscene.sp(ITEM_BAR_X), y + (h - fuiscene.sp(ITEM_BAR_H)) / 2, fuiscene.sp(ITEM_BAR_W), fuiscene.sp(ITEM_BAR_H), fuiscene.rpill_px(fuiscene.sp(ITEM_BAR_W)), fuiscene.R_ACCENT)
-    }
-    let ind: u64 = depth * ITEM_INDENT
-    if glyph != 0 {
-        let gs: u64 = fuiscene.sp(ITEM_ICON_SIZE)
-        fuiscene.cv_glyph_role(glyph, x + fuiscene.sp(ITEM_ICON_X + ind), y + (h - gs) / 2, gs, fuiscene.R_TEXT)
-    }
-    fuiscene.text_role_fit(x + fuiscene.sp(ITEM_TEXT_X + ind), y + h / 2 + fuiscene.sp(5), fuiscene.sat_sub(w, fuiscene.sp(ITEM_TEXT_X + 6 + ind)), name, fuiscene.sp(14), selected, fuiscene.R_TEXT)
-    fuiscene.say_cv_text(x + fuiscene.sp(ITEM_TEXT_X + ind), y + h / 2 + fuiscene.sp(5), fuiscene.R_TEXT, fuiscene.R_SURFACE, fuiscene.sp(14), name)
-}
-
 // TK-2: the info bar (a strip with a coloured stripe and one line of text) and the sparkline (a history curve).
-// Like the sidebar item they are a builder over a canvas plus a paint helper: the caller's draw callback keeps the state
+// A builder over a canvas plus a paint helper: the caller's draw callback keeps the state
 // (text, history) and calls the helper.
 const IB_INFO: u64 = 0
 const IB_WARN: u64 = 1
