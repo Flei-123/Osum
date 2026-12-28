@@ -8,11 +8,13 @@ One argument per line, the grammar of tools/mkfsfi/mkfs.sh (the same lines tools
   /dir/                    a directory
   /path=<host file>[@0644] a file copied from the host
   /path@/target            a link on the image (skipped here: the guest never needs it for a picture)
-Host paths are relative to the repository root (the caller runs from there).
+Product names ({{PRODUCT}} ...) are filled in as mkfs does. Host paths are relative to the repository root (the caller runs from there).
 """
 import os
-import shutil
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "brand"))
+import brandrender
 
 
 def target_path(root, image_path):
@@ -39,7 +41,9 @@ def materialise(root, line):
     dst, src = line.split("=", 1)
     full = target_path(root, dst)
     os.makedirs(os.path.dirname(full), exist_ok=True)
-    shutil.copyfile(split_mode(src), full)
+    host = split_mode(src)
+    with open(host, "rb") as source, open(full, "wb") as copy:
+        copy.write(brandrender.render_for_image(source.read(), host))
 
 
 def main():

@@ -61,6 +61,8 @@ printf '# /etc/touchpad.conf -- written by settings\ntap=true\ntap2=false\ndrag=
 printf '# /etc/mouse.conf -- written by settings\nspeed=100\naccel=0\npointersize=1\nnatural=false\ngestures=false\n' > "$W/mouse-old.conf"
 printf '# /etc/mouse.conf -- written by settings\nspeed=100\naccel=false\npointersize=1\nnatural=false\ngestures=false\n' > "$W/mouse-false.conf"
 printf 'ps2 present=%d irqs=0 polls=0\n' "$(has_fake mouse && echo 1 || echo 0)" > "$W/inputdiag"
+# fake=bt: an adapter with one connected keyboard, a known headset and two devices in range (format: lib/bt/uistate.fi)
+printf 'power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 5\nbonds 2\nblehid 1\ndev C0:11:22:33:44:55 -42 input MX Keys\ndev DE:AD:BE:EF:00:07 -60 computer Office PC\ndev DE:AD:BE:EF:00:08 -66 phone Galaxy S24\nle C0:11:22:33:44:55 random\nbond C0:11:22:33:44:55 1 MX Keys\nbond AA:11:22:33:44:99 0 Travel Mouse\n' > "$W/bluetooth"
 printf 'version 1\nmode s3\ns3 1\nlowpower_s0 0\n' > "$W/sleep"
 # fake=usbnet: a bound USB network adapter (first line as kernel/fs/procfs/pfsys.fi prints it)
 printf 'usbnet: ready mode=1 link=up rx=12 tx=9 err=0 drop=0\n' > "$W/usbnet"
@@ -108,6 +110,7 @@ printf 'on\n' > "$W/uitrace"
         echo "/proc/inputdevs=$W/inputdevs@0644"
         echo "/proc/inputdiag=$W/inputdiag@0644"
     fi
+    has_fake bt && echo "/proc/bluetooth=$W/bluetooth@0644"
     has_fake wififail && echo "/proc/wlan=$W/wlanfail@0644"
     has_fake wifisaved && echo "/proc/wlan=$W/wlansaved@0644"
     has_fake tpoldconf && echo "/etc/touchpad.conf=$W/touchpad.conf@0644"

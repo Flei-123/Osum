@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
-// Settings Bluetooth device list: "My devices" (paired or in use) above the named scan results, one painted
-// row per device with a type icon, the name and a state line, then the actions of that row. Colours are
-// system palette roles, so the rows follow the light/dark theme.
+// Settings Bluetooth device list: "My devices" (paired or in use) above the named scan results, one row per device
+// with a type sign, the name, a state line and the actions of that device.
 
-import fuiscene
-import dsword
+import bt.uistate
 import fui.ds_icons_names
+import fuiscene.page.pageform
 import libc.octets
 import msg
-import bt.uistate
 import settings.setids
-import settings.settok
+import settings.setrow
 
 export {
-    ROW_MAX, rebuild, show_all, set_show_all, row_count, mine_count, row_slot, title_ptr, build_group, mine_group, other_group,
+    ROW_MAX, rebuild, show_all, set_show_all, row_count, mine_count, row_slot, mine_group, other_group,
     row_key_conn, row_key_disc, row_key_forget
 }
 
@@ -23,20 +21,8 @@ const ROW_MAX: u64 = 16
 const PASS_MINE: u64 = 0
 const PASS_INPUT: u64 = 1
 const PASS_COUNT: u64 = 3
-const ROW_H: u64 = 52
 const TITLE_CAP: u64 = 48
 const SUB_CAP: u64 = 96
-const CORNER: u64 = 6
-const ICON_X: u64 = 16
-const ICON_SIZE: u64 = 20
-const TEXT_X: u64 = 52
-const TITLE_SIZE: u64 = 14
-const SUB_SIZE: u64 = 12
-const TEXT_BASE: u64 = 5
-const TITLE_UP: u64 = 8
-const SUB_DOWN: u64 = 12
-const TEXT_ROOM_RIGHT: u64 = 16
-const ACTION_MIN_W: u64 = 64
 
 static mut k_mine: [u8; 24] = "settings.bluetooth.mine\0"
 static mut k_others: [u8; 26] = "settings.bluetooth.others\0"
@@ -152,70 +138,43 @@ fn rebuild() {
     }
 }
 
-fn icon_of(kind: u64) -> i64 {
-    if kind == uistate.KIND_INPUT { return ds_icons_names.CURSOR }
-    if kind == uistate.KIND_AUDIO { return ds_icons_names.MUSIC }
+// /proc/bt only carries the coarse kind, so finer types (watch, car, speaker) are not told apart yet.
+fn sign_of(kind: u64) -> i64 {
+    if kind == uistate.KIND_INPUT { return ds_icons_names.KEYBOARD }
+    if kind == uistate.KIND_AUDIO { return ds_icons_names.VOLUME_2 }
     if kind == uistate.KIND_PHONE { return ds_icons_names.PHONE }
     if kind == uistate.KIND_COMPUTER { return ds_icons_names.LAPTOP }
     return ds_icons_names.BLUETOOTH
 }
 
-fn paint_row(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
-    fuiscene.cv_round(x, y, w, h, fuiscene.sp(CORNER), fuiscene.R_FIELD)
-    fuiscene.cv_ring(x, y, w, h, fuiscene.sp(CORNER), fuiscene.R_BORDER)
-    var shown: u64 = st
-    if uistate.dev_state(row_slot(ud)) == uistate.DS_CONNECTED {
-        shown = st | fuiscene.TS_ON
-    }
-    fuiscene.surface_marks(x, y, w, h, shown)
-    let isz: u64 = fuiscene.sp(ICON_SIZE)
-    fuiscene.cv_glyph_role(dsword.word(icon_of(uistate.dev_kind(row_slot(ud)))), x + fuiscene.sp(ICON_X), y + (h - isz) / 2, isz, fuiscene.R_TEXT)
-    let room: u64 = fuiscene.sat_sub(w, fuiscene.sp(TEXT_X + TEXT_ROOM_RIGHT))
-    let title_y: u64 = y + h / 2 + fuiscene.sp(TEXT_BASE) - fuiscene.sp(TITLE_UP)
-    fuiscene.text_role_fit(x + fuiscene.sp(TEXT_X), title_y, room, title_ptr(ud), fuiscene.sp(TITLE_SIZE), false, fuiscene.R_TEXT)
-    fuiscene.say_cv_text(x + fuiscene.sp(TEXT_X), title_y, fuiscene.R_TEXT, fuiscene.R_FIELD, fuiscene.sp(TITLE_SIZE), title_ptr(ud))
-    let sub_y: u64 = title_y + fuiscene.sp(SUB_DOWN) + fuiscene.sp(TEXT_BASE) / 2
-    fuiscene.text_role_fit(x + fuiscene.sp(TEXT_X), sub_y, room, sub_ptr(ud), fuiscene.sp(SUB_SIZE), false, fuiscene.R_MUTED)
-    fuiscene.say_cv_text(x + fuiscene.sp(TEXT_X), sub_y, fuiscene.R_MUTED, fuiscene.R_FIELD, fuiscene.sp(SUB_SIZE), sub_ptr(ud))
-}
-
-fn add_action(row: usize, label_key: u64, wid: u64) {
-    let txt: u64 = msg.get(label_key)
-    let b: usize = fuiscene.button(row, txt, wid)
-    fuiscene.button_fit(b, txt, ACTION_MIN_W)
+fn action(r: usize, label_key: u64, wid: u64) {
+    let _b: usize = pageform.push(r, msg.get(label_key), wid, false)
 }
 
 // One action per unpaired row; paired rows get Disconnect/Connect plus Remove.
-fn row_actions(r: usize, row: u64, slot: u64) {
+fn device_row(parent: usize, row: u64) {
+    let slot: u64 = row_slot(row)
+    let r: usize = setrow.row(parent, sign_of(uistate.dev_kind(slot)), title_ptr(row), sub_ptr(row))
     if uistate.dev_can_disconnect(slot) {
-        add_action(r, (&k_disconnect[0 as usize]) as u64, row_key_disc(row))
+        action(r, (&k_disconnect[0 as usize]) as u64, row_key_disc(row))
     }
     if uistate.dev_can_connect(slot) {
-        add_action(r, (&k_connect[0 as usize]) as u64, row_key_conn(row))
+        action(r, (&k_connect[0 as usize]) as u64, row_key_conn(row))
     }
     if uistate.dev_can_forget(slot) {
-        add_action(r, (&k_forget[0 as usize]) as u64, row_key_forget(row))
+        action(r, (&k_forget[0 as usize]) as u64, row_key_forget(row))
     }
 }
 
-fn device_row(parent: usize, row: u64) {
-    let r: usize = fuiscene.row_wrap(parent)
-    fuiscene.set_gap(r, settok.base_space(settok.SP_S))
-    let tile: usize = fuiscene.ftile_left_nb(r, setids.K_BT_TILE0 + row, title_ptr(row), 0, ROW_H, row, paint_row)
-    fuiscene.fill_row(tile, settok.FIELD_MIN_W)
-    row_actions(r, row, row_slot(row))
-}
-
-// Rows [from, to) of the current list in one card, under an optional heading.
+// Rows [from, to) of the current list under a heading.
 fn build_group(parent: usize, heading: u64, from: u64, to: u64) {
     if from >= to {
         return
     }
-    let _h: usize = fuiscene.label_heading(parent, msg.get(heading))
-    let card: usize = settok.card(parent)
+    setrow.section(parent, msg.get(heading))
     var row: u64 = from
     while row < to {
-        device_row(card, row)
+        device_row(parent, row)
         row = row + 1
     }
 }
