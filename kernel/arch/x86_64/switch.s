@@ -98,6 +98,10 @@ task_guard:
  */
     .globl enter_user_task
 enter_user_task:
+    /* Interrupts stay off from the moment rsp is the user's until sysret: ring 0
+     * takes an interrupt on the current stack, and the page below a fresh user
+     * stack is not mapped, so the push double-faults. r11 turns IF back on. */
+    cli
     movq %rdi, %rcx                 /* sysret takes the rip out of rcx */
     /* A non-canonical ELF entry must not reach SYSRET (ring 0 fault on
      * Intel); 0 faults in the program instead. */
