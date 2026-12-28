@@ -18,6 +18,7 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 | `tbisland` | the floating islands: band geometry (tighter on screens under 400 pt), island boxes, pane publication to the window server, hit test, flyout anchor |
 | `tbshape`, `tbmaxkey` | what the bar does under a maximised window (conf key `maximized=dock\|float\|hide`, missing = dock; shared with Settings): the maximised signal from the window list, the two reserves, the melt into the dock |
 | `tbstrut`, `tbhide` | the strut (sent only when it changes) and the quick settings area; the bar leaving, coming back and changing shape |
+| `tbcell` | the button cell in both shapes: floating a control inside an island, docked a cell over the whole thickness (hit up to the screen edge, one symbol size, inset highlight); every size in layout and painters comes from here |
 | `tbdock` | places the app side of a horizontal bar (centred or left) between the screen edge and the status island |
 | `tbappsym` | app symbols and title shortening |
 | `tbstartlogo` | start-button mark rendered from SVG at the exact device size, cached (gate `startlogo`) |
