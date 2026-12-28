@@ -105,6 +105,45 @@ fn release_tree(state: u64, ino: u64, field: u64, level: u64, base: u64, keep: u
     }
 }
 
+// All direct slots leave in ONE inode write. A write per slot doubled the cost of unlinking a small file: an OFS block
+// is a sector, so 4 KiB are eight slots.
+fn release_directs(state: u64, ino: u64, keep: u64) {
+    let count: u64 = fscgeom.directs(state)
+    let lba: u64 = fscgeom.inode_block_of(state, ino)
+    if keep >= count || !fscgeom.inode_block_load(state, lba) {
+        return
+    }
+    let at: u64 = fscgeom.buf_in(state) + fscgeom.inode_off(state, ino) + fscbase.I_DIRECT
+    var blocks: [u64; 16] = [0 as u64; 16]
+    var used: bool = false
+    var i: u64 = keep
+    while i < count {
+        blocks[i as usize] = regio.read64(at + i * 8)
+        used = used || blocks[i as usize] != 0
+        i = i + 1
+    }
+    if !used {
+        return
+    }
+    i = keep
+    while i < count {
+        if blocks[i as usize] != 0 {
+            fscalloc.block_free(state, blocks[i as usize])
+        }
+        i = i + 1
+    }
+    // Freeing went through the shared buffers: read the inode block again before patching it.
+    if !fscgeom.inode_block_load(state, lba) {
+        return
+    }
+    i = keep
+    while i < count {
+        regio.write64(at + i * 8, 0)
+        i = i + 1
+    }
+    let _ok: bool = ofsj.write(state, lba, fscgeom.buf_in(state))
+}
+
 // Every block of `ino` from file block `keep` on goes back to the bitmap. The caller holds a transaction at a point
 // where the volume is consistent, inside fscalloc.free_batch_begin/end.
 fn release_tail(state: u64, ino: u64, keep: u64) {
@@ -117,13 +156,5 @@ fn release_tail(state: u64, ino: u64, keep: u64) {
     }
     release_tree(state, ino, fscbase.I_DINDIRECT, 2, double_at, keep)
     release_tree(state, ino, fscbase.I_INDIRECT, 1, dn, keep)
-    var i: u64 = dn
-    while i > keep {
-        i = i - 1
-        let b: u64 = fscattr.inode_get(state, ino, fscbase.I_DIRECT + i * 8)
-        if b != 0 {
-            fscalloc.block_free(state, b)
-            let _ok: bool = fscattr.inode_set(state, ino, fscbase.I_DIRECT + i * 8, 0)
-        }
-    }
+    release_directs(state, ino, keep)
 }
