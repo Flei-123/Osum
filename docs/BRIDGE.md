@@ -679,7 +679,8 @@ device opens one connection of its own and keeps it.
 | rest | one H.264 access unit, Annex B, Constrained Baseline, BT.709 |
 
 This is the packet of the Windows helper, so server and browser treat both alike. Back come text messages:
-`key` (send a keyframe), `slow` (the viewer cannot keep up, lower the rate), `stop`, and `input <command>` with the
+`key` (send a keyframe), `slow` (the viewer cannot keep up, lower the rate), `rate <fps> <kbps>` (new limits without a new
+connection), `stop`, and `input <command>` with the
 commands of the `input` job; for `type` the text follows after a newline.
 
 Picture path: `SYS_OSUM_SHOT` `SH_FRAME` (`kernel/ui/shotframe.fi`) copies the back buffer into the buffer of the child

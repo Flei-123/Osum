@@ -24,6 +24,8 @@ BLACKHOLE_S=25
 RECOVER_S=60
 HOG_PORT=7001
 HOG_COUNT=8
+WATCHDOG_S=20
+FREEZE_S=250
 HOG_PEER=""
 PEER=""
 BRPID=""
@@ -70,6 +72,9 @@ SPEC="$SPEC /bin/jarvisd=$W/jarvisd.elf /etc/jarvis/permissions.conf=$W/permissi
 SPEC="$SPEC /etc/ssl/roots.pem=$W/roots.pem /etc/resolv.conf=$W/resolv.conf"
 bash tools/mkfsfi/mkfs.sh build "$W/probe.img" 16384 $SPEC >"$W/mkfs.txt" 2>&1 || {
     echo "mkfs failed"; tail -4 "$W/mkfs.txt"; exit 1; }
+{ cat "$W/permissions.conf"; echo "watchdog      = $WATCHDOG_S"; } > "$W/watchdog.conf"
+bash tools/mkfsfi/mkfs.sh build "$W/watchdog.img" 16384 ${SPEC/permissions.conf=$W\/permissions.conf/permissions.conf=$W/watchdog.conf} >"$W/mkfs2.txt" 2>&1 || {
+    echo "mkfs failed"; tail -4 "$W/mkfs2.txt"; exit 1; }
 ok "kernel, programs and certificates are built"
 
 echo "== 2. wire =="
@@ -97,10 +102,10 @@ start_peer() {
 }
 
 start_guest() {
-    local serial=$1 flags=$2 deadline=$3
-    cp "$W/probe.img" "$W/live.img"
+    local serial=$1 flags=$2 script=$3 image=${4:-probe.img}
+    cp "$W/$image" "$W/live.img"
     timeout 300 qemu-system-x86_64 -kernel "$W/k.mb" -m 256 \
-        -append "osum vfs nokbd nosched noproc nofs noring3 gfx nocursor nic nip=$OSUM_IP/24 ngw=$HOST_IP nsvc=0 nwait=0 $flags script=tcphog $HOST_IP $HOG_PORT $HOG_COUNT;jarvisd -v -t $deadline;exit" \
+        -append "osum vfs nokbd nosched noproc nofs noring3 gfx nocursor nic nip=$OSUM_IP/24 ngw=$HOST_IP nsvc=0 nwait=0 $flags script=$script;exit" \
         -serial "file:$serial" -display none -no-reboot \
         -drive "file=$W/live.img,format=raw,if=ide,index=0" \
         -netdev "socket,id=n0,udp=127.0.0.1:$BPORT,localaddr=127.0.0.1:$QPORT" \
@@ -108,6 +113,8 @@ start_guest() {
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$W/q.log" 2>&1 &
     QPID=$!
 }
+
+HOG_SCRIPT="tcphog $HOST_IP $HOG_PORT $HOG_COUNT;jarvisd -v -t"
 
 wait_welcome() {
     local want=$1 limit=$2
@@ -127,7 +134,7 @@ sleep 0.5
 
 echo "== 3. bridge keeps a TCP slot while other programs fill the table =="
 start_peer || { echo "fake bridge did not start"; cat "$W/peer.out"; exit 1; }
-start_guest "$W/s-new.txt" "" 150000
+start_guest "$W/s-new.txt" "" "$HOG_SCRIPT 150000"
 if wait_welcome 1 90; then ok "device signed in although a program tried to take all $HOG_COUNT slots"; else bad "device never signed in"; fi
 L=$(grep -a '^TCPHOG' "$W/s-new.txt" | head -1)
 if echo "$L" | grep -q "held=$((HOG_COUNT - 1)) "; then ok "the hog got $((HOG_COUNT - 1)) slots, one stayed free ($L)"; else bad "hog result unexpected ($L)"; fi
@@ -137,12 +144,22 @@ kill "$PEER" 2>/dev/null; PEER=""; sleep 0.5
 
 echo "== 4. counter-proof: nobridgeslot =="
 start_peer || { echo "fake bridge did not start"; exit 1; }
-start_guest "$W/s-old.txt" "nobridgeslot" 100000
+start_guest "$W/s-old.txt" "nobridgeslot" "$HOG_SCRIPT 100000"
 sleep 75
 L=$(grep -a '^TCPHOG' "$W/s-old.txt" | head -1)
 if echo "$L" | grep -q "held=$HOG_COUNT "; then ok "counter-proof: the hog takes every slot ($L)"; else bad "counter-proof: hog result unexpected ($L)"; fi
 if [ "$(grep -c 'ANSWER welcome' "$W/peer.log")" -eq 0 ]; then ok "counter-proof: device never signs in"; else bad "counter-proof is not red: device signed in"; fi
 if grep -a ' net ' "$W/s-old.txt" | grep -aq "tcp=$HOG_COUNT"; then ok "net log lines carry the TCP table state"; grep -a ' net ' "$W/s-old.txt" | head -3 | sed 's/^/        /'; else bad "net log lines lack tcp="; fi
+kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
+kill "$PEER" 2>/dev/null; PEER=""; sleep 0.5
+
+echo "== 5. a worker that hangs is replaced although its heartbeat process goes on =="
+start_peer || { echo "fake bridge did not start"; exit 1; }
+start_guest "$W/s-hang.txt" "" "jarvisd -F $FREEZE_S" watchdog.img
+if wait_welcome 1 90; then ok "device signed in, its worker hangs from now on"; else bad "device never signed in"; fi
+if wait_welcome 2 $((WATCHDOG_S * 4)); then ok "the supervisor replaced the worker, device signed in again"; else bad "the hanging worker was never replaced"; fi
+grep -aq 'worker silent too long' "$W/s-hang.txt" && ok "the supervisor says why" || bad "no word of the supervisor"
+grep -q 'REQ alive' "$W/peer.log" && ok "the heartbeat ran meanwhile" || bad "no heartbeat, the test proves nothing"
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 echo
