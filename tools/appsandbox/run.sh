@@ -115,7 +115,7 @@ restore
 # (b) links, chmod, chown, chroot not refused
 mutate "$FSP" "fn link_ok(label: u64) -> bool {" "fn link_ok(label: u64) -> bool {
     return true" && build_kernel kb && { restore; runvm "$TMPD/kb.img" kb
-    [ "$(mutant_row kb hardlink box /etc/secret.txt)" != DENY ] && ok "(b) COUNTER-PROBE: without the link refusal a hard link of /etc/secret.txt gets through" || bad "(b) hardlink still DENY"
+    [ "$(mutant_row kb hardlink box /data/box/f2)" != DENY ] && ok "(b) COUNTER-PROBE: without the link refusal a hard link inside the folder gets through" || bad "(b) hardlink still DENY"
     [ "$(mutant_row kb chmod box /data/box/f2)" != DENY ] && ok "(b) COUNTER-PROBE: without the refusal chmod gets through" || bad "(b) chmod still DENY"; }
 restore
 

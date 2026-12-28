@@ -307,6 +307,13 @@ if [[ $SYMBOLE == on ]]; then
     mv -f "$TMP/osum2.elf" "$TMP/osum.elf"
 fi
 
+# The boot loaders on installed devices put their buffers at 64 MiB and refuse a kernel that reaches into them: such an
+# update would not start. Only the product kernel has to fit; QEMU loads the others itself.
+if [[ $STUFE == 0 && $KERNEL_BASE == "$OSUM_PRODUCT_KERNEL_BASE" ]]; then
+    KERNEL_END=$((16#$(nm "$TMP/osum.elf" | awk '$3 == "kernel_end" {print $1}')))
+    ((KERNEL_END <= 0x4000000)) || { echo "kernel ends at $KERNEL_END, above 64 MiB: installed boot loaders cannot start it" >&2; exit 1; }
+fi
+
 mkdir -p "$(dirname "$AUS")"
 cp -f "$TMP/osum.elf" "$AUS.elf"
 objcopy -O elf32-i386 --strip-all "$TMP/osum.elf" "$AUS" || exit 1
