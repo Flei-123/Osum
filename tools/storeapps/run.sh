@@ -15,7 +15,7 @@ WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 OPK=${OPK:-$(python3 tools/lib/opkpfad.py)}
 . tools/store/bundlelib.sh
 ABI=$(bash tools/store/kernel-abi.sh)
-GUEST_PROGS="sh ls cat echo opk ps"
+GUEST_PROGS="sh ls cat echo opk ps open"
 # start menu bundles of the programs the delivered image no longer carries
 APPS=$(python3 -c 'import sys; sys.path.insert(0, "tools/pkginv"); import plan; print(*sorted(r.bundle for r in plan.load_plan().values() if plan.from_store_only(r)))')
 [ -n "$APPS" ] || { bad "the plan names no Store-only program"; finish; }
@@ -33,6 +33,13 @@ for app in $APPS; do
 done
 python3 "$OPK" schluessel "$WORK/keys" > /dev/null 2>&1
 python3 "$OPK" quelle "$WORK/src" --schluessel "$WORK/keys/geheim.key" > /dev/null 2>&1
+# /bin/msgbox is stood in for by echo: its arguments show what the user would be asked (no surface here).
+cat > "$WORK/s.sh" <<EOS
+echo ==H-missing==
+open /t/note.png
+sleep 1
+echo ==H-end==
+EOS
 for app in $APPS; do
     python3 tools/update/signpak.py "$WORK/keys/geheim.key" "$WORK/src/$app.opk" > /dev/null 2>&1
     files+=("/t/$app.opk=$WORK/src/$app.opk" "/t/$app.opk.sig=$WORK/src/$app.opk.sig")
@@ -51,10 +58,21 @@ ls /apps
 echo ==E-$app==
 EOS
 done
-echo "sleep 3" >> "$WORK/s.sh"
+cat >> "$WORK/s.sh" <<EOS
+opk install /t/viewer.opk
+opk trial ok
+opk rebuild
+echo ==H-installed==
+open /t/note.png
+sleep 1
+echo ==H-done==
+sleep 3
+EOS
+echo x > "$WORK/note.png"
 
 bash tools/mkfsfi/mkfs.sh build "$WORK/g.img" 400000 --inodes=4096 /bin/ /t/ /system/ /apps/ /store/ /tmp/ /proc/ /dev/ /etc/ /var/ \
     $(for p in $GUEST_PROGS; do echo "/bin/$p=$WORK/bin/$p.elf"; done) \
+    "/bin/msgbox=$WORK/bin/echo.elf" "/etc/handlers.conf=etc/handlers.conf" "/t/note.png=$WORK/note.png" \
     "/system/schluessel.pub=$WORK/src/oeffentlich.key" "${files[@]}" "/t/s.sh=$WORK/s.sh" \
     > "$WORK/mkfs.txt" 2>&1 || { bad "guest image"; tail -3 "$WORK/mkfs.txt"; finish; }
 acc=tcg; [ -e /dev/kvm ] && acc=kvm
@@ -75,5 +93,7 @@ for app in $APPS; do
     echo "$started" | grep -aqF "cannot run /apps/$app.osp/start" && bad "$app: does not start" || ok "$app: program executes"
     part "R-$app" "E-$app" | grep -qw "$app.osp" && bad "$app: still there after remove" || ok "$app: removed again"
 done
+part H-missing H-end | grep -aqF -- "--get viewer" && ok "a file without its program offers the Store" || bad "no Store hint for a missing program"
+part H-installed H-done | grep -aqF -- "--get" && bad "hint although the program is installed" || ok "installed program: no hint"
 grep -aiqE 'panic|kernel fault|page fault|exception' "$WORK/g.klar" && bad "fault on the serial line" || ok "0 faults"
 finish
