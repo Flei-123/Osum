@@ -144,22 +144,22 @@ DREH
 cells_script() { # <name> <start corner> <clock corner>
     cat > "$TMPD/$1.txt" <<DREH
 warteauf 'taskbar: island 1' || 180
-warte 8
+warte 8 the first frames are painted after the island line and no log line marks them
 taste meta_l-up
 warteauf 'taskbar: shape dock=1000' || 30
-warte 3
+warte 3 the dock fade and repaint end without a log line before the next step
 fahre 960,540
 warte 2
 foto docked
 klick $2
 warteauf 'hits=start' || 20
-warte 3
+warte 3 the dock fade and repaint end without a log line before the next step
 foto start
 taste esc
-warte 3
+warte 3 the dock fade and repaint end without a log line before the next step
 klick $3
 warteauf 'calpop: open' || 20
-warte 3
+warte 3 the dock fade and repaint end without a log line before the next step
 foto calendar
 DREH
 }
