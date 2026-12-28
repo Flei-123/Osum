@@ -1231,7 +1231,7 @@ fi
 
 if want 29; then
 echo "== 29. Store apps are not touched by a system update: package settings (rev N+1) and image bundle explorer stay, viewer (no bundle) is laid as the fallback =="
-bash tools/store/gen-storelist.sh --check && ok "lib/store/storelist.fi matches tools/store/preinstalled.txt" || bad "lib/store/storelist.fi is stale"
+bash tools/store/gen-storelist.sh --check && ok "lib/store/storelist.fi matches tools/pkginv/plan.tsv" || bad "lib/store/storelist.fi is stale"
 fresh_disk
 rm -rf "$OUT/ovl-store"; mkdir -p "$OUT/ovl-store/apps/settings.osp" "$OUT/ovl-store/apps/explorer.osp" "$OUT/ovl-store/apps/viewer.osp"
 printf 'SYSTEM-PART-NEW\n' > "$OUT/ovl-store/gate-sysnew.txt"

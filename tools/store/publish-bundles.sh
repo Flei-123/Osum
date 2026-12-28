@@ -5,7 +5,7 @@
 #   store packages. An app is packaged when the build of this checkout differs from the live
 #   package (`build=` meta = sha256 of ELF + INFO + symbol, see bundlelib.sh); its version is the
 #   INFO version plus the commit count (`bundle_version`), so nobody has to bump INFO by hand.
-#   Without app names every app of tools/store/preinstalled.txt is checked. --dry builds and
+#   Without app names every app of the Store apps of tools/pkginv/plan.tsv is checked. --dry builds and
 #   prints, publishes nothing. --force publishes unchanged content too.
 #   A real publish needs a clean checkout: the package must be exactly what git HEAD builds.
 #   Every package is stamped `abi=<kernel app ABI of this stand>` (tools/store/kernel-abi.sh); a device
@@ -28,7 +28,7 @@ for a in "$@"; do
     esac
 done
 . "$ROOT/tools/store/bundlelib.sh"
-[ ${#APPS[@]} -gt 0 ] || mapfile -t APPS < <(preinstalled_apps)
+[ ${#APPS[@]} -gt 0 ] || mapfile -t APPS < <(store_apps)
 
 OPK=$(python3 tools/lib/opkpfad.py)
 ABI=$(bash tools/store/kernel-abi.sh)

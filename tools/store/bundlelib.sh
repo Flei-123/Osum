@@ -2,10 +2,8 @@
 # Sourced by publish-bundles.sh and check-bundles.sh: how a preinstalled app bundle is built and
 # identified. Needs ROOT (repo root) and FIRNLIB exported by the caller.
 
-PREINSTALLED_LIST=tools/store/preinstalled.txt
-
-preinstalled_apps() {
-    grep -v '^#' "$ROOT/$PREINSTALLED_LIST" | awk 'NF{print $1}'
+store_apps() {
+    python3 "$ROOT/tools/pkginv/plan.py" store-apps | awk '{print $1}'
 }
 
 info_value() { # <INFO file> <key>
@@ -25,13 +23,22 @@ stamp_info() { # <INFO file> <version> <out file>
     sed "s/^version=.*/version=$2/" "$1" > "$3"
 }
 
+# An app with its own recipe (tools/store/builders/<app>.sh <out.elf>) is not a plain Osum program.
+build_program() { # <app> <program> <bin dir>
+    if [ -f "$ROOT/tools/store/builders/$1.sh" ]; then
+        (cd "$ROOT" && bash "tools/store/builders/$1.sh" "$3/$2.elf")
+    else
+        (cd "$ROOT" && bash tools/sync/build.sh "$3" 0 "$2")
+    fi
+}
+
 # Builds the program ELF and the symbol file of one bundle into <work>/<app>/ .
 bundle_build() { # <app> <work>
     local app=$1 work=$2 bundle=$ROOT/assets/apps/$1.osp prog
     prog=$(grep -v '^#' "$bundle/start.txt" | awk 'NF{print $1; exit}')
     prog=${prog##*/}
     mkdir -p "$work/$app/bin"
-    (cd "$ROOT" && bash tools/sync/build.sh "$work/$app/bin" 0 "$prog") > "$work/$app/build.txt" 2>&1 \
+    build_program "$app" "$prog" "$work/$app/bin" > "$work/$app/build.txt" 2>&1 \
         || { tail -10 "$work/$app/build.txt" >&2; return 1; }
     python3 "$ROOT/tools/k15/mksymbol.py" "$bundle" "$work/$app/symbol"
     echo "$prog" > "$work/$app/prog"

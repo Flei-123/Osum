@@ -4,8 +4,9 @@ profile kernel
 import ulib
 import libc.text
 import libc.pathname
+import store.storeapps
 
-export { find, classify, program_for, open_target, NO_HANDLER }
+export { find, classify, program_for, open_target, launch, NO_HANDLER }
 
 const NO_HANDLER: u64 = 0xFFFFFFFFFFFFFFFF
 const KEY_MAX: u64 = 96
@@ -20,6 +21,10 @@ static mut line: [u8; 256] = [0 as u8; 256]
 static mut w_kind: [u8; 16] = [0 as u8; 16]
 static mut w_key: [u8; 96] = [0 as u8; 96]
 static mut w_prog: [u8; 96] = [0 as u8; 96]
+static mut s_apps: [u8; 7] = "/apps/\0"
+static mut s_start: [u8; 11] = ".osp/start\0"
+static mut s_msgbox: [u8; 12] = "/bin/msgbox\0"
+static mut s_get: [u8; 6] = "--get\0"
 
 fn copy_lower(dst: u64, src: u64, n: u64, max: u64) -> u64 {
     var i: u64 = 0
@@ -108,15 +113,58 @@ fn program_for(target: u64, out: u64, max: u64) -> bool {
     return find((&kind[0 as usize]) as u64, (&key[0 as usize]) as u64, out, max)
 }
 
+fn present(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn run(path: u64, argv0: u64, arg: u64, extra: u64) -> u64 {
+    var argv: [u64; 3] = [0 as u64; 3]
+    argv[0 as usize] = argv0
+    argv[1 as usize] = arg
+    argv[2 as usize] = extra
+    var n: u64 = 1
+    if arg != 0 {
+        n = 2
+    }
+    if extra != 0 {
+        n = 3
+    }
+    return ulib.sys(ulib.SYS_EXEC, path, (&argv[0 as usize]) as u64, n)
+}
+
+// Starts `program` with an optional argument (0 = none). A Store app that is not in the image lives only in
+// its bundle (no /bin name); when it is not installed at all, msgbox offers to fetch it from the Store.
+fn launch(program: u64, arg: u64) -> u64 {
+    let name: u64 = pathname.base_name(program)
+    if present(program) {
+        return run(program, name, arg, 0)
+    }
+    var app: [u8; 64] = [0 as u8; 64]
+    let id: u64 = (&app[0 as usize]) as u64
+    if !storeapps.by_program(name, id, 64) {
+        return run(program, name, arg, 0)
+    }
+    var start: [u8; 96] = [0 as u8; 96]
+    let at: u64 = (&start[0 as usize]) as u64
+    ulib.strcpy(at, (&s_apps[0 as usize]) as u64)
+    ulib.strcat(at, id)
+    ulib.strcat(at, (&s_start[0 as usize]) as u64)
+    if present(at) {
+        return run(at, name, arg, 0)
+    }
+    let box: u64 = (&s_msgbox[0 as usize]) as u64
+    return run(box, pathname.base_name(box), (&s_get[0 as usize]) as u64, id)
+}
+
 fn open_target(target: u64) -> u64 {
     var prog: [u8; 96] = [0 as u8; 96]
-    var name: [u8; 96] = [0 as u8; 96]
-    var argv: [u64; 2] = [0 as u64; 2]
     if !program_for(target, (&prog[0 as usize]) as u64, PROG_MAX) {
         return NO_HANDLER
     }
-    ulib.strcpy((&name[0 as usize]) as u64, pathname.base_name((&prog[0 as usize]) as u64))
-    argv[0 as usize] = (&name[0 as usize]) as u64
-    argv[1 as usize] = target
-    return ulib.sys(ulib.SYS_EXEC, (&prog[0 as usize]) as u64, (&argv[0 as usize]) as u64, 2)
+    return launch((&prog[0 as usize]) as u64, target)
 }

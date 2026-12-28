@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # usage: tools/store/check-bundles.sh [<app> ...]
-#   Release gate: after a publish, every preinstalled app (tools/store/preinstalled.txt) must be in
+#   Release gate: after a publish, every preinstalled app (the Store apps of tools/pkginv/plan.tsv) must be in
 #   the live device feed as a package whose `build=` equals what this checkout builds, and the INDEX
 #   version must equal the version in the signed package meta. Exit 1 lists every mismatch.
 #   Run it from the release step (tools/ota/publish-dev.sh) and by hand before a device test.
@@ -13,7 +13,7 @@ export FIRNLIB="$ROOT/lib"
 FEED_ROOT=${FEED_ROOT:-/srv/store/osum}
 APPS=("$@")
 . "$ROOT/tools/store/bundlelib.sh"
-[ ${#APPS[@]} -gt 0 ] || mapfile -t APPS < <(preinstalled_apps)
+[ ${#APPS[@]} -gt 0 ] || mapfile -t APPS < <(store_apps)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 

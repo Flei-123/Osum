@@ -1,8 +1,8 @@
 # tools/stdapps
 
-Gate `stdapps`: every default app (Windows 11 style set) is shipped in the image, listed in the start menu and starts.
+Gate `stdapps`: the delivered image offers exactly the fixed programs and system tools of `tools/pkginv/plan.tsv`.
 
-- `run.sh` -- entry point. Source check (bundle, INFO, start program), image check (`STDAPPS_IMAGE=<root.img>`) and a QEMU run on the built stick (`STDAPPS_QEMU=1 STDAPPS_STICK=<osum-usb.img>`; `STDAPPS_KEEP=<dir>` keeps the screenshots). Each part has a counter-proof.
-- `boot.sh` -- sourced by `run.sh`: boots the real stick under KVM, logs in with the test account, starts each app by name from the start menu and takes a photo.
-- The app list lives in `tools/usbimg/stdapps.sh` (`STANDARD_APPS`, extended by `BASE_APPS` in `run.sh`) so `build.sh` and the gate agree.
-- Called by: `tools/qa/gates.sh` (gate `stdapps`). Build the image first: `/root/jarvis/bin/heavy bash tools/usbimg/build.sh <out>`.
+- `run.sh` -- entry point. Source check (bundles the image would get, with counter-proofs), image check (`STDAPPS_IMAGE=<public root.img>`) and a QEMU run on a built stick (`STDAPPS_QEMU=1 STDAPPS_STICK=<osum-usb.img>`; `STDAPPS_KEEP=<dir>` keeps the screenshots).
+- `boot.sh` -- sourced by `run.sh` and `tools/qa/hwfx/qemuwalk.sh`: boots the real stick under KVM, logs in with the test account, starts each app by name from the start menu and takes a photo.
+- The program list of the full image is `tools/usbimg/progs.sh`; `build.sh` filters it through the plan for the delivered image.
+- Called by: `tools/qa/gates.sh` (gate `stdapps`).

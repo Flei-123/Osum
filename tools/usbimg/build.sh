@@ -170,14 +170,8 @@ sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 #     bash tools/mkfsfi/mkfs.sh list <root.img>
 #
 PROGS_GIVEN=${PROGS:-}
-. tools/usbimg/stdapps.sh
-PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
-taskmgr installer dualcli locate edit nedit trashbin sh env which xargs echo ls cat ps uname date df mkdir rm cp mv \
-grep head tail wc find du chmod id whoami install opk mount umount sync \
-touch true false sleep kill sort uniq rmdir tar \
-dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
-glogin lock login passwd su chown idlelock powerd init svc term shasum noise \
-orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snip osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd zenity portald"}
+. tools/usbimg/progs.sh
+PROGS=${PROGS:-$DEFAULT_PROGS}
 PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$([ "$UNIVERSAL" = 1 ] && echo universal || echo "$IMAGE_PROFILE")")}
 for preset_ in $PRESET_PACKAGES; do
     case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac
@@ -197,8 +191,10 @@ fi
 if [ "$IMAGE_PROFILE" = public ]; then
     for dev_prog_ in $(devparts prog); do PROGS=" $PROGS "; PROGS=${PROGS// $dev_prog_ / }; done
 fi
-# Smaller test images pass their own PROGS: they get no default apps.
-[ -n "$PROGS_GIVEN" ] || PROGS="$PROGS $STANDARD_APPS"
+# The delivered image carries only the fixed programs (tools/pkginv/plan.tsv); the gate images keep every program.
+if [ "$IMAGE_PROFILE" = public ] && [ -z "$PROGS_GIVEN" ]; then
+    PROGS=$(python3 tools/pkginv/plan.py enduser-progs $PROGS) || fehler "tools/pkginv/plan.py failed"
+fi
 PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
@@ -266,6 +262,9 @@ if [ -z "$CERTUS_REAL" ] && [ "${CERTUS_BUILD:-1}" = 1 ] && [[ " $PROGS " == *" 
     CERTUS_REAL=$(bash tools/certus/ensure.sh 2>"$OUT/certus.ensure.log")
 fi
 [ -n "$CERTUS_REAL" ] && [ ! -s "$CERTUS_REAL" ] && { echo "== NOTE: CERTUS=$CERTUS_REAL is empty or missing -- the placeholder is used" >&2; CERTUS_REAL=""; }
+if [ "$IMAGE_PROFILE" = public ] && [ -z "$PROGS_GIVEN" ] && [ -z "$CERTUS_REAL" ]; then
+    fehler "Certus is a fixed program of the delivered image but cannot be built (tools/certus/ensure.sh)"
+fi
 [ -n "$CERTUS_REAL" ] && sagen "browser     certus $(stat -c%s "$CERTUS_REAL") Oktette aus $CERTUS_REAL"
 if [ -n "$CERTUS_REAL" ] && [ -z "${FS_BLOCKS_SET:-}" ]; then
     FS_BLOCKS=$(( FS_BLOCKS + ($(stat -c%s "$CERTUS_REAL") + 511) / 512 + 4096 ))
@@ -1154,6 +1153,9 @@ if tiers_allows_compat && [ -n "$COMPAT_PACKAGES" ] && [ -d "$COMPAT_PACKAGES" ]
 fi
 [ "$SOCIAL" = 1 ] && PFLICHT="$PFLICHT /bin/social /bin/soclocal /bin/melder /bin/freunde /bin/partyrun /bin/socfleitec /apps/social.prog/ACTIONS /apps/social.prog/SETTINGS /etc/social/providers /etc/social/fleitec.conf /etc/social/games.tsv"
 [ "${ROOT_SLIM:-0}" = 1 ] || [ "${BOOT_KERNEL_COPY:-0}" != 1 ] && PFLICHT=${PFLICHT//\/boot\/osum.mb/}
+if [ "$IMAGE_PROFILE" = public ] && [ -z "$PROGS_GIVEN" ]; then
+    PFLICHT=$(python3 tools/pkginv/plan.py enduser-paths $PFLICHT) || fehler "tools/pkginv/plan.py failed"
+fi
 bash tools/mkfsfi/mkfs.sh list "$OUT/root.img" > "$OUT/liste.txt" 2>&1 \
     || fehler "das fertige Dateisystem laesst sich nicht lesen"
 fehlt=0
@@ -1169,6 +1171,11 @@ if [ "$IMAGE_PROFILE" = public ]; then
     python3 tools/usbimg/pubcheck.py $([ "$UNIVERSAL" = 1 ] && echo --universal) "$OUT/root.img" \
         || fehler "the public image contains personal, bridge or debug files -- aborted"
     sagen "public check: root only, no bridge, no package or debug files"
+    if [ -z "$PROGS_GIVEN" ]; then
+        python3 tools/pkginv/plan.py check-bundles $(bash tools/pkginv/bundles.sh "$OUT/liste.txt" $PRESET_PACKAGES) \
+            || fehler "the start menu of the delivered image differs from tools/pkginv/plan.tsv"
+        sagen "program set checked against tools/pkginv/plan.tsv"
+    fi
 fi
 
 UML=$(python3 -c '
