@@ -56,7 +56,7 @@ def main():
         back = difference(shots["again"], shots["subtle"], rect)
         check(back <= SAME, "%s: back to subtle looks as before (%.1f)" % (name, back))
     on = strip_mean(shots["clear"], bar[0], bar[0] + bar[2], bar[1], bar[1] + bar[3])
-    above = strip_mean(shots["clear"], bar[0], bar[0] + bar[2], y - 10, y - 6)
+    above = strip_mean(shots["clear"], bar[0], bar[0] + bar[2], y - 5, y - 1)
     seen = sum(abs(p - q) for p, q in zip(on, above)) / 3
     check(seen <= SAME * 3, "clear task bar shows the desktop itself (distance %.1f)" % seen)
     return 1 if bad else 0
