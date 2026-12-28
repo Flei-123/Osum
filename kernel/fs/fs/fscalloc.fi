@@ -120,6 +120,27 @@ fn leaf_overwrite_pending() -> bool {
 
 static mut reserve_next: u64 = 0
 
+// A block freed by an uncommitted transaction still belongs to its old owner on
+// disk; writing file data into it would show up there after a crash.
+static mut pin_map: [u64; 64] = [0 as u64; 64]
+static mut pin_on: u64 = 0
+
+fn pin_load(state: u64, kb: u64) {
+    pin_on = 0
+    if ofsj.read_committed(state, kb, (&pin_map[0 as usize]) as u64) {
+        pin_on = 1
+    }
+}
+
+// The bitmap byte of block b, with the committed bits added.
+fn bm_taken(state: u64, b: u64) -> u64 {
+    let now: u64 = kstate.get8(fscgeom.buf_bm(state) + bm_byte(b)) as u64
+    if pin_on == 0 {
+        return now
+    }
+    return now | (kstate.get8((&pin_map[0 as usize]) as u64 + bm_byte(b)) as u64)
+}
+
 fn reserve_take() -> u64 {
     let b: u64 = reserve_next
     reserve_next = b + 1
@@ -153,21 +174,22 @@ fn claim_run(state: u64) {
         if !bm_load(state, kb) {
             return
         }
+        pin_load(state, kb)
         var ende: u64 = (b / fscbase.BITS_PER_BLOCK + 1) * fscbase.BITS_PER_BLOCK
         if ende > lim {
             ende = lim
         }
-        while b < ende && (kstate.get8(fscgeom.buf_bm(state) + bm_byte(b)) & (1 << (b % 8))) != 0 {
+        while b < ende && (bm_taken(state, b) & (1 << (b % 8))) != 0 {
             b = b + 1
         }
         first = b
         while b < ende && count < fscbase.run_left {
             let p: u64 = fscgeom.buf_bm(state) + bm_byte(b)
             let bit: u64 = 1 << (b % 8)
-            if (kstate.get8(p) & bit) != 0 {
+            if (bm_taken(state, b) & bit) != 0 {
                 break
             }
-            if bit == 1 && ende - b >= 8 && fscbase.run_left - count >= 8 && kstate.get8(p) == 0 {
+            if bit == 1 && ende - b >= 8 && fscbase.run_left - count >= 8 && bm_taken(state, b) == 0 {
                 kstate.set8(p, 255)
                 b = b + 8
                 count = count + 8
@@ -203,6 +225,7 @@ fn search_free(state: u64, von: u64, bis: u64) -> u64 {
         if !bm_load(state, kb) {
             return 0
         }
+        pin_load(state, kb)
         var ende: u64 = (b / fscbase.BITS_PER_BLOCK + 1) * fscbase.BITS_PER_BLOCK
         if ende > bis {
             ende = bis
@@ -210,7 +233,7 @@ fn search_free(state: u64, von: u64, bis: u64) -> u64 {
         var fund: u64 = 0
         while b < ende && fund == 0 {
             let p: u64 = fscgeom.buf_bm(state) + bm_byte(b)
-            if (kstate.get8(p) & (1 << (b % 8))) == 0 {
+            if (bm_taken(state, b) & (1 << (b % 8))) == 0 {
                 kstate.set8(p, (kstate.get8(p) | (1 << (b % 8))) as u8)
                 fund = b
             } else {
@@ -235,11 +258,13 @@ fn claim_block(state: u64, kb: u64, fund: u64) -> u64 {
         return 0
     }
     freecount.claimed()
-    if !leaf_overwrite_pending() {
-        octets.zero(fscgeom.buf_zz(state), fscbase.BS)
-        if ofsj.write(state, fund, fscgeom.buf_zz(state)) {
-            fscbase.zeroed_block = fund
-        }
+    if leaf_overwrite_pending() {
+        fscbase.fresh_block = fund
+        return fund
+    }
+    octets.zero(fscgeom.buf_zz(state), fscbase.BS)
+    if ofsj.write(state, fund, fscgeom.buf_zz(state)) {
+        fscbase.fresh_block = fund
     }
     return fund
 }
@@ -254,6 +279,7 @@ fn search_free_down(state: u64, von: u64, bis: u64) -> u64 {
         if !bm_load(state, kb) {
             return 0
         }
+        pin_load(state, kb)
         var floor: u64 = ((top - 1) / fscbase.BITS_PER_BLOCK) * fscbase.BITS_PER_BLOCK
         if floor < von {
             floor = von
@@ -261,7 +287,7 @@ fn search_free_down(state: u64, von: u64, bis: u64) -> u64 {
         while top > floor {
             let b: u64 = top - 1
             let p: u64 = fscgeom.buf_bm(state) + bm_byte(b)
-            if (kstate.get8(p) & (1 << (b % 8))) == 0 {
+            if (bm_taken(state, b) & (1 << (b % 8))) == 0 {
                 kstate.set8(p, (kstate.get8(p) | (1 << (b % 8))) as u8)
                 let got: u64 = claim_block(state, kb, b)
                 if got != 0 {
@@ -359,6 +385,7 @@ fn block_clear_bit(state: u64, b: u64) {
     if !bm_store(state, kb) {
         freecount.invalidate()
     } else if was_set {
+        ofsj.note_free(state)
         freecount.released()
     }
     if b < kstate.get(state, ksfs.FSG_OFF + fscbase.G_HINT) {

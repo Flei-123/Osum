@@ -364,10 +364,14 @@ def inhalt(image):
             elif sz == 4096:
                 r = image.read_2(ri, 0, 4096)
                 g = int.from_bytes(r[0:8], "little")
-                for i in range(8, 4096):
-                    if r[i] != muster(g, i):
-                        befunde.append("%s: Oktett %d gehoert nicht zu "
-                                       "Generation %d" % (name, i, g))
+                for at in range(0, 4096, BS):
+                    # in place: torn between sectors, never inside one
+                    lo = 8 if at == 0 else at
+                    gens = (g,) if at == 0 else (c, c + 1)
+                    if not any(all(r[i] == muster(x, i) for i in range(lo, at + BS))
+                               for x in gens):
+                        befunde.append("%s: sector %d is no whole generation"
+                                       % (name, at // BS))
                         break
                 if g < c:
                     befunde.append("%s ist Generation %d, der Zaehler "

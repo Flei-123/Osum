@@ -74,6 +74,10 @@ FAELLE = ["kennung", "inodes", "bloecke", "bereiche", "zeigerkreis",
           "verzkreis", "selbstverz", "doppelt", "wildzeiger", "totlink",
           "leerkarte", "muell", "jmuell", "lostblock"]
 
+# _dir_add only fills direct blocks, so planted entries go into an empty
+# directory; /bin outgrows them with the number of test programs.
+PLANT_DIR = "/tmp"
+
 
 def mach(fall, reason, target):
     shutil.copyfile(reason, target)
@@ -96,14 +100,14 @@ def mach(fall, reason, target):
         r.inode_set(2, mkfs.I_SIZE, 1 << 20)
     elif fall == "verzkreis":
         image = _image(target)
-        binino = image.finde("/bin")
+        plant = image.finde(PLANT_DIR)
         image.f.close()
-        _dir_add(r, binino, "hoch", 1)
+        _dir_add(r, plant, "hoch", 1)
     elif fall == "selbstverz":
         image = _image(target)
-        binino = image.finde("/bin")
+        plant = image.finde(PLANT_DIR)
         image.f.close()
-        _dir_add(r, binino, "ich", binino)
+        _dir_add(r, plant, "ich", plant)
     elif fall == "doppelt":
         b = r.inode_get(2, mkfs.I_DIRECT)
         r.inode_set(3, mkfs.I_DIRECT, b)
@@ -111,9 +115,9 @@ def mach(fall, reason, target):
         r.inode_set(2, mkfs.I_DIRECT, r.g(mkfs.SB["BLOCKS"]) + 1000)
     elif fall == "totlink":
         image = _image(target)
-        binino = image.finde("/bin")
+        plant = image.finde(PLANT_DIR)
         image.f.close()
-        _dir_add(r, binino, "nirgends", r.g(mkfs.SB["INODES"]) - 1)
+        _dir_add(r, plant, "nirgends", r.g(mkfs.SB["INODES"]) - 1)
     elif fall == "leerkarte":
         bmb = r.g(mkfs.SB["BMBLOCKS"]) or 1
         for k in range(bmb):

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// data=ordered: file contents bypass the journal. This module keeps what the
+// journal has to know about them: what must be durable before the next commit
+// record, and which blocks a pending transaction has freed.
+profile kernel
+
+import block.blk
+import fs.ofsj.jstate
+
+export { mark_tx, note_data, sync_data, note_free, freed, forget_freed, read_committed }
+
+// The loss mark covers everything handed to the device since the oldest write
+// that is not yet known to be durable.
+fn mark_tx(state: u64) {
+    if jstate.g(state, jstate.J_DATA) == 0 {
+        jstate.s(state, jstate.J_MARK, blk.lost_mark())
+    }
+}
+
+fn note_data(state: u64) {
+    if jstate.g(state, jstate.J_COUNT) == 0 {
+        mark_tx(state)
+    }
+    jstate.s(state, jstate.J_DATA, 1)
+}
+
+// True once every file block written in place is on the medium. Also the order
+// rule of the write-behind table: no journal or checkpoint write may run while it
+// still holds data for a block the transaction could be reusing.
+fn sync_data(state: u64) -> bool {
+    if jstate.g(state, jstate.J_DATA) == 0 {
+        return true
+    }
+    let flushed: bool = blk.flush(state)
+    if !flushed || blk.lost_since(jstate.g(state, jstate.J_MARK)) {
+        jstate.abort_journal(state)
+        return false
+    }
+    jstate.s(state, jstate.J_DATA, 0)
+    return true
+}
+
+fn note_free(state: u64) {
+    jstate.s(state, jstate.J_FREED, jstate.g(state, jstate.J_FREED) + 1)
+}
+
+fn freed(state: u64) -> u64 {
+    return jstate.g(state, jstate.J_FREED)
+}
+
+fn forget_freed(state: u64) {
+    jstate.s(state, jstate.J_FREED, 0)
+}
+
+// The home location always holds the last committed version, because a block is
+// only copied there after its commit record. An unreadable block reads as all
+// ones, which for the allocator means "nothing free here".
+fn read_committed(state: u64, lba: u64, dst: u64) -> bool {
+    if jstate.g(state, jstate.J_ON) != 1 {
+        return false
+    }
+    if !blk.read(state, lba, dst) {
+        var i: u64 = 0
+        while i < jstate.BS {
+            *((dst + i) as *mut u8) = 255 as u8
+            i = i + 1
+        }
+    }
+    return true
+}

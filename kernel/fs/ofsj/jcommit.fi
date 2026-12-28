@@ -8,17 +8,9 @@ import block.blk
 import libc.regio
 import libc.octets
 import fs.ofsj.jstate
+import fs.ofsj.jdata
 
-export { start_tx, commit_tx, release }
-
-// Taken at the first block of a transaction, not at commit: blocks beyond the
-// staging buffer reach the journal (and can get lost) long before. One is
-// enough, a volume is only swapped out with no transaction open.
-static mut g_tx_mark: [u64; 1] = [0 as u64; 1]
-
-fn start_tx() {
-    g_tx_mark[0] = blk.lost_mark()
-}
+export { commit_tx, release }
 
 // True if nothing handed to the device since `mark` was dropped on the way.
 fn confirmed(state: u64, mark: u64) -> bool {
@@ -145,7 +137,12 @@ fn release(state: u64) -> bool {
 // False if the transaction is not known to be on the disk. True means it is,
 // even if dropping the record failed afterwards (the journal aborts then).
 fn commit_tx(state: u64, n: u64) -> bool {
-    let mark: u64 = g_tx_mark[0]
+    // Ordered mode: file data reaches the medium before the metadata that may
+    // point at it is committed.
+    if !jdata.sync_data(state) {
+        return false
+    }
+    let mark: u64 = jstate.g(state, jstate.J_MARK)
     let seq: u64 = jstate.g(state, jstate.J_SEQ) + 1
     jstate.s(state, jstate.J_SEQ, seq)
     let m: u64 = staged_count(state, n)

@@ -19,23 +19,31 @@ import fs.fs.fscfree
 import fs.fs.fscgeom
 import fs.fs.fscread
 
-// r728: the whole call is one write-behind scope; everything it wrote is on
-// the drive when it returns (blk.wb_end flushes), so the crash window is the
-// same system call as before.
+// Freed blocks cannot be reused before their commit (see fscalloc), so a nearly
+// full volume commits first instead of reporting a false ENOSPC.
+const UNPIN_MARGIN: u64 = 64
+
+fn unpin_for_write(state: u64, len: u64) {
+    let pinned: u64 = ofsj.freed(state)
+    if pinned == 0 {
+        return
+    }
+    if fscfree.free_blocks(state) < pinned + len / fscbase.BS + UNPIN_MARGIN {
+        let _committed: bool = ofsj.flush_pending(state)
+    }
+}
+
+// The whole call is one write-behind scope. File data stays in the table until
+// the write-back task, fsync or the next journal commit takes it to the drive.
 fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
     let flags: u64 = fscgeom.lock_only(state)
-    let scoped: bool = !ofsj.group_on(state)
-    if scoped {
-        wbscope.begin_data(state)
-    }
+    unpin_for_write(state, len)
+    wbscope.begin_data(state)
     var n: u64 = fscread.write_overwrite(state, ino, off, src, len)
     if n < len {
         n = n + write_at_scoped(state, ino, off + n, src + n, len - n)
     }
-    var flushed: bool = true
-    if scoped {
-        flushed = blk.wb_end(state)
-    }
+    let flushed: bool = blk.wb_end(state)
     fscgeom.unlock_only(state, flags)
     fileshare.drop_ino(state, ino)
     dirindex.touch(state, ino)
@@ -79,8 +87,42 @@ fn write_at_scoped(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
     return n
 }
 
+// Commits what is written so far, so a long write fits into the journal.
+fn commit_progress(state: u64, ino: u64, off: u64, n: u64) -> bool {
+    if !fscalloc.free_flush(state) || !fscfree.lp_drop(state) {
+        return false
+    }
+    if n > 0 {
+        fscentry.size_write(state, ino, off + n, true)
+        fscattr.touch_mtime(state, ino)
+    }
+    ofsj.chunk(state)
+    return true
+}
+
+// `chunk` bytes at offset `inb` of block b. A WHOLE block needs no read.
+fn write_chunk(state: u64, plain: bool, b: u64, inb: u64, src: u64, chunk: u64) -> bool {
+    var from: u64 = src
+    if chunk != fscbase.BS {
+        from = fscgeom.buf_dt(state)
+        if b == fscbase.fresh_block {
+            octets.zero(from, fscbase.BS)
+        } else if !ofsj.read(state, b, from) {
+            return false
+        }
+        fscgeom.copy(src, from + inb, chunk)
+    }
+    if plain {
+        return ofsj.write_data(state, b, from, 1)
+    }
+    return ofsj.write(state, b, from)
+}
+
 fn write_at_blocks(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
     var n: u64 = 0
+    // Only the contents of regular files bypass the journal; directory entries
+    // and link targets are metadata.
+    let plain: bool = fscattr.inode_type(state, ino) == fscbase.T_FILE
     // A full disk stops the writing and is REPORTED as the number of
     // octets that really went in -- a file system that answered with the
     // asked-for length here would be lying about a lost file.
@@ -92,48 +134,30 @@ fn write_at_blocks(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
         if chunk > len - n {
             chunk = len - n
         }
-        if chunk == fscbase.BS && len - n >= 2 * fscbase.BS && !ofsj.enabled(state) {
+        if ofsj.enabled(state) && ofsj.room(state) < 8 {
+            if !commit_progress(state, ino, off, n) {
+                return n
+            }
+        }
+        if chunk == fscbase.BS && len - n >= 2 * fscbase.BS && (plain || !ofsj.enabled(state)) {
             let run: u64 = fscread.write_full_run(state, ino, pos, src + n, (len - n) / fscbase.BS)
             if run != 0 {
                 n = n + run
                 continue
             }
         }
-        // ------------------------------------------- RUNDE FSROBUST
-        if ofsj.enabled(state) && ofsj.room(state) < 8 {
-            if !fscalloc.free_flush(state) || !fscfree.lp_drop(state) {
-                return n
-            }
-            if n > 0 {
-                fscentry.size_write(state, ino, off + n, true)
-                fscattr.touch_mtime(state, ino)
-            }
-            ofsj.chunk(state)
-        }
         fscbase.data_overwrite = 0
-        if chunk == fscbase.BS {
+        if plain || chunk == fscbase.BS {
             fscbase.data_overwrite = 1
         }
-        fscbase.zeroed_block = 0
+        fscbase.fresh_block = 0
         let b: u64 = fscread.file_block_cached(state, ino, pos / fscbase.BS)
         fscbase.data_overwrite = 0
         if b == 0 {
             stop = true
+        } else if !write_chunk(state, plain, b, inb, src + n, chunk) {
+            return n
         } else {
-            // r728: a WHOLE block needs no read of the old contents.
-            if chunk != fscbase.BS {
-                if b == fscbase.zeroed_block {
-                    octets.zero(fscgeom.buf_dt(state), fscbase.BS)
-                } else if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
-                    return n
-                }
-                fscgeom.copy(src + n, fscgeom.buf_dt(state) + inb, chunk)
-                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
-                    return n
-                }
-            } else if !ofsj.write(state, b, src + n) {
-                return n
-            }
             n = n + chunk
         }
     }

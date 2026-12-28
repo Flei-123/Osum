@@ -1,378 +1,229 @@
-# OFS-JOURNAL.md -- was einen Stromausfall ueberlebt, und was nicht
+# OFS-JOURNAL.md -- what survives a power failure, and what does not
 
-*Runde FSROBUST, Abschnitt 2 und 3. 28.08.2026. Die Zahlen in § 5 kommen
-aus `tools/fsrobust/run.sh`, Abschnitt "Stromausfall"; jede einzelne ist
-ein Lauf, in dem QEMU mit SIGKILL abgeschossen wurde.*
+The mode is `data=ordered`, as in ext4: metadata goes through a redo journal,
+file contents go straight to their home blocks. Code: `kernel/fs/ofsj.fi` and
+`kernel/fs/ofsj/`. Gate: `tools/fsrobust/run.sh`.
 
 ---
 
-## 1. Die Entscheidung: Journal, nicht Copy-on-Write
+## 1. The decision: journal, not copy-on-write
 
-Der Auftrag laesst die Wahl. Sie faellt auf das Journal, und zwar aus
-drei Gruenden, die alle in `kernel/fs.fi` stehen und nicht in einer
-Vorliebe.
-
-### 1.1 In OFS *ist* die Inodenummer die Stelle auf der Platte
+### 1.1 In OFS the inode number *is* the position on disk
 
 ```
 inode_block_of(ino) = itable + (ino - 1) / inodes_per_block
 ```
 
-Das ist keine Tabelle und keine Abbildung -- die Nummer IST die Adresse.
-`kernel/ofs.fi` gibt der VFS-Schicht genau diese Nummer als **Knoten**
-heraus, und der Kopf jener Datei sagt es ausdruecklich: *"DER KNOTEN VON
-OFS IST DIE INODENUMMER."*
+That is neither a table nor a mapping: the number is the address, and OFS hands
+exactly this number to the VFS as the node. Copy-on-write puts a changed inode
+somewhere else, which leaves two expensive choices:
 
-Copy-on-Write heisst: ein geaenderter Inode landet **woanders**. Dann
-gibt es zwei Wege, und beide sind teuer:
+* **An indirection table** (like the ZFS object set or the btrfs root tree). It
+  is a second structure that has to be written atomically itself.
+* **A new inode number per write.** That breaks `stat` (the number is the
+  identity of a file), the name index, hard links and `rename`.
 
-* **Eine Umleitungstafel** (wie ZFS' Object Set oder btrfs' Root Tree).
-  Das ist eine zweite Datenstruktur, die selbst atomar geschrieben werden
-  muss -- also braucht man doch wieder einen atomaren Wurzelwechsel, nur
-  fuer eine Tafel, die es vorher nicht gab. Ein halbes Dateisystem mehr.
-* **Eine neue Inodenummer je Schreiben.** Das bricht `stat` (die
-  Inodenummer ist die Identitaet einer Datei), den Namensindex aus Runde
-  K15, den harten Verweis (zwei Namen, EINE Nummer) und die Zusage aus
-  Runde OFS3, die die Inodenummer VOR und NACH `rename` vergleicht und
-  Gleichheit verlangt.
+### 1.2 Copy-on-write needs more than one bit per block
 
-### 1.2 CoW braucht mehr als ein Bit je Block
+While the old and the new root are both valid, a block belongs to both. The OFS
+bitmap has one bit per block; it would have to become a counter, which changes
+the format of every existing disk. The journal only uses **two superblock
+words** that were zero before, and zero still means "as before".
 
-Solange die alte und die neue Wurzel gleichzeitig gelten, gehoert ein
-Block **beiden**. Die Karte von OFS hat ein Bit je Block. Sie muesste ein
-Zaehler werden -- und damit aendert sich das Format fuer JEDE bestehende
-Platte, auch fuer die, die nie CoW benutzen wird.
+### 1.3 What copy-on-write would do better
 
-Das Journal aendert am Format **zwei Woerter im Superblock**, die vorher
-null waren. Und eine Null heisst dort seit Runde K13 "wie vorher".
-
-### 1.3 Der Auftrag beschreibt das Journal woertlich
-
-> "erst Absicht protokollieren, dann ausfuehren, dann Eintrag loeschen"
-
-Das sind genau die Schritte 2, 5 und 6 in § 2.
-
-### 1.4 Was CoW besser koennte -- und das gehoert dazu
-
-**CoW schreibt jeden Block einmal, das Journal schreibt ihn zweimal.**
-Der Preis ist gemessen und steht in § 6. CoW haette ausserdem
-Schnappschuesse fast geschenkt (Runde TRESOR baut sie heute in Ring 3
-nach). Wer OFS eines Tages auf CoW umbaut, faengt bei § 1.1 an und
-braucht eine Umleitungstafel; diese Runde hat das nicht getan, weil der
-Gewinn -- ein Schreibvorgang statt zwei -- den Umbau von `stat`, `link`
-und `rename` nicht aufwiegt.
+It writes every block once; the journal writes journaled blocks twice. Since
+only metadata is journaled, this no longer applies to file contents. Snapshots
+would be nearly free with copy-on-write; OFS builds them in ring 3 instead.
 
 ---
 
-## 2. Das Verfahren
+## 2. The procedure
 
-Ein **Redo-Journal mit sofortigem Nachtragen** -- ext3 nennt diese
-Betriebsart `data=journal`, und die Wahl fuer die volle Fassung statt
-`data=ordered` ist der Kern von § 4.
-
-Der ganze Code steht in `kernel/ofsj.fi`, 380 Zeilen. Eine Umschreibung
-laeuft so:
+A **redo journal with immediate checkpoint**. One transaction runs like this:
 
 ```
-  1. ABSICHT        jeder Block, den fs.fi schreiben will, geht ZUERST
-                    in den Journalbereich, an einen Platz. Der Platz
-                    merkt sich, WOHIN der Block gehoert, und einen
-                    Streuwert ueber seinen Inhalt.
-  2. BESTAETIGEN    Zieltafel und Kopfblock hin, dann FLUSH CACHE, dann
-                    -- als LETZTES und in EINEM Sektor -- der
-                    Bestaetigungsblock mit Folgenummer und Pruefsumme,
-                    dann noch einmal FLUSH CACHE.
-  3. NACHTRAGEN     jeder Platz an sein Ziel. Das ist die eigentliche
-                    Aenderung der Platte.
-  4. LOESCHEN       der Bestaetigungsblock wird genullt.
+  0. DATA        file contents go to their home blocks (write-behind table)
+  1. INTENT      every metadata block goes into the journal first; the slot
+                 remembers where the block belongs and a hash of its content
+  2. COMMIT      target table and head block, then the file data of step 0 is
+                 flushed, then -- last, and in ONE sector -- the commit block
+                 with sequence number and checksum, then FLUSH CACHE again
+  3. CHECKPOINT  every slot goes to its target
+  4. CLEAR       the commit block is zeroed
 ```
 
-**Der Bestaetigungssektor ist der Kippschalter.** Davor gilt der alte
-Zustand, danach der neue. Er ist EIN Sektor, weil ein Sektor die
-kleinste Einheit ist, ueber die eine Platte ueberhaupt eine Aussage
-macht.
+**The commit sector is the switch.** Before it the old state holds, after it the
+new one. It is one sector because a sector is the smallest unit a disk makes any
+promise about.
 
-### Die Lage auf der Platte
+### What is journaled
 
-Der Journalbereich liegt **zwischen Inodetabelle und Datenbereich**. Das
-ist die billigste Stelle, die es gibt: die Karte traegt seit Runde 62
-alles vor `data_start` als belegt ein, also braucht es keine
-Sonderbehandlung im Zuteiler, keine in `df` und keine in `fsck`.
+Bitmaps, inodes, pointer blocks, directory entries and symlink targets. File
+contents are not: `ofsj.write_data` writes them in place. The one exception: a
+block that already has a slot in the open transaction is updated in that slot,
+because its checkpoint would otherwise undo the write.
+
+### Rules that keep ordered mode safe
+
+* **Data before metadata.** `jdata.sync_data` makes every file block written in
+  place durable before the next commit record. A newly allocated block therefore
+  never shows old foreign data after a crash.
+* **Freed blocks are not reused before the commit of their release.** On disk
+  they still belong to the old owner. The allocator also reads the committed
+  bitmap and skips what is taken there. A nearly full volume commits first
+  instead of reporting a false ENOSPC.
+* **No stale checkpoint.** A freshly allocated data block that the write is
+  going to fill is not zeroed through the journal.
+* **A failed data write aborts the journal**, because pending metadata may point
+  at exactly those blocks.
+* **fsync** returns only after data and metadata are on the medium.
+
+### Layout on disk
+
+The journal area lies **between the inode table and the data area**. The bitmap
+already marks everything before `data_start` as used, so the allocator, `df` and
+`fsck` need no special case.
 
 ```
-  jstart + 0        Kopf:          Kennung, Folgenummer, Anzahl
-  jstart + 1..8     Zieltafel:     512 Blocknummern zu acht Oktetten
-  jstart + 9..520   Nutzlast:      512 Bloecke
-  jstart + 521      Bestaetigung:  Kennung, Folgenummer, Anzahl, Summe
-                                   -------- 522 Bloecke
+  jstart + 0        head:     magic, sequence number, count
+  jstart + 1..8     targets:  512 block numbers of eight bytes each
+  jstart + 9..520   payload:  512 blocks
+  jstart + 521      commit:   magic, sequence number, count, checksum
+                              -------- 522 blocks
 ```
 
-### Lesen waehrend einer Umschreibung
+### Reading during a transaction
 
-`fs.fi` liest und schreibt denselben Block mehrfach in einer Umschreibung
--- `block_alloc` liest die Karte, setzt ein Bit, schreibt sie; der
-naechste `block_alloc` liest sie wieder. **Wuerde er die alte Fassung
-sehen, gaebe er denselben Block zweimal her.** `ofsj.read` liefert
-deshalb den Block AUS DEM JOURNAL zurueck, wenn er in der laufenden
-Umschreibung liegt.
+`fs.fi` reads and writes the same block several times in one transaction
+(`block_alloc` reads the bitmap, sets a bit, writes it). `ofsj.read` therefore
+returns the block **from the journal** while it is part of the open transaction,
+or the same block would be handed out twice.
 
-### Wo es eingehaengt ist
+### Where it hooks in
 
-An **`fs.enter` und `fs.leave`** -- an dem Paar, das seit Runde 62 ohnehin
-jede kritische Stelle dieser Datei klammert. Eine Liste von Aufrufstellen
-waere eine Liste, die jemand vergessen kann; ein Paar, an dem alles
-vorbeikommt, ist keine. Und weil `enter`/`leave` schon
-wiedereintrittsfaehig sind, ist "eine Datei anlegen" von selbst EINE
-Umschreibung und nicht drei: `create_path` ruft `dir_add` ruft
-`write_at`, und bestaetigt wird erst, wenn der aeusserste herauskommt.
+At **`fs.enter` and `fs.leave`**, the pair around every critical section. They
+are reentrant, so "create a file" is ONE transaction: the commit happens only
+when the outermost caller leaves.
 
 ---
 
-## 3. Was nach einem Stromausfall passiert -- alle Faelle
+## 3. What happens after a power failure
 
-| Strom weg ... | gueltige Bestaetigung? | was `mount` tut | Ergebnis |
+| power lost ... | valid commit? | what `mount` does | metadata |
 |---|:--:|---|---|
-| in Schritt 1 (Absicht) | nein | nichts | der **alte** Zustand, und er ist stimmig -- die Platte wurde noch nicht angefasst |
-| beim Schreiben des Bestaetigungssektors | Kennung ja, Summe nein | verwirft | der **alte** Zustand |
-| in Schritt 3 (Nachtragen) | ja | traegt ALLES nach | der **neue** Zustand |
-| in Schritt 4 (Loeschen) | ja | traegt noch einmal nach | der **neue** Zustand |
+| during step 1 | no | nothing | the **old** state, consistent |
+| while writing the commit sector | magic yes, sum no | discards | the **old** state |
+| during step 3 | yes | replays everything | the **new** state |
+| during step 4 | yes | replays once more | the **new** state |
 
-Das Nachtragen ist **wiederholbar**: denselben Block noch einmal mit
-demselben Inhalt zu ueberschreiben aendert nichts. Deshalb ist der dritte
-und der vierte Fall derselbe.
+Replaying is **repeatable**, so the last two cases are the same.
 
-### Die Pruefsumme ist kein Schmuck
+### What this means for file contents
 
-Ein halb geschriebener Bestaetigungssektor koennte die Kennung schon
-tragen und die Zahlen noch nicht. Ohne Pruefsumme wuerde er als gueltig
-gelesen und Muell nachgetragen -- also genau der Schaden entstehen, gegen
-den das Ganze gebaut ist.
+| operation | after a crash before the commit |
+|---|---|
+| overwriting existing bytes | each sector is old or new; the file may be a mix |
+| appending, filling holes | the old size; new blocks are not part of the file |
+| write to a temp file + `rename` | the old file or the new one, never a mix |
+| anything followed by a successful `fsync` | the new contents |
 
-**Gemessen:** `tools/fsrobust/corrupt.py jmuell` legt einen
-Bestaetigungsblock mit richtiger Kennung, plausibler Anzahl und
-FALSCHER Summe an. Der Kern haengt das Abbild ein und traegt nichts nach:
+A program that needs "all old or all new" writes a temp file and renames it.
 
-```
-osum: mount=1
-fsck: journal_open = 0        (die Bestaetigung ist nach dem Einhaengen weg)
-fsck: errors = 0        (das Dateisystem ist unversehrt)
-```
+### The checksum is not decoration
 
-### Und ein zweiter Fall, der aelter ist als diese Runde
+A half-written commit sector could already carry the magic but not yet the
+numbers. `tools/fsrobust/corrupt.py jmuell` builds a commit block with the right
+magic, a plausible count and a WRONG sum; the kernel mounts the image and
+replays nothing.
 
-`fs.format_as` schrieb den Superblock als **ERSTES**. Ein Formatieren,
-dem der Strom ausging, hinterliess damit eine gueltige Kennung ueber
-einer Karte und einer Inodetabelle, die es noch gar nicht gab -- und
-`mount` glaubte ihr und las Muell als Inodes. Seit dieser Runde geht der
-Superblock als **LETZTES** hin. Ein abgebrochenes Formatieren ist damit
-"keine Platte dieser Art", und das ist die Wahrheit ueber sie.
+### Formatting
+
+The superblock is written **last** by `fs.format_as`, so an interrupted format
+leaves "no disk of this kind" instead of a valid magic over garbage.
 
 ---
 
-## 4. Warum die DATEN mitgesichert werden und nicht nur die Verwaltung
+## 4. Why file contents are not journaled
 
-ext3 und ext4 sichern in ihrer Standardbetriebsart (`data=ordered`) nur
-die Verwaltung: Daten gehen an ihren Platz, danach die Metadaten. Das
-haelt das Dateisystem heil, aber es hat eine Luecke, und die ist genau
-der Fall, um den es hier geht:
-
-> **Eine Datei an DERSELBEN Stelle zu ueberschreiben.**
-
-Die Metadaten aendern sich dabei nicht (Groesse gleich, Bloecke gleich),
-also gibt es nichts zu protokollieren -- und die Datei ist nach einem
-Stromausfall vorne neu und hinten alt.
-
-Deshalb misst diese Runde genau das: `kernel/user/fsrw.fi` haelt zwei
-Dateien von je 4.096 Oktetten offen und ueberschreibt sie in jeder Runde
-vollstaendig. Die ersten acht Oktette tragen die Rundennummer, die
-restlichen 4.088 ein Muster, das AUS IHR ausgerechnet ist. Eine
-gemischte Datei faellt damit auf, statt wie eine gueltige auszusehen.
-
-**Und die Gegenprobe zeigt, dass die Messung wirklich misst:** mit dem
-Wort `nojournal` -- derselbe Kern, dieselbe Platte, ein Wort Unterschied
--- treten genau diese gemischten Dateien auf. Die Zahlen stehen in § 5.
+Journaling them (`data=journal`) wrote every byte twice and made large writes
+slow. The only thing it bought on top of `data=ordered` was atomic in-place
+overwrite, which Linux does not promise by default either. The owner decided on
+2026-12-28 that a file overwritten in place may be half old and half new after a
+crash. This covers **only** the contents of overwritten data: metadata stays
+atomic, and the rules of section 2 still hold.
 
 ---
 
-## 5. Der Beweis: SIGKILL mitten im Schreiben
+## 5. The proof: SIGKILL in the middle of writing
 
-### Wie gemessen wurde
+QEMU is killed with `-9` while the guest writes; the disk runs with
+`cache=directsync`, otherwise the page cache of the host would survive the kill
+and nothing would be measured. The same kernel then boots on the same bytes and
+checks them with `fsrv` (ring 3) and `fsck`, and the host reads the image.
+
+* `crash.sh` + `check.py`: files stay consistent. A file overwritten in place
+  may be torn between sectors, never inside one.
+* `ordered.sh` + `ordered_check.py` with `kernel/user/fsrord.fi`: one file per
+  promise (overwrite, fsync, temp + rename, freed and reused blocks, fresh
+  blocks). Every sector must hold whole data of its own file. Even runs boot
+  with `nowblazy` (every block written through at once), odd runs keep the data
+  in the write-behind table.
+* Counter-proof: with the word `nojournal` the same kills damage the disk.
+
+Limit of the proof: a kill cannot show a reordering inside the disk cache, and
+the window between a missing data flush and the commit record is too narrow to
+be hit reliably.
+
+---
+
+## 6. What it costs
+
+For a transaction with `n` distinct metadata blocks and `d` data blocks:
+
+| | block writes |
+|---|---|
+| without journal | `n + d` |
+| with journal | `2n + d + ceil(n/64) + 3` |
+| plus | the cache flushes of the commit |
+
+The fixed overhead matters for small metadata changes and not for large writes.
+
+---
+
+## 7. What this does NOT protect against
+
+This list is the most important section: everything above holds only under these
+assumptions.
+
+1. **A disk that lies.** A write cache that ignores FLUSH CACHE can put the
+   commit record on the medium BEFORE the payload or the data.
+2. **A torn sector outside the commit.** The checksum covers the commit sector
+   and the journal payload. A data block the disk returns half written is not
+   detected; that needs a checksum per block and another format.
+3. **Bit rot.** `fsck` only finds what violates the structure.
+4. **Atomic overwrite of file contents.** See sections 3 and 4.
+5. **Two cores at once.** There is one transaction state (`kstate.JR_OFF`),
+   guarded by `atomic.L_FS`; writers run one after the other.
+6. **Raw writes to `/dev/hda`.** They bypass the journal, as in any Unix.
+7. **A change larger than one transaction.** Above 512 journaled blocks it is
+   split: each piece is atomic, the sequence is not.
+8. **`create` and `write` as TWO system calls.** A new, not yet written file
+   survives a crash with zero bytes.
+9. **FAT.** `kernel/fat.fi` has none of this.
+10. **A power failure during formatting**, beyond leaving the disk unmountable.
+
+---
+
+## 8. How to switch it on
 
 | | |
 |---|---|
-| Abbild | 32 MiB (65.536 Bloecke), Fassung 3, 512 Inodes, Journal ab Block 273 |
-| Platte an QEMU | `cache=directsync` -- O_DIRECT\|O_DSYNC, kein Seitenpuffer des Wirts |
-| Abschuss | `kill -9` auf QEMU, nachdem `fsrw` gemeldet hat, dass es schreibt |
-| Wartezeit | vom WIRT gewuerfelt, 1831 bis 5598 ms |
-| danach | derselbe Kern auf denselben Oktetten: `fsrv` (Ring 3), `fsck /dev/hda`, dann liest der WIRT das Abbild (`check.py`) |
+| image on the host | `mkfs.py build <image> <blocks> --v3 --journal ...` |
+| format in the kernel | word `jrnlfmt` on the command line |
+| switch off (counter-proof) | word `nojournal` |
+| inspect | `/bin/fsck /dev/hda` reports `journal = <blocks>` and `joffen = 0/1` |
 
-**`cache=directsync` ist der wichtigste Schalter des ganzen Tests.** Ohne
-ihn landen die Schreibvorgaenge des Gastes im Seitenpuffer des Wirts, und
-der ueberlebt ein SIGKILL an QEMU muehelos -- der Test waere dann ein
-Test darueber, dass Linux keinen Speicher verliert.
-
-### Das Ergebnis: 60 Laeufe, 0 beschaedigte Faelle
-
-| | |
-|---|---:|
-| Laeufe | **60** |
-| Laeufe, die danach nicht mehr hochkamen | **0** |
-| **beschaedigte Faelle, in Ring 3 gemessen (`fsrv`)** | **0** |
-| **beschaedigte Faelle, von `/bin/fsck` gefunden** | **0** |
-| **beschaedigte Faelle, vom WIRT gefunden (`check.py`)** | **0** |
-| fertige Schreibrunden vor dem Abschuss | 0 bis 11, Median 6, zusammen 349 |
-
-### Und der Beweis, dass dabei ueberhaupt etwas zu tun war
-
-Eine Null ist auch dann eine Null, wenn nichts passiert ist. `fs.mount`
-meldet deshalb seit dieser Runde jedes Nachtragen auf der seriellen
-Leitung, und `crash.sh` zaehlt die Zeile mit:
-
-| | |
-|---|---:|
-| **Laeufe, in denen das Journal WIRKLICH nachgetragen hat** | **11 von 60** |
-| dabei nachgetragene Bloecke je Lauf | 2, 5, 5, 6, 8, 8, 9, 9, 9, 9, 9 |
-| zusammen | 79 Bloecke |
-
-In diesen 11 Laeufen traf der Abschuss also genau das Fenster zwischen
-Bestaetigung und Nachtragen -- den Fall, fuer den das ganze Verfahren
-gebaut ist. In den uebrigen traf er das Fenster davor, und dort war
-nichts zu tun, weil auf der Platte noch der alte Zustand stand.
-
-### Die Gegenprobe: dieselben Abschuesse mit `nojournal`
-
-Derselbe Kern, dieselbe Platte, EIN Wort Unterschied auf der
-Befehlszeile. Wenn hier keine Schaeden auftraeten, haette die Null oben
-nichts zu sagen.
-
-| | |
-|---|---:|
-| Laeufe | **60** |
-| **Laeufe mit Schaden** | **4** (7 %) |
-
-Die Schaeden verteilen sich auf genau die zwei Klassen, gegen die das
-Journal gebaut ist (ueber beide Gegenproben-Laeufe zusammengezaehlt,
-120 Laeufe):
-
-| Schaden | Faelle | was es ist |
-|---|---:|---|
-| `/d/roll: Oktett N gehoert nicht zu Generation G` | 7 | eine Datei, die VORNE NEU und HINTEN ALT ist -- das halb geschriebene Ueberschreiben an derselben Stelle |
-| `verloren=1` | 4 | ein Block, der in der Karte belegt ist und zu keiner Datei gehoert -- eine Zuteilung, deren zweite Haelfte nicht mehr kam |
-
-### Ein zweiter Lauf, davor
-
-Dieselbe Anordnung, ohne den Zaehler fuer das Nachtragen: **60 Laeufe mit
-Journal, 0 Laeufe mit Schaden**; 60 Laeufe mit `nojournal`, **7 Laeufe
-mit Schaden**.
-
-**Zusammen also 120 Abschuesse mit Journal und 0 beschaedigte Faelle --
-gegen 11 von 120 ohne.**
-
-
----
-
-## 6. Was es kostet
-
-### Wie viele Schreibvorgaenge -- ausgerechnet, nicht geschaetzt
-
-Fuer eine Umschreibung mit `n` verschiedenen Bloecken:
-
-| | Schreibvorgaenge |
-|---|---|
-| ohne Journal | `n` |
-| mit Journal | `2n + ceil(n/64) + 3` (Nutzlast, Zieltafel, Kopf, Bestaetigung, Nachtragen, Loeschen) |
-| dazu | vier `FLUSH CACHE` je Umschreibung |
-
-| Fall | ohne | mit | Faktor |
-|---|---:|---:|---:|
-| ein Inode anfassen (`chmod`), n=1 | 1 | 6 | **6,0** |
-| ein `write` von 4.096 Oktetten, n=9 | 9 | 22 | **2,4** |
-| eine volle Umschreibung, n=512 | 512 | 1.035 | **2,0** |
-
-Der feste Aufwand von fuenf Bloecken je Umschreibung faellt bei kleinen
-Aenderungen ins Gewicht und bei grossen nicht. Das ist der Preis dafuer,
-dass eine Aenderung ueberhaupt einen Zeitpunkt hat, an dem sie gilt.
-
-### Und auf der Uhr
-
-Fuenfzehn Schreibrunden von `fsrw`, sieben Messungen je Betriebsart,
-dazwischen abwechselnd, damit ein Trend der Maschine beide gleich
-trifft. Abgezogen ist der Leerlauf (booten und eine Runde: Median
-5.445 ms aus vier Messungen).
-
-| | Median gesamt | abzueglich Leerlauf | je Runde |
-|---|---:|---:|---:|
-| mit Journal | 9.495 ms | 4.050 ms | 270 ms |
-| ohne Journal | 8.425 ms | 2.980 ms | 199 ms |
-| | | **Faktor 1,36** | |
-
-**Diese Zahl ist schwach bestimmt, und das gehoert dazu.** Die Maschine
-war waehrend der Messung geteilt (Lastmittel 13 bis 30, mehrere andere
-QEMU-Laeufe daneben); die Einzelwerte streuten von 8.777 bis 14.400 ms
-mit Journal und von 7.516 bis 13.203 ms ohne. Die Streuung ueberlappt.
-Verlaesslich ist die Tabelle darueber -- sie zaehlt Schreibvorgaenge und
-nicht Sekunden.
-
-
----
-
-## 7. Wovor das NICHT schuetzt
-
-Diese Liste ist der wichtigste Abschnitt der Datei. Alles, was oben
-steht, gilt unter genau den Annahmen, die hier stehen -- und wer sie
-nicht kennt, haelt die Absicherung fuer mehr, als sie ist.
-
-1. **Vor einer Platte, die luegt.** Das ganze Verfahren beruht darauf,
-   dass ein `blk.write`, das zurueckkommt, wirklich auf dem Medium ist.
-   Eine Platte mit Schreibpuffer, die FLUSH CACHE ignoriert (es gibt
-   solche), kann die Bestaetigung VOR der Nutzlast ablegen. Dann traegt
-   die Wiederherstellung Muell nach. `ofsj.commit` schickt zweimal FLUSH
-   CACHE; mehr kann eine Software nicht tun.
-2. **Vor einem zerlegten Sektor ausserhalb der Bestaetigung.** Die
-   Pruefsumme deckt den Bestaetigungssektor und die Nutzlast im Journal.
-   Ein Datenblock, den die Platte selbst halb beschrieben zurueckgibt,
-   wird nicht erkannt -- dafuer braeuchte jeder Block eine Pruefsumme,
-   und das ist ein anderes Format.
-3. **Vor Bitfaeule.** Ein Oktett, das auf der Platte von selbst kippt,
-   faellt niemandem auf. `fsck` findet daraus nur, was die Struktur
-   verletzt.
-4. **Vor zwei Kernen gleichzeitig.** Der Zustand der Umschreibung liegt
-   EINMAL in `kdata` (`kstate.JR_OFF`), geschuetzt durch `atomic.L_FS`
-   wie der Rest von `fs.fi`. Zwei Kerne, die gleichzeitig schreiben,
-   laufen nacheinander durch -- das ist richtig, aber es ist auch die
-   Grenze: eine zweite gleichzeitige Umschreibung gibt es nicht.
-5. **Vor `/dev/hda`.** Wer roh auf das Blockgeraet schreibt (`devfs`),
-   geht am Journal vorbei. Das ist in jedem Unix so und trotzdem eine
-   Luecke.
-6. **Vor einem Schreiben, das groesser ist als eine Umschreibung.** Ueber
-   512 Bloecke hinaus wird zerlegt (§ 2); jedes Stueck ist fuer sich
-   unteilbar, die Folge nicht. Aus Ring 3 kann das heute nicht vorkommen
-   (`MAX_IO` = 4.096), aber ein Aufrufer im Kern koennte es ausloesen.
-7. **Vor `create` und `write` als ZWEI Systemaufrufen.** Eine frisch
-   angelegte, noch nicht beschriebene Datei ueberlebt einen Stromausfall
-   mit NULL Oktetten. Das ist kein Schaden am Dateisystem -- es ist die
-   Wahrheit ueber zwei Aufrufe -- aber wer "die Datei ist entweder da
-   oder nicht" braucht, muss in eine Nebendatei schreiben und
-   umbenennen. `rename` ist EINE Umschreibung und damit unteilbar.
-8. **Vor FAT.** `kernel/fat.fi` hat nichts davon und bekommt auch nichts.
-   Ein Server legt seine Daten nicht auf FAT.
-9. **Vor einem Formatieren, dem der Strom ausgeht -- bis auf die
-   Kennung.** Es bleibt eine Platte zurueck, die sich nicht einhaengen
-   laesst. Das ist besser als eine, die sich falsch einhaengen laesst,
-   aber die Daten von vorher sind trotzdem fort.
-
----
-
-## 8. Wie man es einschaltet
-
-| | |
-|---|---|
-| Abbild auf dem Wirt | `mkfs.py build <abbild> <bloecke> --v3 --journal ...` |
-| Formatieren im Kern | Wort `jrnlfmt` auf der Befehlszeile |
-| Abschalten (Gegenprobe) | Wort `nojournal` |
-| Nachsehen | `/bin/fsck /dev/hda` meldet `journal = <bloecke>` und `joffen = 0/1` |
-
-Ohne Journalbereich verhaelt sich alles wie vor dieser Runde -- eine
-Null in `SB_JSTART` heisst "kein Journal", und ein Kern von gestern
-liest eine Platte MIT Journal, ohne davon zu wissen: er sieht nur einen
-Datenbereich, der etwas spaeter anfaengt.
+Without a journal area a zero in `SB_JSTART` means "no journal". An older kernel
+reads a disk WITH a journal without knowing about it: it only sees a data area
+that starts a little later.

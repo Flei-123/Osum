@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
 ULD=kernel/user/user.ld
-PROGS="sh ls cat echo rm df touch mkdir sleep fsrlim fsrw fsrv fsck"
+PROGS="sh ls cat echo rm df touch mkdir sleep fsrlim fsrw fsrv fsrord fsck"
 #
 LAEUFE=${FSR_LAEUFE:-40}
 PAR=${FSR_PAR:-4}
@@ -140,6 +140,21 @@ num "Laeufe, die danach NICHT mehr hochkamen" "$n_b" eq 0
 num "BESCHAEDIGTE FAELLE (Ring 3)" "$n_s" eq 0
 num "BESCHAEDIGTE FAELLE (fsck)" "$n_f" eq 0
 num "BESCHAEDIGTE FAELLE (Wirt)" "$n_w" eq 0
+
+echo
+echo "== 3a. ordered data: $LAEUFE kills against its promises =="
+mkdir -p "$TMPD/ordruns"
+seq 1 "$LAEUFE" | xargs -P "$PAR" -I{} sh -c \
+    "bash tools/fsrobust/ordered.sh $TMPD/j.img $TMPD/ordruns {} 2>&1" \
+    > "$TMPD/ordered.log" 2>&1
+grep -v '^run=' "$TMPD/ordered.log" | sed 's/^/        /'
+o_l=$(grep -c '^run=' "$TMPD/ordered.log")
+num "ordered: runs done" "$o_l" eq "$LAEUFE"
+num "ordered: writer reached its loop" "$(grep -c '^run=.*started=1' "$TMPD/ordered.log")" eq "$LAEUFE"
+num "ordered: runs that reported an fsync before the kill" \
+    "$(grep -c '^run=.*synced=[1-9]' "$TMPD/ordered.log")" ge 1
+num "ordered: fsck errors after replay" "$(grep -c '^run=.*fsck=[1-9?]' "$TMPD/ordered.log")" eq 0
+num "ordered: broken data promises" "$(grep -c '^run=.*check=[1-9]' "$TMPD/ordered.log")" eq 0
 
 echo
 echo "== 3b. the plain image (no journal): $LAEUFE kills =="
