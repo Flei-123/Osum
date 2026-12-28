@@ -15,6 +15,7 @@ px() {
     python3 -I tools/qsmedia/px.py "$1" "$2" "$3"
 }
 
+printf '1\n' > "$TMPD/flag"
 cat > "$TMPD/dreh.txt" <<'DEOF'
 warteauf 'launcher: ready' || 120
 warte 6
@@ -98,7 +99,9 @@ run_variant() {
     local D="$TMPD/$name"
     for try in 1 2; do
         rm -rf "$D"
-        bash tools/design/eh6.sh "$D" res=1280x800 accel=kvm progs="$progs" drehbuch="$TMPD/dreh.txt" > "$TMPD/$name.log" 2>&1
+        bash tools/design/eh6.sh "$D" res=1280x800 accel=kvm progs="$progs" moreprogs=term "xfile=/etc/termdump=$TMPD/flag" \
+            drehbuch="$TMPD/dreh.txt" > "$TMPD/$name.log" 2>&1
+        python3 -I tools/lib/termlegacy.py "$D/serial.txt" 2>/dev/null
         grep -aq 'qs: open ' "$D/serial.txt" 2>/dev/null && break
     done
     if [ -n "${QSMEDIA_OUT:-}" ]; then
@@ -124,7 +127,8 @@ for c in toggle next prev; do
 done
 if grep -aqE "wm: tw[0-9]+ [0-9]+ \[.*Demo-Song" "$S"; then ok "media.current names the session"; else bad "media.current did not show Demo-Song"; fi
 if grep -aqE "wm: tw[0-9]+ [0-9]+ \[.*err" "$S"; then ok "control for a session that does not exist is refused"; else bad "control for a ghost owner was not refused"; fi
-nplay=$(grep -aoE 'qs: mplay +x=' "$S" | wc -l)
+# The panel reports its boxes on every redraw, so count openings that show the card, not report lines.
+nplay=$(awk '/qs: open /{seen=0} /qs: mplay +x=/ && !seen {seen=1; n++} END {print n+0}' "$S")
 nopen=$(grep -aoE 'qs: open ' "$S" | wc -l)
 if [ "$nopen" -ge 5 ] && [ "$nplay" -ge 4 ] && [ "$nplay" -lt "$nopen" ]; then
     ok "the card is there while the session lives ($nplay of $nopen openings) and gone after media.end"

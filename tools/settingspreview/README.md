@@ -36,6 +36,7 @@ page repaints forever (`OSUMRUN_BUSY_CAP_MS`). `OSUMRUN_TRACE=1` logs every dama
   `wifisaved` (with `wifi`: the network is saved but `/proc/wlan` has no `conn` line, so it is not connected), `net`, `touchpad`, `touchscreen`, `mouse` (`/proc/inputdevs`, `/proc/inputdiag`), `wififail` (alone: a bound adapter whose last join failed, `fail=eap-no-method`), `tpoldconf` (alone: the 16-key `/etc/touchpad.conf` with `tap2=false`), `moldconf` / `mfalseconf` (alone: `/etc/mouse.conf` with `accel=0` of the pre-checkbox writer / `accel=false`), `sleep` (`/proc/sleep` mode s3), `battery`, `lid`, `profile` (power table answers in `src/bus.c`),
   `backlight`, `gfx`, `multihead` (display table), `audio`, `mic` (audio table), `usbnet` (`/proc/usbnet`: the USB tethering row of the Network page appears). `tools/settingscaps` renders pages with none and with `all`.
 - `fake=nonet` -- the kernel answers no network query (CAP_NET missing): every net-needing control must be greyed with its reason. Not part of `all`.
+- `fake=bt` -- a Bluetooth adapter with paired and found devices. Environment: `OSUMRUN_ALPHA=1` keeps the window's transparency (PAM instead of PPM; `tools/panelpreview` lays the popup over a picture with it).
 - `text=lcd` -- sub-pixel text as on real hardware; the default `grey` is what a VM (and so the QEMU gate) draws.
 
 ## Differences from the QEMU gate (`tools/settingsui`)

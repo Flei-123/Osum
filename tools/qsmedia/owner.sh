@@ -11,6 +11,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 BASE=$(grep -m1 '^BASE=' tools/qsmedia/run.sh | sed -E 's/^BASE="(.*)"$/\1/')
 
+printf '1\n' > "$TMPD/flag"
 cat > "$TMPD/ev.sh" <<'EOS'
 echo ==EV-FOREIGN==
 act call media.control cmd=pause owner=user:Demo
@@ -48,7 +49,9 @@ D="$TMPD/o"
 for try in 1 2; do
     rm -rf "$D"
     EH_MKFS_EXTRA="/apps/ /apps/ev.prog/ /t/ /apps/ev.prog/start=$DESIGNBUILD/sh.elf /t/ev.sh=$TMPD/ev.sh" \
-        bash tools/design/eh6.sh "$D" res=1280x800 accel=kvm progs="$BASE mediad" drehbuch="$TMPD/dreh.txt" tafel=nein > "$TMPD/o.log" 2>&1
+        bash tools/design/eh6.sh "$D" res=1280x800 accel=kvm progs="$BASE mediad" moreprogs=term "xfile=/etc/termdump=$TMPD/flag" \
+            drehbuch="$TMPD/dreh.txt" tafel=nein > "$TMPD/o.log" 2>&1
+    python3 -I tools/lib/termlegacy.py "$D/serial.txt" 2>/dev/null
     grep -aq '==EV-END==' "$D/serial.txt" 2>/dev/null && break
 done
 S="$D/serial.txt"

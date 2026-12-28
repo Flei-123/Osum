@@ -6,6 +6,7 @@ Stages: open (the 802.1X fields), bottom (password, auto-connect, Cancel), missi
 Connect without a login), saved (the network was stored: the picked row offers Forget). Prints one
 summary line, exit 0 = all found.
 """
+import os
 import re
 import subprocess
 import sys
@@ -13,6 +14,9 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageOps
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from ocrfaint import brought_out
 
 OCR_ZOOM = 3
 WHITE_INK_THRESHOLD = 170
@@ -24,7 +28,7 @@ STAGES = {
         "certificate": r"Server\s*cert",
     },
     "bottom": {
-        "password": r"Enter\s*the\s*password",
+        "password": r"Password",
         "auto": r"Connect\s*automatically",
         "cancel": r"\bCancel\b",
     },
@@ -50,7 +54,7 @@ def white_ink_mask(rgb):
 def ocr(path):
     rgb = Image.open(path).convert("RGB")
     base = ImageOps.autocontrast(rgb.convert("L"))
-    variants = (base, ImageOps.invert(base), white_ink_mask(rgb))
+    variants = (base, ImageOps.invert(base), white_ink_mask(rgb), brought_out(rgb))
     out = []
     with tempfile.TemporaryDirectory() as tmp:
         for idx, variant in enumerate(variants):

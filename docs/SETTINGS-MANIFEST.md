@@ -21,10 +21,13 @@ sep                                           eine Trennlinie
 row ... endrow                                die Einträge dazwischen stehen nebeneinander in einer Zeile
 field <key> <type> [<label-key>] [<default>]  ein Bedienelement
 needs <cap> | free                            vor einem `field`: Fähigkeit des Geräts, die das Feld braucht (`touchpad`, `wifi`, ...), oder `free` = braucht bewusst nichts (r-caps)
+sign <name>                                   vor einem `field`: Symbol vor der Zeile (Namen: `settings/setsign.fi`)
+sub <label-key>                               vor einem `field`: zweite, leise Zeile unter der Beschriftung
 read <action>                                 direkt nach einem `field`: Aktion am Bus, die den Wert liefert (r149)
 write <action>                                direkt nach einem `field`: Aktion am Bus, die den Wert setzt (r149)
 ```
 
+* `sign`/`sub` gelten ebenso für das **nächste** `field`, je höchstens einmal; vor etwas anderem, doppelt, ohne Namen oder am Dateiende → ganze Datei abgelehnt (Fehler 6/7).
 * `needs`/`free` gelten für das **nächste** `field` (wie `when`; beide dürfen davor stehen, je einmal). Sie vor `label`/`note`/`sep`/`row` oder am Dateiende, doppelt, mit falscher Wortzahl oder mit schlechtem Namen → ganze Datei abgelehnt (Fehler 6/7). Die Namen kommen aus `lib/shell/hwcaps.fi` (`docs/SETTINGS-CAPS.md`); die App greyt das Feld aus und zeigt den Grund, wenn das Gerät die Fähigkeit nicht hat. Gate `tools/settingscaps` verlangt `needs` oder `free` an jedem bedienbaren Feld der eingebauten Seiten.
 * `<…-key>` ist immer ein **Katalogschlüssel** (`locale/<sprache>/messages`): im Manifest steht kein Satz, nur Schlüssel (I18N-Regel).
 * `type`: `bool`, `choice`, `text`, `secret`, `action` (Knopf; `<label-key>` ist die Beschriftung, Pflicht), `status` (eine Textzeile, die die App live füllt), `list`.

@@ -21,7 +21,9 @@ HALT_SECONDS=700
 DISK_BLOCKS=114688
 # qsnet box keys: first network row, password entry, Connect; nxenterprise: TTLS, user name, certificate "do not check".
 KEY_ROW0=60; KEY_PW=41; KEY_CONNECT=42
-SCROLL_NOTCHES=12
+# Wheel notches that bring password and Connect into view: at 200 % the list is short and 12 would run past them.
+SCROLL_NOTCHES_1=12
+SCROLL_NOTCHES_2=4
 KEY_TTLS=9302; KEY_USER=9304; KEY_CA_NONE=9308
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
@@ -32,7 +34,9 @@ mkdir -p "$OUT/blobs"
 python3 -I tools/iwlfh/ref.py gen "$OUT/blobs" > "$OUT/blobs.log" 2>&1 || { bad "firmware reference blobs"; echo "EAPTILE: $pass passed, $fail failed"; exit 1; }
 printf '0e' > "$OUT/fakecount"
 
-write_script() { # <file>
+write_script() { # <file> <scale>
+    local notches="SCROLL_NOTCHES_$2"
+    local SCROLL_NOTCHES=${!notches}
     {
         echo "warteauf 'taskbar: steht|taskbar: geom' || 120"; echo "warte 5"
         echo "taste meta_l-a"; echo "warteauf 'qs: open' || 30"; echo "warte 2"
@@ -64,7 +68,7 @@ run_case() {
     local dir=$1 mode=$2 scale=$3 extra_entry=${4:-} res=1280x800
     [ "$scale" != 1 ] && res=1920x1080
     mkdir -p "$dir"
-    write_script "$dir/script.txt"
+    write_script "$dir/script.txt" "$3"
     local mkfs_extra="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$OUT/blobs/v7.bin /etc/qsnetfake=$OUT/fakecount"
     [ -n "$extra_entry" ] && mkfs_extra="$mkfs_extra $extra_entry"
     AUDIT_PROC=1 AUDIT_DISK_BLOCKS=$DISK_BLOCKS AUDIT_MKFS_EXTRA="$mkfs_extra" \

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from PIL import Image
 
-MIN_TABS = 12
+# The ten groups of the side list are all a scaled-up window shows.
+MIN_TABS = 10
 MIN_OCR_RATIO = 0.7
 MIN_ELLIPSIS_PREFIX = 10
 OCR_ZOOM = 3

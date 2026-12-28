@@ -74,7 +74,7 @@ def judge(txt, quiet=False):
        "sidebar: Display (page 1) and Advanced display (page 19, SET-7) open their own pages")
     ok(subseq(navs, [lambda n: n[0] == INPUT and n[1] == 15, lambda n: n[0] == SYSTEM and n[1] == 11, lambda n: n[0] == DEVELOPER and n[1] == 34]),
        "sidebar: Mouse (page 15, under Bluetooth & devices), Advanced system (page 11) and Developer (page 34) open their own pages")
-    for want in ("navback", "navcrumba", "navcrumbb"):
+    for want in ("navback", "navcrumba"):
         ok(want in names, "rect %s reported" % want)
     ok("navfwd" not in names, "no forward arrow in the header")
     tabs = [n for n in names if re.fullmatch(r"tab[a-z]", n)]

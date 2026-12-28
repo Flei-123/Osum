@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+import os
 import re
 import subprocess
 import sys
@@ -7,6 +8,9 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from ocrfaint import brought_out
 
 OCR_ZOOM = 3
 PANE_LEFT_FRACTION = 0.2
@@ -22,18 +26,24 @@ BUTTON_MIN_ROWS = 15
 BUTTON_MIN_WIDTH_FRACTION = 0.03
 
 
-def ocr_text(path):
-    image = Image.open(path).convert("RGB")
-    left = int(image.width * PANE_LEFT_FRACTION)
-    top = int(image.height * PANE_TOP_FRACTION)
-    image = image.crop((left, top, image.width, image.height))
-    image = image.resize((image.width * OCR_ZOOM, image.height * OCR_ZOOM), Image.LANCZOS)
+def read_words(image):
     with tempfile.TemporaryDirectory() as tmp:
         png = Path(tmp) / "shot.png"
         image.save(png)
         run = subprocess.run(["tesseract", str(png), "-", "--psm", "11"],
                              capture_output=True, text=True, check=False)
     return run.stdout
+
+
+def ocr_text(path):
+    """(words readable as drawn, words readable once faint ones are brought out too)"""
+    image = Image.open(path).convert("RGB")
+    left = int(image.width * PANE_LEFT_FRACTION)
+    top = int(image.height * PANE_TOP_FRACTION)
+    image = image.crop((left, top, image.width, image.height))
+    image = image.resize((image.width * OCR_ZOOM, image.height * OCR_ZOOM), Image.LANCZOS)
+    plain = read_words(image)
+    return plain, plain + read_words(brought_out(image))
 
 
 def is_button_blue(pixel):
@@ -55,23 +65,25 @@ def has_primary_button(path):
     return False
 
 
-def facts(text, shot):
-    return (re.search(REASON, text, re.IGNORECASE) is not None,
-            re.search(REFRESH, text) is not None,
-            has_primary_button(shot))
+def facts(words, shot):
+    plain, all_words = words
+    seen = {"reason": re.search(REASON, all_words, re.IGNORECASE) is not None,
+            "refresh": re.search(REFRESH, all_words) is not None,
+            "lit": re.search(REFRESH, plain) is not None,
+            "connect": has_primary_button(shot)}
+    print("ocr " + " ".join("%s=%s" % item for item in seen.items()))
+    return seen
 
 
-def judge_noadapter(text, shot):
-    reason, refresh, connect = facts(text, shot)
-    print("ocr reason=%s refresh=%s connect=%s" % (reason, refresh, connect))
-    # Refresh stays visible but greyed with its reason (caps rule); a blue primary button would be operable.
-    return reason and refresh and not connect
+def judge_noadapter(words, shot):
+    seen = facts(words, shot)
+    # Refresh stays visible but greyed with its reason (caps rule); a readable label or a blue button would be operable.
+    return seen["reason"] and seen["refresh"] and not seen["lit"] and not seen["connect"]
 
 
-def judge_adapter(text, shot):
-    reason, refresh, connect = facts(text, shot)
-    print("ocr reason=%s refresh=%s connect=%s" % (reason, refresh, connect))
-    return refresh and not reason
+def judge_adapter(words, shot):
+    seen = facts(words, shot)
+    return seen["lit"] and not seen["reason"]
 
 
 JUDGES = {"noadapter": judge_noadapter, "adapter": judge_adapter}

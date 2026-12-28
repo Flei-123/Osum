@@ -8,6 +8,7 @@ Shared parts of gates and test beds.  A gate sources these instead of carrying i
 - `vmstop.sh` -- `osum_vm_stop`: ends the machine when its driving script is done.
 - `guestpointer.py` -- where the mouse pointer of a running guest is (used by `tools/design/drive.py`).
 - `summary.sh` -- counts and prints the verdict of a gate.
+- `ocrfaint.py` -- brings faint labels out for Tesseract in picture judges.
 - `mutant.sh` / `mutant.py` -- counter-proof: change one source line in a copy and expect red.
 - `qemu.sh`, `guestclock.sh`, `kernelbase.sh`, `stick-img.sh`, `instgui.sh` -- machine options, clock, load address, stick image,
   installer.

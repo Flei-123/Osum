@@ -15,10 +15,8 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
   `setnavpage` (page lookup, group rows, nav list) and `setnavhit` (side heads, search results, tile callbacks), `setrects` (hit rectangles), `setbus` (action-bus reports and setters),
   `setmouse` / `settp` (pointer and touchpad), `setpower` (power profiles), `setupd` / `setsysupd` (update channel and system update).
 - `setcaps.fi` is the capability gate (`docs/SETTINGS-CAPS.md`): controls the device cannot operate are greyed with a reason; `setcapmap.fi` (+ `setcapin/net/sys.fi`) maps widget ids to `hwcaps.CAP_*`, manifest fields use `needs` lines. Gate: `tools/settingscaps`.
-- `settok.gutter()` / `edge_inset()` / `HEADER_H` / `SEARCH_H` / `CONTROL_H` replace the old literal 8/16/28/30/52 px. Cards use SP_L padding;
-  fixed-width controls are clamped to the card's inner width (`setdevice.fitw/fitn/first_of` via `setbase.card_room`).
-- Wi-Fi page (`setnetsub.page_wifi`): `setwifibar` (status line / InfoBar, kind from `setwifi.status_severity`), `setwifilist` (one free-standing card per network:
-  signal icon, name, status subtitle; never raw dBm), then the password card and the button row. No box around the list or the buttons.
+- Rows, plates and controls come from `setrow.fi` / `setmanrow.fi` over `fuiscene/page/pageform.fi`; their look stands in `fuiscene/page/*.fss`, no page paints or measures one itself.
+- Wi-Fi page: manifest page `wifi`; `setwifilist` builds one row per network (signal sign, name, state; never raw dBm), the reason line and the fields come from the manifest.
 - Panes (`fuiscene.pane_open`) always fill the space the parent leaves over; do not compute heights by hand.
 
 Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/setids`, `tools/bt/settings.sh`,

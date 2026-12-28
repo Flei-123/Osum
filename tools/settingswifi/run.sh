@@ -53,14 +53,18 @@ build_mutant() {
 stop() { echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1; }
 
 MUT="$OUT/mutant"
-build_mutant "$MUT" "mutant settings (Wi-Fi fields without the capability gate)" settings.d/builtin.settings <<'PY' || stop
+build_mutant "$MUT" "mutant settings (Refresh without the capability gate)" settings/setcapnet.fi <<'PY' || stop
+import pathlib
 import sys
-source = sys.argv[1]
-text = open(source, encoding="utf-8").read()
-condition = "needs wifi\n"
-if condition not in text:
-    sys.exit("mutant anchor missing")
-open(source, "w", encoding="utf-8").write(text.replace(condition, ""))
+
+# Refresh is gated twice (hand-built id and manifest line); both have to go before it lights up.
+code = pathlib.Path(sys.argv[1])
+manifest = code.parents[1] / "settings.d" / "builtin.settings"
+for path, gate in ((code, "id == setids.K_WSC || "), (manifest, "needs wifi\n")):
+    text = path.read_text(encoding="utf-8")
+    if gate not in text:
+        sys.exit("mutant anchor missing: " + gate)
+    path.write_text(text.replace(gate, ""), encoding="utf-8")
 PY
 
 HOT_MUT="$OUT/hotmutant"
@@ -161,7 +165,7 @@ judge real1 noadapter "no adapter, scale 1: message shown, Refresh greyed" green
 judge real2 noadapter "no adapter, scale 2: message shown, Refresh greyed" green
 judge adapter1 adapter "with adapter, scale 1: Refresh shown, no message" green
 judge adapter2 adapter "with adapter, scale 2: Refresh shown, no message" green
-judge mut1 noadapter "counter-probe: Refresh without the capability gate (no reason line) without adapter" red
+judge mut1 noadapter "counter-probe: Refresh without the capability gate, without adapter" red
 
 judge hot1 noadapter "hotplug scale 1, before the adapter appears: message shown, Refresh greyed" green hot0
 judge hot1 adapter "hotplug scale 1, adapter appeared while the page is open: buttons shown, message gone" green hot1

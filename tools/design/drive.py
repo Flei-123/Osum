@@ -625,7 +625,14 @@ class Fahrer:
             latest = text[max(text.rfind("settings: rect name=waa "), 0):]
             if "settings: rect name=%s x=" % name[5:] not in latest:
                 return None
-        return self.rechteck(name)
+        box = self.rechteck(name)
+        # Settings reports every control of the page, also those below the fold.
+        if box is not None and name.startswith("srect"):
+            pane = self.rechteck("srectwin")
+            middle = box[1] + box[3] // 2
+            if pane is not None and not pane[1] <= middle < pane[1] + pane[3]:
+                return None
+        return box
 
     def rechteck(self, name):
         t = read_2(self.serial)
