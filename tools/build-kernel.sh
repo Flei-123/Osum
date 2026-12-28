@@ -88,6 +88,11 @@ else
     FIRNC=$FIRNC1
 fi
 [[ -x $FIRNC ]] || { echo "compiler missing: $FIRNC" >&2; exit 1; }
+# Firn's own default is dev-fast: no inlining, no load elimination. release-safe keeps every overflow and bounds check.
+# No vectorizer: the kernel does not save the xmm registers of the program it interrupts.
+# firnc1 (stage 1) has a single level.
+KERNEL_OPT=()
+[[ $STUFE == 0 ]] && read -ra KERNEL_OPT <<< "${OSUM_KERNEL_OPT:---opt-level=release-safe --no-pass=vectorize}"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -240,13 +245,13 @@ UPROG=$(find "$KDIR" -name uprog.fi -type f | head -1)
 # parallel (they are independent; before: 2 x serial).  Compile with cwd = the kernel copy and
 # relative root paths, so the objects do not contain the random mktemp name (reproducible).
 # Details, env switches (OSUM_BUILD_CACHE=off) and the proof: tools/kernel/buildcache.sh, docs/DEVLOOP.md.
-BC_KEY=$(bc_common_key "$FIRNC" "$TMP" "$STUFE")
+BC_KEY=$(bc_common_key "$FIRNC" "$TMP" "$STUFE" "${KERNEL_OPT[@]}")
 EXT4_STATE=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on)
 NTFS_STATE=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on)
 echo "build: key=${BC_KEY:0:12} ext4=$EXT4_STATE ntfs=$NTFS_STATE" >&2
-bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${KMAIN#$TMP/}" "$TMP/k.o" &
+bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${KMAIN#$TMP/}" "$TMP/k.o" "${KERNEL_OPT[@]}" &
 BC_P1=$!
-bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${UPROG#$TMP/}" "$TMP/uprog.o" &
+bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${UPROG#$TMP/}" "$TMP/uprog.o" "${KERNEL_OPT[@]}" &
 BC_P2=$!
 BC_RC=0
 wait "$BC_P1" || BC_RC=1
