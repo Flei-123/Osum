@@ -518,3 +518,28 @@ Missing, in dependency order:
 Proposal: move composition into one user process
 (wmd) on fUi's painter for all GPUs and retire `vgpu3dwm*`. The CPU path stays the fallback.
 
+### 17.1 Measured on the HP (27./28.12., i915 Gen9.5, 1920x1080, Mesa 26.1.6 anv)
+
+`tools/gpudesk/scanout_probe.fi` (branch `staff/orientos-my6hv2le`, not in main: its 6 raw pointer sites would raise the unsafecount ratchet), started by hand as root, 30 copies each, submit to queue idle:
+
+| Copy from a host-visible Vulkan buffer into the lit scan-out | min | avg | max |
+|---|---|---|---|
+| full screen (1920x1080) | 3.7 ms | 4.4 ms | 5.2 ms |
+| 400 full-width rows (one region) | 1.8 ms | 2.0 ms | 2.9 ms |
+| 600x400 as one region per row | 4.3 ms | 6.2 ms | 17.3 ms |
+| one row (fixed cost of submit + wait) | 0.55 ms | 0.58 ms | 0.70 ms |
+
+- **Works:** `GETCRTC` + `GETFB2` + `PRIME_HANDLE_TO_FD` on card0 after `DROP_MASTER` give the scan-out as a dma-buf;
+  anv imports it as a buffer (`gpu.vk_dmabuf`). `hw_cursor` stayed 1, dmesg showed no GPU hang or reset, the screen
+  read back identical (0 pixels differing; one run had 25, taken to be a desktop repaint, not verified).
+- **The process CPU clock equals the wall time of every copy.** Either that clock counts waiting or the wait burns CPU;
+  find out before claiming a CPU saving.
+- **A copy-only compositor (step A) gains little:** the CPU flush measured before was about 6.5 ms per frame on average.
+  Copy full-width bands, never one region per row. The large gain has to come from composing on the GPU (step B).
+- **Still open for step A:** the GPU cannot read the kernel's back buffer yet. Proposed: a generic module exporter that
+  wraps the kernel's contiguous back-buffer pages in a dma-buf (the kernel keeps owning the pages, so a dying
+  compositor frees nothing the kernel paints into), imported like the scan-out; cache coherency of that import on
+  i915 is unproven. Then the `CP_PRESENT` hand-over, the 50 ms fallback, the pixel gate, and a Firn pin with
+  `gpu.vk_dmabuf` and the `std.dynlib` fix.
+- **Not run:** Surface (Gen12), any AMD or NVIDIA machine.
+
