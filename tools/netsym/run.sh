@@ -65,7 +65,7 @@ build_mutant "$MUT" "symbol table without the Wi-Fi column"
 MUT_OLD="$OUT/mutant-old"
 mkdir -p "$MUT_OLD"
 cp -a kernel/user "$MUT_OLD/user"
-mutate "$MUT_OLD/user/netsym/wifisym.fi" "0 as u32, x, y, size," "0 as u32, x, y + size / 4.0, size," \
+mutate "$MUT_OLD/user/netsym/wifisym.fi" "flags, x, y, size," "flags, x, y + size / 4.0, size," \
     || { bad "old-glyph mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
 build_mutant "$MUT_OLD" "Wi-Fi fan below the middle line"
 
