@@ -34,7 +34,9 @@ prime_export_unknown_refused dmabuf_seek_tells_size dmabuf_idle_is_readable dmab
 dmabuf_sync dmabuf_export_sync_file syncobj_share syncobj_unsignaled_refused syncobj_signal_seen_by_importer
 sync_file_poll_waits_for_fence syncobj_wait_deadline wait_leaves_files_usable
 wait_relative_timeout wait_relative_completes read_empty_is_eagain poll_empty_is_quiet read_blocks_until_event
-poll_wakes_for_event closed_files_release_buffers"
+poll_wakes_for_event shm_export_empty_refused shm_export_flags_refused shm_export_pipe_refused
+shm_export_write_sealed_refused shm_export_dmabuf shm_export_scattered_pages shm_export_writes_back
+shm_export_blocks_write_seal shm_export_outlives_descriptor closed_files_release_buffers"
 
 export LKPI_TREE; LKPI_TREE=$(lkpi_drm_tree "$D" 2> "$D/fetch.txt") || { bad "fetch drmtree"; tail -3 "$D/fetch.txt"; fin; }
 LKPI_BASE_OBJS="$D/base" LKPI_DRV_OBJS="$D/drv" bash $BUILD "$D/pkg" fakeuapi > "$D/build.txt" 2>&1 \
@@ -152,6 +154,7 @@ if [ "${DRMF_MUTANTS:-1}" = 1 ]; then
     mutant "every page is the first one" drmrt/map_capture.c 's/^\tactive->pages\[.*\] = phys;/\tactive->pages[(addr - active->vma->vm_start) >> PAGE_SHIFT] = active->pages[0] ? active->pages[0] : phys;/' gem_mmap_scattered_pages
     mutant "ioctls wait in the driver" src/task.c 's/^\tcall_restartable = true;/\tcall_restartable = false;/' wait_leaves_files_usable
     mutant "the slept time is not taken off" drmrt/file_ops.c 's/^\tif (slept_ns \&\& hooks->restart_ioctl)/\tif (0)/' wait_relative_timeout
+    mutant "every exported page is the first one" drmrt/shm_export.c 's/buffer->frames\[vma->vm_pgoff + i\]/buffer->frames[0]/' shm_export_scattered_pages
     mutant "module clock starts at zero" src/time.c 's/return elapsed + kernel_clock_base_ns;/return elapsed;/' syncobj_wait_deadline
 fi
 fin
