@@ -10,7 +10,8 @@ by responsibility. Pure move, no behaviour change. Layer order = import order
 | `fscgeom` | geometry (bitmap/inode table/data start), block buffers, FS lock enter/leave |
 | `fscattr` | inode attributes, times, permissions, inode get/set |
 | `fscalloc` | inode release, bitmap access, block claim/search, free batches |
-| `fscfree` | block free, indirect-pointer release, leaf/dir page flush |
+| `fscfree` | free-block count, leaf/dir page flush |
+| `fscrelease` | giving a file's blocks back, tail first, committing on the way |
 | `fscentry` | inode alloc, file shrink, directory-entry decoding, orphan reclaim |
 | `fscmap` | block allocation and file block -> disk block mapping (direct/indirect/triple) |
 | `fscread` | read paths, size changes, overwrite |
@@ -26,4 +27,4 @@ callers (`import fs.fs`) are unchanged.
 
 Gates: `tools/entbuf/run.sh`, `tools/multicore/run.sh` (both read the module
 through `tools/structure/catprog.sh`), fs gates in `tools/qa/gates.tsv`
-(`areas=fs`). Split plan and symbol map: `tools/structure/plans/fs_*`.
+(`areas=fs`), `tools/bigfree` (release larger than one journal transaction). Split plan and symbol map: `tools/structure/plans/fs_*`.

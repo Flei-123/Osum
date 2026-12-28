@@ -252,16 +252,9 @@ fn unlink_path_run(state: u64, p: u64) -> bool {
         fscgeom.leave(state, flags)
         return true
     }
-    if deferfree.enabled(state) {
-        fscdirop.dir_remove_kind(state, dir, name, kind)
-        fscentry.orphan_release(state, ino)
-        fscgeom.leave(state, flags)
-        return true
-    }
-    fscentry.file_truncate(state, ino)
-    fscalloc.inode_release(state, ino)
-    fscattr.inode_set(state, ino, fscbase.I_NLINK, 0)
+    // The name goes first: the release may commit on the way, and a half released file must have none.
     fscdirop.dir_remove_kind(state, dir, name, kind)
+    fscentry.orphan_release(state, ino)
     fscgeom.leave(state, flags)
     return true
 }
@@ -314,21 +307,20 @@ fn replace_check(state: u64, ino: u64, ex: u64) -> u64 {
     return 0
 }
 
-fn replace_remove(state: u64, ndir: u64, newname: u64, ex: u64) {
+// Takes the old target's name away. Returns the inode if that was its last one: the caller releases it once the new
+// name is in place.
+fn replace_detach(state: u64, ndir: u64, newname: u64, ex: u64) -> u64 {
     let exkind: u64 = fscattr.inode_type(state, ex)
     let exnl: u64 = fscattr.inode_get(state, ex, fscbase.I_NLINK)
-    if exnl > 1 && exkind == fscbase.T_FILE {
+    let linked: bool = exnl > 1 && exkind == fscbase.T_FILE
+    if linked {
         fscattr.inode_set(state, ex, fscbase.I_NLINK, exnl - 1)
-        fscdirop.dir_remove_kind(state, ndir, newname, exkind)
-    } else if exkind != fscbase.T_DIR && deferfree.enabled(state) {
-        fscdirop.dir_remove_kind(state, ndir, newname, exkind)
-        fscentry.orphan_release(state, ex)
-    } else {
-        fscentry.file_truncate(state, ex)
-        fscalloc.inode_release(state, ex)
-        fscattr.inode_set(state, ex, fscbase.I_NLINK, 0)
-        fscdirop.dir_remove_kind(state, ndir, newname, exkind)
     }
+    fscdirop.dir_remove_kind(state, ndir, newname, exkind)
+    if linked {
+        return 0
+    }
+    return ex
 }
 
 fn reparent_dir(state: u64, dir: u64, parent: u64) {

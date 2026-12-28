@@ -16,7 +16,7 @@ import fs.ofsj.jreplay
 
 export {
     setup, disable, enabled, begin, commit, abort, write, read, read_stream, read_stream_span,
-    replay, needed, room, slots, counter, chunk, clear,
+    replay, needed, room, slots, counter, chunk, clear, begin_wrapper, end_wrapper,
     held, hold, held_drop,
     write_data, read_committed, note_free, freed, commit_lazy, flush_pending, pending, age, group_on, group_counter,
     GROUP_IDLE_TICKS, GC_GROUPS, GC_DEFERRED,
@@ -50,6 +50,8 @@ const MODE_ON: u64 = 1
 const MODE_OFF: u64 = 2
 
 static mut g_pending: [u64; 1] = [0 as u64; 1]
+// Transaction depth a wrapper holds around the operation (begin_wrapper); chunk counts from here.
+static mut g_floor: [u64; 1] = [0 as u64; 1]
 static mut g_since: [u64; 1] = [0 as u64; 1]
 static mut g_mode: [u64; 1] = [0 as u64; 1]
 static mut g_stats: [u64; 2] = [0 as u64; 2]
@@ -432,13 +434,23 @@ fn chunk(state: u64) -> bool {
     if !enabled(state) {
         return true
     }
-    if jstate.g(state, jstate.J_DEPTH) != 1 {
+    if jstate.g(state, jstate.J_DEPTH) != g_floor[0] + 1 {
         return true
     }
     jstate.s(state, J_CHUNKS, jstate.g(state, J_CHUNKS) + 1)
-    let ok: bool = commit(state)
+    return persist(state)
+}
+
+// A wrapper holds a transaction open around one operation (a foreign volume, fs.fsctx); it has changed nothing
+// itself, so the operation inside may still commit on the way.
+fn begin_wrapper(state: u64) {
     begin(state)
-    return ok
+    g_floor[0] = jstate.g(state, jstate.J_DEPTH)
+}
+
+fn end_wrapper(state: u64) {
+    g_floor[0] = 0
+    commit(state)
 }
 
 fn replay(state: u64, jstart: u64, jblocks: u64) -> u64 {

@@ -143,22 +143,13 @@ fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) ->
     return n
 }
 
-// ROUND UNTERBAU: ftruncate() to any size. Growing leaves a hole (a hole reads as zeros). Shrinking first zeroes what lies beyond the
-// new end in the blocks that exist -- otherwise a later growth (or a write past the end) would show the old content again.
+// ROUND UNTERBAU: ftruncate() to any size. Growing leaves a hole (a hole reads as zeros). Shrinking first zeroes what is
+// left of the last block -- otherwise a later growth (or a write past the end) would show the old content again -- and
+// gives every block behind it back.
 fn set_size(state: u64, ino: u64, new_size: u64) -> bool {
     let flags: u64 = fscgeom.lock_only(state)
     blk.wb_begin(state)
-    var ok: bool = true
-    let held: u64 = fscgeom.enter(state)
-    let had_data: bool = new_size == 0 && fscattr.inode_size(state, ino) != 0
-    if had_data {
-        fscentry.file_truncate_run(state, ino)
-        fscattr.touch_mtime(state, ino)
-        fscgeom.leave(state, held)
-    } else {
-        fscgeom.leave(state, held)
-        ok = set_size_run(state, ino, new_size)
-    }
+    let ok: bool = set_size_run(state, ino, new_size)
     let flushed: bool = blk.wb_end(state)
     fscgeom.unlock_only(state, flags)
     pcache.drop_ino(state, ino)
@@ -169,48 +160,35 @@ fn set_size(state: u64, ino: u64, new_size: u64) -> bool {
 
 fn set_size_run(state: u64, ino: u64, new_size: u64) -> bool {
     let flags: u64 = fscgeom.enter(state)
-    let old: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
-    if new_size < old {
-        var bi: u64 = new_size / fscbase.BS
-        let inb: u64 = new_size % fscbase.BS
-        let last: u64 = (old + fscbase.BS - 1) / fscbase.BS
-        if inb != 0 {
-            let b: u64 = file_block(state, ino, bi, false)
-            if b != 0 {
-                if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
-                    fscgeom.leave(state, flags)
-                    return false
-                }
-                octets.zero(fscgeom.buf_dt(state) + inb, fscbase.BS - inb)
-                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
-                    fscgeom.leave(state, flags)
-                    return false
-                }
-            }
-            bi = bi + 1
-        }
-        while bi < last {
-            if ofsj.enabled(state) && ofsj.room(state) < ofsj.STEP_RESERVE {
-                ofsj.chunk(state)
-            }
-            let b: u64 = file_block(state, ino, bi, false)
-            if b != 0 && bi >= fscgeom.directs(state) {
-                octets.zero(fscgeom.buf_dt(state), fscbase.BS)
-                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
-                    fscgeom.leave(state, flags)
-                    return false
-                }
-            }
-            bi = bi + 1
-        }
-        fscfree.free_direct_tail(state, ino, (new_size + fscbase.BS - 1) / fscbase.BS, last)
+    fscentry.reclaim_due(state)
+    var ok: bool = true
+    if new_size < fscattr.inode_size(state, ino) {
+        ok = zero_block_tail(state, ino, new_size) && fscentry.release_content(state, ino, new_size)
+    } else {
+        ok = fscentry.size_write(state, ino, new_size, false)
     }
-    let ok: bool = fscentry.size_write(state, ino, new_size, false)
     if ok {
         fscattr.touch_mtime(state, ino)
     }
     fscgeom.leave(state, flags)
     return ok
+}
+
+// The bytes behind `size` in the block that holds it; nothing to do on a block boundary or in a hole.
+fn zero_block_tail(state: u64, ino: u64, size: u64) -> bool {
+    let inb: u64 = size % fscbase.BS
+    if inb == 0 {
+        return true
+    }
+    let b: u64 = file_block(state, ino, size / fscbase.BS, false)
+    if b == 0 {
+        return true
+    }
+    if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
+        return false
+    }
+    octets.zero(fscgeom.buf_dt(state) + inb, fscbase.BS - inb)
+    return ofsj.write(state, b, fscgeom.buf_dt(state))
 }
 
 fn overwrite_block(state: u64, ino: u64, index: u64) -> u64 {

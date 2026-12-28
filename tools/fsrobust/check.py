@@ -38,6 +38,7 @@ class Image_2:
 
     def __init__(self, path_2):
         self.f = open(path_2, "rb")
+        self.cached_no, self.cached = -1, b""
         self.len_2 = os.path.getsize(path_2)
         self.device = self.len_2 // BS
         sb = self.blk(0)
@@ -112,12 +113,18 @@ class Image_2:
         d = self.iat(ino)
         return int.from_bytes(d[field:field + 8], "little")
 
+    def bitmap_block(self, n):
+        # struktur() asks bit by bit, in order.
+        if n != self.cached_no:
+            self.cached_no, self.cached = n, self.blk(n)
+        return self.cached
+
     def bit(self, b):
         if self.xin and b >= self.cover:
             x = b - self.cover
-            blk = self.blk(self.xbm + x // mkfs.BITS_PER_BLOCK)
+            blk = self.bitmap_block(self.xbm + x // mkfs.BITS_PER_BLOCK)
             return (blk[(x % mkfs.BITS_PER_BLOCK) // 8] >> (x % 8)) & 1
-        blk = self.blk(self.bmstart + b // mkfs.BITS_PER_BLOCK)
+        blk = self.bitmap_block(self.bmstart + b // mkfs.BITS_PER_BLOCK)
         return (blk[(b % mkfs.BITS_PER_BLOCK) // 8] >> (b % 8)) & 1
 
     def bloecke(self, ino):
@@ -132,14 +139,16 @@ class Image_2:
             if p:
                 aus.append(p)
 
+        # A set, not aus.count(p): a file above 1 GiB has millions of blocks and the list scan was quadratic.
+        walked = set()
+
         def level(p, tiefe):
             if not p:
                 return
             aus.append(p)
-            if not self.valid(p):
+            if not self.valid(p) or p in walked:
                 return
-            if aus.count(p) > 1:
-                return
+            walked.add(p)
             b = self.blk(p)
             for i in range(PER_BLOCK):
                 q = int.from_bytes(b[i * 8:i * 8 + 8], "little")

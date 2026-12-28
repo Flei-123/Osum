@@ -96,20 +96,29 @@ fn rename_path_run(state: u64, from: u64, to: u64, mode: u64) -> u64 {
         fscgeom.leave(state, flags)
         return fscbase.EINVAL
     }
+    var victim: u64 = 0
     if ex != 0 {
         let bad: u64 = fscpath.replace_check(state, ino, ex)
         if bad != 0 {
             fscgeom.leave(state, flags)
             return bad
         }
-        fscpath.replace_remove(state, ndir, newname, ex)
+        victim = fscpath.replace_detach(state, ndir, newname, ex)
     }
+    let moved: u64 = rename_move(state, odir, oldname, ino, ndir, newname)
+    // Only now: the release may commit on the way and must never show a half done rename.
+    if victim != 0 {
+        fscentry.orphan_release(state, victim)
+    }
+    fscgeom.leave(state, flags)
+    return moved
+}
+
+fn rename_move(state: u64, odir: u64, oldname: u64, ino: u64, ndir: u64, newname: u64) -> u64 {
     if odir == ndir && fscdirop.dir_rename_inplace(state, odir, oldname, newname) {
-        fscgeom.leave(state, flags)
         return 0
     }
     if !fscdirop.dir_add(state, ndir, newname, ino) {
-        fscgeom.leave(state, flags)
         return fscbase.ENOSPC
     }
     if fscdirop.rename_needs_barrier(state, odir, ndir, oldname) {
@@ -117,13 +126,11 @@ fn rename_path_run(state: u64, from: u64, to: u64, mode: u64) -> u64 {
     }
     if fscdirop.dir_remove(state, odir, oldname) == 0 {
         fscdirop.dir_remove(state, ndir, newname)
-        fscgeom.leave(state, flags)
         return fscbase.ENOENT
     }
     if fscattr.inode_type(state, ino) == fscbase.T_DIR && odir != ndir {
         fscpath.reparent_dir(state, ino, ndir)
     }
-    fscgeom.leave(state, flags)
     return 0
 }
 
