@@ -263,19 +263,25 @@ fn write_overwrite_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u
         }
         count = count + 1
     }
-    if !ofsj.write_blocks(state, first, src, count) {
+    if !ofsj.write_data(state, first, src, count) {
         return 0
     }
     return count * fscbase.BS
 }
 
 fn write_overwrite(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
-    if len == 0 || ((off | len) & (fscbase.BS - 1)) != 0 || ofsj.enabled(state) {
+    if len == 0 || ((off | len) & (fscbase.BS - 1)) != 0 {
         return 0
     }
     if ino == 0 || ino > fscgeom.inode_count(state) || fscattr.inode_get(state, ino, fscbase.I_SIZE) < off + len {
         return 0
     }
+    if fscattr.inode_type(state, ino) != fscbase.T_FILE {
+        return 0
+    }
+    // Inside a transaction: pointer blocks may still be staged, and write_data
+    // needs one for a block that has a journal slot.
+    let flags: u64 = fscgeom.enter(state)
     fscfree.lp_revive()
     var n: u64 = 0
     while n < len {
@@ -288,6 +294,7 @@ fn write_overwrite(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
     if n != 0 {
         fscattr.touch_mtime(state, ino)
     }
+    fscgeom.leave(state, flags)
     return n
 }
 
@@ -342,12 +349,18 @@ fn write_full_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u64 {
     let dn: u64 = fscgeom.directs(state)
     var scan: bool = true
     var stop: bool = false
+    // A block that broke the run is already linked into the file and unzeroed, so
+    // it is written here: a commit may come before the caller reaches it again.
+    var apart: u64 = 0
     fscbase.data_overwrite = 1
     while count < cap && !stop {
         let index: u64 = pos / fscbase.BS + count
         fscbase.run_left = cap - count
         let b: u64 = file_block_cached(state, ino, index)
-        if b == 0 || (count > 0 && b != first + count) {
+        if b == 0 {
+            stop = true
+        } else if count > 0 && b != first + count {
+            apart = b
             stop = true
         } else {
             if count == 0 {
@@ -363,8 +376,14 @@ fn write_full_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u64 {
     }
     fscbase.data_overwrite = 0
     fscalloc.reserve_release(state)
-    if count == 0 || !ofsj.write_blocks(state, first, src, count) {
+    if count == 0 || !ofsj.write_data(state, first, src, count) {
         return 0
+    }
+    if apart != 0 {
+        if !ofsj.write_data(state, apart, src + count * fscbase.BS, 1) {
+            return 0
+        }
+        count = count + 1
     }
     return count * fscbase.BS
 }

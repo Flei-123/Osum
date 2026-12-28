@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Power-failure writer for ordered data: every file carries its own tag in every
+// 16-byte record, so after a kill tools/fsrobust/ordered_check.py can tell foreign,
+// unwritten or lost data from the old/new mix an in-place overwrite may leave.
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.kcall
+
+export { u_start }
+
+const CHUNK: u64 = 4096
+const RECORD: u64 = 16
+const PIECE: u64 = 700
+
+static mut data: [u8; 4096] = [0 as u8; 4096]
+
+fn fill(tag: u64, gen: u64) {
+    var i: u64 = 0
+    while i < CHUNK {
+        let at: u64 = i % RECORD
+        var c: u64 = 46
+        if at == 0 {
+            c = tag
+        } else if at <= 8 {
+            var v: u64 = gen
+            var k: u64 = 8
+            while k > at {
+                v = v / 10
+                k = k - 1
+            }
+            c = 48 + v % 10
+        } else if at == RECORD - 1 {
+            c = 10
+        }
+        data[i as usize] = c as u8
+        i = i + 1
+    }
+}
+
+fn buf() -> u64 {
+    return (&data[0 as usize]) as u64
+}
+
+fn open_rw(path: u64) -> u64 {
+    let fd: u64 = io.open(path, kcall.O_RDWR)
+    if !errno.failed(fd) {
+        return fd
+    }
+    return io.create(path)
+}
+
+// A new file written in pieces that cut through sectors: freshly allocated
+// blocks, partly filled.
+fn write_pieces(path: u64, tag: u64, gen: u64) {
+    let fd: u64 = io.create(path)
+    if errno.failed(fd) {
+        return
+    }
+    fill(tag, gen)
+    var off: u64 = 0
+    while off < CHUNK {
+        var n: u64 = PIECE
+        if n > CHUNK - off {
+            n = CHUNK - off
+        }
+        io.write(fd, buf() + off, n)
+        off = off + n
+    }
+    io.write(fd, buf(), CHUNK)
+    io.close(fd)
+}
+
+fn write_whole(path: u64, tag: u64, gen: u64) {
+    let fd: u64 = open_rw(path)
+    if errno.failed(fd) {
+        return
+    }
+    fill(tag, gen)
+    io.seek(fd, 0, 0)
+    io.write(fd, buf(), CHUNK)
+    io.close(fd)
+}
+
+fn u_start(args: u64) -> u64 {
+    var p_dir: [u8; 3] = "/o\0"
+    var p_over: [u8; 8] = "/o/over\0"
+    var p_dur: [u8; 7] = "/o/dur\0"
+    var p_save: [u8; 8] = "/o/save\0"
+    var p_tmp: [u8; 12] = "/o/save.tmp\0"
+    var p_victim: [u8; 10] = "/o/victim\0"
+    var p_fresh: [u8; 9] = "/o/fresh\0"
+    var s_los: [u8; 12] = "fsrord: los\0"
+    var s_dur: [u8; 13] = "fsrord: dur=\0"
+    let over: u64 = (&p_over[0 as usize]) as u64
+    let dur: u64 = (&p_dur[0 as usize]) as u64
+    let save: u64 = (&p_save[0 as usize]) as u64
+    let tmp: u64 = (&p_tmp[0 as usize]) as u64
+    let victim: u64 = (&p_victim[0 as usize]) as u64
+    let fresh: u64 = (&p_fresh[0 as usize]) as u64
+
+    io.make_dir((&p_dir[0 as usize]) as u64)
+    write_whole(over, 79, 0)
+    write_whole(dur, 68, 0)
+    write_whole(save, 83, 0)
+    write_whole(victim, 86, 0)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.say((&s_los[0 as usize]) as u64)
+    ulib.nl()
+
+    var gen: u64 = 1
+    while true {
+        write_whole(over, 79, gen)
+        // The victim's blocks are freed and new data is written at once.
+        io.unlink(victim)
+        write_pieces(fresh, 70, gen)
+        io.unlink(fresh)
+        write_pieces(victim, 86, gen)
+        write_whole(tmp, 83, gen)
+        io.rename(tmp, save)
+        let fd: u64 = open_rw(dur)
+        if !errno.failed(fd) {
+            fill(68, gen)
+            io.write(fd, buf(), CHUNK)
+            if !errno.failed(io.fsync(fd)) {
+                ulib.say((&s_dur[0 as usize]) as u64)
+                ulib.sayu(gen)
+                ulib.nl()
+            }
+            io.close(fd)
+        }
+        gen = gen + 1
+    }
+    return 0
+}

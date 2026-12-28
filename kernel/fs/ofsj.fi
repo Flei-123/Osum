@@ -11,13 +11,14 @@ import fs.dirindex
 import fs.ofsj.jstate
 import fs.ofsj.jmap
 import fs.ofsj.jcommit
+import fs.ofsj.jdata
 import fs.ofsj.jreplay
 
 export {
     setup, disable, enabled, begin, commit, abort, write, read, read_stream, read_stream_span,
     replay, needed, room, slots, counter, chunk, clear,
     held, hold, held_drop,
-    write_blocks, commit_lazy, flush_pending, pending, age, group_on, group_counter,
+    write_data, read_committed, note_free, freed, commit_lazy, flush_pending, pending, age, group_on, group_counter,
     GROUP_IDLE_TICKS, GC_GROUPS, GC_DEFERRED,
     J_TX, J_REPLAY, J_RBLOCKS, J_CHUNKS, J_WRITES, J_HITS, J_STGRUNS,
     HEAD_MAGIC, COMMIT_MAGIC, MAX_SLOTS, BLOCKS_NEEDED
@@ -102,6 +103,8 @@ fn disable(state: u64) {
     jstate.s(state, jstate.J_FULL, 0)
     // A new mount or format starts over; a journal that is still intact gets replayed.
     jstate.s(state, jstate.J_ABORT, 0)
+    jstate.s(state, jstate.J_DATA, 0)
+    jdata.forget_freed(state)
 }
 
 fn setup(state: u64, jstart: u64, jblocks: u64) -> bool {
@@ -110,6 +113,8 @@ fn setup(state: u64, jstart: u64, jblocks: u64) -> bool {
     jstate.s(state, jstate.J_COUNT, 0)
     jstate.s(state, jstate.J_FULL, 0)
     jstate.s(state, jstate.J_ON, 0)
+    jstate.s(state, jstate.J_DATA, 0)
+    jdata.forget_freed(state)
     if jstart == 0 || jblocks < BLOCKS_NEEDED {
         return false
     }
@@ -205,7 +210,7 @@ fn write_block(state: u64, lba: u64, src: u64) -> bool {
             return false
         }
         if n == 0 {
-            jcommit.start_tx()
+            jdata.mark_tx(state)
         }
         i = n
         jstate.tgt_set(state, i, lba)
@@ -227,22 +232,63 @@ fn write_block(state: u64, lba: u64, src: u64) -> bool {
     return true
 }
 
-fn write_blocks(state: u64, lba: u64, src: u64, n: u64) -> bool {
+// File contents, never journaled. Only a block that already has a slot in the
+// open transaction is updated there, or its checkpoint would undo this write;
+// the caller holds a transaction open (fs.enter).
+fn write_data(state: u64, lba: u64, src: u64, n: u64) -> bool {
     if jstate.aborted(state) {
         return false
     }
     var i: u64 = 0
-    if enabled(state) && jstate.g(state, jstate.J_DEPTH) != 0 {
-        while i < n {
+    while i < n {
+        var run: u64 = 0
+        while i + run < n && !in_tx(state, lba + i + run) {
+            run = run + 1
+        }
+        if run == 0 {
             if !write(state, lba + i, src + i * jstate.BS) {
                 return false
             }
-            i = i + 1
+            run = 1
+        } else if !write_home(state, lba + i, src + i * jstate.BS, run) {
+            return false
         }
-        return true
+        i = i + run
     }
+    return true
+}
+
+fn in_tx(state: u64, lba: u64) -> bool {
+    return enabled(state) && jmap.find(state, lba) != jmap.NONE
+}
+
+fn write_home(state: u64, lba: u64, src: u64, n: u64) -> bool {
     iattr.drop_range(state, lba, n)
-    return blk.write_blocks(state, lba, src, n)
+    if !enabled(state) {
+        return blk.write_blocks(state, lba, src, n)
+    }
+    jdata.note_data(state)
+    if !blk.write_blocks(state, lba, src, n) {
+        // The pending metadata may point at exactly these blocks: never commit it.
+        jstate.abort_journal(state)
+        g_pending[0] = 0
+        return false
+    }
+    return true
+}
+
+fn read_committed(state: u64, lba: u64, dst: u64) -> bool {
+    return jdata.read_committed(state, lba, dst)
+}
+
+fn note_free(state: u64) {
+    if enabled(state) {
+        jdata.note_free(state)
+    }
+}
+
+fn freed(state: u64) -> u64 {
+    return jdata.freed(state)
 }
 
 fn read(state: u64, lba: u64, dst: u64) -> bool {
@@ -335,8 +381,11 @@ fn flush_pending(state: u64) -> bool {
     if jstate.aborted(state) {
         return false
     }
-    if g_pending[0] == 0 || jstate.g(state, jstate.J_DEPTH) != 0 {
+    if jstate.g(state, jstate.J_DEPTH) != 0 {
         return true
+    }
+    if g_pending[0] == 0 {
+        return jdata.sync_data(state)
     }
     return persist(state)
 }
@@ -345,6 +394,7 @@ fn persist(state: u64) -> bool {
     let was_pending: bool = g_pending[0] != 0
     let ok: bool = persist_run(state)
     g_pending[0] = 0
+    jdata.forget_freed(state)
     if was_pending {
         g_stats[GC_GROUPS as usize] = g_stats[GC_GROUPS as usize] + 1
     }
