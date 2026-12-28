@@ -157,6 +157,13 @@ num "ordered: fsck errors after replay" "$(grep -c '^run=.*fsck=[1-9?]' "$TMPD/o
 num "ordered: broken data promises" "$(grep -c '^run=.*check=[1-9]' "$TMPD/ordered.log")" eq 0
 
 echo
+echo "== 3a2. write order at the device: data flushed before every commit record =="
+for r in 1 2; do bash tools/fsrobust/order.sh "$TMPD/j.img" "$TMPD/ordruns" "$r" 2>&1; done > "$TMPD/order.log"
+sed 's/^/        /' "$TMPD/order.log"
+num "order: runs that judged commits and kept the order" \
+    "$(grep -c '^run=.*started=1 check=0' "$TMPD/order.log")" eq 2
+
+echo
 echo "== 3b. the plain image (no journal): $LAEUFE kills =="
 mkdir -p "$TMPD/plainruns"
 export FSR_TOLERATE_LOST=1
