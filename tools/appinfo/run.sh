@@ -15,8 +15,7 @@
 #   4. GEGENPROBE ceiling: `apprights set alpha camera` is refused and the conf is unchanged
 #   5. force stop: killed=1 on the live spinner, killed=0 on the second click
 #   6. uninstall asks twice (first click only arms; no uninstall line), the second runs `opk remove`, the app is gone
-#   7. "Clear data", "Energy mode", "Pause" are drawn but do nothing (no action line, nothing changes)
-#   8. the sidebar (19 entries) ends inside the window at 1280x800 and at 1024x576
+#   7. the sidebar (19 entries) ends inside the window at 1280x800 and at 1024x576
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -99,11 +98,13 @@ boot() { # img serial sock res
   QPID=$!
 }
 clean() { tr -cd '\11\12\15\40-\176' < "$1"; }
+# Not a pipe: `grep -q` leaves at the first hit, tr then dies of SIGPIPE and pipefail turns a hit into a miss.
+seen() { grep -aq "$@" <(clean "$SER" 2>/dev/null); }
 SER="$TMPD/ser.txt"
 waitfor() { # marker secs
   local i=0
   while [ $i -lt $(( $2 * 5 )) ]; do
-    clean "$SER" 2>/dev/null | grep -qaF -- "$1" && return 0
+    seen -F -- "$1" && return 0
     kill -0 "$QPID" 2>/dev/null || return 1
     sleep 0.2; i=$((i + 1))
   done
@@ -155,7 +156,7 @@ click_on "apl$L" && sleep 2 || bad "row button apl$L not reported"
 waitfor "settings: apps detail alpha mask=0 ceil=21" 20 && ok "detail of alpha opened" || bad "detail of alpha"
 for t in apra aprc apre; do [ -n "$(rect $t)" ] && ok "switch $t (declared) is there" || bad "switch $t missing"; done
 for t in aprb aprd aprf aprh; do [ -z "$(rect $t)" ] && ok "no switch $t (not declared: camera/fs.home/clipboard/location)" || bad "switch $t exists but is above the ceiling"; done
-for t in apsp apun apcl apen appa apbk; do [ -n "$(rect $t)" ] && ok "control $t reported" || bad "control $t missing"; done
+for t in apsp apun apbk; do [ -n "$(rect $t)" ] && ok "control $t reported" || bad "control $t missing"; done
 shot "$TMPD/2-detail.ppm"
 click_on aprc
 waitfor "apps set alpha mask=4 rc=0" 20 && ok "net switch: kernel table mask=4, rc=0" || bad "net switch"
@@ -169,28 +170,22 @@ after_click
 cl=$(conf_line alpha); [ "$cl" = "alpha notify" ] && ok "conf back to 'alpha notify'" || bad "conf after net off: '$cl'"
 shot "$TMPD/3-switched.ppm"
 
-echo "== 4. inert controls =="
-before=$(clean "$SER" | grep -ac 'settings: apps \(set\|stop\|uninstall\) ')
-click_on apcl; click_on apen; click_on appa
-after=$(clean "$SER" | grep -ac 'settings: apps \(set\|stop\|uninstall\) ')
-[ "$before" = "$after" ] && ok "Clear data / Energy mode / Pause: greyed out, no action ran" || bad "a greyed-out control acted ($before -> $after)"
-
-echo "== 5. force stop =="
+echo "== 4. force stop =="
 click_on apbk; sleep 1
 L=$(letter_of "$IS"); click_on "apl$L"; waitfor "settings: apps detail spinner" 20 && ok "detail of spinner" || bad "detail of spinner"
 click_on apsp; waitfor "settings: apps stop spinner rc=0 killed=" 20
-clean "$SER" | grep -aq 'apps stop spinner rc=0 killed=1' && ok "force stop killed the live app:spinner task (killed=1)" || bad "force stop: $(clean "$SER" | grep -a 'apps stop spinner' | head -1)"
+seen -e 'apps stop spinner rc=0 killed=1' && ok "force stop killed the live app:spinner task (killed=1)" || bad "force stop: $(clean "$SER" | grep -a 'apps stop spinner' | head -1)"
 click_on apsp; sleep 2
 clean "$SER" | grep -a 'apps stop spinner' | tail -1 | grep -aq 'killed=0' && ok "second force stop: killed=0 (nothing left)" || bad "second force stop"
 
-echo "== 6. uninstall =="
+echo "== 5. uninstall =="
 click_on apbk; sleep 1
 L=$(letter_of "$IG"); click_on "apl$L"; waitfor "settings: apps detail gone" 20 && ok "detail of gone" || bad "detail of gone"
 click_on apun; sleep 2
-clean "$SER" | grep -aq 'settings: apps uninstall' && bad "uninstall ran on the FIRST click" || ok "GEGENPROBE: the first click only arms (no uninstall line)"
-clean "$SER" | grep -aq 'apps detail gone .* arm=1' && ok "armed (arm=1)" || bad "arm state"
+seen -e 'settings: apps uninstall' && bad "uninstall ran on the FIRST click" || ok "GEGENPROBE: the first click only arms (no uninstall line)"
+seen -e 'apps detail gone .* arm=1' && ok "armed (arm=1)" || bad "arm state"
 click_on apun; waitfor "settings: apps uninstall gone rc=" 30
-clean "$SER" | grep -aq 'settings: apps uninstall gone rc=0' && ok "second click: opk remove gone, rc=0" || bad "uninstall: $(clean "$SER" | grep -a 'apps uninstall' | head -1)"
+seen -e 'settings: apps uninstall gone rc=0' && ok "second click: opk remove gone, rc=0" || bad "uninstall: $(clean "$SER" | grep -a 'apps uninstall' | head -1)"
 sleep 3
 last=$(clean "$SER" | grep -a 'settings: apps list n=' | tail -1)
 echo "        $last"
@@ -199,7 +194,7 @@ sleep 4
 ft=$(full_tick)
 { echo "$ft" | grep -aq 'spinner.osp' && ! echo "$ft" | grep -aq 'gone.osp'; } && ok "/apps/gone.osp is gone from the disk, the others stay" || bad "ls /apps after uninstall: $(echo "$ft" | grep -a 'osp' | head -1)"
 
-echo "== 7. ceiling from the shell =="
+echo "== 6. ceiling from the shell =="
 waitfor "==FERTIG==" 400 || true
 clean "$SER" | awk '/==G-CEIL==/{f=1;next} /==FERTIG==/{f=0} f' > "$TMPD/ceil.txt"
 grep -aqi 'ceiling' "$TMPD/ceil.txt" && ok "GEGENPROBE: 'apprights set alpha camera' refused (above the manifest ceiling)" || bad "ceiling refusal: $(head -3 "$TMPD/ceil.txt")"
@@ -207,7 +202,7 @@ grep -aq '^alpha notify' "$TMPD/ceil.txt" && ok "conf unchanged after the refusa
 c=$(clean "$SER" | grep -acE 'CRASH|EXCEPTION|PANIC'); [ "$c" = 0 ] && ok "no crash lines" || bad "crash lines: $c"
 kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
 
-echo "== 8. short window 1024x576 =="
+echo "== 7. short window 1024x576 =="
 mkimg "$TMPD/d2.img" "$TMPD/g2.sh" && ok "disk image 2" || bad "mkfs 2"
 rm -f "$SOCK" "$SER"; boot "$TMPD/d2.img" "$SER" "$SOCK" 1024x576
 if waitfor "settings: rect name=tabs " 150; then

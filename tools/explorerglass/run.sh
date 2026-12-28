@@ -80,7 +80,7 @@ machine() {
 echo "== design =="
 # The clock of the pictures; the stick is the second drive card.
 EH_QEMU_EXTRA="-rtc base=2026-12-25T21:45:00 -drive if=none,id=stick,file=$OUT/data/stick.img,format=raw -device usb-storage,bus=x0.0,drive=stick" \
-    machine design "$OUT/design.txt" mode=dark extra="vfs nostart wigapp=/bin/explorer"
+    machine design "$OUT/design.txt" mode=dark accent=35b4ff extra="vfs nostart wigapp=/bin/explorer"
 for picture in start folder; do
     share=$(python3 -I tools/explorerglass/compare.py "$OUT/design/$picture.ppm" "tools/explorerglass/design/$picture.png" "$OUT/sheet-$picture.png")
     [ "${share%%.*}" -ge "$NEED" ] 2>/dev/null && ok "$picture: $share of the window like the design" || bad "$picture: ${share:-no picture} of the window like the design, $NEED % needed"

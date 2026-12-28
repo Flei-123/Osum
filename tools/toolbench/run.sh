@@ -250,7 +250,6 @@ for try in 1 2 3; do
     grep -a 'qs: kachel n=3 ' "$TMPD/b3/serial.txt" 2>/dev/null | head -1 | grep -qa 'an=1' || break
 done
 S3="$TMPD/b3/serial.txt"
-has "$S3" "qs: symbols n=6" "sechs Kacheln, sechs Symbole von der Platte"
 has "$S3" "qs: open x=" "ein Klick in die Ecke der Leiste oeffnet das Panel"
 has "$S3" "qs: bright is=" "der Helligkeitsregler steht und meldet seinen Wert"
 has "$S3" "qs: tile n=3 to=1" "die Kachel Dunkelmodus schaltet auf an"

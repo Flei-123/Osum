@@ -13,6 +13,7 @@ painted widgets.
 - `pageglass.fi` tells the window server what `.window`, `.header` and `.caption` say: blur, corner, caption buttons
   (`kernel/ui/wm/wmwinglass.fi`)
 - `pagecolor.fi` turns colours into the channel order of the canvas; a drawn sign with colours goes through `markup`
+- `pageform.fi` + `form.fss` form controls (switch, segments, drop-down, push button), loaded by `pagesheet.with_forms()`
 - `pageframe.fi` hooks the page into `fsrun.rebuild` / `fsrun.paint`; `pagekeep.fi` keeps the words of one build
 
 Look and measures belong into the sheets, never into the program. Without transparency `--pane` is the solid colour.
@@ -21,4 +22,8 @@ The task bar takes its glass from the same sheets (rules `.dock`, `.dock-gloss`;
 `pagesheet.load` reads them without making the bar window a page, which would put a header above its nodes. A sheet
 holds at most 32 variables (fui), so those rules carry their colours themselves.
 
-Users: `kernel/user/explorer/page`, `kernel/user/settings/page`. Gates: `tools/explorerdesign`, `tools/explorerglass`.
+A panel without a header (quick settings) calls `fuiscene.use_popup(SHEET)` instead of `use_page`: glass and corner of `.window`,
+no caption buttons, and the program sizes the window to its page (`fuiscene.arrange_page`).
+
+Users: `kernel/user/explorer/page`, `kernel/user/settings/page`, `kernel/user/qspanel`. Gates: `tools/explorerdesign`,
+`tools/explorerglass`, `tools/settingsglass`, `tools/panelpreview`.

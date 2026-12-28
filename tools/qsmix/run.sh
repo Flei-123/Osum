@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/qsmix/run.sh -- the quick settings panel lists one row per open mixer stream (name, peak meter, slider, mute) and drives the kernel mixer; with no stream there is no row.
+# tools/qsmix/run.sh -- the sound page of the quick settings panel lists one row per open mixer stream (name, peak meter, slider, mute) and drives the kernel mixer; with no stream there is no row.
 #   heavy bash tools/qsmix/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -30,6 +30,9 @@ warte 4
 taste meta_l-a
 warteauf 'qs: open' || 30
 warte 4
+klickauf qssound
+warteauf 'qs: mixmute' || 20
+warte 2
 foto 01-open
 klickauf qsmixmute
 warte 3
@@ -46,6 +49,9 @@ warte 6
 taste meta_l-a
 warteauf 'qs: open' || 30
 warte 4
+klickauf qssound
+warteauf 'qs: pwback' || 20
+warte 2
 foto 01-open
 taste esc
 warte 2
@@ -78,6 +84,7 @@ echo "== 2. counter-proof: no stream, no rows =="
 run_variant without "$BASE"
 S2="$TMPD/without/serial.txt"
 [ -s "$TMPD/without/01-open.ppm" ] || bad "counter-proof run has no pictures"
+grep -aq 'qs: pwback' "$S2" && ok "the sound page opened" || bad "the sound page did not open"
 grep -aqE 'qs: mixslider +x=' "$S2" && bad "mixer rows appeared without a stream" || ok "without a stream no mixer row appears"
 echo; echo "QSMIX: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

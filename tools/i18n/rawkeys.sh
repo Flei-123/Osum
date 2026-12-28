@@ -32,7 +32,7 @@ from PIL import Image, ImageDraw, ImageFont
 font = ImageFont.truetype("assets/osum-sans.ttf", 16)
 img = Image.new("RGB", (640, 200), "white")
 draw = ImageDraw.Draw(img)
-for row, text in enumerate(["launcher.hint", "launcher.pinned launcher.all", "qs.net.eth qs.dark qs.on"]):
+for row, text in enumerate(["launcher.hint", "launcher.pinned launcher.all", "qs.net.eth qs.dark qs.sound.title"]):
     draw.text((20, 20 + row * 40), text, font=font, fill="black")
 img.save(sys.argv[1])
 PY

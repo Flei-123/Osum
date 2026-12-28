@@ -125,8 +125,8 @@ mutant() { # <name> <rel-path-below-kernel/user> <sed expression> <label>
     if echo "$out" | grep -q '^  FAIL'; then ok "counter-proof $1: $4 turns the gate red"; else bad "counter-proof $1: the broken tree still passes"; fi
     rm -rf "$mdir"
 }
-[ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant message qsnet/qsnpanel.fi 's/qsnstbase.MSG_EAP_FIELDS/qsnbase.MSG_SHORT/' "the passphrase message for a missing user name"
-[ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant keep qsnet/qsnpanel.fi 's/    qsnbase.conn_new = !wlanprofstore.known(.*/    qsnbase.conn_new = false/' "a failed new network that stays saved"
+[ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant message qsnet/qsnpick.fi 's/qsnstbase.MSG_EAP_FIELDS/qsnbase.MSG_SHORT/' "the passphrase message for a missing user name"
+[ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant keep qsnet/qsnpick.fi 's/    qsnbase.conn_new = !wlanprofstore.known(.*/    qsnbase.conn_new = false/' "a failed new network that stays saved"
 [ -n "${EAPTILE_NO_MUTANTS:-}" ] || mutant store netexpand/nxenterprise.fi 's/    return wlanprofstore.connect_new_eap(.*/    return true/' "a submit that stores nothing"
 
 echo "EAPTILE: $pass passed, $fail failed"

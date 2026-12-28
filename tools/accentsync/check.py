@@ -7,8 +7,8 @@ import sys
 ACCENT = re.compile(r"settings: accent hex=([0-9a-f]{6}) rc=(\d) own=(\d+)")
 PICTURES = ("01-accent-a", "02-accent-b", "03-qs-open")
 QS_OPEN = re.compile(r"qs: open x=(\d+) y=(\d+)")
-QS_TILE = re.compile(r"qs: kachel n=\d+ slot=\d+ x=(\d+) y=(\d+) w=(\d+) h=\d+")
-PLATE_H = 48
+QS_TILE = re.compile(r"qs: kachel n=\d+ slot=(?:[2-9]) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+LABEL_SHIFT = 0
 BAND_FIRST = 1
 BAND_LAST = 3
 EDGE_INSET = 8
@@ -40,11 +40,11 @@ def ghost_rows(picture, log):
         return ["no 'qs: open' line"]
     ox, oy = int(opened.group(1)), int(opened.group(2))
     failures = []
-    for tx, ty, tw in QS_TILE.findall(log[opened.start():]):
+    for tx, ty, tw, th in QS_TILE.findall(log[opened.start():]):
         x0 = ox + int(tx) + EDGE_INSET
         x1 = ox + int(tx) + int(tw) - EDGE_INSET
         for row in range(BAND_FIRST, BAND_LAST + 1):
-            y = oy + int(ty) + PLATE_H + row
+            y = oy + int(ty) + int(th) + LABEL_SHIFT + row
             values = [luma(picture, x, y) for x in range(x0, x1)]
             if max(abs(a - b) for a, b in zip(values, values[1:])) > GHOST_STEP:
                 failures.append("tile at %s,%s: text between plate and label (row +%d)" % (tx, ty, row))
@@ -68,13 +68,12 @@ def judge(log):
 
 
 def shifted_refused(picture, log):
-    global PLATE_H
-    saved = PLATE_H
-    PLATE_H = 56
+    global LABEL_SHIFT
+    LABEL_SHIFT = 12
     try:
         return bool(ghost_rows(picture, log))
     finally:
-        PLATE_H = saved
+        LABEL_SHIFT = 0
 
 
 def report(title, failures):

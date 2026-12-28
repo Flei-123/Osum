@@ -1,18 +1,13 @@
 # kernel/user/qsnet
 
-Quick-settings network panel. `kernel/user/qsnet.fi` keeps the export block and one-line wrappers.
+State and actions of the Wi-Fi page of the quick settings. The page itself is `qspanel/qpwifi.fi` and `qspanel/qpwform.fi`; the
+panel talks to `kernel/user/qsnet.fi` only.
 
-- `qsnbase`: shared statics.
-- `qsnstbase`: `netget` field offsets and state constants.
-- `qsnlink`: link state helpers (SSID, link kind, report lines, poll watch).
-- `qsnrow`: row text, current-row lookup and Wi-Fi enabled checks.
-- `qsnbuildbase`: shared builder state.
-- `qsnrows`, `qsnfoot`: row builders and footer/header builders with the reveal animation.
-- `qsnpanel`: list, password and saved-network panels, `poll`.
-- `qsntrace`: trace boxes for the gate witness.
+- `qsnbase`, `qsnstbase`: keys of the controls, message kinds, shared state, words.
+- `qsnlink`: adapter, link and SSID, list refresh, signature that tells the panel to draw again.
+- `qsnrow`: words of a row and of the page, the network in use, Wi-Fi on or off.
+- `qsnpick`: what the controls do (open, join, forget, leave) and `poll`.
+- `qsnjoin`: watches a running join; a new network that fails is not kept.
+- `qsntrace`: keys to actions, box report for the gates.
 
-Siblings `qsnetplan`, `qsnetdraw`, `qsnetfake` stay in `kernel/user/`. Gates: `qsnet`, `qsnetwifi`, `qsnetlist` (scales 1, 150 %, 2), `settingswifi`, `rowscroll`.
-
-Rules: rows, the current-network tile and the switch are `flat_tile`s that paint everything themselves, so they get no widget label (it showed through the hover plate and drew every name twice). The list pane is sized in device pixels via `fuiscene.pane_open_sized`.
-
-Look (Windows 11 flyout): signal = `WIFI_n` arc glyph (dim full fan under the lit level) with a small lock badge for secured networks (`qsnetdraw.paint_signal`); back and refresh are flat icon buttons; rows paint a plate only on hover, press or selection; Disconnect / Connect / Forget / Next / Cancel are compact buttons right-aligned in `qsnfoot.action_row`.
+`kernel/user/qsnetfake.fi` makes up networks for the gates. Gates: `qsnet`, `qsnetwifi`, `qsnetlist` (scales 1, 150 %, 2), `eaptile`.

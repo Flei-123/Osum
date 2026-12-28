@@ -30,9 +30,7 @@ DLGOK = re.compile(r"taskmgr: dialog ok x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 TBGEOM = re.compile(r"taskbar: geom edge=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 TBFELD = re.compile(r"taskbar: field net x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 QSOPEN = re.compile(r"qs: open x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-QSSYM = re.compile(r"qs: sym n=(\d+) x=(\d+) y=(\d+)")
 QSKACHEL = re.compile(r"qs: kachel n=(\d+) slot=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-QSPLATTE = re.compile(r"qs: plate n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 DLG = re.compile(r"wlib: text win=(\d+) kind=2 x=(\d+) base=(\d+) fg=(\d+) "
                  r"bg=(\d+) tw=(\d+)(?: ax=\d+ ay=\d+)? t=(.*)$")
 
@@ -93,7 +91,7 @@ def main(argv):
         print("%s,%s" % (hit.group(2), hit.group(3)))
         return 0
 
-    if was in ("qsfeld", "kachel", "qszeile1", "qszeile2"):
+    if was in ("qsfeld", "kachel"):
         cx = 0
         cy = 0
     else:
@@ -127,29 +125,11 @@ def main(argv):
             m = QSKACHEL.search(z)
             if m and m.group(1) == t:
                 k = m
-            m = QSPLATTE.search(z)
-            if m and m.group(1) == t:
-                k = m
         if o is None or k is None:
             raise SystemExit("klickplan: Kachel %s nicht gemeldet" % t)
         ox, oy = int(o.group(1)), int(o.group(2))
         print("%d,%d" % (ox + int(k.group(2)) + int(k.group(4)) // 2,
                          oy + int(k.group(3)) + int(k.group(5)) // 2))
-        return 0
-
-    if was in ("qszeile1", "qszeile2"):
-        o = None
-        for z in lines:
-            m = QSOPEN.search(z)
-            if m:
-                o = m
-        if o is None:
-            raise SystemExit("klickplan: das Panel hat sich nicht gemeldet")
-        px_, py_, pw, ph = (int(v) for v in o.groups())
-        l2 = py_ + ph - 10 - 22
-        l1 = l2 - 8 - 22
-        y = l1 if was == "qszeile1" else l2
-        print("%d,%d" % (px_ + 60, y + 11))
         return 0
 
     if was == "ja":

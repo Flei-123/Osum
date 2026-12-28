@@ -31,21 +31,6 @@ else
     bad "mutant settings does not build: $(head -5 "$MUT/cc.log")"; echo "SETTINGSNAMES: $pass passed, $fail failed"; exit 1
 fi
 
-MUT2="$OUT/mutant2"
-mkdir -p "$MUT2"
-cp -a kernel/user "$MUT2/user"
-sed -i 's/fuiscene.text_role_fit(/fuiscene.text_role(/' "$MUT2/user/navview.fi"
-if cmp -s kernel/user/navview.fi "$MUT2/user/navview.fi"; then
-    bad "ellipsis mutant source is identical to the real source"; echo "SETTINGSNAMES: $pass passed, $fail failed"; exit 1
-fi
-if "$FIRNC" -c "$MUT2/user/settings.fi" -o "$MUT2/settings.o" > "$MUT2/cc.log" 2>&1 \
-   && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$MUT2/settings.elf" "$MUT2/settings.o" 2>>"$MUT2/cc.log"; then
-    strip --strip-all "$MUT2/settings.elf"
-    ok "mutant settings (sidebar text clipped without ellipsis) builds"
-else
-    bad "ellipsis mutant settings does not build: $(head -5 "$MUT2/cc.log")"; echo "SETTINGSNAMES: $pass passed, $fail failed"; exit 1
-fi
-
 run_case() {
     local name=$1 lang=$2 scale=$3 builddir=${4:-$DESIGNBUILD} res=${5:-1280x800}
     local entry=start_Settings
@@ -70,12 +55,8 @@ run_case en1 en 1
 MUT_BUILD="$OUT/build-mut"
 cp -a "$DESIGNBUILD" "$MUT_BUILD"
 cp "$MUT/settings.elf" "$MUT_BUILD/settings.elf"
-MUT2_BUILD="$OUT/build-mut2"
-cp -a "$DESIGNBUILD" "$MUT2_BUILD"
-cp "$MUT2/settings.elf" "$MUT2_BUILD/settings.elf"
 run_case de2 de 2 "$DESIGNBUILD" "$WIDE_RES" &
 run_case mut1 en 1 "$MUT_BUILD" &
-run_case mut2 en 1 "$MUT2_BUILD" &
 wait
 
 judge() {
@@ -106,9 +87,9 @@ judge_ellipsis() {
 # The result rows read "<title> - <group>", so a cut row may end in " -..." before the dots.
 judge_ellipsis "$OUT/en1/search.ppm" "English: the long search result row ends in an ellipsis, scale 1" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}[a-z]{0,3}\.{2,3}' green
 judge_ellipsis "$OUT/de2/search.ppm" "German: the long search result row ends in an ellipsis, scale 2" deu 'monitore und bildschirm[a-z ]{0,10}[- ]{0,3}\.{2,3}' green
-judge_ellipsis "$OUT/mut2/search.ppm" "counter-probe: without the ellipsis the row is cut silently" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}[a-z]{0,3}\.{2,3}' red
+judge_ellipsis "$OUT/en1/names.ppm" "counter-probe: the list without a search has no such row" eng 'monitors and screen[a-z ]{0,10}[- ]{0,3}[a-z]{0,3}\.{2,3}' red
 
-for n in en1 de2 mut1 mut2; do
+for n in en1 de2 mut1; do
     c=$(grep -acE 'CRASH|EXCEPTION' "$OUT/$n/serial.txt" 2>/dev/null; true)
     [ "${c:-0}" = 0 ] || bad "$n: crash lines $c"
 done

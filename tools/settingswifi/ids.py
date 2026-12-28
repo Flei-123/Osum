@@ -50,7 +50,7 @@ def table(body, pattern):
 def main():
     names = [line for line in read("kernel/user/settings.d/personal.bind").split("\n") if line]
     device = read("kernel/user/settings/setdevice.fi")
-    system = "".join(read(f"kernel/user/settings/{n}.fi") for n in ("setsysbase", "setsysnet", "setsysask", "setsysmanid", "setsysmanbind", "setsyspkg", "setsyscat"))
+    bind = read("kernel/user/settings/setsysmanbind.fi")
     ids = table(function_body(device, "per_id"), r"if ix == (\d+) \{ return (?:setbase|setids)\.(\w+) \}")
     bufs = {}
     for m in re.finditer(r"if ix == (\d+) \{ return (.+?) \}\n", function_body(device, "per_buf")):
@@ -66,12 +66,13 @@ def main():
         index = names.index(label) + SHIFT
         if bufs.get(index) != expected:
             failures.append("per_buf[%s=%d] is %s, expected %s" % (label, index, bufs.get(index), expected))
-    if not re.search(r"if id == (?:setbase|setids)\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(system, "man_build")):
-        failures.append("man_build does not build the Wi-Fi list through setwifilist.build")
+    rows = read("kernel/user/settings/setmanpage.fi")
+    if not re.search(r"if id == setids\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(rows, "list")):
+        failures.append("setmanpage.list does not build the Wi-Fi list through setwifilist.build")
     for label, expected in EXPECTED_COND.items():
         index = names.index(label) + SHIFT
         pattern = r"w == 3 && ix == %d \{\s*return %s" % (index, re.escape(expected))
-        if not re.search(pattern, function_body(system, "man_cond")):
+        if not re.search(pattern, function_body(bind, "man_cond")):
             failures.append("man_cond[%s=%d] does not call %s" % (label, index, expected))
     for label in BUTTON_NAMES:
         index = names.index(label) + SHIFT

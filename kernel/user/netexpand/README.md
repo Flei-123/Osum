@@ -1,8 +1,11 @@
 # kernel/user/netexpand
 
-Body of the expanding Wi-Fi network tile, shared by the Quick Settings flyout (`qsnet/qsnpanel`) and Settings > Wi-Fi (`settings/setwifiexp`).
+What joining a Wi-Fi network needs besides a password, shared by the quick settings (`qspanel/qpwform.fi`) and Settings > Wi-Fi
+(`settings/setwifiexp.fi`). No looks in here, the caller builds the form.
 
-- `netexpand.fi`: password / saved / connected bodies and the shared pieces (action row, "connect automatically" check, message line). Hosts register their widget keys once with `set_key`; Enter = SLOT_CONNECT, Esc = SLOT_CANCEL.
-- `nxenterprise.fi`: 802.1X fields (method PEAP/TTLS, user name, anonymous identity, server certificate: remember / system store / do not check). `submit` stores the login in `wlanprofstore` (so "connect automatically" works) and starts `wlanctl connect --eap` (`kernel/user/wlaneapjoin.fi`).
+- `nxenterprise.fi`: the 802.1X login (method, user name, anonymous identity, server certificate: remember / system store / do not
+  check): names and choice for the caller's form, `event` for its keys, `submit` stores the login in `wlanprofstore` (so "connect
+  automatically" works) and starts `wlanctl connect --eap` (`kernel/user/wlaneapjoin.fi`).
+- `nxfail.fi`: why the last attempt failed, in words, and the question about an unknown server certificate.
 
-Gates: `qsnet`, `qsnetwifi`, `qsnetlist`, `settingswifi`, `eaptile` (enterprise tile in QEMU).
+Gates: `qsnetwifi`, `qsnetlist`, `settingswifi`, `eaptile` (enterprise login in QEMU).

@@ -376,11 +376,7 @@ mutate dup-page-ok 'if text_eq(pool_ptr(pg_id[(p) as usize]), pool_ptr(id)) {' '
 mutate dup-field-ok 'if it_kind[(i) as usize] == K_FIELD && text_eq(' 'if false && text_eq('
 mutate dup-field-global 'var i: u64 = pg_first[(n_pages - 1) as usize]' 'var i: u64 = 0'
 mutate unknown-type-rejects '        warns = warns + 1
-        pend_cond = 0
-        pend_need = 0
-        pend_free = 0
-        pend_sign = 0
-        pend_sub = 0
+        clear_pending()
         return 1
     }
     var label: u64 = 0' '        return fail(E_ITEM, line)
@@ -464,16 +460,10 @@ mutate load-keeps-catalogue 'reset()
 mutate warns-carry 'warns = 0
     too_many = 0
     last_field = 0
-    pend_cond = 0
-    pend_neg = 0
-    pend_need = 0
-    pend_free = 0
+    clear_pending()
     cur_buf = buf' 'too_many = 0
     last_field = 0
-    pend_cond = 0
-    pend_neg = 0
-    pend_need = 0
-    pend_free = 0
+    clear_pending()
     cur_buf = buf'
 mutate bind-needs-field 'if nw != 2 || was_field == 0 {' 'if nw != 2 {'
 mutate bind-read-twice 'if wr == 0 && it_read[i] != 0 {' 'if false {'
@@ -487,28 +477,19 @@ mutate bind-name-unchecked 'return fail(E_NAME, line)
     let i: usize = (n_items - 1) as usize'
 mutate when-lost 'it_cond[i] = pend_cond' 'it_cond[i] = 0'
 mutate unless-lost 'it_neg[i] = pend_neg' 'it_neg[i] = 0'
-mutate when-dangling-ok 'if (pend_cond != 0 || pend_need != 0 || pend_free != 0) && !is_item_word() && !is_attr_word() {' 'if false {'
-mutate when-eof-ok 'if err == 0 && (pend_cond != 0 || pend_need != 0 || pend_free != 0) {' 'if false {'
-mutate when-sticks 'it_neg[i] = pend_neg
-    it_need[i] = pend_need
-    it_free[i] = pend_free
-    pend_cond = 0' 'it_neg[i] = pend_neg
-    it_need[i] = pend_need
-    it_free[i] = pend_free
-    pend_neg = 0'
+mutate when-dangling-ok 'if (pend_cond != 0 || pend_need != 0 || pend_free != 0 || pend_sign != 0 || pend_sub != 0) && !is_item_word() && !is_attr_word() {' 'if false {'
+mutate when-eof-ok 'if err == 0 && (pend_cond != 0 || pend_need != 0 || pend_free != 0 || pend_sign != 0 || pend_sub != 0) {' 'if false {'
+mutate when-sticks '    pend_cond = 0
+    pend_neg = 0' '    pend_neg = 0'
 mutate needs-lost 'it_need[i] = pend_need' 'it_need[i] = 0'
 mutate free-lost 'it_free[i] = pend_free' 'it_free[i] = 0'
 mutate needs-twice-ok 'if pend_need != 0 || pend_free != 0 {
         return fail(E_ITEM, line)
     }
     if free {' 'if free {'
-mutate needs-on-non-field 'if (pend_need != 0 || pend_free != 0) && kind != K_FIELD {' 'if false {'
-mutate needs-sticks 'it_free[i] = pend_free
-    pend_cond = 0
-    pend_neg = 0
-    pend_need = 0' 'it_free[i] = pend_free
-    pend_cond = 0
-    pend_neg = 0'
+mutate needs-on-non-field 'if (pend_need != 0 || pend_free != 0 || pend_sign != 0 || pend_sub != 0) && kind != K_FIELD {' 'if false {'
+mutate needs-sticks '    pend_need = 0
+    pend_free = 0' '    pend_free = 0'
 mutate type-slider-lost 'return T_SLIDER' 'return 0'
 mutate type-table-lost 'return T_TABLE' 'return 0'
 mutate type-canvas-lost 'return T_CANVAS' 'return 0'

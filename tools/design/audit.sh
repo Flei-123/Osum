@@ -302,7 +302,7 @@ warte 2
 klickauf netz
 warte 3
 foto 05-kontrollzentrum
-klickauf qsalle
+klickauf qsall
 warteauf 'settings: ready' || 150
 warte 3
 foto 06-einstellungen

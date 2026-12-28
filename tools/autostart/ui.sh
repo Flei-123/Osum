@@ -33,17 +33,17 @@ taste ret
 warteauf 'settings: autostart page entries=' || 60
 warte 6
 foto 00-page
-klick 981,193
+klickauf srectasw0
 warteauf 'settings: autostart alpha=' || 30
 warte 3
 foto 01-toggled
-klick 981,193
+klickauf srectasw0
 warteauf 'settings: autostart alpha=on' || 30
 warte 3
-klick 981,257
+klickauf srectasw2
 warteauf 'settings: autostart yak=' || 30
 warte 3
-klick 981,289
+klickauf srectasw3
 warteauf 'settings: autostart zed=' || 30
 warte 3
 S

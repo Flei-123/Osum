@@ -65,6 +65,21 @@ def crop_ppm(path, rect):
     return b"".join(pixels[(row * width + x) * 3:(row * width + right) * 3] for row in range(y, min(y + h, height)))
 
 
+# Controls of the quick settings panel by the word of their `qs:` report line (kernel/user/qspanel/qpreport.fi).
+PANEL_WORDS = {"qslight": "slider light", "qsvol": "slider vol", "qsmprev": "mprev", "qsmplay": "mplay", "qsmnext": "mnext",
+               "qsmixmute": "mixmute", "qsmixslider": "mixslider", "qsbat": "batbtn", "qsmute": "mutebtn", "qssound": "soundbtn",
+               "qsall": "allbtn", "qsoff": "offbtn", "qsback": "pwback", "qssaver": "saver", "qsbtswitch": "btswitch"}
+PANEL_ROWS = {"qskachel": "qs: kachel n=%s slot=\\d+", "qsnetkey": "qsnet: box k=%s", "qspw": "qs: pwrow n=%s",
+              "qsoffrow": "qs: offrow n=%s", "qsbtrow": "qs: btrow n=%s"}
+
+
+def panel_pattern(name):
+    if name in PANEL_WORDS:
+        return "qs: " + PANEL_WORDS[name]
+    m = re.fullmatch(r"([a-z]+)(\d+)", name)
+    return PANEL_ROWS[m.group(1)] % m.group(2) if m and m.group(1) in PANEL_ROWS else None
+
+
 def read_2(path_2):
     try:
         with open(path_2, "rb") as f:
@@ -649,53 +664,9 @@ class Fahrer:
                 return None
             return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
-        if name.startswith("qskachel"):
-            n = int(name[8:])
-            m = last_2(r"qs: kachel n=%d slot=\d+ x=(\d+) y=(\d+) "
-                       r"w=(\d+) h=(\d+) an=\d+" % n)
-            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or g is None:
-                return None
-            return (int(g.group(1)) + int(m.group(1)),
-                    int(g.group(2)) + int(m.group(2)),
-                    int(m.group(3)), int(m.group(4)))
-        if name in ("qslight", "qsvol"):
-            m = last_2(r"qs: slider %s x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % name[2:])
-            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or g is None:
-                return None
-            return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
-                    int(m.group(3)), int(m.group(4)))
-        if name.startswith("qsnetkey"):
-            key = int(name[8:])
-            m = last_2(r"qsnet: box k=%d x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % key)
-            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or g is None:
-                return None
-            return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
-                    int(m.group(3)), int(m.group(4)))
-        if name in ("qsmprev", "qsmplay", "qsmnext", "qsmixmute", "qsmixslider"):
-            word = {"qsmprev": "mprev", "qsmplay": "mplay", "qsmnext": "mnext", "qsmixmute": "mixmute", "qsmixslider": "mixslider"}[name]
-            m = last_2(r"qs: %s +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % word)
-            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or g is None:
-                return None
-            return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
-                    int(m.group(3)), int(m.group(4)))
-        if name in ("qstm", "qsset"):
-            word_2 = "tm" if name == "qstm" else "set"
-            m = last_2(r"qs: row %s y=(\d+) h=(\d+)" % word_2)
-            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or g is None:
-                return None
-            y0, hh = int(m.group(1)), int(m.group(2))
-            return (int(g.group(1)) + 8, y0, int(g.group(3)) - 16, hh)
-        if name in ("qsbat", "qsmute") or name.startswith("qspw"):
-            if name.startswith("qspw"):
-                pat = r"qs: pwrow n=%d +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % int(name[4:])
-            else:
-                pat = r"qs: %sbtn +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % name[2:]
-            m = last_2(pat)
+        line = panel_pattern(name)
+        if line:
+            m = last_2(line + r" +x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
             g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
             if m is None or g is None:
                 return None
@@ -872,18 +843,6 @@ class Fahrer:
                 return rr
             zh = int(m.group(4)) if m.group(4) else 20
             return (int(m.group(1)) + 8, int(m.group(2)) + 4 + n * zh, 90, zh)
-        if name == "qsalle":
-            g = last_2(r"qs: row set y=(\d+) x=(\d+) h=(\d+)")
-            if g is not None:
-                return (int(g.group(2)), int(g.group(1)), int(g.group(3)), int(g.group(3)))
-            m = last_2(r"qs: open x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None:
-                m = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None:
-                return None
-            x, y = int(m.group(1)), int(m.group(2))
-            w, h = int(m.group(3)), int(m.group(4))
-            return (x + 10, y + h - 10 - 22, w - 20, 22)
         if name.startswith("trayrect"):
             m = last_2(r"traypop: rect name=%s x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % re.escape(name[8:]))
             if m is None:

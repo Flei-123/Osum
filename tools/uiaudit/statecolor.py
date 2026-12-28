@@ -22,7 +22,6 @@ BASELINE = {
     "kernel/user/taskbar/tbhpaint.fi": (7, "taskbar buttons are drawn through the host bridge (fuib/uipaint), not the fuiscene painter (r1938)"),
     "kernel/user/taskbar/tbbarstate.fi": (7, "bar hover/pressed bookkeeping (tooltips, hover trace), no colour"),
     "kernel/user/camera/camshutter.fi": (2, "the shutter disc shrinks under hover/press: shape feedback, no colour"),
-    "kernel/user/settings/setnavhit.fi": (2, "colour swatches: a wash would change the colour being picked; hover keeps a thin ring"),
     "kernel/user/fuib.fi": (2, "maps the theme tokens onto fUi's own hover/pressed colours of host windows"),
     "kernel/user/fuiapp/host/layout/hltext.fi": (1, "host-window text ring (fuib bridge)"),
     "kernel/user/uikit/uiicon.fi": (1, "icon palette entry, not a state painter"),

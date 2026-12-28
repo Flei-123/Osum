@@ -956,7 +956,6 @@ echo "== 9. THIRD ADDENDUM: the switch, and the quick settings =="
 
 qsk() { grep -aoE "^qs: open x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+ edge=[0-9]+ up=[0-9]+ us=[0-9]+" "$1" | tail -1; }
 qsf() { qsk "$1" | grep -oE "$2=[0-9]+" | cut -d= -f2; }
-symln() { grep -aoE "^qs: sym n=$2 x=[0-9]+ y=[0-9]+ to=[0-9]+" "$1" | tail -1; }
 
 echo "   9a. does the Super key arrive at all -- it did not before"
 printf 'warte 6\nsendkey a\nwarte 2\nsendkey meta_l-a\nwarte 3\nsendkey esc\nwarte 2\nsendkey meta_l-a\nwarte 3\n' > "$TMPD/dr-key"
@@ -1023,38 +1022,9 @@ for ed in bottom top left right; do
             else
                 bad "$ed: no work area reported"
             fi
-            # AND THE LAYOUT, read back out of the picture. This is
-            # the check that found the two defects the first build of
-            # this panel really had -- a label four pixels past its own
-            # tile, and two text rows touching. Neither is visible in a
-            # source file.
-            # THE TILES COME FROM THE PANEL'S OWN REPORT. Since the Windows-11
-            # quick settings a cell is a PLATE with the LABEL under it on the card
-            # (`qs: plate` / `qs: label`): the label rectangle holds only text, so
-            # that is what is measured (no symbol band: 0 rows skipped). The plate
-            # has its own gates (qsfui: plate size, symbol inside the plate).
-            # Panel-relative in the report, screen pixels here.
-            rects=""
-            while read -r kx ky kw kh; do
-                rects="$rects $((qx + kx)),$((qy + ky)),$kw,$kh"
-            done < <(grep -aoE '^qs: label n=[0-9]+ x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+' "$L" \
-                | tail -5 | sed -E 's/.* x=([0-9]+) y=([0-9]+) w=([0-9]+) h=([0-9]+)/\1 \2 \3 \4/')
-            # shellcheck disable=SC2086
-            r=$(python3 tools/netview/kachel.py "$P" --rects 0 2 $rects 2>&1 | tail -1)
-            case "$r" in ok*) ok "$ed: the tiles hold their labels -- $r" ;;
-                         *)   bad "$ed: tile layout: $r" ;; esac
-            # AND THE SYMBOLS the panel says it drew. The tiles of the Windows-11
-            # panel are Network (n=1), Dark mode (n=3), Power (n=4) ...; there is
-            # no fake/hide tile any more and the glyphs are vector icons read from
-            # the image's icon directory, which this gate's small image does not
-            # carry (labels show message keys too): the pixel compare against
-            # tile-net.txt etc. cannot hold here. The glyph pixels are measured in
-            # tools/toolbench (section 8, symbols from the disk) and tools/qsfui.
-            for t in 1 3 4; do
-                sl=$(symln "$L" "$t")
-                if [ -z "$sl" ]; then bad "$ed: tile $t reported no symbol"; else
-                    ok "$ed: tile $t reported its symbol ($(echo "$sl" | cut -c1-40))"; fi
-            done
+            # The tiles themselves (measures, signs, names) are judged by tools/qsfui.
+            n=$(grep -aoE '^qs: kachel n=[0-9]+' "$L" | sort -u | wc -l)
+            num "$ed: the panel has its tiles" "$n" ge 4
         fi
     else
         bad "$ed: no screenshot of the panel"

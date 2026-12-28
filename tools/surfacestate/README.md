@@ -22,5 +22,5 @@ focus were painted by different functions with different radii. Fix: `kernel/use
   (`field-focus`); `flatmutate.py` doctors the pictures of a good run to prove both claims go red.
 - The same static ratchet that forbids a second state painter outside fuiscene lives in `tools/uiaudit/statecolor.py`.
 
-Code under test: `kernel/user/fuiscene/{fssurface,fsdraw}.fi`, the callers of `fuiscene.surface_flat` / `surface_body` (qs, qspower, qsfoot, qsnet, taskthumb, navview, store, settings). Related: `tools/cornerring` (window rim, card ring),
+Code under test: `kernel/user/fuiscene/{fssurface,fsdraw}.fi`, the callers of `fuiscene.surface_flat` / `surface_body` (taskthumb, navview, store, settings). Related: `tools/cornerring` (window rim, card ring),
 `tools/cornerink` (no ink outside tile and table shapes).

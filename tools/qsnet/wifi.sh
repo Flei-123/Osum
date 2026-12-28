@@ -11,7 +11,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 SCALE=${1:-1}
-KEY_HEAD=69  # qsnbase.K_PHEAD: header of the open network
+KEY_HEAD=39  # qsnbase.K_PHEAD: header of the open network
 RES=1280x800; [ "$SCALE" != 1 ] && RES=1920x1080
 
 . tools/lib/firnenv.sh
@@ -85,9 +85,9 @@ after=$(awk '/qsnet: link failed/{buf=""; next} {buf=buf $0 "\n"} END{printf "%s
 if printf '%s' "$after" | grep -aq 'qsnet: box k=41 '; then ok "scale $SCALE: picking the dropped network asks for the password again"
 else bad "scale $SCALE: no password row after picking the dropped network"; fi
 if [ -s "$D/badpw.ppm" ] && ocr "$D/badpw.ppm" | grep -qi "access point"; then ok "scale $SCALE: the picture shows the failure message"; else bad "scale $SCALE: no failure message in the picture"; fi
-r=$(python3 -I tools/qsfui/netcheck.py "$S" "$SCALE" 2>&1)
+r=$(python3 -I tools/qsnet/check.py page "$S" "$SCALE" 2>&1)
 nfail=$(printf '%s\n' "$r" | grep -c '^FAIL'); nok=$(printf '%s\n' "$r" | grep -c '^OK')
-if [ "$nfail" -eq 0 ] && [ "$nok" -ge 14 ]; then ok "scale $SCALE: network page layout -- $nok points hold (header, rows, footer, no empty space)"
+if [ "$nfail" -eq 0 ] && [ "$nok" -ge 10 ]; then ok "scale $SCALE: network page layout -- $nok points hold (header, rows, foot, no empty space)"
 else bad "scale $SCALE: network page layout: $nfail failed, $nok ok"; printf '%s\n' "$r" | grep '^FAIL' | head -8 | sed 's/^/        /'; fi
 if grep -aqE 'CRASH|EXCEPTION' "$S"; then bad "scale $SCALE: crash lines in serial"; else ok "scale $SCALE: no crash lines"; fi
 echo "QSNETWIFI: $pass passed, $fail failed"

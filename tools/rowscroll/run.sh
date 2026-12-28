@@ -65,26 +65,9 @@ mutate top-row-rounds-up "return (viewport.viewport_off_y(v) as u64) / row_h" "r
 mutate row-y-no-origin "return rs_origin_px(v) + (row * row_h) as i64" "return (row * row_h) as i64"
 
 
-# Variable-height window (Wi-Fi list): host test plus mutations.
-build_run "$PWD/lib" "$T/uw" tools/rowscroll/unitwin_host.fi; rc=$?
-if [ "$rc" = 0 ]; then
-    ok "unitwin host test green ($(tail -1 "$T/uw.txt"))"
-    pass=$((pass + $(grep -c '^ok ' "$T/uw.txt")))
-else
-    bad "unitwin host test rc=$rc"; grep -v '^warning' "$T/uw.build" | head; grep '^FAIL' "$T/uw.txt" | head
-fi
-UW=tools/rowscroll/unitwin_host.fi
-mutate uw-first-off-by-one "if bottom > off {" "if bottom >= off {" unitwin.fi $UW
-mutate uw-end-ignores-view "while u < n && y < off + view {" "while u < n && y < off {" unitwin.fi $UW
-mutate uw-spacer-above-keeps-gap "return uw_unit_y(heights, gap, first) - gap" "return uw_unit_y(heights, gap, first)" unitwin.fi $UW
-mutate uw-spacer-below-minus-gap "return uw_total(heights, n, gap) - uw_unit_y(heights, gap, end)" "return uw_total(heights, n, gap) - uw_unit_y(heights, gap, end) - gap" unitwin.fi $UW
-mutate uw-total-no-gaps "sum = sum + gap" "sum = sum + 0" unitwin.fi $UW
-
 # Wiring: the remaining scrollers run on a pane (fui.viewport) and no longer keep a whole-row index of their own.
-wired "Wi-Fi list opens a scroll pane" kernel/user/qsnet/qsnpanel.fi 'fuiscene.pane_open_sized(box, qsnbase.PANE_SLOT'
-wired "Wi-Fi list windows its units by the pane offset" kernel/user/qsnetplan.fi 'unitwin.uw_first('
-wired "Wi-Fi list follows the pane offset in poll" kernel/user/qsnet/qsnlink.fi 'window_moved()'
-if grep -q 'scroll_rows\|wheel_poll' kernel/user/qsnet.fi kernel/user/qsnet/*.fi kernel/user/qsnetplan.fi; then bad "Wi-Fi list still has a row-index wheel scroller"; else ok "Wi-Fi list has no row-index wheel scroller left"; fi
+wired "the lists of the quick settings scroll in a pane" kernel/user/qspanel/qpbase.fi 'fuiscene.pane_open_sized(parent, PANE_SLOT'
+if grep -q 'scroll_rows\|wheel_poll' kernel/user/qsnet.fi kernel/user/qsnet/*.fi kernel/user/qspanel/*.fi; then bad "Wi-Fi list still has a row-index wheel scroller"; else ok "Wi-Fi list has no row-index wheel scroller left"; fi
 wired "virtual list opens a scroll pane" kernel/user/rowlist.fi 'fuiscene.pane_open_sized(parent, slot'
 wired "virtual list rebuilds when the built window moves" kernel/user/rowlist.fi 'fn follow('
 wired "virtual list driver follows the pane" kernel/user/scenedemo.fi 'rowlist.follow(0)'

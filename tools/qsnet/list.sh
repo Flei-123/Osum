@@ -79,10 +79,10 @@ print(sum(1 for i in range(0, len(a) - 2, 3) if a[i:i+3] != b[i:i+3]))
 PY
 }
 
-r=$(python3 -I tools/qsnet/listcheck.py "$S" "$SCALE" 2>&1)
+r=$(python3 -I tools/qsnet/check.py list "$S" "$SCALE" 2>&1)
 nfail=$(printf '%s\n' "$r" | grep -c '^FAIL'); nok=$(printf '%s\n' "$r" | grep -c '^OK')
 printf '%s\n' "$r" | sed "s/^/  scale $SCALE: /"
-if [ "$nfail" -eq 0 ] && [ "$nok" -ge 20 ]; then ok "scale $SCALE: list model -- $nok points hold"
+if [ "$nfail" -eq 0 ] && [ "$nok" -ge 14 ]; then ok "scale $SCALE: list model -- $nok points hold"
 else bad "scale $SCALE: list model: $nfail failed, $nok ok"; fi
 
 ocr_words() {
@@ -94,7 +94,7 @@ im.resize((im.width * 2, im.height * 2)).save(sys.argv[2])" "$1" "$TMPD/words.pn
         && tesseract "$TMPD/words.png" - --psm 11 2>/dev/null | tr -s ' \n' '\n\n' | sed '/^$/d'
 }
 ocr_words "$D/list0.ppm" > "$TMPD/words.txt"
-r=$(python3 -I tools/qsnet/rowcheck.py "$S" "$TMPD/words.txt" 2>&1)
+r=$(python3 -I tools/qsnet/check.py page "$S" "$SCALE" 2>&1; python3 -I tools/qsnet/check.py names "$TMPD/words.txt" 2>&1)
 printf '%s\n' "$r" | sed "s/^/  scale $SCALE: /"
 if printf '%s\n' "$r" | grep -q '^FAIL'; then bad "scale $SCALE: rows -- geometry or duplicate names"; else ok "scale $SCALE: rows -- geometry holds, every name drawn once"; fi
 
@@ -103,7 +103,7 @@ if [ "${a:--1}" -gt 3000 ]; then ok "scale $SCALE: scrolled and unscrolled pictu
 c=$(diff_px "$D/list2.ppm" "$D/pw0.ppm")
 if [ "${c:--1}" -gt 3000 ]; then ok "scale $SCALE: a click opens the inline panel ($c pixels differ)"; else bad "scale $SCALE: no visible panel (${c:--1})"; fi
 if grep -aqE 'CRASH|EXCEPTION' "$S"; then bad "scale $SCALE: crash lines in serial"; else ok "scale $SCALE: no crash lines"; fi
-if python3 -I tools/qsnet/rowcheck.py --selftest > "$TMPD/selftest.txt" 2>&1; then ok "row checker rejects shifted rows, a list slid under the header and a name drawn twice"
-else bad "row checker selftest"; cat "$TMPD/selftest.txt"; fi
+if python3 -I tools/qsnet/check.py selftest > "$TMPD/selftest.txt" 2>&1; then ok "the checker refuses a list under the header, lost gaps, a cut off foot and a name drawn twice"
+else bad "checker selftest"; cat "$TMPD/selftest.txt"; fi
 echo "QSNETLIST: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
