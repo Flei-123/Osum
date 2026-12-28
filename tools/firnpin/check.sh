@@ -21,6 +21,18 @@ done
 refs=$(git -C "$ROOT" grep -lI 'vendor/firn' -- . ':!*.md' ':!reports' ':!belege' ':!.mess' ':!tools/lib/firnenv.sh' ':!tools/firnpin/check.sh' || true)
 [ -z "$refs" ] && ok "no script refers to vendor/firn" || bad "vendor/firn referenced in: $(echo $refs | tr '\n' ' ')"
 
+# A font face has to fit the slot the text renderers reserve for it, or they fall back without failing any build.
+slot=$(sed -n 's/^const FONT_WORDS: u64 = \([0-9]*\)$/\1/p' "$ROOT/lib/fontslot.fi")
+probe=$(mktemp -d)
+printf 'import font.ttf\nfn main() -> i32 {\n    var f: [ttf.Font; 2] = [ttf.font_new(); 2]\n    unsafe {\n        println(f"{(&f[1]) as u64 - (&f[0]) as u64}")\n    }\n    return 0\n}\n' > "$probe/size.fi"
+face=$(cd "$probe" && env -u FIRNLIB "$FIRN_TOOLCHAIN/bin/firnc" size.fi -o size > /dev/null 2>&1 && ./size)
+rm -rf "$probe"
+if [ -n "$face" ] && [ -n "$slot" ] && [ "$face" -le $((slot * 8)) ]; then
+    ok "font face ($face bytes) fits the slot ($((slot * 8)) bytes)"
+else
+    bad "font face (${face:-unmeasured} bytes) does not fit lib/fontslot.fi (${slot:-unreadable} words)"
+fi
+
 while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     [ -f "$ROOT/lib/$rel" ] || { bad "stale shadow entry: $rel"; continue; }
