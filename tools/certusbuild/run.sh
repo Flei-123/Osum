@@ -74,7 +74,7 @@ HTML
 PORT=$(python3 -I -c "import socket;s=socket.socket();s.bind(('0.0.0.0',0));print(s.getsockname()[1]);s.close()")
 ( cd "$D/www" && exec python3 -I -m http.server "$PORT" --bind 0.0.0.0 > /dev/null 2> "$D/http.log" ) &
 SRVPID=$!
-printf 'taste meta_l\nwarte 5\ntippe certus\nwarte 3\ntaste ret\nwarte %s\nfoto certus-start\ntaste ctrl-l\nwarte 2\ntippe http://10.0.2.2:%s/p.htm\ntaste ret\nwarte %s\nfoto certus-page\n' \
+printf 'taste meta_l\nwarte 5\ntippe certus\nwarte 3\ntaste ret\nwarte %s\nfoto certus-start\ntaste ctrl-l\nwarte 2\nlayout de\ntippe http://10.0.2.2:%s/p.htm\ntaste ret\nwarte %s\nfoto certus-page\n' \
     "$OPEN_WAIT_S" "$PORT" "$OPEN_WAIT_S" > "$D/open.txt"
 stick_boot_and_drive "$STICK_IMG" "$D/vm" "$D/open.txt" > "$D/vm.log" 2>&1
 blue() { python3 -I -c 'import sys; from PIL import Image

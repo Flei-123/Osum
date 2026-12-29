@@ -6,6 +6,7 @@
     mark <regex>               remember how often the regex is on the serial line now
     warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
     doppelauf <name>            dasselbe, zweimal
+    layout us|de               keyboard layout of the guest for the following typed text (keymap.py)
     key <name>                sendkey
     taste_halten <name> <ms>  sendkey with a hold time (key repeat gates)
     strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
@@ -33,6 +34,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import keymap
 import shapechrome
 
 try:
@@ -1094,6 +1096,7 @@ def main():
     error = 0
     base_gap = float(os.environ.get("DRIVE_TIPPE_GAP", "0.12"))
     tippe_gap = base_gap
+    layout = "us"
     for roh in open(buch, encoding="utf-8"):
         z = roh.strip()
         if not z or z.startswith("#"):
@@ -1598,16 +1601,13 @@ def main():
         elif b == "taste_halten":
             name, hold_ms = arg.split()
             f.key_hold(name, int(hold_ms))
+        elif b == "layout":
+            layout = arg.strip()
         elif b == "tippe":
-            names = {" ": "spc", "-": "minus", ".": "dot",
-                     ",": "comma", "/": "slash", "_": "shift-minus",
-                     ":": "shift-semicolon", ";": "semicolon",
-                     "=": "equal", "+": "shift-equal", "?": "shift-slash",
-                     "&": "shift-7", "%": "shift-5", "@": "shift-2"}
             if any(arg[i] == arg[i + 1] for i in range(len(arg) - 1)):
                 tippe_gap = max(tippe_gap, 0.4)
             for ch in arg:
-                f.key_2(names.get(ch, "shift-" + ch.lower() if ch.isalpha() and ch.isupper() else ch))
+                f.key_2(keymap.key_name(ch, layout))
                 time.sleep(tippe_gap)
             tippe_gap = base_gap
             print("tippe %s (%d Zeichen)" % (arg, len(arg)))
