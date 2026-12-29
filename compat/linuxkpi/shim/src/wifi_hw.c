@@ -46,6 +46,7 @@ struct ieee80211_hw *ieee80211_alloc_hw_nm(size_t priv_data_len, const struct ie
 		lkpi_wifi_release(w);
 		return NULL;
 	}
+	mutex_init(&w->wiphy->mtx);
 	*(struct ieee80211_hw **)w->wiphy->priv = &w->hw;
 	w->hw.wiphy = w->wiphy;
 	w->wdev.wiphy = w->wiphy;
