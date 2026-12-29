@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/eval.fi -- reference evaluator: runs a verified program on LANES lanes in lockstep.
+// Written for obviousness, not speed: it is the yardstick every backend is compared with.
+//
+// Lanes 0..3 and 4..7 are 2x2 pixel quads (x, x+1 / y, y+1), which is what DDX and DDY read.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.scalar
+import gpu.ir.verify
+
+export { Env, env_new, run, LANES, E_STEPS, E_OOM }
+
+const LANES: usize = 8
+const E_STEPS: u32 = 1
+const E_OOM: u32 = 2
+
+struct Env {
+    inputs: u64, // u32 [slot * LANES + lane]
+    outputs: u64, // same layout
+    buffers: u64, // u64 pairs (address, byte length) per slot
+    nbuffers: u32,
+    shared: u64,
+    shared_len: u32,
+    tex: u64, // fn(ctx, &TexCall), 0 = every texture reads (0, 0, 0, 1)
+    tex_ctx: u64,
+    max_steps: u64,
+    killed: u32, // out: mask of the lanes that ran KILL
+}
+
+struct Machine {
+    p: *mut prog.Prog,
+    env: *mut Env,
+    val: u64,
+    vars: u64,
+    scratch: u64,
+    exec: u32,
+    gone: u32, // lanes that returned or were killed
+    depth: usize,
+    entry: [u32; 64], // exec mask on entry of the scope
+    cond: [u32; 64],
+    broke: [u32; 64], // lanes that left the loop, valid at the depth of the loop
+    paused: [u32; 64], // lanes that wait for CONTINUING
+    start: [u32; 64], // index of LOOP, NONE for IF
+}
+
+fn env_new(inputs: u64, outputs: u64) -> Env {
+    return Env {
+        inputs: inputs, outputs: outputs, buffers: 0, nbuffers: 0, shared: 0, shared_len: 0, tex: 0, tex_ctx: 0,
+        max_steps: 10000000, killed: 0,
+    }
+}
+
+fn cell(i: u32, lane: usize) -> usize { return (i as usize) * LANES + lane }
+fn on(mask: u32, lane: usize) -> bool { return ((mask >> (lane as u32)) & 1) != 0 }
+
+fn arg(m: *mut Machine, i: u32, k: u32, lane: usize) -> u32 {
+    let v: u32 = prog.ins_arg((*m).p, i, k)
+    if v == op.NONE { return 0 }
+    return rt.ld32((*m).val, cell(v, lane))
+}
+
+fn truth(m: *mut Machine, i: u32) -> u32 {
+    var mask: u32 = 0
+    var l: usize = 0
+    while l < LANES {
+        if arg(m, i, 0, l) != 0 { mask = mask | ((1 as u32) << (l as u32)) }
+        l = l + 1
+    }
+    return mask
+}
+
+// memory outside an object reads zero and swallows writes
+fn mem_load(base: u64, len: u64, at: u32) -> u32 {
+    if base == 0 || (at & 3) != 0 || (at as u64) + 4 > len { return 0 }
+    return rt.ld32(base + (at as u64), 0)
+}
+fn mem_store(base: u64, len: u64, at: u32, v: u32) {
+    if base == 0 || (at & 3) != 0 || (at as u64) + 4 > len { return }
+    rt.st32(base + (at as u64), 0, v)
+}
+
+fn buf_word(m: *mut Machine, slot: u32, k: usize) -> u64 {
+    if slot >= (*(*m).env).nbuffers { return 0 }
+    return rt.ld64((*(*m).env).buffers, (slot as usize) * 2 + k)
+}
+
+fn load(m: *mut Machine, i: u32, l: usize) -> u32 {
+    let code: u32 = prog.ins_op((*m).p, i)
+    let imm: u32 = prog.ins_imm((*m).p, i)
+    let e: *mut Env = (*m).env
+    if code == op.OP_CONST { return imm }
+    if code == op.OP_LDIN { return rt.ld32((*e).inputs, cell(imm, l)) }
+    if code == op.OP_VGET { return rt.ld32((*m).vars, cell(imm, l)) }
+    let at: u32 = arg(m, i, 0, l)
+    if code == op.OP_LDBUF { return mem_load(buf_word(m, imm, 0), buf_word(m, imm, 1), at) }
+    if code == op.OP_LDSHR { return mem_load((*e).shared, (*e).shared_len as u64, at) }
+    if at >= prog.array_len((*m).p, imm) { return 0 }
+    return rt.ld32((*m).scratch, cell(prog.array_base((*m).p, imm) + at, l))
+}
+
+fn store(m: *mut Machine, i: u32, l: usize) {
+    let code: u32 = prog.ins_op((*m).p, i)
+    let imm: u32 = prog.ins_imm((*m).p, i)
+    let e: *mut Env = (*m).env
+    let a: u32 = arg(m, i, 0, l)
+    let b: u32 = arg(m, i, 1, l)
+    if code == op.OP_STOUT { rt.st32((*e).outputs, cell(imm, l), a) }
+    else if code == op.OP_VSET { rt.st32((*m).vars, cell(imm, l), a) }
+    else if code == op.OP_STBUF { mem_store(buf_word(m, imm, 0), buf_word(m, imm, 1), a, b) }
+    else if code == op.OP_STSHR { mem_store((*e).shared, (*e).shared_len as u64, a, b) }
+    else if a < prog.array_len((*m).p, imm) { rt.st32((*m).scratch, cell(prog.array_base((*m).p, imm) + a, l), b) }
+}
+
+fn derive(m: *mut Machine, i: u32, l: usize) -> u32 {
+    let quad: usize = l & 4
+    let k: usize = l & 3
+    if prog.ins_op((*m).p, i) == op.OP_DDX {
+        let row: usize = quad + (k & 2)
+        return scalar.arith(op.OP_FSUB, arg(m, i, 0, row + 1), arg(m, i, 0, row), 0)
+    }
+    let col: usize = quad + (k & 1)
+    return scalar.arith(op.OP_FSUB, arg(m, i, 0, col + 2), arg(m, i, 0, col), 0)
+}
+
+fn sample(m: *mut Machine, i: u32) {
+    let out: u64 = (*m).val + (cell(i, 0) as u64) * 4
+    var l: usize = 0
+    while l < LANES {
+        rt.st32(out, l, 0)
+        rt.st32(out, LANES + l, 0)
+        rt.st32(out, 2 * LANES + l, 0)
+        rt.st32(out, 3 * LANES + l, 0x3F800000)
+        l = l + 1
+    }
+    let e: *mut Env = (*m).env
+    if (*e).tex == 0 { return }
+    // args: u, v, layer, lod as LANES words each; out: r, g, b, a in the same layout
+    var args: [u32; 32] = [0 as u32; 32]
+    var k: usize = 0
+    while k < 32 {
+        args[k] = arg(m, i, (k / LANES) as u32, k % LANES)
+        k = k + 1
+    }
+    let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
+    f((*e).tex_ctx, prog.ins_imm((*m).p, i), (&args[0]) as u64, out)
+}
+
+fn open(m: *mut Machine, start: u32, cond: u32) {
+    (*m).depth = (*m).depth + 1
+    let d: usize = (*m).depth
+    (*m).entry[d] = (*m).exec
+    (*m).cond[d] = cond
+    (*m).start[d] = start
+    (*m).broke[d] = 0
+    (*m).paused[d] = 0
+}
+
+fn loop_depth(m: *mut Machine) -> usize {
+    var d: usize = (*m).depth
+    while d > 0 && (*m).start[d] == op.NONE { d = d - 1 }
+    return d
+}
+
+// lanes that may not run on in the current loop iteration
+fn stopped(m: *mut Machine) -> u32 {
+    let d: usize = loop_depth(m)
+    if d == 0 { return (*m).gone }
+    return (*m).gone | (*m).broke[d] | (*m).paused[d]
+}
+
+fn jump(m: *mut Machine, code: u32) {
+    let d: usize = loop_depth(m)
+    if code == op.OP_BREAK { (*m).broke[d] = (*m).broke[d] | (*m).exec }
+    else if code == op.OP_CONT { (*m).paused[d] = (*m).paused[d] | (*m).exec }
+    else { (*m).gone = (*m).gone | (*m).exec }
+    if code == op.OP_KILL { (*(*m).env).killed = (*(*m).env).killed | (*m).exec }
+    (*m).exec = 0
+}
+
+// returns the index of the next instruction
+fn flow(m: *mut Machine, i: u32, code: u32) -> u32 {
+    let d: usize = (*m).depth
+    if code == op.OP_IF {
+        let c: u32 = truth(m, i)
+        open(m, op.NONE, c)
+        (*m).exec = (*m).exec & c
+    }
+    else if code == op.OP_ELSE { (*m).exec = (*m).entry[d] & ((*m).cond[d] ^ 0xFFFFFFFF) & (stopped(m) ^ 0xFFFFFFFF) }
+    else if code == op.OP_ENDIF {
+        (*m).exec = (*m).entry[d] & (stopped(m) ^ 0xFFFFFFFF)
+        (*m).depth = d - 1
+    }
+    else if code == op.OP_LOOP { open(m, i, 0) }
+    else if code == op.OP_CONTINUING {
+        (*m).paused[d] = 0
+        (*m).exec = (*m).entry[d] & (stopped(m) ^ 0xFFFFFFFF)
+    }
+    else if code == op.OP_ENDLOOP {
+        if (*m).exec != 0 { return (*m).start[d] + 1 }
+        (*m).exec = (*m).entry[d] & ((*m).gone ^ 0xFFFFFFFF)
+        (*m).depth = d - 1
+    }
+    else { jump(m, code) }
+    return i + 1
+}
+
+fn compute(m: *mut Machine, i: u32, code: u32) {
+    var l: usize = 0
+    while l < LANES {
+        var v: u32 = 0
+        if scalar.is_arith(code) { v = scalar.arith(code, arg(m, i, 0, l), arg(m, i, 1, l), arg(m, i, 2, l)) }
+        else if code == op.OP_DDX || code == op.OP_DDY { v = derive(m, i, l) }
+        else { v = load(m, i, l) }
+        rt.st32((*m).val, cell(i, l), v)
+        l = l + 1
+    }
+}
+
+fn effect(m: *mut Machine, i: u32) {
+    var l: usize = 0
+    while l < LANES {
+        if on((*m).exec, l) { store(m, i, l) }
+        l = l + 1
+    }
+}
+
+fn step(m: *mut Machine, i: u32) -> u32 {
+    let code: u32 = prog.ins_op((*m).p, i)
+    if code >= op.OP_IF { return flow(m, i, code) }
+    if code == op.OP_TEX { sample(m, i) }
+    else if op.has_effect(code) { effect(m, i) }
+    else if code != op.OP_TEXC { compute(m, i, code) }
+    return i + 1
+}
+
+fn zeroed(cells: u32) -> u64 {
+    let bytes: usize = cell(cells, 0) * 4 + 4
+    let q: u64 = rt.heap_alloc(bytes)
+    if q != 0 { rt.mem_set(q, 0 as u8, bytes) }
+    return q
+}
+fn release(q: u64, cells: u32) { if q != 0 { rt.heap_free(q, cell(cells, 0) * 4 + 4) } }
+
+// p must have passed verify(); mask selects the lanes that run. 0 = ok
+fn run(p: *mut prog.Prog, env: *mut Env, mask: u32) -> u32 {
+    var m: Machine = Machine {
+        p: p, env: env, val: zeroed((*p).n), vars: zeroed((*p).nvars), scratch: zeroed((*p).scratch), exec: mask & 255, gone: 0, depth: 0,
+        entry: [0 as u32; 64], cond: [0 as u32; 64], broke: [0 as u32; 64], paused: [0 as u32; 64], start: [0 as u32; 64],
+    }
+    (*env).killed = 0
+    var rc: u32 = 0
+    if m.val == 0 || m.vars == 0 || m.scratch == 0 { rc = E_OOM }
+    var i: u32 = 0
+    var steps: u64 = 0
+    while rc == 0 && i < (*p).n {
+        i = step(&m, i)
+        steps = steps + 1
+        if steps > (*env).max_steps { rc = E_STEPS }
+    }
+    release(m.val, (*p).n)
+    release(m.vars, (*p).nvars)
+    release(m.scratch, (*p).scratch)
+    return rc
+}

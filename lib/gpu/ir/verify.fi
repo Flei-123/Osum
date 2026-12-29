@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/verify.fi -- checks every rule of README.md. Evaluator and backends rely on it and do not check again,
+// so a program that comes from an untrusted shader must pass here before it runs.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export {
+    verify, Report, err_name, MAX_DEPTH,
+    V_FULL, V_OPCODE, V_TYPE, V_OPERAND, V_SCOPE, V_NEST, V_IMM, V_TEX, V_OOM,
+}
+
+const V_FULL: u32 = 1
+const V_OPCODE: u32 = 2
+const V_TYPE: u32 = 3
+const V_OPERAND: u32 = 4
+const V_SCOPE: u32 = 5
+const V_NEST: u32 = 6
+const V_IMM: u32 = 7
+const V_TEX: u32 = 8
+const V_OOM: u32 = 9
+const MAX_DEPTH: usize = 64
+const MAX_SLOT: u32 = 256
+const S_ROOT: u32 = 0
+const S_THEN: u32 = 1
+const S_ELSE: u32 = 2
+const S_LOOP: u32 = 3
+const S_CONTINUING: u32 = 4
+
+struct Report {
+    code: u32,
+    at: u32, // instruction index
+}
+
+struct Scopes {
+    kind: [u32; 64],
+    id: [u32; 64],
+    depth: usize, // index of the innermost scope
+    next: u32,
+    of: u64, // scope id per value
+}
+
+fn err_name(e: u32) -> str {
+    if e == 0 { return "ok" }
+    if e == V_FULL { return "program incomplete (limit or memory)" }
+    if e == V_OPCODE { return "unknown opcode" }
+    if e == V_TYPE { return "type mismatch" }
+    if e == V_OPERAND { return "operand is not an earlier value" }
+    if e == V_SCOPE { return "value used outside the block that defines it" }
+    if e == V_NEST { return "broken control flow nesting" }
+    if e == V_IMM { return "slot, variable or array out of range" }
+    if e == V_TEX { return "texture result layout" }
+    return "out of memory"
+}
+
+fn is_ty(t: u32) -> bool { return t == op.T_F || t == op.T_I || t == op.T_B }
+
+fn open_scope(s: *mut Scopes, id: u32) -> bool {
+    var d: usize = 0
+    while d <= (*s).depth {
+        if (*s).id[d] == id { return true }
+        d = d + 1
+    }
+    return false
+}
+
+fn push(s: *mut Scopes, kind: u32) -> u32 {
+    if (*s).depth + 1 == MAX_DEPTH { return V_NEST }
+    (*s).depth = (*s).depth + 1
+    enter(s, kind)
+    return 0
+}
+
+fn enter(s: *mut Scopes, kind: u32) {
+    (*s).kind[(*s).depth] = kind
+    (*s).id[(*s).depth] = (*s).next
+    (*s).next = (*s).next + 1
+}
+
+fn pop(s: *mut Scopes) { (*s).depth = (*s).depth - 1 }
+
+fn top(s: *mut Scopes) -> u32 { return (*s).kind[(*s).depth] }
+
+// a continuing block may leave the loop, but not jump to itself
+fn check_jump(s: *mut Scopes, code: u32) -> u32 {
+    var d: usize = (*s).depth
+    while d > 0 {
+        let k: u32 = (*s).kind[d]
+        if k == S_LOOP { return 0 }
+        if k == S_CONTINUING {
+            if code == op.OP_BREAK { return 0 }
+            return V_NEST
+        }
+        d = d - 1
+    }
+    return V_NEST
+}
+
+fn check_flow(s: *mut Scopes, code: u32) -> u32 {
+    let t: u32 = top(s)
+    if code == op.OP_IF { return push(s, S_THEN) }
+    if code == op.OP_LOOP { return push(s, S_LOOP) }
+    if code == op.OP_ELSE {
+        if t != S_THEN { return V_NEST }
+        enter(s, S_ELSE)
+        return 0
+    }
+    if code == op.OP_ENDIF {
+        if t != S_THEN && t != S_ELSE { return V_NEST }
+        pop(s)
+        return 0
+    }
+    if code == op.OP_CONTINUING {
+        if t != S_LOOP { return V_NEST }
+        enter(s, S_CONTINUING)
+        return 0
+    }
+    if code == op.OP_ENDLOOP {
+        if t != S_CONTINUING { return V_NEST }
+        pop(s)
+        return 0
+    }
+    if code == op.OP_BREAK || code == op.OP_CONT { return check_jump(s, code) }
+    return 0
+}
+
+fn check_arg(p: *mut prog.Prog, s: *mut Scopes, i: u32, k: u32) -> u32 {
+    let raw: u32 = op.arg_kind(prog.ins_op(p, i), k)
+    let v: u32 = prog.ins_arg(p, i, k)
+    if raw == 0 || (raw >= op.OPTIONAL && v == op.NONE) {
+        if v != op.NONE { return V_OPERAND }
+        return 0
+    }
+    if v >= i || op.result_kind(prog.ins_op(p, v)) == op.T_NONE { return V_OPERAND }
+    var want: u32 = raw & 7
+    if want == op.SAME { want = prog.ins_ty(p, i) }
+    if prog.ins_ty(p, v) != want { return V_TYPE }
+    if !open_scope(s, rt.ld32((*s).of, v as usize)) { return V_SCOPE }
+    return 0
+}
+
+fn check_ty(p: *mut prog.Prog, i: u32) -> u32 {
+    let code: u32 = prog.ins_op(p, i)
+    let t: u32 = prog.ins_ty(p, i)
+    let r: u32 = op.result_kind(code)
+    var carries: bool = r == op.SAME
+    var k: u32 = 0
+    while k < 4 {
+        if op.arg_kind(code, k) == op.SAME { carries = true }
+        k = k + 1
+    }
+    if carries {
+        if is_ty(t) { return 0 }
+        return V_TYPE
+    }
+    if t != r { return V_TYPE }
+    return 0
+}
+
+fn check_imm(p: *mut prog.Prog, i: u32) -> u32 {
+    let code: u32 = prog.ins_op(p, i)
+    let imm: u32 = prog.ins_imm(p, i)
+    let t: u32 = prog.ins_ty(p, i)
+    if code == op.OP_CONST && t == op.T_B && imm != 0 && imm != 0xFFFFFFFF { return V_IMM }
+    if code == op.OP_VGET || code == op.OP_VSET {
+        if imm >= (*p).nvars { return V_IMM }
+        if prog.var_ty(p, imm) != t { return V_TYPE }
+    }
+    if code == op.OP_AGET || code == op.OP_ASET {
+        if imm >= (*p).narrays { return V_IMM }
+        if prog.array_ty(p, imm) != t { return V_TYPE }
+    }
+    if code == op.OP_LDIN || code == op.OP_STOUT || code == op.OP_LDBUF || code == op.OP_STBUF {
+        if imm >= MAX_SLOT { return V_IMM }
+        // conditions have no defined memory form
+        if t == op.T_B { return V_TYPE }
+    }
+    if (code == op.OP_LDSHR || code == op.OP_STSHR) && t == op.T_B { return V_TYPE }
+    return 0
+}
+
+fn check_tex(p: *mut prog.Prog, i: u32) -> u32 {
+    let code: u32 = prog.ins_op(p, i)
+    let imm: u32 = prog.ins_imm(p, i)
+    if code == op.OP_TEXC {
+        if imm < 1 || imm > 3 || i < imm || prog.ins_op(p, i - imm) != op.OP_TEX { return V_TEX }
+        return 0
+    }
+    if code != op.OP_TEX { return 0 }
+    let mode: u32 = imm >> 16
+    if (imm & 0xFFFF) >= MAX_SLOT || mode > prog.TEX_FETCH { return V_IMM }
+    if (mode == prog.TEX_IMPLICIT) != (prog.ins_arg(p, i, 3) == op.NONE) { return V_TEX }
+    var k: u32 = 1
+    while k < 4 {
+        if i + k >= (*p).n || prog.ins_op(p, i + k) != op.OP_TEXC || prog.ins_imm(p, i + k) != k { return V_TEX }
+        k = k + 1
+    }
+    return 0
+}
+
+fn check_ins(p: *mut prog.Prog, s: *mut Scopes, i: u32) -> u32 {
+    let code: u32 = prog.ins_op(p, i)
+    if code == 0 || code >= op.COUNT { return V_OPCODE }
+    var e: u32 = check_ty(p, i)
+    var k: u32 = 0
+    while k < 4 && e == 0 {
+        e = check_arg(p, s, i, k)
+        k = k + 1
+    }
+    if e == 0 { e = check_imm(p, i) }
+    if e == 0 { e = check_tex(p, i) }
+    if e == 0 { e = check_flow(s, code) }
+    rt.st32((*s).of, i as usize, (*s).id[(*s).depth])
+    return e
+}
+
+fn verify(p: *mut prog.Prog) -> Report {
+    var r: Report = Report { code: 0, at: 0 }
+    if (*p).full {
+        r.code = V_FULL
+        return r
+    }
+    let bytes: usize = ((*p).n as usize) * 4 + 4
+    var s: Scopes = Scopes { kind: [0 as u32; 64], id: [0 as u32; 64], depth: 0, next: 1, of: rt.heap_alloc(bytes) }
+    if s.of == 0 {
+        r.code = V_OOM
+        return r
+    }
+    var i: u32 = 0
+    while i < (*p).n && r.code == 0 {
+        r.code = check_ins(p, &s, i)
+        r.at = i
+        i = i + 1
+    }
+    if r.code == 0 && s.depth != 0 { r.code = V_NEST }
+    rt.heap_free(s.of, bytes)
+    return r
+}
