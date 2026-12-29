@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/globals.fi -- validator rules for what stands in front of the functions: types, constants, variables.
+
+import spirv.spv
+import spirv.parse
+import spirv.check
+
+export { check_type, check_const, check_global_var }
+
+const SC_STORAGE: u32 = 12
+
+fn check_type(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
+    if op == spv.OP_TYPEINT {
+        if parse.w32(m, pos + 2) != 32 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if parse.w32(m, pos + 3) > 1 { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPEFLOAT {
+        if parse.w32(m, pos + 2) != 32 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if wc != 3 { return check.bad(m, parse.E_WC, pos) }
+    }
+    else if op == spv.OP_TYPEVECTOR {
+        let c: u32 = parse.w32(m, pos + 2)
+        let n: u32 = parse.w32(m, pos + 3)
+        if !parse.is_scalar_type(m, c) || parse.def_pos(m, c) >= pos { return check.bad(m, parse.E_TYPE, pos) }
+        if n < 2 || n > 4 { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPEMATRIX {
+        let c: u32 = parse.w32(m, pos + 2)
+        let n: u32 = parse.w32(m, pos + 3)
+        if !check.is_op(m, c, spv.OP_TYPEVECTOR) || parse.def_pos(m, c) >= pos || !check.is_fl(m, c) { return check.bad(m, parse.E_TYPE, pos) }
+        if n < 2 || n > 4 { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPEIMAGE {
+        // result, sampled type, dim, depth, arrayed, ms, sampled, format
+        if !check.is_fl(m, parse.w32(m, pos + 2)) || parse.ncomp(m, parse.w32(m, pos + 2)) != 1 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if parse.w32(m, pos + 3) != spv.DIM_2D || parse.w32(m, pos + 5) != 0 || parse.w32(m, pos + 6) != 0 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if parse.w32(m, pos + 7) > 2 { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPESAMPLEDIMAGE {
+        let it: u32 = parse.w32(m, pos + 2)
+        if !check.is_op(m, it, spv.OP_TYPEIMAGE) || parse.def_pos(m, it) >= pos { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPEARRAY {
+        let et: u32 = parse.w32(m, pos + 2)
+        let len: u32 = parse.w32(m, pos + 3)
+        if !check.is_type(m, et) || parse.def_pos(m, et) >= pos { return check.bad(m, parse.E_TYPE, pos) }
+        if !check.is_op(m, len, spv.OP_CONSTANT) || parse.def_pos(m, len) >= pos || !check.is_int(m, check.ty(m, len)) { return check.bad(m, parse.E_TYPE, pos) }
+        if parse.const_word(m, len) == 0 || parse.const_word(m, len) > 65536 { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPERUNTIMEARRAY {
+        let et: u32 = parse.w32(m, pos + 2)
+        if !check.is_type(m, et) || parse.def_pos(m, et) >= pos { return check.bad(m, parse.E_TYPE, pos) }
+    }
+    else if op == spv.OP_TYPESTRUCT {
+        var k: usize = 2
+        while k < wc {
+            let mt: u32 = parse.w32(m, pos + k)
+            if !check.is_type(m, mt) || parse.def_pos(m, mt) >= pos { return check.bad(m, parse.E_TYPE, pos) }
+            k = k + 1
+        }
+    }
+    else if op == spv.OP_TYPEPOINTER {
+        let sc: u32 = parse.w32(m, pos + 2)
+        let pt: u32 = parse.w32(m, pos + 3)
+        if !(sc == spv.SC_UNIFORMCONSTANT || sc == spv.SC_INPUT || sc == spv.SC_UNIFORM || sc == spv.SC_OUTPUT
+            || sc == SC_STORAGE || sc == spv.SC_PRIVATE || sc == spv.SC_FUNCTION || sc == spv.SC_PUSHCONSTANT) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if !check.is_id(m, pt) { return check.bad(m, parse.E_TYPE, pos) } // forward pointer to a struct is legal: only check the range
+    }
+    else if op == spv.OP_TYPEFUNCTION {
+        var k: usize = 2
+        while k < wc {
+            let pt: u32 = parse.w32(m, pos + k)
+            if !check.is_type(m, pt) || parse.def_pos(m, pt) >= pos { return check.bad(m, parse.E_TYPE, pos) }
+            k = k + 1
+        }
+    }
+    else if op == spv.OP_TYPEBOOL || op == spv.OP_TYPEVOID || op == spv.OP_TYPESAMPLER {
+        if wc != 2 { return check.bad(m, parse.E_WC, pos) }
+    }
+    else if op == spv.OP_TYPEOPAQUE || op == 34 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    return 0
+}
+
+fn check_const(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
+    let t: u32 = parse.w32(m, pos + 1)
+    if !check.is_type(m, t) || parse.def_pos(m, t) >= pos { return check.bad(m, parse.E_CONST, pos) }
+    if op == spv.OP_CONSTANTTRUE || op == spv.OP_CONSTANTFALSE {
+        if check.kind_of(m, t) != parse.K_BOOL || !parse.is_scalar_type(m, t) { return check.bad(m, parse.E_CONST, pos) }
+    }
+    else if op == spv.OP_CONSTANT {
+        if !parse.is_scalar_type(m, t) || check.kind_of(m, t) == parse.K_BOOL || wc != 4 { return check.bad(m, parse.E_CONST, pos) }
+    }
+    else if op == spv.OP_CONSTANTCOMPOSITE {
+        let n: u32 = check.comp_count(m, t)
+        if n == 0 || (wc as u32) != n + 3 { return check.bad(m, parse.E_CONST, pos) }
+        var k: u32 = 0
+        while k < n {
+            let c: u32 = parse.w32(m, pos + 3 + (k as usize))
+            let co: u32 = parse.def_op(m, c)
+            if !(co >= 41 && co <= 46) || parse.def_pos(m, c) >= pos { return check.bad(m, parse.E_CONST, pos) }
+            if check.ty(m, c) != check.comp_member(m, t, k) { return check.bad(m, parse.E_CONST, pos) }
+            k = k + 1
+        }
+    }
+    else if op == spv.OP_CONSTANTNULL { }
+    else { return check.bad(m, parse.E_UNSUPPORTED, pos) } // specialization constants, samplers
+    return 0
+}
+
+fn check_global_var(m: *mut parse.Module, pos: usize, wc: usize) -> u32 {
+    let t: u32 = parse.w32(m, pos + 1)
+    let id: u32 = parse.w32(m, pos + 2)
+    let sc: u32 = parse.w32(m, pos + 3)
+    if parse.ptr_class(m, t) != sc { return check.bad(m, parse.E_VAR, pos) }
+    if sc == spv.SC_FUNCTION { return check.bad(m, parse.E_VAR, pos) }
+    if wc > 5 { return check.bad(m, parse.E_WC, pos) }
+    if wc == 5 {
+        let ini: u32 = parse.w32(m, pos + 4)
+        let io: u32 = parse.def_op(m, ini)
+        if !(io >= 41 && io <= 46) || parse.def_pos(m, ini) >= pos || check.ty(m, ini) != parse.ptr_pointee(m, t) { return check.bad(m, parse.E_VAR, pos) }
+    }
+    let pointee: u32 = parse.ptr_pointee(m, t)
+    if sc == spv.SC_INPUT || sc == spv.SC_OUTPUT {
+        if parse.loc_of(m, id) == 0 && parse.builtin_of(m, id) == 0 && (parse.flags_of(m, pointee) & parse.F_BLOCK) == 0 { return check.bad(m, parse.E_VAR, pos) }
+    }
+    if sc == spv.SC_UNIFORMCONSTANT {
+        if parse.binding_of(m, id) == 0 || parse.dset_of(m, id) == 0 { return check.bad(m, parse.E_VAR, pos) }
+        let po: u32 = parse.def_op(m, pointee)
+        if po != spv.OP_TYPESAMPLEDIMAGE && po != spv.OP_TYPEIMAGE && po != spv.OP_TYPESAMPLER { return check.bad(m, parse.E_VAR, pos) }
+    }
+    return 0
+}

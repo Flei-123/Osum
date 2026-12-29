@@ -8,6 +8,7 @@ Reads SPIR-V modules. Whatever an application hands over is refused with an erro
 | `parse.fi` | header, instruction stream, id table; error codes |
 | `layout.fi` | Offset, ArrayStride, BuiltIn decorations |
 | `validate.fi` | entry point `validate`: module order, functions, blocks |
+| `globals.fi` | types, constants, module variables |
 | `check.fi` | questions about types shared by all rules |
 | `operands.fi` `extinst.fi` | operand types per instruction, GLSL.std.450 |
 | `cycles.fi` | ways back only to loop headers |

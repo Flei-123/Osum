@@ -9,10 +9,11 @@ import spirv.parse
 import spirv.layout
 import spirv.ir.types
 import spirv.ir.state
+import spirv.ir.dynamic
 import gpu.ir.op
 import gpu.ir.prog
 
-export { scan_dynamic, open_globals, open_local, flush_outputs, load, store, store_component, handle, Handle, is_pointer, slot_of, SLOT_PUSH }
+export { open_globals, open_local, flush_outputs, load, store, store_component, handle, Handle, slot_of, SLOT_PUSH }
 
 const SC_STORAGE: u32 = 12
 const SLOT_PUSH: u32 = 255
@@ -28,87 +29,9 @@ struct Ptr {
     index: u32, // runtime part, in leaves or bytes; NONE = none
 }
 
-fn is_chain(o: u32) -> bool { return o == spv.OP_ACCESSCHAIN || o == spv.OP_INBOUNDSACCESSCHAIN }
-
-fn is_pointer(f: *mut state.Fe, id: u32) -> bool { return parse.def_op((*f).m, state.type_id(f, id)) == spv.OP_TYPEPOINTER }
-
 fn in_buffer(class: u32) -> bool { return class == spv.SC_UNIFORM || class == SC_STORAGE || class == spv.SC_PUSHCONSTANT }
 
 fn class_of(f: *mut state.Fe, id: u32) -> u32 { return parse.ptr_class((*f).m, state.type_id(f, id)) }
-
-// ---- which variables are indexed with runtime values
-
-fn root_of(m: *mut parse.Module, id0: u32) -> u32 {
-    var id: u32 = id0
-    while is_chain(parse.def_op(m, id)) { id = parse.w32(m, parse.def_pos(m, id) + 3) }
-    return id
-}
-
-fn mark(f: *mut state.Fe, id: u32) -> bool {
-    let r: u32 = root_of((*f).m, id)
-    if state.tab((*f).dynamic, r) != 0 { return false }
-    state.tset((*f).dynamic, r, 1)
-    return true
-}
-
-fn scan_chain(f: *mut state.Fe, p: usize) {
-    let m: *mut parse.Module = (*f).m
-    var k: usize = 4
-    while k < parse.wc_at(m, p) {
-        let ix: u32 = parse.w32(m, p + k)
-        if parse.def_op(m, ix) != spv.OP_CONSTANT {
-            mark(f, parse.w32(m, p + 3))
-            state.tset((*f).cross, ix, 1)
-        }
-        k = k + 1
-    }
-}
-
-fn param_id(m: *mut parse.Module, callee: u32, k: usize) -> u32 {
-    var p: usize = parse.def_pos(m, callee)
-    p = p + parse.wc_at(m, p)
-    var i: usize = 0
-    while i < k {
-        p = p + parse.wc_at(m, p)
-        i = i + 1
-    }
-    return parse.w32(m, p + 2)
-}
-
-fn scan_call(f: *mut state.Fe, p: usize) -> bool {
-    let m: *mut parse.Module = (*f).m
-    var changed: bool = false
-    var k: usize = 4
-    while k < parse.wc_at(m, p) {
-        let arg: u32 = parse.w32(m, p + k)
-        if is_pointer(f, arg) && state.tab((*f).dynamic, param_id(m, parse.w32(m, p + 3), k - 4)) != 0 {
-            if mark(f, arg) { changed = true }
-        }
-        k = k + 1
-    }
-    return changed
-}
-
-fn scan_dynamic(f: *mut state.Fe) {
-    let m: *mut parse.Module = (*f).m
-    var i: usize = 0
-    while i < (*m).ninst {
-        let p: usize = parse.inst_pos(m, i)
-        if is_chain(parse.op_at(m, p)) { scan_chain(f, p) }
-        i = i + 1
-    }
-    // a parameter hands its mark to the argument, one call level per round
-    var changed: bool = true
-    while changed {
-        changed = false
-        i = 0
-        while i < (*m).ninst {
-            let p: usize = parse.inst_pos(m, i)
-            if parse.op_at(m, p) == spv.OP_FUNCTIONCALL && scan_call(f, p) { changed = true }
-            i = i + 1
-        }
-    }
-}
 
 // ---- variables
 
@@ -293,7 +216,7 @@ fn select(f: *mut state.Fe, r: *mut Ptr, ix: u32, buffer: bool) {
 fn resolve(f: *mut state.Fe, id0: u32) -> Ptr {
     let m: *mut parse.Module = (*f).m
     let id: u32 = param_root(f, id0)
-    if is_chain(parse.def_op(m, id)) {
+    if dynamic.is_chain(parse.def_op(m, id)) {
         let p: usize = parse.def_pos(m, id)
         var r: Ptr = resolve(f, parse.w32(m, p + 3))
         let buffer: bool = in_buffer(class_of(f, id))

@@ -12,6 +12,7 @@ import spirv.ir.mem
 import spirv.ir.alu
 import spirv.ir.nest
 import spirv.ir.phi
+import spirv.ir.switch
 import spirv.ir.glsl
 import spirv.ir.image
 import gpu.ir.op
@@ -99,44 +100,12 @@ fn branch_cond(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -> 
 
 // ---- switch: the cases exclude each other, so they stand one after the other instead of nesting
 
-fn case_target(m: *mut parse.Module, p: usize, k: usize) -> u32 { return parse.w32(m, p + 4 + 2 * k) }
-
-fn cases(m: *mut parse.Module, p: usize) -> usize { return (parse.wc_at(m, p) - 3) / 2 }
-
-fn seen_before(m: *mut parse.Module, p: usize, k: usize) -> bool {
-    var i: usize = 0
-    while i < k {
-        if case_target(m, p, i) == case_target(m, p, k) { return true }
-        i = i + 1
-    }
-    return false
-}
-
-fn either(p: *mut prog.Prog, a: u32, b: u32) -> u32 {
-    if a == op.NONE { return b }
-    return prog.bin(p, op.OP_BOR, a, b)
-}
-
-// true when the selector picks `target`; op.NONE when no literal does
-fn picks(f: *mut state.Fe, p: usize, selector: u32, target: u32) -> u32 {
-    let m: *mut parse.Module = (*f).m
-    var r: u32 = op.NONE
-    var k: usize = 0
-    while k < cases(m, p) {
-        if case_target(m, p, k) == target {
-            r = either((*f).p, r, prog.bin((*f).p, op.OP_IEQ, selector, prog.iconst((*f).p, parse.w32(m, p + 3 + 2 * k))))
-        }
-        k = k + 1
-    }
-    return r
-}
-
 fn announce_cases(f: *mut state.Fe, p: usize, merge: u32) {
     let m: *mut parse.Module = (*f).m
     let depth: u32 = ((*f).depth as u32) + 2 // the cases stand inside an IF
     var k: usize = 0
-    while k < cases(m, p) {
-        if case_target(m, p, k) != merge { state.tset((*f).fall, case_target(m, p, k), depth) }
+    while k < switch.cases(m, p) {
+        if switch.case_target(m, p, k) != merge { state.tset((*f).fall, switch.case_target(m, p, k), depth) }
         k = k + 1
     }
     if parse.w32(m, p + 2) != merge { state.tset((*f).fall, parse.w32(m, p + 2), depth) }
@@ -180,10 +149,10 @@ fn branch_switch(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -
     announce_cases(f, p, merge)
     var any: u32 = prog.bconst((*f).p, false)
     var k: usize = 0
-    while k < cases(m, p) && (*f).err == 0 {
-        let target: u32 = case_target(m, p, k)
-        if target != otherwise && !seen_before(m, p, k) {
-            let hit: u32 = picks(f, p, selector, target)
+    while k < switch.cases(m, p) && (*f).err == 0 {
+        let target: u32 = switch.case_target(m, p, k)
+        if target != otherwise && !switch.seen_before(m, p, k) {
+            let hit: u32 = switch.picks(f, p, selector, target)
             any = prog.bin((*f).p, op.OP_BOR, any, hit)
             run_case(f, phi.Edge { from: from, to: target }, hit, merge)
         }
@@ -310,7 +279,7 @@ fn instruction(f: *mut state.Fe, p: usize, o: u32) {
 // ---- functions
 
 fn bind_param(f: *mut state.Fe, param: u32, arg: u32) {
-    if mem.is_pointer(f, arg) {
+    if state.is_pointer(f, arg) {
         state.tset((*f).alias, param, arg)
         return
     }

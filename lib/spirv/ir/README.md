@@ -8,11 +8,13 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 | `state.fi` | translation state, id -> values, scopes |
 | `types.fi` | composite types as flat rows of scalars, interface slots, byte offsets |
 | `uses.fi` | finds ids used outside their own block |
+| `interface.fi` | interpolation of the fragment inputs |
+| `dynamic.fi` | finds variables indexed at run time |
 | `mem.fi` | variables, access chains, interface, buffers, image handles |
 | `alu.fi` `bits.fi` | arithmetic, conversions, vectors, matrices, bit fields |
 | `glsl.fi` `pack.fi` `matrix.fi` | GLSL.std.450 |
 | `image.fi` | texture reads |
-| `flow.fi` `nest.fi` `phi.fi` | control flow, exits through several loops, phis, inlined calls |
+| `flow.fi` `switch.fi` `nest.fi` `phi.fi` | control flow, exits through several loops, phis, inlined calls |
 
 ## Slots
 

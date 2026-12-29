@@ -166,7 +166,7 @@ Total: 742
 | `gastmess` | hv.fi |  |  |
 | `gastspur` | hv.fi |  |  |
 | `gastzp` | hv.fi |  |  |
-| `gfx` | fbpanel.fi | gfx, spirv, vulkan, vkguest | r2781 coverage paths |
+| `gfx` | fbpanel.fi | gpuir, gpucpu, spirv, spirvir | generic GPU core on refgpu (BO placement, VM_BIND, queue, EXEC, fences, hang reset, fd teardown, dma-buf); counter-proofs: no refgpu word, old kernel (KERNEL_OL |
 | `glyphblind` | bootargs.fi |  |  |
 | `glyphrace` | words_crash.fi |  |  |
 | `glyphsperre` | words_crash.fi |  |  |
@@ -604,7 +604,7 @@ Total: 742
 | `serholdsti` | bootwords_store.fi |  |  |
 | `serwiden` | bootwords_store.fi |  |  |
 | `settings` | bootargs.fi | audit, deskctx, palette, popesc | architecture audit ratchet (docs/AUDIT-2026-12.md): files >400 lines, duplicate function bodies, helper copies, private locks, multi-store settings, /etc reader |
-| `share` | netmon.fi | smb, licenses, idlepower, wpe | counter-proofs |
+| `share` | netmon.fi | smb, progcache, licenses, idlepower | counter-proofs |
 | `shatest` | words_crypto.fi |  |  |
 | `slothold` | words_drvstore.fi |  |  |
 | `slowsata` | hw.fi |  |  |
