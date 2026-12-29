@@ -6,6 +6,8 @@ import std.net
 import tls.tls
 import tls.x509
 import libc.dns
+import httpget.httpbody
+import httpget.httpframe
 import appbrand
 
 export {
@@ -406,48 +408,11 @@ fn anfrage(req: *mut rt.Buf, z: *mut Target, methode: u64, ml: usize,
 }
 
 
-fn ist_hex(c: u8) -> bool {
-    if c >= 48 as u8 && c <= 57 as u8 { return true }
-    if c >= 97 as u8 && c <= 102 as u8 { return true }
-    if c >= 65 as u8 && c <= 70 as u8 { return true }
-    return false
-}
-
-fn hexwert(c: u8) -> u64 {
-    if c >= 48 as u8 && c <= 57 as u8 { return (c - 48 as u8) as u64 }
-    if c >= 97 as u8 && c <= 102 as u8 { return (c - 87 as u8) as u64 }
-    return (c - 55 as u8) as u64
-}
-
 fn small(c: u8) -> u8 {
     if c >= 65 as u8 && c <= 90 as u8 {
         return c + 32 as u8
     }
     return c
-}
-
-fn word_in(p: u64, n: usize, w: u64, wn: usize) -> bool {
-    if wn == 0 || n < wn {
-        return false
-    }
-    var i: usize = 0
-    while i + wn <= n {
-        var k: usize = 0
-        var equal: bool = true
-        while k < wn {
-            if small(rt.ld8(p, i + k)) != small(rt.ld8(w, k)) {
-                equal = false
-                k = wn
-            } else {
-                k = k + 1
-            }
-        }
-        if equal {
-            return true
-        }
-        i = i + 1
-    }
-    return false
 }
 
 fn header_find(head: *mut rt.Buf, name: u64, nl: usize,
@@ -496,80 +461,21 @@ fn header_find(head: *mut rt.Buf, name: u64, nl: usize,
     return false
 }
 
-fn entstuecken(q: u64, n: usize, aus: *mut rt.Buf) -> bool {
-    var i: usize = 0
-    while i < n {
-        var len: u64 = 0
-        var ziffern: usize = 0
-        while i < n && ist_hex(rt.ld8(q, i)) {
-            len = len * 16 + hexwert(rt.ld8(q, i))
-            ziffern = ziffern + 1
-            i = i + 1
-        }
-        if ziffern == 0 {
-            return false
-        }
-        while i < n && rt.ld8(q, i) != 10 as u8 {
-            i = i + 1
-        }
-        i = i + 1
-        if len == 0 {
-            return true
-        }
-        if i + len as usize > n {
-            return false
-        }
-        rt.buf_push_bytes(aus, q + i as u64, len as usize)
-        i = i + len as usize
-        while i < n && rt.ld8(q, i) != 10 as u8 {
-            i = i + 1
-        }
-        i = i + 1
-    }
-    return false
-}
-
-fn zerlegen(roh: *mut rt.Buf, a: *mut Reply) -> bool {
-    let p: u64 = (*roh).ptr
-    let n: usize = (*roh).len
-    if n < 12 {
-        return false
-    }
+// Turns a finished exchange into the reply. A cut-off body is a read failure, never a short answer.
+fn take_reply(f: *mut httpframe.Frame, a: *mut Reply) -> bool {
     var h: [u8; 6] = "HTTP/\0"
-    if !starts(p, n, (&h[0]) as u64) {
+    let head: u64 = (&(*f).hdr[0]) as u64
+    if (*f).phase != httpframe.PHASE_BODY || !starts(head, (*f).hdr_len, (&h[0]) as u64) {
+        (*a).fail_code = F_FORM
         return false
     }
-    var i: usize = 5
-    while i < n && rt.ld8(p, i) != 32 as u8 {
-        i = i + 1
-    }
-    i = i + 1
-    (*a).code = num(p, i, i + 3)
-    var trenn: usize = 0
-    var da: bool = false
-    while trenn + 3 < n {
-        if rt.ld8(p, trenn) == 13 as u8 && rt.ld8(p, trenn + 1) == 10 as u8
-            && rt.ld8(p, trenn + 2) == 13 as u8
-            && rt.ld8(p, trenn + 3) == 10 as u8 {
-            da = true
-            break
-        }
-        trenn = trenn + 1
-    }
-    if !da {
+    if !httpframe.frame_complete(f) {
+        (*a).fail_code = F_READ
         return false
     }
-    rt.buf_push_bytes(&(*a).head, p, trenn + 2)
-    let kab: usize = trenn + 4
-    let klen: usize = n - kab
-    var w: [u8; 8] = "chunked\0"
-    if word_in(p, trenn, (&w[0]) as u64, 7) {
-        if entstuecken(p + kab as u64, klen, &(*a).koerper) {
-            return true
-        }
-        rt.buf_clear(&(*a).koerper)
-    }
-    rt.buf_push_bytes(&(*a).koerper, p + kab as u64, klen)
+    (*a).code = httpframe.frame_status(f) as u32
+    // the head without the empty line that ends it
+    rt.buf_push_bytes(&(*a).head, head, (*f).hdr_len - 2)
     return true
 }
 
@@ -621,26 +527,10 @@ fn sende(z: *mut Target, methode: u64, ml: usize, req_path: u64, pl: usize,
     var req: rt.Buf = rt.buf_new()
     anfrage(&req, z, methode, ml, req_path, pl, koerper, kl, carrier, tl,
         cookie, kkl)
-    var roh: rt.Buf = rt.buf_new()
-    var ok: bool = false
-    if (*z).safe {
-        ok = over_tls(&c, z, &req, &roh, a)
-    } else {
-        ok = open(&c, &req, &roh, a)
-    }
+    let ok: bool = exchange(&c, z, &req, a)
     net.close(&c)
     rt.buf_free(&req)
-    if !ok {
-        rt.buf_free(&roh)
-        return false
-    }
-    if !zerlegen(&roh, a) {
-        (*a).fail_code = F_FORM
-        rt.buf_free(&roh)
-        return false
-    }
-    rt.buf_free(&roh)
-    return true
+    return ok
 }
 
 fn send_raw(z: *mut Target, req: *mut rt.Buf, a: *mut Reply) -> bool {
@@ -657,29 +547,31 @@ fn send_raw(z: *mut Target, req: *mut rt.Buf, a: *mut Reply) -> bool {
         return false
     }
     let _z: bool = net.set_timeout(&c, 20000 as u64) catch false
-    var roh: rt.Buf = rt.buf_new()
-    var ok: bool = false
-    if (*z).safe {
-        ok = over_tls(&c, z, req, &roh, a)
-    } else {
-        ok = open(&c, req, &roh, a)
-    }
+    let ok: bool = exchange(&c, z, req, a)
     net.close(&c)
-    if !ok {
-        rt.buf_free(&roh)
+    return ok
+}
+
+fn exchange(c: *mut net.Conn, z: *mut Target, req: *mut rt.Buf, a: *mut Reply) -> bool {
+    var f: httpframe.Frame = httpframe.frame_new()
+    var sent: bool = false
+    if (*z).safe {
+        sent = over_tls(c, z, req, &f, a)
+    } else {
+        sent = open(c, req, &f, a)
+    }
+    if !sent {
         return false
     }
-    if !zerlegen(&roh, a) {
-        (*a).fail_code = F_FORM
-        rt.buf_free(&roh)
+    if f.hdr_len == 0 {
+        (*a).fail_code = F_READ
         return false
     }
-    rt.buf_free(&roh)
-    return true
+    return take_reply(&f, a)
 }
 
 fn over_tls(c: *mut net.Conn, z: *mut Target, req: *mut rt.Buf,
-    roh: *mut rt.Buf, a: *mut Reply) -> bool {
+    f: *mut httpframe.Frame, a: *mut Reply) -> bool {
     var storage: rt.Buf = rt.buf_new()
     var load: x509.Store = x509.store_new()
     var vorgabe: [u8; 20] = "/etc/ssl/roots.pem\0\0"
@@ -722,10 +614,13 @@ fn over_tls(c: *mut net.Conn, z: *mut Target, req: *mut rt.Buf,
         let n: usize = tls.tls_read(&t, (&happen[0]) as u64, HAPPEN)
         catch | e | tls.tls_fail_len(&berichte, e, &rfehl)
         if rfehl || n == 0 {
+            if rfehl || tls.tls_truncated(&t) {
+                httpframe.frame_cut(f)
+            }
             break
         }
-        rt.buf_push_bytes(roh, (&happen[0]) as u64, n)
-        if complete(roh) {
+        httpbody.feed(f, (&happen[0]) as u64, n, &(*a).koerper)
+        if httpframe.frame_done(f) {
             break
         }
     }
@@ -733,50 +628,10 @@ fn over_tls(c: *mut net.Conn, z: *mut Target, req: *mut rt.Buf,
     tls.tls_free(&t)
     rt.buf_free(&berichte)
     rt.buf_free(&storage)
-    if (*roh).len == 0 {
-        (*a).fail_code = F_READ
-        return false
-    }
     return true
 }
 
-fn complete(roh: *mut rt.Buf) -> bool {
-    let p: u64 = (*roh).ptr
-    let n: usize = (*roh).len
-    var trenn: usize = 0
-    var da: bool = false
-    while trenn + 3 < n {
-        if rt.ld8(p, trenn) == 13 as u8 && rt.ld8(p, trenn + 1) == 10 as u8
-            && rt.ld8(p, trenn + 2) == 13 as u8
-            && rt.ld8(p, trenn + 3) == 10 as u8 {
-            da = true
-            break
-        }
-        trenn = trenn + 1
-    }
-    if !da {
-        return false
-    }
-    let kab: usize = trenn + 4
-    var w: [u8; 8] = "chunked\0"
-    if word_in(p, trenn, (&w[0]) as u64, 7) {
-        return n >= kab + 5 && rt.ld8(p, n - 5) == 48 as u8
-            && rt.ld8(p, n - 4) == 13 as u8 && rt.ld8(p, n - 3) == 10 as u8
-            && rt.ld8(p, n - 2) == 13 as u8 && rt.ld8(p, n - 1) == 10 as u8
-    }
-    var head: rt.Buf = rt.Buf { ptr: p, len: trenn + 2, cap: trenn + 2 }
-    var cl: [u8; 15] = "content-length\0"
-    var v: rt.Buf = rt.buf_new()
-    if !header_find(&head, (&cl[0]) as u64, 14, &v) {
-        rt.buf_free(&v)
-        return false
-    }
-    let len: u32 = num(v.ptr, 0, v.len)
-    rt.buf_free(&v)
-    return n >= kab + len as usize
-}
-
-fn open(c: *mut net.Conn, req: *mut rt.Buf, roh: *mut rt.Buf,
+fn open(c: *mut net.Conn, req: *mut rt.Buf, f: *mut httpframe.Frame,
     a: *mut Reply) -> bool {
     var wfehl: bool = false
     let _w: usize = net.write_all(c, (*req).ptr, (*req).len)
@@ -791,16 +646,15 @@ fn open(c: *mut net.Conn, req: *mut rt.Buf, roh: *mut rt.Buf,
         let n: usize = net.read(c, (&happen[0]) as u64, HAPPEN)
         catch bad_len(&rfehl)
         if rfehl || n == 0 {
+            if rfehl {
+                httpframe.frame_cut(f)
+            }
             break
         }
-        rt.buf_push_bytes(roh, (&happen[0]) as u64, n)
-        if complete(roh) {
+        httpbody.feed(f, (&happen[0]) as u64, n, &(*a).koerper)
+        if httpframe.frame_done(f) {
             break
         }
-    }
-    if (*roh).len == 0 {
-        (*a).fail_code = F_READ
-        return false
     }
     return true
 }

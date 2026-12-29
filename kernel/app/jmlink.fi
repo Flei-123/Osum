@@ -8,6 +8,8 @@ import tls.tls
 import tls.x509
 import tls.clockgate
 import libc.dns
+import httpget.httpbody
+import httpget.httpframe
 import net.ws
 import codec.b64
 
@@ -671,25 +673,30 @@ fn do_login() -> u64 {
         close_tls(&c, &t, &store)
         return 1
     }
-    var roh: rt.Buf = rt.buf_new()
+    var reply: httpframe.Frame = httpframe.frame_new()
+    var body_in: rt.Buf = rt.buf_new()
     var chunk: [u8; 4096] = [0; 4096]
-    while roh.len < 60000 {
+    while body_in.len < 60000 && !httpframe.frame_done(&reply) {
         let n: usize = tls_recv(&t, (&chunk[0]) as u64, 4096 as usize)
         if n == 0 {
+            // tls_recv folds errors into 0: without a length, only close_notify proves the end.
+            if tls.tls_truncated(&t) {
+                httpframe.frame_cut(&reply)
+            }
             break
         }
-        rt.buf_push_bytes(&roh, (&chunk[0]) as u64, n)
+        httpbody.feed(&reply, (&chunk[0]) as u64, n, &body_in)
     }
     close_tls(&c, &t, &store)
-    let code: u64 = status_code(roh.ptr, roh.len)
+    let code: u64 = httpframe.frame_status(&reply)
     say_num("login: HTTP ", code)
-    if code != 200 {
-        rt.buf_free(&roh)
+    if code != 200 || !httpframe.frame_complete(&reply) {
+        rt.buf_free(&body_in)
         return 2
     }
     var tok: rt.Buf = rt.buf_new()
-    let got: bool = json_get(roh.ptr, roh.len, "token", &tok)
-    rt.buf_free(&roh)
+    let got: bool = json_get(body_in.ptr, body_in.len, "token", &tok)
+    rt.buf_free(&body_in)
     if !got || tok.len < 20 || tok.len > 590 {
         rt.buf_free(&tok)
         return 3
