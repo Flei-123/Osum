@@ -14,7 +14,7 @@ AREAS = {
     "ui":     ["kernel/ui/*", "kernel/gfx/*", "lib/fui/*", "lib/font/*", "assets/schemes/*", "assets/shapes/*",
                "assets/themes/*", "etc/themes/*", "etc/shapes/*", "etc/schemas/*"],
     "apps":   ["kernel/user/*", "assets/apps/*", "assets/icons/*", "etc/orientbus/*"],
-    "net":    ["kernel/net/*", "lib/net/*", "lib/httpget/*", "lib/tls/*", "lib/wg/*", "lib/socks/*", "etc/ssl/*", "etc/netview/*"],
+    "net":    ["kernel/net/*", "lib/net/*", "lib/httpget/*", "lib/tls/*", "lib/wg/*", "lib/socks/*", "etc/ssl/*", "etc/netview/*", "etc/hosts"],
     "fs":     ["kernel/fs/*", "kernel/block/*", "lib/disks/*"],
     "core":   ["kernel/arch/*", "kernel/sched/*", "kernel/mm/*", "kernel/sync/*", "kernel/ipc/*", "kernel/core.fi",
                "kernel/kmain.fi", "kernel/init/*", "kernel/kcore.fi", "kernel/tasks.fi", "kernel/klog.fi", "kernel/serial.fi", "kernel/lib/*",
