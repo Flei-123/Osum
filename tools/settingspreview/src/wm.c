@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "emu.h"
+#include "pointer.h"
 
 enum {
     WIG_BLIT = 1800, WIG_CLIPSET = 1803, WIG_CLIPGET = 1804, WIG_SCREEN = 1805,
@@ -70,6 +71,7 @@ void wm_init(void) {
     timeout_ms = env_long("OSUMRUN_TIMEOUT_MS", DEFAULT_TIMEOUT_MS);
     busy_cap_ms = env_long("OSUMRUN_BUSY_CAP_MS", DEFAULT_BUSY_CAP_MS);
     start_ms = now_ms();
+    pointer_init();
 }
 
 // Writes the window buffer as a binary PPM (the guest's pixels are B, G, R, X in memory).
@@ -119,10 +121,26 @@ static void finish(int code) {
     syscall(SYS_exit_group, code);
 }
 
+static int quiet(uint64_t now) {
+    return win.damage_count > 0 && now - win.last_damage_ms >= settle_ms;
+}
+
+// The script starts on a finished page and then keeps its own pace; the picture is taken after its last step.
+static int pointer_event(uint64_t *event) {
+    static int started;
+    uint64_t now = now_ms();
+    started |= quiet(now);
+    if (!started || !pointer_next(now, event)) return 0;
+    if (emu_trace) emu_log("osumrun: pointer type=%llu at=%#llx\n", (unsigned long long)event[0], (unsigned long long)event[1]);
+    win.first_damage_ms = win.last_damage_ms = now;
+    return 1;
+}
+
 // Called on every event poll: the guest loops there, so this is where "painted and quiet" is noticed.
 static void check_idle(void) {
     uint64_t now = now_ms();
-    if (win.damage_count > 0 && now - win.last_damage_ms >= settle_ms) finish(0);
+    if (pointer_pending() && now - start_ms < timeout_ms) return;
+    if (quiet(now)) finish(0);
     if (win.damage_count > 0 && now - win.first_damage_ms >= busy_cap_ms) {
         emu_log("osumrun: page keeps repainting; picture taken after %llu ms\n", (unsigned long long)busy_cap_ms);
         finish(0);
@@ -223,7 +241,10 @@ int wm_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long *ret) 
         if (emu_trace) emu_log("osumrun: damage x=%ld y=%ld w=%ld h=%ld\n", (a1 >> 16) & 0xFFFF, a1 & 0xFFFF, (a2 >> 16) & 0xFFFF, a2 & 0xFFFF);
         *ret = 0;
         return 1;
-    case WM_EVENT: check_idle(); *ret = 0; return 1;
+    case WM_EVENT:
+        *ret = pointer_event((uint64_t *)a1);
+        if (*ret == 0) check_idle();
+        return 1;
     case WM_INFO: *ret = info_call(a1); return 1;
     case WM_SIZE:
         // The guest paints the whole picture again after a resize.

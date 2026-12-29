@@ -14,7 +14,7 @@ if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_REPO/firn.toolchain" ]; then
 fi
 . tools/lib/firnenv.sh
 FIRNC=${WASMHOST_FIRNC:-$FIRNC}
-export MOVED_MODULES="uiscale uitext uiicon uidraw uiglyph uitextat uisys svcclip svcnoti svcbus"
+export MOVED_MODULES="uiscale uicoord uitext uiicon uidraw uiglyph uitextat uisys svcclip svcnoti svcbus"
 MOVED_RE=${MOVED_MODULES// /|}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/wasmhost-build.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT

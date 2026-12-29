@@ -20,6 +20,7 @@ import ui.wm.tiling
 import sched.time
 import ui.wm.wmanim
 import ui.wm.wmbase
+import ui.wm.wmcapture
 import ui.wm.wmchrome
 import ui.wm.wmcore
 import ui.wm.wmcursor
@@ -382,6 +383,26 @@ fn popup_outside(state: u64, hit_win: u64) {
     }
 }
 
+// The client sees the press and keeps the pointer from here on.
+fn press(state: u64, i: u64, lx: i64, ly: i64, btn: u64) {
+    wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
+    wmcapture.take(state, i)
+    wmevent.ev_push(state, i, wmlayout.E_DOWN, lx as u64, ly as u64, btn | wmgate.mods_of(state))
+}
+
+// Right and middle button: the frame has no use for them, only the client area does. True when `bit` changed.
+fn side_button(state: u64, i: u64, lx: i64, ly: i64, btn: u64, was: u64, bit: u64, reaches: bool) -> bool {
+    if (btn & bit) == (was & bit) {
+        return false
+    }
+    if reaches && (btn & bit) != 0 {
+        press(state, i, lx, ly, btn)
+    } else if reaches {
+        wmevent.ev_push(state, i, wmlayout.E_UP, lx as u64, ly as u64, was)
+    }
+    return true
+}
+
 fn on_mouse_btn(state: u64, btn: u64, nx: u64, ny: u64) {
     let ox: u64 = wmlayout.gs(state, wmlayout.S_CURX)
     let oy: u64 = wmlayout.gs(state, wmlayout.S_CURY)
@@ -579,13 +600,19 @@ fn on_mouse_btn(state: u64, btn: u64, nx: u64, ny: u64) {
         }
     }
     wmlayout.ss(state, wmlayout.S_MOVES, wmlayout.gs(state, wmlayout.S_MOVES) + 1)
-    let i: u64 = wmgate.hit(state, x, y)
+    let under: u64 = wmgate.hit(state, x, y)
     if (btn & ~(wmlayout.gs(state, wmlayout.S_KEYS) & 7) & 7) != 0 {
-        popup_outside(state, i)
+        popup_outside(state, under)
     }
 
-    wmchrome.cap_track(state, i, x, y)
-    dnd_hover(state, i, btn)
+    dnd_hover(state, under, btn)
+    let i: u64 = wmcapture.target(state, under)
+    let held: bool = wmcapture.holds(state, i)
+    if held {
+        wmchrome.cap_track(state, wmbase.MAX_WIN, x, y)
+    } else {
+        wmchrome.cap_track(state, i, x, y)
+    }
     wmghost.sync(state, btn)
     if wmlayout.gs(state, wmlayout.S_CAPDOWN) != 0 && (btn & ps2m.B_LEFT) == 0 {
         wmchrome.cap_release(state, i, x, y)
@@ -609,14 +636,18 @@ fn on_mouse_btn(state: u64, btn: u64, nx: u64, ny: u64) {
     let local_y: i64 = y - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
     let mit_schmuck: bool = wmbase.deko(state, i)
     // Pointer in the invisible resize strip: only resizing happens there, the client never sees it.
-    let strip: bool = wmgrip.in_strip(state, i, x, y)
+    let reaches: bool = held || (local_x >= 0 && local_y >= 0 && !wmgrip.in_strip(state, i, x, y))
 
     let alt: u64 = wmlayout.gs(state, wmlayout.S_KEYS) & 7
     if btn != alt {
         wmlayout.ss(state, wmlayout.S_KEYS, (wmlayout.gs(state, wmlayout.S_KEYS) & ~7) | btn)
+        if (btn & 7) == 0 {
+            // The release below still goes to the holder, `i` is already chosen.
+            wmcapture.drop()
+        }
         if (btn & ps2m.B_LEFT) != 0 && (alt & ps2m.B_LEFT) == 0 {
             wmcore.activate(state, i)
-            if mit_schmuck {
+            if mit_schmuck && !held {
 
                 let cn: u64 = wmchrome.cap_at(state, i, x, y)
                 if cn < wmlayout.CAP_N {
@@ -657,18 +688,15 @@ fn on_mouse_btn(state: u64, btn: u64, nx: u64, ny: u64) {
                 }
 
             }
-            if !mit_schmuck && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_GRIPS) != 0 {
+            if !mit_schmuck && !held && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_GRIPS) != 0 {
                 let edges: u64 = wmgrip.mask(state, i, x, y)
                 if edges != 0 {
                     wmgrab.begin_resize(state, i, edges, x, y)
                     return
                 }
             }
-            wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
-
             audio.click(state)
-            wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
-                btn | wmgate.mods_of(state))
+            press(state, i, local_x, local_y, btn)
             return
         }
         if (btn & ps2m.B_LEFT) == 0 && (alt & ps2m.B_LEFT) != 0 {
@@ -676,39 +704,12 @@ fn on_mouse_btn(state: u64, btn: u64, nx: u64, ny: u64) {
             return
         }
 
-        if (btn & ps2m.B_RIGHT) != 0 && (alt & ps2m.B_RIGHT) == 0 {
-            if local_x >= 0 && local_y >= 0 && !strip {
-                wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
-                wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
-                    btn | wmgate.mods_of(state))
-            }
-            return
-        }
-        if (btn & ps2m.B_RIGHT) == 0 && (alt & ps2m.B_RIGHT) != 0 {
-            if local_x >= 0 && local_y >= 0 && !strip {
-                wmevent.ev_push(state, i, wmlayout.E_UP, local_x as u64, local_y as u64,
-                    alt)
-            }
-            return
-        }
-
-        if (btn & ps2m.B_MIDDLE) != 0 && (alt & ps2m.B_MIDDLE) == 0 {
-            if local_x >= 0 && local_y >= 0 && !strip {
-                wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
-                wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
-                    btn | wmgate.mods_of(state))
-            }
-            return
-        }
-        if (btn & ps2m.B_MIDDLE) == 0 && (alt & ps2m.B_MIDDLE) != 0 {
-            if local_x >= 0 && local_y >= 0 && !strip {
-                wmevent.ev_push(state, i, wmlayout.E_UP, local_x as u64, local_y as u64,
-                    alt)
-            }
+        if side_button(state, i, local_x, local_y, btn, alt, ps2m.B_RIGHT, reaches)
+            || side_button(state, i, local_x, local_y, btn, alt, ps2m.B_MIDDLE, reaches) {
             return
         }
     }
-    if local_x >= 0 && local_y >= 0 && !strip {
+    if reaches {
         let wid: u64 = wmlayout.wg(state, i, wmlayout.W_ID)
         if wid != wmevent.mv_wid || local_x != mv_lx || local_y != mv_ly || btn != mv_btn {
             wmevent.mv_wid = wid

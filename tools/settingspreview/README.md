@@ -19,6 +19,7 @@ image build and then runs on the Linux host:
 | `src/osumrun.c` | loader: maps the ELF at its OrientOS addresses (`user.ld`), builds the argument block, `chroot`s into the fixture tree, installs a seccomp filter that turns every guest system call into `SIGSYS` |
 | `src/emu.c` | the fake kernel's front door: routes each call to `wm.c`, `bus.c` or the host kernel (the ABI is Linux's, so file I/O, `mmap`, `futex`, ... are passed through) |
 | `src/wm.c` | one-window server: `WM_CREATE`, `WIG_BLIT` / shared memfd, `WM_INFO`, screen size, scale; dumps the window as PPM once the app has gone quiet |
+| `src/pointer.c` | scripted pointer: `pointer="<x>,<y>,<buttons> ..."` (environment `OSUMRUN_POINTER`), one step per 40 ms once the page is quiet, positions outside the window allowed; the picture is taken after the last step (gate `tools/sliderhold`) |
 | `src/bus.c` | fixed answers for system info (clock), network / keyboard / display queries, audio |
 | `fixture.sh`, `mkfixture.py` | the file tree the app sees: the same fonts, `/etc/theme.conf`, schemes, shapes, locale messages and app registry the QEMU audit image (`tools/design/audit.sh`) carries |
 | `topng.py` | PPM to PNG, failure report |

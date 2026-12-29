@@ -18,7 +18,7 @@ fi
 . tools/lib/firnenv.sh
 FIRNC=${CERTUS_FIRNC:-$FIRNC}
 # OrientOS modules that moved into uikit/ and fuiapp/: staged as plain top-level modules, imports rewritten to match.
-export MOVED_MODULES="uiscale uitext uiicon uidraw uiglyph uitextat uisys svcclip svcnoti svcbus"
+export MOVED_MODULES="uiscale uicoord uitext uiicon uidraw uiglyph uitextat uisys svcclip svcnoti svcbus"
 MOVED_RE=${MOVED_MODULES// /|}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/certus-build.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT

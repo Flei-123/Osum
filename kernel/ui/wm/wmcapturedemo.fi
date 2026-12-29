@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Test bed (kernel word `hwheeltest`, run from wm.hw_demo): which window hears a held pointer. Two windows side by side,
+// driven through the pointer entry of mouse, touchpad and touch screen (`wminput.on_mouse_btn`). One line per step:
+//   pc: <step> a <type>:<x>,<y> ... b <type>:<x>,<y> ...      (type as in wmlayout.E_*, position in the client area, `-` = nothing)
+// Gate: tools/ptrcapture (counter-proof: a kernel whose `wmcapture.target` always answers with the window under it).
+profile kernel
+
+import drv.hid.ps2m
+import serial
+import ui.wm.wmbase
+import ui.wm.wmcore
+import ui.wm.wmevent
+import ui.wm.wmgrab
+import ui.wm.wminput
+import ui.wm.wmlayout
+
+export { run }
+
+const A_X: i64 = 40
+const B_X: i64 = 400
+const WIN_Y: i64 = 300
+const WIN_W: u64 = 300
+const WIN_H: u64 = 200
+const ALWAYS_SET: u64 = 8
+
+static mut s_a: u64 = 0
+static mut s_b: u64 = 0
+static mut s_event: [u64; 2] = [0, 0]
+
+fn windows(state: u64) -> bool {
+    var title: [u8; 8] = "pc-test\0"
+    s_a = wmcore.create(state, 0, A_X, WIN_Y, WIN_W, WIN_H, wmlayout.K_RAW, (&title[0]) as u64)
+    s_b = wmcore.create(state, 0, B_X, WIN_Y, WIN_W, WIN_H, wmlayout.K_RAW, (&title[0]) as u64)
+    return s_a < wmbase.MAX_WIN && s_b < wmbase.MAX_WIN
+}
+
+// Focus changes and the like are not the subject here.
+fn hush(state: u64) {
+    wmevent.ev_drain(state, s_a)
+    wmevent.ev_drain(state, s_b)
+}
+
+fn close_both(state: u64) {
+    wmcore.destroy(state, s_a)
+    wmcore.destroy(state, s_b)
+}
+
+fn say_signed(v: i64) {
+    var minus: [u8; 2] = "-\0"
+    if v < 0 {
+        serial.puts((&minus[0]) as u64)
+        serial.dec((0 - v) as u64)
+        return
+    }
+    serial.dec(v as u64)
+}
+
+// Empties the ring of one window.
+fn say_events(state: u64, name: u64, w: u64) {
+    var none: [u8; 3] = " -\0"
+    var space: [u8; 2] = " \0"
+    var colon: [u8; 2] = ":\0"
+    var comma: [u8; 2] = ",\0"
+    serial.puts(name)
+    if wmevent.ev_waiting(state, w) == 0 {
+        serial.puts((&none[0]) as u64)
+        return
+    }
+    while wmevent.ev_pop(state, w, (&s_event[0 as usize]) as u64) {
+        serial.puts((&space[0]) as u64)
+        serial.dec(s_event[0 as usize])
+        serial.puts((&colon[0]) as u64)
+        say_signed(wmevent.sign16(s_event[1 as usize] >> 32))
+        serial.puts((&comma[0]) as u64)
+        say_signed(wmevent.sign16(s_event[1 as usize] >> 16))
+    }
+}
+
+fn say_step(state: u64, tag: u64) {
+    var prefix: [u8; 5] = "pc: \0"
+    var name_a: [u8; 3] = " a\0"
+    var name_b: [u8; 3] = " b\0"
+    serial.puts((&prefix[0]) as u64)
+    serial.puts(tag)
+    say_events(state, (&name_a[0]) as u64, s_a)
+    say_events(state, (&name_b[0]) as u64, s_b)
+    serial.nl()
+}
+
+// One pointer sample at a place relative to the client area of window `w`. The zero-delta packet puts the button state
+// where `wmgrab.request` reads it.
+fn point(state: u64, w: u64, x: i64, y: i64, buttons: u64) {
+    let screen_x: i64 = wmbase.win_x(state, w) + wmbase.inx(state, w) as i64 + x
+    let screen_y: i64 = wmbase.win_y(state, w) + wmbase.iny(state, w) as i64 + y
+    ps2m.set_pos(state, screen_x as u64, screen_y as u64)
+    ps2m.usb_packet(state, ALWAYS_SET | buttons, 0, 0, 0, false)
+    wminput.on_mouse_btn(state, buttons, ps2m.x(state), ps2m.y(state))
+}
+
+fn drag_across(state: u64) {
+    var g_down: [u8; 5] = "down\0"
+    var g_over: [u8; 7] = "over-b\0"
+    var g_out: [u8; 11] = "above-left\0"
+    var g_up: [u8; 5] = "up-b\0"
+    var g_after: [u8; 6] = "after\0"
+    point(state, s_a, 100, 100, ps2m.B_LEFT)
+    say_step(state, (&g_down[0]) as u64)
+    point(state, s_b, 50, 50, ps2m.B_LEFT)
+    say_step(state, (&g_over[0]) as u64)
+    point(state, s_a, 0 - 20, 0 - 60, ps2m.B_LEFT)
+    say_step(state, (&g_out[0]) as u64)
+    point(state, s_b, 50, 60, 0)
+    say_step(state, (&g_up[0]) as u64)
+    point(state, s_b, 60, 60, 0)
+    say_step(state, (&g_after[0]) as u64)
+}
+
+fn right_button(state: u64) {
+    var g_down: [u8; 7] = "r-down\0"
+    var g_up: [u8; 7] = "r-up-b\0"
+    point(state, s_a, 100, 100, ps2m.B_RIGHT)
+    say_step(state, (&g_down[0]) as u64)
+    point(state, s_b, 50, 50, 0)
+    say_step(state, (&g_up[0]) as u64)
+}
+
+// The client gives the pointer free, as wayd does when a drag and drop starts.
+fn given_free(state: u64) {
+    var g_free: [u8; 7] = "free-b\0"
+    var g_up: [u8; 10] = "free-up-b\0"
+    point(state, s_a, 100, 100, ps2m.B_LEFT)
+    let _asked: bool = wmgrab.request(state, s_a, wmgrab.GRAB_NONE)
+    hush(state)
+    point(state, s_b, 50, 50, ps2m.B_LEFT)
+    say_step(state, (&g_free[0]) as u64)
+    point(state, s_b, 50, 60, 0)
+    say_step(state, (&g_up[0]) as u64)
+}
+
+// The window that held the pointer closes and a new one takes its slot: the new one holds nothing.
+fn holder_gone(state: u64) {
+    var g_gone: [u8; 7] = "gone-b\0"
+    var title: [u8; 8] = "pc-next\0"
+    point(state, s_a, 100, 100, ps2m.B_LEFT)
+    wmcore.destroy(state, s_a)
+    s_a = wmcore.create(state, 0, A_X, WIN_Y, WIN_W, WIN_H, wmlayout.K_RAW, (&title[0]) as u64)
+    hush(state)
+    point(state, s_b, 50, 50, ps2m.B_LEFT)
+    say_step(state, (&g_gone[0]) as u64)
+    point(state, s_b, 50, 50, 0)
+}
+
+fn run(state: u64) {
+    if !wmbase.ready(state) || !windows(state) {
+        return
+    }
+    wmcore.set_focus(state, s_a)
+    hush(state)
+    drag_across(state)
+    right_button(state)
+    given_free(state)
+    holder_gone(state)
+    close_both(state)
+}

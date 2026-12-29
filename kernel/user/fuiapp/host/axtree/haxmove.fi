@@ -13,6 +13,7 @@ import fuiapp.host.window.hwmetric
 import fuiapp.host.window.hwpaint
 import fuiapp.host.window.hwring
 import fuiapp.svcclip
+import uikit.uicoord
 import uikit.uiglyph
 import uitheme
 import fuiapp.host.axtree.haxbbase
@@ -21,12 +22,29 @@ const K_DROP: u64 = 18
 
 const LE_UP: u64 = 2
 
-static mut s_dragwd: u64 = 0
+// Window positions are 16 bit.
+const SCREEN_SPAN: u64 = 0x8000
 
 const AN_HOVER: u64 = 4
 
-fn on_up(w: u64, x: u64, y: u64) {
-    s_dragwd = 0
+// Position of the pointer on canvas `i`, as the ring carries it: outside the canvas while a press holds it.
+fn on_canvas(i: u64, px: i64, py: i64) -> u64 {
+    return uicoord.packed(px - hwcore.g(i, hbase.D_X) as i64, py - hwcore.g(i, hbase.D_Y) as i64)
+}
+
+fn is_canvas(i: u64) -> bool {
+    return i < hbase.MAXWD && hwcore.g(i, hbase.D_KIND) == hbase.K_CANVAS
+}
+
+// The widget under the pointer. A pointer held outside the window is over none of them.
+fn under(w: u64, px: i64, py: i64) -> u64 {
+    if px < 0 || py < 0 {
+        return hbase.MAXWD
+    }
+    return hlhit.hit_at(w, px as u64, py as u64)
+}
+
+fn on_up(w: u64, px: i64, py: i64) {
     if hbase.s_zugwin != 0 {
         hevwin.drag_end()
     }
@@ -37,12 +55,12 @@ fn on_up(w: u64, x: u64, y: u64) {
     }
 
     if hbase.s_dropan != 0 && svcclip.drag_an() {
-        let d: u64 = hlhit.hit_at(w, x, y)
+        let d: u64 = under(w, px, py)
         if d < hbase.MAXWD {
             hbase.s_drops = hbase.s_drops + 1
             hbase.s_down = 0
-            hbase.s_dropx = x
-            hbase.s_dropy = y
+            hbase.s_dropx = px as u64
+            hbase.s_dropy = py as u64
             hdraw.fire(d, K_DROP, hbase.MAXWD, w)
             return
         }
@@ -50,9 +68,8 @@ fn on_up(w: u64, x: u64, y: u64) {
     if hbase.s_down != 0 {
         let i: u64 = hbase.s_down - 1
         hbase.s_down = 0
-        if hwcore.g(i, hbase.D_KIND) == hbase.K_CANVAS {
-            hwring.lw_push(i, LE_UP, (hwcore.sub(x, hwcore.g(i, hbase.D_X)) << 16) | hwcore.sub(y, hwcore.g(i, hbase.D_Y)),
-                0)
+        if is_canvas(i) {
+            hwring.lw_push(i, LE_UP, on_canvas(i, px, py), 0)
             return
         }
         if hwcore.g(i, hbase.D_KIND) == hbase.K_SLIDER {
@@ -68,66 +85,81 @@ fn on_up(w: u64, x: u64, y: u64) {
     }
 }
 
-fn on_move(w: u64, x: u64, y: u64, btn: u64) {
+// The pressed widget keeps the pointer until the button is up, like the window does (kernel/ui/wm/wmcapture.fi).
+// True = `i` took the move.
+fn held_move(w: u64, i: u64, px: i64, py: i64, btn: u64) -> bool {
+    if is_canvas(i) {
+        hwring.lw_push(i, hbase.LE_MOVE, on_canvas(i, px, py), btn)
+        return true
+    }
+    let x: u64 = uicoord.within(px, hwcore.ng(w, hbase.N_W))
+    let y: u64 = uicoord.within(py, hwcore.ng(w, hbase.N_HH))
+    if hwcore.g(i, hbase.D_KIND) == hbase.K_SLIDER {
+        hwpaint.slider_set(i, x)
+        hdraw.fire(i, hbase.K_SLIDER, hwcore.g(i, hbase.D_VAL), w)
+        return true
+    }
+    if hwcore.g(i, hbase.D_KIND) != hbase.K_IMAGE {
+        return false
+    }
+    if hwcore.g(i, hbase.D_WZ) == 1 {
+        hbase.s_aus_x1 = hwmetric.image_px(i, x)
+        hbase.s_aus_y1 = hwmetric.image_py(i, y)
+        hwdirty.dirty_wd(i)
+        return true
+    }
+    hwmetric.image_pan(i, x -% hbase.s_dragx, y -% hbase.s_dragy)
+    hbase.s_dragx = x
+    hbase.s_dragy = y
+    return true
+}
 
+// The canvas scene sets its own cursor; everything else of the window shows the canvas shape or the arrow.
+fn sync_cursor(i: u64) {
+    if !is_canvas(i) {
+        uiglyph.cursor_shape(0)
+    } else if !uiglyph.cursor_scene() {
+        uiglyph.cursor_shape(hbase.s_canvas_shape)
+    }
+}
+
+fn sync_hover(w: u64, i: u64) {
+    var k: u64 = 0
+    while k < hbase.nwd {
+        let lit: bool = (hwcore.g(k, hbase.D_FLAGS) & hbase.F_HOVER) != 0
+        if hwcore.g(k, hbase.D_WIN) == w && lit != (k == i) {
+            if lit {
+                hwcore.s(k, hbase.D_FLAGS, hwcore.g(k, hbase.D_FLAGS) & ~hbase.F_HOVER)
+            } else {
+                hwcore.s(k, hbase.D_FLAGS, hwcore.g(k, hbase.D_FLAGS) | hbase.F_HOVER)
+            }
+            let _a: u64 = hlhit.anim_start(AN_HOVER, w, k, uitheme.MO_FAST, hbase.EASE_OUT)
+        }
+        k = k + 1
+    }
+}
+
+fn on_move(w: u64, px: i64, py: i64, btn: u64) {
     if hbase.s_zugwin != 0 {
-        hevkey.drag_move(hwcore.ng(w, hbase.N_X) + x, hwcore.ng(w, hbase.N_Y) + y)
+        hevkey.drag_move(uicoord.within(hwcore.ng(w, hbase.N_X) as i64 + px, SCREEN_SPAN),
+            uicoord.within(hwcore.ng(w, hbase.N_Y) as i64 + py, SCREEN_SPAN))
         if hbase.s_zugziel != 0 {
             hwdirty.dirty_wd(hbase.s_zugziel - 1)
             hbase.s_zugziel = 0
         }
     }
-    let i: u64 = hlhit.hit_at(w, x, y)
-    if i < hbase.MAXWD && hwcore.g(i, hbase.D_KIND) == hbase.K_CANVAS {
-        hwring.lw_push(i, hbase.LE_MOVE, ((x - hwcore.g(i, hbase.D_X)) << 16) | (y - hwcore.g(i, hbase.D_Y)), btn)
-    }
-    if i < hbase.MAXWD && hwcore.g(i, hbase.D_KIND) == hbase.K_CANVAS && uiglyph.cursor_scene() {
-
-        let _keep: u64 = 0
-    } else if i < hbase.MAXWD && hwcore.g(i, hbase.D_KIND) == hbase.K_CANVAS {
-        uiglyph.cursor_shape(hbase.s_canvas_shape)
-    } else {
-        uiglyph.cursor_shape(0)
-    }
     if hbase.s_down != 0 && (btn & 1) != 0 {
-        let dd: u64 = hbase.s_down - 1
-        if hwcore.g(dd, hbase.D_KIND) == hbase.K_SLIDER {
-            hwpaint.slider_set(dd, x)
-            hdraw.fire(dd, hbase.K_SLIDER, hwcore.g(dd, hbase.D_VAL), w)
-            return
-        }
-        if hwcore.g(dd, hbase.D_KIND) == hbase.K_IMAGE {
-            if hwcore.g(dd, hbase.D_WZ) == 1 {
-                hbase.s_aus_x1 = hwmetric.image_px(dd, x)
-                hbase.s_aus_y1 = hwmetric.image_py(dd, y)
-                hwdirty.dirty_wd(dd)
-                return
-            }
-            hwmetric.image_pan(dd, x -% hbase.s_dragx, y -% hbase.s_dragy)
-            hbase.s_dragx = x
-            hbase.s_dragy = y
+        sync_cursor(hbase.s_down - 1)
+        if held_move(w, hbase.s_down - 1, px, py, btn) {
             return
         }
     }
-    var k2: u64 = 0
-    while k2 < hbase.nwd {
-        if hwcore.g(k2, hbase.D_WIN) == w {
-            let alt: bool = (hwcore.g(k2, hbase.D_FLAGS) & hbase.F_HOVER) != 0
-            let created: bool = k2 == i
-            if alt != created {
-                if created {
-                    hwcore.s(k2, hbase.D_FLAGS, hwcore.g(k2, hbase.D_FLAGS) | hbase.F_HOVER)
-                    let _a1: u64 = hlhit.anim_start(AN_HOVER, hwcore.g(k2, hbase.D_WIN),
-                        k2, uitheme.MO_FAST, hbase.EASE_OUT)
-                } else {
-                    hwcore.s(k2, hbase.D_FLAGS, hwcore.g(k2, hbase.D_FLAGS) & ~hbase.F_HOVER)
-                    let _a2: u64 = hlhit.anim_start(AN_HOVER, hwcore.g(k2, hbase.D_WIN),
-                        k2, uitheme.MO_FAST, hbase.EASE_OUT)
-                }
-            }
-        }
-        k2 = k2 + 1
+    let i: u64 = under(w, px, py)
+    if is_canvas(i) {
+        hwring.lw_push(i, hbase.LE_MOVE, on_canvas(i, px, py), btn)
     }
+    sync_cursor(i)
+    sync_hover(w, i)
 }
 
 const AXR_LABEL: u64 = hostax.AXR_LABEL
