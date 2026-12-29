@@ -352,7 +352,7 @@ fn mremap_shared(state: u64, me: u64, old_addr: u64, oldp: u64, new_len: u64) ->
         if (e & procbase.PAGE_SHARED) == 0 || (e & procbase.PAGE_COW) != 0 {
             return 0
         }
-        return filemap.remap(state, me, k, old_addr, oldp, new_len)
+        return mremap_file_shared(state, me, k, old_addr, oldp, new_len)
     }
     if (unixsock.shm_flags(state, i) & unixsock.SMF_ANON) == 0 || unixsock.shm_pages(state, i) != oldp {
         return 0
@@ -489,7 +489,7 @@ fn fixed_range_errno(state: u64, me: u64, addr: u64, len: u64) -> u64 {
 }
 
 fn release_fixed_range(state: u64, me: u64, addr: u64, end: u64) {
-    filemap.flush_maps(state, me, addr, end - addr)
+    filemap.flush_maps(state, mem_owner(state, me), addr, end - addr)
     let _released: bool = unixsock.map_release(state, mem_owner(state, me), addr, end - addr)
     procrange.release(state, me, addr, end)
 }
@@ -513,7 +513,7 @@ fn map_fixed_f(state: u64, me: u64, addr: u64, pages: u64, prot: u64, fk: u64, f
     if addr >= RES_BASE && !res_covers(state, mem_owner(state, me), addr, pages * sysconst.PAGE) {
         return sysuser.neg(errno.E_NOMEM)
     }
-    filemap.flush_maps(state, me, addr, pages * sysconst.PAGE)
+    filemap.flush_maps(state, mem_owner(state, me), addr, pages * sysconst.PAGE)
     let _released: bool = unixsock.map_release(state, mem_owner(state, me), addr, pages * sysconst.PAGE)
     if in_lazy {
         procrange.release(state, me, addr, end)
@@ -557,6 +557,64 @@ fn private_view(prot: u64) -> u64 {
     return prot | SHM_COW
 }
 
+// Maps [off, off + len) of the page object of open file `of`. 0 = there is no object and `create` is false.
+fn map_file_object(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64, prot: u64, create: bool) -> u64 {
+    mmlock.vm_lock(state, me)
+    let fl: u64 = fslock.enter(state)
+    var r: u64 = filemap.object_for(state, of, off, len, create)
+    if r < unixsock.USHM_MAX {
+        let i: u64 = r
+        r = map_shm_obj_at(state, me, i, (prot & PROT_WRITE) != 0, len, prot, at, off / sysconst.PAGE)
+        unixsock.shm_unref(state, i)
+    } else if r == unixsock.USHM_MAX {
+        r = 0
+    }
+    fslock.leave(state, fl)
+    mmlock.vm_unlock(state, me)
+    return r
+}
+
+fn map_file_writable(state: u64, me: u64, at: u64, len: u64, fd: u64, off: u64, prot: u64) -> u64 {
+    let of: u64 = fdscope.use(state, me, fd, 0)
+    if of >= file.MAX_OPEN || !sysfd.readable(state, of) || !sysfd.writable(state, of) {
+        return sysuser.neg(errno.E_ACCES)
+    }
+    return map_file_object(state, me, at, len, of, off, prot, true)
+}
+
+// MAP_PRIVATE of a file that is mapped shared right now: copy-on-write view of the object. 0 = take the ordinary way.
+fn map_private_following(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64, prot: u64) -> u64 {
+    if !unixsock.shm_file_any() {
+        return 0
+    }
+    let r: u64 = map_file_object(state, me, at, len, of, off, private_view(prot), false)
+    if r >= 0xFFFFFFFFFFFFF000 {
+        return 0
+    }
+    return r
+}
+
+// mremap that grows the mapping at record `k` of a file object: a bigger mapping of the same pages, then the old one
+// goes.
+fn mremap_file_shared(state: u64, me: u64, k: u64, old_addr: u64, oldp: u64, new_len: u64) -> u64 {
+    var prot: u64 = PROT_READ
+    if (unixsock.map_rec_word(state, k) & unixsock.UM_WRITE) != 0 {
+        prot = prot | PROT_WRITE
+    }
+    let fl: u64 = fslock.enter(state)
+    var r: u64 = sysuser.neg(errno.E_NOMEM)
+    let i: u64 = filemap.remap_object(state, k, new_len)
+    if i < unixsock.USHM_MAX {
+        r = map_shm_obj_at(state, me, i, (prot & PROT_WRITE) != 0, new_len, prot, 0, unixsock.map_rec_first(k))
+        unixsock.shm_unref(state, i)
+    }
+    fslock.leave(state, fl)
+    if r < 0xFFFFFFFFFFFFF000 {
+        let _d: u64 = do_unmap(state, me, old_addr, oldp * sysconst.PAGE)
+    }
+    return r
+}
+
 const FLAZY_MIN_PAGES: u64 = 16
 // Demand-paged private file mapping: the pages are lazy entries that carry (inode, file page); the first touch reads the file page
 // into a frame of its own (proc.lazy_file_fault). 0 = not applicable (small, not a plain file, outside the lazy window): the eager path runs.
@@ -598,17 +656,17 @@ fn map_file(state: u64, me: u64, addr: u64, len: u64, prot: u64, flags: u64, fd:
         if !filemap.plain_file(state, fdscope.use(state, me, fd, 0)) {
             return sysuser.neg(errno.E_NODEV)
         }
-        return filemap.map_writable(state, me, fixed_addr(addr, flags), len, fd, off, prot)
+        return map_file_writable(state, me, fixed_addr(addr, flags), len, fd, off, prot)
     }
     let of: u64 = fdscope.use(state, me, fd, 0)
     if of >= file.MAX_OPEN || !sysfd.readable(state, of) {
         return sysuser.neg(errno.E_ACCES)
     }
     if (flags & MAP_SHARED) != 0 && (flags & MAP_PRIVATE) == 0 && filemap.plain_file(state, of) {
-        return filemap.map_readonly(state, me, fixed_addr(addr, flags), len, of, off, prot)
+        return map_file_object(state, me, fixed_addr(addr, flags), len, of, off, prot, true)
     }
     if (flags & MAP_PRIVATE) != 0 && filemap.plain_file(state, of) {
-        let followed: u64 = filemap.map_private_following(state, me, fixed_addr(addr, flags), len, of, off, private_view(prot))
+        let followed: u64 = map_private_following(state, me, fixed_addr(addr, flags), len, of, off, prot)
         if followed != 0 {
             return followed
         }
@@ -1189,7 +1247,7 @@ fn do_unmap(state: u64, me: u64, addr: u64, len: u64) -> u64 {
         return sysuser.neg(errno.E_INVAL)
     }
     // COMPOSITOR S3: a mapping of a shared object gives its reference back (LCSH: a file mapping writes back first)
-    filemap.flush_maps(state, me, addr, sysfd.page_up(len))
+    filemap.flush_maps(state, mem_owner(state, me), addr, sysfd.page_up(len))
     let _released: bool = unixsock.map_release(state, mem_owner(state, me), addr, sysfd.page_up(len))
     let end: u64 = addr + sysfd.page_up(len)
     procrange.release(state, me, addr, end)
