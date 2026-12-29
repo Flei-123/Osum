@@ -43,7 +43,8 @@ const WB_HUGE_MIN_FREE: u64 = 99840
 
 const WB_IDLE_TICKS: u64 = 25
 
-const WB_MAX_TICKS: u64 = 100
+// The writer's own bound on the age of dirty data, in case the write-back task does not get to run.
+const WB_STALE_TICKS: u64 = 500
 
 const WM_LAZY: u64 = 3
 
@@ -312,6 +313,12 @@ fn wb_age(state: u64) -> u64 {
     return kstate.get(state, ksproc.TICKS) -% blkstream.cg(state, blkshare.W_SINCE)
 }
 
+// More than half the table is dirty: the writer has to help, or it soon evicts block by block.
+fn wb_over_limit(state: u64) -> bool {
+    return blkstream.cg(state, blkshare.W_BASE) != 0 && blkstream.cg(state, blkshare.W_DIRTY) > blkstream.wb_slots(state) / 2
+}
+
+// Dirty file data stays in the table after a write; the write-back task takes it out once it is due.
 fn wb_keep(state: u64) -> bool {
     let mode: u64 = blkstream.cg(state, blkshare.W_MODE)
     if (mode != blkshare.WM_DATA && mode != WM_LAZY) || blkstream.cg(state, blkshare.W_DIRTY) == 0 {
@@ -320,7 +327,7 @@ fn wb_keep(state: u64) -> bool {
     if kstate.mode_on(state, words_blk.M_NOWBLAZY) {
         return false
     }
-    return wb_age(state) < WB_MAX_TICKS
+    return !wb_over_limit(state) && wb_age(state) < WB_STALE_TICKS
 }
 
 fn wb_unscoped(state: u64) -> bool {
