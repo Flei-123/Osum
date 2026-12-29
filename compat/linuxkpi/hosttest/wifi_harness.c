@@ -2,6 +2,7 @@
 #include <osum/macplan_ops.h>
 #include <linux/ieee80211.h>
 #include "lkpi_common.h"
+#include "wifi_wiphy_lock_stub.h"
 
 #define LOG_MAX 64
 #define EDCA_ALL_ACS ((1u << IEEE80211_NUM_ACS) - 1)

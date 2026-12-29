@@ -181,8 +181,7 @@ wmutant() {
     fi
 }
 wmutant ophold wifi_dispatch.c "	lkpi_work_hold();
-	rc = dispatch_op(w, op, arg);
-	lkpi_work_release();" "	rc = dispatch_op(w, op, arg);"
+}" "}"
 wmutant stepskip wifi_dispatch.c "if (arg != old + 1 && arg + 1 != old)" "if (0)"
 wmutant keymap wifi_dispatch.c "arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_DEL_PAIRWISE;" "arg == MACPLAN_KEY_SET_PAIRWISE;"
 wmutant qosmap wifi_dispatch.c "changed = BSS_CHANGED_QOS;" "changed = BSS_CHANGED_BSSID;"
