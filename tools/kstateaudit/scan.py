@@ -71,6 +71,25 @@ def second_argument(tail):
     return parts[1] if len(parts) > 1 else ''
 
 
+def relative(expr, call_re):
+    """Drop `helper(state ..) - state` spans: subtracting the base turns the address back into an offset."""
+    pos = 0
+    while True:
+        call = call_re.search(expr, pos)
+        if not call:
+            return expr
+        depth, end = 1, expr.index('(', call.start()) + 1
+        while end < len(expr) and depth:
+            depth += {'(': 1, ')': -1}.get(expr[end], 0)
+            end += 1
+        offset = re.match(r'\s*-\s*state\b', expr[end:])
+        if offset:
+            expr = expr[:call.start()] + expr[end + offset.end():]
+            pos = call.start()
+        else:
+            pos = end
+
+
 def scan_function(path, name, body, helpers, call_re):
     tainted = {}
     hits = []
@@ -87,7 +106,7 @@ def scan_function(path, name, body, helpers, call_re):
             tail = stripped[index + len(accessor):]
             if not tail.lstrip().startswith('state'):
                 continue
-            rest = second_argument(tail)
+            rest = relative(second_argument(tail), call_re)
             if call_re.search(rest):
                 hits.append((path, number, 'direct', line.strip()))
                 continue
