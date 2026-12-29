@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle of the device stylesheet check (fuiscene/lookfile) and of the bar's ink coverage (taskbar/tbink).
+profile app
+
+import fuiscene.lookfile.lookcheck
+import std.io
+import std.rt
+import taskbar.tbink
+
+const GLASS: str = __include_str("fuiscene/page/glass.fss")
+const DARK: str = __include_str("fuiscene/page/dark.fss")
+const LIGHT: str = __include_str("fuiscene/page/light.fss")
+const DARK_STRONG: str = __include_str("fuiscene/page/dark-strong.fss")
+const LIGHT_STRONG: str = __include_str("fuiscene/page/light-strong.fss")
+const FORM: str = __include_str("fuiscene/page/form.fss")
+const FOREIGN: str = __include_str("foreign.fss")
+const BROKEN: str = __include_str("broken.fss")
+
+static mut words: [u8; 24576] = [0 as u8; 24576]
+static mut words_n: u64 = 0
+static mut scratch: [u8; 98304] = [0 as u8; 98304]
+static mut bad: u64 = 0
+
+fn join(part: str) {
+    var i: usize = 0
+    while i < part.n {
+        words[words_n as usize] = part.chars(i)
+        words_n = words_n + 1
+        i = i + 1
+    }
+}
+
+fn accepted(p: u64, n: u64) -> bool {
+    let all: str = str { p: (&words[0 as usize]) as *mut u8, n: words_n as usize }
+    return lookcheck.ok(p, n, all, DARK, LIGHT, (&scratch[0 as usize]) as u64)
+}
+
+fn check(name: str, got: bool, want: bool) {
+    if got == want {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+        bad = bad + 1
+    }
+    io.print_line(name)
+}
+
+fn text(name: str, sheet: str, want: bool) {
+    check(name, accepted(sheet.p as u64, sheet.n as u64), want)
+}
+
+fn check_files() {
+    text("a theme changing the pane", "/* a theme */\n:root { --rim: rgba(255, 0, 0, 0.5); }\n/* @dark */\n:root { --pane: linear-gradient(160deg, rgba(60, 10, 70, 0.7), rgba(30, 5, 40, 0.8)); }", true)
+    text("the built-in dark palette as a theme", "/* @dark */\n:root { --snow: #f1f6ff; }\n.dock { background: rgba(12, 20, 38, 0.56); }", true)
+    text("text without contrast", "/* @dark */\n:root { --snow: #202830; }", false)
+    text("light text on a white pane", "/* @dark */\n:root { --pane: rgba(255, 255, 255, 0.9); }", false)
+    text("a white menu under light text", "/* @dark */\n.popup { background: #ffffff; }", false)
+    text("a white menu through a variable", "/* @dark */\n:root { --rule: #ffffff; }\n.popup { background: var(--rule); }", false)
+    text("a url", ".dock { background: url(x.png); }", false)
+    text("an import", "@import other;", false)
+    text("a path in a value", ".dock { background: /etc/passwd; }", false)
+    text("an unknown class", ".evil { color: #ffffff; }", false)
+    text("an unknown property", ".dock { behavior: 1px; }", false)
+    text("an unknown variable", ":root { --mine: #ffffff; }", false)
+    text("hiding controls", ".popup { display: flex; }", false)
+    text("an open comment", ".dock { } /* oops", false)
+    text("an open rule", ".dock { color: #ffffff;", false)
+    text("a control byte", ".dock { }\x01", false)
+    text("nothing", "", false)
+    text("the sheet of the guest run", FOREIGN, true)
+    text("the broken sheet of the guest run", BROKEN, false)
+}
+
+fn check_ink() {
+    let tint: u64 = 0x0C1426
+    let fg: u64 = 0xF1F6FF
+    // 30 % ink on the tint: alpha = 0.3 + 0.56 * 0.7
+    let faded: u64 = tbink.over_glass(0x50586C, tint, 143, fg)
+    check("a faded pixel keeps its coverage", faded != tbink.NONE && (faded >> 24) > 170 && (faded >> 24) < 182, true)
+    check("the tint stays glass", (tbink.over_glass(tint, tint, 143, fg) >> 24) == 143, true)
+    check("full ink is opaque", tbink.over_glass(fg, tint, 143, fg) == 0xFFF1F6FF, true)
+    check("a coloured pixel is left to the other rule", tbink.over_glass(0x0C81F6, tint, 143, fg) == tbink.NONE, true)
+    // light theme over a dark wallpaper: a mostly-tint edge pixel must not turn opaque (the bright seam)
+    let edge: u64 = tbink.over_glass(0xB0B6C2, 0xF4F8FF, 168, 0x13213A)
+    check("an edge pixel on light glass stays translucent", edge != tbink.NONE && (edge >> 24) < 225, true)
+}
+
+fn main() -> i32 {
+    join(DARK)
+    join(LIGHT)
+    join(GLASS)
+    join(FORM)
+    join(DARK_STRONG)
+    join(LIGHT_STRONG)
+    check_files()
+    check_ink()
+    if bad != 0 {
+        return 1
+    }
+    return 0
+}
