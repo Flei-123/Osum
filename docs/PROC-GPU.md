@@ -11,6 +11,7 @@ Single definition of every `/proc/gpu` field. Producer: `kernel/fs/procfs/pfgpu.
 | `gpu0.eng_render/copy/video/enhance` | samples in which that engine's MI_MODE showed "busy" | cumulative counter, always <= `eng_n` |
 | `gpu0.comp_n` / `comp_us` / `comp_us_max` / `comp_slow` | frames / microseconds composing / slowest frame / frames over 16 ms | cumulative |
 | `gpu0.vram_used_bytes` / `vram_total_bytes` | bytes | gauge; on a shared-memory GPU (`mem_kind 2`) used == total by definition, so the task manager shows one value |
+| `gpu0.driver_heap_bytes` | kernel memory the Linux driver module holds (kmalloc + page runs); only with such a driver | gauge; rises and falls with clients, must not climb over many open/close cycles |
 | `gpu0.frames` | flips counted by the display backend | cumulative, 0 where the flip path does not count |
 
 Engine share (per mille) = delta(`eng_X`) * 1000 / delta(`eng_n`) between two reads (`tmgpumodel.engine_busy_pm`).
