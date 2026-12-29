@@ -15,6 +15,7 @@
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
     jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=); N < 0 counts from the last row
                     (the Recent / Tasks sections above the fixed rows vary in length)
+    desktop         a bare spot of the desktop left of its middle, for scenes with no window there (desktop: ready w= h=)
     calrect<N>      button N des Kalenders  (calpop: rect name=N ..., Bildschirmpixel)
     trayrect<NAME>  element NAME of the tray flyout (traypop: rect name=, screen pixels)
     oskrect<NAME>   key NAME of the on-screen keyboard (osk: rect name=), osktrect<NAME> element of the witness window
@@ -679,6 +680,9 @@ class Fahrer:
                 return None
             return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
+        if name == "desktop":
+            m = last_2(r"desktop: ready w=(\d+) h=(\d+)")
+            return m and (int(m.group(1)) * 2 // 5, int(m.group(2)) * 3 // 8, 16, 16)
         if name == "hellspur":
             m = last_2(r"qs: bright trace from=(\d+) bis=(\d+) ym=(\d+)")
             if m is None:

@@ -63,6 +63,9 @@ cat > "$T/args.sh" <<'SCRIPT'
 for a in "$@"; do echo "[$a]"; done
 echo n=$#
 SCRIPT
+# A script runs completely or not at all: the statement table once ended after 512 commands without a word.
+{ yes : | head -1500; echo 'echo long-script-end'; } > "$T/long.sh"
+{ yes : | head -5000; echo 'echo cut-in-half'; } > "$T/toomany.sh"
 
 LONG=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
 {
@@ -89,6 +92,9 @@ LONG=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
     echo 'nosuchcommand'
     echo 'echo status=$?'
     echo 'sh /t/args.sh a "b c" d'
+    echo 'sh /t/long.sh'
+    echo 'sh /t/toomany.sh'
+    echo 'echo toomany=$?'
     echo 'su tester env | grep HOME='
     echo 'su tester env | grep PATH=/users'
     echo 'su tester sh < /t/stdin.sh | grep -v ready'
@@ -116,6 +122,9 @@ status=127
 [b c]
 [d]
 n=3
+long-script-end
+sh: script too big
+toomany=2
 HOME=/users/tester
 PATH=/users/tester/.local/bin:/usr/local/bin:/usr/bin:/bin
 profile=yes
@@ -128,7 +137,8 @@ image() {
     bash tools/mkfsfi/mkfs.sh build "$1" $BLOCKS --v3 $spec /etc/ /etc/passwd="$T/passwd" /etc/group="$T/group" \
         /usr/ /usr/bin/ /usr/bin/env@/bin/env /opt/ /opt/bin/ /opt/bin/mytool="$T/mytool"@755 /opt/bin/envtool="$T/envtool"@755 \
         /users/ /users/tester/ /users/tester/.profile="$T/profile" /users/tester/pbin/ /users/tester/pbin/ptool="$T/ptool"@755 \
-        /t/ /t/main.sh="$T/main.sh" /t/args.sh="$T/args.sh" /t/stdin.sh="$T/stdin.sh" > "$T/mkfs.log" 2>&1
+        /t/ /t/main.sh="$T/main.sh" /t/args.sh="$T/args.sh" /t/stdin.sh="$T/stdin.sh" \
+        /t/long.sh="$T/long.sh" /t/toomany.sh="$T/toomany.sh" > "$T/mkfs.log" 2>&1
 }
 
 run_guest() {
@@ -147,7 +157,7 @@ image "$T/disk.img" && ok "image built" || { bad "mkfs"; tail -5 "$T/mkfs.log"; 
 run_guest "$T/ser.txt"
 transcript "$T/ser.txt" > "$T/got"
 if diff -u "$T/want" "$T/got" > "$T/diff"; then
-    ok "PATH search, inheritance, long and many variables, shebang, su and ~/.profile behave as on Linux"
+    ok "PATH search, inheritance, long and many variables, long scripts, shebang, su and ~/.profile behave as on Linux"
 else
     bad "transcript differs"
     sed 's/^/        /' "$T/diff" | head -40
