@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// NVMe normal shutdown (base spec "Shutdown Processing"): flush, delete the I/O queues, set CC.SHN and wait for
+// CSTS.SHST to report completion. The flush and the confirmation each have a deadline, so a dead controller cannot
+// hold up a reboot and a slow flush does not use up the time of the confirmation.
+profile kernel
+
+import serial
+import lib.kstate
+import lib.modes.words_blk
+import lib.tscwait
+import libc.regio
+import diag.devwait
+import drv.blk.nvme
+
+export { shutdown }
+
+// Linux's default nvme shutdown_timeout.
+const SHUTDOWN_MS: u64 = 5000
+const SPIN_LIMIT: u64 = 2000000000
+
+const R_CC: u64 = 0x14
+const R_CSTS: u64 = 0x1C
+const CC_SHN_MASK: u64 = 0xC000
+const CC_SHN_NORMAL: u64 = 0x4000
+const CSTS_SHST_MASK: u64 = 0x0C
+const CSTS_SHST_COMPLETE: u64 = 0x08
+
+const A_DELETE_SQ: u64 = 0x00
+const A_DELETE_CQ: u64 = 0x04
+const IO_QID: u64 = 1
+
+static mut s_done: [u8; 21] = "nvme: shutdown done\0\0"
+static mut s_late: [u8; 26] = "nvme: shutdown timed out\0\0"
+
+fn say(msg: u64) {
+    serial.puts(msg)
+    serial.nl()
+}
+
+fn await_complete(state: u64, b: u64, deadline: u64) -> bool {
+    var spin: u64 = 0
+    while !tscwait.passed(deadline, spin, SPIN_LIMIT) {
+        devwait.touch()
+        if (regio.read32_at(b, R_CSTS) & CSTS_SHST_MASK) == CSTS_SHST_COMPLETE && !kstate.mode_on(state, words_blk.M_NVMEOFFHANG) {
+            return true
+        }
+        spin = spin + 1
+    }
+    return false
+}
+
+// False if the controller did not confirm in time. A controller that is not running needs nothing.
+fn shutdown(state: u64) -> bool {
+    let b: u64 = nvme.base(state)
+    if b == 0 || !nvme.ready(state) {
+        return true
+    }
+    nvme.begin_close(tscwait.deadline_ms(state, SHUTDOWN_MS))
+    // A controller that no longer answers gets no queue commands, only the notification.
+    if nvme.flush(state) {
+        let _sq: u64 = nvme.admin(state, A_DELETE_SQ, 0, 0, IO_QID, 0)
+        let _cq: u64 = nvme.admin(state, A_DELETE_CQ, 0, 0, IO_QID, 0)
+    }
+    let cc: u64 = regio.read32_at(b, R_CC)
+    regio.write32_at(b, R_CC, (cc & (0xFFFFFFFF ^ CC_SHN_MASK)) | CC_SHN_NORMAL)
+    let done: bool = await_complete(state, b, tscwait.deadline_ms(state, SHUTDOWN_MS))
+    nvme.end_close(state)
+    if done {
+        say((&s_done[0]) as u64)
+    } else {
+        say((&s_late[0]) as u64)
+    }
+    return done
+}
