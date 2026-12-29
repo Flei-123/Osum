@@ -7,7 +7,7 @@
 #
 # /bin/winhalf (kernel/user/winhalf.fi) answers every resize late and reads the screen before it repaints. Counted is every
 # sample of its client area that does not show its own colour. Scales 100/150/200 %, light and dark: 0 bad samples.
-# Counter-proof: the kernel word `resizeclear` empties the window on a resize, and the same count must be large.
+# Counter-proof: the kernel word `resclear` empties the window on a resize, and the same count must be large.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 D=$(mktemp -d)
@@ -47,9 +47,9 @@ for mode in light dark; do
     done
 done
 
-run_probe counter light 1 resizeclear
+run_probe counter light 1 resclear
 S="$D/counter/serial.txt"
 N=$(total_bad "$S" 2>/dev/null)
-[ "${N:-0}" -gt 100 ] && ok "counter-proof: resizeclear shows $N half-finished samples" || bad "counter-proof sees only ${N:-0} -- the probe measures nothing"
+[ "${N:-0}" -gt 100 ] && ok "counter-proof: resclear shows $N half-finished samples" || bad "counter-proof sees only ${N:-0} -- the probe measures nothing"
 echo "WINHALF: $pass passed, $fail failed"
 [ "$fail" = 0 ]
