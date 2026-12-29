@@ -23,9 +23,10 @@ hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is in $(basename "$1")" || 
 same() { if [ "$2" = "$3" ]; then ok "$1: $2"; else bad "$1: '$2', expected '$3'"; fi; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
 
-# name, script, [time limit]; the second disk is the backup drive (mounted at /mnt)
+# name, script, [time limit]; the second disk is the backup drive (mounted at /mnt). It is a fixed disk in QEMU,
+# so the write lock for disks that are not the system disk has to be off.
 boot() {
-    OUT="$OUT" ZWEITE_PLATTE="${DRIVE-$OUT/drive.img}" OSUM_RTC="base=2026-12-29T12:00:00,clock=vm" \
+    OUT="$OUT" ZWEITE_PLATTE="${DRIVE-$OUT/drive.img}" OSUM_EXTRA=nowlock OSUM_RTC="base=2026-12-29T12:00:00,clock=vm" \
         bash tools/install/oneshot.sh "$1" "${WIE:-iso}" "$2;exit" "${3:-900}" > /dev/null 2>&1
     sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/$1.txt" 2>/dev/null
     cat "$OUT/$1.rc" 2>/dev/null
