@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // NVMe normal shutdown (base spec "Shutdown Processing"): flush, delete the I/O queues, set CC.SHN and wait for
-// CSTS.SHST to report completion. One deadline covers all of it, so a dead controller cannot hold up a reboot.
+// CSTS.SHST to report completion. The flush and the confirmation each have a deadline, so a dead controller cannot
+// hold up a reboot and a slow flush does not use up the time of the confirmation.
 profile kernel
 
 import serial
@@ -54,8 +55,7 @@ fn shutdown(state: u64) -> bool {
     if b == 0 || !nvme.ready(state) {
         return true
     }
-    let deadline: u64 = tscwait.deadline_ms(state, SHUTDOWN_MS)
-    nvme.begin_close(deadline)
+    nvme.begin_close(tscwait.deadline_ms(state, SHUTDOWN_MS))
     // A controller that no longer answers gets no queue commands, only the notification.
     if nvme.flush(state) {
         let _sq: u64 = nvme.admin(state, A_DELETE_SQ, 0, 0, IO_QID, 0)
@@ -63,7 +63,7 @@ fn shutdown(state: u64) -> bool {
     }
     let cc: u64 = regio.read32_at(b, R_CC)
     regio.write32_at(b, R_CC, (cc & (0xFFFFFFFF ^ CC_SHN_MASK)) | CC_SHN_NORMAL)
-    let done: bool = await_complete(state, b, deadline)
+    let done: bool = await_complete(state, b, tscwait.deadline_ms(state, SHUTDOWN_MS))
     nvme.end_close(state)
     if done {
         say((&s_done[0]) as u64)

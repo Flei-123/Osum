@@ -12,8 +12,8 @@ cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh; summary_begin BLKOFF
 export FIRNLIB="$PWD/lib"
 OLDREF=${OLDREF-31ced595c}
-# The kernel's limit is 5 s; the rest is scheduling noise of a loaded host.
-MAX_HANG_MS=${MAX_HANG_MS:-12000}
+# The kernel's limit is 5 s for the flush plus 5 s for the confirmation; the rest is noise of a loaded host.
+MAX_HANG_MS=${MAX_HANG_MS:-16000}
 pass=0
 fail=0
 ok() { echo "  ok   $1"; pass=$((pass + 1)); }
@@ -66,7 +66,7 @@ has() { grep -aq "$2" "$D/$1"; }
 for path in reboot poweroff; do
     boot "$D/new.mb" "nvme-$path" nvme "$path"
     if has "nvme-$path.trace" pci_nvme_mmio_shutdown_set; then ok "nvme $path: controller told about the shutdown"; else bad "nvme $path: no CC.SHN in the trace"; fi
-    if has "nvme-$path.ser" "nvme: shutdown done"; then ok "nvme $path: controller confirmed"; else bad "nvme $path: no confirmation"; fi
+    if has "nvme-$path.ser" "nvme: shutdown done"; then ok "nvme $path: controller confirmed"; else bad "nvme $path: no confirmation ($(grep -a "^nvme: \|^power: " "$D/nvme-$path.ser" | tail -n 3 | tr "\n" " "))"; fi
     boot "$D/new.mb" "ahci-$path" ahci "$path"
     if has "ahci-$path.trace" "cmd 0xea" && has "ahci-$path.trace" "cmd 0xe0"; then ok "ahci $path: flush and standby reached the disk"; else bad "ahci $path: flush or standby missing"; fi
     if has "ahci-$path.ser" "ahci: shutdown done"; then ok "ahci $path: drive took both"; else bad "ahci $path: no confirmation"; fi
