@@ -10,3 +10,5 @@ permission on the parent, sticky bit on OFS). Callers: `sysfile.fi` (unlink, rmd
 directory must call it.
 
 Gate: `tools/unterbau/t_dirperm.c` (in `tools/unterbau/run.sh`).
+
+- `filemap.fi`: mmap/msync/mremap/exit side of shared file mappings (`docs/MMAP-SHARED.md`).
