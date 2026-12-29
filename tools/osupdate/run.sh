@@ -217,17 +217,8 @@ OLDSHA=$(esp_sha osum.mb)
 # the "new" kernel: same binary, other commit string (so the running version is observable)
 NEW=$(printf '%s' "$OLD-new" | sha256sum | cut -c1-7)
 mkdir -p "$OUT/img-new" "$OUT/img-old"
-python3 - "$OUT/k.mb" "$OUT/img-new/osum.mb" "$NEW" <<'EOF'
-import re, sys
-d = open(sys.argv[1], "rb").read()
-m = re.search(rb"osum ([0-9a-f]{7})[+0-9a-f]", d)
-assert m, "no version string"
-new = sys.argv[3].encode()
-assert len(new) == 7
-d = d[:m.start(1)] + new + d[m.end(1):]
-open(sys.argv[2], "wb").write(d)
-EOF
-grep -qaF "osum $NEW" "$OUT/img-new/osum.mb" && ok "new kernel prepared (commit $NEW)" || bad "patching the kernel failed"
+bash tools/kernel/recommit.sh "$OUT/k.mb.elf" "$NEW" "$OUT/img-new/osum.mb" > /dev/null \
+    && ok "new kernel prepared (commit $NEW)" || bad "patching the kernel failed"
 cp "$OUT/k.mb" "$OUT/img-old/osum.mb"
 KSHA=$(sha256sum "$OUT/img-new/osum.mb" | cut -d' ' -f1)
 pubt() { # <imgdir> <feed> <channel> [args] -- signed with the test key the image trusts
