@@ -27,6 +27,7 @@ foreign files adds `notices=<file>` with their notices and gets a registry line 
 Planned: Firefox (MPL-2.0), FreeViewer, linuxkpi drivers (GPL-2.0-only, source offer), Mesa (MIT), Certus data
 (public suffix list MPL-2.0, EasyList GPL-3.0/CC-BY-SA, Certus fonts DejaVu/GPL+exception) -- registered as `future`.
 The Firefox pack also bundles the Droid script fonts (`font-droid-nonlatin`, Apache-2.0: Chinese, Japanese, Korean and more).
+It also bundles `gcompat` (NCSA), `libucontext` (ISC) and `musl-obstack` (GPL-2.0-or-later), the glibc shim for Google's Widevine module. The module itself is not distributed by us: Firefox downloads it from Google after the user allows DRM.
 
 ## Components in the standard (public) image
 
