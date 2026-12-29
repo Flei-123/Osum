@@ -53,6 +53,8 @@
 #      bundle files for both; the kernel is exchanged and confirmed, the Store app files stay byte-identical, an app
 #      without a bundle (viewer) is laid by the update as the fallback. Counter-proof: the same section is red on the
 #      tree before the fix (OTA overwrote INFO/start of an active package).
+#  30. module key rotation (r109, sec_keyrotate.sh): a device whose kernel trusts only the old keys takes a real
+#      update to the release kernel plus re-signed driver packages; afterwards only the new key is accepted
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -1283,6 +1285,10 @@ line_has "$OUT/t4.after" "CONTROL-RUNS" "control: the non-Store sysapp was insta
 hatnicht "$OUT/t4.after" "settings 1" "no revision recorded for the Store app"
 dienst_aus
 
+fi
+
+if want 30; then
+    . tools/osupdate/sec_keyrotate.sh
 fi
 
 echo
