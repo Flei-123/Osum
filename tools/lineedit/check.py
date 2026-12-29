@@ -76,8 +76,8 @@ def main(path):
             if top and cy != 0:
                 continue
             hit = w
-        if hit is None and below_empty:
-            print("        rows under the cursor: %r" % [row(w, w["cy"] + 1) for w in wins])
+        if hit is None:
+            print("        last cursor rows seen: %r" % [(row(w, w["cy"]), w["cx"]) for w in wins[-4:]])
         check(hit is not None, "%s: cursor row shows %r, cursor at column %d" % (name, line, col))
         return hit
 

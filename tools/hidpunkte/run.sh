@@ -49,7 +49,7 @@ for p in $PROGS; do
 done
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1
 printf '# taskbar.conf\nedge=0\nheight=28\nwidth=100\nautohide=0\nontop=1\n' > "$TMPD/tb.conf"
-ARGS=(build "$TMPD/root.img" 32768 /lib/
+ARGS=(build "$TMPD/root.img" 65536 /lib/
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" /bin/)
 for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/$p.elf"); done
 ARGS+=("/bin/files@/bin/explorer" /etc/ "/etc/theme=$TMPD/baum/theme" "/etc/taskbar.conf=$TMPD/tb.conf")
