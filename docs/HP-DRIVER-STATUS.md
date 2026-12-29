@@ -11,7 +11,9 @@ Retry machine (`lib/wlan/autojoin.fi`, driven by `kernel/net/wlan_auto.fi` `task
   `AS_NO_CONF` (config not yet readable), `J_NO_NET` (SSID missing from the directed scan), auth/assoc/M1/M3
   timeouts and DHCP failure all retry forever. The directed scan carries the SSID as hint, so a network that is
   not in the 16-entry broadcast table is still found.
-- `ops_setup` / `ops_peer_add` are idempotent for a repeated attempt on the same `Mvm` (`ctx_ready`, `peer_added`).
+- A failed attempt leaves the access point before the next one starts (`lib/wlan/iwl_peer.fi`, `iwl_session.fi`, since
+  29.12.2026). Before that the next scan crashed the firmware, every reload of the card took 4.7 MiB for good, and after
+  some hours without an access point the adapter was gone until the next boot. Gate `wlan-rejoin`.
 - Firmware death goes to `wlan_recover` (retry with backoff), not to a dead state.
 - `/etc/wlan.conf` is read through the VFS on every attempt, so a late root mount only delays the first join.
 

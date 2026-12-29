@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One Intel 8000-family card under the native driver: its state and the way a command reaches the firmware.
+// The operations live next door (iwl_scan, iwl_peer, iwl_session, iwl_tx, iwl_rx), iwl_ops makes a device.Device of it.
+import crypto.aes
+import wlan.iwl_buf
+import wlan.iwl_dtim
+import wlan.iwl_fwcaps
+import wlan.iwl_mvm_txq
+import wlan.iwl_rs
+import wlan.iwl_txresp
+import libc.octets
+
+export {
+    Mvm, Transport, mvm_new, transport_set, clock_set, set_address, set_caps, caps, quirk_on, hwc_on, clear_path, dqa_on,
+    cmd_addr, rx_addr, mac_addr, bssid_addr, next_slot, submit, submit_long, answer, poll, now_ms,
+    step_result, step_done, fail_step, fail_rc, fail_cmd, ok_steps,
+    STEP_NONE, STEP_PHY_CTX, STEP_MAC_CTX, STEP_BINDING, STEP_SCAN_CFG, STEP_SCAN_REQ, STEP_AUX_STA,
+    E_STATE, E_FW, E_ARGS, STA_AP, STA_AUX, MAC_ID, PHY_ID, BIND_ID, RX_BUF, RSSI_UNKNOWN
+}
+
+const STEP_NONE: u64 = 0
+const STEP_PHY_CTX: u64 = 1
+const STEP_MAC_CTX: u64 = 2
+const STEP_BINDING: u64 = 3
+const STEP_SCAN_CFG: u64 = 4
+const STEP_SCAN_REQ: u64 = 5
+const STEP_AUX_STA: u64 = 6
+
+const E_STATE: i64 = -60
+const E_FW: i64 = -61
+const E_ARGS: i64 = -62
+
+const STA_AP: u64 = 0
+const STA_AUX: u64 = 1
+const MAC_ID: u64 = 0
+const PHY_ID: u64 = 0
+const BIND_ID: u64 = 0
+const RX_BUF: usize = 2600
+const RSSI_UNKNOWN: i64 = -127
+
+struct Transport {
+    submit: fn(u64, u64, usize) -> i64,
+    // Hands out the answer to the last command first, then what the firmware sent on its own.
+    poll: fn(u64, u64, usize) -> i64,
+    // Milliseconds. A transport without a clock always says 0.
+    now: fn(u64) -> u64
+}
+
+struct Mvm {
+    tr: Transport,
+    tctx: u64,
+    mac: [u8; 6],
+    bssid: [u8; 6],
+    channel: u64,
+    cmd_queue: u64,
+    tx_queue: u64,
+    slot: u64,
+    hw_crypto: bool,
+    ptk: [u8; 16],
+    ptk_key: aes.Key,
+    tx_pn: u64,
+    ctx_ready: bool,
+    peer_added: bool,
+    // The MAC context in the firmware is associated.
+    assoc: bool,
+    aid: u64,
+    // Session protection, see iwl_session.
+    te_on: bool,
+    te_uid: u64,
+    te_end: u64,
+    lq_sent: bool,
+    ptk_set: bool,
+    queue_msk: u64,
+    scan_state: u64,
+    scan_uid: u64,
+    rssi: i64,
+    rssi_fresh: bool,
+    rssi_frame: i64,
+    keys_sent: u64,
+    fail_step: u64,
+    fail_rc: i64,
+    fail_cmd: u64,
+    ok_steps: u64,
+    caps: [u64; 16],
+    rxs: [u64; 19],
+    grp_pass: bool,
+    gtk: [u8; 64],
+    gtk_mask: u64,
+    dtim: iwl_dtim.Dtim,
+    txr: iwl_txresp.TxResp,
+    rs: iwl_rs.Rs,
+    cmd: [u8; 2600],
+    rx: [u8; 2600]
+}
+
+fn dead_submit(ctx: u64, buf: u64, len: usize) -> i64 { return -1 }
+fn dead_poll(ctx: u64, buf: u64, room: usize) -> i64 { return -1 }
+fn no_clock(ctx: u64) -> u64 { return 0 }
+
+fn mvm_new() -> Mvm {
+    var o: Mvm = Mvm {
+        tr: Transport { submit: dead_submit, poll: dead_poll, now: no_clock },
+        tctx: 0, mac: [0; 6], bssid: [0; 6], channel: 1,
+        cmd_queue: 0, tx_queue: 2, slot: 0, hw_crypto: false, ptk: [0; 16], ptk_key: aes.key_new(), tx_pn: 0,
+        ctx_ready: false, peer_added: false, assoc: false, aid: 0, te_on: false, te_uid: 0, te_end: 0,
+        lq_sent: false, ptk_set: false, queue_msk: iwl_mvm_txq.QUEUE_MSK_LEGACY,
+        scan_state: 0, scan_uid: 0, rssi: 0, rssi_fresh: false, rssi_frame: RSSI_UNKNOWN, keys_sent: 0,
+        fail_step: 0, fail_rc: 0, fail_cmd: 0, ok_steps: 0,
+        caps: [0; 16], rxs: [0; 19], grp_pass: false, gtk: [0; 64], gtk_mask: 0,
+        dtim: iwl_dtim.dtim_new(), txr: iwl_txresp.txresp_new(), rs: iwl_rs.rs_new(), cmd: [0; 2600], rx: [0; 2600]
+    }
+    iwl_fwcaps.caps_default((&o.caps[0]) as *mut u64)
+    return o
+}
+
+fn transport_set(o: *mut Mvm, tctx: u64, submit_fn: fn(u64, u64, usize) -> i64, poll_fn: fn(u64, u64, usize) -> i64) {
+    (*o).tr = Transport { submit: submit_fn, poll: poll_fn, now: no_clock }
+    (*o).tctx = tctx
+}
+
+fn clock_set(o: *mut Mvm, now_fn: fn(u64) -> u64) { (*o).tr.now = now_fn }
+
+fn set_address(o: *mut Mvm, mac: u64) { octets.copy(mac_addr(o), mac, 6) }
+
+fn set_caps(o: *mut Mvm, w: *mut u64) {
+    var i: u64 = 0
+    while i < iwl_fwcaps.CAPS_WORDS {
+        (*o).caps[i as usize] = iwl_fwcaps.caps_get(w, i)
+        i = i + 1
+    }
+}
+
+fn caps(o: *mut Mvm) -> *mut u64 { return (&(*o).caps[0]) as *mut u64 }
+fn quirk_on(o: *mut Mvm, q: u64) -> bool { return iwl_fwcaps.caps_quirk(caps(o), q) }
+fn hwc_on(o: *mut Mvm) -> bool { return (*o).hw_crypto || quirk_on(o, iwl_fwcaps.Q_HWC) }
+fn clear_path(o: *mut Mvm) -> bool { return hwc_on(o) || quirk_on(o, iwl_fwcaps.Q_PLAIN) }
+
+// The access point gets a transmit queue of its own (dynamic queue allocation).
+fn dqa_on(o: *mut Mvm) -> bool {
+    let w: *mut u64 = caps(o)
+    return iwl_fwcaps.caps_known(w) && iwl_fwcaps.caps_dqa(w) && !iwl_fwcaps.caps_quirk(w, iwl_fwcaps.Q_OLD_TXQ)
+}
+
+fn cmd_addr(o: *mut Mvm) -> u64 { return (&(*o).cmd[0]) as u64 }
+fn rx_addr(o: *mut Mvm) -> u64 { return (&(*o).rx[0]) as u64 }
+fn mac_addr(o: *mut Mvm) -> u64 { return (&(*o).mac[0]) as u64 }
+fn bssid_addr(o: *mut Mvm) -> u64 { return (&(*o).bssid[0]) as u64 }
+
+fn next_slot(o: *mut Mvm) -> u64 {
+    (*o).slot = ((*o).slot + 1) & 0xFF
+    return (*o).slot
+}
+
+// Sends the command built at cmd_addr.
+fn submit(o: *mut Mvm, len: u64) -> i64 {
+    let t: Transport = (*o).tr
+    let r: i64 = t.submit((*o).tctx, cmd_addr(o), len as usize)
+    if r < 0 { return r }
+    if r > 0 { return E_FW }
+    return 0
+}
+
+fn submit_long(o: *mut Mvm, len: u64) -> i64 {
+    if quirk_on(o, iwl_fwcaps.Q_OLD_HDR) { return submit(o, len) }
+    return submit(o, iwl_buf.widen(cmd_addr(o), len, iwl_buf.GROUP_LONG))
+}
+
+// Next packet from the firmware, put at rx_addr.
+fn poll(o: *mut Mvm) -> i64 {
+    let t: Transport = (*o).tr
+    return t.poll((*o).tctx, rx_addr(o), RX_BUF)
+}
+
+// Length of the answer to the command sent last, or 0. Only right after submit: the next command drops the answer.
+fn answer(o: *mut Mvm) -> u64 {
+    let n: i64 = poll(o)
+    if n <= 0 || octets.ld8(rx_addr(o), 0) != octets.ld8(cmd_addr(o), 0) { return 0 }
+    return n as u64
+}
+
+fn now_ms(o: *mut Mvm) -> u64 {
+    let t: Transport = (*o).tr
+    return t.now((*o).tctx)
+}
+
+fn step_done(o: *mut Mvm, step: u64) -> bool { return ((*o).ok_steps & (1 << step)) != 0 }
+
+fn step_result(o: *mut Mvm, step: u64, r: i64) -> i64 {
+    if r < 0 {
+        (*o).fail_step = step
+        (*o).fail_rc = r
+        (*o).fail_cmd = octets.ld8(cmd_addr(o), 0)
+        return r
+    }
+    (*o).ok_steps = (*o).ok_steps | (1 << step)
+    if (*o).fail_step == step {
+        (*o).fail_step = 0
+        (*o).fail_rc = 0
+    }
+    return r
+}
+
+fn fail_step(o: *mut Mvm) -> u64 { return (*o).fail_step }
+fn fail_rc(o: *mut Mvm) -> i64 { return (*o).fail_rc }
+fn fail_cmd(o: *mut Mvm) -> u64 { return (*o).fail_cmd }
+fn ok_steps(o: *mut Mvm) -> u64 { return (*o).ok_steps }

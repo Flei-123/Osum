@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Frames to the firmware: the options in TX_CMD, CCMP by the card or in software, padding behind odd headers.
+import wlan.ccmp
+import wlan.frame
+import wlan.iwl_buf
+import wlan.iwl_card
+import wlan.iwl_fwcaps
+import wlan.iwl_mvm_crypt
+import wlan.iwl_mvm_tx
+import wlan.iwl_peer
+import wlan.iwl_rs
+import libc.octets
+
+export { send }
+
+const FRAME_MIN: usize = 10
+const FRAME_MAX: usize = 2400
+const RATE_6M_OFDM: u64 = 0x400D
+const HEADER_PAD: u64 = 2
+const LIFE_TIME_ENDLESS: u64 = 0xFFFFFFFF
+const RTS_RETRIES: u64 = 60
+const DATA_RETRIES: u64 = 15
+const SEC_KEY_TABLE: u64 = 1
+
+struct Options {
+    flags: u64,
+    offload: u64,
+    rate: u64,
+    sec: u64,
+    key: u64,
+    tid: u64,
+    pm_timeout: u64,
+    pad: u64
+}
+
+fn send(o: *mut iwl_card.Mvm, frame_ptr: u64, len: usize) -> i64 {
+    if !(*o).ctx_ready { return iwl_card.E_STATE }
+    if len < FRAME_MIN || len > FRAME_MAX { return iwl_card.E_ARGS }
+    var r: i64 = 0
+    if soft_seal_wanted(o, frame_ptr, len) {
+        let n: i64 = soft_seal(o, frame_ptr, len)
+        if n <= 0 { return iwl_card.E_ARGS }
+        r = transmit(o, iwl_card.rx_addr(o), n as usize, true)
+    } else {
+        refresh_rates(o)
+        r = transmit(o, frame_ptr, len, false)
+    }
+    if r < 0 { return r }
+    return len as i64
+}
+
+fn refresh_rates(o: *mut iwl_card.Mvm) {
+    if !(*o).lq_sent || !iwl_rs.rs_take_dirty(&(*o).rs) { return }
+    let _r: i64 = iwl_peer.rate_table(o)
+}
+
+fn header_of(frame_ptr: u64, len: usize) -> u64 {
+    let n: i64 = frame.header_len(frame_ptr, len)
+    if n <= 0 { return 0 }
+    return n as u64
+}
+
+// Data the caller left in the clear although the pairwise key is set; only the 4-way handshake may go out like that.
+fn unsealed_data(o: *mut iwl_card.Mvm, frame_ptr: u64, len: usize) -> bool {
+    let fcv: u64 = frame.fc(frame_ptr, len)
+    if !(*o).ptk_set || frame.art(fcv) != frame.KIND_DATA || frame.geschuetzt(fcv) { return false }
+    let hl: u64 = header_of(frame_ptr, len)
+    return hl != 0 && !iwl_mvm_crypt.tx_sends_clear(frame_ptr, len as u64, hl)
+}
+
+fn soft_seal_wanted(o: *mut iwl_card.Mvm, frame_ptr: u64, len: usize) -> bool {
+    return iwl_card.quirk_on(o, iwl_fwcaps.Q_SWTX) && unsealed_data(o, frame_ptr, len)
+}
+
+fn soft_seal(o: *mut iwl_card.Mvm, frame_ptr: u64, len: usize) -> i64 {
+    (*o).tx_pn = (*o).tx_pn + 1
+    var pn: [u8; 6] = [0; 6]
+    var i: u64 = 0
+    while i < 6 {
+        pn[(5 - i) as usize] = (((*o).tx_pn >> (i * 8)) & 0xFF) as u8
+        i = i + 1
+    }
+    return ccmp.protect((&(*o).ptk[0]) as u64, (&pn[0]) as u64, frame_ptr, len, iwl_card.rx_addr(o), iwl_card.RX_BUF)
+}
+
+// `sealed`: the frame leaves encrypted, either protected by the caller or sealed here (Q_HWC software CCMP).
+// Checking only the caller's protected bit kept every Q_HWC data frame on the fixed 6M rate (r1348, HP 8265).
+fn sta_rate_ok(o: *mut iwl_card.Mvm, fcv: u64, sealed: bool) -> bool {
+    if !(*o).lq_sent || !(*o).ptk_set { return false }
+    if !iwl_card.quirk_on(o, iwl_fwcaps.Q_LQ) { return false }
+    return frame.art(fcv) == frame.KIND_DATA && sealed
+}
+
+fn options(o: *mut iwl_card.Mvm, frame_ptr: u64, len: usize, hl: u64, seal: bool, soft: bool) -> Options {
+    let fcv: u64 = frame.fc(frame_ptr, len)
+    let protected: bool = frame.geschuetzt(fcv)
+    var t: Options = Options { flags: iwl_mvm_tx.TX_FLG_ACK, offload: 0, rate: RATE_6M_OFDM, sec: 0, key: 0, tid: 0, pm_timeout: 0, pad: 0 }
+    if frame.art(fcv) == frame.KIND_MGMT { t.flags = t.flags | iwl_mvm_tx.TX_FLG_SEQ_CTL }
+    if (hl & 3) != 0 && (len as u64) > hl {
+        t.pad = HEADER_PAD
+        t.flags = t.flags | iwl_mvm_tx.TX_FLG_MH_PAD
+    }
+    if (*o).hw_crypto && protected && !soft { t.sec = SEC_KEY_TABLE }
+    if seal {
+        t.sec = iwl_mvm_crypt.SEC_CCM
+        t.key = (&(*o).ptk[0]) as u64
+    }
+    if iwl_card.quirk_on(o, iwl_fwcaps.Q_TX_OFF) {
+        if t.pad != 0 { t.offload = iwl_mvm_tx.OFFLOAD_PAD }
+        t.tid = iwl_mvm_tx.tx_tid_of(frame_ptr, len)
+        t.pm_timeout = iwl_mvm_tx.tx_pm_timeout_of(frame_ptr, len, hl)
+    }
+    if iwl_card.quirk_on(o, iwl_fwcaps.Q_DQ) && frame.art(fcv) == frame.KIND_DATA { t.tid = 0 }
+    if sta_rate_ok(o, fcv, protected || seal) {
+        t.flags = t.flags | iwl_mvm_tx.TX_FLG_STA_RATE
+        t.rate = 0
+    }
+    return t
+}
+
+fn transmit(o: *mut iwl_card.Mvm, frame_ptr: u64, len: usize, soft: bool) -> i64 {
+    let a: u64 = iwl_card.cmd_addr(o)
+    let hl: u64 = header_of(frame_ptr, len)
+    let seal: bool = iwl_card.quirk_on(o, iwl_fwcaps.Q_HWC) && unsealed_data(o, frame_ptr, len)
+    let t: Options = options(o, frame_ptr, len, hl, seal, soft)
+    var total: u64 = iwl_mvm_tx.mvm_tx_cmd(a, (*o).tx_queue, iwl_card.next_slot(o), t.offload, t.flags,
+        t.rate, iwl_card.STA_AP, t.sec, 0, t.key, LIFE_TIME_ENDLESS, 0, RTS_RETRIES, DATA_RETRIES, t.tid, t.pm_timeout,
+        frame_ptr, len as u64)
+    if seal {
+        (*o).tx_pn = (*o).tx_pn + 1
+        iwl_mvm_crypt.tx_protect(a + iwl_mvm_tx.TX_CMD_LEN, hl, len as u64, (*o).tx_pn)
+        octets.st16(a, iwl_buf.HDR, len as u64 + iwl_mvm_crypt.CCMP_HDR)
+        total = total + iwl_mvm_crypt.CCMP_HDR
+    }
+    if t.pad != 0 { total = pad_header(a, hl, total) }
+    return iwl_card.submit(o, total)
+}
+
+// The card wants the frame body on a 4-octet boundary: moves it behind the header by HEADER_PAD zero octets.
+fn pad_header(a: u64, hl: u64, total: u64) -> u64 {
+    let body: u64 = iwl_mvm_tx.TX_CMD_LEN + hl
+    var i: u64 = total
+    while i > body {
+        i = i - 1
+        octets.st8(a, i + HEADER_PAD, octets.ld8(a, i))
+    }
+    octets.zero(a + body, HEADER_PAD)
+    return total + HEADER_PAD
+}

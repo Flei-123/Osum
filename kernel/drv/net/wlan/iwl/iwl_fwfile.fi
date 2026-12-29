@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The firmware file of a card: lookup through the VFS, the pin line of its checksum, parsing.
+profile kernel
+
+import crypto.sha256
+import drv.net.wlan.iwl.iwl_bootdiag
+import drv.net.wlan.iwl.iwl_dma
+import fs.vfs
+import fs.vfsops
+import serial
+import wlan.iwl_diag
+import wlan.iwl_fw
+import wlan.iwl_fwsel
+import wlan.iwl_pin
+
+export { room, prepare, E_FW_NONE, E_FW_PARSE, E_FW_MEM, E_FW_IMAGE }
+
+const E_FW_NONE: i64 = -40 // no candidate file exists
+const E_FW_PARSE: i64 = -41 // iwl_fw.fw_parse refused the file
+const E_FW_MEM: i64 = -42 // no DMA frames
+const E_FW_IMAGE: i64 = -43 // image lacks an lmac or umac section, or ctxt_check failed
+const FW_FRAMES: u64 = 768 // 3 MiB read buffer
+
+// The read buffer, 0 when there is no memory.
+fn room(state: u64) -> u64 { return iwl_dma.take(state, iwl_dma.FIRMWARE, FW_FRAMES) }
+
+// Read the first candidate firmware file that exists into `buf` (capacity `cap`). Returns its size, 0 = none.
+// `path` (>= 96 octets) holds the path of the file that was read.
+fn fw_load(state: u64, dev: u64, rev: u64, rf: u64, buf: u64, cap: u64, path: u64) -> u64 {
+    var s_miss: [u8; 17] = "iwl: fw missing \0"
+    let n: u64 = iwl_fwsel.dev_count(dev, rev, rf)
+    var i: u64 = 0
+    while i < n {
+        let _l: usize = iwl_fwsel.dev_path(dev, rev, rf, i, path)
+        let m: u64 = vfs.mount_for(state, path)
+        var found: u64 = 0
+        if m < vfs.MAX_MNT {
+            let node: u64 = vfs.node_for(state, m, path)
+            if node != 0 {
+                let size: u64 = vfs.v_attr(state, m, node, vfsops.A_SIZE)
+                if size > 0 && size <= cap {
+                    var off: u64 = 0
+                    var stop: bool = false
+                    while off < size && !stop {
+                        var want: u64 = size - off
+                        if want > 4096 {
+                            want = 4096
+                        }
+                        let got: u64 = vfs.v_read(state, m, node, off, buf + off, want)
+                        if got == 0 || got > want {
+                            stop = true
+                        } else {
+                            off = off + got
+                        }
+                    }
+                    if off == size {
+                        found = size
+                    }
+                }
+            }
+        }
+        if found != 0 {
+            return found
+        }
+        serial.puts((&s_miss[0]) as u64)
+        serial.puts(path)
+        serial.nl()
+        i = i + 1
+    }
+    return 0
+}
+
+// Log the SHA-256 of the firmware file and whether it is one of the pinned linux-firmware files (iwl_pin.fi).
+// Only a log line: Intel's boot ROM checks the signature; the pin tells which exact file a measurement used.
+fn fw_pin_line(buf: u64, size: u64) {
+    var s_sha: [u8; 17] = "iwl: fw sha256=\0\0"
+    var s_pin: [u8; 6] = " pin=\0"
+    var s_none: [u8; 5] = "none\0"
+    var s_sl: [u8; 2] = "/\0"
+    var dg: [u8; 32] = [0 as u8; 32]
+    var hx: [u8; 65] = [0 as u8; 65]
+    sha256.hash(buf, size as usize, (&dg[0]) as u64)
+    iwl_pin.hex_digest((&dg[0]) as u64, (&hx[0]) as u64)
+    let d: *mut iwl_diag.Diag = iwl_bootdiag.record()
+    var di: usize = 0
+    while di < 32 {
+        (*d).fw_sha[di] = dg[di]
+        di = di + 1
+    }
+    serial.puts((&s_sha[0]) as u64)
+    serial.puts((&hx[0]) as u64)
+    serial.puts((&s_pin[0]) as u64)
+    let api: u64 = iwl_pin.pin_api((&hx[0]) as u64)
+    if api == 0 {
+        serial.puts((&s_none[0]) as u64)
+    } else {
+        serial.dec(iwl_pin.pin_family((&hx[0]) as u64))
+        serial.puts((&s_sl[0]) as u64)
+        serial.dec(api)
+    }
+    serial.nl()
+}
+
+// Load + parse for one device identity; logs both lines. Returns 0 (f filled, blob in `buf`) or E_FW_*.
+fn prepare(state: u64, dev: u64, rev: u64, rf: u64, buf: u64, f: *mut iwl_fw.FwInfo) -> i64 {
+    var s_file: [u8; 14] = "iwl: fw file=\0"
+    var s_size: [u8; 7] = " size=\0"
+    var s_rc: [u8; 12] = "iwl: fw rc=\0"
+    var s_ver: [u8; 6] = " ver=\0"
+    var s_l: [u8; 7] = " lmac=\0"
+    var s_u: [u8; 7] = " umac=\0"
+    var s_p: [u8; 9] = " paging=\0"
+    var path: [u8; 96] = [0 as u8; 96]
+    let size: u64 = fw_load(state, dev, rev, rf, buf, FW_FRAMES * iwl_dma.PAGE, (&path[0]) as u64)
+    if size == 0 {
+        return E_FW_NONE
+    }
+    serial.puts((&s_file[0]) as u64)
+    serial.puts((&path[0]) as u64)
+    serial.puts((&s_size[0]) as u64)
+    serial.dec(size)
+    serial.nl()
+    fw_pin_line(buf, size)
+    let rc: i64 = iwl_fw.fw_parse(buf, size as usize, f)
+    serial.puts((&s_rc[0]) as u64)
+    if rc < 0 {
+        serial.sdec(rc)
+        serial.nl()
+        return E_FW_PARSE
+    }
+    let d: *mut iwl_diag.Diag = iwl_bootdiag.record()
+    iwl_diag.diag_fw(d, (&path[0]) as u64, (*f).ver, size, (&(*d).fw_sha[0]) as u64)
+    serial.dec(rc as u64)
+    serial.puts((&s_ver[0]) as u64)
+    serial.dec((*f).ver)
+    serial.puts((&s_l[0]) as u64)
+    serial.dec(iwl_fw.fw_kind_count(f, iwl_fw.IMG_RT, iwl_fw.KIND_LMAC))
+    serial.puts((&s_u[0]) as u64)
+    serial.dec(iwl_fw.fw_kind_count(f, iwl_fw.IMG_RT, iwl_fw.KIND_UMAC))
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(iwl_fw.fw_kind_count(f, iwl_fw.IMG_RT, iwl_fw.KIND_PAGING))
+    serial.nl()
+    return 0
+}
