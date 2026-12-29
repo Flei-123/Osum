@@ -53,6 +53,9 @@
 #      bundle files for both; the kernel is exchanged and confirmed, the Store app files stay byte-identical, an app
 #      without a bundle (viewer) is laid by the update as the fallback. Counter-proof: the same section is red on the
 #      tree before the fix (OTA overwrote INFO/start of an active package).
+#  30. module key rotation (r109, sec_keyrotate.sh): a device whose kernel trusts only the old keys takes a real
+#      update to the release kernel plus re-signed driver packages; afterwards only the new key is accepted
+#  31. driver packages travel with the stand (drivers.part.sh): only installed ones are renewed
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -192,14 +195,19 @@ bash tools/bootloader/build.sh "$OUT/osboot-base.efi" > "$OUT/osboot-base.log" 2
 { cat "$OUT/osboot-base.efi"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
 printf 'timeout 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
-# driver packages: version 1 installed in the image, version 2 (plus one the device lacks) in the stand
+# driver packages: version 1 installed in the image, version 2 (plus one the device lacks) in the stand.
+# olddemo is never delivered again (section 30: the package a key rotation leaves dead).
 bash tools/module/build.sh "$OUT/edudemo.omod" --source module/store/edudemo.fi > "$OUT/edudemo.log" 2>&1 || bad "edudemo module"
-mkdrv() { python3 tools/drvstore/mkpkg.py build "$1" --name "$2" --version "$3" --module "$OUT/edudemo.omod" --match "pci 1234:11e8" --rights mmio > /dev/null; }
+mkdrv() { python3 tools/drvstore/mkpkg.py build "$1" --name "$2" --version "$3" --module "$OUT/edudemo.omod" --match "${4:-pci 1234:11e8}" --rights mmio > /dev/null; }
 mkdrv "$OUT/drv-old" edudemo 1
+mkdrv "$OUT/drv-old" olddemo 1 "pci 1234:0001"
 mkdrv "$OUT/drv-new" edudemo 2
 mkdrv "$OUT/drv-new" otherpkg 2
-DRV_FILES="/lib/ /lib/drivers/ /lib/drivers/edudemo/"
-for f in "$OUT"/drv-old/edudemo/*; do DRV_FILES="$DRV_FILES /lib/drivers/edudemo/$(basename "$f")=$f"; done
+DRV_FILES="/lib/ /lib/drivers/"
+for d in "$OUT"/drv-old/*; do
+    DRV_FILES="$DRV_FILES /lib/drivers/$(basename "$d")/"
+    for f in "$d"/*; do DRV_FILES="$DRV_FILES /lib/drivers/$(basename "$d")/$(basename "$f")=$f"; done
+done
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
     EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin $DRV_FILES" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
@@ -1287,7 +1295,11 @@ dienst_aus
 fi
 
 if want 30; then
-echo "== 30. driver packages are renewed with the system (drivers.part.sh) =="
+    . tools/osupdate/sec_keyrotate.sh
+fi
+
+if want 31; then
+echo "== 31. driver packages are renewed with the system (drivers.part.sh) =="
 . tools/osupdate/drivers.part.sh
 fi
 

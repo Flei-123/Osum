@@ -19,4 +19,4 @@ Implementation of `ota system apply` and the other `ota` commands, split out of 
 Layering is strictly downward (`oabase` < `oaesp` < `oastore` < `oadrivers` < `oafiles` < `oafetch` < `oaoverlay` < `oakernel` < `oaguard` < `oaapply` < `oasystem`).
 Pure move: the kernel disassembly equals the pre-split one modulo symbol names.
 
-Gates: `osupdate` (section 30 covers driver packages), `loaderupdate`, `abkernel`, `jsigheal`, `ota` (see `tools/qa/gates.tsv`).
+Gates: `osupdate` (section 31 covers driver packages), `loaderupdate`, `abkernel`, `jsigheal`, `ota` (see `tools/qa/gates.tsv`).

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Section 30 of run.sh: driver packages travel with the system stand (sourced, uses run.sh helpers).
+# Section 31 of run.sh: driver packages travel with the system stand (sourced, uses run.sh helpers).
 # The image has edudemo version 1 installed; the stand carries edudemo version 2 and a package
 # this device does not have.
 

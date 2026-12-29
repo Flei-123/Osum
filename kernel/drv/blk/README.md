@@ -16,3 +16,5 @@ PCI block storage controller drivers for the OrientOS kernel.
 
 - `nvmeapst.fi`: plans the NVMe APST table (feature 0x0C) from Identify Controller; `nvme.fi` applies it at the end of init
   (`/proc/nvme` `apst=` 0 off, 1 on, 2 unsupported, 3 `noapst`, 4 failed; `apst_ps=` target state). Gate: `tools/pcipm/run.sh`.
+
+`nvmeoff.fi` and `ahci/ahci_off.fi` close a drive before a restart or power-off; their one caller is `block/blkoff.fi`. Gate `tools/blkoff`.

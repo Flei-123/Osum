@@ -828,6 +828,9 @@ ARGS+=(/etc/orientbus/ /etc/actions.d/
        "/etc/actions.d/xfx.actions=etc/actions.d/xfx.actions"
        "/etc/actions.d/sysext.actions=etc/actions.d/sysext.actions"
        "/etc/store.conf=etc/store.conf")
+# Linux programs resolve "localhost" and the own host name from this file instead of waiting for DNS
+cp -f etc/hosts "$OUT/hosts"
+ARGS+=("/etc/hosts=$OUT/hosts@0644")
 cp -f "${HANDLERS_CONF:-etc/handlers.conf}" "$OUT/handlers.conf"
 ARGS+=("/etc/handlers.conf=$OUT/handlers.conf@0644")
 ARGS+=("/etc/hotkeys.conf=$OUT/hotkeys.conf@0644"
@@ -1139,7 +1142,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /bin/axd /bin/sysextd /etc/actions.d/a11y.actions /etc/actions.d/sysext.actions /etc/actions.d/screenreader.actions /etc/screenreader.conf \
 /bin/pdfview /apps/pdfview.osp/start /apps/pdfview.osp/INFO /usr/share/appreg/pdfview/symbol \
 /bin/open /etc/handlers.conf \
-/bin/store /bin/stored /bin/mediad /etc/actions.d/store.actions /etc/actions.d/media.actions /etc/store.conf \
+/bin/store /bin/stored /bin/mediad /etc/actions.d/store.actions /etc/actions.d/media.actions /etc/store.conf /etc/hosts \
 /apps/store.osp/start /apps/store.osp/INFO /usr/share/appreg/store/symbol \
 /bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /bin/deskicons /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/devmgr /apps/devmgr.osp/start /apps/devmgr.osp/INFO /usr/share/appreg/devmgr/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol /bin/snip /apps/snip.osp/start /apps/snip.osp/INFO /usr/share/appreg/snip/symbol \
 /users/$KONTO/ /users/$KONTO/config/"

@@ -55,6 +55,8 @@ if [ -f "$WD/fx-root/usr/share/mime/mime.cache" ]; then
     grep -qxF "/usr/share/mime/@755" "$OUT/spec.txt" || { grep -qxF "/usr/share/@755" "$OUT/spec.txt" || echo "/usr/share/@755" >> "$OUT/spec.txt"; echo "/usr/share/mime/@755" >> "$OUT/spec.txt"; }
     grep -q "^/usr/share/mime/mime.cache=" "$OUT/spec.txt" || echo "/usr/share/mime/mime.cache=$WD/fx-root/usr/share/mime/mime.cache@644" >> "$OUT/spec.txt"
 fi
+# The product's hosts file, not the Alpine one: without the own name in it every getaddrinfo(hostname) waits for DNS.
+EXTRA="/etc/hosts=$ROOT/etc/hosts@644 ${EXTRA:-}"
 # An EXTRA entry replaces the root's entry at the same guest path (e.g. a package's newer libdrm).
 if [ -n "${EXTRA:-}" ]; then
     printf '%s\n' $EXTRA > "$OUT/extra.txt"

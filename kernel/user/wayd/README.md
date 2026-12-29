@@ -4,6 +4,8 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 
 - `wd_dispatch` – routes a request to the handler of its interface.
 - `wd_surface`, `wd_xdgnav`, `wd_popup`, `wd_subtree` – surfaces, xdg_surface/toplevel/popup, window creation in the wm.
+- `wd_paint`, `wd_subpaint` – client pixels into windows. An ARGB popup or drag icon is a per-pixel-alpha window (the
+  window server blends it with whatever is behind); only surfaces of one tree are composed here. Gate: `waylandpopup`.
 - `wd_deco` – who draws the title bar, from the protocol only (no app list): `zxdg_toplevel_decoration_v1.set_mode`,
   `org_kde_kwin_server_decoration.request_mode`, and client side when a window negotiates neither. Applied at commit.
 - `wd_toplevel` – xdg_toplevel requests on the window: move, resize, maximize, minimize (WM_STATE `WS_GRAB`, ...).
