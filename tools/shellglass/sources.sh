@@ -22,5 +22,6 @@ forbid "an opaque window plate beside the pane" 'uisurface\.paint_window' $(grep
 forbid "a theme colour under a desktop widget" 'C_PANEL_BG' widgetboard.fi
 forbid "a hand-made contrast box behind bar text" 'text_mit_schild|badge_color' taskbar/*.fi taskbar/paint/*.fi
 for f in calpop.fi traypop.fi launcher/lntiles.fi fuiscene/page/pageframe.fi; do need "$f" 'pageshell.dress()'; done
-for f in barpop.fi osdcard.fi notify/notecard.fi fuiscene/fsplate.fi; do need "$f" 'pageshell.paint_window()'; done
+for f in barpop.fi osdcard.fi notify/notecard.fi; do need "$f" 'pageshell.paint_window()'; done
+need fuiscene/fsplate.fi 'pageshell.paint_pane(w, h)'
 exit $red

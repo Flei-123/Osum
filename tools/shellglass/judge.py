@@ -40,6 +40,9 @@ def main(folder):
     print("%s settings stand on the foreign pane (%d, %d, %d)" % ("OK" if r > b else "FAIL", r, g, b))
     a, b = pixel(folder, "00-bar", (1240, 735)), pixel(folder, "22-broken-control", (1240, 735))
     print("%s the broken sheet is refused: built-in bar %s / %s" % ("OK" if apart(a, b) < CHANGED else "FAIL", a, b))
+    # where the menu window stands before it is moved
+    a, b = pixel(folder, "00-bar", (150, 120)), pixel(folder, "06-menu", (150, 120))
+    print("%s no second menu in the corner of the screen %s / %s" % ("OK" if apart(a, b) < CHANGED else "FAIL", a, b))
 
 
 main(sys.argv[1])
