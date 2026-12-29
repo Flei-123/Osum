@@ -19,7 +19,8 @@ OWNERS = ("kernel/user/fuiscene/", "kernel/user/fuiscene.fi", "kernel/user/uithe
 
 # file -> (lines, reason). Remove an entry (or lower the count) when the file moves to the shared painter.
 BASELINE = {
-    "kernel/user/taskbar/tbhpaint.fi": (7, "taskbar buttons are drawn through the host bridge (fuib/uipaint), not the fuiscene painter (r1938)"),
+    "kernel/user/taskbar/tbhpaint.fi": (1, "taskbar buttons are drawn through the host bridge (fuib/uipaint), not the fuiscene painter (r1938)"),
+    "kernel/user/taskbar/tblook.fi": (1, "hover wash of the opaque (high contrast) bar, moved here from tbhpaint"),
     "kernel/user/taskbar/tbbarstate.fi": (7, "bar hover/pressed bookkeeping (tooltips, hover trace), no colour"),
     "kernel/user/camera/camshutter.fi": (2, "the shutter disc shrinks under hover/press: shape feedback, no colour"),
     "kernel/user/fuib.fi": (2, "maps the theme tokens onto fUi's own hover/pressed colours of host windows"),
