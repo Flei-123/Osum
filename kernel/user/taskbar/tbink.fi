@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The bar paints onto the opaque glass tint, so the coverage of a text or symbol pixel is gone when the picture is made
+// translucent. A pixel on the line from the tint to the ink gives it back: it is exactly that much ink over the glass.
+profile app
+
+export { NONE, over_glass }
+
+const FULL: u64 = 255
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const TOLERANCE: u64 = 10 // per channel: rounding of the painters' own blending
+
+fn channel(c: u64, shift: u64) -> u64 {
+    return (c >> shift) & 0xFF
+}
+
+fn apart(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}
+
+// The channel in which ink and tint differ most measures the coverage best.
+fn widest(tint: u64, ink: u64) -> u64 {
+    var best: u64 = 0
+    var shift: u64 = 8
+    while shift < 24 {
+        if apart(channel(ink, shift), channel(tint, shift)) > apart(channel(ink, best), channel(tint, best)) {
+            best = shift
+        }
+        shift = shift + 8
+    }
+    return best
+}
+
+// Share of ink in `p` (0..255), NONE when `p` is no mix of the two colours.
+fn coverage(p: u64, tint: u64, ink: u64) -> u64 {
+    let s: u64 = widest(tint, ink)
+    let span: u64 = apart(channel(ink, s), channel(tint, s))
+    if span == 0 {
+        return NONE
+    }
+    var k: u64 = apart(channel(p, s), channel(tint, s)) * FULL / span
+    if k > FULL {
+        k = FULL
+    }
+    var shift: u64 = 0
+    while shift < 24 {
+        let want: u64 = (channel(tint, shift) * (FULL - k) + channel(ink, shift) * k) / FULL
+        if apart(want, channel(p, shift)) > TOLERANCE {
+            return NONE
+        }
+        shift = shift + 8
+    }
+    return k
+}
+
+// Premultiplied 0xAARRGGBB of the ink pixel `p` standing over glass of `tint` with opacity `tint_a`, NONE for colours
+// off that line (coloured symbols).
+fn over_glass(p: u64, tint: u64, tint_a: u64, ink: u64) -> u64 {
+    let k: u64 = coverage(p, tint, ink)
+    if k == NONE {
+        return NONE
+    }
+    let a: u64 = k + tint_a * (FULL - k) / FULL
+    // what of the tint the glass lets go
+    let gone: u64 = (FULL - k) * (FULL - tint_a) / FULL
+    var out: u64 = a << 24
+    var shift: u64 = 0
+    while shift < 24 {
+        let c: u64 = channel(p, shift)
+        let less: u64 = channel(tint, shift) * gone / FULL
+        var v: u64 = 0
+        if c > less {
+            v = c - less
+        }
+        if v > a {
+            v = a
+        }
+        out = out | (v << shift)
+        shift = shift + 8
+    }
+    return out
+}

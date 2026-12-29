@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The device's stylesheet (/etc/style.fss), the part of the look a theme replaces. Read once per theme change.
+profile app
+
+import fuiapp.hosthead
+import fuiscene.lookfile.lookcheck
+import fuiscene.lookfile.lookscan
+import libc.octets
+import ulib
+
+export { load, part }
+
+static mut path: [u8; 15] = "/etc/style.fss\0"
+static mut said_bad: [u8; 40] = "look: style file refused, built-in used\0"
+
+static mut at: u64 = 0 // the file, then the check's scratch room, then the joined word list
+static mut len: u64 = 0
+
+const TEXT_ROOM: u64 = lookcheck.MAX + 1
+const WORDS_AT: u64 = TEXT_ROOM + lookcheck.SCRATCH
+const WORDS_MAX: u64 = 24576
+
+fn mapped() -> bool {
+    if at != 0 {
+        return true
+    }
+    let got: u64 = hosthead.map_surface(WORDS_AT + WORDS_MAX)
+    if ulib.bad(got) {
+        return false
+    }
+    at = got
+    return true
+}
+
+fn read_file() -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = ulib.sys(ulib.SYS_READ, fd, at, TEXT_ROOM)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) {
+        return 0
+    }
+    return n
+}
+
+fn join(words: u64, w: u64, more: str) -> u64 {
+    if w + more.n as u64 > WORDS_MAX {
+        return w
+    }
+    octets.copy(words + w, more.p as u64, more.n as u64)
+    return w + more.n as u64
+}
+
+// Reads and checks the file. `sheets` are the built-in texts that name the allowed words, the two palettes among them.
+fn load(sheets: &[str; 6]) {
+    len = 0
+    if !mapped() {
+        return
+    }
+    let n: u64 = read_file()
+    if n == 0 {
+        return
+    }
+    let words: u64 = at + WORDS_AT
+    var w: u64 = 0
+    var k: u64 = 0
+    while k < 6 {
+        w = join(words, w, (*sheets)[k as usize])
+        k = k + 1
+    }
+    let all: str = str { p: words as *mut u8, n: w as usize }
+    if lookcheck.ok(at, n, all, (*sheets)[0 as usize], (*sheets)[1 as usize], at + TEXT_ROOM) {
+        len = n
+        return
+    }
+    ulib.say((&said_bad[0 as usize]) as u64)
+    ulib.nl()
+}
+
+// The section `name` of the accepted file (empty name: what stands before the first section).
+fn part(name: str) -> str {
+    if len == 0 {
+        return ""
+    }
+    let s: u64 = lookscan.section(at, len, name)
+    return str { p: (at + (s >> 32)) as *mut u8, n: (s & 0xFFFFFFFF) as usize }
+}

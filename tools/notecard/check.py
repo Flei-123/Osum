@@ -4,8 +4,8 @@ import re
 import sys
 
 CORNER = 10
-# The card is translucent: the toast and the centre card sit on different backdrops, which shifts a channel by up to 5.
-BACKDROP_TOL = 6
+# Ink: further from the ground than the two grounds are from each other, well below the contrast of text.
+INK_TOL = 48
 TOAST = re.compile(rb"taskbar: toast \[[^\]]*\] x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 CARD = re.compile(rb"notifc: card 0 x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 passed = 0
@@ -51,13 +51,16 @@ def crop(image, box):
     return [pixels[((y + j) * width + x) * 3:((y + j) * width + x + w) * 3] for j in range(h)]
 
 
+# The toast is a glass window over the wallpaper, the centre card a plate inside the panel: their grounds differ by
+# design, so what has to match is where the ink (text, icon) lies against each card's own ground.
+def ink_mask(rows, w, h):
+    ground = rows[CORNER][CORNER * 3:CORNER * 3 + 3]
+    return [[max(abs(p - q) for p, q in zip(rows[j][i * 3:i * 3 + 3], ground)) > INK_TOL
+             for i in range(CORNER, w - CORNER)] for j in range(CORNER, h - CORNER)]
+
+
 def interior_diff(a, b, w, h):
-    diff = 0
-    for j in range(CORNER, h - CORNER):
-        for i in range(CORNER, w - CORNER):
-            if max(abs(p - q) for p, q in zip(a[j][i * 3:i * 3 + 3], b[j][i * 3:i * 3 + 3])) > BACKDROP_TOL:
-                diff += 1
-    return diff
+    return sum(p != q for row_a, row_b in zip(ink_mask(a, w, h), ink_mask(b, w, h)) for p, q in zip(row_a, row_b))
 
 
 def measure(run):
@@ -83,7 +86,7 @@ def main():
         toast, card, diff, area = result
         print("        toast %s card %s interior diff %d of %d" % (toast, card, diff, area))
         check(toast[2] == card[2] and toast[3] == card[3], "toast and card have the same size")
-        check(diff <= area // 200, "toast and centre card are pixel-identical inside the corners")
+        check(diff <= area // 200, "toast and centre card have the same content inside the corners")
     counter = None
     try:
         counter = measure(old_dir)

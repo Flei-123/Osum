@@ -14,7 +14,7 @@ finish() { echo; echo "GLASSLEVEL: $pass passed, $fail failed"; [ "$fail" -eq 0 
 PROGS="desktop taskbar settings launcher explorer sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 
 RETIRED='blur|blur_tint|blur_noise|taskbar_alpha|window_alpha|glass_alpha'
-found=$(grep -nE "store /etc/theme.conf ($RETIRED)\$" etc/settings.schema; grep -rnaE "\"(\\\\n)?($RETIRED)=?(\\\\0)?\"" kernel/user --include=*.fi | grep -v 'kernel/user/themebook/')
+found=$(grep -nE "store /etc/theme.conf ($RETIRED)\$" etc/settings.schema; grep -rnaE "\"(\\\\n)?($RETIRED)=?(\\\\0)?\"" kernel/user --include=*.fi | grep -vE 'kernel/user/themebook/|fuiscene/lookfile/lookwords.fi')  # lookwords: CSS function names, not conf keys
 [ -z "$found" ] && ok "no second glass setting next to the level" || bad "a retired glass key is back: $found"
 
 mkdir -p "$TMPD/same"
