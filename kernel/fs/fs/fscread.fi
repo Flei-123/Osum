@@ -69,6 +69,27 @@ fn read_at_wide(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
     return read_blocks(state, ino, off, dst, len, blk.S_SECTORS_WIDE)
 }
 
+// Loads the disk span behind [off, off+len) into a stream buffer with one command, for a caller that then reads it
+// page by page. Pointer blocks sit between the data blocks, so the span is longer than the file range and a fixed
+// window would need a second, mostly wasted command.
+fn prefetch(state: u64, ino: u64, off: u64, len: u64) {
+    let flags: u64 = fscgeom.enter(state)
+    let size: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
+    if off < size && len != 0 {
+        var end: u64 = off + len
+        if end > size {
+            end = size
+        }
+        let first: u64 = file_block(state, ino, off / fscbase.BS, false)
+        let last: u64 = file_block(state, ino, (end - 1) / fscbase.BS, false)
+        // A hole or a fragmented range is left to the per-block reads.
+        if first != 0 && last >= first && last - first < blk.S_SECTORS_MAX {
+            let _ok: bool = ofsj.read_stream_span(state, first, fscgeom.buf_dt(state), last - first + 1)
+        }
+    }
+    fscgeom.leave(state, flags)
+}
+
 fn read_at_cached(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
     return read_blocks(state, ino, off, dst, len, 0)
 }
@@ -89,6 +110,11 @@ fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) ->
     var grp: u64 = 0xFFFFFFFFFFFFFFFF
     var leaf: u64 = 0
     var n: u64 = 0
+    // Paging reads jump between clusters: a whole window loaded just to get a pointer block would be thrown away.
+    var pointer_span: u64 = span
+    if span == blk.S_SECTORS_WIDE {
+        pointer_span = blk.S_HELD_ONLY
+    }
     while n < want {
         let pos: u64 = off + n
         let inb: u64 = pos % fscbase.BS
@@ -106,7 +132,7 @@ fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) ->
                 grp = g
                 leaf = fscmap.leaf_of(state, ino, index, dn)
                 if leaf != 0 {
-                    if !fscfree.read_pointer_block(state, leaf, span) {
+                    if !fscfree.read_pointer_block(state, leaf, pointer_span) {
                         leaf = 0
                     }
                 }

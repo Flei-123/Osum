@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// How much one NVMe command may move, and how its data pointer is described.
+profile kernel
+
+import mm.mmframe
+import libc.regio
+
+export { PAGE, PAIR_BYTES, max_bytes, pointer }
+
+const PAGE: u64 = 4096
+// PRP1 plus PRP2 reach two pages without a list.
+const PAIR_BYTES: u64 = 2 * PAGE
+// One list page holds 512 entries; the cap stays far below that (the block layer's largest buffer).
+const CAP_BYTES: u64 = 262144
+const MDTS_AT: u64 = 77
+
+// MDTS from the identify-controller page: 2^n minimum pages (4 KiB, CC.MPS = 0), 0 = no limit.
+fn max_bytes(ctrl_page: u64) -> u64 {
+    let mdts: u64 = __mmio_read8((ctrl_page + MDTS_AT) as *mut u8) as u64
+    if mdts == 0 || mdts > 6 {
+        return CAP_BYTES
+    }
+    return PAGE << mdts
+}
+
+// PRP2 for a buffer at kernel address `addr`: nothing, the second page, or `list` filled with every further page.
+// PRP1 is phys(addr). Entries are translated one by one, so the buffer only has to be virtually contiguous.
+fn pointer(list: u64, addr: u64, len: u64) -> u64 {
+    let first: u64 = addr - (addr & (PAGE - 1))
+    if addr + len <= first + PAGE {
+        return 0
+    }
+    if addr + len <= first + PAIR_BYTES {
+        return mmframe.phys(first + PAGE)
+    }
+    var page: u64 = first + PAGE
+    var i: u64 = 0
+    while page < addr + len {
+        regio.write64(list + i * 8, mmframe.phys(page))
+        page = page + PAGE
+        i = i + 1
+    }
+    return mmframe.phys(list)
+}
