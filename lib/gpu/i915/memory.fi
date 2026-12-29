@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/memory.fi -- buffers that CPU and GPU see at the same time. The address on the GPU side is fixed when the buffer is made.
+
+import std.rt
+import gpu.i915.uapi
+import gpu.i915.device
+import gpu.i915.trace
+
+export { Buffer, make, import_fd, export_fd, drop, nothing, CODE, STATE, DATA, CODE_BASE }
+
+// zones: what the address must be near to
+const CODE: usize = 0
+const STATE: usize = 1
+const DATA: usize = 2
+const CODE_BASE: u64 = 1 << 32 // start of the zone CODE
+const PAGE: u64 = 4096
+
+struct Buffer {
+    handle: u32, // 0 = no buffer
+    map: u64, // address on the CPU side
+    at: u64, // ... on the GPU side
+    bytes: u64,
+}
+
+fn nothing() -> Buffer { return Buffer { handle: 0, map: 0, at: 0, bytes: 0 } }
+
+fn map_handle(d: *mut device.Device, handle: u32, bytes: u64) -> u64 {
+    var arg: [u64; 4] = [handle as u64, 0, uapi.MMAP_WRITE_BACK, 0]
+    if uapi.ioctl((*d).fd, uapi.IO_MMAP_OFFSET, (&arg[0]) as u64) != 0 { return 0 }
+    return uapi.map((*d).fd, arg[1], bytes)
+}
+
+fn close_handle(d: *mut device.Device, handle: u32) {
+    if device.is_offline(d) { return }
+    var arg: u64 = handle as u64
+    uapi.ioctl((*d).fd, uapi.IO_GEM_CLOSE, (&arg) as u64)
+}
+
+// Jobs of one context run in order, so its own buffers need no fences; a shared buffer keeps them for the other side.
+fn enter(d: *mut device.Device, handle: u32, map: u64, bytes: u64, zone: usize, shared: bool) -> Buffer {
+    var flags: u64 = uapi.OBJECT_PINNED | uapi.OBJECT_48BIT
+    if shared { flags = flags | uapi.OBJECT_WRITE } else { flags = flags | uapi.OBJECT_ASYNC }
+    let at: u64 = device.reserve(d, zone, bytes)
+    if map != 0 && at != 0 && device.note(d, handle, at, flags) {
+        let b: Buffer = Buffer { handle: handle, map: map, at: at, bytes: bytes }
+        if device.is_offline(d) { trace.remember(d, map, bytes) }
+        return b
+    }
+    if map != 0 { uapi.unmap(map, bytes) }
+    close_handle(d, handle)
+    return nothing()
+}
+
+fn create_handle(d: *mut device.Device, bytes: u64) -> u32 {
+    if device.is_offline(d) {
+        (*d).next_handle = (*d).next_handle + 1
+        return (*d).next_handle - 1
+    }
+    var arg: [u64; 2] = [bytes, 0]
+    if uapi.ioctl((*d).fd, uapi.IO_CREATE, (&arg[0]) as u64) != 0 { return 0 }
+    return uapi.low(arg[1])
+}
+
+// the content starts as zero
+fn make(d: *mut device.Device, bytes: u64, zone: usize) -> Buffer {
+    let size: u64 = (bytes + PAGE - 1) & ~(PAGE - 1)
+    if (*d).lost || size == 0 || size < bytes { return nothing() }
+    let handle: u32 = create_handle(d, size)
+    if handle == 0 { return nothing() }
+    var map: u64 = 0
+    if device.is_offline(d) { map = uapi.map_anonymous(size) } else { map = map_handle(d, handle, size) }
+    return enter(d, handle, map, size, zone, false)
+}
+
+fn drop(d: *mut device.Device, b: *mut Buffer) {
+    if (*b).handle == 0 { return }
+    device.forget(d, (*b).handle)
+    uapi.unmap((*b).map, (*b).bytes)
+    close_handle(d, (*b).handle)
+    unsafe { *b = nothing() }
+}
+
+// ---- sharing with other processes
+
+fn mark_shared(d: *mut device.Device, handle: u32) {
+    var i: usize = 1
+    while i < (*d).count {
+        let entry: usize = i * device.LIST_WORDS
+        if rt.ld64((*d).list, entry) == handle as u64 {
+            rt.st64((*d).list, entry + 4, uapi.OBJECT_PINNED | uapi.OBJECT_48BIT | uapi.OBJECT_WRITE)
+        }
+        i = i + 1
+    }
+}
+
+// file descriptor of a dma-buf, negative = refused
+fn export_fd(d: *mut device.Device, b: *mut Buffer) -> i64 {
+    if device.is_offline(d) { return -1 }
+    var arg: [u32; 3] = [(*b).handle, uapi.SHARE_READ_WRITE, 0xFFFFFFFF]
+    let rc: i64 = uapi.ioctl((*d).fd, uapi.IO_TO_FD, (&arg[0]) as u64)
+    if rc != 0 { return rc }
+    mark_shared(d, (*b).handle)
+    return arg[2] as i64
+}
+
+fn import_fd(d: *mut device.Device, fd: i64, bytes: u64) -> Buffer {
+    if device.is_offline(d) || (*d).lost { return nothing() }
+    var arg: [u32; 3] = [0, 0, fd as u32]
+    if uapi.ioctl((*d).fd, uapi.IO_FROM_FD, (&arg[0]) as u64) != 0 { return nothing() }
+    return enter(d, arg[0], map_handle(d, arg[0], bytes), bytes, DATA, true)
+}

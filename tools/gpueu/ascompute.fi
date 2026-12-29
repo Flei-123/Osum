@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/ascompute.fi -- turns a random program into a compute shader whose every input and result lies in a buffer.
+// The real GPU and the evaluator then run the same program on the same memory.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.fuzz.maker
+import gpu.eu.slots
+
+export { convert, BUFFERS, SHARED, INPUTS, OUTPUTS }
+
+// buffers 0..2 belong to the program
+const SHARED: u32 = 3
+const INPUTS: u32 = 4
+const OUTPUTS: u32 = 5
+const BUFFERS: u32 = 6
+
+struct Converter { out: *mut prog.Prog, lane: u32 }
+
+// eight lanes of a slot lie next to each other
+fn place(c: *mut Converter, slot: u32) -> u32 { return prog.bin((*c).out, op.OP_IADD, (*c).lane, prog.iconst((*c).out, slot * 32)) }
+
+// Lanes that write to one address at the same time race, and any of them may win. So every lane keeps to its own word of eight.
+fn own_word(c: *mut Converter, at: u32) -> u32 {
+    let block: u32 = prog.bin((*c).out, op.OP_AND, at, prog.iconst((*c).out, 0xFFFFFFE0))
+    return prog.bin((*c).out, op.OP_OR, block, (*c).lane)
+}
+
+fn argument(p: *mut prog.Prog, i: u32, k: u32, map: u64) -> u32 { return rt.ld32(map, prog.ins_arg(p, i, k) as usize) }
+
+fn step(c: *mut Converter, p: *mut prog.Prog, i: u32, map: u64) -> u32 {
+    let code: u32 = prog.ins_op(p, i)
+    let ty: u32 = prog.ins_ty(p, i)
+    let slot: u32 = prog.ins_imm(p, i)
+    let out: *mut prog.Prog = (*c).out
+    if code == op.OP_LDIN { return prog.ldbuf(out, ty, INPUTS, place(c, slot)) }
+    // no images here: a value of the inputs stands in for the color
+    if code == op.OP_TEX { return prog.ldbuf(out, ty, INPUTS, place(c, 0)) }
+    if code == op.OP_TEXC { return prog.ldbuf(out, ty, INPUTS, place(c, slot * 2)) }
+    if code == op.OP_LDSHR { return prog.ldbuf(out, ty, SHARED, argument(p, i, 0, map)) }
+    if code == op.OP_STSHR { prog.stbuf(out, SHARED, own_word(c, argument(p, i, 0, map)), argument(p, i, 1, map)) }
+    else if code == op.OP_STBUF { prog.stbuf(out, slot, own_word(c, argument(p, i, 0, map)), argument(p, i, 1, map)) }
+    else if code == op.OP_STOUT { prog.stbuf(out, OUTPUTS, place(c, slot), argument(p, i, 0, map)) }
+    else { return prog.copy_ins(out, p, i, map) }
+    return 0
+}
+
+fn convert(p: *mut prog.Prog) -> prog.Prog {
+    var out: prog.Prog = prog.prog_like(p)
+    let index: u32 = prog.ldin(&out, op.T_I, slots.LOCAL_INDEX)
+    var c: Converter = Converter { out: &out, lane: prog.bin(&out, op.OP_IMUL, index, prog.iconst(&out, 4)) }
+    let bytes: usize = ((*p).n as usize) * 4
+    let map: u64 = rt.heap_alloc(bytes)
+    var i: u32 = 0
+    while i < (*p).n {
+        rt.st32(map, i as usize, step(&c, p, i, map))
+        i = i + 1
+    }
+    rt.heap_free(map, bytes)
+    return out
+}

@@ -6,7 +6,7 @@ import std.rt
 import std.math
 import gpu.ir.op
 
-export { arith, is_arith }
+export { arith, arith_gpu, flushed, is_arith }
 
 const TOP: u32 = 0x80000000
 const ALL: u32 = 0xFFFFFFFF
@@ -182,11 +182,55 @@ fn is_arith(code: u32) -> bool { return code >= op.OP_FADD && code <= op.OP_B2I 
 
 // defined for is_arith(code)
 fn arith(code: u32, a: u32, b: u32, c: u32) -> u32 {
-    if code == op.OP_FMAD { return bits(f_of(a) * f_of(b) + f_of(c)) } // two roundings on every backend
+    if code == op.OP_FMAD { return bits(f_of(a) * f_of(b) + f_of(c)) } // two roundings, like every CPU backend
     if code == op.OP_SEL { return pick(a != 0, b, c) }
     if code <= op.OP_FMAX || (code >= op.OP_FATAN2 && code <= op.OP_FNE) { return float_bin(code, a, b) }
     if code <= op.OP_FLOG2 { return float_un(code, a) }
     if code <= op.OP_UMAX { return int_math(code, a, b) }
     if code <= op.OP_BNOT { return int_bits(code, a, b) }
     return convert(code, a)
+}
+
+// ---- GPU rules: numbers below 2^-126 count as zero and keep their sign, FMAD rounds once
+
+fn flushed(x: u32) -> u32 {
+    if x & 0x7F800000 == 0 { return x & TOP }
+    return x
+}
+
+fn f64_bits(x: f64) -> u64 {
+    var v: f64 = x
+    return rt.ld64((&v) as u64, 0)
+}
+
+fn f64_of(x: u64) -> f64 {
+    var v: u64 = x
+    return *(((&v) as u64) as *mut f64)
+}
+
+// The product is exact in 64 bits. The sum is not, and rounding it twice could hit a tie that was none:
+// an odd last bit keeps the memory that something was cut off.
+fn fused(a: f32, b: f32, c: f32) -> f32 {
+    let product: f64 = (a as f64) * (b as f64)
+    let z: f64 = c as f64
+    let sum: f64 = product + z
+    let back: f64 = sum - product
+    let lost: f64 = (product - (sum - back)) + (z - back)
+    let pattern: u64 = f64_bits(sum)
+    if !(lost < 0.0 || lost > 0.0) || pattern & 1 != 0 { return sum as f32 }
+    if (lost > 0.0) == (sum > 0.0) { return f64_of(pattern + 1) as f32 }
+    return f64_of(pattern - 1) as f32
+}
+
+fn operand(code: u32, k: u32, x: u32) -> u32 {
+    if op.arg_kind(code, k) & 7 == op.T_F && code != op.OP_BITI { return flushed(x) }
+    return x
+}
+
+fn arith_gpu(code: u32, a: u32, b: u32, c: u32) -> u32 {
+    if code == op.OP_FMAD { return flushed(bits(fused(f_of(flushed(a)), f_of(flushed(b)), f_of(flushed(c))))) }
+    let r: u32 = arith(code, operand(code, 0, a), operand(code, 1, b), operand(code, 2, c))
+    // BITF only gives the bits another name
+    if op.result_kind(code) == op.T_F && code != op.OP_BITF { return flushed(r) }
+    return r
 }

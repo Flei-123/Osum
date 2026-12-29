@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/compute.fi -- runs a compute shader: a walker starts one thread per eight invocations of every workgroup.
+
+import std.rt
+import gpu.i915.chip
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.program
+
+export { Work, dispatch, can_run }
+
+const MEDIA_VFE_STATE: u32 = 0x70000007
+const MEDIA_CURBE_LOAD: u32 = 0x70010002
+const MEDIA_INTERFACE_DESCRIPTOR_LOAD: u32 = 0x70020002
+const MEDIA_STATE_FLUSH: u32 = 0x70040000
+const GPGPU_WALKER: u32 = 0x7105000D
+
+const LANES: u32 = 8
+const REGISTER_BYTES: u32 = 32
+const COMMON_REGISTERS: u32 = 1 // see gpu.eu.compute: number of workgroups
+const THREAD_REGISTERS: u32 = 4 // local ids and index
+const MAX_INVOCATIONS: u32 = 1024
+const MAX_THREADS: u32 = 56 // per workgroup: all of them must fit into the smallest subslice
+
+struct Work {
+    program: *mut program.Program,
+    table: u32, // offset of the binding table, in the order of Shader.surface
+    samplers: u32, // offset of the sampler states
+    local: [u32; 3],
+    groups: [u32; 3],
+}
+
+fn invocations(w: *mut Work) -> u32 { return (*w).local[0] * (*w).local[1] * (*w).local[2] }
+fn threads(w: *mut Work) -> u32 { return (invocations(w) + LANES - 1) / LANES }
+
+fn can_run(local: *mut [u32; 3]) -> bool {
+    var n: u64 = 1
+    var i: usize = 0
+    while i < 3 {
+        if (*local)[i] == 0 || (*local)[i] > MAX_INVOCATIONS { return false }
+        n = n * ((*local)[i] as u64)
+        i = i + 1
+    }
+    return n <= (MAX_THREADS * LANES) as u64
+}
+
+fn units(s: *mut stream.Stream, w: *mut Work) {
+    let c: *mut chip.Chip = &(*(*s).d).chip
+    let p: u64 = stream.command(s, MEDIA_VFE_STATE)
+    var setup: u32 = (((*c).compute_threads * (*c).subslices - 1) << 16) | (2 << 8)
+    if (*c).gen == chip.GEN9 { setup = setup | (1 << 7) } // restart the timer of the gateway
+    rt.st32(p, 3, setup)
+    rt.st32(p, 5, (2 << 16) | ((COMMON_REGISTERS + THREAD_REGISTERS * threads(w) + 1) & ~(1 as u32)))
+}
+
+// one register for all threads, then four per thread
+fn constants(s: *mut stream.Stream, w: *mut Work) {
+    let n: u32 = threads(w)
+    let bytes: u32 = (COMMON_REGISTERS + THREAD_REGISTERS * n) * REGISTER_BYTES
+    let data: stream.State = stream.state(s, bytes, 64)
+    var k: usize = 0
+    while k < 3 {
+        rt.st32(data.map, k, (*w).groups[k])
+        k = k + 1
+    }
+    var i: u32 = 0
+    while i < invocations(w) {
+        let at: usize = (((COMMON_REGISTERS + i / LANES * THREAD_REGISTERS) * REGISTER_BYTES) / 4 + i % LANES) as usize
+        rt.st32(data.map, at, i % (*w).local[0])
+        rt.st32(data.map, at + 8, i / (*w).local[0] % (*w).local[1])
+        rt.st32(data.map, at + 16, i / (*w).local[0] / (*w).local[1])
+        rt.st32(data.map, at + 24, i)
+        i = i + 1
+    }
+    let p: u64 = stream.command(s, MEDIA_CURBE_LOAD)
+    rt.st32(p, 2, (bytes + 63) & ~(63 as u32))
+    rt.st32(p, 3, data.offset)
+}
+
+fn describe(s: *mut stream.Stream, w: *mut Work) {
+    let shader: *mut program.Program = (*w).program
+    let d: stream.State = stream.state(s, 32, 64)
+    rt.st32(d.map, 0, (*shader).offset)
+    if (*(*s).d).chip.gen == chip.GEN12 { rt.st32(d.map, 2, 1 << 20) } // threads are not interrupted halfway
+    let samplers: u32 = ((*shader).shader.nsamplers as u32 + 3) / 4
+    rt.st32(d.map, 3, (*w).samplers | (samplers << 2))
+    var entries: u32 = (*shader).shader.nsurfaces as u32
+    if entries > 31 { entries = 31 } // only how many to fetch ahead
+    rt.st32(d.map, 4, (*w).table | entries)
+    rt.st32(d.map, 5, THREAD_REGISTERS << 16)
+    rt.st32(d.map, 6, threads(w))
+    rt.st32(d.map, 7, COMMON_REGISTERS)
+    let p: u64 = stream.command(s, MEDIA_INTERFACE_DESCRIPTOR_LOAD)
+    rt.st32(p, 2, 32)
+    rt.st32(p, 3, d.offset)
+}
+
+fn walk(s: *mut stream.Stream, w: *mut Work) {
+    let p: u64 = stream.command(s, GPGPU_WALKER)
+    rt.st32(p, 4, threads(w) - 1) // SIMD8, one row of threads
+    rt.st32(p, 7, (*w).groups[0])
+    rt.st32(p, 10, (*w).groups[1])
+    rt.st32(p, 12, (*w).groups[2])
+    // lanes that run in the last thread of a workgroup
+    let rest: u32 = (invocations(w) - 1) % LANES + 1
+    rt.st32(p, 13, ((1 as u32) << rest) - 1)
+    rt.st32(p, 14, 0xFFFFFFFF)
+    stream.command(s, MEDIA_STATE_FLUSH)
+}
+
+// base.use_compute() must be active; results are visible after base.flush()
+fn dispatch(s: *mut stream.Stream, w: *mut Work) {
+    if (*w).groups[0] == 0 || (*w).groups[1] == 0 || (*w).groups[2] == 0 { return }
+    base.flush_with(s, base.STALL) // the units may only change while nothing runs
+    units(s, w)
+    constants(s, w)
+    describe(s, w)
+    walk(s, w)
+}

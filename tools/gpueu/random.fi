@@ -22,6 +22,7 @@ import gpu.eu.gen
 import gpu.eu.swsb
 import gpu.eu.compile
 import spirv.ir.interface
+import divisions
 import numbers
 import ports
 import sim
@@ -29,26 +30,6 @@ import sim
 const PIXEL_OUTPUTS: u32 = 4
 
 struct Tally { ran: u32, refused: u32 }
-
-// the shader cores multiply with 1 / x, which rounds twice
-fn split_divisions(p: *mut prog.Prog) {
-    let bytes: usize = ((*p).n as usize) * 4
-    let map: u64 = rt.heap_alloc(bytes)
-    var out: prog.Prog = prog.prog_like(p)
-    var i: u32 = 0
-    while i < (*p).n {
-        if prog.ins_op(p, i) == op.OP_FDIV {
-            let a: u32 = rt.ld32(map, prog.ins_arg(p, i, 0) as usize)
-            let b: u32 = rt.ld32(map, prog.ins_arg(p, i, 1) as usize)
-            let back: u32 = prog.bin(&out, op.OP_FDIV, prog.fconst(&out, 1.0f), b)
-            rt.st32(map, i as usize, prog.bin(&out, op.OP_FMUL, back, a))
-        } else { rt.st32(map, i as usize, prog.copy_ins(&out, p, i, map)) }
-        i = i + 1
-    }
-    rt.heap_free(map, bytes)
-    prog.prog_free(p)
-    unsafe { *p = out }
-}
 
 // ---- pixel inputs: weights and planes instead of values
 
@@ -72,7 +53,7 @@ fn interpolate(s: *mut state.State) {
         var l: usize = 0
         while l < 8 {
             var x: u32 = start
-            if slot < 4 { x = scalar.arith(op.OP_FMAD, dy, w.v[l], scalar.arith(op.OP_FMAD, dx, w.u[l], start)) }
+            if slot < 4 { x = scalar.arith_gpu(op.OP_FMAD, dy, w.v[l], scalar.arith_gpu(op.OP_FMAD, dx, w.u[l], start)) }
             (*s).inputs[slot * 8 + l] = x
             l = l + 1
         }
@@ -187,7 +168,7 @@ fn on_both(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
     var want: state.State = state.blank()
     state.fill(&want, r.data)
     if r.stage == gen.PIXEL { interpolate(&want) }
-    if state.run_reference(p, &want, r.lanes) != 0 { return "" }
+    if state.run_reference(p, &want, r.lanes, true) != 0 { return "" }
     if !agrees(p, &want, r, t) { return "Gen9" }
     r.gen = enc.GEN12
     if !agrees(p, &want, r, t) { return "Gen12" }
@@ -195,7 +176,7 @@ fn on_both(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
 }
 
 fn try_one(seed: u32, size: u32, r: Run, t: *mut Tally) -> str {
-    var limits: maker.Limits = maker.Limits { spans: false, kills: r.stage == gen.PIXEL, outputs: maker.SLOTS as u32, defined_only: true }
+    var limits: maker.Limits = maker.Limits { spans: false, kills: r.stage == gen.PIXEL, outputs: maker.SLOTS as u32, defined_only: true, approximate: true }
     if r.stage == gen.PIXEL { limits.outputs = PIXEL_OUTPUTS }
     var result: str = ""
     var optimized: u32 = 0
@@ -203,7 +184,7 @@ fn try_one(seed: u32, size: u32, r: Run, t: *mut Tally) -> str {
         var p: prog.Prog = prog.prog_new()
         maker.make(&p, limits, seed, size)
         if optimized == 1 { optimize.optimize_math(&p) } else { optimize.lower(&p) }
-        split_divisions(&p)
+        divisions.split(&p)
         if verify.verify(&p).code != 0 { return "generator wrote a bad program" }
         result = on_both(&p, r, t)
         if result != "" { text.dump(&p) }

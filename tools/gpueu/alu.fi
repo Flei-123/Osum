@@ -38,6 +38,12 @@ fn immediate(r: inst.Reg, k: u32) -> u32 {
     return n
 }
 
+// Floats below 2^-126 count as zero in arithmetic. SEL without a comparison and a plain MOV only copy.
+fn copies(x: *mut inst.Inst) -> bool {
+    if (*x).op == inst.SEL { return (*x).cond == 0 }
+    return (*x).op == inst.MOV && (*x).a.ty == (*x).dst.ty && !(*x).a.negate && !(*x).a.absolute
+}
+
 fn modified(v: u32, r: inst.Reg) -> u32 {
     var x: u32 = v
     if r.ty == inst.F {
@@ -51,9 +57,9 @@ fn modified(v: u32, r: inst.Reg) -> u32 {
 }
 
 // element k of a source, as 32 bits
-fn fetch(m: *mut ports.Machine, r: inst.Reg, k: u32, size: u32) -> u32 {
+fn raw(m: *mut ports.Machine, r: inst.Reg, k: u32, size: u32) -> u32 {
     if r.file == inst.NONE { return 0 }
-    if r.file == inst.IMM { return immediate(r, k) }
+    if r.file == inst.IMM { return modified(immediate(r, k), r) }
     if r.file == inst.ARF { return 0 }
     var e: u32 = 0
     if size != 1 { e = (k / r.width) * r.vstride + (k % r.width) * r.hstride }
@@ -68,6 +74,12 @@ fn fetch(m: *mut ports.Machine, r: inst.Reg, k: u32, size: u32) -> u32 {
     return modified(extend(v, r.ty), r)
 }
 
+fn fetch(m: *mut ports.Machine, x: *mut inst.Inst, r: inst.Reg, k: u32) -> u32 {
+    let v: u32 = raw(m, r, k, (*x).size)
+    if r.ty == inst.F && !copies(x) { return scalar.flushed(v) }
+    return v
+}
+
 fn put(m: *mut ports.Machine, x: *mut inst.Inst, k: u32, v: u32) {
     let r: inst.Reg = (*x).dst
     if r.file == inst.ARF {
@@ -80,7 +92,9 @@ fn put(m: *mut ports.Machine, x: *mut inst.Inst, k: u32, v: u32) {
         (*m).fault = ports.E_REGISTER
         return
     }
-    if w == 2 { rt.st16(ports.registers(m), at / 2, (v & 0xFFFF) as u16) } else { rt.st32(ports.registers(m), at / 4, v) }
+    if w == 2 { rt.st16(ports.registers(m), at / 2, (v & 0xFFFF) as u16) }
+    else if r.ty == inst.F && !copies(x) { rt.st32(ports.registers(m), at / 4, scalar.flushed(v)) }
+    else { rt.st32(ports.registers(m), at / 4, v) }
 }
 
 fn convert(v: u32, from: u32, to: u32) -> u32 {
@@ -188,15 +202,15 @@ fn run(m: *mut ports.Machine, x: *mut inst.Inst, mask: u32) {
     var hit: u32 = 0
     var k: u32 = 0
     while k < (*x).size {
-        let a: u32 = fetch(m, (*x).a, k, (*x).size)
-        let b: u32 = fetch(m, (*x).b, k, (*x).size)
+        let a: u32 = fetch(m, x, (*x).a, k)
+        let b: u32 = fetch(m, x, (*x).b, k)
         if (*x).op == inst.CMP {
             if compare((*x).cond, (*x).a.ty, a, b) {
                 v[k as usize] = 0xFFFFFFFF
                 hit = hit | (1 as u32) << lane_of(x, k)
             }
         }
-        else if (*x).op == inst.MAD { v[k as usize] = scalar.arith(op.OP_FMAD, b, fetch(m, (*x).c, k, (*x).size), a) }
+        else if (*x).op == inst.MAD { v[k as usize] = scalar.arith_gpu(op.OP_FMAD, b, fetch(m, x, (*x).c, k), a) }
         else if (*x).op == inst.MATH { v[k as usize] = math(x, a, b) }
         else if inst.sources((*x).op) == 1 { v[k as usize] = one(x, a) }
         else { v[k as usize] = two(x, a, b) }
@@ -222,8 +236,8 @@ fn select(m: *mut ports.Machine, x: *mut inst.Inst, mask: u32, chosen: u32) {
     var v: [u32; 16] = [0 as u32; 16]
     var k: u32 = 0
     while k < (*x).size {
-        let a: u32 = fetch(m, (*x).a, k, (*x).size)
-        let b: u32 = fetch(m, (*x).b, k, (*x).size)
+        let a: u32 = fetch(m, x, (*x).a, k)
+        let b: u32 = fetch(m, x, (*x).b, k)
         v[k as usize] = b
         if (*x).cond != 0 { v[k as usize] = scalar.arith(less((*x).cond, (*x).a.ty), a, b, 0) }
         else if ((chosen >> lane_of(x, k)) & 1) != 0 { v[k as usize] = a }

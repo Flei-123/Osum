@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/device.fi -- an open GPU: file, context and the list of all buffers a job may touch.
+//
+//     var d: device.Device = device.open_first()      // d.chip.id 0 = no GPU this driver knows
+//     device.shut(&d)
+//
+// offline() is a device without hardware: buffers are ordinary memory, jobs are only written down (i915.trace).
+
+import std.rt
+import gpu.i915.uapi
+import gpu.i915.chip
+
+export { Device, open_first, offline, shut, is_offline, reserve, note, forget, LIST_WORDS, OFFLINE }
+
+const LIST_WORDS: usize = 7 // struct drm_i915_gem_exec_object2
+const LIST_START: usize = 256
+const OFFLINE: i64 = -1
+const FIRST_NODE: u8 = 128
+const NODES: u8 = 8
+const PAGE: u64 = 4096
+const TOPOLOGY_BYTES: u32 = 512
+
+// Places in the address space of the GPU. Machine code and state are addressed with 32 bits from a base, so each has 4 GB of its own.
+struct Zone { next: u64, end: u64 }
+
+struct Device {
+    fd: i64,
+    context: u32,
+    chip: chip.Chip,
+    zone: [Zone; 3], // see i915.memory
+    list: u64, // exec objects of all living buffers; the first entry stays free for the batch
+    count: usize,
+    room: usize,
+    next_handle: u32, // offline only
+    lost: bool, // a job hung or was refused; nothing runs any more
+    // offline only: the last job, see i915.trace
+    job_at: u64,
+    job_bytes: u32,
+}
+
+fn blank(fd: i64) -> Device {
+    let none: Zone = Zone { next: 0, end: 0 }
+    var d: Device = Device {
+        fd: fd, context: 0, chip: chip.find(0), zone: [none; 3], list: 0, count: 1, room: LIST_START, next_handle: 1, lost: false, job_at: 0, job_bytes: 0,
+    }
+    var i: usize = 0
+    while i < 2 {
+        d.zone[i] = Zone { next: ((i as u64) + 1) << 32, end: ((i as u64) + 2) << 32 }
+        i = i + 1
+    }
+    d.zone[2] = Zone { next: (4 as u64) << 32, end: (1 as u64) << 46 }
+    d.list = rt.heap_alloc(LIST_START * LIST_WORDS * 8)
+    if d.list == 0 { d.lost = true }
+    return d
+}
+
+fn is_offline(d: *mut Device) -> bool { return (*d).fd == OFFLINE }
+
+// ---- opening
+
+fn count_bits(at: u64, bytes: usize) -> u32 {
+    var n: u32 = 0
+    var i: usize = 0
+    while i < bytes * 8 {
+        n = n + ((rt.ld8(at, i / 8) >> ((i % 8) as u8)) & 1) as u32
+        i = i + 1
+    }
+    return n
+}
+
+// parts of the chip can be fused off; the thread limits follow the units that are really there
+fn read_topology(d: *mut Device) {
+    var answer: [u8; 512] = [0 as u8; 512]
+    let at: u64 = (&answer[0]) as u64
+    let bytes: u32 = uapi.query((*d).fd, uapi.QUERY_TOPOLOGY, at, TOPOLOGY_BYTES)
+    if bytes < 16 { return }
+    let first: usize = 16 + (rt.ld16(at, 4) as usize)
+    let stride: usize = rt.ld16(at, 5) as usize
+    if first + stride > bytes as usize { return }
+    let n: u32 = count_bits(at + (first as u64), stride)
+    if n != 0 { (*d).chip.subslices = n }
+}
+
+fn new_context(d: *mut Device) -> bool {
+    var made: [u64; 2] = [0, 0]
+    if uapi.ioctl((*d).fd, uapi.IO_CONTEXT_CREATE, (&made[0]) as u64) != 0 { return false }
+    (*d).context = uapi.low(made[0])
+    // after a hang the state is gone: better every later job fails than that it runs with half of it
+    var set: [u64; 3] = [(*d).context as u64, uapi.CONTEXT_RECOVERABLE, 0]
+    uapi.ioctl((*d).fd, uapi.IO_CONTEXT_SET, (&set[0]) as u64)
+    return true
+}
+
+fn take(d: *mut Device) -> bool {
+    let fd: i64 = (*d).fd
+    if !uapi.is_i915(fd) { return false }
+    // without the shared cache every buffer would need explicit flushes on the CPU side
+    if uapi.parameter(fd, uapi.PARAM_SOFTPIN) == 0 || uapi.parameter(fd, uapi.PARAM_LLC) == 0 { return false }
+    (*d).chip = chip.find(uapi.parameter(fd, uapi.PARAM_CHIPSET))
+    if (*d).chip.id == 0 { return false }
+    read_topology(d)
+    return new_context(d)
+}
+
+fn node_path(node: u8) -> [u8; 24] {
+    let base: str = "/dev/dri/renderD"
+    var path: [u8; 24] = [0 as u8; 24]
+    var i: usize = 0
+    while i < 16 {
+        path[i] = base[i]
+        i = i + 1
+    }
+    path[16] = 48 + node / 100
+    path[17] = 48 + node / 10 % 10
+    path[18] = 48 + node % 10
+    return path
+}
+
+fn open_first() -> Device {
+    var k: u8 = 0
+    while k < NODES {
+        var path: [u8; 24] = node_path(FIRST_NODE + k)
+        let fd: i64 = uapi.open((&path[0]) as u64)
+        if fd >= 0 {
+            var d: Device = blank(fd)
+            if !d.lost && take(&d) { return d }
+            shut(&d)
+        }
+        k = k + 1
+    }
+    var none: Device = blank(OFFLINE)
+    none.lost = true
+    return none
+}
+
+fn offline(id: u32) -> Device {
+    var d: Device = blank(OFFLINE)
+    d.chip = chip.find(id)
+    return d
+}
+
+fn shut(d: *mut Device) {
+    if (*d).list != 0 { rt.heap_free((*d).list, (*d).room * LIST_WORDS * 8) }
+    (*d).list = 0
+    (*d).lost = true
+    if (*d).fd < 0 { return }
+    if (*d).context != 0 {
+        var gone: u64 = (*d).context as u64
+        uapi.ioctl((*d).fd, uapi.IO_CONTEXT_DESTROY, (&gone) as u64)
+    }
+    uapi.close((*d).fd)
+    (*d).fd = OFFLINE
+}
+
+// ---- the list of buffers
+
+// address for a new buffer, 0 = the zone is full
+fn reserve(d: *mut Device, zone: usize, bytes: u64) -> u64 {
+    let at: u64 = (*d).zone[zone].next
+    if bytes > (*d).zone[zone].end - at { return 0 }
+    // one page stays free behind every buffer, so that a shader running over the end faults instead of hitting its neighbour
+    (*d).zone[zone].next = at + bytes + PAGE
+    return at
+}
+
+fn note(d: *mut Device, handle: u32, at: u64, flags: u64) -> bool { // false = no memory
+    if (*d).count == (*d).room {
+        let bytes: usize = (*d).room * LIST_WORDS * 8
+        let larger: u64 = rt.heap_alloc(bytes * 2)
+        if larger == 0 { return false }
+        rt.mem_copy(larger, (*d).list, bytes)
+        rt.heap_free((*d).list, bytes)
+        (*d).list = larger
+        (*d).room = (*d).room * 2
+    }
+    let entry: u64 = (*d).list + (((*d).count * LIST_WORDS * 8) as u64)
+    rt.mem_set(entry, 0, LIST_WORDS * 8)
+    rt.st64(entry, 0, handle as u64)
+    rt.st64(entry, 3, at)
+    rt.st64(entry, 4, flags)
+    (*d).count = (*d).count + 1
+    return true
+}
+
+fn forget(d: *mut Device, handle: u32) {
+    var i: usize = 1
+    while i < (*d).count && rt.ld64((*d).list, i * LIST_WORDS) != handle as u64 { i = i + 1 }
+    if i == (*d).count { return }
+    (*d).count = (*d).count - 1
+    let size: usize = LIST_WORDS * 8
+    rt.mem_copy((*d).list + ((i * size) as u64), (*d).list + (((*d).count * size) as u64), size)
+}

@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/submit.fi -- hands a finished batch to the render engine and waits for it.
+
+import std.rt
+import gpu.i915.uapi
+import gpu.i915.device
+import gpu.i915.memory
+
+export { run, wait, is_busy, hangs }
+
+const LIST_BYTES: usize = 56
+
+// The batch must be first in the list, but like every buffer it already stands somewhere behind: its entry moves to the front for the call.
+fn front(d: *mut device.Device, handle: u32) -> usize {
+    var i: usize = 1
+    while i < (*d).count && rt.ld64((*d).list, i * device.LIST_WORDS) != handle as u64 { i = i + 1 }
+    if i == (*d).count { return 0 }
+    let entry: u64 = (*d).list + ((i * LIST_BYTES) as u64)
+    let second: u64 = (*d).list + (LIST_BYTES as u64)
+    rt.mem_copy((*d).list, entry, LIST_BYTES)
+    rt.mem_copy(entry, second, LIST_BYTES)
+    rt.mem_copy(second, (*d).list, LIST_BYTES)
+    return (*d).count - 1
+}
+
+// bytes: length of the batch, a multiple of eight
+fn run(d: *mut device.Device, batch: *mut memory.Buffer, bytes: u32) -> bool {
+    if (*d).lost { return false }
+    if device.is_offline(d) {
+        (*d).job_at = (*batch).at
+        (*d).job_bytes = bytes
+        return true
+    }
+    let n: usize = front(d, (*batch).handle)
+    if n == 0 { return false }
+    let flags: u64 = uapi.EXEC_RENDER | uapi.EXEC_NO_RELOC | uapi.EXEC_BATCH_FIRST
+    var arg: [u64; 8] = [(*d).list + (LIST_BYTES as u64), n as u64, bytes as u64, 0, 0, flags, (*d).context as u64, 0]
+    if uapi.ioctl((*d).fd, uapi.IO_EXECBUFFER, (&arg[0]) as u64) != 0 { (*d).lost = true }
+    return !(*d).lost
+}
+
+// false = still running after that many nanoseconds, or the GPU hung
+fn wait(d: *mut device.Device, b: *mut memory.Buffer, nanoseconds: i64) -> bool {
+    if (*d).lost { return false }
+    if device.is_offline(d) { return true }
+    var arg: [u64; 2] = [(*b).handle as u64, nanoseconds as u64]
+    if uapi.ioctl((*d).fd, uapi.IO_WAIT, (&arg[0]) as u64) != 0 { return false }
+    return hangs(d) == 0
+}
+
+fn is_busy(d: *mut device.Device, b: *mut memory.Buffer) -> bool {
+    if (*d).lost || device.is_offline(d) { return false }
+    var arg: [u64; 2] = [(*b).handle as u64, 0]
+    return uapi.ioctl((*d).fd, uapi.IO_WAIT, (&arg[0]) as u64) != 0
+}
+
+// jobs of this context that the kernel threw away
+fn hangs(d: *mut device.Device) -> u32 {
+    var arg: [u32; 6] = [(*d).context, 0, 0, 0, 0, 0]
+    if device.is_offline(d) || uapi.ioctl((*d).fd, uapi.IO_RESET_STATS, (&arg[0]) as u64) != 0 { return 0 }
+    let n: u32 = arg[3] + arg[4]
+    if n != 0 { (*d).lost = true }
+    return n
+}

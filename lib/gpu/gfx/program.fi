@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/program.fi -- a compiled shader in memory the GPU can run, together with what the hardware must know about it.
+
+import std.rt
+import gpu.i915.memory
+import gpu.i915.pool
+import gpu.eu.gen
+import gpu.eu.compile
+
+export { Program, load, unload }
+
+const PREFETCH: u64 = 128 // the cores fetch ahead; behind the last program of a buffer there must be something to fetch
+
+struct Program {
+    shader: gen.Shader, // its code is gone, the copy below counts
+    piece: pool.Piece,
+    offset: u32, // start of the code, from the base the commands use
+}
+
+// takes the shader over; piece.map 0 = no memory
+fn load(p: *mut pool.Pool, s: *mut gen.Shader) -> Program {
+    var r: Program = Program { shader: gen.shader_new(), piece: pool.take(p, (*s).bytes as u64 + PREFETCH), offset: 0 }
+    if r.piece.map != 0 {
+        rt.mem_copy(r.piece.map, (*s).code, (*s).bytes as usize)
+        rt.mem_set(r.piece.map + ((*s).bytes as u64), 0, r.piece.bytes as usize - (*s).bytes as usize)
+        r.offset = (r.piece.at - memory.CODE_BASE) as u32
+    }
+    compile.release(s)
+    unsafe { r.shader = *s }
+    return r
+}
+
+fn unload(p: *mut pool.Pool, r: *mut Program) {
+    pool.give(p, (*r).piece)
+    (*r).piece.map = 0
+}

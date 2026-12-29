@@ -40,7 +40,7 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random coverage pixel.fi 's/ || c == op.OP_STSHR//' &
     wait
     mutant random wide arith.fi 's/inst.SHL, high, high/inst.SHR, high, high/' &
-    mutant random overlap memory.fi 's/if v.nr == at.nr {/if false {/' &
+    mutant stages overlap memory.fi 's/if v.nr == at.nr {/if false {/' &
     mutant stages facing pixel.fi 's/^const FRONT_G12: u32 = 4/const FRONT_G12: u32 = 0/' &
     mutant stages quads pixel.fi 's/0x11001010/0x11010010/' &
     mutant stages linear pixel.fi 's/weights = (\*g).weights_linear/weights = (*g).weights/' &

@@ -4,6 +4,7 @@
 
 import gpu.ir.op
 import gpu.ir.prog
+import gpu.ir.scalar
 
 export { Maker, Limits, make, everything, maker_new, special, SLOTS, PITCH }
 
@@ -18,9 +19,10 @@ struct Limits {
     kills: bool, // KILL, otherwise RET
     outputs: u32, // slots 0..outputs-1
     defined_only: bool, // no operands that SPIR-V leaves undefined: machines differ there
+    approximate: bool, // functions like FSQRT and FSIN, where a real GPU may be off in the last bits
 }
 
-fn everything() -> Limits { return Limits { spans: true, kills: true, outputs: SLOTS as u32, defined_only: false } }
+fn everything() -> Limits { return Limits { spans: true, kills: true, outputs: SLOTS as u32, defined_only: false, approximate: true } }
 
 struct Maker {
     p: *mut prog.Prog,
@@ -63,7 +65,10 @@ fn special(m: *mut Maker) -> u32 {
 
 fn constant(m: *mut Maker, ty: u32) -> u32 {
     if ty == op.T_B { return prog.bconst((*m).p, next(m, 2) == 0) }
-    return prog.emit((*m).p, op.OP_CONST, ty, op.NONE, op.NONE, special(m))
+    var x: u32 = special(m)
+    // whether a float below 2^-126 survives is up to the machine
+    if (*m).limits.defined_only && ty == op.T_F { x = scalar.flushed(x) }
+    return prog.emit((*m).p, op.OP_CONST, ty, op.NONE, op.NONE, x)
 }
 
 fn pick(m: *mut Maker, ty: u32) -> u32 {
@@ -84,6 +89,9 @@ fn without_nan(m: *mut Maker, v: u32) -> u32 {
     return prog.sel((*m).p, ok, v, prog.fconst((*m).p, 0.0f))
 }
 
+// the smaller one of 0 and -0 may be either
+fn without_minus_zero(m: *mut Maker, v: u32) -> u32 { return prog.bin((*m).p, op.OP_FADD, v, prog.fconst((*m).p, 0.0f)) }
+
 // 0 for NaN and everything an integer cannot hold
 fn small(m: *mut Maker, v: u32) -> u32 {
     let p: *mut prog.Prog = (*m).p
@@ -96,8 +104,8 @@ fn define(m: *mut Maker, code: u32, a: *mut [u32; 3]) {
     if code == op.OP_F2I { (*a)[0] = small(m, (*a)[0]) }
     if code == op.OP_F2U { (*a)[0] = prog.un(p, op.OP_FABS, small(m, (*a)[0])) }
     if code == op.OP_FMIN || code == op.OP_FMAX {
-        (*a)[0] = without_nan(m, (*a)[0])
-        (*a)[1] = without_nan(m, (*a)[1])
+        (*a)[0] = without_minus_zero(m, without_nan(m, (*a)[0]))
+        (*a)[1] = without_minus_zero(m, without_nan(m, (*a)[1]))
     }
     // 1 .. 2^30: no zero, no overflow
     if code >= op.OP_SDIV && code <= op.OP_UREM {
@@ -106,9 +114,12 @@ fn define(m: *mut Maker, code: u32, a: *mut [u32; 3]) {
     }
 }
 
+fn is_approximate(code: u32) -> bool { return code == op.OP_FDIV || (code >= op.OP_FSQRT && code <= op.OP_FATAN2) }
+
 fn arithmetic(m: *mut Maker) {
     let p: *mut prog.Prog = (*m).p
     let code: u32 = op.OP_FADD + next(m, op.OP_B2I - op.OP_FADD + 1)
+    if !(*m).limits.approximate && is_approximate(code) { return }
     var ty: u32 = op.result_kind(code)
     if ty == op.SAME { ty = 1 + next(m, 3) }
     var a: [u32; 3] = [op.NONE; 3]
@@ -152,7 +163,10 @@ fn memory(m: *mut Maker) {
     else if k == 5 { prog.stshr(p, address(m), without_nan(m, pick(m, ty))) }
     else if k == 6 {
         if (*m).depth != 0 || !(*m).whole_quads { return }
-        add(m, prog.un(p, op.OP_DDX + next(m, 2), pick(m, op.T_F)))
+        var v: u32 = pick(m, op.T_F)
+        // a constant has the derivative zero, but the difference of two infinities is NaN
+        if (*m).limits.defined_only { v = small(m, v) }
+        add(m, prog.un(p, op.OP_DDX + next(m, 2), v))
     }
     else if k == 7 {
         let u: u32 = pick(m, op.T_F)

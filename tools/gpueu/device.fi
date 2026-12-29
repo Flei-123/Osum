@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/device.fi -- random programs on the real GPU: the shader cores must leave the same memory behind as the evaluator.
+//
+//   device [count] [first] [size]                   on the first GPU i915 offers; exit 2 = there is none
+//   device trace <PCI id, decimal> <file> [first]   no hardware: writes one job for tools/gpuref/decode.sh
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.text
+import gpu.ir.fuzz.maker
+import gpu.ir.fuzz.state
+import gpu.eu.gen
+import gpu.eu.slots
+import gpu.eu.compile
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.i915.pool
+import gpu.i915.trace
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.surface
+import gpu.gfx.program
+import gpu.gfx.compute
+import ascompute
+import numbers
+
+const BATCH: usize = 16 // programs per job
+const WORDS: usize = 64 // per buffer
+const REGION: usize = 384 // words per program
+const SHARED_BYTES: u64 = 100 // no multiple of a register: the hardware must check the end itself
+const PATIENCE: i64 = 5000000000 // ns
+const READABLE: u32 = 30 // larger programs are not printed
+
+struct Rig {
+    d: *mut device.Device,
+    code: *mut pool.Pool,
+    s: *mut stream.Stream,
+    data: memory.Buffer, // one region per program: six buffers
+    want: [u32; 6144],
+    program: [program.Program; 16],
+    used: [bool; 16],
+    lanes: [u32; 16],
+    ran: u32,
+    refused: u32,
+}
+
+fn length(k: u32) -> u64 {
+    if k == ascompute.SHARED { return SHARED_BYTES }
+    return (WORDS * 4) as u64
+}
+
+// size of the workgroup; derivatives need whole quads
+fn shape(i: u32) -> u32 {
+    let sizes: [u32; 3] = [8, 8, 4]
+    return sizes[(i % 3) as usize]
+}
+
+// ---- one program
+
+fn make(seed: u32, size: u32) -> prog.Prog {
+    let limits: maker.Limits = maker.Limits { spans: false, kills: false, outputs: maker.SLOTS as u32, defined_only: true, approximate: false }
+    var p: prog.Prog = prog.prog_new()
+    maker.make(&p, limits, seed, size)
+    let c: prog.Prog = ascompute.convert(&p)
+    prog.prog_free(&p)
+    return c
+}
+
+fn fill(words: *mut u32, seed: u32) {
+    var p: prog.Prog = prog.prog_new()
+    var m: maker.Maker = maker.maker_new(&p, maker.everything(), seed, 0)
+    var i: usize = 0
+    while i < REGION {
+        unsafe { *(words + i) = maker.special(&m) }
+        i = i + 1
+    }
+    prog.prog_free(&p)
+}
+
+fn evaluate(p: *mut prog.Prog, words: u64, lanes: u32) -> bool {
+    var inputs: [u32; 1416] = [0 as u32; 1416]
+    var none: [u32; 8] = [0 as u32; 8]
+    var table: [u64; 12] = [0 as u64; 12]
+    var i: usize = 0
+    while i < 8 {
+        inputs[(slots.LOCAL_INDEX as usize) * 8 + i] = i as u32
+        i = i + 1
+    }
+    i = 0
+    while i < ascompute.BUFFERS as usize {
+        table[i * 2] = words + ((i * WORDS * 4) as u64)
+        table[i * 2 + 1] = length(i as u32)
+        i = i + 1
+    }
+    var e: eval.Env = eval.env_new((&inputs[0]) as u64, (&none[0]) as u64)
+    e.buffers = (&table[0]) as u64
+    e.nbuffers = ascompute.BUFFERS
+    e.gpu_floats = true
+    return eval.run(p, &e, ((1 as u32) << lanes) - 1) == 0
+}
+
+// ---- one job
+
+fn table_for(r: *mut Rig, k: usize) -> stream.State {
+    let shader: *mut gen.Shader = &(*r).program[k].shader
+    let t: stream.State = stream.table((*r).s, (*shader).nsurfaces as u32 + 1)
+    var i: usize = 0
+    while i < (*shader).nsurfaces {
+        let slot: u32 = (*shader).surface[i]
+        let at: u64 = (*r).data.at + (((k * REGION + (slot as usize) * WORDS) * 4) as u64)
+        rt.st32(t.map, i, surface.buffer((*r).s, at, length(slot)))
+        i = i + 1
+    }
+    return t
+}
+
+fn add(r: *mut Rig, k: usize, seed: u32, size: u32, number: u32) -> bool {
+    (*r).used[k] = false
+    (*r).lanes[k] = shape(number)
+    var p: prog.Prog = make(seed, size)
+    fill(&(*r).want[k * REGION], seed ^ 0x5A5A5A5A)
+    rt.mem_copy((*r).data.map + ((k * REGION * 4) as u64), (&(*r).want[k * REGION]) as u64, REGION * 4)
+    let local: [u32; 3] = [(*r).lanes[k], 1, 1]
+    var shader: gen.Shader = compile.compile(&p, gen.Options { gen: (*(*r).d).chip.gen, stage: gen.COMPUTE, modes: 0, local: local })
+    if shader.fault == gen.E_REGISTERS { (*r).refused = (*r).refused + 1 }
+    // compile() left its simplified program behind. Simplifying may keep a denormal that arithmetic drops, so this one is the reference.
+    let fine: bool = shader.fault == 0 && evaluate(&p, (&(*r).want[k * REGION]) as u64, (*r).lanes[k])
+    prog.prog_free(&p)
+    if shader.fault != 0 || !fine { return shader.fault == gen.E_REGISTERS }
+    (*r).program[k] = program.load((*r).code, &shader)
+    (*r).used[k] = true
+    (*r).ran = (*r).ran + 1
+    let t: stream.State = table_for(r, k)
+    var w: compute.Work = compute.Work { program: &(*r).program[k], table: t.offset, samplers: 0, local: local, groups: [1, 1, 1] }
+    compute.dispatch((*r).s, &w)
+    return true
+}
+
+fn compare(r: *mut Rig, k: usize) -> bool {
+    var fine: bool = true
+    var i: usize = 0
+    while i < REGION {
+        let got: u32 = rt.ld32((*r).data.map, k * REGION + i)
+        let want: u32 = (*r).want[k * REGION + i]
+        if !state.same(want, got) {
+            io.fmt_print(f"      buffer {(i / WORDS) as u64} word {(i % WORDS) as u64}: want {want:x} got {got:x}\n")
+            fine = false
+        }
+        i = i + 1
+    }
+    return fine
+}
+
+fn job(r: *mut Rig, first: u32, size: u32) -> i32 {
+    if !stream.rewind((*r).s) { return 1 }
+    base.begin((*r).s, true)
+    var k: usize = 0
+    while k < BATCH {
+        let number: u32 = first + (k as u32)
+        if !add(r, k, number *% 0x9E3779B1 | 1, size, number) {
+            io.fmt_print(f"FAIL  program {number} could not be prepared\n")
+            return 1
+        }
+        k = k + 1
+    }
+    base.flush((*r).s)
+    if !stream.submit((*r).s) || !stream.wait((*r).s, PATIENCE) {
+        io.fmt_print(f"FAIL  the GPU did not finish programs {first} to {first + (BATCH as u32) - 1}\n")
+        return 1
+    }
+    return 0
+}
+
+fn show(number: u32, size: u32) {
+    var p: prog.Prog = make(number *% 0x9E3779B1 | 1, size)
+    text.dump(&p)
+    prog.prog_free(&p)
+}
+
+fn check(r: *mut Rig, first: u32, size: u32) -> i32 {
+    var k: usize = 0
+    var rc: i32 = 0
+    while k < BATCH {
+        let number: u32 = first + (k as u32)
+        if rc == 0 && !compare(r, k) {
+            io.fmt_print(f"FAIL  program {number}, {(*r).lanes[k]} lanes\n")
+            if size <= READABLE { show(number, size) }
+            rc = 1
+        }
+        if (*r).used[k] { program.unload((*r).code, &(*r).program[k]) }
+        k = k + 1
+    }
+    return rc
+}
+
+// ---- the whole run
+
+fn run(r: *mut Rig, start: u64) -> i32 {
+    let count: u32 = numbers.argument(start, 1, 2000)
+    let first: u32 = numbers.argument(start, 2, 1)
+    let size: u32 = numbers.argument(start, 3, 60)
+    var i: u32 = first
+    while i < first + count {
+        if job(r, i, size) != 0 || check(r, i, size) != 0 { return 1 }
+        i = i + (BATCH as u32)
+    }
+    io.fmt_print(f"OK    {(*r).ran} random programs: GPU and evaluator agree ({(*r).refused} did not fit)\n")
+    return 0
+}
+
+fn write_trace(r: *mut Rig, start: u64) -> i32 {
+    if job(r, numbers.argument(start, 4, 1), 24) != 0 || !trace.save((*r).d, rt.arg_ptr(start, 3)) { return 1 }
+    return 0
+}
+
+fn main(start: u64) -> i32 {
+    let traced: bool = numbers.word_is(start, 1, "trace")
+    var d: device.Device = device.open_first()
+    if traced {
+        device.shut(&d)
+        d = device.offline(numbers.argument(start, 2, 0x5916))
+    }
+    if d.chip.id == 0 {
+        io.print("SKIP  no GPU this driver knows\n")
+        return 2
+    }
+    io.fmt_print(f"      chip {d.chip.id:x}, Gen{d.chip.gen}, {d.chip.subslices} subslices\n")
+    var code: pool.Pool = pool.pool_new(&d, memory.CODE)
+    var s: stream.Stream = stream.stream_new(&d)
+    let nothing: program.Program = program.Program { shader: gen.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0 }
+    var r: Rig = Rig {
+        d: &d, code: &code, s: &s, data: memory.make(&d, (BATCH * REGION * 4) as u64, memory.DATA), want: [0 as u32; 6144], program: [nothing; 16],
+        used: [false; 16], lanes: [0 as u32; 16], ran: 0, refused: 0,
+    }
+    var rc: i32 = 1
+    if r.data.handle != 0 {
+        if traced { rc = write_trace(&r, start) } else { rc = run(&r, start) }
+    }
+    stream.stream_free(&s)
+    memory.drop(&d, &r.data)
+    pool.pool_free(&code)
+    device.shut(&d)
+    return rc
+}
