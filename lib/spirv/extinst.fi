@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/extinst.fi -- operand rules of the GLSL.std.450 instructions.
+
+import spirv.spv
+import spirv.parse
+import spirv.check
+
+export { check }
+
+// what the operands of an instruction look like
+const NOT_KNOWN: u32 = 0
+const FLOATS: u32 = 1 // all operands have the type of the result
+const INTS: u32 = 2 // the same, the signedness is free
+const MEASURE: u32 = 3 // vectors in, their component type out
+const DETERMINANT: u32 = 4
+const INVERSE: u32 = 5
+const SPLIT: u32 = 6 // modf, frexp: a value and a pointer or a structure for the second result
+const SCALE: u32 = 7 // ldexp
+const PACK: u32 = 8
+const UNPACK: u32 = 9
+const REFRACT: u32 = 10
+
+struct Rule { kind: u32, operands: usize }
+
+fn within(x: u32, lo: u32, hi: u32) -> bool { return x >= lo && x <= hi }
+
+fn int_rule(inst: u32) -> usize {
+    if inst == 5 || inst == 7 || within(inst, 73, 75) { return 1 }
+    if inst == 38 || inst == 39 || inst == 41 || inst == 42 { return 2 }
+    if inst == 44 || inst == 45 { return 3 }
+    return 0
+}
+
+fn float_rule(inst: u32) -> usize {
+    if within(inst, 1, 32) && inst != 25 && inst != 26 { return 1 }
+    if inst == 69 { return 1 }
+    if inst == 25 || inst == 26 || inst == 37 || inst == 40 || inst == 48 || inst == 68 || inst == 71 || inst == 79 || inst == 80 { return 2 }
+    if inst == 43 || inst == 46 || inst == 49 || inst == 50 || inst == 70 || inst == 81 { return 3 }
+    return 0
+}
+
+fn rule_of(inst: u32) -> Rule {
+    if int_rule(inst) != 0 { return Rule { kind: INTS, operands: int_rule(inst) } }
+    if float_rule(inst) != 0 { return Rule { kind: FLOATS, operands: float_rule(inst) } }
+    if inst == 66 { return Rule { kind: MEASURE, operands: 1 } }
+    if inst == 67 { return Rule { kind: MEASURE, operands: 2 } }
+    if inst == 33 { return Rule { kind: DETERMINANT, operands: 1 } }
+    if inst == 34 { return Rule { kind: INVERSE, operands: 1 } }
+    if inst == 35 || inst == 51 { return Rule { kind: SPLIT, operands: 2 } }
+    if inst == 36 || inst == 52 { return Rule { kind: SPLIT, operands: 1 } }
+    if inst == 53 { return Rule { kind: SCALE, operands: 2 } }
+    if within(inst, 54, 58) { return Rule { kind: PACK, operands: 1 } }
+    if within(inst, 60, 64) { return Rule { kind: UNPACK, operands: 1 } }
+    if inst == 72 { return Rule { kind: REFRACT, operands: 3 } }
+    return Rule { kind: NOT_KNOWN, operands: 0 }
+}
+
+fn operand(m: *mut parse.Module, pos: usize, k: usize) -> u32 { return check.ty(m, parse.w32(m, pos + 5 + k)) }
+
+fn all_like(m: *mut parse.Module, pos: usize, n: usize, t: u32, ints: bool) -> bool {
+    var k: usize = 0
+    while k < n {
+        if ints && !check.like_int(m, parse.w32(m, pos + 5 + k), t) { return false }
+        if !ints && operand(m, pos, k) != t { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn measure_fits(m: *mut parse.Module, pos: usize, n: usize, t: u32) -> bool {
+    let v: u32 = operand(m, pos, 0)
+    return check.is_fl(m, v) && parse.comp_type(m, v) == t && operand(m, pos, n - 1) == v
+}
+
+fn is_square(m: *mut parse.Module, t: u32) -> bool {
+    return check.is_op(m, t, spv.OP_TYPEMATRIX) && parse.ncomp(m, check.comp_member(m, t, 0)) == check.comp_count(m, t)
+}
+
+// second: type of the second result; modf leaves a float, frexp an integer
+fn second_fits(m: *mut parse.Module, inst: u32, value: u32, second: u32) -> bool {
+    if inst == 35 || inst == 36 { return second == value }
+    return check.is_int(m, second) && parse.ncomp(m, second) == parse.ncomp(m, value)
+}
+
+fn split_fits(m: *mut parse.Module, pos: usize, inst: u32, t: u32) -> bool {
+    let value: u32 = operand(m, pos, 0)
+    if !check.is_fl(m, value) { return false }
+    if inst == 35 || inst == 51 { return t == value && second_fits(m, inst, value, parse.ptr_pointee(m, operand(m, pos, 1))) }
+    return check.is_op(m, t, spv.OP_TYPESTRUCT) && check.comp_member(m, t, 0) == value && second_fits(m, inst, value, check.comp_member(m, t, 1))
+}
+
+// four octets or two halves
+fn packed_components(inst: u32) -> u32 {
+    if inst == 54 || inst == 55 || inst == 63 || inst == 64 { return 4 }
+    return 2
+}
+
+fn pack_fits(m: *mut parse.Module, inst: u32, word: u32, floats: u32) -> bool {
+    return check.is_int(m, word) && parse.ncomp(m, word) == 1 && check.is_fl(m, floats) && parse.ncomp(m, floats) == packed_components(inst)
+}
+
+fn fits(m: *mut parse.Module, pos: usize, inst: u32, r: Rule) -> bool {
+    let t: u32 = parse.w32(m, pos + 1)
+    let a: u32 = operand(m, pos, 0)
+    if r.kind == FLOATS { return check.is_fl(m, t) && all_like(m, pos, r.operands, t, false) && (inst != 68 || parse.ncomp(m, t) == 3) }
+    if r.kind == INTS { return check.is_int(m, t) && all_like(m, pos, r.operands, t, true) }
+    if r.kind == MEASURE { return measure_fits(m, pos, r.operands, t) }
+    if r.kind == DETERMINANT { return is_square(m, a) && parse.comp_type(m, check.comp_member(m, a, 0)) == t }
+    if r.kind == INVERSE { return is_square(m, a) && a == t }
+    if r.kind == SPLIT { return split_fits(m, pos, inst, t) }
+    if r.kind == SCALE { return check.is_fl(m, t) && a == t && check.like_int(m, parse.w32(m, pos + 6), t) }
+    if r.kind == PACK { return pack_fits(m, inst, t, a) }
+    if r.kind == UNPACK { return pack_fits(m, inst, a, t) }
+    return check.is_fl(m, t) && all_like(m, pos, 2, t, false) && operand(m, pos, 2) == parse.comp_type(m, t) // refract
+}
+
+fn check(m: *mut parse.Module, pos: usize, wc: usize) -> u32 {
+    let inst: u32 = parse.w32(m, pos + 4)
+    let r: Rule = rule_of(inst)
+    if parse.w32(m, pos + 3) != (*m).glsl_id || (*m).glsl_id == 0 || r.kind == NOT_KNOWN { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    if wc != r.operands + 5 || !fits(m, pos, inst, r) { return check.bad(m, parse.E_OPERAND, pos) }
+    return 0
+}

@@ -56,6 +56,14 @@ fn clamp01(p: *mut prog.Prog, v: u32) -> u32 {
     return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, v, prog.fconst(p, 0.0f)), prog.fconst(p, 1.0f))
 }
 
+// attachments hold 0..1, so the constant is limited like every other operand
+fn blend_constant(s: *mut state.Pixel, k: usize) -> f32 {
+    let v: f32 = (*s).blend_constant[k]
+    if !(v > 0.0f) { return 0.0f }
+    if v > 1.0f { return 1.0f }
+    return v
+}
+
 fn inverse(p: *mut prog.Prog, v: u32) -> u32 { return prog.bin(p, op.OP_FSUB, prog.fconst(p, 1.0f), v) }
 
 fn factor(p: *mut prog.Prog, s: *mut state.Pixel, code: u32, src: *mut Color, dst: *mut Color, k: usize) -> u32 {
@@ -68,10 +76,10 @@ fn factor(p: *mut prog.Prog, s: *mut state.Pixel, code: u32, src: *mut Color, ds
     if code == F_INV_SRC_ALPHA { return inverse(p, (*src).c[ALPHA]) }
     if code == F_DST_ALPHA { return (*dst).c[ALPHA] }
     if code == F_INV_DST_ALPHA { return inverse(p, (*dst).c[ALPHA]) }
-    if code == F_CONST_COLOR { return prog.fconst(p, (*s).blend_constant[k]) }
-    if code == F_INV_CONST_COLOR { return prog.fconst(p, 1.0f - (*s).blend_constant[k]) }
-    if code == F_CONST_ALPHA { return prog.fconst(p, (*s).blend_constant[ALPHA]) }
-    if code == F_INV_CONST_ALPHA { return prog.fconst(p, 1.0f - (*s).blend_constant[ALPHA]) }
+    if code == F_CONST_COLOR { return prog.fconst(p, blend_constant(s, k)) }
+    if code == F_INV_CONST_COLOR { return prog.fconst(p, 1.0f - blend_constant(s, k)) }
+    if code == F_CONST_ALPHA { return prog.fconst(p, blend_constant(s, ALPHA)) }
+    if code == F_INV_CONST_ALPHA { return prog.fconst(p, 1.0f - blend_constant(s, ALPHA)) }
     if code == F_SRC_ALPHA_SATURATE && k != ALPHA { return prog.bin(p, op.OP_FMIN, (*src).c[ALPHA], inverse(p, (*dst).c[ALPHA])) }
     return prog.fconst(p, 1.0f)
 }
@@ -95,11 +103,30 @@ fn mix(p: *mut prog.Prog, s: *mut state.Pixel, src: *mut Color, dst: *mut Color,
     return prog.bin(p, op.OP_FADD, x, y)
 }
 
+// do the two factors of a sum add up to one?
+fn is_average(fs: u32, fd: u32) -> bool {
+    return (fs == F_ONE && fd == F_ZERO) || (fs == F_ZERO && fd == F_ONE) || (fs >= F_SRC_COLOR && fs <= F_DST_ALPHA && fs & 1 == 0 && fd == fs + 1)
+}
+
+// back into 0..1. Both operands are in range already, so only the side that the operation can leave needs a limit
+fn limit(p: *mut prog.Prog, b: *mut state.Blend, k: usize, v: u32) -> u32 {
+    var how: u32 = (*b).op
+    var average: bool = is_average((*b).src, (*b).dst)
+    if k == ALPHA {
+        how = (*b).op_alpha
+        average = is_average((*b).src_alpha, (*b).dst_alpha)
+    }
+    if how == OP_ADD && !average { return prog.bin(p, op.OP_FMIN, v, prog.fconst(p, 1.0f)) }
+    if how == OP_SUBTRACT || how == OP_REVERSE_SUBTRACT { return prog.bin(p, op.OP_FMAX, v, prog.fconst(p, 0.0f)) }
+    return v
+}
+
+// v: channels in 0..1
 fn pack(p: *mut prog.Prog, format: u32, v: *mut Color) -> u32 {
     var word: u32 = prog.iconst(p, 0)
     var k: usize = 0
     while k < 4 {
-        let scaled: u32 = prog.bin(p, op.OP_FMUL, clamp01(p, (*v).c[k]), prog.fconst(p, 255.0f))
+        let scaled: u32 = prog.bin(p, op.OP_FMUL, (*v).c[k], prog.fconst(p, 255.0f))
         let bits: u32 = prog.un(p, op.OP_F2I, prog.bin(p, op.OP_FADD, scaled, prog.fconst(p, 0.5f)))
         word = prog.bin(p, op.OP_OR, word, prog.bin(p, op.OP_SHL, bits, prog.iconst(p, shift_of(format, k))))
         k = k + 1
@@ -130,7 +157,7 @@ fn write(p: *mut prog.Prog, s: *mut state.Pixel, src: *mut Color, old: u32) -> u
         var dst: Color = unpack(p, (*s).color, old)
         k = 0
         while k < 4 {
-            out.c[k] = mix(p, s, &over, &dst, k)
+            out.c[k] = limit(p, &(*s).blend, k, mix(p, s, &over, &dst, k))
             k = k + 1
         }
     }

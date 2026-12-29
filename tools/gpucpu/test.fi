@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpucpu/test.fi -- lib/gpu/cpu on the host: which pixels a triangle covers, clipping, picture edges, and the evaluator as a second
+// opinion on the machine code. What shaders and fixed-function state look like is compared with lavapipe in tools/vulkan.
+//
+// Every fragment adds 1 to the red byte. A mesh that covers the picture without gaps must therefore leave exactly 1 everywhere.
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.cpu.state
+import gpu.cpu.link
+import gpu.cpu.exec
+import gpu.cpu.setup
+import gpu.cpu.surface
+import gpu.cpu.raster
+
+const GUARD: usize = 256 // words around every attachment that must stay as they are
+const UNTOUCHED: u32 = 0xA5A5A5A5
+const CELLS: usize = 7
+const POINTS: usize = 64 // (CELLS + 1) squared
+const TEST_LESS: u32 = 1
+const STENCIL_INCREMENT: u32 = 3
+const STENCIL_INVERT: u32 = 5
+
+static mut failed: i32 = 0
+
+fn check(name: str, ok: bool) {
+    if ok { io.fmt_print(f"OK    {name}\n") }
+    else { failed = failed + 1; io.fmt_print(f"FAIL  {name}\n") }
+}
+
+struct Scene {
+    w: usize,
+    h: usize,
+    color: u64, // each with GUARD words in front and behind
+    depth: u64,
+    stencil: u64,
+    linked: link.Linked,
+    units: link.Units,
+    shader: exec.Exec,
+    memory: raster.Memory,
+    table: u64,
+    env: eval.Env,
+    pixel: state.Pixel,
+    seed: u32,
+}
+
+fn next(s: *mut Scene) -> f32 {
+    var x: u32 = (*s).seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    (*s).seed = x
+    return (x >> 8) as f32 / 16777216.0f
+}
+
+fn bytes_of(s: *mut Scene) -> usize { return ((*s).w * (*s).h + 2 * GUARD) * 4 }
+
+fn attachment(s: *mut Scene) -> u64 {
+    let base: u64 = rt.heap_alloc(bytes_of(s))
+    var i: usize = 0
+    while i < bytes_of(s) / 4 {
+        rt.st32(base, i, UNTOUCHED)
+        i = i + 1
+    }
+    return base
+}
+
+fn inside(base: u64) -> u64 { return base + (GUARD * 4) as u64 }
+
+fn clear(s: *mut Scene) {
+    var i: usize = 0
+    while i < (*s).w * (*s).h {
+        rt.st32(inside((*s).color), i, 0)
+        rt.st32(inside((*s).depth), i, 0x3F800000)
+        rt.st8(inside((*s).stencil), i, 0)
+        i = i + 1
+    }
+}
+
+// red += 1; varying 0 decides nothing but has to be interpolated
+fn counting_shader() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, 0, prog.fconst(&p, 1.0f / 255.0f))
+    prog.stout(&p, 1, prog.ldin(&p, op.T_F, 0))
+    prog.stout(&p, 2, prog.fconst(&p, 0.0f))
+    prog.stout(&p, 3, prog.fconst(&p, 0.0f))
+    return p
+}
+
+fn adding() -> state.Pixel {
+    var s: state.Pixel = state.pixel_new()
+    s.color = state.FORMAT_RGBA8
+    s.blend = state.Blend { on: true, src: 1, dst: 1, op: 0, src_alpha: 1, dst_alpha: 1, op_alpha: 0 }
+    return s
+}
+
+fn scene_new(w: usize, h: usize, pixel: state.Pixel) -> *mut Scene {
+    let s: *mut Scene = rt.heap_alloc(size_of[Scene]()) as *mut Scene
+    rt.mem_set(s as u64, 0 as u8, size_of[Scene]())
+    (*s).w = w
+    (*s).h = h
+    (*s).seed = 12345
+    (*s).pixel = pixel
+    (*s).color = attachment(s)
+    (*s).depth = attachment(s)
+    (*s).stencil = attachment(s)
+    var modes: [u8; 256] = [0 as u8; 256]
+    var src: prog.Prog = counting_shader()
+    let linked: bool = link.link(&src, (&modes[0]) as u64, &(*s).pixel, &(*s).units, &(*s).linked)
+    check("the pixel program is built", linked && exec.build(&(*s).shader, (*s).linked.p))
+    (*s).memory = raster.memory_new()
+    (*s).table = rt.heap_alloc(256 * 16)
+    rt.mem_set((*s).table, 0 as u8, 256 * 16)
+    rt.st64((*s).table, (link.TRI_BUFFER as usize) * 2, (*s).memory.tri)
+    rt.st64((*s).table, (link.TRI_BUFFER as usize) * 2 + 1, (link.TRI_WORDS * 4) as u64)
+    (*s).env = eval.env_new((*s).memory.inputs, 0)
+    (*s).env.buffers = (*s).table
+    (*s).env.nbuffers = 256
+    clear(s)
+    return s
+}
+
+fn raster_of(s: *mut Scene) -> raster.Raster {
+    let w: i64 = (*s).w as i64
+    let h: i64 = (*s).h as i64
+    return raster.Raster {
+        target: surface.Target { color: inside((*s).color), depth: inside((*s).depth), stencil: inside((*s).stencil), w: w, h: h },
+        rect: raster.Rect { x0: 0, y0: 0, x1: w - 1, y1: h - 1 },
+        view: setup.View { x: 0.0, y: 0.0, w: w as f64, h: h as f64, near: 0.0, far: 1.0 },
+        cull: setup.Cull { front: false, back: false, clockwise: false },
+        linked: &(*s).linked, shader: &(*s).shader, env: &(*s).env, m: &(*s).memory,
+        uses: [true, (*s).pixel.depth, (*s).pixel.stencil],
+    }
+}
+
+// ---- meshes: position x y z w and one varying per point
+
+struct Mesh { v: [f32; 320] }
+
+fn draw_mesh(s: *mut Scene, m: *mut Mesh) {
+    var r: raster.Raster = raster_of(s)
+    let base: u64 = (&(*m).v[0]) as u64
+    var i: usize = 0
+    while i < CELLS * CELLS {
+        let a: usize = (i / CELLS) * (CELLS + 1) + i % CELLS
+        let c: [usize; 4] = [a, a + 1, a + CELLS + 1, a + CELLS + 2]
+        var p: [u64; 4] = [0 as u64; 4]
+        var k: usize = 0
+        while k < 4 {
+            p[k] = base + (c[k] * 20) as u64
+            k = k + 1
+        }
+        // both diagonals and both windings appear
+        var one: [u64; 3] = [p[0], p[1], p[2]]
+        var two: [u64; 3] = [p[2], p[1], p[3]]
+        if i % 2 == 1 {
+            one = [p[0], p[3], p[1]]
+            two = [p[0], p[2], p[3]]
+        }
+        raster.triangle(&r, &one)
+        raster.triangle(&r, &two)
+        i = i + 1
+    }
+}
+
+// inner points move freely inside their cell, the border lies outside of the picture; every point has its own w
+fn crooked_mesh(s: *mut Scene, reach: f32) -> Mesh {
+    var m: Mesh = Mesh { v: [0.0f; 320] }
+    var i: usize = 0
+    while i < POINTS {
+        let col: usize = i % (CELLS + 1)
+        let row: usize = i / (CELLS + 1)
+        var x: f32 = (col as f32 / CELLS as f32 * 2.0f - 1.0f) * reach
+        var y: f32 = (row as f32 / CELLS as f32 * 2.0f - 1.0f) * reach
+        if col != 0 && col != CELLS { x = x + (next(s) - 0.5f) * 0.4f * reach / CELLS as f32 }
+        if row != 0 && row != CELLS { y = y + (next(s) - 0.5f) * 0.4f * reach / CELLS as f32 }
+        let w: f32 = 0.5f + next(s) * 3.0f
+        put_point(&m, i, x * w, y * w, next(s) * w, w)
+        i = i + 1
+    }
+    return m
+}
+
+fn put_point(m: *mut Mesh, i: usize, x: f32, y: f32, z: f32, w: f32) {
+    (*m).v[i * 5] = x
+    (*m).v[i * 5 + 1] = y
+    (*m).v[i * 5 + 2] = z
+    (*m).v[i * 5 + 3] = w
+    (*m).v[i * 5 + 4] = 1.0f / 255.0f
+}
+
+// a floor that starts behind the eye: w runs from negative to positive, so most cells of the first rows are cut
+fn floor_mesh(s: *mut Scene) -> Mesh {
+    var m: Mesh = Mesh { v: [0.0f; 320] }
+    var i: usize = 0
+    while i < POINTS {
+        let across: f32 = (i % (CELLS + 1)) as f32 / CELLS as f32 * 2.0f - 1.0f
+        let along: f32 = (i / (CELLS + 1)) as f32 / CELLS as f32
+        let w: f32 = along * 6.0f - 1.3f
+        put_point(&m, i, across * 40.0f, 0.9f, w - 0.1f, w)
+        i = i + 1
+    }
+    return m
+}
+
+// ---- judging
+
+fn count_red(s: *mut Scene, want: u32) -> usize {
+    var n: usize = 0
+    var i: usize = 0
+    while i < (*s).w * (*s).h {
+        if (rt.ld32(inside((*s).color), i) & 255) == want { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+fn guard_is_whole(s: *mut Scene, base: u64) -> bool {
+    var i: usize = 0
+    while i < GUARD {
+        if rt.ld32(base, i) != UNTOUCHED || rt.ld32(base, bytes_of(s) / 4 - 1 - i) != UNTOUCHED { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn guards(s: *mut Scene) -> bool { return guard_is_whole(s, (*s).color) && guard_is_whole(s, (*s).depth) && guard_is_whole(s, (*s).stencil) }
+
+fn hash(s: *mut Scene) -> u64 {
+    var h: u64 = 1469598103934665603
+    let bases: [u64; 3] = [(*s).color, (*s).depth, (*s).stencil]
+    var k: usize = 0
+    while k < 3 {
+        var i: usize = 0
+        while i < bytes_of(s) / 4 {
+            h = (h ^ (rt.ld32(bases[k], i) as u64)) *% 1099511628211
+            i = i + 1
+        }
+        k = k + 1
+    }
+    return h
+}
+
+// ---- tests
+
+fn test_cover(w: usize, h: usize, reach: f32) {
+    let s: *mut Scene = scene_new(w, h, adding())
+    var good: bool = true
+    var round: usize = 0
+    while round < 20 {
+        clear(s)
+        var m: Mesh = crooked_mesh(s, reach)
+        draw_mesh(s, &m)
+        if count_red(s, 1) != w * h { good = false }
+        round = round + 1
+    }
+    check("a mesh covers every pixel exactly once", good)
+    if !good { io.fmt_print(f"      size {w as u64} x {h as u64}: none {count_red(s, 0) as u64}, once {count_red(s, 1) as u64}, twice {count_red(s, 2) as u64}\n") }
+    check("nothing outside of the attachments changed", guards(s))
+}
+
+fn test_floor() {
+    let s: *mut Scene = scene_new(61, 47, adding())
+    var m: Mesh = floor_mesh(s)
+    draw_mesh(s, &m)
+    let once: usize = count_red(s, 1)
+    // y = 0.9 / w: the nearest visible point (w = 0.9) touches the lower edge, the far end (w = 4.7) lies at y = 0.19
+    let rows: usize = 47 - 28
+    check("a floor that passes the eye is cut without gaps or overlaps", once + count_red(s, 0) == 61 * 47 && once >= 61 * (rows - 1) && once <= 61 * (rows + 1))
+    if once % 61 != 0 { io.fmt_print(f"      {once as u64} pixels\n") }
+}
+
+fn test_scissor() {
+    let s: *mut Scene = scene_new(40, 30, adding())
+    var r: raster.Raster = raster_of(s)
+    r.rect = raster.Rect { x0: 7, y0: 5, x1: 22, y1: 17 }
+    var v: [f32; 15] = [-9.0f, -9.0f, 0.5f, 1.0f, 0.0f, 9.0f, -9.0f, 0.5f, 1.0f, 0.0f, 0.0f, 9.0f, 0.5f, 1.0f, 0.0f]
+    let base: u64 = (&v[0]) as u64
+    var t: [u64; 3] = [base, base + 20, base + 40]
+    raster.triangle(&r, &t)
+    var ok: bool = count_red(s, 1) == 16 * 13
+    if rt.ld32(inside((*s).color), 5 * 40 + 7) & 255 != 1 || rt.ld32(inside((*s).color), 17 * 40 + 22) & 255 != 1 { ok = false }
+    check("the rectangle limits drawing to its pixels", ok)
+}
+
+fn everything() -> state.Pixel {
+    var s: state.Pixel = adding()
+    s.depth = true
+    s.depth_write = true
+    s.depth_compare = TEST_LESS
+    s.stencil = true
+    s.front.pass = STENCIL_INCREMENT
+    s.back.pass = STENCIL_INCREMENT
+    s.front.depth_fail = STENCIL_INVERT
+    s.back.depth_fail = STENCIL_INVERT
+    return s
+}
+
+fn draw_layers(s: *mut Scene) -> u64 {
+    clear(s)
+    (*s).seed = 777
+    var round: usize = 0
+    while round < 4 {
+        var m: Mesh = crooked_mesh(s, 1.3f)
+        draw_mesh(s, &m)
+        round = round + 1
+    }
+    return hash(s)
+}
+
+fn test_evaluator(w: usize, h: usize) {
+    let s: *mut Scene = scene_new(w, h, everything())
+    let native: u64 = draw_layers(s)
+    let compiled: bool = (*s).shader.code.entry != 0
+    let mixed: bool = count_red(s, 1) != w * h && count_red(s, 1) != 0
+    (*s).shader.code.entry = 0
+    let reference: u64 = draw_layers(s)
+    check("layers with depth, stencil and blending: machine code and evaluator draw the same", compiled && mixed && native == reference)
+    check("nothing outside of the attachments changed", guards(s))
+}
+
+fn main() -> i32 {
+    test_cover(64, 48, 1.7f)
+    test_cover(61, 47, 1.1f)
+    test_cover(3, 5, 1.3f)
+    test_cover(1, 1, 2.0f)
+    test_cover(330, 3, 300.0f)
+    test_floor()
+    test_scissor()
+    test_evaluator(64, 48)
+    test_evaluator(293, 7)
+    if failed == 0 { return 0 }
+    return 1
+}
