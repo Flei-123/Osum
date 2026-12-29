@@ -35,6 +35,10 @@ while IFS='|' read -r name toolkit category envs cmd wait hold; do
     busybox kill -9 $PID 2>/dev/null
     echo "GUIAPP log $name: $(busybox tail -c 3000 /tmp/$name.log | busybox tr '\n' ' ')"
     echo "GUIAPP files $name: $(busybox find /root /tmp -maxdepth 2 -name 'probe*' | busybox tr '\n' ' ')"
+    # documents leave the guest as base64 so the host can open them
+    for f in /root/probe*.docx; do
+        [ -f "$f" ] && echo "GUIAPP docx $name: $(busybox base64 "$f" | busybox tr -d '\n')" && busybox rm "$f"
+    done
     echo "GUIAPP end $name"
 done < /etc/guiapps.conf
 echo FX-END
