@@ -7,6 +7,8 @@ import pngfit.png
 import std.rt
 import tls.tls
 import tls.x509
+import httpget.httpbody
+import httpget.httpframe
 import jarvisd.jdbase
 import jarvisd.jdtable
 import jarvisd.jdphase
@@ -982,46 +984,27 @@ fn http_request(req: *mut rt.Buf, rumpfn: usize) {
     rt.buf_push_bytes(req, (&crlf[0]) as u64, 4)
 }
 
-fn http_number(p: u64, n: usize) -> u64 {
-    if n < 12 {
-        return 0
-    }
-    var i: usize = 0
-    while i < n && rt.ld8(p, i) != 32 as u8 {
-        i = i + 1
-    }
-    i = i + 1
-    var v: u64 = 0
-    var z: usize = 0
-    while i < n && z < 3 {
-        let c: u8 = rt.ld8(p, i)
-        if c < 48 as u8 || c > 57 as u8 {
-            return 0
-        }
-        v = v * 10 + ((c - 48 as u8) as u64)
-        i = i + 1
-        z = z + 1
-    }
-    return v
-}
-
-fn http_body_from(p: u64, n: usize) -> usize {
-    var i: usize = 0
-    while i + 3 < n {
-        if rt.ld8(p, i) == 13 as u8 && rt.ld8(p, i + 1) == 10 as u8
-            && rt.ld8(p, i + 2) == 13 as u8 && rt.ld8(p, i + 3) == 10 as u8 {
-            return i + 4
-        }
-        i = i + 1
-    }
-    return n
-}
-
 fn net_timeout_ms() -> u64 {
     if jdbase.k_legacy {
         return jdbase.LEGACY_NET_TIMEOUT_MS
     }
     return jdbase.NET_TIMEOUT_MS
+}
+
+// Only a whole 200 reply is handed to the line reader: a cut-off body could end inside a command.
+fn reply_usable(reply: *mut httpframe.Frame) -> bool {
+    let code: u64 = httpframe.frame_status(reply)
+    if code == 200 && httpframe.frame_complete(reply) {
+        return true
+    }
+    say("jarvisd: server answered ")
+    say_num(code)
+    say("\n")
+    jdbase.k_fail_kind = jdbase.FAIL_STATUS
+    if code == 0 || code == 200 {
+        jdbase.k_fail_kind = jdbase.FAIL_RECV
+    }
+    return false
 }
 
 fn https_wechsel(d: *mut jdbase.Wire, body: u64, rumpfn: usize) -> bool {
@@ -1088,38 +1071,28 @@ fn https_wechsel(d: *mut jdbase.Wire, body: u64, rumpfn: usize) -> bool {
     }
 
     enter_phase(jdphase.PHASE_RECV)
-    var roh: rt.Buf = rt.buf_new()
+    var reply: httpframe.Frame = httpframe.frame_new()
     var chunk: [u8; 4096] = [0; 4096]
-    while true {
+    while !httpframe.frame_done(&reply) {
         var rerr: bool = false
         let n: usize = tls.tls_read(&t, (&chunk[0]) as u64, 4096 as usize)
         catch | e | fail_len(&rerr)
         if rerr || n == 0 {
+            if rerr || tls.tls_truncated(&t) {
+                httpframe.frame_cut(&reply)
+            }
             break
         }
-        rt.buf_push_bytes(&roh, (&chunk[0]) as u64, n)
+        httpbody.feed(&reply, (&chunk[0]) as u64, n, &(*d).puf)
     }
     tls.tls_close(&t)
     tls.tls_free(&t)
     net.close(&c)
 
-    let code: u64 = http_number(roh.ptr, roh.len)
-    if code != 200 {
-        say("jarvisd: server answered ")
-        say_num(code)
-        say("\n")
-        jdbase.k_fail_kind = jdbase.FAIL_STATUS
-        if code == 0 {
-            jdbase.k_fail_kind = jdbase.FAIL_RECV
-        }
-        rt.buf_free(&roh)
+    if !reply_usable(&reply) {
+        rt.buf_clear(&(*d).puf)
         return false
     }
-    let ab: usize = http_body_from(roh.ptr, roh.len)
-    if ab < roh.len {
-        rt.buf_push_bytes(&(*d).puf, roh.ptr + ab as u64, roh.len - ab)
-    }
-    rt.buf_free(&roh)
     jdbase.k_fail_kind = jdbase.FAIL_NONE
     enter_phase(jdphase.PHASE_IDLE)
     gut_gemeldet()

@@ -2,7 +2,7 @@
 # Section 30 of tools/osupdate/run.sh (sourced; needs section 1 of it).
 # The "old device" runs a kernel that trusts only the pre-rotation keys and carries two driver packages
 # signed with the old development key. One real update brings the release kernel and, in the same
-# trial-protected overlay, the re-signed copy of ONE of them; the other one is the control that the old
+# trial-protected update (--drivers), the re-signed copy of ONE of them; the other one is the control that the old
 # key is dead afterwards. A device with a rolled back trial would get its old packages back with the old kernel.
 
 echo "== 30. module key rotation through a real update =="
@@ -21,15 +21,12 @@ mkdir -p "$K30/img"
 bash tools/kernel/recommit.sh "$K30/new.mb.elf" "$NEW" "$K30/img/osum.mb" > /dev/null \
     && ok "release kernel prepared (commit $NEW)" || bad "recommit of the release kernel"
 
-for pkg in rotated left; do
-    bash tools/module/build.sh "$K30/$pkg.omod" --source module/store/edudemo.fi --seed "$OLDSEED" > "$K30/$pkg.log" 2>&1 \
-        || { tail -3 "$K30/$pkg.log"; bad "module $pkg"; }
-done
-# "rotated" claims the test device and is delivered again by the update; "left" is nobody's concern.
-python3 tools/drvstore/mkpkg.py build "$K30/pk" --module "$K30/rotated.omod" --name edudemo --match "pci 1234:11e8" --rights mmio --seed "$OLDSEED" > /dev/null
-python3 tools/drvstore/mkpkg.py build "$K30/pk" --module "$K30/left.omod" --name olddemo --match "pci 1234:0001" --rights mmio --seed "$OLDSEED" > /dev/null
+# the image of section 1 has both packages installed, signed with the old key: the update delivers
+# edudemo again, olddemo is nobody's concern
+mkdir -p "$K30/pk"
+cp -a "$OUT/drv-old/edudemo" "$OUT/drv-old/olddemo" "$K30/pk/"
 
-python3 tools/module/resign.py "$K30/ovl" "$K30/pk/edudemo" --seed "$NEWSEED" > "$K30/resign.log" 2>&1 \
+python3 tools/module/resign.py "$K30/resigned" "$K30/pk/edudemo" --seed "$NEWSEED" > "$K30/resign.log" 2>&1 \
     && ok "package re-signed with the release key" || { cat "$K30/resign.log"; bad "resign.py"; }
 cp "$K30/pk/edudemo/driver.inf.sig" "$K30/sig.keep"
 printf 'X' | dd of="$K30/pk/edudemo/driver.inf.sig" bs=1 count=1 conv=notrunc status=none
@@ -37,20 +34,12 @@ python3 tools/module/resign.py "$K30/tampered" "$K30/pk/edudemo" --seed "$NEWSEE
     && bad "resign.py blessed a tampered package" || ok "counter-proof: resign.py refuses a tampered package"
 cp "$K30/sig.keep" "$K30/pk/edudemo/driver.inf.sig"
 
-pubt "$K30/img" "$K30/feed" dev --count 200 --overlay "$K30/ovl" --gz \
+pubt "$K30/img" "$K30/feed" dev --count 200 --drivers "$K30/resigned" --gz \
     && ok "update published: release kernel + re-signed package" || { cat "$OUT/pub.log"; bad "publish keyrot"; }
 
-# the old device: basis disk, old kernel in slot A; a first live update (same kernel, no trial) puts the old packages there
-mkdir -p "$K30/img-old" "$K30/ovl-old/lib/drivers"
-cp "$K30/old.mb" "$K30/img-old/osum.mb"
-cp -a "$K30/pk/edudemo" "$K30/pk/olddemo" "$K30/ovl-old/lib/drivers/"
-pubt "$K30/img-old" "$K30/feed-old" dev --count 150 --overlay "$K30/ovl-old" --gz \
-    && ok "old state published: old kernel + old packages" || { cat "$OUT/pub.log"; bad "publish old state"; }
+# the old device: basis disk with the old kernel in slot A
 fresh_disk
 esp_put "$K30/old.mb" osum.mb
-dienst "$K30/feed-old" || bad "feed does not start"
-lauf k0 "ota system apply;exit" > /dev/null
-hat "$OUT/k0.txt" "system: overlay" "old state installed on the device"
 
 export OSUM_QEMU_EXTRA="-device edu"
 dienst "$K30/feed" || bad "feed does not start"

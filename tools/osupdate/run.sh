@@ -55,6 +55,7 @@
 #      tree before the fix (OTA overwrote INFO/start of an active package).
 #  30. module key rotation (r109, sec_keyrotate.sh): a device whose kernel trusts only the old keys takes a real
 #      update to the release kernel plus re-signed driver packages; afterwards only the new key is accepted
+#  31. driver packages travel with the stand (drivers.part.sh): only installed ones are renewed
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -77,6 +78,8 @@ PORT=${OSU_PORT:-$(( 18000 + ($$ % 900) ))}
 NETZ="nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0"
 export OSUM_CPU=${OSUM_CPU:-SandyBridge}   # no AVX2 for /bin/fetch (docs/OTA.md)
 export OTA_DRIVE=${OTA_DRIVE:-ahci}      # installed disk on AHCI (DMA): ESP file copies of 8.6 MB take 30 s instead of >10 min over IDE PIO
+# the test packages are signed with the development key, which a product (release) kernel refuses
+export OSUM_KEY_PROFILE=test
 
 pass=0
 fail=0
@@ -192,8 +195,21 @@ bash tools/bootloader/build.sh "$OUT/osboot-base.efi" > "$OUT/osboot-base.log" 2
 { cat "$OUT/osboot-base.efi"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
 printf 'timeout 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
+# driver packages: version 1 installed in the image, version 2 (plus one the device lacks) in the stand.
+# olddemo is never delivered again (section 30: the package a key rotation leaves dead).
+bash tools/module/build.sh "$OUT/edudemo.omod" --source module/store/edudemo.fi > "$OUT/edudemo.log" 2>&1 || bad "edudemo module"
+mkdrv() { python3 tools/drvstore/mkpkg.py build "$1" --name "$2" --version "$3" --module "$OUT/edudemo.omod" --match "${4:-pci 1234:11e8}" --rights mmio > /dev/null; }
+mkdrv "$OUT/drv-old" edudemo 1
+mkdrv "$OUT/drv-old" olddemo 1 "pci 1234:0001"
+mkdrv "$OUT/drv-new" edudemo 2
+mkdrv "$OUT/drv-new" otherpkg 2
+DRV_FILES="/lib/ /lib/drivers/"
+for d in "$OUT"/drv-old/*; do
+    DRV_FILES="$DRV_FILES /lib/drivers/$(basename "$d")/"
+    for f in "$d"/*; do DRV_FILES="$DRV_FILES /lib/drivers/$(basename "$d")/$(basename "$f")=$f"; done
+done
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
-    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
+    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin $DRV_FILES" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "image built (kernel $(stat -c%s "$OUT/k.mb") octets)" || { tail -20 "$OUT/build.log"; bad "install/build.sh"; }
 INSTALL_DEV=hda; [ "$OTA_DRIVE" = ahci ] && INSTALL_DEV=sda
@@ -1280,6 +1296,11 @@ fi
 
 if want 30; then
     . tools/osupdate/sec_keyrotate.sh
+fi
+
+if want 31; then
+echo "== 31. driver packages are renewed with the system (drivers.part.sh) =="
+. tools/osupdate/drivers.part.sh
 fi
 
 echo

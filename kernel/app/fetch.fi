@@ -9,6 +9,7 @@ import tls.x509
 import tls.roots
 import tls.clockgate
 import httpget.httpfile
+import httpget.httpframe
 import httpget.httpsink
 import libc.dns
 import cast.cclock
@@ -414,11 +415,11 @@ fn main(start: u64) -> i32 {
     var dg: [u8; 32] = [0; 32]
     httpsink.sink_raw_digest(&dest.sink, (&dg[0]) as u64)
     hex_line(&out, "fetch: sha256 ", (&dg[0]) as u64, 32)
-    if dest.sink.phase == httpsink.PHASE_BODY {
-        if dest.sink.chunked && !dest.sink.framing_bad {
+    if dest.sink.frame.phase == httpframe.PHASE_BODY {
+        if dest.sink.frame.chunked && !dest.sink.frame.framing_bad {
             num_line(&out, "fetch: chunked ", 1)
         }
-        num_line(&out, "fetch: body ", dest.sink.body_octets)
+        num_line(&out, "fetch: body ", dest.sink.frame.body_octets)
         var bd: [u8; 32] = [0; 32]
         httpsink.sink_body_digest(&dest.sink, (&bd[0]) as u64)
         hex_line(&out, "fetch: bodysha ", (&bd[0]) as u64, 32)
@@ -463,10 +464,10 @@ fn main(start: u64) -> i32 {
 
 // Exit 4 keeps the partial file on purpose: `-b <resume_at>` continues it.
 fn report_incomplete(out: *mut rt.Buf, sink: *mut httpsink.Sink, from: u64) {
-    if (*sink).has_length {
-        num_line(out, "fetch: expected ", (*sink).content_length)
+    if (*sink).frame.has_length {
+        num_line(out, "fetch: expected ", (*sink).frame.content_length)
     }
-    num_line(out, "fetch: resume_at ", from + (*sink).body_octets)
+    num_line(out, "fetch: resume_at ", from + (*sink).frame.body_octets)
     io.print("fetch: incomplete, the connection ended before the whole body arrived\n")
 }
 
@@ -549,6 +550,9 @@ fn over_tls(c: *mut net.Conn, out: *mut rt.Buf, dest: *mut httpfile.Dest,
         let n: usize = tls.tls_read(&t, (&chunk[0]) as u64, CHUNK)
         catch | e | tls.tls_fail_len(out, e, &rerr)
         if rerr || n == 0 {
+            if rerr || tls.tls_truncated(&t) {
+                httpsink.sink_cut(&(*dest).sink)
+            }
             break
         }
         httpfile.dest_feed(dest, (&chunk[0]) as u64, n)
@@ -583,6 +587,9 @@ fn plain(c: *mut net.Conn, out: *mut rt.Buf, dest: *mut httpfile.Dest,
         let n: usize = net.read(c, (&chunk[0]) as u64, CHUNK)
         catch fail_len(&rerr)
         if rerr || n == 0 {
+            if rerr {
+                httpsink.sink_cut(&(*dest).sink)
+            }
             break
         }
         httpfile.dest_feed(dest, (&chunk[0]) as u64, n)

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Re-sign driver packages for a key rotation, as an overlay for the system update.
+"""Re-sign driver packages for a key rotation, to ship them with the system update.
 
-    resign.py <overlay-out> <package-dir>... [--seed FILE] [--accept FILE]
+    resign.py <out> <package-dir>... [--seed FILE] [--accept FILE]
 
 For every package (driver.inf, driver.inf.sig, *.omod) a complete copy signed with
---seed (default: the release seed) is written to <overlay-out>/lib/drivers/<name>/.
+--seed (default: the release seed) is written to <out>/<name>/ (publish_system.py --drivers <out>).
 A package is taken only if every signature verifies against a key of --accept
 (default: keys.transition), so a tampered package is never blessed with the new key.
 """
@@ -18,9 +18,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mkomod  # noqa: E402
 import signkey  # noqa: E402
-
-# publish_system.py refuses longer absolute overlay paths.
-OVERLAY_PATH_MAX = 60
 
 
 def trusted_keys(path):
@@ -72,17 +69,13 @@ def main(argv):
     args = ap.parse_args(argv)
     seed = signkey.read_seed(args.seed or signkey.seed_path("release"))
     keys = trusted_keys(args.accept)
-    # Everything is checked and signed before the first file is written: no half-rotated overlay.
+    # Everything is checked and signed before the first file is written: no half-rotated set.
     plan = {}
     for package in args.packages:
         name = os.path.basename(os.path.normpath(package))
         for leaf, content in resigned_files(package, keys, seed).items():
-            target = "/lib/drivers/%s/%s" % (name, leaf)
-            if len(target) > OVERLAY_PATH_MAX:
-                sys.exit("resign: overlay path too long: %s" % target)
-            plan[target] = content
-    for target, content in plan.items():
-        dest = args.out + target
+            plan[os.path.join(args.out, name, leaf)] = content
+    for dest, content in plan.items():
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest, "wb") as f:
             f.write(content)

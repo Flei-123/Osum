@@ -23,12 +23,14 @@ trusted-key policy compiled into every kernel (`lib/modpolicy/policydata.fi`).
 Devices running a kernel from before the rotation trust only the dev and old delivery keys, so a release kernel
 rejects their dev-signed driver packages. One update carries both halves:
 1. Get every driver package installed on the devices (a directory per package, as in `/lib/drivers/<name>`).
-2. `python3 tools/module/resign.py <overlay-dir> <package>... --seed <release.seed>` checks each package against the
-   keys of `keys.transition` and writes the re-signed copy into `<overlay-dir>/lib/drivers/<name>/`.
-3. Publish the `release` kernel with that overlay (`OVL_EXTRA_DIR=<overlay-dir> bash tools/ota/feed-dev.sh ...`): the old device
-   accepts the update (feed signing is a separate key), and after the confirmed trial boot only the release key loads.
-   A rolled back trial restores the old kernel together with the old packages.
-A package left out of the overlay is rejected afterwards; `--key-profile transition` (dev + old delivery + release)
+2. `python3 tools/module/resign.py <driver-dir> <package>... --seed <release.seed>` checks each package against the
+   keys of `keys.transition` and writes the re-signed copy into `<driver-dir>/<name>/`.
+3. Publish the `release` kernel with those packages (`FEED_DRIVERS=<driver-dir> bash tools/ota/feed-dev.sh ...`, the one
+   way driver packages travel, see `kernel/user/ota/apply/`): the old device renews the packages it has, accepts the
+   update (feed signing is a separate key), and after the confirmed trial boot only the release key loads.
+   A rolled back trial restores the old kernel together with the old packages. Packages that feed-dev builds itself are
+   already signed with the module seed of the build.
+A package left out is rejected afterwards; `--key-profile transition` (dev + old delivery + release)
 is the fallback when the installed packages of a device are unknown.
 
 ## Tests

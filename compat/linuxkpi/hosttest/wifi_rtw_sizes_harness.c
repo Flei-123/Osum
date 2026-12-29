@@ -5,6 +5,7 @@
 #include <osum/lkpi80211.h>
 #include <linux/ieee80211.h>
 #include "lkpi_common.h"
+#include "wifi_wiphy_lock_stub.h"
 
 #if !defined(RTW_PRIV_BYTES) || !defined(RTW_VIF_BYTES) || !defined(RTW_STA_BYTES) || !defined(RTW_TXQ_BYTES) || \
 	!defined(RTW_CHANCTX_BYTES) || !defined(RTW_RX_BUF_BYTES) || !defined(RTW_RX_SKBS)

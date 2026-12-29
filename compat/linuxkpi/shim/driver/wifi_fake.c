@@ -4,6 +4,9 @@
 #define FAKE_FRAME_MAX 1600
 #define FAKE_ADDR1_OFFSET 4
 #define FAKE_ADDR1_END 10
+/* 0 = off. The reconnect gate builds a variant in which a wiphy work parks this long, as one waiting for the
+ * firmware can, and every op reports when it runs in the middle of that work. */
+#define FAKE_WIPHY_PARK_MS 0
 
 struct fake_priv {
 	u8 bssid[ETH_ALEN];
@@ -12,9 +15,57 @@ struct fake_priv {
 	u32 started;
 	u32 keys;
 	u32 tx_frames;
+	struct ieee80211_hw *hw;
+	struct wiphy_work slow;
+	struct semaphore answer;
+	struct timer_list answer_timer;
+	u32 in_work;
+	u32 work_runs;
 };
 
 static struct ieee80211_hw *fake_hw;
+
+static void fake_answer(struct timer_list *timer)
+{
+	struct fake_priv *priv = container_of(timer, struct fake_priv, answer_timer);
+
+	up(&priv->answer);
+}
+
+/* A semaphore has no holder, so the flow parks and control goes back to the kernel with the work half done. */
+static void fake_slow_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct fake_priv *priv = container_of(work, struct fake_priv, slow);
+
+	priv->in_work = 1;
+	mod_timer(&priv->answer_timer, jiffies + msecs_to_jiffies(FAKE_WIPHY_PARK_MS));
+	down(&priv->answer);
+	priv->in_work = 0;
+	priv->work_runs++;
+	printk("lkpi: fake wiphy work done %u\n", priv->work_runs);
+}
+
+static void fake_queue_slow_work(struct fake_priv *priv)
+{
+	if (FAKE_WIPHY_PARK_MS && !priv->in_work)
+		wiphy_work_queue(priv->hw->wiphy, &priv->slow);
+}
+
+static void fake_op(struct fake_priv *priv, const char *op)
+{
+	if (priv->in_work)
+		printk("lkpi: fake op %s ran inside a wiphy work\n", op);
+}
+
+static void fake_init_slow_work(struct ieee80211_hw *hw)
+{
+	struct fake_priv *priv = hw->priv;
+
+	priv->hw = hw;
+	sema_init(&priv->answer, 0);
+	timer_setup(&priv->answer_timer, fake_answer, 0);
+	wiphy_work_init(&priv->slow, fake_slow_work);
+}
 
 static void fake_deliver(struct ieee80211_hw *hw, u64 len, u64 frame)
 {
@@ -62,6 +113,7 @@ static int fake_start(struct ieee80211_hw *hw)
 {
 	struct fake_priv *priv = hw->priv;
 
+	fake_op(priv, "start");
 	k_wifi_hw(OSUM_WIFI_HW_RESET, 1, 0, 0);
 	priv->started = 1;
 	return 0;
@@ -88,7 +140,9 @@ static int fake_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif, stru
 {
 	struct fake_priv *priv = hw->priv;
 
+	fake_op(priv, "hw_scan");
 	priv->scan_pending = 1;
+	fake_queue_slow_work(priv);
 	return 0;
 }
 
@@ -104,6 +158,7 @@ static void fake_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif 
 {
 	struct fake_priv *priv = hw->priv;
 
+	fake_op(priv, "bss_info_changed");
 	if (changed & BSS_CHANGED_BSSID)
 		memcpy(priv->bssid, info->bssid, ETH_ALEN);
 }
@@ -113,6 +168,8 @@ static int fake_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif, st
 {
 	struct fake_priv *priv = hw->priv;
 
+	fake_op(priv, "sta_state");
+	fake_queue_slow_work(priv);
 	if (new_state == IEEE80211_STA_NONE && memcmp(sta->addr, priv->bssid, ETH_ALEN))
 		return -22;
 	return 0;
@@ -123,6 +180,7 @@ static int fake_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd, struct ie
 {
 	struct fake_priv *priv = hw->priv;
 
+	fake_op(priv, "set_key");
 	if (cmd == SET_KEY)
 		priv->keys++;
 	else if (priv->keys)
@@ -173,6 +231,7 @@ int lkpi_wifi_fake_init(void)
 	if (!fake_hw)
 		return -12;
 	SET_IEEE80211_PERM_ADDR(fake_hw, fake_perm_addr);
+	fake_init_slow_work(fake_hw);
 	rc = ieee80211_register_hw(fake_hw);
 	if (!rc)
 		rc = lkpi_wifi_glue_attach(fake_hw, fake_poll);
@@ -190,6 +249,7 @@ void lkpi_wifi_fake_exit(void)
 	if (!fake_hw)
 		return;
 	lkpi_wifi_glue_detach();
+	wiphy_work_cancel(fake_hw->wiphy, &((struct fake_priv *)fake_hw->priv)->slow);
 	ieee80211_unregister_hw(fake_hw);
 	ieee80211_free_hw(fake_hw);
 	fake_hw = NULL;
