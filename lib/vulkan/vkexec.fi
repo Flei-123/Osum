@@ -6,8 +6,11 @@ import vulkan.vkres
 import vulkan.vkcmd
 import vulkan.vkrender
 import vulkan.vkblit
+import vulkan.intel.engine
 
 export { vkCreateFence, vkDestroyFence, vkResetFences, vkGetFenceStatus, vkWaitForFences, vkCreateSemaphore, vkDestroySemaphore, vkQueueSubmit, vkQueueWaitIdle }
+
+const VK_DEVICE_LOST: i32 = -4
 
 fn float_at(p: u64, k: usize) -> f32 { return *((p + (k as u64) * 4) as *mut f32) }
 
@@ -115,6 +118,11 @@ fn copy_r8_row(ia: u64, ba: u64, w: u64, to_buffer: bool) {
     }
 }
 
+// commands the CPU carries out on memory that earlier draws may still be writing
+fn touches_memory(op: u64) -> bool {
+    return op <= vkcmd.OP_BEGIN_RENDERING || op == vkcmd.OP_BEGIN_STENCIL || op == vkcmd.OP_CLEAR_ATT || op == vkcmd.OP_BLIT
+}
+
 fn exec_list(cb: u64) {
     let list: u64 = vkobj.obj_get(cb, vkobj.K_CMDBUF, vkcmd.F_LIST)
     let n: u64 = vkobj.obj_get(cb, vkobj.K_CMDBUF, vkcmd.F_COUNT)
@@ -123,6 +131,7 @@ fn exec_list(cb: u64) {
     while i < n {
         let rec: u64 = list + i * (vkcmd.CMD_WORDS as u64) * 8 as u64
         let op: u64 = rt.ld64(rec, 0)
+        if touches_memory(op) { engine.finish() }
         if op == vkcmd.OP_CLEAR { exec_clear(rec) }
         if op == vkcmd.OP_COPY_BUFFER { exec_copy_buffer(rec) }
         if op == vkcmd.OP_IMAGE_TO_BUFFER { exec_image_copy(rec, true) }
@@ -149,7 +158,9 @@ fn vkQueueSubmit(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
         }
         s = s + 1 as u32
     }
+    let complete: bool = engine.finish()
     if fence != 0 as u64 { vkobj.obj_set(fence, vkobj.K_FENCE, 0, 1 as u64) }
+    if !complete { return VK_DEVICE_LOST }
     return 0
 }
 

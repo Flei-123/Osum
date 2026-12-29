@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/shaders.fi -- the machine code of a pipeline for the cores of the GPU.
+import std.rt
+import gpu.ir.prog
+import gpu.eu.gen
+import gpu.eu.compile
+import gpu.gfx.program
+import gpu.gfx.draw.shade
+import vulkan.intel.engine
+
+export { Programs, build, free }
+
+struct Programs {
+    ready: bool, // false = the CPU has to draw with this pipeline
+    vertex: program.Program,
+    pixel: program.Program,
+}
+
+// modes: interpolation per input of a pixel shader
+fn translate(source: *mut prog.Prog, stage: u32, modes: u64, out: *mut program.Program) -> bool {
+    var p: prog.Prog = prog.prog_copy(source)
+    if p.full {
+        prog.prog_free(&p)
+        return false
+    }
+    var s: gen.Shader = compile.compile(&p, gen.Options { gen: engine.generation(), stage: stage, modes: modes, local: [1, 1, 1] })
+    prog.prog_free(&p)
+    if s.fault != 0 { return false }
+    *out = program.load(engine.code_of(), &s)
+    return (*out).piece.map != 0
+}
+
+fn build(r: *mut Programs, vertex: *mut prog.Prog, pixel: *mut prog.Prog, modes: u64) {
+    (*r).ready = false
+    if !engine.present() { return }
+    if !translate(vertex, gen.VERTEX, 0, &(*r).vertex) { return }
+    (*r).ready = translate(pixel, gen.PIXEL, modes, &(*r).pixel) && shade.fits(&(*r).vertex, &(*r).pixel)
+}
+
+fn free(r: *mut Programs) {
+    if (*r).vertex.piece.map != 0 { program.unload(engine.code_of(), &(*r).vertex) }
+    if (*r).pixel.piece.map != 0 { program.unload(engine.code_of(), &(*r).pixel) }
+    (*r).ready = false
+}

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/engine.fi -- the one GPU of the process and the job that is being written for it.
+//
+// Draws collect in a job. finish() must run before the CPU touches memory a draw may have written, and before a submission ends.
+// OSUM_VULKAN=cpu keeps everything on the CPU.
+import std.rt
+import std.env
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.i915.pool
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.draw.pen
+
+export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, finish }
+
+const PATIENCE: i64 = 5000000000 // ns
+const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
+
+struct Engine {
+    d: device.Device,
+    code: pool.Pool,
+    s: stream.Stream,
+    p: pen.Pen,
+    drawing: bool,
+}
+
+static mut ASKED: bool = false
+static mut ENGINE: u64 = 0
+
+fn open() -> u64 {
+    if env.get("OSUM_VULKAN") == "cpu" { return 0 }
+    var d: device.Device = device.open_first()
+    if d.chip.id == 0 {
+        device.shut(&d)
+        return 0
+    }
+    let at: u64 = rt.heap_alloc(size_of[Engine]())
+    if at == 0 {
+        device.shut(&d)
+        return 0
+    }
+    let e: *mut Engine = at as *mut Engine
+    (*e).d = d
+    (*e).code = pool.pool_new(&(*e).d, memory.CODE)
+    (*e).s = stream.stream_new(&(*e).d)
+    (*e).drawing = false
+    return at
+}
+
+fn get() -> *mut Engine {
+    if !ASKED {
+        ASKED = true
+        ENGINE = open()
+    }
+    return ENGINE as *mut Engine
+}
+
+fn present() -> bool { return get() as u64 != 0 }
+
+// only behind present()
+fn chip_id() -> u32 { return (*get()).d.chip.id }
+fn generation() -> u32 { return (*get()).d.chip.gen }
+fn device_of() -> *mut device.Device { return &(*get()).d }
+fn code_of() -> *mut pool.Pool { return &(*get()).code }
+fn stream_of() -> *mut stream.Stream { return &(*get()).s }
+
+// where the next draw goes, ready for its tables; 0 = the GPU cannot take it
+fn pen_of() -> *mut pen.Pen {
+    let e: *mut Engine = get()
+    if (*e).drawing && (*e).s.used > MOST_BUFFERS { finish() }
+    if !(*e).drawing {
+        if !stream.rewind(&(*e).s) { return 0 as *mut pen.Pen }
+        (*e).p = pen.start(&(*e).s)
+        (*e).drawing = true
+    }
+    pen.prepare(&(*e).p)
+    return &(*e).p
+}
+
+// false = a job was lost, its pictures are incomplete
+fn finish() -> bool {
+    if ENGINE == 0 { return true }
+    let e: *mut Engine = get()
+    if !(*e).drawing { return !(*e).d.lost }
+    (*e).drawing = false
+    base.flush(&(*e).s)
+    if stream.submit(&(*e).s) && stream.wait(&(*e).s, PATIENCE) { return true }
+    (*e).d.lost = true
+    return false
+}

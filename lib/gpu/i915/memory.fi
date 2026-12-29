@@ -11,8 +11,8 @@ export { Buffer, make, import_fd, export_fd, drop, nothing, CODE, STATE, DATA, C
 // zones: what the address must be near to
 const CODE: usize = 0
 const STATE: usize = 1
-const DATA: usize = 2
-const CODE_BASE: u64 = 1 << 32 // start of the zone CODE
+const DATA: usize = 2 // the same address on both sides, so whoever has a CPU pointer into the buffer can hand it to a shader
+const CODE_BASE: u64 = device.ZONES // start of the zone CODE
 const PAGE: u64 = 4096
 
 struct Buffer {
@@ -36,11 +36,18 @@ fn close_handle(d: *mut device.Device, handle: u32) {
     uapi.ioctl((*d).fd, uapi.IO_GEM_CLOSE, (&arg) as u64)
 }
 
+fn place(d: *mut device.Device, map: u64, bytes: u64, zone: usize) -> u64 {
+    if zone != DATA { return device.reserve(d, zone, bytes) }
+    let zones_end: u64 = device.ZONES + 2 * device.ZONE_BYTES
+    if map < zones_end && map + bytes > device.ZONES { return 0 }
+    return map
+}
+
 // Jobs of one context run in order, so its own buffers need no fences; a shared buffer keeps them for the other side.
 fn enter(d: *mut device.Device, handle: u32, map: u64, bytes: u64, zone: usize, shared: bool) -> Buffer {
     var flags: u64 = uapi.OBJECT_PINNED | uapi.OBJECT_48BIT
     if shared { flags = flags | uapi.OBJECT_WRITE } else { flags = flags | uapi.OBJECT_ASYNC }
-    let at: u64 = device.reserve(d, zone, bytes)
+    let at: u64 = place(d, map, bytes, zone)
     if map != 0 && at != 0 && device.note(d, handle, at, flags) {
         let b: Buffer = Buffer { handle: handle, map: map, at: at, bytes: bytes }
         if device.is_offline(d) { trace.remember(d, map, bytes) }

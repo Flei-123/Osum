@@ -10,7 +10,7 @@ import std.rt
 import gpu.i915.uapi
 import gpu.i915.chip
 
-export { Device, open_first, offline, shut, is_offline, reserve, note, forget, LIST_WORDS, OFFLINE }
+export { ZONES, ZONE_BYTES, Device, open_first, offline, shut, is_offline, reserve, note, forget, LIST_WORDS, OFFLINE }
 
 const LIST_WORDS: usize = 7 // struct drm_i915_gem_exec_object2
 const LIST_START: usize = 256
@@ -21,13 +21,18 @@ const PAGE: u64 = 4096
 const TOPOLOGY_BYTES: u32 = 512
 
 // Places in the address space of the GPU. Machine code and state are addressed with 32 bits from a base, so each has 4 GB of its own.
+// Everything else lives at the address the CPU has it at (i915.memory), so the zones lie where no process maps anything: between the
+// programs (up to 0x57...) and the libraries (from 0x7...).
+const ZONES: u64 = 0x600000000000
+const ZONE_BYTES: u64 = 1 << 32
+
 struct Zone { next: u64, end: u64 }
 
 struct Device {
     fd: i64,
     context: u32,
     chip: chip.Chip,
-    zone: [Zone; 3], // see i915.memory
+    zone: [Zone; 2], // see i915.memory
     list: u64, // exec objects of all living buffers; the first entry stays free for the batch
     count: usize,
     room: usize,
@@ -41,14 +46,13 @@ struct Device {
 fn blank(fd: i64) -> Device {
     let none: Zone = Zone { next: 0, end: 0 }
     var d: Device = Device {
-        fd: fd, context: 0, chip: chip.find(0), zone: [none; 3], list: 0, count: 1, room: LIST_START, next_handle: 1, lost: false, job_at: 0, job_bytes: 0,
+        fd: fd, context: 0, chip: chip.find(0), zone: [none; 2], list: 0, count: 1, room: LIST_START, next_handle: 1, lost: false, job_at: 0, job_bytes: 0,
     }
     var i: usize = 0
     while i < 2 {
-        d.zone[i] = Zone { next: ((i as u64) + 1) << 32, end: ((i as u64) + 2) << 32 }
+        d.zone[i] = Zone { next: ZONES + (i as u64) * ZONE_BYTES, end: ZONES + ((i as u64) + 1) * ZONE_BYTES }
         i = i + 1
     }
-    d.zone[2] = Zone { next: (4 as u64) << 32, end: (1 as u64) << 46 }
     d.list = rt.heap_alloc(LIST_START * LIST_WORDS * 8)
     if d.list == 0 { d.lost = true }
     return d

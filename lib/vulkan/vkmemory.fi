@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkmemory.fi -- device memory: buffers of the GPU driver, or the heap without a GPU. The CPU can always read and write it.
+import std.rt
+import gpu.i915.memory
+import vulkan.vkobj
+import vulkan.intel.engine
+
+export {
+    vkAllocateMemory, vkFreeMemory, vkMapMemory, vkUnmapMemory, vkFlushMappedMemoryRanges, vkInvalidateMappedMemoryRanges, vkGetMemoryFdKHR,
+    memory_new, memory_free,
+}
+
+const MAX_BYTES: u64 = 0x40000000
+const VK_OUT_OF_DEVICE_MEMORY: i32 = -2
+const VK_MEMORY_MAP_FAILED: i32 = -5
+const VK_INVALID_EXTERNAL_HANDLE: i32 = -1000072003
+const DMA_BUF: u32 = 0x200
+
+// fields of a K_MEMORY object
+const ADDRESS: usize = 0
+const BYTES: usize = 1
+const RECORD: usize = 2 // address of a Record, 0 = heap memory
+
+struct Record { b: memory.Buffer }
+
+fn from_gpu(h: u64, bytes: u64) -> bool {
+    let record: u64 = rt.heap_alloc(size_of[Record]())
+    if record == 0 { return false }
+    let b: *mut memory.Buffer = &(*(record as *mut Record)).b
+    *b = memory.make(engine.device_of(), bytes, memory.DATA)
+    if (*b).handle == 0 {
+        rt.heap_free(record, size_of[Record]())
+        return false
+    }
+    vkobj.obj_set(h, vkobj.K_MEMORY, ADDRESS, (*b).map)
+    vkobj.obj_set(h, vkobj.K_MEMORY, RECORD, record)
+    return true
+}
+
+fn from_heap(h: u64, bytes: u64) -> bool {
+    let p: u64 = rt.heap_alloc(bytes as usize)
+    if p == 0 { return false }
+    rt.mem_set(p, 0 as u8, bytes as usize)
+    vkobj.obj_set(h, vkobj.K_MEMORY, ADDRESS, p)
+    return true
+}
+
+// starts as zero; 0 = no memory
+fn memory_new(bytes: u64) -> u64 {
+    if bytes == 0 || bytes > MAX_BYTES { return 0 }
+    let h: u64 = vkobj.obj_new(vkobj.K_MEMORY)
+    if h == 0 { return 0 }
+    var fine: bool = false
+    if engine.present() { fine = from_gpu(h, bytes) } else { fine = from_heap(h, bytes) }
+    if !fine {
+        vkobj.obj_free(h, vkobj.K_MEMORY)
+        return 0
+    }
+    vkobj.obj_set(h, vkobj.K_MEMORY, BYTES, bytes)
+    return h
+}
+
+fn memory_free(h: u64) {
+    let p: u64 = vkobj.obj_get(h, vkobj.K_MEMORY, ADDRESS)
+    let record: u64 = vkobj.obj_get(h, vkobj.K_MEMORY, RECORD)
+    if record != 0 {
+        memory.drop(engine.device_of(), &(*(record as *mut Record)).b)
+        rt.heap_free(record, size_of[Record]())
+    } else if p != 0 { rt.heap_free(p, vkobj.obj_get(h, vkobj.K_MEMORY, BYTES) as usize) }
+    vkobj.obj_free(h, vkobj.K_MEMORY)
+}
+
+#[export_c]
+fn vkAllocateMemory(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let h: u64 = memory_new(rt.ld64(info + 16, 0))
+    if h == 0 { return VK_OUT_OF_DEVICE_MEMORY }
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkFreeMemory(dev: u64, mem: u64, alloc: u64) { memory_free(mem) }
+
+#[export_c]
+fn vkMapMemory(dev: u64, mem: u64, offset: u64, size: u64, flags: u32, out: u64) -> i32 {
+    let p: u64 = vkobj.obj_get(mem, vkobj.K_MEMORY, ADDRESS)
+    if p == 0 || offset >= vkobj.obj_get(mem, vkobj.K_MEMORY, BYTES) { return VK_MEMORY_MAP_FAILED }
+    rt.st64(out, 0, p + offset)
+    return 0
+}
+
+#[export_c]
+fn vkUnmapMemory(dev: u64, mem: u64) {}
+
+#[export_c]
+fn vkFlushMappedMemoryRanges(dev: u64, count: u32, ranges: u64) -> i32 { return 0 }
+
+#[export_c]
+fn vkInvalidateMappedMemoryRanges(dev: u64, count: u32, ranges: u64) -> i32 { return 0 }
+
+#[export_c]
+fn vkGetMemoryFdKHR(dev: u64, info: u64, out: u64) -> i32 {
+    let record: u64 = vkobj.obj_get(rt.ld64(info + 16, 0), vkobj.K_MEMORY, RECORD)
+    if record == 0 || rt.ld32(info + 24, 0) != DMA_BUF { return VK_INVALID_EXTERNAL_HANDLE }
+    let fd: i64 = memory.export_fd(engine.device_of(), &(*(record as *mut Record)).b)
+    if fd < 0 { return VK_INVALID_EXTERNAL_HANDLE }
+    rt.st32(out, 0, fd as u32)
+    return 0
+}
