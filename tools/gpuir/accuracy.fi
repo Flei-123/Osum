@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpuir/accuracy.fi -- sin, cos, exp2, log2 and atan2 of gpu.ir.opt.expand against 64-bit math; limits are tighter than the
+// ones Vulkan asks for.
+
+import std.rt
+import std.io
+import std.math
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.opt.optimize
+
+static mut INPUT: [f32; 16] = [0.0f; 16]
+static mut OUTPUT: [f32; 8] = [0.0f; 8]
+
+struct Case { code: u32, low: f64, high: f64, relative: bool, limit: f64 }
+
+fn exact(code: u32, x: f64, y: f64) -> f64 {
+    if code == op.OP_FSIN { return math.sin(x) }
+    if code == op.OP_FCOS { return math.cos(x) }
+    if code == op.OP_FEXP2 { return math.powf(2.0, x) }
+    if code == op.OP_FLOG2 { return math.log2(x) }
+    return math.atan2(x, y)
+}
+
+fn magnitude(x: f64) -> f64 {
+    if x < 0.0 { return 0.0 - x }
+    return x
+}
+
+fn program(code: u32) -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let a: u32 = prog.ldin(&p, op.T_F, 0)
+    if code == op.OP_FATAN2 { prog.stout(&p, 0, prog.bin(&p, code, a, prog.ldin(&p, op.T_F, 1))) }
+    else { prog.stout(&p, 0, prog.un(&p, code, a)) }
+    optimize.optimize(&p)
+    return p
+}
+
+fn worst(c: Case) -> f64 {
+    var p: prog.Prog = program(c.code)
+    var high: f64 = 0.0
+    var k: usize = 0
+    let steps: usize = 40000
+    while k < steps {
+        unsafe {
+            var l: usize = 0
+            while l < 8 {
+                INPUT[l] = (c.low + (c.high - c.low) * ((k + l) as f64) / (steps as f64)) as f32
+                INPUT[8 + l] = (3.0 - ((k + l) % 97) as f64 / 16.0) as f32
+                l = l + 1
+            }
+            var e: eval.Env = eval.env_new((&INPUT[0]) as u64, (&OUTPUT[0]) as u64)
+            eval.run(&p, &e, 255)
+            l = 0
+            while l < 8 {
+                let want: f64 = exact(c.code, INPUT[l] as f64, INPUT[8 + l] as f64)
+                var d: f64 = magnitude((OUTPUT[l] as f64) - want)
+                if c.relative && magnitude(want) > 0.0 { d = d / magnitude(want) }
+                if !(d <= high) { high = d }
+                l = l + 1
+            }
+        }
+        k = k + 8
+    }
+    prog.prog_free(&p)
+    return high
+}
+
+fn main(start: u64) -> i32 {
+    let cases: [Case; 7] = [
+        Case { code: op.OP_FSIN, low: -100.0, high: 100.0, relative: false, limit: 0.0000004 },
+        Case { code: op.OP_FCOS, low: -100.0, high: 100.0, relative: false, limit: 0.0000004 },
+        Case { code: op.OP_FEXP2, low: -120.0, high: 120.0, relative: true, limit: 0.0000004 },
+        Case { code: op.OP_FLOG2, low: 0.0001, high: 1000.0, relative: false, limit: 0.000002 },
+        Case { code: op.OP_FLOG2, low: 0.9, high: 1.1, relative: true, limit: 0.0000004 },
+        Case { code: op.OP_FATAN2, low: -5.0, high: 5.0, relative: true, limit: 0.0000005 },
+        Case { code: op.OP_FSIN, low: -8000.0, high: 8000.0, relative: false, limit: 0.00002 },
+    ]
+    var failed: i32 = 0
+    var i: usize = 0
+    while i < 7 {
+        let e: f64 = worst(cases[i])
+        let ok: bool = e <= cases[i].limit
+        if !ok { failed = 1 }
+        let nano: u64 = (e * 1000000000.0) as u64
+        if ok { io.fmt_print(f"OK    accuracy case {i as u64}: largest error {nano} * 10^-9\n") }
+        else { io.fmt_print(f"FAIL  accuracy case {i as u64}: largest error {nano} * 10^-9\n") }
+        i = i + 1
+    }
+    return failed
+}

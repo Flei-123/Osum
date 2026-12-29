@@ -21,6 +21,9 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
 - Out-of-range buffer, shared and array accesses read 0 and swallow writes. Integer division by zero: quotient all ones, remainder =
   dividend. Shift counts use the low 5 bits. `FMAD` rounds twice.
 - `FSIN FCOS FEXP2 FLOG2 FATAN2` are correct to the last bits only here; back ends may differ within the Vulkan limits.
+- `DDX` / `DDY` are only defined where all four lanes of the quad run. Pixel shaders therefore run whole quads and the caller
+  discards the helper lanes.
+- Variables and arrays start at zero.
 - `TEX` returns red; the three `TEXC` after it are green, blue, alpha.
 
 Tests: `tools/gpuir/run.sh` (gate `gpuir`).
