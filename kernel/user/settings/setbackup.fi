@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The "Backup" page (manifest page `backup` in settings.d/builtin.settings, adapter w = 6). It only shows
+// /etc/backup.state and writes backup.* keys through the settings broker; /bin/backupd does the work.
+profile app
+
+import fuiscene
+import msg
+import confstore
+import libc.text
+import libc.io
+import ulib
+import backupd.bkconf
+import backupd.bkusb
+import backupd.bkremote
+import settingsman.manifest
+import settings.setbase
+import settings.setcore
+import settings.setids
+
+export { load, tick, owns, click, bind, id_of, buf, is_main, is_on }
+
+const LINE: u64 = 192
+const POLL_TICKS: u64 = 200
+const DAY_SECS: u64 = 86400
+
+const IX_ON: u64 = 0
+const IX_LAST: u64 = 1
+const IX_RESULT: u64 = 2
+const IX_NOW: u64 = 3
+const IX_RESTORE: u64 = 4
+const IX_USB: u64 = 5
+const IX_HOST: u64 = 6
+const IX_SHARE: u64 = 7
+const IX_USER: u64 = 8
+const IX_PASS: u64 = 9
+const IX_SMB: u64 = 10
+const COUNT: u64 = 11
+
+static mut l_last: [u8; 192] = [0 as u8; 192]
+static mut l_result: [u8; 192] = [0 as u8; 192]
+static mut e_host: [u8; 64] = [0 as u8; 64]
+static mut e_share: [u8; 64] = [0 as u8; 64]
+static mut e_user: [u8; 64] = [0 as u8; 64]
+static mut e_pass: [u8; 64] = [0 as u8; 64]
+static mut seen_at: u64 = 0
+static mut seen_stamp: u64 = 0
+
+const NAMES: str = "bk-on\nbk-last\nbk-result\nbk-now\nbk-restore\nbk-usb\nbk-host\nbk-share\nbk-user\nbk-pass\nbk-smb\n"
+
+static mut k_on: [u8; 15] = "backup.enabled\0"
+static mut k_kind: [u8; 12] = "backup.kind\0"
+static mut k_host: [u8; 12] = "backup.host\0"
+static mut k_share: [u8; 13] = "backup.share\0"
+static mut k_user: [u8; 12] = "backup.user\0"
+static mut k_pass: [u8; 16] = "backup.password\0"
+static mut k_request: [u8; 15] = "backup.request\0"
+static mut v_true: [u8; 5] = "true\0"
+static mut v_false: [u8; 6] = "false\0"
+static mut v_smb: [u8; 4] = "smb\0"
+static mut v_now: [u8; 4] = "now\0"
+static mut v_adopt: [u8; 6] = "adopt\0"
+static mut v_fetch: [u8; 6] = "fetch\0"
+
+static mut t_never: [u8; 22] = "settings.backup.never\0"
+static mut t_today: [u8; 22] = "settings.backup.today\0"
+static mut t_ago: [u8; 22] = "settings.backup.since\0"
+static mut t_r0: [u8; 19] = "settings.backup.r0\0"
+static mut t_r1: [u8; 19] = "settings.backup.r1\0"
+static mut t_r2: [u8; 19] = "settings.backup.r2\0"
+static mut t_r3: [u8; 19] = "settings.backup.r3\0"
+static mut t_r4: [u8; 19] = "settings.backup.r4\0"
+static mut t_r5: [u8; 19] = "settings.backup.r5\0"
+static mut p_explorer: [u8; 14] = "/bin/explorer\0"
+static mut a_explorer: [u8; 9] = "explorer\0"
+static mut argv: [u64; 2] = [0 as u64; 2]
+static mut s_order: [u8; 24] = "settings: backup order \0"
+
+fn result_key(r: u64) -> u64 {
+    if r == bkconf.RESULT_NO_TARGET { return (&t_r1[0]) as u64 }
+    if r == bkconf.RESULT_POWER { return (&t_r2[0]) as u64 }
+    if r == bkconf.RESULT_FULL { return (&t_r3[0]) as u64 }
+    if r == bkconf.RESULT_FAILED { return (&t_r4[0]) as u64 }
+    if r == bkconf.RESULT_RUNNING { return (&t_r5[0]) as u64 }
+    return (&t_r0[0]) as u64
+}
+
+fn age_line(out: u64) {
+    if bkconf.last_ok == 0 {
+        let _a: u64 = text.copy_text(out, msg.get((&t_never[0]) as u64), LINE - 32)
+        return
+    }
+    let days: u64 = (io.now_sec() - bkconf.last_ok) / DAY_SECS
+    if days == 0 {
+        let _b: u64 = text.copy_text(out, msg.get((&t_today[0]) as u64), LINE - 32)
+        return
+    }
+    var num: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(days, (&num[0]) as u64, false)
+    num[n as usize] = 0 as u8
+    let k: u64 = text.copy_text(out, msg.get((&t_ago[0]) as u64), LINE - 32)
+    let _c: u64 = text.copy_text(out + k, (&num[0]) as u64, 32)
+}
+
+fn status() {
+    bkconf.load()
+    bkconf.load_state()
+    age_line((&l_last[0]) as u64)
+    var key: u64 = (&t_never[0]) as u64
+    if bkconf.last_try != 0 {
+        key = result_key(bkconf.result)
+    }
+    let _r: u64 = text.copy_text((&l_result[0]) as u64, msg.get(key), LINE)
+    if bkconf.last_try == 0 {
+        l_result[0] = 0 as u8
+    }
+    seen_stamp = bkconf.last_try + bkconf.last_ok + bkconf.result
+}
+
+fn load() {
+    status()
+    let _h: u64 = text.copy_text((&e_host[0]) as u64, (&bkconf.host[0]) as u64, 64)
+    let _s: u64 = text.copy_text((&e_share[0]) as u64, (&bkconf.share[0]) as u64, 64)
+    let _u: u64 = text.copy_text((&e_user[0]) as u64, (&bkconf.user[0]) as u64, 64)
+    e_pass[0] = 0 as u8
+}
+
+// True when the state file changed and the page has to be drawn again.
+fn tick(now: u64) -> bool {
+    if now - seen_at < POLL_TICKS {
+        return false
+    }
+    seen_at = now
+    let before: u64 = seen_stamp
+    status()
+    return seen_stamp != before
+}
+
+fn bind(key: u64) -> u64 {
+    let m: str = NAMES
+    let ix: u64 = manifest.names_index(m.p as u64, m.n as u64, key)
+    if ix == manifest.NONE {
+        return setbase.AB_NONE
+    }
+    return ix
+}
+
+fn id_of(ix: u64) -> u64 {
+    return setids.K_BKUP0 + ix
+}
+
+fn owns(id: u64) -> bool {
+    return id >= setids.K_BKUP0 && id < setids.K_BKUP0 + COUNT
+}
+
+fn buf(ix: u64) -> u64 {
+    if ix == IX_LAST { return (&l_last[0]) as u64 }
+    if ix == IX_RESULT { return (&l_result[0]) as u64 }
+    if ix == IX_HOST { return (&e_host[0]) as u64 }
+    if ix == IX_SHARE { return (&e_share[0]) as u64 }
+    if ix == IX_USER { return (&e_user[0]) as u64 }
+    if ix == IX_PASS { return (&e_pass[0]) as u64 }
+    return 0
+}
+
+fn is_main(ix: u64) -> bool {
+    return ix == IX_NOW
+}
+
+fn is_on(ix: u64) -> bool {
+    return ix == IX_ON && bkconf.enabled == 1
+}
+
+fn put(key: u64, value: u64) {
+    let _rc: u64 = confstore.set_key(key, value)
+}
+
+fn order(word: u64) {
+    setcore.say((&s_order[0]) as u64)
+    setcore.say(word)
+    setcore.nl()
+    put((&k_request[0]) as u64, word)
+}
+
+fn typed(id_ix: u64, out: u64) {
+    let _t: u64 = text.copy_text(out, fuiscene.entry_text(id_of(id_ix)), 64)
+}
+
+fn use_share() {
+    typed(IX_HOST, (&e_host[0]) as u64)
+    typed(IX_SHARE, (&e_share[0]) as u64)
+    typed(IX_USER, (&e_user[0]) as u64)
+    typed(IX_PASS, (&e_pass[0]) as u64)
+    put((&k_host[0]) as u64, (&e_host[0]) as u64)
+    put((&k_share[0]) as u64, (&e_share[0]) as u64)
+    put((&k_user[0]) as u64, (&e_user[0]) as u64)
+    if e_pass[0] != 0 as u8 {
+        put((&k_pass[0]) as u64, (&e_pass[0]) as u64)
+    }
+    put((&k_kind[0]) as u64, (&v_smb[0]) as u64)
+    put((&k_on[0]) as u64, (&v_true[0]) as u64)
+}
+
+// The file manager already browses a backup store and copies single files out of it.
+fn restore_files() {
+    bkconf.load()
+    var store: u64 = 0
+    if bkconf.kind == bkconf.KIND_USB {
+        store = bkusb.find()
+    } else if bkconf.kind == bkconf.KIND_SMB {
+        order((&v_fetch[0]) as u64)
+        store = bkremote.spool()
+    }
+    if store == 0 {
+        let _m: u64 = text.copy_text((&l_result[0]) as u64, msg.get((&t_r1[0]) as u64), LINE)
+        fuiscene.refresh()
+        return
+    }
+    argv[0] = (&a_explorer[0]) as u64
+    argv[1] = store
+    let _p: u64 = ulib.spawn_user((&p_explorer[0]) as u64, (&argv[0]) as u64, 2)
+}
+
+fn click(id: u64) {
+    let ix: u64 = id - setids.K_BKUP0
+    if ix == IX_ON {
+        var v: u64 = (&v_false[0]) as u64
+        if (fuiscene.value_of(id) as u64) != 0 {
+            v = (&v_true[0]) as u64
+        }
+        put((&k_on[0]) as u64, v)
+    } else if ix == IX_NOW {
+        order((&v_now[0]) as u64)
+    } else if ix == IX_USB {
+        order((&v_adopt[0]) as u64)
+    } else if ix == IX_SMB {
+        use_share()
+    } else if ix == IX_RESTORE {
+        restore_files()
+    }
+}

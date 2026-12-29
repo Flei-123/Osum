@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/backupd/bkfiles.fi -- the small file helpers the backup service shares: paths, listings, existence.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.text
+
+export { PATH_MAX, NAME_MAX, join, exists, make_dirs, names_open, names_next }
+
+const PATH_MAX: u64 = 256
+const NAME_MAX: u64 = 64
+
+static mut dbuf: [u8; 512] = [0 as u8; 512]
+static mut dlen: u64 = 0
+static mut dat: u64 = 0
+
+// `out` (PATH_MAX bytes) = dir + "/" + name
+fn join(out: u64, dir: u64, name: u64) {
+    var slash: [u8; 2] = "/\0"
+    ulib.strncpy(out, dir, PATH_MAX - 1)
+    ulib.strcat(out, (&slash[0]) as u64)
+    ulib.strcat(out, name)
+}
+
+fn exists(path: u64) -> bool {
+    return !errno.failed(io.stat_mode(path))
+}
+
+// Every level of an absolute path; levels that are already there are fine.
+fn make_dirs(path: u64) {
+    var part: [u8; 256] = [0 as u8; 256]
+    let len: u64 = text.length(path)
+    var i: u64 = 1
+    while i <= len && i < PATH_MAX {
+        let c: u8 = *((path + i) as *mut u8)
+        if c == 47 as u8 || c == 0 as u8 {
+            ulib.strncpy((&part[0]) as u64, path, i)
+            part[i as usize] = 0 as u8
+            io.make_dir((&part[0]) as u64)
+        }
+        i = i + 1
+    }
+}
+
+// One listing at a time: finish it (or drop it) before opening the next.
+fn names_open(dir: u64) -> u64 {
+    dlen = 0
+    dat = 0
+    return io.dir_open(dir)
+}
+
+// The next name without `.` and `..`; closes the handle and returns false at the end.
+fn names_next(fd: u64, out: u64) -> bool {
+    while true {
+        if dat >= dlen {
+            let n: u64 = io.dir_read(fd, (&dbuf[0]) as u64, 512)
+            if n == 0 || errno.failed(n) {
+                io.close(fd)
+                return false
+            }
+            dlen = n
+            dat = 0
+        }
+        let rec: u64 = (&dbuf[0]) as u64 + dat
+        dat = dat + io.dir_reclen(rec)
+        let name: u64 = io.dir_name(rec)
+        if *(name as *mut u8) != 46 as u8 {
+            ulib.strncpy(out, name, NAME_MAX - 1)
+            return true
+        }
+    }
+    return false
+}

@@ -8,8 +8,13 @@ import libc.io
 import libc.errno
 import sha
 import bsec
+import libc.clockapi
 import bstore.bsbase
 import bstore.bsindex
+import bstore.bspack
+
+const PACE_MASK: u64 = 63 // every 256 KiB
+const PACE_MS: u64 = 10
 
 fn mode_of(path: u64) -> u64 {
     let m: u64 = io.stat_mode(path)
@@ -91,7 +96,7 @@ fn put_oct(p: u64, v: u64) -> u64 {
 
 // One file: read it in chunks, hash each, store the ones that are new,
 // and write the line.
-fn emit_file(snap: u64, pack: u64, tick: fn(u64) -> u64, cls: u64) -> bool {
+fn emit_file(snap: u64, tick: fn(u64) -> u64, cls: u64) -> bool {
     var out: [u8; 512] = [0 as u8; 512]
     var dig: [u8; 32] = [0 as u8; 32]
     var hex: [u8; 65] = [0 as u8; 65]
@@ -132,6 +137,11 @@ fn emit_file(snap: u64, pack: u64, tick: fn(u64) -> u64, cls: u64) -> bool {
         } else {
             bsbase.b_read = bsbase.b_read + n
             bsbase.n_chunks = bsbase.n_chunks + 1
+            // This kernel has no process priorities (setpriority is a no-op), so a background run yields
+            // the disk and the processor itself.
+            if bsbase.paced && (bsbase.n_chunks & PACE_MASK) == 0 {
+                clockapi.sleep_ms(PACE_MS)
+            }
             // THE NAME IS KEYED when a key set is open: HMAC(CONV, block)
             // instead of SHA-256(block). Identical blocks still get
             // identical names, so DEDUPLICATION IS UNTOUCHED -- and
@@ -147,14 +157,14 @@ fn emit_file(snap: u64, pack: u64, tick: fn(u64) -> u64, cls: u64) -> bool {
                     (&dig[0]) as u64)
                 if stored == 0 {
                     ok = false
-                } else if errno.failed(io.write_all(pack, (&bsbase.chunk[0]) as u64,
-                        stored)) {
-                    ok = false
                 } else {
-                    if !bsindex.ix_add((&dig[0]) as u64, bsbase.pack_end, stored) {
+                    let off: u64 = bspack.append((&bsbase.chunk[0]) as u64, stored)
+                    if off == bspack.NONE {
+                        bsbase.write_failed = true
+                        ok = false
+                    } else if !bsindex.ix_add((&dig[0]) as u64, off, stored) {
                         ok = false
                     } else {
-                        bsbase.pack_end = bsbase.pack_end + stored
                         bsbase.b_written = bsbase.b_written + stored
                         bsbase.n_new = bsbase.n_new + 1
                     }

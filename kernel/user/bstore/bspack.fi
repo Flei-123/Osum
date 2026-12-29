@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bspack.fi -- the block octets of a store, split into segment files.
+//
+// Offsets in INDEX are global: segment = offset / seg_size. Segment 0 is `PACK`, segment n is `PACK.n`.
+// WHY segments: FAT32 ends at 4 GiB per file, a network target should only transfer what is new, and
+// pruning can give space back by removing whole files.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import bstore.bsbase
+
+export { seg_size, open_write, append, open_read, read_at, close, seg_path, NONE, SEG_DEFAULT }
+
+const SEG_DEFAULT: u64 = 134217728 // 128 MiB; stores made before segments stay inside segment 0
+const SEG_MIN: u64 = 8192
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const O_APPEND_WRITE: u64 = 1089 // O_WRONLY | O_CREAT | O_APPEND
+
+static mut base_store: u64 = 0
+static mut size: u64 = 134217728
+static mut wfd: u64 = 0xFFFFFFFFFFFFFFFF
+static mut wseg: u64 = 0
+static mut wpos: u64 = 0
+static mut rfd: u64 = 0xFFFFFFFFFFFFFFFF
+static mut rseg: u64 = 0
+static mut name_buf: [u8; 32] = [0 as u8; 32]
+
+fn seg_name(n: u64) -> u64 {
+    var pack: [u8; 6] = "PACK.\0"
+    let out: u64 = (&name_buf[0]) as u64
+    ulib.strcpy(out, (&pack[0]) as u64)
+    if n == 0 {
+        name_buf[4] = 0 as u8
+        return out
+    }
+    var digits: [u8; 24] = [0 as u8; 24]
+    var x: u64 = n
+    var len: u64 = 0
+    while x > 0 {
+        digits[len as usize] = ((x % 10) + 48) as u8
+        x = x / 10
+        len = len + 1
+    }
+    var k: u64 = 5
+    while len > 0 {
+        len = len - 1
+        name_buf[k as usize] = digits[len as usize]
+        k = k + 1
+    }
+    name_buf[k as usize] = 0 as u8
+    return out
+}
+
+fn seg_path(store: u64, n: u64) -> u64 {
+    return bsbase.store_path(store, seg_name(n))
+}
+
+// A store may name its own segment size in `SEGSIZE` (decimal). No file means the default.
+fn seg_size(store: u64) -> u64 {
+    var file: [u8; 8] = "SEGSIZE\0"
+    var buf: [u8; 24] = [0 as u8; 24]
+    let fd: u64 = io.open(bsbase.store_path(store, (&file[0]) as u64), 0)
+    if errno.failed(fd) {
+        return SEG_DEFAULT
+    }
+    let n: u64 = io.read(fd, (&buf[0]) as u64, 23)
+    io.close(fd)
+    if errno.failed(n) || n == 0 {
+        return SEG_DEFAULT
+    }
+    let v: u64 = ulib.to_num((&buf[0]) as u64)
+    if v < SEG_MIN {
+        return SEG_DEFAULT
+    }
+    return v
+}
+
+fn exists(store: u64, n: u64) -> bool {
+    return !errno.failed(io.stat_mode(seg_path(store, n)))
+}
+
+fn length_of(store: u64, n: u64) -> u64 {
+    if !exists(store, n) {
+        return 0
+    }
+    let len: u64 = io.size_of(seg_path(store, n))
+    if errno.failed(len) {
+        return 0
+    }
+    return len
+}
+
+fn enter(n: u64) -> bool {
+    if wfd != NONE {
+        io.close(wfd)
+    }
+    wseg = n
+    wpos = n * size + length_of(base_store, n)
+    wfd = io.open(seg_path(base_store, n), O_APPEND_WRITE)
+    if errno.failed(wfd) {
+        wfd = NONE
+        return false
+    }
+    return true
+}
+
+// WHY the real file length and not the end of INDEX: a run that died leaves octets nobody indexed, and
+// appending behind them while counting from the index would make every new offset point at the wrong data.
+// A segment that is missing or short (network spool, pulled stick) is never written into again.
+fn open_write(store: u64, index_end: u64) -> bool {
+    base_store = store
+    size = seg_size(store)
+    var n: u64 = index_end / size
+    while exists(store, n + 1) {
+        n = n + 1
+    }
+    while n * size + length_of(store, n) < index_end {
+        n = n + 1
+    }
+    return enter(n)
+}
+
+// Returns the global offset of the block, or NONE if it could not be written. A block never straddles
+// two segments.
+fn append(buf: u64, len: u64) -> u64 {
+    if wfd == NONE {
+        return NONE
+    }
+    if wpos + len > (wseg + 1) * size {
+        if !enter(wseg + 1) {
+            return NONE
+        }
+    }
+    if errno.failed(io.write_all(wfd, buf, len)) {
+        return NONE
+    }
+    let at: u64 = wpos
+    wpos = wpos + len
+    return at
+}
+
+fn open_read(store: u64) -> bool {
+    close()
+    base_store = store
+    size = seg_size(store)
+    return true
+}
+
+fn read_at(off: u64, buf: u64, len: u64) -> u64 {
+    let n: u64 = off / size
+    if rfd == NONE || rseg != n {
+        if rfd != NONE {
+            io.close(rfd)
+        }
+        rseg = n
+        rfd = io.open(seg_path(base_store, n), 0)
+        if errno.failed(rfd) {
+            rfd = NONE
+            return 0
+        }
+    }
+    io.seek(rfd, off - n * size, 0)
+    return io.read_full(rfd, buf, len)
+}
+
+// Ends reading and writing; the written octets are on the medium when this returns true.
+fn close() -> bool {
+    var ok: bool = true
+    if wfd != NONE {
+        ok = !errno.failed(io.fsync(wfd))
+        io.close(wfd)
+        wfd = NONE
+    }
+    if rfd != NONE {
+        io.close(rfd)
+        rfd = NONE
+    }
+    return ok
+}

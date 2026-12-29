@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/backupd/bkusb.fi -- a removable drive as backup target, recognised by the id written onto it.
+// WHY a file and not the volume serial: it survives reformatting tools, works on every file system and on
+// any mount point, and the same stick is found again under whatever name it gets.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.hexdigit
+import backupd.bkfiles
+import backupd.bkconf
+
+export { find, plugged, adopt, store_of }
+
+const ID_BYTES: u64 = 16
+
+static mut d_media: [u8; 8] = "/medien\0"
+static mut d_mnt: [u8; 5] = "/mnt\0"
+static mut d_store: [u8; 16] = "OrientOS-Backup\0"
+static mut f_target: [u8; 7] = "TARGET\0"
+static mut d_random: [u8; 13] = "/dev/urandom\0"
+static mut found: [u8; 256] = [0 as u8; 256]
+static mut mount_dir: [u8; 256] = [0 as u8; 256]
+
+// `out` = <mount>/OrientOS-Backup
+fn store_of(out: u64, mount: u64) {
+    bkfiles.join(out, mount, (&d_store[0]) as u64)
+}
+
+fn read_id(store: u64, out: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    bkfiles.join((&path[0]) as u64, store, (&f_target[0]) as u64)
+    __mmio_write8(out as *mut u8, 0 as u8)
+    let fd: u64 = io.open((&path[0]) as u64, 0)
+    if errno.failed(fd) {
+        return false
+    }
+    let n: u64 = io.read_full(fd, out, ID_BYTES * 2)
+    io.close(fd)
+    if errno.failed(n) || n != ID_BYTES * 2 {
+        return false
+    }
+    __mmio_write8((out + n) as *mut u8, 0 as u8)
+    return true
+}
+
+fn search(root: u64) -> bool {
+    var name: [u8; 64] = [0 as u8; 64]
+    var have: [u8; 64] = [0 as u8; 64]
+    let fd: u64 = bkfiles.names_open(root)
+    if errno.failed(fd) {
+        return false
+    }
+    while bkfiles.names_next(fd, (&name[0]) as u64) {
+        bkfiles.join((&mount_dir[0]) as u64, root, (&name[0]) as u64)
+        store_of((&found[0]) as u64, (&mount_dir[0]) as u64)
+        if read_id((&found[0]) as u64, (&have[0]) as u64)
+                && ulib.streq((&have[0]) as u64, (&bkconf.id[0]) as u64) {
+            io.close(fd)
+            return true
+        }
+    }
+    return false
+}
+
+// The store directory of the drive that carries the configured id, 0 while it is not plugged in.
+fn find() -> u64 {
+    if bkconf.id[0] == 0 as u8 {
+        return 0
+    }
+    if search((&d_media[0]) as u64) || search((&d_mnt[0]) as u64) {
+        return (&found[0]) as u64
+    }
+    return 0
+}
+
+// The mount point of the first removable drive that is plugged in, 0 when there is none.
+fn plugged() -> u64 {
+    var name: [u8; 64] = [0 as u8; 64]
+    let root: u64 = (&d_media[0]) as u64
+    let fd: u64 = bkfiles.names_open(root)
+    if errno.failed(fd) || !bkfiles.names_next(fd, (&name[0]) as u64) {
+        return 0
+    }
+    io.close(fd)
+    bkfiles.join((&mount_dir[0]) as u64, root, (&name[0]) as u64)
+    return (&mount_dir[0]) as u64
+}
+
+fn new_id(out: u64) -> bool {
+    var raw: [u8; 16] = [0 as u8; 16]
+    let fd: u64 = io.open((&d_random[0]) as u64, 0)
+    if errno.failed(fd) {
+        return false
+    }
+    let n: u64 = io.read_full(fd, (&raw[0]) as u64, ID_BYTES)
+    io.close(fd)
+    if n != ID_BYTES {
+        return false
+    }
+    var i: u64 = 0
+    while i < ID_BYTES {
+        let b: u64 = raw[i as usize] as u64
+        __mmio_write8((out + i * 2) as *mut u8, hexdigit.char_of(b >> 4) as u8)
+        __mmio_write8((out + i * 2 + 1) as *mut u8, hexdigit.char_of(b & 15) as u8)
+        i = i + 1
+    }
+    __mmio_write8((out + ID_BYTES * 2) as *mut u8, 0 as u8)
+    return true
+}
+
+// Makes `mount` the target: a drive used before keeps its id, so its history continues.
+fn adopt(mount: u64) -> bool {
+    var store: [u8; 256] = [0 as u8; 256]
+    var path: [u8; 256] = [0 as u8; 256]
+    store_of((&store[0]) as u64, mount)
+    io.make_dir((&store[0]) as u64)
+    if read_id((&store[0]) as u64, (&bkconf.id[0]) as u64) {
+        return true
+    }
+    if !new_id((&bkconf.id[0]) as u64) {
+        return false
+    }
+    bkfiles.join((&path[0]) as u64, (&store[0]) as u64, (&f_target[0]) as u64)
+    let fd: u64 = io.create((&path[0]) as u64)
+    if errno.failed(fd) {
+        return false
+    }
+    let ok: bool = !errno.failed(io.write_all(fd, (&bkconf.id[0]) as u64, ID_BYTES * 2))
+    io.fsync(fd)
+    io.close(fd)
+    return ok
+}
