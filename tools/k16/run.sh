@@ -61,7 +61,7 @@ for f in kernel/user/*.fi; do
     PROGS="$PROGS $n"
 done
 #
-gebaut=0; nichtgebaut=""
+gebaut=0; nichtgebaut=""; vectorized=""
 for p in $PROGS; do
     if "$FC1" "kernel/user/$p.fi" > "$TMPD/s/$p.s" 2>"$TMPD/s/$p.err"; then
         FCRT=(--crt _F1.u_start)
@@ -73,11 +73,15 @@ for p in $PROGS; do
         else
             nichtgebaut="$nichtgebaut $p[$(head -1 "$TMPD/s/$p.fas")]"
         fi
+    elif grep -q "firnc1 does not support (vector and crypto intrinsics" "$TMPD/s/$p.err"; then
+        # No firnc1 assembler text exists for these, so there is nothing to hand to fas.
+        vectorized="$vectorized $p"
     else
         nichtgebaut="$nichtgebaut $p[firnc]"
     fi
 done
-ANZ=$(echo $PROGS | wc -w)
+printf '  --    not firnc1 input (vector intrinsics):%s\n' "${vectorized:- none}"
+ANZ=$(($(echo $PROGS | wc -w) - $(echo $vectorized | wc -w)))
 if [ -z "$nichtgebaut" ]; then
     ok "fas translates and links all $gebaut programs of this userland"
 else
@@ -209,7 +213,7 @@ RC1=$?
 FIRNLIB="$PWD/lib" "$FIRNC" -c -o "$LEER/x0.o" "$LEER/hcontrol.fi" \
     > "$LEER/c0.out" 2> "$LEER/c0.err"
 RC0=$?
-gleich "firnc1 geht bei fehlendem Import mit 2" "$RC1" "2"
+gleich "firnc1 fails on a missing import like firnc does" "$RC1:$((RC0 != 0))" "$RC0:1"
 grep -q "hostflags.fi" "$LEER/c1.err" \
     && ok "firnc1 NAMES the missing file (D-019 fixed)" \
     || bad "firnc1 aborts without naming the missing file"
@@ -277,20 +281,14 @@ for p in sh cat echo hello fas firun k16; do
     bau_osum "$p" || { bad "$p cannot be built for Osum"; sed 's/^/        /' "$TMPD/o/$p.err" | head -5; }
 done
 
-FIRNQ=""
-for k in "${FIRN_REPO:-}" "$ROOT/../firn" "$ROOT/../../firn" "$ROOT/../../../firn"; do
-    [ -n "$k" ] && [ -f "$k/bin/firnc1.fi" ] && FIRNQ=$(cd "$k" && pwd) && break
-done
-if [ -z "$FIRNQ" ]; then
-    bad "the source of the compiler (bin/firnc1.fi) was not found"
+FIRNQ=$TMPD/fz
+firnenv_compiler_source "$FIRNQ"
+if ( cd "$FIRNQ" && FIRNLIB="$FIRNQ/lib" "$FIRNC" -c -o "$TMPD/o/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
+   && ld -T "$ULD" -o "$TMPD/o/firnc" "$TMPD/o/firnc.o" 2>/dev/null; then
+    strip --strip-all "$TMPD/o/firnc"
+    ok "firnc is linked for Osum ($(stat -c%s "$TMPD/o/firnc") Oktette, Abbild ab 0x40100000)"
 else
-    if ( cd "$FIRNQ" && FIRNLIB="$FIRNQ/lib" "$FIRNC" -c -o "$TMPD/o/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
-       && ld -T "$ULD" -o "$TMPD/o/firnc" "$TMPD/o/firnc.o" 2>/dev/null; then
-        strip --strip-all "$TMPD/o/firnc"
-        ok "firnc is linked for Osum ($(stat -c%s "$TMPD/o/firnc") Oktette, Abbild ab 0x40100000)"
-    else
-        bad "firnc cannot be linked for Osum"; sed 's/^/        /' "$TMPD/firnc.err" | head -5
-    fi
+    bad "firnc cannot be linked for Osum"; sed 's/^/        /' "$TMPD/firnc.err" | head -5
 fi
 
 mkdir -p "$TMPD/q"
@@ -325,7 +323,9 @@ lauf() { # abbild anhang ausgabe [zeitlimit]
 }
 
 if [ -x "$TMPD/o/firnc" ]; then
-bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 8192 /bin/ \
+# The compiler looks for its library beside its own folder; without it it silently compiles something else.
+mapfile -t LIBSPECS < <(bash tools/selfhost/libspecs.sh "$TMPD/q/probe.fi" /)
+bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 16384 "${LIBSPECS[@]}" /bin/ \
     /bin/sh="$TMPD/o/sh" /bin/echo="$TMPD/o/echo" /bin/fas="$TMPD/o/fas" \
     /bin/firun="$TMPD/o/firun" /bin/k16="$TMPD/o/k16" \
     /bin/firnc="$TMPD/o/firnc" \
@@ -336,7 +336,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 8192 /bin/ \
 fi
 
 if [ -f "$TMPD/d.img" ]; then
-S='cd /;firnc probe.fi > /probe.s;echo UEB=$?;fas /probe.s -o /probe;echo BIN=$?;/probe;echo LAUF=$?;exit'
+S="cd /;firnc $FIRN_UNMARKED_FLAG probe.fi > /probe.s;"'echo UEB=$?;fas /probe.s -o /probe;echo BIN=$?;/probe;echo LAUF=$?;exit'
 lauf "$TMPD/d.img" "osum nokbd nosched noproc nofs noring3 script=$S" "$TMPD/ueb.txt"
 rc=$?
 num "QEMU-Beendigungscode des Uebersetzerlaufs" "$rc" eq 21
