@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Text of a foreign stylesheet must stay readable (4.5:1) on the solid colour and on the glass, in every palette it joins.
+profile app
+
+import fuiscene.lookfile.lookcolor
+import fuiscene.lookfile.lookscan
+
+export { Layers, contrast_ok }
+
+// The comment-free texts in cascade order: built-in palette, the theme's common part, the theme's part for the palette.
+struct Layers {
+    p: [u64; 3],
+    n: [u64; 3],
+}
+
+// The value of the last `name:` in the layers, packed as layer << 48 | start << 24 | length; NONE when unnamed.
+fn value_of(l: &Layers, name: str) -> u64 {
+    var found: u64 = lookcolor.NONE
+    var k: u64 = 0
+    while k < 3 {
+        let p: u64 = (*l).p[k as usize]
+        let n: u64 = (*l).n[k as usize]
+        var i: u64 = lookscan.find(p, n, 0, name.p as u64, name.n as u64)
+        while i < n {
+            var e: u64 = i + name.n as u64
+            while e < n && lookscan.at(p, e) != ';' as u8 && lookscan.at(p, e) != '}' as u8 {
+                e = e + 1
+            }
+            found = (k << 48) | ((i + name.n as u64) << 24) | (e - i - name.n as u64)
+            i = lookscan.find(p, n, e, name.p as u64, name.n as u64)
+        }
+        k = k + 1
+    }
+    return found
+}
+
+// Every colour of the value `v` carries the text; `glass` measures a translucent colour over the backdrop.
+fn carries(l: &Layers, v: u64, text: u64, glass: bool) -> bool {
+    if v == lookcolor.NONE {
+        return true
+    }
+    let p: u64 = (*l).p[(v >> 48) as usize] + ((v >> 24) & 0xFFFFFF)
+    let n: u64 = v & 0xFFFFFF
+    var at: u64 = 0
+    var seen: bool = false
+    while at < n {
+        let c: u64 = lookcolor.next_color(p, n, at, &at)
+        if c != lookcolor.NONE {
+            var ground: u64 = c
+            if glass {
+                ground = lookcolor.over_grey(c)
+            }
+            if !lookcolor.readable(text, ground) {
+                return false
+            }
+            seen = true
+        }
+    }
+    return seen
+}
+
+fn first_color(l: &Layers, name: str) -> u64 {
+    let v: u64 = value_of(l, name)
+    if v == lookcolor.NONE {
+        return lookcolor.NONE
+    }
+    var after: u64 = 0
+    return lookcolor.next_color((*l).p[(v >> 48) as usize] + ((v >> 24) & 0xFFFFFF), v & 0xFFFFFF, 0, &after)
+}
+
+fn contrast_ok(l: &Layers) -> bool {
+    let snow: u64 = first_color(l, "--snow:")
+    let haze: u64 = first_color(l, "--haze:")
+    if snow == lookcolor.NONE || haze == lookcolor.NONE {
+        return false
+    }
+    let solid: u64 = value_of(l, "--solid:")
+    return carries(l, solid, snow, false) && carries(l, solid, haze, false)
+        && carries(l, value_of(l, "--pane:"), snow, true)
+}
