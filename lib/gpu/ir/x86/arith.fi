@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/arith.fi -- arithmetic instructions. The result register is written last: it may be the register of an operand.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.x86.enc
+import gpu.ir.x86.gen
+import gpu.ir.x86.alloc
+
+export { emit }
+
+const TOP: u32 = 0x80000000
+const ONES: u32 = 0xFFFFFFFF
+const TWO_31: u32 = 0x4F000000 // 2^31 as float
+const LESS: u32 = 17
+const LESS_EQUAL: u32 = 18
+const EQUAL: u32 = 0
+const NOT_EQUAL: u32 = 4
+const NOT_LESS: u32 = 21 // also true for NaN
+const FLOOR: u32 = 9
+const CEIL: u32 = 10
+const TRUNC: u32 = 11
+const NEAREST: u32 = 8
+
+// one AVX instruction with the same operand order
+fn direct(code: u32) -> u32 {
+    if code == op.OP_FADD { return enc.ADDPS }
+    if code == op.OP_FSUB { return enc.SUBPS }
+    if code == op.OP_FMUL { return enc.MULPS }
+    if code == op.OP_FDIV { return enc.DIVPS }
+    if code == op.OP_FMIN { return enc.MINPS }
+    if code == op.OP_FMAX { return enc.MAXPS }
+    if code == op.OP_IADD { return enc.PADDD }
+    if code == op.OP_ISUB { return enc.PSUBD }
+    if code == op.OP_IMUL { return enc.PMULLD }
+    if code == op.OP_SMIN { return enc.PMINSD }
+    if code == op.OP_SMAX { return enc.PMAXSD }
+    if code == op.OP_UMIN { return enc.PMINUD }
+    if code == op.OP_UMAX { return enc.PMAXUD }
+    if code == op.OP_AND || code == op.OP_BAND { return enc.PAND }
+    if code == op.OP_OR || code == op.OP_BOR { return enc.POR }
+    if code == op.OP_XOR || code == op.OP_BXOR { return enc.PXOR }
+    if code == op.OP_IEQ { return enc.PCMPEQD }
+    return 0
+}
+
+fn predicate(code: u32) -> u32 {
+    if code == op.OP_FLT { return LESS }
+    if code == op.OP_FLE { return LESS_EQUAL }
+    if code == op.OP_FEQ { return EQUAL }
+    return NOT_EQUAL
+}
+
+fn rounding(code: u32) -> u32 {
+    if code == op.OP_FFLOOR { return FLOOR }
+    if code == op.OP_FCEIL { return CEIL }
+    if code == op.OP_FTRUNC { return TRUNC }
+    return NEAREST
+}
+
+struct Ins { g: *mut gen.Gen, code: u32, d: u32, a: u32, b: u32, c: u32 }
+
+fn two(x: *mut Ins, ins: u32) {
+    let ra: u32 = gen.in_reg((*x).g, (*x).a, gen.S1)
+    enc.vex((*(*x).g).a, ins, (*x).d, ra, gen.opd((*x).g, (*x).b))
+}
+
+fn one(x: *mut Ins, ins: u32) { enc.vex((*(*x).g).a, ins, (*x).d, 0, gen.opd((*x).g, (*x).a)) }
+
+// d = a op constant
+fn with_const(x: *mut Ins, ins: u32, v: u32) {
+    let ra: u32 = gen.in_reg((*x).g, (*x).a, gen.S1)
+    enc.vex((*(*x).g).a, ins, (*x).d, ra, gen.word((*x).g, v))
+}
+
+fn invert(x: *mut Ins, r: u32) { enc.vex((*(*x).g).a, enc.PXOR, (*x).d, r, gen.word((*x).g, ONES)) }
+
+// AVX2 has only signed "greater" and "equal"
+fn compare_int(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    let code: u32 = (*x).code
+    if code == op.OP_ILT {
+        let rb: u32 = gen.in_reg(g, (*x).b, gen.S1)
+        enc.vex((*g).a, enc.PCMPGTD, (*x).d, rb, gen.opd(g, (*x).a))
+        return
+    }
+    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+    if code == op.OP_ILE { enc.vex((*g).a, enc.PCMPGTD, gen.S2, ra, gen.opd(g, (*x).b)) }
+    if code == op.OP_INE { enc.vex((*g).a, enc.PCMPEQD, gen.S2, ra, gen.opd(g, (*x).b)) }
+    if code == op.OP_ULE { // min(a, b) == a
+        enc.vex((*g).a, enc.PMINUD, gen.S2, ra, gen.opd(g, (*x).b))
+        enc.vex((*g).a, enc.PCMPEQD, (*x).d, gen.S2, enc.reg(ra))
+        return
+    }
+    if code == op.OP_ULT { // not (max(a, b) == a)
+        enc.vex((*g).a, enc.PMAXUD, gen.S2, ra, gen.opd(g, (*x).b))
+        enc.vex((*g).a, enc.PCMPEQD, gen.S2, gen.S2, enc.reg(ra))
+    }
+    invert(x, gen.S2)
+}
+
+fn shift(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    if prog.ins_op((*g).p, (*x).b) == op.OP_CONST {
+        var field: u32 = 6
+        if (*x).code == op.OP_SHR { field = 2 }
+        if (*x).code == op.OP_SAR { field = 4 }
+        let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+        enc.vex_imm((*g).a, enc.SHIFT_IMM, field, (*x).d, enc.reg(ra), prog.ins_imm((*g).p, (*x).b) & 31)
+        return
+    }
+    var ins: u32 = enc.PSLLVD
+    if (*x).code == op.OP_SHR { ins = enc.PSRLVD }
+    if (*x).code == op.OP_SAR { ins = enc.PSRAVD }
+    let rb: u32 = gen.in_reg(g, (*x).b, gen.S2)
+    enc.vex((*g).a, enc.PAND, gen.S2, rb, gen.word(g, 31))
+    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+    enc.vex((*g).a, ins, (*x).d, ra, enc.reg(gen.S2))
+}
+
+fn select(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    let cond: u32 = gen.in_reg(g, (*x).a, gen.S0)
+    let no: u32 = gen.in_reg(g, (*x).c, gen.S1)
+    enc.vex_imm((*g).a, enc.BLENDVPS, (*x).d, no, gen.opd(g, (*x).b), cond << 4)
+}
+
+fn multiply_add(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+    enc.vex((*g).a, enc.MULPS, gen.S2, ra, gen.opd(g, (*x).b))
+    enc.vex((*g).a, enc.ADDPS, (*x).d, gen.S2, gen.opd(g, (*x).c))
+}
+
+// values from 2^31 on are converted after taking 2^31 away, the top bit is put back afterwards
+fn float_to_uint(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    let a: *mut enc.Asm = (*g).a
+    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+    enc.vex_imm(a, enc.CMPPS, gen.S2, ra, gen.word(g, TWO_31), NOT_LESS)
+    enc.vex(a, enc.ANDPS, gen.S0, gen.S2, gen.word(g, TWO_31))
+    enc.vex(a, enc.SUBPS, gen.S0, ra, enc.reg(gen.S0))
+    enc.vex(a, enc.CVTTPS2DQ, gen.S0, 0, enc.reg(gen.S0))
+    enc.vex(a, enc.ANDPS, gen.S2, gen.S2, gen.word(g, TOP))
+    enc.vex(a, enc.PXOR, (*x).d, gen.S0, enc.reg(gen.S2))
+}
+
+// both halves are placed into the mantissa of a large float; only the last addition rounds
+fn uint_to_float(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    let a: *mut enc.Asm = (*g).a
+    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+    enc.vex(a, enc.PAND, gen.S2, ra, gen.word(g, 0xFFFF))
+    enc.vex(a, enc.POR, gen.S2, gen.S2, gen.word(g, 0x4B000000)) // 2^23 + low half
+    enc.vex_imm(a, enc.SHIFT_IMM, 2, gen.S0, enc.reg(ra), 16)
+    enc.vex(a, enc.POR, gen.S0, gen.S0, gen.word(g, 0x53000000)) // 2^39 + high half * 2^16
+    enc.vex(a, enc.SUBPS, gen.S0, gen.S0, gen.word(g, 0x53000080)) // 2^39 + 2^23
+    enc.vex(a, enc.ADDPS, (*x).d, gen.S0, enc.reg(gen.S2))
+}
+
+// DDX: right minus left of each row, DDY: lower minus upper row of each quad
+fn derivative(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    var far: u32 = 0xF5
+    var near: u32 = 0xA0
+    if (*x).code == op.OP_DDY {
+        far = 0xEE
+        near = 0x44
+    }
+    enc.vex_imm((*g).a, enc.PERMILPS, gen.S0, 0, gen.opd(g, (*x).a), far)
+    enc.vex_imm((*g).a, enc.PERMILPS, gen.S1, 0, gen.opd(g, (*x).a), near)
+    enc.vex((*g).a, enc.SUBPS, (*x).d, gen.S0, enc.reg(gen.S1))
+}
+
+// AVX2 has no integer division
+fn divide(x: *mut Ins, i: u32) {
+    let g: *mut gen.Gen = (*x).g
+    let a: *mut enc.Asm = (*g).a
+    enc.store(a, enc.mem(enc.RBP, gen.W_ARGS), gen.in_reg(g, (*x).a, gen.S1))
+    enc.store(a, enc.mem(enc.RBP, gen.W_ARGS + 32), gen.in_reg(g, (*x).b, gen.S1))
+    enc.mov_imm(a, enc.RDI, (*x).code as u64)
+    enc.lea(a, enc.RSI, enc.mem(enc.RBP, gen.W_ARGS))
+    enc.lea(a, enc.RDX, enc.mem(enc.RBP, gen.W_OUT))
+    gen.call(g, i, (*g).helper_divide)
+    enc.load(a, (*x).d, enc.mem(enc.RBP, gen.W_OUT))
+}
+
+fn float_misc(x: *mut Ins) -> bool {
+    let g: *mut gen.Gen = (*x).g
+    let code: u32 = (*x).code
+    if code == op.OP_FMAD { multiply_add(x) }
+    else if code == op.OP_FNEG { with_const(x, enc.XORPS, TOP) }
+    else if code == op.OP_FABS { with_const(x, enc.ANDPS, ~TOP) }
+    else if code >= op.OP_FFLOOR && code <= op.OP_FRINT { enc.vex_imm((*g).a, enc.ROUNDPS, (*x).d, 0, gen.opd(g, (*x).a), rounding(code)) }
+    else if code == op.OP_FSQRT { one(x, enc.SQRTPS) }
+    else if code >= op.OP_FLT && code <= op.OP_FNE {
+        let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+        enc.vex_imm((*g).a, enc.CMPPS, (*x).d, ra, gen.opd(g, (*x).b), predicate(code))
+    }
+    else if code == op.OP_DDX || code == op.OP_DDY { derivative(x) }
+    else { return false }
+    return true
+}
+
+fn convert(x: *mut Ins) -> bool {
+    let code: u32 = (*x).code
+    if code == op.OP_F2I { one(x, enc.CVTTPS2DQ) }
+    else if code == op.OP_F2U { float_to_uint(x) }
+    else if code == op.OP_I2F { one(x, enc.CVTDQ2PS) }
+    else if code == op.OP_U2F { uint_to_float(x) }
+    else if code == op.OP_BITF || code == op.OP_BITI { enc.move((*(*x).g).a, (*x).d, gen.opd((*x).g, (*x).a)) }
+    else if code == op.OP_B2I { with_const(x, enc.PAND, 1) }
+    else if code == op.OP_BNOT { with_const(x, enc.PXOR, ONES) }
+    else { return false }
+    return true
+}
+
+fn commutes(code: u32) -> bool {
+    return code == op.OP_FADD || code == op.OP_FMUL || code == op.OP_FMAD || (code >= op.OP_SMIN && code <= op.OP_XOR) || code == op.OP_IADD
+        || code == op.OP_IMUL || code == op.OP_IEQ || code == op.OP_INE || (code >= op.OP_BAND && code <= op.OP_BXOR)
+}
+
+// only the second operand can be read from memory directly
+fn order(x: *mut Ins) {
+    if !commutes((*x).code) || enc.is_reg(gen.opd((*x).g, (*x).a)) || !enc.is_reg(gen.opd((*x).g, (*x).b)) { return }
+    let t: u32 = (*x).a
+    (*x).a = (*x).b
+    (*x).b = t
+}
+
+// false = not an arithmetic instruction this file knows
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let p: *mut prog.Prog = (*g).p
+    let code: u32 = prog.ins_op(p, i)
+    if (code == op.OP_BITF || code == op.OP_BITI) && alloc.unit_of((*g).r, i) != i { return true } // only another name
+    var x: Ins = Ins { g: g, code: code, d: gen.dst(g, i), a: prog.ins_arg(p, i, 0), b: prog.ins_arg(p, i, 1), c: prog.ins_arg(p, i, 2) }
+    if direct(code) != 0 {
+        order(&x)
+        two(&x, direct(code))
+    }
+    else if code >= op.OP_SDIV && code <= op.OP_UREM { divide(&x, i) }
+    else if code >= op.OP_SHL && code <= op.OP_SAR { shift(&x) }
+    else if code >= op.OP_ILT && code <= op.OP_INE {
+        order(&x)
+        compare_int(&x)
+    }
+    else if code == op.OP_SEL { select(&x) }
+    else if !float_misc(&x) && !convert(&x) { return false }
+    gen.put(g, i, x.d)
+    return true
+}

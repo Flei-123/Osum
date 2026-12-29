@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/execmem.fi -- executable memory: written first, then made executable and read-only (never both at once).
+
+import std.rt
+
+export { publish, withdraw }
+
+const SYS_MMAP: i64 = 9
+const SYS_MPROTECT: i64 = 10
+const SYS_MUNMAP: i64 = 11
+const PROT_READ_WRITE: i64 = 3
+const PROT_READ_EXEC: i64 = 5
+const MAP_PRIVATE_ANON: i64 = 0x22
+
+fn pages(bytes: usize) -> i64 { return ((bytes + 4095) & ~(4095 as usize)) as i64 }
+
+// address of an executable copy, 0 = the system refused
+fn publish(code: u64, bytes: usize) -> u64 {
+    let size: i64 = pages(bytes)
+    let at: i64 = syscall(SYS_MMAP, 0, size, PROT_READ_WRITE, MAP_PRIVATE_ANON, -1, 0)
+    if at <= 0 { return 0 }
+    rt.mem_copy(at as u64, code, bytes)
+    if syscall(SYS_MPROTECT, at, size, PROT_READ_EXEC, 0, 0, 0) != 0 {
+        syscall(SYS_MUNMAP, at, size, 0, 0, 0, 0)
+        return 0
+    }
+    return at as u64
+}
+
+fn withdraw(at: u64, bytes: usize) { syscall(SYS_MUNMAP, at as i64, pages(bytes), 0, 0, 0, 0) }

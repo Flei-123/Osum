@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/flow.fi -- control flow as lane masks: a branch narrows EXEC, a jump clears it, the end of the construct restores it.
+// Real jumps only skip code that no lane needs.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.x86.enc
+import gpu.ir.x86.gen
+import gpu.ir.x86.shape
+
+export { emit }
+
+fn work(at: u32) -> enc.Opd { return enc.mem(enc.RBP, at) }
+
+fn has(g: *mut gen.Gen, flag: u32) -> bool { return (shape.flags((*g).s, (*g).at[(*g).depth]) & flag) != 0 }
+
+fn save(g: *mut gen.Gen, which: u32) { enc.store((*g).a, gen.mask_slot(g, (*g).depth, which), gen.EXEC) }
+fn restore(g: *mut gen.Gen, which: u32) { enc.load((*g).a, gen.EXEC, gen.mask_slot(g, (*g).depth, which)) }
+
+// slot |= EXEC
+fn collect(g: *mut gen.Gen, slot: enc.Opd) {
+    enc.vex((*g).a, enc.ORPS, gen.S1, gen.EXEC, slot)
+    enc.store((*g).a, slot, gen.S1)
+}
+
+fn clear_exec(g: *mut gen.Gen) { enc.vex((*g).a, enc.PXOR, gen.EXEC, gen.EXEC, enc.reg(gen.EXEC)) }
+
+fn jump_if_none(g: *mut gen.Gen, label: u32) {
+    enc.vex((*g).a, enc.TESTPS, gen.EXEC, 0, enc.reg(gen.EXEC))
+    enc.jump_if((*g).a, enc.CC_Z, label)
+}
+
+fn open(g: *mut gen.Gen, i: u32) {
+    let d: usize = ((*g).depth as usize) + 1
+    (*g).depth = d as u32
+    (*g).at[d] = i
+    (*g).on_mid[d] = enc.label_new((*g).a)
+    (*g).on_end[d] = enc.label_new((*g).a)
+    (*g).in_else[d] = false
+}
+
+fn begin_if(g: *mut gen.Gen, i: u32) {
+    open(g, i)
+    let a: *mut enc.Asm = (*g).a
+    let d: u32 = (*g).depth
+    let cond: u32 = gen.in_reg(g, prog.ins_arg((*g).p, i, 0), gen.S1)
+    save(g, gen.M_ENTRY)
+    if shape.mid((*g).s, i) != 0 || has(g, shape.JUMPS) {
+        enc.vex(a, enc.ANDNPS, gen.S0, cond, enc.reg(gen.EXEC))
+        enc.store(a, gen.mask_slot(g, d, gen.M_OTHER), gen.S0)
+    }
+    enc.vex(a, enc.ANDPS, gen.EXEC, gen.EXEC, enc.reg(cond))
+    if !has(g, shape.LARGE) { return }
+    if shape.mid((*g).s, i) != 0 { jump_if_none(g, (*g).on_mid[d]) } else { jump_if_none(g, (*g).on_end[d]) }
+}
+
+fn begin_else(g: *mut gen.Gen) {
+    let d: u32 = (*g).depth
+    enc.label_here((*g).a, (*g).on_mid[d])
+    if has(g, shape.JUMPS) { save(g, gen.M_LEFT) }
+    restore(g, gen.M_OTHER)
+    (*g).in_else[d] = true
+    if has(g, shape.LARGE) { jump_if_none(g, (*g).on_end[d]) }
+}
+
+fn end_if(g: *mut gen.Gen) {
+    let d: u32 = (*g).depth
+    let jumps: bool = has(g, shape.JUMPS)
+    enc.label_here((*g).a, (*g).on_end[d])
+    if !jumps { restore(g, gen.M_ENTRY) }
+    else {
+        var rest: u32 = gen.M_OTHER
+        if (*g).in_else[d] { rest = gen.M_LEFT }
+        enc.vex((*g).a, enc.ORPS, gen.EXEC, gen.EXEC, gen.mask_slot(g, d, rest))
+    }
+    (*g).depth = d - 1
+    if jumps { leave_early(g) }
+}
+
+// after a branch that lost lanes: when none is left, go on where the next ones can come back
+fn leave_early(g: *mut gen.Gen) {
+    let d: u32 = (*g).depth
+    if d == 0 {
+        jump_if_none(g, (*g).exit)
+        return
+    }
+    if prog.ins_op((*g).p, (*g).at[d]) != op.OP_LOOP { return }
+    if (*g).in_else[d] { jump_if_none(g, (*g).on_end[d]) } else { jump_if_none(g, (*g).on_mid[d]) }
+}
+
+// ---- loops; in_else means "behind CONTINUING"
+
+fn begin_loop(g: *mut gen.Gen, i: u32) {
+    open(g, i)
+    let a: *mut enc.Asm = (*g).a
+    save(g, gen.M_ENTRY)
+    if has(g, shape.CONTINUES) {
+        enc.vex(a, enc.PXOR, gen.S1, gen.S1, enc.reg(gen.S1))
+        enc.store(a, gen.mask_slot(g, (*g).depth, gen.M_PAUSED), gen.S1)
+    }
+    (*g).top[(*g).depth] = enc.label_new(a)
+    enc.label_here(a, (*g).top[(*g).depth])
+}
+
+fn begin_continuing(g: *mut gen.Gen) {
+    let a: *mut enc.Asm = (*g).a
+    let d: u32 = (*g).depth
+    enc.label_here(a, (*g).on_mid[d])
+    (*g).in_else[d] = true
+    if !has(g, shape.CONTINUES) { return }
+    let paused: enc.Opd = gen.mask_slot(g, d, gen.M_PAUSED)
+    enc.vex(a, enc.ORPS, gen.EXEC, gen.EXEC, paused)
+    enc.vex(a, enc.PXOR, gen.S1, gen.S1, enc.reg(gen.S1))
+    enc.store(a, paused, gen.S1)
+}
+
+fn end_loop(g: *mut gen.Gen) {
+    let a: *mut enc.Asm = (*g).a
+    let d: u32 = (*g).depth
+    enc.label_here(a, (*g).on_end[d])
+    // a shader that never ends must not hang the caller
+    enc.count_down(a, work(gen.W_BUDGET))
+    enc.jump_if(a, enc.CC_S, (*g).exit)
+    enc.vex(a, enc.TESTPS, gen.EXEC, 0, enc.reg(gen.EXEC))
+    enc.jump_if(a, enc.CC_NZ, (*g).top[d])
+    restore(g, gen.M_ENTRY)
+    let retires: bool = has(g, shape.RETIRES)
+    if retires {
+        enc.load(a, gen.S1, work(gen.W_GONE))
+        enc.vex(a, enc.ANDNPS, gen.EXEC, gen.S1, enc.reg(gen.EXEC))
+    }
+    (*g).depth = d - 1
+    if retires { leave_early(g) }
+}
+
+fn pause(g: *mut gen.Gen) {
+    var d: u32 = (*g).depth
+    while prog.ins_op((*g).p, (*g).at[d]) != op.OP_LOOP { d = d - 1 }
+    collect(g, gen.mask_slot(g, d, gen.M_PAUSED))
+}
+
+fn retire(g: *mut gen.Gen, killed: bool) {
+    (*g).partial = true
+    collect(g, work(gen.W_GONE))
+    if killed { collect(g, work(gen.W_KILLED)) }
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let code: u32 = prog.ins_op((*g).p, i)
+    if code == op.OP_IF { begin_if(g, i) }
+    else if code == op.OP_ELSE { begin_else(g) }
+    else if code == op.OP_ENDIF { end_if(g) }
+    else if code == op.OP_LOOP { begin_loop(g, i) }
+    else if code == op.OP_CONTINUING { begin_continuing(g) }
+    else if code == op.OP_ENDLOOP { end_loop(g) }
+    else if code >= op.OP_BREAK && code <= op.OP_RET {
+        if code == op.OP_CONT { pause(g) }
+        if code == op.OP_KILL || code == op.OP_RET { retire(g, code == op.OP_KILL) }
+        clear_exec(g)
+    }
+    else { return false }
+    return true
+}

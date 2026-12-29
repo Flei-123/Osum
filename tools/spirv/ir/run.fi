@@ -14,6 +14,7 @@ import gpu.ir.prog
 import gpu.ir.eval
 import gpu.ir.verify
 import gpu.ir.opt.optimize
+import gpu.ir.x86.compile
 
 const SLOTS: usize = 256
 const PUSH: usize = 255
@@ -24,6 +25,7 @@ static mut OUTPUT: [u32; 2048] = [0 as u32; 2048]
 static mut SLOT_TABLE: [u64; 512] = [0 as u64; 512]
 static mut RAW: u64 = 0
 static mut OPTIMIZED: u64 = 0
+static mut CODE_BYTES: u64 = 0
 static mut UBO: [u32; 256] = [0 as u32; 256]
 static mut SSBO: [u32; 256] = [0 as u32; 256]
 static mut PUSHED: [u32; 256] = [0 as u32; 256]
@@ -77,7 +79,7 @@ fn buffers() {
     }
 }
 
-fn execute(p: *mut prog.Prog) -> u32 {
+fn environment() -> eval.Env {
     var env: eval.Env = eval.env_new(0, 0)
     unsafe {
         rt.mem_set((&OUTPUT[0]) as u64, 0 as u8, 8192)
@@ -87,7 +89,24 @@ fn execute(p: *mut prog.Prog) -> u32 {
     env.max_steps = 1000000
     env.nbuffers = SLOTS as u32
     buffers()
+    return env
+}
+
+fn execute(p: *mut prog.Prog) -> u32 {
+    var env: eval.Env = environment()
     return eval.run(p, &env, 255)
+}
+
+fn execute_native(p: *mut prog.Prog) -> u32 {
+    var c: compile.Code = compile.compile(p)
+    if c.entry == 0 { return 100 }
+    let mem: u64 = rt.heap_alloc(c.work + 32)
+    var env: eval.Env = environment()
+    let rc: u32 = compile.run(&c, &env, 255, (mem + 31) & ~(31 as u64))
+    rt.heap_free(mem, c.work + 32)
+    unsafe { CODE_BYTES = CODE_BYTES + (c.bytes as u64) }
+    compile.release(&c)
+    return rc
 }
 
 fn out(slot: usize, lane: usize) -> u32 { unsafe { return OUTPUT[slot * eval.LANES + lane] } }
@@ -116,6 +135,14 @@ fn passes(p: *mut prog.Prog) -> bool {
     return e == 0 && judge() == 0
 }
 
+fn passes_native(p: *mut prog.Prog) -> bool {
+    let e: u32 = execute_native(p)
+    if e != 0 { io.fmt_print(f"      machine code error {e}\n") }
+    if e == 0 && judge() == 0 { return true }
+    io.fmt_print(f"      in machine code\n")
+    return false
+}
+
 fn run_file(path: u64) -> bool {
     var b: rt.Buf = rt.buf_new()
     var m: parse.Module = parse.module_zero()
@@ -135,6 +162,7 @@ fn run_file(path: u64) -> bool {
         ok = v.code == 0
         if !ok { io.fmt_print(f"      the optimizer broke rule {v.code} at {v.at}\n") }
         ok = ok && passes(&p)
+        if ok { ok = passes_native(&p) }
         unsafe {
             RAW = RAW + (before as u64)
             OPTIMIZED = OPTIMIZED + (p.n as u64)
@@ -159,7 +187,7 @@ fn main(start: u64) -> i32 {
         i = i + 1
     }
     io.fmt_print(f"{(i - 1) as u64} modules, {failed} failed\n")
-    unsafe { io.fmt_print(f"{RAW} instructions translated, {OPTIMIZED} left after the optimizer\n") }
+    unsafe { io.fmt_print(f"{RAW} instructions translated, {OPTIMIZED} left after the optimizer, {CODE_BYTES} bytes of machine code\n") }
     if failed != 0 { return 1 }
     return 0
 }

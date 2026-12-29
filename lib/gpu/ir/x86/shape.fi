@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/shape.fi -- what the code generator needs to know about every IF and LOOP before it reaches the end of it.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { Shape, shape_new, shape_free, mid, end, parent_loop, outermost, flags, JUMPS, RETIRES, CONTINUES, LARGE }
+
+const JUMPS: u32 = 1 // IF: some lanes may not reach the end
+const RETIRES: u32 = 2 // contains KILL or RET
+const CONTINUES: u32 = 4 // LOOP: contains CONT
+const LARGE: u32 = 8 // worth a jump around it when no lane runs it
+const LARGE_SIZE: u32 = 12
+const WORDS: usize = 5 // mid, end, flags of a construct; innermost loop + 1 and outermost construct + 1 of every instruction
+
+struct Shape { t: u64, bytes: usize, max_depth: u32 }
+
+fn get(s: *mut Shape, i: u32, k: usize) -> u32 { return rt.ld32((*s).t, (i as usize) * WORDS + k) }
+fn put(s: *mut Shape, i: u32, k: usize, v: u32) { rt.st32((*s).t, (i as usize) * WORDS + k, v) }
+
+fn mid(s: *mut Shape, i: u32) -> u32 { return get(s, i, 0) } // ELSE or CONTINUING, 0 = IF without ELSE
+fn end(s: *mut Shape, i: u32) -> u32 { return get(s, i, 1) }
+fn flags(s: *mut Shape, i: u32) -> u32 { return get(s, i, 2) }
+fn parent_loop(s: *mut Shape, i: u32) -> u32 { return get(s, i, 3) } // index of the innermost LOOP around i, + 1
+
+// index of the outermost IF or LOOP around i (or i itself), + 1
+fn outermost(s: *mut Shape, i: u32) -> u32 { return get(s, i, 4) }
+
+struct Open { at: [u32; 64], loop_at: [u32; 64], depth: usize }
+
+fn add_flags(s: *mut Shape, i: u32, f: u32) { put(s, i, 2, flags(s, i) | f) }
+
+fn note_jump(s: *mut Shape, p: *mut prog.Prog, o: *mut Open, code: u32) {
+    let retires: bool = code == op.OP_KILL || code == op.OP_RET
+    var d: usize = (*o).depth
+    while d > 0 {
+        let at: u32 = (*o).at[d]
+        let is_loop: bool = prog.ins_op(p, at) == op.OP_LOOP
+        if retires { add_flags(s, at, RETIRES) }
+        if is_loop && !retires {
+            if code == op.OP_CONT { add_flags(s, at, CONTINUES) }
+            return
+        }
+        if !is_loop { add_flags(s, at, JUMPS) }
+        d = d - 1
+    }
+}
+
+fn close(s: *mut Shape, o: *mut Open, i: u32) {
+    let at: u32 = (*o).at[(*o).depth]
+    put(s, at, 1, i)
+    if i - at > LARGE_SIZE { add_flags(s, at, LARGE) }
+    (*o).depth = (*o).depth - 1
+}
+
+fn mark_large(s: *mut Shape, o: *mut Open) {
+    var d: usize = (*o).depth
+    while d > 0 {
+        add_flags(s, (*o).at[d], LARGE)
+        d = d - 1
+    }
+}
+
+fn visit(s: *mut Shape, p: *mut prog.Prog, o: *mut Open, i: u32) {
+    let code: u32 = prog.ins_op(p, i)
+    put(s, i, 3, (*o).loop_at[(*o).depth])
+    if code == op.OP_IF || code == op.OP_LOOP {
+        let d: usize = (*o).depth + 1
+        (*o).at[d] = i
+        (*o).loop_at[d] = (*o).loop_at[d - 1]
+        if code == op.OP_LOOP { (*o).loop_at[d] = i + 1 }
+        (*o).depth = d
+        if (d as u32) > (*s).max_depth { (*s).max_depth = d as u32 }
+    }
+    else if code == op.OP_ELSE || code == op.OP_CONTINUING { put(s, (*o).at[(*o).depth], 0, i) }
+    else if code == op.OP_ENDIF || code == op.OP_ENDLOOP { close(s, o, i) }
+    else if code >= op.OP_BREAK && code <= op.OP_RET { note_jump(s, p, o, code) }
+    if (*o).depth != 0 { put(s, i, 4, (*o).at[1] + 1) }
+    if code == op.OP_LOOP || code == op.OP_TEX || code == op.OP_STBUF || code == op.OP_STSHR { mark_large(s, o) }
+}
+
+// p must be verified
+fn shape_new(p: *mut prog.Prog) -> Shape {
+    let bytes: usize = ((*p).n as usize) * WORDS * 4 + 4
+    var s: Shape = Shape { t: rt.heap_alloc(bytes), bytes: bytes, max_depth: 0 }
+    if s.t == 0 { return s }
+    rt.mem_set(s.t, 0 as u8, bytes)
+    var o: Open = Open { at: [0 as u32; 64], loop_at: [0 as u32; 64], depth: 0 }
+    var i: u32 = 0
+    while i < (*p).n {
+        visit(&s, p, &o, i)
+        i = i + 1
+    }
+    return s
+}
+fn shape_free(s: *mut Shape) { if (*s).t != 0 { rt.heap_free((*s).t, (*s).bytes) } }

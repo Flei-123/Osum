@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/enc.fi -- encoder for the AVX2 instructions the backend needs, labels and the constant pool.
+//
+// An instruction is named by a number: opcode | prefix << 8 | map << 12 | 256-bit << 16, for example 0x11158 = VEX.256.66.0F 58.
+
+import std.rt
+
+export {
+    Asm, asm_new, asm_free, finish, Opd, reg, mem, pool, pool_words, vex, vex_imm, load, store, label_new, label_here, jump, jump_if,
+    byte, word32, word64, mov_load, mov_load32, mov_store32, mov_reg, compare_mem, last_address, count_down, gather, lea, mov_imm, call_function, zero_upper, push, pop, move, is_reg,
+    CC_B, CC_Z, CC_NZ, CC_S, RAX, RCX, RDX, RBX, RBP, RSI, RDI, R8, R12, R13, R14,
+    ADDPS, SUBPS, MULPS, DIVPS, MINPS, MAXPS, SQRTPS, ANDPS, ANDNPS, ORPS, XORPS, CMPPS, ROUNDPS, BLENDVPS, LOADUPS, STOREUPS,
+    CVTTPS2DQ, CVTDQ2PS, PADDD, PSUBD, PMULLD, PMINSD, PMINUD, PMAXSD, PMAXUD, PAND, POR, PXOR, PCMPEQD, PCMPGTD, PSLLVD, PSRLVD,
+    PSRAVD, SHIFT_IMM, PERMILPS, TESTPS, MOVMSKPS, BROADCASTSS, GATHERDD, MASKSTORE, MOVD, BROADCASTD,
+}
+
+const RAX: u32 = 0
+const RCX: u32 = 1
+const RDX: u32 = 2
+const RBX: u32 = 3
+const RBP: u32 = 5
+const RSI: u32 = 6
+const RDI: u32 = 7
+const R8: u32 = 8
+const R12: u32 = 12
+const R13: u32 = 13
+const R14: u32 = 14
+
+const CC_B: u32 = 2
+const CC_Z: u32 = 4
+const CC_NZ: u32 = 5
+const CC_S: u32 = 8
+
+const LOADUPS: u32 = 0x11010
+const STOREUPS: u32 = 0x11011
+const MOVMSKPS: u32 = 0x11050
+const SQRTPS: u32 = 0x11051
+const ANDPS: u32 = 0x11054
+const ANDNPS: u32 = 0x11055
+const ORPS: u32 = 0x11056
+const XORPS: u32 = 0x11057
+const ADDPS: u32 = 0x11058
+const MULPS: u32 = 0x11059
+const CVTDQ2PS: u32 = 0x1105B
+const SUBPS: u32 = 0x1105C
+const MINPS: u32 = 0x1105D
+const DIVPS: u32 = 0x1105E
+const MAXPS: u32 = 0x1105F
+const CMPPS: u32 = 0x110C2
+const CVTTPS2DQ: u32 = 0x1125B
+const PCMPGTD: u32 = 0x11166
+const SHIFT_IMM: u32 = 0x11172 // /2 logical right, /4 arithmetic right, /6 left
+const PCMPEQD: u32 = 0x11176
+const PAND: u32 = 0x111DB
+const POR: u32 = 0x111EB
+const PXOR: u32 = 0x111EF
+const PSUBD: u32 = 0x111FA
+const PADDD: u32 = 0x111FE
+const TESTPS: u32 = 0x1210E
+const BROADCASTSS: u32 = 0x12118
+const MASKSTORE: u32 = 0x1212E
+const PMINSD: u32 = 0x12139
+const PMINUD: u32 = 0x1213B
+const PMAXSD: u32 = 0x1213D
+const PMAXUD: u32 = 0x1213F
+const PMULLD: u32 = 0x12140
+const PSRLVD: u32 = 0x12145
+const PSRAVD: u32 = 0x12146
+const PSLLVD: u32 = 0x12147
+const BROADCASTD: u32 = 0x12158
+const GATHERDD: u32 = 0x12190
+const PERMILPS: u32 = 0x13104
+const ROUNDPS: u32 = 0x13108
+const BLENDVPS: u32 = 0x1314A
+const MOVD: u32 = 0x0116E
+
+const MAX_LABELS: u32 = 16384
+const NOT_PLACED: u32 = 0xFFFFFFFF
+const VECTOR: usize = 32
+
+struct Asm {
+    code: u64,
+    len: usize,
+    cap: usize,
+    pool: u64, // 32-byte entries
+    npool: u32,
+    pool_cap: u32,
+    labels: u64,
+    nlabels: u32,
+    fixups: u64, // pairs (position of a rel32, target): target = label, or pool entry | 1 << 31 with the end of the instruction next
+    nfix: u32,
+    fix_cap: u32,
+    full: bool,
+}
+
+const FIX_WORDS: usize = 3
+
+fn asm_new(cap: usize) -> Asm {
+    let slots: u32 = (cap / 8) as u32
+    var a: Asm = Asm {
+        code: rt.heap_alloc(cap), len: 0, cap: cap, pool: rt.heap_alloc((cap / 64 + 64) * VECTOR), npool: 0, pool_cap: (cap / 64 + 64) as u32,
+        labels: rt.heap_alloc((MAX_LABELS as usize) * 4), nlabels: 0, fixups: rt.heap_alloc((slots as usize) * FIX_WORDS * 4), nfix: 0,
+        fix_cap: slots, full: false,
+    }
+    if a.code == 0 || a.pool == 0 || a.labels == 0 || a.fixups == 0 { a.full = true }
+    return a
+}
+
+fn asm_free(a: *mut Asm) {
+    if (*a).code != 0 { rt.heap_free((*a).code, (*a).cap) }
+    if (*a).pool != 0 { rt.heap_free((*a).pool, ((*a).pool_cap as usize) * VECTOR) }
+    if (*a).labels != 0 { rt.heap_free((*a).labels, (MAX_LABELS as usize) * 4) }
+    if (*a).fixups != 0 { rt.heap_free((*a).fixups, ((*a).fix_cap as usize) * FIX_WORDS * 4) }
+}
+
+fn byte(a: *mut Asm, v: u32) {
+    if (*a).full || (*a).len >= (*a).cap {
+        (*a).full = true
+        return
+    }
+    rt.st8((*a).code, (*a).len, (v & 255) as u8)
+    (*a).len = (*a).len + 1
+}
+fn word32(a: *mut Asm, v: u32) {
+    byte(a, v)
+    byte(a, v >> 8)
+    byte(a, v >> 16)
+    byte(a, v >> 24)
+}
+fn word64(a: *mut Asm, v: u64) {
+    word32(a, (v & 0xFFFFFFFF) as u32)
+    word32(a, (v >> 32) as u32)
+}
+
+// ---- operands
+
+const IN_REG: u32 = 0
+const IN_MEM: u32 = 1
+const IN_POOL: u32 = 2
+
+struct Opd { kind: u32, r: u32, disp: u32 } // register | base register and displacement | pool entry
+
+fn reg(r: u32) -> Opd { return Opd { kind: IN_REG, r: r, disp: 0 } }
+fn mem(base: u32, disp: u32) -> Opd { return Opd { kind: IN_MEM, r: base, disp: disp } }
+
+fn pool_words(a: *mut Asm, w: *mut u32) -> Opd {
+    var n: u32 = 0
+    while n < (*a).npool {
+        var same: bool = true
+        var k: usize = 0
+        while k < 8 {
+            if rt.ld32((*a).pool, (n as usize) * 8 + k) != rt.ld32(w as u64, k) { same = false }
+            k = k + 1
+        }
+        if same { return Opd { kind: IN_POOL, r: 0, disp: n } }
+        n = n + 1
+    }
+    if n == (*a).pool_cap || (*a).full {
+        (*a).full = true
+        return Opd { kind: IN_POOL, r: 0, disp: 0 }
+    }
+    rt.mem_copy((*a).pool + (n as u64) * 32, w as u64, VECTOR)
+    (*a).npool = n + 1
+    return Opd { kind: IN_POOL, r: 0, disp: n }
+}
+
+// the same word in all lanes
+fn pool(a: *mut Asm, v: u32) -> Opd {
+    var w: [u32; 8] = [v; 8]
+    return pool_words(a, &w[0])
+}
+
+fn is_reg(o: Opd) -> bool { return o.kind == IN_REG }
+
+fn fixup(a: *mut Asm, target: u32, end: u32) {
+    if (*a).full || (*a).nfix == (*a).fix_cap {
+        (*a).full = true
+        return
+    }
+    let at: usize = ((*a).nfix as usize) * FIX_WORDS
+    rt.st32((*a).fixups, at, (*a).len as u32)
+    rt.st32((*a).fixups, at + 1, target)
+    rt.st32((*a).fixups, at + 2, end)
+    (*a).nfix = (*a).nfix + 1
+}
+
+const POOL_TARGET: u32 = 0x80000000
+
+// always disp32: the size of an instruction then does not depend on the frame layout
+fn modrm(a: *mut Asm, field: u32, o: Opd, tail: u32) {
+    let r: u32 = (field & 7) << 3
+    if o.kind == IN_REG {
+        byte(a, 0xC0 | r | (o.r & 7))
+        return
+    }
+    if o.kind == IN_POOL {
+        byte(a, 5 | r)
+        fixup(a, POOL_TARGET | o.disp, ((*a).len as u32) + 4 + tail)
+        word32(a, 0)
+        return
+    }
+    byte(a, 0x80 | r | (o.r & 7))
+    if (o.r & 7) == 4 { byte(a, 0x24) } // r12 needs an index byte
+    word32(a, o.disp)
+}
+
+fn vex_head(a: *mut Asm, ins: u32, r: u32, v: u32, x: u32, b: u32) {
+    byte(a, 0xC4)
+    byte(a, (((r >> 3) ^ 1) << 7) | (((x >> 3) ^ 1) << 6) | (((b >> 3) ^ 1) << 5) | ((ins >> 12) & 15))
+    byte(a, ((v ^ 15) << 3) | (((ins >> 16) & 1) << 2) | ((ins >> 8) & 15))
+    byte(a, ins & 255)
+}
+
+fn base_of(o: Opd) -> u32 {
+    if o.kind == IN_POOL { return 0 }
+    return o.r
+}
+
+// r = v op o; pass v = 0 for two-operand instructions
+fn vex(a: *mut Asm, ins: u32, r: u32, v: u32, o: Opd) {
+    vex_head(a, ins, r, v, 0, base_of(o))
+    modrm(a, r, o, 0)
+}
+fn vex_imm(a: *mut Asm, ins: u32, r: u32, v: u32, o: Opd, imm: u32) {
+    vex_head(a, ins, r, v, 0, base_of(o))
+    modrm(a, r, o, 1)
+    byte(a, imm)
+}
+
+fn load(a: *mut Asm, r: u32, o: Opd) { vex(a, LOADUPS, r, 0, o) }
+fn store(a: *mut Asm, o: Opd, r: u32) { vex(a, STOREUPS, r, 0, o) }
+fn move(a: *mut Asm, r: u32, o: Opd) {
+    if o.kind == IN_REG && o.r == r { return }
+    load(a, r, o)
+}
+
+// ---- general registers
+
+fn rex(a: *mut Asm, r: u32, b: u32) { byte(a, 0x48 | ((r >> 3) << 2) | (b >> 3)) }
+
+fn mov_load(a: *mut Asm, r: u32, o: Opd) {
+    rex(a, r, o.r)
+    byte(a, 0x8B)
+    modrm(a, r, o, 0)
+}
+fn lea(a: *mut Asm, r: u32, o: Opd) {
+    rex(a, r, o.r)
+    byte(a, 0x8D)
+    modrm(a, r, o, 0)
+}
+fn mov_imm(a: *mut Asm, r: u32, v: u64) {
+    rex(a, 0, r)
+    byte(a, 0xB8 | (r & 7))
+    word64(a, v)
+}
+// rax = Firn function value: a record that starts with the code address and is itself passed behind the arguments
+fn call_function(a: *mut Asm, behind: u32) {
+    mov_reg(a, behind, RAX)
+    byte(a, 0xFF)
+    byte(a, 0x10)
+}
+// mixing 256-bit code with the SSE code of the compiler is slow without this
+fn zero_upper(a: *mut Asm) {
+    byte(a, 0xC5)
+    byte(a, 0xF8)
+    byte(a, 0x77)
+}
+fn push(a: *mut Asm, r: u32) {
+    byte(a, 0x40 | (r >> 3))
+    byte(a, 0x50 | (r & 7))
+}
+fn pop(a: *mut Asm, r: u32) {
+    byte(a, 0x40 | (r >> 3))
+    byte(a, 0x58 | (r & 7))
+}
+
+fn mov_reg(a: *mut Asm, to: u32, from: u32) {
+    rex(a, to, from)
+    byte(a, 0x8B)
+    modrm(a, to, reg(from), 0)
+}
+// zero-extends
+fn mov_load32(a: *mut Asm, r: u32, o: Opd) {
+    byte(a, 0x40 | ((r >> 3) << 2) | (o.r >> 3))
+    byte(a, 0x8B)
+    modrm(a, r, o, 0)
+}
+fn mov_store32(a: *mut Asm, o: Opd, r: u32) {
+    byte(a, 0x40 | ((r >> 3) << 2) | (o.r >> 3))
+    byte(a, 0x89)
+    modrm(a, r, o, 0)
+}
+// flags of [o] - v; wide = 64-bit memory
+fn compare_mem(a: *mut Asm, o: Opd, wide: bool, v: u32) {
+    if wide { rex(a, 0, o.r) } else { byte(a, 0x40 | (o.r >> 3)) }
+    byte(a, 0x81)
+    modrm(a, 7, o, 4)
+    word32(a, v)
+}
+// r = min([o], 2^31 - 1) - 3: a word at address x fits when x < r as signed numbers
+fn last_address(a: *mut Asm, r: u32, o: Opd, wide: bool) {
+    if wide { mov_load(a, r, o) } else { mov_load32(a, r, o) }
+    let small: u32 = label_new(a)
+    rex(a, 0, r)
+    byte(a, 0x81)
+    modrm(a, 7, reg(r), 0)
+    word32(a, 0x7FFFFFFF)
+    jump_if(a, CC_B, small)
+    byte(a, 0xB8 | r)
+    word32(a, 0x7FFFFFFF)
+    label_here(a, small)
+    byte(a, 0x83)
+    modrm(a, 5, reg(r), 0)
+    byte(a, 3)
+}
+// 64-bit [o] = [o] - 1
+fn count_down(a: *mut Asm, o: Opd) {
+    rex(a, 0, o.r)
+    byte(a, 0xFF)
+    modrm(a, 1, o, 0)
+}
+// r = words at base + index * scale where mask is set; the instruction clears the mask
+fn gather(a: *mut Asm, r: u32, base: u32, index: u32, scale: u32, mask: u32) {
+    var ss: u32 = 0
+    if scale == 4 { ss = 2 }
+    vex_head(a, GATHERDD, r, mask, index, base)
+    byte(a, 4 | ((r & 7) << 3))
+    byte(a, (ss << 6) | ((index & 7) << 3) | (base & 7))
+}
+
+// ---- labels
+
+fn label_new(a: *mut Asm) -> u32 {
+    if (*a).full || (*a).nlabels == MAX_LABELS {
+        (*a).full = true
+        return 0
+    }
+    let l: u32 = (*a).nlabels
+    rt.st32((*a).labels, l as usize, NOT_PLACED)
+    (*a).nlabels = l + 1
+    return l
+}
+fn label_here(a: *mut Asm, l: u32) { if !(*a).full { rt.st32((*a).labels, l as usize, (*a).len as u32) } }
+
+fn jump(a: *mut Asm, l: u32) {
+    byte(a, 0xE9)
+    fixup(a, l, ((*a).len as u32) + 4)
+    word32(a, 0)
+}
+fn jump_if(a: *mut Asm, cc: u32, l: u32) {
+    byte(a, 0x0F)
+    byte(a, 0x80 | cc)
+    fixup(a, l, ((*a).len as u32) + 4)
+    word32(a, 0)
+}
+
+// appends the pool and fills in all distances; false when something did not fit
+fn finish(a: *mut Asm) -> bool {
+    while ((*a).len & 31) != 0 && !(*a).full { byte(a, 0xCC) }
+    let pool_at: u32 = (*a).len as u32
+    let bytes: usize = ((*a).npool as usize) * VECTOR
+    if (*a).full || (*a).len + bytes > (*a).cap { return false }
+    rt.mem_copy((*a).code + ((*a).len as u64), (*a).pool, bytes)
+    (*a).len = (*a).len + bytes
+    var i: usize = 0
+    while i < ((*a).nfix as usize) {
+        let at: u32 = rt.ld32((*a).fixups, i * FIX_WORDS)
+        let target: u32 = rt.ld32((*a).fixups, i * FIX_WORDS + 1)
+        let end: u32 = rt.ld32((*a).fixups, i * FIX_WORDS + 2)
+        var to: u32 = 0
+        if (target & POOL_TARGET) != 0 { to = pool_at + (target & ~POOL_TARGET) * 32 } else { to = rt.ld32((*a).labels, target as usize) }
+        if to == NOT_PLACED { return false }
+        rt.st32((*a).code + (at as u64), 0, to -% end)
+        i = i + 1
+    }
+    return true
+}
