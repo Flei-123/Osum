@@ -44,19 +44,17 @@ for drv in hda ac97; do
     num "audio.fi reaches $drv only through ${drv}.ops()" "$(grep -cE "${drv}\.ops\(\)" kernel/drv/snd/audio.fi)" eq 1
 done
 for drv in ps2m i2chid; do
-    num "gfx.fi reaches $drv only through ${drv}.ops()" "$(grep -cE "${drv}\.ops\(\)" kernel/gfx/gfx.fi)" eq 1
+    num "inputwire.fi reaches $drv only through ${drv}.ops" "$(grep -cE "${drv}\.ops\b" kernel/drv/hid/inputwire.fi)" eq 1
 done
 for drv in vgpu vmsvga; do
     num "gfx.fi reaches $drv only through ${drv}.ops()" "$(grep -cE "${drv}\.ops\(\)" kernel/gfx/gfx.fi)" eq 1
 done
 for w in noaudclass noinclass nodisclass nomatch; do
-    has kernel/lib/kstate/*.fi "M_$(echo "$w" | tr a-z A-Z)" "kernel word $w exists"
+    has kernel/lib/modes/words_drvstore.fi "M_$(echo "$w" | tr a-z A-Z)" "kernel word $w exists"
 done
-for drv in ahci nvme; do
-    num "$drv binds through drvreg.find" "$(grep -c "drvreg.find" kernel/drv/blk/$drv.fi)" ge 1
-done
-for drv in hda ac97 ehci ohci vmsvga; do
-    f=$(grep -rlE "drvreg\.find(_either)?\(" kernel/drv | grep "/$drv\.fi" | head -1)
+for drv in ahci nvme hda ac97 ehci ohci vmsvga; do
+    # a driver is one file or a folder of its own name
+    f=$(grep -rlE "drvreg\.find(_either)?\(" kernel/drv | grep -E "/$drv(\.fi$|/)" | head -1)
     [ -n "$f" ] && ok "$drv binds through drvreg.find" || bad "$drv binds through drvreg.find"
 done
 
