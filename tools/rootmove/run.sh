@@ -4,7 +4,7 @@
 # (power cuts included), grows its file system again, and opens at the boot prompt.
 #   1. host oracle of lib/disks/rootgrow (+ a mutant of the table switch that must go red)
 #   2. QEMU: dualcli --crypt on a Windows-like GPT, move with two power cuts, re-extension, prompt
-# ORACLE_ONLY=1 stops after part 1.   Run: /root/jarvis/bin/heavy bash tools/rootmove/run.sh
+# ORACLE_ONLY=1 stops after part 1. DISK_MIB / WIN_MIB size the disk.   Run: /root/jarvis/bin/heavy bash tools/rootmove/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
@@ -61,11 +61,14 @@ DISK="$T/disk.img"
 PW=zyx-geheim9
 MIB=2048
 SHRUNK_MIB=500
+# Windows' size before it "shrinks"; DISK_MIB=112640 WIN_MIB=106496 ends with a root above 100 GiB (sparse).
+DISK_MIB=${DISK_MIB:-4096}
+WIN_MIB=${WIN_MIB:-3300}
 WIN_GUID=11111111-2222-3333-4444-555555555555
-# sparse files, 4 GiB disk and 100 MiB boot partition
-dd if=/dev/null of="$DISK" bs=1M seek=4096 status=none
+# sparse files, 100 MiB boot partition
+dd if=/dev/null of="$DISK" bs=1M seek="$DISK_MIB" status=none
 sgdisk -o "$DISK" > /dev/null
-sgdisk -n 1:2048:+100M -t 1:EF00 -n 2:0:+3300M -t 2:0700 -u 2:$WIN_GUID -n 3:0:+50M -t 3:2700 "$DISK" > /dev/null
+sgdisk -n 1:2048:+100M -t 1:EF00 -n 2:0:+${WIN_MIB}M -t 2:0700 -u 2:$WIN_GUID -n 3:0:+50M -t 3:2700 "$DISK" > /dev/null
 dd if=/dev/null of="$T/esp.img" bs=1M seek=100 status=none
 mkfs.vfat -F 32 "$T/esp.img" > /dev/null
 dd if="$T/esp.img" of="$DISK" bs=1M seek=1 conv=notrunc status=none
