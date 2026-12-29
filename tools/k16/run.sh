@@ -293,7 +293,7 @@ fi
 
 mkdir -p "$TMPD/q"
 cat > "$TMPD/q/probe.fi" <<'FI'
-fn schreib(fd: u64, p: u64, n: u64) -> u64 {
+unsafe fn schreib(fd: u64, p: u64, n: u64) -> u64 {
     return asm("syscall", out("rax"), in("rax") 1, in("rdi") fd,
         in("rsi") p, in("rdx") n, clobber("rcx"), clobber("r11"),
         clobber("memory"))
@@ -301,7 +301,9 @@ fn schreib(fd: u64, p: u64, n: u64) -> u64 {
 
 fn main(start: u64) -> i32 {
     var s: [u8; 30] = "osum hat mich uebersetzt\n\0\0\0\0\0"
-    schreib(1, (&s[0]) as u64, 25)
+    unsafe {
+        schreib(1, (&s[0]) as u64, 25)
+    }
     return 42
 }
 FI
@@ -352,7 +354,13 @@ gleich "und es geht mit genau dem Code, den seine Quelle nennt" \
 
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/nach-ueb.img" /probe.s > "$TMPD/osum.s" 2>/dev/null
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/nach-ueb.img" /probe > "$TMPD/osum.bin" 2>/dev/null
-( cd "$TMPD/q" && "$FC1" probe.fi > "$TMPD/wirt.s" 2>/dev/null )
+# Panic messages carry the path a module was found under, so the host compiles against the same copy as the guest.
+for spec in "${LIBSPECS[@]}"; do
+    [[ $spec == *=* ]] || continue
+    mkdir -p "$TMPD/q$(dirname "${spec%%=*}")"
+    cp "${spec#*=}" "$TMPD/q${spec%%=*}"
+done
+( cd "$TMPD/q" && env -u FIRNLIB "$FC1" probe.fi > "$TMPD/wirt.s" 2>/dev/null )
 "$FAS" "$TMPD/wirt.s" -o "$TMPD/wirt.bin" > "$TMPD/wirt.fas" 2>&1 \
     || { bad "fas did not get through on the host: $(head -1 "$TMPD/wirt.fas")"; }
 num "die .s von Osum ist nicht leer (Oktette)" "$(stat -c%s "$TMPD/osum.s" 2>/dev/null || echo 0)" gt 1000
