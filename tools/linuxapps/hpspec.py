@@ -5,6 +5,8 @@ import sys
 KEEP_PREFIXES = ("/usr/", "/var/cache/fontconfig", "/etc/fonts", "/etc/gtk-3.0", "/etc/xdg")
 KEEP_EXACT = {"/lib/libc.musl-x86_64.so.1->ld-musl-x86_64.so.1"}
 SKIP_DIRS = {"/usr/", "/usr/share/"}
+# Libraries opened by name belong to the pack wherever they live: /lib is otherwise left to the base system.
+DLOPEN_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firefox-dlopen.txt")
 
 
 def spec_path(line):
@@ -13,6 +15,11 @@ def spec_path(line):
         if idx > 0:
             return line[:idx]
     return line
+
+
+def dlopen_paths():
+    with open(DLOPEN_LIST, encoding="utf-8") as handle:
+        return {line.strip() for line in handle if line.startswith("/")}
 
 
 def find_fx_root(lines):
@@ -40,12 +47,13 @@ def pixbuf_extras(lines):
 def main(argv):
     spec_in, spec_out, launcher = argv[1], argv[2], argv[3]
     out = []
+    dlopened = dlopen_paths()
     for raw in open(spec_in, encoding="utf-8").read().splitlines():
         line = raw.strip()
         if not line:
             continue
         path = spec_path(line)
-        if line in KEEP_EXACT:
+        if line in KEEP_EXACT or path in dlopened:
             out.append(line)
         elif path in SKIP_DIRS:
             continue
