@@ -60,7 +60,9 @@ rc=$(boot save "$DATA;shasum $USERFILES;$SETUP;backupd tick;cat /etc/backup.stat
 same "save run: exit code" "$rc" "21"
 has "$OUT/save.txt" "result=0" "the pass reports success"
 NAMES=$(grep -aoE '\bauto-[0-9]+' "$OUT/save.txt" | sort -u)
-same "snapshots after tick, tick and run (the second tick is the same day)" "$(echo "$NAMES" | wc -w)" "2"
+same "passes after tick, tick and run (the second tick is the same day)" "$(grep -ac '^new chunks: ' "$OUT/save.txt")" "2"
+has "$OUT/save.txt" "dropped snaps: 1" "of two backups on one day the older is thinned"
+same "snapshots listed" "$(echo "$NAMES" | wc -w)" "1"
 LATEST=$(echo "$NAMES" | tail -1)
 on_drive /stick/OrientOS-Backup/PACK > "$OUT/PACK.bin" 2>/dev/null
 [ -s "$OUT/PACK.bin" ] && ok "the pack is on the drive" || bad "no pack on the drive"
@@ -85,7 +87,7 @@ for f in torn torn2; do
 done
 
 echo "== 4. drive gone: reported, older backups untouched =="
-rc=$(boot gone "$DATA;$SETUP;mv $STORE /mnt/away;backupd run;cat /etc/backup.state;mv /mnt/away $STORE;backup verify $STORE $NEWEST")
+rc=$(boot gone "$DATA;$SETUP;mv $STORE/TARGET /mnt/target.away;backupd run;cat /etc/backup.state;mv /mnt/target.away $STORE/TARGET;backup verify $STORE $NEWEST")
 has "$OUT/gone.txt" "result=1" "missing target is reported"
 has "$OUT/gone.txt" "corrupt: 0" "the old snapshot still verifies"
 
