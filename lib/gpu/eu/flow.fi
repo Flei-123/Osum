@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/flow.fi -- branches and loops. The hardware keeps the mask of the running lanes itself:
+//   JIP = where the thread goes when no lane is left here (end of the innermost block), UIP = where the lanes that jumped wake up again.
+// HALT switches lanes off until the last HALT in front of the results, which is the place RET and KILL lead to.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.regs.shape
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+
+export { emit, exit_here, uses_halt }
+
+fn scope(g: *mut gen.Gen) -> *mut gen.Scope { return &(*g).scope[(*g).depth] }
+
+// end of the innermost block, or where a thread without one goes on
+fn block_end(g: *mut gen.Gen, otherwise: u32) -> u32 {
+    if (*g).depth == 0 { return otherwise }
+    let s: *mut gen.Scope = scope(g)
+    if (*s).is_loop { return (*s).end }
+    if !(*s).in_else && (*s).mid != inst.NO_LABEL { return (*s).mid }
+    if (*s).join != inst.NO_LABEL { return (*s).join }
+    return (*s).end
+}
+
+fn open(g: *mut gen.Gen, is_loop: bool) -> *mut gen.Scope {
+    if (*g).depth == 63 {
+        gen.refuse(g, gen.E_UNSUPPORTED)
+        return scope(g)
+    }
+    (*g).depth = (*g).depth + 1
+    let s: *mut gen.Scope = scope(g)
+    unsafe {
+        *s = gen.Scope { is_loop: is_loop, top: inst.NO_LABEL, mid: inst.NO_LABEL, behind_mid: inst.NO_LABEL, end: inst.label_new((*g).l), join: inst.NO_LABEL, in_else: false }
+    }
+    return s
+}
+
+fn begin_if(g: *mut gen.Gen, i: u32) {
+    gen.condition(g, prog.ins_arg((*g).p, i, 0))
+    let s: *mut gen.Scope = open(g, false)
+    let x: *mut inst.Inst = inst.add((*g).l, inst.IF)
+    (*x).predicated = true
+    (*x).flag = gen.FLAG
+    (*x).uip = (*s).end
+    (*x).jip = (*s).end
+    if shape.mid((*g).s, i) != 0 {
+        (*s).mid = inst.label_new((*g).l)
+        (*s).behind_mid = inst.label_new((*g).l)
+        (*x).jip = (*s).behind_mid
+    }
+}
+
+// On Gen9 an ELSE that jumps to its ENDIF can end up behind it with every lane off (Wa_220160235). It joins at a NOP in front instead, and
+// everybody else who leaves the block goes there too, so nobody can jump over lanes that wait at the NOP.
+fn begin_else(g: *mut gen.Gen) {
+    let s: *mut gen.Scope = scope(g)
+    inst.label_here((*g).l, (*s).mid)
+    let x: *mut inst.Inst = inst.add((*g).l, inst.ELSE)
+    (*x).uip = (*s).end
+    (*x).jip = (*s).end
+    if (*g).gen == enc.GEN9 {
+        (*s).join = inst.label_new((*g).l)
+        (*x).jip = (*s).join
+        (*x).joins = true
+    }
+    inst.label_here((*g).l, (*s).behind_mid)
+    (*s).in_else = true
+}
+
+fn end_if(g: *mut gen.Gen) {
+    let s: *mut gen.Scope = scope(g)
+    if (*s).join != inst.NO_LABEL {
+        inst.label_here((*g).l, (*s).join)
+        inst.add((*g).l, inst.NOP)
+    }
+    inst.label_here((*g).l, (*s).end)
+    let next: u32 = inst.label_new((*g).l)
+    let x: *mut inst.Inst = inst.add((*g).l, inst.ENDIF)
+    inst.label_here((*g).l, next)
+    (*g).depth = (*g).depth - 1
+    if (*g).halts { (*x).jip = block_end(g, (*g).behind_exit) } else { (*x).jip = block_end(g, next) }
+}
+
+fn begin_loop(g: *mut gen.Gen) {
+    let s: *mut gen.Scope = open(g, true)
+    (*s).top = inst.label_new((*g).l)
+    inst.label_here((*g).l, (*s).top)
+}
+
+fn end_loop(g: *mut gen.Gen) {
+    let s: *mut gen.Scope = scope(g)
+    inst.label_here((*g).l, (*s).end)
+    let x: *mut inst.Inst = inst.add((*g).l, inst.WHILE)
+    (*x).jip = (*s).top
+    (*g).depth = (*g).depth - 1
+}
+
+fn loop_end(g: *mut gen.Gen) -> u32 {
+    var d: usize = (*g).depth
+    while d > 0 && !(*g).scope[d].is_loop { d = d - 1 }
+    return (*g).scope[d].end
+}
+
+fn leave(g: *mut gen.Gen, code: u32) {
+    let x: *mut inst.Inst = inst.add((*g).l, code)
+    (*x).jip = block_end(g, inst.NO_LABEL)
+    (*x).uip = loop_end(g)
+}
+
+fn halt(g: *mut gen.Gen) {
+    let x: *mut inst.Inst = inst.add((*g).l, inst.HALT)
+    (*x).uip = (*g).behind_exit
+    (*x).jip = block_end(g, (*g).behind_exit)
+}
+
+// the running lanes lose their bit: a register always equals itself, and lanes that are off keep theirs
+fn discard(g: *mut gen.Gen) {
+    let any: inst.Reg = inst.grf(0, inst.UD)
+    let x: *mut inst.Inst = gen.two(g, inst.CMP, inst.null_reg(inst.UD), any, any)
+    (*x).cond = inst.C_NZ
+    (*x).flag = gen.LIVE
+}
+
+fn uses_halt(p: *mut prog.Prog) -> bool {
+    var i: u32 = 0
+    while i < (*p).n {
+        let c: u32 = prog.ins_op(p, i)
+        if c == op.OP_KILL || c == op.OP_RET { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// every lane is running again behind this
+fn exit_here(g: *mut gen.Gen) {
+    (*g).condition = gen.KEEP
+    if !(*g).halts { return }
+    inst.label_here((*g).l, (*g).exit)
+    let x: *mut inst.Inst = inst.add((*g).l, inst.HALT)
+    (*x).uip = (*g).behind_exit
+    (*x).jip = (*g).behind_exit
+    inst.label_here((*g).l, (*g).behind_exit)
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c < op.OP_IF || c > op.OP_RET { return false }
+    if c == op.OP_IF { begin_if(g, i) }
+    else if c == op.OP_ELSE { begin_else(g) }
+    else if c == op.OP_ENDIF { end_if(g) }
+    else if c == op.OP_LOOP { begin_loop(g) }
+    else if c == op.OP_ENDLOOP { end_loop(g) }
+    else if c == op.OP_BREAK { leave(g, inst.BREAK) }
+    else if c == op.OP_CONT { leave(g, inst.CONT) }
+    else if c != op.OP_CONTINUING {
+        if c == op.OP_KILL { discard(g) }
+        halt(g)
+    }
+    (*g).condition = gen.KEEP
+    return true
+}

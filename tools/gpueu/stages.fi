@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/stages.fi -- what the hardware hands to a thread besides plain values: pixel position, facing, depth, both kinds of
+// interpolation, vertex numbers and the ids of a workgroup. The registers are filled the way the hardware manuals describe them.
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.opt.optimize
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.slots
+import gpu.eu.swsb
+import gpu.eu.compile
+import spirv.ir.interface
+import ports
+import sim
+
+const HALF: u32 = 0x3F000000
+const ONE: u32 = 0x3F800000
+const TWO: u32 = 0x40000000
+
+struct Case { l: inst.List, shader: gen.Shader, m: ports.Machine, env: eval.Env }
+
+fn prepare(p: *mut prog.Prog, o: gen.Options, c: *mut Case) -> bool {
+    optimize.optimize_math(p)
+    (*c).l = inst.list_new()
+    (*c).shader = compile.compile_to_list(p, o, &(*c).l)
+    if o.gen == enc.GEN12 {
+        var waits: inst.List = inst.list_new()
+        swsb.annotate(&(*c).l, &waits)
+        inst.list_free(&(*c).l)
+        (*c).l = waits
+    }
+    (*c).env = eval.env_new(0, 0)
+    (*c).m = ports.machine_new(o.gen, &(*c).shader, &(*c).env, 255)
+    return (*c).shader.fault == 0
+}
+
+fn empty() -> Case {
+    var l: inst.List = inst.List { base: 0, stride: 0, n: 0, cap: 0, labels: 0, nlabels: 0, full: false }
+    return Case { l: l, shader: gen.shader_new(), m: ports.machine_new(9, 0 as *mut gen.Shader, 0 as *mut eval.Env, 255), env: eval.env_new(0, 0) }
+}
+
+fn run(c: *mut Case) -> bool {
+    let rc: u32 = sim.run(&(*c).m, &(*c).l)
+    inst.list_free(&(*c).l)
+    if rc != 0 { io.fmt_print(f"      fault {rc} at {(*c).m.place}\n") }
+    return rc == 0
+}
+
+fn bits(v: f32) -> u32 {
+    var x: f32 = v
+    return rt.ld32((&x) as u64, 0)
+}
+
+fn expect(what: str, lane: u32, want: u32, got: u32) -> bool {
+    if want == got { return true }
+    io.fmt_print(f"      {what} lane {lane}: want {want:x} got {got:x}\n")
+    return false
+}
+
+fn options(gen_: u32, stage: u32, modes: u64) -> gen.Options { return gen.Options { gen: gen_, stage: stage, modes: modes, local: [4, 2, 1] } }
+
+// ---- pixel position: two quads at (10, 20) and (12, 20)
+
+fn position(which: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var k: u32 = 0
+    while k < 4 {
+        prog.stout(&p, k, prog.ldin(&p, op.T_F, slots.FRAG_COORD + k))
+        k = k + 1
+    }
+    var c: Case = empty()
+    if !prepare(&p, options(which, gen.PIXEL, 0), &c) { return false }
+    c.m.grf[10] = 10 | (20 << 16)
+    c.m.grf[11] = 12 | (20 << 16)
+    var l: usize = 0
+    while l < 8 {
+        c.m.grf[16 + l] = HALF // depth
+        c.m.grf[24 + l] = TWO // w
+        l = l + 1
+    }
+    if !run(&c) { return false }
+    var fine: bool = c.shader.reads_depth && c.shader.reads_w && !c.shader.perspective
+    var i: u32 = 0
+    while i < 8 {
+        let x: f32 = 10.5f + ((i & 1) as f32) + ((i / 4) as f32) * 2.0f
+        let y: f32 = 20.5f + (((i / 2) & 1) as f32)
+        fine = expect("x", i, bits(x), c.m.color[i as usize]) && fine
+        fine = expect("y", i, bits(y), c.m.color[(8 + i) as usize]) && fine
+        fine = expect("z", i, HALF, c.m.color[(16 + i) as usize]) && fine
+        fine = expect("w", i, HALF, c.m.color[(24 + i) as usize]) && fine
+        i = i + 1
+    }
+    return fine
+}
+
+// ---- facing, and discarded pixels with their depth
+
+fn facing(which: u32, back: bool) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let front: u32 = prog.ldin(&p, op.T_B, slots.FRONT_FACING)
+    let y: u32 = prog.ldin(&p, op.T_F, slots.FRAG_COORD + 1)
+    prog.begin_if(&p, prog.bin(&p, op.OP_FLT, prog.fconst(&p, 21.0f), y))
+    prog.ctl(&p, op.OP_KILL)
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.stout(&p, 0, prog.sel(&p, front, prog.fconst(&p, 1.0f), prog.fconst(&p, 2.0f)))
+    prog.stout(&p, slots.FRAG_DEPTH, prog.fconst(&p, 0.5f))
+    var c: Case = empty()
+    if !prepare(&p, options(which, gen.PIXEL, 0), &c) { return false }
+    c.m.grf[0] = 4
+    c.m.grf[9] = 0
+    if back && which == enc.GEN9 { c.m.grf[0] = 0x8004 }
+    if back && which == enc.GEN12 { c.m.grf[9] = 0x8000 }
+    c.m.grf[10] = 10 | (20 << 16)
+    c.m.grf[11] = 12 | (20 << 16)
+    c.m.grf[15] = 0x7F // lane 7 is not covered
+    if !run(&c) { return false }
+    var want: u32 = ONE
+    if back { want = TWO }
+    var fine: bool = expect("covered", 0, 0x33, c.m.colored)
+    fine = expect("facing", 0, want, c.m.color[0]) && fine
+    fine = expect("depth", 5, HALF, c.m.color[37]) && fine
+    return fine && c.shader.discards && c.shader.writes_depth
+}
+
+// ---- both kinds of interpolation in one shader
+
+fn interpolation(which: u32) -> bool {
+    var modes: [u8; 128] = [interface.PERSPECTIVE; 128]
+    modes[12] = interface.LINEAR
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, 0, prog.ldin(&p, op.T_F, 4)) // location 1
+    prog.stout(&p, 1, prog.ldin(&p, op.T_F, 12)) // location 3
+    var c: Case = empty()
+    if !prepare(&p, options(which, gen.PIXEL, (&modes[0]) as u64), &c) { return false }
+    var l: usize = 0
+    while l < 8 {
+        c.m.grf[16 + l] = ONE
+        c.m.grf[24 + l] = 0
+        c.m.grf[32 + l] = 0
+        c.m.grf[40 + l] = ONE
+        l = l + 1
+    }
+    var a: usize = 0
+    while a < 2 {
+        c.m.grf[48 + a * 16] = bits(1.0f)
+        c.m.grf[49 + a * 16] = bits(2.0f)
+        c.m.grf[51 + a * 16] = bits(4.0f)
+        a = a + 1
+    }
+    if !run(&c) { return false }
+    let fine: bool = expect("perspective", 0, bits(5.0f), c.m.color[0]) && expect("linear", 0, bits(6.0f), c.m.color[8])
+    return fine && c.shader.payload == 6 && c.shader.ninputs == 2 && c.shader.input[1] == 3
+}
+
+// ---- vertex numbers
+
+fn numbers(which: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let sum: u32 = prog.bin(&p, op.OP_IADD, prog.ldin(&p, op.T_I, slots.VERTEX_INDEX), prog.ldin(&p, op.T_I, slots.INSTANCE_INDEX))
+    prog.stout(&p, slots.POSITION + 3, prog.un(&p, op.OP_I2F, sum))
+    prog.stout(&p, 20, prog.ldin(&p, op.T_F, 9)) // location 5 from location 2, component 1
+    var c: Case = empty()
+    if !prepare(&p, options(which, gen.VERTEX, 0), &c) { return false }
+    var l: usize = 0
+    while l < 8 {
+        c.m.grf[8 + l] = 77 + (l as u32)
+        c.m.grf[3 * 8 + l] = 1000 + (l as u32)
+        c.m.grf[8 * 8 + l] = l as u32
+        c.m.grf[9 * 8 + l] = 30
+        l = l + 1
+    }
+    if !run(&c) { return false }
+    let place: bool = expect("position", 3, bits(33.0f), c.m.entry[7 * 8 + 3])
+    let varying: bool = expect("varying", 2, 1002, c.m.entry[8 * 8 + 2])
+    let first: bool = expect("point size", 2, 0, c.m.entry[3 * 8 + 2])
+    return place && varying && first && c.shader.draw_ids && c.shader.noutputs == 1 && c.shader.output[0] == 5
+}
+
+// ---- ids of a workgroup of 4 x 2
+
+fn put(p: *mut prog.Prog, k: u32, v: u32) {
+    let index: u32 = prog.ldin(p, op.T_I, slots.LOCAL_INDEX)
+    let at: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_IMUL, index, prog.iconst(p, 4)), prog.iconst(p, k * 32))
+    prog.stbuf(p, 3, at, v)
+}
+
+fn workgroup(which: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    put(&p, 0, prog.ldin(&p, op.T_I, slots.GLOBAL_ID))
+    put(&p, 1, prog.ldin(&p, op.T_I, slots.GLOBAL_ID + 1))
+    put(&p, 2, prog.ldin(&p, op.T_I, slots.WORKGROUP_ID + 2))
+    put(&p, 3, prog.ldin(&p, op.T_I, slots.NUM_WORKGROUPS + 1))
+    put(&p, 4, prog.ldin(&p, op.T_I, slots.LOCAL_ID + 1))
+    var c: Case = empty()
+    if !prepare(&p, options(which, gen.COMPUTE, 0), &c) { return false }
+    var memory: [u32; 40] = [0 as u32; 40]
+    var table: [u64; 8] = [0 as u64; 8]
+    table[6] = (&memory[0]) as u64
+    table[7] = 160
+    c.env.buffers = (&table[0]) as u64
+    c.env.nbuffers = 4
+    c.m.grf[1] = 5 // workgroup 5, 7, 9
+    c.m.grf[6] = 7
+    c.m.grf[7] = 9
+    c.m.grf[9] = 11 // of n, 11, n
+    var l: usize = 0
+    while l < 8 {
+        c.m.grf[16 + l] = (l as u32) % 4
+        c.m.grf[24 + l] = (l as u32) / 4
+        c.m.grf[32 + l] = 0
+        c.m.grf[40 + l] = l as u32
+        l = l + 1
+    }
+    if !run(&c) { return false }
+    var fine: bool = true
+    var i: u32 = 0
+    while i < 8 {
+        fine = expect("global x", i, 20 + i % 4, memory[i as usize]) && fine
+        fine = expect("global y", i, 14 + i / 4, memory[(8 + i) as usize]) && fine
+        fine = expect("group z", i, 9, memory[(16 + i) as usize]) && fine
+        fine = expect("groups y", i, 11, memory[(24 + i) as usize]) && fine
+        fine = expect("local y", i, i / 4, memory[(32 + i) as usize]) && fine
+        i = i + 1
+    }
+    return fine
+}
+
+fn verdict(what: str, which: u32, fine: bool) -> i32 {
+    if fine {
+        io.fmt_print(f"OK    gen{which}: {what}\n")
+        return 0
+    }
+    io.fmt_print(f"FAIL  gen{which}: {what}\n")
+    return 1
+}
+
+fn main(start: u64) -> i32 {
+    let both: [u32; 2] = [enc.GEN9, enc.GEN12]
+    var rc: i32 = 0
+    var i: usize = 0
+    while i < 2 {
+        let g: u32 = both[i]
+        rc = rc | verdict("position of the pixel", g, position(g))
+        rc = rc | verdict("front side, discarded pixels, depth", g, facing(g, false))
+        rc = rc | verdict("back side", g, facing(g, true))
+        rc = rc | verdict("interpolation with and without perspective", g, interpolation(g))
+        rc = rc | verdict("vertex and instance number", g, numbers(g))
+        rc = rc | verdict("ids of a workgroup", g, workgroup(g))
+        i = i + 1
+    }
+    return rc
+}

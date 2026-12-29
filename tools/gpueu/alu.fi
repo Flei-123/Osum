@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/alu.fi -- registers and arithmetic of the simulated shader core. Arithmetic itself comes from the evaluator (gpu.ir.scalar),
+// so a difference to it is always a mistake of the code generator.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.scalar
+import gpu.eu.inst
+import gpu.eu.enc
+import ports
+
+export { run, select, flag, fetch }
+
+fn flag(m: *mut ports.Machine, which: u32) -> u32 { return ((*m).flags[(which / 2) as usize] >> ((which & 1) * 16)) & 0xFFFF }
+
+fn set_flag(m: *mut ports.Machine, which: u32, v: u32) {
+    let shift: u32 = (which & 1) * 16
+    let k: usize = (which / 2) as usize
+    (*m).flags[k] = ((*m).flags[k] & ((0xFFFF << shift) ^ 0xFFFFFFFF)) | (v & 0xFFFF) << shift
+}
+
+fn width_of(ty: u32) -> u32 {
+    if ty == inst.UW || ty == inst.W { return 2 }
+    return 4
+}
+
+fn extend(v: u32, ty: u32) -> u32 {
+    if ty == inst.UW { return v & 0xFFFF }
+    if ty == inst.W && (v & 0x8000) != 0 { return v | 0xFFFF0000 }
+    if ty == inst.W { return v & 0xFFFF }
+    return v
+}
+
+fn immediate(r: inst.Reg, k: u32) -> u32 {
+    if r.ty != inst.V { return extend(r.bits, r.ty) }
+    let n: u32 = (r.bits >> ((k % 8) * 4)) & 15
+    if (n & 8) != 0 { return n | 0xFFFFFFF0 }
+    return n
+}
+
+fn modified(v: u32, r: inst.Reg) -> u32 {
+    var x: u32 = v
+    if r.ty == inst.F {
+        if r.absolute { x = x & 0x7FFFFFFF }
+        if r.negate { x = x ^ 0x80000000 }
+        return x
+    }
+    if r.absolute && (x & 0x80000000) != 0 { x = 0 -% x }
+    if r.negate { x = 0 -% x }
+    return x
+}
+
+// element k of a source, as 32 bits
+fn fetch(m: *mut ports.Machine, r: inst.Reg, k: u32, size: u32) -> u32 {
+    if r.file == inst.NONE { return 0 }
+    if r.file == inst.IMM { return immediate(r, k) }
+    if r.file == inst.ARF { return 0 }
+    var e: u32 = 0
+    if size != 1 { e = (k / r.width) * r.vstride + (k % r.width) * r.hstride }
+    let w: u32 = width_of(r.ty)
+    let at: usize = (r.nr * 32 + r.sub + e * w) as usize
+    if at + (w as usize) > 4096 {
+        (*m).fault = ports.E_REGISTER
+        return 0
+    }
+    var v: u32 = 0
+    if w == 2 { v = rt.ld16(ports.registers(m), at / 2) as u32 } else { v = rt.ld32(ports.registers(m), at / 4) }
+    return modified(extend(v, r.ty), r)
+}
+
+fn put(m: *mut ports.Machine, x: *mut inst.Inst, k: u32, v: u32) {
+    let r: inst.Reg = (*x).dst
+    if r.file == inst.ARF {
+        if r.nr >= 0x30 && r.nr < 0x32 { set_flag(m, (r.nr - 0x30) * 2 + r.sub / 2, v) }
+        return
+    }
+    let w: u32 = width_of(r.ty)
+    let at: usize = (r.nr * 32 + r.sub + k * w) as usize
+    if r.file != inst.GRF || at + (w as usize) > 4096 {
+        (*m).fault = ports.E_REGISTER
+        return
+    }
+    if w == 2 { rt.st16(ports.registers(m), at / 2, (v & 0xFFFF) as u16) } else { rt.st32(ports.registers(m), at / 4, v) }
+}
+
+fn convert(v: u32, from: u32, to: u32) -> u32 {
+    if from == inst.F && to == inst.D { return scalar.arith(op.OP_F2I, v, 0, 0) }
+    if from == inst.F && to != inst.F { return scalar.arith(op.OP_F2U, v, 0, 0) }
+    if from != inst.F && to == inst.F && (from == inst.D || from == inst.W) { return scalar.arith(op.OP_I2F, v, 0, 0) }
+    if from != inst.F && to == inst.F { return scalar.arith(op.OP_U2F, v, 0, 0) }
+    return v
+}
+
+fn is_signed(ty: u32) -> bool { return ty == inst.D || ty == inst.W }
+
+fn less(cond: u32, ty: u32) -> u32 {
+    let low: bool = cond == inst.C_L
+    if ty == inst.F && low { return op.OP_FMIN }
+    if ty == inst.F { return op.OP_FMAX }
+    if is_signed(ty) && low { return op.OP_SMIN }
+    if is_signed(ty) { return op.OP_SMAX }
+    if low { return op.OP_UMIN }
+    return op.OP_UMAX
+}
+
+fn compare(cond: u32, ty: u32, a: u32, b: u32) -> bool {
+    var lt: u32 = op.OP_ULT
+    var le: u32 = op.OP_ULE
+    var eq: u32 = op.OP_IEQ
+    if ty == inst.F {
+        lt = op.OP_FLT
+        le = op.OP_FLE
+        eq = op.OP_FEQ
+    }
+    else if is_signed(ty) {
+        lt = op.OP_ILT
+        le = op.OP_ILE
+    }
+    if cond == inst.C_Z { return scalar.arith(eq, a, b, 0) != 0 }
+    if cond == inst.C_NZ { return scalar.arith(eq, a, b, 0) == 0 }
+    if cond == inst.C_L { return scalar.arith(lt, a, b, 0) != 0 }
+    if cond == inst.C_LE { return scalar.arith(le, a, b, 0) != 0 }
+    if cond == inst.C_G { return scalar.arith(lt, b, a, 0) != 0 }
+    return scalar.arith(le, b, a, 0) != 0
+}
+
+fn math(x: *mut inst.Inst, a: u32, b: u32) -> u32 {
+    let f: u32 = (*x).cond
+    let signed: bool = is_signed((*x).a.ty)
+    if f == inst.M_INV { return scalar.arith(op.OP_FDIV, 0x3F800000, a, 0) }
+    if f == inst.M_LOG { return scalar.arith(op.OP_FLOG2, a, 0, 0) }
+    if f == inst.M_EXP { return scalar.arith(op.OP_FEXP2, a, 0, 0) }
+    if f == inst.M_SQRT { return scalar.arith(op.OP_FSQRT, a, 0, 0) }
+    if f == inst.M_SIN { return scalar.arith(op.OP_FSIN, a, 0, 0) }
+    if f == inst.M_COS { return scalar.arith(op.OP_FCOS, a, 0, 0) }
+    if f == inst.M_IQUOT && signed { return scalar.arith(op.OP_SDIV, a, b, 0) }
+    if f == inst.M_IQUOT { return scalar.arith(op.OP_UDIV, a, b, 0) }
+    if signed { return scalar.arith(op.OP_SREM, a, b, 0) }
+    return scalar.arith(op.OP_UREM, a, b, 0)
+}
+
+fn two(x: *mut inst.Inst, a: u32, b: u32) -> u32 {
+    let c: u32 = (*x).op
+    let float: bool = (*x).a.ty == inst.F
+    if c == inst.ADD && float { return scalar.arith(op.OP_FADD, a, b, 0) }
+    if c == inst.ADD { return a +% b }
+    if c == inst.MUL && float { return scalar.arith(op.OP_FMUL, a, b, 0) }
+    if c == inst.MUL { return a *% b }
+    if c == inst.AND { return a & b }
+    if c == inst.OR { return a | b }
+    if c == inst.XOR { return a ^ b }
+    if c == inst.SHL { return scalar.arith(op.OP_SHL, a, b, 0) }
+    if c == inst.SHR { return scalar.arith(op.OP_SHR, a, b, 0) }
+    return scalar.arith(op.OP_SAR, a, b, 0)
+}
+
+fn one(x: *mut inst.Inst, a: u32) -> u32 {
+    let c: u32 = (*x).op
+    if c == inst.NOT { return ~a }
+    if c == inst.RNDD { return scalar.arith(op.OP_FFLOOR, a, 0, 0) }
+    if c == inst.RNDE { return scalar.arith(op.OP_FRINT, a, 0, 0) }
+    if c == inst.RNDZ { return scalar.arith(op.OP_FTRUNC, a, 0, 0) }
+    return convert(a, (*x).a.ty, (*x).dst.ty)
+}
+
+fn lane_of(x: *mut inst.Inst, k: u32) -> u32 {
+    if (*x).upper { return k + 4 }
+    return k
+}
+
+// what the hardware refuses or gets wrong without a word
+fn is_legal(m: *mut ports.Machine, x: *mut inst.Inst) -> bool {
+    let n: u32 = inst.sources((*x).op)
+    if n >= 2 && (*x).a.file == inst.IMM { return false }
+    if (*x).op == inst.MATH && ((*x).b.file == inst.IMM || (*x).size != 8) { return false }
+    if (*x).op == inst.MUL && (*x).a.ty != inst.F && (*m).gen == enc.GEN12 && width_of((*x).b.ty) != 2 { return false }
+    if n == 2 && ((*x).a.ty == inst.F) != ((*x).b.ty == inst.F) { return false }
+    return true
+}
+
+// all lanes are read before the first one is written
+fn run(m: *mut ports.Machine, x: *mut inst.Inst, mask: u32) {
+    if !is_legal(m, x) {
+        (*m).fault = ports.E_ILLEGAL
+        return
+    }
+    var v: [u32; 16] = [0 as u32; 16]
+    var hit: u32 = 0
+    var k: u32 = 0
+    while k < (*x).size {
+        let a: u32 = fetch(m, (*x).a, k, (*x).size)
+        let b: u32 = fetch(m, (*x).b, k, (*x).size)
+        if (*x).op == inst.CMP {
+            if compare((*x).cond, (*x).a.ty, a, b) {
+                v[k as usize] = 0xFFFFFFFF
+                hit = hit | (1 as u32) << lane_of(x, k)
+            }
+        }
+        else if (*x).op == inst.MAD { v[k as usize] = scalar.arith(op.OP_FMAD, b, fetch(m, (*x).c, k, (*x).size), a) }
+        else if (*x).op == inst.MATH { v[k as usize] = math(x, a, b) }
+        else if inst.sources((*x).op) == 1 { v[k as usize] = one(x, a) }
+        else { v[k as usize] = two(x, a, b) }
+        k = k + 1
+    }
+    write(m, x, mask, &v)
+    if (*x).op == inst.CMP { set_flag(m, (*x).flag, (flag(m, (*x).flag) & (mask ^ 0xFFFFFFFF)) | (hit & mask)) }
+}
+
+fn write(m: *mut ports.Machine, x: *mut inst.Inst, mask: u32, v: *mut [u32; 16]) {
+    var k: u32 = 0
+    while k < (*x).size {
+        if ((mask >> lane_of(x, k)) & 1) != 0 { put(m, x, k, (*v)[k as usize]) }
+        k = k + 1
+    }
+}
+
+fn select(m: *mut ports.Machine, x: *mut inst.Inst, mask: u32, chosen: u32) {
+    if !is_legal(m, x) {
+        (*m).fault = ports.E_ILLEGAL
+        return
+    }
+    var v: [u32; 16] = [0 as u32; 16]
+    var k: u32 = 0
+    while k < (*x).size {
+        let a: u32 = fetch(m, (*x).a, k, (*x).size)
+        let b: u32 = fetch(m, (*x).b, k, (*x).size)
+        v[k as usize] = b
+        if (*x).cond != 0 { v[k as usize] = scalar.arith(less((*x).cond, (*x).a.ty), a, b, 0) }
+        else if ((chosen >> lane_of(x, k)) & 1) != 0 { v[k as usize] = a }
+        k = k + 1
+    }
+    write(m, x, mask, &v)
+}

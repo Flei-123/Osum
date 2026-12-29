@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/enc.fi -- instruction -> the 128 bits the shader cores read, for Gen9 (Skylake, Kaby Lake) and Gen12.0 (Tiger Lake).
+//
+//     let n: u32 = enc.encode(&list, enc.GEN9, out)      // out: list.n * 16 bytes; 0 = refused, else bytes written
+//
+// Both generations have the same fields at different places, so a field is a constant with both positions.
+// Checked against Mesa's assembler by tools/gpueu/encode.sh.
+
+import std.rt
+import gpu.eu.inst
+
+export { GEN9, GEN12, encode, BYTES }
+
+const GEN9: u32 = 9
+const GEN12: u32 = 12
+const BYTES: u32 = 16
+const NOWHERE: u32 = 0xFF
+
+// field = high and low bit on Gen9, high and low bit on Gen12, one byte each
+const OPCODE: u32 = 0x06000600
+const SWSB: u32 = 0x0F08FFFF
+const ALIGN16: u32 = 0xFFFF0808 // 1 = the old operand layout, only three-source instructions still need it
+const NIB: u32 = 0x13130B0B
+const QTR: u32 = 0x15140D0C
+const PRED: u32 = 0x1B181310
+const PRED_INV: u32 = 0x1C1C1414
+const SIZE: u32 = 0x12101715
+const COND: u32 = 0x5F5C1B18 // also the function of MATH and of a message
+const JOINS: u32 = 0xFFFF1C1C
+const SATURATE: u32 = 0x22221F1F
+const FLAG: u32 = 0x17162120
+const ALL_LANES: u32 = 0x1F1F2222
+
+const DST_FILE: u32 = 0x32322423
+const DST_TYPE: u32 = 0x27242825
+const DST_NR: u32 = 0x3F383C35
+const DST_SUB: u32 = 0x37333430
+const DST_STRIDE: u32 = 0x31303E3D
+
+const A_FILE: u32 = 0x42422A29
+const A_IMM: u32 = 0x2E2EFFFF
+const A_TYPE: u32 = 0x2B282E2B
+const A_NR: u32 = 0x4F484C45
+const A_SUB: u32 = 0x47434440
+const A_ABS: u32 = 0x2C2C4D4D
+const A_NEG: u32 = 0x2D2D4E4E
+const A_HSTRIDE: u32 = 0x41405150
+const A_WIDTH: u32 = 0x53515452
+const A_VSTRIDE: u32 = 0x57545855
+
+const B_FILE: u32 = 0x62625A59
+const B_IMM: u32 = 0x2F2FFFFF
+const B_TYPE: u32 = 0x5B585E5B
+const B_NR: u32 = 0x6F686C65
+const B_SUB: u32 = 0x67636460
+const B_ABS: u32 = 0x78786D6D
+const B_NEG: u32 = 0x79796E6E
+const B_HSTRIDE: u32 = 0x61607170
+const B_WIDTH: u32 = 0x73717472
+const B_VSTRIDE: u32 = 0x77747875
+
+const IMMEDIATE: u32 = 0x7F607F60
+const UIP: u32 = 0x5F405F40
+const JIP: u32 = 0x7F607F60
+
+// messages
+const S_DST_FILE: u32 = 0x32322323
+const S_A_FILE: u32 = 0x4242FFFF
+const S_B_FILE: u32 = 0x62622424
+const S_B_NR: u32 = 0x6F68332C
+const S_END: u32 = 0x22227F7F
+
+// three sources
+const T_ALIGN1_EXEC: u32 = 0x2727FFFF
+const T_DST_TYPE: u32 = 0x2624302E
+const T_SRC_TYPE: u32 = 0xFFFF2D2B
+const T_DST_NR: u32 = 0x3F383F38
+const T_WRITEMASK: u32 = 0xFFFF3431
+const T_A_NR: u32 = 0x4F48534C
+const T_B_NR: u32 = 0x6F686861
+const T_C_NR: u32 = 0x7F787D76
+const T_A_ABS: u32 = 0x2C2C2525
+const T_A_NEG: u32 = 0x2D2D2626
+const T_B_ABS: u32 = 0x56562727
+const T_B_NEG: u32 = 0x57572828
+const T_C_ABS: u32 = 0x54542929
+const T_C_NEG: u32 = 0x55552A2A
+
+const XYZW: u32 = 0xE4 // swizzle that keeps the order
+
+struct Word { lo: u64, hi: u64, gen: u32, bad: bool }
+
+fn put_bits(w: *mut Word, high: u32, low: u32, v: u32) {
+    let width: u32 = high - low + 1
+    if width < 32 && (v >> width) != 0 {
+        (*w).bad = true
+        return
+    }
+    let mask: u64 = ((1 as u64) << (width as u64)) - 1
+    if low >= 64 {
+        let at: u64 = (low - 64) as u64
+        (*w).hi = ((*w).hi & ((mask << at) ^ 0xFFFFFFFFFFFFFFFF)) | ((v as u64) << at)
+        return
+    }
+    (*w).lo = ((*w).lo & ((mask << (low as u64)) ^ 0xFFFFFFFFFFFFFFFF)) | ((v as u64) << (low as u64))
+}
+
+fn put(w: *mut Word, field: u32, v: u32) {
+    var place: u32 = field & 0xFFFF
+    if (*w).gen == GEN12 { place = field >> 16 }
+    if (place & 255) == NOWHERE {
+        if v != 0 { (*w).bad = true }
+        return
+    }
+    put_bits(w, place >> 8, place & 255, v)
+}
+
+// ---- tables
+
+fn opcode(op: u32, gen: u32) -> u32 {
+    let old: [u32; 29] = [0, 1, 2, 4, 5, 6, 7, 8, 9, 12, 16, 34, 36, 37, 39, 40, 41, 42, 51, 52, 56, 64, 65, 69, 70, 71, 91, 126, 0]
+    // logic instructions moved up by 96, messages with two payloads became the only kind
+    let new: [u32; 29] = [0, 97, 98, 100, 101, 102, 103, 104, 105, 108, 112, 34, 36, 37, 39, 40, 41, 42, 49, 50, 56, 64, 65, 69, 70, 71, 91, 96, 1]
+    if gen == GEN12 { return new[op as usize] }
+    return old[op as usize]
+}
+
+fn type_code(ty: u32, gen: u32) -> u32 {
+    let old: [u32; 6] = [0, 1, 2, 3, 7, 6]
+    let new: [u32; 6] = [2, 6, 1, 5, 10, 4]
+    if gen == GEN12 { return new[ty as usize] }
+    return old[ty as usize]
+}
+
+fn type_bytes(ty: u32) -> u32 {
+    if ty == inst.UW || ty == inst.W { return 2 }
+    return 4
+}
+
+// 0, 1, 2, 4 ... -> 0, 1, 2, 3 ...
+fn stride_code(v: u32) -> u32 {
+    var n: u32 = 0
+    while n < 8 {
+        if v == ((1 as u32) << n) { return n + 1 }
+        n = n + 1
+    }
+    return 0
+}
+
+fn file_code(file: u32) -> u32 {
+    if file == inst.GRF { return 1 }
+    if file == inst.IMM { return 3 }
+    return 0
+}
+
+// ---- one and two sources
+
+fn control(w: *mut Word, i: *mut inst.Inst) {
+    put(w, OPCODE, opcode((*i).op, (*w).gen))
+    if (*w).gen == GEN12 { put(w, SWSB, (*i).swsb) }
+    put(w, SIZE, stride_code((*i).size) - 1)
+    if (*i).upper { put(w, NIB, 1) }
+    if (*i).all_lanes { put(w, ALL_LANES, 1) }
+    if (*i).predicated {
+        put(w, PRED, 1)
+        if (*i).inverted { put(w, PRED_INV, 1) }
+    }
+    put(w, FLAG, (*i).flag)
+    if (*i).saturate { put(w, SATURATE, 1) }
+}
+
+fn destination(w: *mut Word, r: inst.Reg) {
+    put(w, DST_FILE, file_code(r.file))
+    put(w, DST_TYPE, type_code(r.ty, (*w).gen))
+    put(w, DST_NR, r.nr)
+    put(w, DST_SUB, r.sub)
+    var stride: u32 = r.hstride
+    if stride == 0 { stride = 1 }
+    put(w, DST_STRIDE, stride_code(stride))
+}
+
+struct Region { vstride: u32, width: u32, hstride: u32 }
+
+// an instruction for one lane has no region
+fn region_codes(r: inst.Reg, size: u32) -> Region {
+    if size == 1 { return Region { vstride: 0, width: 0, hstride: 0 } }
+    return Region { vstride: stride_code(r.vstride), width: stride_code(r.width) - 1, hstride: stride_code(r.hstride) }
+}
+
+fn immediate(w: *mut Word, r: inst.Reg) {
+    var v: u32 = r.bits
+    if type_bytes(r.ty) == 2 { v = (v & 0xFFFF) | (v << 16) }
+    put(w, IMMEDIATE, v)
+}
+
+fn source_a(w: *mut Word, r: inst.Reg, size: u32) {
+    let ty: u32 = type_code(r.ty, (*w).gen)
+    put(w, A_TYPE, ty)
+    if (*w).gen == GEN12 && r.file == inst.IMM { put(w, A_IMM, 1) } else { put(w, A_FILE, file_code(r.file)) }
+    if r.file == inst.IMM {
+        if (*w).gen == GEN9 { put(w, B_TYPE, ty) }
+        immediate(w, r)
+        return
+    }
+    let g: Region = region_codes(r, size)
+    put(w, A_NR, r.nr)
+    put(w, A_SUB, r.sub)
+    if r.absolute { put(w, A_ABS, 1) }
+    if r.negate { put(w, A_NEG, 1) }
+    put(w, A_VSTRIDE, g.vstride)
+    put(w, A_WIDTH, g.width)
+    put(w, A_HSTRIDE, g.hstride)
+}
+
+fn source_b(w: *mut Word, r: inst.Reg, size: u32) {
+    put(w, B_TYPE, type_code(r.ty, (*w).gen))
+    if (*w).gen == GEN12 && r.file == inst.IMM { put(w, B_IMM, 1) } else { put(w, B_FILE, file_code(r.file)) }
+    if r.file == inst.IMM {
+        immediate(w, r)
+        return
+    }
+    let g: Region = region_codes(r, size)
+    put(w, B_NR, r.nr)
+    put(w, B_SUB, r.sub)
+    if r.absolute { put(w, B_ABS, 1) }
+    if r.negate { put(w, B_NEG, 1) }
+    put(w, B_VSTRIDE, g.vstride)
+    put(w, B_WIDTH, g.width)
+    put(w, B_HSTRIDE, g.hstride)
+}
+
+fn plain(w: *mut Word, i: *mut inst.Inst) {
+    control(w, i)
+    destination(w, (*i).dst)
+    source_a(w, (*i).a, (*i).size)
+    if inst.sources((*i).op) == 2 { source_b(w, (*i).b, (*i).size) }
+    if (*i).cond != 0 { put(w, COND, (*i).cond) }
+}
+
+// ---- three sources
+
+// Gen9 knows them only in the old layout: whole registers, or one word for every lane
+fn source_old(w: *mut Word, r: inst.Reg, base: u32) {
+    if r.vstride == 0 { put_bits(w, base, base, 1) } else { put_bits(w, base + 8, base + 1, XYZW) }
+    put_bits(w, base + 11, base + 9, r.sub >> 2)
+}
+
+fn source_new(w: *mut Word, r: inst.Reg, sub: u32, hstride: u32, file: u32) {
+    let each: u32 = stride_code(r.hstride)
+    put_bits(w, sub + 4, sub, r.sub)
+    put_bits(w, hstride + 1, hstride, each)
+    put_bits(w, file, file, file_code(r.file))
+}
+
+fn split_vstride(w: *mut Word, r: inst.Reg, high: u32, low: u32) {
+    if r.vstride == 0 { return }
+    put_bits(w, high, high, 1)
+    put_bits(w, low, low, 1)
+}
+
+fn modifiers(w: *mut Word, r: inst.Reg, negate: u32, absolute: u32) {
+    if r.negate { put(w, negate, 1) }
+    if r.absolute { put(w, absolute, 1) }
+}
+
+fn three(w: *mut Word, i: *mut inst.Inst) {
+    control(w, i)
+    let float: bool = (*i).dst.ty == inst.F
+    if (*i).dst.file != inst.GRF || (*i).a.file != inst.GRF || (*i).b.file != inst.GRF || (*i).c.file != inst.GRF { (*w).bad = true }
+    put(w, T_DST_NR, (*i).dst.nr)
+    put(w, T_A_NR, (*i).a.nr)
+    put(w, T_B_NR, (*i).b.nr)
+    put(w, T_C_NR, (*i).c.nr)
+    modifiers(w, (*i).a, T_A_NEG, T_A_ABS)
+    modifiers(w, (*i).b, T_B_NEG, T_B_ABS)
+    modifiers(w, (*i).c, T_C_NEG, T_C_ABS)
+    if (*w).gen == GEN9 {
+        put(w, ALIGN16, 1)
+        put(w, T_WRITEMASK, 15)
+        if !float { (*w).bad = true }
+        source_old(w, (*i).a, 64)
+        source_old(w, (*i).b, 85)
+        source_old(w, (*i).c, 106)
+        return
+    }
+    let ty: u32 = type_code((*i).dst.ty, GEN12) & 7
+    put_bits(w, 50, 50, 1)
+    put(w, T_DST_TYPE, ty)
+    if float { put(w, T_ALIGN1_EXEC, 1) }
+    put_bits(w, 42, 40, ty)
+    put_bits(w, 90, 88, ty)
+    put_bits(w, 82, 80, ty)
+    source_new(w, (*i).a, 67, 64, 66)
+    split_vstride(w, (*i).a, 43, 35)
+    source_new(w, (*i).b, 99, 96, 98)
+    split_vstride(w, (*i).b, 91, 83)
+    source_new(w, (*i).c, 115, 112, 114)
+}
+
+// ---- branches: distances in bytes, from the start of the branch
+
+fn distance(l: *mut inst.List, i: u32, label: u32) -> u32 { return (inst.label_at(l, label) -% i) *% BYTES }
+
+fn branch(w: *mut Word, l: *mut inst.List, i: u32) {
+    let x: *mut inst.Inst = inst.at(l, i)
+    control(w, x)
+    if (*x).jip == inst.NO_LABEL {
+        (*w).bad = true
+        return
+    }
+    if (*w).gen == GEN12 { put(w, A_IMM, 1) } else {
+        put(w, A_FILE, 3)
+        put(w, A_TYPE, 1)
+        put(w, B_TYPE, 1)
+    }
+    if (*x).joins { put(w, JOINS, 1) }
+    if (*x).uip != inst.NO_LABEL {
+        if (*w).gen == GEN12 { put(w, B_IMM, 1) }
+        put(w, UIP, distance(l, i, (*x).uip))
+    }
+    put(w, JIP, distance(l, i, (*x).jip))
+}
+
+// ---- messages
+
+fn describe(w: *mut Word, desc: u32, ex_desc: u32) {
+    if (*w).gen == GEN9 {
+        put_bits(w, 126, 96, desc)
+        put_bits(w, 95, 80, ex_desc >> 16)
+        put_bits(w, 67, 64, (ex_desc >> 6) & 15)
+        if (ex_desc & 0xFC3F) != 0 { (*w).bad = true }
+        return
+    }
+    put_bits(w, 123, 122, desc >> 30)
+    put_bits(w, 71, 67, (desc >> 25) & 31)
+    put_bits(w, 55, 51, (desc >> 20) & 31)
+    put_bits(w, 121, 113, (desc >> 11) & 511)
+    put_bits(w, 91, 81, desc & 2047)
+    put_bits(w, 127, 124, ex_desc >> 28)
+    put_bits(w, 97, 96, (ex_desc >> 26) & 3)
+    put_bits(w, 65, 64, (ex_desc >> 24) & 3)
+    put_bits(w, 47, 35, (ex_desc >> 11) & 0x1FFF)
+    put_bits(w, 103, 99, (ex_desc >> 6) & 31)
+    if (ex_desc & 63) != 0 { (*w).bad = true }
+}
+
+const HEADER_PRESENT: u32 = 0x80000
+
+fn message(w: *mut Word, i: *mut inst.Inst) {
+    control(w, i)
+    var desc: u32 = (*i).desc | ((*i).a_len << 25) | ((*i).dst_len << 20)
+    if (*i).header { desc = desc | HEADER_PRESENT }
+    put(w, S_DST_FILE, file_code((*i).dst.file))
+    put(w, DST_NR, (*i).dst.nr)
+    if (*w).gen == GEN9 { put(w, DST_STRIDE, 0) }
+    if (*w).gen == GEN12 { put(w, S_A_FILE, file_code((*i).a.file)) } // Gen9 only takes registers here
+    put(w, A_NR, (*i).a.nr)
+    if (*i).b.file == inst.GRF {
+        put(w, S_B_FILE, 1)
+        put(w, S_B_NR, (*i).b.nr)
+    }
+    describe(w, desc, (*i).ex_desc | ((*i).b_len << 6))
+    put(w, COND, (*i).function)
+    if (*i).last { put(w, S_END, 1) }
+}
+
+fn one(w: *mut Word, l: *mut inst.List, i: u32) {
+    let x: *mut inst.Inst = inst.at(l, i)
+    if (*x).op == inst.SYNC {
+        control(w, x)
+        if (*w).gen == GEN9 { (*w).bad = true }
+    }
+    else if (*x).op == inst.NOP { put(w, OPCODE, opcode((*x).op, (*w).gen)) }
+    else if (*x).op == inst.MAD { three(w, x) }
+    else if inst.is_branch((*x).op) { branch(w, l, i) }
+    else if inst.is_message((*x).op) { message(w, x) }
+    else { plain(w, x) }
+}
+
+fn encode(l: *mut inst.List, gen: u32, out: u64) -> u32 {
+    if (*l).full || (gen != GEN9 && gen != GEN12) { return 0 }
+    var i: u32 = 0
+    while i < (*l).n {
+        var w: Word = Word { lo: 0, hi: 0, gen: gen, bad: false }
+        one(&w, l, i)
+        if w.bad { return 0 }
+        rt.st64(out, (i as usize) * 2, w.lo)
+        rt.st64(out, (i as usize) * 2 + 1, w.hi)
+        i = i + 1
+    }
+    return (*l).n * BYTES
+}

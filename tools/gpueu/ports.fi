@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/ports.fi -- state of the simulated thread and the units it sends messages to: data port, sampler, output entries, color target.
+
+import std.rt
+import gpu.ir.eval
+import gpu.eu.inst
+import gpu.eu.gen
+
+export { Machine, machine_new, registers, send, E_REGISTER, E_ILLEGAL, E_MESSAGE, OUTPUT_WORDS }
+
+const E_REGISTER: u32 = 10 // access behind the last register
+const E_ILLEGAL: u32 = 11
+const E_MESSAGE: u32 = 12
+const OUTPUT_WORDS: usize = 136 // 34 vec4 per lane
+
+struct Machine {
+    gen: u32,
+    shader: *mut gen.Shader,
+    env: *mut eval.Env,
+    dispatched: u32, // lanes the thread was started with
+    grf: [u32; 1024],
+    flags: [u32; 2],
+    entry: [u32; 1088], // output entries, word * 8 + lane
+    color: [u32; 40], // four components and depth
+    colored: u32, // lanes that reached the color target
+    fault: u32,
+    place: u32,
+}
+
+fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u32) -> Machine {
+    // registers nobody filled hold rubbish
+    return Machine {
+        gen: gen_, shader: shader, env: env, dispatched: lanes, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], entry: [0 as u32; 1088],
+        color: [0 as u32; 40], colored: 0, fault: 0, place: 0,
+    }
+}
+
+fn registers(m: *mut Machine) -> u64 { return (&(*m).grf[0]) as u64 }
+fn word(m: *mut Machine, r: inst.Reg, k: u32, lane: u32) -> u32 { return (*m).grf[((r.nr + k) * 8 + lane) as usize] }
+fn is_on(mask: u32, lane: u32) -> bool { return ((mask >> lane) & 1) != 0 }
+
+// ---- data port
+
+struct Table { base: u64, len: u64 }
+
+fn table(m: *mut Machine, index: u32) -> Table {
+    if index == 254 { return Table { base: (*(*m).env).shared, len: (*(*m).env).shared_len as u64 } }
+    if (index as usize) >= (*(*m).shader).nsurfaces {
+        (*m).fault = E_MESSAGE
+        return Table { base: 0, len: 0 }
+    }
+    let slot: usize = (*(*m).shader).surface[index as usize] as usize
+    return Table { base: rt.ld64((*(*m).env).buffers, slot * 2), len: rt.ld64((*(*m).env).buffers, slot * 2 + 1) }
+}
+
+fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    let t: Table = table(m, (*x).desc & 255)
+    let kind: u32 = ((*x).desc >> 14) & 31
+    var l: u32 = 0
+    while l < 8 {
+        // the unit ignores the two low bits of an address
+        let at: u32 = word(m, (*x).a, 0, l) & 0xFFFFFFFC
+        let inside: bool = (at as u64) + 4 <= t.len
+        if is_on(mask, l) {
+            if kind == 1 {
+                var v: u32 = 0
+                if inside { v = rt.ld32(t.base, (at / 4) as usize) }
+                (*m).grf[((*x).dst.nr * 8 + l) as usize] = v
+            }
+            else if kind != 9 { (*m).fault = E_MESSAGE }
+            else if inside { rt.st32(t.base, (at / 4) as usize, word(m, (*x).b, 0, l)) }
+        }
+        l = l + 1
+    }
+}
+
+// ---- sampler
+
+fn sample(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    let message: u32 = ((*x).desc >> 12) & 31
+    var first: u32 = 0
+    if message == 1 || message == 2 { first = 1 }
+    var args: [u32; 32] = [0 as u32; 32]
+    var out: [u32; 32] = [0 as u32; 32]
+    var l: u32 = 0
+    while l < 8 {
+        args[l as usize] = word(m, (*x).a, first, l)
+        args[(8 + l) as usize] = word(m, (*x).a, first + 1, l)
+        l = l + 1
+    }
+    let e: *mut eval.Env = (*m).env
+    let image: u32 = (*(*m).shader).surface[((*x).desc & 255) as usize]
+    let sampler: u32 = (*(*m).shader).sampler[(((*x).desc >> 8) & 15) as usize]
+    let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
+    f((*e).tex_ctx, (image & 255) | sampler << 8, (&args[0]) as u64, (&out[0]) as u64)
+    var k: u32 = 0
+    while k < 32 {
+        if is_on(mask, k % 8) { (*m).grf[((*x).dst.nr * 8 + k) as usize] = out[k as usize] }
+        k = k + 1
+    }
+}
+
+// ---- results
+
+fn write_entry(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    let at: u32 = (((*x).desc >> 4) & 0x7FF) * 4
+    var k: u32 = 0
+    while k < (*x).b_len * 8 {
+        let l: u32 = k % 8
+        let to: usize = ((at + k / 8) * 8 + l) as usize
+        if is_on(mask, l) && word(m, (*x).a, 0, l) != (*m).grf[(8 + l) as usize] || to >= OUTPUT_WORDS * 8 {
+            (*m).fault = E_MESSAGE
+            return
+        }
+        if is_on(mask, l) { (*m).entry[to] = word(m, (*x).b, k / 8, l) }
+        k = k + 1
+    }
+}
+
+fn write_color(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    var k: u32 = 0
+    while k < (*x).a_len * 8 && k < 40 {
+        if is_on(mask, k % 8) { (*m).color[k as usize] = word(m, (*x).a, k / 8, k % 8) }
+        k = k + 1
+    }
+    (*m).colored = mask
+}
+
+fn send(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    // the registers of a thread that ends are given away at once, except the last sixteen
+    if (*x).last && ((*x).a.nr < 112 || ((*x).b.file == inst.GRF && (*x).b.nr < 112)) {
+        (*m).fault = E_MESSAGE
+        return
+    }
+    let a: inst.Reg = (*x).a
+    let b: inst.Reg = (*x).b
+    if b.file == inst.GRF && a.nr < b.nr + (*x).b_len && b.nr < a.nr + (*x).a_len {
+        (*m).fault = E_MESSAGE
+        return
+    }
+    let f: u32 = (*x).function
+    if f == inst.SF_DATA { data(m, x, mask) }
+    else if f == inst.SF_SAMPLER { sample(m, x, mask) }
+    else if f == inst.SF_URB { write_entry(m, x, mask) }
+    else if f == inst.SF_RENDER { write_color(m, x, mask) }
+    else if f != inst.SF_THREAD { (*m).fault = E_MESSAGE }
+}

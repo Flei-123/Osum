@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/hazard.fi -- does every Gen12 instruction wait for the ones it depends on? Follows the instructions in the order they run,
+// so it also sees dependencies across branches, which swsb.fi never looks at one by one.
+
+import gpu.eu.inst
+
+export { Watch, watch_new, step }
+
+const PIPELINE: u32 = 10 // arithmetic instructions until a result is certainly there
+
+struct Watch {
+    count: u32,
+    wrote: [u32; 128], // number of the arithmetic instruction + 1, 0 = none
+    result: [u32; 128], // tokens that still have to write the register
+    payload: [u32; 128], // tokens that still have to read it
+}
+
+fn watch_new() -> Watch { return Watch { count: 0, wrote: [0 as u32; 128], result: [0 as u32; 128], payload: [0 as u32; 128] } }
+
+fn finish(w: *mut Watch, token: u32, only_read: bool) {
+    let keep: u32 = ((1 as u32) << token) ^ 0xFFFFFFFF
+    var r: usize = 0
+    while r < 128 {
+        (*w).payload[r] = (*w).payload[r] & keep
+        if !only_read { (*w).result[r] = (*w).result[r] & keep }
+        r = r + 1
+    }
+}
+
+// arithmetic finishes in order: whoever waited for one instruction waited for all before it
+fn settle(w: *mut Watch, distance: u32) {
+    if distance == 0 { return }
+    var r: usize = 0
+    while r < 128 {
+        if (*w).wrote[r] != 0 && (*w).count + 1 - (*w).wrote[r] >= distance { (*w).wrote[r] = 0 }
+        r = r + 1
+    }
+}
+
+struct Annotation { distance: u32, token: u32, waits: bool, only_read: bool, sets: bool }
+
+fn decode(x: *mut inst.Inst) -> Annotation {
+    let s: u32 = (*x).swsb
+    let unordered: bool = inst.is_message((*x).op) || (*x).op == inst.MATH
+    var a: Annotation = Annotation { distance: 0, token: s & 15, waits: false, only_read: false, sets: false }
+    if (s & 0x80) != 0 {
+        a.distance = (s >> 4) & 7
+        a.sets = unordered
+        a.waits = !unordered
+        return a
+    }
+    if (s & 0x70) == 0x40 { a.sets = true }
+    else if (s & 0x70) == 0x20 { a.waits = true }
+    else if (s & 0x70) == 0x30 {
+        a.waits = true
+        a.only_read = true
+    }
+    else { a.distance = s & 7 }
+    return a
+}
+
+fn ready(w: *mut Watch, r: inst.Reg, len: u32, writes: bool) -> bool {
+    if r.file != inst.GRF { return true }
+    var k: u32 = 0
+    while k < len {
+        let at: usize = ((r.nr + k) & 127) as usize
+        if (*w).result[at] != 0 || (writes && (*w).payload[at] != 0) { return false }
+        if (*w).wrote[at] != 0 && (*w).count + 1 - (*w).wrote[at] <= PIPELINE { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn mark(table: *mut [u32; 128], r: inst.Reg, len: u32, v: u32) {
+    if r.file != inst.GRF { return }
+    var k: u32 = 0
+    while k < len {
+        (*table)[((r.nr + k) & 127) as usize] = v
+        k = k + 1
+    }
+}
+
+fn add_token(w: *mut Watch, r: inst.Reg, len: u32, token: u32) {
+    if r.file != inst.GRF { return }
+    var k: u32 = 0
+    while k < len {
+        let at: usize = ((r.nr + k) & 127) as usize
+        (*w).payload[at] = (*w).payload[at] | (1 as u32) << token
+        k = k + 1
+    }
+}
+
+fn in_flight(w: *mut Watch, token: u32) -> bool {
+    var r: usize = 0
+    while r < 128 {
+        if (((*w).payload[r] | (*w).result[r]) >> token) & 1 != 0 { return true }
+        r = r + 1
+    }
+    return false
+}
+
+// false = the instruction would read or overwrite a register too early
+fn step(w: *mut Watch, x: *mut inst.Inst) -> bool {
+    let a: Annotation = decode(x)
+    if a.waits { finish(w, a.token, a.only_read) }
+    if (*x).op == inst.SYNC { return true }
+    settle(w, a.distance)
+    var la: u32 = 1
+    var lb: u32 = 1
+    var ld: u32 = 1
+    if inst.is_message((*x).op) {
+        la = (*x).a_len
+        lb = (*x).b_len
+        ld = (*x).dst_len
+    }
+    let fine: bool = ready(w, (*x).a, la, false) && ready(w, (*x).b, lb, false) && ready(w, (*x).c, 1, false)
+    if !fine || !ready(w, (*x).dst, ld, true) { return false }
+    if inst.is_message((*x).op) || (*x).op == inst.MATH {
+        if (*x).last { return true }
+        if !a.sets || in_flight(w, a.token) { return false }
+        add_token(w, (*x).a, la, a.token)
+        add_token(w, (*x).b, lb, a.token)
+        mark(&(*w).result, (*x).dst, ld, (1 as u32) << a.token)
+        mark(&(*w).wrote, (*x).dst, ld, 0)
+        return true
+    }
+    (*w).count = (*w).count + 1
+    if inst.has_dst((*x).op) { mark(&(*w).wrote, (*x).dst, 1, (*w).count) }
+    return true
+}

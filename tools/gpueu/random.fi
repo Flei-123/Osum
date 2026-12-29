@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/random.fi -- random programs: the code for the shader cores must compute what the evaluator computes, bit for bit.
+//
+//   random [count] [first] [size]      a small size (24) finds a readable example of a failure
+//
+// Each program runs as vertex or pixel shader, for Gen9 and Gen12, as written and optimized.
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.scalar
+import gpu.ir.verify
+import gpu.ir.text
+import gpu.ir.opt.optimize
+import gpu.ir.fuzz.maker
+import gpu.ir.fuzz.state
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.swsb
+import gpu.eu.compile
+import spirv.ir.interface
+import numbers
+import ports
+import sim
+
+const PIXEL_OUTPUTS: u32 = 4
+
+struct Tally { ran: u32, refused: u32 }
+
+// the shader cores multiply with 1 / x, which rounds twice
+fn split_divisions(p: *mut prog.Prog) {
+    let bytes: usize = ((*p).n as usize) * 4
+    let map: u64 = rt.heap_alloc(bytes)
+    var out: prog.Prog = prog.prog_like(p)
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == op.OP_FDIV {
+            let a: u32 = rt.ld32(map, prog.ins_arg(p, i, 0) as usize)
+            let b: u32 = rt.ld32(map, prog.ins_arg(p, i, 1) as usize)
+            let back: u32 = prog.bin(&out, op.OP_FDIV, prog.fconst(&out, 1.0f), b)
+            rt.st32(map, i as usize, prog.bin(&out, op.OP_FMUL, back, a))
+        } else { rt.st32(map, i as usize, prog.copy_ins(&out, p, i, map)) }
+        i = i + 1
+    }
+    rt.heap_free(map, bytes)
+    prog.prog_free(p)
+    unsafe { *p = out }
+}
+
+// ---- pixel inputs: weights and planes instead of values
+
+struct Weights { u: [u32; 8], v: [u32; 8] }
+
+fn weights() -> Weights {
+    return Weights {
+        u: [0x3E800000, 0x3F000000, 0x3E800000, 0x3F000000, 0x3F400000, 0x3F800000, 0x3F400000, 0x3F800000],
+        v: [0x3F000000, 0x3F000000, 0x3F400000, 0x3F400000, 0x3E000000, 0x3E000000, 0x3E800000, 0x3E800000],
+    }
+}
+
+// what the plane in the first three lanes gives in every lane
+fn interpolate(s: *mut state.State) {
+    let w: Weights = weights()
+    var slot: usize = 0
+    while slot < 8 {
+        let start: u32 = (*s).inputs[slot * 8]
+        let dx: u32 = (*s).inputs[slot * 8 + 1]
+        let dy: u32 = (*s).inputs[slot * 8 + 2]
+        var l: usize = 0
+        while l < 8 {
+            var x: u32 = start
+            if slot < 4 { x = scalar.arith(op.OP_FMAD, dy, w.v[l], scalar.arith(op.OP_FMAD, dx, w.u[l], start)) }
+            (*s).inputs[slot * 8 + l] = x
+            l = l + 1
+        }
+        slot = slot + 1
+    }
+}
+
+fn load_pixel(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State, lanes: u32) {
+    let w: Weights = weights()
+    var l: usize = 0
+    while l < 8 {
+        (*m).grf[16 + l] = w.u[l]
+        (*m).grf[24 + l] = w.v[l]
+        l = l + 1
+    }
+    (*m).grf[15] = lanes | 0xFFFF0000
+    var n: usize = 0
+    while n < (*shader).ninputs {
+        var c: usize = 0
+        while c < 4 {
+            let to: usize = ((*shader).payload as usize) * 8 + n * 16 + c * 4
+            let from: usize = ((*shader).input[n] as usize) * 32 + c * 8
+            (*m).grf[to] = (*s).inputs[from + 1]
+            (*m).grf[to + 1] = (*s).inputs[from + 2]
+            (*m).grf[to + 3] = (*s).inputs[from]
+            c = c + 1
+        }
+        n = n + 1
+    }
+}
+
+fn load_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State) {
+    var l: usize = 0
+    while l < 8 {
+        (*m).grf[8 + l] = 0x1000 + (l as u32)
+        l = l + 1
+    }
+    var n: usize = 0
+    while n < (*shader).ninputs {
+        var k: usize = 0
+        while k < 32 {
+            (*m).grf[(2 + n * 4) * 8 + k] = (*s).inputs[((*shader).input[n] as usize) * 32 + k]
+            k = k + 1
+        }
+        n = n + 1
+    }
+}
+
+// ---- results
+
+fn store_pixel(m: *mut ports.Machine, s: *mut state.State, lanes: u32) {
+    var k: usize = 0
+    while k < 32 {
+        (*s).outputs[k] = (*m).color[k]
+        k = k + 1
+    }
+    (*s).killed = lanes & ((*m).colored ^ 0xFFFFFFFF)
+}
+
+fn store_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State) {
+    var n: usize = 0
+    while n < (*shader).noutputs {
+        var k: usize = 0
+        while k < 32 {
+            (*s).outputs[((*shader).output[n] as usize) * 32 + k] = (*m).entry[(2 + n) * 32 + k]
+            k = k + 1
+        }
+        n = n + 1
+    }
+}
+
+// ---- one program
+
+struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, data: u32 }
+
+fn simulate(l: *mut inst.List, shader: *mut gen.Shader, r: Run, s: *mut state.State) -> u32 {
+    var e: eval.Env = state.environment(s)
+    var m: ports.Machine = ports.machine_new(r.gen, shader, &e, r.lanes)
+    if r.stage == gen.PIXEL { load_pixel(&m, shader, s, r.lanes) } else { load_vertex(&m, shader, s) }
+    let rc: u32 = sim.run(&m, l)
+    if rc != 0 { io.fmt_print(f"      fault {rc} at instruction {m.place} of {(*l).n}\n") }
+    if r.stage == gen.PIXEL { store_pixel(&m, s, r.lanes) } else { store_vertex(&m, shader, s) }
+    return rc
+}
+
+fn agrees(p: *mut prog.Prog, want: *mut state.State, r: Run, t: *mut Tally) -> bool {
+    var l: inst.List = inst.list_new()
+    var shader: gen.Shader = compile.compile_to_list(p, gen.Options { gen: r.gen, stage: r.stage, modes: r.modes, local: [1, 1, 1] }, &l)
+    if shader.fault == 0 && r.gen == enc.GEN12 {
+        var waits: inst.List = inst.list_new()
+        swsb.annotate(&l, &waits)
+        inst.list_free(&l)
+        l = waits
+    }
+    var fine: bool = shader.fault == gen.E_REGISTERS
+    if fine { (*t).refused = (*t).refused + 1 }
+    else if shader.fault != 0 { io.fmt_print(f"      refused: {shader.fault}\n") }
+    else {
+        (*t).ran = (*t).ran + 1
+        var b: state.State = state.blank()
+        state.fill(&b, r.data)
+        let rc: u32 = simulate(&l, &shader, r, &b)
+        fine = rc == 0 && state.equal(want, &b, r.lanes)
+        if !fine { state.report(want, &b) }
+    }
+    inst.list_free(&l)
+    return fine
+}
+
+fn on_both(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
+    var r: Run = r0
+    var want: state.State = state.blank()
+    state.fill(&want, r.data)
+    if r.stage == gen.PIXEL { interpolate(&want) }
+    if state.run_reference(p, &want, r.lanes) != 0 { return "" }
+    if !agrees(p, &want, r, t) { return "Gen9" }
+    r.gen = enc.GEN12
+    if !agrees(p, &want, r, t) { return "Gen12" }
+    return ""
+}
+
+fn try_one(seed: u32, size: u32, r: Run, t: *mut Tally) -> str {
+    var limits: maker.Limits = maker.Limits { spans: false, kills: r.stage == gen.PIXEL, outputs: maker.SLOTS as u32, defined_only: true }
+    if r.stage == gen.PIXEL { limits.outputs = PIXEL_OUTPUTS }
+    var result: str = ""
+    var optimized: u32 = 0
+    while optimized < 2 && result == "" {
+        var p: prog.Prog = prog.prog_new()
+        maker.make(&p, limits, seed, size)
+        if optimized == 1 { optimize.optimize_math(&p) } else { optimize.lower(&p) }
+        split_divisions(&p)
+        if verify.verify(&p).code != 0 { return "generator wrote a bad program" }
+        result = on_both(&p, r, t)
+        if result != "" { text.dump(&p) }
+        prog.prog_free(&p)
+        optimized = optimized + 1
+    }
+    return result
+}
+
+fn run_for(i: u32, seed: u32, modes: *mut [u8; 128]) -> Run {
+    let masks: [u32; 3] = [255, 0x0F, 0xF0]
+    var stage: u32 = gen.VERTEX
+    if i % 2 == 0 { stage = gen.PIXEL }
+    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: masks[(i % 3) as usize], data: seed ^ 0x5A5A5A5A }
+}
+
+fn main(start: u64) -> i32 {
+    let count: u32 = numbers.argument(start, 1, 2000)
+    let first: u32 = numbers.argument(start, 2, 1)
+    let size: u32 = numbers.argument(start, 3, 90)
+    var modes: [u8; 128] = [interface.PERSPECTIVE; 128]
+    var t: Tally = Tally { ran: 0, refused: 0 }
+    var i: u32 = first
+    while i < first + count {
+        let seed: u32 = i *% 0x9E3779B1 | 1
+        let r: str = try_one(seed, size, run_for(i, seed, &modes), &t)
+        if r != "" {
+            io.fmt_print(f"FAIL  program {i}: {r}\n")
+            return 1
+        }
+        i = i + 1
+    }
+    // too many live values are refused, that must stay the exception
+    if t.refused * 4 > t.ran {
+        io.fmt_print(f"FAIL  {t.refused} programs did not fit into the registers, only {t.ran} did\n")
+        return 1
+    }
+    io.fmt_print(f"OK    {t.ran} runs of random programs: shader core and evaluator agree ({t.refused} did not fit)\n")
+    return 0
+}

@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/gen.fi -- state of the code generator, operands and helpers to append instructions.
+//
+// Registers: [what the hardware fills before the thread starts][arrays][values ...][constants][scratch][results][messages]
+// The last message of a thread must come from g112..g127, so all messages are built there.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.regs.shape
+import gpu.ir.regs.alloc
+import gpu.eu.inst
+import gpu.eu.enc
+
+export {
+    Gen, Scope, Shader, shader_new, VERTEX, PIXEL, COMPUTE, KEEP, NO_SLOT, T0, T1, RESULT, MESSAGE, POOL, POOL_REGS, POOL_WORDS, FLAG, LIVE,
+    src, reg_src, dst, home, arg, reg_arg, ty_of, one, two, three, value_type, condition, surface_of, sampler_of, refuse, array_reg, is_unused,
+    E_REGISTERS, E_UNSUPPORTED, E_SURFACES, E_MEMORY, MAX_SURFACES, TEXTURE, TARGET, Options, results, once,
+}
+
+const VERTEX: u32 = 1
+const PIXEL: u32 = 2
+const COMPUTE: u32 = 3
+
+const POOL: u32 = 92
+const POOL_REGS: u32 = 8
+const POOL_WORDS: usize = 64
+const T0: u32 = 100 // two registers for sequences
+const T1: u32 = 101
+const SPARE: u32 = 102 // constants that found no room in the pool
+const SPARES: u32 = 4
+const RESULT: u32 = 106 // four registers
+const MESSAGE: u32 = 112
+const FLAG: u32 = 0 // f0.0: condition of the next instruction
+const LIVE: u32 = 2 // f1.0: pixels that are covered and not discarded
+
+const E_REGISTERS: u32 = 1 // more live values than registers
+const E_UNSUPPORTED: u32 = 2
+const E_SURFACES: u32 = 3
+const E_MEMORY: u32 = 4
+
+const NO_SLOT: u32 = 0xFFFFFFFF
+const KEEP: u32 = 0xFFFFFFFF // no value
+const MAX_SURFACES: usize = 64
+const TEXTURE: u32 = 0x10000 // marks an image in Shader.surface
+const TARGET: u32 = 0x20000 // marks a color target, always the first entries of a pixel shader
+
+struct Options {
+    gen: u32, // enc.GEN9 or enc.GEN12
+    stage: u32,
+    modes: u64, // pixel: spirv.ir.interface table, one byte per input slot; 0 = everything perspective
+    local: [u32; 3], // compute: size of a workgroup
+}
+
+// result: machine code and everything the driver has to set up for it
+struct Shader {
+    code: u64,
+    bytes: u32,
+    fault: u32,
+    surface: [u32; 64], // binding table entry -> buffer slot, image slot | TEXTURE or color target | TARGET
+    nsurfaces: usize,
+    sampler: [u32; 16], // sampler slot per table entry
+    nsamplers: usize,
+    payload: u32, // first register after the header that the hardware fills with our data
+    // vertex: input locations in the order of the elements; pixel: varying locations in the order of the attributes
+    input: [u32; 32],
+    ninputs: usize,
+    draw_ids: bool, // VertexIndex or InstanceIndex: one more element at the end
+    // vertex: locations behind the position in the output entry
+    output: [u32; 32],
+    noutputs: usize,
+    flat: u32, // bit per input
+    perspective: bool, // which interpolation weights the pixel shader wants
+    linear: bool,
+    reads_depth: bool,
+    reads_w: bool,
+    writes_depth: bool,
+    discards: bool,
+    writes_memory: bool,
+}
+
+fn shader_new() -> Shader {
+    return Shader {
+        code: 0, bytes: 0, fault: 0, surface: [0 as u32; 64], nsurfaces: 0, sampler: [0 as u32; 16], nsamplers: 0, payload: 0,
+        input: [0 as u32; 32], ninputs: 0, draw_ids: false, output: [0 as u32; 32], noutputs: 0, flat: 0, perspective: false, linear: false,
+        reads_depth: false, reads_w: false, writes_depth: false, discards: false, writes_memory: false,
+    }
+}
+
+struct Scope { is_loop: bool, top: u32, mid: u32, behind_mid: u32, end: u32, join: u32, in_else: bool } // labels
+
+struct Gen {
+    l: *mut inst.List,
+    p: *mut prog.Prog,
+    s: *mut shape.Shape,
+    r: *mut alloc.Alloc,
+    out: *mut Shader,
+    gen: u32,
+    stage: u32,
+    o: Options,
+    values: u32, // first register of the values
+    arrays: u32, // first register of the arrays
+    pool: [u32; 64],
+    npool: usize,
+    spare: u32,
+    condition: u32, // value whose truth is in f0.0, KEEP = unknown
+    scope: [Scope; 64],
+    depth: usize,
+    exit: u32, // label of the final HALT
+    behind_exit: u32,
+    halts: bool,
+    // pixel shaders: registers of the interpolation weights and of the unpacked pixel position
+    weights: u32,
+    weights_linear: u32,
+    depth_reg: u32,
+    w_reg: u32,
+    position: u32,
+    // value that leaves the thread per output slot, NONE = never written
+    result: [u32; 192],
+}
+
+fn refuse(g: *mut Gen, why: u32) { if (*(*g).out).fault == 0 { (*(*g).out).fault = why } }
+
+fn value_type(t: u32) -> u32 {
+    if t == op.T_F { return inst.F }
+    return inst.D
+}
+
+// ---- operands
+
+fn pool_word(g: *mut Gen, bits: u32, ty: u32) -> inst.Reg {
+    var n: usize = 0
+    while n < (*g).npool && (*g).pool[n] != bits { n = n + 1 }
+    if n == POOL_WORDS {
+        (*g).spare = ((*g).spare + 1) % SPARES
+        let r: inst.Reg = inst.grf(SPARE + (*g).spare, ty)
+        one(g, inst.MOV, r, inst.imm(ty, bits))
+        return r
+    }
+    if n == (*g).npool {
+        (*g).pool[n] = bits
+        (*g).npool = n + 1
+    }
+    return inst.scalar(POOL + (n as u32) / 8, ((n as u32) % 8) * 4, ty)
+}
+
+// register of a unit
+fn home(g: *mut Gen, u: u32) -> u32 {
+    let place: u32 = alloc.place((*g).r, u)
+    if place >= (*(*g).r).m.regs {
+        refuse(g, E_REGISTERS)
+        return (*g).values
+    }
+    return (*g).values + place
+}
+
+// nothing reads value i
+fn is_unused(g: *mut Gen, i: u32) -> bool { return alloc.place((*g).r, alloc.unit_of((*g).r, i)) == alloc.NOWHERE }
+
+fn is_const(g: *mut Gen, v: u32) -> bool { return v < (*(*g).p).n && prog.ins_op((*g).p, v) == op.OP_CONST }
+
+// where value v can be read from; constants as immediates
+fn src(g: *mut Gen, v: u32, ty: u32) -> inst.Reg {
+    let u: u32 = alloc.unit_of((*g).r, v)
+    if is_const(g, u) { return inst.imm(ty, prog.ins_imm((*g).p, u)) }
+    return inst.grf(home(g, u), ty)
+}
+
+// the same for places that take registers only
+fn reg_src(g: *mut Gen, v: u32, ty: u32) -> inst.Reg {
+    let u: u32 = alloc.unit_of((*g).r, v)
+    if is_const(g, u) { return pool_word(g, prog.ins_imm((*g).p, u), ty) }
+    return inst.grf(home(g, u), ty)
+}
+
+fn arg(g: *mut Gen, i: u32, k: u32, ty: u32) -> inst.Reg { return src(g, prog.ins_arg((*g).p, i, k), ty) }
+fn reg_arg(g: *mut Gen, i: u32, k: u32, ty: u32) -> inst.Reg { return reg_src(g, prog.ins_arg((*g).p, i, k), ty) }
+fn dst(g: *mut Gen, i: u32, ty: u32) -> inst.Reg { return inst.grf(home(g, i), ty) }
+fn ty_of(g: *mut Gen, i: u32) -> u32 { return value_type(prog.ins_ty((*g).p, i)) }
+
+fn array_reg(g: *mut Gen, array: u32, k: u32) -> inst.Reg {
+    return inst.grf((*g).arrays + prog.array_base((*g).p, array) + k, value_type(prog.array_ty((*g).p, array)))
+}
+
+// ---- instructions
+
+fn one(g: *mut Gen, code: u32, d: inst.Reg, a: inst.Reg) -> *mut inst.Inst {
+    let i: *mut inst.Inst = inst.add((*g).l, code)
+    (*i).dst = d
+    (*i).a = a
+    return i
+}
+
+fn commutes(code: u32) -> bool {
+    return code == inst.ADD || code == inst.MUL || code == inst.AND || code == inst.OR || code == inst.XOR
+}
+
+// only the second source may be an immediate; its sign cannot be flipped by the instruction
+fn two(g: *mut Gen, code: u32, d: inst.Reg, a0: inst.Reg, b0: inst.Reg) -> *mut inst.Inst {
+    var a: inst.Reg = a0
+    var b: inst.Reg = b0
+    if a.file == inst.IMM && b.file != inst.IMM && commutes(code) {
+        a = b0
+        b = a0
+    }
+    if a.file == inst.IMM { a = pool_word(g, a.bits, a.ty) }
+    if b.negate && b.file == inst.IMM {
+        b.negate = false
+        if b.ty == inst.F { b.bits = b.bits ^ 0x80000000 } else { b.bits = 0 -% b.bits }
+    }
+    let i: *mut inst.Inst = one(g, code, d, a)
+    (*i).b = b
+    return i
+}
+
+// runs once for the whole thread, whatever lanes are on
+fn once(i: *mut inst.Inst) {
+    (*i).size = 1
+    (*i).all_lanes = true
+}
+
+// a result as four neighbours want it; what the shader left out is zero
+fn results(g: *mut Gen, to: u32, slot: u32, count: u32) {
+    var c: u32 = 0
+    while c < count {
+        let v: u32 = (*g).result[(slot + c) as usize]
+        let d: inst.Reg = inst.grf(to + c, inst.UD)
+        if v == op.NONE { one(g, inst.MOV, d, inst.imm(inst.UD, 0)) } else { one(g, inst.MOV, d, src(g, v, inst.UD)) }
+        c = c + 1
+    }
+}
+
+// d = a + b * c; registers only
+fn three(g: *mut Gen, d: inst.Reg, a: inst.Reg, b: inst.Reg, c: inst.Reg) {
+    let i: *mut inst.Inst = one(g, inst.MAD, d, a)
+    (*i).b = b
+    (*i).c = c
+}
+
+// f0.0 = truth of condition v
+fn condition(g: *mut Gen, v: u32) {
+    let u: u32 = alloc.unit_of((*g).r, v)
+    if (*g).condition == u { return }
+    let i: *mut inst.Inst = two(g, inst.CMP, inst.null_reg(inst.D), reg_src(g, v, inst.D), inst.imm(inst.D, 0))
+    (*i).cond = inst.C_NZ
+    (*i).flag = FLAG
+    (*g).condition = u
+}
+
+// ---- tables of the driver
+
+fn entry(g: *mut Gen, key: u32) -> u32 {
+    let o: *mut Shader = (*g).out
+    var n: usize = 0
+    while n < (*o).nsurfaces && (*o).surface[n] != key { n = n + 1 }
+    if n == MAX_SURFACES {
+        refuse(g, E_SURFACES)
+        return 0
+    }
+    if n == (*o).nsurfaces {
+        (*o).surface[n] = key
+        (*o).nsurfaces = n + 1
+    }
+    return n as u32
+}
+
+fn surface_of(g: *mut Gen, slot: u32, image: bool) -> u32 {
+    if image { return entry(g, slot | TEXTURE) }
+    return entry(g, slot)
+}
+
+fn sampler_of(g: *mut Gen, slot: u32) -> u32 {
+    let o: *mut Shader = (*g).out
+    var n: usize = 0
+    while n < (*o).nsamplers && (*o).sampler[n] != slot { n = n + 1 }
+    if n == 16 {
+        refuse(g, E_SURFACES)
+        return 0
+    }
+    if n == (*o).nsamplers {
+        (*o).sampler[n] = slot
+        (*o).nsamplers = n + 1
+    }
+    return n as u32
+}

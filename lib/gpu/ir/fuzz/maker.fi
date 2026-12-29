@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/fuzz/maker.fi -- writes random valid programs, so that every backend can be compared with the evaluator.
+// Values are picked from NaN, infinities, denormals and the integer corner cases.
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { Maker, Limits, make, everything, maker_new, special, SLOTS, PITCH }
+
+const LIST: usize = 4096
+const SLOTS: usize = 8
+const VARS: u32 = 6
+const PITCH: usize = 14 // words per row, wider than the blocks of a span
+
+// what the backend under test offers
+struct Limits {
+    spans: bool, // SPAN and the pixel surfaces behind it
+    kills: bool, // KILL, otherwise RET
+    outputs: u32, // slots 0..outputs-1
+    defined_only: bool, // no operands that SPIR-V leaves undefined: machines differ there
+}
+
+fn everything() -> Limits { return Limits { spans: true, kills: true, outputs: SLOTS as u32, defined_only: false } }
+
+struct Maker {
+    p: *mut prog.Prog,
+    limits: Limits,
+    seed: u32,
+    val: [u32; 4096], // visible values
+    n: usize,
+    loops: u32,
+    depth: u32,
+    left: u32,
+    spanned: bool,
+    whole_quads: bool, // no lane has left yet, so derivatives are defined
+}
+
+fn next(m: *mut Maker, limit: u32) -> u32 {
+    var x: u32 = (*m).seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    (*m).seed = x
+    return (x >> 3) % limit
+}
+
+fn add(m: *mut Maker, v: u32) -> u32 {
+    if (*m).n < LIST {
+        (*m).val[(*m).n] = v
+        (*m).n = (*m).n + 1
+    }
+    return v
+}
+
+fn special(m: *mut Maker) -> u32 {
+    let t: [u32; 16] = [0, 0x80000000, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000, 0xFFC00000, 0x00000001, 0x7FFFFFFF, 0xFFFFFFFF, 0x4F000000,
+        0x4B000001, 0x3F000000, 0xC0490FDB, 31, 7]
+    if next(m, 3) == 0 { return t[next(m, 16) as usize] }
+    if next(m, 2) == 0 { return next(m, 40) }
+    // floats of ordinary size
+    return 0x3C000000 + next(m, 0x07000000) + (next(m, 2) << 31)
+}
+
+fn constant(m: *mut Maker, ty: u32) -> u32 {
+    if ty == op.T_B { return prog.bconst((*m).p, next(m, 2) == 0) }
+    return prog.emit((*m).p, op.OP_CONST, ty, op.NONE, op.NONE, special(m))
+}
+
+fn pick(m: *mut Maker, ty: u32) -> u32 {
+    var tries: u32 = 0
+    while tries < 12 && (*m).n != 0 {
+        var k: usize = next(m, (*m).n as u32) as usize
+        if next(m, 2) == 0 && (*m).n > 12 { k = (*m).n - 1 - (next(m, 12) as usize) }
+        if prog.ins_ty((*m).p, (*m).val[k]) == ty { return (*m).val[k] }
+        tries = tries + 1
+    }
+    return constant(m, ty)
+}
+
+// NaN payloads are not part of the contract, so they must not leak into integers
+fn without_nan(m: *mut Maker, v: u32) -> u32 {
+    if prog.ins_ty((*m).p, v) != op.T_F { return v }
+    let ok: u32 = prog.bin((*m).p, op.OP_FEQ, v, v)
+    return prog.sel((*m).p, ok, v, prog.fconst((*m).p, 0.0f))
+}
+
+// 0 for NaN and everything an integer cannot hold
+fn small(m: *mut Maker, v: u32) -> u32 {
+    let p: *mut prog.Prog = (*m).p
+    let ok: u32 = prog.bin(p, op.OP_FLT, prog.un(p, op.OP_FABS, v), prog.fconst(p, 1073741824.0f))
+    return prog.sel(p, ok, v, prog.fconst(p, 0.0f))
+}
+
+fn define(m: *mut Maker, code: u32, a: *mut [u32; 3]) {
+    let p: *mut prog.Prog = (*m).p
+    if code == op.OP_F2I { (*a)[0] = small(m, (*a)[0]) }
+    if code == op.OP_F2U { (*a)[0] = prog.un(p, op.OP_FABS, small(m, (*a)[0])) }
+    if code == op.OP_FMIN || code == op.OP_FMAX {
+        (*a)[0] = without_nan(m, (*a)[0])
+        (*a)[1] = without_nan(m, (*a)[1])
+    }
+    // 1 .. 2^30: no zero, no overflow
+    if code >= op.OP_SDIV && code <= op.OP_UREM {
+        let positive: u32 = prog.bin(p, op.OP_AND, (*a)[1], prog.iconst(p, 0x3FFFFFFF))
+        (*a)[1] = prog.bin(p, op.OP_OR, positive, prog.iconst(p, 1))
+    }
+}
+
+fn arithmetic(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let code: u32 = op.OP_FADD + next(m, op.OP_B2I - op.OP_FADD + 1)
+    var ty: u32 = op.result_kind(code)
+    if ty == op.SAME { ty = 1 + next(m, 3) }
+    var a: [u32; 3] = [op.NONE; 3]
+    var k: usize = 0
+    while k < 3 {
+        var want: u32 = op.arg_kind(code, k as u32) & 7
+        if want == op.SAME { want = ty }
+        if want != 0 { a[k] = pick(m, want) }
+        k = k + 1
+    }
+    if code == op.OP_BITI || code == op.OP_FATAN2 { a[0] = without_nan(m, a[0]) }
+    if code == op.OP_FATAN2 { a[1] = without_nan(m, a[1]) } // it looks at the sign bits
+    if (*m).limits.defined_only { define(m, code, &a) }
+    var r: u32 = 0
+    if code == op.OP_SEL { r = prog.sel(p, a[0], a[1], a[2]) }
+    else if a[2] != op.NONE { r = prog.tri(p, code, a[0], a[1], a[2]) }
+    else { r = prog.emit(p, code, ty, a[0], a[1], 0) }
+    add(m, r)
+}
+
+fn address(m: *mut Maker) -> u32 {
+    let p: *mut prog.Prog = (*m).p
+    if next(m, 3) == 0 { return prog.iconst(p, next(m, 70) * 4) }
+    if next(m, 6) == 0 {
+        if !(*m).limits.defined_only { return pick(m, op.T_I) }
+        return prog.bin(p, op.OP_AND, pick(m, op.T_I), prog.iconst(p, 0xFFFFFFFC))
+    }
+    let i: u32 = prog.bin(p, op.OP_AND, pick(m, op.T_I), prog.iconst(p, 127))
+    return prog.bin(p, op.OP_IMUL, i, prog.iconst(p, 4))
+}
+
+fn memory(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let k: u32 = next(m, 11)
+    let ty: u32 = 1 + next(m, 2)
+    if k == 0 { add(m, prog.ldbuf(p, ty, next(m, 3), address(m))) }
+    else if k == 1 { prog.stbuf(p, next(m, 2) + 1, address(m), without_nan(m, pick(m, ty))) }
+    else if k == 2 { add(m, prog.aget(p, 0, address_in_array(m))) }
+    else if k == 3 { prog.aset(p, 0, address_in_array(m), pick(m, op.T_I)) }
+    else if k == 4 { add(m, prog.ldshr(p, ty, address(m))) }
+    else if k == 5 { prog.stshr(p, address(m), without_nan(m, pick(m, ty))) }
+    else if k == 6 {
+        if (*m).depth != 0 || !(*m).whole_quads { return }
+        add(m, prog.un(p, op.OP_DDX + next(m, 2), pick(m, op.T_F)))
+    }
+    else if k == 7 {
+        let u: u32 = pick(m, op.T_F)
+        let r: u32 = prog.tex(p, prog.tex_imm(1, 1, prog.TEX_IMPLICIT), u, pick(m, op.T_F), op.NONE, op.NONE)
+        add(m, r + next(m, 4))
+    }
+    else {
+        let v: u32 = next(m, VARS)
+        if k == 8 { add(m, prog.vget(p, v)) } else { prog.vset(p, v, pick(m, prog.var_ty(p, v))) }
+    }
+}
+
+fn pixels(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    if !(*m).spanned { return }
+    let k: u32 = next(m, 4)
+    let ty: u32 = 1 + next(m, 2)
+    if k == 0 { add(m, prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0)) }
+    else if k == 1 { add(m, prog.ldpix(p, ty, next(m, 2))) }
+    else { prog.stpix(p, next(m, 2), without_nan(m, pick(m, ty))) }
+}
+
+fn address_in_array(m: *mut Maker) -> u32 {
+    if next(m, 2) == 0 { return prog.iconst((*m).p, next(m, 12)) }
+    if next(m, 5) == 0 { return pick(m, op.T_I) }
+    return prog.bin((*m).p, op.OP_AND, pick(m, op.T_I), prog.iconst((*m).p, 7))
+}
+
+fn block(m: *mut Maker) {
+    var n: u32 = 1 + next(m, 9)
+    while n > 0 && (*m).left > 0 {
+        (*m).left = (*m).left - 1
+        statement(m)
+        n = n - 1
+    }
+}
+
+fn nested(m: *mut Maker) {
+    let seen: usize = (*m).n
+    (*m).depth = (*m).depth + 1
+    block(m)
+    (*m).depth = (*m).depth - 1
+    (*m).n = seen
+}
+
+fn branch(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    prog.begin_if(p, pick(m, op.T_B))
+    nested(m)
+    if next(m, 2) == 0 {
+        prog.ctl(p, op.OP_ELSE)
+        nested(m)
+    }
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+fn repeat(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let count: u32 = prog.var_new(p, op.T_I)
+    prog.vset(p, count, prog.iconst(p, 0))
+    prog.ctl(p, op.OP_LOOP)
+    (*m).loops = (*m).loops + 1
+    nested(m)
+    prog.ctl(p, op.OP_CONTINUING)
+    (*m).loops = (*m).loops - 1
+    let c: u32 = prog.bin(p, op.OP_IADD, prog.vget(p, count), prog.iconst(p, 1))
+    prog.vset(p, count, c)
+    prog.begin_if(p, prog.bin(p, op.OP_ULE, prog.iconst(p, 1 + next(m, 4)), c))
+    prog.ctl(p, op.OP_BREAK)
+    prog.ctl(p, op.OP_ENDIF)
+    prog.ctl(p, op.OP_ENDLOOP)
+}
+
+fn leave(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let k: u32 = next(m, 12)
+    (*m).whole_quads = false
+    prog.begin_if(p, pick(m, op.T_B))
+    if (*m).loops != 0 && k < 5 { prog.ctl(p, op.OP_BREAK) }
+    else if (*m).loops != 0 && k < 10 { prog.ctl(p, op.OP_CONT) }
+    else if k < 11 || !(*m).limits.kills { prog.ctl(p, op.OP_RET) }
+    else { prog.ctl(p, op.OP_KILL) }
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+fn statement(m: *mut Maker) {
+    let k: u32 = next(m, 43)
+    if k > 39 { pixels(m) }
+    else if k < 24 { arithmetic(m) }
+    else if k < 34 { memory(m) }
+    else if k == 34 { output(m, next(m, SLOTS as u32), pick(m, 1 + next(m, 2))) }
+    else if k == 35 { leave(m) }
+    else if (*m).depth < 5 && k < 39 { branch(m) }
+    else if (*m).depth < 4 { repeat(m) }
+}
+
+// what may stand in front of SPAN: arithmetic and loads
+fn begin_span(m: *mut Maker) {
+    var n: u32 = next(m, 12)
+    while n > 0 {
+        arithmetic(m)
+        add(m, prog.ldbuf((*m).p, 1 + next(m, 2), next(m, 3), address(m)))
+        n = n - 1
+    }
+    prog.ctl((*m).p, op.OP_SPAN)
+    (*m).spanned = true
+}
+
+fn maker_new(p: *mut prog.Prog, limits: Limits, seed: u32, size: u32) -> Maker {
+    return Maker { p: p, limits: limits, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: size, spanned: false, whole_quads: true }
+}
+
+fn output(m: *mut Maker, slot: u32, v: u32) { if slot < (*m).limits.outputs { prog.stout((*m).p, slot, v) } }
+
+// a lane that returns early leaves behind what it wrote, everything else is undefined
+fn clear_outputs(m: *mut Maker) {
+    var s: u32 = 0
+    while s < (*m).limits.outputs {
+        prog.stout((*m).p, s, prog.iconst((*m).p, 0))
+        s = s + 1
+    }
+}
+
+fn make(p: *mut prog.Prog, limits: Limits, seed: u32, size: u32) {
+    var m: Maker = maker_new(p, limits, seed, size)
+    var v: u32 = 0
+    while v < VARS {
+        prog.var_new(p, 1 + v % 3)
+        v = v + 1
+    }
+    prog.array_new(p, op.T_I, 9)
+    if limits.defined_only { clear_outputs(&m) }
+    v = 0
+    while v < SLOTS as u32 {
+        // floats in location 0, integers in location 1: interpolation is chosen per location
+        add(&m, prog.ldin(p, 1 + v % 2, (v % 2) * 4 + v / 2))
+        v = v + 1
+    }
+    if limits.spans && next(&m, 2) == 0 { begin_span(&m) }
+    while m.left > 0 { block(&m) }
+    v = 0
+    while v < VARS {
+        if prog.var_ty(p, v) != op.T_B { output(&m, v, prog.vget(p, v)) }
+        v = v + 1
+    }
+    output(&m, 6, pick(&m, op.T_F))
+    output(&m, 7, pick(&m, op.T_I))
+}

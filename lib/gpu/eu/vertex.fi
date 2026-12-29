@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/vertex.fi -- vertex shaders: where the attributes arrive and how the results reach the fixed-function units.
+//
+// The thread starts with g1 = handles of the eight output entries and four registers per vertex element from g2 on.
+// An output entry is a row of vec4: header (point size in the last word), position, then the varyings that Shader.output lists.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+import gpu.eu.slots
+
+export { layout, input, finish }
+
+const FIRST: u32 = 2
+const PER_ELEMENT: u32 = 4
+const URB_WRITE: u32 = 7 // eight lanes, one handle each
+
+// notes the elements the shader reads; returns the first register behind them
+fn layout(g: *mut gen.Gen) -> u32 {
+    var used: u32 = 0
+    var i: u32 = 0
+    while i < (*(*g).p).n {
+        if prog.ins_op((*g).p, i) == op.OP_LDIN {
+            let slot: u32 = prog.ins_imm((*g).p, i)
+            if slot < slots.LOCATIONS * 4 { used = used | (1 as u32) << (slot / 4) }
+            else if slot == slots.VERTEX_INDEX || slot == slots.INSTANCE_INDEX { (*(*g).out).draw_ids = true }
+            else { gen.refuse(g, gen.E_UNSUPPORTED) }
+        }
+        i = i + 1
+    }
+    let o: *mut gen.Shader = (*g).out
+    (*o).payload = FIRST
+    (*o).ninputs = members(used, &(*o).input[0])
+    var n: u32 = (*o).ninputs as u32
+    if (*o).draw_ids { n = n + 1 }
+    return FIRST + n * PER_ELEMENT
+}
+
+// the set bits in ascending order
+fn members(set: u32, out: *mut u32) -> usize {
+    var n: usize = 0
+    var b: u32 = 0
+    while b < 32 {
+        if (set >> b) & 1 != 0 {
+            unsafe { *((out as u64 + (n as u64) * 4) as *mut u32) = b }
+            n = n + 1
+        }
+        b = b + 1
+    }
+    return n
+}
+
+fn element_of(g: *mut gen.Gen, location: u32) -> u32 {
+    var n: usize = 0
+    while n < (*(*g).out).ninputs && (*(*g).out).input[n] != location { n = n + 1 }
+    return n as u32
+}
+
+fn input(g: *mut gen.Gen, i: u32) {
+    let slot: u32 = prog.ins_imm((*g).p, i)
+    var r: u32 = FIRST + element_of(g, slot / 4) * PER_ELEMENT + slot % 4
+    // the extra element is (first vertex, first instance, number of the vertex, number of the instance): the driver stores the numbers
+    // with the first one already added
+    if slot >= slots.VERTEX_INDEX { r = FIRST + ((*(*g).out).ninputs as u32) * PER_ELEMENT + 2 + (slot - slots.VERTEX_INDEX) }
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(r, inst.UD))
+}
+
+fn written(g: *mut gen.Gen) -> u32 {
+    var set: u32 = 0
+    var s: usize = 0
+    while s < 128 {
+        if (*g).result[s] != op.NONE { set = set | (1 as u32) << ((s / 4) as u32) }
+        s = s + 1
+    }
+    return set
+}
+
+fn send_pair(g: *mut gen.Gen, at: u32, count: u32, last: bool) {
+    let handles: inst.Reg = inst.grf(gen.MESSAGE, inst.UD)
+    gen.one(g, inst.MOV, handles, inst.grf(1, inst.UD))
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), handles)
+    (*x).b = inst.grf(gen.MESSAGE + 1, inst.UD)
+    (*x).function = inst.SF_URB
+    (*x).desc = (at << 4) | URB_WRITE
+    (*x).header = true
+    (*x).a_len = 1
+    (*x).b_len = count * 4
+    (*x).last = last
+}
+
+fn header(g: *mut gen.Gen, to: u32) {
+    var c: u32 = 0
+    while c < 3 {
+        gen.one(g, inst.MOV, inst.grf(to + c, inst.UD), inst.imm(inst.UD, 0))
+        c = c + 1
+    }
+    gen.results(g, to + 3, slots.POINT_SIZE, 1)
+}
+
+fn finish(g: *mut gen.Gen) {
+    let o: *mut gen.Shader = (*g).out
+    (*o).noutputs = members(written(g), &(*o).output[0])
+    let data: u32 = gen.MESSAGE + 1
+    header(g, data)
+    gen.results(g, data + 4, slots.POSITION, 4)
+    send_pair(g, 0, 2, (*o).noutputs == 0)
+    var n: usize = 0
+    while n < (*o).noutputs {
+        var count: u32 = 0
+        while count < 2 && n + (count as usize) < (*o).noutputs {
+            gen.results(g, data + count * 4, (*o).output[n + (count as usize)] * 4, 4)
+            count = count + 1
+        }
+        send_pair(g, 2 + (n as u32), count, n + 2 >= (*o).noutputs)
+        n = n + 2
+    }
+}

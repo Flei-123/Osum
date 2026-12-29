@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/arith.fi -- arithmetic, comparisons, conversions and derivatives.
+//
+// The result may share its register with an operand that ends here, so a sequence reads all operands before it writes the result.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.regs.alloc
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+
+export { emit, reciprocal }
+
+const NOTHING: u32 = 0
+
+// ---- one instruction per operation
+
+struct Simple { code: u32, ty: u32, cond: u32 }
+
+fn simple(c: u32) -> Simple {
+    if c == op.OP_FADD || c == op.OP_FSUB { return Simple { code: inst.ADD, ty: inst.F, cond: 0 } }
+    if c == op.OP_FMUL { return Simple { code: inst.MUL, ty: inst.F, cond: 0 } }
+    if c == op.OP_FMIN { return Simple { code: inst.SEL, ty: inst.F, cond: inst.C_L } }
+    if c == op.OP_FMAX { return Simple { code: inst.SEL, ty: inst.F, cond: inst.C_GE } }
+    if c == op.OP_IADD || c == op.OP_ISUB { return Simple { code: inst.ADD, ty: inst.D, cond: 0 } }
+    if c == op.OP_SMIN { return Simple { code: inst.SEL, ty: inst.D, cond: inst.C_L } }
+    if c == op.OP_SMAX { return Simple { code: inst.SEL, ty: inst.D, cond: inst.C_GE } }
+    if c == op.OP_UMIN { return Simple { code: inst.SEL, ty: inst.UD, cond: inst.C_L } }
+    if c == op.OP_UMAX { return Simple { code: inst.SEL, ty: inst.UD, cond: inst.C_GE } }
+    if c == op.OP_AND || c == op.OP_BAND { return Simple { code: inst.AND, ty: inst.UD, cond: 0 } }
+    if c == op.OP_OR || c == op.OP_BOR { return Simple { code: inst.OR, ty: inst.UD, cond: 0 } }
+    if c == op.OP_XOR || c == op.OP_BXOR { return Simple { code: inst.XOR, ty: inst.UD, cond: 0 } }
+    if c == op.OP_SHL { return Simple { code: inst.SHL, ty: inst.UD, cond: 0 } }
+    if c == op.OP_SHR { return Simple { code: inst.SHR, ty: inst.UD, cond: 0 } }
+    if c == op.OP_SAR { return Simple { code: inst.ASR, ty: inst.D, cond: 0 } }
+    return Simple { code: NOTHING, ty: 0, cond: 0 }
+}
+
+fn binary(g: *mut gen.Gen, i: u32, s: Simple) {
+    let c: u32 = prog.ins_op((*g).p, i)
+    let a: inst.Reg = gen.arg(g, i, 0, s.ty)
+    var b: inst.Reg = gen.arg(g, i, 1, s.ty)
+    if c == op.OP_FSUB || c == op.OP_ISUB { b = inst.neg(b) }
+    let x: *mut inst.Inst = gen.two(g, s.code, gen.dst(g, i, s.ty), a, b)
+    (*x).cond = s.cond
+}
+
+// ---- comparisons: all bits set or zero in the result, and the flag for the instruction behind it
+
+fn compare_code(c: u32) -> u32 {
+    if c == op.OP_FLT || c == op.OP_ILT || c == op.OP_ULT { return inst.C_L }
+    if c == op.OP_FLE || c == op.OP_ILE || c == op.OP_ULE { return inst.C_LE }
+    if c == op.OP_FEQ || c == op.OP_IEQ { return inst.C_Z }
+    if c == op.OP_FNE || c == op.OP_INE { return inst.C_NZ }
+    return inst.C_NONE
+}
+
+fn compare(g: *mut gen.Gen, i: u32) {
+    let c: u32 = prog.ins_op((*g).p, i)
+    var ty: u32 = inst.D
+    if c <= op.OP_FNE { ty = inst.F }
+    if c == op.OP_ULT || c == op.OP_ULE { ty = inst.UD }
+    let x: *mut inst.Inst = gen.two(g, inst.CMP, gen.dst(g, i, ty), gen.arg(g, i, 0, ty), gen.arg(g, i, 1, ty))
+    (*x).cond = compare_code(c)
+    (*x).flag = gen.FLAG
+    (*g).condition = alloc.unit_of((*g).r, i)
+}
+
+fn select(g: *mut gen.Gen, i: u32) {
+    let ty: u32 = gen.ty_of(g, i)
+    gen.condition(g, prog.ins_arg((*g).p, i, 0))
+    var a: inst.Reg = gen.arg(g, i, 1, ty)
+    var b: inst.Reg = gen.arg(g, i, 2, ty)
+    let swap: bool = a.file == inst.IMM && b.file != inst.IMM
+    if swap {
+        let t: inst.Reg = a
+        a = b
+        b = t
+    }
+    let x: *mut inst.Inst = gen.two(g, inst.SEL, gen.dst(g, i, ty), a, b)
+    (*x).predicated = true
+    (*x).inverted = swap
+    (*x).flag = gen.FLAG
+}
+
+// ---- math box
+
+fn math(g: *mut gen.Gen, function: u32, d: inst.Reg, a: inst.Reg, b: inst.Reg) {
+    let x: *mut inst.Inst = gen.one(g, inst.MATH, d, a)
+    (*x).b = b
+    (*x).cond = function
+}
+
+fn reciprocal(g: *mut gen.Gen, d: inst.Reg, a: inst.Reg) { math(g, inst.M_INV, d, a, inst.null_reg(inst.F)) }
+
+fn divide(g: *mut gen.Gen, i: u32) {
+    let t: inst.Reg = inst.grf(gen.T0, inst.F)
+    reciprocal(g, t, gen.reg_arg(g, i, 1, inst.F))
+    gen.two(g, inst.MUL, gen.dst(g, i, inst.F), t, gen.arg(g, i, 0, inst.F))
+}
+
+fn integer_divide(g: *mut gen.Gen, i: u32) {
+    let c: u32 = prog.ins_op((*g).p, i)
+    var ty: u32 = inst.D
+    if c == op.OP_UDIV || c == op.OP_UREM { ty = inst.UD }
+    var f: u32 = inst.M_IQUOT
+    if c == op.OP_SREM || c == op.OP_UREM { f = inst.M_IREM }
+    math(g, f, gen.dst(g, i, ty), gen.reg_arg(g, i, 0, ty), gen.reg_arg(g, i, 1, ty))
+}
+
+fn math_function(c: u32) -> u32 {
+    if c == op.OP_FSQRT { return inst.M_SQRT }
+    if c == op.OP_FSIN { return inst.M_SIN }
+    if c == op.OP_FCOS { return inst.M_COS }
+    if c == op.OP_FEXP2 { return inst.M_EXP }
+    if c == op.OP_FLOG2 { return inst.M_LOG }
+    return NOTHING
+}
+
+// ---- 32-bit multiply. Gen12 only multiplies 32 by 16 bits
+
+fn half(r: inst.Reg, which: u32) -> inst.Reg {
+    var x: inst.Reg = inst.retype(r, inst.UW)
+    x.sub = r.sub + which * 2
+    if r.vstride != 0 { return inst.region(x, 16, 8, 2) }
+    return x
+}
+
+fn multiply_wide(g: *mut gen.Gen, i: u32) {
+    // the constant, if there is one, is the second factor
+    var first: u32 = 0
+    if gen.arg(g, i, 0, inst.D).file == inst.IMM { first = 1 }
+    let d: inst.Reg = gen.dst(g, i, inst.D)
+    let a: inst.Reg = gen.reg_arg(g, i, first, inst.D)
+    var b: inst.Reg = gen.arg(g, i, 1 - first, inst.D)
+    if b.file == inst.IMM && b.bits < 0x10000 {
+        gen.two(g, inst.MUL, d, a, inst.imm(inst.UW, b.bits))
+        return
+    }
+    b = gen.reg_arg(g, i, 1 - first, inst.D)
+    let low: inst.Reg = inst.grf(gen.T0, inst.D)
+    let high: inst.Reg = inst.grf(gen.T1, inst.D)
+    gen.two(g, inst.MUL, low, a, half(b, 0))
+    gen.two(g, inst.MUL, high, a, half(b, 1))
+    gen.two(g, inst.SHL, high, high, inst.imm(inst.D, 16))
+    gen.two(g, inst.ADD, d, low, high)
+}
+
+fn multiply(g: *mut gen.Gen, i: u32) {
+    if (*g).gen != enc.GEN9 { multiply_wide(g, i) }
+    else { gen.two(g, inst.MUL, gen.dst(g, i, inst.D), gen.arg(g, i, 0, inst.D), gen.arg(g, i, 1, inst.D)) }
+}
+
+// ---- one operand
+
+fn round_up(g: *mut gen.Gen, i: u32) {
+    let t: inst.Reg = inst.grf(gen.T0, inst.F)
+    gen.one(g, inst.RNDD, t, inst.neg(gen.reg_arg(g, i, 0, inst.F)))
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.F), inst.neg(t))
+}
+
+fn unary(g: *mut gen.Gen, i: u32, c: u32) -> bool {
+    let f: inst.Reg = gen.dst(g, i, inst.F)
+    let d: inst.Reg = gen.dst(g, i, inst.D)
+    let ud: inst.Reg = inst.retype(d, inst.UD)
+    if c == op.OP_FNEG { gen.one(g, inst.MOV, f, inst.neg(gen.reg_arg(g, i, 0, inst.F))) }
+    else if c == op.OP_FABS { gen.one(g, inst.MOV, f, inst.abs(gen.reg_arg(g, i, 0, inst.F))) }
+    else if c == op.OP_FFLOOR { gen.one(g, inst.RNDD, f, gen.reg_arg(g, i, 0, inst.F)) }
+    else if c == op.OP_FRINT { gen.one(g, inst.RNDE, f, gen.reg_arg(g, i, 0, inst.F)) }
+    else if c == op.OP_FTRUNC { gen.one(g, inst.RNDZ, f, gen.reg_arg(g, i, 0, inst.F)) }
+    else if c == op.OP_FCEIL { round_up(g, i) }
+    else if c == op.OP_F2I { gen.one(g, inst.MOV, d, gen.reg_arg(g, i, 0, inst.F)) }
+    else if c == op.OP_F2U { gen.one(g, inst.MOV, ud, gen.reg_arg(g, i, 0, inst.F)) }
+    else if c == op.OP_I2F { gen.one(g, inst.MOV, f, gen.reg_arg(g, i, 0, inst.D)) }
+    else if c == op.OP_U2F { gen.one(g, inst.MOV, f, gen.reg_arg(g, i, 0, inst.UD)) }
+    else if c == op.OP_BNOT { gen.one(g, inst.NOT, d, gen.reg_arg(g, i, 0, inst.D)) }
+    else if c == op.OP_B2I { gen.one(g, inst.MOV, d, inst.neg(gen.reg_arg(g, i, 0, inst.D))) }
+    else if c == op.OP_BITF || c == op.OP_BITI {
+        if alloc.unit_of((*g).r, i) == i { gen.one(g, inst.MOV, ud, gen.arg(g, i, 0, inst.UD)) }
+    }
+    else { return false }
+    return true
+}
+
+// ---- derivatives: lanes 0..3 and 4..7 are the pixels (0,0) (1,0) (0,1) (1,1) of a quad
+
+fn across(g: *mut gen.Gen, i: u32) {
+    var left: inst.Reg = inst.region(gen.reg_arg(g, i, 0, inst.F), 2, 2, 0)
+    var right: inst.Reg = left
+    right.sub = 4
+    gen.two(g, inst.ADD, gen.dst(g, i, inst.F), right, inst.neg(left))
+}
+
+fn quad_down(g: *mut gen.Gen, d: inst.Reg, a: inst.Reg, upper: bool) {
+    var top: inst.Reg = inst.region(a, 0, 2, 1)
+    var to: inst.Reg = d
+    if upper {
+        top.sub = 16
+        to.sub = 16
+    }
+    var bottom: inst.Reg = top
+    bottom.sub = top.sub + 8
+    let x: *mut inst.Inst = gen.two(g, inst.ADD, to, bottom, inst.neg(top))
+    (*x).size = 4
+    (*x).upper = upper
+}
+
+fn down(g: *mut gen.Gen, i: u32) {
+    let a: inst.Reg = gen.reg_arg(g, i, 0, inst.F)
+    let t: inst.Reg = inst.grf(gen.T0, inst.F)
+    quad_down(g, t, a, false)
+    quad_down(g, t, a, true)
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.F), t)
+}
+
+fn derivative(g: *mut gen.Gen, i: u32, c: u32) {
+    // the derivative of a constant has no register to read neighbours from
+    if gen.arg(g, i, 0, inst.F).file == inst.IMM { gen.one(g, inst.MOV, gen.dst(g, i, inst.F), inst.imm(inst.F, 0)) }
+    else if c == op.OP_DDX { across(g, i) }
+    else { down(g, i) }
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c == op.OP_CONST { return true }
+    if c == op.OP_DDX || c == op.OP_DDY {
+        derivative(g, i, c)
+        return true
+    }
+    let s: Simple = simple(c)
+    if s.code != NOTHING { binary(g, i, s) }
+    else if compare_code(c) != inst.C_NONE { compare(g, i) }
+    else if math_function(c) != NOTHING { math(g, math_function(c), gen.dst(g, i, inst.F), gen.reg_arg(g, i, 0, inst.F), inst.null_reg(inst.F)) }
+    else if c == op.OP_SEL { select(g, i) }
+    else if c == op.OP_FMAD { gen.three(g, gen.dst(g, i, inst.F), gen.reg_arg(g, i, 2, inst.F), gen.reg_arg(g, i, 0, inst.F), gen.reg_arg(g, i, 1, inst.F)) }
+    else if c == op.OP_FDIV { divide(g, i) }
+    else if c == op.OP_IMUL { multiply(g, i) }
+    else if c >= op.OP_SDIV && c <= op.OP_UREM { integer_divide(g, i) }
+    else { return unary(g, i, c) }
+    return true
+}

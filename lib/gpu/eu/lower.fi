@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/lower.fi -- last changes to a gpu.ir program that only the shader cores need:
+//   - CONT reaches the end of the loop without running CONTINUING, so every CONT gets its own copy of that part in front of it
+//   - results leave the thread in messages at its end, so STOUT becomes a variable that is stored once behind everything else
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run, SLOTS }
+
+const SLOTS: u32 = 192
+const MAX_DEPTH: usize = 64
+
+struct Pass {
+    dst: *mut prog.Prog,
+    src: *mut prog.Prog,
+    map: u64, // value of src -> value of dst
+    out: [u32; 192], // variable per output slot
+    from: [u32; 64], // CONTINUING of the open loops
+    to: [u32; 64], // their ENDLOOP
+    depth: usize,
+}
+
+fn output_var(x: *mut Pass, slot: u32) -> u32 {
+    if (*x).out[slot as usize] == op.NONE { (*x).out[slot as usize] = prog.var_new((*x).dst, op.T_I) }
+    return (*x).out[slot as usize]
+}
+
+fn as_bits(p: *mut prog.Prog, v: u32) -> u32 {
+    if prog.ins_ty(p, v) == op.T_F { return prog.cast(p, op.OP_BITI, v) }
+    return v
+}
+
+fn end_of_loop(x: *mut Pass, at: u32) {
+    var depth: u32 = 0
+    var n: u32 = at + 1
+    let d: usize = (*x).depth + 1
+    (*x).depth = d
+    while n < (*(*x).src).n {
+        let c: u32 = prog.ins_op((*x).src, n)
+        if c == op.OP_LOOP { depth = depth + 1 }
+        if c == op.OP_CONTINUING && depth == 0 { (*x).from[d] = n }
+        if c == op.OP_ENDLOOP {
+            if depth == 0 {
+                (*x).to[d] = n
+                return
+            }
+            depth = depth - 1
+        }
+        n = n + 1
+    }
+}
+
+fn item(x: *mut Pass, n: u32) {
+    let c: u32 = prog.ins_op((*x).src, n)
+    if c == op.OP_LOOP { end_of_loop(x, n) }
+    if c == op.OP_ENDLOOP { (*x).depth = (*x).depth - 1 }
+    if c == op.OP_CONT { copy(x, (*x).from[(*x).depth] + 1, (*x).to[(*x).depth]) }
+    if c == op.OP_STOUT {
+        let v: u32 = rt.ld32((*x).map, prog.ins_arg((*x).src, n, 0) as usize)
+        prog.vset((*x).dst, output_var(x, prog.ins_imm((*x).src, n)), as_bits((*x).dst, v))
+        return
+    }
+    rt.st32((*x).map, n as usize, prog.copy_ins((*x).dst, (*x).src, n, (*x).map))
+}
+
+fn copy(x: *mut Pass, from: u32, to: u32) {
+    var n: u32 = from
+    while n < to {
+        item(x, n)
+        n = n + 1
+    }
+}
+
+// src must be verified. Returns the index of the first STOUT; behind it there is nothing but reads of variables and STOUT in ascending
+// order of the slots.
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog) -> u32 {
+    let bytes: usize = ((*src).n as usize) * 4 + 4
+    var x: Pass = Pass {
+        dst: dst, src: src, map: rt.heap_alloc(bytes), out: [op.NONE; 192], from: [0 as u32; MAX_DEPTH], to: [0 as u32; MAX_DEPTH], depth: 0,
+    }
+    if x.map == 0 {
+        (*dst).full = true
+        return 0
+    }
+    copy(&x, 0, (*src).n)
+    let tail: u32 = (*dst).n
+    var s: u32 = 0
+    while s < SLOTS {
+        if x.out[s as usize] != op.NONE { prog.stout(dst, s, prog.vget(dst, x.out[s as usize])) }
+        s = s + 1
+    }
+    rt.heap_free(x.map, bytes)
+    return tail
+}
