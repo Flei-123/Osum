@@ -190,8 +190,16 @@ bash tools/bootloader/build.sh "$OUT/osboot-base.efi" > "$OUT/osboot-base.log" 2
 { cat "$OUT/osboot-base.efi"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
 printf 'timeout 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
+# driver packages: version 1 installed in the image, version 2 (plus one the device lacks) in the stand
+bash tools/module/build.sh "$OUT/edudemo.omod" --source module/store/edudemo.fi > "$OUT/edudemo.log" 2>&1 || bad "edudemo module"
+mkdrv() { python3 tools/drvstore/mkpkg.py build "$1" --name "$2" --version "$3" --module "$OUT/edudemo.omod" --match "pci 1234:11e8" --rights mmio > /dev/null; }
+mkdrv "$OUT/drv-old" edudemo 1
+mkdrv "$OUT/drv-new" edudemo 2
+mkdrv "$OUT/drv-new" otherpkg 2
+DRV_FILES="/lib/drivers/ /lib/drivers/edudemo/"
+for f in "$OUT"/drv-old/edudemo/*; do DRV_FILES="$DRV_FILES /lib/drivers/edudemo/$(basename "$f")=$f"; done
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
-    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
+    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin $DRV_FILES" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "image built (kernel $(stat -c%s "$OUT/k.mb") octets)" || { tail -20 "$OUT/build.log"; bad "install/build.sh"; }
 INSTALL_DEV=hda; [ "$OTA_DRIVE" = ahci ] && INSTALL_DEV=sda
@@ -1274,6 +1282,11 @@ line_has "$OUT/t4.after" "CONTROL-RUNS" "control: the non-Store sysapp was insta
 hatnicht "$OUT/t4.after" "settings 1" "no revision recorded for the Store app"
 dienst_aus
 
+fi
+
+if want 30; then
+echo "== 30. driver packages are renewed with the system (drivers.part.sh) =="
+. tools/osupdate/drivers.part.sh
 fi
 
 echo

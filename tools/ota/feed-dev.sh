@@ -63,6 +63,12 @@ if [ "$DRY" = 1 ]; then TARGET=$T/feed; mkdir -p "$TARGET/system"; mkdir -p "$TA
 ARGS=(--count "$COUNT" --gz --notes "$T/notes.txt" --name "${BRAND_PRODUCT} $CHANNEL")
 if [ -n "$(ls -A "$T/ovl")" ]; then ARGS+=(--overlay "$T/ovl"); fi
 if [ -n "${OVL_LINKS:-}" ]; then ARGS+=(--links "$OVL_LINKS"); fi
+# Driver packages are part of the stand: an installed one is renewed with the kernel it was built from.
+DRIVERS=${FEED_DRIVERS:-$T/drivers}
+if [ -z "${FEED_DRIVERS:-}" ]; then
+    "${HEAVY:-/root/jarvis/bin/heavy}" bash compat/linuxkpi/syspkgs.sh "$DRIVERS" > "$T/drivers.log" 2>&1 || { tail -20 "$T/drivers.log"; exit 1; }
+fi
+ARGS+=(--drivers "$DRIVERS")
 ARGS+=(--split-gz "${OVL_SPLIT_GZ:-3900000}")
 bash tools/ota/publish-system.sh "$T/k" "$TARGET" "$CHANNEL" "${ARGS[@]}"
 
