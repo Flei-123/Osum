@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/backupd/bkremote.fi -- an SMB share as backup target. The store is built in a local spool that
+// holds INDEX and the snapshots; only new segment files travel.
+//
+// Order on the wire is what keeps older backups safe when the network drops: new segments, then the index
+// (spare copy, real one, its length), then new snapshots, and only then removals and emptied segments.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.text
+import smbrun
+import backupd.bkfiles
+import backupd.bkconf
+
+export { open, publish, fetch_segments, spool }
+
+const LIST_MAX: u64 = 65536
+const SEG_TEXT: u64 = 9
+
+static mut d_spool: [u8; 19] = "/var/backup/spool\0\0"
+static mut p_list: [u8; 17] = "/run/backup.list\0"
+static mut f_user: [u8; 3] = "-u\0"
+static mut f_out: [u8; 3] = "-o\0"
+static mut c_ls: [u8; 3] = "ls\0"
+static mut c_get: [u8; 4] = "get\0"
+static mut c_put: [u8; 4] = "put\0"
+static mut c_rm: [u8; 3] = "rm\0"
+static mut n_index: [u8; 6] = "INDEX\0"
+static mut n_spare: [u8; 10] = "INDEX.bak\0"
+static mut n_length: [u8; 9] = "INDEX.ok\0"
+static mut n_segsize: [u8; 8] = "SEGSIZE\0"
+static mut seg_text: [u8; 10] = "16777216\n\0"
+
+static mut listing: [u8; 65536] = [0 as u8; 65536]
+static mut list_len: u64 = 0
+
+fn spool() -> u64 {
+    return (&d_spool[0]) as u64
+}
+
+// WHY allow_escape below: smbrun keeps argument pointers only until run(), inside the same call.
+#[allow_escape]
+fn start() {
+    smbrun.begin()
+    smbrun.push((&f_user[0]) as u64)
+    smbrun.push((&bkconf.user[0]) as u64)
+    smbrun.secret(bkconf.stored_password())
+}
+
+fn target_words() {
+    smbrun.push((&bkconf.host[0]) as u64)
+    smbrun.push((&bkconf.share[0]) as u64)
+}
+
+#[allow_escape]
+fn get(name: u64, local: u64) -> bool {
+    start()
+    target_words()
+    smbrun.push((&c_get[0]) as u64)
+    smbrun.push(name)
+    smbrun.push(local)
+    return smbrun.run() == 0
+}
+
+#[allow_escape]
+fn put(local: u64, name: u64) -> bool {
+    start()
+    target_words()
+    smbrun.push((&c_put[0]) as u64)
+    smbrun.push(local)
+    smbrun.push(name)
+    return smbrun.run() == 0
+}
+
+#[allow_escape]
+fn drop_remote(name: u64) -> bool {
+    start()
+    target_words()
+    smbrun.push((&c_rm[0]) as u64)
+    smbrun.push(name)
+    return smbrun.run() == 0
+}
+
+#[allow_escape]
+fn get_here(name: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    bkfiles.join((&path[0]) as u64, spool(), name)
+    return get(name, (&path[0]) as u64)
+}
+
+#[allow_escape]
+fn put_here(name: u64, as_name: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    bkfiles.join((&path[0]) as u64, spool(), name)
+    return put((&path[0]) as u64, as_name)
+}
+
+// The share's root listing, `type size name` per line. It doubles as the reachability test.
+#[allow_escape]
+fn list_remote() -> bool {
+    start()
+    smbrun.push((&f_out[0]) as u64)
+    smbrun.push((&p_list[0]) as u64)
+    target_words()
+    smbrun.push((&c_ls[0]) as u64)
+    list_len = 0
+    if smbrun.run() != 0 {
+        return false
+    }
+    let fd: u64 = io.open((&p_list[0]) as u64, 0)
+    if errno.failed(fd) {
+        return false
+    }
+    let n: u64 = io.read_full(fd, (&listing[0]) as u64, LIST_MAX - 1)
+    io.close(fd)
+    if errno.failed(n) || n >= LIST_MAX - 1 {
+        return false
+    }
+    list_len = n
+    listing[n as usize] = 0 as u8
+    return true
+}
+
+// Walks the listing: copies the next file name into `out` and returns the position after it, 0 at the end.
+fn next_remote(at: u64, out: u64) -> u64 {
+    if at >= list_len {
+        return 0
+    }
+    var i: u64 = at
+    var spaces: u64 = 0
+    while i < list_len && spaces < 2 && listing[i as usize] != 10 as u8 {
+        if listing[i as usize] == 32 as u8 {
+            spaces = spaces + 1
+        }
+        i = i + 1
+    }
+    var k: u64 = 0
+    while i < list_len && listing[i as usize] != 10 as u8 {
+        if k < bkfiles.NAME_MAX - 1 {
+            __mmio_write8((out + k) as *mut u8, listing[i as usize])
+            k = k + 1
+        }
+        i = i + 1
+    }
+    __mmio_write8((out + k) as *mut u8, 0 as u8)
+    return i + 1
+}
+
+fn on_remote(name: u64) -> bool {
+    var other: [u8; 64] = [0 as u8; 64]
+    var at: u64 = 0
+    while true {
+        at = next_remote(at, (&other[0]) as u64)
+        if at == 0 {
+            return false
+        }
+        if ulib.streq((&other[0]) as u64, name) {
+            return true
+        }
+    }
+    return false
+}
+
+fn starts(name: u64, a: u8, b: u8) -> bool {
+    return *(name as *mut u8) == a && *((name + 1) as *mut u8) == b
+}
+
+fn is_snapshot(name: u64) -> bool {
+    return starts(name, 83 as u8, 45 as u8) // "S-"
+}
+
+fn is_segment(name: u64) -> bool {
+    return starts(name, 80 as u8, 65 as u8) // "PA" of PACK, PACK.n
+}
+
+fn local_path(out: u64, name: u64) {
+    bkfiles.join(out, spool(), name)
+}
+
+// Segments and unfinished snapshots left by a run that was cut off.
+fn clean_spool() {
+    var name: [u8; 64] = [0 as u8; 64]
+    var path: [u8; 256] = [0 as u8; 256]
+    let fd: u64 = bkfiles.names_open(spool())
+    if errno.failed(fd) {
+        return
+    }
+    while bkfiles.names_next(fd, (&name[0]) as u64) {
+        if is_segment((&name[0]) as u64) || starts((&name[0]) as u64, 84 as u8, 45 as u8) {
+            local_path((&path[0]) as u64, (&name[0]) as u64)
+            io.unlink((&path[0]) as u64)
+        }
+    }
+}
+
+fn length_matches(name: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    var text_of: [u8; 24] = [0 as u8; 24]
+    local_path((&path[0]) as u64, (&n_length[0]) as u64)
+    let fd: u64 = io.open((&path[0]) as u64, 0)
+    if errno.failed(fd) {
+        return false
+    }
+    io.read(fd, (&text_of[0]) as u64, 23)
+    io.close(fd)
+    local_path((&path[0]) as u64, name)
+    return io.size_of((&path[0]) as u64) == ulib.to_num((&text_of[0]) as u64)
+}
+
+// The remote index is the truth. Whichever copy has the announced length is complete.
+#[allow_escape]
+fn fetch_index() -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    var spare: [u8; 256] = [0 as u8; 256]
+    local_path((&path[0]) as u64, (&n_index[0]) as u64)
+    io.unlink((&path[0]) as u64)
+    if !on_remote((&n_index[0]) as u64) && !on_remote((&n_spare[0]) as u64) {
+        return true
+    }
+    if !on_remote((&n_length[0]) as u64) {
+        // The very first upload was cut off before the length: nothing was published yet.
+        return true
+    }
+    if !get_here((&n_length[0]) as u64) {
+        return false
+    }
+    if get_here((&n_index[0]) as u64) && length_matches((&n_index[0]) as u64) {
+        return true
+    }
+    if !get_here((&n_spare[0]) as u64) || !length_matches((&n_spare[0]) as u64) {
+        return false
+    }
+    local_path((&spare[0]) as u64, (&n_spare[0]) as u64)
+    return !errno.failed(io.rename((&spare[0]) as u64, (&path[0]) as u64))
+}
+
+// Makes the spool mirror the snapshot list of the share. A list that cannot be completed fails the run:
+// pruning with a snapshot missing would empty segments it still needs.
+#[allow_escape]
+fn mirror_snapshots() -> bool {
+    var name: [u8; 64] = [0 as u8; 64]
+    var path: [u8; 256] = [0 as u8; 256]
+    let fd: u64 = bkfiles.names_open(spool())
+    if errno.failed(fd) {
+        return false
+    }
+    while bkfiles.names_next(fd, (&name[0]) as u64) {
+        if is_snapshot((&name[0]) as u64) && !on_remote((&name[0]) as u64) {
+            local_path((&path[0]) as u64, (&name[0]) as u64)
+            io.unlink((&path[0]) as u64)
+        }
+    }
+    var at: u64 = 0
+    while true {
+        at = next_remote(at, (&name[0]) as u64)
+        if at == 0 {
+            return true
+        }
+        local_path((&path[0]) as u64, (&name[0]) as u64)
+        if is_snapshot((&name[0]) as u64) && !bkfiles.exists((&path[0]) as u64) && !get_here((&name[0]) as u64) {
+            io.unlink((&path[0]) as u64)
+            return false
+        }
+    }
+    return false
+}
+
+fn write_local(name: u64, data: u64, len: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    local_path((&path[0]) as u64, name)
+    let fd: u64 = io.create((&path[0]) as u64)
+    if errno.failed(fd) {
+        return false
+    }
+    let ok: bool = !errno.failed(io.write_all(fd, data, len))
+    io.close(fd)
+    return ok
+}
+
+// Brings the spool up to date with the share. False: the share cannot be used right now.
+fn open() -> bool {
+    bkfiles.make_dirs(spool())
+    if !list_remote() {
+        return false
+    }
+    clean_spool()
+    // Small segments: an interrupted upload costs little.
+    if !write_local((&n_segsize[0]) as u64, (&seg_text[0]) as u64, SEG_TEXT) {
+        return false
+    }
+    if !on_remote((&n_segsize[0]) as u64) && !put_here((&n_segsize[0]) as u64, (&n_segsize[0]) as u64) {
+        return false
+    }
+    return fetch_index() && mirror_snapshots()
+}
+
+// `empty`: the pass for emptied segments, which may only travel after the snapshots that needed them are gone.
+#[allow_escape]
+fn send_segments(empty: bool) -> bool {
+    var name: [u8; 64] = [0 as u8; 64]
+    var path: [u8; 256] = [0 as u8; 256]
+    let fd: u64 = bkfiles.names_open(spool())
+    if errno.failed(fd) {
+        return false
+    }
+    // put() runs a program, which leaves the listing handle of this process alone.
+    while bkfiles.names_next(fd, (&name[0]) as u64) {
+        local_path((&path[0]) as u64, (&name[0]) as u64)
+        if is_segment((&name[0]) as u64) && (io.size_of((&path[0]) as u64) == 0) == empty
+                && !put((&path[0]) as u64, (&name[0]) as u64) {
+            io.close(fd)
+            return false
+        }
+    }
+    return true
+}
+
+#[allow_escape]
+fn send_index() -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    var digits: [u8; 24] = [0 as u8; 24]
+    local_path((&path[0]) as u64, (&n_index[0]) as u64)
+    if !bkfiles.exists((&path[0]) as u64) {
+        return true
+    }
+    let n: u64 = text.digits(io.size_of((&path[0]) as u64), (&digits[0]) as u64, false)
+    return write_local((&n_length[0]) as u64, (&digits[0]) as u64, n)
+        && put_here((&n_index[0]) as u64, (&n_spare[0]) as u64)
+        && put_here((&n_index[0]) as u64, (&n_index[0]) as u64)
+        && put_here((&n_length[0]) as u64, (&n_length[0]) as u64)
+}
+
+#[allow_escape]
+fn send_snapshots() -> bool {
+    var name: [u8; 64] = [0 as u8; 64]
+    let fd: u64 = bkfiles.names_open(spool())
+    if errno.failed(fd) {
+        return false
+    }
+    while bkfiles.names_next(fd, (&name[0]) as u64) {
+        if is_snapshot((&name[0]) as u64) && !on_remote((&name[0]) as u64)
+                && !put_here((&name[0]) as u64, (&name[0]) as u64) {
+            io.close(fd)
+            return false
+        }
+    }
+    return true
+}
+
+#[allow_escape]
+fn remove_thinned() -> bool {
+    var name: [u8; 64] = [0 as u8; 64]
+    var path: [u8; 256] = [0 as u8; 256]
+    var at: u64 = 0
+    while true {
+        at = next_remote(at, (&name[0]) as u64)
+        if at == 0 {
+            return true
+        }
+        local_path((&path[0]) as u64, (&name[0]) as u64)
+        if is_snapshot((&name[0]) as u64) && !bkfiles.exists((&path[0]) as u64)
+                && !drop_remote((&name[0]) as u64) {
+            return false
+        }
+    }
+    return false
+}
+
+fn publish() -> bool {
+    let ok: bool = send_segments(false) && send_index() && send_snapshots() && remove_thinned()
+        && send_segments(true)
+    clean_spool()
+    return ok
+}
+
+// For getting files back: every segment of the share, so the spool reads like a whole store.
+#[allow_escape]
+fn fetch_segments() -> bool {
+    var name: [u8; 64] = [0 as u8; 64]
+    var at: u64 = 0
+    while true {
+        at = next_remote(at, (&name[0]) as u64)
+        if at == 0 {
+            return true
+        }
+        if is_segment((&name[0]) as u64) && !get_here((&name[0]) as u64) {
+            return false
+        }
+    }
+    return false
+}

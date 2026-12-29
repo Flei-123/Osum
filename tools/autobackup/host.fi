@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host test of lib/backup/bakpolicy.fi.
+import std.testkit
+import backup.bakpolicy
+
+static mut times: [u64; 400] = [0 as u64; 400]
+static mut keep: [u8; 400] = [0 as u8; 400]
+
+const NOON: u64 = 43200
+const TODAY: u64 = 20816 // 2026-12-29
+
+fn at(day: u64) -> u64 {
+    return day * 86400 + NOON
+}
+
+fn kept(n: u64) -> u64 {
+    bakpolicy.keep_mask((&times[0]) as u64, n, (&keep[0]) as u64)
+    var c: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        c = c + keep[i as usize] as u64
+        i = i + 1
+    }
+    return c
+}
+
+#[test]
+fn calendar_months_and_weeks() {
+    testkit.assert_eq_i64(bakpolicy.month_of(at(TODAY)) as i64, (2026 * 12 + 12) as i64)
+    testkit.assert_eq_i64(bakpolicy.month_of(at(TODAY + 3)) as i64, (2027 * 12 + 1) as i64)
+    // 2026-12-28 is a Monday: it starts a new week, Sunday the 27th does not.
+    testkit.assert_true(bakpolicy.week_of(at(TODAY - 1)) == bakpolicy.week_of(at(TODAY)), "same week")
+    testkit.assert_true(bakpolicy.week_of(at(TODAY - 2)) != bakpolicy.week_of(at(TODAY - 1)), "week boundary")
+}
+
+#[test]
+fn due_once_a_day_and_catches_up() {
+    testkit.assert_true(bakpolicy.due(at(TODAY), 0), "never backed up")
+    testkit.assert_true(!bakpolicy.due(at(TODAY) + 3600, at(TODAY)), "same day")
+    testkit.assert_true(bakpolicy.due(at(TODAY + 1), at(TODAY)), "next day")
+    testkit.assert_true(bakpolicy.due(at(TODAY + 9), at(TODAY)), "catch up after a week off")
+    testkit.assert_true(bakpolicy.due(at(TODAY - 5), at(TODAY)), "clock set back")
+}
+
+#[test]
+fn power_gate() {
+    testkit.assert_true(bakpolicy.power_ok(true, true, 3), "mains")
+    testkit.assert_true(bakpolicy.power_ok(false, false, 0), "desktop")
+    testkit.assert_true(bakpolicy.power_ok(false, true, 31), "31 percent")
+    testkit.assert_true(!bakpolicy.power_ok(false, true, 30), "30 percent is not over 30")
+}
+
+#[test]
+fn keeps_seven_days_four_weeks_six_months() {
+    var i: u64 = 0
+    while i < 400 {
+        times[i as usize] = at(TODAY - i)
+        i = i + 1
+    }
+    let n: u64 = kept(400)
+    testkit.assert_true(keep[0] == 1 as u8, "newest kept")
+    testkit.assert_true(keep[6] == 1 as u8, "seventh day kept")
+    testkit.assert_true(n >= 13 && n <= 17, "7 daily + up to 4 weekly + 6 monthly, overlapping")
+    testkit.assert_true(keep[399] == 0 as u8, "a year old is gone")
+}
+
+#[test]
+fn several_on_one_day_keep_the_newest() {
+    times[0] = at(TODAY) + 60
+    times[1] = at(TODAY)
+    testkit.assert_eq_i64(kept(2) as i64, 1)
+    testkit.assert_true(keep[0] == 1 as u8, "the newer one")
+}
+
+#[test]
+fn warns_after_seven_days() {
+    testkit.assert_true(!bakpolicy.overdue(at(TODAY), at(TODAY - 6), 0), "six days")
+    testkit.assert_true(bakpolicy.overdue(at(TODAY), at(TODAY - 7), 0), "seven days")
+    testkit.assert_true(bakpolicy.overdue(at(TODAY), 0, at(TODAY - 8)), "never succeeded")
+    testkit.assert_true(!bakpolicy.overdue(at(TODAY), 0, 0), "not configured")
+}

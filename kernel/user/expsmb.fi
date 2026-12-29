@@ -10,6 +10,7 @@ import msg
 import fuiscene
 import dtext
 import smb.url
+import smbrun
 
 export {
     WAIT_USER, WAIT_PASS, STATE_IDLE, STATE_OK, STATE_AUTH, STATE_ERROR,
@@ -56,19 +57,13 @@ static mut a_share: [u8; 128] = [0 as u8; 128]
 static mut a_rest: [u8; 256] = [0 as u8; 256]
 static mut a_port: [u8; 12] = [0 as u8; 12]
 static mut a_out: [u8; 48] = [0 as u8; 48]
-static mut a_pw: [u8; 48] = [0 as u8; 48]
 static mut a_local: [u8; 200] = [0 as u8; 200]
 static mut copy_path: [u8; 200] = [0 as u8; 200]
 static mut label: [u8; 200] = [0 as u8; 200]
-static mut line_end: [u8; 2] = "\n\0"
-static mut argv: [u64; 20] = [0 as u64; 20]
 
-static mut p_smbctl: [u8; 14] = "/bin/smbctl\0\0\0"
-static mut n_smbctl: [u8; 7] = "smbctl\0"
 static mut f_u: [u8; 3] = "-u\0"
 static mut f_p: [u8; 3] = "-p\0"
 static mut f_o: [u8; 3] = "-o\0"
-static mut f_f: [u8; 3] = "-F\0"
 static mut c_shares: [u8; 7] = "shares\0"
 static mut c_ls: [u8; 3] = "ls\0"
 static mut c_get: [u8; 4] = "get\0"
@@ -76,7 +71,6 @@ static mut c_put: [u8; 4] = "put\0"
 static mut c_stat: [u8; 5] = "stat\0"
 static mut c_rm: [u8; 3] = "rm\0"
 static mut t_out: [u8; 11] = "/tmp/smbl.\0"
-static mut t_pw: [u8; 11] = "/tmp/smbp.\0"
 static mut t_get: [u8; 11] = "/tmp/smbg.\0"
 static mut s_tr_list: [u8; 17] = "expsmb: list rc=\0"
 static mut s_tr_entries: [u8; 10] = " entries=\0"
@@ -198,47 +192,18 @@ fn pid_suffix(dst: u64, base: u64, cap: u64) {
     let _e: u64 = dtext.put_n(dst, text.length(dst), pid)
 }
 
-fn write_password_file(path: u64) -> bool {
-    let fd: u64 = io.create(path)
-    if ulib.bad(fd) {
-        return false
-    }
-    let p: u64 = (&password[0 as usize]) as u64
-    let w: u64 = io.write_all(fd, p, text.length(p))
-    let nl: u64 = (&line_end[0 as usize]) as u64
-    let _w2: u64 = io.write_all(fd, nl, 1)
-    io.close(fd)
-    return !ulib.bad(w)
-}
-
-fn argv_push(n: u64, s: u64) -> u64 {
-    argv[(n) as usize] = s
-    return n + 1
-}
-
-fn base_args(p: u64, level: u64) -> u64 {
+fn base_args(p: u64) {
     let _h: bool = url.host_of(p, (&a_host[0 as usize]) as u64, 128)
-    var n: u64 = 0
-    n = argv_push(n, (&n_smbctl[0 as usize]) as u64)
-    n = argv_push(n, (&f_u[0 as usize]) as u64)
-    n = argv_push(n, (&user[0 as usize]) as u64)
+    smbrun.begin()
+    smbrun.push((&f_u[0 as usize]) as u64)
+    smbrun.push((&user[0 as usize]) as u64)
     let port: u32 = url.port_of(p)
     if port != 0 as u32 {
         let _d: u64 = dtext.put_n((&a_port[0 as usize]) as u64, 0, port as u64)
-        n = argv_push(n, (&f_p[0 as usize]) as u64)
-        n = argv_push(n, (&a_port[0 as usize]) as u64)
+        smbrun.push((&f_p[0 as usize]) as u64)
+        smbrun.push((&a_port[0 as usize]) as u64)
     }
-    n = argv_push(n, (&f_f[0 as usize]) as u64)
-    n = argv_push(n, (&a_pw[0 as usize]) as u64)
-    return n
-}
-
-fn run_client(n: u64) -> u64 {
-    let pid: u64 = ulib.spawn_user((&p_smbctl[0 as usize]) as u64, (&argv[0 as usize]) as u64, n)
-    if ulib.bad(pid) {
-        return 255
-    }
-    return ulib.wait_code(pid)
+    smbrun.secret((&password[0 as usize]) as u64)
 }
 
 fn read_all(path: u64) -> u64 {
@@ -334,29 +299,23 @@ fn list(p: u64) -> u64 {
         need_login(host)
         return 0 -% 1
     }
-    pid_suffix((&a_pw[0 as usize]) as u64, (&t_pw[0 as usize]) as u64, 48)
     pid_suffix((&a_out[0 as usize]) as u64, (&t_out[0 as usize]) as u64, 48)
-    if !write_password_file((&a_pw[0 as usize]) as u64) {
-        cur_state = STATE_ERROR
-        return 0 -% 1
-    }
-    var n: u64 = base_args(p, lv)
-    n = argv_push(n, (&f_o[0 as usize]) as u64)
-    n = argv_push(n, (&a_out[0 as usize]) as u64)
-    n = argv_push(n, host)
+    base_args(p)
+    smbrun.push((&f_o[0 as usize]) as u64)
+    smbrun.push((&a_out[0 as usize]) as u64)
+    smbrun.push(host)
     if lv == url.LEVEL_HOST {
-        n = argv_push(n, (&c_shares[0 as usize]) as u64)
+        smbrun.push((&c_shares[0 as usize]) as u64)
     } else {
         let _s: bool = url.share_of(p, (&a_share[0 as usize]) as u64, 128)
         let _r: bool = url.rest_of(p, (&a_rest[0 as usize]) as u64, 256)
-        n = argv_push(n, (&a_share[0 as usize]) as u64)
-        n = argv_push(n, (&c_ls[0 as usize]) as u64)
+        smbrun.push((&a_share[0 as usize]) as u64)
+        smbrun.push((&c_ls[0 as usize]) as u64)
         if byte_at((&a_rest[0 as usize]) as u64, 0) != 0 as u8 {
-            n = argv_push(n, (&a_rest[0 as usize]) as u64)
+            smbrun.push((&a_rest[0 as usize]) as u64)
         }
     }
-    let code: u64 = run_client(n)
-    let _u: u64 = io.unlink((&a_pw[0 as usize]) as u64)
+    let code: u64 = smbrun.run()
     if code != 0 {
         let _u2: u64 = io.unlink((&a_out[0 as usize]) as u64)
         start_failed(host, code)
@@ -390,50 +349,42 @@ fn local_copy(p: u64) -> u64 {
     return (&copy_path[0 as usize]) as u64
 }
 
-fn remote_args(p: u64) -> u64 {
+fn remote_args(p: u64) -> bool {
     if url.level(p) != url.LEVEL_SHARE || !url.host_of(p, (&a_host[0 as usize]) as u64, 128) {
         cur_state = STATE_ERROR
-        return 0
+        return false
     }
     let host: u64 = (&a_host[0 as usize]) as u64
     if !have_credentials(host) {
         need_login(host)
-        return 0
+        return false
     }
-    pid_suffix((&a_pw[0 as usize]) as u64, (&t_pw[0 as usize]) as u64, 48)
-    if !write_password_file((&a_pw[0 as usize]) as u64) {
-        cur_state = STATE_ERROR
-        return 0
-    }
-    var n: u64 = base_args(p, url.LEVEL_SHARE)
+    base_args(p)
     let _s: bool = url.share_of(p, (&a_share[0 as usize]) as u64, 128)
     let _r: bool = url.rest_of(p, (&a_rest[0 as usize]) as u64, 256)
-    n = argv_push(n, host)
-    n = argv_push(n, (&a_share[0 as usize]) as u64)
-    return n
+    smbrun.push(host)
+    smbrun.push((&a_share[0 as usize]) as u64)
+    return true
 }
 
-fn remote_finish(n: u64) -> u64 {
-    let code: u64 = run_client(n)
-    let _u: u64 = io.unlink((&a_pw[0 as usize]) as u64)
-    return code
+fn remote_finish() -> u64 {
+    return smbrun.run()
 }
 
 fn run_transfer(p: u64, local: u64, upload: bool) -> bool {
-    var n: u64 = remote_args(p)
-    if n == 0 {
+    if !remote_args(p) {
         return false
     }
     if upload {
-        n = argv_push(n, (&c_put[0 as usize]) as u64)
-        n = argv_push(n, local)
-        n = argv_push(n, (&a_rest[0 as usize]) as u64)
+        smbrun.push((&c_put[0 as usize]) as u64)
+        smbrun.push(local)
+        smbrun.push((&a_rest[0 as usize]) as u64)
     } else {
-        n = argv_push(n, (&c_get[0 as usize]) as u64)
-        n = argv_push(n, (&a_rest[0 as usize]) as u64)
-        n = argv_push(n, local)
+        smbrun.push((&c_get[0 as usize]) as u64)
+        smbrun.push((&a_rest[0 as usize]) as u64)
+        smbrun.push(local)
     }
-    let code: u64 = remote_finish(n)
+    let code: u64 = remote_finish()
     if code != 0 {
         start_failed(a_host_ptr(), code)
         return false
@@ -448,13 +399,12 @@ fn a_host_ptr() -> u64 {
 
 fn run_verb(p: u64, verb: u64) -> u64 {
     cur_state = STATE_IDLE
-    var n: u64 = remote_args(p)
-    if n == 0 {
+    if !remote_args(p) {
         return 255
     }
-    n = argv_push(n, verb)
-    n = argv_push(n, (&a_rest[0 as usize]) as u64)
-    let code: u64 = remote_finish(n)
+    smbrun.push(verb)
+    smbrun.push((&a_rest[0 as usize]) as u64)
+    let code: u64 = remote_finish()
     if code != 0 && code != EXIT_MISSING {
         start_failed(a_host_ptr(), code)
     } else {

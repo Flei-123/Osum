@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/backup/bakpolicy.fi -- when to back up, what to keep, when to warn. Pure: no syscalls, host tested.
+
+export { DAY_SECS, RETRY_SECS, KEEP_DAYS, KEEP_WEEKS, KEEP_MONTHS, MIN_BATTERY, WARN_DAYS, MAX_SNAPS,
+    day_of, week_of, month_of, due, power_ok, keep_mask, overdue }
+
+const DAY_SECS: u64 = 86400
+const RETRY_SECS: u64 = 600 // how often a missing target or a low battery is looked at again
+const KEEP_DAYS: u64 = 7
+const KEEP_WEEKS: u64 = 4
+const KEEP_MONTHS: u64 = 6
+const MIN_BATTERY: u64 = 30
+const WARN_DAYS: u64 = 7
+const MAX_SNAPS: u64 = 512
+
+fn day_of(secs: u64) -> u64 {
+    return secs / DAY_SECS
+}
+
+fn week_of(secs: u64) -> u64 {
+    // 1970-01-01 was a Thursday; the shift makes weeks start on Monday.
+    return (day_of(secs) + 3) / 7
+}
+
+// Months since year 0, from the civil-from-days algorithm (proleptic Gregorian).
+fn month_of(secs: u64) -> u64 {
+    let z: u64 = day_of(secs) + 719468
+    let era: u64 = z / 146097
+    let doe: u64 = z - era * 146097
+    let yoe: u64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy: u64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: u64 = (5 * doy + 2) / 153
+    var month: u64 = mp + 3
+    var year: u64 = yoe + era * 400
+    if mp >= 10 {
+        month = mp - 9
+        year = year + 1
+    }
+    return year * 12 + month
+}
+
+// One backup per calendar day. A day missed (laptop off, target absent) is caught up at the next chance,
+// because the question is only whether today already has one.
+fn due(now: u64, last_ok: u64) -> bool {
+    if last_ok == 0 {
+        return true
+    }
+    // A clock set back must not silence the backup for good.
+    return day_of(now) != day_of(last_ok)
+}
+
+fn power_ok(on_mains: bool, has_battery: bool, percent: u64) -> bool {
+    return on_mains || !has_battery || percent > MIN_BATTERY
+}
+
+fn newer_same_bucket(times: u64, i: u64, kind: u64) -> bool {
+    if i == 0 {
+        return false
+    }
+    let a: u64 = *((times + i * 8) as *mut u64)
+    let b: u64 = *((times + (i - 1) * 8) as *mut u64)
+    if kind == 0 {
+        return day_of(a) == day_of(b)
+    }
+    if kind == 1 {
+        return week_of(a) == week_of(b)
+    }
+    return month_of(a) == month_of(b)
+}
+
+// `times`: n u64 timestamps, NEWEST FIRST. `keep`: n octets, set to 1 for every snapshot to keep: the
+// newest of each of the last 7 days, 4 weeks and 6 months that have one.
+fn keep_mask(times: u64, n: u64, keep: u64) {
+    var days: u64 = 0
+    var weeks: u64 = 0
+    var months: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        var wanted: u8 = 0 as u8
+        if !newer_same_bucket(times, i, 0) && days < KEEP_DAYS {
+            days = days + 1
+            wanted = 1 as u8
+        }
+        if !newer_same_bucket(times, i, 1) && weeks < KEEP_WEEKS {
+            weeks = weeks + 1
+            wanted = 1 as u8
+        }
+        if !newer_same_bucket(times, i, 2) && months < KEEP_MONTHS {
+            months = months + 1
+            wanted = 1 as u8
+        }
+        __mmio_write8((keep + i) as *mut u8, wanted)
+        i = i + 1
+    }
+}
+
+// No success for a week, counted from the last one or from when backups were switched on.
+fn overdue(now: u64, last_ok: u64, since: u64) -> bool {
+    var from: u64 = last_ok
+    if from == 0 {
+        from = since
+    }
+    return from != 0 && now > from && now - from >= WARN_DAYS * DAY_SECS
+}

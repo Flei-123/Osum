@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/backupd/bkrun.fi -- one backup pass, and the decision whether a pass is due.
+// Both target kinds take the same steps: open a store directory, /bin/backup save + prune, publish.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.text
+import msg
+import backup.bakpolicy
+import batteryguard.guard
+import power.lowbatt
+import libc.kcall
+import backupd.bkconf
+import backupd.bkusb
+import backupd.bkremote
+
+export { run_once, tick }
+
+const EXIT_TARGET_LOST: u64 = 3 // /bin/backup: the target stopped taking octets
+const EXIT_SPAWN: u64 = 255
+const NOTE_PRIO: u64 = 1
+
+static mut p_backup: [u8; 12] = "/bin/backup\0"
+static mut a_backup: [u8; 7] = "backup\0"
+static mut a_save: [u8; 5] = "save\0"
+static mut a_prune: [u8; 6] = "prune\0"
+static mut a_background: [u8; 3] = "-b\0"
+static mut k_overdue: [u8; 20] = "backup.note.overdue\0"
+static mut k_full: [u8; 17] = "backup.note.full\0"
+static mut argv: [u64; 8] = [0 as u64; 8]
+static mut name: [u8; 32] = [0 as u8; 32]
+static mut note: [u8; 160] = [0 as u8; 160]
+
+fn spawn_backup(argc: u64) -> u64 {
+    let pid: u64 = ulib.spawn_user((&p_backup[0]) as u64, (&argv[0]) as u64, argc)
+    if ulib.bad(pid) {
+        return EXIT_SPAWN
+    }
+    return ulib.wait_code(pid)
+}
+
+fn save_snapshot(store: u64, now: u64) -> u64 {
+    var prefix: [u8; 6] = "auto-\0"
+    ulib.strcpy((&name[0]) as u64, (&prefix[0]) as u64)
+    let n: u64 = text.digits(now, (&name[5]) as u64, false)
+    name[(5 + n) as usize] = 0 as u8
+    argv[0] = (&a_backup[0]) as u64
+    argv[1] = (&a_save[0]) as u64
+    argv[2] = (&bkconf.source[0]) as u64
+    argv[3] = store
+    argv[4] = (&name[0]) as u64
+    argv[5] = (&a_background[0]) as u64
+    return spawn_backup(6)
+}
+
+fn prune(store: u64) -> u64 {
+    argv[0] = (&a_backup[0]) as u64
+    argv[1] = (&a_prune[0]) as u64
+    argv[2] = store
+    return spawn_backup(3)
+}
+
+fn post(key: u64) {
+    let at: u64 = (&note[0]) as u64
+    ulib.strncpy(at, msg.get(key), 159)
+    ulib.noti_post(NOTE_PRIO, at, text.length(at))
+}
+
+fn open_target() -> u64 {
+    if bkconf.kind == bkconf.KIND_USB {
+        return bkusb.find()
+    }
+    if bkconf.kind == bkconf.KIND_SMB && bkremote.open() {
+        return bkremote.spool()
+    }
+    return 0
+}
+
+fn close_target() -> bool {
+    if bkconf.kind == bkconf.KIND_SMB {
+        return bkremote.publish()
+    }
+    kcall.sys4(kcall.SYS_SYNC, 0, 0, 0, 0)
+    return true
+}
+
+fn pass(now: u64) -> u64 {
+    let store: u64 = open_target()
+    if store == 0 {
+        return bkconf.RESULT_NO_TARGET
+    }
+    var code: u64 = save_snapshot(store, now)
+    if code == EXIT_TARGET_LOST {
+        // A full drive gets one chance: give back what the retention rule no longer keeps.
+        prune(store)
+        code = save_snapshot(store, now)
+    }
+    if code == EXIT_TARGET_LOST {
+        return bkconf.RESULT_FULL
+    }
+    if code != 0 {
+        return bkconf.RESULT_FAILED
+    }
+    prune(store)
+    if !close_target() {
+        return bkconf.RESULT_NO_TARGET
+    }
+    return bkconf.RESULT_OK
+}
+
+fn run_once() -> u64 {
+    bkconf.load()
+    bkconf.load_state()
+    let now: u64 = io.now_sec()
+    bkconf.last_try = now
+    bkconf.result = bkconf.RESULT_RUNNING
+    bkconf.save_state()
+    let r: u64 = pass(now)
+    bkconf.result = r
+    if r == bkconf.RESULT_OK {
+        bkconf.last_ok = now
+    }
+    bkconf.save_state()
+    if r == bkconf.RESULT_FULL {
+        post((&k_full[0]) as u64)
+    }
+    return r
+}
+
+fn warn_if_overdue(now: u64) {
+    let today: u64 = bakpolicy.day_of(now)
+    if bkconf.warned == today || !bakpolicy.overdue(now, bkconf.last_ok, bkconf.since) {
+        return
+    }
+    bkconf.warned = today
+    bkconf.save_state()
+    post((&k_overdue[0]) as u64)
+}
+
+fn power_allows() -> bool {
+    let s: lowbatt.Sample = guard.sample(0)
+    return bakpolicy.power_ok(s.mains, s.present, s.percent)
+}
+
+// One look at the schedule. A missed day, a missing drive or an empty battery just means: look again later.
+fn tick() {
+    bkconf.load()
+    bkconf.load_state()
+    if bkconf.enabled == 0 || bkconf.kind == bkconf.KIND_NONE {
+        return
+    }
+    let now: u64 = io.now_sec()
+    warn_if_overdue(now)
+    if !bakpolicy.due(now, bkconf.last_ok) {
+        return
+    }
+    if now >= bkconf.last_try && now - bkconf.last_try < bakpolicy.RETRY_SECS {
+        return
+    }
+    if !power_allows() {
+        bkconf.last_try = now
+        bkconf.result = bkconf.RESULT_POWER
+        bkconf.save_state()
+        return
+    }
+    run_once()
+}

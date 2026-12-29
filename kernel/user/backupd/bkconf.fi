@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/backupd/bkconf.fi -- /etc/backup.conf (what the person chose) and /etc/backup.state (what happened).
+// Both are `key=value` lines; the daemon and the settings page share this module.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.text
+
+export {
+    KIND_NONE, KIND_USB, KIND_SMB, RESULT_OK, RESULT_NO_TARGET, RESULT_POWER, RESULT_FULL, RESULT_FAILED, RESULT_RUNNING,
+    REQUEST_NONE, REQUEST_NOW, REQUEST_ADOPT, REQUEST_FETCH,
+    enabled, kind, id, host, share, user, source, password, request, last_ok, last_try, result, since, warned,
+    load, load_state, save, save_state, password_path, stored_password
+}
+
+const KIND_NONE: u64 = 0
+const KIND_USB: u64 = 1
+const KIND_SMB: u64 = 2
+
+const RESULT_OK: u64 = 0
+const RESULT_NO_TARGET: u64 = 1
+const RESULT_POWER: u64 = 2
+const RESULT_FULL: u64 = 3
+const RESULT_FAILED: u64 = 4
+const RESULT_RUNNING: u64 = 5
+
+const REQUEST_NONE: u64 = 0
+const REQUEST_NOW: u64 = 1
+const REQUEST_ADOPT: u64 = 2
+const REQUEST_FETCH: u64 = 3
+
+const VAL: u64 = 64
+const FILE_MAX: u64 = 1024
+
+static mut enabled: u64 = 0
+static mut kind: u64 = 0
+static mut id: [u8; 64] = [0 as u8; 64]
+static mut host: [u8; 64] = [0 as u8; 64]
+static mut share: [u8; 64] = [0 as u8; 64]
+static mut user: [u8; 64] = [0 as u8; 64]
+static mut source: [u8; 64] = [0 as u8; 64]
+static mut password: [u8; 64] = [0 as u8; 64]
+static mut request: u64 = 0
+
+static mut last_ok: u64 = 0
+static mut last_try: u64 = 0
+static mut result: u64 = 0
+static mut since: u64 = 0
+static mut warned: u64 = 0
+
+static mut p_conf: [u8; 17] = "/etc/backup.conf\0"
+static mut p_state: [u8; 18] = "/etc/backup.state\0"
+static mut p_pass: [u8; 16] = "/etc/backup.smb\0"
+static mut d_source: [u8; 7] = "/users\0"
+
+static mut text_buf: [u8; 1024] = [0 as u8; 1024]
+static mut used: u64 = 0
+
+static mut k_enabled: [u8; 8] = "enabled\0"
+static mut k_kind: [u8; 5] = "kind\0"
+static mut k_id: [u8; 3] = "id\0"
+static mut k_host: [u8; 5] = "host\0"
+static mut k_share: [u8; 6] = "share\0"
+static mut k_user: [u8; 5] = "user\0"
+static mut k_source: [u8; 7] = "source\0"
+static mut k_last_ok: [u8; 8] = "last_ok\0"
+static mut k_last_try: [u8; 9] = "last_try\0"
+static mut k_result: [u8; 7] = "result\0"
+static mut k_since: [u8; 6] = "since\0"
+static mut k_warned: [u8; 7] = "warned\0"
+static mut k_password: [u8; 9] = "password\0"
+static mut k_request: [u8; 8] = "request\0"
+
+// The words etc/settings.schema allows, in the order of the constants above.
+static mut w_true: [u8; 5] = "true\0"
+static mut w_false: [u8; 6] = "false\0"
+static mut w_none: [u8; 5] = "none\0"
+static mut w_usb: [u8; 4] = "usb\0"
+static mut w_smb: [u8; 4] = "smb\0"
+static mut w_now: [u8; 4] = "now\0"
+static mut w_adopt: [u8; 6] = "adopt\0"
+static mut w_fetch: [u8; 6] = "fetch\0"
+
+fn password_path() -> u64 {
+    return (&p_pass[0]) as u64
+}
+
+static mut secret_buf: [u8; 64] = [0 as u8; 64]
+
+// The share's password from the root-only file, empty when there is none.
+fn stored_password() -> u64 {
+    let out: u64 = (&secret_buf[0]) as u64
+    secret_buf[0] = 0 as u8
+    let fd: u64 = io.open(password_path(), 0)
+    if errno.failed(fd) {
+        return out
+    }
+    let n: u64 = io.read_full(fd, out, 63)
+    io.close(fd)
+    if !errno.failed(n) {
+        secret_buf[n as usize] = 0 as u8
+    }
+    return out
+}
+
+fn slurp(path: u64) -> u64 {
+    let fd: u64 = io.open(path, 0)
+    if errno.failed(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, (&text_buf[0]) as u64, FILE_MAX - 1)
+    io.close(fd)
+    if errno.failed(n) {
+        return 0
+    }
+    text_buf[n as usize] = 0 as u8
+    return n
+}
+
+// Copies the value of `key` into `out` (VAL bytes), empty when the key is missing.
+fn value(key: u64, out: u64) {
+    __mmio_write8(out as *mut u8, 0 as u8)
+    let klen: u64 = text.length(key)
+    var at: u64 = 0
+    while text_buf[at as usize] != 0 as u8 {
+        var i: u64 = 0
+        while i < klen && text_buf[(at + i) as usize] == *((key + i) as *mut u8) {
+            i = i + 1
+        }
+        if i == klen && text_buf[(at + i) as usize] == 61 as u8 {
+            var k: u64 = 0
+            var from: u64 = at + i + 1
+            while k < VAL - 1 && text_buf[from as usize] != 0 as u8 && text_buf[from as usize] != 10 as u8 {
+                __mmio_write8((out + k) as *mut u8, text_buf[from as usize])
+                k = k + 1
+                from = from + 1
+            }
+            __mmio_write8((out + k) as *mut u8, 0 as u8)
+            return
+        }
+        while text_buf[at as usize] != 0 as u8 && text_buf[at as usize] != 10 as u8 {
+            at = at + 1
+        }
+        if text_buf[at as usize] == 10 as u8 {
+            at = at + 1
+        }
+    }
+}
+
+fn number(key: u64) -> u64 {
+    var v: [u8; 64] = [0 as u8; 64]
+    value(key, (&v[0]) as u64)
+    return ulib.to_num((&v[0]) as u64)
+}
+
+fn word_is(key: u64, word: u64) -> bool {
+    var v: [u8; 64] = [0 as u8; 64]
+    value(key, (&v[0]) as u64)
+    return ulib.streq((&v[0]) as u64, word)
+}
+
+fn kind_word(k: u64) -> u64 {
+    if k == KIND_USB {
+        return (&w_usb[0]) as u64
+    }
+    if k == KIND_SMB {
+        return (&w_smb[0]) as u64
+    }
+    return (&w_none[0]) as u64
+}
+
+fn load_kind() -> u64 {
+    let key: u64 = (&k_kind[0]) as u64
+    if word_is(key, (&w_usb[0]) as u64) {
+        return KIND_USB
+    }
+    if word_is(key, (&w_smb[0]) as u64) {
+        return KIND_SMB
+    }
+    return KIND_NONE
+}
+
+fn load_request() -> u64 {
+    let key: u64 = (&k_request[0]) as u64
+    if word_is(key, (&w_now[0]) as u64) {
+        return REQUEST_NOW
+    }
+    if word_is(key, (&w_adopt[0]) as u64) {
+        return REQUEST_ADOPT
+    }
+    if word_is(key, (&w_fetch[0]) as u64) {
+        return REQUEST_FETCH
+    }
+    return REQUEST_NONE
+}
+
+fn load() {
+    let n: u64 = slurp((&p_conf[0]) as u64)
+    if n == 0 {
+        text_buf[0] = 0 as u8
+    }
+    enabled = 0
+    if word_is((&k_enabled[0]) as u64, (&w_true[0]) as u64) {
+        enabled = 1
+    }
+    kind = load_kind()
+    request = load_request()
+    value((&k_password[0]) as u64, (&password[0]) as u64)
+    value((&k_id[0]) as u64, (&id[0]) as u64)
+    value((&k_host[0]) as u64, (&host[0]) as u64)
+    value((&k_share[0]) as u64, (&share[0]) as u64)
+    value((&k_user[0]) as u64, (&user[0]) as u64)
+    value((&k_source[0]) as u64, (&source[0]) as u64)
+    if source[0] == 0 as u8 {
+        ulib.strcpy((&source[0]) as u64, (&d_source[0]) as u64)
+    }
+}
+
+fn load_state() {
+    if slurp((&p_state[0]) as u64) == 0 {
+        text_buf[0] = 0 as u8
+    }
+    last_ok = number((&k_last_ok[0]) as u64)
+    last_try = number((&k_last_try[0]) as u64)
+    result = number((&k_result[0]) as u64)
+    since = number((&k_since[0]) as u64)
+    warned = number((&k_warned[0]) as u64)
+}
+
+fn put_byte(c: u8) {
+    if used < FILE_MAX {
+        text_buf[used as usize] = c
+        used = used + 1
+    }
+}
+
+fn put_str(p: u64) {
+    var i: u64 = 0
+    while *((p + i) as *mut u8) != 0 as u8 {
+        put_byte(*((p + i) as *mut u8))
+        i = i + 1
+    }
+}
+
+fn line_str(key: u64, v: u64) {
+    put_str(key)
+    put_byte(61 as u8)
+    put_str(v)
+    put_byte(10 as u8)
+}
+
+fn line_num(key: u64, v: u64) {
+    var digits: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(v, (&digits[0]) as u64, false)
+    digits[n as usize] = 0 as u8
+    line_str(key, (&digits[0]) as u64)
+}
+
+// Written beside the file and renamed over it, so a cut never leaves half a configuration.
+fn replace(path: u64) -> bool {
+    var next: [u8; 32] = [0 as u8; 32]
+    var tail: [u8; 5] = ".new\0"
+    ulib.strcpy((&next[0]) as u64, path)
+    ulib.strcat((&next[0]) as u64, (&tail[0]) as u64)
+    let fd: u64 = io.create((&next[0]) as u64)
+    if errno.failed(fd) {
+        return false
+    }
+    var ok: bool = !errno.failed(io.write_all(fd, (&text_buf[0]) as u64, used))
+    io.fsync(fd)
+    io.close(fd)
+    if ok {
+        ok = !errno.failed(io.rename((&next[0]) as u64, path))
+    }
+    return ok
+}
+
+fn save() -> bool {
+    used = 0
+    var flag: u64 = (&w_false[0]) as u64
+    if enabled == 1 {
+        flag = (&w_true[0]) as u64
+    }
+    line_str((&k_enabled[0]) as u64, flag)
+    line_str((&k_kind[0]) as u64, kind_word(kind))
+    line_str((&k_id[0]) as u64, (&id[0]) as u64)
+    line_str((&k_host[0]) as u64, (&host[0]) as u64)
+    line_str((&k_share[0]) as u64, (&share[0]) as u64)
+    line_str((&k_user[0]) as u64, (&user[0]) as u64)
+    line_str((&k_source[0]) as u64, (&source[0]) as u64)
+    return replace((&p_conf[0]) as u64)
+}
+
+fn save_state() -> bool {
+    used = 0
+    line_num((&k_last_ok[0]) as u64, last_ok)
+    line_num((&k_last_try[0]) as u64, last_try)
+    line_num((&k_result[0]) as u64, result)
+    line_num((&k_since[0]) as u64, since)
+    line_num((&k_warned[0]) as u64, warned)
+    return replace((&p_state[0]) as u64)
+}

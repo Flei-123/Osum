@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bsprune.fi -- `prune`: drop old automatic snapshots, then the octets nobody names.
+//
+// Only snapshots called `auto-<seconds>` are thinned (lib/backup/bakpolicy); ones a person named stay.
+// Space comes back per segment file: a segment with no live block is emptied.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import libc.kcall
+import backup.bakpolicy
+import bstore.bsbase
+import bstore.bsindex
+import bstore.bspack
+import bstore.bssnaps
+
+export { prune, auto_time }
+
+const MAP_PRIVATE_ANON: u64 = 34
+const PROT_RW: u64 = 3
+const HASH_CHARS: u64 = 64
+
+static mut times: [u64; 512] = [0 as u64; 512]
+static mut keep: [u8; 512] = [0 as u8; 512]
+static mut n_times: u64 = 0
+static mut name: [u8; 64] = [0 as u8; 64]
+static mut marks: u64 = 0
+static mut dropped: u64 = 0
+static mut emptied: u64 = 0
+
+// The seconds in `auto-<seconds>`, or 0 for any other name.
+fn auto_time(p: u64) -> u64 {
+    var prefix: [u8; 6] = "auto-\0"
+    var i: u64 = 0
+    while i < 5 {
+        if *((p + i) as *mut u8) != prefix[i as usize] {
+            return 0
+        }
+        i = i + 1
+    }
+    return ulib.to_num(p + 5)
+}
+
+// Newest first.
+fn insert_time(t: u64) {
+    var i: u64 = n_times
+    while i > 0 && times[(i - 1) as usize] < t {
+        times[i as usize] = times[(i - 1) as usize]
+        i = i - 1
+    }
+    times[i as usize] = t
+    n_times = n_times + 1
+}
+
+fn collect(store: u64) -> bool {
+    n_times = 0
+    let fd: u64 = bssnaps.snaps_open(store)
+    if errno.failed(fd) {
+        return false
+    }
+    while bssnaps.snaps_next(fd, (&name[0]) as u64, 63) {
+        let t: u64 = auto_time((&name[0]) as u64)
+        if t != 0 && n_times < bakpolicy.MAX_SNAPS {
+            insert_time(t)
+        }
+    }
+    io.close(fd)
+    return true
+}
+
+fn snap_file(store: u64, t: u64) -> u64 {
+    var file: [u8; 32] = [0 as u8; 32]
+    var pre: [u8; 8] = "S-auto-\0"
+    ulib.strcpy((&file[0]) as u64, (&pre[0]) as u64)
+    let k: u64 = bsindex.put_num((&file[7]) as u64, t)
+    file[(7 + k) as usize] = 0 as u8
+    return bsbase.store_path(store, (&file[0]) as u64)
+}
+
+fn thin(store: u64) -> bool {
+    if !collect(store) {
+        return false
+    }
+    bakpolicy.keep_mask((&times[0]) as u64, n_times, (&keep[0]) as u64)
+    var i: u64 = 0
+    while i < n_times {
+        if keep[i as usize] == 0 as u8 {
+            io.unlink(snap_file(store, times[i as usize]))
+            dropped = dropped + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn mark_hash(at: u64) {
+    var hash: [u8; 32] = [0 as u8; 32]
+    var i: u64 = 0
+    while i < 32 {
+        let a: u64 = bsbase.unhex(bsbase.line[(at + i * 2) as usize] as u64)
+        let b: u64 = bsbase.unhex(bsbase.line[(at + i * 2 + 1) as usize] as u64)
+        hash[i as usize] = ((a << 4) | b) as u8
+        i = i + 1
+    }
+    let s: u64 = bsindex.ix_find((&hash[0]) as u64)
+    if s < bsbase.MAX_CHUNKS {
+        __mmio_write8((marks + s) as *mut u8, 1 as u8)
+    }
+}
+
+// Marks every 64 hex digit run of a line. A path that happens to look like one only keeps too much.
+fn mark_line(m: u64) {
+    var at: u64 = 0
+    var run: u64 = 0
+    while at < m {
+        if bsbase.unhex(bsbase.line[at as usize] as u64) < 16 {
+            run = run + 1
+            if run == HASH_CHARS {
+                mark_hash(at + 1 - HASH_CHARS)
+            }
+        } else {
+            run = 0
+        }
+        at = at + 1
+    }
+}
+
+fn mark_snapshot(path: u64) -> bool {
+    let fd: u64 = io.open(path, 0)
+    if errno.failed(fd) {
+        return false
+    }
+    ulib.rd_init((&bsbase.rdctx[0]) as u64)
+    var going: bool = true
+    while going {
+        let m: u64 = ulib.rd_line(fd, (&bsbase.rdctx[0]) as u64, (&bsbase.line[0]) as u64, bsbase.LINE_MAX)
+        if m == ulib.EOF {
+            going = false
+        } else {
+            mark_line(m)
+        }
+    }
+    io.close(fd)
+    return true
+}
+
+fn mark_all(store: u64) -> bool {
+    let fd: u64 = bssnaps.snaps_open(store)
+    if errno.failed(fd) {
+        return false
+    }
+    var ok: bool = true
+    while ok && bssnaps.snaps_next(fd, (&name[0]) as u64, 63) {
+        ok = mark_snapshot(bsbase.snap_name(store, (&name[0]) as u64))
+    }
+    io.close(fd)
+    return ok
+}
+
+fn live(i: u64) -> bool {
+    return *((marks + i) as *mut u8) != 0 as u8
+}
+
+// The new index is complete on the medium before the old one goes.
+fn rewrite_index(store: u64) -> bool {
+    var new_name: [u8; 10] = "INDEX.new\0"
+    var old_name: [u8; 6] = "INDEX\0"
+    var next: [u8; 256] = [0 as u8; 256]
+    ulib.strncpy((&next[0]) as u64, bsbase.store_path(store, (&new_name[0]) as u64), 255)
+    let fd: u64 = io.create((&next[0]) as u64)
+    if errno.failed(fd) {
+        return false
+    }
+    var ok: bool = true
+    var i: u64 = 0
+    while ok && i < bsbase.ix_n {
+        if live(i) {
+            ok = bsindex.write_entry(fd, i)
+        }
+        i = i + 1
+    }
+    if errno.failed(io.fsync(fd)) {
+        ok = false
+    }
+    io.close(fd)
+    if !ok {
+        io.unlink((&next[0]) as u64)
+        return false
+    }
+    let target: u64 = bsbase.store_path(store, (&old_name[0]) as u64)
+    if errno.failed(io.rename((&next[0]) as u64, target)) {
+        io.unlink(target)
+        return !errno.failed(io.rename((&next[0]) as u64, target))
+    }
+    return true
+}
+
+fn segment_live(n: u64, size: u64) -> bool {
+    var i: u64 = 0
+    while i < bsbase.ix_n {
+        if live(i) && bsindex.off_of(i) / size == n {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Emptied, never removed (the writer probes for segments without gaps), and listed in DEAD so that a
+// network target can mirror it. The newest segment stays: the next run appends to it.
+fn empty_dead(store: u64) {
+    var list_name: [u8; 5] = "DEAD\0"
+    let size: u64 = bspack.seg_size(store)
+    let last: u64 = bsbase.pack_end / size
+    let list: u64 = io.create(bsbase.store_path(store, (&list_name[0]) as u64))
+    var n: u64 = 0
+    while n < last {
+        if !segment_live(n, size) {
+            let fd: u64 = io.create(bspack.seg_path(store, n))
+            if !errno.failed(fd) {
+                io.close(fd)
+                emptied = emptied + 1
+            }
+            if !errno.failed(list) {
+                var num: [u8; 24] = [0 as u8; 24]
+                let k: u64 = bsindex.put_num((&num[0]) as u64, n)
+                num[k as usize] = 10 as u8
+                io.write_all(list, (&num[0]) as u64, k + 1)
+            }
+        }
+        n = n + 1
+    }
+    if !errno.failed(list) {
+        io.close(list)
+    }
+}
+
+fn collect_garbage(store: u64) -> bool {
+    if !bsindex.ix_load(store) {
+        return false
+    }
+    marks = kcall.map_anon(bsbase.MAX_CHUNKS, PROT_RW, MAP_PRIVATE_ANON)
+    if errno.failed(marks) {
+        return false
+    }
+    var ok: bool = mark_all(store) && rewrite_index(store)
+    if ok {
+        empty_dead(store)
+    }
+    kcall.sys4(kcall.SYS_MUNMAP, marks, bsbase.MAX_CHUNKS, 0, 0)
+    return ok
+}
+
+fn prune(store: u64) -> u64 {
+    var l_drop: [u8; 16] = "dropped snaps: \0"
+    var l_seg: [u8; 17] = "emptied packs: \0\0"
+    var e_fail: [u8; 36] = "backup: cannot prune this store: \0\0\0"
+    dropped = 0
+    emptied = 0
+    if !thin(store) || !collect_garbage(store) {
+        ulib.esay_line((&e_fail[0]) as u64, store)
+        return 1
+    }
+    bsbase.say_kv((&l_drop[0]) as u64, dropped)
+    bsbase.say_kv((&l_seg[0]) as u64, emptied)
+    return 0
+}
