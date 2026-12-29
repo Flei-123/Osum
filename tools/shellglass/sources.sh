@@ -16,6 +16,7 @@ need() { # <file> <text>
 }
 
 forbid "a second pane colour for panels" '^\.popup[^{]*\{[^}]*background' fuiscene/page/dark*.fss fuiscene/page/light*.fss
+need fuiscene/page/pagesheet.fi 'add_panel_floor(theme_at, theme_end)'
 need fuiscene/page/glass.fss '.popup { border-radius: 18px; overflow: hidden; background: var(--pane);'
 forbid "a theme colour as bar highlight" 'C_BUTTON_HOVER|T_BTNDN|mix\(.*T_BTNHI' taskbar/tbhpaint.fi taskbar/tbhstep.fi taskbar/paint/*.fi
 forbid "an opaque window plate beside the pane" 'uisurface\.paint_window' $(grep -rl 'uisurface' --include=*.fi . | grep -v 'fuiscene/page/pageshell.fi')

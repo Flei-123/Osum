@@ -20,7 +20,8 @@ painted widgets.
   `.link.on`, `.part.on`), translucent; `paneink.fi` text colours for hand-painted content
 - `pageframe.fi` hooks the page into `fsrun.rebuild` / `fsrun.paint`; `pagekeep.fi` keeps the words of one build
 
-A panel has no colour of its own: `.popup` stands on `var(--pane)` like `.window`. After the built-in sheets comes the device
+A panel has no colour token of its own: `.popup` stands on `var(--pane)` like `.window`. Because panels float over anything,
+`panel-*.fss` puts a denser built-in pane under them; a theme that names `--pane` colours panels and windows alike. After the built-in sheets comes the device
 stylesheet (`../lookfile`), which a theme replaces.
 
 Look and measures belong into the sheets, never into the program. Without transparency `--pane` is the solid colour.
