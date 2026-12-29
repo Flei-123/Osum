@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in random stages; do
+for t in random stages device triangles precision; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/stages" || rc=1
@@ -18,6 +18,7 @@ done
 if tools/gpuref/run.sh "$T" true 2> "$T/skip"; then
     bash tools/gpueu/encode.sh || rc=1
     bash tools/gpueu/listing.sh || rc=1
+    bash tools/gpueu/jobs.sh "$T" || rc=1
 else cat "$T/skip"; fi
 mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     local d="$T/$2"
