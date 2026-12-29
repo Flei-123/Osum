@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkbind.fi -- descriptor sets and push constants -> the buffer table the shader programs read (slots: lib/spirv/ir/README.md).
+import std.rt
+import gpu.cpu.link
+import gpu.cpu.sample
+import gpu.cpu.state
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.vkdesc
+
+export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, put_buffer, SLOTS }
+
+const SLOTS: u32 = 256
+const SETS: usize = 4
+const PER_SET: usize = 32
+const SLOT_PUSH: u32 = 255
+const PUSH_BYTES: u64 = 128
+const MAX_DYNAMIC: usize = 4
+const FORMAT_BGRA8_UNORM: u64 = 44
+const FILTER_LINEAR: u64 = 1
+
+struct Bindings {
+    table: u64, // u64 pairs (address, bytes)
+    set: [u64; 4],
+    offset: [u64; 32], // dynamic offset per set and binding
+    pushed: [u64; 16],
+    sizes: [u32; 64], // four words per texture unit
+    stale: bool,
+}
+
+fn table_bytes() -> usize { return (SLOTS as usize) * 16 }
+
+fn bindings_new(b: *mut Bindings) -> bool {
+    rt.mem_set(b as u64, 0 as u8, size_of[Bindings]())
+    (*b).table = rt.heap_alloc(table_bytes())
+    (*b).stale = true
+    return (*b).table != 0
+}
+
+fn bindings_free(b: *mut Bindings) { if (*b).table != 0 { rt.heap_free((*b).table, table_bytes()) } }
+
+fn put_buffer(b: *mut Bindings, slot: u32, address: u64, bytes: u64) {
+    rt.st64((*b).table, (slot as usize) * 2, address)
+    rt.st64((*b).table, (slot as usize) * 2 + 1, bytes)
+}
+
+// record: set number, set, mask of the bindings with a dynamic offset, the offsets in binding order
+fn bind_set(b: *mut Bindings, rec: u64) {
+    let number: usize = rt.ld64(rec, 1) as usize
+    if number >= SETS { return }
+    (*b).set[number] = rt.ld64(rec, 2)
+    (*b).stale = true
+    let mask: u64 = rt.ld64(rec, 3)
+    var used: usize = 0
+    var k: usize = 0
+    while k < vkdesc.SLOT_COUNT {
+        var offset: u64 = 0
+        if (mask >> (k as u64)) & 1 != 0 && used < MAX_DYNAMIC {
+            offset = rt.ld64(rec, 4 + used)
+            used = used + 1
+        }
+        (*b).offset[number * vkdesc.SLOT_COUNT + k] = offset
+        k = k + 1
+    }
+}
+
+fn push(b: *mut Bindings, rec: u64) {
+    let at: u64 = rt.ld64(rec, 1)
+    let n: u64 = rt.ld64(rec, 2)
+    if at > PUSH_BYTES || n > PUSH_BYTES - at { return }
+    rt.mem_copy((&(*b).pushed[0]) as u64 + at, rec + 24, n as usize)
+}
+
+fn put_memory(b: *mut Bindings, slot: u32, d: u64, dynamic: u64) {
+    let buffer: u64 = rt.ld64(d, 1)
+    let base: u64 = vkres.res_addr(vkobj.K_BUFFER, buffer)
+    let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
+    let start: u64 = rt.ld64(d, 2) + dynamic
+    if base == 0 || start >= size { return }
+    var n: u64 = rt.ld64(d, 3)
+    if n > size - start { n = size - start }
+    put_buffer(b, slot, base + start, n)
+}
+
+fn put_image(b: *mut Bindings, slot: u32, image: u64) {
+    let bytes: u64 = vkobj.obj_get(image, vkobj.K_IMAGE, 2) * vkobj.obj_get(image, vkobj.K_IMAGE, 3) * 4
+    let base: u64 = vkres.res_addr(vkobj.K_IMAGE, image)
+    if base != 0 { put_buffer(b, slot, base, bytes) }
+}
+
+fn image_of(d: u64) -> u64 {
+    let t: u64 = rt.ld64(d, 0)
+    if t != vkdesc.T_COMBINED && t != vkdesc.T_SAMPLED { return 0 }
+    return vkobj.obj_get(rt.ld64(d, 1), vkobj.K_VIEW, 0)
+}
+
+fn refresh(b: *mut Bindings) {
+    if !(*b).stale { return }
+    (*b).stale = false
+    rt.mem_set((*b).table, 0 as u8, table_bytes())
+    put_buffer(b, SLOT_PUSH, (&(*b).pushed[0]) as u64, PUSH_BYTES)
+    put_buffer(b, sample.UNIT_BUFFER, (&(*b).sizes[0]) as u64, 256)
+    var i: usize = 0
+    while i < SETS * vkdesc.SLOT_COUNT {
+        let number: usize = i / vkdesc.SLOT_COUNT
+        let binding: usize = i % vkdesc.SLOT_COUNT
+        let slot: u32 = (number * PER_SET + binding) as u32
+        let d: u64 = vkdesc.set_slot((*b).set[number], binding)
+        if d != 0 {
+            let t: u64 = rt.ld64(d, 0)
+            if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot, d, (*b).offset[i]) }
+            else if image_of(d) != 0 { put_image(b, slot, image_of(d)) }
+        }
+        i = i + 1
+    }
+}
+
+fn descriptor(b: *mut Bindings, slot: u32) -> u64 {
+    let number: usize = (slot as usize) / PER_SET
+    if number >= SETS { return 0 }
+    return vkdesc.set_slot((*b).set[number], (slot as usize) % PER_SET)
+}
+
+fn border_word(vk: u64) -> u32 {
+    if vk == 2 || vk == 3 { return 0xFF000000 }
+    if vk >= 4 { return 0xFFFFFFFF }
+    return 0
+}
+
+fn describe_sampler(t: *mut state.Unit, sampler: u64) {
+    (*t).mag_linear = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 0) == FILTER_LINEAR
+    (*t).min_linear = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 1) == FILTER_LINEAR
+    (*t).wrap_u = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 2) as u32
+    (*t).wrap_v = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 3) as u32
+    (*t).border = 0
+    if (*t).wrap_u == state.WRAP_BORDER || (*t).wrap_v == state.WRAP_BORDER { (*t).border = border_word(vkobj.obj_get(sampler, vkobj.K_SAMPLER, 4)) }
+}
+
+// fills in what the textures look like now, and their sizes
+fn describe_units(b: *mut Bindings, u: *mut link.Units) {
+    var k: usize = 0
+    while k < (*u).n {
+        let t: *mut state.Unit = &(*u).unit[k]
+        *t = state.Unit { bound: false, bgra: false, mag_linear: false, min_linear: false, wrap_u: 0, wrap_v: 0, border: 0 }
+        let d: u64 = descriptor(b, (*u).image[k])
+        let s: u64 = descriptor(b, (*u).sampler[k])
+        var image: u64 = 0
+        if d != 0 { image = image_of(d) }
+        if image != 0 && vkres.res_addr(vkobj.K_IMAGE, image) != 0 {
+            (*t).bound = true
+            (*t).bgra = vkobj.obj_get(image, vkobj.K_IMAGE, 4) == FORMAT_BGRA8_UNORM
+            if s != 0 { describe_sampler(t, rt.ld64(s, 2)) }
+            put_size(b, k, vkobj.obj_get(image, vkobj.K_IMAGE, 2) as u32, vkobj.obj_get(image, vkobj.K_IMAGE, 3) as u32)
+        }
+        k = k + 1
+    }
+}
+
+fn put_size(b: *mut Bindings, k: usize, w: u32, h: u32) {
+    let at: u64 = (&(*b).sizes[k * 4]) as u64
+    *(at as *mut f32) = (w as f32)
+    *((at + 4) as *mut f32) = (h as f32)
+    rt.st32(at, 2, w)
+    rt.st32(at, 3, h)
+}

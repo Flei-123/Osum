@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/exec.fi -- one compiled shader program: machine code where the processor allows it, else the reference evaluator.
+
+import std.rt
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.opt.optimize
+import gpu.ir.x86.compile
+import gpu.ir.x86.cpu
+
+export { Exec, build, run, free, ALL_LANES }
+
+const ALL_LANES: u32 = 255
+const VECTOR: usize = 32
+
+struct Exec {
+    p: prog.Prog,
+    code: compile.Code,
+    work: u64,
+}
+
+// takes over p, also when it fails
+fn build(e: *mut Exec, p: prog.Prog) -> bool {
+    (*e).p = p
+    (*e).code = compile.Code { entry: 0, bytes: 0, work: 0, buffers: 0, arrays_at: 0 }
+    (*e).work = 0
+    if optimize.optimize(&(*e).p).code != 0 {
+        free(e)
+        return false
+    }
+    if !cpu.has_avx2() { return true }
+    (*e).code = compile.compile(&(*e).p)
+    if (*e).code.entry == 0 { return true }
+    (*e).work = rt.heap_alloc((*e).code.work + VECTOR)
+    if (*e).work == 0 { compile.release(&(*e).code) }
+    return true
+}
+
+fn run(e: *mut Exec, env: *mut eval.Env, lanes: u32) -> u32 {
+    if (*e).code.entry == 0 { return eval.run(&(*e).p, env, lanes) }
+    return compile.run(&(*e).code, env, lanes, ((*e).work + (VECTOR as u64) - 1) & ~((VECTOR as u64) - 1))
+}
+
+fn free(e: *mut Exec) {
+    if (*e).work != 0 { rt.heap_free((*e).work, (*e).code.work + VECTOR) }
+    (*e).work = 0
+    compile.release(&(*e).code)
+    prog.prog_free(&(*e).p)
+}

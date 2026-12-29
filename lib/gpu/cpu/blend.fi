@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/blend.fi -- colour output as gpu.ir: unpack, blend, write mask, pack.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.cpu.state
+
+export { Color, unpack, clamp01, write }
+
+const F_ZERO: u32 = 0
+const F_ONE: u32 = 1
+const F_SRC_COLOR: u32 = 2
+const F_INV_SRC_COLOR: u32 = 3
+const F_DST_COLOR: u32 = 4
+const F_INV_DST_COLOR: u32 = 5
+const F_SRC_ALPHA: u32 = 6
+const F_INV_SRC_ALPHA: u32 = 7
+const F_DST_ALPHA: u32 = 8
+const F_INV_DST_ALPHA: u32 = 9
+const F_CONST_COLOR: u32 = 10
+const F_INV_CONST_COLOR: u32 = 11
+const F_CONST_ALPHA: u32 = 12
+const F_INV_CONST_ALPHA: u32 = 13
+const F_SRC_ALPHA_SATURATE: u32 = 14
+const OP_ADD: u32 = 0
+const OP_SUBTRACT: u32 = 1
+const OP_REVERSE_SUBTRACT: u32 = 2
+const OP_MIN: u32 = 3
+const ALPHA: usize = 3
+
+struct Color { c: [u32; 4] } // four values, r g b a
+
+fn shift_of(format: u32, k: usize) -> u32 {
+    if format == state.FORMAT_BGRA8 && k != 1 && k != ALPHA { return 16 - (k as u32) * 8 }
+    return (k as u32) * 8
+}
+
+fn channel(p: *mut prog.Prog, word: u32, shift: u32) -> u32 {
+    let moved: u32 = prog.bin(p, op.OP_SHR, word, prog.iconst(p, shift))
+    let bits: u32 = prog.bin(p, op.OP_AND, moved, prog.iconst(p, 255))
+    return prog.bin(p, op.OP_FMUL, prog.un(p, op.OP_I2F, bits), prog.fconst(p, 1.0f / 255.0f))
+}
+
+fn unpack(p: *mut prog.Prog, format: u32, word: u32) -> Color {
+    var r: Color = Color { c: [0 as u32; 4] }
+    var k: usize = 0
+    while k < 4 {
+        r.c[k] = channel(p, word, shift_of(format, k))
+        k = k + 1
+    }
+    return r
+}
+
+// NaN becomes 0
+fn clamp01(p: *mut prog.Prog, v: u32) -> u32 {
+    return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, v, prog.fconst(p, 0.0f)), prog.fconst(p, 1.0f))
+}
+
+fn inverse(p: *mut prog.Prog, v: u32) -> u32 { return prog.bin(p, op.OP_FSUB, prog.fconst(p, 1.0f), v) }
+
+fn factor(p: *mut prog.Prog, s: *mut state.Pixel, code: u32, src: *mut Color, dst: *mut Color, k: usize) -> u32 {
+    if code == F_ZERO { return prog.fconst(p, 0.0f) }
+    if code == F_SRC_COLOR { return (*src).c[k] }
+    if code == F_INV_SRC_COLOR { return inverse(p, (*src).c[k]) }
+    if code == F_DST_COLOR { return (*dst).c[k] }
+    if code == F_INV_DST_COLOR { return inverse(p, (*dst).c[k]) }
+    if code == F_SRC_ALPHA { return (*src).c[ALPHA] }
+    if code == F_INV_SRC_ALPHA { return inverse(p, (*src).c[ALPHA]) }
+    if code == F_DST_ALPHA { return (*dst).c[ALPHA] }
+    if code == F_INV_DST_ALPHA { return inverse(p, (*dst).c[ALPHA]) }
+    if code == F_CONST_COLOR { return prog.fconst(p, (*s).blend_constant[k]) }
+    if code == F_INV_CONST_COLOR { return prog.fconst(p, 1.0f - (*s).blend_constant[k]) }
+    if code == F_CONST_ALPHA { return prog.fconst(p, (*s).blend_constant[ALPHA]) }
+    if code == F_INV_CONST_ALPHA { return prog.fconst(p, 1.0f - (*s).blend_constant[ALPHA]) }
+    if code == F_SRC_ALPHA_SATURATE && k != ALPHA { return prog.bin(p, op.OP_FMIN, (*src).c[ALPHA], inverse(p, (*dst).c[ALPHA])) }
+    return prog.fconst(p, 1.0f)
+}
+
+fn mix(p: *mut prog.Prog, s: *mut state.Pixel, src: *mut Color, dst: *mut Color, k: usize) -> u32 {
+    let b: *mut state.Blend = &(*s).blend
+    var fs: u32 = (*b).src
+    var fd: u32 = (*b).dst
+    var how: u32 = (*b).op
+    if k == ALPHA {
+        fs = (*b).src_alpha
+        fd = (*b).dst_alpha
+        how = (*b).op_alpha
+    }
+    if how == OP_MIN { return prog.bin(p, op.OP_FMIN, (*src).c[k], (*dst).c[k]) }
+    if how > OP_MIN { return prog.bin(p, op.OP_FMAX, (*src).c[k], (*dst).c[k]) }
+    let x: u32 = prog.bin(p, op.OP_FMUL, (*src).c[k], factor(p, s, fs, src, dst, k))
+    let y: u32 = prog.bin(p, op.OP_FMUL, (*dst).c[k], factor(p, s, fd, src, dst, k))
+    if how == OP_SUBTRACT { return prog.bin(p, op.OP_FSUB, x, y) }
+    if how == OP_REVERSE_SUBTRACT { return prog.bin(p, op.OP_FSUB, y, x) }
+    return prog.bin(p, op.OP_FADD, x, y)
+}
+
+fn pack(p: *mut prog.Prog, format: u32, v: *mut Color) -> u32 {
+    var word: u32 = prog.iconst(p, 0)
+    var k: usize = 0
+    while k < 4 {
+        let scaled: u32 = prog.bin(p, op.OP_FMUL, clamp01(p, (*v).c[k]), prog.fconst(p, 255.0f))
+        let bits: u32 = prog.un(p, op.OP_F2I, prog.bin(p, op.OP_FADD, scaled, prog.fconst(p, 0.5f)))
+        word = prog.bin(p, op.OP_OR, word, prog.bin(p, op.OP_SHL, bits, prog.iconst(p, shift_of(format, k))))
+        k = k + 1
+    }
+    return word
+}
+
+fn written_bits(s: *mut state.Pixel) -> u32 {
+    var bits: u32 = 0
+    var k: usize = 0
+    while k < 4 {
+        if ((*s).write_mask >> (k as u32)) & 1 != 0 { bits = bits | ((255 as u32) << shift_of((*s).color, k)) }
+        k = k + 1
+    }
+    return bits
+}
+
+// new pixel word for shader colour src over the stored word old
+fn write(p: *mut prog.Prog, s: *mut state.Pixel, src: *mut Color, old: u32) -> u32 {
+    var out: Color = Color { c: [0 as u32; 4] }
+    var k: usize = 0
+    while k < 4 {
+        out.c[k] = clamp01(p, (*src).c[k])
+        k = k + 1
+    }
+    if (*s).blend.on {
+        var over: Color = out
+        var dst: Color = unpack(p, (*s).color, old)
+        k = 0
+        while k < 4 {
+            out.c[k] = mix(p, s, &over, &dst, k)
+            k = k + 1
+        }
+    }
+    let word: u32 = pack(p, (*s).color, &out)
+    let mask: u32 = written_bits(s)
+    if mask == 0xFFFFFFFF { return word }
+    let fresh: u32 = prog.bin(p, op.OP_AND, word, prog.iconst(p, mask))
+    return prog.bin(p, op.OP_OR, fresh, prog.bin(p, op.OP_AND, old, prog.iconst(p, ~mask)))
+}

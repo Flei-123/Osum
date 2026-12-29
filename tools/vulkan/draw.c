@@ -28,11 +28,15 @@ static VkCommandBuffer cb;
 static VkFence fence;
 static VkPhysicalDeviceMemoryProperties mp;
 static int bad;
-static int g_area[4] = { 0, 0, 64, 48 };
+#ifdef DRAW_BENCH
+enum { W = 1280, H = 720 };
+#else
+enum { W = 64, H = 48 };
+#endif
+static int g_area[4] = { 0, 0, W, H };
 static int g_keep;
 static const char *outdir = ".";
 static const char *spvdir = ".";
-enum { W = 64, H = 48 };
 
 static void check(const char *what, int ok) { printf("VK %s %s\n", ok ? "ok" : "FAIL", what); if (!ok) bad++; }
 
@@ -788,6 +792,10 @@ static void case_wsi(void)
     killsurf(g_inst, surf, 0);
 }
 
+#ifdef DRAW_BENCH
+#include "bench.h"
+#endif
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "./libvulkan.so.1";
@@ -842,6 +850,10 @@ int main(int argc, char **argv)
     vkAllocateCommandBuffers(dev, &cai, &cb);
     VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     vkCreateFence(dev, &fci, 0, &fence);
+#ifdef DRAW_BENCH
+    run_bench();
+    return bad ? 1 : 0;
+#endif
     case_tri("tri", VK_FORMAT_R8G8B8A8_UNORM, 0);
     case_tri("tri_bgra", VK_FORMAT_B8G8R8A8_UNORM, 0);
     case_tri("tri_view", VK_FORMAT_R8G8B8A8_UNORM, 1);

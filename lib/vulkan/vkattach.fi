@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkattach.fi -- attachments of the running render pass: binding, load operations and clears.
+import std.rt
+import gpu.cpu.raster
+import gpu.cpu.state
+import vulkan.vkobj
+import vulkan.vkres
+
+export { Attachments, begin, begin_stencil, end, clear, area_of }
+
+const FORMAT_BGRA8_UNORM: u64 = 44
+const FORMAT_D32_SFLOAT: u64 = 126
+const FORMAT_S8_UINT: u64 = 127
+const LOAD_CLEAR: u64 = 1
+const ASPECT_COLOR: u64 = 1
+const ASPECT_DEPTH: u64 = 2
+const ASPECT_STENCIL: u64 = 4
+
+struct Attachments {
+    open: bool,
+    target: raster.Target,
+    color_format: u32, // state.FORMAT_*
+    area: u64, // render area as recorded: x, y, width, height with 16 bits each; width 0 = everything
+}
+
+// clip a recorded area against the attachments
+fn area_of(a: *mut Attachments, area: u64) -> raster.Rect {
+    var r: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: (*a).target.w - 1, y1: (*a).target.h - 1 }
+    if area >> 32 == 0 { return r }
+    r.x0 = (area & 0xFFFF) as i64
+    r.y0 = ((area >> 16) & 0xFFFF) as i64
+    let right: i64 = r.x0 + (((area >> 32) & 0xFFFF) as i64) - 1
+    let bottom: i64 = r.y0 + ((area >> 48) as i64) - 1
+    if right < r.x1 { r.x1 = right }
+    if bottom < r.y1 { r.y1 = bottom }
+    return r
+}
+
+fn fill_words(a: *mut Attachments, base: u64, area: u64, v: u32) {
+    let r: raster.Rect = area_of(a, area)
+    var y: i64 = r.y0
+    while y <= r.y1 {
+        var i: i64 = y * (*a).target.w + r.x0
+        let last: i64 = y * (*a).target.w + r.x1
+        while i <= last {
+            rt.st32(base, i as usize, v)
+            i = i + 1
+        }
+        y = y + 1
+    }
+}
+
+fn fill_bytes(a: *mut Attachments, base: u64, area: u64, v: u8) {
+    let r: raster.Rect = area_of(a, area)
+    if r.x0 > r.x1 { return }
+    var y: i64 = r.y0
+    while y <= r.y1 {
+        rt.mem_set(base + ((y * (*a).target.w + r.x0) as u64), v, (r.x1 - r.x0 + 1) as usize)
+        y = y + 1
+    }
+}
+
+fn unorm(at: u64, k: usize) -> u32 { return vkres.unorm8(*((at + (k as u64) * 4) as *mut f32)) }
+
+// four floats -> pixel word of the colour attachment
+fn color_word(a: *mut Attachments, at: u64) -> u32 {
+    let middle: u32 = (unorm(at, 1) << 8) | (unorm(at, 3) << 24)
+    if (*a).color_format == state.FORMAT_BGRA8 { return unorm(at, 2) | (unorm(at, 0) << 16) | middle }
+    return unorm(at, 0) | (unorm(at, 2) << 16) | middle
+}
+
+fn size_from(a: *mut Attachments, image: u64) {
+    (*a).target.w = vkobj.obj_get(image, vkobj.K_IMAGE, 2) as i64
+    (*a).target.h = vkobj.obj_get(image, vkobj.K_IMAGE, 3) as i64
+}
+
+fn same_size(a: *mut Attachments, image: u64) -> bool {
+    return (*a).target.w == vkobj.obj_get(image, vkobj.K_IMAGE, 2) as i64 && (*a).target.h == vkobj.obj_get(image, vkobj.K_IMAGE, 3) as i64
+}
+
+fn end(a: *mut Attachments) {
+    (*a).open = false
+    (*a).color_format = state.FORMAT_NONE
+    (*a).target = raster.Target { color: 0, depth: 0, stencil: 0, w: 0, h: 0 }
+}
+
+// record: colour view, clear colour (4 floats), load operations (colour, depth << 8), depth view, clear depth, area
+fn begin(a: *mut Attachments, rec: u64) {
+    end(a)
+    (*a).area = rt.ld64(rec, 7)
+    let load: u64 = rt.ld64(rec, 4)
+    let color: u64 = vkobj.obj_get(rt.ld64(rec, 1), vkobj.K_VIEW, 0)
+    let depth: u64 = vkobj.obj_get(rt.ld64(rec, 5), vkobj.K_VIEW, 0)
+    if vkres.res_addr(vkobj.K_IMAGE, color) != 0 {
+        size_from(a, color)
+        (*a).open = true
+        (*a).target.color = vkres.res_addr(vkobj.K_IMAGE, color)
+        (*a).color_format = state.FORMAT_RGBA8
+        if vkobj.obj_get(color, vkobj.K_IMAGE, 4) == FORMAT_BGRA8_UNORM { (*a).color_format = state.FORMAT_BGRA8 }
+        if load & 0xFF == LOAD_CLEAR { fill_words(a, (*a).target.color, (*a).area, color_word(a, rec + 16)) }
+    }
+    if vkres.res_addr(vkobj.K_IMAGE, depth) == 0 || vkobj.obj_get(depth, vkobj.K_IMAGE, 4) != FORMAT_D32_SFLOAT { return }
+    if !(*a).open { size_from(a, depth) }
+    if !same_size(a, depth) { return }
+    (*a).open = true
+    (*a).target.depth = vkres.res_addr(vkobj.K_IMAGE, depth)
+    if (load >> 8) & 0xFF == LOAD_CLEAR { fill_words(a, (*a).target.depth, (*a).area, rt.ld32(rec + 48, 0)) }
+}
+
+fn begin_stencil(a: *mut Attachments, rec: u64) {
+    let image: u64 = vkobj.obj_get(rt.ld64(rec, 1), vkobj.K_VIEW, 0)
+    let base: u64 = vkres.res_addr(vkobj.K_IMAGE, image)
+    if !(*a).open || base == 0 || vkobj.obj_get(image, vkobj.K_IMAGE, 4) != FORMAT_S8_UINT || !same_size(a, image) { return }
+    (*a).target.stencil = base
+    if rt.ld64(rec, 2) == LOAD_CLEAR { fill_bytes(a, base, (*a).area, (rt.ld64(rec, 3) & 255) as u8) }
+}
+
+// record: aspects, clear value (16 bytes), area, clear value again (depth, stencil)
+fn clear(a: *mut Attachments, rec: u64) {
+    if !(*a).open { return }
+    let aspects: u64 = rt.ld64(rec, 1)
+    let area: u64 = rt.ld64(rec, 4)
+    if aspects & ASPECT_COLOR != 0 && (*a).target.color != 0 { fill_words(a, (*a).target.color, area, color_word(a, rec + 16)) }
+    if aspects & ASPECT_DEPTH != 0 && (*a).target.depth != 0 { fill_words(a, (*a).target.depth, area, rt.ld32(rec + 40, 0)) }
+    if aspects & ASPECT_STENCIL != 0 && (*a).target.stencil != 0 { fill_bytes(a, (*a).target.stencil, area, (rt.ld32(rec + 44, 0) & 255) as u8) }
+}

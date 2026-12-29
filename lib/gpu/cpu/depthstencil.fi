@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/depthstencil.fi -- depth and stencil test as gpu.ir.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.cpu.state
+
+export { compare_float, stencil_passes, stencil_after }
+
+const LESS: u32 = 1
+const EQUAL: u32 = 2
+const LESS_OR_EQUAL: u32 = 3
+const GREATER: u32 = 4
+const NOT_EQUAL: u32 = 5
+const GREATER_OR_EQUAL: u32 = 6
+
+struct Ops { lt: u32, le: u32, eq: u32, ne: u32 }
+
+fn compare(p: *mut prog.Prog, how: u32, o: Ops, a: u32, b: u32) -> u32 {
+    if how == state.COMPARE_NEVER { return prog.bconst(p, false) }
+    if how == LESS { return prog.bin(p, o.lt, a, b) }
+    if how == EQUAL { return prog.bin(p, o.eq, a, b) }
+    if how == LESS_OR_EQUAL { return prog.bin(p, o.le, a, b) }
+    if how == GREATER { return prog.bin(p, o.lt, b, a) }
+    if how == NOT_EQUAL { return prog.bin(p, o.ne, a, b) }
+    if how == GREATER_OR_EQUAL { return prog.bin(p, o.le, b, a) }
+    return prog.bconst(p, true)
+}
+
+fn compare_float(p: *mut prog.Prog, how: u32, a: u32, b: u32) -> u32 {
+    return compare(p, how, Ops { lt: op.OP_FLT, le: op.OP_FLE, eq: op.OP_FEQ, ne: op.OP_FNE }, a, b)
+}
+
+fn stencil_passes(p: *mut prog.Prog, f: *mut state.Face, stored: u32) -> u32 {
+    let mask: u32 = (*f).compare_mask & 255
+    let seen: u32 = prog.bin(p, op.OP_AND, stored, prog.iconst(p, mask))
+    let ops: Ops = Ops { lt: op.OP_ULT, le: op.OP_ULE, eq: op.OP_IEQ, ne: op.OP_INE }
+    return compare(p, (*f).compare, ops, prog.iconst(p, (*f).reference & mask), seen)
+}
+
+fn operate(p: *mut prog.Prog, code: u32, f: *mut state.Face, v: u32) -> u32 {
+    let one: u32 = prog.iconst(p, 1)
+    let top: u32 = prog.iconst(p, 255)
+    if code == 1 { return prog.iconst(p, 0) }
+    if code == 2 { return prog.iconst(p, (*f).reference & 255) }
+    if code == 3 { return prog.bin(p, op.OP_UMIN, prog.bin(p, op.OP_IADD, v, one), top) }
+    if code == 4 { return prog.bin(p, op.OP_ISUB, prog.bin(p, op.OP_UMAX, v, one), one) }
+    if code == 5 { return prog.bin(p, op.OP_XOR, v, top) }
+    if code == 6 { return prog.bin(p, op.OP_AND, prog.bin(p, op.OP_IADD, v, one), top) }
+    if code == 7 { return prog.bin(p, op.OP_AND, prog.bin(p, op.OP_ISUB, v, one), top) }
+    return v
+}
+
+// stored value after one of the operations fail, pass, depth_fail
+fn stencil_after(p: *mut prog.Prog, f: *mut state.Face, code: u32, stored: u32) -> u32 {
+    if code == state.STENCIL_KEEP { return stored }
+    let mask: u32 = (*f).write_mask & 255
+    let fresh: u32 = operate(p, code, f, stored)
+    if mask == 255 { return fresh }
+    return prog.bin(p, op.OP_OR, prog.bin(p, op.OP_AND, fresh, prog.iconst(p, mask)), prog.bin(p, op.OP_AND, stored, prog.iconst(p, ~mask)))
+}

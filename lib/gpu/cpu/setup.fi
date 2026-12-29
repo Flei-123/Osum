@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/setup.fi -- one clipped triangle -> edge functions in fixed point and the constants of the pixel program (T_* of link.fi).
+
+import std.rt
+import std.math
+import gpu.cpu.clip
+import gpu.cpu.link
+
+export { View, Cull, Tri, setup, attributes, Planes }
+
+const SUBPIXEL: f64 = 256.0
+const ONE: i64 = 256
+const HALF: i64 = 128
+const LARGEST: f64 = 4194304.0 // pixels; keeps the products of two edges far inside 64 bits
+
+struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64 }
+
+struct Cull {
+    front: bool,
+    back: bool,
+    clockwise: bool, // which winding is the front
+}
+
+// a pixel is covered when all three e + s * x + t * y are positive
+struct Tri { x0: i64, y0: i64, x1: i64, y1: i64, e: [i64; 3], s: [i64; 3], t: [i64; 3] }
+
+// per original vertex: factors that turn its attribute value into the plane of the triangle
+struct Planes { perspective: [f64; 9], linear: [f64; 9] }
+
+struct Corner { x: i64, y: i64, z: f64, back: f64, from: usize }
+
+fn snap(v: f64) -> i64 { return math.floor(v * SUBPIXEL + 0.5) as i64 }
+
+fn corner(v: *mut View, p: *mut clip.Vertex, from: usize) -> Corner {
+    let back: f64 = 1.0 / (*p).w
+    let x: f64 = (*v).x + ((*p).x * back + 1.0) * 0.5 * (*v).w
+    let y: f64 = (*v).y + ((*p).y * back + 1.0) * 0.5 * (*v).h
+    if !(math.fabs(x) < LARGEST && math.fabs(y) < LARGEST) { return Corner { x: 0, y: 0, z: 0.0, back: 0.0, from: from } }
+    return Corner { x: snap(x), y: snap(y), z: (*v).near + (*p).z * back * ((*v).far - (*v).near), back: back, from: from }
+}
+
+fn smaller(a: i64, b: i64) -> i64 {
+    if a < b { return a }
+    return b
+}
+fn larger(a: i64, b: i64) -> i64 {
+    if a > b { return a }
+    return b
+}
+
+fn bounds(r: *mut Tri, c: *mut [Corner; 3]) {
+    let low_x: i64 = smaller((*c)[0].x, smaller((*c)[1].x, (*c)[2].x))
+    let low_y: i64 = smaller((*c)[0].y, smaller((*c)[1].y, (*c)[2].y))
+    let high_x: i64 = larger((*c)[0].x, larger((*c)[1].x, (*c)[2].x))
+    let high_y: i64 = larger((*c)[0].y, larger((*c)[1].y, (*c)[2].y))
+    (*r).x0 = larger((*r).x0, low_x >> 8)
+    (*r).y0 = larger((*r).y0, low_y >> 8)
+    (*r).x1 = smaller((*r).x1, high_x >> 8)
+    (*r).y1 = smaller((*r).y1, high_y >> 8)
+}
+
+// edge opposite of corner k; a pixel centre exactly on a top or left edge counts as inside
+fn edge(r: *mut Tri, k: usize, a: Corner, b: Corner) {
+    let dx: i64 = b.x - a.x
+    let dy: i64 = b.y - a.y
+    (*r).s[k] = 0 - dy * ONE
+    (*r).t[k] = dx * ONE
+    (*r).e[k] = dx * (HALF - a.y) - dy * (HALF - a.x)
+}
+
+fn bias(r: *mut Tri, k: usize) -> i64 {
+    if (*r).s[k] > 0 || ((*r).s[k] == 0 && (*r).t[k] > 0) { return 1 }
+    return 0
+}
+
+fn store_plane(tri: u64, word: u32, a: f64, b: f64, c: f64) {
+    rt.st32(tri, word as usize, bits(a))
+    rt.st32(tri, word as usize + 1, bits(b))
+    rt.st32(tri, word as usize + 2, bits(c))
+}
+
+fn bits(v: f64) -> u32 {
+    var x: f32 = v as f32
+    return rt.ld32((&x) as u64, 0)
+}
+
+struct Plane { a: f64, b: f64, c: f64 }
+
+// weight of corner k as a plane relative to the triangle origin (ox, oy)
+fn weight(r: *mut Tri, k: usize, area: f64, ox: i64, oy: i64) -> Plane {
+    let at: i64 = (*r).e[k] + (*r).s[k] * ox + (*r).t[k] * oy
+    return Plane { a: (at as f64) / area, b: ((*r).s[k] as f64) / area, c: ((*r).t[k] as f64) / area }
+}
+
+fn accumulate(m: *mut [f64; 9], j: usize, p: Plane, f: f64) {
+    (*m)[j * 3] = (*m)[j * 3] + p.a * f
+    (*m)[j * 3 + 1] = (*m)[j * 3 + 1] + p.b * f
+    (*m)[j * 3 + 2] = (*m)[j * 3 + 2] + p.c * f
+}
+
+fn fill_planes(r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.Polygon, area: f64, tri: u64, out: *mut Planes) {
+    let ox: i64 = (*r).x0 & ~(3 as i64)
+    let oy: i64 = (*r).y0 & ~(1 as i64)
+    rt.st32(tri, link.T_ORIGIN_X as usize, bits(ox as f64))
+    rt.st32(tri, link.T_ORIGIN_Y as usize, bits(oy as f64))
+    var own: [f64; 9] = [0.0; 9] // depth, 1 / w
+    (*out).perspective = [0.0; 9]
+    (*out).linear = [0.0; 9]
+    var k: usize = 0
+    while k < 3 {
+        let p: Plane = weight(r, k, area, ox, oy)
+        accumulate(&own, 0, p, (*c)[k].z)
+        accumulate(&own, 1, p, (*c)[k].back)
+        var j: usize = 0
+        while j < 3 {
+            let part: f64 = (*poly).v[(*c)[k].from].weight[j]
+            accumulate(&(*out).perspective, j, p, part * (*c)[k].back)
+            accumulate(&(*out).linear, j, p, part)
+            j = j + 1
+        }
+        k = k + 1
+    }
+    store_plane(tri, link.T_Z, own[0], own[1], own[2])
+    store_plane(tri, link.T_W, own[3], own[4], own[5])
+}
+
+// r comes with the scissor rectangle in x0 .. y1 (inclusive). false = nothing to draw
+fn setup(v: *mut View, cull: *mut Cull, poly: *mut clip.Polygon, second: usize, r: *mut Tri, tri: u64, out: *mut Planes) -> bool {
+    var c: [Corner; 3] = [corner(v, &(*poly).v[0], 0), corner(v, &(*poly).v[second], second), corner(v, &(*poly).v[second + 1], second + 1)]
+    if c[0].back == 0.0 || c[1].back == 0.0 || c[2].back == 0.0 { return false }
+    var area: i64 = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x)
+    if area == 0 { return false }
+    let front: bool = (area > 0) == (*cull).clockwise // y points down, so a positive area turns clockwise
+    if front && (*cull).front || !front && (*cull).back { return false }
+    if area < 0 {
+        let t: Corner = c[1]
+        c[1] = c[2]
+        c[2] = t
+        area = 0 - area
+    }
+    bounds(r, &c)
+    if (*r).x0 > (*r).x1 || (*r).y0 > (*r).y1 { return false }
+    edge(r, 0, c[1], c[2])
+    edge(r, 1, c[2], c[0])
+    edge(r, 2, c[0], c[1])
+    fill_planes(r, &c, poly, area as f64, tri, out)
+    var k: usize = 0
+    while k < 3 {
+        (*r).e[k] = (*r).e[k] + bias(r, k)
+        k = k + 1
+    }
+    var facing: u32 = 0
+    if front { facing = 0xFFFFFFFF }
+    rt.st32(tri, link.T_FRONT as usize, facing)
+    return true
+}
+
+fn component(vertex: u64, k: usize) -> f64 {
+    let v: f32 = *((vertex + (k as u64) * 4) as *mut f32)
+    return v as f64
+}
+
+// varyings of the three original vertices -> constants; a flat one comes from the first (provoking) vertex
+fn attributes(m: *mut Planes, l: *mut link.Linked, v: *mut [u64; 3], tri: u64) {
+    var k: usize = 0
+    while k < (*l).n {
+        let word: u32 = link.T_VARY + 3 * (k as u32)
+        if (*l).mode[k] == link.FLAT { rt.st32(tri, word as usize, rt.ld32((*v)[0], k)) }
+        else {
+            var f: *mut [f64; 9] = &(*m).perspective
+            if (*l).mode[k] == link.LINEAR { f = &(*m).linear }
+            let a: f64 = component((*v)[0], k)
+            let b: f64 = component((*v)[1], k)
+            let c: f64 = component((*v)[2], k)
+            store_plane(tri, word, a * (*f)[0] + b * (*f)[3] + c * (*f)[6], a * (*f)[1] + b * (*f)[4] + c * (*f)[7], a * (*f)[2] + b * (*f)[5] + c * (*f)[8])
+        }
+        k = k + 1
+    }
+}

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkshader.fi -- shader modules and their translation into gpu.ir.
+import std.rt
+import spirv.parse
+import spirv.validate
+import spirv.ir.translate
+import spirv.ir.interface
+import gpu.ir.prog
+import vulkan.vkobj
+
+export { vkCreateShaderModule, vkDestroyShaderModule, translate_module }
+
+const VK_SUCCESS: i32 = 0
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_INITIALIZATION_FAILED: i32 = -3
+
+#[export_c]
+fn vkCreateShaderModule(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let size: u64 = rt.ld64(info + 24, 0)
+    let code: u64 = rt.ld64(info + 32, 0)
+    if size == 0 || size % 4 != 0 { return VK_INITIALIZATION_FAILED }
+    let h: u64 = vkobj.obj_new(vkobj.K_SHADER)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    let copy: u64 = rt.heap_alloc(size as usize)
+    if copy == 0 {
+        vkobj.obj_free(h, vkobj.K_SHADER)
+        return VK_OUT_OF_HOST_MEMORY
+    }
+    rt.mem_copy(copy, code, size as usize)
+    vkobj.obj_set(h, vkobj.K_SHADER, 0, copy)
+    vkobj.obj_set(h, vkobj.K_SHADER, 1, size)
+    rt.st64(out, 0, h)
+    return VK_SUCCESS
+}
+
+#[export_c]
+fn vkDestroyShaderModule(dev: u64, module: u64, alloc: u64) {
+    let copy: u64 = vkobj.obj_get(module, vkobj.K_SHADER, 0)
+    let size: u64 = vkobj.obj_get(module, vkobj.K_SHADER, 1)
+    if copy != 0 { rt.heap_free(copy, size as usize) }
+    vkobj.obj_free(module, vkobj.K_SHADER)
+}
+
+// model: translate.VERTEX or FRAGMENT; interpolation: interface.SLOTS bytes or 0. The caller frees p, also after a failure.
+fn translate_module(module: u64, model: u32, p: *mut prog.Prog, interpolation: u64) -> bool {
+    let words: u64 = vkobj.obj_get(module, vkobj.K_SHADER, 0)
+    let size: u64 = vkobj.obj_get(module, vkobj.K_SHADER, 1)
+    if words == 0 { return false }
+    var m: parse.Module = parse.module_zero()
+    var ok: bool = parse.module_open(&m, words, (size / 4) as usize) == 0 && validate.validate(&m) == 0
+    if ok { ok = translate.translate(&m, model, p).code == 0 }
+    if ok && interpolation != 0 { ok = interface.interpolation(&m, interpolation) }
+    parse.module_close(&m)
+    return ok
+}

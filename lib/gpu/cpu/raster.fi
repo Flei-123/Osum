@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/raster.fi -- triangles -> 4x2 pixel blocks -> pixel program -> attachments.
+//
+// The program returns whole blocks (old value where nothing changed), so every store is unconditional. Two threads may therefore
+// only draw at the same time when their rectangles do not share a 4x2 block.
+
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.link
+import gpu.cpu.clip
+import gpu.cpu.setup
+
+export { Target, Rect, Raster, Memory, memory_new, memory_free, triangle }
+
+const VECTOR: usize = 32
+const INPUT_BYTES: usize = 6 * 32
+const OUTPUT_BYTES: usize = 3 * 32
+
+struct Target {
+    color: u64, // u32 per pixel, 0 = none
+    depth: u64, // f32 per pixel
+    stencil: u64, // u8 per pixel
+    w: i64,
+    h: i64,
+}
+
+struct Rect { x0: i64, y0: i64, x1: i64, y1: i64 } // inclusive
+
+// scratch memory of one drawing thread
+struct Memory { block: u64, inputs: u64, outputs: u64, tri: u64 }
+
+struct Raster {
+    target: Target,
+    rect: Rect,
+    view: setup.View,
+    cull: setup.Cull,
+    linked: *mut link.Linked,
+    shader: *mut exec.Exec,
+    env: *mut eval.Env,
+    m: *mut Memory,
+    color: bool,
+    depth_read: bool,
+    depth_write: bool,
+    stencil: bool,
+}
+
+const MEMORY_BYTES: usize = 32 + 6 * 32 + 3 * 32 + (12 + 3 * 128) * 4
+
+fn memory_new() -> Memory {
+    let block: u64 = rt.heap_alloc(MEMORY_BYTES)
+    if block == 0 { return Memory { block: 0, inputs: 0, outputs: 0, tri: 0 } }
+    rt.mem_set(block, 0 as u8, MEMORY_BYTES)
+    let at: u64 = (block + (VECTOR as u64) - 1) & ~((VECTOR as u64) - 1)
+    let m: Memory = Memory { block: block, inputs: at, outputs: at + (INPUT_BYTES as u64), tri: at + ((INPUT_BYTES + OUTPUT_BYTES) as u64) }
+    var l: usize = 0
+    while l < eval.LANES {
+        *((m.inputs + ((l * 4) as u64)) as *mut f32) = (lane_x(l) as f32)
+        *((m.inputs + ((VECTOR + l * 4) as u64)) as *mut f32) = (lane_y(l) as f32)
+        l = l + 1
+    }
+    return m
+}
+
+fn memory_free(m: *mut Memory) {
+    if (*m).block != 0 { rt.heap_free((*m).block, MEMORY_BYTES) }
+    (*m).block = 0
+}
+
+fn lane_x(l: usize) -> i64 { return ((l & 1) + (l >> 2) * 2) as i64 }
+fn lane_y(l: usize) -> i64 { return ((l >> 1) & 1) as i64 }
+
+// ---- blocks of an attachment
+
+fn input(r: *mut Raster, slot: u32) -> u64 { return (*(*r).m).inputs + (slot as u64) * (VECTOR as u64) }
+fn output(r: *mut Raster, slot: u32) -> u64 { return (*(*r).m).outputs + (slot as u64) * (VECTOR as u64) }
+
+fn load_block(from: u64, row: u64, to: u64) {
+    rt.st64(to, 0, rt.ld64(from, 0))
+    rt.st64(to, 1, rt.ld64(from + row, 0))
+    rt.st64(to, 2, rt.ld64(from, 1))
+    rt.st64(to, 3, rt.ld64(from + row, 1))
+}
+
+fn store_block(from: u64, row: u64, to: u64) {
+    rt.st64(to, 0, rt.ld64(from, 0))
+    rt.st64(to + row, 0, rt.ld64(from, 1))
+    rt.st64(to, 1, rt.ld64(from, 2))
+    rt.st64(to + row, 1, rt.ld64(from, 3))
+}
+
+// pixel index of lane l, -1 = outside of the attachment
+fn pixel_of(r: *mut Raster, x: i64, y: i64, l: usize) -> i64 {
+    let px: i64 = x + lane_x(l)
+    let py: i64 = y + lane_y(l)
+    if px >= (*r).target.w || py >= (*r).target.h { return -1 }
+    return py * (*r).target.w + px
+}
+
+fn whole(r: *mut Raster, x: i64, y: i64) -> bool { return x + 4 <= (*r).target.w && y + 2 <= (*r).target.h }
+
+fn load_words(r: *mut Raster, base: u64, x: i64, y: i64, to: u64) {
+    if whole(r, x, y) {
+        load_block(base + ((y * (*r).target.w + x) as u64) * 4, ((*r).target.w as u64) * 4, to)
+        return
+    }
+    var l: usize = 0
+    while l < eval.LANES {
+        let i: i64 = pixel_of(r, x, y, l)
+        if i >= 0 { rt.st32(to, l, rt.ld32(base, i as usize)) }
+        l = l + 1
+    }
+}
+
+fn store_words(r: *mut Raster, base: u64, x: i64, y: i64, from: u64) {
+    if whole(r, x, y) {
+        store_block(from, ((*r).target.w as u64) * 4, base + ((y * (*r).target.w + x) as u64) * 4)
+        return
+    }
+    var l: usize = 0
+    while l < eval.LANES {
+        let i: i64 = pixel_of(r, x, y, l)
+        if i >= 0 { rt.st32(base, i as usize, rt.ld32(from, l)) }
+        l = l + 1
+    }
+}
+
+fn load_stencil(r: *mut Raster, x: i64, y: i64) {
+    var l: usize = 0
+    while l < eval.LANES {
+        let i: i64 = pixel_of(r, x, y, l)
+        if i >= 0 { rt.st32(input(r, link.IN_STENCIL), l, rt.ld8((*r).target.stencil, i as usize) as u32) }
+        l = l + 1
+    }
+}
+
+fn store_stencil(r: *mut Raster, x: i64, y: i64) {
+    var l: usize = 0
+    while l < eval.LANES {
+        let i: i64 = pixel_of(r, x, y, l)
+        if i >= 0 { rt.st8((*r).target.stencil, i as usize, (rt.ld32(output(r, link.OUT_STENCIL), l) & 255) as u8) }
+        l = l + 1
+    }
+}
+
+// ---- coverage
+
+struct Span { lo: i64, hi: i64 }
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q: i64 = a / b
+    if a % b < 0 { return q - 1 }
+    return q
+}
+
+// covered pixels of row y, from the three edge functions
+fn span(t: *mut setup.Tri, y: i64) -> Span {
+    var r: Span = Span { lo: (*t).x0, hi: (*t).x1 }
+    if y < (*t).y0 || y > (*t).y1 { return Span { lo: 1, hi: 0 } }
+    var k: usize = 0
+    while k < 3 {
+        let n: i64 = (*t).e[k] + (*t).t[k] * y
+        let s: i64 = (*t).s[k]
+        if s > 0 {
+            let first: i64 = floor_div(0 - n, s) + 1
+            if first > r.lo { r.lo = first }
+        } else if s < 0 {
+            let last: i64 = floor_div(n - 1, 0 - s)
+            if last < r.hi { r.hi = last }
+        } else if n <= 0 { return Span { lo: 1, hi: 0 } }
+        k = k + 1
+    }
+    return r
+}
+
+// bit i = pixel x + i of the span
+fn covered(s: Span, x: i64) -> u32 {
+    if s.lo > s.hi || s.lo > x + 3 || s.hi < x { return 0 }
+    var bits: u32 = 15
+    if s.lo > x { bits = bits & ((15 as u32) << ((s.lo - x) as u32)) }
+    if s.hi < x + 3 { bits = bits & ((15 as u32) >> ((x + 3 - s.hi) as u32)) }
+    return bits
+}
+
+fn pair(bits: u32) -> u64 {
+    let b: u64 = (bits & 3) as u64
+    return (b & 1) * 0xFFFFFFFF | (b >> 1) * 0xFFFFFFFF00000000
+}
+
+fn draw_block(r: *mut Raster, x: i64, y: i64, upper: u32, lower: u32) {
+    let cover: u64 = input(r, link.IN_COVER)
+    rt.st64(cover, 0, pair(upper))
+    rt.st64(cover, 1, pair(lower))
+    rt.st64(cover, 2, pair(upper >> 2))
+    rt.st64(cover, 3, pair(lower >> 2))
+    if (*r).color { load_words(r, (*r).target.color, x, y, input(r, link.IN_COLOR)) }
+    if (*r).depth_read { load_words(r, (*r).target.depth, x, y, input(r, link.IN_DEPTH)) }
+    if (*r).stencil { load_stencil(r, x, y) }
+    if exec.run((*r).shader, (*r).env, exec.ALL_LANES) != 0 { return }
+    if (*r).color { store_words(r, (*r).target.color, x, y, output(r, link.OUT_COLOR)) }
+    if (*r).depth_write { store_words(r, (*r).target.depth, x, y, output(r, link.OUT_DEPTH)) }
+    if (*r).stencil { store_stencil(r, x, y) }
+}
+
+fn store_float(at: u64, word: u32, v: i64) { *((at + (word as u64) * 4) as *mut f32) = (v as f32) }
+
+fn draw_rows(r: *mut Raster, t: *mut setup.Tri, y: i64, origin: i64) {
+    let a: Span = span(t, y)
+    let b: Span = span(t, y + 1)
+    var lo: i64 = a.lo
+    var hi: i64 = a.hi
+    if a.lo > a.hi || (b.lo <= b.hi && b.lo < lo) { lo = b.lo }
+    if a.lo > a.hi || (b.lo <= b.hi && b.hi > hi) { hi = b.hi }
+    var x: i64 = lo & ~(3 as i64)
+    while x <= hi {
+        let upper: u32 = covered(a, x)
+        let lower: u32 = covered(b, x)
+        if (upper | lower) != 0 {
+            store_float((*(*r).m).tri, link.T_X, x - origin)
+            draw_block(r, x, y, upper, lower)
+        }
+        x = x + 4
+    }
+}
+
+fn draw(r: *mut Raster, t: *mut setup.Tri) {
+    let origin_x: i64 = (*t).x0 & ~(3 as i64)
+    let origin_y: i64 = (*t).y0 & ~(1 as i64)
+    var y: i64 = origin_y
+    while y <= (*t).y1 {
+        store_float((*(*r).m).tri, link.T_Y, y - origin_y)
+        draw_rows(r, t, y, origin_x)
+        y = y + 2
+    }
+}
+
+fn position(v: u64, k: usize) -> f64 {
+    let c: f32 = *((v + (k as u64) * 4) as *mut f32)
+    return c as f64
+}
+
+fn vertex(v: u64, k: usize) -> clip.Vertex {
+    var r: clip.Vertex = clip.Vertex { x: position(v, 0), y: position(v, 1), z: position(v, 2), w: position(v, 3), weight: [0.0; 3] }
+    r.weight[k] = 1.0
+    return r
+}
+
+// v: addresses of three vertices (clip position, then the varyings in the order of Linked.slot), the first one is the provoking vertex
+fn triangle(r: *mut Raster, v: *mut [u64; 3]) {
+    var p: clip.Polygon = clip.Polygon { n: 3, v: [vertex((*v)[0], 0); 12] }
+    p.v[1] = vertex((*v)[1], 1)
+    p.v[2] = vertex((*v)[2], 2)
+    if !(clip.inside_all(&p.v[0]) && clip.inside_all(&p.v[1]) && clip.inside_all(&p.v[2])) { clip.clip(&p) }
+    var values: [u64; 3] = [(*v)[0] + 16, (*v)[1] + 16, (*v)[2] + 16]
+    var k: usize = 1
+    while k + 1 < p.n {
+        var t: setup.Tri = setup.Tri {
+            x0: (*r).rect.x0, y0: (*r).rect.y0, x1: (*r).rect.x1, y1: (*r).rect.y1, e: [0 as i64; 3], s: [0 as i64; 3], t: [0 as i64; 3],
+        }
+        var m: setup.Planes = setup.Planes { perspective: [0.0; 9], linear: [0.0; 9] }
+        if setup.setup(&(*r).view, &(*r).cull, &p, k, &t, (*(*r).m).tri, &m) {
+            setup.attributes(&m, (*r).linked, &values, (*(*r).m).tri)
+            draw(r, &t)
+        }
+        k = k + 1
+    }
+}

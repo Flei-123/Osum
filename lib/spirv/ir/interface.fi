@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/interface.fi -- how the inputs of a pixel shader are interpolated.
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.layout
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.mem
+import gpu.ir.prog
+
+export { interpolation, PERSPECTIVE, LINEAR, FLAT, SLOTS }
+
+const PERSPECTIVE: u8 = 0
+const LINEAR: u8 = 1
+const FLAT: u8 = 2
+const SLOTS: usize = 128
+
+// member of a block that holds the leaf
+fn member_of(f: *mut state.Fe, t: u32, leaf: u32) -> u32 {
+    var i: u32 = 0
+    var rest: u32 = leaf
+    while rest >= state.tab((*f).leaf, types.member((*f).m, t, i)) {
+        rest = rest - state.tab((*f).leaf, types.member((*f).m, t, i))
+        i = i + 1
+    }
+    return i
+}
+
+fn mode_of(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u8 {
+    let m: *mut parse.Module = (*f).m
+    let flags: u32 = parse.flags_of(m, id)
+    var flat: bool = flags & parse.F_FLAT != 0
+    var linear: bool = flags & parse.F_NOPERSPECTIVE != 0
+    if parse.def_op(m, t) == spv.OP_TYPESTRUCT {
+        let i: u32 = member_of(f, t, leaf)
+        flat = flat || layout.member_has(m, t, i, spv.DEC_FLAT)
+        linear = linear || layout.member_has(m, t, i, spv.DEC_NOPERSPECTIVE)
+    }
+    if flat { return FLAT }
+    if linear { return LINEAR }
+    return PERSPECTIVE
+}
+
+fn scan_variable(f: *mut state.Fe, p: usize, out: u64) {
+    let id: u32 = parse.w32((*f).m, p + 2)
+    let t: u32 = parse.ptr_pointee((*f).m, parse.w32((*f).m, p + 1))
+    var c: u32 = 0
+    while c < state.leaves(f, t) && (*f).err == 0 {
+        let slot: usize = mem.slot_of(f, id, t, c) as usize
+        if (*f).err == 0 && slot < SLOTS { rt.st8(out, slot, mode_of(f, id, t, c)) }
+        c = c + 1
+    }
+}
+
+// out: SLOTS bytes, one mode per interface slot
+fn interpolation(m: *mut parse.Module, out: u64) -> bool {
+    rt.mem_set(out, PERSPECTIVE, SLOTS)
+    var unused: prog.Prog = prog.prog_new()
+    var f: state.Fe = state.fe_open(m, &unused)
+    var i: usize = 0
+    while i < (*m).ninst && f.err == 0 {
+        let p: usize = parse.inst_pos(m, i)
+        if parse.op_at(m, p) == spv.OP_FUNCTION { break }
+        if parse.op_at(m, p) == spv.OP_VARIABLE && parse.w32(m, p + 3) == spv.SC_INPUT { scan_variable(&f, p, out) }
+        i = i + 1
+    }
+    let ok: bool = f.err == 0
+    state.fe_close(&f)
+    prog.prog_free(&unused)
+    return ok
+}
