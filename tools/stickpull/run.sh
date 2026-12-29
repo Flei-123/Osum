@@ -9,12 +9,13 @@
 # output after the pull. COUNTER-PROOF: OLD_STICK_IMG must hit the watchdog.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-: "${STICK_IMG:?set STICK_IMG}"
 SETTLE_S=6
 OBSERVE_S=${OBSERVE_S:-40}
 KEYS_AFTER_MIN=10
 T=$(mktemp -d); QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$T"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$T" || exit 1
 
 mon() { printf '%s\n' "$1" | timeout 3 socat -t10 - UNIX-CONNECT:"$T/mon" > /dev/null 2>&1; }
 

@@ -7,8 +7,9 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
 . tools/install/fields.sh
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image (raw, not xz)}
 if [ -n "${1:-}" ]; then OUT=$1; mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
+. tools/lib/stick-img.sh
+need_stick_img "$OUT" || exit 1
 STICK_SRC=$STICK_IMG
 STICK_IMG="$OUT/stick.img"
 cp --reflink=auto "$STICK_SRC" "$STICK_IMG"

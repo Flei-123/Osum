@@ -16,6 +16,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 PROGS="sh ls cat echo id whoami sleep wc true false seq svc init ps kill reboot shutdown cp rm mkdir mount odbd"
 BLOCKS=16384
 ODBC="python3 -I $ROOT/tools/odbc/odbc.py"
@@ -73,7 +74,7 @@ done
 # kernel of origin/main without /proc/gpu (counter-proof)
 if [ ! -f "$B/kold.mb" ]; then
     mkdir -p "$TMPD/old"
-    git archive "${GPUSTAT_OLD_REF:-386703691}" kernel lib 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
+    old_tree "${GPUSTAT_OLD_REF:-386703691}" "$TMPD/old" kernel lib 2>/dev/null
     build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
 fi
 ok "built (kernel $(stat -c%s "$B/k0.mb") octets)"

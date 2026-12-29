@@ -8,10 +8,11 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 [ -f "$OVMF_CODE" ] && [ -f "$OVMF_VARS" ] || { echo "GOPFB: OVMF firmware missing"; exit 1; }
-[ -n "${STICK_IMG:-}" ] && [ -f "$STICK_IMG" ] || { echo "GOPFB: set STICK_IMG to a built stick image"; exit 1; }
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$D" || exit 1
 SECS=${GOPFB_SECS:-50}
 MINLIT=${GOPFB_MINLIT:-600}
 

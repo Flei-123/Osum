@@ -9,6 +9,7 @@ ROOT=$(pwd)
 
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 BASE_REF=${INTELGPU_BASE_REF:-0f667ef51}
 BASE_WORDS="osum nokbd noproc nofs noring3"
 DONE_LINE='^smp: gs-basis'
@@ -59,7 +60,7 @@ has() { grep -aq "$2" "$TMPD/$1.txt"; }
 count() { grep -ac "$2" "$TMPD/$1.txt"; }
 
 mkdir -p "$TMPD/base"
-git archive "$BASE_REF" kernel lib | tar -x -C "$TMPD/base"
+old_tree "$BASE_REF" "$TMPD/base" kernel lib
 ln -s "$ROOT/vendor" "$TMPD/base/vendor"
 mkdir -p "$TMPD/base/lib/font"
 ln -sfn "$FIRN_TOOLCHAIN/lib/font/ttf.fi" "$TMPD/base/lib/font/fuittf.fi"

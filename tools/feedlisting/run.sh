@@ -14,6 +14,7 @@ export BOOT_KERNEL_COPY=1
 export OSUM_CPU=${OSUM_CPU:-Haswell}
 OLD_CLIENT_REF=${OLD_CLIENT_REF:-a11a0b9e8}
 . "$ROOT/tools/lib/firnenv.sh"
+. tools/lib/oldtree.sh
 CC=$FIRNC
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/feedlisting.XXXXXX")
 export OUT
@@ -90,7 +91,7 @@ python3 -I tools/feedlisting/compare.py "$OUT/feed_dual" "$OUT/geheim.key" > "$O
 
 OLD="$OUT/old"
 mkdir -p "$OLD"
-git archive "$OLD_CLIENT_REF" kernel lib | tar -x -C "$OLD"
+old_tree "$OLD_CLIENT_REF" "$OLD" kernel lib
 (
     cd "$OLD" && FIRNLIB="$OLD/lib" "$CC" $OPTL kernel/user/ota.fi -o ota.o \
         && as --64 -o crt.o kernel/user/crt.s \

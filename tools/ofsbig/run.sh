@@ -3,6 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 ULD=kernel/user/user.ld
 OLDREF=${OLDREF:-7c767dae}
 BLOCKS=${OFSBIG_FILE_BLOCKS:-280000}
@@ -84,7 +85,7 @@ python3 tools/fsrobust/check.py struktur "$TMPD/live.img" >/dev/null 2>&1 && ok 
 
 echo "== 5. counter-proofs on the old code ($OLDREF) =="
 mkdir -p "$TMPD/old"
-git archive "$OLDREF" | tar -x -C "$TMPD/old"
+old_tree "$OLDREF" "$TMPD/old"
 firnenv_prepare_old_tree "$TMPD/old"
 python3 "$TMPD/old/tools/osum/mkfs.py" build "$TMPD/oldbig.img" "$FSBLOCKS" --v3 --inodes=256 --time=1780000000 $SPEC "/big.bin=$TMPD/big.bin" > "$TMPD/oldmk.txt" 2>&1
 [ $? -ne 0 ] && ok "the old mkfs refuses the big file" || bad "the old mkfs accepted the big file"
