@@ -1,23 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // kernel/user/smbrun.fi -- run /bin/smbctl and wait. The one way ring-3 kernel-profile programs talk SMB
 // (file manager: expsmb.fi, backup service: backupd/bkremote.fi). smbctl itself holds the protocol.
+//
+//     begin()  push(word)...  secret(password)  run()
 
 profile kernel
 
 import ulib
+import libc.io
+import libc.text
+import dtext
 
-export { begin, push, run }
+export { begin, push, secret, run }
 
 const ARGS_MAX: u64 = 20
 const NO_RUN: u64 = 255
+const SYS_CHMOD: u64 = 90
+const MODE_OWNER: u64 = 384 // 0600
 
 static mut argv: [u64; 20] = [0 as u64; 20]
 static mut argc: u64 = 0
 static mut path: [u8; 12] = "/bin/smbctl\0"
 static mut argv0: [u8; 7] = "smbctl\0"
+static mut f_file: [u8; 3] = "-F\0"
+static mut secret_base: [u8; 11] = "/tmp/smbp.\0"
+static mut secret_path: [u8; 32] = [0 as u8; 32]
+static mut secret_held: bool = false
+static mut broken: bool = false
 
 fn begin() {
     argc = 0
+    secret_held = false
+    broken = false
     push((&argv0[0]) as u64)
 }
 
@@ -28,8 +42,50 @@ fn push(word: u64) {
     }
 }
 
+fn write_secret(password: u64) -> bool {
+    let path: u64 = (&secret_path[0]) as u64
+    ulib.strcpy(path, (&secret_base[0]) as u64)
+    let _e: u64 = dtext.put_n(path, text.length(path), ulib.sys(ulib.SYS_GETPID, 0, 0, 0))
+    let fd: u64 = io.create(path)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(SYS_CHMOD, path, MODE_OWNER, 0)
+    var len: u64 = 0
+    while *((password + len) as *mut u8) != 0 as u8 && *((password + len) as *mut u8) != 10 as u8 {
+        len = len + 1
+    }
+    let w: u64 = io.write_all(fd, password, len)
+    io.close(fd)
+    return !ulib.bad(w)
+}
+
+// WHY a copy per run: smbctl deletes the file it reads with -F, so a caller's own file would work once.
+#[allow_escape]
+fn secret(password: u64) {
+    if !write_secret(password) {
+        broken = true
+        return
+    }
+    secret_held = true
+    push((&f_file[0]) as u64)
+    push((&secret_path[0]) as u64)
+}
+
 // smbctl's exit code; 255 when it could not be started.
 fn run() -> u64 {
+    if broken {
+        return NO_RUN
+    }
+    let code: u64 = start_and_wait()
+    if secret_held {
+        // smbctl removes it itself; this covers a run that never got that far.
+        let _u: u64 = io.unlink((&secret_path[0]) as u64)
+    }
+    return code
+}
+
+fn start_and_wait() -> u64 {
     let pid: u64 = ulib.spawn_user((&path[0]) as u64, (&argv[0]) as u64, argc)
     if ulib.bad(pid) {
         return NO_RUN

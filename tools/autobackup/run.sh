@@ -50,6 +50,8 @@ SETUP="mount;mkdir /mnt/stick;backupd setup usb /mnt/stick"
 
 echo "== 1. rules on the host, build =="
 "$FIRNC" --test tools/autobackup/host.fi > "$OUT/host.log" 2>&1 && ok "backup rules (host test)" || { bad "host test"; tail -20 "$OUT/host.log"; }
+# smbrun is the only way to smbctl: it owns the one-shot password file that -F deletes.
+same "programs starting smbctl" "$(grep -rlaF '/bin/smbctl\0' kernel --include='*.fi' | xargs)" "kernel/user/smbrun.fi"
 PROGS="sh ls cat echo cp mv rm mkdir rmdir touch head tail wc grep true false sleep ps kill uname date df mount umount install opk sync find chmod id whoami backup backupd recover shasum" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 || { bad "build.sh"; tail -20 "$OUT/build.log"; exit 1; }
 [ -f "$OUT/bin/backupd" ] && ok "backupd is built" || { bad "backupd is not built"; exit 1; }

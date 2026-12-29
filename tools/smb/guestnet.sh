@@ -22,7 +22,7 @@ wire_down() {
     [ -n "$BRPID" ] && kill "$BRPID" 2>/dev/null; BRPID=""
     ip netns del "$NS" 2>/dev/null; ip link del "$V0" 2>/dev/null
 }
-run_osum() { # <script> <out>
+run_osum() { # <script> <out>; GUEST_RTC=<iso date> sets the clock of the guest
     cp "$TMPD/disk.raw" "$TMPD/run.raw"
     timeout "${RUN_LIMIT:-240}" qemu-system-x86_64 -kernel "$K" -m "${GUEST_MEM:-256}" \
         -append "osum nokbd nosched noproc nofs noring3 nic nip=10.9.0.2/24 ngw=10.9.0.1 nsvc=0 nwait=0 script=$1;exit" \
@@ -30,5 +30,6 @@ run_osum() { # <script> <out>
         -drive "file=$TMPD/run.raw,format=raw,if=ide,index=0" \
         -netdev "socket,id=n0,udp=127.0.0.1:$BPORT,localaddr=127.0.0.1:$QPORT" \
         -device "$NIC,netdev=n0,mac=52:54:00:aa:bb:cc" \
+        ${GUEST_RTC:+-rtc "base=$GUEST_RTC,clock=vm"} \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 }

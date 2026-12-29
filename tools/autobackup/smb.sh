@@ -19,7 +19,7 @@ chmod 755 "$TMPD"
 BRPID=""
 . tools/smb/samba.sh
 . tools/smb/guestnet.sh
-cleanup() { wire_down; rm -rf "$TMPD"; }
+cleanup() { wire_down; [ -n "${KEEP:-}" ] && { mkdir -p "$KEEP"; cp "$TMPD"/*.txt "$TMPD"/*.log "$KEEP"/; ls -l "$SHARE" > "$KEEP/share.ls"; }; rm -rf "$TMPD"; }
 trap cleanup EXIT
 
 pass=0; fail=0
@@ -42,8 +42,8 @@ gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c || bad "bridge.c"
 : > "$TMPD/keep"
 files=()
 for p in sh ls cat echo mkdir cp sleep backup backupd smbctl; do files+=("/bin/$p=$TMPD/progs/bin/$p"); done
-bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.raw" 65536 /bin/ /etc/ /run/ "${files[@]}" /etc/keep="$TMPD/keep" \
-    /run/keep="$TMPD/keep" > "$TMPD/mkfs.log" 2>&1 && ok "guest image" || { bad "mkfs"; tail -5 "$TMPD/mkfs.log"; exit 1; }
+bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.raw" 65536 /bin/ /etc/ /run/ /tmp/ "${files[@]}" /etc/keep="$TMPD/keep" \
+    /run/keep="$TMPD/keep" /tmp/keep="$TMPD/keep" > "$TMPD/mkfs.log" 2>&1 && ok "guest image" || { bad "mkfs"; tail -5 "$TMPD/mkfs.log"; exit 1; }
 samba_setup "$TMPD/smb" 445
 SHARE="$TMPD/smb/share"
 SMB_PREFIX="ip netns exec $NS"
@@ -62,20 +62,24 @@ SETUP="mkdir /users;mkdir /users/tester;echo share-marker-5 > /users/tester/a.tx
 SPOOL=/var/backup/spool
 
 echo "== 2. two backups onto the share =="
+# Fixed days: retention keeps one automatic snapshot per day.
+GUEST_RTC=2026-12-28T12:00:00
 guest first "$SETUP;backupd run;cat /etc/backup.state;sleep 2;echo more >> /users/tester/a.txt;backupd run;cat /etc/backup.state;backup list $SPOOL"
 has "$TMPD/first.txt" "result=0" "the pass reports success"
 for f in PACK INDEX INDEX.bak INDEX.ok; do [ -s "$SHARE/$f" ] && ok "$f is on the share" || bad "$f is missing on the share"; done
 same_count=$(ls "$SHARE" | grep -c '^S-auto-')
-[ "$same_count" = 2 ] && ok "two snapshots on the share" || bad "$same_count snapshots on the share"
+[ "$same_count" = 1 ] && ok "one snapshot per day on the share" || bad "$same_count snapshots on the share after one day"
 FIRST=$(ls "$SHARE" | grep '^S-auto-' | head -1); FIRST=${FIRST#S-}
 
 echo "== 3. a machine without a spool keeps the older snapshots, and a cut index upload heals =="
 head -c 100 "$SHARE/INDEX" > "$TMPD/cut" && cp "$TMPD/cut" "$SHARE/INDEX"
+GUEST_RTC=2026-12-29T12:00:00
 guest second "$SETUP;echo new > /users/tester/b.txt;backupd run;cat /etc/backup.state;backupd fetch;backup verify $SPOOL $FIRST;backup get $SPOOL $FIRST /tester/a.txt /a.back;cat /a.back"
 has "$TMPD/second.txt" "result=0" "the pass succeeds from the spare index"
+[ "$(ls "$SHARE" | grep -c '^S-auto-')" = 2 ] && ok "the older day is still on the share" || bad "the older snapshot is gone from the share"
 has "$TMPD/second.txt" "corrupt: 0" "the oldest snapshot verifies"
 has "$TMPD/second.txt" "missing: 0" "nothing of it is missing"
-has "$TMPD/second.txt" "share-marker-5" "one file comes back"
+grep -qa '^share-marker-5' "$TMPD/second.txt" && ok "one file comes back" || bad "the file did not come back"
 
 echo "== 4. server unreachable =="
 before=$(cat "$SHARE"/* 2>/dev/null | sha256sum)
