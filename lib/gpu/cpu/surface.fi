@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/surface.fi -- the attachments as the pixel program sees them: 32-bit words, whole blocks.
+//
+// Most runs work directly on the attachment. Blocks that reach over its edge, and stencil bytes, go through a small copy.
+
+import std.rt
+import gpu.cpu.link
+
+export { Target, Window, window, table, open, close, lane_x, lane_y }
+
+const COPY_BLOCKS: i64 = 64
+const COPY_PITCH: u64 = 64 * 16
+const COPY_BYTES: u64 = 2048 // two rows
+
+struct Target {
+    color: u64, // u32 per pixel, 0 = none
+    depth: u64, // f32 per pixel
+    stencil: u64, // u8 per pixel
+    w: i64,
+    h: i64,
+}
+
+struct Window {
+    copies: u64, // link.SURFACES * COPY_BYTES
+    entry: [u64; 6], // address, bytes per row
+    copied: [bool; 3],
+    x: i64,
+    y: i64,
+    blocks: i64,
+}
+
+fn window(copies: u64) -> Window { return Window { copies: copies, entry: [0 as u64; 6], copied: [false; 3], x: 0, y: 0, blocks: 0 } }
+fn table(w: *mut Window) -> u64 { return (&(*w).entry[0]) as u64 }
+
+fn lane_x(l: usize) -> i64 { return ((l & 1) + (l >> 2) * 2) as i64 }
+fn lane_y(l: usize) -> i64 { return ((l >> 1) & 1) as i64 }
+
+fn base_of(t: *mut Target, s: usize) -> u64 {
+    if s == link.COLOR as usize { return (*t).color }
+    if s == link.DEPTH as usize { return (*t).depth }
+    return (*t).stencil
+}
+
+fn copy_word(w: *mut Window, t: *mut Target, s: usize, px: i64, py: i64, back: bool) {
+    let copy: u64 = (*w).copies + (s as u64) * COPY_BYTES + (py as u64) * COPY_PITCH
+    let i: usize = (((*w).y + py) * (*t).w + (*w).x + px) as usize
+    let base: u64 = base_of(t, s)
+    if s == link.STENCIL as usize {
+        if back { rt.st8(base, i, (rt.ld32(copy, px as usize) & 255) as u8) } else { rt.st32(copy, px as usize, rt.ld8(base, i) as u32) }
+        return
+    }
+    if back { rt.st32(base, i, rt.ld32(copy, px as usize)) } else { rt.st32(copy, px as usize, rt.ld32(base, i)) }
+}
+
+// between the copy of surface s and the part of the attachment that exists
+fn transfer(w: *mut Window, t: *mut Target, s: usize, back: bool) {
+    var wide: i64 = (*w).blocks * 4
+    if (*w).x + wide > (*t).w { wide = (*t).w - (*w).x }
+    var py: i64 = 0
+    while py < 2 && (*w).y + py < (*t).h {
+        var px: i64 = 0
+        while px < wide {
+            copy_word(w, t, s, px, py, back)
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+fn place(w: *mut Window, t: *mut Target, s: usize, inside: bool) {
+    (*w).copied[s] = !inside || s == link.STENCIL as usize
+    if (*w).copied[s] {
+        (*w).entry[s * 2] = (*w).copies + (s as u64) * COPY_BYTES
+        (*w).entry[s * 2 + 1] = COPY_PITCH
+        transfer(w, t, s, false)
+        return
+    }
+    (*w).entry[s * 2] = base_of(t, s) + (((*w).y * (*t).w + (*w).x) as u64) * 4
+    (*w).entry[s * 2 + 1] = ((*t).w as u64) * 4
+}
+
+// makes up to `want` blocks from (x, y) on available, returns how many
+fn open(w: *mut Window, t: *mut Target, uses: *mut [bool; 3], x: i64, y: i64, want: i64) -> i64 {
+    let whole: i64 = ((*t).w - x) / 4
+    let inside: bool = whole > 0 && y + 2 <= (*t).h
+    var n: i64 = want
+    if inside && n > whole { n = whole }
+    if (!inside || (*uses)[link.STENCIL as usize]) && n > COPY_BLOCKS { n = COPY_BLOCKS }
+    (*w).x = x
+    (*w).y = y
+    (*w).blocks = n
+    var s: usize = 0
+    while s < link.SURFACES {
+        (*w).copied[s] = false
+        if (*uses)[s] { place(w, t, s, inside) }
+        s = s + 1
+    }
+    return n
+}
+
+fn close(w: *mut Window, t: *mut Target) {
+    var s: usize = 0
+    while s < link.SURFACES {
+        if (*w).copied[s] { transfer(w, t, s, true) }
+        s = s + 1
+    }
+}

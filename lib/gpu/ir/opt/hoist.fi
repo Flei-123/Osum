@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/hoist.fi -- moves everything that is the same for all pixel blocks in front of SPAN, also out of branches: it only
+// computes, and loads outside of a buffer read zero.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run }
+
+const MOVED: u32 = 1
+
+fn span_at(src: *mut prog.Prog) -> u32 {
+    var n: u32 = 0
+    while n < (*src).n && prog.ins_op(src, n) != op.OP_SPAN { n = n + 1 }
+    return n
+}
+
+fn writes_buffers(src: *mut prog.Prog) -> bool {
+    var n: u32 = 0
+    while n < (*src).n {
+        if prog.ins_op(src, n) == op.OP_STBUF { return true }
+        n = n + 1
+    }
+    return false
+}
+
+fn same_everywhere(src: *mut prog.Prog, n: u32, moved: u64, loads: bool) -> bool {
+    let code: u32 = prog.ins_op(src, n)
+    if code > op.OP_LDIN && (code != op.OP_LDBUF || !loads) { return false }
+    var k: u32 = 0
+    while k < 4 {
+        let a: u32 = prog.ins_arg(src, n, k)
+        if a != op.NONE && rt.ld32(moved, a as usize) != MOVED { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn copy(dst: *mut prog.Prog, src: *mut prog.Prog, n: u32, map: u64) { rt.st32(map, n as usize, prog.copy_ins(dst, src, n, map)) }
+
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    let bytes: usize = ((*src).n as usize) * 4
+    let moved: u64 = rt.heap_alloc(bytes)
+    if moved == 0 { return false }
+    rt.mem_set(moved, 0 as u8, bytes)
+    let span: u32 = span_at(src)
+    let loads: bool = !writes_buffers(src)
+    var n: u32 = 0
+    while n < (*src).n {
+        if n < span || same_everywhere(src, n, moved, loads) {
+            rt.st32(moved, n as usize, MOVED)
+            copy(dst, src, n, map)
+        }
+        n = n + 1
+    }
+    n = span
+    while n < (*src).n {
+        if rt.ld32(moved, n as usize) != MOVED { copy(dst, src, n, map) }
+        n = n + 1
+    }
+    rt.heap_free(moved, bytes)
+    return true
+}

@@ -22,6 +22,7 @@ const V_TEX: u32 = 8
 const V_OOM: u32 = 9
 const MAX_DEPTH: usize = 64
 const MAX_SLOT: u32 = 256
+const MAX_SURFACE: u32 = 4
 const S_ROOT: u32 = 0
 const S_THEN: u32 = 1
 const S_ELSE: u32 = 2
@@ -38,6 +39,8 @@ struct Scopes {
     id: [u32; 64],
     depth: usize, // index of the innermost scope
     next: u32,
+    spanned: bool, // SPAN was seen
+    started: bool, // something that must run once per block was seen
     of: u64, // scope id per value
 }
 
@@ -125,6 +128,18 @@ fn check_flow(s: *mut Scopes, code: u32) -> u32 {
     return 0
 }
 
+// everything in front of SPAN runs once, so it may only compute; pixels exist only behind it
+fn check_span(s: *mut Scopes, code: u32) -> u32 {
+    if code == op.OP_SPAN {
+        if (*s).spanned || (*s).started || (*s).depth != 0 { return V_NEST }
+        (*s).spanned = true
+        return 0
+    }
+    if (code == op.OP_BLOCK || code == op.OP_LDPIX || code == op.OP_STPIX) && !(*s).spanned { return V_NEST }
+    if op.has_effect(code) || code == op.OP_VGET || code == op.OP_AGET { (*s).started = true }
+    return 0
+}
+
 fn check_arg(p: *mut prog.Prog, s: *mut Scopes, i: u32, k: u32) -> u32 {
     let raw: u32 = op.arg_kind(prog.ins_op(p, i), k)
     let v: u32 = prog.ins_arg(p, i, k)
@@ -176,7 +191,8 @@ fn check_imm(p: *mut prog.Prog, i: u32) -> u32 {
         // conditions have no defined memory form
         if t == op.T_B { return V_TYPE }
     }
-    if (code == op.OP_LDSHR || code == op.OP_STSHR) && t == op.T_B { return V_TYPE }
+    if (code == op.OP_LDPIX || code == op.OP_STPIX) && imm >= MAX_SURFACE { return V_IMM }
+    if (code == op.OP_LDSHR || code == op.OP_LDPIX || code == op.OP_STPIX || code == op.OP_STSHR) && t == op.T_B { return V_TYPE }
     return 0
 }
 
@@ -210,6 +226,7 @@ fn check_ins(p: *mut prog.Prog, s: *mut Scopes, i: u32) -> u32 {
     }
     if e == 0 { e = check_imm(p, i) }
     if e == 0 { e = check_tex(p, i) }
+    if e == 0 { e = check_span(s, code) }
     if e == 0 { e = check_flow(s, code) }
     rt.st32((*s).of, i as usize, (*s).id[(*s).depth])
     return e
@@ -222,7 +239,7 @@ fn verify(p: *mut prog.Prog) -> Report {
         return r
     }
     let bytes: usize = ((*p).n as usize) * 4 + 4
-    var s: Scopes = Scopes { kind: [0 as u32; 64], id: [0 as u32; 64], depth: 0, next: 1, of: rt.heap_alloc(bytes) }
+    var s: Scopes = Scopes { kind: [0 as u32; 64], id: [0 as u32; 64], depth: 0, next: 1, spanned: false, started: false, of: rt.heap_alloc(bytes) }
     if s.of == 0 {
         r.code = V_OOM
         return r

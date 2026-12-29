@@ -25,6 +25,8 @@ struct Env {
     shared_len: u32,
     tex: u64, // fn(ctx, &TexCall), 0 = every texture reads (0, 0, 0, 1)
     tex_ctx: u64,
+    surfaces: u64, // u64 pairs (address, bytes per row) of the first block
+    blocks: u32, // a program with SPAN runs this often behind it
     max_steps: u64,
     killed: u32, // out: mask of the lanes that ran KILL
 }
@@ -38,6 +40,7 @@ struct Machine {
     exec: u32,
     gone: u32, // lanes that returned or were killed
     depth: usize,
+    block: u32,
     entry: [u32; 64], // exec mask on entry of the scope
     cond: [u32; 64],
     broke: [u32; 64], // lanes that left the loop, valid at the depth of the loop
@@ -48,7 +51,7 @@ struct Machine {
 fn env_new(inputs: u64, outputs: u64) -> Env {
     return Env {
         inputs: inputs, outputs: outputs, buffers: 0, nbuffers: 0, shared: 0, shared_len: 0, tex: 0, tex_ctx: 0,
-        max_steps: 10000000, killed: 0,
+        surfaces: 0, blocks: 1, max_steps: 10000000, killed: 0,
     }
 }
 
@@ -86,11 +89,21 @@ fn buf_word(m: *mut Machine, slot: u32, k: usize) -> u64 {
     return rt.ld64((*(*m).env).buffers, (slot as usize) * 2 + k)
 }
 
+// lane l of the current block: blocks are four pixels wide, a quad takes two of them in each of the two rows
+fn pixel(m: *mut Machine, surface: u32, l: usize) -> u64 {
+    let base: u64 = rt.ld64((*(*m).env).surfaces, (surface as usize) * 2)
+    let pitch: u64 = rt.ld64((*(*m).env).surfaces, (surface as usize) * 2 + 1)
+    let x: u64 = ((*m).block as u64) * 4 + (((l & 1) + (l >> 2) * 2) as u64)
+    return base + (((l >> 1) & 1) as u64) * pitch + x * 4
+}
+
 fn load(m: *mut Machine, i: u32, l: usize) -> u32 {
     let code: u32 = prog.ins_op((*m).p, i)
     let imm: u32 = prog.ins_imm((*m).p, i)
     let e: *mut Env = (*m).env
     if code == op.OP_CONST { return imm }
+    if code == op.OP_BLOCK { return (*m).block }
+    if code == op.OP_LDPIX { return rt.ld32(pixel(m, imm, l), 0) }
     if code == op.OP_LDIN { return rt.ld32((*e).inputs, cell(imm, l)) }
     if code == op.OP_VGET { return rt.ld32((*m).vars, cell(imm, l)) }
     let at: u32 = arg(m, i, 0, l)
@@ -107,6 +120,7 @@ fn store(m: *mut Machine, i: u32, l: usize) {
     let a: u32 = arg(m, i, 0, l)
     let b: u32 = arg(m, i, 1, l)
     if code == op.OP_STOUT { rt.st32((*e).outputs, cell(imm, l), a) }
+    else if code == op.OP_STPIX { rt.st32(pixel(m, imm, l), 0, a) }
     else if code == op.OP_VSET { rt.st32((*m).vars, cell(imm, l), a) }
     else if code == op.OP_STBUF { mem_store(buf_word(m, imm, 0), buf_word(m, imm, 1), a, b) }
     else if code == op.OP_STSHR { mem_store((*e).shared, (*e).shared_len as u64, a, b) }
@@ -228,7 +242,8 @@ fn effect(m: *mut Machine, i: u32) {
 
 fn step(m: *mut Machine, i: u32) -> u32 {
     let code: u32 = prog.ins_op((*m).p, i)
-    if code >= op.OP_IF { return flow(m, i, code) }
+    if code == op.OP_SPAN { return i + 1 }
+    if code >= op.OP_IF && code <= op.OP_RET { return flow(m, i, code) }
     if code == op.OP_TEX { sample(m, i) }
     else if op.has_effect(code) { effect(m, i) }
     else if code != op.OP_TEXC { compute(m, i, code) }
@@ -243,10 +258,28 @@ fn zeroed(cells: u32) -> u64 {
 }
 fn release(q: u64, cells: u32) { if q != 0 { rt.heap_free(q, cell(cells, 0) * 4 + 4) } }
 
+// index of the first instruction that runs per block
+fn behind_span(p: *mut prog.Prog) -> u32 {
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == op.OP_SPAN { return i + 1 }
+        i = i + 1
+    }
+    return op.NONE
+}
+
+fn next_block(m: *mut Machine, mask: u32) {
+    (*m).block = (*m).block + 1
+    (*m).exec = mask & 255
+    (*m).gone = 0
+    rt.mem_set((*m).vars, 0 as u8, cell((*(*m).p).nvars, 0) * 4)
+    rt.mem_set((*m).scratch, 0 as u8, cell((*(*m).p).scratch, 0) * 4)
+}
+
 // p must have passed verify(); mask selects the lanes that run. 0 = ok
 fn run(p: *mut prog.Prog, env: *mut Env, mask: u32) -> u32 {
     var m: Machine = Machine {
-        p: p, env: env, val: zeroed((*p).n), vars: zeroed((*p).nvars), scratch: zeroed((*p).scratch), exec: mask & 255, gone: 0, depth: 0,
+        p: p, env: env, val: zeroed((*p).n), vars: zeroed((*p).nvars), scratch: zeroed((*p).scratch), exec: mask & 255, gone: 0, depth: 0, block: 0,
         entry: [0 as u32; 64], cond: [0 as u32; 64], broke: [0 as u32; 64], paused: [0 as u32; 64], start: [0 as u32; 64],
     }
     (*env).killed = 0
@@ -254,9 +287,14 @@ fn run(p: *mut prog.Prog, env: *mut Env, mask: u32) -> u32 {
     if m.val == 0 || m.vars == 0 || m.scratch == 0 { rc = E_OOM }
     var i: u32 = 0
     var steps: u64 = 0
+    let again: u32 = behind_span(p)
     while rc == 0 && i < (*p).n {
         i = step(&m, i)
         steps = steps + 1
+        if i == (*p).n && again != op.NONE && m.block + 1 < (*env).blocks {
+            next_block(&m, mask)
+            i = again
+        }
         if steps > (*env).max_steps { rc = E_STEPS }
     }
     release(m.val, (*p).n)

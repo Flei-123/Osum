@@ -24,6 +24,9 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
 - `DDX` / `DDY` are only defined where all four lanes of the quad run. Pixel shaders therefore run whole quads and the caller
   discards the helper lanes.
 - Variables and arrays start at zero.
+- `SPAN` (at most once, outermost level) turns a program into a loop over `Env.blocks` pixel blocks of 4x2 pixels: what stands in front
+  of it runs once and may only compute, the rest runs per block with fresh variables. `BLOCK` is the block number, `LDPIX` / `STPIX`
+  read and write the pixels of the current block in `Env.surfaces`; lanes that are not running keep their pixel.
 - `TEX` returns red; the three `TEXC` after it are green, blue, alpha.
 
 Tests: `tools/gpuir/run.sh` (gate `gpuir`).

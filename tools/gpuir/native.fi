@@ -19,8 +19,11 @@ const LIST: usize = 4096
 const SLOTS: usize = 8
 const WORDS: usize = 64 // per buffer
 const VARS: u32 = 6
+const BLOCKS: u32 = 3
+const PITCH: usize = 14 // words per row, wider than the blocks
+const PIXELS: usize = 56 // two surfaces of two rows
 
-struct State { inputs: [u32; 64], outputs: [u32; 64], buffers: [u32; 256], table: [u64; 6], killed: u32 }
+struct State { inputs: [u32; 64], outputs: [u32; 64], buffers: [u32; 256], table: [u64; 6], pixels: [u32; 56], surfaces: [u64; 4], killed: u32 }
 
 struct Maker {
     p: *mut prog.Prog,
@@ -30,6 +33,7 @@ struct Maker {
     loops: u32,
     depth: u32,
     left: u32,
+    spanned: bool,
     whole_quads: bool, // no lane has left yet, so derivatives are defined
 }
 
@@ -137,6 +141,16 @@ fn memory(m: *mut Maker) {
     }
 }
 
+fn pixels(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    if !(*m).spanned { return }
+    let k: u32 = next(m, 4)
+    let ty: u32 = 1 + next(m, 2)
+    if k == 0 { add(m, prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0)) }
+    else if k == 1 { add(m, prog.ldpix(p, ty, next(m, 2))) }
+    else { prog.stpix(p, next(m, 2), without_nan(m, pick(m, ty))) }
+}
+
 fn address_in_array(m: *mut Maker) -> u32 {
     if next(m, 2) == 0 { return prog.iconst((*m).p, next(m, 12)) }
     if next(m, 5) == 0 { return pick(m, op.T_I) }
@@ -201,8 +215,9 @@ fn leave(m: *mut Maker) {
 }
 
 fn statement(m: *mut Maker) {
-    let k: u32 = next(m, 40)
-    if k < 24 { arithmetic(m) }
+    let k: u32 = next(m, 43)
+    if k > 39 { pixels(m) }
+    else if k < 24 { arithmetic(m) }
     else if k < 34 { memory(m) }
     else if k == 34 { prog.stout((*m).p, next(m, SLOTS as u32), pick(m, 1 + next(m, 2))) }
     else if k == 35 { leave(m) }
@@ -210,8 +225,20 @@ fn statement(m: *mut Maker) {
     else if (*m).depth < 4 { repeat(m) }
 }
 
+// what may stand in front of SPAN: arithmetic and loads
+fn begin_span(m: *mut Maker) {
+    var n: u32 = next(m, 12)
+    while n > 0 {
+        arithmetic(m)
+        add(m, prog.ldbuf((*m).p, 1 + next(m, 2), next(m, 3), address(m)))
+        n = n - 1
+    }
+    prog.ctl((*m).p, op.OP_SPAN)
+    (*m).spanned = true
+}
+
 fn make(p: *mut prog.Prog, seed: u32, size: u32) {
-    var m: Maker = Maker { p: p, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: size, whole_quads: true }
+    var m: Maker = Maker { p: p, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: size, spanned: false, whole_quads: true }
     var v: u32 = 0
     while v < VARS {
         prog.var_new(p, 1 + v % 3)
@@ -223,6 +250,7 @@ fn make(p: *mut prog.Prog, seed: u32, size: u32) {
         add(&m, prog.ldin(p, 1 + v % 2, v))
         v = v + 1
     }
+    if next(&m, 2) == 0 { begin_span(&m) }
     while m.left > 0 { block(&m) }
     v = 0
     while v < VARS {
@@ -248,7 +276,7 @@ fn texture(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
 
 fn fill(s: *mut State, seed: u32) {
     var p: prog.Prog = prog.prog_new()
-    var m: Maker = Maker { p: &p, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: 0, whole_quads: false }
+    var m: Maker = Maker { p: &p, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: 0, spanned: false, whole_quads: false }
     var i: usize = 0
     while i < 64 {
         (*s).inputs[i] = special(&m)
@@ -258,6 +286,11 @@ fn fill(s: *mut State, seed: u32) {
     i = 0
     while i < WORDS * 4 {
         (*s).buffers[i] = special(&m)
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        (*s).pixels[i] = special(&m)
         i = i + 1
     }
     prog.prog_free(&p)
@@ -276,6 +309,14 @@ fn environment(s: *mut State) -> eval.Env {
     e.shared = (&(*s).buffers[WORDS * 3]) as u64
     e.shared_len = 100
     e.tex = texture as u64
+    k = 0
+    while k < 2 {
+        (*s).surfaces[k * 2] = (&(*s).pixels[k * PITCH * 2]) as u64
+        (*s).surfaces[k * 2 + 1] = (PITCH * 4) as u64
+        k = k + 1
+    }
+    e.surfaces = (&(*s).surfaces[0]) as u64
+    e.blocks = BLOCKS
     return e
 }
 
@@ -314,11 +355,16 @@ fn equal(a: *mut State, b: *mut State, lanes: u32) -> bool {
         if (*a).buffers[i] != (*b).buffers[i] { return false }
         i = i + 1
     }
+    i = 0
+    while i < PIXELS {
+        if (*a).pixels[i] != (*b).pixels[i] { return false }
+        i = i + 1
+    }
     return (*a).killed == (*b).killed
 }
 
 fn blank() -> State {
-    return State { inputs: [0 as u32; 64], outputs: [0 as u32; 64], buffers: [0 as u32; 256], table: [0 as u64; 6], killed: 0 }
+    return State { inputs: [0 as u32; 64], outputs: [0 as u32; 64], buffers: [0 as u32; 256], table: [0 as u64; 6], pixels: [0 as u32; 56], surfaces: [0 as u64; 4], killed: 0 }
 }
 
 fn report(a: *mut State, b: *mut State) {
@@ -332,6 +378,11 @@ fn report(a: *mut State, b: *mut State) {
     i = 0
     while i < WORDS * 4 {
         if (*a).buffers[i] != (*b).buffers[i] { io.fmt_print(f"      memory word {i as u64}: want {(*a).buffers[i]:x} got {(*b).buffers[i]:x}\n") }
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        if (*a).pixels[i] != (*b).pixels[i] { io.fmt_print(f"      pixel word {i as u64}: want {(*a).pixels[i]:x} got {(*b).pixels[i]:x}\n") }
         i = i + 1
     }
     io.fmt_print(f"      killed lanes: want {(*a).killed:x} got {(*b).killed:x}\n")
