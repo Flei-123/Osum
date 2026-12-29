@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/triangles.fi -- random triangles on the real GPU, drawn in every way a draw command knows; every pixel is computed again.
+//
+//   triangles [pictures] [first]                        on the first GPU i915 offers; exit 2 = there is none
+//   triangles trace <PCI id, decimal> <file> [first]    no hardware: writes one job for tools/gpuref/decode.sh
+
+import std.rt
+import std.io
+import gpu.eu.gen
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.i915.pool
+import gpu.i915.trace
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.surface
+import gpu.gfx.program
+import gpu.gfx.draw.types
+import gpu.gfx.draw.pen
+import numbers
+import paintshaders
+import scene
+
+const DRAWS: u32 = 40
+const PER_DRAW: u32 = 4 // triangles
+const PATIENCE: i64 = 5000000000 // ns
+
+// parts of the shared memory
+const IMAGE_BYTES: u64 = 262144
+const CORNERS_AT: u64 = 262144
+const INDICES_AT: u64 = 327680
+const DATA_BYTES: u64 = 393216
+const CORNERS_BYTES: u64 = 65536
+const INDEX_LEAD: u32 = 5 // unused indices in front
+
+// ways to draw
+const PULLED: u32 = 0 // the shader reads the corners itself
+const INSTANCES: u32 = 1 // ... one triangle per instance
+const FETCHED: u32 = 2
+const INDEXED: u32 = 3
+const PER_INSTANCE: u32 = 4 // place per vertex, color per instance
+const WAYS: u32 = 5
+
+struct Rig {
+    d: *mut device.Device,
+    s: *mut stream.Stream,
+    data: memory.Buffer,
+    want: u64,
+    vertex: [program.Program; 2], // pulled, fetched
+    pixel: [program.Program; 2], // smooth, flat
+    random: scene.Random,
+}
+
+fn seed_of(picture: u32) -> u32 { return picture *% 0x9E3779B1 | 1 }
+
+fn source(r: *mut Rig, at: u64, bytes: u64, stride: u32) -> types.Source {
+    return types.Source { at: (*r).data.at + at, bytes: bytes, stride: stride, per_instance: false }
+}
+
+fn corners(r: *mut Rig, stride: u32) -> types.Source { return source(r, CORNERS_AT, CORNERS_BYTES, stride) }
+
+// ---- one draw
+
+fn random_look(r: *mut Rig) -> scene.Look {
+    let modes: [u32; 6] = [types.CULL_NONE, types.CULL_NONE, types.CULL_NONE, types.CULL_FRONT, types.CULL_BACK, types.CULL_BOTH]
+    var a: types.Area = types.Area { x0: 0, y0: 0, x1: scene.SIZE as i64 - 1, y1: scene.SIZE as i64 - 1 }
+    if scene.below(&(*r).random, 3) == 0 {
+        a.x0 = scene.below(&(*r).random, 128) as i64
+        a.y0 = scene.below(&(*r).random, 128) as i64
+        a.x1 = a.x0 + scene.below(&(*r).random, 128) as i64
+        a.y1 = a.y0 + scene.below(&(*r).random, 128) as i64
+    }
+    return scene.Look {
+        cull: modes[scene.below(&(*r).random, 6) as usize], clockwise: scene.below(&(*r).random, 2) == 0, flat: scene.below(&(*r).random, 3) == 0, area: a,
+    }
+}
+
+// The viewport may be larger than the target or stand upside down; the shader gets what turns pixels into its coordinates.
+fn random_viewport(r: *mut Rig, scale: u64) -> [f32; 6] {
+    var v: [f32; 6] = [0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f]
+    if scene.below(&(*r).random, 3) == 0 { v = [0.0f - 64.0f, 0.0f - 32.0f, 512.0f, 320.0f, 0.0f, 1.0f] }
+    if scene.below(&(*r).random, 3) == 0 {
+        v[1] = v[1] + v[3]
+        v[3] = 0.0f - v[3]
+    }
+    scene.put(scale, 0, 2.0f / v[2])
+    scene.put(scale, 1, 2.0f / v[3])
+    scene.put(scale, 2, 0.0f - 2.0f * v[0] / v[2] - 1.0f)
+    scene.put(scale, 3, 0.0f - 2.0f * v[1] / v[3] - 1.0f)
+    return v
+}
+
+fn attributes(r: *mut Rig, f: *mut types.Fetch, per_instance: bool) {
+    (*f).source[2] = corners(r, scene.VERTEX_BYTES as u32)
+    (*f).source[5] = corners(r, scene.VERTEX_BYTES as u32)
+    if per_instance {
+        (*f).source[5].stride = scene.VERTEX_BYTES as u32 * 3
+        (*f).source[5].per_instance = true
+    }
+    (*f).attribute[0] = types.Attribute {
+        location: paintshaders.COLOR_INPUT, source: 5, offset: 16, format: surface.RGBA32_FLOAT, components: 4, whole: false,
+    }
+    (*f).attribute[1] = types.Attribute {
+        location: paintshaders.PLACE_INPUT, source: 2, offset: 0, format: surface.RGBA32_FLOAT, components: 4, whole: false,
+    }
+    (*f).nattributes = 2
+}
+
+fn write_indices(r: *mut Rig, d: *mut types.Draw, number: u32) {
+    let at: u64 = INDICES_AT + (number as u64) * 256
+    let wide: bool = scene.below(&(*r).random, 2) == 0
+    var i: u32 = 0
+    while i < PER_DRAW * 3 {
+        let k: usize = (INDEX_LEAD + i) as usize
+        if wide { rt.st32((*r).data.map + at, k, i) } else { rt.st16((*r).data.map + at, k, i as u16) }
+        i = i + 1
+    }
+    (*d).indexed = true
+    (*d).indices = source(r, at, 256, 2)
+    if wide { (*d).indices.stride = 4 }
+    (*d).base = (*d).first
+    (*d).first = INDEX_LEAD
+}
+
+fn table(r: *mut Rig, p: *mut program.Program, scale: u32, target: u32) -> u32 {
+    let t: stream.State = stream.table((*r).s, (*p).shader.nsurfaces as u32)
+    var i: usize = 0
+    while i < (*p).shader.nsurfaces {
+        let slot: u32 = (*p).shader.surface[i]
+        var entry: u32 = target
+        if slot == paintshaders.CORNERS { entry = surface.buffer((*r).s, (*r).data.at + CORNERS_AT, CORNERS_BYTES) }
+        if slot == paintshaders.SCALE { entry = surface.buffer((*r).s, stream.base_of((*r).s) + (scale as u64), 16) }
+        rt.st32(t.map, i, entry)
+        i = i + 1
+    }
+    return t.offset
+}
+
+fn target(r: *mut Rig) -> u32 {
+    var i: surface.Image = surface.Image {
+        at: (*r).data.at, width: scene.SIZE, height: scene.SIZE, pitch: scene.SIZE * 4, format: surface.RGBA8_UNORM, shared: false,
+    }
+    return surface.image((*r).s, &i, surface.TARGET)
+}
+
+fn add(r: *mut Rig, p: *mut pen.Pen, number: u32) {
+    let way: u32 = scene.below(&(*r).random, WAYS)
+    var look: scene.Look = random_look(r)
+    var f: types.Fetch = types.fetch_new()
+    pen.prepare(p)
+    let scale: stream.State = stream.state((*r).s, 64, 64)
+    let viewport: [f32; 6] = random_viewport(r, scale.map)
+    let pulled: bool = way == PULLED || way == INSTANCES
+    let vertex: *mut program.Program = &(*r).vertex[(!pulled) as usize]
+    let pixel: *mut program.Program = &(*r).pixel[look.flat as usize]
+    let start: u32 = number * PER_DRAW
+    var d: types.Draw = types.Draw {
+        vertex: vertex, pixel: pixel, vertex_table: table(r, vertex, scale.offset, 0), pixel_table: table(r, pixel, 0, target(r)), fetch: &f,
+        topology: types.LIST, cull: look.cull, clockwise: look.clockwise, viewport: viewport, area: look.area, write_mask: 15, indexed: false,
+        indices: source(r, 0, 0, 0), count: PER_DRAW * 3, first: start * 3, base: 0, instances: 1, first_instance: 0,
+    }
+    if !pulled { attributes(r, &f, way == PER_INSTANCE) }
+    if way == INDEXED { write_indices(r, &d, number) }
+    var shown: u32 = PER_DRAW
+    if way == INSTANCES {
+        d.count = 3
+        d.first = 0
+        d.instances = PER_DRAW
+        d.first_instance = start
+    }
+    if way == PER_INSTANCE { // the first triangle in its own color
+        d.count = 3
+        d.first_instance = start
+        look.flat = true
+        shown = 1
+    }
+    pen.draw(p, &d)
+    paint(r, start, shown, &look)
+}
+
+// ---- one picture
+
+fn paint(r: *mut Rig, start: u32, count: u32, look: *mut scene.Look) {
+    var i: u32 = 0
+    while i < count {
+        var t: scene.Triangle = scene.make(&(*r).random)
+        scene.store(&t, (*r).data.map + CORNERS_AT + ((start + i) as u64) * scene.VERTEX_BYTES * 3)
+        scene.paint(&t, look, (*r).want)
+        i = i + 1
+    }
+}
+
+fn job(r: *mut Rig, picture: u32) -> bool {
+    (*r).random = scene.Random { seed: seed_of(picture) }
+    let ground: u32 = scene.below(&(*r).random, 0xFAFAFA)
+    scene.reset((*r).want, ground)
+    scene.reset((*r).data.map, ground)
+    if !stream.rewind((*r).s) { return false }
+    var p: pen.Pen = pen.start((*r).s)
+    var k: u32 = 0
+    while k < DRAWS {
+        add(r, &p, k)
+        k = k + 1
+    }
+    base.flush((*r).s)
+    return stream.submit((*r).s) && stream.wait((*r).s, PATIENCE)
+}
+
+fn run(r: *mut Rig, start: u64) -> i32 {
+    let count: u32 = numbers.argument(start, 1, 100)
+    let first: u32 = numbers.argument(start, 2, 1)
+    var checked: u64 = 0
+    var i: u32 = first
+    while i < first + count {
+        if !job(r, i) {
+            io.fmt_print(f"FAIL  the GPU did not finish picture {i}\n")
+            return 1
+        }
+        let at: usize = scene.compare((*r).want, (*r).data.map, &checked)
+        if at < 65536 {
+            io.fmt_print(f"FAIL  picture {i}, x {at as u64 % 256}, y {at as u64 / 256}: want {rt.ld32((*r).want, at):x} got {rt.ld32((*r).data.map, at):x}\n")
+            return 1
+        }
+        i = i + 1
+    }
+    io.fmt_print(f"OK    {count} pictures, {checked} pixels agree\n")
+    return 0
+}
+
+fn write_trace(r: *mut Rig, start: u64) -> i32 {
+    if job(r, numbers.argument(start, 4, 1)) && trace.save((*r).d, rt.arg_ptr(start, 3)) { return 0 }
+    return 1
+}
+
+fn load(code: *mut pool.Pool, s0: gen.Shader) -> program.Program {
+    var s: gen.Shader = s0
+    if s.fault != 0 { io.fmt_print(f"FAIL  a shader does not compile: {s.fault}\n") }
+    return program.load(code, &s)
+}
+
+fn main(start: u64) -> i32 {
+    let traced: bool = numbers.word_is(start, 1, "trace")
+    var d: device.Device = device.open_first()
+    if traced {
+        device.shut(&d)
+        d = device.offline(numbers.argument(start, 2, 0x5916))
+    }
+    if d.chip.id == 0 {
+        io.print("SKIP  no GPU this driver knows\n")
+        return 2
+    }
+    var code: pool.Pool = pool.pool_new(&d, memory.CODE)
+    var s: stream.Stream = stream.stream_new(&d)
+    let generation: u32 = d.chip.gen
+    var r: Rig = Rig {
+        d: &d, s: &s, data: memory.make(&d, DATA_BYTES, memory.DATA), want: rt.heap_alloc(IMAGE_BYTES as usize),
+        vertex: [load(&code, paintshaders.vertex(generation, false)), load(&code, paintshaders.vertex(generation, true))],
+        pixel: [load(&code, paintshaders.pixel(generation, false)), load(&code, paintshaders.pixel(generation, true))], random: scene.Random { seed: 1 },
+    }
+    var rc: i32 = 1
+    if r.data.handle != 0 {
+        if traced { rc = write_trace(&r, start) } else { rc = run(&r, start) }
+    }
+    stream.stream_free(&s)
+    memory.drop(&d, &r.data)
+    pool.pool_free(&code)
+    device.shut(&d)
+    return rc
+}

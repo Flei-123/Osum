@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/scene.fi -- random triangles and what every pixel must show after they were painted one over the other.
+//
+// Corners lie on sixteenths of a pixel, which the hardware represents exactly. Only pixels close to an edge stay open: rounding decides there.
+
+import std.rt
+import gpu.gfx.draw.types
+
+export { Random, Triangle, Look, SIZE, VERTEX_BYTES, make, store, put, reset, paint, compare, below }
+
+const SIZE: u32 = 256
+const VERTEX_BYTES: u64 = 32 // x, y in pixels, -, w, color
+const PIXELS: usize = 65536
+const MARGIN: f64 = 0.03 // pixels
+const TOLERANCE: i64 = 2 // of 255
+const OPEN: u32 = 0xFFFFFFFF // alpha of a painted pixel is never 255
+
+struct Triangle { x: [f32; 3], y: [f32; 3], w: [f32; 3], color: [[u32; 4]; 3] }
+
+// how a draw shows its triangles
+struct Look { cull: u32, clockwise: bool, flat: bool, area: types.Area }
+
+struct Edge { a: f64, b: f64, c: f64 }
+
+struct Random { seed: u32 }
+
+fn below(random: *mut Random, n: u32) -> u32 {
+    var x: u32 = (*random).seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    (*random).seed = x
+    return (x >> 3) % n
+}
+
+fn sixteenths(random: *mut Random) -> f32 { return (below(random, SIZE * 16 + 1024) as f32 - 512.0f) / 16.0f }
+
+fn make(random: *mut Random) -> Triangle {
+    var t: Triangle = Triangle { x: [0.0f; 3], y: [0.0f; 3], w: [1.0f; 3], color: [[0 as u32; 4]; 3] }
+    let level: bool = below(random, 2) == 0
+    var i: usize = 0
+    while i < 3 {
+        t.x[i] = sixteenths(random)
+        t.y[i] = sixteenths(random)
+        if !level { t.w[i] = 1.0f + (below(random, 32) as f32) / 16.0f }
+        var c: usize = 0
+        while c < 4 {
+            t.color[i][c] = below(random, 251)
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return t
+}
+
+fn put(at: u64, i: usize, x: f32) { *((at + (i as u64) * 4) as *mut f32) = x }
+
+fn store(t: *mut Triangle, at: u64) {
+    var i: usize = 0
+    while i < 3 {
+        let v: u64 = at + (i as u64) * VERTEX_BYTES
+        put(v, 0, (*t).x[i])
+        put(v, 1, (*t).y[i])
+        put(v, 2, 0.0f)
+        put(v, 3, (*t).w[i])
+        var c: usize = 0
+        while c < 4 {
+            put(v, 4 + c, ((*t).color[i][c] as f32) / 255.0f)
+            c = c + 1
+        }
+        i = i + 1
+    }
+}
+
+// ---- reference
+
+fn reset(want: u64, x: u32) {
+    var i: usize = 0
+    while i < PIXELS {
+        rt.st32(want, i, x)
+        i = i + 1
+    }
+}
+
+// distance from the line through two corners in pixels, positive on the inner side
+fn edge(t: *mut Triangle, i: usize, j: usize, sign: f64) -> Edge {
+    let dx: f64 = (*t).x[j] as f64 - (*t).x[i] as f64
+    let dy: f64 = (*t).y[j] as f64 - (*t).y[i] as f64
+    return Edge { a: 0.0 - dy * sign, b: dx * sign, c: (dy * ((*t).x[i] as f64) - dx * ((*t).y[i] as f64)) * sign }
+}
+
+fn doubled_area(t: *mut Triangle) -> f64 {
+    let ax: f64 = (*t).x[1] as f64 - (*t).x[0] as f64
+    let ay: f64 = (*t).y[1] as f64 - (*t).y[0] as f64
+    return ax * ((*t).y[2] as f64 - (*t).y[0] as f64) - ay * ((*t).x[2] as f64 - (*t).x[0] as f64)
+}
+
+fn is_culled(l: *mut Look, area: f64) -> bool {
+    if area == 0.0 { return true }
+    let front: bool = (area > 0.0) == (*l).clockwise // y points down
+    return (*l).cull == types.CULL_BOTH || (front && (*l).cull == types.CULL_FRONT) || (!front && (*l).cull == types.CULL_BACK)
+}
+
+fn color_at(t: *mut Triangle, l: *mut Look, share: *mut [f64; 3]) -> u32 {
+    var weight: [f64; 3] = [1.0, 0.0, 0.0]
+    if !(*l).flat {
+        var i: usize = 0
+        while i < 3 {
+            weight[i] = (*share)[i] / ((*t).w[i] as f64)
+            i = i + 1
+        }
+    }
+    let sum: f64 = weight[0] + weight[1] + weight[2]
+    var x: u32 = 0
+    var c: usize = 0
+    while c < 4 {
+        let v: f64 = weight[0] * ((*t).color[0][c] as f64) + weight[1] * ((*t).color[1][c] as f64) + weight[2] * ((*t).color[2][c] as f64)
+        x = x | (((v / sum + 0.5) as u32) << ((c * 8) as u32))
+        c = c + 1
+    }
+    return x
+}
+
+struct Shape { e: [Edge; 3], length: [f64; 3], area: f64 }
+
+fn squared(x: f64) -> f64 { return x * x }
+
+fn pixel(t: *mut Triangle, l: *mut Look, s: *mut Shape, want: u64, x: i64, y: i64) {
+    var share: [f64; 3] = [0.0, 0.0, 0.0]
+    var close: bool = false
+    var i: usize = 0
+    while i < 3 {
+        let e: Edge = (*s).e[i]
+        let d: f64 = e.a * (x as f64 + 0.5) + e.b * (y as f64 + 0.5) + e.c
+        // compares the distance without its square root
+        if squared(d) < squared(MARGIN) * (*s).length[i] { close = true } else if d < 0.0 { return }
+        share[(i + 2) % 3] = d / (*s).area
+        i = i + 1
+    }
+    let at: usize = (y * (SIZE as i64) + x) as usize
+    if close { rt.st32(want, at, OPEN) } else { rt.st32(want, at, color_at(t, l, &share)) }
+}
+
+fn paint(t: *mut Triangle, l: *mut Look, want: u64) {
+    let area: f64 = doubled_area(t)
+    if is_culled(l, area) { return }
+    var sign: f64 = 1.0
+    if area < 0.0 { sign = 0.0 - 1.0 }
+    var s: Shape = Shape { e: [edge(t, 0, 1, sign), edge(t, 1, 2, sign), edge(t, 2, 0, sign)], length: [0.0, 0.0, 0.0], area: area * sign }
+    var i: usize = 0
+    while i < 3 {
+        s.length[i] = squared(s.e[i].a) + squared(s.e[i].b)
+        i = i + 1
+    }
+    var y: i64 = (*l).area.y0
+    while y <= (*l).area.y1 {
+        var x: i64 = (*l).area.x0
+        while x <= (*l).area.x1 {
+            pixel(t, l, &s, want, x, y)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn near(a: u32, b: u32) -> bool {
+    var c: u32 = 0
+    while c < 32 {
+        let d: i64 = ((a >> c) & 255) as i64 - ((b >> c) & 255) as i64
+        if d > TOLERANCE || d < 0 - TOLERANCE { return false }
+        c = c + 8
+    }
+    return true
+}
+
+// number of the first wrong pixel, or PIXELS; adds the pixels that were checked
+fn compare(want: u64, got: u64, checked: *mut u64) -> usize {
+    var i: usize = 0
+    while i < PIXELS {
+        let w: u32 = rt.ld32(want, i)
+        if w != OPEN {
+            if !near(w, rt.ld32(got, i)) { return i }
+            unsafe { *checked = *checked + 1 }
+        }
+        i = i + 1
+    }
+    return PIXELS
+}

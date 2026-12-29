@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/place.fi -- where triangles end up on the target: viewport, clipping, scissor and culling.
+
+import std.rt
+import gpu.gfx.stream
+import gpu.gfx.draw.types
+
+export { place, bounds, is_empty }
+
+const VIEWPORT_CLIP: u32 = 0x78210000
+const VIEWPORT_DEPTH: u32 = 0x78230000
+const SCISSOR: u32 = 0x780F0000
+const CLIP: u32 = 0x78120002
+const SF: u32 = 0x78130002
+const RASTER: u32 = 0x78500003
+
+const CLIP_CULL: u32 = 0x00040400 // early culling, statistics
+const CLIP_MODE: u32 = 0xD4000001 // on, depth from 0 to 1, guard band; the first vertex of a triangle provokes
+const CLIP_POINTS: u32 = 0x0003FFE0 // point sizes from 1/8 to 255 7/8
+const NON_PERSPECTIVE: u32 = 1 << 8
+const SF_LINES: u32 = 0x00080402 // lines one pixel wide, viewport on, statistics
+const SF_POINTS: u32 = 0x02004808
+const RASTER_MODE: u32 = 0x04801003 // near and far plane, scissor, rules of the newer APIs
+const COUNTER_CLOCKWISE: u32 = 1 << 21
+
+const REACH: f32 = 16384.0 // pixels around the middle that the rasterizer can count
+
+fn low_of(a: f32, b: f32) -> f32 {
+    if b < a { return b }
+    return a
+}
+
+fn high_of(a: f32, b: f32) -> f32 {
+    if b > a { return b }
+    return a
+}
+
+fn float(p: u64, i: usize, x: f32) { *((p + (i as u64) * 4) as *mut f32) = x }
+
+// Inside the band around the viewport nothing needs to be clipped: the scissor cuts it. Coordinates are those of the viewport, -1 to 1.
+fn guard_band(p: u64, i: usize, scale: f32, middle: f32, low: f32, high: f32) {
+    if scale == 0.0 { return }
+    var reach: f32 = scale
+    if reach < 0.0 { reach = 0.0 - reach }
+    let center: f32 = (low_of(low, middle - reach) + high_of(high, middle + reach)) / 2.0
+    let a: f32 = (center - REACH - middle) / scale
+    let b: f32 = (center + REACH - middle) / scale
+    float(p, i, low_of(a, b))
+    float(p, i + 1, high_of(a, b))
+}
+
+fn axis(p: u64, k: usize, start: f32, size: f32, low: i64, high: i64) {
+    let half: f32 = size / 2.0
+    float(p, k, half)
+    float(p, 3 + k, start + half)
+    guard_band(p, 8 + k * 2, half, start + half, low as f32, high as f32)
+    float(p, 12 + k * 2, low_of(start, start + size))
+    float(p, 13 + k * 2, high_of(start, start + size) - 1.0)
+}
+
+fn viewport(s: *mut stream.Stream, r: *mut types.Draw) {
+    let t: stream.State = stream.state(s, 64, 64)
+    let v: [f32; 6] = (*r).viewport
+    axis(t.map, 0, v[0], v[2], (*r).area.x0, (*r).area.x1 + 1)
+    axis(t.map, 1, v[1], v[3], (*r).area.y0, (*r).area.y1 + 1)
+    float(t.map, 2, v[5] - v[4])
+    float(t.map, 5, v[4])
+    rt.st32(stream.command(s, VIEWPORT_CLIP), 1, t.offset)
+    let depth: stream.State = stream.state(s, 32, 32)
+    float(depth.map, 0, low_of(v[4], v[5]))
+    float(depth.map, 1, high_of(v[4], v[5]))
+    rt.st32(stream.command(s, VIEWPORT_DEPTH), 1, depth.offset)
+}
+
+// the part of the area that the viewport covers
+fn bounds(viewport: *mut [f32; 6], area: types.Area) -> types.Area {
+    var r: types.Area = area
+    let x0: i64 = (*viewport)[0] as i64
+    let x1: i64 = ((*viewport)[0] + (*viewport)[2]) as i64 - 1
+    let y0: i64 = low_of((*viewport)[1], (*viewport)[1] + (*viewport)[3]) as i64
+    let y1: i64 = high_of((*viewport)[1], (*viewport)[1] + (*viewport)[3]) as i64 - 1
+    if x0 > r.x0 { r.x0 = x0 }
+    if y0 > r.y0 { r.y0 = y0 }
+    if x1 < r.x1 { r.x1 = x1 }
+    if y1 < r.y1 { r.y1 = y1 }
+    return r
+}
+
+fn is_empty(a: *mut types.Area) -> bool { return (*a).x0 > (*a).x1 || (*a).y0 > (*a).y1 }
+
+fn scissor(s: *mut stream.Stream, a: *mut types.Area) {
+    let t: stream.State = stream.state(s, 32, 32)
+    rt.st32(t.map, 0, (((*a).y0 << 16) | (*a).x0) as u32)
+    rt.st32(t.map, 1, (((*a).y1 << 16) | (*a).x1) as u32)
+    rt.st32(stream.command(s, SCISSOR), 1, t.offset)
+}
+
+fn place(s: *mut stream.Stream, r: *mut types.Draw) {
+    viewport(s, r)
+    scissor(s, &(*r).area)
+    let c: u64 = stream.command(s, CLIP)
+    rt.st32(c, 1, CLIP_CULL)
+    rt.st32(c, 2, CLIP_MODE)
+    if (*(*r).pixel).shader.linear { rt.st32(c, 2, CLIP_MODE | NON_PERSPECTIVE) }
+    rt.st32(c, 3, CLIP_POINTS)
+    let f: u64 = stream.command(s, SF)
+    rt.st32(f, 1, SF_LINES)
+    rt.st32(f, 3, SF_POINTS)
+    var mode: u32 = RASTER_MODE | ((*r).cull << 16)
+    if !(*r).clockwise { mode = mode | COUNTER_CLOCKWISE }
+    rt.st32(stream.command(s, RASTER), 1, mode)
+}

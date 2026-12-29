@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/paintshaders.fi -- the shaders of triangles.fi. Corners are x, y, -, w, color; see scene.fi.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.gen
+import gpu.eu.compile
+import gpu.eu.slots
+
+export { vertex, pixel, CORNERS, SCALE, PLACE_INPUT, COLOR_INPUT }
+
+const CORNERS: u32 = 0 // buffers: the corners, and scale x, y, offset x, y of the viewport
+const SCALE: u32 = 1
+const PLACE_INPUT: u32 = 3 // locations
+const COLOR_INPUT: u32 = 7
+const SMOOTH: u32 = 1 // locations between the shaders
+const FLAT: u32 = 4
+
+fn word(p: *mut prog.Prog, slot: u32, base: u32, byte: u32) -> u32 {
+    return prog.ldbuf(p, op.T_F, slot, prog.bin(p, op.OP_IADD, base, prog.iconst(p, byte)))
+}
+
+fn corner(p: *mut prog.Prog) -> u32 {
+    let triangle: u32 = prog.bin(p, op.OP_IMUL, prog.ldin(p, op.T_I, slots.INSTANCE_INDEX), prog.iconst(p, 3))
+    let number: u32 = prog.bin(p, op.OP_IADD, prog.ldin(p, op.T_I, slots.VERTEX_INDEX), triangle)
+    return prog.bin(p, op.OP_IMUL, number, prog.iconst(p, 32))
+}
+
+fn position(p: *mut prog.Prog, x: u32, y: u32, w: u32) {
+    let zero: u32 = prog.iconst(p, 0)
+    let place: [u32; 2] = [x, y]
+    var k: u32 = 0
+    while k < 2 {
+        let scaled: u32 = prog.bin(p, op.OP_FMUL, place[k as usize], word(p, SCALE, zero, k * 4))
+        let moved: u32 = prog.bin(p, op.OP_FADD, scaled, word(p, SCALE, zero, 8 + k * 4))
+        prog.stout(p, slots.POSITION + k, prog.bin(p, op.OP_FMUL, moved, w))
+        k = k + 1
+    }
+    prog.stout(p, slots.POSITION + 2, prog.bin(p, op.OP_FMUL, w, prog.fconst(p, 0.5f)))
+    prog.stout(p, slots.POSITION + 3, w)
+}
+
+fn finish(p: *mut prog.Prog, options: gen.Options) -> gen.Shader {
+    let s: gen.Shader = compile.compile(p, options)
+    prog.prog_free(p)
+    return s
+}
+
+// reads the corners from a buffer or as attributes; the color goes out twice, the flat one as integers
+fn vertex(generation: u32, attributes: bool) -> gen.Shader {
+    var p: prog.Prog = prog.prog_new()
+    var at: u32 = 0
+    if attributes { position(&p, prog.ldin(&p, op.T_F, PLACE_INPUT * 4), prog.ldin(&p, op.T_F, PLACE_INPUT * 4 + 1), prog.ldin(&p, op.T_F, PLACE_INPUT * 4 + 3)) }
+    else {
+        at = corner(&p)
+        position(&p, word(&p, CORNERS, at, 0), word(&p, CORNERS, at, 4), word(&p, CORNERS, at, 12))
+    }
+    var c: u32 = 0
+    while c < 4 {
+        var color: u32 = 0
+        if attributes { color = prog.ldin(&p, op.T_F, COLOR_INPUT * 4 + c) } else { color = word(&p, CORNERS, at, 16 + c * 4) }
+        prog.stout(&p, SMOOTH * 4 + c, color)
+        let whole: u32 = prog.un(&p, op.OP_F2I, prog.bin(&p, op.OP_FADD, prog.bin(&p, op.OP_FMUL, color, prog.fconst(&p, 255.0f)), prog.fconst(&p, 0.5f)))
+        prog.stout(&p, FLAT * 4 + c, whole)
+        c = c + 1
+    }
+    return finish(&p, gen.Options { gen: generation, stage: gen.VERTEX, modes: 0, local: [1, 1, 1] })
+}
+
+fn pixel(generation: u32, flat: bool) -> gen.Shader {
+    var p: prog.Prog = prog.prog_new()
+    var c: u32 = 0
+    while c < 4 {
+        if flat {
+            let whole: u32 = prog.un(&p, op.OP_I2F, prog.ldin(&p, op.T_I, FLAT * 4 + c))
+            prog.stout(&p, c, prog.bin(&p, op.OP_FMUL, whole, prog.fconst(&p, 1.0f / 255.0f)))
+        } else { prog.stout(&p, c, prog.ldin(&p, op.T_F, SMOOTH * 4 + c)) }
+        c = c + 1
+    }
+    return finish(&p, gen.Options { gen: generation, stage: gen.PIXEL, modes: 0, local: [1, 1, 1] })
+}
