@@ -2,7 +2,7 @@
 
 `libvulkan.so.1` of OrientOS: the Vulkan API, 1.3 in parts. Commands are recorded (`vkcmd.fi`, `vkdraw.fi`, `vkpass.fi`) and carried
 out inside `vkQueueSubmit` (`vkexec.fi`, `vkrender.fi`). Draws go to the GPU when `intel/draws.fi` takes them, otherwise to the CPU
-renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU.
+renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_VULKAN=gpu` turns a draw the GPU cannot take into a lost device.
 
 | file | job |
 |---|---|

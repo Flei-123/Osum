@@ -2,7 +2,7 @@
 // lib/vulkan/intel/engine.fi -- the one GPU of the process and the job that is being written for it.
 //
 // Draws collect in a job. finish() must run before the CPU touches memory a draw may have written, and before a submission ends.
-// OSUM_VULKAN=cpu keeps everything on the CPU.
+// OSUM_VULKAN=cpu keeps everything on the CPU; OSUM_VULKAN=gpu forbids it to draw: a submission the GPU cannot draw alone reports a lost device.
 import std.rt
 import std.env
 import gpu.i915.device
@@ -12,10 +12,15 @@ import gpu.gfx.stream
 import gpu.gfx.base
 import gpu.gfx.draw.pen
 
-export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, finish }
+export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, finish, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
+
+// who may draw
+const ANY: u32 = 0
+const CPU_ONLY: u32 = 1
+const GPU_ONLY: u32 = 2
 
 struct Engine {
     d: device.Device,
@@ -27,9 +32,25 @@ struct Engine {
 
 static mut ASKED: bool = false
 static mut ENGINE: u64 = 0
+static mut WHO: u32 = 0
+static mut REFUSED: bool = false // a draw was left out
+
+// Not env.get(): its string needs the garbage collector, which a C program that loads this library never starts.
+fn who_draws() -> u32 {
+    var value: rt.Buf = rt.buf_new()
+    var who: u32 = ANY
+    if env.get_into("OSUM_VULKAN", &value) && rt.buf_len(&value) == 3 {
+        let first: u8 = rt.buf_at(&value, 0)
+        if first == 'c' { who = CPU_ONLY }
+        if first == 'g' { who = GPU_ONLY }
+    }
+    rt.buf_free(&value)
+    return who
+}
 
 fn open() -> u64 {
-    if env.get("OSUM_VULKAN") == "cpu" { return 0 }
+    WHO = who_draws()
+    if WHO == CPU_ONLY { return 0 }
     var d: device.Device = device.open_first()
     if d.chip.id == 0 {
         device.shut(&d)
@@ -78,8 +99,16 @@ fn pen_of() -> *mut pen.Pen {
     return &(*e).p
 }
 
-// false = a job was lost, its pictures are incomplete
-fn finish() -> bool {
+// Tests ask for the GPU alone: a silent change to the CPU would draw the right picture and prove nothing.
+fn cpu_may_draw() -> bool {
+    if WHO == GPU_ONLY { REFUSED = true }
+    return !REFUSED
+}
+
+// false = a job was lost or a draw left out, the pictures are incomplete
+fn finish() -> bool { return finish_job() && !REFUSED }
+
+fn finish_job() -> bool {
     if ENGINE == 0 { return true }
     let e: *mut Engine = get()
     if !(*e).drawing { return !(*e).d.lost }

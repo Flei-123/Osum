@@ -22,6 +22,8 @@ grep -q "^VK DONE bad=0" "$D/ours.txt" && ck "OrientOS ICD: client passes" ok ||
 c=$(grep -c "^VK ok" "$D/ours.txt"); [ "$c" -ge 25 ] && ck "at least 25 client checks ok ($c)" ok || ck "at least 25 client checks ok ($c)" no
 grep "^VK case" "$D/lvp.txt" > "$D/lvp.cases"; grep "^VK case" "$D/ours.txt" > "$D/ours.cases"
 [ "$(wc -l < "$D/ours.cases")" -ge 5 ] && cmp -s "$D/lvp.cases" "$D/ours.cases" && ck "readback hashes == lavapipe (5 cases, byte identical)" ok || { ck "readback hashes == lavapipe (5 cases, byte identical)" no; diff "$D/lvp.cases" "$D/ours.cases" | head -6; }
+OSUM_VULKAN=cpu "$D/client" "$D/libvulkan.so.1" > "$D/cpu.txt" 2>&1
+grep "^VK case" "$D/cpu.txt" | cmp -s - "$D/lvp.cases" && ck "OSUM_VULKAN=cpu draws the same pictures" ok || ck "OSUM_VULKAN=cpu draws the same pictures" no
 mutate() {
     local name=$1 file=$2 expr=$3
     rm -rf "$D/m"; mkdir -p "$D/m"; cp -r lib "$D/m/lib"
@@ -48,6 +50,11 @@ VK_DRIVER_FILES=$LVP timeout 120 "$D/draw" libvulkan.so.1 1 "$D/lvpd" "$D/spv" >
 grep -q "^VK DONE bad=0" "$D/draw_lvp.txt" && ck "draw client: lavapipe reference passes" ok || ck "draw client: lavapipe reference passes" no
 timeout 120 stdbuf -o0 "$D/draw" "$D/libvulkan.so.1" 0 "$D/oursd" "$D/spv" > "$D/draw_ours.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/draw_ours.txt" && ck "draw client: OrientOS ICD passes" ok || { ck "draw client: OrientOS ICD passes" no; grep FAIL "$D/draw_ours.txt" | head; }
+if [ ! -e /dev/dri/renderD128 ]; then # with a GPU this would be allowed to draw
+    mkdir -p "$D/gpud"
+    OSUM_VULKAN=gpu timeout 120 "$D/draw" "$D/libvulkan.so.1" 0 "$D/gpud" "$D/spv" > "$D/draw_gpu.txt" 2>&1
+    grep -q "^VK FAIL draw tri submits" "$D/draw_gpu.txt" && ck "OSUM_VULKAN=gpu without a GPU loses the device" ok || ck "OSUM_VULKAN=gpu without a GPU loses the device" no
+fi
 draw_match() {
     local dir=$1 c r=0
     for c in $CASES; do
@@ -120,7 +127,7 @@ mutate_draw "viewport ignored" vulkan/vkrender.fi 's/if !(\*s).has_viewport {/if
 mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/dynamic/'
 mutate_draw "dynamic uniform offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/rt.ld64(d, 2)/'
 mutate_draw "render area ignored" vulkan/vkattach.fi 's/if area >> 32 == 0 { return r }/if true { return r }/'
-mutate_draw "first instance ignored" vulkan/vkrender.fi 's/(instance + i) as u32/i as u32/'
+mutate_draw "first instance ignored" vulkan/vkrender.fi 's/((\*r).instance + i) as u32/i as u32/'
 mutate_draw "instance rate ignored" vulkan/vkvertex.fi 's/if (\*v).per_instance {/if false {/'
 mutate_draw "repeat wrap ignored" gpu/cpu/sample.fi 's/if wrap == state.WRAP_REPEAT { return .*/if wrap == state.WRAP_REPEAT { return t }/;s/prog.bin(p, op.OP_ISUB, up, count)/up/'
 mutate_draw "texel centre ignored" gpu/cpu/sample.fi 's/if linear { x = .*//'
