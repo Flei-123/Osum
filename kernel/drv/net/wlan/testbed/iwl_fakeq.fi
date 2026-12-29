@@ -124,11 +124,16 @@ fn on_scd_cfg(ctx: u64, cb: u64, cn: u64) {
     set_field(ctx, q, QUEUE_CFG, 1)
     let ssn: u64 = octets.ld16(cb, SCD_SSN_OFF) & 0xFF
     if iwl_fakest.compat(ctx) {
-        set_field(ctx, q, QUEUE_RD, ssn)
-        set_field(ctx, q, QUEUE_WR, ssn)
+        park(ctx, q, ssn)
         return
     }
     if ssn != field(ctx, q, QUEUE_RD) { iwl_fakest.viol(ctx) }
+}
+
+// Both pointers of the queue go to `idx`: it is empty from there on.
+fn park(ctx: u64, q: u64, idx: u64) {
+    set_field(ctx, q, QUEUE_RD, idx)
+    set_field(ctx, q, QUEUE_WR, idx)
 }
 
 fn waiting(ctx: u64, q: u64) -> bool { return field(ctx, q, QUEUE_RD) != field(ctx, q, QUEUE_WR) }
@@ -150,10 +155,8 @@ fn frames_waiting(ctx: u64) -> bool {
 }
 
 fn tx_verdict(ctx: u64, q: u64, tb0: u64, first_len: u64, idx: u64, bc_base: u64) -> u64 {
-    let cfg: bool = field(ctx, q, QUEUE_CFG) != 0
     let sta: bool = field(ctx, q, QUEUE_STA) != 0
-    if !iwl_fakest.compat(ctx) { return iwl_faketx.tx_check(tb0, first_len, idx, bc_base, cfg, sta) }
-    if !cfg { return iwl_faketx.W_TX_CFG }
+    if !iwl_fakest.compat(ctx) { return iwl_faketx.tx_check(tb0, first_len, idx, bc_base, field(ctx, q, QUEUE_CFG) != 0, sta) }
     if !sta { return iwl_faketx.W_TX_STA }
     if octets.ld16(tb0, 2) != ((q << 8) | idx) { return iwl_faketx.W_TX_SEQ }
     return 0
@@ -265,6 +268,11 @@ fn flush(ctx: u64, mask: u64) {
 
 fn queue_doorbell(ctx: u64, q: u64, v: u64, bc_base: u64) {
     let wr: u64 = v & 0xFF
+    // Linux writes the start pointer before the command that switches the queue on. A queue that is off sends nothing.
+    if iwl_fakest.compat(ctx) && field(ctx, q, QUEUE_CFG) == 0 {
+        park(ctx, q, wr)
+        return
+    }
     if field(ctx, q, QUEUE_RD) == wr {
         let un: u64 = field(ctx, q, QUEUE_UNACK)
         if un != 0 {

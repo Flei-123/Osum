@@ -97,6 +97,7 @@ mkimg joinok "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-good.conf"
 mkimg joinbad "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-bad.conf"
 mkimg joinnative "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-good.conf"
 mkimg rekey "$PK_NATIVE" "$D/s-rekey.sh" "$D/wlan-good.conf"
+mkimg fwassert "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-good.conf"
 runvm native "fakewlan" "-nic user,model=e1000" &
 runvm compat "fakewlan iwlcompat" "-nic user,model=e1000" &
 runvm load "" "-nic none" &
@@ -107,9 +108,11 @@ runvm joinnative "fakewlan" "-nic user,model=e1000" &
 # through set_key while traffic flows. Green on the old shim too: the bed answers commands at once, so it guards the rekey
 # path, it does not reproduce the nested-command warning (that one has host mutants in run.sh).
 runvm rekey "fakewlan iwlcompat fakerekey" "-nic user,model=e1000" &
+# The firmware asserts once, on the first scan.
+runvm fwassert "fakewlan iwlcompat iwlscanassert" "-nic user,model=e1000" &
 wait
 
-for v in native compat load joinok joinbad joinnative rekey; do
+for v in native compat load joinok joinbad joinnative rekey fwassert; do
     has "$D/$v.klar" "==END==" "$v: script ran to the end"
     hasnot "$D/$v.klar" "EXCEPTION" "$v: no kernel exception"
 done
@@ -144,8 +147,13 @@ hasre "$D/rekey.klar" ' rekey=1 rekeybad=0' "rekey: /proc/wlan counts one accept
 hasnot "$D/rekey.klar" "a command is already active" "rekey: the driver never sent a command while another was active"
 hasre "$D/rekey.klar" '3 transmitted, [1-3] received' "rekey: ping still works after the new group key"
 has "$D/joinbad.klar" "3 transmitted, 0 received" "join: wrong passphrase gives no ping replies"
-hasre "$D/joinbad.klar" 'lkpi: restart attempt [0-9] rc 0' "restart: after the firmware error of the bad join the shim starts the driver again"
-hasnot "$D/joinbad.klar" "restart attempt 2 rc" "restart: the first attempt succeeds (the vif stays visible to the driver while it is added again)"
+hasre "$D/joinbad.klar" 'fakeap: m2 badmic' "join: the access point rejects the handshake made with the wrong passphrase"
+hasnot "$D/joinbad.klar" "fakefw: tx bad" "join: every TX descriptor stays well formed while the driver tries again and again"
+hasnot "$D/joinbad.klar" "restart requested by the driver" "join: leaving after the bad join does not cost a firmware restart"
+hasre "$D/fwassert.klar" 'lkpi: restart attempt 1 rc 0' "restart: after the firmware assert the shim starts the driver again"
+hasnot "$D/fwassert.klar" "restart attempt 2 rc" "restart: the first attempt succeeds (the vif stays visible to the driver while it is added again)"
+has "$D/fwassert.klar" "fakeap: m4 ok" "restart: the driver joins the network afterwards"
+hasre "$D/fwassert.klar" '3 transmitted, [1-3] received' "restart: DHCP and ping work afterwards"
 hasnot "$D/joinnative.klar" "fakeap: auth" "control: without iwlcompat the real driver is absent, so no auth frame reaches the fake access point"
 hasnot "$D/joinnative.klar" "lkpi:" "control: without iwlcompat the compat module never ran"
 has "$D/load.klar" "drvstore: fw ok $FW_NAME" "load: kernel served the pinned firmware to the module"
