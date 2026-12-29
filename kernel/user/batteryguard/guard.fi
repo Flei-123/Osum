@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// powerd's side of the low-battery guard: reads the kernel's one battery view, asks lib/power/lowbatt.fi, acts.
+profile kernel
+
+import batteryguard.notice
+import libc.clockapi
+import libc.text
+import lineout
+import msg
+import powercmd
+import power.lowbatt
+import shell.hwcaps
+import ulib
+
+export { start, tick }
+
+const SAMPLE_MS: u64 = 1000
+const MS_PER_TICK: u64 = 10
+const STATE_CHARGING_BIT: u64 = 2
+const NOTE_PRIO: u64 = 1
+const URGENT_PRIO: u64 = 2
+const NOTE_MAX: u64 = 192
+
+static mut guard: lowbatt.Guard = lowbatt.Guard {
+    trusted: 0, since_jump: 0, since_warn: 0, since_urgent: 0, since_critical: 0,
+    since_rearm: 0, announced: 0, deadline: 0, last_ms: 0,
+}
+static mut next_ms: u64 = 0
+static mut shown_secs: u64 = 0
+static mut note: [u8; 192] = [0 as u8; 192]
+
+static mut k_warn: [u8; 13] = "battery.warn\0"
+static mut k_urgent: [u8; 15] = "battery.urgent\0"
+static mut k_critical: [u8; 17] = "battery.critical\0"
+static mut w_open: [u8; 3] = " (\0"
+static mut w_min: [u8; 6] = " min)\0"
+static mut m_warn: [u8; 26] = "powerd: battery warn pct=\0"
+static mut m_urgent: [u8; 28] = "powerd: battery urgent pct=\0"
+static mut m_count: [u8; 31] = "powerd: battery countdown pct=\0"
+static mut m_abort: [u8; 36] = "powerd: battery countdown aborted=1\0"
+static mut m_down: [u8; 30] = "powerd: battery shutdown pct=\0"
+
+fn start() {
+    guard = lowbatt.guard_new()
+    let _m: u64 = msg.init()
+    notice.publish(0)
+}
+
+fn now_ms() -> u64 {
+    return clockapi.ticks() * MS_PER_TICK
+}
+
+fn read_value(field: u64) -> u64 {
+    let v: u64 = ulib.sys(hwcaps.SYS_PWRGET, field, 0, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn sample(now: u64) -> lowbatt.Sample {
+    let present: bool = read_value(hwcaps.PG_BATPRESENT) != 0
+    let pct: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_BATPERCENT, 0, 0)
+    var s: lowbatt.Sample = lowbatt.Sample { now_ms: now, present: present, valid: false, mains: false, percent: 0 }
+    if present && !ulib.bad(pct) && pct <= 100 {
+        s.valid = read_value(hwcaps.PG_BATVALID) != 0
+        s.percent = pct
+    }
+    s.mains = read_value(hwcaps.PG_AC) != 0 || (read_value(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0
+    return s
+}
+
+fn say(line: u64, value: u64) {
+    lineout.add_text(line)
+    lineout.add_num(value)
+    lineout.end_line()
+}
+
+// The text of key `k`, followed by the remaining time when the battery knows it.
+fn post(k: u64, prio: u64) {
+    let _c: bool = msg.changed()
+    let at: u64 = (&note[0 as usize]) as u64
+    ulib.strncpy(at, msg.get(k), NOTE_MAX - 32)
+    let minutes: u64 = read_value(hwcaps.PG_BATMINUTES)
+    if minutes != 0 {
+        var num: [u8; 24] = [0 as u8; 24]
+        let n: u64 = text.digits(minutes, (&num[0 as usize]) as u64, false)
+        num[n as usize] = 0 as u8
+        ulib.strcat(at, (&w_open[0 as usize]) as u64)
+        ulib.strcat(at, (&num[0 as usize]) as u64)
+        ulib.strcat(at, (&w_min[0 as usize]) as u64)
+    }
+    let _r: u64 = ulib.noti_post(prio, at, text.length(at))
+}
+
+fn act(a: u64, pct: u64) {
+    if a == lowbatt.ACT_WARN {
+        say((&m_warn[0 as usize]) as u64, pct)
+        post((&k_warn[0 as usize]) as u64, NOTE_PRIO)
+    } else if a == lowbatt.ACT_URGENT {
+        say((&m_urgent[0 as usize]) as u64, pct)
+        post((&k_urgent[0 as usize]) as u64, URGENT_PRIO)
+    } else if a == lowbatt.ACT_COUNTDOWN {
+        say((&m_count[0 as usize]) as u64, pct)
+        // The countdown must be seen: wake a screen the idle timer turned off.
+        let _b: u64 = ulib.sys(hwcaps.SYS_PWRSET, hwcaps.PS_BLANK, 0, 0)
+        post((&k_critical[0 as usize]) as u64, URGENT_PRIO)
+    } else if a == lowbatt.ACT_ABORT {
+        lineout.add_text((&m_abort[0 as usize]) as u64)
+        lineout.end_line()
+    } else if a == lowbatt.ACT_SHUTDOWN {
+        say((&m_down[0 as usize]) as u64, pct)
+        powercmd.shut_down()
+    }
+}
+
+// Call as often as convenient; true while the shutdown countdown runs.
+fn tick(warn: u64, shutdown: u64) -> bool {
+    let now: u64 = now_ms()
+    if now < next_ms {
+        return shown_secs != 0
+    }
+    next_ms = now + SAMPLE_MS
+    var lim: lowbatt.Limits = lowbatt.limits_clamped(warn, shutdown)
+    var s: lowbatt.Sample = sample(now)
+    let a: u64 = lowbatt.step(&guard, &s, &lim)
+    let secs: u64 = lowbatt.seconds_left(&guard, now)
+    if secs != shown_secs {
+        shown_secs = secs
+        notice.publish(secs)
+    }
+    act(a, s.percent)
+    return secs != 0
+}

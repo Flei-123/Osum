@@ -11,6 +11,8 @@
 //   * the power source changes (mains in/out) or the file changes -> pwr profile, screen-off time
 //     (kernel `PS_BLANKAFTER`) and brightness for that source
 //   * idle time reaches the standby limit of the source -> standby (the same wish as the start menu)
+//   * the battery runs low -> batteryguard/guard.fi: warnings, countdown, the power menu's shutdown
+// Started by init as a system service, so it runs as root with nobody signed in.
 // Every decision is one line on the console: "powerd: lid closed mains=0 action=sleep".
 // Hibernate (S4) has no user-space entry yet: it is logged and falls back to sleep.
 profile kernel
@@ -22,7 +24,8 @@ import lineout
 import libc.io
 import power.policy
 import power.blstore
-import power.lowbatt
+import batteryguard.guard
+import powercmd
 import fui.traypower
 
 export { u_start }
@@ -36,8 +39,6 @@ static mut t_conf: [u8; 16] = "/etc/power.conf\0"
 static mut t_bl: [u8; 20] = "/etc/backlight.conf\0"
 static mut m_blr: [u8; 28] = "powerd: backlight restored \0"
 static mut m_bls: [u8; 26] = "powerd: backlight saved \0\0"
-static mut t_svc: [u8; 13] = "/run/svc.cmd\0"
-static mut t_down: [u8; 10] = "shutdown\n\0"
 static mut m_start: [u8; 18] = "powerd: on, conf \0"
 static mut m_src: [u8; 22] = "powerd: source mains=\0"
 static mut m_prof: [u8; 10] = " profile=\0"
@@ -51,9 +52,6 @@ static mut m_sby: [u8; 34] = "powerd: standby after idle mains=\0"
 static mut m_rc: [u8; 27] = "powerd: standby result rc=\0"
 static mut m_inj: [u8; 19] = "powerd: inject rc=\0"
 static mut m_stat: [u8; 16] = "powerd: status \0"
-static mut m_lowwarn: [u8; 48] = "Battery low: plug in the charger (10 % or less)\0"
-static mut m_lowdown: [u8; 39] = "Battery critical: shutting down at 5 %\0"
-static mut m_lowlog: [u8; 30] = "powerd: battery low event at \0"
 static mut m_use: [u8; 39] = "powerd: usage: powerd [inject L P S A]\0"
 
 fn load(c: *mut policy.Conf, buf: u64) {
@@ -106,15 +104,6 @@ fn standby_now() {
     lineout.end_line()
 }
 
-fn shutdown_now() {
-    let fd: u64 = io.open((&t_svc[0 as usize]) as u64, 577)
-    if ulib.bad(fd) {
-        return
-    }
-    let _n: u64 = io.write(fd, (&t_down[0 as usize]) as u64, 9)
-    io.close(fd)
-}
-
 fn perform(a: u64) {
     if a == policy.ACT_HIBERNATE {
         lineout.add_text((&m_hib[0 as usize]) as u64)
@@ -126,40 +115,8 @@ fn perform(a: u64) {
     } else if a == policy.ACT_SLEEP {
         standby_now()
     } else if a == policy.ACT_SHUTDOWN {
-        shutdown_now()
+        powercmd.shut_down()
     }
-}
-
-static mut low_seen: u64 = 0
-
-fn battery_watch(mains: bool) {
-    let have: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_BATPRESENT, 0, 0)
-    if ulib.bad(have) || have == 0 {
-        return
-    }
-    let bv: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_BATVALID, 0, 0)
-    let pct: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_BATPERCENT, 0, 0)
-    let bs: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_BATSTATE, 0, 0)
-    if ulib.bad(pct) || ulib.bad(bs) {
-        return
-    }
-    let valid: bool = ulib.bad(bv) || bv != 0
-    let discharging: bool = !mains && (bs & 2) == 0
-    let lvl: u64 = lowbatt.level(valid, discharging, pct)
-    let ev: u64 = lowbatt.decide(lvl, pct, discharging, &low_seen)
-    if ev == lowbatt.EVENT_NONE {
-        return
-    }
-    lineout.add_text((&m_lowlog[0 as usize]) as u64)
-    lineout.add_num(pct)
-    lineout.end_line()
-    if ev == lowbatt.EVENT_WARN {
-        let _w: u64 = ulib.noti_post(1, (&m_lowwarn[0 as usize]) as u64, 47)
-        return
-    }
-    let _d: u64 = ulib.noti_post(1, (&m_lowdown[0 as usize]) as u64, 38)
-    let _s: u64 = clockapi.sleep_ms(1500)
-    shutdown_now()
 }
 
 static mut ap_src: u64 = 9
@@ -363,6 +320,7 @@ fn u_start(args: u64) -> u64 {
     lineout.add_text((&t_conf[0 as usize]) as u64)
     lineout.end_line()
     bl_restore()
+    guard.start()
     var bls: blstore.Saver = blstore.saver_new(bl_now())
     var lid: u64 = lid_now()
     var armed: u64 = 1
@@ -374,7 +332,7 @@ fn u_start(args: u64) -> u64 {
         }
         let mains: bool = on_mains()
         apply(&c, mains)
-        battery_watch(mains)
+        let counting: bool = guard.tick(c.battery_warn, c.battery_off)
         bl_tick(&bls)
         var mi: u64 = 0
         if mains {
@@ -400,7 +358,7 @@ fn u_start(args: u64) -> u64 {
             let _shown: u64 = ulib.sys(hwcaps.SYS_PWRSET, hwcaps.PS_BLANK, 0, 0)
         }
         let idle: u64 = ulib.sys(SYS_LOCK, OP_IDLE, 0, 0)
-        if !ulib.bad(idle) && policy.standby_due(&c, mains, idle, &armed) {
+        if !counting && !ulib.bad(idle) && policy.standby_due(&c, mains, idle, &armed) {
             lineout.add_text((&m_sby[0 as usize]) as u64)
             lineout.add_num(mi)
             lineout.end_line()
