@@ -232,13 +232,17 @@ grep -qa 'EXCEPTION' "$TMPD/l-text.txt" \
 
 # ---------------------------------------------------------- 8. was es kostet
 echo "== 8. was es kostet =="
-A=$(stat -c%s "$TMPD/k-fest"); B=$(stat -c%s "$TMPD/k-modul")
+# The driver's own code, not the file size: the inliner spends what one module frees somewhere else.
+driver_code() {
+    python3 -c 'import sys; sys.path.insert(0, "tools/audit"); import kernsize; print(kernsize.text_sizes(sys.argv[1]).get("ps2m", 0))' "$1"
+}
+A=$(driver_code "$TMPD/k-fest.elf"); B=$(driver_code "$TMPD/k-modul.elf")
 M=$(stat -c%s "$TMPD/ps2maus.omod")
-echo "        Kern mit ps2m.fi      $A Oktette"
-echo "        kernel without ps2m.fi     $B octets   (difference $((A-B)))"
+echo "        driver code in the ordinary kernel   $A bytes"
+echo "        driver code in the kernel without it $B bytes   (difference $((A-B)))"
 echo "        the module                 $M octets"
 echo "        davon Abbild im RAM   $(zwert "$TMPD/l-gut.txt" 'bytes=[0-9]+') Oktette in $(zwert "$TMPD/l-gut.txt" 'frames=[0-9]+') Rahmen"
-num "der Kern ohne den Treiber ist kleiner" "$((A-B))" gt 0
+num "the kernel without the driver carries less of its code" "$((A-B))" gt 0
 num "das Modul ist groesser als das, was aus dem Kern verschwand" "$M" gt "$((A-B))"
 
 # ------------------------------------------------------- 9. beide Stufen
