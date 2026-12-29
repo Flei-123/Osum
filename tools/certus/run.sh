@@ -33,8 +33,8 @@ hat() { grep -qaF "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- '$2' fehlt"; }
 for t in qemu-system-x86_64 python3; do
     command -v "$t" >/dev/null 2>&1 || { echo "CERTUS: skipped, $t missing"; exit 0; }
 done
-[ -d "$CERTUS_REPO/lib/browser" ] || {
-    echo "CERTUS: skipped, no Certus tree in $CERTUS_REPO"; exit 0; }
+[ "${CERTUS_BUILD:-1}" != 0 ] || { echo "CERTUS: skipped (CERTUS_BUILD=0)"; exit 0; }
+TREE=$(bash tools/certus/source.sh) || { echo "CERTUS: no Certus sources"; exit 1; }
 . "$ROOT/tools/lib/firnenv.sh"
 [ -x "$FIRNC" ] || {
     echo "CERTUS: skipped, $FIRNC missing"; exit 0; }
@@ -148,13 +148,13 @@ grep -aqE 'import libc\.mem([^a-z]|$)' <(cat kernel/user/uitheme/*.fi kernel/use
 grep -q 'fn gmem' kernel/user/uikit/uiglyph.fi \
     && ok "the glyph memory comes from its own 64 KiB pieces (gmem)" \
     || bad "gmem missing"
-grep -q 'hlplace.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
+grep -q 'hlplace.canvas(' "$TREE/lib/window/osum.fi" \
     && ok "the fourth back wall (lib/window/osum.fi) creates a wlib canvas" \
     || bad "lib/window/osum.fi creates no canvas"
 for f in b_back b_vor b_neu e_adr hlayout.button hlayout.entry; do
-    grep -q "$f" "$CERTUS_REPO/lib/window/osum.fi" && bad "the back wall still holds the widget $f (own tab strip and bar must show)"
+    grep -q "$f" "$TREE/lib/window/osum.fi" && bad "the back wall still holds the widget $f (own tab strip and bar must show)"
 done
-grep -q 'idle_sleep_on' "$CERTUS_REPO/lib/window/osum.fi" \
+grep -q 'idle_sleep_on' "$TREE/lib/window/osum.fi" \
     && ok "the back wall lets the host loop sleep when idle" \
     || bad "the back wall never calls idle_sleep_on (busy loop)"
 

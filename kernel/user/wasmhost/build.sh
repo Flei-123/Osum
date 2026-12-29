@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Stages /root/certus-ui/lib/wasm + Certus rt/std + OrientOS host + kernel/user/wasmhost/*.fi
+# Stages the Certus WASM runtime (sources: tools/certus/source.sh) + Certus rt/std + OrientOS host + kernel/user/wasmhost/*.fi
 # into one lean static OrientOS ELF (no browser UI).
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 ROOT=$(pwd)
 
 TARGET=${1:-$ROOT/.wasmhost-build/wasmhost.elf}
-CERTUS_REPO=${CERTUS_REPO:-/root/certus-ui}
-if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_REPO/firn.toolchain" ]; then
-    FIRN_VERSION=$(sed -n 's/^firn \([0-9][0-9.]*\)$/\1/p' "$CERTUS_REPO/firn.toolchain" | head -n 1)
+CERTUS_TREE=$(bash tools/certus/source.sh)
+if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_TREE/firn.toolchain" ]; then
+    FIRN_VERSION=$(sed -n 's/^firn \([0-9][0-9.]*\)$/\1/p' "$CERTUS_TREE/firn.toolchain" | head -n 1)
     export FIRN_VERSION
 fi
 . tools/lib/firnenv.sh
@@ -22,19 +22,19 @@ BUILD=${WASMHOST_BUILD_DIR:-$SCRATCH/build}
 SUPPORT=${WASMHOST_SUPPORT:-$SCRATCH/support}
 export FIRNC_GC_RUNTIME=${FIRNC_GC_RUNTIME:-certus}
 
-[ -d "$CERTUS_REPO/lib/wasm" ] || { echo "no WASM runtime in $CERTUS_REPO/lib/wasm" >&2; exit 2; }
+[ -d "$CERTUS_TREE/lib/wasm" ] || { echo "no WASM runtime in $CERTUS_TREE/lib/wasm" >&2; exit 2; }
 [ -x "$FIRNC" ] || { echo "no compiler: $FIRNC" >&2; exit 2; }
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
 
 # Link only the WASM runtime from Certus (no browser/DOM/CSS/JS).
-ln -sfn "$CERTUS_REPO/lib/wasm" "$BUILD/wasm"
+ln -sfn "$CERTUS_TREE/lib/wasm" "$BUILD/wasm"
 # lib/wasm imports thr.sys (futex) since the Threads commit.
-ln -sfn "$CERTUS_REPO/lib/thr" "$BUILD/thr"
+ln -sfn "$CERTUS_TREE/lib/thr" "$BUILD/thr"
 
 if [ -z "${WASMHOST_SUPPORT:-}" ]; then
-    bash "$CERTUS_REPO/tools/osum/support.sh" "$SUPPORT" >&2
+    bash "$CERTUS_TREE/tools/osum/support.sh" "$SUPPORT" >&2
 fi
 for tree in rt:.rt-win std:.std-win; do
     [ -d "$SUPPORT/${tree#*:}" ] || { echo "support tree $SUPPORT/${tree#*:} missing" >&2; exit 2; }
@@ -118,7 +118,7 @@ fi
 # Copy wasmhost modules into the staged root.
 cp "$ROOT/kernel/user/wasmhost"/wh_*.fi "$BUILD/"
 # The cache key must change with the compiler: hash every runtime source, not just the host's own files.
-COMPILER_ID=$(cat "$CERTUS_REPO"/lib/wasm/*.fi | sha256sum | cut -c1-16)
+COMPILER_ID=$(cat "$CERTUS_TREE"/lib/wasm/*.fi | sha256sum | cut -c1-16)
 sed -i "s/^const COMPILER_ID: u64 = .*/const COMPILER_ID: u64 = 0x$COMPILER_ID/" "$BUILD/wh_buildid.fi"
 cp "$BUILD/wh_main.fi" "$BUILD/certus_main.fi"
 

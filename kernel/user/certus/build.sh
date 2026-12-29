@@ -6,13 +6,13 @@ ROOT=$(pwd)
 
 # Staged Certus build for OrientOS, see README.md in this folder.
 # Usage: kernel/user/certus/build.sh [target.elf]
-# Environment: CERTUS_REPO (Certus tree), CERTUS_SUPPORT (ready-made rt/std trees), CERTUS_BUILD_DIR (keep the
+# Environment: CERTUS_REPO, CERTUS_REV, CERTUS_TREE (which Certus sources, tools/certus/source.sh), CERTUS_SUPPORT (ready-made rt/std trees), CERTUS_BUILD_DIR (keep the
 # staging directory), CERTUS_FIRNC, CERTUS_DBG_OUT (copy of the unstripped ELF).
 TARGET=${1:-$ROOT/.certus-build/certus.elf}
-CERTUS_REPO=${CERTUS_REPO:-/root/certus-ui}
+CERTUS_TREE=$(bash tools/certus/source.sh)
 # Certus is written against its own pinned Firn, not the one OrientOS pins: its std/rt API differs.
-if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_REPO/firn.toolchain" ]; then
-    FIRN_VERSION=$(sed -n 's/^firn \([0-9][0-9.]*\)$/\1/p' "$CERTUS_REPO/firn.toolchain" | head -n 1)
+if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_TREE/firn.toolchain" ]; then
+    FIRN_VERSION=$(sed -n 's/^firn \([0-9][0-9.]*\)$/\1/p' "$CERTUS_TREE/firn.toolchain" | head -n 1)
     export FIRN_VERSION
 fi
 . tools/lib/firnenv.sh
@@ -26,27 +26,25 @@ BUILD=${CERTUS_BUILD_DIR:-$SCRATCH/build}
 SUPPORT=${CERTUS_SUPPORT:-$SCRATCH/support}
 export FIRNC_GC_RUNTIME=${FIRNC_GC_RUNTIME:-certus}
 
-[ -d "$CERTUS_REPO/lib/browser" ] || {
-    echo "no Certus tree in $CERTUS_REPO (set CERTUS_REPO)" >&2; exit 2; }
 [ -x "$FIRNC" ] || {
     echo "no compiler: $FIRNC" >&2; exit 2; }
-if [ -f "$CERTUS_REPO/lib/osum/window/backend.fi" ]; then
+if [ -f "$CERTUS_TREE/lib/osum/window/backend.fi" ]; then
     LAYOUT=new
-elif [ -f "$CERTUS_REPO/lib/fenster/osum.fi" ]; then
+elif [ -f "$CERTUS_TREE/lib/fenster/osum.fi" ]; then
     LAYOUT=old
 else
-    echo "$CERTUS_REPO has no Osum backend -- wrong branch/tree?" >&2; exit 2
+    echo "$CERTUS_TREE has no Osum backend -- wrong branch/tree?" >&2; exit 2
 fi
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
 
-for d in "$CERTUS_REPO"/lib/*; do
+for d in "$CERTUS_TREE"/lib/*; do
     ln -sfn "$d" "$BUILD/$(basename "$d")"
 done
 # `rt` and `std` are the support trees of the pinned toolchain (tools/osum/support.sh in the Certus tree).
 if [ -z "${CERTUS_SUPPORT:-}" ]; then
-    bash "$CERTUS_REPO/tools/osum/support.sh" "$SUPPORT" >&2
+    bash "$CERTUS_TREE/tools/osum/support.sh" "$SUPPORT" >&2
 fi
 for tree in rt:.rt-win std:.std-win; do
     [ -d "$SUPPORT/${tree#*:}" ] || { echo "support tree $SUPPORT/${tree#*:} missing" >&2; exit 2; }
@@ -58,11 +56,11 @@ if [ -d "$FIRN_SHARED/lib" ]; then
         [ -e "$BUILD/$(basename "$d")" ] || ln -sfn "$d" "$BUILD/$(basename "$d")"
     done
 fi
-for sub in $(ls "$CERTUS_REPO/lib"); do
+for sub in $(ls "$CERTUS_TREE/lib"); do
     case "$sub" in fui|rt|std|libc|window|dlg|media|osum|windows) continue ;; esac
-    if [ -d "$CERTUS_REPO/lib/$sub" ] && [ -d "$FIRN_SHARED/lib/$sub" ]; then
+    if [ -d "$CERTUS_TREE/lib/$sub" ] && [ -d "$FIRN_SHARED/lib/$sub" ]; then
         rm -f "$BUILD/$sub"; mkdir -p "$BUILD/$sub"
-        for f in "$CERTUS_REPO/lib/$sub"/* "$FIRN_SHARED/lib/$sub"/*; do
+        for f in "$CERTUS_TREE/lib/$sub"/* "$FIRN_SHARED/lib/$sub"/*; do
             [ -e "$BUILD/$sub/$(basename "$f")" ] || ln -sfn "$f" "$BUILD/$sub/$(basename "$f")"
         done
     fi
@@ -130,28 +128,28 @@ if [ "$LAYOUT" = new ]; then
     for sub in window dlg media; do
         rm -f "$BUILD/$sub"
         mkdir -p "$BUILD/$sub"
-        for f in "$CERTUS_REPO/lib/$sub"/*; do
+        for f in "$CERTUS_TREE/lib/$sub"/*; do
             [ -e "$f" ] && ln -sfn "$f" "$BUILD/$sub/$(basename "$f")"
         done
-        if [ -d "$CERTUS_REPO/lib/osum/$sub" ]; then
-            for f in "$CERTUS_REPO/lib/osum/$sub"/*; do
+        if [ -d "$CERTUS_TREE/lib/osum/$sub" ]; then
+            for f in "$CERTUS_TREE/lib/osum/$sub"/*; do
                 ln -sfn "$(readlink -f "$f")" "$BUILD/$sub/$(basename "$f")"
             done
         fi
     done
-    if [ -d "$CERTUS_REPO/lib/osum/prof_os" ]; then
+    if [ -d "$CERTUS_TREE/lib/osum/prof_os" ]; then
         rm -rf "$BUILD/prof_os"
-        ln -sfn "$CERTUS_REPO/lib/osum/prof_os" "$BUILD/prof_os"
+        ln -sfn "$CERTUS_TREE/lib/osum/prof_os" "$BUILD/prof_os"
     fi
     rm -f "$BUILD/window/osum.fi" "$BUILD/window/backend.fi"
-    cp "$CERTUS_REPO/lib/window/osum.fi" "$BUILD/window/osum.fi"
+    cp "$CERTUS_TREE/lib/window/osum.fi" "$BUILD/window/osum.fi"
     ln -sfn osum.fi "$BUILD/window/backend.fi"
 else
     mkdir -p "$BUILD/fenster"
-    for f in "$CERTUS_REPO"/lib/fenster/*.fi; do
+    for f in "$CERTUS_TREE"/lib/fenster/*.fi; do
         ln -sfn "$f" "$BUILD/fenster/$(basename "$f")"
     done
-    ln -sfn "$CERTUS_REPO/lib/fenster/osum.fi" "$BUILD/fenster/rueck.fi"
+    ln -sfn "$CERTUS_TREE/lib/fenster/osum.fi" "$BUILD/fenster/rueck.fi"
 fi
 
 find "$BUILD" -type l -name '*.fi' | while read -r link; do
@@ -163,7 +161,7 @@ find "$BUILD" -type l -name '*.fi' | while read -r link; do
 done
 python3 "$ROOT/kernel/user/certus/entkern.py" "$BUILD" > "$BUILD/entkern.log"
 
-cp "$CERTUS_REPO/lib/osum/certus_main.fi" "$BUILD/certus_main.fi"
+cp "$CERTUS_TREE/lib/osum/certus_main.fi" "$BUILD/certus_main.fi"
 (cd "$BUILD" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BUILD" host/*.fi uitheme/*.fi) | tee "$BUILD/inlineconsts.log"
 # The OrientOS-owned modules and everything they import are resolved against OrientOS's own pin (its fUI has
 # fui.comp and render.focus_ring_around), the rest of the staged tree against the pin Certus is built with.
@@ -171,6 +169,7 @@ OSUM_TOOLCHAIN=$FIRN_HOME/versions/$(sed -n 's/^firn //p' "$ROOT/firn.toolchain"
 [ -d "$OSUM_TOOLCHAIN/lib" ] || { echo "OrientOS toolchain missing: $OSUM_TOOLCHAIN" >&2; exit 2; }
 python3 "$ROOT/kernel/user/certus/splitstems.py" "$ROOT" "$BUILD" "$OSUM_TOOLCHAIN" | tee "$BUILD/splitstems.log"
 (cd "$BUILD" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BUILD" $(ls osa/*.fi fui/*.fi 2>/dev/null)) | tee -a "$BUILD/inlineconsts.log"
+python3 "$ROOT/kernel/user/certus/qualifyaliases.py" "$BUILD" | tee "$BUILD/qualifyaliases.log"
 (cd "$BUILD" && { grep -l '__bits(\|__include_str(' osa/*.fi fui/*.fi 2>/dev/null || true; } | xargs -r python3 "$ROOT/kernel/user/certus/lowerintrinsics.py" "$BUILD") | tee "$BUILD/lowerintrinsics.log"
 if [ -f "$BUILD/std/deflate.fi" ] && ! grep -q 'fn inflate_limited' "$BUILD/std/deflate.fi"; then
     stddir=$(readlink -f "$BUILD/std")
@@ -185,8 +184,9 @@ fi
 cd "$BUILD"
 FIRNLIB="$BUILD" "$FIRNC" -c -o "$BUILD/certus.o" certus_main.fi
 as --64 -o "$BUILD/sysstub.o" "$ROOT/kernel/user/sysstub.s"
+as --64 -o "$BUILD/no_loader.o" "$ROOT/kernel/user/certus/shims/no_loader.s"
 ld -T "$ROOT/kernel/user/user.ld" -o "$BUILD/certus.dbg" \
-    "$BUILD/certus.o" "$BUILD/sysstub.o"
+    "$BUILD/certus.o" "$BUILD/sysstub.o" "$BUILD/no_loader.o"
 mkdir -p "$(dirname "$TARGET")"
 cp "$BUILD/certus.dbg" "$TARGET"
 [ -z "${CERTUS_DBG_OUT:-}" ] || cp "$BUILD/certus.dbg" "$CERTUS_DBG_OUT"

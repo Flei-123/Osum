@@ -13,10 +13,10 @@ OPK=${OPK:-$(python3 tools/lib/opkpfad.py)}
 PROGS="sh ls cat echo opk apprights"
 finish() { echo "CERTUSPKG: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit $?; }
 
-grep -qx 'version=0.0.0' assets/apps/certus.osp/INFO && ok "placeholder bundle is version 0.0.0 (the Store offers the package as an update)" || bad "placeholder bundle is not version 0.0.0"
-[ -f assets/apps/certus.osp/STORE_ONLY ] && ok "bundle is STORE_ONLY" || bad "bundle is not STORE_ONLY"
-grep -q 'apps/certus.osp/start' etc/handlers.conf && ! grep -q '/bin/certus' etc/handlers.conf && ok "handlers.conf points at the package path" || bad "handlers.conf still names /bin/certus"
-grep -E '^ *pdfview open ' tools/usbimg/build.sh | grep -qw certus && bad "base image PROGS still holds certus" || ok "base image PROGS has no certus"
+[ "$(grep -x 'version=.*' assets/apps/certus.osp/INFO)" = "$(grep -x 'version=.*' pakete/certus/INFO)" ] && ok "image bundle and package name the same version (no older package offered as update)" || bad "image bundle version differs from the package"
+[ ! -e assets/apps/certus.osp/STORE_ONLY ] && ok "bundle ships with the image" || bad "bundle is STORE_ONLY: the image would have no browser"
+grep -q 'apps/certus.osp/start' etc/handlers.conf && ! grep -q '/bin/certus' etc/handlers.conf && ok "handlers.conf points at the bundle path" || bad "handlers.conf still names /bin/certus"
+grep -E '^ *.* pdfview open certus store ' tools/usbimg/build.sh > /dev/null && ok "base image PROGS holds certus" || bad "base image PROGS has no certus"
 
 . tools/lib/firnenv.sh
 mkdir -p "$T/bin" "$T/src"
@@ -68,7 +68,7 @@ tr -cd '\11\12\15\40-\176' < "$T/g.txt" > "$T/g.klar"
 rm -f "$T/g.img"
 part() { awk -v a="==$1==" -v b="==$2==" 'index($0,a){f=1;next} index($0,b){f=0} f' "$T/g.klar" > "$T/g.$1"; }
 part A B; part B R; part R C; part C END
-[ -s "$T/g.A" ] && hasnot "$T/g.A" "certus.osp" "A: the base image has no Certus bundle"
+[ -s "$T/g.A" ] && hasnot "$T/g.A" "certus.osp" "A: the test image starts without a Certus bundle"
 has "$T/g.B" "opk: installed certus" "B: the Store package installs"
 has "$T/g.B" "certus.osp" "B: /apps/certus.osp is linked"
 has "$T/g.B" "$(stat -c%s "$ELF")" "B: start has the exact size of the Certus ELF"

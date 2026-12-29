@@ -55,7 +55,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 if [ -z "$ELF" ]; then
     ELF=$WORK/certus.elf
-    "$HEAVY" bash tools/store/builders/certus.sh "$ELF" > "$WORK/build.log" 2>&1 || { tail -5 "$WORK/build.log"; die "build failed"; }
+    CERTUS_REV=$HEAD_ID "$HEAVY" bash tools/store/builders/certus.sh "$ELF" > "$WORK/build.log" 2>&1 || { tail -5 "$WORK/build.log"; die "build failed"; }
 fi
 [ -s "$ELF" ] || die "no Certus ELF"
 ELF_SHA=$(sha256sum "$ELF" | cut -c1-64)
