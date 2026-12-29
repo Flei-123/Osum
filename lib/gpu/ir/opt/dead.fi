@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/dead.fi -- drops every instruction whose result reaches neither an output, nor memory, nor control flow, and the
+// variables nobody uses any more.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run }
+
+struct Marks { src: *mut prog.Prog, live: u64, vars: u64, arrays: u64, changed: bool }
+
+fn is_live(m: *mut Marks, n: u32) -> bool { return rt.ld32((*m).live, n as usize) != 0 }
+
+fn mark(m: *mut Marks, table: u64, n: u32) {
+    if rt.ld32(table, n as usize) != 0 { return }
+    rt.st32(table, n as usize, 1)
+    (*m).changed = true
+}
+
+// is an instruction without result needed?
+fn effect_needed(m: *mut Marks, n: u32, code: u32) -> bool {
+    if code == op.OP_VSET { return rt.ld32((*m).vars, prog.ins_imm((*m).src, n) as usize) != 0 }
+    if code == op.OP_ASET { return rt.ld32((*m).arrays, prog.ins_imm((*m).src, n) as usize) != 0 }
+    return true
+}
+
+fn visit(m: *mut Marks, n: u32) {
+    let code: u32 = prog.ins_op((*m).src, n)
+    if op.has_effect(code) && effect_needed(m, n, code) { mark(m, (*m).live, n) }
+    if !is_live(m, n) { return }
+    if code == op.OP_VGET { mark(m, (*m).vars, prog.ins_imm((*m).src, n)) }
+    if code == op.OP_AGET { mark(m, (*m).arrays, prog.ins_imm((*m).src, n)) }
+    if code == op.OP_TEXC { mark(m, (*m).live, n - prog.ins_imm((*m).src, n)) }
+    var k: u32 = 0
+    while k < 4 {
+        let a: u32 = prog.ins_arg((*m).src, n, k)
+        if a != op.NONE { mark(m, (*m).live, a) }
+        k = k + 1
+    }
+}
+
+// new numbers for the variables that are left
+fn renumber(dst: *mut prog.Prog, src: *mut prog.Prog, vars: u64) {
+    var v: u32 = 0
+    while v < (*src).nvars {
+        if rt.ld32(vars, v as usize) != 0 { rt.st32(vars, v as usize, prog.var_new(dst, prog.var_ty(src, v)) + 1) }
+        v = v + 1
+    }
+}
+
+fn copy_live(m: *mut Marks, dst: *mut prog.Prog, map: u64) {
+    let src: *mut prog.Prog = (*m).src
+    var n: u32 = 0
+    while n < (*src).n {
+        // the parts of a texture result stay together
+        let part: bool = prog.ins_op(src, n) == op.OP_TEXC && is_live(m, n - prog.ins_imm(src, n))
+        if is_live(m, n) || part {
+            let i: u32 = prog.copy_ins(dst, src, n, map)
+            rt.st32(map, n as usize, i)
+            let code: u32 = prog.ins_op(src, n)
+            if code == op.OP_VGET || code == op.OP_VSET { prog.set_imm(dst, i, rt.ld32((*m).vars, prog.ins_imm(src, n) as usize) - 1) }
+        }
+        n = n + 1
+    }
+}
+
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    let bytes: usize = ((*src).n as usize + (*src).nvars as usize + (*src).narrays as usize) * 4 + 4
+    let mem: u64 = rt.heap_alloc(bytes)
+    if mem == 0 { return false }
+    rt.mem_set(mem, 0 as u8, bytes)
+    let vars: u64 = mem + ((*src).n as u64) * 4
+    var m: Marks = Marks { src: src, live: mem, vars: vars, arrays: vars + ((*src).nvars as u64) * 4, changed: true }
+    // backwards once is enough except for variables, which flow around loops
+    while m.changed {
+        m.changed = false
+        var n: u32 = (*src).n
+        while n > 0 {
+            n = n - 1
+            visit(&m, n)
+        }
+    }
+    (*dst).nvars = 0
+    renumber(dst, src, vars)
+    copy_live(&m, dst, map)
+    rt.heap_free(mem, bytes)
+    return true
+}

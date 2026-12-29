@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/expand.fi -- FSIN FCOS FEXP2 FLOG2 FATAN2 as plain arithmetic, so that every backend returns the same bits.
+//
+// Polynomials: least maximum error fits, relative error in brackets. Accuracy of the result is a few units in
+// the last place; sine and cosine lose digits beyond |x| = 8192, where a 32-bit float no longer resolves the angle well anyway.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run }
+
+const PI: f32 = 3.14159265358979f
+const HALF_PI: f32 = 1.57079632679490f
+
+fn f(p: *mut prog.Prog, v: f32) -> u32 { return prog.fconst(p, v) }
+fn i(p: *mut prog.Prog, v: u32) -> u32 { return prog.iconst(p, v) }
+fn mul(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_FMUL, a, b) }
+fn mad(p: *mut prog.Prog, a: u32, b: u32, c: u32) -> u32 { return prog.tri(p, op.OP_FMAD, a, b, c) }
+fn clamp(p: *mut prog.Prog, x: u32, low: f32, high: f32) -> u32 {
+    return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, x, f(p, low)), f(p, high))
+}
+
+// c[0] + z * (c[1] + z * ...)
+fn poly(p: *mut prog.Prog, z: u32, c: *mut f32, n: usize) -> u32 {
+    var k: usize = n - 1
+    var r: u32 = f(p, *((c as u64 + (k as u64) * 4) as *mut f32))
+    while k > 0 {
+        k = k - 1
+        r = mad(p, r, z, f(p, *((c as u64 + (k as u64) * 4) as *mut f32)))
+    }
+    return r
+}
+
+// polynomial: 2^f on 0 .. 1 [1.4e-8]
+fn exp2(p: *mut prog.Prog, x0: u32) -> u32 {
+    var c: [f32; 7] = [1.0f, 0.693147063f, 0.240229309f, 0.0554852821f, 0.00967545155f, 0.0012467847f, 0.000216129149f]
+    let x: u32 = clamp(p, x0, -127.0f, 128.0f) // the ends give exactly 0 and infinity
+    let whole: u32 = prog.un(p, op.OP_FFLOOR, x)
+    let frac: u32 = prog.bin(p, op.OP_FSUB, x, whole)
+    let biased: u32 = prog.bin(p, op.OP_IADD, prog.un(p, op.OP_F2I, whole), i(p, 127))
+    let scale: u32 = prog.un(p, op.OP_BITF, prog.bin(p, op.OP_SHL, biased, i(p, 23)))
+    return mul(p, poly(p, frac, &c[0], 7), scale)
+}
+
+// polynomial: log2((1+s)/(1-s)) / s in s*s [1.4e-8]
+fn log2(p: *mut prog.Prog, x: u32) -> u32 {
+    var c: [f32; 4] = [2.88539004f, 0.961798847f, 0.576713383f, 0.431762487f]
+    let bits: u32 = prog.un(p, op.OP_BITI, x)
+    // exponent that puts the mantissa into sqrt(1/2) .. sqrt(2)
+    let e: u32 = prog.bin(p, op.OP_SAR, prog.bin(p, op.OP_ISUB, bits, i(p, 0x3F3504F3)), i(p, 23))
+    let m: u32 = prog.un(p, op.OP_BITF, prog.bin(p, op.OP_ISUB, bits, prog.bin(p, op.OP_SHL, e, i(p, 23))))
+    let one: u32 = f(p, 1.0f)
+    let s: u32 = prog.bin(p, op.OP_FDIV, prog.bin(p, op.OP_FSUB, m, one), prog.bin(p, op.OP_FADD, m, one))
+    let r: u32 = mad(p, s, poly(p, mul(p, s, s), &c[0], 4), prog.un(p, op.OP_I2F, e))
+    let inf: u32 = prog.un(p, op.OP_BITF, i(p, 0x7F800000))
+    let nan: u32 = prog.un(p, op.OP_BITF, i(p, 0x7FC00000))
+    let finite: u32 = prog.sel(p, prog.bin(p, op.OP_FLT, x, inf), r, x)
+    let tiny: u32 = prog.bin(p, op.OP_FLT, x, prog.un(p, op.OP_BITF, i(p, 0x00800000)))
+    let low: u32 = prog.sel(p, prog.bin(p, op.OP_FLT, x, f(p, 0.0f)), nan, prog.un(p, op.OP_FNEG, inf))
+    return prog.sel(p, tiny, low, finite)
+}
+
+// turn = 0 sine, 1 cosine. pi/2 is split into three parts whose products with small counts are exact.
+// polynomials: (sin(r) - r) / r^3 [6e-9] and (cos(r) - 1 + r*r/2) / r^4 [5e-10], both in r*r
+fn sincos(p: *mut prog.Prog, x: u32, turn: u32) -> u32 {
+    var cs: [f32; 3] = [-0.166666552f, 0.00833217334f, -0.000195166562f]
+    var cc: [f32; 3] = [0.0416666456f, -0.00138873619f, 0.0000244377297f]
+    let k: u32 = prog.un(p, op.OP_FRINT, mul(p, x, f(p, 0.636619772367581f)))
+    let r1: u32 = mad(p, k, f(p, -1.5703125f), x)
+    let r2: u32 = mad(p, k, f(p, -0.0004837512969970703125f), r1)
+    let r: u32 = clamp(p, mad(p, k, f(p, -0.0000000754978995489188f), r2), -0.8f, 0.8f)
+    let z: u32 = mul(p, r, r)
+    let s: u32 = mad(p, mul(p, r, z), poly(p, z, &cs[0], 3), r)
+    let flat: u32 = mad(p, z, f(p, -0.5f), f(p, 1.0f))
+    let c: u32 = mad(p, mul(p, z, z), poly(p, z, &cc[0], 3), flat)
+    let q: u32 = prog.bin(p, op.OP_IADD, prog.un(p, op.OP_F2I, k), i(p, turn))
+    let odd: u32 = prog.bin(p, op.OP_INE, prog.bin(p, op.OP_AND, q, i(p, 1)), i(p, 0))
+    let sign: u32 = prog.bin(p, op.OP_SHL, prog.bin(p, op.OP_AND, q, i(p, 2)), i(p, 30))
+    let v: u32 = prog.un(p, op.OP_BITI, prog.sel(p, odd, c, s))
+    return prog.un(p, op.OP_BITF, prog.bin(p, op.OP_XOR, v, sign))
+}
+
+// polynomial: atan(t) / t in t*t [1.9e-8]
+fn atan2(p: *mut prog.Prog, y: u32, x: u32) -> u32 {
+    var c: [f32; 9] = [1.0f, -0.333331525f, 0.199937731f, -0.142110556f, 0.106660046f, -0.0755221397f, 0.0432118513f,
+    -0.0163679235f, 0.00292069092f]
+    let ay: u32 = prog.un(p, op.OP_FABS, y)
+    let ax: u32 = prog.un(p, op.OP_FABS, x)
+    let small: u32 = prog.bin(p, op.OP_FMIN, ax, ay)
+    let big: u32 = prog.bin(p, op.OP_FMAX, ax, ay)
+    let same: u32 = prog.bin(p, op.OP_FEQ, small, big) // 0/0 and inf/inf
+    let origin: u32 = prog.bin(p, op.OP_FEQ, big, f(p, 0.0f))
+    let limit: u32 = prog.sel(p, origin, f(p, 0.0f), f(p, 1.0f))
+    let t: u32 = prog.sel(p, same, limit, prog.bin(p, op.OP_FDIV, small, big))
+    let base: u32 = mul(p, t, poly(p, mul(p, t, t), &c[0], 9))
+    let steep: u32 = prog.bin(p, op.OP_FLT, ax, ay)
+    let half: u32 = prog.sel(p, steep, prog.bin(p, op.OP_FSUB, f(p, HALF_PI), base), base)
+    let left: u32 = prog.bin(p, op.OP_ILT, prog.un(p, op.OP_BITI, x), i(p, 0)) // also for minus zero
+    let full: u32 = prog.sel(p, left, prog.bin(p, op.OP_FSUB, f(p, PI), half), half)
+    let sign: u32 = prog.bin(p, op.OP_AND, prog.un(p, op.OP_BITI, y), i(p, 0x80000000))
+    return prog.un(p, op.OP_BITF, prog.bin(p, op.OP_OR, prog.un(p, op.OP_BITI, full), sign))
+}
+
+fn one(dst: *mut prog.Prog, src: *mut prog.Prog, n: u32, map: u64) -> u32 {
+    let code: u32 = prog.ins_op(src, n)
+    if code < op.OP_FSIN || code > op.OP_FATAN2 { return prog.copy_ins(dst, src, n, map) }
+    let a: u32 = rt.ld32(map, prog.ins_arg(src, n, 0) as usize)
+    if code == op.OP_FSIN { return sincos(dst, a, 0) }
+    if code == op.OP_FCOS { return sincos(dst, a, 1) }
+    if code == op.OP_FEXP2 { return exp2(dst, a) }
+    if code == op.OP_FLOG2 { return log2(dst, a) }
+    return atan2(dst, a, rt.ld32(map, prog.ins_arg(src, n, 1) as usize))
+}
+
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) {
+    var n: u32 = 0
+    while n < (*src).n {
+        rt.st32(map, n as usize, one(dst, src, n, map))
+        n = n + 1
+    }
+}

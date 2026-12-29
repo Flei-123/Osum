@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/image.fi -- texture reads.
+
+import spirv.spv
+import spirv.parse
+import spirv.ir.state
+import spirv.ir.mem
+import gpu.ir.op
+import gpu.ir.prog
+
+export { is_read, translate }
+
+const OP_IMAGEFETCH: u32 = 95
+const MASK_BIAS: u32 = 1
+const MASK_LOD: u32 = 2
+
+fn is_read(o: u32) -> bool {
+    return o == spv.OP_IMAGESAMPLEIMPLICITLOD || o == spv.OP_IMAGESAMPLEEXPLICITLOD || o == OP_IMAGEFETCH
+}
+
+fn coordinate(f: *mut state.Fe, id: u32, c: u32) -> u32 {
+    if c >= state.leaves(f, state.type_id(f, id)) { return op.NONE }
+    let v: u32 = state.get(f, id, c)
+    if prog.ins_ty((*f).p, v) == op.T_I { return prog.un((*f).p, op.OP_I2F, v) }
+    return v
+}
+
+// result components beyond the first come from the three instructions after TEX
+fn translate(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = parse.w32(m, pos + 2)
+    let coord: u32 = parse.w32(m, pos + 4)
+    var mask: u32 = 0
+    if parse.wc_at(m, pos) > 5 { mask = parse.w32(m, pos + 5) }
+    if mask != 0 && mask != MASK_BIAS && mask != MASK_LOD {
+        state.fail(f, state.F_UNSUPPORTED) // gradients, offsets, multisampling
+        return
+    }
+    var mode: u32 = prog.TEX_IMPLICIT
+    var lod: u32 = op.NONE
+    if mask != 0 { lod = coordinate(f, parse.w32(m, pos + 6), 0) }
+    if mask == MASK_BIAS { mode = prog.TEX_BIAS }
+    if mask == MASK_LOD { mode = prog.TEX_LOD }
+    if parse.op_at(m, pos) == OP_IMAGEFETCH { mode = prog.TEX_FETCH }
+    let h: mem.Handle = mem.handle(f, parse.w32(m, pos + 3))
+    let u: u32 = coordinate(f, coord, 0)
+    var v: u32 = coordinate(f, coord, 1)
+    if v == op.NONE { v = prog.fconst((*f).p, 0.0f) }
+    let layer: u32 = coordinate(f, coord, 2)
+    let r: u32 = prog.tex((*f).p, prog.tex_imm(h.image, h.sampler, mode), u, v, layer, lod)
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        state.set(f, id, c, r + c)
+        c = c + 1
+    }
+    state.bind(f, id)
+}

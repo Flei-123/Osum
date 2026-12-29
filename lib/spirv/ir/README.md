@@ -1,0 +1,26 @@
+# lib/spirv/ir
+
+Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu/ir`. Entry point: `translate.translate`.
+
+| file | job |
+|---|---|
+| `translate.fi` | entry point, repeats the pass until no construct needs another one-shot loop, verifies the result |
+| `state.fi` | translation state, id -> values, scopes |
+| `types.fi` | composite types as flat rows of scalars, interface slots, byte offsets |
+| `uses.fi` | finds ids used outside their own block |
+| `mem.fi` | variables, access chains, interface, buffers, image handles |
+| `alu.fi` `bits.fi` | arithmetic, conversions, vectors, matrices, bit fields |
+| `glsl.fi` `pack.fi` `matrix.fi` | GLSL.std.450 |
+| `image.fi` | texture reads |
+| `flow.fi` `nest.fi` `phi.fi` | control flow, exits through several loops, phis, inlined calls |
+
+## Slots
+
+- Shader interface: `location * 4 + component` below 128. Built-ins: Position 128, PointSize 132, ClipDistance 136, VertexIndex 144,
+  InstanceIndex 145, FragCoord 148, PointCoord 152, FrontFacing 154, FragDepth 156, compute ids 160-176, CullDistance 180.
+- Buffers and textures: `set * 32 + binding` with set < 7; push constants are buffer 255.
+
+Not supported yet (reported as `F_UNSUPPORTED`): storage images, atomics, texture gradients and offsets, shadow samplers, arrays of
+textures, runtime array length, 16 and 64 bit types, specialization constants.
+
+Tests: `tools/spirv/ir/run.sh` (gate `spirvir`).

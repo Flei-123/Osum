@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/simplify.fi -- local rules on one instruction. Every rule keeps the result bit for bit, also for -0 and infinity.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.scalar
+
+export { rewrite, Ins, KEEP }
+
+const KEEP: u32 = 0xFFFFFFFE
+const ALL: u32 = 0xFFFFFFFF
+const F_ONE: u32 = 0x3F800000
+const F_MINUS_ZERO: u32 = 0x80000000
+
+struct Ins { code: u32, ty: u32, a: u32, b: u32, c: u32 }
+
+fn is_const(p: *mut prog.Prog, v: u32) -> bool { return v != op.NONE && prog.ins_op(p, v) == op.OP_CONST }
+fn holds(p: *mut prog.Prog, v: u32, bits: u32) -> bool { return is_const(p, v) && prog.ins_imm(p, v) == bits }
+
+fn constant(p: *mut prog.Prog, ty: u32, bits: u32) -> u32 { return prog.emit(p, op.OP_CONST, ty, op.NONE, op.NONE, bits) }
+
+fn fold(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    if !scalar.is_arith((*x).code) { return KEEP }
+    if !is_const(p, (*x).a) { return KEEP }
+    if (*x).b != op.NONE && !is_const(p, (*x).b) { return KEEP }
+    if (*x).c != op.NONE && !is_const(p, (*x).c) { return KEEP }
+    var b: u32 = 0
+    var c: u32 = 0
+    if (*x).b != op.NONE { b = prog.ins_imm(p, (*x).b) }
+    if (*x).c != op.NONE { c = prog.ins_imm(p, (*x).c) }
+    return constant(p, (*x).ty, scalar.arith((*x).code, prog.ins_imm(p, (*x).a), b, c))
+}
+
+fn commutes(code: u32) -> bool {
+    return code == op.OP_FADD || code == op.OP_FMUL || code == op.OP_FMAD || code == op.OP_IADD || code == op.OP_IMUL || code == op.OP_AND
+        || code == op.OP_OR || code == op.OP_XOR || code == op.OP_BAND || code == op.OP_BOR || code == op.OP_BXOR || code == op.OP_IEQ
+        || code == op.OP_INE || code == op.OP_FEQ || code == op.OP_FNE
+}
+
+// constants to the right, otherwise the older value to the left: equal expressions get equal names
+fn order(p: *mut prog.Prog, x: *mut Ins) {
+    if !commutes((*x).code) { return }
+    let swap: bool = is_const(p, (*x).a) || (!is_const(p, (*x).b) && (*x).a > (*x).b)
+    if !swap || is_const(p, (*x).b) && is_const(p, (*x).a) { return }
+    let t: u32 = (*x).a
+    (*x).a = (*x).b
+    (*x).b = t
+}
+
+fn power_of_two(p: *mut prog.Prog, v: u32) -> u32 {
+    if !is_const(p, v) { return op.NONE }
+    let bits: u32 = prog.ins_imm(p, v)
+    if bits == 0 || (bits & (bits - 1)) != 0 { return op.NONE }
+    var n: u32 = 0
+    while (bits >> n) != 1 { n = n + 1 }
+    return n
+}
+
+fn integer(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    let code: u32 = (*x).code
+    let zero: bool = holds(p, (*x).b, 0)
+    if zero && (code == op.OP_IADD || code == op.OP_ISUB || code == op.OP_OR || code == op.OP_XOR) { return (*x).a }
+    if zero && code >= op.OP_SHL && code <= op.OP_SAR { return (*x).a }
+    if zero && (code == op.OP_IMUL || code == op.OP_AND) { return (*x).b }
+    if code == op.OP_AND && holds(p, (*x).b, ALL) { return (*x).a }
+    if (code == op.OP_AND || code == op.OP_OR) && (*x).a == (*x).b { return (*x).a }
+    if (code == op.OP_ISUB || code == op.OP_XOR) && (*x).a == (*x).b { return constant(p, op.T_I, 0) }
+    let n: u32 = power_of_two(p, (*x).b)
+    if n == op.NONE { return KEEP }
+    if code == op.OP_UREM { return prog.bin(p, op.OP_AND, (*x).a, constant(p, op.T_I, prog.ins_imm(p, (*x).b) - 1)) }
+    var shift: u32 = 0
+    if code == op.OP_IMUL { shift = op.OP_SHL }
+    if code == op.OP_UDIV { shift = op.OP_SHR }
+    if shift == 0 { return KEEP }
+    if n == 0 { return (*x).a }
+    return prog.bin(p, shift, (*x).a, constant(p, op.T_I, n))
+}
+
+// x / 2^k is x * 2^-k exactly as long as both are normal numbers
+fn exact_inverse(bits: u32) -> u32 {
+    let e: u32 = (bits >> 23) & 255
+    if (bits & 0x7FFFFF) != 0 || e < 2 || e > 252 { return 0 }
+    return (bits & 0x80000000) | ((254 - e) << 23)
+}
+
+fn float(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    let code: u32 = (*x).code
+    if code == op.OP_FADD && holds(p, (*x).b, F_MINUS_ZERO) { return (*x).a }
+    if code == op.OP_FSUB && holds(p, (*x).b, 0) { return (*x).a }
+    if (code == op.OP_FMUL || code == op.OP_FDIV) && holds(p, (*x).b, F_ONE) { return (*x).a }
+    if code == op.OP_FMAD && holds(p, (*x).b, F_ONE) { return prog.bin(p, op.OP_FADD, (*x).a, (*x).c) }
+    if code == op.OP_FDIV && is_const(p, (*x).b) {
+        let inv: u32 = exact_inverse(prog.ins_imm(p, (*x).b))
+        if inv != 0 { return prog.bin(p, op.OP_FMUL, (*x).a, constant(p, op.T_F, inv)) }
+    }
+    return KEEP
+}
+
+fn undone_by(code: u32) -> u32 {
+    if code == op.OP_FNEG || code == op.OP_BNOT { return code }
+    if code == op.OP_BITF { return op.OP_BITI }
+    if code == op.OP_BITI { return op.OP_BITF }
+    return 0
+}
+
+fn opposite(code: u32) -> u32 {
+    if code == op.OP_IEQ { return op.OP_INE }
+    if code == op.OP_INE { return op.OP_IEQ }
+    if code == op.OP_FEQ { return op.OP_FNE }
+    if code == op.OP_FNE { return op.OP_FEQ }
+    return 0
+}
+
+fn single(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    let inner: u32 = prog.ins_op(p, (*x).a)
+    if undone_by((*x).code) != 0 && inner == undone_by((*x).code) { return prog.ins_arg(p, (*x).a, 0) }
+    if (*x).code == op.OP_FABS && (inner == op.OP_FABS || inner == op.OP_FNEG) {
+        if inner == op.OP_FABS { return (*x).a }
+        return prog.un(p, op.OP_FABS, prog.ins_arg(p, (*x).a, 0))
+    }
+    if (*x).code != op.OP_BNOT { return KEEP }
+    let x0: u32 = prog.ins_arg(p, (*x).a, 0)
+    let x1: u32 = prog.ins_arg(p, (*x).a, 1)
+    if opposite(inner) != 0 { return prog.bin(p, opposite(inner), x0, x1) }
+    if inner == op.OP_ILT { return prog.bin(p, op.OP_ILE, x1, x0) }
+    if inner == op.OP_ULT { return prog.bin(p, op.OP_ULE, x1, x0) }
+    if inner == op.OP_ILE { return prog.bin(p, op.OP_ILT, x1, x0) }
+    if inner == op.OP_ULE { return prog.bin(p, op.OP_ULT, x1, x0) }
+    return KEEP
+}
+
+fn condition(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    let code: u32 = (*x).code
+    if code == op.OP_BAND {
+        if holds(p, (*x).b, ALL) || (*x).a == (*x).b { return (*x).a }
+        if holds(p, (*x).b, 0) { return (*x).b }
+    }
+    if code == op.OP_BOR {
+        if holds(p, (*x).b, 0) || (*x).a == (*x).b { return (*x).a }
+        if holds(p, (*x).b, ALL) { return (*x).b }
+    }
+    if code == op.OP_BXOR && holds(p, (*x).b, 0) { return (*x).a }
+    if code == op.OP_BXOR && holds(p, (*x).b, ALL) { return prog.un(p, op.OP_BNOT, (*x).a) }
+    // a condition stored as 0 / 1 and compared again
+    if prog.ins_op(p, (*x).a) == op.OP_B2I && holds(p, (*x).b, 0) {
+        if code == op.OP_INE { return prog.ins_arg(p, (*x).a, 0) }
+        if code == op.OP_IEQ { return prog.un(p, op.OP_BNOT, prog.ins_arg(p, (*x).a, 0)) }
+    }
+    return KEEP
+}
+
+fn select(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    if (*x).b == (*x).c { return (*x).b }
+    if is_const(p, (*x).a) {
+        if prog.ins_imm(p, (*x).a) != 0 { return (*x).b }
+        return (*x).c
+    }
+    if (*x).ty != op.T_B { return KEEP }
+    if holds(p, (*x).b, ALL) { return prog.bin(p, op.OP_BOR, (*x).a, (*x).c) }
+    if holds(p, (*x).c, 0) { return prog.bin(p, op.OP_BAND, (*x).a, (*x).b) }
+    return KEEP
+}
+
+// value that replaces the instruction, or KEEP. May reorder the operands.
+fn rewrite(p: *mut prog.Prog, x: *mut Ins) -> u32 {
+    let k: u32 = fold(p, x)
+    if k != KEEP { return k }
+    order(p, x)
+    let code: u32 = (*x).code
+    if code == op.OP_SEL { return select(p, x) }
+    if code == op.OP_FNEG || code == op.OP_FABS || code == op.OP_BNOT || code == op.OP_BITF || code == op.OP_BITI { return single(p, x) }
+    if code >= op.OP_FADD && code <= op.OP_FMAD { return float(p, x) }
+    if code >= op.OP_IADD && code <= op.OP_SAR { return integer(p, x) }
+    if code == op.OP_IEQ || code == op.OP_INE || (code >= op.OP_BAND && code <= op.OP_BXOR) { return condition(p, x) }
+    return KEEP
+}

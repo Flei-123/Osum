@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/optimize.fi -- runs the passes over a verified program until nothing changes.
+
+import std.rt
+import gpu.ir.prog
+import gpu.ir.verify
+import gpu.ir.opt.expand
+import gpu.ir.opt.flatten
+import gpu.ir.opt.values
+import gpu.ir.opt.dead
+
+export { optimize, lower }
+
+const P_EXPAND: u32 = 0
+const P_FLATTEN: u32 = 1
+const P_VALUES: u32 = 2
+const P_DEAD: u32 = 3
+const MAX_ROUNDS: u32 = 16
+
+// replaces the program by the result of one pass; true = the pass reports a change (flatten only)
+fn apply(p: *mut prog.Prog, which: u32) -> bool {
+    if (*p).full || (*p).n == 0 { return false }
+    let bytes: usize = ((*p).n as usize) * 4
+    let map: u64 = rt.heap_alloc(bytes)
+    var out: prog.Prog = prog.prog_like(p)
+    var changed: bool = false
+    var ok: bool = map != 0
+    if ok {
+        if which == P_EXPAND { expand.run(&out, p, map) }
+        else if which == P_FLATTEN { changed = flatten.run(&out, p, map) }
+        else if which == P_VALUES { ok = values.run(&out, p, map) }
+        else { ok = dead.run(&out, p, map) }
+        rt.heap_free(map, bytes)
+    }
+    prog.prog_free(p)
+    *p = out
+    if !ok { (*p).full = true }
+    return changed && ok
+}
+
+// required before any backend: the result contains no FSIN FCOS FEXP2 FLOG2 FATAN2
+fn lower(p: *mut prog.Prog) { apply(p, P_EXPAND) }
+
+// lower() plus everything that makes the program faster
+fn optimize(p: *mut prog.Prog) -> verify.Report {
+    lower(p)
+    var left: u32 = MAX_ROUNDS
+    var again: bool = true
+    while again && left != 0 {
+        apply(p, P_VALUES)
+        apply(p, P_DEAD)
+        again = apply(p, P_FLATTEN)
+        left = left - 1
+    }
+    // the second round catches what the constants of the first one unlock
+    apply(p, P_VALUES)
+    apply(p, P_DEAD)
+    return verify.verify(p)
+}

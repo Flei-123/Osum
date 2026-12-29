@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/state.fi -- translation state and the mapping SPIR-V id -> intermediate-language values.
+//
+// The intermediate language only lets a value be used inside its block. An id that is used in another SPIR-V block than its own is
+// therefore also written to variables; a use outside the scope reads those.
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.ir.types
+import gpu.ir.op
+import gpu.ir.prog
+
+export {
+    Fe, Frame, Active, fe_open, fe_reset, fe_close, fail, get, set, bind, tab, tset, leaves, kind_of, push_scope, next_scope, pop_scope, type_id, alloc_vars, to_bits, from_bits,
+    F_UNSUPPORTED, F_LIMIT, F_INTERFACE, F_INTERNAL, F_ENTRY, F_OOM, MAX_SCOPES,
+}
+
+const F_UNSUPPORTED: u32 = 100
+const F_LIMIT: u32 = 101
+const F_INTERFACE: u32 = 102
+const F_INTERNAL: u32 = 103
+const F_ENTRY: u32 = 104
+const F_OOM: u32 = 105
+const MAX_SCOPES: usize = 60 // below the nesting limit of gpu.ir.verify
+const MAX_BLOCKS: u32 = 65536
+const POOL: u32 = 1048576 // components of all ids together
+
+struct Fe {
+    m: *mut parse.Module,
+    p: *mut prog.Prog,
+    err: u32,
+    err_pos: usize,
+    pos: usize, // instruction being translated, for error reports
+    tables: u64, // one allocation: NTABLES tables of `bound` words
+    leaf: u64, // type id -> leaves
+    at: u64, // id -> first component in pool + 1
+    scope: u64, // id -> scope of its definition
+    home: u64, // id -> first variable + 1 when the id is used in other blocks
+    cross: u64, // id -> used in other blocks
+    phi: u64, // phi id -> first variable + 1
+    alias: u64, // parameter id -> pointer id of the argument
+    store: u64, // variable id -> storage mode (mem.fi)
+    base: u64, // variable id -> first variable or array
+    dynamic: u64, // variable or parameter id -> indexed with a runtime value
+    label: u64, // label id -> instruction index
+    pool: u64,
+    npool: u32,
+    ids: [u32; 64],
+    depth: usize,
+    next: u32,
+    budget: u32, // blocks that may still be translated (inlining and shared exits can repeat them)
+    calls: usize, // depth of inlined calls
+    active: [Active; 40],
+    wrap: u64, // merge label or function id -> needs a one-shot loop, see flow.fi; survives fe_reset
+    open_sel: u64, // merge label of a selection being translated
+    fall: u64, // label of a switch case still to come -> scope depth of the cases + 1
+    fell: u64, // the same label -> variable + 1 that says "the case before ran into this one"
+    retry: bool,
+    frames: [Frame; 64],
+    nframes: usize,
+    first_frame: usize, // outermost frame of the function being inlined
+}
+
+// a function being inlined
+struct Active { fn_id: u32, result: u32, depth: usize, wrapped: bool }
+
+// one IR loop: a SPIR-V loop, or a one-shot loop that gives a selection or an inlined call an early exit
+struct Frame {
+    merge: u32,
+    cont: u32,
+    exit: u32, // variable + 1 that tells inner frames' exits apart
+    leak_break: u64, // bit k: an exit through this frame wants to break frame k
+    leak_cont: u64,
+}
+
+const NTABLES: usize = 15 // the last one (wrap) survives fe_reset
+
+fn fe_open(m: *mut parse.Module, p: *mut prog.Prog) -> Fe {
+    let bound: usize = (*m).bound as usize
+    let bytes: usize = bound * 4 * NTABLES
+    let t: u64 = rt.heap_alloc(bytes)
+    let row: u64 = (bound as u64) * 4
+    var f: Fe = Fe {
+        m: m, p: p, err: 0, err_pos: 0, pos: 0, tables: t, leaf: t, at: t + row, scope: t + row * 2, home: t + row * 3, cross: t + row * 4,
+        phi: t + row * 5, alias: t + row * 6, store: t + row * 7, base: t + row * 8, dynamic: t + row * 9, label: t + row * 10,
+        pool: rt.heap_alloc((POOL as usize) * 4), npool: 0, ids: [0 as u32; 64], depth: 0, next: 1, budget: 0, calls: 0,
+        active: [Active { fn_id: 0, result: 0, depth: 0, wrapped: false }; 40],
+        wrap: t + row * 14, open_sel: t + row * 11, fall: t + row * 12, fell: t + row * 13, retry: false,
+        frames: [Frame { merge: 0, cont: 0, exit: 0, leak_break: 0, leak_cont: 0 }; 64], nframes: 0, first_frame: 0,
+    }
+    if t == 0 || f.pool == 0 {
+        f.err = F_OOM
+        return f
+    }
+    rt.mem_set(t, 0 as u8, bytes)
+    fe_reset(&f)
+    return f
+}
+
+// back to the start for another pass over the module; only `wrap` is kept
+fn fe_reset(f: *mut Fe) {
+    rt.mem_set((*f).tables, 0 as u8, ((*(*f).m).bound as usize) * 4 * (NTABLES - 1))
+    types.count_leaves((*f).m, (*f).leaf)
+    (*f).npool = 0
+    (*f).depth = 0
+    (*f).next = 1
+    (*f).budget = MAX_BLOCKS
+    (*f).nframes = 0
+    (*f).first_frame = 0
+    (*f).calls = 0
+    (*f).retry = false
+    next_scope(f)
+}
+
+fn fe_close(f: *mut Fe) {
+    if (*f).tables != 0 { rt.heap_free((*f).tables, ((*(*f).m).bound as usize) * 4 * NTABLES) }
+    if (*f).pool != 0 { rt.heap_free((*f).pool, (POOL as usize) * 4) }
+}
+
+fn fail(f: *mut Fe, e: u32) {
+    if (*f).err != 0 { return }
+    (*f).err = e
+    (*f).err_pos = (*f).pos
+}
+
+fn tab(t: u64, id: u32) -> u32 { return rt.ld32(t, id as usize) }
+fn tset(t: u64, id: u32, v: u32) { rt.st32(t, id as usize, v) }
+
+fn type_id(f: *mut Fe, id: u32) -> u32 { return parse.type_of((*f).m, id) }
+
+// leaves of a value type; anything else is an error, so callers may loop over the result
+fn leaves(f: *mut Fe, t: u32) -> u32 {
+    if t == 0 || t >= (*(*f).m).bound {
+        fail(f, F_INTERNAL)
+        return 0
+    }
+    let n: u32 = tab((*f).leaf, t)
+    if n == types.NOWHERE {
+        fail(f, F_LIMIT)
+        return 0
+    }
+    if n == 0 { fail(f, F_UNSUPPORTED) }
+    return n
+}
+
+fn kind_of(f: *mut Fe, t: u32, leaf: u32) -> u32 { return types.ir_kind(types.leaf_kind((*f).m, (*f).leaf, t, leaf)) }
+
+fn next_scope(f: *mut Fe) {
+    (*f).ids[(*f).depth] = (*f).next
+    (*f).next = (*f).next + 1
+}
+fn push_scope(f: *mut Fe) -> bool {
+    if (*f).depth + 1 >= MAX_SCOPES {
+        fail(f, F_LIMIT)
+        return false
+    }
+    (*f).depth = (*f).depth + 1
+    next_scope(f)
+    return true
+}
+fn pop_scope(f: *mut Fe) { (*f).depth = (*f).depth - 1 }
+
+fn is_open(f: *mut Fe, scope: u32) -> bool {
+    var d: usize = 0
+    while d <= (*f).depth {
+        if (*f).ids[d] == scope { return true }
+        d = d + 1
+    }
+    return false
+}
+
+fn const_leaf(f: *mut Fe, id0: u32, c0: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    var id: u32 = id0
+    var c: u32 = c0
+    while parse.def_op(m, id) == spv.OP_CONSTANTCOMPOSITE {
+        let p: usize = parse.def_pos(m, id)
+        var k: usize = 3
+        while k + 1 < parse.wc_at(m, p) && c >= tab((*f).leaf, type_id(f, parse.w32(m, p + k))) {
+            c = c - tab((*f).leaf, type_id(f, parse.w32(m, p + k)))
+            k = k + 1
+        }
+        id = parse.w32(m, p + k)
+    }
+    let kind: u32 = kind_of(f, type_id(f, id), c)
+    var bits: u32 = 0
+    if parse.def_op(m, id) == spv.OP_CONSTANT { bits = parse.const_word(m, id) }
+    if parse.def_op(m, id) == spv.OP_CONSTANTTRUE { bits = 0xFFFFFFFF }
+    return prog.emit((*f).p, op.OP_CONST, kind, op.NONE, op.NONE, bits)
+}
+
+// component c of value id
+fn get(f: *mut Fe, id: u32, c: u32) -> u32 {
+    if (*f).err != 0 { return 0 }
+    let o: u32 = parse.def_op((*f).m, id)
+    let n: u32 = leaves(f, type_id(f, id))
+    if c >= n {
+        fail(f, F_INTERNAL)
+        return 0
+    }
+    if (o >= 41 && o <= 46) || o == spv.OP_UNDEF { return const_leaf(f, id, c) }
+    let at: u32 = tab((*f).at, id)
+    if at != 0 && is_open(f, tab((*f).scope, id)) { return rt.ld32((*f).pool, (at - 1 + c) as usize) }
+    if tab((*f).home, id) == 0 {
+        fail(f, F_INTERNAL)
+        return 0
+    }
+    return prog.vget((*f).p, tab((*f).home, id) - 1 + c)
+}
+
+fn alloc_vars(f: *mut Fe, t: u32) -> u32 {
+    let n: u32 = leaves(f, t)
+    let first: u32 = (*(*f).p).nvars
+    var c: u32 = 0
+    while c < n && !(*(*f).p).full {
+        prog.var_new((*f).p, kind_of(f, t, c))
+        c = c + 1
+    }
+    if (*(*f).p).full { fail(f, F_LIMIT) }
+    return first
+}
+
+// set() every component of an id, then bind() it
+fn set(f: *mut Fe, id: u32, c: u32, v: u32) {
+    if (*f).err != 0 { return }
+    if tab((*f).at, id) == 0 {
+        let n: u32 = leaves(f, type_id(f, id))
+        if (*f).err != 0 { return }
+        if n > POOL - (*f).npool {
+            fail(f, F_LIMIT)
+            return
+        }
+        tset((*f).at, id, (*f).npool + 1)
+        (*f).npool = (*f).npool + n
+    }
+    rt.st32((*f).pool, (tab((*f).at, id) - 1 + c) as usize, v)
+}
+
+fn bind(f: *mut Fe, id: u32) {
+    if (*f).err != 0 { return }
+    tset((*f).scope, id, (*f).ids[(*f).depth])
+    if tab((*f).cross, id) == 0 { return }
+    let t: u32 = type_id(f, id)
+    if tab((*f).home, id) == 0 { tset((*f).home, id, alloc_vars(f, t) + 1) }
+    if (*f).err != 0 { return }
+    var c: u32 = 0
+    while c < leaves(f, t) {
+        prog.vset((*f).p, tab((*f).home, id) - 1 + c, rt.ld32((*f).pool, (tab((*f).at, id) - 1 + c) as usize))
+        c = c + 1
+    }
+}
+
+// memory holds integers; conditions are stored as 0 / 1
+fn to_bits(p: *mut prog.Prog, v: u32) -> u32 {
+    if prog.ins_ty(p, v) == op.T_F { return prog.un(p, op.OP_BITI, v) }
+    if prog.ins_ty(p, v) == op.T_B { return prog.un(p, op.OP_B2I, v) }
+    return v
+}
+fn from_bits(p: *mut prog.Prog, kind: u32, v: u32) -> u32 {
+    if kind == op.T_F { return prog.un(p, op.OP_BITF, v) }
+    if kind == op.T_B {
+        let zero: u32 = prog.iconst(p, 0)
+        return prog.bin(p, op.OP_INE, v, zero)
+    }
+    return v
+}

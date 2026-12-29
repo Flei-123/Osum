@@ -13,7 +13,7 @@ import std.rt
 import gpu.ir.op
 
 export {
-    Prog, prog_new, prog_free, emit, ins_op, ins_ty, ins_arg, ins_imm, set_arg, var_new, var_ty, array_new, array_ty, array_len, array_base,
+    Prog, prog_new, prog_like, prog_free, emit, copy_ins, ins_op, ins_ty, ins_arg, ins_imm, set_arg, set_imm, var_new, var_ty, array_new, array_ty, array_len, array_base,
     un, bin, tri, fconst, iconst, bconst, sel, cast, ldin, stout, vget, vset, aget, aset, ldbuf, stbuf, ldshr, stshr, tex, ctl, begin_if,
     MAX_INS, MAX_TABLE, TEX_IMPLICIT, TEX_BIAS, TEX_LOD, TEX_FETCH, tex_imm,
 }
@@ -50,6 +50,21 @@ fn prog_new() -> Prog {
     return p
 }
 
+// empty program with the variables and arrays of src
+fn prog_like(src: *mut Prog) -> Prog {
+    var p: Prog = prog_new()
+    if p.full || (*src).full {
+        p.full = true
+        return p
+    }
+    rt.mem_copy(p.vars, (*src).vars, (MAX_TABLE as usize) * 4)
+    rt.mem_copy(p.arrays, (*src).arrays, (MAX_TABLE as usize) * 12)
+    p.nvars = (*src).nvars
+    p.narrays = (*src).narrays
+    p.scratch = (*src).scratch
+    return p
+}
+
 fn prog_free(p: *mut Prog) {
     if (*p).code != 0 { rt.heap_free((*p).code, ((*p).cap as usize) * WORDS * 4) }
     if (*p).vars != 0 { rt.heap_free((*p).vars, (MAX_TABLE as usize) * 4) }
@@ -80,6 +95,8 @@ fn ins_arg(p: *mut Prog, i: u32, k: u32) -> u32 { return rt.ld32((*p).code, word
 fn ins_imm(p: *mut Prog, i: u32) -> u32 { return rt.ld32((*p).code, word(i, 5)) }
 fn set_arg(p: *mut Prog, i: u32, k: u32, v: u32) { rt.st32((*p).code, word(i, 1 + (k as usize)), v) }
 
+fn set_imm(p: *mut Prog, i: u32, v: u32) { rt.st32((*p).code, word(i, 5), v) }
+
 struct Args { a: u32, b: u32, c: u32, d: u32 }
 
 fn emit_args(p: *mut Prog, code: u32, ty: u32, x: Args, imm: u32) -> u32 {
@@ -107,6 +124,18 @@ fn fixed_ty(code: u32) -> u32 {
 
 fn emit(p: *mut Prog, code: u32, ty: u32, a: u32, b: u32, imm: u32) -> u32 {
     return emit_args(p, code, ty, Args { a: a, b: b, c: op.NONE, d: op.NONE }, imm)
+}
+
+// append instruction i of src; its operands are translated with the table map[old value] = new value
+fn copy_ins(p: *mut Prog, src: *mut Prog, i: u32, map: u64) -> u32 {
+    var v: [u32; 4] = [op.NONE; 4]
+    var k: usize = 0
+    while k < 4 {
+        let a: u32 = ins_arg(src, i, k as u32)
+        if a != op.NONE { v[k] = rt.ld32(map, a as usize) }
+        k = k + 1
+    }
+    return emit_args(p, ins_op(src, i), ins_ty(src, i), Args { a: v[0], b: v[1], c: v[2], d: v[3] }, ins_imm(src, i))
 }
 
 fn un(p: *mut Prog, code: u32, a: u32) -> u32 { return emit(p, code, fixed_ty(code), a, op.NONE, 0) }
@@ -174,7 +203,8 @@ fn stbuf(p: *mut Prog, slot: u32, at: u32, x: u32) { emit(p, op.OP_STBUF, ins_ty
 fn ldshr(p: *mut Prog, ty: u32, at: u32) -> u32 { return emit(p, op.OP_LDSHR, ty, at, op.NONE, 0) }
 fn stshr(p: *mut Prog, at: u32, x: u32) { emit(p, op.OP_STSHR, ins_ty(p, x), at, x, 0) }
 
-fn tex_imm(slot: u32, mode: u32) -> u32 { return slot | (mode << 16) }
+// texture and sampler are separate slots; a combined image sampler uses the same number twice
+fn tex_imm(image: u32, sampler: u32, mode: u32) -> u32 { return image | (sampler << 8) | (mode << 16) }
 
 // returns the red value; green, blue and alpha are the next three values
 fn tex(p: *mut Prog, imm: u32, u: u32, v: u32, layer: u32, lod: u32) -> u32 {

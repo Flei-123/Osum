@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/nest.fi -- open and close IF / LOOP together with their scopes, and jump out of any number of loops.
+//
+// An exit through several loops writes its target into a variable that is read after each inner loop.
+
+import spirv.ir.state
+import gpu.ir.op
+import gpu.ir.prog
+
+export { open_if, other_side, close_if, open_frame, begin_continuing, close_frame, jump, exit_of, EXIT_BREAK }
+
+const EXIT_BREAK: u32 = 1
+const EXIT_CONT: u32 = 2
+
+fn open_if(f: *mut state.Fe, cond: u32) {
+    prog.begin_if((*f).p, cond)
+    state.push_scope(f)
+}
+fn other_side(f: *mut state.Fe) {
+    prog.ctl((*f).p, op.OP_ELSE)
+    state.next_scope(f)
+}
+fn close_if(f: *mut state.Fe) {
+    prog.ctl((*f).p, op.OP_ENDIF)
+    state.pop_scope(f)
+}
+
+fn open_frame(f: *mut state.Fe, merge: u32, cont: u32) {
+    prog.ctl((*f).p, op.OP_LOOP)
+    if !state.push_scope(f) { return }
+    (*f).frames[(*f).nframes] = state.Frame { merge: merge, cont: cont, exit: 0, leak_break: 0, leak_cont: 0 }
+    (*f).nframes = (*f).nframes + 1
+}
+
+fn begin_continuing(f: *mut state.Fe) {
+    prog.ctl((*f).p, op.OP_CONTINUING)
+    state.next_scope(f)
+}
+
+fn close_frame(f: *mut state.Fe) {
+    if (*f).err != 0 { return }
+    prog.ctl((*f).p, op.OP_ENDLOOP)
+    state.pop_scope(f)
+    (*f).nframes = (*f).nframes - 1
+    let done: state.Frame = (*f).frames[(*f).nframes]
+    var k: usize = 0
+    while k < (*f).nframes {
+        if ((done.leak_break >> (k as u64)) & 1) != 0 { pass_on(f, k, EXIT_BREAK) }
+        if ((done.leak_cont >> (k as u64)) & 1) != 0 { pass_on(f, k, EXIT_CONT) }
+        k = k + 1
+    }
+}
+
+fn pass_on(f: *mut state.Fe, k: usize, action: u32) {
+    let v: u32 = (*f).frames[k].exit - 1
+    let hit: u32 = prog.bin((*f).p, op.OP_IEQ, prog.vget((*f).p, v), prog.iconst((*f).p, action))
+    open_if(f, hit)
+    if k + 1 == (*f).nframes { prog.vset((*f).p, v, prog.iconst((*f).p, 0)) }
+    jump(f, k, action)
+    close_if(f)
+}
+
+// leave (or continue) frame k from anywhere inside
+fn jump(f: *mut state.Fe, k: usize, action: u32) {
+    if (*f).err != 0 { return }
+    let top: usize = (*f).nframes - 1
+    if k == top {
+        if action == EXIT_BREAK { prog.ctl((*f).p, op.OP_BREAK) } else { prog.ctl((*f).p, op.OP_CONT) }
+        return
+    }
+    if (*f).frames[k].exit == 0 { (*f).frames[k].exit = prog.var_new((*f).p, op.T_I) + 1 }
+    prog.vset((*f).p, (*f).frames[k].exit - 1, prog.iconst((*f).p, action))
+    let bit: u64 = (1 as u64) << (k as u64)
+    if action == EXIT_BREAK { (*f).frames[top].leak_break = (*f).frames[top].leak_break | bit }
+    else { (*f).frames[top].leak_cont = (*f).frames[top].leak_cont | bit }
+    prog.ctl((*f).p, op.OP_BREAK)
+}
+
+// frame index * 4 + action, or NONE when the label is not the end of an open loop
+fn exit_of(f: *mut state.Fe, label: u32) -> u32 {
+    var k: usize = (*f).nframes
+    while k > (*f).first_frame {
+        k = k - 1
+        if (*f).frames[k].merge == label { return (k as u32) * 4 + EXIT_BREAK }
+        if (*f).frames[k].cont == label { return (k as u32) * 4 + EXIT_CONT }
+    }
+    return op.NONE
+}

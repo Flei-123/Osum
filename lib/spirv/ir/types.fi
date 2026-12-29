@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/types.fi -- a composite SPIR-V type seen as a flat row of scalar leaves, plus where each leaf lives in
+// memory (byte offset) and in the shader interface (slot).
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.layout
+import gpu.ir.op
+
+export {
+    count_leaves, leaf_kind, ir_kind, members, member, leaf_start, io_slot, builtin_slot, member_layout, MemLayout, leaf_byte,
+    enter, stride, MAX_LEAVES, NOWHERE, B_FRONTFACING,
+}
+
+const MAX_LEAVES: u32 = 16384 // per type; larger shader data has to live in a buffer
+const NOWHERE: u32 = 0xFFFFFFFF
+const DEC_MATRIX_STRIDE: u32 = 7
+const DEC_ROW_MAJOR: u32 = 4
+const B_FRONTFACING: u32 = 17
+
+fn members(m: *mut parse.Module, t: u32) -> u32 {
+    let o: u32 = parse.def_op(m, t)
+    if o == spv.OP_TYPEVECTOR || o == spv.OP_TYPEMATRIX { return parse.w32(m, parse.def_pos(m, t) + 3) }
+    if o == spv.OP_TYPEARRAY { return layout.array_length(m, t) }
+    if o == spv.OP_TYPESTRUCT { return (parse.wc_at(m, parse.def_pos(m, t)) - 2) as u32 }
+    return 0
+}
+
+fn member(m: *mut parse.Module, t: u32, i: u32) -> u32 {
+    let p: usize = parse.def_pos(m, t)
+    if parse.def_op(m, t) == spv.OP_TYPESTRUCT { return parse.w32(m, p + 2 + (i as usize)) }
+    return parse.w32(m, p + 2)
+}
+
+// fills table[type id] = number of leaves (0 = not a value type); types are defined before use, so one pass is enough.
+// A type above MAX_LEAVES gets NOWHERE.
+fn count_leaves(m: *mut parse.Module, table: u64) {
+    var i: usize = 0
+    while i < (*m).ninst {
+        let p: usize = parse.inst_pos(m, i)
+        let o: u32 = parse.op_at(m, p)
+        if o >= 19 && o <= 33 { rt.st32(table, parse.w32(m, p + 1) as usize, leaves_of(m, table, parse.w32(m, p + 1))) }
+        i = i + 1
+    }
+}
+
+fn leaves_of(m: *mut parse.Module, table: u64, t: u32) -> u32 {
+    if parse.is_scalar_type(m, t) { return 1 }
+    let n: u32 = members(m, t)
+    var sum: u64 = 0
+    if parse.def_op(m, t) == spv.OP_TYPESTRUCT {
+        var i: u32 = 0
+        while i < n {
+            sum = sum + (rt.ld32(table, member(m, t, i) as usize) as u64)
+            i = i + 1
+        }
+    } else if n != 0 { sum = (n as u64) * (rt.ld32(table, member(m, t, 0) as usize) as u64) }
+    if sum > MAX_LEAVES as u64 { return NOWHERE }
+    return sum as u32
+}
+
+// first leaf of member i
+fn leaf_start(m: *mut parse.Module, table: u64, t: u32, i: u32) -> u32 {
+    if parse.def_op(m, t) != spv.OP_TYPESTRUCT { return i *% rt.ld32(table, member(m, t, 0) as usize) }
+    var sum: u32 = 0
+    var k: u32 = 0
+    while k < i {
+        sum = sum +% rt.ld32(table, member(m, t, k) as usize)
+        k = k + 1
+    }
+    return sum
+}
+
+struct Down { ty: u32, index: u32, leaf: u32 }
+
+// the member that holds `leaf`, and the leaf number inside it
+fn descend(m: *mut parse.Module, table: u64, t: u32, leaf: u32) -> Down {
+    if parse.def_op(m, t) != spv.OP_TYPESTRUCT {
+        let et: u32 = member(m, t, 0)
+        let n: u32 = rt.ld32(table, et as usize)
+        return Down { ty: et, index: leaf / n, leaf: leaf % n }
+    }
+    var k: u32 = 0
+    var rest: u32 = leaf
+    while rest >= rt.ld32(table, member(m, t, k) as usize) {
+        rest = rest - rt.ld32(table, member(m, t, k) as usize)
+        k = k + 1
+    }
+    return Down { ty: member(m, t, k), index: k, leaf: rest }
+}
+
+// scalar kind (parse.K_*) of a leaf
+fn leaf_kind(m: *mut parse.Module, table: u64, t: u32, leaf: u32) -> u32 {
+    var cur: Down = Down { ty: t, index: 0, leaf: leaf }
+    while !parse.is_scalar_type(m, cur.ty) { cur = descend(m, table, cur.ty, cur.leaf) }
+    return parse.scalar_kind(m, cur.ty)
+}
+
+fn ir_kind(kind: u32) -> u32 {
+    if kind == parse.K_FLOAT { return op.T_F }
+    if kind == parse.K_BOOL { return op.T_B }
+    return op.T_I
+}
+
+// ---- shader interface: slot = location * 4 + component below 128, built-ins above (table in README.md)
+
+fn locations(m: *mut parse.Module, t: u32) -> u32 {
+    if parse.ncomp(m, t) != 0 { return 1 }
+    let n: u32 = members(m, t)
+    if parse.def_op(m, t) != spv.OP_TYPESTRUCT { return n *% locations(m, member(m, t, 0)) }
+    var sum: u32 = 0
+    var i: u32 = 0
+    while i < n {
+        sum = sum +% locations(m, member(m, t, i))
+        i = i + 1
+    }
+    return sum
+}
+
+// slot of a leaf relative to the location of the variable
+fn io_slot(m: *mut parse.Module, table: u64, t: u32, leaf: u32) -> u32 {
+    var at: u32 = 0
+    var cur: Down = Down { ty: t, index: 0, leaf: leaf }
+    while parse.ncomp(m, cur.ty) == 0 {
+        let outer: u32 = cur.ty
+        cur = descend(m, table, outer, cur.leaf)
+        var k: u32 = 0
+        if parse.def_op(m, outer) == spv.OP_TYPESTRUCT {
+            while k < cur.index {
+                at = at +% locations(m, member(m, outer, k)) *% 4
+                k = k + 1
+            }
+        } else { at = at +% cur.index *% locations(m, cur.ty) *% 4 }
+    }
+    return at +% cur.leaf
+}
+
+fn builtin_slot(b: u32) -> u32 {
+    if b == 0 { return 128 } // Position
+    if b == 1 { return 132 } // PointSize
+    if b == 3 { return 136 } // ClipDistance
+    if b == 4 { return 180 } // CullDistance
+    if b == 42 { return 144 } // VertexIndex
+    if b == 43 { return 145 } // InstanceIndex
+    if b == 15 { return 148 } // FragCoord
+    if b == 16 { return 152 } // PointCoord
+    if b == B_FRONTFACING { return 154 }
+    if b == 22 { return 156 } // FragDepth
+    if b == 24 { return 160 } // NumWorkgroups
+    if b == 26 { return 164 } // WorkgroupId
+    if b == 27 { return 168 } // LocalInvocationId
+    if b == 28 { return 172 } // GlobalInvocationId
+    if b == 29 { return 176 } // LocalInvocationIndex
+    return NOWHERE
+}
+
+// ---- buffer memory
+
+struct MemLayout {
+    at: u32, // byte offset
+    matrix_stride: u32,
+    row_major: bool,
+    step: u32, // bytes between the components of a vector (not 4 only for a column of a row-major matrix)
+}
+
+fn member_layout(m: *mut parse.Module, st: u32, i: u32, base: MemLayout) -> MemLayout {
+    var r: MemLayout = base
+    let off: u32 = layout.member_offset(m, st, i)
+    if off != layout.NONE { r.at = r.at +% off }
+    r.matrix_stride = layout.member_dec(m, st, i, DEC_MATRIX_STRIDE)
+    if r.matrix_stride == layout.NONE { r.matrix_stride = 16 }
+    r.row_major = layout.member_has(m, st, i, DEC_ROW_MAJOR)
+    return r
+}
+
+// byte offset of a leaf of type t that starts at base
+fn leaf_byte(m: *mut parse.Module, table: u64, t: u32, leaf: u32, base: MemLayout) -> u32 {
+    var l: MemLayout = base
+    var cur: Down = Down { ty: t, index: 0, leaf: leaf }
+    while !parse.is_scalar_type(m, cur.ty) {
+        let outer: u32 = cur.ty
+        cur = descend(m, table, outer, cur.leaf)
+        l = enter(m, outer, cur.index, l)
+    }
+    return l.at
+}
+
+// layout after selecting member i of type t
+fn enter(m: *mut parse.Module, t: u32, i: u32, base: MemLayout) -> MemLayout {
+    var l: MemLayout = base
+    let o: u32 = parse.def_op(m, t)
+    if o == spv.OP_TYPESTRUCT { return member_layout(m, t, i, base) }
+    l.at = l.at +% i *% stride(m, t, base)
+    if o == spv.OP_TYPEMATRIX {
+        l.step = 4
+        if l.row_major { l.step = l.matrix_stride }
+    }
+    return l
+}
+
+// bytes between two members of a vector, matrix or array
+fn stride(m: *mut parse.Module, t: u32, l: MemLayout) -> u32 {
+    let o: u32 = parse.def_op(m, t)
+    if o == spv.OP_TYPEVECTOR { return l.step }
+    if o == spv.OP_TYPEMATRIX {
+        if l.row_major { return 4 }
+        return l.matrix_stride
+    }
+    return layout.array_stride(m, t)
+}
