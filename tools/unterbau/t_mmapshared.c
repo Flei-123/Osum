@@ -2,6 +2,7 @@
  * msync / munmap / exit. This is what SQLite's -shm file and Firefox shared data files need. */
 #define TNAME "mmapshared"
 #include "t.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -152,9 +153,10 @@ int main(void)
     }
     CHECK("rounds_no_leak", okrounds == 40, "only %d of 40 rounds worked", okrounds);
 
-    /* 12. what is NOT supported answers honestly: more than 8 MiB */
+    /* 12. as on Linux, a mapping may be far longer than the file */
     void *big = mmap(0, 16 * 1024 * 1024, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    CHECK("too_big_refused", big == MAP_FAILED, "a 16 MiB shared file mapping was accepted");
+    CHECK("big_accepted", big != MAP_FAILED, "a 16 MiB shared file mapping was refused (errno %d)", errno);
+    if (big != MAP_FAILED) munmap(big, 16 * 1024 * 1024);
     close(fd);
     unlink(PATH);
     return 0;

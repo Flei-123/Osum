@@ -14,6 +14,6 @@ File systems
 - Journal order: `docs/OFS-JOURNAL.md`.
 
 Shared file mappings
-- While a `MAP_SHARED` page object exists it holds the newest bytes: `mapview` keeps read/write/truncate coherent with it, `mapfile` moves pages between object and file (callers: `sys/sysmem`, fsync, sync). Gate `tools/mapcoherent`.
+- One page object per mapped file (`docs/MMAP-SHARED.md`): `mapview` keeps file I/O coherent with it, `mapfile` moves pages between object and file, `mapfault` serves missing pages (SIGBUS beyond the end), `mapcut` takes pages away when a file shrinks (callers: `sys/filemap`, fault hook, fsync, sync). Gate `tools/mapcoherent`.
 
 Tests: `tools/unterbau` (`t_linuxsurface`, `t_linuxdeep`), `tools/posix`; file systems: `tools/fsstall` (latency under write load), `fsrobust`, `jfault`, `groupcommit`, `wblazy`.
