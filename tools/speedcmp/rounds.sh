@@ -5,7 +5,7 @@
 # Usage: rounds.sh <outdir> <rounds> name=kernel.mb [name=kernel.mb ...]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-OUT=$(realpath -m "${1:?outdir}"); ROUNDS=${2:?rounds}; shift 2
+: "${1:?outdir}"; ROUNDS=${2:?rounds}; OUT=$(realpath -m "$1"); shift 2
 [ $# -gt 0 ] || { echo "rounds: no kernel given" >&2; exit 2; }
 export SPEED_SMP=${SPEED_SMP:-1} SPEED_RUNS=1
 CACHE=${SPEEDCMP_CACHE:-/root/abbilder/speedcmp-cache}

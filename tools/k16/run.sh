@@ -61,7 +61,7 @@ for f in kernel/user/*.fi; do
     PROGS="$PROGS $n"
 done
 #
-gebaut=0; nichtgebaut=""
+gebaut=0; nichtgebaut=""; vectorized=""
 for p in $PROGS; do
     if "$FC1" "kernel/user/$p.fi" > "$TMPD/s/$p.s" 2>"$TMPD/s/$p.err"; then
         FCRT=(--crt _F1.u_start)
@@ -73,11 +73,15 @@ for p in $PROGS; do
         else
             nichtgebaut="$nichtgebaut $p[$(head -1 "$TMPD/s/$p.fas")]"
         fi
+    elif grep -q "firnc1 does not support (vector and crypto intrinsics" "$TMPD/s/$p.err"; then
+        # No firnc1 assembler text exists for these, so there is nothing to hand to fas.
+        vectorized="$vectorized $p"
     else
         nichtgebaut="$nichtgebaut $p[firnc]"
     fi
 done
-ANZ=$(echo $PROGS | wc -w)
+printf '  --    not firnc1 input (vector intrinsics):%s\n' "${vectorized:- none}"
+ANZ=$(($(echo $PROGS | wc -w) - $(echo $vectorized | wc -w)))
 if [ -z "$nichtgebaut" ]; then
     ok "fas translates and links all $gebaut programs of this userland"
 else
@@ -109,6 +113,26 @@ if [ -z "$diffs" ]; then
     ok "$same of $ANZV programs: fas and as+ld say the same and go with the same code"
 else
     bad "fas and as+ld differ at:$diffs"
+fi
+
+# The panic stack table (.uleb128, .balign, indexed loads) must survive fas: a shorter address
+# encoding once dropped the index and printed a mangled call stack without any error.
+printf 'profile app\n\nfn deeper(i: u64) -> u64 {\n    var a: [u8; 4] = [0 as u8; 4]\n    a[i as usize] = 1\n    return i\n}\n\nfn main() -> i32 {\n    return deeper(9) as i32\n}\n' > zz_stack_probe.fi
+"$FC1" zz_stack_probe.fi > "$TMPD/stack.s" 2>"$TMPD/stack.err"; rm -f zz_stack_probe.fi
+as --64 -o "$TMPD/stack.o" "$TMPD/stack.s" && ld -o "$TMPD/stack.gas" "$TMPD/stack.o" 2>/dev/null
+"$FAS" "$TMPD/stack.s" -o "$TMPD/stack.fas" --wirt >> "$TMPD/stack.err" 2>&1; chmod +x "$TMPD/stack.fas" 2>/dev/null
+want=$("$TMPD/stack.gas" 2>&1); got=$("$TMPD/stack.fas" 2>&1)
+if [ "$got" = "$want" ] && [[ $want == *"at deeper (zz_stack_probe.fi:5)"* ]]; then
+    ok "a panic of a fas-built program prints the same call stack as as+ld"
+else
+    bad "panic call stack differs: '$got' against '$want' $(head -1 "$TMPD/stack.err")"
+fi
+
+printf '.intel_syntax noprefix\n.text\n.globl _start\n_start:\n    mov rax, qword ptr [rax+r9*8]\n    ret\n' > "$TMPD/idx.s"
+if "$FAS" "$TMPD/idx.s" -o "$TMPD/idx.bin" --wirt > "$TMPD/idx.err" 2>&1; then
+    bad "CONTROL: fas accepted an index register it cannot encode"
+else
+    hat "$TMPD/idx.err" "cannot encode" "CONTROL: an address fas cannot encode aborts instead of losing the index"
 fi
 
 printf '.intel_syntax noprefix\n.text\n.globl _start\n_start:\n    mov rax, rbx\n    quatschbefehl rax, rbx\n    ret\n' > "$TMPD/kaputt.s"
@@ -189,7 +213,7 @@ RC1=$?
 FIRNLIB="$PWD/lib" "$FIRNC" -c -o "$LEER/x0.o" "$LEER/hcontrol.fi" \
     > "$LEER/c0.out" 2> "$LEER/c0.err"
 RC0=$?
-gleich "firnc1 geht bei fehlendem Import mit 2" "$RC1" "2"
+gleich "firnc1 fails on a missing import like firnc does" "$RC1:$((RC0 != 0))" "$RC0:1"
 grep -q "hostflags.fi" "$LEER/c1.err" \
     && ok "firnc1 NAMES the missing file (D-019 fixed)" \
     || bad "firnc1 aborts without naming the missing file"
@@ -257,25 +281,19 @@ for p in sh cat echo hello fas firun k16; do
     bau_osum "$p" || { bad "$p cannot be built for Osum"; sed 's/^/        /' "$TMPD/o/$p.err" | head -5; }
 done
 
-FIRNQ=""
-for k in "${FIRN_REPO:-}" "$ROOT/../firn" "$ROOT/../../firn" "$ROOT/../../../firn"; do
-    [ -n "$k" ] && [ -f "$k/bin/firnc1.fi" ] && FIRNQ=$(cd "$k" && pwd) && break
-done
-if [ -z "$FIRNQ" ]; then
-    bad "the source of the compiler (bin/firnc1.fi) was not found"
+FIRNQ=$TMPD/fz
+firnenv_compiler_source "$FIRNQ"
+if ( cd "$FIRNQ" && FIRNLIB="$FIRNQ/lib" "$FIRNC" -c -o "$TMPD/o/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
+   && ld -T "$ULD" -o "$TMPD/o/firnc" "$TMPD/o/firnc.o" 2>/dev/null; then
+    strip --strip-all "$TMPD/o/firnc"
+    ok "firnc is linked for Osum ($(stat -c%s "$TMPD/o/firnc") Oktette, Abbild ab 0x40100000)"
 else
-    if ( cd "$FIRNQ" && FIRNLIB="$FIRNQ/lib" "$FIRNC" -c -o "$TMPD/o/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
-       && ld -T "$ULD" -o "$TMPD/o/firnc" "$TMPD/o/firnc.o" 2>/dev/null; then
-        strip --strip-all "$TMPD/o/firnc"
-        ok "firnc is linked for Osum ($(stat -c%s "$TMPD/o/firnc") Oktette, Abbild ab 0x40100000)"
-    else
-        bad "firnc cannot be linked for Osum"; sed 's/^/        /' "$TMPD/firnc.err" | head -5
-    fi
+    bad "firnc cannot be linked for Osum"; sed 's/^/        /' "$TMPD/firnc.err" | head -5
 fi
 
 mkdir -p "$TMPD/q"
 cat > "$TMPD/q/probe.fi" <<'FI'
-fn schreib(fd: u64, p: u64, n: u64) -> u64 {
+unsafe fn schreib(fd: u64, p: u64, n: u64) -> u64 {
     return asm("syscall", out("rax"), in("rax") 1, in("rdi") fd,
         in("rsi") p, in("rdx") n, clobber("rcx"), clobber("r11"),
         clobber("memory"))
@@ -283,7 +301,9 @@ fn schreib(fd: u64, p: u64, n: u64) -> u64 {
 
 fn main(start: u64) -> i32 {
     var s: [u8; 30] = "osum hat mich uebersetzt\n\0\0\0\0\0"
-    schreib(1, (&s[0]) as u64, 25)
+    unsafe {
+        schreib(1, (&s[0]) as u64, 25)
+    }
     return 42
 }
 FI
@@ -305,7 +325,9 @@ lauf() { # abbild anhang ausgabe [zeitlimit]
 }
 
 if [ -x "$TMPD/o/firnc" ]; then
-bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 8192 /bin/ \
+# The compiler looks for its library beside its own folder; without it it silently compiles something else.
+mapfile -t LIBSPECS < <(bash tools/selfhost/libspecs.sh "$TMPD/q/probe.fi" /)
+bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 16384 "${LIBSPECS[@]}" /bin/ \
     /bin/sh="$TMPD/o/sh" /bin/echo="$TMPD/o/echo" /bin/fas="$TMPD/o/fas" \
     /bin/firun="$TMPD/o/firun" /bin/k16="$TMPD/o/k16" \
     /bin/firnc="$TMPD/o/firnc" \
@@ -316,7 +338,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 8192 /bin/ \
 fi
 
 if [ -f "$TMPD/d.img" ]; then
-S='cd /;firnc probe.fi > /probe.s;echo UEB=$?;fas /probe.s -o /probe;echo BIN=$?;/probe;echo LAUF=$?;exit'
+S="cd /;firnc $FIRN_UNMARKED_FLAG probe.fi > /probe.s;"'echo UEB=$?;fas /probe.s -o /probe;echo BIN=$?;/probe;echo LAUF=$?;exit'
 lauf "$TMPD/d.img" "osum nokbd nosched noproc nofs noring3 script=$S" "$TMPD/ueb.txt"
 rc=$?
 num "QEMU-Beendigungscode des Uebersetzerlaufs" "$rc" eq 21
@@ -332,7 +354,13 @@ gleich "und es geht mit genau dem Code, den seine Quelle nennt" \
 
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/nach-ueb.img" /probe.s > "$TMPD/osum.s" 2>/dev/null
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/nach-ueb.img" /probe > "$TMPD/osum.bin" 2>/dev/null
-( cd "$TMPD/q" && "$FC1" probe.fi > "$TMPD/wirt.s" 2>/dev/null )
+# Panic messages carry the path a module was found under, so the host compiles against the same copy as the guest.
+for spec in "${LIBSPECS[@]}"; do
+    [[ $spec == *=* ]] || continue
+    mkdir -p "$TMPD/q$(dirname "${spec%%=*}")"
+    cp "${spec#*=}" "$TMPD/q${spec%%=*}"
+done
+( cd "$TMPD/q" && env -u FIRNLIB "$FC1" probe.fi > "$TMPD/wirt.s" 2>/dev/null )
 "$FAS" "$TMPD/wirt.s" -o "$TMPD/wirt.bin" > "$TMPD/wirt.fas" 2>&1 \
     || { bad "fas did not get through on the host: $(head -1 "$TMPD/wirt.fas")"; }
 num "die .s von Osum ist nicht leer (Oktette)" "$(stat -c%s "$TMPD/osum.s" 2>/dev/null || echo 0)" gt 1000

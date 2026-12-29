@@ -3,7 +3,6 @@
 #   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick built before /proc/bootroot>] [CASES="1 2 3"] bash tools/bootroot/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
 CASES=${CASES:-1 2 3 4 5}
 LATE_MIN_MS=${LATE_MIN_MS:-8000}

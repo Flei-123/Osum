@@ -7,7 +7,6 @@ cd "$(dirname "$0")/../.."
 . tools/bootloader/lib.sh
 summary_begin MANYPCI
 trap summary_guard EXIT
-: "${STICK_IMG:?STICK_IMG is required}"
 : "${KERNEL:?KERNEL is required}"
 : "${BASE_KERNEL:?BASE_KERNEL is required}"
 pass=0; fail=0
@@ -16,6 +15,8 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 [ -f "$OSB_CODE" ] && [ -f "$OSB_VARS" ] || { echo "MANYPCI: OVMF firmware missing"; exit 1; }
 D=$(mktemp -d /root/abbilder/manypcigate.XXXXXX)
 trap 'rm -rf "$D"; summary_guard' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$D" || exit 1
 osb_prepare "$D" || { echo "MANYPCI: prepare failed"; exit 1; }
 cp "$D/stick.img" "$D/new.img"
 cp "$D/stick.img" "$D/old.img"

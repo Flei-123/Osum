@@ -131,7 +131,7 @@ for line in nm.splitlines():
     p = line.split()
     if len(p) == 3:
         sym[p[2]] = int(p[0], 16)
-paar = {'k_puts': 'serial__puts', 'k_dec': 'serial__dec', 'k_hex': 'serial__hex',
+paar = {'k_puts': 'modlog__puts', 'k_dec': 'serial__dec', 'k_hex': 'serial__hex',
         'k_nl': 'serial__nl', 'k_text': 'serial__text', 'k_get': 'kstate__get',
         'k_set': 'kstate__set', 'k_get8': 'kstate__get8', 'k_bind': 'modtab__bind',
         'k_abi': 'ksym__abi_value', 'k_putc': 'ksym__putc_u64',

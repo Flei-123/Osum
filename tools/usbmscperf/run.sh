@@ -3,7 +3,6 @@
 #   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick before the fix>] bash tools/usbmscperf/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
 MAX_DESKTOP_OPS=${MAX_DESKTOP_OPS:-10000}
 MIN_OLD_OPS=${MIN_OLD_OPS:-30000}
@@ -12,6 +11,8 @@ pass=0; fail=0
 ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$OUT" || exit 1
 
 desktop_ops() { sed -n 's/^at_desktop rd_ops=\([0-9]*\).*/\1/p' "$1" | head -1; }
 

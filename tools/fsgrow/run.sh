@@ -2,6 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$(pwd)/lib"
 OLDREF=${OLDREF:-6c1381392}
@@ -184,7 +185,7 @@ done
 echo "== 5. old kernel on the grown image ($OLDREF) =="
 OLDD=$TMPD/oldsrc
 mkdir -p "$OLDD"
-git archive "$OLDREF" | tar -x -C "$OLDD"
+old_tree "$OLDREF" "$OLDD"
 firnenv_prepare_old_tree "$OLDD"
 if build_tree "$OLDD" "$TMPD/old"; then
     ok "old kernel built"

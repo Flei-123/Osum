@@ -13,8 +13,8 @@
 # per-task share from tools/menualive/check.py table. Two trees at once: HEAD and BASE (default HEAD~1).
 #   1. the widget's method (everything but idle) < 15 %;
 #   2. taskbar < 3 %, starter < 3 %, every user task < 5 %, boot (the kernel desktop loop) < 6 %;
-#   3. COUNTER-PROOFS: (a) the same tree with the kernel word `noquiet` (old desktop loop: a full round on EVERY tick) uses at
-#      least 1 point more for boot than now; (b) with BASE=<rev> set to a tree before the taskbar backoff: the taskbar there
+#   3. COUNTER-PROOFS: (a) the same tree with the kernel word `noquiet` (old desktop loop: a full round on EVERY tick) runs at
+#      least half as many rounds more per tick than now; (b) with BASE=<rev> set to a tree before the taskbar backoff: the taskbar there
 #      uses at least 1 point more than now.
 # W-X1 (18.10.2026, r1076): boot (the kernel desktop loop, kgui.fi wait_wm) used 5.6-7.2 % on QEMU, ~25 % on VirtualBox: a full round
 # on every 10 ms tick. Now: after 2 s without input / frames one round per 3 ticks, hlt in between, early wake on input.
@@ -34,9 +34,8 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 FPS=${FPS:-40}
-# Counter-proof margin in points. With the ring 3 terminal dump on, `noquiet` only costs ~1 point more boot time than the
-# backoff (measured 0.7 and 1.1); run-to-run noise is ~1 point, so a margin of 1.0 flaked. 0.5 still rejects an equal tree.
-MIN_GAP=${MIN_GAP:-0.5}
+# The old loop must run at least this many percent of the rounds of the new one (quiet: one round per 3 ticks).
+MIN_GAP_PCT=${MIN_GAP_PCT:-150}
 DREH=${DREH:-$ROOT/tools/idlebudget/script.txt}   # DREH=<file>: another script (experiments with the measuring window)
 
 run_tree() { # <tree> <out> [extra kernel words]
@@ -85,9 +84,15 @@ awk -v s="$st" 'BEGIN{exit !(s < 3)}' && ok "starter uses $st % (limit 3 %)" || 
 awk -v s="$bo" 'BEGIN{exit !(s < 6)}' && ok "boot (kernel desktop loop) uses $bo % (limit 6 %)" || bad "boot uses $bo % (limit 6 %)"
 mx=$(grep -a 'kind=user' "$TMPD/new.tab" | head -1 | sed -n 's/.*share=\([0-9.]*\).*/\1/p')
 awk -v s="${mx:-0}" 'BEGIN{exit !(s < 5)}' && ok "the busiest user task uses ${mx:-0} % (limit 5 %)" || bad "the busiest user task uses ${mx:-?} % (limit 5 %)"
-bool_=$(share "$TMPD/old.tab" boot)
-awk -v n="$bo" -v o="$bool_" -v MIN_GAP="$MIN_GAP" 'BEGIN{exit !(o >= n + MIN_GAP)}' && ok "COUNTER-PROOF: the old desktop loop (${BASE:+tree $BASE}${BASE:-word noquiet}) used $bool_ % for boot (now $bo %)" \
-    || bad "COUNTER-PROOF: the old desktop loop used $bool_ % for boot, now $bo % -- the check does not see the backoff"
+# Desktop-loop rounds per 100 ticks between the first and the last report: independent of compiler and host load.
+rate() { # <serial>
+    sed -n 's/.*wm: loop rounds=\([0-9]*\) ticks=\([0-9]*\).*/\1 \2/p' "$1" \
+        | awk 'NR==1 {r=$1; t=$2} {R=$1; T=$2} END { if (NR > 1 && T > t) printf "%d", (R - r) * 100 / (T - t); else print -1 }'
+}
+rn=$(rate "$TMPD/new/o/serial.txt"); ro=$(rate "$TMPD/old/o/serial.txt")
+awk -v n="$rn" -v o="$ro" -v gap="$MIN_GAP_PCT" 'BEGIN{exit !(n > 0 && o * 100 >= n * gap)}' \
+    && ok "COUNTER-PROOF: the old desktop loop (${BASE:+tree $BASE}${BASE:-word noquiet}) ran $ro rounds per 100 ticks (now $rn)" \
+    || bad "COUNTER-PROOF: the old desktop loop ran $ro rounds per 100 ticks, now $rn -- the check does not see the backoff"
 if [ -n "${BASE:-}" ]; then
     tbo=$(share "$TMPD/old.tab" taskbar)
     awk -v n="$tb" -v o="$tbo" 'BEGIN{exit !(o >= n + 1.0)}' && ok "COUNTER-PROOF: the tree before used $tbo % for the taskbar (now $tb %)" \

@@ -65,7 +65,7 @@ def start_qemu():
 def menu_open(m):
     for _ in range(3):
         t = s()
-        a, z = t.rfind("startmenue auf"), t.rfind("startmenue zu")
+        a, z = t.rfind("startmenu open"), t.rfind("startmenu closed")
         if a > z and read_all.starter_window(t):
             return True
         m.klick_auf(18, HEIGHT - 20)

@@ -4,7 +4,7 @@
 # Usage: profile.sh <kernel.mb> <test> [seconds] [top]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-KERNEL=$(realpath "${1:?kernel.mb}"); TEST=${2:?test name}; SECS=${3:-8}; TOP=${4:-25}
+: "${1:?kernel.mb}"; KERNEL=$(realpath "$1"); TEST=${2:?test name}; SECS=${3:-8}; TOP=${4:-25}
 [ -s "$KERNEL.elf" ] || { echo "profile: $KERNEL.elf missing (symbols)" >&2; exit 2; }
 . tools/speedcmp/common.sh
 W=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT

@@ -130,6 +130,10 @@ def command_luma(ppm, limit, direction):
 
 
 KEY = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+# "mail.conf" or "note.txt" are file names; no catalog key ends like that.
+
+def is_key(literal):
+    return bool(KEY.match(literal)) and not literal.endswith((".conf", ".txt"))
 
 
 def catalog(lang):
@@ -147,7 +151,7 @@ def used_keys(text, prefixes):
     for line in text.split("\n"):
         for lit in literals(line):
             plain = lit.replace("\\0", "")
-            if KEY.match(plain) and plain.split(".")[0] in prefixes:
+            if is_key(plain) and plain.split(".")[0] in prefixes:
                 found.add(plain)
     return found
 

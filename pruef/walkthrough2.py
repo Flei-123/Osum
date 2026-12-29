@@ -90,15 +90,15 @@ def start_qemu():
 
 
 def menu_open(m, versuche=4):
-    """Klicken, bis die Leiste 'startmenue auf' sagt (oder der Starter
+    """Klicken, bis die Leiste 'startmenu open' sagt (oder der Starter
     frisch bereit ist). Seit TUERSCHLOSS sagt sie die Richtung."""
     for _ in range(versuche):
-        vor_auf = s().count("startmenue auf")
+        vor_auf = s().count("startmenu open")
         vor_ready = s().count("launcher: ready")
         m.klick_auf(18, HEIGHT - 20)
         time.sleep(2.2)
         now = s()
-        if now.count("startmenue auf") > vor_auf:
+        if now.count("startmenu open") > vor_auf:
             return True
         if now.count("launcher: ready") > vor_ready:
             return True
@@ -165,7 +165,7 @@ def main():
     # Der Starter laeuft seit dem Hochfahren; sein Fenster kann offen
     # oder zu sein. Einmal auf einen BEKANNTEN Stand bringen (zu), damit
     # das folgende Aufmachen wirklich ein Aufmachen ist.
-    if "startmenue zu" not in s()[-4000:]:
+    if "startmenu closed" not in s()[-4000:]:
         m.klick_auf(18, HEIGHT - 20)
         time.sleep(1.8)
     auf = menu_open(m)

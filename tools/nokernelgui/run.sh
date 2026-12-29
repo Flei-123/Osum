@@ -20,6 +20,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 DONE_TEXT="t=Fertig. ${BRAND_PRODUCT} liegt auf der Platte."
 TAB_BESIDE_NTH=2
 INSTGUI_SOCK="$OUT/mon.sock"
@@ -63,7 +64,7 @@ OLD=${OLD:-$OUT/old}
 if [ ! -f "$NEW/osum.mb" ]; then build "$PWD" "$NEW" || { echo "NOKERNELGUI: build failed"; tail -n 5 "$NEW.log"; exit 1; }; fi
 if [ ! -f "$OLD/osum.mb" ]; then
     mkdir -p "$OUT/oldsrc"
-    git archive "${NOKERNELGUI_OLD_REF:-cb923f03a}" | tar -x -C "$OUT/oldsrc"
+    old_tree "${NOKERNELGUI_OLD_REF:-cb923f03a}" "$OUT/oldsrc"
     firnenv_prepare_old_tree "$OUT/oldsrc"
     build "$OUT/oldsrc" "$OLD" || { echo "NOKERNELGUI: old build failed"; tail -n 5 "$OLD.log"; exit 1; }
 fi

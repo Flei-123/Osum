@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 BLOCKS=${BSTORE_BLOCKS:-196608}
 BIG_BYTES=${BSTORE_BIG_BYTES:-6291456}
 
@@ -23,7 +24,7 @@ command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "bstorestream: skipped, 
 
 if [ "${BSTORE_OLD:-}" = "1" ]; then
     mkdir -p "$TMPD/oldtree"
-    git archive "${BSTORE_OLD_REV:-3d1de1197}" kernel | tar -x -C "$TMPD/oldtree"
+    old_tree "${BSTORE_OLD_REV:-3d1de1197}" "$TMPD/oldtree" kernel
     cp "$TMPD/oldtree/kernel/user/bstore.fi" "$TMPD/bstore.fi.old"
     cp kernel/user/bstore.fi "$TMPD/bstore.fi.new"
     cp "$TMPD/bstore.fi.old" kernel/user/bstore.fi

@@ -125,7 +125,7 @@ echo "== 3a2. SeaBIOS, IDE disk: the stage loads and starts the kernel =="
 BUS=ide boot seabioside bios "$W/disk.img" "rootpart=" 120 1
 grep -aq "osboot (bios)" "$W/seabioside.txt" && okk "seabioside: osboot (bios)" || bd "seabioside: no loader banner"
 grep -aq "osboot: start " "$W/seabioside.txt" && okk "seabioside: osboot started the kernel" || bd "seabioside: no 'osboot: start' line"
-grep -aqE "rootpart=1|rootsel: [a-z]+ -- WURZEL" "$W/seabioside.txt" && okk "seabioside: root found on the disk" || bd "seabioside: no root found on the disk"
+grep -aqE "rootpart=1|rootsel: [a-z]+ -- ROOT" "$W/seabioside.txt" && okk "seabioside: root found on the disk" || bd "seabioside: no root found on the disk"
 
 echo "== 3a3. SeaBIOS, IDE disk (PIO): login reached and no freeze report =="
 BUS=ide boot seabiosidefull bios "$W/disk.img" "glogin: ready" 400 30

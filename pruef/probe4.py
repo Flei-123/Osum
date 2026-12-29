@@ -52,15 +52,15 @@ def start_qemu():
 def menu_open(m, versuche=3):
     """Auf den Startknopf klicken, bis das Menue OFFEN ist.
 
-    Offen heisst: die Leiste hat NICHT gerade 'startmenue zu' gesagt
+    Offen heisst: die Leiste hat NICHT gerade 'startmenu closed' gesagt
     und der Starter hat seine Liste neu gemeldet."""
     for i in range(versuche):
         vor = serial()
-        zu_vor = vor.count("startmenue zu")
+        zu_vor = vor.count("startmenu closed")
         m.klick_auf(18, HEIGHT - 20)
         time.sleep(2.5)
         s = serial()
-        if s.count("startmenue zu") > zu_vor:
+        if s.count("startmenu closed") > zu_vor:
             print("   Klick %d: Menue war offen -> zugeklappt" % (i + 1))
             continue
         print("   Klick %d: Menue aufgeklappt" % (i + 1))

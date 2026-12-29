@@ -32,9 +32,10 @@ firnenv_link_font_alias() {
 # Since Firn 0.1.6158 raw pointers outside `unsafe` are errors by default and kernel/ is not marked yet, so both
 # compilers of this tree are scripts that switch the check off. The toolchain commit is part of the script: the object
 # caches that hash it see a new compiler.
+FIRN_UNMARKED_FLAG=--unsafe=off
 firnenv_unmarked() { # <script> <compiler>
     local script=$1 body tmp
-    body=$(printf '#!/bin/sh\n# firnc %s\nexec "%s" --unsafe=off "$@"' "$(cat "$FIRN_TOOLCHAIN/COMMIT")" "$2")
+    body=$(printf '#!/bin/sh\n# firnc %s\nexec "%s" %s "$@"' "$(cat "$FIRN_TOOLCHAIN/COMMIT")" "$2" "$FIRN_UNMARKED_FLAG")
     printf '%s\n' "$body" | cmp -s - "$script" && return 0
     mkdir -p "$(dirname "$script")" || firnenv_fail "cannot create $(dirname "$script")"
     tmp=$(mktemp "$script.XXXXXX") || firnenv_fail "cannot create a temporary file for $script"
@@ -82,6 +83,13 @@ export FIRN_USE_AS="${FIRN_USE_AS-1}"
 export FIRNLIB="$FIRN_ROOT/lib"
 export FIRNC FIRNC_REAL FIRNC0 FIRNC1 FIRN_STD FIRN_TOOLCHAIN
 firnenv_link_font_alias
+
+# The compiler's own sources in the layout its imports expect: <dir>/bin/firnc1.fi beside <dir>/lib.
+firnenv_compiler_source() { # <dir>
+    mkdir -p "$1"
+    ln -sfn "$FIRN_TOOLCHAIN/src" "$1/bin"
+    ln -sfn "$FIRN_TOOLCHAIN/lib" "$1/lib"
+}
 
 firnenv_prepare_old_tree() {
     local tree=$1 legacy
