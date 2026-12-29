@@ -135,8 +135,7 @@ if [ -r "$OVMF_SB_CODE" ] && [ -r "$OVMF_SB_VARS" ]; then
     fi
 fi
 
-# Extract base kernel + bootreg from the stick for feed update & dual-boot NVRAM registration
-mcopy -i "$STICK_ORIG@@$OFF" ::/osum.mb "$T/base-osum.mb" || { bad "cannot read osum.mb from stick"; exit 1; }
+# Extract bootreg from the stick for dual-boot NVRAM registration
 mcopy -i "$STICK_ORIG@@$OFF" ::/EFI/BOOT/bootreg.efi "$T/bootreg.efi" || { bad "cannot read bootreg.efi from stick"; exit 1; }
 mcopy -i "$STICK_ORIG@@$OFF" ::/EFI/BOOT/bootreg.cfg "$T/bootreg.cfg" || { bad "cannot read bootreg.cfg from stick"; exit 1; }
 
@@ -208,7 +207,8 @@ echo "== 3. local signed HTTPS feed update on installed NVMe =="
 OLD_COMMIT=$(grep -aoE 'osum [0-9a-f]{7}' "$T/boot-gui.txt" | head -1 | awk '{print $2}')
 NEW_COMMIT=$(printf '%s-e2e' "${OLD_COMMIT:-abcdef0}" | sha256sum | cut -c1-7)
 mkdir -p "$T/img-new" "$T/ovl"
-python3 -I "$HELPER" patch-kernel "$T/base-osum.mb" "$T/img-new/osum.mb" "$NEW_COMMIT"
+bash tools/kernel/recommit.sh "$T/bau/osum.mb.elf" "$NEW_COMMIT" "$T/img-new/osum.mb" > /dev/null \
+    || bad "cannot make the build-200 kernel"
 printf 'INSTALLE2E-FEED-OVERLAY-200\n' > "$T/ovl/e2e-upd.txt"
 printf 'E2E gate update build 200 (%s)\n' "$NEW_COMMIT" > "$T/notes.txt"
 
