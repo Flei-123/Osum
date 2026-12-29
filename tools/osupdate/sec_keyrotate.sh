@@ -17,14 +17,9 @@ bash tools/build-kernel.sh "$K30/old.mb" --stufe 0 --key-profile transition --mo
 bash tools/build-kernel.sh "$K30/new.mb" --stufe 0 --key-profile release > "$K30/new.log" 2>&1 \
     && ok "new kernel: release key profile" || { tail -5 "$K30/new.log"; bad "release kernel build"; }
 # the installer of the test image must see another version string after the update
-python3 - "$K30/new.mb" "$K30/img/osum.mb" "$NEW" <<'PY'
-import os, re, sys
-d = open(sys.argv[1], "rb").read()
-m = re.search(rb"osum ([0-9a-f]{7})[+0-9a-f]", d)
-assert m, "no version string"
-os.makedirs(os.path.dirname(sys.argv[2]), exist_ok=True)
-open(sys.argv[2], "wb").write(d[:m.start(1)] + sys.argv[3].encode() + d[m.end(1):])
-PY
+mkdir -p "$K30/img"
+bash tools/kernel/recommit.sh "$K30/new.mb.elf" "$NEW" "$K30/img/osum.mb" > /dev/null \
+    && ok "release kernel prepared (commit $NEW)" || bad "recommit of the release kernel"
 
 for pkg in rotated left; do
     bash tools/module/build.sh "$K30/$pkg.omod" --source module/store/edudemo.fi --seed "$OLDSEED" > "$K30/$pkg.log" 2>&1 \
