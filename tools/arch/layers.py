@@ -68,6 +68,9 @@ TABLE = {
         plugboese plugpaar plugprobe plugregel plugspaet plugtempo pluguhr pollbr pollt sockt soclocal stab fftempo
         cptempo cpblock ctr ctrkill presentlog nvcheck noise ofs3 netmeter sysstub mut dialogdemo pickdemo svcproof"""),
 }
+# kernel/user/services is the client side of the service interface (portal calls, replies), which any program
+# links; the headless daemons are the names listed under 'services' above.
+FOLDER_LAYER = {'services': 'base'}
 ORDER = ['test', 'cmd', 'toolkit', 'services', 'shell', 'apps', 'base']
 
 FAMILY = {}
@@ -84,6 +87,8 @@ def layer_of(nid):
         return 'lib'
     if '/' in nid:
         top = nid.split('/')[0]
+        if top in FOLDER_LAYER:
+            return FOLDER_LAYER[top]
         if top in ALLOWED:
             return top
     name = nid.split('/')[-1]
