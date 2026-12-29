@@ -22,4 +22,4 @@ into ONE pixel program (`lib/gpu/ir`) that is compiled to machine code. Used by 
 - Two threads may draw at the same time only when their rectangles share no 4x2 block.
 - Speed needs `--opt-level=release-fast`; the default checks every overflow.
 
-Tests: `tools/gpucpu/run.sh` (gate `gpucpu`), pictures against lavapipe: `tools/vulkan/run.sh` (gate `vulkan`).
+Tests: `tools/gpucpu/run.sh` (gate `gpucpu`), pictures against lavapipe: `tools/vulkan/run.sh` (gate `vulkan`), speed: `tools/vulkan/bench.sh`.
