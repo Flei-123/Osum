@@ -13,11 +13,9 @@ import fs.unixsock
 import mm.fileshare
 import mm.mmframe
 
-export { fill, flush, flush_file, flush_all }
+export { fill, page, flush, flush_range, flush_file, flush_all }
 
 const PAGE: u64 = 4096
-const INO_MASK: u64 = 0xFFFFFFFF
-const BASE_SHIFT: u64 = 32
 
 static mut bounce: [u64; 512] = [0 as u64; 512]
 
@@ -36,29 +34,53 @@ fn same_bytes(a: u64, b: u64, n: u64) -> bool {
     return true
 }
 
-// Pages [from, to) of object `i` get the bytes of the file; the frames are zero already, a short read leaves the rest.
-fn fill(state: u64, i: u64, ino: u64, first_pg: u64, from: u64, to: u64) -> bool {
+// Reads file page `p` into a new frame of object `i`. False = out of memory.
+fn load(state: u64, i: u64, ino: u64, p: u64) -> bool {
+    let frame: u64 = mmframe.frame_alloc_user(state)
+    if frame == 0 {
+        return false
+    }
+    mmframe.fill8(mmframe.kva(frame), PAGE, 0)
+    let n: u64 = fscread.read_at(state, ino, p * PAGE, bounce_at(), PAGE)
+    if n <= PAGE {
+        arch.copy_octets(mmframe.kva(frame), bounce_at(), n)
+    }
+    if !unixsock.shm_frame_publish(state, i, p, frame) {
+        mmframe.frame_free(state, frame)
+        return unixsock.shm_frame(state, i, p) != 0
+    }
+    return true
+}
+
+// Pages [from, to) of object `i` (page = file page) get the bytes of the file, as far as the file reaches. Pages the
+// object already holds are newer than the file and stay. False = out of memory.
+fn fill(state: u64, i: u64, ino: u64, from: u64, to: u64) -> bool {
+    let size: u64 = fscattr.inode_size(state, ino)
     var p: u64 = from
-    while p < to {
-        let frame: u64 = unixsock.shm_frame_demand(state, i, p)
-        if frame == 0 {
+    while p < to && p * PAGE < size {
+        if unixsock.shm_frame(state, i, p) == 0 && !load(state, i, ino, p) {
             return false
-        }
-        let n: u64 = fscread.read_at(state, ino, (first_pg + p) * PAGE, bounce_at(), PAGE)
-        if n <= PAGE {
-            arch.copy_octets(mmframe.kva(frame), bounce_at(), n)
         }
         p = p + 1
     }
     return true
 }
 
+// The frame of file page `p`, read in if the object does not hold it; 0 = out of memory or beyond the object.
+fn page(state: u64, i: u64, ino: u64, p: u64) -> u64 {
+    if p >= unixsock.shm_pages(state, i) || !fill(state, i, ino, p, p + 1) {
+        return 0
+    }
+    return unixsock.shm_frame(state, i, p)
+}
+
 // False if a changed page could not be written. Never writes beyond the file size.
-fn flush_page(state: u64, i: u64, ino: u64, p: u64, at: u64, size: u64) -> bool {
+fn flush_page(state: u64, i: u64, ino: u64, p: u64, size: u64) -> bool {
     let phys: u64 = unixsock.shm_frame(state, i, p)
     if phys == 0 {
         return true
     }
+    let at: u64 = p * PAGE
     var n: u64 = size - at
     if n > PAGE {
         n = PAGE
@@ -72,31 +94,30 @@ fn flush_page(state: u64, i: u64, ino: u64, p: u64, at: u64, size: u64) -> bool 
     return fscwritescan.write_back(state, ino, at, bounce_at(), n) == n
 }
 
-// Writes back the pages of file object `i` that differ from the file.
-fn flush(state: u64, i: u64) -> bool {
+// Writes back the pages [from, to) of file object `i` that differ from the file.
+fn flush_range(state: u64, i: u64, from: u64, to: u64) -> bool {
     let key: u64 = unixsock.shm_file_key(state, i)
     if key == 0 {
         return true
     }
-    let ino: u64 = (key & INO_MASK) - 1
-    let first_pg: u64 = key >> BASE_SHIFT
-    let pages: u64 = unixsock.shm_pages(state, i)
+    let ino: u64 = key - 1
     var ok: bool = true
-    var p: u64 = 0
-    while p < pages {
-        let at: u64 = (first_pg + p) * PAGE
+    var p: u64 = from
+    while p < to && p < unixsock.shm_pages(state, i) {
         let size: u64 = fscattr.inode_size(state, ino)
-        if at >= size {
-            p = pages
-        } else {
-            ok = flush_page(state, i, ino, p, at, size) && ok
-            p = p + 1
+        if p * PAGE >= size {
+            return ok
         }
+        if !flush_page(state, i, ino, p, size) {
+            ok = false
+        }
+        p = p + 1
     }
-    // Cache pages filled while the mapping was live carry its bytes, which may never have reached the file.
-    pcache.drop_ino(state, ino)
-    fileshare.drop_ino(state, ino)
     return ok
+}
+
+fn flush(state: u64, i: u64) -> bool {
+    return flush_range(state, i, 0, unixsock.shm_pages(state, i))
 }
 
 fn flush_live(state: u64, i: u64) -> bool {
@@ -110,14 +131,15 @@ fn flush_live(state: u64, i: u64) -> bool {
 
 // fsync of one file also writes what its mappings changed.
 fn flush_file(state: u64, ino: u64) -> bool {
-    var ok: bool = true
-    var i: u64 = 0
-    while unixsock.shm_file_any() && i < unixsock.USHM_MAX {
-        if unixsock.shm_file_is(state, i, ino) {
-            ok = flush_live(state, i) && ok
-        }
-        i = i + 1
+    if !unixsock.shm_file_any() {
+        return true
     }
+    let i: u64 = unixsock.shm_file_find(state, ino)
+    if i >= unixsock.USHM_MAX {
+        return true
+    }
+    let ok: bool = flush(state, i)
+    unixsock.shm_unref(state, i)
     return ok
 }
 

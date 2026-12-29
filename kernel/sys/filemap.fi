@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// mmap, msync, munmap, mremap, exec and exit of shared file mappings. There is one page object per file (object
+// page = file page, fs/mapview): every MAP_SHARED mapping maps its frames, whatever its offset or protection.
+// Lock order: vm lock of the task, then the fs lock.
+profile kernel
+
+import fs.file
+import fs.fs
+import fs.mapfile
+import fs.mnt
+import fs.unixsock
+import fs.vfsops
+import lib.errno
+import mm.mmlock
+import sync.fslock
+import sys.fdscope
+import sys.sysconst
+import sys.sysfd
+import sys.sysmem
+import sys.sysuser
+
+export { flush_maps, release_all, map_writable, map_readonly, map_private_following, remap, plain_file }
+
+const ROOT_MOUNT: u64 = 0
+const PAGE_LIMIT_INO: u64 = 0xFFFFFFFE
+const MAX_OFFSET: u64 = 0x7FFFFFFF000
+const PROT_READ: u64 = 1
+const PROT_WRITE: u64 = 2
+
+fn plain_file(state: u64, of: u64) -> bool {
+    if of >= file.MAX_OPEN {
+        return false
+    }
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_FILE {
+        return true
+    }
+    return kind == file.K_VFILE && file.open_mnt(state, of) == ROOT_MOUNT && mnt.fstype(state, ROOT_MOUNT) == vfsops.FS_OFS
+}
+
+// msync, munmap, exec, exit: write back what the writable mappings of this task overlapping [addr, addr + len) cover.
+fn flush_maps(state: u64, me: u64, addr: u64, len: u64) {
+    if unixsock.map_live(state) == 0 {
+        return
+    }
+    let owner: u64 = sysmem.mem_owner(state, me)
+    let fl: u64 = fslock.enter(state)
+    var k: u64 = 0
+    while k < unixsock.UMAP_MAX {
+        let base: u64 = unixsock.map_rec_base(state, k)
+        let w: u64 = unixsock.map_rec_word(state, k)
+        let pages: u64 = (w >> 32) & unixsock.UM_PAGES_MASK
+        let mine: bool = base != 0 && (w & 0xFFFF) == owner && (w & unixsock.UM_WRITE) != 0
+        if mine && overlaps(base, pages * sysconst.PAGE, addr, len) {
+            let first: u64 = unixsock.map_rec_first(k)
+            let _ok: bool = mapfile.flush_range(state, (w >> 16) & 0xFFFF, first, first + pages)
+        }
+        k = k + 1
+    }
+    fslock.leave(state, fl)
+}
+
+// `len` may be "everything" (all ones), so the sums must not overflow.
+fn overlaps(base: u64, bytes: u64, addr: u64, len: u64) -> bool {
+    if base < addr {
+        return addr - base < bytes
+    }
+    return base - addr < len
+}
+
+// The end of an address space (exit, exec): write back, then give the object references back.
+fn release_all(state: u64, me: u64) {
+    flush_maps(state, me, 0, 0xFFFFFFFFFFFFFFFF)
+    let _maps: u64 = unixsock.map_release_all(state, sysmem.mem_owner(state, me))
+}
+
+// The file's object with a reference, made if `create`; USHM_MAX if there is none.
+fn object_for(state: u64, ino: u64, create: bool) -> u64 {
+    var i: u64 = unixsock.shm_file_find(state, ino)
+    if i < unixsock.USHM_MAX || !create {
+        return i
+    }
+    i = unixsock.shm_new_any(state)
+    if i < unixsock.USHM_MAX {
+        unixsock.shm_file_mark(state, i, ino)
+    }
+    return i
+}
+
+// Maps [off, off + len) of the object of open file `of`, reading in what the file holds there. 0 = no object and
+// `create` false; otherwise an address or -errno. The caller holds vm lock and fs lock.
+fn map_object(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64, prot: u64, create: bool) -> u64 {
+    let ino: u64 = file.open_ino(state, of)
+    if off >= MAX_OFFSET || len >= MAX_OFFSET || ino >= PAGE_LIMIT_INO {
+        return sysuser.neg(errno.E_NODEV)
+    }
+    let i: u64 = object_for(state, ino, create)
+    if i >= unixsock.USHM_MAX {
+        if !create {
+            return 0
+        }
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    let first: u64 = off / sysconst.PAGE
+    let end: u64 = first + sysfd.page_up(len) / sysconst.PAGE
+    var r: u64 = sysuser.neg(errno.E_NOMEM)
+    if unixsock.shm_grow(state, i, end) == 0 && mapfile.fill(state, i, ino, first, end) {
+        r = sysmem.map_shm_obj_at(state, me, i, (prot & PROT_WRITE) != 0, len, prot, at, first)
+    }
+    unixsock.shm_unref(state, i)
+    return r
+}
+
+fn map_locked(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64, prot: u64, create: bool) -> u64 {
+    mmlock.vm_lock(state, me)
+    let fl: u64 = fslock.enter(state)
+    let r: u64 = map_object(state, me, at, len, of, off, prot, create)
+    fslock.leave(state, fl)
+    mmlock.vm_unlock(state, me)
+    return r
+}
+
+fn map_writable(state: u64, me: u64, at: u64, len: u64, fd: u64, off: u64, prot: u64) -> u64 {
+    let of: u64 = fdscope.use(state, me, fd, 0)
+    if of >= file.MAX_OPEN || !sysfd.readable(state, of) || !sysfd.writable(state, of) {
+        return sysuser.neg(errno.E_ACCES)
+    }
+    return map_locked(state, me, at, len, of, off, prot, true)
+}
+
+// MAP_SHARED without PROT_WRITE: the same object, so that it sees every later write and store.
+fn map_readonly(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64, prot: u64) -> u64 {
+    return map_locked(state, me, at, len, of, off, prot, true)
+}
+
+// MAP_PRIVATE of a file that is mapped shared right now: copy-on-write view of the object. 0 = take the ordinary way.
+fn map_private_following(state: u64, me: u64, at: u64, len: u64, of: u64, off: u64, view: u64) -> u64 {
+    if !unixsock.shm_file_any() {
+        return 0
+    }
+    let r: u64 = map_locked(state, me, at, len, of, off, view, false)
+    if r >= 0xFFFFFFFFFFFFF000 {
+        return 0
+    }
+    return r
+}
+
+// mremap that grows the mapping at record `k` of a file object: a bigger mapping of the same pages, then the old one
+// goes. The caller holds the vm lock.
+fn remap(state: u64, me: u64, k: u64, old_addr: u64, oldp: u64, new_len: u64) -> u64 {
+    let w: u64 = unixsock.map_rec_word(state, k)
+    let i: u64 = (w >> 16) & 0xFFFF
+    var prot: u64 = PROT_READ
+    if (w & unixsock.UM_WRITE) != 0 {
+        prot = prot | PROT_WRITE
+    }
+    let first: u64 = unixsock.map_rec_first(k)
+    let end: u64 = first + sysfd.page_up(new_len) / sysconst.PAGE
+    let fl: u64 = fslock.enter(state)
+    var r: u64 = sysuser.neg(errno.E_NOMEM)
+    let ino1: u64 = unixsock.shm_file_key(state, i)
+    if unixsock.shm_ref_live(state, i) {
+        if unixsock.shm_grow(state, i, end) == 0 && (ino1 == 0 || mapfile.fill(state, i, ino1 - 1, first, end)) {
+            r = sysmem.map_shm_obj_at(state, me, i, (prot & PROT_WRITE) != 0, new_len, prot, 0, first)
+        }
+        unixsock.shm_unref(state, i)
+    }
+    fslock.leave(state, fl)
+    if r < 0xFFFFFFFFFFFFF000 {
+        let _d: u64 = sysmem.do_unmap(state, me, old_addr, oldp * sysconst.PAGE)
+    }
+    return r
+}

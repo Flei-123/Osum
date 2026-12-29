@@ -1,122 +1,113 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// A writable MAP_SHARED mapping of a file lives in a shared page object (fs/unixsock.fi). While that object exists its
-// frames are the newest copy of the range: every read, write, truncate and inode release of the file goes through
-// here, or the mapping and the file diverge and the next write-back destroys data.
+// Coherence between a shared file mapping and the file. A file has at most one page object (object page = file
+// page); every MAP_SHARED mapping of it maps those frames, so while it exists it holds the newest bytes: a read
+// takes them from the object, a write and a shrink change the object as well. All of it runs under the fs lock.
 profile kernel
 
-import libc.octets
 import arch.arch
+import fs.mapcut
 import fs.unixsock
+import libc.octets
 import mm.mmframe
+import sync.fslock
 
-export { after_read, after_write, cut, forget, mapped }
+export { after_read, after_write, cut, mapped, forget }
 
 const PAGE: u64 = 4096
-const INO_MASK: u64 = 0xFFFFFFFF
-const BASE_SHIFT: u64 = 32
-
 const TO_BUFFER: u64 = 0
 const TO_MAPPING: u64 = 1
 const ZERO_MAPPING: u64 = 2
 
+// Moves the object's bytes [from, to) from/to `buf`; a page the object does not hold yet is skipped.
 fn move_bytes(state: u64, i: u64, from: u64, to: u64, buf: u64, way: u64) {
     var at: u64 = from
     while at < to {
-        let page: u64 = at / PAGE
         var n: u64 = PAGE - at % PAGE
         if n > to - at {
             n = to - at
         }
-        let phys: u64 = unixsock.shm_frame(state, i, page)
+        let phys: u64 = unixsock.shm_frame(state, i, at / PAGE)
         if phys != 0 {
-            let mapped: u64 = mmframe.kva(phys) + at % PAGE
+            let frame: u64 = mmframe.kva(phys) + at % PAGE
             if way == TO_BUFFER {
-                arch.copy_octets(buf + (at - from), mapped, n)
+                arch.copy_octets(buf + (at - from), frame, n)
             } else if way == TO_MAPPING {
-                arch.copy_octets(mapped, buf + (at - from), n)
+                arch.copy_octets(frame, buf + (at - from), n)
             } else {
-                octets.zero(mapped, n)
+                octets.zero(frame, n)
             }
         }
         at = at + n
     }
 }
 
-// Applies `way` to the part of file range [off, off + len) that object `i` maps.
-fn apply(state: u64, i: u64, off: u64, len: u64, buf: u64, way: u64) {
-    let first: u64 = (unixsock.shm_file_key(state, i) >> BASE_SHIFT) * PAGE
-    let end: u64 = first + unixsock.shm_pages(state, i) * PAGE
-    var lo: u64 = off
-    if lo < first {
-        lo = first
+// The file's object with a reference (keeps the frames alive against a munmap on another core), or USHM_MAX.
+fn object_of(state: u64, ino: u64) -> u64 {
+    if !unixsock.shm_file_any() {
+        return unixsock.USHM_MAX
     }
-    var hi: u64 = end
-    if len < end - off && off < end {
-        hi = off + len
-    }
-    if lo >= hi {
-        return
-    }
-    var skip: u64 = 0
-    if way != ZERO_MAPPING {
-        skip = lo - off
-    }
-    move_bytes(state, i, lo - first, hi - first, buf + skip, way)
+    return unixsock.shm_file_find(state, ino)
 }
 
+// Applies `way` to the file range [off, off + len) of the object.
 fn each(state: u64, ino: u64, off: u64, len: u64, buf: u64, way: u64) {
-    if !unixsock.shm_file_any() || len == 0 {
+    if len == 0 {
         return
     }
-    var i: u64 = 0
-    while i < unixsock.USHM_MAX {
-        // The reference keeps the frames alive against a munmap on another core.
-        if unixsock.shm_file_is(state, i, ino) && unixsock.shm_ref_live(state, i) {
-            apply(state, i, off, len, buf, way)
-            unixsock.shm_unref(state, i)
-        }
-        i = i + 1
+    let i: u64 = object_of(state, ino)
+    if i >= unixsock.USHM_MAX {
+        return
     }
+    let end: u64 = unixsock.shm_pages(state, i) * PAGE
+    if off < end {
+        var hi: u64 = end
+        if len < end - off {
+            hi = off + len
+        }
+        move_bytes(state, i, off, hi, buf, way)
+    }
+    unixsock.shm_unref(state, i)
 }
 
+// The read paths overlay after they left the fs lock: take it, or a shrink could free the frame being copied.
 fn after_read(state: u64, ino: u64, off: u64, dst: u64, n: u64) {
+    if !unixsock.shm_file_any() {
+        return
+    }
+    let fl: u64 = fslock.enter(state)
     each(state, ino, off, n, dst, TO_BUFFER)
+    fslock.leave(state, fl)
 }
 
 fn after_write(state: u64, ino: u64, off: u64, src: u64, n: u64) {
     each(state, ino, off, n, src, TO_MAPPING)
 }
 
-// The file ends at `size` now: a stale tail must not come back with a later write-back.
+// The file ends at `size` now: nothing beyond may stay mapped or come back with a later write-back.
 fn cut(state: u64, ino: u64, size: u64) {
     each(state, ino, size, 0xFFFFFFFFFFFFFFFF - size, 0, ZERO_MAPPING)
+    let i: u64 = object_of(state, ino)
+    if i < unixsock.USHM_MAX {
+        mapcut.cut_beyond(state, i, (size + PAGE - 1) / PAGE)
+        unixsock.shm_unref(state, i)
+    }
 }
 
 // True if a shared mapping of the file exists: cached pages alone are then not the file's content.
 fn mapped(state: u64, ino: u64) -> bool {
-    if !unixsock.shm_file_any() {
+    let i: u64 = object_of(state, ino)
+    if i >= unixsock.USHM_MAX {
         return false
     }
-    var i: u64 = 0
-    while i < unixsock.USHM_MAX {
-        if unixsock.shm_file_is(state, i, ino) {
-            return true
-        }
-        i = i + 1
-    }
-    return false
+    unixsock.shm_unref(state, i)
+    return true
 }
 
 // The inode is released: its number may name another file next, so the mapping keeps its pages as anonymous memory.
 fn forget(state: u64, ino: u64) {
-    if !unixsock.shm_file_any() {
-        return
-    }
-    var i: u64 = 0
-    while i < unixsock.USHM_MAX {
-        if unixsock.shm_file_is(state, i, ino) {
-            unixsock.shm_file_unmark(state, i)
-        }
-        i = i + 1
+    let i: u64 = object_of(state, ino)
+    if i < unixsock.USHM_MAX {
+        unixsock.shm_file_unmark(state, i)
+        unixsock.shm_unref(state, i)
     }
 }

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The file got shorter: take the pages beyond its end away from every mapping (the next access faults, fs/mapfault)
+// and remove them from the object, so that a later growth reads zeros from the file. Caller holds the fs lock.
+profile kernel
+
+import fs.unixsock
+import mm.tlbstat
+import sched.proc.procfmap
+import sched.proc.procspace
+
+export { cut_beyond }
+
+const PAGE: u64 = 4096
+
+fn retract(state: u64, k: u64, i: u64, keep: u64) {
+    let base: u64 = unixsock.map_rec_base(state, k)
+    let w: u64 = unixsock.map_rec_word(state, k)
+    let task: u64 = w & 0xFFFF
+    let first: u64 = unixsock.map_rec_first(k)
+    let end: u64 = first + ((w >> 32) & unixsock.UM_PAGES_MASK)
+    var q: u64 = first
+    if q < keep {
+        q = keep
+    }
+    var any: bool = false
+    while q < end {
+        let frame: u64 = unixsock.shm_frame(state, i, q)
+        if frame != 0 && procfmap.withdraw(state, task, base + (q - first) * PAGE, frame) {
+            any = true
+        }
+        q = q + 1
+    }
+    if any {
+        procspace.tlb_flush_shared(state, task, tlbstat.SITE_RANGE_END)
+    }
+}
+
+// `keep` = the number of pages the file still has.
+fn cut_beyond(state: u64, i: u64, keep: u64) {
+    if keep >= unixsock.shm_pages(state, i) {
+        return
+    }
+    var k: u64 = 0
+    while k < unixsock.UMAP_MAX {
+        if unixsock.map_rec_base(state, k) != 0 && ((unixsock.map_rec_word(state, k) >> 16) & 0xFFFF) == i {
+            retract(state, k, i, keep)
+        }
+        k = k + 1
+    }
+    unixsock.shm_release_from(state, i, keep)
+}

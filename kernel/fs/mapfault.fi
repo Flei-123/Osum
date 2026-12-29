@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Page fault on a marker of a shared file mapping: give it the file's page, or SIGBUS beyond the end of the file.
+// The fs lock keeps a shrinking file (fs/mapcut) away between the size check and the new entry.
+profile kernel
+
+import fs.fs.fscattr
+import fs.mapfile
+import fs.unixsock
+import mm.tlbstat
+import sched.proc.procbase
+import sched.proc.procfmap
+import sched.proc.procspace
+import sync.fslock
+
+export { fault, NOT_MINE, HANDLED, BUS }
+
+const NOT_MINE: u64 = 0
+const HANDLED: u64 = 1
+const BUS: u64 = 2
+
+const PAGE: u64 = 4096
+const ERR_PRESENT: u64 = 1
+const ERR_WRITE: u64 = 2
+const ERR_FETCH: u64 = 16
+
+fn allowed(e: u64, err: u64) -> bool {
+    if (e & procbase.PAGE_USER) == 0 {
+        return false
+    }
+    if (err & ERR_WRITE) != 0 && (e & (procbase.PAGE_WRITE | procbase.PAGE_COWW)) == 0 {
+        return false
+    }
+    return (err & ERR_FETCH) == 0 || (e & procbase.PAGE_NX) == 0
+}
+
+// The mapping record of `task`'s address space that covers `va`, UMAP_MAX if none does.
+fn record_of(state: u64, task: u64, va: u64) -> u64 {
+    var k: u64 = 0
+    while k < unixsock.UMAP_MAX {
+        let base: u64 = unixsock.map_rec_base(state, k)
+        if base != 0 && va >= base {
+            let w: u64 = unixsock.map_rec_word(state, k)
+            let pages: u64 = (w >> 32) & unixsock.UM_PAGES_MASK
+            if va < base + pages * PAGE && unixsock.map_same_space(state, w & 0xFFFF, task) {
+                return k
+            }
+        }
+        k = k + 1
+    }
+    return unixsock.UMAP_MAX
+}
+
+// Resolves the marker `e` at `page` with the fs lock held.
+fn serve(state: u64, task: u64, page: u64, e: u64) -> u64 {
+    let k: u64 = record_of(state, task, page)
+    if k >= unixsock.UMAP_MAX {
+        return NOT_MINE
+    }
+    let i: u64 = (unixsock.map_rec_word(state, k) >> 16) & 0xFFFF
+    let q: u64 = unixsock.map_rec_first(k) + (page - unixsock.map_rec_base(state, k)) / PAGE
+    var frame: u64 = 0
+    let key: u64 = unixsock.shm_file_key(state, i)
+    if key == 0 {
+        // The file is gone: what it never gave the object reads as zero.
+        frame = unixsock.shm_frame_demand(state, i, q)
+    } else {
+        if q * PAGE >= fscattr.inode_size(state, key - 1) {
+            return BUS
+        }
+        frame = mapfile.page(state, i, key - 1, q)
+    }
+    if frame == 0 {
+        return NOT_MINE
+    }
+    procfmap.resolve(state, task, page, e, frame)
+    return HANDLED
+}
+
+fn fault(state: u64, cur: u64, addr: u64, err: u64) -> u64 {
+    if (err & ERR_PRESENT) != 0 || !unixsock.shm_file_used() {
+        return NOT_MINE
+    }
+    let page: u64 = addr & ~(PAGE - 1)
+    let e: u64 = procfmap.entry(state, cur, page)
+    if !procfmap.is_marker(e) || !allowed(e, err) {
+        return NOT_MINE
+    }
+    let fl: u64 = fslock.enter(state)
+    let r: u64 = serve(state, cur, page, e)
+    fslock.leave(state, fl)
+    if r == HANDLED {
+        procspace.tlb_flush_if_current(state, cur, tlbstat.FAULT_SHM)
+    }
+    return r
+}
