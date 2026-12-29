@@ -196,7 +196,7 @@ mkdrv() { python3 tools/drvstore/mkpkg.py build "$1" --name "$2" --version "$3" 
 mkdrv "$OUT/drv-old" edudemo 1
 mkdrv "$OUT/drv-new" edudemo 2
 mkdrv "$OUT/drv-new" otherpkg 2
-DRV_FILES="/lib/drivers/ /lib/drivers/edudemo/"
+DRV_FILES="/lib/ /lib/drivers/ /lib/drivers/edudemo/"
 for f in "$OUT"/drv-old/edudemo/*; do DRV_FILES="$DRV_FILES /lib/drivers/edudemo/$(basename "$f")=$f"; done
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
     EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin $DRV_FILES" \
