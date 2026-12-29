@@ -55,11 +55,18 @@ warteauf 'qs: offrow n=' || 20
 warte 2
 foto 06-off
 taste esc
-warte 3
+warteauf 'qs: closed by escape' || 20
+marke 'qs: open '
 taste meta_l-a
-warte 3
+warteneu 'qs: open ' || 20
 taste meta_l-a
-warte 3
+warteauf 'qs: closed by hotkey' || 20
+marke 'qs: open '
+klickauf netz
+warteneu 'qs: open ' || 20
+klickauf netz
+warteauf 'qs: closed by button' || 20
+warte 2
 EOF
 } > "$TMPD/script.txt"
 
@@ -106,7 +113,9 @@ for sc in $SCALES; do
     [ "$rows" -ge 3 ] && ok "scale $sc: the power button opens lock, restart, shut down ($rows rows)" || bad "scale $sc: $rows rows behind the power button"
     said "Escape closes the panel" 'qs: closed by escape'
     said "Super+A closes it" 'qs: closed by hotkey'
-    [ "$(grep -ac 'qs: open ' "$S")" -eq 2 ] && ok "scale $sc: Super+A opens it again" || bad "scale $sc: $(grep -ac 'qs: open ' "$S") openings, want 2"
+    said "a second click on the tray closes it" 'qs: closed by button'
+    [ "$(grep -ac 'qs: open ' "$S")" -eq 3 ] && ok "scale $sc: Super+A and the tray open it, a closing click does not open it again" \
+        || bad "scale $sc: $(grep -ac 'qs: open ' "$S") openings, want 3"
     grep -aqE 'sheet_rule_overflow|CRASH|EXCEPTION' "$S" && bad "scale $sc: lost style rules or a crash" || ok "scale $sc: no lost style rules, no crash"
 done
 summary_emit "$pass" "$fail"
