@@ -6,6 +6,8 @@
 # MEASURES: second open EBUSY, wrong ioctl size ENOTTY, non-blocking DQBUF EAGAIN, poll empty then woken by a frame,
 #   mmap beyond the buffer refused, DQBUF after STREAMOFF refused; 60 YUYV frames with bit-exact hash and no sequence
 #   gap, 10 MJPEG frames, 10 frames of the smaller YUYV size (format switch between runs), last frame saved to a file.
+#   A desktop reader (uid 1000, poll() + non-blocking DQBUF, 20..50 ms naps, a busy child so the idle loop never runs)
+#   gets 30 bit-exact frames: the isoc ring must be refilled by the completion interrupt, not by the reader or idle.
 # DOES NOT MEASURE: real silicon, ring depth at 125 us microframes (QEMU's model sends one packet per millisecond).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -14,7 +16,7 @@ cd "$HERE"
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
 T=$(mktemp -d)
-trap 'osum_kill_children $$; [ -n "${V4L2GUEST_KEEP:-}" ] && cp "$T"/*.txt "$T"/*.gadget "$V4L2GUEST_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
+trap 'osum_kill_children $$; [ -n "${V4L2GUEST_KEEP:-}" ] && cp "$T"/*.txt "$T"/*.gadget "$T"/*.qerr "$V4L2GUEST_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -34,7 +36,7 @@ done
 bash tools/mkfsfi/mkfs.sh build "$T/disk.img" 4096 $SPEC > "$T/mkfs.txt" 2>&1 && ok "OFS disk with sh, cat, camsnap" || { bad "mkfs"; exit 1; }
 
 ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
-SCRIPT='camsnap test;camsnap 60 default 0 0 /tmp/a.bin;camsnap 10 mjpeg 160 120 /tmp/b.bin;camsnap 10 yuyv 80 60 /tmp/c.bin;exit'
+SCRIPT='camsnap test;camsnap 60 default 0 0 /tmp/a.bin;camsnap 10 mjpeg 160 120 /tmp/b.bin;camsnap 10 yuyv 80 60 /tmp/c.bin;camsnap desktop 30 default 160 120;cat /proc/usb;echo UVCEND;exit'
 : > "$T/g.trig"
 python3 -I tools/usbredir/usbdev.py --sock "$T/g.sock" --profile uvc --uvc ok --speed 2 --trigger "$T/g.trig" \
     --unplug "$T/g.unplug" --log "$T/g.gadget" --max-secs 150 --qemu-monitor "$T/g.mon" &
@@ -60,7 +62,7 @@ s.sendall(b'cont\n')
 time.sleep(0.5)
 " "$T/g.mon"
 for _ in $(seq 1 150); do
-    grep -aq 'camsnap: saved 9600' "$T/g.txt" 2>/dev/null && break
+    grep -aq "^UVCEND" "$T/g.txt" 2>/dev/null && break
     kill -0 "$QP" 2>/dev/null || break
     sleep 1
 done
@@ -82,6 +84,7 @@ chk "camsnap: done  10 9 0 3000 $H_MJPEG" "10 MJPEG frames bit-exact"
 chk "camsnap: saved 3000" "MJPEG frame written to a file"
 chk "camsnap: format 56595559 80 60 9600" "S_FMT YUYV 80x60"
 chk "camsnap: done  10 9 0 9600 $H_SMALL" "10 small YUYV frames bit-exact"
+chk "camsnap: done  30 29 0 38400 $H_YUYV" "desktop app (uid 1000, poll + non-blocking DQBUF, naps, busy CPU): 30 bit-exact frames"
 nochk "camsnap: error" "no tool error"
 nochk 'EXCEPTION|panic' "no kernel exception"
 grep -aq 'uvc violations=0' "$T/g.gadget" && ok "camera model saw 0 protocol violations" || bad "camera model violations"

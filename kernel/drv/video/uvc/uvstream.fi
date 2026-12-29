@@ -17,11 +17,12 @@ import sched.time
 import sync.atomic
 import uvc.uvc
 
-export { start, stop, pump, pump_wait, unplug, bind_reset, streaming, queue_buffer, release_buffers }
+export { start, stop, pump, unplug, bind_reset, streaming, queue_buffer, release_buffers }
 
 
 fn streaming(state: u64) -> bool {
-    return uvcap.g(state, uvcap.S_STREAM) != 0
+    // Called from the USB interrupt on every machine: without a camera there is no buffer to read the flag from.
+    return uvgrab.buf(state) != 0 && uvcap.g(state, uvcap.S_STREAM) != 0
 }
 
 fn asm_at(state: u64) -> u64 {
@@ -129,7 +130,10 @@ fn drop_lock(state: u64, flags: u64) {
     sched.irq_restore(flags)
 }
 
-// Idle loop and the blocking ioctl/poll paths call this; a busy lock or a running start/stop means: skip.
+// The one refill path, called by the USB stack right after it took completed transfers off the event ring
+// (usbbind.service: completion interrupt, or the poll pass without one). Readers never feed the ring, so it does
+// not depend on how or how often an application waits. A busy lock or a running start/stop means: skip, the next
+// completion comes within a microframe.
 fn pump(state: u64) {
     if !streaming(state) {
         return
@@ -156,14 +160,6 @@ fn end_control(state: u64) {
     let flags: u64 = take_lock(state)
     uvcap.s(state, uvcap.S_CTRL, 0)
     drop_lock(state, flags)
-}
-
-// Blocking readers cannot sleep a whole tick: isoc TDs are consumed every 125 us .. 1 ms and the ring holds only
-// PKT_BUFS of them, so a waiter keeps pumping in short steps.
-fn pump_wait(state: u64, us: u64) {
-    pump(state)
-    xhci.udelay(state, us)
-    sched.yield_now(state)
 }
 
 // PROBE/COMMIT for the chosen frame, endpoint setting, then the first TDs. The caller holds the file.

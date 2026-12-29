@@ -10,8 +10,19 @@ export { u_start }
 // camsnap <frames> <yuyv|mjpeg|default> <width> <height> [file]
 //   Opens /dev/video0, asks for the format, streams `frames` frames through mmap'ed buffers (poll + DQBUF + QBUF),
 //   prints statistics and saves the last frame to `file`.
+// camsnap desktop <frames> <yuyv|mjpeg|default> <width> <height>
+//   The same run the way a desktop app does it: uid 1000, O_NONBLOCK, 20..50 ms naps between rounds, and a busy
+//   child that keeps the CPU out of the idle loop.
 // camsnap test
 //   Contract checks on the real syscall path (second open, non-blocking DQBUF, poll wake-up, bad ioctl/mmap).
+const DESKTOP_UID: u64 = 1000
+const NAP_MIN_MS: u64 = 20
+const NAP_STEP_MS: u64 = 15
+const NAP_STEPS: u64 = 3
+const NSEC_PER_MS: u64 = 1000000
+const SIGKILL: u64 = 9
+static mut A_DESKTOP: [u8; 8] = "desktop\0"
+static mut st_desktop: bool = false
 const O_CREATE_WRITE: u64 = 0x241 // O_WRONLY | O_CREAT | O_TRUNC
 static mut A_YUYV: [u8; 5] = "yuyv\0"
 static mut A_MJPEG: [u8; 6] = "mjpeg\0"
@@ -87,6 +98,22 @@ fn report() {
     ulib.nl()
 }
 
+fn nap(ms: u64) {
+    var ts: [u64; 2] = [0 as u64; 2]
+    ts[1 as usize] = ms * NSEC_PER_MS
+    let _r: u64 = kcall.sys2(kcall.SYS_NANOSLEEP, (&ts[0 as usize]) as u64, 0)
+}
+
+// Returns the pid of a child that only burns CPU, or a failed result.
+fn spawn_hog() -> u64 {
+    let pid: u64 = kcall.sys0(kcall.SYS_FORK)
+    if pid == 0 {
+        while true {
+        }
+    }
+    return pid
+}
+
 fn snap(frames: u64, fourcc: u64, w: u64, h: u64, path: u64) -> u64 {
     let fd: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
     if v4l2cli.failed(fd) {
@@ -107,13 +134,24 @@ fn snap(frames: u64, fourcc: u64, w: u64, h: u64, path: u64) -> u64 {
     st_same = 0
     st_gaps = 0
     var seq: u64 = 0
+    var hog: u64 = 0
+    if st_desktop {
+        let _f: u64 = kcall.sys3(kcall.SYS_FCNTL, fd, v4l2cli.F_SETFL, v4l2cli.O_NONBLOCK)
+        hog = spawn_hog()
+    }
     while st_frames < frames {
+        if st_desktop {
+            nap(NAP_MIN_MS + st_frames % NAP_STEPS * NAP_STEP_MS)
+        }
         let s: u64 = grab(fd, seq)
         if v4l2cli.failed(s) {
             v4l2cli.say_err(4, s)
             break
         }
         seq = s
+    }
+    if hog != 0 && !v4l2cli.failed(hog) {
+        let _k: u64 = kcall.sys2(kcall.SYS_KILL, hog, SIGKILL)
     }
     report()
     if path != 0 && st_frames != 0 {
@@ -188,6 +226,13 @@ fn u_start(args: u64) -> u64 {
     let argc: u64 = ulib.arg_count(args)
     if argc == 2 && ulib.streq(ulib.arg_at(args, 1), (&A_TEST[0]) as u64) {
         return contract_checks()
+    }
+    if argc == 6 && ulib.streq(ulib.arg_at(args, 1), (&A_DESKTOP[0]) as u64) {
+        st_desktop = true
+        let _g: u64 = kcall.sys1(kcall.SYS_SETGID, DESKTOP_UID)
+        let _u: u64 = kcall.sys1(kcall.SYS_SETUID, DESKTOP_UID)
+        return snap(ulib.to_num(ulib.arg_at(args, 2)), pick_format(ulib.arg_at(args, 3)), ulib.to_num(ulib.arg_at(args, 4)),
+            ulib.to_num(ulib.arg_at(args, 5)), 0)
     }
     if argc < 5 {
         return 2
