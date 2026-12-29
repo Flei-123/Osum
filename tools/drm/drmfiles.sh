@@ -100,6 +100,7 @@ load_line() { section new "$1" "$2" | grep -a "^$3 " | tail -1 | cut -d' ' -f2-;
 [ "$(load_line LOAD HOLD gpu0.name)" = "Intel HD Graphics (KBL)" ] && [ "$(load_line LOAD HOLD gpu0.kind)" = 3 ] && ok "/proc/gpu names the module's GPU" || bad "/proc/gpu name: $(load_line LOAD HOLD gpu0.name)"
 # The fake engine is busy a quarter of the time; one per mille is rounding.
 util=$(load_line LOAD HOLD gpu0.util_pm); [ "${util:--1}" -ge 249 ] && [ "$util" -le 251 ] && ok "/proc/gpu shows the engine load the driver counts ($util per mille)" || bad "/proc/gpu load: '$util', want 250"
+heap=$(load_line LOAD HOLD gpu0.driver_heap_bytes); [ "${heap:-0}" -gt 0 ] && ok "/proc/gpu shows the kernel memory the driver holds ($heap bytes)" || bad "/proc/gpu has no driver heap figure"
 [ "$(load_line AFTER KLOG2 gpu.count)" = 0 ] && ok "after unload /proc/gpu reports no GPU" || bad "/proc/gpu after unload: count $(load_line AFTER KLOG2 gpu.count)"
 has new "DRMF_DONE" && ok "suite ran to the end" || bad "suite did not finish"
 section new HOLD BUSY_DONE | grep -qa "busy" && ok "unload refused while a descriptor is open" || bad "unload with an open descriptor: $(section new HOLD BUSY_DONE | tail -2)"

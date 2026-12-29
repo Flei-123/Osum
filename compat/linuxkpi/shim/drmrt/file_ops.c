@@ -239,6 +239,8 @@ static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 		return report_load((struct osum_gpu_load *)a);
 	case OSUM_DRMF_TICK:
 		return 0; /* pump() did it */
+	case OSUM_DRMF_HEAP:
+		return (long)lkpi_heap_used();
 	default:
 		return -EINVAL;
 	}
