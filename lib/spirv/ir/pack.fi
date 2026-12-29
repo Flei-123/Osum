@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/pack.fi -- GLSL.std.450 pack* / unpack*: several small numbers in one 32-bit word.
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { pack_norm, unpack_norm, pack_half, unpack_half }
+
+fn round_clamped(p: *mut prog.Prog, v: u32, low: f32, scale: f32) -> u32 {
+    let one: u32 = prog.fconst(p, 1.0f)
+    let cut: u32 = prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, v, prog.fconst(p, low)), one)
+    return prog.un(p, op.OP_F2I, prog.un(p, op.OP_FRINT, prog.bin(p, op.OP_FMUL, cut, prog.fconst(p, scale))))
+}
+
+fn low_bits(p: *mut prog.Prog, v: u32, bits: u32) -> u32 {
+    return prog.bin(p, op.OP_AND, v, prog.iconst(p, ((1 as u32) << bits) - 1))
+}
+
+fn largest(signed: bool, bits: u32) -> f32 {
+    if signed { return (((1 as u32) << (bits - 1)) - 1) as f32 }
+    return (((1 as u32) << bits) - 1) as f32
+}
+
+// one component, placed at bit position `at`
+fn pack_norm(p: *mut prog.Prog, v: u32, signed: bool, bits: u32, at: u32) -> u32 {
+    var low: f32 = 0.0f
+    if signed { low = -1.0f }
+    let n: u32 = low_bits(p, round_clamped(p, v, low, largest(signed, bits)), bits)
+    return prog.bin(p, op.OP_SHL, n, prog.iconst(p, at))
+}
+
+fn unpack_norm(p: *mut prog.Prog, word: u32, signed: bool, bits: u32, at: u32) -> u32 {
+    let scale: u32 = prog.fconst(p, largest(signed, bits))
+    if !signed {
+        let n: u32 = low_bits(p, prog.bin(p, op.OP_SHR, word, prog.iconst(p, at)), bits)
+        return prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_U2F, n), scale)
+    }
+    let top: u32 = prog.bin(p, op.OP_SHL, word, prog.iconst(p, 32 - bits - at))
+    let n: u32 = prog.bin(p, op.OP_SAR, top, prog.iconst(p, 32 - bits))
+    let v: u32 = prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_I2F, n), scale)
+    return prog.bin(p, op.OP_FMAX, v, prog.fconst(p, -1.0f)) // the most negative number is below -1
+}
+
+// round to nearest even
+fn pack_half(p: *mut prog.Prog, v: u32) -> u32 {
+    let raw: u32 = prog.un(p, op.OP_BITI, v)
+    let mag: u32 = prog.bin(p, op.OP_AND, raw, prog.iconst(p, 0x7FFFFFFF))
+    // normal: exponent bias 127 -> 15, then drop 13 bits
+    let biased: u32 = prog.bin(p, op.OP_IADD, mag, prog.iconst(p, 0xC8000000))
+    let odd: u32 = low_bits(p, prog.bin(p, op.OP_SHR, biased, prog.iconst(p, 13)), 1)
+    let nudge: u32 = prog.bin(p, op.OP_IADD, odd, prog.iconst(p, 0xFFF))
+    let normal: u32 = prog.bin(p, op.OP_SHR, prog.bin(p, op.OP_IADD, biased, nudge), prog.iconst(p, 13))
+    // subnormal: adding 0.5 lets the float adder do the rounding, 0.5 has the step size of the smallest half
+    let half: u32 = prog.fconst(p, 0.5f)
+    let sum: u32 = prog.un(p, op.OP_BITI, prog.bin(p, op.OP_FADD, prog.un(p, op.OP_BITF, mag), half))
+    let tiny: u32 = prog.bin(p, op.OP_ISUB, sum, prog.iconst(p, 0x3F000000))
+    let is_tiny: u32 = prog.bin(p, op.OP_ULT, mag, prog.iconst(p, 0x38800000))
+    let is_nan: u32 = prog.bin(p, op.OP_ULT, prog.iconst(p, 0x7F800000), mag)
+    let is_big: u32 = prog.bin(p, op.OP_ULE, prog.iconst(p, 0x47800000), mag)
+    let huge: u32 = prog.sel(p, is_nan, prog.iconst(p, 0x7E00), prog.iconst(p, 0x7C00))
+    let r: u32 = prog.sel(p, is_big, huge, prog.sel(p, is_tiny, tiny, normal))
+    let sign: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHR, raw, prog.iconst(p, 16)), prog.iconst(p, 0x8000))
+    return prog.bin(p, op.OP_OR, r, sign)
+}
+
+fn unpack_half(p: *mut prog.Prog, word: u32, at: u32) -> u32 {
+    let h: u32 = prog.bin(p, op.OP_SHR, word, prog.iconst(p, at))
+    let mag: u32 = prog.bin(p, op.OP_SHL, low_bits(p, h, 15), prog.iconst(p, 13))
+    let rebias: u32 = prog.iconst(p, 0x38000000)
+    let normal: u32 = prog.bin(p, op.OP_IADD, mag, rebias)
+    let special: u32 = prog.bin(p, op.OP_IADD, normal, rebias) // infinity and NaN
+    let step: u32 = prog.fconst(p, 0.000000059604644775390625f) // 2^-24
+    let tiny: u32 = prog.un(p, op.OP_BITI, prog.bin(p, op.OP_FMUL, prog.un(p, op.OP_U2F, low_bits(p, h, 10)), step))
+    let exp: u32 = prog.bin(p, op.OP_AND, mag, prog.iconst(p, 0x0F800000))
+    let is_tiny: u32 = prog.bin(p, op.OP_IEQ, exp, prog.iconst(p, 0))
+    let is_special: u32 = prog.bin(p, op.OP_IEQ, exp, prog.iconst(p, 0x0F800000))
+    let r: u32 = prog.sel(p, is_special, special, prog.sel(p, is_tiny, tiny, normal))
+    let sign: u32 = prog.bin(p, op.OP_SHL, prog.bin(p, op.OP_AND, h, prog.iconst(p, 0x8000)), prog.iconst(p, 16))
+    return prog.un(p, op.OP_BITF, prog.bin(p, op.OP_OR, r, sign))
+}

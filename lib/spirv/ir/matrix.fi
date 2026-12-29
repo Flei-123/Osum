@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/matrix.fi -- determinant and inverse by cofactors (2x2 to 4x4).
+
+import spirv.ir.state
+import gpu.ir.op
+import gpu.ir.prog
+
+export { determinant, inverse }
+
+struct Mat { f: *mut state.Fe, id: u32, n: u32 }
+
+// k-th index of a bit set
+fn pick(set: u32, k: u32) -> u32 {
+    var i: u32 = 0
+    var left: u32 = k
+    while i < 4 {
+        if ((set >> i) & 1) != 0 {
+            if left == 0 { return i }
+            left = left - 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// determinant of the n x n part made of the given columns and rows (bit sets), expanded along its first column
+fn minor(x: *mut Mat, cols: u32, rows: u32, n: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    let c: u32 = pick(cols, 0)
+    if n == 1 { return state.get(f, (*x).id, c * (*x).n + pick(rows, 0)) }
+    var sum: u32 = 0
+    var k: u32 = 0
+    while k < n {
+        let r: u32 = pick(rows, k)
+        let sub: u32 = minor(x, cols & ~((1 as u32) << c), rows & ~((1 as u32) << r), n - 1)
+        let part: u32 = prog.bin((*f).p, op.OP_FMUL, state.get(f, (*x).id, c * (*x).n + r), sub)
+        if k == 0 { sum = part }
+        else if (k & 1) == 1 { sum = prog.bin((*f).p, op.OP_FSUB, sum, part) }
+        else { sum = prog.bin((*f).p, op.OP_FADD, sum, part) }
+        k = k + 1
+    }
+    return sum
+}
+
+fn all(n: u32) -> u32 { return ((1 as u32) << n) - 1 }
+
+fn determinant(f: *mut state.Fe, id: u32, n: u32) -> u32 {
+    var x: Mat = Mat { f: f, id: id, n: n }
+    return minor(&x, all(n), all(n), n)
+}
+
+fn inverse(f: *mut state.Fe, id: u32, src: u32, n: u32) {
+    var x: Mat = Mat { f: f, id: src, n: n }
+    let one: u32 = prog.fconst((*f).p, 1.0f)
+    let scale: u32 = prog.bin((*f).p, op.OP_FDIV, one, determinant(f, src, n))
+    var i: u32 = 0
+    while i < n * n && (*f).err == 0 {
+        let c: u32 = i / n
+        let r: u32 = i % n
+        // the inverse is the transposed cofactor matrix, hence row and column change places
+        let sub: u32 = minor(&x, all(n) & ~((1 as u32) << r), all(n) & ~((1 as u32) << c), n - 1)
+        var v: u32 = prog.bin((*f).p, op.OP_FMUL, sub, scale)
+        if ((c + r) & 1) == 1 { v = prog.un((*f).p, op.OP_FNEG, v) }
+        state.set(f, id, i, v)
+        i = i + 1
+    }
+}

@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/flow.fi -- structured SPIR-V control flow -> nested IF / LOOP, with every function call inlined.
+//
+// region() translates blocks until control reaches `stop`. Leaving a loop is BREAK / CONT. An early exit out of a selection (switch
+// "break") or out of a function (return in the middle) has no direct form: the construct is marked in `wrap`, the pass runs again and
+// puts a one-shot loop around it, so the exit is a BREAK too.
+
+import spirv.spv
+import spirv.parse
+import spirv.ir.state
+import spirv.ir.mem
+import spirv.ir.alu
+import spirv.ir.nest
+import spirv.ir.phi
+import spirv.ir.switch
+import spirv.ir.glsl
+import spirv.ir.image
+import gpu.ir.op
+import gpu.ir.prog
+
+export { entry }
+
+const MAX_CALLS: usize = 32
+const OP_LINE: u32 = 8
+const OP_NOLINE: u32 = 317
+const OP_TERMINATEINVOCATION: u32 = 4416
+
+// ---- branches
+
+fn leaves_region(f: *mut state.Fe, label: u32, stop: u32) -> bool {
+    return label == stop || nest.exit_of(f, label) != op.NONE || state.tab((*f).open_sel, label) != 0
+}
+
+// follow a branch; returns the label to go on with in the same region, 0 when the region is left
+fn go(f: *mut state.Fe, e: phi.Edge, stop: u32) -> u32 {
+    if (*f).err != 0 { return 0 }
+    phi.edge(f, e)
+    if e.to == stop { return 0 }
+    let x: u32 = nest.exit_of(f, e.to)
+    if x != op.NONE {
+        nest.jump(f, (x / 4) as usize, x % 4)
+        return 0
+    }
+    if state.tab((*f).open_sel, e.to) != 0 {
+        state.tset((*f).wrap, e.to, 1)
+        (*f).retry = true
+        return 0
+    }
+    if state.tab((*f).fall, e.to) == ((*f).depth as u32) + 1 {
+        fall_into(f, e.to)
+        return 0
+    }
+    return e.to
+}
+
+// a case that runs into a later one: a variable tells the later case to run too
+fn fall_into(f: *mut state.Fe, label: u32) {
+    if state.tab((*f).fell, label) == 0 { state.tset((*f).fell, label, prog.var_new((*f).p, op.T_I) + 1) }
+    prog.vset((*f).p, state.tab((*f).fell, label) - 1, prog.iconst((*f).p, 1))
+}
+
+fn follow(f: *mut state.Fe, e: phi.Edge, stop: u32) { region(f, go(f, e, stop), stop) }
+
+// a selection without merge instruction: at least one side normally leaves a loop, the rest stays flat
+fn open_branch(f: *mut state.Fe, cond: u32, yes: phi.Edge, no: phi.Edge, stop: u32) -> u32 {
+    if leaves_region(f, yes.to, stop) && yes.to != stop {
+        nest.open_if(f, cond)
+        go(f, yes, stop)
+        nest.close_if(f)
+        return go(f, no, stop)
+    }
+    if leaves_region(f, no.to, stop) && no.to != stop {
+        nest.open_if(f, prog.un((*f).p, op.OP_BNOT, cond))
+        go(f, no, stop)
+        nest.close_if(f)
+        return go(f, yes, stop)
+    }
+    both_sides(f, cond, yes, no, stop)
+    return 0
+}
+
+fn both_sides(f: *mut state.Fe, cond: u32, yes: phi.Edge, no: phi.Edge, stop: u32) {
+    nest.open_if(f, cond)
+    follow(f, yes, stop)
+    nest.other_side(f)
+    follow(f, no, stop)
+    nest.close_if(f)
+}
+
+fn branch_cond(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    let cond: u32 = state.get(f, parse.w32(m, p + 1), 0)
+    let yes: phi.Edge = phi.Edge { from: from, to: parse.w32(m, p + 2) }
+    let no: phi.Edge = phi.Edge { from: from, to: parse.w32(m, p + 3) }
+    if yes.to == no.to { return go(f, yes, stop) }
+    if merge == 0 { return open_branch(f, cond, yes, no, stop) }
+    both_sides(f, cond, yes, no, merge)
+    return merge
+}
+
+// ---- switch: the cases exclude each other, so they stand one after the other instead of nesting
+
+fn announce_cases(f: *mut state.Fe, p: usize, merge: u32) {
+    let m: *mut parse.Module = (*f).m
+    let depth: u32 = ((*f).depth as u32) + 2 // the cases stand inside an IF
+    var k: usize = 0
+    while k < switch.cases(m, p) {
+        if switch.case_target(m, p, k) != merge { state.tset((*f).fall, switch.case_target(m, p, k), depth) }
+        k = k + 1
+    }
+    if parse.w32(m, p + 2) != merge { state.tset((*f).fall, parse.w32(m, p + 2), depth) }
+}
+
+fn run_case(f: *mut state.Fe, e: phi.Edge, hit: u32, merge: u32) {
+    let fell: u32 = state.tab((*f).fell, e.to)
+    state.tset((*f).fall, e.to, 0)
+    if fell == 0 { nest.open_if(f, hit) }
+    else {
+        let zero: u32 = prog.iconst((*f).p, 0)
+        let also: u32 = prog.bin((*f).p, op.OP_INE, prog.vget((*f).p, fell - 1), zero)
+        nest.open_if(f, prog.bin((*f).p, op.OP_BOR, hit, also))
+        prog.vset((*f).p, fell - 1, prog.iconst((*f).p, 0))
+        state.tset((*f).fell, e.to, 0)
+    }
+    enter_case(f, e, hit, fell != 0, merge)
+    nest.close_if(f)
+}
+
+// lanes that fell through already wrote the phis of the case on their own edge
+fn enter_case(f: *mut state.Fe, e: phi.Edge, hit: u32, fell: bool, merge: u32) {
+    if !fell {
+        follow(f, e, merge)
+        return
+    }
+    nest.open_if(f, hit)
+    phi.edge(f, e)
+    nest.close_if(f)
+    region(f, e.to, merge)
+}
+
+fn branch_switch(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    let selector: u32 = state.get(f, parse.w32(m, p + 1), 0)
+    let otherwise: u32 = parse.w32(m, p + 2)
+    if merge == 0 {
+        state.fail(f, state.F_UNSUPPORTED)
+        return 0
+    }
+    announce_cases(f, p, merge)
+    var any: u32 = prog.bconst((*f).p, false)
+    var k: usize = 0
+    while k < switch.cases(m, p) && (*f).err == 0 {
+        let target: u32 = switch.case_target(m, p, k)
+        if target != otherwise && !switch.seen_before(m, p, k) {
+            let hit: u32 = switch.picks(f, p, selector, target)
+            any = prog.bin((*f).p, op.OP_BOR, any, hit)
+            run_case(f, phi.Edge { from: from, to: target }, hit, merge)
+        }
+        k = k + 1
+    }
+    run_case(f, phi.Edge { from: from, to: otherwise }, prog.un((*f).p, op.OP_BNOT, any), merge)
+    return merge
+}
+
+// ---- blocks
+
+fn terminator(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    let o: u32 = parse.op_at(m, p)
+    if o == spv.OP_BRANCH { return go(f, phi.Edge { from: from, to: parse.w32(m, p + 1) }, stop) }
+    if o == spv.OP_BRANCHCONDITIONAL { return branch_cond(f, from, p, merge, stop) }
+    if o == spv.OP_SWITCH { return branch_switch(f, from, p, merge, stop) }
+    if o == spv.OP_KILL || o == OP_TERMINATEINVOCATION { prog.ctl((*f).p, op.OP_KILL) }
+    else if o == spv.OP_RETURN || o == spv.OP_RETURNVALUE { leave_function(f, p) }
+    else if o != spv.OP_UNREACHABLE { state.fail(f, state.F_UNSUPPORTED) }
+    return 0
+}
+
+fn selection(f: *mut state.Fe, from: u32, p: usize, merge: u32) {
+    let wrapped: bool = state.tab((*f).wrap, merge) != 0
+    if wrapped { nest.open_frame(f, merge, 0) }
+    state.tset((*f).open_sel, merge, 1)
+    terminator(f, from, p, merge, merge)
+    state.tset((*f).open_sel, merge, 0)
+    if !wrapped { return }
+    prog.ctl((*f).p, op.OP_BREAK)
+    nest.begin_continuing(f)
+    nest.close_frame(f)
+}
+
+fn loop_header(f: *mut state.Fe, label: u32, at: u32, merge: u32, cont: u32) {
+    nest.open_frame(f, merge, cont)
+    let next: u32 = straight(f, label, at, cont)
+    region(f, next, cont)
+    nest.begin_continuing(f)
+    (*f).frames[(*f).nframes - 1].cont = 0
+    if cont != label { region(f, cont, label) }
+    nest.close_frame(f)
+}
+
+// where the block goes on after its phis: the position of the loop merge instruction, or 0
+fn loop_merge(f: *mut state.Fe, label: u32) -> usize {
+    let m: *mut parse.Module = (*f).m
+    var i: usize = (state.tab((*f).label, label) as usize) + 1
+    while i < (*m).ninst {
+        let p: usize = parse.inst_pos(m, i)
+        let o: u32 = parse.op_at(m, p)
+        if o == spv.OP_LOOPMERGE { return p }
+        if o >= spv.OP_BRANCH && o <= spv.OP_UNREACHABLE { return 0 }
+        i = i + 1
+    }
+    return 0
+}
+
+fn block(f: *mut state.Fe, label: u32, stop: u32) -> u32 {
+    if (*f).budget == 0 {
+        state.fail(f, state.F_LIMIT)
+        return 0
+    }
+    (*f).budget = (*f).budget - 1
+    let first: u32 = state.tab((*f).label, label) + 1
+    let p: usize = loop_merge(f, label)
+    if p == 0 { return straight(f, label, first, stop) }
+    let merge: u32 = parse.w32((*f).m, p + 1)
+    loop_header(f, label, first, merge, parse.w32((*f).m, p + 2))
+    if merge == stop { return 0 }
+    return merge
+}
+
+// instructions of one block up to and including its terminator
+fn straight(f: *mut state.Fe, label: u32, first: u32, stop: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    var i: usize = first as usize
+    while i < (*m).ninst && (*f).err == 0 {
+        let p: usize = parse.inst_pos(m, i)
+        let o: u32 = parse.op_at(m, p)
+        (*f).pos = p
+        if o == spv.OP_SELECTIONMERGE {
+            let merge: u32 = parse.w32(m, p + 1)
+            selection(f, label, parse.inst_pos(m, i + 1), merge)
+            if merge == stop { return 0 }
+            return merge
+        }
+        if o >= spv.OP_BRANCH && o <= spv.OP_UNREACHABLE || o == OP_TERMINATEINVOCATION { return terminator(f, label, p, 0, stop) }
+        instruction(f, p, o)
+        i = i + 1
+    }
+    return 0
+}
+
+fn region(f: *mut state.Fe, start: u32, stop: u32) {
+    var label: u32 = start
+    while label != 0 && (*f).err == 0 { label = block(f, label, stop) }
+}
+
+fn is_handle(f: *mut state.Fe, id: u32) -> bool {
+    let o: u32 = parse.def_op((*f).m, state.type_id(f, id))
+    return o >= spv.OP_TYPEIMAGE && o <= spv.OP_TYPESAMPLEDIMAGE
+}
+
+fn instruction(f: *mut state.Fe, p: usize, o: u32) {
+    let m: *mut parse.Module = (*f).m
+    // pointers, image handles, undefined values and debug lines are looked up where they are used
+    if o == spv.OP_NOP || o == spv.OP_UNDEF || o == OP_LINE || o == OP_NOLINE || o == spv.OP_LOOPMERGE { return }
+    if o == spv.OP_ACCESSCHAIN || o == spv.OP_INBOUNDSACCESSCHAIN || o == spv.OP_SAMPLEDIMAGE || o == spv.OP_IMAGE { return }
+    if o == spv.OP_PHI { phi.read(f, p) }
+    else if o == spv.OP_VARIABLE { mem.open_local(f, p) }
+    else if o == spv.OP_LOAD {
+        if !is_handle(f, parse.w32(m, p + 2)) { mem.load(f, parse.w32(m, p + 2), parse.w32(m, p + 3)) }
+    }
+    else if o == spv.OP_STORE { mem.store(f, parse.w32(m, p + 1), parse.w32(m, p + 2)) }
+    else if o == spv.OP_FUNCTIONCALL { call(f, p) }
+    else if o == spv.OP_EXTINST { glsl.translate(f, p) }
+    else if image.is_read(o) { image.translate(f, p) }
+    else if parse.res_kind(o) == 2 { alu.translate(f, p) }
+    else { state.fail(f, state.F_UNSUPPORTED) }
+}
+
+// ---- functions
+
+fn bind_param(f: *mut state.Fe, param: u32, arg: u32) {
+    if state.is_pointer(f, arg) {
+        state.tset((*f).alias, param, arg)
+        return
+    }
+    if is_handle(f, arg) { state.fail(f, state.F_UNSUPPORTED) }
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, param)) && (*f).err == 0 {
+        state.set(f, param, c, state.get(f, arg, c))
+        c = c + 1
+    }
+    state.bind(f, param)
+}
+
+// instruction index of the first label of a function, with all parameters bound
+fn enter_function(f: *mut state.Fe, fn_id: u32, call_pos: usize) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    var p: usize = parse.def_pos(m, fn_id)
+    p = p + parse.wc_at(m, p)
+    var k: usize = 4
+    while parse.op_at(m, p) == spv.OP_FUNCTIONPARAMETER {
+        bind_param(f, parse.w32(m, p + 2), parse.w32(m, call_pos + k))
+        k = k + 1
+        p = p + parse.wc_at(m, p)
+    }
+    return parse.w32(m, p + 1)
+}
+
+fn call(f: *mut state.Fe, p: usize) {
+    let m: *mut parse.Module = (*f).m
+    if (*f).calls == MAX_CALLS {
+        state.fail(f, state.F_LIMIT)
+        return
+    }
+    let id: u32 = parse.w32(m, p + 2)
+    let has_value: bool = parse.def_op(m, state.type_id(f, id)) != spv.OP_TYPEVOID
+    if has_value && state.tab((*f).home, id) == 0 { state.tset((*f).home, id, state.alloc_vars(f, state.type_id(f, id)) + 1) }
+    inline(f, parse.w32(m, p + 3), p, id)
+    if !has_value { return }
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        state.set(f, id, c, prog.vget((*f).p, state.tab((*f).home, id) - 1 + c))
+        c = c + 1
+    }
+    state.bind(f, id)
+}
+
+fn inline(f: *mut state.Fe, fn_id: u32, call_pos: usize, result: u32) {
+    let start: u32 = enter_function(f, fn_id, call_pos)
+    let saved_first: usize = (*f).first_frame
+    (*f).calls = (*f).calls + 1
+    let wrapped: bool = state.tab((*f).wrap, fn_id) != 0
+    (*f).active[(*f).calls] = state.Active { fn_id: fn_id, result: result, depth: (*f).depth, wrapped: wrapped }
+    if wrapped { nest.open_frame(f, 0, 0) }
+    (*f).first_frame = (*f).nframes
+    region(f, start, 0)
+    if wrapped {
+        prog.ctl((*f).p, op.OP_BREAK)
+        nest.begin_continuing(f)
+        nest.close_frame(f)
+    }
+    (*f).first_frame = saved_first
+    (*f).calls = (*f).calls - 1
+}
+
+fn leave_function(f: *mut state.Fe, p: usize) {
+    let a: state.Active = (*f).active[(*f).calls]
+    if (*f).calls == 0 {
+        mem.flush_outputs(f)
+        if (*f).depth != 0 { prog.ctl((*f).p, op.OP_RET) }
+        return
+    }
+    if parse.op_at((*f).m, p) == spv.OP_RETURNVALUE { store_result(f, a.result, parse.w32((*f).m, p + 1)) }
+    if a.wrapped {
+        if (*f).depth != a.depth + 1 { nest.jump(f, (*f).first_frame - 1, nest.EXIT_BREAK) }
+        return
+    }
+    if (*f).depth != a.depth {
+        state.tset((*f).wrap, a.fn_id, 1)
+        (*f).retry = true
+    }
+}
+
+fn store_result(f: *mut state.Fe, id: u32, value: u32) {
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        prog.vset((*f).p, state.tab((*f).home, id) - 1 + c, state.get(f, value, c))
+        c = c + 1
+    }
+}
+
+fn entry(f: *mut state.Fe, fn_id: u32) {
+    let m: *mut parse.Module = (*f).m
+    let p: usize = parse.def_pos(m, fn_id)
+    region(f, parse.w32(m, p + parse.wc_at(m, p) + 1), 0)
+}

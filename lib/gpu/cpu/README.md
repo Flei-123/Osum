@@ -1,0 +1,25 @@
+# lib/gpu/cpu
+
+The processor as a GPU: draws triangles into colour, depth and stencil attachments. Shaders and the fixed pipeline state are linked
+into ONE pixel program (`lib/gpu/ir`) that is compiled to machine code. Used by `lib/vulkan` (`vkrender.fi`, `vkvariant.fi`).
+
+| file | job |
+|---|---|
+| `state.fi` | what a pixel program depends on: attachment formats, depth, stencil, blending, texture units |
+| `link.fi` | shader + state -> pixel program: coverage, interpolation, tests, texture reads, output |
+| `sample.fi` `depthstencil.fi` `blend.fi` | the parts of that program for textures, tests and colour output |
+| `exec.fi` | optimizes and compiles a program, runs it (reference evaluator without AVX2) |
+| `clip.fi` | clips a triangle against the view volume |
+| `setup.fi` | clipped triangle -> edge functions in fixed point and plane equations |
+| `raster.fi` | rows of 4x2 pixel blocks -> one program run per row |
+| `surface.fi` | attachments as blocks; blocks across the edge of the picture go through a copy |
+
+## Rules
+
+- Everything known when the pipeline is bound is a constant in the program, never a branch per pixel. New state belongs into
+  `state.fi`, and `vkvariant.fi` must compare it.
+- A pixel centre exactly on an edge belongs to one triangle only (top-left rule, `setup.bias`).
+- Two threads may draw at the same time only when their rectangles share no 4x2 block.
+- Speed needs `--opt-level=release-fast`; the default checks every overflow.
+
+Tests: `tools/gpucpu/run.sh` (gate `gpucpu`), pictures against lavapipe: `tools/vulkan/run.sh` (gate `vulkan`), speed: `tools/vulkan/bench.sh`.

@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/compile.fi -- gpu.ir program -> AVX2 machine code for eight lanes at once.
+//
+//     let c: compile.Code = compile.compile(&p)                 // c.entry 0 = failed, use gpu.ir.eval
+//     let rc: u32 = compile.run(&c, &env, 255, work)            // work: c.work bytes, 32-byte aligned, one per thread
+//     compile.release(&c)
+//
+// p must have passed gpu.ir.opt.optimize (or at least optimize.lower). Same Env and same results as gpu.ir.eval.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.scalar
+import gpu.ir.x86.enc
+import gpu.ir.x86.gen
+import gpu.ir.x86.shape
+import gpu.ir.x86.alloc
+import gpu.ir.x86.arith
+import gpu.ir.x86.memory
+import gpu.ir.x86.flow
+import gpu.ir.x86.span
+import gpu.ir.x86.execmem
+
+export { Code, compile, run, release, E_TOO_LONG }
+
+const BYTES_PER_INS: usize = 192 // well above the longest sequence that is not a call; the encoder checks the limit
+const E_TOO_LONG: u32 = 1
+const LOOP_BUDGET: u64 = 100000000
+
+struct Code {
+    entry: u64,
+    bytes: usize,
+    work: usize,
+    buffers: u32, // Env must describe at least this many buffer slots
+    arrays_at: usize,
+}
+
+// ---- helpers called from generated code
+
+fn lane(args: u64, k: usize, l: usize) -> u32 { return rt.ld32(args, k * eval.LANES + l) }
+
+fn store_words(base: u64, len: u64, args: u64) -> u64 {
+    var l: usize = 0
+    while l < eval.LANES {
+        let at: u32 = lane(args, 0, l)
+        if lane(args, 2, l) != 0 && base != 0 && (at & 3) == 0 && (at as u64) + 4 <= len { rt.st32(base + (at as u64), 0, lane(args, 1, l)) }
+        l = l + 1
+    }
+    return 0
+}
+
+fn store_elements(base: u64, len: u64, args: u64) -> u64 {
+    var l: usize = 0
+    while l < eval.LANES {
+        let at: u32 = lane(args, 0, l)
+        if lane(args, 2, l) != 0 && (at as u64) < len { rt.st32(base, (at as usize) * eval.LANES + l, lane(args, 1, l)) }
+        l = l + 1
+    }
+    return 0
+}
+
+fn divide(code: u64, args: u64, out: u64) -> u64 {
+    var l: usize = 0
+    while l < eval.LANES {
+        rt.st32(out, l, scalar.arith(code as u32, lane(args, 0, l), lane(args, 1, l), 0))
+        l = l + 1
+    }
+    return 0
+}
+
+// a texture nobody bound reads (0, 0, 0, 1)
+fn no_texture(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
+    var l: usize = 0
+    while l < eval.LANES * 4 {
+        var v: u32 = 0
+        if l >= eval.LANES * 3 { v = 0x3F800000 }
+        rt.st32(out, l, v)
+        l = l + 1
+    }
+    return 0
+}
+
+// ---- frame: fn(env, lanes, work) -> status
+
+fn prologue(g: *mut gen.Gen) {
+    let a: *mut enc.Asm = (*g).a
+    enc.push(a, enc.RBX)
+    enc.push(a, enc.RBP)
+    enc.push(a, enc.R12)
+    enc.push(a, enc.R13)
+    enc.push(a, enc.R14)
+    enc.mov_reg(a, enc.RBX, enc.RDI)
+    enc.mov_reg(a, enc.RBP, enc.RDX)
+    enc.mov_load(a, enc.R12, enc.mem(enc.RBX, gen.env_offset(gen.E_INPUTS)))
+    enc.mov_load(a, enc.R13, enc.mem(enc.RBX, gen.env_offset(gen.E_OUTPUTS)))
+    enc.mov_load(a, enc.R14, enc.mem(enc.RBX, gen.env_offset(gen.E_BUFFERS)))
+    var bits: [u32; 8] = [1, 2, 4, 8, 16, 32, 64, 128]
+    let each: enc.Opd = enc.pool_words(a, &bits[0])
+    enc.vex(a, enc.MOVD, gen.EXEC, 0, enc.reg(enc.RSI))
+    enc.vex(a, enc.BROADCASTD, gen.EXEC, 0, enc.reg(gen.EXEC))
+    enc.vex(a, enc.PAND, gen.EXEC, gen.EXEC, each)
+    enc.vex(a, enc.PCMPEQD, gen.EXEC, gen.EXEC, each)
+    enc.vex(a, enc.PXOR, gen.S0, gen.S0, enc.reg(gen.S0))
+    enc.store(a, enc.mem(enc.RBP, gen.W_GONE), gen.S0)
+    enc.store(a, enc.mem(enc.RBP, gen.W_KILLED), gen.S0)
+}
+
+fn epilogue(g: *mut gen.Gen) {
+    let a: *mut enc.Asm = (*g).a
+    enc.label_here(a, (*g).exit)
+    span.end(g)
+    enc.load(a, gen.S0, enc.mem(enc.RBP, gen.W_KILLED))
+    enc.vex(a, enc.MOVMSKPS, enc.RAX, 0, enc.reg(gen.S0))
+    enc.mov_store32(a, enc.mem(enc.RBX, gen.env_offset(gen.E_KILLED)), enc.RAX)
+    enc.zero_upper(a)
+    enc.pop(a, enc.R14)
+    enc.pop(a, enc.R13)
+    enc.pop(a, enc.R12)
+    enc.pop(a, enc.RBP)
+    enc.pop(a, enc.RBX)
+    enc.byte(a, 0xC3)
+}
+
+fn body(g: *mut gen.Gen) -> bool {
+    var i: u32 = 0
+    while i < (*(*g).p).n && !(*(*g).a).full {
+        memory.zero_vars(g, i)
+        if !span.emit(g, i) && !memory.emit(g, i) && !flow.emit(g, i) && !arith.emit(g, i) { return false }
+        i = i + 1
+    }
+    return !(*(*g).a).full
+}
+
+fn buffer_slots(p: *mut prog.Prog) -> u32 {
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < (*p).n {
+        let code: u32 = prog.ins_op(p, i)
+        if (code == op.OP_LDBUF || code == op.OP_STBUF) && prog.ins_imm(p, i) >= n { n = prog.ins_imm(p, i) + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+fn generate(p: *mut prog.Prog, a: *mut enc.Asm, s: *mut shape.Shape, r: *mut alloc.Alloc) -> Code {
+    var g: gen.Gen = gen.Gen {
+        a: a, p: p, s: s, r: r, helper_store: store_words as u64, helper_array: store_elements as u64, helper_divide: divide as u64,
+        depth: 0, partial: false, exit: enc.label_new(a), spanned: false, block_top: 0, at: [0 as u32; 64], on_mid: [0 as u32; 64], on_end: [0 as u32; 64],
+        top: [0 as u32; 64], in_else: [false; 64],
+    }
+    var c: Code = Code { entry: 0, bytes: 0, work: gen.work_bytes(&g) as usize, buffers: buffer_slots(p), arrays_at: gen.array_at(&g, 0) as usize }
+    prologue(&g)
+    if !body(&g) { return c }
+    epilogue(&g)
+    if !enc.finish(a) { return c }
+    c.bytes = (*a).len
+    c.entry = execmem.publish((*a).code, (*a).len)
+    return c
+}
+
+fn compile(p: *mut prog.Prog) -> Code {
+    var a: enc.Asm = enc.asm_new(((*p).n as usize) * BYTES_PER_INS + 4096)
+    var s: shape.Shape = shape.shape_new(p)
+    var c: Code = Code { entry: 0, bytes: 0, work: 0, buffers: 0, arrays_at: 0 }
+    if s.t != 0 && !(*p).full {
+        var r: alloc.Alloc = alloc.alloc_new(p, &s)
+        if r.mem != 0 { c = generate(p, &a, &s, &r) }
+        alloc.alloc_free(&r)
+    }
+    shape.shape_free(&s)
+    enc.asm_free(&a)
+    return c
+}
+
+fn release(c: *mut Code) {
+    if (*c).entry != 0 { execmem.withdraw((*c).entry, (*c).bytes) }
+    (*c).entry = 0
+}
+
+// lanes: bit set. 0 = ok, E_TOO_LONG = a loop did not end
+fn run(c: *mut Code, env: *mut eval.Env, lanes: u32, work: u64) -> u32 {
+    if (*env).nbuffers < (*c).buffers || (*c).entry == 0 { return eval.E_OOM }
+    if (*env).tex == 0 { (*env).tex = no_texture as u64 }
+    if (*c).work > (*c).arrays_at { rt.mem_set(work + ((*c).arrays_at as u64), 0 as u8, (*c).work - (*c).arrays_at) }
+    rt.st64(work + (gen.W_BUDGET as u64), 0, LOOP_BUDGET)
+    // a Firn function value is the address of a record that starts with the code address
+    var record: u64 = (*c).entry
+    let f: fn(*mut eval.Env, u64, u64) -> u64 = ((&record) as u64) as fn(*mut eval.Env, u64, u64) -> u64
+    f(env, lanes as u64, work)
+    if rt.ld64(work + (gen.W_BUDGET as u64), 0) > LOOP_BUDGET { return E_TOO_LONG }
+    return 0
+}

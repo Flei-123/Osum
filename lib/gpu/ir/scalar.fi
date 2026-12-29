@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/scalar.fi -- the exact meaning of every arithmetic instruction on 32-bit patterns.
+// Evaluator and constant folder share it; a backend is correct when it produces these bits.
+
+import std.rt
+import std.math
+import gpu.ir.op
+
+export { arith, is_arith }
+
+const TOP: u32 = 0x80000000
+const ALL: u32 = 0xFFFFFFFF
+
+fn f_of(x: u32) -> f32 {
+    var v: u32 = x
+    return *(((&v) as u64) as *mut f32)
+}
+fn bits(x: f32) -> u32 {
+    var v: f32 = x
+    return rt.ld32((&v) as u64, 0)
+}
+fn s_of(x: u32) -> i32 {
+    var v: u32 = x
+    return *(((&v) as u64) as *mut i32)
+}
+fn u_of(x: i32) -> u32 {
+    var v: i32 = x
+    return rt.ld32((&v) as u64, 0)
+}
+fn cond(c: bool) -> u32 {
+    if c { return ALL }
+    return 0
+}
+
+// NaN and values outside the range give 0x80000000, like cvttps2dq
+fn f2i(x: f32) -> u32 {
+    if x >= -2147483648.0f && x < 2147483648.0f { return u_of(x as i32) }
+    return TOP
+}
+
+fn f2u(x: f32) -> u32 {
+    if x < 2147483648.0f { return f2i(x) }
+    return f2i(x - 2147483648.0f) ^ TOP
+}
+
+fn trunc(x: f32) -> f32 {
+    // from 2^23 on every float is an integer; the negated test also keeps NaN
+    if !(x > -8388608.0f && x < 8388608.0f) { return x }
+    let t: f32 = (x as i32) as f32
+    return f_of(bits(t) | (bits(x) & TOP))
+}
+fn floor(x: f32) -> f32 {
+    let t: f32 = trunc(x)
+    if t > x { return t - 1.0f }
+    return t
+}
+fn ceil(x: f32) -> f32 { return f_of(bits(floor(f_of(bits(x) ^ TOP))) ^ TOP) }
+
+// round half to even, the current rounding mode of the FPU does the work
+fn rint(x: f32) -> f32 {
+    let sign: u32 = bits(x) & TOP
+    let a: f32 = f_of(bits(x) ^ sign)
+    if !(a < 8388608.0f) { return x }
+    let r: f32 = (a + 8388608.0f) - 8388608.0f
+    return f_of(bits(r) | sign)
+}
+
+fn float_un(code: u32, a: u32) -> u32 {
+    let x: f32 = f_of(a)
+    if code == op.OP_FNEG { return a ^ TOP }
+    if code == op.OP_FABS { return a & 0x7FFFFFFF }
+    if code == op.OP_FFLOOR { return bits(floor(x)) }
+    if code == op.OP_FCEIL { return bits(ceil(x)) }
+    if code == op.OP_FTRUNC { return bits(trunc(x)) }
+    if code == op.OP_FRINT { return bits(rint(x)) }
+    if code == op.OP_FSQRT { return bits(math.sqrt(x as f64) as f32) }
+    if code == op.OP_FSIN { return bits(math.sin(x as f64) as f32) }
+    if code == op.OP_FCOS { return bits(math.cos(x as f64) as f32) }
+    if code == op.OP_FEXP2 { return bits(math.powf(2.0, x as f64) as f32) }
+    return bits(math.log2(x as f64) as f32)
+}
+
+fn float_bin(code: u32, a: u32, b: u32) -> u32 {
+    let x: f32 = f_of(a)
+    let y: f32 = f_of(b)
+    if code == op.OP_FADD { return bits(x + y) }
+    if code == op.OP_FSUB { return bits(x - y) }
+    if code == op.OP_FMUL { return bits(x * y) }
+    if code == op.OP_FDIV { return bits(x / y) }
+    // the second operand wins when one is NaN, like minps / maxps
+    if code == op.OP_FMIN {
+        if x < y { return a }
+        return b
+    }
+    if code == op.OP_FMAX {
+        if x > y { return a }
+        return b
+    }
+    if code == op.OP_FATAN2 { return bits(math.atan2(x as f64, y as f64) as f32) }
+    if code == op.OP_FLT { return cond(x < y) }
+    if code == op.OP_FLE { return cond(x <= y) }
+    if code == op.OP_FEQ { return cond(x == y) }
+    return cond(!(x == y))
+}
+
+// division by zero: quotient all ones, remainder = dividend
+fn udiv(a: u32, b: u32) -> u32 {
+    if b == 0 { return ALL }
+    return a / b
+}
+fn urem(a: u32, b: u32) -> u32 {
+    if b == 0 { return a }
+    return a % b
+}
+fn magnitude(a: u32) -> u32 {
+    if a >= TOP { return 0 -% a }
+    return a
+}
+fn sdiv(a: u32, b: u32) -> u32 {
+    if b == 0 { return ALL }
+    let q: u32 = magnitude(a) / magnitude(b)
+    if ((a ^ b) & TOP) != 0 { return 0 -% q }
+    return q
+}
+fn srem(a: u32, b: u32) -> u32 {
+    if b == 0 { return a }
+    let r: u32 = magnitude(a) % magnitude(b)
+    if a >= TOP { return 0 -% r }
+    return r
+}
+fn sar(a: u32, n: u32) -> u32 {
+    if n == 0 { return a }
+    if a >= TOP { return (a >> n) | (ALL << (32 - n)) }
+    return a >> n
+}
+fn pick(c: bool, a: u32, b: u32) -> u32 {
+    if c { return a }
+    return b
+}
+
+fn int_math(code: u32, a: u32, b: u32) -> u32 {
+    if code == op.OP_IADD { return a +% b }
+    if code == op.OP_ISUB { return a -% b }
+    if code == op.OP_IMUL { return a *% b }
+    if code == op.OP_SDIV { return sdiv(a, b) }
+    if code == op.OP_UDIV { return udiv(a, b) }
+    if code == op.OP_SREM { return srem(a, b) }
+    if code == op.OP_UREM { return urem(a, b) }
+    if code == op.OP_SMIN { return pick(s_of(a) < s_of(b), a, b) }
+    if code == op.OP_SMAX { return pick(s_of(a) > s_of(b), a, b) }
+    if code == op.OP_UMIN { return pick(a < b, a, b) }
+    return pick(a > b, a, b)
+}
+
+fn int_bits(code: u32, a: u32, b: u32) -> u32 {
+    let n: u32 = b & 31
+    if code == op.OP_AND || code == op.OP_BAND { return a & b }
+    if code == op.OP_OR || code == op.OP_BOR { return a | b }
+    if code == op.OP_XOR || code == op.OP_BXOR { return a ^ b }
+    if code == op.OP_SHL { return a << n }
+    if code == op.OP_SHR { return a >> n }
+    if code == op.OP_SAR { return sar(a, n) }
+    if code == op.OP_ILT { return cond(s_of(a) < s_of(b)) }
+    if code == op.OP_ILE { return cond(s_of(a) <= s_of(b)) }
+    if code == op.OP_ULT { return cond(a < b) }
+    if code == op.OP_ULE { return cond(a <= b) }
+    if code == op.OP_IEQ { return cond(a == b) }
+    if code == op.OP_INE { return cond(a != b) }
+    return a ^ ALL // BNOT
+}
+
+fn convert(code: u32, a: u32) -> u32 {
+    if code == op.OP_F2I { return f2i(f_of(a)) }
+    if code == op.OP_F2U { return f2u(f_of(a)) }
+    if code == op.OP_I2F { return bits(s_of(a) as f32) }
+    if code == op.OP_U2F { return bits(a as f32) }
+    if code == op.OP_B2I { return a & 1 }
+    return a // BITF, BITI
+}
+
+fn is_arith(code: u32) -> bool { return code >= op.OP_FADD && code <= op.OP_B2I }
+
+// defined for is_arith(code)
+fn arith(code: u32, a: u32, b: u32, c: u32) -> u32 {
+    if code == op.OP_FMAD { return bits(f_of(a) * f_of(b) + f_of(c)) } // two roundings on every backend
+    if code == op.OP_SEL { return pick(a != 0, b, c) }
+    if code <= op.OP_FMAX || (code >= op.OP_FATAN2 && code <= op.OP_FNE) { return float_bin(code, a, b) }
+    if code <= op.OP_FLOG2 { return float_un(code, a) }
+    if code <= op.OP_UMAX { return int_math(code, a, b) }
+    if code <= op.OP_BNOT { return int_bits(code, a, b) }
+    return convert(code, a)
+}

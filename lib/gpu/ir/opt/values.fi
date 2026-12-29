@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/values.fi -- one forward walk: folds, reuses equal expressions and replaces variable reads by the value last written.
+//
+// A value may only be reused inside its own block, so all constants are moved to the start and every hit is checked for scope.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.opt.simplify
+
+export { run }
+
+const BUCKETS: u32 = 4096
+const MAX_CHAIN: u32 = 24
+const DEPTH: usize = 64
+
+struct Walk {
+    dst: *mut prog.Prog,
+    src: *mut prog.Prog,
+    map: u64,
+    scope: u64, // new value -> scope id
+    next: u64, // hash chain, + 1
+    heads: u64,
+    cur: u64, // [depth][variable] = value last written, NONE = unknown
+    side: u64, // [depth][variable] = state at the end of the THEN block
+    ids: [u32; 64],
+    kind: [u32; 64],
+    ended: [bool; 64], // the block ended with a jump, its state does not reach the end
+    then_ended: [bool; 64],
+    depth: usize,
+    ids_used: u32,
+    entered: u32,
+    writes_memory: bool,
+}
+
+fn row(w: *mut Walk, depth: usize) -> usize { return depth * ((*(*w).src).nvars as usize) }
+fn cur_get(w: *mut Walk, v: u32) -> u32 { return rt.ld32((*w).cur, row(w, (*w).depth) + (v as usize)) }
+fn cur_set(w: *mut Walk, v: u32, x: u32) { rt.st32((*w).cur, row(w, (*w).depth) + (v as usize), x) }
+
+fn is_open(w: *mut Walk, value: u32) -> bool {
+    let id: u32 = rt.ld32((*w).scope, value as usize)
+    var d: usize = 0
+    while d <= (*w).depth {
+        if (*w).ids[d] == id { return true }
+        d = d + 1
+    }
+    return false
+}
+
+// ---- equal expressions
+
+fn hash(p: *mut prog.Prog, n: u32) -> u32 {
+    var h: u32 = prog.ins_op(p, n) | (prog.ins_ty(p, n) << 8)
+    var k: u32 = 0
+    while k < 4 {
+        h = (h *% 0x01000193) ^ prog.ins_arg(p, n, k)
+        k = k + 1
+    }
+    h = (h *% 0x01000193) ^ prog.ins_imm(p, n)
+    return (h ^ (h >> 15)) % BUCKETS
+}
+
+fn equal(p: *mut prog.Prog, a: u32, b: u32) -> bool {
+    var k: u32 = 0
+    while k < 4 {
+        if prog.ins_arg(p, a, k) != prog.ins_arg(p, b, k) { return false }
+        k = k + 1
+    }
+    return prog.ins_op(p, a) == prog.ins_op(p, b) && prog.ins_ty(p, a) == prog.ins_ty(p, b) && prog.ins_imm(p, a) == prog.ins_imm(p, b)
+}
+
+fn reusable(w: *mut Walk, code: u32) -> bool {
+    if code == op.OP_LDBUF { return !(*w).writes_memory }
+    return code <= op.OP_LDIN || code == op.OP_DDX || code == op.OP_DDY
+}
+
+fn same_as(w: *mut Walk, n: u32) -> u32 {
+    let p: *mut prog.Prog = (*w).dst
+    var c: u32 = rt.ld32((*w).heads, hash(p, n) as usize)
+    var left: u32 = MAX_CHAIN
+    while c != 0 && left != 0 {
+        if equal(p, c - 1, n) && is_open(w, c - 1) { return c - 1 }
+        c = rt.ld32((*w).next, (c - 1) as usize)
+        left = left - 1
+    }
+    return op.NONE
+}
+
+// scope and hash entry of everything appended since the last call; a duplicate at the very end is taken back
+fn enter_new(w: *mut Walk, result: u32) -> u32 {
+    let p: *mut prog.Prog = (*w).dst
+    var r: u32 = result
+    while (*w).entered < (*p).n {
+        let n: u32 = (*w).entered
+        rt.st32((*w).scope, n as usize, (*w).ids[(*w).depth])
+        if reusable(w, prog.ins_op(p, n)) {
+            let old: u32 = same_as(w, n)
+            if old != op.NONE && n + 1 == (*p).n && r == n {
+                (*p).n = n
+                return old
+            }
+            let h: usize = hash(p, n) as usize
+            rt.st32((*w).next, n as usize, rt.ld32((*w).heads, h))
+            rt.st32((*w).heads, h, n + 1)
+        }
+        (*w).entered = n + 1
+    }
+    return r
+}
+
+// ---- variables across control flow
+
+fn forget_writes(w: *mut Walk, from: u32) {
+    var depth: u32 = 0
+    var n: u32 = from + 1
+    while n < (*(*w).src).n {
+        let c: u32 = prog.ins_op((*w).src, n)
+        if c == op.OP_VSET { cur_set(w, prog.ins_imm((*w).src, n), op.NONE) }
+        if c == op.OP_LOOP { depth = depth + 1 }
+        if c == op.OP_ENDLOOP {
+            if depth == 0 { return }
+            depth = depth - 1
+        }
+        n = n + 1
+    }
+}
+
+fn copy_row(w: *mut Walk, to: u64, to_depth: usize, from: u64, from_depth: usize) {
+    let bytes: usize = ((*(*w).src).nvars as usize) * 4
+    if bytes == 0 { return }
+    rt.mem_copy(to + (row(w, to_depth) * 4) as u64, from + (row(w, from_depth) * 4) as u64, bytes)
+}
+
+fn push(w: *mut Walk, code: u32, n: u32) {
+    if code == op.OP_LOOP { forget_writes(w, n) }
+    let d: usize = (*w).depth + 1
+    copy_row(w, (*w).cur, d, (*w).cur, d - 1)
+    (*w).depth = d
+    (*w).kind[d] = code
+    (*w).then_ended[d] = false
+    fresh_scope(w)
+}
+
+fn fresh_scope(w: *mut Walk) {
+    (*w).ids_used = (*w).ids_used + 1
+    (*w).ids[(*w).depth] = (*w).ids_used
+    (*w).ended[(*w).depth] = false
+}
+
+fn turn_to_else(w: *mut Walk) {
+    let d: usize = (*w).depth
+    copy_row(w, (*w).side, d, (*w).cur, d)
+    (*w).then_ended[d] = (*w).ended[d]
+    copy_row(w, (*w).cur, d, (*w).cur, d - 1)
+    (*w).kind[d] = op.OP_ELSE
+    fresh_scope(w)
+}
+
+fn end_if(w: *mut Walk) {
+    if (*w).kind[(*w).depth] == op.OP_IF { turn_to_else(w) }
+    let d: usize = (*w).depth
+    (*w).depth = d - 1
+    if (*w).ended[d] && (*w).then_ended[d] {
+        (*w).ended[d - 1] = true
+        return
+    }
+    if (*w).ended[d] {
+        copy_row(w, (*w).cur, d - 1, (*w).side, d)
+        return
+    }
+    if (*w).then_ended[d] {
+        copy_row(w, (*w).cur, d - 1, (*w).cur, d)
+        return
+    }
+    var v: u32 = 0
+    while v < (*(*w).src).nvars {
+        let a: u32 = rt.ld32((*w).side, row(w, d) + (v as usize))
+        let b: u32 = rt.ld32((*w).cur, row(w, d) + (v as usize))
+        if a == b { cur_set(w, v, a) } else { cur_set(w, v, op.NONE) }
+        v = v + 1
+    }
+}
+
+fn track(w: *mut Walk, code: u32, n: u32) {
+    if code == op.OP_IF || code == op.OP_LOOP { push(w, code, n) }
+    else if code == op.OP_ELSE { turn_to_else(w) }
+    else if code == op.OP_ENDIF { end_if(w) }
+    else if code == op.OP_CONTINUING {
+        // the state before the loop already forgot everything the loop writes
+        copy_row(w, (*w).cur, (*w).depth, (*w).cur, (*w).depth - 1)
+        fresh_scope(w)
+    }
+    else if code == op.OP_ENDLOOP { (*w).depth = (*w).depth - 1 }
+    else if code >= op.OP_BREAK && code <= op.OP_RET { (*w).ended[(*w).depth] = true }
+}
+
+// ---- the walk
+
+fn read_var(w: *mut Walk, n: u32) -> u32 {
+    let v: u32 = prog.ins_imm((*w).src, n)
+    let known: u32 = cur_get(w, v)
+    if known != op.NONE && is_open(w, known) { return known }
+    let r: u32 = enter_new(w, prog.vget((*w).dst, v))
+    cur_set(w, v, r)
+    return r
+}
+
+fn compute(w: *mut Walk, n: u32) -> u32 {
+    let i: u32 = prog.copy_ins((*w).dst, (*w).src, n, (*w).map)
+    let p: *mut prog.Prog = (*w).dst
+    if (*p).full { return 0 }
+    let code: u32 = prog.ins_op(p, i)
+    if code > op.OP_B2I || code == op.OP_CONST { return enter_new(w, i) }
+    var x: simplify.Ins = simplify.Ins { code: code, ty: prog.ins_ty(p, i), a: prog.ins_arg(p, i, 0), b: prog.ins_arg(p, i, 1), c: prog.ins_arg(p, i, 2) }
+    (*p).n = i // take the copy back, the rule decides what is needed
+    let r: u32 = simplify.rewrite(p, &x)
+    if r != simplify.KEEP { return enter_new(w, r) }
+    let again: u32 = prog.copy_ins(p, (*w).src, n, (*w).map)
+    prog.set_arg(p, again, 0, x.a)
+    prog.set_arg(p, again, 1, x.b)
+    return enter_new(w, again)
+}
+
+fn step(w: *mut Walk, n: u32) {
+    let code: u32 = prog.ins_op((*w).src, n)
+    if code == op.OP_CONST { return }
+    if code == op.OP_VGET {
+        rt.st32((*w).map, n as usize, read_var(w, n))
+        return
+    }
+    if !op.has_effect(code) {
+        rt.st32((*w).map, n as usize, compute(w, n))
+        return
+    }
+    enter_new(w, prog.copy_ins((*w).dst, (*w).src, n, (*w).map))
+    if code == op.OP_VSET { cur_set(w, prog.ins_imm((*w).src, n), rt.ld32((*w).map, prog.ins_arg((*w).src, n, 0) as usize)) }
+    else { track(w, code, n) }
+}
+
+// constants first: they are then visible everywhere
+fn constants(w: *mut Walk) {
+    var n: u32 = 0
+    while n < (*(*w).src).n {
+        let code: u32 = prog.ins_op((*w).src, n)
+        if code == op.OP_CONST { rt.st32((*w).map, n as usize, enter_new(w, prog.copy_ins((*w).dst, (*w).src, n, (*w).map))) }
+        if code == op.OP_STBUF { (*w).writes_memory = true }
+        n = n + 1
+    }
+}
+
+// variables start at zero
+fn initial_state(w: *mut Walk) {
+    var v: u32 = 0
+    while v < (*(*w).src).nvars {
+        cur_set(w, v, enter_new(w, prog.emit((*w).dst, op.OP_CONST, prog.var_ty((*w).src, v), op.NONE, op.NONE, 0)))
+        v = v + 1
+    }
+}
+
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    // a rule may emit up to two instructions, the initial zeros one per type
+    let cells: usize = ((*src).n as usize) * 3 + 16
+    let rows: usize = ((*src).nvars as usize) * DEPTH + 1
+    let bytes: usize = (cells * 2 + (BUCKETS as usize) + rows * 2) * 4
+    let mem: u64 = rt.heap_alloc(bytes)
+    if mem == 0 { return false }
+    rt.mem_set(mem, 0 as u8, bytes)
+    let c: u64 = (cells as u64) * 4
+    let heads: u64 = mem + c * 2
+    let cur: u64 = heads + (BUCKETS as u64) * 4
+    var w: Walk = Walk {
+        dst: dst, src: src, map: map, scope: mem, next: mem + c, heads: heads, cur: cur, side: cur + (rows as u64) * 4,
+        ids: [0 as u32; 64], kind: [0 as u32; 64], ended: [false; 64], then_ended: [false; 64], depth: 0, ids_used: 0, entered: 0,
+        writes_memory: false,
+    }
+    constants(&w)
+    initial_state(&w)
+    var n: u32 = 0
+    while n < (*src).n {
+        step(&w, n)
+        n = n + 1
+    }
+    rt.heap_free(mem, bytes)
+    return true
+}

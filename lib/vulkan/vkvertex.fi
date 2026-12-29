@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkvertex.fi -- vertex input: index buffer, attribute formats, and the vertex shader run on eight vertices at a time.
+//
+// A vertex number is shaded once per batch: Cache maps it to its place in the batch.
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.link
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.vkpipe
+
+export { Source, Indices, Batch, batch_new, batch_free, batch_start, source_new, indices_of, index_at, place, shade, MAX_VERTICES }
+
+const MAX_VERTICES: usize = 1024
+const MASK: usize = 4095 // entries of the vertex map - 1
+const VERTEX_BYTES: usize = 132 * 4 // clip position and at most 128 varyings
+const SLOTS: usize = 256
+const VECTOR: usize = 32
+const SLOT_POSITION: usize = 128
+const SLOT_VERTEX_INDEX: usize = 144
+const SLOT_INSTANCE_INDEX: usize = 145
+const ONE: u32 = 0x3F800000
+
+struct Buffer { base: u64, size: u64, stride: u64, per_instance: bool }
+
+struct Source { pipe: *mut vkpipe.Pipe, buffer: [Buffer; 8] }
+
+struct Indices { on: bool, base: u64, count: u64, wide: bool, first: u64, offset: i64 }
+
+struct Batch {
+    n: usize, // vertices in use
+    number: [u32; 1024], // vertex number per place
+    map: u64, // u64 per entry: round << 32 | vertex number, then u32 place in a second table
+    places: u64,
+    round: u64,
+    inputs: u64,
+    outputs: u64,
+    vertices: u64,
+    stride: u64,
+}
+
+fn batch_new(b: *mut Batch) -> bool {
+    (*b).map = rt.heap_alloc((MASK + 1) * 8)
+    (*b).places = rt.heap_alloc((MASK + 1) * 4)
+    (*b).inputs = rt.heap_alloc(SLOTS * VECTOR)
+    (*b).outputs = rt.heap_alloc(SLOTS * VECTOR)
+    (*b).vertices = rt.heap_alloc(MAX_VERTICES * VERTEX_BYTES)
+    (*b).round = 0
+    if (*b).map == 0 || (*b).places == 0 || (*b).inputs == 0 || (*b).outputs == 0 || (*b).vertices == 0 { return false }
+    rt.mem_set((*b).map, 0 as u8, (MASK + 1) * 8)
+    rt.mem_set((*b).inputs, 0 as u8, SLOTS * VECTOR)
+    rt.mem_set((*b).outputs, 0 as u8, SLOTS * VECTOR)
+    return true
+}
+
+fn release(at: u64, bytes: usize) { if at != 0 { rt.heap_free(at, bytes) } }
+
+fn batch_free(b: *mut Batch) {
+    release((*b).map, (MASK + 1) * 8)
+    release((*b).places, (MASK + 1) * 4)
+    release((*b).inputs, SLOTS * VECTOR)
+    release((*b).outputs, SLOTS * VECTOR)
+    release((*b).vertices, MAX_VERTICES * VERTEX_BYTES)
+}
+
+fn batch_start(b: *mut Batch, varyings: usize) {
+    (*b).n = 0
+    (*b).round = (*b).round + 1
+    (*b).stride = 16 + (varyings as u64) * 4
+}
+
+// address of the vertex with this number. The caller keeps n + 3 <= MAX_VERTICES per triangle.
+fn place(b: *mut Batch, number: u32) -> u64 {
+    let slot: usize = (number as usize) & MASK
+    let key: u64 = ((*b).round << 32) | (number as u64)
+    if rt.ld64((*b).map, slot) != key {
+        rt.st64((*b).map, slot, key)
+        rt.st32((*b).places, slot, (*b).n as u32)
+        (*b).number[(*b).n] = number
+        (*b).n = (*b).n + 1
+    }
+    return (*b).vertices + (rt.ld32((*b).places, slot) as u64) * (*b).stride
+}
+
+// bound: pairs (buffer, offset) per binding
+fn source_new(p: *mut vkpipe.Pipe, bound: u64) -> Source {
+    var s: Source = Source { pipe: p, buffer: [Buffer { base: 0, size: 0, stride: 0, per_instance: false }; 8] }
+    var k: usize = 0
+    while k < vkpipe.MAX_BINDINGS {
+        let h: u64 = rt.ld64(bound, k * 2)
+        let offset: u64 = rt.ld64(bound, k * 2 + 1)
+        let base: u64 = vkres.res_addr(vkobj.K_BUFFER, h)
+        let size: u64 = vkobj.obj_get(h, vkobj.K_BUFFER, 2)
+        if base != 0 && offset < size {
+            s.buffer[k] = Buffer { base: base + offset, size: size - offset, stride: (*p).stride[k] as u64, per_instance: (*p).per_instance[k] }
+        }
+        k = k + 1
+    }
+    return s
+}
+
+// a draw without an index buffer counts from first
+fn indices_of(buffer: u64, offset: u64, wide: bool, on: bool, first: u64, add: i64) -> Indices {
+    var r: Indices = Indices { on: on, base: vkres.res_addr(vkobj.K_BUFFER, buffer), count: 0, wide: wide, first: first, offset: add }
+    let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
+    var width: u64 = 2
+    if wide { width = 4 }
+    if r.base != 0 && offset < size {
+        r.base = r.base + offset
+        r.count = (size - offset) / width
+    }
+    return r
+}
+
+fn index_at(x: *mut Indices, k: u64) -> u32 {
+    let i: u64 = (*x).first + k
+    if !(*x).on { return (i & 0xFFFFFFFF) as u32 }
+    if i >= (*x).count { return 0 }
+    var v: u32 = 0
+    if (*x).wide { v = rt.ld32((*x).base, i as usize) } else { v = rt.ld16((*x).base, i as usize) as u32 }
+    return v +% (((*x).offset & 0xFFFFFFFF) as u32)
+}
+
+struct Format { components: usize, bytes: u64, integer: bool, swap: bool }
+
+fn format_of(vk: u32) -> Format {
+    if vk == 37 || vk == 44 { return Format { components: 4, bytes: 1, integer: false, swap: vk == 44 } } // R8G8B8A8 / B8G8R8A8 UNORM
+    if vk >= 98 && vk <= 109 { return Format { components: (vk - 98) as usize / 3 + 1, bytes: 4, integer: vk % 3 != 1, swap: false } } // 32 bit
+    return Format { components: 0, bytes: 0, integer: false, swap: false }
+}
+
+fn unorm_bits(v: u8) -> u32 {
+    var f: f32 = (v as f32) / 255.0f
+    return rt.ld32((&f) as u64, 0)
+}
+
+fn component(at: u64, f: *mut Format, c: usize) -> u32 {
+    if (*f).bytes == 4 { return rt.ld32(at, c) }
+    var from: usize = c
+    if (*f).swap && c != 3 { from = 2 - c }
+    return unorm_bits(rt.ld8(at, from))
+}
+
+// missing components read (0, 0, 0, 1)
+fn load_attribute(b: *mut Batch, s: *mut Source, a: *mut vkpipe.Attribute, from: usize, count: usize, instance: u32) {
+    var f: Format = format_of((*a).format)
+    let v: *mut Buffer = &(*s).buffer[(*a).binding as usize]
+    let bytes: u64 = (f.components as u64) * f.bytes
+    var one: u32 = ONE
+    if f.integer { one = 1 }
+    var l: usize = 0
+    while l < count {
+        var number: u64 = (*b).number[from + l] as u64
+        if (*v).per_instance { number = instance as u64 }
+        let at: u64 = number * (*v).stride + ((*a).offset as u64)
+        let inside: bool = at + bytes <= (*v).size
+        var c: usize = 0
+        while c < 4 {
+            var word: u32 = 0
+            if c == 3 { word = one }
+            if inside && c < f.components { word = component((*v).base + at, &f, c) }
+            rt.st32((*b).inputs, (((*a).location as usize) * 4 + c) * eval.LANES + l, word)
+            c = c + 1
+        }
+        l = l + 1
+    }
+}
+
+fn load_numbers(b: *mut Batch, from: usize, count: usize, instance: u32) {
+    var l: usize = 0
+    while l < count {
+        rt.st32((*b).inputs, SLOT_VERTEX_INDEX * eval.LANES + l, (*b).number[from + l])
+        rt.st32((*b).inputs, SLOT_INSTANCE_INDEX * eval.LANES + l, instance)
+        l = l + 1
+    }
+}
+
+fn copy_component(b: *mut Batch, slot: usize, from: usize, count: usize, word: usize) {
+    var l: usize = 0
+    while l < count {
+        rt.st32((*b).vertices + ((from + l) as u64) * (*b).stride, word, rt.ld32((*b).outputs, slot * eval.LANES + l))
+        l = l + 1
+    }
+}
+
+fn collect(b: *mut Batch, l: *mut link.Linked, from: usize, count: usize) {
+    var k: usize = 0
+    while k < 4 {
+        copy_component(b, SLOT_POSITION + k, from, count, k)
+        k = k + 1
+    }
+    k = 0
+    while k < (*l).n {
+        copy_component(b, (*l).slot[k] as usize, from, count, 4 + k)
+        k = k + 1
+    }
+}
+
+// runs the vertex shader for every vertex of the batch
+fn shade(b: *mut Batch, s: *mut Source, l: *mut link.Linked, env: *mut eval.Env, instance: u32) {
+    (*env).inputs = (*b).inputs
+    (*env).outputs = (*b).outputs
+    var from: usize = 0
+    while from < (*b).n {
+        var count: usize = (*b).n - from
+        if count > eval.LANES { count = eval.LANES }
+        var a: usize = 0
+        while a < (*(*s).pipe).nattributes {
+            load_attribute(b, s, &(*(*s).pipe).attributes[a], from, count, instance)
+            a = a + 1
+        }
+        load_numbers(b, from, count, instance)
+        exec.run(&(*(*s).pipe).vertex, env, ((1 as u32) << (count as u32)) - 1)
+        collect(b, l, from, count)
+        from = from + count
+    }
+}

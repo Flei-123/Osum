@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/cycles.fi -- every way back in the control flow of a function must lead to a loop header.
+//
+// The layout order of the blocks says nothing about that (a continue block may stand in front of a block that jumps to it), so the
+// blocks are walked depth first: a branch to a block that is still open is a way back.
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.check
+
+export { Walk, structured }
+
+const OPEN: u32 = 1
+const DONE: u32 = 2
+
+struct Walk {
+    m: *mut parse.Module,
+    end: u64, // label -> position of the terminator of its block
+    header: u64, // label -> 1 = block with OpLoopMerge
+    mark: u64, // label -> OPEN, DONE
+    stack: u64, // pairs (label, next successor)
+}
+
+// k-th label the terminator at pos can go to, 0 = no more
+fn successor(m: *mut parse.Module, pos: usize, k: u32) -> u32 {
+    let op: u32 = parse.op_at(m, pos)
+    if op == spv.OP_BRANCH && k == 0 { return parse.w32(m, pos + 1) }
+    if op == spv.OP_BRANCHCONDITIONAL && k < 2 { return parse.w32(m, pos + 2 + (k as usize)) }
+    if op == spv.OP_SWITCH && 2 + 2 * (k as usize) < parse.wc_at(m, pos) { return parse.w32(m, pos + 2 + 2 * (k as usize)) }
+    return 0
+}
+
+fn push(w: *mut Walk, depth: usize, label: u32) {
+    check.tset((*w).mark, label, OPEN)
+    rt.st32((*w).stack, depth * 2, label)
+    rt.st32((*w).stack, depth * 2 + 1, 0)
+}
+
+fn structured(w: *mut Walk, first: u32) -> u32 {
+    var depth: usize = 1
+    push(w, 0, first)
+    while depth > 0 {
+        let label: u32 = rt.ld32((*w).stack, (depth - 1) * 2)
+        let k: u32 = rt.ld32((*w).stack, (depth - 1) * 2 + 1)
+        let pos: usize = check.tget((*w).end, label) as usize
+        let to: u32 = successor((*w).m, pos, k)
+        rt.st32((*w).stack, (depth - 1) * 2 + 1, k + 1)
+        if to == 0 {
+            check.tset((*w).mark, label, DONE)
+            depth = depth - 1
+        }
+        else if check.tget((*w).mark, to) == OPEN && check.tget((*w).header, to) == 0 { return check.bad((*w).m, parse.E_CFG, pos) }
+        else if check.tget((*w).mark, to) == 0 {
+            push(w, depth, to)
+            depth = depth + 1
+        }
+    }
+    return 0
+}

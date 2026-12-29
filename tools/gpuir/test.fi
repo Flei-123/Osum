@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpuir/test.fi -- host checks for lib/gpu/ir: instruction results, control flow, verifier, fuzz.
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.scalar
+import gpu.ir.verify
+import gpu.ir.eval
+
+static mut passed: i32 = 0
+static mut failed: i32 = 0
+static mut inputs: u64 = 0
+static mut outputs: u64 = 0
+static mut seed: u32 = 1
+
+fn check(name: str, ok: bool) {
+    if ok { passed = passed + 1; io.fmt_print(f"OK    {name}\n") }
+    else { failed = failed + 1; io.fmt_print(f"FAIL  {name}\n") }
+}
+
+fn put_in(slot: usize, lane: usize, v: u32) { rt.st32(inputs, slot * eval.LANES + lane, v) }
+fn out(slot: usize, lane: usize) -> u32 { return rt.ld32(outputs, slot * eval.LANES + lane) }
+
+// 0 = verified and ran
+fn go(p: *mut prog.Prog, mask: u32, killed: *mut u32) -> u32 {
+    let r: verify.Report = verify.verify(p)
+    if r.code != 0 {
+        io.fmt_print(f"      verify: {verify.err_name(r.code)} at {r.at}\n")
+        return 100 + r.code
+    }
+    var e: eval.Env = eval.env_new(inputs, outputs)
+    e.max_steps = 100000
+    let rc: u32 = eval.run(p, &e, mask)
+    *killed = e.killed
+    return rc
+}
+
+fn want(name: str, code: u32, a: u32, b: u32, result: u32) {
+    let got: u32 = scalar.arith(code, a, b, 0)
+    check(name, got == result)
+    if got != result { io.fmt_print(f"      got {got}, expected {result}\n") }
+}
+
+fn test_scalar() {
+    want("fadd 1 + 2", op.OP_FADD, 0x3F800000, 0x40000000, 0x40400000)
+    want("fmin takes the second operand on NaN", op.OP_FMIN, 0x7FC00000, 0x3F800000, 0x3F800000)
+    want("fmax takes the second operand on NaN", op.OP_FMAX, 0x3F800000, 0x7FC00000, 0x7FC00000)
+    want("floor -0.5", op.OP_FFLOOR, 0xBF000000, 0, 0xBF800000)
+    want("ceil -0.5 is -0", op.OP_FCEIL, 0xBF000000, 0, 0x80000000)
+    want("rint 2.5 is 2", op.OP_FRINT, 0x40200000, 0, 0x40000000)
+    want("rint -3.5 is -4", op.OP_FRINT, 0xC0600000, 0, 0xC0800000)
+    want("trunc keeps infinity", op.OP_FTRUNC, 0x7F800000, 0, 0x7F800000)
+    want("sqrt 2", op.OP_FSQRT, 0x40000000, 0, 0x3FB504F3)
+    want("NaN is not equal to itself", op.OP_FNE, 0x7FC00000, 0x7FC00000, 0xFFFFFFFF)
+    want("f2i of NaN", op.OP_F2I, 0x7FC00000, 0, 0x80000000)
+    want("f2u 3e9", op.OP_F2U, 0x4F32D05E, 0, 3000000000)
+    want("u2f 0xFFFFFFFF", op.OP_U2F, 0xFFFFFFFF, 0, 0x4F800000)
+    want("i2f -1", op.OP_I2F, 0xFFFFFFFF, 0, 0xBF800000)
+    want("iadd wraps", op.OP_IADD, 0xFFFFFFFF, 2, 1)
+    want("sdiv -7 / 2", op.OP_SDIV, 0xFFFFFFF9, 2, 0xFFFFFFFD)
+    want("srem -7 % 2", op.OP_SREM, 0xFFFFFFF9, 2, 0xFFFFFFFF)
+    want("sdiv INT_MIN / -1", op.OP_SDIV, 0x80000000, 0xFFFFFFFF, 0x80000000)
+    want("udiv by zero", op.OP_UDIV, 5, 0, 0xFFFFFFFF)
+    want("urem by zero", op.OP_UREM, 5, 0, 5)
+    want("sar -8 >> 33 uses the low 5 bits", op.OP_SAR, 0xFFFFFFF8, 33, 0xFFFFFFFC)
+    want("shl by 20", op.OP_SHL, 1, 20, 0x00100000)
+    want("ilt -1 < 0", op.OP_ILT, 0xFFFFFFFF, 0, 0xFFFFFFFF)
+    want("ult 0xFFFFFFFF < 0", op.OP_ULT, 0xFFFFFFFF, 0, 0)
+}
+
+// Collatz step count: loop, nested if, continue path, every lane leaves at a different time
+fn test_loop() {
+    var p: prog.Prog = prog.prog_new()
+    let x: u32 = prog.var_new(&p, op.T_I)
+    let n: u32 = prog.var_new(&p, op.T_I)
+    let one: u32 = prog.iconst(&p, 1)
+    let first: u32 = prog.ldin(&p, op.T_I, 0)
+    prog.vset(&p, x, first)
+    let zero: u32 = prog.iconst(&p, 0)
+    prog.vset(&p, n, zero)
+    prog.ctl(&p, op.OP_LOOP)
+    let v: u32 = prog.vget(&p, x)
+    let done: u32 = prog.bin(&p, op.OP_ULE, v, one)
+    prog.begin_if(&p, done)
+    prog.ctl(&p, op.OP_BREAK)
+    prog.ctl(&p, op.OP_ENDIF)
+    let low: u32 = prog.bin(&p, op.OP_AND, v, one)
+    let odd: u32 = prog.bin(&p, op.OP_IEQ, low, one)
+    prog.begin_if(&p, odd)
+    let three: u32 = prog.iconst(&p, 3)
+    let t: u32 = prog.bin(&p, op.OP_IMUL, v, three)
+    let up: u32 = prog.bin(&p, op.OP_IADD, t, one)
+    prog.vset(&p, x, up)
+    prog.ctl(&p, op.OP_CONT)
+    prog.ctl(&p, op.OP_ENDIF)
+    let half: u32 = prog.bin(&p, op.OP_SHR, v, one)
+    prog.vset(&p, x, half)
+    prog.ctl(&p, op.OP_CONTINUING)
+    let c: u32 = prog.vget(&p, n)
+    let c1: u32 = prog.bin(&p, op.OP_IADD, c, one)
+    prog.vset(&p, n, c1)
+    prog.ctl(&p, op.OP_ENDLOOP)
+    let r: u32 = prog.vget(&p, n)
+    prog.stout(&p, 0, r)
+    let steps: [u32; 8] = [0, 1, 7, 2, 5, 8, 16, 111]
+    var l: usize = 0
+    while l < 7 { put_in(0, l, (l as u32) + 1); l = l + 1 }
+    put_in(0, 7, 27)
+    var k: u32 = 0
+    let rc: u32 = go(&p, 255, &k)
+    var same: bool = rc == 0
+    l = 0
+    while l < 8 {
+        if out(0, l) != steps[l] { same = false; io.fmt_print(f"      lane {l as u64}: {out(0, l)}\n") }
+        l = l + 1
+    }
+    check("collatz loop with break and continue, 8 different trip counts", same)
+    prog.prog_free(&p)
+}
+
+fn test_kill() {
+    var p: prog.Prog = prog.prog_new()
+    let v: u32 = prog.ldin(&p, op.T_I, 0)
+    let four: u32 = prog.iconst(&p, 4)
+    let small: u32 = prog.bin(&p, op.OP_ULT, v, four)
+    prog.begin_if(&p, small)
+    prog.ctl(&p, op.OP_KILL)
+    prog.ctl(&p, op.OP_ELSE)
+    let two: u32 = prog.iconst(&p, 2)
+    let d: u32 = prog.bin(&p, op.OP_IMUL, v, two)
+    prog.stout(&p, 0, d)
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.stout(&p, 1, v)
+    var l: usize = 0
+    while l < 8 {
+        put_in(0, l, l as u32)
+        rt.st32(outputs, l, 77)
+        rt.st32(outputs, 8 + l, 77)
+        l = l + 1
+    }
+    var k: u32 = 0
+    let rc: u32 = go(&p, 0x7F, &k)
+    check("kill in one branch: mask and untouched outputs", rc == 0 && k == 0x0F && out(0, 1) == 77 && out(1, 1) == 77 && out(0, 5) == 10 && out(1, 5) == 5)
+    check("a lane outside the start mask writes nothing", out(0, 7) == 77 && out(1, 7) == 77)
+    prog.prog_free(&p)
+}
+
+fn test_memory() {
+    var p: prog.Prog = prog.prog_new()
+    let i: u32 = prog.ldin(&p, op.T_I, 0)
+    let arr: u32 = prog.array_new(&p, op.T_I, 4)
+    prog.aset(&p, arr, i, i)
+    let back: u32 = prog.aget(&p, arr, i)
+    prog.stout(&p, 0, back)
+    let four: u32 = prog.iconst(&p, 4)
+    let at: u32 = prog.bin(&p, op.OP_IMUL, i, four)
+    let b: u32 = prog.ldbuf(&p, op.T_I, 1, at)
+    prog.stout(&p, 1, b)
+    prog.stbuf(&p, 1, at, back)
+    let f: u32 = prog.cast(&p, op.OP_U2F, i)
+    let dx: u32 = prog.un(&p, op.OP_DDX, f)
+    let dy: u32 = prog.un(&p, op.OP_DDY, f)
+    prog.stout(&p, 2, dx)
+    prog.stout(&p, 3, dy)
+    var data: [u32; 8] = [100, 101, 102, 103, 104, 105, 9999, 9999]
+    var tab: [u64; 4] = [0, 0, (&data[0]) as u64, 24]
+    var l: usize = 0
+    while l < 8 { put_in(0, l, l as u32); l = l + 1 }
+    let r: verify.Report = verify.verify(&p)
+    var e: eval.Env = eval.env_new(inputs, outputs)
+    e.buffers = (&tab[0]) as u64
+    e.nbuffers = 2
+    let rc: u32 = eval.run(&p, &e, 255)
+    check("array: in range stored, out of range reads 0", r.code == 0 && rc == 0 && out(0, 3) == 3 && out(0, 4) == 0 && out(0, 7) == 0)
+    check("buffer: in range read, out of range reads 0", out(1, 5) == 105 && out(1, 6) == 0)
+    check("buffer: writes past the end are dropped", data[2] == 2 && data[6] == 9999 && data[7] == 9999)
+    check("derivatives per quad", out(2, 0) == 0x3F800000 && out(2, 7) == 0x3F800000 && out(3, 0) == 0x40000000 && out(3, 5) == 0x40000000)
+    prog.prog_free(&p)
+}
+
+fn test_steps() {
+    var p: prog.Prog = prog.prog_new()
+    prog.ctl(&p, op.OP_LOOP)
+    prog.ctl(&p, op.OP_CONTINUING)
+    prog.ctl(&p, op.OP_ENDLOOP)
+    var k: u32 = 0
+    check("an endless loop ends with E_STEPS", go(&p, 1, &k) == eval.E_STEPS)
+    check("an endless loop with no lane ends at once", go(&p, 0, &k) == 0)
+    prog.prog_free(&p)
+}
+
+fn rejects(name: str, p: *mut prog.Prog, code: u32) {
+    let r: verify.Report = verify.verify(p)
+    check(name, r.code == code)
+    if r.code != code { io.fmt_print(f"      got {verify.err_name(r.code)}, expected {verify.err_name(code)}\n") }
+    prog.prog_free(p)
+}
+
+fn test_verify() {
+    var a: prog.Prog = prog.prog_new()
+    let f: u32 = prog.fconst(&a, 1.0f)
+    prog.bin(&a, op.OP_IADD, f, f)
+    rejects("integer add of floats", &a, verify.V_TYPE)
+    var b: prog.Prog = prog.prog_new()
+    prog.un(&b, op.OP_FNEG, 5)
+    rejects("operand defined later", &b, verify.V_OPERAND)
+    var c: prog.Prog = prog.prog_new()
+    let t: u32 = prog.bconst(&c, true)
+    prog.begin_if(&c, t)
+    let inner: u32 = prog.iconst(&c, 3)
+    prog.ctl(&c, op.OP_ELSE)
+    prog.stout(&c, 0, inner)
+    prog.ctl(&c, op.OP_ENDIF)
+    rejects("then value used in else", &c, verify.V_SCOPE)
+    var d: prog.Prog = prog.prog_new()
+    prog.ctl(&d, op.OP_BREAK)
+    rejects("break outside a loop", &d, verify.V_NEST)
+    var e: prog.Prog = prog.prog_new()
+    prog.ctl(&e, op.OP_LOOP)
+    prog.ctl(&e, op.OP_CONTINUING)
+    prog.ctl(&e, op.OP_CONT)
+    prog.ctl(&e, op.OP_ENDLOOP)
+    rejects("continue inside continuing", &e, verify.V_NEST)
+    var g: prog.Prog = prog.prog_new()
+    prog.ctl(&g, op.OP_LOOP)
+    rejects("open loop at the end", &g, verify.V_NEST)
+    var h: prog.Prog = prog.prog_new()
+    prog.emit(&h, op.OP_VGET, op.T_F, op.NONE, op.NONE, 0)
+    rejects("unknown variable", &h, verify.V_IMM)
+    var i: prog.Prog = prog.prog_new()
+    prog.emit(&i, op.OP_TEXC, op.T_F, op.NONE, op.NONE, 1)
+    rejects("texture component without a texture read", &i, verify.V_TEX)
+    var j: prog.Prog = prog.prog_new()
+    prog.array_new(&j, op.T_F, 0)
+    rejects("empty array", &j, verify.V_FULL)
+}
+
+fn rnd(n: u32) -> u32 {
+    seed = seed *% 1664525 +% 1013904223
+    return (seed >> 8) % n
+}
+
+// random instruction soup: most is refused, what passes must run without a crash
+fn test_fuzz(rounds: u32) {
+    var ran: u32 = 0
+    var r: u32 = 0
+    while r < rounds {
+        var p: prog.Prog = prog.prog_new()
+        prog.var_new(&p, op.T_I)
+        prog.array_new(&p, op.T_F, 3)
+        prog.iconst(&p, rnd(9))
+        prog.fconst(&p, 0.5f)
+        prog.bconst(&p, true)
+        var k: u32 = rnd(12)
+        while k > 0 {
+            let code: u32 = 1 + rnd(op.COUNT)
+            var ty: u32 = op.result_kind(code)
+            if ty == op.SAME || ty == 0 { ty = rnd(4) }
+            let i: u32 = prog.emit(&p, code, ty, op.NONE, op.NONE, rnd(3))
+            var q: u32 = 0
+            while q < 4 {
+                if op.arg_kind(code, q) != 0 { prog.set_arg(&p, i, q, rnd(p.n)) }
+                q = q + 1
+            }
+            k = k - 1
+        }
+        if verify.verify(&p).code == 0 {
+            var e: eval.Env = eval.env_new(inputs, outputs)
+            e.max_steps = 2000
+            eval.run(&p, &e, rnd(256))
+            ran = ran + 1
+        }
+        prog.prog_free(&p)
+        r = r + 1
+    }
+    io.fmt_print(f"      fuzz: {rounds} programs, {ran} accepted and run\n")
+    check("fuzz: no crash, a useful share is accepted", ran > rounds / 50)
+}
+
+fn main(start: u64) -> i32 {
+    inputs = rt.heap_alloc(256 * 32)
+    outputs = rt.heap_alloc(256 * 32)
+    test_scalar()
+    test_loop()
+    test_kill()
+    test_memory()
+    test_steps()
+    test_verify()
+    test_fuzz(20000)
+    io.fmt_print(f"gpuir: {passed} ok, {failed} failed\n")
+    if failed != 0 { return 1 }
+    return 0
+}

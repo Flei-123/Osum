@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/alu.fi -- arithmetic, comparisons, conversions, vectors and matrices.
+
+import spirv.spv
+import spirv.parse
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.bits
+import gpu.ir.op
+import gpu.ir.prog
+
+export { translate, dot, ineg }
+
+const OP_VECTOREXTRACTDYNAMIC: u32 = 77
+const OP_VECTORINSERTDYNAMIC: u32 = 78
+const OP_UCONVERT: u32 = 113
+const OP_FCONVERT: u32 = 115
+const OP_SHR: u32 = 194
+const OP_SAR: u32 = 195
+const OP_SHL: u32 = 196
+const OP_NOT: u32 = 200
+const OP_BITINSERT: u32 = 201
+const OP_BITSEXTRACT: u32 = 202
+const OP_BITUEXTRACT: u32 = 203
+const OP_BITREVERSE: u32 = 204
+const OP_BITCOUNT: u32 = 205
+const OP_DPDX: u32 = 207
+const OP_FWIDTHCOARSE: u32 = 215
+
+// ---- binary operations that are one instruction; the flag swaps the operands
+
+const SWAP: u32 = 256
+
+fn direct(o: u32) -> u32 {
+    if o == spv.OP_IADD { return op.OP_IADD }
+    if o == spv.OP_FADD { return op.OP_FADD }
+    if o == spv.OP_ISUB { return op.OP_ISUB }
+    if o == spv.OP_FSUB { return op.OP_FSUB }
+    if o == spv.OP_IMUL { return op.OP_IMUL }
+    if o == spv.OP_FMUL { return op.OP_FMUL }
+    if o == spv.OP_UDIV { return op.OP_UDIV }
+    if o == spv.OP_SDIV { return op.OP_SDIV }
+    if o == spv.OP_FDIV { return op.OP_FDIV }
+    if o == spv.OP_UMOD { return op.OP_UREM }
+    if o == spv.OP_SREM { return op.OP_SREM }
+    if o == OP_SHR { return op.OP_SHR }
+    if o == OP_SAR { return op.OP_SAR }
+    if o == OP_SHL { return op.OP_SHL }
+    if o == spv.OP_BITWISEOR { return op.OP_OR }
+    if o == spv.OP_BITWISEXOR { return op.OP_XOR }
+    if o == spv.OP_BITWISEAND { return op.OP_AND }
+    return direct_compare(o)
+}
+
+fn direct_compare(o: u32) -> u32 {
+    if o == spv.OP_LOGICALNOTEQUAL { return op.OP_BXOR }
+    if o == spv.OP_LOGICALOR { return op.OP_BOR }
+    if o == spv.OP_LOGICALAND { return op.OP_BAND }
+    if o == spv.OP_IEQUAL { return op.OP_IEQ }
+    if o == spv.OP_INOTEQUAL { return op.OP_INE }
+    if o == spv.OP_UGREATERTHAN { return op.OP_ULT | SWAP }
+    if o == spv.OP_SGREATERTHAN { return op.OP_ILT | SWAP }
+    if o == spv.OP_UGREATERTHANEQUAL { return op.OP_ULE | SWAP }
+    if o == spv.OP_SGREATERTHANEQUAL { return op.OP_ILE | SWAP }
+    if o == spv.OP_ULESSTHAN { return op.OP_ULT }
+    if o == spv.OP_SLESSTHAN { return op.OP_ILT }
+    if o == spv.OP_ULESSTHANEQUAL { return op.OP_ULE }
+    if o == spv.OP_SLESSTHANEQUAL { return op.OP_ILE }
+    if o == spv.OP_FORDEQUAL { return op.OP_FEQ }
+    if o == spv.OP_FUNORDNOTEQUAL { return op.OP_FNE }
+    if o == spv.OP_FORDLESSTHAN { return op.OP_FLT }
+    if o == spv.OP_FORDGREATERTHAN { return op.OP_FLT | SWAP }
+    if o == spv.OP_FORDLESSTHANEQUAL { return op.OP_FLE }
+    if o == spv.OP_FORDGREATERTHANEQUAL { return op.OP_FLE | SWAP }
+    return 0
+}
+
+fn negated(p: *mut prog.Prog, code: u32, a: u32, b: u32) -> u32 { return prog.un(p, op.OP_BNOT, prog.bin(p, code, a, b)) }
+
+fn differs_ordered(p: *mut prog.Prog, a: u32, b: u32) -> u32 {
+    let less: u32 = prog.bin(p, op.OP_FLT, a, b)
+    let more: u32 = prog.bin(p, op.OP_FLT, b, a)
+    return prog.bin(p, op.OP_BOR, less, more)
+}
+
+// the remainder takes the sign of the divisor
+fn smod(p: *mut prog.Prog, a: u32, b: u32) -> u32 {
+    let r: u32 = prog.bin(p, op.OP_SREM, a, b)
+    let zero: u32 = prog.iconst(p, 0)
+    let mixed: u32 = prog.bin(p, op.OP_ILT, prog.bin(p, op.OP_XOR, r, b), zero)
+    let fix: u32 = prog.bin(p, op.OP_BAND, mixed, prog.bin(p, op.OP_INE, r, zero))
+    return prog.sel(p, fix, prog.bin(p, op.OP_IADD, r, b), r)
+}
+
+fn fmod(p: *mut prog.Prog, round: u32, a: u32, b: u32) -> u32 {
+    let q: u32 = prog.un(p, round, prog.bin(p, op.OP_FDIV, a, b))
+    return prog.bin(p, op.OP_FSUB, a, prog.bin(p, op.OP_FMUL, b, q))
+}
+
+fn binary(p: *mut prog.Prog, o: u32, a: u32, b: u32) -> u32 {
+    let code: u32 = direct(o)
+    if code >= SWAP { return prog.bin(p, code - SWAP, b, a) }
+    if code != 0 { return prog.bin(p, code, a, b) }
+    if o == spv.OP_SMOD { return smod(p, a, b) }
+    if o == spv.OP_FREM { return fmod(p, op.OP_FTRUNC, a, b) }
+    if o == spv.OP_FMOD { return fmod(p, op.OP_FFLOOR, a, b) }
+    if o == spv.OP_LOGICALEQUAL { return negated(p, op.OP_BXOR, a, b) }
+    if o == spv.OP_FORDNOTEQUAL { return differs_ordered(p, a, b) }
+    if o == spv.OP_FUNORDEQUAL { return prog.un(p, op.OP_BNOT, differs_ordered(p, a, b)) }
+    if o == spv.OP_FUNORDLESSTHAN { return negated(p, op.OP_FLE, b, a) }
+    if o == spv.OP_FUNORDGREATERTHAN { return negated(p, op.OP_FLE, a, b) }
+    if o == spv.OP_FUNORDLESSTHANEQUAL { return negated(p, op.OP_FLT, b, a) }
+    return negated(p, op.OP_FLT, a, b) // FUnordGreaterThanEqual
+}
+
+fn is_binary(o: u32) -> bool {
+    return (o >= spv.OP_IADD && o <= spv.OP_FMOD) || (o >= spv.OP_LOGICALEQUAL && o <= spv.OP_LOGICALAND)
+        || (o >= spv.OP_IEQUAL && o <= spv.OP_FUNORDGREATERTHANEQUAL) || (o >= OP_SHR && o <= spv.OP_BITWISEAND)
+}
+
+// ---- unary
+
+fn is_unary(o: u32) -> bool {
+    return o == spv.OP_COPYOBJECT || (o >= spv.OP_CONVERTFTOU && o <= OP_FCONVERT) || o == spv.OP_BITCAST || o == spv.OP_SNEGATE
+        || o == spv.OP_FNEGATE || o == spv.OP_ISNAN || o == spv.OP_ISINF || o == spv.OP_LOGICALNOT || o == OP_NOT || o == OP_BITREVERSE
+        || o == OP_BITCOUNT || (o >= OP_DPDX && o <= OP_FWIDTHCOARSE) || o == 400 // CopyLogical
+}
+
+fn bitcast(p: *mut prog.Prog, kind: u32, a: u32) -> u32 {
+    if prog.ins_ty(p, a) == kind { return a }
+    if kind == op.T_F { return prog.un(p, op.OP_BITF, a) }
+    return prog.un(p, op.OP_BITI, a)
+}
+
+fn ineg(p: *mut prog.Prog, a: u32) -> u32 {
+    let zero: u32 = prog.iconst(p, 0)
+    return prog.bin(p, op.OP_ISUB, zero, a)
+}
+
+fn width(p: *mut prog.Prog, a: u32) -> u32 {
+    let dx: u32 = prog.un(p, op.OP_FABS, prog.un(p, op.OP_DDX, a))
+    let dy: u32 = prog.un(p, op.OP_FABS, prog.un(p, op.OP_DDY, a))
+    return prog.bin(p, op.OP_FADD, dx, dy)
+}
+
+fn unary(p: *mut prog.Prog, o: u32, kind: u32, a: u32) -> u32 {
+    if o == spv.OP_CONVERTFTOU { return prog.un(p, op.OP_F2U, a) }
+    if o == spv.OP_CONVERTFTOS { return prog.un(p, op.OP_F2I, a) }
+    if o == spv.OP_CONVERTSTOF { return prog.un(p, op.OP_I2F, a) }
+    if o == spv.OP_CONVERTUTOF { return prog.un(p, op.OP_U2F, a) }
+    if o == spv.OP_BITCAST { return bitcast(p, kind, a) }
+    if o == spv.OP_SNEGATE { return ineg(p, a) }
+    if o == spv.OP_FNEGATE { return prog.un(p, op.OP_FNEG, a) }
+    if o == spv.OP_LOGICALNOT { return prog.un(p, op.OP_BNOT, a) }
+    if o == OP_NOT { return prog.bin(p, op.OP_XOR, a, prog.iconst(p, 0xFFFFFFFF)) }
+    if o == spv.OP_ISNAN { return prog.bin(p, op.OP_FNE, a, a) }
+    if o == spv.OP_ISINF {
+        let inf: u32 = prog.un(p, op.OP_BITF, prog.iconst(p, 0x7F800000))
+        return prog.bin(p, op.OP_FEQ, prog.un(p, op.OP_FABS, a), inf)
+    }
+    if o == OP_BITREVERSE { return bits.bit_reverse(p, a) }
+    if o == OP_BITCOUNT { return bits.bit_count(p, a) }
+    if o >= OP_DPDX && o <= OP_FWIDTHCOARSE { return derivative(p, (o - OP_DPDX) % 3, a) }
+    return a
+}
+
+fn derivative(p: *mut prog.Prog, which: u32, a: u32) -> u32 {
+    if which == 0 { return prog.un(p, op.OP_DDX, a) }
+    if which == 1 { return prog.un(p, op.OP_DDY, a) }
+    return width(p, a)
+}
+
+// ---- vectors and matrices (columns are stored one after the other)
+
+struct Ins { f: *mut state.Fe, pos: usize, id: u32, ty: u32, a: u32, b: u32 }
+
+fn width_of(x: *mut Ins, id: u32) -> u32 { return state.leaves((*x).f, state.type_id((*x).f, id)) }
+
+fn columns(x: *mut Ins, id: u32) -> u32 { return types.members((*(*x).f).m, state.type_id((*x).f, id)) }
+
+// sum of a[a0 + i * da] * b[b0 + i]
+fn dot(f: *mut state.Fe, a: u32, a0: u32, da: u32, b: u32, b0: u32, n: u32) -> u32 {
+    var sum: u32 = prog.bin((*f).p, op.OP_FMUL, state.get(f, a, a0), state.get(f, b, b0))
+    var i: u32 = 1
+    while i < n {
+        let part: u32 = prog.bin((*f).p, op.OP_FMUL, state.get(f, a, a0 + i * da), state.get(f, b, b0 + i))
+        sum = prog.bin((*f).p, op.OP_FADD, sum, part)
+        i = i + 1
+    }
+    return sum
+}
+
+fn product_leaf(x: *mut Ins, o: u32, c: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    if o == spv.OP_DOT { return dot(f, (*x).a, 0, 1, (*x).b, 0, width_of(x, (*x).a)) }
+    if o == spv.OP_VECTORTIMESSCALAR || o == spv.OP_MATRIXTIMESSCALAR {
+        return prog.bin((*f).p, op.OP_FMUL, state.get(f, (*x).a, c), state.get(f, (*x).b, 0))
+    }
+    if o == spv.OP_OUTERPRODUCT {
+        let rows: u32 = width_of(x, (*x).a)
+        return prog.bin((*f).p, op.OP_FMUL, state.get(f, (*x).a, c % rows), state.get(f, (*x).b, c / rows))
+    }
+    if o == spv.OP_VECTORTIMESMATRIX {
+        let rows: u32 = width_of(x, (*x).a)
+        return dot(f, (*x).a, 0, 1, (*x).b, c * rows, rows)
+    }
+    let inner: u32 = columns(x, (*x).a)
+    let rows: u32 = width_of(x, (*x).a) / inner
+    return dot(f, (*x).a, c % rows, rows, (*x).b, (c / rows) * inner, inner) // matrix * vector, matrix * matrix
+}
+
+fn transpose_leaf(x: *mut Ins, c: u32) -> u32 {
+    let cols: u32 = columns(x, (*x).a)
+    let rows: u32 = width_of(x, (*x).a) / cols
+    return state.get((*x).f, (*x).a, (c / cols) + (c % cols) * rows)
+}
+
+fn reduce(x: *mut Ins, code: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    var r: u32 = state.get(f, (*x).a, 0)
+    var i: u32 = 1
+    while i < width_of(x, (*x).a) {
+        r = prog.bin((*f).p, code, r, state.get(f, (*x).a, i))
+        i = i + 1
+    }
+    return r
+}
+
+fn shuffle_leaf(x: *mut Ins, c: u32) -> u32 {
+    let pick: u32 = parse.w32((*(*x).f).m, (*x).pos + 5 + (c as usize))
+    if pick == 0xFFFFFFFF { return state.get((*x).f, (*x).a, 0) }
+    let n: u32 = width_of(x, (*x).a)
+    if pick < n { return state.get((*x).f, (*x).a, pick) }
+    return state.get((*x).f, (*x).b, pick - n)
+}
+
+fn is_at(x: *mut Ins, index: u32, i: u32) -> u32 {
+    let p: *mut prog.Prog = (*(*x).f).p
+    return prog.bin(p, op.OP_IEQ, index, prog.iconst(p, i))
+}
+
+fn extract_dynamic(x: *mut Ins) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    let index: u32 = state.get(f, (*x).b, 0)
+    var r: u32 = state.get(f, (*x).a, 0)
+    var i: u32 = 1
+    while i < width_of(x, (*x).a) {
+        r = prog.sel((*f).p, is_at(x, index, i), state.get(f, (*x).a, i), r)
+        i = i + 1
+    }
+    return r
+}
+
+fn insert_dynamic_leaf(x: *mut Ins, c: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    let index: u32 = state.get(f, parse.w32((*f).m, (*x).pos + 5), 0)
+    return prog.sel((*f).p, is_at(x, index, c), state.get(f, (*x).b, 0), state.get(f, (*x).a, c))
+}
+
+// ---- composites
+
+// leaf at the end of a literal index path starting at word k
+fn path(f: *mut state.Fe, t0: u32, pos: usize, k0: usize) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    var t: u32 = t0
+    var leaf: u32 = 0
+    var k: usize = k0
+    while k < parse.wc_at(m, pos) {
+        let i: u32 = parse.w32(m, pos + k)
+        if i >= types.members(m, t) {
+            state.fail(f, state.F_INTERNAL)
+            return 0
+        }
+        leaf = leaf + types.leaf_start(m, (*f).leaf, t, i)
+        t = types.member(m, t, i)
+        k = k + 1
+    }
+    return leaf
+}
+
+fn construct(x: *mut Ins) {
+    let f: *mut state.Fe = (*x).f
+    var at: u32 = 0
+    var k: usize = 3
+    while k < parse.wc_at((*f).m, (*x).pos) && (*f).err == 0 {
+        let part: u32 = parse.w32((*f).m, (*x).pos + k)
+        var c: u32 = 0
+        while c < width_of(x, part) && (*f).err == 0 {
+            state.set(f, (*x).id, at, state.get(f, part, c))
+            at = at + 1
+            c = c + 1
+        }
+        k = k + 1
+    }
+    state.bind(f, (*x).id)
+}
+
+fn insert(x: *mut Ins) {
+    let f: *mut state.Fe = (*x).f
+    let first: u32 = path(f, (*x).ty, (*x).pos, 5)
+    let n: u32 = width_of(x, (*x).a)
+    var c: u32 = 0
+    while c < state.leaves(f, (*x).ty) && (*f).err == 0 {
+        if c >= first && c < first + n { state.set(f, (*x).id, c, state.get(f, (*x).a, c - first)) }
+        else { state.set(f, (*x).id, c, state.get(f, (*x).b, c)) }
+        c = c + 1
+    }
+    state.bind(f, (*x).id)
+}
+
+// ---- dispatch
+
+fn select_leaf(x: *mut Ins, c: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    var cc: u32 = c
+    if width_of(x, (*x).a) == 1 { cc = 0 }
+    let cond: u32 = state.get(f, (*x).a, cc)
+    return prog.sel((*f).p, cond, state.get(f, (*x).b, c), state.get(f, parse.w32((*f).m, (*x).pos + 5), c))
+}
+
+fn field_leaf(x: *mut Ins, o: u32, c: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    let at: usize = (*x).pos + 5
+    let a: u32 = state.get(f, (*x).a, c)
+    if o == OP_BITINSERT {
+        return bits.field_insert((*f).p, a, state.get(f, (*x).b, c), state.get(f, parse.w32((*f).m, at), 0), state.get(f, parse.w32((*f).m, at + 1), 0))
+    }
+    return bits.field_extract((*f).p, o == OP_BITSEXTRACT, a, state.get(f, (*x).b, 0), state.get(f, parse.w32((*f).m, at), 0))
+}
+
+// value of component c of the result
+fn leaf(x: *mut Ins, o: u32, c: u32) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    if is_binary(o) { return binary((*f).p, o, state.get(f, (*x).a, c), state.get(f, (*x).b, c)) }
+    if is_unary(o) { return unary((*f).p, o, state.kind_of(f, (*x).ty, c), state.get(f, (*x).a, c)) }
+    if o >= spv.OP_VECTORTIMESSCALAR && o <= spv.OP_DOT { return product_leaf(x, o, c) }
+    if o == spv.OP_SELECT { return select_leaf(x, c) }
+    if o == spv.OP_COMPOSITEEXTRACT { return state.get(f, (*x).a, path(f, state.type_id(f, (*x).a), (*x).pos, 4) + c) }
+    if o == spv.OP_VECTORSHUFFLE { return shuffle_leaf(x, c) }
+    if o == spv.OP_TRANSPOSE { return transpose_leaf(x, c) }
+    if o == spv.OP_ANY { return reduce(x, op.OP_BOR) }
+    if o == spv.OP_ALL { return reduce(x, op.OP_BAND) }
+    if o == OP_VECTOREXTRACTDYNAMIC { return extract_dynamic(x) }
+    if o == OP_VECTORINSERTDYNAMIC { return insert_dynamic_leaf(x, c) }
+    if o >= OP_BITINSERT && o <= OP_BITUEXTRACT { return field_leaf(x, o, c) }
+    state.fail(f, state.F_UNSUPPORTED)
+    return 0
+}
+
+fn translate(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    if parse.wc_at(m, pos) < 4 {
+        state.fail(f, state.F_UNSUPPORTED)
+        return
+    }
+    let o: u32 = parse.op_at(m, pos)
+    var x: Ins = Ins { f: f, pos: pos, id: parse.w32(m, pos + 2), ty: parse.w32(m, pos + 1), a: parse.w32(m, pos + 3), b: 0 }
+    if parse.wc_at(m, pos) > 4 { x.b = parse.w32(m, pos + 4) }
+    if o == spv.OP_COMPOSITECONSTRUCT { construct(&x) }
+    else if o == spv.OP_COMPOSITEINSERT { insert(&x) }
+    else { each_leaf(&x, o) }
+}
+
+fn each_leaf(x: *mut Ins, o: u32) {
+    let f: *mut state.Fe = (*x).f
+    var c: u32 = 0
+    while c < state.leaves(f, (*x).ty) && (*f).err == 0 {
+        state.set(f, (*x).id, c, leaf(x, o, c))
+        c = c + 1
+    }
+    state.bind(f, (*x).id)
+}

@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/prog.fi -- container and builder of one shader program.
+//
+//     var p: prog.Prog = prog.prog_new()
+//     let x: u32 = prog.ldin(&p, op.T_F, 0)
+//     prog.stout(&p, 0, prog.bin(&p, op.OP_FMUL, x, prog.fconst(&p, 2.0f)))
+//     let e: u32 = verify.verify(&p)          // 0 = ok
+//     prog.prog_free(&p)
+//
+// A value is named by the index of the instruction that defines it.
+
+import std.rt
+import gpu.ir.op
+
+export {
+    Prog, prog_new, prog_like, prog_free, emit, copy_ins, ins_op, ins_ty, ins_arg, ins_imm, set_arg, set_imm, var_new, var_ty, array_new, array_ty, array_len, array_base,
+    un, bin, tri, fconst, iconst, bconst, sel, cast, ldin, stout, vget, vset, aget, aset, ldbuf, stbuf, ldshr, stshr, ldpix, stpix, tex, ctl, begin_if,
+    MAX_INS, MAX_TABLE, TEX_IMPLICIT, TEX_BIAS, TEX_LOD, TEX_FETCH, tex_imm,
+}
+
+const WORDS: usize = 6 // op | type << 8, a, b, c, d, imm
+const MAX_INS: u32 = 1048576
+const MAX_TABLE: u32 = 4096 // variables / arrays per program
+const MAX_SCRATCH: u32 = 65536 // array elements per program
+const TEX_IMPLICIT: u32 = 0
+const TEX_BIAS: u32 = 1
+const TEX_LOD: u32 = 2
+const TEX_FETCH: u32 = 3 // integer coordinates given as floats, no filtering
+
+struct Prog {
+    code: u64,
+    n: u32,
+    cap: u32,
+    vars: u64, // u32 type per variable
+    nvars: u32,
+    arrays: u64, // u32 type, length, first scratch element per array
+    narrays: u32,
+    scratch: u32, // array elements in total
+    full: bool, // a limit or the heap ran out: the program is incomplete and verify() refuses it
+}
+
+fn prog_new() -> Prog {
+    let cap: u32 = 256
+    var p: Prog = Prog {
+        code: rt.heap_alloc((cap as usize) * WORDS * 4), n: 0, cap: cap,
+        vars: rt.heap_alloc((MAX_TABLE as usize) * 4), nvars: 0,
+        arrays: rt.heap_alloc((MAX_TABLE as usize) * 12), narrays: 0, scratch: 0, full: false,
+    }
+    if p.code == 0 || p.vars == 0 || p.arrays == 0 { p.full = true }
+    return p
+}
+
+// empty program with the variables and arrays of src
+fn prog_like(src: *mut Prog) -> Prog {
+    var p: Prog = prog_new()
+    if p.full || (*src).full {
+        p.full = true
+        return p
+    }
+    rt.mem_copy(p.vars, (*src).vars, (MAX_TABLE as usize) * 4)
+    rt.mem_copy(p.arrays, (*src).arrays, (MAX_TABLE as usize) * 12)
+    p.nvars = (*src).nvars
+    p.narrays = (*src).narrays
+    p.scratch = (*src).scratch
+    return p
+}
+
+fn prog_free(p: *mut Prog) {
+    if (*p).code != 0 { rt.heap_free((*p).code, ((*p).cap as usize) * WORDS * 4) }
+    if (*p).vars != 0 { rt.heap_free((*p).vars, (MAX_TABLE as usize) * 4) }
+    if (*p).arrays != 0 { rt.heap_free((*p).arrays, (MAX_TABLE as usize) * 12) }
+    (*p).code = 0
+    (*p).vars = 0
+    (*p).arrays = 0
+    (*p).n = 0
+}
+
+fn grow(p: *mut Prog) -> bool {
+    if (*p).cap >= MAX_INS { return false }
+    let bytes: usize = ((*p).cap as usize) * WORDS * 4
+    let next: u64 = rt.heap_alloc(bytes * 2)
+    if next == 0 { return false }
+    rt.mem_copy(next, (*p).code, bytes)
+    rt.heap_free((*p).code, bytes)
+    (*p).code = next
+    (*p).cap = (*p).cap * 2
+    return true
+}
+
+fn word(i: u32, k: usize) -> usize { return (i as usize) * WORDS + k }
+
+fn ins_op(p: *mut Prog, i: u32) -> u32 { return rt.ld32((*p).code, word(i, 0)) & 255 }
+fn ins_ty(p: *mut Prog, i: u32) -> u32 { return rt.ld32((*p).code, word(i, 0)) >> 8 }
+fn ins_arg(p: *mut Prog, i: u32, k: u32) -> u32 { return rt.ld32((*p).code, word(i, 1 + (k as usize))) }
+fn ins_imm(p: *mut Prog, i: u32) -> u32 { return rt.ld32((*p).code, word(i, 5)) }
+fn set_arg(p: *mut Prog, i: u32, k: u32, v: u32) { rt.st32((*p).code, word(i, 1 + (k as usize)), v) }
+
+fn set_imm(p: *mut Prog, i: u32, v: u32) { rt.st32((*p).code, word(i, 5), v) }
+
+struct Args { a: u32, b: u32, c: u32, d: u32 }
+
+fn emit_args(p: *mut Prog, code: u32, ty: u32, x: Args, imm: u32) -> u32 {
+    if (*p).full { return 0 }
+    if (*p).n == (*p).cap && !grow(p) {
+        (*p).full = true
+        return 0
+    }
+    let i: u32 = (*p).n
+    rt.st32((*p).code, word(i, 0), code | (ty << 8))
+    rt.st32((*p).code, word(i, 1), x.a)
+    rt.st32((*p).code, word(i, 2), x.b)
+    rt.st32((*p).code, word(i, 3), x.c)
+    rt.st32((*p).code, word(i, 4), x.d)
+    rt.st32((*p).code, word(i, 5), imm)
+    (*p).n = i + 1
+    return i
+}
+
+fn fixed_ty(code: u32) -> u32 {
+    let k: u32 = op.result_kind(code)
+    if k == op.SAME { return op.T_NONE }
+    return k
+}
+
+fn emit(p: *mut Prog, code: u32, ty: u32, a: u32, b: u32, imm: u32) -> u32 {
+    return emit_args(p, code, ty, Args { a: a, b: b, c: op.NONE, d: op.NONE }, imm)
+}
+
+// append instruction i of src; its operands are translated with the table map[old value] = new value
+fn copy_ins(p: *mut Prog, src: *mut Prog, i: u32, map: u64) -> u32 {
+    var v: [u32; 4] = [op.NONE; 4]
+    var k: usize = 0
+    while k < 4 {
+        let a: u32 = ins_arg(src, i, k as u32)
+        if a != op.NONE { v[k] = rt.ld32(map, a as usize) }
+        k = k + 1
+    }
+    return emit_args(p, ins_op(src, i), ins_ty(src, i), Args { a: v[0], b: v[1], c: v[2], d: v[3] }, ins_imm(src, i))
+}
+
+fn un(p: *mut Prog, code: u32, a: u32) -> u32 { return emit(p, code, fixed_ty(code), a, op.NONE, 0) }
+fn bin(p: *mut Prog, code: u32, a: u32, b: u32) -> u32 { return emit(p, code, fixed_ty(code), a, b, 0) }
+fn tri(p: *mut Prog, code: u32, a: u32, b: u32, c: u32) -> u32 {
+    return emit_args(p, code, fixed_ty(code), Args { a: a, b: b, c: c, d: op.NONE }, 0)
+}
+fn sel(p: *mut Prog, cond: u32, yes: u32, no: u32) -> u32 {
+    return emit_args(p, op.OP_SEL, ins_ty(p, yes), Args { a: cond, b: yes, c: no, d: op.NONE }, 0)
+}
+fn cast(p: *mut Prog, code: u32, a: u32) -> u32 { return un(p, code, a) }
+
+fn iconst(p: *mut Prog, bits: u32) -> u32 { return emit(p, op.OP_CONST, op.T_I, op.NONE, op.NONE, bits) }
+fn bconst(p: *mut Prog, on: bool) -> u32 {
+    if on { return emit(p, op.OP_CONST, op.T_B, op.NONE, op.NONE, 0xFFFFFFFF) }
+    return emit(p, op.OP_CONST, op.T_B, op.NONE, op.NONE, 0)
+}
+fn fconst(p: *mut Prog, v: f32) -> u32 {
+    var x: f32 = v
+    return emit(p, op.OP_CONST, op.T_F, op.NONE, op.NONE, rt.ld32((&x) as u64, 0))
+}
+
+fn ldin(p: *mut Prog, ty: u32, slot: u32) -> u32 { return emit(p, op.OP_LDIN, ty, op.NONE, op.NONE, slot) }
+
+// writers carry the type of the stored value, so a reader of the program never has to look it up
+fn stout(p: *mut Prog, slot: u32, v: u32) { emit(p, op.OP_STOUT, ins_ty(p, v), v, op.NONE, slot) }
+
+fn var_new(p: *mut Prog, ty: u32) -> u32 {
+    if (*p).full || (*p).nvars == MAX_TABLE {
+        (*p).full = true
+        return 0
+    }
+    let v: u32 = (*p).nvars
+    rt.st32((*p).vars, v as usize, ty)
+    (*p).nvars = v + 1
+    return v
+}
+fn var_ty(p: *mut Prog, v: u32) -> u32 { return rt.ld32((*p).vars, v as usize) }
+fn vget(p: *mut Prog, v: u32) -> u32 { return emit(p, op.OP_VGET, var_ty(p, v), op.NONE, op.NONE, v) }
+fn vset(p: *mut Prog, v: u32, x: u32) { emit(p, op.OP_VSET, var_ty(p, v), x, op.NONE, v) }
+
+fn array_new(p: *mut Prog, ty: u32, len: u32) -> u32 {
+    if (*p).full || (*p).narrays == MAX_TABLE || len == 0 || len > MAX_SCRATCH - (*p).scratch {
+        (*p).full = true
+        return 0
+    }
+    let a: u32 = (*p).narrays
+    let at: usize = (a as usize) * 3
+    rt.st32((*p).arrays, at, ty)
+    rt.st32((*p).arrays, at + 1, len)
+    rt.st32((*p).arrays, at + 2, (*p).scratch)
+    (*p).scratch = (*p).scratch + len
+    (*p).narrays = a + 1
+    return a
+}
+fn array_ty(p: *mut Prog, a: u32) -> u32 { return rt.ld32((*p).arrays, (a as usize) * 3) }
+fn array_len(p: *mut Prog, a: u32) -> u32 { return rt.ld32((*p).arrays, (a as usize) * 3 + 1) }
+fn array_base(p: *mut Prog, a: u32) -> u32 { return rt.ld32((*p).arrays, (a as usize) * 3 + 2) }
+fn aget(p: *mut Prog, a: u32, index: u32) -> u32 { return emit(p, op.OP_AGET, array_ty(p, a), index, op.NONE, a) }
+fn aset(p: *mut Prog, a: u32, index: u32, x: u32) { emit(p, op.OP_ASET, array_ty(p, a), index, x, a) }
+
+// buffer and shared memory addresses are byte offsets
+fn ldbuf(p: *mut Prog, ty: u32, slot: u32, at: u32) -> u32 { return emit(p, op.OP_LDBUF, ty, at, op.NONE, slot) }
+fn stbuf(p: *mut Prog, slot: u32, at: u32, x: u32) { emit(p, op.OP_STBUF, ins_ty(p, x), at, x, slot) }
+fn ldshr(p: *mut Prog, ty: u32, at: u32) -> u32 { return emit(p, op.OP_LDSHR, ty, at, op.NONE, 0) }
+fn stshr(p: *mut Prog, at: u32, x: u32) { emit(p, op.OP_STSHR, ins_ty(p, x), at, x, 0) }
+
+// the 4x2 pixels of the current block, one word each
+fn ldpix(p: *mut Prog, ty: u32, surface: u32) -> u32 { return emit(p, op.OP_LDPIX, ty, op.NONE, op.NONE, surface) }
+fn stpix(p: *mut Prog, surface: u32, x: u32) { emit(p, op.OP_STPIX, ins_ty(p, x), x, op.NONE, surface) }
+
+// texture and sampler are separate slots; a combined image sampler uses the same number twice
+fn tex_imm(image: u32, sampler: u32, mode: u32) -> u32 { return image | (sampler << 8) | (mode << 16) }
+
+// returns the red value; green, blue and alpha are the next three values
+fn tex(p: *mut Prog, imm: u32, u: u32, v: u32, layer: u32, lod: u32) -> u32 {
+    let r: u32 = emit_args(p, op.OP_TEX, op.T_F, Args { a: u, b: v, c: layer, d: lod }, imm)
+    var k: u32 = 1
+    while k < 4 {
+        emit(p, op.OP_TEXC, op.T_F, op.NONE, op.NONE, k)
+        k = k + 1
+    }
+    return r
+}
+
+fn ctl(p: *mut Prog, code: u32) { emit(p, code, op.T_NONE, op.NONE, op.NONE, 0) }
+fn begin_if(p: *mut Prog, cond: u32) { emit(p, op.OP_IF, op.T_NONE, cond, op.NONE, 0) }

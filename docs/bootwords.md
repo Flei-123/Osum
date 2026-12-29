@@ -168,7 +168,7 @@ Total: 745
 | `gastmess` | hv.fi |  |  |
 | `gastspur` | hv.fi |  |  |
 | `gastzp` | hv.fi |  |  |
-| `gfx` | fbpanel.fi | gfx, spirv, vulkan, vkguest | r2781 coverage paths |
+| `gfx` | fbpanel.fi | gpuir, gpucpu, spirv, spirvir | generic GPU core on refgpu (BO placement, VM_BIND, queue, EXEC, fences, hang reset, fd teardown, dma-buf); counter-proofs: no refgpu word, old kernel (KERNEL_OL |
 | `glyphblind` | bootargs.fi |  |  |
 | `glyphrace` | words_crash.fi |  |  |
 | `glyphsperre` | words_crash.fi |  |  |

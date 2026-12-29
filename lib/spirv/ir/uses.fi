@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/uses.fi -- finds the ids that are used outside their own block; those also live in variables (state.fi).
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.ir.state
+
+export { scan }
+
+fn scan(f: *mut state.Fe) {
+    let m: *mut parse.Module = (*f).m
+    // `phi` is free at this point and holds the block of each definition; 0 = global or parameter
+    let block: u64 = (*f).phi
+    var cur: u32 = 0
+    var i: usize = 0
+    while i < (*m).ninst {
+        let p: usize = parse.inst_pos(m, i)
+        let o: u32 = parse.op_at(m, p)
+        if o == spv.OP_LABEL {
+            cur = parse.w32(m, p + 1)
+            state.tset((*f).label, cur, i as u32)
+        } else if o == spv.OP_FUNCTIONEND { cur = 0 }
+        else if cur != 0 {
+            scan_operands(f, block, cur, p)
+            if parse.res_kind(o) == 2 { state.tset(block, parse.w32(m, p + 2), cur) }
+        }
+        i = i + 1
+    }
+    scan_phis(f, block)
+    rt.mem_set(block, 0 as u8, ((*m).bound as usize) * 4)
+}
+
+fn scan_operands(f: *mut state.Fe, block: u64, cur: u32, p: usize) {
+    let m: *mut parse.Module = (*f).m
+    let o: u32 = parse.op_at(m, p)
+    if o == spv.OP_PHI { return }
+    var k: usize = 2
+    while k < parse.wc_at(m, p) {
+        if parse.operand_kind(o, k, parse.wc_at(m, p)) == 1 { note_use(f, block, parse.w32(m, p + k), cur) }
+        k = k + 1
+    }
+}
+
+fn note_use(f: *mut state.Fe, block: u64, id: u32, cur: u32) {
+    let home: u32 = state.tab(block, id)
+    if home != 0 && home != cur { state.tset((*f).cross, id, 1) }
+}
+
+// a phi reads its operand at the end of the block it comes from
+fn scan_phis(f: *mut state.Fe, block: u64) {
+    let m: *mut parse.Module = (*f).m
+    var i: usize = 0
+    while i < (*m).ninst {
+        let p: usize = parse.inst_pos(m, i)
+        if parse.op_at(m, p) == spv.OP_PHI {
+            var k: usize = 3
+            while k + 1 < parse.wc_at(m, p) {
+                note_use(f, block, parse.w32(m, p + k), parse.w32(m, p + k + 1))
+                k = k + 2
+            }
+        }
+        i = i + 1
+    }
+}

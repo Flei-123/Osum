@@ -1,0 +1,32 @@
+# lib/gpu/ir
+
+Shader intermediate language of the own graphics stack (roadmap group "Eigener Grafik-Stack"). Front ends (SPIR-V, later GLSL)
+produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowledge in here.
+
+| file | job |
+|---|---|
+| `op.fi` | opcodes and their type signatures |
+| `prog.fi` | program container and builder |
+| `verify.fi` | all rules below; must pass before a program runs |
+| `scalar.fi` | exact result bits of every arithmetic instruction (shared by evaluator and constant folding) |
+| `eval.fi` | reference evaluator, 8 lanes; back ends are compared with it |
+
+## Rules
+
+- Everything is scalar and 32 bits wide: `F` float, `I` integer, `B` condition. Front ends split vectors.
+- A value is the index of its instruction and is assigned once. It is visible in its own block and the blocks inside.
+- Data that crosses blocks (SPIR-V phi, loop counters) goes through variables: `VGET` / `VSET`. Indexed data: `AGET` / `ASET`.
+- Control flow is nested, never a jump: `IF [ELSE] ENDIF`, `LOOP body CONTINUING step ENDLOOP`, with `BREAK`, `CONT`, `KILL`, `RET`.
+  `ENDLOOP` goes back while any lane still runs. GPUs and masked SIMD both need this form.
+- Out-of-range buffer, shared and array accesses read 0 and swallow writes. Integer division by zero: quotient all ones, remainder =
+  dividend. Shift counts use the low 5 bits. `FMAD` rounds twice.
+- `FSIN FCOS FEXP2 FLOG2 FATAN2` are correct to the last bits only here; back ends may differ within the Vulkan limits.
+- `DDX` / `DDY` are only defined where all four lanes of the quad run. Pixel shaders therefore run whole quads and the caller
+  discards the helper lanes.
+- Variables and arrays start at zero.
+- `SPAN` (at most once, outermost level) turns a program into a loop over `Env.blocks` pixel blocks of 4x2 pixels: what stands in front
+  of it runs once and may only compute, the rest runs per block with fresh variables. `BLOCK` is the block number, `LDPIX` / `STPIX`
+  read and write the pixels of the current block in `Env.surfaces`; lanes that are not running keep their pixel.
+- `TEX` returns red; the three `TEXC` after it are green, blue, alpha.
+
+Tests: `tools/gpuir/run.sh` (gate `gpuir`).

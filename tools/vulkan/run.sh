@@ -38,17 +38,16 @@ mutate "ignored row length" vkexec.fi 's/if rowlen == 0 as u64 { rowlen = w }/ro
 mutate "wrong copy offset" vkexec.fi 's/rt.mem_copy(dp + d_o, sp + so, n as usize)/rt.mem_copy(dp + d_o, sp, n as usize)/'
 mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
-mkdir -p "$D/spv" "$D/lvpd" "$D/oursd"
-for sh in tools/vulkan/shaders/tri.vert tools/vulkan/shaders/tri.frag tools/vulkan/shaders/push.frag tools/vulkan/shaders/depth.vert tools/vulkan/shaders/quad.vert tools/vulkan/shaders/quad.frag tools/vulkan/shaders/inst.vert tools/vulkan/shaders/inst.frag tools/vulkan/shaders/ubo.vert tools/vulkan/shaders/ubo.frag tools/gfx/shaders/fui_rect.vert tools/gfx/shaders/fui_rect.frag; do
-    b=$(basename "$sh")
-    glslangValidator -V "$sh" -o "$D/spv/$b.spv" > /dev/null 2>&1 && spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions --eliminate-local-multi-store "$D/spv/$b.spv" -o "$D/spv/$b.opt" || ck "shader $b compiles" no
-done
+mkdir -p "$D/lvpd" "$D/oursd"
+bash tools/vulkan/shaders.sh "$D/spv" && ck "shaders compile" ok || { ck "shaders compile" no; exit 1; }
 CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit"
+for s in tools/spirv/shaders/*.frag; do CASES="$CASES $(basename "$s" .frag)"; done
+for k in $(seq 0 17); do CASES="$CASES fuikind$k"; done
 WSI_CASES="wsi wsi1 wsi2"
 VK_DRIVER_FILES=$LVP timeout 120 "$D/draw" libvulkan.so.1 1 "$D/lvpd" "$D/spv" > "$D/draw_lvp.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/draw_lvp.txt" && ck "draw client: lavapipe reference passes" ok || ck "draw client: lavapipe reference passes" no
 timeout 120 stdbuf -o0 "$D/draw" "$D/libvulkan.so.1" 0 "$D/oursd" "$D/spv" > "$D/draw_ours.txt" 2>&1
-grep -q "^VK DONE bad=0" "$D/draw_ours.txt" && ck "draw client: OrientOS ICD passes (18 scenes)" ok || { ck "draw client: OrientOS ICD passes (18 scenes)" no; grep FAIL "$D/draw_ours.txt" | head; }
+grep -q "^VK DONE bad=0" "$D/draw_ours.txt" && ck "draw client: OrientOS ICD passes" ok || { ck "draw client: OrientOS ICD passes" no; grep FAIL "$D/draw_ours.txt" | head; }
 draw_match() {
     local dir=$1 c r=0
     for c in $CASES; do
@@ -80,40 +79,56 @@ mutate_wsi "sink stride ignored" vkwsi.fi 's/let d: u64 = dst + y \* stride/let 
 mutate_wsi "present skips sink" vkwsi.fi 's/if dst == 0 as u64 { return }/return/' "sink rows"
 mutate_wsi "acquire does not advance" vkwsi.fi 's/(i + 1 as u64) % n)/i)/' "acquire cycles"
 mutate_wsi "present counter dropped" vkwsi.fi 's/S_PRESENTS) + 1 as u64)/S_PRESENTS))/' "present counter"
-mutate_draw() {
-    local name=$1 file=$2 expr=$3
-    rm -rf "$D/m"; mkdir -p "$D/m/out"; cp -r lib "$D/m/lib"
-    sed -i "$expr" "$D/m/lib/vulkan/$file"
-    if cmp -s "lib/vulkan/$file" "$D/m/lib/vulkan/$file"; then ck "draw counter-proof $name: mutation applied" no; return; fi
-    FIRNLIB="$D/m/lib" $FIRNC --shared -o "$D/m/libvulkan.so.1" "$D/m/lib/vulkan/libvulkan.fi" > "$D/m/build.log" 2>&1 || { ck "draw counter-proof $name: mutant builds" no; return; }
-    timeout 120 stdbuf -o0 "$D/draw" "$D/m/libvulkan.so.1" 0 "$D/m/out" "$D/spv" > "$D/m/out.txt" 2>&1
-    if draw_match "$D/m/out"; then ck "draw counter-proof $name: mutant must differ from lavapipe" no; else ck "draw counter-proof $name: mutant differs from lavapipe" ok; fi
+# Mutants of the renderer run side by side; each writes one line, counted at the end.
+MUTANT_JOBS=8
+mutant_verdict() { # <name> <dir> <file below lib> <sed expression>
+    local name=$1 d=$2 file=$3
+    mkdir -p "$d/out"; cp -r lib "$d/lib"
+    sed -i "$4" "$d/lib/$file"
+    if cmp -s "lib/$file" "$d/lib/$file"; then echo "no draw counter-proof $name: mutation applied"; return; fi
+    FIRNLIB="$d/lib" $FIRNC --shared -o "$d/libvulkan.so.1" "$d/lib/vulkan/libvulkan.fi" > "$d/build.log" 2>&1 || { echo "no draw counter-proof $name: mutant builds"; return; }
+    timeout 120 stdbuf -o0 "$D/draw" "$d/libvulkan.so.1" 0 "$d/out" "$D/spv" > "$d/out.txt" 2>&1
+    if draw_match "$d/out"; then echo "no draw counter-proof $name: mutant must differ from lavapipe"; else echo "ok draw counter-proof $name: mutant differs from lavapipe"; fi
 }
-mutate_draw "render pass load op dropped" vkpass.fi 's/rt.st64(r, 4, (rt.ld64(ptab, cidx as usize) >> 32 as u64) \& 0xFF as u64)/rt.st64(r, 4, 0 as u64)/'
-mutate_draw "clear attachments ignored" vkrender.fi 's/fill_rect32((\*f).color, (\*f).w, (\*f).h, area, px)//'
-mutate_draw "blit flip ignored" vkblit.fi 's/if dx1 < dx0 { tx = dx0 - 1 as i64 - x }//'
-mutate_draw "no viewport y flip" vkrender.fi 's/0.0f - y \* sy + w \* oy/y * sy + w * oy/'
-mutate_draw "push constants dropped" vkrender.fi 's/rt.mem_copy(ubo + (lower.PUSH_BASE as u64), rs + (R_PUSH as u64) \* 8 as u64, PUSH_WORDS \* 8)//'
-mutate_draw "blend ignored" vkrender.fi 's/raster.frame_set_blend(f, (flags \& vkpipe.F_BLEND) != 0 as u64)/raster.frame_set_blend(f, false)/'
-mutate_draw "depth test ignored" vkrender.fi 's/(\*f).depth_test = (flags \& vkpipe.F_DEPTH) != 0 as u64 \&\& /(*f).depth_test = false \&\& /'
-mutate_draw "command buffer capped at 2048 commands" vkcmd.fi 's/const CMD_LIMIT: usize = 1048576/const CMD_LIMIT: usize = 2048/'
-mutate_draw "BGRA swizzle skipped" vkrender.fi 's/if rt.ld64(rs, R_BGRA) != 0 as u64 { swap_rb/if rt.ld64(rs, R_BGRA) == 99 as u64 { swap_rb/'
-mutate_draw "index buffer offset ignored" vkrender.fi 's/rt.ld8(p + ioff + idx/rt.ld8(p + idx/g'
-mutate_draw "vertex attribute offset ignored" vkrender.fi 's/ + vn \* rt.ld64(p, vkpipe.P_STRIDE0 + binding) + off$/ + vn * rt.ld64(p, vkpipe.P_STRIDE0 + binding)/'
-mutate_draw "texture slot shifted" vkrender.fi 's/raster.frame_set_texture_slot(f, b, tp, tw, th)/raster.frame_set_texture_slot(f, b + 1, tp, tw, th)/'
-mutate_draw "scissor ignored" vkrender.fi 's/raster.frame_set_scissor(f, x0, y0, x1, y1)/raster.frame_set_scissor(f, 0, 0, (*f).w, (*f).h)/'
-mutate_draw "viewport ignored" vkrender.fi 's/if rt.ld64(rs, R_HASVP) != 0 as u64 {/if rt.ld64(rs, R_HASVP) == 99 as u64 {/'
-mutate_draw "uniform buffer offset ignored" vkrender.fi 's/rt.mem_copy(ubo, p + off, n as usize)/rt.mem_copy(ubo, p, n as usize)/'
-mutate_draw "cull ignored" vkrender.fi 's/(\*f).cull = (cull_mode \& pos_bit) != 0 as u64/(*f).cull = false/;s/(\*f).cull_neg = (cull_mode \& neg_bit) != 0 as u64/(*f).cull_neg = false/'
-mutate_draw "front face ignored" vkrender.fi 's/let front_pos: bool = ((rastw >> 8 as u64) \& 255 as u64) == 1 as u64/let front_pos: bool = false/'
-mutate_draw "depth write ignored" vkrender.fi 's/(\*f).depth_write = ((dop >> 8 as u64) \& 1 as u64) != 0 as u64/(*f).depth_write = true/'
-mutate_draw "depth compare op ignored" vkrender.fi 's/(\*f).depth_func = (dop \& 255 as u64) as i32/(*f).depth_func = 1/'
-mutate_draw "stencil ignored" vkrender.fi 's/(\*f).stp = rs + (R_STSTATE as u64) \* 8 as u64/(*f).stp = 0 as u64/'
-mutate_draw "render area clear ignored" vkrender.fi 's/fill_rect32(color, w, h, area, px)/fill_rect32(color, w, h, 0 as u64, px)/'
-mutate_draw "dynamic uniform offset ignored" vkrender.fi 's/let off: u64 = rt.ld64(s, 2) + rt.ld64(rs, R_DOFF)/let off: u64 = rt.ld64(s, 2)/'
-mutate_draw "first instance ignored" vkrender.fi 's/run_batch(rs, f, p, indexed, first, voff, first_inst + inst, t0, nt)/run_batch(rs, f, p, indexed, first, voff, inst, t0, nt)/'
-mutate_draw "instance rate ignored" vkrender.fi 's/!= 0 as u64 { vn = inst }/== 99 as u64 { vn = inst }/'
-mutate_draw "BGRA texture swizzle skipped" vkrender.fi 's/swap_rb(tp, (tw as u64) \* (th as u64))//'
-mutate_draw "non-power-of-two wrap" ../gpu/swr/pixel.fi 's/if (n \& (n - 1)) == 0 { return i \& (n - 1) }/return i \& (n - 1)/'
+mutants=0
+mutate_draw() { # <name> <file below lib> <sed expression>
+    mutants=$((mutants+1))
+    local d="$D/mutant$mutants"
+    while [ "$(jobs -rp | wc -l)" -ge "$MUTANT_JOBS" ]; do wait -n; done
+    { mutant_verdict "$1" "$d" "$2" "$3" > "$D/verdict$mutants"; rm -rf "$d"; } &
+}
+mutate_draw "render pass load op dropped" vulkan/vkpass.fi 's/rt.st64(r, 4, (rt.ld64(ptab, cidx as usize) >> 32 as u64) \& 0xFF as u64)/rt.st64(r, 4, 0 as u64)/'
+mutate_draw "clear attachments ignored" vulkan/vkrender.fi 's/if op == vkcmd.OP_CLEAR_ATT .*//'
+mutate_draw "blit flip ignored" vulkan/vkblit.fi 's/if dx1 < dx0 { tx = dx0 - 1 as i64 - x }//'
+mutate_draw "viewport y flipped" gpu/cpu/setup.fi 's/((\*p).y \* back + 1.0)/(1.0 - (*p).y * back)/'
+mutate_draw "push constants dropped" vulkan/vkrender.fi 's/if op == vkcmd.OP_PUSH .*//'
+mutate_draw "blend ignored" vulkan/vkpipe.fi 's/on: rt.ld32(a, 0) != 0/on: false/'
+mutate_draw "depth test ignored" vulkan/vkpipe.fi 's/(\*s).depth = .*/(*s).depth = false/'
+mutate_draw "depth write ignored" vulkan/vkpipe.fi 's/(\*s).depth_write = .*/(*s).depth_write = true/'
+mutate_draw "depth compare op ignored" vulkan/vkpipe.fi 's/(\*s).depth_compare = .*/(*s).depth_compare = 1/'
+mutate_draw "stencil ignored" vulkan/vkpipe.fi 's/(\*s).stencil = .*/(*s).stencil = false/'
+mutate_draw "cull ignored" vulkan/vkpipe.fi 's/front: mode & 1 != 0, back: mode & 2 != 0/front: false, back: false/'
+mutate_draw "front face ignored" vulkan/vkpipe.fi 's/clockwise: rt.ld32(raster + 36, 0) == 1/clockwise: false/'
+mutate_draw "command buffer capped at 2048 commands" vulkan/vkcmd.fi 's/const CMD_LIMIT: usize = 1048576/const CMD_LIMIT: usize = 2048/'
+mutate_draw "BGRA target ignored" vulkan/vkattach.fi 's/{ (\*a).color_format = state.FORMAT_BGRA8 }/{ }/'
+mutate_draw "BGRA texture ignored" vulkan/vkbind.fi 's/(\*t).bgra = .*/(*t).bgra = false/'
+mutate_draw "index buffer offset ignored" vulkan/vkvertex.fi 's/r.base = r.base + offset/r.base = r.base/'
+mutate_draw "vertex attribute offset ignored" vulkan/vkvertex.fi 's/ + ((\*a).offset as u64)$//'
+mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_image(b, slot, /put_image(b, slot + 1, /'
+mutate_draw "scissor ignored" vulkan/vkrender.fi 's/if !(\*s).has_scissor { return r }/if true { return r }/'
+mutate_draw "viewport ignored" vulkan/vkrender.fi 's/if !(\*s).has_viewport {/if true {/'
+mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/dynamic/'
+mutate_draw "dynamic uniform offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/rt.ld64(d, 2)/'
+mutate_draw "render area ignored" vulkan/vkattach.fi 's/if area >> 32 == 0 { return r }/if true { return r }/'
+mutate_draw "first instance ignored" vulkan/vkrender.fi 's/(instance + i) as u32/i as u32/'
+mutate_draw "instance rate ignored" vulkan/vkvertex.fi 's/if (\*v).per_instance {/if false {/'
+mutate_draw "repeat wrap ignored" gpu/cpu/sample.fi 's/if wrap == state.WRAP_REPEAT { return .*/if wrap == state.WRAP_REPEAT { return t }/;s/prog.bin(p, op.OP_ISUB, up, count)/up/'
+mutate_draw "texel centre ignored" gpu/cpu/sample.fi 's/if linear { x = .*//'
+mutate_draw "flat varyings interpolated" gpu/cpu/setup.fi 's/if (\*l).mode\[k\] == link.FLAT/if (*l).mode[k] == 99/'
+mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, t.live) }//'
+wait
+for i in $(seq "$mutants"); do
+    if read -r verdict text < "$D/verdict$i"; then ck "$text" "$verdict"; else ck "draw counter-proof $i: no verdict" no; fi
+done
 echo "VULKAN: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]

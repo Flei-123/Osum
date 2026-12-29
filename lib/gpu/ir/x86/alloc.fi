@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/alloc.fi -- decides where every value and variable lives: one register or one memory slot for its whole life.
+//
+// A unit is a value (its instruction index) or a variable (n + variable). Values that are only another name for a unit (bit casts,
+// reads of a variable that does not change while the copy is alive) share its place. Constants and inputs stay in memory, every AVX
+// instruction can read them from there.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.x86.shape
+
+export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, is_var, REGS, NOWHERE }
+
+const REGS: u32 = 12 // ymm0..ymm11
+const NOWHERE: u32 = 0xFFFFFFFF // place: 0..REGS-1 register, from REGS on spill slot, NOWHERE = never used
+const MAX_LOOP_WEIGHT: u32 = 4
+const MAX_LOOK_AHEAD: u32 = 256
+
+struct Alloc {
+    p: *mut prog.Prog,
+    s: *mut shape.Shape,
+    units: u32,
+    mem: u64,
+    bytes: usize,
+    alias: u64,
+    first: u64,
+    last: u64,
+    weight: u64, // f32
+    where: u64,
+    by_start: u64, // units chained by their first instruction: head per instruction, next per unit
+    chain: u64,
+    nslots: u32,
+    span: u32, // index of SPAN, 0 = none
+}
+
+fn get(t: u64, u: u32) -> u32 { return rt.ld32(t, u as usize) }
+fn put(t: u64, u: u32, v: u32) { rt.st32(t, u as usize, v) }
+
+fn var_unit(a: *mut Alloc, v: u32) -> u32 { return (*(*a).p).n + v }
+
+fn unit_of(a: *mut Alloc, u0: u32) -> u32 {
+    var u: u32 = u0
+    while get((*a).alias, u) != u { u = get((*a).alias, u) }
+    return u
+}
+
+fn place(a: *mut Alloc, u: u32) -> u32 { return get((*a).where, unit_of(a, u)) }
+fn start_of(a: *mut Alloc, u: u32) -> u32 { return get((*a).first, u) }
+fn end_of(a: *mut Alloc, u: u32) -> u32 { return get((*a).last, u) }
+
+// units that begin at instruction i, as unit + 1
+fn first_unit(a: *mut Alloc, i: u32) -> u32 { return get((*a).by_start, i) }
+fn next_unit(a: *mut Alloc, u: u32) -> u32 { return get((*a).chain, u) }
+
+// ---- lifetimes
+
+fn weight_at(a: *mut Alloc, i: u32) -> f32 {
+    var w: f32 = 1.0f
+    var n: u32 = 0
+    var l: u32 = shape.parent_loop((*a).s, i)
+    while l != 0 && n < MAX_LOOP_WEIGHT {
+        w = w * 8.0f
+        n = n + 1
+        l = shape.parent_loop((*a).s, l - 1)
+    }
+    return w
+}
+
+fn add_weight(a: *mut Alloc, u: u32, w: f32) {
+    let at: *mut f32 = ((*a).weight + (u as u64) * 4) as *mut f32
+    unsafe { *at = *at + w }
+}
+
+fn weight_of(a: *mut Alloc, u: u32) -> f32 {
+    unsafe { return *(((*a).weight + (u as u64) * 4) as *mut f32) }
+}
+
+fn stretch(a: *mut Alloc, u: u32, i: u32) {
+    if i > get((*a).last, u) { put((*a).last, u, i) }
+    if i < get((*a).first, u) { put((*a).first, u, i) }
+}
+
+// a value from outside a loop is needed again in the next round, so it lives until the end of the loop
+fn use_value(a: *mut Alloc, v: u32, i: u32) {
+    stretch(a, v, i)
+    add_weight(a, v, weight_at(a, i))
+    if v < (*a).span && i > (*a).span { stretch(a, v, (*(*a).p).n) } // the next block reads it again
+    var l: u32 = shape.parent_loop((*a).s, i)
+    while l != 0 && l - 1 > v {
+        stretch(a, v, shape.end((*a).s, l - 1))
+        l = shape.parent_loop((*a).s, l - 1)
+    }
+}
+
+// a variable keeps its value from round to round and has to be zeroed where no branch can skip it: its life covers the outermost
+// construct on the left, and every loop that touches it on the right
+fn use_var(a: *mut Alloc, v: u32, i: u32) {
+    let u: u32 = var_unit(a, v)
+    stretch(a, u, i)
+    add_weight(a, u, weight_at(a, i))
+    if shape.outermost((*a).s, i) != 0 { stretch(a, u, shape.outermost((*a).s, i) - 1) }
+    var l: u32 = shape.parent_loop((*a).s, i)
+    while l != 0 {
+        stretch(a, u, shape.end((*a).s, l - 1))
+        l = shape.parent_loop((*a).s, l - 1)
+    }
+}
+
+fn scan(a: *mut Alloc, i: u32) {
+    let p: *mut prog.Prog = (*a).p
+    let code: u32 = prog.ins_op(p, i)
+    var k: u32 = 0
+    while k < 4 {
+        let v: u32 = prog.ins_arg(p, i, k)
+        if v != op.NONE { use_value(a, v, i) }
+        k = k + 1
+    }
+    if !op.has_effect(code) { stretch(a, i, i) }
+    if code == op.OP_VGET || code == op.OP_VSET { use_var(a, prog.ins_imm(p, i), i) }
+}
+
+// ---- shared places
+
+fn stays_same(a: *mut Alloc, i: u32) -> bool {
+    let p: *mut prog.Prog = (*a).p
+    let to: u32 = get((*a).last, i)
+    if to - i > MAX_LOOK_AHEAD { return false }
+    var n: u32 = i + 1
+    while n <= to {
+        if prog.ins_op(p, n) == op.OP_VSET && prog.ins_imm(p, n) == prog.ins_imm(p, i) {
+            // the last reader may be the write itself: it reads before it writes
+            return n == to && shape.parent_loop((*a).s, n) == shape.parent_loop((*a).s, i)
+        }
+        n = n + 1
+    }
+    return true
+}
+
+fn join(a: *mut Alloc, i: u32, other: u32) {
+    let root: u32 = unit_of(a, other)
+    put((*a).alias, i, root)
+    stretch(a, root, get((*a).last, i))
+    add_weight(a, root, weight_of(a, i))
+}
+
+fn is_var(a: *mut Alloc, u: u32) -> bool { return u >= (*(*a).p).n }
+
+fn needs_no_place(code: u32) -> bool { return code == op.OP_CONST || code == op.OP_LDIN }
+
+fn share(a: *mut Alloc, i: u32) {
+    let p: *mut prog.Prog = (*a).p
+    let code: u32 = prog.ins_op(p, i)
+    if code == op.OP_VGET && stays_same(a, i) { join(a, i, var_unit(a, prog.ins_imm(p, i))) }
+    if code != op.OP_BITF && code != op.OP_BITI { return }
+    let src: u32 = unit_of(a, prog.ins_arg(p, i, 0))
+    // a bit cast of a variable read would outlive the check of stays_same
+    if !is_var(a, src) { join(a, i, src) }
+}
+
+// ---- linear scan: on pressure the least used unit moves to memory
+
+struct Active { unit: [u32; 12], used: [bool; 12] }
+
+fn density(a: *mut Alloc, u: u32) -> f32 {
+    return weight_of(a, u) / ((get((*a).last, u) - get((*a).first, u) + 1) as f32)
+}
+
+fn new_slot(a: *mut Alloc) -> u32 {
+    (*a).nslots = (*a).nslots + 1
+    return REGS + (*a).nslots - 1
+}
+
+// frees the registers of units whose last instruction is before `i`
+fn expire(a: *mut Alloc, act: *mut Active, i: u32) {
+    var r: usize = 0
+    while r < (REGS as usize) {
+        if (*act).used[r] && get((*a).last, (*act).unit[r]) < i { (*act).used[r] = false }
+        r = r + 1
+    }
+}
+
+fn assign(a: *mut Alloc, act: *mut Active, u: u32) {
+    var r: usize = 0
+    var worst: usize = 0
+    var low: f32 = density(a, u)
+    var evict: bool = false
+    while r < (REGS as usize) {
+        if !(*act).used[r] {
+            (*act).used[r] = true
+            (*act).unit[r] = u
+            put((*a).where, u, r as u32)
+            return
+        }
+        let d: f32 = density(a, (*act).unit[r])
+        if d < low {
+            low = d
+            worst = r
+            evict = true
+        }
+        r = r + 1
+    }
+    if !evict {
+        put((*a).where, u, new_slot(a))
+        return
+    }
+    put((*a).where, (*act).unit[worst], new_slot(a))
+    (*act).unit[worst] = u
+    put((*a).where, u, worst as u32)
+}
+
+fn chain_units(a: *mut Alloc) {
+    var u: u32 = (*a).units
+    while u > 0 {
+        u = u - 1
+        let from: u32 = get((*a).first, u)
+        let skip: bool = u < (*(*a).p).n && needs_no_place(prog.ins_op((*a).p, u))
+        if from != NOWHERE && get((*a).alias, u) == u && !skip {
+            put((*a).chain, u, get((*a).by_start, from))
+            put((*a).by_start, from, u + 1)
+        }
+    }
+}
+
+fn assign_starting(a: *mut Alloc, act: *mut Active, i: u32, vars: bool) {
+    var u: u32 = get((*a).by_start, i)
+    while u != 0 {
+        if is_var(a, u - 1) == vars { assign(a, act, u - 1) }
+        u = get((*a).chain, u - 1)
+    }
+}
+
+fn distribute(a: *mut Alloc) {
+    var act: Active = Active { unit: [0 as u32; 12], used: [false; 12] }
+    var i: u32 = 0
+    while i < (*(*a).p).n {
+        expire(a, &act, i)
+        assign_starting(a, &act, i, true)
+        // an instruction writes its result last, so the result may take the register of an operand that ends here
+        expire(a, &act, i + 1)
+        assign_starting(a, &act, i, false)
+        i = i + 1
+    }
+}
+
+fn alloc_new(p: *mut prog.Prog, s: *mut shape.Shape) -> Alloc {
+    let units: u32 = (*p).n + (*p).nvars
+    let row: u64 = (units as u64) * 4 + 4
+    let bytes: usize = (row as usize) * 7
+    let m: u64 = rt.heap_alloc(bytes)
+    var a: Alloc = Alloc {
+        p: p, s: s, units: units, mem: m, bytes: bytes, alias: m, first: m + row, last: m + row * 2, weight: m + row * 3, where: m + row * 4,
+        by_start: m + row * 5, chain: m + row * 6, nslots: 0, span: 0,
+    }
+    if m == 0 { return a }
+    rt.mem_set(m, 0 as u8, bytes)
+    var u: u32 = 0
+    while u < units {
+        put(a.alias, u, u)
+        put(a.first, u, NOWHERE)
+        put(a.where, u, NOWHERE)
+        u = u + 1
+    }
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == op.OP_SPAN { a.span = i }
+        i = i + 1
+    }
+    i = 0
+    while i < (*p).n { scan(&a, i); i = i + 1 }
+    i = 0
+    while i < (*p).n { share(&a, i); i = i + 1 }
+    chain_units(&a)
+    distribute(&a)
+    return a
+}
+fn alloc_free(a: *mut Alloc) { if (*a).mem != 0 { rt.heap_free((*a).mem, (*a).bytes) } }

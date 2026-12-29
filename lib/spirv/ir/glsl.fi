@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/glsl.fi -- the GLSL.std.450 extended instruction set.
+
+import spirv.spv
+import spirv.parse
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.alu
+import spirv.ir.mem
+import spirv.ir.pack
+import spirv.ir.matrix
+import gpu.ir.op
+import gpu.ir.prog
+
+export { translate }
+
+const PI: f32 = 3.14159265358979f
+const LOG2_E: f32 = 1.442695041f
+const LN_2: f32 = 0.6931471806f
+
+fn mul(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_FMUL, a, b) }
+fn add(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_FADD, a, b) }
+fn sub(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_FSUB, a, b) }
+fn div(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_FDIV, a, b) }
+fn sqrt(p: *mut prog.Prog, a: u32) -> u32 { return prog.un(p, op.OP_FSQRT, a) }
+fn scaled(p: *mut prog.Prog, a: u32, k: f32) -> u32 { return mul(p, a, prog.fconst(p, k)) }
+fn atan2(p: *mut prog.Prog, y: u32, x: u32) -> u32 { return prog.bin(p, op.OP_FATAN2, y, x) }
+fn exp(p: *mut prog.Prog, a: u32) -> u32 { return prog.un(p, op.OP_FEXP2, scaled(p, a, LOG2_E)) }
+fn ln(p: *mut prog.Prog, a: u32) -> u32 { return scaled(p, prog.un(p, op.OP_FLOG2, a), LN_2) }
+
+// ---- one argument
+
+fn simple(inst: u32) -> u32 {
+    if inst == spv.GL_ROUND || inst == spv.GL_ROUNDEVEN { return op.OP_FRINT }
+    if inst == spv.GL_TRUNC { return op.OP_FTRUNC }
+    if inst == spv.GL_FABS { return op.OP_FABS }
+    if inst == spv.GL_FLOOR { return op.OP_FFLOOR }
+    if inst == spv.GL_CEIL { return op.OP_FCEIL }
+    if inst == spv.GL_SIN { return op.OP_FSIN }
+    if inst == spv.GL_COS { return op.OP_FCOS }
+    if inst == spv.GL_EXP2 { return op.OP_FEXP2 }
+    if inst == spv.GL_LOG2 { return op.OP_FLOG2 }
+    if inst == spv.GL_SQRT { return op.OP_FSQRT }
+    return 0
+}
+
+fn fsign(p: *mut prog.Prog, a: u32) -> u32 {
+    let zero: u32 = prog.fconst(p, 0.0f)
+    let neg: u32 = prog.sel(p, prog.bin(p, op.OP_FLT, a, zero), prog.fconst(p, -1.0f), zero)
+    return prog.sel(p, prog.bin(p, op.OP_FLT, zero, a), prog.fconst(p, 1.0f), neg)
+}
+
+fn ssign(p: *mut prog.Prog, a: u32) -> u32 {
+    let lo: u32 = prog.bin(p, op.OP_SMAX, a, prog.iconst(p, 0xFFFFFFFF))
+    return prog.bin(p, op.OP_SMIN, lo, prog.iconst(p, 1))
+}
+
+// sqrt(1 - a*a), written so that it does not lose digits near 1
+fn other_leg(p: *mut prog.Prog, a: u32) -> u32 {
+    let one: u32 = prog.fconst(p, 1.0f)
+    return sqrt(p, mul(p, sub(p, one, a), add(p, one, a)))
+}
+
+fn arc(p: *mut prog.Prog, inst: u32, a: u32) -> u32 {
+    if inst == 16 { return atan2(p, a, other_leg(p, a)) }
+    if inst == 17 { return atan2(p, other_leg(p, a), a) }
+    return atan2(p, a, prog.fconst(p, 1.0f))
+}
+
+fn hyperbolic(p: *mut prog.Prog, inst: u32, a0: u32) -> u32 {
+    var a: u32 = a0
+    // tanh is 1 to the last bit beyond 10, and exp would overflow later
+    if inst == 21 { a = prog.bin(p, op.OP_FMAX, prog.bin(p, op.OP_FMIN, a0, prog.fconst(p, 10.0f)), prog.fconst(p, -10.0f)) }
+    let up: u32 = exp(p, a)
+    let down: u32 = exp(p, prog.un(p, op.OP_FNEG, a))
+    if inst == 19 { return scaled(p, sub(p, up, down), 0.5f) }
+    if inst == 20 { return scaled(p, add(p, up, down), 0.5f) }
+    return div(p, sub(p, up, down), add(p, up, down))
+}
+
+fn area(p: *mut prog.Prog, inst: u32, a: u32) -> u32 {
+    let one: u32 = prog.fconst(p, 1.0f)
+    if inst == 24 { return scaled(p, ln(p, div(p, add(p, one, a), sub(p, one, a))), 0.5f) }
+    if inst == 23 { return ln(p, add(p, a, sqrt(p, sub(p, mul(p, a, a), one)))) }
+    let mag: u32 = prog.un(p, op.OP_FABS, a) // the plain formula cancels for negative input
+    return mul(p, fsign(p, a), ln(p, add(p, mag, sqrt(p, add(p, mul(p, mag, mag), one)))))
+}
+
+// index of the highest set bit, -1 for zero: read from the exponent of the float conversion
+fn high_bit(p: *mut prog.Prog, a: u32) -> u32 {
+    let up: u32 = prog.bin(p, op.OP_SHR, a, prog.iconst(p, 1))
+    // drop the bit below the top one, otherwise rounding could carry into the next exponent
+    let safe: u32 = prog.bin(p, op.OP_AND, a, prog.bin(p, op.OP_XOR, up, prog.iconst(p, 0xFFFFFFFF)))
+    let e: u32 = prog.bin(p, op.OP_SHR, prog.un(p, op.OP_BITI, prog.un(p, op.OP_U2F, safe)), prog.iconst(p, 23))
+    let n: u32 = prog.bin(p, op.OP_ISUB, e, prog.iconst(p, 127))
+    return prog.sel(p, prog.bin(p, op.OP_IEQ, a, prog.iconst(p, 0)), prog.iconst(p, 0xFFFFFFFF), n)
+}
+
+fn find_bit(p: *mut prog.Prog, inst: u32, a: u32) -> u32 {
+    if inst == 75 { return high_bit(p, a) }
+    if inst == 73 { return high_bit(p, prog.bin(p, op.OP_AND, a, alu.ineg(p, a))) }
+    return high_bit(p, prog.bin(p, op.OP_XOR, a, prog.bin(p, op.OP_SAR, a, prog.iconst(p, 31))))
+}
+
+fn one_arg(p: *mut prog.Prog, inst: u32, a: u32) -> u32 {
+    if simple(inst) != 0 { return prog.un(p, simple(inst), a) }
+    if inst == spv.GL_SABS { return prog.bin(p, op.OP_SMAX, a, alu.ineg(p, a)) }
+    if inst == spv.GL_FSIGN { return fsign(p, a) }
+    if inst == 7 { return ssign(p, a) }
+    if inst == spv.GL_FRACT { return sub(p, a, prog.un(p, op.OP_FFLOOR, a)) }
+    if inst == 11 { return scaled(p, a, PI / 180.0f) }
+    if inst == 12 { return scaled(p, a, 180.0f / PI) }
+    if inst == 15 { return div(p, prog.un(p, op.OP_FSIN, a), prog.un(p, op.OP_FCOS, a)) }
+    if inst >= 16 && inst <= 18 { return arc(p, inst, a) }
+    if inst >= 19 && inst <= 21 { return hyperbolic(p, inst, a) }
+    if inst >= 22 && inst <= 24 { return area(p, inst, a) }
+    if inst == spv.GL_EXP { return exp(p, a) }
+    if inst == spv.GL_LOG { return ln(p, a) }
+    if inst == spv.GL_INVERSESQRT { return div(p, prog.fconst(p, 1.0f), sqrt(p, a)) }
+    if inst >= 73 && inst <= 75 { return find_bit(p, inst, a) }
+    return op.NONE
+}
+
+// ---- two and three arguments
+
+fn pair_code(inst: u32) -> u32 {
+    if inst == spv.GL_FMIN || inst == spv.GL_NMIN { return op.OP_FMIN }
+    if inst == spv.GL_FMAX || inst == spv.GL_NMAX { return op.OP_FMAX }
+    if inst == 38 { return op.OP_UMIN }
+    if inst == spv.GL_SMIN { return op.OP_SMIN }
+    if inst == 41 { return op.OP_UMAX }
+    if inst == spv.GL_SMAX { return op.OP_SMAX }
+    if inst == 25 { return op.OP_FATAN2 }
+    return 0
+}
+
+fn two_args(p: *mut prog.Prog, inst: u32, a: u32, b: u32) -> u32 {
+    if pair_code(inst) != 0 { return prog.bin(p, pair_code(inst), a, b) }
+    if inst == spv.GL_POW { return prog.un(p, op.OP_FEXP2, mul(p, prog.un(p, op.OP_FLOG2, a), b)) }
+    if inst == spv.GL_STEP {
+        let below: u32 = prog.bin(p, op.OP_FLT, b, a)
+        return prog.sel(p, below, prog.fconst(p, 0.0f), prog.fconst(p, 1.0f))
+    }
+    if inst == 53 { return ldexp(p, a, b) }
+    return op.NONE
+}
+
+fn power_of_two(p: *mut prog.Prog, e: u32) -> u32 {
+    let biased: u32 = prog.bin(p, op.OP_IADD, e, prog.iconst(p, 127))
+    return prog.un(p, op.OP_BITF, prog.bin(p, op.OP_SHL, biased, prog.iconst(p, 23)))
+}
+
+// two steps, because 2^e alone can be out of range although the product is not
+fn ldexp(p: *mut prog.Prog, a: u32, e0: u32) -> u32 {
+    let low: u32 = prog.bin(p, op.OP_SMAX, e0, prog.iconst(p, 0xFFFFFF04)) // -252
+    let e: u32 = prog.bin(p, op.OP_SMIN, low, prog.iconst(p, 254))
+    let half: u32 = prog.bin(p, op.OP_SAR, e, prog.iconst(p, 1))
+    let rest: u32 = prog.bin(p, op.OP_ISUB, e, half)
+    return mul(p, mul(p, a, power_of_two(p, half)), power_of_two(p, rest))
+}
+
+fn clamp(p: *mut prog.Prog, low: u32, high: u32, v: u32, a: u32, b: u32) -> u32 {
+    return prog.bin(p, high, prog.bin(p, low, v, a), b)
+}
+
+fn smoothstep(p: *mut prog.Prog, e0: u32, e1: u32, v: u32) -> u32 {
+    let zero: u32 = prog.fconst(p, 0.0f)
+    let one: u32 = prog.fconst(p, 1.0f)
+    let t: u32 = clamp(p, op.OP_FMAX, op.OP_FMIN, div(p, sub(p, v, e0), sub(p, e1, e0)), zero, one)
+    return mul(p, mul(p, t, t), sub(p, prog.fconst(p, 3.0f), scaled(p, t, 2.0f)))
+}
+
+fn three_args(p: *mut prog.Prog, inst: u32, a: u32, b: u32, c: u32) -> u32 {
+    if inst == spv.GL_FCLAMP || inst == spv.GL_NCLAMP { return clamp(p, op.OP_FMAX, op.OP_FMIN, a, b, c) }
+    if inst == 44 { return clamp(p, op.OP_UMAX, op.OP_UMIN, a, b, c) }
+    if inst == spv.GL_SCLAMP { return clamp(p, op.OP_SMAX, op.OP_SMIN, a, b, c) }
+    if inst == spv.GL_FMIX { return prog.tri(p, op.OP_FMAD, sub(p, b, a), c, a) }
+    if inst == spv.GL_SMOOTHSTEP { return smoothstep(p, a, b, c) }
+    if inst == spv.GL_FMA { return prog.tri(p, op.OP_FMAD, a, b, c) }
+    return op.NONE
+}
+
+// ---- instructions that look at a whole vector
+
+struct Call { f: *mut state.Fe, id: u32, inst: u32, a: u32, b: u32, c: u32, na: u32 }
+
+fn norm(f: *mut state.Fe, v: u32, n: u32) -> u32 { return sqrt((*f).p, alu.dot(f, v, 0, 1, v, 0, n)) }
+
+fn distance(x: *mut Call) -> u32 {
+    let f: *mut state.Fe = (*x).f
+    var sum: u32 = op.NONE
+    var i: u32 = 0
+    while i < (*x).na {
+        let d: u32 = sub((*f).p, state.get(f, (*x).a, i), state.get(f, (*x).b, i))
+        let sq: u32 = mul((*f).p, d, d)
+        if sum == op.NONE { sum = sq } else { sum = add((*f).p, sum, sq) }
+        i = i + 1
+    }
+    return sqrt((*f).p, sum)
+}
+
+// factor and offset vector: every component is u * a[c] + v * b[c]
+fn blend(x: *mut Call, u: u32, v: u32) {
+    let f: *mut state.Fe = (*x).f
+    var c: u32 = 0
+    while c < (*x).na && (*f).err == 0 {
+        let left: u32 = mul((*f).p, u, state.get(f, (*x).a, c))
+        state.set(f, (*x).id, c, add((*f).p, left, mul((*f).p, v, state.get(f, (*x).b, c))))
+        c = c + 1
+    }
+}
+
+fn reflect(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let d: u32 = alu.dot(f, (*x).b, 0, 1, (*x).a, 0, (*x).na)
+    blend(x, prog.fconst((*f).p, 1.0f), scaled((*f).p, d, -2.0f))
+}
+
+fn refract(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let p: *mut prog.Prog = (*f).p
+    let eta: u32 = state.get(f, (*x).c, 0)
+    let one: u32 = prog.fconst(p, 1.0f)
+    let zero: u32 = prog.fconst(p, 0.0f)
+    let d: u32 = alu.dot(f, (*x).b, 0, 1, (*x).a, 0, (*x).na)
+    let k: u32 = sub(p, one, mul(p, mul(p, eta, eta), sub(p, one, mul(p, d, d))))
+    let lost: u32 = prog.bin(p, op.OP_FLT, k, zero)
+    let root: u32 = sqrt(p, prog.bin(p, op.OP_FMAX, k, zero))
+    let v: u32 = prog.un(p, op.OP_FNEG, add(p, mul(p, eta, d), root))
+    blend(x, prog.sel(p, lost, zero, eta), prog.sel(p, lost, zero, v))
+}
+
+fn cross(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    var c: u32 = 0
+    while c < 3 {
+        let i: u32 = (c + 1) % 3
+        let j: u32 = (c + 2) % 3
+        let l: u32 = mul((*f).p, state.get(f, (*x).a, i), state.get(f, (*x).b, j))
+        let r: u32 = mul((*f).p, state.get(f, (*x).a, j), state.get(f, (*x).b, i))
+        state.set(f, (*x).id, c, sub((*f).p, l, r))
+        c = c + 1
+    }
+}
+
+fn normalize(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let len: u32 = norm(f, (*x).a, (*x).na)
+    var c: u32 = 0
+    while c < (*x).na {
+        state.set(f, (*x).id, c, div((*f).p, state.get(f, (*x).a, c), len))
+        c = c + 1
+    }
+}
+
+fn face_forward(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let d: u32 = alu.dot(f, (*x).c, 0, 1, (*x).b, 0, (*x).na)
+    let keep: u32 = prog.bin((*f).p, op.OP_FLT, d, prog.fconst((*f).p, 0.0f))
+    var c: u32 = 0
+    while c < (*x).na {
+        let v: u32 = state.get(f, (*x).a, c)
+        state.set(f, (*x).id, c, prog.sel((*f).p, keep, v, prog.un((*f).p, op.OP_FNEG, v)))
+        c = c + 1
+    }
+}
+
+fn geometric(x: *mut Call) -> bool {
+    let f: *mut state.Fe = (*x).f
+    let inst: u32 = (*x).inst
+    if inst == spv.GL_LENGTH { state.set(f, (*x).id, 0, norm(f, (*x).a, (*x).na)) }
+    else if inst == spv.GL_DISTANCE { state.set(f, (*x).id, 0, distance(x)) }
+    else if inst == 68 { cross(x) }
+    else if inst == spv.GL_NORMALIZE { normalize(x) }
+    else if inst == 70 { face_forward(x) }
+    else if inst == 71 { reflect(x) }
+    else if inst == 72 { refract(x) }
+    else if inst == 33 { state.set(f, (*x).id, 0, matrix.determinant(f, (*x).a, columns(x))) }
+    else if inst == 34 { matrix.inverse(f, (*x).id, (*x).a, columns(x)) }
+    else { return false }
+    return true
+}
+
+fn columns(x: *mut Call) -> u32 { return types.members((*(*x).f).m, state.type_id((*x).f, (*x).a)) }
+
+// ---- pack / unpack and the instructions with two results
+
+const PACK_SNORM4: u32 = 54
+const PACK_HALF: u32 = 58
+const UNPACK_SNORM2: u32 = 60
+const UNPACK_HALF: u32 = 62
+const UNPACK_SNORM4: u32 = 63
+
+fn pack_word(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let bits: u32 = 32 / (*x).na
+    var word: u32 = 0
+    var c: u32 = 0
+    while c < (*x).na {
+        let v: u32 = state.get(f, (*x).a, c)
+        var part: u32 = 0
+        if (*x).inst == PACK_HALF { part = prog.bin((*f).p, op.OP_SHL, pack.pack_half((*f).p, v), prog.iconst((*f).p, 16 * c)) }
+        else { part = pack.pack_norm((*f).p, v, (*x).inst == PACK_SNORM4 || (*x).inst == 56, bits, bits * c) }
+        if c == 0 { word = part } else { word = prog.bin((*f).p, op.OP_OR, word, part) }
+        c = c + 1
+    }
+    state.set(f, (*x).id, 0, word)
+}
+
+fn unpack_word(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let n: u32 = state.leaves(f, state.type_id(f, (*x).id))
+    let word: u32 = state.get(f, (*x).a, 0)
+    var c: u32 = 0
+    while c < n {
+        var v: u32 = 0
+        if (*x).inst == UNPACK_HALF { v = pack.unpack_half((*f).p, word, 16 * c) }
+        else { v = pack.unpack_norm((*f).p, word, (*x).inst == UNPACK_SNORM2 || (*x).inst == UNPACK_SNORM4, 32 / n, (32 / n) * c) }
+        state.set(f, (*x).id, c, v)
+        c = c + 1
+    }
+}
+
+const GL_MODF: u32 = 35 // the second result goes through a pointer
+const GL_MODFSTRUCT: u32 = 36 // the second result is the second struct member
+const GL_FREXP: u32 = 51
+const GL_FREXPSTRUCT: u32 = 52
+
+struct Halves { first: u32, second: u32 }
+
+fn split_whole(p: *mut prog.Prog, v: u32) -> Halves {
+    let whole: u32 = prog.un(p, op.OP_FTRUNC, v)
+    return Halves { first: sub(p, v, whole), second: whole }
+}
+
+fn split_exponent(p: *mut prog.Prog, v: u32) -> Halves {
+    let bits: u32 = prog.un(p, op.OP_BITI, v)
+    let e: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHR, bits, prog.iconst(p, 23)), prog.iconst(p, 255))
+    let frac: u32 = prog.bin(p, op.OP_OR, prog.bin(p, op.OP_AND, bits, prog.iconst(p, 0x807FFFFF)), prog.iconst(p, 0x3F000000))
+    let zero: u32 = prog.bin(p, op.OP_FEQ, v, prog.fconst(p, 0.0f))
+    let unbiased: u32 = prog.bin(p, op.OP_ISUB, e, prog.iconst(p, 126))
+    return Halves { first: prog.sel(p, zero, v, prog.un(p, op.OP_BITF, frac)), second: prog.sel(p, zero, prog.iconst(p, 0), unbiased) }
+}
+
+fn split(x: *mut Call) {
+    let f: *mut state.Fe = (*x).f
+    let whole: bool = (*x).inst == GL_MODF || (*x).inst == GL_MODFSTRUCT
+    let by_pointer: bool = (*x).inst == GL_MODF || (*x).inst == GL_FREXP
+    var c: u32 = 0
+    while c < (*x).na && (*f).err == 0 {
+        let v: u32 = state.get(f, (*x).a, c)
+        var h: Halves = Halves { first: 0, second: 0 }
+        if whole { h = split_whole((*f).p, v) } else { h = split_exponent((*f).p, v) }
+        state.set(f, (*x).id, c, h.first)
+        if by_pointer { mem.store_component(f, (*x).b, c, h.second) } else { state.set(f, (*x).id, (*x).na + c, h.second) }
+        c = c + 1
+    }
+}
+
+fn each_component(x: *mut Call, nargs: usize) {
+    let f: *mut state.Fe = (*x).f
+    var c: u32 = 0
+    while c < (*x).na && (*f).err == 0 {
+        var v: u32 = op.NONE
+        let a: u32 = state.get(f, (*x).a, c)
+        if nargs == 1 { v = one_arg((*f).p, (*x).inst, a) }
+        else if nargs == 2 { v = two_args((*f).p, (*x).inst, a, state.get(f, (*x).b, c)) }
+        else { v = three_args((*f).p, (*x).inst, a, state.get(f, (*x).b, c), state.get(f, (*x).c, c)) }
+        if v == op.NONE { state.fail(f, state.F_UNSUPPORTED) }
+        state.set(f, (*x).id, c, v)
+        c = c + 1
+    }
+}
+
+fn translate(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let wc: usize = parse.wc_at(m, pos)
+    if parse.w32(m, pos + 3) != (*m).glsl_id || wc < 6 || wc > 8 {
+        state.fail(f, state.F_UNSUPPORTED)
+        return
+    }
+    let a: u32 = parse.w32(m, pos + 5)
+    var x: Call = Call { f: f, id: parse.w32(m, pos + 2), inst: parse.w32(m, pos + 4), a: a, b: 0, c: 0, na: state.leaves(f, state.type_id(f, a)) }
+    if wc > 6 { x.b = parse.w32(m, pos + 6) }
+    if wc > 7 { x.c = parse.w32(m, pos + 7) }
+    if x.inst >= PACK_SNORM4 && x.inst <= PACK_HALF { pack_word(&x) }
+    else if x.inst >= UNPACK_SNORM2 && x.inst <= 64 { unpack_word(&x) }
+    else if x.inst == GL_MODF || x.inst == GL_MODFSTRUCT || x.inst == GL_FREXP || x.inst == GL_FREXPSTRUCT { split(&x) }
+    else if !geometric(&x) { each_component(&x, wc - 5) }
+    state.bind(f, x.id)
+}

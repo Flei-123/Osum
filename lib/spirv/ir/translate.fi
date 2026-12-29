@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/translate.fi -- one entry point of a validated SPIR-V module -> gpu.ir program.
+//
+//     var p: prog.Prog = prog.prog_new()
+//     let r: translate.Result = translate.translate(&module, translate.FRAGMENT, &p)      // r.code 0 = ok
+
+import spirv.parse
+import spirv.ir.state
+import spirv.ir.mem
+import spirv.ir.dynamic
+import spirv.ir.flow
+import spirv.ir.uses
+import gpu.ir.prog
+import gpu.ir.verify
+
+export { translate, Result, VERTEX, FRAGMENT, COMPUTE }
+
+const VERTEX: u32 = 0
+const FRAGMENT: u32 = 4
+const COMPUTE: u32 = 5
+const MAX_PASSES: u32 = 64 // each pass wraps at least one more construct
+
+struct Result {
+    code: u32, // 0 = ok, 1..99 = gpu.ir.verify, 100.. = spirv.ir.state
+    at: usize, // word of the module, or instruction of the program for verify errors
+}
+
+fn pass(f: *mut state.Fe, fn_id: u32) {
+    dynamic.scan_dynamic(f)
+    uses.scan(f)
+    mem.open_globals(f)
+    flow.entry(f, fn_id)
+}
+
+fn translate(m: *mut parse.Module, model: u32, p: *mut prog.Prog) -> Result {
+    let ep: usize = parse.entry_pos(m, model)
+    if ep == 0 { return Result { code: state.F_ENTRY, at: 0 } }
+    var f: state.Fe = state.fe_open(m, p)
+    var left: u32 = MAX_PASSES
+    var again: bool = f.err == 0
+    while again {
+        pass(&f, parse.w32(m, ep + 2))
+        left = left - 1
+        again = f.retry && f.err == 0 && left != 0
+        if again {
+            prog.prog_free(p)
+            *p = prog.prog_new()
+            state.fe_reset(&f)
+        }
+    }
+    if f.err == 0 && f.retry { state.fail(&f, state.F_LIMIT) }
+    let r: Result = Result { code: f.err, at: f.err_pos }
+    state.fe_close(&f)
+    if r.code != 0 { return r }
+    let v: verify.Report = verify.verify(p)
+    return Result { code: v.code, at: v.at as usize }
+}

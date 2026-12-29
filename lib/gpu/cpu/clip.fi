@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/clip.fi -- clips one triangle against the view volume.
+//
+// A vertex carries its clip position and its weights with respect to the three original vertices, so the attributes never have to be
+// clipped themselves.
+
+export { Vertex, Polygon, clip, inside_all, MAX_VERTICES }
+
+struct Vertex { x: f64, y: f64, z: f64, w: f64, weight: [f64; 3] }
+
+const MAX_VERTICES: usize = 12
+const PLANES: u32 = 7
+const GUARD: f64 = 16.0 // times the view size; the scissor does the exact cut at the sides
+const SMALLEST_W: f64 = 0.000001
+
+struct Polygon { n: usize, v: [Vertex; 12] }
+
+fn distance(v: *mut Vertex, plane: u32) -> f64 {
+    if plane == 0 { return (*v).z }
+    if plane == 1 { return (*v).w - (*v).z }
+    if plane == 2 { return (*v).w - SMALLEST_W }
+    if plane == 3 { return (*v).w * GUARD - (*v).x }
+    if plane == 4 { return (*v).w * GUARD + (*v).x }
+    if plane == 5 { return (*v).w * GUARD - (*v).y }
+    return (*v).w * GUARD + (*v).y
+}
+
+fn inside_all(v: *mut Vertex) -> bool {
+    var k: u32 = 0
+    while k < PLANES {
+        if !(distance(v, k) >= 0.0) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn blend(a: f64, b: f64, t: f64) -> f64 { return a + (b - a) * t }
+
+fn between(a: *mut Vertex, b: *mut Vertex, t: f64) -> Vertex {
+    var r: Vertex = *a
+    r.x = blend((*a).x, (*b).x, t)
+    r.y = blend((*a).y, (*b).y, t)
+    r.z = blend((*a).z, (*b).z, t)
+    r.w = blend((*a).w, (*b).w, t)
+    var k: usize = 0
+    while k < 3 {
+        r.weight[k] = blend((*a).weight[k], (*b).weight[k], t)
+        k = k + 1
+    }
+    return r
+}
+
+fn add(p: *mut Polygon, v: Vertex) {
+    if (*p).n == MAX_VERTICES { return }
+    (*p).v[(*p).n] = v
+    (*p).n = (*p).n + 1
+}
+
+fn cut(src: *mut Polygon, dst: *mut Polygon, plane: u32) {
+    (*dst).n = 0
+    var i: usize = 0
+    while i < (*src).n {
+        let a: *mut Vertex = &(*src).v[i]
+        let b: *mut Vertex = &(*src).v[(i + 1) % (*src).n]
+        let da: f64 = distance(a, plane)
+        let db: f64 = distance(b, plane)
+        if da >= 0.0 { add(dst, *a) }
+        // always from the inner to the outer end, so that both triangles of a shared edge get the same point
+        if da >= 0.0 && db < 0.0 { add(dst, between(a, b, da / (da - db))) }
+        if da < 0.0 && db >= 0.0 { add(dst, between(b, a, db / (db - da))) }
+        i = i + 1
+    }
+}
+
+// result in p; fewer than three vertices = nothing left
+fn clip(p: *mut Polygon) {
+    var other: Polygon = *p
+    var k: u32 = 0
+    while k < PLANES && (*p).n >= 3 {
+        cut(p, &other, k)
+        *p = other
+        k = k + 1
+    }
+}

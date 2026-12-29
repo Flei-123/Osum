@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpuir/native.fi -- random programs: the evaluator, the optimizer and the machine code must agree bit for bit.
+//
+//   native [count] [first] [size]      a small size (24) finds a readable example of a failure
+//
+// Inputs contain NaN, infinities, denormals and the integer corner cases. All NaNs count as equal.
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.verify
+import gpu.ir.text
+import gpu.ir.opt.optimize
+import gpu.ir.x86.compile
+
+const LIST: usize = 4096
+const SLOTS: usize = 8
+const WORDS: usize = 64 // per buffer
+const VARS: u32 = 6
+const BLOCKS: u32 = 3
+const PITCH: usize = 14 // words per row, wider than the blocks
+const PIXELS: usize = 56 // two surfaces of two rows
+
+struct State { inputs: [u32; 64], outputs: [u32; 64], buffers: [u32; 256], table: [u64; 6], pixels: [u32; 56], surfaces: [u64; 4], killed: u32 }
+
+struct Maker {
+    p: *mut prog.Prog,
+    seed: u32,
+    val: [u32; 4096], // visible values
+    n: usize,
+    loops: u32,
+    depth: u32,
+    left: u32,
+    spanned: bool,
+    whole_quads: bool, // no lane has left yet, so derivatives are defined
+}
+
+fn next(m: *mut Maker, limit: u32) -> u32 {
+    var x: u32 = (*m).seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    (*m).seed = x
+    return (x >> 3) % limit
+}
+
+fn add(m: *mut Maker, v: u32) -> u32 {
+    if (*m).n < LIST {
+        (*m).val[(*m).n] = v
+        (*m).n = (*m).n + 1
+    }
+    return v
+}
+
+fn special(m: *mut Maker) -> u32 {
+    let t: [u32; 16] = [0, 0x80000000, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000, 0xFFC00000, 0x00000001, 0x7FFFFFFF, 0xFFFFFFFF, 0x4F000000,
+        0x4B000001, 0x3F000000, 0xC0490FDB, 31, 7]
+    if next(m, 3) == 0 { return t[next(m, 16) as usize] }
+    if next(m, 2) == 0 { return next(m, 40) }
+    // floats of ordinary size
+    return 0x3C000000 + next(m, 0x07000000) + (next(m, 2) << 31)
+}
+
+fn constant(m: *mut Maker, ty: u32) -> u32 {
+    if ty == op.T_B { return prog.bconst((*m).p, next(m, 2) == 0) }
+    return prog.emit((*m).p, op.OP_CONST, ty, op.NONE, op.NONE, special(m))
+}
+
+fn pick(m: *mut Maker, ty: u32) -> u32 {
+    var tries: u32 = 0
+    while tries < 12 && (*m).n != 0 {
+        var k: usize = next(m, (*m).n as u32) as usize
+        if next(m, 2) == 0 && (*m).n > 12 { k = (*m).n - 1 - (next(m, 12) as usize) }
+        if prog.ins_ty((*m).p, (*m).val[k]) == ty { return (*m).val[k] }
+        tries = tries + 1
+    }
+    return constant(m, ty)
+}
+
+// NaN payloads are not part of the contract, so they must not leak into integers
+fn without_nan(m: *mut Maker, v: u32) -> u32 {
+    if prog.ins_ty((*m).p, v) != op.T_F { return v }
+    let ok: u32 = prog.bin((*m).p, op.OP_FEQ, v, v)
+    return prog.sel((*m).p, ok, v, prog.fconst((*m).p, 0.0f))
+}
+
+fn arithmetic(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let code: u32 = op.OP_FADD + next(m, op.OP_B2I - op.OP_FADD + 1)
+    var ty: u32 = op.result_kind(code)
+    if ty == op.SAME { ty = 1 + next(m, 3) }
+    var a: [u32; 3] = [op.NONE; 3]
+    var k: usize = 0
+    while k < 3 {
+        var want: u32 = op.arg_kind(code, k as u32) & 7
+        if want == op.SAME { want = ty }
+        if want != 0 { a[k] = pick(m, want) }
+        k = k + 1
+    }
+    if code == op.OP_BITI || code == op.OP_FATAN2 { a[0] = without_nan(m, a[0]) }
+    if code == op.OP_FATAN2 { a[1] = without_nan(m, a[1]) } // it looks at the sign bits
+    var r: u32 = 0
+    if code == op.OP_SEL { r = prog.sel(p, a[0], a[1], a[2]) }
+    else if a[2] != op.NONE { r = prog.tri(p, code, a[0], a[1], a[2]) }
+    else { r = prog.emit(p, code, ty, a[0], a[1], 0) }
+    add(m, r)
+}
+
+fn address(m: *mut Maker) -> u32 {
+    let p: *mut prog.Prog = (*m).p
+    if next(m, 3) == 0 { return prog.iconst(p, next(m, 70) * 4) }
+    if next(m, 6) == 0 { return pick(m, op.T_I) }
+    let i: u32 = prog.bin(p, op.OP_AND, pick(m, op.T_I), prog.iconst(p, 127))
+    return prog.bin(p, op.OP_IMUL, i, prog.iconst(p, 4))
+}
+
+fn memory(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let k: u32 = next(m, 11)
+    let ty: u32 = 1 + next(m, 2)
+    if k == 0 { add(m, prog.ldbuf(p, ty, next(m, 3), address(m))) }
+    else if k == 1 { prog.stbuf(p, next(m, 2) + 1, address(m), without_nan(m, pick(m, ty))) }
+    else if k == 2 { add(m, prog.aget(p, 0, address_in_array(m))) }
+    else if k == 3 { prog.aset(p, 0, address_in_array(m), pick(m, op.T_I)) }
+    else if k == 4 { add(m, prog.ldshr(p, ty, address(m))) }
+    else if k == 5 { prog.stshr(p, address(m), without_nan(m, pick(m, ty))) }
+    else if k == 6 {
+        if (*m).depth != 0 || !(*m).whole_quads { return }
+        add(m, prog.un(p, op.OP_DDX + next(m, 2), pick(m, op.T_F)))
+    }
+    else if k == 7 {
+        let u: u32 = pick(m, op.T_F)
+        let r: u32 = prog.tex(p, prog.tex_imm(1, 1, prog.TEX_IMPLICIT), u, pick(m, op.T_F), op.NONE, op.NONE)
+        add(m, r + next(m, 4))
+    }
+    else {
+        let v: u32 = next(m, VARS)
+        if k == 8 { add(m, prog.vget(p, v)) } else { prog.vset(p, v, pick(m, prog.var_ty(p, v))) }
+    }
+}
+
+fn pixels(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    if !(*m).spanned { return }
+    let k: u32 = next(m, 4)
+    let ty: u32 = 1 + next(m, 2)
+    if k == 0 { add(m, prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0)) }
+    else if k == 1 { add(m, prog.ldpix(p, ty, next(m, 2))) }
+    else { prog.stpix(p, next(m, 2), without_nan(m, pick(m, ty))) }
+}
+
+fn address_in_array(m: *mut Maker) -> u32 {
+    if next(m, 2) == 0 { return prog.iconst((*m).p, next(m, 12)) }
+    if next(m, 5) == 0 { return pick(m, op.T_I) }
+    return prog.bin((*m).p, op.OP_AND, pick(m, op.T_I), prog.iconst((*m).p, 7))
+}
+
+fn block(m: *mut Maker) {
+    var n: u32 = 1 + next(m, 9)
+    while n > 0 && (*m).left > 0 {
+        (*m).left = (*m).left - 1
+        statement(m)
+        n = n - 1
+    }
+}
+
+fn nested(m: *mut Maker) {
+    let seen: usize = (*m).n
+    (*m).depth = (*m).depth + 1
+    block(m)
+    (*m).depth = (*m).depth - 1
+    (*m).n = seen
+}
+
+fn branch(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    prog.begin_if(p, pick(m, op.T_B))
+    nested(m)
+    if next(m, 2) == 0 {
+        prog.ctl(p, op.OP_ELSE)
+        nested(m)
+    }
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+fn repeat(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let count: u32 = prog.var_new(p, op.T_I)
+    prog.vset(p, count, prog.iconst(p, 0))
+    prog.ctl(p, op.OP_LOOP)
+    (*m).loops = (*m).loops + 1
+    nested(m)
+    prog.ctl(p, op.OP_CONTINUING)
+    (*m).loops = (*m).loops - 1
+    let c: u32 = prog.bin(p, op.OP_IADD, prog.vget(p, count), prog.iconst(p, 1))
+    prog.vset(p, count, c)
+    prog.begin_if(p, prog.bin(p, op.OP_ULE, prog.iconst(p, 1 + next(m, 4)), c))
+    prog.ctl(p, op.OP_BREAK)
+    prog.ctl(p, op.OP_ENDIF)
+    prog.ctl(p, op.OP_ENDLOOP)
+}
+
+fn leave(m: *mut Maker) {
+    let p: *mut prog.Prog = (*m).p
+    let k: u32 = next(m, 12)
+    (*m).whole_quads = false
+    prog.begin_if(p, pick(m, op.T_B))
+    if (*m).loops != 0 && k < 5 { prog.ctl(p, op.OP_BREAK) }
+    else if (*m).loops != 0 && k < 10 { prog.ctl(p, op.OP_CONT) }
+    else if k < 11 { prog.ctl(p, op.OP_RET) }
+    else { prog.ctl(p, op.OP_KILL) }
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+fn statement(m: *mut Maker) {
+    let k: u32 = next(m, 43)
+    if k > 39 { pixels(m) }
+    else if k < 24 { arithmetic(m) }
+    else if k < 34 { memory(m) }
+    else if k == 34 { prog.stout((*m).p, next(m, SLOTS as u32), pick(m, 1 + next(m, 2))) }
+    else if k == 35 { leave(m) }
+    else if (*m).depth < 5 && k < 39 { branch(m) }
+    else if (*m).depth < 4 { repeat(m) }
+}
+
+// what may stand in front of SPAN: arithmetic and loads
+fn begin_span(m: *mut Maker) {
+    var n: u32 = next(m, 12)
+    while n > 0 {
+        arithmetic(m)
+        add(m, prog.ldbuf((*m).p, 1 + next(m, 2), next(m, 3), address(m)))
+        n = n - 1
+    }
+    prog.ctl((*m).p, op.OP_SPAN)
+    (*m).spanned = true
+}
+
+fn make(p: *mut prog.Prog, seed: u32, size: u32) {
+    var m: Maker = Maker { p: p, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: size, spanned: false, whole_quads: true }
+    var v: u32 = 0
+    while v < VARS {
+        prog.var_new(p, 1 + v % 3)
+        v = v + 1
+    }
+    prog.array_new(p, op.T_I, 9)
+    v = 0
+    while v < SLOTS as u32 {
+        add(&m, prog.ldin(p, 1 + v % 2, v))
+        v = v + 1
+    }
+    if next(&m, 2) == 0 { begin_span(&m) }
+    while m.left > 0 { block(&m) }
+    v = 0
+    while v < VARS {
+        if prog.var_ty(p, v) != op.T_B { prog.stout(p, v, prog.vget(p, v)) }
+        v = v + 1
+    }
+    prog.stout(p, 6, pick(&m, op.T_F))
+    prog.stout(p, 7, pick(&m, op.T_I))
+}
+
+// ---- running
+
+fn texture(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
+    var k: usize = 0
+    while k < 32 {
+        var x: u32 = rt.ld32(args, k % 16)
+        if is_nan(x) { x = 0 }
+        rt.st32(out, k, (x >> 8) ^ (k as u32))
+        k = k + 1
+    }
+    return 0
+}
+
+fn fill(s: *mut State, seed: u32) {
+    var p: prog.Prog = prog.prog_new()
+    var m: Maker = Maker { p: &p, seed: seed, val: [0 as u32; 4096], n: 0, loops: 0, depth: 0, left: 0, spanned: false, whole_quads: false }
+    var i: usize = 0
+    while i < 64 {
+        (*s).inputs[i] = special(&m)
+        (*s).outputs[i] = 0
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS * 4 {
+        (*s).buffers[i] = special(&m)
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        (*s).pixels[i] = special(&m)
+        i = i + 1
+    }
+    prog.prog_free(&p)
+}
+
+fn environment(s: *mut State) -> eval.Env {
+    var e: eval.Env = eval.env_new((&(*s).inputs[0]) as u64, (&(*s).outputs[0]) as u64)
+    var k: usize = 0
+    while k < 3 {
+        (*s).table[k * 2] = (&(*s).buffers[k * WORDS]) as u64
+        (*s).table[k * 2 + 1] = (WORDS * 4) as u64
+        k = k + 1
+    }
+    e.buffers = (&(*s).table[0]) as u64
+    e.nbuffers = 3
+    e.shared = (&(*s).buffers[WORDS * 3]) as u64
+    e.shared_len = 100
+    e.tex = texture as u64
+    k = 0
+    while k < 2 {
+        (*s).surfaces[k * 2] = (&(*s).pixels[k * PITCH * 2]) as u64
+        (*s).surfaces[k * 2 + 1] = (PITCH * 4) as u64
+        k = k + 1
+    }
+    e.surfaces = (&(*s).surfaces[0]) as u64
+    e.blocks = BLOCKS
+    return e
+}
+
+fn run_native(p: *mut prog.Prog, s: *mut State, lanes: u32) -> u32 {
+    var c: compile.Code = compile.compile(p)
+    if c.entry == 0 { return 100 }
+    let mem: u64 = rt.heap_alloc(c.work + 32)
+    var e: eval.Env = environment(s)
+    let rc: u32 = compile.run(&c, &e, lanes, (mem + 31) & ~(31 as u64))
+    (*s).killed = e.killed
+    rt.heap_free(mem, c.work + 32)
+    compile.release(&c)
+    return rc
+}
+
+fn run_reference(p: *mut prog.Prog, s: *mut State, lanes: u32) -> u32 {
+    var e: eval.Env = environment(s)
+    let rc: u32 = eval.run(p, &e, lanes)
+    (*s).killed = e.killed
+    return rc
+}
+
+fn is_nan(x: u32) -> bool { return (x & 0x7FFFFFFF) > 0x7F800000 }
+fn same(a: u32, b: u32) -> bool { return a == b || (is_nan(a) && is_nan(b)) }
+
+// lanes that were killed or never ran have no defined output
+fn equal(a: *mut State, b: *mut State, lanes: u32) -> bool {
+    var i: usize = 0
+    while i < 64 {
+        let on: bool = ((lanes & ~(*a).killed) >> ((i % 8) as u32)) & 1 != 0
+        if on && !same((*a).outputs[i], (*b).outputs[i]) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS * 4 {
+        if (*a).buffers[i] != (*b).buffers[i] { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        if (*a).pixels[i] != (*b).pixels[i] { return false }
+        i = i + 1
+    }
+    return (*a).killed == (*b).killed
+}
+
+fn blank() -> State {
+    return State { inputs: [0 as u32; 64], outputs: [0 as u32; 64], buffers: [0 as u32; 256], table: [0 as u64; 6], pixels: [0 as u32; 56], surfaces: [0 as u64; 4], killed: 0 }
+}
+
+fn report(a: *mut State, b: *mut State) {
+    var i: usize = 0
+    while i < 64 {
+        if !same((*a).outputs[i], (*b).outputs[i]) {
+            io.fmt_print(f"      output {(i / 8) as u64} lane {(i % 8) as u64}: want {(*a).outputs[i]:x} got {(*b).outputs[i]:x}\n")
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS * 4 {
+        if (*a).buffers[i] != (*b).buffers[i] { io.fmt_print(f"      memory word {i as u64}: want {(*a).buffers[i]:x} got {(*b).buffers[i]:x}\n") }
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        if (*a).pixels[i] != (*b).pixels[i] { io.fmt_print(f"      pixel word {i as u64}: want {(*a).pixels[i]:x} got {(*b).pixels[i]:x}\n") }
+        i = i + 1
+    }
+    io.fmt_print(f"      killed lanes: want {(*a).killed:x} got {(*b).killed:x}\n")
+}
+
+fn agrees(p: *mut prog.Prog, want: *mut State, native: bool, data: u32, lanes: u32) -> bool {
+    var b: State = blank()
+    fill(&b, data)
+    var rc: u32 = 0
+    if native { rc = run_native(p, &b, lanes) } else { rc = run_reference(p, &b, lanes) }
+    if rc == 0 && equal(want, &b, lanes) { return true }
+    io.fmt_print(f"      status {rc}\n")
+    report(want, &b)
+    return false
+}
+
+fn try_one(seed: u32, size: u32, lanes: u32) -> str {
+    let data: u32 = seed ^ 0x5A5A5A5A
+    var p: prog.Prog = prog.prog_new()
+    make(&p, seed, size)
+    optimize.lower(&p)
+    if verify.verify(&p).code != 0 { return "generator wrote a bad program" }
+    var a: State = blank()
+    fill(&a, data)
+    var result: str = ""
+    if run_reference(&p, &a, lanes) == 0 {
+        if !agrees(&p, &a, true, data, lanes) { result = "machine code of the plain program" }
+        else if optimize.optimize(&p).code != 0 { result = "optimizer broke a rule" }
+        else if !agrees(&p, &a, false, data, lanes) { result = "optimizer" }
+        else if !agrees(&p, &a, true, data, lanes) { result = "machine code of the optimized program" }
+    }
+    if result != "" { text.dump(&p) }
+    prog.prog_free(&p)
+    return result
+}
+
+fn number(start: u64, i: usize, otherwise: u32) -> u32 {
+    if rt.arg_count(start) <= i { return otherwise }
+    let s: u64 = rt.arg_ptr(start, i)
+    var v: u32 = 0
+    var k: usize = 0
+    while rt.ld8(s, k) != 0 {
+        v = v *% 10 +% ((rt.ld8(s, k) as u32) -% 48)
+        k = k + 1
+    }
+    return v
+}
+
+fn main(start: u64) -> i32 {
+    let count: u32 = number(start, 1, 2000)
+    let first: u32 = number(start, 2, 1)
+    let size: u32 = number(start, 3, 160)
+    var failed: u32 = 0
+    var i: u32 = 0
+    while i < count && failed == 0 {
+        let seed: u32 = (first + i) *% 0x9E3779B1 | 1
+        let masks: [u32; 3] = [255, 0x0F, 0xF0]
+        let r: str = try_one(seed, size, masks[((first + i) % 3) as usize])
+        if r != "" {
+            io.fmt_print(f"FAIL  program {first + i}: {r}\n")
+            failed = failed + 1
+        }
+        i = i + 1
+    }
+    if failed != 0 { return 1 }
+    io.fmt_print(f"OK    {count} random programs: evaluator, optimizer and machine code agree\n")
+    return 0
+}

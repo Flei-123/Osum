@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/operands.fi -- result and operand types of the instructions inside a function.
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.check
+import spirv.extinst
+
+export { plain, special }
+
+const OP_VECTOREXTRACTDYNAMIC: u32 = 77
+const OP_VECTORINSERTDYNAMIC: u32 = 78
+const OP_NOT: u32 = 200
+const OP_BITINSERT: u32 = 201
+const OP_BITSEXTRACT: u32 = 202
+const OP_BITUEXTRACT: u32 = 203
+const OP_BITCOUNT: u32 = 205
+const OP_DPDX: u32 = 207
+const OP_FWIDTHCOARSE: u32 = 215
+
+// column type, number of columns and of rows of a matrix
+struct Shape { column: u32, cols: u32, rows: u32 }
+fn shape(m: *mut parse.Module, t: u32) -> Shape {
+    if !check.is_op(m, t, spv.OP_TYPEMATRIX) { return Shape { column: 0, cols: 0, rows: 0 } }
+    let column: u32 = check.comp_member(m, t, 0)
+    return Shape { column: column, cols: check.comp_count(m, t), rows: parse.ncomp(m, column) }
+}
+
+fn floats(m: *mut parse.Module, t: u32) -> u32 {
+    if !check.is_fl(m, t) { return 0 }
+    return parse.ncomp(m, t)
+}
+
+fn matrix_fits(m: *mut parse.Module, op: u32, t: u32, a: u32, b: u32) -> bool {
+    let r: Shape = shape(m, t)
+    let x: Shape = shape(m, a)
+    let y: Shape = shape(m, b)
+    if op == spv.OP_TRANSPOSE { return x.cols != 0 && r.cols == x.rows && r.rows == x.cols }
+    if op == spv.OP_MATRIXTIMESSCALAR { return x.cols != 0 && t == a && b == parse.comp_type(m, x.column) }
+    if op == spv.OP_VECTORTIMESMATRIX { return y.cols != 0 && a == y.column && floats(m, t) == y.cols }
+    if op == spv.OP_MATRIXTIMESVECTOR { return x.cols != 0 && t == x.column && floats(m, b) == x.cols }
+    if op == spv.OP_MATRIXTIMESMATRIX { return x.cols != 0 && x.cols == y.rows && r.cols == y.cols && r.column == x.column }
+    return r.cols != 0 && a == r.column && floats(m, b) == r.cols // outer product
+}
+
+fn matrix_ok(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
+    var words: usize = 5
+    var b: u32 = 0
+    if op == spv.OP_TRANSPOSE { words = 4 } else { b = check.ty(m, parse.w32(m, pos + 4)) }
+    if wc != words || !matrix_fits(m, op, parse.w32(m, pos + 1), check.ty(m, parse.w32(m, pos + 3)), b) { return check.bad(m, parse.E_OPERAND, pos) }
+    return 0
+}
+
+fn is_one_int(m: *mut parse.Module, id: u32) -> bool { return check.is_int(m, check.ty(m, id)) && parse.ncomp(m, check.ty(m, id)) == 1 }
+
+fn bits_fit(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> bool {
+    let t: u32 = parse.w32(m, pos + 1)
+    if !check.is_int(m, t) || !check.like_int(m, parse.w32(m, pos + 3), t) { return false }
+    if op == OP_BITINSERT { return wc == 7 && check.like_int(m, parse.w32(m, pos + 4), t) && is_one_int(m, parse.w32(m, pos + 5)) && is_one_int(m, parse.w32(m, pos + 6)) }
+    if op == OP_BITSEXTRACT || op == OP_BITUEXTRACT { return wc == 6 && is_one_int(m, parse.w32(m, pos + 4)) && is_one_int(m, parse.w32(m, pos + 5)) }
+    return wc == 4
+}
+
+// a component picked or replaced at an index known at run time
+fn dynamic_fits(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> bool {
+    let t: u32 = parse.w32(m, pos + 1)
+    let vector: u32 = check.ty(m, parse.w32(m, pos + 3))
+    if !check.is_op(m, vector, spv.OP_TYPEVECTOR) { return false }
+    if op == OP_VECTOREXTRACTDYNAMIC { return wc == 5 && t == parse.comp_type(m, vector) && is_one_int(m, parse.w32(m, pos + 4)) }
+    return wc == 6 && t == vector && check.ty(m, parse.w32(m, pos + 4)) == parse.comp_type(m, t) && is_one_int(m, parse.w32(m, pos + 5))
+}
+
+fn more_ok(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
+    let t: u32 = parse.w32(m, pos + 1)
+    let a: u32 = check.ty(m, parse.w32(m, pos + 3))
+    var fits: bool = false
+    if op >= OP_NOT && op <= OP_BITCOUNT { fits = bits_fit(m, pos, op, wc) }
+    else if op >= OP_DPDX && op <= OP_FWIDTHCOARSE { fits = wc == 4 && check.is_fl(m, t) && a == t }
+    else if op == OP_VECTOREXTRACTDYNAMIC || op == OP_VECTORINSERTDYNAMIC { fits = dynamic_fits(m, pos, op, wc) }
+    else { return check.bad(m, parse.E_UNKNOWNOP, pos) }
+    if !fits { return check.bad(m, parse.E_OPERAND, pos) }
+    return 0
+}
+
+fn plain(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
+    let t: u32 = parse.w32(m, pos + 1)
+    let a: u32 = parse.w32(m, pos + 3)
+    let b: u32 = parse.w32(m, pos + 4)
+    if op == spv.OP_FADD || op == spv.OP_FSUB || op == spv.OP_FMUL || op == spv.OP_FDIV || op == spv.OP_FREM || op == spv.OP_FMOD {
+        if !check.is_fl(m, t) || check.ty(m, a) != t || check.ty(m, b) != t || wc != 5 { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_IADD || op == spv.OP_ISUB || op == spv.OP_IMUL || op == spv.OP_UDIV || op == spv.OP_SDIV || op == spv.OP_UMOD
+        || op == spv.OP_SREM || op == spv.OP_SMOD {
+        if wc != 5 || !check.is_int(m, t) || !check.like_int(m, a, t) || !check.like_int(m, b, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op >= spv.OP_SHIFTRIGHTLOGICAL && op <= spv.OP_SHIFTLEFTLOGICAL {
+        if wc != 5 || !check.is_int(m, t) || !check.like_int(m, a, t) || !check.like_int(m, b, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op >= spv.OP_BITWISEOR && op <= spv.OP_BITWISEAND {
+        if wc != 5 || !check.is_int(m, t) || !check.like_int(m, a, t) || !check.like_int(m, b, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_FNEGATE { if !check.is_fl(m, t) || check.ty(m, a) != t || wc != 4 { return check.bad(m, parse.E_OPERAND, pos) } }
+    else if op == spv.OP_SNEGATE { if wc != 4 || !check.is_int(m, t) || !check.like_int(m, a, t) { return check.bad(m, parse.E_OPERAND, pos) } }
+    else if op == spv.OP_VECTORTIMESSCALAR {
+        if !check.is_op(m, t, spv.OP_TYPEVECTOR) || !check.is_fl(m, t) || check.ty(m, a) != t || check.ty(m, b) != parse.comp_type(m, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_DOT {
+        if !check.is_op(m, check.ty(m, a), spv.OP_TYPEVECTOR) || !check.is_fl(m, check.ty(m, a)) || check.ty(m, a) != check.ty(m, b) || parse.comp_type(m, check.ty(m, a)) != t { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op >= spv.OP_IEQUAL && op <= spv.OP_SLESSTHANEQUAL {
+        if !check.is_bl(m, t) || !check.is_int(m, check.ty(m, a)) || !check.like_int(m, b, check.ty(m, a)) || parse.ncomp(m, check.ty(m, a)) != parse.ncomp(m, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op >= spv.OP_FORDEQUAL && op <= spv.OP_FUNORDGREATERTHANEQUAL {
+        if !check.is_bl(m, t) || !check.is_fl(m, check.ty(m, a)) || check.ty(m, a) != check.ty(m, b) || parse.ncomp(m, check.ty(m, a)) != parse.ncomp(m, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_ANY || op == spv.OP_ALL {
+        if !(check.kind_of(m, t) == parse.K_BOOL && parse.ncomp(m, t) == 1) || !check.is_bl(m, check.ty(m, a)) || !check.is_op(m, check.ty(m, a), spv.OP_TYPEVECTOR) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_ISNAN || op == spv.OP_ISINF {
+        if !check.is_bl(m, t) || !check.is_fl(m, check.ty(m, a)) || parse.ncomp(m, check.ty(m, a)) != parse.ncomp(m, t) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_LOGICALOR || op == spv.OP_LOGICALAND || op == spv.OP_LOGICALEQUAL || op == spv.OP_LOGICALNOTEQUAL {
+        if !check.is_bl(m, t) || check.ty(m, a) != t || check.ty(m, b) != t { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_LOGICALNOT { if !check.is_bl(m, t) || check.ty(m, a) != t { return check.bad(m, parse.E_OPERAND, pos) } }
+    else if op == spv.OP_SELECT {
+        let c: u32 = check.ty(m, a)
+        if !check.is_bl(m, c) || parse.ncomp(m, c) != parse.ncomp(m, t) || check.ty(m, b) != t || check.ty(m, parse.w32(m, pos + 5)) != t { return check.bad(m, parse.E_OPERAND, pos) }
+        if parse.ncomp(m, t) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_CONVERTFTOU || op == spv.OP_CONVERTFTOS {
+        let want: u32 = parse.K_SINT
+        var wk: u32 = want
+        if op == spv.OP_CONVERTFTOU { wk = parse.K_UINT }
+        if check.kind_of(m, t) != wk || !check.is_fl(m, check.ty(m, a)) || parse.ncomp(m, t) != parse.ncomp(m, check.ty(m, a)) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_CONVERTSTOF || op == spv.OP_CONVERTUTOF {
+        var sk: u32 = parse.K_SINT
+        if op == spv.OP_CONVERTUTOF { sk = parse.K_UINT }
+        if !check.is_fl(m, t) || check.kind_of(m, check.ty(m, a)) != sk || parse.ncomp(m, t) != parse.ncomp(m, check.ty(m, a)) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_BITCAST {
+        if parse.ncomp(m, t) == 0 || parse.ncomp(m, t) != parse.ncomp(m, check.ty(m, a)) || check.kind_of(m, t) == parse.K_BOOL || check.kind_of(m, check.ty(m, a)) == parse.K_BOOL { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_COPYOBJECT { if check.ty(m, a) != t { return check.bad(m, parse.E_OPERAND, pos) } }
+    else if (op >= spv.OP_MATRIXTIMESSCALAR && op <= spv.OP_OUTERPRODUCT) || op == spv.OP_TRANSPOSE { return matrix_ok(m, pos, op, wc) }
+    else { return more_ok(m, pos, op, wc) }
+    return 0
+}
+
+// the instructions that need more than the generic operand rule
+fn special(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
+    let t: u32 = parse.w32(m, pos + 1)
+    if op == spv.OP_LOAD {
+        let p: u32 = parse.w32(m, pos + 3)
+        if parse.ptr_pointee(m, check.ty(m, p)) != t || t == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+        if wc > 4 && parse.w32(m, pos + 4) > 3 { return check.bad(m, parse.E_UNSUPPORTED, pos) } // Volatile|Aligned|Nontemporal only
+        if wc > 5 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    }
+    else if op == spv.OP_STORE {
+        let p: u32 = parse.w32(m, pos + 1)
+        let o: u32 = parse.w32(m, pos + 2)
+        let pc: u32 = parse.ptr_class(m, check.ty(m, p))
+        if parse.ptr_pointee(m, check.ty(m, p)) != check.ty(m, o) || check.ty(m, o) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+        if pc == spv.SC_INPUT || pc == spv.SC_UNIFORMCONSTANT || pc == spv.SC_PUSHCONSTANT { return check.bad(m, parse.E_OPERAND, pos) }
+        if wc > 3 && parse.w32(m, pos + 3) > 3 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    }
+    else if op == spv.OP_ACCESSCHAIN || op == spv.OP_INBOUNDSACCESSCHAIN {
+        let base: u32 = parse.w32(m, pos + 3)
+        var cur: u32 = parse.ptr_pointee(m, check.ty(m, base))
+        let sc: u32 = parse.ptr_class(m, check.ty(m, base))
+        if cur == 0 || wc < 5 { return check.bad(m, parse.E_OPERAND, pos) }
+        var k: usize = 4
+        while k < wc {
+            let ix: u32 = parse.w32(m, pos + k)
+            if !check.is_int(m, check.ty(m, ix)) || parse.ncomp(m, check.ty(m, ix)) != 1 { return check.bad(m, parse.E_OPERAND, pos) }
+            var known: u32 = 0xFFFFFFFF
+            if parse.def_op(m, ix) == spv.OP_CONSTANT { known = parse.const_word(m, ix) }
+            cur = check.element(m, cur, known)
+            if cur == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+            k = k + 1
+        }
+        if parse.ptr_pointee(m, t) != cur || parse.ptr_class(m, t) != sc { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_COMPOSITECONSTRUCT {
+        let n: u32 = check.comp_count(m, t)
+        if n == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+        if parse.def_op(m, t) == spv.OP_TYPEVECTOR {
+            var sum: u32 = 0
+            var k: usize = 3
+            while k < wc {
+                let o: u32 = parse.w32(m, pos + k)
+                if parse.comp_type(m, check.ty(m, o)) != parse.comp_type(m, t) || parse.ncomp(m, check.ty(m, o)) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+                sum = sum + parse.ncomp(m, check.ty(m, o))
+                k = k + 1
+            }
+            if sum != n { return check.bad(m, parse.E_OPERAND, pos) }
+        } else {
+            if (wc as u32) != n + 3 { return check.bad(m, parse.E_OPERAND, pos) }
+            var k: u32 = 0
+            while k < n {
+                if check.ty(m, parse.w32(m, pos + 3 + (k as usize))) != check.comp_member(m, t, k) { return check.bad(m, parse.E_OPERAND, pos) }
+                k = k + 1
+            }
+        }
+    }
+    else if op == spv.OP_COMPOSITEEXTRACT {
+        var cur: u32 = check.ty(m, parse.w32(m, pos + 3))
+        var k: usize = 4
+        while k < wc {
+            cur = check.comp_member(m, cur, parse.w32(m, pos + k))
+            if cur == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+            k = k + 1
+        }
+        if cur != t || wc < 5 { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_COMPOSITEINSERT {
+        let cty: u32 = check.ty(m, parse.w32(m, pos + 4))
+        if cty != t || wc != 6 || !check.is_op(m, t, spv.OP_TYPEVECTOR) { return check.bad(m, parse.E_OPERAND, pos) }
+        let ix: u32 = parse.w32(m, pos + 5)
+        if ix >= parse.ncomp(m, t) || check.ty(m, parse.w32(m, pos + 3)) != check.comp_member(m, t, ix) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_VECTORSHUFFLE {
+        let a: u32 = parse.w32(m, pos + 3)
+        let b: u32 = parse.w32(m, pos + 4)
+        let n1: u32 = parse.ncomp(m, check.ty(m, a))
+        let n2: u32 = parse.ncomp(m, check.ty(m, b))
+        if !check.is_op(m, t, spv.OP_TYPEVECTOR) || !check.is_op(m, check.ty(m, a), spv.OP_TYPEVECTOR) || !check.is_op(m, check.ty(m, b), spv.OP_TYPEVECTOR) { return check.bad(m, parse.E_OPERAND, pos) }
+        if parse.comp_type(m, check.ty(m, a)) != parse.comp_type(m, t) || parse.comp_type(m, check.ty(m, b)) != parse.comp_type(m, t) { return check.bad(m, parse.E_OPERAND, pos) }
+        if (wc - 5) as u32 != parse.ncomp(m, t) { return check.bad(m, parse.E_OPERAND, pos) }
+        var k: usize = 5
+        while k < wc {
+            let c: u32 = parse.w32(m, pos + k)
+            if c != 0xFFFFFFFF && c >= n1 + n2 { return check.bad(m, parse.E_OPERAND, pos) }
+            k = k + 1
+        }
+    }
+    else if op == spv.OP_EXTINST { return extinst.check(m, pos, wc) }
+    else if op == spv.OP_SAMPLEDIMAGE {
+        if !check.is_op(m, t, spv.OP_TYPESAMPLEDIMAGE) { return check.bad(m, parse.E_OPERAND, pos) }
+        if check.ty(m, parse.w32(m, pos + 3)) != parse.w32(m, parse.def_pos(m, t) + 2) || !check.is_op(m, check.ty(m, parse.w32(m, pos + 4)), spv.OP_TYPESAMPLER) { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_IMAGESAMPLEIMPLICITLOD || op == spv.OP_IMAGESAMPLEEXPLICITLOD {
+        if !check.is_fl(m, t) || parse.ncomp(m, t) != 4 { return check.bad(m, parse.E_OPERAND, pos) }
+        if !check.is_op(m, check.ty(m, parse.w32(m, pos + 3)), spv.OP_TYPESAMPLEDIMAGE) { return check.bad(m, parse.E_OPERAND, pos) }
+        let ct: u32 = check.ty(m, parse.w32(m, pos + 4))
+        if !check.is_fl(m, ct) { return check.bad(m, parse.E_OPERAND, pos) }
+        if parse.ncomp(m, ct) != 2 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        var mask: u32 = 0
+        if wc > 5 { mask = parse.w32(m, pos + 5) }
+        if (mask & 0xFFFFFFF8) != 0 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        var need: usize = 5
+        if wc > 5 { need = 6 }
+        if (mask & 1) != 0 { need = need + 1 }
+        if (mask & 2) != 0 { need = need + 1 }
+        if (mask & 4) != 0 { need = need + 2 }
+        if wc != need { return check.bad(m, parse.E_OPERAND, pos) }
+        if op == spv.OP_IMAGESAMPLEEXPLICITLOD && (mask & 6) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+        var k: usize = 6
+        while k < wc {
+            if !check.is_fl(m, check.ty(m, parse.w32(m, pos + k))) { return check.bad(m, parse.E_OPERAND, pos) }
+            k = k + 1
+        }
+    }
+    else if op == spv.OP_IMAGE {
+        if !check.is_op(m, t, spv.OP_TYPEIMAGE) || wc != 4 { return check.bad(m, parse.E_OPERAND, pos) }
+        let st: u32 = check.ty(m, parse.w32(m, pos + 3))
+        if !check.is_op(m, st, spv.OP_TYPESAMPLEDIMAGE) || parse.w32(m, parse.def_pos(m, st) + 2) != t { return check.bad(m, parse.E_OPERAND, pos) }
+    }
+    else if op == spv.OP_IMAGEFETCH {
+        if !check.is_fl(m, t) || parse.ncomp(m, t) != 4 || wc != 7 { return check.bad(m, parse.E_OPERAND, pos) }
+        if !check.is_op(m, check.ty(m, parse.w32(m, pos + 3)), spv.OP_TYPEIMAGE) { return check.bad(m, parse.E_OPERAND, pos) }
+        let ct: u32 = check.ty(m, parse.w32(m, pos + 4))
+        if !check.is_int(m, ct) || parse.ncomp(m, ct) != 2 { return check.bad(m, parse.E_OPERAND, pos) }
+        if parse.w32(m, pos + 5) != 2 || !check.is_int(m, check.ty(m, parse.w32(m, pos + 6))) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    }
+    else if op == spv.OP_FUNCTIONCALL {
+        let callee: u32 = parse.w32(m, pos + 3)
+        if !check.is_op(m, callee, spv.OP_FUNCTION) { return check.bad(m, parse.E_OPERAND, pos) }
+        let ft: usize = parse.def_pos(m, parse.w32(m, parse.def_pos(m, callee) + 4))
+        if ft == 0 || parse.wc_at(m, ft) != wc - 1 { return check.bad(m, parse.E_OPERAND, pos) }
+        var k: usize = 4
+        while k < wc {
+            if check.ty(m, parse.w32(m, pos + k)) != parse.w32(m, ft + k - 1) { return check.bad(m, parse.E_OPERAND, pos) }
+            k = k + 1
+        }
+    }
+    return 0
+}

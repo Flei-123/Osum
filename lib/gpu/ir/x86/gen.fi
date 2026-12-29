@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/gen.fi -- state of the code generator, operands and calls.
+//
+// ymm0..11 values, ymm12..14 scratch, ymm15 mask of the running lanes.
+// rbx Env, rbp work memory, r12 inputs, r13 outputs, r14 buffer table.
+// Work memory: layout constants below, then spill slots, then arrays. It belongs to one thread.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.x86.enc
+import gpu.ir.x86.shape
+import gpu.ir.x86.alloc
+
+export {
+    Gen, S0, S1, S2, EXEC, W_ARGS, W_OUT, W_GONE, W_KILLED, W_MASKS, W_BUDGET, mask_slot, array_at, work_bytes, spills_at, opd, in_reg, dst,
+    put, call, word, M_ENTRY, M_OTHER, M_LEFT, M_PAUSED, env_offset, E_INPUTS, E_OUTPUTS, E_BUFFERS, E_SHARED, E_SHARED_LEN, E_TEX, E_TEX_CTX,
+    E_KILLED, E_SURFACES, E_BLOCKS, W_BLOCK, W_OFFSET, W_START,
+}
+
+const S0: u32 = 12
+const S1: u32 = 13
+const S2: u32 = 14
+const EXEC: u32 = 15
+
+const VEC: u32 = 32
+const W_ARGS: u32 = 0 // four vectors for helpers
+const W_OUT: u32 = 128 // four vectors back
+const W_SAVE: u32 = 256 // registers during a call
+const W_GONE: u32 = 768 // lanes that returned or were killed
+const W_KILLED: u32 = 800
+const W_BUDGET: u32 = 832 // loop rounds left
+const W_BLOCK: u32 = 864 // number of the block, u32
+const W_OFFSET: u32 = 872 // its byte offset in a row, u32
+const W_START: u32 = 896 // lanes running at the start of a block
+const W_MASKS: u32 = 928 // four vectors per nesting level
+const MASKS_PER_LEVEL: u32 = 4
+const M_ENTRY: u32 = 0
+const M_OTHER: u32 = 1 // lanes of the ELSE side
+const M_LEFT: u32 = 2 // lanes still running at the end of the THEN side
+const M_PAUSED: u32 = 3 // lanes waiting for CONTINUING
+
+const E_INPUTS: u32 = 0
+const E_OUTPUTS: u32 = 1
+const E_BUFFERS: u32 = 2
+const E_SHARED: u32 = 3
+const E_SHARED_LEN: u32 = 4
+const E_TEX: u32 = 5
+const E_TEX_CTX: u32 = 6
+const E_KILLED: u32 = 7
+const E_SURFACES: u32 = 8
+const E_BLOCKS: u32 = 9
+
+struct Gen {
+    a: *mut enc.Asm,
+    p: *mut prog.Prog,
+    s: *mut shape.Shape,
+    r: *mut alloc.Alloc,
+    helper_store: u64,
+    helper_array: u64,
+    helper_divide: u64,
+    depth: u32,
+    partial: bool, // some lanes may have returned, so even the outermost block runs masked
+    exit: u32, // label
+    spanned: bool,
+    block_top: u32, // label
+    at: [u32; 64], // instruction that opened the level
+    on_mid: [u32; 64], // labels
+    on_end: [u32; 64],
+    top: [u32; 64],
+    in_else: [bool; 64],
+}
+
+fn env_offset(which: u32) -> u32 {
+    var e: eval.Env = eval.env_new(0, 0)
+    let base: u64 = (&e) as u64
+    var f: u64 = (&e.killed) as u64
+    if which == E_INPUTS { f = (&e.inputs) as u64 }
+    if which == E_OUTPUTS { f = (&e.outputs) as u64 }
+    if which == E_BUFFERS { f = (&e.buffers) as u64 }
+    if which == E_SHARED { f = (&e.shared) as u64 }
+    if which == E_SHARED_LEN { f = (&e.shared_len) as u64 }
+    if which == E_TEX { f = (&e.tex) as u64 }
+    if which == E_SURFACES { f = (&e.surfaces) as u64 }
+    if which == E_BLOCKS { f = (&e.blocks) as u64 }
+    if which == E_TEX_CTX { f = (&e.tex_ctx) as u64 }
+    return (f - base) as u32
+}
+
+fn mask_slot(g: *mut Gen, level: u32, which: u32) -> enc.Opd {
+    return enc.mem(enc.RBP, W_MASKS + (level * MASKS_PER_LEVEL + which) * VEC)
+}
+fn spills_at(g: *mut Gen) -> u32 { return W_MASKS + ((*(*g).s).max_depth + 1) * MASKS_PER_LEVEL * VEC }
+fn array_at(g: *mut Gen, base: u32) -> u32 { return spills_at(g) + ((*(*g).r).nslots + base) * VEC }
+fn work_bytes(g: *mut Gen) -> u32 { return array_at(g, (*(*g).p).scratch) }
+
+fn word(g: *mut Gen, v: u32) -> enc.Opd { return enc.pool((*g).a, v) }
+
+fn home(g: *mut Gen, place: u32) -> enc.Opd {
+    if place < alloc.REGS { return enc.reg(place) }
+    return enc.mem(enc.RBP, spills_at(g) + (place - alloc.REGS) * VEC)
+}
+
+// where unit or value v can be read from
+fn opd(g: *mut Gen, v: u32) -> enc.Opd {
+    let u: u32 = alloc.unit_of((*g).r, v)
+    if u < (*(*g).p).n {
+        if prog.ins_op((*g).p, u) == op.OP_CONST { return word(g, prog.ins_imm((*g).p, u)) }
+        if prog.ins_op((*g).p, u) == op.OP_LDIN { return enc.mem(enc.R12, prog.ins_imm((*g).p, u) * VEC) }
+    }
+    return home(g, alloc.place((*g).r, u))
+}
+
+fn in_reg(g: *mut Gen, v: u32, scratch: u32) -> u32 {
+    let o: enc.Opd = opd(g, v)
+    if enc.is_reg(o) { return o.r }
+    enc.load((*g).a, scratch, o)
+    return scratch
+}
+
+// register that receives the result of unit u; put() afterwards writes it to its slot when it has one
+fn dst(g: *mut Gen, u: u32) -> u32 {
+    let o: enc.Opd = opd(g, u)
+    if enc.is_reg(o) { return o.r }
+    return S2
+}
+fn put(g: *mut Gen, u: u32, r: u32) {
+    let o: enc.Opd = opd(g, u)
+    if enc.is_reg(o) { enc.move((*g).a, o.r, enc.reg(r)) } else { enc.store((*g).a, o, r) }
+}
+
+// ---- calls: every vector register may change, so the live ones are saved
+
+fn is_live_across(g: *mut Gen, u: u32, i: u32) -> bool {
+    let r: *mut alloc.Alloc = (*g).r
+    return alloc.unit_of(r, u) == u && alloc.place(r, u) < alloc.REGS && alloc.start_of(r, u) <= i && alloc.end_of(r, u) > i && u != i
+}
+
+fn live_registers(g: *mut Gen, i: u32) -> u32 {
+    var set: u32 = 0
+    var u: u32 = 0
+    while u < (*(*g).r).units {
+        if is_live_across(g, u, i) { set = set | ((1 as u32) << alloc.place((*g).r, u)) }
+        u = u + 1
+    }
+    return set
+}
+
+fn transfer(g: *mut Gen, set: u32, save: bool) {
+    var r: u32 = 0
+    while r < 16 {
+        if ((set >> r) & 1) != 0 {
+            let at: enc.Opd = enc.mem(enc.RBP, W_SAVE + r * VEC)
+            if save { enc.store((*g).a, at, r) } else { enc.load((*g).a, r, at) }
+        }
+        r = r + 1
+    }
+}
+
+// target = Firn function value with three arguments; 0 = rax already holds one with four
+fn call(g: *mut Gen, i: u32, target: u64) {
+    let set: u32 = live_registers(g, i) | ((1 as u32) << EXEC)
+    transfer(g, set, true)
+    enc.zero_upper((*g).a)
+    var last: u32 = enc.R8
+    if target != 0 {
+        enc.mov_imm((*g).a, enc.RAX, target)
+        last = enc.RCX
+    }
+    enc.call_function((*g).a, last)
+    transfer(g, set, false)
+}

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/phi.fi -- a phi becomes one variable per component, written on every incoming edge.
+
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.ir.state
+import gpu.ir.prog
+
+export { Edge, edge, read }
+
+struct Edge { from: u32, to: u32 }
+
+fn phi_vars(f: *mut state.Fe, id: u32) -> u32 {
+    if state.tab((*f).phi, id) == 0 { state.tset((*f).phi, id, state.alloc_vars(f, state.type_id(f, id)) + 1) }
+    return state.tab((*f).phi, id) - 1
+}
+
+fn incoming(m: *mut parse.Module, p: usize, from: u32) -> u32 {
+    var k: usize = 3
+    while k + 1 < parse.wc_at(m, p) {
+        if parse.w32(m, p + k + 1) == from { return parse.w32(m, p + k) }
+        k = k + 2
+    }
+    return 0
+}
+
+const MAX_PHI_LEAVES: usize = 256
+
+// all values are read before the first variable is written: phis of one block swap values with each other
+fn edge(f: *mut state.Fe, e: Edge) {
+    let m: *mut parse.Module = (*f).m
+    var vals: [u32; 256] = [0 as u32; 256]
+    var n: usize = 0
+    let first: usize = (state.tab((*f).label, e.to) as usize) + 1
+    var i: usize = first
+    while (*f).err == 0 && parse.op_at(m, parse.inst_pos(m, i)) == spv.OP_PHI {
+        let p: usize = parse.inst_pos(m, i)
+        let src: u32 = incoming(m, p, e.from)
+        let count: u32 = state.leaves(f, parse.w32(m, p + 1))
+        if src == 0 || n + (count as usize) > MAX_PHI_LEAVES { state.fail(f, state.F_LIMIT) }
+        var c: u32 = 0
+        while c < count && (*f).err == 0 {
+            vals[n] = state.get(f, src, c)
+            n = n + 1
+            c = c + 1
+        }
+        i = i + 1
+    }
+    write_phis(f, first, &vals[0])
+}
+
+fn write_phis(f: *mut state.Fe, first: usize, vals: *mut u32) {
+    let m: *mut parse.Module = (*f).m
+    var n: usize = 0
+    var i: usize = first
+    while (*f).err == 0 && parse.op_at(m, parse.inst_pos(m, i)) == spv.OP_PHI {
+        let p: usize = parse.inst_pos(m, i)
+        let v: u32 = phi_vars(f, parse.w32(m, p + 2))
+        var c: u32 = 0
+        while c < state.leaves(f, parse.w32(m, p + 1)) {
+            prog.vset((*f).p, v + c, rt.ld32(vals as u64, n))
+            n = n + 1
+            c = c + 1
+        }
+        i = i + 1
+    }
+}
+
+fn read(f: *mut state.Fe, p: usize) {
+    let id: u32 = parse.w32((*f).m, p + 2)
+    let v: u32 = phi_vars(f, id)
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        state.set(f, id, c, prog.vget((*f).p, v + c))
+        c = c + 1
+    }
+    state.bind(f, id)
+}

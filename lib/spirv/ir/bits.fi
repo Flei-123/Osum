@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/bits.fi -- bit counting, reversal and bit fields out of plain integer instructions.
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { bit_reverse, bit_count, field_insert, field_extract }
+
+fn swap_groups(p: *mut prog.Prog, v: u32, shift: u32, mask: u32) -> u32 {
+    let s: u32 = prog.iconst(p, shift)
+    let k: u32 = prog.iconst(p, mask)
+    let hi: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHR, v, s), k)
+    let lo: u32 = prog.bin(p, op.OP_SHL, prog.bin(p, op.OP_AND, v, k), s)
+    return prog.bin(p, op.OP_OR, hi, lo)
+}
+
+fn bit_reverse(p: *mut prog.Prog, a: u32) -> u32 {
+    let v1: u32 = swap_groups(p, a, 1, 0x55555555)
+    let v2: u32 = swap_groups(p, v1, 2, 0x33333333)
+    let v4: u32 = swap_groups(p, v2, 4, 0x0F0F0F0F)
+    let v8: u32 = swap_groups(p, v4, 8, 0x00FF00FF)
+    return swap_groups(p, v8, 16, 0x0000FFFF)
+}
+
+fn fold_count(p: *mut prog.Prog, v: u32, shift: u32, mask: u32) -> u32 {
+    let k: u32 = prog.iconst(p, mask)
+    let hi: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHR, v, prog.iconst(p, shift)), k)
+    return prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_AND, v, k), hi)
+}
+
+fn bit_count(p: *mut prog.Prog, a: u32) -> u32 {
+    let v: u32 = fold_count(p, fold_count(p, fold_count(p, a, 1, 0x55555555), 2, 0x33333333), 4, 0x0F0F0F0F)
+    let sum: u32 = prog.bin(p, op.OP_IMUL, v, prog.iconst(p, 0x01010101))
+    return prog.bin(p, op.OP_SHR, sum, prog.iconst(p, 24))
+}
+
+// `count` low ones; a shift by 32 is not defined in the intermediate language, so 32 is picked by hand
+fn ones(p: *mut prog.Prog, count: u32) -> u32 {
+    let one: u32 = prog.iconst(p, 1)
+    let part: u32 = prog.bin(p, op.OP_ISUB, prog.bin(p, op.OP_SHL, one, count), one)
+    let full: u32 = prog.bin(p, op.OP_ULE, prog.iconst(p, 32), count)
+    return prog.sel(p, full, prog.iconst(p, 0xFFFFFFFF), part)
+}
+
+fn field_insert(p: *mut prog.Prog, base: u32, insert: u32, offset: u32, count: u32) -> u32 {
+    let mask: u32 = prog.bin(p, op.OP_SHL, ones(p, count), offset)
+    let keep: u32 = prog.bin(p, op.OP_AND, base, prog.bin(p, op.OP_XOR, mask, prog.iconst(p, 0xFFFFFFFF)))
+    let add: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHL, insert, offset), mask)
+    return prog.bin(p, op.OP_OR, keep, add)
+}
+
+fn field_extract(p: *mut prog.Prog, signed: bool, base: u32, offset: u32, count: u32) -> u32 {
+    let raw: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHR, base, offset), ones(p, count))
+    if !signed { return raw }
+    // move the field to the top and back; an empty field must stay zero
+    let up: u32 = prog.bin(p, op.OP_ISUB, prog.iconst(p, 32), count)
+    let wide: u32 = prog.bin(p, op.OP_SAR, prog.bin(p, op.OP_SHL, raw, up), up)
+    let empty: u32 = prog.bin(p, op.OP_IEQ, count, prog.iconst(p, 0))
+    return prog.sel(p, empty, prog.iconst(p, 0), wide)
+}

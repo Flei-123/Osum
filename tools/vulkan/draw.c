@@ -28,11 +28,15 @@ static VkCommandBuffer cb;
 static VkFence fence;
 static VkPhysicalDeviceMemoryProperties mp;
 static int bad;
-static int g_area[4] = { 0, 0, 64, 48 };
+#ifdef DRAW_BENCH
+enum { W = 1280, H = 720 };
+#else
+enum { W = 64, H = 48 };
+#endif
+static int g_area[4] = { 0, 0, W, H };
 static int g_keep;
 static const char *outdir = ".";
 static const char *spvdir = ".";
-enum { W = 64, H = 48 };
 
 static void check(const char *what, int ok) { printf("VK %s %s\n", ok ? "ok" : "FAIL", what); if (!ok) bad++; }
 
@@ -101,7 +105,7 @@ static int submit_wait(void)
 static VkShaderModule load_shader(const char *name)
 {
     char path[512];
-    snprintf(path, sizeof path, "%s/%s.opt", spvdir, name);
+    snprintf(path, sizeof path, "%s/%s.spv", spvdir, name);
     FILE *f = fopen(path, "rb");
     if (!f) { printf("VK FAIL open %s\n", path); bad++; return 0; }
     fseek(f, 0, SEEK_END);
@@ -117,7 +121,7 @@ static VkShaderModule load_shader(const char *name)
     return m;
 }
 
-typedef struct { const char *vs, *fs; VkFormat color, depth; int blend, depth_test, nattr, stride; VkFormat afmt[2]; uint32_t aoff[2]; VkPipelineLayout layout; int cull, cw, dopx, nowrite, stencil, inst; VkStencilOpState sf; } PipeDesc;
+typedef struct { const char *vs, *fs; VkFormat color, depth; int blend, depth_test, nattr, stride; VkFormat afmt[2]; uint32_t aoff[2]; VkPipelineLayout layout; int cull, cw, dopx, nowrite, stencil, inst; VkStencilOpState sf; const VkPipelineVertexInputStateCreateInfo *input; } PipeDesc;
 static VkFormat g_sfmt = VK_FORMAT_UNDEFINED;
 static VkInstance g_inst;
 static int g_wsi;
@@ -146,7 +150,7 @@ static VkPipeline mkpipe(const PipeDesc *d)
     VkPipelineDynamicStateCreateInfo dsi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn };
     VkFormat cf = d->color;
     VkPipelineRenderingCreateInfo ri = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &cf, .depthAttachmentFormat = d->depth, .stencilAttachmentFormat = d->stencil ? g_sfmt : VK_FORMAT_UNDEFINED };
-    VkGraphicsPipelineCreateInfo gi = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = g_rp ? 0 : &ri, .renderPass = g_rp, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+    VkGraphicsPipelineCreateInfo gi = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = g_rp ? 0 : &ri, .renderPass = g_rp, .stageCount = 2, .pStages = st, .pVertexInputState = d->input ? d->input : &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cbs, .pDynamicState = &dsi, .layout = d->layout };
     VkPipeline p = 0;
     VkResult r = vkCreateGraphicsPipelines(dev, 0, 1, &gi, 0, &p);
@@ -788,6 +792,12 @@ static void case_wsi(void)
     killsurf(g_inst, surf, 0);
 }
 
+#ifdef DRAW_BENCH
+#include "bench.h"
+#else
+#include "shaders.h"
+#endif
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "./libvulkan.so.1";
@@ -842,6 +852,9 @@ int main(int argc, char **argv)
     vkAllocateCommandBuffers(dev, &cai, &cb);
     VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     vkCreateFence(dev, &fci, 0, &fence);
+#ifdef DRAW_BENCH
+    run_bench();
+#else
     case_tri("tri", VK_FORMAT_R8G8B8A8_UNORM, 0);
     case_tri("tri_bgra", VK_FORMAT_B8G8R8A8_UNORM, 0);
     case_tri("tri_view", VK_FORMAT_R8G8B8A8_UNORM, 1);
@@ -856,6 +869,8 @@ int main(int argc, char **argv)
     case_rpass();
     case_depth();
     case_fui();
+    case_shaders();
+    case_fuikinds();
     if (g_wsi) case_wsi();
     scene3("cull", 0);
     scene3("cullfront", 5);
@@ -864,6 +879,7 @@ int main(int argc, char **argv)
     g_sfmt = VK_FORMAT_S8_UINT;
     scene3("stencil", 3);
     g_sfmt = VK_FORMAT_UNDEFINED;
+#endif
     printf("VK DONE bad=%d\n", bad);
     return bad ? 1 : 0;
 }
