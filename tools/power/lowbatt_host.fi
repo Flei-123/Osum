@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host test of lib/power/lowbatt.fi: sequences of battery readings in, actions out. Built by tools/power/run.sh.
+import std.io
+import power.lowbatt
+
+static mut fails: u64 = 0
+static mut checks: u64 = 0
+static mut now: u64 = 0
+static mut actions: [u64; 8] = [0 as u64; 8]   // how often each ACT_* was returned since reset()
+
+fn check(ok: bool, what: str) {
+    checks = checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        fails = fails + 1
+    }
+}
+
+fn reset() -> lowbatt.Guard {
+    var i: u64 = 0
+    while i < 8 {
+        actions[i as usize] = 0
+        i = i + 1
+    }
+    now = 1000
+    return lowbatt.guard_new()
+}
+
+// Feeds one unchanged reading once a second for `secs` seconds.
+fn feed(g: *mut lowbatt.Guard, present: bool, valid: bool, mains: bool, pct: u64, secs: u64) {
+    var lim: lowbatt.Limits = lowbatt.limits_clamped(lowbatt.WARN_DEFAULT, lowbatt.SHUTDOWN_DEFAULT)
+    var i: u64 = 0
+    while i < secs {
+        now = now + 1000
+        var s: lowbatt.Sample = lowbatt.Sample { now_ms: now, present: present, valid: valid, mains: mains, percent: pct }
+        let a: u64 = lowbatt.step(g, &s, &lim)
+        actions[a as usize] = actions[a as usize] + 1
+        i = i + 1
+    }
+}
+
+fn bat(g: *mut lowbatt.Guard, pct: u64, secs: u64) {
+    feed(g, true, true, false, pct, secs)
+}
+
+fn ac(g: *mut lowbatt.Guard, pct: u64, secs: u64) {
+    feed(g, true, true, true, pct, secs)
+}
+
+fn count(a: u64) -> u64 {
+    return actions[a as usize]
+}
+
+fn quiet() -> bool {
+    return count(lowbatt.ACT_WARN) + count(lowbatt.ACT_URGENT) + count(lowbatt.ACT_COUNTDOWN) + count(lowbatt.ACT_SHUTDOWN) == 0
+}
+
+fn discharge_course() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 19, 60)
+    bat(&g, 11, 60)
+    check(quiet(), "above the thresholds: nothing")
+    bat(&g, 10, 24)
+    check(quiet(), "10 %: not before the reading has held")
+    bat(&g, 10, 60)
+    check(count(lowbatt.ACT_WARN) == 1, "10 %: warned exactly once")
+    bat(&g, 7, 60)
+    check(count(lowbatt.ACT_URGENT) == 1, "7 %: urgent exactly once")
+    bat(&g, 5, 26)
+    check(count(lowbatt.ACT_COUNTDOWN) == 1 && count(lowbatt.ACT_SHUTDOWN) == 0, "5 %: countdown starts")
+    bat(&g, 5, 65)
+    check(count(lowbatt.ACT_SHUTDOWN) == 1, "countdown over: shutdown")
+}
+
+fn single_zero_and_jumps() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 50, 30)
+    bat(&g, 0, 1)
+    bat(&g, 50, 30)
+    check(quiet(), "single 0 % reading: nothing")
+    bat(&g, 0, 60)
+    check(quiet(), "a minute of 0 % after 50 %: not believed yet")
+    bat(&g, 50, 30)
+    var i: u64 = 0
+    while i < 20 {
+        bat(&g, 3, 10)
+        bat(&g, 48, 10)
+        i = i + 1
+    }
+    check(quiet(), "jumping readings: nothing")
+    bat(&g, 3, 121)
+    check(count(lowbatt.ACT_COUNTDOWN) == 1, "a jump that stays for two minutes is believed")
+}
+
+fn missing_values() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 20, 30)
+    feed(&g, true, false, false, 0, 600)
+    check(quiet(), "invalid readings (0 %) for ten minutes: nothing")
+    feed(&g, false, false, false, 0, 600)
+    check(quiet(), "no battery: nothing")
+    g = reset()
+    bat(&g, 4, 26)
+    feed(&g, true, false, false, 0, 120)
+    check(count(lowbatt.ACT_SHUTDOWN) == 0 && count(lowbatt.ACT_ABORT) == 1, "value lost during the countdown: no shutdown")
+}
+
+fn power_returns() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 4, 40)
+    ac(&g, 4, 1)
+    check(count(lowbatt.ACT_ABORT) == 1, "mains during the countdown: aborted at once")
+    ac(&g, 4, 120)
+    check(count(lowbatt.ACT_SHUTDOWN) == 0 && count(lowbatt.ACT_COUNTDOWN) == 1, "on mains at 4 %: nothing more")
+    bat(&g, 4, 26)
+    check(count(lowbatt.ACT_COUNTDOWN) == 2, "unplugged again: a new countdown")
+    g = reset()
+    bat(&g, 4, 40)
+    feed(&g, false, false, false, 0, 90)
+    check(count(lowbatt.ACT_ABORT) == 1 && count(lowbatt.ACT_SHUTDOWN) == 0, "battery pulled during the countdown: aborted")
+    g = reset()
+    ac(&g, 4, 120)
+    check(quiet(), "restart at 4 % on mains: nothing")
+    bat(&g, 4, 26)
+    check(count(lowbatt.ACT_COUNTDOWN) == 1 && count(lowbatt.ACT_WARN) == 0, "cold start at 4 % on battery: straight to the countdown")
+}
+
+fn slept_through() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 40, 30)
+    bat(&g, 11, 130)
+    bat(&g, 10, 30)
+    check(count(lowbatt.ACT_WARN) == 1, "a real fall (standby drain) is believed after two minutes and warnings go on")
+}
+
+fn standby_during_countdown() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 4, 40)
+    now = now + 3600000
+    bat(&g, 4, 1)
+    check(count(lowbatt.ACT_SHUTDOWN) == 0 && count(lowbatt.ACT_ABORT) == 1, "woken after the deadline: no shutdown on old evidence")
+}
+
+fn rearming() {
+    var g: lowbatt.Guard = reset()
+    bat(&g, 10, 40)
+    ac(&g, 12, 40)
+    bat(&g, 10, 40)
+    check(count(lowbatt.ACT_WARN) == 1, "charged only to 12 %: not warned again")
+    ac(&g, 15, 40)
+    bat(&g, 12, 30)
+    bat(&g, 10, 40)
+    check(count(lowbatt.ACT_WARN) == 2, "charged to 15 %: warned again")
+}
+
+fn thresholds() {
+    var l: lowbatt.Limits = lowbatt.limits_clamped(10, 5)
+    check(l.warn == 10 && l.urgent == 7 && l.shutdown == 5, "defaults 10 / 7 / 5")
+    l = lowbatt.limits_clamped(2, 0)
+    check(l.shutdown == 3 && l.warn == 3, "shutdown never below 3 %")
+    l = lowbatt.limits_clamped(200, 40)
+    check(l.shutdown == 10 && l.warn == 95, "shutdown never above 10 %")
+    var g: lowbatt.Guard = reset()
+    bat(&g, 4, 26)
+    check(lowbatt.seconds_left(&g, now) >= 58, "countdown is 60 s")
+}
+
+fn main() -> i32 {
+    discharge_course()
+    single_zero_and_jumps()
+    missing_values()
+    power_returns()
+    slept_through()
+    standby_during_countdown()
+    rearming()
+    thresholds()
+    io.fmt_print(f"checks={checks} fails={fails}\n")
+    if fails != 0 {
+        return 1
+    }
+    return 0
+}
