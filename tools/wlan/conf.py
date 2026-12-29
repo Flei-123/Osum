@@ -113,7 +113,7 @@ def parse_auto(lines):
 def check_auto():
     print("== autostart: conf -> PMK -> join -> DHCP ==")
     names = ["good", "wrong_psk", "no_conf", "short_psk", "no_ssid_conf", "no_net", "auth_denied", "no_offer",
-             "ssid_in_conf_differs", "good_crlf"]
+             "ssid_in_conf_differs", "good_crlf", "deaf_ap"]
     scs = {
         "good": auto_line(conf_text()),
         "wrong_psk": auto_line(conf_text(psk=b"falschespasswort")),
@@ -125,6 +125,7 @@ def check_auto():
         "no_offer": auto_line(conf_text(), skip=("offer",)),
         "ssid_in_conf_differs": auto_line(conf_text(ssid=b"Fremdnetz")),
         "good_crlf": auto_line(conf_text(eol=b"\r\n")),
+        "deaf_ap": auto_line(conf_text(), auth_from=None),
     }
     out = J.run([scs[n][0] for n in names])
     runs = J.split_runs(out)
@@ -155,7 +156,11 @@ def check_auto():
     d, da = r["auth_denied"]
     ok(da["state"] == 6 and da["rc"] == -112 and len(d.tx) == 1, "auth refused: retry after one frame")
     o, oa = r["no_offer"]
-    ok(oa["state"] == 6 and oa["rc"] == -201 and o.may == 1, "joined but no DHCP offer: retry with -201")
+    ok(oa["state"] == 6 and oa["rc"] == -201 and o.may == 0, "joined but no DHCP offer: retry with -201, no data any more")
+    ok(o.ids[-5:] == [0x29, 0x28, 0x19, 0x2C, 0x28], "no DHCP offer: leaves the access point it is associated with: %s" % " ".join("%02x" % i for i in o.ids[-5:]))
+    k, ka = r["deaf_ap"]
+    ok(ka["state"] == 6 and ka["rc"] == -105 and len(k.tx) == 3, "no answer to the auth frames: retry with -105 after three")
+    ok(k.ids[-3:] == [0x29, 0x19, 0x28], "no answer to the auth frames: air time and station are taken back: %s" % " ".join("%02x" % i for i in k.ids[-3:]))
     f, fa = r["ssid_in_conf_differs"]
     ok(fa["state"] == 6 and fa["rc"] == -102 and len(f.tx) == 0, "conf names another network: not joined")
     print("== backoff ==")

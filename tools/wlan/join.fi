@@ -1,7 +1,9 @@
 import std.rt
 import std.io
+import libc.octets
 import wlan.device
 import wlan.connect
+import wlan.iwl_card
 import wlan.iwl_ops
 import wlan.iwl_buf
 import wlan.join
@@ -9,19 +11,23 @@ import wlan.dhcp_link
 import wlan.wlanconf
 import wlan.autojoin
 
-const LOG_MAX: usize = 32
+const LOG_MAX: usize = 48
 const LOG_SLOT: usize = 2700
 const RXS: usize = 512
-const RX_MAX: usize = 12
+const RX_MAX: usize = 24
 const XID: u64 = 0x12345678
 const LATE_OFFER_IDLES: u64 = 30000
 const IDLES_PER_MS: u64 = 10
+const CMD_SCAN_REQ: u64 = 0x0D
+const CMD_TX: u64 = 0x1C
+const CMD_TIME_EVENT: u64 = 0x29
+const DEAF: u64 = 99
 
-static mut log: [u8; 86400] = [0; 86400]
-static mut log_len: [usize; 32] = [0; 32]
+static mut log: [u8; 129600] = [0; 129600]
+static mut log_len: [usize; 48] = [0; 48]
 static mut log_n: usize = 0
-static mut rxq: [u8; 6144] = [0; 6144]
-static mut rxq_len: [usize; 12] = [0; 12]
+static mut rxq: [u8; 12288] = [0; 12288]
+static mut rxq_len: [usize; 24] = [0; 24]
 static mut rxq_n: usize = 0
 static mut rxq_at: usize = 0
 static mut ssid: [u8; 64] = [0; 64]
@@ -48,6 +54,11 @@ static mut idles: u64 = 0
 static mut s_flag: [u8; 4] = [0; 4]
 static mut l_ack: usize = 0
 static mut data_n: usize = 0
+static mut scans: u64 = 0
+static mut auth_ignored: u64 = 0
+static mut te_uid: u64 = 0
+static mut answer: [u8; 20] = [0; 20]
+static mut answer_len: usize = 0
 static mut txtb: [u8; 6000] = [0; 6000]
 static mut tlen: usize = 0
 static mut conf_buf: [u8; 512] = [0; 512]
@@ -170,7 +181,14 @@ fn rx_scan_done(uid: u64, status: u64) {
     rx_put((&p[0]) as u64, 16)
 }
 
+// The answer to the last command comes before anything the firmware sends on its own, as in iwl_xport.
 fn t_poll(ctx: u64, buf: u64, room: usize) -> i64 {
+    if answer_len != 0 {
+        let len: usize = answer_len
+        answer_len = 0
+        octets.copy(buf, (&answer[0]) as u64, len as u64)
+        return len as i64
+    }
     if rxq_at >= rxq_n { return 0 }
     let n: usize = rxq_len[rxq_at]
     var i: usize = 0
@@ -189,7 +207,11 @@ fn react(cmd: u64) {
     let kind: u64 = fc0 & 0x0C
     if kind == 0 {
         let sub: u64 = fc0 >> 4
-        if sub == 11 { rx_mpdu((&s_auth[0]) as u64, l_auth) }
+        if sub == 11 && auth_ignored != 0 {
+            auth_ignored = auth_ignored - 1
+        } else if sub == 11 {
+            rx_mpdu((&s_auth[0]) as u64, l_auth)
+        }
         if sub == 0 {
             rx_mpdu((&s_assoc[0]) as u64, l_assoc)
             rx_mpdu((&s_m1[0]) as u64, l_m1)
@@ -217,6 +239,21 @@ fn react(cmd: u64) {
     }
 }
 
+fn answer_scan() {
+    scans = scans + 1
+    rx_phy(60, 6)
+    rx_mpdu((&s_beacon[0]) as u64, l_beacon)
+    rx_scan_done(scans, 1)
+}
+
+fn answer_time_event() {
+    te_uid = te_uid + 1
+    octets.zero((&answer[0]) as u64, 20)
+    octets.st8((&answer[0]) as u64, 0, CMD_TIME_EVENT)
+    octets.st32((&answer[0]) as u64, 12, te_uid)
+    answer_len = 20
+}
+
 fn t_submit(ctx: u64, buf: u64, len: usize) -> i64 {
     if log_n >= LOG_MAX || len > LOG_SLOT { return -1 }
     var i: usize = 0
@@ -226,7 +263,11 @@ fn t_submit(ctx: u64, buf: u64, len: usize) -> i64 {
     }
     log_len[log_n] = len
     log_n = log_n + 1
-    if rt.ld8(buf, 0) == 0x1C as u8 && len > 60 { react(buf) }
+    answer_len = 0
+    let cmd: u64 = octets.ld8(buf, 0)
+    if cmd == CMD_TX && len > 60 { react(buf) }
+    if cmd == CMD_SCAN_REQ { answer_scan() }
+    if cmd == CMD_TIME_EVENT && octets.ld32(buf, 8) == 1 { answer_time_event() }
     return 0
 }
 
@@ -275,29 +316,35 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     stale_offer = s_flag[0] == 1
     late_offer = s_flag[0] == 2
     late_pending = false
+    auth_ignored = 0
+    if s_flag[0] == 3 { auth_ignored = 2 }
+    if s_flag[0] == 4 { auth_ignored = DEAF }
     idles = 0
+    scans = 0
+    te_uid = 0
+    answer_len = 0
     if sl <= 0 || pl != 32 || nl != 32 { tlit("fail args"); temit(); return }
     log_n = 0
     rxq_n = 0
     rxq_at = 0
     data_n = 0
     var g: device.Device = device.device_new()
-    var o: iwl_ops.Mvm = iwl_ops.mvm_new()
+    var o: iwl_card.Mvm = iwl_card.mvm_new()
     var s: connect.Session = connect.session_new()
     var j: join.Join = join.join_new()
     var mac: [u8; 6] = [2, 0, 0, 0, 1, 0]
-    iwl_ops.ops_set_address(&o, (&mac[0]) as u64)
-    if !iwl_ops.ops_attach(&g, &o, 0, t_submit, t_poll) { tlit("fail attach"); temit(); return }
+    iwl_card.set_address(&o, (&mac[0]) as u64)
+    if !iwl_ops.attach(&g, &o, 0, t_submit, t_poll) { tlit("fail attach"); temit(); return }
     join.join_idle_set(&j, 0, idle)
-    if late_offer { join.join_clock_set(&j, clock) }
+    if late_offer || auth_ignored != 0 {
+        join.join_clock_set(&j, clock)
+        iwl_card.clock_set(&o, clock)
+    }
     join.join_snonce_set(&j, (&snonce[0]) as u64)
     if !conf_mode {
         join.join_ssid_set(&j, (&ssid[0]) as u64, sl as usize)
         join.join_pmk_set(&j, (&pmk[0]) as u64)
     }
-    rx_phy(60, 6)
-    rx_mpdu((&s_beacon[0]) as u64, l_beacon)
-    rx_scan_done(1, 1)
     var au: autojoin.Auto = autojoin.auto_new()
     var rc: i64 = 0
     var ar: i64 = 0
@@ -328,7 +375,7 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     tlit(" may ")
     if connect.may_data(&s) { tch(49) } else { tch(48) }
     tlit(" keys ")
-    tnum(iwl_ops.ops_keys_sent(&o))
+    tnum(iwl_ops.keys_sent(&o))
     tlit(" state ")
     tnum(connect.state_of(&s))
     temit()
@@ -403,7 +450,7 @@ fn run_conf(line: u64, len: usize, at: *mut usize) {
 fn run_backoff() {
     var au: autojoin.Auto = autojoin.auto_new()
     var g: device.Device = device.device_new()
-    var o: iwl_ops.Mvm = iwl_ops.mvm_new()
+    var o: iwl_card.Mvm = iwl_card.mvm_new()
     var s: connect.Session = connect.session_new()
     var j: join.Join = join.join_new()
     var now: u64 = 0
