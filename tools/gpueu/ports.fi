@@ -17,11 +17,13 @@ struct Machine {
     gen: u32,
     shader: *mut gen.Shader,
     env: *mut eval.Env,
+    env_high: *mut eval.Env, // of the lanes from 8 on
+    wide: u32, // registers per value, see sim.run
     dispatched: u32, // lanes the thread was started with
     grf: [u32; 1024],
     flags: [u32; 2],
     entry: [u32; 1088], // output entries, word * 8 + lane
-    color: [u32; 40], // four components and depth
+    color: [u32; 80], // four components and depth, each with all lanes
     colored: u32, // lanes that reached the color target
     fault: u32,
     place: u32,
@@ -30,34 +32,46 @@ struct Machine {
 fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u32) -> Machine {
     // registers nobody filled hold rubbish
     return Machine {
-        gen: gen_, shader: shader, env: env, dispatched: lanes, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], entry: [0 as u32; 1088],
-        color: [0 as u32; 40], colored: 0, fault: 0, place: 0,
+        gen: gen_, shader: shader, env: env, env_high: env, wide: 1, dispatched: lanes, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], entry: [0 as u32; 1088],
+        color: [0 as u32; 80], colored: 0, fault: 0, place: 0,
     }
 }
 
 fn registers(m: *mut Machine) -> u64 { return (&(*m).grf[0]) as u64 }
-fn word(m: *mut Machine, r: inst.Reg, k: u32, lane: u32) -> u32 { return (*m).grf[((r.nr + k) * 8 + lane) as usize] }
+fn word(m: *mut Machine, r: inst.Reg, k: u32, lane: u32) -> u32 { return (*m).grf[((r.nr + k * (*m).wide) * 8 + lane) as usize] }
+
+// environment of a lane
+fn env_of(m: *mut Machine, lane: u32) -> *mut eval.Env {
+    if lane >= 8 { return (*m).env_high }
+    return (*m).env
+}
+
+// the message must say how many lanes it has
+fn check_lanes(m: *mut Machine, code: u32, eight: u32, sixteen: u32) {
+    if (*m).wide == 1 && code != eight || (*m).wide == 2 && code != sixteen { (*m).fault = E_MESSAGE }
+}
 fn is_on(mask: u32, lane: u32) -> bool { return ((mask >> lane) & 1) != 0 }
 
 // ---- data port
 
 struct Table { base: u64, len: u64 }
 
-fn table(m: *mut Machine, index: u32) -> Table {
-    if index == 254 { return Table { base: (*(*m).env).shared, len: (*(*m).env).shared_len as u64 } }
+fn table(m: *mut Machine, index: u32, e: *mut eval.Env) -> Table {
+    if index == 254 { return Table { base: (*e).shared, len: (*e).shared_len as u64 } }
     if (index as usize) >= (*(*m).shader).nsurfaces {
         (*m).fault = E_MESSAGE
         return Table { base: 0, len: 0 }
     }
     let slot: usize = (*(*m).shader).surface[index as usize] as usize
-    return Table { base: rt.ld64((*(*m).env).buffers, slot * 2), len: rt.ld64((*(*m).env).buffers, slot * 2 + 1) }
+    return Table { base: rt.ld64((*e).buffers, slot * 2), len: rt.ld64((*e).buffers, slot * 2 + 1) }
 }
 
 fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
-    let t: Table = table(m, (*x).desc & 255)
     let kind: u32 = ((*x).desc >> 14) & 31
+    check_lanes(m, ((*x).desc >> 12) & 3, 2, 1)
     var l: u32 = 0
-    while l < 8 {
+    while l < 8 * (*m).wide {
+        let t: Table = table(m, (*x).desc & 255, env_of(m, l))
         // the unit ignores the two low bits of an address
         let at: u32 = word(m, (*x).a, 0, l) & 0xFFFFFFFC
         let inside: bool = (at as u64) + 4 <= t.len
@@ -76,7 +90,7 @@ fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
 
 // ---- sampler
 
-fn sample(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
     let message: u32 = ((*x).desc >> 12) & 31
     var first: u32 = 0
     if message == 1 || message == 2 { first = 1 }
@@ -84,19 +98,29 @@ fn sample(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     var out: [u32; 32] = [0 as u32; 32]
     var l: u32 = 0
     while l < 8 {
-        args[l as usize] = word(m, (*x).a, first, l)
-        args[(8 + l) as usize] = word(m, (*x).a, first + 1, l)
+        args[l as usize] = word(m, (*x).a, first, half * 8 + l)
+        args[(8 + l) as usize] = word(m, (*x).a, first + 1, half * 8 + l)
         l = l + 1
     }
-    let e: *mut eval.Env = (*m).env
+    let e: *mut eval.Env = env_of(m, half * 8)
     let image: u32 = (*(*m).shader).surface[((*x).desc & 255) as usize]
     let sampler: u32 = (*(*m).shader).sampler[(((*x).desc >> 8) & 15) as usize]
     let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
     f((*e).tex_ctx, (image & 255) | sampler << 8, (&args[0]) as u64, (&out[0]) as u64)
     var k: u32 = 0
     while k < 32 {
-        if is_on(mask, k % 8) { (*m).grf[((*x).dst.nr * 8 + k) as usize] = out[k as usize] }
+        let to: u32 = ((*x).dst.nr + (k / 8) * (*m).wide + half) * 8 + k % 8
+        if is_on(mask, half * 8 + k % 8) { (*m).grf[to as usize] = out[k as usize] }
         k = k + 1
+    }
+}
+
+fn sample(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    check_lanes(m, ((*x).desc >> 17) & 3, 1, 2)
+    var half: u32 = 0
+    while half < (*m).wide {
+        sample_half(m, x, mask, half)
+        half = half + 1
     }
 }
 
@@ -118,9 +142,11 @@ fn write_entry(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
 }
 
 fn write_color(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    check_lanes(m, ((*x).desc >> 8) & 7, 4, 0)
+    let lanes: u32 = 8 * (*m).wide
     var k: u32 = 0
-    while k < (*x).a_len * 8 && k < 40 {
-        if is_on(mask, k % 8) { (*m).color[k as usize] = word(m, (*x).a, k / 8, k % 8) }
+    while k < (*x).a_len * 8 && k < 5 * lanes {
+        if is_on(mask, k % lanes) { (*m).color[k as usize] = word(m, (*x).a, k / lanes, k % lanes) }
         k = k + 1
     }
     (*m).colored = mask

@@ -77,6 +77,7 @@ static void run_bench(void)
     }
     const VkFormat color = VK_FORMAT_R32G32B32A32_SFLOAT, uv = VK_FORMAT_R32G32_SFLOAT;
     const BenchScene scenes[] = {
+        { "clear", "tri.vert", "tri.frag", color, 0, 0, 0, 0, full_color, 6 },
         { "gradient", "tri.vert", "tri.frag", color, 0, 0, 0, 1, full_color, 6 },
         { "blend6", "tri.vert", "tri.frag", color, 1, 0, 0, LAYERS, full_color, 6 },
         { "nearest", "quad.vert", "quad.frag", uv, 0, 0, 1, 1, full_uv, 6 },

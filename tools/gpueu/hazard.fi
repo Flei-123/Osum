@@ -4,7 +4,7 @@
 
 import gpu.eu.inst
 
-export { Watch, watch_new, step }
+export { Watch, watch_new, step, registers }
 
 const PIPELINE: u32 = 10 // arithmetic instructions until a result is certainly there
 
@@ -99,21 +99,36 @@ fn in_flight(w: *mut Watch, token: u32) -> bool {
     return false
 }
 
+// Counted lane by lane: the compiler has a formula for it, which must not check itself.
+fn registers(r: inst.Reg, size: u32) -> u32 {
+    if r.file != inst.GRF { return 0 }
+    var most: u32 = 0
+    var k: u32 = 0
+    while k < size {
+        let element: u32 = (k / r.width) * r.vstride + (k % r.width) * r.hstride
+        let n: u32 = (r.sub + element * inst.type_bytes(r.ty)) / 32 + 1
+        if n > most { most = n }
+        k = k + 1
+    }
+    return most
+}
+
 // false = the instruction would read or overwrite a register too early
 fn step(w: *mut Watch, x: *mut inst.Inst) -> bool {
     let a: Annotation = decode(x)
     if a.waits { finish(w, a.token, a.only_read) }
     if (*x).op == inst.SYNC { return true }
     settle(w, a.distance)
-    var la: u32 = 1
-    var lb: u32 = 1
-    var ld: u32 = 1
+    var la: u32 = registers((*x).a, (*x).size)
+    var lb: u32 = registers((*x).b, (*x).size)
+    let lc: u32 = registers((*x).c, (*x).size)
+    var ld: u32 = registers((*x).dst, (*x).size)
     if inst.is_message((*x).op) {
         la = (*x).a_len
         lb = (*x).b_len
         ld = (*x).dst_len
     }
-    let fine: bool = ready(w, (*x).a, la, false) && ready(w, (*x).b, lb, false) && ready(w, (*x).c, 1, false)
+    let fine: bool = ready(w, (*x).a, la, false) && ready(w, (*x).b, lb, false) && ready(w, (*x).c, lc, false)
     if !fine || !ready(w, (*x).dst, ld, true) { return false }
     if inst.is_message((*x).op) || (*x).op == inst.MATH {
         if (*x).last { return true }
@@ -125,6 +140,6 @@ fn step(w: *mut Watch, x: *mut inst.Inst) -> bool {
         return true
     }
     (*w).count = (*w).count + 1
-    if inst.has_dst((*x).op) { mark(&(*w).wrote, (*x).dst, 1, (*w).count) }
+    if inst.has_dst((*x).op) { mark(&(*w).wrote, (*x).dst, ld, (*w).count) }
     return true
 }

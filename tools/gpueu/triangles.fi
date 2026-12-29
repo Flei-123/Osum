@@ -17,6 +17,7 @@ import gpu.gfx.surface
 import gpu.gfx.program
 import gpu.gfx.draw.types
 import gpu.gfx.draw.pen
+import gpu.gfx.draw.clear
 import numbers
 import paintshaders
 import scene
@@ -48,6 +49,8 @@ struct Rig {
     want: u64,
     vertex: [program.Program; 2], // pulled, fetched
     pixel: [program.Program; 2], // smooth, flat
+    pixel_wide: [program.Program; 2], // the same for sixteen pixels
+    clearing: program.Set,
     random: scene.Random,
 }
 
@@ -136,11 +139,36 @@ fn table(r: *mut Rig, p: *mut program.Program, scale: u32, target: u32) -> u32 {
     return t.offset
 }
 
-fn target(r: *mut Rig) -> u32 {
-    var i: surface.Image = surface.Image {
+fn image(r: *mut Rig) -> surface.Image {
+    return surface.Image {
         at: (*r).data.at, width: scene.SIZE, height: scene.SIZE, pitch: scene.SIZE * 4, format: surface.RGBA8_UNORM, shared: false,
     }
+}
+
+fn target(r: *mut Rig) -> u32 {
+    var i: surface.Image = image(r)
     return surface.image((*r).s, &i, surface.TARGET)
+}
+
+fn clear_somewhere(r: *mut Rig, p: *mut pen.Pen) {
+    var area: types.Area = random_look(r).area
+    var color: [u32; 4] = [0 as u32; 4]
+    var share: [f32; 4] = [0.0f; 4]
+    var c: usize = 0
+    while c < 4 {
+        color[c] = scene.below(&(*r).random, 251)
+        share[c] = (color[c] as f32) / 255.0f
+        c = c + 1
+    }
+    var i: surface.Image = image(r)
+    clear.clear(p, &(*r).clearing, &i, area, share)
+    scene.fill((*r).want, &area, color)
+}
+
+// the hardware chooses between eight and sixteen pixels by the size of a triangle, so every second draw offers only eight
+fn wide(r: *mut Rig, flat: bool, number: u32) -> *mut program.Program {
+    if number % 2 == 0 { return 0 as *mut program.Program }
+    return &(*r).pixel_wide[flat as usize]
 }
 
 fn add(r: *mut Rig, p: *mut pen.Pen, number: u32) {
@@ -155,7 +183,7 @@ fn add(r: *mut Rig, p: *mut pen.Pen, number: u32) {
     let pixel: *mut program.Program = &(*r).pixel[look.flat as usize]
     let start: u32 = number * PER_DRAW
     var d: types.Draw = types.Draw {
-        vertex: vertex, pixel: pixel, vertex_table: table(r, vertex, scale.offset, 0), pixel_table: table(r, pixel, 0, target(r)), fetch: &f,
+        vertex: vertex, pixel: pixel, pixel_wide: wide(r, look.flat, number), vertex_table: table(r, vertex, scale.offset, 0), pixel_table: table(r, pixel, 0, target(r)), fetch: &f,
         topology: types.LIST, cull: look.cull, clockwise: look.clockwise, viewport: viewport, area: look.area, write_mask: 15, indexed: false,
         indices: source(r, 0, 0, 0), count: PER_DRAW * 3, first: start * 3, base: 0, instances: 1, first_instance: 0,
     }
@@ -197,6 +225,7 @@ fn job(r: *mut Rig, picture: u32) -> bool {
     scene.reset((*r).data.map, ground)
     if !stream.rewind((*r).s) { return false }
     var p: pen.Pen = pen.start((*r).s)
+    clear_somewhere(r, &p)
     var k: u32 = 0
     while k < DRAWS {
         add(r, &p, k)
@@ -255,8 +284,12 @@ fn main(start: u64) -> i32 {
     var r: Rig = Rig {
         d: &d, s: &s, data: memory.make(&d, DATA_BYTES, memory.DATA), want: rt.heap_alloc(IMAGE_BYTES as usize),
         vertex: [load(&code, paintshaders.vertex(generation, false)), load(&code, paintshaders.vertex(generation, true))],
-        pixel: [load(&code, paintshaders.pixel(generation, false)), load(&code, paintshaders.pixel(generation, true))], random: scene.Random { seed: 1 },
+        pixel: [load(&code, paintshaders.pixel(generation, false, 8)), load(&code, paintshaders.pixel(generation, true, 8))],
+        pixel_wide: [load(&code, paintshaders.pixel(generation, false, 16)), load(&code, paintshaders.pixel(generation, true, 16))],
+        clearing: program.set_new(), random: scene.Random { seed: 1 },
     }
+    clear.shaders_build(&code, generation, &r.clearing)
+    if !r.clearing.ready || !r.clearing.has_wide { io.print("FAIL  the shaders of a clear do not compile\n") }
     var rc: i32 = 1
     if r.data.handle != 0 {
         if traced { rc = write_trace(&r, start) } else { rc = run(&r, start) }

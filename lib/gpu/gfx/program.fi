@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/gfx/program.fi -- a compiled shader in memory the GPU can run, together with what the hardware must know about it.
+// lib/gpu/gfx/program.fi -- compiled shaders in memory the GPU can run, together with what the hardware must know about them.
 
 import std.rt
+import gpu.ir.prog
 import gpu.i915.memory
 import gpu.i915.pool
 import gpu.eu.gen
 import gpu.eu.compile
 
-export { Program, load, unload }
+export { Program, Set, load, unload, set_new, set_build, set_free, wide_of }
 
 const PREFETCH: u64 = 128 // the cores fetch ahead; behind the last program of a buffer there must be something to fetch
 
@@ -16,6 +17,19 @@ struct Program {
     piece: pool.Piece,
     offset: u32, // start of the code, from the base the commands use
 }
+
+// the shaders of a draw
+struct Set {
+    ready: bool, // false = one of them cannot run on the GPU
+    vertex: Program,
+    pixel: Program,
+    pixel_wide: Program, // for sixteen pixels at a time
+    has_wide: bool, // false = too many values for that
+}
+
+fn nothing() -> Program { return Program { shader: gen.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0 } }
+
+fn set_new() -> Set { return Set { ready: false, vertex: nothing(), pixel: nothing(), pixel_wide: nothing(), has_wide: false } }
 
 // takes the shader over; piece.map 0 = no memory
 fn load(p: *mut pool.Pool, s: *mut gen.Shader) -> Program {
@@ -33,4 +47,45 @@ fn load(p: *mut pool.Pool, s: *mut gen.Shader) -> Program {
 fn unload(p: *mut pool.Pool, r: *mut Program) {
     pool.give(p, (*r).piece)
     (*r).piece.map = 0
+}
+
+// ---- vertex and pixel shader together
+
+fn translate(p: *mut pool.Pool, source: *mut prog.Prog, o: gen.Options, out: *mut Program) -> bool {
+    var copy: prog.Prog = prog.prog_copy(source)
+    if copy.full {
+        prog.prog_free(&copy)
+        return false
+    }
+    var s: gen.Shader = compile.compile(&copy, o)
+    prog.prog_free(&copy)
+    if s.fault != 0 { return false }
+    *out = load(p, &s)
+    return (*out).piece.map != 0
+}
+
+// modes: interpolation per input of the pixel shader, see gen.Options. The sources stay as they are.
+fn set_build(p: *mut pool.Pool, generation: u32, vertex: *mut prog.Prog, pixel: *mut prog.Prog, modes: u64, out: *mut Set) {
+    var o: gen.Options = gen.Options { gen: generation, stage: gen.VERTEX, modes: 0, local: [1, 1, 1], lanes: 8 }
+    *out = set_new()
+    if !translate(p, vertex, o, &(*out).vertex) { return }
+    o.stage = gen.PIXEL
+    o.modes = modes
+    (*out).ready = translate(p, pixel, o, &(*out).pixel)
+    o.lanes = 16
+    if (*out).ready { (*out).has_wide = translate(p, pixel, o, &(*out).pixel_wide) }
+}
+
+fn set_free(p: *mut pool.Pool, s: *mut Set) {
+    if (*s).vertex.piece.map != 0 { unload(p, &(*s).vertex) }
+    if (*s).pixel.piece.map != 0 { unload(p, &(*s).pixel) }
+    if (*s).has_wide { unload(p, &(*s).pixel_wide) }
+    (*s).ready = false
+    (*s).has_wide = false
+}
+
+// for types.Draw: 0 = there is none
+fn wide_of(s: *mut Set) -> *mut Program {
+    if (*s).has_wide { return &(*s).pixel_wide }
+    return 0 as *mut Program
 }

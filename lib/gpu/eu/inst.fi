@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/eu/inst.fi -- instructions of the Intel shader cores (EU) before encoding, and the growing list that holds them.
 //
-// An instruction runs on eight lanes unless `size` says otherwise. Registers are 32 bytes, so a 32-bit value of all lanes is one register.
+// An instruction runs on all lanes of the thread, List.lanes, unless `size` says otherwise. Registers are 32 bytes: a 32-bit value takes one
+// of them with eight lanes and two neighbours with sixteen.
 
 import std.rt
 
@@ -12,7 +13,7 @@ export {
     ILLEGAL, MOV, SEL, NOT, AND, OR, XOR, SHR, SHL, ASR, CMP, IF, ELSE, ENDIF, WHILE, BREAK, CONT, HALT, SEND, SENDC, MATH, ADD, MUL, RNDD, RNDE,
     RNDZ, MAD, NOP, SYNC, C_NONE, C_Z, C_NZ, C_G, C_GE, C_L, C_LE,
     M_INV, M_LOG, M_EXP, M_SQRT, M_SIN, M_COS, M_IQUOT, M_IREM,
-    SF_SAMPLER, SF_RENDER, SF_URB, SF_THREAD, SF_DATA, is_branch, is_message, has_dst, sources,
+    SF_SAMPLER, SF_RENDER, SF_URB, SF_THREAD, SF_DATA, is_branch, is_message, has_dst, sources, type_bytes, span, part,
 }
 
 // register files
@@ -94,7 +95,7 @@ struct Reg { file: u32, ty: u32, nr: u32, sub: u32, vstride: u32, width: u32, hs
 struct Inst {
     op: u32,
     size: u32, // lanes: 1, 4, 8 or 16
-    upper: bool, // size 4: the lanes 4..7
+    first: u32, // its lane 0 is this lane of the thread, a multiple of 4
     dst: Reg,
     a: Reg,
     b: Reg,
@@ -132,6 +133,7 @@ struct List {
     labels: u64, // instruction index per label
     nlabels: u32,
     full: bool,
+    lanes: u32, // of the thread: 8 or 16
 }
 
 fn nothing() -> Reg {
@@ -140,7 +142,7 @@ fn nothing() -> Reg {
 
 fn blank(op: u32) -> Inst {
     return Inst {
-        op: op, size: 8, upper: false, dst: nothing(), a: nothing(), b: nothing(), c: nothing(), cond: C_NONE, flag: 0, predicated: false, inverted: false,
+        op: op, size: 8, first: 0, dst: nothing(), a: nothing(), b: nothing(), c: nothing(), cond: C_NONE, flag: 0, predicated: false, inverted: false,
         saturate: false, all_lanes: false, function: 0, desc: 0, ex_desc: 0, header: false, a_len: 0, b_len: 0, dst_len: 0, last: false,
         jip: NO_LABEL, uip: NO_LABEL, joins: false, swsb: 0,
     }
@@ -151,6 +153,7 @@ fn list_new() -> List {
     let stride: u64 = size_of[Inst]() as u64
     var l: List = List {
         base: rt.heap_alloc((cap as usize) * (stride as usize)), stride: stride, n: 0, cap: cap, labels: rt.heap_alloc((MAX_LABELS as usize) * 4), nlabels: 0, full: false,
+        lanes: 8,
     }
     if l.base == 0 || l.labels == 0 { l.full = true }
     return l
@@ -186,6 +189,7 @@ fn add(l: *mut List, op: u32) -> *mut Inst {
     }
     let i: *mut Inst = at(l, (*l).n)
     unsafe { *i = blank(op) }
+    (*i).size = (*l).lanes
     (*l).n = (*l).n + 1
     return i
 }
@@ -259,6 +263,26 @@ fn abs(r: Reg) -> Reg {
     x.absolute = true
     x.negate = false
     return x
+}
+
+// of an operand with 32 bits per lane: what the lanes from 8 * k on see
+fn part(r: Reg, k: u32) -> Reg {
+    var x: Reg = r
+    if r.file == GRF && r.vstride != 0 { x.nr = r.nr + k }
+    return x
+}
+
+fn type_bytes(ty: u32) -> u32 {
+    if ty == UW || ty == W { return 2 }
+    return 4
+}
+
+// number of registers that an arithmetic instruction for `size` lanes touches with this operand
+fn span(r: Reg, size: u32) -> u32 {
+    if r.file != GRF { return 0 }
+    let k: u32 = size - 1
+    let last: u32 = (k / r.width) * r.vstride + (k % r.width) * r.hstride
+    return (r.sub + (last + 1) * type_bytes(r.ty) + 31) / 32
 }
 
 // ---- properties

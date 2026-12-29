@@ -6,6 +6,8 @@ import gpu.cpu.surface
 import gpu.cpu.state
 import vulkan.vkobj
 import vulkan.vkres
+import vulkan.intel.engine
+import vulkan.intel.targets
 
 export { Attachments, begin, begin_stencil, end, clear, area_of }
 
@@ -38,6 +40,7 @@ fn area_of(a: *mut Attachments, area: u64) -> raster.Rect {
 }
 
 fn fill_words(a: *mut Attachments, base: u64, area: u64, v: u32) {
+    engine.finish()
     let r: raster.Rect = area_of(a, area)
     var y: i64 = r.y0
     while y <= r.y1 {
@@ -54,6 +57,7 @@ fn fill_words(a: *mut Attachments, base: u64, area: u64, v: u32) {
 fn fill_bytes(a: *mut Attachments, base: u64, area: u64, v: u8) {
     let r: raster.Rect = area_of(a, area)
     if r.x0 > r.x1 { return }
+    engine.finish()
     var y: i64 = r.y0
     while y <= r.y1 {
         rt.mem_set(base + ((y * (*a).target.w + r.x0) as u64), v, (r.x1 - r.x0 + 1) as usize)
@@ -68,6 +72,14 @@ fn color_word(a: *mut Attachments, at: u64) -> u32 {
     let middle: u32 = (unorm(at, 1) << 8) | (unorm(at, 3) << 24)
     if (*a).color_format == state.FORMAT_BGRA8 { return unorm(at, 2) | (unorm(at, 0) << 16) | middle }
     return unorm(at, 0) | (unorm(at, 2) << 16) | middle
+}
+
+// at: the color as four floats
+fn clear_color(a: *mut Attachments, area: u64, at: u64) {
+    let i: *mut surface.Target = &(*a).target
+    let color: [u32; 4] = [unorm(at, 0), unorm(at, 1), unorm(at, 2), unorm(at, 3)]
+    if targets.clear(targets.image((*i).color, (*i).w, (*i).h, (*a).color_format), area_of(a, area), color) { return }
+    if engine.cpu_may_draw() { fill_words(a, (*i).color, area, color_word(a, at)) }
 }
 
 fn size_from(a: *mut Attachments, image: u64) {
@@ -88,6 +100,7 @@ fn end(a: *mut Attachments) {
 // record: colour view, clear colour (4 floats), load operations (colour, depth << 8), depth view, clear depth, area
 fn begin(a: *mut Attachments, rec: u64) {
     end(a)
+    engine.barrier()
     (*a).area = rt.ld64(rec, 7)
     let load: u64 = rt.ld64(rec, 4)
     let color: u64 = vkobj.obj_get(rt.ld64(rec, 1), vkobj.K_VIEW, 0)
@@ -98,7 +111,7 @@ fn begin(a: *mut Attachments, rec: u64) {
         (*a).target.color = vkres.res_addr(vkobj.K_IMAGE, color)
         (*a).color_format = state.FORMAT_RGBA8
         if vkobj.obj_get(color, vkobj.K_IMAGE, 4) == FORMAT_BGRA8_UNORM { (*a).color_format = state.FORMAT_BGRA8 }
-        if load & 0xFF == LOAD_CLEAR { fill_words(a, (*a).target.color, (*a).area, color_word(a, rec + 16)) }
+        if load & 0xFF == LOAD_CLEAR { clear_color(a, (*a).area, rec + 16) }
     }
     if vkres.res_addr(vkobj.K_IMAGE, depth) == 0 || vkobj.obj_get(depth, vkobj.K_IMAGE, 4) != FORMAT_D32_SFLOAT { return }
     if !(*a).open { size_from(a, depth) }
@@ -121,7 +134,7 @@ fn clear(a: *mut Attachments, rec: u64) {
     if !(*a).open { return }
     let aspects: u64 = rt.ld64(rec, 1)
     let area: u64 = rt.ld64(rec, 4)
-    if aspects & ASPECT_COLOR != 0 && (*a).target.color != 0 { fill_words(a, (*a).target.color, area, color_word(a, rec + 16)) }
+    if aspects & ASPECT_COLOR != 0 && (*a).target.color != 0 { clear_color(a, area, rec + 16) }
     if aspects & ASPECT_DEPTH != 0 && (*a).target.depth != 0 { fill_words(a, (*a).target.depth, area, rt.ld32(rec + 40, 0)) }
     if aspects & ASPECT_STENCIL != 0 && (*a).target.stencil != 0 { fill_bytes(a, (*a).target.stencil, area, (rt.ld32(rec + 44, 0) & 255) as u8) }
 }

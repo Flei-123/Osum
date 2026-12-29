@@ -16,5 +16,5 @@ check() { # <file> <command> <how often>
     elif [ "$n" -ne "$3" ]; then echo "FAIL  $(basename "$1"): $n times $2, not $3"; rc=1
     else echo "OK    $(basename "$1"): $n times $2"; fi
 }
-for chip in 22806 39497; do check "$T/draws.$chip" 3DPRIMITIVE 40; check "$T/computes.$chip" GPGPU_WALKER 16; done
+for chip in 22806 39497; do check "$T/draws.$chip" 3DPRIMITIVE 41; check "$T/computes.$chip" GPGPU_WALKER 16; done
 exit $rc

@@ -106,6 +106,7 @@ fn both_passes(g: *mut gen.Gen, tail: u32) {
     pass(g, tail)
     inst.list_free((*g).l)
     unsafe { *(*g).l = inst.list_new() }
+    (*(*g).l).lanes = (*g).o.lanes
     pass(g, tail)
 }
 
@@ -114,9 +115,9 @@ fn both_passes(g: *mut gen.Gen, tail: u32) {
 fn state(l: *mut inst.List, p: *mut prog.Prog, s: *mut shape.Shape, r: *mut alloc.Alloc, out: *mut gen.Shader, o: gen.Options) -> gen.Gen {
     let none: gen.Scope = gen.Scope { is_loop: false, top: 0, mid: 0, behind_mid: 0, end: 0, join: 0, in_else: false }
     return gen.Gen {
-        l: l, p: p, s: s, r: r, out: out, gen: o.gen, stage: o.stage, o: o, values: 0, arrays: 0, pool: [0 as u32; 64], npool: 0, spare: 0,
+        l: l, p: p, s: s, r: r, out: out, gen: o.gen, stage: o.stage, o: o, wide: o.lanes / 8, values: 0, arrays: 0, pool: [0 as u32; 64], npool: 0, spare: 0,
         condition: gen.KEEP, scope: [none; 64], depth: 0, exit: 0, behind_exit: 0, halts: flow.uses_halt(p), weights: 0, weights_linear: 0,
-        depth_reg: 0, w_reg: 0, position: 0, result: [op.NONE; 192],
+        depth_reg: 0, w_reg: 0, position: 0, reads_place: false, result: [op.NONE; 192],
     }
 }
 
@@ -124,10 +125,11 @@ fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape
     // the inputs decide where the values start, so the layout comes before the registers
     var g: gen.Gen = state(l, p, s, 0 as *mut alloc.Alloc, out, o)
     g.arrays = layout(&g)
-    g.values = g.arrays + (*p).scratch
+    g.values = g.arrays + (*p).scratch * g.wide
+    if o.lanes != 8 && (o.lanes != 16 || o.stage != gen.PIXEL) { gen.refuse(&g, gen.E_UNSUPPORTED) }
     if g.values >= gen.POOL { gen.refuse(&g, gen.E_REGISTERS) }
     if (*out).fault != 0 { return }
-    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: gen.POOL - g.values, keep_inputs: true }, p, s)
+    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: (gen.POOL - g.values) / g.wide, keep_inputs: true }, p, s)
     g.r = &r
     if r.mem == 0 { gen.refuse(&g, gen.E_MEMORY) } else {
         note_results(&g, tail)
@@ -139,6 +141,7 @@ fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape
 // instructions without dependency annotations; the simulator in tools/gpueu runs these
 fn compile_to_list(p: *mut prog.Prog, o: gen.Options, l: *mut inst.List) -> gen.Shader {
     var out: gen.Shader = gen.shader_new()
+    (*l).lanes = o.lanes
     var low: prog.Prog = prog.prog_like(p)
     let tail: u32 = lower.run(&low, p)
     var s: shape.Shape = shape.shape_new(&low)

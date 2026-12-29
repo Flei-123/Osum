@@ -15,10 +15,13 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkblit.fi` `vkwsi.fi` `vkmisc.fi` | copies, swapchain, the rest |
 | `intel/engine.fi` | the open GPU and the job in progress |
 | `intel/shaders.fi` `intel/draws.fi` | pipeline and draw for the GPU |
+| `intel/targets.fi` | render targets for the GPU, and clearing them |
 
 ## Rules
 
-- `engine.finish()` runs before the CPU touches memory a draw may have written (`touches_memory` in `vkexec.fi`).
+- `engine.finish()` runs before the CPU touches memory a draw may have written (`touches_memory` in `vkexec.fi`, and the fills in `vkattach.fi`).
+- A render pass starts with `engine.barrier()`, so the GPU sees what the pass before wrote without the CPU waiting.
 - With a GPU all device memory is GPU memory, so the CPU renderer can take over at any draw.
 
-Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device.
+Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh` on
+the CPU, `tools/vulkan/hwbench.sh DEVICE` against Mesa on a device.

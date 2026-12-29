@@ -3,7 +3,8 @@
 //
 //   random [count] [first] [size]      a small size (24) finds a readable example of a failure
 //
-// Each program runs as vertex or pixel shader, for Gen9 and Gen12, as written and optimized.
+// Each program runs as vertex or pixel shader, for Gen9 and Gen12, as written and optimized. A pixel shader also runs on sixteen lanes: these
+// are two groups of eight with the same planes, but with weights, coverage and memory of their own.
 
 import std.rt
 import std.io
@@ -35,16 +36,16 @@ struct Tally { ran: u32, refused: u32 }
 
 struct Weights { u: [u32; 8], v: [u32; 8] }
 
-fn weights() -> Weights {
-    return Weights {
-        u: [0x3E800000, 0x3F000000, 0x3E800000, 0x3F000000, 0x3F400000, 0x3F800000, 0x3F400000, 0x3F800000],
-        v: [0x3F000000, 0x3F000000, 0x3F400000, 0x3F400000, 0x3E000000, 0x3E000000, 0x3E800000, 0x3E800000],
-    }
+fn weights(half: usize) -> Weights {
+    let low: [u32; 8] = [0x3E800000, 0x3F000000, 0x3E800000, 0x3F000000, 0x3F400000, 0x3F800000, 0x3F400000, 0x3F800000]
+    let high: [u32; 8] = [0x3F000000, 0x3F000000, 0x3F400000, 0x3F400000, 0x3E000000, 0x3E000000, 0x3E800000, 0x3E800000]
+    if half == 1 { return Weights { u: high, v: low } }
+    return Weights { u: low, v: high }
 }
 
 // what the plane in the first three lanes gives in every lane
-fn interpolate(s: *mut state.State) {
-    let w: Weights = weights()
+fn interpolate(s: *mut state.State, half: usize) {
+    let w: Weights = weights(half)
     var slot: usize = 0
     while slot < 8 {
         let start: u32 = (*s).inputs[slot * 8]
@@ -61,15 +62,16 @@ fn interpolate(s: *mut state.State) {
     }
 }
 
-fn load_pixel(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State, lanes: u32) {
-    let w: Weights = weights()
+fn load_pixel(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State, r: *mut Run) {
     var l: usize = 0
-    while l < 8 {
-        (*m).grf[16 + l] = w.u[l]
-        (*m).grf[24 + l] = w.v[l]
+    while l < (*r).lanes as usize {
+        let w: Weights = weights(l / 8)
+        let to: usize = 16 + (l / 8) * 16 + l % 8
+        (*m).grf[to] = w.u[l % 8]
+        (*m).grf[to + 8] = w.v[l % 8]
         l = l + 1
     }
-    (*m).grf[15] = lanes | 0xFFFF0000
+    (*m).grf[15] = dispatched(r) | 0xFFFF0000
     var n: usize = 0
     while n < (*shader).ninputs {
         var c: usize = 0
@@ -104,13 +106,14 @@ fn load_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.Sta
 
 // ---- results
 
-fn store_pixel(m: *mut ports.Machine, s: *mut state.State, lanes: u32) {
+fn store_pixel(m: *mut ports.Machine, s: *mut state.State, r: *mut Run, half: usize) {
+    let all: usize = (*r).lanes as usize
     var k: usize = 0
     while k < 32 {
-        (*s).outputs[k] = (*m).color[k]
+        (*s).outputs[k] = (*m).color[(k / 8) * all + half * 8 + k % 8]
         k = k + 1
     }
-    (*s).killed = lanes & ((*m).colored ^ 0xFFFFFFFF)
+    (*s).killed = (*r).on[half] & (((*m).colored >> ((half * 8) as u32)) ^ 0xFFFFFFFF)
 }
 
 fn store_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State) {
@@ -127,22 +130,55 @@ fn store_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.St
 
 // ---- one program
 
-struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, data: u32 }
+struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, on: [u32; 2], data: u32 } // on: running lanes of each group of eight
 
-fn simulate(l: *mut inst.List, shader: *mut gen.Shader, r: Run, s: *mut state.State) -> u32 {
-    var e: eval.Env = state.environment(s)
-    var m: ports.Machine = ports.machine_new(r.gen, shader, &e, r.lanes)
-    if r.stage == gen.PIXEL { load_pixel(&m, shader, s, r.lanes) } else { load_vertex(&m, shader, s) }
+fn dispatched(r: *mut Run) -> u32 {
+    if (*r).lanes == 8 { return (*r).on[0] }
+    return (*r).on[0] | ((*r).on[1] << 8)
+}
+
+struct Groups { s: [state.State; 2] }
+
+// the second group has the inputs of the first one, but memory of its own
+fn fill(b: *mut Groups, data: u32) {
+    state.fill(&(*b).s[0], data)
+    state.fill(&(*b).s[1], data ^ 0x33CC33CC)
+    (*b).s[1].inputs = (*b).s[0].inputs
+}
+
+fn simulate(l: *mut inst.List, shader: *mut gen.Shader, r: *mut Run, b: *mut Groups) -> u32 {
+    let first: *mut state.State = &(*b).s[0]
+    var low: eval.Env = state.environment(first)
+    var high: eval.Env = state.environment(&(*b).s[1])
+    var m: ports.Machine = ports.machine_new((*r).gen, shader, &low, dispatched(r))
+    m.env_high = &high
+    if (*r).stage == gen.PIXEL { load_pixel(&m, shader, first, r) } else { load_vertex(&m, shader, first) }
     let rc: u32 = sim.run(&m, l)
     if rc != 0 { io.fmt_print(f"      fault {rc} at instruction {m.place} of {(*l).n}\n") }
-    if r.stage == gen.PIXEL { store_pixel(&m, s, r.lanes) } else { store_vertex(&m, shader, s) }
+    if (*r).stage == gen.VERTEX { store_vertex(&m, shader, first) } else {
+        store_pixel(&m, first, r, 0)
+        if (*r).lanes == 16 { store_pixel(&m, &(*b).s[1], r, 1) }
+    }
     return rc
 }
 
-fn agrees(p: *mut prog.Prog, want: *mut state.State, r: Run, t: *mut Tally) -> bool {
+fn matches(want: *mut Groups, got: *mut Groups, r: *mut Run) -> bool {
+    var half: usize = 0
+    while half < ((*r).lanes / 8) as usize {
+        if !state.equal(&(*want).s[half], &(*got).s[half], (*r).on[half]) {
+            state.report(&(*want).s[half], &(*got).s[half])
+            return false
+        }
+        half = half + 1
+    }
+    return true
+}
+
+fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> bool {
     var l: inst.List = inst.list_new()
-    var shader: gen.Shader = compile.compile_to_list(p, gen.Options { gen: r.gen, stage: r.stage, modes: r.modes, local: [1, 1, 1] }, &l)
-    if shader.fault == 0 && r.gen == enc.GEN12 {
+    let options: gen.Options = gen.Options { gen: (*r).gen, stage: (*r).stage, modes: (*r).modes, local: [1, 1, 1], lanes: (*r).lanes }
+    var shader: gen.Shader = compile.compile_to_list(p, options, &l)
+    if shader.fault == 0 && (*r).gen == enc.GEN12 {
         var waits: inst.List = inst.list_new()
         swsb.annotate(&l, &waits)
         inst.list_free(&l)
@@ -153,25 +189,40 @@ fn agrees(p: *mut prog.Prog, want: *mut state.State, r: Run, t: *mut Tally) -> b
     else if shader.fault != 0 { io.fmt_print(f"      refused: {shader.fault}\n") }
     else {
         (*t).ran = (*t).ran + 1
-        var b: state.State = state.blank()
-        state.fill(&b, r.data)
-        let rc: u32 = simulate(&l, &shader, r, &b)
-        fine = rc == 0 && state.equal(want, &b, r.lanes)
-        if !fine { state.report(want, &b) }
+        var b: Groups = Groups { s: [state.blank(), state.blank()] }
+        fill(&b, (*r).data)
+        fine = simulate(&l, &shader, r, &b) == 0 && matches(want, &b, r)
     }
     inst.list_free(&l)
     return fine
 }
 
-fn on_both(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
+fn reference(p: *mut prog.Prog, r: *mut Run, want: *mut Groups) -> bool {
+    fill(want, (*r).data)
+    var half: usize = 0
+    while half < 2 {
+        if (*r).stage == gen.PIXEL { interpolate(&(*want).s[half], half) }
+        if state.run_reference(p, &(*want).s[half], (*r).on[half], true) != 0 { return false }
+        half = half + 1
+    }
+    return true
+}
+
+fn on_all(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
     var r: Run = r0
-    var want: state.State = state.blank()
-    state.fill(&want, r.data)
-    if r.stage == gen.PIXEL { interpolate(&want) }
-    if state.run_reference(p, &want, r.lanes, true) != 0 { return "" }
-    if !agrees(p, &want, r, t) { return "Gen9" }
-    r.gen = enc.GEN12
-    if !agrees(p, &want, r, t) { return "Gen12" }
+    var want: Groups = Groups { s: [state.blank(), state.blank()] }
+    if !reference(p, &r, &want) { return "" }
+    let names: [str; 4] = ["Gen9", "Gen12", "Gen9, sixteen lanes", "Gen12, sixteen lanes"]
+    let generations: [u32; 2] = [enc.GEN9, enc.GEN12]
+    var ways: usize = 4
+    if r.stage == gen.VERTEX { ways = 2 }
+    var k: usize = 0
+    while k < ways {
+        r.gen = generations[k % 2]
+        r.lanes = ((k / 2 + 1) as u32) * 8
+        if !agrees(p, &want, &r, t) { return names[k] }
+        k = k + 1
+    }
     return ""
 }
 
@@ -186,7 +237,7 @@ fn try_one(seed: u32, size: u32, r: Run, t: *mut Tally) -> str {
         if optimized == 1 { optimize.optimize_math(&p) } else { optimize.lower(&p) }
         divisions.split(&p)
         if verify.verify(&p).code != 0 { return "generator wrote a bad program" }
-        result = on_both(&p, r, t)
+        result = on_all(&p, r, t)
         if result != "" { text.dump(&p) }
         prog.prog_free(&p)
         optimized = optimized + 1
@@ -196,9 +247,10 @@ fn try_one(seed: u32, size: u32, r: Run, t: *mut Tally) -> str {
 
 fn run_for(i: u32, seed: u32, modes: *mut [u8; 128]) -> Run {
     let masks: [u32; 3] = [255, 0x0F, 0xF0]
+    let k: usize = (i % 3) as usize
     var stage: u32 = gen.VERTEX
     if i % 2 == 0 { stage = gen.PIXEL }
-    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: masks[(i % 3) as usize], data: seed ^ 0x5A5A5A5A }
+    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: 8, on: [masks[k], masks[(k * 2) % 3]], data: seed ^ 0x5A5A5A5A }
 }
 
 fn main(start: u64) -> i32 {

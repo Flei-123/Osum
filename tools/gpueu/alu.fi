@@ -7,6 +7,7 @@ import gpu.ir.op
 import gpu.ir.scalar
 import gpu.eu.inst
 import gpu.eu.enc
+import hazard
 import ports
 
 export { run, select, flag, fetch }
@@ -17,11 +18,6 @@ fn set_flag(m: *mut ports.Machine, which: u32, v: u32) {
     let shift: u32 = (which & 1) * 16
     let k: usize = (which / 2) as usize
     (*m).flags[k] = ((*m).flags[k] & ((0xFFFF << shift) ^ 0xFFFFFFFF)) | (v & 0xFFFF) << shift
-}
-
-fn width_of(ty: u32) -> u32 {
-    if ty == inst.UW || ty == inst.W { return 2 }
-    return 4
 }
 
 fn extend(v: u32, ty: u32) -> u32 {
@@ -63,7 +59,7 @@ fn raw(m: *mut ports.Machine, r: inst.Reg, k: u32, size: u32) -> u32 {
     if r.file == inst.ARF { return 0 }
     var e: u32 = 0
     if size != 1 { e = (k / r.width) * r.vstride + (k % r.width) * r.hstride }
-    let w: u32 = width_of(r.ty)
+    let w: u32 = inst.type_bytes(r.ty)
     let at: usize = (r.nr * 32 + r.sub + e * w) as usize
     if at + (w as usize) > 4096 {
         (*m).fault = ports.E_REGISTER
@@ -86,7 +82,7 @@ fn put(m: *mut ports.Machine, x: *mut inst.Inst, k: u32, v: u32) {
         if r.nr >= 0x30 && r.nr < 0x32 { set_flag(m, (r.nr - 0x30) * 2 + r.sub / 2, v) }
         return
     }
-    let w: u32 = width_of(r.ty)
+    let w: u32 = inst.type_bytes(r.ty)
     let at: usize = (r.nr * 32 + r.sub + k * w) as usize
     if r.file != inst.GRF || at + (w as usize) > 4096 {
         (*m).fault = ports.E_REGISTER
@@ -177,17 +173,20 @@ fn one(x: *mut inst.Inst, a: u32) -> u32 {
     return convert(a, (*x).a.ty, (*x).dst.ty)
 }
 
-fn lane_of(x: *mut inst.Inst, k: u32) -> u32 {
-    if (*x).upper { return k + 4 }
-    return k
-}
+fn lane_of(x: *mut inst.Inst, k: u32) -> u32 { return (*x).first + k }
+
+fn is_division(x: *mut inst.Inst) -> bool { return (*x).op == inst.MATH && ((*x).cond == inst.M_IQUOT || (*x).cond == inst.M_IREM) }
+
+fn is_short(x: *mut inst.Inst, r: inst.Reg) -> bool { return hazard.registers(r, (*x).size) <= 2 }
 
 // what the hardware refuses or gets wrong without a word
 fn is_legal(m: *mut ports.Machine, x: *mut inst.Inst) -> bool {
     let n: u32 = inst.sources((*x).op)
     if n >= 2 && (*x).a.file == inst.IMM { return false }
-    if (*x).op == inst.MATH && ((*x).b.file == inst.IMM || (*x).size != 8) { return false }
-    if (*x).op == inst.MUL && (*x).a.ty != inst.F && (*m).gen == enc.GEN12 && width_of((*x).b.ty) != 2 { return false }
+    if (*x).op == inst.MATH && ((*x).b.file == inst.IMM || (*x).size < 8) { return false }
+    if is_division(x) && (*x).size != 8 { return false }
+    if !is_short(x, (*x).dst) || !is_short(x, (*x).a) || !is_short(x, (*x).b) || !is_short(x, (*x).c) { return false }
+    if (*x).op == inst.MUL && (*x).a.ty != inst.F && (*m).gen == enc.GEN12 && inst.type_bytes((*x).b.ty) != 2 { return false }
     if n == 2 && ((*x).a.ty == inst.F) != ((*x).b.ty == inst.F) { return false }
     return true
 }

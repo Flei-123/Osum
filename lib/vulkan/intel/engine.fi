@@ -10,9 +10,13 @@ import gpu.i915.memory
 import gpu.i915.pool
 import gpu.gfx.stream
 import gpu.gfx.base
+import gpu.gfx.program
+import gpu.gfx.surface
 import gpu.gfx.draw.pen
+import gpu.gfx.draw.types
+import gpu.gfx.draw.clear
 
-export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, finish, complete, cpu_may_draw }
+export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, clear_part, barrier, finish, complete, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
@@ -28,6 +32,7 @@ struct Engine {
     s: stream.Stream,
     p: pen.Pen,
     drawing: bool,
+    clearing: program.Set,
 }
 
 static mut ASKED: bool = false
@@ -66,6 +71,7 @@ fn open() -> u64 {
     (*e).code = pool.pool_new(&(*e).d, memory.CODE)
     (*e).s = stream.stream_new(&(*e).d)
     (*e).drawing = false
+    clear.shaders_build(&(*e).code, d.chip.gen, &(*e).clearing)
     return at
 }
 
@@ -98,6 +104,18 @@ fn pen_of() -> *mut pen.Pen {
     pen.prepare(&(*e).p)
     return &(*e).p
 }
+
+// false = the CPU has to do it
+fn clear_part(i: *mut surface.Image, area: types.Area, color: [f32; 4]) -> bool {
+    if !present() || !(*get()).clearing.ready { return false }
+    let p: *mut pen.Pen = pen_of()
+    if p as u64 == 0 { return false }
+    clear.clear(p, &(*get()).clearing, i, area, color)
+    return true
+}
+
+// between render passes: a pass may use what the one before it wrote
+fn barrier() { if ENGINE != 0 && (*get()).drawing { pen.barrier(&(*get()).p) } }
 
 // Tests ask for the GPU alone: a silent change to the CPU would draw the right picture and prove nothing.
 fn cpu_may_draw() -> bool {

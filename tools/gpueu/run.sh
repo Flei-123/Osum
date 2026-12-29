@@ -48,6 +48,13 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant stages group compute.fi 's/\[4, 24, 28\]/[4, 20, 24]/' &
     mutant stages entry vertex.fi 's/send_pair(g, 2 + (n as u32)/send_pair(g, 1 + (n as u32)/' &
     wait
+    mutant random unsure lower.fi 's/(depth != 0 || returned)/returned/' &
+    mutant random weights16 pixel.fi 's/weights + k \* 2 + 1/weights + 1/' &
+    mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &
+    mutant random span16 inst.fi 's/return (r.sub + (last + 1).*$/return 1/' &
+    mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
+    mutant stages place16 pixel.fi 's/QUADS + k \* 8/QUADS/' &
+    wait
 } > "$T/mutants"
 sort "$T/mutants"
 grep -q FAIL "$T/mutants" && rc=1

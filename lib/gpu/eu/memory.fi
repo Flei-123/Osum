@@ -7,11 +7,13 @@ import gpu.ir.regs.alloc
 import gpu.eu.inst
 import gpu.eu.gen
 
-export { emit, zero_vars, zero_arrays, DATA_READ, DATA_WRITE }
+export { emit, zero_vars, zero_arrays }
 
-// data port messages for eight lanes with one word each, address = byte offset per lane
-const DATA_READ: u32 = 0x6E00
-const DATA_WRITE: u32 = 0x26E00
+// data port messages with one word per lane, address = byte offset per lane
+const DATA_READ: u32 = 0x4E00
+const DATA_WRITE: u32 = 0x24E00
+const EIGHT_LANES: u32 = 0x2000
+const SIXTEEN_LANES: u32 = 0x1000
 const SHARED_TABLE: u32 = 254 // binding table entry that means shared memory
 
 fn is_const(g: *mut gen.Gen, v: u32) -> bool { return prog.ins_op((*g).p, v) == op.OP_CONST }
@@ -42,12 +44,12 @@ fn read_var(g: *mut gen.Gen, i: u32) {
     gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(gen.home(g, u), inst.UD))
 }
 
-// ---- arrays: one register per element. An index that is not constant is compared with every element
+// ---- arrays: one value per element. An index that is not constant is compared with every element
 
 fn zero_arrays(g: *mut gen.Gen) {
     var k: u32 = 0
     while k < (*(*g).p).scratch {
-        gen.one(g, inst.MOV, inst.grf((*g).arrays + k, inst.UD), inst.imm(inst.UD, 0))
+        gen.one(g, inst.MOV, inst.grf((*g).arrays + k * (*g).wide, inst.UD), inst.imm(inst.UD, 0))
         k = k + 1
     }
 }
@@ -120,29 +122,36 @@ fn per_lane(g: *mut gen.Gen, i: u32, k: u32, spare: u32) -> inst.Reg {
     return m
 }
 
+fn description(g: *mut gen.Gen, i: u32, shared: bool, message: u32) -> u32 {
+    var lanes: u32 = EIGHT_LANES
+    if (*g).wide == 2 { lanes = SIXTEEN_LANES }
+    return message | lanes | table_entry(g, i, shared)
+}
+
 fn load(g: *mut gen.Gen, i: u32, shared: bool) {
     let at: inst.Reg = per_lane(g, i, 0, gen.MESSAGE)
     let x: *mut inst.Inst = gen.one(g, inst.SEND, gen.dst(g, i, inst.UD), at)
     (*x).function = inst.SF_DATA
-    (*x).desc = DATA_READ | table_entry(g, i, shared)
-    (*x).a_len = 1
-    (*x).dst_len = 1
+    (*x).desc = description(g, i, shared, DATA_READ)
+    (*x).a_len = (*g).wide
+    (*x).dst_len = (*g).wide
 }
 
 fn store(g: *mut gen.Gen, i: u32, shared: bool) {
+    let second: u32 = gen.MESSAGE + (*g).wide
     let at: inst.Reg = per_lane(g, i, 0, gen.MESSAGE)
-    var v: inst.Reg = per_lane(g, i, 1, gen.MESSAGE + 1)
+    var v: inst.Reg = per_lane(g, i, 1, second)
     if v.nr == at.nr {
         // the two halves of a message must be different registers
-        v = inst.grf(gen.MESSAGE + 1, inst.UD)
+        v = inst.grf(second, inst.UD)
         gen.one(g, inst.MOV, v, at)
     }
     let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), at)
     (*x).b = v
     (*x).function = inst.SF_DATA
-    (*x).desc = DATA_WRITE | table_entry(g, i, shared)
-    (*x).a_len = 1
-    (*x).b_len = 1
+    (*x).desc = description(g, i, shared, DATA_WRITE)
+    (*x).a_len = (*g).wide
+    (*x).b_len = (*g).wide
     if (*g).stage == gen.PIXEL {
         // helper pixels compute, but they must not write
         (*x).predicated = true

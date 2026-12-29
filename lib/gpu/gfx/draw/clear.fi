@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/clear.fi -- fills a part of a color target with one color.
+//
+// It is a draw like any other: one triangle that is larger than the target, cut to the area by the scissor. The pixel shader only passes on
+// what the vertex shader read, so the color is fetched for three corners and not for every pixel.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.slots
+import gpu.i915.pool
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.program
+import gpu.gfx.draw.types
+import gpu.gfx.draw.pen
+
+export { shaders_build, clear }
+
+const COLOR: u32 = 0 // slot of the buffer, and location between the shaders
+const COLOR_BYTES: u32 = 16
+
+// the corners lie at (-1, -1), (3, -1) and (-1, 3), the target reaches from -1 to 1
+fn corner(p: *mut prog.Prog, axis: u32) -> u32 {
+    let bit: u32 = prog.bin(p, op.OP_AND, prog.ldin(p, op.T_I, slots.VERTEX_INDEX), prog.iconst(p, 1 + axis))
+    let far: u32 = prog.un(p, op.OP_I2F, prog.bin(p, op.OP_SHL, bit, prog.iconst(p, 2 - axis)))
+    return prog.bin(p, op.OP_FADD, far, prog.fconst(p, -1.0f))
+}
+
+fn vertex() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, slots.POSITION, corner(&p, 0))
+    prog.stout(&p, slots.POSITION + 1, corner(&p, 1))
+    prog.stout(&p, slots.POSITION + 2, prog.fconst(&p, 0.0f))
+    prog.stout(&p, slots.POSITION + 3, prog.fconst(&p, 1.0f))
+    var c: u32 = 0
+    while c < 4 {
+        prog.stout(&p, COLOR * 4 + c, prog.ldbuf(&p, op.T_I, COLOR, prog.iconst(&p, c * 4)))
+        c = c + 1
+    }
+    return p
+}
+
+// whole numbers are not interpolated
+fn pixel() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    var c: u32 = 0
+    while c < 4 {
+        prog.stout(&p, c, prog.cast(&p, op.OP_BITF, prog.ldin(&p, op.T_I, COLOR * 4 + c)))
+        c = c + 1
+    }
+    return p
+}
+
+fn shaders_build(code: *mut pool.Pool, generation: u32, out: *mut program.Set) {
+    var v: prog.Prog = vertex()
+    var p: prog.Prog = pixel()
+    program.set_build(code, generation, &v, &p, 0, out)
+    prog.prog_free(&v)
+    prog.prog_free(&p)
+}
+
+fn table(s: *mut stream.Stream, entry: u32) -> u32 {
+    let t: stream.State = stream.table(s, 1)
+    rt.st32(t.map, 0, entry)
+    return t.offset
+}
+
+fn color_buffer(s: *mut stream.Stream, color: [f32; 4]) -> u32 {
+    var values: [f32; 4] = color
+    let t: stream.State = stream.state(s, COLOR_BYTES, 64)
+    rt.mem_copy(t.map, (&values[0]) as u64, COLOR_BYTES as usize)
+    return surface.buffer(s, stream.base_of(s) + (t.offset as u64), COLOR_BYTES as u64)
+}
+
+// red, green, blue, alpha; shaders must be ready, area must lie inside the image
+fn clear(p: *mut pen.Pen, shaders: *mut program.Set, i: *mut surface.Image, area: types.Area, color: [f32; 4]) {
+    pen.prepare(p)
+    let s: *mut stream.Stream = (*p).s
+    var f: types.Fetch = types.fetch_new()
+    var d: types.Draw = types.Draw {
+        vertex: &(*shaders).vertex, pixel: &(*shaders).pixel, pixel_wide: program.wide_of(shaders), vertex_table: table(s, color_buffer(s, color)),
+        pixel_table: table(s, surface.image(s, i, surface.TARGET)), fetch: &f, topology: types.LIST, cull: types.CULL_NONE, clockwise: true,
+        viewport: [0.0f, 0.0f, (*i).width as f32, (*i).height as f32, 0.0f, 1.0f], area: area, write_mask: 15, indexed: false,
+        indices: types.Source { at: 0, bytes: 0, stride: 0, per_instance: false }, count: 3, first: 0, base: 0, instances: 1, first_instance: 0,
+    }
+    pen.draw(p, &d)
+}

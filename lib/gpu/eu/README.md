@@ -17,8 +17,10 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 
 ## Rules
 
-- Eight lanes per thread. Registers: what the hardware fills, arrays, values up to g91, constants, scratch, results, messages from g112.
-- No spilling: a program that needs more registers is refused (`E_REGISTERS`) and the caller draws on the CPU.
+- Eight lanes per thread; pixel shaders also exist with sixteen (`Options.lanes`), where a value takes two registers. Registers: what the
+  hardware fills, arrays, values up to g91, constants, scratch, results, messages from g114.
+- No spilling: a program that needs more registers is refused (`E_REGISTERS`). The caller then does without the sixteen
+  lanes, or draws on the CPU.
 - One color target so far.
 - The cores treat denormals as zero in arithmetic, round `FMAD` once and only approximate sin, cos, exp2, log2, sqrt and division.
   The evaluator can do the same (`Env.gpu_floats`).
