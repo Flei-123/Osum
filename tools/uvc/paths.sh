@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/uvc/paths.sh -- gate "uvcpaths": the camera has ONE stream start path (static check, no QEMU).
+# tools/uvc/paths.sh -- gate "uvcpaths": the camera has ONE stream start path and ONE ring refill path (static check, no QEMU).
 #   bash tools/uvc/paths.sh
 # MEASURES: PROBE/COMMIT, endpoint retune and SET_INTERFACE to a streaming setting are called from uvstream.start_controlled only;
-#   the bind (usbuvc.fi) never streams; the bind-time capture and the old per-bind retune module are gone.
+#   the bind (usbuvc.fi) never streams; the bind-time capture and the old per-bind retune module are gone;
+#   the isoc ring is refilled by the USB completion path (usbbind.service) only, never by readers, poll or the idle loop.
 # CONTROL RUNS: a copy of the driver with a second caller / a bind-time stream turns every rule red.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -39,6 +40,8 @@ check_tree() {
     rule 0 "$(grep -Ev '^\s*//' "$root/$BIND" | grep -Ec 'uvgrab\.(set_alt|negotiate|capture|queue_slot)|uvstream\.start|isoc_queue')" "the bind does not stream"
     rule 0 "$(ls "$root/kernel/usb/usb/usbuvcctx.fi" 2>/dev/null | wc -l)" "the per-bind retune module is gone"
     rule 0 "$(grep -rEl 'fn capture\(' "$root/$UVC" | wc -l)" "no bind-time capture function"
+    rule 1 "$(grep -rEh 'uvstream\.pump' "$root/kernel" --include='*.fi' | grep -Evc '^\s*//')" "the ring has one refill caller"
+    rule 1 "$(grep -Ec '^\s*uvstream\.pump\(state\)' "$root/kernel/usb/usb/usbbind.fi")" "that caller is the USB completion path"
 }
 
 check_tree "$HERE" > "$T/tree.out"
@@ -50,13 +53,14 @@ done < "$T/tree.out"
 mutate() {
     local name=$1 file=$2 line=$3
     mkdir -p "$T/$name"
-    tar -C "$HERE" --exclude=.git -cf - kernel/drv/video kernel/usb/usb/usbuvc.fi kernel/init/bootv4l2.fi | tar -C "$T/$name" -xf -
+    tar -C "$HERE" --exclude=.git -cf - kernel/drv/video kernel/usb/usb/usbuvc.fi kernel/usb/usb/usbbind.fi kernel/init/bootv4l2.fi | tar -C "$T/$name" -xf -
     printf '%s\n' "$line" >> "$T/$name/$file"
 }
 mutate second_start "$UVC/uvstream.fi" '    let _x: bool = uvgrab.negotiate_frame(state, 0)'
 mutate second_retune "$UVC/uvstream.fi" '    let _y: bool = uvctx.retune(state, 0)'
 mutate bind_stream "$BIND" '    uvgrab.set_alt(state, 0)'
-for m in second_start second_retune bind_stream; do
+mutate reader_refill kernel/drv/video/v4l2/v4l2dev.fi '    uvstream.pump(state)'
+for m in second_start second_retune bind_stream reader_refill; do
     check_tree "$T/$m" > "$T/$m.out"
     if grep -q '^FAIL' "$T/$m.out"; then
         ok "control $m: turns red"

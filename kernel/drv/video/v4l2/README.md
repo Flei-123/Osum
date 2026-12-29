@@ -12,9 +12,10 @@ negotiate a format, map buffers and stream.
 - Callers: kernel/sys (`sxdosum` ioctl, `sysfd` open, `sysevent` poll, `sysmem` mmap, `sysfile` fstat rdev), kernel/fs
   (`devfs` + `devvideo` node, `file` close hook), kernel/tasks.fi (idle loop calls `v4l2dev.idle`).
 - Rules: one open descriptor; S_FMT and REQBUFS are refused while streaming (EBUSY), S_FMT also while buffers exist;
-  DQBUF blocks (pumping the ring in 250 us steps) unless O_NONBLOCK; unplug makes DQBUF fail with ENODEV and poll report
+  DQBUF sleeps until a frame completes (the USB completion path refills the ring and kicks the pollers) unless O_NONBLOCK; unplug makes DQBUF fail with ENODEV and poll report
   POLLERR|POLLHUP; ioctls with a wrong structure size fail with ENOTTY.
 - Not done: read()/write() I/O, USERPTR/DMABUF, controls (VIDIOC_QUERYCTRL, brightness, ...), frame interval selection,
   multi-planar and metadata nodes, more than 4 buffers, frames above 4 MiB.
 - Tests: `tools/uvc/qemu.sh` (cases v4l2*, kernel self-test `uvcstream` in kernel/init/bootv4l2.fi), `tools/uvc/guest.sh` (real
   syscalls through `kernel/user/camsnap.fi`).
+- `/dev/video0` is 0666 (`fs/devvideo`): the desktop user opens it directly; gate step `camsnap desktop` in tools/uvc/guest.sh.

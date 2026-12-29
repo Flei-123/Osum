@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-import drv.video.uvc.uvstream
 import drv.video.v4l2.v4l2buf
 import drv.video.v4l2.v4l2fmt
 import drv.video.v4l2.v4l2uapi
 import lib.errno
+import lib.kstate
+import lib.kstate.ksproc
+import sched.sched
 import sched.signal
+import sched.time
 import sys.sysuser
 
 export { run, dispatch }
 
 const DIR_WRITE: u64 = 1
 const DIR_READ: u64 = 2
-const WAIT_SPIN_US: u64 = 250
-const WAIT_SPINS: u64 = 20000 // about 5 s, then DQBUF gives up with EIO instead of hanging a task for ever
+const WAIT_LIMIT_NS: u64 = 5000000000 // then DQBUF gives up with EIO instead of hanging a task for ever
 
 fn expected_size(nr: u64) -> u64 {
     if nr == v4l2uapi.NR_QUERYCAP {
@@ -122,10 +124,12 @@ fn run(state: u64, req: u64, a: u64) -> u64 {
     return run_format(state, nr, a)
 }
 
+// Sleeps until the completion path kicks the pollers for a finished frame; the one tick deadline only serves
+// the signal and timeout checks.
 fn wait_dqbuf(state: u64, me: u64, a: u64) -> u64 {
-    var spins: u64 = 0
-    while spins < WAIT_SPINS {
-        uvstream.pump_wait(state, WAIT_SPIN_US)
+    let give_up: u64 = time.mono_ns(state) + WAIT_LIMIT_NS
+    while time.mono_ns(state) < give_up {
+        let seen: u64 = sched.poll_seq(state)
         let r: u64 = v4l2buf.dqbuf(state, a)
         if r != errno.E_AGAIN {
             return r
@@ -133,7 +137,7 @@ fn wait_dqbuf(state: u64, me: u64, a: u64) -> u64 {
         if signal.interrupted(state, me) {
             return errno.E_INTR
         }
-        spins = spins + 1
+        sched.poll_sleep(state, seen, kstate.get(state, ksproc.TICKS) + 1)
     }
     return errno.E_IO
 }

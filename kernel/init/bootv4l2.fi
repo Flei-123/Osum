@@ -12,7 +12,8 @@ import lib.errno
 import libc.octets
 import serial
 import usb.usb
-import drv.video.uvc.uvstream
+import drv.usb.xhci
+import sched.sched
 import diag.cmdopt
 
 export { run }
@@ -129,6 +130,14 @@ fn take_frame(state: u64, a: u64, last_seq: u64) {
     let _q: u64 = queue(state, idx)
 }
 
+// One round of waiting for the camera in the boot context: take USB completions (with an interrupt armed this only
+// finds what is left), which refills the camera ring.
+fn wait_usb(state: u64) {
+    usb.poll(state)
+    xhci.udelay(state, PUMP_US)
+    sched.yield_now(state)
+}
+
 // Dequeue `want` frames; statistics land in the got_* cells. Stops on an error other than "nothing ready".
 fn collect(state: u64, want: u64) -> u64 {
     got_frames = 0
@@ -138,7 +147,7 @@ fn collect(state: u64, want: u64) -> u64 {
     var spin: u64 = 0
     var r: u64 = 0
     while got_frames < want && spin < spin_limit {
-        uvstream.pump_wait(state, PUMP_US)
+        wait_usb(state)
         let a: u64 = buf_arg(0)
         r = v4l2ioctl.run(state, ioc(v4l2uapi.NR_DQBUF, v4l2uapi.SIZE_BUFFER), a)
         if r == 0 {
@@ -258,7 +267,7 @@ fn poll_check(state: u64) {
     let before: u64 = v4l2dev.poll_bits(state)
     var spin: u64 = 0
     while v4l2dev.poll_bits(state) == 0 && spin < spin_limit {
-        uvstream.pump_wait(state, PUMP_US)
+        wait_usb(state)
         spin = spin + 1
     }
     rec(8, before, v4l2dev.poll_bits(state), 0)
@@ -275,7 +284,7 @@ fn unplug_phase(state: u64) {
     while r != errno.E_NODEV && spin < spin_limit * UNPLUG_FACTOR {
         usb.poll(state)
         usb.hotplug_work(state)
-        uvstream.pump_wait(state, PUMP_US)
+        wait_usb(state)
         r = v4l2ioctl.run(state, ioc(v4l2uapi.NR_DQBUF, v4l2uapi.SIZE_BUFFER), buf_arg(0))
         if r == 0 {
             let _q: u64 = queue(state, v4l2uapi.rd32((&kbuf[0]) as u64, 0))

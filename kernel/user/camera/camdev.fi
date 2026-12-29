@@ -13,7 +13,7 @@ import camera.camres
 export {
     scan, open_camera, close_camera, poll_frame, select_size, state, camera_count, camera_index, frame, frame_width,
     frame_height, frame_seq, frame_bytes, fourcc, last_errno,
-    ST_CLOSED, ST_LIVE, ST_NONE, ST_BUSY, ST_FAIL
+    ST_CLOSED, ST_LIVE, ST_NONE, ST_BUSY, ST_FAIL, ST_DENIED, ST_OPEN_FAILED, ST_BANDWIDTH
 }
 
 const ST_CLOSED: u64 = 0
@@ -21,6 +21,9 @@ const ST_LIVE: u64 = 1
 const ST_NONE: u64 = 2
 const ST_BUSY: u64 = 3
 const ST_FAIL: u64 = 4
+const ST_DENIED: u64 = 5
+const ST_OPEN_FAILED: u64 = 6
+const ST_BANDWIDTH: u64 = 7
 
 const MAX_CAMERAS: u64 = 4
 // 8 MiB hold a 1920x1080 XRGB frame (8294400 bytes), the largest size a UVC camera of this driver streams.
@@ -28,7 +31,12 @@ const FRAME_CAP: u64 = 8388608
 const NO_WAIT_MS: u64 = 0
 const BUF_USED_AT: u64 = 8
 const BUF_INDEX_AT: u64 = 0
+const E_PERM: u64 = 1
+const E_NOENT: u64 = 2
+const E_NXIO: u64 = 6
+const E_ACCES: u64 = 13
 const E_NODEV: u64 = 19
+const E_NOSPC: u64 = 28
 
 static mut s_state: u64 = 0
 static mut s_fd: u64 = 0
@@ -83,8 +91,22 @@ fn fourcc() -> u64 {
     return s_fourcc
 }
 
-// Counts the camera nodes; a node another process holds open (EBUSY) still counts. Call it with no stream open of
-// our own: our descriptor would make our own node look busy.
+// Why a camera node did not open: only a missing device may be reported as "no camera".
+fn open_error_state(e: u64) -> u64 {
+    if e == E_NOENT || e == E_NODEV || e == E_NXIO {
+        return ST_NONE
+    }
+    if e == v4l2cli.E_BUSY {
+        return ST_BUSY
+    }
+    if e == E_ACCES || e == E_PERM {
+        return ST_DENIED
+    }
+    return ST_OPEN_FAILED
+}
+
+// Counts the camera nodes; a node that exists but does not open (busy, no permission) still counts, so the page can
+// say why. Call it with no stream open of our own: our descriptor would make our own node look busy.
 fn scan() -> u64 {
     s_count = 0
     var i: u64 = 0
@@ -96,7 +118,7 @@ fn scan() -> u64 {
         if !v4l2cli.failed(r) {
             let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, r)
             s_count = s_count + 1
-        } else if v4l2cli.errno_of(r) == v4l2cli.E_BUSY {
+        } else if open_error_state(v4l2cli.errno_of(r)) != ST_NONE {
             s_count = s_count + 1
         }
         i = i + 1
@@ -134,7 +156,9 @@ fn begin_stream(fd: u64, w: u64, h: u64) -> bool {
     if !negotiate(fd, want, w, h) {
         return false
     }
-    if v4l2cli.failed(v4l2cli.start_stream(fd)) {
+    let started: u64 = v4l2cli.start_stream(fd)
+    if v4l2cli.failed(started) {
+        s_errno = v4l2cli.errno_of(started)
         return false
     }
     camres.collect(fd, s_fourcc, s_w, s_h)
@@ -166,17 +190,18 @@ fn open_camera(index: u64) -> u64 {
     let r: u64 = v4l2cli.open_video_n(index, v4l2cli.O_RDWR)
     if v4l2cli.failed(r) {
         s_errno = v4l2cli.errno_of(r)
-        s_state = ST_NONE
-        if v4l2cli.errno_of(r) == v4l2cli.E_BUSY {
-            s_state = ST_BUSY
-        }
+        s_state = open_error_state(s_errno)
         return s_state
     }
     s_fd = r
     s_state = ST_LIVE
+    s_errno = 0
     if !begin_stream(r, 0, 0) {
         release()
         s_state = ST_FAIL
+        if s_errno == E_NOSPC {
+            s_state = ST_BANDWIDTH
+        }
     }
     return s_state
 }
