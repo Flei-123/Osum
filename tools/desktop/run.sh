@@ -433,9 +433,7 @@ for e in bottom top left right; do
     # the text, per character
     check_text "$L" "$P" "start"
     check_text "$L" "$P" "clock"
-    check_text "$L" "$P" "battery"
-    # the network field is an icon only (`field_without_text`): there is no text to check,
-    # the field has to be there
+    # network and battery are symbols only: there is no text to check, the field has to be there
     has "$L" "taskbar: field net " "[$e] the network field is there (icon only)"
     check_text "$L" "$P" "button"
     # a vertical bar has to wrap or shrink -- never clip. Whatever it
