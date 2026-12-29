@@ -56,11 +56,11 @@ The table as the program has it, longest match wins:
 NEVER   /device            device key, machine identity, TPM handles
         /state/session     session tokens -- "this machine is logged in"
         /etc/machine-id    the identity a reinstall must not inherit
-        device.key, local.token, freeviewer/identity.txt
+        device.key, local.token, freeviewer/identity.txt, etc/pin
 SECRET  /secrets           the password vault and everything like it
         /config/vpn/keys   the private halves of VPN profiles
         .ssh/              personal SSH keys
-        etc/shadow         password hashes: slow to crack, not safe
+        etc/shadow(.alt)   password hashes: slow to crack, not safe
         wlan.conf, wlan.profiles, wlan.eap, wlan.cnf
         xremote.secret, odb.token, dbgsrv.token, ssh_host_ed25519_key
 PLAIN   everything else

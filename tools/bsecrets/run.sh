@@ -25,12 +25,14 @@ etc/wlan.eap|MARK-school-login
 esp/wlan.cnf|MARK-esp-copy
 etc/xremote.secret|MARK-remote-password
 etc/shadow|MARK-password-hash
+etc/shadow.alt|MARK-previous-hash
 etc/ssh/ssh_host_ed25519_key|MARK-host-key
 users/ada/.ssh/id_ed25519|MARK-user-ssh-key
 etc/odb.token|MARK-debug-token
 etc/dbgsrv.token|MARK-server-token"
 # Machine identity never travels, not even sealed.
 NEVER="etc/jarvis/device.key|MARK-device-key
+etc/pin|MARK-pin-hash
 etc/social/local.token|MARK-session-token
 var/xremote/.config/freeviewer/identity.txt|MARK-remote-identity"
 PLAIN="users/ada/notes.txt|MARK-ordinary-note"
