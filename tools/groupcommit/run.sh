@@ -57,7 +57,9 @@ echo "== barriers =="
 # change out and hide a sync(2) that did nothing.
 [ "$(scenario sync "" "touch /tmp/a;sync;echo MARK;sleep 30;exit" 0)" = 1 ] && ok "sync(2) persists the group before kill -9" || bad "file lost after sync + kill -9"
 [ "$(scenario exit "" "touch /tmp/a;exit" none)" = 1 ] && ok "script end (shutdown path) persists the group" || bad "file lost after graceful shutdown"
-[ "$(scenario idle "" "touch /tmp/a;echo MARK;sleep 30;exit" 3)" = 1 ] && ok "idle flush persists the group within 3 s" || bad "file lost after 3 s idle + kill -9"
+# The 3 s are slept inside the guest: on a loaded host the vCPU loses timer ticks, and a
+# wall-clock wait can end before the guest has reached the flush interval at all.
+[ "$(scenario idle "" "touch /tmp/a;sleep 3;echo MARK;sleep 30;exit" 0)" = 1 ] && ok "idle flush persists the group within 3 s" || bad "file lost after 3 s idle + kill -9"
 [ "$(scenario nogroup nogroup "touch /tmp/a;echo MARK;sleep 30;exit" 0.1)" = 1 ] && ok "counter-proof nogroup: per-op commit survives kill -9 right away" || bad "nogroup lost the file"
 echo "== window (informational) =="
 echo "  INFO  kill -9 0.1 s after the op, group commit: file present = $(scenario window "" "touch /tmp/a;echo MARK;sleep 30;exit" 0.1)"
