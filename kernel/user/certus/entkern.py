@@ -129,6 +129,21 @@ def host_asm(s):
     return s
 
 
+# Root profile `app` forbids inline asm, so libc.cpuid goes through osum_cpuid in kernel/user/sysstub.s.
+def host_cpuid(s):
+    for reg, name in enumerate(('eax', 'ebx', 'ecx', 'edx')):
+        body = (f'fn {name}(leaf: u64, sub: u64) -> u64 {{\n'
+                '    var regs: [u64; 4] = [0 as u64; 4]\n'
+                '    osum_cpuid(leaf, sub, (&regs[0 as usize]) as u64)\n'
+                f'    return regs[{reg} as usize]\n'
+                '}')
+        s, n = re.subn(rf'fn {name}\(leaf: u64, sub: u64\) -> u64 \{{\n    return asm\([^}}]*\}}', lambda m: body, s)
+        if n != 1:
+            print(f'libc/cpuid.fi: {name} not found', file=sys.stderr)
+            sys.exit(1)
+    return s + '\n#[allow_escape]\nextern fn osum_cpuid(leaf: u64, sub: u64, out: u64) -> u64;\n'
+
+
 def schlicht(s, name='?'):
     s = profil_gone(s, name)
     if name == 'ulib.fi':
@@ -137,6 +152,8 @@ def schlicht(s, name='?'):
     return osum_bus5(op, a1, a2, a3, a4)
 }''', s, count=1, flags=re.S)
         s += '\nextern fn osum_bus5(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64;\n'
+    if name == 'libc/cpuid.fi':
+        s = host_cpuid(s)
     if name == 'xfer.fi':
         s = re.sub(r'fn bus5\(op: u64, a1: u64, a2: u64, a3: u64, a4: u64\) -> u64 \{\n    return asm\([^}]*?\n\}',
                    '''fn bus5(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {

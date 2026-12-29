@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
+. tools/lib/kernellink.sh
 firnenv_need_firnc1
 FC1=$FIRNC1
 LDSCRIPT=kernel/kernel.ld
@@ -136,17 +137,8 @@ build_stage() { # 0 = firnc0, 1 = firnc1
         || { bad "firnc$s does not compile the kernel"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/u$s.o" >>"$TMPD/e$s" 2>&1 \
         || { bad "firnc$s does not compile uprog.fi"; return 1; }
-    ld -n -T "$LDSCRIPT" \
-        --defsym=KERNEL_MAIN="_F$s.kernel_main" \
-        --defsym=KERNEL_TRAP="_F$s.trap__entry" \
-        --defsym=KERNEL_SYSCALL="_F$s.sys__entry" \
-        --defsym=KERNEL_TASK_MAIN="_F$s.tasks__main" \
-        --defsym=KERNEL_USER_START="_F$s.proccopy__user_start" \
-        --defsym=KERNEL_AP_MAIN="_F$s.smp__ap_main" \
-        --defsym=USER_MAIN="_F$s.u_enter" \
-        -o "$TMPD/k$s.elf" "$TMPD/boot.o" "$TMPD/isr.o" "$TMPD/switch.o" \
-        "$TMPD/smp.o" "$TMPD/hv.o" "$TMPD/k$s.o" "$TMPD/u$s.o" 2>"$TMPD/ld$s.err" \
-        || { bad "firnc$s: ld failed on the kernel"; return 1; }
+    kernel_link "$LDSCRIPT" "_F$s." "$TMPD/k$s.elf" "$TMPD" \
+        "$TMPD/k$s.o" "$TMPD/u$s.o" 2>"$TMPD/ld$s.err" || { bad "firnc$s: ld failed on the kernel"; return 1; }
     objcopy -O elf32-i386 "$TMPD/k$s.elf" "$TMPD/k$s.mb" 2>/dev/null
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 \

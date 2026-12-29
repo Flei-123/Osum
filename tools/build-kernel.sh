@@ -79,6 +79,7 @@ OHNE_TUNNEL=0
 [[ $TUNNEL == off ]] && OHNE_TUNNEL=1
 
 . "$ROOT/tools/lib/firnenv.sh"
+. "$ROOT/tools/lib/kernellink.sh"
 export FIRNLIB="${KERNEL_FIRNLIB:-$ROOT/lib}"
 firnenv_need_firnc1
 
@@ -267,9 +268,6 @@ done
 # (docs/SELF_HOSTING.md im Firn-Repo).
 P="_F${STUFE}."
 
-# The ring 3 program sits in the same image. Only its entry point stays visible, so both may use the same library module.
-objcopy --keep-global-symbol="${P}u_enter" "$TMP/uprog.o" || exit 1
-
 # ==================================================== RUNDE PROTOKOLL
 # ZWEIMAL BINDEN, UND DANACH NACHRECHNEN.
 #
@@ -279,16 +277,7 @@ binde() { # $1 = osym-Objekt, $2 = Ausgabe
         script="$TMP/kernel-base.ld"
         sed "s/^    \. = 1M;/    . = $KERNEL_BASE;/" kernel/kernel.ld > "$script"
     fi
-    ld -n -T "$script" \
-        --defsym=KERNEL_MAIN="${P}kernel_main" \
-        --defsym=KERNEL_TRAP="${P}trap__entry" \
-        --defsym=KERNEL_SYSCALL="${P}sys__entry" \
-        --defsym=KERNEL_TASK_MAIN="${P}tasks__main" \
-        --defsym=KERNEL_USER_START="${P}proccopy__user_start" \
-        --defsym=KERNEL_AP_MAIN="${P}smp__ap_main" \
-        --defsym=USER_MAIN="${P}u_enter" \
-        -o "$2" "$TMP/boot.o" "$TMP/isr.o" "$TMP/switch.o" \
-        "$TMP/smp.o" "$TMP/hv.o" "$TMP/k.o" "$TMP/uprog.o" $1 \
+    kernel_link "$script" "$P" "$2" "$TMP" "$TMP/k.o" "$TMP/uprog.o" $1 \
         2> >(grep -vE 'GNU-stack|deprecated|LOAD segment with RWX' >&2)
 }
 
