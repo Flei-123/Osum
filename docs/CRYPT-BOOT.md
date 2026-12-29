@@ -14,10 +14,11 @@ Install
 Boot prompt (kernel/crypto/cryptboot.fi)
 - Appears when the root partition carries the OSUMCRYPT header. Five tries, `*` echo; then no mount.
 - Test rig only: `kryptopw=<pass>` on the kernel command line skips the prompt.
-- Keyboard: PS/2 (i8042, the built-in keyboard of most laptops) and USB HID keyboards, with the stored layout.
-  The recovery key is typed with or without the '-' (on a German layout '-' is left of the right shift key).
-- Not covered: a keyboard behind a transport the kernel only brings up after the root mount (I2C HID,
-  Bluetooth) was not tested; QEMU is the only test bed so far.
+- Keyboard: PS/2 (i8042), USB HID, Surface Aggregator (SAM, e.g. Surface Laptop 4) and I2C HID, with the
+  stored layout. The recovery key is typed with or without the '-' (German layout: '-' is left of the right
+  shift key). Only PS/2 and USB are proven by the gate; SAM and I2C HID are untested at this prompt.
+- While the prompt waits, typed keys are kept out of the serial log and the hang watch stays quiet.
+- Not covered: Bluetooth keyboards. On a Surface, keep a USB keyboard at hand for the first encrypted start.
 
 Passphrase AND recovery key lost = data lost. Changing the passphrase later is not offered yet.
 

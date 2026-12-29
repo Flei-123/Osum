@@ -15,10 +15,9 @@
 // WHERE THE PASSPHRASE COMES FROM
 //   1. `kryptopw=...` on the command line (test beds only: it shows up in the boot log).
 //      A wrong one is refused at once (no prompt) so a gate cannot hang.
-//   2. Otherwise the boot prompt: typed on the PS/2 keyboard (the port is polled, so no
-//      interrupt is needed), echoed as `*`, Enter to confirm, Backspace to correct,
-//      MAX_TRY attempts. A USB-only keyboard is not read here (firmware USB emulation
-//      ends when the kernel takes over; open item in docs/CRYPTO-ERASE.md).
+//   2. Otherwise the boot prompt: PS/2, USB HID, Surface Aggregator and I2C HID keyboards,
+//      echoed as `*`, Enter to confirm, Backspace to correct, MAX_TRY attempts.
+//      Keyboards that are not covered: docs/CRYPT-BOOT.md.
 profile kernel
 
 import serial
@@ -28,7 +27,9 @@ import block.blk
 import crypto.krypto
 import drv.hid.kbd
 import usb.usb
+import drv.hid.inputpump
 import crypto.passform
+import diag.devwait
 
 export { boot_unlock, R_PLAIN, R_OPEN, R_FAIL, MAX_TRY }
 
@@ -38,14 +39,24 @@ const R_FAIL: u64 = 2
 const MAX_TRY: u64 = 5
 const PW_MAX: u64 = 120
 
+// No interrupt handler or desktop loop runs yet: every keyboard transport is polled from here.
+// All of them were started in the device stage, which runs before the root mount.
+fn poll_keyboards(state: u64) {
+    // Waiting for the user is not a lockup: keeps the hang watch quiet at the prompt.
+    devwait.touch()
+    // The 8042 is read like its interrupt handler does it (it checks the status bits itself).
+    kbd.irq(state)
+    usb.poll(state)
+    // Surface Aggregator and I2C HID keyboards. The pointer drain is the one that never calls into the
+    // window server, which does not exist yet.
+    inputpump.poll_pointer(state)
+}
+
 // Read one line from the keyboard into `buf` (octets, no terminator). Returns the length.
 fn read_line(state: u64, buf: u64) -> u64 {
     var n: u64 = 0
     while true {
-        // Poll the 8042 like the interrupt handler does (it checks the status bits itself).
-        kbd.irq(state)
-        // The USB stack is already up at root-mount time (S_DEVICE runs first); poll it for USB keyboards.
-        usb.poll(state)
+        poll_keyboards(state)
         while kbd.waiting(state) > 0 {
             let c: u64 = kbd.take(state)
             if c == 13 || c == 10 {
@@ -96,9 +107,38 @@ fn boot_unlock(state: u64, dev: u64, first: u64, count: u64) -> u64 {
     return r
 }
 
+// MAX_TRY lines from the keyboard; R_OPEN as soon as one opens a key slot.
+fn prompt(state: u64, dev: u64, first: u64) -> u64 {
+    var m_pw: [u8; 20] = "crypt: passphrase: \0"
+    var m_ok: [u8; 22] = "crypt: unlocked slot=\0"
+    var m_bad: [u8; 32] = "crypt: wrong passphrase, fails=\0"
+    var m_lock: [u8; 32] = "crypt: locked, root not mounted\0"
+    var buf: [u8; 128] = [0 as u8; 128]
+    let bp: u64 = (&buf[0]) as u64
+    var tries: u64 = 0
+    while tries < MAX_TRY {
+        serial.puts((&m_pw[0]) as u64)
+        let n: u64 = read_line(state, bp)
+        if open_with(state, dev, first, bp, n) {
+            wipe(bp, 128)
+            serial.puts((&m_ok[0]) as u64)
+            serial.dec(krypto.slot_of(state))
+            serial.nl()
+            return R_OPEN
+        }
+        wipe(bp, 128)
+        serial.puts((&m_bad[0]) as u64)
+        serial.dec(krypto.fails(state))
+        serial.nl()
+        tries = tries + 1
+    }
+    serial.puts((&m_lock[0]) as u64)
+    serial.nl()
+    return R_FAIL
+}
+
 fn ask(state: u64, dev: u64, first: u64) -> u64 {
     var m_enc: [u8; 35] = "crypt: root partition is encrypted\0"
-    var m_pw: [u8; 20] = "crypt: passphrase: \0"
     var m_ok: [u8; 22] = "crypt: unlocked slot=\0"
     var m_bad: [u8; 32] = "crypt: wrong passphrase, fails=\0"
     var m_cmd: [u8; 44] = "crypt: using kryptopw from the command line\0"
@@ -129,26 +169,8 @@ fn ask(state: u64, dev: u64, first: u64) -> u64 {
         return R_FAIL
     }
     // 2. the boot prompt
-    var buf: [u8; 128] = [0 as u8; 128]
-    let bp: u64 = (&buf[0]) as u64
-    var tries: u64 = 0
-    while tries < MAX_TRY {
-        serial.puts((&m_pw[0]) as u64)
-        let n: u64 = read_line(state, bp)
-        if open_with(state, dev, first, bp, n) {
-            wipe(bp, 128)
-            serial.puts((&m_ok[0]) as u64)
-            serial.dec(krypto.slot_of(state))
-            serial.nl()
-            return R_OPEN
-        }
-        wipe(bp, 128)
-        serial.puts((&m_bad[0]) as u64)
-        serial.dec(krypto.fails(state))
-        serial.nl()
-        tries = tries + 1
-    }
-    serial.puts((&m_lock[0]) as u64)
-    serial.nl()
-    return R_FAIL
+    kbd.mute_key_log(true)
+    let result: u64 = prompt(state, dev, first)
+    kbd.mute_key_log(false)
+    return result
 }

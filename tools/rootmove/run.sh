@@ -43,9 +43,19 @@ fi
 if [ -n "${ORACLE_ONLY:-}" ]; then echo "ROOTMOVE: $pass passed, $fail failed"; [ $fail = 0 ]; exit; fi
 
 echo "== 2. build =="
-PROGS="sh ls cat echo rm mkdir df sync fsck ota growfill diskctl dualcli" APPS=" " \
-    bash tools/install/build.sh "$T/build" > "$T/build.log" 2>&1 || { bad "build"; tail -20 "$T/build.log"; exit 1; }
-ok "image built"
+build_image() {
+    PROGS="sh ls cat echo rm mkdir df sync fsck ota growfill diskctl dualcli" APPS=" " \
+        bash tools/install/build.sh "$1" > "$T/build.log" 2>&1
+}
+# BUILD_DIR=<dir> keeps and reuses the image (debugging)
+if [ -n "${BUILD_DIR:-}" ] && [ -f "$BUILD_DIR/quelle.crc" ]; then
+    ln -s "$BUILD_DIR" "$T/build"
+else
+    mkdir -p "${BUILD_DIR:-$T/build}"
+    [ -z "${BUILD_DIR:-}" ] || ln -s "$BUILD_DIR" "$T/build"
+    build_image "$T/build" || { bad "build"; tail -20 "$T/build.log"; exit 1; }
+fi
+ok "image ready"
 
 DISK="$T/disk.img"
 PW=zyx-geheim9
@@ -70,9 +80,10 @@ dd if=/dev/urandom of="$DISK" bs=1M seek=$((REC_START / MIB)) count=8 conv=notru
 WIN_SUM=$(sum "$WIN_START" $((SHRUNK_MIB * MIB)))
 REC_SUM=$(sum "$REC_START" "$REC_SECT")
 
+[ -z "${BUILD_ONLY:-}" ] || exit 0
 echo "== 3. install beside, encrypted =="
 CRC=$(cat "$T/build/quelle.crc")
-BOOT_LIMIT=900 boot inst "modfs modcrc=$CRC script=dualcli /dev/sda --yes --crypt $PW;sync" \
+BOOT_LIMIT=900 boot inst "modfs modcrc=$CRC script=dualcli /dev/sda --yes --name sda --crypt $PW;sync" \
     -initrd "$T/build/quelle.img"
 finish_guest
 has "$T/inst.txt" 'install: recovery key = [0-9]{5}(-[0-9]{5}){7}' "the recovery key is shown"
@@ -97,7 +108,7 @@ ESP_SUM=$(sum 2048 204800)
 echo "== 5. power cuts during the move =="
 for cut in 'copying percent=40' 'verifying percent=50'; do
     boot cut "kryptopw=$PW script=sync"
-    if wait_line cut "rootmove: $cut"; then ok "reached '$cut'"; else bad "no '$cut'"; tail -5 "$T/cut.txt"; fi
+    if wait_line cut "rootmove: $cut"; then ok "reached '$cut'"; else bad "no '$cut'"; grep -aE 'rootmove:|crypt:|panic|part:' "$T/cut.txt" | tail -12; tail -3 "$T/cut.txt"; fi
     power_off
     same "$(part 4 4)" ofs "after the cut the old root is still the root"
 done
@@ -122,17 +133,21 @@ if grep -aq '^fsck: fixed' "$T/again.txt"; then bad "fsck had to repair"; else o
 
 echo "== 7. the boot prompt: wrong passphrase, recovery key, German layout, USB keyboard =="
 boot rec ""
-wait_line rec 'crypt: passphrase:' && type_keys rec $(keys_of wrongpass us) ret
+# longer than the hang watch allows a busy kernel (soft limit 20 s): waiting for the user is not a hang
+wait_line rec 'crypt: passphrase:' && sleep 25 && type_keys rec $(keys_of wrongpass us) ret
 if wait_line rec 'crypt: wrong passphrase' 60; then ok "a wrong passphrase is refused"; else bad "wrong passphrase"; fi
 type_keys rec $(keys_of "$KEY" us) ret
 if wait_line rec 'crypt: unlocked slot=1' 90; then ok "the recovery key opens (slot 1, with '-')"; else bad "recovery key"; tail -5 "$T/rec.txt"; fi
+if grep -aq 'hang: cpu' "$T/rec.txt"; then bad "the hang watch reports the waiting prompt"; else ok "no hang report while the prompt waits"; fi
+if grep -aq 'key: ' "$T/rec.txt"; then bad "typed secrets appear in the log"; else ok "typed secrets stay out of the log"; fi
 power_off
 python3 -I tools/rootmove/disk.py "$DISK" set-layout 1
 boot de ""
 wait_line de 'crypt: passphrase:' && type_keys de $(keys_of "$PW" de) ret
 if wait_line de 'crypt: unlocked slot=0' 90; then ok "German layout: z and y as printed on the keys"; else bad "German layout"; tail -5 "$T/de.txt"; fi
 power_off
-boot usb "" -machine pc,i8042=off -device qemu-xhci -device usb-kbd
+# "usb" starts the USB stack, as the installed boot entry does
+boot usb usb -machine pc,i8042=off -device qemu-xhci -device usb-kbd
 wait_line usb 'crypt: passphrase:' && type_keys usb $(keys_of "$PW" de) ret
 if wait_line usb 'crypt: unlocked slot=0' 90; then ok "a USB keyboard answers the prompt"; else bad "USB keyboard"; tail -5 "$T/usb.txt"; fi
 power_off
