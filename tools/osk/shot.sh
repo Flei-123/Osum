@@ -20,6 +20,6 @@ esac
 WIGAPP="wigapp=/bin/osktest"
 [ "${2:-}" = badscan ] && WIGAPP="$WIGAPP,badscan"
 O="$TMPD/o"
-bash tools/design/eh6.sh "$O" res=$RES accel=kvm ton=ja mode=light progs="$PROGS" lang=en tafel=nein drehbuch="$SCENE" "extra=$WIGAPP $EDID_WORD" > "$TMPD/o.log" 2>&1 < /dev/null
+bash tools/design/eh6.sh "$O" res=$RES accel=kvm ton=ja mode=light progs="$PROGS" lang=en tafel=nein drehbuch="$SCENE" "extra=$WIGAPP $EDID_WORD keylog" > "$TMPD/o.log" 2>&1 < /dev/null
 mkdir -p "$OUTD"; cp "$O"/*.ppm "$O/serial.txt" "$O/fahren.log" "$OUTD/" 2>/dev/null
 ls "$OUTD" | tr '\n' ' '; tail -3 "$TMPD/o.log"

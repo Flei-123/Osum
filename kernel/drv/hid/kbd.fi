@@ -33,10 +33,10 @@ import ipc.tip
 import pwr.blchain
 import pwr.hkdiag
 import drv.hid.kbdrepeat
+import drv.hid.keylog
 import drv.evdev.evsrc
 
 export {
-    mute_key_log,
     irq, ghosts, rescue, rescued, on_code, translate, shifted, take, waiting,
     hot_take, hot_waiting, push_hot, MAX_KEYS, HOT_SLOTS,
     code_of, layout, set_layout, switches, LAYOUTS, L_US, L_DE, L_UK, L_FR, L_ES, L_IT, L_RU,
@@ -421,12 +421,12 @@ fn on_code_inner(state: u64, code: u64) {
     // (E0 1C) were dropped by `arrow` and are caught here as well.
     if ext == 1 && code == 0x35 {
         deliver(state, 47) // '/'
-        say_key(47)
+        keylog.key(47)
         return
     }
     if ext == 1 && code == 0x1C {
         deliver(state, 10)
-        say_key(10)
+        keylog.key(10)
         return
     }
     if ext == 0 && code >= 0x47 && code <= 0x53
@@ -435,7 +435,7 @@ fn on_code_inner(state: u64, code: u64) {
         let kp: u64 = keypad(state, code)
         if kp != 0 {
             deliver(state, kp)
-            say_key(kp)
+            keylog.key(kp)
             return
         }
         if code != 0x4C {
@@ -501,7 +501,7 @@ fn on_code_inner(state: u64, code: u64) {
             deliver(state, 51) // ';3' = Alt
             deliver(state, 126)
             kstate.add(state, ksio.K11_OFF + ksio.KB_SEQS, 1)
-            say_seq(an)
+            keylog.seq(an)
             return
         }
         old_key(state, code)
@@ -518,7 +518,7 @@ fn on_code_inner(state: u64, code: u64) {
         num_send(state, fn_n)
         deliver(state, 126)
         kstate.add(state, ksio.K11_OFF + ksio.KB_SEQS, 1)
-        say_seq(fn_n)
+        keylog.seq(fn_n)
         return
     }
     if code == 0x57 {
@@ -540,7 +540,7 @@ fn on_code_inner(state: u64, code: u64) {
         let m_up: u64 = mods_of(state)
         if m_up == 0 {
             deliver(state, 14)
-            say_key(14)
+            keylog.key(14)
             return
         }
         deliver(state, 27)
@@ -550,7 +550,7 @@ fn on_code_inner(state: u64, code: u64) {
         deliver(state, 48 + m_up)
         deliver(state, 65) // 'A'
         kstate.add(state, ksio.K11_OFF + ksio.KB_SEQS, 1)
-        say_seq(65)
+        keylog.seq(65)
         return
     }
     if ext == 1 {
@@ -579,7 +579,7 @@ fn on_code_inner(state: u64, code: u64) {
             deliver(state, final)
         }
         kstate.add(state, ksio.K11_OFF + ksio.KB_SEQS, 1)
-        say_seq(final)
+        keylog.seq(final)
         return
     }
     // 24.09.2026: SHIFT+TAB IS THE BACKWARD TAB, and it arrived as a
@@ -598,9 +598,7 @@ fn on_code_inner(state: u64, code: u64) {
         deliver(state, 91)
         deliver(state, 90)
         kstate.add(state, ksio.K11_OFF + ksio.KB_SEQS, 1)
-        var s_bt: [u8; 12] = "key: ESC[Z\0\0"
-        serial.puts((&s_bt[0]) as u64)
-        serial.nl()
+        keylog.back_tab()
         return
     }
     let lay_now: u64 = kstate.get(state, ksio.K11_OFF + ksio.KB_LAYOUT)
@@ -678,7 +676,7 @@ fn on_code_inner(state: u64, code: u64) {
             deliver(state, cmod)
             deliver(state, 126)
             kstate.add(state, ksio.K11_OFF + ksio.KB_SEQS, 1)
-            say_seq(cn)
+            keylog.seq(cn)
             return
         }
         let low: u64 = c | 32
@@ -782,7 +780,7 @@ fn emit(state: u64, cp: u64) {
         deliver(state, (b[i as usize]) as u64)
         i = i + 1
     }
-    say_cp(cp, (&b[0]) as u64, n)
+    keylog.text(cp, (&b[0]) as u64, n)
 }
 
 static mut super_rein: u64 = 0
@@ -1104,13 +1102,7 @@ fn old_key(state: u64, code: u64) {
     if kstate.get(state, ksio.K11_OFF + ksio.KB_CTRL) == 1 {
         m = m | 4
     }
-    var s_ak: [u8; 12] = "kbd: alt c=\0"
-    var s_am: [u8; 6] = " mod=\0"
-    serial.puts((&s_ak[0]) as u64)
-    serial.dec(c)
-    serial.puts((&s_am[0]) as u64)
-    serial.dec(m)
-    serial.put(10 as u8)
+    keylog.alt(c, m)
     push_hot(state, c, m)
 }
 
@@ -1148,71 +1140,6 @@ fn hot_take(state: u64) -> u64 {
 
 // --------------------------------------------------------- die Meldung
 
-// While a secret is typed, no key may reach the serial log (it is kept and readable later).
-static mut key_log_muted: bool = false
-
-fn mute_key_log(muted: bool) {
-    key_log_muted = muted
-}
-
-fn say_key(c: u64) {
-    if key_log_muted {
-        return
-    }
-    var label: [u8; 6] = "key: \0"
-    serial.puts((&label[0]) as u64)
-    if c == 10 {
-        var word: [u8; 8] = "[enter]\0"
-        serial.puts((&word[0]) as u64)
-    } else if c < 32 {
-        serial.put(94 as u8)
-        serial.put((c + 64) as u8)
-    } else {
-        serial.put(c as u8)
-    }
-    serial.nl()
-}
-
-fn say_cp(cp: u64, b: u64, n: u64) {
-    if key_log_muted {
-        return
-    }
-    var label: [u8; 6] = "key: \0"
-    serial.puts((&label[0]) as u64)
-    if cp == 10 {
-        var word: [u8; 8] = "[enter]\0"
-        serial.puts((&word[0]) as u64)
-    } else if cp < 32 {
-        serial.put(94 as u8)
-        serial.put((cp + 64) as u8)
-    } else {
-        var i: u64 = 0
-        while i < n {
-            serial.put(__mmio_read8((b +% i) as *mut u8))
-            i = i + 1
-        }
-    }
-    if cp >= 0x80 {
-        var u: [u8; 4] = " U+\0"
-        serial.puts((&u[0]) as u64)
-        hex4(cp)
-    }
-    serial.nl()
-}
-
-fn hex4(v: u64) {
-    var i: u64 = 4
-    while i > 0 {
-        i = i - 1
-        let d: u64 = (v >> (i * 4)) & 15
-        if d < 10 {
-            serial.put((48 + d) as u8)
-        } else {
-            serial.put((55 + d) as u8)
-        }
-    }
-}
-
 fn say_layout(n: u64) {
     var label: [u8; 14] = "kbd: layout=\0\0"
     serial.puts((&label[0]) as u64)
@@ -1224,25 +1151,3 @@ fn say_layout(n: u64) {
     serial.nl()
 }
 
-fn say_seq(final: u64) {
-    if key_log_muted {
-        return
-    }
-    var label: [u8; 6] = "key: \0"
-    serial.puts((&label[0]) as u64)
-    serial.put(27 as u8)
-    serial.put(91 as u8)
-    if final > 255 {
-        serial.put((final - 256) as u8)
-        serial.put(126 as u8)
-    } else {
-        if final >= 10 {
-            serial.put((48 + (final / 10)) as u8)
-        }
-        serial.put((48 + (final % 10)) as u8)
-        serial.put(59 as u8)  // ';'
-        serial.put(53 as u8)  // '5' = Steuerung
-        serial.put(126 as u8) // '~'
-    }
-    serial.nl()
-}

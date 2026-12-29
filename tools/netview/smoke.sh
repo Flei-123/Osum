@@ -17,7 +17,7 @@ echo "workdir $TMPD"
 GPROGS="desktop taskbar settings launcher explorer widgetdemo locate netview edit sh echo ls cat ps"
 MONO=assets/osum-mono.ttf
 SANS=assets/osum-sans.ttf
-GBASE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs"
+GBASE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs keylog"
 
 if [ ! -s "$TMPD/k0.mb" ] || [ -n "${REBUILD:-}" ]; then
     bash tools/build-kernel.sh "$TMPD/k0.mb" --stufe 0 > "$TMPD/k.log" 2>&1 \

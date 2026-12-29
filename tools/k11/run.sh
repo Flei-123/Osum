@@ -331,7 +331,7 @@ lauf() { # abbild name kommandozeile [weitere qemu-argumente]
     local name=$1 zeile=$2
     shift 2
     timeout 180 $QEMU_X86 -kernel "$TMPD/k0.mb" -m 256 \
-        -append "$zeile" -serial "file:$TMPD/$name.txt" -display none \
+        -append "$zeile keylog" -serial "file:$TMPD/$name.txt" -display none \
         -no-reboot -drive "file=$TMPD/live-$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" >/dev/null 2>&1
     local rc=$?
@@ -641,7 +641,7 @@ tipp_lauf() { # name abbild kommandozeile muster tasten...
     rm -f "$sock" "$TMPD/$name.txt" "$TMPD/$name.rc"
     cp "$abbild" "$TMPD/live-$name.img"
     ( timeout 180 $QEMU_X86 -kernel "$TMPD/k0.mb" -m 256 \
-        -append "$zeile" -serial "file:$TMPD/$name.txt" -display none \
+        -append "$zeile keylog" -serial "file:$TMPD/$name.txt" -display none \
         -no-reboot $VGA_STD \
         -drive "file=$TMPD/live-$name.img,format=raw,if=ide,index=0" \
         -monitor "unix:$sock,server,nowait" \

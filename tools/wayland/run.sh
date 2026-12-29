@@ -81,7 +81,7 @@ if [ -f "$TMPD/wltest" ]; then
     ACCEL=""
     [ -w /dev/kvm ] && ACCEL="-accel kvm -cpu host"
     timeout 180 $QEMU -kernel "$TMPD/k.mb" -m 256 $ACCEL \
-        -append "osum nokbd noring3 script=wltest;exit" \
+        -append "osum nokbd noring3 keylog script=wltest;exit" \
         -serial "file:$TMPD/run.txt" -display none -no-reboot \
         -drive "file=$TMPD/disk.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1

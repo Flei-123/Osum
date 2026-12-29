@@ -155,6 +155,9 @@ def main():
     if not m:
         raise SystemExit("no `osum <hash>` string in the kernel (built from git?)")
     commit = m.group(1).decode()
+    # drv/hid/keylog.fi marks a kernel that can write typed keys (passwords) to the log.
+    if b"osum-keylog-test-build" in data:
+        raise SystemExit("this kernel can log keystrokes (gate build): build it with OSUM_KEYLOG=off")
     count = int(opt["--count"] or subprocess.check_output(
         ["git", "-C", HERE, "rev-list", "--count", "HEAD"]).decode())
     out = os.path.join(feed, "system", chan)

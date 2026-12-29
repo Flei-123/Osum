@@ -82,7 +82,7 @@ echo "== 2. boot: glib-hello, then wayd + gtk4-hello =="
 SOCK="$TMPD/mon.sock"; rm -f "$SOCK"
 ACC=(); [ -w /dev/kvm ] && ACC=(-accel kvm -cpu host)
 timeout 700 qemu-system-x86_64 "${ACC[@]}" -kernel "$TMPD/k0.img" -m 1536 \
-    -append "gfx disp wm wmdauer wmshell osum vfs bus ${KARGS:-} script=sh /t/g.sh;exit" \
+    -append "gfx disp wm wmdauer wmshell osum vfs bus ${KARGS:-} keylog script=sh /t/g.sh;exit" \
     -serial "file:$TMPD/ser.txt" -display none -no-reboot -vga std \
     -monitor "unix:$SOCK,server,nowait" \
     -drive "file=$TMPD/disk.img,format=raw,if=ide,index=0" \

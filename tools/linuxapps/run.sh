@@ -78,7 +78,7 @@ DRV=(-drive "$FILE,if=ide,index=0")
 [ "$DRIVE" = ahci ] && DRV=(-device ahci,id=ahci -drive "$FILE,if=none,id=d0" -device ide-hd,drive=d0,bus=ahci.0)
 [ "$DRIVE" = nvme ] && DRV=(-drive "$FILE,if=none,id=d0" -device nvme,drive=d0,serial=fxnvme)
 SOCK="$OUT/mon.sock"; rm -f "$SOCK"
-timeout "$TMO" qemu-system-x86_64 "${ACC[@]}" -smp "${SMP:-1}" -kernel "$KERNEL" -m "$MEM" -append "$KARGS" \
+timeout "$TMO" qemu-system-x86_64 "${ACC[@]}" -smp "${SMP:-1}" -kernel "$KERNEL" -m "$MEM" -append "keylog $KARGS" \
     -serial "file:$OUT/ser.txt" -display none -no-reboot -monitor "unix:$SOCK,server,nowait" "${DRV[@]}" \
     ${QEMU_EXTRA:-} -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$OUT/qemu.txt" 2>&1 &
 QPID=$!

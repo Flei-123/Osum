@@ -85,6 +85,7 @@ esac
 # settings file can switch the signature check off. Only gate kernels use the "test" profile.
 KEY_PROFILE=transition
 if [ "$IMAGE_PROFILE" = public ]; then
+    [ "${OSUM_KEYLOG:-off}" = off ] || fehler "a delivered image must not log keys: unset OSUM_KEYLOG"
     KEY_PROFILE=release
     export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
     [ -r "$OSUM_MODULE_SEED" ] || fehler "release image needs the release module seed $OSUM_MODULE_SEED (set OSUM_KEY_DIR)"

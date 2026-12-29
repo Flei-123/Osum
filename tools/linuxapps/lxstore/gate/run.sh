@@ -94,7 +94,7 @@ ACCEL="-cpu ${OSUM_CPU:-Haswell}"
 [ -r /dev/kvm ] && [ -w /dev/kvm ] && ACCEL="-accel kvm -cpu host"
 started=$SECONDS
 timeout "$LIMIT" qemu-system-x86_64 $ACCEL -smp 1 -kernel "$T/k0.img" -m 4096 \
-    -append "osum vfs nokbd bus gfx disp nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=sh /t/s.sh;exit" \
+    -append "osum vfs nokbd bus gfx disp nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 keylog script=sh /t/s.sh;exit" \
     -serial "file:$T/guest.log" -display none -no-reboot -monitor "unix:$T/mon.sock,server,nowait" \
     -netdev user,id=n0 -device e1000,netdev=n0,mac=52:54:00:0a:0b:0c \
     -drive "file=$T/disk.img,format=raw,if=ide,index=0" \

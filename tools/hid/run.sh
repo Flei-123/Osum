@@ -39,7 +39,7 @@ IMG="$TMPD/osum.mb"
 lauf() { # name kommandozeile [qemu-args...]
     local name=$1 app=$2
     shift 2
-    timeout 60 $QEMU_X86 -kernel "$IMG" -m 256 -append "$app" \
+    timeout 60 $QEMU_X86 -kernel "$IMG" -m 256 -append "$app keylog" \
         -serial "file:$TMPD/$name.txt" -display none -no-reboot \
         "$@" -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
     echo $?

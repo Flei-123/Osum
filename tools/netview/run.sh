@@ -219,7 +219,7 @@ server_down() {
     sleep 0.3
 }
 
-BASE="osum nokbd nosched noproc nofs noring3"
+BASE="osum nokbd nosched noproc nofs noring3 keylog"
 NETARGS="nic nip=$OSUM_IP/24 ngw=$HOST_IP nsvc=0 nwait=0"
 
 # run_script <script> <outfile> [extra-kernel-words] [no-nic]
@@ -435,7 +435,7 @@ mkdir -p "$SHOTS"
 GPROGS="desktop taskbar settings launcher explorer widgetdemo locate netview edit sh echo ls cat ps"
 MONO=assets/osum-mono.ttf
 SANS=assets/osum-sans.ttf
-GBASE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs"
+GBASE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs keylog"
 
 grc=0
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
