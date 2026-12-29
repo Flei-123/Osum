@@ -41,7 +41,7 @@ whoever finds them**.
 ## 3. Three classes
 
 Every path in the backup set falls into exactly one class. The
-classification lives in `kernel/user/bsec.fi`, **in the program**, not in
+classification lives in `kernel/user/bstore/bsclass.fi`, **in the program**, not in
 a file on the stick -- a policy an attacker can edit is not a policy.
 
 | class | what | in the backup? |
@@ -56,11 +56,19 @@ The table as the program has it, longest match wins:
 NEVER   /device            device key, machine identity, TPM handles
         /state/session     session tokens -- "this machine is logged in"
         /etc/machine-id    the identity a reinstall must not inherit
+        device.key, local.token, freeviewer/identity.txt, etc/pin
 SECRET  /secrets           the password vault and everything like it
-        /etc/shadow        password hashes: slow to crack, not safe
         /config/vpn/keys   the private halves of VPN profiles
+        .ssh/              personal SSH keys
+        etc/shadow(.alt)   password hashes: slow to crack, not safe
+        wlan.conf, wlan.profiles, wlan.eap, wlan.cnf
+        xremote.secret, odb.token, dbgsrv.token, ssh_host_ed25519_key
 PLAIN   everything else
 ```
+
+Credential files are matched by name, and every entry is judged by its place in
+the backed up tree and by its real path, so backing up a sub-directory (`/etc`)
+does not turn a secret into ordinary data. Gate: `tools/bsecrets`.
 
 `/device` matches the **directory itself**, not only things inside it, so
 a class (c) folder does not appear in the snapshot even as an empty
