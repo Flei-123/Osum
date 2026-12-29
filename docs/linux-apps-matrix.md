@@ -51,9 +51,9 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 
 | program | install | start | input | open | save | close | 2nd start | evidence |
 |---|---|---|---|---|---|---|---|---|
-| LibreOffice Writer | ok (23.12.) | ok | ok | untested | ok (`.docx`, file present, content not checked) | untested | untested | 28.12., one run |
+| LibreOffice Writer | ok (29.12.) | ok | ok | untested | ok (`.docx`, opened on the host, typed text in it) | untested | untested | 29.12., `deskapps` |
 | LibreOffice Calc | ok (23.12.) | ok (23.12.) | ok (23.12.) | ok (23.12., dialog lists files) | ok (23.12., `.ods`) | untested | untested | 23.12. |
-| LibreOffice Impress | ok (23.12.) | ok (template dialog) | untested | untested | untested | untested | untested | 28.12., one run |
+| LibreOffice Impress | ok (29.12.) | ok (editor after the template chooser) | ok (keys change the window) | untested | untested | untested | untested | 29.12., `deskapps` |
 | GridCraft (spreadsheet) | ok (23.12.) | ok | ok | ok | ok | ok | untested | 23.12. |
 | PdfCraft (PDF reader) | untested | ok | ok | ok (dialog) | untested | untested | untested | 23.12. |
 | mpv | untested | ok | ok | untested | - | untested | untested | GUI apps table below |

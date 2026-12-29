@@ -12,8 +12,9 @@ import wayd.wd_objtab
 import wayd.wd_xdgnav
 import wayd.wd_subtree
 import wayd.wd_view
+import wayd.wd_dragicon
 
-export { rd32_at, paint_begin, blit_sub, paint_main, blit_around, blit_done }
+export { rd32_at, see_through, sync_window_alpha, paint_begin, blit_sub, blit_around, blit_done }
 
 static mut paint_blend: bool = false
 
@@ -23,11 +24,36 @@ static mut paint_client: u64 = 0
 
 static mut paint_upto: u64 = 0
 
-static mut paint_ax: i64 = 0
+// The window carries per-pixel alpha, so the pixels written into it keep theirs.
+static mut paint_see_through: bool = false
 
-static mut paint_ay: i64 = 0
+const OPAQUE_ALPHA: u64 = 0xFF000000
+const RGB_MASK: u64 = 0x00FFFFFF
 
-static mut paint_win: u64 = 0
+// A popup or drag icon with an alpha buffer is a per-pixel-alpha window: the window server blends it over whatever is
+// behind, also where it hangs over the edge of its parent (wayd itself only knows the pixels of one client).
+fn see_through(c: u64, sid: u64) -> bool {
+    if wd_xdgnav.popup_of(c, sid) == 0 && !wd_dragicon.is_icon(c, sid) {
+        return false
+    }
+    var bid: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    if bid == 0 {
+        bid = wd_objtab.aux_get(c, sid)
+    }
+    return bid != 0 && wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
+}
+
+// Setting the flag recomposes the screen, and it only changes with the buffer format: skip it otherwise.
+fn sync_window_alpha(c: u64, sid: u64, win: u64, created: bool) {
+    let last: u64 = wd_objtab.aux_get(c, sid)
+    let next: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    if !created && last != 0 && wd_objtab.aux_get(c, last) == wd_objtab.aux_get(c, next) {
+        return
+    }
+    if wd_xdgnav.popup_of(c, sid) != 0 || wd_dragicon.is_icon(c, sid) {
+        ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_PIXEL_ALPHA, see_through(c, sid) as u64)
+    }
+}
 
 fn fill_colour(win: u64, x: u64, y: u64, run: u64, colour: u64) {
     kcall.sys4(wd_wmcall.WM_FILL, win, (x << 16) | y, (run << 16) | 1, colour)
@@ -42,7 +68,7 @@ fn paint_begin(c: u64, win: u64, upto: u64, blend: bool) {
     paint_client = c
     paint_upto = upto
     paint_layers_ready = false
-    paint_win = win
+    paint_see_through = see_through(c, wd_subtree.root_surface(c, upto))
 }
 
 fn held_buffer(c: u64, sid: u64) -> u64 {
@@ -80,39 +106,41 @@ fn layer_children(c: u64, par: u64, bx: i64, by: i64, upto: u64) -> bool {
     return false
 }
 
-fn layer_tree(c: u64, root: u64, upto: u64) {
-    let win: u64 = wd_xdgnav.window_of_surface(c, root)
-    if win == 0 || root == upto {
-        return
-    }
-    let bx: i64 = (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_X, 0) as i64) + (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_INX, 0) as i64) - (wd_xdgnav.geom_origin(c, root, 0) as i64)
-    let by: i64 = (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_Y, 0) as i64) + (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_INY, 0) as i64) - (wd_xdgnav.geom_origin(c, root, 1) as i64)
-    layer_add(c, root, bx, by)
-    let _reached: bool = layer_children(c, root, bx, by, upto)
-}
-
+// The layers below `paint_upto` in window pixels: the surfaces of its own tree, bottom first.
 fn layers_prepare() {
     let c: u64 = paint_client
     wl_backdrop.reset()
     paint_layers_ready = true
-    paint_ax = (ulib.sys(wd_wmcall.WM_INFO, paint_win, wd_wmcall.WI_X, 0) as i64) + (ulib.sys(wd_wmcall.WM_INFO, paint_win, wd_wmcall.WI_INX, 0) as i64)
-    paint_ay = (ulib.sys(wd_wmcall.WM_INFO, paint_win, wd_wmcall.WI_Y, 0) as i64) + (ulib.sys(wd_wmcall.WM_INFO, paint_win, wd_wmcall.WI_INY, 0) as i64)
     let root: u64 = wd_subtree.root_surface(c, paint_upto)
-    let pop: u64 = wd_xdgnav.popup_of(c, root)
-    if pop != 0 {
-        layer_tree(c, wd_subtree.root_surface(c, wd_xdgnav.surface_of_xdg(c, wd_objtab.obj_get(c, pop, wd_state.O_B))), 0)
+    if root == paint_upto {
+        return
     }
-    layer_tree(c, root, paint_upto)
+    let bx: i64 = 0 - (wd_xdgnav.geom_origin(c, root, 0) as i64)
+    let by: i64 = 0 - (wd_xdgnav.geom_origin(c, root, 1) as i64)
+    layer_add(c, root, bx, by)
+    let _reached: bool = layer_children(c, root, bx, by, paint_upto)
 }
 
+fn window_pixel(argb: u64) -> u64 {
+    if paint_see_through {
+        return argb
+    }
+    return argb & RGB_MASK
+}
+
+// (x, y) are window pixels.
 fn shade(raw: u64, x: i64, y: i64) -> u64 {
-    if !paint_blend || (raw >> 24) == 255 {
-        return raw & 0xFFFFFF
+    var source: u64 = raw
+    if !paint_blend {
+        source = raw | OPAQUE_ALPHA
+    }
+    if (source >> 24) == 255 {
+        return window_pixel(source)
     }
     if !paint_layers_ready {
         layers_prepare()
     }
-    return wl_backdrop.over(raw, wl_backdrop.sample(paint_ax + x, paint_ay + y))
+    return window_pixel(wl_backdrop.over(source, wl_backdrop.sample(x, y)))
 }
 
 fn extends_run(raw: u64, next: u64) -> bool {
@@ -145,24 +173,6 @@ fn blit_sub(win: u64, src: u64, w: u64, h: u64, stride: u64, ox: i64, oy: i64, c
                     x = x + 1
                 }
             }
-        }
-        y = y + 1
-    }
-}
-
-fn paint_main(win: u64, origin: u64, stride: u64, gw: u64, gh: u64) {
-    var y: u64 = 0
-    while y < gh {
-        var x: u64 = 0
-        while x < gw {
-            let raw: u64 = rd32_at(origin + y * stride + x * 4)
-            let px: u64 = shade(raw, x as i64, y as i64)
-            var run: u64 = 1
-            while x + run < gw && extends_run(raw, rd32_at(origin + y * stride + (x + run) * 4)) {
-                run = run + 1
-            }
-            fill_colour(win, x, y, run, px)
-            x = x + run
         }
         y = y + 1
     }
