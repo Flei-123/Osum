@@ -267,6 +267,9 @@ done
 # (docs/SELF_HOSTING.md im Firn-Repo).
 P="_F${STUFE}."
 
+# The ring 3 program sits in the same image. Only its entry point stays visible, so both may use the same library module.
+objcopy --keep-global-symbol="${P}u_enter" "$TMP/uprog.o" || exit 1
+
 # ==================================================== RUNDE PROTOKOLL
 # ZWEIMAL BINDEN, UND DANACH NACHRECHNEN.
 #
