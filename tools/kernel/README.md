@@ -9,6 +9,8 @@ Host-side helpers around the kernel build and the kernel gate.
   Called by many gates (`aesni`, `aml`, `k11`, `k16`, `k17`, `hv`, `vault`, ...); several grep this file for their
   region name, so keep region names stable.
 - `symtab.py`, `syscalls.py`, `stampobj.py` -- symbol table, syscall table and object stamping for the build.
+- `pack.sh`, `packkernel.py` -- the compressed, self-unpacking image of a product kernel (`boot/unpack`). Gate: `kernelpack`.
+- `recommit.sh` -- the same product kernel under another commit, for update gates.
 - `buildcache.sh` (+ `buildcache-test.sh`) -- content-addressed cache for the two Firn compile steps of the kernel and for the
   object of every user program.
 - `firnc-cached.sh` -- the `$FIRNC` of `tools/lib/firnenv.sh`: `firnc -c` for a program goes through that cache, every other call
