@@ -78,7 +78,7 @@ for V in subtle strong; do
         || bad "$V: pictures are missing: $(tail -3 "$TMPD/$V.log" | tr '\n' ' ')"
     grep -aq '^taskbar: startmenu open' "$D/serial.txt" \
         && ok "$V: the Super key opened the start menu (taskbar: startmenu open)" \
-        || bad "$V: no 'startmenue auf' -- the Super key did nothing"
+        || bad "$V: no 'startmenu open' -- the Super key did nothing"
     grep -aq '^wm: schlieren .*blur=[1-9]' "$D/serial.txt" \
         && ok "$V: the blur is on in this run: the check measures what the Dell has" \
         || bad "$V: the blur is not on -- the run proves nothing"

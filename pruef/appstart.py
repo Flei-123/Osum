@@ -67,8 +67,8 @@ def start_qemu():
 def menu_state(txt):
     """auf / zu -- aus den Meldungen der Leiste, die seit TUERSCHLOSS
     die Richtung sagen. Der letzte Ausschlag gilt."""
-    a = txt.rfind("startmenue auf")
-    z = txt.rfind("startmenue zu")
+    a = txt.rfind("startmenu open")
+    z = txt.rfind("startmenu closed")
     if a < 0 and z < 0:
         return "unbekannt"
     return "auf" if a > z else "zu"
