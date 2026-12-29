@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/winhalf/run.sh -- r14 gate: no half-finished window picture on a resize or a focus change.
+# Code under test: kernel/ui/wm/wmkeep.fi, kernel/ui/wm/wmcore.fi, kernel/ui/wm/tiling.fi.
 #
 #   bash tools/winhalf/run.sh        (start it through /root/jarvis/bin/heavy)
 #
