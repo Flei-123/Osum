@@ -4,6 +4,7 @@
 #
 #   /root/jarvis/bin/heavy bash tools/wayland/zerocopy.sh [<work dir>]
 #   ZC_MEASURE=1  only print the numbers (baseline of a tree without the savings), no verdicts
+#   ZC_LARGE=1    a 1824x1000 window on a 1920x1080 screen (measurement of large frames)
 #
 # wlzc (libwayland client) commits 100 full, 100 small and 100 scattered-damage frames and prints /proc/frames before and
 # after each phase (frames.blit.* = WM_BLIT copies and composes, frames.comp.* = the compositor). zcstat.py turns the
@@ -11,6 +12,7 @@
 #   - copied pixels per commit follow the damage rectangles (full / 32x32 / three 16x16)
 #   - one compose per commit, however many rectangles the commit copied
 #   - frame callbacks arrive at the 60 Hz vblank pace, none while the window is minimized
+#   - an ARGB layer with rounded corners leaves as row blocks
 # Counter-proofs: the same client against a wayd with the savings patched back (USRC copy, tools/wayland/zcmutant.sh)
 # and against the kernel word `nocull`; the matching checks must go red.
 set -uo pipefail
@@ -29,6 +31,14 @@ mkdir -p "$TMPD/bin"
 WLB=${WLBUILD:-/root/wl-build}
 PROGS="sh sleep echo cat ls wayd"
 KERNEL_WORDS="gfx disp wm wmdauer wmshell osum vfs bus"
+CLIENT_SIZE=()
+VIDEO=(-vga std)
+GUEST_MB=768
+if [ -n "${ZC_LARGE:-}" ]; then
+    CLIENT_SIZE=(-DWIDTH=1824 -DHEIGHT=1000)
+    VIDEO=(-vga none -device "VGA,edid=on,xres=1920,yres=1080,vgamem_mb=32")
+    GUEST_MB=1536
+fi
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
@@ -37,7 +47,7 @@ bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1 && ok "firnc0
 ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1 && ok "the kernel builds" || { bad "the kernel does not build"; tail -5 "$TMPD/k.txt" | sed 's/^/        /'; finish; }
 if musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -D_GNU_SOURCE \
         -I"$WLB/musl-root/include" -I"$WLB/wayland-1.21.0/gen" -o "$TMPD/wlzc" \
-        tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/wlzc.c \
+        "${CLIENT_SIZE[@]}" tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/wlzc.c \
         "$WLB/wayland-1.21.0/gen/xdg-shell-protocol.c" -L"$WLB/musl-root/lib" -lwayland-client -lffi 2>"$TMPD/wl.txt"; then
     ok "wlzc builds (libwayland-client, static musl)"
 else
@@ -66,9 +76,9 @@ run_guest() {
     done
     bash tools/mkfsfi/mkfs.sh "${A[@]}" > "$TMPD/$tag.mkfs" 2>&1 || return 1
     local acc=(); [ -w /dev/kvm ] && acc=(-accel kvm -cpu host)
-    timeout 600 qemu-system-x86_64 "${acc[@]}" -kernel "$TMPD/k0.img" -m 768 \
+    timeout 600 qemu-system-x86_64 "${acc[@]}" -kernel "$TMPD/k0.img" -m "$GUEST_MB" \
         -append "$KERNEL_WORDS $words script=sh /t/g.sh;exit" \
-        -serial "file:$TMPD/$tag.ser" -display none -no-reboot -vga std \
+        -serial "file:$TMPD/$tag.ser" -display none -no-reboot "${VIDEO[@]}" \
         -drive "file=$TMPD/$tag.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$TMPD/$tag.qemu" 2>&1 &
     local qpid=$! i=0
@@ -107,4 +117,6 @@ echo "== 3. counter-proof A: one bounding box, 1 ms frame pace, hidden windows d
 counter_proof ctla A "" 3
 echo "== 4. counter-proof B: a compose per band, no occlusion culling (word nocull) =="
 counter_proof ctlb B nocull 2
+echo "== 5. counter-proof C: a blended layer shaded pixel by pixel =="
+counter_proof ctlc C "" 1
 finish

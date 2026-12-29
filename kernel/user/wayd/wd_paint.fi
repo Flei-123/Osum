@@ -2,10 +2,10 @@
 profile kernel
 
 import ulib
-import libc.kcall
 import wlproto
 import wl_backdrop
 import wl_blit
+import wl_subvis
 import wayd.wd_wmcall
 import wayd.wd_state
 import wayd.wd_objtab
@@ -14,7 +14,7 @@ import wayd.wd_subtree
 import wayd.wd_view
 import wayd.wd_dragicon
 
-export { rd32_at, see_through, sync_window_alpha, paint_begin, blit_sub, blit_around, blit_done }
+export { rd32_at, sync_window_alpha, paint_begin, blit_sub, blit_around, blit_done }
 
 static mut paint_blend: bool = false
 
@@ -53,10 +53,6 @@ fn sync_window_alpha(c: u64, sid: u64, win: u64, created: bool) {
     if wd_xdgnav.popup_of(c, sid) != 0 || wd_dragicon.is_icon(c, sid) {
         ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_PIXEL_ALPHA, see_through(c, sid) as u64)
     }
-}
-
-fn fill_colour(win: u64, x: u64, y: u64, run: u64, colour: u64) {
-    kcall.sys4(wd_wmcall.WM_FILL, win, (x << 16) | y, (run << 16) | 1, colour)
 }
 
 fn rd32_at(p: u64) -> u64 {
@@ -143,41 +139,6 @@ fn shade(raw: u64, x: i64, y: i64) -> u64 {
     return window_pixel(wl_backdrop.over(source, wl_backdrop.sample(x, y)))
 }
 
-fn extends_run(raw: u64, next: u64) -> bool {
-    if paint_blend {
-        return next == raw && (raw >> 24) == 255
-    }
-    return (next & 0xFFFFFF) == (raw & 0xFFFFFF)
-}
-
-fn blit_sub(win: u64, src: u64, w: u64, h: u64, stride: u64, ox: i64, oy: i64, cw: u64, ch: u64) {
-    var y: u64 = 0
-    while y < h {
-        let dy: i64 = oy + (y as i64)
-        if dy >= 0 && (dy as u64) < ch {
-            var x: u64 = 0
-            while x < w {
-                let dx: i64 = ox + (x as i64)
-                let raw: u64 = rd32_at(src + y * stride + x * 4)
-                if dx >= 0 && (dx as u64) < cw && (raw >> 24) != 0 {
-                    let px: u64 = shade(raw, dx, dy)
-                    var run: u64 = 1
-                    while x + run < w && (dx + (run as i64)) < (cw as i64)
-                        && (rd32_at(src + y * stride + (x + run) * 4) >> 24) != 0
-                        && extends_run(raw, rd32_at(src + y * stride + (x + run) * 4)) {
-                        run = run + 1
-                    }
-                    fill_colour(win, dx as u64, dy as u64, run, px)
-                    x = x + run
-                } else {
-                    x = x + 1
-                }
-            }
-        }
-        y = y + 1
-    }
-}
-
 fn max_u(a: u64, b: u64) -> u64 {
     if a > b {
         return a
@@ -243,4 +204,106 @@ fn blit_corners(win: u64, cover: u64, insets: u64, x0: u64, y0: u64, x1: u64, y1
     blit_band(win, max_u(rx, cx0), cy0, cx1, min_u(ty, cy1), origin, stride)
     blit_band(win, cx0, max_u(by, cy0), min_u(lx, cx1), cy1, origin, stride)
     blit_band(win, max_u(rx, cx0), max_u(by, cy0), cx1, cy1, origin, stride)
+}
+
+// Shorter opaque stretches are cheaper to shade along with their neighbours than to copy with a call of their own.
+const MIN_BLOCK: u64 = 16
+const SCRATCH_PIXELS: u64 = 1024
+
+// Shaded pixels of one row on their way to the window: blits are the only write path, so damage is always exact.
+static mut scratch: [u32; 1024] = [0 as u32; 1024]
+
+// How many pixels from `x` on the window takes exactly as the client wrote them.
+fn plain_run(row: u64, x: u64, end: u64) -> u64 {
+    if paint_blend {
+        return wl_subvis.opaque_run(row + x * 4, end - x)
+    }
+    // XRGB carries no alpha, but a see-through window needs one: only shade() sets it.
+    if paint_see_through {
+        return 0
+    }
+    return end - x
+}
+
+// Copies the shaded pixels from `x` on and returns where it stopped: at a clear pixel, a long plain stretch or a full
+// scratch row. (wx, wy) is the window position of `x`.
+fn shaded_run(win: u64, row: u64, x: u64, end: u64, wx: u64, wy: u64) -> u64 {
+    var n: u64 = 0
+    while x + n < end && n < SCRATCH_PIXELS {
+        let raw: u64 = rd32_at(row + (x + n) * 4)
+        if paint_blend && (raw >> 24) == 0 {
+            break
+        }
+        if n != 0 && plain_run(row, x + n, min_u(end, x + n + MIN_BLOCK)) >= MIN_BLOCK {
+            break
+        }
+        scratch[n as usize] = shade(raw, (wx + n) as i64, wy as i64) as u32
+        n = n + 1
+    }
+    if n == 0 {
+        return x + 1
+    }
+    // Stride 0 and an origin shifted left by wx make the window-relative blit read the scratch row from its start.
+    blit_band(win, wx, wy, wx + n, wy + 1, (&scratch[0 as usize]) as u64 -% wx * 4, 0)
+    return x + n
+}
+
+// One row that is not plain from end to end.
+fn paint_row(win: u64, row: u64, x0: u64, x1: u64, ox: i64, wy: u64, origin: u64, stride: u64) {
+    var x: u64 = x0
+    while x < x1 {
+        let n: u64 = plain_run(row, x, x1)
+        let wx: u64 = (ox + (x as i64)) as u64
+        if n >= MIN_BLOCK || n == x1 - x {
+            blit_band(win, wx, wy, wx + n, wy + 1, origin, stride)
+            x = x + n
+        } else {
+            x = shaded_run(win, row, x, x1, wx, wy)
+        }
+    }
+}
+
+// Paints `region` (buffer pixels, packed x0 << 48 | y0 << 32 | x1 << 16 | y1) of a surface lying at (ox, oy) in a
+// window of cw x ch. Consecutive plain rows leave as one block, only the others are looked at pixel by pixel.
+fn blit_sub(win: u64, src: u64, stride: u64, ox: i64, oy: i64, region: u64, cw: u64, ch: u64) {
+    let x0: u64 = max_u(region >> 48, lead(ox))
+    let x1: u64 = min_u((region >> 16) & 0xFFFF, room(cw, ox))
+    var y: u64 = max_u((region >> 32) & 0xFFFF, lead(oy))
+    let y1: u64 = min_u(region & 0xFFFF, room(ch, oy))
+    if x1 <= x0 || y1 <= y {
+        return
+    }
+    // Buffer address of window pixel (0, 0); it wraps for negative offsets and the blit adds them back.
+    let origin: u64 = src -% (oy as u64) *% stride -% (ox as u64) *% 4
+    let wx0: u64 = (ox + (x0 as i64)) as u64
+    let wx1: u64 = (ox + (x1 as i64)) as u64
+    var block: u64 = y
+    while y < y1 {
+        let row: u64 = src + y * stride
+        if plain_run(row, x0, x1) < x1 - x0 {
+            blit_band(win, wx0, (oy + (block as i64)) as u64, wx1, (oy + (y as i64)) as u64, origin, stride)
+            paint_row(win, row, x0, x1, ox, (oy + (y as i64)) as u64, origin, stride)
+            block = y + 1
+        }
+        y = y + 1
+    }
+    if block < y1 {
+        blit_band(win, wx0, (oy + (block as i64)) as u64, wx1, (oy + (y1 as i64)) as u64, origin, stride)
+    }
+}
+
+// First surface pixel that is not left of / above the window.
+fn lead(offset: i64) -> u64 {
+    if offset < 0 {
+        return (0 - offset) as u64
+    }
+    return 0
+}
+
+// First surface pixel past the right / bottom edge of a window `size` wide or high.
+fn room(size: u64, offset: i64) -> u64 {
+    if (size as i64) <= offset {
+        return 0
+    }
+    return ((size as i64) - offset) as u64
 }
