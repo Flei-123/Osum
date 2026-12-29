@@ -51,10 +51,12 @@ bash tools/mkfsfi/mkfs.sh build "$D/root.img" 65536 --v3 --inodes=256 --journal 
     > "$D/mkfs.log" 2>&1 || { echo "MAPCOHERENT: mkfs failed"; tail -5 "$D/mkfs.log"; exit 1; }
 
 # guest <kernel> <image> <serial-log> <script> <line that ends the run>
+# cache=unsafe: a loaded host can take over 10 s for one flush, which trips the guest's hang watchdog. Killing QEMU
+# keeps the host page cache, so the reboot checks still see exactly what the guest wrote.
 guest() {
     $QEMU_X86 "${KVM[@]}" -m 512 -smp 4 -kernel "$1" \
         -append "osum vfs nokbd nosched noproc nofs smpfrueh script=$4;exit" -serial "file:$3" -display none -no-reboot \
-        -drive "file=$2,format=raw,if=ide,index=0" -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
+        -drive "file=$2,format=raw,if=ide,index=0,cache=unsafe" -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
     local pid=$! left=3000
     while [ "$left" -gt 0 ] && kill -0 "$pid" 2>/dev/null && ! grep -aq "$5" "$3" 2>/dev/null; do
         sleep 0.1
