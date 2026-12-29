@@ -12,7 +12,7 @@ done
 bash tools/gpuref/decode.sh "$T"/draws.22806 "$T"/draws.39497 "$T"/computes.22806 "$T"/computes.39497 || exit 1
 check() { # <file> <command> <how often>
     local n; n=$(grep -c "^0x[0-9a-f]*:  0x[0-9a-f]*:  $2 *$" "$1.txt")
-    if grep -q '^unknown instruction' "$1.txt"; then echo "FAIL  $(basename "$1"): unknown command"; rc=1
+    if grep -q 'unknown instruction' "$1.txt"; then echo "FAIL  $(basename "$1"): unknown command"; rc=1
     elif [ "$n" -ne "$3" ]; then echo "FAIL  $(basename "$1"): $n times $2, not $3"; rc=1
     else echo "OK    $(basename "$1"): $n times $2"; fi
 }
