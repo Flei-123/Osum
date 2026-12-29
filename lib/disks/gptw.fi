@@ -4,7 +4,7 @@ import disks.bytes
 import libc.octets
 
 export {
-    init, create, remove, resize, repair, relocate, load, commit, free_start, kind_known,
+    init, create, remove, resize, repair, relocate, load, commit, free_start, kind_known, retype, remove_at,
     SCRATCH, E_OK, E_NOTABLE, E_RANGE, E_OVERLAP, E_FULL, E_IO, E_KIND, E_NOBACKUP, E_INDEX, E_SIZE,
     ALIGN
 }
@@ -31,6 +31,12 @@ fn kind_lo(kind: u64) -> u64 {
     if kind == table.K_OFS {
         return 0x53014f464f53554d
     }
+    if kind == table.K_OFS_MOVE {
+        return 0x53034f464f53554d
+    }
+    if kind == table.K_OFS_OLD {
+        return 0x53044f464f53554d
+    }
     if kind == table.K_EFI {
         return 0x11d2f81fc12a7328
     }
@@ -44,7 +50,7 @@ fn kind_lo(kind: u64) -> u64 {
 }
 
 fn kind_hi(kind: u64) -> u64 {
-    if kind == table.K_OFS {
+    if kind == table.K_OFS || kind == table.K_OFS_MOVE || kind == table.K_OFS_OLD {
         return 0x534f69726f6d758e
     }
     if kind == table.K_EFI {
@@ -296,6 +302,60 @@ fn remove(read: fn(u64, u64, u64) -> u64, write: fn(u64, u64, u64) -> u64, total
                 bytes.zero(e, ENT_SIZE)
                 return commit(write, scratch)
             }
+        }
+        i = i + 1
+    }
+    return E_INDEX
+}
+
+fn retype_entry(arr: u64, nent: u64, start: u64, kind: u64) -> bool {
+    var i: u64 = 0
+    while i < nent {
+        let e: u64 = arr + i * ENT_SIZE
+        if slot_live(e) && octets.le64(e + 32) == start {
+            bytes.put64(e, kind_lo(kind))
+            bytes.put64(e + 8, kind_hi(kind))
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Both type changes go out in ONE table commit: after a power cut the disk shows either the old pair or
+// the new pair (backup copy first, see commit), never two roots and never none.
+fn retype(read: fn(u64, u64, u64) -> u64, write: fn(u64, u64, u64) -> u64, total: u64, a: u64, kind_a: u64,
+    b: u64, kind_b: u64, scratch: u64) -> u64 {
+    if !kind_known(kind_a) || !kind_known(kind_b) {
+        return E_KIND
+    }
+    let rc: u64 = load(read, total, scratch)
+    if rc != E_OK {
+        return rc
+    }
+    let arr: u64 = scratch + ARR_OFF
+    let nent: u64 = octets.le32(scratch + 80)
+    if !retype_entry(arr, nent, a, kind_a) || !retype_entry(arr, nent, b, kind_b) {
+        return E_INDEX
+    }
+    return commit(write, scratch)
+}
+
+// Remove the partition that starts at sector `start` (independent of how a caller numbers partitions).
+fn remove_at(read: fn(u64, u64, u64) -> u64, write: fn(u64, u64, u64) -> u64, total: u64, start: u64,
+    scratch: u64) -> u64 {
+    let rc: u64 = load(read, total, scratch)
+    if rc != E_OK {
+        return rc
+    }
+    let arr: u64 = scratch + ARR_OFF
+    let nent: u64 = octets.le32(scratch + 80)
+    var i: u64 = 0
+    while i < nent {
+        let e: u64 = arr + i * ENT_SIZE
+        if slot_live(e) && octets.le64(e + 32) == start {
+            bytes.zero(e, ENT_SIZE)
+            return commit(write, scratch)
         }
         i = i + 1
     }

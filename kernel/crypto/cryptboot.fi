@@ -27,6 +27,8 @@ import lib.kstate.kssec
 import block.blk
 import crypto.krypto
 import drv.hid.kbd
+import usb.usb
+import crypto.passform
 
 export { boot_unlock, R_PLAIN, R_OPEN, R_FAIL, MAX_TRY }
 
@@ -42,6 +44,8 @@ fn read_line(state: u64, buf: u64) -> u64 {
     while true {
         // Poll the 8042 like the interrupt handler does (it checks the status bits itself).
         kbd.irq(state)
+        // The USB stack is already up at root-mount time (S_DEVICE runs first); poll it for USB keyboards.
+        usb.poll(state)
         while kbd.waiting(state) > 0 {
             let c: u64 = kbd.take(state)
             if c == 13 || c == 10 {
@@ -74,7 +78,25 @@ fn wipe(buf: u64, n: u64) {
     }
 }
 
-fn boot_unlock(state: u64, dev: u64, first: u64) -> u64 {
+// The typed line, and if that fails, the same digits without the separators of a recovery key.
+fn open_with(state: u64, dev: u64, first: u64, buf: u64, n: u64) -> bool {
+    if krypto.unlock_at(state, dev, first, buf, n) {
+        return true
+    }
+    let digits: u64 = passform.recovery_digits(buf, n)
+    return digits != 0 && krypto.unlock_at(state, dev, first, buf, digits)
+}
+
+// `count` is the size of the partition: a moved root has a larger one than its header records.
+fn boot_unlock(state: u64, dev: u64, first: u64, count: u64) -> u64 {
+    let r: u64 = ask(state, dev, first)
+    if r == R_OPEN {
+        krypto.span(state, count)
+    }
+    return r
+}
+
+fn ask(state: u64, dev: u64, first: u64) -> u64 {
     var m_enc: [u8; 35] = "crypt: root partition is encrypted\0"
     var m_pw: [u8; 20] = "crypt: passphrase: \0"
     var m_ok: [u8; 22] = "crypt: unlocked slot=\0"
@@ -86,6 +108,8 @@ fn boot_unlock(state: u64, dev: u64, first: u64) -> u64 {
     }
     serial.puts((&m_enc[0]) as u64)
     serial.nl()
+    // Root is not mounted yet, so the installer keeps the keyboard layout in the header (0 = US).
+    let _set: bool = kbd.set_layout(state, krypto.layout_of(state))
     // 1. the command line (test beds)
     let cl: u64 = kstate.get(state, kssec.CRY_WORK + 0x100)
     if cl != 0 {
@@ -111,7 +135,7 @@ fn boot_unlock(state: u64, dev: u64, first: u64) -> u64 {
     while tries < MAX_TRY {
         serial.puts((&m_pw[0]) as u64)
         let n: u64 = read_line(state, bp)
-        if krypto.unlock_at(state, dev, first, bp, n) {
+        if open_with(state, dev, first, bp, n) {
             wipe(bp, 128)
             serial.puts((&m_ok[0]) as u64)
             serial.dec(krypto.slot_of(state))

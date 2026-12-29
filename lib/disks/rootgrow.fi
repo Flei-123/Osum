@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/disks/rootgrow.fi -- give the system more room when the free space is NOT right behind it.
+//
+// Nothing is resized in place. start() adds an empty T_OFS_MOVE partition in the largest free gap; the
+// kernel moves the system into it before the next mount (kernel/block/rootmove.fi); finish() frees the old
+// partition once the system has started from the new one. Foreign partitions are never touched.
+
+import disks.table
+import disks.gptw
+import power.standbylayout
+import libc.octets
+
+export {
+    survey, start, cancel, finish, SCRATCH_BYTES, Survey,
+    S_CAN, S_NO_ROOM, S_PENDING, S_UNSUPPORTED, S_IO, MIN_GAIN
+}
+
+const S_CAN: u64 = 0
+const S_NO_ROOM: u64 = 1
+const S_PENDING: u64 = 2
+const S_UNSUPPORTED: u64 = 3
+const S_IO: u64 = 4
+
+// A move is only worth a reboot if the system gets at least this much more (sectors, 1 GiB).
+const MIN_GAIN: u64 = 2097152
+
+const TAB_AT: u64 = 0
+const SCAN_AT: u64 = 8192
+const SCRATCH_BYTES: u64 = 32768
+
+// `root_*` describe the partition that is mounted now; `gap_*` the best free range (0 when none).
+struct Survey {
+    state: u64,
+    root_start: u64,
+    root_sectors: u64,
+    gap_start: u64,
+    gap_sectors: u64,
+}
+
+fn align_up(v: u64) -> u64 {
+    return ((v + gptw.ALIGN - 1) / gptw.ALIGN) * gptw.ALIGN
+}
+
+fn find_kind(tab: u64, kind: u64) -> u64 {
+    var i: u64 = 0
+    while i < table.count(tab) {
+        if table.kind_of(tab, i) == kind {
+            return i
+        }
+        i = i + 1
+    }
+    return table.MAXP
+}
+
+// The mounted root starts at the partition start, or a few sectors in (encryption header).
+fn holding(tab: u64, sector: u64) -> u64 {
+    var i: u64 = 0
+    while i < table.count(tab) {
+        let s: u64 = table.start_of(tab, i)
+        if sector >= s && sector < s + table.sectors_of(tab, i) {
+            return i
+        }
+        i = i + 1
+    }
+    return table.MAXP
+}
+
+// Free sectors starting at `from`: up to the next partition or the end of the usable area.
+fn room_at(tab: u64, from: u64, limit: u64) -> u64 {
+    var end: u64 = limit
+    var i: u64 = 0
+    while i < table.count(tab) {
+        let s: u64 = table.start_of(tab, i)
+        if from >= s && from < s + table.sectors_of(tab, i) {
+            return 0
+        }
+        if s > from && s < end {
+            end = s
+        }
+        i = i + 1
+    }
+    if end <= from {
+        return 0
+    }
+    return end - from
+}
+
+fn largest_gap(tab: u64, total: u64, have: Survey) -> Survey {
+    var out: Survey = have
+    var limit: u64 = table.last_usable(tab) + 1
+    // The tail of the disk stays free for the sleep image.
+    let reserved: u64 = standbylayout.last_data_block(total) + 1
+    if reserved < limit {
+        limit = reserved
+    }
+    var k: u64 = 0
+    while k <= table.count(tab) {
+        var from: u64 = table.first_usable(tab)
+        if k < table.count(tab) {
+            from = table.start_of(tab, k) + table.sectors_of(tab, k)
+        }
+        from = align_up(from)
+        var n: u64 = room_at(tab, from, limit)
+        n = n - n % gptw.ALIGN
+        if n > out.gap_sectors {
+            out.gap_start = from
+            out.gap_sectors = n
+        }
+        k = k + 1
+    }
+    return out
+}
+
+fn read_disk(rd: fn(u64, u64, u64) -> u64, total: u64, scratch: u64) -> bool {
+    return table.read_table(rd, total, scratch + TAB_AT, scratch + SCAN_AT) == table.SCH_GPT
+}
+
+// `root_first` is the first sector of the mounted root file system.
+fn survey(rd: fn(u64, u64, u64) -> u64, total: u64, root_first: u64, scratch: u64) -> Survey {
+    var out: Survey = Survey { state: S_UNSUPPORTED, root_start: 0, root_sectors: 0, gap_start: 0, gap_sectors: 0 }
+    if !read_disk(rd, total, scratch) {
+        return out
+    }
+    let tab: u64 = scratch + TAB_AT
+    let root: u64 = holding(tab, root_first)
+    if root >= table.MAXP || table.kind_of(tab, root) != table.K_OFS {
+        return out
+    }
+    out.root_start = table.start_of(tab, root)
+    out.root_sectors = table.sectors_of(tab, root)
+    let pending: u64 = find_kind(tab, table.K_OFS_MOVE)
+    if pending < table.MAXP {
+        out.state = S_PENDING
+        out.gap_start = table.start_of(tab, pending)
+        out.gap_sectors = table.sectors_of(tab, pending)
+        return out
+    }
+    out = largest_gap(tab, total, out)
+    out.state = S_NO_ROOM
+    if out.gap_sectors >= out.root_sectors + MIN_GAIN {
+        out.state = S_CAN
+    }
+    return out
+}
+
+fn start(rd: fn(u64, u64, u64) -> u64, wr: fn(u64, u64, u64) -> u64, total: u64, root_first: u64,
+    scratch: u64, seed: u64) -> u64 {
+    let found: Survey = survey(rd, total, root_first, scratch)
+    if found.state != S_CAN {
+        return found.state
+    }
+    var name: [u8; 9] = "OrientOS\0"
+    if gptw.create(rd, wr, total, found.gap_start, found.gap_sectors, table.K_OFS_MOVE,
+        (&name[0 as usize]) as u64, seed, scratch) != gptw.E_OK {
+        return S_IO
+    }
+    return S_PENDING
+}
+
+fn drop_kind(rd: fn(u64, u64, u64) -> u64, wr: fn(u64, u64, u64) -> u64, total: u64, scratch: u64,
+    kind: u64) -> bool {
+    if !read_disk(rd, total, scratch) {
+        return false
+    }
+    let tab: u64 = scratch + TAB_AT
+    let i: u64 = find_kind(tab, kind)
+    if i >= table.MAXP {
+        return false
+    }
+    let at: u64 = table.start_of(tab, i)
+    return gptw.remove_at(rd, wr, total, at, scratch) == gptw.E_OK
+}
+
+// Take back a move that the kernel has not carried out yet.
+fn cancel(rd: fn(u64, u64, u64) -> u64, wr: fn(u64, u64, u64) -> u64, total: u64, scratch: u64) -> bool {
+    return drop_kind(rd, wr, total, scratch, table.K_OFS_MOVE)
+}
+
+// Call once the system runs: the partition it moved out of is not needed any more.
+fn finish(rd: fn(u64, u64, u64) -> u64, wr: fn(u64, u64, u64) -> u64, total: u64, root_first: u64,
+    scratch: u64) -> bool {
+    let found: Survey = survey(rd, total, root_first, scratch)
+    // Unsupported means the running root is not a committed OrientOS partition: keep the old one.
+    if found.state == S_UNSUPPORTED {
+        return false
+    }
+    return drop_kind(rd, wr, total, scratch, table.K_OFS_OLD)
+}

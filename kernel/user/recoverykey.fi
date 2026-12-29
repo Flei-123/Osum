@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/recoverykey.fi -- the second secret of an encrypted disk: 40 random digits, shown once at
+// setup. Digits are the same on every keyboard layout; the boot prompt ignores the '-' between groups.
+
+profile kernel
+
+import ulib
+import kbdconf
+import keymap.kbdnames
+import dcrypt
+
+export { generate, arm, format, DIGITS, SHOWN_BYTES }
+
+const DIGITS: u64 = 40
+const GROUP: u64 = 5
+// Digits, a '-' after every group but the last, and the terminating 0.
+const SHOWN_BYTES: u64 = 48
+const SYS_GETRANDOM: u64 = 318
+
+// Writes DIGITS random digits (no terminator) to `out`.
+fn generate(out: u64) -> bool {
+    var byte: [u8; 1] = [0 as u8; 1]
+    var n: u64 = 0
+    while n < DIGITS {
+        if ulib.bad(ulib.sys(SYS_GETRANDOM, (&byte[0 as usize]) as u64, 1, 0)) {
+            return false
+        }
+        // 250 is the largest multiple of 10: higher values would favour small digits.
+        if (byte[0 as usize] as u64) < 250 {
+            *((out + n) as *mut u8) = (48 + (byte[0 as usize] as u64) % 10) as u8
+            n = n + 1
+        }
+    }
+    return true
+}
+
+// Sets up the next dcrypt.setup(): boot keyboard layout of this session, plus `digits` as second slot.
+fn arm(digits: u64) {
+    var layout: u64 = kbdconf.current()
+    if layout == kbdnames.NONE {
+        layout = 0
+    }
+    dcrypt.options(layout, digits)
+}
+
+// "12345-67890-..." into `out` (SHOWN_BYTES).
+fn format(digits: u64, out: u64) {
+    var i: u64 = 0
+    var at: u64 = 0
+    while i < DIGITS {
+        if i > 0 && i % GROUP == 0 {
+            *((out + at) as *mut u8) = 45 as u8
+            at = at + 1
+        }
+        *((out + at) as *mut u8) = *((digits + i) as *mut u8)
+        at = at + 1
+        i = i + 1
+    }
+    *((out + at) as *mut u8) = 0 as u8
+}

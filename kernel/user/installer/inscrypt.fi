@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/installer/inscrypt.fi -- disk encryption in the installer: the widgets, the passphrase and
+// recovery key rules, and the one place both install paths (whole disk, beside another system) start and
+// end writing an encrypted root.
+
+profile app
+
+import fuiscene
+import instkern
+import msg
+import libc.text
+import ulib
+import lineout
+import recoverykey
+import installer.insbase
+import installer.insdisk
+
+static mut k_c_check: [u8; 19] = "installer.crypt.on\0"
+static mut k_c_pw1: [u8; 20] = "installer.crypt.pw1\0"
+static mut k_c_pw2: [u8; 20] = "installer.crypt.pw2\0"
+static mut k_c_key: [u8; 20] = "installer.crypt.key\0"
+static mut k_c_ack: [u8; 20] = "installer.crypt.ack\0"
+static mut k_c_hshort: [u8; 27] = "installer.crypt.hint.short\0"
+static mut k_c_hsame: [u8; 26] = "installer.crypt.hint.same\0"
+static mut k_c_hok: [u8; 24] = "installer.crypt.hint.ok\0"
+static mut k_c_hkey: [u8; 25] = "installer.crypt.hint.key\0"
+static mut k_c_hack: [u8; 25] = "installer.crypt.hint.ack\0"
+static mut m_crypt: [u8; 26] = "installer: encrypted root\0"
+
+static mut DIGITS: [u8; 40] = [0 as u8; 40]
+static mut SHOWN: [u8; 48] = [0 as u8; 48]
+static mut st_key: u64 = 0
+
+// Encrypting is offered for a whole disk and beside another system, not when reusing an installation.
+fn offered() -> bool {
+    return insbase.which_way <= 1
+}
+
+fn crypt_on() -> bool {
+    return offered() && fuiscene.value_of(insbase.K_CRYPT) != 0
+}
+
+fn cp1() -> u64 {
+    return fuiscene.entry_text(insbase.K_CPW1)
+}
+
+fn cp2() -> u64 {
+    return fuiscene.entry_text(insbase.K_CPW2)
+}
+
+// Test rigs confirm the key without a person.
+fn confirm() {
+    fuiscene.set_value(insbase.K_RKOK, 1)
+}
+
+fn ensure_key() -> bool {
+    if st_key == 1 {
+        return true
+    }
+    if !recoverykey.generate((&DIGITS[0 as usize]) as u64) {
+        return false
+    }
+    recoverykey.format((&DIGITS[0 as usize]) as u64, (&SHOWN[0 as usize]) as u64)
+    st_key = 1
+    return true
+}
+
+fn ascii(p: u64) -> bool {
+    let n: u64 = text.length(p)
+    var i: u64 = 0
+    while i < n {
+        let v: u64 = (*((p + i) as *mut u8)) as u64
+        if v < 32 || v > 126 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// 0 off, 1 too short/long, 4 not ASCII, 2 mismatch, 5 key not confirmed, 3 ready.
+fn stage() -> u64 {
+    if !crypt_on() {
+        return 0
+    }
+    if cp1() == 0 || text.length(cp1()) < 8 || text.length(cp1()) > 100 {
+        return 1
+    }
+    if !ascii(cp1()) {
+        return 4
+    }
+    if cp2() == 0 || !ulib.streq(cp1(), cp2()) {
+        return 2
+    }
+    if st_key == 0 || fuiscene.value_of(insbase.K_RKOK) == 0 {
+        return 5
+    }
+    return 3
+}
+
+fn valid() -> bool {
+    return !crypt_on() || stage() == 3
+}
+
+fn hint_key(st: u64) -> u64 {
+    if st == 1 {
+        return insdisk.ptr((&k_c_hshort[0 as usize]) as u64)
+    }
+    if st == 4 {
+        return insdisk.ptr((&k_c_hkey[0 as usize]) as u64)
+    }
+    if st == 2 {
+        return insdisk.ptr((&k_c_hsame[0 as usize]) as u64)
+    }
+    if st == 5 {
+        return insdisk.ptr((&k_c_hack[0 as usize]) as u64)
+    }
+    if st == 3 {
+        return insdisk.ptr((&k_c_hok[0 as usize]) as u64)
+    }
+    return 0
+}
+
+fn build_line() {
+    insdisk.b_start((&insbase.crypt_line[0 as usize]) as u64, 200)
+    let key: u64 = hint_key(stage())
+    if key != 0 {
+        insdisk.b_s(msg.get(key))
+    }
+    insdisk.b_end()
+}
+
+fn entry_row(col: usize, label: u64, key: u64) {
+    let lw: u64 = 220
+    let row: usize = fuiscene.row(col)
+    fuiscene.set_gap(row, 8)
+    let l: usize = fuiscene.label(row, msg.get(label))
+    fuiscene.set_size(l, lw, 24)
+    let _e: usize = fuiscene.entry(row, key, insbase.BW - 16 - lw - 8, 0)
+    fuiscene.entry_secret(key, true)
+}
+
+fn build_rows(col: usize) {
+    if !offered() {
+        return
+    }
+    let _cc: usize = fuiscene.check(col, msg.get(insdisk.ptr((&k_c_check[0 as usize]) as u64)),
+        insbase.K_CRYPT, fuiscene.value_of(insbase.K_CRYPT) != 0)
+    if fuiscene.value_of(insbase.K_CRYPT) == 0 || !ensure_key() {
+        return
+    }
+    entry_row(col, insdisk.ptr((&k_c_pw1[0 as usize]) as u64), insbase.K_CPW1)
+    entry_row(col, insdisk.ptr((&k_c_pw2[0 as usize]) as u64), insbase.K_CPW2)
+    let _kl: usize = fuiscene.label(col, msg.get(insdisk.ptr((&k_c_key[0 as usize]) as u64)))
+    let _kv: usize = fuiscene.label(col, (&SHOWN[0 as usize]) as u64)
+    let _ka: usize = fuiscene.check(col, msg.get(insdisk.ptr((&k_c_ack[0 as usize]) as u64)),
+        insbase.K_RKOK, fuiscene.value_of(insbase.K_RKOK) != 0)
+    let _ch: usize = fuiscene.label(col, (&insbase.crypt_line[0 as usize]) as u64)
+}
+
+fn wipe() {
+    fuiscene.entry_set(insbase.K_CPW1, (&insbase.a_empty[0 as usize]) as u64)
+    fuiscene.entry_set(insbase.K_CPW2, (&insbase.a_empty[0 as usize]) as u64)
+}
+
+// Root partition sectors the encryption header takes away from the file system.
+fn header_sectors() -> u64 {
+    if crypt_on() {
+        return 8
+    }
+    return 0
+}
+
+// Call before copying the root; `instkern.crypt_off()` then is the offset of the file system.
+fn begin(fd: u64, start: u64, blocks: u64) -> bool {
+    if !crypt_on() {
+        return true
+    }
+    recoverykey.arm((&DIGITS[0 as usize]) as u64)
+    if !instkern.crypt_begin(fd, start, blocks, cp1(), text.length(cp1())) {
+        wipe()
+        return false
+    }
+    insdisk.say(insdisk.ptr((&m_crypt[0 as usize]) as u64))
+    lineout.end_line()
+    return true
+}
+
+// Call on every way out of the copy.
+fn end() {
+    instkern.crypt_end()
+    wipe()
+}

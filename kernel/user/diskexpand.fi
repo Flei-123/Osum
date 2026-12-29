@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/diskexpand.fi -- `diskctl expand`: more room for the system (lib/disks/rootgrow.fi on the
+// running disk). The window and the boot-time cleanup use the same entry points.
+
+profile kernel
+
+import ulib
+import rootdisk
+import disks.rootgrow
+import libc.io
+
+export { run, look, request, withdraw, finish_quiet, system_mib, gap_mib }
+
+const SECTORS_PER_MIB: u64 = 2048
+
+static mut SCR: [u8; 32768] = [0 as u8; 32768]
+static mut st_look: rootgrow.Survey = rootgrow.Survey { state: 0, root_start: 0, root_sectors: 0, gap_start: 0, gap_sectors: 0 }
+
+static mut W_STATUS: [u8; 7] = "status\0"
+static mut W_START: [u8; 6] = "start\0"
+static mut W_CANCEL: [u8; 7] = "cancel\0"
+static mut W_FINISH: [u8; 7] = "finish\0"
+
+static mut S_STATE: [u8; 15] = "expand: state \0"
+static mut S_SYSTEM: [u8; 20] = "expand: system_mib \0"
+static mut S_GAP: [u8; 17] = "expand: gap_mib \0"
+static mut S_FREED: [u8; 35] = "expand: old system partition freed\0"
+static mut S_USE: [u8; 46] = "usage: diskctl expand status|start|cancel\0\0\0\0\0"
+static mut N_CAN: [u8; 4] = "can\0"
+static mut N_NOROOM: [u8; 8] = "no-room\0"
+static mut N_PENDING: [u8; 8] = "pending\0"
+static mut N_UNSUP: [u8; 12] = "unsupported\0"
+static mut N_FAILED: [u8; 7] = "failed\0"
+
+fn scratch() -> u64 {
+    return (&SCR[0 as usize]) as u64
+}
+
+// Fills the survey of the running disk; returns one of rootgrow.S_*.
+fn look() -> u64 {
+    if !rootdisk.open() {
+        return rootgrow.S_UNSUPPORTED
+    }
+    st_look = rootgrow.survey(rootdisk.rd, rootdisk.total(), rootdisk.first(), scratch())
+    rootdisk.close()
+    return st_look.state
+}
+
+fn system_mib() -> u64 {
+    return st_look.root_sectors / SECTORS_PER_MIB
+}
+
+fn gap_mib() -> u64 {
+    return st_look.gap_sectors / SECTORS_PER_MIB
+}
+
+// Schedule the move for the next start. Returns S_PENDING when it is scheduled.
+fn request() -> u64 {
+    if !rootdisk.open() {
+        return rootgrow.S_UNSUPPORTED
+    }
+    var rc: u64 = rootgrow.S_IO
+    if rootdisk.begin_write() {
+        let total: u64 = rootdisk.total()
+        rc = rootgrow.start(rootdisk.rd, rootdisk.wr, total, rootdisk.first(), scratch(), io.now_sec() + total)
+        rootdisk.end_write()
+    }
+    rootdisk.close()
+    return rc
+}
+
+fn withdraw() -> bool {
+    if !rootdisk.open() {
+        return false
+    }
+    var ok: bool = false
+    if rootdisk.begin_write() {
+        ok = rootgrow.cancel(rootdisk.rd, rootdisk.wr, rootdisk.total(), scratch())
+        rootdisk.end_write()
+    }
+    rootdisk.close()
+    return ok
+}
+
+// Boot-time cleanup: silent unless an old partition was actually freed.
+fn finish_quiet() {
+    if !rootdisk.open() {
+        return
+    }
+    if rootdisk.begin_write() {
+        if rootgrow.finish(rootdisk.rd, rootdisk.wr, rootdisk.total(), rootdisk.first(), scratch()) {
+            ulib.say((&S_FREED[0 as usize]) as u64)
+            ulib.nl()
+        }
+        rootdisk.end_write()
+    }
+    rootdisk.close()
+}
+
+fn state_word(s: u64) -> u64 {
+    if s == rootgrow.S_CAN {
+        return (&N_CAN[0 as usize]) as u64
+    }
+    if s == rootgrow.S_NO_ROOM {
+        return (&N_NOROOM[0 as usize]) as u64
+    }
+    if s == rootgrow.S_PENDING {
+        return (&N_PENDING[0 as usize]) as u64
+    }
+    if s == rootgrow.S_UNSUPPORTED {
+        return (&N_UNSUP[0 as usize]) as u64
+    }
+    return (&N_FAILED[0 as usize]) as u64
+}
+
+fn line(head: u64, v: u64) {
+    ulib.say(head)
+    ulib.sayu(v)
+    ulib.nl()
+}
+
+fn report(state: u64) {
+    ulib.say((&S_STATE[0 as usize]) as u64)
+    ulib.say(state_word(state))
+    ulib.nl()
+    line((&S_SYSTEM[0 as usize]) as u64, system_mib())
+    line((&S_GAP[0 as usize]) as u64, gap_mib())
+}
+
+fn is(args: u64, at: u64, word: u64) -> bool {
+    return ulib.arg_count(args) > at && ulib.streq(ulib.arg_at(args, at), word)
+}
+
+fn run(args: u64, at: u64) -> u64 {
+    if is(args, at, (&W_STATUS[0 as usize]) as u64) {
+        report(look())
+        return 0
+    }
+    if is(args, at, (&W_START[0 as usize]) as u64) {
+        let rc: u64 = request()
+        let _now: u64 = look()
+        report(rc)
+        if rc == rootgrow.S_PENDING {
+            return 0
+        }
+        return 1
+    }
+    if is(args, at, (&W_CANCEL[0 as usize]) as u64) {
+        let ok: bool = withdraw()
+        report(look())
+        if ok {
+            return 0
+        }
+        return 1
+    }
+    if is(args, at, (&W_FINISH[0 as usize]) as u64) {
+        finish_quiet()
+        return 0
+    }
+    ulib.esay_line((&S_USE[0 as usize]) as u64, 0)
+    return 2
+}
