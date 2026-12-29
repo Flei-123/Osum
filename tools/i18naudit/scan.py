@@ -8,7 +8,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check import GERMAN_WORDS, KEY, UMLAUT, catalog, is_exempt, literals  # noqa: E402
+from check import GERMAN_WORDS, UMLAUT, catalog, is_exempt, is_key, literals  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseline.json")
@@ -30,10 +30,12 @@ def ui_programs():
 
 
 def classify(literal, prefixes, en, de):
+    # A key table packs several keys into one literal, separated by \0.
+    parts = [p for p in literal.split("\\0") if p]
+    if parts and all(is_key(p) for p in parts):
+        absent = any(p.split(".", 1)[0] in prefixes and (p not in en or p not in de) for p in parts)
+        return "missing" if absent else None
     plain = literal.replace("\\0", "").strip()
-    if KEY.match(plain):
-        known = plain.split(".", 1)[0] in prefixes
-        return "missing" if known and (plain not in en or plain not in de) else None
     if is_exempt(literal):
         return None
     if UMLAUT.search(plain) or any(w in plain for w in GERMAN_WORDS):
