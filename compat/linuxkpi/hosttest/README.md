@@ -7,6 +7,7 @@ Static host binaries (`ld -static -nostdlib`, raw syscalls) that run the linuxkp
 | `harness.c` | bochs DRM shim against a fake kernel ABI and fake Bochs device | `compat/linuxkpi/hostbuild.sh` | `linuxkpi` |
 | `fake_intel.c/h`, `fake_fwstore.c/h` | the harness as an Intel machine (`kbl`, `tgl`: ids, stolen memory, host bridge, BAR addresses) and as the firmware store (`fw=<dir>`) | linked by `lkpi_link_harness` | `lkpii915load` |
 | `fake_files.c/h`, `gem_paths.c/h` | the kernel's `/dev/dri` routing with one client process, and what Mesa does with i915 buffers (option `gem`): map scattered pages, dma-buf map/size/poll/sync | linked by `lkpi_link_harness` | `lkpii915load` |
+| `gem_leak.c/h`, `fake_gpu.sh` | client lifetimes (option `leak`): 1000 times open, set up, draw, close; the module heap must not grow. `fake_gpu.sh` patches i915 copies so a request completes at once | `gem_leak.c` by `lkpi_link_harness`, `fake_gpu.sh` by the gate | `lkpii915leak` |
 | `format_report.c/h` | the shim's `%p` extensions as a driver logs them | linked by `lkpi_link_harness` | `lkpii915load` |
 | `fake_frames.c/h` | the kernel's frame allocator and page windows (`k_frames`, `k_vmap`): scattered frames really appear in one piece, refused calls are counted | linked by `lkpi_link_harness` | `lkpii915load`, `gcbridge` |
 | `fake_ports.c/h` | an empty I/O port bus: emulates the `in`/`out` instructions a module may use in ring 0 (i915 VGA registers) | linked by `lkpi_link_harness` in `drmobjs.sh` | `lkpii915load`, `gcbridge` |

@@ -7,6 +7,7 @@
 #include "fake_fwstore.h"
 #include "fake_files.h"
 #include "format_report.h"
+#include "gem_leak.h"
 #include "gem_paths.h"
 
 typedef unsigned char u8;
@@ -108,6 +109,8 @@ static u64 ioremap_denied;
 static u64 ioremap_attr_calls[3];
 /* "gem": the kernel routes /dev/dri to the driver and a client uses its buffers. */
 static int gem_wanted;
+/* "leak": as "gem", but many client lifetimes instead of one. */
+static int leak_wanted;
 
 static long sys_write(int fd, const void *buf, u64 count)
 {
@@ -590,7 +593,9 @@ static void run_variant(const struct variant *v)
 	out("\n");
 	kms_report();
 	memtype_report(v->name);
-	if (gem_wanted)
+	if (leak_wanted)
+		gem_leak_report(out);
+	else if (gem_wanted)
 		gem_paths_report(out);
 	/* As the kernel does: a module whose init failed is dropped without its exit. */
 	if (!drv_rc)
@@ -656,6 +661,9 @@ static void apply_options(u64 argc, char **argv)
 			platform_present = 0;
 		} else if (str_eq(argv[i], "nogmch")) {
 			gmch_present = 0;
+		} else if (str_eq(argv[i], "leak")) {
+			gem_wanted = leak_wanted = 1;
+			fake_files_enable(1);
 		} else if (str_eq(argv[i], "gem")) {
 			gem_wanted = 1;
 			fake_files_enable(1);
