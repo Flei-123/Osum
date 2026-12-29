@@ -93,3 +93,20 @@ status of each stage is kept there, not here.
 disk with a mounted partition for init, a mounted partition for delete/format, init over an existing table, a missing or
 wrong `--confirm`. The kernel write lock (`/dev/wlock`) is opened for the one device only while the write runs.
 Gate: `bash tools/disks/write.sh`. Not yet: journal and replay, window dialog, grow/shrink/move.
+
+## 8. More room for the system beside another system (29.12.2026)
+
+`diskctl expand status|start|cancel` and the button "More space" in `/bin/disks` (`lib/disks/rootgrow.fi`).
+The free gap need not touch the root partition, so nothing is resized in place:
+
+1. `start` adds one EMPTY partition of type "OrientOS move target" in the largest gap (at least 1 GiB more than
+   the system has now). Nothing else changes.
+2. At the next start the kernel (`kernel/block/rootmove.fi`), before mounting anything, copies the root sector
+   for sector into it, verifies, and swaps both partition types in ONE table commit (backup GPT first). The
+   source is never written: a power cut at any point boots the old system (and copies again) or the new one.
+   A half written primary table is restored from the backup.
+3. After the system has started from the new partition, `ota system grow` (init) deletes the old one and grows
+   the file system (`kernel/fs/fsregrow.fi` for a system that was already extended once).
+
+Windows partitions are never changed; the person shrinks Windows in Windows. The space of the old OrientOS
+partition stays free and unused (it is not adjacent to the new one).

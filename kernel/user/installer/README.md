@@ -12,5 +12,6 @@ Installer app (`/bin/installer`). `kernel/user/installer.fi` keeps `u_start` (th
 - `insboot`: bootloader install (dual boot, ESP names, targets).
 - `insrun`: install runs (`install_osum`, `run_install`, argument helpers).
 - `insview`: scene builders for the choice/progress views.
+- `inscrypt`: encryption widgets, recovery key, and the begin/end of an encrypted root for both install paths.
 
-Gates: `install`, `bios`, `shrinkinst`. Proof of the split: `disdiff.py` over `progdis` of old and new program (7746 functions identical).
+Gates: `install`, `bios`, `shrinkinst`, `rootmove` (encrypted install beside). Proof of the split: `disdiff.py` over `progdis` of old and new program (7746 functions identical).
