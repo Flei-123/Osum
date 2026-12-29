@@ -47,5 +47,13 @@ bash tools/shellglass/sources.sh "$T/grey" > "$T/grey.log"
 [ $? = 1 ] && grep -q 'second pane colour' "$T/grey.log" && ok "control: a panel with its own colour is red" \
     || bad "control: an own panel colour went unseen"
 
+tree plate
+for f in calpop.fi traypop.fi launcher.fi barpop.fi osdcard.fi widgetboard.fi; do cp "kernel/user/$f" "$T/plate/kernel/user/$f"; done
+cp -r kernel/user/launcher kernel/user/notify "$T/plate/kernel/user/"
+printf 'fn old() { uisurface.paint(uisurface.K_CARD, 0, 0, 1, 1) }\n' >> "$T/plate/kernel/user/notify/notecard.fi"
+bash tools/shellglass/sources.sh "$T/plate" > "$T/plate.log"
+[ $? = 1 ] && grep -q 'theme plate inside a pane' "$T/plate.log" && ok "control: a theme plate inside a pane is red" \
+    || bad "control: an opaque plate went unseen"
+
 printf 'shellglass: %d passed, %d failed\n' $pass $fail
 [ $fail = 0 ]

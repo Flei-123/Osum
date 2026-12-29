@@ -19,6 +19,14 @@ forbid "a second pane colour for panels" '^\.popup[^{]*\{[^}]*background' fuisce
 need fuiscene/page/glass.fss '.popup { border-radius: 18px; overflow: hidden; background: var(--pane);'
 forbid "a theme colour as bar highlight" 'C_BUTTON_HOVER|T_BTNDN|mix\(.*T_BTNHI' taskbar/tbhpaint.fi taskbar/tbhstep.fi taskbar/paint/*.fi
 forbid "an opaque window plate beside the pane" 'uisurface\.paint_window' $(grep -rl 'uisurface' --include=*.fi . | grep -v 'fuiscene/page/pageshell.fi')
+# panes: the start menu, calendar, notifications, tray and on-screen display (glass inside as well as around)
+PANES="calpop.fi barpop.fi osdcard.fi traypop.fi launcher.fi launcher/*.fi notify/*.fi"
+forbid "a theme plate inside a pane" 'uisurface\.paint(_on|_scene|_filled)?\(' $PANES
+forbid "a theme colour for words or grounds in a pane" \
+    'uitheme\.theme\(uitheme\.(T_FG|T_DIM|T_BG|T_PANEL|T_MENU|T_BTN|T_BTNHI|T_BTNDN|T_ENTRY|T_LINE|C_TEXT|C_TEXT_MUTED|C_PANEL_BG)\)' $PANES
+need fuiscene/page/pageshell.fi 'panetone.wear()'
+need fuiscene/page/panetone.fi 'pagesheet.with_forms()'
+need fuiscene/page/glass.fss '.plate {'
 forbid "a theme colour under a desktop widget" 'C_PANEL_BG' widgetboard.fi
 forbid "a hand-made contrast box behind bar text" 'text_mit_schild|badge_color' taskbar/*.fi taskbar/paint/*.fi
 for f in calpop.fi traypop.fi launcher/lntiles.fi fuiscene/page/pageframe.fi; do need "$f" 'pageshell.dress()'; done

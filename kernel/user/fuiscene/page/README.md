@@ -16,6 +16,8 @@ painted widgets.
 - `pageform.fi` + `form.fss` form controls (switch, segments, drop-down, push button), loaded by `pagesheet.with_forms()`
 - `pageshell.fi` the pane of every frameless shell window (start menu, calendar, tray, menus, bubbles, quick settings): the
   `.popup` rule painted by the program, the backdrop frosted by the server; desktop widgets take its colours
+- `panetone.fi` the painted widgets of a shell pane wear the same rules as page elements (`.plate`, `button`, `textbox`,
+  `.link.on`, `.part.on`), translucent; `paneink.fi` text colours for hand-painted content
 - `pageframe.fi` hooks the page into `fsrun.rebuild` / `fsrun.paint`; `pagekeep.fi` keeps the words of one build
 
 A panel has no colour of its own: `.popup` stands on `var(--pane)` like `.window`. After the built-in sheets comes the device
