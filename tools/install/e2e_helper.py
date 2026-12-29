@@ -72,18 +72,6 @@ def patch_all_scripts(cfg_in, cfg_out, script):
     open(cfg_out, "w", encoding="latin1").write(text)
 
 
-def patch_kernel_commit(src_path, dst_path, new_hash):
-    """Patch the 7-hex-char commit marker in an osum.mb binary so slot B is observable."""
-    if len(new_hash) != 7:
-        raise ValueError("commit hash must be 7 chars")
-    data = open(src_path, "rb").read()
-    m = re.search(rb"osum ([0-9a-f]{7})[+0-9a-f]", data)
-    if not m:
-        raise RuntimeError("no 'osum <commit>' string found in " + src_path)
-    patched = data[: m.start(1)] + new_hash.encode("ascii") + data[m.end(1) :]
-    open(dst_path, "wb").write(patched)
-
-
 def main():
     cmd = sys.argv[1]
     if cmd == "send-keys":
@@ -94,8 +82,6 @@ def main():
         patch_first_cmdline(sys.argv[2], sys.argv[3], sys.argv[4])
     elif cmd == "swap-script":
         patch_all_scripts(sys.argv[2], sys.argv[3], sys.argv[4])
-    elif cmd == "patch-kernel":
-        patch_kernel_commit(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
         raise SystemExit("unknown command: " + cmd)
 
