@@ -45,7 +45,7 @@ for p in sh echo fas; do
     build_guest "$p" "kernel/user/$p.fi" . && ok "guest program $p built" || { bad "guest program $p"; head -3 "$TMPD/$p.err"; }
 done
 
-if ( cd "$TMPD/fz" && FIRNLIB="$TMPD/fz/lib" "$ROOT/$FIRNC" -c -o "$TMPD/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
+if ( cd "$TMPD/fz" && FIRNLIB="$TMPD/fz/lib" "$FIRNC" -c -o "$TMPD/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
    && ld -T "$ULD" -o "$TMPD/firnc" "$TMPD/firnc.o" 2>>"$TMPD/firnc.err"; then
     strip --strip-all "$TMPD/firnc"
     ok "compiler linked for the guest ($(stat -c%s "$TMPD/firnc") octets)"
@@ -86,7 +86,7 @@ host_reference() {
     local entry=$1 out=$2 base
     base=$(basename "$entry" .fi)
     stage_tree "$entry" "$out/tree"
-    ( cd "$out/tree/src" && env -u FIRNLIB "$ROOT/$FC1" "$base.fi" > "$out/$base.s" 2>"$out/$base.err" ) || return 1
+    ( cd "$out/tree/src" && env -u FIRNLIB "$FC1" "$base.fi" > "$out/$base.s" 2>"$out/$base.err" ) || return 1
     "$TMPD/fas.host" "$out/$base.s" -o "$out/$base.elf" $FAS_CRT > "$out/$base.fas" 2>&1
 }
 
@@ -151,7 +151,7 @@ for m in $MODULES; do
     differ "manipulated source gives a different assembler text hash" "$(sha "$TMPD/$m.mut.s")" "$gs"
     stage_tree "$entry" "$TMPD/mut.$m/tree"
     cp "$TMPD/mut.$m/$m.fi" "$TMPD/mut.$m/tree/src/$m.fi"
-    ( cd "$TMPD/mut.$m/tree/src" && env -u FIRNLIB "$ROOT/$FC1" "$m.fi" > "$TMPD/$m.mut.host.s" 2>/dev/null )
+    ( cd "$TMPD/mut.$m/tree/src" && env -u FIRNLIB "$FC1" "$m.fi" > "$TMPD/$m.mut.host.s" 2>/dev/null )
     same "manipulated source: guest = host" "$(sha "$TMPD/$m.mut.s")" "$(sha "$TMPD/$m.mut.host.s")"
 done
 

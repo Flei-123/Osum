@@ -111,6 +111,26 @@ else
     bad "fas and as+ld differ at:$diffs"
 fi
 
+# The panic stack table (.uleb128, .balign, indexed loads) must survive fas: a shorter address
+# encoding once dropped the index and printed a mangled call stack without any error.
+printf 'profile app\n\nfn deeper(i: u64) -> u64 {\n    var a: [u8; 4] = [0 as u8; 4]\n    a[i as usize] = 1\n    return i\n}\n\nfn main() -> i32 {\n    return deeper(9) as i32\n}\n' > zz_stack_probe.fi
+"$FC1" zz_stack_probe.fi > "$TMPD/stack.s" 2>"$TMPD/stack.err"; rm -f zz_stack_probe.fi
+as --64 -o "$TMPD/stack.o" "$TMPD/stack.s" && ld -o "$TMPD/stack.gas" "$TMPD/stack.o" 2>/dev/null
+"$FAS" "$TMPD/stack.s" -o "$TMPD/stack.fas" --wirt >> "$TMPD/stack.err" 2>&1; chmod +x "$TMPD/stack.fas" 2>/dev/null
+want=$("$TMPD/stack.gas" 2>&1); got=$("$TMPD/stack.fas" 2>&1)
+if [ "$got" = "$want" ] && [[ $want == *"at deeper (zz_stack_probe.fi:5)"* ]]; then
+    ok "a panic of a fas-built program prints the same call stack as as+ld"
+else
+    bad "panic call stack differs: '$got' against '$want' $(head -1 "$TMPD/stack.err")"
+fi
+
+printf '.intel_syntax noprefix\n.text\n.globl _start\n_start:\n    mov rax, qword ptr [rax+r9*8]\n    ret\n' > "$TMPD/idx.s"
+if "$FAS" "$TMPD/idx.s" -o "$TMPD/idx.bin" --wirt > "$TMPD/idx.err" 2>&1; then
+    bad "CONTROL: fas accepted an index register it cannot encode"
+else
+    hat "$TMPD/idx.err" "cannot encode" "CONTROL: an address fas cannot encode aborts instead of losing the index"
+fi
+
 printf '.intel_syntax noprefix\n.text\n.globl _start\n_start:\n    mov rax, rbx\n    quatschbefehl rax, rbx\n    ret\n' > "$TMPD/kaputt.s"
 if "$FAS" "$TMPD/kaputt.s" -o "$TMPD/kaputt.bin" --wirt > "$TMPD/kaputt.err" 2>&1; then
     bad "CONTROL: fas let an unknown instruction through"
