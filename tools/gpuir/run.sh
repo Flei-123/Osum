@@ -34,6 +34,10 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant native lifetime x86/alloc.fi 's/stretch(a, v, shape.end((\*a).s, l - 1))//' &
     mutant native saved x86/gen.fi 's/transfer(g, set, false)/transfer(g, 0x8000, false)/' &
     mutant native retired x86/flow.fi 's/enc.vex(a, enc.ANDNPS, gen.EXEC, gen.S1, enc.reg(gen.EXEC))//' &
+    mutant native spanlife x86/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
+    mutant native hoistload opt/hoist.fi 's/ || !loads)/)/' &
+    mutant native hoistvalue opt/hoist.fi 's/if a != op.NONE \&\& .*//' &
+    mutant native pixelmask x86/span.fi 's/enc.vex_imm(a, enc.BLENDVPS, .*/enc.vex(a, enc.LOADUPS, gen.S1, 0, gen.opd(g, prog.ins_arg((*g).p, i, 0)))/' &
     wait
 } > "$T/mutants"
 sort "$T/mutants"

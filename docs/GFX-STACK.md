@@ -1,5 +1,11 @@
 # GFX-STACK — Weg E: eigener Grafikstack in Firn (Spezifikation + Prototyp, 13.10.2026)
 
+> **Stand 29.12.2026:** Die hier beschriebenen Prototypen (`lib/gpu/swr`, Bytecode-Interpreter, `tools/gfx`) sind ersetzt und gelöscht.
+> Heute: SPIR-V → `lib/spirv/ir` → Zwischensprache `lib/gpu/ir` → AVX2-Maschinencode, Rasterer `lib/gpu/cpu`, Vulkan-Schicht `lib/vulkan`.
+> Aufbau und Regeln stehen in den README-Dateien dieser Ordner. Kapitel 1 und 6 gelten weiter; 2 bis 5 sind die Messungen des Prototyps.
+> Messung 1280x720, ein Kern, bester von 6 Läufen, eigener Treiber / Mesa lavapipe / alter Interpreter in ms: Verlauf 3,4 / 3,1 / 58;
+> sechsmal Überblenden 25,3 / 16,9 / 452; Textur 8,3 / 9,5 / 188; Textur linear 16,5 / 14,8; viele kleine Dreiecke 27,1 / 27,1.
+
 Prototyp: `lib/gpu/swr/` (raster.fi, shader.fi, scene.fi), Tests/Messung `tools/gfx/run.sh [bench]`. Nur Host, keine VM, kein Dell.
 Belegt = gemessen/gelesen. **Schätzung** = nicht gemessen. Messwirt: 20 Threads, Load 14–22 (fremde Läufe) → `min` ist verlässlicher als `med`.
 

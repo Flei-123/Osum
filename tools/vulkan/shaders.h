@@ -87,8 +87,8 @@ static void draw_shader(const char *name, VkPipeline p, const Bound *bound, cons
 static void case_shaders(void)
 {
     static const struct { const char *name, *bindings; } list[] = {
-        { "ok_branch", "" }, { "ok_discard", "" }, { "ok_dynu", ".u" }, { "ok_early", "" }, { "ok_flat", "" }, { "ok_fragcoord", "" }, { "ok_loop", "" },
-        { "ok_math", "" }, { "ok_rarr", "" }, { "ok_samplers", "sss" }, { "ok_skip", "" }, { "ok_tex", "s" }, { "ok_ubo", ".u" } };
+        { "ok_branch", "" }, { "ok_derivative", "" }, { "ok_discard", "" }, { "ok_dynu", ".u" }, { "ok_early", "" }, { "ok_flat", "" }, { "ok_fragcoord", "" }, { "ok_loop", "" },
+        { "ok_math", "" }, { "ok_provoking", "" }, { "ok_rarr", "" }, { "ok_samplers", "sss" }, { "ok_skip", "" }, { "ok_tex", "s" }, { "ok_ubo", ".u" } };
     static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
     float tint[16], v[6][8];
     for (int i = 0; i < 16; i++) tint[i] = (float)i * 0.0625f;

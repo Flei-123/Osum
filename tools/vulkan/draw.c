@@ -105,7 +105,7 @@ static int submit_wait(void)
 static VkShaderModule load_shader(const char *name)
 {
     char path[512];
-    snprintf(path, sizeof path, "%s/%s.opt", spvdir, name);
+    snprintf(path, sizeof path, "%s/%s.spv", spvdir, name);
     FILE *f = fopen(path, "rb");
     if (!f) { printf("VK FAIL open %s\n", path); bad++; return 0; }
     fseek(f, 0, SEEK_END);

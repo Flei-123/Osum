@@ -232,9 +232,6 @@ lauf "10c. die asynchrone Auftragsschicht: ein Auftrag lebt laenger als sein Sys
 lauf "11. der Multiboot-Kopf verlangt einen Bildschirm -- der UEFI-Pfad (tools/boot/run.sh)" \
      tools/boot/run.sh boot '^BOOT: '
 
-lauf "12. der Bildschirm: Rahmenpuffer, Textkonsole, /dev/fb (tools/gfx/run.sh, Runde K7)" \
-     tools/gfx/run.sh gfx '^GFX: |^   fbbench: '
-
 lauf "13. was jedes Unix-Programm voraussetzt: Signale, Terminal, Uhr, Zufall (tools/unix/run.sh, Runde K9)" \
      tools/unix/run.sh unix '^UNIX: |^   -- '
 

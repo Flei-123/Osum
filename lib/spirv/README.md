@@ -1,0 +1,18 @@
+# lib/spirv
+
+Reads SPIR-V modules. Whatever an application hands over is refused with an error or safe to translate.
+
+| file | job |
+|---|---|
+| `spv.fi` | opcode and enum numbers |
+| `parse.fi` | header, instruction stream, id table; error codes |
+| `layout.fi` | Offset, ArrayStride, BuiltIn decorations |
+| `validate.fi` | entry point `validate`: module order, functions, blocks |
+| `check.fi` | questions about types shared by all rules |
+| `operands.fi` `extinst.fi` | operand types per instruction, GLSL.std.450 |
+| `cycles.fi` | ways back only to loop headers |
+| `ir/` | translation into `lib/gpu/ir` |
+
+`validate` must run before `ir/translate`. Used by `lib/vulkan/vkshader.fi`.
+
+Tests: `tools/spirv/run.sh` (gate `spirv`), `tools/spirv/ir/run.sh` (gate `spirvir`).
