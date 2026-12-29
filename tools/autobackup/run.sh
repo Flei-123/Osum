@@ -48,7 +48,8 @@ USERFILES="/users/tester/notes.txt /users/tester/docs/deep.txt /users/tester/too
 DATA="mkdir /users;mkdir /users/tester;mkdir /users/tester/docs;mkdir /users/tester/.ssh;echo note-marker-7 > /users/tester/notes.txt;echo deep-file-9 > /users/tester/docs/deep.txt;cp /bin/sh /users/tester/tool.bin;echo PRIVATE-KEY-PLAINTEXT > /users/tester/.ssh/id_ed25519"
 SETUP="mount;mkdir /mnt/stick;backupd setup usb /mnt/stick"
 
-echo "== 1. build =="
+echo "== 1. rules on the host, build =="
+"$FIRNC" --test tools/autobackup/host.fi > "$OUT/host.log" 2>&1 && ok "backup rules (host test)" || { bad "host test"; tail -20 "$OUT/host.log"; }
 PROGS="sh ls cat echo cp mv rm mkdir rmdir touch head tail wc grep true false sleep ps kill uname date df mount umount install opk sync find chmod id whoami backup backupd recover shasum" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 || { bad "build.sh"; tail -20 "$OUT/build.log"; exit 1; }
 [ -f "$OUT/bin/backupd" ] && ok "backupd is built" || { bad "backupd is not built"; exit 1; }
@@ -101,10 +102,10 @@ has "$OUT/ret.txt" "dropped snaps: 2" "exactly the two days outside 7 daily / 4 
 echo "== 6. a full drive is reported and older backups stay readable =="
 cp "$OUT/drive-good.img" "$OUT/drive.img"
 FREE=$(mdir -i "$OUT/drive.img@@1048576" ::/ | grep -a 'bytes free' | tr -dc '0-9')
-head -c $((FREE - 600 * 1024)) /dev/zero > "$OUT/filler"
-mcopy -i "$OUT/drive.img@@1048576" "$OUT/filler" ::/filler && ok "drive filled up to about 600 KiB" || bad "cannot fill the drive"
+head -c $((FREE - 128 * 1024)) /dev/zero > "$OUT/filler"
+mcopy -i "$OUT/drive.img@@1048576" "$OUT/filler" ::/filler && ok "drive filled up to about 128 KiB" || bad "cannot fill the drive"
 rm -f "$OUT/filler"
-# /bin holds far more than 600 KiB of distinct octets
+# the four programs copied below are several hundred KiB of new blocks
 rc=$(boot full "$DATA;cp /bin/backup /users/tester/b1;cp /bin/backupd /users/tester/b2;cp /bin/install /users/tester/b3;cp /bin/find /users/tester/b4;$SETUP;backupd run;cat /etc/backup.state;backup verify $STORE $LATEST")
 has "$OUT/full.txt" "result=3" "full target is reported"
 has "$OUT/full.txt" "corrupt: 0" "the older snapshot still verifies"
