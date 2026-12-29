@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A writable MAP_SHARED mapping of a file lives in a shared page object (fs/unixsock.fi). While that object exists its
+// frames are the newest copy of the range: every read, write, truncate and inode release of the file goes through
+// here, or the mapping and the file diverge and the next write-back destroys data.
+profile kernel
+
+import libc.octets
+import arch.arch
+import fs.unixsock
+import mm.mmframe
+
+export { after_read, after_write, cut, forget, mapped }
+
+const PAGE: u64 = 4096
+const INO_MASK: u64 = 0xFFFFFFFF
+const BASE_SHIFT: u64 = 32
+
+const TO_BUFFER: u64 = 0
+const TO_MAPPING: u64 = 1
+const ZERO_MAPPING: u64 = 2
+
+fn move_bytes(state: u64, i: u64, from: u64, to: u64, buf: u64, way: u64) {
+    var at: u64 = from
+    while at < to {
+        let page: u64 = at / PAGE
+        var n: u64 = PAGE - at % PAGE
+        if n > to - at {
+            n = to - at
+        }
+        let phys: u64 = unixsock.shm_frame(state, i, page)
+        if phys != 0 {
+            let mapped: u64 = mmframe.kva(phys) + at % PAGE
+            if way == TO_BUFFER {
+                arch.copy_octets(buf + (at - from), mapped, n)
+            } else if way == TO_MAPPING {
+                arch.copy_octets(mapped, buf + (at - from), n)
+            } else {
+                octets.zero(mapped, n)
+            }
+        }
+        at = at + n
+    }
+}
+
+// Applies `way` to the part of file range [off, off + len) that object `i` maps.
+fn apply(state: u64, i: u64, off: u64, len: u64, buf: u64, way: u64) {
+    let first: u64 = (unixsock.shm_file_key(state, i) >> BASE_SHIFT) * PAGE
+    let end: u64 = first + unixsock.shm_pages(state, i) * PAGE
+    var lo: u64 = off
+    if lo < first {
+        lo = first
+    }
+    var hi: u64 = end
+    if len < end - off && off < end {
+        hi = off + len
+    }
+    if lo >= hi {
+        return
+    }
+    var skip: u64 = 0
+    if way != ZERO_MAPPING {
+        skip = lo - off
+    }
+    move_bytes(state, i, lo - first, hi - first, buf + skip, way)
+}
+
+fn each(state: u64, ino: u64, off: u64, len: u64, buf: u64, way: u64) {
+    if !unixsock.shm_file_any() || len == 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < unixsock.USHM_MAX {
+        // The reference keeps the frames alive against a munmap on another core.
+        if unixsock.shm_file_is(state, i, ino) && unixsock.shm_ref_live(state, i) {
+            apply(state, i, off, len, buf, way)
+            unixsock.shm_unref(state, i)
+        }
+        i = i + 1
+    }
+}
+
+fn after_read(state: u64, ino: u64, off: u64, dst: u64, n: u64) {
+    each(state, ino, off, n, dst, TO_BUFFER)
+}
+
+fn after_write(state: u64, ino: u64, off: u64, src: u64, n: u64) {
+    each(state, ino, off, n, src, TO_MAPPING)
+}
+
+// The file ends at `size` now: a stale tail must not come back with a later write-back.
+fn cut(state: u64, ino: u64, size: u64) {
+    each(state, ino, size, 0xFFFFFFFFFFFFFFFF - size, 0, ZERO_MAPPING)
+}
+
+// True if a shared mapping of the file exists: cached pages alone are then not the file's content.
+fn mapped(state: u64, ino: u64) -> bool {
+    if !unixsock.shm_file_any() {
+        return false
+    }
+    var i: u64 = 0
+    while i < unixsock.USHM_MAX {
+        if unixsock.shm_file_is(state, i, ino) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// The inode is released: its number may name another file next, so the mapping keeps its pages as anonymous memory.
+fn forget(state: u64, ino: u64) {
+    if !unixsock.shm_file_any() {
+        return
+    }
+    var i: u64 = 0
+    while i < unixsock.USHM_MAX {
+        if unixsock.shm_file_is(state, i, ino) {
+            unixsock.shm_file_unmark(state, i)
+        }
+        i = i + 1
+    }
+}

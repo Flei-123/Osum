@@ -31,7 +31,7 @@ export {
     pending,
     send_peer, put_window, put_addr, put_commit, get_window, get_addr, get_commit, peek_window, peek_addr, waiting, room, peer_gone, read_closed, read_ended, write_closed, shut_read, shut_write, datagram, shutdown_sock,
     push_fd, pop_fd, fd_waiting, fd_room,
-    map_room, map_note, map_fork_lazy, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_cover_ref, shm_file_overlaps, shm_file_mark, shm_file_key,
+    map_room, map_note, map_fork, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_cover_ref, shm_file_overlaps, shm_file_mark, shm_file_unmark, shm_file_is, shm_file_key,
     map_arena_find, shm_demand, shm_lazy, shm_file_any, shm_frame_demand, shm_resident, UM_LAZY, UM_WRITE,
     shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages, shm_new_foreign, shm_place, shm_cache_attr,
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
@@ -1555,24 +1555,28 @@ fn map_note(state: u64, task: u64, i: u64, base: u64, first: u64, pages: u64, fl
     return false
 }
 
-fn map_fork_lazy(state: u64, from: u64, to: u64) {
+// The child of a fork holds every mapping record of its parent. False: the table is full, the child must not run.
+fn map_fork(state: u64, from: u64, to: u64) -> bool {
     if map_live(state) == 0 {
-        return
+        return true
     }
     var k: u64 = 0
     while k < UMAP_MAX {
         let b: u64 = kstate.get(state, um_at(k))
         let w: u64 = kstate.get(state, um_at(k) + 8)
-        if b != 0 && (w & 0xFFFF) == from && (w & UM_LAZY) != 0 {
-            map_fork_one(state, to, b, map_first[k as usize], w)
+        if b != 0 && (w & 0xFFFF) == from {
+            if !map_fork_one(state, to, b, map_first[k as usize], w) {
+                return false
+            }
         }
         k = k + 1
     }
+    return true
 }
 
-fn map_fork_one(state: u64, to: u64, b: u64, first: u64, w: u64) {
+fn map_fork_one(state: u64, to: u64, b: u64, first: u64, w: u64) -> bool {
     let i: u64 = (w >> 16) & 0xFFFF
-    var flags: u64 = UM_LAZY
+    var flags: u64 = w & UM_LAZY
     if (w & UM_WRITE) != 0 && shm_wmap_take(state, i) {
         flags = flags | UM_WRITE
     }
@@ -1580,9 +1584,10 @@ fn map_fork_one(state: u64, to: u64, b: u64, first: u64, w: u64) {
         if (flags & UM_WRITE) != 0 {
             shm_wmap_drop(state, i)
         }
-        return
+        return false
     }
     shm_ref(state, i)
+    return true
 }
 
 fn map_live(state: u64) -> u64 {
@@ -1708,6 +1713,14 @@ fn shm_file_mark(state: u64, i: u64, ino: u64, first_pg: u64) {
         }
         kstate.set(state, sm_at(i) + SM_SIZE, (ino + 1) | (first_pg << 32))
         kstate.set(state, sm_at(i) + SM_FLAGS, kstate.get(state, sm_at(i) + SM_FLAGS) | SMF_FILE)
+    }
+}
+
+// The object stays mapped but stops being a view of a file (see fs/mapview.forget).
+fn shm_file_unmark(state: u64, i: u64) {
+    if i < USHM_MAX && (kstate.get(state, sm_at(i) + SM_FLAGS) & SMF_FILE) != 0 {
+        __atomic_add((&file_objs[0]) as u64 as *mut u64, 0xFFFFFFFFFFFFFFFF)
+        kstate.set(state, sm_at(i) + SM_FLAGS, kstate.get(state, sm_at(i) + SM_FLAGS) ^ SMF_FILE)
     }
 }
 

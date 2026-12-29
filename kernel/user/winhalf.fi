@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/winhalf.fi -- counts half-finished window pictures on the screen (gate tools/winhalf/run.sh).
+//
+// Started by the kernel word `wigapp=/bin/winhalf`. It plays a client that answers slowly: after every resize or focus
+// change it lets the server compose and reads the screen (/dev/fb) BEFORE it repaints. Every sample inside its own
+// client area that does not show its own colour is a pixel of a frame nobody painted. Lines: `winhalf: <step> <bad> <total>`.
+
+profile kernel
+
+import fuiapp.hoststart
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import ulib
+import libc.io
+import libc.clockapi
+import lineout
+import uikit.uisys
+
+export { u_start }
+
+const SYS_DISPGET: u64 = 1810
+const DG_PITCH: u64 = 30
+const COLOR_A: u64 = 0x20C060
+const COLOR_B: u64 = 0xC04080
+const START_W: u64 = 300
+const START_H: u64 = 200
+const STEP_W: u64 = 140
+const STEP_H: u64 = 100
+// Rounded corners and the frame stay outside the sampled area.
+const INSET: u64 = 14
+const GRID: u64 = 9
+const SETTLE_MS: u64 = 200
+const VISIBLE_TRIES: u64 = 150
+
+static mut s_tag: [u8; 10] = "winhalf: \0"
+static mut s_sp: [u8; 2] = " \0"
+static mut s_title_a: [u8; 9] = "winhalfA\0"
+static mut s_title_b: [u8; 9] = "winhalfB\0"
+static mut s_fb: [u8; 8] = "/dev/fb\0"
+static mut s_px: [u8; 8] = [0 as u8; 8]
+static mut s_fd: u64 = 0
+static mut s_pitch: u64 = 0
+
+struct Win { h: u64, buf: u64, bytes: u64, w: u64, ht: u64, color: u64 }
+
+fn report(step: u64, bad: u64, total: u64) {
+    lineout.add_text((&s_tag[0 as usize]) as u64)
+    lineout.add_text(step)
+    lineout.add_text((&s_sp[0 as usize]) as u64)
+    lineout.add_unum(bad)
+    lineout.add_text((&s_sp[0 as usize]) as u64)
+    lineout.add_unum(total)
+    lineout.end_line()
+}
+
+fn info(h: u64, what: u64) -> u64 {
+    return ulib.sys(hostwinp.WM_INFO, h, what, 0)
+}
+
+fn screen_pixel(x: u64, y: u64) -> u64 {
+    if ulib.bad(io.seek(s_fd, y * s_pitch + x * 4, 0)) || ulib.bad(io.read_full(s_fd, (&s_px[0 as usize]) as u64, 4)) {
+        return 0xFFFFFFFF
+    }
+    return (__mmio_read32((&s_px[0 as usize]) as u64 as *mut u32) as u64) & 0xFFFFFF
+}
+
+fn settle(h: u64) {
+    let _f: u64 = ulib.sys(hostwinp.WM_FLUSH, h, 0, 0)
+    clockapi.sleep_ms(SETTLE_MS)
+    let _g: u64 = ulib.sys(hostwinp.WM_FLUSH, h, 0, 0)
+}
+
+// Samples the client area the server reports for the window and counts what is not the window's colour.
+fn check(step: u64, win: &Win) {
+    let h: u64 = (*win).h
+    let ox: u64 = info(h, hostwinp.WI_X) + info(h, hostwinp.WI_INX)
+    let oy: u64 = info(h, hostwinp.WI_Y) + info(h, hostwinp.WI_INY)
+    let w: u64 = info(h, hostwinp.WI_W)
+    let ht: u64 = info(h, hostwinp.WI_H)
+    var bad: u64 = 0
+    var total: u64 = 0
+    var y: u64 = INSET
+    while y + INSET < ht {
+        var x: u64 = INSET
+        while x + INSET < w {
+            total = total + 1
+            if screen_pixel(ox + x, oy + y) != (*win).color {
+                bad = bad + 1
+            }
+            x = x + GRID
+        }
+        y = y + GRID
+    }
+    report(step, bad, total)
+}
+
+fn paint(win: &Win) {
+    var i: u64 = 0
+    let n: u64 = (*win).w * (*win).ht
+    while i < n {
+        __mmio_write32(((*win).buf + i * 4) as *mut u32, (*win).color as u32)
+        i = i + 1
+    }
+    let _d: u64 = hostwin.win_damage((*win).h, 0, 0, (*win).w, (*win).ht)
+}
+
+// A fresh, unpainted buffer of the window's size, as a toolkit attaches one after a resize.
+fn reshare(win: *mut Win) -> bool {
+    let bytes: u64 = (*win).w * (*win).ht * 4
+    let p: u64 = hostwin.shm_buffer(bytes)
+    if p == 0 {
+        return false
+    }
+    let fd: u64 = hostwin.shm_last_fd()
+    let ok: bool = hostwin.win_setbuf((*win).h, fd)
+    hostwin.shm_close(fd)
+    if !ok {
+        return false
+    }
+    hostwin.shm_unmap((*win).buf, (*win).bytes)
+    (*win).buf = p
+    (*win).bytes = bytes
+    return true
+}
+
+fn open(win: *mut Win, x: u64, y: u64, color: u64, title: u64) -> bool {
+    let bytes: u64 = START_W * START_H * 4
+    let p: u64 = hostwin.shm_buffer(bytes)
+    if p == 0 {
+        return false
+    }
+    let fd: u64 = hostwin.shm_last_fd()
+    let h: u64 = uisys.sys5(hostwinp.WM_CREATE, (x << 16) | y, (START_W << 16) | START_H, title, 0, fd + 1)
+    hostwin.shm_close(fd)
+    if ulib.bad(h) || h == 0 {
+        return false
+    }
+    (*win).h = h
+    (*win).buf = p
+    (*win).bytes = bytes
+    (*win).w = START_W
+    (*win).ht = START_H
+    (*win).color = color
+    return true
+}
+
+// The boot splash holds the panel while the desktop starts: nothing is judged before the window reached the screen.
+fn wait_visible(win: &Win) {
+    var tries: u64 = 0
+    while tries < VISIBLE_TRIES {
+        settle((*win).h)
+        let x: u64 = info((*win).h, hostwinp.WI_X) + info((*win).h, hostwinp.WI_INX) + INSET
+        let y: u64 = info((*win).h, hostwinp.WI_Y) + info((*win).h, hostwinp.WI_INY) + INSET
+        if screen_pixel(x, y) == (*win).color {
+            return
+        }
+        tries = tries + 1
+    }
+}
+
+// Resize, look while the client has not answered, then answer the way a toolkit does and look again.
+fn resize_round(win: *mut Win, w: u64, ht: u64, pending: u64, attached: u64, painted: u64) {
+    let _r: u64 = ulib.sys(hostwinp.WM_SIZE, (*win).h, (w << 16) | ht, 0)
+    (*win).w = w
+    (*win).ht = ht
+    settle((*win).h)
+    check(pending, win)
+    if !reshare(win) {
+        report(attached, 1, 0)
+        return
+    }
+    settle((*win).h)
+    check(attached, win)
+    paint(win)
+    settle((*win).h)
+    check(painted, win)
+}
+
+// Hiding the upper window hands the focus to the lower one, showing it takes the focus back: WM_ACT is the taskbar's.
+fn focus_round(lower: &Win, upper: &Win, lower_step: u64, upper_step: u64) {
+    let _h: u64 = ulib.sys(hostwinp.WM_STATE, (*upper).h, hostwinp.WS_HIDDEN, 1)
+    settle((*lower).h)
+    check(lower_step, lower)
+    let _s: u64 = ulib.sys(hostwinp.WM_STATE, (*upper).h, hostwinp.WS_HIDDEN, 0)
+    settle((*upper).h)
+    check(upper_step, upper)
+}
+
+fn u_start(args: u64) -> u64 {
+    var n_open: [u8; 5] = "open\0"
+    var n_start: [u8; 6] = "start\0"
+    var n_gp: [u8; 13] = "grow-pending\0"
+    var n_ga: [u8; 14] = "grow-attached\0"
+    var n_gd: [u8; 13] = "grow-painted\0"
+    var n_sp: [u8; 15] = "shrink-pending\0"
+    var n_sa: [u8; 16] = "shrink-attached\0"
+    var n_sd: [u8; 15] = "shrink-painted\0"
+    var n_fa: [u8; 8] = "focus-a\0"
+    var n_fb: [u8; 8] = "focus-b\0"
+    var n_done: [u8; 5] = "done\0"
+    var a: Win = Win { h: 0, buf: 0, bytes: 0, w: 0, ht: 0, color: 0 }
+    var b: Win = Win { h: 0, buf: 0, bytes: 0, w: 0, ht: 0, color: 0 }
+
+    hoststart.start(false)
+    s_pitch = ulib.sys(SYS_DISPGET, DG_PITCH, 0, 0)
+    s_fd = io.open((&s_fb[0 as usize]) as u64, 0)
+    if ulib.bad(s_fd) || !open(&a, 80, 90, COLOR_A, (&s_title_a[0 as usize]) as u64) {
+        report((&n_open[0 as usize]) as u64, 1, 0)
+        return 1
+    }
+    paint(&a)
+    wait_visible(&a)
+    check((&n_start[0 as usize]) as u64, &a)
+
+    resize_round(&a, START_W + STEP_W, START_H + STEP_H, (&n_gp[0 as usize]) as u64,
+        (&n_ga[0 as usize]) as u64, (&n_gd[0 as usize]) as u64)
+    resize_round(&a, START_W, START_H, (&n_sp[0 as usize]) as u64, (&n_sa[0 as usize]) as u64,
+        (&n_sd[0 as usize]) as u64)
+
+    if open(&b, 200, 170, COLOR_B, (&s_title_b[0 as usize]) as u64) {
+        paint(&b)
+        var round: u64 = 0
+        while round < 3 {
+            focus_round(&a, &b, (&n_fa[0 as usize]) as u64, (&n_fb[0 as usize]) as u64)
+            round = round + 1
+        }
+    }
+    report((&n_done[0 as usize]) as u64, 0, 0)
+    clockapi.sleep_ms(60000)
+    return 0
+}

@@ -5,9 +5,7 @@
 // (docs/VSYNC.md section 3). Every composed frame is copied from the back buffer to the card; while the copy runs the scan-out reads the new
 // rows above the copy cursor and the old ones below it. That is the horizontal tear. A copy cannot be made instantaneous, but it can be
 // placed where the raster is not: the raster moves down one line every few microseconds, so a copy of rows y..y+h is invisible as a tear when
-//   (a) the raster is already below y+h and needs longer to come round to y again than the copy lasts, or
-//   (b) the raster is above y and needs longer to reach y than the copy lasts.
-// Both say: "the raster is NOT inside the band y..y+h+margin, and the time until it enters the band is longer than the copy".
+// The copy may start when the raster has left the band and can never catch up with it: beamrule.fi (also covers full screen).
 //
 // WHAT TELLS WHERE THE RASTER IS: the Intel display engine's pipe registers in MMIO BAR0 of the GPU (PCI 00:02.0, class 03):
 //   PIPE_DSL      +0x70000 + 0x1000*pipe + 0x00   scan line counter (0 .. vtotal-1)
@@ -32,6 +30,7 @@ import klog
 import bus.pci
 import arch.arch
 import arch.x86_64.apic
+import drv.gpu.beamrule
 import sched.time
 import gfx.fb
 import libc.regio
@@ -51,7 +50,6 @@ const R_FRM: u64 = 0x40
 const TRANS_BASE: u64 = 0x60000
 const R_VTOTAL: u64 = 0x0C
 const DSL_MASK: u64 = 0x1FFF
-const MARGIN: u64 = 8
 const GIVE_UP: u64 = 8
 const MAX_TRIES: u64 = 3
 const PROBE_MS: u64 = 80
@@ -313,7 +311,9 @@ fn wait(state: u64, x: u64, y: u64, w: u64, h: u64) {
         return
     }
     let lead: u64 = lead_lines(state, w, h)
-    if h + MARGIN + lead + 4 >= vt {
+    // A rotated panel is not copied in scan line order.
+    let ordered: bool = !fb.transformed(state)
+    if !beamrule.hideable(h, vt, lead, ordered) {
         // Too tall to hide behind the raster: it would be in the way for the whole frame.
         fb.bm_add(state, fb.S_BM_BIG, 1)
         return
@@ -336,7 +336,7 @@ fn wait(state: u64, x: u64, y: u64, w: u64, h: u64) {
         }
         // lines since the raster passed y
         let q: u64 = (pp + vt - y) % vt
-        if q >= h + MARGIN && vt - q > lead {
+        if beamrule.may_start(q, h, vt, lead, ordered) {
             break
         }
         waited = true

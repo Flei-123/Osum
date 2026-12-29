@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The root half of "set or remove my PIN" (served by vaultd). /etc/pin is root's: a program of the person can
-// only ask, and the request carries the current password or PIN. The account is the caller's, never a field.
+// The root half of "set or remove my PIN" and "change my password" (served by vaultd). /etc/pin and /etc/shadow
+// are root's: a program of the person can only ask and has to prove who it is (the password change accepts the
+// current password only, a PIN must not be able to replace it). The account is the caller's, never a field.
 profile app
 
 import std.rt
+import libc.text
 import vaultd.vdwire
 import vaultd.vdctx
 import vaultd.vdrate
@@ -14,10 +16,11 @@ export { handles, handle }
 
 const NAME_CAP: u64 = 40
 const RECORD_CAP: u64 = 180
+const PASSWORD_MIN: u64 = 4
 
 fn handles(req: str) -> bool {
     var op: rt.Buf = rt.buf_new()
-    let hit: bool = vdwire.op_of(req, &op) && (rt.buf_str(&op) == "pin.set" || rt.buf_str(&op) == "pin.remove")
+    let hit: bool = vdwire.op_of(req, &op) && (rt.buf_str(&op) == "pin.set" || rt.buf_str(&op) == "pin.remove" || rt.buf_str(&op) == "password.set")
     rt.buf_free(&op)
     return hit
 }
@@ -44,6 +47,33 @@ fn field(req: str, key: str, value: *mut rt.Buf) -> bool {
     let found: bool = vdwire.hex_get(req, key, value)
     rt.buf_push(value, 0 as u8)
     return found
+}
+
+fn change_password(name: u64, req: str) -> u64 {
+    var proof: rt.Buf = rt.buf_new()
+    var fresh: rt.Buf = rt.buf_new()
+    var result: u64 = pin.R_ERR
+    if field(req, "proof", &proof) && field(req, "password", &fresh) {
+        if text.length(rt.buf_ptr(&fresh)) < PASSWORD_MIN {
+            result = pin.R_FORMAT
+        } else if !password_matches(name, rt.buf_ptr(&proof)) {
+            result = pin.R_WRONG
+        } else {
+            result = store_password(name, rt.buf_ptr(&fresh))
+        }
+    }
+    wipe(&proof)
+    wipe(&fresh)
+    return result
+}
+
+fn store_password(name: u64, fresh: u64) -> u64 {
+    var record: [u8; 180] = [0 as u8; 180]
+    let rp: u64 = (&record[0 as usize]) as u64
+    if pw.make_hash(fresh, rp) && pw.set_shadow(name, rp) {
+        return pin.R_OK
+    }
+    return pin.R_ERR
 }
 
 fn apply(name: u64, req: str, removes: bool) -> u64 {
@@ -107,6 +137,10 @@ fn handle(d: *mut vdctx.Daemon, uid: u64, label: str, ticks: u64, req: str, out:
     }
     var op: rt.Buf = rt.buf_new()
     let _found: bool = vdwire.op_of(req, &op)
-    answer(out, apply(np, req, rt.buf_str(&op) == "pin.remove"))
+    if rt.buf_str(&op) == "password.set" {
+        answer(out, change_password(np, req))
+    } else {
+        answer(out, apply(np, req, rt.buf_str(&op) == "pin.remove"))
+    }
     rt.buf_free(&op)
 }

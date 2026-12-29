@@ -64,7 +64,7 @@ TABLE = {
         taskmgr store mail pdfview viewer fvviewer play charmap snip notes netview powermon theme jarvismini
         install installer fas certus disks storage wlan vpn dialogd"""),
     'test': _s("""k13t k14 k16 k17 shat i18nt icont themetest hallo1 hallo2 hallo3 hello posix hurt wrace wspam
-        wchurn grabtear stress crash burn execsmp shmtest ptytest bench compbench compdiff a11ydemo scenedemo widgetdemo
+        wchurn grabtear stress crash burn execsmp shmtest winhalf ptytest bench compbench compdiff a11ydemo scenedemo widgetdemo
         plugboese plugpaar plugprobe plugregel plugspaet plugtempo pluguhr pollbr pollt sockt soclocal stab fftempo
         cptempo cpblock ctr ctrkill presentlog nvcheck noise ofs3 netmeter sysstub mut dialogdemo pickdemo svcproof"""),
 }
