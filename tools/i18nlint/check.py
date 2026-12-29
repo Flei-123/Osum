@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import os, re, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import allowlist
 
 root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "..")
