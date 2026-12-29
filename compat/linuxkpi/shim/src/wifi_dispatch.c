@@ -372,6 +372,8 @@ static int op_vif_cfg(struct lkpi_wifi_hw *w)
 	w->vif.vif.cfg.assoc = w->state.sta_state >= IEEE80211_STA_ASSOC;
 	if (w->ops->vif_cfg_changed)
 		w->ops->vif_cfg_changed(&w->hw, &w->vif.vif, BSS_CHANGED_ASSOC);
+	else if (w->ops->bss_info_changed)
+		w->ops->bss_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, BSS_CHANGED_ASSOC);
 	return 0;
 }
 

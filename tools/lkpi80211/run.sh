@@ -224,6 +224,8 @@ wmutant smpsdrop wifi_apcaps.c "link->smps_mode = smps_of(ht->cap);" "link->smps
 wmutant novht wifi_apcaps.c "	if (caps->has_vht && sband->vht_cap.vht_supported)
 		fill_vht(link, &caps->vht);" "	(void)fill_vht;"
 wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
+wmutant legacyassoc wifi_dispatch.c "	else if (w->ops->bss_info_changed)
+		w->ops->bss_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, BSS_CHANGED_ASSOC);" ""
 wmutant nofilter wifi_dispatch.c "if (!w->ops->configure_filter)" "if (1)"
 wmutant nomulticast wifi_dispatch.c "multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);" "multicast = 0;"
 wmutant staleplan wifi_restart.c "w->plan_stale = 1;" "w->plan_stale = 0;"
