@@ -15,5 +15,5 @@ for pair in crimson:foreign broken:broken; do
     extra+=(xfile="/etc/themes/${pair%:*}.theme=$tree_abs/assets/themes/mitternacht.theme" xfile="/etc/themes/${pair%:*}.fss=$HERE/${pair#*:}.fss")
 done
 cd "$tree" && DESIGNBUILD="${DESIGNBUILD:-$out/build}" bash tools/design/eh6.sh "$out" res=1280x800 accel=kvm tafel=nein \
-    pins=terminal,explorer progs="$PROGS" "${extra[@]}" \
+    pins=terminal,explorer progs="$PROGS" extra="osum vfs" "${extra[@]}" \
     drehbuch="$script" "$@" > "$out/boot.log" 2>&1

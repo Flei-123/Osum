@@ -20,6 +20,7 @@ need fuiscene/page/glass.fss '.popup { border-radius: 18px; overflow: hidden; ba
 forbid "a theme colour as bar highlight" 'C_BUTTON_HOVER|T_BTNDN|mix\(.*T_BTNHI' taskbar/tbhpaint.fi taskbar/tbhstep.fi taskbar/paint/*.fi
 forbid "an opaque window plate beside the pane" 'uisurface\.paint_window' $(grep -rl 'uisurface' --include=*.fi . | grep -v 'fuiscene/page/pageshell.fi')
 forbid "a theme colour under a desktop widget" 'C_PANEL_BG' widgetboard.fi
+forbid "a hand-made contrast box behind bar text" 'text_mit_schild|badge_color' taskbar/*.fi taskbar/paint/*.fi
 for f in calpop.fi traypop.fi launcher/lntiles.fi fuiscene/page/pageframe.fi; do need "$f" 'pageshell.dress()'; done
 for f in barpop.fi osdcard.fi notify/notecard.fi fuiscene/fsplate.fi; do need "$f" 'pageshell.paint_window()'; done
 exit $red
