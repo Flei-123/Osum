@@ -34,9 +34,10 @@ panel() { # <tree> <tag> <pointer script>
 }
 speeds() { grep -ao 'mouse speed=[0-9]*' "$T/$1/page-$MOUSE_PAGE.log" 2>/dev/null | cut -d= -f2 | uniq | tail -n +2 | xargs; }
 volumes() { grep -ao '^qs: vol=[0-9]*' "$T/$1/panel-0.log" 2>/dev/null | cut -d= -f2 | uniq | xargs; }
-precision() { grep -ao 'mouse speed=[0-9]* accel=[0-9]*' "$T/$1/page-$MOUSE_PAGE.log" | tail -1 | sed 's/.*accel=//'; }
+# The app reports the mouse settings only when one was changed.
+switched() { grep -ao 'mouse speed=[0-9]* accel=[0-9]*' "$T/$1/page-$MOUSE_PAGE.log" | tail -1 | sed 's/.*accel=//' | grep . || echo untouched; }
 count() { set -- $1; echo $#; }
-last() { set -- $1; echo "${!#}"; }
+last() { echo "${1##* }"; }
 
 # drag <x> <y> <dx> <dy> <steps>: hover, press, <steps> moves of (dx, dy), release there, one plain move elsewhere.
 drag() {
@@ -73,9 +74,10 @@ want "pointer speed changes on every one of the 18 steps, 90 px off the bar" "$(
 end=$((10 + (grab_x + 180 - sx - 10) * 390 / (sw - 20)))
 [ "$(last "$v")" -ge $((end - 3)) ] && [ "$(last "$v")" -le $((end + 3)) ] && ok "it ends below the pointer: $(last "$v") %" || bad "end value $(last "$v"), expected about $end"
 want "outside the window: down to the minimum, up to the maximum" "$(speeds out | cut -d' ' -f2-)" "$MOUSE_SPEED_RANGE"
-want "switch released elsewhere stays off" "$(precision slip)" 0
-want "switch clicked goes on" "$(precision click)" 1
+want "switch released elsewhere stays off" "$(switched slip)" untouched
+want "switch clicked goes on" "$(switched click)" 1
 want "volume in quick settings reaches the end" "$(last "$(volumes vol)")" 100
+[ -n "$(volumes vol)" ] || tail -5 "$T/vol.log" "$T/vol/panel-0.log"
 
 echo "== counter-proof a: the held control is forgotten on a rebuild"
 mutant_tree "$T/rebuild" kernel/user/fuiscene/fshold.fi give_back 'return' || { echo "mutant tree failed"; exit 1; }
