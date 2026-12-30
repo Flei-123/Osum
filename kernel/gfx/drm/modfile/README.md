@@ -14,7 +14,7 @@ there the core's own ioctls own the nodes. KMS-only drivers (bochs) never regist
 - `modtick.fi`: the task that calls the module when nobody else does (1 ms after use, up to 1 s when idle), so its timers, work and
   polled interrupts run, the GPU can go to sleep and pollers hear of a finished frame.
 - `modwatch.fi`: the files somebody polls that are not ready yet; the tick asks them again.
-- `modpace.fi`: how long a waiter sleeps before it asks again.
+- `modpace.fi`: how long a waiter sleeps before it asks again: from 50 us, then an eighth of the time waited.
 - `modksym.fi`: the C entry points (`k_drm_*`).
 
 Nobody waits for the GPU inside the module: the first wait of an ioctl ends like a signal (`compat/linuxkpi/shim/src/task.c`), the

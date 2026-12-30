@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // How long to sleep before asking the driver again. The module has no interrupt that ends a sleep, so everybody who waits
-// for the GPU looks again after an eighth of the time already waited: a frame is seen at most that much late.
+// for the GPU looks again after an eighth of the time already waited: a frame is seen at most that much late. Small jobs
+// take a few hundred microseconds, so a waiter starts far below the pause of the clock (modtick), which only has to keep up.
 profile kernel
 
 import sched.sched
@@ -10,14 +11,15 @@ import gfx.drm.drmvblank
 
 export { MIN_NS, after, nap }
 
-const MIN_NS: u64 = 1000000
+const MIN_NS: u64 = 1000000 // of the clock
+const NAP_MIN_NS: u64 = 50000
 const NAP_MAX_NS: u64 = 10000000
 const SHARE: u64 = 8
 
-fn after(waited_ns: u64, max_ns: u64) -> u64 {
+fn after(waited_ns: u64, min_ns: u64, max_ns: u64) -> u64 {
     let pause: u64 = waited_ns / SHARE
-    if pause < MIN_NS {
-        return MIN_NS
+    if pause < min_ns {
+        return min_ns
     }
     if pause > max_ns {
         return max_ns
@@ -28,7 +30,7 @@ fn after(waited_ns: u64, max_ns: u64) -> u64 {
 // Sleeps without any lock; returns the time slept. A poll event newer than `seen` ends it early.
 fn nap(state: u64, seen: u64, waited_ns: u64) -> u64 {
     let from: u64 = time.mono_ns(state)
-    let pause: u64 = after(waited_ns, NAP_MAX_NS)
+    let pause: u64 = after(waited_ns, NAP_MIN_NS, NAP_MAX_NS)
     sched.poll_sleep_fine(state, seen, drmvblank.wake_tick(state, from + pause), hrt.deadline_after(state, pause))
     return time.mono_ns(state) - from
 }

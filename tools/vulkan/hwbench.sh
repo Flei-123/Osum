@@ -39,7 +39,8 @@ sys.path.insert(0, "tools/qa/hw_walk")
 from bridge import Bridge
 print(Bridge(device=sys.argv[1]).run("/bin/sh %s.rounds" % sys.argv[2]).body)
 EOF
-grep -q '^VK bench' "$D/log" || { cat "$D/log"; exit 1; }
+# A driver that dies in between would only show up as missing or odd numbers.
+[ "$(grep -c '^VK DONE bad=0' "$D/log")" = 6 ] || { cat "$D/log"; echo "a run did not finish, the numbers do not count"; exit 1; }
 awk '/^driver/ { who = $2 } /^VK lost/ { print $3, who, "not on the GPU" | "sort -u" }
      /^VK bench/ { k = $3 " " who; if (!(k in best) || $4 + 0 < best[k] + 0) best[k] = $4 }
      END { for (k in best) print k, best[k] | "sort -u" }' "$D/log"
