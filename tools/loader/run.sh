@@ -72,13 +72,22 @@ gleich "kein Paket wird ausgeblendet" \
 
 LADEN_PLATTE="$OUT/text.img" bash tools/loader/lauf.sh a2 \
     "$TEXT script=ota apply;opk list;ls /apps;exit" 3600 > /dev/null 2>&1
-gleich "$N Streuwerte stimmen" \
-       "$(grep -ac '^ota: hash ok' "$OUT/a2.txt")" "$N"
-gleich "opk prueft $N Paketsignaturen ein zweites Mal" \
-       "$(grep -ac '^opk: signature checked /tmp/ota/.*opk' "$OUT/a2.txt")" "$N"
-gleich "$N Pakete installiert" \
-       "$(grep -ac '^opk: installed ' "$OUT/a2.txt")" "$N"
+# Certus is part of the image, so the store finds its package already current and fetches the others only.
+IMAGE_PKGS="certus"
+M=$((N - $(echo $IMAGE_PKGS | wc -w)))
+gleich "the image's own packages count as current" \
+       "$(sed -n 's/.*packages already current: *\([0-9]*\).*/\1/p' "$OUT/a2.txt" | head -1)" "$((N - M))"
+gleich "$M Streuwerte stimmen" \
+       "$(grep -ac '^ota: hash ok' "$OUT/a2.txt")" "$M"
+gleich "opk prueft $M Paketsignaturen ein zweites Mal" \
+       "$(grep -ac '^opk: signature checked /tmp/ota/.*opk' "$OUT/a2.txt")" "$M"
+gleich "$M Pakete installiert" \
+       "$(grep -ac '^opk: installed ' "$OUT/a2.txt")" "$M"
 for p in $NAMEN; do
+    case " $IMAGE_PKGS " in
+    *" $p "*) grep -qa " $p\.osp/" "$OUT/a2.txt" && ok "$p comes with the image" || bad "$p is not in the image"
+              continue ;;
+    esac
     grep -qa "  $p -> " "$OUT/a2.txt" && ok "opk list kennt $p" \
         || bad "opk list knows $p not"
 done
