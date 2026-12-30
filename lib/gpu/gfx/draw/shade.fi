@@ -23,6 +23,8 @@ const BLEND_STATE: u32 = 0x78240000
 const COLOR_CALC_STATE: u32 = 0x780E0000
 const TABLE_VS: u32 = 0x78260000
 const TABLE_PS: u32 = 0x782A0000
+const SAMPLERS_VS: u32 = 0x782B0000
+const SAMPLERS_PS: u32 = 0x782F0000
 
 const PUSH_BYTES: u32 = 32768 // see draw.start
 const URB_BLOCK: u32 = 8192 // start addresses count in these
@@ -35,11 +37,16 @@ const SIXTEEN_PIXELS: u32 = 2
 const VECTOR_MASK: u32 = 1 << 30 // whole quads run, for derivatives
 const SWIZZLES: usize = 16 // inputs that may come from any place
 const ALL_ZERO: u32 = 0xF << 12
+const BLEND_ON: u32 = 1 << 31
+const ALPHA_APART: u32 = 1 << 30 // alpha has factors of its own
 const COLOR_CLAMP: u32 = 0xB // to the range of the format, before and after blending
 
 fn is_gen12(s: *mut stream.Stream) -> bool { return (*(*s).d).chip.gen == chip.GEN12 }
 
 fn put(s: *mut stream.Stream, header: u32, word: usize, x: u32) { rt.st32(stream.command(s, header), word, x) }
+
+// the sampler count of a shader stands in steps of four
+fn sampler_steps(p: *mut program.Program) -> u32 { return ((*p).shader.nsamplers as u32 + 3) / 4 }
 
 fn at_least(a: u32, b: u32) -> u32 {
     if a > b { return a }
@@ -82,9 +89,10 @@ fn vertex(s: *mut stream.Stream, r: *mut types.Draw) {
     var threads: u32 = 23
     if is_gen12(s) { threads = 22 }
     rt.st32(c, 1, (*p).offset)
-    rt.st32(c, 3, ((*p).shader.nsurfaces as u32) << 18)
+    rt.st32(c, 3, (sampler_steps(p) << 27) | (((*p).shader.nsurfaces as u32) << 18))
     rt.st32(c, 6, ((*p).shader.payload << 20) | (((fetch.elements(p) + 1) / 2) << 11))
     rt.st32(c, 7, (((*(*s).d).chip.vertex_threads - 1) << threads) | VS_FLAGS)
+    put(s, SAMPLERS_VS, 1, (*r).vertex_samplers)
     put(s, TABLE_VS, 1, (*r).vertex_table)
 }
 
@@ -148,11 +156,10 @@ fn extra(s: *mut stream.Stream, p: *mut program.Program) {
 
 fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
     let p: *mut program.Program = (*r).pixel
-    let samplers: u32 = ((*p).shader.nsamplers as u32 + 3) / 4
     windower(s, p)
     let c: u64 = stream.command(s, PS)
     rt.st32(c, 1, (*p).offset)
-    rt.st32(c, 3, VECTOR_MASK | (samplers << 27) | (((*p).shader.nsurfaces as u32) << 18))
+    rt.st32(c, 3, VECTOR_MASK | (sampler_steps(p) << 27) | (((*p).shader.nsurfaces as u32) << 18))
     var sizes: u32 = EIGHT_PIXELS
     var payloads: u32 = (*p).shader.payload << 16
     // with both the hardware takes sixteen pixels wherever a triangle is large enough
@@ -164,21 +171,35 @@ fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
     rt.st32(c, 6, (((*(*s).d).chip.pixel_threads - 1) << 23) | sizes)
     rt.st32(c, 7, payloads)
     extra(s, p)
+    put(s, SAMPLERS_PS, 1, (*r).pixel_samplers)
     put(s, TABLE_PS, 1, (*r).pixel_table)
 }
 
 // ---- color
 
+fn alpha_apart(b: *mut types.Blend) -> bool { return (*b).src != (*b).src_alpha || (*b).dst != (*b).dst_alpha || (*b).how != (*b).how_alpha }
+
 fn color(s: *mut stream.Stream, r: *mut types.Draw) {
     let t: stream.State = stream.state(s, 64, 64)
+    let b: *mut types.Blend = &(*r).blend
     let off: u32 = ~(*r).write_mask
-    rt.st32(t.map, 1, ((off & 1) << 2) | (off & 2) | ((off >> 2) & 1) | (off & 8))
+    var entry: u32 = ((off & 1) << 2) | (off & 2) | ((off >> 2) & 1) | (off & 8)
+    var summary: u32 = 0 // of the same state, for the pixel shader
+    if (*r).write_mask & 15 != 0 { summary = 1 << 30 }
+    if (*b).on {
+        entry = entry | BLEND_ON | ((*b).src << 26) | ((*b).dst << 21) | ((*b).how << 18) | ((*b).src_alpha << 13) | ((*b).dst_alpha << 8) | ((*b).how_alpha << 5)
+        summary = summary | (1 << 29) | ((*b).src_alpha << 24) | ((*b).dst_alpha << 19) | ((*b).src << 14) | ((*b).dst << 9)
+        if alpha_apart(b) {
+            rt.st32(t.map, 0, ALPHA_APART)
+            summary = summary | (1 << 7)
+        }
+    }
+    rt.st32(t.map, 1, entry)
     rt.st32(t.map, 2, COLOR_CLAMP)
     put(s, BLEND_STATE, 1, t.offset | 1)
-    var writes: u32 = 0
-    if (*r).write_mask & 15 != 0 { writes = 1 << 30 }
-    put(s, PS_BLEND, 1, writes)
+    put(s, PS_BLEND, 1, summary)
     let c: stream.State = stream.state(s, 64, 64)
+    rt.mem_copy(c.map + 8, (&(*b).constant[0]) as u64, 16)
     put(s, COLOR_CALC_STATE, 1, c.offset | 1)
 }
 

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/textures.fi -- the images and samplers of a draw as the GPU sees them.
+import gpu.cpu.state
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.sampler
+import gpu.gfx.program
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.vkbind
+import vulkan.intel.targets
+
+export { image, samplers }
+
+// slot: of the descriptor; nothing bound reads as zero
+fn image(s: *mut stream.Stream, b: *mut vkbind.Bindings, slot: u32) -> u32 {
+    let h: u64 = vkbind.image_at(b, slot)
+    if h == 0 { return surface.empty(s, 1, 1) }
+    var i: surface.Image = targets.image(
+        vkres.res_addr(vkobj.K_IMAGE, h), vkobj.obj_get(h, vkobj.K_IMAGE, 2) as i64, vkobj.obj_get(h, vkobj.K_IMAGE, 3) as i64, vkbind.format_of(h))
+    return surface.image(s, &i, surface.SAMPLED)
+}
+
+fn wrap(vk: u32) -> u32 {
+    if vk == state.WRAP_REPEAT { return sampler.WRAP }
+    if vk == state.WRAP_MIRROR { return sampler.MIRROR }
+    if vk == state.WRAP_BORDER { return sampler.BORDER }
+    if vk == state.WRAP_MIRROR_ONCE { return sampler.MIRROR_ONCE }
+    return sampler.CLAMP
+}
+
+fn sampler_of(b: *mut vkbind.Bindings, slot: u32) -> sampler.Sampler {
+    var u: state.Unit = state.unit_new()
+    vkbind.describe_sampler(b, slot, &u)
+    var r: sampler.Sampler = sampler.sampler_new()
+    r.mag_linear = u.mag_linear
+    r.min_linear = u.min_linear
+    r.wrap_u = wrap(u.wrap_u)
+    r.wrap_v = wrap(u.wrap_v)
+    var c: usize = 0
+    while c < 4 {
+        r.border[c] = (((u.border >> (c as u32 * 8)) & 255) as f32) / 255.0f
+        c = c + 1
+    }
+    return r
+}
+
+// offset of the list for a shader
+fn samplers(s: *mut stream.Stream, b: *mut vkbind.Bindings, p: *mut program.Program) -> u32 {
+    let n: usize = (*p).shader.nsamplers
+    var list: stream.State = sampler.reserve(s, n as u32)
+    var i: usize = 0
+    while i < n {
+        var x: sampler.Sampler = sampler_of(b, (*p).shader.sampler[i])
+        sampler.write(s, &list, i, &x)
+        i = i + 1
+    }
+    return list.offset
+}

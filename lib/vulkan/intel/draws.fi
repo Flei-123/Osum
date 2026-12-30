@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/intel/draws.fi -- one Vulkan draw on the GPU. draw() returns false for what the GPU path cannot do yet; the CPU draws that.
 //
-// Not yet: blending, depth and stencil, textures.
+// Not yet: depth and stencil.
 import std.rt
 import gpu.cpu.setup
 import gpu.cpu.state
@@ -16,8 +16,10 @@ import vulkan.vkattach
 import vulkan.vkbind
 import vulkan.vkpipe
 import vulkan.vkvertex
+import vulkan.intel.blending
 import vulkan.intel.engine
 import vulkan.intel.targets
+import vulkan.intel.textures
 
 export { Request, draw }
 
@@ -46,7 +48,7 @@ fn is_supported(r: *mut Request) -> bool {
     let p: *mut vkpipe.Pipe = (*r).pipe
     let fixed: *mut state.Pixel = &(*p).variants.fixed
     let target: u64 = (*(*r).attachments).target.color
-    if !(*p).programs.ready || target == 0 || (*fixed).blend.on || (*p).variants.units.n != 0 { return false }
+    if !(*p).programs.ready || target == 0 || !blending.is_supported(&(*fixed).blend) { return false }
     if (*fixed).depth && (*(*r).attachments).target.depth != 0 { return false }
     if (*fixed).stencil && (*(*r).attachments).target.stencil != 0 { return false }
     return (*p).topology >= TOPOLOGY_LIST && (*p).topology <= TOPOLOGY_FAN
@@ -112,7 +114,11 @@ fn table(s: *mut stream.Stream, r: *mut Request, p: *mut program.Program) -> u32
     var i: usize = 0
     while i < n {
         let slot: u32 = (*p).shader.surface[i]
-        if slot & gen.TARGET != 0 { rt.st32(t.map, i, target(s, (*r).attachments)) } else { rt.st32(t.map, i, buffer(s, (*r).bindings, slot)) }
+        var entry: u32 = 0
+        if slot & gen.TARGET != 0 { entry = target(s, (*r).attachments) }
+        else if slot & gen.TEXTURE != 0 { entry = textures.image(s, (*r).bindings, slot & ~gen.TEXTURE) }
+        else { entry = buffer(s, (*r).bindings, slot) }
+        rt.st32(t.map, i, entry)
         i = i + 1
     }
     return t.offset
@@ -143,10 +149,12 @@ fn describe(r: *mut Request, f: *mut types.Fetch) -> types.Draw {
     let v: setup.View = (*r).view
     let nothing: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false }
     var d: types.Draw = types.Draw {
-        vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0, pixel_table: 0, fetch: f,
+        vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0, pixel_table: 0,
+        vertex_samplers: 0, pixel_samplers: 0, fetch: f,
         topology: (*p).topology - TOPOLOGY_LIST + types.LIST, cull: cull_of(&(*p).cull), clockwise: (*p).cull.clockwise,
         viewport: [v.x as f32, v.y as f32, v.w as f32, v.h as f32, v.near as f32, v.far as f32],
         area: types.Area { x0: (*r).rect.x0, y0: (*r).rect.y0, x1: (*r).rect.x1, y1: (*r).rect.y1 }, write_mask: (*p).variants.fixed.write_mask,
+        blend: blending.blend_of(&(*p).variants.fixed),
         indexed: false, indices: nothing, count: (*r).count as u32, first: 0, base: 0, instances: (*r).instances as u32,
         first_instance: (*r).instance as u32,
     }
@@ -162,6 +170,8 @@ fn draw(r: *mut Request) -> bool {
     var d: types.Draw = describe(r, &f)
     d.vertex_table = table((*p).s, r, d.vertex)
     d.pixel_table = table((*p).s, r, d.pixel)
+    d.vertex_samplers = textures.samplers((*p).s, (*r).bindings, d.vertex)
+    d.pixel_samplers = textures.samplers((*p).s, (*r).bindings, d.pixel)
     pen.draw(p, &d)
     return true
 }

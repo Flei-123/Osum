@@ -8,7 +8,7 @@ import vulkan.vkobj
 import vulkan.vkres
 import vulkan.vkdesc
 
-export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, put_buffer, SLOTS, SLOT_PUSH }
+export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, SLOT_PUSH }
 
 const SLOTS: u32 = 256
 const SETS: usize = 4
@@ -127,7 +127,24 @@ fn border_word(vk: u64) -> u32 {
     return 0
 }
 
-fn describe_sampler(t: *mut state.Unit, sampler: u64) {
+// the image behind a slot of the shader, 0 = none with memory
+fn image_at(b: *mut Bindings, slot: u32) -> u64 {
+    let d: u64 = descriptor(b, slot)
+    if d == 0 { return 0 }
+    let image: u64 = image_of(d)
+    if image == 0 || vkres.res_addr(vkobj.K_IMAGE, image) == 0 { return 0 }
+    return image
+}
+
+fn format_of(image: u64) -> u32 {
+    if vkobj.obj_get(image, vkobj.K_IMAGE, 4) == FORMAT_BGRA8_UNORM { return state.FORMAT_BGRA8 }
+    return state.FORMAT_RGBA8
+}
+
+fn describe_sampler(b: *mut Bindings, slot: u32, t: *mut state.Unit) {
+    let d: u64 = descriptor(b, slot)
+    if d == 0 { return }
+    let sampler: u64 = rt.ld64(d, 2)
     (*t).mag_linear = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 0) == FILTER_LINEAR
     (*t).min_linear = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 1) == FILTER_LINEAR
     (*t).wrap_u = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 2) as u32
@@ -141,15 +158,12 @@ fn describe_units(b: *mut Bindings, u: *mut link.Units) {
     var k: usize = 0
     while k < (*u).n {
         let t: *mut state.Unit = &(*u).unit[k]
-        *t = state.Unit { bound: false, bgra: false, mag_linear: false, min_linear: false, wrap_u: 0, wrap_v: 0, border: 0 }
-        let d: u64 = descriptor(b, (*u).image[k])
-        let s: u64 = descriptor(b, (*u).sampler[k])
-        var image: u64 = 0
-        if d != 0 { image = image_of(d) }
-        if image != 0 && vkres.res_addr(vkobj.K_IMAGE, image) != 0 {
+        *t = state.unit_new()
+        let image: u64 = image_at(b, (*u).image[k])
+        if image != 0 {
             (*t).bound = true
-            (*t).bgra = vkobj.obj_get(image, vkobj.K_IMAGE, 4) == FORMAT_BGRA8_UNORM
-            if s != 0 { describe_sampler(t, rt.ld64(s, 2)) }
+            (*t).bgra = format_of(image) == state.FORMAT_BGRA8
+            describe_sampler(b, (*u).sampler[k], t)
             put_size(b, k, vkobj.obj_get(image, vkobj.K_IMAGE, 2) as u32, vkobj.obj_get(image, vkobj.K_IMAGE, 3) as u32)
         }
         k = k + 1

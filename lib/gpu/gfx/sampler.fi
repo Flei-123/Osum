@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/sampler.fi -- SAMPLER_STATE: how a texture read picks and mixes texels.
+
+import std.rt
+import gpu.gfx.stream
+
+export { Sampler, sampler_new, reserve, write, WRAP, MIRROR, CLAMP, BORDER, MIRROR_ONCE }
+
+const BYTES: u32 = 16
+const LINEAR: u32 = 1
+const ROUND_MIN: u32 = 0x15 << 13 // coordinates of the filter that mixes are rounded, those of the other one are cut off
+const ROUND_MAG: u32 = 0x15 << 14
+const LOD_LIKE_GL: u32 = 2 << 27 // which filter counts is decided before the level is limited
+const LARGEST_LOD: u32 = (14 * 256) << 8
+
+// numbers of the hardware
+const WRAP: u32 = 0
+const MIRROR: u32 = 1
+const CLAMP: u32 = 2
+const BORDER: u32 = 4
+const MIRROR_ONCE: u32 = 5
+
+struct Sampler { mag_linear: bool, min_linear: bool, wrap_u: u32, wrap_v: u32, border: [f32; 4] }
+
+fn sampler_new() -> Sampler { return Sampler { mag_linear: false, min_linear: false, wrap_u: CLAMP, wrap_v: CLAMP, border: [0.0f; 4] } }
+
+// room for the n samplers of a shader; its offset goes into the draw
+fn reserve(s: *mut stream.Stream, n: u32) -> stream.State { return stream.state(s, (n + (n == 0) as u32) * BYTES, 32) }
+
+fn write(s: *mut stream.Stream, list: *mut stream.State, k: usize, x: *mut Sampler) {
+    let border: stream.State = stream.state(s, 16, 64)
+    rt.mem_copy(border.map, (&(*x).border[0]) as u64, 16)
+    var filters: u32 = LOD_LIKE_GL
+    var how: u32 = CLAMP | ((*x).wrap_v << 3) | ((*x).wrap_u << 6)
+    if (*x).min_linear {
+        filters = filters | (LINEAR << 14)
+        how = how | ROUND_MIN
+    }
+    if (*x).mag_linear {
+        filters = filters | (LINEAR << 17)
+        how = how | ROUND_MAG
+    }
+    let at: u64 = (*list).map + (k as u64) * (BYTES as u64)
+    rt.st32(at, 0, filters)
+    rt.st32(at, 1, LARGEST_LOD)
+    rt.st32(at, 2, border.offset)
+    rt.st32(at, 3, how)
+}
