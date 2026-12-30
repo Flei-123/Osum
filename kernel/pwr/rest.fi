@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/rest.fi -- the one "is the machine resting" answer for drivers and services.
+//   AWAKE  normal use (an idle screen-off timer is not a rest)
+//   DARK   standby blank with the lid open: background work slows down, input stays on because it wakes
+//   SHUT   dark under a closed lid: input hardware sleeps too
+// A lid shut on an external monitor never blanks, so it stays AWAKE and keeps keyboard and network.
+// Writers: pwr.fi (blank, unblank, lid). Leaf module so that any layer may import it.
+// Boot word `restoff` pins pace_level at AWAKE (gate counter-proof).
+profile kernel
+
+import diag.cmdopt
+
+export { AWAKE, DARK, SHUT, stage, level, pace_level, lid_closed, note_lid, note_standby, note_wake, input_gated }
+
+const AWAKE: u64 = 0
+const DARK: u64 = 1
+const SHUT: u64 = 2
+
+static mut r_lid: u64 = 0
+static mut r_standby: u64 = 0
+static mut r_gate: u64 = 0
+static mut r_off: u64 = 0
+
+fn stage(state: u64) {
+    var w: [u8; 8] = "restoff\0"
+    if cmdopt.has(state, (&w[0]) as u64) {
+        r_off = 1
+    }
+}
+
+fn level() -> u64 {
+    if r_gate != 0 {
+        return SHUT
+    }
+    if r_standby != 0 {
+        return DARK
+    }
+    return AWAKE
+}
+
+// What background work (touch, Wi-Fi search) follows.
+fn pace_level() -> u64 {
+    if r_off != 0 {
+        return AWAKE
+    }
+    return level()
+}
+
+fn lid_closed() -> bool {
+    return r_lid != 0
+}
+
+// With the lid shut and the panel dark, input reports are palm and pocket noise: they must neither wake
+// the screen nor reach the desktop.
+fn input_gated() -> bool {
+    return r_gate != 0
+}
+
+// Returns true when opening the lid ended a rest and the screen must come back.
+fn note_lid(closed: bool, blanked: bool) -> bool {
+    let was_closed: bool = r_lid != 0
+    r_lid = 0
+    if closed {
+        r_lid = 1
+        if !was_closed && blanked {
+            r_gate = 1
+        }
+        return false
+    }
+    if !was_closed {
+        return false
+    }
+    r_gate = 0
+    return blanked
+}
+
+fn note_standby() {
+    r_standby = 1
+    if r_lid != 0 {
+        r_gate = 1
+    }
+}
+
+fn note_wake() {
+    r_standby = 0
+    r_gate = 0
+}

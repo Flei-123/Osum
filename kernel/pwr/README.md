@@ -26,6 +26,13 @@ System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` s
 Gates: `s2idle` (this mode, `tools/s2idle/run.sh` + `lid.sh`), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`,
 `sleeprec` (the record).
 
+Resting (`rest.fi`, the one answer to "is the machine resting"): DARK = standby blank with the lid open, SHUT =
+dark under a closed lid. Never set by the idle screen timer or a lid shut on an external monitor. Followers:
+`drv/hid/hidin.fi` `admit` (drops pointer reports), driver modules through `k_rest_level` (THC touch parks),
+`net/wlan_auto.fi` (search backs off / stops), `ui/wm/wmcompose.fi` (no compositing), `WI_HIDDEN` (Wayland clients stop
+drawing). `restlog.fi` writes lid edges, sleep mode and battery to klog, `restload.fi` the busiest tasks while resting.
+Boot word `restoff` is the counter-proof. Gate: `tools/rest/run.sh`.
+
 Idle states (ACPI `_CST`):
 - `cstparse.fi` reads `_CST` at the `S_POWER` init stage (`init/stage_power.fi`); `cpuvendor.fi` holds the CPUID
   vendor/family and MWAIT hint checks.

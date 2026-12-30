@@ -29,6 +29,8 @@ import net.wlan_net
 import net.lkwifi
 import net.wlan_say
 import net.wlan_pump
+import pwr.rest
+import power.restpace
 import net.wlan_eaprelay
 import drv.net.wlan.iwl.iwl_held
 import drv.net.wlan.iwl.iwl_quirks
@@ -72,6 +74,8 @@ static mut wa_resume: u64 = 0
 static mut wa_resume_ok: u64 = 0
 static mut wa_pmk_max: u64 = 0
 static mut wa_scan_at: u64 = 0
+static mut wa_pace: restpace.Pace = restpace.Pace { gap_s: 30, open_until: 0, next_at: 0 }
+static mut wa_rested: u64 = 0
 static mut wa_scan_n: u64 = 0
 static mut wa_scan_len: u64 = 0
 static mut wa_scan_seq: u64 = 0
@@ -549,6 +553,25 @@ fn hot_blocked(state: u64) -> bool {
     return false
 }
 
+// An unconnected radio searches rarely on a dark standby screen, not at all under a closed lid, and at once
+// again when the machine wakes.
+fn search_allowed(state: u64) -> bool {
+    let resting: bool = rest.pace_level() != rest.AWAKE
+    if !resting && wa_rested != 0 {
+        wa_scan_at = 0
+        autojoin.auto_kick(auto_of())
+    }
+    wa_rested = 0
+    if resting {
+        wa_rested = 1
+    }
+    // Under a closed lid the periodic search is off altogether.
+    if rest.pace_level() == rest.SHUT {
+        return false
+    }
+    return restpace.allow(&wa_pace, resting, now_sec(state))
+}
+
 fn task_step(state: u64) -> bool {
     wa_now = now_sec(state)
     wa_txwait = 1
@@ -586,6 +609,8 @@ fn task_step(state: u64) -> bool {
     } else if autojoin.auto_up(auto_of()) {
         link_watch(state)
         return autojoin.auto_up(auto_of())
+    } else if !search_allowed(state) {
+        sched.sleep_ticks(state, POLL_TICKS)
     } else if wa_scan_at == 0 || now_sec(state) >= wa_scan_at + SCAN_PERIOD {
         scan_pass(state)
         wa_scan_at = now_sec(state)

@@ -37,6 +37,11 @@ if lowbatt_host "$PWD/lib"; then
 else
     bad "lowbatt_host.fi"; grep -v '^warning' "$T/lowbatt.build" | head -10; grep '^FAIL' "$T/lowbatt.out" | head -10
 fi
+if FIRNLIB="$PWD/lib" $FC --test tools/power/restpace_host.fi -o "$T/restpace" > "$T/restpace.build" 2>&1 && "$T/restpace" > "$T/restpace.out"; then
+    ok "restpace_host.fi: resting searches back off"
+else
+    bad "restpace_host.fi"; grep -v '^warning' "$T/restpace.build" | head -10
+fi
 for mutant in 's/^const HOLD_MS: u64 = .*/const HOLD_MS: u64 = 0/' 's/^const JUMP_POINTS: u64 = .*/const JUMP_POINTS: u64 = 100/' 's/var keep: bool = (\*s).present \&\& !(\*s).mains/var keep: bool = true/'; do
     rm -rf "$T/mutant"; cp -r lib "$T/mutant"; sed -i "$mutant" "$T/mutant/power/lowbatt.fi"
     if cmp -s lib/power/lowbatt.fi "$T/mutant/power/lowbatt.fi"; then bad "mutant did not apply: $mutant"

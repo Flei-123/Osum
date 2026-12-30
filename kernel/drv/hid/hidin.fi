@@ -37,6 +37,7 @@ import drv.hid.tpcfg
 import drv.hid.gestact
 import touchgest.gestmap
 import pwr.pwr
+import pwr.rest
 
 export {
     stage, report, press, release, scancode, is_ext,
@@ -546,6 +547,18 @@ fn release(state: u64, u: u64) {
     trace_key(state, 0, u, code)
 }
 
+// Every touch and pointer path enters here (HID reports and driver modules). Lid shut + dark panel: every
+// report is noise, dropped before any contact state is built and before it could wake the screen.
+fn admit(state: u64) -> bool {
+    if rest.input_gated() {
+        cadd(state, C_DROPS, 1)
+        return false
+    }
+    // Touch and touchpad reports are the only pointer activity that never bumps the key counter.
+    pwr.note_activity(state)
+    return true
+}
+
 fn report(state: u64, dev: u64, buf: u64, len: u64) -> bool {
     if dev >= MAX_DEV || !hidrep.ok(state, dev) || len == 0 {
         cadd(state, C_DROPS, 1)
@@ -555,14 +568,9 @@ fn report(state: u64, dev: u64, buf: u64, len: u64) -> bool {
         cadd(state, C_DROPS, 1)
         return false
     }
-    // Lid shut + dark panel: every report is noise. Dropped before the parsers so no contact or key
-    // state is built from it, and before note_activity so it cannot wake the screen.
-    if pwr.input_gated(state) {
-        cadd(state, C_DROPS, 1)
+    if !admit(state) {
         return false
     }
-    // Touch and touchpad reports are the only pointer activity that never bumps the key counter.
-    pwr.note_activity(state)
     if inreg.quirk_of(dev, quirk.Q_ALPS_U1) && hidalps.accepts(dev, kstate.get8(buf)) {
         cadd(state, C_REPORTS, 1)
         return pad_contacts(state, dev, hidalps.extract(dev, buf, len))
@@ -945,6 +953,9 @@ fn touch_raw(state: u64, dev: u64, nc: u64, pen: bool) -> bool {
     let yhi: u64 = hidcontact.y_hi()
     if dev >= MAX_DEV || nc == 0 || xhi <= xlo || yhi <= ylo {
         cadd(state, C_DROPS, 1)
+        return false
+    }
+    if !admit(state) {
         return false
     }
     cadd(state, C_REPORTS, 1)
