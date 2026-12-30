@@ -11,4 +11,5 @@ directory must call it.
 
 Gate: `tools/unterbau/t_dirperm.c` (in `tools/unterbau/run.sh`).
 
+- `sysmembarrier.fi`: membarrier(2); the barrier is the TLB shootdown interrupt. Gate: `tools/unterbau/t_membarrier.c`.
 - `filemap.fi`: mmap/msync/mremap/exit side of shared file mappings (`docs/MMAP-SHARED.md`).

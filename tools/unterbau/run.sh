@@ -38,6 +38,7 @@ SMP_t_lostwrite=${SMP_t_lostwrite:-4}
 SMP_t_cowflush=${SMP_t_cowflush:-4}
 SMP_t_forkintact=${SMP_t_forkintact:-4}
 SMP_t_sockfree=${SMP_t_sockfree:-4}
+SMP_t_membarrier=${SMP_t_membarrier:-4}
 SMP_t_createrace=${SMP_t_createrace:-4}
 SMP_t_sockshare=${SMP_t_sockshare:-4}
 SMP_t_shmclose=${SMP_t_shmclose:-4}
