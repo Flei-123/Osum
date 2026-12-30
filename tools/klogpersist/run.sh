@@ -63,8 +63,22 @@ for f in klog klog.1 klog.2 klog.3; do
 done
 [ "$big" = 0 ] && ok "no segment above 256 KiB + one chunk" || bad "segment too large"
 
+echo "== 5. typed keys an older system persisted are blanked =="
+printf '# klog boot 1\n[1] 0/1 I key: q\n[2] 0/1 I prog: hotkey: kept\nkbd: alt c=113 mod=2\n' > "$TMPD/old.log"
+printf 'report\n[3] 0/1 I wm: plugkey c=113 mod=8\n' > "$TMPD/old.crash"
+bash tools/mkfsfi/mkfs.sh build "$IMG" 4096 $SPEC /proc/ /dev/ /mnt/ /var/ /var/log/ /var/log/klog="$TMPD/old.log" \
+    /var/crash/ /var/crash/old="$TMPD/old.crash" > "$TMPD/mkfs3.txt" 2>&1 || bad "mkfs with old logs"
+boot s1 "klog -x;exit"
+bash tools/mkfsfi/mkfs.sh cat "$IMG" /var/log/klog.1 > "$TMPD/after.log" 2>/dev/null
+bash tools/mkfsfi/mkfs.sh cat "$IMG" /var/crash/old > "$TMPD/after.crash" 2>/dev/null
+grep -aq 'I key: \*$' "$TMPD/after.log" && grep -aq '^kbd: alt c=\*' "$TMPD/after.log" && ! grep -aq 'key: q\|c=113' "$TMPD/after.log" \
+    && ok "old key lines in the log are blanked" || bad "old key lines survive: $(tr '\n' '|' < "$TMPD/after.log")"
+grep -aq 'hotkey: kept' "$TMPD/after.log" && ok "counter-proof: other lines are untouched" || bad "an ordinary line was damaged"
+grep -aq 'wm: plugkey c=\*' "$TMPD/after.crash" && ! grep -aq 'c=113' "$TMPD/after.crash" \
+    && ok "old crash reports are blanked" || bad "crash report keeps the key: $(tr '\n' '|' < "$TMPD/after.crash")"
+
 if [ -n "${KLOGPERSIST_NOMUT:-}" ]; then echo "KLOGPERSIST: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit; fi
-echo "== 5. counter-probe: no panic save =="
+echo "== 6. counter-probe: no panic save =="
 M="$TMPD/mut"; mkdir -p "$M"
 tar -C "$(pwd)" --exclude=.git -cf - . | tar -C "$M" -xf -
 sed -i 's/^    klogsave.panic_save(state)$//' "$M/kernel/diag/crash.fi"
