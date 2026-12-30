@@ -16,7 +16,7 @@ for part in EGL GLES2 GLES3 KHR; do ln -s "$GLES_INCLUDE/$part" "$D/inc/"; done
 musl-gcc -O2 -I"$D/inc" -o "$D/bench" tools/vulkan/gl/bench.c -lm
 hw_library
 cat > "$D/rounds.sh" <<EOF
-/bin/mkdir -p $ON_DEVICE.lib
+/bin/mkdir $ON_DEVICE.lib
 /bin/cp $ON_DEVICE.so $ON_DEVICE.lib/libvulkan.so.1
 for round in 1 2; do
 echo driver own

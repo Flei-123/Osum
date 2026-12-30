@@ -42,7 +42,7 @@ hw_prepare() { # <flags for draw.c>; the shaders end up in $ON_DEVICE.spv
     hw_push "$D/draw" "$ON_DEVICE.draw" &
     hw_push "$D/libvulkan.so.1" "$ON_DEVICE.so" &
     hw_push "$D/shaders.tar" "$ON_DEVICE.tar"
-    hw_run "/bin/mkdir -p $ON_DEVICE.spv" 20 > /dev/null
+    hw_run "/bin/mkdir $ON_DEVICE.spv" 20 > /dev/null
     hw_run "/bin/sh -c \"cd $ON_DEVICE.spv && /bin/tar -xf $ON_DEVICE.tar\"" 30 > /dev/null
     wait
 }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkqueue.fi -- the queue. A submission is carried out inside vkQueueSubmit, unless it waits for a timeline semaphore that has not come
-//   that far yet. Then it stays in a list, with everything behind it, until somebody signals the semaphore.
+// lib/vulkan/vkqueue.fi -- the queue. vkQueueSubmit carries a submission out: what the CPU does is done when it returns, the jobs for the GPU
+//   are on their way. Only one that waits for a timeline semaphore nobody has signalled stays in a list, with everything behind it.
 import std.rt
 import std.time
+import gpu.gfx.ring
 import vulkan.vkchain
 import vulkan.vkcore
 import vulkan.vkexec
@@ -14,6 +15,7 @@ export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkDeviceWaitIdle, vkSig
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const VK_DEVICE_LOST: i32 = -4
+const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
 const TIMELINE_SUBMIT: u32 = 1000207003
 // a job: these words, then pairs (semaphore, value) to wait for, command buffers, pairs to signal
 const NEXT: usize = 0
@@ -75,7 +77,7 @@ fn carry_out(job: u64) -> i32 {
     let signals: usize = first_signal(job)
     k = 0
     while k < rt.ld64(job, SIGNALS) as usize {
-        vksync.signal(rt.ld64(job, signals + 2 * k), rt.ld64(job, signals + 2 * k + 1))
+        vksync.signal(rt.ld64(job, signals + 2 * k), rt.ld64(job, signals + 2 * k + 1), engine.last_job())
         k = k + 1
     }
     if rt.ld64(job, FENCE) != 0 { vksync.signal_fence(rt.ld64(job, FENCE)) }
@@ -189,7 +191,7 @@ fn vkQueueSubmit2(queue: u64, count: u32, submits: u64, fence: u64) -> i32 { ret
 
 #[export_c]
 fn vkSignalSemaphore(dev: u64, info: u64) -> i32 {
-    vksync.signal(rt.ld64(info, 2), rt.ld64(info, 3))
+    vksync.signal(rt.ld64(info, 2), rt.ld64(info, 3), ring.NOBODY)
     thread_lock(&BUSY)
     let r: i32 = go_on(queue_of(dev))
     thread_unlock(&BUSY)
@@ -206,7 +208,7 @@ fn is_idle(queue: u64) -> bool {
 #[export_c]
 fn vkQueueWaitIdle(queue: u64) -> i32 {
     while !is_idle(queue) { time.sleep_ms(1) }
-    return 0
+    return vksync.wait_for_job(engine.last_job(), FOREVER)
 }
 
 #[export_c]

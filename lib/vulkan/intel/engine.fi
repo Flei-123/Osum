@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/intel/engine.fi -- the one GPU of the process and the job that is being written for it.
 //
-// Draws collect in a job. finish() must run before the CPU touches memory a draw may have written, and before a submission ends.
+// Draws collect in a job. send() gives it to the GPU, wait() asks for its end by its number (gpu/gfx/ring.fi). finish() does both and must
+// run before the CPU touches memory a draw may have written.
 // OSUM_VULKAN=cpu keeps everything on the CPU; OSUM_VULKAN=gpu forbids it to draw: a submission the GPU cannot draw alone reports a lost device.
 import std.rt
 import std.env
@@ -11,11 +12,12 @@ import gpu.i915.memory
 import gpu.i915.pool
 import gpu.gfx.stream
 import gpu.gfx.base
+import gpu.gfx.ring
 import gpu.gfx.program
 import gpu.gfx.draw.pen
 import gpu.gfx.draw.clear
 
-export { present, node_number, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, count_pixels, barrier, finish, complete, cpu_may_draw }
+export { present, node_number, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, count_pixels, barrier, finish, complete, last_job, job_at_hand, wait, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
@@ -28,7 +30,8 @@ const GPU_ONLY: u32 = 2
 struct Engine {
     d: device.Device,
     code: pool.Pool,
-    s: stream.Stream,
+    jobs: ring.Ring,
+    s: *mut stream.Stream, // of the job at hand
     p: pen.Pen,
     drawing: bool,
     clearing: program.Set,
@@ -69,7 +72,7 @@ fn open() -> u64 {
     let e: *mut Engine = at as *mut Engine
     (*e).d = d
     (*e).code = pool.pool_new(&(*e).d, memory.CODE)
-    (*e).s = stream.stream_new(&(*e).d)
+    ring.fill(&(*e).jobs, &(*e).d)
     (*e).drawing = false
     clear.shaders_build(&(*e).code, d.chip.gen, &(*e).clearing)
     return at
@@ -99,10 +102,14 @@ fn code_of() -> *mut pool.Pool { return &(*get()).code }
 // the open job with room for another draw; 0 = the GPU cannot take it
 fn job() -> *mut pen.Pen {
     let e: *mut Engine = get()
-    if (*e).drawing && (*e).s.used > MOST_BUFFERS { finish() }
+    if (*e).drawing && (*(*e).s).used > MOST_BUFFERS { send() }
     if !(*e).drawing {
-        if !stream.rewind(&(*e).s) { return 0 as *mut pen.Pen }
-        (*e).p = pen.start(&(*e).s)
+        (*e).s = ring.open(&(*e).jobs, PATIENCE)
+        if (*e).s as u64 == 0 {
+            report_loss(e, true)
+            return 0 as *mut pen.Pen
+        }
+        (*e).p = pen.start((*e).s)
         (*e).drawing = true
     }
     pen.prepare(&(*e).p)
@@ -156,30 +163,57 @@ fn cpu_may_draw(part: str) -> bool {
     return !REFUSED
 }
 
-// end of a submission; false = its pictures are incomplete
+// end of a submission; false = its pictures will be incomplete
 fn complete() -> bool {
     let whole: bool = !REFUSED
     REFUSED = false
-    return finish() && whole
+    return send() && whole
 }
 
+// ---- jobs
+
 fn report_loss(e: *mut Engine, sent: bool) {
+    let known: bool = (*e).d.lost && REPORTED
+    (*e).d.lost = true
+    if known { return }
     REPORTED = true
-    if !stream.ok(&(*e).s) { io.eprint("nunatak: a job had no memory for its commands\n") }
-    else if sent { io.eprint("nunatak: the GPU did not finish a job\n") }
+    if sent { io.eprint("nunatak: the GPU did not finish a job\n") }
+    else if (*(*e).s).full { io.eprint("nunatak: a job had no memory for its commands\n") }
     else { io.eprint("nunatak: the kernel refused a job\n") }
 }
 
-// false = a job was lost
-fn finish() -> bool {
+// false = the GPU is lost
+fn send() -> bool {
     if ENGINE == 0 { return true }
     let e: *mut Engine = get()
     if !(*e).drawing { return !(*e).d.lost }
     (*e).drawing = false
-    base.flush(&(*e).s)
-    let sent: bool = stream.submit(&(*e).s)
-    if sent && stream.wait(&(*e).s, PATIENCE) { return true }
-    if !(*e).d.lost || !REPORTED { report_loss(e, sent) }
-    (*e).d.lost = true
+    base.flush((*e).s)
+    if ring.send(&(*e).jobs) { return true }
+    report_loss(e, false)
+    return false
+}
+
+// number of the last job that was sent, ring.NOBODY without one
+fn last_job() -> u64 {
+    if ENGINE == 0 { return ring.NOBODY }
+    return (*get()).jobs.sent
+}
+
+// number of the job that has what was drawn just now
+fn job_at_hand() -> u64 { return last_job() + (ENGINE != 0 && (*get()).drawing) as u64 }
+
+// For every thread. ring.DONE, RUNNING or LOST. A job that is not sent yet counts as running.
+fn wait(job: u64, nanoseconds: i64) -> u32 {
+    if job == ring.NOBODY || ENGINE == 0 { return ring.DONE }
+    if job > last_job() { return ring.RUNNING }
+    return ring.wait(&(*get()).jobs, job, nanoseconds)
+}
+
+// false = a job was lost
+fn finish() -> bool {
+    if !send() { return false }
+    if wait(last_job(), PATIENCE) == ring.DONE { return true }
+    report_loss(get(), true)
     return false
 }
