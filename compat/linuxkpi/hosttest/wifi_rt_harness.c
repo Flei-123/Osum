@@ -664,6 +664,7 @@ int main_entry(void)
 	firmware_paths();
 	deferred_paths();
 	poll_paths();
+	sg_table_paths();
 	out_num("checks=", checks);
 	out_num("failures=", failures);
 	return failures ? 1 : 0;

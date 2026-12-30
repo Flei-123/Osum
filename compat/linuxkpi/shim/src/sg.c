@@ -140,31 +140,28 @@ int sg_alloc_table(struct sg_table *table, unsigned int nents, gfp_t gfp_mask)
 		} else {
 			left = 0;
 		}
+		table->orig_nents = nents - left;
 	}
-	table->orig_nents = nents;
 	table->nents = nents;
 	return 0;
 }
 
+/* The arrays are counted by orig_nents, as in Linux. The end mark says nothing about them: a driver that merged neighbouring
+ * pages sets it on the last entry it used (i915), and there may be arrays behind that one. */
 void sg_free_table(struct sg_table *table)
 {
-	struct scatterlist *sgl = table->sgl;
+	struct scatterlist *array = table->sgl;
+	unsigned int left = table->orig_nents;
 
-	while (sgl) {
-		struct scatterlist *cur = sgl;
+	while (array) {
 		struct scatterlist *next = NULL;
 
-		while (cur) {
-			if (sg_is_last(cur))
-				break;
-			cur++;
-			if (sg_is_chain(cur)) {
-				next = sg_chain_ptr(cur);
-				break;
-			}
+		if (left > SG_MAX_SINGLE_ALLOC) {
+			next = sg_chain_ptr(&array[SG_MAX_SINGLE_ALLOC - 1]);
+			left -= SG_MAX_SINGLE_ALLOC - 1;
 		}
-		kfree(sgl);
-		sgl = next;
+		kfree(array);
+		array = next;
 	}
 	table->sgl = NULL;
 	table->nents = 0;

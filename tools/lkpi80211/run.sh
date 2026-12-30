@@ -119,6 +119,7 @@ rtmutant() {
         bad "runtime mutant $name not rejected"
     fi
 }
+rtmutant sgendmark src/sg.c "unsigned int left = table->orig_nents;" "unsigned int left = (unsigned int)sg_nents(table->sgl);"
 rtmutant nestedtime src/time.c "if (!ticks)" "if (!ticks || advancing)"
 rtmutant nestedwork src/workqueue.c "if (work_hold || lkpi_flow_is_item())" "if (lkpi_flow_is_item())"
 rtmutant itemhold src/workqueue.c "if (work_hold || lkpi_flow_is_item())" "if (work_hold)"
