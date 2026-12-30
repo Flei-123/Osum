@@ -7,10 +7,12 @@
 #   4. counter-proof: a changed source line gives a miss AND a different image
 #   5. paranoid verify mode (OSUM_BUILD_CACHE_VERIFY=1) accepts the hit
 #   6. cross-commit: another commit hash / image id still hits, the stamped image is byte-identical to an uncached build
-#   7. pruning is least-recently-used: a touched old entry survives, an untouched one goes
-# Prints timings (wall seconds per build).  Heavy: 3-4 kernel builds -- run via heavy.
+#   7. two builds of the same tree at the same moment compile once
+#   8. pruning is least-recently-used: a touched old entry survives, an untouched one goes
+# Prints timings (wall seconds per build).  Heavy: 7 compiling kernel builds -- run via heavy.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/tmpdir.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  ok    %s\n' "$1"; }
@@ -41,7 +43,7 @@ cmp -s "$T/cold.mb" "$T/plain.mb" && ok "uncached image byte-identical to cached
 cmp -s "$T/cold.mb.elf" "$T/plain.mb.elf" && ok "uncached ELF byte-identical to cached" || bad "uncached ELF differs from cached"
 echo "== 4. counter-proof: source change =="
 COPY=$T/tree
-mkdir -p "$COPY" && cp -al . "$COPY" || bad "private tree copy failed"
+mkdir -p "$COPY" && link_tree . "$COPY" || bad "private tree copy failed"
 export BUILD_DIR=$COPY
 build ctl X=1 && ok "private-tree control build ok ($(secs ctl) s)" || bad "private-tree control build failed"
 cp --remove-destination kernel/klog.fi "$COPY/kernel/klog.fi"
@@ -64,7 +66,14 @@ cmp -s "$T/cold.mb" "$T/xc1.mb" && bad "other hash gave the SAME image" || ok "o
 build xc2 OSUM_BUILD_CACHE=off OSUM_BUILD_HASH=aaaa1111 IMAGE_ID=idone && ok "uncached other hash build ok ($(secs xc2) s)" || bad "uncached other hash build failed"
 cmp -s "$T/xc1.mb" "$T/xc2.mb" && ok "stamped cached image byte-identical to uncached" || bad "stamped cached image differs from uncached"
 cmp -s "$T/xc1.mb.elf" "$T/xc2.mb.elf" && ok "stamped cached ELF byte-identical to uncached" || bad "stamped cached ELF differs from uncached"
-echo "== 7. LRU pruning =="
+echo "== 7. two builds at once =="
+build two1 OSUM_BUILD_CACHE="$T/cache2" & P1=$!
+build two2 OSUM_BUILD_CACHE="$T/cache2" & P2=$!
+wait "$P1" && wait "$P2" && ok "both builds ok ($(secs two1) s, $(secs two2) s)" || bad "a parallel build failed"
+[[ $(( $(miss two1) + $(miss two2) )) -eq 2 && $(( $(hits two1) + $(hits two2) )) -eq 2 ]] && ok "one compile for both: 2 misses, 2 hits" \
+    || bad "parallel builds: miss=$(miss two1)+$(miss two2) hit=$(hits two1)+$(hits two2)"
+cmp -s "$T/two1.mb" "$T/two2.mb" && ok "both images are identical" || bad "the images of the parallel builds differ"
+echo "== 8. LRU pruning =="
 P=$T/prune; mkdir -p "$P"
 for n in old keep drop drop2; do head -c 1048576 /dev/zero > "$P/$n.o"; done
 touch -d '4 days ago' "$P/old.o"; touch -d '3 days ago' "$P/drop2.o"; touch -d '2 days ago' "$P/drop.o"; touch -d '1 day ago' "$P/keep.o"
