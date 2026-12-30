@@ -4,6 +4,7 @@
 #include "fake_frames.h"
 #include "fake_ports.h"
 #include "fake_intel.h"
+#include "fake_opregion.h"
 #include "fake_fwstore.h"
 #include "fake_files.h"
 #include "format_report.h"
@@ -227,6 +228,8 @@ u64 k_pcicfg_read(u64 offset)
 		return command_reg;
 	if (offset == 8)
 		return 0x03800000ULL | (machine->gpu_id ? machine->gpu_revision : cur->revision);
+	if (offset == 0xfc)
+		return fake_opregion_asls();
 	return fake_intel_gpu_cfg(machine, offset, gmch_present != 0);
 }
 
@@ -241,6 +244,11 @@ u64 k_platcfg_read(u64 devfn, u64 offset)
 	if (!platform_present || offset >= 256 || (offset & 3))
 		return 0xFFFFFFFFULL;
 	return fake_intel_platcfg(machine, devfn, offset);
+}
+
+u64 k_gpu_opregion(u64 phys, u64 size, void *dst)
+{
+	return fake_opregion_copy(phys, size, dst);
 }
 
 static u64 bar0_address(void)
@@ -647,7 +655,16 @@ static u8 *reserve(u64 bytes)
 	return ret < 0 ? 0 : (u8 *)ret;
 }
 
-/* Options after the variant: nochipset, nogmch, gem, a machine name of fake_intel.c, fw=<directory>. */
+static const char *option_value(const char *arg, const char *key)
+{
+	while (*key && *arg == *key) {
+		arg++;
+		key++;
+	}
+	return *key ? 0 : arg;
+}
+
+/* Options after the variant: nochipset, nogmch, gem, a machine name of fake_intel.c, opregion=<kind>, fw=<directory>. */
 static void apply_options(u64 argc, char **argv)
 {
 	u64 i;
@@ -669,6 +686,11 @@ static void apply_options(u64 argc, char **argv)
 			fake_files_enable(1);
 		} else if (argv[i][0] == 'f' && argv[i][1] == 'w' && argv[i][2] == '=') {
 			fake_fwstore_dir(argv[i] + 3);
+		} else if (option_value(argv[i], "opregion=")) {
+			if (!fake_opregion_select(option_value(argv[i], "opregion="))) {
+				out("harness: unknown opregion\n");
+				sys_exit(2);
+			}
 		} else {
 			machine = fake_intel_select(argv[i]);
 			if (!machine) {

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Which physical ranges of the ACPI IGD OpRegion a graphics driver may read. Layout as in Linux 6.12 intel_opregion.c.
+// Pure checks over a mapped copy of the first page pair; the kernel export (bus/drvopregion.fi) does the mapping.
+
+export {
+    BASE_SIZE, VBT_MAX, GRANT_NONE, GRANT_BASE, GRANT_VBT, classify, rvda_phys, rvds_of, has_vbt_signature, hide_swsci
+}
+
+const BASE_SIZE: u64 = 0x2000
+// vbt_header.vbt_size is 16 bit wide, a larger RVDA block cannot be a VBT.
+const VBT_MAX: u64 = 0x10000
+
+const GRANT_NONE: u64 = 0
+const GRANT_BASE: u64 = 1
+const GRANT_VBT: u64 = 2
+
+const SIGNATURE_LEN: u64 = 16
+const OFF_MINOR: u64 = 0x16
+const OFF_MAJOR: u64 = 0x17
+const OFF_MBOXES: u64 = 0x58
+const OFF_RVDA: u64 = 0x3BA
+const OFF_RVDS: u64 = 0x3C2
+const MBOX_SWSCI: u64 = 2
+const MBOX_ASLE: u64 = 4
+
+fn byte_at(base: u64, off: u64) -> u64 {
+    return __mmio_read8((base + off) as *mut u8) as u64
+}
+
+fn le(base: u64, off: u64, n: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = n
+    while i > 0 {
+        i = i - 1
+        v = (v << 8) | byte_at(base, off + i)
+    }
+    return v
+}
+
+fn matches(base: u64, text: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if byte_at(base, i) != byte_at(text, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn has_signature(hdr: u64) -> bool {
+    var want: [u8; 17] = "IntelGraphicsMem\0"
+    return matches(hdr, (&want[0]) as u64, SIGNATURE_LEN)
+}
+
+fn has_vbt_signature(vbt: u64) -> bool {
+    var want: [u8; 5] = "$VBT\0"
+    return matches(vbt, (&want[0]) as u64, 4)
+}
+
+fn rvds_of(hdr: u64) -> u64 {
+    return le(hdr, OFF_RVDS, 4)
+}
+
+// Physical address of the external VBT, 0 = none or unusable. Version 2.0 stores it absolute, 2.1+ relative to the
+// OpRegion, where it must lie behind the OpRegion itself.
+fn rvda_phys(hdr: u64, asls: u64) -> u64 {
+    let major: u64 = byte_at(hdr, OFF_MAJOR)
+    let mboxes: u64 = le(hdr, OFF_MBOXES, 4)
+    if major < 2 || (mboxes & MBOX_ASLE) == 0 {
+        return 0
+    }
+    let rvda: u64 = le(hdr, OFF_RVDA, 8)
+    let rvds: u64 = rvds_of(hdr)
+    if rvda == 0 || rvds == 0 || rvds > VBT_MAX {
+        return 0
+    }
+    var phys: u64 = rvda
+    if major > 2 || byte_at(hdr, OFF_MINOR) >= 1 {
+        if rvda < BASE_SIZE || asls +% rvda < asls {
+            return 0
+        }
+        phys = asls + rvda
+    }
+    if phys +% rvds < phys {
+        return 0
+    }
+    return phys
+}
+
+// Only a request that starts exactly at a window the firmware names is granted, never a range inside or around it.
+fn classify(hdr: u64, asls: u64, phys: u64, size: u64) -> u64 {
+    if asls == 0 || size == 0 || !has_signature(hdr) {
+        return GRANT_NONE
+    }
+    if phys == asls && size <= BASE_SIZE {
+        return GRANT_BASE
+    }
+    let vbt: u64 = rvda_phys(hdr, asls)
+    if vbt != 0 && phys == vbt && size <= rvds_of(hdr) {
+        return GRANT_VBT
+    }
+    return GRANT_NONE
+}
+
+// The driver gets a copy, so firmware would never see an SWSCI request written into it and every call would time out.
+fn hide_swsci(copy: u64, len: u64) {
+    if len < OFF_MBOXES + 4 {
+        return
+    }
+    let low: u64 = byte_at(copy, OFF_MBOXES)
+    __mmio_write8((copy + OFF_MBOXES) as *mut u8, (low & ~MBOX_SWSCI) as u8)
+}

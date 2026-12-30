@@ -152,7 +152,7 @@ look at the device; the load on build 9540 matched it (5 engines, 96 EUs, 2496x1
 | what still restarts it | bind deadline 90 s (profiling NMI), hard-lockup detector of another CPU (8 online), `crashrestart` (20 s after an exception), failed load after the takeover (5 s). All but the last three words of this row need the hang detector: see preconditions |
 | native driver | drives the panel with its copy and compositor engines by default, so it must be off (`intelgpuoff`): then it never touches DMC, RC6, PSR, cursor or engines and there is nothing to hand over. Without the word it holds the PCI function and `drvctl load` answers `nodev` |
 | firmware | `tgl_dmc_ver2_12.bin` (DMC 2.12, the version the pinned `intel_dmc.c` asks for). No GuC or HuC: `intel_uc.c` `uc_expand_default_options` sets `enable_guc=0` for Tiger Lake |
-| VBT | none: the OpRegion lies outside the GPU's BARs, so the kernel refuses to map it. i915 uses its defaults (port A = internal eDP) and reads the mode from the EDID |
+| VBT | from the ACPI OpRegion, handed to the driver as a copy (`k_gpu_opregion`, `kernel/bus/drvopregion.fi`). Without it i915 skips the Type-C ports and a USB-C monitor gets no output |
 | driver feed and tiers | `tiers=native+compat` is already set and the Wi-Fi packages depend on it: **do not touch `/etc/drvstore.conf`** |
 
 ### Preconditions (all must hold, else stop)
@@ -191,7 +191,7 @@ The module takes the blob from `/lib/firmware/`, not from the `i915/` directory 
 
 Expected klog, in this order: `lkpi: chipset host bridge 8086:9a14, isa bridge 8086:a082`, `lkpi: Intel graphics
 stolen memory: <n> MiB at 0x...`, `lkpi: firmware 1 of 2 pinned files served`, `lkpi: display claim for i915 granted`,
-`Found TIGERLAKE/... (device ID 9a49) display version 12.00`, `Failed to find VBIOS tables (VBT)`,
+`Found TIGERLAKE/... (device ID 9a49) display version 12.00`, `gpu firmware table copied` (no `Failed to find VBIOS tables`),
 `Finished loading DMC firmware i915/tgl_dmc_ver2_12.bin (v2.12)`, `lkpi: modeset 2496x1664 ok`,
 `lkpi: panel attached`; then `/proc/gpu` `owner=i915` and the desktop on the panel.
 

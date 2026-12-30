@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// k_gpu_opregion: a graphics driver gets a COPY of the firmware tables its own GPU names (PCI register ASLS and the VBT the
+// OpRegion points to). The tables lie outside the BARs; copying keeps bus/drvhw.fi's ioremap rule closed and the firmware
+// memory unwritten.
+
+import lib.kstate
+import lib.ksym
+import bus.pci
+import bus.modctx
+import mm.devwindow
+import arch.x86_64.pat
+import gpu.intel.opregion
+import klog
+
+export { init }
+
+const RIGHT_PCICFG: u64 = 1
+const RIGHT_MMIO: u64 = 2
+const CFG_ASLS: u64 = 0xFC
+const VENDOR_INTEL: u64 = 0x8086
+const CLASS_DISPLAY: u64 = 3
+
+fn init() {
+    ksym.hw_set(ksym.H_GPU_OPREGION, ksym.addr_3u(copy_table))
+}
+
+// ASLS of the bound function, 0 unless the caller is the driver of an Intel display function.
+fn bound_asls(state: u64) -> u64 {
+    let rights: u64 = modctx.rights()
+    if (rights & RIGHT_PCICFG) == 0 || (rights & RIGHT_MMIO) == 0 {
+        return 0
+    }
+    let idx: u64 = modctx.device()
+    if pci.get(state, idx, pci.E_VENDOR) != VENDOR_INTEL || pci.get(state, idx, pci.E_CLASS) != CLASS_DISPLAY {
+        return 0
+    }
+    let asls: u64 = pci.cfg_read32(pci.get(state, idx, pci.E_BDF), CFG_ASLS)
+    if asls == 0xFFFFFFFF {
+        return 0
+    }
+    return asls
+}
+
+fn window(state: u64, phys: u64, size: u64) -> u64 {
+    return devwindow.map(state, phys, size, pat.huge_bits(state, pat.ATTR_WB))
+}
+
+fn copy_bytes(src: u64, dst: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        __mmio_write8((dst + i) as *mut u8, __mmio_read8((src + i) as *mut u8))
+        i = i + 1
+    }
+}
+
+fn report(state: u64, grant: u64, phys: u64) {
+    var src: [u8; 6] = "drvhw\0"
+    var msg: [u8; 33] = "gpu firmware table copied, phys:\0"
+    klog.sayhh(state, klog.L_INFO, (&src[0]) as u64, (&msg[0]) as u64, grant, phys)
+}
+
+// 1 = `size` bytes of the table at `phys` are in `dst`, 0 = not a firmware table of this GPU.
+fn copy_table(phys: u64, size: u64, dst: u64) -> u64 {
+    let state: u64 = modctx.state()
+    if state == 0 || dst == 0 {
+        return 0
+    }
+    let asls: u64 = bound_asls(state)
+    if asls == 0 {
+        return 0
+    }
+    let hdr: u64 = window(state, asls, opregion.BASE_SIZE)
+    if hdr == 0 {
+        return 0
+    }
+    let grant: u64 = opregion.classify(hdr, asls, phys, size)
+    if grant == opregion.GRANT_NONE {
+        return 0
+    }
+    var from: u64 = hdr
+    if grant == opregion.GRANT_VBT {
+        from = window(state, phys, size)
+        if from == 0 || size < 4 || !opregion.has_vbt_signature(from) {
+            return 0
+        }
+    }
+    copy_bytes(from, dst, size)
+    if grant == opregion.GRANT_BASE {
+        opregion.hide_swsci(dst, size)
+    }
+    report(state, grant, phys)
+    return 1
+}

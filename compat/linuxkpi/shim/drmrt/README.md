@@ -33,6 +33,9 @@ the DRM side and is built like driver units (it includes real DRM-family headers
 | `gem.c` | `lkpi_drm_gem_bind/unbind`, `lkpi_drm_gem_object_init/release`, `lkpi_drm_gem_dumb_map_offset`, `lkpi_drm_gem_core` | GEM objects stored in buffers of the generic GPU core (`osum/drmgem.h`); everything else about GEM is the unmodified `drm_gem.c` |
 | `pseudo_fs.c` | `init_pseudo`, `simple_pin_fs`, `alloc_anon_inode`, `iput`, `kern_unmount` | the DRM pseudo file system is only the source of anonymous inodes |
 | `kms_client.c` | `lkpi_kms_client_attach` | an in-kernel DRM client (the API fbdev emulation uses) lights up the first KMS device and hands its buffer to the kernel as the panel (`k_panel_attach`); the kernel paints without calling back |
+| `kms_heads.c` | `lkpi_kms_primary`, `lkpi_kms_heads_*`, `lkpi_kms_report` | which output is the kernel's screen (the built-in panel), a buffer (test card) for every further output, one log line per connector |
+| `kms_mirror.c` | `lkpi_kms_mirror` | every further output scans out the screen's buffer, scaled to its mode (plane scaler); no hardware pointer while mirroring |
+| `kms_card.c` | `lkpi_kms_paint_card` | the test card |
 | `kms_buffer.c` | `lkpi_kms_buffer_create/map/destroy` | a scan-out buffer of the in-kernel client with a write-combined CPU view (screen and pointer) |
 | `kms_cursor.c` | `lkpi_kms_cursor_attach/detach` | lights the cursor plane once and gives its image to the kernel (`k_cursor_attach`); the kernel moves the plane through the driver hook `place_cursor`, which runs outside the serialization and may only write registers |
 | `intel_frontbuffer.c` | `lkpi_intel_front_writes` | keeps i915's FBC and PSR off while the CPU paints the scan-out buffer, through the driver's own SET_DOMAIN call |

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/gpu/intel/opregion.fi over a made-up OpRegion in memory.
+profile app
+
+import std.io
+import gpu.intel.opregion
+
+const ASLS: u64 = 0x7f000000
+const OFF_MINOR: u64 = 0x16
+const OFF_MAJOR: u64 = 0x17
+const OFF_MBOXES: u64 = 0x58
+const OFF_RVDA: u64 = 0x3BA
+const OFF_RVDS: u64 = 0x3C2
+
+static mut region: [u8; 8192] = [0 as u8; 8192]
+static mut failed: u64 = 0
+
+fn base() -> u64 {
+    return (&region[0 as usize]) as u64
+}
+
+fn put(off: u64, value: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        __mmio_write8((base() + off + i) as *mut u8, ((value >> (8 * i)) & 255) as u8)
+        i = i + 1
+    }
+}
+
+fn build(major: u64, minor: u64, rvda: u64, rvds: u64) {
+    var sig: [u8; 17] = "IntelGraphicsMem\0"
+    var i: u64 = 0
+    while i < 16 {
+        region[i as usize] = sig[i as usize]
+        i = i + 1
+    }
+    put(OFF_MINOR, minor, 1)
+    put(OFF_MAJOR, major, 1)
+    put(OFF_MBOXES, 7, 4)
+    put(OFF_RVDA, rvda, 8)
+    put(OFF_RVDS, rvds, 4)
+}
+
+fn expect(got: u64, want: u64, name: str) {
+    if got == want {
+        io.print("OK ")
+    } else {
+        io.print("FAIL ")
+        failed = failed + 1
+    }
+    io.print_line(name)
+}
+
+fn ask(phys: u64, size: u64) -> u64 {
+    return opregion.classify(base(), ASLS, phys, size)
+}
+
+fn main() -> i32 {
+    build(2, 1, 0x2000, 0x1800)
+    expect(ask(ASLS, 0x2000), opregion.GRANT_BASE, "the OpRegion itself is granted")
+    expect(ask(ASLS, 0x2001), opregion.GRANT_NONE, "one byte more than the OpRegion is refused")
+    expect(ask(ASLS + 0x1000, 0x10), opregion.GRANT_NONE, "a range inside the window is refused")
+    expect(ask(ASLS - 0x1000, 0x2000), opregion.GRANT_NONE, "a range before the OpRegion is refused")
+    expect(ask(ASLS, 0), opregion.GRANT_NONE, "an empty request is refused")
+    expect(opregion.classify(base(), 0, 0, 0x2000), opregion.GRANT_NONE, "no ASLS, no grant")
+    expect(ask(ASLS + 0x2000, 0x1800), opregion.GRANT_VBT, "2.1: RVDA is relative")
+    expect(ask(ASLS + 0x2000, 0x1801), opregion.GRANT_NONE, "more than RVDS is refused")
+    build(2, 0, 0x8000000, 0x1800)
+    expect(ask(0x8000000, 0x1800), opregion.GRANT_VBT, "2.0: RVDA is absolute")
+    build(2, 1, 0x1000, 0x1800)
+    expect(opregion.rvda_phys(base(), ASLS), 0, "relative RVDA inside the OpRegion is unusable")
+    build(1, 0, 0x2000, 0x1800)
+    expect(opregion.rvda_phys(base(), ASLS), 0, "version 1 has no RVDA")
+    build(2, 1, 0x2000, opregion.VBT_MAX + 1)
+    expect(opregion.rvda_phys(base(), ASLS), 0, "oversized RVDS is unusable")
+    build(2, 1, 0 -% 0x1000 as u64, 0x1800)
+    expect(opregion.rvda_phys(base(), ASLS), 0, "wrapping RVDA is unusable")
+    build(2, 1, 0x2000, 0x1800)
+    opregion.hide_swsci(base(), 0x2000)
+    expect(region[OFF_MBOXES as usize] as u64, 5, "the copy loses only the SWSCI mailbox")
+    region[0 as usize] = 88 as u8
+    expect(ask(ASLS, 0x2000), opregion.GRANT_NONE, "wrong signature is refused")
+    var vbt: [u8; 5] = "$VBT\0"
+    var junk: [u8; 5] = "XVBT\0"
+    expect(opregion.has_vbt_signature((&vbt[0]) as u64) as u64, 1, "VBT signature accepted")
+    expect(opregion.has_vbt_signature((&junk[0]) as u64) as u64, 0, "broken VBT signature refused")
+    if failed != 0 {
+        return 1
+    }
+    return 0
+}
