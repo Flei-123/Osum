@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/ring.fi -- several streams, so that one job can be written while others still run.
+//
+// Jobs have numbers that count up from 1. They run in that order, so a job that is done says the same of all before it.
+// One thread opens and sends; any thread may ask for a job.
+
+import gpu.i915.device
+import gpu.gfx.stream
+
+export { Ring, SLOTS, DONE, RUNNING, LOST, NOBODY, fill, open, send, wait }
+
+const SLOTS: usize = 6
+// what became of a job
+const DONE: u32 = 0
+const RUNNING: u32 = 1
+const LOST: u32 = 2
+const NOBODY: u64 = 0 // number of no job: it is always done
+
+struct Ring {
+    d: *mut device.Device,
+    stream: [stream.Stream; 6],
+    job: [u64; 6], // that was sent last with the stream
+    at: usize,
+    sent: u64, // number of the last job
+    done: u64, // of the last one known to be done; may be old
+}
+
+fn fill(r: *mut Ring, d: *mut device.Device) {
+    (*r).d = d
+    var i: usize = 0
+    while i < SLOTS {
+        (*r).stream[i] = stream.stream_new(d)
+        (*r).job[i] = NOBODY
+        i = i + 1
+    }
+    (*r).at = 0
+    (*r).sent = 0
+    (*r).done = 0
+}
+
+// The stream for the next job, which is number sent + 1. 0 = no memory, or the GPU does not get on for that many nanoseconds
+fn open(r: *mut Ring, nanoseconds: i64) -> *mut stream.Stream {
+    let next: usize = ((*r).at + 1) % SLOTS
+    if wait(r, (*r).job[next], nanoseconds) != DONE { return 0 as *mut stream.Stream }
+    (*r).at = next
+    let s: *mut stream.Stream = &(*r).stream[next]
+    if !stream.rewind(s) { return 0 as *mut stream.Stream }
+    return s
+}
+
+// false = it will never run
+fn send(r: *mut Ring) -> bool {
+    if !stream.submit(&(*r).stream[(*r).at]) { return false }
+    // whoever reads the new count must find the job
+    (*r).job[(*r).at] = (*r).sent + 1
+    (*r).sent = (*r).sent + 1
+    return true
+}
+
+// A stream that is not found has been taken for a newer job, and that only happens once its old one is done.
+fn wait(r: *mut Ring, job: u64, nanoseconds: i64) -> u32 {
+    if job <= (*r).done { return DONE }
+    var i: usize = 0
+    while i < SLOTS && (*r).job[i] != job { i = i + 1 }
+    if i < SLOTS && !stream.wait(&(*r).stream[i], nanoseconds) {
+        if (*(*r).d).lost { return LOST }
+        return RUNNING
+    }
+    if (*(*r).d).lost { return LOST }
+    if job > (*r).done { (*r).done = job }
+    return DONE
+}

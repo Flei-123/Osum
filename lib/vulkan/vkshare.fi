@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkshare.fi -- buffers of the GPU driver behind memory objects. The kernel gives one handle per buffer however often a file
+//   descriptor of it comes in, and closing the handle once ends it for all: so memory objects of the same buffer share a record.
+import std.rt
+import gpu.i915.memory
+import vulkan.intel.engine
+
+export { make, from_fd, to_fd, drop, address }
+
+struct Record { b: memory.Buffer, users: u32, next: u64 }
+
+static mut LOCK: u64 = 0 // applications allocate from any thread
+static mut FIRST: u64 = 0
+
+fn at(record: u64) -> *mut Record { return record as *mut Record }
+
+fn address(record: u64) -> u64 { return (*at(record)).b.map }
+
+fn keep(b: memory.Buffer) -> u64 {
+    var own: memory.Buffer = b
+    if own.handle == 0 { return 0 }
+    let record: u64 = rt.heap_alloc(size_of[Record]())
+    if record == 0 {
+        memory.drop(engine.device_of(), &own)
+        return 0
+    }
+    *at(record) = Record { b: own, users: 1, next: FIRST }
+    FIRST = record
+    return record
+}
+
+fn find(handle: u32) -> u64 {
+    var record: u64 = FIRST
+    while record != 0 && (*at(record)).b.handle != handle { record = (*at(record)).next }
+    return record
+}
+
+fn unlink(record: u64) {
+    if FIRST == record {
+        FIRST = (*at(record)).next
+        return
+    }
+    var before: u64 = FIRST
+    while (*at(before)).next != record { before = (*at(before)).next }
+    (*at(before)).next = (*at(record)).next
+}
+
+// 0 = no memory
+fn make(bytes: u64) -> u64 {
+    thread_lock(&LOCK)
+    let record: u64 = keep(memory.make(engine.device_of(), bytes, memory.DATA))
+    thread_unlock(&LOCK)
+    return record
+}
+
+fn enter(fd: i64, bytes: u64) -> u64 {
+    let size: u64 = memory.size_of_fd(fd)
+    if size < bytes { return 0 }
+    let handle: u32 = memory.handle_of_fd(engine.device_of(), fd)
+    if handle == 0 { return 0 }
+    let known: u64 = find(handle)
+    if known == 0 { return keep(memory.adopt(engine.device_of(), handle, size)) }
+    (*at(known)).users = (*at(known)).users + 1
+    return known
+}
+
+// 0 = not a buffer the GPU can use, or a smaller one; the descriptor stays open
+fn from_fd(fd: i64, bytes: u64) -> u64 {
+    thread_lock(&LOCK)
+    let record: u64 = enter(fd, bytes)
+    thread_unlock(&LOCK)
+    return record
+}
+
+// negative = refused
+fn to_fd(record: u64) -> i64 { return memory.export_fd(engine.device_of(), &(*at(record)).b) }
+
+fn drop(record: u64) {
+    thread_lock(&LOCK)
+    (*at(record)).users = (*at(record)).users - 1
+    if (*at(record)).users == 0 {
+        unlink(record)
+        memory.drop(engine.device_of(), &(*at(record)).b)
+        rt.heap_free(record, size_of[Record]())
+    }
+    thread_unlock(&LOCK)
+}

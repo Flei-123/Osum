@@ -3,15 +3,15 @@
 import std.rt
 import vulkan.vklayout
 import vulkan.vkobj
+import vulkan.vkslots
 
 export {
     vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, Write,
-    write_descriptor, set_slot, slots, dynamic, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE, T_TEXELS, T_PICTURE,
+    Set, open, write_descriptor, set_slot, slots, dynamic, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE, T_TEXELS, T_PICTURE,
 }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const VK_STORAGE_DYNAMIC: u32 = 9
-const SLOT_BYTES: usize = 32 // type, then buffer, offset, size or view, sampler or buffer view
 // fields of the objects
 const SET_BLOCK: usize = 0
 const SET_DYNAMIC: usize = 1
@@ -47,7 +47,7 @@ fn dynamic(set: u64) -> u64 { return vkobj.obj_get(set, vkobj.K_DSET, SET_DYNAMI
 fn set_slot(set: u64, binding: usize) -> u64 {
     let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
     if block == 0 || binding >= slots(set) { return 0 }
-    return block + (binding * SLOT_BYTES) as u64
+    return block + (binding * vkslots.SLOT_BYTES) as u64
 }
 
 #[export_c]
@@ -64,8 +64,7 @@ fn unlink(set: u64) {
 }
 
 fn free_set(set: u64) {
-    let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
-    if block != 0 { rt.heap_free(block, slots(set) * SLOT_BYTES) }
+    vkslots.give_back(vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK), slots(set))
     vkobj.obj_free(set, vkobj.K_DSET)
 }
 
@@ -88,13 +87,13 @@ fn vkDestroyDescriptorPool(dev: u64, pool: u64, alloc: u64) {
 }
 
 // a layout can bring its samplers along; nobody has to write them
-fn place_samplers(set: u64, layout: u64) {
+fn place_samplers(block: u64, l: *mut vklayout.Layout) {
     var k: usize = 0
-    while k < vklayout.slots(layout) {
-        let sampler: u64 = vklayout.fixed_sampler(layout, k)
-        if sampler != 0 {
-            rt.st64(set_slot(set, k), 0, T_SAMPLER)
-            rt.st64(set_slot(set, k), 2, sampler)
+    while (*l).has_samplers && k < (*l).slots {
+        let slot: u64 = block + (k * vkslots.SLOT_BYTES) as u64
+        if (*l).sampler[k] != 0 {
+            rt.st64(slot, 0, T_SAMPLER)
+            rt.st64(slot, 2, (*l).sampler[k])
         }
         k = k + 1
     }
@@ -103,20 +102,21 @@ fn place_samplers(set: u64, layout: u64) {
 fn new_set(pool: u64, layout: u64) -> u64 {
     let set: u64 = vkobj.obj_new(vkobj.K_DSET)
     if set == 0 { return 0 }
-    let n: u64 = vklayout.slots(layout) as u64
+    let l: *mut vklayout.Layout = vklayout.layout_of(layout)
+    var n: u64 = 0
+    if l as u64 != 0 { n = (*l).slots as u64 }
     if n != 0 {
-        let block: u64 = rt.heap_alloc(n as usize * SLOT_BYTES)
+        let block: u64 = vkslots.take(n as usize)
         if block == 0 {
             vkobj.obj_free(set, vkobj.K_DSET)
             return 0
         }
-        rt.mem_set(block, 0 as u8, n as usize * SLOT_BYTES)
+        place_samplers(block, l)
         vkobj.obj_set(set, vkobj.K_DSET, SET_BLOCK, block)
+        vkobj.obj_set(set, vkobj.K_DSET, SET_DYNAMIC, (*l).dynamic)
     }
     vkobj.obj_set(set, vkobj.K_DSET, SET_SLOTS, n)
-    vkobj.obj_set(set, vkobj.K_DSET, SET_DYNAMIC, vklayout.dynamic(layout))
     vkobj.obj_set(set, vkobj.K_DSET, SET_LAYOUT, layout)
-    place_samplers(set, layout)
     let first: u64 = vkobj.obj_get(pool, vkobj.K_DPOOL, POOL_FIRST)
     vkobj.obj_set(set, vkobj.K_DSET, SET_POOL, pool)
     vkobj.obj_set(set, vkobj.K_DSET, SET_NEXT, first)
@@ -170,7 +170,7 @@ fn slot_type(vk_type: u32) -> u64 {
 }
 
 // where the data of one descriptor stands, in the structures of vkUpdateDescriptorSets; only the one of its kind is read
-struct Write { set: u64, binding: u32, element: u32, kind: u32, image: u64, buffer: u64, view: u64 }
+struct Write { binding: u32, element: u32, kind: u32, image: u64, buffer: u64, view: u64 }
 
 fn write_buffer(s: u64, info: u64) {
     rt.st64(s, 1, rt.ld64(info, 0))
@@ -178,24 +178,42 @@ fn write_buffer(s: u64, info: u64) {
     rt.st64(s, 3, rt.ld64(info, 2))
 }
 
-fn write_descriptor(w: Write) {
-    let layout: u64 = vkobj.obj_get(w.set, vkobj.K_DSET, SET_LAYOUT)
-    let slot: usize = vklayout.slot_of(layout, w.binding, w.element)
-    let s: u64 = set_slot(w.set, slot)
-    if s == 0 { return }
+// a set that several writes go to
+struct Set { block: u64, slots: usize, layout: *mut vklayout.Layout }
+
+fn open(set: u64) -> Set {
+    let l: *mut vklayout.Layout = vklayout.layout_of(vkobj.obj_get(set, vkobj.K_DSET, SET_LAYOUT))
+    let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
+    if l as u64 == 0 || block == 0 { return Set { block: 0, slots: 0, layout: l } }
+    return Set { block: block, slots: slots(set), layout: l }
+}
+
+// SLOT_COUNT = there is none
+fn find(set: *mut Set, binding: u32, element: u32) -> usize {
+    if (*set).block == 0 { return vklayout.SLOT_COUNT }
+    let slot: usize = vklayout.slot_of((*set).layout, binding, element)
+    if slot >= (*set).slots { return vklayout.SLOT_COUNT }
+    return slot
+}
+
+fn write_descriptor(set: *mut Set, w: Write) {
+    let slot: usize = find(set, w.binding, w.element)
+    if slot == vklayout.SLOT_COUNT { return }
+    let s: u64 = (*set).block + (slot * vkslots.SLOT_BYTES) as u64
     let t: u64 = slot_type(w.kind)
     rt.st64(s, 0, t)
     if t == T_TEXELS { rt.st64(s, 1, rt.ld64(w.view, 0)) }
     if t == T_UNIFORM || t == T_STORAGE { write_buffer(s, w.buffer) }
     if t == T_SAMPLED || t == T_COMBINED || t == T_PICTURE { rt.st64(s, 1, rt.ld64(w.image, 1)) }
-    if (t == T_SAMPLER || t == T_COMBINED) && vklayout.fixed_sampler(layout, slot) == 0 { rt.st64(s, 2, rt.ld64(w.image, 0)) }
+    if (t == T_SAMPLER || t == T_COMBINED) && (*(*set).layout).sampler[slot] == 0 { rt.st64(s, 2, rt.ld64(w.image, 0)) }
 }
 
 fn write_list(w: u64) {
+    var set: Set = open(rt.ld64(w, 2))
     var i: u64 = 0
     while i < rt.ld32(w, 8) as u64 {
-        write_descriptor(Write {
-            set: rt.ld64(w, 2), binding: rt.ld32(w, 6), element: rt.ld32(w, 7) + i as u32, kind: rt.ld32(w, 9), image: rt.ld64(w, 5) + i * 24,
+        write_descriptor(&set, Write {
+            binding: rt.ld32(w, 6), element: rt.ld32(w, 7) + i as u32, kind: rt.ld32(w, 9), image: rt.ld64(w, 5) + i * 24,
             buffer: rt.ld64(w, 6) + i * 24, view: rt.ld64(w, 7) + i * 8,
         })
         i = i + 1
@@ -205,13 +223,15 @@ fn write_list(w: u64) {
 fn copy_list(c: u64) {
     let from: u64 = rt.ld64(c, 2)
     let to: u64 = rt.ld64(c, 4)
-    let first: usize = vklayout.slot_of(vkobj.obj_get(from, vkobj.K_DSET, SET_LAYOUT), rt.ld32(c, 6), rt.ld32(c, 7))
-    let second: usize = vklayout.slot_of(vkobj.obj_get(to, vkobj.K_DSET, SET_LAYOUT), rt.ld32(c, 10), rt.ld32(c, 11))
+    var source: Set = open(from)
+    var target: Set = open(to)
+    let first: usize = find(&source, rt.ld32(c, 6), rt.ld32(c, 7))
+    let second: usize = find(&target, rt.ld32(c, 10), rt.ld32(c, 11))
     var i: usize = 0
     while i < rt.ld32(c, 12) as usize {
         let s: u64 = set_slot(from, first + i)
         let d: u64 = set_slot(to, second + i)
-        if s != 0 && d != 0 { rt.mem_copy(d, s, SLOT_BYTES) }
+        if s != 0 && d != 0 { rt.mem_copy(d, s, vkslots.SLOT_BYTES) }
         i = i + 1
     }
 }

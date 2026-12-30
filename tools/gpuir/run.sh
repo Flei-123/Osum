@@ -41,6 +41,9 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant stores loststore opt/dead.fi 's/^        rt.st32((\*m).lost, prog.ins_imm.*$//' &
     mutant native lostblock opt/dead.fi 's/^    if code >= op.OP_IF .*$//' &
     mutant stores sameside opt/simplify.fi 's/(\*x).a, 2)/(*x).a, 1)/' &
+    mutant stores tripscope opt/unroll.fi 's/if code == op.OP_ELSE || code == op.OP_ENDIF { forget_writes(x, at, s.end) }//' &
+    mutant stores tripnext opt/unroll.fi 's/if code == op.OP_CONT { return NEXT }/if code == op.OP_CONT { return LEFT }/' &
+    mutant stores tripcount opt/unroll.fi 's/^const MOST_TRIPS: u32 = 64/const MOST_TRIPS: u32 = 5/' &
     wait
     mutant native spanlife regs/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
     mutant native hoistload opt/hoist.fi 's/ \&\& (\*l).buffers)/)/' &

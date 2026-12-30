@@ -11,6 +11,7 @@ about drawing. Used by `lib/gpu/gfx` and `lib/vulkan`.
 | `memory.fi` | buffers, sharing as dma-buf |
 | `pool.fi` | small pieces out of large buffers |
 | `submit.fi` | run a job, wait, count hangs |
+| `signal.fi` | tells that one job is done |
 | `trace.fi` | writes the job of an offline device to a file for `tools/gpuref/decode.sh` |
 
 ## Rules

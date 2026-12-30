@@ -18,14 +18,22 @@ import gpu.gfx.draw.shade
 import gpu.gfx.draw.tests
 import gpu.gfx.draw.colors
 
-export { Pen, start, resume, prepare, draw, can_draw, barrier }
+export { Pen, start, resume, prepare, stands, draw, can_draw, barrier }
 
-struct Pen { s: *mut stream.Stream, seen: fetch.Seen, bound: tests.Bound, painted: colors.Painted }
+struct Pen {
+    s: *mut stream.Stream,
+    seen: fetch.Seen,
+    bound: tests.Bound,
+    painted: colors.Painted,
+    // of the draw before, 0 = the next one starts from nothing
+    look: u64,
+    input: u64,
+}
 
 fn start(s: *mut stream.Stream) -> Pen {
     base.begin(s, false)
     start.start(s)
-    return Pen { s: s, seen: fetch.seen_new(), bound: tests.none_bound(), painted: colors.none_painted() }
+    return Pen { s: s, seen: fetch.seen_new(), bound: tests.none_bound(), painted: colors.none_painted(), look: 0, input: 0 }
 }
 
 // behind compute shaders, which share parts of the state with the draws
@@ -35,17 +43,24 @@ fn resume(p: *mut Pen) {
     (*p).seen = fetch.seen_new()
     (*p).bound = tests.none_bound()
     (*p).painted = colors.none_painted()
+    (*p).look = 0
 }
 
 fn prepare(p: *mut Pen) {
-    if stream.room_for_draw((*p).s) { base.bases((*p).s) }
+    if !stream.room_for_draw((*p).s) { return }
+    base.bases((*p).s)
+    (*p).look = 0
 }
+
+// Was the draw before of this look? Then its surfaces and samplers are still there, too.
+fn stands(p: *mut Pen, look: u64) -> bool { return look != 0 && (*p).look == look }
 
 // later draws see everything the earlier ones wrote, whatever they use it for
 fn barrier(p: *mut Pen) {
     base.flush((*p).s)
     fetch.forget((*p).s, &(*p).seen)
     (*p).painted = colors.none_painted()
+    (*p).look = 0
 }
 
 fn can_draw(d: *mut types.Draw) -> bool { return shade.fits((*d).vertex, (*d).pixel) }
@@ -53,11 +68,21 @@ fn can_draw(d: *mut types.Draw) -> bool { return shade.fits((*d).vertex, (*d).pi
 fn draw(p: *mut Pen, d: *mut types.Draw) {
     (*d).area = place.bounds(&(*d).viewport, (*d).area)
     if (*d).count == 0 || (*d).instances == 0 || place.is_empty(&(*d).area) { return }
+    let same: bool = stands(p, (*d).look)
+    if !same { targets(p, d) }
+    if same && (*d).input != 0 && (*d).input == (*p).input { fetch.renumber((*p).s, d) } else { fetch.fetch((*p).s, &(*p).seen, d) }
+    if !same {
+        place.place((*p).s, d)
+        shade.shade((*p).s, d)
+    }
+    shade.resources((*p).s, d)
+    fetch.primitive((*p).s, d)
+    (*p).look = (*d).look
+    (*p).input = (*d).input
+}
+
+fn targets(p: *mut Pen, d: *mut types.Draw) {
     tests.bind((*p).s, &(*p).bound, &(*d).tests.depth, &(*d).tests.stencil)
     tests.tests((*p).s, &(*d).tests)
     colors.bind((*p).s, &(*p).painted, &(*d).target)
-    fetch.fetch((*p).s, &(*p).seen, d)
-    place.place((*p).s, d)
-    shade.shade((*p).s, d)
-    fetch.primitive((*p).s, d)
 }

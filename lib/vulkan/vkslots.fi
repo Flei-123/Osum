@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkslots.fi -- memory of descriptor sets: pieces of 1, 2, 4 ... 32 slots out of large blocks. A program makes thousands of sets
+// per frame; a piece that is given back waits in the list of its size.
+import std.rt
+
+export { SLOT_BYTES, take, give_back }
+
+const SLOT_BYTES: usize = 32 // type, then buffer, offset, size or view, sampler or buffer view
+const SIZES: usize = 6
+const BLOCK_BYTES: u64 = 262144
+
+static mut FREE: [u64; 6] = [0 as u64; 6] // the first word of a free piece is the next one
+static mut AT: u64 = 0 // rest of the newest block
+static mut END: u64 = 0
+static mut BUSY: u64 = 0 // several threads fill sets
+
+fn size_of_piece(slots: usize) -> usize {
+    var k: usize = 0
+    while ((1 as usize) << k) < slots { k = k + 1 }
+    return k
+}
+
+fn cut(bytes: u64) -> u64 {
+    if AT + bytes > END {
+        AT = rt.heap_alloc(BLOCK_BYTES as usize)
+        END = 0
+        if AT == 0 { return 0 }
+        END = AT + BLOCK_BYTES
+    }
+    AT = AT + bytes
+    return AT - bytes
+}
+
+fn piece(k: usize) -> u64 {
+    let first: u64 = FREE[k]
+    if first == 0 { return cut((SLOT_BYTES << k) as u64) }
+    FREE[k] = rt.ld64(first, 0)
+    return first
+}
+
+// all slots empty; 0 = out of memory or too many
+fn take(slots: usize) -> u64 {
+    let k: usize = size_of_piece(slots)
+    if k >= SIZES { return 0 }
+    thread_lock(&BUSY)
+    let at: u64 = piece(k)
+    thread_unlock(&BUSY)
+    if at != 0 { rt.mem_set(at, 0 as u8, slots * SLOT_BYTES) }
+    return at
+}
+
+fn give_back(at: u64, slots: usize) {
+    if at == 0 { return }
+    let k: usize = size_of_piece(slots)
+    thread_lock(&BUSY)
+    rt.st64(at, 0, FREE[k])
+    FREE[k] = at
+    thread_unlock(&BUSY)
+}

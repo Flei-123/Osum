@@ -151,14 +151,35 @@ fn blended(p: *mut prog.Prog, s: *mut state.Pixel, b: *mut state.Blend, f: *mut 
     return codec.encode(p, f, &r)
 }
 
+// how: VkLogicOp. Each one is and, or, exclusive or of the bits as they are or turned; not-and and not-or become or and and of turned bits.
+fn combined(p: *mut prog.Prog, how: u32, fresh: u32, old: u32, all: u32) -> u32 {
+    let every: u32 = prog.iconst(p, all)
+    if how == 0 { return prog.iconst(p, 0) }
+    if how == 15 { return every }
+    if how == 5 { return prog.bin(p, op.OP_AND, old, every) }
+    let turned_fresh: u32 = prog.bin(p, op.OP_XOR, fresh, every)
+    let turned_old: u32 = prog.bin(p, op.OP_XOR, prog.bin(p, op.OP_AND, old, every), every)
+    if how == 10 { return turned_old }
+    if how == 12 { return turned_fresh }
+    var a: u32 = fresh
+    var b: u32 = prog.bin(p, op.OP_AND, old, every)
+    if how == 4 || how == 13 || how == 8 || how == 14 { a = turned_fresh }
+    if how == 2 || how == 11 || how == 8 || how == 14 || how == 9 { b = turned_old }
+    if how == 6 || how == 9 { return prog.bin(p, op.OP_XOR, a, b) }
+    if how == 1 || how == 2 || how == 4 || how == 8 { return prog.bin(p, op.OP_AND, a, b) }
+    return prog.bin(p, op.OP_OR, a, b)
+}
+
 // The new words of a pixel: the color of the shader over the stored words old.
 fn write(p: *mut prog.Prog, s: *mut state.Pixel, o: *mut state.Output, src: *mut codec.Color, second: *mut codec.Color, old: *mut codec.Raw) -> codec.Raw {
     var f: format.Format = format.of((*o).format)
     var fresh: codec.Raw = codec.Raw { w: [op.NONE; 4] }
     if (*o).blend.on { fresh = blended(p, s, &(*o).blend, &f, src, second, old) } else { fresh = codec.encode(p, &f, src) }
+    let logic: bool = (*s).logic != state.LOGIC_COPY && format.has_logic(&f)
     var i: u32 = 0
     while i < codec.words(&f) {
         let all: u32 = codec.enabled_bits(&f, 15, i)
+        if logic { fresh.w[i as usize] = combined(p, (*s).logic, fresh.w[i as usize], (*old).w[i as usize], all) }
         fresh.w[i as usize] = keep(p, fresh.w[i as usize], (*old).w[i as usize], all, codec.enabled_bits(&f, (*o).write_mask, i))
         i = i + 1
     }

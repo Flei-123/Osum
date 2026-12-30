@@ -11,10 +11,11 @@ import spirv.ir.types
 import spirv.ir.state
 import spirv.ir.dynamic
 import spirv.ir.slots
+import spirv.ir.interface
 import gpu.ir.op
 import gpu.ir.prog
 
-export { open_globals, open_local, flush_outputs, load, store, copy, store_component, param_root, first_slot_of, address, is_shared, SLOT_PUSH, SLOT_NUMBERS, SLOT_PICTURES, PICTURE_WORDS, Ptr, resolve, resource_slot }
+export { read_input_at, from_middle, open_globals, open_local, flush_outputs, load, store, copy, store_component, param_root, first_slot_of, address, is_shared, SLOT_PUSH, SLOT_NUMBERS, SLOT_PICTURES, PICTURE_WORDS, Ptr, resolve, resource_slot }
 
 const SLOT_PUSH: u32 = 255
 const SLOT_PICTURES: u32 = 251 // PICTURE_WORDS for every slot with an image: width, height, depth or number of layers, levels
@@ -85,10 +86,18 @@ fn open_local(f: *mut state.Fe, p: usize) {
 
 const ALL_SAMPLES: u32 = 0xFFFFFFFF
 
+// place 0 = across, 1 = down
+fn from_middle(p: *mut prog.Prog, axis: u32) -> u32 { return prog.bin(p, op.OP_FSUB, prog.ldin(p, op.T_F, types.SLOT_SAMPLE_PLACE + axis), prog.fconst(p, 0.5f)) }
+
+fn read_input_at(f: *mut state.Fe, id: u32, t: u32, leaf: u32, x: u32, y: u32) -> u32 { return prog.ldin_at((*f).p, slots.slot_of(f, id, t, leaf), x, y) }
+
 fn read_input(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u32 {
     let kind: u32 = state.kind_of(f, t, leaf)
     let slot: u32 = slots.slot_of(f, id, t, leaf)
     if kind == op.T_B { return state.from_bits((*f).p, kind, prog.ldin((*f).p, op.T_I, slot)) }
+    let where: u32 = interface.where_of(f, id, t, leaf)
+    if where == interface.INSIDE { return prog.ldin_at((*f).p, slot, op.NONE, op.NONE) }
+    if where == interface.AT_SAMPLE { return prog.ldin_at((*f).p, slot, from_middle((*f).p, 0), from_middle((*f).p, 1)) }
     return prog.ldin((*f).p, kind, slot)
 }
 
@@ -223,8 +232,9 @@ fn inside(m: *mut parse.Module, t: u32, i: u32) -> u32 {
 fn select(f: *mut state.Fe, r: *mut Ptr, ix: u32, buffer: bool) {
     let m: *mut parse.Module = (*f).m
     let t: u32 = (*r).ty
+    let known: u32 = parse.known_constant(m, ix)
     if is_resource_array(f, r) {
-        if parse.def_op(m, ix) == spv.OP_CONSTANT { (*r).element = inside(m, t, parse.const_word(m, ix)) }
+        if known != 0 { (*r).element = inside(m, t, parse.const_word(m, known)) }
         else {
             (*r).pick = state.get(f, ix, 0)
             (*r).many = types.members(m, t)
@@ -233,7 +243,7 @@ fn select(f: *mut state.Fe, r: *mut Ptr, ix: u32, buffer: bool) {
         return
     }
     var i: u32 = 0
-    if parse.def_op(m, ix) == spv.OP_CONSTANT { i = inside(m, t, parse.const_word(m, ix)) }
+    if known != 0 { i = inside(m, t, parse.const_word(m, known)) }
     else if buffer { scaled(f, r, ix, types.stride(m, t, (*r).mem)) }
     else { scaled(f, r, ix, state.tab((*f).leaf, types.member(m, t, 0))) }
     if buffer { (*r).mem = types.enter(m, t, i, (*r).mem) }

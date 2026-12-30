@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/i915/uapi.fi -- the i915 kernel interface as raw system calls. Every struct is an array of 64-bit words, low half first.
 
-export { open, close, map, map_anonymous, unmap, ioctl, pair, low, high, is_i915, parameter, query, IO_GEM_CLOSE, IO_TO_FD, IO_FROM_FD, IO_CREATE,
-    IO_MMAP_OFFSET, IO_EXECBUFFER, IO_WAIT, IO_CONTEXT_CREATE, IO_CONTEXT_DESTROY, IO_RESET_STATS, IO_CONTEXT_SET, PARAM_CHIPSET, PARAM_LLC,
+export { open, close, length, wait_readable, device_number, map, map_anonymous, unmap, ioctl, pair, low, high, is_i915, parameter, query, IO_GEM_CLOSE, IO_TO_FD, IO_FROM_FD, IO_CREATE,
+    IO_MMAP_OFFSET, IO_EXECBUFFER, IO_SIGNAL_CREATE, IO_SIGNAL_DESTROY, IO_SIGNAL_WAIT, IO_CONTEXT_CREATE, IO_CONTEXT_DESTROY, IO_RESET_STATS, IO_CONTEXT_SET, PARAM_CHIPSET, PARAM_LLC,
     PARAM_SOFTPIN, QUERY_TOPOLOGY, CONTEXT_RECOVERABLE, MMAP_WRITE_BACK, OBJECT_WRITE, OBJECT_48BIT, OBJECT_PINNED, OBJECT_ASYNC, EXEC_RENDER,
-    EXEC_NO_RELOC, EXEC_BATCH_FIRST, SHARE_READ_WRITE }
+    EXEC_NO_RELOC, EXEC_BATCH_FIRST, EXEC_FENCES, FENCE_SIGNAL, SHARE_READ_WRITE }
 
 const SYS_CLOSE: i64 = 3
+const SYS_STAT: i64 = 4
+const SYS_LSEEK: i64 = 8
+const SYS_POLL: i64 = 7
 const SYS_MMAP: i64 = 9
 const SYS_MUNMAP: i64 = 11
 const SYS_IOCTL: i64 = 16
 const SYS_OPENAT: i64 = 257
 const AT_FDCWD: i64 = -100
+const SEEK_END: i64 = 2
 const O_RDWR_CLOEXEC: i64 = 0x80002
 const PROT_READ_WRITE: i64 = 3
 const MAP_SHARED: i64 = 1
 const MAP_PRIVATE_ANON: i64 = 0x22
+const POLL_IN: u64 = 1
 const EINTR: i64 = -4
 const EAGAIN: i64 = -11
 
@@ -27,12 +32,14 @@ const IO_GETPARAM: u64 = 0xC0106446
 const IO_CREATE: u64 = 0xC010645B
 const IO_MMAP_OFFSET: u64 = 0xC0206464
 const IO_EXECBUFFER: u64 = 0x40406469
-const IO_WAIT: u64 = 0xC010646C
 const IO_CONTEXT_CREATE: u64 = 0xC010646D
 const IO_CONTEXT_DESTROY: u64 = 0x4008646E
 const IO_RESET_STATS: u64 = 0xC0186472
 const IO_CONTEXT_SET: u64 = 0xC0186475
 const IO_QUERY: u64 = 0xC0106479
+const IO_SIGNAL_CREATE: u64 = 0xC00864BF // drm_syncobj
+const IO_SIGNAL_DESTROY: u64 = 0xC00864C0
+const IO_SIGNAL_WAIT: u64 = 0xC02064C3
 
 const PARAM_CHIPSET: u32 = 4
 const PARAM_LLC: u32 = 17
@@ -49,6 +56,8 @@ const OBJECT_ASYNC: u64 = 64
 const EXEC_RENDER: u64 = 1
 const EXEC_NO_RELOC: u64 = 0x800
 const EXEC_BATCH_FIRST: u64 = 0x40000
+const EXEC_FENCES: u64 = 0x80000 // a list of signals comes along
+const FENCE_SIGNAL: u32 = 2 // the job sets this one off
 
 fn pair(low_half: u32, high_half: u32) -> u64 { return (low_half as u64) | ((high_half as u64) << 32) }
 fn low(x: u64) -> u32 { return (x & 0xFFFFFFFF) as u32 }
@@ -56,6 +65,28 @@ fn high(x: u64) -> u32 { return (x >> 32) as u32 }
 
 fn open(path: u64) -> i64 { return syscall(SYS_OPENAT, AT_FDCWD, path as i64, O_RDWR_CLOEXEC, 0, 0, 0) }
 fn close(fd: i64) { syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0) }
+
+// bytes of a file, 0 = unknown
+fn length(fd: i64) -> u64 {
+    let n: i64 = syscall(SYS_LSEEK, fd, 0, SEEK_END, 0, 0, 0)
+    if n < 0 { return 0 }
+    return n as u64
+}
+
+// a sync file becomes readable when its job is done; false = this is no such file
+fn wait_readable(fd: i64) -> bool {
+    var entry: u64 = (fd as u64 & 0xFFFFFFFF) | (POLL_IN << 32) // struct pollfd, the answer in the upper 16 bits
+    var rc: i64 = EINTR
+    while rc == EINTR || rc == EAGAIN { rc = syscall(SYS_POLL, (&entry) as i64, 1, -1, 0, 0, 0) }
+    return rc == 1 && (entry >> 48) & POLL_IN != 0
+}
+
+// st_rdev of a device node, 0 = unknown
+fn device_number(path: u64) -> u64 {
+    var stat: [u64; 18] = [0 as u64; 18]
+    if syscall(SYS_STAT, path as i64, (&stat[0]) as i64, 0, 0, 0, 0) != 0 { return 0 }
+    return stat[5]
+}
 
 // address, 0 = the system refused
 fn mapped(at: i64) -> u64 {

@@ -10,8 +10,10 @@
 // Surface and dynamic state share one base. A binding table is addressed with 16 bits, so tables live in the first 64 KB of the block.
 
 import std.rt
+import std.time
 import gpu.i915.device
 import gpu.i915.memory
+import gpu.i915.signal
 import gpu.i915.submit
 
 export { Stream, State, stream_new, stream_free, rewind, command, word, state, table, room_for_draw, base_of, submit, wait, ok }
@@ -31,6 +33,8 @@ struct State { map: u64, offset: u32 }
 
 struct Stream {
     d: *mut device.Device,
+    done: u32, // signal of its job, 0 = no job yet
+    sent: i64, // when the job was handed over, ns
     buffer: [memory.Buffer; 256], // commands, then state blocks; kept for the next job
     used: usize, // buffers of this job
     count: usize, // buffers that exist
@@ -46,7 +50,7 @@ struct Stream {
 
 fn stream_new(d: *mut device.Device) -> Stream {
     return Stream {
-        d: d, buffer: [memory.nothing(); 256], used: 0, count: 0, commands: 0, block: 0, words: 0, tables: 0, states: 0, first_bytes: 0,
+        d: d, done: 0, sent: 0, buffer: [memory.nothing(); 256], used: 0, count: 0, commands: 0, block: 0, words: 0, tables: 0, states: 0, first_bytes: 0,
         computes: false, full: true,
     }
 }
@@ -58,6 +62,8 @@ fn stream_free(s: *mut Stream) {
         i = i + 1
     }
     (*s).count = 0
+    signal.drop((*s).d, (*s).done)
+    (*s).done = 0
     (*s).full = true
 }
 
@@ -179,7 +185,9 @@ fn submit(s: *mut Stream) -> bool {
     rt.st32(at, (*s).words as usize, END)
     rt.st32(at, ((*s).words + 1) as usize, 0)
     if (*s).first_bytes == 0 { (*s).first_bytes = ((*s).words + 1) * 4 }
-    return ok(s) && submit.run((*s).d, &(*s).buffer[0], ((*s).first_bytes + 7) & ~(7 as u32))
+    if (*s).done == 0 { (*s).done = signal.make((*s).d) }
+    (*s).sent = time.monotonic_ns() as i64
+    return ok(s) && submit.run((*s).d, &(*s).buffer[0], ((*s).first_bytes + 7) & ~(7 as u32), (*s).done)
 }
 
-fn wait(s: *mut Stream, nanoseconds: i64) -> bool { return ok(s) && submit.wait((*s).d, &(*s).buffer[0], nanoseconds) }
+fn wait(s: *mut Stream, nanoseconds: i64) -> bool { return ok(s) && submit.wait((*s).d, (*s).done, (*s).sent, nanoseconds) }

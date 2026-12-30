@@ -37,7 +37,7 @@ const WRITE_TWO_COLORS: u32 = 0x200 // eight lanes, there is no such message for
 fn mode(g: *mut gen.Gen, i: u32) -> u8 {
     let slot: u32 = prog.ins_imm((*g).p, i)
     if prog.ins_ty((*g).p, i) != op.T_F { return interface.FLAT }
-    if (*g).o.modes == 0 { return interface.PERSPECTIVE }
+    if (*g).o.modes == 0 || slot >= slots.LOCATIONS * 4 { return interface.PERSPECTIVE }
     return rt.ld8((*g).o.modes, slot as usize)
 }
 
@@ -65,12 +65,24 @@ fn note(g: *mut gen.Gen, i: u32, used: *mut u32, smooth: *mut u32) {
         else if slot >= MAX_TARGETS * 4 { gen.refuse(g, gen.E_UNSUPPORTED) }
         else if slot / 4 >= (*g).targets { (*g).targets = slot / 4 + 1 }
     }
-    if c != op.OP_LDIN { return }
+    if !gen.reads_input((*g).p, i) { return }
     if slot < slots.LOCATIONS * 4 { note_varying(g, i, used, smooth) }
+    else if slot / 4 == slots.POINT_COORD / 4 && slot < slots.FRONT_FACING {
+        (*o).point_coord = true
+        (*o).perspective = true
+    }
     else if slot == slots.FRAG_COORD + 2 { (*o).reads_depth = true }
     else if slot == slots.FRAG_COORD + 3 { (*o).reads_w = true }
     else if slot == slots.FRAG_COORD || slot == slots.FRAG_COORD + 1 { (*g).reads_place = true }
-    else if slot != slots.FRONT_FACING && slot != slots.SAMPLE_BIT { gen.refuse(g, gen.E_UNSUPPORTED) }
+    else if slot != slots.FRONT_FACING && !is_of_sample(slot) { gen.refuse(g, gen.E_UNSUPPORTED) }
+}
+
+fn is_of_sample(slot: u32) -> bool { return slot == slots.SAMPLE_BIT || slot == slots.SAMPLE_ID || slot == slots.SAMPLE_PLACE || slot == slots.SAMPLE_PLACE + 1 }
+
+// targets have one sample, in the middle of the pixel
+fn sample(g: *mut gen.Gen, i: u32, slot: u32) {
+    if slot >= slots.SAMPLE_PLACE { gen.one(g, inst.MOV, gen.dst(g, i, inst.F), inst.imm_f(0.5f)) }
+    else { gen.one(g, inst.MOV, gen.dst(g, i, inst.D), inst.imm(inst.D, (slot == slots.SAMPLE_BIT) as u32)) }
 }
 
 fn take(at: *mut u32, wanted: bool, count: u32) -> u32 {
@@ -97,6 +109,9 @@ fn attributes(g: *mut gen.Gen, used: u32, smooth: u32) {
         b = b + 1
     }
     (*o).flat = flat
+    if !(*o).point_coord { return }
+    (*o).input[(*o).ninputs] = slots.POINT_COORD / 4
+    (*o).ninputs = (*o).ninputs + 1
 }
 
 fn layout(g: *mut gen.Gen) -> u32 {
@@ -206,9 +221,9 @@ fn front_facing(g: *mut gen.Gen, i: u32) {
 
 fn input(g: *mut gen.Gen, i: u32) {
     let slot: u32 = prog.ins_imm((*g).p, i)
-    if slot < slots.LOCATIONS * 4 { varying(g, i) }
+    if slot < slots.FRONT_FACING && slot != slots.FRAG_COORD && slot / 4 != slots.FRAG_COORD / 4 { varying(g, i) }
     else if slot == slots.FRONT_FACING { front_facing(g, i) }
-    else if slot == slots.SAMPLE_BIT { gen.one(g, inst.MOV, gen.dst(g, i, inst.D), inst.imm(inst.D, 1)) } // targets have one sample
+    else if is_of_sample(slot) { sample(g, i, slot) }
     else { coordinate(g, i, slot - slots.FRAG_COORD) }
 }
 

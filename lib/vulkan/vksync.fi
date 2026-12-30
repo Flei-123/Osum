@@ -1,55 +1,83 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vksync.fi -- fences, semaphores and events. A submission is done when vkQueueSubmit returns, so waiting only ever means waiting for another thread.
+// lib/vulkan/vksync.fi -- fences, semaphores and events. A submission that has been carried out may still run on the GPU, so they remember the
+//   number of its last job (intel/engine.fi): signalled means that this job is done. Only what no submission has signalled yet needs a loop.
 import std.rt
 import std.time
+import gpu.gfx.ring
+import vulkan.vkchain
 import vulkan.vkcmd
 import vulkan.vkobj
+import vulkan.intel.engine
 
 export {
     vkCreateFence, vkDestroyFence, vkResetFences, vkGetFenceStatus, vkWaitForFences, vkCreateSemaphore, vkDestroySemaphore, vkGetSemaphoreCounterValue, vkWaitSemaphores,
-    vkSignalSemaphore, vkCreateEvent, vkDestroyEvent, vkGetEventStatus, vkSetEvent, vkResetEvent, vkCmdSetEvent, vkCmdResetEvent, vkCmdWaitEvents, vkCmdSetEvent2,
-    vkCmdResetEvent2, vkCmdWaitEvents2, signal_fence, exec_event,
+    vkCreateEvent, vkDestroyEvent, vkGetEventStatus, vkSetEvent, vkResetEvent, vkCmdSetEvent, vkCmdResetEvent, vkCmdWaitEvents, vkCmdSetEvent2,
+    vkCmdResetEvent2, vkCmdWaitEvents2, signal_fence, signal, has_reached, exec_event, wait_for_job,
 }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_DEVICE_LOST: i32 = -4
 const VK_NOT_READY: i32 = 1
 const VK_TIMEOUT: i32 = 2
 const VK_EVENT_SET: i32 = 3
 const VK_EVENT_RESET: i32 = 4
 const FENCE_SIGNALED: u32 = 1
 const TYPE_INFO: u32 = 1000207002
+const TYPE_TIMELINE: u32 = 1
 const WAIT_ANY: u32 = 1
-const DONE: usize = 0 // field of a fence and an event
-const VALUE: usize = 0 // field of a semaphore; a binary one always stays 0
+const NOT_YET: u64 = 0xFFFFFFFFFFFFFFFF // instead of a job: nobody has signalled it
+const LONGEST: u64 = 0x7FFFFFFFFFFFFFFF // ns
+const SIGNAL: usize = 0 // field of a fence and an event: 0 = not signalled, else the number of the job + 1
+// fields of a semaphore
+const VALUE: usize = 0 // all jobs up to this one were done
+const TIMELINE: usize = 1 // 0 = binary: whoever waits for one stands behind whoever signals it
+const NEWEST: usize = 2 // which of the pairs behind it
+const PAIRS: usize = 3 // of a value and the job after which it counts. No more than ring.SLOTS jobs can still run
 
 // ---- what a thread can wait for
 
 struct Wish { kind: u64, count: u32, handles: u64, values: u64, all: bool }
 
-fn is_reached(w: *mut Wish, i: usize) -> bool {
-    let now: u64 = vkobj.obj_get(rt.ld64((*w).handles, i), (*w).kind, 0)
-    if (*w).values == 0 { return now != 0 }
-    return now >= rt.ld64((*w).values, i)
+fn signal_job(h: u64, kind: u64) -> u64 { return vkobj.obj_get(h, kind, SIGNAL) -% 1 } // 0 becomes NOT_YET
+
+fn job_of(w: *mut Wish, i: usize) -> u64 {
+    if (*w).values == 0 { return signal_job(rt.ld64((*w).handles, i), (*w).kind) }
+    return value_job(rt.ld64((*w).handles, i), rt.ld64((*w).values, i))
 }
 
-fn is_fulfilled(w: *mut Wish) -> bool {
-    var reached: u32 = 0
-    var i: u32 = 0
+// Jobs are done in their order: the last one decides about all, the first one about any.
+fn job_to_wait_for(w: *mut Wish) -> u64 {
+    var r: u64 = job_of(w, 0)
+    var i: u32 = 1
     while i < (*w).count {
-        if is_reached(w, i as usize) { reached = reached + 1 }
+        let x: u64 = job_of(w, i as usize)
+        if (x > r) == (*w).all { r = x }
         i = i + 1
     }
-    return reached == (*w).count || (!(*w).all && reached != 0)
+    return r
+}
+
+fn wait_for_job(job: u64, timeout: u64) -> i32 {
+    var patience: u64 = timeout
+    if patience > LONGEST { patience = LONGEST }
+    let r: u32 = engine.wait(job, patience as i64)
+    if r == ring.DONE { return 0 }
+    if r == ring.LOST { return VK_DEVICE_LOST }
+    return VK_TIMEOUT
 }
 
 fn wait(w: *mut Wish, timeout: u64) -> i32 {
-    if is_fulfilled(w) { return 0 }
+    if (*w).count == 0 { return 0 }
     let start: u64 = time.monotonic_ns()
-    while time.monotonic_ns() - start < timeout {
+    var job: u64 = job_to_wait_for(w)
+    while job == NOT_YET {
+        if time.monotonic_ns() - start >= timeout { return VK_TIMEOUT }
         time.sleep_ms(1)
-        if is_fulfilled(w) { return 0 }
+        job = job_to_wait_for(w)
     }
-    return VK_TIMEOUT
+    let gone: u64 = time.monotonic_ns() - start
+    if gone >= timeout { return wait_for_job(job, 0) }
+    return wait_for_job(job, timeout - gone)
 }
 
 // ---- fences
@@ -58,7 +86,7 @@ fn wait(w: *mut Wish, timeout: u64) -> i32 {
 fn vkCreateFence(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let h: u64 = vkobj.obj_new(vkobj.K_FENCE)
     if h == 0 { return VK_OUT_OF_HOST_MEMORY }
-    vkobj.obj_set(h, vkobj.K_FENCE, DONE, (rt.ld32(info + 16, 0) & FENCE_SIGNALED) as u64)
+    vkobj.obj_set(h, vkobj.K_FENCE, SIGNAL, (rt.ld32(info + 16, 0) & FENCE_SIGNALED) as u64)
     rt.st64(out, 0, h)
     return 0
 }
@@ -70,18 +98,22 @@ fn vkDestroyFence(dev: u64, fence: u64, alloc: u64) { vkobj.obj_free(fence, vkob
 fn vkResetFences(dev: u64, count: u32, fences: u64) -> i32 {
     var i: u32 = 0
     while i < count {
-        vkobj.obj_set(rt.ld64(fences, i as usize), vkobj.K_FENCE, DONE, 0)
+        vkobj.obj_set(rt.ld64(fences, i as usize), vkobj.K_FENCE, SIGNAL, 0)
         i = i + 1
     }
     return 0
 }
 
-fn signal_fence(fence: u64) { vkobj.obj_set(fence, vkobj.K_FENCE, DONE, 1) }
+// with the last job that was sent
+fn signal_fence(fence: u64) { vkobj.obj_set(fence, vkobj.K_FENCE, SIGNAL, engine.last_job() + 1) }
 
 #[export_c]
 fn vkGetFenceStatus(dev: u64, fence: u64) -> i32 {
-    if vkobj.obj_get(fence, vkobj.K_FENCE, DONE) != 0 { return 0 }
-    return VK_NOT_READY
+    let job: u64 = signal_job(fence, vkobj.K_FENCE)
+    if job == NOT_YET { return VK_NOT_READY }
+    let r: i32 = wait_for_job(job, 0)
+    if r == VK_TIMEOUT { return VK_NOT_READY }
+    return r
 }
 
 #[export_c]
@@ -92,36 +124,70 @@ fn vkWaitForFences(dev: u64, count: u32, fences: u64, all: u32, timeout: u64) ->
 
 // ---- semaphores
 
-fn first_value(info: u64) -> u64 {
-    var next: u64 = rt.ld64(info, 1)
-    while next != 0 {
-        if rt.ld32(next, 0) == TYPE_INFO { return rt.ld64(next, 3) }
-        next = rt.ld64(next, 1)
-    }
-    return 0
-}
-
 #[export_c]
 fn vkCreateSemaphore(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let h: u64 = vkobj.obj_new(vkobj.K_SEMAPHORE)
     if h == 0 { return VK_OUT_OF_HOST_MEMORY }
-    vkobj.obj_set(h, vkobj.K_SEMAPHORE, VALUE, first_value(info))
+    let kind: u64 = vkchain.find(info, TYPE_INFO)
+    if kind != 0 && rt.ld32(kind, 4) == TYPE_TIMELINE {
+        vkobj.obj_set(h, vkobj.K_SEMAPHORE, TIMELINE, 1)
+        vkobj.obj_set(h, vkobj.K_SEMAPHORE, VALUE, rt.ld64(kind, 3))
+    }
     rt.st64(out, 0, h)
     return 0
 }
+
+fn get(semaphore: u64, field: usize) -> u64 { return vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, field) }
+fn set(semaphore: u64, field: usize, x: u64) { vkobj.obj_set(semaphore, vkobj.K_SEMAPHORE, field, x) }
+
+fn raise(semaphore: u64, value: u64) { if value > get(semaphore, VALUE) { set(semaphore, VALUE, value) } }
+
+// job: counts once this one is done, ring.NOBODY = now
+fn signal(semaphore: u64, value: u64, job: u64) {
+    if get(semaphore, TIMELINE) == 0 { return }
+    if engine.wait(job, 0) == ring.DONE {
+        raise(semaphore, value)
+        return
+    }
+    var pair: usize = PAIRS + 2 * get(semaphore, NEWEST) as usize
+    if get(semaphore, pair + 1) != job {
+        set(semaphore, NEWEST, (get(semaphore, NEWEST) + 1) % (ring.SLOTS as u64))
+        pair = PAIRS + 2 * get(semaphore, NEWEST) as usize
+        raise(semaphore, get(semaphore, pair))
+        // Other threads read this. Until the value is there they find an old one that waits too long, never a new one that is not waited for.
+        set(semaphore, pair + 1, job)
+    }
+    set(semaphore, pair, value)
+}
+
+// after which job the semaphore has the value
+fn value_job(semaphore: u64, value: u64) -> u64 {
+    if get(semaphore, VALUE) >= value { return ring.NOBODY }
+    var r: u64 = NOT_YET
+    var k: usize = 0
+    while k < ring.SLOTS {
+        let job: u64 = get(semaphore, PAIRS + 2 * k + 1)
+        if get(semaphore, PAIRS + 2 * k) >= value && job < r { r = job }
+        k = k + 1
+    }
+    return r
+}
+
+// For a submission: the GPU carries them out in order, so it is enough that the signal is on its way.
+fn has_reached(semaphore: u64, value: u64) -> bool { return get(semaphore, TIMELINE) == 0 || value_job(semaphore, value) != NOT_YET }
 
 #[export_c]
 fn vkDestroySemaphore(dev: u64, semaphore: u64, alloc: u64) { vkobj.obj_free(semaphore, vkobj.K_SEMAPHORE) }
 
 #[export_c]
 fn vkGetSemaphoreCounterValue(dev: u64, semaphore: u64, out: u64) -> i32 {
-    rt.st64(out, 0, vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, VALUE))
-    return 0
-}
-
-#[export_c]
-fn vkSignalSemaphore(dev: u64, info: u64) -> i32 {
-    vkobj.obj_set(rt.ld64(info, 2), vkobj.K_SEMAPHORE, VALUE, rt.ld64(info, 3))
+    var k: usize = 0
+    while k < ring.SLOTS {
+        let value: u64 = get(semaphore, PAIRS + 2 * k)
+        if value > get(semaphore, VALUE) && engine.wait(get(semaphore, PAIRS + 2 * k + 1), 0) == ring.DONE { raise(semaphore, value) }
+        k = k + 1
+    }
+    rt.st64(out, 0, get(semaphore, VALUE))
     return 0
 }
 
@@ -146,19 +212,20 @@ fn vkDestroyEvent(dev: u64, event: u64, alloc: u64) { vkobj.obj_free(event, vkob
 
 #[export_c]
 fn vkGetEventStatus(dev: u64, event: u64) -> i32 {
-    if vkobj.obj_get(event, vkobj.K_EVENT, DONE) != 0 { return VK_EVENT_SET }
+    let job: u64 = signal_job(event, vkobj.K_EVENT)
+    if job != NOT_YET && engine.wait(job, 0) == ring.DONE { return VK_EVENT_SET }
     return VK_EVENT_RESET
 }
 
 #[export_c]
 fn vkSetEvent(dev: u64, event: u64) -> i32 {
-    vkobj.obj_set(event, vkobj.K_EVENT, DONE, 1)
+    vkobj.obj_set(event, vkobj.K_EVENT, SIGNAL, ring.NOBODY + 1)
     return 0
 }
 
 #[export_c]
 fn vkResetEvent(dev: u64, event: u64) -> i32 {
-    vkobj.obj_set(event, vkobj.K_EVENT, DONE, 0)
+    vkobj.obj_set(event, vkobj.K_EVENT, SIGNAL, 0)
     return 0
 }
 
@@ -169,7 +236,7 @@ fn put(cb: u64, event: u64, on: u64) {
     rt.st64(r, 2, on)
 }
 
-fn exec_event(rec: u64) { vkobj.obj_set(rt.ld64(rec, 1), vkobj.K_EVENT, DONE, rt.ld64(rec, 2)) }
+fn exec_event(rec: u64) { vkobj.obj_set(rt.ld64(rec, 1), vkobj.K_EVENT, SIGNAL, rt.ld64(rec, 2) * (engine.job_at_hand() + 1)) }
 
 #[export_c]
 fn vkCmdSetEvent(cb: u64, event: u64, stages: u32) { put(cb, event, 1) }

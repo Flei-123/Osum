@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkformats.fi -- what the driver can do with each format, and how large a picture may be.
 import std.rt
+import vulkan.vkchain
 import gpu.pixel.format
 import vulkan.vkimage
+import vulkan.vkmodifier
 import vulkan.vkattribute
 import vulkan.vksamples
 import vulkan.vktexel
+import vulkan.intel.engine
 
 export {
     vkGetPhysicalDeviceFormatProperties, vkGetPhysicalDeviceFormatProperties2, vkGetPhysicalDeviceImageFormatProperties,
@@ -13,6 +16,10 @@ export {
 }
 
 const VK_FORMAT_NOT_SUPPORTED: i32 = -11
+const EXTERNAL_QUESTION: u32 = 1000071000 // VkStructureType
+const EXTERNAL_ANSWER: u32 = 1000071001
+const DMA_BUF: u32 = 0x200
+const EXPORTABLE_IMPORTABLE: u32 = 6
 // VkFormatFeatureFlagBits
 const SAMPLED: u32 = 0x1
 const STORAGE: u32 = 0x2
@@ -45,7 +52,6 @@ const CUBE: u32 = 0x10
 const FORMAT_PROPERTIES_3: u32 = 1000360000
 const TYPE_2D: u32 = 1
 const TYPE_3D: u32 = 2
-const TILING_LINEAR: u32 = 1
 const MAX_SIZE: u32 = 8192
 const MAX_DEPTH: u32 = 2048
 const MAX_LAYERS: u32 = 2048
@@ -104,11 +110,9 @@ fn vkGetPhysicalDeviceFormatProperties(phys: u64, number: u32, out: u64) {
 #[export_c]
 fn vkGetPhysicalDeviceFormatProperties2(phys: u64, number: u32, out: u64) {
     vkGetPhysicalDeviceFormatProperties(phys, number, out + 16)
-    var next: u64 = rt.ld64(out, 1)
-    while next != 0 {
-        if rt.ld32(next, 0) == FORMAT_PROPERTIES_3 { widen(out + 16, next + 16) }
-        next = rt.ld64(next, 1)
-    }
+    let wide: u64 = vkchain.find(out, FORMAT_PROPERTIES_3)
+    if wide != 0 { widen(out + 16, wide + 16) }
+    vkmodifier.list(out, for_linear_images(number))
 }
 
 // the same three answers with 64 bits each
@@ -144,17 +148,18 @@ fn chain(size: u32) -> u32 {
 // how large such an image may be; 0 or an error
 fn examine(number: u32, kind: u32, tiling: u32, usage: u32, flags: u32, l: *mut Limits) -> i32 {
     var features: u32 = for_images(number)
-    if tiling == TILING_LINEAR { features = for_linear_images(number) }
+    let rows: bool = vkmodifier.is_rows(tiling)
+    if rows { features = for_linear_images(number) }
     if kind > TYPE_3D || features == 0 || flags & ~FLAGS != 0 || usage & ~uses(features) != 0 { return VK_FORMAT_NOT_SUPPORTED }
     *l = Limits { width: MAX_SIZE, height: MAX_SIZE, depth: 1, levels: chain(MAX_SIZE), layers: MAX_LAYERS, samples: 1 }
     if kind == 0 { (*l).height = 1 }
     let drawn: bool = features & (COLOR | DEPTH_STENCIL) != 0 && usage & USE_STORAGE == 0
-    if kind == TYPE_2D && drawn && tiling != TILING_LINEAR && flags & CUBE == 0 { (*l).samples = vksamples.counts() }
+    if kind == TYPE_2D && drawn && !rows && flags & CUBE == 0 { (*l).samples = vksamples.counts() }
     if kind == TYPE_3D {
-        if format.is_depth(number) || tiling == TILING_LINEAR { return VK_FORMAT_NOT_SUPPORTED }
+        if format.is_depth(number) || rows { return VK_FORMAT_NOT_SUPPORTED }
         *l = Limits { width: MAX_DEPTH, height: MAX_DEPTH, depth: MAX_DEPTH, levels: chain(MAX_DEPTH), layers: 1, samples: 1 }
     }
-    if tiling == TILING_LINEAR {
+    if rows {
         (*l).levels = 1
         (*l).layers = 1
     }
@@ -182,8 +187,23 @@ fn vkGetPhysicalDeviceImageFormatProperties(phys: u64, number: u32, kind: u32, t
     return 0
 }
 
+// false = the image shall go to other programs in a way there is none for
+fn shares(info: u64, out: u64) -> bool {
+    let question: u64 = vkchain.find(info, EXTERNAL_QUESTION)
+    let answer: u64 = vkchain.find(out, EXTERNAL_ANSWER)
+    if answer != 0 { rt.mem_set(answer + 16, 0 as u8, 12) }
+    if question == 0 || rt.ld32(question, 4) == 0 { return true }
+    if rt.ld32(question, 4) != DMA_BUF || !engine.present() { return false }
+    if answer == 0 { return true }
+    rt.st32(answer, 4, EXPORTABLE_IMPORTABLE)
+    rt.st32(answer, 5, DMA_BUF)
+    rt.st32(answer, 6, DMA_BUF)
+    return true
+}
+
 #[export_c]
 fn vkGetPhysicalDeviceImageFormatProperties2(phys: u64, info: u64, out: u64) -> i32 {
+    if !vkmodifier.is_known(info, rt.ld32(info, 6)) || !shares(info, out) { return VK_FORMAT_NOT_SUPPORTED }
     let q: u64 = info + 16 // format, type, tiling, usage, flags
     return vkGetPhysicalDeviceImageFormatProperties(phys, rt.ld32(q, 0), rt.ld32(q, 1), rt.ld32(q, 2), rt.ld32(q, 3), rt.ld32(q, 4), out + 16)
 }

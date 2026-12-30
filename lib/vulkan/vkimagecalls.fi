@@ -5,22 +5,14 @@ import gpu.pixel.sheet
 import vulkan.vkobj
 import vulkan.vkformats
 import vulkan.vkimage
+import vulkan.vkmodifier
 
 export { vkCreateImage, vkDestroyImage, vkGetImageMemoryRequirements, vkBindImageMemory, vkGetImageSubresourceLayout }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_INVALID_LAYOUT: i32 = -1000158000 // VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT
 const TILING_OPTIMAL: u32 = 0
 const TYPE_3D: u32 = 2
-const EXTERNAL_MEMORY_IMAGE: u32 = 1000072001 // VkStructureType
-
-fn is_exported(info: u64) -> bool {
-    var next: u64 = rt.ld64(info + 8, 0)
-    while next != 0 {
-        if rt.ld32(next, 0) == EXTERNAL_MEMORY_IMAGE { return true }
-        next = rt.ld64(next + 8, 0)
-    }
-    return false
-}
 
 #[export_c]
 fn vkCreateImage(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
@@ -30,10 +22,12 @@ fn vkCreateImage(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let volume: bool = rt.ld32(info, 5) == TYPE_3D
     var slices: u32 = rt.ld32(info, 11)
     if volume { slices = rt.ld32(info, 9) }
+    var rows: vkimage.Rows = vkimage.rows_plain()
+    if !vkmodifier.rows_of(info, rt.ld32(info, 13), rt.ld32(info, 7), rt.ld32(info, 6), &rows) { return VK_INVALID_LAYOUT }
     var s: vkimage.Shape = vkimage.Shape {
         width: rt.ld32(info, 7), height: rt.ld32(info, 8), levels: rt.ld32(info, 10), slices: slices, samples: rt.ld32(info, 12), volume: volume, format: rt.ld32(info, 6),
         // whoever gets the memory from another process does not know about tiles
-        tiles: rt.ld32(info, 13) == TILING_OPTIMAL && !is_exported(info),
+        tiles: rt.ld32(info, 13) == TILING_OPTIMAL && !vkmodifier.is_shared(info), rows: rows,
     }
     if !vkformats.allows(&limits, &s) { return VK_OUT_OF_HOST_MEMORY }
     let image: u64 = vkimage.create(&s)
@@ -58,7 +52,7 @@ fn vkGetImageSubresourceLayout(dev: u64, image: u64, which: u64, out: u64) {
     var s: sheet.Sheet = vkimage.sheet_of(image)
     let p: sheet.Place = sheet.place(&s, rt.ld32(which, 1), rt.ld32(which, 2))
     let slice: u64 = sheet.row_bytes(&s) * (s.slice_rows as u64)
-    rt.st64(out, 0, sheet.row_bytes(&s) * (p.y as u64) + (p.x as u64) * vkimage.bytes_per_unit(image))
+    rt.st64(out, 0, vkimage.start(image) + sheet.row_bytes(&s) * (p.y as u64) + (p.x as u64) * vkimage.bytes_per_unit(image))
     rt.st64(out, 1, sheet.row_bytes(&s) * (p.height as u64))
     rt.st64(out, 2, sheet.row_bytes(&s))
     rt.st64(out, 3, slice)

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkobj.fi -- the table of all Vulkan objects: what a handle is.
+// lib/vulkan/vkobj.fi -- all Vulkan objects: what a handle is. An application may hand in any number, so every use of one is checked.
 import std.rt
 
 export {
-    MAX_OBJ, K_INSTANCE, K_PHYS, K_DEVICE, K_QUEUE, K_MEMORY, K_BUFFER, K_IMAGE, K_POOL, K_CMDBUF, K_FENCE, K_SEMAPHORE, K_SHADER, K_PIPELINE, K_VIEW,
+    K_INSTANCE, K_PHYS, K_DEVICE, K_QUEUE, K_MEMORY, K_BUFFER, K_IMAGE, K_POOL, K_CMDBUF, K_FENCE, K_SEMAPHORE, K_SHADER, K_PIPELINE, K_VIEW,
     K_SAMPLER, K_DSLAYOUT, K_DPOOL, K_DSET, K_PLAYOUT, K_SURFACE, K_SWAPCHAIN, K_RENDERPASS, K_FRAMEBUFFER, K_PCACHE, K_BVIEW, K_EVENT, K_TEMPLATE,
-    K_PRIVATE, K_QUERIES, obj_new, obj_free, obj_addr, obj_get, obj_set,
+    K_PRIVATE, K_QUERIES, K_MESSENGER, obj_new, obj_free, obj_addr, obj_get, obj_set,
 }
 
-const MAX_OBJ: usize = 16384
 const OBJ_BYTES: usize = 128 // the loader's word and fifteen fields
+// Records lie in chunks that start at a multiple of their size. The first records of a chunk hold a byte for each: its kind, 0 = free.
+const CHUNK_BYTES: u64 = 262144
+const PER_CHUNK: usize = 2048
+const FOR_KINDS: usize = 16
+const CHUNKS_AT_ONCE: u64 = 8
+const PLACES: usize = 16384 // of known chunks; at most half of them are taken
 // The Vulkan loader looks for this in the first word of instances, devices, queues and command buffers, and puts its own data there.
 const LOADER_MAGIC: u64 = 0x01CDC0DE
 const K_INSTANCE: u64 = 1
@@ -41,67 +46,95 @@ const K_EVENT: u64 = 26
 const K_TEMPLATE: u64 = 27
 const K_PRIVATE: u64 = 28
 const K_QUERIES: u64 = 29
+const K_MESSENGER: u64 = 30
 
-// A handle is the address of its record. The kinds lie apart from the records: 0 = free.
-static mut TABLE: u64 = 0
-static mut KINDS: u64 = 0
-static mut CURSOR: usize = 0
+// A handle is the address of its record.
+static mut CHUNKS: [u64; 16384] = [0 as u64; 16384] // start of a chunk at the place its address chooses, or behind it. 0 = nothing
+static mut KNOWN: usize = 0
+// free records, the one that has been free for longest first: an old handle stays invalid for a while
+static mut FIRST_FREE: u64 = 0
+static mut LAST_FREE: u64 = 0
 static mut BUSY: u64 = 0
+static mut SEEN: u64 = 0 // the chunk that was found last; chunks stay forever
 
 // applications create objects from several threads
 fn lock() { while __atomic_swap(&BUSY, 0 as u64, 1 as u64) != 0 as u64 {} }
 fn unlock() { __atomic_swap(&BUSY, 1 as u64, 0 as u64) }
 
-fn table_init() -> bool {
-    if TABLE != 0 { return true }
-    let kinds: u64 = rt.heap_alloc(MAX_OBJ)
-    let table: u64 = rt.heap_alloc(MAX_OBJ * OBJ_BYTES)
-    if kinds == 0 || table == 0 { return false }
-    rt.mem_set(kinds, 0 as u8, MAX_OBJ)
-    KINDS = kinds
-    TABLE = table
+fn chunk_of(h: u64) -> u64 { return h & ~(CHUNK_BYTES - 1) }
+
+// where the chunk stands in CHUNKS, or would
+fn place_of(chunk: u64) -> usize {
+    var i: usize = (chunk / CHUNK_BYTES) as usize % PLACES
+    while CHUNKS[i] != 0 && CHUNKS[i] != chunk { i = (i + 1) % PLACES }
+    return i
+}
+
+fn append_free(h: u64) {
+    rt.st64(h, 0, 0)
+    if FIRST_FREE == 0 { FIRST_FREE = h } else { rt.st64(LAST_FREE, 0, h) }
+    LAST_FREE = h
+}
+
+fn grow() -> bool {
+    if (KNOWN + CHUNKS_AT_ONCE as usize) * 2 > PLACES { return false }
+    let block: u64 = rt.heap_alloc(((CHUNKS_AT_ONCE + 1) * CHUNK_BYTES) as usize)
+    if block == 0 { return false }
+    var chunk: u64 = chunk_of(block + CHUNK_BYTES - 1)
+    let end: u64 = chunk + CHUNKS_AT_ONCE * CHUNK_BYTES
+    while chunk < end {
+        rt.mem_set(chunk, 0 as u8, PER_CHUNK)
+        CHUNKS[place_of(chunk)] = chunk
+        KNOWN = KNOWN + 1
+        var i: usize = FOR_KINDS
+        while i < PER_CHUNK {
+            append_free(chunk + (i * OBJ_BYTES) as u64)
+            i = i + 1
+        }
+        chunk = chunk + CHUNK_BYTES
+    }
     return true
 }
 
-// MAX_OBJ = none
-fn free_place() -> usize {
-    var tries: usize = 0
-    while tries < MAX_OBJ {
-        let i: usize = CURSOR
-        CURSOR = (i + 1) % MAX_OBJ
-        if rt.ld8(KINDS, i) == 0 { return i }
-        tries = tries + 1
-    }
-    return MAX_OBJ
-}
+fn number_of(h: u64) -> usize { return ((h - chunk_of(h)) / OBJ_BYTES as u64) as usize }
 
 fn obj_new(kind: u64) -> u64 {
     lock()
-    var r: u64 = 0
-    if table_init() {
-        let i: usize = free_place()
-        if i != MAX_OBJ {
-            r = TABLE + (i * OBJ_BYTES) as u64
-            rt.mem_set(r, 0 as u8, OBJ_BYTES)
-            rt.st64(r, 0, LOADER_MAGIC)
-            rt.st8(KINDS, i, kind as u8)
-        }
+    if FIRST_FREE == 0 && !grow() {
+        unlock()
+        return 0
     }
+    let r: u64 = FIRST_FREE
+    FIRST_FREE = rt.ld64(r, 0)
+    rt.mem_set(r, 0 as u8, OBJ_BYTES)
+    rt.st64(r, 0, LOADER_MAGIC)
+    rt.st8(chunk_of(r), number_of(r), kind as u8)
     unlock()
     return r
 }
 
+fn is_chunk(chunk: u64) -> bool {
+    if chunk == SEEN { return chunk != 0 }
+    if chunk == 0 || CHUNKS[place_of(chunk)] == 0 { return false }
+    SEEN = chunk
+    return true
+}
+
 // 0 = not an object of this kind
 fn obj_addr(h: u64, kind: u64) -> u64 {
-    let place: u64 = h -% TABLE
-    if h == 0 || TABLE == 0 || place >= (MAX_OBJ * OBJ_BYTES) as u64 || place % OBJ_BYTES as u64 != 0 { return 0 }
-    if rt.ld8(KINDS, (place / OBJ_BYTES as u64) as usize) as u64 != kind { return 0 }
+    let chunk: u64 = chunk_of(h)
+    if h % OBJ_BYTES as u64 != 0 || !is_chunk(chunk) { return 0 }
+    if rt.ld8(chunk, number_of(h)) as u64 != kind { return 0 }
     return h
 }
 
 fn obj_free(h: u64, kind: u64) {
-    if obj_addr(h, kind) == 0 { return }
-    rt.st8(KINDS, ((h - TABLE) / OBJ_BYTES as u64) as usize, 0)
+    lock()
+    if obj_addr(h, kind) != 0 {
+        rt.st8(chunk_of(h), number_of(h), 0)
+        append_free(h)
+    }
+    unlock()
 }
 
 fn obj_get(h: u64, kind: u64, field: usize) -> u64 {

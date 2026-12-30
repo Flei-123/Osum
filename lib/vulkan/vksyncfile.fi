@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vksyncfile.fi -- semaphores to and from other programs, as sync files: descriptors of the kernel that say when a job is done.
+import std.rt
+import gpu.i915.uapi
+import vulkan.vkchain
+import vulkan.vkqueue
+import vulkan.intel.engine
+
+export { vkGetPhysicalDeviceExternalSemaphoreProperties, vkGetSemaphoreFdKHR, vkImportSemaphoreFdKHR }
+
+const VK_INVALID_EXTERNAL_HANDLE: i32 = -1000072003
+const SYNC_FILE: u32 = 8
+const EXPORTABLE_IMPORTABLE: u32 = 3
+const TYPE_INFO: u32 = 1000207002 // VkSemaphoreTypeCreateInfo
+const DONE_ALREADY: u32 = 0xFFFFFFFF // the descriptor -1 means just that
+
+// only semaphores without a counter
+#[export_c]
+fn vkGetPhysicalDeviceExternalSemaphoreProperties(phys: u64, info: u64, out: u64) {
+    rt.mem_set(out + 16, 0 as u8, 12)
+    let kind: u64 = vkchain.find(info, TYPE_INFO)
+    if rt.ld32(info, 4) != SYNC_FILE || !engine.present() || (kind != 0 && rt.ld32(kind, 4) != 0) { return }
+    rt.st32(out, 4, SYNC_FILE)
+    rt.st32(out, 5, SYNC_FILE)
+    rt.st32(out, 6, EXPORTABLE_IMPORTABLE)
+}
+
+// Whatever signals the semaphore has been submitted, and a submission is done once the queue is empty.
+#[export_c]
+fn vkGetSemaphoreFdKHR(dev: u64, info: u64, out: u64) -> i32 {
+    if rt.ld32(info, 6) != SYNC_FILE { return VK_INVALID_EXTERNAL_HANDLE }
+    vkqueue.vkDeviceWaitIdle(dev)
+    rt.st32(out, 0, DONE_ALREADY)
+    return 0
+}
+
+// The jobs of the queue run inside of vkQueueSubmit, so waiting here instead of there costs nothing.
+#[export_c]
+fn vkImportSemaphoreFdKHR(dev: u64, info: u64) -> i32 {
+    if rt.ld32(info, 7) != SYNC_FILE { return VK_INVALID_EXTERNAL_HANDLE }
+    let fd: u32 = rt.ld32(info, 8)
+    if fd == DONE_ALREADY { return 0 }
+    if !uapi.wait_readable(fd as i64) { return VK_INVALID_EXTERNAL_HANDLE }
+    uapi.close(fd as i64)
+    return 0
+}

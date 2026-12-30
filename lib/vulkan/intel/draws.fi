@@ -5,6 +5,7 @@ import gpu.cpu.setup
 import gpu.cpu.state
 import gpu.cpu.raster
 import gpu.gfx.program
+import gpu.gfx.stream
 import gpu.gfx.surface
 import gpu.gfx.draw.pen
 import gpu.gfx.draw.types
@@ -21,13 +22,42 @@ import vulkan.intel.targets
 import vulkan.intel.testing
 import vulkan.intel.textures
 
-export { Request, draw }
+export { Request, Kept, kept_new, number, draw }
 
 const MAX_STRIDE: u64 = 2048
 const MAX_OFFSET: u32 = 2047
 const TOPOLOGY_FAN: u32 = 5
 
+static mut LAST: u64 = 0
+
+// for Request.look and input
+fn number() -> u64 {
+    LAST = LAST + 1
+    return LAST
+}
+
+// What the draws behind one another share. It must stay where it is.
+struct Kept {
+    look: u64, // that `draw` was described for, in this job
+    input: u64,
+    job: u64,
+    version: u64, // of the bindings that the tables show
+    draw: types.Draw,
+    fetch: types.Fetch,
+    targets: tables.Targets,
+    vertex_samplers: textures.List,
+    pixel_samplers: textures.List,
+}
+
+fn kept_new(k: *mut Kept) {
+    (*k).look = 0
+    (*k).input = 0
+}
+
 struct Request {
+    look: u64, // another number when the pipeline, the fixed state, the attachments, the view or the area are others
+    input: u64, // ... when the pipeline, the vertex buffers or the index buffer are others
+    kept: *mut Kept,
     pipe: *mut vkpipe.Pipe,
     fixed: *mut vkstate.Fixed,
     attachments: *mut vkattach.Attachments,
@@ -75,6 +105,7 @@ fn attribute(a: *mut vkpipe.Attribute, out: *mut types.Attribute) -> bool {
 }
 
 fn fetch_of(r: *mut Request, f: *mut types.Fetch) -> bool {
+    unsafe { *f = types.fetch_new() }
     let p: *mut vkpipe.Pipe = (*r).pipe
     var i: usize = 0
     while i < (*p).nattributes {
@@ -82,7 +113,7 @@ fn fetch_of(r: *mut Request, f: *mut types.Fetch) -> bool {
         let k: usize = (*p).attributes[i].binding as usize
         let b: *mut vkvertex.Buffer = &(*(*r).source).buffer[k]
         if (*b).base == 0 || (*b).stride > MAX_STRIDE { return false }
-        (*f).source[k] = types.Source { at: (*b).base, bytes: (*b).size, stride: (*b).stride as u32, per_instance: (*b).per_instance }
+        (*f).source[k] = types.Source { at: (*b).base, bytes: (*b).size, stride: (*b).stride as u32, per_instance: (*b).per_instance, divisor: (*b).divisor as u32 }
         i = i + 1
     }
     (*f).nattributes = (*p).nattributes
@@ -100,17 +131,18 @@ fn cull_of(c: *mut setup.Cull) -> u32 {
 
 fn set_indices(x: *mut vkvertex.Indices, d: *mut types.Draw) {
     (*d).first = (*x).first as u32
+    (*d).base = 0
+    (*d).indexed = (*x).on
     if !(*x).on { return }
-    var width: u32 = 2
-    if (*x).wide { width = 4 }
-    (*d).indexed = true
-    (*d).indices = types.Source { at: (*x).base, bytes: (*x).count * (width as u64), stride: width, per_instance: false }
+    (*d).indices = types.Source { at: (*x).base, bytes: (*x).count * (*x).width, stride: (*x).width as u32, per_instance: false, divisor: 1 }
     (*d).base = ((*x).offset & 0xFFFFFFFF) as u32
 }
 
 fn target_of(from: *mut state.Output, v: *mut vkview.View) -> types.Target {
     var i: surface.Image = targets.target(v, 0, true)
-    return types.Target { write_mask: (*from).write_mask, blend: blending.blend_of(&(*from).blend), mark: surface.mark(&i) }
+    return types.Target {
+        write_mask: (*from).write_mask, blend: blending.blend_of(&(*from).blend), mark: surface.mark(&i), has_logic: blending.has_logic((*v).format),
+    }
 }
 
 fn targets_of(r: *mut Request) -> [types.Target; 8] {
@@ -123,37 +155,77 @@ fn targets_of(r: *mut Request) -> [types.Target; 8] {
     return t
 }
 
-// everything but the tables, which need the state block of the job
+// everything that lasts for a look
 fn describe(r: *mut Request, f: *mut types.Fetch) -> types.Draw {
     let p: *mut vkpipe.Pipe = (*r).pipe
     let v: setup.View = (*r).view
     let fixed: *mut vkstate.Fixed = (*r).fixed
-    let nothing: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false }
-    var d: types.Draw = types.Draw {
-        vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0, pixel_table: 0,
-        vertex_samplers: 0, pixel_samplers: 0, fetch: f,
+    let nothing: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false, divisor: 1 }
+    return types.Draw {
+        look: (*r).look, input: 0, vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0,
+        pixel_table: 0, vertex_samplers: 0, pixel_samplers: 0, fetch: f,
         topology: (*fixed).topology + types.POINTS, cull: cull_of(&(*fixed).cull), clockwise: (*fixed).cull.clockwise,
-        bias: types.Bias { on: v.bias.on, constant: v.bias.constant, clamp: v.bias.clamp, slope: v.bias.slope }, restart: (*fixed).restart, counted: true, depth_clamp: (*fixed).pixel.depth_clamp,
+        bias: types.Bias { on: v.bias.on, constant: v.bias.constant, clamp: v.bias.clamp, slope: v.bias.slope }, restart: (*fixed).restart, counted: true,
+        last_provokes: (*fixed).last_provokes, unclipped: (*fixed).unclipped, depth_clamp: (*fixed).pixel.depth_clamp,
         viewport: [v.x as f32, v.y as f32, v.w as f32, v.h as f32, v.near as f32, v.far as f32],
         area: types.Area { x0: (*r).rect.x0, y0: (*r).rect.y0, x1: (*r).rect.x1, y1: (*r).rect.y1 }, target: targets_of(r),
-        blend_constant: (*fixed).pixel.blend_constant, tests: testing.tests_of(&(*fixed).pixel, (*r).attachments),
-        indexed: false, indices: nothing, count: (*r).count as u32, first: 0, base: 0, instances: (*r).instances as u32,
-        first_instance: (*r).instance as u32,
+        logic: blending.logic_of((*fixed).pixel.logic), blend_constant: (*fixed).pixel.blend_constant, tests: testing.tests_of(&(*fixed).pixel, (*r).attachments),
+        indexed: false, indices: nothing, count: 0, first: 0, base: 0, instances: 0, first_instance: 0,
     }
-    set_indices((*r).indices, &d)
-    return d
+}
+
+// false = the GPU cannot take this draw. What is kept of the look counts for one job: images are made ready for the GPU once for each.
+fn renew(r: *mut Request) -> bool {
+    let k: *mut Kept = (*r).kept
+    if (*k).input != (*r).input {
+        (*k).input = 0
+        if !fetch_of(r, &(*k).fetch) { return false }
+        (*k).input = (*r).input
+    }
+    if (*k).look != (*r).look && !is_supported(r) { return false }
+    return !(*(*r).indices).on || (*(*r).indices).base != 0
+}
+
+fn numbers(r: *mut Request, d: *mut types.Draw) {
+    set_indices((*r).indices, d)
+    (*d).input = (*r).input * 2 + (*d).indexed as u64
+    (*d).count = (*r).count as u32
+    (*d).instances = (*r).instances as u32
+    (*d).first_instance = (*r).instance as u32
+}
+
+// Tables and samplers of the draw before stay when nothing else is bound.
+fn resources(r: *mut Request, p: *mut pen.Pen) {
+    let k: *mut Kept = (*r).kept
+    let d: *mut types.Draw = &(*k).draw
+    let s: *mut stream.Stream = (*p).s
+    let b: *mut vkbind.Bindings = (*r).bindings
+    let stands: bool = pen.stands(p, (*k).look)
+    if stands && (*k).version == (*b).version { return }
+    if !stands {
+        (*k).targets = tables.targets_new((*r).attachments)
+        (*k).vertex_samplers = textures.list_new()
+        (*k).pixel_samplers = textures.list_new()
+    }
+    (*d).vertex_table = tables.table(s, b, &(*k).targets, (*d).vertex)
+    (*d).pixel_table = tables.table(s, b, &(*k).targets, (*d).pixel)
+    (*d).vertex_samplers = textures.samplers(s, b, (*d).vertex, &(*k).vertex_samplers)
+    (*d).pixel_samplers = textures.samplers(s, b, (*d).pixel, &(*k).pixel_samplers)
+    (*k).version = (*b).version
 }
 
 fn draw(r: *mut Request) -> bool {
-    var f: types.Fetch = types.fetch_new()
-    if !engine.present() || !is_supported(r) || !fetch_of(r, &f) || ((*(*r).indices).on && (*(*r).indices).base == 0) { return false }
+    let k: *mut Kept = (*r).kept
+    if !engine.present() || !renew(r) { return false }
     let p: *mut pen.Pen = engine.pen_of()
     if p as u64 == 0 { return false }
-    var d: types.Draw = describe(r, &f)
-    d.vertex_table = tables.table((*p).s, (*r).bindings, (*r).attachments, d.vertex)
-    d.pixel_table = tables.table((*p).s, (*r).bindings, (*r).attachments, d.pixel)
-    d.vertex_samplers = textures.samplers((*p).s, (*r).bindings, d.vertex)
-    d.pixel_samplers = textures.samplers((*p).s, (*r).bindings, d.pixel)
-    pen.draw(p, &d)
+    if (*k).look != (*r).look || (*k).job != engine.job_at_hand() {
+        (*k).draw = describe(r, &(*k).fetch)
+        (*k).look = (*r).look
+        (*k).job = engine.job_at_hand()
+    }
+    numbers(r, &(*k).draw)
+    resources(r, p)
+    pen.draw(p, &(*k).draw)
     return true
 }

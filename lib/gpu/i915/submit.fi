@@ -2,13 +2,16 @@
 // lib/gpu/i915/submit.fi -- hands a finished batch to the render engine and waits for it.
 
 import std.rt
+import std.time
 import gpu.i915.uapi
 import gpu.i915.device
 import gpu.i915.memory
+import gpu.i915.signal
 
-export { run, wait, is_busy, hangs }
+export { run, wait, hangs }
 
 const LIST_BYTES: usize = 56
+const SHORTEST_HANG: i64 = 100000000 // ns
 
 // The batch must be first in the list, but like every buffer it already stands somewhere behind: its entry moves to the front for the call.
 fn front(d: *mut device.Device, handle: u32) -> usize {
@@ -23,17 +26,18 @@ fn front(d: *mut device.Device, handle: u32) -> usize {
     return (*d).count - 1
 }
 
-fn execute(d: *mut device.Device, handle: u32, bytes: u32) -> bool {
+fn execute(d: *mut device.Device, handle: u32, bytes: u32, done: u32) -> bool {
     let n: usize = front(d, handle)
     if n == 0 { return false }
-    let flags: u64 = uapi.EXEC_RENDER | uapi.EXEC_NO_RELOC | uapi.EXEC_BATCH_FIRST
-    var arg: [u64; 8] = [(*d).list + (LIST_BYTES as u64), n as u64, bytes as u64, 0, 0, flags, (*d).context as u64, 0]
+    let flags: u64 = uapi.EXEC_RENDER | uapi.EXEC_NO_RELOC | uapi.EXEC_BATCH_FIRST | uapi.EXEC_FENCES
+    var fence: u64 = uapi.pair(done, uapi.FENCE_SIGNAL)
+    var arg: [u64; 8] = [(*d).list + (LIST_BYTES as u64), n as u64, bytes as u64, uapi.pair(0, 1), (&fence) as u64, flags, (*d).context as u64, 0]
     if uapi.ioctl((*d).fd, uapi.IO_EXECBUFFER, (&arg[0]) as u64) != 0 { (*d).lost = true }
     return !(*d).lost
 }
 
-// bytes: length of the batch, a multiple of eight
-fn run(d: *mut device.Device, batch: *mut memory.Buffer, bytes: u32) -> bool {
+// bytes: length of the batch, a multiple of eight. done: the signal it sets off
+fn run(d: *mut device.Device, batch: *mut memory.Buffer, bytes: u32, done: u32) -> bool {
     if (*d).lost { return false }
     if device.is_offline(d) {
         (*d).job_at = (*batch).at
@@ -41,24 +45,18 @@ fn run(d: *mut device.Device, batch: *mut memory.Buffer, bytes: u32) -> bool {
         return true
     }
     thread_lock(&(*d).listing)
-    let sent: bool = execute(d, (*batch).handle, bytes)
+    let sent: bool = execute(d, (*batch).handle, bytes, done)
     thread_unlock(&(*d).listing)
     return sent
 }
 
-// false = still running after that many nanoseconds, or the GPU hung
-fn wait(d: *mut device.Device, b: *mut memory.Buffer, nanoseconds: i64) -> bool {
+// sent: when the job was handed over. false = still running after that many nanoseconds, or the GPU hung
+fn wait(d: *mut device.Device, done: u32, sent: i64, nanoseconds: i64) -> bool {
     if (*d).lost { return false }
     if device.is_offline(d) { return true }
-    var arg: [u64; 2] = [(*b).handle as u64, nanoseconds as u64]
-    if uapi.ioctl((*d).fd, uapi.IO_WAIT, (&arg[0]) as u64) != 0 { return false }
-    return hangs(d) == 0
-}
-
-fn is_busy(d: *mut device.Device, b: *mut memory.Buffer) -> bool {
-    if (*d).lost || device.is_offline(d) { return false }
-    var arg: [u64; 2] = [(*b).handle as u64, 0]
-    return uapi.ioctl((*d).fd, uapi.IO_WAIT, (&arg[0]) as u64) != 0
+    if !signal.wait(d, done, nanoseconds) { return false }
+    // the kernel takes longer than this to give up a job, so a young one that is done has not hung
+    return time.monotonic_ns() as i64 - sent < SHORTEST_HANG || hangs(d) == 0
 }
 
 // jobs of this context that the kernel threw away

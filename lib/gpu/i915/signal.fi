@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/signal.fi -- the mark of one job that says it is done (a DRM syncobj).
+//
+// Waiting for a buffer of the job would be too much: every buffer is in the list of every job, so it is busy until the newest one is done.
+
+import std.time
+import gpu.i915.uapi
+import gpu.i915.device
+
+export { make, drop, wait }
+
+const FOREVER: i64 = 0x7FFFFFFFFFFFFFFF
+
+// 0 = refused
+fn make(d: *mut device.Device) -> u32 {
+    if device.is_offline(d) { return 0 }
+    var arg: [u32; 2] = [0, 0]
+    if uapi.ioctl((*d).fd, uapi.IO_SIGNAL_CREATE, (&arg[0]) as u64) != 0 { return 0 }
+    return arg[0]
+}
+
+fn drop(d: *mut device.Device, signal: u32) {
+    if signal == 0 || device.is_offline(d) { return }
+    var arg: [u32; 2] = [signal, 0]
+    uapi.ioctl((*d).fd, uapi.IO_SIGNAL_DESTROY, (&arg[0]) as u64)
+}
+
+fn deadline(nanoseconds: i64) -> i64 {
+    let now: i64 = time.monotonic_ns() as i64
+    if nanoseconds > FOREVER - now { return FOREVER }
+    return now + nanoseconds
+}
+
+// for the job the signal was last given to; false = still running after that many nanoseconds
+fn wait(d: *mut device.Device, signal: u32, nanoseconds: i64) -> bool {
+    var handle: u32 = signal
+    var until: i64 = 0
+    if nanoseconds > 0 { until = deadline(nanoseconds) }
+    var arg: [u64; 4] = [(&handle) as u64, until as% u64, 1, 0]
+    return uapi.ioctl((*d).fd, uapi.IO_SIGNAL_WAIT, (&arg[0]) as u64) == 0
+}

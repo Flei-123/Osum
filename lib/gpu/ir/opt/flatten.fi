@@ -5,37 +5,12 @@
 import std.rt
 import gpu.ir.op
 import gpu.ir.prog
+import gpu.ir.opt.span
 
 export { run }
 
 const MAX_COST: u32 = 24 // instructions worth running for nothing instead of a branch
 const HEAVY: u32 = 8 // cost of a division or root
-
-struct Span { mid: u32, end: u32 } // ELSE (or ENDIF without one) and ENDIF; CONTINUING and ENDLOOP
-
-fn opens(code: u32) -> bool { return code == op.OP_IF || code == op.OP_LOOP }
-fn closes(code: u32) -> bool { return code == op.OP_ENDIF || code == op.OP_ENDLOOP }
-
-fn span_of(src: *mut prog.Prog, at: u32) -> Span {
-    var s: Span = Span { mid: 0, end: 0 }
-    var depth: u32 = 0
-    var n: u32 = at + 1
-    while n < (*src).n {
-        let c: u32 = prog.ins_op(src, n)
-        if depth == 0 && (c == op.OP_ELSE || c == op.OP_CONTINUING) { s.mid = n }
-        if closes(c) {
-            if depth == 0 {
-                s.end = n
-                if s.mid == 0 { s.mid = n }
-                return s
-            }
-            depth = depth - 1
-        }
-        if opens(c) { depth = depth + 1 }
-        n = n + 1
-    }
-    return s
-}
 
 fn cost(code: u32) -> u32 {
     if code == op.OP_FDIV || code == op.OP_FSQRT || (code >= op.OP_SDIV && code <= op.OP_UREM) { return HEAVY }
@@ -50,7 +25,7 @@ fn harmless(code: u32) -> bool {
     return !op.has_effect(code)
 }
 
-fn selectable(src: *mut prog.Prog, at: u32, s: Span) -> bool {
+fn selectable(src: *mut prog.Prog, at: u32, s: span.Span) -> bool {
     var sum: u32 = 0
     var n: u32 = at + 1
     while n < s.end {
@@ -64,7 +39,7 @@ fn selectable(src: *mut prog.Prog, at: u32, s: Span) -> bool {
 }
 
 // a one-shot loop with no other exit than the BREAK in front of CONTINUING
-fn runs_once(src: *mut prog.Prog, at: u32, s: Span) -> bool {
+fn runs_once(src: *mut prog.Prog, at: u32, s: span.Span) -> bool {
     if s.end != s.mid + 1 || prog.ins_op(src, s.mid - 1) != op.OP_BREAK { return false }
     var depth: u32 = 0
     var n: u32 = at + 1
@@ -93,7 +68,7 @@ fn store_if(x: *mut Pass, n: u32, cond: u32, invert: bool) {
     else { prog.vset((*x).dst, v, prog.sel((*x).dst, cond, new, old)) }
 }
 
-fn select(x: *mut Pass, at: u32, s: Span) {
+fn select(x: *mut Pass, at: u32, s: span.Span) {
     let cond: u32 = rt.ld32((*x).map, prog.ins_arg((*x).src, at, 0) as usize)
     var n: u32 = at + 1
     while n < s.end {
@@ -108,7 +83,7 @@ fn constant_cond(x: *mut Pass, at: u32) -> bool {
     return prog.ins_op((*x).src, prog.ins_arg((*x).src, at, 0)) == op.OP_CONST
 }
 
-fn branch(x: *mut Pass, at: u32, s: Span) -> bool {
+fn branch(x: *mut Pass, at: u32, s: span.Span) -> bool {
     if constant_cond(x, at) {
         if prog.ins_imm((*x).src, prog.ins_arg((*x).src, at, 0)) != 0 { copy(x, at + 1, s.mid) }
         else if s.mid != s.end { copy(x, s.mid + 1, s.end) }
@@ -122,8 +97,8 @@ fn branch(x: *mut Pass, at: u32, s: Span) -> bool {
 // handles one instruction or a whole construct, returns the next instruction
 fn item(x: *mut Pass, n: u32) -> u32 {
     let c: u32 = prog.ins_op((*x).src, n)
-    if opens(c) {
-        let s: Span = span_of((*x).src, n)
+    if span.opens(c) {
+        let s: span.Span = span.of((*x).src, n)
         var gone: bool = false
         if c == op.OP_IF { gone = branch(x, n, s) }
         else if runs_once((*x).src, n, s) {

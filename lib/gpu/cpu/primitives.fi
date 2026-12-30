@@ -5,6 +5,7 @@ import std.math
 import gpu.cpu.arena
 import gpu.cpu.bins
 import gpu.cpu.clip
+import gpu.cpu.link
 import gpu.cpu.raster
 import gpu.cpu.setup
 import gpu.cpu.words
@@ -12,6 +13,7 @@ import gpu.cpu.words
 export { triangle, line, point }
 
 const POSITION_BYTES: u64 = 16
+const LARGEST_POINT: f64 = 255.0 // see vklimits.fi
 
 fn position(v: u64, k: usize) -> f64 {
     let c: f32 = *((v + (k as u64) * 4) as *mut f32)
@@ -34,20 +36,25 @@ fn vertex(v: u64, k: usize) -> clip.Vertex {
     return r
 }
 
-fn all_inside(p: *mut clip.Polygon, clamped: bool) -> bool {
+// last: number of the last vertex; x, y and size: of a point, in pixels
+struct Kind { last: usize, x: f64, y: f64, size: f64 }
+
+fn all_inside(p: *mut clip.Polygon, unclipped: bool) -> bool {
     var k: usize = 0
     while k < (*p).n {
-        if !clip.inside(&(*p).v[k], clamped) { return false }
+        if !clip.inside(&(*p).v[k], unclipped) { return false }
         k = k + 1
     }
     return true
 }
 
-// p: convex, around its first corner. v: addresses of the vertices its weights stand for, the first one is the provoking vertex.
-fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cull: *mut setup.Cull, p: *mut clip.Polygon, v: *mut [u64; 3]) {
-    if !all_inside(p, (*view).clamped) { clip.clip(p, (*view).clamped) }
+// p: convex, around its first corner. v: addresses of the vertices its weights stand for.
+fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cull: *mut setup.Cull, p: *mut clip.Polygon, v: *mut [u64; 3], kind: *mut Kind) {
+    if !all_inside(p, (*view).unclipped) { clip.clip(p, (*view).unclipped) }
     var values: [u64; 3] = [(*v)[0] + POSITION_BYTES, (*v)[1] + POSITION_BYTES, (*v)[2] + POSITION_BYTES]
     let bytes: usize = raster.PIECE_BYTES + words.triangle_words((*(*r).linked).n) * 4
+    var provoking: u64 = values[0]
+    if (*r).last_provokes { provoking = values[(*kind).last] }
     var m: setup.Planes = setup.Planes { perspective: [0.0; 9], linear: [0.0; 9] }
     var k: usize = 1
     while k + 1 < (*p).n {
@@ -55,7 +62,8 @@ fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cul
         if piece as u64 == 0 { return }
         if setup.setup(view, cull, &(*r).rect, p, k, &(*piece).t, raster.constants(piece), &m) {
             (*piece).r = r
-            setup.attributes(&m, (*r).linked, &values, raster.constants(piece))
+            setup.attributes(&m, (*r).linked, &values, provoking, raster.constants(piece))
+            if (*kind).size != 0.0 { setup.sprite(raster.constants(piece), (*kind).x, (*kind).y, (*kind).size) }
             bins.add(to, piece)
         }
         else { arena.give_back((*to).pieces, bytes) }
@@ -73,7 +81,8 @@ fn triangle(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
         place(&(*p).v[k], (*v)[k], k)
         k = k + 1
     }
-    polygon(to, r, &(*r).view, &(*r).cull, p, v)
+    var kind: Kind = Kind { last: 2, x: 0.0, y: 0.0, size: 0.0 }
+    polygon(to, r, &(*r).view, &(*r).cull, p, v, &kind)
 }
 
 fn moved(p: clip.Vertex, x: f64, y: f64) -> clip.Vertex {
@@ -83,8 +92,8 @@ fn moved(p: clip.Vertex, x: f64, y: f64) -> clip.Vertex {
     return r
 }
 
-// a strip one pixel wide; x and y = half of its width in units of the view
-fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2], x: f64, y: f64, v: *mut [u64; 3]) {
+// a strip; x and y = half of its width in units of the view
+fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2], x: f64, y: f64, v: *mut [u64; 3], kind: *mut Kind) {
     let p: *mut clip.Polygon = (*to).polygon
     (*p).n = 4
     (*p).whole = false
@@ -95,7 +104,7 @@ fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2],
     var view: setup.View = (*r).view
     view.bias.on = false
     var cull: setup.Cull = setup.Cull { front: false, back: false, clockwise: false, only_front: true }
-    polygon(to, r, &view, &cull, p, v)
+    polygon(to, r, &view, &cull, p, v, kind)
 }
 
 // v[2] is not used. The strip is cut off straight at both ends along the axis the line follows least.
@@ -104,16 +113,27 @@ fn line(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
     var both: [u64; 3] = [(*v)[0], (*v)[1], (*v)[0]]
     let across: f64 = (ends[1].x / ends[1].w - ends[0].x / ends[0].w) * (*r).view.w
     let down: f64 = (ends[1].y / ends[1].w - ends[0].y / ends[0].w) * (*r).view.h
-    if math.fabs(across) >= math.fabs(down) { strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &both) }
-    else { strip(to, r, &ends, 1.0 / (*r).view.w, 0.0, &both) }
+    var kind: Kind = Kind { last: 1, x: 0.0, y: 0.0, size: 0.0 }
+    if math.fabs(across) >= math.fabs(down) { strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &both, &kind) }
+    else { strip(to, r, &ends, 1.0 / (*r).view.w, 0.0, &both, &kind) }
 }
 
-// a square of one pixel around the middle; a middle outside of the view hides all of it
+// pixels a point is wide; one if its vertex does not say
+fn size_of_point(r: *mut raster.Raster, v: u64) -> f64 {
+    let l: *mut link.Linked = (*r).linked
+    if !(*l).sized { return 1.0 }
+    return math.fmin(math.fmax(position(v + POSITION_BYTES, (*l).n), 1.0), LARGEST_POINT)
+}
+
+// a square around the middle, which may lie beside the view
 fn point(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
     let middle: clip.Vertex = vertex((*v)[0], 0)
-    if !clip.in_view(&middle, (*r).view.clamped) { return }
-    let half: f64 = 1.0 / (*r).view.w
+    let view: *mut setup.View = &(*r).view
+    if !clip.in_depth(&middle, (*view).unclipped) { return }
+    let size: f64 = size_of_point(r, (*v)[0])
+    var kind: Kind = Kind { last: 0, x: (*view).x + (middle.x / middle.w + 1.0) * 0.5 * (*view).w, y: (*view).y + (middle.y / middle.w + 1.0) * 0.5 * (*view).h, size: size }
+    let half: f64 = size / (*view).w
     var ends: [clip.Vertex; 2] = [moved(middle, 0.0 - half, 0.0), moved(middle, half, 0.0)]
     var same: [u64; 3] = [(*v)[0], (*v)[0], (*v)[0]]
-    strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &same)
+    strip(to, r, &ends, 0.0, size / math.fabs((*view).h), &same, &kind)
 }

@@ -11,7 +11,7 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
 | `scalar.fi` | exact result bits of every arithmetic instruction (shared by evaluator and constant folding) |
 | `atomic.fi` | one lane of `ATOMIC`, for evaluator and machine code |
 | `eval.fi` | reference evaluator, 8 lanes; back ends are compared with it |
-| `opt/` | passes that simplify a program; `opt/optimize.fi` runs them |
+| `opt/` | passes that simplify a program; `opt/optimize.fi` runs them. `unroll.fi` writes loops out whose trips are known, `flatten.fi` turns short branches into choices |
 | `x86/` | machine code for AVX2 with FMA: `compile.fi` is the entry, `gen.fi` places of values, `arith.fi` `memory.fi` `pixels.fi` `flow.fi` `span.fi` the instructions, `enc.fi` `ins.fi` their bytes |
 | `regs/` | from where to where a value or variable is needed, and the register it gets |
 | `fuzz/` | random programs for the tests |
@@ -34,6 +34,7 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
   of it runs once and may only compute, the rest runs per block with fresh variables. All eight lanes run at the start of a block. `BLOCK` is the number of its
   first pixel, `LDPIX` / `STPIX` read and write one word of its pixels (1, 2, 4, 8 or 16 bytes) in place. `Env.surfaces` holds the address of
   the upper and of the lower row for each surface; lanes that are not running keep their pixel.
+- `LDINAT` reads an input as it is somewhere else in the pixel. `cpu/link.fi` turns it into arithmetic, so the evaluator and the backends never see it.
 - `PACKB` holds four numbers in 0..255 and puts them together as bytes. Only programs for the CPU use it.
 - `TEX` returns red; the three `TEXC` after it are green, blue, alpha. `STTEX` writes a texel; the two `TEXC` after it carry red and green,
   blue and alpha.

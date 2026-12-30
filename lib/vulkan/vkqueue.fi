@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkqueue.fi -- the queue. vkQueueSubmit carries a submission out: what the CPU does is done when it returns, the jobs for the GPU
+//   are on their way. Only one that waits for a timeline semaphore nobody has signalled stays in a list, with everything behind it.
+import std.rt
+import std.time
+import gpu.gfx.ring
+import vulkan.vkchain
+import vulkan.vkcore
+import vulkan.vkexec
+import vulkan.vkobj
+import vulkan.vksync
+import vulkan.intel.engine
+
+export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkDeviceWaitIdle, vkSignalSemaphore, vkDestroyDevice }
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_DEVICE_LOST: i32 = -4
+const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
+const TIMELINE_SUBMIT: u32 = 1000207003
+// a job: these words, then pairs (semaphore, value) to wait for, command buffers, pairs to signal
+const NEXT: usize = 0
+const WAITS: usize = 1
+const BUFFERS: usize = 2
+const SIGNALS: usize = 3
+const FENCE: usize = 4
+const HEAD: usize = 5
+
+// fields of a queue: the jobs that wait
+const FIRST: usize = 0
+const LAST: usize = 1
+
+static mut BUSY: u64 = 0 // lock: the GPU, the threads that draw and the lists belong to one thread at a time
+
+fn get(queue: u64, field: usize) -> u64 { return vkobj.obj_get(queue, vkobj.K_QUEUE, field) }
+fn set(queue: u64, field: usize, job: u64) { vkobj.obj_set(queue, vkobj.K_QUEUE, field, job) }
+
+fn first_signal(job: u64) -> usize { return HEAD + 2 * rt.ld64(job, WAITS) as usize + rt.ld64(job, BUFFERS) as usize }
+
+fn job_words(waits: u64, buffers: u64, signals: u64) -> usize { return HEAD + (2 * waits + buffers + 2 * signals) as usize }
+
+fn job_new(waits: u32, buffers: u32, signals: u32, fence: u64) -> u64 {
+    let bytes: usize = job_words(waits as u64, buffers as u64, signals as u64) * 8
+    let job: u64 = rt.heap_alloc(bytes)
+    if job == 0 { return 0 }
+    rt.mem_set(job, 0 as u8, bytes)
+    rt.st64(job, WAITS, waits as u64)
+    rt.st64(job, BUFFERS, buffers as u64)
+    rt.st64(job, SIGNALS, signals as u64)
+    rt.st64(job, FENCE, fence)
+    return job
+}
+
+fn job_free(job: u64) { rt.heap_free(job, job_words(rt.ld64(job, WAITS), rt.ld64(job, BUFFERS), rt.ld64(job, SIGNALS)) * 8) }
+
+fn put_pair(job: u64, at: usize, semaphore: u64, value: u64) {
+    rt.st64(job, at, semaphore)
+    rt.st64(job, at + 1, value)
+}
+
+fn may_start(job: u64) -> bool {
+    var k: usize = 0
+    while k < rt.ld64(job, WAITS) as usize {
+        if !vksync.has_reached(rt.ld64(job, HEAD + 2 * k), rt.ld64(job, HEAD + 2 * k + 1)) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn carry_out(job: u64) -> i32 {
+    let buffers: usize = HEAD + 2 * rt.ld64(job, WAITS) as usize
+    var k: usize = 0
+    while k < rt.ld64(job, BUFFERS) as usize {
+        vkexec.exec_buffer(rt.ld64(job, buffers + k))
+        k = k + 1
+    }
+    let complete: bool = engine.complete()
+    let signals: usize = first_signal(job)
+    k = 0
+    while k < rt.ld64(job, SIGNALS) as usize {
+        vksync.signal(rt.ld64(job, signals + 2 * k), rt.ld64(job, signals + 2 * k + 1), engine.last_job())
+        k = k + 1
+    }
+    if rt.ld64(job, FENCE) != 0 { vksync.signal_fence(rt.ld64(job, FENCE)) }
+    job_free(job)
+    if !complete { return VK_DEVICE_LOST }
+    return 0
+}
+
+fn append(queue: u64, job: u64) {
+    if get(queue, LAST) == 0 { set(queue, FIRST, job) } else { rt.st64(get(queue, LAST), NEXT, job) }
+    set(queue, LAST, job)
+}
+
+// needs the lock; a job may signal what the next one waits for
+fn go_on(queue: u64) -> i32 {
+    var result: i32 = 0
+    var job: u64 = get(queue, FIRST)
+    while job != 0 && may_start(job) {
+        set(queue, FIRST, rt.ld64(job, NEXT))
+        if get(queue, FIRST) == 0 { set(queue, LAST, 0) }
+        let r: i32 = carry_out(job)
+        if r != 0 { result = r }
+        job = get(queue, FIRST)
+    }
+    return result
+}
+
+// ---- submissions -> jobs
+
+fn copy_pairs(job: u64, first: usize, semaphores: u64, count: u32, values: u64, known: u32) {
+    var k: usize = 0
+    while k < count as usize {
+        var value: u64 = 0
+        if k < known as usize { value = rt.ld64(values, k) }
+        put_pair(job, first + 2 * k, rt.ld64(semaphores, k), value)
+        k = k + 1
+    }
+}
+
+fn job_of(g: u64, fence: u64) -> u64 {
+    let waits: u32 = rt.ld32(g, 4)
+    let buffers: u32 = rt.ld32(g, 10)
+    let signals: u32 = rt.ld32(g, 14)
+    let job: u64 = job_new(waits, buffers, signals, fence)
+    if job == 0 { return 0 }
+    let t: u64 = vkchain.find(g, TIMELINE_SUBMIT)
+    var known: [u32; 2] = [0, 0]
+    var values: [u64; 2] = [0, 0]
+    if t != 0 {
+        known = [rt.ld32(t, 4), rt.ld32(t, 8)]
+        values = [rt.ld64(t, 3), rt.ld64(t, 5)]
+    }
+    copy_pairs(job, HEAD, rt.ld64(g, 3), waits, values[0], known[0])
+    rt.mem_copy(job + ((HEAD + 2 * waits as usize) * 8) as u64, rt.ld64(g, 6), buffers as usize * 8)
+    copy_pairs(job, first_signal(job), rt.ld64(g, 8), signals, values[1], known[1])
+    return job
+}
+
+// list of VkSemaphoreSubmitInfo
+fn copy_infos(job: u64, first: usize, infos: u64, count: u32) {
+    var k: usize = 0
+    while k < count as usize {
+        let s: u64 = infos + (k as u64) * 48
+        put_pair(job, first + 2 * k, rt.ld64(s, 2), rt.ld64(s, 3))
+        k = k + 1
+    }
+}
+
+fn job_of_2(g: u64, fence: u64) -> u64 {
+    let waits: u32 = rt.ld32(g, 5)
+    let buffers: u32 = rt.ld32(g, 8)
+    let job: u64 = job_new(waits, buffers, rt.ld32(g, 12), fence)
+    if job == 0 { return 0 }
+    copy_infos(job, HEAD, rt.ld64(g, 3), waits)
+    var k: usize = 0
+    while k < buffers as usize {
+        rt.st64(job, HEAD + 2 * waits as usize + k, rt.ld64(rt.ld64(g, 5) + (k as u64) * 32, 2))
+        k = k + 1
+    }
+    copy_infos(job, first_signal(job), rt.ld64(g, 7), rt.ld32(g, 12))
+    return job
+}
+
+// the fence belongs to the last job; without any it gets one of its own
+fn submit(queue: u64, count: u32, submits: u64, bytes: u64, fence: u64, second: bool) -> i32 {
+    thread_lock(&BUSY)
+    var result: i32 = 0
+    var i: u32 = 0
+    while i < count || (i == 0 && fence != 0) {
+        var own: u64 = 0
+        if i + 1 >= count { own = fence }
+        let g: u64 = submits + (i as u64) * bytes
+        var job: u64 = 0
+        if count == 0 { job = job_new(0, 0, 0, own) } else if second { job = job_of_2(g, own) } else { job = job_of(g, own) }
+        if job == 0 { result = VK_OUT_OF_HOST_MEMORY } else { append(queue, job) }
+        i = i + 1
+    }
+    let r: i32 = go_on(queue)
+    if r != 0 { result = r }
+    thread_unlock(&BUSY)
+    return result
+}
+
+fn queue_of(dev: u64) -> u64 { return vkobj.obj_get(dev, vkobj.K_DEVICE, 0) }
+
+#[export_c]
+fn vkQueueSubmit(queue: u64, count: u32, submits: u64, fence: u64) -> i32 { return submit(queue, count, submits, 72, fence, false) }
+
+#[export_c]
+fn vkQueueSubmit2(queue: u64, count: u32, submits: u64, fence: u64) -> i32 { return submit(queue, count, submits, 64, fence, true) }
+
+#[export_c]
+fn vkSignalSemaphore(dev: u64, info: u64) -> i32 {
+    vksync.signal(rt.ld64(info, 2), rt.ld64(info, 3), ring.NOBODY)
+    thread_lock(&BUSY)
+    let r: i32 = go_on(queue_of(dev))
+    thread_unlock(&BUSY)
+    return r
+}
+
+fn is_idle(queue: u64) -> bool {
+    thread_lock(&BUSY)
+    let idle: bool = get(queue, FIRST) == 0
+    thread_unlock(&BUSY)
+    return idle
+}
+
+#[export_c]
+fn vkQueueWaitIdle(queue: u64) -> i32 {
+    while !is_idle(queue) { time.sleep_ms(1) }
+    return vksync.wait_for_job(engine.last_job(), FOREVER)
+}
+
+#[export_c]
+fn vkDeviceWaitIdle(dev: u64) -> i32 { return vkQueueWaitIdle(queue_of(dev)) }
+
+#[export_c]
+fn vkDestroyDevice(dev: u64, alloc: u64) {
+    if !vkcore.device_free(dev) { return }
+    thread_lock(&BUSY)
+    vkexec.close()
+    thread_unlock(&BUSY)
+}

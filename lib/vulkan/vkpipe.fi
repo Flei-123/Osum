@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkpipe.fi -- graphics pipelines: create infos -> Pipe. Offsets are those of the 64-bit C structs of the Vulkan headers.
 import std.rt
-import spirv.ir.translate
+import spirv.ir.feedback
+import gpu.ir.op
 import gpu.ir.prog
+import gpu.cpu.link
 import gpu.cpu.setup
 import gpu.cpu.state
 import vulkan.vkattribute
 import vulkan.vkbatch
+import vulkan.vkchain
 import vulkan.vkobj
 import vulkan.vkkernel
 import vulkan.vklayout
@@ -19,9 +22,15 @@ import gpu.gfx.program
 
 export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, pipe_of, MAX_ATTRIBUTES }
 
+const SAMPLES: f32 = 4.0f // of a pixel, when there are more than one
 const INFO_BYTES: u64 = 144
 const MAX_ATTRIBUTES: usize = 16
 const STAGE_VERTEX: u32 = 1
+// structures behind the rasterization state
+const DEPTH_CLIP: u32 = 1000102001
+const PROVOKING_VERTEX: u32 = 1000254001
+const PROVOKING_LAST: u32 = 1
+const DIVISORS: u32 = 1000190001 // behind the vertex input
 const STAGE_FRAGMENT: u32 = 16
 
 struct Attribute { location: u32, binding: u32, format: u32, offset: u32, loader: vkattribute.Loader }
@@ -29,6 +38,7 @@ struct Attribute { location: u32, binding: u32, format: u32, offset: u32, loader
 struct Pipe {
     vertex: vktextured.Shader,
     has_vertex: bool,
+    captures: feedback.Captures,
     source: prog.Prog, // vertex shader as the GPU compiler wants it
     programs: program.Set,
     variants: vkvariant.Variants,
@@ -36,7 +46,8 @@ struct Pipe {
     open: u64, // states left to commands
     nattributes: usize,
     attributes: [Attribute; 16],
-    per_instance: [bool; 8],
+    per_instance: [bool; 16],
+    divisor: [u32; 16], // instances that share an element
     viewport: [f32; 6],
     has_viewport: bool,
     scissor: [i32; 4],
@@ -52,7 +63,7 @@ fn read_stage(p: *mut Pipe, stage: u64, slots: u64) -> bool {
     if bit == STAGE_FRAGMENT { return vkvariant.open(&(*p).variants, module, constants, slots) }
     if bit != STAGE_VERTEX { return false }
     var v: prog.Prog = prog.prog_new()
-    if !vkshader.translate_module(module, translate.VERTEX, constants, slots, &v, 0) {
+    if !vkshader.translate_vertex(module, constants, slots, &v, &(*p).captures) {
         prog.prog_free(&v)
         return false
     }
@@ -72,6 +83,17 @@ fn read_stages(p: *mut Pipe, info: u64) -> bool {
     return (*p).has_vertex
 }
 
+fn read_divisors(p: *mut Pipe, info: u64) {
+    if info == 0 { return }
+    var i: u32 = 0
+    while i < rt.ld32(info, 4) {
+        let at: u64 = rt.ld64(info, 3) + (i as u64) * 8
+        let binding: usize = rt.ld32(at, 0) as usize
+        if binding < vkstate.MAX_BINDINGS { (*p).divisor[binding] = rt.ld32(at, 1) }
+        i = i + 1
+    }
+}
+
 fn read_vertex_input(p: *mut Pipe, vi: u64) -> bool {
     if vi == 0 { return true }
     let nb: u32 = rt.ld32(vi + 20, 0)
@@ -84,8 +106,10 @@ fn read_vertex_input(p: *mut Pipe, vi: u64) -> bool {
         if binding >= vkstate.MAX_BINDINGS { return false }
         (*p).fixed.stride[binding] = rt.ld32(b, 1)
         (*p).per_instance[binding] = rt.ld32(b, 2) == 1
+        (*p).divisor[binding] = 1
         i = i + 1
     }
+    read_divisors(p, vkchain.find(vi, DIVISORS))
     i = 0
     while i < na {
         let a: u64 = rt.ld64(vi + 40, 0) + (i as u64) * 16
@@ -130,6 +154,16 @@ fn read_output(at: u64) -> state.Output {
     }
 }
 
+// Even a logic operation that does nothing to a format replaces its blending.
+fn read_logic(s: *mut state.Pixel, operation: u32) {
+    (*s).logic = operation
+    var i: usize = 0
+    while i < state.MAX_OUTPUTS {
+        (*s).output[i].blend.on = false
+        i = i + 1
+    }
+}
+
 fn read_blend(s: *mut state.Pixel, cb: u64) {
     var i: usize = 0
     while i < state.MAX_OUTPUTS {
@@ -137,7 +171,9 @@ fn read_blend(s: *mut state.Pixel, cb: u64) {
         else { (*s).output[i].write_mask = 0 }
         i = i + 1
     }
-    if cb != 0 { rt.mem_copy((&(*s).blend_constant[0]) as u64, cb + 40, 16) }
+    if cb == 0 { return }
+    if rt.ld32(cb, 5) != 0 { read_logic(s, rt.ld32(cb, 6)) }
+    rt.mem_copy((&(*s).blend_constant[0]) as u64, cb + 40, 16)
 }
 
 fn draw_nothing(s: *mut state.Pixel) { read_blend(s, 0) }
@@ -154,8 +190,19 @@ fn read_viewport(p: *mut Pipe, vp: u64) {
 
 fn read_samples(f: *mut vkstate.Fixed, ms: u64) {
     if ms == 0 { return }
+    (*f).samples = rt.ld32(ms, 5)
     if rt.ld64(ms, 4) != 0 { (*f).sample_mask = rt.ld32(rt.ld64(ms, 4), 0) }
     (*f).pixel.alpha_covers = rt.ld32(ms, 10) != 0
+    var least: f32 = *((ms + 28) as *mut f32)
+    (*f).every_sample = rt.ld32(ms, 6) != 0 && least * SAMPLES > 1.0f
+}
+
+fn read_raster_extras(f: *mut vkstate.Fixed, raster: u64) {
+    let provoking: u64 = vkchain.find(raster, PROVOKING_VERTEX)
+    let clip: u64 = vkchain.find(raster, DEPTH_CLIP)
+    (*f).unclipped = (*f).pixel.depth_clamp
+    if clip != 0 { (*f).unclipped = rt.ld32(clip, 5) == 0 }
+    (*f).last_provokes = provoking != 0 && rt.ld32(provoking, 4) == PROVOKING_LAST
 }
 
 fn read_fixed_state(p: *mut Pipe, info: u64) {
@@ -172,6 +219,7 @@ fn read_fixed_state(p: *mut Pipe, info: u64) {
         (*p).fixed.cull.clockwise = rt.ld32(raster + 36, 0) == 1
         (*p).fixed.bias.on = rt.ld32(raster + 40, 0) != 0
         rt.mem_copy((&(*p).fixed.bias.constant) as u64, raster + 44, 12)
+        read_raster_extras(&(*p).fixed, raster)
     }
     (*p).open = vkstate.open_states(rt.ld64(info + 96, 0))
     read_viewport(p, rt.ld64(info + 56, 0))
@@ -206,6 +254,7 @@ fn build(info: u64) -> u64 {
             vkvariant.open_empty(&(*p).variants)
             draw_nothing(&(*p).fixed.pixel)
         }
+        (*p).variants.sized = link.uses(&(*p).source, op.OP_STOUT, link.SLOT_POINT_SIZE as u32)
         shaders.build(&(*p).programs, &(*p).source, &(*p).variants.shader, (&(*p).variants.interpolation[0]) as u64)
         h = vkobj.obj_new(vkobj.K_PIPELINE)
     }

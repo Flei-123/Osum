@@ -10,7 +10,7 @@ pass=0; fail=0
 ck() { if [ "$2" = ok ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 build() { FIRNLIB="$1" "$FIRNC" --shared --opt-level=release-fast -o "$2" "$1/vulkan/libvulkan.fi" > "$D/build.log" 2>&1; }
 build "$PWD/lib" "$D/libvulkan.so.1" & ours=$!
-cp -r lib "$D/lib"; sed -i 's/(\*r).element = inside(m, t, parse.const_word(m, ix))/(*r).element = 0/' "$D/lib/spirv/ir/mem.fi"
+cp -r lib "$D/lib"; sed -i 's/(\*r).element = inside(m, t, parse.const_word(m, known))/(*r).element = 0/' "$D/lib/spirv/ir/mem.fi"
 cmp -s lib/spirv/ir/mem.fi "$D/lib/spirv/ir/mem.fi" && ck "counter-proof: mutation applied" no
 wait "$ours" && ck "the driver builds" ok || { ck "the driver builds" no; tail -n 5 "$D/build.log"; exit 1; }
 build "$D/lib" "$D/mutant.so" && ck "counter-proof: mutant builds" ok || ck "counter-proof: mutant builds" no

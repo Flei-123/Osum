@@ -2,7 +2,6 @@
 // lib/vulkan/vkvariant.fi -- the pixel shader of a pipeline, compiled once per kind of attachments and textures it is used with.
 // A variant that covers large areas gets more programs, for blocks whose pixels are all covered (link.fi: SOLID, SOLID_EVEN).
 import std.rt
-import spirv.ir.translate
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.cpu.exec
@@ -30,7 +29,9 @@ struct Variants {
     shader: prog.Prog,
     has_shader: bool,
     interpolation: [u8; 128],
-    per_sample: bool, // the shader asks which sample it runs for
+    sized: bool, // the vertex shader says how large points are
+    per_sample: bool, // the shader asks for something that differs from sample to sample
+    at_sample: bool, // for the number or the place of its sample, which moves FragCoord there
     units: lower.Units, // image and sampler slots the shader reads
     n: usize,
     next: usize, // the oldest entry, replaced when the table is full
@@ -41,8 +42,10 @@ fn open(v: *mut Variants, module: u64, constants: u64, slots: u64) -> bool {
     if (*v).has_shader { return false }
     (*v).shader = prog.prog_new()
     (*v).has_shader = true
-    if !vkshader.translate_module(module, translate.FRAGMENT, constants, slots, &(*v).shader, (&(*v).interpolation[0]) as u64) { return false }
-    (*v).per_sample = link.uses(&(*v).shader, op.OP_LDIN, link.SLOT_SAMPLE_BIT)
+    if !vkshader.translate_pixel(module, constants, slots, &(*v).shader, (&(*v).interpolation[0]) as u64) { return false }
+    let p: *mut prog.Prog = &(*v).shader
+    (*v).at_sample = link.uses(p, op.OP_LDIN, link.SLOT_SAMPLE_ID) || link.uses(p, op.OP_LDIN, link.SLOT_SAMPLE_PLACE) || link.uses(p, op.OP_LDIN, link.SLOT_SAMPLE_PLACE + 1)
+    (*v).per_sample = (*v).at_sample || link.uses(p, op.OP_LDIN, link.SLOT_SAMPLE_BIT) || link.uses(p, op.OP_LDINAT, op.NONE)
     return lower.collect(&(*v).shader, &(*v).units)
 }
 
@@ -91,6 +94,7 @@ fn build(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> u64 {
         rt.heap_free(at, size_of[Variant]())
         return 0
     }
+    if (*v).sized { link.add_size(&(*e).linked) }
     return at
 }
 

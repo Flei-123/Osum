@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/unroll.fi -- writes a loop out when constants alone decide how often it runs: all lanes then leave it together.
+//
+// The loop is walked through once to count and once more to copy. Nested loops go from the inside out, one level per call.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.scalar
+import gpu.ir.opt.span
+
+export { run }
+
+const MOST_TRIPS: u32 = 64
+const MOST_COPIED: u32 = 3000 // instructions of one loop
+const LARGEST: u32 = 20000 // program
+
+// how the walk through a part of the loop ended
+const FALL: u32 = 0
+const LEFT: u32 = 1 // the loop
+const NEXT: u32 = 2 // trip
+const UNKNOWN: u32 = 3 // only the running shader can tell
+
+struct Pass {
+    dst: *mut prog.Prog,
+    src: *mut prog.Prog,
+    map: u64,
+    known: u64, // per instruction: 1 = always the same number
+    value: u64,
+    var_known: u64, // per variable, at this place
+    var_value: u64,
+    copies: bool, // false = only count
+    copied: u32,
+    start: [u32; 64], // of the constructs around this place
+    depth: usize,
+}
+
+fn note(x: *mut Pass, n: u32, known: bool, value: u32) {
+    rt.st32((*x).known, n as usize, known as u32)
+    rt.st32((*x).value, n as usize, value)
+}
+
+fn is_known(x: *mut Pass, n: u32) -> bool { return n == op.NONE || rt.ld32((*x).known, n as usize) != 0 }
+
+fn value_of(x: *mut Pass, n: u32) -> u32 {
+    if n == op.NONE { return 0 }
+    return rt.ld32((*x).value, n as usize)
+}
+
+fn compute(x: *mut Pass, n: u32, code: u32) {
+    let a: u32 = prog.ins_arg((*x).src, n, 0)
+    let b: u32 = prog.ins_arg((*x).src, n, 1)
+    let c: u32 = prog.ins_arg((*x).src, n, 2)
+    let known: bool = is_known(x, a) && is_known(x, b) && is_known(x, c)
+    var value: u32 = 0
+    if known { value = scalar.arith(code, value_of(x, a), value_of(x, b), value_of(x, c)) }
+    note(x, n, known, value)
+}
+
+fn learn(x: *mut Pass, n: u32) {
+    let code: u32 = prog.ins_op((*x).src, n)
+    let imm: usize = prog.ins_imm((*x).src, n) as usize
+    if code == op.OP_CONST { note(x, n, true, imm as u32) }
+    else if code == op.OP_VGET { note(x, n, rt.ld32((*x).var_known, imm) != 0, rt.ld32((*x).var_value, imm)) }
+    else if code == op.OP_VSET {
+        let from: u32 = prog.ins_arg((*x).src, n, 0)
+        rt.st32((*x).var_known, imm, is_known(x, from) as u32)
+        rt.st32((*x).var_value, imm, value_of(x, from))
+    }
+    else if scalar.is_arith(code) { compute(x, n, code) }
+    else { note(x, n, false, 0) }
+}
+
+fn forget_writes(x: *mut Pass, from: u32, to: u32) {
+    var n: u32 = from
+    while n < to {
+        if prog.ins_op((*x).src, n) == op.OP_VSET { rt.st32((*x).var_known, prog.ins_imm((*x).src, n) as usize, 0) }
+        n = n + 1
+    }
+}
+
+fn copy(x: *mut Pass, n: u32) {
+    (*x).copied = (*x).copied + 1
+    if (*x).copies { rt.st32((*x).map, n as usize, prog.copy_ins((*x).dst, (*x).src, n, (*x).map)) }
+}
+
+// ---- through the loop
+
+fn contains(src: *mut prog.Prog, from: u32, to: u32, first: u32, last: u32) -> bool {
+    var n: u32 = from
+    while n < to {
+        let c: u32 = prog.ins_op(src, n)
+        if c >= first && c <= last { return true }
+        n = n + 1
+    }
+    return false
+}
+
+// a branch the shader decides stays one, as long as it does not leave the loop
+fn undecided(x: *mut Pass, at: u32, s: span.Span) -> u32 {
+    if contains((*x).src, at, s.end, op.OP_BREAK, op.OP_CONT) { return UNKNOWN }
+    var n: u32 = at
+    while n <= s.end {
+        if n != at { learn(x, n) }
+        let code: u32 = prog.ins_op((*x).src, n)
+        if code == op.OP_ELSE || code == op.OP_ENDIF { forget_writes(x, at, s.end) }
+        copy(x, n)
+        n = n + 1
+    }
+    return FALL
+}
+
+fn branch(x: *mut Pass, at: u32, s: span.Span) -> u32 {
+    let cond: u32 = prog.ins_arg((*x).src, at, 0)
+    if !is_known(x, cond) { return undecided(x, at, s) }
+    if value_of(x, cond) != 0 { return walk(x, at + 1, s.mid) }
+    if s.mid == s.end { return FALL }
+    return walk(x, s.mid + 1, s.end)
+}
+
+fn walk(x: *mut Pass, from: u32, to: u32) -> u32 {
+    var n: u32 = from
+    while n < to {
+        let code: u32 = prog.ins_op((*x).src, n)
+        if code == op.OP_BREAK { return LEFT }
+        if code == op.OP_CONT { return NEXT }
+        if code == op.OP_KILL || code == op.OP_RET || (*x).copied > MOST_COPIED { return UNKNOWN }
+        if code == op.OP_IF {
+            let s: span.Span = span.of((*x).src, n)
+            let r: u32 = branch(x, n, s)
+            if r != FALL { return r }
+            n = s.end
+        } else {
+            learn(x, n)
+            copy(x, n)
+        }
+        n = n + 1
+    }
+    return FALL
+}
+
+// false = nobody knows when it ends
+fn trips(x: *mut Pass, at: u32, s: span.Span) -> bool {
+    (*x).copied = 0
+    var left: u32 = MOST_TRIPS
+    while left != 0 {
+        var r: u32 = walk(x, at + 1, s.mid)
+        if r == FALL || r == NEXT { r = walk(x, s.mid + 1, s.end) }
+        if r == LEFT { return true }
+        if r != FALL { return false }
+        left = left - 1
+    }
+    return false
+}
+
+fn unroll(x: *mut Pass, at: u32, s: span.Span) -> bool {
+    if contains((*x).src, at + 1, s.end, op.OP_LOOP, op.OP_LOOP) || (*(*x).dst).n > LARGEST { return false }
+    let bytes: usize = ((*(*x).src).nvars as usize) * 8 // both tables, they stand together
+    let before: u64 = rt.heap_alloc(bytes + 8)
+    if before == 0 { return false }
+    rt.mem_copy(before, (*x).var_known, bytes)
+    (*x).copies = false
+    let ends: bool = trips(x, at, s)
+    rt.mem_copy((*x).var_known, before, bytes)
+    rt.heap_free(before, bytes + 8)
+    (*x).copies = true
+    if ends { trips(x, at, s) }
+    return ends
+}
+
+// ---- the rest of the program
+
+fn enter(x: *mut Pass, n: u32) {
+    (*x).depth = (*x).depth + 1
+    (*x).start[(*x).depth] = n
+}
+
+// what a construct writes is not known where its parts begin and behind it
+fn track(x: *mut Pass, n: u32, code: u32) {
+    if code == op.OP_LOOP { forget_writes(x, n, span.of((*x).src, n).end) }
+    if code == op.OP_LOOP || code == op.OP_IF { enter(x, n) }
+    if code == op.OP_ELSE || code == op.OP_CONTINUING { forget_writes(x, (*x).start[(*x).depth], span.of((*x).src, (*x).start[(*x).depth]).end) }
+    if code == op.OP_ENDIF || code == op.OP_ENDLOOP {
+        forget_writes(x, (*x).start[(*x).depth], n)
+        (*x).depth = (*x).depth - 1
+    }
+}
+
+fn whole(x: *mut Pass) -> bool {
+    var changed: bool = false
+    var n: u32 = 0
+    while n < (*(*x).src).n {
+        let code: u32 = prog.ins_op((*x).src, n)
+        if code == op.OP_LOOP && unroll(x, n, span.of((*x).src, n)) {
+            n = span.of((*x).src, n).end + 1
+            changed = true
+            continue
+        }
+        learn(x, n)
+        track(x, n, code)
+        copy(x, n)
+        n = n + 1
+    }
+    return changed
+}
+
+// true = a loop is gone
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    let cells: usize = (*src).n as usize
+    let vars: usize = (*src).nvars as usize
+    let bytes: usize = (cells * 2 + vars * 2) * 4 + 8
+    let mem: u64 = rt.heap_alloc(bytes)
+    if mem == 0 {
+        (*dst).full = true
+        return false
+    }
+    let tables: u64 = mem + (cells as u64) * 8
+    var x: Pass = Pass {
+        dst: dst, src: src, map: map, known: mem, value: mem + (cells as u64) * 4, var_known: tables, var_value: tables + (vars as u64) * 4, copies: true, copied: 0,
+        start: [0 as u32; 64], depth: 0,
+    }
+    var v: usize = 0
+    while v < vars { // variables start at zero
+        rt.st32(x.var_known, v, 1)
+        rt.st32(x.var_value, v, 0)
+        v = v + 1
+    }
+    let changed: bool = whole(&x)
+    rt.heap_free(mem, bytes)
+    return changed
+}
