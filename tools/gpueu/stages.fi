@@ -123,6 +123,7 @@ fn facing(which: u32, lanes: u32, back: bool) -> bool {
     prog.ctl(&p, op.OP_KILL)
     prog.ctl(&p, op.OP_ENDIF)
     prog.stout(&p, 0, prog.sel(&p, front, prog.fconst(&p, 1.0f), prog.fconst(&p, 2.0f)))
+    prog.stout(&p, 4, prog.fconst(&p, 0.5f)) // the last target decides about `colored`
     prog.stout(&p, slots.FRAG_DEPTH, prog.fconst(&p, 0.5f))
     var c: Case = empty()
     if !prepare(&p, pixels(which, lanes, 0), &c) { return false }
@@ -142,6 +143,7 @@ fn facing(which: u32, lanes: u32, back: bool) -> bool {
     fine = expect("facing", 0, want, c.m.color[0]) && fine
     fine = expect("facing", last, want, c.m.color[last as usize]) && fine
     fine = expect("depth", last, HALF, c.m.color[(lanes * 4 + last) as usize]) && fine
+    fine = expect("second target", last, HALF, c.m.other[last as usize]) && fine
     return fine && c.shader.discards && c.shader.writes_depth
 }
 
@@ -202,6 +204,33 @@ fn two_colors(which: u32) -> bool {
     while k < 4 {
         fine = expect("first color", 7, bits(k as f32), c.m.color[(k * 8 + 7) as usize]) && fine
         fine = expect("second color", 7, bits((10 + k) as f32), c.m.color[((4 + k) * 8 + 7) as usize]) && fine
+        k = k + 1
+    }
+    return fine
+}
+
+// ---- two targets
+
+fn two_targets(which: u32, lanes: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var k: u32 = 0
+    while k < 4 {
+        prog.stout(&p, k, prog.fconst(&p, k as f32))
+        prog.stout(&p, 4 + k, prog.fconst(&p, (10 + k) as f32))
+        k = k + 1
+    }
+    var c: Case = empty()
+    if !prepare(&p, pixels(which, lanes, 0), &c) { return false }
+    c.m.wide = lanes / 8
+    c.m.dispatched = ((1 as u32) << lanes) - 1
+    c.m.grf[15] = c.m.dispatched
+    if !run(&c) { return false }
+    var fine: bool = true
+    k = 0
+    while k < 4 {
+        let at: usize = ((k + 1) * lanes - 1) as usize
+        fine = expect("first target", lanes - 1, bits(k as f32), c.m.color[at]) && fine
+        fine = expect("second target", lanes - 1, bits((10 + k) as f32), c.m.other[at]) && fine
         k = k + 1
     }
     return fine
@@ -348,6 +377,7 @@ fn main(start: u64) -> i32 {
         let g: u32 = both[i]
         rc = rc | pixel_stage(g, 8) | pixel_stage(g, 16)
         rc = rc | verdict("second color", g, 8, two_colors(g))
+        rc = rc | verdict("two targets", g, 8, two_targets(g, 8)) | verdict("two targets", g, 16, two_targets(g, 16))
         rc = rc | verdict("vertex and instance number", g, 8, numbers(g))
         rc = rc | verdict("ids of a workgroup", g, 8, workgroup(g))
         i = i + 1

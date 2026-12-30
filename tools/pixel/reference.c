@@ -39,6 +39,14 @@ static const struct isl_device *device(uint32_t id)
 
 static enum isl_tiling tiling(uint32_t mode) { return mode == 0 ? ISL_TILING_LINEAR : mode == 1 ? ISL_TILING_W : ISL_TILING_Y0; }
 
+/* a volume in tiles only works when every slice starts on a new row of tiles; the smallest distance isl would take tells the step */
+static bool is_allowed(const struct isl_surf *s, uint32_t distance)
+{
+    struct isl_tile_info tile;
+    isl_surf_get_tile_info(s, &tile);
+    return s->dim != ISL_SURF_DIM_3D || s->tiling == ISL_TILING_LINEAR || distance % tile.logical_extent_el.height == 0;
+}
+
 /* the distances are ours, everything else is what isl derives from the image */
 static struct isl_surf surf(const struct isl_device *dev, const uint32_t *w, isl_surf_usage_flags_t usage)
 {
@@ -52,6 +60,8 @@ static struct isl_surf surf(const struct isl_device *dev, const uint32_t *w, isl
     };
     if (!isl_surf_init_s(dev, &s, &info))
         printf("isl refuses format %u %ux%u\n", w[0], w[2], w[3]);
+    if (!is_allowed(&s, w[6]))
+        printf("slices of a volume %u rows apart, in the middle of a tile\n", w[6]), wrong[1]++;
     s.array_pitch_el_rows = w[6];
     s.image_alignment_el.width = w[7];
     s.image_alignment_el.height = w[8];

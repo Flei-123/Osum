@@ -27,6 +27,9 @@ const WRITE_TARGET: u32 = 0x30000 // sixteen lanes
 const LAST_TARGET: u32 = 0x1000
 const MAX_TARGETS: u32 = 8
 const WRITE_EIGHT_LANES: u32 = 0x400
+const INDEX_GEN12: u32 = 1 << 12 // in the extended description
+const INDEX: u32 = 8 // byte offset in the header of Gen9
+const HEADER_REGISTERS: u32 = 2
 const WRITE_TWO_COLORS: u32 = 0x200 // eight lanes, there is no such message for sixteen
 
 // ---- what the shader needs
@@ -220,25 +223,40 @@ fn is_written(g: *mut gen.Gen, target: u32) -> bool {
     return false
 }
 
+// Blend state and write mask follow the number of the target. Gen9 only reads it from a header, a copy of g0 and g1, whose pixel mask then
+// counts instead of the predicate. Returns the registers in front of the colors.
+fn header(g: *mut gen.Gen, target: u32) -> u32 {
+    if target == 0 || (*g).gen == enc.GEN12 { return 0 }
+    let start: *mut inst.Inst = gen.one(g, inst.MOV, inst.grf(gen.MESSAGE, inst.UD), inst.grf(0, inst.UD))
+    (*start).size = 16
+    (*start).all_lanes = true
+    gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE, INDEX, inst.UD), inst.imm(inst.UD, target)))
+    if (*(*g).out).discards { gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE + 1, COVERAGE, inst.UW), inst.flag_reg(gen.LIVE))) }
+    return HEADER_REGISTERS
+}
+
 fn write(g: *mut gen.Gen, target: u32, last: bool) {
-    gen.results(g, gen.MESSAGE, target * 4, 4)
+    let ahead: u32 = header(g, target)
+    gen.results(g, gen.MESSAGE + ahead, target * 4, 4)
     var words: u32 = 4
     var control: u32 = 0
     if (*g).wide == 1 { control = WRITE_EIGHT_LANES }
     if (*(*g).out).two_colors {
-        gen.results(g, gen.MESSAGE + 4, slots.SECOND_COLOR, 4)
+        gen.results(g, gen.MESSAGE + ahead + 4, slots.SECOND_COLOR, 4)
         words = 8
         control = WRITE_TWO_COLORS
     }
     if (*(*g).out).writes_depth {
-        gen.results(g, gen.MESSAGE + words * (*g).wide, slots.FRAG_DEPTH, 1)
+        gen.results(g, gen.MESSAGE + ahead + words * (*g).wide, slots.FRAG_DEPTH, 1)
         words = words + 1
     }
     let x: *mut inst.Inst = gen.one(g, inst.SENDC, inst.null_reg(inst.UW), inst.grf(gen.MESSAGE, inst.UD))
     (*x).function = inst.SF_RENDER
     (*x).desc = WRITE_TARGET | control | target
     if last { (*x).desc = (*x).desc | LAST_TARGET }
-    (*x).a_len = words * (*g).wide
+    if (*g).gen == enc.GEN12 { (*x).ex_desc = target * INDEX_GEN12 }
+    (*x).header = ahead != 0
+    (*x).a_len = ahead + words * (*g).wide
     (*x).last = last
     if (*(*g).out).discards {
         (*x).predicated = true

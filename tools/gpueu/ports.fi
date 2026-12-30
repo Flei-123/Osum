@@ -5,6 +5,7 @@ import std.rt
 import gpu.ir.eval
 import gpu.eu.inst
 import gpu.eu.gen
+import gpu.eu.enc
 
 export { Machine, machine_new, registers, send, E_REGISTER, E_ILLEGAL, E_MESSAGE, OUTPUT_WORDS }
 
@@ -25,6 +26,7 @@ struct Machine {
     flags: [u32; 2],
     entry: [u32; 1088], // output entries, word * 8 + lane
     color: [u32; 80], // four components (twice with a second color) and depth, each with all lanes
+    other: [u32; 80], // the same of the second target
     colored: u32, // lanes that reached the color target
     fault: u32,
     place: u32,
@@ -34,7 +36,7 @@ fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u3
     // registers nobody filled hold rubbish
     return Machine {
         gen: gen_, shader: shader, env: env, env_high: env, wide: 1, dispatched: lanes, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], entry: [0 as u32; 1088],
-        color: [0 as u32; 80], colored: 0, fault: 0, place: 0,
+        color: [0 as u32; 80], other: [0 as u32; 80], colored: 0, fault: 0, place: 0,
     }
 }
 
@@ -178,13 +180,32 @@ fn write_entry(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     }
 }
 
-fn write_color(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+// The surface comes from the description, blend state and write mask from the number of the target, which stands elsewhere.
+fn target_number(m: *mut Machine, x: *mut inst.Inst) -> u32 {
+    if (*m).gen != enc.GEN9 { return ((*x).ex_desc >> 12) & 7 }
+    if (*x).header { return word(m, (*x).a, 0, 2) }
+    return 0
+}
+
+fn write_color(m: *mut Machine, x: *mut inst.Inst, mask0: u32) {
+    let target: u32 = target_number(m, x)
+    if target != (*x).desc & 255 || target > 1 { (*m).fault = E_MESSAGE }
+    var out: *mut [u32; 80] = &(*m).color
+    if target == 1 { out = &(*m).other }
+    var a: inst.Reg = (*x).a
+    var mask: u32 = mask0
+    var words: u32 = (*x).a_len * 8
+    if (*x).header {
+        mask = (*m).grf[((a.nr + 1) * 8 + 7) as usize] & 0xFFFF
+        a.nr = a.nr + 2
+        words = words - 16
+    }
     let two: bool = (*(*m).shader).two_colors
     if two { check_lanes(m, ((*x).desc >> 8) & 7, 2, 8) } else { check_lanes(m, ((*x).desc >> 8) & 7, 4, 0) }
     let lanes: u32 = 8 * (*m).wide
     var k: u32 = 0
-    while k < (*x).a_len * 8 && k < COLOR_WORDS {
-        if is_on(mask, k % lanes) { (*m).color[k as usize] = word(m, (*x).a, k / lanes, k % lanes) }
+    while k < words && k < COLOR_WORDS {
+        if is_on(mask, k % lanes) { (*out)[k as usize] = word(m, a, k / lanes, k % lanes) }
         k = k + 1
     }
     (*m).colored = mask

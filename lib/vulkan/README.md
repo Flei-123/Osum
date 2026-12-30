@@ -34,6 +34,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `intel/engine.fi` | the open GPU and the job in progress |
 | `intel/shaders.fi` `intel/draws.fi` | pipeline and draw for the GPU |
 | `intel/kernels.fi` `intel/tables.fi` | dispatch for the GPU, buffers and constants as the GPU sees them |
+| `intel/pieces.fi` | small device memory: pieces of shared GPU buffers |
 | `intel/targets.fi` `intel/textures.fi` | images and samplers as the GPU sees them |
 | `intel/blending.fi` `intel/testing.fi` | blend, depth and stencil state in numbers of the hardware |
 

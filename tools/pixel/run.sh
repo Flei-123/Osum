@@ -40,6 +40,7 @@ mutant() { # <name> <file below lib> <sed expression>
     mutant array gpu/gfx/surface.fi 's/ || (\*c).gen != chip.GEN12)/)/' &
     mutant cube gpu/gfx/surface.fi 's/return (\*i).slices \/ 6/return (*i).slices/' &
     mutant distance gpu/gfx/surface.fi 's/(\*i).slice_rows \/ 4/(*i).slice_rows/' &
+    mutant volumestep gpu/pixel/sheet.fi 's/^const VOLUME_STEP: u32 = 32/const VOLUME_STEP: u32 = 4/' &
     mutant depthlevel gpu/gfx/draw/tests.fi 's/rt.st32(c, 7, (\*i).level << 16)/rt.st32(c, 7, 0)/' &
     wait
 } > "$T/mutants"
