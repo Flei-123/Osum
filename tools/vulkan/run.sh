@@ -19,6 +19,7 @@ VK_DRIVER_FILES=$LVP "$D/client" libvulkan.so.1 1 > "$D/lvp.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/lvp.txt" && ck "reference lavapipe: client passes" ok || ck "reference lavapipe: client passes" no
 stdbuf -o0 "$D/client" "$D/libvulkan.so.1" > "$D/ours.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/ours.txt" && ck "OrientOS ICD: client passes" ok || { ck "OrientOS ICD: client passes" no; grep FAIL "$D/ours.txt" | head; }
+grep -q "^VK info device=Nunatak" "$D/ours.txt" && ck "the driver reports its name" ok || ck "the driver reports its name" no
 c=$(grep -c "^VK ok" "$D/ours.txt"); [ "$c" -ge 25 ] && ck "at least 25 client checks ok ($c)" ok || ck "at least 25 client checks ok ($c)" no
 grep "^VK case" "$D/lvp.txt" > "$D/lvp.cases"; grep "^VK case" "$D/ours.txt" > "$D/ours.cases"
 [ "$(wc -l < "$D/ours.cases")" -ge 5 ] && cmp -s "$D/lvp.cases" "$D/ours.cases" && ck "readback hashes == lavapipe (5 cases, byte identical)" ok || { ck "readback hashes == lavapipe (5 cases, byte identical)" no; diff "$D/lvp.cases" "$D/ours.cases" | head -6; }
