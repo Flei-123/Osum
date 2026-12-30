@@ -564,3 +564,17 @@ Proposal: move composition into one user process
   mappings; an importer without LLC snooping would show stale lines). It needs a new kernel AND a rebuilt `lkpi-i915`
   package on the HP, with someone in front of the screen.
 
+### 17.3 Window pictures and the window list (30.12.)
+
+- Every window picture is a shared-memory object (`ui/wm/wmbuffer.fi`), so `OSUM_IOCTL_SHM_EXPORT` can reach any
+  window, not only attached client buffers.
+- The window list for a compositor is the table page (`WM_TABFD`), not a second op: `WM_COMP` / `CP_TAKE` republishes it
+  and adds one damage word per window slot (word 400 + slot, `x0 | y0 << 16 | x1 << 32 | y1 << 48`), row word 11 bit 48
+  says the alpha channel counts. A picture descriptor comes from `WM_BUFFD`; a new object number in row word 9 means
+  "read all of it". Gate `shared`.
+- **Open before a GPU compositor can use it:** `WM_BUFFD` hands out a READ-ONLY descriptor and the module's export
+  wants a writable one (`drmrt/shm_export.c`, `modshm.pin`): either the export accepts read-only descriptors for a
+  read-only dma-buf, or the attached compositor gets a writable descriptor. While a compositor is attached the kernel
+  still composes into its back buffer; skipping that for a GPU compositor, and recomposing everything when it dies,
+  is part of the same step.
+

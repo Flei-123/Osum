@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The window list of a compositor (WM_COMP / CP_TAKE), probed by shmtest (gate tools/comp/shared.sh): the table page
+// names a shared object for every window and carries the damage inside each window since the last take.
+profile kernel
+
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import ulib
+import uikit.uisys
+
+export { run, R_REFUSED, R_ATTACH, R_RECT, R_IDLE, R_OWNED_FD, R_OWNED_ATTACH, RESULTS }
+
+const WM_COMP: u64 = 2144
+const CP_ATTACH: u64 = 0
+const CP_DETACH: u64 = 4
+const CP_TAKE: u64 = 11
+const WM_BUFFD: u64 = 2143
+
+const TAB_HEAD: u64 = 16
+const TAB_ROW: u64 = 12
+const TAB_DMG: u64 = 400
+
+const R_REFUSED: u64 = 0
+const R_ATTACH: u64 = 1
+const R_RECT: u64 = 2
+const R_IDLE: u64 = 3
+const R_OWNED_FD: u64 = 4
+const R_OWNED_ATTACH: u64 = 5
+const RESULTS: u64 = 6
+
+// the rectangle damaged below, packed the way the table page carries it
+const BOX: u64 = 10 | (20 << 16) | (40 << 32) | (60 << 48)
+
+fn word(t: u64, k: u64) -> u64 {
+    return __mmio_read64((t + k * 8) as *mut u64)
+}
+
+// ~0 when the window has no row.
+fn damage_of(t: u64, id: u64) -> u64 {
+    var k: u64 = 0
+    while k < word(t, 2) && k < 32 {
+        let w0: u64 = word(t, TAB_HEAD + k * TAB_ROW)
+        if (w0 & 0xFFFFFFFF) == id {
+            return word(t, TAB_DMG + (w0 >> 32))
+        }
+        k = k + 1
+    }
+    return 0xFFFFFFFFFFFFFFFF
+}
+
+fn take() -> u64 {
+    return uisys.sys3w(WM_COMP, CP_TAKE, 0, 0)
+}
+
+fn flag(yes: bool) -> u64 {
+    if yes {
+        return 1
+    }
+    return 0
+}
+
+// A window without a client buffer has a picture all the same, and no window may adopt it as its own buffer.
+fn owned_window(h: u64, out: u64) {
+    var title: [u8; 6] = "owned\0"
+    let o: u64 = uisys.sys5(hostwinp.WM_CREATE, (40 << 16) | 40, (64 << 16) | 64, (&title[0 as usize]) as u64, 0, 0)
+    if ulib.bad(o) || o == 0 {
+        return
+    }
+    let fd: u64 = uisys.sys3w(WM_BUFFD, uisys.sys3w(hostwinp.WM_INFO, o, hostwinp.WI_ID, 0), 0, 0)
+    __mmio_write64((out + R_OWNED_FD * 8) as *mut u64, flag(!ulib.bad(fd)))
+    if !ulib.bad(fd) {
+        let r: u64 = uisys.sys3w(hostwinp.WM_SETBUF, h, fd, 0)
+        __mmio_write64((out + R_OWNED_ATTACH * 8) as *mut u64, flag(ulib.bad(r)))
+        hostwin.shm_close(fd)
+    }
+    let _c: u64 = uisys.sys3w(hostwinp.WM_CLOSE, o, 0, 0)
+}
+
+// `h` / `id`: a window with a client buffer at least 40 x 60; `t`: the mapped table page; `out`: RESULTS words.
+fn run(h: u64, id: u64, t: u64, out: u64) {
+    __mmio_write64((out + R_REFUSED * 8) as *mut u64, flag(ulib.bad(take())))
+    let a: u64 = uisys.sys3w(WM_COMP, CP_ATTACH, 0, 0)
+    __mmio_write64((out + R_ATTACH * 8) as *mut u64, flag(a == 0))
+    if a != 0 {
+        return
+    }
+    let _drain: u64 = take()
+    let _d: u64 = hostwin.win_damage(h, 10, 20, 30, 40)
+    let _s: u64 = take()
+    __mmio_write64((out + R_RECT * 8) as *mut u64, flag(damage_of(t, id) == BOX))
+    let _i: u64 = take()
+    __mmio_write64((out + R_IDLE * 8) as *mut u64, flag(damage_of(t, id) == 0))
+    owned_window(h, out)
+    let _x: u64 = uisys.sys3w(WM_COMP, CP_DETACH, 0, 0)
+}

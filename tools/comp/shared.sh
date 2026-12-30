@@ -54,6 +54,12 @@ TSH=$(val "$S" t-shm 3)
 [ "$(val "$S" b-write-no 3)" = 1 ] && ok "COUNTER-PROOF: the buffer cannot be mapped writable through WM_BUFFD" || bad "WM_BUFFD mapping was writable"
 L=$(val "$S" leak 3)
 [ -n "$L" ] && [ "$L" -lt 63 ] && ok "no leak over 20 windows of 63 frames: $L frames missing (a leak would be about 1260)" || bad "leak: '$L' frames"
+took() { awk -v k="$1" '$1=="shmtest:" && $2=="take" && $3==k {print $4}' "$S" | tr -d '\r'; }
+[ "$(took 0)" = 1 ] && ok "COUNTER-PROOF: CP_TAKE is refused to a task that is not the compositor" || bad "CP_TAKE without attaching: '$(took 0)'"
+[ "$(took 1)" = 1 ] && [ "$(took 2)" = 1 ] && ok "CP_TAKE names exactly the damaged rectangle of the window" || bad "CP_TAKE damage box: attach '$(took 1)' box '$(took 2)'"
+[ "$(took 3)" = 1 ] && ok "a second CP_TAKE without a change names no damage" || bad "stale damage: '$(took 3)'"
+[ "$(took 4)" = 1 ] && ok "a window without a client buffer has a picture descriptor too" || bad "no descriptor for a window of the window manager: '$(took 4)'"
+[ "$(took 5)" = 1 ] && ok "COUNTER-PROOF: that picture cannot be attached as another window's buffer" || bad "a window picture was attached as a client buffer: '$(took 5)'"
 [ "$(val "$S" done 3)" = 1 ] && ok "shmtest ran to the end" || bad "shmtest did not finish"
 
 # the screenshot: the gradient is on the screen where the client area begins
