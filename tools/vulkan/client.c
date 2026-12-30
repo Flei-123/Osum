@@ -168,7 +168,7 @@ int main(int argc, char **argv)
     if (qn > 8) qn = 8;
     vkGetPhysicalDeviceQueueFamilyProperties(pd, &qn, qp);
     for (uint32_t i = 0; i < qn; i++) if (qp[i].queueFlags & VK_QUEUE_TRANSFER_BIT) { qf = i; break; }
-    check("queue family with transfer", qn >= 1 && (qp[qf].queueFlags & VK_QUEUE_TRANSFER_BIT));
+    check("queue family with graphics, compute and transfer, nothing sparse", qn >= 1 && (qp[qf].queueFlags & 7) == 7 && (mode || !(qp[qf].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT)));
     float prio = 1.0f;
     VkDeviceQueueCreateInfo dq = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = qf, .queueCount = 1, .pQueuePriorities = &prio };
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &dq };
