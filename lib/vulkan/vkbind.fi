@@ -8,8 +8,10 @@ import vulkan.vkobj
 import vulkan.vkres
 import vulkan.vkimage
 import vulkan.vkdesc
+import vulkan.vktexel
+import spirv.ir.texel
 
-export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, SLOT_PUSH, SETS, PUSH_BYTES }
+export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, is_private, SETS, PUSH_BYTES }
 
 const SLOTS: u32 = 256
 const SETS: usize = 7
@@ -24,6 +26,7 @@ struct Bindings {
     offset: [u64; 224], // dynamic offset per set and binding
     pushed: [u64; 16],
     sizes: [u32; 64], // four words per texture unit
+    texels: [u32; 224], // per slot: log2 of the bytes of a pixel of a buffer view
     stale: bool,
 }
 
@@ -70,13 +73,14 @@ fn push(b: *mut Bindings, rec: u64) {
     rt.mem_copy((&(*b).pushed[0]) as u64 + at, rec + 24, n as usize)
 }
 
-fn put_memory(b: *mut Bindings, slot: u32, d: u64, dynamic: u64) {
-    let buffer: u64 = rt.ld64(d, 1)
+// tables of this driver, not memory of the application: a GPU needs a copy for every draw
+fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == texel.SLOT_TEXELS }
+
+fn put_memory(b: *mut Bindings, slot: u32, buffer: u64, start: u64, bytes: u64) {
     let base: u64 = vkres.buffer_at(buffer)
     let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
-    let start: u64 = rt.ld64(d, 2) + dynamic
     if base == 0 || start >= size { return }
-    var n: u64 = rt.ld64(d, 3)
+    var n: u64 = bytes
     if n > size - start { n = size - start }
     put_buffer(b, slot, base + start, n)
 }
@@ -94,7 +98,12 @@ fn refresh_set(b: *mut Bindings, number: usize) {
         let slot: usize = number * PER_SET + binding
         let d: u64 = vkdesc.set_slot((*b).set[number], binding)
         let t: u64 = rt.ld64(d, 0)
-        if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot as u32, d, (*b).offset[slot]) }
+        if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot as u32, rt.ld64(d, 1), rt.ld64(d, 2) + (*b).offset[slot], rt.ld64(d, 3)) }
+        if t == vkdesc.T_TEXELS {
+            let view: u64 = rt.ld64(d, 1)
+            put_memory(b, slot as u32, vktexel.buffer(view), vktexel.offset(view), vktexel.bytes(view))
+            (*b).texels[slot] = vktexel.shift_of(view)
+        }
         binding = binding + 1
     }
 }
@@ -104,6 +113,7 @@ fn refresh(b: *mut Bindings) {
     (*b).stale = false
     rt.mem_set((*b).table, 0 as u8, table_bytes())
     put_buffer(b, SLOT_PUSH, (&(*b).pushed[0]) as u64, PUSH_BYTES)
+    put_buffer(b, texel.SLOT_TEXELS, (&(*b).texels[0]) as u64, (SETS * PER_SET) as u64 * 4)
     put_buffer(b, sample.UNIT_BUFFER, (&(*b).sizes[0]) as u64, 256)
     var number: usize = 0
     while number < SETS {

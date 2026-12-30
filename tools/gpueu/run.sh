@@ -52,7 +52,6 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random uniformword uniform.fi 's/^const COUNT_UP: u32 = 0x76543210/const COUNT_UP: u32 = 0x67543210/' &
     mutant random uniformwritten uniform.fi 's/= !prog.writes_buffers((\*g).p)/= true/' &
     mutant random flatplace pixel.fi 's/(slot \& 1) \* 16 + 12/(slot \& 1) * 16 + 8/' &
-    mutant random returned ../ir/regs/live.fi 's/assign(l, NOW, AT_EXIT)/clear(l, NOW)/' &
     wait
     mutant random unsure lower.fi 's/(depth != 0 || returned)/returned/' &
     mutant random weights16 pixel.fi 's/weights + k \* 2 + 1/weights + 1/' &

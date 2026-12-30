@@ -19,14 +19,12 @@ const MAX_DEPTH: u32 = 64
 
 // sets of variables: one bit each. Per open block: behind it, then ELSE or CONTINUING
 const NOW: u32 = 0
-const AT_EXIT: u32 = 1 // what is still read where RET leads to
-const BLOCKS: u32 = 2
-const SETS: usize = 130
+const BLOCKS: u32 = 1
+const SETS: usize = 129
 
 struct Live {
     p: *mut prog.Prog,
     s: *mut shape.Shape,
-    exit: u32, // instruction where lanes go on after RET, p.n = nowhere
     mem: u64,
     bytes: usize,
     sets: u64,
@@ -125,7 +123,6 @@ fn leave(l: *mut Live, i: u32) {
     let end: u32 = shape.end((*l).s, i)
     cover(l, NOW, i, end)
     cover(l, behind(d), i, end)
-    if shape.flags((*l).s, i) & shape.RETIRES != 0 { cover(l, AT_EXIT, i, end) }
 }
 
 fn innermost_loop(l: *mut Live) -> u32 {
@@ -135,8 +132,8 @@ fn innermost_loop(l: *mut Live) -> u32 {
 }
 
 fn jump(l: *mut Live, code: u32) {
-    if code == op.OP_KILL { clear(l, NOW) }
-    else if code == op.OP_RET { assign(l, NOW, AT_EXIT) }
+    // a lane that returns reads at most its results, and those it has not written are undefined
+    if code == op.OP_KILL || code == op.OP_RET { clear(l, NOW) }
     else if code == op.OP_BREAK { assign(l, NOW, behind(innermost_loop(l))) }
     else { assign(l, NOW, middle(innermost_loop(l))) }
 }
@@ -156,7 +153,6 @@ fn visit(l: *mut Live, i: u32) {
     else if code == op.OP_CONTINUING { assign(l, middle((*l).depth - 1), NOW) }
     else if code == op.OP_IF || code == op.OP_LOOP { leave(l, i) }
     else if code >= op.OP_BREAK && code <= op.OP_RET { jump(l, code) }
-    if i == (*l).exit { assign(l, AT_EXIT, NOW) }
 }
 
 // ---- the whole way
@@ -174,13 +170,13 @@ fn note_zeros(l: *mut Live) {
 }
 
 // p must be verified. mem 0 = out of memory
-fn live_new(p: *mut prog.Prog, s: *mut shape.Shape, exit: u32) -> Live {
+fn live_new(p: *mut prog.Prog, s: *mut shape.Shape) -> Live {
     let rows: usize = ((*p).nvars as usize) * 12
     let words: usize = ((*p).nvars as usize) / 32 + 1
     let bytes: usize = rows + SETS * words * 4
     let mem: u64 = rt.heap_alloc(bytes)
     var l: Live = Live {
-        p: p, s: s, exit: exit, mem: mem, bytes: bytes, sets: mem + (rows as u64), words: words, depth: 0, is_loop: [false; 64],
+        p: p, s: s, mem: mem, bytes: bytes, sets: mem + (rows as u64), words: words, depth: 0, is_loop: [false; 64],
     }
     if mem == 0 { return l }
     rt.mem_set(mem, 0 as u8, bytes)

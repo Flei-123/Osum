@@ -3,11 +3,15 @@
 
 typedef struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSet set; } Kernel;
 
+static VkBufferView g_texels[3]; // the next kernel reads these at bindings 2, 3 and 4 if the first one is set
+
 static Kernel mkkernel(const char *name, const VkSpecializationInfo *constants, const Buf *out, const Buf *in)
 {
     Kernel k;
-    VkDescriptorSetLayoutBinding b[2] = { { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 } };
-    VkDescriptorSetLayoutCreateInfo li = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
+    VkDescriptorSetLayoutBinding b[5] = { { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 },
+        { 2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 3, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 },
+        { 4, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 } };
+    VkDescriptorSetLayoutCreateInfo li = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = b };
     VkDescriptorSetLayout dsl;
     vkCreateDescriptorSetLayout(dev, &li, 0, &dsl);
     VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 };
@@ -18,8 +22,8 @@ static Kernel mkkernel(const char *name, const VkSpecializationInfo *constants, 
     char label[64];
     snprintf(label, sizeof label, "%s pipeline", name);
     check(label, vkCreateComputePipelines(dev, 0, 1, &ci, 0, &k.pipe) == VK_SUCCESS && k.pipe);
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 };
-    VkDescriptorPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &ps };
+    VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 }, { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 3 } };
+    VkDescriptorPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = ps };
     VkDescriptorPool pool;
     vkCreateDescriptorPool(dev, &pi, 0, &pool);
     VkDescriptorSetAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &dsl };
@@ -27,6 +31,10 @@ static Kernel mkkernel(const char *name, const VkSpecializationInfo *constants, 
     VkDescriptorBufferInfo bi[2] = { { out->b, 0, VK_WHOLE_SIZE }, { in->b, 0, VK_WHOLE_SIZE } };
     VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = k.set, .descriptorCount = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = bi };
     vkUpdateDescriptorSets(dev, 1, &w, 0, 0);
+    for (uint32_t i = 0; i < 3 && g_texels[0]; i++) {
+        VkWriteDescriptorSet t = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = k.set, .dstBinding = 2 + i, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, .pTexelBufferView = &g_texels[i] };
+        vkUpdateDescriptorSets(dev, 1, &t, 0, 0);
+    }
     return k;
 }
 
@@ -123,10 +131,41 @@ static void case_verts(const Buf *grid)
     finish(&t, "verts", &rb);
 }
 
+static VkBufferView view_of(const Buf *b, VkFormat format, VkDeviceSize offset, VkDeviceSize range)
+{
+    VkBufferViewCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = b->b, .format = format, .offset = offset, .range = range };
+    VkBufferView v = 0;
+    check("vkCreateBufferView", vkCreateBufferView(dev, &ci, 0, &v) == VK_SUCCESS && v);
+    return v;
+}
+
+static void case_texels(void)
+{
+    uint32_t ones[128];
+    int32_t pairs[200];
+    float colors[16 * 6][4];
+    for (int i = 0; i < 128; i++) ones[i] = 0xFF000000u | (uint32_t)i * 0x020103u;
+    for (int i = 0; i < 100; i++) { pairs[2 * i] = i; pairs[2 * i + 1] = -2 * i; }
+    for (int i = 0; i < 16 * 6; i++) for (int c = 0; c < 4; c++) colors[i][c] = c == 3 ? 1.0f : (float)((i * (c + 3)) % 17) / 16.0f;
+    Buf a = mkvec(ones, sizeof ones, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT), b = mkvec(pairs, sizeof pairs, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT);
+    Buf c = mkvec(colors, sizeof colors, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT), out = mkbuf(W * H * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    g_texels[0] = view_of(&a, VK_FORMAT_R32_UINT, 256, VK_WHOLE_SIZE);
+    g_texels[1] = view_of(&b, VK_FORMAT_R32G32_SINT, 0, VK_WHOLE_SIZE);
+    g_texels[2] = view_of(&c, VK_FORMAT_R32G32B32A32_SFLOAT, 0, sizeof colors);
+    Kernel k = mkkernel("texels.comp", 0, &out, &out);
+    g_texels[0] = 0;
+    begin();
+    use_kernel(&k, W, H);
+    vkCmdDispatch(cb, W * H / 8, 1, 1);
+    submit_kernels("texels");
+    write_picture("texels", out.p, 0);
+}
+
 static void case_kernels(void)
 {
     Buf grid = mkbuf(W * H * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     case_grid(&grid);
     case_blur(&grid);
     case_verts(&grid);
+    case_texels();
 }

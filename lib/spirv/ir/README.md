@@ -14,14 +14,15 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 | `mem.fi` | variables, access chains, interface, buffers, image handles |
 | `alu.fi` `bits.fi` | arithmetic, conversions, vectors, matrices, bit fields |
 | `glsl.fi` `pack.fi` `matrix.fi` | GLSL.std.450 |
-| `image.fi` | texture reads |
+| `image.fi` `texel.fi` | texture reads, reads from buffer views |
 | `flow.fi` `switch.fi` `nest.fi` `phi.fi` | control flow, exits through several loops, phis, inlined calls |
 
 ## Slots
 
 - Shader interface: `location * 4 + component` below 128. Built-ins: Position 128, PointSize 132, ClipDistance 136, VertexIndex 144,
   InstanceIndex 145, FragCoord 148, PointCoord 152, FrontFacing 154, FragDepth 156, compute ids 160-176, CullDistance 180.
-- Buffers and textures: `set * 32 + binding` with set < 7; push constants are buffer 255.
+- Buffers and textures: `set * 32 + binding` with set < 7; push constants are buffer 255, the pixel sizes of buffer
+  views 252, the sizes of textures 253 (CPU only).
 
 Not supported yet (reported as `F_UNSUPPORTED`): storage images, atomics, texture gradients and offsets, shadow samplers, arrays of
 textures, runtime array length, 16 and 64 bit types.

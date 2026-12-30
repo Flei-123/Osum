@@ -3,14 +3,14 @@
 import std.rt
 import vulkan.vkobj
 
-export { vkCreateDescriptorSetLayout, vkDestroyDescriptorSetLayout, vkCreatePipelineLayout, vkDestroyPipelineLayout, vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, set_slot, slots, dynamic, SLOT_COUNT, MAX_DYNAMIC, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE }
+export { vkCreateDescriptorSetLayout, vkDestroyDescriptorSetLayout, vkCreatePipelineLayout, vkDestroyPipelineLayout, vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, set_slot, slots, dynamic, SLOT_COUNT, MAX_DYNAMIC, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE, T_TEXELS }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const VK_UNIFORM_DYNAMIC: u32 = 8
 const VK_STORAGE_DYNAMIC: u32 = 9
 const SLOT_COUNT: usize = 32 // bindings of a set, as many as lib/spirv/ir can tell apart
 const MAX_DYNAMIC: usize = 8 // in one set, as many as a recorded command has room for
-const SLOT_BYTES: usize = 32 // type, then buffer, offset, size or view, sampler
+const SLOT_BYTES: usize = 32 // type, then buffer, offset, size or view, sampler or buffer view
 // fields of the objects
 const LAYOUT_DYNAMIC: usize = 0 // mask of the bindings with a dynamic offset
 const LAYOUT_SLOTS: usize = 1 // highest binding + 1
@@ -26,6 +26,8 @@ const T_COMBINED: u64 = 2
 const T_SAMPLED: u64 = 3
 const T_UNIFORM: u64 = 4
 const T_STORAGE: u64 = 5
+const T_TEXELS: u64 = 6
+const VK_UNIFORM_TEXEL_BUFFER: u32 = 4
 
 fn plain_object(kind: u64, out: u64) -> i32 {
     let h: u64 = vkobj.obj_new(kind)
@@ -179,6 +181,7 @@ fn slot_type(vk_type: u32) -> u64 {
     if vk_type == 0 as u32 { return T_SAMPLER }
     if vk_type == 1 as u32 { return T_COMBINED }
     if vk_type == 2 as u32 { return T_SAMPLED }
+    if vk_type == VK_UNIFORM_TEXEL_BUFFER { return T_TEXELS }
     if vk_type == 6 as u32 { return T_UNIFORM }
     if vk_type == 8 as u32 { return T_UNIFORM }
     if vk_type == 7 || vk_type == VK_STORAGE_DYNAMIC { return T_STORAGE }
@@ -193,12 +196,14 @@ fn write_one(w: u64) {
     let t: u64 = slot_type(rt.ld32(w + 36 as u64, 0))
     let pimg: u64 = rt.ld64(w + 40 as u64, 0)
     let pbuf: u64 = rt.ld64(w + 48 as u64, 0)
+    let views: u64 = rt.ld64(w + 56, 0)
     var i: u32 = 0 as u32
     while i < count {
         let s: u64 = set_slot(set, (binding + elem + i) as usize)
         if s != 0 as u64 {
             rt.st64(s, 0, t)
-            if t == T_UNIFORM || t == T_STORAGE {
+            if t == T_TEXELS { rt.st64(s, 1, rt.ld64(views, i as usize)) }
+            else if t == T_UNIFORM || t == T_STORAGE {
                 let g: u64 = pbuf + (i as u64) * 24 as u64
                 rt.st64(s, 1, rt.ld64(g, 0))
                 rt.st64(s, 2, rt.ld64(g, 1))

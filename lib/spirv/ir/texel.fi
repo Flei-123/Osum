@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/texel.fi -- texelFetch from a buffer becomes ordinary loads. The module does not say how large a pixel is, that depends on the
+// view the application binds: the buffer SLOT_TEXELS holds one word per slot, log2 of the bytes of a pixel.
+
+import spirv.spv
+import spirv.parse
+import spirv.ir.state
+import gpu.ir.op
+import gpu.ir.prog
+
+export { is_buffer, fetch, SLOT_TEXELS }
+
+const SLOT_TEXELS: u32 = 252
+const F_ONE: u32 = 0x3F800000
+
+fn is_buffer(f: *mut state.Fe, image: u32) -> bool {
+    let m: *mut parse.Module = (*f).m
+    let t: u32 = state.type_id(f, image)
+    return parse.def_op(m, t) == spv.OP_TYPEIMAGE && parse.w32(m, parse.def_pos(m, t) + 3) == spv.DIM_BUFFER
+}
+
+// what a component reads that the format does not have: 0, 0, 1
+fn missing(p: *mut prog.Prog, ty: u32, c: u32) -> u32 {
+    var bits: u32 = 0
+    if c == 3 { bits = 1 }
+    if c == 3 && ty == op.T_F { bits = F_ONE }
+    return prog.emit(p, op.OP_CONST, ty, op.NONE, op.NONE, bits)
+}
+
+// component c is there when a pixel has more than 4 * c bytes
+fn smallest_shift(c: u32) -> u32 {
+    if c == 1 { return 3 }
+    return 4
+}
+
+fn fetch(f: *mut state.Fe, id: u32, slot: u32, index: u32) {
+    let p: *mut prog.Prog = (*f).p
+    let number: u32 = parse.comp_type((*f).m, state.type_id(f, id))
+    var ty: u32 = op.T_I
+    if parse.def_op((*f).m, number) == spv.OP_TYPEFLOAT { ty = op.T_F }
+    let shift: u32 = prog.ldbuf(p, op.T_I, SLOT_TEXELS, prog.iconst(p, slot * 4))
+    let at: u32 = prog.bin(p, op.OP_SHL, index, shift)
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        var v: u32 = prog.ldbuf(p, ty, slot, prog.bin(p, op.OP_IADD, at, prog.iconst(p, c * 4)))
+        if c != 0 { v = prog.sel(p, prog.bin(p, op.OP_ULE, prog.iconst(p, smallest_shift(c)), shift), v, missing(p, ty, c)) }
+        state.set(f, id, c, v)
+        c = c + 1
+    }
+}
