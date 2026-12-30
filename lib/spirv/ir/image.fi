@@ -5,19 +5,19 @@ import spirv.spv
 import spirv.parse
 import spirv.images
 import spirv.ir.state
-import spirv.ir.mem
+import spirv.ir.handle
 import spirv.ir.picture
 import gpu.ir.op
 import gpu.ir.prog
 
-export { translate }
+export { translate, write, atomic }
 
 const DIM_CUBE: u32 = 3
 const DIM_SUBPASS: u32 = 6
 const SLOT_FRAG_COORD: u32 = 148
 const CORNER: u32 = 3 // of a gather: the texel left of and above the others
 
-struct Reader { f: *mut state.Fe, o: u32, r: images.Read, t: images.Type, h: mem.Handle }
+struct Reader { f: *mut state.Fe, o: u32, r: images.Read, t: images.Type, h: handle.Handle }
 
 fn as_float(f: *mut state.Fe, v: u32) -> u32 {
     if prog.ins_ty((*f).p, v) == op.T_F { return v }
@@ -46,8 +46,18 @@ fn place(q: *mut Reader) -> [u32; 4] {
     if n == 1 && images.is_whole((*q).o) { at[1] = prog.fconst(p, 0.0f) }
     if n == 1 && !images.is_whole((*q).o) { at[1] = prog.fconst(p, 0.5f) }
     if (*q).t.dim == DIM_CUBE { at[3] = prog.fconst(p, 0.0f) } // tells a cube from other pictures with three coordinates
-    if (*q).t.arrayed { at[picture.layer_at((*q).t.dim) as usize] = component(q, (*q).r.coordinate, n) }
+    let layer: usize = picture.layer_at((*q).t.dim) as usize
+    if (*q).t.arrayed { at[layer] = component(q, (*q).r.coordinate, n) }
+    if (*q).t.many { at[layer] = with_sample(q, at[layer]) }
     return at
+}
+
+// the samples of a pixel lie in layers behind each other
+fn with_sample(q: *mut Reader, layer: u32) -> u32 {
+    let p: *mut prog.Prog = (*(*q).f).p
+    let sample: u32 = component(q, images.operand((*(*q).f).m, &(*q).r, images.SAMPLE, 0), 0)
+    if layer == op.NONE { return sample }
+    return prog.tri(p, op.OP_FMAD, layer, prog.fconst(p, images.SAMPLES as f32), sample)
 }
 
 fn is_constant(q: *mut Reader, id: u32, n: u32) -> bool {
@@ -97,6 +107,11 @@ fn level(q: *mut Reader, x: *mut prog.Texture) {
     }
     if images.is_whole((*q).o) {
         (*x).mode = prog.TEX_FETCH
+        if (*q).o == images.READ && (*q).t.dim != DIM_SUBPASS {
+            (*x).mode = prog.TEX_READ
+            (*x).lod = op.NONE
+            return
+        }
         if (*x).lod == op.NONE { (*x).lod = prog.fconst((*(*q).f).p, 0.0f) }
     }
 }
@@ -143,7 +158,8 @@ fn query_level(f: *mut state.Fe, pos: usize) {
     let r: images.Read = images.Read { image: parse.w32(m, pos + 3), coordinate: parse.w32(m, pos + 4), extra: 0, mask: 0, first: 0 }
     var t: images.Type = images.type_of(m, state.type_id(f, r.image))
     t.arrayed = false
-    var q: Reader = Reader { f: f, o: images.QUERY_LOD, r: r, t: t, h: mem.handle(f, r.image) }
+    var q: Reader = Reader { f: f, o: images.QUERY_LOD, r: r, t: t, h: handle.find(f, r.image) }
+    if q.h.pick != op.NONE { state.fail(f, state.F_UNSUPPORTED) }
     if (*f).err != 0 { return }
     var x: prog.Texture = prog.texture_new(q.h.image, q.h.sampler, prog.TEX_QUERY)
     x.at = place(&q)
@@ -151,6 +167,95 @@ fn query_level(f: *mut state.Fe, pos: usize) {
     state.set(f, id, 0, first)
     state.set(f, id, 1, first + 1)
     state.bind(f, id)
+}
+
+fn read(q: *mut Reader, id: u32) {
+    let f: *mut state.Fe = (*q).f
+    if (*q).r.mask & images.CONST_OFFSETS != 0 {
+        gather_apart(q, id)
+        return
+    }
+    var x: prog.Texture = describe(q)
+    let first: u32 = prog.texture((*f).p, &x)
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        set_result(q, id, c, first + c)
+        c = c + 1
+    }
+}
+
+// The number of the image is only known at run time: every image has its own read, and one of them runs. What a wrong number shows is
+// undefined, but it must not be left over from another pixel.
+fn read_picked(q: *mut Reader, id: u32) {
+    let f: *mut state.Fe = (*q).f
+    let p: *mut prog.Prog = (*f).p
+    let all: handle.Handle = (*q).h
+    let t: u32 = state.type_id(f, id)
+    let n: u32 = state.leaves(f, t)
+    var kept: [u32; 4] = [0; 4]
+    var c: u32 = 0
+    while c < n {
+        kept[c as usize] = prog.var_new(p, state.kind_of(f, t, c))
+        prog.vset(p, kept[c as usize], prog.emit(p, op.OP_CONST, state.kind_of(f, t, c), op.NONE, op.NONE, 0))
+        c = c + 1
+    }
+    var k: u32 = 0
+    while k < all.many && (*f).err == 0 {
+        (*q).h = handle.element(&all, k)
+        prog.begin_if(p, prog.bin(p, op.OP_IEQ, all.pick, prog.iconst(p, k)))
+        read(q, id)
+        c = 0
+        while c < n {
+            prog.vset(p, kept[c as usize], state.unbound(f, id, c))
+            c = c + 1
+        }
+        prog.ctl(p, op.OP_ENDIF)
+        k = k + 1
+    }
+    c = 0
+    while c < n {
+        state.set(f, id, c, prog.vget(p, kept[c as usize]))
+        c = c + 1
+    }
+}
+
+fn as_bits(f: *mut state.Fe, v: u32) -> u32 {
+    if prog.ins_ty((*f).p, v) == op.T_F { return v }
+    return prog.un((*f).p, op.OP_BITF, v)
+}
+
+fn write(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let r: images.Read = images.Read { image: parse.w32(m, pos + 1), coordinate: parse.w32(m, pos + 2), extra: 0, mask: 0, first: 0 }
+    let h: handle.Handle = handle.find(f, r.image)
+    if h.pick != op.NONE { state.fail(f, state.F_UNSUPPORTED) }
+    if (*f).err != 0 { return }
+    var q: Reader = Reader { f: f, o: images.READ, r: r, t: images.storage_shape(images.type_of(m, state.type_id(f, r.image))), h: h }
+    var at: [u32; 4] = place(&q)
+    let texel: u32 = parse.w32(m, pos + 3)
+    let n: u32 = state.leaves(f, state.type_id(f, texel))
+    var color: [u32; 4] = [prog.fconst((*f).p, 0.0f); 4]
+    var c: u32 = 0
+    while c < n && c < 4 {
+        color[c as usize] = as_bits(f, state.get(f, texel, c))
+        c = c + 1
+    }
+    if (*f).err == 0 { prog.texture_store((*f).p, h.image, &at, &color) }
+}
+
+// pos: OpImageTexelPointer; expected: only for prog.COMPARE, else NONE. Returns the old value
+fn atomic(f: *mut state.Fe, pos: usize, kind: u32, value: u32, expected: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    let pointer: u32 = parse.w32(m, pos + 3)
+    let r: images.Read = images.Read { image: 0, coordinate: parse.w32(m, pos + 4), extra: 0, mask: 0, first: 0 }
+    let h: handle.Handle = handle.behind(f, pointer)
+    if h.pick != op.NONE { state.fail(f, state.F_UNSUPPORTED) }
+    if (*f).err != 0 { return 0 }
+    var q: Reader = Reader { f: f, o: images.READ, r: r, t: images.storage_shape(images.type_of(m, parse.ptr_pointee(m, state.type_id(f, pointer)))), h: h }
+    var at: [u32; 4] = place(&q)
+    var old: u32 = expected
+    if expected != op.NONE { old = as_bits(f, expected) }
+    return prog.texture_atomic((*f).p, kind, h.image, &at, as_bits(f, value), old)
 }
 
 fn translate(f: *mut state.Fe, pos: usize) {
@@ -161,18 +266,9 @@ fn translate(f: *mut state.Fe, pos: usize) {
     let m: *mut parse.Module = (*f).m
     let id: u32 = parse.w32(m, pos + 2)
     let r: images.Read = images.decode(m, pos)
-    let h: mem.Handle = mem.handle(f, r.image)
+    let h: handle.Handle = handle.find(f, r.image)
     if (*f).err != 0 { return }
-    var q: Reader = Reader { f: f, o: parse.op_at(m, pos), r: r, t: images.type_of(m, state.type_id(f, r.image)), h: h }
-    if r.mask & images.CONST_OFFSETS != 0 { gather_apart(&q, id) }
-    else {
-        var x: prog.Texture = describe(&q)
-        let first: u32 = prog.texture((*f).p, &x)
-        var c: u32 = 0
-        while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
-            set_result(&q, id, c, first + c)
-            c = c + 1
-        }
-    }
+    var q: Reader = Reader { f: f, o: parse.op_at(m, pos), r: r, t: images.storage_shape(images.type_of(m, state.type_id(f, r.image))), h: h }
+    if h.pick == op.NONE { read(&q, id) } else { read_picked(&q, id) }
     state.bind(f, id)
 }

@@ -6,15 +6,15 @@
 
 import std.rt
 import gpu.pixel.format
-import gpu.cpu.link
+import gpu.cpu.words
 import gpu.cpu.state
 
-export { Attachment, Target, Plane, Planes, Window, WINDOW_BYTES, attachment_none, target_new, planes_of, window, table, open, close, lane_x, lane_y }
+export { Attachment, Target, Plane, Planes, Window, WINDOW_BYTES, attachment_none, target_new, planes_of, add_planes, window, table, open, close, lane_x, lane_y }
 
 const COPY_BLOCKS: i64 = 64
 const COPY_PITCH: u64 = 64 * 16
 const COPY_BYTES: u64 = 2048 // two rows
-const WINDOW_BYTES: usize = 34 * 2048 // link.SURFACES
+const WINDOW_BYTES: usize = 136 * 2048 // words.SURFACES for each of four samples
 
 const WORD: u32 = 0
 const BYTE: u32 = 1
@@ -34,12 +34,12 @@ struct Target {
 // one word of the pixels of an attachment
 struct Plane { surface: u32, at: u64, pitch: u64, step: u64, stored: u32 }
 
-struct Planes { n: usize, plane: [Plane; 34] }
+struct Planes { n: usize, plane: [Plane; 136] }
 
 struct Window {
-    copies: u64, // link.SURFACES * COPY_BYTES
-    entry: [u64; 68], // address, bytes per row
-    copied: [bool; 34],
+    copies: u64, // COPY_BYTES per plane
+    entry: [u64; 272], // address, bytes per row
+    copied: [bool; 136],
     x: i64,
     y: i64,
     blocks: i64,
@@ -51,7 +51,7 @@ fn target_new(w: i64, h: i64) -> Target {
     return Target { color: [attachment_none(); 8], depth: attachment_none(), stencil: attachment_none(), w: w, h: h }
 }
 
-fn window(copies: u64) -> Window { return Window { copies: copies, entry: [0 as u64; 68], copied: [false; 34], x: 0, y: 0, blocks: 0 } }
+fn window(copies: u64) -> Window { return Window { copies: copies, entry: [0 as u64; 272], copied: [false; 136], x: 0, y: 0, blocks: 0 } }
 fn table(w: *mut Window) -> u64 { return (&(*w).entry[0]) as u64 }
 
 fn lane_x(l: usize) -> i64 { return ((l & 1) + (l >> 2) * 2) as i64 }
@@ -73,16 +73,22 @@ fn add(p: *mut Planes, a: *mut Attachment, first: u32) {
     }
 }
 
+// of the first sample
 fn planes_of(t: *mut Target, s: *mut state.Pixel) -> Planes {
-    var p: Planes = Planes { n: 0, plane: [Plane { surface: 0, at: 0, pitch: 0, step: 0, stored: WORD }; 34] }
-    if (*s).depth { add(&p, &(*t).depth, link.DEPTH) }
-    if (*s).stencil { add(&p, &(*t).stencil, link.STENCIL) }
+    var p: Planes = Planes { n: 0, plane: [Plane { surface: 0, at: 0, pitch: 0, step: 0, stored: WORD }; 136] }
+    add_planes(&p, t, s, 0)
+    return p
+}
+
+fn add_planes(p: *mut Planes, t: *mut Target, s: *mut state.Pixel, sample: u32) {
+    let first: u32 = sample * words.SURFACES as u32
+    if (*s).depth { add(p, &(*t).depth, first + words.DEPTH) }
+    if (*s).stencil { add(p, &(*t).stencil, first + words.STENCIL) }
     var i: u32 = 0
     while i < state.MAX_OUTPUTS as u32 {
-        if (*s).output[i as usize].format != state.NO_FORMAT { add(&p, &(*t).color[i as usize], link.color_surface(i, 0)) }
+        if (*s).output[i as usize].format != state.NO_FORMAT { add(p, &(*t).color[i as usize], first + words.color_surface(i, 0)) }
         i = i + 1
     }
-    return p
 }
 
 // ---- copies

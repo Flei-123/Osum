@@ -8,9 +8,10 @@ import std.rt
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.scalar
+import gpu.ir.atomic
 import gpu.ir.verify
 
-export { Env, env_new, run, LANES, E_STEPS, E_OOM }
+export { Env, env_new, run, pause, LANES, E_STEPS, E_OOM }
 
 const LANES: usize = 8
 const E_STEPS: u32 = 1
@@ -23,6 +24,8 @@ struct Env {
     nbuffers: u32,
     shared: u64,
     shared_len: u32,
+    wait: u64, // fn(ctx), called at a BARRIER; 0 = these lanes are the whole workgroup
+    wait_ctx: u64,
     tex: u64, // fn(ctx, &TexCall), 0 = every texture reads (0, 0, 0, 1)
     tex_ctx: u64,
     surfaces: u64, // u64 pairs (address, bytes per row) of the first block
@@ -51,7 +54,7 @@ struct Machine {
 
 fn env_new(inputs: u64, outputs: u64) -> Env {
     return Env {
-        inputs: inputs, outputs: outputs, buffers: 0, nbuffers: 0, shared: 0, shared_len: 0, tex: 0, tex_ctx: 0,
+        inputs: inputs, outputs: outputs, buffers: 0, nbuffers: 0, shared: 0, shared_len: 0, wait: 0, wait_ctx: 0, tex: 0, tex_ctx: 0,
         surfaces: 0, blocks: 1, max_steps: 10000000, gpu_floats: false, killed: 0,
     }
 }
@@ -238,6 +241,29 @@ fn compute(m: *mut Machine, i: u32, code: u32) {
     }
 }
 
+fn atomics(m: *mut Machine, i: u32) {
+    let imm: u32 = prog.ins_imm((*m).p, i)
+    var base: u64 = (*(*m).env).shared
+    var len: u64 = (*(*m).env).shared_len as u64
+    if imm & prog.SHARED == 0 {
+        base = buf_word(m, imm & 255, 0)
+        len = buf_word(m, imm & 255, 1)
+    }
+    var l: usize = 0
+    while l < LANES {
+        var old: u32 = 0
+        if on((*m).exec, l) { old = atomic.apply(base, len, prog.atomic_kind(imm), arg(m, i, 0, l), arg(m, i, 1, l), arg(m, i, 2, l)) }
+        rt.st32((*m).val, cell(i, l), old)
+        l = l + 1
+    }
+}
+
+fn pause(e: *mut Env) {
+    if (*e).wait == 0 { return }
+    let f: fn(u64) = (*e).wait as fn(u64)
+    f((*e).wait_ctx)
+}
+
 fn effect(m: *mut Machine, i: u32) {
     var l: usize = 0
     while l < LANES {
@@ -251,6 +277,8 @@ fn step(m: *mut Machine, i: u32) -> u32 {
     if code == op.OP_SPAN { return i + 1 }
     if code >= op.OP_IF && code <= op.OP_RET { return flow(m, i, code) }
     if code == op.OP_TEX { sample(m, i) }
+    else if code == op.OP_ATOMIC { atomics(m, i) }
+    else if code == op.OP_BARRIER { pause((*m).env) }
     else if op.has_effect(code) { effect(m, i) }
     else if code != op.OP_TEXC { compute(m, i, code) }
     return i + 1

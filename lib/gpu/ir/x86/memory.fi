@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/ir/x86/memory.fi -- variables, arrays, buffers, shared memory, outputs and texture calls.
+// lib/gpu/ir/x86/memory.fi -- variables, arrays, buffers, shared memory, atomics, outputs and texture calls.
 
 import gpu.ir.op
 import gpu.ir.prog
@@ -129,17 +129,40 @@ fn helper_args(g: *mut gen.Gen, i: u32) {
     enc.lea(a, enc.RDX, enc.mem(enc.RBP, gen.W_ARGS))
 }
 
-fn store_memory(g: *mut gen.Gen, i: u32) {
+// address and length of the memory as the first two arguments of a helper
+fn memory_args(g: *mut gen.Gen, shared: bool, slot: u32) {
     let a: *mut enc.Asm = (*g).a
-    helper_args(g, i)
-    if prog.ins_op((*g).p, i) == op.OP_STBUF {
-        enc.mov_load(a, enc.RDI, enc.mem(enc.R14, prog.ins_imm((*g).p, i) * 16))
-        enc.mov_load(a, enc.RSI, enc.mem(enc.R14, prog.ins_imm((*g).p, i) * 16 + 8))
+    if !shared {
+        enc.mov_load(a, enc.RDI, enc.mem(enc.R14, slot * 16))
+        enc.mov_load(a, enc.RSI, enc.mem(enc.R14, slot * 16 + 8))
     } else {
         enc.mov_load(a, enc.RDI, enc.mem(enc.RBX, gen.env_offset(gen.E_SHARED)))
         enc.mov_load32(a, enc.RSI, enc.mem(enc.RBX, gen.env_offset(gen.E_SHARED_LEN)))
     }
+}
+
+fn store_memory(g: *mut gen.Gen, i: u32) {
+    helper_args(g, i)
+    memory_args(g, prog.ins_op((*g).p, i) == op.OP_STSHR, prog.ins_imm((*g).p, i))
     gen.call(g, i, (*g).helper_store)
+}
+
+fn atomics(g: *mut gen.Gen, i: u32) {
+    let a: *mut enc.Asm = (*g).a
+    let imm: u32 = prog.ins_imm((*g).p, i)
+    let expected: u32 = prog.ins_arg((*g).p, i, 2)
+    helper_args(g, i)
+    if expected != op.NONE { enc.store(a, enc.mem(enc.RBP, gen.W_ARGS + 96), gen.in_reg(g, expected, gen.S1)) }
+    memory_args(g, imm & prog.SHARED != 0, imm & 255)
+    enc.mov_imm(a, enc.RCX, prog.atomic_kind(imm) as u64)
+    enc.mov_imm(a, enc.RAX, (*g).helper_atomic)
+    gen.call(g, i, 0)
+    texel(g, i, 0)
+}
+
+fn barrier(g: *mut gen.Gen, i: u32) {
+    enc.mov_reg((*g).a, enc.RDI, enc.RBX)
+    gen.call(g, i, (*g).helper_wait)
 }
 
 // ---- arrays: element e of lane l at base + (e * 8 + l) * 4
@@ -222,6 +245,8 @@ fn emit(g: *mut gen.Gen, i: u32) -> bool {
     else if code == op.OP_STOUT { write_output(g, i) }
     else if code == op.OP_LDBUF || code == op.OP_LDSHR { load_memory(g, i) }
     else if code == op.OP_STBUF || code == op.OP_STSHR { store_memory(g, i) }
+    else if code == op.OP_ATOMIC { atomics(g, i) }
+    else if code == op.OP_BARRIER { barrier(g, i) }
     else if code == op.OP_AGET { read_array(g, i) }
     else if code == op.OP_ASET { write_array(g, i) }
     else if code == op.OP_TEX { texture(g, i) }

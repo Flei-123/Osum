@@ -42,12 +42,12 @@ mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
 mkdir -p "$D/lvpd" "$D/oursd"
 bash tools/vulkan/shaders.sh "$D/spv" && ck "shaders compile" ok || { ck "shaders compile" no; exit 1; }
-CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops grid blur verts texels dynamic dynamic_stencil lines indirect arrays mips mips_srgb layers cube volume smaller inside shadow shadow16 subpasses"
-for s in tools/spirv/shaders/*.frag; do CASES="$CASES $(basename "$s" .frag)"; done
-for k in $(seq 0 17); do CASES="$CASES fuikind$k"; done
 WSI_CASES="wsi wsi1 wsi2"
 VK_DRIVER_FILES=$LVP timeout 120 "$D/draw" libvulkan.so.1 1 "$D/lvpd" "$D/spv" > "$D/draw_lvp.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/draw_lvp.txt" && ck "draw client: lavapipe reference passes" ok || ck "draw client: lavapipe reference passes" no
+CASES=$(cd "$D/lvpd" && ls *.rgba | sed 's/\.rgba$//') # every picture of the client, none can be forgotten
+n=$(wc -w <<< "$CASES")
+[ "$n" -ge 82 ] && ck "lavapipe drew $n pictures" ok || ck "lavapipe drew $n pictures, 82 or more expected" no
 timeout 120 stdbuf -o0 "$D/draw" "$D/libvulkan.so.1" 0 "$D/oursd" "$D/spv" > "$D/draw_ours.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/draw_ours.txt" && ck "draw client: OrientOS ICD passes" ok || { ck "draw client: OrientOS ICD passes" no; grep FAIL "$D/draw_ours.txt" | head; }
 if [ ! -e /dev/dri/renderD128 ]; then # with a GPU this would be allowed to draw
@@ -86,7 +86,8 @@ mutate_wsi "sink stride ignored" vkwsi.fi 's/&whole, dst, stride, false/\&whole,
 mutate_wsi "present skips sink" vkwsi.fi 's/if dst == 0 as u64 { return }/return/' "sink rows"
 mutate_wsi "acquire does not advance" vkwsi.fi 's/(i + 1 as u64) % n)/i)/' "acquire cycles"
 mutate_wsi "present counter dropped" vkwsi.fi 's/S_PRESENTS) + 1 as u64)/S_PRESENTS))/' "present counter"
-# Mutants of the renderer run side by side; each writes one line, counted at the end.
+# Mutants of the renderer run side by side; each writes one line, counted at the end. MUTANTS=<pattern> only runs those whose name matches.
+MUTANTS=${MUTANTS:-.}
 MUTANT_JOBS=8
 mutant_verdict() { # <name> <dir> <file below lib> <sed expression>
     local name=$1 d=$2 file=$3
@@ -99,6 +100,7 @@ mutant_verdict() { # <name> <dir> <file below lib> <sed expression>
 }
 mutants=0
 mutate_draw() { # <name> <file below lib> <sed expression>
+    [[ $1 =~ $MUTANTS ]] || return 0
     mutants=$((mutants+1))
     local d="$D/mutant$mutants"
     while [ "$(jobs -rp | wc -l)" -ge "$MUTANT_JOBS" ]; do wait -n; done
@@ -130,6 +132,7 @@ mutate_draw "vertex attribute offset ignored" vulkan/vkvertex.fi 's/ + ((\*a).of
 mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_buffer(b, (\*u).image\[k\], /put_buffer(b, (*u).image[k] + 1, /'
 mutate_draw "scissor ignored" vulkan/vkrender.fi 's/if !(\*s).has_scissor { return r }/if true { return r }/'
 mutate_draw "viewport ignored" vulkan/vkrender.fi 's/if !(\*s).has_viewport {/if true {/'
+mutate_draw "sides of the viewport do not cut" vulkan/vkrender.fi 's/vkattach.common(&(\*s).attachments.area, &sides)/(*s).attachments.area/'
 mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + (\*b).offset\[slot\]/(*b).offset[slot]/'
 mutate_draw "dynamic uniform offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + (\*b).offset\[slot\]/rt.ld64(d, 2)/'
 mutate_draw "render area ignored" vulkan/vkattach.fi 's/(\*a).area = common(&(\*a).area, &all)/(*a).area = all/'
@@ -144,20 +147,37 @@ mutate_draw "stencil commands mix up the sides" vulkan/vkstate.fi 's/if faces & 
 mutate_draw "constant depth bias ignored" gpu/cpu/setup.fi 's/(\*b).constant as f64 \* step/0.0/'
 mutate_draw "depth bias by slope ignored" gpu/cpu/setup.fi 's/ + (\*b).slope as f64 .*//'
 mutate_draw "end of a strip ignored" vulkan/vkassembly.fi 's/if !restart || /if true || /'
-mutate_draw "points are lost" gpu/cpu/raster.fi 's/if !clip.in_view(&middle) { return }/return/'
+mutate_draw "points are lost" gpu/cpu/raster.fi 's/if !clip.in_view(&middle, .*/return/'
 mutate_draw "lines lose their direction" gpu/cpu/raster.fi 's/if math.fabs(across) >= math.fabs(down)/if true/'
 mutate_draw "secondary command buffers skipped" vulkan/vkexec.fi 's/{ exec_list(rt.ld64(rec, 1), rs) }/{ }/'
 mutate_draw "count of indirect draws ignored" vulkan/vkindirect.fi 's/if said < r.count/if false/'
 mutate_draw "copies between images lose their place" vulkan/vkimagecopy.fi 's/pair(rt.ld32(g, 11) \/ across_to, rt.ld32(g, 12) \/ across_to)/0/'
-mutate_draw "level of a target ignored" vulkan/vkattach.fi 's/(\*v).level, (\*v).slice)/0, (*v).slice)/'
-mutate_draw "layer of a target ignored" vulkan/vkattach.fi 's/(\*v).level, (\*v).slice)/(*v).level, 0)/'
+mutate_draw "level of a target ignored" vulkan/vkattach.fi 's/(\*v).level, (\*v).slice + sample)/0, (*v).slice + sample)/'
+mutate_draw "layer of a target ignored" vulkan/vkattach.fi 's/(\*v).level, (\*v).slice + sample)/(*v).level, sample)/'
 mutate_draw "second target is lost" vulkan/vkattach.fi 's/while k < state.MAX_OUTPUTS {/while k < 1 {/'
 mutate_draw "comparison of a sampler ignored" gpu/cpu/texture/texel.fi 's/if (\*c).reference != op.NONE { v.c.*//'
 mutate_draw "corners of a cube not found" gpu/cpu/texture/cube.fi 's/let turned_s: u32 = .*/let turned_s: u32 = s/'
 mutate_draw "element of a buffer array ignored" spirv/ir/mem.fi 's/(\*r).element = inside(m, t, parse.const_word(m, ix))/(*r).element = 0/'
 mutate_draw "slots of a layout ignored" spirv/ir/translate.fi 's/f.slots = slots//'
 mutate_draw "offset in an update template ignored" vulkan/vktemplate.fi 's/data + rt.ld64(e, 2)/data/'
-mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, t.live) }//'
+mutate_draw "second color is the first one" gpu/cpu/link.fi 's/color_from(k, OUT_SECOND)/color_from(k, 0)/'
+mutate_draw "sample mask ignored" spirv/ir/mem.fi 's/    prog.ctl(p, op.OP_KILL)$//'
+mutate_draw "depth is not clamped" gpu/cpu/link.fi 's/if !(\*(\*k).s).depth_clamp {/if true {/'
+mutate_draw "cut off instead of clamped" gpu/cpu/clip.fi 's/if clamped { return SIDES }//'
+mutate_draw "computed number of a texture ignored" spirv/ir/handle.fi 's/fixed((\*h).image + k \*/fixed((*h).image + 0 */'
+mutate_draw "barriers do not wait" spirv/ir/atomic.fi 's/== SCOPE_WORKGROUP {/== 99 {/'
+mutate_draw "atomics on images add nothing" gpu/cpu/texture/write.fi 's/prog.un(p, op.OP_BITI, value), old)/prog.iconst(p, 0), old)/'
+mutate_draw "writes past the edge of an image" gpu/cpu/texture/write.fi 's/prog.begin_if(p, s.inside)/prog.begin_if(p, prog.bconst(p, true))/'
+mutate_draw "shared memory is one word" spirv/ir/mem.fi 's/state.tab((\*f).base, (\*r).root) + (\*r).leaf + c)$/0)/'
+mutate_draw "all samples in the middle" gpu/cpu/setup.fi 's/\[-2, 6, -6, 2\]/[0, 0, 0, 0]/'
+mutate_draw "depth of the middle for every sample" gpu/cpu/setup.fi 's/bits(depth + step_to(&(\*v).spots.sample\[k\], own\[1\], own\[2\]))/bits(depth)/'
+mutate_draw "samples are not mixed" vulkan/vkresolve.fi 's/samples: vkimage.samples((\*w).src)/samples: 1/'
+mutate_draw "sample mask of a pipeline ignored" vulkan/vkpipe.fi 's/if rt.ld64(ms, 4) != 0 .*//'
+mutate_draw "samples a shader chose are ignored" gpu/cpu/setup.fi 's/(1 as u32) << (\*v).spots.only/1/'
+mutate_draw "depth of a sample rounded in another way" gpu/cpu/link.fi 's/return plane_from(k, words.T_DEPTH + (\*k).sample, words.T_Z)/return prog.bin((*k).p, op.OP_FMUL, plane_from(k, words.T_DEPTH + (*k).sample, words.T_Z), prog.fconst((*k).p, 1.0000001f))/'
+mutate_draw "alpha covers everything" vulkan/vkpipe.fi 's/alpha_covers = rt.ld32(ms, 10) != 0/alpha_covers = false/'
+mutate_draw "number of a sample ignored" spirv/ir/image.fi 's/prog.fconst(p, images.SAMPLES as f32), sample)/&/;s/let sample: u32 = component.*/let sample: u32 = prog.fconst(p, 0.0f)/'
+mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, running) }//'
 wait
 for i in $(seq "$mutants"); do
     if read -r verdict text < "$D/verdict$i"; then ck "$text" "$verdict"; else ck "draw counter-proof $i: no verdict" no; fi

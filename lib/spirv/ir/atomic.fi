@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/atomic.fi -- atomic instructions and barriers.
+//
+// Memory barriers need nothing: programs do their loads and stores in the order they are written, and optimization keeps it.
+
+import spirv.parse
+import spirv.atomics
+import spirv.ir.state
+import spirv.ir.mem
+import spirv.ir.image
+import gpu.ir.op
+import gpu.ir.prog
+
+export { translate, barrier }
+
+const SCOPE_WORKGROUP: u32 = 2
+const MINUS_ONE: u32 = 0xFFFFFFFF
+
+struct Change { kind: u32, value: u32, expected: u32 }
+
+fn kind_of(o: u32) -> u32 {
+    if o == atomics.STORE || o == atomics.EXCHANGE { return prog.EXCHANGE }
+    if o == atomics.COMPARE_EXCHANGE { return prog.COMPARE }
+    if o == atomics.SMIN { return op.OP_SMIN }
+    if o == atomics.UMIN { return op.OP_UMIN }
+    if o == atomics.SMAX { return op.OP_SMAX }
+    if o == atomics.UMAX { return op.OP_UMAX }
+    if o == atomics.AND { return op.OP_AND }
+    if o == atomics.OR || o == atomics.LOAD { return op.OP_OR } // a load changes nothing
+    if o == atomics.XOR { return op.OP_XOR }
+    return op.OP_IADD
+}
+
+fn change_of(f: *mut state.Fe, pos: usize) -> Change {
+    let p: *mut prog.Prog = (*f).p
+    let o: u32 = parse.op_at((*f).m, pos)
+    let at: usize = atomics.value_word(o)
+    var c: Change = Change { kind: kind_of(o), value: op.NONE, expected: op.NONE }
+    if o == atomics.LOAD { c.value = prog.iconst(p, 0) }
+    else if o == atomics.INCREMENT { c.value = prog.iconst(p, 1) }
+    else if o == atomics.DECREMENT { c.value = prog.iconst(p, MINUS_ONE) }
+    else { c.value = state.to_bits(p, state.get(f, parse.w32((*f).m, pos + at), 0)) }
+    if o == atomics.SUB { c.value = prog.bin(p, op.OP_ISUB, prog.iconst(p, 0), c.value) }
+    if o == atomics.COMPARE_EXCHANGE { c.expected = state.get(f, parse.w32((*f).m, pos + at + 1), 0) }
+    return c
+}
+
+fn in_memory(f: *mut state.Fe, pointer: u32, c: *mut Change) -> u32 {
+    var r: mem.Ptr = mem.resolve(f, pointer)
+    var where: u32 = prog.SHARED
+    if !mem.is_shared(f, &r) { where = mem.resource_slot(f, &r) }
+    if (*f).err != 0 { return 0 }
+    return prog.atomic((*f).p, (*c).kind, where, mem.address(f, &r, 0), (*c).value, (*c).expected)
+}
+
+fn translate(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let stores: bool = parse.op_at(m, pos) == atomics.STORE
+    var c: Change = change_of(f, pos)
+    var pointer: u32 = parse.w32(m, pos + 3)
+    if stores { pointer = parse.w32(m, pos + 1) }
+    pointer = mem.param_root(f, pointer)
+    var old: u32 = 0
+    if parse.def_op(m, pointer) == atomics.TEXEL_POINTER { old = image.atomic(f, parse.def_pos(m, pointer), c.kind, c.value, c.expected) }
+    else { old = in_memory(f, pointer, &c) }
+    if stores || (*f).err != 0 { return }
+    let id: u32 = parse.w32(m, pos + 2)
+    state.set(f, id, 0, state.from_bits((*f).p, state.kind_of(f, state.type_id(f, id), 0), old))
+    state.bind(f, id)
+}
+
+fn barrier(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    if parse.op_at(m, pos) == atomics.CONTROL_BARRIER && parse.const_word(m, parse.w32(m, pos + 1)) == SCOPE_WORKGROUP { prog.ctl((*f).p, op.OP_BARRIER) }
+}

@@ -10,11 +10,12 @@ import gpu.cpu.state
 import gpu.cpu.surface
 import vulkan.vkimage
 import vulkan.vkpixel
+import vulkan.vkresolve
 import vulkan.vkview
 import vulkan.intel.clears
 import vulkan.intel.engine
 
-export { Attachments, attachments_none, start, begin, attach, attach_record, end, flush, clear_part, rect_of, on_cpu, PLACES, PLACE_DEPTH, PLACE_STENCIL, LOAD_CLEAR }
+export { Attachments, attachments_none, start, begin, attach, resolve_into, attach_record, end, flush, clear_part, common, rect_of, on_cpu, PLACES, PLACE_DEPTH, PLACE_STENCIL, LOAD_CLEAR }
 
 const LOAD_CLEAR: u32 = 1
 const PLACE_DEPTH: usize = 8 // the first eight are colors
@@ -24,6 +25,8 @@ const PLACES: usize = 10
 struct Attachments {
     open: bool,
     view: [vkview.View; 10],
+    into: [vkview.View; 10], // where the samples of a place are mixed into one at the end
+    samples: u32, // per pixel
     w: i64, // of the smallest one
     h: i64,
     layers: u32,
@@ -34,7 +37,7 @@ struct Attachments {
 
 fn attachments_none() -> Attachments {
     return Attachments {
-        open: false, view: [vkview.view_none(); 10], w: 0, h: 0, layers: 1, area: raster.Rect { x0: 0, y0: 0, x1: -1, y1: -1 }, waiting: 0,
+        open: false, view: [vkview.view_none(); 10], into: [vkview.view_none(); 10], samples: 1, w: 0, h: 0, layers: 1, area: raster.Rect { x0: 0, y0: 0, x1: -1, y1: -1 }, waiting: 0,
         value: [[0 as u32; 4]; 10],
     }
 }
@@ -95,46 +98,64 @@ fn attach(a: *mut Attachments, place: usize, handle: u64, clear: u64) {
     var all: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: (*a).w - 1, y1: (*a).h - 1 }
     (*a).area = common(&(*a).area, &all)
     (*a).view[place] = v
+    (*a).samples = vkimage.samples(v.image)
     if clear == 0 { return }
     (*a).waiting = (*a).waiting | ((1 as u32) << (place as u32))
     rt.mem_copy((&(*a).value[place][0]) as u64, clear, 16)
 }
 
-// record: place (upper half: load operation), view, value to clear with
+fn resolve_into(a: *mut Attachments, place: usize, handle: u64) { (*a).into[place] = vkview.aspect_of(handle, aspect_at(place)) }
+
+// record: place (upper half: load operation), view, value to clear with, view for the mixed samples
 fn attach_record(a: *mut Attachments, rec: u64) {
     var clear: u64 = 0
     if rt.ld32(rec, 3) == LOAD_CLEAR { clear = rec + 24 }
-    attach(a, (rt.ld64(rec, 1) & 15) as usize, rt.ld64(rec, 2), clear)
+    let place: usize = (rt.ld64(rec, 1) & 15) as usize
+    attach(a, place, rt.ld64(rec, 2), clear)
+    if rt.ld64(rec, 5) != 0 { resolve_into(a, place, rt.ld64(rec, 5)) }
+}
+
+fn resolve(a: *mut Attachments) {
+    var k: usize = 0
+    while k < PLACES {
+        var layer: u32 = 0
+        while (*a).into[k].image != 0 && (*a).view[k].image != 0 && layer < (*a).layers {
+            vkresolve.mix(&(*a).view[k], &(*a).into[k], layer, &(*a).area)
+            layer = layer + 1
+        }
+        k = k + 1
+    }
 }
 
 fn end(a: *mut Attachments) {
     flush(a)
+    resolve(a)
     (*a).open = false
 }
 
 // ---- pixels
 
-fn slice_on_cpu(v: *mut vkview.View) -> surface.Attachment {
+fn slice_on_cpu(v: *mut vkview.View, sample: u32) -> surface.Attachment {
     let image: u64 = (*v).image
     if image == 0 { return surface.attachment_none() }
     let rows: u64 = vkimage.rows_for_cpu(image, true)
     if rows == 0 { return surface.attachment_none() }
     var s: sheet.Sheet = vkimage.sheet_of(image)
-    let at: sheet.Place = sheet.place(&s, (*v).level, (*v).slice)
+    let at: sheet.Place = sheet.place(&s, (*v).level, (*v).slice + sample)
     let pitch: u64 = sheet.row_bytes(&s)
     return surface.Attachment { at: rows + (at.y as u64) * pitch + (at.x as u64) * vkimage.bytes_per_unit(image), pitch: pitch, format: (*v).format }
 }
 
 // the pixels for the CPU renderer, which writes to the ones the program uses
-fn on_cpu(a: *mut Attachments, s: *mut state.Pixel) -> surface.Target {
+fn on_cpu(a: *mut Attachments, s: *mut state.Pixel, sample: u32) -> surface.Target {
     var t: surface.Target = surface.target_new((*a).w, (*a).h)
     var k: usize = 0
     while k < state.MAX_OUTPUTS {
-        if (*s).output[k].format != state.NO_FORMAT { t.color[k] = slice_on_cpu(&(*a).view[k]) }
+        if (*s).output[k].format != state.NO_FORMAT { t.color[k] = slice_on_cpu(&(*a).view[k], sample) }
         k = k + 1
     }
-    if (*s).depth { t.depth = slice_on_cpu(&(*a).view[PLACE_DEPTH]) }
-    if (*s).stencil { t.stencil = slice_on_cpu(&(*a).view[PLACE_STENCIL]) }
+    if (*s).depth { t.depth = slice_on_cpu(&(*a).view[PLACE_DEPTH], sample) }
+    if (*s).stencil { t.stencil = slice_on_cpu(&(*a).view[PLACE_STENCIL], sample) }
     return t
 }
 
@@ -144,10 +165,16 @@ fn clear_on_cpu(v: *mut vkview.View, r: *mut raster.Rect, layer: u32, value: *mu
     if (*v).image == 0 || !engine.cpu_may_draw("a clear") { return }
     var x: vkpixel.Pixel = vkpixel.encode((*v).format, value)
     var p: vkimage.Part = vkimage.Part {
-        level: (*v).level, slice: (*v).slice + layer, x: (*r).x0 as u32, y: (*r).y0 as u32, w: ((*r).x1 - (*r).x0 + 1) as u32,
+        level: (*v).level, slice: 0, x: (*r).x0 as u32, y: (*r).y0 as u32, w: ((*r).x1 - (*r).x0 + 1) as u32,
         h: ((*r).y1 - (*r).y0 + 1) as u32,
     }
-    vkpixel.fill((*v).image, &p, &x)
+    let samples: u32 = vkimage.samples((*v).image)
+    p.slice = (*v).slice + layer * samples
+    let end: u32 = p.slice + samples
+    while p.slice < end {
+        vkpixel.fill((*v).image, &p, &x)
+        p.slice = p.slice + 1
+    }
 }
 
 fn clear_layer(a: *mut Attachments, places: u32, r: *mut raster.Rect, layer: u32, values: *mut [[u32; 4]; 10]) {

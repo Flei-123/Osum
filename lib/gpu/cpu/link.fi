@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/link.fi -- pixel shader + fixed-function state -> one gpu.ir program that draws a run of 4x2 pixel blocks of a triangle.
 //
-// Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, per triangle the words T_* of TRI_BUFFER
+// Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, per triangle the words T_* of TRI_BUFFER, see words.fi
 // (planes are value, step in x, step in y; positions are relative to the triangle origin). The attachments are surfaces, one word per
 // pixel and surface.
 
@@ -11,40 +11,17 @@ import gpu.ir.prog
 import gpu.pixel.format
 import gpu.pixel.codec
 import gpu.cpu.state
+import gpu.cpu.words
 import gpu.cpu.blend
 import gpu.cpu.texture.unit
 import gpu.cpu.texture.level
 import gpu.cpu.texture.lower
 import gpu.cpu.depthstencil
 
-export {
-    Linked, link, TRI_BUFFER, TRI_WORDS, IN_X, IN_Y, IN_FIRST, IN_LAST, IN_COUNT, DEPTH, STENCIL, SURFACES, color_surface,
-    T_X, T_Y, T_ORIGIN_X, T_ORIGIN_Y, T_FRONT, T_Z, T_W, T_VARY, T_SEEN, VARYINGS, PERSPECTIVE, LINEAR, FLAT,
-}
+export { Linked, link, uses, SLOT_SAMPLE_BIT, PERSPECTIVE, LINEAR, FLAT, VARYINGS }
 
-const TRI_BUFFER: u32 = 254
 const VARYINGS: usize = 128
-const IN_X: u32 = 0
-const IN_Y: u32 = 1
-const IN_FIRST: u32 = 2 // a lane is covered while first <= 4 * BLOCK <= last
-const IN_LAST: u32 = 3
-const IN_COUNT: usize = 4
-// surfaces have one word per pixel; larger pixels are spread over up to four of them
-const DEPTH: u32 = 0
-const STENCIL: u32 = 1
-const FIRST_COLOR: u32 = 2
-const SURFACES: usize = 34
 const BLOCK_WIDTH: u32 = 4
-const T_X: u32 = 0
-const T_Y: u32 = 1
-const T_ORIGIN_X: u32 = 2
-const T_ORIGIN_Y: u32 = 3
-const T_FRONT: u32 = 4
-const T_Z: u32 = 5
-const T_W: u32 = 8
-const T_VARY: u32 = 12
-const T_SEEN: u32 = 12 + 3 * 128
-const TRI_WORDS: usize = 13 + 3 * 128
 const PERSPECTIVE: u8 = 0
 const LINEAR: u8 = 1
 const FLAT: u8 = 2
@@ -53,9 +30,11 @@ const FLAT: u8 = 2
 const SLOT_FRAG_COORD: u32 = 148
 const SLOT_FRONT_FACING: u32 = 154
 const SLOT_FRAG_DEPTH: u32 = 156
+const SLOT_SAMPLE_BIT: u32 = 158
 const SLOT_SECOND_COLOR: u32 = 32
 const SLOTS: usize = 256
 const OUTPUTS: u32 = 32 // color components, four per target
+const ALPHA: usize = 3 // of the first target
 const OUT_DEPTH: usize = 32
 const OUT_SECOND: u32 = 33 // the second color for target 0
 const OUT_VARS: usize = 37
@@ -75,20 +54,25 @@ struct Link {
     value: [u32; 256], // interface slot -> value
     out: [u32; 37], // variables: colors, depth, second color; NONE when the shader does not write them
     returned: u32, // variable, NONE when the shader has no early return
+    sample: u32, // that is tested or stored
     along: u32, // pixels from the start of the run to the block
     x: u32,
     y: u32,
 }
 
-fn color_surface(target: u32, word: u32) -> u32 { return FIRST_COLOR + target * 4 + word }
+fn surface_of(k: *mut Link, number: u32) -> u32 { return (*k).sample * words.SURFACES as u32 + number }
 
 struct Tested { live: u32, depth: u32, stencil: u32 }
 
-fn constant(k: *mut Link, ty: u32, word: u32) -> u32 { return unit.word_at((*k).p, ty, TRI_BUFFER, word) }
+fn constant(k: *mut Link, ty: u32, word: u32) -> u32 { return unit.word_at((*k).p, ty, words.TRI_BUFFER, word) }
 
 // y first: that part is the same for the whole run
 fn plane(k: *mut Link, word: u32) -> u32 {
-    let start: u32 = prog.tri((*k).p, op.OP_FMAD, constant(k, op.T_F, word + 2), (*k).y, constant(k, op.T_F, word))
+    return plane_from(k, word, word)
+}
+
+fn plane_from(k: *mut Link, origin: u32, word: u32) -> u32 {
+    let start: u32 = prog.tri((*k).p, op.OP_FMAD, constant(k, op.T_F, word + 2), (*k).y, constant(k, op.T_F, origin))
     return prog.tri((*k).p, op.OP_FMAD, constant(k, op.T_F, word + 1), (*k).x, start)
 }
 
@@ -123,18 +107,19 @@ fn find_varyings(src: *mut prog.Prog, interpolation: u64, l: *mut Linked) {
 
 fn load_inputs(k: *mut Link, l: *mut Linked) {
     let p: *mut prog.Prog = (*k).p
-    let w: u32 = plane(k, T_W)
+    let w: u32 = plane(k, words.T_W)
     let back: u32 = prog.bin(p, op.OP_FDIV, prog.fconst(p, 1.0f), w)
     let half: u32 = prog.fconst(p, 0.5f)
     let coord: usize = SLOT_FRAG_COORD as usize
-    (*k).value[coord] = prog.bin(p, op.OP_FADD, prog.bin(p, op.OP_FADD, (*k).x, constant(k, op.T_F, T_ORIGIN_X)), half)
-    (*k).value[coord + 1] = prog.bin(p, op.OP_FADD, prog.bin(p, op.OP_FADD, (*k).y, constant(k, op.T_F, T_ORIGIN_Y)), half)
-    (*k).value[coord + 2] = plane(k, T_Z)
+    (*k).value[coord] = prog.bin(p, op.OP_FADD, prog.bin(p, op.OP_FADD, (*k).x, constant(k, op.T_F, words.T_ORIGIN_X)), half)
+    (*k).value[coord + 1] = prog.bin(p, op.OP_FADD, prog.bin(p, op.OP_FADD, (*k).y, constant(k, op.T_F, words.T_ORIGIN_Y)), half)
+    (*k).value[coord + 2] = plane(k, words.T_Z)
     (*k).value[coord + 3] = w
-    (*k).value[SLOT_FRONT_FACING as usize] = constant(k, op.T_I, T_FRONT)
+    (*k).value[SLOT_FRONT_FACING as usize] = constant(k, op.T_I, words.T_FRONT)
+    (*k).value[SLOT_SAMPLE_BIT as usize] = constant(k, op.T_I, words.T_SAMPLE_BIT)
     var i: usize = 0
     while i < (*l).n {
-        let word: u32 = T_VARY + 3 * (i as u32)
+        let word: u32 = words.T_VARY + 3 * (i as u32)
         var v: u32 = 0
         if (*l).mode[i] == FLAT { v = constant(k, op.T_I, word) } else { v = plane(k, word) }
         if (*l).mode[i] == PERSPECTIVE { v = prog.bin(p, op.OP_FMUL, v, back) }
@@ -194,7 +179,7 @@ fn copy_body(k: *mut Link, map: u64) {
         let code: u32 = prog.ins_op((*k).src, i)
         if code == op.OP_LDIN { rt.st32(map, i as usize, read_input(k, i)) }
         else if code == op.OP_STOUT { write_output(k, i, rt.ld32(map, prog.ins_arg((*k).src, i, 0) as usize)) }
-        else if code == op.OP_TEX { lower.instruction((*k).p, (*k).src, i, (*k).units, map) }
+        else if lower.touches(code) { lower.instruction((*k).p, (*k).src, i, (*k).units, map) }
         else if code == op.OP_RET { leave(k) }
         else if code != op.OP_TEXC { rt.st32(map, i as usize, prog.copy_ins((*k).p, (*k).src, i, map)) }
         if code == op.OP_ENDLOOP { leave_further(k) }
@@ -223,7 +208,7 @@ fn body(k: *mut Link) -> bool {
 fn by_face(k: *mut Link, front: u32, back: u32) -> u32 {
     if front == back { return front }
     let p: *mut prog.Prog = (*k).p
-    return prog.sel(p, prog.bin(p, op.OP_INE, constant(k, op.T_I, T_FRONT), prog.iconst(p, 0)), front, back)
+    return prog.sel(p, prog.bin(p, op.OP_INE, constant(k, op.T_I, words.T_FRONT), prog.iconst(p, 0)), front, back)
 }
 
 fn stencil_after(k: *mut Link, front: u32, back: u32, stored: u32) -> u32 {
@@ -238,7 +223,7 @@ fn store_failed(k: *mut Link, cover: u32, pass: u32, near: u32, stored: u32) {
     let failed: u32 = stencil_after(k, (*s).front.fail, (*s).back.fail, stored)
     let hidden: u32 = stencil_after(k, (*s).front.depth_fail, (*s).back.depth_fail, stored)
     let after: u32 = prog.sel(p, pass, prog.sel(p, near, stored, hidden), failed)
-    prog.stpix(p, STENCIL, prog.sel(p, cover, after, stored))
+    prog.stpix(p, surface_of(k, words.STENCIL), prog.sel(p, cover, after, stored))
 }
 
 // what a depth buffer with 16 bits can tell apart
@@ -249,14 +234,20 @@ fn rounded(p: *mut prog.Prog, s: *mut state.Pixel, z: u32) -> u32 {
     return prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_FRINT, scaled), prog.fconst(p, 65535.0f))
 }
 
+fn clamped(k: *mut Link, z: u32) -> u32 {
+    if !(*(*k).s).depth_clamp { return z }
+    let p: *mut prog.Prog = (*k).p
+    return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, z, constant(k, op.T_F, words.T_LOWEST)), constant(k, op.T_F, words.T_HIGHEST))
+}
+
 fn run_tests(k: *mut Link, cover: u32, exact: u32) -> Tested {
     let p: *mut prog.Prog = (*k).p
     let s: *mut state.Pixel = (*k).s
-    let z: u32 = rounded(p, s, exact)
+    let z: u32 = rounded(p, s, clamped(k, exact))
     var near: u32 = prog.bconst(p, true)
-    if (*s).depth { near = depthstencil.compare_float(p, (*s).depth_compare, z, prog.ldpix(p, op.T_F, DEPTH)) }
+    if (*s).depth { near = depthstencil.compare_float(p, (*s).depth_compare, z, prog.ldpix(p, op.T_F, surface_of(k, words.DEPTH))) }
     if !(*s).stencil { return Tested { live: prog.bin(p, op.OP_BAND, cover, near), depth: z, stencil: op.NONE } }
-    let stored: u32 = prog.ldpix(p, op.T_I, STENCIL)
+    let stored: u32 = prog.ldpix(p, op.T_I, surface_of(k, words.STENCIL))
     let pass: u32 = by_face(k, depthstencil.stencil_passes(p, &(*s).front, stored), depthstencil.stencil_passes(p, &(*s).back, stored))
     store_failed(k, cover, pass, near, stored)
     return Tested {
@@ -294,9 +285,9 @@ fn needs_quads(src: *mut prog.Prog, u: *mut lower.Units) -> bool {
 fn store(k: *mut Link, t: *mut Tested) {
     let p: *mut prog.Prog = (*k).p
     let s: *mut state.Pixel = (*k).s
-    if (*s).counts { prog.stbuf(p, TRI_BUFFER, prog.iconst(p, T_SEEN * 4), prog.iconst(p, 1)) }
-    if (*s).stencil { prog.stpix(p, STENCIL, (*t).stencil) }
-    if (*s).depth && (*s).depth_write { prog.stpix(p, DEPTH, (*t).depth) }
+    if (*s).counts { prog.stbuf(p, words.TRI_BUFFER, prog.iconst(p, words.T_SEEN * 4), prog.iconst(p, 1)) }
+    if (*s).stencil { prog.stpix(p, surface_of(k, words.STENCIL), (*t).stencil) }
+    if (*s).depth && (*s).depth_write { prog.stpix(p, surface_of(k, words.DEPTH), (*t).depth) }
     var target: u32 = 0
     while target < state.MAX_OUTPUTS as u32 {
         if (*s).output[target as usize].format != state.NO_FORMAT { store_color(k, target) }
@@ -322,7 +313,7 @@ fn store_color(k: *mut Link, target: u32) {
     var old: codec.Raw = codec.Raw { w: [op.NONE; 4] }
     var i: u32 = 0
     while i < codec.words(&f) {
-        old.w[i as usize] = prog.ldpix(p, op.T_I, color_surface(target, i))
+        old.w[i as usize] = prog.ldpix(p, op.T_I, surface_of(k, words.color_surface(target, i)))
         i = i + 1
     }
     var src: codec.Color = color_from(k, target * 4)
@@ -330,32 +321,71 @@ fn store_color(k: *mut Link, target: u32) {
     let fresh: codec.Raw = blend.write(p, (*k).s, o, &src, &second, &old)
     i = 0
     while i < codec.words(&f) {
-        prog.stpix(p, color_surface(target, i), fresh.w[i as usize])
+        prog.stpix(p, surface_of(k, words.color_surface(target, i)), fresh.w[i as usize])
         i = i + 1
     }
 }
 
 fn covered(k: *mut Link) -> u32 {
     let p: *mut prog.Prog = (*k).p
-    let begun: u32 = prog.bin(p, op.OP_ILE, prog.ldin(p, op.T_I, IN_FIRST), (*k).along)
-    return prog.bin(p, op.OP_BAND, begun, prog.bin(p, op.OP_ILE, (*k).along, prog.ldin(p, op.T_I, IN_LAST)))
+    let begun: u32 = prog.bin(p, op.OP_ILE, prog.ldin(p, op.T_I, words.IN_FIRST + 2 * (*k).sample), (*k).along)
+    return prog.bin(p, op.OP_BAND, begun, prog.bin(p, op.OP_ILE, (*k).along, prog.ldin(p, op.T_I, words.IN_LAST + 2 * (*k).sample)))
 }
 
+// the alpha of the first target decides how many samples of a pixel are covered
+fn covered_by_alpha(k: *mut Link, cover: u32) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    var alpha: u32 = prog.fconst(p, 1.0f)
+    if (*k).out[ALPHA] != op.NONE { alpha = prog.vget(p, (*k).out[ALPHA]) }
+    var least: u32 = 0
+    if (*(*k).s).samples == 1 { least = constant(k, op.T_F, words.T_LEAST_ALPHA) }
+    else { least = prog.fconst(p, (((*k).sample as f32) + 0.5f) / ((*(*k).s).samples as f32)) }
+    return prog.bin(p, op.OP_BAND, cover, prog.bin(p, op.OP_FLE, least, alpha))
+}
+
+// A run for one sample already has its depth in the plane. Both ways round alike: passes that compare for equal depths may mix them.
+fn depth_at_sample(k: *mut Link) -> u32 {
+    if (*(*k).s).samples == 1 { return (*k).value[SLOT_FRAG_COORD as usize + 2] }
+    return plane_from(k, words.T_DEPTH + (*k).sample, words.T_Z)
+}
+
+// what the shader decides about: coverage by alpha, its own depth
+fn late_tests(k: *mut Link, cover: u32, own_depth: bool) -> Tested {
+    var covers: u32 = cover
+    if (*(*k).s).alpha_covers { covers = covered_by_alpha(k, cover) }
+    if own_depth { return run_tests(k, covers, prog.vget((*k).p, (*k).out[OUT_DEPTH])) }
+    return run_tests(k, covers, depth_at_sample(k))
+}
+
+// Every sample has its own coverage, tests and pixels. The shader in between runs once, when any of them needs it.
 fn assemble(k: *mut Link) -> bool {
     let p: *mut prog.Prog = (*k).p
-    let late: bool = uses((*k).src, op.OP_STOUT, SLOT_FRAG_DEPTH)
-    let cover: u32 = covered(k)
-    var t: Tested = Tested { live: cover, depth: 0, stencil: 0 }
-    if !late { t = run_tests(k, cover, (*k).value[SLOT_FRAG_COORD as usize + 2]) }
+    let own_depth: bool = uses((*k).src, op.OP_STOUT, SLOT_FRAG_DEPTH)
+    let late: bool = own_depth || (*(*k).s).alpha_covers
+    let samples: u32 = (*(*k).s).samples
+    var t: [Tested; 4] = [Tested { live: 0, depth: 0, stencil: 0 }; 4]
+    var running: u32 = op.NONE
+    while (*k).sample < samples {
+        let i: usize = (*k).sample as usize
+        t[i].live = covered(k)
+        if !late { t[i] = run_tests(k, t[i].live, depth_at_sample(k)) }
+        if running == op.NONE { running = t[i].live } else { running = prog.bin(p, op.OP_BOR, running, t[i].live) }
+        (*k).sample = (*k).sample + 1
+    }
     let quads: bool = needs_quads((*k).src, (*k).units)
-    var running: u32 = t.live
-    if quads { running = whole_quads(p, t.live) }
+    if quads { running = whole_quads(p, running) }
     prog.begin_if(p, running)
     if !body(k) { return false }
-    if late { t = run_tests(k, cover, prog.vget(p, (*k).out[OUT_DEPTH])) }
-    if quads || late { prog.begin_if(p, t.live) }
-    store(k, &t)
-    if quads || late { prog.ctl(p, op.OP_ENDIF) }
+    (*k).sample = 0
+    while (*k).sample < samples {
+        let i: usize = (*k).sample as usize
+        if late { t[i] = late_tests(k, t[i].live, own_depth) }
+        let guarded: bool = quads || late || samples > 1
+        if guarded { prog.begin_if(p, t[i].live) }
+        store(k, &t[i])
+        if guarded { prog.ctl(p, op.OP_ENDIF) }
+        (*k).sample = (*k).sample + 1
+    }
     prog.ctl(p, op.OP_ENDIF)
     return !(*p).full
 }
@@ -363,9 +393,9 @@ fn assemble(k: *mut Link) -> bool {
 fn position(k: *mut Link) {
     let p: *mut prog.Prog = (*k).p
     (*k).along = prog.bin(p, op.OP_IMUL, prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0), prog.iconst(p, BLOCK_WIDTH))
-    let start: u32 = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, IN_X), constant(k, op.T_F, T_X))
+    let start: u32 = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, words.IN_X), constant(k, op.T_F, words.T_X))
     (*k).x = prog.bin(p, op.OP_FADD, start, prog.un(p, op.OP_I2F, (*k).along))
-    (*k).y = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, IN_Y), constant(k, op.T_F, T_Y))
+    (*k).y = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, words.IN_Y), constant(k, op.T_F, words.T_Y))
 }
 
 // a shader may write only a part of what the pipeline has room for
@@ -385,7 +415,7 @@ fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mu
     (*l).p = prog.prog_like(src)
     (*l).n = 0
     let p: *mut prog.Prog = &(*l).p
-    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, along: 0, x: 0, y: 0 }
+    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, sample: 0, along: 0, x: 0, y: 0 }
     declare_outputs(&k)
     if uses(src, op.OP_RET, op.NONE) { k.returned = prog.var_new(p, op.T_B) }
     prog.ctl(p, op.OP_SPAN) // the optimizer moves what is the same for every block in front of it

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkrender.fi -- executes the render pass commands of a command buffer: state, then triangles into lib/gpu/cpu.
 import std.rt
+import std.math
 import gpu.ir.eval
+import gpu.pixel.format
 import gpu.cpu.exec
-import gpu.cpu.link
+import gpu.cpu.words
 import gpu.cpu.raster
 import gpu.cpu.setup
 import gpu.cpu.state
@@ -31,6 +33,7 @@ export { rs_new, rs_free, rs_exec }
 const MAX_CORNERS: usize = 3072
 const INDEX_UINT32: u64 = 1
 const POINT_COMPUTE: u64 = 1
+const STEP_OF_16_BITS: f32 = 0.0000152587890625f // 2 ^ -16
 
 struct State {
     attachments: vkattach.Attachments,
@@ -59,7 +62,8 @@ struct Draw {
     source: vkvertex.Source,
     variant: *mut vkvariant.Variant,
     vertex_env: eval.Env,
-    raster: raster.Raster,
+    raster: [raster.Raster; 4], // one per run of the pixel shader
+    runs: u32,
 }
 
 fn rs_new() -> u64 {
@@ -137,16 +141,33 @@ fn set_scissor(s: *mut State, rec: u64) {
 
 // ---- draws
 
+fn bias_of(s: *mut State) -> setup.Bias {
+    var b: setup.Bias = (*s).fixed.bias
+    if (*s).attachments.view[vkattach.PLACE_DEPTH].format == format.D16_UNORM { b.step = STEP_OF_16_BITS }
+    return b
+}
+
 fn view_of(s: *mut State) -> setup.View {
     let v: *mut [f32; 6] = &(*s).viewport
     if !(*s).has_viewport {
-        return setup.View { x: 0.0, y: 0.0, w: (*s).attachments.w as f64, h: (*s).attachments.h as f64, near: 0.0, far: 1.0, bias: (*s).fixed.bias }
+        return setup.View { x: 0.0, y: 0.0, w: (*s).attachments.w as f64, h: (*s).attachments.h as f64, near: 0.0, far: 1.0, clamped: false, bias: bias_of(s), spots: setup.one_sample(0, 1) }
     }
-    return setup.View { x: (*v)[0] as f64, y: (*v)[1] as f64, w: (*v)[2] as f64, h: (*v)[3] as f64, near: (*v)[4] as f64, far: (*v)[5] as f64, bias: (*s).fixed.bias }
+    return setup.View { x: (*v)[0] as f64, y: (*v)[1] as f64, w: (*v)[2] as f64, h: (*v)[3] as f64, near: (*v)[4] as f64, far: (*v)[5] as f64, clamped: (*s).fixed.pixel.depth_clamp, bias: bias_of(s), spots: setup.one_sample(0, 1) }
 }
 
-fn rect_of(s: *mut State) -> raster.Rect {
-    var r: raster.Rect = (*s).attachments.area
+// first pixel whose middle is not before v
+fn pixel_at(v: f64) -> i64 { return math.ceil(v - 0.5) as i64 }
+
+// Triangles are only clipped far outside of the view, so its sides have to cut them here. The height may be negative.
+fn view_rect(view: *mut setup.View) -> raster.Rect {
+    let low: f64 = math.fmin((*view).y, (*view).y + (*view).h)
+    let high: f64 = math.fmax((*view).y, (*view).y + (*view).h)
+    return raster.Rect { x0: pixel_at((*view).x), y0: pixel_at(low), x1: pixel_at((*view).x + (*view).w) - 1, y1: pixel_at(high) - 1 }
+}
+
+fn rect_of(s: *mut State, view: *mut setup.View) -> raster.Rect {
+    var sides: raster.Rect = view_rect(view)
+    var r: raster.Rect = vkattach.common(&(*s).attachments.area, &sides)
     if !(*s).has_scissor { return r }
     let x: i64 = (*s).scissor[0] as i64
     let y: i64 = (*s).scissor[1] as i64
@@ -168,6 +189,7 @@ fn variant_of(s: *mut State) -> *mut vkvariant.Variant {
         k = k + 1
     }
     fixed.counts = (*s).query != 0
+    if !(*v).per_sample { fixed.samples = (*s).attachments.samples }
     fixed.depth = fixed.depth && (*s).attachments.view[vkattach.PLACE_DEPTH].image != 0
     fixed.depth_format = (*s).attachments.view[vkattach.PLACE_DEPTH].format
     fixed.stencil = fixed.stencil && (*s).attachments.view[vkattach.PLACE_STENCIL].image != 0
@@ -190,12 +212,36 @@ fn environment(s: *mut State, inputs: u64, outputs: u64) -> eval.Env {
     return env
 }
 
-fn raster_of(s: *mut State, v: *mut vkvariant.Variant, env: *mut eval.Env) -> raster.Raster {
+fn raster_of(s: *mut State, v: *mut vkvariant.Variant, env: *mut eval.Env, run: u32) -> raster.Raster {
     let fixed: *mut state.Pixel = &(*v).pixel
-    var target: surface.Target = vkattach.on_cpu(&(*s).attachments, fixed)
+    var target: surface.Target = vkattach.on_cpu(&(*s).attachments, fixed, run)
+    var planes: surface.Planes = surface.planes_of(&target, fixed)
+    var view: setup.View = view_of(s)
+    if (*fixed).samples == 1 { view.spots = setup.one_sample(run, (*s).attachments.samples) }
+    else {
+        view.spots = setup.every_sample((*s).fixed.sample_mask)
+        var k: u32 = 1
+        while k < (*fixed).samples {
+            var next: surface.Target = vkattach.on_cpu(&(*s).attachments, fixed, k)
+            surface.add_planes(&planes, &next, fixed, k)
+            k = k + 1
+        }
+    }
     return raster.Raster {
-        target: target, rect: rect_of(s), view: view_of(s), cull: (*s).fixed.cull, linked: &(*v).linked, shader: &(*v).shader, env: env,
-        m: &(*s).memory, planes: surface.planes_of(&target, fixed),
+        target: target, rect: rect_of(s, &view), view: view, cull: (*s).fixed.cull, linked: &(*v).linked, shader: &(*v).shader, env: env,
+        m: &(*s).memory, planes: planes,
+    }
+}
+
+// n: corners of all primitives
+fn draw_primitives(r: *mut raster.Raster, corners: *mut [u64; 3072], n: usize, each: usize) {
+    var k: usize = 0
+    while k < n {
+        var v: [u64; 3] = [(*corners)[k], 0, 0]
+        if each > 1 { v[1] = (*corners)[k + 1] }
+        if each > 2 { v[2] = (*corners)[k + 2] }
+        if each == 1 { raster.point(r, &v) } else if each == 2 { raster.line(r, &v) } else { raster.triangle(r, &v) }
+        k = k + each
     }
 }
 
@@ -218,23 +264,25 @@ fn draw_batch(s: *mut State, d: *mut Draw, t0: u64, total: u64, instance: u32) -
         t = t + 1
     }
     vkvertex.shade(b, &(*d).source, (*d).vertex, &(*(*d).variant).linked, &(*d).vertex_env, instance)
-    var k: usize = 0
-    while k < n {
-        var v: [u64; 3] = [corners[k], 0, 0]
-        if each > 1 { v[1] = corners[k + 1] }
-        if each > 2 { v[2] = corners[k + 2] }
-        if each == 1 { raster.point(&(*d).raster, &v) } else if each == 2 { raster.line(&(*d).raster, &v) } else { raster.triangle(&(*d).raster, &v) }
-        k = k + each as usize
+    var run: u32 = 0
+    while run < (*d).runs {
+        if (*d).runs == 1 || ((*s).fixed.sample_mask >> run) & 1 != 0 { draw_primitives(&(*d).raster[run as usize], &corners, n, each as usize) }
+        run = run + 1
     }
     return t
 }
 
 fn draw_on_cpu(s: *mut State, r: *mut draws.Request) {
-    vkbind.put_buffer(&(*s).bindings, link.TRI_BUFFER, (*s).memory.tri, (link.TRI_WORDS as u64) * 4)
+    vkbind.put_buffer(&(*s).bindings, words.TRI_BUFFER, (*s).memory.tri, (words.TRI_WORDS as u64) * 4)
     let v: *mut vkvariant.Variant = variant_of(s)
     if v as u64 == 0 { return }
     var pixel_env: eval.Env = environment(s, (*s).memory.inputs, 0)
-    var d: Draw = Draw { vertex: vertex_of(s), indices: *(*r).indices, source: *(*r).source, variant: v, vertex_env: environment(s, 0, 0), raster: raster_of(s, v, &pixel_env) }
+    var d: Draw = Draw { vertex: vertex_of(s), indices: *(*r).indices, source: *(*r).source, variant: v, vertex_env: environment(s, 0, 0), raster: [raster_of(s, v, &pixel_env, 0); 4], runs: (*s).attachments.samples / (*v).pixel.samples }
+    var run: u32 = 1
+    while run < d.runs {
+        d.raster[run as usize] = raster_of(s, v, &pixel_env, run)
+        run = run + 1
+    }
     if d.vertex as u64 == 0 { return }
     var i: u64 = 0
     while i < (*r).instances {
@@ -262,7 +310,7 @@ fn draw(s: *mut State, rec: u64, indexed: bool) {
     if !(*s).attachments.open || (*s).pipe as u64 == 0 { return }
     (*s).fixed = (*(*s).pipe).fixed
     vkstate.merge(&(*s).fixed, (*(*s).pipe).open, &(*s).chosen)
-    if (*s).fixed.discard { return }
+    if (*s).fixed.discard || (*s).fixed.sample_mask & (((1 as u32) << (*s).attachments.samples) - 1) == 0 { return }
     vkattach.flush(&(*s).attachments)
     vkbind.refresh(&(*s).bindings)
     var offset: i64 = 0
@@ -274,8 +322,9 @@ fn draw(s: *mut State, rec: u64, indexed: bool) {
     var source: vkvertex.Source = vkvertex.source_new((*s).pipe, &(*s).fixed.stride, (&(*s).vertex_buffer[0]) as u64)
     var indices: vkvertex.Indices =
         vkvertex.indices_of((*s).index_buffer[0], (*s).index_buffer[1], (*s).index_buffer[2] == INDEX_UINT32, indexed, rt.ld64(rec, 3), offset)
+    var view: setup.View = view_of(s)
     var r: draws.Request = draws.Request {
-        pipe: (*s).pipe, fixed: &(*s).fixed, attachments: &(*s).attachments, bindings: &(*s).bindings, source: &source, indices: &indices, view: view_of(s), rect: rect_of(s),
+        pipe: (*s).pipe, fixed: &(*s).fixed, attachments: &(*s).attachments, bindings: &(*s).bindings, source: &source, indices: &indices, view: view, rect: rect_of(s, &view),
         count: rt.ld64(rec, 1), instance: instance, instances: rt.ld64(rec, 2),
     }
     if !draws.draw(&r) {

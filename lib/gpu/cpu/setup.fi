@@ -5,8 +5,9 @@ import std.rt
 import std.math
 import gpu.cpu.clip
 import gpu.cpu.link
+import gpu.cpu.words
 
-export { View, Cull, Bias, Tri, bias_none, setup, attributes, Planes }
+export { View, Sample, Spots, Cull, Bias, Tri, bias_none, MANY, every_sample, one_sample, moved, setup, attributes, Planes }
 
 const SUBPIXEL: f64 = 256.0
 const ONE: i64 = 256
@@ -14,11 +15,44 @@ const HALF: i64 = 128
 const LARGEST: f64 = 4194304.0 // pixels; keeps the products of two edges far inside 64 bits
 
 // moves the depth of a triangle: constant in steps of the depth format, slope in steps of its steepest pixel; a clamp of 0 is none
-struct Bias { on: bool, constant: f32, clamp: f32, slope: f32 }
+struct Bias { on: bool, constant: f32, clamp: f32, slope: f32, step: f32 } // step: 0 = floating point, it depends on the depth
 
-struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64, bias: Bias }
+// one of the points of a pixel that are tested on their own; x and y from the middle of the pixel in 1 / 256
+struct Sample { on: bool, x: i64, y: i64 }
 
-fn bias_none() -> Bias { return Bias { on: false, constant: 0.0f, clamp: 0.0f, slope: 0.0f } }
+struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64, clamped: bool, bias: Bias, spots: Spots } // clamped: see clip.fi
+
+// Either all samples of a pixel are drawn by one run of its program, or this run is only for number `only`.
+struct Spots { n: usize, only: u32, of: u32, sample: [Sample; 4] }
+
+// the standard places for four samples, in 1 / 16
+static ACROSS: [i64; 4] = [-2, 6, -6, 2]
+static DOWN: [i64; 4] = [-6, -2, 2, 6]
+const SIXTEENTH: i64 = 16
+
+const MANY: usize = 4
+
+fn sample_of(k: u32, count: u32) -> Sample {
+    if count == 1 { return Sample { on: true, x: 0, y: 0 } }
+    return Sample { on: true, x: ACROSS[k as usize] * SIXTEENTH, y: DOWN[k as usize] * SIXTEENTH }
+}
+
+// k of count, which is 1 or 4
+fn one_sample(k: u32, count: u32) -> Spots { return Spots { n: 1, only: k, of: count, sample: [sample_of(k, count); 4] } }
+
+// mask: one bit for each that may be drawn
+fn every_sample(mask: u32) -> Spots {
+    var s: Spots = Spots { n: MANY, only: 0, of: MANY as u32, sample: [sample_of(0, MANY as u32); 4] }
+    var k: u32 = 0
+    while k < MANY as u32 {
+        s.sample[k as usize] = sample_of(k, MANY as u32)
+        s.sample[k as usize].on = (mask >> k) & 1 != 0
+        k = k + 1
+    }
+    return s
+}
+
+fn bias_none() -> Bias { return Bias { on: false, constant: 0.0f, clamp: 0.0f, slope: 0.0f, step: 0.0f } }
 
 struct Cull {
     front: bool,
@@ -27,7 +61,7 @@ struct Cull {
     only_front: bool, // points and lines have no back
 }
 
-// a pixel is covered when all three e + s * x + t * y are positive
+// a pixel is covered at its middle when all three e + s * x + t * y are positive
 struct Tri { x0: i64, y0: i64, x1: i64, y1: i64, e: [i64; 3], s: [i64; 3], t: [i64; 3] }
 
 // per original vertex: factors that turn its attribute value into the plane of the triangle
@@ -115,18 +149,22 @@ fn power_of_two(n: i32) -> f64 {
 fn offset_of(b: *mut Bias, c: *mut [Corner; 3], across: f64, down: f64) -> f64 {
     if !(*b).on { return 0.0 }
     let highest: f64 = math.fmax((*c)[0].z, math.fmax((*c)[1].z, (*c)[2].z))
-    let step: f64 = power_of_two(exponent(highest) - 23) // the format is D32_SFLOAT
+    var step: f64 = (*b).step as f64
+    if step == 0.0 { step = power_of_two(exponent(highest) - 23) }
     let offset: f64 = (*b).constant as f64 * step + (*b).slope as f64 * math.fmax(math.fabs(across), math.fabs(down))
     let limit: f64 = (*b).clamp as f64
     if limit > 0.0 && offset > limit || limit < 0.0 && offset < limit { return limit }
     return offset
 }
 
+// from the middle of a pixel to a sample, of something that changes by so much per pixel
+fn step_to(s: *mut Sample, across: f64, down: f64) -> f64 { return (across * ((*s).x as f64) + down * ((*s).y as f64)) / SUBPIXEL }
+
 fn fill_planes(v: *mut View, r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.Polygon, area: f64, tri: u64, out: *mut Planes) {
     let ox: i64 = (*r).x0 & ~(3 as i64)
     let oy: i64 = (*r).y0 & ~(1 as i64)
-    rt.st32(tri, link.T_ORIGIN_X as usize, bits(ox as f64))
-    rt.st32(tri, link.T_ORIGIN_Y as usize, bits(oy as f64))
+    rt.st32(tri, words.T_ORIGIN_X as usize, bits(ox as f64))
+    rt.st32(tri, words.T_ORIGIN_Y as usize, bits(oy as f64))
     var own: [f64; 9] = [0.0; 9] // depth, 1 / w
     (*out).perspective = [0.0; 9]
     (*out).linear = [0.0; 9]
@@ -144,8 +182,16 @@ fn fill_planes(v: *mut View, r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.P
         }
         k = k + 1
     }
-    store_plane(tri, link.T_Z, own[0] + offset_of(&(*v).bias, c, own[1], own[2]), own[1], own[2])
-    store_plane(tri, link.T_W, own[3], own[4], own[5])
+    // colors are those of the middle of the pixel, the depth is the one at the sample
+    var depth: f64 = own[0] + offset_of(&(*v).bias, c, own[1], own[2])
+    k = 0
+    while k < (*v).spots.n {
+        rt.st32(tri, words.T_DEPTH as usize + k, bits(depth + step_to(&(*v).spots.sample[k], own[1], own[2])))
+        k = k + 1
+    }
+    if (*v).spots.n == 1 { depth = depth + step_to(&(*v).spots.sample[0], own[1], own[2]) }
+    store_plane(tri, words.T_Z, depth, own[1], own[2])
+    store_plane(tri, words.T_W, own[3], own[4], own[5])
 }
 
 // r comes with the scissor rectangle in x0 .. y1 (inclusive). false = nothing to draw
@@ -175,8 +221,23 @@ fn setup(v: *mut View, cull: *mut Cull, poly: *mut clip.Polygon, second: usize, 
     }
     var facing: u32 = 0
     if front { facing = 0xFFFFFFFF }
-    rt.st32(tri, link.T_FRONT as usize, facing)
+    rt.st32(tri, words.T_FRONT as usize, facing)
+    rt.st32(tri, words.T_LOWEST as usize, bits(math.fmin((*v).near, (*v).far)))
+    rt.st32(tri, words.T_HIGHEST as usize, bits(math.fmax((*v).near, (*v).far)))
+    rt.st32(tri, words.T_SAMPLE_BIT as usize, (1 as u32) << (*v).spots.only)
+    rt.st32(tri, words.T_LEAST_ALPHA as usize, bits((((*v).spots.only as f64) + 0.5) / ((*v).spots.of as f64)))
     return true
+}
+
+// the same edges for pixels whose middle is where the sample lies
+fn moved(t: *mut Tri, s: *mut Sample) -> Tri {
+    var r: Tri = *t
+    var k: usize = 0
+    while k < 3 {
+        r.e[k] = r.e[k] + (r.s[k] * (*s).x + r.t[k] * (*s).y) / ONE
+        k = k + 1
+    }
+    return r
 }
 
 fn component(vertex: u64, k: usize) -> f64 {
@@ -188,7 +249,7 @@ fn component(vertex: u64, k: usize) -> f64 {
 fn attributes(m: *mut Planes, l: *mut link.Linked, v: *mut [u64; 3], tri: u64) {
     var k: usize = 0
     while k < (*l).n {
-        let word: u32 = link.T_VARY + 3 * (k as u32)
+        let word: u32 = words.T_VARY + 3 * (k as u32)
         if (*l).mode[k] == link.FLAT { rt.st32(tri, word as usize, rt.ld32((*v)[0], k)) }
         else {
             var f: *mut [f64; 9] = &(*m).perspective

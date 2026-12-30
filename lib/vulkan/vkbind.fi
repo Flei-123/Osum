@@ -29,7 +29,7 @@ struct Bindings {
     set: [u64; 7],
     offset: [u64; 224], // dynamic offset per set and binding
     pushed: [u64; 16],
-    units: [u32; 2048], // records of texture.unit: of the pixel shader, then of the vertex shader
+    units: [u32; 8192], // records of texture.unit: of the pixel shader, then of the vertex shader
     pictures: [u32; 896], // see mem.SLOT_PICTURES
     numbers: [u32; 224], // see mem.SLOT_NUMBERS
     stale: bool,
@@ -86,7 +86,12 @@ fn put_memory(b: *mut Bindings, slot: u32, buffer: u64, start: u64, bytes: u64) 
     if part.at != 0 { put_buffer(b, slot, part.at, part.bytes) }
 }
 
-fn holds_view(kind: u64) -> bool { return kind == vkdesc.T_COMBINED || kind == vkdesc.T_SAMPLED }
+fn holds_view(kind: u64) -> bool { return kind == vkdesc.T_COMBINED || kind == vkdesc.T_SAMPLED || kind == vkdesc.T_PICTURE }
+
+fn is_written(b: *mut Bindings, slot: u32) -> bool {
+    let d: u64 = descriptor(b, slot)
+    return d != 0 && rt.ld64(d, 0) == vkdesc.T_PICTURE
+}
 
 fn put_words(b: *mut Bindings, slot: usize, words: *mut [u32; 4]) {
     rt.mem_copy((&(*b).pictures[slot * mem.PICTURE_WORDS as usize]) as u64, words as u64, 16)
@@ -172,12 +177,14 @@ fn describe_units(b: *mut Bindings, u: *mut lower.Units) {
         (*u).unit[k] = state.unit_new()
         var v: vkview.View = view_at(b, (*u).image[k])
         let row: u64 = texels_at(b, (*u).image[k])
+        let written: bool = is_written(b, (*u).image[k])
         if v.image != 0 {
+            if written && v.kind == state.KIND_CUBE { v.kind = state.KIND_2D } // shaders count its faces like layers
             var x: vksampler.Sampler = sampler_at(b, (*u).sampler[k])
             var r: unit.Record = vkunit.record_of(&v)
             vkunit.limit(&r, &x)
             (*u).unit[k] = vkunit.unit_of(&v, &x)
-            put_unit(b, u, k, &r, vkunit.texels_of(&v))
+            put_unit(b, u, k, &r, vkunit.texels_of(&v, written))
         }
         if row != 0 {
             var r: unit.Record = vktexel.record_of(row)

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/write.fi -- a texel that a shader writes or changes. Formats below 32 bits are not written like this: lanes would share a word.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.format
+import gpu.pixel.codec
+import gpu.cpu.state
+import gpu.cpu.texture.read
+import gpu.cpu.texture.texel
+import gpu.cpu.texture.unit
+
+export { write, atomic }
+
+const OUTSIDE: u32 = 0xFFFFFFFC // behind the end of every image
+
+// nothing is written outside of the image
+fn write(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, color: *mut codec.Color) {
+    if !(*t).bound { return }
+    var f: format.Format = format.of((*t).format)
+    var l: unit.Level = unit.level(p, (*c).unit, op.NONE)
+    var s: texel.Spot = read.whole_spot(p, t, c, &l, op.NONE)
+    prog.begin_if(p, s.inside)
+    var v: codec.Color = *color
+    var k: usize = 0
+    while k < 4 {
+        v.c[k] = codec.clamp(p, &f, v.c[k])
+        k = k + 1
+    }
+    let raw: codec.Raw = codec.encode(p, &f, &v)
+    let at: u32 = texel.address(p, c, &l, &s, f.bytes)
+    var i: u32 = 0
+    while i < codec.words(&f) {
+        prog.stbuf(p, (*c).image, prog.bin(p, op.OP_IADD, at, prog.iconst(p, i * 4)), raw.w[i as usize])
+        i = i + 1
+    }
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+// value, expected: bits of whole numbers; expected may be NONE. Returns the old one, 0 outside of the image
+fn atomic(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, kind: u32, value: u32, expected: u32) -> u32 {
+    if !(*t).bound { return prog.iconst(p, 0) }
+    var l: unit.Level = unit.level(p, (*c).unit, op.NONE)
+    var s: texel.Spot = read.whole_spot(p, t, c, &l, op.NONE)
+    let at: u32 = prog.sel(p, s.inside, texel.address(p, c, &l, &s, 4), prog.iconst(p, OUTSIDE))
+    var old: u32 = op.NONE
+    if expected != op.NONE { old = prog.un(p, op.OP_BITI, expected) }
+    return prog.atomic(p, kind, (*c).image, at, prog.un(p, op.OP_BITI, value), old)
+}

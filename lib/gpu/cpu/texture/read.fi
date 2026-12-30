@@ -11,7 +11,7 @@ import gpu.cpu.texture.cube
 import gpu.cpu.texture.texel
 import gpu.cpu.texture.level
 
-export { read }
+export { read, whole_spot }
 
 // where a read looks, the same for every level
 struct Look { at: [u32; 3], slice: u32, hit: cube.Hit } // slice of a cube: its first face
@@ -153,34 +153,44 @@ fn gathered(r: *mut Reader, component: u32) -> codec.Color {
 
 fn below(p: *mut prog.Prog, all: u32, v: u32, count: u32) -> u32 { return both(p, all, prog.bin(p, op.OP_ULT, v, count)) }
 
-// whole numbers given as floats; outside of the image everything reads 0
-fn fetched(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Color {
-    var number: [u32; 4] = [op.NONE; 4]
+// Whole numbers given as floats -> the texel, and whether the image has it. inside: what else must hold, NONE = nothing.
+fn whole_spot(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, l: *mut unit.Level, inside: u32) -> texel.Spot {
+    var number: [u32; 3] = [op.NONE; 3]
     var k: usize = 0
     while k < 3 {
         if (*c).at[k] != op.NONE { number[k] = prog.bin(p, op.OP_IADD, prog.un(p, op.OP_F2I, (*c).at[k]), prog.iconst(p, (*c).offset[k] as% u32)) }
         k = k + 1
     }
-    let which: u32 = prog.un(p, op.OP_F2I, (*c).lod)
-    var inside: u32 = below(p, op.NONE, which, unit.whole(p, (*c).unit, unit.LEVELS))
-    var wanted: u32 = op.NONE
-    if (*t).levels { wanted = prog.sel(p, inside, which, prog.iconst(p, 0)) }
-    var l: unit.Level = unit.level(p, (*c).unit, wanted)
-    inside = below(p, below(p, inside, number[0], l.size[0]), number[1], l.size[1])
+    var all: u32 = below(p, below(p, inside, number[0], (*l).size[0]), number[1], (*l).size[1])
     if number[2] != op.NONE {
-        var slices: u32 = l.size[2]
+        var slices: u32 = (*l).size[2]
         if (*t).kind == state.KIND_2D { slices = unit.whole(p, (*c).unit, unit.LAYERS) }
-        inside = below(p, inside, number[2], slices)
+        all = below(p, all, number[2], slices)
     }
-    var s: texel.Spot = texel.Spot { x: number[0], y: number[1], slice: number[2], inside: op.NONE }
+    return texel.Spot { x: number[0], y: number[1], slice: number[2], inside: all }
+}
+
+// outside of the image everything reads 0
+fn fetched(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Color {
+    var inside: u32 = op.NONE
+    var wanted: u32 = op.NONE
+    if (*c).lod != op.NONE {
+        let which: u32 = prog.un(p, op.OP_F2I, (*c).lod)
+        inside = below(p, op.NONE, which, unit.whole(p, (*c).unit, unit.LEVELS))
+        if (*t).levels { wanted = prog.sel(p, inside, which, prog.iconst(p, 0)) }
+    }
+    var l: unit.Level = unit.level(p, (*c).unit, wanted)
+    var s: texel.Spot = whole_spot(p, t, c, &l, inside)
+    let found: u32 = s.inside
+    s.inside = op.NONE
     let zero: u32 = prog.fconst(p, 0.0f)
-    return choose(p, inside, texel.read(p, t, c, &l, &s), codec.Color { c: [zero; 4] })
+    return choose(p, found, texel.read(p, t, c, &l, &s), codec.Color { c: [zero; 4] })
 }
 
 fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Color {
     if !(*t).bound { return texel.nothing(p) }
     var v: codec.Color = codec.Color { c: [0 as u32; 4] }
-    if (*c).mode == prog.TEX_FETCH { v = fetched(p, t, c) }
+    if (*c).mode == prog.TEX_FETCH || (*c).mode == prog.TEX_READ { v = fetched(p, t, c) }
     else {
         var r: Reader = Reader { p: p, t: t, c: c, look: look_at(p, t, c) }
         if (*c).mode == prog.TEX_QUERY {

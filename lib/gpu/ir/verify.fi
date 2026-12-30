@@ -22,7 +22,7 @@ const V_TEX: u32 = 8
 const V_OOM: u32 = 9
 const MAX_DEPTH: usize = 64
 const MAX_SLOT: u32 = 256
-const MAX_SURFACE: u32 = 34 // see lib/gpu/cpu/link.fi
+const MAX_SURFACE: u32 = 4 * 34 // four samples, see lib/gpu/cpu/words.fi
 const S_ROOT: u32 = 0
 const S_THEN: u32 = 1
 const S_ELSE: u32 = 2
@@ -173,6 +173,16 @@ fn check_ty(p: *mut prog.Prog, i: u32) -> u32 {
     return 0
 }
 
+fn check_atomic(p: *mut prog.Prog, i: u32) -> u32 {
+    let imm: u32 = prog.ins_imm(p, i)
+    let kind: u32 = prog.atomic_kind(imm)
+    let known: bool = kind == prog.EXCHANGE || kind == prog.COMPARE || kind == op.OP_IADD || (kind >= op.OP_SMIN && kind <= op.OP_XOR)
+    if !known || (imm & ~0xFFFF) & ~prog.SHARED != 0 { return V_IMM }
+    if prog.ins_op(p, i) == op.OP_ATTEX { return 0 }
+    if (kind == prog.COMPARE) != (prog.ins_arg(p, i, 2) != op.NONE) { return V_OPERAND }
+    return 0
+}
+
 fn check_imm(p: *mut prog.Prog, i: u32) -> u32 {
     let code: u32 = prog.ins_op(p, i)
     let imm: u32 = prog.ins_imm(p, i)
@@ -191,8 +201,27 @@ fn check_imm(p: *mut prog.Prog, i: u32) -> u32 {
         // conditions have no defined memory form
         if t == op.T_B { return V_TYPE }
     }
+    if code == op.OP_ATOMIC || code == op.OP_ATTEX { return check_atomic(p, i) }
     if (code == op.OP_LDPIX || code == op.OP_STPIX) && imm >= MAX_SURFACE { return V_IMM }
     if (code == op.OP_LDSHR || code == op.OP_LDPIX || code == op.OP_STPIX || code == op.OP_STSHR) && t == op.T_B { return V_TYPE }
+    return 0
+}
+
+// the instructions that belong to instruction i follow at once
+fn check_parts(p: *mut prog.Prog, i: u32, n: u32) -> u32 {
+    var k: u32 = 1
+    while k <= n {
+        if i + k >= (*p).n || prog.ins_op(p, i + k) != op.OP_TEXC || prog.ins_imm(p, i + k) != k { return V_TEX }
+        k = k + 1
+    }
+    return 0
+}
+
+// value and expected value stand in the part behind it
+fn check_texel_atomic(p: *mut prog.Prog, i: u32) -> u32 {
+    if check_parts(p, i, 1) != 0 { return V_TEX }
+    let compares: bool = prog.atomic_kind(prog.ins_imm(p, i)) == prog.COMPARE
+    if prog.ins_arg(p, i + 1, 0) == op.NONE || compares != (prog.ins_arg(p, i + 1, 1) != op.NONE) { return V_OPERAND }
     return 0
 }
 
@@ -200,21 +229,20 @@ fn check_tex(p: *mut prog.Prog, i: u32) -> u32 {
     let code: u32 = prog.ins_op(p, i)
     let imm: u32 = prog.ins_imm(p, i)
     if code == op.OP_TEXC {
-        if imm < 1 || imm > 3 || i < imm || prog.ins_op(p, i - imm) != op.OP_TEX { return V_TEX }
+        if imm < 1 || imm > 3 || i < imm { return V_TEX }
+        if (prog.ins_op(p, i - imm) == op.OP_STTEX && imm < 3) || (prog.ins_op(p, i - imm) == op.OP_ATTEX && imm == 1) { return 0 }
+        if prog.ins_op(p, i - imm) != op.OP_TEX { return V_TEX }
         if imm != 1 && (prog.ins_arg(p, i, 0) != op.NONE || prog.ins_arg(p, i, 1) != op.NONE) { return V_TEX }
         return 0
     }
+    if code == op.OP_STTEX { return check_parts(p, i, 2) }
+    if code == op.OP_ATTEX { return check_texel_atomic(p, i) }
     if code != op.OP_TEX { return 0 }
     let mode: u32 = prog.tex_mode(imm)
-    if mode > prog.TEX_QUERY { return V_IMM }
+    if mode > prog.TEX_READ { return V_IMM }
     let needs_level: bool = mode != prog.TEX_IMPLICIT && mode < prog.TEX_GATHER
     if needs_level != (prog.ins_arg(p, i, 3) != op.NONE) { return V_TEX }
-    var k: u32 = 1
-    while k < 4 {
-        if i + k >= (*p).n || prog.ins_op(p, i + k) != op.OP_TEXC || prog.ins_imm(p, i + k) != k { return V_TEX }
-        k = k + 1
-    }
-    return 0
+    return check_parts(p, i, 3)
 }
 
 fn check_ins(p: *mut prog.Prog, s: *mut Scopes, i: u32) -> u32 {

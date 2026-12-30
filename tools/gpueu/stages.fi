@@ -183,6 +183,67 @@ fn interpolation(which: u32, lanes: u32) -> bool {
     return fine
 }
 
+// ---- a second color for the blend factors
+
+fn two_colors(which: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var k: u32 = 0
+    while k < 4 {
+        prog.stout(&p, k, prog.fconst(&p, k as f32))
+        prog.stout(&p, slots.SECOND_COLOR + k, prog.fconst(&p, (10 + k) as f32))
+        k = k + 1
+    }
+    prog.stout(&p, slots.FRAG_DEPTH, prog.fconst(&p, 0.5f))
+    var wide: gen.Shader = compile.compile(&p, pixels(which, 16, 0))
+    var c: Case = empty()
+    if wide.fault == 0 || !prepare(&p, pixels(which, 8, 0), &c) || !run(&c) { return false }
+    var fine: bool = expect("depth", 7, HALF, c.m.color[8 * 8 + 7])
+    k = 0
+    while k < 4 {
+        fine = expect("first color", 7, bits(k as f32), c.m.color[(k * 8 + 7) as usize]) && fine
+        fine = expect("second color", 7, bits((10 + k) as f32), c.m.color[((4 + k) * 8 + 7) as usize]) && fine
+        k = k + 1
+    }
+    return fine
+}
+
+// ---- more samplers than a message can name
+
+const SAMPLERS: u32 = 20
+
+// every texture shows the number of its sampler
+fn show_sampler(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
+    var l: usize = 0
+    while l < 8 {
+        rt.st32(out, l, bits(((imm >> 8) & 255) as f32))
+        l = l + 1
+    }
+    return 0
+}
+
+fn many_samplers(which: u32, lanes: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var weighted: u32 = prog.fconst(&p, 0.0f)
+    var want: f32 = 0.0f
+    var k: u32 = 0
+    while k < SAMPLERS {
+        var t: prog.Texture = prog.texture_new(k, k, prog.TEX_IMPLICIT)
+        t.at[0] = prog.fconst(&p, 0.5f)
+        t.at[1] = t.at[0]
+        let red: u32 = prog.texture(&p, &t)
+        weighted = prog.bin(&p, op.OP_FADD, weighted, prog.bin(&p, op.OP_FMUL, red, prog.fconst(&p, (k + 1) as f32)))
+        want = want + (k * (k + 1)) as f32
+        k = k + 1
+    }
+    prog.stout(&p, 0, weighted)
+    var c: Case = empty()
+    if !prepare(&p, pixels(which, lanes, 0), &c) { return false }
+    c.env.tex = show_sampler as u64
+    c.m.env_high = &c.env
+    c.m.dispatched = 0xFFFF
+    return run(&c) && c.shader.nsamplers == SAMPLERS as usize && expect("sum", lanes - 1, bits(want), c.m.color[(lanes - 1) as usize])
+}
+
 // ---- vertex numbers
 
 fn numbers(which: u32) -> bool {
@@ -275,7 +336,8 @@ fn pixel_stage(g: u32, lanes: u32) -> i32 {
     return verdict("position of the pixel", g, lanes, position(g, lanes)) |
         verdict("front side, discarded pixels, depth", g, lanes, facing(g, lanes, false)) |
         verdict("back side", g, lanes, facing(g, lanes, true)) |
-        verdict("interpolation with and without perspective", g, lanes, interpolation(g, lanes))
+        verdict("interpolation with and without perspective", g, lanes, interpolation(g, lanes)) |
+        verdict("twenty samplers", g, lanes, many_samplers(g, lanes))
 }
 
 fn main(start: u64) -> i32 {
@@ -285,6 +347,7 @@ fn main(start: u64) -> i32 {
     while i < 2 {
         let g: u32 = both[i]
         rc = rc | pixel_stage(g, 8) | pixel_stage(g, 16)
+        rc = rc | verdict("second color", g, 8, two_colors(g))
         rc = rc | verdict("vertex and instance number", g, 8, numbers(g))
         rc = rc | verdict("ids of a workgroup", g, 8, workgroup(g))
         i = i + 1

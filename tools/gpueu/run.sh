@@ -60,6 +60,8 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
     mutant tiles column ../gfx/tile.fi 's/^const COLUMN_BYTES: u64 = 512/const COLUMN_BYTES: u64 = 256/' &
     mutant tiles bitorder ../gfx/tile.fi 's/((y \& 56) << 3) | ((x \& 56) << 6)/((x \& 56) << 3) | ((y \& 56) << 6)/' &
+    mutant stages samplergroup texture.fi 's/^const GROUP_BYTES: u32 = 256/const GROUP_BYTES: u32 = 128/' &
+    mutant stages secondcolor pixel.fi 's/gen.MESSAGE + 4, slots.SECOND_COLOR/gen.MESSAGE + 4, 0/' &
     mutant stages place16 pixel.fi 's/QUADS + k \* 8/QUADS/' &
     wait
 } > "$T/mutants"

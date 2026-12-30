@@ -18,25 +18,29 @@ import spirv.parse
 import spirv.check
 import spirv.globals
 import spirv.images
+import spirv.extinst
+import spirv.atomics
 import spirv.operands
 import spirv.cycles
 
 export { validate }
 
-static CAPABILITIES: [u32; 10] = [
+static CAPABILITIES: [u32; 14] = [
     0, 1, // matrix, shader
     25, // more ways to gather
     40, // subpass inputs
     43, 44, // rows of pixels
-    45, // arrays of cubes
-    46, // buffer views
+    34, 45, // arrays of cubes
+    46, 47, // buffer views
+    48, // arrays of images with several samples
+    49, // more formats for images that are written
     50, // size of images
     51, // coarse and fine derivatives
 ]
 
 fn is_known(capability: u32) -> bool {
     var i: usize = 0
-    while i < 10 {
+    while i < 14 {
         if CAPABILITIES[i] == capability { return true }
         i = i + 1
     }
@@ -82,8 +86,9 @@ fn body_op_ok(op: u32) -> bool {
     if op == 77 || op == 78 || op == 84 || (op >= 143 && op <= 147) || (op >= 200 && op <= 205) || (op >= 207 && op <= 215) { return true }
     if op == 12 || op == 57 || (op >= 61 && op <= 63) || op == 65 || op == 66 || op == spv.OP_ARRAYLENGTH || op == spv.OP_COPYLOGICAL { return true }
     if op >= 79 && op <= 83 { return true }
-    if op == 86 || images.is_read(op) || images.is_query(op) { return true }
-    if op >= 109 && op <= 112 { return true }
+    if op == 86 || images.is_read(op) || op == images.WRITE || images.is_query(op) { return true }
+    if op == atomics.TEXEL_POINTER || atomics.is_atomic(op) || atomics.is_barrier(op) { return true }
+    if (op >= 109 && op <= 112) || op == spv.OP_QUANTIZETOF16 { return true }
     if op == 124 { return true }
     if op >= 126 && op <= 142 { return true }
     if (op >= 148 && op <= 152) || op == 154 || op == 155 || op == 156 || op == 157 { return true }
@@ -232,12 +237,13 @@ fn check_function(m: *mut parse.Module, i0: usize, i1: usize, fseq: u32, lblfn: 
             if !check.is_type(m, t) && op != spv.OP_UNDEF { return check.bad(m, parse.E_TYPE, pos) }
             if op == spv.OP_UNDEF || op == spv.OP_EXTINST || op == spv.OP_FUNCTIONCALL || op == spv.OP_LOAD || op == spv.OP_STORE
                 || op == spv.OP_ACCESSCHAIN || op == spv.OP_INBOUNDSACCESSCHAIN || op == spv.OP_COMPOSITECONSTRUCT || op == spv.OP_COMPOSITEEXTRACT || op == spv.OP_COMPOSITEINSERT
-                || op == spv.OP_VECTORSHUFFLE || op == spv.OP_SAMPLEDIMAGE || op == spv.OP_IMAGE || images.is_read(op) || images.is_query(op) {
+                || op == spv.OP_VECTORSHUFFLE || op == spv.OP_SAMPLEDIMAGE || op == spv.OP_IMAGE || images.is_read(op) || images.is_query(op)
+                || op == atomics.TEXEL_POINTER || atomics.is_atomic(op) {
                 if operands.special(m, pos, op, wc) != 0 { return (*m).err }
             } else {
                 if operands.plain(m, pos, op, wc) != 0 { return (*m).err }
             }
-        } else if op == spv.OP_STORE || op == spv.OP_COPYMEMORY {
+        } else if op == spv.OP_STORE || op == spv.OP_COPYMEMORY || op == images.WRITE || op == atomics.STORE || atomics.is_barrier(op) {
             if operands.special(m, pos, op, wc) != 0 { return (*m).err }
         } else { return check.bad(m, parse.E_UNKNOWNOP, pos) }
         i = i + 1
@@ -269,13 +275,14 @@ fn validate(m: *mut parse.Module) -> u32 {
                 if stage != 0 { return check.bad(m, parse.E_ORDER, pos) }
             }
             else if op == spv.OP_FUNCTION { break }
+            else if op == spv.OP_EXTINST && extinst.is_note(m, parse.w32(m, pos + 3)) { }
             else if op == spv.OP_LINE || op == spv.OP_NOLINE || op == spv.OP_MODULEPROCESSED { }
             else if op == spv.OP_SOURCECONTINUED || op == spv.OP_SOURCE || op == spv.OP_SOURCEEXTENSION || op == spv.OP_NAME
                 || op == spv.OP_MEMBERNAME || op == spv.OP_STRING || op == spv.OP_EXTENSION || op == spv.OP_EXTINSTIMPORT || op == spv.OP_ENTRYPOINT
                 || op == spv.OP_EXECUTIONMODE || op == spv.OP_DECORATE || op == spv.OP_MEMBERDECORATE
                 || op == spv.OP_DECORATEID || op == spv.OP_DECORATESTRING || op == spv.OP_MEMBERDECORATESTRING {
                 if stage != 0 && op != spv.OP_NAME && op != spv.OP_MEMBERNAME && op != spv.OP_STRING { return check.bad(m, parse.E_ORDER, pos) }
-                if op == spv.OP_EXTINSTIMPORT && (*m).glsl_id != parse.w32(m, pos + 1) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+                if op == spv.OP_EXTINSTIMPORT && (*m).glsl_id != parse.w32(m, pos + 1) && !extinst.is_note(m, parse.w32(m, pos + 1)) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
             }
             else if (op >= 19 && op <= 34) || (op >= 41 && op <= 52) || op == spv.OP_VARIABLE || op == spv.OP_UNDEF {
                 stage = 1
@@ -308,6 +315,10 @@ fn validate(m: *mut parse.Module) -> u32 {
     var r: u32 = 0
     while i < (*m).ninst && r == 0 {
         let pos: usize = parse.inst_pos(m, i)
+        if parse.op_at(m, pos) == spv.OP_LINE || parse.op_at(m, pos) == spv.OP_NOLINE {
+            i = i + 1
+            continue
+        }
         if parse.op_at(m, pos) != spv.OP_FUNCTION { r = check.bad(m, parse.E_ORDER, pos); break }
         var j: usize = i + 1
         while j < (*m).ninst && parse.op_at(m, parse.inst_pos(m, j)) != spv.OP_FUNCTIONEND { j = j + 1 }

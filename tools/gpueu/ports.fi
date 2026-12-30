@@ -11,6 +11,7 @@ export { Machine, machine_new, registers, send, E_REGISTER, E_ILLEGAL, E_MESSAGE
 const E_REGISTER: u32 = 10 // access behind the last register
 const E_ILLEGAL: u32 = 11
 const E_MESSAGE: u32 = 12
+const COLOR_WORDS: u32 = 80
 const OUTPUT_WORDS: usize = 136 // 34 vec4 per lane
 
 struct Machine {
@@ -23,7 +24,7 @@ struct Machine {
     grf: [u32; 1024],
     flags: [u32; 2],
     entry: [u32; 1088], // output entries, word * 8 + lane
-    color: [u32; 80], // four components and depth, each with all lanes
+    color: [u32; 80], // four components (twice with a second color) and depth, each with all lanes
     colored: u32, // lanes that reached the color target
     fault: u32,
     place: u32,
@@ -112,6 +113,13 @@ fn details(m: *mut Machine, x: *mut inst.Inst, l: *mut Layout) -> u32 {
     return imm
 }
 
+// a message names one of sixteen samplers, counted from the address in its header
+fn sampler_entry(m: *mut Machine, x: *mut inst.Inst) -> u32 {
+    let entry: u32 = ((*x).desc >> 8) & 15
+    if !(*x).header { return entry }
+    return entry + ((*m).grf[((*x).a.nr * 8 + 3) as usize] - ((*m).grf[3] & 0xFFFFFFE0)) / 16
+}
+
 fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
     var layout: Layout = layout_of(m, ((*x).desc >> 12) & 31)
     var values: inst.Reg = (*x).a
@@ -133,7 +141,7 @@ fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
     }
     let e: *mut eval.Env = env_of(m, half * 8)
     let image: u32 = (*(*m).shader).surface[((*x).desc & 255) as usize]
-    let sampler: u32 = (*(*m).shader).sampler[(((*x).desc >> 8) & 15) as usize]
+    let sampler: u32 = (*(*m).shader).sampler[sampler_entry(m, x) as usize]
     let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
     f((*e).tex_ctx, (image & 255) | sampler << 8 | details(m, x, &layout), (&args[0]) as u64, (&out[0]) as u64)
     var k: u32 = 0
@@ -171,10 +179,11 @@ fn write_entry(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
 }
 
 fn write_color(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
-    check_lanes(m, ((*x).desc >> 8) & 7, 4, 0)
+    let two: bool = (*(*m).shader).two_colors
+    if two { check_lanes(m, ((*x).desc >> 8) & 7, 2, 8) } else { check_lanes(m, ((*x).desc >> 8) & 7, 4, 0) }
     let lanes: u32 = 8 * (*m).wide
     var k: u32 = 0
-    while k < (*x).a_len * 8 && k < 5 * lanes {
+    while k < (*x).a_len * 8 && k < COLOR_WORDS {
         if is_on(mask, k % lanes) { (*m).color[k as usize] = word(m, (*x).a, k / lanes, k % lanes) }
         k = k + 1
     }

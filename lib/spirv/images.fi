@@ -6,8 +6,9 @@ import spirv.parse
 import spirv.check
 
 export {
-    Type, type_of, axes, Read, is_read, mask_word, decode, operand, is_dref, is_projected, is_gather, is_whole, check_type, check_read, check_query, is_query, QUERY_LOD, BIAS, LOD, GRAD,
+    Type, type_of, axes, Read, is_read, mask_word, decode, operand, is_dref, is_projected, is_gather, is_whole, check_type, check_read, check_query, is_query, QUERY_LOD, QUERY_SAMPLES, SAMPLE, SAMPLES, SAMPLES_SHIFT, READ, BIAS, LOD, GRAD,
     CONST_OFFSET, OFFSET, CONST_OFFSETS,
+    WRITE, storage_shape, is_written, check_write,
 }
 
 // Dim
@@ -24,10 +25,12 @@ const FETCH: u32 = 95
 const GATHER: u32 = 96
 const DREF_GATHER: u32 = 97
 const READ: u32 = 98
+const WRITE: u32 = 99
 const QUERY_SIZE_LOD: u32 = 103
 const QUERY_SIZE: u32 = 104
 const QUERY_LOD: u32 = 105
 const QUERY_LEVELS: u32 = 106
+const QUERY_SAMPLES: u32 = 107
 
 // ImageOperands
 const BIAS: u32 = 1
@@ -36,18 +39,35 @@ const GRAD: u32 = 4
 const CONST_OFFSET: u32 = 8
 const OFFSET: u32 = 16
 const CONST_OFFSETS: u32 = 32
+const SAMPLE: u32 = 64
 const HINTS: u32 = 0x7000 // without an operand. Sign or zero extend: the format decides anyway; not needed again: nothing to do
-const KNOWN: u32 = 0x703F
+const KNOWN: u32 = 0x707F
 
-struct Type { number: u32, dim: u32, arrayed: bool, sampled: u32 }
+struct Type { number: u32, dim: u32, arrayed: bool, many: bool, sampled: u32 } // many: several samples per pixel
 
 // t: image or sampled image
 fn type_of(m: *mut parse.Module, t: u32) -> Type {
     var p: usize = parse.def_pos(m, t)
     if check.is_op(m, t, spv.OP_TYPESAMPLEDIMAGE) { p = parse.def_pos(m, parse.w32(m, p + 2)) }
-    if p == 0 || parse.op_at(m, p) != spv.OP_TYPEIMAGE { return Type { number: 0, dim: 0, arrayed: false, sampled: 0 } }
-    return Type { number: parse.w32(m, p + 2), dim: parse.w32(m, p + 3), arrayed: parse.w32(m, p + 5) != 0, sampled: parse.w32(m, p + 7) }
+    if p == 0 || parse.op_at(m, p) != spv.OP_TYPEIMAGE { return Type { number: 0, dim: 0, arrayed: false, many: false, sampled: 0 } }
+    return Type { number: parse.w32(m, p + 2), dim: parse.w32(m, p + 3), arrayed: parse.w32(m, p + 5) != 0, many: parse.w32(m, p + 6) != 0, sampled: parse.w32(m, p + 7) }
 }
+
+const SAMPLES: u32 = 4 // per pixel of an image that has several, see vksamples.MANY
+const SAMPLES_SHIFT: u32 = 2
+const STORAGE: u32 = 2 // Type.sampled of images that shaders write; those that a pass hands on have it, too
+
+// shaders count the faces of such a cube like layers
+fn storage_shape(t0: Type) -> Type {
+    var t: Type = t0
+    if t.sampled == STORAGE && t.dim == DIM_CUBE {
+        t.dim = DIM_2D
+        t.arrayed = true
+    }
+    return t
+}
+
+fn is_written(t: *mut Type) -> bool { return (*t).number != 0 && (*t).sampled == STORAGE && (*t).dim != DIM_SUBPASS }
 
 // coordinates without the layer
 fn axes(dim: u32) -> u32 {
@@ -57,7 +77,7 @@ fn axes(dim: u32) -> u32 {
 }
 
 fn is_read(o: u32) -> bool { return o >= SAMPLE_IMPLICIT && o <= READ }
-fn is_query(o: u32) -> bool { return o >= QUERY_SIZE_LOD && o <= QUERY_LEVELS }
+fn is_query(o: u32) -> bool { return o >= QUERY_SIZE_LOD && o <= QUERY_SAMPLES }
 fn is_dref(o: u32) -> bool { return o == DREF_GATHER || (o <= LAST_SAMPLE && (o - SAMPLE_IMPLICIT) & 2 != 0) }
 fn is_projected(o: u32) -> bool { return o <= LAST_SAMPLE && o - SAMPLE_IMPLICIT >= 4 }
 fn is_gather(o: u32) -> bool { return o == GATHER || o == DREF_GATHER }
@@ -105,10 +125,11 @@ fn operand(m: *mut parse.Module, r: *mut Read, bit: u32, k: usize) -> u32 { retu
 fn check_type(m: *mut parse.Module, pos: usize) -> u32 {
     let t: Type = type_of(m, parse.w32(m, pos + 1))
     if !(check.is_fl(m, t.number) || check.is_int(m, t.number)) || parse.ncomp(m, t.number) != 1 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
-    if t.sampled > 2 || t.dim > DIM_SUBPASS || parse.w32(m, pos + 5) > 1 { return check.bad(m, parse.E_TYPE, pos) }
+    if t.sampled > 2 || t.dim > DIM_SUBPASS || parse.w32(m, pos + 5) > 1 || parse.w32(m, pos + 6) > 1 { return check.bad(m, parse.E_TYPE, pos) }
     let known: bool = t.dim <= DIM_CUBE || t.dim == DIM_BUFFER || t.dim == DIM_SUBPASS
-    // storage images and several samples per pixel are missing
-    if !known || parse.w32(m, pos + 6) != 0 || (t.sampled != 1) != (t.dim == DIM_SUBPASS) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    // shaders cannot write single samples yet
+    if t.many && !(t.dim == DIM_2D && t.sampled == 1) && t.dim != DIM_SUBPASS { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    if !known || t.sampled == 0 || (t.dim == DIM_SUBPASS && t.sampled != STORAGE) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
     return 0
 }
 
@@ -125,6 +146,7 @@ fn operands_fit(m: *mut parse.Module, o: u32, r: *mut Read, t: *mut Type) -> boo
     if (*r).mask & GRAD != 0 && !(is_number(m, operand(m, r, GRAD, 0), false, n) && is_number(m, operand(m, r, GRAD, 1), false, n)) { return false }
     if (*r).mask & CONST_OFFSET != 0 && !is_number(m, operand(m, r, CONST_OFFSET, 0), true, n) { return false }
     if (*r).mask & OFFSET != 0 && !is_number(m, operand(m, r, OFFSET, 0), true, n) { return false }
+    if (*t).many != ((*r).mask & SAMPLE != 0) || ((*t).many && !(is_whole(o) && is_number(m, operand(m, r, SAMPLE, 0), true, 1))) { return false }
     if (*r).mask & CONST_OFFSETS != 0 {
         let list: u32 = check.ty(m, operand(m, r, CONST_OFFSETS, 0))
         if check.comp_count(m, list) != 4 || parse.ncomp(m, check.comp_member(m, list, 0)) != 2 { return false }
@@ -144,16 +166,26 @@ fn check_read(m: *mut parse.Module, pos: usize) -> u32 {
     if parse.wc_at(m, pos) < mask_word(o) { return check.bad(m, parse.E_OPERAND, pos) }
     var r: Read = decode(m, pos)
     let holder: u32 = check.ty(m, r.image)
-    var t: Type = type_of(m, holder)
+    var t: Type = storage_shape(type_of(m, holder))
     var wanted: u32 = spv.OP_TYPESAMPLEDIMAGE
     if is_whole(o) { wanted = spv.OP_TYPEIMAGE }
-    if !check.is_op(m, holder, wanted) || (o == READ) != (t.dim == DIM_SUBPASS) || !result_fits(m, pos, o, &t) { return check.bad(m, parse.E_OPERAND, pos) }
+    if !check.is_op(m, holder, wanted) || (o == READ) != (t.sampled == STORAGE) || !result_fits(m, pos, o, &t) { return check.bad(m, parse.E_OPERAND, pos) }
     if r.mask & ~KNOWN != 0 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
     if parse.wc_at(m, pos) != mask_word(o) && parse.wc_at(m, pos) != mask_word(o) + 1 + words_below(r.mask, 0x8000) { return check.bad(m, parse.E_OPERAND, pos) }
     if !is_number(m, r.coordinate, is_whole(o), axes(t.dim) + t.arrayed as u32 + is_projected(o) as u32) || !operands_fit(m, o, &r, &t) { return check.bad(m, parse.E_OPERAND, pos) }
     if r.extra != 0 && !is_number(m, r.extra, o == GATHER, 1) { return check.bad(m, parse.E_OPERAND, pos) }
     if o == GATHER && !check.is_op(m, r.extra, spv.OP_CONSTANT) { return check.bad(m, parse.E_OPERAND, pos) }
     if o <= LAST_SAMPLE && o & 1 == 0 && r.mask & (LOD | GRAD) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+    return 0
+}
+
+fn check_write(m: *mut parse.Module, pos: usize) -> u32 {
+    if parse.wc_at(m, pos) < 4 { return check.bad(m, parse.E_OPERAND, pos) }
+    var t: Type = storage_shape(type_of(m, check.ty(m, parse.w32(m, pos + 1))))
+    let color: u32 = check.ty(m, parse.w32(m, pos + 3))
+    if !is_written(&t) || parse.comp_type(m, color) != t.number { return check.bad(m, parse.E_OPERAND, pos) }
+    if !is_number(m, parse.w32(m, pos + 2), true, axes(t.dim) + t.arrayed as u32) { return check.bad(m, parse.E_OPERAND, pos) }
+    if parse.wc_at(m, pos) > 4 && parse.w32(m, pos + 4) & ~HINTS != 0 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
     return 0
 }
 
@@ -175,8 +207,9 @@ fn check_query(m: *mut parse.Module, pos: usize) -> u32 {
     let result: u32 = parse.w32(m, pos + 1)
     if parse.wc_at(m, pos) != words || t.number == 0 || !check.is_int(m, result) { return check.bad(m, parse.E_OPERAND, pos) }
     var n: u32 = 1
-    if o != QUERY_LEVELS { n = axes(t.dim) + t.arrayed as u32 }
-    if o != QUERY_LEVELS && t.dim == DIM_CUBE { n = n - 1 } // width and height of a face
+    let sizes: bool = o == QUERY_SIZE || o == QUERY_SIZE_LOD
+    if sizes { n = axes(t.dim) + t.arrayed as u32 }
+    if sizes && t.dim == DIM_CUBE { n = n - 1 } // width and height of a face
     if parse.ncomp(m, result) != n || (words == 5 && !is_number(m, parse.w32(m, pos + 4), true, 1)) { return check.bad(m, parse.E_OPERAND, pos) }
     return 0
 }

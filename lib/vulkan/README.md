@@ -14,7 +14,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkview.fi` `vksampler.fi` | views of images, samplers |
 | `vkimage.fi` | images, and the only place that knows how their pixels lie in memory; `vkimagecalls.fi` creates them |
 | `vkpixel.fi` | a color as an application gives it -> the bytes of a pixel |
-| `vkpipe.fi` `vkshader.fi` `vkvariant.fi` | pipelines and shaders |
+| `vkpipe.fi` `vkshader.fi` `vkvariant.fi` | pipelines and shaders; `vkbatch.fi` goes through the ones of one call |
 | `vkstate.fi` | fixed state of a draw: what the pipeline says and what commands put in its place |
 | `vkassembly.fi` `vkindirect.fi` | topologies; draws whose numbers stand in a buffer |
 | `vktexel.fi` | buffer views |
@@ -25,6 +25,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkattach.fi` | the attachments that are drawn to now, and clearing them |
 | `vkvertex.fi` `vkattribute.fi` | vertex input, single attributes |
 | `vktransfer.fi` `vkimagecopy.fi` `vkblit.fi` `vkcopy2.fi` | copies of buffers and images, blits with scaling |
+| `vksamples.fi` `vkresolve.fi` | how many samples a pixel may have; several samples -> one |
 | `vksync.fi` `vkquery.fi` | fences, semaphores, events; counted pixels and time stamps |
 | `vkwsi.fi` `vkcache.fi` `vkprivate.fi` | swapchain, pipeline caches, private data |
 | `vklimits.fi` `vkfeatures.fi` `vkformats.fi` `vkchain.fi` | what the driver says it can do; only what really works may stand there |
@@ -43,6 +44,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 - With a GPU images lie in tiles, unless the application asked for rows or exports them. The CPU never touches them directly:
   `rows_for_cpu()` for a whole image, `transfer()` for a part. The GPU side asks with `memory_for_gpu()`; both say whether they write.
 
+- Four samples per pixel only exist without a GPU: `intel/` draws to one, and says so in `vksamples.counts()`.
 - The table of a pipeline layout (`vklayout.fi`) decides about slots. Nothing else may compute one from a binding number.
 
 Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vulkan/cts.sh` (gate `vulkancts`: cases of the Khronos test suite), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh` on

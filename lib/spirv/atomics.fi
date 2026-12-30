@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/atomics.fi -- atomic instructions and barriers: which there are, and the validator rules for them.
+
+import spirv.spv
+import spirv.parse
+import spirv.check
+import spirv.images
+
+export {
+    is_atomic, is_barrier, check_atomic, check_barrier, check_texel_pointer, value_word,
+    TEXEL_POINTER, CONTROL_BARRIER, LOAD, STORE, EXCHANGE, COMPARE_EXCHANGE, INCREMENT, DECREMENT, ADD, SUB, SMIN, UMIN, SMAX, UMAX, AND, OR, XOR,
+}
+
+const TEXEL_POINTER: u32 = 60
+const CONTROL_BARRIER: u32 = 224
+const MEMORY_BARRIER: u32 = 225
+const LOAD: u32 = 227
+const STORE: u32 = 228
+const EXCHANGE: u32 = 229
+const COMPARE_EXCHANGE: u32 = 230
+const COMPARE_EXCHANGE_WEAK: u32 = 231 // only for kernels
+const INCREMENT: u32 = 232
+const DECREMENT: u32 = 233
+const ADD: u32 = 234
+const SUB: u32 = 235
+const SMIN: u32 = 236
+const UMIN: u32 = 237
+const SMAX: u32 = 238
+const UMAX: u32 = 239
+const AND: u32 = 240
+const OR: u32 = 241
+const XOR: u32 = 242
+
+fn is_atomic(o: u32) -> bool { return o >= LOAD && o <= XOR && o != COMPARE_EXCHANGE_WEAK }
+fn is_barrier(o: u32) -> bool { return o == CONTROL_BARRIER || o == MEMORY_BARRIER }
+
+// word of the operand, 0 = the instruction has none
+fn value_word(o: u32) -> usize {
+    if o == LOAD || o == INCREMENT || o == DECREMENT { return 0 }
+    if o == STORE { return 4 }
+    if o == COMPARE_EXCHANGE { return 7 } // the expected value is the word behind it
+    return 6
+}
+
+fn words(o: u32) -> usize {
+    if o == STORE { return 5 }
+    if o == COMPARE_EXCHANGE { return 9 }
+    if value_word(o) == 0 { return 6 }
+    return 7
+}
+
+fn takes_floats(o: u32) -> bool { return o <= EXCHANGE }
+
+fn is_shared(class: u32) -> bool { return class == spv.SC_UNIFORM || class == spv.SC_STORAGEBUFFER || class == spv.SC_WORKGROUP || class == spv.SC_IMAGE }
+
+fn check_atomic(m: *mut parse.Module, pos: usize) -> u32 {
+    let o: u32 = parse.op_at(m, pos)
+    if parse.wc_at(m, pos) != words(o) { return check.bad(m, parse.E_OPERAND, pos) }
+    var pointer: u32 = parse.w32(m, pos + 3)
+    if o == STORE { pointer = parse.w32(m, pos + 1) }
+    let t: u32 = check.ty(m, pointer)
+    let what: u32 = parse.ptr_pointee(m, t)
+    if what == 0 || !is_shared(parse.ptr_class(m, t)) || parse.ncomp(m, what) != 1 { return check.bad(m, parse.E_OPERAND, pos) }
+    if !check.is_int(m, what) && !(takes_floats(o) && check.is_fl(m, what)) { return check.bad(m, parse.E_OPERAND, pos) }
+    if o != STORE && parse.w32(m, pos + 1) != what { return check.bad(m, parse.E_OPERAND, pos) }
+    let at: usize = value_word(o)
+    if at != 0 && check.ty(m, parse.w32(m, pos + at)) != what { return check.bad(m, parse.E_OPERAND, pos) }
+    if o == COMPARE_EXCHANGE && check.ty(m, parse.w32(m, pos + at + 1)) != what { return check.bad(m, parse.E_OPERAND, pos) }
+    return 0
+}
+
+fn check_barrier(m: *mut parse.Module, pos: usize) -> u32 {
+    let scope: u32 = parse.w32(m, pos + 1)
+    if !check.is_op(m, scope, spv.OP_CONSTANT) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    return 0
+}
+
+// type, result, pointer to the image, coordinate, sample
+fn check_texel_pointer(m: *mut parse.Module, pos: usize) -> u32 {
+    let t: u32 = parse.w32(m, pos + 1)
+    let holder: u32 = parse.ptr_pointee(m, check.ty(m, parse.w32(m, pos + 3)))
+    if parse.wc_at(m, pos) != 6 || parse.ptr_class(m, t) != spv.SC_IMAGE || !check.is_op(m, holder, spv.OP_TYPEIMAGE) { return check.bad(m, parse.E_OPERAND, pos) }
+    let i: images.Type = images.storage_shape(images.type_of(m, holder))
+    let place: u32 = check.ty(m, parse.w32(m, pos + 4))
+    if !images.is_written(&i) || parse.ptr_pointee(m, t) != i.number { return check.bad(m, parse.E_OPERAND, pos) }
+    if !check.is_int(m, place) || parse.ncomp(m, place) < images.axes(i.dim) + i.arrayed as u32 { return check.bad(m, parse.E_OPERAND, pos) }
+    return 0
+}

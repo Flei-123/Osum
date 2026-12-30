@@ -4,6 +4,7 @@ import std.rt
 import gpu.pixel.format
 import vulkan.vkimage
 import vulkan.vkattribute
+import vulkan.vksamples
 import vulkan.vktexel
 
 export {
@@ -14,7 +15,13 @@ export {
 const VK_FORMAT_NOT_SUPPORTED: i32 = -11
 // VkFormatFeatureFlagBits
 const SAMPLED: u32 = 0x1
+const STORAGE: u32 = 0x2
 const TEXEL_BUFFER: u32 = 0x8
+const STORAGE_TEXEL_BUFFER: u32 = 0x10
+const STORAGE_ATOMIC: u32 = 0x4
+const STORAGE_TEXEL_BUFFER_ATOMIC: u32 = 0x20
+const R32_UINT: u32 = 98
+const R32_SINT: u32 = 99
 const VERTEX_BUFFER: u32 = 0x40
 const COLOR: u32 = 0x80
 const BLEND: u32 = 0x100
@@ -26,14 +33,17 @@ const TRANSFER: u32 = 0xC000
 // VkImageUsageFlagBits
 const USE_TRANSFER: u32 = 0x3
 const USE_SAMPLED: u32 = 0x4
+const USE_STORAGE: u32 = 0x8
 const USE_COLOR: u32 = 0x10
 const USE_DEPTH_STENCIL: u32 = 0x20
 const USE_TRANSIENT: u32 = 0x40
 const USE_INPUT: u32 = 0x80
-// VkImageCreateFlagBits: other formats, cubes, slices of a volume, usage of other formats
-const FLAGS: u32 = 0x138
+// VkImageCreateFlagBits: other formats, cubes, slices of a volume, usage of other formats, and memory that several images share
+const FLAGS: u32 = 0x538
+const CUBE: u32 = 0x10
 
 const FORMAT_PROPERTIES_3: u32 = 1000360000
+const TYPE_2D: u32 = 1
 const TYPE_3D: u32 = 2
 const TILING_LINEAR: u32 = 1
 const MAX_SIZE: u32 = 8192
@@ -50,11 +60,21 @@ fn for_colors(f: *mut format.Format) -> u32 {
     return features
 }
 
+// whole words with components of the same size, see gpu/cpu/texture/write.fi
+fn is_storage(f: *mut format.Format) -> bool {
+    let bits: u32 = (*f).bits[0]
+    return (*f).bytes >= 4 && !(*f).swapped && (*f).kind != format.SHARED_EXPONENT && (*f).kind != format.SRGB && bits >= 8 && (bits != 11)
+}
+
+fn has_atomics(number: u32) -> bool { return number == R32_UINT || number == R32_SINT }
+
 fn for_images(number: u32) -> u32 {
     if number == format.S8_UINT { return DEPTH_STENCIL | SAMPLED | TRANSFER }
     if format.is_depth(number) && format.exists(number) { return DEPTH_STENCIL | SAMPLED | LINEAR_FILTER | TRANSFER }
     var f: format.Format = format.of(number)
     if format.pixels_across(number) != 1 || !format.is_picture(&f) { return 0 }
+    if has_atomics(number) { return for_colors(&f) | STORAGE | STORAGE_ATOMIC }
+    if is_storage(&f) { return for_colors(&f) | STORAGE }
     return for_colors(&f)
 }
 
@@ -67,6 +87,9 @@ fn for_buffers(number: u32) -> u32 {
     var features: u32 = 0
     if vkattribute.reads(number) { features = VERTEX_BUFFER }
     if vktexel.reads(number) { features = features | TEXEL_BUFFER }
+    var f: format.Format = format.of(number)
+    if vktexel.reads(number) && is_storage(&f) { features = features | STORAGE_TEXEL_BUFFER }
+    if has_atomics(number) { features = features | STORAGE_TEXEL_BUFFER_ATOMIC }
     return features
 }
 
@@ -101,14 +124,15 @@ fn uses(features: u32) -> u32 {
     if features & TRANSFER != 0 { u = u | USE_TRANSFER }
     if features & SAMPLED != 0 { u = u | USE_SAMPLED | USE_TRANSIENT }
     if features & (COLOR | DEPTH_STENCIL) != 0 { u = u | USE_INPUT }
+    if features & STORAGE != 0 { u = u | USE_STORAGE }
     if features & COLOR != 0 { u = u | USE_COLOR }
     if features & DEPTH_STENCIL != 0 { u = u | USE_DEPTH_STENCIL }
     return u
 }
 
-struct Limits { width: u32, height: u32, depth: u32, levels: u32, layers: u32 }
+struct Limits { width: u32, height: u32, depth: u32, levels: u32, layers: u32, samples: u32 } // samples: VkSampleCountFlagBits
 
-fn limits_none() -> Limits { return Limits { width: 0, height: 0, depth: 0, levels: 0, layers: 0 } }
+fn limits_none() -> Limits { return Limits { width: 0, height: 0, depth: 0, levels: 0, layers: 0, samples: 1 } }
 
 fn chain(size: u32) -> u32 {
     var n: u32 = 0
@@ -121,11 +145,13 @@ fn examine(number: u32, kind: u32, tiling: u32, usage: u32, flags: u32, l: *mut 
     var features: u32 = for_images(number)
     if tiling == TILING_LINEAR { features = for_linear_images(number) }
     if kind > TYPE_3D || features == 0 || flags & ~FLAGS != 0 || usage & ~uses(features) != 0 { return VK_FORMAT_NOT_SUPPORTED }
-    *l = Limits { width: MAX_SIZE, height: MAX_SIZE, depth: 1, levels: chain(MAX_SIZE), layers: MAX_LAYERS }
+    *l = Limits { width: MAX_SIZE, height: MAX_SIZE, depth: 1, levels: chain(MAX_SIZE), layers: MAX_LAYERS, samples: 1 }
     if kind == 0 { (*l).height = 1 }
+    let drawn: bool = features & (COLOR | DEPTH_STENCIL) != 0 && usage & USE_STORAGE == 0
+    if kind == TYPE_2D && drawn && tiling != TILING_LINEAR && flags & CUBE == 0 { (*l).samples = vksamples.counts() }
     if kind == TYPE_3D {
         if format.is_depth(number) || tiling == TILING_LINEAR { return VK_FORMAT_NOT_SUPPORTED }
-        *l = Limits { width: MAX_DEPTH, height: MAX_DEPTH, depth: MAX_DEPTH, levels: chain(MAX_DEPTH), layers: 1 }
+        *l = Limits { width: MAX_DEPTH, height: MAX_DEPTH, depth: MAX_DEPTH, levels: chain(MAX_DEPTH), layers: 1, samples: 1 }
     }
     if tiling == TILING_LINEAR {
         (*l).levels = 1
@@ -136,10 +162,11 @@ fn examine(number: u32, kind: u32, tiling: u32, usage: u32, flags: u32, l: *mut 
 
 fn within(n: u32, most: u32) -> bool { return n != 0 && n <= most }
 
-fn allows(l: *mut Limits, s: *mut vkimage.Shape, samples: u32) -> bool {
+fn allows(l: *mut Limits, s: *mut vkimage.Shape) -> bool {
     var slices: u32 = (*l).layers
     if (*s).volume { slices = (*l).depth }
-    return samples == 1 && within((*s).width, (*l).width) && within((*s).height, (*l).height) && within((*s).levels, (*l).levels) && within((*s).slices, slices)
+    if (*s).samples & (*l).samples == 0 || ((*s).samples != 1 && (*s).levels != 1) { return false }
+    return within((*s).width, (*l).width) && within((*s).height, (*l).height) && within((*s).levels, (*l).levels) && within((*s).slices, slices)
 }
 
 #[export_c]
@@ -148,7 +175,7 @@ fn vkGetPhysicalDeviceImageFormatProperties(phys: u64, number: u32, kind: u32, t
     var l: Limits = limits_none()
     let refused: i32 = examine(number, kind, tiling, usage, flags, &l)
     if refused != 0 { return refused }
-    let words: [u32; 6] = [l.width, l.height, l.depth, l.levels, l.layers, 1] // the last one: samples
+    let words: [u32; 6] = [l.width, l.height, l.depth, l.levels, l.layers, l.samples]
     rt.mem_copy(out, (&words[0]) as u64, 24)
     rt.st64(out, 3, MAX_BYTES)
     return 0

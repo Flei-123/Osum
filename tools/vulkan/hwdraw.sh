@@ -33,7 +33,8 @@ EOF
 bad=0
 for file in "$D"/lvp/*.rgba; do
     name=$(basename "$file" .rgba)
-    if grep -q "^VK FAIL draw $name submits" "$D/log"; then echo "FAIL  $name: not on the GPU"; bad=1
+    if grep -q "^VK skip $name\$" "$D/log"; then echo "SKIP  $name: not offered"
+    elif grep -q "^VK FAIL draw $name submits" "$D/log"; then echo "FAIL  $name: not on the GPU"; bad=1
     elif found=$(python3 -I tools/vulkan/cmp.py "$file" "$D/hw/$name.rgba" 0.5 4); then echo "OK    $name $found"
     else echo "FAIL  $name $found"; bad=1; fi
 done
