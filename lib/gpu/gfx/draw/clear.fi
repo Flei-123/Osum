@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/gfx/draw/clear.fi -- fills a part of a color target with one color.
+// lib/gpu/gfx/draw/clear.fi -- fills a part of the color, depth and stencil images with one value each.
 //
 // It is a draw like any other: one triangle that is larger than the target, cut to the area by the scissor. The pixel shader only passes on
 // what the vertex shader read, so the color is fetched for three corners and not for every pixel.
@@ -15,10 +15,12 @@ import gpu.gfx.program
 import gpu.gfx.draw.types
 import gpu.gfx.draw.pen
 
-export { shaders_build, clear }
+export { Clear, clear_new, shaders_build, clear }
 
 const COLOR: u32 = 0 // slot of the buffer, and location between the shaders
 const COLOR_BYTES: u32 = 16
+const ALWAYS: u32 = 0 // comparison and stencil operation of the hardware
+const REPLACE: u32 = 2
 
 // the corners lie at (-1, -1), (3, -1) and (-1, 3), the target reaches from -1 to 1
 fn corner(p: *mut prog.Prog, axis: u32) -> u32 {
@@ -73,16 +75,64 @@ fn color_buffer(s: *mut stream.Stream, color: [f32; 4]) -> u32 {
     return surface.buffer(s, stream.base_of(s) + (t.offset as u64), COLOR_BYTES as u64)
 }
 
-// red, green, blue, alpha; shaders must be ready, area must lie inside the image
-fn clear(p: *mut pen.Pen, shaders: *mut program.Set, i: *mut surface.Image, area: types.Area, color: [f32; 4]) {
+// Images with at = 0 stay as they are, all others have the same size.
+struct Clear {
+    color: surface.Image,
+    depth: surface.Image,
+    stencil: surface.Image,
+    width: u32,
+    height: u32,
+    area: types.Area, // must lie inside
+    share: [f32; 4], // red, green, blue, alpha
+    distance: f32,
+    mark: u32,
+}
+
+fn clear_new(width: u32, height: u32, area: types.Area) -> Clear {
+    return Clear {
+        color: surface.none(), depth: surface.none(), stencil: surface.none(), width: width, height: height, area: area, share: [0.0f; 4], distance: 0.0f, mark: 0,
+    }
+}
+
+fn replace_always(mark: u32) -> types.Face {
+    var f: types.Face = types.face_new()
+    f.fail = REPLACE
+    f.depth_fail = REPLACE
+    f.pass = REPLACE
+    f.reference = mark
+    return f
+}
+
+fn tests_of(c: *mut Clear) -> types.Tests {
+    var t: types.Tests = types.tests_none()
+    t.depth = (*c).depth
+    t.stencil = (*c).stencil
+    t.depth_on = t.depth.at != 0
+    t.depth_write = true
+    t.depth_compare = ALWAYS
+    t.stencil_on = t.stencil.at != 0
+    t.front = replace_always((*c).mark)
+    t.back = t.front
+    return t
+}
+
+// shaders must be ready
+fn clear(p: *mut pen.Pen, shaders: *mut program.Set, c: *mut Clear) {
     pen.prepare(p)
     let s: *mut stream.Stream = (*p).s
     var f: types.Fetch = types.fetch_new()
+    var target: u32 = 0
+    var write_mask: u32 = 0
+    if (*c).color.at != 0 {
+        target = surface.image(s, &(*c).color, surface.TARGET)
+        write_mask = 15
+    } else { target = surface.empty(s, (*c).width, (*c).height) }
     var d: types.Draw = types.Draw {
-        vertex: &(*shaders).vertex, pixel: &(*shaders).pixel, pixel_wide: program.wide_of(shaders), vertex_table: table(s, color_buffer(s, color)),
-        pixel_table: table(s, surface.image(s, i, surface.TARGET)), vertex_samplers: 0, pixel_samplers: 0, fetch: &f, topology: types.LIST, cull: types.CULL_NONE, clockwise: true,
-        viewport: [0.0f, 0.0f, (*i).width as f32, (*i).height as f32, 0.0f, 1.0f], area: area, write_mask: 15, blend: types.blend_none(), indexed: false,
-        indices: types.Source { at: 0, bytes: 0, stride: 0, per_instance: false }, count: 3, first: 0, base: 0, instances: 1, first_instance: 0,
+        vertex: &(*shaders).vertex, pixel: &(*shaders).pixel, pixel_wide: program.wide_of(shaders), vertex_table: table(s, color_buffer(s, (*c).share)),
+        pixel_table: table(s, target), vertex_samplers: 0, pixel_samplers: 0, fetch: &f, topology: types.LIST, cull: types.CULL_NONE, clockwise: true,
+        viewport: [0.0f, 0.0f, (*c).width as f32, (*c).height as f32, (*c).distance, (*c).distance], area: (*c).area, write_mask: write_mask,
+        blend: types.blend_none(), tests: tests_of(c), indexed: false, indices: types.Source { at: 0, bytes: 0, stride: 0, per_instance: false },
+        count: 3, first: 0, base: 0, instances: 1, first_instance: 0,
     }
     pen.draw(p, &d)
 }

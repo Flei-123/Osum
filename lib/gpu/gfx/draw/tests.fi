@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/tests.fi -- depth and stencil: the two buffers, and how a draw compares with them and changes them.
+
+import std.rt
+import gpu.i915.chip
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.surface
+import gpu.gfx.tile
+import gpu.gfx.draw.types
+
+export { Bound, none_bound, bind, tests }
+
+const DEPTH_BUFFER: u32 = 0x78050006
+const STENCIL_GEN9: u32 = 0x78060003
+const STENCIL_GEN12: u32 = 0x78060006
+const HIER_DEPTH: u32 = 0x78070003
+const CLEAR_PARAMS: u32 = 0x78040001
+const WM_DEPTH_STENCIL: u32 = 0x784E0002
+
+const TYPE_2D: u32 = 1 << 29
+const TYPE_NULL: u32 = 7 << 29
+const DEPTH_WRITE: u32 = 1 << 28
+const D32_FLOAT_GEN9: u32 = 1 << 18
+const D32_FLOAT_GEN12: u32 = 1 << 24
+const STENCIL_WRITE_GEN9: u32 = 1 << 27 // in the depth buffer command
+const STENCIL_ON_GEN9: u32 = 1 << 31
+const STENCIL_WRITE_GEN12: u32 = 1 << 28
+
+// what the job uses now; the hardware wants its caches drained before that changes
+struct Bound { any: bool, depth: u64, stencil: u64 }
+
+fn none_bound() -> Bound { return Bound { any: false, depth: 0, stencil: 0 } }
+
+fn size(i: *mut surface.Image, gen12: bool) -> u32 {
+    if gen12 { return (((*i).width - 1) << 1) | (((*i).height - 1) << 17) }
+    return (((*i).width - 1) << 4) | (((*i).height - 1) << 18)
+}
+
+// distance to the next layer, of which there is none
+fn layer_rows(i: *mut surface.Image) -> u32 { return ((*i).height + 63) / 64 * 16 }
+
+fn depth_buffer(s: *mut stream.Stream, depth: *mut surface.Image, stencil: *mut surface.Image, gen12: bool) {
+    let c: u64 = stream.command(s, DEPTH_BUFFER)
+    var kind: u32 = D32_FLOAT_GEN9
+    if gen12 { kind = D32_FLOAT_GEN12 }
+    rt.st32(c, 5, (*(*s).d).chip.cached)
+    if (*depth).at != 0 {
+        kind = kind | TYPE_2D | DEPTH_WRITE | ((*depth).pitch - 1)
+        base.address(c, 2, (*depth).at)
+        rt.st32(c, 4, size(depth, gen12))
+        rt.st32(c, 7, layer_rows(depth))
+    } else if (*stencil).at != 0 {
+        // the size of the drawing area comes from here even without depth
+        kind = kind | TYPE_2D
+        rt.st32(c, 4, size(stencil, gen12))
+    } else { kind = kind | TYPE_NULL }
+    if !gen12 && (*stencil).at != 0 { kind = kind | STENCIL_WRITE_GEN9 }
+    rt.st32(c, 1, kind)
+}
+
+fn stencil_buffer(s: *mut stream.Stream, i: *mut surface.Image, gen12: bool) {
+    let attributes: u32 = (*(*s).d).chip.cached
+    var header: u32 = STENCIL_GEN9
+    if gen12 { header = STENCIL_GEN12 }
+    let c: u64 = stream.command(s, header)
+    if gen12 { rt.st32(c, 5, attributes) }
+    if (*i).at == 0 {
+        if gen12 { rt.st32(c, 1, TYPE_NULL) }
+        return
+    }
+    base.address(c, 2, (*i).at)
+    if gen12 {
+        rt.st32(c, 1, TYPE_2D | STENCIL_WRITE_GEN12 | ((*i).pitch - 1))
+        rt.st32(c, 4, size(i, gen12))
+        rt.st32(c, 7, layer_rows(i))
+    } else {
+        rt.st32(c, 1, STENCIL_ON_GEN9 | (attributes << 22) | ((*i).pitch - 1))
+        rt.st32(c, 4, layer_rows(i))
+    }
+}
+
+fn bind(s: *mut stream.Stream, now: *mut Bound, depth: *mut surface.Image, stencil: *mut surface.Image) {
+    if (*now).any && (*now).depth == (*depth).at && (*now).stencil == (*stencil).at { return }
+    if (*now).any { base.drain_depth(s) }
+    let gen12: bool = (*(*s).d).chip.gen == chip.GEN12
+    depth_buffer(s, depth, stencil, gen12)
+    stencil_buffer(s, stencil, gen12)
+    rt.st32(stream.command(s, HIER_DEPTH), 1, (*(*s).d).chip.cached << 25)
+    stream.command(s, CLEAR_PARAMS)
+    *now = Bound { any: true, depth: (*depth).at, stencil: (*stencil).at }
+}
+
+// ---- how a draw uses them
+
+fn operations(f: *mut types.Face) -> u32 { return ((*f).fail << 6) | ((*f).depth_fail << 3) | (*f).pass }
+
+fn tests(s: *mut stream.Stream, t: *mut types.Tests) {
+    let c: u64 = stream.command(s, WM_DEPTH_STENCIL)
+    var x: u32 = 0
+    if (*t).depth_on {
+        x = (1 << 1) | ((*t).depth_compare << 5)
+        if (*t).depth_write { x = x | 1 }
+    }
+    if (*t).stencil_on {
+        let f: *mut types.Face = &(*t).front
+        let b: *mut types.Face = &(*t).back
+        x = x | (7 << 2) | ((*f).compare << 8) | (operations(b) << 11) | ((*b).compare << 20) | (operations(f) << 23)
+        rt.st32(c, 2, ((*f).read_mask << 24) | ((*f).write_mask << 16) | ((*b).read_mask << 8) | (*b).write_mask)
+        rt.st32(c, 3, ((*f).reference << 8) | (*b).reference)
+    }
+    rt.st32(c, 1, x)
+}

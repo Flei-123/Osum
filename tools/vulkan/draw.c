@@ -121,7 +121,7 @@ static VkShaderModule load_shader(const char *name)
     return m;
 }
 
-typedef struct { const char *vs, *fs; VkFormat color, depth; int blend, depth_test, nattr, stride; VkFormat afmt[2]; uint32_t aoff[2]; VkPipelineLayout layout; int cull, cw, dopx, nowrite, stencil, inst; VkStencilOpState sf; const VkPipelineVertexInputStateCreateInfo *input; } PipeDesc;
+typedef struct { const char *vs, *fs; VkFormat color, depth; int blend, depth_test, nattr, stride; VkFormat afmt[2]; uint32_t aoff[2]; VkPipelineLayout layout; int cull, cw, dopx, nowrite, stencil, inst; VkStencilOpState sf; const VkPipelineVertexInputStateCreateInfo *input; const VkPipelineColorBlendAttachmentState *mix; VkStencilOpState sb; } PipeDesc;
 static VkFormat g_sfmt = VK_FORMAT_UNDEFINED;
 static VkInstance g_inst;
 static int g_wsi;
@@ -142,10 +142,10 @@ static VkPipeline mkpipe(const PipeDesc *d)
     VkPipelineViewportStateCreateInfo vp = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1 };
     VkPipelineRasterizationStateCreateInfo rs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = d->cull, .frontFace = d->cw ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1.0f };
     VkPipelineMultisampleStateCreateInfo ms = { .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
-    VkPipelineDepthStencilStateCreateInfo ds = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = d->depth_test, .depthWriteEnable = d->depth_test && !d->nowrite, .depthCompareOp = d->dopx ? d->dopx - 1 : VK_COMPARE_OP_LESS, .stencilTestEnable = d->stencil, .front = d->sf, .back = d->sf, .maxDepthBounds = 1.0f };
+    VkPipelineDepthStencilStateCreateInfo ds = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = d->depth_test, .depthWriteEnable = d->depth_test && !d->nowrite, .depthCompareOp = d->dopx ? d->dopx - 1 : VK_COMPARE_OP_LESS, .stencilTestEnable = d->stencil, .front = d->sf, .back = d->sb.compareMask ? d->sb : d->sf, .maxDepthBounds = 1.0f };
     VkPipelineColorBlendAttachmentState ba = { .blendEnable = d->blend, .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .colorBlendOp = VK_BLEND_OP_ADD,
         .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 15 };
-    VkPipelineColorBlendStateCreateInfo cbs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba };
+    VkPipelineColorBlendStateCreateInfo cbs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = d->mix ? d->mix : &ba, .blendConstants = { 0.3f, 0.6f, 0.2f, 0.8f } };
     VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dsi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn };
     VkFormat cf = d->color;
@@ -796,6 +796,7 @@ static void case_wsi(void)
 #include "bench.h"
 #else
 #include "shaders.h"
+#include "grids.h"
 #endif
 
 int main(int argc, char **argv)
@@ -879,6 +880,8 @@ int main(int argc, char **argv)
     g_sfmt = VK_FORMAT_S8_UINT;
     scene3("stencil", 3);
     g_sfmt = VK_FORMAT_UNDEFINED;
+    case_blends();
+    case_stencil_ops();
 #endif
     printf("VK DONE bad=%d\n", bad);
     return bad ? 1 : 0;

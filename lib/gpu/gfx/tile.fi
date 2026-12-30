@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/tile.fi -- how the pixels of an image lie in memory, and copies between that and plain rows.
+//
+// The GPU works on small rectangles, so it is much faster when neighbours above and below are close in memory too. A tile is a page: Y has
+// 32 rows of 128 bytes, stored as eight columns that are 16 bytes wide. W is for stencil: 64 x 64 bytes, cut in halves down to single pixels.
+
+import std.rt
+
+export { Layout, Part, LINEAR, W, Y, PAGE, layout, bytes_of, copy }
+
+// numbers of the hardware, field TILE_MODE
+const LINEAR: u32 = 0
+const W: u32 = 1
+const Y: u32 = 3
+
+const PAGE: u64 = 4096
+const ROW: u64 = 128 // bytes across a tile, as the hardware counts the pitch
+const ROWS: u64 = 32
+const COLUMN: u64 = 16
+const COLUMN_BYTES: u64 = 512
+const W_SIDE: u64 = 64
+
+struct Layout {
+    mode: u32,
+    pitch: u32, // bytes, for W twice what a row of pixels takes
+    rows: u32, // in memory
+}
+
+// bytes and rows, not pixels
+struct Part { x: u64, y: u64, w: u64, h: u64 }
+
+fn up(n: u64, step: u64) -> u64 { return (n + step - 1) / step * step }
+
+fn layout(mode: u32, width: u64, height: u64) -> Layout {
+    if mode == Y { return Layout { mode: mode, pitch: up(width, ROW) as u32, rows: up(height, ROWS) as u32 } }
+    if mode == W { return Layout { mode: mode, pitch: up(width, W_SIDE) as u32 * 2, rows: up(height, W_SIDE) as u32 / 2 } }
+    return Layout { mode: mode, pitch: width as u32, rows: height as u32 }
+}
+
+fn bytes_of(l: *mut Layout) -> u64 { return ((*l).pitch as u64) * ((*l).rows as u64) }
+
+fn move(to: u64, from: u64, n: u64) {
+    if n == COLUMN {
+        rt.st64(to, 0, rt.ld64(from, 0))
+        rt.st64(to, 1, rt.ld64(from, 1))
+        return
+    }
+    rt.mem_copy(to, from, n as usize)
+}
+
+// tiles: start of the row of tiles that holds row y
+fn row_y(tiles: u64, y: u64, x0: u64, x1: u64, plain: u64, store: bool) {
+    let first: u64 = tiles + (y % ROWS) * COLUMN
+    var x: u64 = x0
+    while x < x1 {
+        let at: u64 = first + x / ROW * PAGE + x % ROW / COLUMN * COLUMN_BYTES + x % COLUMN
+        var n: u64 = COLUMN - x % COLUMN
+        if n > x1 - x { n = x1 - x }
+        if store { move(at, plain + (x - x0), n) } else { move(plain + (x - x0), at, n) }
+        x = x + n
+    }
+}
+
+// the bits of x and y take turns, from the smallest square on
+fn within_w(x: u64, y: u64) -> u64 {
+    return (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3) | ((y & 56) << 3) | ((x & 56) << 6)
+}
+
+fn row_w(tiles: u64, y: u64, x0: u64, x1: u64, plain: u64, store: bool) {
+    var x: u64 = x0
+    while x < x1 {
+        let at: u64 = tiles + x / W_SIDE * PAGE + within_w(x % W_SIDE, y % W_SIDE)
+        if store { rt.st8(at, 0, rt.ld8(plain, (x - x0) as usize)) } else { rt.st8(plain, (x - x0) as usize, rt.ld8(at, 0)) }
+        x = x + 1
+    }
+}
+
+// between the image at `at` and plain rows that start with the first byte of the part; store = into the image
+fn copy(l: *mut Layout, at: u64, part: Part, plain: u64, plain_pitch: u64, store: bool) {
+    let pitch: u64 = (*l).pitch as u64
+    var row: u64 = 0
+    while row < part.h {
+        let y: u64 = part.y + row
+        let line: u64 = plain + row * plain_pitch
+        if (*l).mode == Y { row_y(at + y / ROWS * pitch * ROWS, y, part.x, part.x + part.w, line, store) }
+        else if (*l).mode == W { row_w(at + y / W_SIDE * pitch * ROWS, y, part.x, part.x + part.w, line, store) }
+        else if store { rt.mem_copy(at + y * pitch + part.x, line, part.w as usize) }
+        else { rt.mem_copy(line, at + y * pitch + part.x, part.w as usize) }
+        row = row + 1
+    }
+}

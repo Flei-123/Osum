@@ -6,6 +6,7 @@ import gpu.cpu.sample
 import gpu.cpu.state
 import vulkan.vkobj
 import vulkan.vkres
+import vulkan.vkimage
 import vulkan.vkdesc
 
 export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, SLOT_PUSH }
@@ -16,7 +17,6 @@ const PER_SET: usize = 32
 const SLOT_PUSH: u32 = 255
 const PUSH_BYTES: u64 = 128
 const MAX_DYNAMIC: usize = 4
-const FORMAT_BGRA8_UNORM: u64 = 44
 const FILTER_LINEAR: u64 = 1
 
 struct Bindings {
@@ -73,19 +73,13 @@ fn push(b: *mut Bindings, rec: u64) {
 
 fn put_memory(b: *mut Bindings, slot: u32, d: u64, dynamic: u64) {
     let buffer: u64 = rt.ld64(d, 1)
-    let base: u64 = vkres.res_addr(vkobj.K_BUFFER, buffer)
+    let base: u64 = vkres.buffer_at(buffer)
     let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
     let start: u64 = rt.ld64(d, 2) + dynamic
     if base == 0 || start >= size { return }
     var n: u64 = rt.ld64(d, 3)
     if n > size - start { n = size - start }
     put_buffer(b, slot, base + start, n)
-}
-
-fn put_image(b: *mut Bindings, slot: u32, image: u64) {
-    let bytes: u64 = vkobj.obj_get(image, vkobj.K_IMAGE, 2) * vkobj.obj_get(image, vkobj.K_IMAGE, 3) * 4
-    let base: u64 = vkres.res_addr(vkobj.K_IMAGE, image)
-    if base != 0 { put_buffer(b, slot, base, bytes) }
 }
 
 fn image_of(d: u64) -> u64 {
@@ -109,7 +103,6 @@ fn refresh(b: *mut Bindings) {
         if d != 0 {
             let t: u64 = rt.ld64(d, 0)
             if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot, d, (*b).offset[i]) }
-            else if image_of(d) != 0 { put_image(b, slot, image_of(d)) }
         }
         i = i + 1
     }
@@ -132,12 +125,12 @@ fn image_at(b: *mut Bindings, slot: u32) -> u64 {
     let d: u64 = descriptor(b, slot)
     if d == 0 { return 0 }
     let image: u64 = image_of(d)
-    if image == 0 || vkres.res_addr(vkobj.K_IMAGE, image) == 0 { return 0 }
+    if !vkimage.has_memory(image) { return 0 }
     return image
 }
 
 fn format_of(image: u64) -> u32 {
-    if vkobj.obj_get(image, vkobj.K_IMAGE, 4) == FORMAT_BGRA8_UNORM { return state.FORMAT_BGRA8 }
+    if vkimage.format(image) == vkimage.BGRA8_UNORM { return state.FORMAT_BGRA8 }
     return state.FORMAT_RGBA8
 }
 
@@ -153,7 +146,7 @@ fn describe_sampler(b: *mut Bindings, slot: u32, t: *mut state.Unit) {
     if (*t).wrap_u == state.WRAP_BORDER || (*t).wrap_v == state.WRAP_BORDER { (*t).border = border_word(vkobj.obj_get(sampler, vkobj.K_SAMPLER, 4)) }
 }
 
-// fills in what the textures look like now, and their sizes
+// For the CPU renderer: what the textures look like now, their pixels and their sizes. It reads them like buffers.
 fn describe_units(b: *mut Bindings, u: *mut link.Units) {
     var k: usize = 0
     while k < (*u).n {
@@ -164,7 +157,8 @@ fn describe_units(b: *mut Bindings, u: *mut link.Units) {
             (*t).bound = true
             (*t).bgra = format_of(image) == state.FORMAT_BGRA8
             describe_sampler(b, (*u).sampler[k], t)
-            put_size(b, k, vkobj.obj_get(image, vkobj.K_IMAGE, 2) as u32, vkobj.obj_get(image, vkobj.K_IMAGE, 3) as u32)
+            put_buffer(b, (*u).image[k], vkimage.rows_for_cpu(image, false), vkimage.width(image) * vkimage.height(image) * vkimage.bytes_per_pixel(vkimage.format(image)))
+            put_size(b, k, vkimage.width(image) as u32, vkimage.height(image) as u32)
         }
         k = k + 1
     }

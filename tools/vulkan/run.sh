@@ -42,7 +42,7 @@ mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
 mkdir -p "$D/lvpd" "$D/oursd"
 bash tools/vulkan/shaders.sh "$D/spv" && ck "shaders compile" ok || { ck "shaders compile" no; exit 1; }
-CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit"
+CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops"
 for s in tools/spirv/shaders/*.frag; do CASES="$CASES $(basename "$s" .frag)"; done
 for k in $(seq 0 17); do CASES="$CASES fuikind$k"; done
 WSI_CASES="wsi wsi1 wsi2"

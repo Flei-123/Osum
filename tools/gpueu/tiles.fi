@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/tiles.fi -- gpu.gfx.tile on the host: random parts of random images are stored and loaded, and every byte must lie where
+// the address bits of Intel's manual put it.
+
+import std.rt
+import std.io
+import gpu.gfx.tile
+
+const IMAGES: u32 = 400
+const MARK: u8 = 0xA5
+
+// bit k of the address inside a page: 0..15 = that bit of x, 16.. = of y
+fn address_bits(mode: u32) -> [u32; 12] {
+    if mode == tile.Y { return [0, 1, 2, 3, 16, 17, 18, 19, 20, 4, 5, 6] }
+    return [0, 16, 1, 17, 2, 18, 19, 20, 21, 3, 4, 5]
+}
+
+fn place(l: *mut tile.Layout, x: u64, y: u64) -> u64 {
+    if (*l).mode == tile.LINEAR { return y * ((*l).pitch as u64) + x }
+    var across: u64 = 128
+    if (*l).mode == tile.W { across = 64 }
+    let down: u64 = tile.PAGE / across
+    let bits: [u32; 12] = address_bits((*l).mode)
+    var at: u64 = (y / down * ((*l).pitch as u64 / 128) + x / across) * tile.PAGE
+    var k: usize = 0
+    while k < 12 {
+        var bit: u64 = 0
+        if bits[k] < 16 { bit = (x >> (bits[k] as u64)) & 1 } else { bit = (y >> (bits[k] as u64 - 16)) & 1 }
+        at = at | (bit << (k as u64))
+        k = k + 1
+    }
+    return at
+}
+
+fn next(seed: *mut u32, limit: u32) -> u64 {
+    unsafe {
+        *seed = *seed *% 1664525 +% 1013904223
+        return ((*seed >> 8) % limit) as u64
+    }
+}
+
+fn value(x: u64, y: u64) -> u8 { return ((x * 7 + y * 31 + 1) & 0xFF) as u8 }
+
+// store: only the part changes, and every byte is at its place; load: the same bytes come back
+fn agrees(l: *mut tile.Layout, w: u64, h: u64, p: tile.Part, memory: u64, plain: u64) -> bool {
+    rt.mem_set(memory, MARK, tile.bytes_of(l) as usize)
+    var i: u64 = 0
+    while i < p.w * p.h {
+        rt.st8(plain, i as usize, value(p.x + i % p.w, p.y + i / p.w))
+        i = i + 1
+    }
+    tile.copy(l, memory, p, plain, p.w, true)
+    i = 0
+    while i < w * h {
+        let x: u64 = i % w
+        let y: u64 = i / w
+        var want: u8 = MARK
+        if x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h { want = value(x, y) }
+        if rt.ld8(memory, place(l, x, y) as usize) != want { return false }
+        i = i + 1
+    }
+    rt.mem_set(plain, 0 as u8, (p.w * p.h) as usize)
+    tile.copy(l, memory, p, plain, p.w, false)
+    i = 0
+    while i < p.w * p.h {
+        if rt.ld8(plain, i as usize) != value(p.x + i % p.w, p.y + i / p.w) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn main(start: u64) -> i32 {
+    let modes: [u32; 3] = [tile.LINEAR, tile.Y, tile.W]
+    let names: [string; 3] = ["rows", "Y tiles", "W tiles"]
+    var seed: u32 = 1
+    var rc: i32 = 0
+    var m: usize = 0
+    while m < 3 {
+        var good: u32 = 0
+        while good < IMAGES {
+            let w: u64 = next(&seed, 300) + 1
+            let h: u64 = next(&seed, 150) + 1
+            let x: u64 = next(&seed, w as u32)
+            let y: u64 = next(&seed, h as u32)
+            let p: tile.Part = tile.Part { x: x, y: y, w: next(&seed, (w - x) as u32) + 1, h: next(&seed, (h - y) as u32) + 1 }
+            var l: tile.Layout = tile.layout(modes[m], w, h)
+            let memory: u64 = rt.heap_alloc(tile.bytes_of(&l) as usize)
+            let plain: u64 = rt.heap_alloc((p.w * p.h) as usize)
+            let fine: bool = agrees(&l, w, h, p, memory, plain)
+            rt.heap_free(memory, tile.bytes_of(&l) as usize)
+            rt.heap_free(plain, (p.w * p.h) as usize)
+            if !fine {
+                io.fmt_print(f"FAIL  {names[m]}: image {w} x {h}, part {p.x} {p.y} {p.w} {p.h}\n")
+                rc = 1
+                break
+            }
+            good = good + 1
+        }
+        if good == IMAGES { io.fmt_print(f"OK    {names[m]}: {IMAGES} images\n") }
+        m = m + 1
+    }
+    return rc
+}

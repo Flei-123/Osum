@@ -3,6 +3,7 @@ import std.rt
 
 import vulkan.vkobj
 import vulkan.vkres
+import vulkan.vkimage
 import vulkan.vkcmd
 import vulkan.vkrender
 import vulkan.vkblit
@@ -19,21 +20,13 @@ fn clear_pixel(format: u32, rec: u64) -> u32 {
     let g: u32 = vkres.unorm8(float_at(rec + 16, 1))
     let b: u32 = vkres.unorm8(float_at(rec + 16, 2))
     let a: u32 = vkres.unorm8(float_at(rec + 16, 3))
-    if format == 44 as u32 { return b | (g << 8 as u32) | (r << 16 as u32) | (a << 24 as u32) }
+    if format == vkimage.BGRA8_UNORM { return b | (g << 8 as u32) | (r << 16 as u32) | (a << 24 as u32) }
     return r | (g << 8 as u32) | (b << 16 as u32) | (a << 24 as u32)
 }
 
 fn exec_clear(rec: u64) {
-    let img: u64 = rt.ld64(rec, 1)
-    let p: u64 = vkres.res_addr(vkobj.K_IMAGE, img)
-    if p == 0 as u64 { return }
-    let n: u64 = vkobj.obj_get(img, vkobj.K_IMAGE, 2) * vkobj.obj_get(img, vkobj.K_IMAGE, 3)
-    let px: u32 = clear_pixel(vkobj.obj_get(img, vkobj.K_IMAGE, 4) as u32, rec)
-    var i: u64 = 0 as u64
-    while i < n {
-        rt.st32(p, i as usize, px)
-        i = i + 1 as u64
-    }
+    let image: u64 = rt.ld64(rec, 1)
+    vkimage.fill(image, clear_pixel(vkimage.format(image), rec))
 }
 
 fn buf_range_ok(buf: u64, off: u64, len: u64) -> bool {
@@ -49,8 +42,8 @@ fn exec_copy_buffer(rec: u64) {
     let so: u64 = rt.ld64(rec, 3)
     let d_o: u64 = rt.ld64(rec, 4)
     let n: u64 = rt.ld64(rec, 5)
-    let sp: u64 = vkres.res_addr(vkobj.K_BUFFER, src)
-    let dp: u64 = vkres.res_addr(vkobj.K_BUFFER, dst)
+    let sp: u64 = vkres.buffer_at(src)
+    let dp: u64 = vkres.buffer_at(dst)
     if sp == 0 as u64 { return }
     if dp == 0 as u64 { return }
     if !buf_range_ok(src, so, n) { return }
@@ -63,7 +56,7 @@ fn exec_fill(rec: u64) {
     let off: u64 = rt.ld64(rec, 2)
     var n: u64 = rt.ld64(rec, 3)
     let data: u32 = rt.ld64(rec, 4) as u32
-    let p: u64 = vkres.res_addr(vkobj.K_BUFFER, buf)
+    let p: u64 = vkres.buffer_at(buf)
     if p == 0 as u64 { return }
     let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, 2)
     if off >= size { return }
@@ -75,47 +68,46 @@ fn exec_fill(rec: u64) {
     }
 }
 
-fn exec_image_copy(rec: u64, to_buffer: bool) {
-    let img: u64 = rt.ld64(rec, 1)
-    let buf: u64 = rt.ld64(rec, 2)
-    let boff: u64 = rt.ld64(rec, 3)
-    var rowlen: u64 = rt.ld64(rec, 4) & 0xFFFFFFFF as u64
-    let ox: u64 = rt.ld64(rec, 5) & 0xFFFFFFFF as u64
-    let oy: u64 = rt.ld64(rec, 5) >> 32 as u64
-    let w: u64 = rt.ld64(rec, 6) & 0xFFFFFFFF as u64
-    let h: u64 = rt.ld64(rec, 6) >> 32 as u64
-    let ip: u64 = vkres.res_addr(vkobj.K_IMAGE, img)
-    let bp: u64 = vkres.res_addr(vkobj.K_BUFFER, buf)
-    if ip == 0 as u64 { return }
-    if bp == 0 as u64 { return }
-    let iw: u64 = vkobj.obj_get(img, vkobj.K_IMAGE, 2)
-    let ih: u64 = vkobj.obj_get(img, vkobj.K_IMAGE, 3)
-    if ox + w > iw { return }
-    if oy + h > ih { return }
-    if rowlen == 0 as u64 { rowlen = w }
-    if rowlen < w { return }
-    if h == 0 as u64 { return }
-    var tb: u64 = 4 as u64
-    if vkobj.obj_get(img, vkobj.K_IMAGE, 4) == 9 as u64 { tb = 1 as u64 }
-    if !buf_range_ok(buf, boff, ((h - 1 as u64) * rowlen + w) * tb) { return }
-    var y: u64 = 0 as u64
-    while y < h {
-        let ia: u64 = ip + ((oy + y) * iw + ox) * 4 as u64
-        let ba: u64 = bp + boff + y * rowlen * tb
-        if tb == 1 as u64 { copy_r8_row(ia, ba, w, to_buffer) }
-        else if to_buffer { rt.mem_copy(ba, ia, (w * 4 as u64) as usize) }
-        else { rt.mem_copy(ia, ba, (w * 4 as u64) as usize) }
-        y = y + 1 as u64
+// red alone is one byte in a buffer and a whole pixel in an image
+fn copy_red(image: u64, x: u64, y: u64, w: u64, h: u64, bytes: u64, pitch: u64, to_buffer: bool) {
+    let line: u64 = rt.heap_alloc((w * 4) as usize)
+    if line == 0 { return }
+    var row: u64 = 0
+    while row < h {
+        let at: u64 = bytes + row * pitch
+        if to_buffer { vkimage.transfer(image, x, y + row, w, 1, line, w * 4, false) }
+        var i: usize = 0
+        while i < w as usize {
+            if to_buffer { rt.st8(at, i, rt.ld8(line, i * 4)) } else { rt.st32(line, i, (rt.ld8(at, i) as u32) | 0xFF000000) }
+            i = i + 1
+        }
+        if !to_buffer { vkimage.transfer(image, x, y + row, w, 1, line, w * 4, true) }
+        row = row + 1
     }
+    rt.heap_free(line, (w * 4) as usize)
 }
 
-fn copy_r8_row(ia: u64, ba: u64, w: u64, to_buffer: bool) {
-    var x: u64 = 0 as u64
-    while x < w {
-        if to_buffer { rt.st8(ba, x as usize, rt.ld8(ia, (x * 4 as u64) as usize)) }
-        else { rt.st32(ia, x as usize, (rt.ld8(ba, x as usize) as u32) | (0xFF000000 as u32)) }
-        x = x + 1 as u64
-    }
+// record: image, buffer, offset, pixels per row in the buffer (0 = w), x and y, w and h
+fn exec_image_copy(rec: u64, to_buffer: bool) {
+    let image: u64 = rt.ld64(rec, 1)
+    let buffer: u64 = rt.ld64(rec, 2)
+    let offset: u64 = rt.ld64(rec, 3)
+    var row_pixels: u64 = rt.ld64(rec, 4) & 0xFFFFFFFF
+    let x: u64 = rt.ld64(rec, 5) & 0xFFFFFFFF
+    let y: u64 = rt.ld64(rec, 5) >> 32
+    let w: u64 = rt.ld64(rec, 6) & 0xFFFFFFFF
+    let h: u64 = rt.ld64(rec, 6) >> 32
+    let base: u64 = vkres.buffer_at(buffer)
+    if !vkimage.has_memory(image) || base == 0 || w == 0 || h == 0 { return }
+    if x + w > vkimage.width(image) || y + h > vkimage.height(image) { return }
+    if row_pixels == 0 { row_pixels = w }
+    if row_pixels < w { return }
+    let red: bool = vkimage.format(image) == vkimage.R8_UNORM
+    var each: u64 = vkimage.bytes_per_pixel(vkimage.format(image))
+    if red { each = 1 }
+    if !buf_range_ok(buffer, offset, ((h - 1) * row_pixels + w) * each) { return }
+    if red { copy_red(image, x, y, w, h, base + offset, row_pixels, to_buffer) }
+    else { vkimage.transfer(image, x, y, w, h, base + offset, row_pixels * each, !to_buffer) }
 }
 
 // commands the CPU always carries out itself, on memory that earlier draws may still be writing
